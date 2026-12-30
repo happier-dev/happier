@@ -1,19 +1,28 @@
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { Duplex, PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol';
+import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowBlockResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { openSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
+import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
+import { createDeferred } from '@/testkit/async/deferred';
 import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
@@ -109,28 +118,21 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
   });
 
   it.each([
-    { starterKey: 'check-first-dependency-advisory', inputName: 'advisories', idField: 'id', agentId: 'assess-advisories' },
-    { starterKey: 'check-first-flaky-test-evidence', inputName: 'flakes', idField: 'name', agentId: 'collect-flake-evidence' },
-  ])('does not skip changed scheduled subjects for $starterKey', async ({ starterKey, inputName, idField, agentId }) => {
+    { starterKey: 'check-first-dependency-advisory', inputName: 'advisories', idField: 'id', agentId: 'assess-advisories',
+      first: { cve: 'CVE-2025-1111', severity: 'high' }, changed: { cve: 'CVE-2025-2222', severity: 'high' } },
+    { starterKey: 'check-first-flaky-test-evidence', inputName: 'flakes', idField: 'name', agentId: 'collect-flake-evidence',
+      first: { name: 'renders cart', testId: 'shop/cart' }, changed: { name: 'renders cart', testId: 'admin/cart' } },
+  ] as const)('does not skip changed supplied subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, changed }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === starterKey);
     if (!starter) throw new Error(`Missing starter ${starterKey}`);
     const definition = withoutWorkflowStepRole(
       { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, agentId,
     );
-    const triggerId = AutomationTriggerIdSchema.parse('7dc5735c-2924-4a63-ae9a-bd025ab40fdd');
     const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
     const handoffs: string[] = [];
     let lastFingerprint: JsonValue | undefined;
-    const runOccurrence = async (scheduledFor: number, subjects: string[]) => {
-      const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
-      const evidence = resolveAutomationWorkflowOccurrenceSeed({
-        automationId: 'starter-schedule', openedEvidence: null,
-        cause: { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
-          occurredAt: scheduledFor, evidence: { scheduledFor } },
-      });
-      const inputs = bindAutomationWorkflowInputs({
-        definition, evidence, constants: { [inputName]: subjects.map(subject => ({ [idField]: subject })) },
-      });
+    const runOccurrence = async (runId: number, subjects: JsonValue[]) => {
+      const inputs = { [inputName]: subjects };
       const coordinator = createTestWorkflowCoordinator({
         store: createInMemoryWorkflowCoordinatorStore(),
         resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd() } }),
@@ -141,19 +143,25 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         },
       });
       const outcome = await coordinator.run({
-        runId: occurrenceKey, definition, inputs, workflowRevision, executionTarget: { kind: 'session' },
+        runId: `${starterKey}-${runId}`, definition, inputs, workflowRevision, executionTarget: { kind: 'session' },
         authorization: { principal: { kind: 'host' } },
-        // Home holds the latest successful reservation for this trigger and Workflow revision.
+        // Simulate the latest successful reservation for this Workflow revision.
         reserveObservation: async fingerprint => fingerprint !== lastFingerprint,
       });
       if (outcome.state === 'succeeded') lastFingerprint = outcome.observationFingerprint;
       return outcome;
     };
 
-    await expect(runOccurrence(1000, ['alpha,beta'])).resolves.toMatchObject({ state: 'succeeded' });
-    await expect(runOccurrence(2000, ['alpha', 'beta'])).resolves.toMatchObject({ state: 'succeeded' });
-    await expect(runOccurrence(3000, ['beta', 'alpha'])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
-    expect(handoffs).toEqual([agentId, agentId]);
+    const named = (...subjects: string[]) => subjects.map(subject => ({ [idField]: subject }));
+    await expect(runOccurrence(1000, named('alpha,beta'))).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(runOccurrence(2000, named('alpha', 'beta'))).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(runOccurrence(3000, named('beta', 'alpha'))).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    await expect(runOccurrence(4000, [first])).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(runOccurrence(5000, [first])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    await expect(runOccurrence(6000, [changed])).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(runOccurrence(7000, [changed])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    await expect(runOccurrence(8000, [])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+    expect(handoffs).toEqual([agentId, agentId, agentId, agentId]);
   });
 
   it('investigates the same pull request when a person runs an unchanged CI event again anyway', async () => {
@@ -191,10 +199,10 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         },
       }).run(input);
     const first = await run({ ...original.snapshot, runId: 'ci-first' });
-    expect(first, JSON.stringify(first)).toMatchObject({ state: 'succeeded', observationFingerprint: expect.any(String) });
-    if (!first.observationFingerprint) throw new Error('Expected the CI fingerprint');
+    const previousFingerprint = JSON.stringify(['acme/widgets', 42, headSha, 'required', 'failed']);
+    expect(first, JSON.stringify(first)).toMatchObject({ state: 'succeeded', observationFingerprint: previousFingerprint });
     const skipped = await run({ ...original.snapshot, runId: 'ci-unchanged',
-      previousObservationFingerprint: { fingerprint: first.observationFingerprint } });
+      previousObservationFingerprint: { fingerprint: previousFingerprint } });
     expect(skipped).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(conversations).toHaveLength(1);
 
@@ -398,6 +406,57 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(run).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
     if (observed) expect(run).toHaveProperty('observedAgentTurns', 1);
     else expect(run).not.toHaveProperty('observedAgentTurns');
+  });
+
+  it('gives nested Code only earlier sibling results and does not read later slots', async () => {
+    const persisted = createInMemoryWorkflowCoordinatorStore();
+    const readBlocks: string[] = [];
+    let nestedOutput: unknown;
+    const coordinator = createTestWorkflowCoordinator({
+      store: { ...persisted, readCurrent: (address) => {
+        readBlocks.push(address.blockId);
+        return persisted.readCurrent(address);
+      } },
+      onInvocationSettled: async ({ invocation }) => {
+        if (invocation.blockId !== 'inspect') return;
+        nestedOutput = invocation.result;
+        expect(readBlocks).not.toContain('outer-later');
+        expect(readBlocks).not.toContain('middle-later');
+        expect(readBlocks).not.toContain('inner-later');
+      },
+      resolveWorkspace: async () => ({
+        ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+    });
+    const value = (id: string) => ({
+      kind: 'code' as const, id, code: 'return { value: ' + JSON.stringify(id) + ' };', input: [],
+    });
+    const definition = {
+      version: 1, inputs: [], defaults: { agentTarget },
+      blocks: [
+        value('outer-earlier'),
+        { kind: 'group', id: 'outer-group', body: [
+          value('middle-earlier'),
+          { kind: 'group', id: 'inner-group', body: [
+            value('inner-earlier'),
+            { kind: 'code', id: 'inspect', code: 'return { visible: steps };', input: [] },
+            value('inner-later'),
+          ] },
+          value('middle-later'),
+        ] },
+        value('outer-later'),
+      ],
+    } satisfies WorkflowDefinitionV1;
+    await expect(coordinator.run({
+      runId: 'nested-code-slots', definition, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(nestedOutput).toEqual({ visible: {
+      'outer-earlier': { value: 'outer-earlier' },
+      'middle-earlier': { value: 'middle-earlier' },
+      'inner-earlier': { value: 'inner-earlier' },
+    } });
   });
 
   it('D1-03: persists finish(no_work) disposition and summary so a worker restart replays no_work instead of running subsequent steps', async () => {
@@ -624,60 +683,127 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(readsBeforeSettlement).toEqual(['inner-step', 'outer-step']);
   });
 
-  it('D1-R10: rejects kind: code output that violates its declared JSON output schema with schema_mismatch', async () => {
+  const decisionOutput = { kind: 'decision', decisions: ['continue', 'stop'] } satisfies WorkflowResultContract;
+
+  it.each([
+    { decision: 'continue', state: 'succeeded' },
+    { decision: 'stop', state: 'skipped' },
+  ] as const)('branches on the declared Code decision $decision', async ({ decision, state }) => {
+    const code = { kind: 'code', id: 'check', code: 'return ' + JSON.stringify({ decision, reason: 'checked' }),
+      timeoutMs: 10_000, input: [], output: decisionOutput } satisfies WorkflowDefinitionV1['blocks'][number];
+    const projection = projectWorkflowBlockResultFields(code);
+    const decisionPath = projection?.kind === 'fields' ? projection.fields.find(field => field.name === 'decision')?.path ?? [] : [];
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [code, { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: decisionPath },
+        right: { kind: 'literal', value: 'stop' },
+      }, then: [{ kind: 'finish', id: 'finish', outcome: 'no_work' }], otherwise: [] }],
+    });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createTestWorkflowCoordinator({
       store,
-      resolveWorkspace: async () => ({
-        ok: true,
-        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
-      }),
-      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async () => { throw new Error('No Agent step in this workflow'); },
     });
 
-    const outcome = await coordinator.run({
-      runId: 'd1-r10-schema-mismatch-run',
-      inputs: {},
-      definition: {
+    const outcome = await coordinator.run({ runId: 'declared-code-decision', definition, inputs: {},
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } } });
+
+    expect(outcome).toMatchObject({ state, ...(state === 'skipped' ? { skippedReason: 'no_work' } : {}) });
+    expect(store.list().find(row => row.blockId === 'check')?.result).toEqual({ decision, reason: 'checked' });
+  });
+
+  it('compares a whole Code decision with a word by what it decided', async () => {
+    const saved = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'code', id: 'check', code: 'return { decision: "stop" };', input: [], output: decisionOutput },
+        { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+          right: { kind: 'literal', value: 'stop' },
+        }, then: [{ kind: 'finish', id: 'finish', outcome: 'no_work' }], otherwise: [] }],
+    });
+
+    expect(validateWorkflowDefinition(saved).issues).toEqual([]);
+
+    const coordinator = createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async () => { throw new Error('No Agent step in this workflow'); },
+    });
+    await expect(coordinator.run({ runId: 'saved-code-comparison', definition: saved, inputs: {},
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } } }))
+      .resolves.toMatchObject({ state: 'skipped' });
+  });
+
+  const jsonOutput = {
+    kind: 'json',
+    schema: {
+      type: 'object',
+      required: ['mustExist'],
+      additionalProperties: false,
+      properties: { mustExist: { type: 'string' } },
+    },
+  } satisfies WorkflowResultContract;
+
+  it.each([
+    { name: 'allowed decision', code: 'return { decision: "continue" };', output: decisionOutput, result: { decision: 'continue' } },
+    { name: 'unexpected decision', code: 'return { decision: "unexpected" };', output: decisionOutput, reason: 'schema_mismatch' },
+    { name: 'missing decision', code: 'return {};', output: decisionOutput, reason: 'schema_mismatch' },
+    { name: 'legacy Text declaration with object output', code: 'return { mustExist: "value" };', output: { kind: 'text' }, result: { mustExist: 'value' } },
+    { name: 'Text with JSON contract', code: 'return "value";', output: jsonOutput, reason: 'invalid_code_step_output' },
+    { name: 'matching JSON object', code: 'return { mustExist: "value" };', output: jsonOutput, result: { mustExist: 'value' } },
+    { name: 'mismatched JSON object', code: 'return { wrong: true };', output: jsonOutput, reason: 'schema_mismatch' },
+  ] as ReadonlyArray<{ name: string; code: string; output: WorkflowResultContract; result?: JsonValue; reason?: string }>)(
+    'handles the imported Code output contract for $name',
+    async ({ code, output, result, reason }) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        resolveWorkspace: async () => ({
+          ok: true,
+          workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        }),
+        executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      });
+
+      const definition = WorkflowDefinitionV1Schema.parse(JSON.parse(JSON.stringify({
         version: 1,
         inputs: [],
         defaults: { agentTarget },
-        blocks: [
-          {
-            kind: 'code',
-            id: 'check',
-            code: 'return { wrong: true };',
-            timeoutMs: 10_000,
-            input: [],
-            output: {
-              kind: 'json',
-              schema: {
-                type: 'object',
-                required: ['mustExist'],
-                additionalProperties: false,
-                properties: {
-                  mustExist: { type: 'string' },
-                },
-              },
-            },
-          },
-        ],
-      },
-      executionTarget: { kind: 'session' },
-      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-    });
+        blocks: [{ kind: 'code', id: 'check', code, timeoutMs: 10_000, input: [], output }],
+      })));
+      const outcome = await coordinator.run({
+        runId: 'code-output-contract',
+        inputs: {},
+        definition,
+        executionTarget: { kind: 'session' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      });
 
-    expect(outcome).toMatchObject({
-      state: 'failed',
-      reason: 'schema_mismatch',
-    });
-  });
+      const check = store.list().find(row => row.blockId === 'check');
+      if (reason) {
+        expect(outcome).toMatchObject({ state: 'failed', reason });
+        expect(check).toMatchObject({ lifecycle: 'failed', reason });
+        expect(check?.result).toBeUndefined();
+      } else {
+        expect(outcome).toMatchObject({ state: 'succeeded' });
+        expect(check).toMatchObject({ lifecycle: 'completed', result });
+      }
+    },
+  );
 
-  it('D1-R2 & D1-R8: admits the Code step once, runs its calls through the requester-scoped Action broker and awaits nested approvals', async () => {
+  it('D1-R2 & D1-R8: admits the Code step once, runs its calls through the requester-scoped Action broker and waits for the last nested approval', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const prepareCalls: Array<{ actionId: string; input: unknown; context: Record<string, unknown> }> = [];
     const observedApprovals: Array<{ artifactId: string; actionRequestId: string; actionId?: string; lifecycleWhileWaiting?: string }> = [];
     const waitForNewWorkAdmission = vi.fn(async () => undefined);
+    const approveFirst = createDeferred();
+    const approveSecond = createDeferred();
+    const bothWaiting = createDeferred();
+    const firstCallReturned = createDeferred();
+    const codeBudgetMs = 10_000;
+    let secondApprovalSignal: AbortSignal | undefined;
     const coordinator = createTestWorkflowCoordinator({
       store,
       waitForNewWorkAdmission,
@@ -695,10 +821,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           workflowAuthorization: ctx.authorization,
         } as never),
         observeRun: async () => { throw new Error('unused'); },
-        observeApproval: async ({ artifactId, actionRequestId, actionId }) => {
+        observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
           const current = store.list().find((row) => row.blockId === 'check');
           observedApprovals.push({ artifactId, actionRequestId, actionId, lifecycleWhileWaiting: current?.lifecycle });
-          return { ok: true, result: { updated: true, title: 'Approved title' } };
+          if (observedApprovals.length === 2) bothWaiting.resolve();
+          const first = artifactId === 'first-title';
+          if (!first) secondApprovalSignal = signal;
+          await (first ? approveFirst.promise : approveSecond.promise);
+          return { ok: true, result: { updated: true, title: first ? 'First title' : 'Second title' } };
         },
         executor: {
           prepare: async (actionId: string, input: unknown, ctx: Record<string, unknown>) => {
@@ -707,6 +837,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
               return { kind: 'ready' as const, invocation: { run: async () => { throw new Error('The admission is never run as a command'); } } };
             }
             if (actionId === 'action.spec.search') {
+              firstCallReturned.resolve();
               return {
                 kind: 'ready' as const,
                 invocation: {
@@ -724,7 +855,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
                   ok: true as const,
                   result: {
                     kind: 'approval_request_created',
-                    artifactId: 'approval-art-1',
+                    artifactId: (input as { sessionId: string }).sessionId,
                     actionId: 'session.title.set',
                   },
                 },
@@ -736,7 +867,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       },
     });
 
-    const allowed = await coordinator.run({
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const running = coordinator.run({
       runId: 'd1-r2-r8-allowed-run',
       inputs: {},
       definition: {
@@ -748,11 +880,13 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
             kind: 'code',
             id: 'check',
             code: [
+              'const first = happier.session.title.set({ sessionId: "first-title", title: "First title" });',
+              'const second = happier.session.title.set({ sessionId: "second-title", title: "Second title" });',
+              'const titled = await first;',
               'const found = await happier.action.spec.search({ query: "session.title.set" });',
-              'const titled = await happier.session.title.set({ sessionId: "s-1", title: "Approved title" });',
-              'return { outcome: "continue", firstId: found.actionSpecs[0].id, titled };',
+              'return { outcome: "continue", firstId: found.actionSpecs[0].id, titled, second: await second };',
             ].join('\n'),
-            timeoutMs: 10_000,
+            timeoutMs: codeBudgetMs,
             input: [],
           },
         ],
@@ -762,23 +896,40 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     });
 
+    try {
+      expect(await Promise.race([bothWaiting.promise.then(() => 'waiting'), running])).toBe('waiting');
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('waiting_for_approval');
+      approveFirst.resolve();
+      expect(await Promise.race([firstCallReturned.promise.then(() => 'returned'), running])).toBe('returned');
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('waiting_for_approval');
+      await vi.advanceTimersByTimeAsync(codeBudgetMs + 1);
+      expect(secondApprovalSignal?.aborted).toBe(false);
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('waiting_for_approval');
+    } finally {
+      vi.useRealTimers();
+      approveFirst.resolve();
+      approveSecond.resolve();
+      await running;
+    }
+
+    const allowed = await running;
     expect(allowed.state, allowed.reason).toBe('succeeded');
     if (allowed.state === 'succeeded') {
       expect(allowed.finalOutput).toEqual({
         outcome: 'continue',
         firstId: 'session.title.set',
-        titled: { updated: true, title: 'Approved title' },
+        titled: { updated: true, title: 'First title' },
+        second: { updated: true, title: 'Second title' },
       });
     }
     expect(waitForNewWorkAdmission).toHaveBeenCalledTimes(1);
-    expect(prepareCalls.map((c) => c.actionId)).toEqual(['machines.command.run', 'action.spec.search', 'session.title.set']);
-    expect(observedApprovals).toHaveLength(1);
-    expect(observedApprovals[0]).toMatchObject({
-      artifactId: 'approval-art-1',
+    expect(prepareCalls.map((c) => c.actionId)).toEqual(['machines.command.run', 'session.title.set', 'session.title.set', 'action.spec.search']);
+    expect(observedApprovals).toEqual(['first-title', 'second-title'].map((artifactId, index) => ({
+      artifactId,
       actionId: 'session.title.set',
       lifecycleWhileWaiting: 'waiting_for_approval',
-    });
-    expect(observedApprovals[0]!.actionRequestId).toBe(prepareCalls[2]!.context.actionRequestId);
+      actionRequestId: prepareCalls[index + 1]!.context.actionRequestId,
+    })));
 
     // Denied nested approval propagates typed refusal instead of resolving approval_required.
     const deniedStore = createInMemoryWorkflowCoordinatorStore();
@@ -930,6 +1081,137 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     ]);
   });
 
+  it('settles a Code invocation when its placed workspace disconnects during the runtime probe', async () => {
+    const incoming = new PassThrough();
+    const probe = Promise.withResolvers<string[]>();
+    const outgoing = new Writable({
+      write(frame: Buffer, _encoding, done) {
+        const request = JSON.parse(frame.subarray(5).toString());
+        probe.resolve(request.argv);
+        done();
+      },
+    });
+    const channel = Duplex.from({ readable: incoming, writable: outgoing });
+    const source = createHolderWorkspaceSource({
+      id: 'target:code', rootPath: process.cwd(),
+      holder: openSessionHolderWorkspaceChannel(channel), helperPath: '/holder/helper',
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const createCoordinator = (workspaceSource: NonNullable<Parameters<typeof createTestWorkflowCoordinator>[0]['codeModeWorkspaceSource']>) =>
+      createTestWorkflowCoordinator({
+        store, codeModePlacement: 'sandbox', codeModeWorkspaceSource: workspaceSource,
+        resolveWorkspace: async () => ({
+          ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        }),
+        executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      });
+    const input = {
+      runId: 'sandbox-code-probe', inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+      definition: {
+        version: 1, inputs: [], defaults: { agentTarget },
+        blocks: [{ kind: 'code', id: 'check', input: [], code: 'return { checked: true };' }],
+      },
+    } satisfies Parameters<ReturnType<typeof createCoordinator>['run']>[0];
+    const running = createCoordinator(source).run(input);
+    try {
+      expect(await Promise.race([probe.promise, running])).toEqual(['/bin/sh', '-c', expect.any(String)]);
+      expect(store.list().find(row => row.blockId === 'check')?.lifecycle).toBe('running');
+      channel.destroy(Object.assign(new Error('connection lost'), { rpcErrorCode: 'provider_unavailable' }));
+
+      await expect(running).resolves.toMatchObject({ state: 'interrupted', reason: 'provider_unavailable' });
+      const failed = store.readCurrent({ runId: input.runId, blockId: 'check', scope: [], memberOrdinal: '0' });
+      expect(failed).toMatchObject({
+        lifecycle: 'failed', reason: 'provider_unavailable', reasonMessage: 'The server this folder is on can’t be reached',
+        failureCause: { phase: 'workflow.code.runtime_probe', errorCode: 'provider_unavailable' },
+      });
+      if (!failed) throw new Error('Expected the failed Code invocation');
+      const retry = await store.admitReplacement({ kind: 'retry', prior: failed, recordId: 'check-retry' });
+      const restored = createCoordinator({
+        kind: 'target',
+        resolveJavaScriptRuntime: async () => process.execPath,
+        spawn: request => {
+          const child = spawn(request.command, [...request.args], { cwd: request.cwd, env: request.env, stdio: 'pipe' });
+          return Object.assign(child, { terminateTree: async () => { child.kill(); } });
+        },
+      });
+      await expect(restored.run(input)).resolves.toMatchObject({ state: 'succeeded' });
+      expect(store.read(retry.key)).toMatchObject({
+        lifecycle: 'completed', previousAttemptRecordId: failed.recordId, result: { checked: true },
+      });
+    } finally {
+      channel.destroy();
+      await running.catch(() => undefined);
+    }
+  });
+
+  it.each(['starting', 'registered'] as const)('keeps the workspace reason after a successful probe, with the Code worker %s', async (stage) => {
+    const incoming = new PassThrough();
+    const reachedWorker = Promise.withResolvers<string>();
+    const frame = (kind: string, payload: Buffer) => {
+      const header = Buffer.alloc(5);
+      header.write(kind);
+      header.writeUInt32BE(payload.length, 1);
+      incoming.write(Buffer.concat([header, payload]));
+    };
+    const streamFrame = (kind: string, sequence: number, data: string) => {
+      const prefix = Buffer.alloc(12);
+      prefix.writeBigUInt64BE(BigInt(sequence));
+      prefix.writeUInt32BE(1, 8);
+      frame(kind, Buffer.concat([prefix, Buffer.from(data)]));
+    };
+    const outgoing = new Writable({
+      write(bytes: Buffer, _encoding, done) {
+        const kind = String.fromCharCode(bytes[0]!);
+        if (kind === 'q') {
+          const { id, argv } = JSON.parse(bytes.subarray(5).toString());
+          if (argv[0] === '/bin/sh') {
+            frame('r', Buffer.from(JSON.stringify({ id, ok: true, value: { stream: 1 } })));
+            streamFrame('O', 1, '/runtime/node\n');
+            streamFrame('X', 2, JSON.stringify({ code: 0, signal: null }));
+          } else if (stage === 'starting') {
+            reachedWorker.resolve(argv[0]);
+          } else {
+            frame('r', Buffer.from(JSON.stringify({ id, ok: true, value: { stream: 2 } })));
+          }
+        } else if (kind === 'I' && bytes.readUInt32BE(5) === 2) {
+          reachedWorker.resolve(JSON.parse(bytes.subarray(9).toString()).type);
+        }
+        done();
+      },
+    });
+    const channel = Duplex.from({ readable: incoming, writable: outgoing });
+    const root = '/work/project';
+    const source = createHolderWorkspaceSource({
+      id: 'target:code', rootPath: root, holder: openSessionHolderWorkspaceChannel(channel), helperPath: '/holder/helper',
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store, codeModePlacement: 'sandbox', codeModeWorkspaceSource: source,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: root, checkoutRootPath: root } }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+    });
+    const runId = 'sandbox-code-worker';
+    const running = coordinator.run({
+      runId, inputs: {}, executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+      definition: {
+        version: 1, inputs: [], defaults: { agentTarget },
+        blocks: [{ kind: 'code', id: 'check', input: [], code: 'return { checked: true };' }],
+      },
+    });
+    try {
+      expect(await Promise.race([reachedWorker.promise, running])).toBe(stage === 'starting' ? '/runtime/node' : 'start');
+      channel.destroy();
+      await expect(running).resolves.toMatchObject({ reason: 'agent_cli_target_unavailable' });
+      const step = store.readCurrent({ runId, blockId: 'check', scope: [], memberOrdinal: '0' });
+      expect(step).toMatchObject({ lifecycle: 'failed', reason: 'agent_cli_target_unavailable' });
+      expect(step?.failureCause?.phase).toBeUndefined();
+    } finally {
+      channel.destroy();
+      await running.catch(() => undefined);
+    }
+  });
+
   it('P1-6: honors executionSeed (Test step / Pin output) and reports onInvocationSettled for code and finish blocks', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const settledInvocations: Array<{ blockId: string; blockKind?: string; lifecycle: string }> = [];
@@ -1041,6 +1323,290 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
     expect(failed.state).toBe('failed');
     expect(failedSettled).toEqual([{ blockId: 'boom', lifecycle: 'failed' }]);
+  });
+
+  it.each(['optional input', 'optional Code output', 'required Code output'] as const)(
+    'handles an omitted %s on a saved Workflow schedule', async (reference) => {
+      const triggerId = AutomationTriggerIdSchema.parse('7dc5735c-2924-4a63-ae9a-bd025ab40fdd');
+      const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
+      const automationId = 'head-check-schedule';
+      const workspace = { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1,
+        inputs: [{ name: 'head', valueType: 'string', required: false },
+          { name: 'scheduledFor', valueType: 'number', required: true }],
+        observationFingerprint: reference === 'optional input'
+          ? { kind: 'input', name: 'head' }
+          : { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } },
+              path: ['head'], ...(reference === 'optional Code output' ? { optional: true } : {}) },
+        blocks: [
+          { kind: 'code', id: 'check', input: [{ kind: 'input', name: 'scheduledFor' }],
+            code: 'return input === 2000 ? {} : { head: "a" };' },
+          { kind: 'code', id: 'body', input: [], code: 'return { ran: true };' },
+        ],
+      };
+      let lastReading: JsonValue | undefined;
+      const runOccurrence = async (scheduledFor: number) => {
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
+        const cause = { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
+          occurredAt: scheduledFor, evidence: { scheduledFor } } as const;
+        const evidence = resolveAutomationWorkflowOccurrenceSeed({ automationId, cause, openedEvidence: null });
+        const inputs = bindAutomationWorkflowInputs({ definition, evidence,
+          ...(scheduledFor === 2000 ? {} : { constants: { head: 'a' } }) });
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+          context: { source: { kind: 'automation', automationId, definitionId: 'head-check',
+            revision: workflowRevision, savedBy: null }, inputs, machineId: workspace.machineId,
+            executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+            authorization: { principal: { kind: 'host' } } },
+          effects: { resolveTargetAvailability: async () => true },
+          admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        const store = createInMemoryWorkflowCoordinatorStore();
+        const coordinator = createTestWorkflowCoordinator({
+          store,
+          resolveWorkspace: async () => ({ ok: true, workspace }),
+          executeStep: async () => { throw new Error('Expected only Code steps'); },
+        });
+        const result = await coordinator.run({ ...accepted.snapshot, runId: occurrenceKey,
+          automationCause: cause, workflowRevision, reserveObservation: async reading => reading !== lastReading });
+        if (result.state === 'succeeded' && result.observationFingerprint !== undefined) {
+          lastReading = result.observationFingerprint;
+        }
+        return { result, body: store.list().find(row => row.blockId === 'body') };
+      };
+
+      expect(await runOccurrence(1000)).toMatchObject({
+        result: { state: 'succeeded', observationFingerprint: 'a' }, body: { lifecycle: 'completed', result: { ran: true } },
+      });
+      const omitted = await runOccurrence(2000);
+      if (reference === 'required Code output') {
+        expect(omitted.result).toMatchObject({ state: 'failed', reason: 'invalid_reference_scope' });
+        expect(omitted.body).toBeUndefined();
+      } else {
+        expect(omitted).toMatchObject({ result: { state: 'succeeded' }, body: { lifecycle: 'completed', result: { ran: true } } });
+        expect(omitted.result).not.toHaveProperty('observationFingerprint');
+      }
+      expect(await runOccurrence(3000)).toMatchObject({ result: { state: 'skipped', skippedReason: 'unchanged' } });
+    },
+  );
+
+  it.each(['east', 'checks'] as const)('quiets unchanged occurrences before follow-up for parallel observation %s', async (producerId) => {
+    const triggerId = AutomationTriggerIdSchema.parse('7dc5735c-2924-4a63-ae9a-bd025ab40fdd');
+    const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const step = (id: string) => ({
+      kind: 'step' as const, id, document: { text: id, references: [], attachments: [] },
+      input: [], result: { kind: 'text' as const },
+    });
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: { agentTarget },
+      observationFingerprint: { kind: 'result', producer: { blockId: producerId, scope: { kind: 'current' } }, path: [] },
+      blocks: [
+        { kind: 'parallel', id: 'checks', failurePolicy: 'collect_outcomes', branches: [
+          { id: 'east', blocks: [step('inspect')] },
+          { id: 'west', blocks: [step('scan')] },
+        ] },
+        { ...step('follow-up'), input: [
+          { kind: 'result', producer: { blockId: 'east', scope: { kind: 'current' } }, path: ['inspect'] },
+        ] },
+        { kind: 'parallel', id: 'later', failurePolicy: 'collect_outcomes', branches: [
+          { id: 'optional-publish', blocks: [step('publish')] },
+        ] },
+      ],
+    };
+    let lastReading: JsonValue | undefined;
+    const runOccurrence = async (scheduledFor: number, eastReading: string, interruptAt?: 1 | 3, westUnavailable = false) => {
+      const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
+      const cause = { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
+        occurredAt: scheduledFor, evidence: { scheduledFor } } as const;
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'automation', automationId: 'branch-check', definitionId: 'check-branches',
+          revision: workflowRevision, savedBy: null }, inputs: {}, machineId: workspace.machineId,
+          executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+          authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true },
+        admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const readings: JsonValue[] = [];
+      const started: string[] = [];
+      const run = (withInterruption = false) => createTestWorkflowCoordinator({
+        store: withInterruption ? { ...store, commitFrontier: async (frontier) => {
+          await store.commitFrontier(frontier);
+          if (frontier.nextBlockOrdinal === interruptAt) throw new WorkflowRuntimeInterruption();
+        } } : store,
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async ({ step, input, beforeInputAdmission }) => {
+          await beforeInputAdmission();
+          started.push(step.id);
+          if (step.id === 'scan' && westUnavailable) return { kind: 'failed', code: 'source_unavailable' };
+          if (step.id === 'publish' && interruptAt === 3) return { kind: 'failed', code: 'publication_unavailable' };
+          const result = step.id === 'inspect' ? eastReading : step.id === 'scan' ? 'west-reading' : String(input.values[0]);
+          return { kind: 'completed', result };
+        },
+      }).run({ ...accepted.snapshot, runId: occurrenceKey, automationCause: cause, workflowRevision,
+        reserveObservation: async reading => {
+          readings.push(reading);
+          return !sameStrictJsonValue(reading, lastReading);
+        },
+      });
+
+      if (interruptAt !== undefined) {
+        await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        if (interruptAt === 1) expect(readings).toEqual([]);
+      }
+      const result = await run();
+      if (result.state === 'succeeded' && result.observationFingerprint !== undefined) lastReading = result.observationFingerprint;
+      return { result, readings, started: started.sort(), followup: store.list().find(row => row.blockId === 'follow-up'),
+        scan: store.list().find(row => row.blockId === 'scan') };
+    };
+
+    const first = await runOccurrence(1000, 'original');
+    expect(first.result).toMatchObject({ state: 'succeeded' });
+    expect(first.followup).toMatchObject({ lifecycle: 'completed', result: 'original' });
+    for (const [scheduledFor, interrupt] of [[2000, undefined], [3000, 1]] as const) {
+      const repeat = await runOccurrence(scheduledFor, 'original', interrupt);
+      expect(repeat.result).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+      expect(repeat.readings).toEqual([first.result.observationFingerprint]);
+      expect(repeat.started).toEqual(['inspect', 'scan']);
+      expect(repeat.followup).toBeUndefined();
+    }
+    for (const [scheduledFor, interrupt, reading] of [
+      [3500, undefined, 'original'],
+      [3600, 1, 'changed'],
+    ] as const) {
+      const partial = await runOccurrence(scheduledFor, reading, interrupt, true);
+      expect(partial.result).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+      expect(partial.result).not.toHaveProperty('observationFingerprint');
+      expect(partial.readings).toEqual([]);
+      expect(partial.scan).toMatchObject({ lifecycle: 'failed', reason: 'source_unavailable' });
+      expect(partial.followup).toMatchObject({ lifecycle: 'completed', result: reading });
+    }
+    const reclaimedAfterPublicationFailure = await runOccurrence(3800, 'fresh reading', 3);
+    expect(reclaimedAfterPublicationFailure.result).toMatchObject({
+      state: 'succeeded', completedWithFailures: true, observationFingerprint: expect.anything(),
+    });
+    const changed = await runOccurrence(4000, 'changed');
+    expect(changed.result).toMatchObject({ state: 'succeeded' });
+    expect(changed.readings).toEqual([changed.result.observationFingerprint]);
+    expect(changed.result.observationFingerprint).not.toEqual(first.result.observationFingerprint);
+    expect(changed.followup).toMatchObject({ lifecycle: 'completed', result: 'changed' });
+  });
+
+  it.each(['fresh', 'reclaimed'] as const)('compares a workspace observation after its producer (%s)', async (mode) => {
+    const workspace = { machineId: 'machine-1', directory: '/worktrees/review/subdir', checkoutRootPath: '/worktrees/review' };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'workspace', producer: { blockId: 'prepare', scope: { kind: 'current' } }, field: 'directory' },
+      blocks: ['prepare', 'review'].map(id => ({
+        kind: 'step', id, document: { text: id, references: [], attachments: [] },
+        input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } },
+      })),
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const calls: string[] = [];
+    let interrupt = mode === 'reclaimed';
+    const coordinator = createTestWorkflowCoordinator({
+      store: { ...store, commitFrontier: async (frontier) => {
+        await store.commitFrontier(frontier);
+        if (interrupt && frontier.nextBlockOrdinal === 1) {
+          interrupt = false;
+          throw new WorkflowRuntimeInterruption();
+        }
+      } },
+      resolveWorkspace: async () => ({ ok: true, workspace, publishWithAdmission: true }),
+      executeStep: async ({ step, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        calls.push(step.id);
+        return { kind: 'completed', result: 'done' };
+      },
+    });
+    const run = () => coordinator.run({
+      runId: 'workspace-observation', definition, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+      reserveObservation: async fingerprint => {
+        expect(fingerprint).toBe(workspace.directory);
+        calls.push('compare');
+        return mode === 'fresh';
+      },
+    });
+
+    if (mode === 'reclaimed') {
+      await expect(run()).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      expect(calls).toEqual(['prepare']);
+      await expect(run()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+      expect(calls).toEqual(['prepare', 'compare']);
+    } else {
+      await expect(run()).resolves.toMatchObject({ state: 'succeeded', observationFingerprint: workspace.directory });
+      expect(calls).toEqual(['prepare', 'compare', 'review']);
+    }
+  });
+
+  it.each(['fresh', 'reclaimed', 'result index'] as const)('compares a completed for-each item fingerprint before downstream work (%s)', async (mode) => {
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const dynamicIndex = mode === 'result index';
+    const index = dynamicIndex
+      ? { kind: 'result', producer: { blockId: 'selection', scope: { kind: 'current' } }, path: [] }
+      : { kind: 'literal', value: 1 };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'result', path: [],
+        producer: { blockId: 'check', scope: { kind: 'item', loopBlockId: 'checks', index } } },
+      blocks: [
+        { kind: 'loop', id: 'checks',
+          repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+            items: { kind: 'literal', value: ['first', 'second'] } },
+          body: [{ kind: 'step', id: 'check', document: { text: 'Read observation', references: [], attachments: [] },
+            input: [{ kind: 'item', field: 'value' }], result: { kind: 'text' } }] },
+        ...(dynamicIndex ? [
+          { kind: 'step', id: 'selection', document: { text: 'Select which reading', references: [], attachments: [] },
+            input: [], result: { kind: 'json', schema: { type: 'number' } } },
+        ] : []),
+        { kind: 'step', id: 'follow-up', document: { text: 'Use new reading', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+      ],
+    });
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const steps: string[] = [];
+    const readings: JsonValue[] = [];
+    const base = {
+      resolveWorkspace: async () => ({ ok: true as const, workspace }),
+      executeStep: (async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        steps.push(step.id);
+        if (step.id === 'selection') return { kind: 'completed', resultEncoding: 'typed', result: 1 };
+        return { kind: 'completed', result: String(input.values[0] ?? 'followed up') };
+      }) satisfies Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep'],
+    };
+    const run = (withInterruption = false) => createTestWorkflowCoordinator({
+      ...base,
+      store: withInterruption ? { ...store, commitFrontier: async (frontier) => {
+        await store.commitFrontier(frontier);
+        if (frontier.nextBlockOrdinal === 1) throw new WorkflowRuntimeInterruption();
+      } } : store,
+    }).run({
+      runId: 'for-each-observation', definition, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+      reserveObservation: async fingerprint => {
+        readings.push(fingerprint);
+        return fingerprint !== 'second';
+      },
+    });
+
+    if (mode === 'reclaimed') {
+      await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      expect(readings).toEqual([]);
+    }
+    await expect(run()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(readings).toEqual(['second']);
+    expect(steps).toEqual(['check', 'check', ...(dynamicIndex ? ['selection'] : [])]);
   });
 
   it('D1-R1: consumes observationFingerprint via persistent checkpoint handoff (skip unchanged, bypass, revision change, uncommitted on failure)', async () => {
@@ -1225,6 +1791,66 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(resumedAgentCalls).toEqual(['repair']);
   });
 
+  it('skips downstream work when a Code observation returns the same number', async () => {
+    const observationFingerprint = {
+      kind: 'result' as const,
+      producer: { blockId: 'check', scope: { kind: 'current' as const } },
+      path: ['fingerprint'],
+    };
+    const definition = {
+      version: 1,
+      inputs: [{ name: 'reading', valueType: 'number', required: true }],
+      defaults: { agentTarget },
+      observationFingerprint,
+      blocks: [
+        {
+          kind: 'code',
+          id: 'check',
+          code: 'return { fingerprint: input };',
+          input: [{ kind: 'input', name: 'reading' }],
+          output: {
+            kind: 'json',
+            schema: { type: 'object', required: ['fingerprint'], properties: { fingerprint: { type: 'number' } } },
+          },
+        },
+        {
+          kind: 'step',
+          id: 'downstream',
+          document: { text: 'Investigate the changed reading.', references: [], attachments: [] },
+          input: [observationFingerprint],
+          result: { kind: 'text' },
+          execution: { conversation: { kind: 'fresh' } },
+        },
+      ],
+    } satisfies WorkflowDefinitionV1;
+    const executedInputs: unknown[] = [];
+    const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
+    const run = (runId: string, reading: number, previous?: JsonValue) => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async ({ input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        executedInputs.push(input.values);
+        return { kind: 'completed', result: 'investigated' };
+      },
+    }).run({
+      runId, definition, inputs: { reading }, workflowRevision,
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+      ...(previous !== undefined ? { previousObservationFingerprint: { fingerprint: previous, workflowRevision } } : {}),
+    });
+
+    const first = await run('numeric-first', 0);
+    expect(first).toMatchObject({ state: 'succeeded', observationFingerprint: 0 });
+    expect(await run('numeric-unchanged', 0, first.observationFingerprint))
+      .toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(await run('numeric-changed', 1, first.observationFingerprint))
+      .toMatchObject({ state: 'succeeded', observationFingerprint: 1 });
+    expect(executedInputs).toEqual([[0], [1]]);
+  });
+
   it('D1-C02: binds openCodeModeMcpBroker for MCP discovery/calls, forwards frozen profile/role, and enforces command-class admission before JS launch', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const buildContextCalls: Array<Record<string, unknown>> = [];
@@ -1301,10 +1927,10 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
             kind: 'code',
             id: 'check-mcp',
             code: `
-              const found = await tools.search({ query: 'sentry' });
+              const found = await tools.search({ source: 'sentry', query: 'sentry' });
               const desc = await tools.describe({ source: 'sentry', tool: 'list_issues' });
               const res = await mcp.sentry.list_issues({ project: 'web' });
-              return { outcome: 'continue', data: { foundCount: found.mcpTools.length, descId: desc.id, count: res.count } };
+              return { outcome: 'continue', data: { foundCount: found.tools.length, descId: desc.id, count: res.count } };
             `,
             timeoutMs: 10_000,
             input: [],
@@ -1477,6 +2103,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     const store = createInMemoryWorkflowCoordinatorStore();
     const reviewsEntered: string[] = [];
     let reviewedResult: unknown;
+    let decodedReview: unknown;
     const coordinator = createTestWorkflowCoordinator({
       store,
       resolveWorkspace: async () => ({
@@ -1486,9 +2113,16 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       onReviewEntered: async ({ invocation }) => {
         reviewsEntered.push(invocation.blockId);
         reviewedResult = invocation.result;
+        if (invocation.result !== undefined) {
+          decodedReview = decodeExecutionRunResultObservation(
+            { encoding: 'typed', value: invocation.result },
+            invocation.resultContract,
+          );
+        }
         await store.commitFact({
           key: invocation.key,
           lifecycle: 'completed',
+          review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } },
           result: invocation.result,
         });
       },
@@ -1532,6 +2166,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(outcome.state).toBe('succeeded');
     expect(reviewsEntered).toEqual(['inner-code']);
     expect(reviewedResult).toEqual({ outcome: 'continue', doubled: 42 });
+    expect(decodedReview).toEqual({ ok: true, value: reviewedResult });
   });
 
   it('D3-C1-R003: routes approval-held stale attention receipts through the canonical stale mapper (skipped/stale, not failed)', async () => {
@@ -2033,6 +2668,77 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     lastAccepted = 'A';
     await expect(run('repeated-a')).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(handoffs).toEqual(['returning-a']);
+  });
+
+  it('seals an Event used only to select the observed loop item and reuses it on Run again', async () => {
+    const event = { pluginId: 'example.events', localId: 'review-requested' };
+    const position = { kind: 'trigger_event', event, path: ['position'] } as const;
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'result', path: [],
+        producer: { blockId: 'check', scope: { kind: 'item', loopBlockId: 'checks', index: position } } },
+      blocks: [
+        { kind: 'loop', id: 'checks',
+          repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+            items: { kind: 'literal', value: ['blue', 'green'] } },
+          body: [{ kind: 'step', id: 'check', document: { text: 'Read observation', references: [], attachments: [] },
+            input: [{ kind: 'item', field: 'value' }], result: { kind: 'text' } }] },
+        { kind: 'step', id: 'follow-up', document: { text: 'Use new reading', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+      ],
+    });
+    const materialization = {
+      definition,
+      context: { source: { kind: 'inline' as const }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' as const }, workspaceTarget: { project: workspace },
+        authorization: { principal: { kind: 'host' as const } } },
+      effects: { resolveTargetAvailability: async () => true },
+    };
+    const accept = async (payload: JsonValue) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: {
+        kind: 'trigger', workDepth: 0, eventOccurrence: { event, payload },
+        admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }),
+      } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      return WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    };
+    const followUps: string[] = [];
+    const run = (
+      runId: string,
+      snapshot: Awaited<ReturnType<typeof accept>>,
+      previousObservationFingerprint?: { fingerprint: JsonValue },
+      bypassObservationDedupe?: boolean,
+    ) => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        if (step.id === 'follow-up') followUps.push(step.id);
+        return { kind: 'completed', result: String(input.values[0] ?? 'reviewed') };
+      },
+    }).run({ ...snapshot, runId, previousObservationFingerprint, bypassObservationDedupe });
+
+    const original = await accept({ position: 1, unselected: 'outside the reference' });
+    await expect(run('event-item-first', original)).resolves.toMatchObject({ state: 'succeeded', observationFingerprint: 'green' });
+    expect(original.triggerEventValues).toEqual([{ event, path: ['position'], value: 1 }]);
+
+    const previous = { fingerprint: 'green' };
+    const repeated = await accept({ position: 1 });
+    await expect(run('event-item-repeat', repeated, previous)).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    const absent = await accept({ unselected: 'outside the reference' });
+    await expect(run('event-item-absent', absent, previous)).resolves.toMatchObject({ state: 'failed', reason: 'missing_reference' });
+    expect(followUps).toEqual(['follow-up']);
+
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: { kind: 'user' },
+      replay: { snapshot: original } });
+    if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+    await expect(run('event-item-replay', replay.snapshot, previous, true)).resolves.toMatchObject({
+      state: 'succeeded', observationFingerprint: 'green',
+    });
+    expect(followUps).toEqual(['follow-up', 'follow-up']);
   });
 
   it.each([true, false])('uses a root-only Event fingerprint for the selected Event (%s)', async (matching) => {

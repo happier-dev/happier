@@ -7,6 +7,7 @@ import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -81,6 +82,22 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     return id;
 }
 
+/** Bulk sign-out retains each Machine's former sign-in reference. A missing record
+ * can also be a legacy sign-in until the Account has retired those credentials. */
+export async function readEndedMachineSignInIdsInTx(
+    tx: Tx, accountId: string, legacySignInsRevoked: boolean, signInIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+    if (!legacySignInsRevoked) return new Set();
+    const ended = new Set(signInIds);
+    for (const ids of portableQueryChunks({ values: [...ended], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const recorded = await tx.accountSignIn.findMany({
+            where: { accountId, id: { in: [...ids] } }, select: { id: true },
+        });
+        for (const { id } of recorded) ended.delete(id);
+    }
+    return ended;
+}
+
 /** The other computer named by a sign-in when a person ends it. */
 export async function readSignedInOtherComputerIdInTx(tx: Tx, accountId: string, signInId: string): Promise<string | null> {
     const signIn = await tx.accountSignIn.findFirst({ where: { id: signInId, accountId, kind: { in: otherComputerSignInKinds } },
@@ -102,6 +119,20 @@ export async function ensureOtherComputerSignInInTx(tx: Tx, accountId: string, m
 export async function findOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string | null> {
     return (await tx.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: otherComputerSignInMethod(machineId) },
         select: { id: true } }))?.id ?? null;
+}
+
+/** Currentness of the exact computer sign-in the person brought back in a sealed Session grant. */
+export async function isRenewedOtherComputerSignInCurrentInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; signInId: string; expectedAccountMode: "e2ee";
+}>): Promise<boolean> {
+    const signIn = await tx.accountSignIn.findFirst({
+        where: { id: input.signInId, accountId: input.accountId, kind: "terminal", method: otherComputerSignInMethod(input.machineId) },
+        select: { account: { select: { tokenEpoch: true, status: true, encryptionMode: true } } },
+    });
+    // The guest published this grant under the epoch of this row. An epoch change deletes the row.
+    return signIn !== null && isSignedCredentialRecordCurrent({
+        tokenEpoch: signIn.account.tokenEpoch, expectedAccountMode: input.expectedAccountMode,
+    }, signIn.account);
 }
 
 /** Whether that sign-in, made for work that began at `workBeganAt`, still stands. One made later belongs to later work. */

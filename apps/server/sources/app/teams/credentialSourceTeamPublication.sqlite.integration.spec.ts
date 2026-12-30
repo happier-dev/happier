@@ -17,6 +17,7 @@ import {
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 
 import { createTeamDirectActionMaterialFixture } from './credentials/directActionMaterial.testkit';
+import { serializeTeamCredentialAllowedRoutes } from './credentials/resourceDeliveryRead';
 import { TEAM_CHANGE_ENTITY_ID } from './teamChanges';
 
 type FeedRow = Readonly<{
@@ -202,6 +203,64 @@ describe('Connected Account source writes and Team publication (SQLite integrati
       shared.serviceRow(shared.recipient.id, true),
       shared.serviceRow(shared.custodian.id, true),
     ]);
+  });
+
+  it('wakes standalone direct grants on rotation and all standalone grants on a source status change', async () => {
+    const fixture = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered' });
+    const directRecipient = fixture.recipient;
+    const brokerRecipient = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
+    await db.account.create({
+      data: { encryptionMode: 'plain', publicKey: null, homeRole: 'admin' },
+    });
+    // Keep the live credential and its broker, but put the shared offer outside any Team.
+    await db.team.delete({ where: { id: fixture.team.id } });
+    await db.teamCredentialResource.create({
+      data: {
+        teamId: null,
+        custodianAccountId: fixture.custodian.id,
+        displayName: fixture.resource.displayName,
+        disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ['brokered', 'direct'] } }),
+        sessionUsePolicy: 'personal_allowed',
+        sourceBindingJson: fixture.resource.sourceBindingJson,
+        brokerMachineId: fixture.resource.brokerMachineId,
+        accountGrants: {
+          create: [
+            { accountId: directRecipient.id, deliveryMode: serializeTeamCredentialAllowedRoutes(['direct']) },
+            { accountId: brokerRecipient.id, deliveryMode: serializeTeamCredentialAllowedRoutes(['brokered']) },
+          ],
+        },
+      },
+    });
+    const sharedSourceWake = (accountId: string) => {
+      const service = accountId === fixture.custodian.id ? fixture.sourceAccount.service : undefined;
+      const { kind, entityId } = buildConnectedServicesAccountChangeV1(service, { sharedSource: true });
+      return { accountId, kind, entityId };
+    };
+
+    const beforeRotation = await readFeed();
+    const rotated = await fixture.renewPrimary();
+    const afterRotation = await readFeed();
+    expect(changedRows(beforeRotation, afterRotation)).toEqual(expect.arrayContaining([
+      sharedSourceWake(fixture.custodian.id),
+      sharedSourceWake(directRecipient.id),
+    ]));
+    expect(changedRows(beforeRotation, afterRotation)).toHaveLength(2);
+
+    const written = await mutateQualifiedConnectedServiceCredentialHealth({
+      accountId: fixture.custodian.id,
+      ref: fixture.sourceAccount,
+      health: { v: 1, status: 'needs_reauth', reconnectRequired: true },
+      expectedCredentialRevision: rotated.credentialRevision,
+      expectedConfigurationRevision: null,
+    });
+    expect(written.status).toBe('written');
+    const statusWakes = changedRows(afterRotation, await readFeed());
+    expect(statusWakes).toEqual(expect.arrayContaining([
+      sharedSourceWake(fixture.custodian.id),
+      sharedSourceWake(directRecipient.id),
+      sharedSourceWake(brokerRecipient.id),
+    ]));
+    expect(statusWakes).toHaveLength(3);
   });
 
   it('wakes the Team when the source credential is deleted', async () => {

@@ -3,8 +3,8 @@ import type {
   DatabaseDescriptorV1,
   DatabaseTargetV1,
   DatabaseTargetsListInputV1,
-  DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
+import type { PluginUiNewSessionPlacementV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ReactNode } from 'react';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import type { HostDatabaseActivityResource, HostDatabaseLastLook } from '../databaseWorkbench/index.js';
@@ -20,8 +20,10 @@ type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'envi
 export type HostDatabaseWorkbench = Readonly<{
   /** The addressed Window's same-page Back location, whether or not its chrome draws a Back control. */
   readBackLocation?: () => string | undefined;
+  /** The computer the host selected to serve the addressed page. */
+  pageMachineId?: string;
   /** The SQLite file selected in this same-realm Workspace Files mount. */
-  openableSqliteTarget?: DatabaseWorktreeTargetV1;
+  openableSqliteTarget?: Extract<DatabaseTargetV1, { kind: 'worktree' | 'session_file' }>;
   /**
    * The Services Start Action for the stopped dev server a worktree database comes from (the same Action an agent
    * calls). The database page shows it when the database refuses with `database_service_stopped`.
@@ -44,6 +46,9 @@ export type HostDatabaseWorkbench = Readonly<{
   }>): HostDatabaseActivityResource<T>;
   /** Scope is the mounted viewer's explicit Home/Account, never the focused tab. */
   lastLook(scope: Readonly<{ serverId: string; accountId: string }>, target: DatabaseTargetV1): HostDatabaseLastLook;
+  /** The already-known Project checkout for the Environment's source. */
+  readEnvironmentProjectPlacement?(environment: DeploymentDatabaseTarget['environment']):
+    (Extract<PluginUiNewSessionPlacementV1, { kind: 'exactTarget' }> & { directory: string }) | undefined;
   /** Revalidate the selected database's access on its Environment's Home wake. */
   renderEnvironmentAccessObserver?(input: Readonly<{
     target: DeploymentDatabaseTarget;

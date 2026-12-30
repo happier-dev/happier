@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // Preparation imports authored SDK TypeScript, as the source child does.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -134,6 +133,71 @@ test('Metro imports every hosted file as opaque bytes at its original guest path
     assert.deepEqual(await readFile(asset), bytes);
   }
   await generateBundledPluginUiArtifacts({ ...options, mode: 'check' });
+});
+
+test('Metro packages hosted page bytes on web and keeps their pinned declaration on iOS, Android and Tauri', async t => {
+  const fixture = await createFixture();
+  t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
+  const plugin = join(fixture.repoRoot, 'packages/plugins/fixture');
+  const packagePath = join(plugin, 'package.json');
+  const pkg = JSON.parse(await readFile(packagePath, 'utf8'));
+  pkg.happierPluginUi = { browserOnlyArtifacts: ['engine'] };
+  await writeFile(packagePath, JSON.stringify(pkg));
+
+  const manifestPath = join(plugin, '.happier-plugin/plugin.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  manifest.contributes.ui.renderers.push({ id: 'editor', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'engine' } });
+  Object.assign(manifest.contributes.ui.views[0], { renderer: 'editor', fallbackRenderers: ['fixture'] });
+  await writeFile(manifestPath, JSON.stringify(manifest));
+
+  const graphPath = join(fixture.artifactRoot, 'ui-artifacts.json');
+  const graph = JSON.parse(await readFile(graphPath, 'utf8'));
+  for (const artifactId of ['engine', 'other-hosted']) {
+    const entry = 'hosted-web/' + artifactId + '/index.html';
+    const bytes = Buffer.from('<title>' + artifactId + '</title>');
+    const file = join(fixture.artifactRoot, entry);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+    graph.entries.push({
+      artifactId, tier: 'hostedWeb', entry, builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+      digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
+      files: [{ relativePath: entry, byteSize: bytes.length, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
+    });
+  }
+  await writeFile(graphPath, JSON.stringify(graph));
+  const { outputPath } = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, publicationMode: 'artifact' });
+  const retainedPath = join(fixture.repoRoot, 'retained/inventory.js');
+  assert.equal(await retainBundledPluginUiArtifactsInventory({ inventoryPath: outputPath, outputPath: retainedPath }), true);
+
+  const inspect = async path => {
+    const exports = readEmittedPluginUiInventory(await readFile(path, 'utf8'), path => path);
+    const [declaration] = exports.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+    const placement = Object.values(declaration.entriesById).find(entry => entry.contributionKind === 'surfacePlacement');
+    return { artifacts: Array.from(exports.BUNDLED_PLUGIN_UI_APP_ARTIFACTS, entry => entry.artifactId).sort(),
+      renderer: placement.binding.renderer.localId };
+  };
+  assert.deepEqual(await inspect(retainedPath), { artifacts: ['engine', 'fixture-card', 'other-hosted'], renderer: 'editor' });
+  const dependency = './generatedBundledPluginUiArtifacts';
+  const originModulePath = join(packageRoot, 'sources/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader.ts');
+  for (const [platform, desktop] of [['ios', false], ['android', false], ['web', true]]) {
+    await t.test(desktop ? 'Tauri' : platform, async subtest => {
+      withPatchedProcessEnv(subtest, { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: retainedPath,
+        HAPPIER_UI_TAURI_EXPORT: desktop ? '1' : undefined });
+      delete require.cache[metroConfigPath];
+      const config = require(metroConfigPath);
+      subtest.after(() => { delete require.cache[metroConfigPath]; });
+      const { filePath } = config.resolver.resolveRequest({ originModulePath }, dependency, platform);
+      assert.deepEqual(await inspect(filePath), { artifacts: ['engine', 'fixture-card', 'other-hosted'], renderer: 'editor' });
+      const source = await readFile(filePath, 'utf8');
+      const inventory = readEmittedPluginUiInventory(source, path => path).BUNDLED_PLUGIN_UI_APP_ARTIFACTS;
+      const engine = inventory.find(entry => entry.artifactId === 'engine');
+      const graphEntry = graph.entries.find(entry => entry.artifactId === 'engine');
+      assert.equal(engine.pinToApp, true);
+      assert.deepEqual(JSON.parse(JSON.stringify(engine.artifactGraph)), graphEntry);
+      assert.equal(engine.files.length, 0);
+      assert.doesNotMatch(source, /require\([^\n]*\/engine\/index\.html/);
+    });
+  }
 });
 
 test('Cold Home publishes Design navigation and defers Action and declaration bodies until demand', async t => {

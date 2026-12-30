@@ -89,7 +89,7 @@ describe('databaseFindings SQL batching cost contract', () => {
                 partition,
                 traceIds: [traceId],
                 selectSubjects(trace) {
-                    return new Map(trace.repeatedQueries.map(repetition => [repetition, subject]));
+                    return new Map(trace.repeatedQueries.map(repetition => [repetition, { subject }]));
                 },
             };
             const markerReads = () => fixture.statements.filter(sql => sql.includes('FROM captureDatabaseFindings'));

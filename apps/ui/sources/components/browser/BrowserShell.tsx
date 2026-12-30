@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { Animated, Platform, View, type GestureResponderEvent } from 'react-native';
+import { useHappierPrecisePrimaryPointer, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
     BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
@@ -21,6 +21,9 @@ import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v
 import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 
 import { BrowserLaunchpad } from '@/components/browser/launchpad';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { usePaneAnimatedPresence } from '@/components/ui/panels/motion/usePaneAnimatedPresence';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useMountedDetailsTabCloser } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { useClaimedStackHeaderActions, useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { resolveAgentBrowserPrerequisite } from '@/components/browser/launchpad/BrowserLaunchpad';
@@ -32,14 +35,14 @@ import type {
     BrowserViewLifecycleSignal,
     BrowserViewLifecycleTarget,
 } from '@/sync/domains/browser/control';
-import type { ImageAnnotator } from '@/components/ui/media/annotation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     BrowserAnnotatorBar,
     BrowserAnnotatorMount,
     BrowserAnnotatorPendingGlyph,
     BrowserAnnotatorStage,
     useBrowserAnnotatorSession,
-    useBrowserAnnotatorStageControl,
+    useBrowserAnnotatorHost,
 } from '@/components/browser/annotation/BrowserAnnotator';
 import {
     useBrowserAnnotationController,
@@ -82,6 +85,7 @@ import type { BrowserSurfaceLifecycleState } from './surfaces/browserSurfaceLife
 import { BrowserUrlField, type BrowserUrlFieldHandle } from './BrowserUrlField';
 import { useBrowserKeyboardShortcuts } from './useBrowserKeyboardShortcuts';
 import { BrowserLoadProgressBar } from './BrowserLoadProgressBar';
+import type { ReadBrowserAutomationTimeline } from './diagnostics/BrowserAutomationTimelinePanel';
 import {
     BrowserDiagnosticsDrawer,
     type BrowserDiagnosticsDrawerHandle,
@@ -94,12 +98,26 @@ import {
     SecurityOriginIndicator,
 } from './toolbar';
 import { useBrowserToolbarOverflowItems } from './toolbar/useBrowserToolbarOverflowItems';
+import type { BrowserPluginPanelToggle } from './surfaces/BrowserPluginSurfacePlacements';
 import { useBrowserPluginActions } from './useBrowserPluginActions';
 import { BROWSER_CHROME_WIDTH, BROWSER_PAGE_BASIS, resolveBrowserChromeControlMetrics, useBrowserChromeDensity } from './browserChromeDensity';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import {
+    CLEARED_SESSION_COCKPIT_BOTTOM_CHROME,
+    SessionCockpitBottomChromeProvider,
+    useSessionCockpitBottomChrome,
+    useSessionCockpitPageBottomClearance,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { createPageEditorSlot, PageEditorBelow, PageEditorChrome, PageEditorMount, PageEditorOverPage, PageEditorSide, type PageEditorHandle } from './pageEditor/PageEditorHost';
+import { PAGE_EDITOR_PANEL_WIDTH_PX } from './pageEditor/PageEditorPanel';
+import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorMode } from './pageEditor/usePageEditorHost';
+import { usePageEditorRuntime } from './pageEditor/usePageEditorRuntime';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { BrowserStatusBar } from './BrowserStatusBar';
+import { BrowserHoveredLinkText } from './BrowserHoveredLinkText';
 import { BrowserToolbar } from './BrowserToolbar';
 import type { BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/input/v1';
 import { BrowserViewportPicker, browserViewportChoices, selectedBrowserViewportChoiceId } from './BrowserViewportPicker';
@@ -158,6 +176,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         overflow: 'hidden',
     },
+    // Its own paper continues under the floating bars, below the page controls or the annotator.
+    clearedRoot: { backgroundColor: theme.colors.surface.base },
     // One quiet row that recedes (lab `browser` Q): plain navigation glyphs, the address capsule with
     // its trust glyph inside, Mark up, Attach page and `⋯`. It never wraps; a running recording docks
     // here as a capsule and leaves when it stops, so nothing ever adds a second row.
@@ -196,10 +216,29 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         overflow: 'hidden',
     },
+    desktopLinkLine: {
+        minHeight: 24,
+        justifyContent: 'center',
+        paddingHorizontal: theme.space.s8,
+        backgroundColor: theme.colors.surface.base,
+    },
+    // While somebody changes the page, its controls stand beside it.
+    viewHostEditing: { paddingRight: PAGE_EDITOR_PANEL_WIDTH_PX },
     pageContent: {
         flex: 1,
         minHeight: 0,
         overflow: 'hidden',
+    },
+    launchpad: {
+        flex: 1,
+        minHeight: 0,
+    },
+    launchpadLeaving: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
     },
     // Phone (lab `browser` Qp): the host capsule alone at the top, no rule under it — the page begins
     // where the capsule's breathing room ends.
@@ -249,7 +288,6 @@ export type BrowserShellRecordingState = Readonly<{
     recordingCapabilities: BrowserRecordingCapabilities;
     enabled?: boolean;
     policyState?: BrowserRecordingPolicyStateV1;
-    nowMs?: () => number;
     onStartRecording?: (request: BrowserRecordingStartControlRequest) => void;
     onStopRecording?: (recording: BrowserRecordingSessionV1) => void;
     onCancelRecording?: (recording: BrowserRecordingSessionV1) => void;
@@ -326,18 +364,21 @@ export function BrowserShell(props: Readonly<{
     viewId?: string | null;
     platform: BrowserPlatformV1;
     state: BrowserControlState;
+    accountScope?: ServerAccountScope | null;
     interactionEnabled?: boolean;
     onCommand: (command: BrowserCommandV1) => void | Promise<ActionExecuteResult>;
     onCheckAgain?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => Promise<ActionExecuteResult>;
+    readAutomationTimeline?: ReadBrowserAutomationTimeline;
     /** Allow the managed browser's sandbox on the Session's Machine; null when the person declined. */
     onAllowBrowserSandbox?: () => Promise<BrowserSandboxInstallOutcome | null>;
     onOpenInSystemBrowser?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => void | Promise<ActionExecuteResult>;
+    onTryApp?: (address: string) => void;
     /** Opens the sign-in import for the managed profile in view; absent where the host has no Machine for it. */
     onImportLogins?: (view: Readonly<{ browserSessionId: string; viewId: string; profileId: string; profileName: string | null }>) => void;
     onOpenDevtools?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => void | Promise<ActionExecuteResult>;
     /**
      * B-2 cause-2: a sink the in-app render engines call to feed their page-load lifecycle
-     * (iframe `onLoad`/`onError`, RN `onLoadStart`/`onLoadEnd`/`onError`, desktop `publishPageInfo`)
+     * (iframe `onLoad`/`onError`, RN `onLoadStart`/`onLoad`/`onError`, desktop `publishPageInfo`)
      * back to the control reducer so a URL-bearing open transitions `loading → ready/failed`. The
      * state owner (`BrowserSurfaceHost`) supplies it; when absent, engines simply report nothing.
      */
@@ -366,6 +407,7 @@ export function BrowserShell(props: Readonly<{
     allowExternalUrlBrowsing?: boolean;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     openExternalAvailability?: BrowserOpenExternalAvailability;
     pluginUiProjection?: PluginUiProjectionModel | null;
     pluginUiInteractionEnabled?: boolean;
@@ -385,6 +427,8 @@ export function BrowserShell(props: Readonly<{
     streamedBrowserRuntime?: BrowserStreamedSurfaceRuntime | null;
     browserContext?: BrowserShellContextState | null;
     browserDiagnostics?: BrowserShellDiagnosticsState | null;
+    /** Whose Account this Browser acts for. Changing a page is offered only with one. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     navigationBridge?: BrowserDiagnosticsEngineBridgeConfig | null;
     browserAutomation?: BrowserShellAutomationState | null;
     /** Mounted transport availability only; command admission remains Action-owned. */
@@ -417,6 +461,7 @@ export function BrowserShell(props: Readonly<{
      * short-pane yielding with the page and the drawer body.
      */
     panels?: React.ReactNode;
+    pluginPanelToggles?: readonly BrowserPluginPanelToggle[];
     nowMs?: () => number;
     testID?: string;
 }>): React.ReactElement {
@@ -425,8 +470,10 @@ export function BrowserShell(props: Readonly<{
     // Measured CONTAINER width, not the window: the same shell renders into a ~380px session panel
     // and a 2560px window on one machine, and only the container knows which.
     const chromeDensity = useBrowserChromeDensity();
-    // 0 unless the session cockpit floats over this screen without reserving its height itself.
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    const phone = chromeDensity.density === 'phone';
+    // What the shell floats over this screen (the tab bar and the Voice bar); 0 when nothing does.
+    const bottomClearance = useSessionCockpitPageBottomClearance();
+    const bottomChrome = useSessionCockpitBottomChrome();
     // Where a streamed page is drawn (it is letterboxed): the agent cursor maps its target into it.
     // Reported by the streamed target only when the fit changes (a new connection or a resize).
     const [streamedPageRect, setStreamedPageRect] = React.useState<BrowserStreamedPageRect | null>(null);
@@ -458,6 +505,13 @@ export function BrowserShell(props: Readonly<{
     });
     const showLaunchpad = !activeView;
     const streamedChrome = useBrowserStreamedChrome(props.streamedBrowserRuntime ?? null);
+    const pageIdentity = activeView ? JSON.stringify([activeView.browserSessionId, activeViewNavigationKey]) : null;
+    const [guestHover, setGuestHover] = React.useState<{ pageIdentity: string | null; destination: string } | null>(null);
+    const onGuestHover = React.useCallback((destination: string | null) => {
+        setGuestHover(previous => destination === null ? null
+            : previous?.pageIdentity === pageIdentity && previous.destination === destination
+                ? previous : { pageIdentity, destination });
+    }, [pageIdentity]);
     // Every command says which screen it comes from: whoever types an address or presses Back has the page.
     const viewerId = streamedChrome?.viewerId;
     const onShellCommand = props.onCommand;
@@ -554,18 +608,41 @@ export function BrowserShell(props: Readonly<{
         desktopWebViewAvailability: props.desktopWebViewAvailability,
     });
 
-    const annotatorSession = useBrowserAnnotatorSession(annotation);
-    const [annotator, setAnnotator] = React.useState<ImageAnnotator | null>(null);
-    const annotatorControl = useBrowserAnnotatorStageControl({ annotator, session: annotatorSession });
+    const annotatorSession = useBrowserAnnotatorSession(annotation, props.accountScope ?? props.browserContext?.accountScope ?? null, activeView);
+    const { annotator, onAnnotator, control: annotatorControl } = useBrowserAnnotatorHost(annotatorSession, streamedPageRect);
     const annotating = annotator !== null && annotatorSession !== null;
+
+    // Changing a page is another way to use the Browser, like marking it up: only one of the two is on.
+    const [pageEditorSlot] = React.useState(createPageEditorSlot);
+    const pageEditorRef = React.useRef<PageEditorHandle>(null);
+    const [pageEditorMode, setPageEditorMode] = React.useState<PageEditorMode | null>(null);
+    // While the person only looks at a change, the page stays the ordinary page under their pointer.
+    const editingPage = pageEditorMode !== null, workingOnPage = editingPage && pageEditorMode !== 'look';
+    const onEditingPage = React.useCallback((mode: PageEditorMode | null) => {
+        setPageEditorMode(mode);
+        if (mode && mode !== 'look') setGuestHover(null);
+    }, []);
+    // The press carries whether the person types on the page and whether the pointer is over it.
+    const pressPage = React.useMemo(() => Object.defineProperties((point: Parameters<PageEditorPress>[0]) => pageEditorRef.current?.press(point), {
+        writing: { get: () => pageEditorRef.current?.press.writing === true },
+        pointer: { value: (inside: boolean) => pageEditorRef.current?.press.pointer?.(inside) },
+    }) as PageEditorPress, []);
+    const deploymentsEnabled = useFeatureEnabled('deployments');
+    const { accountLifetime: pageEditorLifetime = null } = props;
+    const pageEditorView = deploymentsEnabled && pageEditorLifetime && !annotating && activeView && isDaemonAuthoritativeBrowserView(activeView) ? activeView : null;
+    const pageEditorRuntime = usePageEditorRuntime({
+        view: pageEditorView, lifetime: pageEditorLifetime, browserDiagnostics, browserContext: props.browserContext ?? null,
+        viewport: streamedChrome?.viewport ?? null, compact: phone,
+    });
 
     const recordingModel = props.browserRecording ?? null;
     const onRecordingViewAttached = recordingModel?.onViewAttached;
-    const recordingBrowserSessionId = activeView?.browserSessionId;
-    const recordingViewId = activeView?.viewId;
+    const simulatorView = activeView?.target.kind === 'simulatorPreview';
+    const recordingBrowserSessionId = simulatorView ? undefined : activeView?.browserSessionId;
+    const recordingViewId = simulatorView ? undefined : activeView?.viewId;
     // The view's own stream says when an Agent or another screen starts or ends a recording; that is when to read again.
     const reportedRecording = activeView?.activeRecording;
-    usePresentAutomaticRecordingFailure(activeView?.recordingFailure);
+    usePresentAutomaticRecordingFailure(simulatorView ? undefined : activeView?.recordingFailure);
     const reportedRecordingKey = reportedRecording ? `${reportedRecording.recordingId}:${reportedRecording.status}` : null;
     React.useEffect(() => {
         if (recordingBrowserSessionId && recordingViewId) return onRecordingViewAttached?.({
@@ -668,6 +745,7 @@ export function BrowserShell(props: Readonly<{
         onStartRecording: recordingModel?.onStartRecording ? startRecording : undefined,
         onDiscardRecording: recordingModel?.onCancelRecording ? discardRecording : undefined,
         onOpenInYourBrowser: openInYourBrowser,
+        onTryApp: props.onTryApp,
         openInYourBrowserDisabledReason: props.openExternalAvailability?.enabled === false
             ? describeOpenInYourBrowserRefusal(props.openExternalAvailability)
             : null,
@@ -680,6 +758,7 @@ export function BrowserShell(props: Readonly<{
         onOpenDesktopDevtools: openDesktopDevtools,
         plugins,
         pluginActionsEnabled: Boolean(props.onPluginBrowserAction),
+        pluginPanelToggles: props.pluginPanelToggles,
         // The header's menu lists its rows whenever it is drawn; the toolbar's only while it is open.
         localizePluginText: toolbarOverflowOpen || paneHeaderOwnsMenu ? localizePluginText : undefined,
     });
@@ -703,6 +782,9 @@ export function BrowserShell(props: Readonly<{
     // daemon's, already in the view state.
     const agentDrivesPage = Boolean(activeView && isDaemonAuthoritativeBrowserView(activeView)
         && activeView.automationController?.controller === 'agent');
+    // Until the agent's interrupted action settles the page is not the person's yet: its tools stay out (lab K).
+    const pageHeldByAgent = agentDrivesPage || Boolean(activeView && isDaemonAuthoritativeBrowserView(activeView)
+        && activeView.automationController?.interruptionSettling === true);
     const onAddressEdit = React.useCallback(() => {
         if (!toolbar.canNavigate || !agentDrivesPage || !activeView?.automationController) return;
         const { browserSessionId, viewId } = activeView;
@@ -710,7 +792,7 @@ export function BrowserShell(props: Readonly<{
     }, [activeView, agentDrivesPage, onCommand, toolbar.canNavigate]);
     // The page tools act on the page in view. The launchpad has no page, so they are not offered there
     // (a disabled pair could only say the target cannot be opened, which is not what the launchpad is).
-    const browserContextPresent = Boolean(props.browserContext) && Boolean(activeView) && !agentDrivesPage;
+    const browserContextPresent = Boolean(props.browserContext) && Boolean(activeView) && !pageHeldByAgent;
     // Ended, Can't reach and refused pages settle the view as failed and show a card: there is no page
     // to attach or mark up.
     const pageShown = activeView?.loadingState !== 'failed';
@@ -726,16 +808,22 @@ export function BrowserShell(props: Readonly<{
         if (!annotation.capturePending) annotation.start();
     }, [annotation]);
     const attachPageOffered = browserContextPresent && pageShown;
+    const changePageOffered = pageEditorView !== null && pageShown && !agentDrivesPage;
     const pageToolsInMenu = chromeDensity.pageToolsInMenu;
     const pageMenuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
+        const editorItems: readonly BrowserToolbarOverflowItem[] = changePageOffered ? [
+            { id: 'change-page', iconName: 'cursor', label: t('pageEditor.menuChange'), onPress: () => pageEditorRef.current?.start('change') },
+            { id: 'count-on-page', iconName: 'target', label: t('pageEditor.menuCount'), onPress: () => pageEditorRef.current?.start('count') },
+        ] : [];
         const items: readonly BrowserToolbarOverflowItem[] = pageToolsInMenu ? [
             ...(markUpOffered ? [{ id: 'mark-up', iconName: 'pencil-circle' as const, label: t('browserContext.composer.startAnnotation'),
                 onPress: toggleMarkUp, disabled: markUpDisabledReason !== null, disabledReason: markUpDisabledReason }] : []),
             ...(attachPageOffered ? [{ id: 'attach-page', iconName: 'paperclip' as const, label: t('browserContext.composer.attachPageReference'),
                 onPress: annotation.attachPageReference, disabled: annotation.contextButtonDisabled,
                 disabledReason: annotation.contextDisabledReason }] : []),
+            ...editorItems,
             ...overflowItems,
-        ] : overflowItems;
+        ] : editorItems.length > 0 ? [...editorItems, ...overflowItems] : overflowItems;
         if (!viewportInMenu) return items;
         const selectedId = selectedBrowserViewportChoiceId(viewportEmulation ?? { kind: 'fitViewer' });
         const group = { id: 'browser-viewport', title: t('browserShell.viewport.title') };
@@ -748,7 +836,7 @@ export function BrowserShell(props: Readonly<{
             group,
             onPress: () => selectViewport(choice.emulation),
         }))];
-    }, [annotation, attachPageOffered, markUpDisabledReason, markUpOffered, overflowItems, pageToolsInMenu, selectViewport, toggleMarkUp,
+    }, [annotation, attachPageOffered, changePageOffered, markUpDisabledReason, markUpOffered, overflowItems, pageToolsInMenu, selectViewport, toggleMarkUp,
         viewportEmulation, viewportInMenu]);
     const menuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
         const rows = phoneChrome ? lentRows : null;
@@ -767,15 +855,6 @@ export function BrowserShell(props: Readonly<{
     const browserRootRef = React.useRef<View>(null);
     const browserContainsTarget = React.useCallback(
         (target: unknown) => isFindSurfaceTarget(browserRootRef.current as unknown as Element | null, target), []);
-    const browserShortcutLabels = useBrowserKeyboardShortcuts({
-        model: toolbar,
-        containsTarget: browserContainsTarget,
-        onFocusAddress: () => urlFieldRef.current?.focus(),
-        onBack: () => dispatchViewCommand('goBack'),
-        onForward: () => dispatchViewCommand('goForward'),
-        onReload: () => dispatchViewCommand('reload'),
-        onStop: () => dispatchViewCommand('stop'),
-    });
 
     // The Session viewer presents the page itself (lab `b-watch`): no browser chrome around the
     // picture. Its Back, Forward and Reload move to the viewer's menu; the pane keeps the full shell.
@@ -807,7 +886,6 @@ export function BrowserShell(props: Readonly<{
     // H-UX §5: a phone recomposes the chrome instead of shrinking it — the address is a host capsule
     // at the top, and the page controls move to a bottom bar in thumb reach. The launchpad is its own
     // page there (lab W): it brings its own address entry, so no browser chrome surrounds it.
-    const phone = chromeDensity.density === 'phone';
     const chromeEnd = readChromeTabEnd(activeView);
     const [openingPage, setOpeningPage] = React.useState(false);
     const onOpenPageInBrowser = props.onOpenPageInBrowser;
@@ -822,6 +900,7 @@ export function BrowserShell(props: Readonly<{
     const chromeTabEndOverPicture = React.useMemo(() => chromeTabEnd && !inViewer ? { end: chromeTabEnd.end } : chromeTabEnd,
         [chromeTabEnd, inViewer]);
     const showPhoneChrome = phone && (!showLaunchpad || firstUseConnecting !== null) && !inViewer;
+    const clearsBottomChrome = showPhoneChrome && bottomClearance > 0;
     const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const controlMetrics = resolveBrowserChromeControlMetrics(chromeDensity.density, { touch: touchPrimaryPointer });
     // On the web a typed address opens in the Machine's managed Browser. While that Machine is out of
@@ -830,19 +909,48 @@ export function BrowserShell(props: Readonly<{
     const addressNeedsMachine = props.platform === 'web' && props.managedBrowserAvailable === true;
     const navigateInPlace = props.interactionEnabled === false || addressNeedsMachine && machineReachability.unreachable
         ? undefined : props.onNavigateInPlace;
+    const pageVisible = !annotating && (props.lifecycleState === undefined || props.lifecycleState === 'visible');
+    const precisePrimaryPointer = useHappierPrecisePrimaryPointer(Platform.OS);
+    const observesGuestLinks = props.platform === 'desktop' && !phone && precisePrimaryPointer && activeView?.engineKind === 'desktopWebView';
+    const hoveredLink = observesGuestLinks && pageVisible && guestHover?.pageIdentity === pageIdentity
+        ? guestHover?.destination : null;
+    // The Wry child view covers App overlays. Keep the fallback's height independent of pointer movement.
+    const desktopLinkLine = observesGuestLinks ? (
+        <View testID={`${testID}-desktop-link-line`} style={stylesheet.desktopLinkLine}>
+            {hoveredLink ? <BrowserHoveredLinkText destination={hoveredLink} /> : null}
+        </View>
+    ) : null;
+    const showAddressField = !annotating && !inViewer && (!phone || showPhoneChrome);
+    const addressFieldDisabled = activeView ? !toolbar.canNavigate : !navigateInPlace;
+    const focusAddressField = React.useCallback(() => urlFieldRef.current?.focus(), []);
+    const browserShortcutLabels = useBrowserKeyboardShortcuts({
+        model: toolbar,
+        containsTarget: browserContainsTarget,
+        onFocusAddress: showAddressField && !addressFieldDisabled ? focusAddressField : undefined,
+        onBack: () => dispatchViewCommand('goBack'),
+        onForward: () => dispatchViewCommand('goForward'),
+        onReload: () => dispatchViewCommand('reload'),
+        onStop: () => dispatchViewCommand('stop'),
+    });
     const addressField = (
         <BrowserUrlField
             testID={`${testID}-address`}
             focusRef={urlFieldRef}
             density={controlMetrics.addressDensity}
             trailingAction={phone ? 'none' : 'copy'}
+            watched={pageHeldByAgent}
+            openExternally={!phone && openInYourBrowser ? {
+                onPress: openInYourBrowser,
+                disabledReason: props.openExternalAvailability?.enabled === false
+                    ? describeOpenInYourBrowserRefusal(props.openExternalAvailability) : null,
+            } : undefined}
             resolveCopyUrl={managedPreviewCopy ? resolvePreviewCopyUrl : undefined}
             clipboardScope={managedPreviewCopy ? previewCopyScope : undefined}
             formatWhileBlurred
             displayHost={selectBrowserViewDisplayHost(activeView)}
             value={selectBrowserViewAddress(activeView)
                 ?? (firstUseConnecting ? streamedChrome?.firstUseTargetUrl : undefined) ?? ''}
-            disabled={activeView ? !toolbar.canNavigate : !navigateInPlace}
+            disabled={addressFieldDisabled}
             onEditStart={onAddressEdit}
             editIntentKey={activeView ? JSON.stringify([activeView.browserSessionId, activeView.viewId,
                 activeView.automationController?.controller, activeView.automationController?.controlEpoch]) : undefined}
@@ -957,6 +1065,56 @@ export function BrowserShell(props: Readonly<{
         </BrowserToolbar>
     );
 
+    // Opening a row in place hands this page over: the launchpad fades from above the opening page while the
+    // load line starts under the pressed row. Reduced motion swaps the two at once, and so does a phone: the page
+    // brings its own bars there, which would push the leaving start page down.
+    const launchpadOpen = showLaunchpad && !firstUseConnecting;
+    const reducedMotion = useReducedMotionPreference();
+    const pageRegionRef = React.useRef<View>(null);
+    const launchpadPressRef = React.useRef<number | null>(null);
+    const rememberLaunchpadPress = (event: GestureResponderEvent) => {
+        const { pageX } = event.nativeEvent;
+        pageRegionRef.current?.measureInWindow?.((x, _y, width) => {
+            launchpadPressRef.current = width > 0 ? Math.min(1, Math.max(0, (pageX - x) / width)) : null;
+        });
+        // Only listening: the press belongs to the row under it.
+        return false;
+    };
+    const launchpadPresence = usePaneAnimatedPresence({
+        targetOpen: launchpadOpen,
+        node: launchpadOpen ? (
+            <BrowserLaunchpad
+                previewAccountLifetime={previewController.accountLifetime}
+                previewCredentialKey={previewController.credentialKey}
+                testID={`${testID}-launchpad`}
+                rows={launchpadRows}
+                platform={props.platform}
+                browserProfile={props.browserProfile?.profile ?? null}
+                browserFeatureDecision={props.browserFeatureDecision}
+                desktopWebViewAvailability={props.desktopWebViewAvailability}
+                allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
+                refreshStatus={props.launchpadRefreshStatus ?? 'idle'}
+                refreshError={props.launchpadRefreshError}
+                onRefresh={props.onRefreshLaunchpad}
+                localServicePreviewServerId={props.localServicePreviewServerId}
+                agentBrowser={resolveAgentBrowserPrerequisite(streamedChrome, props.agent ?? null,
+                    props.onAllowBrowserSandbox)}
+                onOpenTarget={props.onOpenTarget}
+                onNavigateInPlace={navigateInPlace}
+                machineReachability={machineReachability}
+                machine={props.machine}
+                // The wide chrome's address bar is this page's one address field; a phone page
+                // and the Session viewer draw no chrome, so the launchpad brings its own.
+                urlEntry={phone || inViewer}
+                // The phone launchpad has no bottom bar: its address row carries the Browser's one `⋯`.
+                urlEntryTrailing={phoneChrome ? <>{lentControls}{menuItems.length > 0 ? overflowMenu : null}</> : undefined}
+            />
+        ) : null,
+        durationMs: motionTokens.overlay.modal.exitMs,
+        useNativeDriver: Platform.OS !== 'web',
+    });
+    const launchpad = launchpadOpen || !(reducedMotion || showPhoneChrome) ? launchpadPresence.node : null;
+
     // The retained Browser body mounts outside the details workspace, so it takes its state step here:
     // the page's states (Ended, Can't reach, Start failed) read at the pane's measure, as the lab draws them.
     // The page is arbitrary pixels under the chrome, so the popovers and menus it opens take the live-picture coat.
@@ -964,23 +1122,27 @@ export function BrowserShell(props: Readonly<{
         <GlassLivePictureBackdropContext.Provider value>
         <SurfaceStateSizeProvider size={phone ? 'phone' : 'details'}>
         <RemoteViewerHandBackScope>
-        <View ref={browserRootRef} testID={testID} style={stylesheet.root} onLayout={chromeDensity.onLayout}>
-            {annotatorSession ? <BrowserAnnotatorMount session={annotatorSession} onAnnotator={setAnnotator} /> : null}
+        <View ref={browserRootRef} testID={testID}
+            style={[stylesheet.root, clearsBottomChrome ? [stylesheet.clearedRoot, { paddingBottom: bottomClearance }] : null]}
+            onLayout={chromeDensity.onLayout}>
+            {annotatorSession ? <BrowserAnnotatorMount key={annotatorSession.heldPictureId ?? annotatorSession.draftId} session={annotatorSession}
+                onAnnotator={onAnnotator} editingPaused={annotatorControl.attach.busy} /> : null}
             {annotating ? (
                 <View
                     testID={`${testID}-annotator-bar`}
                     style={phone ? stylesheet.phoneTopBar : [stylesheet.toolbarRow, { height: controlMetrics.size + controlMetrics.rowPaddingVerticalPx * 2, paddingVertical: 0 }]}
                 >
-                    <BrowserAnnotatorBar annotator={annotator} phone={phone} onClose={annotatorControl.close} attach={annotatorControl.attach} escapeScope={annotatorControl.escapeScope} />
+                    <BrowserAnnotatorBar key={annotatorSession.draftId} annotator={annotator} phone={phone} onClose={annotatorControl.close} attach={annotatorControl.attach}
+                        heldPicture={Boolean(annotatorSession?.heldPictureId)} escapeScope={annotatorControl.escapeScope} />
                 </View>
-            ) : inViewer ? null : phone ? (showPhoneChrome ? (
+            ) : showAddressField ? (phone ? editingPage ? <PageEditorChrome slot={pageEditorSlot} address={addressField} /> : (
                 <View testID={`${testID}-top-bar`} style={stylesheet.phoneTopBar}>
                     <View style={stylesheet.phoneAddressSlot}>{addressField}</View>
                     {recordingCapsule}
                     {privacyControl}
                     {lentControls}
                 </View>
-            ) : null) : (
+            ) : (
                 <View style={[stylesheet.toolbarRow, { paddingVertical: controlMetrics.rowPaddingVerticalPx }]}>
                     {navigationControls}
                     <View style={stylesheet.addressFieldSlot}>{addressField}</View>
@@ -991,18 +1153,24 @@ export function BrowserShell(props: Readonly<{
                     {viewportPicker}
                     {overflowMenu}
                 </View>
-            )}
+            )) : null}
+            {pageEditorView ? <PageEditorMount slot={pageEditorSlot} handleRef={pageEditorRef} onEditingChange={onEditingPage} view={pageEditorView} lifetime={pageEditorLifetime}
+                title={pageEditorView.title ?? null} compact={phone} {...pageEditorRuntime} /> : null}
+            {editingPage && !phone ? <PageEditorChrome slot={pageEditorSlot} address={null} /> : null}
             {!inViewer && props.headerAccessory ? (
                 <View testID={`${testID}-header-accessory`} style={stylesheet.headerAccessory}>
                     {props.headerAccessory}
                 </View>
             ) : null}
-            <View style={stylesheet.viewHost}>
-                <View testID={`${testID}-page-region`} style={stylesheet.pageContent}>
+            {/* The shell's own menus still keep off the bars; the page and its panels stand above them already. */}
+            <SessionCockpitBottomChromeProvider value={clearsBottomChrome ? CLEARED_SESSION_COCKPIT_BOTTOM_CHROME : bottomChrome}>
+            <View style={[stylesheet.viewHost, workingOnPage && !phone ? stylesheet.viewHostEditing : null]}>
+                <View ref={pageRegionRef} testID={`${testID}-page-region`} style={stylesheet.pageContent}>
                 <BrowserLoadProgressBar
                     testID={`${testID}-load-progress`}
                     progress={activeView?.loadingProgress ?? null}
                     loadingState={activeView?.loadingState ?? 'idle'}
+                    originRef={launchpadPressRef}
                 />
                 {showLaunchpad && firstUseConnecting ? (
                     <BrowserFirstUseConnecting
@@ -1011,51 +1179,29 @@ export function BrowserShell(props: Readonly<{
                         machineName={streamedChrome?.machineName ?? null}
                         agent={props.agent ?? null}
                     />
-                ) : showLaunchpad ? (
-                    <BrowserLaunchpad
-                        previewAccountLifetime={previewController.accountLifetime}
-                        previewCredentialKey={previewController.credentialKey}
-                        testID={`${testID}-launchpad`}
-                        rows={launchpadRows}
-                        platform={props.platform}
-                        browserProfile={props.browserProfile?.profile ?? null}
-                        browserFeatureDecision={props.browserFeatureDecision}
-                        desktopWebViewAvailability={props.desktopWebViewAvailability}
-                        allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
-                        refreshStatus={props.launchpadRefreshStatus ?? 'idle'}
-                        refreshError={props.launchpadRefreshError}
-                        onRefresh={props.onRefreshLaunchpad}
-                        localServicePreviewServerId={props.localServicePreviewServerId}
-                        agentBrowser={resolveAgentBrowserPrerequisite(streamedChrome, props.agent ?? null,
-                            props.onAllowBrowserSandbox)}
-                        onOpenTarget={props.onOpenTarget}
-                        onNavigateInPlace={navigateInPlace}
-                        machineReachability={machineReachability}
-                        // The wide chrome's address bar is this page's one address field; a phone page
-                        // and the Session viewer draw no chrome, so the launchpad brings its own.
-                        urlEntry={phone || inViewer}
-                        // The phone launchpad has no bottom bar: its address row carries the Browser's one `⋯`.
-                        urlEntryTrailing={phoneChrome ? <>{lentControls}{menuItems.length > 0 ? overflowMenu : null}</> : undefined}
-                    />
-                ) : (
+                ) : showLaunchpad ? null : (
                     <BrowserViewHost
                         onOpenInSystemBrowser={openInYourBrowser ?? undefined}
                         testID={`${testID}-view`}
                         view={activeView}
                         onViewLifecycle={props.onViewLifecycle}
+                        onHoveredLinkChange={observesGuestLinks ? onGuestHover : undefined}
                         lifecycleState={props.lifecycleState}
                         occlusionProbe={annotating ? pageCoveredByApp : undefined}
                         localServicePreviewState={localServicePreviewState}
                         localServicePreviewServerId={props.localServicePreviewServerId}
+                        localServicePreviewAdmission={props.localServicePreviewAdmission}
                         pluginUiProjection={props.pluginUiProjection}
                         projectionInteractionEnabled={props.pluginUiInteractionEnabled}
                         simulatorPreviewRuntime={props.simulatorPreviewRuntime}
+                        onSimulatorRecordingViewAttached={onRecordingViewAttached}
                         navigationEffect={props.navigationEffect}
                         diagnosticsBridge={diagnosticsBridge}
                         browserAutomation={props.browserAutomation}
                         browserProfile={props.browserProfile?.profile ?? null}
                         streamedBrowserRuntime={props.streamedBrowserRuntime}
                         onStreamedPageRectChange={setStreamedPageRect}
+                        onPagePress={workingOnPage ? pressPage : undefined}
                         onOpenStreamedPageHere={recoveredPage && props.onNavigateInPlace ? openStreamedPageHere : undefined}
                         onClosePage={closePage}
                         chromeTabEnd={chromeTabEndOverPicture}
@@ -1064,9 +1210,24 @@ export function BrowserShell(props: Readonly<{
                         nowMs={props.nowMs}
                     />
                 )}
+                {launchpad ? (
+                    <Animated.View
+                        key="launchpad"
+                        testID={`${testID}-launchpad-layer`}
+                        onStartShouldSetResponderCapture={rememberLaunchpadPress}
+                        pointerEvents={launchpadOpen ? 'auto' : 'none'}
+                        aria-hidden={!launchpadOpen}
+                        accessibilityElementsHidden={!launchpadOpen}
+                        importantForAccessibility={launchpadOpen ? 'auto' : 'no-hide-descendants'}
+                        style={launchpadOpen ? stylesheet.launchpad
+                            : [stylesheet.launchpadLeaving, { opacity: launchpadPresence.progress }]}
+                    >
+                        {launchpad}
+                    </Animated.View>
+                ) : null}
                 {annotating ? (
                     <BrowserAnnotatorStage annotator={annotator} session={annotatorSession} phone={phone} control={annotatorControl} />
-                ) : null}
+                ) : pageEditorView ? <PageEditorOverPage slot={pageEditorSlot} /> : null}
                 </View>
                 {activeView && (isDaemonAuthoritativeBrowserView(activeView)
                     || (props.browserAutomation && props.browserAutomation.enabled !== false)) ? (
@@ -1090,6 +1251,7 @@ export function BrowserShell(props: Readonly<{
                         nowMs={props.browserAutomation?.nowMs ?? props.nowMs}
                     />
                 ) : null}
+                {workingOnPage && !phone ? <PageEditorSide slot={pageEditorSlot} /> : null}
             </View>
             {activeView && props.onPluginBrowserAction && !inViewer ? (
                 <BrowserPluginActionPlacements
@@ -1116,12 +1278,15 @@ export function BrowserShell(props: Readonly<{
                     diagnosticsAvailability={browserDiagnostics?.diagnosticsAvailability}
                     daemonSnapshot={browserDiagnostics?.daemonSnapshot}
                     supplemental={activeDiagnostics ? props.supplementalDiagnostics : null}
+                    readAutomationTimeline={props.readAutomationTimeline}
                     interaction={browserDiagnostics?.interaction}
                     surfaceHeightPx={chromeDensity.containerHeightPx ?? undefined}
                     handleRef={diagnosticsDrawerRef}
+                    hoveredLink={hoveredLink}
+                    closedFooter={desktopLinkLine}
                     testID={`${testID}-diagnostics`}
                 />
-            ) : null}
+            ) : desktopLinkLine}
             {props.panels}
             {/* An open preview keeps its last page when its computer goes; nothing else here would say why it stopped answering. */}
             {activeLocalPreviewMachineId !== null && activeLocalPreviewMachineId === props.machine?.machineId
@@ -1133,11 +1298,13 @@ export function BrowserShell(props: Readonly<{
                 view={activeView}
                 onRetry={toolbar.canReload ? () => dispatchViewCommand('reload') : undefined}
             />
-            {showPhoneChrome && !annotating ? (
+            </SessionCockpitBottomChromeProvider>
+            {editingPage && phone ? <PageEditorBelow slot={pageEditorSlot} /> : null}
+            {showPhoneChrome && !annotating && !editingPage ? (
                 <View
                     testID={`${testID}-bottom-bar`}
                     accessibilityRole="toolbar"
-                    style={[stylesheet.phoneBottomBar, bottomChromeHeight > 0 ? { paddingBottom: bottomChromeHeight } : null]}
+                    style={stylesheet.phoneBottomBar}
                 >
                     {navigationControls}
                 </View>

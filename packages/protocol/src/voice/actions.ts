@@ -7,6 +7,7 @@ import { withoutClientActionInput } from '../actions/clientActionInput.js';
 import type { VoiceActionTransport } from '../actions/actionSpecs.js';
 
 type VoiceActionSpecsSyncModule = Readonly<{
+  projectVoiceActionToolParameters: typeof import('../actions/actionSpecs.js').projectVoiceActionToolParameters;
   listVoiceActionBlockSpecs: (transport: VoiceActionTransport) => readonly ActionSpec[];
   findVoiceExecutionActionSpec: (id: string, transport: VoiceActionTransport) => ActionSpec | undefined;
   findVoiceExecutionActionSpecByName: (name: string, transport: VoiceActionTransport) => ActionSpec | undefined;
@@ -28,8 +29,11 @@ function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
   throw new Error('Voice ActionSpec catalog cannot be loaded synchronously in this runtime');
 }
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
+import { describeActionForVoiceTool, getVoiceActionToolName } from '../actions/actionVoiceToolSummary.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { actionInputIssueFailure, actionInputValidationFailure } from '../actions/executor/actionInputValidation.js';
+
+export { getVoiceActionToolName };
 
 type VoiceActionInputFailure = ReturnType<typeof actionInputValidationFailure>;
 
@@ -128,6 +132,26 @@ export function getVoiceActionFunctionTool() {
   return voiceActionFunctionTool ??= buildVoiceActionFunctionTool();
 }
 
+function buildVoiceActionFunctionTools() {
+  const catalog = loadVoiceActionSpecsSync();
+  const named = catalog.listVoiceActionBlockSpecs('mounted_client').flatMap(spec => {
+    const name = getVoiceActionToolName(spec);
+    if (!name || spec.prompting?.voiceToolSchema !== 'inline') return [];
+    return [{
+      name,
+      description: describeActionForVoiceTool(spec),
+      inputSchema: PluginJsonValueV2Schema.parse(catalog.projectVoiceActionToolParameters(spec)),
+    }];
+  });
+  return Object.freeze([getVoiceActionFunctionTool(), ...named]);
+}
+
+let voiceActionFunctionTools: ReturnType<typeof buildVoiceActionFunctionTools> | undefined;
+
+export function getVoiceActionFunctionTools() {
+  return voiceActionFunctionTools ??= buildVoiceActionFunctionTools();
+}
+
 function readVoiceActionInputSchema(spec: ActionSpec): z.ZodMiniType {
   return spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema;
 }
@@ -178,6 +202,8 @@ function splitVoiceActionListString(value: string): string[] {
 }
 
 function coerceVoiceActionValueForSchema(value: unknown, schema: z.core.$ZodType): unknown {
+  // Only what the Action refuses is repaired: message text "404" stays text.
+  if (z.safeParse(schema, value).success) return value;
   const core = unwrapVoiceActionSchema(schema);
 
   if (core instanceof z.ZodMiniObject) {
@@ -256,7 +282,10 @@ export function decodeVoiceAssistantActions(
   assistantText = '',
   priorFailure?: VoiceActionInputFailure,
   transport?: VoiceActionTransport,
-): Readonly<{ assistantText: string; actions: VoiceAssistantAction[]; invalidActionBlock?: true; failure?: VoiceActionInputFailure }> {
+): Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }> & (
+  Readonly<{ invalidActionBlock: true; failure: VoiceActionInputFailure; callFailures: readonly (VoiceActionInputFailure | null)[] }>
+  | Readonly<{ invalidActionBlock?: never; failure?: never }>
+) {
   const parsed = rawActions.map(raw => decodeVoiceActionRequest(raw, transport));
   const actions = parsed.flatMap(entry => 'ok' in entry ? [] : [entry.action]);
   const failure = parsed.find((entry): entry is VoiceActionInputFailure => 'ok' in entry)
@@ -268,6 +297,7 @@ export function decodeVoiceAssistantActions(
       actions: [],
       invalidActionBlock: true,
       failure,
+      callFailures: parsed.map(entry => 'ok' in entry ? entry : null),
     };
   }
   return { assistantText: assistantText.trim(), actions };

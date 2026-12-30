@@ -226,7 +226,7 @@ describe('Review requested-person HTTP flow', () => {
                 .map(([, payload]) => UpdateContainerSchema.parse(payload).body);
             const reviewChange = { t: 'account-change', changeKinds: ['artifact'], entityIds: [review.id],
                 artifactKinds: [encodeArtifactKindV1({ kind: 'other', kindHint: 'review.v1' })] };
-            const post = (token: string, tail: string, payload: unknown, extra: Record<string, string> = {}) => app.inject({ method: 'POST',
+            const post = (token: string, tail: string, payload: Record<string, unknown>, extra: Record<string, string> = {}) => app.inject({ method: 'POST',
                 url: `/v1/reviews/${review.id}/${tail}`, headers: { authorization: `Bearer ${token}`, ...extra }, payload });
             eventRouter.addConnection(person.id, connection);
             try {
@@ -306,6 +306,14 @@ describe('Review requested-person HTTP flow', () => {
                         expect(publications()).toEqual([reviewChange, reviewChange, reviewChange]);
                     }
                 }
+                await db.reviewRequestedReviewer.deleteMany({ where: { reviewId: review.id, roundOrdinal: 2 } });
+                const replay = () => post(personToken, 'verdicts', { roundOrdinal: 2, verdict: 'request_changes' });
+                expect((await replay()).statusCode).toBe(200);
+                expect(await db.reviewRequestedReviewer.count({ where: { reviewId: review.id, roundOrdinal: 2 } })).toBe(1);
+                expect(publications()).toEqual([reviewChange, reviewChange, reviewChange, reviewChange]);
+                expect(await db.reviewVerdict.findFirstOrThrow({ where: { reviewId: review.id } })).toEqual(changed);
+                expect((await replay()).statusCode).toBe(200);
+                expect(publications()).toEqual([reviewChange, reviewChange, reviewChange, reviewChange]);
             } finally { eventRouter.removeConnection(person.id, connection); }
         }, { authentication: 'real' });
     });
@@ -385,7 +393,8 @@ describe('Review requested-person HTTP flow', () => {
                         captured.push(request);
                         return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: { id: 'b'.repeat(64), source,
                             repository: { rootPath: '/review-repo' }, endpoints: {},
-                            inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: 'fresh-working-tree' } });
+                            inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified', binary: false,
+                                generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: 'patch' }, occurrences: [] }] } }, metadata: { source, sourceKey: 'fresh-working-tree' } });
                     },
                 });
                 const result = await executor.execute(REVIEW_NEW_ROUND_ACTION_ID_V1, { reviewId }, { surface: 'ui' });

@@ -1,8 +1,9 @@
 import { isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
-import type { Encryption, EncryptionGenerationScope, EncryptionScopeInput } from './encryption';
+import type { EncryptionGenerationScope, EncryptionScopeInput, ResourceKeyOpeningScopeInput } from './encryption';
 import { isDataKeyOpeningCancelled } from './dataKeyOpenings';
 
 /**
@@ -43,7 +44,7 @@ type SessionDataKeyRow = Readonly<{
 }>;
 
 export type SessionDataKeyHydrationEncryption = Readonly<{
-    decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
+    decryptEncryptionKeys: (envelopes: readonly string[], scope: ResourceKeyOpeningScopeInput) => Promise<Array<Uint8Array | null>>;
     getCurrentEncryptionGenerationScope?: (scope?: EncryptionScopeInput) => EncryptionGenerationScope;
     isCurrentEncryptionGenerationScope?: (scope: EncryptionGenerationScope) => boolean;
 }>;
@@ -248,7 +249,9 @@ async function decryptBatch(params: Readonly<{
     envelopes: readonly string[];
     scope: EncryptionScopeInput;
 }>): Promise<Array<Uint8Array | null>> {
-    return params.encryption.decryptEncryptionKeys(params.envelopes, { ...params.scope, dataKeyPurpose: 'session' });
+    return params.encryption.decryptEncryptionKeys(params.envelopes, { ...params.scope, dataKeyPurpose: 'session',
+        // An App linked without the content root can't open this Session; the others stay readable.
+        onUnavailable: (_index, error) => error instanceof PairingContentRelinkRequiredError });
 }
 
 export async function hydrateSessionDataKeys(params: Readonly<{

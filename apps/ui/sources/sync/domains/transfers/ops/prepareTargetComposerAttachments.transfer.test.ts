@@ -10,6 +10,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { registerMachineDirectTransferExportRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.directTransferExports';
+import type { RpcHandler } from '../../../../../../cli/src/api/rpc/types';
 import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from '../runtime/transferRuntime/plumbing/finiteTransferCrypto';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -120,18 +122,31 @@ describe('target Composer media byte transfer', () => {
         let current = true;
         let finalizeCalls = 0;
         if (outcome === 'recovery_unavailable') modalShow.mockReturnValue('');
+        const exportHandlers = new Map<string, RpcHandler>();
+        registerMachineDirectTransferExportRpcHandlers({
+            rpcHandlerManager: { registerHandler: (method, handler) => { exportHandlers.set(method, handler); } },
+            prepareExportSession: async request => {
+                if (request.t !== 'composer_media_stage_inspect_v1') throw new Error('Expected media inspection');
+                expect(request.handle).toEqual(source);
+                const { offset, maxBytes } = request;
+                inspections.push({ offset, maxBytes });
+                const id = `range-${ranges.size}`;
+                const range = bytes.slice(offset, offset + maxBytes);
+                ranges.set(id, range);
+                const expiresAt = Date.now() + 60_000;
+                return { transferId: id, name: source.name, sizeBytes: range.length,
+                    manifestHash: `sha256:${sha256(range)}`, expiresAt,
+                    endpointCandidates: [{ kind: 'http', url: endpoint(id), expiresAt }] };
+            },
+        });
         rpc.mockImplementation(async (call: { method: string; machineId: string; payload: Record<string, unknown> }) => {
             if (call.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
                 expect(call.machineId).toBe('source-machine');
-                expect(call.payload.handle).toEqual(source);
-                expect(call.payload.sessionId).toBe(sourceComposerRef.sessionId);
-                const offset = Number(call.payload.offset); const maxBytes = Number(call.payload.maxBytes);
-                expect(maxBytes).toBeLessThanOrEqual(MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1);
-                inspections.push({ offset, maxBytes });
-                const id = `range-${ranges.size}`; const range = bytes.slice(offset, offset + maxBytes); ranges.set(id, range);
-                return { success: true, transferId: id, name: source.name, sizeBytes: range.length,
-                    manifestHash: `sha256:${sha256(range)}`, expiresAt: Date.now() + 60_000,
-                    endpointCandidates: [{ kind: 'http', url: endpoint(id), expiresAt: Date.now() + 60_000 }] };
+                const prepare = exportHandlers.get(call.method);
+                if (!prepare) throw new Error('Expected the registered export handler');
+                const result = await prepare(call.payload);
+                expect(result).toMatchObject({ success: true });
+                return result;
             }
             if (call.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE) {
                 expect(call.machineId).toBe('target-machine');

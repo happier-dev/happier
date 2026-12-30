@@ -198,7 +198,8 @@ const IDENTITY_FLIP_RECT: WindowFlightRect = { x: 0, y: 0, width: 1, height: 1 }
  * destination-positioned image. For a cover-cropped origin, use `clipStyle` on the outer layer and
  * `clippedImageStyle` on its image (sized to target.width/height); both layers use transform only.
  */
-export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initialProgress?: 0 | 1 }> = {}) {
+export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initialProgress?: 0 | 1; travelMs?: number }> = {}) {
+    const travelMs = options.travelMs ?? ENTER_FROM_RECT_MS;
     const preferredReducedMotion = useReducedMotionPreference();
     const reducedMotion = options.reducedMotion ?? preferredReducedMotion;
     const progress = useSharedValue<number>(options.initialProgress ?? 1);
@@ -218,13 +219,13 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
         fades.value = reducedMotion || origin === null;
         progress.value = 0;
         progress.value = withTiming(1, {
-            duration: reducedMotion ? motionTokens.successMoment.reducedCrossFadeMs : origin === null ? motionTokens.overlay.modal.enterMs : ENTER_FROM_RECT_MS,
+            duration: reducedMotion ? motionTokens.successMoment.reducedCrossFadeMs : origin === null ? motionTokens.overlay.modal.enterMs : travelMs,
             easing: reanimatedMotionTokens.easing.stageCamera,
         }, (finished) => {
             'worklet';
             if (finished && onComplete) runOnJS(onComplete)();
         });
-    }, [closing, fades, from, progress, reducedMotion, target, to]);
+    }, [closing, fades, from, progress, reducedMotion, target, to, travelMs]);
 
     const closeTo = React.useCallback((origin: RectFlipOrigin | null, closeOptions: Readonly<{ velocityY?: number; onComplete?: () => void }> = {}) => {
         cancelAnimation(progress);
@@ -267,11 +268,11 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
             }, done);
         } else {
             progress.value = withTiming(0, {
-                duration: reducedMotion ? motionTokens.successMoment.reducedCrossFadeMs : origin === null ? motionTokens.overlay.modal.exitMs : ENTER_FROM_RECT_MS,
+                duration: reducedMotion ? motionTokens.successMoment.reducedCrossFadeMs : origin === null ? motionTokens.overlay.modal.exitMs : travelMs,
                 easing: reanimatedMotionTokens.easing.stageCamera,
             }, done);
         }
-    }, [backdropFrom, closing, fades, from, progress, reducedMotion, to]);
+    }, [backdropFrom, closing, fades, from, progress, reducedMotion, to, travelMs]);
 
     const frame = useDerivedValue(
         () => interpolateRectFlip(from.value, to.value, rectFlipLegProgress(progress.value, closing.value, backdropFrom.value)),

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { listBotTemplateNeedNamesV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveThreeWayTextV1, BotTemplateUpdateFailureDetailsV1Schema, type BotTemplateUpdateApplyInputV1,
@@ -7,6 +8,7 @@ import { resolveThreeWayTextV1, BotTemplateUpdateFailureDetailsV1Schema, type Bo
 import type { BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import type { ThreeWayTextChoiceV1, ThreeWayTextComparisonV1 } from '@happier-dev/protocol/diff/threeWayText';
 import type { SkillUpdateFileV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
+import { resolveSkillUpdateWholeFileChoiceV1 } from '@happier-dev/protocol/prompts/library/skills/skillUpdateFilesV1';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -36,6 +38,7 @@ import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplatePinnedFooter } from './BotTemplatePageLayout';
 import { BotTemplateFilePreview } from './BotTemplatePreview';
 import { useBotTemplateUpdate } from './useBotTemplateUpdate';
+import { BotTemplateOpenFailure } from './BotTemplateOpenFailure';
 import { BotTemplateSetup, EMPTY_BOT_TEMPLATE_SETUP, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 import { BotTemplateReviewDraftPatchSchema, useBotTemplateDraftCommands } from './useBotTemplateDraftCommands';
 
@@ -55,16 +58,17 @@ function reviewSkillSelections(review: BotTemplateUpdateDiffResultV1['skills'], 
 
 export function BotTemplateUpdateReview({ sessionRef }: Readonly<{ sessionRef: BotTemplateSourceSessionRefV1 }>) {
     const update = useBotTemplateUpdate(sessionRef);
-    if (!update.review) return <SurfaceStateCard testID="bot-template-update-load" kind={update.errorCode ? 'error' : 'loading'}
-        title={update.errorCode ? t('botTemplates.unavailable') : t('common.loading')} diagnosticCode={update.errorCode ?? undefined}
-        action={update.errorCode ? { label: t('common.retry'), onPress: update.reload } : undefined} />;
+    if (!update.review) return update.errorCode
+        ? <BotTemplateOpenFailure testID="bot-template-update-load" refusal={update.refusal} diagnosticCode={update.errorCode} retry={update.reload} />
+        : <SurfaceStateCard testID="bot-template-update-load" kind="loading" title={t('common.loading')} />;
     return <LoadedUpdateReview key={JSON.stringify([update.execution.binding?.scope, update.execution.binding?.revision,
         update.review.sessionRef, update.review.metadataRevision, update.review.upstream.revision,
         update.review.upstream.release.version, update.review.startsAs.role.revision, update.review.startsAs.preset.revision, update.review.skills.map(skill => [skill.key, skill.revision])])}
         review={update.review} update={update} />;
 }
 
-type UpdateControls = Pick<ReturnType<typeof useBotTemplateUpdate>, 'mutation' | 'errorCode' | 'reload' | 'apply' | 'skip' | 'stop'>;
+type UpdateControls = Pick<ReturnType<typeof useBotTemplateUpdate>, 'mutation' | 'errorCode' | 'reload' | 'apply' | 'skip' | 'stop'>
+    & Partial<Pick<ReturnType<typeof useBotTemplateUpdate>, 'refusal'>>;
 type UpdateSetup = Readonly<{ value: BotTemplateSetupSelectionsV1; ready: boolean; content: React.ReactNode;
     onChange?: (value: BotTemplateSetupSelectionsV1) => void }>;
 
@@ -107,6 +111,8 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
         const changed = <T,>(title: string, previous: T, next: T, line: (value: T) => string | undefined) =>
             sameStrictJsonValue(previous, next) ? [] : [{ title, previous: line(previous), next: line(next) }];
         return [
+            ...changed(t('botTemplateRecipient.needs'), accepted.needs ?? [], listBotTemplateNeedNamesV1(offered.needs),
+                names => names.join('\n') || undefined),
             ...changed(t('botTemplateRecipient.conversations'), accepted.channels, offered.needs.channels,
                 channels => channels?.map(need => `${need.name} · ${need.providerKinds.join(', ')}`).join('\n')),
             ...changed(t('botTemplateRecipient.suggestedAutomations'), accepted.pausedWorkflows, offered.pausedWorkflows,
@@ -178,8 +184,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                 overflowTriggerTestID="bot-template-update:more" overflowTriggerAccessibilityLabel={t('common.moreActions')} actions={[{ id: 'bot-template-update:stop',
                     title: t('botTemplateRecipient.stopFollowing'), icon: 'bell-slash', disabled: busy,
                     onPress: () => { void update.stop(); } }]} /> : undefined} />
-        {update.errorCode ? <SurfaceStateCard kind="error" title={t('botTemplates.unavailable')} diagnosticCode={update.errorCode}
-            action={{ label: t('common.retry'), onPress: update.reload }} /> : null}
+        {update.errorCode ? <BotTemplateOpenFailure refusal={update.refusal ?? null} diagnosticCode={update.errorCode} retry={update.reload} /> : null}
         <UpdateOutcome update={update} review={review} />
         {review.offer !== 'available' ? <SurfaceStateCard kind="empty" title={t(review.offer === 'current'
             ? 'botTemplateRecipient.currentVersion' : review.offer === 'skipped'
@@ -347,7 +352,7 @@ function UpdateSkill(props: Readonly<{ skill: BotTemplateUpdateDiffResultV1['ski
             value={choice} options={options}
             disabled={disabled} testIDPrefix={`bot-template-update:skill:${skill.key}`}
             onChange={next => onChange({ ...selection, choice: next })} />
-        {skill.status === 'added' ? null : skill.files.filter(file => file.changed).map(file => <UpdateSkillFile key={file.path} file={file} disabled={disabled || !skill.canTake}
+        {skill.status === 'existing' && skill.canTake && skill.files.filter(file => file.changed).map(file => <UpdateSkillFile key={file.path} file={file} disabled={disabled}
             testID={`bot-template-update:file:${skill.key}:${file.path}`} choice={selection?.choices?.[file.path]}
             hunkChoices={selection?.hunkChoices?.[file.path]}
             onHunkChange={next => onChange({ ...selection, choice: 'take',
@@ -370,8 +375,9 @@ function UpdateSkillFile(props: Readonly<{ file: SkillUpdateFileV1; choice?: Thr
             onChange={props.onHunkChange} testID={props.testID} disabled={props.disabled} />
         <TakenChanges comparison={file.comparison} />
     </>;
+    const choice = resolveSkillUpdateWholeFileChoiceV1(file, props.choice === 'both' ? undefined : props.choice);
     return <>
-        <SegmentedChoiceItem title={file.path} value={props.choice ?? 'mine'} options={textOptions(false)}
+        <SegmentedChoiceItem title={file.path} value={choice} options={textOptions(false)}
             disabled={props.disabled} testIDPrefix={props.testID} onChange={props.onChange} />
         {/* A whole file is chosen as a whole: each side by name, the author first and then You, as the changed lines read. */}
         <SectionContentRow>{binary ? <>
@@ -383,7 +389,7 @@ function UpdateSkillFile(props: Readonly<{ file: SkillUpdateFileV1; choice?: Thr
             : <DiffViewer mode="text" face="prose" oldText={file.mine ? readSkillText(file.mine.contentBase64) : ''}
                 newText={file.theirs ? readSkillText(file.theirs.contentBase64) : ''} filePath={file.path} wrapLines
                 prose={{ oldLabel: t('capabilities.skillDetail.instructions.yours'), newLabel: t('capabilities.skillDetail.instructions.theirs'),
-                    kept: props.choice === 'theirs' ? 'new' : 'old' }} />}</SectionContentRow>
+                    kept: choice === 'theirs' ? 'new' : 'old' }} />}</SectionContentRow>
     </>;
 }
 
@@ -444,7 +450,7 @@ function TakenChanges({ comparison }: Readonly<{ comparison: ThreeWayTextCompari
             <DiffViewer mode="text" face="prose" oldText={segment.base} newText={segment.theirs} filePath="instructions.md"
                 prose={{ by: author }} testID={`bot-template-update:taken:${segment.index}:theirs`} />
             <DiffViewer mode="text" face="prose" oldText={segment.theirs} newText={segment.base} filePath="instructions.md"
-                prose={{ by: t('botTemplateRecipient.you'), kept: 'old' }} testID={`bot-template-update:taken:${segment.index}:mine`} />
+                prose={{ by: t('botTemplateRecipient.you'), kept: 'old', before: true }} testID={`bot-template-update:taken:${segment.index}:mine`} />
         </SectionContentRow>)}
     </Disclosure>;
 }

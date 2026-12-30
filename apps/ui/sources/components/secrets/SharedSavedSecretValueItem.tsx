@@ -1,10 +1,12 @@
 import * as React from 'react';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SharedSavedSecretRevealInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 
+import { presentSavedSecretActionFailure } from '@/components/secrets/savedSecretFailureAlerts';
 import { useSharedSavedSecretReveal } from '@/components/secrets/useSharedSavedSecretReveal';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SavedSecretReplaceButton } from './SavedSecretReplaceButton';
 import {
   SecretValueControls,
   SecretValueText,
@@ -16,6 +18,8 @@ import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDi
 import { sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
 /** A fixed shape: the mask never hints at the value's length. */
 const MASKED_VALUE = '••••••••••••';
@@ -83,20 +87,28 @@ export const SharedSavedSecretValueItem = React.memo(
     const revealed = state.status === 'revealed' ? state.value : null;
 
     const copy = React.useCallback(() => {
-      void disclosure.copy().then((outcome) => {
-        if (outcome === 'succeeded') copyFeedback.markCopied();
-        else if (outcome === 'outcome_unknown')
-          Modal.alert(t('common.error'), t('secretsSettings.copyUnrecorded'));
-        else Modal.alert(t('common.error'), t('secretsSettings.copyRefused'));
+      void disclosure.copy().then(({ outcome, failure }) => {
+        if (outcome === 'succeeded') {
+          copyFeedback.markCopied();
+          return;
+        }
+        const reason = outcome === 'outcome_unknown'
+          ? t('secretsSettings.copyUnrecorded')
+          : t('secretsSettings.copyRefused');
+        if (failure) {
+          const presentation = presentSavedSecretActionFailure(
+            homeDomainActionFailureFromDomainFailure('secrets.shared.reveal', failure), reason,
+          );
+          alertActionFailure(outcome === 'outcome_unknown' ? { ...presentation, reason } : presentation);
+        } else {
+          Modal.alert(t('common.error'), reason);
+        }
       });
     }, [copyFeedback, disclosure]);
 
     const replace = props.onReplace ? (
-      <RoundButton
+      <SavedSecretReplaceButton
         testID={props.replaceTestID}
-        size="small"
-        display="secondary"
-        title={t('secrets.actions.replace')}
         disabled={props.disabled}
         onPress={props.onReplace}
       />
@@ -161,7 +173,13 @@ export const SharedSavedSecretValueItem = React.memo(
                 revealed !== null
                   ? hide
                   : () => {
-                      void disclosure.reveal();
+                      void disclosure.reveal().then(failure => {
+                        if (!failure || isActionApprovalDeclinedErrorCode(failure.code)) return;
+                        alertActionFailure(presentSavedSecretActionFailure(
+                          homeDomainActionFailureFromDomainFailure('secrets.shared.reveal', failure),
+                          t('secretsSettings.valueRefused'),
+                        ));
+                      });
                     }
               }
               onCopy={revealed !== null ? copy : undefined}

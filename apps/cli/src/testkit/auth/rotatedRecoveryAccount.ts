@@ -3,7 +3,7 @@ import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/proto
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -20,6 +20,7 @@ import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machin
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema, V2SessionMessageResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { PrepareSessionGrantRecipientRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -37,8 +38,10 @@ import { PendingActivationAuthorizationV1Schema, PendingActivationFailureRequest
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 
-import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, type SessionRecordFixture,
   createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -86,10 +89,12 @@ export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeI
     rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
     // After a replacement the Home serves the rotation's own signed binding.
     signedXWingRecipient: { binding, possessionSignature: history.possessionSignature }, recipientEd25519Pk: binding.ed25519Pk };
-  const originalRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: original });
+  const originalRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId, accountId, recoverySecret: original, randomBytes: tweetnacl.randomBytes,
+  });
   const originalCurrentness = { ...common,
     signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.sign.keyPair.fromSeed(original).publicKey),
-    ...originalRecipient };
+    signedXWingRecipient: originalRecipient, recipientEd25519Pk: originalRecipient.binding.ed25519Pk };
   return { original, middle, current, contentRoot, locator, legacyContentKey, history, currentness, originalCurrentness };
 }
 
@@ -109,7 +114,7 @@ type ReplacedAccount = Awaited<ReturnType<typeof createTwiceReplacedRecoveryAcco
  * stored as the real writers send them. `phase` selects what the Home served before or after the replacements.
  * Proofs are not verified; the Account's records are the inputs under test.
  */
-export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string; accountId: string; account: ReplacedAccount }>) {
+export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string; accountId: string; account: ReplacedAccount; configure?: (app: FastifyInstance) => void }>) {
   const { homeId, accountId, account } = input;
   const state = {
     phase: 'replaced' as 'original' | 'replaced',
@@ -125,6 +130,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     historyStatus: 200,
     historyReads: 0,
     exactSessionReads: [] as string[],
+    sessionListReads: 0,
     disconnectHistory: false,
     /** The Home takes the history request and never answers it. */
     unansweredHistory: false,
@@ -144,6 +150,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     transitionPosts: 0,
     /** Each Machine's confirmation that it holds the Account's current key; pairing it again asks for a new one. */
     machineConfirmations: new Map<string, MachineContentRootUpgradeSlotV1>(),
+    rejectNewInstallationBinding: false,
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
     sessions: new Map<string, Record<string, unknown>>(),
@@ -194,6 +201,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return features(false);
   });
   app.get('/v1/features/authenticated', async () => features(true));
+  const listAvailabilityPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+  app.post(listAvailabilityPath, async request => readBundledPluginAvailabilityHttpFixture(listAvailabilityPath, request.body));
   app.post('/v1/auth/challenge', async () => {
     const now = Date.now();
     return { challengeId: `ch-${state.signIns}`, nonce: randomBytes(32).toString('base64'), issuedAt: new Date(now).toISOString(),
@@ -251,10 +260,16 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       ? computeContentPublicKeyFingerprint(new Uint8Array(Buffer.from(body.contentPublicKey, 'base64'))) : null;
     const claimed = typeof body.contentPublicKeyFingerprint === 'string' ? body.contentPublicKeyFingerprint : sentKey;
     const kept = state.machineFingerprints.get(body.id) ?? null;
-    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint
-      && await verifyMachineInstallationBindingV1({ binding: body.installationBinding, accountMlDsa65Pk: account.history.binding.mlDsa65Pk,
-        expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
-          installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) } }) !== null;
+    const installationBinding = body.installationBinding === undefined ? undefined : await verifyMachineInstallationBindingV1({
+      binding: body.installationBinding, accountMlDsa65Pk: currentness().signedXWingRecipient?.binding.mlDsa65Pk ?? '',
+      expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
+        installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) },
+    });
+    if (!incumbent && body.installationBinding !== undefined && (!installationBinding || state.rejectNewInstallationBinding)) {
+      return reply.code(400).send({ error: 'invalid-params', reason: 'machine_installation_binding_invalid' });
+    }
+    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced'
+      && claimed === currentRecipientFingerprint && !!installationBinding;
     if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed && !approvedAgain)) {
       return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
     }
@@ -263,7 +278,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,
       installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
-      contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null };
+      contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null,
+      ...(installationBinding ? { installationBinding } : {}) };
     state.machines.set(body.id, row);
     if (body.rePairSignIn) {
       state.machineConfirmations.delete(body.id);
@@ -334,6 +350,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   // CLI's list and batch readers parse.
   const storedSessions = () => [...state.sessions.values()].map(session => session as SessionRecordFixture);
   const listPage = (selected: (session: SessionRecordFixture) => boolean) => async (request: { query: unknown }) => {
+    state.sessionListReads += 1;
     const query = request.query as { cursor?: string; limit?: string };
     const rows = storedSessions().filter(selected)
       .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
@@ -427,6 +444,10 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   app.get('/v2/session-organization', async () => SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
     schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] } }));
+  app.post('/v2/sessions/access-grants/list', async request => {
+    const { recipientAccountId } = PrepareSessionGrantRecipientRequestV1Schema.parse(request.body);
+    return { kind: 'unavailable', recipientAccountId, reason: 'encryption_setup_required' };
+  });
   app.patch('/v2/sessions/:sessionId/data-key/envelopes', async (request, reply) => {
     if (state.unansweredReseal === 'copy') { reply.hijack(); return; }
     const { sessionId } = request.params as { sessionId: string };
@@ -434,6 +455,10 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     state.sessionKeyRefreshes.push({ sessionId, ...patch });
     const stored = state.sessions.get(sessionId);
     const own = patch.entries.find(entry => entry.recipientAccountId === accountId);
+    if (stored && patch.expectedOwnerDataEncryptionKey !== undefined
+      && patch.expectedOwnerDataEncryptionKey !== stored.dataEncryptionKey) {
+      return reply.code(409).send({ error: 'recipient_changed' });
+    }
     if (stored && own) state.sessions.set(sessionId, { ...stored, dataEncryptionKey: own.encryptedDataKey });
     return { appliedCount: 1 };
   });
@@ -550,6 +575,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     state.unexpected.push(`${request.method} ${request.url.split('?')[0]}`);
     return reply.code(404).send({ error: 'not_found' });
   });
+  input.configure?.(app);
   origin = await app.listen({ port: 0, host: '127.0.0.1' });
   return { app, origin, state, close: () => app.close() };
 }

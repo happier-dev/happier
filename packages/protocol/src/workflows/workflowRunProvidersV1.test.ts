@@ -2,6 +2,10 @@ import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { expect, it } from 'vitest';
 
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { readExternalActionRequesterAccountContentDemandV1 } from '../actions/actionSpecs.js';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { MachineSetupApplyInputV1Schema, type MachineSetupApplyTargetV1 } from '../machines/managed/actionsV1.js';
+import { WorkflowActionFailureV1Schema } from './workflowProgressV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createAccountProviderActionExecuteV1, type AccountProviderDeclarationV1 } from '../providers/connections/accountProviderActionV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '../providers/connections/connectionRowsV1.js';
@@ -11,8 +15,9 @@ import { ProviderContributionV1Schema } from '../providers/contributions/v1.js';
 import { parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { SessionModelSelectionV2Schema } from '../providers/selection/v2.js';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProviderRefusalV1, readRunProvidersV1, readRunProviderVersionsV1 } from './workflowRunProvidersV1.js';
-import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
+import { readArmedWorkflowSignInNeedsV1, readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
 import { selectWorkflowStepProviderV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -224,4 +229,108 @@ it('collects the Provider of a Role selected through the generated Review partic
     savedSources: [], roles });
   expect(needs.roleIds).toEqual(new Set(['own-reviewer']));
   expect(needs.providerConnectionIds).toEqual(new Set(['named']));
+});
+
+const sharedPlace = { homeId: 'home', machineId: 'shared-computer' };
+const unfinishedSetup: MachineSetupApplyTargetV1 = {
+  ...sharedPlace, desiredRevision: 99999, recipePlans: [], sources: [{ kind: 'direct', setup: { items: [] } }],
+};
+const localSetup: MachineSetupApplyTargetV1 = { ...unfinishedSetup, exclusions: [] };
+
+function readRestrictedSetupRefusal(targets: readonly MachineSetupApplyTargetV1[], machineRole: 'manage' | 'use' = 'manage') {
+  const input = MachineSetupApplyInputV1Schema.parse({ ...sharedPlace, targets });
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'action', id: 'apply', name: 'Apply reviewed Setup', actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+      input: { homeId: { kind: 'literal', value: input.homeId }, machineId: { kind: 'literal', value: input.machineId },
+        targets: { kind: 'literal', value: input.targets } },
+    }],
+  });
+  return readRestrictedWorkflowActionRefusalV1({
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: sharedPlace.machineId, machineRole,
+  });
+}
+
+it('lets someone who may manage a Restricted computer apply reviewed Setup on it', () => {
+  expect(readRestrictedSetupRefusal([localSetup])).toBeUndefined();
+  expect(readExternalActionRequesterAccountContentDemandV1({
+    actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, input: { ...sharedPlace, targets: [localSetup] },
+    target: { kind: 'machine', machineId: sharedPlace.machineId },
+  })).toBe(true);
+});
+
+it.each<{ reason: string; targets: MachineSetupApplyTargetV1[] }>([
+  { reason: 'another computer', targets: [localSetup, { ...localSetup, machineId: 'other' }] },
+  { reason: 'a private preset', targets: [{ ...localSetup, sources: [...localSetup.sources, {
+    kind: 'accountPresetOpaque', presetId: 'private-preset', presetRevision: 1, contentEncryptionMode: 'e2ee',
+  }] }] },
+  { reason: 'a removal', targets: [{ ...localSetup, removeItemKeys: ['item'] }] },
+  { reason: 'an unfinished review', targets: [unfinishedSetup] },
+  { reason: 'combined agent installation', targets: [{ ...localSetup, sources: [{
+    kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'happier.agent.claude/claude' }] },
+  }] }] },
+])('preserves the typed Restricted Workflow refusal for Setup with $reason', ({ targets }) => {
+  expect(WorkflowActionFailureV1Schema.parse(readRestrictedSetupRefusal(targets))).toMatchObject({
+    ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    details: { blockId: 'apply', blockTitle: 'Apply reviewed Setup', actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1 },
+  });
+});
+
+it('refuses reviewed Setup before the start when the person may only use the computer', () => {
+  expect(readRestrictedSetupRefusal([localSetup], 'use')).toMatchObject({
+    ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false, details: { blockId: 'apply' },
+  });
+});
+
+it('names the Account-only step before a Restricted Workflow can start', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'check-account', name: 'List my sections', actionId: 'session.folders.list', input: {} },
+    ],
+  });
+  const result = readRestrictedWorkflowActionRefusalV1({
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted', machineRole: 'manage',
+  });
+  expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    details: { blockId: 'check-account', blockTitle: 'List my sections' } });
+});
+
+it('names an unavailable contributed Action before a Restricted Workflow can start', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'check-plugin', name: 'Check the release', actionId: 'example.release/actions/check', input: {} },
+    ],
+  });
+  const result = readRestrictedWorkflowActionRefusalV1({
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted', machineRole: 'manage',
+  });
+  expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    details: { blockId: 'check-plugin', blockTitle: 'Check the release' } });
+});
+
+it('scopes a Restricted Run to the Actions of its authored and called Workflows', () => {
+  const childId = 'c3e0ee20-92d9-4cca-bb3a-6b185cf70066';
+  const originalId = 'c3e0ee20-92d9-4cca-bb3a-6b185cf70067';
+  const graph = (blocks: unknown[]) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks });
+  const action = (id: string, actionId: string) => ({ kind: 'action', id, actionId, input: {} });
+  const saved = (artifactId: string, definition: ReturnType<typeof graph>): WorkflowRunSavedSourceV1 => ({
+    artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, header: {}, access: 'owner',
+    body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
+  });
+  const definition = graph([{ kind: 'workflow', id: 'call', workflowRef: childId, input: {} },
+    action('notify', 'notification.notify_me')]);
+  const child = graph([{ kind: 'step', id: 'work', document: { text: 'Work' } },
+    action('triggers', 'workflow.trigger.list')]);
+  const original = graph([action('sessions', 'session.list')]);
+
+  expect(readRestrictedWorkflowRunStepActionIdsV1({
+    request: { source: { kind: 'inline', definition, sourceArtifactId: originalId } },
+    savedSources: [saved(childId, child), saved(originalId, original)],
+  })).toEqual(['notification.notify_me', 'session.spawn_new', 'workflow.trigger.list']);
+  expect(readRestrictedWorkflowRunStepActionIdsV1({
+    request: { source: { kind: 'inline', definition, sourceArtifactId: originalId,
+      replay: { intent: 'from_occurrence', runId: childId, sourceAttemptId: originalId,
+        fromOccurrencePath: { blockId: 'sessions', scope: [] }, targetRevision: { headerVersion: 1, bodyVersion: 1 } } } },
+    savedSources: [saved(childId, child), saved(originalId, original)],
+  })).toEqual(['session.list']);
 });

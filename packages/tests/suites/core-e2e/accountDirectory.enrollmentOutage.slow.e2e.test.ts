@@ -8,11 +8,12 @@ import {
   HomeConnectionDescriptorV1Schema,
   HomeLoginAssertionV1Schema,
   HomeLoginRedemptionResponseV1Schema,
-  decodeBase64,
-  openBoxBundle,
 } from '@happier-dev/protocol';
+import { openDirectoryHomeLoginToken } from '@happier-dev/cli-common/accountService';
+import { getHomeLoginAdmissionId } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import {
   Agent as UndiciAgent,
   getGlobalDispatcher,
@@ -20,6 +21,8 @@ import {
   type Dispatcher,
 } from 'undici';
 import { afterAll, describe, expect, it } from 'vitest';
+
+import { authGetTokenAtEndpoint } from '../../../../apps/ui/sources/auth/flows/getToken';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
@@ -207,18 +210,36 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     const homeFeatures = FeaturesResponseSchema.parse(homeFeaturesResponse.data);
     const homeIdentity = homeFeatures.capabilities.serverIdentity?.serverIdentityId;
     expect(homeIdentity).toBe('srv_accountDirectoryHomeE2eA1');
+    if (!homeIdentity) throw new Error('Expected the Home to name itself');
 
-    const accountAFullToken = await acquireGitHubOAuthToken({
+    const accountDirectoryTarget = {
+      endpointUrl: accountService.baseUrl,
+      serverIdentityId: accountServiceIdentity!,
+      canonicalServerUrl: accountService.baseUrl,
+    };
+    // A sign-in for the directory finds an Account and creates none, so the person's first ordinary sign-in comes before it.
+    await acquireGitHubOAuthToken({
       accountServiceBaseUrl: accountService.baseUrl,
       proof: privacyKit.encodeBase64(randomBytes(32)),
     });
+    const accountASetupToken = await acquireGitHubOAuthToken({
+      accountServiceBaseUrl: accountService.baseUrl,
+      proof: privacyKit.encodeBase64(randomBytes(32)),
+      accountDirectoryTarget,
+    });
     const accountAResponse = await fetchJson<unknown>(`${accountService.baseUrl}/v1/account-directory/me`, {
-      headers: bearer(accountAFullToken),
+      headers: bearer(accountASetupToken),
     });
     expect(accountAResponse.status).toBe(200);
     const accountA = AccountDirectoryMeResponseV1Schema.parse(accountAResponse.data);
 
     const accountB = await createTestAuth(accountService.baseUrl);
+    const accountBDirectoryCredential = await authGetTokenAtEndpoint({
+      ...accountDirectoryTarget,
+      secret: accountB.accountSigningSeed,
+      credentialTarget: 'account_directory',
+      requireExistingAccount: true,
+    });
 
     const homeAccount = await createTestAuth(homeBaseUrl);
     const linkResponse = await fetchJson<unknown>(
@@ -244,12 +265,14 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
       revision: 1,
       endpoints: [{ kind: 'https', url: homeBaseUrl }],
     });
+    const directoryLabel = sealPrivateLabelV1({ mode: 'plain', value: 'Enrollment outage Home',
+      binding: { entity: 'account_directory_home', field: 'label', id: homeIdentity } });
     const directoryPutResponse = await fetchJson<unknown>(
       `${accountService.baseUrl}/v1/account-directory/homes/${homeIdentity}`,
       {
         method: 'PUT',
-        headers: { ...bearer(accountAFullToken), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ v: 1, label: 'Enrollment outage Home', connectionDescriptor: descriptor }),
+        headers: { ...bearer(accountASetupToken), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ v: 1, label: directoryLabel, connectionDescriptor: descriptor }),
       },
     );
     expect(directoryPutResponse.status).toBe(200);
@@ -258,14 +281,14 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
       `${accountService.baseUrl}/v1/account-directory/homes/preferred`,
       {
         method: 'PATCH',
-        headers: { ...bearer(accountAFullToken), 'Content-Type': 'application/json' },
+        headers: { ...bearer(accountASetupToken), 'Content-Type': 'application/json' },
         body: JSON.stringify({ v: 1, homeServerIdentityId: homeIdentity }),
       },
     );
     expect(preferredResponse.status).toBe(200);
 
     const accountBDirectoryResponse = await fetchJson<unknown>(`${accountService.baseUrl}/v1/account-directory/homes`, {
-      headers: bearer(accountB.token),
+      headers: bearer(accountBDirectoryCredential.token),
     });
     expect(accountBDirectoryResponse.status).toBe(200);
     expect(AccountDirectoryHomesResponseV1Schema.parse(accountBDirectoryResponse.data).homes).toEqual([]);
@@ -273,11 +296,7 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     const directoryToken = await acquireGitHubOAuthToken({
       accountServiceBaseUrl: accountService.baseUrl,
       proof: privacyKit.encodeBase64(randomBytes(32)),
-      accountDirectoryTarget: {
-        endpointUrl: accountService.baseUrl,
-        serverIdentityId: accountServiceIdentity!,
-        canonicalServerUrl: accountService.baseUrl,
-      },
+      accountDirectoryTarget,
     });
 
     const restrictedMeResponse = await fetchJson<unknown>(`${accountService.baseUrl}/v1/account-directory/me`, {
@@ -300,9 +319,8 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     expect(directory.homes).toHaveLength(1);
     expect(directory.homes[0]?.connectionDescriptor).toEqual(descriptor);
 
-    const clientBoxKeyPair = tweetnacl.box.keyPair();
+    const clientBoxKeyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(randomBytes(length)));
     const clientBoxPublicKeyBase64 = privacyKit.encodeBase64(Uint8Array.from(clientBoxKeyPair.publicKey));
-    expect(clientBoxPublicKeyBase64.endsWith('=')).toBe(true);
     const assertionResponse = await fetchJson<unknown>(
       `${accountService.baseUrl}/v1/account-directory/homes/${homeIdentity}/login-assertion`,
       {
@@ -326,18 +344,15 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     const redemption = HomeLoginRedemptionResponseV1Schema.parse(redemptionResponse.data);
     expect(redemption.homeServerIdentityId).toBe(homeIdentity);
 
-    const sealedBundle = decodeBase64(redemption.sealedHomeTokenBase64Url, 'base64url');
-    const opened = openBoxBundle({
-      bundle: sealedBundle,
-      recipientSecretKeyOrSeed: clientBoxKeyPair.secretKey,
-    });
-    expect(opened).not.toBeNull();
-    const parsedCredentials: unknown = JSON.parse(new TextDecoder().decode(opened!));
-    expect(parsedCredentials).toEqual({ token: expect.any(String) });
-    const credentialRecord = parsedCredentials as Record<string, unknown>;
-    expect(Object.keys(credentialRecord)).toEqual(['token']);
-    const homeToken = credentialRecord.token;
-    expect(typeof homeToken).toBe('string');
+    if (!('homeAccountId' in redemption)) throw new Error('Expected the protected Home token envelope');
+    const admissionId = getHomeLoginAdmissionId(assertion);
+    if (admissionId === null) throw new Error('Expected the Home login assertion to carry an admission id');
+    // The opener accepts only a payload that holds nothing but the token.
+    const homeToken = (await openDirectoryHomeLoginToken({
+      redemption, assertion, secretKey: clientBoxKeyPair.secretKey,
+      admission: { homeId: homeIdentity, accountId: redemption.homeAccountId, admissionId },
+    }))?.token;
+    expect(homeToken).toEqual(expect.any(String));
 
     const homeBeforeOutage = await fetchJson<unknown>(`${homeBaseUrl}/v1/account/profile`, {
       headers: bearer(homeToken as string),

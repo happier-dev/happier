@@ -53,22 +53,6 @@ const CONTENT_TYPE_SCHEMA = z.string().check(z.maxLength(128), z.regex(/^[!#$%&'
 const DIAGNOSTIC_CODE_SCHEMA = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u));
 const ENDPOINT_REVISION_SCHEMA = z.number().check(z.int(), z.positive(), z.int());
 
-function isCanonicalPaddedBase64(value: string, expectedBytes?: number): boolean {
-  const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
-  if (decodedLength === null || (expectedBytes !== undefined && decodedLength !== expectedBytes)) return false;
-
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  if (value.endsWith('==')) {
-    const sextet = alphabet.indexOf(value[value.length - 3] ?? '');
-    return sextet >= 0 && (sextet & 0b1111) === 0;
-  }
-  if (value.endsWith('=')) {
-    const sextet = alphabet.indexOf(value[value.length - 2] ?? '');
-    return sextet >= 0 && (sextet & 0b11) === 0;
-  }
-  return true;
-}
-
 export const PluginWebhookSelectedHeaderV1Schema = lazyZodSchema(() => z.readonly(z.union([z.strictObject({
   name: z.enum(['x-github-event', 'sentry-hook-resource', 'linear-event']),
   value: WEBHOOK_EVENT_SCHEMA,
@@ -113,7 +97,7 @@ export const PluginWebhookDeliveryContentV1Schema = lazyZodSchema(() => z.readon
   rawBodyBase64: z.string().check(z.maxLength(PLUGIN_WEBHOOK_MAX_ENCODED_RAW_BODY_CHARS_V1)),
   verified: PluginWebhookVerifiedContentV1Schema,
 }).check(z.superRefine((value, context) => {
-  if (!isCanonicalPaddedBase64(value.rawBodyBase64, value.rawBodyBytes)) {
+  if (readCanonicalPaddedBase64DecodedLength(value.rawBodyBase64) !== value.rawBodyBytes) {
     context.addIssue({ code: 'custom', path: ['rawBodyBase64'], message: 'Raw body must be canonical padded base64 with the declared decoded length' });
   }
   const headerIssue = checkSelectedEventHeaderV1(value.headers[0], value.verified);
@@ -126,7 +110,7 @@ function encryptedContentSchema<T extends 'encrypted' | 'encrypted-other'>(t: T,
     c: z.string().check(z.maxLength(4 * Math.ceil(maxBytes / 3))),
   }).check(z.superRefine((value, context) => {
     const decodedLength = readCanonicalPaddedBase64DecodedLength(value.c);
-    if (!isCanonicalPaddedBase64(value.c) || decodedLength === null || decodedLength > maxBytes) {
+    if (decodedLength === null || decodedLength > maxBytes) {
       context.addIssue({ code: 'custom', path: ['c'], message: 'Encrypted content must be a bounded canonical padded base64 bundle' });
     }
   }));
@@ -172,7 +156,7 @@ export const PluginWebhookActionInputV1Schema = lazyZodSchema(() => z.readonly(z
     eventType: z.optional(VERIFIED_EVENT_SCHEMA),
   }),
 }).check(z.superRefine((value, context) => {
-  if (!isCanonicalPaddedBase64(value.request.rawBodyBase64, value.request.rawBodyBytes)) {
+  if (readCanonicalPaddedBase64DecodedLength(value.request.rawBodyBase64) !== value.request.rawBodyBytes) {
     context.addIssue({ code: 'custom', path: ['request', 'rawBodyBase64'], message: 'Raw body must be canonical padded base64 with the declared decoded length' });
   }
   const headerIssue = checkSelectedEventHeaderV1(value.request.headers[0], value.verified);

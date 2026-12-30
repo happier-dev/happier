@@ -37,6 +37,23 @@ const scaleUnistylesSecretEntry: TextStyleEntryTransform = <T extends object>(en
 };
 
 describe('scaleTextStyleMetrics', () => {
+  it('scales frozen composer metrics while retaining opaque host properties', () => {
+    const hostToken = Symbol('hostToken');
+    const prototype = { hostStyle: true };
+    const writable = { fontSize: 16, lineHeight: 22, letterSpacing: 0.1 };
+    const frozen = Object.freeze(Object.defineProperty(
+      Object.setPrototypeOf({ ...writable }, prototype),
+      hostToken,
+      { value: 'composer', enumerable: false },
+    ));
+
+    const scaled = scaleTextStyleMetrics(frozen, 1.5);
+    expect(scaled).toEqual({ fontSize: 24, lineHeight: 33, letterSpacing: 0.15 });
+    expect(scaled).toEqual(scaleTextStyleMetrics(writable, 1.5));
+    expect(frozen).toMatchObject(writable);
+    expect(Object.getPrototypeOf(scaled)).toBe(prototype);
+    expect(Object.getOwnPropertyDescriptor(scaled, hostToken)).toEqual(Object.getOwnPropertyDescriptor(frozen, hostToken));
+  });
   it('preserves host fields while scaling nested Unistyles-style entries', () => {
     const dependency = Symbol('dependency');
     const secret: UnistylesSecret = {

@@ -16,10 +16,12 @@ import {
   type StoredCredentials,
 } from '@/persistence';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { renewCredentialForActionInvocation } from '@/auth/refreshStoredCredentials';
 import { assertCommandArguments } from '@/cli/commands/shared/argvFlags';
 import { configuration } from '@/configuration';
-import { listServerProfiles, type ServerProfile } from '@/server/serverProfiles';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
+import { listServerProfiles } from '@/server/serverProfiles';
 import { isDaemonStopIncompleteError } from '@/daemon/controlClient';
 import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -27,22 +29,35 @@ import { resolveStacksRoot } from '@/agent/tools/trace/resolveStackToolTraceDir'
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { signOutActiveHome } from './retireActiveHomeSignIn';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
-/** Asks one saved Home to sign this device out; true only when the Home confirmed it. */
-async function signOutSavedHome(profile: ServerProfile, signal?: AbortSignal): Promise<boolean> {
+type SignOutHome = Readonly<{ id: string; name: string; serverUrl?: string; serverHttpBaseUrl?: string }>;
+
+async function confirmHomeSignOut(home: SignOutHome, signal?: AbortSignal): Promise<boolean> {
   let credentials: StoredCredentials | null;
   try {
-    credentials = await readStoredCredentialsForServerId(profile.id);
+    credentials = await readStoredCredentialsForServerId(home.id);
   } catch (error) {
     if (error instanceof CliReloginRequiredError) return false;
     throw error;
   }
   // Only a stored session sign-in has a Home sign-in row to revoke.
   if (!credentials || !hasStoredSessionCredentialProvenance(credentials)) return true;
-  const { token } = credentials;
-  return profile.id === configuration.activeServerId
-    ? await confirmAccountSignInLogout(token, signal)
-    : await runWithServerHttpBaseUrl(profile.serverUrl, () => confirmAccountSignInLogout(token, signal));
+  const { serverHttpBaseUrl } = home;
+  if (!serverHttpBaseUrl) return false;
+  const { token } = await renewCredentialForActionInvocation(home.id, credentials, { serverHttpBaseUrl, signal });
+  return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => confirmAccountSignInLogout(token, signal));
+}
+
+async function listLocalSignInServerIds(): Promise<Set<string>> {
+  const { activeServerId, serversDir } = configuration;
+  const entries = await readdir(serversDir, { withFileTypes: true }).catch(error => {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  });
+  return new Set([activeServerId, 'cloud', ...entries
+    .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
+    .map(entry => entry.name)]);
 }
 
 function isInside(path: string, folder: string): boolean {
@@ -75,23 +90,38 @@ function removeFolderExcept(folder: string, kept: readonly string[]): void {
 }
 
 /**
- * Signs this device out on every saved Home, then forgets all local sign-ins
+ * Signs this device out on its saved Homes and the selected one, then forgets all local sign-ins
  * and data. A Home hosted here isn't this device's sign-in: its folders stay.
  * Local data is removed even when a Home could not confirm; those Homes are returned so no caller claims a complete remote sign-out.
  */
 export async function retireAllLocalSignIns(signal?: AbortSignal): Promise<Readonly<{
-  unconfirmedHomes: readonly ServerProfile[];
+  unconfirmedHomes: readonly SignOutHome[];
   keptHomeFolders: readonly string[];
 }>> {
   const happyDir = configuration.happyHomeDir;
   clearActiveAccountSettingsSnapshot();
   await stopAllDaemonsBestEffort();
-  let unconfirmedHomes: ServerProfile[] = [];
+  let unconfirmedHomes: SignOutHome[] = [];
   let keptHomeFolders: string[] = [];
   if (existsSync(happyDir)) {
     const profiles = await listServerProfiles();
-    const confirmed = await Promise.all(profiles.map(profile => signOutSavedHome(profile, signal)));
-    unconfirmedHomes = profiles.filter((_, index) => !confirmed[index]);
+    const { activeServerId, serverUrl } = configuration;
+    const homes = new Map<string, SignOutHome>(profiles.map(profile => [profile.id, {
+      id: profile.id,
+      name: profile.name,
+      serverUrl: profile.serverUrl,
+      serverHttpBaseUrl: profile.id === activeServerId ? resolveServerHttpBaseUrl() : resolveServerProfileApiUrl(profile),
+    }]));
+    // Only the selected Home has a known address when it was never saved.
+    for (const id of await listLocalSignInServerIds()) {
+      if (homes.has(id)) continue;
+      homes.set(id, id === activeServerId && serverUrl
+        ? { id, name: serverUrl, serverHttpBaseUrl: resolveServerHttpBaseUrl() }
+        : { id, name: id });
+    }
+    const targets = [...homes.values()];
+    const confirmed = await Promise.all(targets.map(home => confirmHomeSignOut(home, signal)));
+    unconfirmedHomes = targets.filter((_, index) => !confirmed[index]);
     await createSkillStore({ happyHomeDir: happyDir }).retire();
     // The Happier folder can be a link; what it names is what has to go.
     const realHappyDir = realpathSync(happyDir);
@@ -125,9 +155,9 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
     }
   }
 
-  const { activeServerId, serversDir } = configuration;
+  const { activeServerId } = configuration;
   const confirmed = await confirmSignInRemoval({
-    serverIds: logoutAll ? new Set([activeServerId, 'cloud', ...await readdir(serversDir).catch(() => [])]) : [activeServerId],
+    serverIds: logoutAll ? await listLocalSignInServerIds() : [activeServerId],
     yes: args.includes('--yes'),
     ...(logoutAll ? { reason: 'This signs you out of every Home and deletes all sign-ins and local Happier data on this computer.' } : {}),
     question: logoutAll ? 'Sign out everywhere and delete local data?' : 'Sign out and delete the recovery key from this computer?',
@@ -141,7 +171,7 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
       if (unconfirmedHomes.length === 0) console.log(ok('Signed out'));
       else {
         console.log(warn('Signed out locally. Could not confirm sign-out with these Homes:'));
-        for (const home of unconfirmedHomes) console.log(chalk.gray(`  ${home.name} (${home.serverUrl})`));
+        for (const home of unconfirmedHomes) console.log(chalk.gray(`  ${home.name}${home.serverUrl ? ` (${home.serverUrl})` : ''}`));
       }
       if (keptHomeFolders.length > 0) {
         console.log(chalk.gray(`  Kept the Homes hosted on this computer, with their data: ${keptHomeFolders.join(', ')}`));
@@ -156,7 +186,7 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
         console.log(chalk.gray('  Sessions, Workflows and wakes this device started on other people’s Machines stop.'));
       } else console.log(warn('Signed out locally. Could not confirm sign-out with the Home.'));
     }
-    console.log(chalk.gray(`  Run ${cmd('happier auth login')} to sign in again.`));
+    console.log(chalk.gray(`  Run ${cmd(`${readCliToolName()} auth login`)} to sign in again.`));
   } catch (error) {
     if (isDaemonStopIncompleteError(error)) throw error;
     throw new Error(`Failed to logout: ${error instanceof Error ? error.message : 'Unknown error'}`);

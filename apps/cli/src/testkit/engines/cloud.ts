@@ -4,6 +4,7 @@ import type { PluginProcessHandle, PluginProcessOutput, PluginProcessResult } fr
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { PLUGIN_MANIFEST as CODEX } from '../../../../../packages/plugins/codex/src/manifest';
+import { CURSOR_CLOUD_ACCOUNT_SERVICE } from '../../../../../packages/plugins/cursor/src/agent/cloudIdentity';
 import { createCursorAgentRuntime } from '../../../../../packages/plugins/cursor/src/agent/runtime/engine';
 import { PLUGIN_MANIFEST as CURSOR } from '../../../../../packages/plugins/cursor/src/manifest';
 import { createDevinCloudRuntime } from '../../../../../packages/plugins/devin/src/agent/cloud/runtime';
@@ -46,6 +47,8 @@ function devin(): CloudVendor {
   const services = pluginServices({ pluginId: DEVIN_CLOUD_PLUGIN, localId: DEVIN_CLOUD_ACCOUNT });
   const submissions: string[] = [];
   const messages: object[] = [];
+  // The recorded prompt and result can share a vendor second even as the host clock moves.
+  const vendorSecond = Math.floor(Date.now() / 1000);
   let status = 'running';
   let detail: string | null = null;
   let exhaust = false;
@@ -57,7 +60,7 @@ function devin(): CloudVendor {
   let readingRefusal: 401 | 403 | 404 | null = null;
   let submitRefusal: Parameters<NonNullable<CloudVendor['refuseNextSubmit']>>[0] | null = null;
   const row = () => ({ session_id: devinId, org_id: 'fixture-org', url: 'https://app.devin.ai/s/fixture',
-    status, ...(detail ? { status_detail: detail } : {}), acus_consumed: 1, pull_requests: [], updated_at: Math.floor(Date.now() / 1000) });
+    status, ...(detail ? { status_detail: detail } : {}), acus_consumed: 1, pull_requests: [], updated_at: vendorSecond });
   return {
     submissions, get stops() { return stops; },
     services: { ...services, http: { ...services.http, async request(request) {
@@ -79,7 +82,7 @@ function devin(): CloudVendor {
         }
         const waking = url.pathname === retained + '/messages' && status === 'suspended';
         const event = { event_id: `prompt-${submissions.length}`, source: 'user', origin: 'api',
-          message: prompt, created_at: Math.floor(Date.now() / 1000) };
+          message: prompt, created_at: vendorSecond };
         if (repeatPriorEnd) {
           delayedPrompt = event;
         } else {
@@ -122,7 +125,7 @@ function devin(): CloudVendor {
           delayedPrompt = undefined;
         }
         if (typeof outcome === 'object') messages.push({ event_id: `answer-${submissions.length}`, source: 'devin',
-          message: outcome.text, created_at: Math.floor(Date.now() / 1000) });
+          message: outcome.text, created_at: vendorSecond });
       }
       exhaust = false;
     },
@@ -132,7 +135,7 @@ function devin(): CloudVendor {
 const cursorId = 'bc-00000000-0000-0000-0000-000000000022';
 // Cursor Cloud runs API and SSE. A 409 from cancel after the run ends is the audit recording.
 function cursor(): CloudVendor {
-  const services = pluginServices();
+  const services = pluginServices(CURSOR_CLOUD_ACCOUNT_SERVICE);
   const submissions: string[] = [];
   const reads: string[] = [];
   const runs = new Map<string, { id: string; agentId: string; status: string; result?: string }>();
@@ -282,14 +285,13 @@ function child(signal: AbortSignal | undefined, initial: readonly unknown[], sto
     exited = true;
     finished.resolve(processResult({ kind: 'exit', exitCode: code }, undefined, stderr));
   };
-  const interrupt = () => {
+  const terminate = () => {
     if (exited) return;
     exited = true;
-    stopped?.();
     finished.resolve(processResult({ kind: 'signal', signal: 'SIGTERM' }));
   };
-  signal?.addEventListener('abort', interrupt, { once: true });
-  void finished.promise.then(() => signal?.removeEventListener('abort', interrupt));
+  signal?.addEventListener('abort', terminate, { once: true });
+  void finished.promise.then(() => signal?.removeEventListener('abort', terminate));
   const handle: PluginProcessHandle = {
     async write() {}, async closeStdin() {},
     waitForExit: async () => (await finished.promise).termination,
@@ -299,7 +301,13 @@ function child(signal: AbortSignal | undefined, initial: readonly unknown[], sto
       queueMicrotask(() => emit(...initial));
       return { dispose() { listener = undefined; } };
     },
-    async dispose() { interrupt(); },
+    async interrupt() {
+      if (exited) return false;
+      stopped?.();
+      exit();
+      return true;
+    },
+    async dispose() { terminate(); },
   };
   return { handle, emit, exit };
 }
@@ -313,7 +321,7 @@ function codex(): CloudVendor {
   let stops = 0;
   return {
     submissions, get stops() { return stops; },
-    services: { ...services, exec: { ...services.exec, readEnvironment: () => ({}),
+    services: { ...services, exec: { ...services.exec, supportsProcessInterrupt: true, readEnvironment: () => ({}),
       systemTools: { ...services.exec.systemTools, async resolve({ toolId }) {
         return { executable: { kind: 'systemTool', id: { pluginId: 'happier.agent.codex', localId: toolId } }, executablePath: '/fixture/codex' };
       } },
@@ -349,7 +357,7 @@ function kilo(): CloudVendor {
   const submissions: string[] = [];
   const reads: string[] = [];
   const results = new Map<string, CloudEnd | undefined>();
-  let signedIn = true;
+  let readingRefusal: number | null = null;
   const messageId = () => `msg_${String(submissions.length).padStart(12, '0')}abcdefghijklmn`;
   let running: ReturnType<typeof child> | undefined;
   return {
@@ -375,15 +383,20 @@ function kilo(): CloudVendor {
         const id = args.at(-1);
         if (command === 'result' && id && args.join(' ') === `--pure cloud result --session-id ${kiloId} --message-id ${id}` && results.has(id)) {
           reads.push(id);
-          if (!signedIn) return processResult({ kind: 'exit', exitCode: 1 }, undefined, 'Error: Sign in to Kilo to use hosted sessions\n');
+          if (readingRefusal !== null) {
+            const stderr = readingRefusal === 404
+              ? 'Cloud Agent session or message was not found (HTTP 404): Message not found\n'
+              : 'Error: Sign in to Kilo to use hosted sessions\n';
+            return processResult({ kind: 'exit', exitCode: 1 }, undefined, stderr);
+          }
           const end = results.get(id);
-          return processResult({ kind: 'exit', exitCode: 0 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
+          return processResult({ kind: 'exit', exitCode: end ? 0 : 2 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
             status: end ? 'completed' : 'running', ...(typeof end === 'object' ? { assistant: { messageId: 'assistant-' + id, text: end.text } } : {}) }));
         }
         throw new Error(`Unexpected Kilo Cloud command ${args.join(' ')}`);
       },
     } },
-    refuseReading(status) { signedIn = status === null; },
+    refuseReading(status) { readingRefusal = status; },
     end(outcome) {
       results.set(messageId(), outcome);
       running?.emit({ streamEventType: 'complete' });
@@ -413,8 +426,8 @@ export const cloudEngines: readonly CloudEngine[] = [
   { agentId: 'codex', manifest: CODEX, factory: createCodexAgentRuntime, retainedId: codexId,
     environment: { savedEnvironmentId: 'fixture' }, createVendor: codex,
     freshSession: true, pause: { failure: 'approval_context_unavailable' }, quietFailure: 'codex_cloud_observation_lost',
+    stopFailure: 'outcome_unknown',
     unsupported: { credit: 'cloud exec JSONL has no recorded structured credit response',
-      stop: 'Codex 0.177.3 Cloud exec emits no terminal stopped event',
       restartRunning: 'cloud exec can send to a retained thread but exposes no read for an accepted in-flight turn',
       restartEnded: 'the stand-in has no continuation check (see controls.continuation.test.ts)' } },
   { agentId: 'kilo', manifest: KILO, factory: createKiloAgentRuntime, retainedId: kiloId,

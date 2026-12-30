@@ -1,0 +1,47 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `「${name}」が見つかりませんでした`,
+    notFoundUnnamed: '要素が見つかりませんでした',
+    ambiguous: ({ name }) => `「${name}」が複数あります`,
+    ambiguousUnnamed: '当てはまる要素が複数あります',
+    stoppedTests: ({ count }) => count === 1 ? '1 件のテストがここで停止' : `${count} 件のテストがここで停止`,
+    stoppedPlaces: ({ count }) => count === 1 ? 'ここで 1 回停止' : `ここで ${count} か所停止`,
+    onlyShown: '読み込み済みのステップが対象です。',
+    before: '保存時', now: '現在', nothingFits: '当てはまるものなし',
+    inContext: ({ context }) => `「${context}」内`,
+    kind: {
+        button: 'ボタン', link: 'リンク', field: '入力欄', checkbox: 'チェックボックス', choice: '選択肢', list: 'リスト', tab: 'タブ', heading: '見出し',
+        menuItem: 'メニュー項目', picture: '画像', text: 'テキスト', testId: 'ページのコード内の目印', selector: 'ページのコードで特定', other: '要素',
+    },
+    unsearched: { title: '何が変わったかを調べる', body: 'QA が停止したページを確認します。AI を使うのはこの部分だけです。' },
+    looking: { title: 'QA が変更点を探しています', body: '実行は終了しています。AI を使うのはこの部分だけです。' },
+    found: {
+        title: ({ name }) => `代わりに「${name}」を使う`, titleUnnamed: 'QA が要素を見つけました',
+        checksStay: 'テストが確認する内容は変わりません。',
+        partly: ({ count, total }) => `${total} か所のうち ${count} か所で見つかりました。残りはそのままです。`,
+    },
+    nothing: {
+        title: 'このページに同じ働きをするものはありません', body: '誤って削除された可能性があります。',
+        undecided: '修復方法が見つかりませんでした',
+        unproven: 'QA に候補はありましたが、ページ上で確かめられませんでした。',
+        changedMeanwhile: '調べている間にページが変わりました。', noAnswer: 'QA は答えを出さずに終了しました。',
+    },
+    searchStopped: { title: '検索が完了しませんでした', body: '何も変更されていません。もう一度探せます。' },
+    searchStoppedBy: ({ agent }) => `${agent} は検索を完了しませんでした`,
+    changed: { title: 'このステップは実行後に変更されました', body: 'まだ停止するか、テストをもう一度実行して確かめてください。' },
+    conflicting: { title: '1 つのステップに 2 つの異なる修復が必要です', body: 'エディターで変更してください。' },
+    halfSaved: ({ total, done }) => `${total} 件中 ${done} 件のテストに保存しました`,
+    notStarted: '保存しましたが、新しい実行は始まっていません',
+    running: { title: '保存しました。再実行中', body: '合格したときだけ緑になります。' },
+    passed: { title: '新しい実行が合格しました', body: '新しいステップはテストに残ります。この実行は赤のままです。' },
+    red: { title: '新しい実行は合格しませんでした', body: '新しいステップは保存済みです。新しい実行を開いて停止した場所を確認してください。' },
+    open: '修復は保存済みです。続けるには新しい実行を開いてください。',
+    notYours: '修復できるのは、この実行を始めた人だけです。',
+    offline: ({ machine }) => `${machine} はオフラインです。修復に必要です。`,
+    action: {
+        find: '修復を探す', again: 'もう一度探す', accept: '承認して再実行', saveRest: '残りを保存',
+        start: '新しい実行を開始', openRun: '新しい実行を開く', openSearch: '検索を開く',
+    },
+    details: { title: 'テストの探し方', before: '保存されたロケーター', now: '新しいロケーター' },
+});

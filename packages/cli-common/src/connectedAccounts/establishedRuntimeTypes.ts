@@ -59,7 +59,22 @@ export type ConnectedAccountRuntimeQuotaBase = Readonly<{
     subscription?: ProviderAccountSubscriptionV1;
     limits: readonly unknown[];
 }>;
+type ConnectedAccountRecoveryCreditInventory = Readonly<{
+    observedAtMs: number; availableCount: number; recoveryCreditDetails?: ConnectedServiceQuotaRecoveryCreditDetailsByIdV1;
+    credits: readonly (Readonly<{ providerCreditId: string; status: ConnectedServiceQuotaRecoveryCreditV1['status'] }>
+        & Partial<Pick<ConnectedServiceQuotaRecoveryCreditV1, 'kind' | 'title' | 'description' | 'providerResetType' | 'appliesToProviderLimitId' | 'grantedAtMs' | 'expiresAtMs' | 'redeemStartedAtMs' | 'redeemedAtMs'>>)[];
+}>;
+
+export type ConnectedAccountQuotaRead<TQuota extends ConnectedAccountRuntimeQuotaBase> = TQuota & Readonly<{
+    /** Project the recovery inventory from this quota response within the current refresh. */
+    readRecoveryCredits?: () => ConnectedAccountRecoveryCreditInventory;
+}>;
+
 type ConnectedAccountRecoveryCreditConsumeStatus = 'consumed' | 'already_consumed' | 'not_available' | 'nothing_to_reset';
+type ConnectedAccountRecoveryCreditConsumeResult = Readonly<{
+    status: ConnectedAccountRecoveryCreditConsumeStatus;
+    clearedProviderLimitIds?: readonly string[];
+}>;
 
 type ConnectedAccountRuntimeMaterializationOptions = Readonly<{
     signal?: AbortSignal;
@@ -74,13 +89,9 @@ type ConnectedAccountRuntimeMaterializationOptions = Readonly<{
 /** The host supplies its existing context and quota projection; no SDK dependency flows back into this owner. */
 export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuota extends ConnectedAccountRuntimeQuotaBase = ConnectedAccountRuntimeQuotaBase> {
     readonly recoveryCredits?: Readonly<{
-        read(context: Context, options?: Readonly<{ signal?: AbortSignal; providerLimitIds?: readonly string[] }>): Promise<Readonly<{
-            observedAtMs: number; availableCount: number; recoveryCreditDetails?: ConnectedServiceQuotaRecoveryCreditDetailsByIdV1;
-            credits: readonly (Readonly<{ providerCreditId: string; status: ConnectedServiceQuotaRecoveryCreditV1['status'] }>
-                & Partial<Pick<ConnectedServiceQuotaRecoveryCreditV1, 'kind' | 'title' | 'description' | 'providerResetType' | 'appliesToProviderLimitId' | 'grantedAtMs' | 'expiresAtMs' | 'redeemStartedAtMs' | 'redeemedAtMs'>>)[];
-        }>>;
+        read(context: Context, options?: Readonly<{ signal?: AbortSignal; providerLimitIds?: readonly string[] }>): Promise<ConnectedAccountRecoveryCreditInventory>;
         consume(request: Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[] }>, context: Context,
-            options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ status: ConnectedAccountRecoveryCreditConsumeStatus }>>;
+            options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountRecoveryCreditConsumeResult>;
     }>;
     enrichCredentialContext?(context: Context & Readonly<{ operation: Readonly<{ operationId: string; configurationRevision: string }>; stagedCredentials: ConnectedAccountCredentialStore }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>>;
     refresh(context: Context & Readonly<{ operation: Readonly<{ operationId: string; configurationRevision: string }>; stagedCredentials: ConnectedAccountCredentialStore }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>>;
@@ -88,7 +99,7 @@ export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuo
     testConnection?(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountConnectionTestResult>;
     prepareScopeChange?(request: ConnectedAccountScopeChangeRequest, context: Context): Promise<ConnectedAccountScopeChangeResult>;
     status(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult>;
-    quota?(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<TQuota>;
+    quota?(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountQuotaRead<TQuota>>;
     materialize(request: ConnectedAccountMaterializationRequest, context: Context, options?: ConnectedAccountRuntimeMaterializationOptions): Promise<ConnectedAccountMaterialization>;
 }
 export type ConnectedAccountRuntimeEstablishedOperation =
@@ -104,7 +115,8 @@ export type ConnectedAccountRuntimeEstablishedOperation =
         kind: 'recoveryCredits.consume';
         request: Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[] }>;
         /** Private to the admitted host. Preserve the debit result after the operation stops waiting. */
-        onLateResult?: (status: ConnectedAccountRecoveryCreditConsumeStatus) => void;
+        onLateResult?: (status: ConnectedAccountRecoveryCreditConsumeStatus,
+            clearedProviderLimitIds?: ConnectedAccountRecoveryCreditConsumeResult['clearedProviderLimitIds']) => void;
     }>
     | Readonly<{
         kind: 'materialize'; request: ConnectedAccountMaterializationRequest;

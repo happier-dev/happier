@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpLocalContext';
-import type { RegisteredTool, CallToolResult, ProgressNotification, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
+import type { RegisteredTool, CallToolResult, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
-import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1 } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
+import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { projectAgentBrowserSnapshot } from '@happier-dev/protocol/browser/automation/redaction';
+import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -19,17 +19,11 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { logger } from '@/ui/logger';
-import { configuration } from '@/configuration';
 import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolSchemas';
-import {
-    BrowserMediaUnavailableError,
-    browserMediaToStructuredImageInput,
-    SessionMediaUnavailableError,
-    sessionMediaToStructuredImageInput,
-    verifySessionStructuredImageInput,
-} from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { SessionMediaUnavailableError } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { projectActionResultImages } from './projectActionResultImages';
 
-const MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
+import { startMcpToolProgress } from './mcpToolProgress';
 
 type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' | 'annotations' | '_meta'> & Readonly<{
     inputSchema: z.ZodType;
@@ -52,44 +46,6 @@ export type HappierMcpToolInventory = HappierToolInventory & Readonly<{
 }>;
 
 type DispatchDeps = Parameters<typeof dispatchBuiltInHappierTool>[0]['deps'];
-
-function startMcpToolProgress(context: ServerContext | undefined) {
-    const request = context?.mcpReq;
-    const progressToken = request?._meta?.progressToken;
-    const sendNotification = request?.notify;
-    const signal = request?.signal;
-    if (
-        (typeof progressToken !== 'string' && typeof progressToken !== 'number')
-        || typeof sendNotification !== 'function'
-        || signal?.aborted === true
-    ) {
-        return;
-    }
-
-    let progress = 0;
-    let stopped = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stop = () => {
-        if (stopped) return;
-        stopped = true;
-        if (timer) clearInterval(timer);
-        signal?.removeEventListener('abort', stop);
-    };
-    const send = (metadata?: ProgressNotification['params']['_meta']) => {
-        if (stopped) return;
-        void sendNotification({
-            method: 'notifications/progress',
-            params: { progressToken, progress: ++progress, ...(metadata ? { _meta: metadata } : {}) },
-        }).catch((error) => {
-            stop();
-            logger.debug('[happierMCP] Failed to send tool progress', error);
-        });
-    };
-    timer = setInterval(send, MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
-    timer.unref?.();
-    signal?.addEventListener('abort', stop, { once: true });
-    return { send, stop };
-}
 
 function buildSessionAgentApprovalOrigin(params: Readonly<{
     surface: BuiltInHappierToolsSurface;
@@ -193,35 +149,17 @@ export function formatHappierMcpThrownToolFailure(error: unknown, requestId?: st
     });
 }
 
-function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
-    const references = new Map<string, BrowserScreenshotMediaReferenceV1>();
-    const visit = (entry: unknown): void => {
-        if (!entry || typeof entry !== 'object') return;
-        if (Array.isArray(entry)) { entry.forEach(visit); return; }
-        const record = entry as Record<string, unknown>;
-        if (record.mediaKind === 'image' && typeof record.mediaId === 'string') {
-            const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
-            if (!parsed.success) throw new BrowserMediaUnavailableError();
-            const existing = references.get(parsed.data.mediaId);
-            if (existing && !isDeepStrictEqual(existing, parsed.data)) throw new BrowserMediaUnavailableError();
-            references.set(parsed.data.mediaId, parsed.data);
-            return;
-        }
-        Object.values(record).forEach(visit);
-    };
-    visit(value);
-    return [...references.values()];
-}
-
 /** Bind presentation schemas once for the exact Session and admitted inventory. */
 export function prepareHappierMcpToolInventory(params: Readonly<{
     inventory: HappierToolInventory;
     sessionId?: string;
+    sessionServerId?: string | null;
     sessionMachineId?: string | null;
     sessionRootPath?: string | null;
     sessionWorkspace?: WorkspaceAddressV1 | null;
 }>): HappierMcpToolInventory {
     const registrations = params.inventory.tools.flatMap(tool => {
+        if (tool.name === 'change_title' && !params.sessionId) return [];
         try {
             const actionId = params.inventory.actionToolNameToId.get(tool.name) ?? null;
             const pluginToolMcpMeta = buildPluginToolMcpMeta(tool);
@@ -230,7 +168,7 @@ export function prepareHappierMcpToolInventory(params: Readonly<{
                 description: tool.description,
                 title: tool.title,
                 inputSchema: toMcpToolInputSchema({
-                    actionId, inputSchema: tool.inputSchema, sessionId: params.sessionId,
+                    actionId, inputSchema: tool.inputSchema, sessionId: params.sessionId, sessionServerId: params.sessionServerId,
                     sessionMachineId: params.sessionMachineId, sessionRootPath: params.sessionRootPath,
                     sessionWorkspace: params.sessionWorkspace, contextualDefaults: tool.contextualDefaults,
                 }),
@@ -279,6 +217,7 @@ export function registerHappierMcpBuiltInTools(
     params: Readonly<{
         sessionId?: string;
         workingDirectory?: string | null;
+        sessionServerId?: string | null;
         sessionMachineId?: string | null;
         sessionWorkspace?: WorkspaceAddressV1 | null;
         getSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
@@ -293,7 +232,7 @@ export function registerHappierMcpBuiltInTools(
         getRequiredDirectActionIds?: ((sessionWorkspace?: WorkspaceAddressV1 | null) => readonly ActionId[] | undefined) | null;
         toolInventory?: HappierMcpToolInventory;
         deps: DispatchDeps;
-        resolveSessionId?: (toolArgs: unknown) => string | undefined;
+        resolveSessionId?: (toolArgs: unknown, actionId: unknown) => string | undefined;
     }>,
 ): Readonly<{
     toolNames: string[];
@@ -319,6 +258,7 @@ export function registerHappierMcpBuiltInTools(
         requiredDirectActionIds: readonly ActionId[] | undefined,
     ) => (params.happierToolsEnabled !== false && params.toolInventory ? params.toolInventory : prepareHappierMcpToolInventory({
         sessionId: params.sessionId,
+        sessionServerId: params.sessionServerId,
         sessionMachineId: params.sessionMachineId,
         sessionRootPath: params.workingDirectory,
         sessionWorkspace,
@@ -355,7 +295,10 @@ export function registerHappierMcpBuiltInTools(
                 } : undefined;
                 let actionRequestId: string | undefined;
                 try {
-                    const sessionId = params.resolveSessionId ? params.resolveSessionId(args) : params.sessionId;
+                    const rawActionId = tool.name === 'action_execute' && args && typeof args === 'object'
+                        ? (args as Record<string, unknown>).actionId : actionId;
+                    const requestedActionId = typeof rawActionId === 'string' ? rawActionId.trim() : rawActionId;
+                    const sessionId = params.resolveSessionId ? params.resolveSessionId(args, requestedActionId) : params.sessionId;
                     const metadata = context?.mcpReq?._meta;
                     const nativeId = readSessionMcpToolCallId(metadata, params.mcpToolCallIdMetaKey);
                     const approvalOrigin = buildSessionAgentApprovalOrigin({
@@ -382,6 +325,7 @@ export function registerHappierMcpBuiltInTools(
                         toolName: tool.name,
                         args,
                         sessionId,
+                        sessionServerId: params.sessionServerId,
                         sessionMachineId: params.sessionMachineId,
                         sessionRootPath: params.workingDirectory,
                         sessionWorkspace: currentSessionWorkspace,
@@ -398,57 +342,27 @@ export function registerHappierMcpBuiltInTools(
                         deps: params.deps,
                     });
 
-                    const requestedActionId = tool.name === 'action_execute' && args && typeof args === 'object'
-                        ? (args as Record<string, unknown>).actionId : actionId;
                     if (result.ok) {
-                        const images: { type: 'image'; data: string; mimeType: string }[] = [];
-                        // Browser Action dispatch owns consent/redaction. Only its authorized result
-                        // is projected; arbitrary plugin or non-browser results are not file claims.
-                        if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
-                            const browserMedia = readBrowserResultMedia(result.result);
-                            if (browserMedia.length > 0) {
-                                if (!sessionId) throw new SessionMediaUnavailableError();
-                                const cwd = params.workingDirectory ?? process.cwd();
-                                const verifiedImages = await Promise.all(browserMedia.map(async (media) => {
-                                    const verified = await verifySessionStructuredImageInput({
-                                        cwd, sessionId,
-                                        image: browserMediaToStructuredImageInput(media),
-                                        maxBytes: configuration.filesUploadMaxFileBytes,
-                                    });
-                                    if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
-                                    return { type: 'image' as const, data: verified.bytes.toString('base64'), mimeType: verified.mimeType };
-                                }));
-                                images.push(...verifiedImages);
-                            }
-                        }
-                        if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {
-                            const capture = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
-                                ? result.result as Record<string, unknown> : null;
-                            if (capture?.status === 'captured') {
-                                const media = SessionImageMediaReferenceV1Schema.safeParse(capture.media);
-                                if (!media.success) throw new SessionMediaUnavailableError();
-                                if (!params.sessionId) throw new SessionMediaUnavailableError();
-                                const verified = await verifySessionStructuredImageInput({
-                                    cwd: params.workingDirectory ?? process.cwd(), sessionId: params.sessionId,
-                                    image: sessionMediaToStructuredImageInput(media.data),
-                                    maxBytes: configuration.filesUploadMaxFileBytes,
-                                });
-                                if (verified.status !== 'verified') throw new SessionMediaUnavailableError();
-                                images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
-                            }
-                        }
+                        const images = await projectActionResultImages({
+                          actionId: requestedActionId, result: result.result, sessionId: params.sessionId, browserSessionId: sessionId,
+                          workingDirectory: params.workingDirectory ?? undefined,
+                        });
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;
-                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, result.result);
+                        const warning = describeMachineReachabilityActionWarning(requestedActionId, result.result);
+                        const modelResult = params.surface === 'agent' && requestedActionId === BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1
+                            ? projectAgentBrowserSnapshot(result.result) : result.result;
+                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, modelResult);
                         return {
                             content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
+                                ...(warning ? [{ type: 'text' as const, text: warning }] : []),
                                 ...(result.automationNotices?.length ? [{ type: 'text' as const,
                                     text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) }] : []),
                                 ...images],
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
                                 // Happier advertises object output schemas even though
                                 // Action dispatch can return arbitrary JSON values.
-                                structuredContent: HappierMcpStructuredContentSchema.parse(result.result),
+                                structuredContent: HappierMcpStructuredContentSchema.parse(modelResult),
                             }),
                             isError: false as const,
                         };

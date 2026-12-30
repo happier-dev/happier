@@ -21,13 +21,18 @@ import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDispl
 import type { TeamOperationAuthenticationContext } from '../actorContext';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import { authorizeTeamCredentialUsageSubjectInTx } from './resourceUsageSubject';
-import { resolveScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
+import { readRetainedTeamCredentialResourceIdsInTx } from './resourceActivity';
+import { resolveScopedUsageContributionsSteps, type ScopedUsageContribution, type ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
 import { projectScopedUsageContribution } from '@/app/usage/query/buildUsageResultProjection';
 import { captureUsageModelPriceCatalog, resolveCapturedUsageModelPriceCatalog } from '@/app/usage/usageModelPriceCatalog';
 import {
     createScopedUsageEventRowNormalizer,
     SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+    type ScopedUsageEventDbRow,
 } from '@/app/usage/query/scopedUsageEventRow';
+import { assertUsageReaderOpen, completeUsageAnalyticsProjection } from '@/app/usage/query/projectUsageAnalyticsDemands';
+import { readUsageCursorPages } from '@/app/usage/query/readUsageCursorPages';
+import { inUsageAnalyticsSlices } from '@/app/usage/query/usageAnalyticsSlices';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
 import { parseUsageLimitRows, TEAM_CREDENTIAL_USAGE_LIMIT_SELECT } from './teamCredentialUsageLimitEvaluation';
@@ -37,14 +42,14 @@ import { resolveEffectiveTeamGroupIdsForAccountInTx } from '../groups/effectiveG
 import { classifyTeamCredentialUsageObservationSource } from '@/app/usage/usageSourceClassifier';
 import {
     aggregateUsageContributionCosts,
-    aggregateUsageCostPartitions,
+    aggregateUsageCostPartitionsSteps,
     compareUsageMeasurementsDescending,
     resolveUsageContributionCosts,
     resolveUsageMeasuredTokens,
     usageCostAggregationBasis,
     type AggregatedUsageCost,
 } from '@happier-dev/protocol/usage/usageAggregation';
-import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
+import { projectUsageContributionTotalsSteps } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import { resolveUsageCostBasis, serializeUsageCostBasis, type UsageCostMode } from '@happier-dev/protocol/usage/usageCostFacts';
 import { createUsageModelCostEstimator, priceUsageObservation } from '@happier-dev/protocol/usage/usageCostProjection';
 import { readUsagePricingTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
@@ -80,17 +85,22 @@ function breakdownKey(
     return row.credentialDeliveryMode ?? null;
 }
 
-function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCostMode,
-    aggregatedCost = aggregateUsageContributionCosts(rows, costMode)) {
+function* aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCostMode, shouldYield: () => boolean,
+    resolvedCosts = resolveUsageContributionCosts(rows, costMode)) {
+    const aggregatedCost = resolvedCosts.length > 0
+        ? yield* aggregateUsageCostPartitionsSteps(resolvedCosts, costMode, shouldYield)
+        : aggregateUsageContributionCosts(rows, costMode);
     const ids = new Set<string>();
     let requestCount = 0;
-    for (const row of rows) {
-        for (const id of row.contributingEventIds) ids.add(id);
-        requestCount += row.requestCount ?? 0;
+    function* tokenOperands() {
+        for (const row of rows) {
+            for (const id of row.contributingEventIds) ids.add(id);
+            requestCount += row.requestCount ?? 0;
+            yield { tokens: row.tokens, eventCount: row.contributingEventIds.length };
+        }
     }
-    const { tokens, cost } = projectUsageContributionTotals(rows.map(row => ({
-        tokens: row.tokens, eventCount: row.contributingEventIds.length,
-    })), serializeUsageCostBasis(aggregatedCost, costMode));
+    const { tokens, cost } = yield* projectUsageContributionTotalsSteps(tokenOperands(),
+        serializeUsageCostBasis(aggregatedCost, costMode), shouldYield);
     return {
         eventCount: ids.size,
         requestCount,
@@ -99,16 +109,18 @@ function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCost
     };
 }
 
-async function priceTeamUsageContributions(tx: Tx, rows: ScopedUsageContribution[], costMode: UsageCostMode) {
-    if (rows.length === 0) return rows;
-    const catalog = resolveCapturedUsageModelPriceCatalog(await captureUsageModelPriceCatalog(tx));
+function* priceTeamUsageContributions(catalog: ReturnType<typeof resolveCapturedUsageModelPriceCatalog>,
+    rows: readonly ScopedUsageContribution[], costMode: UsageCostMode, shouldYield: () => boolean) {
     const estimateCost = createUsageModelCostEstimator(catalog);
-    return rows.map(row => {
+    const priced: ScopedUsageContribution[] = [];
+    for (const row of rows) {
         const categories = readUsagePricingTokenCategories(projectScopedUsageContribution(row));
         const { cost } = priceUsageObservation(row.cost, row.modelId, categories, catalog, {},
             costMode, estimateCost(row.modelId, categories));
-        return { ...row, cost };
-    });
+        priced.push({ ...row, cost });
+        if (shouldYield()) yield;
+    }
+    return priced;
 }
 
 function encodeCoveragePart(value: string | null | undefined): string {
@@ -143,6 +155,16 @@ export function projectTeamCredentialUsageCoverage(
     rows: readonly ScopedUsageEventRow[],
     input: Readonly<{ directUsePossible: boolean; pricedEventIds: ReadonlySet<string> }>,
 ) {
+    const result = projectTeamCredentialUsageCoverageSteps(rows, input, () => false).next();
+    if (!result.done) throw new Error('Synchronous usage coverage yielded');
+    return result.value;
+}
+
+function* projectTeamCredentialUsageCoverageSteps(
+    rows: readonly ScopedUsageEventRow[],
+    input: Readonly<{ directUsePossible: boolean; pricedEventIds: ReadonlySet<string> }>,
+    shouldYield: () => boolean,
+) {
     const admissions: ScopedUsageEventRow[] = [];
     const externalCoverage = new Map<string, { tokenCovered: boolean; priced: boolean }>();
     const agentCoverage = new Map<string, { tokenCovered: boolean; priced: boolean }>();
@@ -152,6 +174,7 @@ export function projectTeamCredentialUsageCoverage(
     let tokenObservationCount = 0;
     let pricedObservationCount = 0;
     for (const row of rows) {
+        if (shouldYield()) yield;
         directRecordedUseOnly ||= row.credentialDeliveryMode === 'direct';
         const kind = classifyTeamCredentialUsageObservationSource(row.source);
         if (kind === 'request_admission') {
@@ -188,6 +211,7 @@ export function projectTeamCredentialUsageCoverage(
     let uncoveredAdmissionCount = 0;
     let uncoveredCostAdmissionCount = 0;
     for (const admission of admissions) {
+        if (shouldYield()) yield;
         const count = admission.requestCount ?? 0;
         requestAdmissionCount += count;
         if (admission.credentialDeliveryMode === 'external_api') {
@@ -228,10 +252,11 @@ export function projectTeamCredentialUsageCoverage(
     };
 }
 
-function buildSeries(
+function* buildSeries(
     rows: readonly ScopedUsageContribution[],
     granularity: TeamCredentialUsageQueryInputV1['granularity'],
     costMode: UsageCostMode,
+    shouldYield: () => boolean,
 ) {
     const buckets = new Map<number, { bucketEndMs: number; rows: ScopedUsageContribution[] }>();
     for (const row of rows) {
@@ -242,12 +267,33 @@ function buildSeries(
             buckets.set(bounds.bucketStartMs, bucket);
         }
         bucket.rows.push(row);
+        if (shouldYield()) yield;
     }
-    return [...buckets.entries()].sort(([left], [right]) => left - right).map(([bucketStartMs, bucket]) => ({
-        bucketStartMs,
-        bucketEndMs: bucket.bucketEndMs,
-        totals: aggregate(bucket.rows, costMode),
-    }));
+    const series = [];
+    for (const [bucketStartMs, bucket] of [...buckets.entries()].sort(([left], [right]) => left - right)) {
+        series.push({ bucketStartMs, bucketEndMs: bucket.bucketEndMs, totals: yield* aggregate(bucket.rows, costMode, shouldYield) });
+    }
+    return series;
+}
+
+function* rankBreakdown(rows: readonly ScopedUsageContribution[], dimension: TeamCredentialUsageBreakdownDimensionV1,
+    visibility: Parameters<typeof breakdownKey>[2], costMode: UsageCostMode, shouldYield: () => boolean) {
+    const groups = new Map<string, ScopedUsageContribution[]>();
+    for (const row of rows) {
+        const key = breakdownKey(row, dimension, visibility) ?? 'unknown';
+        const group = groups.get(key);
+        if (group) group.push(row);
+        else groups.set(key, [row]);
+        if (shouldYield()) yield;
+    }
+    const ranked = [];
+    for (const [key, group] of groups) {
+        const totals = yield* aggregate(group, costMode, shouldYield);
+        ranked.push({ key, totals, measuredTokens: resolveUsageMeasuredTokens(totals.tokens).total });
+    }
+    return ranked.sort((left, right) => compareUsageMeasurementsDescending(left.measuredTokens, right.measuredTokens)
+        || right.totals.requestCount - left.totals.requestCount
+        || left.key.localeCompare(right.key)).map(({ key, totals }) => ({ key, totals }));
 }
 
 /**
@@ -327,12 +373,33 @@ async function resolveBreakdownLabelsInTx(
 type TeamCredentialUsageFailure = { ok: false; error: 'not_found_or_not_visible' | 'forbidden' | 'invalid_resource_input' | 'team_seat_required'
     | 'team_authentication_required' | 'team_authentication_policy_unavailable' | 'cost_limit_unavailable' };
 
+function readCredentialUsagePages(tx: Tx, where: Prisma.UsageEventWhereInput, isReaderClosed?: () => boolean) {
+    return readUsageCursorPages<ScopedUsageEventDbRow>((cursor, take) => tx.usageEvent.findMany({
+        where: cursor ? { AND: [where, {
+            observedAt: { gte: cursor.observedAt },
+            OR: [
+                { observedAt: { gt: cursor.observedAt } },
+                { observedAt: cursor.observedAt, createdAt: { gt: cursor.createdAt } },
+                { observedAt: cursor.observedAt, createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ],
+        }] } : where,
+        select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+        orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        take,
+    }), isReaderClosed);
+}
+
 export async function queryTeamCredentialUsage(
     accountId: string,
     input: TeamCredentialUsageQueryInputV1,
     authentication: TeamOperationAuthenticationContext,
+    isReaderClosed?: () => boolean,
 ): Promise<TeamCredentialUsageQueryResultV1 | TeamCredentialUsageFailure> {
-    return await inReadSnapshot<TeamCredentialUsageQueryResultV1 | TeamCredentialUsageFailure>(async (tx) => {
+    assertUsageReaderOpen(isReaderClosed);
+    const project = <T>(steps: (shouldYield: () => boolean) => Generator<void, T, void>) =>
+        completeUsageAnalyticsProjection(inUsageAnalyticsSlices(steps), isReaderClosed);
+    const snapshot = await inReadSnapshot(async (tx) => {
+        assertUsageReaderOpen(isReaderClosed);
         const auth = await authorizeTeamCredentialUsageSubjectInTx(tx, accountId, input, authentication);
         if (!auth.ok) return auth;
         const resourceIds = auth.resourceIds === null ? null : new Set(auth.resourceIds);
@@ -356,51 +423,78 @@ export async function queryTeamCredentialUsage(
             observedAt: { gte: new Date(input.startMs), lte: new Date(input.endMs) },
             ...(auth.manager ? {} : { teamCredentialActorAccountId: accountId }),
         } satisfies Prisma.UsageEventWhereInput));
-        const rangeRows = [];
+        // The fold owns replay order. Retain the read order for coverage and
+        // normalize a row only once when several resource scopes reach it.
+        const normalize = createScopedUsageEventRowNormalizer();
+        const corridor = new Map<string, ScopedUsageEventRow>();
+        const read = async (where: Prisma.UsageEventWhereInput) => {
+            for await (const page of readCredentialUsagePages(tx, where, isReaderClosed)) {
+                for (const row of page) if (!corridor.has(row.id)) corridor.set(row.id, normalize(row));
+            }
+        };
         for (const where of resourceWheres) {
-            rangeRows.push(...await tx.usageEvent.findMany({
-                where: { ...where, sessionId: null },
-                select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
-                orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            }));
+            await read({ ...where, sessionId: null });
         }
         // Relational Session selection keeps the parameter set independent of
         // the number of Sessions. Its own read has no competing range OR arm.
-        const historyRows = [];
         for (const resourceWhere of resourceWheres) {
-            historyRows.push(...await tx.usageEvent.findMany({
-                where: { session: { usageEvents: { some: resourceWhere } },
-                    observedAt: { lte: new Date(input.endMs) } },
-                select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
-                orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            }));
+            await read({ session: { usageEvents: { some: resourceWhere } }, observedAt: { lte: new Date(input.endMs) } });
         }
-        // The scoped contribution owner decides replay order, including equal-
-        // clock runtime witnesses. This layer only removes repeated DB rows.
-        const corridorRows = [...new Map([...rangeRows, ...historyRows].map(row => [row.id, row] as const)).values()];
         const inRange = (row: Pick<ScopedUsageEventRow,
             'teamCredentialResourceId' | 'observedAt' | 'teamCredentialActorAccountId'>) => inSubject(row.teamCredentialResourceId)
             && row.observedAt.getTime() >= input.startMs && row.observedAt.getTime() <= input.endMs
             && (auth.manager || row.teamCredentialActorAccountId === accountId);
-        const normalize = createScopedUsageEventRowNormalizer();
-        const scopedRows = corridorRows.map(normalize);
+        const scopedRows = [...corridor.values()];
+        corridor.clear();
         const rows = scopedRows.filter(inRange);
-        const { bucketAttributions } = resolveScopedUsageContributions(scopedRows);
+        const { bucketAttributions } = await project(shouldYield => resolveScopedUsageContributionsSteps(
+            scopedRows, undefined, undefined, shouldYield,
+        ));
         const costMode = input.costMode;
-        const totalContributions = await priceTeamUsageContributions(tx, bucketAttributions.filter(inRange), costMode);
+        const selected = bucketAttributions.filter(inRange);
+        const catalog = selected.length === 0 ? null
+            : resolveCapturedUsageModelPriceCatalog(await captureUsageModelPriceCatalog(tx));
+        const totalContributions = catalog === null ? selected
+            : await project(shouldYield => priceTeamUsageContributions(catalog, selected, costMode, shouldYield));
         // Source-member and broker-Machine identities are administration
         // knowledge. Normal resource detail hides the broker from members, so
         // usage cannot become a side channel that reveals it.
         const authorizedBreakdown = input.breakdown !== undefined && canReadTeamCredentialUsageBreakdownV1(input.breakdown, auth.manager)
             ? input.breakdown
             : undefined;
+        // A Home aggregate includes every use. Only resources whose audience
+        // is known to the viewer can contribute identifiable breakdown rows.
+        let breakdownContributions = totalContributions;
+        if (authorizedBreakdown && input.subject?.kind === 'home') {
+            const ids = [...new Set(totalContributions.flatMap(row =>
+                row.teamCredentialResourceId == null ? [] : [row.teamCredentialResourceId]))];
+            const visible = new Set<string>();
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const resources = await tx.teamCredentialResource.findMany({
+                    where: { id: { in: [...chunk] }, OR: [
+                        { teamId: { not: null } },
+                        { custodianAccountId: accountId },
+                        { accountGrants: { some: { accountId } } },
+                    ] },
+                    select: { id: true },
+                });
+                for (const { id } of resources) visible.add(id);
+                const remaining = chunk.filter(id => !visible.has(id));
+                if (remaining.length > 0) {
+                    const retainedTeamIds = await readRetainedTeamCredentialResourceIdsInTx(tx, { resourceIds: remaining });
+                    for (const id of retainedTeamIds) visible.add(id);
+                }
+            }
+            breakdownContributions = totalContributions.filter(row =>
+                row.teamCredentialResourceId != null && visible.has(row.teamCredentialResourceId));
+        }
         const needsReadableSessions = authorizedBreakdown === 'session'
             || (authorizedBreakdown === 'worker_machine' && !auth.manager);
         const readableSessionIds = new Set<string>();
         if (needsReadableSessions) {
             const sessionResourceIds = new Set<string>();
             let hasCandidateSession = false;
-            for (const row of totalContributions) {
+            for (const row of breakdownContributions) {
                 if (!row.sessionId) continue;
                 hasCandidateSession = true;
                 if (row.teamCredentialResourceId) sessionResourceIds.add(row.teamCredentialResourceId);
@@ -444,35 +538,9 @@ export async function queryTeamCredentialUsage(
                 }
             }
         }
-        const resolvedCosts = resolveUsageContributionCosts(totalContributions, costMode);
-        const totals = aggregate(totalContributions, costMode, resolvedCosts.length > 0
-            ? aggregateUsageCostPartitions(resolvedCosts, costMode) : undefined);
-        const pricedEventIds = new Set<string>();
-        for (const [index, cost] of resolvedCosts.entries()) {
-            if ((cost as AggregatedUsageCost)[usageCostAggregationBasis]?.covered || resolveUsageCostBasis(cost, costMode)) {
-                for (const id of totalContributions[index]!.contributingEventIds) pricedEventIds.add(id);
-            }
-        }
         const rankedBreakdown = authorizedBreakdown
-            ? Array.from(totalContributions.reduce((groups, row) => {
-                const key = breakdownKey(row, authorizedBreakdown, { manager: auth.manager, readableSessionIds }) ?? 'unknown';
-                const current = groups.get(key) ?? [];
-                current.push(row);
-                groups.set(key, current);
-                return groups;
-            }, new Map<string, ScopedUsageContribution[]>()).entries())
-                .map(([key, group]) => {
-                    const groupTotals = aggregate(group, costMode);
-                    return {
-                        key,
-                        totals: groupTotals,
-                        measuredTokens: resolveUsageMeasuredTokens(groupTotals.tokens).total,
-                    };
-                })
-                .sort((left, right) => compareUsageMeasurementsDescending(left.measuredTokens, right.measuredTokens)
-                    || right.totals.requestCount - left.totals.requestCount
-                    || left.key.localeCompare(right.key))
-                .map(({ key, totals: groupTotals }) => ({ key, totals: groupTotals }))
+            ? await project(shouldYield => rankBreakdown(breakdownContributions, authorizedBreakdown,
+                { manager: auth.manager, readableSessionIds }, costMode, shouldYield))
             : undefined;
         const cursorQueryKey = usageBreakdownCursorQueryKey(input);
         const decodedCursor = input.cursor ? decodeTeamKeysetCursorV1(input.cursor, cursorQueryKey) : null;
@@ -499,10 +567,6 @@ export async function queryTeamCredentialUsage(
                 recipientAccountId: accountId,
             })
             : null;
-        const coverage = projectTeamCredentialUsageCoverage(rows, {
-            directUsePossible: auth.directUsePossible,
-            pricedEventIds,
-        });
         const resourceId = input.resourceId;
         const serializedLimits = resourceId === undefined ? [] : await (async () => {
             const limits = await tx.teamCredentialUsageLimit.findMany({
@@ -511,7 +575,7 @@ export async function queryTeamCredentialUsage(
                 orderBy: { createdAt: 'asc' },
             });
             const visibleLimits = auth.manager ? limits : await (async () => {
-                const groupIds = new Set(await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
+                const groupIds = auth.resource.teamId === null ? new Set<string>() : new Set(await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
                     teamId: auth.resource.teamId,
                     accountId,
                 }));
@@ -543,12 +607,10 @@ export async function queryTeamCredentialUsage(
                 serialized: auth.resource.displayName,
                 recipientAccountId: accountId,
             });
-        return admitResponse(TeamCredentialUsageQueryResultV1Schema, {
-            v: 1 as const,
-            ...(resourceDisplayName === null ? {} : { resourceDisplayName }),
-            totals,
-            coverage,
-            series: buildSeries(totalContributions, input.granularity, costMode),
+        return {
+            ok: true as const,
+            rows, totalContributions, directUsePossible: auth.directUsePossible,
+            resourceDisplayName,
             breakdown: grouped?.map((entry) => {
                 const label = breakdownLabels?.get(entry.key);
                 return label === undefined
@@ -559,6 +621,37 @@ export async function queryTeamCredentialUsage(
             }),
             nextCursor,
             limits: serializedLimits,
-        });
+        };
+    });
+    if (!snapshot.ok) return snapshot;
+    const { rows, totalContributions, directUsePossible, resourceDisplayName, breakdown, nextCursor, limits } = snapshot;
+    const { costMode } = input;
+    // The remaining projections use only captured evidence. Release the read
+    // connection before calculating the overall totals, coverage and series.
+    const { totals, pricedEventIds } = await project(function* (shouldYield) {
+        const resolvedCosts = resolveUsageContributionCosts(totalContributions, costMode);
+        const totals = yield* aggregate(totalContributions, costMode, shouldYield, resolvedCosts);
+        const pricedEventIds = new Set<string>();
+        for (const [index, cost] of resolvedCosts.entries()) {
+            if ((cost as AggregatedUsageCost)[usageCostAggregationBasis]?.covered || resolveUsageCostBasis(cost, costMode)) {
+                for (const id of totalContributions[index]!.contributingEventIds) pricedEventIds.add(id);
+            }
+            if (shouldYield()) yield;
+        }
+        return { totals, pricedEventIds };
+    });
+    const coverage = await project(shouldYield => projectTeamCredentialUsageCoverageSteps(rows, {
+        directUsePossible,
+        pricedEventIds,
+    }, shouldYield));
+    return admitResponse(TeamCredentialUsageQueryResultV1Schema, {
+        v: 1 as const,
+        ...(resourceDisplayName === null ? {} : { resourceDisplayName }),
+        totals,
+        coverage,
+        series: await project(shouldYield => buildSeries(totalContributions, input.granularity, costMode, shouldYield)),
+        breakdown,
+        nextCursor,
+        limits,
     });
 }

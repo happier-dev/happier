@@ -177,8 +177,11 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   connectMcpEventServer?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['connectMcpEventServer'];
   /** Existing daemon-local transfer carrier for host-authored Composer media. */
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
+  publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
   openWorktreeCheckout?: import('../runtime/invocation/services/worktreeCheckout').OpenWorktreeCheckout;
   resolveRequesterWorkspaceReader?: import('@/workspaces/projectSetup/projectSetupReadiness').ResolveRequesterWorkspaceReader;
+  resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
+  executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
   worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
   /** Fresh server/machine identity; never the daemon feature cache. */
   resolveCurrentMachineExecutionOriginContext?: (
@@ -332,8 +335,11 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     ...(params.resolveComposerMediaStageTransferRpcHandler
       ? { resolveComposerMediaStageTransferRpcHandler: params.resolveComposerMediaStageTransferRpcHandler }
       : {}),
+    ...(params.publishDocumentListener ? { publishDocumentListener: params.publishDocumentListener } : {}),
     ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
     ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
+    ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
+    ...(params.executeNativeReviewCount ? { executeNativeReviewCount: params.executeNativeReviewCount } : {}),
     ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
     ...(params.resolveCurrentMachineExecutionOriginContext
       ? {
@@ -494,6 +500,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         const update = resolveInstalledPluginUpdate(request.pluginId, installed);
         if (update.kind === 'npm') {
           return await prepareNpm(update.request, {
+            signal,
             installedUpdate: {
               pluginId: request.pluginId,
               updatePolicy: update.updatePolicy,
@@ -502,6 +509,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         }
         if (update.kind === 'archive') {
           return await prepareArchive(update.request, {
+            signal,
             installedUpdate: { pluginId: request.pluginId },
           });
         }
@@ -509,8 +517,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           installedUpdate: { pluginId: request.pluginId },
         });
       }
-      if (request.kind === 'installNpm' || request.kind === 'installMarketplace') return await prepareNpm(request);
-      if (request.kind === 'installArchive') return await prepareArchive(request);
+      if (request.kind === 'installNpm' || request.kind === 'installMarketplace') return await prepareNpm(request, { signal });
+      if (request.kind === 'installArchive') return await prepareArchive(request, { signal });
       return await preparePath(request, signal);
     },
     onCleanupFailure: (pluginId, error) => {
@@ -1067,8 +1075,11 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
                     params.resolveCurrentMachineExecutionOriginContext,
                 }
               : {}),
+            ...(params.publishDocumentListener ? { publishDocumentListener: params.publishDocumentListener } : {}),
             ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
             ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
+            ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
+            ...(params.executeNativeReviewCount ? { executeNativeReviewCount: params.executeNativeReviewCount } : {}),
             ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
             ...(params.resolveSessionResourceAccess
               ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }

@@ -1,11 +1,7 @@
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import * as z from '../zodRuntimePolicy.js';
-import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
-import { instantiateWidgetLayoutFragmentGroupV1, type WidgetLayoutFragmentDraftV1, type WidgetLayoutFragmentGroupV1 } from './widgetLayoutFragmentV1.js';
+import { instantiateWidgetLayoutFragmentGroupV1, type WidgetLayoutFragmentGroupV1 } from './widgetLayoutFragmentV1.js';
 import { readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
 import type { WidgetAreaPresetV1 } from './widgetSurfaceArtifactV1.js';
-import { USAGE_QUERY_INPUT_FIELDS, UsageQuerySchema, type UsageQuery } from '../inputs/usageQuery.js';
-import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
+import { USAGE_QUERY_INPUT_FIELDS, type UsageQuery } from '../inputs/usageQuery.js';
 import type { UsageAnalyticsBreakdownDimension } from '../usage/usageAnalyticsContracts.js';
 import type { WidgetSizeV1 } from './widgetPresentationV1.js';
 import { proposeWidgetInputDefaultBindingsV1, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
@@ -52,10 +48,6 @@ const defaultNames: Readonly<Record<UsageWidgetPresetId, string>> = {
 };
 
 const scopes = USAGE_QUERY_INPUT_FIELDS.filter(field => field.contextMode === 'follow');
-let cachedScopeSchema: ReturnType<typeof PluginJsonSchemaV2Schema.parse> | undefined;
-const scopeSchema = () => (cachedScopeSchema ??= PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(lazyZodSchema(() => z.pick(UsageQuerySchema, {
-    period: true, agents: true, machines: true, projects: true, sources: true, session: true, costBasis: true,
-})), { target: 'draft-7' })));
 
 type CachedUsageWidgetMeta = Readonly<{
     defaults: WidgetInputBindingsV1;
@@ -165,21 +157,6 @@ function usageFragmentGroup(arrangement: Arrangement, overrideMetric?: UsageQuer
                 frameStyle: 'plain', instance: { v: 1, definition: { kind: 'builtin', id: widget.id }, bindings } };
         }),
     };
-}
-
-function usageFragment(name: string, arrangement: Arrangement, overrideMetric?: UsageQuery['metric']): WidgetLayoutFragmentDraftV1 {
-    const group = usageFragmentGroup(arrangement, overrideMetric);
-    const applicableScopes = scopes.filter(field => group.children.some(child => Object.hasOwn(child.instance.bindings, field.path)));
-    return { name, inputs: { fields: applicableScopes.map(field => ({ ...field, required: true })) }, inputSchema: scopeSchema(), group };
-}
-
-/** Portable fragments have no placement identities; the platform allocates each host occurrence. */
-export function createUsageWidgetPresetFragments(names: Readonly<Record<UsageWidgetPresetId, string>>, options?: Readonly<{ initialMetric?: UsageQuery['metric'] }>):
-    Readonly<Record<UsageWidgetPresetId, readonly WidgetLayoutFragmentDraftV1[]>> {
-    const fragments: Partial<Record<UsageWidgetPresetId, readonly WidgetLayoutFragmentDraftV1[]>> = {};
-    for (const id of USAGE_WIDGET_PRESET_IDS) fragments[id] = arrangements[id].map(arrangement =>
-        usageFragment(names[id], arrangement, id === 'overview' ? options?.initialMetric : undefined));
-    return fragments as Record<UsageWidgetPresetId, readonly WidgetLayoutFragmentDraftV1[]>;
 }
 
 /** The Session route's one view, in its own area so a Session never lists the Account's tabs. */

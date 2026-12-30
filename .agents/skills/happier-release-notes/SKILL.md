@@ -97,7 +97,7 @@ not add a separate `plugin_ui` component.
 5. Run from `apps/ui`:
 
 ```bash
-yarn tsx sources/scripts/parseReleaseNotes.ts
+yarn tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts
 ```
 
 6. Confirm only the generated release-note manifest/index outputs changed.

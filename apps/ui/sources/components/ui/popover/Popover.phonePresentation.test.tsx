@@ -35,6 +35,7 @@ vi.mock('react-native-safe-area-context', async () => {
 
 // Collect the real UI graph before the behavior deadline, as in the adjacent DOM suites.
 const { Popover } = await import('./Popover');
+const { LookPopover } = await import('@/components/atmosphere/look/LookChip');
 const { ExpressionComposerControl } = await import('@/components/expressions/ExpressionComposerControl');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -183,6 +184,21 @@ describe('Popover phone presentation', () => {
         expect(screen.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).maxHeight === viewport.height / 2).length)
             .toBeGreaterThan(0);
         expect(screen.findByTestId('modal-card-body-scroll')?.props.scrollEnabled).toBe(true);
+    });
+
+    it('dismisses the clear Look sheet on an outside tap and keeps an inside control interactive', async () => {
+        const close = vi.fn();
+        const choose = vi.fn();
+        const screen = await renderScreen(<LookPopover open anchorRef={{ current: null }} onRequestClose={close}>
+            <RoundButton testID="look-choice" size="small" title="Choose" onPress={choose} />
+        </LookPopover>);
+        expect(screen.findByTestId('modal-scrim')).toBeNull();
+        await screen.pressByTestIdAsync('look-choice');
+        expect(choose).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('modal-scrim-target');
+        expect(close).toHaveBeenCalledOnce();
+        await screen.unmount();
     });
 
     it('holds a short list sheet at its stated fraction of the screen (the Side Chat Switcher at its large detent)', async () => {
@@ -461,6 +477,60 @@ describe('Popover phone presentation', () => {
         // Below the trigger the window leaves at most 844 - 340 - 8; the panel's height stays within it.
         expect(renderedBounds?.maxHeight).toBeGreaterThan(0);
         expect(renderedBounds?.maxHeight).toBeLessThanOrEqual(844 - 340 - 8);
+    });
+
+    // L483: Automations, pushed over the taller composer + menu, stayed at that menu's top, about 200 px above the composer.
+    it.each([
+        { opens: 'above', placement: 'top', anchorTop: 700, standsAt: 'bottom' },
+        { opens: 'below', placement: 'bottom', anchorTop: 100, standsAt: 'top' },
+    ] as const)('keeps a phone panel that opened $opens its trigger beside it when a pushed view is shorter or taller', async ({ placement, anchorTop, standsAt }) => {
+        const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+        const { findPopoverContentView } = await import('@/dev/testkit/harness/popoverHarness');
+        const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
+        const portalRootNode = {
+            measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => cb(0, 0, 390, 844),
+            measure: (cb: (...args: number[]) => void) => cb(0, 0, 390, 844, 0, 0),
+        };
+        function Menu() {
+            const rowRef = React.useRef<React.ElementRef<typeof View>>(null);
+            const [picker, setPicker] = React.useState(false);
+            return <Popover open phonePresentation="panel" fit="shift" placement={placement} gap={0} backdrop={false}
+                portal={{ native: true }} anchor={{ kind: 'rect', rect: { left: 20, top: anchorTop, width: 32, height: 32 } }}
+                accessibilityLabel="Add" onRequestClose={() => {}}>
+                {() => <>
+                    {React.createElement('PopoverChild')}
+                    <RoundButton testID="menu-row" title="Automations" onPress={() => setPicker(true)} />
+                    <Popover open={picker} anchorRef={rowRef} phonePresentation="panel" accessibilityLabel="Automations"
+                        onRequestClose={() => setPicker(false)}>
+                        {() => <View testID="pushed-content" />}
+                    </Popover>
+                </>}
+            </Popover>;
+        }
+        const screen = await renderScreen(
+            <PopoverPortalTargetContextProvider value={{ rootRef: { current: portalRootNode as never }, layout: { width: 390, height: 844 } }}>
+                <OverlayPortalProvider><Menu /><OverlayPortalHost /></OverlayPortalProvider>
+            </PopoverPortalTargetContextProvider>,
+        );
+        const settle = () => act(async () => { await flushHookEffects({ cycles: 2, turns: 6, frames: 1 }); });
+        await settle();
+        const shadow = 16;
+        /** Where the visible surface stands once its content measures `height`. */
+        const measured = async (height: number) => {
+            await act(async () => findPopoverContentView(screen)?.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width: 366, height: height + shadow * 2 } },
+            }));
+            await settle();
+            const style = flattenStyle(findPopoverContentView(screen)?.props.style);
+            const top = typeof style.top === 'number' ? style.top + shadow : 844 - (style.bottom as number) - shadow - height;
+            return standsAt === 'top' ? top : top + height;
+        };
+        const triggerEdge = standsAt === 'top' ? anchorTop + 32 : anchorTop;
+        expect(await measured(500)).toBe(triggerEdge);
+        await screen.pressByTestIdAsync('menu-row');
+        expect(screen.findByTestId('pushed-content')).not.toBeNull();
+        expect(await measured(300)).toBe(triggerEdge);
+        expect(await measured(560)).toBe(triggerEdge);
     });
 
     // Owner 19:16 item 01: every popover stops below the top safe area (the status bar), whatever room it has.

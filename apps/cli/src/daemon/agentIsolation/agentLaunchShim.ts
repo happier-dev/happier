@@ -363,7 +363,7 @@ export async function resolveAgentLaunchCwd(input: AgentLaunchCwdResolution, sig
 export async function executeAgentLaunchPayload(input: AgentLaunchPayload | AgentLaunchOperationCleanup, io: Readonly<{
   agentHome: string; input: Readable; stdout: Writable; stderr: Writable; signal?: AbortSignal;
   /** Actual process terminal only; the fixed RunAs shim derives this from isTTY. */
-  terminal?: Readonly<{ accepted(): void; operationRuntimeRetired?(): void }>;
+  terminal?: Readonly<{ accepted(): void }>;
 }>): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>> {
   if (io.signal?.aborted) throw new AgentLaunchDiagnosticError({ stage: 'caller_cancelled' });
   if ('action' in input) {
@@ -529,28 +529,15 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
     throw error;
   } finally {
     const cleanupFailures: unknown[] = [];
-    let operationRuntimeRetired = false;
     await cleanupMaterial().catch((error: unknown) => { cleanupFailures.push(error); });
     await cleanupNativeSocketDirectory().catch((error: unknown) => { cleanupFailures.push(error); });
-    if (payload.retireOperationRuntime === true) {
-      await realpath(io.agentHome)
-        .then(home => retireAgentLaunchOperationRuntime(home, payload.runtimeHome))
-        .then(() => { operationRuntimeRetired = true; })
-        .catch((error: unknown) => { cleanupFailures.push(error); });
-    }
     if (cleanupFailures.length) {
       if (executionFailure instanceof AgentLaunchDiagnosticError) {
         // Secondary cleanup must not replace the initiating native diagnostic.
         // Retain its failures as a cause; only the redacted preview is public.
         executionFailure.cause = new AggregateError(cleanupFailures, 'Agent launch cleanup failed');
-        throw executionFailure;
       }
-      if (executionFailure !== undefined) throw new AggregateError([executionFailure, ...cleanupFailures], 'Agent launch and cleanup failed');
-      if (cleanupFailures.length === 1) throw cleanupFailures[0];
-      throw new AggregateError(cleanupFailures, 'Agent launch cleanup failed');
-    }
-    if (operationRuntimeRetired) {
-      io.terminal?.operationRuntimeRetired?.();
+      await pipeline(Readable.from(['agent_launch_cleanup_failed\n']), io.stderr, { end: false }).catch(() => undefined);
     }
   }
 }

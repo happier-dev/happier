@@ -91,6 +91,23 @@ describe('a reviewer that is the Session\'s own Agent', () => {
     expect(started.runs[0]).toMatchObject(filled);
   });
 
+  it.each([['shared', undefined, 'medium'], ['reviewer', 'low', 'low']] as const)(
+    'uses %s effort ahead of inherited effort and preserves the other shared options', async (_choice, reviewerEffort, expectedEffort) => {
+      const sessionConfigOptionOverrides = { v: 1, updatedAt: 1, overrides: {
+        reasoning_effort: { value: 'medium', updatedAt: 1 },
+        verbosity: { value: 'concise', updatedAt: 1 },
+      } };
+      const reviewer = reviewerEffort ? { ...own, sessionConfigOptionOverrides: { v: 1, updatedAt: 2,
+        overrides: { reasoning_effort: { value: reviewerEffort, updatedAt: 2 } } } } : own;
+      const started = await startReview({ reviewers: [reviewer], sessionConfigOptionOverrides }, automatic, setup);
+      expect(started.result, JSON.stringify(started.result)).toMatchObject({ ok: true });
+      expect(started.runs).toHaveLength(1);
+      expect(started.runs[0]).toMatchObject({ sessionConfigOptionOverrides: { overrides: {
+        reasoning_effort: { value: expectedEffort }, verbosity: { value: 'concise' },
+      } } });
+    },
+  );
+
   it('runs like the Session beside another Agent that keeps its own setup', async () => {
     const other = { kind: 'engine', engineId: OTHER };
     const started = await startReview({ reviewers: [own, other, own] }, byHand, setup);
@@ -179,6 +196,8 @@ describe('a reviewer that is the Session\'s own Agent', () => {
     ['cannot be read', { status: 'unavailable' as const }, 'execution_run_parent_selection_unavailable'],
     ['cannot run', { status: 'unavailable' as const, failureCause: { phase: 'session.start', errorClass: 'Error' as const,
       errorCode: 'provider_needs_authentication', httpStatus: null } }, 'execution_run_parent_selection_unavailable', /provider_needs_authentication.*reviewer/i],
+    ['waits for its person to continue it', { status: 'unavailable' as const, failureCause: { phase: 'agent_runtime.daemon_result', errorClass: 'Error' as const,
+      errorCode: 'lent_accounts_session_restart_required', httpStatus: null } }, 'execution_run_parent_selection_unavailable', /reviewer.*Stop this Session and send a message to continue it/],
     ['uses an account that cannot be passed on', { status: 'unavailable' as const, reason: 'direct_custody' as const },
       'execution_run_child_choice_required'],
   ])('starts nothing when the Session\'s setup %s', async (_name, selection, errorCode, words = /reviewer/i) => {

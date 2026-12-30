@@ -1,7 +1,8 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listReadableApprovalProfilesV1, readBoundApprovalProfileV1, loadReadableApprovalProfilesV1,
     executeApprovalProfileArtifactChangeV1, APPROVAL_PROFILE_ARTIFACT_KIND_V1,
     type ApprovalProfileArtifactChangeV1, type ApprovalProfileArtifactChangeResultV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { getBuiltInApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { artifactKindsMayIncludeKindV1 } from '@happier-dev/protocol/changes';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -103,7 +104,7 @@ const loader = createScopedSnapshotLoader<Target>({
         if (exact && !entry.fullDemand && !event.entityIds!.some(id => entry.descriptorIds.has(id))) return false;
         if (exact && entry.snapshot.rows && entry.changedIds !== null) {
             for (const id of event.entityIds!) entry.changedIds.add(id);
-        } else if (exact && entry.snapshot.rows && !entry.snapshot.stale) {
+        } else if (exact && entry.snapshot.rows && !entry.snapshot.stale && !entry.snapshot.unavailable) {
             entry.changedIds = new Set(event.entityIds);
         } else entry.changedIds = null;
         return true;
@@ -118,8 +119,9 @@ const loader = createScopedSnapshotLoader<Target>({
             publish(entry, { rows: emptyRows, descriptors, stale: false, unavailable: false });
             return;
         }
-        const changedIds = entry.changedIds;
+        const changedIds = entry.snapshot.rows && entry.changedIds?.size ? entry.changedIds : null;
         entry.changedIds = new Set();
+        let retained = false;
         let account: Account | undefined;
         try {
             account = await captureLazyActionAccountContext(target.serverId, context.signal);
@@ -165,17 +167,18 @@ const loader = createScopedSnapshotLoader<Target>({
                 const reason = classifyAccountStorageReadFailure(error, context.signal);
                 const offline = reason === 'unreachable';
                 // Neither an unreachable Home nor an unnamed failure withdraws what was already read.
-                const retained = offline || reason === 'failed';
+                retained = offline || reason === 'failed';
                 publish(entry, { ...entry.snapshot, rows: retained ? entry.snapshot.rows : null,
                     descriptors: retained ? entry.snapshot.descriptors : copyDescriptors(),
                     stale: !offline || (entry.fullDemand && entry.snapshot.rows === null), unavailable: true });
             }
             throw error;
         } finally {
-            // A later push supersedes this read; its refresh must still cover
-            // the changed IDs whose results this read could no longer publish.
-            if (!context.isCurrent() && changedIds && entry.changedIds) {
-                for (const id of changedIds) entry.changedIds.add(id);
+            // Retained rows still owe the reads that failed or were superseded.
+            if ((retained || !context.isCurrent()) && entry.changedIds !== null) {
+                if (changedIds) {
+                    for (const id of changedIds) entry.changedIds.add(id);
+                } else entry.changedIds = null;
             }
             account?.dispose();
         }
@@ -202,7 +205,8 @@ export async function readApprovalProfileDescriptor(account: Account, id: string
 
 /** A collapsed stored selection asks only for its existing Artifact display header. */
 export async function requestApprovalProfileDescriptors(binding: ServerCredentialAccountScopeBinding, ids: readonly string[]): Promise<void> {
-    if (ids.length === 0) return;
+    const artifactIds = ids.filter(id => getBuiltInApprovalProfileV1(id) === null);
+    if (artifactIds.length === 0) return;
     const lifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: binding.scope, credentialKey: binding.credentialKey });
     const entry = entryFor(binding.scope, lifetime);
     const state = readRegisteredStorageState();
@@ -210,7 +214,7 @@ export async function requestApprovalProfileDescriptors(binding: ServerCredentia
         && areServerAccountScopesEqual(state?.settingsScope, binding.scope);
     const descriptors = copyDescriptors(entry.snapshot.descriptors);
     let needsRead = entry.snapshot.unavailable || (entry.snapshot.stale && entry.stopObservation !== undefined);
-    for (const id of ids) {
+    for (const id of artifactIds) {
         entry.descriptorIds.add(id);
         if (Object.hasOwn(descriptors, id)) continue;
         const artifact = canReuse ? state?.artifacts[id] : undefined;
@@ -276,7 +280,9 @@ export async function readBoundApprovalProfile(account: Account, id: string, sig
         const [opened] = await account.readArtifactContents([artifactId], { signal });
         account.assertCurrent();
         signal?.throwIfAborted();
-        if (!opened) throw new Error('approval_context_unavailable');
+        if (!opened) throw createActionExecuteFailureError({
+            ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable',
+        });
         if (opened.status === 'rejected') throw opened.reason;
         return opened.value;
     });

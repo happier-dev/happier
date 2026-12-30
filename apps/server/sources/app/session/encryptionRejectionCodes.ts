@@ -1,7 +1,6 @@
-export type EncryptionPolicyRejectionCode =
-    | "session_encryption_mode_mismatch"
-    | "storage_policy_requires_e2ee"
-    | "storage_policy_requires_plaintext";
+import type { EncryptionPolicyRejectionCode } from "@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities";
+
+export type { EncryptionPolicyRejectionCode };
 
 export function resolveEncryptionWriteRejectionCode(params: Readonly<{
     storagePolicy: string;

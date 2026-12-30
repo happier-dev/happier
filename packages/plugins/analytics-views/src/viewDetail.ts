@@ -13,6 +13,14 @@ import {
 import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import { AnalyticsViewRangeV1Schema } from './viewContract.js';
 
+export const databaseViewQueryFailure = {
+    code: 'database_engine_error',
+    title: {
+        key: 'happier.plugin-ui.state.dataViewQueryFailed',
+        fallback: 'The database refused the query. Check the saved query, its columns and what the saved login may read.',
+    },
+} as const;
+
 export const AnalyticsViewDetailSchema = defineProtocolObject({
     sourceKind: defineProtocolUnion([defineProtocolLiteral('database-query'), defineProtocolLiteral('product-analytics')]),
     dimensions: defineProtocolArray(defineProtocolString()),

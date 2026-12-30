@@ -3,10 +3,11 @@ import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new
 
 import { buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
-import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
+import { openSessionAuthoringSeed, type SessionAuthoringSeedInput } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage, useSetting } from '@/sync/domains/state/storage';
-import type { Session } from '@/sync/domains/state/storageTypes';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { useOpenProject } from '@/components/projects/useOpenProject';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -17,26 +18,12 @@ import {
 } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 
 import type { CreateSessionFromWorkspaceScopeOptions, NewSessionGroupTarget } from './resolveSessionListHeaderActionHandlers';
-
-type WorkspaceScopeHint = Readonly<{
-    serverId: string;
-    machineId: string;
-    rootPath: string;
-}>;
+import { selectSessionViewShellSessionForRouteState } from './sessionViewStableSession';
 
 function normalizeString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0
         ? value.trim()
         : null;
-}
-
-function resolveSeedSession(sessionId: unknown): Session | null {
-    const normalizedSessionId = normalizeString(sessionId);
-    if (!normalizedSessionId) {
-        return null;
-    }
-    const session = (storage.getState().sessions as Record<string, Session | undefined>)[normalizedSessionId];
-    return session ?? null;
 }
 
 export function useSessionListNavigationActions(
@@ -52,57 +39,41 @@ export function useSessionListNavigationActions(
     const handleOpenProject = useEventCallback((workspaceRefId: string, serverId?: string) => {
         fireAndForget(openProject(workspaceRefId, { serverId }), { tag: 'SessionList.openProject' });
     });
-    const handleCreateSessionFromWorkspaceScope = useEventCallback((
+    const handleCreateSessionFromWorkspaceScope = useEventCallback(async (
             target: NewSessionGroupTarget,
             options?: CreateSessionFromWorkspaceScopeOptions,
         ) => {
-            const lifetime = captureActiveServerAccountScopeLifetime();
+            const active = captureActiveServerAccountScopeLifetime();
+            const isActiveHome = active && areServerProfileIdentifiersEquivalent(active.scope.serverId, target.serverId);
+            const binding = isActiveHome ? null : await resolveServerCredentialAccountScope(target.serverId);
+            const lifetime = binding?.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(binding)
+                : isActiveHome ? active : null;
             if (!lifetime) return;
-            if (!('rootPath' in target)) {
-                // A machine's Chats group starts another no-folder session on that machine.
-                const seedSession = rememberLastProjectSessionSelections
-                    ? resolveSeedSession(options?.seedSessionId)
-                    : null;
-                return openSessionAuthoringSeed({
-                    seed: { placement: { kind: 'exactTarget', serverId: target.serverId, machineId: target.machineId }, directoryIntent: { kind: 'managed' } },
-                    ...(seedSession ? { sourceSession: { serverId: target.serverId, sessionId: seedSession.id } } : {}),
-                    scope: lifetime.scope, isCurrent: lifetime.isCurrent,
-                    navigateToNewSession: ({ draftId }) => router.push({ pathname: '/new', params: buildNewSessionLaunchRouteParams({ draftId }) }),
-                });
-            }
-            const scopeHint: WorkspaceScopeHint = target;
+
             const seedSessionId = normalizeString(options?.seedSessionId);
-            const seedSession = rememberLastProjectSessionSelections
-                ? resolveSeedSession(seedSessionId)
+            const source = rememberLastProjectSessionSelections && seedSessionId
+                ? selectSessionViewShellSessionForRouteState(storage.getState(), seedSessionId, lifetime.scope.serverId)
                 : null;
-            const seedMachineTarget = seedSessionId
-                ? readMachineControlTargetForSession(seedSessionId)
-                : null;
-            const directory = seedMachineTarget?.machineId === scopeHint.machineId
-                ? seedMachineTarget.basePath
-                : scopeHint.rootPath;
-            if (seedSession) {
-                const configuration = buildNewSessionTempDataFromSessionConfiguration({
-                    session: seedSession,
-                    machineId: scopeHint.machineId,
-                    directoryOverride: directory,
-                });
-                return openSessionAuthoringSeed({
-                    seed: { placement: { kind: 'exactTarget', serverId: scopeHint.serverId, machineId: scopeHint.machineId,
-                        ...(configuration.directory ? { directory: configuration.directory } : {}) } },
-                    sourceSession: { serverId: scopeHint.serverId, sessionId: seedSession.id },
-                    scope: lifetime.scope, isCurrent: lifetime.isCurrent,
-                    navigateToNewSession: ({ draftId }) => router.push({ pathname: '/new', params: buildNewSessionLaunchRouteParams({ draftId }) }),
-                });
+            const sourceSession = source ? { serverId: lifetime.scope.serverId, sessionId: source.id } : undefined;
+            const navigateToNewSession: SessionAuthoringSeedInput['navigateToNewSession'] = ({ draftId }) => router.push({
+                pathname: '/new',
+                params: buildNewSessionLaunchRouteParams({ draftId, targetServerId: isActiveHome ? undefined : target.serverId }),
+            });
+            const placement = { kind: 'exactTarget' as const, serverId: target.serverId, machineId: target.machineId };
+            const presentation = { sourceSession, accountLifetime: lifetime, scope: lifetime.scope, isCurrent: lifetime.isCurrent, navigateToNewSession };
+            if (!('rootPath' in target)) {
+                return openSessionAuthoringSeed({ ...presentation, seed: { placement, directoryIntent: { kind: 'managed' } } });
             }
+            const seedMachineTarget = seedSessionId
+                ? readMachineControlTargetForSession({ ...lifetime.scope, sessionId: seedSessionId })
+                : null;
+            const directory = seedMachineTarget?.machineId === target.machineId ? seedMachineTarget.basePath : target.rootPath;
+            const launchDirectory = source ? buildNewSessionTempDataFromSessionConfiguration({
+                session: source, machineId: target.machineId, directoryOverride: directory,
+            }).directory : directory;
             return openSessionAuthoringSeed({
-                seed: { placement: { kind: 'exactTarget', serverId: scopeHint.serverId,
-                    machineId: scopeHint.machineId, ...(directory ? { directory } : {}) } },
-                scope: lifetime.scope,
-                isCurrent: lifetime.isCurrent,
-                navigateToNewSession: ({ draftId }) => router.push({
-                    pathname: '/new', params: buildNewSessionLaunchRouteParams({ draftId }),
-                }),
+                ...presentation,
+                seed: { placement: { ...placement, ...(launchDirectory ? { directory: launchDirectory } : {}) } },
             });
         });
     const handleOpenArchivedSessions = useEventCallback(() => {

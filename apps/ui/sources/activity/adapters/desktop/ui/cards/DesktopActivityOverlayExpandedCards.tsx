@@ -365,8 +365,9 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
             rows: sessionRows,
         }]
         : remainingCards;
-    // Under Bots or asks, the list always continues with the remaining Sessions (lab ntdock-T).
-    if (listsAbove && sessionRows.length > 0
+    const quotaOnly = remainingCards.length > 0 && remainingCards.every((card) => card.kind === 'quota_summary');
+    // Keep the remaining Sessions below Bots, asks, or a quota-only summary.
+    if ((listsAbove || quotaOnly) && sessionRows.length > 0
         && !visibleCards.some((card) => card.kind === 'multi_session_list' || card.kind === 'session_overview')) {
         visibleCards.push({ id: 'multi-session-list', kind: 'multi_session_list', title: props.model.expanded.title, rows: sessionRows });
     }

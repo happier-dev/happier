@@ -119,7 +119,6 @@ export function buildExistingWorktreeOptions(
     return worktrees
         .filter((worktree) => {
             if (worktree.isMain === true) return false;
-            if (worktree.isCurrent === true) return false;
             return !pathsAreSameWorktree(
                 worktree.path,
                 params.currentDirPath,

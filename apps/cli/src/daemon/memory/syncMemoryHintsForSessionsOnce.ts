@@ -1,14 +1,10 @@
-import type { SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
-
-import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
+import type { MemoryHintCommit } from './memoryIndexerBoundary';
 
 import type { SummaryShardIndexDbHandle } from './summaryShardIndexDb';
 import { buildMemorySummaryShardWindows } from './hints/buildMemorySummaryShardWindows';
 import { buildMemoryShardSearchKeywords } from './hints/buildMemoryShardSearchKeywords';
 import { generateMemoryHintsShard } from './hints/generateMemoryHintsShard';
-import {
-  extractMemoryIndexableTranscriptItemFromDecryptedRow,
-} from './transcript/extractIndexableItem';
+import type { MemoryIndexableTranscriptItem } from './transcript/indexableItem';
 import type { MemoryContentPolicy } from './transcript/contentPolicy';
 import {
   applyMemoryCoveragePolicy,
@@ -58,13 +54,10 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   tier1: SummaryShardIndexDbHandle;
   settings: SyncMemoryHintsSettings;
   now: () => number;
-  fetchRecentDecryptedRows: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<DecryptedTranscriptRow[]>;
-  runSummarizer: (prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>;
-  commitArtifacts: (args: Readonly<{
-    sessionId: string;
-    shardPayload: SessionSummaryShardV1;
-    synopsisPayload: SessionSynopsisV1 | null;
-  }>, signal?: AbortSignal) => Promise<void>;
+  fetchRecentIndexableItems: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<
+    Pick<MemoryHintCommit, 'sessionEncryptionMode'> & { items: MemoryIndexableTranscriptItem[] }>;
+  runSummarizer: ((prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>) | null;
+  commitArtifacts: (args: MemoryHintCommit, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
   onDeferred?: (atMs: number) => void;
 }>): Promise<void> {
@@ -75,7 +68,8 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   const memoryPolicy = resolveMemoryIndexPolicy(params.settings);
   const policyKey = memoryIndexPolicyKey(memoryPolicy);
   const forceSnapshots = new Set(params.forceSnapshotSessionIds ?? []);
-  if (!params.settings.hints.enabled) {
+  const { runSummarizer } = params;
+  if (!params.settings.hints.enabled || runSummarizer === null) {
     // A disabled inference setting cannot authorize stale edited summaries.
     // Rebuild remains pending without reading source content or running a model.
     for (const rawSessionId of params.sessionIds) {
@@ -127,7 +121,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     if (!forceSnapshot && observedSeq === 0 && appliedSeq === 0) continue;
     if (!forceSnapshot && fullCoverage && observedSeq !== undefined && observedSeq <= appliedSeq) continue;
     const afterSeq = !forceSnapshot && fullCoverage && appliedSeq > 0 ? appliedSeq : undefined;
-    const rows = await params.fetchRecentDecryptedRows(sessionId, params.signal, afterSeq);
+    const { items, sessionEncryptionMode } = await params.fetchRecentIndexableItems(sessionId, params.signal, afterSeq);
     params.signal?.throwIfAborted();
     if (forceSnapshot) {
       // Read the current source first; same-sequence edits invalidate committed
@@ -135,11 +129,11 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       params.tier1.pruneSessionArtifacts({ sessionId, policyKey: `${policyKey}:edited` });
       params.tier1.rewindSessionCursor({ sessionId, lane: 'hints', seq: 0 });
     }
-    run.rawRowsFetched += rows.length;
-    if (rows.length === 0) continue;
+    run.rawRowsFetched += items.length;
+    if (items.length === 0) continue;
     run.sessionsProcessed += 1;
 
-    const latestSeq = rows.length > 0 ? rows[rows.length - 1]!.seq : 0;
+    const latestSeq = items[items.length - 1]!.seq;
     if (params.settings.backfillPolicy === 'new_only' && !allowInitialBackfillWhenUninitialized.has(sessionId)) {
       const seeded = params.tier1.trySeedSessionCursorsIfMissing({
         sessionId,
@@ -150,16 +144,8 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       if (seeded) continue;
     }
 
-    const extractedItems = rows
-      .map((row, index) => extractMemoryIndexableTranscriptItemFromDecryptedRow({
-        sessionId,
-        row,
-        index,
-        contentPolicy: params.settings.contentPolicy,
-      }))
-      .filter((item): item is NonNullable<typeof item> => item !== null);
     const indexableItems = applyMemoryCoveragePolicy({
-      items: extractedItems,
+      items,
       policy: params.settings.coveragePolicy,
       nowMs,
       enabledAtMs: params.settings.enabledAtMs ?? 0,
@@ -200,23 +186,13 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       continue;
     }
 
-    const reportPermitDeferral = () => {
+    const reportPermitDeferral = (checkedAtMs: number) => {
       if (!params.onDeferred) return;
       const nextRunAtMs = params.tier1.getNextHintRunAtMs({
-        sessionId, nowMs, maxRunsPerHour: params.settings.hints.maxRunsPerHour,
+        sessionId, nowMs: checkedAtMs, maxRunsPerHour: params.settings.hints.maxRunsPerHour,
       });
-      if (nextRunAtMs > nowMs) params.onDeferred(nextRunAtMs);
+      if (nextRunAtMs > checkedAtMs) params.onDeferred(nextRunAtMs);
     };
-
-    const permitAcquired = params.tier1.tryAcquireHintRunPermit({
-      sessionId,
-      nowMs,
-      maxRunsPerHour: params.settings.hints.maxRunsPerHour,
-    });
-    if (!permitAcquired) {
-      reportPermitDeferral();
-      continue;
-    }
 
     const targetShardMessages = Math.max(1, Math.trunc(
       params.settings.hints.targetShardMessages ?? params.settings.hints.windowSizeMessages,
@@ -245,6 +221,13 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
 
     for (const window of windows) {
       params.signal?.throwIfAborted();
+      const startedAtMs = params.now();
+      if (!params.tier1.tryAcquireHintRunPermit({
+        sessionId, nowMs: startedAtMs, maxRunsPerHour: params.settings.hints.maxRunsPerHour,
+      })) {
+        reportPermitDeferral(startedAtMs);
+        break;
+      }
       let generated: Awaited<ReturnType<typeof generateMemoryHintsShard>> | null = null;
       try {
         generated = await generateMemoryHintsShard({
@@ -252,7 +235,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
           items: window.items,
           previousSynopsis: null,
           budgets: {
-            windowSizeMessages: targetShardMessages,
+            windowSizeMessages: window.items.length,
             maxShardChars,
           },
           hintSettings: {
@@ -261,7 +244,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
             maxEntities: params.settings.hints.maxEntities,
             maxDecisions: params.settings.hints.maxDecisions,
           },
-          run: async (prompt) => await params.runSummarizer(prompt, sessionId, params.signal),
+          run: (prompt) => runSummarizer(prompt, sessionId, params.signal),
         });
       } catch {
         params.signal?.throwIfAborted();
@@ -305,6 +288,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         params.signal?.throwIfAborted();
         await params.commitArtifacts({
           sessionId,
+          sessionEncryptionMode,
           shardPayload: searchableShardPayload,
           synopsisPayload: generated.synopsis?.payload ?? null,
         }, params.signal);
@@ -341,7 +325,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
       run.lightShardsCreated += 1;
     }
 
-    if (hintRunFailed) reportPermitDeferral();
+    if (hintRunFailed) reportPermitDeferral(params.now());
 
     if (lightShardCount > 0) {
       run.sessionsIndexed += 1;
@@ -357,7 +341,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         lastScannedSeq: latestSeq,
         lastSemanticSeq: indexableItems[indexableItems.length - 1]!.seq,
         lastHintedSeq: lastIndexedSeq,
-        rawRowsFetched: rows.length,
+        rawRowsFetched: items.length,
         semanticRowsFound: indexableItems.length,
         semanticRowsIndexedLight: indexedLightRows,
         lightShardCount,

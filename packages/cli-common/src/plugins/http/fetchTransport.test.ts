@@ -98,6 +98,49 @@ it.each(['runtime', 'service'] as const)('preserves a completed portable native 
     expect(requests).toBe(1);
 });
 
+it.each([403, 200])('preserves the acknowledged stream result for status %s when cancellation fails', async status => {
+    const cleanupFailure = new Error('private response detail');
+    const row = new TextEncoder().encode('{"message":"first log row"}\n');
+    const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+            if (status === 403) controller.error(cleanupFailure);
+            else controller.enqueue(row);
+        },
+        cancel() { throw cleanupFailure; },
+    });
+    const runtime = createFetchPluginHttpRuntime(async () => new Response(body, { status }));
+    const service = createPluginHttpService({ adapter: runtime });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        const response = await service.requestStream({ url: 'https://fixture.example.test', redirect: 'error' });
+        async function readResult() {
+            if (response.status === 403) {
+                await response.dispose();
+                return { status: response.status };
+            }
+            for await (const chunk of response.chunks) return { status: response.status, chunk };
+            throw new Error('Missing first log row');
+        }
+        await expect(readResult()).resolves.toEqual(status === 403 ? { status } : { status, chunk: row });
+        expect(body.locked).toBe(false);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(cleanupFailure.message);
+    } finally { warn.mockRestore(); }
+});
+
+it('preserves status when discarding an errored finite response body', async () => {
+    const body = new ReadableStream({
+        start(controller) { controller.error(new Error('private response detail')); },
+    });
+    const runtime = createFetchPluginHttpRuntime(async () => new Response(body, { status: 403 }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        const response = await runtime.request({ url: 'https://fixture.example.test', redirect: 'error', responseBody: 'discard' });
+        expect(response).toMatchObject({ status: 403, body: new Uint8Array() });
+        expect(warn).toHaveBeenCalledTimes(1);
+    } finally { warn.mockRestore(); }
+});
+
 // Only the Fetch platform boundary is substituted: browsers hide manual redirect
 // responses. HTTP admission, redirect policy, transport and real HTTP stay intact.
 const browserFetch: typeof fetch = async (input, init) => {
@@ -136,6 +179,37 @@ describe.each([['Node', globalThis.fetch], ['browser', browserFetch]] as const)(
             expect(hops.at(-1)?.headerNames.includes('authorization')).toBe(path === '/same');
         }
     });
+});
+
+// expo/fetch on Android (NativeResponse.kt) reports `redirected = response.isRedirect` for an answer it did not follow.
+const androidFetch: typeof fetch = async (input, init) => {
+    const response = await globalThis.fetch(input, init);
+    const isRedirect = [300, 301, 302, 303, 307, 308].includes(response.status) && response.headers.has('location');
+    return Object.defineProperty(response, 'redirected', { value: isRedirect });
+};
+
+it.each(['request', 'requestStream'] as const)('hands a manual redirect answer over on Android without following it (%s)', async method => {
+    let followed = false;
+    const target = await listen((_request, response) => { followed = true; response.end(); });
+    const origin = await listen((_request, response) => {
+        response.writeHead(302, { location: `${target}/log.txt` });
+        response.end();
+    });
+    const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(androidFetch) });
+    await expect(http[method]({ url: origin, redirect: 'manual' }))
+        .resolves.toMatchObject({ status: 302, headers: { location: `${target}/log.txt` } });
+    expect(followed).toBe(false);
+});
+
+it.each(['request', 'requestStream'] as const)('refuses an answer that a transport reached by following a manual redirect (%s)', async method => {
+    const target = await listen((_request, response) => { response.end('followed'); });
+    const origin = await listen((_request, response) => {
+        response.writeHead(302, { location: target });
+        response.end();
+    });
+    const followingFetch: typeof fetch = (input, init) => globalThis.fetch(input, { ...init, redirect: 'follow' });
+    const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(followingFetch) });
+    await expect(http[method]({ url: origin, redirect: 'manual' })).rejects.toMatchObject({ code: 'plugin_fetch_redirect_refused' });
 });
 
 it.each(['request', 'requestStream'] as const)('observes the second removal within the browser cache lifetime (%s)', async method => {

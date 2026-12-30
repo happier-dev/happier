@@ -22,10 +22,7 @@ export function describeFollowRuleMatchCount(
 ): string {
   if (!count || count.status === 'loading')
     return t('sessionCoordinator.make.countLoading', { level });
-  if (
-    count.status === 'unavailable' ||
-    count.preview.coverage === 'unavailable'
-  )
+  if (count.status === 'unavailable')
     return t('sessionCoordinator.make.countUnavailable', { level });
   return count.preview.coverage === 'partial'
     ? t('sessionCoordinator.make.countAtLeast', {
@@ -63,6 +60,10 @@ export function useFollowRuleMatchCounts(
   ]);
   const rulesRef = React.useRef(rules);
   rulesRef.current = rules;
+  const hasUnavailableCounts = React.useEffectEvent(() =>
+    state.key === signature && state.lifetime === lifetime &&
+    rules.some(rule => state.counts[rule.key]?.status === 'unavailable'),
+  );
   React.useEffect(() => {
     if (!serverId || !snapshot || !lifetime?.isCurrent() || !rulesRef.current.length) return;
     const controller = new AbortController();
@@ -108,7 +109,9 @@ export function useFollowRuleMatchCounts(
                     const result = await executeSessionFollowAction({ actionId: 'follow.preview', input: {
                       receiver: { kind: 'session', sessionId: receiverSessionId }, filter: rule.filter,
                     }, serverId, signal: controller.signal, expectedAccountId: accountId, readInputs: { rules: snapshot } });
-                    return result.kind === 'ok' ? { status: 'ready', preview: result.value } : { status: 'unavailable' };
+                    return result.kind === 'ok' && result.value.coverage !== 'unavailable'
+                      ? { status: 'ready', preview: result.value }
+                      : { status: 'unavailable' };
                   } catch { return { status: 'unavailable' }; }
                 })();
                 previewByFilterKey.set(filterKey, previewPromise);
@@ -128,9 +131,16 @@ export function useFollowRuleMatchCounts(
       })();
     };
     const unsubscribe = subscribeHomeAccountChange(event => {
-      if (isCurrent() && areServerProfileIdentifiersEquivalent(event.serverId, serverId)
-        && !isAccountFollowConfigurationChangeRelevant(event) && isSessionFollowAccountChangeRelevant(event)) read();
-    }, { projectAccountRows: true });
+      if (!isCurrent() || !areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
+      if (event.source === 'connected') {
+        if (event.changesCatchUp === true || hasUnavailableCounts()) read();
+      } else if (!isAccountFollowConfigurationChangeRelevant(event) && isSessionFollowAccountChangeRelevant(event)) {
+        read();
+      }
+    }, {
+      projectAccountRows: true,
+      reconnect: { readNotCurrent: () => hasUnavailableCounts() },
+    });
     read();
     return () => { controller.abort(); retirement.dispose(); unsubscribe(); };
     // Equal rule arrays retain their useful read; only scope/definition changes retire it.

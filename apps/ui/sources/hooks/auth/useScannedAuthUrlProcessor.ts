@@ -45,7 +45,7 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
 
         const rejectAsInvalid = async () => {
             if (entry === 'scan') {
-                await Modal.alertAsync(t('common.error'), t('modals.invalidAuthUrl'), [{ text: t('common.ok') }]);
+                await Modal.alertAsync(t('connect.pairingInvalidTitle'), t('modals.invalidAuthUrl'), [{ text: t('common.ok') }]);
             }
             return false;
         };
@@ -64,7 +64,7 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
                     return true;
                 }
                 case 'expired_home_qr_invite':
-                    openPairing(link.direction, buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent, link.direction));
+                    openPairing(link.direction, buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent, link.direction, entry));
                     return true;
                 case 'terminal_connect':
                     return await terminalConnect.openApproval(link.terminal);

@@ -267,19 +267,23 @@ export type PluginListingRouteParams = Readonly<{ sourceId: string; pluginId: st
  * A marketplace listing before install, addressed by its source and plugin id so the page can be
  * reloaded or deep-linked: the listing is re-read from that exact source on arrival.
  */
-export function buildPluginListingRoute(host: PluginsSurfaceHost, params: PluginListingRouteParams, project?: QualifiedProjectKeyV1 | null) {
+export function buildPluginListingRoute(
+    host: PluginsSurfaceHost, params: PluginListingRouteParams, project?: QualifiedProjectKeyV1 | null,
+    machine?: QualifiedMachineV1 | null,
+) {
     return {
         pathname: LISTING_PATHNAMES[host],
         params: { sourceId: params.sourceId, pluginId: params.pluginId,
             ...(params.itemId ? { itemId: params.itemId } : {}), ...(params.version ? { version: params.version } : {}),
-            ...(host === 'app' && project ? storeProjectRouteParams(project) : {}) },
+            ...(host === 'app' && project ? storeProjectRouteParams(project) : {}),
+            ...(machine ? storeMachineRouteParams(machine) : {}) },
     } as const;
 }
 
 /** One installed plugin's page (settings, updates, machines, leave actions) in `host`, on `machine` when the opener was looking at one. */
 export function buildPluginDetailRoute(
     host: PluginsSurfaceHost, pluginId: string, project?: QualifiedProjectKeyV1 | null, setting?: string,
-    machine?: QualifiedMachineV1 | null,
+    machine?: QualifiedMachineV1 | null, name?: string,
 ) {
     return {
         pathname: DETAIL_PATHNAMES[host],
@@ -288,6 +292,7 @@ export function buildPluginDetailRoute(
             ...(host === 'app' && project ? storeProjectRouteParams(project) : {}),
             ...(setting ? { [SETTING_ANCHOR_QUERY_PARAM]: setting } : {}),
             ...(machine ? storeMachineRouteParams(machine) : {}),
+            ...(name ? { name } : {}),
         },
     } as const;
 }

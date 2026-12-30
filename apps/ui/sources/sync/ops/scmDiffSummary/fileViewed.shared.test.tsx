@@ -6,6 +6,14 @@ import { acquireScmFileViewedSource } from './fileViewedSources';
 import { useScmFileViewedFile } from '@/components/sessions/files/comparison/useScmFileViewedState';
 import { useScmFileViewedFile as usePluginFileViewed } from '@happier-dev/plugin-ui/hostApi';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts.js';
+import { encodeGithubTriageConfiguration } from '../../../../../../packages/plugins/scm-github/src/triage/configuration.js';
+import { readGithubFileViewed, setGithubFileViewed } from '../../../../../../packages/plugins/scm-github/src/triage/fileViewed.js';
+import { buildGithubCollisionScope } from '../../../../../../packages/plugins/scm-github/src/triage/identity.js';
+import { buildGithubPullRequestComparisonSourceV1 } from '../../../../../../packages/plugins/scm-github/src/triage/mapping/protocol.js';
+import { createStubGithubTransport, readRecordedJsonBody } from '../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support.js';
+import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses.js';
 
 afterEach(standardCleanup);
 const actions = {
@@ -116,4 +124,92 @@ it('refreshes the shared map when a newly opened capture names a newer head', as
         await plugin.source.refresh();
         expect(plugin.source.getSnapshot().headOid).toBe('new-head');
     } finally { plugin?.release(); core.release(); }
+});
+
+it('loads only new Viewed pages and starts from the beginning for a new head or Account', async () => {
+    const repository = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`.toLowerCase();
+    const baseSha = 'a'.repeat(40);
+    let headOid = 'b'.repeat(40);
+    const instance = createTriageSourceV1Fixture().configuredInstance;
+    const comparisonSource = buildGithubPullRequestComparisonSourceV1({
+        instance: { ...instance, instance: { ...instance.instance, source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' } },
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+                account: { service: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-account' }, accountId: 'account-under-test' } },
+            localInstanceKey: 'github.com',
+            configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'repository', repositoryKey: repository } })! },
+        },
+        localRef: { kindId: 'pull-request', entryId: '1284', collisionScope: buildGithubCollisionScope(GITHUB_FIXTURE_REPOSITORY_ID)! },
+        routingToken: repository, revision: { baseSha, headSha: headOid },
+    });
+    if (!comparisonSource) throw new Error('Expected GitHub comparison source');
+
+    const cursors: (string | null)[] = [];
+    let requestSecondPage!: () => void;
+    const secondPageStarted = new Promise<void>(resolve => { requestSecondPage = resolve; });
+    let finishSecondPage!: () => void;
+    const secondPageHeld = new Promise<void>(resolve => { finishSecondPage = resolve; });
+    const stub = createStubGithubTransport({ async respond(request) {
+        if (!new URL(request.url).pathname.endsWith('/graphql')) return undefined;
+        const { query, variables } = readRecordedJsonBody(request) as { query: string; variables: { cursor: string | null } };
+        if (query.startsWith('query GithubFileViewedTarget')) {
+            return { status: 200, body: { data: { repository: { pullRequest: { id: 'test-pr' } } } } };
+        }
+        if (query.startsWith('mutation GithubMarkFileViewed')) {
+            return { status: 200, body: { data: { markFileAsViewed: { pullRequest: { id: 'test-pr' } } } } };
+        }
+        cursors.push(variables.cursor);
+        if (variables.cursor === '100') {
+            requestSecondPage();
+            await secondPageHeld;
+        }
+        const offset = Number(variables.cursor ?? 0);
+        const nodes = Array.from({ length: 100 }, (_, index) => ({
+            path: `file-${offset + index}.ts`, viewerViewedState: offset === 100 ? 'VIEWED' : 'UNVIEWED',
+        }));
+        return { status: 200, body: { data: { repository: { pullRequest: { headRefOid: headOid,
+            files: { nodes, pageInfo: { hasNextPage: offset === 0, endCursor: offset === 0 ? '100' : null } },
+        } } } } };
+    } });
+    let limit = 100;
+    const { fileViewedActions } = comparisonSource.locator;
+    const params = { actions: fileViewedActions, getReadLimit: () => limit, isCurrent: () => true,
+        execute: (invocation: Parameters<Parameters<typeof acquireScmFileViewedSource>[0]['execute']>[0]) => invocation.action.localId === fileViewedActions.read.action.localId
+            ? readGithubFileViewed(invocation.input, stub.context) : setGithubFileViewed(invocation.input, stub.context),
+    };
+    const first = acquireScmFileViewedSource({ ...params, scopeKey: 'viewed-account-a' });
+    const other = acquireScmFileViewedSource({ ...params, scopeKey: 'viewed-account-b' });
+    try {
+        first.setActive(true);
+        await first.source.refresh();
+        await first.extend();
+        expect(cursors).toEqual([null]);
+        expect(first.source.getProgress?.(200)).toEqual({ viewed: 0, total: 200, coverage: 'partial' });
+
+        limit = 200;
+        const reading = first.extend();
+        // Wait for either outcome so a broken request cannot hang before the deciding assertion.
+        await Promise.race([secondPageStarted, reading]);
+        expect(cursors).toEqual([null, '100']);
+        expect(await first.source.setViewed('file-0.ts', true)).toBe(true);
+        finishSecondPage();
+        await reading;
+        expect(first.source.getFile('file-0.ts').state).toBe('viewed');
+        expect(first.source.getFile('file-100.ts').state).toBe('viewed');
+        expect(first.source.getProgress?.(200)).toEqual({ viewed: 101, total: 200, coverage: 'complete' });
+
+        limit = 100;
+        other.setActive(true);
+        await other.source.refresh();
+        expect(cursors).toEqual([null, '100', null]);
+        expect(other.source.getSnapshot().headOid).toBe(headOid);
+        expect(other.source.getFile('file-0.ts').state).toBe('unviewed');
+        expect(first.source.getFile('file-0.ts').state).toBe('viewed');
+
+        headOid = 'c'.repeat(40);
+        await first.refresh(headOid);
+        expect(cursors).toEqual([null, '100', null, null]);
+        expect(first.source.getSnapshot().headOid).toBe(headOid);
+        expect(first.source.getFile('file-0.ts').state).toBe('unviewed');
+        expect(first.source.getFile('file-100.ts').state).toBeNull();
+    } finally { finishSecondPage(); first.release(); other.release(); }
 });

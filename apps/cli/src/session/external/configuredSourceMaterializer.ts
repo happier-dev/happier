@@ -1064,41 +1064,40 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
             : linkUnavailable,
       });
     },
-    list: async (query: AuthorListQuery, options: AuthorListOptions) => {
-      const parsedOptions = readAuthorCancellationOptions(options);
-      const page = await domain.authorService.list(query, parsedOptions);
-      const linkAdmissionAvailable = isPublicLinkAdmissionAvailable();
-      return Object.freeze({
-        ...page,
-        nextCursor: page.nextCursor ?? null,
-        items: Object.freeze(page.items.map((candidate) => {
-          const advertisedTakeoverStorageModes = contextualTakeover
-            && linkAdmissionAvailable
-            ? takeoverStorageModes(contextualTakeover, candidate.ref.agentId)
-            : EMPTY_TAKEOVER_STORAGE_MODES;
-          return Object.freeze({
-            ...candidate,
-            capabilities: linkAdmissionAvailable
-              ? candidate.capabilities
-              : Object.freeze(candidate.capabilities.filter(
-                  (capability) => capability !== 'attach' && capability !== 'follow',
-                )),
-            takeover: advertisedTakeoverStorageModes.length > 0
-              ? Object.freeze({
-                  status: 'available' as const,
-                  storageModes: advertisedTakeoverStorageModes,
-                })
-              : unavailable(
-                  linkAdmissionAvailable
-                    ? contextualTakeover
-                      ? 'plugin_external_agent_unavailable'
-                      : 'plugin_external_takeover_contextual_admission_unavailable'
-                    : 'plugin_external_machine_unavailable',
-                ),
-          });
-        })),
-      });
-    },
+    list: (query: AuthorListQuery, options: AuthorListOptions) => (
+      domain.authorService.list(query, {
+        ...readAuthorCancellationOptions(options),
+        prepareCandidateProjection: () => {
+          const linkAdmissionAvailable = isPublicLinkAdmissionAvailable();
+          return (candidate) => {
+            const advertisedTakeoverStorageModes = contextualTakeover
+              && linkAdmissionAvailable
+              ? takeoverStorageModes(contextualTakeover, candidate.ref.agentId)
+              : EMPTY_TAKEOVER_STORAGE_MODES;
+            return Object.freeze({
+              ...candidate,
+              capabilities: linkAdmissionAvailable
+                ? candidate.capabilities
+                : Object.freeze(candidate.capabilities.filter(
+                    (capability) => capability !== 'attach' && capability !== 'follow',
+                  )),
+              takeover: advertisedTakeoverStorageModes.length > 0
+                ? Object.freeze({
+                    status: 'available' as const,
+                    storageModes: advertisedTakeoverStorageModes,
+                  })
+                : unavailable(
+                    linkAdmissionAvailable
+                      ? contextualTakeover
+                        ? 'plugin_external_agent_unavailable'
+                        : 'plugin_external_takeover_contextual_admission_unavailable'
+                      : 'plugin_external_machine_unavailable',
+                  ),
+            });
+          };
+        },
+      })
+    ),
     closeList: async (cursor: string, options?: PluginCancellationOptions) => {
       if (!isCanonicalAuthorAdapterCursor(cursor)) {
         authorInputFailure('plugin_external_cursor_invalid');
@@ -1875,7 +1874,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
     },
     list: async (query: AuthorListQuery, options: AuthorListOptions) => {
       synchronizeRevision();
-      if (hasRetryableRefusal()) await rebuildRetryableRefusals();
+      if (!query?.cursor && hasRetryableRefusal()) await rebuildRetryableRefusals();
       return await currentBound().list(query, options);
     },
     closeList: async (cursor: string, options?: PluginCancellationOptions) => {

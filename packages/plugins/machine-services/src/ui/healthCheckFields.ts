@@ -86,7 +86,7 @@ export function readSavedCheckDraft(check: Check | undefined, kind: HealthCheckK
     };
     if (kind) return { ...EMPTY, ...cadence, ...contributedCheckDraft(kind, check.config) };
     if (check.kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) {
-        if (check.binding.kind === 'domain' && (check.kind.localId === 'http' || check.kind.localId === 'certificate')) {
+        if (check.binding.kind !== 'healthCheck' && (check.kind.localId === 'http' || check.kind.localId === 'certificate')) {
             return { ...EMPTY, ...cadence, kind: check.kind.localId };
         }
         if (check.kind.localId === 'heartbeat') {
@@ -261,11 +261,13 @@ export function probeFields(input: ReturnType<typeof checkFieldParts> & Readonly
     draft: Draft; set: (patch: Partial<Draft>) => void; t: Translate; hostHint?: string;
     /** A line under the address, for every kind: why it can't be used, or who opens it. */
     refusal: ReactElement | null;
+    endpointIssue?: string;
     /** The Home reads a page's status, never its words. */
     keyword?: false;
 }>): (ReactElement | null)[] {
     const { draft, set, t, cadence, kindField, more, editNameField, moreNameFields, hostHint, refusal } = input;
     const issues = fieldIssues(draft, t);
+    const endpointIssue = input.endpointIssue ?? issues.endpoint;
     return draft.kind === 'tcp' ? [
         editNameField,
         pair('target', kindField, text(t(`${K}.host`, 'Host'), draft.host, value => set({ host: value }), { monospace: true, url: true,
@@ -292,7 +294,7 @@ export function probeFields(input: ReturnType<typeof checkFieldParts> & Readonly
         editNameField,
         pair('target', kindField, text(t(`${K}.endpoint`, 'Endpoint'), draft.endpoint, value => set({ endpoint: value }), { monospace: true,
             url: true, placeholder: draft.kind === 'certificate' ? 'https://shop.example.com' : 'https://status.example.com',
-            ...(hostHint ? { description: hostHint } : {}), ...(issues.endpoint ? { issue: issues.endpoint } : {}), testID: 'health-setup-endpoint' }), 'compactStart'),
+            ...(hostHint ? { description: hostHint } : {}), ...(endpointIssue ? { issue: endpointIssue } : {}), testID: 'health-setup-endpoint' }), 'compactStart'),
         refusal,
         pair('expect', text(t(`${K}.expectStatus`, 'Expect status'), draft.expectStatus, value => set({ expectStatus: value }), {
             numeric: true, ...(issues.expectStatus ? { issue: issues.expectStatus } : {}), testID: 'health-setup-expect-status' }), cadence[0]!),

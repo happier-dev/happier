@@ -1,5 +1,4 @@
 import { createUnavailableSystemTaskBridge } from './createUnavailableSystemTaskBridge';
-import { readNativeSshBootstrapDedupeKey } from './remoteSshBootstrap/nativeTaskIdentity';
 import type { SystemTasksBridge } from './types';
 
 export type NativeSshBridgeInterruptionMarker = Readonly<{
@@ -14,13 +13,6 @@ export type NativeSshBridgeInterruptionStore = Readonly<{
     remove: (key: string) => void;
     list?: () => readonly NativeSshBridgeInterruptionMarker[];
 }>;
-
-export function readNativeSshBridgeInterruptionKey(spec: Readonly<{
-    kind: string;
-    params: unknown;
-}>): string {
-    return `native-ssh-interrupted:${readNativeSshBootstrapDedupeKey(spec)}`;
-}
 
 export function createNativeSshBridge(): SystemTasksBridge {
     return createUnavailableSystemTaskBridge();

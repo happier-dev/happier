@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
-import { standardCleanup } from '@/dev/testkit';
+import { standardCleanup, wrapWithSessionTranscriptSource } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -61,7 +61,7 @@ const approval = (id: string, status: 'open' | 'executed') =>
     },
   }) as unknown as ApprovalRequests[number];
 
-const dock = (approvals: ApprovalRequests) => (
+const dock = (approvals: ApprovalRequests) => wrapWithSessionTranscriptSource(
   <AgentInputPermissionRequests
     sessionId="s1"
     permissionRequests={[]}
@@ -74,7 +74,7 @@ const dock = (approvals: ApprovalRequests) => (
     onContentSizeChange={() => {}}
     onLayout={() => {}}
     onScroll={() => {}}
-  />
+  />,
 );
 
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;

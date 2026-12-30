@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SESSION_AGENT_TRANSITION_CURRENT_VIEW_COMMITTED_CODES_V1,
@@ -16,11 +17,14 @@ import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServic
 import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { recoverMultiProviderPoolForSession } from '@/daemon/connectedServices/runtimeAuth/recoverMultiProviderPoolForSession';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionFailureMessage } from '@/cli/commands/session/shared/projectCliActionFailure';
+import { applySessionAgentTransitionCutover } from '@/session/transport/http/sessionsHttp';
 import {
   buildRawSession,
   buildTransitionRequest,
@@ -203,6 +207,35 @@ describe('section 7.5 recovery projection', () => {
     }
   });
 
+  it('restores the source and explains why the shared model must be selected again', async () => {
+    const harness = createTransitionDepsHarness({ applySessionAgentTransitionCutover });
+    const home = vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 409,
+      data: { code: 'session_team_credential_binding_rejected', reason: 'resource_changed' },
+    });
+    try {
+      const failure = await runSessionAgentTransition({
+        credentials: TEST_CREDENTIALS,
+        request: buildTransitionRequest({ input: undefined }),
+        actionRequestId: TEST_LOCAL_ID,
+        runtimeRecovery: { resumeAfterTransition: true },
+        deps: harness.deps,
+      }).then(() => null, parseActionExecuteFailure);
+
+      expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        credentials: TEST_CREDENTIALS, sessionId: TEST_SESSION_ID, metadata: CLAUDE_SOURCE_METADATA,
+      }));
+      expect(failure).toMatchObject({
+        errorCode: 'session_team_credential_binding_rejected',
+        details: { reason: 'resource_changed', partialResult: { type: 'partially_applied', applied: 'source_stopped' } },
+      });
+      expect(resolveActionFailureMessage(failure?.error, failure?.failureCause, failure?.errorCode, failure?.details))
+        .toMatch(/shared model was updated.*Choose it again/);
+    } finally {
+      home.mockRestore();
+    }
+  });
+
   it('keeps the first preflight-refused launch recoverable with the committed handoff and input', async () => {
     const seed = {
       v: 1 as const,
@@ -216,19 +249,21 @@ describe('section 7.5 recovery projection', () => {
     const input = buildTransitionRequest().input!;
     const harness = createTransitionDepsHarness({
       buildActivationBrief: async () => ({ status: 'available', seed }),
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: true,
         sessionId: TEST_SESSION_ID,
-        rawSession: buildRawSession({
+        rawSession: createSessionRecordFixture({
+          ...buildRawSession(),
+          id: TEST_SESSION_ID,
           active: false,
           metadata: JSON.stringify(metadata),
           metadataVersion: 4,
           pendingVersion: 1,
-        }) as never,
+        }),
         mode: 'plain',
         accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
         ctx: null,
-      }),
+      })),
       decryptOwnerMetadataView: () => metadata,
       applySessionAgentTransitionCutover: async ({ currentView }) => {
         if (currentView.kind !== 'legacy_v0') throw new Error('Expected layout-0 cutover');

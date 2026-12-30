@@ -64,7 +64,9 @@ export function mergePaneScopePresentationState(
         merged = { ...merged, [slot]: { ...merged[slot],
             ...(selectedPaneTabKey === selected.tabKey ? {} : {
                 activeTabId: stored[slot].activeTabId, selectedDestination: stored[slot].selectedDestination,
-            }), tabState: stored[slot].tabState } };
+            }), tabState: slot === 'bottom' && local.bottom.tabState.terminal !== undefined
+                ? { ...stored.bottom.tabState, terminal: local.bottom.tabState.terminal }
+                : stored[slot].tabState } };
     }
     if (!placedKeys.length) return merged;
     const tabState = { ...local.details.tabState };

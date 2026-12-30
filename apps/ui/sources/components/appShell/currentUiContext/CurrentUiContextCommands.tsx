@@ -10,7 +10,7 @@ import { executeMountedCurrentUiContextCommand } from './currentUiContextActionR
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { followSignal, usePluginSurfaceFocusEligibilityStore } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useCapturedPluginSurfaceFocusEligibility, usePluginSurfaceFocusEligibilityStore, type PluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 type LocalCommandResult = boolean | void | CurrentUiContextVoiceInvocationOutcome;
 export type CurrentUiContextMountedCommandExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'executeForCaller' | 'binding'>;
@@ -122,17 +122,20 @@ export function CurrentUiContextWorkspaceCommandsBoundary(props: React.PropsWith
     return <CompositionContext.Provider value={composition}>{props.children}</CompositionContext.Provider>;
 }
 
-/** Reparent modal commands into the existing root composer, retaining its Account lifetime and reader. */
+/** Publish modal commands in the root inventory with the opener's Account authority. */
 export function useCurrentUiContextCommandBridge(options?: Readonly<{ foregroundLocalCommands?: boolean }>) {
     const pageComposition = React.useContext(CompositionContext);
-    const composition = pageComposition?.modalOwner ?? pageComposition;
+    const modalOwner = pageComposition?.modalOwner;
     const reader = useOptionalCurrentUiContextReader();
     const publisher = useCurrentUiContextMountPublisher();
     const foregroundLocalCommands = options?.foregroundLocalCommands === true;
     return React.useMemo(() => {
-        const modalComposition = composition && foregroundLocalCommands
-            ? { ...composition, foregroundLocalCommands: true as const }
-            : composition;
+        const modalComposition = pageComposition && {
+            ...pageComposition,
+            register: modalOwner?.register ?? pageComposition.register,
+            focus: modalOwner?.focus ?? pageComposition.focus,
+            ...(foregroundLocalCommands || modalOwner ? { foregroundLocalCommands: true as const } : {}),
+        };
         return function CommandBridge(props: ModalCommandBridgeProps) {
             return <CompositionContext.Provider value={modalComposition}>
                 <CurrentUiContextBridge publisher={publisher} reader={reader}>
@@ -140,7 +143,7 @@ export function useCurrentUiContextCommandBridge(options?: Readonly<{ foreground
                 </CurrentUiContextBridge>
             </CompositionContext.Provider>;
         };
-    }, [composition, foregroundLocalCommands, publisher, reader]);
+    }, [pageComposition, modalOwner, foregroundLocalCommands, publisher, reader]);
 }
 
 /** A retained body keeps its incumbent composer, including workspace placement, rather than becoming a modal. */
@@ -402,6 +405,16 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
     };
 }
 
+/** A modal keeps its commands behind another one; elsewhere the layout may withhold them (a rail preview). */
+function layoutAdmitsLocalCommands(modalId: string | null, layout: PluginSurfaceFocusEligibility | null): boolean {
+    return modalId !== null || layout?.currentUiContextEffective !== false;
+}
+
+/** Whether a command declared here can run, for a control that is only its command: without it, it is no control. */
+export function useCurrentUiContextLocalCommandsAdmitted(): boolean {
+    return layoutAdmitsLocalCommands(useModalContentId(), useCapturedPluginSurfaceFocusEligibility());
+}
+
 export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiContextLocalCommand[], options?: Readonly<{
     /** A mounted presenter may lend its commands to the exact overlay that requested them. */
     foregroundModalId?: string | null;
@@ -429,15 +442,16 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     // current-context composer selects them by modalId when that modal returns.
     // Eligibility is followed by subscription, so a layout focus move does not render the command's owner.
     const eligible = React.useMemo(() => ({
-        get: () => foregroundModalIdRef.current !== undefined || modalId !== null || layoutEligibility.read()?.currentUiContextEffective !== false,
+        get: () => foregroundModalIdRef.current !== undefined || layoutAdmitsLocalCommands(modalId, layoutEligibility.read()),
         subscribe: layoutEligibility.subscribe,
     }), [layoutEligibility, modalId]);
     const isCurrent = React.useCallback(() => eligible.get() && composition?.isCurrent() === true, [composition, eligible]);
     const definitions = useCurrentUiContextLocalCommandDefinitions(commands, isCurrent, options?.contextKey);
     const foregroundOverlay = options?.foregroundOverlay || (composition?.foregroundLocalCommands === true && modalId !== null);
+    const recordScope = composition?.authority?.scope;
     const mountedDefinitions = React.useMemo(() => foregroundOverlay || options?.foregroundModalId !== undefined
-        ? definitions.map(definition => ({ ...definition, foreground: { modalId: options?.foregroundModalId ?? modalId } })) : definitions,
-    [definitions, foregroundOverlay, options?.foregroundModalId, modalId]);
+        ? definitions.map(definition => ({ ...definition, foreground: { modalId: options?.foregroundModalId ?? modalId, recordScope } })) : definitions,
+    [definitions, foregroundOverlay, options?.foregroundModalId, modalId, recordScope]);
     React.useLayoutEffect(() => followSignal(eligible, (on) => on ? composition?.register(definitions, mountedDefinitions) : undefined),
         [composition, definitions, mountedDefinitions, eligible]);
     const binding = React.useMemo<{ current: LocalCommandInvocationState | null }>(() => ({ current: null }),

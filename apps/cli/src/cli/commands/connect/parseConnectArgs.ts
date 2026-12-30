@@ -1,5 +1,5 @@
 export type ConnectParsedOptions = Readonly<{
-  profileId: string;
+  profileId: string | null;
   accountId: string | null;
   modeId: string | null;
   paste: boolean;
@@ -42,6 +42,8 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const profileId = profileFlagIdx !== -1 ? String(args[profileFlagIdx + 1] ?? '').trim() : '';
   const accountFlagIdx = args.findIndex((a) => a === '--account');
   const accountId = accountFlagIdx !== -1 ? String(args[accountFlagIdx + 1] ?? '').trim() : '';
+  if (profileFlagIdx !== -1 && (!profileId || profileId.startsWith('-'))) throw new Error('Provide an account name after --profile.');
+  if (accountFlagIdx !== -1 && (!accountId || accountId.startsWith('-'))) throw new Error('Provide an account name or id after --account.');
   const modeFlagIdx = args.findIndex((a) => a === '--mode');
   const modeId = modeFlagIdx !== -1 ? String(args[modeFlagIdx + 1] ?? '').trim() : '';
 
@@ -89,7 +91,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
     subcommand,
     disconnectWord: disconnects ? positional[1] ?? null : null,
     options: {
-      profileId: profileId || 'default',
+      profileId: profileId || null,
       // Only a sign-in can mean an account that does not exist yet by `--profile`.
       accountId: accountId || (disconnects && profileId) || null,
       modeId: modeId || null,

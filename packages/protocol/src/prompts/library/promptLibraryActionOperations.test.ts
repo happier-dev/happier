@@ -36,6 +36,24 @@ function emptyOrganizationPort(): ArtifactFolderActionPortV1 {
 }
 
 describe('prompt library action operations', () => {
+  it.each(['create', 'remember', 'edit'] as const)('rejects archive as an active fact destination on %s', async operation => {
+    const original: MemoryFactV1 = { id: 'old', text: 'Original fact', createdAtMs: 1, sourceSessionRef: null };
+    const stored: PromptLibraryStoredArtifact = { id: 'memory', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify({ v: 1, index: [original], topics: [] }) };
+    const create = vi.fn(async () => 'new-memory');
+    const update = vi.fn(async () => {});
+    const params = { store: { read: async () => stored, create, update },
+      randomId: () => 'next', nowMs: () => 2, sourceSessionRef: null };
+    const request = { ref: { kind: 'doc' as const, artifactId: stored.id }, expectedRevision: stored.revision,
+      text: 'A new fact', topic: 'archive' };
+    const write = operation === 'create' ? createMemoryDocInLibrary({ ...params, request: { ...request, title: 'New memory' } })
+      : operation === 'remember' ? rememberMemoryFactInLibrary({ ...params, request })
+      : updateMemoryFactInLibrary({ ...params, request: { ...request, factId: original.id } });
+    await expect(write).rejects.toMatchObject({ code: 'memory_restore_destination_invalid' });
+    expect(create).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it.each([
     { label: 'expired topic fact', topic: 'Storage', expiresAtMs: 5, destination: undefined, expectedTopic: 'Storage' },
     { label: 'expired index fact', topic: undefined, expiresAtMs: 5, destination: undefined, expectedTopic: undefined },

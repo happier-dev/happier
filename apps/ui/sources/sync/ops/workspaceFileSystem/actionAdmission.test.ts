@@ -13,7 +13,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ScmWorkspaceWatchRequestSchema } from '@happier-dev/protocol/scm';
 import { act } from 'react-test-renderer';
-import { createElement, Fragment, memo, useState } from 'react';
+import { createElement, Fragment, memo, useState, type ReactElement } from 'react';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -385,7 +385,8 @@ describe('shared workspace filesystem Action admission', () => {
     });
 
     it.each(['controller reconnect', 'slow replacement watch', 'Start', 'ordinary Session Start', 'Code press',
-        'composer Files press', 'refused press', 'other custodian', 'Ask first', 'vendor Stop in Changes',
+        'composer Files press', 'composer Files provider refusal', 'refused press', 'other custodian', 'Ask first', 'vendor Stop in Changes',
+        'Project Files native approval', 'Session Files native approval', 'Workflow native approval',
         'Code re-entry while Starting', 'pending inventory', 'denied inventory', 'failed inventory', 'missing inventory row',
         'sleeping listing before inventory'] as const)('settles presented remote workspace reads after %s', async journey => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
@@ -405,8 +406,11 @@ describe('shared workspace filesystem Action admission', () => {
         const { useMountedScopeActionCommand } = await import('@/components/approvals/useMountedScopeActionCommand');
         const { rootPath, machineId } = target;
         const homeId = 'srv_filesystem_action';
-        const composer = journey === 'composer Files press';
-        const ordinarySession = journey === 'ordinary Session Start' || composer;
+        const providerRefuses = journey === 'composer Files provider refusal';
+        const composer = journey === 'composer Files press' || providerRefuses;
+        const workflowApproval = journey === 'Workflow native approval';
+        const nativeApproval = journey === 'Project Files native approval' || journey === 'Session Files native approval' || workflowApproval;
+        const ordinarySession = journey === 'ordinary Session Start' || composer || journey === 'Session Files native approval' || workflowApproval;
         const enrolledScope = { ...target, machineId: 'enrolled-guest' };
         const refused = journey === 'refused press';
         const otherCustodian = journey === 'other custodian';
@@ -421,7 +425,7 @@ describe('shared workspace filesystem Action admission', () => {
         const inventoryPath = '/v1/machines/managed/actions/get';
         const { MANAGED_POWER_SET_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');
         const fromPress = journey === 'Code press' || composer || refused || otherCustodian || askFirst;
-        const startsStopped = journey === 'Start' || ordinarySession || fromPress;
+        const startsStopped = journey === 'Start' || ordinarySession || fromPress || nativeApproval;
         const changesOnly = journey === 'vendor Stop in Changes';
         const slowReplacementWatch = journey === 'slow replacement watch';
         const entersDuringStart = journey === 'Code re-entry while Starting';
@@ -466,16 +470,19 @@ describe('shared workspace filesystem Action admission', () => {
         let recoveryCanList = false;
         const replacementWatch = createDeferred<void>();
         let startAccepted = entersDuringStart;
+        let startRefused = false;
         let powerRequests = 0;
         let directoryReads = 0;
         const starts: Phase[] = [];
-        const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
+        const provider = providerRefuses ? { pluginId: 'happier.machine.e2b', localId: 'e2b' }
+            : { pluginId: 'happier.machine.coder', localId: 'coder' };
         const stopped = ManagedMachinePublicFullV1Schema.parse({
-            id: workspace.managedId, homeId, custodianAccountId: otherCustodian ? 'account-b' : accountScope.accountId, controller: workspace.controller,
+            id: workspace.managedId, homeId, custodianAccountId: otherCustodian ? 'account-b' : accountScope.accountId,
+            ...(providerRefuses ? { homeStop: true } : { controller: workspace.controller }),
             ...(ordinarySession ? { enrolledMachineId: enrolledScope.machineId } : {}),
             allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 3,
             launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
-            resource: { contributionRef: provider, schemaVersion: 1, value: { workspaceId: 'native' } },
+            resource: { contributionRef: provider, schemaVersion: 1, value: providerRefuses ? { sandboxId: 'native' } : { workspaceId: 'native' } },
             workspaceAttachment: { os: 'linux', arch: 'x64', home: '/guest' },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', observedAt: 1, power: 'stopped' },
@@ -490,15 +497,41 @@ describe('shared workspace filesystem Action admission', () => {
             homes.answer(serverId, inventoryPath, { select: async () => {
                 if (pendingInventory) await inventoryGate.promise;
                 return { body: {
-                    ...stopped, ...(startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
-                    ...(startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
+                    ...stopped, ...(startRefused ? { intentRevision: 5, startRefusal: 'provider_unavailable' }
+                        : startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
+                    ...(!providerRefuses && startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
                         intentRevision: 4, controller: workspace.controller } } : {}),
                     observation: { ...stopped.observation, observedAt: startAccepted ? 2 : 1,
                         power: phase === 'before' || phase === 'ready' ? 'running' : 'stopped' },
                 } };
             } });
         }
-        if (startsStopped) {
+        const approvalArtifactId = 'native-start-approval';
+        let pendingApproval: import('@happier-dev/protocol/approvals/approvalRequestV1').ApprovalRequestV2 | undefined;
+        const { createArtifactBodyUpdateFixture, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        function writeNativeApproval(request: NonNullable<typeof pendingApproval>, version: number) {
+            const header = buildApprovalRequestArtifactHeaderV1(ApprovalRequestV2Schema.parse(request));
+            const body = JSON.stringify(request);
+            expect(approvalArtifactBodyMatchesHeaderV1(header, body)?.family).toBe('built_in');
+            const row = createPlainArtifactHttpFixture({ id: approvalArtifactId, title: null, header, body,
+                headerVersion: version, bodyVersion: version, seq: version, createdAt: now, updatedAt: request.updatedAtMs,
+                isDecrypted: true }, accountScope.accountId);
+            homes.artifacts(serverId).replaceStoredRow(row);
+            return row;
+        }
+        if (workflowApproval) homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [stopped] } });
+        if (providerRefuses) {
+            homes.answer(serverId, 'POST /v1/machines/managed/controller/admit-control', { select: input => {
+                expect(input).toMatchObject({ action: MANAGED_POWER_SET_ACTION_ID_V1,
+                    input: { homeId, managedId: stopped.id, intent: 'resume', when: 'now', expectedRevision: 3 } });
+                powerRequests++;
+                startAccepted = true;
+                phase = 'starting';
+                return { body: { machine: { ...stopped, desired: 'start', intentRevision: 4 }, replayed: false } };
+            } });
+        } else if (startsStopped) {
             const startPower = (input: unknown) => {
                 powerRequests++;
                 expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
@@ -518,6 +551,19 @@ describe('shared workspace filesystem Action admission', () => {
                 ...workspace.controller, actionId: MANAGED_POWER_SET_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
                 failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
                 execute: async (input, { target: controller, requestId, invocation }) => {
+                    if (nativeApproval) {
+                        if (!requestId) throw new Error('Missing native Start approval request ID');
+                        powerRequests++;
+                        expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
+                        pendingApproval = { v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,
+                            createdBy: { surface: 'system' }, requestedSurface: 'ui', actionId: MANAGED_POWER_SET_ACTION_ID_V1,
+                            actionArgs: input, summary: 'Start Guest',
+                            executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+                                serverId, serverIdentityId: homeId, accountId: accountScope.accountId,
+                                actionId: MANAGED_POWER_SET_ACTION_ID_V1, requestId } };
+                        writeNativeApproval(pendingApproval, 1);
+                        return { kind: 'approval_request_created', artifactId: approvalArtifactId, actionId: MANAGED_POWER_SET_ACTION_ID_V1 };
+                    }
                     if (!receiver) return startPower(input);
                     const result = await receiver.execute(MANAGED_POWER_SET_ACTION_ID_V1, input, {
                         surface: 'ui', authority: 'present_user', actionCaller: invocation?.caller ?? { kind: 'host' },
@@ -610,7 +656,7 @@ describe('shared workspace filesystem Action admission', () => {
                 return { success: true, entries: [{ name: `${phase}.txt`, type: 'file' }] };
             },
         });
-        if (fromPress || ordinarySession || inventoryUnavailable) {
+        if (fromPress || ordinarySession || inventoryUnavailable || nativeApproval) {
             const readCounts = () => ({
                 directoryReads,
                 checkoutReads: (filesystem.calls as FilesystemBoundaryRequest[]).filter(call => call.method === RPC_METHODS.LIST_DIRECTORY
@@ -701,6 +747,78 @@ describe('shared workspace filesystem Action admission', () => {
                 }
                 return;
             }
+            if (nativeApproval) {
+                const { Modal } = await import('@/modal');
+                const show = vi.mocked(Modal.show);
+                const hide = vi.mocked(Modal.hide);
+                show.mockClear();
+                hide.mockClear();
+                const workflowAction = 'start-approval-triggers-pending-reason-action';
+                let view: ReactElement = layout(true);
+                if (workflowApproval) {
+                    const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+                    const { createWorkflowTriggerIncompleteSeed } = await import('@/components/workflows/triggers/workflowTriggerStarts');
+                    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                    const incomplete = createWorkflowTriggerIncompleteSeed({ eventSeed: {
+                        eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' }, setupInput: {} } })!;
+                    view = createElement(WorkflowTriggerSection, { testIDPrefix: 'start-approval', presentation: 'sentence',
+                        accountLifetime: captureActiveServerAccountScopeLifetime(), set: null, draft: { adds: [], updates: {}, removes: [] },
+                        onChangeDraft() {}, status: 'ready', onRetry() {}, stepsUnsaved: true, whereSummary: null, inputs: [],
+                        whereTarget: { machineId: enrolled.id, directory: rootPath }, incomplete: { state: incomplete, onChange() {} } });
+                }
+                const screen = await renderScreen(view);
+                const actionLabel = () => workflowApproval ? screen.findByTestId(workflowAction)?.props.accessibilityLabel
+                    : screen.findByType(SurfaceStateCard).props.action?.label;
+                const press = async () => {
+                    if (workflowApproval) await screen.pressByTestIdAsync(workflowAction);
+                    else await act(async () => { screen.findByType(SurfaceStateCard).props.action.onPress(); });
+                };
+                try {
+                    await vi.waitFor(() => expect(actionLabel()).toBe(t('managedMachines.actions.start')));
+                    readsBeforePress = readCounts();
+                    await press();
+                    await vi.waitFor(() => expect(pendingApproval).toBeDefined());
+                    await vi.waitFor(() => expect(actionLabel(), workflowApproval ? screen.getTextContent()
+                        : JSON.stringify(screen.findByType(SurfaceStateCard).props)).toBe(t('approvals.details')));
+                    expectNoReads();
+                    await press();
+                    expect(show).toHaveBeenCalledTimes(1);
+                    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ artifactId: approvalArtifactId, serverId: homeId }) }));
+                    expect(powerRequests).toBe(1);
+
+                    const accepted = { kind: 'accepted', managedId: stopped.id, intentRevision: 4 } as const;
+                    startAccepted = true;
+                    phase = 'starting';
+                    const row = writeNativeApproval({ ...pendingApproval!, status: 'executed', updatedAtMs: now + 1,
+                        decision: { kind: 'approve', decidedAtMs: now + 1 },
+                        execution: { ok: true, executedAtMs: now + 1, result: accepted } }, 2);
+                    await act(async () => {
+                        const update = createArtifactBodyUpdateFixture(row, 2);
+                        push('update', { ...update, body: { ...update.body,
+                            header: { value: row.header, version: row.headerVersion } } });
+                        powerChanged();
+                    });
+                    if (workflowApproval) {
+                        await vi.waitFor(() => {
+                            expect(actionLabel(), screen.getTextContent()).toBeUndefined();
+                            expect(screen.getTextContent()).toContain(t('managedMachines.creation.starting', { name: 'tester.local · enro' }));
+                        });
+                    } else {
+                        await vi.waitFor(() => {
+                            const { kind, title, diagnosticCode } = screen.findByType(SurfaceStateCard).props;
+                            expect({ kind, title, diagnosticCode }).toMatchObject({
+                                kind: 'loading', title: t('files.pane.managedStartingTitle', { workspace: 'Guest' }),
+                            });
+                        });
+                    }
+                    expect(hide).toHaveBeenCalledTimes(1);
+                    expect(powerRequests).toBe(1);
+                    expectNoReads();
+                } finally {
+                    await screen.unmount();
+                }
+                return;
+            }
             // A cold restoration renders the same pane with a manual recovery, including cross-person refusal.
             const restored = await renderScreen(layout(true));
             try {
@@ -750,6 +868,20 @@ describe('shared workspace filesystem Action admission', () => {
                     return;
                 }
                 await vi.waitFor(() => expect(startAccepted).toBe(true));
+                if (providerRefuses) {
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStartingTitle', { workspace: 'Guest' })));
+                    // The Home withdraws the accepted wake and publishes its provider refusal on the computer record.
+                    startRefused = true;
+                    phase = 'stopped';
+                    await act(async () => { powerChanged(); });
+                    await vi.waitFor(() => {
+                        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.provider_unavailable'));
+                        expect(screen.getTextContent()).toContain(t('managedMachines.actions.start'));
+                    });
+                    expect(powerRequests).toBe(1);
+                    expectNoReads();
+                    return;
+                }
                 // A second press is possible after the response, before the observation arrives.
                 if (fromPress) await screen.pressByTestIdAsync(press);
                 expect(powerRequests).toBe(1);
@@ -847,13 +979,16 @@ describe('shared workspace filesystem Action admission', () => {
                 await vi.waitFor(() => expect(storage.getState().getWorkspaceScmSnapshotError(scope)).not.toBeNull());
 
                 phase = 'authenticating';
+                const readsBeforeReturn = directoryReads;
                 pushPresence(true);
                 await view.rerender({ online: true });
                 await vi.waitFor(() => {
-                    expect(view.getCurrent().tree.rootErrorCode).toBe('admission_unavailable');
+                    expect(directoryReads).toBeGreaterThan(readsBeforeReturn);
                     expect(view.getCurrent().git.error).not.toBeNull();
                     expect(view.getCurrent().history.stale).toBe(true);
                 });
+                // A refused refresh keeps the rows the person already sees.
+                expect(view.getCurrent().tree).toMatchObject({ rootErrorCode: null, nodes: [expect.objectContaining({ name: 'before.txt' })] });
                 phase = 'ready';
                 const replacement = { ...before, runtimeId: 'replacement-runtime', pid: 2, startedAt: now };
                 push('update', { id: 'controller-running-update', seq: 1, createdAt: Date.now(),

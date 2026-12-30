@@ -61,15 +61,23 @@ describe('code diagnostics client projection', () => {
         expect(selectCodeDiagnostics(changed, 'a.ts')).toMatchObject({ state: 'checking', count: null, items: [diagnostic('one')] });
         expect(selectCodeDiagnostics(changed)).toMatchObject({ state: 'checking', count: null, items: [diagnostic('one')] });
         expect(projectCodeDiagnosticDecorations(changed, 'a.ts')).toEqual([]);
-        const late = mergeCodeDiagnostics(changed, update(3, { 'a.ts': {
-            one: { state: 'ready', version: 2, generation: 'g1', items: [] },
-        } }), nextFence);
-        expect(selectCodeDiagnostics(late, 'a.ts').state).toBe('checking');
-        const confirmed = mergeCodeDiagnostics(late, update(4, { 'a.ts': {
-            one: { state: 'ready', version: 3, generation: 'g1', items: [] },
+        let pending = changed;
+        for (const [sequence, state] of (['checking', 'unavailable'] as const).entries()) {
+            pending = mergeCodeDiagnostics(pending, update(3 + sequence, { 'a.ts': {
+                one: { state, version: 2, generation: 'g1', items: [diagnostic('one')] },
+                two: { state, version: 2, generation: 'g1', items: [] },
+            } }), nextFence);
+            expect(projectCodeDiagnosticDecorations(pending, 'a.ts')).toEqual([]);
+            expect(selectCodeDiagnostics(pending, 'a.ts')).toMatchObject({ state, items: [diagnostic('one')] });
+            expect(selectCodeDiagnostics(pending, undefined, { currentOnly: true }).items).toEqual([]);
+        }
+        const moved = { ...diagnostic('one'), range: { start: { line: 2, character: 3 }, end: { line: 2, character: 7 } } };
+        const confirmed = mergeCodeDiagnostics(pending, update(5, { 'a.ts': {
+            one: { state: 'ready', version: 3, generation: 'g1', items: [moved] },
             two: { state: 'ready', version: 3, generation: 'g1', items: [] },
         } }), nextFence);
-        expect(selectCodeDiagnostics(confirmed, 'a.ts')).toMatchObject({ state: 'ready', count: 0, items: [] });
+        expect(projectCodeDiagnosticDecorations(confirmed, 'a.ts')).toEqual([expect.objectContaining({ startLine: 3 })]);
+        expect(selectCodeDiagnostics(confirmed, undefined, { currentOnly: true }).items).toEqual([moved]);
     });
 
     it('replaces each server/path, dedupes markers, clears one crashed server and fences stale input', () => {

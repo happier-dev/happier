@@ -439,7 +439,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
             && node.findAll(child => child.props.children === 'Issue 42').length > 0).at(-1);
         if (!candidate) throw new Error('The native picker must offer the declared reference as a pressable row');
         await act(async () => { candidate.props.onPress(); });
-        const token = '[Issue 42](happier-ref:composerReference:issue-42)';
+        const token = '[Issue 42](happier-ref:composerReferenceQualified:acme.discussion/issues:issue-42)';
         await flushHookEffects();
         expect(input().props.value).toBe(`${token} `);
         await act(async () => {
@@ -447,7 +447,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
                 && typeof node.props.onPress === 'function')[0]!.props.onPress();
         });
         expect(onSend).toHaveBeenCalledWith({ v: 1, parts: [{ t: 'reference', reference: {
-            kind: 'happier.composerReference', ref: 'composerReference:issue-42', label: 'Issue 42', token,
+            kind: 'happier.composerReference', ref: 'composerReferenceQualified:acme.discussion/issues:issue-42', label: 'Issue 42', token,
             composerReference: { pluginId: PLUGIN_ID, localId: 'issues' }, composerReferenceTrigger: '@',
         } }, { t: 'text', text: ' ' }] });
         await rendered.update(renderContributions(EMPTY_PLUGIN_UI_PROJECTION, true, composer));
@@ -477,18 +477,40 @@ describe('Discussion Composer installed-plugin contributions', () => {
         await rendered.unmount();
     });
 
-    it('searches a reference-only plugin only for a query and reuses the same admitted acquisition on repeated queries', async () => {
-        responseProjection = rawProjection(SELECTED_MACHINE, 'occurrence-a', false, true);
-        const rendered = await renderWithAppProviders(renderContributions(accountProjection('current', true)));
-        await flushHookEffects({ cycles: 3, turns: 2 });
-        // Mounting confirms the chosen source once; no reference is searched before a query.
-        expect(requestedMachines).toEqual([SELECTED_MACHINE]);
-        expect(referenceRequests).toEqual([]);
-        const suggest = () => rendered.tree.root.findByType(OfferedControls).props.suggestReferences('@issue', new AbortController().signal);
-        expect(await suggest()).toContainEqual(expect.objectContaining({ kind: 'composerReference' }));
-        expect(await suggest()).toContainEqual(expect.objectContaining({ kind: 'composerReference' }));
-        expect(requestedMachines).toEqual([SELECTED_MACHINE]);
-        expect(referenceRequests).toEqual([SELECTED_MACHINE, SELECTED_MACHINE]);
-        await rendered.unmount();
+    it('offers a late reference from an already described plugin and searches only on demand', async () => {
+        const withReference = rawProjection(SELECTED_MACHINE, 'occurrence-a', false, true);
+        responseProjection = { ...withReference, contributionIntrospection: undefined };
+        const target = { sections: 'complete' as const, machineId: SELECTED_MACHINE, serverId, accountLifetime: lifetime };
+        const initial = await loadDaemonMergedProjectionCacheEntry(target);
+        if (initial?.kind !== 'ready') throw new Error('The initial daemon catalog must be ready');
+        const publishAccountProjection = (projection: ReturnType<typeof normalizePluginUiProjection>) =>
+            unionPluginUiProjections([{
+                machineId: SELECTED_MACHINE, serverId, serverIdentityId: SERVER_IDENTITY,
+                phase: 'current', interactionEnabled: true, projection,
+            }], new Map([[PLUGIN_ID, originFor(SELECTED_MACHINE)]])).pluginUiProjection;
+        const rendered = await renderWithAppProviders(renderContributions(publishAccountProjection(initial.inputs.pluginUiProjection)));
+        try {
+            const suggest = () => rendered.tree.root.findByType(OfferedControls).props.suggestReferences('@issue', new AbortController().signal);
+            expect(await suggest()).toEqual([]);
+            expect(referenceRequests).toEqual([]);
+
+            // Only introspection changes. The installed catalog comes from the same
+            // transport and stays published while the reference becomes available.
+            responseProjection = withReference;
+            const updated = await loadDaemonMergedProjectionCacheEntry({ ...target, reuseFreshReady: false });
+            if (updated?.kind !== 'ready') throw new Error('The updated daemon catalog must be ready');
+            expect(updated.inputs.pluginUiProjection.installedPackagesById).toBe(initial.inputs.pluginUiProjection.installedPackagesById);
+            expect(updated.inputs.pluginUiProjection.composerReferencesById).toHaveProperty([`${PLUGIN_ID}/issues`]);
+            await rendered.update(renderContributions(publishAccountProjection(updated.inputs.pluginUiProjection)));
+            await flushHookEffects({ cycles: 3, turns: 2 });
+            expect(referenceRequests).toEqual([]);
+            expect(await suggest()).toContainEqual(expect.objectContaining({ kind: 'composerReference' }));
+            const reads = requestedMachines.length;
+            expect(await suggest()).toContainEqual(expect.objectContaining({ kind: 'composerReference' }));
+            expect(requestedMachines).toHaveLength(reads);
+            expect(referenceRequests).toEqual([SELECTED_MACHINE, SELECTED_MACHINE]);
+        } finally {
+            await rendered.unmount();
+        }
     });
 });

@@ -1,5 +1,6 @@
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolArray, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { SOCIAL_PLUGIN_ID } from './actionIds.js';
 import { partOverride, text, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { refusal } from './providers/contract.js';
 
@@ -11,12 +12,17 @@ export type DraftOverrides = {
     overridesByNetwork?: ReturnType<typeof draftPartOverrides.parse>;
 };
 
+export function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN_ID) {
+    return JSON.stringify([pluginId, network, id]);
+}
+
 export function resolveDraft(draft: readonly StoredPart[], request: DraftOverrides, account: QualifiedConnectedAccountRef) {
     const { overridesByAccount, overridesByNetwork } = request;
     const lookup = (entries: DraftOverrides['overridesByAccount'], id: string) =>
         entries && Object.hasOwn(entries, id) ? entries[id] : undefined;
     const network = lookup(overridesByNetwork, account.service.localId);
-    const selected = lookup(overridesByAccount, account.accountId);
+    const selected = lookup(overridesByAccount, accountKey(account.accountId, account.service.localId, account.service.pluginId))
+        ?? lookup(overridesByAccount, account.accountId);
     if ((network && network.length > draft.length) || (selected && selected.length > draft.length)) throw refusal('invalid_input');
     return network || selected ? draft.map((part, index) => ({ ...part, ...network?.[index], ...selected?.[index] })) : draft;
 }

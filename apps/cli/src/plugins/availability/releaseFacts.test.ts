@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginAvailabilityMaterializationsReportActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { projectPluginMachineMaterializationReportFactsV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { admitDecodedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 
-import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { normalizeParsedPluginManifestV2, normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createPortableCollectionMigrationPackage } from '@/plugins/daemon/portableCollectionMigration.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
 import { createVerifiedPortablePluginInstallationAvailability, projectVerifiedPluginUiReleaseSlotsV2 } from './releaseFacts';
@@ -42,6 +44,38 @@ describe('verified portable Plugin Availability facts', () => {
     // only materialization facts. A leaked graph rejects the entire report.
     expect(PluginAvailabilityMaterializationsReportActionInputV1Schema.safeParse({ expectedRevision: null, snapshot }).success).toBe(true);
   });
+  it('publishes one shared graph when a Collection and an Account Resource use the same release slot', () => {
+    const fixture = createPortableCollectionMigrationPackage('example.tasks', '2.0.0');
+    const collectionId = 'resources/tasks';
+    const artifactId = fixture.graph.artifactId;
+    const admitted = admitDecodedPluginManifestV2({
+      ...fixture.manifest,
+      contributes: {
+        accountCollections: [{ ...fixture.manifest.contributes.accountCollections[0], id: collectionId }],
+        resources: [{
+          id: 'tasks', source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
+          execution: { target: 'account', account: { artifactId, exportName: 'activate' } },
+        }],
+      },
+    });
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+    const generatedUiArtifacts = PluginUiArtifactsManifestV2Schema.parse({
+      version: 2,
+      entries: [{ ...fixture.graph, executable: { exports: ['activate', 'collectionMigrations'] } }],
+    });
+    const availability = createVerifiedPortablePluginInstallationAvailability({
+      sourceClass: 'versionedArchive',
+      archiveDigestSha256: digest('a'),
+      manifest: normalizeParsedPluginManifestV2(admitted.manifest),
+      generatedUiArtifacts,
+      packageAssetArchive: { archiveDigestSha256: digest('a'), resources: [] },
+    });
+    expect(availability.release?.uiSlots).toEqual(['android', 'ios', 'web'].map(platform => ({
+      contributionId: collectionId, artifactId, tier: 'reactNative', platform,
+      artifactDigest: fixture.graph.digest, hostUiApiRange: '^1.0.0', artifactGraph: generatedUiArtifacts.entries[0],
+    })));
+  });
+
   it('does not publish a native declaration backed by the wrong artifact tier', () => {
     const manifest = normalizePluginManifestV2(createPluginManifestV2Fixture({
       id: 'com.acme.invalid-ui', contributes: { ui: { renderers: [

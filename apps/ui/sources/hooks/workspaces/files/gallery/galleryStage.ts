@@ -9,13 +9,17 @@ export function createGalleryPreviewInput(
     enabled: boolean,
     options?: Pick<UseFilePreviewSourceInput, 'maxBytes' | 'cacheOnly'>,
 ): UseFilePreviewSourceInput {
+    const attachment = item.attachment;
     return {
         enabled,
-        source: { kind: 'workspace', scope: item.scope, filePath: item.path },
+        source: attachment
+            ? { kind: 'attachment', handle: attachment.handle, fileName: item.name, lifetime: attachment.lifetime }
+            : { kind: 'workspace', scope: item.scope, filePath: item.path },
         mimeType: item.mimeType,
         sizeBytes: item.sizeBytes,
-        ...(enabled && item.modifiedMs != null
-            ? buildWorkspacePreviewIdentity(item.scope, item.path, item.sizeBytes, String(item.modifiedMs)) : {}),
+        ...(attachment ? { cacheKey: attachment.handle.id }
+            : enabled && item.modifiedMs != null
+                ? buildWorkspacePreviewIdentity(item.scope, item.path, item.sizeBytes, String(item.modifiedMs)) : {}),
         ...options,
     };
 }

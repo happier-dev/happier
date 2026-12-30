@@ -1,4 +1,5 @@
-import { LegacyProfileReviewedMappingV1Schema, isLegacyAiLaunchEndpointLikeEnvironmentNameV1, type LegacyProfileReviewedMappingV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
+import { LegacyProfileReviewedMappingV1Schema, isLegacyAiLaunchEndpointLikeEnvironmentNameV1, isLegacyAiLaunchReferencedModelV1, type LegacyProfileReviewedMappingV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
+import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import { normalizeCustomProviderTemplateV1, type CustomProviderCredentialStyleV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
@@ -17,7 +18,8 @@ export type LegacyProfileMigrationDraft = Readonly<{
     credentialSelectionReviewed: boolean;
     credentialCandidateEnvVarNames: readonly string[];
     manualModelsText: string;
-    routingEnvironmentVariableNames: readonly string[];
+    endpointEnvVarName: string | null;
+    primaryModel: Readonly<{ environmentVariableName: string; modelId: string }> | null;
 }>;
 
 export function inferLegacyProfileCredentialStyle(
@@ -50,7 +52,9 @@ export function buildLegacyProfileMigrationDraft(input: Readonly<{
     const endpoint = input.profile.environmentVariables.find((entry) =>
         isLegacyAiLaunchEndpointLikeEnvironmentNameV1(entry.name));
     const modelEntries = input.profile.environmentVariables.filter((entry) =>
-        isModelRoutingName(entry.name) && entry.value.trim().length > 0);
+        isModelRoutingName(entry.name) && entry.value.trim().length > 0 && !isLegacyAiLaunchReferencedModelV1(entry));
+    const protocol = inferProtocol(input.profile);
+    const primaryModel = modelEntries.find(entry => entry.name === (protocol === 'anthropic' ? 'ANTHROPIC_MODEL' : 'OPENAI_MODEL'));
     const secretNames = [
         ...input.profile.envVarRequirements
             .filter((entry) => entry.kind === 'secret')
@@ -67,16 +71,30 @@ export function buildLegacyProfileMigrationDraft(input: Readonly<{
         : null;
     return {
         name: input.profile.name,
-        protocol: inferProtocol(input.profile),
+        protocol,
         baseUrl: endpoint?.value.trim() ?? '',
         credentialEnvVarName,
         credentialStyle: inferLegacyProfileCredentialStyle(credentialEnvVarName),
         credentialSelectionReviewed: credentialCandidateEnvVarNames.length <= 1,
         credentialCandidateEnvVarNames,
         manualModelsText: [...new Set(modelEntries.map((entry) => entry.value.trim()))].join('\n'),
+        endpointEnvVarName: endpoint?.name ?? null,
+        primaryModel: primaryModel ? { environmentVariableName: primaryModel.name, modelId: primaryModel.value.trim() } : null,
+    };
+}
+
+export function readLegacyProfileReviewedRouting(draft: LegacyProfileMigrationDraft, manualModelIds: readonly string[]) {
+    const isAnthropic = draft.protocol === 'anthropic';
+    const model = draft.primaryModel;
+    const selectedModel = model && model.environmentVariableName === (isAnthropic ? 'ANTHROPIC_MODEL' : 'OPENAI_MODEL')
+        && manualModelIds.includes(model.modelId)
+        ? { agentTargetKey: resolveBackendTargetKeyV2(isAnthropic ? 'agent:claude' : 'agent:codex'), modelId: model.modelId }
+        : undefined;
+    return {
+        selectedModel,
         routingEnvironmentVariableNames: [
-            ...(endpoint ? [endpoint.name] : []),
-            ...modelEntries.map((entry) => entry.name),
+            ...(draft.endpointEnvVarName && draft.baseUrl.trim() ? [draft.endpointEnvVarName] : []),
+            ...(model && selectedModel ? [model.environmentVariableName] : []),
         ],
     };
 }
@@ -129,7 +147,7 @@ export function buildLegacyProfileReviewedMapping(input: Readonly<{
                 credentialStyle: input.draft.credentialStyle!,
             }]
             : [],
-        routingEnvironmentVariableNames: [...input.draft.routingEnvironmentVariableNames],
+        ...readLegacyProfileReviewedRouting(input.draft, manualModels.accepted),
         manualModelIds: [...manualModels.accepted],
     });
 }

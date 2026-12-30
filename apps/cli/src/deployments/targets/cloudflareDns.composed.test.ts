@@ -56,12 +56,17 @@ it.each(['daemon-root', 'portable-account'] as const)('writes the retained revie
   } finally { await kit.dispose(); }
 });
 
-it('verifies existing values read-only and does not replay an already configured record', async () => {
+it.each([300, 600])('keeps existing DNS records when their TTL is %i', async existingTtl => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
+    if (request.method === 'POST') {
+      return { status: 400, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        success: false, errors: [{ message: 'Record already exists' }],
+      })) };
+    }
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
-      result: [{ id: 'existing', name: 'app.example.test', type: 'CNAME', content: 'target.vercel-dns.com', ttl: 300, proxied: false }],
+      result: [{ id: 'existing', name: 'app.example.test', type: 'CNAME', content: 'target.vercel-dns.com', ttl: existingTtl, proxied: false }],
       result_info: { page: 1, total_pages: 1 } })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });

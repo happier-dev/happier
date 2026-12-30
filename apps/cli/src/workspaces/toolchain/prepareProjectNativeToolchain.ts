@@ -24,6 +24,8 @@ export type ProjectNativeToolchainIo = Readonly<{
     /** Existing process capture selection; streaming readers own their result projection. */
     maxStdoutBytes?: number;
     maxStderrBytes?: number;
+    /** Stays open until its reader ends it, so settling an effect doesn't wait for it meanwhile. */
+    follow?: true;
     /** Host-only stage capture; the supervisor sanitizes before this sink or its result buffers. */
     output?: Readonly<{ redaction: ProviderRedactionLease; onChunk(stream: 'stdout' | 'stderr', chunk: Uint8Array): void }>;
   }>) => Promise<Readonly<{ exitCode: number; stdout: string; stderr?: string; stdoutTruncated?: boolean }>>;

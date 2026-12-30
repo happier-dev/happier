@@ -1,15 +1,20 @@
 import {
   collectDesignLayerCopy,
   collectDesignLayerSubtree,
+  designDefinitionHolder,
   designLayerLocation,
   designLayerLockFor,
   designLayerLocks,
   remapDesignLayerCopy,
+  type DesignFrameV1,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
   type DesignLayerV1,
 } from '../../artifacts/designWorkV1.js';
+import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import type { DesignStylesOf } from './designWorkProjection.js';
 import { DESIGN_MASK_BOX_ATTRIBUTE } from '../../artifacts/designMaskProjection.js';
+import { designMaskId, isDesignMaskId } from '../../artifacts/designReferences.js';
 import { designLayerCanContainChildren, DesignLayerTreeV1Schema, importDesignHtml } from '../../artifacts/designMarkup.js';
 import {
   designArrangeDeltas,
@@ -106,7 +111,6 @@ export function designLayerNeighbour(tree: DesignLayerTreeV1, nodeId: string, di
 export type DesignMaskMode = 'alpha' | 'luminance';
 export type DesignLayerMask = Readonly<{ maskLayerId: string; targetId: string; mode: DesignMaskMode }>;
 
-const MASK_PREFIX = 'mask-';
 const maskReference = (id: string) => `url(#${id})`;
 
 /** The next drawn sibling is the mask target. Definitions and formatting whitespace do not draw. */
@@ -140,20 +144,16 @@ function isMaskPaintLayer(layer: DesignLayerV1 | undefined): layer is Extract<De
 function resolveDesignLayerMask(tree: DesignLayerTreeV1, layerId: string) {
   const maskLayerId = designLayerLocation(tree, layerId)?.parentId;
   const mask = maskLayerId ? tree.nodes[maskLayerId] : undefined;
-  if (!maskLayerId || mask?.kind !== 'element' || mask.tag !== 'mask' || !mask.attributes.id?.startsWith(MASK_PREFIX)) return;
-  const defsId = designLayerLocation(tree, maskLayerId)?.parentId;
-  const defs = defsId ? tree.nodes[defsId] : undefined;
-  if (!defsId || defs?.kind !== 'element' || defs.tag !== 'defs') return;
-  const maybeHolderId = designLayerLocation(tree, defsId)?.parentId;
-  const holder = maybeHolderId ? tree.nodes[maybeHolderId] : undefined;
-  const holderId = maybeHolderId && holder?.kind === 'element' && holder.tag === 'svg'
-    && holder.attributes.width === '0' && holder.attributes.height === '0' ? maybeHolderId : defsId;
+  if (!maskLayerId || mask?.kind !== 'element' || mask.tag !== 'mask' || !isDesignMaskId(mask.attributes.id)) return;
+  const holderId = designDefinitionHolder(tree, maskLayerId);
+  if (!holderId) return;
   const place = designLayerLocation(tree, holderId);
   if (!place) return;
   const parent = place.parentId ? tree.nodes[place.parentId] : undefined;
   const siblings = parent?.kind === 'element' ? parent.children : tree.roots;
   const reference = maskReference(mask.attributes.id);
-  const css = holderId !== defsId;
+  const holder = tree.nodes[holderId];
+  const css = holder?.kind === 'element' && holder.tag === 'svg';
   const targetId = siblings.find(id => {
     const sibling = tree.nodes[id];
     return sibling?.kind === 'element'
@@ -224,7 +224,7 @@ export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, m
   const maskLayerId = newId();
   const defsId = `${maskLayerId}-defs`;
   const holderId = place.insideSvg ? defsId : `${maskLayerId}-svg`;
-  const id = MASK_PREFIX + maskLayerId.replace(/[^\w-]/gu, '_');
+  const id = designMaskId(maskLayerId);
   const attributes: Record<string, string> = { id, 'data-name': 'Mask' };
   const nodes: DesignLayerTreeV1['nodes'] = {
     [defsId]: { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: [maskLayerId] },
@@ -485,14 +485,29 @@ export function designLockEdits(selected: readonly string[], lock: DesignBrandLo
 }
 
 /** Hide the selection, or show it when every selected layer is already hidden. */
-export function designHiddenEdits(tree: DesignLayerTreeV1, selected: readonly string[]): DesignLayerEditV1[] {
-  const elements = selected.filter(id => tree.nodes[id]?.kind === 'element');
-  const hidden = (id: string) => {
+export function designHiddenEdits(frame: DesignFrameV1, selected: readonly string[], stylesOf: DesignStylesOf): DesignLayerEditV1[] {
+  const tree = frame.layerTree;
+  const elements = selected.flatMap(id => {
     const layer = tree.nodes[id];
-    return layer?.kind === 'element' && layer.styles.visibility === 'hidden';
-  };
-  const show = elements.length > 0 && elements.every(hidden);
-  return elements.map(nodeId => ({ op: 'set_styles', nodeId, styles: { visibility: show ? null : 'hidden' } }));
+    return layer?.kind === 'element' ? [[id, layer] as const] : [];
+  });
+  const show = elements.every(([id, layer]) => stylesOf(id, layer).visibility === 'hidden');
+  if (!show) return elements.map(([nodeId]) => ({ op: 'set_styles', nodeId, styles: { visibility: 'hidden' } }));
+
+  // Clearing an inline hide should only leave an override when the stylesheet still hides the layer.
+  const cleared = !frame.stylesheet ? [] : elements.flatMap(([id, layer]) => {
+    if (layer.styles.visibility === undefined) return [];
+    const styles = { ...layer.styles };
+    delete styles.visibility;
+    return [[id, { ...layer, styles }] as const];
+  });
+  const withoutInline = cleared.length
+    ? inlineDesignCascade({ ...frame, layerTree: { ...tree, nodes: { ...tree.nodes, ...Object.fromEntries(cleared) } } })
+    : undefined;
+  return elements.map(([nodeId, layer]) => ({
+    op: 'set_styles', nodeId,
+    styles: { visibility: layer.styles.visibility === undefined || withoutInline?.get(nodeId)?.visibility === 'hidden' ? 'visible' : null },
+  }));
 }
 
 const NON_CONTAINER_HTML_TAGS = new Set([

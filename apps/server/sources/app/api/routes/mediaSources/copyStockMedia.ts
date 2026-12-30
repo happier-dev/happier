@@ -23,7 +23,7 @@ const pexelsPhoto = z.object({ id: idSchema, photographer: z.string(), alt: z.op
     src: z.object({ small: z.string(), large: z.string() }) });
 const pexelsPage = z.object({ photos: z.array(z.unknown()), next_page: z.optional(z.nullable(z.string())) });
 const pixabayHit = z.object({ id: idSchema, user: z.string(), tags: z.string(), pageURL: z.string(), type: z.enum(['illustration', 'vector']),
-    webformatURL: z.string(), largeImageURL: z.string(), vectorURL: z.optional(z.string()) });
+    previewURL: z.string(), largeImageURL: z.string(), vectorURL: z.optional(z.string()) });
 const pixabayPage = z.object({ hits: z.array(z.unknown()), totalHits: z.number().check(z.int(), z.nonnegative()) });
 const positiveInteger = /^[1-9][0-9]*$/u;
 
@@ -53,11 +53,13 @@ function projectPexels(raw: unknown): Entry[] {
 function projectPixabay(raw: unknown): Entry[] {
     const parsed = pixabayHit.safeParse(raw);
     if (!parsed.success) return [];
-    const { id, tags, user, type, pageURL, webformatURL, largeImageURL, vectorURL } = parsed.data;
+    const { id, tags, user, type, pageURL, previewURL, largeImageURL, vectorURL } = parsed.data;
     const page = ownedUrl(pageURL, [pixabayOrigin]);
-    const imageUrl = ownedUrl(largeImageURL, pixabay.previewOrigins);
-    const previewUrl = ownedUrl(webformatURL, pixabay.previewOrigins);
-    const vectorUrl = type === 'vector' && vectorURL ? ownedUrl(vectorURL, [pixabayOrigin, ...pixabay.previewOrigins]) : null;
+    // The API names its larger files on pixabay.com, which the Home copies from; browsers only see the CDN preview.
+    const fileOrigins = [pixabayOrigin, ...pixabay.previewOrigins];
+    const imageUrl = ownedUrl(largeImageURL, fileOrigins);
+    const previewUrl = ownedUrl(previewURL, pixabay.previewOrigins);
+    const vectorUrl = type === 'vector' && vectorURL ? ownedUrl(vectorURL, fileOrigins) : null;
     const artist = user.trim();
     if (!page || !imageUrl || !previewUrl || !artist) return [];
     return [{ imageUrl, ...(vectorUrl ? { vectorUrl } : {}), item: { itemRef: String(id), label: tags.trim() || artist,
@@ -92,10 +94,7 @@ async function readPixabay(url: URL, key: string, signal: AbortSignal) {
         const body = pixabayPage.safeParse(await providerJson(url, sharedSignal));
         if (!body.success) throw new StockMediaRequestError(502);
         if (isCurrent()) {
-            for (const previousKey of pixabayResponses.keys()) {
-                const entry = pixabayResponses.get(previousKey);
-                if (previousKey !== cacheKey && entry && !pixabayResponses.isFresh(entry)) pixabayResponses.delete(previousKey);
-            }
+            pixabayResponses.deleteExpired();
             pixabayResponses.setSuccess(cacheKey, body.data);
         }
         return body.data;

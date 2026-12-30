@@ -3,6 +3,7 @@ import { scanSortedBitbucketSource } from './sortedScan.js';
 import { matchesBitbucketCollectionRoute } from '../apiUrl.js';
 import {
   isTriageSourceConnectedAccountInstanceV1,
+  TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
   type TriageScanInputV1,
   type TriageScanResultV1,
   type TriageSourceScanEvidenceV1,
@@ -91,11 +92,11 @@ function scanFrontierMatchesRoute(input: Readonly<{
 }
 
 function readScanStart(
-  input: TriageScanInputV1,
+  page: TriageScanInputV1['page'],
   continuationScope: string,
 ): Readonly<{ ok: true; start: ScanStart }> | Readonly<{ ok: false; failure: BitbucketTriageFailure }> {
-  if (input.page.kind === 'initial') {
-    const geometry = resolveBitbucketPageGeometry(input.page.limit);
+  if (page.kind === 'initial') {
+    const geometry = resolveBitbucketPageGeometry(page.limit);
     if (!geometry.ok) return { ok: false, failure: geometry.failure };
     return {
       ok: true,
@@ -114,7 +115,7 @@ function readScanStart(
   // An unsupported version, mismatched scope, unrecognized health reason, or URL outside the
   // Bitbucket API is refused rather than guessed at, so
   // the next attempt restarts at `page: 'initial'`.
-  const decoded = decodeBitbucketScanContinuation(input.page.continuation, continuationScope);
+  const decoded = decodeBitbucketScanContinuation(page.continuation, continuationScope);
   if (decoded === null) {
     return { ok: false, failure: createBitbucketFailure('unsupportedContract', 'continuation-not-issued') };
   }
@@ -169,8 +170,12 @@ export async function scanBitbucketSource(
     input.instance,
     configuration.workspaceUuid,
   );
-  const started = input.sort === undefined ? readScanStart(input, continuationScope) : null;
-  if (started !== null && !started.ok) return failed(started.failure);
+  const sort = input.sort;
+  const ordinaryScope = sort === undefined ? continuationScope
+    : JSON.stringify([continuationScope, sort.field, sort.direction]);
+  let page = input.page;
+  let started = sort === undefined || page.kind === 'continuation' ? readScanStart(page, ordinaryScope) : null;
+  if (sort === undefined && started !== null && !started.ok) return failed(started.failure);
 
   const authorized = await createAuthorizedBitbucketClient(runtime, {
     purpose: input.instance.binding.purpose,
@@ -187,18 +192,26 @@ export async function scanBitbucketSource(
   });
   if (!viewer.ok) return failed(viewer.failure);
 
-  if (input.sort !== undefined) {
-    if (!isBitbucketSortField(input.sort.field)) return failed(createBitbucketFailure('unsupportedContract', 'sort-field-unsupported'));
-    return scanSortedBitbucketSource({ client: authorized.client, scan: input, sort: { ...input.sort, field: input.sort.field }, continuationScope,
-      workspaceUuid: configuration.workspaceUuid, accountUuid: viewer.viewer.accountUuid,
-      ...(runtime.signal === undefined ? {} : { signal: runtime.signal }) });
+  const sortUnsupported = createBitbucketFailure('unsupportedContract', TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1);
+  if (sort !== undefined) {
+    if (!isBitbucketSortField(sort.field)) return failed(sortUnsupported);
+    // An ordinary cursor issued under this sort resumes the same ordinary walk.
+    // Sorted cursors use a different grammar and remain with the sorted owner.
+    if (!started?.ok) {
+      const sorted = await scanSortedBitbucketSource({ client: authorized.client, scan: input, sort: { ...sort, field: sort.field }, scope: ordinaryScope,
+        workspaceUuid: configuration.workspaceUuid, accountUuid: viewer.viewer.accountUuid,
+        ...(runtime.signal === undefined ? {} : { signal: runtime.signal }) });
+      if (sorted.kind !== 'useOrdinaryOrder') return sorted;
+      page = { kind: 'initial', limit: sorted.limit };
+      started = readScanStart(page, ordinaryScope);
+    }
   }
   if (started === null || !started.ok) return failed(createBitbucketFailure('unsupportedContract', 'continuation-not-issued'));
   const start = started.start;
 
   const workspaceUuid = configuration.workspaceUuid;
   const accountUuid = viewer.viewer.accountUuid;
-  if (input.page.kind === 'continuation' && !scanFrontierMatchesRoute({
+  if (page.kind === 'continuation' && !scanFrontierMatchesRoute({
     frontier: start,
     workspaceUuid,
     accountUuid,
@@ -223,7 +236,7 @@ export async function scanBitbucketSource(
     resumeUrl: start.repositoryListNextUrl,
     resumeCycleProbe: start.repositoryListCycleProbe,
     enteredRepositoryUuid: start.currentRepository?.repositoryUuid ?? null,
-    initial: input.page.kind === 'initial',
+    initial: page.kind === 'initial',
     ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
   });
 
@@ -311,10 +324,10 @@ export async function scanBitbucketSource(
     workspaceUuid,
     accountUuid,
   })
-    ? encodeBitbucketScanContinuation(continuationFrontier, continuationScope)
+    ? encodeBitbucketScanContinuation(continuationFrontier, ordinaryScope)
     : null;
 
-  const evidence = resolveScanEvidence({
+  const walkEvidence = resolveScanEvidence({
     walkHealth: outcome.walkHealth,
     omittedItemCount,
     projectionBudget: outcome.projectionBudget,
@@ -323,6 +336,10 @@ export async function scanBitbucketSource(
     continuationUnavailable: outcome.walkOpen && continuation === null,
   });
 
+  const evidence: TriageSourceScanEvidenceV1 = sort === undefined ? walkEvidence : {
+    ...(walkEvidence.kind === 'partial' ? walkEvidence : { kind: 'partial', reason: sortUnsupported.code }),
+    failure: toTriageSourceFailure(sortUnsupported),
+  };
   return continuation === null
     ? { kind: 'complete', observations, evidence }
     : { kind: 'page', observations, evidence, continuation };

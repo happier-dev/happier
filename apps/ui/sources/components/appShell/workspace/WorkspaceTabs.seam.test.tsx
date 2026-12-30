@@ -118,6 +118,137 @@ afterEach(async () => {
 });
 
 describe('workspace tabs production composition', () => {
+    it.each(['link', 'pane'] as const)('restores Review and Files on browser Back after closing Review opened by %s', async entry => {
+        restoreBrowserLocks = installBrowserStorageLockBoundary();
+        installDisconnectedServerSocketBoundary();
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-review-history.test',
+            accountId: 'alice', currentAccount: true }], route: () => undefined });
+        disposeHome = homes.dispose;
+        disconnectHome = await homes.restoreActiveConnection();
+        const { storage } = await import('@/sync/domains/state/storage');
+        const serverId = storage.getState().profileScope!.serverId;
+        storage.setState({ isDataReady: true });
+        const [{ WorkspaceProvider }, , { DestinationInstanceHost }, , , , { AppPaneProvider }, , catalogModule] = production;
+        const { useAppPaneScope } = await import('../panes/hooks/useAppPaneScope');
+        const { SessionPaneUrlSyncHost } = await import('@/components/sessions/shell/view/SessionPaneUrlSyncHost');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const { createSessionScmReviewDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
+        const { deriveSessionPaneUrlStateFromScopeState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        route.pathname = '/session/review-history';
+        const sessionHref = route.pathname + '?serverId=' + encodeURIComponent(serverId);
+        const review = { comparison: { kind: 'workingTree' }, view: 'files' } as const;
+        const reviewHref = sessionHref + '&details=scmReview&comparison=workingTree&view=files';
+        const initialHref = entry === 'link' ? reviewHref : sessionHref;
+        route.params = Object.fromEntries(new URL(initialHref, window.location.origin).searchParams);
+        const { history, location } = window;
+        history.replaceState(null, '', sessionHref);
+        history.pushState(null, '', initialHref);
+
+        function PaneSurface({ scopeId }: Readonly<{ scopeId: string }>) {
+            const pane = useAppPaneScope(scopeId);
+            return <>
+                <SessionPaneUrlSyncHost paneScopeId={scopeId} multiPaneEnabled sessionsRightPaneDefaultOpen={false}
+                    deviceType="desktop" surfaceVisible paneUrlSyncRouteActive paneEffectsEnabled />
+                {React.createElement('ReviewPanes', { pane })}
+            </>;
+        }
+
+        const catalog = catalogModule.resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            const { id, target } = navigation.state.tabs[group.activeTabId];
+            return <DestinationInstanceHost key={id} tabId={id} ref={target} pathname={route.pathname}
+                focused visible navigation={navigation.navigationForTab(id)}>
+                <PaneSurface scopeId={createSessionPaneScopeId('review-history', serverId, id)} />
+            </DestinationInstanceHost>;
+        }}</WorkspaceProvider></AppPaneProvider></InjectedAuthProvider>);
+        const pane = (): ReturnType<typeof useAppPaneScope> => screen.root.findByType('ReviewPanes').props.pane;
+        const visiblePanes = () => deriveSessionPaneUrlStateFromScopeState(pane().scopeState);
+        const traverse = (direction: 'back' | 'forward') => act(async () => {
+            const from = location.href;
+            history[direction]();
+            await vi.waitFor(() => expect(location.href).not.toBe(from));
+        });
+        try {
+            if (entry === 'pane') {
+                await act(async () => pane().openDetailsTab(createSessionScmReviewDetailsTab(review), { intent: 'pinned' }));
+            }
+            expect(visiblePanes()?.details).toEqual({ kind: 'scmReview', ...review });
+            await act(async () => pane().openRight({ tabId: 'files' }));
+            const reviewAndFiles = visiblePanes();
+            const bothPanesSearch = location.search;
+            expect(reviewAndFiles).toEqual({ details: { kind: 'scmReview', ...review }, rightTabId: 'files' });
+
+            await act(async () => pane().closeDetails());
+            expect(visiblePanes()).toEqual({ rightTabId: 'files' });
+            expect(new URL(location.href).searchParams.get('details')).toBeNull();
+
+            await traverse('back');
+            expect(location.search).toBe(bothPanesSearch);
+            expect(visiblePanes()).toEqual(reviewAndFiles);
+            await traverse('back');
+            expect(visiblePanes()).toEqual({ details: { kind: 'scmReview', ...review } });
+            await traverse('forward');
+            expect(visiblePanes()).toEqual(reviewAndFiles);
+            await traverse('forward');
+            expect(visiblePanes()).toEqual({ rightTabId: 'files' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('goes directly back to Home after automatically opening the Session Files pane', async () => {
+        restoreBrowserLocks = installBrowserStorageLockBoundary();
+        installDisconnectedServerSocketBoundary();
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-default-files.test',
+            accountId: 'alice', currentAccount: true }], route: () => undefined });
+        disposeHome = homes.dispose;
+        disconnectHome = await homes.restoreActiveConnection();
+        const { storage } = await import('@/sync/domains/state/storage');
+        const serverId = storage.getState().profileScope!.serverId;
+        route.pathname = '/';
+        route.params = {};
+        window.history.replaceState(null, '', '/');
+        storage.setState({ isDataReady: true });
+        const [{ WorkspaceProvider }, , { DestinationInstanceHost }, , , , { AppPaneProvider }, , catalogModule] = production;
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const { SessionPaneUrlSyncHost } = await import('@/components/sessions/shell/view/SessionPaneUrlSyncHost');
+        const catalog = catalogModule.resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const sessionPath = '/session/default-files';
+        const sessionHref = sessionPath + '?serverId=' + encodeURIComponent(serverId);
+        let navigation!: WorkspaceNavigationContextValue;
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>{owner => {
+            navigation = owner;
+            const group = owner.state.groups[owner.state.focusedGroupId];
+            const { id, target } = owner.state.tabs[group.activeTabId];
+            if (target.kind !== 'session') return React.createElement('Home');
+            return <DestinationInstanceHost key={id} tabId={id} ref={target} pathname={sessionPath}
+                focused visible navigation={owner.navigationForTab(id)}>
+                <SessionPaneUrlSyncHost paneScopeId={createSessionPaneScopeId('default-files', serverId, id)}
+                    multiPaneEnabled sessionsRightPaneDefaultOpen deviceType="desktop" surfaceVisible
+                    paneUrlSyncRouteActive paneEffectsEnabled />
+            </DestinationInstanceHost>;
+        }}</WorkspaceProvider></AppPaneProvider></InjectedAuthProvider>);
+        try {
+            await act(async () => { expect(navigation.openHref('/', { replace: true, section: true })).toBe(true); });
+            expect(window.location.pathname).toBe('/');
+            expect(screen.root.findAllByType('Home')).toHaveLength(1);
+            await act(async () => { expect(navigation.openHref(sessionHref)).toBe(true); });
+            const withFiles = window.location.href;
+            expect(new URL(withFiles).searchParams.get('right')).toBe('files');
+            await act(async () => {
+                window.history.back();
+                await vi.waitFor(() => expect(window.location.href).not.toBe(withFiles));
+            });
+            expect(window.location.pathname).toBe('/');
+            expect(screen.root.findAllByType('Home')).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('admits Studio raw files through mounted Action policy and opens only the approved Project pane', async () => {
         route.pathname = '/search'; route.params = {};
         window.history.replaceState(null, '', '/search');
@@ -1111,7 +1242,11 @@ describe('workspace tabs production composition', () => {
         const catalog = catalogModule.resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const geometry = geometryModule.createWorkspaceBarGeometry();
         geometry.setGroupFrame('group:1', { x: 220, width: 1000 });
-        const { WorkspaceWindowTitle } = await import('./WorkspaceWindowTitle');
+        const { WorkspaceWindowTitle, useWorkspaceFocusedDestinationTitle } = await import('./WorkspaceWindowTitle');
+        const { WorkspaceNavigationProvider } = await import('./WorkspaceNavigationContext');
+        function DetachedWindowTitle() {
+            return React.createElement('DetachedWindowTitle', { title: useWorkspaceFocusedDestinationTitle() });
+        }
         const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
         let navigation!: WorkspaceNavigationContextValue;
         const [{ InjectedAuthProvider }, { TokenStorage }] = await Promise.all([
@@ -1127,6 +1262,11 @@ describe('workspace tabs production composition', () => {
                     <WorkspaceKeyboardShortcuts />
                     <WorkspaceTitleBar catalog={catalog} clusterEndPx={200} stripHeightPx={40} />
                     <WorkspaceWindowTitle />
+                    <WorkspaceNavigationProvider value={{ ...owner, desktopPresentation: {
+                        serverId: homeId, accountId: 'alice', windowId: 'detached',
+                    } }}>
+                        <DetachedWindowTitle />
+                    </WorkspaceNavigationProvider>
                     {detail ? <DestinationInstanceHost tabId={detail.id} ref={detail.target} pathname={route.pathname}
                         focused={detailActive} visible={detailActive} navigation={owner.navigationForTab(detail.id)}><SessionInfoRoute /></DestinationInstanceHost> : null}
                 </geometryModule.WorkspaceBarGeometryContext.Provider>;
@@ -1181,6 +1321,22 @@ describe('workspace tabs production composition', () => {
             await act(async () => { setScreenSharingPrivacyActive(false); });
             expect(label()).toContain('Workspace tabs renamed');
             expect(document.title).toBe('Workspace tabs renamed');
+            const detached = createSessionFixture({ id: 'detached', serverId: homeId });
+            await act(async () => { storage.getState().applySessions([{ ...detached,
+                metadata: { ...detached.metadata!, summary: { text: 'Detached Session', updatedAt: 1 } },
+            }]); });
+            const elsewhere = await open(`/session/detached?serverId=${homeId}`);
+            await act(async () => {
+                navigation.dispatch({ type: 'setPresentation', tabId: elsewhere, presentation: { windowId: 'detached' } });
+            });
+            expect(group().activeTabId).toBe(elsewhere);
+            expect(screen.findByTestId(`workspace-tab-${elsewhere}`)).toBeNull();
+            expect.soft(document.title).toBe('Workspace tabs renamed');
+            expect(screen.root.findByType('DetachedWindowTitle').props.title).toBe('Detached Session');
+            await act(async () => {
+                navigation.dispatch({ type: 'setPresentation', tabId: elsewhere, presentation: null });
+            });
+            await action('workspace.tabs.close', { tabId: elsewhere });
             await action('workspace.tabs.pin', { tabId: sessionTab, pinned: true });
             const middle = await open(`/session/middle?serverId=${homeId}`);
             const right = await open(`/session/right?serverId=${homeId}`);

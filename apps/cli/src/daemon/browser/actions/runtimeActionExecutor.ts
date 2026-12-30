@@ -1,5 +1,14 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
+import { isBrowserHarActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { MACHINE_ROLE_INACTIVE_ERROR_CODE } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { executeBrowserProfileAction } from '../profiles/actions';
 import type { BrowserExtensionActionInputV1 } from '@happier-dev/protocol/actions';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
@@ -9,7 +18,9 @@ import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS, EXISTING_VIEW_BROWSER_CONTROL_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import type { ActionExecuteResult, RuntimeActionExecute, RuntimeActionExecuteArgs, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { BrowserDaemonControlRoutes } from '../control/routes';
+import { browserCommandScope, managesBrowserMachine } from '../control/types';
 import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
@@ -17,6 +28,7 @@ import type { BrowserDiagnosticsActionRoutes } from '../diagnostics/actionRoutes
 import type { BrowserRecordingActionRoutes } from '../recording/actionRoutes';
 import type { BrowserDaemonFeatureGate } from '../featureGate';
 import { executeManagedChromiumSandboxInstall } from '../sidecar/sandbox';
+import { harFailure } from '../diagnostics/saveHar';
 import type {
   BrowserRecordingAttachToComposerInput,
   BrowserRecordingAttachToComposerResult,
@@ -52,11 +64,13 @@ export type BrowserRecordingAttachToComposerExecutor = (
  * - `unavailable` — nothing can be provisioned on this host at all (unsupported platform, or a
  *   pinned asset with no verifiable digest). This is the pre-existing honest answer and keeps the
  *   pre-existing reason code.
+ * - `machine_role_inactive` — the Machine has Local tools turned off.
  */
 export type BrowserAutomationRuntimeProvisionOutcome =
   | 'ready'
   | 'failed'
-  | 'unavailable';
+  | 'unavailable'
+  | typeof MACHINE_ROLE_INACTIVE_ERROR_CODE;
 
 export type ProvisionBrowserAutomationRuntime =
   (options?: Readonly<{ onProvisioning?: () => void }>) => Promise<BrowserAutomationRuntimeProvisionOutcome>;
@@ -103,6 +117,12 @@ const failClosedBrowserDaemonFeatureGate = {
   isEnabled: () => false,
   refresh: async () => {},
 } satisfies BrowserDaemonFeatureGate;
+
+const machineRoleRequiredResult = {
+  ok: false,
+  errorCode: 'access_denied',
+  error: 'access_denied',
+} as const satisfies BrowserDaemonRuntimeActionFailure;
 
 const invalidParametersResult = {
   ok: false,
@@ -152,6 +172,18 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
     : { ok: false, result: invalidParametersResult };
 }
 
+/**
+ * Home admits an Action without seeing its content, so what only a manager of this Machine may do is decided here,
+ * for signed calls and Sessions alike. The owner's own signed and local calls carry no admission.
+ */
+function lacksMachineRole(args: RuntimeActionExecuteArgs): boolean {
+  if (requiredMachineRoleForBrowserAction(args.actionId, args.input) !== 'manage') return false;
+  const context: RpcActionExecutorContext = args.context;
+  const { requester } = browserCommandScope(context);
+  if (!requester || managesBrowserMachine(requester)) return false;
+  return Boolean(requester.role || requester.custodianAccountId || context.requesterSessionBootstrap);
+}
+
 function isUserBrowserControlRequest(
   args: RuntimeActionExecuteArgs,
   control: BrowserDaemonControlRoutes | null | undefined,
@@ -169,10 +201,50 @@ function isUserBrowserControlRequest(
   return false;
 }
 
+const inactiveBrowserRoleFailure = { ok: false, errorCode: MACHINE_ROLE_INACTIVE_ERROR_CODE,
+  error: MACHINE_ROLE_INACTIVE_ERROR_CODE, details: { roleId: 'devices' } } as const;
+
 async function executeBrowserControlAction(
   args: RuntimeActionExecuteArgs,
   input: CreateBrowserDaemonRuntimeActionExecutorInput,
 ): Promise<unknown> {
+  if (args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set || args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.read) {
+    const control = input.control ?? input.resolveControl?.();
+    const owner = control?.requestRules;
+    const unsupported = { ok: false, errorCode: 'browser_request_rules_unsupported', error: 'browser_request_rules_unsupported' };
+    if (!owner) return unsupported;
+    const browserSessionId = BrowserRequestRulesReadInputV1Schema.shape.browserSessionId.parse(
+      (args.input as { browserSessionId: unknown }).browserSessionId);
+    const denied = control.getCommandAccessFailure?.({ commandId: args.actionId, browserSessionId }, args.context);
+    if (denied) return { ok: false, errorCode: denied.error.code, error: denied.error.message };
+    if (args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.read) return owner.read(browserSessionId);
+    const request = args.input as ReturnType<typeof BrowserRequestRulesSetInputV1Schema.parse>;
+    const run = args.context.browserRequestRulesRun;
+    if (args.context.actionCaller?.kind === 'workflowRun' && !run) return unsupported;
+    return await owner.set(browserSessionId, request.rules, {
+      liveAnswers: request.liveAnswers,
+      signal: args.context.signal,
+      retainForRun: run && ((finish, read, source, inherit) => run.retain(finish, read, source, (target, rules, retain, frame) => {
+        if (target !== source && control.getCommandAccessFailure?.({
+          commandId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, browserSessionId: target,
+        }, args.context)) return false;
+        return inherit(target, rules, retain, frame);
+      })),
+      suiteRules: run?.suiteRules,
+      answerRecording: run?.answerRecording,
+      saveRecording: control.saveReviewedHar && ((input, signal) =>
+        control.saveReviewedHar!(input, { ...args.context, signal })),
+      readRecording: async path => {
+        if (run) {
+          const { directory, machineId } = run.workspace;
+          return (await readArtifactWorkspaceFile({ caller: { rootPath: directory, directory, machineId },
+            path, signal: args.context.signal })).bytes;
+        }
+        if (!args.context.defaultSessionId || !control.readRequestRulesRecording) throw new Error('Workspace unavailable');
+        return await control.readRequestRulesRecording(path, args.context);
+      },
+    });
+  }
   if (isBrowserProfileActionIdV1(args.actionId)) {
     const control = input.control ?? input.resolveControl?.();
     if (!control?.profiles) return { status: 'unavailable', code: 'managed_browser_required' };
@@ -222,12 +294,13 @@ async function executeBrowserControlAction(
       const acceptance = args.context.operationAcceptance;
       // The capture caller uses the live view during this invocation. Early completion
       // would end the scope that owns the view before the caller can capture it.
-      if (!open.retireOnAbort && acceptance?.actionId === args.actionId) {
+      if (!open.retireOnAbort && !args.context.browserRequestRulesRun?.automaticBrowser && acceptance?.actionId === args.actionId) {
         acceptance.accept(BrowserOpenViewInProgressV1Schema.parse({ v: 1, status: 'in_progress',
           phase: 'browser_runtime_provisioning', commandId: open.commandId,
           browserSessionId: open.browserSessionId, viewId: open.viewId, operationId: acceptance.operationId }));
       }
     } });
+    if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) return inactiveBrowserRoleFailure;
     if (outcome === 'failed') return provisioningFailure();
     if (outcome === 'ready') {
       await input.featureGate.refresh();
@@ -237,7 +310,43 @@ async function executeBrowserControlAction(
   }
   if (!control) return browserRuntimeActionDisabledResult('browser_control_route_unavailable');
 
-  return await control.dispatchCommand(command.data, args.context);
+  const opened = command.data;
+  const automatic = args.context.browserRequestRulesRun?.automaticBrowser;
+  if (opened.kind !== 'openView' || !automatic || args.context.signal?.aborted) {
+    const result = await control.dispatchCommand(opened, args.context);
+    // Keep this known refusal readable by Apps whose Browser command code list predates it.
+    if (result.status === 'failed' && result.error.code === 'browser_root_unsupported') {
+      return projectActionExecuteFailure({ ok: false, errorCode: result.error.code, error: result.error.message });
+    }
+    return result;
+  }
+
+  const owner = control;
+  const { browserSessionId, commandId } = opened;
+  const cleanupContext = { ...args.context, signal: undefined };
+  // Own the lifetime before sending Open. The Action deadline can end before
+  // Chromium answers, so settlement drains submitted Opens before listing views.
+  automatic.finish ??= async () => {
+    let failed = false;
+    try {
+      for (const { viewId } of owner.listViews(browserSessionId, cleanupContext)) {
+        try {
+          const result = await owner.dispatchCommand({
+            kind: 'closeView', browserSessionId, viewId, commandId: `${commandId}/close/${viewId}`,
+          }, cleanupContext);
+          failed ||= result.status === 'failed' && result.error.code !== 'view_not_found';
+        } catch { failed = true; }
+      }
+    } finally {
+      const purged = await owner.profiles?.purgeForSessionDeleted({ sessionId: browserSessionId });
+      failed ||= Boolean(purged?.failedProfileIds.length);
+    }
+    if (failed) throw new Error('Automatic Browser cleanup failed.');
+  };
+  const pending = owner.dispatchCommand(opened, args.context);
+  automatic.pendingOpens.add(pending);
+  try { return await pending; }
+  finally { automatic.pendingOpens.delete(pending); }
 }
 
 async function executeBrowserContextAction(
@@ -247,7 +356,8 @@ async function executeBrowserContextAction(
   if (!context) {
     return browserRuntimeActionDisabledResult('browser_context_route_unavailable');
   }
-  return await context.dispatch(args.actionId, args.input);
+  const { signal, deadlineAtMs }: RpcActionExecutorContext = args.context;
+  return await context.dispatch(args.actionId, args.input, { signal, deadlineMs: deadlineAtMs });
 }
 
 function provisioningFailure(): BrowserDaemonRuntimeActionFailure {
@@ -268,6 +378,7 @@ async function executeBrowserAutomationAction(
       return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
     }
     const outcome = await input.provisionAutomationRuntime();
+    if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) return inactiveBrowserRoleFailure;
     if (outcome === 'failed') return provisioningFailure();
     if (outcome === 'ready') {
       await input.featureGate.refresh();
@@ -308,29 +419,40 @@ export function createBrowserDaemonRuntimeActionExecutor(
       return await fallback(args);
     }
 
+    const parsed = parseRuntimeActionInput(args);
+    if (!parsed.ok) return parsed.result;
+    args = { ...args, input: parsed.input };
+    if (lacksMachineRole(args)) return machineRoleRequiredResult;
+
     if (args.actionId === 'browser.sandbox.install') {
       return await executeManagedChromiumSandboxInstall(args);
     }
 
     const requiredFeatureId = getActionRequiredServerFeatureId(args.actionId, args.context);
-    if (requiredFeatureId === 'browser.automation' && !featureGate.isEnabled(requiredFeatureId)) {
+    // Native Attach shares its admission with Chrome's drag-in and Hand back.
+    if (args.actionId !== 'browser.bridge.attachTab' && requiredFeatureId === 'browser.automation' && !featureGate.isEnabled(requiredFeatureId)) {
       return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
     }
 
-    const parsed = parseRuntimeActionInput(args);
-    if (!parsed.ok) return parsed.result;
-    args = { ...args, input: parsed.input };
     // Use the canonical schema's normalized identity for custody and dispatch.
     const sessionId = args.context.defaultSessionId;
     const actionInput = args.input && typeof args.input === 'object' && !Array.isArray(args.input)
       ? args.input as Record<string, unknown> : {};
     const recording = BROWSER_RECORDING_ACTION_IDS.has(args.actionId) && typeof actionInput.recordingId === 'string'
       ? await input.recording?.getRecordingStatus?.({ recordingId: actionInput.recordingId }) : undefined;
-    const browserSessionId = recording?.browserSessionId ?? actionInput.browserSessionId;
+    const control = input.control ?? input.resolveControl?.();
+    const harAction = isBrowserHarActionIdV1(args.actionId);
+    const harScope = harAction ? browserCommandScope(args.context) : undefined;
+    const harRunId = args.context.executionRunWorkflowRunId;
+    const harCaller = harRunId ? ['run', harRunId]
+      : harScope?.callerSessionId ? ['session', harScope.callerSessionId] : undefined;
+    const harAccount = harScope?.requester?.actorAccountId ?? args.context.runtimeAccountId;
+    const harOwner = harAction && harCaller && harAccount ? JSON.stringify([harAccount, ...harCaller]) : undefined;
+    const browserSessionId = recording?.browserSessionId ?? actionInput.browserSessionId
+      ?? (harOwner ? control?.har?.browserForOwner(harOwner) : undefined);
     const sessionBrowserMismatch = Boolean(sessionId && typeof browserSessionId === 'string' && browserSessionId !== sessionId);
     // Control dispatch and discovery already consume this owner's decision. All
     // other session-owned Browser Actions must do so before their route effects.
-    const control = input.control ?? input.resolveControl?.();
     if (!BROWSER_CONTROL_ACTION_IDS.has(args.actionId)) {
       const targets = BROWSER_CONTEXT_ACTION_IDS.has(args.actionId) && input.context?.resolveAccessTargets
         ? input.context.resolveAccessTargets(args.actionId, args.input)
@@ -339,6 +461,12 @@ export function createBrowserDaemonRuntimeActionExecutor(
         const failure = control?.getCommandAccessFailure?.({ commandId: args.actionId, ...target }, args.context);
         if (failure) return { ok: false, errorCode: failure.error.code, error: failure.error.message };
       }
+    }
+
+    const preparedRules = args.context.preparedBrowserRules;
+    if (preparedRules && (typeof browserSessionId !== 'string' || !control?.requestRules?.forBrowser(browserSessionId, preparedRules))) {
+      const errorCode = 'browser_request_rules_unsupported';
+      return { ok: false, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
     }
 
     if (BROWSER_AUTOMATION_ACTION_IDS.has(args.actionId)) {
@@ -379,6 +507,29 @@ export function createBrowserDaemonRuntimeActionExecutor(
     if (BROWSER_DIAGNOSTICS_ACTION_IDS.has(args.actionId)) {
       if (!featureGate.isEnabled('browser.diagnostics')) {
         return browserRuntimeActionDisabledResult('browser_diagnostics_route_unavailable');
+      }
+      if (harAction) {
+        if (sessionBrowserMismatch && !harRunId) return sessionAccessDeniedResult;
+        if (!harOwner || !control?.har || typeof browserSessionId !== 'string') return harFailure('browser_har_unavailable');
+        if (args.actionId === 'browser.har.record.start') {
+          const { origins } = args.input as PublicActionInputById['browser.har.record.start'];
+          return await control.har.start(browserSessionId, origins, harOwner)
+            ? { ok: true } : harFailure('browser_har_unavailable');
+        }
+        if (args.actionId === 'browser.har.record.stop') {
+          const reviewed = await control.har.stop(browserSessionId, harOwner);
+          return reviewed ? { entries: reviewed.entries, partial: reviewed.partial } : harFailure('browser_har_unavailable');
+        }
+        const reviewed = await control.har.review(browserSessionId, harOwner);
+        const { recordingFile } = args.input as PublicActionInputById['browser.har.record.save'];
+        if (!reviewed || !control.saveReviewedHar) return harFailure('browser_har_unavailable');
+        try {
+          return await control.saveReviewedHar({ recordingFile, bytes: reviewed.bytes }, args.context);
+        } catch (error) {
+          if (!isPluginError(error)) throw error;
+          return projectActionExecuteFailure({ ...harFailure(error.code, error.message), details: error.data.details,
+            effectAttempted: error.data.effectAttempted, failureCause: error.data.failureCause });
+        }
       }
       if ((MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS as readonly string[]).includes(args.actionId)) {
         const view = args.input as Readonly<{ browserSessionId: string; viewId: string }>;

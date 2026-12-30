@@ -1,8 +1,13 @@
-import { isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
+import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
+import { ComputerActionResultV1Schema } from '../computer/v1.js';
+import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetadata.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
+import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { DaemonLocalServiceLauncherStartResponseV1Schema } from '../local/services/launcher/v1.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import {
   ReviewCommentPublicationPlanV1Schema,
@@ -13,13 +18,19 @@ import {
 export const PAID_AUTOMATIC_WORK_REQUIRES_PERSON = 'paid_automatic_work_requires_person';
 import {
   ActionFailureCauseV1Schema,
+  isActionOutcomeUnknownErrorCodeV1,
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
+import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
+import { WORKFLOW_BROWSER_CHECK_NOT_MET } from './workflowOperationErrorCodeV1.js';
+import type { WorkflowDefinitionV1 } from './workflowV1.js';
 
 export type WorkflowActionOutputRefusalV1 = Readonly<{
   code: string;
   failureCause?: ActionFailureCauseV1;
+  lifecycle?: 'outcome_uncertain' | 'cancelled';
   message?: string;
 }>;
 
@@ -68,17 +79,73 @@ function readUncheckedRestoreRefusal(output: Readonly<Record<string, unknown>>, 
     ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
 }
 
+export function isWorkflowExecutionRunStartAndWaitV1(actionId: string, input: unknown): boolean {
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && readRecord(input).waitForCompletion === true;
+}
+
 /**
- * A validated successful Action output that is its owner's definitive refusal.
- * Callers such as Agents and plugins keep reading it as data; a Workflow step
- * settles failed with the owner's code and cause instead of succeeding.
+ * A validated Action output carrying its owner's refusal or unknown outcome.
+ * Agents and plugins keep reading it as data. A Workflow step settles with
+ * the owner's code, cause and outcome.
  */
 export function readWorkflowActionOutputRefusalV1(
   actionId: string,
   output: unknown,
   input?: unknown,
+  purpose?: WorkflowDefinitionV1['purpose'],
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
+  if (actionId === LOCAL_SERVICE_START_ACTION_ID_V1) {
+    const result = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(output);
+    if (result.success && result.data.reasonCode) {
+      return { code: result.data.reasonCode, ...(result.data.failureCause ? { failureCause: result.data.failureCause } : {}) };
+    }
+  }
+  if (ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId)) {
+    const result = BrowserAutomationActionResultV1Schema.safeParse(output);
+    if (result.success) {
+      const { status, errorCode, check } = result.data;
+      if (status === 'canceled') return { code: errorCode ?? status, lifecycle: 'cancelled' };
+      if (status === 'failed' || status === 'timed_out' || status === 'stale'
+        || status === 'policy_denied' || status === 'unsupported') {
+        return { code: errorCode ?? status };
+      }
+      if (status === 'succeeded' && purpose === 'test'
+        && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && check?.met === false) {
+        return { code: WORKFLOW_BROWSER_CHECK_NOT_MET };
+      }
+    }
+  }
+  if (actionId === COMPUTER_INPUT_ACTION_ID) {
+    const result = ComputerActionResultV1Schema.safeParse(output);
+    if (result.success && result.data.status === 'interrupted' && result.data.interruptionCause) {
+      return { code: result.data.interruptionCause, lifecycle: 'cancelled' };
+    }
+  }
+  if (isWorkflowExecutionRunStartAndWaitV1(actionId, input)) {
+    const observation = ExecutionRunWaitResultSchema.safeParse(readRecord(output).wait);
+    if (!observation.success) {
+      // An accepted launch can still be reopened when its wait never answered.
+      return ExecutionRunStartResponseSchema.safeParse({ ...readRecord(output), wait: undefined }).success
+        ? { code: 'execution_run_failed' }
+        : { code: 'execution_run_observation_unavailable', lifecycle: 'outcome_uncertain' };
+    }
+    const wait = observation.data;
+    if (!wait.ok) return wait.code === 'execution_run_not_found'
+      ? { code: wait.code, lifecycle: 'outcome_uncertain' } : { code: wait.code };
+    // A snapshot taken at the observation deadline does not confirm completion.
+    if ('disposition' in wait && wait.disposition === 'observation_timeout') return { code: wait.disposition };
+    if (wait.status === 'succeeded') return null;
+    if (wait.status === 'running') return { code: 'execution_run_not_terminal' };
+    const error = wait.result.run.error;
+    return {
+      code: error?.code ?? (wait.status === 'cancelled' ? 'cancelled' : 'execution_run_failed'),
+      ...(wait.status === 'cancelled' ? { lifecycle: 'cancelled' } as const
+        : error && isActionOutcomeUnknownErrorCodeV1(error.code) ? { lifecycle: 'outcome_uncertain' } as const : {}),
+      ...(error?.message === undefined ? {} : { message: error.message }),
+      ...(error?.failureCause === undefined ? {} : { failureCause: error.failureCause }),
+    };
+  }
   if (actionId === REVIEW_START_ACTION_ID_V1) {
     const request = readRecord(input);
     // Prepared reviewer leaves carry their receipts into the shared round settlement.
@@ -88,16 +155,40 @@ export function readWorkflowActionOutputRefusalV1(
     const reviewers = receipt.data.perEngineOutcome;
     const first = reviewers[0];
     if (!first || reviewers.some(reviewer => reviewer.outcome === 'completed')) return null;
+    const cancellation = reviewers.every(reviewer => reviewer.outcome === 'cancelled')
+      ? { lifecycle: 'cancelled' } as const : undefined;
     if (first.errorCode && reviewers.every(reviewer => reviewer.errorCode === first.errorCode)) {
-      return { code: first.errorCode, ...(reviewers.length === 1 && first.failureCause ? { failureCause: first.failureCause } : {}),
+      return { code: first.errorCode, ...cancellation,
+        ...(reviewers.length === 1 && first.failureCause ? { failureCause: first.failureCause } : {}),
         ...(reviewers.length === 1 && first.error ? { message: first.error } : {}) };
     }
-    return { code: 'review_output_unavailable' };
+    return { code: cancellation ? 'cancelled' : 'review_output_unavailable', ...cancellation };
   }
   const record = output as Readonly<Record<string, unknown>>;
-  if (actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
-    && record.ok === false && record.code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON) {
-    return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+  if (record.ok === false && typeof record.code === 'string') {
+    const invocation = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input });
+    if (invocation) {
+      const databaseFailure = projectReturnedDatabaseFailureV1(invocation.actionId, invocation.input, record);
+      if (databaseFailure) return {
+        code: databaseFailure.errorCode, message: databaseFailure.error,
+        ...(isActionOutcomeUnknownErrorCodeV1(databaseFailure.errorCode) ? { lifecycle: 'outcome_uncertain' } : {}),
+      };
+
+      const effect = readWorkflowPaidWorkAction(invocation.actionId, invocation.input);
+      if (record.cost === undefined && (effect?.kind === 'view' || effect?.kind === 'view_series')) {
+        return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+      }
+    }
+  }
+  if ((record.kind === 'failed' || record.kind === 'uncertain')
+    && readWorkflowActionInvocationEffect({ kind: 'action', actionId, input })?.actionId === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1) {
+    const { code, detail } = readRecord(record.failure);
+    const uncertain = record.kind === 'uncertain';
+    return {
+      code: typeof code === 'string' ? code : uncertain ? 'action_outcome_unknown' : 'action_failed',
+      ...(typeof detail === 'string' ? { message: detail } : {}),
+      ...(uncertain ? { lifecycle: 'outcome_uncertain' } : {}),
+    };
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
   // Source control Actions answer a failed push, commit or pull request as data; the step did not do its work.

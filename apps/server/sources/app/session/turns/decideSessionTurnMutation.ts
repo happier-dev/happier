@@ -35,7 +35,7 @@ export async function decideSessionTurnMutation(params: Readonly<{
     /** Home Archive settles lifecycle only; this is never selected by a client mutation. */
     archiveWaitingTurn?: true;
     loadLatestTurnStatus: (turnId: string) => Promise<string | null>;
-}>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean }>> {
+}>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean; cancelsCurrentRefusal: boolean }>> {
     const { mutation, currentTurn, targetTurnId, requestedTurnId, latestTurnId, terminalStatus } = params;
     const terminal = (): Refusal => ({ ok: false, reason: 'terminal-turn', decision: 'stale-terminal' });
     if (mutation.action === 'begin' && currentTurn && isTerminal(currentTurn.status)) return terminal();
@@ -81,5 +81,5 @@ export async function decideSessionTurnMutation(params: Readonly<{
         && BigInt(Math.max(0, Math.floor(mutation.observedAt))) <= currentTurn.updatedAt) {
         return { ok: false, reason: 'stale-in-progress', decision: 'stale-in-progress' };
     }
-    return { ok: true, updatesRollbackFacet };
+    return { ok: true, updatesRollbackFacet, cancelsCurrentRefusal };
 }

@@ -65,6 +65,14 @@ describe('transcript tool group admission', () => {
         expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({ tool: { ...tool, name: 'Read', state } }))).toBe(true);
     });
 
+    it.each(['ExitPlanMode', 'exit_plan_mode'])('keeps an answered plan in the conversation, outside collapsed groups (%s)', name => {
+        const tool = createToolCallMessageFixture().tool;
+        for (const status of ['approved', 'denied'] as const) {
+            expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({ tool: { ...tool, name, state: 'completed',
+                permission: { id: 'plan', status } } }))).toBe(false);
+        }
+    });
+
     it('keeps malformed card metadata and an unsaved SCM result in ordinary tool disclosure', () => {
         expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({
             meta: { happier: { kind: 'plan_output.v1', payload: {} } },
@@ -249,5 +257,20 @@ describe('Ask record rows', () => {
         expect(isToolCallMessageGroupableInTranscript(sendCall('mcp__happier__action_execute', 'session.message.send'))).toBe(false);
         expect(isToolCallMessageGroupableInTranscript(sendCall('mcp__happier__action_execute', 'session.status.get'))).toBe(true);
         expect(isToolCallMessageGroupableInTranscript(sendCall('exec', null))).toBe(true);
+    });
+});
+
+describe('questions to the person', () => {
+    const question = (status: 'pending' | 'approved' | 'denied' | 'canceled') => {
+        const base = createToolCallMessageFixture();
+        return createToolCallMessageFixture({ tool: { ...base.tool, name: 'AskUserQuestion',
+            state: status === 'pending' ? 'running' : 'completed', permission: { id: 'question-1', status },
+            input: { questions: [{ question: 'Do existing customers get the discount too?', options: [] }] } } } as Parameters<typeof createToolCallMessageFixture>[0]);
+    };
+
+    it('keeps a question where it was asked once it is settled, so its answer stays readable', () => {
+        for (const status of ['pending', 'approved', 'denied', 'canceled'] as const) {
+            expect(isToolCallMessageGroupableInTranscript(question(status))).toBe(false);
+        }
     });
 });

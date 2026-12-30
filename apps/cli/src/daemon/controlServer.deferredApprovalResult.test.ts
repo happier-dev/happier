@@ -11,6 +11,7 @@ import { createDaemonControlApp } from './controlServer';
 import { requestDaemonSignedRootActionExecution } from './controlClient';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // Host configuration is the environment boundary; admission and policy stay real.
 vi.mock('@/configuration', async importOriginal => {
@@ -83,6 +84,7 @@ it('returns a terminal approval receipt without prompting the CLI through live p
       requestShutdown: () => { throw new Error('Unexpected process shutdown'); },
       onHappySessionWebhook: () => {},
       externalActionApi: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: 'server-local', currentAccountId: 'account', executor,
         verifyPat: async () => { throw new Error('Signed root does not use PAT verification'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),

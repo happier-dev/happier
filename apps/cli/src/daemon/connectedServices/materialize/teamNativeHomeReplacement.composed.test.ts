@@ -31,15 +31,17 @@ it('removes untouched Team files on partial personal admission and preserves per
     })!;
     const scope = declaration.fileMaterializationPurposes[0]!;
     const account = { service: scope.serviceRefs[0]!, accountId: 'replacement-account' };
-    let personal = false;
+    let personal: boolean | 'fails' = false;
     const selected = createForegroundPurposeOwnerFixture({
       consumer: scope.purpose.consumer, purpose: scope.purpose.purpose, ...account,
       // Credential acquisition is the boundary; admission, home writes and withdrawal stay real.
-      materializeAccount: async ({ request }) => request.kind === 'environment'
-        ? { kind: 'environment', env: {} }
-        : { kind: 'files', files: personal
+      materializeAccount: async ({ request }) => {
+        if (request.kind === 'environment') return { kind: 'environment', env: {} };
+        if (personal === 'fails') throw new Error('synthetic personal sign-in failure');
+        return { kind: 'files', files: personal
           ? { 'auth.json': Buffer.from('synthetic-personal-auth') }
-          : { 'auth.json': Buffer.from('synthetic-team-auth'), accounts: Buffer.from('synthetic-team-accounts') } },
+          : { 'auth.json': Buffer.from('synthetic-team-auth'), accounts: Buffer.from('synthetic-team-accounts') } };
+      },
     });
     const sessionId = 'replacement-session';
     lease = selected.owner.activateSessionPurposeBindings({ sessionId, purposes: declaration.purposes, bindings: [selected.binding] });
@@ -65,6 +67,15 @@ it('removes untouched Team files on partial personal admission and preserves per
       { credentialPaths: ['auth.json', 'accounts'] },
     ]);
     await writeFile(join(home, 'rollout.jsonl'), 'retained Session');
+    personal = 'fails';
+    await expect(materializeConnectedServicesForSpawn({ ...params,
+      qualifiedPurposeBindingSnapshot: { ...params.qualifiedPurposeBindingSnapshot, directMaterialOrigins: [] },
+    })).rejects.toThrow();
+    // The restored Team files are still known to a later withdrawal.
+    expect(await readFile(join(home, 'accounts'), 'utf8')).toBe('synthetic-team-accounts');
+    expect((await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries).toMatchObject([
+      { credentialPaths: ['auth.json', 'accounts'] },
+    ]);
     personal = true;
     const replacement = await materializeConnectedServicesForSpawn({ ...params,
       qualifiedPurposeBindingSnapshot: { ...params.qualifiedPurposeBindingSnapshot, directMaterialOrigins: [] },

@@ -26,7 +26,6 @@ describe('discoverHappierServices default roots', () => {
                 parseSystemdUnit: vi.fn(),
                 parseWindowsScheduledTaskWrapperPs1: vi.fn(),
                 readLaunchdLoadedStatus: vi.fn(),
-                readScheduledTaskStatus: vi.fn(),
                 readSystemdUnitStatus: vi.fn(),
             }));
 

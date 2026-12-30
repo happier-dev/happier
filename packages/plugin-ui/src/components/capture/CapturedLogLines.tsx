@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { StyleSheet, View, useWindowDimensions } from 'react-native';
 import type { DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 
 import { projectPluginActionRejectionV1 } from '../../hostApi/executeAction.js';
@@ -27,6 +27,8 @@ type BodyState =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'ready'; body: CapturedLogBody | null }>
   | Readonly<{ kind: 'unavailable'; error: unknown }>;
+
+const CAPTURE_LOG_DISCLOSURE_OVERLAY = { ...StyleSheet.absoluteFill, zIndex: 1 };
 
 /** The trace control beside a line: the line keeps the room it needs, and the control wraps under it where the row is short. */
 const CAPTURE_LOG_LINE_GROW = Object.freeze({ flexBasis: '75%', minWidth: 0 });
@@ -191,20 +193,24 @@ function CapturedLogLine({
       messageTestID={testID ? `${testID}.message` : undefined}
     />
   );
+  const bodyReady = body?.kind === 'ready';
   const lineControl = onOpen ? (
-    <HappierPressable
-      testID={testID ? `${testID}.open` : undefined}
-      accessibilityRole="button"
-      accessibilityLabel={`${clock} ${severity} ${prefix ?? ''}…`}
-      expanded={body !== undefined}
-      busy={body?.kind === 'loading'}
-      onPress={onOpen}
-    >
-      {line}
-    </HappierPressable>
-  ) : (
-    line
-  );
+    <View>
+      <HappierPressable
+        testID={testID ? `${testID}.open` : undefined}
+        accessibilityRole="button"
+        accessibilityLabel={`${clock} ${severity} ${prefix ?? ''}…`}
+        expanded={body !== undefined}
+        busy={body?.kind === 'loading'}
+        onPress={onOpen}
+        style={bodyReady ? CAPTURE_LOG_DISCLOSURE_OVERLAY : undefined}
+      >
+        {bodyReady ? null : line}
+      </HappierPressable>
+      {/* The same disclosure retains focus and its hit area; the loaded text can be read separately. */}
+      {bodyReady ? line : null}
+    </View>
+  ) : line;
   // The trace is a sibling of the line's own press, so a cut line keeps opening its body and never nests a control.
   const traceId = onOpenTrace ? log.traceId ?? null : null;
   const traceLabel = traceId === null ? null : text('plugins.telemetry.capture.openTrace', 'trace {id}…', { id: traceId.slice(0, 4) });
@@ -237,7 +243,8 @@ function CapturedLogLine({
           {diagnostic ? (
             <HappierStateDetails
               label={text('plugins.telemetry.request.failureDetails', 'Details')}
-              details={diagnostic.code}
+              details={[diagnostic.code, diagnostic.failureCause?.phase,
+                diagnostic.failureCause?.errorCode ?? diagnostic.failureCause?.errorClass, diagnostic.requestId].filter(Boolean).join('\n')}
               align="start"
               renderCaret={(expanded) => <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} />}
             />

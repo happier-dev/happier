@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { dirname, join } from 'node:path';
 
 import { ProviderRuntimeStateFileV1Schema, createEmptyProviderRuntimeStateFileV1, normalizeProviderRuntimeStateFileForStartupV1, parseProviderRuntimeStateFileV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
+import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { ProviderMachineIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { ProviderRuntimeStateFileV1, ProviderRuntimeStateParseFailureReasonV1, ProviderEndpointRuntimeStateRecordV1 } from '@happier-dev/protocol';
 
@@ -21,6 +22,8 @@ export type ProviderRuntimeStateStore = Readonly<{
   read(): Promise<ProviderRuntimeStateFileV1>;
   update(
     transform: (current: ProviderRuntimeStateFileV1) => ProviderRuntimeStateFileV1 | Promise<ProviderRuntimeStateFileV1>,
+    /** Return the committed records for this source when the caller only presents this connection. */
+    observationConnectionId?: ProviderConnectionId,
   ): Promise<ProviderRuntimeStateFileV1>;
   /**
    * Publishes the process-local endpoint activity overlay without rewriting
@@ -262,9 +265,15 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       }
       await apply();
     }),
-    update: (transform) => enqueue(async () => await mutateLocked(async (current) => {
+    update: (transform, observationConnectionId) => enqueue(async () => await mutateLocked(async (current) => {
       const candidate = await transform(cloneState(current));
-      return cloneState(await commitUnlocked(candidate));
+      const committed = await commitUnlocked(candidate);
+      return cloneState(observationConnectionId === undefined ? committed : {
+        ...committed,
+        endpointHealth: committed.endpointHealth.filter(row => row.key.connectionId === observationConnectionId),
+        catalogs: committed.catalogs.filter(row => row.key.connectionId === observationConnectionId),
+        modelLoadStates: committed.modelLoadStates.filter(row => row.key.connectionId === observationConnectionId),
+      });
     })),
   };
 }

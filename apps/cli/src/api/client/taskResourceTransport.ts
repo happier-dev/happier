@@ -1,9 +1,12 @@
-import { createTaskResourceClientV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import type { StoredCredentials } from '@/persistence';
+import { AccountModeDowngradeUnverifiedError, admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from './credentialAxios';
-import { createCliAccountKvCipher, createCliAccountKvJsonCollectionTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { createCliAccountKvCipher, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 export function createCliTaskResourceOptions(params: Readonly<{
@@ -37,21 +40,33 @@ export function createCliTaskResourceOptions(params: Readonly<{
   const accountCipher = async (usage: 'identity' | 'fresh-authority') => {
     const readContext = () => resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
       signal: params.signal, usage, shouldContinue: () => { params.requireCurrent(); return true; },
-      authorizationHeaders: headers({ method: 'GET', path: '/v1/account/encryption/currentness' }) });
+      authorizationHeaders: { ...headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
     const admitted = await (usage === 'identity' ? identityAdmission ??= readContext() : readContext());
     if (admitted.mode !== 'e2ee') throw Object.assign(new Error('task_encryption_mode_mismatch'), { code: 'task_encryption_mode_mismatch' });
     return createCliAccountKvCipher(admitted, usage === 'identity' ? accountHistory : null);
   };
   return {
-    accountId: params.accountId, requireCurrent: params.requireCurrent, signal: params.signal,
+    accountId: params.accountId, contentKeyWithheld: !params.credentials.encryption,
+    requireCurrent: params.requireCurrent, signal: params.signal,
+    admitPlainItem: own => {
+      try { admitOwnItemPlainMode({ own: own && params.accountId === readAccountIdFromToken(params.credentials.token),
+        custody: readAccountE2eeCustody(params.credentials) }); }
+      catch (error) {
+        if (error instanceof AccountModeDowngradeUnverifiedError) throw new TaskResourceClientErrorV1(error.code);
+        throw error;
+      }
+    },
     readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
       serverUrl: base, signal: params.signal,
     })),
-    openAccountRow: createCliAccountKvJsonCollectionTransport({ credentials: params.credentials, serverBaseUrl: base, signal: params.signal,
-      shouldContinue: () => { params.requireCurrent(); return true; }, readHistory: accountHistory, resolveAuthorizationHeaders: headers }).openRow,
     crypto: {
       randomBytes: getRandomBytes, open, seal,
-      openAccount: async ciphertext => (await accountCipher('identity')).open(ciphertext),
+      openAccount: async ciphertext => {
+        const cipher = await accountCipher('identity');
+        params.requireCurrent();
+        return await cipher.open(ciphertext);
+      },
       sealAccount: async value => (await accountCipher('fresh-authority')).sealEncrypted(value),
       openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee',
         dataEncryptionKey, purpose: 'task', history: params.readHistory })).dataKey,

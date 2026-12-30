@@ -9,6 +9,7 @@ import {
     captureSessionAccessAccountStatusImpactInTx,
     acquireSessionAccountStatusCursorLocksInTx,
 } from "@/app/session/access/sessionAccessAccountStatusImpact";
+import { retireSessionProjectGrantsForChangedMachineAccessInTx } from "@/app/session/secretGrants/sessionProjectGrantRecord";
 import { publishAccountTeamMembershipsChangedInTx, readAccountTeamMembershipsChangeAudienceInTx } from "@/app/teams/teamChanges";
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
@@ -83,20 +84,25 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
         additionalAccountIds: accountIds,
         accountErasure: input.authority === "account_erasure" ? true : undefined,
     });
+    const governanceRequest = {
+        actorAccountId: input.actorAccountId,
+        request: { operation: "set_account_status" as const, targetAccountId: input.targetAccountId, nextStatus: input.status },
+    };
     for (const accountId of accountIds) {
         try {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
         } catch (error) {
             if (!(error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError)) throw error;
+            if (input.authority === "home_administration") {
+                const admission = await authorizeHomeGovernanceMutationInTx(tx, governanceRequest);
+                if (admission.status === "rejected") return admission;
+            }
             return { status: "rejected", code: accountId === input.actorAccountId
                 ? "home_governance_forbidden" : "home_account_not_found" };
         }
     }
     if (input.authority === "home_administration") {
-        const admission = await authorizeHomeGovernanceMutationInTx(tx, {
-            actorAccountId: input.actorAccountId,
-            request: { operation: "set_account_status", targetAccountId: input.targetAccountId, nextStatus: input.status },
-        });
+        const admission = await authorizeHomeGovernanceMutationInTx(tx, governanceRequest);
         if (admission.status === "rejected") return admission;
         if (input.status === "disabled") return { status: "rejected", code: "home_governance_forbidden" };
     }
@@ -125,7 +131,10 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
             detail: { action: "account.status.set", summary: { from: target.status, to: input.status } },
         });
     }
-    if (target.status === "active") await auth.revokeAllAccountCredentialsInTx(tx, target.accountId);
+    if (target.status === "active") {
+        await retireSessionProjectGrantsForChangedMachineAccessInTx(tx, { foreignMachinesForAccountId: target.accountId });
+        await auth.revokeAllAccountCredentialsInTx(tx, target.accountId);
+    }
     await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: "self" });
     await publishHomeGovernanceChangedInTx(tx, {
         facet: "roster",

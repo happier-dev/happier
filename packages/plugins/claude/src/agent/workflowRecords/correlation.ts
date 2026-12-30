@@ -813,9 +813,16 @@ function parseSingleClaudeWorkflowFact(
 ): ClaudeWorkflowFact | null {
   const message = readRecord(value);
   if (!message) return null;
+  const failedToolResult = parseFailedWorkflowToolResult(message);
+  if (failedToolResult) {
+    // A failed SendMessage can carry a definitive stop for the child it targeted.
+    const notification = parseTaskNotificationEnvelope(message);
+    return notification?.subtype === 'task_status' && notification.status === 'cancelled'
+      ? notification
+      : failedToolResult;
+  }
   return (
-    parseFailedWorkflowToolResult(message)
-    ?? parseSuccessfulWorkflowTaskStopResult(message)
+    parseSuccessfulWorkflowTaskStopResult(message)
     ?? parseWorkflowLaunchResult(message)
     ?? parseTaskNotificationEnvelope(message)
     ?? parseWorkflowJournalFact(message)

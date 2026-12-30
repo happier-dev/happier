@@ -96,6 +96,7 @@ export function createPermissionModeQueueState(opts: {
     queue: messageQueue,
     manualCompaction,
     getCurrentPermissionMode: () => currentPermissionMode,
+    getCurrentPermissionModeUpdatedAt: () => currentPermissionModeUpdatedAt,
     setCurrentPermissionMode: (mode) => {
       currentPermissionMode = mode;
     },

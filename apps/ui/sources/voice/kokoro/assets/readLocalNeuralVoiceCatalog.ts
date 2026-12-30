@@ -3,7 +3,7 @@ import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/Daem
 import { resolveDaemonVoiceInferenceExecution } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { resolveDaemonTtsVoiceSelection } from '@/voice/settings/panels/localTts/resolveDaemonTtsVoiceSelection';
 import { resolveKokoroDaemonTtsPackId } from './resolveKokoroDaemonTtsPackId';
-import { readInstalledKokoroVoices } from './readInstalledKokoroVoices';
+import { readInstalledKokoroVoiceSelection } from './readInstalledKokoroVoices';
 
 /** One selected-pack catalog for Work and Session playback, using the existing device/daemon owners. */
 export async function readLocalNeuralVoiceCatalog(input: Readonly<{
@@ -22,8 +22,8 @@ export async function readLocalNeuralVoiceCatalog(input: Readonly<{
     ? resolveDaemonTtsVoiceSelection({ packId, configuredVoiceId: input.config.voiceId,
       statuses: await new DaemonVoiceInferenceClient().getModelsStatus([packId],
         input.originMachineId ? { machineId: input.originMachineId } : undefined, input.signal) })
-    : null;
-  const voices = selection?.voices ?? await readInstalledKokoroVoices({ packId });
-  return { execution, rows: voices.map(voice => ({ id: voice.id, name: voice.title,
+    : await readInstalledKokoroVoiceSelection({ packId, configuredVoiceId: input.config.voiceId });
+  return { execution, selectedVoiceId: selection.selectedVoiceId,
+    rows: selection.voices.map(voice => ({ id: voice.id, name: voice.title,
     ...(voice.subtitle ? { subtitle: voice.subtitle } : {}) })) };
 }

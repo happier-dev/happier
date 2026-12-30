@@ -20,7 +20,7 @@ function lastLineIndex(lines: readonly string[], pattern: RegExp): number {
 const PLAN_QUESTION = 'Claude has written up a plan and is ready to execute. Would you like to proceed?';
 // Claude Code 2.1.339 can put cancellation last. Pane width and focus can hide either hint.
 // Claude Code 2.1.353 writes the same hints in lowercase, so their case is not identity.
-const TOOL_PERMISSION_FOOTER = /^\s*(?:Esc to cancel(?: \u00B7 Tab to amend)?(?: \u00B7 ctrl\+x r to report unwanted prompt)?|(?:Tab to amend \u00B7 )?(?:ctrl\+x r to report unwanted prompt \u00B7 )?Esc to cancel)\s*$/iu;
+const TOOL_PERMISSION_FOOTER = /^\s*(?:Esc to cancel(?: \u00B7 Tab to amend)?(?: \u00B7 ctrl\+x r to report unwanted prompt)?|(?:Tab to amend \u00B7 )?(?:ctrl\+x r to report unwanted prompt \u00B7 )?Esc to cancel|Enter to confirm \u00B7 Esc to cancel)\s*$/iu;
 const TOOL_PERMISSION_AMEND_HINT = /\bTab to amend\b/iu;
 const READ_OUTSIDE_CHOICES = [
     'Yes, and keep allowing any reads outside the working directories',
@@ -28,6 +28,10 @@ const READ_OUTSIDE_CHOICES = [
     'No, and ask again next time',
     'Yes, but ask again next time',
 ];
+
+export function isClaudeNativeOneTimePermissionDenial(label: string | undefined): boolean {
+    return label === 'No' || label === 'No, and tell Claude what to do differently';
+}
 
 /** Native permission UI, characterized with Bash/Write on Claude 2.1.304 and Read on 2.1.310. */
 export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePermissionPresentation | null {
@@ -108,7 +112,7 @@ export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePer
     if (readOutside) {
         if (options.length !== READ_OUTSIDE_CHOICES.length
             || options.some((option, index) => option.label !== READ_OUTSIDE_CHOICES[index])) return null;
-    } else if (options[options.length - 1]?.label !== 'No') return null;
+    } else if (!isClaudeNativeOneTimePermissionDenial(options.at(-1)?.label)) return null;
     // Scope focus hides the amendment hint, and a long preview can push the heading
     // off-screen. Recognize the complete question/choices/footer independently of it.
     if (!TOOL_PERMISSION_AMEND_HINT.test(lines[footer]!)

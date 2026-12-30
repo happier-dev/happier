@@ -6,7 +6,7 @@ import { MachinePoolPrivateViewV1Schema } from '@happier-dev/protocol/machines/p
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { collectRenderedTestIds, createDeferred, createMachineFixture, renderScreen, standardCleanup, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialSourceResourceFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -14,14 +14,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 const CONNECTION_ID = ProviderConnectionIdSchema.parse('connection-1');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const confirm = vi.hoisted(() => vi.fn(async () => false));
-installSettingsViewCommonModuleMocks({
-    storage: 'real',
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ spies: { confirm } }).module;
-    },
-});
+installSettingsViewCommonModuleMocks({ storage: 'real' });
 
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 const harness = createHomeGovernanceHarness();
@@ -104,14 +97,51 @@ let restorePopoverGlobals: (() => void) | null = null;
 afterEach(() => { restorePopoverGlobals?.(); restorePopoverGlobals = null; });
 beforeEach(async () => {
     restorePopoverGlobals = withPopoverWebGlobals();
-    confirm.mockReset();
-    confirm.mockResolvedValue(false);
     await harness.reset();
     await harness.selectHomes([]);
 });
 afterEach(standardCleanup);
 
 describe('SharedWithTeamsSourceAdministration', () => {
+    it('identifies same-name shares by their Team and disables the chosen share', async () => {
+        const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://home.example', accountId: 'owner' });
+        await harness.selectHomes([serverId]);
+        const platform = teamCredentialSourceResourceFixture({ id: 'resource-1', displayName: 'Build key',
+            team: { id: 'team-1', name: 'Platform' } });
+        const operations = teamCredentialSourceResourceFixture({ id: 'resource-2', displayName: 'Build key',
+            team: { id: 'team-2', name: 'Operations' } });
+        const unnamed = teamCredentialSourceResourceFixture({ id: 'resource-3', displayName: 'Personal label', team: null });
+        harness.answer(serverId, LIST_PATH, { body: { resources: [platform, operations, unnamed] } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { body: teamCredentialResourceFixture({
+            id: operations.id, teamId: 'team-2', custodianAccountId: 'owner',
+        }) });
+        harness.answer(serverId, UPDATE_PATH, { select: (input) => {
+            const request = input as { resourceId?: string; enabled?: boolean; expectedRevision?: number } | null;
+            if (request?.resourceId !== operations.id || request.enabled !== false || request.expectedRevision !== operations.revision) {
+                return { status: 400 };
+            }
+            const disabled = { ...operations, enabled: false, revision: operations.revision + 1 };
+            harness.answer(serverId, LIST_PATH, { body: { resources: [platform, disabled, unnamed] } });
+            return { body: { resourceId: disabled.id, revision: disabled.revision } };
+        } });
+        const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
+        const screen = await renderScreen(<SharedWithTeamsForSource serverId={serverId}
+            source={{ v: 1, kind: 'provider_connection', connectionId: CONNECTION_ID }} />);
+        const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+        const menuTitles = () => screen.findAllByType(ItemRowActions).map((menu) => menu.props.title);
+        await waitForHomeGovernance(() => expect(menuTitles()).toEqual(expect.arrayContaining([
+            'Build key · Platform', 'Build key · Operations', 'Personal label',
+        ])));
+        expect(screen.getTextContent()).toContain('Build key · Operations');
+        await pressRowAction(screen, operations.id, 'disable');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(UPDATE_PATH).map(({ input }) => input))
+            .toEqual([expect.objectContaining({ resourceId: operations.id, enabled: false, expectedRevision: operations.revision })]));
+        await openRowMenu(screen, operations.id);
+        await vi.waitFor(() => expect(screen.findByTestId(`shared-with-teams:enable:${operations.id}`)).not.toBeNull());
+        await openRowMenu(screen, platform.id);
+        await vi.waitFor(() => expect(screen.findByTestId(`shared-with-teams:disable:${platform.id}`)).not.toBeNull());
+    });
+
     it('shows the observed source shares on return and withdraws them after refusal', async () => {
         const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://home.example', accountId: 'owner' });
         await harness.selectHomes([serverId]);
@@ -136,6 +166,34 @@ describe('SharedWithTeamsSourceAdministration', () => {
         await act(async () => fresh.resolve());
         await vi.waitFor(() => expect(returned.findByTestId(rowId)).toBeNull());
         await returned.unmount();
+    });
+
+    it.each(['brokered', 'vendor-native'] as const)('explains deletion from the Provider connection with %s delivery', async (mode) => {
+        const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://home.example', accountId: 'owner' });
+        await harness.selectHomes([serverId]);
+        const row = teamCredentialSourceResourceFixture({
+            team: null, deliveryPolicy: { preferredAllowedModes: mode === 'vendor-native' ? ['vendor-native', 'brokered'] : ['brokered'] },
+        });
+        harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
+        const confirmation = holdNativeConfirmation();
+        const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
+        const { t } = await import('@/text');
+        const { Modal } = await import('@/modal');
+        const screen = await renderScreen(<SharedWithTeamsForSource
+            serverId={serverId}
+            source={{ v: 1, kind: 'provider_connection', connectionId: CONNECTION_ID }}
+        />);
+        try {
+            await pressRowAction(screen, row.id, 'delete');
+            await vi.waitFor(() => expect(confirmation.presented).toEqual(['review']));
+            expect(vi.mocked(Modal.show).mock.lastCall?.[0]).toMatchObject({ chrome: { subtitle: t(mode === 'vendor-native'
+                ? 'teams.credentials.delete.bodyHeldByProvider' : 'teams.credentials.delete.body') } });
+            expect(harness.requestsFor('/v1/teams/credential-resources/get')).toHaveLength(0);
+            expect(harness.requestsFor('/v1/teams/credential-resources/delete')).toHaveLength(0);
+        } finally {
+            await act(async () => { confirmation.settle(false); });
+            await screen.unmount();
+        }
     });
 
     it('shows a source-owned direct refusal on an existing shared resource', async () => {
@@ -385,6 +443,15 @@ describe('SharedWithTeamsSourceAdministration', () => {
             await act(async () => { refresh.resolve(); });
         }
         await expectMenuActionDisabled(screen, 'resource-1', 'narrow');
+        await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:retry')).not.toBeNull());
+        harness.answer(serverId, LIST_PATH, { body: { resources: [{ ...row, revision: row.revision + 1 }] } });
+        await screen.pressByTestIdAsync('shared-with-teams:retry');
+        await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:retry')).toBeNull());
+        await openRowMenu(screen, 'resource-1');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('shared-with-teams:narrow:resource-1')).not.toBeNull();
+            expect(menuActionDisabled(screen, 'shared-with-teams:narrow:resource-1')).toBe(false);
+        });
     });
 
     it('submits one exact eligible Machine placement when the row grants that operation', async () => {
@@ -418,7 +485,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
         // The editor opens under the row it edits and names that credential.
         const order = collectRenderedTestIds(screen.tree.toJSON());
         expect(order.indexOf('shared-with-teams:broker:resource-1:save')).toBeGreaterThan(order.indexOf('shared-with-teams:resource:resource-1'));
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('Claude Enterprise · teams.credentials.detail.brokerLabel');
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('Claude Enterprise · Platform · teams.credentials.detail.brokerLabel');
         await selectBrokerMachine(screen, 'machine-exact');
         await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:broker:resource-1:save')?.props.disabled)
             .toBe(false));

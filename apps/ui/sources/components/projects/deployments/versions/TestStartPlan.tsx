@@ -1,0 +1,185 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+import { CheckRow } from './CheckRow';
+import type { CountedStartFilterRefusal, DeploymentVersionChoiceView } from './deploymentVersionViews';
+import { SentenceLine, SentenceMenu } from './SentenceMenu';
+import { StartLine } from './StartLine';
+import { daysWords, TestLength, weeksWords } from './TestLength';
+import { LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
+import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
+import { versionLetter, versionName } from './versionWords';
+
+const WITHIN_DAYS = [1, 3, 7, 14, 30];
+const PARTS = [100, 50, 25, 10];
+const HARM_OF_HUNDRED = [0.2, 0.5, 1, 2, 5];
+const HARM_MS = [100, 250, 500, 1000];
+
+const number = (value: number) => formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: 1 });
+const speed = (ms: number) => ms < 1000 ? formatWithCachedNumberFormatter(ms, undefined, { style: 'unit', unit: 'millisecond' }) : formatWithCachedNumberFormatter(ms / 1000, undefined, { style: 'unit', unit: 'second' });
+
+type Line = 'length' | 'who' | 'also' | 'limits' | 'end' | 'know';
+
+export type TestStartFilterRecovery = Readonly<{
+    refusal: CountedStartFilterRefusal;
+    prepareWithoutFilter(): void;
+    prepareByHand(): void;
+}>;
+
+/** What the test looks for, how long it takes, and one line for everything already decided. */
+export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, disabled, notes, filterRecovery, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
+    plan: TestPlan;
+    numbers: TestStartNumbers;
+    /** All versions; `taken` are those left out before the start. */
+    choices: readonly DeploymentVersionChoiceView[];
+    shares: readonly number[];
+    taken: ReadonlySet<string>;
+    traffic: TestTraffic | null | 'loading';
+    estimate: TestEstimate | null;
+    dates: TestDates | null;
+    nowMs: number;
+    disabled: boolean;
+    notes: readonly VersionNote[];
+    filterRecovery?: TestStartFilterRecovery;
+    onChange: (plan: TestPlan) => void;
+    onEven: () => void;
+    onFewNew: () => void;
+    onTake: (versionId: string, out: boolean) => void;
+    onAddEvent?: () => void;
+}>) {
+    const [open, setOpen] = React.useState<Line | null>(null);
+    const line = (id: Line) => ({ testID: `visitor-start.${id}`, open: open === id, onOpenChange: (next: boolean) => setOpen(next ? id : null) });
+    const event = numbers.events.find((candidate) => candidate.name === plan.goal.event);
+    const setGoal = (goal: Partial<TestPlan['goal']>) => onChange({ ...plan, goal: { ...plan.goal, ...goal } });
+    const setLimit = (id: string, allowed: number) => onChange({ ...plan, limits: plan.limits.map((limit) => limit.id === id ? { ...limit, allowed } : limit) });
+    const conditions = event?.conditions ?? [];
+    const conditionId = plan.goal.condition ? `${plan.goal.condition.key}\n${plan.goal.condition.value}` : '';
+    const inTest = choices.filter((choice) => !taken.has(choice.id));
+    const labelOf = (choice: DeploymentVersionChoiceView) => choice.original ? t('visitorVersions.today') : [versionLetter(choices.indexOf(choice)), versionName(choice)].filter(Boolean).join('. ');
+    const even = Math.max(...shares) - Math.min(...shares) <= 1;
+    const group = numbers.groups.find((candidate) => candidate.id === plan.groupId);
+    const who = [group?.name ?? t('visitorVersions.everybody'), plan.participation < 100 ? t('visitorVersions.ofHundred', { count: plan.participation }) : null,
+        t(even ? 'visitorVersions.spreadEven' : 'visitorVersions.spreadUneven')].filter(Boolean).join(', ');
+    const nearer = [...numbers.events].sort((a, b) => b.perWeek - a.perWeek).find((candidate) => candidate.name !== plan.goal.event && candidate.perWeek > (event?.perWeek ?? 0) * 1.5);
+    const shorter = [
+        ...(inTest.length > 2 ? [{ id: 'one', title: t('visitorVersions.onlyOneNew'), onPress: () => inTest.filter((choice) => !choice.original).slice(1).forEach((choice) => onTake(choice.id, true)) }] : []),
+        ...(nearer ? [{ id: 'nearer', title: t('visitorVersions.countInstead', { goal: nearer.title }), onPress: () => setGoal({ event: nearer.name, title: nearer.title, condition: null }) }] : []),
+    ];
+    const limitWords = (limit: TestLimitPlan, value: string) => t(limit.kind === 'speed' ? 'visitorVersions.atMostSlower' : limit.kind === 'errors' ? 'visitorVersions.atMostMore' : 'visitorVersions.atMostFewer', { value });
+    const unsure = estimate ? plan.limits.filter((limit) => (estimate.surest[limit.id] ?? 0) > limit.allowed) : [];
+    const known: VersionNote[] = [
+        ...notes,
+        { id: 'sees', icon: 'check-circle', text: t('visitorVersions.knowEnd') },
+        { id: 'message', icon: 'bell', text: t(plan.decides === 'person' ? 'visitorVersions.knowMessage' : 'visitorVersions.knowNumbers') },
+        { id: 'robots', icon: 'robot', text: t('visitorVersions.knowRobots') },
+        { id: 'own', icon: 'users', text: t('visitorVersions.knowOwn') },
+        { id: 'first', icon: 'eye', text: t('visitorVersions.knowFirst') },
+    ];
+    return (
+        <View style={styles.root}>
+            <SentenceLine text={(marks) => t('visitorVersions.goalSentence', { goal: marks.goal!, count: marks.count!, time: marks.time! })} slots={{
+                goal: <SentenceMenu testID="visitor-start.goal" label={t('visitorVersions.goal')} value={plan.goal.title} selectedId={plan.goal.event} search={numbers.events.length > 7} searchPlaceholder={t('visitorVersions.searchEvents')}
+                    items={[...numbers.events.map((candidate) => ({ id: candidate.name, title: candidate.title, subtitle: [candidate.meaning, t('visitorVersions.perWeek', { count: number(candidate.perWeek) })].filter(Boolean).join(' · '), searchText: candidate.name })),
+                        ...(onAddEvent ? [{ id: '+', title: t('visitorVersions.addEvent'), subtitle: t('visitorVersions.addEventBody'), keepWhileSearching: true as const }] : [])]}
+                    onSelect={(id) => {
+                        if (id === '+') { onAddEvent?.(); return; }
+                        const next = numbers.events.find((candidate) => candidate.name === id);
+                        if (next) onChange({ ...plan, goal: { ...plan.goal, event: next.name, title: next.title, condition: null }, also: plan.also.filter((other) => other.event !== next.name) });
+                    }} />,
+                count: <SentenceMenu testID="visitor-start.count" label={t('visitorVersions.countLabel')} value={t(plan.goal.count === 'once' ? 'visitorVersions.countOnce' : 'visitorVersions.countOften')} selectedId={plan.goal.count}
+                    items={[{ id: 'once', title: t('visitorVersions.countOnce') }, { id: 'often', title: t('visitorVersions.countOften') }]} onSelect={(id) => setGoal({ count: id === 'often' ? 'often' : 'once' })} />,
+                time: <SentenceMenu testID="visitor-start.within" label={t('visitorVersions.withinLabel')} value={daysWords(plan.goal.withinDays)} selectedId={String(plan.goal.withinDays)}
+                    items={WITHIN_DAYS.map((days) => ({ id: String(days), title: daysWords(days) }))} onSelect={(id) => setGoal({ withinDays: Number(id) })} />,
+            }} />
+            {conditions.length > 0 ? <SentenceLine size="body" text={(marks) => t('visitorVersions.onlyWhen', { condition: marks.condition! })} slots={{
+                condition: <SentenceMenu size="body" testID="visitor-start.condition" label={t('visitorVersions.goal')} value={plan.goal.condition?.title ?? t('visitorVersions.anyOfThem')} selectedId={conditionId}
+                    items={[{ id: '', title: t('visitorVersions.anyOfThem') }, ...conditions.map((condition) => ({ id: `${condition.key}\n${condition.value}`, title: condition.title }))]}
+                    onSelect={(id) => setGoal({ condition: conditions.find((condition) => `${condition.key}\n${condition.value}` === id) ?? null })} />,
+            }} /> : null}
+            {filterRecovery ? <VersionEffectLine note={{ tone: 'refused', text: t('visitorVersions.filterReadable', { condition: plan.goal.condition?.title ?? '' }) }}>
+                <RoundButton testID="visitor-start.filter.all" size="small" title={t('visitorVersions.filterCountAll')} disabled={disabled} onPress={filterRecovery.prepareWithoutFilter} />
+                <RoundButton testID="visitor-start.filter.byHand" size="small" display="secondary" title={t('visitorVersions.filterByHand')} disabled={disabled} onPress={filterRecovery.prepareByHand} />
+            </VersionEffectLine> : null}
+            <TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} />
+            <View>
+                <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
+                    <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
+                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group?.name ?? t('visitorVersions.everybody')} selectedId={plan.groupId ?? ''}
+                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupId: id || null })} />,
+                        part: <SentenceMenu size="body" testID="visitor-start.part" label={t('visitorVersions.lineWho')} value={plan.participation === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: plan.participation })} selectedId={String(plan.participation)}
+                            items={PARTS.map((part) => ({ id: String(part), title: part === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: part }) }))} onSelect={(id) => onChange({ ...plan, participation: Number(id) })} />,
+                    }} />
+                    <View style={styles.buttons}>
+                        <RoundButton testID="visitor-start.even" size="small" display="secondary" title={t('visitorVersions.evenly')} disabled={disabled || even} onPress={onEven} />
+                        <RoundButton testID="visitor-start.few" size="small" display="secondary" title={t('visitorVersions.fewNew')} disabled={disabled} onPress={onFewNew} />
+                    </View>
+                    {choices.length > 2 ? choices.filter((choice) => !choice.original).map((choice) => (
+                        <CheckRow key={choice.id} testID={`visitor-start.in.${choice.id}`} title={labelOf(choice)} checked={!taken.has(choice.id)} disabled={disabled || (inTest.length <= 2 && !taken.has(choice.id))} onChange={(checked) => onTake(choice.id, !checked)} />
+                    )) : null}
+                </StartLine>
+                <StartLine {...line('also')} title={t('visitorVersions.lineAlso')} value={plan.also.length > 0 ? joinList(plan.also.map((other) => other.title)) : t('visitorVersions.nothingElse')}>
+                    {numbers.events.filter((candidate) => candidate.name !== plan.goal.event).map((candidate) => (
+                        <CheckRow key={candidate.name} testID={`visitor-start.also.${candidate.name}`} title={candidate.title} detail={candidate.meaning} disabled={disabled} checked={plan.also.some((other) => other.event === candidate.name)}
+                            onChange={(checked) => onChange({ ...plan, also: checked ? [...plan.also, { event: candidate.name, title: candidate.title }] : plan.also.filter((other) => other.event !== candidate.name) })} />
+                    ))}
+                </StartLine>
+                <StartLine {...line('limits')} title={t('visitorVersions.lineLimits')} value={plan.limits.length > 0 ? joinList(plan.limits.map((limit) => limit.title)) : t('visitorVersions.nothingElse')}>
+                    {[...numbers.limitChoices, ...plan.limits.filter((limit) => !numbers.limitChoices.some((choice) => choice.id === limit.id))].map((choice) => {
+                        const limit = plan.limits.find((candidate) => candidate.id === choice.id);
+                        const shown = (value: number) => choice.kind === 'speed' ? speed(value) : number(value);
+                        const values = choice.kind === 'speed' ? HARM_MS : HARM_OF_HUNDRED;
+                        return (
+                            <CheckRow key={choice.id} testID={`visitor-start.limit.${choice.id}`} title={choice.title} checked={limit !== undefined} disabled={disabled}
+                                onChange={(checked) => onChange({ ...plan, limits: checked ? [...plan.limits, choice] : plan.limits.filter((candidate) => candidate.id !== choice.id) })}>
+                                {limit ? <SentenceLine size="body" text={(marks) => limitWords(limit, marks.value!)} slots={{
+                                    value: <SentenceMenu size="body" testID={`visitor-start.limit.${choice.id}.value`} label={choice.title} value={shown(limit.allowed)} selectedId={String(limit.allowed)}
+                                        items={values.map((value) => ({ id: String(value), title: shown(value) }))} onSelect={(id) => setLimit(choice.id, Number(id))} />,
+                                }} /> : null}
+                            </CheckRow>
+                        );
+                    })}
+                    <View style={styles.buttons}>
+                        <SentenceMenu size="body" testID="visitor-start.limit.add" label={t('visitorVersions.lineLimits')} value={t('visitorVersions.somethingElse')} selectedId=""
+                            items={numbers.events.filter((candidate) => candidate.name !== plan.goal.event && !plan.limits.some((limit) => limit.id === `event:${candidate.name}`)).map((candidate) => ({ id: candidate.name, title: candidate.title }))}
+                            onSelect={(id) => {
+                                const added = numbers.events.find((candidate) => candidate.name === id);
+                                if (added) onChange({ ...plan, limits: [...plan.limits, { id: `event:${id}`, title: added.title, kind: 'event', event: id, allowed: 1 }] });
+                            }} />
+                    </View>
+                </StartLine>
+                <StartLine {...line('end')} title={t('visitorVersions.lineEnd')} value={t(plan.decides === 'person' ? 'visitorVersions.youChoose' : 'visitorVersions.byResults')}>
+                    <SelectionTiles<'person' | 'numbers'> testIdPrefix="visitor-start.decides" density="compact" minimumTileWidth={220} value={plan.decides} onChange={(next) => { if (next) onChange({ ...plan, decides: next }); }}
+                        options={[{ id: 'person', title: t('visitorVersions.youChoose'), subtitle: t('visitorVersions.youChooseBody') }, { id: 'numbers', title: t('visitorVersions.byResults'), subtitle: t('visitorVersions.byResultsBody') }]} />
+                </StartLine>
+                <StartLine {...line('know')} title={t('visitorVersions.lineKnow')} value={t('visitorVersions.deviceShort')} last>
+                    <VersionNotes notes={known} />
+                </StartLine>
+            </View>
+            <VersionNotes notes={[
+                ...(numbers.overlapping ? [{ id: 'overlap', icon: 'warning-circle' as const, text: t('visitorVersions.overlap', { name: numbers.overlapping }) }] : []),
+                ...unsure.map((limit) => ({ id: `unsure.${limit.id}`, icon: 'warning-circle' as const, text: t('visitorVersions.limitTooFew', { limit: limit.title, can: `${number(estimate!.surest[limit.id]!)} ${t('visitorVersions.ofHundredPlain')}` }) })),
+                ...(traffic !== 'loading' && traffic?.keepsDays && dates && (dates.resultOnMs - dates.startsAtMs) / 86_400_000 >= traffic.keepsDays
+                    ? [{ id: 'kept', icon: 'warning-circle' as const, text: t('visitorVersions.keepsTooShort', { time: daysWords(traffic.keepsDays) }) }] : []),
+            ]} />
+        </View>
+    );
+});
+
+/** What stands beside Start. */
+export function startNote(dates: TestDates | null): Readonly<{ text: string; long: boolean }> {
+    if (!dates) return { text: t('visitorVersions.stopNote'), long: false };
+    const weeks = Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * 86_400_000));
+    return weeks > LONG_TEST_WEEKS ? { text: t('visitorVersions.lengthLong', { time: weeksWords(weeks) }), long: true } : { text: t('visitorVersions.stopNote'), long: false };
+}
+
+const styles = StyleSheet.create((theme) => ({
+    root: { gap: theme.space.s16 },
+    buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+}));

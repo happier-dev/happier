@@ -58,7 +58,7 @@ export function createExceptionIssuePublisher(
       activeInstances ??= readActiveInstances();
       const entryRef = {
         source: TELEMETRY_EXCEPTION_SOURCE_V1,
-        ...exceptionLocalRefV1(row.rowId),
+        ...exceptionLocalRefV1(row.rowId, undefined, row.value.environmentId),
       };
       const issueRef = buildTriageEntryRouteSegmentV1(entryRef);
       const instances = await activeInstances;
@@ -104,6 +104,7 @@ export function createExceptionIssuePublisher(
           occurrenceId,
           entryRef,
           title: row.value.title,
+          sourceLabel: record.configured.locator?.displayLabel,
         });
       }));
     };

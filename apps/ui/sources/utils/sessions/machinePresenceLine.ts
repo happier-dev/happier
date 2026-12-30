@@ -5,6 +5,7 @@ import { resolveMachineReachability, type MachineReachabilityScope } from '@/syn
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachineWorkStatus, resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { isManagedMachineComingUp } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import type { MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -24,20 +25,22 @@ export type MachineManagedPresence = Readonly<{
 
 /** Retain native status words, rather than the protected managed inventory row, in rendered rows. */
 export function projectMachineManagedPresence(
-    machine: Pick<MachinePresenceV1, 'revokedAt'> & Readonly<{ id?: string }>
+    machine: Pick<MachinePresenceV1, 'revokedAt'> & Partial<Pick<MachinePresenceV1, 'active' | 'activeAt'>> & Readonly<{ id?: string }>
         & Partial<Pick<MachineDisplayRenderable, 'activity' | 'metadata' | 'managedMachineRef' | 'availability' | 'managedInputRuntime' | 'replacedByMachineId'>>,
     managedMachine?: ManagedMachineV1 | null,
     displayedName?: string | null,
     managedOperation?: Parameters<typeof resolveManagedMachineWorkStatus>[0]['managedOperation'],
+    deletionController?: Parameters<typeof resolveManagedMachineWorkStatus>[0]['deletionController'],
 ): MachineManagedPresence | null {
     if (!managedMachine && !machine.managedInputRuntime?.state) return null;
     const nativeState = machine.managedInputRuntime?.state;
-    const machineName = nativeState === 'starting'
+    const comingUp = !nativeState && managedMachine ? isManagedMachineComingUp(managedMachine, readMachineActivity({ active: false, ...machine }).activeAt) : false;
+    const machineName = nativeState === 'starting' || comingUp
         ? displayedName ?? getMachineDisplayName({ ...machine, managedName: managedMachine?.launch?.name }, displayedName === null ? [] : undefined)
         : undefined;
     const read = (online: boolean): ManagedPresenceOverride | null => {
-        const status = resolveManagedMachineWorkStatus({ online, managedMachine, managedOperation, machineId: machine.id, revokedAt: machine.revokedAt,
-            nativeState, machineName });
+        const status = resolveManagedMachineWorkStatus({ online, managedMachine, managedOperation, deletionController, machineId: machine.id, revokedAt: machine.revokedAt,
+            nativeState: comingUp && !online ? 'starting' : nativeState, machineName });
         return status ? { state: status.state, word: status.word } : null;
     };
     const online = read(true);

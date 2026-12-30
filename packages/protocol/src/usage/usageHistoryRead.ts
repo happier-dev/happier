@@ -385,7 +385,7 @@ export async function openCurrentUsageHistoryRecords(
     return facts;
 }
 
-/** Automatic conversion and unread History coverage use the same demand. */
+/** Choose when opening Usage automatically reads unconverted transcripts. */
 export function readsUnconvertedTranscriptsOnOpen(query: UsageQuery): boolean {
     const relative = query.period.relative;
     // A Session detail can span all time while still asking to read exactly one transcript.
@@ -463,7 +463,7 @@ export async function readUsageHistorySelection<T extends UsageHistorySummaryAva
             history.succeeded(id);
         }
     }
-    history.coverage(selected, readsUnconvertedTranscriptsOnOpen(query) ? 0 : unfinished.length);
+    history.coverage(selected, unfinished.length);
     if (!unfinished.length) return;
     const transcriptQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: true });
     const interruption = await input.readTranscripts(transcriptQuery, unfinished, async row => {

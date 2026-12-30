@@ -22,6 +22,21 @@ export const SessionToolOutputBodyV1Schema = lazyZodSchema(() => z.strictObject(
 
 export type SessionToolOutputBodyV1 = z.infer<typeof SessionToolOutputBodyV1Schema>;
 
+export function restoreSessionToolOutputBodyV1(
+    output: Record<string, unknown>, body: SessionToolOutputBodyV1,
+): Record<string, unknown> | null {
+    const restored = { ...output, ...body.fields };
+    if (!body.textBlocks.length) return restored;
+    if (!Array.isArray(output.content)) return null;
+    const blocks = [...output.content];
+    for (const { index, text } of body.textBlocks) {
+        const block: unknown = blocks[index];
+        if (!isRecord(block) || block.type !== 'text' || block.text !== '') return null;
+        blocks[index] = { ...block, text };
+    }
+    return { ...restored, content: blocks };
+}
+
 const SessionToolOutputBindingV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     digest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),

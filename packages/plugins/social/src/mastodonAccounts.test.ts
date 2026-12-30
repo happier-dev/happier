@@ -9,20 +9,26 @@ import {
     type ConnectedAccountAttemptTransactionRecord, type ConnectedAccountAttemptTransactionStoreApi,
 } from '@happier-dev/cli-common/connectedAccounts';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseOauthAuthorizationResponse } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import type { ConnectedAccountMutationContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { connectedAccounts, SOCIAL_GRANT_KEY } from './accounts.js';
+import { publishFromAccount } from './accountPublications.js';
 import { publishCompose } from './posting.js';
 
 const origin = 'https://social.example.test';
+const otherOrigin = 'https://other.example.test';
 const service = { pluginId: 'happier.social', localId: 'mastodon' };
 const runtime = connectedAccounts.mastodon.runtime;
 const custody = { kind: 'managed', immutableGenerationId: 'fixture', installSource: 'archive' } as const;
 
 async function fixture() {
-    const vendor = { deny: false, rejectRegistration: false };
+    const vendor = { deny: false, rejectRegistration: false, oauthToken: 'oauth-token' };
+    const providerIdsByToken = new Map([
+        ['pasted-token', '42'], ['replacement-token', '42'], ['other-person-token', '43'],
+    ]);
     const calls: { path: string; form: URLSearchParams; authorization?: string; body: string }[] = [];
     let challenge = '';
     let redirect = '';
@@ -34,6 +40,8 @@ async function fixture() {
         calls.push({ path: url.pathname, form, authorization: req.headers.authorization, body });
         const reply = (status: number, payload: unknown) =>
             res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+        const token = req.headers.authorization?.slice(7) ?? '';
+        const providerId = providerIdsByToken.get(token) ?? (token === vendor.oauthToken ? '42' : undefined);
         switch (url.pathname) {
         case '/api/v1/apps':
             redirect = form.get('redirect_uris') ?? '';
@@ -55,14 +63,14 @@ async function fixture() {
                 && form.get('client_id') === 'fixture-app' && form.get('client_secret') === 'fixture-secret'
                 && form.get('redirect_uri') === redirect
                 && createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === challenge
-                ? reply(200, { access_token: 'oauth-token', scope: scopes, token_type: 'Bearer' }) : reply(400, {});
+                ? reply(200, { access_token: vendor.oauthToken, scope: scopes, token_type: 'Bearer' }) : reply(400, {});
         case '/api/v1/accounts/verify_credentials':
-            return ['Bearer oauth-token', 'Bearer pasted-token'].includes(req.headers.authorization ?? '')
-                ? reply(200, { id: '42', acct: 'fixture', display_name: 'Fixture', url: origin + '/@fixture' }) : reply(401, {});
+            return providerId
+                ? reply(200, { id: providerId, acct: 'fixture', display_name: 'Fixture', url: 'https://' + req.headers.host + '/@fixture' }) : reply(401, {});
         case '/api/v2/instance':
             return reply(200, { configuration: { statuses: { max_characters: 720 } } });
         case '/api/v1/statuses':
-            return ['Bearer oauth-token', 'Bearer pasted-token'].includes(req.headers.authorization ?? '') && req.method === 'POST'
+            return providerId && req.method === 'POST'
                 ? reply(200, { id: '101', url: origin + '/@fixture/101' }) : reply(401, {});
         case '/oauth/revoke':
             return form.get('client_id') === 'fixture-app' && form.get('client_secret') === 'fixture-secret'
@@ -73,12 +81,13 @@ async function fixture() {
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const local = (url: string) => {
-        expect(new URL(url).origin).toBe(origin);
-        return url.replace(origin, 'http://127.0.0.1:' + (server.address() as AddressInfo).port);
+        const requestOrigin = new URL(url).origin;
+        expect([origin, otherOrigin]).toContain(requestOrigin);
+        return url.replace(requestOrigin, 'http://127.0.0.1:' + (server.address() as AddressInfo).port);
     };
     const http = { async request(request: HttpRequest, options?: { signal?: AbortSignal }) {
         const response = await fetch(local(request.url), {
-            method: request.method, headers: request.headers, redirect: 'manual', signal: options?.signal,
+            method: request.method, headers: { ...request.headers, host: new URL(request.url).host }, redirect: 'manual', signal: options?.signal,
             body: request.body && Uint8Array.from(request.body),
         });
         return { status: response.status, finalUrl: request.url, headers: Object.fromEntries(response.headers),
@@ -95,6 +104,9 @@ async function fixture() {
                 return record;
             },
             async replace(input) {
+                const current = records.get(input.attemptId);
+                expect(current?.revision).toBe(input.expectedRevision);
+                expect(input.scope?.intent).toBe(current?.scope?.intent);
                 const record = { ...input, revision: input.expectedRevision + 1 };
                 records.set(input.attemptId, record);
                 return record;
@@ -109,8 +121,16 @@ async function fixture() {
         open: async entry => entry.content.t === 'plain' ? entry.content.v : null,
     });
     const attemptConfiguration = createConnectedAccountAttemptConfigurationStore({ createRevision: () => 'fixture-config', transactions });
+    type Account = NonNullable<Awaited<ReturnType<Parameters<typeof createConnectedAccountAuthenticationAttemptOwner>[0]['accounts']['readExact']>>>;
+    const accounts = new Map<string, Account>();
+    const grants = new Map<string, Readonly<Record<string, string>>>();
     const configuration = createConnectedAccountConfigurationOwner({
-        read: async target => target.kind === 'attempt' ? attemptConfiguration.read(target) : null,
+        read: async target => {
+            if (target.kind === 'attempt') return attemptConfiguration.read(target);
+            if (target.kind !== 'account') return null;
+            const savedOrigin = grants.get(target.account.accountId)?.origin;
+            return savedOrigin ? { revision: 'fixture-config', values: { origin: savedOrigin }, secretRefs: {} } : null;
+        },
         replace: async input => {
             if (input.target.kind !== 'attempt') throw new Error('Expected attempt configuration');
             return attemptConfiguration.replace({ ...input, target: input.target });
@@ -118,7 +138,8 @@ async function fixture() {
         destroyAttempt: attemptConfiguration.destroy,
         secrets: { admit: async () => {}, has: async () => false, read: async () => null }, isRuntimeCurrent: () => true,
     });
-    const grants = new Map<string, Readonly<Record<string, string>>>();
+    let grantRevision = 0;
+    let beforeCredentialWrite: (() => void) | undefined;
     const settlement = createConnectedAccountCredentialSettlement({
         now: () => 1000, resolveAccountMode: async () => 'plain',
         seal: (_kind, _mode, payload) => ({ t: 'plain', v: payload }),
@@ -130,17 +151,44 @@ async function fixture() {
             const { values } = parseQualifiedConnectedAccountCredentialPlaintextV1({
                 ref: mutation.ref, authenticationModeId: mutation.authenticationModeId, plaintext: mutation.content.v,
             });
-            grants.set(mutation.ref.accountId, values);
-            return { success: true, credentialRevision: 'fixture-grant', configurationRevision: 'fixture-config' };
+            const id = mutation.ref.accountId;
+            const onWrite = beforeCredentialWrite;
+            beforeCredentialWrite = undefined;
+            onWrite?.();
+            if (mutation.expectedCredentialRevision !== (accounts.get(id)?.credentialRevision ?? null)) {
+                throw new Error('revision_conflict');
+            }
+            const credentialRevision = 'csr_' + String(++grantRevision).padStart(22, '0');
+            const configurationRevision = 'fixture-config';
+            accounts.set(id, { account: mutation.ref, authenticationModeId: mutation.authenticationModeId,
+                credentialRevision, configurationRevision, providerIdentity: mutation.metadata.providerIdentity });
+            grants.set(id, values);
+            return { success: true, credentialRevision, configurationRevision };
         },
         mutateCredentialHealth: async () => {}, readCredential: async () => null, readConfiguration: async () => null,
-        readHttpStatus: () => null, readFailureCode: () => null,
+        readHttpStatus: () => null,
+        readFailureCode: error => error instanceof Error && error.message === 'revision_conflict' ? error.message : null,
     });
     let count = 0;
+    let failNextProfileRead = false;
     const owner = createConnectedAccountAuthenticationAttemptOwner({
-        createAttemptId: () => 'fixture-attempt-' + (++count), createAccountId: () => 'fixture-account', now: () => 1000,
+        createAttemptId: () => 'fixture-attempt-' + (++count), createAccountId: () => 'fixture-account-' + count, now: () => 1000,
         attemptAddresses: transactions.address, oauth: transactions.oauth, deviceTransactions: transactions.device,
-        configuration, readHomeWebappUrl: () => 'https://happier.example.test', accounts: { readExact: async () => null }, settlement,
+        configuration, readHomeWebappUrl: () => 'https://happier.example.test',
+        accounts: {
+            readExact: async ref => accounts.get(ref.accountId) ?? null,
+            async listProfiles() {
+                if (failNextProfileRead) {
+                    failNextProfileRead = false;
+                    throw new Error('Profile lookup unavailable');
+                }
+                return Array.from(accounts.values(), ({ account, ...profile }) =>
+                    QualifiedConnectedAccountProfileV4Schema.parse({
+                        ...profile, ref: account, revisionSemantics: 'revisioned', status: 'connected', configurationReady: true,
+                    }));
+            },
+        },
+        settlement,
         runtime: {
             admit: async ({ modeId }) => ({
                 service, serviceName: 'Mastodon', occurrenceId: 'fixture', sourceCustody: custody,
@@ -156,12 +204,12 @@ async function fixture() {
             }),
         },
     });
-    async function begin(modeId: string) {
+    async function begin(modeId: string, instance = origin) {
         const required = await owner.beginConnect({ service, modeId });
         expect(required).toMatchObject({ status: 'configurationRequired', missingFieldIds: ['origin'] });
         if (required.status !== 'configurationRequired' || !required.attemptId) throw new Error('Expected instance field');
         const target = await owner.resolveConfigurationControlTarget({ attemptId: required.attemptId });
-        expect(await configuration.replaceForControl({ ...target!, expectedRevision: null, values: { origin }, secretValues: {} }))
+        expect(await configuration.replaceForControl({ ...target!, expectedRevision: null, values: { origin: instance }, secretValues: {} }))
             .toMatchObject({ status: 'committed' });
         const started = await owner.continueConnect({ attemptId: required.attemptId });
         return started.status === 'starting'
@@ -178,6 +226,11 @@ async function fixture() {
         const values = { state: returned.state, callbackUrl: pending.callbackUrl };
         return owner.completeOAuth({ attemptId: pending.attemptId, completion: returned.error
             ? { ...values, denial: { error: returned.error } } : { ...values, code: returned.code! } });
+    }
+    async function paste(token: string, instance = origin) {
+        const pending = await begin('token', instance);
+        if (pending.status !== 'awaitingManual') throw new Error('Expected pasted token prompt');
+        return owner.submitManual({ attemptId: pending.attemptId, fields: { token } });
     }
     function accountContext(result: Awaited<ReturnType<typeof authorize>>) {
         expect(result).toMatchObject({ status: 'connected' });
@@ -214,9 +267,41 @@ async function fixture() {
         expect(receipts).toMatchObject([{ account, outcome: posted }]);
         expect(receipts).toHaveLength(1);
     }
-    return { begin, authorize, accountContext, publish, owner, vendor, records, grants, calls,
+    return { begin, authorize, paste, accountContext, publish, owner, vendor, records, grants, accounts, calls,
+        beforeNextCredentialWrite: (callback: () => void) => { beforeCredentialWrite = callback; },
+        refuseNextProfileRead: () => { failNextProfileRead = true; },
         close: async () => { await owner.dispose(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
+
+it('records the Broker’s confirmed publication through the existing compose history owner', async () => {
+    const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'broker-x' };
+    const published = { status: 'published', posts: [{ id: 'one', url: 'https://x.com/fixture/status/one' }] };
+    const receipts: unknown[] = [];
+    const operationIds: string[] = [];
+    const context = {
+        invocationId: 'same-approved-publication', invokedAtMs: 1000, signal: new AbortController().signal,
+        services: {
+            connectedAccounts: { getBinding: async () => ({ account, secretLocation: 'broker' }) },
+            actions: {
+                cloudSocialSchedule: {
+                    async publish(request: { operationId: string; targets: unknown }) {
+                        expect(request.targets).toEqual([{ account, parts: [{ text: 'Broker text' }] }]);
+                        operationIds.push(request.operationId);
+                        return { operationId: request.operationId, targets: [{ entryDigest: 'broker-x-entry',
+                            reviewedPartsDigest: 'broker-x-text', outcome: { ...published, publishedAt: 1000 } }] };
+                    },
+                },
+                async execute() { throw new Error('Broker credential reached the local provider'); },
+            },
+            storage: { account: { collection: () => ({ put: async (value: unknown) => { receipts.push(value); } }) } },
+        },
+    } as unknown as Parameters<typeof publishFromAccount>[1];
+    const request = { targets: [{ account, parts: [{ text: 'Broker text' }] }] };
+    expect(await publishFromAccount(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
+    expect(await publishFromAccount(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
+    expect(operationIds).toEqual([expect.any(String), operationIds[0]]);
+    expect(receipts).toMatchObject([{ account, outcome: published }, { account, outcome: published }]);
+});
 
 it('registers on the typed Mastodon instance, settles browser authorization and publishes once', async () => {
     const f = await fixture();
@@ -276,5 +361,120 @@ it('still connects and publishes with a pasted token', async () => {
             '/api/v1/accounts/verify_credentials', '/api/v2/instance', '/api/v1/statuses',
         ]);
         expect(f.calls.at(-1)?.authorization).toBe('Bearer pasted-token');
+    } finally { await f.close(); }
+});
+
+it.each(['token', 'oauth'] as const)('uses the new %s credential to publish from the same Mastodon destination', async mode => {
+    const f = await fixture();
+    try {
+        const first = mode === 'oauth' ? await f.authorize(await f.begin('oauth')) : await f.paste('pasted-token');
+        const { account } = f.accountContext(first);
+        const initialRevision = f.accounts.get(account.accountId)?.credentialRevision;
+
+        f.vendor.oauthToken = 'new-oauth-token';
+        const second = mode === 'oauth' ? await f.authorize(await f.begin('oauth')) : await f.paste('replacement-token');
+        expect(second).toMatchObject({ status: 'connected', account });
+        expect([...f.accounts.keys()]).toEqual([account.accountId]);
+
+        await f.publish(f.accountContext(first));
+        expect(f.calls.filter(call => call.path === '/api/v1/statuses').map(call => call.authorization))
+            .toEqual([mode === 'oauth' ? 'Bearer new-oauth-token' : 'Bearer replacement-token']);
+        expect(f.accounts.get(account.accountId)?.credentialRevision).not.toBe(initialRevision);
+    } finally { await f.close(); }
+});
+
+it('reports a lost credential revision race without adding a Mastodon destination', async () => {
+    const f = await fixture();
+    try {
+        const first = await f.paste('pasted-token');
+        const { account } = f.accountContext(first);
+        const credentialRevision = 'csr_9999999999999999999999';
+        f.beforeNextCredentialWrite(() => {
+            const saved = f.accounts.get(account.accountId)!;
+            f.accounts.set(account.accountId, { ...saved, credentialRevision });
+        });
+
+        await expect(f.paste('replacement-token')).resolves.toMatchObject({
+            status: 'conflict', code: 'connected_account_settlement_conflict',
+        });
+        expect([...f.accounts.keys()]).toEqual([account.accountId]);
+        expect(f.accounts.get(account.accountId)?.credentialRevision).toBe(credentialRevision);
+        await f.publish(f.accountContext(first));
+        expect(f.calls.at(-1)?.authorization).toBe('Bearer pasted-token');
+    } finally { await f.close(); }
+});
+
+it('cleans up an OAuth sign-in when the profile lookup fails and lets a fresh sign-in replace the grant', async () => {
+    const f = await fixture();
+    try {
+        const first = await f.authorize(await f.begin('oauth'));
+        const { account } = f.accountContext(first);
+        const initialRevision = f.accounts.get(account.accountId)?.credentialRevision;
+
+        f.vendor.oauthToken = 'new-oauth-token';
+        f.refuseNextProfileRead();
+        await expect(f.authorize(await f.begin('oauth'))).resolves.toMatchObject({
+            status: 'unavailable', code: 'connected_account_attempt_internal_unavailable',
+        });
+        expect(f.records.size).toBe(0);
+        expect([...f.accounts.keys()]).toEqual([account.accountId]);
+        expect(f.accounts.get(account.accountId)?.credentialRevision).toBe(initialRevision);
+
+        await expect(f.authorize(await f.begin('oauth'))).resolves.toMatchObject({ status: 'connected', account });
+        expect([...f.accounts.keys()]).toEqual([account.accountId]);
+        await f.publish(f.accountContext(first));
+        expect(f.calls.at(-1)?.authorization).toBe('Bearer new-oauth-token');
+    } finally { await f.close(); }
+});
+
+it('keeps another instance and another provider account on the same instance separate', async () => {
+    const f = await fixture();
+    try {
+        const first = f.accountContext(await f.paste('pasted-token'));
+        const instance = f.accountContext(await f.paste('pasted-token', otherOrigin));
+        const person = f.accountContext(await f.paste('other-person-token'));
+        expect(new Set([first.account.accountId, instance.account.accountId, person.account.accountId]).size).toBe(3);
+        expect([...f.accounts.values()].map(account => account.providerIdentity)).toEqual([
+            { accountId: '42', organizationId: origin },
+            { accountId: '42', organizationId: otherOrigin },
+            { accountId: '43', organizationId: origin },
+        ]);
+    } finally { await f.close(); }
+});
+
+it('settles matching Mastodon local IDs on two instances and preserves the legacy account on reconnect', async () => {
+    const f = await fixture();
+    try {
+        // A saved token connection from before instance-qualified provider identity.
+        const legacyRef = { service, accountId: '42' };
+        f.accounts.set(legacyRef.accountId, { account: legacyRef, authenticationModeId: 'token',
+            credentialRevision: 'csr_0000000000000000000000', configurationRevision: 'fixture-config', providerIdentity: { accountId: '42' } });
+        f.grants.set(legacyRef.accountId, { token: 'pasted-token', origin, providerId: '42', handle: 'fixture',
+            displayName: 'Fixture', profileUrl: origin + '/@fixture' });
+
+        const connect = async (instance: string) => {
+            const started = await f.begin('token', instance);
+            if (started.status !== 'awaitingManual') throw new Error('Expected token prompt');
+            const result = await f.owner.submitManual({ attemptId: started.attemptId, fields: { token: 'pasted-token' } });
+            expect(result.status, 'A different instance must not collide with the saved local number').toBe('connected');
+            return f.accountContext(result);
+        };
+        const other = await connect(otherOrigin);
+        const first = await connect(origin);
+        expect(new Set([legacyRef.accountId, other.account.accountId, first.account.accountId]).size).toBe(3);
+        await expect(runtime.status(other.context)).resolves.toMatchObject({
+            status: 'connected', providerIdentity: { accountId: '42', organizationId: otherOrigin },
+        });
+
+        const pending = await f.owner.beginReconnect({ account: legacyRef });
+        if (pending.status !== 'awaitingManual') throw new Error('Expected reconnect token prompt: ' + pending.status);
+        const reconnected = f.accountContext(await f.owner.submitManual({
+            attemptId: pending.attemptId, fields: { token: 'replacement-token' },
+        }));
+        expect(reconnected.account).toEqual(legacyRef);
+        expect(f.accounts.get(legacyRef.accountId)?.providerIdentity).toEqual({ accountId: '42', organizationId: origin });
+        expect(f.grants.get(other.account.accountId)?.token).toBe('pasted-token');
+        await f.publish(reconnected);
+        expect(f.calls.at(-1)?.authorization).toBe('Bearer replacement-token');
     } finally { await f.close(); }
 });

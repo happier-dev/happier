@@ -49,4 +49,19 @@ describe('original host control settlement', () => {
     expect(projectPluginActionControlExecutionV1({ ok: false, errorCode: 'denied', error: 'Not permitted', details: { requestId: 'press-2' } }, text))
       .toMatchObject({ status: 'error', code: 'denied', message: 'Not permitted', requestId: 'press-2' });
   });
+
+  it.each(['credential_scope_denied', 'deployment_access_denied', 'permission_denied', 'action_forbidden', 'plugin_resource_path_denied'])(
+    'presents the existing denial sentence for %s and keeps the original code',
+    code => {
+      expect(projectPluginActionRejectionV1(new PluginError({ code }), text))
+        .toMatchObject({ status: 'error', code, message: 'This isn’t allowed here.' });
+    },
+  );
+
+  it('keeps a stale or missing target distinct from a denial', () => {
+    expect(projectPluginActionRejectionV1(new PluginError({ code: 'expired_resource' }), text))
+      .toMatchObject({ status: 'error', code: 'expired_resource', message: 'This page is out of date. Reopen it and try again.' });
+    expect(projectPluginActionRejectionV1(new PluginError({ code: 'artifact_not_found' }), text))
+      .toMatchObject({ status: 'error', code: 'artifact_not_found', message: 'Something went wrong' });
+  });
 });

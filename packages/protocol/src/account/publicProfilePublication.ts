@@ -8,8 +8,8 @@ import { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.j
 import { BuiltinPublicPresentationV1Schema } from '../widgets/builtinWidgetDescriptorV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { PublicProfileAtmosphereV1Schema, PublicProfilePreparedAtmosphereV1Schema } from './publicProfileAtmosphere.js';
-import { PublicProfileIdentityV1Schema, PublicProfileLinkV1Schema,
-  PublicProfileMetadataV1Schema, PublicProfilePolicyV1Schema, PublicProfileSnapshotV1Schema } from './publicProfile.js';
+import { PublicProfileHttpsUrlV1Schema, PublicProfileIdentityV1Schema,
+  PublicProfileMetadataV1Schema, PublicProfilePolicyPatchV1Schema, PublicProfilePolicyV1Schema, PublicProfileSnapshotV1Schema } from './publicProfile.js';
 import { normalizePublicProfileReportUrlV1 } from './publicProfileReportUrl.js';
 
 export { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.js';
@@ -107,12 +107,17 @@ export const PublicProfilePublishBodyV1Schema = lazyZodSchema(() => z.strictObje
   appearance: PublicProfilePreparedAppearanceV1Schema,
 }));
 export const PublicProfileUpdateBodyV1Schema = lazyZodSchema(() => z.strictObject({
-  policy: z.optional(PublicProfilePolicyV1Schema), metadata: z.optional(PublicProfileMetadataV1Schema), projectSelections: z.optional(selections),
+  policy: z.optional(PublicProfilePolicyPatchV1Schema), metadata: z.optional(PublicProfileMetadataV1Schema), projectSelections: z.optional(selections),
+  restoreMetadata: z.optional(PublicProfileMetadataV1Schema),
   query: z.optional(preparedQuery), snapshot: z.optional(PublicProfileSnapshotV1Schema),
   layout: z.optional(PublicProfileLayoutV1Schema), appearance: z.optional(PublicProfilePreparedAppearanceV1Schema),
-}).check(z.refine(value => Object.values(value).some(value => value !== undefined))));
+}).check(
+  z.refine(value => Object.values(value).some(member => member !== undefined)),
+  z.refine(value => !value.metadata || !value.restoreMetadata),
+));
 export const PublicProfileRefreshBodyV1Schema = lazyZodSchema(() => z.strictObject({
-  query: preparedQuery, snapshot: PublicProfileSnapshotV1Schema, projectLinks: z.optional(z.array(PublicProfileLinkV1Schema)),
+  query: preparedQuery, snapshot: PublicProfileSnapshotV1Schema,
+  projectWithdrawals: z.optional(z.array(PublicProfileHttpsUrlV1Schema)),
 }));
 export const PublicProfilePreparedRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('publish'), body: PublicProfilePublishBodyV1Schema }),

@@ -46,6 +46,53 @@ const { useAgentInputCommandMenu } = await import('@/components/sessions/agentIn
 
 afterEach(() => { vi.useRealTimers(); standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); });
 
+it('keeps skills disabled on the target Home out of warm and completed Composer suggestions', async () => {
+    const { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+    const { readSkillsLibraryItems } = await import('./useSkillsLibrary');
+    const target = await createSeededSkillsHome('https://skills-composer-disabled-target.test', { skills: [{ id: 'target-skill' }] });
+    const scope = { serverId: target.home.id, accountId: 'artifact-account' };
+    await readSkillsLibraryItems(scope);
+    deleteServerFeaturesSnapshot({ serverId: scope.serverId });
+    type RuntimeFetch = typeof import('@/utils/system/runtimeFetch').runtimeFetch;
+    let targetFetch: RuntimeFetch = () => Promise.reject(new Error('Missing target transport'));
+    const restoreTargetFetch = pushRuntimeFetchOverlay(next => { targetFetch = next; return next; });
+    const focused = await createSeededSkillsHome('https://skills-composer-enabled-focused.test', { skills: [] });
+    const targetRequests: string[] = [];
+    const disabled = createRootLayoutFeaturesResponse({ features: { deployments: { enabled: false } } });
+    const restoreFeatureFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname !== 'skills-composer-disabled-target.test') return next(input, init);
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            targetRequests.push(url.pathname);
+            return Response.json(disabled);
+        }
+        return targetFetch(input, init);
+    });
+    const hook = await renderHook(() => useSkillComposerSource({ serverId: scope.serverId, agentId: 'test-agent',
+        machineId: null, machineName: null, owner: () => {} }));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());
+        expect(await getServerFeaturesSnapshot({ serverId: focused.home.id })).toMatchObject({ status: 'ready',
+            features: { features: { deployments: { enabled: true } } } });
+        expect(targetRequests).toEqual([]);
+        const publications: string[][] = [];
+        const rows = await getSuggestions('draft', '$', { kinds: ['skill'], catalogs: { skills: [] }, skillSource: hook.getCurrent(),
+            onUpdate: items => publications.push(items.map(row => row.label ?? row.text)) });
+        expect(publications[0]).toContain('target-skill');
+        expect(publications.flat()).not.toContain('deploy');
+        expect(rows.map(row => row.label)).toContain('target-skill');
+        expect(rows.map(row => row.label)).not.toContain('deploy');
+        expect(targetRequests.length).toBeGreaterThan(0);
+    } finally {
+        await hook.unmount();
+        restoreFeatureFetch();
+        await focused.dispose();
+        restoreTargetFetch();
+        await target.dispose();
+    }
+});
+
 it('does not reread the real Skills library for an unchanged query after an unrelated Action publication', async () => {
     const { useSessionComposerSuggestions } = await import('@/components/sessions/agentInput/useSessionComposerSuggestions');
     const home = await createSeededSkillsHome('https://skill-composer-trigger-lifetime.test', { skills: [{ id: 'library-skill' }] });
@@ -392,10 +439,10 @@ it('offers the library and Found groups through the real `$` kind, and a library
     const scope = { serverId: home.home.id, accountId: 'artifact-account' };
     const found = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [{
         name: 'native', description: null, path: '/native', digest: 'digest', agents: ['codex'], scope: 'user',
-        inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null,
+        inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null,
     }, {
         name: 'hidden-native', description: null, path: '/hidden-native', digest: 'hidden-digest', agents: ['codex'], scope: 'user',
-        inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null, userInvocable: false,
+        inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null, userInvocable: false,
     }] });
     transport.mockReset(); transport.mockResolvedValue(found);
     const scan = await createDefaultActionExecutor().execute('skills.found.list', { machineId: 'machine' },
@@ -455,7 +502,7 @@ it.each([
     const scope = { serverId: home.home.id, accountId: 'artifact-account' };
     const found = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [{
         name: 'native', description: null, path: '/native', digest: 'digest', agents: ['codex'], scope: 'user',
-        inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null,
+        inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null,
     }] });
     transport.mockReset(); transport.mockResolvedValue(found);
     await createDefaultActionExecutor().execute('skills.found.list', { machineId: 'machine' },

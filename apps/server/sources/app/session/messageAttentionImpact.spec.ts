@@ -34,6 +34,17 @@ function storedAgentEvent(data: unknown): PrismaJson.SessionMessageContent {
     } as PrismaJson.SessionMessageContent;
 }
 
+it.each([
+    storedAgentEvent({ type: "message", message: "A runtime notice" }),
+    { t: "encrypted", c: "opaque" } as PrismaJson.SessionMessageContent,
+])("keeps the unread and attention impact of a notice when its row ID gains a prefix (%s)", (content) => {
+    for (const localId of ["notice-1", "session-notice:notice-1"]) {
+        expect(resolveMessageAttentionImpact({
+            content, localId, explicitAttentionImpact: agentEventLocalIdAttentionImpact(localId) ?? undefined,
+        })).toEqual(SESSION_MESSAGE_USER_ATTENTION_IMPACT);
+    }
+});
+
 function divider(sidecar: unknown = {
     v: 1,
     fromAgentId: "claude",

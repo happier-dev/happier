@@ -142,29 +142,26 @@ type GridPlotLayout = Readonly<{
   width: number;
   height: number;
   scaled: boolean;
-  firstKey: string | null;
   byKey: ReadonlyMap<string, ChartPlotHit>;
   hitAt: (x: number, y: number) => ChartPlotHit | undefined;
 }>;
 
 function GridPlotLayer(props: Readonly<{
   layout: GridPlotLayout;
-  selectedId: string | null;
+  hit: ChartPlotHit;
+  selected: boolean;
   onSelect: (key: string) => void;
   move: (key: string) => boolean;
   ringColor: string;
   ringRadius: number;
   testID?: string;
 }>) {
-  const current = props.layout.byKey.get(props.selectedId ?? props.layout.firstKey ?? '');
-  const selected = props.selectedId === null ? undefined : props.layout.byKey.get(props.selectedId);
-  if (!current) return null;
   return <>
-    {selected ? <View pointerEvents="none" style={{ position: 'absolute', ...chartMarkPosition(selected.bounds, props.layout.scaled ? props.layout : undefined),
+    {props.selected ? <View pointerEvents="none" style={{ position: 'absolute', ...chartMarkPosition(props.hit.bounds, props.layout.scaled ? props.layout : undefined),
       borderWidth: 2, borderColor: props.ringColor, borderRadius: props.ringRadius }} /> : null}
     <ChartPlotHitTarget width={props.layout.width} height={props.layout.height} scaled={props.layout.scaled}
       hitAt={props.layout.hitAt} testID={props.testID ? `${props.testID}.plot` : undefined} onSelect={props.onSelect}
-      keyboard={{ hit: current, move: props.move, selected: props.selectedId !== null, nativeAdjustable: true }} />
+      keyboard={{ hit: props.hit, move: props.move, selected: props.selected, nativeAdjustable: true }} />
   </>;
 }
 
@@ -258,8 +255,9 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       const row = geometry.flexible ? Math.floor(y) : Math.floor(y / (cellHeight + verticalGap));
       return byCoordinate.get(`${row}\u0000${column}`);
     };
-    return { width, height, scaled: geometry.flexible, firstKey: firstCellId, byKey, hitAt };
-  }, [axisWidth, bar?.height, cellSize, contentWidth, dots, exact, firstCellId, gap, geometry.axisRow, geometry.contentGap, geometry.flexible, geometry.stripCellHeight, ownsDensePlot, props.cells, props.columns, props.datumOfCell, props.rows, props.testID, rowMajor, stride, strip, visibleValue]);
+    return { width, height, scaled: geometry.flexible, byKey, hitAt };
+  }, [axisWidth, bar?.height, cellSize, contentWidth, dots, exact, gap, geometry.axisRow, geometry.contentGap, geometry.flexible, geometry.stripCellHeight, ownsDensePlot, props.cells, props.columns, props.datumOfCell, props.rows, props.testID, rowMajor, stride, strip, visibleValue]);
+  const plotSelection = plotLayout?.byKey.get(selectedId ?? '') ?? plotLayout?.byKey.get(firstCellId ?? '');
   const cellForNavigation = useCallback((cell: HappierGridCell, key: string) => {
     const rowIndex = props.rows.findIndex((entry) => entry.id === cell.row);
     const columnIndex = props.columns.findIndex((entry) => entry.id === cell.column);
@@ -270,9 +268,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     return { consumed: true as const, target: positions.get(`${props.rows[nextRow]?.id}\u0000${props.columns[nextColumn]?.id}`) };
   }, [positions, props.columns, props.rows]);
   const moveSelection = useCallback((key: string) => {
-    if (!plotLayout) return false;
-    const current = plotLayout.byKey.get(selectedId ?? plotLayout.firstKey ?? '');
-    const cell = current ? cellById.get(current.key) : undefined;
+    const cell = plotSelection ? cellById.get(plotSelection.key) : undefined;
     if (!cell) return false;
     if (key === 'increment' || key === 'decrement') {
       const index = orderedIndexById.get(cell.id);
@@ -291,7 +287,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       select(target);
     }
     return true;
-  }, [cellById, cellForNavigation, orderedCells, orderedIndexById, plotLayout, props.columns, select, selectedId]);
+  }, [cellById, cellForNavigation, orderedCells, orderedIndexById, plotSelection, props.columns, select]);
   const renderCell = useCallback((row: HappierGridAxis, column: HappierGridAxis) => {
     const cell = positions.get(`${row.id}\u0000${column.id}`);
     const slot = bar?.width ? { width: bar.width } : geometry.flexible ? { flex: 1, minWidth: 0 } : { width: cellSize, height: cellSize };
@@ -353,11 +349,11 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
         // Without an axis row only this layer knows the width that the dot columns share.
         onLayout={dots && !geometry.axisRow ? (event: HappierLayoutChangeEvent) => setAxisWidth(event.nativeEvent.layout.width) : undefined}
         style={{ position: 'absolute', left: dots ? rowLabelWidth + HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, right: 0, top: 0, bottom: 0 }}>
-        <GridPlotLayer layout={plotLayout} selectedId={selectedId} onSelect={key => {
+        {plotSelection ? <GridPlotLayer layout={plotLayout} hit={plotSelection} selected={selectedId !== null} onSelect={key => {
           const cell = cellById.get(key);
           if (cell) select(cell);
         }} move={moveSelection} ringColor={props.theme.colors.info}
-          ringRadius={circles ? 999 : bar?.radius ?? (strip || props.size === 'tile' ? 4 : dots ? 2 : 2.5)} testID={props.testID} />
+          ringRadius={circles ? 999 : bar?.radius ?? (strip || props.size === 'tile' ? 4 : dots ? 2 : 2.5)} testID={props.testID} /> : null}
       </View> : null}
     </View>
     {geometry.axisRow ? <View style={{ flexDirection: 'row', gap: dots ? HAPPIER_GRID_ROW_LABEL_GAP_PX : 0 }}>

@@ -42,9 +42,13 @@ export async function executeBrowserTabAttach(input: Readonly<{
     }
     const parsed = BrowserBridgeAttachTabResultV1Schema.safeParse(result.result);
     if (!parsed.success) return { errorCode: 'invalid_action_output', requestId: actionRequestId };
-    return parsed.data.status === 'failed'
-        ? { errorCode: parsed.data.errorCode, message: parsed.data.message, requestId: actionRequestId }
-        : null;
+    if (parsed.data.status !== 'failed') return null;
+    const { errorCode, message } = parsed.data;
+    return {
+        errorCode,
+        message: errorCode === 'tab_not_found' ? t('browserSurface.targetSwitcher.tabClosed') : message,
+        requestId: actionRequestId,
+    };
 }
 
 export async function presentBrowserTabHandoff(
@@ -60,14 +64,17 @@ export async function presentBrowserTabHandoff(
     try {
         let sessionId = input.sessionId;
         if (!sessionId) {
-            const readPage = createSessionSelectionPageReader(scope, { workspace: 'any' });
-            const first = await readPage(null, signal);
+            const reader = createSessionSelectionPageReader(scope, { workspace: 'any' });
+            const first = await reader.read(null, signal);
             if (signal.aborted) return;
             if (first.rows.length > 0 || first.nextCursor !== null) {
                 const picker = presentSessionAddressSelection(scope.serverId, undefined, {
                     excludedSessionId: '', capability: 'submitAgentInput',
                     title: t('sessionGettingStarted.title.selectSession'), allowNewSession: true,
-                }, undefined, (cursor, readSignal) => cursor === null ? Promise.resolve(first) : readPage(cursor, readSignal));
+                }, undefined, {
+                    serverId: reader.serverId,
+                    read: (cursor, readSignal) => cursor === null ? Promise.resolve(first) : reader.read(cursor, readSignal),
+                });
                 const close = lifetime.onRetire(picker.close);
                 try {
                     const selection = await picker.result;

@@ -7,6 +7,7 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { collapsedGroupsState } from '@/sync/domains/state/disclosureUiState';
+import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
 import { storage } from '@/sync/domains/state/storageStore';
 
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
@@ -14,6 +15,8 @@ import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session
 import type { SessionFolderListItem } from '@/sync/domains/session/folders/types';
 import { projectSessionsLibraryRows, useSessionsLibraryRows } from '../library/sessionsLibraryRows';
 
+import { filterCollapsedSessionListItems } from './filterCollapsedSessionListItems';
+import { useSessionListPresentedSelection } from './useSessionListPresentedSelection';
 import { useSessionListBranches } from './useSessionListBranches';
 
 vi.mock('react-native', async () =>
@@ -35,6 +38,44 @@ function item(serverId: string, sessionId: string, parent?: SessionItem): Sessio
 }
 
 describe('shared Session branch disclosure', () => {
+    it('shows eleven workflow steps only on request and keeps the Run choice when the list reopens', async () => {
+        const run = { type: 'workflow_run', serverId: 'home-a', runId: 'run' } as const;
+        const accounts = new Map([[run.serverId, 'account-a']]);
+        const steps = Array.from({ length: 11 }, (_, i) => ({
+            type: 'session' as const, serverId: run.serverId, sessionId: `step-${i}`,
+        }));
+        const items = nestSessionListReports([run, ...steps], () => ({ origin: { kind: 'run_step', runId: run.runId } }));
+        const key = buildSessionListIndexNodeId(run);
+        const opened = { sessionId: steps[0]!.sessionId, serverId: run.serverId };
+        let current: ReturnType<typeof useSessionListBranches>;
+        let selection: ReturnType<typeof useSessionListPresentedSelection>;
+        function Presenter() {
+            const branches = useSessionListBranches(items, accounts);
+            const shown = React.useMemo(() => filterCollapsedSessionListItems(items, branches.collapsed), [branches.collapsed]);
+            const presented = useSessionListPresentedSelection(opened, shown, items);
+            React.useLayoutEffect(() => { current = branches; selection = presented; }, [branches, presented]);
+            return null;
+        }
+        const shown = () => filterCollapsedSessionListItems(items, current.collapsed);
+        const first = await renderScreen(<Presenter />);
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key]);
+        expect(selection!).toMatchObject({ workflowRunNodeId: key, sessionId: null });
+        await act(async () => current.onOpenChange(key, true));
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key, ...steps.map(buildSessionListIndexNodeId)]);
+        expect(selection!).toMatchObject(opened);
+        await first.unmount();
+
+        const reopened = await renderScreen(<Presenter />);
+        expect(shown()).toHaveLength(12);
+        await act(async () => current.onOpenChange(key, false));
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key]);
+        await reopened.unmount();
+        const closed = await renderScreen(<Presenter />);
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key]);
+        expect(selection!).toMatchObject({ workflowRunNodeId: key, sessionId: null });
+        await closed.unmount();
+    });
+
     it('retains the Library branch result across a leaf activity update and publishes a new parent edge', async () => {
         const serverId = 'home-a';
         const lead = item(serverId, 'lead');
@@ -94,27 +135,36 @@ describe('shared Session branch disclosure', () => {
         expect(views.get(false)!.collapsed[folder.groupKey]).toBe(true);
     });
 
-    it('opens the displayed Folder and lead after another report needs attention, with two changed device keys', async () => {
+    it.each(['library', 'sidebar'] as const)('opens the folded Folder path on a new ask in the %s and respects a later fold', async presenter => {
         const serverId = 'home-a';
         const lead = item(serverId, 'lead');
-        const report = item(serverId, 'report', lead);
+        const report = { ...item(serverId, 'report', lead), reportsDepth: 1 };
         const root = { id: 'release', serverId, workspace: null, parentId: null,
             name: 'Release', createdAt: 1, updatedAt: 1 } satisfies SessionFolderListItem;
         const folder = { ...root, id: 'deploy', parentId: root.id, name: 'Deploy' };
+        const unrelated = { ...folder, id: 'unrelated', name: 'Unrelated' };
         const folders = applySessionFolderTreeToSessionListIndex({
-            source: [lead, report], folders: { v: 1, folders: [root, folder] },
-            assignmentsBySessionKey: { [buildSessionFolderAssignmentKey(serverId, lead.sessionId)]: folder.id },
+            source: [lead, report], folders: { v: 1, folders: [root, folder, unrelated] },
+            assignmentsBySessionKey: {
+                [buildSessionFolderAssignmentKey(serverId, lead.sessionId)]: folder.id,
+                [buildSessionFolderAssignmentKey(serverId, report.sessionId)]: folder.id,
+            },
             collapsedGroupKeys: {},
         });
         const projection = projectSessionsLibraryRows(folders.items, () => null, false,
             { projectHeaderViewModelByGroupKey: new Map(), projectDisplayByKey: new Map() }, folders, true);
         const leadKey = buildSessionListIndexNodeId(lead);
-        const parentKey = projection.rowsByKey.get(leadKey)?.parentKey;
-        if (!parentKey) throw new Error('Expected the projected lead inside Deploy');
+        const folderKey = (folderId: string) => {
+            const header = folders.items.find(item => item.type === 'header' && item.folderId === folderId);
+            if (!header?.groupKey) throw new Error(`Expected the projected Folder ${folderId}`);
+            return presenter === 'library' ? buildSessionListIndexNodeId(header) : header.groupKey;
+        };
+        const path = [...(presenter === 'sidebar' ? [folderKey(root.id)] : []), folderKey(folder.id), leadKey];
+        const unrelatedKey = folderKey(unrelated.id);
         const accounts = new Map([[serverId, 'account-a']]);
         let current: ReturnType<typeof useSessionListBranches>;
         function Presenter() {
-            const branches = useSessionListBranches(folders.items, accounts, projection.parentKeysByRow);
+            const branches = useSessionListBranches(folders.items, accounts, presenter === 'library' ? projection.parentKeysByRow : undefined);
             React.useLayoutEffect(() => { current = branches; }, [branches]);
             return null;
         }
@@ -126,23 +176,28 @@ describe('shared Session branch disclosure', () => {
         publishAttention(1);
         const screen = await renderScreen(<Presenter />);
         await act(async () => {
-            current.onOpenChange(parentKey, false);
-            current.onOpenChange(leadKey, false);
+            for (const key of [...path, unrelatedKey]) current.onOpenChange(key, false);
         });
-        expect(current!.open.has(parentKey)).toBe(false);
-        expect(current!.open.has(leadKey)).toBe(false);
+        for (const key of [...path, unrelatedKey]) expect(current!.open.has(key)).toBe(false);
 
         const previous = collapsedGroupsState.readAll();
         const commits: string[] = [];
         const stops = Object.keys(previous).map(key => collapsedGroupsState.subscribeKey(key, () => commits.push(key)));
         try {
             await act(async () => { publishAttention(2); });
-            expect(current!.open.has(leadKey)).toBe(true);
-            expect(current!.open.has(parentKey)).toBe(true);
-            expect(commits.sort()).toEqual(Object.keys(previous).filter(key => previous[key] === true).sort());
-            expect(commits).toHaveLength(2);
+            for (const key of path) expect(current!.open.has(key), key).toBe(true);
+            expect(current!.open.has(unrelatedKey)).toBe(false);
+            expect(commits.sort()).toEqual(path.map(key => current!.storageKey(key)).sort());
+            expect(commits).toHaveLength(path.length);
+            if (presenter === 'sidebar') {
+                expect(filterCollapsedSessionListItems(folders.items, current!.collapsed))
+                    .toContainEqual(expect.objectContaining({ type: 'session', sessionId: report.sessionId }));
+            }
+            await act(async () => current.onOpenChange(path[0]!, false));
+            commits.length = 0;
             await act(async () => { publishAttention(2); });
-            expect(commits).toHaveLength(2);
+            expect(current!.open.has(path[0]!)).toBe(false);
+            expect(commits).toEqual([]);
         } finally {
             stops.forEach(stop => stop());
             await screen.unmount();

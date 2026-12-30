@@ -1,11 +1,11 @@
 import Fastify from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { createActionExecutor, normalizeActionsSettingsV1, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 
 import type { Fastify as AppFastify } from "@/app/api/types";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
@@ -264,6 +264,114 @@ describe("Remote MCP & headless admission SQL cost contracts (SQLite integration
         } finally {
             await app.close();
         }
+    });
+
+    it("consults saved read choices on an online own Machine for consented Full access", async () => {
+        const executor = createActionExecutor({});
+        const settings = normalizeActionsSettingsV1({
+            v: 1,
+            actions: { "workflow.starters.list": { disabledSurfaces: ["mcp"] } },
+        });
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async ({ actionId, envelope, principal }) => {
+            if (envelope.v !== 1 || !("grant" in principal)
+                || (actionId !== "workflow.starters.list" && actionId !== "workflow.starters.resolve")) {
+                throw new Error("Expected an MCP workflow starter read on the Machine");
+            }
+            const execution = await executor.execute(actionId, envelope.input, {
+                surface: "mcp",
+                authority: principal.authority,
+                externalActionCredential: principal,
+                actionsSettings: settings,
+            });
+            return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId: envelope.requestId, execution,
+            }) };
+        });
+        const app = createMcpTestApp(dispatch);
+        try {
+            const { accountId } = await createRotatedE2eeAccount({ seed: 73 });
+            await db.account.update({ where: { id: accountId }, data: { settings: "opaque-e2ee-settings" } });
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId, installationId: randomUUID(), metadata: "opaque", active: true,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            } });
+            const full = await mintOAuthToken(app, accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
+            const withoutConsent = await mintOAuthToken(app, accountId, API_TOKEN_FULL_GRANT_V1);
+            const limited = await mintOAuthToken(app, accountId, ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["workflow.starters.list"] },
+            }), "via_home");
+            const call = async (token: string, actionId: string, input: object) => {
+                const response = await app.inject(remoteMcpTestRequest({
+                    method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                        params: { name: "action_execute", arguments: { actionId, input } } },
+                }));
+                expect(response.statusCode, response.body).toBe(200);
+                const { result } = response.json();
+                return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+            };
+            const list = (token: string) => call(token, "workflow.starters.list", { query: "ask-once", limit: 1 });
+            const resolve = (token: string) => call(token, "workflow.starters.resolve", { key: "ask-once" });
+
+            const homeList = await list(withoutConsent);
+            expect(homeList).toMatchObject({ isError: undefined, payload: { examples: [{ key: "ask-once" }] } });
+            expect(await list(limited)).toEqual(homeList);
+            expect(await resolve(limited)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            const homeResolve = await resolve(withoutConsent);
+            expect(homeResolve).toMatchObject({ isError: undefined, payload: { status: "ready", example: { key: "ask-once" } } });
+            expect(dispatch).not.toHaveBeenCalled();
+
+            expect.soft(await list(full)).toMatchObject({ isError: true, payload: { errorCode: "action_disabled" } });
+            const online = await captureSql(() => resolve(full));
+            expect.soft(online.result).toEqual(homeResolve);
+            expect.soft(dispatch).toHaveBeenCalledTimes(2);
+            expect.soft(online.statements.filter(sql => sql.includes("encryptedSettings"))).toHaveLength(1);
+            expect.soft(online.statements.filter(isMachineSelectSql)).toHaveLength(1);
+
+            dispatch.mockClear();
+            dispatch.mockResolvedValueOnce({ kind: "placement_error", code: "target_unavailable" });
+            expect(await resolve(full)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(dispatch).toHaveBeenCalledOnce();
+
+            dispatch.mockClear();
+            expect(await call(full, "action.spec.get", { id: "workflow.starters.list" }))
+                .toEqual(await call(withoutConsent, "action.spec.get", { id: "workflow.starters.list" }));
+            await db.account.update({ where: { id: accountId }, data: { settings: null } });
+            expect(await list(full)).toEqual(homeList);
+            expect(dispatch).not.toHaveBeenCalled();
+
+            await db.account.update({ where: { id: accountId }, data: { settings: "opaque-e2ee-settings" } });
+            const plain = await db.account.create({ data: { encryptionMode: "plain" } });
+            const plainToken = await mintOAuthToken(app, plain.id, API_TOKEN_FULL_GRANT_V1);
+            expect(await list(plainToken)).toEqual(homeList);
+
+            await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+            expect(await list(full)).toEqual(homeList);
+            expect(dispatch).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reads the Account once when a person's own Machine takes a change Home can't ask about", async () => {
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async (request) => ({ kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
+            v: 1, actionId: request.actionId, requestId: request.envelope.requestId, execution: { ok: true, result: {} } }) }));
+        const app = createMcpTestApp(dispatch);
+        try {
+            const { accountId } = await createRotatedE2eeAccount({ seed: 72 });
+            await db.account.update({ where: { id: accountId }, data: { settings: "opaque-e2ee-settings" } });
+            await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: "opaque", active: true,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+            const token = await mintOAuthToken(app, accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
+            const { result, statements } = await captureSql(() => app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "action_execute",
+                    arguments: { actionId: "follow.preferences.set", input: { assigned: true, direct: true, team: false, group: false } } } } })));
+            expect.soft(result.json().result.isError, result.body).toBeUndefined();
+            expect.soft(dispatch).toHaveBeenCalledOnce();
+            expect.soft(statements.filter(sql => sql.includes("encryptedSettings"))).toHaveLength(1);
+        } finally { await app.close(); }
     });
 
     it("guards Account.settings behind plain-only SQL CASE in admitHeadlessAction while preserving Plain policy enforcement", async () => {

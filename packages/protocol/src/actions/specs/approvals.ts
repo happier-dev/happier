@@ -48,6 +48,8 @@ export const ApprovalRequestDecideInputSchema = lazyZodSchema(() => z.strictObje
   /** Exact Bot Session carrying the authenticated requester decision, not an execution target. */
   sessionId: z.optional(z.string().check(z.minLength(1))),
   decision: z.enum(['approve', 'reject', 'cancel']),
+  /** Withdraw an unanswered request without stopping a recorded approval. */
+  cancelIfOpen: z.optional(z.literal(true)),
   /** Reduced input admitted by the requested Action's narrowing declaration. */
   narrowedInput: z.optional(StrictJsonValueSchema),
   /** Explicit answer for one selected trigger; approving the Action does not grant consent. */
@@ -66,6 +68,8 @@ export const ApprovalRequestDecideInputSchema = lazyZodSchema(() => z.strictObje
 }).check(z.refine(value => value.triggerConsent === undefined
   || value.decision === 'approve' && value.narrowedInput === undefined, {
   message: 'Trigger consent requires an approve decision without narrowed input', path: ['triggerConsent'],
+})).check(z.refine(value => value.cancelIfOpen === undefined || value.decision === 'cancel', {
+  message: 'Open-only cancellation requires a cancel decision', path: ['cancelIfOpen'],
 })));
 
 function createApprovalRequestActionSpecs(): readonly [

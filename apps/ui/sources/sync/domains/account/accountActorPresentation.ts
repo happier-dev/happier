@@ -24,6 +24,12 @@ export function resolveAccountActorName(actor: Pick<TranscriptAccountActor, 'pro
     return localizeAccountActorLabel(classifyAccountActorLabelV1(actor, isSelf));
 }
 
+/** The name to write into something others or agents will read, where "You" would be somebody else; null without one. */
+export function resolveAccountActorWrittenName(actor: Pick<TranscriptAccountActor, 'profile' | 'accessibility'>): string | null {
+    const classification = classifyAccountActorLabelV1(actor, false);
+    return classification.kind === 'profile' ? classification.label : null;
+}
+
 /** Shared Account byline facts; neither a profile lookup nor an access decision. */
 export function resolveAccountActorPresentation(actor: TranscriptAccountActor, viewerScope: ServerAccountScope | null) {
     const isSelf = areServerAccountScopesEqual(actor, viewerScope);

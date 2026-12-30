@@ -92,7 +92,7 @@ export async function validateNotificationChannelReferenceCensusInTx(tx: Tx, inp
 }
 
 type MutationInput = NotificationChannelCatalogMutationV1 & Readonly<{
-  accountId: string; authentication?: TeamOperationAuthenticationContext;
+  accountId: string; authentication?: TeamOperationAuthenticationContext; homeEnv?: NodeJS.ProcessEnv;
 }>;
 type MutationResponse = z.infer<typeof NotificationChannelCatalogMutationResponseV1Schema>;
 type MutationSuccess = Extract<MutationResponse, { status: 'updated' }>;
@@ -107,7 +107,7 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
     ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
     ...(input.settingsMutation === undefined ? {} : { settingsMutation: input.settingsMutation }),
     savedSecretRevisions: input.savedSecretRevisions });
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettingsVersion: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   if (mutation.expectedRevision === 'absent' && fence.account.settingsVersion !== mutation.sourceSettingsVersion)
@@ -141,7 +141,7 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
   if (result.status !== 'updated' || !mutation.settingsMutation) return result;
   const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
     authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
-    expectedVersion: mutation.settingsMutation.expectedSettingsVersion,
+    expectedVersion: mutation.settingsMutation.expectedSettingsVersion, homeEnv: input.homeEnv,
     next: { kind: 'v2', content: mutation.settingsMutation.content, remoteAlertPolicy: mutation.settingsMutation.remoteAlertPolicy } });
   if (settings.status !== 'success') throw new NotificationChannelCatalogPairedMutationRejected(settings.status === 'version_mismatch'
     ? { status: 'settings-conflict', revision: settings.currentVersion } : { status: 'invalid-stored-content' });

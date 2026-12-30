@@ -138,7 +138,6 @@ function createFillHarness(params: Readonly<{
         attemptEntryRestoreRef: { current: () => {} },
         closeEntryViewportOwnership: vi.fn(),
         committedMessagesCount: 5,
-        composerInsetHeightRef: { current: 0 },
         currentSessionIdRef: { current: 's1' },
         decomposedItems: items,
         displayItemsLength: 1,
@@ -148,6 +147,7 @@ function createFillHarness(params: Readonly<{
         executeViewportCommand: vi.fn(() => true),
         firstListPaintObservedRef: { current: true },
         hasNativeContentMeasurementForCurrentSession: vi.fn(() => true),
+        hasMoreOlderRef: { current: true },
         initialFillAbortRef: { current: null },
         invalidateViewportAnchorCapture: vi.fn(),
         isLoaded: true,
@@ -480,6 +480,76 @@ describe('useTranscriptEntryHost initial fill sufficiency (S-L/S-M)', () => {
             expect(harness.loadOlder).toHaveBeenCalledTimes(2);
         }, { timeout: 5000 });
         expect(harness.isViewportNearOlderEdge()).toBe(false);
+    });
+
+    it('refills a native transcript that stops filling the viewport after its open settled', async () => {
+        // The first native height is an estimate: 900px reads as sufficient, so the open settles
+        // without loading. The rows then measure 300px, where nothing scrolls.
+        const harness = createFillHarness({
+            layoutHeightPx: 600,
+            initialContentHeightPx: 900,
+            contentGrowthPerLoadPx: [250, 250, 250],
+            loadDurationMs: 100,
+        });
+        const hook = await renderHook(
+            (deps: EntryHostDeps) => useTranscriptEntryHost(deps),
+            { wrapper: TranscriptHostTestProvider, initialProps: harness.deps },
+        );
+        expect(harness.sessionOpenLatch.initialFillStatus()).toBe('done');
+        expect(harness.loadOlder).not.toHaveBeenCalled();
+
+        harness.listContentHeightRef.current = 300;
+        await hook.rerender({ ...harness.deps, listContentHeight: 300 });
+
+        await vi.waitFor(() => {
+            expect(harness.isScrollable()).toBe(true);
+        });
+        expect(harness.loadOlder).toHaveBeenCalledTimes(2);
+        expect(harness.sessionOpenLatch.hasAutoExpandedToolCallsGroups('s1')).toBe(true);
+        expect(harness.loadOlder).toHaveBeenCalledWith({ preservePrependViewport: true, showLoadingIndicator: false });
+    });
+
+    it('leaves an exhausted native pager alone after the viewport grows', async () => {
+        const harness = createFillHarness({
+            layoutHeightPx: 600, initialContentHeightPx: 900, contentGrowthPerLoadPx: [], loadDurationMs: 100,
+        });
+        const hook = await renderHook(
+            (deps: EntryHostDeps) => useTranscriptEntryHost(deps),
+            { wrapper: TranscriptHostTestProvider, initialProps: harness.deps },
+        );
+        harness.deps.listLayoutHeightRef.current = 1000;
+        await hook.rerender({ ...harness.deps, listLayoutHeight: 1000, hasMoreOlderRef: { current: false } });
+        expect(harness.loadOlder).not.toHaveBeenCalled();
+    });
+
+    it.each(['ios', 'web'] as const)('stops the post-settle fill when a target window takes over mid-fill (%s)', async (platformOS) => {
+        Object.defineProperty(Platform, 'OS', { value: platformOS, configurable: true });
+        const harness = createFillHarness({
+            layoutHeightPx: 600,
+            initialContentHeightPx: platformOS === 'ios' ? 900 : 200,
+            contentGrowthPerLoadPx: [50, 50, 50, 50],
+            loadDurationMs: 100,
+        });
+        const loadPage = harness.loadOlder.getMockImplementation()!;
+        harness.loadOlder.mockImplementation(async (options) => {
+            // The reader jumps while the first page is loading.
+            harness.deps.activeTargetWindowTargetRef.current = { kind: 'seq', seq: 1 };
+            return loadPage(options);
+        });
+        const hook = await renderHook(
+            (deps: EntryHostDeps) => useTranscriptEntryHost(deps),
+            { wrapper: TranscriptHostTestProvider, initialProps: harness.deps },
+        );
+        if (platformOS === 'ios') {
+            harness.listContentHeightRef.current = 300;
+            await hook.rerender({ ...harness.deps, listContentHeight: 300 });
+        }
+        await vi.waitFor(() => {
+            expect(harness.loadOlder).toHaveBeenCalled();
+        });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(harness.loadOlder).toHaveBeenCalledTimes(1);
     });
 
     it('keeps filling through raw-only (sidechain) pages until displayable content is sufficient', async () => {

@@ -7,6 +7,8 @@ import {
 } from '@happier-dev/protocol/spawnSession';
 import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 
+import { t } from '@/text';
+
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -101,6 +103,6 @@ export function normalizeSpawnSessionResult(value: unknown): SpawnSessionResult 
     return {
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-        errorMessage: 'Unknown spawn result type',
+        errorMessage: t('toolView.pending.unknownDescription'),
     };
 }

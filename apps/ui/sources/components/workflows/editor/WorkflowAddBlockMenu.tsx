@@ -5,8 +5,12 @@ import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environmen
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowBlockKind, WorkflowLeafBlockSeed } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowStarterExampleSelection } from '@happier-dev/protocol/workflows/builtins/examples';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
+import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
 import { WorkflowExamplesPopover } from '../library/WorkflowExamplesPopover';
 
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
@@ -32,11 +36,16 @@ import { ACTION_SETTINGS_FAMILY_ORDER, ACTION_SETTINGS_FAMILY_TITLE_KEYS, resolv
     type ActionSettingsFamily } from '@/components/settings/actions/actionSettingsFamily';
 import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 
+/** The checkout a suite is a file of; `workflow` is its own file, once it has one. */
+export type WorkflowAddTestRepository = Readonly<{ project: WorkflowProjectTargetV1; accountLifetime: ServerAccountScopeLifetime; workflow?: string }>;
+
 /** What the Add menu asks its list to insert: a structure or Agent step by kind, a step-kind seed, or Check-first sugar. */
 export type WorkflowAddBlockRequest =
     | Readonly<{ kind: WorkflowBlockKind }>
     | Readonly<{ kind: 'check_first' }>
-    | WorkflowLeafBlockSeed;
+    | WorkflowLeafBlockSeed
+    /** A test joins its suite under the name it was picked by. */
+    | Readonly<{ kind: 'workflow'; workflowRef: string; name: string }>;
 
 /**
  * One contextual Add control per block-list scope (04 §4.3, 07 S9): the step
@@ -61,14 +70,21 @@ export function WorkflowAddBlockMenu(props: Readonly<{
      * place to add is drawn by the map, so this is its "+ Add" in words alone.
      */
     variant?: 'row' | 'inserter' | 'connection' | 'place';
+    /** `connection` only: it stands on a failure path's rose line. */
+    onFailurePath?: boolean;
     revealed?: boolean;
     /** `row` only: the host's own bar holds Add (a phone), so this row offers only Start from an example. */
     examplesOnly?: boolean;
     /**
      * `verb`: what a one-step sentence does (D10 "Automate this…"): Run a command, Send a message to a session,
      * Start a session, then Another step › with every workflow step Action. The host replaces its one step.
+     * `test`: a suite's "Add tests…": the person's saved tests, then their other workflows. It stays open, so several
+     * can be added in one go; the ones in `includedRefs` carry a check.
      */
-    purpose?: 'add' | 'verb';
+    purpose?: 'add' | 'verb' | 'test';
+    includedRefs?: ReadonlySet<string>;
+    /** `test`: the checkout the suite is a file of, whose other files are offered first. */
+    repository?: WorkflowAddTestRepository;
     /** A host that draws its own Add (the Sentence view's "Add another step" chip); the menu stays this one. */
     renderTrigger?: (trigger: Readonly<{ open: boolean; toggle: () => void; anchorRef: React.RefObject<View | null> }>) => React.ReactNode;
     testID?: string;
@@ -92,6 +108,8 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         onAdd={props.onAdd}
                         onClose={close}
                         {...(props.purpose === undefined ? {} : { purpose: props.purpose })}
+                        {...(props.includedRefs === undefined ? {} : { includedRefs: props.includedRefs })}
+                        {...(props.repository === undefined ? {} : { repository: props.repository })}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
                     />
@@ -113,12 +131,14 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                     expanded={open}
                     hasPopup="menu"
                     style={(state) => [place ? workflowEditorStyles.placeAdd : workflowEditorStyles.connectionAdd,
+                        !place && props.onFailurePath ? workflowEditorStyles.connectionAddFailure : null,
                         !place && (open || state.hovered) ? workflowEditorStyles.connectionTarget : null,
                         state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                 >
-                    <Icon name="plus" size={place ? ICON_SIZE.xs : ICON_SIZE.xxs} color={theme.colors.text.secondary} />
-                    {place ? <Text style={workflowEditorStyles.placeAddLabel}>{t('workflows.editor.add')}</Text> : null}
+                    <Icon name="plus" size={place ? ICON_SIZE.xs : ICON_SIZE.xxs}
+                        color={!place && props.onFailurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />
+                    {place ? <Text style={workflowEditorStyles.placeAddLabel}>{t('workflows.page.blocks.paletteTitle')}</Text> : null}
                 </HappierPressable>
                 {open ? (
                     <WorkflowAddBlockMenuPopover
@@ -217,12 +237,19 @@ export function WorkflowAddBlockMenu(props: Readonly<{
 }
 
 /** The root consumes Action presets. Workflow choices are read when their step or root search needs them. */
+/** The palette's rows lead with their name in the heavier weight, their description quiet under it (lab canvas-palette). */
+const namedOptions = (options: readonly SelectionListOption[]): readonly SelectionListOption[] => options.map((option) => ({
+    ...option, labelContent: () => <Text numberOfLines={1} style={workflowEditorStyles.paletteName}>{option.label}</Text>,
+}));
+
 function WorkflowAddBlockMenuPopover(props: Readonly<{
     composerScope?: AuthoringComposerScope;
     anchorRef: React.RefObject<View | null>;
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onClose: () => void;
-    purpose?: 'add' | 'verb';
+    purpose?: 'add' | 'verb' | 'test';
+    includedRefs?: ReadonlySet<string>;
+    repository?: WorkflowAddTestRepository;
     currentWorkflowRef?: string | null;
     testID?: string;
 }>): React.ReactElement {
@@ -235,13 +262,17 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
     }, []);
     const onChangeInputValue = React.useCallback((input: string) => setSearching(input.trim().length > 0), []);
     const searchingRoot = activeStepId === 'add-root' && searching;
-    const library = useWorkflowReferenceLibrary({ enabled: activeStepId === 'add-workflow' || searchingRoot });
+    const library = useWorkflowReferenceLibrary({ enabled: props.purpose === 'test' || activeStepId === 'add-workflow' || searchingRoot });
     const libraryOptions = library.options;
+    const files = useRepositoryWorkflowCatalog(props.repository?.project, props.repository?.accountLifetime, props.purpose === 'test');
+    const fileOptions = React.useMemo(() => files.rows.map((row): WorkflowReferenceOption => ({ ref: row.workflow, title: row.displayTitle,
+        ...(row.status !== 'available' ? { unavailableReason: repositoryWorkflowStatus(row) ?? t('common.unavailable') }
+            : row.purpose === undefined ? {} : { purpose: row.purpose }) })), [files.rows]);
     const catalog = useWorkflowActionCatalog(props.composerScope);
     const { onAdd, onClose } = props;
     const rootStep = React.useMemo((): SelectionListStep => {
         const add = (request: WorkflowAddBlockRequest) => () => {
-            onClose();
+            if (props.purpose !== 'test') onClose();
             onAdd(request);
         };
         const optionId = (suffix: string) => (props.testID === undefined ? suffix : `${props.testID}-${suffix}`);
@@ -259,15 +290,22 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 icon: () => option.icon === undefined
                     ? <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     : <WorkflowBuiltinMark icon={option.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                ...(props.includedRefs?.has(option.ref) ? { rightAccessory: <Icon name="check" size={ICON_SIZE.xs}
+                    color={theme.colors.text.secondary} accessibilityLabel={t('workflowSuites.page.inSuite')} /> } : {}),
                 ...(option.unavailableReason !== undefined ? { subtitle: option.unavailableReason, disabled: true } : self
                     ? { subtitle: t('workflows.page.blocks.selfRef', { workflow: option.title }), disabled: true }
                     : {}),
                 onSelect: () => {
                     if (self || option.unavailableReason !== undefined) return;
-                    add({ kind: 'workflow', workflowRef: option.ref })();
+                    add(props.purpose === 'test' ? { kind: 'workflow', workflowRef: option.ref, name: option.title } : { kind: 'workflow', workflowRef: option.ref })();
                 },
             };
         };
+        const libraryAction = library.status === 'failed'
+            ? { testID: optionId('workflow-retry'), label: t('common.retry'), onPress: library.retry }
+            : library.hasMore && !library.loadingMore
+                ? { testID: optionId('workflow-more'), label: t(library.loadMoreFailed ? 'common.retry' : 'common.more'), onPress: library.loadMore }
+                : undefined;
         const workflowsStep: SelectionListStep = {
             id: 'add-workflow',
             title: t('workflows.page.blocks.menuRun'),
@@ -280,21 +318,43 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     title: t('workflows.page.blocks.builtin'),
                     options: listBuiltinWorkflowReferenceOptions().map(workflowOption),
                 },
-                ...(libraryOptions.length === 0 ? [] : [{
+                ...(libraryOptions.length > 0 || libraryAction !== undefined || library.loadingMore ? [{
                     kind: 'static' as const,
                     id: 'library',
                     title: t('workflows.page.blocks.libraryGroup'),
+                    ...(libraryAction === undefined ? {} : { action: libraryAction }),
+                    ...(library.status === 'failed' ? { resultHint: library.failure?.title ?? t('workflows.loadFailedTitle') } : {}),
+                    ...(library.loadingMore ? { note: t('common.loading') } : {}),
                     options: libraryOptions.map(workflowOption),
-                }]),
-                ...(library.hasMore ? [{ kind: 'static' as const, id: 'more-workflows', options: [{
-                    id: optionId('workflow-more'), label: t(library.loadingMore ? 'common.loading' : 'common.more'),
-                    disabled: library.loadingMore, onSelect: library.loadMore,
-                }] }] : []),
-                ...(library.status === 'failed' ? [{ kind: 'static' as const, id: 'retry-workflows', options: [{
-                    id: optionId('workflow-retry'), label: t('common.retry'), onSelect: library.retry,
-                }] }] : []),
+                }] : []),
             ],
         };
+        if (props.purpose === 'test') {
+            // A suite is no test of its own.
+            const offered = [...fileOptions, ...libraryOptions].filter((option) => option.ref !== (props.repository?.workflow ?? props.currentWorkflowRef));
+            const tests = offered.filter((option) => option.purpose === 'test');
+            const others = offered.filter((option) => option.purpose !== 'test');
+            const reading = library.status === 'loading' || library.loadingMore || files.loading;
+            const last = {
+                ...(libraryAction === undefined ? {} : { action: libraryAction }),
+                ...(library.status === 'failed' ? { resultHint: library.failure?.title ?? t('workflows.loadFailedTitle') } : {}),
+            };
+            return {
+                id: 'test-root',
+                title: t('workflowSuites.page.addTests'),
+                inputPlaceholder: t('common.search'),
+                emptyStateLabel: reading ? t('common.loading') : t('workflowSuites.page.noOtherTests'),
+                searchAcrossSections: true,
+                sections: [
+                    ...(files.failure === undefined ? [] : [{ kind: 'static' as const, id: 'files', title: t('workflows.destination.repository.title'), options: [],
+                        resultHint: t('workflows.loadFailedTitle'), action: { testID: optionId('files-retry'), label: t('common.retry'), onPress: files.retry } }]),
+                    ...(tests.length === 0 ? [] : [{ kind: 'static' as const, id: 'tests', title: t('workflowSuites.tests'),
+                        options: tests.map(workflowOption), ...(others.length === 0 ? last : {}) }]),
+                    ...(others.length === 0 && (tests.length > 0 || libraryAction === undefined) ? [] : [{ kind: 'static' as const, id: 'library',
+                        title: t('workflowSuites.page.otherWorkflows'), options: others.map(workflowOption), ...last }]),
+                ],
+            };
+        }
         const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => ({
             id: optionId(`action:${spec.id}`),
             label: spec.title,
@@ -420,7 +480,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     // The palette opens straight on its steps (lab workflow-canvas-v2-1205 canvas-palette): no heading.
                     kind: 'static',
                     id: 'kinds',
-                    options: [
+                    options: namedOptions([
                         { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'step' }) },
                         { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.code} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'code' }) },
                         { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.finish} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'finish' }) },
@@ -429,18 +489,18 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.noAgentTurn'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.action} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: actionsStep },
                         ...effectPresets,
                         { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.waitSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'wait' }) },
-                    ],
+                    ]),
                 },
                 {
                     kind: 'static',
                     id: 'structure',
                     title: t('workflows.actionTitles.structure'),
-                    options: [
+                    options: namedOptions([
                         { id: optionId('group'), label: t('workflows.editor.addGroup'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.group} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'group' }) },
                         { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.parallel} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'parallel' }) },
                         { id: optionId('loop'), label: t('workflows.editor.addLoop'), subtitle: t('workflows.page.blocks.loopSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'loop' }) },
                         { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },
-                    ],
+                    ]),
                 },
                 ...(searchingRoot ? [{
                     // Typing a workflow's name finds it here too, not only behind "Run a workflow ›" (DESIGN-9 N45).
@@ -450,8 +510,8 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 actionSearch(['webhooks.call', 'machines.command.run']),
             ],
         };
-    }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,
-        catalog.specs, catalog.phase, catalog.retry, onAdd, onClose, props.currentWorkflowRef, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
+    }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.loadMoreFailed, library.retry, library.status, library.failure,
+        catalog.specs, catalog.phase, catalog.retry, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
         <AgentInputSelectionListPopover
@@ -463,7 +523,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             optionPresentation="menu"
             // The editor's Add keeps one steady viewport across its submenus; the sentence's short verb list sizes
             // to its rows (lab builder:v:verbs) instead of hanging an empty box under four choices.
-            heightBehavior={props.purpose === 'verb' ? 'stabilizedContentHeight' : 'fixedToMaxHeight'}
+            heightBehavior={props.purpose === 'verb' || props.purpose === 'test' ? 'stabilizedContentHeight' : 'fixedToMaxHeight'}
             onSelect={() => {
                 // Each option's own `onSelect` is the action source and closes the menu.
             }}
@@ -472,7 +532,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             // The step palette is a narrow column beside the canvas card it inserts under (lab canvas-palette 340).
             maxWidthCap={340}
             // On a phone the palette is a bottom sheet under its title (lab canvas-palette 390).
-            accessibilityLabel={props.purpose === 'verb' ? t('workflows.sentence.verbs.title') : t('workflows.page.blocks.paletteTitle')}
+            accessibilityLabel={props.purpose === 'test' ? t('workflowSuites.page.addTests') : props.purpose === 'verb' ? t('workflows.sentence.verbs.title') : t('workflows.page.blocks.paletteTitle')}
             phonePresentation="sheet"
             {...(props.testID === undefined ? {} : { testID: `${props.testID}-menu` })}
         />

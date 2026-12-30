@@ -206,6 +206,24 @@ describe('useSessionBoardNoteEditor', () => {
         expect(noteBodyOf(actions.upserts[0]!.item)).toBe('new body');
     });
 
+    it('saves and reopens whitespace-only drafts as empty notes while preserving indentation in text', async () => {
+        const actions = recordingActions();
+        let draft = '    indented text\n';
+        const hook = await renderHook(() => useSessionBoardNoteEditor({
+            sessionId: 'session-1', itemId: 'item-1', expectedItemRevision: null,
+            initialTitle: 'Plan', initialBody: '', reachable: true, actions: actions.port,
+            placement: { tabId: 'overview', tabTitle: 'Overview', width: 'medium' },
+            flushBody: async () => draft,
+        }));
+
+        expect(await hook.getCurrent().save()).toBe(true);
+        expect(noteBodyOf(actions.upserts[0]!.item)).toBe(draft);
+
+        draft = ' \n\t\n';
+        expect(await hook.getCurrent().save()).toBe(true);
+        expect(noteBodyOf(actions.upserts[1]!.item)).toBe('');
+    });
+
     // The canonical declarative document bound refuses an oversized note. The
     // editor must say so and keep the draft, not sit in `saving` forever.
     it('refuses an oversized note before persistence and keeps the exact draft editable', async () => {
@@ -602,8 +620,12 @@ describe('useSessionBoardNoteEditor', () => {
             revision: 'item-1',
             item: existing,
         };
+        const created = createUnknownCreateRecovery(existing);
+        const recovery = { ...created, intent: {
+            sessionId: 'session-1', itemId: 'item-1', expectedItemRevision: 'item-1', item: existing,
+        } } as SessionBoardActionRecoveryEvidenceV1;
         const port: SessionBoardActionsPort = {
-            upsertItem: async () => ({ status: 'outcome_unknown', recovery: createUnknownCreateRecovery(existing) }),
+            upsertItem: async () => ({ status: 'outcome_unknown', recovery }),
             removeItem: async () => ({ status: 'refused', error: { error: 'session_board_invalid' } }),
             updateLayout: async () => ({ status: 'refused', error: { error: 'session_board_invalid' } }),
         };

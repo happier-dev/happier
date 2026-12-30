@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation, retainedBackupFromSummary } from './deploymentRestore';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { deploymentRestoreDatabaseUploadDestination, loadDeploymentRestoreChoices, deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation, retainedBackupFromSummary } from './deploymentRestore';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentBackupConfigurationV1Schema, DeploymentPreMigrationBackupV1Schema, DeploymentRestorePreparationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBackupInventoryResultV1Schema, type DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import { deploymentDataTargetOperands } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, deploymentDataTargetOperands } from '@happier-dev/deployments';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 it('retains the canonical SQLite destination and its service-owned path from restore preparation', () => {
   const native = DeploymentRestorePreparationV1Schema.parse({ prepared: {
@@ -113,6 +114,101 @@ it('offers the copy a deploy kept only while backups still go to the place it is
   expect(offered({ notNeeded: true })).toBe('a'.repeat(64));
 });
 
+describe('restore lookup from receipt history', () => {
+  it.each(['available', 'interrupted restore', 'history unavailable', 'receipt unavailable'] as const)(
+    'opens only matching receipts and keeps the ordinary list when %s', async availability => {
+      const fixture = createDeploymentEnvironmentDetailV1();
+      const saved = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+        destinationRef: { pluginId: 'example.storage', localId: 's3' }, occurrenceId: 's3', config: {},
+        credentialBindings: [], ownership: { environmentId: fixture.environment.id, prefix: '' },
+        retention: { kind: 'keepEverything' },
+        sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }] });
+      const detail = { ...fixture, content: { ...fixture.content, backup: saved }, runtimeTargetLink: fixture.targetLinks[0]!.targetLink };
+      const target = deploymentDataTargetOperands(detail);
+      if (!target) throw new Error('Expected the Environment data target');
+
+      const epoch = Date.parse('2026-12-24T09:00:00Z');
+      const attempts = Array.from({ length: 300 }, (_, index) => {
+        const requestedAtMs = epoch + (300 - index) * 1000;
+        return createDeploymentReceiptHeaderV1({ id: `attempt-${index}`, operation: index === 110 ? 'rollback' : 'deploy',
+          environmentId: target.environmentId, targetLinkId: target.targetLinkId,
+          requestedAtMs, startedAtMs: requestedAtMs + 100,
+          ...(index === 110 && availability === 'interrupted restore'
+            ? { state: 'running' as const, settledAtMs: undefined }
+            : { settledAtMs: requestedAtMs + 500 }) });
+      });
+      const matching = attempts[110]!;
+      const repositoryId = 'c'.repeat(64);
+      const snapshot = (id: string, time: number) => ({ snapshotId: id.repeat(64), treeId: 'd'.repeat(64), hostname: 'host',
+        time: new Date(time).toISOString(), paths: ['/db.dump'], tags: [] });
+      const safety = snapshot('a', matching.startedAtMs! + 150);
+      const foreign = snapshot('b', attempts[140]!.settledAtMs! + 1);
+      const ordinary = snapshot('f', matching.requestedAtMs);
+      const source = { kind: 'dump' as const, sourceId: 'database' };
+      const unknown = { kind: 'unknown' as const, reason: 'captureReceiptUnavailable' as const };
+      const inventory = DeploymentBackupInventoryResultV1Schema.parse({ kind: 'inventory',
+        environmentId: target.environmentId, configRevision: 1, repositoryId, snapshots: [
+          { snapshot: safety, source, verification: unknown },
+          { snapshot: foreign, source, verification: unknown },
+          { snapshot: ordinary, source, verification: { kind: 'verified', backupOperationId: 'backup-run', configRevision: 1 } },
+        ] });
+      const capture = DeploymentPreMigrationBackupV1Schema.parse({ sourceFormat: 'postgresCustom',
+        target: { service: 'postgres', adapter: 'postgres-v1', database: 'shop' }, configuration: saved,
+        repository: { repository: 's3:https://backup.test/copies' },
+        source: { ...source, schemaVersion: 1, environmentId: target.environmentId, configRevision: 1, repositoryId,
+          snapshot: safety, totalBytesProcessed: 1, totalFilesProcessed: 1, producerChecksumSha256: 'e'.repeat(64) } });
+      const base = createDeploymentReceiptDetailV1();
+      const { contentArtifactId } = matching;
+      if (!contentArtifactId) throw new Error('Expected the matching receipt to have content');
+      const receipt = createDeploymentReceiptDetailV1({ deployment: { ...matching, contentArtifactId },
+        content: { ...base.content, ownServer: { approvedInputBasis: {
+          v: 1, environmentId: target.environmentId, environmentRevision: 1, targetLinkId: target.targetLinkId,
+          targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
+          configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['postgres'], profiles: [],
+          members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [],
+        }, preMigrationBackup: capture } } });
+      const historyCursors: Array<string | undefined> = [];
+      const openedReceipts: string[] = [];
+      const unavailable = { ok: false, failure: { code: 'deployment_unavailable', retryable: true } } as const;
+      const controller = createDeploymentReadControllerV1({ scope: { serverId: 'home', accountId: 'account-owner' }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: detail }),
+        listHistory: async (_scope, _environment, query) => {
+          historyCursors.push(query.cursor);
+          if (availability === 'history unavailable') return unavailable;
+          const start = query.cursor ? attempts.findIndex(header => header.id === query.cursor) + 1 : 0;
+          const items = attempts.slice(start, start + 50);
+          // The normal history transport also opens each row's private receipt.
+          if (!query.headersOnly) openedReceipts.push(...items.map(header => header.id));
+          return { ok: true, value: { ok: true, items, nextCursor: start + items.length < attempts.length ? items.at(-1)!.id : null } };
+        },
+        readReceipt: async (_scope, _environment, id) => {
+          openedReceipts.push(id);
+          return id === matching.id && availability !== 'receipt unavailable' ? { ok: true, value: receipt } : unavailable;
+        },
+      } });
+      try {
+        const choices = await loadDeploymentRestoreChoices({ inventory, detail, controller, target, sourceIds: 'all',
+          deploymentId: 'serving', service: 'postgres', database: 'shop',
+          demand: { mounted: true, focused: true, visible: true }, signal: new AbortController().signal });
+        expect(choices.find(choice => choice.snapshotId === ordinary.snapshotId)?.restore?.operands.source)
+          .toEqual({ kind: 'repository', snapshotId: ordinary.snapshotId, backupOperationId: 'backup-run' });
+        expect(choices.find(choice => choice.snapshotId === foreign.snapshotId)?.restore).toBeNull();
+        const restored = choices.find(choice => choice.snapshotId === safety.snapshotId);
+        if (availability === 'available' || availability === 'interrupted restore') expect(restored).toMatchObject({ kind: 'beforeRestore', restore: { operands: {
+          deploymentId: matching.id, source: { kind: 'repository', snapshotId: safety.snapshotId },
+        } } });
+        else expect(restored?.restore).toBeNull();
+        expect(openedReceipts).toEqual(availability === 'history unavailable' ? [] : [matching.id]);
+        expect(historyCursors).toEqual(availability === 'history unavailable' ? [undefined]
+          : [undefined, 'attempt-49', 'attempt-99', 'attempt-149']);
+      } finally {
+        controller.retire();
+      }
+    },
+  );
+});
+
 describe('last backup known before the inventory answers', () => {
   const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: createDeploymentTargetLinkHeaderV1() };
   const target = deploymentDataTargetOperands(detail)!;
@@ -210,5 +306,26 @@ describe('database backup capture choices', () => {
     expect(selected?.restore).toEqual(listedRetained.restore);
     expect(selected?.copyFrom?.backupOperationId).toBe('exact-source-run');
     expect(selected?.copyFrom?.deploymentId).toBe('current-deploy');
+
+    // The repository alone cannot prove the newer safety point, but its own receipt can.
+    const rollbackSnapshot = 'b'.repeat(64);
+    const rollbackChoice = { ...retainedChoice, snapshotId: rollbackSnapshot,
+      restore: { backup: { ...backup, deploymentId: 'data-rollback', restoreBackupId: rollbackSnapshot },
+        operands: { ...target, deploymentId: 'data-rollback',
+          source: { kind: 'repository' as const, snapshotId: rollbackSnapshot } } } };
+    const safetyPoints = deploymentBackupCaptureChoices({ inventory, target, deploymentId: 'current-deploy',
+      sourceIds: ['shop'], service: 'postgres', database: 'shop', retainedChoice: listedRetained,
+      receiptChoices: [rollbackChoice] });
+    expect(safetyPoints.find(choice => choice.snapshotId === rollbackSnapshot)?.restore).toEqual(rollbackChoice.restore);
+    expect(safetyPoints.find(choice => choice.snapshotId === rollbackSnapshot)?.copyFrom).toBeNull();
   });
+});
+
+
+it('offers a file target for PostgreSQL and SQLite without offering MongoDB file restore', () => {
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'postgres', null)).toEqual({ kind: 'database', service: 'db' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null, { adapter: 'sqlite-v1', path: '/data/app.sqlite' }))
+        .toEqual({ kind: 'database', service: 'db', databasePath: '/data/app.sqlite' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null)).toBeNull();
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'mongo', null)).toBeNull();
 });

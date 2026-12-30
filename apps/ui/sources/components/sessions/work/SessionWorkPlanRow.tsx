@@ -7,7 +7,7 @@ import {
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
   promptStackEntryHref,
-  usePromptStackEntryPresentations,
+  isPromptStackEntryUnavailable, usePromptStackEntryPresentations,
 } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { Item } from '@/components/ui/lists/Item';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -70,7 +70,7 @@ function PlanRow(props: Readonly<{ entryJson: string; serverId: string }>) {
   const href = promptStackEntryHref(entry, presentation.kind, props.serverId);
   const title =
     presentation.title ??
-    (status === 'unavailable'
+    (isPromptStackEntryUnavailable(status)
       ? t('common.unavailable')
       : t('promptLibrary.untitledPrompt'));
   const detail = updatedAt

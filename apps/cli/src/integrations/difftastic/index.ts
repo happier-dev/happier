@@ -65,12 +65,14 @@ export async function run(args: string[], options?: DifftasticOptions): Promise<
         let stdout = '';
         let stderr = '';
 
-        child.stdout.on('data', (data) => {
-            stdout += data.toString();
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (data: string) => {
+            stdout += data;
         });
 
-        child.stderr.on('data', (data) => {
-            stderr += data.toString();
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (data: string) => {
+            stderr += data;
         });
 
         const onAbort = () => {

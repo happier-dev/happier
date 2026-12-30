@@ -5,7 +5,10 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { teamProjectSourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createProjectSetupReviewFixture } from '@/dev/testkit/fixtures/projectSetupReview';
 import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { act } from 'react-test-renderer';
+import { createActionOperationSelectors, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { createActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -81,10 +84,10 @@ function view(overrides: Partial<ViewProps>): React.ReactElement {
   const props: ViewProps = {
     header: null,
     teamName: 'Acme',
+    homeServerId: 'server-1',
     selection: createMachineAdministrationTargetSelectionFixture(),
     machineId: 'devbox',
     machineLabel: 'devbox',
-    homeDir: '/home/mara',
     run: { kind: 'idle' },
     canRun: false,
     onRun: vi.fn(),
@@ -138,6 +141,46 @@ it('keeps Before you start on a held review, points to that review from the rail
     expect(
       screen.findByTestId(`team-setup-repository-include:${api.id}`),
     ).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('releases the setup controls when the Machine confirms the blocking review is gone', async () => {
+  const store = createActionOperationStore();
+  const selectors = createActionOperationSelectors();
+  const scope = { serverId: 'home', accountId: 'account-1', machineId: 'devbox' };
+  const workspace = { serverId: 'home', machineId: 'devbox', workspaceId: 'checkout-api', rootPath: '/home/mara/acme/api' };
+  const query = { accountId: scope.accountId, workspace };
+  store.mergeSnapshots({ serverId: scope.serverId, snapshots: [held.snapshot] });
+
+  function Setup() {
+    const snapshot = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
+    const reviews = selectors.selectHeldProjectSetupReviews(snapshot, scope.accountId, [workspace]);
+    return view({ canRun: true, heldReviews: new Map(reviews.map(review => [api.id, review])) });
+  }
+
+  const screen = await renderScreen(<Setup />);
+  try {
+    await act(async () => {
+      store.setMachineObservation(scope, 'reconnecting');
+      await expect(reconcileActionOperationsOnce({ scope, store, list: async () => {
+        throw new Error('Machine disconnected');
+      } })).rejects.toThrow('Machine disconnected');
+    });
+    expect(screen.findByTestId('team-setup-held')).not.toBeNull();
+    expect(screen.findByTestId('team-setup-run')).toBeNull();
+    expect(selectors.selectHeldProjectSetupReview(store.getSnapshot(), query)?.snapshot.operationId).toBe('held-setup');
+
+    await act(async () => {
+      await reconcileActionOperationsOnce({ scope, store, list: async () => ({ items: [], nextCursor: null }) });
+    });
+    expect(screen.findByTestId('team-setup-held')).toBeNull();
+    expect(screen.findByTestId('team-setup-run')).not.toBeNull();
+    await screen.pressByTestIdAsync('team-setup-machine.current');
+    expect(screen.findByTestId('team-setup-machine.clear')).not.toBeNull();
+    expect(screen.findByTestId(`team-setup-repository-include:${web.id}`)?.props.disabled).toBe(false);
+    expect(selectors.selectHeldProjectSetupReview(store.getSnapshot(), query)).toBeNull();
   } finally {
     await screen.unmount();
   }

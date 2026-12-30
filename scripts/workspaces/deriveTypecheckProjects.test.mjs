@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -179,7 +178,8 @@ test('app compiler programs resolve the workspace package over installed author-
       await mkdir(dirname(join(installed, target)), { recursive: true });
       await writeFile(join(installed, target), 'export declare const outdated: true;');
       const source = target.replace('./dist/', './src/').replace('.d.ts', '.ts');
-      for (const path of [source, target]) {
+      const made = join('.happier/typescript-package-build/declarations/packages', pkg.directory, source.replace(/\.ts$/u, '.d.ts'));
+      for (const path of [source, target, made]) {
         await mkdir(dirname(join(directory, path)), { recursive: true });
         await writeFile(join(directory, path), 'export declare const current: true;');
       }

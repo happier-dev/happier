@@ -1,10 +1,14 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { projectWorkflowRetainedRuntimeSelectionV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { createProductionWorkflowConversationOwner, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
+import { buildWorkflowActionContext } from './workflowActionContext';
 
 
 const authorization = { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as const;
@@ -21,6 +25,36 @@ function deferred<T>() {
 }
 
 describe('workflow review pipeline', () => {
+  it('keeps the unsigned Agent diagnosis when a tester refusal settles the Review', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await records.start({ reviewId: 'ledger-review', title: 'Ledger', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: ['tester'], startedAt: 1 });
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', agentId: 'codex',
+      code: 'provider_endpoint_auth_required', occurredAt: 2,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', retryable: false } } as const;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('Review settlement must not launch an Agent'); },
+      action: {
+        executor: createActionExecutor({ reviewRecords: () => records }),
+        buildContext: async execution => buildWorkflowActionContext(execution),
+        observeRun: async () => { throw new Error('Review settlement must not launch a child Run'); },
+      },
+    });
+    const authored = definition([{ kind: 'action', id: 'settle', actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1,
+      input: { reviewRound: { kind: 'literal', value: reviewRound }, reviewerResults: { kind: 'literal', value: [{
+        reviewRound, reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{
+          key: 'tester', outcome: 'launch_failed', errorCode: runtimeIssueV1.code, runtimeIssueV1,
+        }],
+      }] } } }]);
+    await expect(coordinator.run({ runId: 'ledger-run', definition: authored, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'failed', reason: runtimeIssueV1.code });
+    expect(store.list().find(row => row.blockId === 'settle')).toMatchObject({
+      lifecycle: 'failed', reason: runtimeIssueV1.code, runtimeIssueV1,
+    });
+  });
   it('CC2 retains runtime evidence when a generation attention result enters review', async () => {
     const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, failureCause: { phase: 'client_start', failureReason: 'usage_limit', retryable: false } } as const;
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -82,7 +116,8 @@ describe('workflow review pipeline', () => {
     const key = workflowInvocationKey({ runId: 'continue', blockId: 'person', scope: [], attempt: 0 });
     await store.ensureIntent({ key, recordId: 'person-row', runId: 'continue', blockKind: 'wait', blockId: 'person', memberOrdinal: '0',
       path: { blockId: 'person', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
-    await store.commitFact({ key, lifecycle: 'completed', ...(value === undefined ? {} : { result: value }) });
+    await store.commitFact({ key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } },
+      ...(value === undefined ? {} : { result: value }) });
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         expect(params.input.values).toEqual(value === undefined ? [] : [null]);
         await params.beforeInputAdmission();
@@ -111,6 +146,32 @@ describe('workflow review pipeline', () => {
     expect(store.records.get(key)?.lifecycle).toBe('completed');
     await expect(coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
+  });
+  it('compares a recorded Wait choice without a result contract after resuming', async () => {
+    const runId = 'choice-without-result-contract';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workflow = definition([
+      { kind: 'wait', id: 'ready-check', document: { text: 'Confirm readiness', references: [], attachments: [] },
+        choices: [{ id: 'ready', label: 'Ready' }, { id: 'retry', label: 'Retry' }] },
+      { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer: { blockId: 'ready-check', scope: { kind: 'current' } }, path: [] },
+        right: { kind: 'literal', value: 'ready' } },
+        then: [{ kind: 'finish', id: 'ready', outcome: 'no_work' }], otherwise: [] },
+    ]);
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('Wait and Finish must not launch an Agent'); },
+    });
+    const run = () => coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization });
+
+    await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const held = store.list().find(row => row.blockId === 'ready-check');
+    expect(held).toMatchObject({ lifecycle: 'waiting_for_review' });
+    if (!held) throw new Error('Expected the persisted Wait hold');
+    await store.commitFact({ key: held.key, lifecycle: 'completed', result: 'ready',
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+
+    await expect(run()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
   });
   it('releases the retained conversation gate at durable entry before notification while keeping the draft fixed', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -304,7 +365,9 @@ describe('workflow review pipeline', () => {
       resolveWorkspace: async () => ({ ok: true, workspace }) });
     expect((await coordinator.run({ runId: 'refused-generation', definition: authored, inputs: {},
       executionTarget: { kind: 'detached_run' }, authorization })).state).toBe(scenario.state);
-    expect(actions).toEqual(['execution.run.send']);
+    expect(actions).toEqual(scenario.errorCode === 'execution_run_send_outcome_unknown'
+      ? ['execution.run.send', 'execution.run.get']
+      : ['execution.run.send']);
     const current = [...store.records.values()].find(row => row.attempt === 1)!;
     expect(current).toMatchObject({ lifecycle: scenario.lifecycle, reason: scenario.reason });
     expect(current.execution).toBeUndefined();
@@ -398,6 +461,28 @@ describe('workflow review pipeline', () => {
     expect(outcome).toMatchObject({ state: 'waiting_for_review', parkRevision: 0 });
     expect(started).toEqual(['held']);
     expect([...store.records.values()].find((row) => row.blockId === 'held')).toMatchObject({ lifecycle: 'waiting_for_review', result: 'draft' });
+  });
+
+  it.each([
+    ['wait', 'skipped'], ['branch', 'completed'], ['branch', 'skipped'],
+  ] as const)('starts no later step when an unanswered wait is read back as finished (%s reads %s)', async (changed, lifecycle) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const started: string[] = [];
+    const authored = definition([{ kind: 'parallel', id: 'p', maxConcurrent: 1, failurePolicy: 'fail_stop', branches: [{ id: 'a',
+      blocks: [{ kind: 'wait', id: 'human', document: { text: 'May I deploy?', references: [], attachments: [] } }] }] }, leaf('later')]);
+    // A new coordinator each time, as after a daemon restart.
+    const run = () => createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
+      started.push(params.step.id);
+      await params.beforeInputAdmission();
+      await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: params.step.id });
+      return { kind: 'completed', result: 'done' };
+    } }).run({ runId: 'unanswered', definition: authored, inputs: {}, executionTarget, authorization });
+    expect(await run()).toMatchObject({ state: 'waiting_for_review' });
+    const row = store.list().find(({ blockId, container }) => changed === 'wait' ? blockId === 'human' : container?.kind === 'body')!;
+    store.records.set(row.key, { ...row, lifecycle });
+    expect(await run()).toMatchObject(changed === 'wait'
+      ? { state: 'failed', reason: 'content_unavailable' } : { state: 'waiting_for_review' });
+    expect(started).toEqual([]);
   });
 
   it('keeps a held slot occupied and never activates the capped sibling during park unwind', async () => {
@@ -527,7 +612,7 @@ describe('workflow review pipeline', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const row = [...store.records.values()].find((record) => record.blockId === 'held')!;
     expect(row.lifecycle).toBe('waiting_for_review');
-    await store.commitFact({ key: row.key, lifecycle: 'completed' });
+    await store.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     await coordinator.refreshReviewHolds();
     await next.promise;
     slow.resolve();

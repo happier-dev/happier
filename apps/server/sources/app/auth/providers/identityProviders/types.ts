@@ -6,6 +6,8 @@ import type { NormalizedVerifiedEmail } from '@happier-dev/protocol/auth/verifie
 
 export type PreparedIdentityConnection = Readonly<{
     connectInTx: (tx: Tx) => Promise<void>;
+    /** Settles provider-owned preparation after the caller's transaction, including refusals and rollbacks. */
+    discardUncommitted?: () => Promise<void>;
     /** Provider-classified mailbox proof; only the fresh-Account transaction persists it. */
     verifiedMailbox?: NormalizedVerifiedEmail;
 }>;

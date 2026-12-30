@@ -189,7 +189,14 @@ describe('PageHeader title and navigation chrome (R2)', () => {
                 </NavigationTitleChromeProvider>
             );
         }
-        const screen = await renderScreen(<Harness />);
+        const screen = await renderScreen(<Harness />, {
+            createNodeMock: ({ props }) => {
+                const { testID, onBlur } = props;
+                return testID === 'page-header-title-input' && typeof onBlur === 'function'
+                    ? { blur: () => onBlur() }
+                    : null;
+            },
+        });
         const titleInput = () => screen.root.findAll((node: ReactTestInstance) => node.props.testID === 'page-header-title-input' && typeof node.props.onChangeText === 'function')[0]!;
         const descriptionInput = screen.root.findAll((node: ReactTestInstance) => node.props.testID === 'page-header-description-input' && typeof node.props.onChangeText === 'function')[0]!;
         // Identity stays editable in the page, and is still the page heading.
@@ -210,8 +217,7 @@ describe('PageHeader title and navigation chrome (R2)', () => {
         });
         expect(onChangeTitle).toHaveBeenLastCalledWith('Release');
         expect(titleInput().props.value).toBe('Release');
-        await act(async () => { titleInput().props.onBlur(); });
-        expect(onCommitTitle).toHaveBeenCalled();
+        expect(onCommitTitle).toHaveBeenCalledOnce();
         onCommitTitle.mockClear();
         await act(async () => { titleInput().props.onFocus(); });
         await act(async () => { titleInput().props.onChangeText('Release candidate '); });
@@ -220,6 +226,8 @@ describe('PageHeader title and navigation chrome (R2)', () => {
         expect(titleInput().props.value).toBe('Release candidate');
         expect(onCommitTitle).toHaveBeenCalledOnce();
         onCommitTitle.mockClear();
+        await act(async () => { titleInput().props.onFocus(); });
+        await act(async () => { titleInput().props.onChangeText('Release final '); });
         // Enter during composition belongs to the input method, not the commit action.
         const compositionPreventDefault = vi.fn();
         await act(async () => {
@@ -233,6 +241,7 @@ describe('PageHeader title and navigation chrome (R2)', () => {
             titleInput().props.onKeyPress?.({ nativeEvent: { key: 'Enter' }, preventDefault });
         });
         expect(preventDefault).toHaveBeenCalled();
+        expect(titleInput().props.value).toBe('Release final');
         expect(onCommitTitle).toHaveBeenCalledOnce();
         expect(onChangeTitle).not.toHaveBeenCalledWith(expect.stringContaining('\n'));
     });

@@ -12,6 +12,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import type {
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
+  AgentSessionProviderBinding,
   AgentSessionModelsSource,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
@@ -250,18 +251,33 @@ describe('Pi Agent runtime', () => {
     }));
   });
 
-  it.each(['supported', 'unsupported', undefined] as const)(
-    'honors a bound model with %s image input before claiming prompt custody', async (imageInput) => {
-      const boundary = hostBoundaries();
+  const imageModelSources = [
+    { name: 'gateway', binding: { connectionId: ProviderConnectionIdSchema.parse('pc_pi_image') } },
+    { name: 'signed-in account', binding: { source: {
+      kind: 'connected_account',
+      purpose: { consumer: { pluginId: 'fixture.provider', localId: 'provider' }, purpose: 'inference' },
+      account: { service: { pluginId: 'fixture.provider', localId: 'provider' }, accountId: 'fixture-account' },
+    } } },
+    { name: 'Team share', binding: { source: { kind: 'team_resource', resourceId: 'fixture-resource', resourceRevision: 1 } } },
+    { name: 'Pi model list', binding: undefined },
+  ] as const;
+  const imageInputEvidence = ['supported', 'unsupported', 'unknown', undefined] as const;
+  it.each(imageModelSources.flatMap(source => imageInputEvidence.map(imageInput => ({ ...source, imageInput }))))(
+    'honors $imageInput image input from $name before claiming prompt custody', async ({ binding, imageInput }) => {
+      const nativeInput = imageInput === 'supported' ? ['text', 'image'] : imageInput === 'unsupported' ? ['text'] : undefined;
+      const boundary = hostBoundaries(undefined, {
+        sessionId: 'pi-shared',
+        ...(!binding && nativeInput ? { model: { id: 'vendor/selected', input: nativeInput } } : {}),
+      });
       const inputFiles = { readVerifiedImage: async () => ({ url: 'data:image/png;base64,cGl4ZWxz', mimeType: 'image/png' }) };
       const session = await createPiAgentRuntime().sessions.open({
         kind: 'create', sessionId: 'bound-pi-image', cwd: '/workspace',
-        providerBinding: {
-          connectionId: ProviderConnectionIdSchema.parse('pc_pi_image'),
+        ...(binding ? { providerBinding: {
+          ...binding,
           model: { id: 'vendor/selected', name: 'Selected', ...(imageInput === undefined ? {} : { capabilities: { imageInput } }) },
           upstream: { protocol: 'openai-responses', normalizedUrl: 'https://fixture.invalid/v1', credential: 'apiKey' },
           materialization: { v: 1, kind: 'configFile', rootPath: '/fixture', relativePaths: ['models.json'] },
-        },
+        } satisfies AgentSessionProviderBinding } : {}),
       }, {
         ...boundary.context,
         session: { ...boundary.context.session, services: { ...boundary.context.session.services, inputFiles } },
@@ -287,7 +303,10 @@ describe('Pi Agent runtime', () => {
           inputIds: ['text'], delivery: { kind: 'newTurn', turnId: 'text-turn' }, input: { text: 'Reply with a word.' },
         })).resolves.toMatchObject({ status: 'admitted' });
       }
-      expect(session.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput).toEqual({ supported: imageInput !== 'unsupported' });
+      if (binding) {
+        expect(session.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput)
+          .toEqual({ supported: imageInput !== 'unsupported' });
+      }
     },
   );
 
@@ -665,7 +684,7 @@ Fatal startup marker: ${launchKey}
       }),
     } satisfies AgentSessionOpenRequest, boundary.context);
     openedSessions.push(session);
-    expect(run.mock.calls.filter(([request]) => request.args?.includes('--version'))).toHaveLength(source === 'managed' ? 1 : 0);
+    expect(run.mock.calls.filter(([request]) => request.args?.includes('--version'))).toHaveLength(1);
 
     const args = boundary.spawn.mock.calls[0]?.[0].launch.args;
     expect(args).toContain('--session');

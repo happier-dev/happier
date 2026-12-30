@@ -9,15 +9,17 @@ import type { AgentInstallJob, AgentInstallJobEvent, AgentInstallJobOutcome, Dae
 import type { ResolvedAgentContribution, ResolvedInstallableContribution } from '@/plugins/projection/registry/types';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { invalidateCliSnapshots } from '@/capabilities/snapshots/cliSnapshot';
-import { resolveAgentRuntimeManagedDependencyId, selectExecutableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { isManagedDependencyDeclaration, resolveAgentRuntimeManagedDependencyId, resolveInstallableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from '@/daemon/lifecycle/managedActivity';
 import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { buildConfiguredAcpAgentSelectionV1, isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isAgentInstallTargetInUse } from '@/agent/acp/catalog/registry/managedAgentInstalls';
+import { getAcpArchiveInstallableDescriptor } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import type { TrackedSession } from '@/daemon/types';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -53,6 +55,9 @@ export type AgentInstallJobOwnerOptions = Readonly<{
   invalidateInventory?: () => void;
 }>;
 
+type AgentInstallJobStart = Extract<DaemonAgentInstallStartResponse, { ok: false }>
+  | (Extract<DaemonAgentInstallStartResponse, { ok: true }> & Readonly<{ created: boolean }>);
+
 type JobRecord = {
   accountId?: string;
   activeKey: string;
@@ -76,6 +81,12 @@ function withoutSupersededProgress(events: readonly AgentInstallJobEvent[]): Age
   return events.filter((event, index) => event.t !== 'progress'
     || !events.some((later, laterIndex) => laterIndex > index && later.t === 'progress' && later.stepId === event.stepId));
 }
+
+type AgentInstallJobStartAccount = Readonly<{
+  accountId: string;
+  catalog?: AcpCatalogSnapshotV1;
+  executeMember?: MemberAgentInstallExecutor;
+}>;
 
 export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions = {}) {
   let accountId = options.accountId;
@@ -213,7 +224,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     });
   }
 
-  return {
+  const owner = {
     activity,
     isDefinitionJob(jobId: string): boolean { return jobs.get(jobId)?.snapshot.definitionId !== undefined; },
     bindAccountId(id: string): void { accountId = id; },
@@ -231,8 +242,13 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     async waitForAdmission(signal?: AbortSignal): Promise<void> {
       if (admissionDrain) await waitForSessionSpawnAdmission(admissionDrain, signal);
     },
-    start(input: DaemonAgentInstallStartRequest, account?: Readonly<{ accountId: string; catalog?: AcpCatalogSnapshotV1;
-      executeMember?: MemberAgentInstallExecutor }>): DaemonAgentInstallStartResponse {
+    start(input: DaemonAgentInstallStartRequest, account?: AgentInstallJobStartAccount): DaemonAgentInstallStartResponse {
+      const started = owner.startWithOwnership(input, account);
+      if (!started.ok) return started;
+      const { created, ...response } = started;
+      return response;
+    },
+    startWithOwnership(input: DaemonAgentInstallStartRequest, account?: AgentInstallJobStartAccount): AgentInstallJobStart {
       const parsed = DaemonAgentInstallStartRequestSchema.safeParse(input);
       if (!parsed.success || parsed.data.expectedDefinitionVersion !== undefined
         && (parsed.data.definitionId === undefined || parsed.data.intent === 'uninstall')) {
@@ -280,12 +296,16 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         }
       }
       const recentKey = targetKey(request, requestedAccountId);
+      const archive = definition?.launch.kind === 'archive' && requestedAccountId
+        ? getAcpArchiveInstallableDescriptor(definition, requestedAccountId,
+          resolveAcpPlatformFitV1(definition.launch, { platform: host.platform, arch: host.architecture }))
+        : null;
       const activeKey = request.definitionId === undefined ? recentKey : JSON.stringify([recentKey,
-        definition?.launch.kind !== 'command' ? definition?.launch.version ?? null : null]);
+        archive?.capabilityId ?? (definition?.launch.kind !== 'command' ? definition?.launch.version ?? null : null)]);
       const canonicalActive = activeByAgent.get(activeKey) ?? [...activeByAgent.values()].find(active =>
         active.recentKey === recentKey && (request.intent === 'uninstall' || active.snapshot.intent === 'uninstall'));
       if (canonicalActive?.cleanupError) return { ok: false, errorCode: 'install_unavailable', reason: 'previous_install_unfinished', error: 'The previous install process cleanup could not be verified.' };
-      if (canonicalActive) return { ok: true, jobId: canonicalActive.snapshot.jobId, executionScope: canonicalActive.snapshot.executionScope };
+      if (canonicalActive) return { ok: true, created: false, jobId: canonicalActive.snapshot.jobId, executionScope: canonicalActive.snapshot.executionScope };
       if (admissionDrain?.isQuiescing()) return { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping',
         error: admissionDrain.isFinalShutdown() ? 'The daemon is shutting down.' : 'The daemon is draining.' };
       const job: JobRecord = {
@@ -314,12 +334,11 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
           const runtimeManagedDependencyId = resolveAgentRuntimeManagedDependencyId(agent);
           // Runtime declarations are trusted code. Private host access and plugin
           // configuration never cross into the member process.
-          const declarations = registry.managedDependencies?.filter(dependency => dependency.pluginId
-            && runtimeManagedDependencyId === buildQualifiedPluginContributionKey({ pluginId: dependency.pluginId, localId: dependency.definition.id })) ?? [];
           // Select using the original declaration and manifest qualification.
           // The child receives only these admitted executable descriptors; their
           // install IDs can differ from the original dependency reference.
-          const dependencies = selectExecutableManagedDependencies(declarations, host)
+          const dependencies = resolveInstallableManagedDependencies(registry.managedDependencies ?? [], host).dependencies
+            .filter(dependency => isManagedDependencyDeclaration(dependency, runtimeManagedDependencyId))
             .map(({ definition, pluginId, source, provenance }) => ({ definition, pluginId, source, provenance }));
           const outcome = await account.executeMember({ request, accountId: requestedAccountId!,
             registry: { agents: [{ id: agent.id, identity: agent.identity, pluginId: agent.pluginId,
@@ -343,7 +362,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         }
       });
       notifyActivity();
-      return { ok: true, jobId: job.snapshot.jobId, executionScope: job.snapshot.executionScope };
+      return { ok: true, created: true, jobId: job.snapshot.jobId, executionScope: job.snapshot.executionScope };
     },
     read,
     async cancel(input: DaemonAgentInstallCancelRequest, requestedAccountId = accountId): Promise<DaemonAgentInstallCancelResponse> {
@@ -367,6 +386,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       if (failedCleanup) throw failedCleanup;
     },
   };
+  return owner;
 }
 
 export type AgentInstallJobOwner = ReturnType<typeof createAgentInstallJobOwner>;

@@ -50,17 +50,13 @@ export type AuthMethodModule = Readonly<{
     resolveAuthMethod: (params: {
         env: NodeJS.ProcessEnv;
         policy: AuthPolicy;
+        emailDeliveryReady?: boolean;
+        nativeEmailProvisionProof?: "verified";
         /** Server-validated admission may enable provisioning without opening public signup. */
         admission?: Readonly<{
             kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity";
         }>;
     }) => AuthMethod;
-    /**
-     * Actions this method cannot complete without the transactional-mail boundary.
-     * The effective-decision owner narrows them centrally from mail readiness, so
-     * a method never advertises an action the request boundary would reject.
-     */
-    mailDependentActions?: readonly AuthMethodActionId[];
     /**
      * Register any routes required by this auth method. Modules must enforce their own gating/config.
      */

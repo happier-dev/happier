@@ -3,6 +3,7 @@ import { normalizeAuthMethodId } from "@happier-dev/protocol/auth/providers";
 import type { FeaturesPayloadDelta, FeaturesResponse } from "./types";
 import { hasDedicatedCertificateGateways } from "@/app/api/utils/apiProxyTrust";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
+import { resolvePairingAuthPolicyFromEnv } from "@/app/api/routes/auth/pairingAuthPolicy";
 import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/deploymentProviderFeatures";
 import { readAuthFeatureEnv, readAuthMtlsFeatureEnv } from "./catalog/readFeatureEnv";
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -10,6 +11,7 @@ import {
     resolveEffectiveAuthMethodDecisions,
     toPublishedAuthMethods,
 } from "@/app/auth/methods/effectiveAuthMethods";
+import { resolveAllowedAccountProvisionModes } from "@/app/auth/methods/accountProvisionModes";
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
@@ -97,9 +99,8 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         effectiveMethodDecisions.find((m) => String(m?.id ?? "").trim().toLowerCase() === "key_challenge") ?? null;
     const keyChallengeLoginEnabled =
         keyChallengeMethod?.actions?.some((a: any) => a?.id === "login" && a?.enabled === true) === true;
-    const keyChallengeV2Available =
-        keyChallengeLoginEnabled
-        && readCachedServerIdentityIdForHotPath(env) !== null;
+    // The ordinary proof protocol also serves renewal when new key sign-ins are disabled.
+    const keyChallengeV2Available = readCachedServerIdentityIdForHotPath(env) !== null;
 
     const mtlsAdmission = resolveMtlsHomeAdmissionForDecisions(effectiveMethodDecisions);
     const mtlsGateEnabled = mtlsAdmission.keylessLogin;
@@ -149,6 +150,15 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
                 providerId: resolver.id,
             });
         }
+    }
+
+    if (resolveAllowedAccountProvisionModes(env).length === 0) {
+        misconfig.push({
+            code: "auth_no_account_mode",
+            message: "Nobody can create an account by email or with a provider: only unencrypted accounts are allowed, but they are turned off. Set HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED=1 or allow encrypted accounts with HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional.",
+            kind: "auth-account-mode",
+            envVars: ["HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED"],
+        });
     }
 
     if (mtlsEnv.enabled && !mtlsGateEnabled && !mtlsAdmission.provision.e2ee && !mtlsAdmission.restoreExisting) {
@@ -280,6 +290,7 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
                 keyChallenge: {
                     v2: keyChallengeV2Available,
                 },
+                pairing: { ttlMs: resolvePairingAuthPolicyFromEnv(env).ttlMs },
                 signup: { methods: signupMethods },
                 login: { methods: loginMethods, requiredProviders: requiredLoginProviders },
                 recovery: {

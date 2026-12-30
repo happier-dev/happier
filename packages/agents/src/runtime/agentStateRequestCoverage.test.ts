@@ -105,6 +105,31 @@ describe('isAgentStateRequestCoveredByCompletedRequests', () => {
         })).toBe(true);
     });
 
+    it('covers a declared completion without arguments only for the same request ID', () => {
+        const request = {
+            tool: 'AskUserQuestion',
+            arguments: { questions: [{ question: 'Proceed?' }] },
+            createdAt: 10_400,
+            source: LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE,
+        };
+        const completedRequests = {
+            original: {
+                tool: request.tool,
+                completedAt: 10_000,
+                status: 'canceled',
+                reason: LOCAL_PERMISSION_BRIDGE_STOPPED_REASON,
+                source: request.source,
+            },
+        };
+
+        expect(isAgentStateRequestCoveredByCompletedRequests({
+            requestId: 'original', request, completedRequests, options: bridgeCoverageOptions,
+        })).toBe(true);
+        expect(isAgentStateRequestCoveredByCompletedRequests({
+            requestId: 'retry', request, completedRequests, options: bridgeCoverageOptions,
+        })).toBe(false);
+    });
+
     it('does not cover terminal same-id requests when the completed entry carries different arguments', () => {
         expect(isAgentStateRequestCoveredByCompletedRequests({
             requestId: 'req-1',

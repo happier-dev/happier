@@ -89,7 +89,7 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
         discoverSourceStatuses: [],
         discoverDiagnostics: [],
         discoverNonInstallable: [],
-        discoverNextCursor: null,
+        discoverHasNextPage: false,
         loadMoreDiscover: () => {},
         runCatalogAction: () => {},
         canRunDiscoverActions: mocks.targetChosen,
@@ -383,6 +383,27 @@ describe('Settings > Plugins information architecture', () => {
         }));
         await act(async () => { screen.pressByTestId('settings.plugins.detailPane.header.close'); });
         expect(routerMock.value?.spies.setParams).toHaveBeenCalledWith({ plugin: undefined, source: undefined });
+    });
+
+    it.each(['phone', 'tablet'] as const)('opens a Browse listing as a page on its addressed Machine (%s)', async device => {
+        mocks.pathname = '/plugins';
+        mocks.activeView = 'discover';
+        mocks.deviceType = device;
+        const machine = JSON.stringify({ serverId: 'server-b', machineId: 'machine-b' });
+        const listing = { sourceId: 'source-one', pluginId: 'exact.plugin', itemId: '@exact/package', version: '1.2.3' };
+        mocks.params = device === 'phone' ? { view: 'browse', machine }
+            : { view: 'browse', machine, source: listing.sourceId, plugin: listing.pluginId,
+                itemId: listing.itemId, version: listing.version };
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        if (device === 'phone') {
+            const browse = screen.findAll(node => String(node.type) === 'DiscoverListingsSection')[0];
+            await act(async () => { browse?.props.onOpenListing({ ...listing, id: listing.pluginId }); });
+        } else {
+            await screen.pressByTestIdAsync('settings.plugins.detailPane.openAsPage');
+        }
+        expect(routerMock.value?.spies.push).toHaveBeenCalledWith({
+            pathname: '/(app)/plugins/listing', params: { ...listing, machine },
+        });
     });
 
     it("opens the pane's plugin as a page on the Machine its address names", async () => {

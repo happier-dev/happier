@@ -1,8 +1,10 @@
 import { isMachineSetupCombinedActionIdV1, isMachineSetupOperationActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionOperationInterventionV1, readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
     type ActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
-import { isSameInputOptionValue } from '@happier-dev/protocol/inputs';
+import { inputOptionValueKey } from '@happier-dev/protocol/inputs';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
@@ -15,6 +17,7 @@ import {
     actionOperationAddressKey,
     actionOperationMachineAddressKey,
     actionOperationRequestAddressKey,
+    actionOperationSessionAddressKey,
     normalizeActionOperationServerId,
     type ActionOperationAddress,
     type ActionOperationSessionAddress,
@@ -69,10 +72,16 @@ export function readActionOperationStartedSessionId(snapshot: ActionOperationSna
     return snapshot.domainRef && 'destinationSessionId' in snapshot.domainRef ? snapshot.domainRef.destinationSessionId : undefined;
 }
 
-/** The setup itself failed, whichever start ran it: its own steps say so. */
-export function isFailedProjectSetup({ state, domainRef }: ActionOperationSnapshotV1): boolean {
+export function isProjectSetupResultUnconfirmed(snapshot: ActionOperationSnapshotV1): boolean {
+    return snapshot.state === 'failed' && snapshot.error?.errorCode === 'project_setup_success_unavailable';
+}
+
+/** The setup itself ended with a failed step or an unconfirmed checkpoint, whichever start ran it. */
+export function isFailedProjectSetup(snapshot: ActionOperationSnapshotV1): boolean {
+    const { state, domainRef } = snapshot;
     return state === 'failed' && domainRef?.kind === 'projectCommand' && domainRef.purpose === 'setup'
-        && domainRef.script === undefined && domainRef.steps?.some(step => step.state === 'failed') === true;
+        && domainRef.script === undefined
+        && (isProjectSetupResultUnconfirmed(snapshot) || domainRef.steps?.some(step => step.state === 'failed') === true);
 }
 
 /** Another operation, such as a Session start, that ended after running this setup through. Its own result isn't the setup's. */
@@ -132,7 +141,11 @@ function isAnsweredByLaterSuccess(snapshot: ActionOperationSnapshotV1): boolean 
  */
 export function readActionOperationWorkItemKey(operation: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>): string {
     const { snapshot } = operation;
-    return `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}|${encodeWorkItemKeyPart(snapshot.scope.machineId)}|${encodeWorkItemKeyPart(snapshot.scope.sessionId)}|${encodeWorkItemKeyPart(snapshot.actionId)}|${encodeWorkItemKeyPart(snapshot.originRunId)}|${encodeWorkItemKeyPart(readActionOperationEnvironmentId(snapshot))}`;
+    const script = readProjectScriptSelectionKey(snapshot);
+    const workspace = script === null ? null : readProjectOperationWorkspace(operation, snapshot.scope.accountId);
+    const scriptKey = workspace ? projectOperationWorkspaceKey(workspace) : null;
+    const identity = scriptKey === null ? '' : `|${encodeWorkItemKeyPart(scriptKey)}|${encodeWorkItemKeyPart(script)}`;
+    return `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}|${encodeWorkItemKeyPart(snapshot.scope.machineId)}|${encodeWorkItemKeyPart(snapshot.scope.sessionId)}|${encodeWorkItemKeyPart(snapshot.actionId)}|${encodeWorkItemKeyPart(snapshot.originRunId)}|${encodeWorkItemKeyPart(readActionOperationEnvironmentId(snapshot))}${identity}`;
 }
 
 export type ActionOperationActivitySummary = Readonly<{
@@ -160,6 +173,7 @@ export type ActionOperationSelectors = Readonly<{
     selectMachineReboots(state: ActionOperationStoreSnapshot, scope: Readonly<{ serverId: string; accountId: string }> | null): readonly ActionOperationProjection[];
     selectDeploymentTargetLinks(state: ActionOperationStoreSnapshot, query: DeploymentTargetLinkOperationQuery): readonly ActionOperationProjection[];
     selectForSession(state: ActionOperationStoreSnapshot, address: ActionOperationSessionAddress): readonly ActionOperationProjection[];
+    selectLatestUnseenSessionHandoffFailure(state: ActionOperationStoreSnapshot, address: ActionOperationSessionAddress & { accountId: string }): ActionOperationSnapshotV1 | null;
     selectForProjectScript(state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery): ActionOperationProjection | null;
     selectLatestProjectScript(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
     selectForProjectSetup(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
@@ -193,6 +207,18 @@ function readProjectOperationWorkspace(operation: QualifiedActionOperation, acco
     if (snapshot.scope.accountId !== accountId || attachment?.kind !== 'projectCommand') return null;
     const source = attachment.sourceWorkspace;
     return source?.serverId === operation.serverId ? source : null;
+}
+
+function projectScriptSelectionKey(selection: ActionOperationProjectScriptQuery['selection']): string {
+    return selection.kind === 'named' ? `name:${selection.name}` : `source:${inputOptionValueKey(selection.source)}`;
+}
+
+function readProjectScriptSelectionKey(snapshot: ActionOperationSnapshotV1): string | null {
+    if (snapshot.actionId !== PROJECT_SCRIPT_RUN_ACTION_ID_V1 || snapshot.domainRef?.kind !== 'projectCommand') return null;
+    const script = snapshot.domainRef.script;
+    if (!script) return null;
+    if (script.name !== undefined) return projectScriptSelectionKey({ kind: 'named', name: script.name });
+    return script.source.kind === 'command' ? null : projectScriptSelectionKey({ kind: 'native', source: script.source });
 }
 
 function isProjectSetupReviewHeld(snapshot: ActionOperationSnapshotV1): boolean {
@@ -310,22 +336,33 @@ function readFollowUpAttention(
         : null;
 }
 
-type RequestSnapshotIndex = Readonly<{
+type OperationSnapshotIndex = Readonly<{
     byServerAndRequest: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
     byServerAccountAndRequest: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
     byServerAccountRequestAndAction: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
+    latestHandoffBySession: ReadonlyMap<string, QualifiedActionOperation>;
 }>;
 
-const requestSnapshotIndexCache = new WeakMap<ActionOperationStoreSnapshot, RequestSnapshotIndex>();
+const operationSnapshotIndexCache = new WeakMap<ActionOperationStoreSnapshot['operationsByKey'], OperationSnapshotIndex>();
 
-function readRequestSnapshotIndex(state: ActionOperationStoreSnapshot): RequestSnapshotIndex {
-    const cached = requestSnapshotIndexCache.get(state);
+function readOperationSnapshotIndex(operations: ActionOperationStoreSnapshot['operationsByKey']): OperationSnapshotIndex {
+    const cached = operationSnapshotIndexCache.get(operations);
     if (cached) return cached;
     const byServerAndRequest = new Map<string, ActionOperationSnapshotV1 | null>();
     const byServerAccountAndRequest = new Map<string, ActionOperationSnapshotV1 | null>();
     const byServerAccountRequestAndAction = new Map<string, ActionOperationSnapshotV1 | null>();
-    for (const operation of state.operationsByKey.values()) {
+    const latestHandoffBySession = new Map<string, QualifiedActionOperation>();
+    for (const operation of operations.values()) {
         const snapshot = operation.snapshot;
+        const { sessionId, accountId } = snapshot.scope;
+        if (snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 && sessionId) {
+            const key = actionOperationSessionAddressKey({ serverId: operation.serverId, accountId, sessionId });
+            const latest = latestHandoffBySession.get(key)?.snapshot;
+            if (!latest || snapshot.createdAt > latest.createdAt
+                || (snapshot.createdAt === latest.createdAt && snapshot.operationId < latest.operationId)) {
+                latestHandoffBySession.set(key, operation);
+            }
+        }
         if (!snapshot.requestId) continue;
         const serverReqKey = `${operation.serverId}\0${snapshot.requestId}`;
         byServerAndRequest.set(serverReqKey, byServerAndRequest.has(serverReqKey) ? null : snapshot);
@@ -334,8 +371,8 @@ function readRequestSnapshotIndex(state: ActionOperationStoreSnapshot): RequestS
         const actionReqKey = `${scopedReqKey}\0${snapshot.actionId}`;
         byServerAccountRequestAndAction.set(actionReqKey, byServerAccountRequestAndAction.has(actionReqKey) ? null : snapshot);
     }
-    const index: RequestSnapshotIndex = { byServerAndRequest, byServerAccountAndRequest, byServerAccountRequestAndAction };
-    requestSnapshotIndexCache.set(state, index);
+    const index: OperationSnapshotIndex = { byServerAndRequest, byServerAccountAndRequest, byServerAccountRequestAndAction, latestHandoffBySession };
+    operationSnapshotIndexCache.set(operations, index);
     return index;
 }
 
@@ -585,12 +622,12 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         if (!workspaceKey) return null;
         let selected: ActionOperationProjection | null = null;
         for (const [key, operation] of state.operationsByKey) {
-            const snapshot = operation.snapshot;
-            if (operation.serverId !== serverId || !matches(snapshot)) continue;
+            if (operation.serverId !== serverId) continue;
             const source = readProjectOperationWorkspace(operation, query.accountId);
             if (!source || projectOperationWorkspaceKey(source) !== workspaceKey) continue;
             // Activity dismissal affects Activity, not the checkout's last/current run.
             const projection = readProjection(state, key, operation);
+            if (!matches(projection.snapshot)) continue;
             const order = selected ? compare(projection, selected) : -1;
             if (!selected || order < 0 || (order === 0 && key < actionOperationAddressKey({ serverId: selected.serverId, operationId: selected.snapshot.operationId }))) selected = projection;
         }
@@ -616,17 +653,13 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         return selected;
     };
 
-    const selectForProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery) => selectProjectOperation(state, query, snapshot => {
-        const attachment = snapshot.domainRef;
-        if (snapshot.actionId !== 'projects.script.run' || attachment?.kind !== 'projectCommand' || !attachment.script) return false;
-        return query.selection.kind === 'named'
-            ? attachment.script.name === query.selection.name
-            : attachment.script.name === undefined && attachment.script.source.kind !== 'command'
-                && isSameInputOptionValue(attachment.script.source, query.selection.source);
-    });
+    const selectForProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery) => {
+        const key = projectScriptSelectionKey(query.selection);
+        return selectProjectOperation(state, query, snapshot => readProjectScriptSelectionKey(snapshot) === key);
+    };
 
     const selectLatestProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
-        snapshot.actionId === 'projects.script.run' && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
+        snapshot.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
     ), (a, b) => b.snapshot.createdAt - a.snapshot.createdAt);
 
     const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => {
@@ -637,7 +670,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
         ), (a, b) => Number(isLiveStartOf(b.snapshot, query.sessionId)) - Number(isLiveStartOf(a.snapshot, query.sessionId)) || compareOperations(a, b));
         // A setup that worked is read from the checkout's readiness, never from the start around it.
-        return latest && isEndedStartWithRunSetup(latest.snapshot) ? null : latest;
+        return latest && !isFailedProjectSetup(latest.snapshot) && isEndedStartWithRunSetup(latest.snapshot) ? null : latest;
     };
 
     /** The setup review this checkout is waiting on, whichever standalone preparation or Script run holds it. */
@@ -652,10 +685,11 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         const workspaceKeys = new Set(workspaces.map(projectOperationWorkspaceKey).filter(key => key !== null));
         const reviews: ActionOperationProjection[] = [];
         for (const [key, operation] of state.operationsByKey) {
-            if (!isProjectSetupReviewHeld(operation.snapshot)) continue;
             const source = readProjectOperationWorkspace(operation, accountId);
             const workspaceKey = source && projectOperationWorkspaceKey(source);
-            if (workspaceKey && workspaceKeys.has(workspaceKey)) reviews.push(readProjection(state, key, operation));
+            if (!workspaceKey || !workspaceKeys.has(workspaceKey)) continue;
+            const projection = readProjection(state, key, operation);
+            if (isProjectSetupReviewHeld(projection.snapshot)) reviews.push(projection);
         }
         return reviews.sort(compareOperations);
     };
@@ -696,6 +730,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
                 const operation = state.operationsByKey.get(key);
                 if (!operation) continue;
                 const { snapshot } = operation;
+                if (query.actionId && snapshot.actionId !== query.actionId) continue;
                 if (incompleteMachine) {
                     if (snapshot.domainRef?.kind === 'managedMachine' && !managedMachineOperationMatchesResource(incompleteMachine, snapshot)) continue;
                     // Retention waiting for idle stays in Activity while the creation receipt owns bootstrap recovery.
@@ -723,7 +758,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         const normalizedServerId = normalizeActionOperationServerId(serverId);
         const normalizedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
         if (!normalizedRequestId || !normalizedServerId || state.operationsByKey.size === 0) return null;
-        const index = readRequestSnapshotIndex(state);
+        const index = readOperationSnapshotIndex(state.operationsByKey);
         if (normalizedAccountId && actionId) return index.byServerAccountRequestAndAction
             .get(`${normalizedServerId}\0${normalizedAccountId}\0${normalizedRequestId}\0${actionId}`) ?? null;
         return normalizedAccountId
@@ -751,6 +786,12 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         });
     };
 
+    const selectLatestUnseenSessionHandoffFailure = (state: ActionOperationStoreSnapshot, address: ActionOperationSessionAddress & { accountId: string }) => {
+        // A newer attempt still supersedes an earlier failure after its receipt is dismissed from Activity.
+        const latest = readOperationSnapshotIndex(state.operationsByKey).latestHandoffBySession.get(actionOperationSessionAddressKey(address));
+        return latest?.snapshot.state === 'failed' && isUnseen(state, latest) ? latest.snapshot : null;
+    };
+
     /** When each work item whose success answers its failures last succeeded. A dismissed success still settled its earlier failures. */
     const readWorkItemSuccesses = (state: ActionOperationStoreSnapshot): ReadonlyMap<string, number> => {
         if (state === previousWorkItemSuccessesState) return previousWorkItemSuccesses;
@@ -770,11 +811,15 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         isAnsweredByLaterSuccess(operation.snapshot)
         && (readWorkItemSuccesses(state).get(readActionOperationWorkItemKey(operation)) ?? 0) > (operation.snapshot.settledAt ?? operation.snapshot.createdAt);
 
+    const isWorkflowOwnedRunFailure = (snapshot: ActionOperationSnapshotV1): boolean =>
+        snapshot.state === 'failed' && snapshot.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && snapshot.originRunId !== undefined;
+
     const selectInbox = (state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[] => {
         if (state === previousInboxState) return previousInbox;
         // selectAll orders settled operations newest first, so a work item's first failure is its latest attempt.
         const failuresByWorkItem = new Map<string, ActionOperationProjection[]>();
         const next = selectAll(state).flatMap((operation): readonly InboxActionOperationEntry[] => {
+            if (isWorkflowOwnedRunFailure(operation.snapshot)) return [];
             if (operation.snapshot.state === 'failed' && isUnseen(state, operation)) {
                 if (isSettledByLaterSuccess(state, operation)) return [];
                 const key = readActionOperationWorkItemKey(operation);
@@ -863,6 +908,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         for (const [key, operation] of state.operationsByKey) {
             if (!shouldIncludeOperation(state, key, operation)) continue;
             const snapshot = operation.snapshot;
+            if (isWorkflowOwnedRunFailure(snapshot)) continue;
             if (snapshot.state === 'failed' && isUnseen(state, operation, key)) {
                 if (!isSettledByLaterSuccess(state, operation)) failedWorkItems.add(readActionOperationWorkItemKey(operation));
             } else if (
@@ -890,6 +936,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         selectMachineReboots,
         selectDeploymentTargetLinks,
         selectForSession,
+        selectLatestUnseenSessionHandoffFailure,
         selectForProjectScript,
         selectLatestProjectScript,
         selectForProjectSetup,

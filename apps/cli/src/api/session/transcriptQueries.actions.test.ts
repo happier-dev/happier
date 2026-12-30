@@ -67,7 +67,7 @@ describe('session transcript action query helpers', () => {
       truncated: false,
     });
 
-    expect(pageOlder).toHaveBeenCalledWith({ cursor: 'cursor-1', maxBytes: 4096, maxItems: 25 });
+    expect(pageOlder).toHaveBeenCalledWith({ cursor: 'cursor-1', maxBytes: 4096, maxItems: 25 }, undefined);
   });
 
   it('reads transcript deltas only after a cursor', async () => {
@@ -88,45 +88,37 @@ describe('session transcript action query helpers', () => {
       truncated: false,
     });
 
-    expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail-1', maxBytes: 4096, maxItems: 25 });
+    expect(readAfter).toHaveBeenCalledWith({ cursor: 'tail-1', maxBytes: 4096, maxItems: 25 }, undefined);
   });
 
-  it('searches from cursor zero when omitted without paging the full transcript', async () => {
-    const readAfter = vi.fn()
-      .mockResolvedValueOnce({
-        items: [{ id: 'row-1', text: 'skip' }, { id: 'row-2', text: 'needle found' }],
-        nextCursor: 'cursor-2',
-        truncated: false,
-      })
-      .mockResolvedValueOnce({
-        items: [{ id: 'row-3', text: 'another needle' }],
-        nextCursor: 'cursor-3',
-        truncated: false,
-      });
-    const pageOlder = vi.fn(async () => {
-      throw new Error('pageOlder should not be used for search');
+  it('resumes transcript search after the last examined row', async () => {
+    const rows = [
+      { id: 'row-1', text: 'first needle' },
+      { id: 'row-2', text: 'skip' },
+      { id: 'row-3', text: 'third needle' },
+      { id: 'row-4', text: 'fourth needle' },
+    ];
+    const readAfter = vi.fn(async (input: unknown) => {
+      const { cursor, maxItems } = input as { cursor: string; maxItems: number };
+      const offset = Number(cursor);
+      const items = rows.slice(offset, offset + maxItems);
+      const next = offset + items.length;
+      return { items, nextCursor: String(next), truncated: next < rows.length };
     });
-    const store = createStore({ readAfter, pageOlder });
+    const store = createStore({ readAfter });
+    const input = { query: 'needle', maxItems: 2, maxReads: 4 };
 
-    const result = await searchSessionTranscript({
+    const result = await searchSessionTranscript({ store, input });
+    expect(result).toEqual({ ok: true, items: [rows[0], rows[2]], nextCursor: '3', truncated: true });
+    if (!result.ok) throw new Error('Expected transcript search results');
+    expect(readAfter.mock.calls.map(([request]) => request)).toEqual([
+      { cursor: '0', maxBytes: 64 * 1024, maxItems: 2 },
+      { cursor: '2', maxBytes: 64 * 1024, maxItems: 1 },
+    ]);
+    await expect(searchSessionTranscript({
       store,
-      input: { query: 'needle', maxItems: 2, maxReads: 4 },
-      stringifyItem: (item) => item.text ?? '',
-    });
-
-    expect(result).toEqual({
-      ok: true,
-      items: [{ id: 'row-2', text: 'needle found' }, { id: 'row-3', text: 'another needle' }],
-      nextCursor: 'cursor-3',
-      truncated: false,
-    });
-    expect(pageOlder).not.toHaveBeenCalled();
-    expect(readAfter).toHaveBeenCalledTimes(2);
-    expect(readAfter.mock.calls[0]?.[0]).toEqual({
-      cursor: '0',
-      maxBytes: 64 * 1024,
-      maxItems: 2,
-    });
+      input: { ...input, cursor: result.nextCursor },
+    })).resolves.toEqual({ ok: true, items: [rows[3]], nextCursor: '4', truncated: false });
   });
 
   it('imports transcript rows through a caller-provided bounded writer', async () => {

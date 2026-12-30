@@ -197,8 +197,8 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
         return await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority,
             ...(input.agentIsolation ? { agentIsolation: input.agentIsolation } : {}),
             ...(input.includeBundledDeclarations ? {
-                resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({
-                    kind: 'development' as const, registeredRootId: `shared-gateway:${pluginId}`,
+                resolveDevelopmentSourceAuthority: ({ rootPath }) => ({
+                    kind: 'development' as const, registeredRootId: rootPath,
                     canonicalRoot: rootPath, observedRevision: 1,
                 }),
             } : {}),

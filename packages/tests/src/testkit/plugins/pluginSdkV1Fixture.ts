@@ -102,26 +102,3 @@ export async function writeEnabledPluginSdkV1State(params: Readonly<{
         ...(params.devWatch === undefined ? {} : { devWatch: params.devWatch }),
     });
 }
-
-export function createReloadablePluginSdkV1DaemonModule(params: Readonly<{
-    actionId: string;
-    generation: string;
-    activationLogPath: string;
-    disposalLogPath: string;
-}>): string {
-    return [
-        'import { appendFile } from "node:fs/promises";',
-        '',
-        `const activationLogPath = ${JSON.stringify(params.activationLogPath)};`,
-        `const disposalLogPath = ${JSON.stringify(params.disposalLogPath)};`,
-        '',
-        'export async function activate(host) {',
-        `  await appendFile(activationLogPath, ${JSON.stringify(`activate:${params.generation}\n`)}, "utf8");`,
-        `  host.actions.register(${JSON.stringify(params.actionId)}, async () => ({ generation: ${JSON.stringify(params.generation)} }));`,
-        '  return { async dispose() {',
-        `    await appendFile(disposalLogPath, ${JSON.stringify(`dispose:${params.generation}\n`)}, "utf8");`,
-        '  } };',
-        '}',
-        '',
-    ].join('\n');
-}

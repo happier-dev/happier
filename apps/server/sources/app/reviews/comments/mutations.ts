@@ -3,7 +3,7 @@ import { z } from "zod/mini";
 import { omit } from "zod/mini";
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationResponseV1Schema, deriveReviewCommentStructuralMutationV1, applyReviewCommentPreparedSensitiveMutationV1, type ReviewCommentPrepareMutationRequestV1, type ReviewCommentPrepareMutationResponseV1, type ReviewCommentCommitMutationRequestV1, type ReviewCommentCommitMutationResponseV1, type ReviewCommentStructuralMutationV1, type ReviewCommentStoredSourceV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentOperationErrorCodeV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
-import { buildReviewCommentEventRequestBindingV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { buildReviewCommentEventRequestBindingV1, readReviewCommentRequestScopeV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { ArtifactCallerAccessV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewMetadataV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -231,7 +231,7 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 ...(receipt.request.mutation.actionId === "reviews.comments.reply" ? { parentCurrentness: { commentId: receipt.request.mutation.input.parentCommentId, serverRevision: receipt.request.mutation.input.expectedParentServerRevision } } : {}),
                 sensitiveEnvelope: candidate.sensitiveEnvelope, event: record.event, eventEnvelope: candidate.eventEnvelope,
                 requestBinding: buildReviewCommentEventRequestBindingV1({ accountId: principal.accountId,
-                    reviewId: record.structural.reviewId, projectId: record.structural.projectId, workspace: record.structural.workspace, actor: principal.actor,
+                    ...readReviewCommentRequestScopeV1(receipt.request.mutation.input), actor: principal.actor,
                     actionId: receipt.request.mutation.actionId, input: receipt.request.mutation.input }),
             });
         }
@@ -360,7 +360,7 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 event: { ...record.event, event: { ...reviewCommentMutationInputWithoutEventEnvelopeV1(input), ...(prepared.bulkActionId ? { bulkActionId: prepared.bulkActionId } : {}) } },
                 ...(mutation.actionId === "reviews.comments.reply" ? { parentCurrentness: { commentId: mutation.input.parentCommentId, serverRevision: mutation.input.expectedParentServerRevision } } : {}),
                 eventEnvelope,
-                requestBinding: buildReviewCommentEventRequestBindingV1({ accountId: principal.accountId, reviewId: record.structural.reviewId, projectId: record.structural.projectId, workspace: record.structural.workspace, actor: principal.actor, actionId: mutation.actionId, input }),
+                requestBinding: buildReviewCommentEventRequestBindingV1({ accountId: principal.accountId, ...readReviewCommentRequestScopeV1(input), actor: principal.actor, actionId: mutation.actionId, input }),
             };
             if (mutation.actionId === "reviews.comments.create") {
                 const result = await store.createCanonical({ ...persist, appearance: mutation.input.appearance, createClientMutationId: mutation.input.clientMutationId, createRequestFingerprint: createRequestFingerprint! });

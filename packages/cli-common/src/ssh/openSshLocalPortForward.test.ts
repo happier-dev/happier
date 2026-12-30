@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+
+import { getHappierTempRoot } from '../../tempDirOwnership.mjs';
 
 import * as sshExports from './index.js';
 import type {
@@ -81,6 +83,19 @@ describe('openSshLocalPortForward', () => {
     expect(() => sshExports.closeOpenSshLocalPortForward({
       target: 'dev@example.test', auth: { mode: 'agent' }, controlPath: '/missing/control.sock',
     }, deps)).toThrow(error);
+  });
+
+  it.skipIf(process.platform === 'win32')('creates the default control socket inside the current user’s temporary directory', () => {
+    const deps = { ...createDeps(), now: () => 1_798_405_200_000, pid: 4_194_304 };
+    const handle = sshExports.openSshLocalPortForward({
+      target: 'dev@example.test', auth: { mode: 'agent' }, localPort: 49152, remotePort: 8787,
+    }, deps);
+    const controlDir = dirname(handle.controlPath);
+    expect(dirname(controlDir)).toBe(getHappierTempRoot('/tmp'));
+    expect(deps.mkdirSync).toHaveBeenCalledWith(controlDir, { recursive: true, mode: 0o700 });
+    // OpenSSH adds a dot and a 16-character temporary suffix before linking the socket.
+    expect(Buffer.byteLength(handle.controlPath) + 17).toBeLessThanOrEqual(103);
+    expect(deps.spawnSync.mock.calls[0]?.[1]).toContain(`ControlPath=${handle.controlPath}`);
   });
 
   it('opens an OpenSSH ControlMaster local forward before the target argument', () => {

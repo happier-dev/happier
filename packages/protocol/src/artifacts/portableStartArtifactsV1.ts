@@ -116,12 +116,16 @@ export function projectPortableSessionSetupV1<T extends SessionSetupBodyV1>(sour
   return { setup, removed };
 }
 
-export function projectPortablePresetV1(source: LaunchProfileV2) {
+export function projectPortablePresetV1(source: LaunchProfileV2, bundledRoleId?: string) {
   const { setup: preset, removed } = projectPortableSessionSetupV1(source);
   preset.compatibilityByTargetKey = withoutPersonalTargets(preset.compatibilityByTargetKey, removed);
-  if (preset.startsAs?.kind === 'crew') {
-    delete preset.startsAs;
-    removed.push('crew');
+  if (preset.startsAs) {
+    if (preset.startsAs.kind === 'role' && bundledRoleId) {
+      preset.startsAs = { kind: 'role', roleId: bundledRoleId };
+    } else {
+      removed.push(preset.startsAs.kind);
+      delete preset.startsAs;
+    }
   }
   if (preset.extraEnvironmentVariables.length) {
     preset.extraEnvironmentVariables = [];

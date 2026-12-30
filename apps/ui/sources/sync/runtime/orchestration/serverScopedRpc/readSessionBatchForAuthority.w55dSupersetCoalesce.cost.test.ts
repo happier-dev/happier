@@ -56,6 +56,7 @@ function responseFor(path: string, init?: RequestInit) {
     return Response.json({
         results: input.sessionIds.map(sessionId => ({
             sessionId,
+            ...(path.includes('projection=decision-history') ? { questionCorrections: [] } : {}),
             detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }) } },
             ...(input.includeSnapshot && input.includeTurns !== false
                 ? { turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } } }
@@ -66,6 +67,40 @@ function responseFor(path: string, init?: RequestInit) {
 }
 
 describe('W55-D POST /v2/sessions/read-batch cross-projection superset coalescing', () => {
+    it.each([true, false])('keeps History and owner metadata reads distinct with History first = %s', async historyFirst => {
+        const firstStarted = createDeferred<void>();
+        const release = createDeferred<void>();
+        const paths: string[] = [];
+        const authority = fixtureAuthority(async (path, init) => {
+            paths.push(path);
+            if (paths.length === 1) {
+                firstStarted.resolve();
+                await release.promise;
+            }
+            return responseFor(path, init);
+        });
+        const read = (history: boolean) => readSessionBatchForAuthority({
+            authority,
+            sessionIds: ['s1'],
+            includeSnapshot: true,
+            includeTurns: false,
+            includeMessages: false,
+            accessProjectionVersion: 1,
+            ...(history ? { decisionHistory: true } : { ownerMetadataOnly: true }),
+            assertCurrent: () => {},
+        });
+
+        const first = read(historyFirst);
+        await firstStarted.promise;
+        const second = read(!historyFirst);
+        release.resolve();
+        const results = await Promise.all([first, second]);
+
+        expect(results.map(result => result.get('s1')?.detail?.status)).toEqual([200, 200]);
+        expect(results.map(result => result.get('s1')?.questionCorrections)).toEqual(historyFirst ? [[], undefined] : [undefined, []]);
+        expect(new Set(paths).size).toBe(2);
+    });
+
     it('coalesces overlapping detail/no-turns reads onto an in-flight snapshot+turns+initialTranscript read', async () => {
         const release = createDeferred<void>();
         const request = vi.fn(async (path: string, init?: RequestInit) => {

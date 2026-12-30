@@ -11,7 +11,8 @@ import { resolveClaudeAgentSdkRuntimeAuthRetryDecision } from './runtimeAuthRetr
 function collectAgentSdkResultErrorText(value: unknown, output: string[]): void {
     if (typeof value === 'string') {
         const trimmed = value.trim();
-        if (trimmed) output.push(trimmed);
+        // Claude can put a machine-only abort diagnostic next to actual error text.
+        if (trimmed && !trimmed.startsWith('[ede_diagnostic]')) output.push(trimmed);
         return;
     }
     if (value instanceof Error) {
@@ -41,8 +42,19 @@ export function readClaudeAgentSdkResultFailureCode(message: unknown): string | 
     const record = message as Record<string, unknown>;
     if (record.type !== 'result') return null;
     if (record.subtype === 'success') {
-        // A failed final tool retry can retain the SDK success subtype.
-        return record.is_error === true ? 'error_during_execution' : null;
+        if (record.is_error !== true) return null;
+        // An unchecked Auto tool can set is_error even after Claude answers and ends the turn.
+        if (record.terminal_reason === 'completed'
+            && record.stop_reason === 'end_turn'
+            && readClaudeAgentSdkResultText(message)
+            && Array.isArray(record.permission_denials)
+            && record.permission_denials.some((denial: unknown) =>
+                denial !== null && typeof denial === 'object'
+                && 'auto_mode_unchecked' in denial && denial.auto_mode_unchecked === 'no_verdict')) {
+            return null;
+        }
+        // A failed final tool retry can also retain the SDK success subtype.
+        return 'error_during_execution';
     }
     return (typeof record.subtype === 'string' && record.subtype.trim()) || 'result_error';
 }
@@ -56,7 +68,10 @@ export function readClaudeAgentSdkResultFailure(message: unknown): string | null
     const resultText = readClaudeAgentSdkResultText(message);
     if (resultText) errorParts.push(resultText);
     const detail = trimBugReportTextToMaxBytes(redactBugReportSensitiveText(errorParts.join('; ')), 1_024).trim();
-    return detail ? `${code}: ${detail}` : code;
+    if (detail) return `${code}: ${detail}`;
+    if (record.terminal_reason === 'aborted_tools') return `${code}: Claude ended the turn while processing a tool.`;
+    if (code === 'error_max_turns') return `${code}: Claude reached its turn limit.`;
+    return `${code}: Claude reported an execution error without details.`;
 }
 
 const claudeRuntimeAuthAdapter = createClaudeConnectedServiceRuntimeAuthAdapter();

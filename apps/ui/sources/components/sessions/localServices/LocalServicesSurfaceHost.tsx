@@ -26,7 +26,7 @@ import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
 import { readLocalServiceLogOccurrence, selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import { resolveListenersLostService, resolveLocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 import type { DescribeServiceDeclaration, ServiceRow } from '@/sync/domains/local/services/serviceRow';
-import type { ServiceRowOpenHandler } from './ServiceRowView';
+import { formatServiceRowDisplayAddress, type ServiceRowOpenHandler } from './ServiceRowView';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { useLocalServicePresentationFeatures } from './useLocalServicePublicPreviewFeature';
@@ -39,6 +39,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { useProjectContext } from '@/components/projects/useProjectContext';
+import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -68,7 +69,10 @@ export type LocalServicesSurfaceHostProps = Readonly<{
     sessionId?: string;
     /** Session-less project scoping by repo root (raw; canonicalized at the daemon boundary). */
     workspaceRoot?: string | null;
+    /** Standalone Project hosts supply their accepted ref here when there is no catalogue. */
     workspaceRefId?: string | null;
+    /** The Project catalogue's context, including its resolved checkout when available. */
+    projectContext?: ProjectWidgetAreaContextV1;
     /** Initial scope; defaults to 'workspace'. The toggle mutates local scope state. */
     scope?: 'workspace' | 'machine';
     inventoryState?: LocalServiceInventoryState;
@@ -100,6 +104,8 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     const sessionId = props.sessionId;
     const sessionWorkspace = useSessionWorkspaceTarget(sessionId, serverId);
     const workspaceRoot = props.workspaceRoot ?? sessionWorkspace?.rootPath ?? null;
+    const selectedCheckout = props.projectContext?.target?.checkout;
+    const workspaceRefId = props.projectContext ? selectedCheckout?.id ?? null : props.workspaceRefId ?? null;
     const [scope, setScope] = React.useState<'workspace' | 'machine'>(props.scope ?? 'workspace');
     // The header line and the offline state name the machine and read its presence: one summary,
     // primitives only, so presence heartbeats that change nothing re-render nothing.
@@ -114,7 +120,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
         serverId,
         sessionId,
         workspaceRoot,
-        workspaceRefId: props.workspaceRefId,
+        workspaceRefId,
         scope,
         inventoryState: props.inventoryState,
         launcherState: props.launcherState,
@@ -156,10 +162,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
 
     // The checkout's own ports, when its project gives each checkout its own (the ports owner's selected-root result).
     const worktreePorts = launcherState?.worktreePorts ?? null;
-    const workspaceRefId = props.workspaceRefId ?? null;
-    const portsWorkspace = React.useMemo(() => serverId && machineId && workspaceRefId && workspaceRoot
-        ? { serverId, machineId, workspaceId: workspaceRefId, rootPath: workspaceRoot } : null,
-    [machineId, serverId, workspaceRefId, workspaceRoot]);
+    const portsRoot = props.projectContext ? selectedCheckout?.rootPath : workspaceRoot;
+    const portsWorkspace = React.useMemo(() => serverId && machineId && workspaceRefId && portsRoot
+        ? { serverId, machineId, workspaceId: workspaceRefId, rootPath: portsRoot } : null,
+    [machineId, serverId, workspaceRefId, portsRoot]);
     const scopeNote = worktreePorts ? (
         <WorktreePortsLine
             result={worktreePorts.result}
@@ -171,10 +177,12 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
 
     // The Project and its admitted checkout, read once: the Services panel's plugin surfaces (the Workbench mount's
     // Worktree scope) and this page's capture views are about the same checkout.
-    const projectRef = useProjectAccountWorkspaceRef(sessionId ? null : workspaceRefId, serverId ?? undefined);
-    const projectContext = useProjectContext(sessionId
+    const projectRef = useProjectAccountWorkspaceRef(sessionId || props.projectContext ? null : workspaceRefId, serverId ?? undefined);
+    const fallbackProjectContext = useProjectContext(sessionId
         ? { sessionId, serverId: serverId ?? sessionWorkspace?.serverId ?? '' }
-        : { serverId: serverId ?? projectRef?.serverId ?? '', projectRef, activeCheckout: projectRef });
+        : { serverId: serverId ?? projectRef?.serverId ?? '', projectRef, activeCheckout: projectRef,
+            ...(props.projectContext ? { accountLifetime: null } : {}) });
+    const projectContext = props.projectContext ?? fallbackProjectContext;
     const projectKey = projectContext.target?.projectKey ?? null;
     const checkout = projectContext.target?.checkout ?? null;
     // Capture is offered where this Machine's Telemetry declares its capture Resource for the checkout's Project.
@@ -230,10 +238,19 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             },
         };
     };
-    const viewBody = worktree && shownView !== 'servers' ? (
-        openApp: LocalServiceOpenApp | null,
-        serviceRows: readonly ServiceRow[],
-    ) => (
+    const openRunningService = (serviceRows: readonly ServiceRow[]): LocalServiceOpenApp | null => {
+        const open = props.onOpenServiceInBrowser;
+        if (!checkout || !open) return null;
+        const row = serviceRows.find(candidate => candidate.status === 'running'
+            && candidate.primaryAction?.kind === 'open'
+            && candidate.target.workspace
+            && resolveWorkspaceRefByAddress([checkout], candidate.target.workspace).kind === 'resolved');
+        if (row?.primaryAction?.kind !== 'open') return null;
+        const target = row.primaryAction.openTarget;
+        return { name: row.title, address: formatServiceRowDisplayAddress(row) ?? row.title,
+            open: async () => open(target) };
+    };
+    const viewBody = worktree && shownView !== 'servers' ? (serviceRows: readonly ServiceRow[]) => (
         <React.Suspense fallback={null}>
             <LazyLocalServiceCaptureView
                 lifetime={captureLifetime}
@@ -242,7 +259,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
                 active={presented}
                 machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
                 onShowServers={showServers}
-                openApp={openApp}
+                openApp={openRunningService(serviceRows)}
                 nativeLogs={shownView === 'logs' && serverId && checkout ? (
                     <WorktreeNativeLogs
                         key={checkout.id}
@@ -302,6 +319,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             scope={scope}
             onChangeScope={setScope}
             {...entryActions.handlers}
+            onRestartBackgroundProgram={entryActions.onRestartBackgroundProgram}
             onOpenServiceInBrowser={props.onOpenServiceInBrowser}
             publicPreviewCapabilityDisabledReasons={publicPreviewCapabilityDisabledReasons}
             availability={localServicesArm}

@@ -61,7 +61,7 @@ function representationEtag(result: PublicProfileReadResultV1, variant: PublicPr
     const age = variant.kind === 'html' && variant.nowMs !== undefined && result.kind === 'published'
         ? [publicProfileSyncedAge(result.view.snapshot.computedAtMs, variant.nowMs)] : [];
     const extra = variant.kind === 'html' && storePublished !== undefined ? [storePublished] : [];
-    return `W/"public-profile-render-2-${createHash('sha256').update(JSON.stringify([rendered, result, ...age, ...extra])).digest('hex')}"`;
+    return `W/"public-profile-render-3-${createHash('sha256').update(JSON.stringify([rendered, result, ...age, ...extra])).digest('hex')}"`;
 }
 
 /** Owner recovery remains reachable even when public capability is unavailable. */
@@ -221,7 +221,7 @@ function projectAdmittedPublicProfile(handle: string, current: PublicProfileOwne
     if (!current.policy) return { kind: 'unavailable' };
     if (current.state === 'paused') {
         const { supporter: _supporter, ...identity } = context.identity;
-        return { kind: 'paused', handle, identity: projectPublicProfileIdentity(identity, current.policy) };
+        return { kind: 'paused', handle, identity: projectPublicProfileIdentity(identity, current.policy, current.metadata?.avatar) };
     }
     if (!current.snapshot || !current.metadata || !current.layout || !current.appearance) return { kind: 'unavailable' };
     try {

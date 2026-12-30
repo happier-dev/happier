@@ -2,7 +2,7 @@
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '../sessions/fileStores/paths.js';
+import { expandHomePath, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '../sessions/fileStores/paths.js';
 
 export function resolveConfiguredNativeHomePath(
   declaration: Readonly<{
@@ -21,8 +21,9 @@ export function resolveConfiguredNativeHomePath(
   ];
   const override = environmentKeys.map(key => env[key]?.trim()).find(Boolean);
   if (override) {
-    if (!isAbsolute(override)) throw new Error('connected_service_native_home_environment_must_be_absolute');
-    return resolve(override);
+    const expanded = expandHomePath(override, homeDir);
+    if (!isAbsolute(expanded)) throw new Error('connected_service_native_home_environment_must_be_absolute');
+    return resolve(expanded);
   }
   const home = resolve(homeDir);
   const root = resolve(home, declaration.defaultRelativePath);
@@ -81,7 +82,10 @@ export async function listConnectedServiceNativeHomes(params: Readonly<{
   check();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(params.serviceId)) return [];
   const homesRoot = join(params.activeServerDir, 'daemon', 'connected-services', 'homes');
-  const serviceRoot = join(homesRoot, params.serviceId);
+  const resolvedHomesRoot = await realpath(homesRoot).catch(() => null);
+  check();
+  if (resolvedHomesRoot === null) return [];
+  const serviceRoot = join(resolvedHomesRoot, params.serviceId);
   const entries: ConnectedServiceNativeHome[] = [];
   let profiles: Dirent[];
   try {

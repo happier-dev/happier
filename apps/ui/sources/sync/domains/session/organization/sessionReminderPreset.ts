@@ -69,13 +69,17 @@ export function resolveSessionReminderPresetRule(rule: SessionReminderPresetRule
 const REMINDER_CLOCK = Object.freeze({ hour: 'numeric', minute: '2-digit' } as const);
 const REMINDER_WEEKDAY = Object.freeze({ weekday: 'long' } as const);
 
+export function formatSessionReminderClock(at: Date, locales?: Intl.LocalesArgument): string {
+    return formatWithCachedDateTimeFormatter(at, locales, REMINDER_CLOCK);
+}
+
 export function formatSessionReminderPresetRuleLabel(
     rule: SessionReminderPresetRule,
     nowMs = Date.now(),
     locales?: Intl.LocalesArgument,
 ): string {
     const resolved = new Date(resolveSessionReminderPresetRule(rule, nowMs));
-    const time = formatWithCachedDateTimeFormatter(resolved, locales, REMINDER_CLOCK);
+    const time = formatSessionReminderClock(resolved, locales);
     if (rule.kind === 'relative_day' && rule.daysAhead === 1) {
         const relative = formatRelativeTimeOrAbsolute(resolved.getTime(), 1, 'day', locales);
         return `${relative.charAt(0).toLocaleUpperCase() + relative.slice(1)} · ${time}`;

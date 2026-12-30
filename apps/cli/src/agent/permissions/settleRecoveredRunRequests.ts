@@ -15,7 +15,7 @@ export async function settleRecoveredRunRequests(
     runIds: readonly string[],
 ): Promise<void> {
     const target = await resolveSessionTransportContext({
-        credentials, idOrPrefix: sessionId, exact: true, reason: 'session-control', usage: 'read',
+        credentials, idOrPrefix: sessionId, exact: true, reason: 'session-control',
     });
     // A guest's reopened Session host recovers retained Runs with its own admitted access.
     if (!target.ok) {

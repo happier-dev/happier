@@ -1,10 +1,14 @@
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MANAGED_EXEC_ACTION_ID_V1, isMachineSetupOperationActionIdV1, isOrdinaryMachineSetupNativeActionIdV1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
+import type { HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionOperationDomainRefV1, ActionOperationSnapshotV1, ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -14,7 +18,7 @@ import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryptio
 
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationRunner, type ActionOperationRunner } from './actionOperationRunner';
-import { createActionOperationStore, type ActionOperationStore, type DeploymentBackupOperation, type DeploymentBackupOperationTarget } from './actionOperationStore';
+import { createActionOperationStore, type ActionOperationStore, type DeploymentBackupOperation, type AdmittedDeploymentBackupEnvironment, type DeploymentBackupOperationTarget } from './actionOperationStore';
 import { isManagedCreationAcquisition, readManagedCreationContinuationResultPort, type ManagedCreationContinuationResultPort } from '@/machines/managed/creationContinuation';
 import { isReviewedManagedExecWake } from '@/machines/managed/managedExecWake';
 import { isDeploymentTokenWorkActionId, readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
@@ -36,7 +40,7 @@ import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/de
 import { deploymentEnvironmentNeedsOwnerV1, projectDeploymentDomainFailureStorageDetailsV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { isDeploymentTargetLinkActionIdV1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDeploymentBackupEvidenceActionIdV1, isDeploymentTargetLinkActionIdV1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MachineServiceAdoptInputV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
 import { ProjectOpenReceiptPersistenceError, type ProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -146,7 +150,7 @@ type HostActionExecutionRequest = Readonly<{
   /** Existing domain owner opens and validates the exact candidate before returning correspondence. */
   recoverPendingDeployment?: () => Promise<import('@happier-dev/protocol/deployments/deploymentActionsV1').DeploymentPendingAdmissionV1 | undefined>;
   existingDeploymentOperationId?: string;
-  onOperation?: (operation: ActionOperationSnapshotV1) => void;
+  onOperation?: (operation: ActionOperationSnapshotV1, cancel: () => void) => void;
   resumeRetained?: true;
   resume?: HostActionOperationExecute;
   execute: HostActionOperationExecute;
@@ -186,11 +190,14 @@ export type HostActionOperationRuntime = Readonly<{
   preparePendingDeploymentObservation(
     request: PendingDeploymentObservationRequest,
   ): Promise<((context: ActionExecutorContext) => Promise<ActionExecuteResult>) | undefined>;
+  prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
+    accountId: string | null | undefined): Promise<Readonly<{ input: unknown; children: HostReviewedChildrenPlanV1['children'] }> | null>;
   readRestorePreparation(request: Readonly<{
     operationId: string; context?: ActionOperationRpcContext;
   }>): Promise<ActionOperationSnapshotV1 | null>;
   readDeploymentBackupOperations(request: Readonly<{
     target: DeploymentBackupOperationTarget; context?: ActionOperationRpcContext;
+    admittedEnvironment?: AdmittedDeploymentBackupEnvironment;
   }>): Promise<readonly DeploymentBackupOperation[]>;
   publishCurrentSnapshot(scope: ActionOperationQueryScope, operationId: string): Promise<void>;
   decideSetupReview: ActionOperationRunner['decideSetupReview'];
@@ -264,7 +271,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         if (owner !== composite) return null;
         return found?.item.cancel(scope, id, context) ?? null;
       },
-      async refreshSetupReview(scope, id) { await (await find(scope, id))?.item.refreshSetupReview?.(scope, id); },
+      async refreshSetupReview(scope, id, fresh) { await (await find(scope, id))?.item.refreshSetupReview?.(scope, id, fresh); },
       async decideSetupReview(scope, id, workspace, phase, decision) {
         return (await find(scope, id))?.item.decideSetupReview?.(scope, id, workspace, phase, decision) ?? null;
       },
@@ -463,7 +470,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         observedOperationId = operation.operationId;
         if (teardown?.success && 'contentArtifactId' in teardown.data) store.retainTeardownExecution(scope, operation.operationId,
           { execute: request.execute, ...(request.resume ? { resume: request.resume } : {}) });
-        request.onOperation?.(operation);
+        request.onOperation?.(operation, () => { runner.cancel(scope, operation.operationId); });
       },
       ...(domainRef ? { domainRef } : {}),
       cancellation: request.actionId === 'workspace.files.replace'
@@ -476,7 +483,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         || (isOrdinaryMachineSetupNativeActionIdV1(request.actionId) && request.actionId !== MACHINE_SETUP_PLAN_ACTION_ID_V1)
         || request.actionId === 'machines.setup.adminAccess.set' || request.actionId === 'machines.reboot'
         || request.actionId === 'machines.services.exec'
-        || request.actionId === 'deployments.backups.restore'
+        || isDeploymentBackupEvidenceActionIdV1(request.actionId)
         || (request.rpcContext?.externalActionExecutionAuthorization
           ? request.rpcContext.externalActionExecutionAuthorization.binding.deploymentChildRoot === true
           : isDeploymentChildEffectActionIdV1(request.actionId))
@@ -703,17 +710,26 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const activity: LiveWorkProducerV1 = Object.freeze({ read: store.readLiveWork, subscribe: store.subscribe });
   return Object.freeze({ store, runner, handlers, observeExecution, runActionOperation, observePluginExecution, attachOwner, activity,
     preparePendingDeploymentObservation,
+    async prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
+      accountId: string | null | undefined) {
+      const scope = await resolveObservedScope(context);
+      const serverId = deps.custodyBinding?.serverId ?? deps.serverId;
+      if (!scope || !serverId || scope.accountId !== accountId || request.machineId !== scope.machineId
+        || !await isServerProfileHomeIdentity(serverId, request.serverId)) return null;
+      const input = store.readStarterReceiptRetry(scope, request);
+      if (!input) return null;
+      const children = getActionSpec(PROJECT_STARTER_CREATE_ACTION_ID_V1).hostReviewedChildren;
+      return typeof children === 'function' ? { input, children: children(input) } : null;
+    },
     /** Restore evidence stays under the same requester/Machine custody as its
      * existing Action operation; another Account cannot select it by ID. */
     async readRestorePreparation(request: Readonly<{ operationId: string; context?: ActionOperationRpcContext }>) {
       const scope = await resolveObservedScope(request.context);
       return scope ? store.get(scope, request.operationId) : null;
     },
-    async readDeploymentBackupOperations(request: Readonly<{
-      target: DeploymentBackupOperationTarget; context?: ActionOperationRpcContext;
-    }>) {
+    async readDeploymentBackupOperations(request: Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]) {
       const scope = await resolveObservedScope(request.context);
-      return scope ? store.readDeploymentBackupOperations(scope, request.target) : [];
+      return scope ? store.readDeploymentBackupOperations(scope, request.target, request.admittedEnvironment) : [];
     },
     /** Await the incumbent Account-mode publisher before an irreversible
      * boundary can destroy this daemon's only copy of the admitted snapshot. */
@@ -759,10 +775,13 @@ export async function runHostActionOperation(
   // Enrollment consumes the guest's administrator policy result on the same call.
   const observesEnrollmentAdmin = request.actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
     && binding?.actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 && binding.managedContinuation !== undefined;
+  // An agent's next call needs the page it opened. A receipt before the page exists
+  // makes that call fail, also when the Browser is installed first.
+  const observesOpenedPage = toolOperationReceipt && request.actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1;
   return observeExecution({ actionId: request.actionId, input: request.input, semanticInput: request.semanticInput,
     rpcContext: rpcContext ?? context, actionContext: context,
     ...(creationContinuationResult ? { creationContinuationResult } : {}),
-    ...(observesExecWake || observesEnrollmentAdmin ? { response: 'terminal' as const }
+    ...(observesExecWake || observesEnrollmentAdmin || observesOpenedPage ? { response: 'terminal' as const }
       // Setup completion retains this host receipt before observing terminal
       // output, regardless of whether the Workflow originated from UI, Agent,
       // MCP, or PAT (`api`). Other Workflow Actions retain their own declared

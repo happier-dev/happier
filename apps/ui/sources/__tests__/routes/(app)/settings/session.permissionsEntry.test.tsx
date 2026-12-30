@@ -10,6 +10,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -48,7 +49,7 @@ async function renderSettingsView(element: React.ReactElement) {
         experiments: true, featureToggles: { 'sessions.folders': foldersEnabled },
     }), sharedEnabled: false });
     storage.setState({ localSettings: localSettingsParse(sessionSettingsEntryState.settingsState) });
-    return renderBaseSettingsView(element);
+    return renderWithBoundAccountSettings(renderBaseSettingsView, element, account);
 }
 
 async function expectPersistedSettings(delta: Record<string, unknown>) {

@@ -9,6 +9,7 @@ import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
 import type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
 export type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
 export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '@happier-dev/agents';
+export { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
     SessionMcpElicitDecisionV1,
     SessionMcpElicitRequestV1,
@@ -129,6 +130,8 @@ export type SessionAuthoringCheckoutCreationDraftV1 = {
     displayName: string;
     baseRef: string | null;
     branchMode?: 'new' | 'existing';
+    /** Set by New Session when the worktree comes from the person's saved choice. Leave it out when you name a worktree yourself. */
+    automatic?: true;
 };
 export const SessionAuthoringCheckoutCreationDraftV1Schema:
     SessionSchema<SessionAuthoringCheckoutCreationDraftV1> = protocolSessionAuthoringCheckoutCreationDraftV1Schema;
@@ -503,6 +506,8 @@ export type SessionSendRequest =
       Readonly<{ kind: 'sessionSubagentLaunch' | 'sessionSubagentCommand' }>
     >, 'sessionId' | 'message'> & {
     kind: 'userText';
+    /** Queue this input for its own turn, even when the Agent can accept a steer. */
+    needsOwnTurn?: boolean;
     text: Exclude<
         PluginActionInputById['session.message.send'],
         Readonly<{ kind: 'sessionSubagentLaunch' | 'sessionSubagentCommand' }>
@@ -563,7 +568,15 @@ export type WorkStateTruncation =
     | Readonly<{ reason: 'itemLimit'; omittedCount: number }>
     | Readonly<{ reason: 'providerLimit' | 'byteLimit'; omittedCount?: number }>;
 export interface WorkStatePublisher {
-    publish(request: { sourceSequence: number; observedAtMs: number; items: readonly WorkStateItem[]; primaryLocalId?: string | null; truncation?: WorkStateTruncation }, options?: { signal?: AbortSignal }): Promise<
+    publish(request: {
+        sourceSequence: number;
+        observedAtMs: number;
+        items: readonly WorkStateItem[];
+        primaryLocalId?: string | null;
+        truncation?: WorkStateTruncation;
+        /** Provider-confirmed Goal control, distinct from an ordinary snapshot or replay. */
+        goalControl?: 'set' | 'clear';
+    }, options?: { signal?: AbortSignal }): Promise<
         | { status: 'applied' | 'unchanged'; revision: string; sourceSequence: number }
         | { status: 'ignoredStale'; revision: string; currentSourceSequence: number }
         | { status: 'conflict' | 'unavailable'; diagnostic: PluginDiagnosticData }
@@ -596,6 +609,11 @@ export type SessionMediaPublishToolResultRequest = Readonly<{
 }>;
 export type SessionImagePixels = Readonly<{ width: number; height: number; rgba: Uint8Array }>;
 export interface SessionMediaService {
+    /** Read this Session's original, verified image bytes. */
+    readImageBytes?(
+        media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,
+        options?: PluginCancellationOptions,
+    ): Promise<Uint8Array>;
     /** Read a verified capture or uploaded message image from the current Session as a small RGBA preview. */
     readImagePixels?(
         media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,
@@ -655,7 +673,12 @@ export interface SessionHandle {
         request: SessionSystemRecordDeleteRequest,
         options?: PluginCancellationOptions,
     ): Promise<void>;
-    watch(listener: (event: SessionEvent) => void): Disposable;
+    /**
+     * By default this also follows retained message events. Set `includeMessages`
+     * to false to receive activity and a `changed` event on baseline and source
+     * wakes (including reconnect), even when the Session sequence is unchanged.
+     */
+    watch(listener: (event: SessionEvent) => void, options?: { includeMessages?: boolean }): Disposable;
     readonly auth: SessionAuthService;
     readonly permissions: SessionPermissionsService;
     readonly mcp: SessionMcpService;

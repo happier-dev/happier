@@ -44,6 +44,74 @@ beforeEach(async () => { routeBoundary.params = {}; routeBoundary.focused = true
 afterEach(async () => { const { discardMachineAdd } = await import('./useMachineAddFlow'); const { Modal } = await import('@/modal'); await act(async () => { discardMachineAdd(); Modal.hideAll(); }); standardCleanup(); });
 
 describe('Add machine Connect and Create entry', () => {
+    it.each([
+        { foregroundMode: 'e2ee', targetMode: 'plain', width: 1440 },
+        { foregroundMode: 'plain', targetMode: 'e2ee', width: 390 },
+    ] as const)('describes the addressed $targetMode Home while the $foregroundMode Home is focused at $width px',
+        async ({ foregroundMode, targetMode, width }) => {
+            const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+            const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+            const { discardMachineAdd } = await import('./useMachineAddFlow');
+            const credentials = { token: createAccountTokenForTests('foreground-owner') };
+            const active = await harness.addHome({ name: 'Foreground', serverUrl: 'https://foreground.example',
+                accountId: 'foreground-owner', credentials, accountEncryptionMode: foregroundMode });
+            const target = await harness.addHome({ name: 'Target', serverUrl: 'https://target.example',
+                accountId: 'target-owner', active: false, accountEncryptionMode: targetMode });
+            const renderAdd = () => <InjectedAuthProvider credentials={credentials}><MachineAddDraftScreen /></InjectedAuthProvider>;
+            routeBoundary.params = { serverId: active, intent: 'connect' };
+            const screen = await renderScreen(renderAdd());
+            const devicesRead = 'settings.machines.draft.form.disclosure.devicesRead';
+            const serverReads = 'settings.machines.draft.form.disclosure.serverReads';
+            try {
+                await vi.waitFor(() => expect(screen.findAllByTestId(serverReads).length).toBeGreaterThan(0));
+                expect(screen.findAllByTestId(devicesRead).length > 0).toBe(foregroundMode === 'e2ee');
+
+                routeBoundary.params = { serverId: 'unknown-home', intent: 'connect' };
+                await act(async () => { discardMachineAdd(); await screen.update(renderAdd()); });
+                expect(screen.findAllByTestId(serverReads)).toHaveLength(0);
+
+                routeBoundary.params = { serverId: target, intent: 'connect' };
+                await act(async () => { discardMachineAdd(); await screen.update(renderAdd()); });
+                await vi.waitFor(() => expect(screen.findAllByTestId(serverReads).length).toBeGreaterThan(0));
+                expect(screen.findAllByTestId(devicesRead).length > 0).toBe(targetMode === 'e2ee');
+            } finally {
+                await screen.unmount();
+                viewport.mockRestore();
+            }
+        });
+    it('keeps the Inbox Create destination, Home name and disclosure together', async () => {
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const { InvestigationPlacementChooser } = await import('@/components/inbox/detail/InvestigationPlacementChooser');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const { t } = await import('@/text');
+        const credentials = { token: createAccountTokenForTests('inbox-foreground') };
+        await harness.addHome({ name: 'Inbox Foreground', serverUrl: 'https://inbox-foreground.example',
+            accountId: 'inbox-foreground', credentials, accountEncryptionMode: 'e2ee' });
+        const target = await harness.addHome({ name: 'Inbox Destination', serverUrl: 'https://inbox-destination.example',
+            accountId: 'inbox-destination', active: false, accountEncryptionMode: 'plain' });
+        const chooser = await renderScreen(<InvestigationPlacementChooser
+            choice={{ kind: 'placement_choice_required', reason: 'controller_required', candidates: [], agents: [] }}
+            serverId={target} pending={false} onChoose={() => {}} testID="investigation" />);
+        let add: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await chooser.pressByTestIdAsync('investigation.createMachine');
+            const route = new URL(String(routeBoundary.push.mock.lastCall?.[0]), 'https://app.example');
+            routeBoundary.params = Object.fromEntries(route.searchParams);
+            add = await renderScreen(<InjectedAuthProvider credentials={credentials}><MachineAddDraftScreen /></InjectedAuthProvider>);
+            const serverReads = 'settings.machines.draft.form.disclosure.serverReads';
+            await vi.waitFor(() => expect(add?.findAllByTestId(serverReads).length).toBeGreaterThan(0));
+            expect(add.getTextContent()).toContain(t('addFlows.machineJoinsHome', { home: 'Inbox Destination' }));
+            expect(add.findAllByTestId('settings.machines.draft.form.disclosure.devicesRead')).toHaveLength(0);
+        } finally {
+            await add?.unmount();
+            await chooser.unmount();
+            viewport.mockRestore();
+        }
+    });
     it('opens the empty Fleet Create way in the widget Home when another Home is active', async () => {
         await harness.addHome({ name: 'Active Home', serverUrl: 'https://fleet-active.example', accountId: 'active-owner' });
         const target = await harness.addHome({ name: 'Fleet Home', serverUrl: 'https://fleet-target.example',
@@ -153,6 +221,19 @@ describe('Add machine Connect and Create entry', () => {
             expect(harness.requests.some(request => request.path.endsWith('/acquire'))).toBe(false);
         } finally { await screen.unmount(); }
     });
+    it('comes back to the connection a person was filling in, not to Create one', async () => {
+        const target = await harness.addHome({ name: 'Build', serverUrl: 'https://resume-connect.example', accountId: 'owner' });
+        harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
+        const { updateMachineAddFlowDraft, readMachineAddFlowDraft } = await import('./machineAddFlowStore');
+        updateMachineAddFlowDraft(current => ({ ...current, serverId: target, path: 'ssh', sshDraft: { ...current.sshDraft, host: 'keep-this-host.example' } }));
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const screen = await renderScreen(<MachineAddDraftScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:create').length).toBeGreaterThan(0));
+            await flushHookEffects({ cycles: 10 });
+            expect(readMachineAddFlowDraft()).toMatchObject({ creating: false, path: 'ssh', sshDraft: { host: 'keep-this-host.example' } });
+        } finally { await screen.unmount(); }
+    });
     it('retains the explicitly chosen controller as the open Create way crosses to phone width', async () => {
         const serverId = await harness.addHome({ name: 'Build', serverUrl: 'https://resize-add.example',
             serverIdentityId: 'srv_resize_add', accountId: 'owner', currentAccount: true });
@@ -213,6 +294,80 @@ describe('Add machine Connect and Create entry', () => {
             await screen.unmount();
             events.mockRestore();
             viewport.mockRestore();
+        }
+    });
+    it.each(['sheet', 'composer draft'] as const)('finishes SSH setup only with the Machine the task reports in the %s', async surface => {
+        const { createMachineAddSshTaskAction } = await import('./machineAddSshTaskAction');
+        const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const { MachineAddSheetContent } = await import('./MachineAddSheetContent');
+        const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const fixture = surface === 'sheet' ? 'ssh-sheet' : 'ssh-composer';
+        const serverId = await harness.addHome({ name: 'SSH Home', serverUrl: `https://${fixture}.example`, accountId: 'owner' });
+        const scope = { serverId, accountId: 'owner' };
+        storage.setState({ settingsScope: scope });
+        const manual = createManualSystemTaskRunner('tauri');
+        const machineA = createMachineFixture({ id: `${fixture}-target-a`, active: false, activeAt: 1, presenceProtocolVersion: 1 });
+        const machineB = createMachineFixture({ id: `${fixture}-unrelated-b`, active: false, activeAt: 1, presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest(scope, [machineA, machineB]);
+
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        const onUseMachine = vi.fn();
+        try {
+            // Call the real Action handler, with the desktop process behind its real runner.
+            const start = createMachineAddSshTaskAction(manual.runner);
+            const started = await start('machines.add.ssh.start', { serverId, host: 'target-a', authMode: 'password' },
+                { surface: 'ui', authority: 'present_user', serverId });
+            expect(started).toMatchObject({ taskId: expect.any(String) });
+            if (!started || typeof started !== 'object' || !('taskId' in started) || typeof started.taskId !== 'string') {
+                throw new Error('SSH bootstrap did not start');
+            }
+            const { taskId } = started;
+            routeBoundary.params = { draftId: 'original-draft', path: 'ssh' };
+            screen = await renderScreen(
+                <NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => true })}>
+                    <InjectedAuthProvider credentials={null}>
+                        {surface === 'sheet'
+                            ? <ModalChromeHost>{setChrome => <MachineAddSheetContent purpose="session" serverId={serverId}
+                                setChrome={setChrome} onClose={vi.fn()} onUseMachine={onUseMachine} />}</ModalChromeHost>
+                            : <MachineAddDraftScreen />}
+                    </InjectedAuthProvider>
+                </NavigationContext.Provider>,
+            );
+            const mounted = screen;
+            const expectWaiting = () => {
+                if (surface === 'sheet') expect(mounted.findAllByTestId('machine-add-sheet.addAnother')).toHaveLength(0);
+                else expect(routeBoundary.dispatch).not.toHaveBeenCalled();
+            };
+            const bringOnline = (id: string) => act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id, active: true, activeAt: Date.now() }],
+                    { sourceServerId: serverId, sourceAccountId: scope.accountId });
+            });
+            await bringOnline(machineB.id);
+            expectWaiting();
+
+            await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { machineId: machineA.id } }));
+            expectWaiting();
+
+            await bringOnline(machineA.id);
+            const scopedServerId = resolveServerProfileScopeIdForIdentifier(serverId);
+            if (surface === 'sheet') {
+                await waitForHomeGovernance(() => expect(mounted.findAllByTestId('machine-add-sheet.addAnother').length).toBeGreaterThan(0));
+                await mounted.pressByTestIdAsync('machine-add-sheet.primary');
+                expect(onUseMachine).toHaveBeenCalledExactlyOnceWith({ machineId: machineA.id, serverId: scopedServerId });
+            } else {
+                await waitForHomeGovernance(() => expect(routeBoundary.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                    type: 'SET_PARAMS', source: 'original-composer',
+                    payload: { params: expect.objectContaining({ machineId: machineA.id, spawnServerId: scopedServerId }) },
+                })));
+                expect(routeBoundary.dispatch.mock.calls.filter(([action]) => action.type === 'SET_PARAMS')).toHaveLength(1);
+            }
+        } finally {
+            await screen?.unmount();
         }
     });
     it.each([true, false])('returns an arrived machine to its original draft once and leaves a later Add open (focused initially: %s)', async focused => {

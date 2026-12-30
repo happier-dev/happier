@@ -57,7 +57,7 @@ describe('a refused Team credential binding, said once for New Session and Fork'
     for (const reason of ['access_removed', 'resource_missing'] as const) {
       expect(launch(teamCredentialRefusalCodeV1(reason))).toContain(t(`session.startFailure.teamCredentialBinding.${reason}`));
     }
-    expect(launch('team_credential_provider_binding_unavailable')).toContain(t('session.startFailure.cause.teamCredential'));
+    expect(launch('team_credential_provider_binding_unavailable')).toContain(t('session.startFailure.cause.teamModelUnavailable'));
   });
 
   it('uses the Session access sign-in recovery for a refused restricted Team attachment', async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useSessionScreenIsFocused } from './useSessionScreenIsFocused';
 
@@ -23,14 +24,17 @@ function SessionFocusProbe() {
 }
 
 await loadSyncSingletonForTests();
+// A Session page loads its scope on demand; loaded beforehand, the page stands in the first render.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 
 describe('session destination focus', () => {
     it('uses the individual session tab focus when two session views share one route', async () => {
+        const { serverId } = getActiveServerSnapshot();
         const screen = await renderScreen(<>
-            <DestinationInstanceHost tabId="a" ref={{ kind: 'session', params: { id: 'A', serverId: 'home-a' } }} pathname="/session/A" navigation={navigation} focused visible>
+            <DestinationInstanceHost tabId="a" ref={{ kind: 'session', params: { id: 'A', serverId } }} pathname="/session/A" navigation={navigation} focused visible>
                 <SessionFocusProbe />
             </DestinationInstanceHost>
-            <DestinationInstanceHost tabId="b" ref={{ kind: 'session', params: { id: 'B', serverId: 'home-b' } }} pathname="/session/B" navigation={navigation} focused={false} visible>
+            <DestinationInstanceHost tabId="b" ref={{ kind: 'session', params: { id: 'B', serverId } }} pathname="/session/B" navigation={navigation} focused={false} visible>
                 <SessionFocusProbe />
             </DestinationInstanceHost>
         </>);

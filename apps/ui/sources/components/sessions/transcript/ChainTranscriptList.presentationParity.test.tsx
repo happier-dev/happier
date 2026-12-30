@@ -1,9 +1,14 @@
 import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { makeToolCall, renderScreen } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import type { Message } from "@happier-dev/session-core/messages";
+import type { NormalizedMessage } from "@happier-dev/session-core/raw";
+import { createReducer, reducer } from "@happier-dev/session-core/reducer";
 import {
     installTranscriptCommonModuleMocks,
     resetTranscriptCommonModuleMockState,
@@ -142,6 +147,7 @@ function createChainTestRoot(Content: typeof import('./ChainTranscriptList')['Ch
 // Collect the real Chain graph before any timed test or renderer/act lifetime.
 const { ChainTranscriptList } = await import('./ChainTranscriptList');
 const ChainTestRoot = createChainTestRoot(ChainTranscriptList);
+const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 
 describe('ChainTranscriptList presentation parity', () => {
     beforeEach(() => {
@@ -164,6 +170,140 @@ describe('ChainTranscriptList presentation parity', () => {
         messageViewSpy.mockReset();
         messageViewWithCommonSpy.mockReset();
         messageSourceSpy.mockReset();
+    });
+
+    it('keeps a waiting approval visible with Hidden tool calls in a side conversation', async () => {
+        settings.transcriptToolCalls = 'hidden';
+        const sessionId = 'approval-session';
+        const serverId = 'server-a';
+        const approval = ApprovalRequestV1Schema.parse({
+            v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent',
+            actionId: 'session.list', actionArgs: {}, summary: 'List Sessions',
+            origin: { kind: 'transcript_tool_call', sessionId, toolCallId: 'waiting-call', toolName: 'action_execute' },
+        });
+        const artifactId = '11111111-1111-4111-8111-111111111912';
+        const previous = storage.getState();
+        storage.setState({ isDataReady: true });
+        storage.getState().applyArtifacts([{
+            id: artifactId, title: approval.summary, isDecrypted: true,
+            header: buildApprovalRequestArtifactHeaderV1(approval, { legacyServerId: serverId }),
+            body: JSON.stringify(approval), headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
+        try {
+            const interaction = { canSendMessages: true, canApprovePermissions: true };
+            const messages: Message[] = [
+                { kind: 'user-text', id: 'question', localId: null, createdAt: 1, text: 'List my Sessions' },
+                { kind: 'tool-call', id: 'waiting', localId: null, createdAt: 2, children: [],
+                    tool: makeToolCall({ id: 'waiting-call', name: 'action_execute', input: { actionId: 'session.list', input: {} }, createdAt: 2 }) },
+                { kind: 'tool-call', id: 'ordinary', localId: null, createdAt: 3, children: [],
+                    tool: makeToolCall({ id: 'ordinary-call', name: 'Read', input: { file: 'a.ts' }, createdAt: 3 }) },
+            ];
+            const screen = await renderScreen(
+                <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId} interaction={interaction}>
+                    <ChainTranscriptList sessionId={sessionId} serverId={serverId} datasetKey="side-question"
+                        metadata={null} interaction={interaction} messages={messages} />
+                </AppSessionTranscriptSourceProvider>,
+            );
+            try {
+                expect(messageViewWithCommonSpy).toHaveBeenCalledWith(expect.objectContaining({
+                    message: expect.objectContaining({ id: 'waiting' }),
+                    approvalRequests: expect.arrayContaining([expect.objectContaining({ artifact: expect.objectContaining({ id: artifactId }) })]),
+                }));
+                expect(messageViewWithCommonSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                    message: expect.objectContaining({ id: 'ordinary' }),
+                }));
+            } finally { await screen.unmount(); }
+        } finally { storage.setState(previous); }
+    });
+
+    it('renews the thinking pulse on a delta to the same sidechain row and then lets it expire', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(3_000);
+        settings.transcriptThinkingPulseStaleMs = 1_000;
+        const transcript = (updatedAtMs: number, content: string) => {
+            const message: Message = {
+                kind: 'agent-text', id: 'thinking-row', localId: null,
+                createdAt: 1_000, text: content, isThinking: true,
+                meta: { happierStreamSegmentV1: {
+                    v: 1, segmentKind: 'thinking', segmentLocalId: 'sidechain-thinking',
+                    segmentState: 'streaming', updatedAtMs,
+                } },
+            };
+            return <ChainTestRoot sessionId="s1" datasetKey="side-question" messages={[message]}
+                metadata={null} interaction={{ canSendMessages: false, canApprovePermissions: false }} />;
+        };
+        const expectPulse = (activeThinkingMessageId: string | null) => {
+            expect(messageViewWithCommonSpy.mock.lastCall?.[0]).toMatchObject({
+                message: { id: 'thinking-row' }, activeThinkingMessageId,
+            });
+        };
+        try {
+            const screen = await renderScreen(transcript(1_000, 'First thought'));
+            try {
+                expectPulse(null);
+                await screen.update(transcript(3_000, 'First thought continues'));
+                expectPulse('thinking-row');
+                await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+                expectPulse(null);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('renews the Run thinking pulse when another ACP thinking chunk is merged into its existing row', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(1_000);
+        settings.transcriptThinkingPulseStaleMs = 1_000;
+
+        const runId = 'subagent_run_thinking';
+        const state = createReducer();
+        reducer(state, [{
+            id: 'run-tool', localId: null, seq: 1, createdAt: 900, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: runId, name: 'SubAgentRun', input: { intent: 'plan' }, description: null, uuid: 'run', parentUUID: null }],
+        }]);
+        const childrenAfterChunk = (seq: number, thinking: string): Message[] => {
+            const chunk: NormalizedMessage = {
+                id: `thought-${seq}`, localId: null, seq, createdAt: Date.now(), role: 'agent', isSidechain: true, sidechainId: runId,
+                content: [{ type: 'thinking', thinking, uuid: `thought-${seq}`, parentUUID: null }],
+            };
+            const runTool = reducer(state, [chunk]).messages.find(message => message.kind === 'tool-call');
+            if (runTool?.kind !== 'tool-call') throw new Error('Expected the Run transcript');
+            return runTool.children;
+        };
+        const transcript = (messages: Message[]) => <ChainTestRoot sessionId="s1" datasetKey={runId}
+            messages={messages} metadata={null} interaction={{ canSendMessages: false, canApprovePermissions: false }} />;
+
+        try {
+            const first = childrenAfterChunk(2, 'First thought');
+            expect(first).toHaveLength(1);
+            const firstId = first[0]!.id;
+            const expectPulse = (activeThinkingMessageId: string | null) =>
+                expect(messageViewWithCommonSpy.mock.lastCall?.[0]).toMatchObject({
+                    message: { id: firstId, createdAt: 1_000 }, activeThinkingMessageId,
+                });
+
+            const screen = await renderScreen(transcript(first));
+            try {
+                expectPulse(firstId);
+                await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+                expectPulse(null);
+                const second = childrenAfterChunk(3, ' continues');
+                expect(second).toEqual([expect.objectContaining({ id: firstId, text: 'First thought continues' })]);
+                await screen.update(transcript(second));
+                expectPulse(firstId);
+                await React.act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+                expectPulse(null);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('renders the Run chain transcript with tool calls shown', async () => {

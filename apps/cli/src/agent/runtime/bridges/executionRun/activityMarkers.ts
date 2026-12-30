@@ -3,7 +3,7 @@ import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunT
 import { retainExecutionRunState, writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
-import { projectExecutionRunPublicState } from './publicState';
+import { projectExecutionRunPublicLaunchOrigin, projectExecutionRunPublicState } from './publicState';
 
 export function enqueueExecutionRunMarkerWrite(args: Readonly<{
   markerWriteChains: Map<string, Promise<void>>;
@@ -57,6 +57,7 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
     run.launch?.connectedServicesRegistration,
   );
   const { requestedConfiguration, resolvedSelection } = args.opts?.initialSelection ?? projectExecutionRunPublicState(run);
+  const launchOrigin = projectExecutionRunPublicLaunchOrigin(run);
   const markerPayload = {
     pid: process.pid,
     ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
@@ -66,7 +67,7 @@ export async function writeExecutionRunActivityMarker(args: Readonly<{
     sidechainId: run.sidechainId,
     intent: run.intent,
     backendTarget: readBackendTargetRefV2(run.backendTarget),
-    ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+    ...(launchOrigin ? { launchOrigin } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     permissionMode: run.permissionMode,

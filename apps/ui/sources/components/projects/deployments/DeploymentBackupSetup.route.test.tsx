@@ -11,7 +11,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import { createDeploymentManagedPostgresqlBackupSourceV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -131,7 +131,8 @@ it('reads local path capacity on the runtime Machine before Test, on path change
       if (request.payload.path === '/pending') return new Promise(resolve => { settlePreviousPath = resolve; });
       return request.payload.path === '/unavailable' ? { status: 'unknown', path: '/unavailable', reason: 'path_not_found' }
         : { status: 'known', path: request.payload.path, freeBytes: request.payload.path === '/full' ? 0
-          : request.machineId === replacementMachineId ? 8192 : 4096,
+          : request.machineId === detail.environment.controllerMachineId ? 12288
+            : request.machineId === replacementMachineId ? 8192 : 4096,
           observedAt: 1794300000000, volume: { volumeId: 'archive', mountPath: '/archive-disk', label: 'Archive' } };
     }
     throw new Error(`Capacity review must not run a repository effect: ${request.method}`);
@@ -183,6 +184,19 @@ it('reads local path capacity on the runtime Machine before Test, on path change
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(4096, 'storage'));
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(8192, 'storage'));
     expect(reads).toHaveLength(6);
+
+    const managedSources = [createDeploymentManagedPostgresqlBackupSourceV1('managed-link')];
+    const managedConfiguration = { ...configuration, sources: managedSources };
+    const controllerCapacity = formatMachineBytes(12288, 'storage');
+    await act(async () => screen.update(<DeploymentBackupSetupSheet {...common}
+      sourceChoices={managedSources} current={managedConfiguration} />));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(controllerCapacity));
+    expect(reads.at(-1)).toEqual({ machineId: detail.environment.controllerMachineId, path: '/backups' });
+    await act(async () => screen.update(<DeploymentBackupDestinationRow detail={detail} configuration={managedConfiguration}
+      lifetime={account.accountLifetime} actions={null} testID="capacity-saved" />));
+    await vi.waitFor(() => expect(reads).toHaveLength(8));
+    expect(reads.at(-1)).toEqual({ machineId: detail.environment.controllerMachineId, path: '/backups' });
+    expect(screen.getTextContent()).toContain(controllerCapacity);
   } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 
@@ -222,6 +236,53 @@ it('shows unknown local capacity before effects and keeps zero capacity eligible
     await screen.pressByTestIdAsync('local-setup.save');
     expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save',
       configuration: expect.objectContaining({ retention: { kind: 'keepEverything' } }) }));
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  { path: 'prefix', valid: 'shop/eu', invalid: ['shop/', 'shop//eu', 'shop/./eu', 'shop/../eu'] },
+  { path: 'bucket', valid: 'recovery', invalid: ['my bucket'] },
+])('explains an invalid S3 $path and blocks both Test and Save before configuring', async ({ path, valid, invalid }) => {
+  const base = createDeploymentEnvironmentDetailV1();
+  const definition = declaredDestination('s3');
+  if (!definition) throw new Error('Expected canonical S3 destination');
+  const initial = createDeploymentEnvironmentDetailV1({ content: { ...base.content, bindings:
+    definition.credentialRoles.filter(role => !role.optional).map(({ role }) => ({
+      purpose: 'backupDestination', configKey: 'destination', role,
+      source: { kind: 'secret', ref: `happier:shared-secret:v1:${role}`, resourceRevision: 1 },
+    })) } });
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const destination = { id: `${PLUGIN_MANIFEST.id}/${definition.id}`, pluginId: PLUGIN_MANIFEST.id,
+    pluginVersion: PLUGIN_MANIFEST.version, definition };
+  const configure = vi.fn<ConfigureProps['configure']>(async () =>
+    ({ kind: 'tested', test: { kind: 'reachable', repositoryId: 'a'.repeat(64) } }));
+  const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
+    machine="Backup Machine" testID="s3-setup" configure={configure}
+    sourceChoices={[{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }]}
+    review={{ pendingId: null, request() {}, open() {} }} onChanged={() => {}} onClose={() => {}} />);
+  const fill = (fieldPath: string, value: string) => act(async () =>
+    screen.findAllByType(HappierInputField).find(field => field.props.field.path === fieldPath)!.props.onChange(value));
+  const isDisabled = (id: string) => screen.findAll(node => node.props.testID === id && node.props.disabled !== undefined)[0]?.props.disabled;
+  try {
+    await fill('endpoint', 'https://objects.example.test');
+    await fill('bucket', 'recovery');
+    await fill('prefix', 'shop/eu');
+    for (const value of invalid) {
+      await fill(path, value);
+      expect(isDisabled('s3-setup.test')).toBe(true);
+      expect(isDisabled('s3-setup.save')).toBe(true);
+      expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.invalid_destination_config'));
+      await screen.pressByTestIdAsync('s3-setup.test');
+      await screen.pressByTestIdAsync('s3-setup.save');
+      expect(configure).not.toHaveBeenCalled();
+    }
+
+    await fill(path, valid);
+    expect(screen.getTextContent()).not.toContain(t('deploymentRecovery.remedy.invalid_destination_config'));
+    await screen.pressByTestIdAsync('s3-setup.test');
+    expect(configure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ intent: 'test',
+      configuration: expect.objectContaining({ config: expect.objectContaining({ endpoint: 'https://objects.example.test',
+        bucket: 'recovery', prefix: 'shop/eu' }) }) }));
   } finally { await screen.unmount(); }
 });
 
@@ -539,7 +600,16 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     expect(capacityReads).toEqual([]);
     const recipe = screen.findAllByType(MachineSetupRecipeInputs)[0]!;
     expect(recipe.props.suppliedInputKeys).toEqual(['senderPublicKey']);
-    await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: receiverInputs } }] }));
+    const { endpoint, ...inputsWithoutEndpoint } = receiverInputs;
+    await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: inputsWithoutEndpoint } }] }));
+    const testDisabled = () => screen.findAll(node => node.props.testID === 'receiver-setup.test' && node.props.disabled !== undefined)[0]?.props.disabled;
+    expect(testDisabled()).toBe(true);
+    expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint'));
+    const endpointFields = screen.findAllByType(HappierInputField).filter(field => field.props.field.path.split('.')[0] === 'endpoint');
+    expect(endpointFields.length).toBeGreaterThan(0);
+    expect(endpointFields.every(field => field.props.field.required)).toBe(true);
+    expect(configure).not.toHaveBeenCalled();
+    await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: { ...inputsWithoutEndpoint, endpoint } } }] }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatMachineBytes(16384, 'storage')));
     expect(capacityReads).toEqual([{ machineId: receiver.id, path: receiverInputs.repositoryPath }]);
     await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef,
@@ -548,8 +618,13 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(16384, 'storage'));
     await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: receiverInputs } }] }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatMachineBytes(16384, 'storage')));
+    configure.mockImplementationOnce(async input => ({
+      kind: 'setupIncomplete', errorCode: 'no_shared_private_network', destinationSetup: input.destinationSetup!,
+    }));
     await screen.pressByTestIdAsync('receiver-setup.test');
-    expect(configure).toHaveBeenCalledWith(expect.objectContaining({ intent: 'test', destinationSetup: {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.setupNeedsSharedReceiverNetwork')));
+    await screen.pressByTestIdAsync('receiver-setup.test');
+    expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'test', destinationSetup: {
       kind: 'anotherMachine', machineId: receiver.id, expectedInstallationId: receiver.installationId, receiverInputs },
       configuration: expect.objectContaining({ destinationRef: SFTP_BACKUP_DESTINATION_REF_V1 }) }));
     await screen.pressByTestIdAsync('receiver-setup.save');
@@ -562,6 +637,61 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     // The reopened row has no destination it can name here, so it says nothing about free space (one message per state).
     expect(screen.findAllByType(SurfaceStateCard).find(row => row.props.testID === 'receiver-saved.destination.capacityReview')).toBeUndefined();
     expect(capacityReads).toHaveLength(readsBeforeReopen);
+  } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
+});
+
+it('starts another machine from the usual values and names the first thing still missing', async () => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Receiver form', serverUrl: 'https://receiver-form.test',
+    serverIdentityId: `srv_${'8'.repeat(32)}`, accountId: 'alice', currentAccount: true });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const account = await captureLazyActionAccountContext(serverId);
+  const initial = createDeploymentEnvironmentDetailV1();
+  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const receiver = createMachineFixture({ id: 'receiver', installationId: 'receiver-installation', activeAt: Date.now() });
+  await publishMachineInventoryForTest(account.accountLifetime.scope, [
+    createMachineFixture({ id: detail.environment.controllerMachineId, activeAt: Date.now() }), receiver,
+  ]);
+  const definition = declaredDestination(SFTP_BACKUP_DESTINATION_REF_V1.localId);
+  if (!definition) throw new Error('Expected canonical SFTP destination');
+  const recipeRef = BACKUP_RECEIVER_RECIPE_REF_V1;
+  const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {
+    machineRecipes: { family: 'machineRecipes', entriesById: { [`${recipeRef.pluginId}/${recipeRef.recipeId}`]: {
+      id: `${recipeRef.pluginId}/${recipeRef.recipeId}`, pluginId: recipeRef.pluginId, pluginVersion: '1.0.0',
+      definition: { id: recipeRef.recipeId, ...BACKUP_RECEIVER_RECIPE, inputHints: { fields: [
+        { path: 'chrootPath', title: 'Folder for the backups', widget: 'text', required: true },
+        { path: 'repositoryPath', title: 'Subfolder', widget: 'text', required: true },
+        { path: 'endpoint.host', title: 'Address', widget: 'text' },
+        { path: 'endpoint.port', title: 'SSH port', widget: 'integer' },
+        { path: 'username', title: 'Login name', widget: 'text', defaultValue: 'happier-backup' },
+      ] } },
+    } } },
+  } });
+  transport.read.mockImplementation((request: { method: string }) => {
+    if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
+      return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection });
+    throw new Error(`Reviewing receiver inputs must not execute an effect: ${request.method}`);
+  });
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { endpointStatus } = storage.getState();
+  storage.setState({ endpointStatus: 'online' });
+  const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail}
+    destination={{ id: `${PLUGIN_MANIFEST.id}/${definition.id}`, pluginId: PLUGIN_MANIFEST.id, pluginVersion: PLUGIN_MANIFEST.version, definition }}
+    lifetime={account.accountLifetime} machine="Controller" testID="receiver-form"
+    sourceChoices={[{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }]}
+    review={{ pendingId: null, request() {}, open() {} }} configure={vi.fn()} onChanged={() => {}} onClose={() => {}} />);
+  try {
+    await act(async () => screen.findAllByType(ValueFieldSelect).find(entry => entry.props.testID === 'receiver-form.destination')!.props.onSelect('anotherMachine'));
+    await act(async () => screen.findAllByType(SessionMachineField)[0]!.props.onSelectMachine(receiver));
+    await vi.waitFor(() => expect(screen.findAllByType(MachineSetupRecipeInputs)).toHaveLength(1));
+    const inputs = () => screen.findAllByType(MachineSetupRecipeInputs)[0]!.props.setup.items[0].selection.inputs;
+    expect(inputs()).toEqual({ endpoint: { port: 22 }, username: 'happier-backup' });
+    const change = (next: Record<string, unknown>) => act(async () => screen.findAllByType(MachineSetupRecipeInputs)[0]!.props.onChange({
+      items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: next } }] }));
+    await change({ endpoint: { host: '100.100.1.2', port: 22 }, repositoryPath: '/srv/backups/files' });
+    // A cleared value stays cleared; the footer names what is still to fill in.
+    expect(inputs()).not.toHaveProperty('username');
+    expect(screen.getTextContent()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Folder for the backups' }));
   } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 

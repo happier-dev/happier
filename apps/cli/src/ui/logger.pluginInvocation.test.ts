@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { LOG_FILE_TAIL_WINDOW_BYTES } from '@/utils/logs/logRetention';
+
 import { Logger } from './logger';
 
 const paths: string[] = [];
@@ -70,6 +72,35 @@ describe('plugin invocation structured file sink', () => {
         await expect(cancelled).rejects.toThrow('stop observing');
         logger.appendPluginInvocationLogRecord(pluginInvocationRecord('arrived'));
         await expect(following).resolves.toMatchObject({ records: [{ message: 'arrived' }], hasMore: false });
+    });
+
+    it('rotates and resets a parked filtered follow when only other plugins write', async () => {
+        const path = join(tmpdir(), `happier-plugin-follow-trim-${process.pid}-${Date.now()}.log`);
+        paths.push(path);
+        const record = pluginInvocationRecord('other plugin');
+        const other = { ...record, context: {
+            ...record.context as Record<string, unknown>, plugin: { id: 'other.plugin', version: '1' },
+        } };
+        const line = `${JSON.stringify(other)}\n`;
+        const threshold = 2 * LOG_FILE_TAIL_WINDOW_BYTES;
+        const linesBeforeTrim = Math.ceil(threshold / Buffer.byteLength(line)) - 1;
+        await writeFile(path, line.repeat(linesBeforeTrim));
+        const logger = new Logger({ logFilePath: path, pruneCurrentProcessLogs: false });
+        const controller = new AbortController();
+        const following = logger.waitForPluginInvocationLogRecords({
+            pluginId: 'acme.example', cursor: linesBeforeTrim * Buffer.byteLength(line),
+        }, controller.signal);
+        const result = following.catch(() => null);
+        try {
+            logger.appendPluginInvocationLogRecord(other);
+            const retained = await readFile(path, 'utf8');
+            expect(Buffer.byteLength(retained)).toBeLessThan(threshold);
+            expect(retained.startsWith(line) && retained.endsWith(line)).toBe(true);
+            await expect(result).resolves.toMatchObject({ kind: 'available', cursorReset: true, records: [] });
+        } finally {
+            controller.abort();
+            await result;
+        }
     });
 
     it('resets a cursor explicitly when the active logger is replaced, even when the new file is longer', async () => {
@@ -186,6 +217,36 @@ describe('plugin invocation structured file sink', () => {
         });
     });
 
+    it('pages through a shortened multibyte warning and retains the complete file message', async () => {
+        const path = join(tmpdir(), `happier-plugin-warning-${process.pid}-${Date.now()}.log`);
+        paths.push(path);
+        await writeFile(path, '');
+        const logger = new Logger({ logFilePath: path, pruneCurrentProcessLogs: false });
+        const exact = '😀'.repeat(1_024);
+        const oversized = `${exact} warning tail`;
+        const scope = { pluginId: 'acme.example', correlationId: 'correlation-1', limit: 1 };
+
+        logger.appendPluginInvocationLogRecord(pluginInvocationRecord(exact));
+        logger.appendPluginInvocationLogRecord({ ...pluginInvocationRecord(oversized, 2), level: 'warn' });
+        logger.appendPluginInvocationLogRecord(pluginInvocationRecord('after the warning', 3));
+        logger.flushSync();
+
+        const first = logger.readPluginInvocationLogRecords(scope);
+        if (first.kind !== 'available') throw new Error('Expected canonical plugin logs');
+        expect(first.records).toMatchObject([{ message: exact, sequence: 1 }]);
+        const second = logger.readPluginInvocationLogRecords({ ...scope, cursor: first.cursor, logId: first.logId });
+        if (second.kind !== 'available') throw new Error('Expected the warning page');
+        expect(second.records).toMatchObject([{
+            message: `${'😀'.repeat(1_023)}…`, level: 'warn', sequence: 2,
+            context: { plugin: { id: 'acme.example' }, correlationId: 'correlation-1' },
+        }]);
+        expect(second.hasMore).toBe(true);
+        const third = logger.readPluginInvocationLogRecords({ ...scope, cursor: second.cursor, logId: second.logId });
+        expect(third).toMatchObject({ kind: 'available', records: [{ message: 'after the warning', sequence: 3 }], hasMore: false });
+        const file = await readFile(path, 'utf8');
+        expect(JSON.parse(file.split('\n')[1]!).message).toBe(oversized);
+    });
+
     it.each([1, 2])('advances through a generic line spanning %i read windows before retrieving the next record', async (windows) => {
         const path = join(tmpdir(), `happier-plugin-log-${process.pid}-${Date.now()}.log`);
         paths.push(path);
@@ -218,6 +279,26 @@ describe('plugin invocation structured file sink', () => {
             context: { plugin: { id: 'acme.example' } },
         });
         expect(second.hasMore).toBe(false);
+    });
+
+    it('reads a complete short record split across two bounded read windows', async () => {
+        const path = join(tmpdir(), `happier-plugin-log-${process.pid}-${Date.now()}.log`);
+        paths.push(path);
+        const firstLine = `${'x'.repeat(1024 * 1024 - 20)}\n`;
+        const record = pluginInvocationRecord('record after window boundary');
+        await writeFile(path, firstLine + JSON.stringify(record) + '\n');
+        const logger = new Logger(path);
+
+        const first = logger.readPluginInvocationLogRecords({ pluginId: 'acme.example' });
+        if (first.kind !== 'available') throw new Error('Expected canonical plugin logs');
+        expect(first).toMatchObject({ records: [], cursor: firstLine.length, hasMore: true });
+
+        const second = logger.readPluginInvocationLogRecords({
+            pluginId: 'acme.example',
+            cursor: first.cursor,
+            logId: first.logId,
+        });
+        expect(second).toMatchObject({ kind: 'available', records: [record], hasMore: false });
     });
 
     it('retries a short partial record after the remaining bytes are appended', async () => {

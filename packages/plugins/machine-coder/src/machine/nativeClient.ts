@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { projectMachineProvisionerActionFailure as projectExternalActionFailure, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure as projectExternalActionFailure, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { coderCredentialUnavailable } from './connection.js';
 import { BILLING, CoderAgentNameSchema, CoderOperationSchema, CoderResourceSchema, reference, RECONCILIATION, type CoderAcquireOperation, type CoderDeleteOperation, type CoderLaunch, type CoderResource } from './schemas.js';
 
@@ -29,7 +29,7 @@ type Workspace = ReturnType<typeof workspaceSchema.parse>;
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
 class CoderNativeError extends PluginError {
-  constructor(code: string, message?: string) { super({ code, ...(message ? { message } : {}) }); }
+  constructor(code: string, message?: string, readonly status?: number) { super({ code, ...(message ? { message } : {}) }); }
 }
 const fail = (code: string, message?: string): never => { throw new CoderNativeError(code, message); };
 export const coderFailureCode = (error: unknown) => error instanceof CoderNativeError ? error.code : 'provider_unavailable';
@@ -78,7 +78,7 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
     if (response.status === 401) throw coderCredentialUnavailable();
     if (response.status === 403) throw new PluginError({ code: 'permission_denied' });
     if (response.status === 404 && acceptMissing) return null;
-    if (response.status >= 400 && response.status < 500) fail('invalid_request');
+    if (response.status >= 400 && response.status < 500) throw new CoderNativeError('invalid_request', undefined, response.status);
     if (!response.ok) fail('provider_unavailable', `${server} answered with an error (${response.status}).`);
     try { return await response.json() as unknown; } catch { return fail('coder_invalid_response'); }
   }
@@ -154,9 +154,11 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
   async function observeAcquisition(operation: CoderAcquireOperation, native: Workspace): Promise<Acquisition> {
     if (!matches(native, { ownerId: operation.ownerId, organizationId: operation.launch.organizationId, templateId: operation.launch.templateId })
       || native.name !== operation.workspaceName || native.latest_build.template_version_id !== operation.launch.templateVersionId
-      || operation.workspaceId !== undefined && native.id !== operation.workspaceId) return unknown(operation, 'coder_resource_mismatch');
+      || operation.workspaceId !== undefined && native.id !== operation.workspaceId) {
+      if (operation.workspaceId) return fail('coder_resource_mismatch');
+      return unknown(operation, 'coder_resource_mismatch');
+    }
     const retained = { ...operation, workspaceId: native.id, buildId: operation.buildId ?? native.latest_build.id };
-    if (native.latest_build.status === 'deleted') return { kind: 'rejected', code: 'managed_not_found' };
     // Allocation is real even when an agent is disconnected or Start failed.
     // Bind only after native creation settles; the shared bootstrap owns guest IO.
     if (!inProgress(native.latest_build.status)) return { kind: 'bound', resource: { ...reference(resourceFor(native, retained.managedId, retained.launch.agentName)), origin: 'created' as const } };
@@ -174,7 +176,10 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
     const value = workspaceOutcome.value;
     // A missing name after uncertain create does not prove the POST never
     // arrived; no second allocation or absence declaration is authorized.
-    if (value === null) return { result: unknown(operation, 'coder_acquisition_unconfirmed') };
+    if (value === null) {
+      if (operation.workspaceId) return fail('coder_acquisition_unconfirmed');
+      return { result: unknown(operation, 'coder_acquisition_unconfirmed') };
+    }
     const native = parseWorkspace(value);
     return { result: await observeAcquisition(operation, native), native };
   }
@@ -198,7 +203,10 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
       }
       return await observeRetainedAcquisitionWithWorkspace(operation);
     }
-    catch (error) { return { result: await projectCoderFailure(error, () => unknown(operation, coderFailureCode(error))) }; }
+    catch (error) {
+      if (operation.workspaceId && !operation.launch.existingWorkspaceId) return { result: pending(operation) };
+      return { result: await projectCoderFailure(error, () => unknown(operation, coderFailureCode(error))) };
+    }
   }
   async function recover(raw: unknown): Promise<Acquisition> {
     return (await recoverWithWorkspace(raw)).result;
@@ -252,7 +260,7 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
         const operation = CoderOperationSchema.parse(recovered.nativeOperationRef.value);
         // A known allocated workspace may be deleted even while its create
         // build runs. Coder itself owns whether it can admit that transition.
-        if (operation.kind !== 'acquire' || !operation.workspaceId) return { kind: 'unknown', code: 'coder_acquisition_unconfirmed' };
+        if (operation.kind !== 'acquire' || !operation.workspaceId || !recoveredWorkspace) return { kind: 'unknown', code: 'coder_acquisition_unconfirmed' };
         resource = { workspaceId: operation.workspaceId, ownerId: operation.ownerId, ownerName: operation.ownerName, workspaceName: operation.workspaceName,
           organizationId: operation.launch.organizationId, templateId: operation.launch.templateId, agentName: operation.launch.agentName, managedId: operation.managedId };
         knownNative = recoveredWorkspace;
@@ -265,7 +273,7 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
     let issued = false;
     try {
       const native = knownNative ?? await read(resource);
-      if (!native) return { kind: 'confirmed' };
+      if (!native || native.latest_build.status === 'deleted') return { kind: 'confirmed' };
       if (native.latest_build.transition === 'delete') {
         operation = { ...operation, buildId: native.latest_build.id };
         return { kind: 'accepted', nativeOperationRef: reference(operation) };
@@ -295,22 +303,26 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
         qualifyTemplateVersion(launch),
         operationFor(launch, managedId),
       ]);
-      let retained = operation;
+      let native: Workspace;
       try {
         const value = await request('/users/' + encodeURIComponent(operation.ownerId) + '/workspaces', 'POST', {
           name: operation.workspaceName, template_version_id: launch.templateVersionId,
           rich_parameter_values: launch.parameterValues, ...(launch.presetId ? { template_version_preset_id: launch.presetId } : {}),
         });
-        const native = parseWorkspace(value);
-        retained = { ...operation, workspaceId: native.id, buildId: native.latest_build.id };
-        let result = await observeAcquisition(retained, native);
+        native = parseWorkspace(value);
+      } catch (error) {
+        return projectCoderFailure(error, () => error instanceof CoderNativeError && isMachineProvisionerCreateRefusal(error.status, [409, 429])
+          ? { kind: 'rejected', code: 'invalid_request' } : pending(operation));
+      }
+      const retained = { ...operation, workspaceId: native.id, buildId: native.latest_build.id };
+      try {
+        let result = await observeAcquisition(operation, native);
         while (result.kind === 'pending') {
           await input.waitForObservation(); input.signal.throwIfAborted();
           result = await observeRetainedAcquisition(retained);
         }
         return result;
-      } catch (error) { return projectCoderFailure(error, () => coderFailureCode(error) === 'invalid_request'
-        ? { kind: 'rejected', code: 'invalid_request' } : pending(retained)); }
+      } catch { return pending(retained); }
     },
     async power(resource: CoderResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
       input.signal.throwIfAborted();

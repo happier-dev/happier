@@ -28,7 +28,10 @@ describe('resolveAskUserQuestionAnsweredByLabel', () => {
     expect(resolveAskUserQuestionAnsweredByLabel({ answeredBy: { kind: 'person', accountId: 'self' }, serverId: 'home',
       viewerScope: { serverId: 'home', accountId: 'self' }, answeringAccountActor: { v: 1, serverId: 'home', accountId: 'self', profile } }))
       .toBe(t('workflows.run.answeredByYou'));
-    expect(resolveAskUserQuestionAnsweredByLabel({ answeredBy: { kind: 'person' } })).toBe(t('workflows.run.answeredByPerson'));
+    // An answer typed in the Agent's own terminal names nobody: it may well be the viewer's own.
+    expect(resolveAskUserQuestionAnsweredByLabel({ answeredBy: { kind: 'person' } })).toBeNull();
+    expect(resolveAskUserQuestionAnsweredByLabel({ answeredBy: { kind: 'person', accountId: 'unknown' }, serverId: 'home' }))
+      .toBe(t('workflows.run.answeredByPerson'));
   });
 });
 

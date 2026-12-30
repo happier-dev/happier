@@ -3,6 +3,7 @@ import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsRe
 import type { UsageSourceDateRangeV1, UsageSourceDeleteLocalSettlementV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
+import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { NATIVE_USAGE_UPLOAD_WINDOW_ROWS, isNativeUsageIngestRefusalCode, isNativeUsageIngestRowRefusalCode, type createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import { buildUsageEventIngestRequest } from '../buildUsageEventIngestRequest';
 import type { NativeUsageCaptureAuthority, NativeUsageCaptureSource, NativeUsageCaptureStore, NativeUsagePendingEntry, NativeUsagePendingObservation, NativeUsagePendingWrite, NativeUsageThreadLink } from './nativeUsageCaptureState';
@@ -73,6 +74,7 @@ export type NativeUsageCollectorDependencies = Readonly<{
         }>;
     }>;
     budgetRegistry: ExecutionBudgetRegistry;
+    workAttribution?: RequesterWorkAttributionV1;
     /** Content-free reader wake when the source view changes, including explicit import progress. */
     onSourceChanged?(): void;
 }>;
@@ -95,8 +97,9 @@ function coverageStatus(source: NativeUsageCaptureSource): UsageNativeSourceCove
 }
 
 /** Each change costs a walk over the source's saved position and its waiting rows, which grow with its history.
- * While Agents keep writing, reading rests this many times as long as it took, so it uses a tenth of a core at most. */
-const READ_REST_FACTOR = 9;
+ * While Agents keep writing, reading rests this many times as long as it took, so it uses a thirtieth of a core at most;
+ * a cheaper read only comes more often. */
+const READ_REST_FACTOR = 29;
 
 export function createNativeUsageCollector(input: NativeUsageCollectorDependencies) {
     let sources: NativeUsageCaptureSource[] = [];
@@ -513,7 +516,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 failure ??= cause;
                 if (code === 'invalid-params' && isUnknownToHome(batch[offset]?.request)) {
                     // The next record has the same shape, so offering it would only repeat the refusal.
-                    failure = cause;
+                    failure = 'native_ingest_home_update_required';
                     life.unknownToHome = refusedRows;
                     stopped = true;
                     break;
@@ -676,7 +679,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     /** Reading a history counts as this computer's work. Saying again what the Home may have missed, on every connection, does not:
      * the rows stay saved, and an unused computer would never reach its time to sleep. */
     function countAsWork(life: Lifetime) {
-        if (life.task) life.releaseWork ??= input.budgetRegistry.retainFiniteTask(life.task);
+        if (life.task) life.releaseWork ??= input.budgetRegistry.retainFiniteTask(life.task, input.workAttribution);
     }
     function restAfter(life: Lifetime, startedAt: number) {
         const now = performance.now();

@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as nativeFs from 'node:fs';
@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { cursorExternalSessionsContribution as contribution } from './contribution.js';
 import { cursorFixtureRow, CURSOR_FIXTURE_ID, writeCursorNativeFixture } from './__fixtures__/native.test-support.js';
+
+import { writeCursorCliStore } from './__fixtures__/cliStore.test-support.js';
 
 const nativeDirectoryReads = vi.hoisted(() => ({ paths: [] as string[], opens: [] as string[] }));
 vi.mock('node:fs/promises', async importOriginal => {
@@ -130,6 +132,19 @@ describe('Cursor native role/content dialect', () => {
       type: 'acp', agentId: 'cursor', data: { type: 'message', message: body },
     } } }));
   });
+  it('finds a content query spanning two decoded blocks after a native miss', async () => {
+    const f = await fixture();
+    const query = 'first block\nsecond block';
+    await appendFile(f.transcriptPath, JSON.stringify({ role: 'assistant', message: { content: [
+      { type: 'text', text: 'first block' }, { type: 'text', text: 'second block' },
+    ] } }) + '\n');
+    const page = value(await contribution.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: query,
+      ripgrep: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+    }));
+    expect(page).toMatchObject({ candidates: [{ remoteSessionId: CURSOR_FIXTURE_ID,
+      match: { snippet: expect.stringContaining(query) } }], contentCoverage: 'complete' });
+  });
+
   it('does not match tool metadata and reports unknown versions/shapes as partial', async () => {
     const f = await fixture();
     await appendFile(f.transcriptPath, JSON.stringify({ role: 'assistant', message: { content: [{ type: 'tool_use', name: 'secret-tool-needle', input: { text: 'metadata-only' } }] } }) + '\n');
@@ -139,6 +154,36 @@ describe('Cursor native role/content dialect', () => {
     const unknown = value(await contribution.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'absent' }));
     expect(unknown.contentCoverage).toBe('partial');
   });
+  it.each(['SQLite', 'unsupported metadata', 'all readable'] as const)(
+    'preserves terminal search coverage after pagination with %s',
+    async (kind) => {
+      const f = await fixture({ flat: true, body: 'matching phrase' });
+      const homeDir = String(f.request.source.homeDir);
+      const transcriptDir = join(homeDir, 'projects', 'repo', 'agent-transcripts');
+      const lastPath = join(transcriptDir, 'z-final.jsonl');
+      await writeFile(lastPath, cursorFixtureRow('assistant', 'matching phrase'));
+      if (kind === 'SQLite') {
+        await writeCursorCliStore(join(homeDir, 'acp-sessions', 'sqlite'), { id: 'sqlite' });
+      } else if (kind === 'unsupported metadata') {
+        const badId = 'a-skipped';
+        const badMetadataDir = join(homeDir, 'chats', 'workspace-hash', badId);
+        await mkdir(badMetadataDir);
+        await writeFile(join(badMetadataDir, 'meta.json'), JSON.stringify({ schemaVersion: 99 }));
+        await writeFile(join(transcriptDir, badId + '.jsonl'), cursorFixtureRow('assistant', 'matching phrase'));
+      }
+      const request = { ...f.request, maxItems: 1, searchTarget: 'content' as const, searchTerm: 'matching phrase',
+        ripgrep: { run: async (_request: unknown) => ({ exitCode: 0, stdout: [f.transcriptPath, lastPath, ''].join('\0'), stderr: '' }) } };
+      const first = value(await contribution.listCandidates(request));
+      expect(first.candidates.map(row => row.remoteSessionId)).toEqual([CURSOR_FIXTURE_ID]);
+      expect(first.nextCursor).toEqual(expect.any(String));
+      const last = value(await contribution.listCandidates({ ...request, cursor: first.nextCursor! }));
+      expect(last.candidates.map(row => row.remoteSessionId)).toEqual(['z-final']);
+      expect(last.nextCursor).toBeNull();
+      expect(last.contentCoverage).toBe(kind === 'all readable' ? 'complete' : 'partial');
+      expect(last.searchIncomplete).toBe(kind === 'all readable' ? undefined : true);
+    },
+  );
+
   it('pages with stable locators, appends and rejects a grown prefix rewrite', async () => {
     const f = await fixture();
     const first = value(await contribution.pageTranscript({ ...f.request, remoteSessionId: CURSOR_FIXTURE_ID, direction: 'older', maxItems: 1 }));
@@ -159,6 +204,22 @@ describe('Cursor native role/content dialect', () => {
     expect(next.candidates).toHaveLength(1); expect(next.nextCursor).toBeNull();
     expect(await contribution.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'changed', cursor: first.nextCursor! })).toMatchObject({ ok: false, code: 'invalid_request' });
   });
+  it('keeps SQLite conversations out of the local history Trash paths alongside file transcripts', async () => {
+    const f = await fixture();
+    await writeCursorCliStore(join(f.homeDir, 'acp-sessions', 'sqlite'), { id: 'sqlite' });
+    const logs = value(await contribution.localHistory!.describeLogs({
+      ...f.request,
+      candidates: [
+        { remoteSessionId: CURSOR_FIXTURE_ID },
+        { remoteSessionId: 'sqlite', linkData: { cursorSource: 'cli' } },
+      ],
+    })).logs;
+    expect(logs).toEqual([
+      expect.objectContaining({ exists: true, paths: expect.arrayContaining([f.transcriptPath]) }),
+      expect.objectContaining({ exists: true, paths: null, sizeBytes: expect.any(Number) }),
+    ]);
+  });
+
   it('observes transcript plus metadata and honours lightweight source admission', async () => {
     const f = await fixture();
     const source = value(await contribution.resolveSource(f.request));

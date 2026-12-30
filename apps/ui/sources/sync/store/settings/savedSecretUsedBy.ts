@@ -2,7 +2,14 @@ import { listAccountSettingsSavedSecretReferences, type AccountSettingsSavedSecr
     type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { projectConnectedAccountCredentialReferenceSources } from '@/sync/domains/connectedServices/connectedAccountCredentialReferenceSources';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix,
+    type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { Settings } from '@/sync/domains/settings/settings';
+import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import type { Profile } from '@/sync/domains/profiles/profile';
+import { projectSavedSecretReferenceSettings } from '@/sync/store/domains/settingsSavedSecretReferences';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getProfileCatalogSnapshot, subscribeProfileCatalogSnapshots } from './profileCatalogSnapshot';
 import { getProviderCatalogSnapshot, subscribeProviderCatalogSnapshots } from './providerCatalogSnapshot';
@@ -42,6 +49,121 @@ export function observeSavedSecretUsedBySources(scope: ServerAccountScope): () =
     return () => { for (const release of releases) release(); };
 }
 
+type ReferenceSettings = ReturnType<typeof projectSavedSecretReferenceSettings>;
+type ConnectedAccounts = Profile['connectedAccountsV4'];
+type AccountSources = {
+    settings: ReferenceSettings | null;
+    connectedAccounts: ConnectedAccounts | null;
+};
+type AccountSourceDemand = {
+    listeners: Set<() => void>;
+    sources: AccountSources;
+    retains: number;
+    lifetime?: ServerAccountScopeLifetime;
+    stop?: () => void;
+};
+const accountSourcesByScope = new Map<string, AccountSourceDemand>();
+
+function readFocusedConnectedAccounts(scope: ServerAccountScope): ConnectedAccounts | null {
+    const { profileScope, profile } = getStorage().getState();
+    return areServerAccountScopesEqual(profileScope, scope) && profile.id === scope.accountId ? profile.connectedAccountsV4 : null;
+}
+
+function accountSourceDemand(key: string): AccountSourceDemand {
+    let demand = accountSourcesByScope.get(key);
+    if (!demand) {
+        demand = { listeners: new Set(), sources: { settings: null, connectedAccounts: null }, retains: 0 };
+        accountSourcesByScope.set(key, demand);
+    }
+    return demand;
+}
+
+function releaseAccountSourceDemand(key: string, demand: AccountSourceDemand): void {
+    if (demand.retains === 0 && demand.listeners.size === 0 && accountSourcesByScope.get(key) === demand) accountSourcesByScope.delete(key);
+}
+
+/** Request held census inputs from the exact Home's scoped readers while a census is presented. */
+export function observeSavedSecretUsedByAccountSources(binding: ServerAccountScopeLifetime): () => void {
+    const lifetime = readServerAccountScopeOwnerLifetime(binding);
+    if (!lifetime.isCurrent()) return () => {};
+    const { scope } = lifetime;
+    const key = serverAccountScopeKeySuffix(scope);
+    const demand = accountSourceDemand(key);
+    if (demand.lifetime !== lifetime) {
+        demand.stop?.();
+        demand.lifetime = lifetime;
+        const publish = <Key extends keyof AccountSources>(key: Key, value: AccountSources[Key]) => {
+            if (value === demand.sources[key]) return;
+            demand.sources[key] = value;
+            demand.listeners.forEach(listener => listener());
+        };
+        let previousSettings: Settings | undefined;
+        let unsubscribeSettings: (() => void) | undefined;
+        let profileRead: AbortController | undefined;
+        const refreshProfile = () => {
+            profileRead?.abort();
+            if (readFocusedConnectedAccounts(scope) || !lifetime.isCurrent()) return;
+            const read = new AbortController();
+            profileRead = read;
+            void (async () => {
+                const { refreshAccountProfileOnce } = await import('@/sync/engine/account/syncAccount');
+                const result: { accounts: ConnectedAccounts | null } = { accounts: null };
+                await refreshAccountProfileOnce(lifetime, read.signal, profile => {
+                    result.accounts = retainDeep(demand.sources.connectedAccounts ?? undefined, profile.connectedAccountsV4);
+                });
+                if (!read.signal.aborted) publish('connectedAccounts', result.accounts);
+            })().catch(() => {
+                if (!read.signal.aborted) publish('connectedAccounts', null);
+            });
+        };
+        let focusedProfile = Boolean(readFocusedConnectedAccounts(scope));
+        const watchFocus = () => {
+            if (areServerAccountScopesEqual(getStorage().getState().settingsScope, scope)) {
+                unsubscribeSettings?.();
+                unsubscribeSettings = undefined;
+                previousSettings = undefined;
+                publish('settings', null);
+            } else if (!unsubscribeSettings) {
+                unsubscribeSettings = subscribeScopedAccountSettings(lifetime, null, settings => {
+                    const references = settings ? projectSavedSecretReferenceSettings(settings, previousSettings, demand.sources.settings ?? undefined) : null;
+                    previousSettings = settings ?? undefined;
+                    publish('settings', references);
+                });
+            }
+            const nextFocusedProfile = Boolean(readFocusedConnectedAccounts(scope));
+            if (nextFocusedProfile === focusedProfile) return;
+            focusedProfile = nextFocusedProfile;
+            if (focusedProfile) publish('connectedAccounts', null);
+            refreshProfile();
+        };
+        const unsubscribeFocus = getStorage().subscribe(watchFocus, { settingsScope: true, profileScope: true, profile: ['id'] });
+        const unsubscribeHome = subscribeHomeAccountChange(event => {
+            if (!focusedProfile && event.connectedAccountProfileAffects) refreshProfile();
+        }, { serverIds: [scope.serverId], reconnect: { readNotCurrent: () => !focusedProfile && !demand.sources.connectedAccounts } });
+        const stop = () => {
+            profileRead?.abort();
+            unsubscribeSettings?.();
+            unsubscribeFocus();
+            unsubscribeHome();
+            retirement.dispose();
+            demand.lifetime = undefined;
+            demand.stop = undefined;
+            demand.retains = 0;
+            demand.sources = { settings: null, connectedAccounts: null };
+            demand.listeners.forEach(listener => listener());
+        };
+        const retirement = lifetime.onRetire(stop);
+        demand.stop = stop;
+        watchFocus();
+        refreshProfile();
+    }
+    demand.retains++;
+    return () => {
+        if (demand.lifetime === lifetime && --demand.retains === 0) demand.stop?.();
+        releaseAccountSourceDemand(key, demand);
+    };
+}
+
 /** Presets belong to a Home's identity, so a Home that has none has no presets either. */
 const NO_PRESETS: ReturnType<typeof readMachinePresetsSnapshot> = { value: [], loading: false, error: null };
 
@@ -49,9 +171,11 @@ const NO_PRESETS: ReturnType<typeof readMachinePresetsSnapshot> = { value: [], l
 export function readSavedSecretUsedBySources(scope: ServerAccountScope | null, ref?: string | null) {
     const state = getStorage().getState();
     const homeId = scope ? getServerProfileById(scope.serverId)?.serverIdentityId : undefined;
+    const scoped = scope ? accountSourcesByScope.get(serverAccountScopeKeySuffix(scope))?.sources : undefined;
     return {
-        settingsScope: state.settingsScope, settings: state.savedSecretReferenceSettings,
-        profileAccountId: state.profile.id, connectedAccounts: state.profile.connectedAccountsV4,
+        settings: !scope ? null : areServerAccountScopesEqual(state.settingsScope, scope)
+            ? state.savedSecretReferenceSettings : scoped?.settings ?? null,
+        connectedAccounts: scope ? readFocusedConnectedAccounts(scope) ?? scoped?.connectedAccounts ?? null : null,
         connectedAccountLabels: getConnectedMetadataCatalog(scope).labelsByKey,
         hideConnectedAccountIdentities: state.localSettings.hideConnectedAccountIdentities,
         profiles: getProfileCatalogSnapshot(scope), providers: getProviderCatalogSnapshot(scope),
@@ -74,8 +198,7 @@ export type SavedSecretUsedByProjection =
 export function projectSavedSecretUsedBy(scope: ServerAccountScope | null, ref: string | null,
     source: ReturnType<typeof readSavedSecretUsedBySources>,
 ): SavedSecretUsedByProjection {
-    if (!scope || !ref || !areServerAccountScopesEqual(scope, source.settingsScope)
-        || source.profileAccountId !== scope.accountId) return { status: 'unavailable', references: null };
+    if (!scope || !ref || !source.settings || !source.connectedAccounts) return { status: 'unavailable', references: null };
     const { profiles, providers, mcp, acp, configurations, purposes, notifications, registry, remoteHosts, machinePresets } = source;
     if (!profiles?.dataComplete || profiles.catalog.status !== 'ready'
         || providers?.catalog.status !== 'ready' || mcp.status !== 'ready' || acp?.catalog.status !== 'ready'
@@ -113,11 +236,22 @@ export function readSavedSecretUsedBy(scope: ServerAccountScope, ref: string): r
 }
 
 export function subscribeSavedSecretUsedBySources(listener: () => void, scope?: ServerAccountScope | null, ref?: string | null): () => void {
-    const subscriptions = [getStorage().subscribe(listener, { savedSecretReferenceSettings: true, settingsScope: true, profile: ['id', 'connectedAccountsV4'], localSettings: ['hideConnectedAccountIdentities'] }), subscribeProfileCatalogSnapshots(listener),
+    const subscriptions = [getStorage().subscribe(listener, { savedSecretReferenceSettings: true, settingsScope: true, profileScope: true, profile: ['id', 'connectedAccountsV4'],
+        localSettings: ['hideConnectedAccountIdentities'] }),
+        subscribeProfileCatalogSnapshots(listener),
         subscribeProviderCatalogSnapshots(listener), subscribeMcpServerCatalogSnapshots(listener), subscribeAcpCatalogSnapshots(listener),
         subscribeConnectedAccountCatalogSnapshots(listener), subscribeNotificationChannelCatalogSnapshots(listener),
         subscribePromptLibraryCatalogSnapshots(listener), subscribeRemoteHostCatalogSnapshots(listener), subscribeConnectedMetadataCatalog(listener),
         subscribeMachinePresets(scope ? [scope.serverId] : [], listener),
         subscribeSavedSecretCatalogSnapshots(listener, scope && ref ? { scope, refs: [ref] } : undefined)];
+    if (scope) {
+        const key = serverAccountScopeKeySuffix(scope);
+        const demand = accountSourceDemand(key);
+        demand.listeners.add(listener);
+        subscriptions.push(() => {
+            demand.listeners.delete(listener);
+            releaseAccountSourceDemand(key, demand);
+        });
+    }
     return () => { for (const unsubscribe of subscriptions) unsubscribe(); };
 }

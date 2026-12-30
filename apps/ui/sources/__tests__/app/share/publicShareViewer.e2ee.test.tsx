@@ -38,8 +38,9 @@ installPublicShareViewerCommonModuleMocks({
     },
 });
 
-vi.mock('@/sync/http/client', () => ({
-    serverFetch: serverFetchSpy,
+vi.mock('@/sync/http/client', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/http/client')>()),
+    createServerFetchForActiveServer: () => serverFetchSpy,
 }));
 
 vi.mock('@/sync/encryption/publicShareEncryption', () => ({

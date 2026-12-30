@@ -1,4 +1,4 @@
-import type { RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
+import type { BrowserRecordingActionChapterV1, RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
 import { logger } from '@/ui/logger';
 import { readActionFailureCauseV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -31,6 +31,16 @@ export type RecordingStartInput = Pick<BrowserRecordingRuntimeStartInput,
   }>;
 type BrowserRecordingTarget = Readonly<{ browserSessionId: string; viewId: string }>;
 
+export type TimedRecordingActionChapter = Readonly<{
+  chapter: Omit<BrowserRecordingActionChapterV1, 'startOffsetMs' | 'endOffsetMs' | 'targetSummary'>;
+  startedAtMs: number;
+  finishedAtMs: number;
+}>;
+
+export type SubscribeRecordingActionChapters<T> = (
+  target: T, listener: (entry: TimedRecordingActionChapter) => void,
+) => (() => void) | undefined;
+
 export type BrowserRecordingInputControlResolver = (view: Readonly<{
   browserSessionId: string;
   viewId: string;
@@ -42,6 +52,8 @@ export type BrowserRecordingDaemonUnavailableCode = BrowserRecordingDaemonUnavai
 export type BrowserRecordingCapturedArtifact = Readonly<{
   /** A usable bounded clip can be stored even when its owner stopped accepting frames. */
   durationMs: number;
+  /** Omitted for fixed-rate capture anchored at recording start. */
+  playbackClock?: Readonly<{ originMs: number; lastOffsetMs: number }>;
   byteSize: number;
   frameCount: number;
   fps: number;
@@ -95,7 +107,7 @@ export type BrowserRecordingStorageRecord = Readonly<{
 
 export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRecordingSessionV1, S extends RecordingStartInput = BrowserRecordingRuntimeStartInput, Q = BrowserRecordingTarget> = Readonly<{
   dispose(): Promise<void>;
-  endActiveRecordings(matches: (recording: R) => boolean): Promise<void>;
+  endActiveRecordings(matches: (recording: R) => boolean, disposition: 'save' | 'discard'): Promise<void>;
   startRecording(input: S, context?: RecordingOperationContext): Promise<BrowserRecordingRuntimeStartResult<R>>;
   stopRecording(input: BrowserRecordingRuntimeStopInput, context?: RecordingStopContext): Promise<BrowserRecordingRuntimeStopResult<R>>;
   cancelRecording(input: BrowserRecordingRuntimeCancelInput): Promise<BrowserRecordingRuntimeTerminalResult<R>>;
@@ -213,6 +225,7 @@ export type BrowserRecordingCaptureDiscardInput<R extends RecordingSession = Bro
 
 export type BrowserRecordingRuntimeStopInput = Readonly<{
   recordingId: string;
+  expectedTargetKey?: string;
   stoppedAtMs?: number;
   navigationGenerationEnd?: number;
   expiresAtMs?: number;
@@ -277,6 +290,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   captureAdapters: readonly BrowserRecordingCaptureAdapter<R>[];
   mediaWriter: BrowserRecordingMediaWriter<R>;
   resolveInputControl?: (recording: R | S) => SurfaceInputControl | undefined;
+  subscribeActionChapters?: SubscribeRecordingActionChapters<R>;
   now?: () => number;
   model: Readonly<{
     parseSession(value: unknown): R;
@@ -299,10 +313,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     readonly adapter: BrowserRecordingCaptureAdapter<R>;
     readonly control?: SurfaceInputControl;
     readonly unregisterConfidentialityDrain?: () => void;
+    readonly chapters?: TimedRecordingActionChapter[];
+    readonly unsubscribeActionChapters?: () => void;
     readonly context?: RecordingOperationContext;
     readonly releaseCustody?: () => Promise<void>;
-    discard?: Promise<void>;
-    stop?: Promise<BrowserRecordingRuntimeStopResult<R>>;
+    terminal?:
+      | Readonly<{ kind: 'discard'; result: Promise<BrowserRecordingRuntimeTerminalResult<R>> }>
+      | Readonly<{ kind: 'stop'; result: Promise<BrowserRecordingRuntimeStopResult<R>> }>;
     durationTimer?: ReturnType<typeof setTimeout>;
   }>();
 
@@ -383,16 +400,10 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     }
   }
 
-  async function discardCapture(
-    recording: R,
-    reason: BrowserRecordingOutcomeReasonV1,
-  ): Promise<void> {
-    const active = activeAdapterByRecordingId.get(recording.recordingId);
-    if (!active) return;
-    // Await the same actual teardown, including its rejection. A second adapter discard can
-    // otherwise report success after the adapter retired its handle but shutdown failed.
-    active.discard ??= active.adapter.discard({ recordingId: recording.recordingId, recording, reason });
-    await active.discard;
+  function terminalInProgress(): { status: 'unavailable'; reason: BrowserRecordingDaemonUnavailableReason } {
+    return { status: 'unavailable', reason: createUnavailable(
+      'browser_recording_not_active', 'The recording is already being stopped or discarded.',
+    ) };
   }
 
   async function terminalOutcome(
@@ -400,9 +411,25 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     reason: BrowserRecordingOutcomeReasonV1,
     atMs: number,
   ): Promise<BrowserRecordingRuntimeTerminalResult<R>> {
+    const active = activeAdapterByRecordingId.get(recording.recordingId);
+    if (!active) return terminalInProgress();
+    if (active.terminal?.kind === 'stop') return terminalInProgress();
+    if (active.terminal) return active.terminal.result;
+    active.unsubscribeActionChapters?.();
+    const result = Promise.resolve().then(() => finishDiscard(recording, active.adapter, reason, atMs));
+    active.terminal = { kind: 'discard', result };
+    return result;
+  }
+
+  async function finishDiscard(
+    recording: R,
+    adapter: BrowserRecordingCaptureAdapter<R>,
+    reason: BrowserRecordingOutcomeReasonV1,
+    atMs: number,
+  ): Promise<BrowserRecordingRuntimeTerminalResult<R>> {
     const status = resolveTerminalStatus(reason);
     clearDurationTimer(recording.recordingId);
-    await discardCapture(recording, reason);
+    await adapter.discard({ recordingId: recording.recordingId, recording, reason });
     const updated = parseRecordingSession({
       ...recording,
       status,
@@ -450,7 +477,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   }
 
   const failedStopResults = new Map<string, BrowserRecordingRuntimeStopResult<R>>();
-  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs' | 'navigationGenerationEnd' | 'automatic'>
+  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'expiresAtMs' | 'navigationGenerationEnd' | 'automatic'>
     & Readonly<{ sourceEnded?: true }>;
 
   function finalizeRecording(
@@ -473,8 +500,14 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
       });
     }
-    active.stop ??= finishRecording(recording, adapter, stopInput, control, context);
-    return active.stop;
+    if (active.terminal?.kind === 'discard') {
+      return active.terminal.result.then(terminalInProgress);
+    }
+    if (active.terminal) return active.terminal.result;
+    active.unsubscribeActionChapters?.();
+    const result = Promise.resolve().then(() => finishRecording(recording, adapter, stopInput, control, context));
+    active.terminal = { kind: 'stop', result };
+    return result;
   }
 
   async function finishRecording(
@@ -486,10 +519,27 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   ): Promise<BrowserRecordingRuntimeStopResult<R>> {
     clearDurationTimer(recording.recordingId);
     let artifact: BrowserRecordingCapturedArtifact | null = null;
+    let stoppedAtMs: number | undefined;
     try {
       artifact = await adapter.stop({ recordingId: recording.recordingId, recording });
+      stoppedAtMs = now();
+      const { originMs, lastOffsetMs } = artifact.playbackClock ?? {
+        originMs: recording.startedAtMs,
+        lastOffsetMs: artifact.mimeType.startsWith('image/') ? 0 : artifact.durationMs,
+      };
+      const offset = (atMs: number) => Math.min(lastOffsetMs, Math.max(0, atMs - originMs));
+      const active = activeAdapterByRecordingId.get(recording.recordingId);
+      const lastPictureAtMs = originMs + lastOffsetMs;
+      const actionChapters = active?.chapters
+        ?.filter(({ startedAtMs, finishedAtMs }) => finishedAtMs >= originMs && startedAtMs <= lastPictureAtMs)
+        .sort((a, b) => a.startedAtMs - b.startedAtMs)
+        .map(({ chapter, startedAtMs, finishedAtMs }) => ({
+          ...chapter,
+          startOffsetMs: offset(startedAtMs),
+          endOffsetMs: offset(finishedAtMs),
+        })) ?? recording.actionChapters;
       // Capture has ended. Decide its cause once, before persistence can outlive a later hold.
-      const stopped = { ...recording, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const
+      const stopped = { ...recording, actionChapters, stoppedAtMs, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const
         : stopInput.sourceEnded ? 'session_closed' as const : 'user_stopped' as const };
       let capture: RetainedCapture | undefined;
       let mediaRef: BrowserEvidenceSessionMediaReferenceV1 | undefined;
@@ -501,9 +551,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         capture = { path: artifact.source.path, cleanup: artifact.cleanup, requesterAccountId };
       } else {
         mediaRef = await input.mediaWriter.persistRecording({ recording: stopped, artifact, captureStopped: true,
-          context: activeAdapterByRecordingId.get(recording.recordingId)?.context });
+          context: active?.context });
       }
-      const stoppedAtMs = stopInput.stoppedAtMs ?? now();
       const finalized = parseRecordingSession({
         ...stopped,
         status: 'finalized',
@@ -526,8 +575,9 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           phase: artifact ? 'recording.media_persistence' : 'recording.capture_stop' }),
         ...(context?.actionRequestId ? { requestId: context.actionRequestId } : {}),
       };
+      const failedAtMs = stoppedAtMs ?? now();
       if (control?.hasConfidentialityHold()) {
-        const outcome = await terminalOutcome(recording, 'policy_revoked', now());
+        const outcome = await finishDiscard(recording, adapter, 'policy_revoked', failedAtMs);
         if (outcome.status === 'unavailable') return outcome;
         const result = { status: 'failed' as const, recording: outcome.recording, reason: 'policy_revoked' as const, ...diagnostic };
         failedStopResults.set(recording.recordingId, result);
@@ -540,8 +590,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         ...recording,
         status: 'failed',
         outcomeReason: reason,
-        stoppedAtMs: stopInput.stoppedAtMs ?? now(),
-        durationMs: durationFrom(recording, stopInput.stoppedAtMs ?? now()),
+        stoppedAtMs: failedAtMs,
+        durationMs: durationFrom(recording, failedAtMs),
         mediaRef: undefined,
       });
       const result = { status: 'failed' as const, recording: failed, reason, ...(saveFailure ? { saveFailure } : {}),
@@ -558,12 +608,12 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     }
   }
 
-  async function endActiveRecordings(matches: (recording: R) => boolean): Promise<void> {
+  async function endActiveRecordings(matches: (recording: R) => boolean, disposition: 'save' | 'discard'): Promise<void> {
     for (const [recordingId, active] of activeAdapterByRecordingId) {
       const recording = readRecording(recordingId);
       if (!recording || !matches(recording)) continue;
-      // Let an admitted save settle. Discard clips still being captured.
-      if (active.stop) await active.stop;
+      if (active.terminal) await active.terminal.result;
+      else if (disposition === 'save') await service.endRecordingWithSource(recordingId);
       else await terminalOutcome(recording, 'session_closed', now());
     }
   }
@@ -572,7 +622,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     endActiveRecordings,
 
     async dispose() {
-      await endActiveRecordings(() => true);
+      await endActiveRecordings(() => true, 'discard');
       for (const { recording, capture } of sessionsById.values()) {
         if (!capture) continue;
         const discarded = await discardFinalizedStoredMedia(recording, 'session_closed', now());
@@ -590,8 +640,9 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     },
     async discardStorageRecording({ recordingId, beforeEffect }) {
       const recording = readRecording(recordingId);
-      if (!recording || !projectStorageRecording(recording)) throw new BrowserRecordingStorageError('browser_recording_missing');
-      if (recording.status !== 'completed' && recording.status !== 'finalized') throw new BrowserRecordingStorageError('browser_recording_not_active');
+      const storage = projectStorageRecording(recording);
+      if (!recording || !storage) throw new BrowserRecordingStorageError('browser_recording_missing');
+      if (storage.active) throw new BrowserRecordingStorageError('browser_recording_not_active');
       const result = await discardFinalizedStoredMedia(recording, 'user_discarded', now(), beforeEffect);
       if (result.status === 'unavailable') throw new BrowserRecordingStorageError('browser_recording_media_discard_failed');
     },
@@ -612,14 +663,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         };
       }
 
-      const startedAtMs = startInput.startedAtMs ?? now();
       const recordingId = buildRecordingId(startInput);
-      const recording = parseRecordingSession({
+      let recording = parseRecordingSession({
         v: 1,
         recordingId,
         ...input.model.sessionFields(startInput),
         captureKind: startInput.captureKind,
-        startedAtMs,
+        startedAtMs: now(),
         status: 'starting',
         durationMs: 0,
         byteSize: 0,
@@ -661,15 +711,17 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         });
       }
 
+      recording = { ...recording, startedAtMs: now() };
       // Register before capture startup can await; the input owner drains the actual operation
       // before stopping its capture, so no encoder can appear after confidential delivery.
       const unregisterConfidentialityDrain = control?.registerConfidentialityDrain(async () => {
         const current = readRecording(recordingId);
-        if (current && activeAdapterByRecordingId.has(recordingId)) {
-          if (current.status === 'recording') {
-            await finalizeRecording(current, adapter, {
-              stoppedAtMs: now(),
-            }, control);
+        const active = activeAdapterByRecordingId.get(recordingId);
+        if (current && active) {
+          if (active.terminal) {
+            await active.terminal.result;
+          } else if (current.status === 'recording') {
+            await finalizeRecording(current, adapter, {}, control);
           } else {
             await terminalOutcome(current, 'policy_revoked', now());
           }
@@ -677,8 +729,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       });
       const releaseRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)?.retain();
       const releaseCustody = async () => { await releaseRequester?.(); await admission?.release(); };
+      const chapters: TimedRecordingActionChapter[] | undefined = input.subscribeActionChapters ? [] : undefined;
+      const startedAtMs = recording.startedAtMs;
+      const unsubscribeActionChapters = input.subscribeActionChapters?.(recording, entry => {
+        if (entry.startedAtMs >= startedAtMs) chapters?.push(entry);
+      });
       activeAdapterByRecordingId.set(recordingId, { adapter, control, unregisterConfidentialityDrain,
-        context: admission?.context ?? context, releaseCustody });
+        context: admission?.context ?? context, releaseCustody, chapters, unsubscribeActionChapters });
       await putRecording(recording, true, undefined, startInput.captureRequesterAccountId);
       const start = async (): Promise<BrowserRecordingRuntimeStartResult<R>> => {
         let adapterStart: BrowserRecordingCaptureAdapterStartResult;
@@ -699,6 +756,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           await terminalOutcome(recording, 'capture_failed', now());
           return { status: 'unavailable', reason: createUnavailable('browser_recording_capture_failed', 'Browser recording capture failed to start.') };
         }
+        const terminal = activeAdapterByRecordingId.get(recordingId)?.terminal;
+        if (terminal?.kind === 'discard') await terminal.result;
         if (!activeAdapterByRecordingId.has(recordingId)) {
           // Cancellation may have drained before the adapter finished allocating its source.
           // The completed startup still owns that late allocation and must retire it directly.
@@ -747,7 +806,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
 
     async stopRecording(stopInput, context) {
       const recording = readRecording(stopInput.recordingId);
-      if (!recording) {
+      if (!recording || (stopInput.expectedTargetKey !== undefined && input.model.targetKey(recording) !== stopInput.expectedTargetKey)) {
         return {
           status: 'unavailable',
           reason: createUnavailable('browser_recording_missing', 'Browser recording is no longer available.'),
@@ -806,7 +865,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
             reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
           };
         }
-        return await discardFinalizedStoredMedia(recording, cancelInput.reason, cancelInput.atMs ?? now());
+        return await discardFinalizedStoredMedia(recording, cancelInput.reason, now());
       }
       if (!isActiveRecordingStatus(recording.status)) {
         return {
@@ -815,7 +874,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         };
       }
       const control = activeAdapterByRecordingId.get(recording.recordingId)?.control;
-      const cancel = () => terminalOutcome(recording, cancelInput.reason, cancelInput.atMs ?? now());
+      const cancel = () => terminalOutcome(recording, cancelInput.reason, now());
       // A closed input target still needs capture cleanup. For an open target, the same
       // observation tracker makes confidential delivery await an already-issued teardown.
       if (!control || control.isClosed()) return await cancel();

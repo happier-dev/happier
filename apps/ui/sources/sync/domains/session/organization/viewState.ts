@@ -12,6 +12,7 @@ import {
     readSessionWorkspaceOrderScopeServerId,
     type SessionWorkspaceOrderV1,
 } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
+import { collectSessionOrganizationFolderSubtreeIds } from '@happier-dev/protocol/sessions/organization/folders';
 import type { ReorderSessionOrganizationRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { sessionAddressKey } from '../sessionAddress';
@@ -119,6 +120,24 @@ export function readSessionFolderDirectMemberCount(
 ): number | undefined {
     return readKnownSessionFolderMemberCount(viewState.sectionMembershipCompleteByServerId[serverId],
         viewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, sectionId)]?.length);
+}
+
+export function readSessionFolderSubtreeMemberIds(
+    viewState: Pick<SessionOrganizationListViewState, 'sections' | 'sectionMemberSessionKeysBySectionKey' | 'orderItemAddressByItemKey'>,
+    { serverId, sectionId }: SectionAddress,
+): readonly string[] {
+    const folders = viewState.sections.filter(section => section.address.serverId === serverId).map(section => ({
+        folderId: section.address.sectionId, parentFolderId: section.parentId ?? null, archivedAt: null,
+    }));
+    const ids = new Set<string>();
+    for (const folderId of collectSessionOrganizationFolderSubtreeIds(folders, sectionId)) {
+        const keys = viewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, folderId)] ?? [];
+        for (const key of keys) {
+            const address = viewState.orderItemAddressByItemKey[key];
+            if (address?.itemKind === 'session') ids.add(address.sessionId);
+        }
+    }
+    return [...ids];
 }
 
 /** The list and Project migration read the same opened, non-archived workspace label. */

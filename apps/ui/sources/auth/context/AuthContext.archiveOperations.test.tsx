@@ -1,9 +1,14 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as SecureStore from 'expo-secure-store';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+
+vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoCoverFileSystem')).createExpoCoverFileSystemBoundary());
 
 // Install genuine HTTP/Socket boundaries before collecting the immutable real owners.
 await initializeAuthRouteRuntimeForTests();
@@ -89,6 +94,91 @@ describe('AuthContext archive operation retirement', () => {
         }
     });
 
+    it.each(['focused-home', 'all-credentials'] as const)('removes private native cover files after %s logout before Sync connects', async (scope) => {
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...originalPlatform, value: 'ios' });
+        try {
+            const { homeA, homeB, credentialsA, credentialsB } = await prepareHomes();
+            await setActiveServerId(homeA.serverId);
+            const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
+            try {
+                const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+                expect(getActiveServerAccountScope()).toBeNull();
+                const { createNativeAccountCoverFiles } = await import('@/sync/runtime/files/nativeCacheFileSink');
+                const address = { artifactId: 'private-design', revision: '1', theme: 'light' } as const;
+                const signal = new AbortController().signal;
+                const png = 'iVBORw0KGgo=';
+                const { Paths } = await import('expo-file-system');
+                const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
+                const { storedHomeIds } = await import('@/sync/domains/state/forgetStoredAccounts');
+                await (await import('@/sync/domains/state/warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+                const aScopes = storedHomeIds(homeA.serverId).map(serverId => ({ serverId, accountId: 'account-a' }));
+                expect(aScopes.length).toBeGreaterThan(1);
+                const bScope = { serverId: homeB.serverId, accountId: 'account-b' };
+                const fileFolder = (account: typeof bScope) =>
+                    join(String(Paths.cache), 'happier-artifact-covers', encodeURIComponent(serverAccountScopeKeySuffix(account)));
+                for (const account of [...aScopes, bScope]) {
+                    await createNativeAccountCoverFiles(account).write(address, png, signal);
+                    expect(existsSync(fileFolder(account))).toBe(true);
+                }
+
+                await act(async () => { await expect(getCurrentAuth()!.logout({ scope, localOnly: true })).resolves.toMatchObject({ kind: 'completed' }); });
+
+                expect(aScopes.map(account => existsSync(fileFolder(account)))).not.toContain(true);
+                expect(existsSync(fileFolder(bScope))).toBe(scope === 'focused-home');
+                expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, homeB))
+                    .toEqual(scope === 'focused-home' ? credentialsB : null);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
+    it('retries native cover removal when the device refuses a file during sign-out everywhere', async () => {
+        const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...descriptor, value: 'ios' });
+        try {
+            const { homeA, credentialsA } = await prepareHomes();
+            await setActiveServerId(homeA.serverId);
+            const { createNativeAccountCoverFiles } = await import('@/sync/runtime/files/nativeCacheFileSink');
+            const { Directory } = await import('expo-file-system');
+            const { Modal } = await import('@/modal');
+            const account = { serverId: homeA.serverId, accountId: 'account-a' };
+            const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
+            const folder = encodeURIComponent(serverAccountScopeKeySuffix(account));
+            const signal = new AbortController().signal;
+            const address = { artifactId: 'retry-cover', revision: '1', theme: 'light' } as const;
+            await (await import('@/sync/domains/state/warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+            const files = createNativeAccountCoverFiles(account);
+            await files.write(address, 'iVBORw0KGgo=', signal);
+            expect(await files.read(address, signal)).toBeTruthy();
+
+            const remove = Directory.prototype.delete;
+            let refused = false;
+            vi.spyOn(Directory.prototype, 'delete').mockImplementation(function (this: InstanceType<typeof Directory>) {
+                if (this.name === folder && !refused) {
+                    refused = true;
+                    throw new Error('device refused removal');
+                }
+                remove.call(this);
+            });
+            const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+            const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
+            try {
+                await act(async () => { await expect(getCurrentAuth()!.logout({ scope: 'all-credentials', localOnly: true })).resolves.toMatchObject({ kind: 'completed' }); });
+                await vi.waitFor(async () => expect(await files.read(address, signal)).toBeNull());
+                expect(refused).toBe(true);
+                expect(confirm).toHaveBeenCalledOnce();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', descriptor);
+        }
+    });
+
     it('offers the removal again after a sign-out everywhere, and spares an Account that signed in meanwhile', async () => {
         const { homeA, homeB, credentialsA, credentialsB } = await prepareHomes();
         await setActiveServerId(homeA.serverId);
@@ -102,12 +192,12 @@ describe('AuthContext archive operation retirement', () => {
         const confirm = vi.spyOn(Modal, 'confirm').mockImplementationOnce(async () => {
             // Another tab signs in at Home B while the question is open.
             await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, homeB, credentialsB);
-            saveAccountSettings(b, settingsParse({ useProfiles: true }), 4);
+            saveAccountSettings(b, settingsParse({ wrapChatCodeBlocks: true }), 4);
             return true;
         });
         const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
         try {
-            saveAccountSettings(a, settingsParse({ useProfiles: true }), 3);
+            saveAccountSettings(a, settingsParse({ wrapChatCodeBlocks: true }), 3);
             await act(async () => { await expect(getCurrentAuth()!.logout({ scope: 'all-credentials' })).resolves.toMatchObject({ kind: 'completed' }); });
             await vi.waitFor(() => expect(loadAccountSettings(a).version).toBeNull());
             expect(confirm).toHaveBeenCalledOnce();
@@ -124,19 +214,28 @@ describe('AuthContext archive operation retirement', () => {
         const { loadAccountSettings, loadPendingAccountSettings, saveAccountSettings, savePendingAccountSettings } =
             await import('@/sync/domains/state/accountSettingsPersistence');
         const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');
+        const { loadSessionListWarmCacheEntries, saveSessionListWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
+        const { buildSessionListCacheEntryFromRenderable } = await import('@/sync/domains/state/warmCacheAdapters');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const savedSession = buildSessionListCacheEntryFromRenderable(buildSessionListRenderableFromSession(createSessionFixture({ id: `session-${scope}` })));
+        const savedSessions = (account: { serverId: string; accountId: string }) => Object.keys(loadSessionListWarmCacheEntries(account.serverId, account.accountId));
         const scopes = [createAccountSettingsScope(homeA.serverId, 'account-a')!, createAccountSettingsScope(homeB.serverId, 'account-b')!];
         const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
         try {
             for (const account of scopes) {
-                saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
-                savePendingAccountSettings(account, { useProfiles: true });
+                saveSessionListWarmCacheEntries(account.serverId, account.accountId, { [`session-${scope}`]: savedSession });
+                expect(savedSessions(account)).toEqual([`session-${scope}`]);
+                saveAccountSettings(account, settingsParse({ wrapChatCodeBlocks: true }), 3);
+                savePendingAccountSettings(account, { wrapChatCodeBlocks: true });
             }
             lastSignInMethodState.set('method', 'email_password');
             await act(async () => { await getCurrentAuth()!.logout({ scope }); });
             expect(lastSignInMethodState.read('method') ?? null).toBe(kept ? 'email_password' : null);
+            // The list of Sessions goes with the sign-in; the other Home keeps its own while that one stays signed in.
+            expect(scopes.map(savedSessions)).toEqual([[], kept ? [`session-${scope}`] : []]);
             for (const account of scopes) {
                 expect(loadAccountSettings(account).version).toBe(kept ? 3 : null);
-                expect(loadPendingAccountSettings(account)).toEqual(kept ? { useProfiles: true } : {});
+                expect(loadPendingAccountSettings(account)).toEqual(kept ? { wrapChatCodeBlocks: true } : {});
             }
         } finally { await screen.unmount(); }
     });

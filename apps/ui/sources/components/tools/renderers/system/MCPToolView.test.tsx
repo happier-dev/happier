@@ -5,7 +5,7 @@ import { buildToolCallMessageRouteId } from '@happier-dev/session-core/messages'
 import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolCall } from "@happier-dev/session-core/messages";
-import { createSessionFixture, flattenTestStyle, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createSessionFixture, flattenTestStyle, invokeTestInstanceHandler, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
@@ -201,6 +201,169 @@ describe('MCPToolView', () => {
         }
     });
 
+    it('keeps picker results on the dispatched theme when the card keeps another proposal', async () => {
+        const { THEME_ACTION_IDS, ThemeActionOutputSchemas } = await import('@happier-dev/protocol/actions/themeActionFamily');
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { ThemeDevicePickerPopover } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerPopover');
+        const { ThemeDevicePickerView } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerView');
+        const { MCPToolView } = await import('./MCPToolView');
+        const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+        const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createFrontDoorActionExecute } = frontDoor;
+        // An assertion function needs a written type at its call.
+        const requireActionSuccess: typeof frontDoor.requireActionSuccess = frontDoor.requireActionSuccess;
+        const { themeActionDocument } = await import('@/dev/testkit/harness/themeActionHarness');
+        const { getThemeTryOnOwner } = await import('@/theme/profiles/themeTryOnRuntime');
+        const homes = createHomeGovernanceHarness();
+        const serverUrl = 'https://theme-device-retry.test';
+        const accountId = 'theme-device-retry';
+        const serverIdentityId = 'srv_theme-device-retry';
+        const previous = storage.getState();
+        const serverId = await homes.addHome({ name: 'Theme Home', serverUrl, serverIdentityId, accountId, currentAccount: true });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId,
+            credentials: { token: homes.findByServerUrl(serverUrl)!.token! },
+            request: (input, init) => homes.request(input, init) });
+        installHomeGovernanceBoundaries(homes);
+        const scope = { serverId, accountId };
+        storage.getState().applySettingsForScope(scope, storage.getState().settings, 1);
+        storage.getState().activateProfileScope(scope);
+        await publishMachineInventoryForTest(scope, [createMachineFixture({
+            id: 'theme-carrier', active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+            access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        })]);
+
+        const targets: { id: string; input: unknown }[] = [];
+        let phoneConnected = false;
+        const socketId = vi.spyOn(apiSocket, 'getSocketId').mockReturnValue('here');
+        const dispatch = vi.spyOn(apiSocket, 'callClientAction').mockImplementation(async ({ request, answeringClient }) => {
+            if (request.actionId === THEME_ACTION_IDS.list) return {
+                result: { v: 1, execution: { ok: true, result: { themes: [] } } },
+                answeringClients: [{ id: 'laptop', deviceLabel: 'Laptop' }, { id: 'phone', deviceLabel: 'Phone' }],
+            };
+            const id = answeringClient?.clientId;
+            if (request.actionId !== THEME_ACTION_IDS.apply || !id) throw new Error('Expected a targeted theme apply');
+            targets.push({ id, input: request.input });
+            if (id === 'phone' && !phoneConnected) return { result: { v: 1, execution: {
+                ok: false, errorCode: 'client_not_connected', error: 'client_not_connected',
+            } } };
+            return { result: { v: 1, execution: { ok: true, result: ThemeActionOutputSchemas[THEME_ACTION_IDS.apply].parse({
+                applied: { clientId: id, mode: 'dark' }, undoHandle: 'remote',
+            }) } } };
+        });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const execute = createFrontDoorActionExecute();
+            const propose = async (id: string) => {
+                const input = { document: themeActionDocument(id), mode: 'dark', origin: { kind: 'agent' }, group: 'choices', clientId: 'here' };
+                const result = await execute(THEME_ACTION_IDS.tryOn, input, { surface: 'ui', authority: 'present_user',
+                    actionCaller: { kind: 'host' }, ...scope });
+                requireActionSuccess(result);
+                return createToolCallMessageFixture({ id, tool: makeToolCall({ id, name: 'mcp__happier__action_execute',
+                    state: 'completed', input: { actionId: THEME_ACTION_IDS.tryOn, input }, result }) });
+            };
+            const first = await propose('Ink');
+            const second = await propose('Pine');
+            const find = createTranscriptFindRowStore();
+            screen = await renderScreen(<TranscriptFindProvider store={find}>
+                <MCPToolView {...makeToolViewProps(second.tool, {
+                    detailLevel: 'summary', messageId: second.id, messages: [first, second],
+                })} />
+            </TranscriptFindProvider>);
+            const picker = () => screen!.findAllByType(ThemeDevicePickerView)[0];
+            const card = () => screen!.findAllByType(ThemeActionResultView)[0]?.props;
+            const summary = () => card()?.distribution;
+            const selection = () => storage.getState().localSettings.themeProfileSelection?.dark;
+            const keep = async (name: string) => {
+                await act(async () => card()!.onTryOption(name));
+                await vi.waitFor(() => expect(card()).toMatchObject({ theme: { name }, phase: { kind: 'trying' }, busy: null }));
+                await screen!.pressByTestIdAsync('theme-action-result:keep');
+                await vi.waitFor(() => expect(card()).toMatchObject({ theme: { name }, phase: { kind: 'kept' }, busy: null }));
+            };
+            await keep('Ink');
+            const reopenFromFind = async () => {
+                await act(async () => find.publish(new Map([[second.id, {
+                    blocks: [{ id: 'tool-output', sourceRanges: [{ start: 0, end: 4, current: true }] }],
+                }]])));
+                expect(screen!.findByTestId('theme-action-result')).toBeNull();
+                await act(async () => find.clear());
+            };
+            await reopenFromFind();
+            expect(card()).toMatchObject({ phase: { kind: 'kept' }, theme: { name: 'Ink' } });
+            await screen.pressByTestIdAsync('theme-action-result:undo');
+            await vi.waitFor(() => expect(card()).toMatchObject({ phase: { kind: 'undone' }, busy: null }));
+            expect(selection()).toBeNull();
+            await reopenFromFind();
+            expect(card()).toMatchObject({ phase: { kind: 'undone' }, theme: { name: 'Ink' } });
+            await screen.pressByTestIdAsync('theme-action-result:redo');
+            await vi.waitFor(() => expect(card()).toMatchObject({ phase: { kind: 'kept' }, theme: { name: 'Ink' }, busy: null }));
+            expect(selection()).toMatchObject({ kind: 'artifact' });
+            await reopenFromFind();
+            expect(card()).toMatchObject({ phase: { kind: 'kept' }, theme: { name: 'Ink' } });
+
+            const ink = selection();
+            expect(ink).toMatchObject({ kind: 'artifact' });
+            expect(dispatch).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('theme-action-result:devices');
+            await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
+            await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
+            await vi.waitFor(() => expect(summary()).toEqual({
+                applied: ['Laptop'], failed: [{ label: 'Phone', reason: 'disconnected' }],
+            }));
+            await act(async () => screen!.findAllByType(ThemeDevicePickerPopover)[0].props.onDismiss());
+            expect(picker()).toBeUndefined();
+
+            phoneConnected = true;
+            await screen.pressByTestIdAsync('theme-action-result:devices');
+            await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
+            const rows: React.ComponentProps<typeof ThemeDevicePickerView>['rows'] = picker()!.props.rows;
+            const laptopOnReopen = rows.find(row => row.id === 'laptop');
+            // Retry only the phone even if the picker lets the laptop be selected again.
+            if (laptopOnReopen?.checked && laptopOnReopen.outcome !== 'applied') {
+                await act(async () => invokeTestInstanceHandler(picker(), 'onToggle', 'laptop'));
+            }
+            await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
+            await vi.waitFor(() => expect(summary()).toEqual({ applied: ['Laptop', 'Phone'], failed: [] }));
+            expect(targets).toMatchObject(['laptop', 'phone', 'phone'].map(id => ({
+                id, input: { ref: ink, mode: 'dark' },
+            })));
+            expect(laptopOnReopen?.outcome).toBe('applied');
+            await act(async () => screen!.findAllByType(ThemeDevicePickerPopover)[0].props.onDismiss());
+            expect(screen.findByTestId('theme-action-result:failed-devices')).toBeNull();
+            expect(screen.getTextContent()).toContain('Laptop');
+            expect(screen.getTextContent()).toContain('Phone');
+
+            await keep('Pine');
+            const pine = selection();
+            expect(pine).toMatchObject({ kind: 'artifact' });
+            expect(pine).not.toEqual(ink);
+            expect(screen.findByTestId('theme-action-result:distribution')).toBeNull();
+
+            await screen.pressByTestIdAsync('theme-action-result:devices');
+            await vi.waitFor(() => expect(picker()?.props.state).toBe('ready'));
+            const laptop = picker()!.props.rows.find((row: React.ComponentProps<typeof ThemeDevicePickerView>['rows'][number]) => row.id === 'laptop');
+            if (laptop?.checked) await act(async () => invokeTestInstanceHandler(picker(), 'onToggle', 'laptop'));
+            await act(async () => invokeTestInstanceHandler(picker(), 'onUse'));
+            await vi.waitFor(() => expect(summary()).toEqual({ applied: ['Phone'], failed: [] }));
+            expect(targets.slice(3)).toMatchObject([{ id: 'phone', input: { ref: pine, mode: 'dark' } }]);
+        } finally {
+            await screen?.unmount();
+            const owner = getThemeTryOnOwner();
+            const preview = owner.read();
+            if (preview) owner.revert(preview.previewRef);
+            socketId.mockRestore();
+            dispatch.mockRestore();
+            await connection.dispose();
+            await homes.reset();
+            storage.setState(previous, true);
+        }
+    });
+
     it('hosts four streamed theme proposals on the final tool and skips unrelated arrivals', async () => {
         const { THEME_ACTION_IDS } = await import('@happier-dev/protocol/actions/themeActionFamily');
         const { themeActionDocument } = await import('@/dev/testkit/harness/themeActionHarness');
@@ -344,11 +507,11 @@ describe('MCPToolView', () => {
         });
     }
 
-    async function renderView(tool: ToolCall, detailLevel?: 'title' | 'summary' | 'full') {
+    async function renderView(tool: ToolCall, detailLevel?: 'title' | 'summary' | 'full', extra: Parameters<typeof makeToolViewProps>[1] = {}) {
         const { MCPToolView } = await import('./MCPToolView');
         return renderScreen(React.createElement(
             MCPToolView,
-            makeToolViewProps(tool, detailLevel ? { detailLevel } : {}),
+            makeToolViewProps(tool, { ...(detailLevel ? { detailLevel } : {}), ...extra }),
         ));
     }
 
@@ -409,6 +572,20 @@ describe('MCPToolView', () => {
         expect(resolveToolInlineErrorDisplay({ tool, normalizedToolName: tool.name, metadata: null }).append).toBeNull();
     });
 
+    it('shows a Session scope refusal without saying the Action failed', async () => {
+        const text = JSON.stringify({ ok: false, errorCode: 'action_scope_restricted', error: 'action_scope_restricted' });
+        const tool = makeToolCall({
+            name: 'mcp__happier__action_execute',
+            state: 'error',
+            input: { actionId: 'action.invoke', input: {} },
+            result: { content: [{ type: 'text', text }], structuredContent: null, text, isError: true, _mcp: { serverId: 'happier', toolId: 'action_execute' } },
+        });
+        const rendered = (await renderView(tool, 'summary')).getTextContent();
+        expect(rendered).toContain(t('toolView.actionOutcome.refusedReason'));
+        expect(rendered).not.toContain(t('toolView.actionOutcome.failedReason'));
+        expect(rendered).toContain(t('approvals.technicalDetails'));
+    });
+
     it('says why a Session could not start when the failure names the cause', async () => {
         const message = 'This Agent can’t be limited to reading files. Choose another Agent.';
         const text = JSON.stringify(projectSessionSpawnNewRefusalFailureV1({ type: 'error', code: 'spawn_failed', retryable: false,
@@ -428,18 +605,48 @@ describe('MCPToolView', () => {
         expect(rendered).not.toContain(t('toolView.actionOutcome.failedReason'));
     });
 
-    it('says an acknowledged section move in words instead of its JSON (lab clsections:agent)', async () => {
-        const result = { ok: true, result: { results: [{ ok: true, sessionId: 'session_1', folderId: null, previousFolderId: 'launch' }] } };
+    function makeSectionMoveTool(folderId: string | null) {
+        const result = { ok: true, result: { results: [{ ok: true, sessionId: 'session_1', folderId, previousFolderId: 'launch' }] } };
         const text = JSON.stringify(result);
-        const tool = makeToolCall({
+        return makeToolCall({
             name: 'mcp__happier__action_execute',
             state: 'completed',
-            input: { actionId: 'session.folder.set', input: { sessionIds: ['session_1'], folderId: null } },
+            input: { actionId: 'session.folder.set', input: { sessionIds: ['session_1'], folderId } },
             result: { content: [{ type: 'text', text }], structuredContent: null, text, _mcp: { serverId: 'happier', toolId: 'action_execute' } },
         });
-        const rendered = (await renderView(tool, 'summary')).getTextContent();
+    }
+
+    it('says an acknowledged section move in words instead of its JSON (lab clsections:agent)', async () => {
+        const rendered = (await renderView(makeSectionMoveTool(null), 'summary', { sessionId: 'session_1' })).getTextContent();
         expect(rendered).toContain('Moved this session back to its project');
         expect(rendered).not.toContain('previousFolderId');
+    });
+
+    it('names the moved Session when the transcript belongs to another one, and hides that name while sharing', async () => {
+        const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const prior = storage.getState();
+        const serverId = 'home-a';
+        const moved = createSessionFixture({ id: 'session_1', serverId,
+            metadata: { ...createSessionFixture().metadata!, name: 'Release week' } });
+        storage.setState({ sessions: { [moved.id]: moved },
+            settings: { ...prior.settings, sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } },
+            sessionOrganizationTagAssignmentsBySessionKey: {
+                [buildSessionOrganizationSessionKey(serverId, moved.id)]: { sessionId: moved.id, tagIds: ['private'] },
+            } });
+        try {
+            const other = { sessionId: 'session_2', serverId };
+            const back = await renderView(makeSectionMoveTool(null), 'summary', other);
+            expect(back.getTextContent()).toContain('Moved “Release week” back to its project');
+            const into = await renderView(makeSectionMoveTool('gone'), 'summary', other);
+            expect(into.getTextContent()).toContain(`Moved “Release week” to ${t('common.unavailable')}`);
+            await act(async () => setScreenSharingPrivacyActive(true));
+            expect(back.getTextContent()).toContain(`Moved “${t('message.provenanceSession')}” back to its project`);
+            expect(back.getTextContent()).not.toContain('Release week');
+        } finally {
+            setScreenSharingPrivacyActive(false);
+            storage.setState(prior, true);
+        }
     });
 
     it('exports subtitle precedence for subtitle, title, path, and query', async () => {

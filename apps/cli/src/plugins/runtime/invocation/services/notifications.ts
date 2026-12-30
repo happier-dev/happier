@@ -981,6 +981,11 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                         ...(acknowledgement ? { notice: acknowledgement } : {}) });
                 })();
                 operations.set(key, Object.freeze({ fingerprint: requestFingerprint, result }));
+                // An Inbox-only upsert can be retried after storage recovers. Keep
+                // the operation pinned for deliveries with external side effects.
+                if (request.itemId !== undefined && request.channelIds?.length === 0) {
+                    void result.catch(() => { operations.delete(key); });
+                }
                 return await waitForOperationResult(result, options?.signal);
             };
 

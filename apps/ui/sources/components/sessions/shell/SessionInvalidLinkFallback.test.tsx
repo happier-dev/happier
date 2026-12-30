@@ -43,12 +43,12 @@ describe('Session Home chooser', () => {
 });
 
 describe('A Session page this sign-in cannot open', () => {
-    it('leads to the sign-in of the Team that shares the Session, on the Session\'s own Home', async () => {
+    it.each(['team_authentication_required', 'team_authentication_unavailable'] as const)('leads to the sign-in of the Team that shares the Session on its own Home for %s', async (cause) => {
         const serverId = await homes.addHome({ name: 'Studio', serverUrl: 'https://studio.example.test', accountId: 'member' });
         const screen = await renderScreen(
             <InjectedAuthProvider credentials={null}>
                 <SessionInvalidLinkFallback hydration={{ kind: 'missing', sessionId: 's1', serverId,
-                    cause: 'team_authentication_required', signInTeamId: 'team-acme' }} />
+                    cause, signInTeamId: 'team-acme' }} />
             </InjectedAuthProvider>,
         );
         expect(screen.getTextContent()).toContain(t('teams.entry.ssoRequiredTitle'));
@@ -59,6 +59,16 @@ describe('A Session page this sign-in cannot open', () => {
         const target = new URL(String(vi.mocked(router.push).mock.calls[0]![0]), 'https://app.example.test');
         expect(target.pathname).toBe('/teams/team-acme/sign-in');
         expect(target.searchParams.get('serverId')).toBe(serverId);
+    });
+
+    it('shows the encryption requirement for a Session the device cannot open', async () => {
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={null}>
+                <SessionInvalidLinkFallback hydration={{ kind: 'missing', sessionId: 's1', cause: 'client_e2ee_required' }} />
+            </InjectedAuthProvider>,
+        );
+        expect(screen.findByTestId('session-content-unavailable')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('settingsAccount.requireE2ee'));
     });
 
     it('says a Session was deleted or closed to this person, not that the link is wrong, and leads back', async () => {

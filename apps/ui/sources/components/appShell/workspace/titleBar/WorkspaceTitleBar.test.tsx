@@ -10,6 +10,7 @@ import type { SplitCanvasHostControls } from '../../splitCanvas/components/Split
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
 import { WorkspaceShell } from '../WorkspaceShell';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState, type WorkspaceTab } from '../workspaceState';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { WorkspaceTitleBar } from './WorkspaceTitleBar';
 import { createWorkspaceBarGeometry, WorkspaceBarGeometryContext } from './workspaceBarGeometry';
 import { createWorkspaceNavigationAdapter } from '../workspaceNavigationAdapter';
@@ -18,7 +19,7 @@ import { registerMountedWorkspaceAction } from '../workspaceActionRuntime';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
 import { AppShellTitleStrip } from '@/components/navigation/shell/appRail/AppShellTitleStrip';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { readHitFrameReach } from '@/dev/testkit/harness/hitFrameReach';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 import { DocumentTabStrip, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
@@ -99,7 +100,7 @@ function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number
     };
     return <WorkspaceNavigationProvider value={value}>
         <WorkspaceBarGeometryContext.Provider value={geometry}>
-            {React.createElement('WorkspaceStateProbe', { state, dispatch })}
+            {React.createElement('WorkspaceStateProbe', { state, dispatch, geometry })}
             {props.tabsOnly ? <WorkspaceGroupTabs workspace={value} group={state.groups['group:1']} catalog={props.catalog ?? EMPTY_CATALOG}
                 focused placement="bar" /> : props.chromeActive === undefined ? <>
                 <WorkspaceTitleBar catalog={EMPTY_CATALOG} clusterEndPx={props.clusterEndPx} stripHeightPx={40} trailingStartPx={props.trailingStartPx} />
@@ -137,7 +138,7 @@ function threePanes(): WorkspaceState {
 describe('WorkspaceTitleBar', () => {
     it.each([
         { query: '', title: 'Pull Requests', icon: 'git-pull-request' },
-        { query: '?view=tasks', title: 'Tasks', icon: 'task' },
+        { query: '?view=tasks', title: 'Tasks', icon: 'check-square' },
         { query: '?view=missing', title: 'Pull Requests', icon: 'git-pull-request' },
     ])('shows the declared title and glyph for a plugin tab with query "$query"', async ({ query, title, icon }) => {
         const page: PluginPage = {
@@ -148,7 +149,7 @@ describe('WorkspaceTitleBar', () => {
         };
         const tasks: PluginPage = {
             ...page, id: 'plugin:acme.triage:tasks', descriptorId: 'tasks', localId: 'tasks',
-            label: 'Tasks', icon: 'task', routePath: '/plugins/acme.triage/tasks',
+            label: 'Tasks', icon: resolvePluginUiIconName('task'), routePath: '/plugins/acme.triage/tasks',
         };
         const catalog = resolveCompactAppDestinations({ pages: [page, tasks],
             builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
@@ -209,6 +210,40 @@ describe('WorkspaceTitleBar', () => {
             expect(stripTabs()).toBe(0);
         } finally {
             await screen.unmount();
+        }
+    });
+    it('maximizes and restores a lower pane through the title strip in a narrow full window', async () => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 500, height: 800, scale: 1, fontScale: 1 });
+        const initial = threePanes();
+        const frames = windowMeasurement({
+            'workspace-title-bar': { x: 0, width: 500 },
+            'workspace-group-group_1': { x: 0, width: 245 },
+            'workspace-group-group_2': { x: 255, width: 245 },
+            'workspace-group-group_3': { x: 255, width: 245 },
+        });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={0} />, { createNodeMock: frames });
+        const togglePane = async (maximized: string | null) => {
+            const lowerTab = screen.findAllByTestId('workspace-tab-d').find(node => typeof node.props.onLongPress === 'function');
+            expect(lowerTab).toBeDefined();
+            await act(async () => { lowerTab?.props.onLongPress({}); });
+            await screen.pressByTestIdAsync('workspace-tab-menu-maximize');
+            await vi.waitFor(() => { expect(stateOf(screen).maximizedGroupId).toBe(maximized); });
+        };
+        try {
+            expect(screen.findByTestId('workspace-bar-segment-group:3')).toBeNull();
+            await togglePane('group:3');
+            expect(screen.findByTestId('workspace-bar-segment-group:3')).not.toBeNull();
+            await togglePane(null);
+            expect(screen.findByTestId('workspace-bar-segment-group:1')).not.toBeNull();
+            expect(screen.findByTestId('workspace-bar-segment-group:3')).toBeNull();
+
+            await screen.update(<Harness initial={initial} clusterEndPx={0} phone />);
+            expect(screen.root.findByType('WorkspaceStateProbe' as unknown as React.ElementType).props.geometry.getFrames().size).toBe(0);
+            expect(screen.findByTestId('workspace-title-bar')).toBeNull();
+            expect(screen.findByTestId('workspace-tab-d')).toBeNull();
+        } finally {
+            await screen.unmount();
+            dimensions.mockRestore();
         }
     });
     it('changes only the affected document descriptor across a 120-tab title, pin and selection publication', async () => {
@@ -318,6 +353,88 @@ describe('WorkspaceTitleBar', () => {
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
         expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['pinned']);
         expect(stateOf(screen).groups['group:1'].activeTabId).toBe('pinned');
+    });
+
+    it('disables Split right in a narrow pane and enables it when that pane has room', async () => {
+        let initial = reduceWorkspaceState(createWorkspaceState(tab('store')), {
+            type: 'openTab', groupId: 'group:1', tab: tab('session'),
+        });
+        initial = reduceWorkspaceState(initial, {
+            type: 'splitTab', tabId: 'session', sourceGroupId: 'group:1', targetGroupId: 'group:1',
+            newGroupId: 'group:2', axis: 'row', placement: 'after', availableSizePx: 1104,
+            minimumFirstSizePx: 480, minimumSecondSizePx: 480,
+        });
+        initial = reduceWorkspaceState(initial, { type: 'activateTab', groupId: 'group:1', tabId: 'store' });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, {
+            createNodeMock: windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+                'workspace-group-group_1': { x: 320, width: 552 }, 'workspace-group-group_2': { x: 884, width: 552 } }),
+        });
+        const measureCanvas = (width: number) => act(async () => {
+            const layout = { nativeEvent: { layout: { width, height: 800, x: 0, y: 0 } } };
+            screen.findByTestId('split-canvas-host')?.props.onLayout(layout);
+        });
+        try {
+            await measureCanvas(1112);
+            expect(screen.findHostByTestId('workspace-split-right')?.props.accessibilityState?.disabled).toBe(true);
+            expect(Object.keys(stateOf(screen).groups)).toHaveLength(2);
+
+            await measureCanvas(2200);
+            expect(screen.findHostByTestId('workspace-split-right')?.props.accessibilityState?.disabled).toBe(false);
+            await screen.pressByTestIdAsync('workspace-split-right');
+            await vi.waitFor(() => { expect(Object.keys(stateOf(screen).groups)).toHaveLength(3); });
+            expect(stateOf(screen).groups['group:2'].tabIds).toEqual(['session']);
+            expect(stateOf(screen).groups[stateOf(screen).focusedGroupId].tabIds).toEqual(['store']);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('splits the visible tab when the saved selection is detached', async () => {
+        let initial = reduceWorkspaceState(createWorkspaceState(tab('visible')), {
+            type: 'openTab', groupId: 'group:1', tab: tab('detached'),
+        });
+        initial = reduceWorkspaceState(initial, {
+            type: 'setPresentation', tabId: 'detached', presentation: { windowId: 'other-window' },
+        });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, {
+            createNodeMock: windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+                'workspace-group-group_1': { x: 300, width: 1100 }, 'workspace-group-empty': { x: 850, width: 550 } }),
+        });
+        try {
+            expect(stateOf(screen).groups['group:1'].activeTabId).toBe('detached');
+            expect(screen.findByTestId('workspace-tab-detached')).toBeNull();
+            expect(screen.findByTestId('workspace-tab-visible')).not.toBeNull();
+            await act(async () => {
+                const layout = { nativeEvent: { layout: { width: 1100, height: 800, x: 0, y: 0 } } };
+                screen.findByTestId('split-canvas-host')?.props.onLayout(layout);
+                screen.findByTestId('split-canvas-leaf-interaction-surface-group:1')?.props.onLayout(layout);
+            });
+            await screen.pressByTestIdAsync('workspace-split-right');
+            await vi.waitFor(() => { expect(stateOf(screen).root.kind).toBe('split'); });
+            const state = stateOf(screen);
+            expect(state.groups['group:1'].tabIds).toEqual(['detached']);
+            expect(state.tabs.detached.presentation?.windowId).toBe('other-window');
+            expect(state.groups[state.focusedGroupId].tabIds).toEqual(['visible']);
+            expect(screen.findByTestId('workspace-tab-visible')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('withholds the title-bar split button when the pane has no visible tab', async () => {
+        const initial = reduceWorkspaceState(createWorkspaceState(tab('detached')), {
+            type: 'setPresentation', tabId: 'detached', presentation: { windowId: 'other-window' },
+        });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, {
+            createNodeMock: windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+                'workspace-group-group_1': { x: 300, width: 1100 } }),
+        });
+        try {
+            expect(screen.findByTestId('workspace-bar-segment-group:1')).not.toBeNull();
+            expect(screen.findByTestId('workspace-split-right')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('reserves the measured trailing control span, including a resize that hides a covered pane', async () => {

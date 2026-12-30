@@ -14,7 +14,11 @@ const BLUE = SCREEN.replace('❯ 1. Amber', '  1. Amber').replace('  2. Blue', '
 const IDLE = '──────────────────\n❯ \n──────────────────';
 type DecisionOptions = Parameters<SessionPermissionsService['requestDecision']>[1];
 
-function createHarness(captures: readonly string[], onEnter?: () => Promise<void> | void) {
+function createHarness(
+  captures: readonly string[],
+  onEnter?: () => Promise<void> | void,
+  modeCallbacks?: Pick<Parameters<typeof createClaudeUnifiedResumeChoiceStartupHandler>[0], 'isAskFirstSelected'>,
+) {
   const pending: { request: SessionPermissionDecisionRequest; options: DecisionOptions; resolve: (value: SessionPermissionDecisionResult) => void }[] = [];
   const requestDecision = vi.fn<SessionPermissionsService['requestDecision']>((request, options) => new Promise(resolve => {
     pending.push({ request, options, resolve });
@@ -29,7 +33,7 @@ function createHarness(captures: readonly string[], onEnter?: () => Promise<void
     toolExecution: { before: async (call: { input: Record<string, unknown> }) => ({ status: 'continue', input: call.input }) },
   });
   const port = createFakeControlPort({ captures, onSendSpecialKey: async (key) => { if (key === 'Enter') await onEnter?.(); } });
-  const handler = createClaudeUnifiedResumeChoiceStartupHandler({ ctx, sessionId: 'session-native', port,
+  const handler = createClaudeUnifiedResumeChoiceStartupHandler({ ...modeCallbacks, ctx, sessionId: 'session-native', port,
     wait: async () => {}, settleMs: 0, verifyPollIntervalMs: 1, verifyPollTimeoutMs: 8,
   });
   const hook = (id: string, location = 'app_and_terminal') => handler.observeSessionHook({
@@ -40,6 +44,91 @@ function createHarness(captures: readonly string[], onEnter?: () => Promise<void
 }
 
 describe('native occurrences through the generalized Claude dialog owner', () => {
+
+  it.each([' (shift+tab)', '', 'unknown'] as const)('publishes the visible Write scope and leaves out a choice it does not know (%j)', async suffix => {
+    const label = suffix === 'unknown' ? 'Yes, use another approval policy'
+      : 'Yes, and always allow access to /tmp/write-approval-probe/outside for this session' + suffix;
+    const screen = [
+      '  39 +35. Placeholder line thirty-five.', '╌╌╌╌╌╌╌╌╌╌╌╌',
+      ' Do you want to overwrite probe.md?', ' ❯ 1. Yes',
+      '   2. ' + label, '   3. No', ' ↑ 66 more lines', ' Esc to cancel · Tab to amend',
+    ].join('\n');
+    const h = createHarness([IDLE]);
+    try {
+      await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+        tool_use_id: 'write-1', tool_name: 'Write', tool_input: { file_path: '/tmp/write-approval-probe/outside/probe.md' },
+        happierResponseLocation: 'app_and_terminal' });
+      await h.handler.handle(parseClaudeScreenState(screen));
+      expect(h.pending[0]?.request.nativeChoices?.choices).toMatchObject([
+        { id: 'option_1', label: 'Yes', scope: 'once', decision: 'approved' },
+        ...(suffix === 'unknown' ? [] : [
+          { id: 'option_2', label, scope: 'session', decision: 'approved', response: { approved: true } },
+        ]),
+        { id: 'option_3', label: 'No', scope: 'once', decision: 'denied' },
+      ]);
+    } finally { await h.handler.dispose(); }
+  });
+
+  it('applies the visible one-time refusal from the App to a web fetch prompt', async () => {
+    const no = 'No, and tell Claude what to do differently';
+    const screen = [
+      '──────────────────', ' Fetch', ' Claude wants to fetch content from example.com',
+      ' Do you want to proceed?', ' ❯ 1. Yes', "   2. Yes, and don't ask again for example.com",
+      '   3. ' + no, '', ' Esc to cancel · Tab to amend',
+    ].join('\n');
+    const second = screen.replace('❯ 1. Yes', '  1. Yes').replace('   2. Yes', ' ❯ 2. Yes');
+    const third = screen.replace('❯ 1. Yes', '  1. Yes').replace('   3. No', ' ❯ 3. No');
+    const h = createHarness([screen, second, third, IDLE]);
+    try {
+      await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+        tool_use_id: 'fetch-1', tool_name: 'WebFetch', tool_input: { url: 'https://example.com', prompt: 'What is it?' },
+        happierResponseLocation: 'app_and_terminal' });
+      await h.handler.handle(parseClaudeScreenState(screen));
+      const pending = h.pending[0]!;
+      const offer = pending.request.nativeChoices;
+      expect(offer?.choices).toMatchObject([
+        { id: 'option_1', scope: 'once', decision: 'approved' },
+        { id: 'option_3', label: no, scope: 'once', decision: 'denied', response: { approved: false } },
+      ]);
+      const choice = offer!.choices[1]!;
+      const result = { ...choice.response, decision: choice.decision, nativeChoice: {
+        requirementId: offer!.requirementId, choiceId: choice.id,
+      } };
+      await pending.options!.acknowledgeDecisionApplication!(result);
+      pending.resolve(result);
+      await vi.waitFor(() => expect(h.handler.hasPendingUserAction()).toBe(false));
+      expect(h.port.sentKeys).toEqual(['ArrowDown', 'ArrowDown', 'Enter']);
+    } finally { await h.handler.dispose(); }
+  });
+
+  it('selects accept edits when the app chooses the displayed session-wide terminal edit approval', async () => {
+    const screen = [
+      '──────────────────', ' Create file', ' draft.txt', '  1 Draft',
+      ' Do you want to create draft.txt?', ' ❯ 1. Yes',
+      '   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session',
+      '      (shift+tab)', '   3. No', '', ' Esc to cancel · Tab to amend',
+    ].join('\n');
+    const h = createHarness([screen, screen.replace('❯ 1. Yes', '  1. Yes').replace('   2. Yes', ' ❯ 2. Yes'), IDLE],
+      undefined, { isAskFirstSelected: () => true });
+    try {
+      await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+        tool_use_id: 'edit-1', tool_name: 'Write', tool_input: { file_path: 'draft.txt' },
+        happierResponseLocation: 'app_and_terminal' });
+      await h.handler.handle(parseClaudeScreenState(screen));
+      const pending = h.pending[0]!;
+      const offer = pending.request.nativeChoices!;
+      const choice = offer.choices.find(({ scope }) => scope === 'session')!;
+      const result = { ...choice.response, decision: choice.decision, nativeChoice: {
+        requirementId: offer.requirementId, choiceId: choice.id,
+      } };
+      await pending.options!.acknowledgeDecisionApplication!(result);
+      pending.resolve(result);
+      await vi.waitFor(() => expect(h.handler.hasPendingUserAction()).toBe(false));
+      expect(h.port.sentKeys).toEqual(['ArrowDown', 'Enter']);
+      expect(result).toMatchObject({ mode: 'acceptEdits', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] });
+    } finally { await h.handler.dispose(); }
+  });
+
 
   it.each([
     { id: 'repl_approved', decision: 'approved', completion: 'PostToolUse' },

@@ -41,11 +41,16 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
                 targetExecutionRunId: null, turnStartWitnessId: null },
             data: { turnStartWitnessId: params.turnId },
         });
-        await tx.sessionMessage.updateMany({
-            where: { sessionId: params.sessionId, localId: params.startingInputId,
-                targetExecutionRunId: null, turnStartWitnessId: null },
-            data: { turnStartWitnessId: params.turnId },
-        });
+        // This witness does not publish a transcript edit. Keep the revision already sent to clients.
+        const { sql, identifier } = storageSql();
+        await tx.$executeRaw(sql.sql`
+            UPDATE ${identifier('SessionMessage')}
+            SET ${identifier('turnStartWitnessId')} = ${params.turnId}
+            WHERE ${identifier('sessionId')} = ${params.sessionId}
+                AND ${identifier('localId')} = ${params.startingInputId}
+                AND ${identifier('targetExecutionRunId')} IS NULL
+                AND ${identifier('turnStartWitnessId')} IS NULL
+        `);
     }
     const inputs = await tx.sessionMessage.findMany({
         where: { sessionId: params.sessionId, acceptedTurnId: params.turnId,

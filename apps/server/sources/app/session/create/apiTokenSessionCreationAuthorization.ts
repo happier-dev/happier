@@ -218,7 +218,7 @@ export async function readSessionCreationApiTokenIdInTx(
     }
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "content");
     const binding = 'binding' in authorization ? authorization.binding : authorization;
-    const principal = await verifyCurrentExternalActionPrincipalInTx(tx, binding);
+    const principal = await verifyCurrentExternalActionPrincipalInTx(tx, binding, undefined, { pressedWorkflowSessionBirth: true });
     if (binding.accountId !== accountId || !principal || ('prepareBirth' in authorization
         ? !await isDeploymentPrepareBirthInTx(tx, accountId, authorization) : 'modelBirth' in authorization
         ? !await isCurrentDiscussionModelBirthInTx(tx, accountId, authorization, principal)

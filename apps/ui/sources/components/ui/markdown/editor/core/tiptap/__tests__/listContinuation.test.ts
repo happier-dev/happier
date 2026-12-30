@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { Editor } from '@tiptap/core';
 
+import { markdownToDoc } from '../markdownSerialization';
 import { createMarkdownEditorExtensions } from '../createMarkdownEditorExtensions';
 
 /**
@@ -35,6 +36,23 @@ function pressBackspace(editor: Editor): boolean {
 }
 
 describe('listContinuation', () => {
+    it('keeps the rest of a nested item when Backspace follows clearing its first paragraph', () => {
+        const editor = createEditor(markdownToDoc('1. Pantry\n   1. Oats\n\n      Check the label'));
+        try {
+            let from = 0;
+            editor.state.doc.descendants((node, pos) => {
+                if (node.isText && node.text === 'Oats') from = pos;
+            });
+            expect(from).toBeGreaterThan(0);
+            editor.commands.deleteRange({ from, to: from + 'Oats'.length });
+            editor.commands.setTextSelection(from);
+            pressBackspace(editor);
+            expect(editor.getMarkdown()).toContain('Check the label');
+        } finally {
+            editor.destroy();
+        }
+    });
+
     it('converts an empty nested ordered item into a parent-list continuation paragraph', () => {
         const editor = createEditor({
             type: 'doc',

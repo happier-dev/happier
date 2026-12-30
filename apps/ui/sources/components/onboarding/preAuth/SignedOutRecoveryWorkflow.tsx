@@ -62,7 +62,7 @@ export function SignedOutRecoveryWorkflow(props: Readonly<{
         <HostedSignedOutRouteContext.Provider value={hosted}>
             {props.children}
             {hosted !== null ? (
-                <WelcomeRoute recovery={recovery} onRecoveryBack={returnToWelcome} />
+                <WelcomeRoute recovery={recovery} onRecoveryBack={returnToWelcome} returnedFromPasswordRecovery={welcomeHosted} />
             ) : null}
         </HostedSignedOutRouteContext.Provider>
     );

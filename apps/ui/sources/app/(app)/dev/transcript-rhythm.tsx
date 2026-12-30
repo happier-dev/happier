@@ -10,7 +10,7 @@ export default function TranscriptRhythmDevScreen(): React.ReactElement {
   if (params.menu === '1') return <SessionMenuDensitySpecimen />;
   const plan = params.plan === 'live' || params.plan === 'done' ? params.plan : undefined;
   const density = params.density === 'compact' || params.density === 'full' || params.density === 'auto' ? params.density : undefined;
-  const run = params.run === 'live' ? params.run : undefined;
+  const run = params.run === 'live' || params.run === 'failed' ? params.run : undefined;
   const grow = params.grow === '1';
   return <TranscriptRhythmSpecimen key={[plan, density, run, grow].join(':')} plan={plan} density={density} run={run} grow={grow} />;
 }

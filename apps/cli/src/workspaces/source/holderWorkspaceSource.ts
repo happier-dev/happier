@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { readFile as readHostFile } from 'node:fs/promises';
@@ -29,12 +30,14 @@ import type {
   WorkspaceReadHandle,
   WorkspaceSource,
 } from './workspaceSource';
-import { runWithWorkspaceSource } from './workspaceSource';
+import { runWithWorkspaceSource, workspacePathApi } from './workspaceSource';
 import { holderWorkspaceRelativePath, mapHolderWorkspacePath, resolveHolderWorkspaceCommand } from './holderWorkspaceCommand';
 import {
   closeHolderConfinedWorkers,
+  CONFINED_WORKER_MAX_BODY_BYTES,
   ConfinedWorkerUnsupportedError,
   getHolderConfinedWorkerClient,
+  type ConfinedReadRange,
   type ConfinedTargetEntry,
   type ConfinedTargetResult,
 } from './confinedWorkerClient';
@@ -157,7 +160,8 @@ export function createHolderWorkspaceSource(input: Readonly<{
   /** The digest-checked process-custody helper inside the target. */
   helperPath: string;
 }>): WorkspaceSource {
-  const root = path.posix.resolve(input.rootPath);
+  const addressedPath = workspacePathApi(input.rootPath);
+  const root = addressedPath.resolve(input.rootPath);
   const guestRoot = path.posix.resolve(input.guestRootPath ?? input.rootPath);
   const relative = (target: string) => holderWorkspaceRelativePath(root, target);
   const holder = (): SessionHolderChild => typeof input.holder === 'function' ? input.holder() : input.holder;
@@ -340,27 +344,32 @@ export function createHolderWorkspaceSource(input: Readonly<{
     return Buffer.from(outcome.content);
   };
 
-  const readFile = async (target: string): Promise<Buffer> => {
+  const readTargetFile = async (target: string, range?: ConfinedReadRange): Promise<{
+    bytes: Buffer;
+    rangeEntry?: ConfinedTargetEntry;
+  }> => {
     const relativePath = relative(target);
     const client = worker();
     if (client.isUnsupported) {
-      return await readFileLegacy(target);
+      return { bytes: await readFileLegacy(target) };
     }
     let response: Awaited<ReturnType<typeof client.readFile>>;
     try {
-      response = await client.readFile(relativePath);
+      response = await client.readFile(relativePath, { range });
     } catch (error) {
       if (error instanceof ConfinedWorkerUnsupportedError) {
-        return await readFileLegacy(target);
+        return { bytes: await readFileLegacy(target) };
       }
       throw error;
     }
     const { result, body } = response;
-    if (result.status === 'file') return body;
+    if (result.status === 'file') return { bytes: body };
+    if (result.status === 'range' && range && result.entry?.kind === 'file') return { bytes: body, rangeEntry: result.entry };
     if (result.status === 'missing') throw errno('ENOENT', `No such file: ${target}`);
     if (result.status === 'error') throwMetaResultError(result);
     throw Object.assign(new Error(`Target file is not readable (${result.status})`), { code: result.status });
   };
+  const readFile = async (target: string): Promise<Buffer> => (await readTargetFile(target)).bytes;
 
   const observeSyncEntry = async (target: string) => {
     const relativePath = relative(target);
@@ -449,6 +458,19 @@ export function createHolderWorkspaceSource(input: Readonly<{
     }));
   };
 
+  const deleteEntry = async (request: Omit<Parameters<typeof runNativeConfinedWorkspaceSyncDelete>[0], 'rootPath'>) => {
+    const client = worker();
+    if (!client.isUnsupported) {
+      try {
+        await client.deleteEntry(request);
+        return;
+      } catch (error) {
+        if (!(error instanceof ConfinedWorkerUnsupportedError)) throw error;
+      }
+    }
+    await runNativeConfinedWorkspaceSyncDelete({ rootPath: guestRoot, ...request }, helper);
+  };
+
   const remove = async (target: string, options?: Readonly<{ recursive?: boolean; force?: boolean }>) => {
     const relativePath = relative(target);
     const expectation = await observeSyncEntry(target);
@@ -458,28 +480,26 @@ export function createHolderWorkspaceSource(input: Readonly<{
     }
     if (expectation.kind === 'directory' && !options?.recursive) throw errno('EISDIR', `Is a directory: ${target}`);
     const expectedDigest = 'digest' in expectation && typeof expectation.digest === 'string' ? expectation.digest : undefined;
-    const client = worker();
-    if (!client.isUnsupported) {
-      try {
-        await client.deleteEntry({
-          relativePath,
-          expectedKind: expectation.kind,
-          ...(expectedDigest === undefined ? {} : { expectedDigest }),
-        });
-        return;
-      } catch (error) {
-        if (!(error instanceof ConfinedWorkerUnsupportedError)) throw error;
-      }
-    }
-    await runNativeConfinedWorkspaceSyncDelete({ rootPath: guestRoot, relativePath, expectedKind: expectation.kind,
-      ...(expectedDigest === undefined ? {} : { expectedDigest }) }, helper);
+    await deleteEntry({ relativePath, expectedKind: expectation.kind,
+      ...(expectedDigest === undefined ? {} : { expectedDigest }) });
   };
 
-  const put = (target: string, bytes: Uint8Array, expect: string) =>
-    write({ op: 'put', relativePath: relative(target), sizeBytes: bytes.byteLength, expect }, bytes);
+  const put = async (target: string, bytes: Uint8Array, expect: string, mode?: number) => {
+    if (mode === undefined && expect !== 'absent') {
+      const current = await meta(target, 'lstat').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (current?.entry?.kind === 'file') mode = current.entry.mode & 0o777;
+    }
+    return await write({ op: 'put', relativePath: relative(target), sizeBytes: bytes.byteLength, expect,
+      ...(mode === undefined ? {} : { mode }) }, bytes);
+  };
 
   const watch = (target: string, recursive: boolean, onEvent: (event: Readonly<{ path: string; kind: 'directory' | 'file' | 'unknown'; event: string }>) => void,
     onReady?: () => void, onUnavailable?: (error: Error) => void): (() => void) => {
+    // The shared channel delivers in the context of whoever opened it; a watch answers in its own.
+    const deliver = AsyncLocalStorage.snapshot();
     const release = input.hold?.();
     let client: SessionHolderChild;
     let stream: SessionHolderStreamProcess;
@@ -498,16 +518,18 @@ export function createHolderWorkspaceSource(input: Readonly<{
         const line = rest.slice(0, end);
         rest = rest.slice(end + 1);
         const parsed = JSON.parse(line) as { path: string; kind: 'directory' | 'file' | 'unknown'; event: string };
-        onEvent({ ...parsed, path: path.posix.join(root, parsed.path) });
+        deliver(onEvent, { ...parsed, path: addressedPath.join(root, parsed.path) });
       }
     });
     const disconnected = () => {
-      if (client.holderConnectionFailed) onUnavailable?.(errno('holder_disconnected', 'Workspace observation ended with its holder channel'));
+      if (client.holderConnectionFailed) {
+        deliver(() => onUnavailable?.(errno('holder_disconnected', 'Workspace observation ended with its holder channel')));
+      }
     };
-    stream.once('spawn', () => onReady?.());
+    stream.once('spawn', () => deliver(() => onReady?.()));
     stream.once('error', (error: Error) => {
       stream.off('close', disconnected);
-      onUnavailable?.(error);
+      deliver(() => onUnavailable?.(error));
     });
     stream.once('close', disconnected);
     if (release) stream.once('close', release);
@@ -547,15 +569,18 @@ export function createHolderWorkspaceSource(input: Readonly<{
     readdir: async target => ((await meta(target, 'list')).entries ?? []).map((entry): WorkspaceDirent => ({
       name: entry.name, isFile: () => entry.kind === 'file', isDirectory: () => entry.kind === 'directory', isSymbolicLink: () => entry.kind === 'symlink',
       ...(entry.stats === undefined ? {} : {
-        stats: entry.stats === null ? null : { size: entry.stats.size, mtime: new Date(entry.stats.mtimeMs) },
+        stats: entry.stats === null ? null : {
+          size: entry.stats.size, mtime: new Date(entry.stats.mtimeMs),
+          ...(entry.stats.mode === undefined ? {} : { mode: entry.stats.mode }),
+        },
       }),
     })),
-    realpath: async target => path.posix.join(root, (await meta(target, 'realpath')).path ?? ''),
+    realpath: async target => addressedPath.join(root, (await meta(target, 'realpath')).path ?? ''),
     readlink: async target => {
       // A link's raw text; an absolute target inside the guest root is reported at the addressed root.
       const linkTarget = (await meta(target, 'readlink')).target!;
       const inside = path.posix.isAbsolute(linkTarget) ? path.posix.relative(guestRoot, linkTarget) : null;
-      return inside !== null && inside !== '..' && !inside.startsWith('../') ? path.posix.join(root, inside) : linkTarget;
+      return inside !== null && inside !== '..' && !inside.startsWith('../') ? addressedPath.join(root, inside) : linkTarget;
     },
     readFile,
     observeSyncEntry,
@@ -570,12 +595,16 @@ export function createHolderWorkspaceSource(input: Readonly<{
       return result.sha256;
     },
     open: async (target) => {
-      const bytes = await readFile(target);
-      const stats = await source.lstat(target);
+      // Older workers ignore the range and return a bounded whole-file snapshot.
+      const opened = await readTargetFile(target, { offset: 0, length: 0 });
+      const stats = opened.rangeEntry ? entryStats(opened.rangeEntry) : await source.lstat(target);
       const handle: WorkspaceReadHandle = {
         read: (async (buffer: Uint8Array, offset: number = 0, length: number = buffer.byteLength - offset, position: number | null = 0) => {
           const start = position ?? 0;
-          const slice = bytes.subarray(start, start + length);
+          const response = opened.rangeEntry ? await readTargetFile(target, {
+            offset: start, length: Math.min(length, CONFINED_WORKER_MAX_BODY_BYTES),
+          }) : opened;
+          const slice = response.rangeEntry ? response.bytes : response.bytes.subarray(start, start + length);
           Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).set(slice, offset);
           return { bytesRead: slice.byteLength, buffer };
         }) as WorkspaceReadHandle['read'],
@@ -584,7 +613,7 @@ export function createHolderWorkspaceSource(input: Readonly<{
       };
       return handle;
     },
-    writeFile: async (target, bytes) => { await put(target, bytes, 'any'); },
+    writeFile: async (target, bytes, options) => { await put(target, bytes, 'any', options?.mode); },
     mkdir: async (target, options) => {
       const result = await write({ op: 'mkdir', relativePath: relative(target), recursive: options?.recursive === true,
         ...(options?.mode === undefined ? {} : { mode: options.mode }) });
@@ -625,28 +654,48 @@ export function createHolderWorkspaceSource(input: Readonly<{
           if (request.expectation === null && current) return fail('expected_file_absent', 'File already exists but was expected to be new');
           if (typeof request.expectation === 'string') {
             if (!current) return fail('expected_file_missing', 'File does not exist but hash was provided');
-            const actual = createHash('sha256').update(await readFile(request.destPath)).digest('hex');
+            const checked = await readFile(request.destPath);
+            const actual = createHash('sha256').update(checked).digest('hex');
             if (actual !== request.expectation) return fail('hash_mismatch', 'File content changed since it was read');
+            await deleteEntry({
+              relativePath: relative(request.destPath),
+              expectedKind: 'file',
+              expectedDigest: createHash('sha1').update(checked).digest('hex'),
+            });
+          } else if (current) {
+            await remove(request.destPath);
           }
-          if (current) await remove(request.destPath);
           return { success: true as const, hash: null };
         }
         if (request.source.kind === 'move') {
-          const moved = await readFile(request.source.path);
-          if (createHash('sha256').update(moved).digest('hex') !== request.source.expectedHash) return fail('hash_mismatch', 'File content changed since it was read');
-          const result = await put(request.destPath, moved, 'absent');
+          const result = await write({
+            op: 'rename-guarded',
+            relativePath: relative(request.source.path),
+            toRelativePath: relative(request.destPath),
+            expect: request.source.expectedHash,
+          });
+          if (result.status === 'done') return { success: true as const, hash: request.source.expectedHash };
           if (result.status === 'exists') return fail('expected_file_absent', 'File already exists but was expected to be new');
-          await remove(request.source.path);
-          return { success: true as const, hash: request.source.expectedHash };
+          if (result.status === 'changed') return fail('hash_mismatch', 'File content changed since it was read');
+          if (result.status === 'missing') return fail('expected_file_missing', 'File does not exist but hash was provided');
+          return fail('file_replace_failed', 'Target helper did not finish the move');
         }
         // A staged upload lives in this Machine's private transfer staging; its bytes are published into the target.
         const bytes = request.source.kind === 'bytes' ? request.source.bytes : await readHostFile(request.source.path);
+        if (request.expectation === null) {
+          await source.mkdir(addressedPath.dirname(request.destPath), { recursive: true });
+        }
         const result = await put(request.destPath, bytes, expect);
         if (result.status === 'written') return { success: true as const, hash: result.sha256! };
         if (result.status === 'exists') return fail('expected_file_absent', 'File already exists but was expected to be new');
         if (result.status === 'changed') return fail('hash_mismatch', 'File content changed since it was read');
         return fail('expected_file_missing', 'File does not exist but hash was provided');
       } catch (error) {
+        if (request.source.kind === 'move' || (request.source.kind === 'absent' && typeof request.expectation === 'string')) {
+          const code = readRpcErrorCode(error) ?? (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code === 'conflict_changed') return fail('hash_mismatch', error instanceof Error ? error.message : 'File content changed since it was read');
+          if (code === 'ENOENT') return fail('expected_file_missing', 'File does not exist but hash was provided');
+        }
         return fail('file_replace_failed', error instanceof Error ? error.message : 'Failed to replace file');
       }
     }) as WorkspaceSource['replaceFile'],
@@ -686,10 +735,70 @@ export function createHolderWorkspaceSource(input: Readonly<{
       return () => { for (const dispose of disposers) dispose(); };
     },
     watchFile: (target, onChange, options) => {
-      const directory = path.posix.dirname(target);
-      const dispose = watch(directory, false, (event) => {
-        if (event.path === target) void onChange(target);
-      }, () => { void options?.onWatcherAttached?.(); if (options?.emitInitial) void onChange(target); }, options?.onWatcherUnavailable);
+      const directory = addressedPath.dirname(target);
+      if (options?.recovery !== 'events') {
+        return watch(directory, false, (event) => {
+          if (event.path === target) void onChange(target);
+        }, () => { void options?.onWatcherAttached?.(); if (options?.emitInitial) void onChange(target); }, options?.onWatcherUnavailable);
+      }
+
+      relative(target);
+      let stopped = false;
+      let closeWatch: (() => void) | undefined;
+      const dispose = () => {
+        stopped = true;
+        closeWatch?.();
+      };
+      const unavailable = (error: unknown) => {
+        if (stopped) return;
+        dispose();
+        options.onWatcherUnavailable?.(error instanceof Error ? error : new Error('Workspace file watch unavailable'));
+      };
+      const isDirectory = async (candidate: string): Promise<boolean> => {
+        try {
+          return (await source.stat(candidate)).isDirectory();
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false;
+          throw error;
+        }
+      };
+      const attach = async (initial: boolean) => {
+        let ancestor = directory;
+        while (!await isDirectory(ancestor)) {
+          if (stopped) return;
+          const parent = addressedPath.dirname(ancestor);
+          if (ancestor === root || parent === ancestor) throw errno('ENOENT', 'Workspace file watch ancestor is missing');
+          ancestor = parent;
+        }
+        if (stopped) return;
+        const [childName] = addressedPath.relative(ancestor, directory).split(addressedPath.sep, 1);
+        const child = childName ? addressedPath.join(ancestor, childName) : undefined;
+        const reattach = () => {
+          if (stopped || closeWatch !== close) return;
+          closeWatch = undefined;
+          close();
+          void attach(false).catch(unavailable);
+        };
+        const close = watch(ancestor, false, (event) => {
+          if (stopped || closeWatch !== close) return;
+          if ((event.path === child && event.event === 'create')
+            || (event.path === ancestor && event.event === 'delete')) {
+            reattach();
+          } else if (event.path === target) {
+            void onChange(target);
+          }
+        }, () => {
+          if (stopped || closeWatch !== close) return;
+          void options.onWatcherAttached?.();
+          if (!initial || options.emitInitial) void onChange(target);
+          // The next parent may have appeared between the stat and the native attachment.
+          if (child) void isDirectory(child).then(exists => {
+            if (exists) reattach();
+          }, error => { if (closeWatch === close) unavailable(error); });
+        }, error => { if (closeWatch === close) unavailable(error); });
+        closeWatch = close;
+      };
+      void attach(true).catch(unavailable);
       return dispose;
     },
   };

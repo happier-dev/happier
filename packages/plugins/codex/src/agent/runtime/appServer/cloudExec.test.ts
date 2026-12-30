@@ -24,13 +24,15 @@ const turnStarted = { type: 'turn.started' };
 const assistantMessage = { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'une rose 🌹' } };
 const turnCompleted = { type: 'turn.completed' };
 
-function createExecFixture(count = 1, gitOrigin?: string) {
+function createExecFixture(count = 1, gitOrigin?: string, cliInterrupt = false) {
   const children = Array.from({ length: count }, () => {
     const exited = Promise.withResolvers<PluginProcessResult>();
     const rootExited = Promise.withResolvers<PluginProcessResult['termination']>();
     let listener: ((chunk: PluginProcessOutput) => void) | undefined;
     let sequence = 0;
+    const interrupt = vi.fn(async () => true);
     const handle = {
+      ...(cliInterrupt ? { interrupt } : {}),
       write: async () => {},
       closeStdin: async () => {},
       waitForExit: () => rootExited.promise,
@@ -42,7 +44,7 @@ function createExecFixture(count = 1, gitOrigin?: string) {
       dispose: async () => {},
     } satisfies PluginProcessHandle;
     return {
-      handle,
+      handle, interrupt,
       emit(...events: unknown[]) {
         // Split every byte, including multi-byte characters and JSON delimiters.
         for (const byte of encoder.encode(events.map(event => JSON.stringify(event) + '\n').join(''))) {
@@ -87,6 +89,7 @@ function createExecFixture(count = 1, gitOrigin?: string) {
     signal, session: { services: {} },
     services: {
       exec: {
+        ...(cliInterrupt ? { supportsProcessInterrupt: true } : {}),
         spawn, systemTools: { resolve }, readEnvironment: () => ({}),
         run,
       },
@@ -288,6 +291,50 @@ describe('Codex Cloud Session Exec boundary', () => {
     }
     expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'turn' });
     expect(fixture.spawn).toHaveBeenCalledOnce();
+  });
+
+  it.each(['silent', 'completed'] as const)('interrupts only the active 0.180.0 Cloud observer when its exit is %s', async outcome => {
+    const fixture = createExecFixture(2, undefined, true);
+    const { session, events } = await fixture.open();
+    const [previous, child] = fixture.children;
+    const stop = (turnId = 'turn') => session.cancel!({ turnId, reason: 'user' });
+    expect(session.explicitTurnCancellationSupported).toBeUndefined();
+
+    const first = session.send({ ...input, inputIds: ['previous'], delivery: { kind: 'newTurn', turnId: 'previous' } });
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    previous!.emit(threadStarted, turnStarted, turnCompleted);
+    previous!.exit();
+    await first;
+
+    const current = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
+    try {
+      child!.emit(threadStarted);
+      await expect(stop()).resolves.toEqual({ status: 'notRunning' });
+      child!.emit(turnStarted);
+      await expect(stop('previous')).resolves.toEqual({ status: 'notRunning' });
+      await expect(stop()).resolves.toEqual({ status: 'requested', turnId: 'turn', outcomeReportedByRuntime: true });
+      await expect(stop()).resolves.toEqual({ status: 'requested', turnId: 'turn', outcomeReportedByRuntime: true });
+      expect(previous!.interrupt).not.toHaveBeenCalled();
+      expect(child!.interrupt).toHaveBeenCalledOnce();
+      expect(events.filter(event => 'turnId' in event && event.turnId === 'turn').map(event => event.kind))
+        .toEqual(['turn-start']);
+      if (outcome === 'completed') {
+        child!.emit(turnCompleted);
+        await expect(stop()).resolves.toEqual({ status: 'notRunning' });
+      }
+    } finally {
+      // The tagged CLI's JSONL processor emits no terminal row for Interrupted.
+      child!.exit();
+      await current;
+      await session.dispose();
+    }
+    const terminalEvents = events.filter(event =>
+      (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') && event.turnId === 'turn');
+    expect(terminalEvents).toHaveLength(1);
+    expect(terminalEvents[0]).toMatchObject(outcome === 'completed'
+      ? { kind: 'turn-complete', turnId: 'turn' }
+      : { kind: 'turn-failed', turnId: 'turn', diagnostic: { code: 'outcome_unknown' } });
   });
 
   it.each([

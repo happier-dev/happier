@@ -2,36 +2,41 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
+import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { StartAsFacts } from './StartAsDetails';
-import { START_AS_ICONS, type StartAsRow, type StartAsSource } from './startAsPickerTypes';
+import { START_AS_ICONS, type StartAsFact, type StartAsRow, type StartAsSource } from './startAsPickerTypes';
 
 /**
  * Roles as Start as rows, from the one role catalog owner (`useRoleRailCatalog`): the same roles, names, engines
  * and unavailable causes the Roles rail shows. Mounted only while the picker is open.
  */
 export function useStartAsRoleSource(serverId?: string | null, options?: Readonly<{
-  runsAs: 'session' | 'background_run';
-  accountLifetime: ServerAccountScopeLifetime;
+  runsAs?: 'session' | 'background_run';
+  accountLifetime?: ServerAccountScopeLifetime;
   active?: boolean;
-}>): StartAsSource {
+}>): StartAsSource & Readonly<{ roleItems: readonly RoleRailItem[] }> {
   const { theme } = useUnistyles();
   const catalog = useRoleRailCatalog(undefined, serverId, undefined, false, options?.accountLifetime, options?.active);
   const runsAs = options?.runsAs;
-  return React.useMemo((): StartAsSource => {
+  return React.useMemo(() => {
     if (catalog.items.length === 0 && catalog.status === 'loading')
-      return { status: 'loading' };
+      return { status: 'loading' as const, roleItems: catalog.items };
     if (catalog.items.length === 0 && catalog.status === 'failed') {
       return {
-        status: 'failed',
+        status: 'failed' as const,
+        roleItems: catalog.items,
         message: t('roles.settings.loadFailed'),
         retry: catalog.refresh,
       };
     }
-    const rows = catalog.items.filter(item => !runsAs || item.runsAs === runsAs).map((item): StartAsRow => {
+    const roleItems = catalog.items.filter(item => !runsAs || item.runsAs === runsAs);
+    const rows = roleItems.map((item): StartAsRow => {
       const mark = item.engineIcon ?? (
         <Icon
           name={START_AS_ICONS.role}
@@ -41,6 +46,13 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
       );
       // A new Session can choose an available Agent after selecting its Role.
       const reason = item.unavailable === 'role' ? t('roles.rail.unavailableRole') : null;
+      const sets: StartAsFact[] = [
+        ...(item.engineLabel ? [{ id: 'model', label: t('roles.settings.engineTitle'), value: item.engineLabel,
+          ...(item.engineIcon ? { glyph: item.engineIcon } : {}) }] : []),
+        // A Role that may not change files keeps its agent to reading, whatever the composer allows.
+        ...(item.handsOff ? [{ id: 'permission', label: t('newSession.startAs.permission'),
+          value: getPermissionModeLabel('read-only') }] : []),
+      ];
       return {
         kind: 'role',
         id: item.roleId,
@@ -52,32 +64,17 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         ...(reason ? { unavailable: { reason } } : {}),
         details: {
           ...(item.purpose ? { description: item.purpose } : {}),
-          sections: item.engineLabel
-            ? [
-                {
-                  id: 'sets',
-                  title: t('newSession.startAs.sets'),
-                  content: (
-                    <StartAsFacts
-                      facts={[
-                        {
-                          id: 'model',
-                          label: t('roles.settings.engineTitle'),
-                          value: item.engineLabel,
-                          ...(item.engineIcon
-                            ? { glyph: item.engineIcon }
-                            : {}),
-                        },
-                      ]}
-                    />
-                  ),
-                },
-              ]
-            : [],
-          setsFactIds: item.engineLabel ? ['model'] : [],
+          sections: [
+            ...(sets.length > 0 ? [{ id: 'sets', title: t('newSession.startAs.sets'), content: <StartAsFacts facts={sets} /> }] : []),
+            // One sentence is already said above.
+            ...(item.instructions && item.instructions !== item.purpose ? [{ id: 'instructions',
+              title: t('roles.settings.instructionsTitle'),
+              content: <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{item.instructions}</Text> }] : []),
+          ],
+          setsFactIds: sets.map(fact => fact.id),
         },
       };
     });
-    return { status: 'ready', rows };
+    return { status: 'ready' as const, rows, roleItems: catalog.items };
   }, [catalog.items, catalog.status, catalog.refresh, runsAs, theme.colors.text.secondary]);
 }

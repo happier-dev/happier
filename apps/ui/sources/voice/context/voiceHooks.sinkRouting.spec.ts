@@ -14,7 +14,7 @@ import type { VoiceSession } from '@/realtime/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForTestEvent } from '@/dev/testkit';
-import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { DELIVERY_MUTE_HTTP_PATHS_V1, ChangeDeliveryMuteRequestV1Schema, followDeliveryMuteScopeKeyV1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 await prepareStandaloneVoicePolicyHarness();
@@ -52,7 +52,7 @@ async function probeLocalTurn(): Promise<string> {
   await voiceAgentSessions.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, CONTEXT_QUEUE_PROBE);
   expect(localProviderTurns).toHaveBeenCalledTimes(callCount + 1);
   const [request] = localProviderTurns.mock.calls[callCount]!;
-  expect(request.displayMessage).toBe(CONTEXT_QUEUE_PROBE);
+  expect(request.displayMessage ?? request.message).toBe(CONTEXT_QUEUE_PROBE);
   return request.message;
 }
 
@@ -266,7 +266,20 @@ describe('voiceHooks sink routing', () => {
     expect(sendTextMessage).not.toHaveBeenCalled();
   });
 
-  it('includes fresh agent-text content in the remote ready-event announcement when available', async () => {
+  it.each(['changed answer', 'stored answer'] as const)('includes the %s in the remote Ready announcement', async (source) => {
+    const answer = { kind: 'agent-text', id: 'completed-answer', localId: null,
+      text: 'Implemented the change and updated the tests.', createdAt: 2 } as const;
+    if (source === 'stored answer') {
+      storage.setState(state => ({
+        sessionMessages: {
+          ...state.sessionMessages,
+          s1: createSessionMessagesFixture({
+            messageIdsOldestFirst: [answer.id],
+            messagesById: { [answer.id]: answer },
+          }),
+        },
+      }));
+    }
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -289,15 +302,10 @@ describe('voiceHooks sink routing', () => {
       canStop: true,
     });
 
-    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
-      kind: 'agent-text',
-      text: 'Implemented the change and updated the tests.',
-      createdAt: 2,
-    } as any]);
+    const changed = source === 'stored answer' ? [createToolCallMessageFixture({ createdAt: 1 })] : [answer];
+    await voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' }, changed);
 
-    expect(sendTextMessage).toHaveBeenCalledWith(
-      expect.stringContaining('Implemented the change and updated the tests.'),
-    );
+    expect(sendTextMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(answer.text));
   });
 
   it('silences muted background and current Sessions until unmuted, while an explicit watch still reports', async () => {

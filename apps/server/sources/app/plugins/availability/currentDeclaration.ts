@@ -350,6 +350,19 @@ export async function readReleaseLessDeclarationBodiesTx(
     });
 }
 
+/** Read the declaration selected by this Account for an Account-scoped operation. */
+export async function readAccountSelectedPluginDeclarationInTx(tx: Tx, accountId: string, pluginId: string) {
+    const intent = await tx.accountPluginIntent.findUnique({
+        where: { accountId_pluginId: { accountId, pluginId } },
+        select: { enabled: true, desiredVersion: true, releaseLessDeclaration: true },
+    });
+    const release = intent?.enabled && intent.desiredVersion ? await tx.accountPluginRelease.findUnique({
+        where: { accountId_pluginId_version: { accountId, pluginId, version: intent.desiredVersion } },
+        select: { version: true, normalizedManifest: true, archiveDigestSha256: true },
+    }) : null;
+    return readCurrentPluginDeclarationTx(tx, accountId, { pluginId, intent, release });
+}
+
 /** Hydrate only the selected body when the caller consumes contributions. */
 export async function readCurrentPluginDeclarationTx(
     tx: Tx,

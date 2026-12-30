@@ -756,10 +756,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
 
     const handleManageRelay = React.useCallback(() => {
         runPopoverAction('navigates', () => {
-            const result = runGuardedNavigation(() => router.push(RELAY_SETTINGS_ROUTE));
-            if (result !== true) {
-                fireAndForget(result, { tag: 'ConnectionStatusControl.nav.manageRelay' });
-            }
+            router.push(RELAY_SETTINGS_ROUTE);
         });
     }, [router, runPopoverAction]);
     // Add a Home is Settings → Homes' draft: the same form everywhere, pushed on a phone.
@@ -771,8 +768,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
     }, [router, runPopoverAction]);
     const handleOpenSettings = React.useCallback((route: '/settings/account' | typeof SETTINGS_ROUTE = SETTINGS_ROUTE) => {
         runPopoverAction('navigates', () => {
-            const result = runGuardedNavigation(() => router.push(route));
-            if (result !== true) fireAndForget(result, { tag: 'ConnectionStatusControl.nav.settings' });
+            router.push(route);
         });
     }, [router, runPopoverAction]);
     const handleActivate = React.useCallback(() => {

@@ -70,7 +70,6 @@ const sourceKeyOf = (source: DesignMediaSource | undefined) => source && `${sour
 export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, source: DesignMediaSource | undefined,
   query: string, collection: string | undefined) {
   const [state, setState] = useState<SearchState>(EMPTY_SEARCH);
-  const [attempt, setAttempt] = useState(0);
   const sourceKey = sourceKeyOf(source);
   const active = useRef<AbortController>(undefined);
   const sourceRef = useRef(source);
@@ -78,7 +77,7 @@ export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, sour
   const read = useCallback(async (request: AbortController, cursor?: string) => {
     const target = sourceRef.current;
     if (!browse || !target) return;
-    setState(current => ({ ...(current.sourceKey === sourceKey ? current : EMPTY_SEARCH), sourceKey, settled: current.sourceKey === sourceKey && current.items.length > 0 && current.settled, loading: true, error: undefined }));
+    setState(current => ({ ...(current.sourceKey === sourceKey ? current : EMPTY_SEARCH), sourceKey, settled: current.sourceKey === sourceKey && current.items.length > 0 && current.settled, nextCursor: cursor, loading: true, error: undefined }));
     const failed = (error: string) => setState(current => ({ ...current, loading: false, settled: true, error }));
     try {
       const result = await browse({ op: 'search', sourceId: target.sourceId, kind: target.kind, query,
@@ -101,19 +100,19 @@ export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, sour
     const request = new AbortController();
     active.current = request;
     const rest = query && !sourceRef.current?.offline ? ONLINE_SEARCH_REST_MS : 0;
+    if (rest) setState(current => ({ ...current, nextCursor: undefined, error: undefined }));
     const timer = rest ? setTimeout(() => void read(request), rest) : undefined;
     if (!rest) void read(request);
     return () => {
       clearTimeout(timer);
       request.abort();
     };
-  }, [read, sourceKey, attempt]);
+  }, [read, sourceKey]);
   const shown = state.sourceKey === sourceKey ? state : EMPTY_SEARCH;
-  return {
-    ...shown,
-    more: () => { if (shown.nextCursor && !shown.loading && active.current) void read(active.current, shown.nextCursor); },
-    retry: () => setAttempt(value => value + 1),
+  const continueSearch = () => {
+    if (!shown.loading && active.current && !active.current.signal.aborted) void read(active.current, shown.nextCursor);
   };
+  return { ...shown, more: continueSearch, retry: continueSearch };
 }
 
 /** Acquires one item as the Work's media intake: exact bytes with their credit, or a linked photo with its offline copy. */

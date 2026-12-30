@@ -83,6 +83,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
   type Candidate = {
     controlSessionId: string;
     providerSpeechStartedAtMs: number | null;
+    inputItemId: string | null;
     assistantOutputStartedAtMs: number;
     speechStoppedAtMs: number | null;
     failSafeTimer: ReturnType<typeof setTimeout> | null;
@@ -156,6 +157,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     candidate = {
       controlSessionId,
       providerSpeechStartedAtMs: null,
+      inputItemId: null,
       assistantOutputStartedAtMs: outputStartedAtMs,
       speechStoppedAtMs: null,
       failSafeTimer: null,
@@ -168,8 +170,9 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
   };
 
   /** The person's speech and the reply's sound overlap: sustained speech confirms by itself, short speech by its words. */
-  const judgeSpeechOverOutput = (speech: Candidate, speechStartedAtMs: number): void => {
+  const judgeSpeechOverOutput = (speech: Candidate, speechStartedAtMs: number, itemId?: string | null): void => {
     speech.providerSpeechStartedAtMs = speechStartedAtMs;
+    speech.inputItemId = itemId ?? null;
     speech.failSafeTimer = setTimer(() => {
       if (candidate === speech) clearCandidate('false_alarm');
     }, candidateMaxMs);
@@ -350,7 +353,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       deps.transitionToSpeaking(controlSessionId);
       if (idleSpeech && !idleSpeech.stopOnly && deps.getInterruptionPolicy() === 'client_two_stage') {
         const speech = beginCandidate();
-        if (speech) judgeSpeechOverOutput(speech, idleSpeech.startedAtMs);
+        if (speech) judgeSpeechOverOutput(speech, idleSpeech.startedAtMs, idleSpeech.itemId);
         idleSpeech = null;
       }
     },
@@ -392,7 +395,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         || confirmedTurn.interruptSettled && !confirmedTurn.continuation)) confirmedTurn = null;
       awaitingWords = null;
       const speech = beginCandidate();
-      if (speech?.providerSpeechStartedAtMs === null) judgeSpeechOverOutput(speech, now());
+      if (speech?.providerSpeechStartedAtMs === null) judgeSpeechOverOutput(speech, now(), input?.itemId);
     },
     onInputSpeechStopped(): void {
       const stopOnly = idleSpeech?.stopOnly;
@@ -452,6 +455,9 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       }
       if (event.role !== 'user' || event.type !== 'voice.transcript.final' || !deps.getControlSessionId()) return;
       const active = candidate;
+      const trackedSpeech = active ?? awaitingWords;
+      const inputItemId = trackedSpeech ? trackedSpeech.inputItemId : idleSpeech?.itemId;
+      const differentInput = Boolean(inputItemId && event.itemId && inputItemId !== event.itemId);
       const confirmed = confirmedTurn;
       const directed = resolveDirectedVoicePlaybackControl(event.text);
       const keepsRequest = directed === 'stop_then_request';
@@ -460,14 +466,17 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       const hook = controlHook(control);
       const endsSharedWork = isDirectedVoiceVisualStop(control);
       const holdsSharedWork = control === 'pause' || control === 'take_over';
-      if (hook && !keepsRequest && (isStop || endsSharedWork || holdsSharedWork) && idleSpeech
-        && (!idleSpeech.itemId || !event.itemId || idleSpeech.itemId === event.itemId)) {
-        idleSpeech.stopOnly = true;
+      // Directed controls apply to the call even when a newer input owns the speech endpoint.
+      if (differentInput && !hook) return;
+      const cancelIdleReply = !differentInput && idleReplyRequested;
+      const heardLate = differentInput ? null : awaitingWords;
+      if (!differentInput) {
+        if (hook && !keepsRequest && (isStop || endsSharedWork || holdsSharedWork) && idleSpeech) {
+          idleSpeech.stopOnly = true;
+        }
+        idleReplyRequested = false;
+        awaitingWords = null;
       }
-      const cancelIdleReply = idleReplyRequested;
-      idleReplyRequested = false;
-      const heardLate = awaitingWords;
-      awaitingWords = null;
       if (hook && confirmed && !keepsRequest) confirmed.continuation = undefined;
 
       // "Continue" gives control back; the reply already asked for goes on with the work.
@@ -493,12 +502,12 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         return;
       }
 
-      if (confirmed?.awaitingProtectedFinal && !active) {
-        if (keepsRequest || (!hook && !resolveBackchannelDecision({
+      if (confirmed && !active && (confirmed.awaitingProtectedFinal || isStop)) {
+        if (confirmed.awaitingProtectedFinal && (keepsRequest || (!hook && !resolveBackchannelDecision({
           config: backchannelConfig,
           transcript: event.text,
           speaking: { speakingElapsedMs: null },
-        }).isBackchannel)) {
+        }).isBackchannel))) {
           confirmed.continuation = deps.continueAfterConfirmedSpeech;
         }
         confirmed.awaitingProtectedFinal = false;
@@ -513,16 +522,16 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         return;
       }
       if (hook) {
-        if (keepsRequest && confirmed && !active) return; // It already has its continuation.
         const output = active ?? beginCandidate();
+        const continuation = keepsRequest || differentInput ? deps.continueAfterConfirmedSpeech : undefined;
         if (holdsSharedWork) {
           const holding = hook();
           await Promise.all([
             holding,
-            output ? confirmCandidate(output, undefined) : deps.interrupt(),
+            output ? confirmCandidate(output, continuation) : deps.interrupt(),
           ]);
         } else if (output) {
-          await confirmCandidate(output, keepsRequest ? deps.continueAfterConfirmedSpeech : undefined, { interrupt: hook });
+          await confirmCandidate(output, continuation, { interrupt: hook });
         } else if (keepsRequest && heardLate) {
           await deps.onStop?.(interruptedPlayback(heardLate), true);
           await deps.continueAfterConfirmedSpeech?.();

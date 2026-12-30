@@ -60,7 +60,8 @@ async function readOptionalText(path: string): Promise<string | null> {
 async function listSourceVersions(dir: string): Promise<string[]> {
     let names: string[];
     try { names = await readdir(dir); } catch { return []; }
-    return names.flatMap((name) => CHECKSUMS_NAME.exec(name)?.[1] ?? [])
+    const filenames = new Set(names);
+    return names.flatMap((name) => filenames.has(`${name}.minisig`) ? CHECKSUMS_NAME.exec(name)?.[1] ?? [] : [])
         .sort((left, right) => right.localeCompare(left, 'en', { numeric: true }));
 }
 

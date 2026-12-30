@@ -438,7 +438,7 @@ describe('createApiTokenSettingsController', () => {
         expect(harness.controller.getState()).toMatchObject({
             tokens: [TOKEN_A, TOKEN_B],
             operation: null,
-            operationTokenId: null,
+            operationTokenId: TOKEN_A.tokenId,
             operationError: 'not_revoked',
             recoveryTokenId: null,
         });

@@ -80,7 +80,8 @@ export function projectHomeWidgetActivitySubjects(
             return ([['allowOnce', allow], ['deny', deny]] as const).flatMap(([kind, choice]) => choice
                 ? [createHomeWidgetActionOffer(id, {
                     kind, scope, sessionId, actionId: 'session.permission.respond',
-                    payload: { sessionId, requestId: request.id, ...(request.turnId ? { turnId: request.turnId } : {}),
+                    payload: { sessionId, requestId: request.id, requestCreatedAt: request.createdAt,
+                        ...(request.turnId ? { turnId: request.turnId } : {}),
                         ...buildSessionPermissionChoiceActionAnswer(choice) },
                 })] : []);
         })() : undefined;

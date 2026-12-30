@@ -38,7 +38,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalEx
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { acquireWorkflowApprovalRequester, retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { acquireWorkflowApprovalRequester, acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -48,6 +48,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 it.each([
   { sealed: false, mode: 'plain' as const, workflow: true },
@@ -170,7 +171,7 @@ it.each([
       else expect(stored.requesterAccountContext).toBeUndefined();
       expect(JSON.stringify(stored)).not.toContain(credentials.token);
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
-      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId,
+      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId,
         serverId: configuration.activeServerId, serverBaseUrl: endpoint,
         ...(switchedForeign ? {} : { requesterAccountContext: requester }), daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
@@ -450,6 +451,65 @@ it.each([
       expect(await requester.isCurrent()).toBe(false);
       expect(requester.savedSecretOperationContext.readSnapshot()).toBeNull();
     } finally { await replay?.release(); await channel.close(); fetchBoundary.mockRestore(); restore(); await app.close(); }
+  });
+});
+
+it.each(['refused', 'unavailable'] as const)('preserves a $0 replay bootstrap outcome when requester retirement also fails', async outcome => {
+  await withConfiguredDaemonTestHome({ prefix: 'workflow-approval-release-' }, async () => {
+    const app = fastify();
+    const endpoint = 'http://workflow-approval-release.test';
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    const accountId = 'guest';
+    const homeId = 'srv_workflow';
+    const machineId = 'shared-machine';
+    const runId = 'guest-workflow-run';
+    const credentials = createRequesterHopAccount({ accountId }).credentials;
+    const installation = await readOrCreateInstallationIdentity();
+    const attribution = { accountId, machineId, serverId: configuration.activeServerId, installationId: installation.installationId };
+    const scope = { ...attribution, scopeId: runId, happyHomeDir: configuration.happyHomeDir,
+      homeServerIdentityId: homeId, serverHttpBaseUrl: endpoint };
+    let endInitialHold: (() => Promise<void>) | undefined;
+    let replaying = false;
+    let answerBootstrapProfile = false;
+    let retireReads = 0;
+    app.addHook('onRequest', async (request, reply) => {
+      if (!answerBootstrapProfile || request.url.split('?')[0] !== '/v1/account/profile') return;
+      answerBootstrapProfile = false;
+      await endInitialHold?.();
+      if (outcome === 'unavailable') return reply.code(502).send({ error: 'profile_unavailable' });
+      return reply.send({ id: 'another-account' });
+    });
+    registerAccountHomeHttp(app, { accountId, serverId: homeId });
+    app.get('/v1/machines/:machineId/access', async () => {
+      answerBootstrapProfile = replaying;
+      return createMachineAccessReadFixture({ machineId, custodianAccountId: 'owner', role: 'use', effectiveAccessClass: 'full' });
+    });
+    app.post('/v3/automations/runs/workflow-storage', async (_request, reply) => {
+      retireReads++;
+      return reply.code(503).send({ error: 'storage_unavailable' });
+    });
+    try {
+      await app.ready();
+      await retainWorkflowRequesterCredentials({ ...scope, credentials, attribution, fromRunClaim: true,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', role: 'use', encryptionMode: 'plain' } });
+      const held = await acquireWorkflowRequesterCredentials(scope);
+      if (!held) throw new Error('Expected the guest Run to hold its custody');
+      endInitialHold = held.release;
+      await retireWorkflowRequesterCredentials(scope);
+      expect(retireReads).toBe(0);
+      replaying = true;
+      const result = runWithServerHttpBaseUrl(endpoint, () => acquireWorkflowApprovalRequester({
+        ...scope, requester: { ...attribution, homeServerIdentityId: homeId, runId, requestId: 'guest-ask', principal: 'requester' },
+      }));
+      if (outcome === 'unavailable') {
+        await expect(result).rejects.toMatchObject({
+          data: { code: 'project_requester_home_unavailable', failureCause: { httpStatus: 502, phase: 'requester.home_read' } },
+        });
+      } else {
+        await expect(result).resolves.toBeNull();
+      }
+      expect(retireReads).toBe(1);
+    } finally { restore(); await app.close(); }
   });
 });
 

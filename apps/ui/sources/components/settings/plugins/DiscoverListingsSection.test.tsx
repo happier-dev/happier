@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
-import type { PluginMarketplaceCatalogEntry } from './readPluginMarketplaceCatalog';
+import { pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from './readPluginMarketplaceCatalog';
 import type { InstalledPluginEntry } from './model/pluginMarketplaceModel';
 
 installSettingsViewCommonModuleMocks();
@@ -96,7 +96,7 @@ describe('DiscoverListingsSection', () => {
         expect(screen.getTextContent()).toContain('Community');
         // "+" is "Install on <machine>": the press is the consent, so it installs at once (owner 2026-11-19).
         await screen.pressByTestIdAsync('settings.plugins.marketplace.action.install.community.acme.plugin');
-        expect(action).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
+        expect(action).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId, version: entry.version });
     });
     it('lists the same listings as rows, with the same open and install targets', async () => {
         const onOpenListing = vi.fn();
@@ -108,7 +108,7 @@ describe('DiscoverListingsSection', () => {
         await screen.pressByTestIdAsync('settings.plugins.marketplace.entry.community.acme.plugin');
         expect(onOpenListing).toHaveBeenCalledWith(entry);
         await screen.pressByTestIdAsync('settings.plugins.marketplace.action.install.community.acme.plugin');
-        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
+        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId, version: entry.version });
     });
 
     it('does not snap back to a stale "All" when the results change and change back', async () => {
@@ -136,7 +136,7 @@ describe('DiscoverListingsSection', () => {
     });
     it('shows an uncertain install only on the listing from the source that was selected', async () => {
         const other = { ...entry, sourceId: 'other-source', sourceTitle: 'Other source' };
-        const settlement = { scope: 'discover', message: 'unknown', outcome: 'unknown', pluginId: entry.id, sourceId: entry.sourceId } as const;
+        const settlement = { scope: 'discover', message: 'unknown', outcome: 'unknown', pluginId: entry.id, listing: pluginMarketplaceListingPointer(entry) } as const;
         const screen = await renderMeasured(<DiscoverListingsSection entries={[entry, other]} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
             settlement={settlement}
@@ -148,7 +148,7 @@ describe('DiscoverListingsSection', () => {
     it('says a failed install on its card, in the owner\'s cause words when it has them', async () => {
         const render = (detail?: string) => <DiscoverListingsSection entries={[entry]} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
-            settlement={{ scope: 'discover', message: 'page words', outcome: 'failed', pluginId: entry.id, sourceId: entry.sourceId,
+            settlement={{ scope: 'discover', message: 'page words', outcome: 'failed', pluginId: entry.id, listing: pluginMarketplaceListingPointer(entry),
                 ...(detail ? { detail } : {}) }}
             installFromBrowse={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} />;
         const outcome = 'settings.plugins.marketplace.installOutcome.community.acme.plugin';

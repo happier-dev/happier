@@ -3,7 +3,7 @@ import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFail
   type ActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { isRecord, projectDeploymentTargetHttpFailureV1, settleDeploymentTargetResourceRemovalV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isMachineProvisionerCreateRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { RailwayNativeError } from '@happier-dev/railway-api';
+import { RailwayNativeError, readRailwayWorkflowStatus } from '@happier-dev/railway-api';
 import { engines, railway, readFailure, type Engine, type Selection, type ServiceSelection } from './provider.js';
 
 function templateId(template: unknown): string {
@@ -51,13 +51,7 @@ export async function provision(engine: Engine, selection: Selection & { workspa
 }
 
 export async function workflow(workflowId: string, context: PluginAccountActionContext) {
-  const { workflowStatus } = await railway(context).query(
-    'query($workflowId: String!) { workflowStatus(workflowId: $workflowId) { status } }', { workflowId },
-  ).catch(readFailure);
-  const status = isRecord(workflowStatus) ? workflowStatus.status : undefined;
-  if (status !== 'Running' && status !== 'Complete' && status !== 'Error' && status !== 'NotFound') {
-    throw new PluginError({ code: 'provider_response_invalid' });
-  }
+  const status = await readRailwayWorkflowStatus(railway(context).query, workflowId).catch(readFailure);
   return { status };
 }
 
@@ -80,7 +74,7 @@ export async function connectionReference(engine: Engine, databaseSelection: Ser
 }
 
 function writeRefused(error: unknown): boolean {
-  return error instanceof RailwayNativeError && isMachineProvisionerCreateRefusal(error.status)
+  return error instanceof RailwayNativeError && (error.isGraphqlRefusal || isMachineProvisionerCreateRefusal(error.status))
     || isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'deployment_access_denied');
 }
 

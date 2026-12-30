@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { hrefForDestinationRef, readDestinationSessionAddress, useDestinationInstanceTitles, useDestinationInstanceTitleSources, type CompactAppDestination, type DestinationInstanceTitleEntry } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -9,7 +9,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
-import { DocumentTabStrip, DOCUMENT_TAB_BAR_METRICS as B, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
+import { DocumentTabStrip, DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX, DOCUMENT_TAB_BAR_METRICS as B, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePointerMenuAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
@@ -43,7 +43,8 @@ const EMPTY_TITLE_ENTRIES: readonly DestinationInstanceTitleEntry[] = [];
  * One pane's tabs, wherever the pane's tabs live: in the window's top strip over a top-row pane
  * (`bar`), or in the pane's own strip below the top row (`strip`). Both are the same tabs and menu;
  * only the height and the surface they sit on differ (workspace lab T/S). Every tab stays in the
- * strip, which scrolls sideways; one trailing menu lists them all with the recently closed ones.
+ * strip, which scrolls sideways; one trailing menu lists them all with the recently closed ones. A pane too
+ * narrow for one whole tab shows its open tab alone; New tab then joins that menu.
  */
 const EMPTY_MOUNTED_TAB_KEYS: ReadonlySet<string> = new Set();
 const WORKSPACE_TAB_TEST_IDS = Object.freeze({
@@ -57,7 +58,10 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     catalog: readonly CompactAppDestination[];
     focused: boolean;
     placement: 'bar' | 'strip';
-    /** Room reserved at the trailing end for a control the caller adds (the bar's split button). */
+    /**
+     * A control the caller adds at the trailing end (the bar's split button). It gives way in a pane too narrow for
+     * it beside the open tab: every tab's own menu offers Split right.
+     */
     trailing?: React.ReactNode;
 }>) {
     const styles = stylesheet;
@@ -74,6 +78,21 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
         });
         return tabIds.length === visible.tabIds.length ? visible : { ...visible, tabIds };
     }, [presentation, props.group, workspace.state, isSessionVisible]);
+    // The controls after the tabs: + New tab, All tabs and the caller's own.
+    const actionSize = props.placement === 'bar' ? 28 : M.actionSizePx;
+    const controlCount = props.trailing ? 3 : 2;
+    const pinnedCount = group.tabIds.filter(id => id !== group.activeTabId && workspace.state.tabs[id]?.pinned).length;
+    const rowWidth = React.useRef(0);
+    const [openTabOnlyWidthPx, setOpenTabOnlyWidthPx] = React.useState<number | undefined>(undefined);
+    const [actionsFolded, setActionsFolded] = React.useState(false);
+    const fitRow = React.useCallback(() => {
+        // A hidden strip measures nothing; it keeps the layout it was last shown with.
+        if (rowWidth.current <= 0) return;
+        const fit = resolveNarrowRowFit({ widthPx: rowWidth.current, actionSizePx: actionSize, controlCount, pinnedCount });
+        setOpenTabOnlyWidthPx(fit.openTabOnlyWidthPx);
+        setActionsFolded(fit.actionsFolded);
+    }, [actionSize, controlCount, pinnedCount]);
+    React.useLayoutEffect(fitRow, [fitRow]);
     const recentlyClosed = React.useMemo(() => workspace.state.recentlyClosed.filter(entry => {
         const session = readDestinationSessionAddress(entry.tab.target);
         return !session || isSessionVisible(session);
@@ -217,7 +236,10 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     }, [close, execute, group.id, menu?.tabId, openActions.select, workspace.state.maximizedGroupId]);
 
     // The menu lists the tabs in the strip's order: pinned marks lead, and each says so.
-    const overflowItems = React.useMemo((): readonly DropdownMenuItem[] => overflowOpen ? [...[...stripTabs].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)).map((tab) => ({
+    const overflowItems = React.useMemo((): readonly DropdownMenuItem[] => overflowOpen ? [...(actionsFolded ? [{
+        id: 'newTab', testID: 'workspace-overflow-new-tab', title: t('workspaceBar.newTab'), shortcut: shortcutLabels['workspace.tab.new'],
+        icon: <Icon name="plus" size={16} color={theme.colors.text.secondary} />,
+    }] : []), ...[...stripTabs].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)).map((tab) => ({
         id: tab.key, testID: `workspace-overflow-tab-${toTestIdSafeValue(tab.key)}`, title: liveTitles.get(tab.key) ?? tab.title,
         icon: <Icon name={tab.icon} size={16} color={theme.colors.text.secondary} />,
         ...(tab.isPinned ? {
@@ -237,7 +259,7 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
         icon: <Icon name="clock-counter-clockwise" size={16} color={theme.colors.text.secondary} />,
         ...(index === 0 ? { shortcut: shortcutLabels['workspace.tab.reopen'] } : {}),
     })), ...closeItems(group.activeTabId, 'workspace-overflow').map(item => ({ ...item, category: t('workspaceBar.tabMenuLabel') }))] : [],
-    [overflowOpen, closeItems, group.activeTabId, hasRecentlyClosed, liveTitles, shortcutLabels, stripTabs, styles.menuTabMarks, theme.colors.text.primary, theme.colors.text.secondary, theme.colors.text.tertiary, recentlyClosed]);
+    [overflowOpen, actionsFolded, closeItems, group.activeTabId, hasRecentlyClosed, liveTitles, shortcutLabels, stripTabs, styles.menuTabMarks, theme.colors.text.primary, theme.colors.text.secondary, theme.colors.text.tertiary, recentlyClosed]);
 
     const dragInputsRef = React.useRef({ workspace, catalog: props.catalog, workspaceRefs, scope });
     dragInputsRef.current = { workspace, catalog: props.catalog, workspaceRefs, scope };
@@ -300,8 +322,6 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     const dropTargetIds = React.useMemo(() => [splitCanvasEntityTargetId('workspace', group.id, 'center'), `workspace-strip:${group.id}`], [group.id]);
     const dropCue = usePaneDropStripCue(scope ? runtime : null, { targetIds: dropTargetIds, tabIds: group.tabIds });
 
-    // The new-tab square keeps its design size; a finger reaches it through the shared hit area.
-    const actionSize = props.placement === 'bar' ? 28 : M.actionSizePx;
     const resolveTabPresentation = React.useCallback((tab: WorkspaceDocumentTab) => livePresentations.get(tab.key), [livePresentations]);
     const handleActivateTab = React.useCallback((tabId: string) => execute({ actionId: 'workspace.tabs.activate', input: { tabId } }), [execute]);
     const handlePinTab = React.useCallback((tabId: string) => execute({ actionId: 'workspace.tabs.pin', input: { tabId, pinned: true } }), [execute]);
@@ -312,11 +332,19 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     const tabNativeId = React.useCallback((key: string) => `workspace-${safeGroup}-tab-${toTestIdSafeValue(key)}`, [safeGroup]);
     const panelNativeId = React.useCallback((key: string) => `workspace-${safeGroup}-panel-${toTestIdSafeValue(key)}`, [safeGroup]);
 
+    const openNewTab = () => execute({ actionId: 'workspace.tabs.open', input: { groupId: group.id } });
+    const onRowLayout = (event: LayoutChangeEvent) => {
+        rowWidth.current = event.nativeEvent.layout.width;
+        fitRow();
+        stripBounds.onLayout();
+    };
+
     return (
-        <View ref={attachStrip} onLayout={stripBounds.onLayout} testID={`workspace-tabs-${safeGroup}`} style={styles.row}>
+        <View ref={attachStrip} onLayout={onRowLayout} testID={`workspace-tabs-${safeGroup}`} style={styles.row}>
             <DocumentTabStrip
                 variant="bar"
                 barTabHeightPx={tabHeightPx}
+                barOpenTabOnlyWidthPx={openTabOnlyWidthPx}
                 barFadeColor={theme.colors.background.canvas}
                 activeEmphasis={props.focused ? 'focused' : 'unfocused'}
                 tabs={stripTabs}
@@ -339,8 +367,9 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
                 onMountedTabKeysChange={reportMountedTabKeys}
             />
             {/* The spacer, then the pane's tab actions as one group: + New tab, All tabs and (last pane) split. */}
-            <View style={styles.grow} />
-            <IconButton
+            <View style={[styles.grow, actionsFolded ? styles.growFolded : null]} />
+            {/* The new-tab square keeps its design size; a finger reaches it through the shared hit area. */}
+            {actionsFolded ? null : <IconButton
                 testID={`workspace-new-tab-${safeGroup}`}
                 variant="plain"
                 size={actionSize}
@@ -350,13 +379,14 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
                 shortcutCommandId="workspace.tab.new"
                 tooltipPlacement="bottom"
                 interactiveTargetEdgesPx={NEW_TAB_EDGES_PX}
-                onPress={() => execute({ actionId: 'workspace.tabs.open', input: { groupId: group.id } })}
-            />
+                onPress={openNewTab}
+            />}
             <DropdownMenu
                 open={overflowOpen}
                 onOpenChange={setOverflowOpen}
                 items={overflowItems}
                 onSelect={(tabId) => {
+                    if (tabId === 'newTab') return openNewTab();
                     if (close(tabId, group.activeTabId)) return;
                     const closed = workspace.state.recentlyClosed.find(entry => `closed:${entry.tab.id}` === tabId);
                     if (closed) execute({ actionId: 'workspace.tabs.reopen', input: { tabId: closed.tab.id } });
@@ -385,7 +415,7 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
                     />
                 )}
             />
-            {props.trailing}
+            {actionsFolded ? null : props.trailing}
             {menu ? (
                 <DropdownMenu
                     open
@@ -408,12 +438,30 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
 
 /** The empty spacer between the tabs and the pane's tab actions never gets narrower than this. */
 const SPACER_MIN_PX = 8;
+/** The hairline after the pinned marks, with its margins and gap. */
+const PIN_SEPARATOR_PX = 11;
 /**
  * The row's hit areas tile its gaps: + New tab takes half of the narrowest spacer after the tabs and half the strip gap
  * to All tabs, which takes the other half and half the gap to the pane's trailing control.
  */
 const NEW_TAB_EDGES_PX = { leading: (B.stripGapPx * 2 + SPACER_MIN_PX) / 2, trailing: B.stripGapPx / 2 } as const;
 const ALL_TABS_EDGES_PX = { leading: B.stripGapPx / 2, trailing: B.stripGapPx / 2 } as const;
+
+/**
+ * The row in a pane too narrow for its controls and one whole tab. The open tab comes first: the others leave the strip
+ * for All tabs, and where the open tab still has no room for a readable name, only All tabs stays beside it.
+ */
+function resolveNarrowRowFit(input: Readonly<{ widthPx: number; actionSizePx: number; controlCount: number; pinnedCount: number }>):
+    Readonly<{ openTabOnlyWidthPx: number | undefined; actionsFolded: boolean }> {
+    // The strip insets its tabs by one gap at either end; every control and the spacer stand one gap after what precedes them.
+    const roomBeside = (controls: number, spacerPx: number) =>
+        input.widthPx - controls * input.actionSizePx - spacerPx - (controls + 3) * B.stripGapPx;
+    const room = roomBeside(input.controlCount, SPACER_MIN_PX);
+    const pinnedPx = input.pinnedCount === 0 ? 0 : input.pinnedCount * (B.tabHeightPx + B.stripGapPx) + PIN_SEPARATOR_PX;
+    if (room - pinnedPx >= B.tabMinWidthPx) return { openTabOnlyWidthPx: undefined, actionsFolded: false };
+    const actionsFolded = room < DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX;
+    return { actionsFolded, openTabOnlyWidthPx: Math.max(0, Math.min(B.tabMinWidthPx, actionsFolded ? roomBeside(1, 0) : room)) };
+}
 
 const stylesheet = StyleSheet.create(() => ({
     row: {
@@ -426,6 +474,9 @@ const stylesheet = StyleSheet.create(() => ({
     grow: {
         flex: 1,
         minWidth: SPACER_MIN_PX,
+    },
+    growFolded: {
+        minWidth: 0,
     },
     menuTabMarks: {
         flexDirection: 'row',

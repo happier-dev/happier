@@ -20,6 +20,16 @@ it('keeps deliberate device drafts in the mounted Home/Account/occurrence namesp
     expect(own({ operation: 'read', key: 'target' })).toEqual({ status: 'ready', value: null });
 });
 
+it('takes one field out of the current draft and keeps what another surface added', () => {
+    const values = new Map<string, string>();
+    const storage = { getString: (key: string) => values.get(key), set: (key: string, value: string) => { values.set(key, value); }, delete: (key: string) => { values.delete(key); } };
+    const request = createPluginDeviceState(storage, ['home', 'account', 'plugin'], 'studio');
+    request({ operation: 'update', key: 'waiting', initial: {}, set: { a: 'A' } });
+    request({ operation: 'update', key: 'waiting', initial: {}, set: { b: 'B' } });
+    request({ operation: 'update', key: 'waiting', initial: {}, unset: ['a'] });
+    expect(request({ operation: 'read', key: 'waiting' })).toEqual({ status: 'ready', value: { b: 'B' } });
+});
+
 it('keeps a structured draft written by an existing native client readable and removable', () => {
     const storage = new MMKV({ id: 'plugin-device-state-native-test' });
     const namespace = ['home', 'account', 'plugin'];

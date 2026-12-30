@@ -397,7 +397,6 @@ const renewsByKind = {
     model_not_found: false,
     server_error: false,
     unknown: false,
-    max_output_tokens: false,
     cloud_credential_error: false,
 };
 
@@ -409,9 +408,7 @@ const cases: ReadonlyArray<{
 }> = [
     ...Object.entries(renewsByKind).map(([error, renews]) => ({
         title: error, renews,
-        frame: { type: 'assistant', error, isApiErrorMessage: true, message: { role: 'assistant', content: error === 'max_output_tokens'
-            ? [{ type: 'text', text: "API Error: Claude's response exceeded the 32000 output token maximum." }]
-            : [] } },
+        frame: { type: 'assistant', error, isApiErrorMessage: true, message: { role: 'assistant', content: [] } },
     })),
     {
         title: 'HTTP 401', renews: true,

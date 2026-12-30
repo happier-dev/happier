@@ -13,6 +13,7 @@ import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogS
 import { t } from '@/text';
 import { parseEnvVarTemplate } from '@/utils/profiles/envVarTemplate';
 import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 
 type EnvironmentVariable = { name: string; value: string; isSecret?: boolean };
@@ -20,19 +21,22 @@ type RequirementState = { required: boolean; useSecretVault: boolean };
 
 export function useLegacyProfileSecretRequirements(params: Readonly<{
     profile: AiLaunchProfile;
+    addressed?: ServerAccountScopeLifetime;
     profileName: string;
     environmentVariables: readonly EnvironmentVariable[];
     preserveSourceDefinition?: boolean;
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
 }>) {
-    const { profile, profileName, environmentVariables } = params;
-    const scope = useAccountSettingsScope();
+    const { profile, profileName, environmentVariables, addressed } = params;
+    const focusedScope = useAccountSettingsScope(!addressed);
+    const scope = addressed?.scope ?? focusedScope;
     const mountedRef = useMountedRef();
     // Capture the admitted row once; canonical Save owns revision admission rather
     // than repainting or replacing this private draft on a catalog refresh.
     const capture = React.useRef<Readonly<{
         scope: typeof scope;
+        isCurrent: () => boolean;
         bindings: ProfileRecordV1['secretBindings'] | null;
     }> | null>(null);
     if (!capture.current) {
@@ -48,24 +52,25 @@ export function useLegacyProfileSecretRequirements(params: Readonly<{
                 // A new Preset, or a shared one the person has no private record for: nothing private is stored yet.
                 : (profile.artifactId || isLaunchProfileV2(params.profile)) && !row
                     ? params.draftSecretBindings ?? {} : null;
-        capture.current = { scope, bindings };
+        capture.current = { scope, bindings,
+            isCurrent: addressed ? () => addressed.isCurrent()
+                : () => areAccountSettingsScopesEqual(scope, getStorage().getState().settingsScope),
+        };
     }
-    const savedSecretEntries = useSavedSecretCatalogEntries();
+    const savedSecretEntries = useSavedSecretCatalogEntries(addressed ? { scope: capture.current.scope } : undefined);
     const [profileSecretBindings, setProfileSecretBindings] = React.useState<ProfileRecordV1['secretBindings']>(
         () => ({ ...capture.current?.bindings }),
     );
     const readSaveRefusal = React.useCallback((): 'profile_editor_revision_unavailable' | null => {
         const captured = capture.current;
-        if (!captured?.bindings || !areAccountSettingsScopesEqual(captured.scope, getStorage().getState().settingsScope)) return 'profile_editor_revision_unavailable';
+        if (!captured?.bindings || !captured.isCurrent()) return 'profile_editor_revision_unavailable';
         return null;
     }, []);
     const readPrivateSecretBindingsForSave = React.useCallback((): ProfileRecordV1['secretBindings'] | null => (
         readSaveRefusal() === null ? profileSecretBindings : null
     ), [profileSecretBindings, readSaveRefusal]);
     const notifySaveUnavailable = React.useCallback(() => {
-        const capturedScope = capture.current?.scope;
-        if (!mountedRef.current || !capturedScope
-            || !areAccountSettingsScopesEqual(capturedScope, getStorage().getState().settingsScope)) return;
+        if (!mountedRef.current || !capture.current?.isCurrent()) return;
         const refusal = readSaveRefusal();
         if (refusal) Modal.alert(t('common.error'), refusal);
     }, [mountedRef, readSaveRefusal]);
@@ -168,10 +173,13 @@ export function useLegacyProfileSecretRequirements(params: Readonly<{
             return updated;
         });
         if (!next?.useSecretVault || secretId !== undefined) {
-            setProfileSecretBindings(existing => applyProfileSecretBindingSelectionV1(existing, normalized,
-                next?.useSecretVault && secretId ? { kind: 'reference', reference: secretId } : { kind: 'none' }));
+            setProfileSecretBindings(existing => {
+                if (next && !next.useSecretVault && !existing[normalized] && !profile.secretBindings?.[normalized]) return existing;
+                return applyProfileSecretBindingSelectionV1(existing, normalized,
+                    next?.useSecretVault && secretId ? { kind: 'reference', reference: secretId } : { kind: 'none' });
+            });
         }
-    }, []);
+    }, [profile.secretBindings]);
 
     return {
         sourceRequirementsByName,

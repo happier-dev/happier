@@ -16,6 +16,7 @@ import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { compactReleaseLessDeclarations, createReleaseLessDeclarationV1, resolveCurrentPluginDeclarationsTx } from './currentDeclaration';
 import { createPluginAvailabilityOperations } from './operations';
+import { sharedDeclarationStorageCases } from './sharedDeclaration.testkit';
 import { readIntentRows, readIntentListDeclarations } from './intentReadRows';
 import { backfillPluginDeclarations } from './declarationBackfill';
 
@@ -28,6 +29,8 @@ describe('Account declaration body deduplication PostgreSQL contract', () => {
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    sharedDeclarationStorageCases('postgres');
 
     it('compacts a 490-Machine claim through the writer, keeps offline/list reads and isolates Accounts', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -51,7 +54,7 @@ describe('Account declaration body deduplication PostgreSQL contract', () => {
         })).toEqual([{ declarationDigest: declaration.manifestDigestSha256, manifest }]);
         const refs = [{ pluginId: manifest.id, version: manifest.version }];
         expect([...(await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id, refs }))).values()][0]?.manifest).toEqual(manifest);
-        const listed = await inTx(async tx => readIntentListDeclarations(await readIntentRows(tx, { accountId: account.id, list: true })));
+        const listed = await inTx(async tx => readIntentListDeclarations(await readIntentRows(tx, { accountId: account.id })));
         expect(listed.get(manifest.id)?.currentDeclaration).toEqual({ declarationDigestSha256: declaration.manifestDigestSha256 });
         expect((await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: other.id, refs }))).size).toBe(0);
         await expect(operations.claimCollectionWriters({ accountId: other.id, input: {

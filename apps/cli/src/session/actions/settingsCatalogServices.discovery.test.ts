@@ -1,5 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { AccountSettingsV2UpdateRequestSchema, ExecutionRunStartRequestSchema,
+    type AccountSettingsStoredContentEnvelope, type SessionModelRef } from '@happier-dev/protocol';
+import { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { resolveExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/intentRegistry';
+import type { ExecutionRunProfileStartParams } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import { refreshActiveAccountSettingsFromServer } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { reloadConfiguration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readFileSync, rmSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
@@ -7,7 +17,8 @@ import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { writeTextFileSync } from '@/testkit/fs/fileHelpers';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { accountSettingsParse, isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import { ScmDiffSummaryModelCatalogObservationV1Schema, resolveScmDiffSummaryDefaultModelProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { SCM_DIFF_SUMMARY_SETTING_KEYS, ScmDiffSummaryModelCatalogObservationV1Schema, resolveScmDiffSummaryDefaultModelProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import type { ScmDiffSummaryModelSelector } from '@happier-dev/protocol/scm/diffSummary';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resetAgentModelsProbeCacheForTests } from '@/capabilities/probes/agentModelsProbe';
@@ -80,6 +91,7 @@ async function createNativeCatalog() {
             contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
                 : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n` });
         for (const key of ['HOME', 'USERPROFILE', 'HAPPIER_HOME_DIR']) vi.stubEnv(key, home);
+        reloadConfiguration();
         vi.stubEnv('HAPPIER_CODEX_PATH', executable);
         const claudeExecutable = writeExecutableShimSync({ dir: home, fileName: process.platform === 'win32' ? 'claude.cmd' : 'claude',
             contents: process.platform === 'win32'
@@ -102,7 +114,7 @@ async function createNativeCatalog() {
             resetAgentModelsProbeCacheForTests();
             vi.restoreAllMocks();
             if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
-            vi.unstubAllEnvs(); removeTempDirSync(home);
+            vi.unstubAllEnvs(); reloadConfiguration(); removeTempDirSync(home);
         };
         try {
             admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.custom-acp', 'happier.provider.cliproxyapi'],
@@ -133,13 +145,23 @@ async function createNativeCatalog() {
             }] }) };
             setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings, settingsVersion: 1,
                 scopeKey: resolveAccountSettingsScopeKey(credentials), loadedAtMs: 1, settingsSecretsReadKeys: [], acpCatalog });
+            let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: rawSettings };
+            let version = 1;
+            vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+                if (new URL(String(url)).pathname !== '/v2/account/settings') throw new Error('Unexpected Settings write');
+                const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
+                expect(request.expectedVersion).toBe(version);
+                if (!request.content) throw new Error('Expected Settings content');
+                content = request.content;
+                return { status: 200, data: { success: true, version: ++version } };
+            });
             // Exercise the actual CLI factory: it creates invocation Account custody
             // from bootstrap, rather than a test-created operation context.
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(String(url)).pathname;
-                if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: rawSettings } } };
+                if (path === '/v2/account/settings') return { status: 200, data: { version, content } };
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
-                    settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                    settingsVersion: version, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
                 if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: 'native-summary-account',
                     connectedAccountsV4: [
                         ...(personalAvailable ? ['claude-one', 'claude-two'].map(accountId => ({
@@ -166,6 +188,10 @@ async function createNativeCatalog() {
             const resourcesRead = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: 'team' });
             vi.spyOn(axios, 'request').mockImplementation(async request => {
                 const path = new URL(String(request.url)).pathname;
+                if (path === '/v2/account/settings') {
+                    return request.method?.toLowerCase() === 'post'
+                        ? axios.post(String(request.url), request.data) : axios.get(String(request.url));
+                }
                 if (path === teamsRead.path.split('?')[0]) return { status: 200, data: TeamsPageV1Schema.parse({ items: teamMember ? [{
                     id: 'team', name: 'Team', description: null, logo: null, archivedAt: null, recovery: null,
                     policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
@@ -232,14 +258,14 @@ async function createNativeCatalog() {
                         }],
                     });
                 } } });
-            const observe = async (discoveryTargetKey?: string, modelSelector?: { backendTargetKey: string; modelId: string }) => {
+            const observe = async (discoveryTargetKey?: string, modelSelector?: ScmDiffSummaryModelSelector) => {
                 const result = await executor.execute('agents.models.list', { purpose: 'scm_diff_summary', machineId: 'native-model-machine',
                     ...(discoveryTargetKey ? { discoveryTargetKey } : {}), ...(modelSelector ? { modelSelector } : {}) }, { surface: 'cli', authority: 'present_user' });
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
                 if (!result.ok || !result.result || typeof result.result !== 'object' || !('scmDiffSummaryCatalog' in result.result)) throw new Error('Missing native catalog');
                 return ScmDiffSummaryModelCatalogObservationV1Schema.parse(result.result.scmDiffSummaryCatalog);
             };
-            return { executor, credentials, observe, configuredTargetKey,
+            return { executor, credentials, observe, configuredTargetKey, readSettingsContent: () => content,
                 setNativeSignIn: (signedIn: boolean) => writeTextFileSync(signInFile, signedIn ? 'yes' : 'no'),
                 setOwnModelProvider: (own: boolean) => own ? writeTextFileSync(ownProviderFile, 'yes') : rmSync(ownProviderFile, { force: true }),
                 setTeamMember: (member: boolean) => { teamMember = member; },
@@ -415,6 +441,94 @@ describe('Summary native model discovery', () => {
             setPersonalAvailable(true);
             setTeamMember(false);
             setTeamModelStructuredOutput(true);
+        }
+    });
+
+    it('saves an explicit Team summary model and uses it alongside a signed-in native model with the same id', async ({ onTestFinished }) => {
+        const { executor, credentials, observe, setNativeSignIn, setTeamMember, writeModels, readSettingsContent } = catalog;
+        const modelId = 'gpt-5.6-luna';
+        const anchor = 'sourceControl.summaryModel';
+        const context = { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'settings.set' } } as const;
+        const save = async (modelSelection: SessionModelRef) => {
+            expect(await executor.execute('settings.set', { anchor, value: { v: 1, modelSelection } }, context))
+                .toMatchObject({ ok: true, result: { value: { v: 1, modelSelection } } });
+            expect(readSettingsContent()).toMatchObject({ t: 'plain', v: {
+                [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection },
+            } });
+            await refreshActiveAccountSettingsFromServer({ credentials });
+        };
+        const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'summary-runner-' });
+        const cwd = repository.rootPath;
+        onTestFinished(() => removeTempDirSync(cwd));
+        writeTextFileSync(join(cwd, repository.trackedPath), 'Local change\n');
+        const profile = resolveExecutionRunIntentProfile('scm_diff_summary');
+        const summarize = async () => {
+            let admitted: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
+            const output = await runWithScmAccountScope('native-summary-account', () => executeScmDiffSummaryAction({
+                credentials, machineId: 'native-model-machine', backendTarget: null,
+                request: { cwd, source: { kind: 'workingTree' }, cachePolicy: { mode: 'bypass' } },
+                // The Machine transport supplies model text. The host profile prepares and publishes the summary.
+                executeCanonicalAction: async (_actionId, input) => {
+                    const request = ExecutionRunStartRequestSchema.parse(input);
+                    admitted = request;
+                    const runId = request.teamCredentialModel ? 'team-summary' : 'native-summary';
+                    const prepared = await profile.prepareStartParams!({ request, cwd, sessionId: null });
+                    const start: ExecutionRunProfileStartParams = {
+                        sessionId: null, runId, callId: 'summary-call', sidechainId: 'summary-sidechain',
+                        intent: 'scm_diff_summary', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                        instructions: typeof prepared?.instructions === 'string' ? prepared.instructions : '', intentInput: prepared?.intentInput,
+                        permissionMode: 'no_tools', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', startedAtMs: 1,
+                    };
+                    const begun = await profile.onStarted!({ start, rawText: '', finishedAtMs: 1 });
+                    const summaryMarkdown = request.teamCredentialModel ? 'Team summary' : 'Native summary';
+                    await profile.onTurnComplete!({ start, turnId: 'summary-turn', finishedAtMs: 2,
+                        previousStructuredMeta: begun?.structuredMeta, rawText: JSON.stringify({ summaryMarkdown }) });
+                    return { ok: true, result: { runId, callId: start.callId, sidechainId: start.sidechainId } };
+                },
+            }));
+            return { admitted, output };
+        };
+        setNativeSignIn(false);
+        setTeamMember(true);
+        writeModels(modelId);
+        resetAgentModelsProbeCacheForTests();
+        try {
+            await updateMachineRegistration(current => ({ ...current, machineId: 'native-model-machine',
+                accountId: 'native-summary-account', confirmedByServer: true }));
+            const offered = (await observe()).automaticProfiles.find(row => row.modelSelector?.modelSelection &&
+                'source' in row.modelSelector.modelSelection && row.modelSelector.modelSelection.source === 'team_resource');
+            const team = offered?.modelSelector?.modelSelection;
+            if (!team) throw new Error('Expected the entitled Team model from CLI discovery');
+            setNativeSignIn(true);
+            expect((await observe()).automaticProfiles).toContainEqual(expect.objectContaining({
+                modelSelector: { backendTargetKey: codexTargetKey, modelId },
+            }));
+            await save(team);
+            const selectedCatalog = await observe(undefined, { backendTargetKey: codexTargetKey, modelId, modelSelection: team });
+            expect(selectedCatalog.profiles).toEqual(expect.arrayContaining([
+                expect.objectContaining({ modelSelector: expect.objectContaining({ modelSelection: team }) }),
+                expect.objectContaining({ modelSelector: { backendTargetKey: codexTargetKey, modelId } }),
+            ]));
+            const first = await summarize();
+            expect(first).toMatchObject({
+                admitted: { modelId, teamCredentialModel: { modelId, teamId: 'team', resourceId: 'team-resource', expectedResourceRevision: 7 } },
+                output: { success: true, outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'Team summary' } } } },
+            });
+            const native = { agentTargetKey: codexTargetKey, providerConnectionId: null, modelId };
+            await save(native);
+            const second = await summarize();
+            expect(second).toMatchObject({
+                admitted: { modelId, modelSelection: native },
+                output: { success: true, outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'Native summary' } } } },
+            });
+            expect(second.admitted?.teamCredentialModel).toBeUndefined();
+        } finally {
+            await executor.execute('settings.set', { anchor, value: null }, context);
+            await refreshActiveAccountSettingsFromServer({ credentials });
+            setNativeSignIn(true);
+            setTeamMember(false);
+            writeModels('initial-model');
+            resetAgentModelsProbeCacheForTests();
         }
     });
 

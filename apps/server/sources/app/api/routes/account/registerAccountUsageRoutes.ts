@@ -18,10 +18,11 @@ import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentic
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { copyUsageBatchProjectionTiming, startUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
 import { Readable } from 'node:stream';
-import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery,
-    readUsageContributionEncoding, readUsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
+import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery,
+    projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageCost';
 import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
-    USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+    readUsageAnalyticsBatchContributionDelivery,
+    USAGE_ANALYTICS_BATCH_TIMEOUT_MS, USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
@@ -52,7 +53,7 @@ async function ensureReadableSessionIds(tx: Tx, accountId: string, sessionIds: r
     authentication: SessionAccessAuthentication): Promise<boolean> {
     const requested = [...new Set(sessionIds)];
     const readable = await readCurrentSessionIdsInTx(tx, { accountId, sessionIds: requested, authentication });
-    return readable.size === requested.length;
+    return requested.every(id => readable.has(id));
 }
 
 export function registerAccountUsageRoutes(app: Fastify): void {
@@ -194,11 +195,23 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         const retainedCatalog = (catalog: UsageAnalyticsQueryBatchResponse['priceCatalog']) =>
             catalog !== undefined && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] !== undefined
             && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] === getUsageModelPriceCatalogVersion(catalog);
-        const contributionProjection = readUsageContributionProjection(request.headers.accept);
+        const { projection: contributionProjection, encoding, joinedWork } = readUsageAnalyticsBatchContributionDelivery(request.headers.accept);
 
+        const stream = request.headers.accept?.includes('application/x-ndjson') === true;
         try {
-            if (request.headers.accept?.includes('application/x-ndjson')) {
-                const running = admitted.length ? startUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed) : undefined;
+            const disconnected = new AbortController();
+            const abort = () => disconnected.abort();
+            const running = admitted.length
+                ? startUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed,
+                    { joinedWork, projection: contributionProjection, stream, timeoutMs: USAGE_ANALYTICS_BATCH_TIMEOUT_MS,
+                        signal: disconnected.signal })
+                : undefined;
+            if (running) {
+                reply.raw.once('close', abort);
+                const detach = () => reply.raw.off('close', abort);
+                void running.result.then(detach, detach);
+            }
+            if (stream) {
                 const slices = running?.slices();
                 // Wait for the first settled slice before committing HTTP headers,
                 // so capture failures still use the existing typed HTTP path.
@@ -208,7 +221,6 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 const catalog = header?.priceCatalog;
                 const retained = retainedCatalog(catalog);
                 const deliveredCatalog = retained ? undefined : catalog;
-                const encoding = readUsageContributionEncoding(request.headers.accept);
                 const projectResult = prepareUsageAnalyticsBatchResultDelivery(request.body);
                 const admittedQueries = new Set(admitted);
                 const chunks = (async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse> {
@@ -234,7 +246,6 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 return reply.header('Server-Timing', timing.header({ streaming: true }))
                     .type(retained ? `application/x-ndjson; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/x-ndjson').send(Readable.from(lines));
             }
-            const running = admitted.length ? startUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed) : undefined;
             const value = await running?.result;
             if (running) copyUsageBatchProjectionTiming(running.timing, timing);
             if (reply.raw.destroyed) { reply.hijack(); return; }
@@ -275,7 +286,9 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        const outcome = await ingestUsageEvent(request.userId, request.body, app.machineDaemonPresence && { io: app.machineDaemonPresence });
+        const isReaderClosed = () => reply.raw.destroyed;
+        const outcome = await ingestUsageEvent(request.userId, request.body, app.machineDaemonPresence && { io: app.machineDaemonPresence }, isReaderClosed);
+        if (isReaderClosed()) { reply.hijack(); return; }
         return reply.code(outcome.status).send(outcome.body);
     });
 

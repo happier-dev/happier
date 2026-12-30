@@ -18,6 +18,8 @@ import { t } from '@/text';
 import type { createDeploymentActions } from './deploymentActions';
 import { useDeploymentPress } from './deploymentActionOutcome';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
@@ -32,6 +34,7 @@ const SHEET_DEMAND = { mounted: true, visible: true, focused: true } as const;
 
 export type DeploymentPromotionSheetInput = Readonly<{
   controller: DeploymentReadControllerV1;
+  lifetime?: ServerAccountScopeLifetime | null;
   serverId: string;
   sourceEnvironmentId: string;
   sourceDeploymentId: string;
@@ -120,14 +123,16 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
     activeReview.current = operation;
     setArtifact(choice);
     void press.press(() => props.promote({ environmentId: destination, sourceEnvironmentId: props.sourceEnvironmentId,
-      sourceDeploymentId: props.sourceDeploymentId, artifact: choice }, { signal: operation.signal }), { signal: operation.signal });
+      sourceDeploymentId: props.sourceDeploymentId, artifact: choice }, { signal: operation.signal }), { signal: operation.signal, controlKey: destination });
   };
   const target = props.target;
   const ownServer = target.kind === 'ownServer';
-  const exactImageUnavailable = ownServer && artifact === 'image' && press.outcome?.kind === 'refused'
-    && press.outcome.code === 'rollback_image_unavailable';
+  const isSelectedPress = destination !== null && press.isLastPress(destination);
+  const outcome = isSelectedPress ? press.outcome : null;
+  const exactImageUnavailable = ownServer && artifact === 'image' && outcome?.kind === 'refused'
+    && outcome.code === 'rollback_image_unavailable';
   // Once the images can't arrive, the main button rebuilds; the explanation stays while that request runs.
-  const offerRebuild = exactImageUnavailable || (ownServer && artifact === 'rebuild' && press.running);
+  const offerRebuild = exactImageUnavailable || (ownServer && artifact === 'rebuild' && isSelectedPress && press.running);
   const confirm = () => request(offerRebuild ? 'rebuild' : 'image');
   // What the promotion carries is one sentence of the lead, not a bordered row without a control (R13 leftover).
   const effect = ownServer ? t('projects.deployments.promotion.imageBody') : target.consequence ?? null;
@@ -155,7 +160,7 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
           controller={props.controller} environmentId={props.sourceEnvironmentId} deploymentId={props.sourceDeploymentId} demand={SHEET_DEMAND}
           onOpenAddress={(url) => { void requestOpenExternalUrl(url, { serverId: props.serverId, expectedAccountId: props.controller.scope.accountId }); }} />
           : null}
-        <DeploymentEnvironmentChooser controller={props.controller} testID="project-deployments.promote.destination"
+        <DeploymentEnvironmentChooser controller={props.controller} lifetime={props.lifetime} testID="project-deployments.promote.destination"
           title={t('projects.deployments.promotion.destination')} eligible={isDestination}
           selectedId={destination} onSelect={selectDestination} disabled={busy}
           loadFailedTitle={t('projects.deployments.promotion.loadFailed')}
@@ -180,10 +185,10 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
           : null}
         {offerRebuild ? <SurfaceStateCard testID="project-deployments.promote.rebuild" size="line" kind="error"
           title={t('projects.deployments.receipt.rebuildTitle')} reason={t('projects.deployments.receipt.rebuildBody')} />
-          : press.outcome?.kind === 'refused'
+          : outcome?.kind === 'refused'
             ? <DeployOutcomeBanner controller={press.banner} machine={null} copy="promote" placement="inline" />
             : null}
-        {press.outcome?.kind === 'started' ? <SurfaceStateCard size="line" kind="empty"
+        {outcome?.kind === 'started' ? <SurfaceStateCard size="line" kind="empty"
           title={t('projects.deployments.deployStartedTitle')} reason={t('projects.deployments.deployStartedBody')} /> : null}
         {setChrome ? null : footer}
       </View>

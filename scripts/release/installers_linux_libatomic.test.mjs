@@ -33,7 +33,8 @@ function installOnMinimalServer(uid) {
   script(join(bin, 'uname'), '[[ "${1:-}" == "-m" ]] && echo x86_64 || echo Linux');
   script(join(bin, 'minisign'), 'exit 0');
   script(join(bin, 'id'), `echo ${uid}`);
-  script(join(bin, 'ldd'), `[[ -f '${library}' ]] && echo 'libatomic.so.1 => /lib/libatomic.so.1' || echo 'libatomic.so.1 => not found'`);
+  // The loader goes on listing libraries after the missing one.
+  script(join(bin, 'ldd'), `[[ -f '${library}' ]] && echo 'libatomic.so.1 => /lib/libatomic.so.1' || echo 'libatomic.so.1 => not found'\nsleep 0.1\necho 'libc.so.6 => /lib/libc.so.6'`);
   script(join(bin, 'apt-get'), `if [[ "$*" == "install -y libatomic1" ]]; then touch '${library}'; fi`);
   const result = spawnSync('bash', [join(repoRoot, 'scripts/release/installers/install.sh')], {
     encoding: 'utf8',

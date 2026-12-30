@@ -1,27 +1,25 @@
-import type { WorkBoardIntentV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { findLast } from '@/utils/findLast';
 
-import type { WorkBoardSaveFailure, WorkBoardSaveState } from './workBoardSaveQueue';
+import { canRetryWorkBoardSaveFailure, workBoardIntentBoardId, type WorkBoardSaveFailure, type WorkBoardSaveState } from './workBoardSaveQueue';
 
-function intentBoardId(intent: WorkBoardIntentV1): string {
-    return intent.kind === 'create' ? intent.board.id : intent.boardId;
+function resolveSaveFailure(state: WorkBoardSaveState, matches: (failure: WorkBoardSaveFailure) => boolean): WorkBoardSaveFailure | null {
+    return findLast(state.failures, failure => matches(failure) && canRetryWorkBoardSaveFailure(failure))
+        ?? findLast(state.failures, matches)
+        ?? null;
 }
 
-/**
- * The refused save that belongs on this board's page: the queue holds one failure for the whole Home,
- * and it shows only where its edit was aimed — a refused create included, so a board that was never
- * made says why instead of reading as gone.
- */
-export function resolveBoardSaveFailure(state: WorkBoardSaveState, boardId: string): WorkBoardSaveFailure | null {
-    const failure = state.failure;
-    return failure && intentBoardId(failure.intent) === boardId ? failure : null;
+/** A Board's own failure is shown on its page, including a refused create. */
+export function resolveBoardSaveFailure(
+    state: WorkBoardSaveState,
+    boardId: string,
+    intentKind?: WorkBoardSaveFailure['intent']['kind'],
+): WorkBoardSaveFailure | null {
+    return resolveSaveFailure(state, failure =>
+        (intentKind === undefined || failure.intent.kind === intentKind) && workBoardIntentBoardId(failure.intent) === boardId,
+    );
 }
 
-/**
- * The refused save the Boards collection says: every failure except the one the open board already
- * shows. A refused delete lands here — the person was sent back to the collection, and the board,
- * still acknowledged, is listed again.
- */
+/** The collection shows a failure from the Boards whose page is not open, including a refused delete. */
 export function resolveCollectionSaveFailure(state: WorkBoardSaveState, openBoardId: string | null): WorkBoardSaveFailure | null {
-    const failure = state.failure;
-    return failure && intentBoardId(failure.intent) !== openBoardId ? failure : null;
+    return resolveSaveFailure(state, failure => workBoardIntentBoardId(failure.intent) !== openBoardId);
 }

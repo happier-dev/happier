@@ -1,55 +1,56 @@
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
-import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { createAccountServiceTransportFetch } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 
-import { createCliAccountServiceSessionOwner } from './cliAccountServiceSession';
+import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
+import {
+  createCliAccountServiceSessionOwner,
+  matchesCliAccountServiceAuthority,
+  type CliAccountServiceSelectionAuthority,
+} from './cliAccountServiceSession';
 
 export type CliSelectedAccountServicePresentation = Readonly<{
-  displayName: string;
-  endpoint: string;
-  serverIdentityId: string;
+  displayName: string | null;
+  selection: CliAccountServiceSelectionAuthority;
+  refusal?: HomeClientCertificateUnavailableError;
 }>;
 
-/** Read-only presentation for a selected service whose current identity and role are verified. */
+/** Returns the saved selection and a display name only when its current identity and role verify. */
 export async function resolveCliSelectedAccountServicePresentation(input: Readonly<{
   signal?: AbortSignal;
   timeoutMs?: number;
 }> = {}): Promise<CliSelectedAccountServicePresentation | null> {
+  let selection: CliAccountServiceSelectionAuthority | null = null;
   try {
     const session = createCliAccountServiceSessionOwner({
       happyHomeDir: resolveHappyHomeDirFromEnvironment(process.env),
     });
-    const selection = await session.readSelection();
+    selection = await session.readSelection();
     if (!selection) return null;
-    const snapshot = await fetchServerFeaturesSnapshot({
+    const snapshot = await fetchExactCliAccountServiceFeatures({
       serverUrl: selection.endpoint,
-      fetchImpl: createAccountServiceTransportFetch(),
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     });
-    if (snapshot.status !== 'ready') return null;
-    const identity = normalizeServerIdentityIdCapability(
-      snapshot.features.capabilities.serverIdentity.serverIdentityId,
-    );
-    const canonicalServerUrl = snapshot.features.capabilities.server.canonicalServerUrl?.replace(/\/+$/u, '');
-    const directory = AccountDirectoryCapabilitiesSchema.safeParse(
-      snapshot.features.capabilities.accountDirectory,
-    );
-    const displayName = snapshot.features.accountServicePresentation?.displayName.trim();
-    if (
-      identity !== selection.serverIdentityId
-      || canonicalServerUrl !== selection.canonicalServerUrl
-      || !directory.success
-      || !directory.data.homeDirectory
-      || !displayName
-    ) {
-      return null;
+    if (snapshot.status !== 'ready') return { selection, displayName: null };
+    const { accountDirectory, server, serverIdentity } = snapshot.features.capabilities;
+    const directory = AccountDirectoryCapabilitiesSchema.safeParse(accountDirectory);
+    if (!directory.success || !directory.data.homeDirectory || !matchesCliAccountServiceAuthority(selection, {
+      endpoint: selection.endpoint,
+      serverIdentityId: serverIdentity.serverIdentityId,
+      canonicalServerUrl: server.canonicalServerUrl,
+    })) {
+      return { selection, displayName: null };
     }
-    return { displayName, endpoint: selection.endpoint, serverIdentityId: identity };
-  } catch {
-    return null;
+    const displayName = snapshot.features.accountServicePresentation?.displayName.trim() || new URL(selection.endpoint).hostname;
+    return { displayName, selection };
+  } catch (error) {
+    if (!selection) return null;
+    return {
+      selection,
+      displayName: null,
+      ...(error instanceof HomeClientCertificateUnavailableError ? { refusal: error } : {}),
+    };
   }
 }

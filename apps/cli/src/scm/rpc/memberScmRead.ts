@@ -193,6 +193,12 @@ export async function executeMemberScmRead(
         });
       } finally { cleanup?.(); }
     }
+    // These requests name a repository at its hosting service, not a folder. This process has no
+    // daemon plugin runtime to ask, so they read the hosting providers it was started with.
+    const readsHostingRepository = effect.method === RPC_METHODS.SCM_HOSTING_REPOSITORY_GET
+      || effect.method === RPC_METHODS.SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS;
+    const hostingProviderRegistry = readsHostingRepository
+      ? await registry.hostingProviderServices.resolveScmHostingProviderRegistry({ signal }) : undefined;
     const { registerScmHandlers } = await import('@/rpc/handlers/scm');
     const handlers = new Map<string, RpcHandler>();
     registerScmHandlers(
@@ -204,6 +210,7 @@ export async function executeMemberScmRead(
       folder.cwd,
       {
         registry: registry.registry,
+        ...(hostingProviderRegistry ? { hostingProviderRegistry } : {}),
         accessPolicy: { kind: 'restrictedRoots', roots: [folder.cwd] },
         admittedLocalRepositoryOperation: true,
         ...(services?.removeScmWorktree ? { admittedRemoveWorktree: (input: Parameters<MemberScmRemovalService>[0]) =>
@@ -213,6 +220,7 @@ export async function executeMemberScmRead(
     const handler = handlers.get(effect.method);
     if (!handler) throw unavailable('machine_manage_required');
     const context: RpcHandlerContext = { signal };
+    if (readsHostingRepository) return await handler(effect.input, context);
     const rawCwd: unknown = effect.input && typeof effect.input === 'object' ? Reflect.get(effect.input, 'cwd') : undefined;
     return await handler(effect.input && typeof effect.input === 'object' && (rawCwd === undefined || typeof rawCwd === 'string')
       ? { ...effect.input, cwd: resolvePath(root, expandHomeDirPath(rawCwd || root)) } : effect.input, context);

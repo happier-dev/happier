@@ -1,6 +1,6 @@
 ---
 title: FX (experimental)
-description: Install FX and use its ACP sessions, models, modes, MCP tools, resume, execution runs, and interactive terminal in Happier.
+description: Install FX and use its ACP sessions, models, modes, MCP tools, resume, and execution runs in Happier.
 ---
 
 Happier runs the locally installed FX CLI through `fx acp` for managed sessions
@@ -10,7 +10,8 @@ the version installed on your Agent machine.
 ## Requirements
 
 Happier needs FX 0.0.17 or newer; `fx upgrade` updates an older one, which
-otherwise stops at the start with an error about `--permission-mode`.
+otherwise stops at the start: with a Provider's model the Session says that the Agent CLI is too old,
+with FX's own sign-in the error is about `--permission-mode`.
 
 Install FX with its vendor installer, ensure `fx` is on `PATH`, then sign in:
 
@@ -95,12 +96,6 @@ Session. Connections that need their own public headers aren't supported.
 A running or stopped Session can change to another Provider connection. After the
 first message, it can't go from a Provider connection back to FX's own sign-in, so
 Happier refuses that choice. Start a new Session for it.
-
-## Interactive terminal
-
-The terminal action launches ordinary `fx` through Happier's existing terminal
-host. It is an auxiliary interactive surface; it does not create a second
-Happier session runtime or promise that terminal and ACP session IDs match.
 
 ## External sessions
 

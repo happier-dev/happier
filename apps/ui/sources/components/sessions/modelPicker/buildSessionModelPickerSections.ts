@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import {
     teamCredentialRecoveryLabel,
+    resourceSharerLabel,
     teamCredentialRecoveryPresentation,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { buildTeamCredentialModelPickerSections, namesOwnRecovery, createTeamCredentialModelEligibility, teamCredentialDeliveryLabel, presentTeamCredentialPickerName, teamCredentialUnavailableReason } from './buildTeamCredentialModelPickerSections';
@@ -71,6 +72,22 @@ export function findSessionModelProjectionRow(
     return null;
 }
 
+/** The base row carries the display and control facts for a declared Anthropic variant. */
+export function findProviderExtendedContextModelRow(
+    groups: readonly SessionModelProjectionGroup[],
+    selection: SessionModelPickerValue,
+) {
+    if (!selection || 'source' in selection || selection.providerConnectionId === null) return null;
+    return groups.find(group => group.connectionId === selection.providerConnectionId)?.rows.find(row => {
+        const { descriptor, compatibility, ref, catalog, visibility } = row;
+        return descriptor.extendedContextModelId !== undefined
+            && (selection.modelId === descriptor.id || selection.modelId === descriptor.extendedContextModelId)
+            && 'selectedProtocol' in compatibility.result && compatibility.result.selectedProtocol === 'anthropic'
+            && !catalog.selectionRecovery && (visibility === 'visible' || visibility === 'hidden_current_selection')
+            && sessionModelSelectionKey(ref) === sessionModelSelectionKey({ ...selection, modelId: descriptor.id });
+    }) ?? null;
+}
+
 /** One configured vendor slot a Gateway model is served through; display facts, never credential authority. */
 export type SessionModelGatewaySlot = NonNullable<SessionModelProjectionGroup['rows'][number]['gatewaySlots']>[number];
 
@@ -109,6 +126,8 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
     /** Recovery can be clickable while the model remains unavailable for selection. */
     availability?: 'available' | 'unavailable';
     unavailableReason?: string | null;
+    /** A row explanation that stays visible when its short reason heads a group. */
+    unavailableDetail?: string;
     /** What the model is chosen for refuses it, so it doesn't come back by itself. */
     refusedHere?: boolean;
     /** What choosing a Team's shared account means, also part of `description`; for lists that word their own rows. */
@@ -119,6 +138,16 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
      */
     standaloneDescription?: string;
 }>;
+export function findConnectedAccountModelPickerOption(
+    options: readonly SessionModelPickerOption[],
+    value: SessionModelPickerOptionValue,
+    binding: QualifiedConnectedAccountPurposeBindingV1,
+): SessionModelPickerOption | undefined {
+    const key = sessionModelSelectionKey(value);
+    return options.find(option => option.connectedAccountGroup && sessionModelSelectionKey(option.value) === key
+        && findSessionModelProjectionRow([option.connectedAccountGroup], key, binding));
+}
+
 export type SessionModelPickerSection = Omit<OptionPickerSection<SessionModelPickerOptionValue>, 'options'> & Readonly<{
     options: ReadonlyArray<SessionModelPickerOption>;
 }>;
@@ -354,6 +383,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
     const providerSections = input.providerGroups.flatMap((group): SessionModelPickerSection[] => {
         const source = { label: sessionModelConnectionTitle(group, input.connectedAccountTitle), native: false };
         const entries = group.rows.flatMap((row): { row: typeof row; option: SessionModelPickerOption }[] => {
+            if (row.catalog.selectionRecovery) return [];
             if (!sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref)) return [];
             const hiddenCurrentSelection = row.visibility === 'hidden_current_selection';
             if (row.visibility !== 'visible' && !hiddenCurrentSelection) return [];
@@ -387,6 +417,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 availability: presentation.selectionDisabled ? 'unavailable' : 'available',
                 unavailableReason: presentation.selectionDisabled
                     ? presentation.primaryStatus?.label ?? t('agentInput.model.unavailable') : null,
+                ...(presentation.compatibilityDetail ? { unavailableDetail: presentation.compatibilityDetail } : {}),
                 accessibilityLabel: `${source.label}, ${presentation.label}`,
             } }];
         });
@@ -443,6 +474,10 @@ export function buildSessionModelPickerSections(input: Readonly<{
             && sessionModelSelectionKey(input.currentSelectionRecovery.ref) === sessionModelSelectionKey(selectedValue)
             ? input.currentSelectionRecovery
             : null;
+        const retainedProviderSelection = input.providerGroups.find(group => group.rows.some(row =>
+            row.catalog.selectionRecovery && sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(selectedValue),
+        ))?.rows.find(row => row.catalog.selectionRecovery
+            && sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(selectedValue));
         const teamResource = isTeamCredentialProviderModelPickerValue(selectedValue)
             ? input.teamCredentialResources?.find((resource) => (
                 resource.id === selectedValue.resourceId
@@ -455,12 +490,14 @@ export function buildSessionModelPickerSections(input: Readonly<{
         )) ?? null;
         const retainedTeamModelEligible = teamModelEligible(teamModel);
         const label = recovery?.displaySnapshot?.modelName
+            ?? retainedProviderSelection?.descriptor.name
             ?? teamModel?.descriptor.name
             ?? selectedValue.modelId;
-        const teamName = teamResource
+        const teamName = teamResource?.teamId != null
             ? input.teamNameById?.[teamResource.teamId] ?? t('teams.title')
             : null;
-        const homeName = teamResource ? input.homeNameByTeamId?.[teamResource.teamId] : null;
+        const homeName = teamResource?.teamId != null ? input.homeNameByTeamId?.[teamResource.teamId] : null;
+        const sharer = teamResource ? resourceSharerLabel(teamResource) : null;
         const teamDelivery = isTeamCredentialProviderModelPickerValue(selectedValue) && selectedValue.deliveryMode !== 'brokered'
             ? teamCredentialDeliveryLabel(selectedValue.deliveryMode)
             : null;
@@ -483,11 +520,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 label,
             ].filter((value): value is string => Boolean(value)).join(', ')
             : teamResource
-                ? [teamName, homeName, presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), label, teamDelivery, teamUnavailableReason, teamRecovery]
+                ? [teamName, homeName, presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), sharer, label, teamDelivery, teamUnavailableReason, teamRecovery]
                     .filter((value): value is string => Boolean(value)).join(', ')
                 : undefined;
         const teamDescription = teamResource
-            ? [presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), teamName, homeName, teamDelivery, teamUnavailableReason, teamRecovery]
+            ? [presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), teamName, homeName, sharer, teamDelivery, teamUnavailableReason, teamRecovery]
                 .filter((value): value is string => Boolean(value)).join(' · ')
             : null;
         sections.unshift({
@@ -501,10 +538,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
                     ? t(presentProviderError(recovery.error).descriptionKey)
                     : isTeamCredentialProviderModelPickerValue(selectedValue)
                         ? teamDescription ?? t('teams.credentials.detail.notFound')
-                        : !isSessionModelRefSourceBound(selectedValue)
+                        : retainedProviderSelection || !isSessionModelRefSourceBound(selectedValue)
                             ? t('common.unavailable')
                             : t('settingsProviders.detail.deletedDescription'),
                 ...(accessibilityLabel ? { accessibilityLabel } : {}),
+                ...(teamName && sharer ? { source: { label: `${teamName} · ${sharer}`, native: false, inDescription: true } } : {}),
                 disabled: !(teamResource && retainedTeamModelEligible && input.onRecoverTeamCredentialResource),
                 availability: 'unavailable',
                 unavailableReason: recovery ? t(presentProviderError(recovery.error).titleKey)
@@ -536,6 +574,8 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     declarationContext: ProviderDeclarationContext;
     nativeModels: readonly SessionNativeModelOption[];
     providerGroups: readonly SessionModelProjectionGroup[];
+    /** The Agent has not listed its models yet, so a chosen one missing from them is not unavailable. */
+    nativeCatalogPending?: boolean;
     hiddenNativeModelKeys: ReadonlySet<string>;
     providerProjectionAuthoritative: boolean;
     /** The projection's read failed, rather than not having answered yet. */
@@ -559,9 +599,10 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         return { subtitle: input.fallbackLabel };
     }
 
-    const selectedKey = sessionModelSelectionKey(selected);
     const teamSelection = isTeamCredentialProviderModelPickerValue(selected) ? selected : null;
-    const providerSelection = isTeamCredentialProviderModelPickerValue(selected) ? null : selected;
+    const providerSelection = isTeamCredentialProviderModelPickerValue(selected) ? null
+        : findProviderExtendedContextModelRow(input.providerGroups, selected)?.ref ?? selected;
+    const selectedKey = sessionModelSelectionKey(teamSelection ?? providerSelection);
     const nativeModels = providerSelection && !isSessionModelRefSourceBound(providerSelection)
         ? input.nativeModels.filter((model) => (
             sessionModelSelectionKey(nativeModelRef(input.agentTargetKey, model.value)) === selectedKey
@@ -578,6 +619,7 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         agentTargetKey: input.agentTargetKey,
         declarationContext: input.declarationContext,
         nativeModels,
+        nativeCatalogPending: input.nativeCatalogPending,
         providerGroups,
         hiddenNativeModelKeys: input.hiddenNativeModelKeys,
         providerProjectionAuthoritative: input.providerProjectionAuthoritative,
@@ -598,7 +640,7 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     const selectedOption = selectedSection?.options.find((option) => (
         sessionModelSelectionKey(option.value) === selectedKey
     ));
-    const boundLabel = input.boundProviderModel && sessionModelSelectionKey(input.boundProviderModel.ref) === selectedKey
+    const boundLabel = input.boundProviderModel && sessionModelSelectionKey(input.boundProviderModel.ref) === sessionModelSelectionKey(selected)
         ? input.boundProviderModel.label
         : null;
     if (!selectedSection || !selectedOption) {

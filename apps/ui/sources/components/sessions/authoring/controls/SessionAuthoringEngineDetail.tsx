@@ -87,7 +87,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
             onSelectionChange(selection, clear && values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
                 ? { teamCredentialBindings: replaceProviderModelCredentialBinding(values.teamCredentialBindings,
                     { v: 1, slot: { kind: 'provider_model' }, resourceId: null }) }
-                : selectedTeam ? { modelSelection: null } : undefined);
+                : selectedTeam && !clear ? { modelSelection: values.modelSelection ?? null } : undefined);
         },
     });
 }

@@ -1,0 +1,86 @@
+import { DeploymentVersionServingV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { copyPublishedDeploymentPageFiles, type DeploymentWriteEffect } from './deploymentPagePublication';
+import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { prismaRuntime } from '@/storage/prisma';
+import { cancelHostedDeploymentVersionCloseInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
+
+export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
+    sourceEnvironmentId: string; environmentId: string; actorAccountId: string; preview: boolean; now: Date;
+    pageFiles: DeploymentWriteEffect<Map<string, string>>;
+}>): Promise<boolean> {
+    const { sourceEnvironmentId, environmentId, actorAccountId, preview, now, pageFiles } = input;
+    const source = await tx.deploymentVersion.findMany({ where: { environmentId: sourceEnvironmentId } });
+    const selected = source.flatMap(row => {
+        const parsed = DeploymentVersionServingV1Schema.safeParse(row.serving);
+        if (!parsed.success && (preview || row.serving !== null)) return [];
+        const serving = parsed.success ? { ...parsed.data, test: null, allowedOrigins: [],
+            ...(preview ? { rules: [], versions: parsed.data.versions.filter(version =>
+                version.id === parsed.data.originalVersionId) } : {}) } : undefined;
+        return [{ row, serving }];
+    });
+    const addresses = [...new Set(selected.flatMap(({ serving }) => serving?.versions.flatMap(({ value }) =>
+        value.kind === 'page' ? [value.address] : []) ?? []))].sort();
+    const copied = addresses.length ? pageFiles.read(JSON.stringify([sourceEnvironmentId, environmentId, addresses]),
+        () => copyPublishedDeploymentPageFiles(sourceEnvironmentId, environmentId, addresses)) : undefined;
+    for (const { row, serving } of selected) {
+        if (serving && copied) {
+            serving.versions = serving.versions.map(version => {
+                if (version.value.kind !== 'page') return version;
+                const address = copied.get(version.value.address);
+                return address ? { ...version, value: { ...version.value, address } } : version;
+            });
+        }
+        await tx.deploymentVersion.create({ data: {
+            environmentId, key: row.key, serving, createdByAccountId: actorAccountId,
+            ...(!preview ? { contentArtifactId: row.contentArtifactId, contentHeaderVersion: row.contentHeaderVersion,
+                contentBodyVersion: row.contentBodyVersion, keptOnPurpose: row.keptOnPurpose } : {}),
+            ...(serving ? { history: { create: { revision: 1, actorAccountId, createdAt: now, kind: 'created' } } } : {}),
+        } });
+    }
+    const pageFilesKeptFromSource = (copied?.size ?? 0) < addresses.length;
+    if (preview || !source.length) return pageFilesKeptFromSource;
+    const groups = await tx.deploymentVersionAudienceGroup.findMany({
+        where: { environmentId: sourceEnvironmentId }, select: { id: true, name: true },
+    });
+    if (groups.length) await tx.deploymentVersionAudienceGroup.createMany({
+        data: groups.map(group => ({ ...group, environmentId })),
+    });
+    return pageFilesKeptFromSource;
+}
+
+export function turnOffDeploymentVersionServing(
+    serving: DeploymentVersionServingV1, nowMs: number, scope: 'tested' | 'all',
+): DeploymentVersionServingV1 {
+    const { test } = serving;
+    const active = test?.state === 'running' || test?.state === 'finished' ? test : null;
+    const rules = serving.rules.map(rule => scope === 'all' || !active || rule.id === active.ruleId
+        ? { ...rule, off: true } : rule);
+    if (!active) return { ...serving, rules };
+    const { enrollmentPaused: _previousPause, ...stopped } = active;
+    return { ...serving, rules, test: { ...stopped, state: 'stopped', endedAtMs: nowMs, keptVersionId: null } };
+}
+
+/** Removing the runtime turns off every audience and ends its running test. */
+export async function endDeploymentVersionsInTx(tx: Tx, environmentId: string, actorAccountId: string, now: Date): Promise<void> {
+    const rows = await tx.deploymentVersion.findMany({
+        where: { environmentId }, select: { id: true, key: true, revision: true, serving: true, countedPlan: true },
+    });
+    for (const row of rows) {
+        const parsed = DeploymentVersionServingV1Schema.safeParse(row.serving);
+        if (!parsed.success) continue;
+        const serving = turnOffDeploymentVersionServing(parsed.data, now.getTime(), 'all');
+        const test = parsed.data.test;
+        if (serving.test === test && parsed.data.rules.every(rule => rule.off)) continue;
+        const revision = row.revision + 1;
+        const write = await tx.deploymentVersion.updateMany({ where: { id: row.id, revision: row.revision },
+            data: { serving, revision, lastAskedOnDay: null, countedPlan: prismaRuntime.DbNull } });
+        if (write.count !== 1) throw new TransactionReplayRequiredError('deployment-version-revision-changed');
+        if (row.countedPlan !== null && test) {
+            await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,
+                allocationRevision: test.allocationRevision });
+        }
+        await tx.deploymentVersionHistory.create({ data: {
+            versionId: row.id, revision, actorAccountId, createdAt: now, kind: 'turnedOff',
+        } });
+    }
+}

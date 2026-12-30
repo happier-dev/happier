@@ -13,6 +13,15 @@ import { createClaudeAgentSdkTurnOperations } from '../../../../packages/plugins
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { CURSOR_PLUGIN } from '@happier-dev/plugins-cursor';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import {
+    createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
+    createNativeSessionClientTestPort, createSessionHostServiceOwners,
+} from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createSessionClientUsageObservationPublisher } from '@/api/session/client/createSessionClientUsageObservationPublisher';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -21,6 +30,151 @@ import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir'
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('runtime usage attribution producer → host → ingest', () => {
+    it('sends Cursor Cloud usage for the finished computer turn after a later turn answers', async () => {
+        const { manifest, activate } = CURSOR_PLUGIN;
+        const plugin = await createPluginTestkit({ manifest, module: { activate } });
+        onTestFinished(() => plugin.dispose());
+        const agent = readAgentCatalogSnapshot({ agentId: 'cursor' }).agentDefinitionsById.get('cursor');
+        const factory = plugin.registration('agents', 'cursor')?.factory;
+        if (!agent || !factory) throw new Error('Missing registered Cursor Agent');
+        const lease = { ...createLease(agent.id), pluginId: manifest.id };
+        const runtime = await factory({ plugin: { id: manifest.id, version: manifest.version },
+            agent: { id: agent.id }, signal: lease.retirementSignal });
+        const descriptor = runtime.sessions?.resolveCloudSourceDescriptor?.({ kind: 'environment',
+            selection: { savedEnvironmentId: 'saved-one' } });
+        if (!descriptor) throw new Error('Missing Cursor Cloud placement');
+
+        const app = fastify();
+        const posted: Array<{ authorization: string | undefined; usage: unknown }> = [];
+        app.post('/v2/usage-events', async request => {
+            posted.push({ authorization: request.headers.authorization, usage: UsageEventIngestRequestSchema.parse(request.body) });
+            return { ok: true };
+        });
+        const serverUrl = 'https://cursor-usage-home.test';
+        const restoreAxios = installAxiosFastifyAdapter({ app, origin: serverUrl });
+        onTestFinished(async () => { restoreAxios(); await app.close(); });
+        const token = 'computer-session-owner';
+        const sessionId = 'computer-cursor-session';
+        const publisher = createSessionClientUsageObservationPublisher({
+            token, transport: { serverId: 'cursor-usage-home', serverUrl,
+                createSessionSocketTransport: () => { throw new Error('No socket in this fixture'); } },
+            getSessionMetadata: () => ({ machineId: 'cursor-computer' }),
+            emitUsageEvent: () => null,
+        });
+
+        const usageRequests: string[] = [];
+        const firstRead = Promise.withResolvers<void>();
+        const releaseFirstRead = Promise.withResolvers<void>();
+        const vendorAgentId = 'bc-00000000-0000-0000-0000-000000000001';
+        const agentPath = '/v1/agents/' + vendorAgentId;
+        const encode = new TextEncoder();
+        const unavailable = createUnavailablePluginServices();
+        const http: typeof unavailable.http = {
+            ...unavailable.http,
+            async request(request) {
+                const url = new URL(request.url);
+                let body: unknown;
+                let status = 200;
+                if (url.pathname === '/v1/environments/saved-one') {
+                    body = { id: 'saved-one', name: 'Named environment' };
+                } else if (request.method === 'POST' && url.pathname === '/v1/agents') {
+                    body = { agent: { id: vendorAgentId }, run: { id: 'run-one', agentId: vendorAgentId, status: 'CREATING' } };
+                } else if (request.method === 'POST' && url.pathname === agentPath + '/runs') {
+                    body = { run: { id: 'run-two', agentId: vendorAgentId, status: 'CREATING' } };
+                } else if (url.pathname === agentPath + '/usage') {
+                    const runId = url.searchParams.get('runId') ?? '';
+                    usageRequests.push(runId);
+                    if (runId === 'run-one') {
+                        firstRead.resolve();
+                        await releaseFirstRead.promise;
+                        body = { runs: [{ id: runId, usage: {
+                            inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10,
+                        } }] };
+                    } else {
+                        status = 503;
+                        body = { error: { message: 'Usage is unavailable' } };
+                    }
+                } else throw new Error('Unexpected Cursor request ' + url.pathname);
+                return { status, finalUrl: request.url, headers: {}, body: encode.encode(JSON.stringify(body)) };
+            },
+            async requestStream(request) {
+                const path = new URL(request.url).pathname;
+                const runId = path === agentPath + '/runs/run-one/stream' ? 'run-one' : 'run-two';
+                expect(path).toBe(agentPath + '/runs/' + runId + '/stream');
+                async function* chunks() {
+                    yield encode.encode('event: result\ndata: ' + JSON.stringify({
+                        runId, status: 'FINISHED', text: 'answer for ' + runId,
+                    }) + '\n\n');
+                }
+                return { status: 200, finalUrl: request.url, headers: { 'content-type': 'text/event-stream' },
+                    chunks: chunks(), async dispose() {} };
+            },
+        };
+        const directory = '/tmp/computer-cursor-usage';
+        const binding = buildPluginSessionBindingInput({
+            credentials: { token, encryption: null }, directory, startedBy: 'terminal',
+            backendTarget: { kind: 'backend', backendId: agent.id },
+        });
+        const { backend } = createExternalContributionFixtures(agent.id);
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            runtime, lease, agent, backend: { ...backend, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' } },
+            sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1: descriptor } },
+            createSessionHostServiceOwners,
+            createInvocationServices: async () => ({ ...unavailable, http,
+                connectedAccounts: { ...unavailable.connectedAccounts, getBinding: async () => null,
+                    materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Basic fixture' } }) },
+                logger: { ...unavailable.logger, warn() {} },
+            }),
+        });
+        const started = await plan.config.createSessionRuntime({
+            directory, metadata: { runtimeDescriptorV1: descriptor }, machineId: 'cursor-computer',
+            session: createNativeSessionClientTestPort(sessionId, {
+                publishUsageObservation: (input: Omit<Parameters<typeof publisher.publish>[0], 'sessionId'>) =>
+                    publisher.publish({ sessionId, ...input }),
+            }),
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+        } as never);
+        const terminal: Array<{ kind: string; turnId: string | undefined }> = [];
+        const unsubscribe = started.operations.subscribeRuntimeEvents(event => {
+            if ('kind' in event && (event.kind === 'turn-complete' || event.kind === 'turn-failed')) {
+                terminal.push({ kind: event.kind, turnId: event.turnId });
+            }
+        });
+        let firstFinished = false;
+        const firstDelivery = started.operations.sendTurnPrompt('first prompt', { localId: 'input-one', turnId: 'turn-one' })
+            .then(() => { firstFinished = true; });
+        try {
+            await Promise.race([firstRead.promise, firstDelivery.then(() => {
+                if (usageRequests.length === 0) throw new Error('The computer did not request Cursor run usage');
+            })]);
+            expect(usageRequests).toEqual(['run-one']);
+            expect(posted).toHaveLength(0);
+            const deliveryFinishedBeforeUsage = await vi.waitFor(() => expect(firstFinished).toBe(true))
+                .then(() => true, () => false);
+            if (!deliveryFinishedBeforeUsage) releaseFirstRead.resolve();
+            await firstDelivery;
+            await started.operations.sendTurnPrompt('second prompt', { localId: 'input-two', turnId: 'turn-two' });
+            await vi.waitFor(() => expect(usageRequests).toEqual(['run-one', 'run-two']));
+            expect(terminal).toEqual([
+                { kind: 'turn-complete', turnId: 'turn-one' }, { kind: 'turn-complete', turnId: 'turn-two' },
+            ]);
+            if (deliveryFinishedBeforeUsage) expect(posted).toHaveLength(0);
+            releaseFirstRead.resolve();
+            await vi.waitFor(() => expect(posted).toMatchObject([{
+                authorization: 'Bearer ' + token,
+                usage: { sessionId, turnId: 'turn-one', machineId: 'cursor-computer', scope: 'turn_delta',
+                    tokens: { input: 7, output: 3, total: 10 } },
+            }]));
+            expect(deliveryFinishedBeforeUsage, 'Turn delivery finished before the vendor usage response').toBe(true);
+        } finally {
+            releaseFirstRead.resolve();
+            await firstDelivery.catch(() => undefined);
+            unsubscribe();
+            await started.operations.resetOrDisposeRuntime('session_closed');
+        }
+    });
+
     it('retains the terminal foreground turn without assigning its unbound sidechain to that turn', async () => {
         await withTempDir('terminal-usage-attribution-', async directory => {
             const transcriptPath = join(directory, 'native.jsonl');

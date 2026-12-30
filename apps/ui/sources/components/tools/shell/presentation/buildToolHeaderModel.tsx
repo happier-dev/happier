@@ -61,11 +61,8 @@ export function buildToolHeaderModel(input: {
     const normalizedToolName = headerText.normalizedToolName;
     const knownTool = knownTools[normalizedToolName as keyof typeof knownTools] as any;
 
-    const hasSpecificView = !!getToolViewComponent(normalizedToolName);
-    const isUnknownTool =
-        !toolForRendering.name.startsWith('mcp__') &&
-        !knownTool &&
-        !hasSpecificView;
+    const hasSpecificView = getToolViewComponent(normalizedToolName, { includeUnknownFallback: false }) !== null;
+    const isUnknownTool = !knownTool && !hasSpecificView;
 
     const isWaitingForPermission =
         toolForRendering.permission?.status === 'pending' &&

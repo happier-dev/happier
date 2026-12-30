@@ -3,18 +3,26 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
 import type { GoalActionCapabilities } from './goalActionVisibility';
 import { SessionGoalControlContent } from './SessionGoalControlContent';
 import type { SessionGoalContinuationContext } from './sessionGoalContinuation';
 import { useSessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
+import { useSessionGoalStanding } from './useSessionGoalStanding';
+import { useSessionGoalStart } from './useSessionGoalStart';
+import type { SessionGoalConditionDraft } from './SessionGoalConditions';
+import { goalConditionDrafts, goalConditionDraftsReady, readGoalConditionEdit } from './sessionGoalConditionViews';
+import { useSessionGoalConditionLines, useSessionGoalLineChanges } from './useSessionGoalConditionLines';
 import {
     GOAL_CONFIRMATION_TIMEOUT_MS,
     IDLE_GOAL_CONFIRMATION,
@@ -50,6 +58,7 @@ export type { SessionWorkStateGoalOperationResult, SessionWorkStateGoalSetReques
 export function useSessionWorkStateGoalController(params: Readonly<{
     open: boolean;
     snapshot: SessionWorkStateSnapshot | null;
+    session?: SessionAddress | undefined;
     editableGoal: boolean;
     /**
      * Provider capability profile for the set-first-goal form (no goal item yet). Restricts the
@@ -78,7 +87,10 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     continuation?: SessionGoalContinuationContext | null;
     /** The opening control already names the goal's state (the work-state badge's `namesGoalStatus`). */
     goalStatusShownByAnchor?: boolean;
+    /** Cancel or a dismissal: where the person came from (the + menu, when a row of it opened this). */
     onRequestClose: () => void;
+    /** The work here is done or has moved elsewhere: closes everything it was opened from. */
+    onDone?: () => void;
     onSetGoal?: (request: SessionWorkStateGoalSetRequest, signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
     onClearGoal?: (signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
 }>): Readonly<{ content: React.ReactNode; guardedRequestClose: () => Promise<void>; dirty: boolean }> {
@@ -98,10 +110,43 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     );
     const continuation = params.continuation ?? null;
     const keepGoing = useSessionKeepGoingTrigger({
-        target: continuation ? { sessionId: continuation.sessionId, machineId: continuation.machineId } : null,
+        target: continuation,
         enabled: open && continuation !== null && renderGoalControls && goal !== null,
     });
-    const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
+    const router = useRouter();
+    const continuationServerId = continuation?.accountLifetime?.scope.serverId ?? null;
+    const { standing, othersHere, start } = useSessionGoalStanding({
+        sessionId: continuation?.sessionId ?? '',
+        serverId: continuationServerId,
+        goal,
+        keepGoingAutomationId: keepGoing.attachment?.automationId ?? null,
+        enabled: open && continuation !== null && renderGoalControls,
+    });
+    const viewerAccountId = continuation?.accountLifetime?.scope.accountId;
+    const goalStart = useSessionGoalStart({ standing, start, onStarted: params.onDone ?? params.onRequestClose });
+    // What the person writes belongs to the Goal they were looking at. A change made elsewhere is refused
+    // instead of lost, and never replaces their words.
+    const [edit, setEdit] = React.useState<Readonly<{
+        goal: typeof goal; objective?: string; conditions?: readonly SessionGoalConditionDraft[]; reason?: string;
+    }> | null>(null);
+    const write = (words: Readonly<{ objective: string } | { conditions: readonly SessionGoalConditionDraft[] } | { reason: string }>) =>
+        setEdit(current => ({ ...(current ?? { goal }), ...words }));
+    const resetEdit = React.useCallback(() => setEdit(null), []);
+    React.useEffect(() => {
+        if (open) resetEdit();
+    }, [open, resetEdit]);
+    const draftObjective = edit?.objective ?? goal?.title ?? '';
+    const savedBudget = typeof goal?.tokenBudget === 'number' ? Math.trunc(goal.tokenBudget) : null;
+    const [budgetEnabled, setBudgetEnabled] = React.useState(savedBudget !== null);
+    const [draftBudget, setDraftBudget] = React.useState(savedBudget === null ? '' : String(savedBudget));
+    const resetBudget = React.useCallback(() => {
+        setBudgetEnabled(savedBudget !== null);
+        setDraftBudget(savedBudget === null ? '' : String(savedBudget));
+    }, [savedBudget]);
+    React.useEffect(() => {
+        if (open) resetBudget();
+    }, [open, resetBudget]);
+    const conditionEdit = readGoalConditionEdit(edit?.goal ?? null, edit?.conditions, edit?.reason);
     const [busy, setBusy] = React.useState(false);
     // After an acknowledged set, hold a "setting goal…" pending confirmation keyed by the goal
     // signature at request time, so we can detect when the work-state actually reflects the change.
@@ -110,12 +155,8 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     const [confirmation, setConfirmation] = React.useState(IDLE_GOAL_CONFIRMATION);
     const currentSignature = open ? goalSignature(goal) : '';
 
-    React.useEffect(() => {
-        if (!open) return;
-        setDraftObjective(goal?.title ?? '');
-    }, [goal?.title, open]);
-
     const onRequestClose = params.onRequestClose;
+    const onDone = params.onDone ?? onRequestClose;
     const onSetGoal = params.onSetGoal;
     const onClearGoal = params.onClearGoal;
     // A dismissed surface no longer owns completion UI for its outstanding request. The RPC may
@@ -134,13 +175,16 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         };
     }, [open]);
 
-    const closeGoalControl = React.useCallback(() => {
+    const releaseGoalControl = React.useCallback(() => {
         mutationLifetimeRef.current.active = false;
         mutationLifetimeRef.current.cancellation.abort();
         setBusy(false);
         setConfirmation(IDLE_GOAL_CONFIRMATION);
-        onRequestClose();
-    }, [onRequestClose]);
+    }, []);
+    const closeGoalControl = React.useCallback(() => {
+        releaseGoalControl();
+        onDone();
+    }, [onDone, releaseGoalControl]);
 
     // Confirmation: once the work-state signature moves off the captured baseline, the mutation has
     // been observed natively — close the popover and drop the pending state.
@@ -162,12 +206,20 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         return () => clearTimeout(timer);
     }, [confirmation]);
 
+    const conditionLines = useSessionGoalConditionLines({
+        goal: renderGoalControls ? goal : null, serverId: continuationServerId, viewerAccountId, onOpening: closeGoalControl,
+    });
+    const lineChanges = useSessionGoalLineChanges({ goal, active: open, onSetGoal });
     const pending = confirmation.phase === 'pending';
     const confirmationSlow = pending && confirmation.slow;
-    const mutating = busy || pending;
+    const mutating = busy || pending || lineChanges.busy;
     // While a mutation is in flight or pending confirmation the draft is committed; do not treat it
     // as unsaved work for the dirty-close guard.
-    const dirty = open && !mutating && draftObjective.trim() !== (goal?.title ?? '').trim();
+    const trimmedBudget = draftBudget.trim();
+    const budgetChanged = savedBudget !== (budgetEnabled && trimmedBudget ? Number(trimmedBudget) : null);
+    const unsaved = draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || conditionEdit.change !== null
+        || (edit?.conditions !== undefined && !goalConditionDraftsReady(edit.conditions));
+    const dirty = open && !mutating && unsaved;
 
     const guardedRequestClose = React.useCallback(async () => {
         const lifetime = mutationLifetimeRef.current;
@@ -179,8 +231,10 @@ export function useSessionWorkStateGoalController(params: Readonly<{
             );
             if (!discard) return;
         }
-        if (lifetime.active) closeGoalControl();
-    }, [closeGoalControl, dirty]);
+        if (!lifetime.active) return;
+        releaseGoalControl();
+        onRequestClose();
+    }, [dirty, onRequestClose, releaseGoalControl]);
 
     const runGoalMutation = React.useCallback(async (request: SessionWorkStateGoalSetRequest) => {
         if (!onSetGoal) return;
@@ -193,6 +247,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
             const result = await onSetGoal(request, lifetime.cancellation.signal);
             if (!lifetime.active) return;
             if (result.ok) {
+                if (result.agentGoalFailure !== undefined) {
+                    Modal.alert(t('goalControl.standing.finishedNotTold'), t('goalControl.standing.finishedNotToldNext'));
+                }
                 if (noOp) {
                     // No native work-state change will arrive (the source dedupes), so do not
                     // strand the popover in "setting goal…" — the request is already satisfied (D-3).
@@ -202,13 +259,14 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     setConfirmation(beginGoalConfirmation(baseline));
                 }
             } else {
-                closeGoalControl();
-                const presentation = resolveSessionGoalFailurePresentation(result);
+                // What the person wrote stays in the open control, to change or to send again.
+                if (!dirty) closeGoalControl();
+                const presentation = resolveSessionGoalFailurePresentation(result, { conditionEdit: request.conditions !== undefined });
                 Modal.alert(presentation.title, presentation.message);
             }
         } catch (error) {
             if (!lifetime.active) return;
-            closeGoalControl();
+            if (!dirty) closeGoalControl();
             const presentation = resolveSessionGoalFailurePresentation({
                 ok: false,
                 error: getErrorMessage(error) || t('session.workState.goal.errorUnknown'),
@@ -217,7 +275,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         } finally {
             if (lifetime.active) setBusy(false);
         }
-    }, [closeGoalControl, goal, onSetGoal]);
+    }, [closeGoalControl, dirty, goal, onSetGoal]);
 
     const clearGoal = React.useCallback(async () => {
         if (!onClearGoal) return;
@@ -285,6 +343,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         taskGroups.active.length > 0
         || taskGroups.pending.length > 0
         || taskGroups.blockedPaused.length > 0
+        || taskGroups.unknown.length > 0
         || taskGroups.done.length > 0
     );
     const mainSections: { key: string; node: React.ReactNode }[] = [];
@@ -296,21 +355,45 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     goal={goal}
                     goalActionCapabilityProfile={params.goalActionCapabilityProfile ?? null}
                     draftObjective={draftObjective}
-                    onDraftObjectiveChange={setDraftObjective}
+                    onDraftObjectiveChange={(objective) => write({ objective })}
+                    unsaved={unsaved}
+                    budgetEnabled={budgetEnabled}
+                    draftBudget={draftBudget}
+                    budgetChanged={budgetChanged}
+                    onBudgetEnabledChange={setBudgetEnabled}
+                    onDraftBudgetChange={setDraftBudget}
+                    onResetBudget={resetBudget}
+                    conditions={{
+                        ...conditionLines,
+                        drafts: edit?.conditions ?? goalConditionDrafts(goal),
+                        onDraftsChange: (conditions) => write({ conditions }),
+                        onReset: resetEdit,
+                        reason: conditionEdit.takesOut.length > 0 ? { names: conditionEdit.takesOut, value: edit?.reason ?? '', onChange: (reason) => write({ reason }) } : null,
+                        ready: conditionEdit.ready,
+                        session: continuation && continuationServerId ? { sessionId: continuation.sessionId, serverId: continuationServerId } : null,
+                        onAnswer: lineChanges.answer,
+                        onLeaveOut: lineChanges.leaveOut,
+                    }}
                     onSave={(budgetDraft) => {
                         const objective = draftObjective.trim();
                         if (!objective) return;
-                        const request: {
-                            objective: string;
-                            status?: 'active';
-                            tokenBudget?: number | null;
-                            resumeInactiveWithInitialGoal: false;
-                        } = { objective, resumeInactiveWithInitialGoal: false };
+                        // The Agent isn't told its Goal again when its sentence stays and only the conditions change.
+                        const request: { -readonly [K in keyof SessionWorkStateGoalSetRequest]: SessionWorkStateGoalSetRequest[K] } = {
+                            ...(conditionEdit.change !== null && goal?.title.trim() === objective ? {} : { objective }),
+                            resumeInactiveWithInitialGoal: false,
+                        };
                         if (goal?.status === 'complete' || goal?.statusReason === 'budgetLimited') {
                             request.status = 'active';
                         }
                         if (budgetDraft.tokenBudgetChanged) {
                             request.tokenBudget = budgetDraft.tokenBudget;
+                        }
+                        if (conditionEdit.change !== null) Object.assign(request, conditionEdit.change);
+                        // With the revision, the owner refuses. A first Goal or a sentence alone carries none.
+                        if (edit && request.expectedRevision === undefined
+                            && (edit.goal?.id !== goal?.id || edit.goal?.title !== goal?.title)) {
+                            Modal.alert(t('session.workState.notChangedTitle'), t('goalControl.conditions.changedMeanwhile'));
+                            return;
                         }
                         void runGoalMutation(request);
                     }}
@@ -321,6 +404,20 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     onCancel={() => { void guardedRequestClose(); }}
                     busy={mutating}
                     statusShownByAnchor={params.goalStatusShownByAnchor === true}
+                    standing={continuation ? {
+                        standing,
+                        othersHere,
+                        starting: goalStart.starting,
+                        error: goalStart.error,
+                        onStart: goalStart.run,
+                        onSetAgain: goal ? () => {
+                            void runGoalMutation({ objective: goal.title, resumeInactiveWithInitialGoal: false });
+                        } : undefined,
+                        onOpenRun: (runId) => {
+                            closeGoalControl();
+                            router.push(createWorkflowRunRoute(runId, continuationServerId) as Href);
+                        },
+                    } : null}
                     continuation={continuation ? {
                         nativeGoalOwner: continuation.nativeGoalOwner,
                         agentLabel: continuation.agentLabel,
@@ -337,12 +434,14 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         mainSections.push({ key: 'workflow', node: params.workflowSection });
     }
     if (hasTasks) {
+        const session = params.session ?? (continuation ? { sessionId: continuation.sessionId, serverId: continuationServerId } : undefined);
         mainSections.push({
             key: 'tasks',
             node: (
                 <SessionTaskListContent
                     snapshot={taskListSnapshot}
                     primaryItemId={taskListSnapshot?.primaryItemId ?? null}
+                    {...(session ? { session } : {})}
                 />
             ),
         });

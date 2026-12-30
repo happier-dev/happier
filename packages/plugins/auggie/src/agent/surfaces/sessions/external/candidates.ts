@@ -1,3 +1,4 @@
+import { relative } from 'node:path';
 import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
@@ -150,6 +151,11 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
             ...(session.parentId ? { thread: { kind: 'subagent', parentRemoteSessionId: session.parentId } } : {}),
           };
         }
+      }
+
+      const listedFile = sources.get(id);
+      if (!request.logFacts && listedFile?.endsWith('.jsonl')) {
+        candidate = { ...candidate, linkData: { journalPath: relative(store.root, listedFile) } };
       }
 
       const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8');

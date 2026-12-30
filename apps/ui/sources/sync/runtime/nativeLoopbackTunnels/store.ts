@@ -70,7 +70,9 @@ export function createLoopbackTunnelStore<
         },
         markSuspended(): void {
             suspended = true;
-            for (const [key, stored] of leasesByKey) leasesByKey.set(key, { ...stored, lease: { ...stored.lease, status: 'degraded' } as Lease });
+            for (const [key, stored] of leasesByKey) {
+                if (stored.lease.status === 'ready') leasesByKey.set(key, { ...stored, lease: { ...stored.lease, status: 'degraded' } as Lease });
+            }
         },
         markForeground(): void { suspended = false; },
         isSuspended(): boolean { return suspended; },

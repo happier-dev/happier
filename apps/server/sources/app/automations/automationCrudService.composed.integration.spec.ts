@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { formatWorkflowDefinitionRefV1 } from "@happier-dev/protocol/workflows/workflowDefinitionRefV1";
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readFileSync } from "node:fs";
@@ -224,6 +226,74 @@ describe("automationCrudService (integration)", () => {
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("refuses to arm hosted Learning before the Account can receive its result", async () => {
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify({
+        v: 1, graceDays: 30, supporter: null,
+        plans: [{ id: 'pro', name: 'Pro', limits: {
+            sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+            pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthGscSyncsPerMonth: 2,
+            growthSocialJobsPerMonth: 2,
+            hostedAnalyticsEventsPerMonth: 3, hostedIngressEventsPerMonth: 3,
+        }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
+        }) });
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee", plan: "pro",
+        } });
+        const workflow = formatWorkflowDefinitionRefV1({ kind: "plugin", contribution: {
+            pluginId: "happier.social", localId: "social-weekly-learning",
+        } });
+        const cloudGrowth = { jobKind: "workflow_template", siteId: null, workflow };
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const executionRecipe = { v: 2, templateVersion: 1, triggerEvidence: null, workflow: {
+            t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                kind: "automation_template_payload", material: { type: "legacy", secret: randomBytes(32) },
+                payload: { workspace: { directory: "/repo" }, executionTarget: { kind: "detached_run" } }, randomBytes,
+            }),
+        } };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": owner.id };
+            const definition = { name: "Weekly Social", assignments: [] };
+            const create = { ...definition, automationId, workflowDefinitionId: workflow, executionRecipe, cloudGrowth,
+                triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                    schedule: { kind: "once", scheduledAt: Date.now() + 60_000 } } }] };
+            const saved = await app.inject({ method: "POST", url: "/v3/automations", headers,
+                payload: { ...create, enabled: false } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const refusedId = randomUUID();
+            const added = await app.inject({ method: "POST", url: "/v3/automations", headers,
+                payload: { ...create, automationId: refusedId, enabled: true,
+                    triggers: [{ ...create.triggers[0], triggerId: randomUUID() }] } });
+            const refusal = { error: "recipient_key_unavailable", reason: "update_required" };
+            expect.soft(added.statusCode).toBe(409);
+            expect.soft(added.json()).toMatchObject(refusal);
+            for (const replaceTarget of [true, false]) {
+                const id = replaceTarget ? randomUUID() : automationId;
+                const scheduleId = replaceTarget ? randomUUID() : triggerId;
+                const disabled = replaceTarget
+                    ? await app.inject({ method: "POST", url: "/v3/automations", headers, payload: {
+                        ...create, automationId: id, enabled: false,
+                        triggers: [{ ...create.triggers[0], triggerId: scheduleId }],
+                    } })
+                    : saved;
+                expect(disabled.statusCode, disabled.body).toBe(200);
+                const current = disabled.json();
+                const payload = { ...definition, description: null, expectedTemplateVersion: current.templateVersion,
+                    enabled: true, removedTriggers: [], triggers: [{ kind: "existing", triggerId: scheduleId,
+                        expectedRevision: current.triggers[0].revision }], ...(replaceTarget ? { cloudGrowth } : {}) };
+                const updated = await app.inject({ method: "PUT", url: `/v3/automations/${id}`, headers, payload });
+                const path = replaceTarget ? "replace Learning target" : "retain Learning target";
+                expect.soft(updated.statusCode, path).toBe(409);
+                expect.soft(updated.json(), path).toMatchObject(refusal);
+            }
+            const stored = await app.inject({ method: "GET", url: `/v3/automations/${automationId}`, headers });
+            expect.soft(stored.json()).toMatchObject({ enabled: false, templateVersion: 1 });
+            expect(await db.automation.count({ where: { id: refusedId } })).toBe(0);
+        });
     });
 
     it.each(["plain", "e2ee"] as const)("migrates retained 0.3 Session selections without restarting their registrations (%s)", async (mode) => {
@@ -1289,7 +1359,7 @@ describe("automationCrudService (integration)", () => {
         await expect(runAutomationNow({
             accountId: account.id,
             automationId: workflow.id,
-        })).rejects.toThrow(/featureDisabled/);
+        })).rejects.toMatchObject({ code: "feature_disabled" });
         await expect(db.automationRun.count({ where: { automationId: workflow.id } })).resolves.toBe(0);
     });
 
@@ -1915,6 +1985,87 @@ describe("automationCrudService (integration)", () => {
         })).rejects.toBeInstanceOf(AutomationDisabledError);
     });
 
+
+    it.each([
+        { kind: "cron", scheduleExpr: "* * * * *", everyMs: null, timezone: "UTC" },
+        { kind: "interval", scheduleExpr: null, everyMs: 60_000, timezone: null },
+    ] as const)("pauses an existing $kind schedule and admits only the first tick after its deadline", async (schedule) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const created = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(), name: "Paused check", enabled: true, executionRecipe: currentRecipe(1),
+                assignments: [{ machineId: await seedExecutionMachine(account.id) }],
+                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
+                    trigger: { kind: "schedule", schedule, enabled: true } }],
+            },
+        });
+        const trigger = created.triggers[0]!;
+        const firstDue = trigger.nextRunAt!.getTime();
+        const deadline = firstDue + 120_000;
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${created.id}/triggers`;
+            const headers = { "x-test-user-id": account.id };
+            const paused = await app.inject({ method: "PATCH", url, headers,
+                payload: { triggerId: trigger.id, expectedRevision: trigger.revision, pausedUntil: deadline } });
+            expect(paused.statusCode, paused.body).toBe(200);
+            const pausedRow = AutomationDefinitionDetailSchema.parse(paused.json());
+            expect(pausedRow.triggers[0]).toMatchObject({ enabled: true, nextRunAt: deadline + 60_000, pausedUntil: deadline });
+
+            const edited = await app.inject({ method: "PATCH", url, headers, payload: {
+                triggerId: trigger.id, expectedRevision: pausedRow.triggers[0]!.revision,
+                trigger: { kind: "schedule", schedule, overlapPolicy: "allow_concurrent" },
+            } });
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(edited.json()).triggers[0]).toMatchObject({
+                enabled: true, nextRunAt: deadline + 60_000, pausedUntil: deadline, overlapPolicy: "allow_concurrent",
+            });
+        });
+        await runAutomationScheduleWorkerPass({ now: new Date(deadline) });
+        await expect(db.automationRun.count({ where: { automationId: created.id } })).resolves.toBe(0);
+        await runAutomationScheduleWorkerPass({ now: new Date(deadline + 60_000) });
+        await expect(db.automationRun.findMany({ where: { automationId: created.id }, select: { causeScheduledFor: true } }))
+            .resolves.toEqual([{ causeScheduledFor: new Date(deadline + 60_000) }]);
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${created.id}`;
+            const headers = { "x-test-user-id": account.id };
+            const stored = await app.inject({ method: "GET", url, headers });
+            const detail = AutomationDefinitionDetailSchema.parse(stored.json());
+            const unused = async (): Promise<never> => { throw new Error("Unexpected Automation operation"); };
+            const owner = createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+                randomBytes, newId: randomUUID, resolveWorkflow: unused, resolveWorkflowTeamIds: unused,
+                automations: {
+                    list: unused, listDetails: unused, reconcile: unused, delete: unused, create: unused,
+                    get: async () => AutomationDefinitionDetailSchema.parse((await app.inject({ method: "GET", url, headers })).json()),
+                    updateSchedulePolicy: async (_id, payload) => {
+                        const response = await app.inject({ method: "PATCH", url: `${url}/triggers`, headers, payload });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                },
+            });
+            const caller = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" }, runtimeAccountId: account.id } as const;
+            const secondDeadline = Date.now() + 180_000;
+            const paused = await owner.update({
+                automationId: created.id, triggerId: trigger.id, expectedRevision: detail.templateVersion,
+                patch: { pausedUntil: secondDeadline },
+            }, caller);
+            expect(paused.set.triggers[0]).toMatchObject({ enabled: true, pausedUntil: secondDeadline });
+            const resumed = await owner.update({
+                automationId: created.id, triggerId: trigger.id, expectedRevision: paused.set.revision,
+                patch: { pausedUntil: null },
+            }, caller);
+            const resumedTrigger = resumed.set.triggers[0];
+            expect(resumedTrigger).toMatchObject({ kind: "schedule", enabled: true });
+            expect(resumedTrigger).not.toHaveProperty("pausedUntil");
+            if (resumedTrigger?.kind !== "schedule") throw new Error("Expected a schedule");
+            expect(resumedTrigger.nextRunAt).toBeGreaterThan(Date.now());
+            expect(resumedTrigger.nextRunAt).toBeLessThan(secondDeadline);
+        });
+    });
 
     it("soft-deletes a definition without rewriting its admitted Run cause", async () => {
         const account = await db.account.create({

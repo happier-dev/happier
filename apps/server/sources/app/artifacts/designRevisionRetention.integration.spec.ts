@@ -33,8 +33,8 @@ describe('Project Design history retention', () => {
     }, 120_000);
     afterAll(async () => { await close?.(); });
 
-    it.each([0, 1])('preserves a pinned Design body beyond the %s-version history window', async retentionCount => {
-        vi.stubEnv('HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT', String(retentionCount));
+    it.each([0, 1, 2, 3])('preserves a pinned Design body beyond the %s-version history window', async retentionCount => {
+        vi.stubEnv('HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT', retentionCount === 0 ? '0' : '10');
         try {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const openedSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
@@ -54,12 +54,15 @@ describe('Project Design history retention', () => {
                         purpose: 'design_system', ref: { kind: 'design_system', artifactId, serverId },
                         revision: { kind: 'pinned', bodyVersion: 1 },
                     } } } }))).toMatchObject({ ok: true });
-            for (const bodyVersion of [1, 2, 3]) {
+            for (const bodyVersion of [1, 2, 3, 4, 5, 6]) {
+                await db.artifact.update({ where: { id: artifactId },
+                    data: { updatedAt: new Date(Date.UTC(2026, 0, 10) + bodyVersion * 5000) } });
+                if (bodyVersion === 6) vi.stubEnv('HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT', String(retentionCount));
                 expect(await updateArtifact({ artifactId, actorUserId: owner.id,
                     body: { expectedVersion: bodyVersion, bytes: saved(bodyVersion + 1) } })).toMatchObject({ ok: true });
             }
             const history = await db.artifactRevision.findMany({ where: { artifactId }, orderBy: { bodyVersion: 'asc' } });
-            expect(history.map(revision => revision.bodyVersion)).toEqual(retentionCount === 0 ? [1] : [1, 3]);
+            expect(history.map(revision => revision.bodyVersion)).toEqual([1, ...Array.from({ length: retentionCount }, (_, index) => 7 - retentionCount + index)]);
             expect(await trimArtifactRevisions({ actorAccountId: owner.id, artifactId })).not.toBeNull();
             expect(await listArtifactBodyRevisions({ actorAccountId: owner.id, artifactId })).toMatchObject({
                 ok: true, revisions: [{ bodyVersion: 1, body: saved(1) }],

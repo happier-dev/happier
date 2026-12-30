@@ -400,6 +400,12 @@ export function createGitSessionRpcHarness(workspace: string) {
             return { success: true, stdout: '', stderr: '' };
         }
 
+        if (method === RPC_METHODS.SCM_STASH_DROP) {
+            const drop = runGit(cwd, ['stash', 'drop', String(request?.stashRef)]);
+            return drop.success ? { success: true, stdout: drop.stdout, stderr: drop.stderr }
+                : { success: false, error: drop.stderr, errorCode: SCM_OPERATION_ERROR_CODES.STASH_DROP_FAILED, stderr: drop.stderr };
+        }
+
         if (method === RPC_METHODS.SCM_COMMIT_CREATE) {
             const message = (request?.message as string | undefined)?.trim();
             if (!message) {

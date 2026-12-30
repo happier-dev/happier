@@ -1,6 +1,6 @@
 import { PluginAvailabilityPortableReleaseSourceClassV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { snapshotPluginReleaseFactsV1 } from '@happier-dev/protocol/plugins/availability/v1';
-import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { normalizePluginAccountCollectionContractsV1, resolvePluginCollectionMigrationArtifactOwnerV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginAvailabilityPortableReleaseSourceClassV1, PackageAssetArchiveDescriptorV1 } from '@happier-dev/protocol';
 import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
@@ -12,6 +12,21 @@ import {
 } from '@/plugins/store/registry/generationStore';
 
 const ALL_EXECUTABLE_UI_PLATFORMS = Object.freeze(['web', 'ios', 'android'] as const);
+
+export function derivePortablePluginAccountUiArtifactSlots(contributes: CanonicalPluginManifest['contributes']) {
+  const slots = derivePluginAccountExecutionArtifactSlots(contributes).map(slot => ({
+    contributionId: slot.releaseContributionId,
+    artifactId: slot.registrationRight.target.artifactId,
+  }));
+  const migration = resolvePluginCollectionMigrationArtifactOwnerV1(contributes.accountCollections);
+  if (migration) {
+    const { contributionId, reference: { artifactId } } = migration;
+    if (!slots.some(slot => slot.contributionId === contributionId && slot.artifactId === artifactId)) {
+      slots.push({ contributionId, artifactId });
+    }
+  }
+  return slots;
+}
 
 export function projectVerifiedPluginUiReleaseSlotsV2(input: Readonly<{
   manifest: CanonicalPluginManifest;
@@ -41,9 +56,8 @@ export function projectVerifiedPluginUiReleaseSlotsV2(input: Readonly<{
       declarations.push({ contributionId: action.id, artifactId: action.execution.client.artifactId, tier: 'reactNative', platforms: action.execution.platforms });
     }
   }
-  for (const slot of derivePluginAccountExecutionArtifactSlots(input.manifest.contributes)) {
-    declarations.push({ contributionId: slot.contributionId, artifactId: slot.registrationRight.target.artifactId,
-      tier: 'reactNative', platforms: ALL_EXECUTABLE_UI_PLATFORMS });
+  for (const slot of derivePortablePluginAccountUiArtifactSlots(input.manifest.contributes)) {
+    declarations.push({ ...slot, tier: 'reactNative', platforms: ALL_EXECUTABLE_UI_PLATFORMS });
   }
   return declarations.flatMap((declaration) => {
     const artifact = entriesByArtifactId.get(declaration.artifactId);

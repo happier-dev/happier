@@ -84,13 +84,21 @@ describe('registry HTTP boundary',()=>{
         expect(new Headers(init?.headers).get('if-none-match')).toBe('"paper-2"');
         return Response.json({ status: 'restricted', reason }, { status: 403 });
       })
-      .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(new Response(null, { status: 404 })),
     });
     await expect(http.getJson(url, { source })).resolves.toMatchObject({ ok: true });
     await expect(http.getJson(url, { source })).resolves.toEqual({ ok: false, status: { state: 'restricted', reason } });
     await expect(http.getJson(url, { source })).resolves.toEqual({ ok: false, status: { state: 'not_found' } });
-    await expect(http.getJson(source.url, { source })).resolves.toEqual({ ok: false, status: { state: 'unreachable' } });
+  });
+  it('distinguishes a missing built-in Community catalog from an unavailable user catalog', async () => {
+    const builtIn = createHappierCommunitySourceV1('https://index.example');
+    const user = {
+      ...createHappierCommunitySourceV1('https://user-index.example'),
+      id: 'user-index', origin: { kind: 'user' as const }, removable: true,
+    };
+    const http = createRegistryHttpV1({ fetch: async () => new Response(null, { status: 404 }) });
+    await expect(http.getJson(builtIn.url, { source: builtIn })).resolves.toEqual({ ok: false, status: { state: 'not_found' } });
+    await expect(http.getJson(user.url, { source: user })).resolves.toEqual({ ok: false, status: { state: 'unreachable' } });
   });
   it('retains a credential-authenticated cached document on HTTP 304',async()=>{
     let calls=0;

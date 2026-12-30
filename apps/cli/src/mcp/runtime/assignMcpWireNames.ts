@@ -2,6 +2,7 @@ import { normalizeMcpServerWireKeyV1 } from '@happier-dev/protocol/mcp/servers/t
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { UsageMcpBindingIdentity } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import type { DetectedMcpServerV1 } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
+import { RESERVED_MCP_SERVER_NAMES_V1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 export function readLoadedMcpNativeServerNames(input: Readonly<{ servers: readonly DetectedMcpServerV1[]; agentId?: string | null }>): string[] {
   return input.servers.filter(server => server.provider === input.agentId && server.loadedInHappierSessions === true
@@ -17,7 +18,7 @@ export type McpWireNameItem = McpServerIdentity & Readonly<{ name: string }>;
 export function assignMcpWireNames(input: Readonly<{ items: readonly McpWireNameItem[]; nativeServerNames?: readonly string[] }>): Readonly<{
   wireNamesByServerId: Readonly<Record<string, string>>; mcpServerIdentities: Readonly<Record<string, McpServerIdentity>>;
 }> {
-  const used = new Set(['happier', ...(input.nativeServerNames ?? []).flatMap(name => [name, normalizeMcpServerWireKeyV1(name)])]);
+  const used = new Set([...RESERVED_MCP_SERVER_NAMES_V1, ...(input.nativeServerNames ?? []).flatMap(name => [name, normalizeMcpServerWireKeyV1(name)])]);
   const items = [...input.items].sort((a, b) => Number(Boolean(a.plugin)) - Number(Boolean(b.plugin)) || a.serverId.localeCompare(b.serverId));
   const wireNamesByServerId: Record<string, string> = Object.create(null);
   const mcpServerIdentities: Record<string, McpServerIdentity> = Object.create(null);

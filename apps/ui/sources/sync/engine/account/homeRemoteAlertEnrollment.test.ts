@@ -47,6 +47,7 @@ vi.mock('react-native', async () => {
 const { reconcileHomeRemoteAlertEnrollment } = await import('./homeRemoteAlertEnrollment');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { saveLocalSettings } = await import('@/sync/domains/state/settingsPersistence');
 const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
@@ -186,7 +187,7 @@ function installHomeResponses(options: Readonly<{
                 recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
             });
         }
-        if (url.endsWith('/v1/machines/read-batch') && options.readMachines) return options.readMachines(params.init);
+        if (new URL(url).pathname === '/v1/machines/read-batch' && options.readMachines) return options.readMachines(params.init);
         return new Response(null, { status: 204 });
     });
     // `retry: 'none'` requests (currentness read, token registration) travel through the canonical HTTP
@@ -234,6 +235,30 @@ describe('exact-Home remote alert enrollment against device policy mutations', (
         }]);
         expect(preparedPreviewCeilings()).toEqual(['include_preview']);
         expect(scheduleReconciliation).not.toHaveBeenCalled();
+    });
+
+    it('withdraws prepared previews only for the Home that reconnects', async () => {
+        const firstProfile = await upsertServerProfile({ serverUrl: 'https://preview-home-a.example.test' });
+        const secondProfile = await upsertServerProfile({ serverUrl: 'https://preview-home-b.example.test' });
+        for (const profile of [firstProfile, secondProfile]) {
+            const home = { ...HOME, apiEndpoint: profile.serverUrl, serverId: profile.id };
+            installHomeResponses({ home }).releaseEncryptionRead();
+            await runEnrollment({ home, scheduleReconciliation: vi.fn() });
+        }
+        expect(native.prepareContext.mock.calls.map(([serialized]) => {
+            const envelope = JSON.parse(serialized) as { homes: Array<{ serverId: string }> };
+            return envelope.homes.map(({ serverId }) => serverId);
+        })).toEqual([[firstProfile.id], [secondProfile.id]]);
+
+        native.removeContext.mockClear();
+        native.clearContext.mockClear();
+        invalidateAccountEncryptionModeCache({ serverId: secondProfile.id, reason: 'transport-withdrawal' });
+
+        expect(native.removeContext.mock.calls).toEqual([[secondProfile.id, null, null]]);
+        expect(native.clearContext).not.toHaveBeenCalled();
+
+        invalidateAccountEncryptionModeCache();
+        expect(native.clearContext).toHaveBeenCalledTimes(1);
     });
 
     describe('a device switched off while the Account shares nothing', () => {
@@ -537,7 +562,7 @@ describe('exact-Home remote alert enrollment against device policy mutations', (
         const credentials = {
             token: `e30.${btoa(JSON.stringify({ sub: HOME.accountId }))}.signature`,
             secret: encodeBase64(accountSecret, 'base64url'),
-            recoveryLocator: encodeBase64(deriveAccountSigningPublicKey(new Uint8Array(32).fill(0x24)), 'base64url'),
+            recoveryLocator: encodeBase64(deriveAccountSigningPublicKey(accountSecret), 'base64url'),
         };
         const encryption = await Encryption.create(accountSecret);
         const dataKey = new Uint8Array(32).fill(0x37);

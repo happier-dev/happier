@@ -4,8 +4,8 @@ import { ActivityWebhookPayloadV1Schema, buildActivityWebhookPayload, MachineVit
   buildGuardStopWarningPushDataV1, GuardStopWarningPushDataV1Schema, readGuardStopWarningPushActionV1,
   isGuardStopWarningCurrentV1 } from './webhookPayload.js';
 import { readUsageNoticeArtifactV1, readAccountNoticeArtifactV1, readAccountNoticeArtifactHeaderV1, AccountNoticeArtifactHeaderV1Schema,
-  AccountNoticePushDataV1Schema, projectAccountNoticeInboxItemV1,
-  readOwnedNoticeArtifactAdmissionV1, readOwnedNoticeArtifactV1 } from './usageNoticeArtifactV1.js';
+  AccountNoticeArtifactBodyV1Schema, AccountNoticePushDataV1Schema, projectAccountNoticeInboxItemV1,
+  readOwnedNoticeArtifactAdmissionV1, readOwnedNoticeArtifactV1, readOwnedNoticeMetricCurveV1 } from './usageNoticeArtifactV1.js';
 import { MachineServiceIdentityV1Schema } from '../local/services/serviceIdentityV1.js';
 import { MachineServiceRowV1Schema } from '../actions/specs/machine/services.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
@@ -13,6 +13,25 @@ import { splitPushDataForEncryptionV1 } from '../push/encryptedPushContentV1.js'
 import { buildSessionStopHoldV1, resolveSessionAutoResumeAdmissionV1 } from '../sessions/metadata/sessionExplicitStopV1.js';
 
 describe('private Account notices', () => {
+  it('stores the metric curve in the notice body and keeps the entry readable', () => {
+    const content = { v: 1, type: 'update', resolved: false, source: { kind: 'host', topic: 'notify_me', actionRequestId: 'metric-run' }, body: "It's 41." };
+    const metricCurve = {
+      points: [{ value: 44, periodStart: 0, periodEnd: 3600000 }, { value: 41, periodStart: 3600000, periodEnd: 7200000 }],
+      limit: { value: 50, side: 'below' },
+      pointIndex: 1,
+    };
+    const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...content, kind: 'account_notice.v1', title: 'Orders', status: 'open' });
+    const artifact = { ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', header,
+      body: JSON.stringify({ ...content, metricCurve }) };
+    expect(readOwnedNoticeArtifactV1(artifact, 'owner')).toEqual(header);
+    expect(AccountNoticeArtifactBodyV1Schema.parse({ ...content, metricCurve }).metricCurve).toEqual(metricCurve);
+    expect(readOwnedNoticeMetricCurveV1(artifact, 'owner')).toEqual(metricCurve);
+    expect(readOwnedNoticeMetricCurveV1(artifact, 'other-account')).toBeUndefined();
+    const malformed = { ...artifact, body: JSON.stringify({ ...content, metricCurve: { ...metricCurve, pointIndex: 2 } }) };
+    expect(readOwnedNoticeArtifactV1(malformed, 'owner')).toEqual(header);
+    expect(readOwnedNoticeMetricCurveV1(malformed, 'owner')).toBeUndefined();
+  });
+
   it('settles only positively identified private retired sources without admitting them as current notices', () => {
     const content = { v: 1, type: 'update', resolved: false, source: { kind: 'host', topic: 'follow_update' },
       notice: { topic: 'follow_update', follow: { original: { source: { kind: 'workflow_run', runId: 'held' }, revision: 1 },
@@ -279,6 +298,16 @@ describe('machine vitals Inbox notices', () => {
 });
 
 describe('buildActivityWebhookPayload', () => {
+  it('carries the saved Data View target in a Notify me webhook', () => {
+    const dataView = { artifactId: 'saved-chart', revision: 3 };
+    const open = { kind: 'data_view' as const, ...dataView };
+    const payload = buildActivityWebhookPayload({
+      channelId: 'hook', createdAt: 1, topic: 'notify_me',
+      content: { title: 'Limit passed', body: '41 is below 48' }, notificationOpen: open,
+    });
+    expect(ActivityWebhookPayloadV1Schema.parse(payload)).toMatchObject({ navigation: { dataView } });
+  });
+
   it('keeps Discussion Follow navigation bound to the exact committed C3 message reference', () => {
     const original = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'message' };
     const follow = { original, event: { kind: 'person_wrote' as const } };

@@ -15,7 +15,7 @@ import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/
 import type { CapturingLegendListMockState } from '@/dev/testkit/mocks/legendList';
 import type { ExternalSessionBrowseCandidate } from '@/components/sessions/external/browse/useExternalSessionBrowseCandidates';
 
-const boundary = vi.hoisted(() => ({ list: vi.fn(), ensure: vi.fn(), page: vi.fn(), projection: vi.fn(), routerPush: vi.fn(), serverId: '' }));
+const boundary = vi.hoisted(() => ({ list: vi.fn(), ensure: vi.fn(), page: vi.fn(), projection: vi.fn(), memorySearch: vi.fn(), indexed: false, routerPush: vi.fn(), serverId: '' }));
 const viewport = vi.hoisted(() => ({ limit: undefined as number | undefined, list: null as CapturingLegendListMockState | null }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -81,13 +81,22 @@ function wasCancelled(requestId: string): boolean {
 let scopeOwner: typeof import('@/sync/domains/scope/activeServerAccountScope');
 let connection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
 
-function projection(contentSearch?: boolean, sourceLabel = 'Codex') {
+function projection(contentSearch?: boolean, sourceLabel = 'Codex', includeClaude = false) {
     return PluginProjectionV2Schema.parse({
         v: 2, generation: 1,
         installedPackagesById: {
             'happier.external-sessions-fixture': { id: 'happier.external-sessions-fixture', displayName: 'Codex', enabled: true, source: { kind: 'bundled', locator: 'happier.external-sessions-fixture' } },
         },
         agentsById: {
+            ...(includeClaude ? { claude: { id: 'claude', title: 'Claude', externalSessions: {
+                agent: { pluginId: 'happier.external-sessions-fixture', localId: 'claude' }, generation: 1,
+                operations: { listCandidates: true, resolveLinkIdentity: true, pageTranscript: true, readAfterTranscript: true },
+                sources: [{ sourceKind: 'claudeConfig', contentSearch: true,
+                    schema: { fields: [{ name: 'kind', kind: 'literal', value: 'claudeConfig' }] },
+                    key: { segments: [{ kind: 'literal', value: 'claudeConfig' }] },
+                    instances: [{ kind: 'default' }],
+                }],
+            } } } : {}),
             codex: { id: 'codex', title: sourceLabel, externalSessions: {
                 agent: { pluginId: 'happier.external-sessions-fixture', localId: 'codex' }, generation: 1,
                 operations: { listCandidates: true, resolveLinkIdentity: true, pageTranscript: true, readAfterTranscript: true },
@@ -146,6 +155,8 @@ describe('activated external conversation results', () => {
         const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
         scopeOwner = await import('@/sync/domains/scope/activeServerAccountScope');
+        boundary.indexed = false;
+        boundary.memorySearch.mockReset();
         boundary.list.mockReset().mockResolvedValue(page);
         boundary.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'linked', created: true });
         boundary.page.mockReset().mockResolvedValue(transcriptPage);
@@ -181,7 +192,19 @@ describe('activated external conversation results', () => {
         };
         network.setHttpResponder(httpResponse);
         network.setRpcResponder(async call => {
-            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return DEFAULT_MEMORY_SETTINGS;
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return boundary.indexed
+                ? { ...DEFAULT_MEMORY_SETTINGS, enabled: true, conversationSearch: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch,
+                    indexExternal: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch.indexExternal, enabled: true, agents: ['claude'] } } }
+                : DEFAULT_MEMORY_SETTINGS;
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_STATUS && boundary.indexed) return {
+                v: 1, enabled: true, indexMode: 'deep', hintsIndexReady: true, deepIndexReady: true,
+                activeIndexReady: true, activeIndexSearchable: true, embeddingsEnabled: false, embeddingsMode: 'disabled',
+                embeddingsPresetId: null, embeddingsProviderKind: null, embeddingsModelId: null,
+                embeddingsRuntimeState: 'unavailable', embeddingsUsingFallback: false,
+                tier1DbPath: null, deepDbPath: null, tier1DbBytes: null, deepDbBytes: null,
+                sources: [{ source: { type: 'external_transcript', agentId: 'claude', sourceKey: 'claudeConfig' }, state: 'ready' }],
+            };
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SEARCH && boundary.indexed) return boundary.memorySearch(call.payload);
             const serverId = homeIdsByUrl.get(call.serverUrl);
             if (!serverId) throw new Error('Unknown fixture Home route');
             const request = { ...(call.payload as Record<string, unknown>), machineId: call.targetId };
@@ -455,10 +478,51 @@ describe('activated external conversation results', () => {
         expect(nativeUserRecord.content.text).toBe(text);
     });
 
-    it('keeps one cancellable progress band above retained results while paging', async () => {
-        const pending = createDeferred<typeof page>();
-        boundary.list.mockResolvedValueOnce(page).mockImplementationOnce(() => pending.promise);
+    it.each([false, true])('pages the Machine index and exact source independently (index first=%s)', async indexFirst => {
+        boundary.indexed = true;
+        boundary.projection.mockResolvedValue({ supported: true, projection: projection(true, 'Codex', true) });
+        const indexedHit = { type: 'external_transcript',
+            source: { type: 'external_transcript', agentId: 'claude', sourceKey: 'claudeConfig', nativeSessionId: 'indexed-hit' },
+            sourceItemId: 'indexed-item', createdAtFromMs: 1, createdAtToMs: 1, summary: 'A body-only phrase',
+            score: 0.9 };
+        boundary.memorySearch.mockResolvedValueOnce({ v: 1, ok: true, hits: [indexedHit], hasMore: true, nextCursor: 'index-page' })
+            .mockResolvedValueOnce({ v: 1, ok: true, hits: [{ ...indexedHit, source: { ...indexedHit.source, nativeSessionId: 'second-indexed' } }] });
+        boundary.list.mockImplementation(async request => request.source.kind === 'codexHome'
+            ? request.cursor
+                ? { ok: true, candidates: [{ ...hit, remoteSessionId: 'second-scan' }], contentCoverage: 'complete' }
+                : page
+            : { ok: true, candidates: [], contentCoverage: 'partial' });
         const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
+        const sourceMore = `external-conversation-more:${sourceKey()}`;
+        const indexMore = 'external-conversation-index-more:machine-1';
+        await vi.waitFor(() => {
+            expect(boundary.memorySearch).toHaveBeenCalledTimes(1);
+            expect(screen.findHostByTestId(sourceMore)).not.toBeNull();
+        });
+        if (indexFirst) await screen.pressByTestIdAsync(indexMore);
+        await screen.pressByTestIdAsync(sourceMore);
+        await vi.waitFor(() => expect(boundary.list.mock.calls.filter(([request]) => request.cursor).map(([request]) => request))
+            .toEqual([expect.objectContaining({ cursor: 'next', source: { kind: 'codexHome', home: 'user' } })]));
+        expect(boundary.memorySearch).toHaveBeenCalledTimes(indexFirst ? 2 : 1);
+        if (!indexFirst) await screen.pressByTestIdAsync(indexMore);
+        await vi.waitFor(() => expect(boundary.memorySearch).toHaveBeenCalledTimes(2));
+        expect(boundary.memorySearch.mock.lastCall?.[0]).toMatchObject({ cursor: 'index-page' });
+        expect(boundary.list.mock.calls.filter(([request]) => request.cursor)).toHaveLength(1);
+        await vi.waitFor(() => {
+            const rows = viewport.list?.props?.data as readonly { kind: string; key: string }[] | undefined;
+            expect(rows?.find(row => row.kind === 'candidate' && row.key.includes('second-indexed'))?.key).toContain('claudeConfig');
+            expect(rows?.find(row => row.kind === 'candidate' && row.key.includes('second-scan'))?.key).toContain('codex:user');
+        });
+    });
+
+    it.each([false, true])('resumes a stopped page with its retained cursor (wide=%s)', async wide => {
+        const pending = createDeferred<typeof page>();
+        boundary.list.mockResolvedValueOnce(page).mockImplementationOnce(() => pending.promise)
+            .mockResolvedValueOnce({ ...page, candidates: [{ ...hit, remoteSessionId: 'next-hit' }] });
+        const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
+        if (wide) {
+            await act(async () => screen.findByTestId('external-conversation-results')!.props.onLayout({ nativeEvent: { layout: { width: 800 } } }));
+        }
         await flushHookEffects({ cycles: 4, turns: 2 });
         await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
         await flushHookEffects();
@@ -469,6 +533,12 @@ describe('activated external conversation results', () => {
         expect(screen.findHostByTestId('external-session-candidate-match:hit')).not.toBeNull();
         pending.resolve(page);
         await flushHookEffects();
+        await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        expect(boundary.list).toHaveBeenCalledTimes(3);
+        expect(boundary.list.mock.calls[2][0]).toMatchObject({ cursor: 'next' });
+        expect(screen.findHostByTestId('external-session-candidate-match:hit')).not.toBeNull();
+        expect(screen.findHostByTestId('external-session-candidate-match:next-hit')).not.toBeNull();
     });
 
     // Lab ST "Searching": hits stream in at full strength and Stop keeps them; only a retired Account blocks them.
@@ -648,11 +718,15 @@ describe('activated external conversation results', () => {
             candidates: [{ ...hit, remoteSessionId: 'fresh' }], contentCoverage: 'complete' });
         const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
         await flushHookEffects({ cycles: 4, turns: 2 });
+        await act(async () => { screen.findByTestId('external-conversation-results')!.props.onLayout({ nativeEvent: { layout: { width: 800 } } }); });
+        await flushHookEffects();
+        expect(boundary.page.mock.lastCall?.[0].remoteSessionId).toBe('hit');
         await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
         await flushHookEffects();
         expect(screen.findHostByTestId('external-session-candidate-match:hit') === null).toBe(true);
         expect(screen.findHostByTestId('external-session-candidate-match:fresh') !== null).toBe(true);
         expect(boundary.list.mock.calls.at(-1)?.[0].cursor).toBeUndefined();
+        expect(boundary.page.mock.lastCall?.[0].remoteSessionId).toBe('fresh');
     });
 
     it('says when Search more finds nothing new, and stays quiet when it adds a conversation', async () => {

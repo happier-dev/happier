@@ -92,7 +92,7 @@ describe('W32-C CLI Command Completion & Materialization Retention Cost Contract
 
     const committed: string[] = [];
     for (let i = 0; i < COMMITTED_COUNT; i += 1) {
-      if (i % 3 === 0) {
+      if (fields[i]!.kind === 'boolean') {
         committed.push(`--field-${i}`);
       } else {
         committed.push(`--field-${i}`, `val-${i}`);

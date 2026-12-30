@@ -138,13 +138,20 @@ export async function assertSetupSettlement(fixture: TeamSetupFFixture, actor: A
   const uncertainId = await prepare();
   await approve(uncertainId);
   try {
-    await waitFor(async () => (await observe(uncertainId)).observation?.code === 'project_setup_success_unavailable',
+    await waitFor(async () => {
+      const operation = await observe(uncertainId);
+      // The owner adds the error once the command has ended.
+      return operation.observation?.code === 'project_setup_success_unavailable'
+        && operation.error?.errorCode === 'project_setup_success_unavailable';
+    },
       { context: 'Confirmed setup effect exposes its unavailable checkpoint as uncertainty' });
     expect(await readFile(join(directory, 'uncertain-effect'), 'utf8')).toBe('confirmed');
     expect(await finished.readRuns()).toHaveLength(1);
     expect(await failed.readRuns()).toHaveLength(1);
+    // The command has ended, so nothing is left to stop and its outcome stays uncertain.
+    expect(await cancel(uncertainId)).toEqual({ kind: 'unsupported' });
+    expect((await observe(uncertainId)).observation?.code).toBe('project_setup_success_unavailable');
   } finally {
     await rmdir(checkpoint);
-    expect((await cancel(uncertainId)).kind).toMatch(/^(requested|already_settled)$/);
   }
 }

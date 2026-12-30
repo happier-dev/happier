@@ -1,4 +1,4 @@
-import type { AccountChange } from '@prisma/client';
+import type { AccountChange, Prisma } from '@prisma/client';
 import { afterTx, getTransactionContext, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -8,11 +8,12 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readTeamChangeHintV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1,
     homeGovernanceFacetAffectsSessionVisibilityV1, readHomeGovernanceChangeHintV1, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
-import { PluginDomainAvailabilityChangeHintSchema, PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
+import { PluginDomainAvailabilityChangeHintSchema, PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint, type PluginDomainDataCollectionChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { coalesceAccountSelfSettingsHint, coalesceAccountSelfSettingsHintSql } from './accountSelfChangeHint';
 import { keepMachineKeyStep, keepMachineKeyStepSql } from './machineKeyStepChangeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { coalesceSessionProjectionChangeHint, coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
@@ -60,6 +61,7 @@ interface PlainBatchChangeRequest {
     kind: PlainBatchChangeKind;
     entityId: string;
     hint: unknown;
+    collectionHint?: PluginDomainDataCollectionChangeHint;
     wakeEntityIds: Set<string>;
     resolvers: Array<(cursor: number) => void>;
 }
@@ -313,7 +315,7 @@ function projectManagedMachineChangesForWake(rows: readonly AccountChangeRowFact
     for (const row of rows) {
         const change = readManagedMachineInventoryChangeV1(row);
         if (change === true) return true;
-        if (change !== null) ids.push(change);
+        if (typeof change === 'string') ids.push(change);
     }
     return ids;
 }
@@ -576,6 +578,12 @@ export interface MarkAccountChangeBatchEntry {
     readonly wakeEntityIdForAccount?: (accountId: string) => string | undefined;
 }
 
+type MarkCollectionChangeBatchEntry = Readonly<{
+    kind: 'pluginDomain';
+    accountIds: readonly string[];
+    hint: PluginDomainDataCollectionChangeHint;
+}>;
+
 async function allocateSqliteAccountChangeCursors(
     tx: Tx,
     accountIds: readonly string[],
@@ -624,6 +632,21 @@ async function allocateSqliteAccountChangeCursors(
     return nextCursorByAccountId;
 }
 
+const collectionChangeHintOnConflictSql = `
+    WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
+        AND jsonb_typeof(EXCLUDED."hint"->'indexChanges') = 'object'
+    THEN jsonb_set(EXCLUDED."hint", '{indexChanges,previousCursor}', to_jsonb("AccountChange"."cursor"))
+    WHEN EXCLUDED."kind" = 'pluginDomain'
+        AND EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
+        AND EXCLUDED."hint" ? 'rowIds'
+    THEN EXCLUDED."hint" || jsonb_build_object('previousCollectionCursor', "AccountChange"."cursor")`;
+
+function stampCollectionChangeHint(hint: PluginDomainDataCollectionChangeHint, previousCursor?: number) {
+    if (!('rowIds' in hint)) return hint;
+    if (hint.indexChanges) return { ...hint, indexChanges: { ...hint.indexChanges, previousCursor: previousCursor ?? 0 } };
+    return previousCursor === undefined ? hint : { ...hint, previousCollectionCursor: previousCursor };
+}
+
 async function publishPlainChangesBatch(
     transaction: Tx,
     deduped: Map<string, PlainBatchChangeRequest>,
@@ -665,7 +688,7 @@ async function publishPlainChangesBatch(
                 ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
                     "cursor" = EXCLUDED."cursor",
                     "changedAt" = EXCLUDED."changedAt",
-                    "hint" = EXCLUDED."hint",
+                    "hint" = CASE ${collectionChangeHintOnConflictSql} ELSE EXCLUDED."hint" END,
                     "sessionId" = NULL,
                     "machineId" = NULL,
                     "artifactId" = NULL,
@@ -696,7 +719,7 @@ async function publishPlainChangesBatch(
     if (dialect === "sqlite" && typeof transaction.$queryRawUnsafe === "function") {
         const touchUpdatedAtByAccountId = new Set<string>();
         for (const req of requests) {
-            if (req.kind === "account") touchUpdatedAtByAccountId.add(req.accountId);
+            if (req.kind === "account" || req.collectionHint) touchUpdatedAtByAccountId.add(req.accountId);
         }
         nextCursorByAccountId = await allocateSqliteAccountChangeCursors(
             transaction, accountIds, counts, changedAt, "markAccountChangesBatch", touchUpdatedAtByAccountId,
@@ -723,6 +746,17 @@ async function publishPlainChangesBatch(
         }
     }
     const identities = requests.map(({ accountId, kind, entityId }) => ({ accountId, kind, entityId }));
+    const preciseCollections = identities.filter((_, index) => {
+        const hint = requests[index]!.collectionHint;
+        return hint && 'rowIds' in hint;
+    });
+    const previousCollectionCursors = new Map<string, number>();
+    for (const chunk of portableQueryChunks({ values: preciseCollections, bindingsPerValue: 3 })) {
+        const previous = await transaction.accountChange.findMany({
+            where: { OR: [...chunk] }, select: { accountId: true, entityId: true, cursor: true },
+        });
+        for (const row of previous) previousCollectionCursors.set(`${row.accountId}\0${row.entityId}`, row.cursor);
+    }
     for (const chunk of portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 1 })) {
         await transaction.accountChange.deleteMany({ where: { OR: [...chunk] } });
     }
@@ -735,7 +769,9 @@ async function publishPlainChangesBatch(
             entityId: req.entityId,
             cursor,
             changedAt,
-            hint: req.hint as any,
+            hint: req.collectionHint
+                ? stampCollectionChangeHint(req.collectionHint, previousCollectionCursors.get(`${req.accountId}\0${req.entityId}`))
+                : req.hint as Prisma.InputJsonValue | undefined,
         };
     });
     for (const data of portableQueryChunks({ values: changes, bindingsPerValue: 6 })) {
@@ -761,6 +797,7 @@ function mergePlainBatchRequests(
         const existing = target.get(key);
         if (existing) {
             existing.hint = req.hint;
+            existing.collectionHint = req.collectionHint;
             for (const wake of req.wakeEntityIds) existing.wakeEntityIds.add(wake);
             for (const resolve of req.resolvers) existing.resolvers.push(resolve);
         } else {
@@ -769,6 +806,7 @@ function mergePlainBatchRequests(
                 kind: req.kind,
                 entityId: req.entityId,
                 hint: req.hint,
+                collectionHint: req.collectionHint,
                 wakeEntityIds: new Set(req.wakeEntityIds),
                 resolvers: [...req.resolvers],
             });
@@ -791,6 +829,13 @@ async function enqueuePlainBatchChanges(
         return;
     }
     recordPublicationAudience(state, accountIds);
+    if (incoming.some(req => req.collectionHint)) {
+        // Each Collection publication advances the predecessor for the next one.
+        const ordered = new Map<string, PlainBatchChangeRequest>();
+        mergePlainBatchRequests(ordered, incoming);
+        state.operations.push(transaction => publishPlainChangesBatch(transaction, ordered));
+        return;
+    }
     if (!state.plainBatch) {
         const batch = new Map<string, PlainBatchChangeRequest>();
         state.plainBatch = batch;
@@ -803,30 +848,34 @@ async function enqueuePlainBatchChanges(
 }
 
 /**
- * Batch-publish independent `kind: 'account'` changes with per-entry hints and optional wakes
- * in one PostgreSQL CTE or O(1) batched SQLite/MySQL statements.
+ * Batch-publish Account changes and Collection hints in one PostgreSQL CTE or
+ * batched SQLite/MySQL statements.
  */
 export async function markAccountChangesBatch(
     tx: Tx,
-    entries: readonly MarkAccountChangeBatchEntry[],
+    entries: readonly (MarkAccountChangeBatchEntry | MarkCollectionChangeBatchEntry)[],
 ): Promise<AccountChangePublication[]> {
     const requests: PlainBatchChangeRequest[] = [];
     const publications: AccountChangePublication[] = [];
     for (const entry of entries) {
-        const entityId = typeof entry.entityId === "string" ? entry.entityId.trim() : "";
+        const accountChange = 'entityId' in entry ? entry : undefined;
+        const collectionHint = 'kind' in entry ? structuredClone(entry.hint) : undefined;
+        const capturedHint = collectionHint ?? (entry.hint === undefined ? undefined : structuredClone(entry.hint));
+        const entityId = collectionHint ? buildPluginDomainAccountChangeEntityId(collectionHint)
+            : typeof accountChange?.entityId === "string" ? accountChange.entityId.trim() : "";
         if (!entityId) throw new Error("markAccountChangesBatch: entityId is required");
-        const capturedHint = entry.hint === undefined ? undefined : structuredClone(entry.hint);
         for (const rawAccountId of entry.accountIds) {
             const accountId = typeof rawAccountId === "string" ? rawAccountId.trim() : "";
             if (!accountId) continue;
-            const wake = entry.wakeEntityIdForAccount ? entry.wakeEntityIdForAccount(accountId) : entry.wakeEntityId;
+            const wake = accountChange?.wakeEntityIdForAccount ? accountChange.wakeEntityIdForAccount(accountId) : accountChange?.wakeEntityId;
             const pending = pendingCursor(accountId);
             publications.push(pending.publication);
             requests.push({
                 accountId,
-                kind: "account",
+                kind: collectionHint ? "pluginDomain" : "account",
                 entityId,
                 hint: capturedHint,
+                collectionHint,
                 wakeEntityIds: wake ? new Set([wake]) : new Set(),
                 resolvers: [pending.resolve],
             });
@@ -1168,27 +1217,25 @@ export interface MarkAccountChangedParams {
     currentViewSessionId?: string;
     /** A `session` change whose writer updated that Session row in this transaction (the link needs no existence read). */
     sessionRowWrittenInTx?: true;
-    /** The coordinator has already locked this existing activation receipt. */
-    accountEncryptionTransitionActivation?: Readonly<{
-        transitionId: string;
-        activatedAt: Date;
-        activatedAccountUpdatedAt: Date;
-    }>;
 }
 
-function captureAccountChange(params: MarkAccountChangedParams): MarkAccountChangedParams {
+type CapturedAccountChange = MarkAccountChangedParams & { pluginDomainHint?: PluginDomainChangeHint };
+
+function captureAccountChange(params: MarkAccountChangedParams): CapturedAccountChange {
     // Validate before returning an intent, preserving refusal at the owning call.
-    if (!params.accountId) throw new Error('markAccountChanged: accountId is required');
+    if (typeof params.accountId !== 'string' || !params.accountId) throw new Error('markAccountChanged: accountId is required');
     const parsedKind = ChangeKindSchema.safeParse(params.kind);
     if (!parsedKind.success) throw new Error('markAccountChanged: kind is required');
     const kind = parsedKind.data;
-    if (!params.entityId) throw new Error('markAccountChanged: entityId is required');
+    if (typeof params.entityId !== 'string' || !params.entityId) throw new Error('markAccountChanged: entityId is required');
+    let pluginDomainHint: PluginDomainChangeHint | undefined;
     if (kind === 'pluginDomain') {
         const parsedHint = PluginDomainChangeHintSchema.safeParse(params.hint);
         if (!parsedHint.success) throw new Error('markAccountChanged: pluginDomain hint is invalid');
         if (params.entityId !== buildPluginDomainAccountChangeEntityId(parsedHint.data)) {
             throw new Error('markAccountChanged: pluginDomain entityId does not match the hint identity');
         }
+        pluginDomainHint = structuredClone(parsedHint.data);
     }
     return {
         accountId: params.accountId,
@@ -1197,10 +1244,7 @@ function captureAccountChange(params: MarkAccountChangedParams): MarkAccountChan
         ...(params.wakeEntityId ? { wakeEntityId: params.wakeEntityId } : {}),
         ...(params.currentViewSessionId ? { currentViewSessionId: params.currentViewSessionId } : {}),
         ...(params.sessionRowWrittenInTx && kind === "session" ? { sessionRowWrittenInTx: true as const } : {}),
-        ...(params.hint === undefined ? {} : { hint: structuredClone(kind === 'kv' ? compactAccountKvChangeHint(params.hint) : params.hint) }),
-        ...(params.accountEncryptionTransitionActivation ? {
-            accountEncryptionTransitionActivation: structuredClone(params.accountEncryptionTransitionActivation),
-        } : {}),
+        ...(pluginDomainHint ? { pluginDomainHint } : params.hint === undefined ? {} : { hint: structuredClone(kind === 'kv' ? compactAccountKvChangeHint(params.hint) : params.hint) }),
     };
 }
 
@@ -1216,6 +1260,28 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
         enqueueAccountChangePublication(tx, [captured.accountId], publish);
     }
     return pending.publication;
+}
+
+/** Refresh the Machine projection while retaining its current Account Change hint. */
+export async function invalidateMachineProjectionInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    machineId: string;
+}>): Promise<void> {
+    const { accountId, machineId } = input;
+    const publish = async (transaction: Tx) => {
+        const retained = await transaction.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId, kind: 'machine', entityId: machineId } },
+            select: { hint: true },
+        });
+        await markAccountChanged(transaction, { accountId, kind: 'machine', entityId: machineId, hint: retained?.hint ?? undefined });
+    };
+    const state = publicationPhase(tx);
+    if (state.phase === 'publishing') {
+        assertDeclaredPublication(state, [accountId]);
+        await publish(tx);
+    } else {
+        enqueueAccountChangePublication(tx, [accountId], publish);
+    }
 }
 
 /**
@@ -1268,35 +1334,22 @@ async function allocateAccountCursors(tx: Tx, accountId: string, count: number):
     return next.seq;
 }
 
+/** Publish Feed after its writer allocated both counters in the terminal Account update. */
+export async function publishAllocatedFeedChangeInTx(
+    tx: Tx, { accountId, cursor, feedCursor }: { accountId: string; cursor: number; feedCursor: string },
+): Promise<void> {
+    await publishAccountChanged(tx, { accountId, kind: 'feed', entityId: 'self', hint: { cursor: feedCursor } }, cursor);
+}
+
 async function publishAccountChanged(
     tx: Tx,
-    params: MarkAccountChangedParams,
+    params: CapturedAccountChange,
+    allocatedCursor?: number,
 ): Promise<number> {
-    const accountId = typeof params.accountId === 'string' ? params.accountId : '';
-    const kindRes = ChangeKindSchema.safeParse(params.kind);
-    const kind = kindRes.success ? kindRes.data : null;
-    const entityId = typeof params.entityId === 'string' ? params.entityId : '';
+    const { accountId, kind, entityId, pluginDomainHint } = params;
+    const hint = pluginDomainHint ?? params.hint;
 
-    if (!accountId) throw new Error('markAccountChanged: accountId is required');
-    if (!kind) throw new Error('markAccountChanged: kind is required');
-    if (!entityId) throw new Error('markAccountChanged: entityId is required');
-
-    const pluginDomainHint = kind === 'pluginDomain'
-        ? PluginDomainChangeHintSchema.safeParse(params.hint)
-        : null;
-    if (pluginDomainHint && !pluginDomainHint.success) {
-        throw new Error('markAccountChanged: pluginDomain hint is invalid');
-    }
-    if (
-        pluginDomainHint?.success
-        && entityId !== buildPluginDomainAccountChangeEntityId(pluginDomainHint.data)
-    ) {
-        throw new Error('markAccountChanged: pluginDomain entityId does not match the hint identity');
-    }
-    const hint = pluginDomainHint?.success
-        ? pluginDomainHint.data
-        : params.hint;
-
+    const settingsVersion = readAccountSettingsVersionChangeV1({ kind, entityId, hint });
     const wakeEntityIds = params.wakeEntityId ? [entityId, params.wakeEntityId] : [entityId];
     const now = new Date();
     const sessionId = kind === "session" || kind === "share" ? entityId : null;
@@ -1308,7 +1361,7 @@ async function publishAccountChanged(
     // - allocate a unique per-Account cursor within the publication transaction,
     // - write that cursor value into the coalesced AccountChange row.
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
-    if (dialect === "postgres" && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
+    if (allocatedCursor === undefined && dialect === "postgres" && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
         // Terminal publication already holds PostgreSQL's Account writer fence.
         // The upsert retains Session display fields and stamps explicit projection proofs here.
         const persistedHint = kind === 'discussion'
@@ -1318,7 +1371,7 @@ async function publishAccountChanged(
             : hint;
         const rows = await (tx as {
             $queryRawUnsafe: <TRow>(query: string, ...values: unknown[]) => Promise<TRow[]>;
-        }).$queryRawUnsafe<{ cursor: number | bigint; hint?: unknown; activationCount?: number; artifactKind?: unknown }>(
+        }).$queryRawUnsafe<{ cursor: number | bigint; hint?: unknown; artifactKind?: unknown }>(
             `WITH next AS (
                 UPDATE "Account"
                 SET "seq" = "seq" + 1
@@ -1361,6 +1414,7 @@ async function publishAccountChanged(
                 "cursor" = EXCLUDED."cursor",
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE
+                    ${settingsVersion === null ? '' : `WHEN TRUE THEN ${coalesceAccountSelfSettingsHintSql('postgres')}`}
                     WHEN EXCLUDED."kind" = 'session' THEN
                         ${sessionPointCoalescedHintSql(
                             '"AccountChange"."hint"',
@@ -1372,13 +1426,7 @@ async function publishAccountChanged(
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."kind" = 'machine' THEN
                         ${keepMachineKeyStepSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
-                    WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
-                        AND jsonb_typeof(EXCLUDED."hint"->'indexChanges') = 'object'
-                    THEN jsonb_set(EXCLUDED."hint", '{indexChanges,previousCursor}', to_jsonb("AccountChange"."cursor"))
-                    WHEN EXCLUDED."kind" = 'pluginDomain'
-                        AND EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
-                        AND EXCLUDED."hint" ? 'rowIds'
-                    THEN EXCLUDED."hint" || jsonb_build_object('previousCollectionCursor', "AccountChange"."cursor")
+                    ${collectionChangeHintOnConflictSql}
                     ${sessionOrganizationRowHintCaseSql('EXCLUDED', '"AccountChange"."cursor"')}
                     ELSE EXCLUDED."hint"
                 END,
@@ -1388,22 +1436,7 @@ async function publishAccountChanged(
                 "accountPetPackageId" = EXCLUDED."accountPetPackageId"
             RETURNING "cursor", "hint"
             )
-            ${params.accountEncryptionTransitionActivation ? `, activation AS (
-                UPDATE "AccountEncryptionTransition" SET
-                    "status" = 'activated',
-                    "activeAccountId" = NULL,
-                    "activatedAt" = $11,
-                    "activatedAccountUpdatedAt" = $12,
-                    "activatedAccountCursor" = published."cursor",
-                    "activatedAccountVersion" = published."cursor"
-                FROM published
-                WHERE "AccountEncryptionTransition"."id" = $10
-                    AND "AccountEncryptionTransition"."accountId" = $1
-                    AND "AccountEncryptionTransition"."status" = 'authorized'
-                RETURNING "AccountEncryptionTransition"."id"
-            ) SELECT published."cursor", published."hint", (SELECT "kind" FROM artifact_row) AS "artifactKind",
-                (SELECT count(*)::int FROM activation) AS "activationCount" FROM published`
-                : 'SELECT "cursor", "hint", (SELECT "kind" FROM artifact_row) AS "artifactKind" FROM published'}`,
+            SELECT "cursor", "hint", (SELECT "kind" FROM artifact_row) AS "artifactKind" FROM published`,
             accountId,
             kind,
             entityId,
@@ -1413,19 +1446,11 @@ async function publishAccountChanged(
             machineId,
             artifactId,
             accountPetPackageId,
-            ...(params.accountEncryptionTransitionActivation ? [
-                params.accountEncryptionTransitionActivation.transitionId,
-                params.accountEncryptionTransitionActivation.activatedAt,
-                params.accountEncryptionTransitionActivation.activatedAccountUpdatedAt,
-            ] : []),
         );
         const cursorValue = rows[0]?.cursor;
         const cursor = typeof cursorValue === "bigint" ? Number(cursorValue) : cursorValue;
         if (!Number.isFinite(cursor)) {
             throw new Error("markAccountChanged: failed to allocate cursor");
-        }
-        if (params.accountEncryptionTransitionActivation && rows[0]?.activationCount !== 1) {
-            throw new Error('Account publication requires its prelocked activation receipt');
         }
         scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId,
             kind === 'artifact' ? artifactPublicationKinds(hint, rows[0]?.artifactKind) : undefined);
@@ -1458,15 +1483,28 @@ async function publishAccountChanged(
         }
         return {};
     })();
-    const cursor = await allocateAccountCursors(tx, accountId, 1);
+    const cursor = allocatedCursor ?? await allocateAccountCursors(tx, accountId, 1);
+    if (settingsVersion !== null && dialect === 'sqlite' && typeof tx.$queryRawUnsafe === 'function') {
+        const [stored] = await tx.$queryRawUnsafe<{ hint: string }[]>(
+            `INSERT INTO "AccountChange" ("accountId", "kind", "entityId", "cursor", "changedAt", "hint")
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
+                 "cursor" = EXCLUDED."cursor", "changedAt" = EXCLUDED."changedAt",
+                 "hint" = ${coalesceAccountSelfSettingsHintSql('sqlite')}
+             RETURNING CAST("hint" AS TEXT) AS "hint"`,
+            accountId, kind, entityId, cursor, now, JSON.stringify({ settingsVersion }),
+        );
+        scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId);
+        recordAccountChangeRows(tx, accountId, [{ cursor, kind, entityId, changedAt: now, hint: JSON.parse(stored!.hint) }]);
+        return cursor;
+    }
 
     // Cursor allocation uses the shared per-Account writer fence for the
     // Prisma providers. Use the actual predecessor covered by that fence.
-    const collectionHint = pluginDomainHint?.success && pluginDomainHint.data.pluginDomain === 'dataCollection'
-        ? pluginDomainHint.data : undefined;
+    const collectionHint = pluginDomainHint?.pluginDomain === 'dataCollection' ? pluginDomainHint : undefined;
     const organizationRow = isSessionOrganizationRowChangeEntity(kind, entityId);
     const hintedMachine = kind === 'machine' && hint !== undefined;
-    const current = (collectionHint && !('full' in collectionHint)) || organizationRow || hintedMachine
+    const current = (collectionHint && !('full' in collectionHint)) || organizationRow || hintedMachine || settingsVersion !== null
         ? await tx.accountChange.findUnique({
             where: {
                 accountId_kind_entityId: {
@@ -1478,11 +1516,7 @@ async function publishAccountChanged(
             select: { cursor: true, hint: true },
         })
         : null;
-    const preciseCollectionHint = collectionHint && 'rowIds' in collectionHint
-        ? collectionHint.indexChanges
-            ? { ...collectionHint, indexChanges: { ...collectionHint.indexChanges, previousCursor: current?.cursor ?? 0 } }
-            : current ? { ...collectionHint, previousCollectionCursor: current.cursor } : collectionHint
-        : undefined;
+    const preciseCollectionHint = collectionHint ? stampCollectionChangeHint(collectionHint, current?.cursor) : undefined;
     const persistedHint = kind === 'artifact'
         ? await coalesceArtifactChangeHintInTx(tx, accountId, entityId, hint, artifactKinds)
         : kind === 'discussion'
@@ -1491,49 +1525,26 @@ async function publishAccountChanged(
         : kind === 'kv' ? await coalesceAccountKvChangeHintInTx(tx, accountId, entityId, hint)
         : organizationRow ? stampSessionOrganizationRowHint(hint, current?.cursor)
         : hintedMachine ? keepMachineKeyStep(current?.hint, hint)
+        : settingsVersion !== null ? coalesceAccountSelfSettingsHint(current, settingsVersion)
         : preciseCollectionHint ?? hint;
 
-    const stored = await tx.accountChange.upsert({
-        where: {
-            accountId_kind_entityId: {
-                accountId,
-                kind,
-                entityId,
-            },
-        },
-        select: { hint: true },
-        create: {
-            accountId,
-            kind,
-            entityId,
-            ...fk,
-            cursor,
-            changedAt: now,
-            hint: persistedHint,
-        },
-        update: {
-            ...fk,
-            cursor,
-            changedAt: now,
-            // Unclassified writes clear scope inherited from an earlier coalesced row.
-            hint: persistedHint === undefined && (kind === 'automation'
-                || (kind === 'account' && entityId.startsWith('workflow-run:')))
-                ? getActivePrismaRuntime().DbNull : persistedHint,
-        },
-    });
-
-    if (params.accountEncryptionTransitionActivation) {
-        const updated = await tx.accountEncryptionTransition.updateMany({
-            where: { id: params.accountEncryptionTransitionActivation.transitionId, accountId, status: 'authorized' },
-            data: {
-                status: 'activated', activeAccountId: null,
-                activatedAt: params.accountEncryptionTransitionActivation.activatedAt,
-                activatedAccountUpdatedAt: params.accountEncryptionTransitionActivation.activatedAccountUpdatedAt,
-                activatedAccountCursor: cursor, activatedAccountVersion: cursor,
-            },
-        });
-        if (updated.count !== 1) throw new Error('Account publication requires its prelocked activation receipt');
-    }
+    const where = { accountId_kind_entityId: { accountId, kind, entityId } };
+    const select = { hint: true } as const;
+    const create = { accountId, kind, entityId, ...fk, cursor, changedAt: now, hint: persistedHint };
+    const update = {
+        ...fk,
+        cursor,
+        changedAt: now,
+        // Unclassified writes clear scope inherited from an earlier coalesced row.
+        hint: persistedHint === undefined && (kind === 'automation'
+            || (kind === 'account' && (entityId === 'self' || entityId.startsWith('workflow-run:'))))
+            ? getActivePrismaRuntime().DbNull : persistedHint,
+    };
+    // MySQL's Prisma upsert would read the row again after the fold already found it.
+    const stored = dialect === 'mysql' && settingsVersion !== null
+        ? current ? await tx.accountChange.update({ where, select, data: update })
+            : await tx.accountChange.create({ select, data: create })
+        : await tx.accountChange.upsert({ where, select, create, update });
 
     scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId, artifactKinds);
     recordAccountChangeRows(tx, accountId, [{ cursor, kind, entityId, changedAt: now, hint: stored.hint ?? null }]);

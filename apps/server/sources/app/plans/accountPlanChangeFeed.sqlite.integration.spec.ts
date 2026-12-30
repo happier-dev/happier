@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import fastifyRateLimit from "@fastify/rate-limit";
 import { AccountPlanResponseV1Schema, AccountSupporterResponseV1Schema } from "@happier-dev/protocol";
+import { ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { ChangesResponseSchema, type ChangesResponse } from "@happier-dev/protocol/changes";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { SUPPORTER_RING_PATH_V1 } from "@happier-dev/protocol/plans/supporterV1";
 import { voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { registerHomeMonitorRoutes } from "@/app/api/routes/automations/registerHomeMonitorRoutes";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
+import { registerAlwaysOnServerEnrollmentRoutes } from "@/app/api/routes/machines/registerAlwaysOnServerEnrollmentRoutes";
 import { registerVoiceBridgeLeaseRoutes } from "@/app/api/routes/voice/registerVoiceBridgeLeaseRoutes";
 import { voiceRoutes } from "@/app/api/routes/voice/voiceRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -46,6 +51,8 @@ describe("Account plan change feed (SQLite integration)", () => {
         app.register(fastifyRateLimit, { global: false });
         changesRoutes(app);
         registerAccountPlanRoute(app);
+        registerAlwaysOnServerEnrollmentRoutes(app);
+        registerHomeMonitorRoutes(app);
         registerTeamRoutes(app);
         registerTeamMemberRoutes(app);
         registerSupporterRoutes(app, { billingConfigured: false });
@@ -90,6 +97,64 @@ describe("Account plan change feed (SQLite integration)", () => {
     function planChanges(page: ChangesResponse) {
         return page.changes.filter(change => change.kind === "account" && change.entityId === ACCOUNT_PLAN_CHANGE_ENTITY_ID);
     }
+
+    it("publishes Always On enrollment and check usage to another open device", async () => {
+        const plan = "bundle";
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({
+            v: 1, graceDays: 0, supporter: null, teams: null,
+            plans: [{ id: plan, name: "Bundle", prices: [{ interval: "month", amountMinor: 1900, currency: "usd" }],
+                limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                    pinnedSessions: null, artifactStorageBytes: null, includedManagedServers: 1, includedServerMonitors: 1 } }],
+            alwaysOn: { planId: plan, managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
+                serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 } },
+        }));
+        try {
+            const [account, unrelated] = await Promise.all([createAccount({ plan }), createAccount()]);
+            const [actor, observer, stranger] = await Promise.all([device(account.id), device(account.id), device(unrelated.id)]);
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, installationId: randomUUID(), metadata: "{}", active: true,
+            } });
+            let cursor = await observer.cursor();
+            const unrelatedCursor = await stranger.cursor();
+            const offers = async (active: number, enrolled: boolean, publishes = true) => {
+                const page = await observer.readChanges(cursor);
+                expect(planChanges(page)).toEqual(publishes ? [expect.objectContaining({ hint: { plan: true } })] : []);
+                cursor = page.nextCursor;
+                expect((await observer.readPlan()).offers?.alwaysOn).toMatchObject({
+                    managedServers: { enrolledMachines: enrolled ? [expect.objectContaining({ machineId: machine.id })] : [] },
+                    serverMonitors: { active, included: 1, packPriceCents: 500 },
+                });
+            };
+            const enroll = (enabled: boolean, headers = actor.headers) => app.inject({
+                method: "POST", url: homeDomainActionPathForMethod(ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, "POST"), headers,
+                payload: { machineId: machine.id, enabled, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+            });
+            const automationId = randomUUID();
+            const triggerId = randomUUID();
+            const place = (payload: object) => app.inject({
+                method: "POST", url: homeDomainActionPathForMethod(HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, "POST"), headers: actor.headers,
+                payload: { automationId, triggerId, ...payload },
+            });
+            await offers(0, false, false);
+            expect((await place({ placement: "server", startsNothing: true, expectedRevision: null,
+                definition: { kind: "daemon_offline", target: { machineId: machine.id },
+                    intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 },
+            })).json()).toMatchObject({ ok: true, revision: 0 });
+            await offers(1, false);
+            expect((await enroll(true, stranger.headers)).statusCode).toBe(404);
+            expect((await enroll(true)).json()).toMatchObject({ ok: true });
+            await offers(0, true);
+            expect((await enroll(true)).json()).toMatchObject({ ok: true });
+            await offers(0, true, false);
+            expect((await enroll(false)).json()).toMatchObject({ ok: true });
+            await offers(1, false);
+            expect((await place({ placement: "disabled", expectedRevision: 0 })).json()).toMatchObject({ ok: true });
+            await offers(0, false);
+            expect(await stranger.cursor()).toBe(unrelatedCursor);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 
     async function rejectPlanPublication<T>(mutate: () => Promise<T>): Promise<T> {
         await db.$executeRawUnsafe(`

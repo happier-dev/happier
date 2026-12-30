@@ -35,6 +35,8 @@ export function StorePayloadPreview(
     exact?: boolean;
     /** The copy already is public (a listing), rather than about to be (Publish). */
     published?: boolean;
+    /** What the exact contents are called where they do not become public (a catalog file). */
+    exactLabel?: string;
     /** Publish's catalogue preview has its own cover; the visual payload opens with the exact contents. */
     collapseVisual?: boolean;
     /** Inside a sheet's aside the viewer gets a fixed frame; on a page it takes its natural height. */
@@ -48,7 +50,8 @@ export function StorePayloadPreview(
       payload={payload}
       title={title}
       exact={props.exact === true}
-      published={props.published === true}
+      exactLabel={props.exactLabel ?? t(props.published
+        ? 'capabilities.store.community.listing.publicContent' : 'capabilities.store.community.listing.exactContent')}
       bounded={props.bounded === true}
       collapseVisual={props.collapseVisual === true}
     />
@@ -59,14 +62,14 @@ function ArtifactPayloadPreview({
   payload,
   title,
   exact,
-  published,
+  exactLabel,
   bounded,
   collapseVisual,
 }: Readonly<{
   payload: Parameters<typeof openStorePayloadPreview>[0];
   title: string;
   exact: boolean;
-  published: boolean;
+  exactLabel: string;
   bounded: boolean;
   collapseVisual: boolean;
 }>) {
@@ -98,7 +101,7 @@ function ArtifactPayloadPreview({
     </View>
   );
   const preview = opened.state === 'ready' ? opened.preview : null;
-  if (isStoreExactDocumentPayload(payload)) return preview && exact ? <ExactContent published={published} text={preview.exactText} /> : null;
+  if (isStoreExactDocumentPayload(payload)) return preview && exact ? <ExactContent label={exactLabel} text={preview.exactText} /> : null;
   const frame = (
     <View style={styles.root} testID="store.payload.preview">
       <View
@@ -109,6 +112,7 @@ function ArtifactPayloadPreview({
           <ArtifactReadOnlyPreview
             artifact={preview.artifact}
             binaryBytes={preview.binaryBytes}
+            textStyle={styles.fallback}
           >
             {unavailable}
           </ArtifactReadOnlyPreview>
@@ -119,7 +123,7 @@ function ArtifactPayloadPreview({
     </View>
   );
   if (collapseVisual) {
-    return <ExactContentDisclosure published={published}>
+    return <ExactContentDisclosure label={exactLabel}>
       {frame}
       {exact && preview ? <ExactContentText text={preview.exactText} /> : null}
     </ExactContentDisclosure>;
@@ -127,13 +131,13 @@ function ArtifactPayloadPreview({
   return (
     <View style={styles.root}>
       {frame}
-      {exact && preview ? <ExactContent published={published} text={preview.exactText} /> : null}
+      {exact && preview ? <ExactContent label={exactLabel} text={preview.exactText} /> : null}
     </View>
   );
 }
 
-function ExactContent(props: Readonly<{ text: string; published: boolean }>) {
-  return <ExactContentDisclosure published={props.published}><ExactContentText text={props.text} /></ExactContentDisclosure>;
+function ExactContent(props: Readonly<{ text: string; label: string }>) {
+  return <ExactContentDisclosure label={props.label}><ExactContentText text={props.text} /></ExactContentDisclosure>;
 }
 
 function ExactContentText(props: Readonly<{ text: string }>) {
@@ -144,14 +148,14 @@ function ExactContentText(props: Readonly<{ text: string }>) {
   );
 }
 
-function ExactContentDisclosure(props: Readonly<{ children: React.ReactNode; published: boolean }>) {
+function ExactContentDisclosure(props: Readonly<{ children: React.ReactNode; label: string }>) {
   const disclosure = useCoreDisclosureToggleBinding();
   const [open, setOpen] = React.useState(false);
   return (
     <View style={styles.exact}>
       <HappierDisclosureToggle
         testID="store.payload.exact"
-        label={t(props.published ? 'capabilities.store.community.listing.publicContent' : 'capabilities.store.community.listing.exactContent')}
+        label={props.label}
         open={open}
         onPress={() => setOpen((value) => !value)}
         caret={disclosure.renderCaret(open)}

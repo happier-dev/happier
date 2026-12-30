@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
-import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
-import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
+import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
+import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
 import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
@@ -11,7 +11,7 @@ import { assertUserKvKeyStorageAdmission, MYSQL_USER_KV_KEY_MAX_CHARACTERS } fro
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type ResolvedTransactionResult, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isPrismaErrorCode, prismaRuntime } from '@/storage/prisma';
@@ -20,6 +20,7 @@ import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
+import { readMachineAvailabilityStateInTx } from '@/app/machines/machineStateGuards';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import {
@@ -30,15 +31,17 @@ import {
     growthPlacementSchema,
     growthPlacementTransferSchema,
     growthRowSchema,
+    type GrowthBingObservation,
     type GrowthPlacement,
     type GrowthPlacementDestination,
     type GrowthRow,
     type GrowthSiteEraseResult,
     type GrowthSiteRowsSelection,
 } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { readReplacedTransferredGscRows } from '@happier-dev/plugins-seo/hosted';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import {
-    growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    growthGscDayRowPrefix, growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
     growthGscWindowV1Schema, previousGrowthGscWindow, type GrowthGscRowV1, type GrowthGscWindow,
 } from '@happier-dev/protocol/growth/gscRowsV1';
 
@@ -55,6 +58,10 @@ type ScheduledPostRefusal = Extract<Awaited<ReturnType<typeof admitHostedGrowthS
 type PlacementRecord = Readonly<{ revision: number; placement: GrowthPlacement }>;
 type PlacementRefusal = Readonly<z.infer<typeof growthPlacementRefusalSchema>>;
 type PlacementResult = Readonly<z.infer<typeof growthPlacementResultSchema>>;
+export const growthPlacementMachineNotFoundSchema = z.object({ ok: z.literal(false), error: z.literal('machine_not_found') });
+const machineNotFound = { ok: false, error: 'machine_not_found' } as const satisfies z.infer<typeof growthPlacementMachineNotFoundSchema>;
+type PlacementAdmissionRefusal = PlacementRefusal | typeof machineNotFound;
+type PlacementAdmissionResult = PlacementResult | typeof machineNotFound;
 type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
 type Page = Readonly<{ take: number; afterId?: string; idPrefix?: string }>;
 type GscDayValue = Extract<GrowthGscRowV1, { kind: 'gscDay' }>['value'];
@@ -65,7 +72,9 @@ export type GscSnapshot = Readonly<{
     latestFinalDate: string | null;
     syncedAt: number;
     daily: readonly Omit<GscDayValue, 'property' | 'syncedAt'>[];
-    dimensions: readonly Omit<GscDimensionValue, 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
+    dimensions: readonly (Omit<GscDimensionValue, 'property' | 'dimension' | 'syncedAt' | keyof GrowthGscWindow>
+        & { dimension: 'query' | 'page' })[];
+    queryPages?: readonly Omit<GscDimensionValue, 'property' | 'dimension' | 'syncedAt' | keyof GrowthGscWindow>[];
     deployPages?: readonly Readonly<{
         window: GrowthGscWindow;
         pages: readonly Omit<GscDimensionValue, 'dimension' | 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
@@ -84,20 +93,22 @@ export interface GrowthStore {
     createScheduledSocialPost(value: CloudScheduledSocialPost): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     readScheduledSocialPost(id: string, scope?: Readonly<{ siteId: string; teamId: string | null }>): Promise<CloudScheduledSocialPostRow | null>;
     listScheduledSocialPosts(page: Page): Promise<Readonly<{ rows: CloudScheduledSocialPostRow[]; nextAfterId?: string }>>;
+    readScheduledSocialPosts(ids: readonly string[], scope: Readonly<{ siteId: string; teamId: string | null }>): Promise<ReadonlyMap<string, CloudScheduledSocialPostRow>>;
     readScheduledSocialPostRevision(id: string): Promise<number | null>;
     listScheduledSocialPostMetadata(page: Page): Promise<Readonly<{ count: number; nextAfterId?: string }>>;
     putScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     putAuthoringScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     deleteScheduledSocialPost(id: string, expectedRevision: number): Promise<Readonly<{ ok: true }> | ScheduledPostRefusal>;
-    createPlacement(siteId: string, placement: GrowthPlacementDestination): Promise<PlacementResult>;
+    createPlacement(siteId: string, placement: GrowthPlacementDestination): Promise<PlacementAdmissionResult>;
     readPlacement(siteId: string): Promise<PlacementRecord | null>;
     eraseSite(siteId: string): Promise<GrowthSiteEraseResult>;
-    beginMove(siteId: string, revision: number, destination: GrowthPlacementDestination): Promise<PlacementResult>;
+    beginMove(siteId: string, revision: number, destination: GrowthPlacementDestination): Promise<PlacementAdmissionResult>;
     importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
     finishCloudImport(siteId: string, revision: number): Promise<WriteResult>;
     finishMove(siteId: string, revision: number): Promise<PlacementResult>;
-    moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
+    moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementAdmissionResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    writeBingObservation(siteId: string, revision: number, observation: GrowthBingObservation): Promise<WriteResult>;
     writeCrawlRowsInTx(tx: Tx, siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     compareAndSetSeoReceiptInTx(tx: Tx, siteId: string, revision: number,
         expected: GrowthRow | null, next: Extract<GrowthRow, { kind: 'seoHistory' }>): Promise<boolean>;
@@ -195,6 +206,10 @@ async function signalGrowthHistoryChanged(tx: Tx, accountId: string, pluginId: s
         entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
 }
 
+export function signalSocialHistoryChanged(tx: Tx, accountId: string) {
+    return signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+}
+
 function isSocialPublicationInProgress(outcome: CloudScheduledSocialPost['outcome'] | undefined): boolean {
     return !!outcome && typeof outcome === 'object' && 'status' in outcome && 'code' in outcome
         && outcome.status === 'outcome_unknown' && outcome.code === 'publish_in_progress';
@@ -206,6 +221,52 @@ function didSocialPublicationSettle(
     return outcome != null && !isSocialPublicationInProgress(outcome) && !isDeepStrictEqual(outcome, previous);
 }
 
+export async function hasActiveScheduledSocialRunInTx(
+    tx: Tx, accountId: string, ids: readonly string[], automationId: string | null, causeKind?: 'manual',
+): Promise<boolean> {
+    const target = { cloudScheduledPostId: { in: [...ids] } };
+    const active = await tx.automationRun.findMany({
+        where: { accountId, cloudJobKind: 'social_publish',
+            ...(automationId ? { OR: [target, { automationId }] } : target),
+            ...(causeKind ? { causeKind } : {}), state: { in: ['queued', 'claimed', 'running'] } },
+        select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true, admittedPresetPlacement: true },
+    });
+    return active.some(run => readCloudSocialRunTarget(run)?.postIds.some(id => ids.includes(id)));
+}
+
+/** Check the one-shot for an active manual Run and project any activated draft before admitting another. */
+export async function projectActivatedScheduledSocialDraftInTx(
+    tx: Tx, accountId: string, automationId: string, id: string, reviewedRevision?: number,
+): Promise<'currentness_conflict' | 'target_unavailable' | undefined> {
+    const row = await readScheduledSocialPostInTx(tx, accountId, id);
+    if (!row || row.value.automationId !== automationId) {
+        return reviewedRevision === undefined ? undefined : 'target_unavailable';
+    }
+    // A previously admitted manual Run can still read this post at claim time.
+    if (await hasActiveScheduledSocialRunInTx(tx, accountId, [id], automationId, 'manual')) return 'currentness_conflict';
+    if (!row.value.approvedDrafts && reviewedRevision === undefined) return;
+    const schedule = await tx.automationTrigger.findFirst({
+        where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
+        select: { revision: true },
+    });
+    const draft = schedule && selectedScheduledDraft(row.value, schedule.revision);
+    if (reviewedRevision !== undefined && (draft ? schedule.revision : row.value.activeDraftRevision) !== reviewedRevision) {
+        return 'currentness_conflict';
+    }
+    if (!schedule || !draft || !row.value.approvedDrafts
+        || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)) return;
+    const outcome = row.value.outcome;
+    if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return;
+    const next = withScheduledOutcome(row.value, selectedScheduledOutcome(row.value, schedule.revision), schedule.revision);
+    const key = scheduledSocialKey(id);
+    const updated = await tx.userKVStore.updateMany({
+        where: { accountId, key, version: row.revision },
+        data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } },
+    });
+    if (updated.count !== 1) return 'target_unavailable';
+    await signalSocialHistoryChanged(tx, accountId);
+}
+
 /** Restore the already published outcome while settling the admitted Cloud Run. */
 export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: string, input: Readonly<{
     id: string; automationId: string; siteId: string; teamId: string | null;
@@ -215,23 +276,20 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     if (!current || current.value.automationId !== input.automationId || current.value.siteId !== input.siteId
         || (current.value.teamId ?? null) !== input.teamId) return false;
     const row = current.value;
-    const selected = input.triggerRevision !== null && row.approvedDrafts
-        ? row.approvedDrafts.find(draft => draft.triggerRevision === input.triggerRevision) : null;
+    const revision = input.triggerRevision ?? row.activeDraftRevision;
+    const selected = revision === undefined ? undefined : row.approvedDrafts?.find(draft => draft.triggerRevision === revision);
     if (input.triggerRevision !== null && row.approvedDrafts && !selected) return false;
-    const prior = selected ? selected.outcome : row.outcome;
+    // Older manual workers recorded their claim on the current projection only.
+    const prior = input.triggerRevision === null ? row.outcome : selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
-    if (!isSocialPublicationInProgress(prior)) return false;
-    const next = scheduledPosts.schema.parse({ ...row,
-        ...(row.activeDraftRevision === undefined || row.activeDraftRevision === input.triggerRevision
-            ? { outcome: input.outcome } : {}),
-        ...(input.triggerRevision !== null && row.approvedDrafts ? { approvedDrafts: row.approvedDrafts.map(draft =>
-            draft.triggerRevision === input.triggerRevision ? { ...draft, outcome: input.outcome } : draft) } : {}),
-    });
+    if (!isSocialPublicationInProgress(prior)
+        && !(prior == null && (selected ?? row).brokerPublication)) return false;
+    const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, selected ? revision : undefined));
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });
     if (updated.count !== 1) return false;
-    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+    await signalSocialHistoryChanged(tx, accountId);
     return true;
 }
 
@@ -250,9 +308,38 @@ async function lockGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string
     return readGrowthPlacementInTx(tx, accountId, siteId);
 }
 
+const placementBytes = (placement: GrowthPlacement) =>
+    UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
+
+async function transitionPlacement(tx: Tx, accountId: string, siteId: string,
+    current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
+    afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
+): Promise<PlacementResult> {
+    const updated = await tx.userKVStore.updateMany({
+        where: { accountId, key: placementKey(siteId), version: current.revision },
+        data: { value: placementBytes(placement), version: { increment: 1 } },
+    });
+    if (!updated.count) return conflict;
+    await afterTransition?.(tx, current.placement);
+    await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
+    return { ok: true, placement, revision: current.revision + 1 };
+}
+
+function restoreMovingSourceInTx(tx: Tx, accountId: string, siteId: string,
+    current: { revision: number; placement: Extract<GrowthPlacement, { kind: 'moving' }> },
+) {
+    const source = current.placement.from;
+    return transitionPlacement(tx, accountId, siteId, current, source, source.kind === 'machine' ? async () => {
+        await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
+    } : undefined);
+}
+
 /** Freeze the placement decision in the same transaction that admits a due occurrence. */
-export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
-    return lockGrowthPlacementInTx(tx, accountId, siteId);
+export async function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
+    const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+    if (!current || current.placement.kind !== 'moving' || current.placement.from.kind !== 'cloud') return current;
+    const restored = await restoreMovingSourceInTx(tx, accountId, siteId, { revision: current.revision, placement: current.placement });
+    return restored.ok ? { revision: restored.revision, placement: restored.placement } : null;
 }
 
 /**
@@ -262,8 +349,6 @@ export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, s
  * Site rows carry Keyword List attachments. Account Collections own the lists themselves.
  */
 export function createHostedGrowthStore(accountId: string): GrowthStore {
-    const placementBytes = (placement: GrowthPlacement) =>
-        UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
     const provider = () => getDbProviderFromEnv(process.env, 'postgres');
 
     const decodeScheduledSocial = (key: string, value: Uint8Array<ArrayBuffer>): CloudScheduledSocialPost =>
@@ -284,26 +369,20 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return post.siteId === siteId ? [{ key, post }] : [];
         });
     };
-    const activeScheduledSocialRunInTx = async (tx: Tx, id: string, automationId: string | null) => {
-        const active = await tx.automationRun.findMany({
-            where: { accountId, cloudJobKind: 'social_publish',
-                ...(automationId ? { OR: [{ cloudScheduledPostId: id }, { automationId }] } : { cloudScheduledPostId: id }),
-                state: { in: ['queued', 'claimed', 'running'] } },
-            select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true },
-        });
-        return active.some(run => run.causeKind === 'manual' ? run.cloudScheduledPostId === id
-            : readCloudSocialScheduledPostIds(run)?.includes(id));
-    };
     const samePostExceptOutcome = (a: CloudScheduledSocialPost, b: CloudScheduledSocialPost) => {
-        const { outcome: _aOutcome, ...aRest } = a;
-        const { outcome: _bOutcome, ...bRest } = b;
-        return isDeepStrictEqual(aRest, bRest);
+        // The result is saved on the post and on the draft it belongs to.
+        const content = ({ outcome: _outcome, approvedDrafts, ...rest }: CloudScheduledSocialPost) => ({ ...rest,
+            approvedDrafts: approvedDrafts?.map(({ outcome: _draftOutcome, ...draft }) => draft) });
+        return isDeepStrictEqual(content(a), content(b));
     };
+
+    // A proposed draft is private until its trigger revision becomes current.
+    const visibleAuthoring = ({ approvedDrafts: _drafts, outcome: _outcome, ...post }: CloudScheduledSocialPost) => post;
 
     const putScheduledSocial = (value: CloudScheduledSocialPost, expectedRevision: number, authoring: boolean) =>
         inTx(async tx => {
             const parsed = scheduledPosts.schema.parse(value);
-            if (!parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
+            if (!parsed.cloudCredential && !parsed.brokerPublication) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             const current = await readScheduledSocialInTx(tx, parsed.id);
             if (!current || current.revision !== expectedRevision) return { ok: false, error: 'plugin_collection_conflict' } as const;
             if (parsed.siteId !== current.value.siteId || (parsed.teamId ?? null) !== (current.value.teamId ?? null)
@@ -313,6 +392,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             }
             if (authoring) {
+                if (isDeepStrictEqual(parsed, current.value)) return { ok: true, revision: current.revision } as const;
                 const next = parsed.outcome;
                 const prior = current.value.outcome;
                 const sameContent = samePostExceptOutcome(parsed, current.value);
@@ -331,12 +411,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const valid = prior === null
                     ? next === null || boundCancellation || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
-                if (await activeScheduledSocialRunInTx(tx, parsed.id, current.value.automationId)) {
+                if (await hasActiveScheduledSocialRunInTx(tx, accountId, [parsed.id], current.value.automationId)) {
                     return { ok: false, error: 'scheduled_post_active' } as const;
                 }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
                 if (prior !== null && next === null && (!parsed.siteId
-                    || (await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
+                    || (await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
                     return { ok: false, error: 'placement_conflict' } as const;
                 }
             }
@@ -344,10 +424,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const updated = await tx.userKVStore.updateMany({ where: { accountId, key: encoded.key,
                 version: expectedRevision }, data: { value: encoded.value, version: { increment: 1 } } });
             if (!updated.count) return { ok: false, error: 'plugin_collection_conflict' } as const;
-            if (!authoring && (didSocialPublicationSettle(parsed.outcome, current.value.outcome)
-                || parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
+            const historyChanged = authoring && !isDeepStrictEqual(visibleAuthoring(parsed), visibleAuthoring(current.value));
+            if (historyChanged || didSocialPublicationSettle(parsed.outcome, current.value.outcome)
+                || (!authoring && parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
                     current.value.approvedDrafts?.find(prior => prior.triggerRevision === draft.triggerRevision)?.outcome)))) {
-                await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+                await signalSocialHistoryChanged(tx, accountId);
             }
             return { ok: true, revision: expectedRevision + 1 } as const;
         });
@@ -406,33 +487,18 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    async function move(
+    async function move<Refusal extends PlacementAdmissionRefusal>(
         siteId: string, revision: number,
-        next: (placement: GrowthPlacement, tx: Tx) => GrowthPlacement | PlacementRefusal
-            | Promise<GrowthPlacement | PlacementRefusal>,
+        next: (placement: GrowthPlacement, tx: Tx) => GrowthPlacement | Refusal | Promise<GrowthPlacement | Refusal>,
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
-    ): Promise<PlacementResult> {
+    ): Promise<ResolvedTransactionResult<PlacementResult | Refusal>> {
         return inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision) return conflict;
             const placement = await next(current.placement, tx);
             if ('error' in placement) return placement;
-            return transitionPlacement(tx, siteId, current, placement, afterTransition);
+            return transitionPlacement(tx, accountId, siteId, current, placement, afterTransition);
         });
-    }
-
-    async function transitionPlacement(tx: Tx, siteId: string,
-        current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
-        afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
-    ): Promise<PlacementResult> {
-        const updated = await tx.userKVStore.updateMany({
-            where: { accountId, key: placementKey(siteId), version: current.revision },
-            data: { value: placementBytes(placement), version: { increment: 1 } },
-        });
-        if (!updated.count) return conflict;
-        await afterTransition?.(tx, current.placement);
-        await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
-        return { ok: true, placement, revision: current.revision + 1 };
     }
 
     const decodeHistoryRow = ({ key, value }: { key: string; value: Uint8Array | null }) => {
@@ -494,11 +560,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         const to = growthPlacementDestinationSchema.parse(requested);
         return move(siteId, revision, async (from, tx) => {
             if (from.kind === 'moving' || from.kind === to.kind) return conflict;
-            if (from.kind === 'cloud' && to.kind === 'machine'
-                && (await siteScheduledSocialRowsInTx(tx, siteId)).some(({ post }) => post.outcome === null)) {
-                return { ok: false, error: 'scheduled_posts_pending' } as const;
-            }
-            if (from.kind === 'cloud' && to.kind === 'machine') {
+            if (to.kind === 'machine') {
+                const availability = await readMachineAvailabilityStateInTx({ tx, accountId, machineId: to.machineId });
+                if (availability !== 'available') return machineNotFound;
+                if ((await siteScheduledSocialRowsInTx(tx, siteId)).some(({ post }) => post.outcome === null)) {
+                    return { ok: false, error: 'scheduled_posts_pending' } as const;
+                }
                 const active = await tx.automationRun.findFirst({ where: {
                     accountId, cloudSiteId: siteId, state: { in: ['queued', 'claimed', 'running'] },
                 }, select: { id: true } });
@@ -523,7 +590,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     }
 
     function finishMove(siteId: string, revision: number) {
-        return move(siteId, revision, current => {
+        return move<PlacementRefusal>(siteId, revision, current => {
             if (current.kind !== 'moving') return conflict;
             if (!current.imported) return { ok: false, error: 'import_required' };
             return current.to;
@@ -574,14 +641,54 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return { ok: true };
     };
 
+    async function writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[],
+        replacement?: { idPrefix: string; replaces(row: Extract<GrowthRow, { kind: 'seoHistory' }>['value']['row']): boolean }): Promise<WriteResult> {
+        return inTx(async tx => {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
+            const incoming = new Map(rows.map(row => {
+                const prepared = prepareRow(siteId, row);
+                return [prepared.key, prepared] as const;
+            }));
+            const retainedKeys = new Set(incoming.keys());
+            await runBatches(portableQueryChunks({ values: [...retainedKeys], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+                const stored = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
+                    select: { key: true, value: true } });
+                for (const record of stored) {
+                    if (isDeepStrictEqual(decodeHistoryRow(record), incoming.get(record.key)?.row)) incoming.delete(record.key);
+                }
+            });
+            let removed = 0;
+            if (replacement) {
+                const stored = await tx.userKVStore.findMany({ where: { accountId,
+                    key: { startsWith: historyKindPrefix(siteId, 'seoHistory') + encodeId(replacement.idPrefix) },
+                }, select: { key: true, value: true } });
+                const obsolete = stored.filter(record => {
+                    // Prepared rows that matched a stored value were already removed from incoming.
+                    if (retainedKeys.has(record.key)) return false;
+                    const row = decodeHistoryRow(record);
+                    return row.kind === 'seoHistory' && replacement.replaces(row.value.row);
+                }).map(record => record.key);
+                removed = obsolete.length;
+                await runBatches(portableQueryChunks({ values: obsolete, bindingsPerValue: 1, fixedBindings: 1 }),
+                    keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
+            }
+            if (incoming.size) {
+                await upsertRows(tx, [...incoming.values()].map(encryptRow));
+            }
+            if (incoming.size || removed) await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
+            return { ok: true };
+        });
+    }
+
     return {
         async createScheduledSocialPost(value) {
             try {
                 return await inTx(async tx => {
                     const parsed = scheduledPosts.schema.parse(value);
-                    if (!parsed.siteId || !parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
+                    if (!parsed.siteId || (!parsed.cloudCredential && !parsed.brokerPublication)) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
                     if (parsed.outcome !== null) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
-                    if ((await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
+                    if ((await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
                         return { ok: false, error: 'placement_conflict' } as const;
                     }
                     if (parsed.teamId && !await resolveGrantableTeamForActorInTx(tx, {
@@ -602,6 +709,19 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const row = await readScheduledSocialInTx(db, id);
             return row && (!scope || row.value.siteId === scope.siteId && (row.value.teamId ?? null) === scope.teamId)
                 ? row : null;
+        },
+        async readScheduledSocialPosts(ids, scope) {
+            const rows = await db.userKVStore.findMany({ where: { accountId, key: { in: ids.map(scheduledSocialKey) } },
+                select: { key: true, value: true, version: true } });
+            const matching = new Map<string, CloudScheduledSocialPostRow>();
+            for (const row of rows) {
+                if (!row.value) continue;
+                const value = decodeScheduledSocial(row.key, new Uint8Array(row.value));
+                if (value.siteId === scope.siteId && (value.teamId ?? null) === scope.teamId) {
+                    matching.set(value.id, { value, revision: row.version });
+                }
+            }
+            return matching;
         },
         listScheduledSocialPosts: async page => {
             const rows = await db.userKVStore.findMany({ ...scheduledSocialPage(accountId, page),
@@ -625,7 +745,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         putAuthoringScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, true),
         deleteScheduledSocialPost: (id, expectedRevision) => inTx(async tx => {
             const current = await readScheduledSocialInTx(tx, id);
-            if (current && await activeScheduledSocialRunInTx(tx, id, current.value.automationId)) {
+            if (current && await hasActiveScheduledSocialRunInTx(tx, accountId, [id], current.value.automationId)) {
                 return { ok: false, error: 'scheduled_post_active' } as const;
             }
             const deleted = await tx.userKVStore.deleteMany({ where: { accountId, key: scheduledSocialKey(id),
@@ -637,10 +757,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const key = placementKey(siteId);
             assertUserKvKeyStorageAdmission(key, provider());
             try {
-                await inTx(tx => tx.userKVStore.create({
-                    data: { accountId, key, version: 1, value: placementBytes(placement) }, select: { id: true },
-                }));
-                return { ok: true, revision: 1, placement };
+                return await inTx(async tx => {
+                    if (placement.kind === 'machine') {
+                        const availability = await readMachineAvailabilityStateInTx({ tx, accountId, machineId: placement.machineId });
+                        if (availability !== 'available') return machineNotFound;
+                    }
+                    await tx.userKVStore.create({
+                        data: { accountId, key, version: 1, value: placementBytes(placement) }, select: { id: true },
+                    });
+                    return { ok: true, revision: 1, placement } as const;
+                });
             } catch (error) {
                 if (isPrismaErrorCode(error, 'P2002')) return conflict;
                 throw error;
@@ -689,12 +815,21 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     if (current.revision !== transfer.revision || current.placement.kind !== 'moving'
                         || !sameDestination(current.placement.to, destination)) return conflict;
                     if (!current.placement.imported && transfer.kind !== 'machine') return conflict;
-                    return transitionPlacement(tx, siteId, current, current.placement.to,
+                    return transitionPlacement(tx, accountId, siteId, current, current.placement.to,
                         (transaction, previous) => withdrawCloudHistory(transaction, siteId, previous));
                 });
             }
             const current = await readPlacement(siteId);
             if (!current) return conflict;
+            if (current.revision === revision && current.placement.kind === 'moving'
+                && sameDestination(current.placement.from, destination)) {
+                return inTx(async tx => {
+                    const pending = await lockGrowthPlacementInTx(tx, accountId, siteId);
+                    if (!pending || pending.revision !== revision || pending.placement.kind !== 'moving'
+                        || !sameDestination(pending.placement.from, destination)) return conflict;
+                    return restoreMovingSourceInTx(tx, accountId, siteId, { revision, placement: pending.placement });
+                });
+            }
             if (current.revision === revision + 2 && sameDestination(current.placement, destination)) {
                 return { ok: true, ...current };
             }
@@ -707,26 +842,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (!moving.placement.imported) return moving;
             return finishMove(siteId, moving.revision);
         },
-        writeSiteRows: (siteId, revision, rows) => inTx(async tx => {
-            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
-            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            const incoming = new Map(rows.map(row => {
-                const prepared = prepareRow(siteId, row);
-                return [prepared.key, prepared] as const;
-            }));
-            await runBatches(portableQueryChunks({ values: [...incoming.keys()], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
-                const stored = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
-                    select: { key: true, value: true } });
-                for (const record of stored) {
-                    if (isDeepStrictEqual(decodeHistoryRow(record), incoming.get(record.key)?.row)) incoming.delete(record.key);
-                }
-            });
-            if (incoming.size) {
-                await upsertRows(tx, [...incoming.values()].map(encryptRow));
-                await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
-            }
-            return { ok: true };
-        }),
+        writeSiteRows,
+        async writeBingObservation(siteId, revision, observation) {
+            const { projectHostedBingObservation } = await import('@happier-dev/plugins-seo/hosted');
+            const batch = projectHostedBingObservation(siteId, observation, Date.now());
+            return writeSiteRows(siteId, revision, batch.rows, batch);
+        },
         writeCrawlRowsInTx,
         async compareAndSetSeoReceiptInTx(tx, siteId, revision, expected, next) {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
@@ -737,11 +858,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
-        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions, deployPages = [] }) => {
+        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions, queryPages, deployPages = [] }) => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
             const stateRowId = growthGscSyncStateRowId(property);
-            const state = prepareRow(siteId, { kind: 'site', id: stateRowId, value: { property, latestFinalDate, syncedAt, ...window } });
+            const stateRow = { kind: 'site' as const, id: stateRowId, value: { property, latestFinalDate, syncedAt, ...window } };
+            const stateKey = prepareRow(siteId, stateRow).key;
             const observationPrefixes = {
                 query: growthGscDimensionRowPrefix(property, 'query', window),
                 page: growthGscDimensionRowPrefix(property, 'page', window),
@@ -749,16 +871,23 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const prepareDimension = (prefix: string, value: GscDimensionValue) => prepareRow(siteId, {
                 kind: 'gscDimension', id: growthGscDimensionRowId(prefix, value.key), value,
             });
-            const prepared = [state, ...daily.map(value => prepareRow(siteId, {
-                kind: 'gscDay', id: `${property}:${value.date}`, value: { ...value, property, syncedAt },
-            }))];
+            const prepared = daily.map(value => prepareRow(siteId, {
+                kind: 'gscDay', id: growthGscDayRowPrefix(property) + value.date, value: { ...value, property, syncedAt },
+            }));
             const existing = new Map<string, GrowthRow>();
-            await runBatches(portableQueryChunks({ values: prepared.map(({ key }) => key), bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+            await runBatches(portableQueryChunks({ values: [stateKey, ...prepared.map(({ key }) => key)], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
                 const found = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
                     select: { key: true, value: true } });
                 for (const stored of found) existing.set(stored.key, decodeHistoryRow(stored));
             });
-            const previousWindow = growthGscWindowV1Schema.safeParse(existing.get(state.key)?.value);
+            const previousState = existing.get(stateKey)?.value;
+            const previousWindow = growthGscWindowV1Schema.safeParse(previousState);
+            const previousQueryPageWindow = growthGscWindowV1Schema.safeParse(previousState && typeof previousState === 'object'
+                && 'queryPageWindow' in previousState ? previousState.queryPageWindow : undefined);
+            const queryPageWindow = queryPages === undefined
+                ? (previousQueryPageWindow.success ? previousQueryPageWindow.data : undefined) : window;
+            const state = prepareRow(siteId, { ...stateRow, value: { ...stateRow.value, ...(queryPageWindow ? { queryPageWindow } : {}) } });
+            prepared.push(state);
             const dimensionKey = (prefix: string) => `${historyPrefix(siteId)}gscDimension/${encodeId(prefix)}`;
             const deployWindows = deployPages.map(observation => ({
                 ...observation, prefix: growthGscDimensionRowPrefix(property, 'page', observation.window),
@@ -769,11 +898,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     ? growthGscDimensionRowPrefix(property, 'page', previousWindow.data)
                     : growthGscLegacyDimensionRowPrefix(property),
             ]);
+            if (queryPages !== undefined) prefixes.add(growthGscDimensionRowPrefix(property, 'query_page'));
             const previousDimensions = await tx.userKVStore.findMany({ where: { accountId,
                 OR: [...prefixes].map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
             }, select: { key: true, value: true } });
             const retainedFrom = previousGrowthGscWindow(window).windowStart;
-            const removedDimensions = new Set<string>();
+            const transferred = await readReplacedTransferredGscRows({
+                listSiteRows: (id, kind, page) => listInTx(tx, historyKindPrefix(id, kind), page),
+            }, siteId, property, window, queryPages !== undefined, deployWindows.map(observation => observation.window));
+            const transferPrefix = historyKindPrefix(siteId, 'seoHistory');
+            const removedDimensions = new Set(transferred.map(row => historyKey(transferPrefix, row.id)));
             for (const stored of previousDimensions) {
                 const { key } = stored;
                 const row = decodeHistoryRow(stored);
@@ -792,6 +926,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             prepared.push(...dimensions.map(value => prepareDimension(
                 observationPrefixes[value.dimension], { ...value, property, syncedAt, ...window },
             )));
+            if (queryPages !== undefined) {
+                const prefix = growthGscDimensionRowPrefix(property, 'query_page', window);
+                for (const value of queryPages) prepared.push(prepareDimension(prefix,
+                    { ...value, dimension: 'query_page', property, syncedAt, ...window }));
+            }
             for (const { prefix, window: period, pages } of deployWindows) {
                 for (const value of pages) prepared.push(prepareDimension(prefix,
                     { ...value, dimension: 'page', property, syncedAt, ...period }));

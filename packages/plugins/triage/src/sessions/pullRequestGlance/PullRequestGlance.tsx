@@ -449,6 +449,9 @@ export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
             {...(model.watch.kind === 'off' ? { trigger: text('plugins.triage.prGlance.watch.start', 'Watch') } : {})}
             {...(model.visitorText ? { visitorText: model.visitorText } : {})}
             onChange={props.onConfigure} {...(props.onUnlink ? { onUnlink: props.onUnlink } : {})} />
+        ) : props.onUnlink ? (
+          <Button variant="plain" size="small" disabled={props.configuring}
+            title={text('plugins.triage.prWatch.unlink', 'Unlink from this session')} onPress={props.onUnlink} />
         ) : null}
       </Row>
       {model.visitorText === null && showMenu && AGENT_MODES.has(policy.mode) ? (

@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ReviewBar } from './ReviewBar';
@@ -9,12 +10,20 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const textOf = (node: { props: { children?: unknown } }) => [node.props.children].flat().join('');
 
 describe('ReviewBar (phone review, lab rvp)', () => {
-    it('P4: offline keeps Discard in place, disabled with its reason, and Keep working', async () => {
+    it('P4: pressing unavailable Discard reveals its reason and leaves Keep working', async () => {
         const keep = vi.fn();
+        const discard = vi.fn();
+        const reason = 'Individual changes cannot be discarded in untracked files.';
         const screen = await renderScreen(<ReviewBar current={2} total={3} onPrevious={() => {}} onNext={() => {}}
-            onKeep={keep} onDiscard={() => {}} discardDisabledReason="Discard needs NLDW3" />);
-        const discard = screen.tree.findByProps({ testID: 'review-bar-discard' });
-        expect(discard.props).toMatchObject({ disabled: true, accessibilityHint: 'Discard needs NLDW3' });
+            onKeep={keep} onDiscard={discard} discardDisabledReason={reason} />);
+        const discardButton = screen.findByTestId('review-bar-discard')!;
+        expect(discardButton.props).toMatchObject({ accessibilityState: { disabled: true }, accessibilityHint: reason });
+        expect(screen.findByTestId('review-bar-discard-tooltip')).toBeNull();
+
+        await act(async () => discardButton.props.onPress?.());
+
+        expect(discard).not.toHaveBeenCalled();
+        expect(screen.findByTestId('review-bar-discard-tooltip')?.props.label).toBe(reason);
         expect(screen.tree.findByProps({ testID: 'review-bar-keep' }).props.disabled).toBe(false);
         await screen.pressByTestIdAsync('review-bar-keep');
         expect(keep).toHaveBeenCalledTimes(1);
@@ -22,6 +31,18 @@ describe('ReviewBar (phone review, lab rvp)', () => {
         await screen.update(<ReviewBar current={2} total={3} onKeep={keep} />);
         expect(screen.tree.findAllByProps({ testID: 'review-bar-discard' })).toHaveLength(0);
         expect(screen.tree.findByProps({ testID: 'review-bar-keep' }).props.disabled).toBe(false);
+    });
+    it('reveals the Keep refusal from the unavailable phone control', async () => {
+        const keep = vi.fn();
+        const screen = await renderScreen(<ReviewBar current={2} total={3} onPrevious={() => {}} onNext={() => {}}
+            onKeep={keep} onDiscard={() => {}} keepDisabledReason="Keep needs the original machine"
+            discardDisabledReason="Discard needs the original machine" />);
+
+        await act(async () => screen.findByTestId('review-bar-keep')?.props.onPress?.());
+
+        expect(keep).not.toHaveBeenCalled();
+        expect(screen.findByTestId('review-bar-keep-tooltip')?.props.label)
+            .toBe('Keep needs the original machine');
     });
     it('P2: the completion names the file Next file opens', async () => {
         const next = vi.fn();

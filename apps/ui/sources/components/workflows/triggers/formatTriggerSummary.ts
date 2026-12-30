@@ -22,6 +22,7 @@ import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automat
 import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { t } from '@/text';
 import { readCachedDaemonMergedProjectionCacheEntry, type DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readEligibleEventPresentation } from '@/components/automations/editor/pluginEventAutomationEventPresentation';
@@ -36,7 +37,8 @@ import { resolveActionTitle } from '@/text/actionTitles';
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
-import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isExpiredOnceSchedule, parseCalendarSchedule, presentSpentOnceSchedule, type OnceScheduleSource } from './triggerSchedule';
+import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
+    MONTHLY_ORDINALS, SIMPLE_SCHEDULE_WEEKDAYS, type MonthlyOrdinal, type OnceScheduleSource } from './triggerSchedule';
 
 function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
     const next = new Date(nextRunAt);
@@ -223,8 +225,28 @@ export function weekdayName(day: number): string {
     }
 }
 
+/** What the words for a monthly rule need: some languages bend "first" to the weekday. */
+export function monthlyDayWords(schedule: Readonly<{ day: number; ordinal: MonthlyOrdinal }>) {
+    const weekday = schedule.day % 7;
+    return { last: schedule.ordinal === 'last', weekday, day: weekdayName(weekday) };
+}
+
+/** One field says the whole day of a monthly schedule: "First Monday" to "Last Sunday". */
+export function monthlyDayOptions() {
+    return MONTHLY_ORDINALS.flatMap(ordinal => SIMPLE_SCHEDULE_WEEKDAYS.map(day => ({ id: monthlyDayId({ day, ordinal }), ordinal, day,
+        title: t('workflows.triggers.popover.monthlyDay', monthlyDayWords({ day, ordinal })) })));
+}
+
+export function monthlyDayId(schedule: Readonly<{ day: number; ordinal: MonthlyOrdinal }>): string {
+    return `${schedule.ordinal}:${schedule.day % 7}`;
+}
+
 /** The sentence a calendar cron reads as, or null when it can't be said and only its expression is true. */
 export function formatCronSentence(expression: string): string | null {
+    const simple = parseSimpleSchedule(expression);
+    if (simple?.repeat === 'monthlyWeekday') {
+        return t('workflows.triggers.summary.monthlyWeekdayAt', { ...monthlyDayWords(simple), time: formatClockTime(simple) });
+    }
     const calendar = parseCalendarSchedule(expression);
     if (calendar === null) return null;
     if (calendar.repeat === 'hourly') return t('workflows.triggers.summary.hourlyAt', { minute: String(calendar.minute).padStart(2, '0') });
@@ -392,6 +414,7 @@ function readBuiltInEventClause(event: Extract<TriggerSummarySource, { kind: 'pl
         return t('workflows.triggers.summary.eventClause.databaseFindingObserved');
     }
     if (isFolderFileArrivedEventRefV1(event)) return t('workflows.triggers.summary.eventClause.folderFileArrived');
+    if (readManagedGithubRepositoryEventV1(event) === 'pull_request') return t('workflows.triggers.summary.eventClause.githubPullRequest');
 }
 
 /**
@@ -485,6 +508,7 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 ? new Map([[check.titleTarget.id, environmentName]]) : undefined;
             const subject = label && (!health || label !== 'Saved health checks') && label !== title && label !== event
                 ? label : check ? serviceCheckTitle(check, environmentNames).title : environmentName;
+            if (context?.form === 'clause' && isFolderFileArrivedEventRefV1(trigger.eventRef)) return event;
             if (context?.form === 'detail') return subject ?? t('workflows.page.inspector.options');
             return subject ? [event, subject].join(' · ') : event;
         }
@@ -503,8 +527,8 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 // A trigger for one chosen turn never starts again; without this the row reads like "every turn".
                 const onlyTurn = policy?.kind === 'currentTurn'
                     ? t('automations.pluralEditor.lifecyclePolicy.currentTurn') : null;
-                const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel ?? onlyTurn;
-                return detail ? `${base} · ${detail}` : base;
+                const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel;
+                return [base, detail, onlyTurn].filter(Boolean).join(' · ');
             }
             const events = trigger.events.map(event => event === 'parentTurnStarted'
                 ? t('workflows.triggers.kind.turnStarts') : t(`automations.pluralEditor.lifecycleEvent.${event}`));

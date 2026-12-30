@@ -26,13 +26,12 @@ import { toTeamViewer } from "./viewer";
  * The logo reuses the existing image processing and public-blob mechanics, but
  * its custody is the Team's: the object lives under a Team-qualified prefix and
  * its metadata is a column on `Team`, not a row owned by whoever uploaded it.
- * That is the whole reason this is not `uploadImage` — an Account-owned
- * `UploadedFile` row is deleted with its uploader during Account erasure, which
- * would silently strip a company's branding when an employee leaves.
+ * Team custody preserves branding when an employee's Account and its
+ * `UploadedFile` rows are erased.
  *
- * There is no blob-cleanup queue. A replacement deletes exactly the reference it
- * displaced, read inside the committing transaction, and a failed commit deletes
- * only the candidate it just uploaded.
+ * A replacement deletes exactly the reference it displaced. A confirmed refusal
+ * deletes the candidate. A thrown transaction error leaves the candidate in place
+ * because the committed Team may already reference it.
  */
 
 export type TeamLogoError =
@@ -111,23 +110,17 @@ export async function setTeamLogo(input: Readonly<{
         thumbhash: processed.image.thumbhash,
     };
 
-    let committed: LogoCommit;
-    try {
-        committed = await inTx(async (tx): Promise<LogoCommit> => {
-            const denial = await authorizeLogoMutationInTx(tx, input);
-            if (denial !== null) return { ok: false, error: denial };
-            return await commitTeamLogoInTx(tx, {
-                teamId: input.teamId,
-                actorAccountId: input.actorAccountId,
-                logo,
-                storedSizeBytes: BigInt(processed.image.bytes.byteLength),
-                authentication: input.authentication,
-            });
-        }, { isolationLevel: "ReadCommitted" /* The Team guard precedes fresh authority and displaced-logo capture. */ });
-    } catch (error) {
-        await deleteTeamLogoObject(input.teamId, path);
-        throw error;
-    }
+    const committed = await inTx(async (tx): Promise<LogoCommit> => {
+        const denial = await authorizeLogoMutationInTx(tx, input);
+        if (denial !== null) return { ok: false, error: denial };
+        return await commitTeamLogoInTx(tx, {
+            teamId: input.teamId,
+            actorAccountId: input.actorAccountId,
+            logo,
+            storedSizeBytes: BigInt(processed.image.bytes.byteLength),
+            authentication: input.authentication,
+        });
+    }, { isolationLevel: "ReadCommitted" /* The Team guard precedes fresh authority and displaced-logo capture. */ });
 
     if (!committed.ok) {
         // Nothing was displaced, so the only object to remove is the candidate

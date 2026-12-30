@@ -16,7 +16,7 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import type { Locator } from '@playwright/test';
+import type { CDPSession, Locator } from '@playwright/test';
 
 import type { TestSigningAuth } from '../auth';
 import { fillSecretField } from '../uiE2e/fillSecretField';
@@ -61,7 +61,8 @@ async function replay(config: ReturnType<typeof configuration>) {
     let auth: TestSigningAuth | undefined;
     let disposableAccountId: string | undefined;
     let step = 'create a disposable Account';
-    let mountedProfile: { setPhase(phase: string): void; stop(): Promise<unknown> } | undefined;
+    type JourneyProfile = { setPhase(phase: string): void; stop(): Promise<unknown> };
+    let mountedProfile: JourneyProfile | undefined;
     let journeySettled = false;
     const signedSteps: Array<{ label: string; elapsedMs: number }> = [];
     try {
@@ -122,9 +123,15 @@ async function replay(config: ReturnType<typeof configuration>) {
         page.setDefaultTimeout(180_000);
         const catalogUrl = 'https://marketplace.happier.dev/catalog.json';
         await mkdir(config.frames, { recursive: true });
-        const { createJourneyCensus } = config.censusModule
-            ? await import(pathToFileURL(config.censusModule).href)
-            : await import('../../../../../apps/stack/scripts/perf/journey-census.mjs');
+        const censusUrl = config.censusModule ? pathToFileURL(config.censusModule)
+            : new URL('../../../../../apps/stack/scripts/perf/journey-census.mjs', import.meta.url);
+        const { createJourneyCensus }: { createJourneyCensus: (options: {
+            cdp: CDPSession;
+            serverOrigin: string;
+            publicOrigins: Record<string, string>;
+            routeTemplates: readonly string[];
+        }) => Promise<JourneyProfile & { start(flow: string): Promise<void> }> } =
+            await import(censusUrl.href);
         const cdp = await page.context().newCDPSession(page);
         const census = await createJourneyCensus({
             cdp, serverOrigin: config.home,

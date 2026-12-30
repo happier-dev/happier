@@ -20,6 +20,7 @@
  * transport owners and do not consume this module directly.
  */
 
+import { awaitIrohOperation } from './awaitIrohOperation';
 import {
     BROWSER_IROH_STREAM_CHUNK_BYTES,
     type BrowserIrohEndpointStatus,
@@ -138,9 +139,7 @@ type StreamRecord = {
     leaseId: string;
     connection: ConnectionIdentity;
     handle: BrowserIrohEndpointStreamHandle;
-    cancelled: boolean;
-    cancellation: Promise<never>;
-    rejectCancellation: (error: BrowserIrohOwnerError) => void;
+    cancellation: AbortController;
     closing: Promise<void> | null;
     streamClosed: boolean;
     releaseRequested: boolean;
@@ -192,10 +191,9 @@ export function createBrowserIrohSharedEndpointOwner(
     }
 
     function cancelRecord(stream: StreamRecord): void {
-        if (stream.cancelled) return;
-        stream.cancelled = true;
+        if (stream.cancellation.signal.aborted) return;
+        stream.cancellation.abort(new BrowserIrohOwnerError('cancelled'));
         stream.handle.cancel();
-        stream.rejectCancellation(new BrowserIrohOwnerError('cancelled'));
     }
 
     async function closeRecord(stream: StreamRecord): Promise<void> {
@@ -266,9 +264,10 @@ export function createBrowserIrohSharedEndpointOwner(
     }
 
     async function runStreamOperation<T>(stream: StreamRecord, operation: () => Promise<T>): Promise<T> {
-        if (stream.cancelled) throw new BrowserIrohOwnerError('cancelled');
-        const result = await Promise.race([operation(), stream.cancellation]);
-        if (stream.cancelled || streams.get(stream.streamId) !== stream) {
+        const { signal } = stream.cancellation;
+        if (signal.aborted) throw new BrowserIrohOwnerError('cancelled');
+        const result = await awaitIrohOperation(signal, operation());
+        if (signal.aborted || streams.get(stream.streamId) !== stream) {
             throw new BrowserIrohOwnerError('cancelled');
         }
         return result;
@@ -448,23 +447,13 @@ export function createBrowserIrohSharedEndpointOwner(
                 lease.connections.set(connectionKey(connection), connection);
             }
             const streamId = newStreamId();
-            let rejectCancellation!: (error: BrowserIrohOwnerError) => void;
-            const cancellation = new Promise<never>((_resolve, reject) => {
-                rejectCancellation = reject;
-            });
-            // The cancellation promise is intentionally consumed only through
-            // operation races; attach a sink so cancelling an idle stream is
-            // not reported as an unhandled rejection.
-            void cancellation.catch(() => undefined);
             const stream: StreamRecord = {
                 streamId,
                 clientId,
                 leaseId,
                 connection,
                 handle: opened,
-                cancelled: false,
-                cancellation,
-                rejectCancellation,
+                cancellation: new AbortController(),
                 closing: null,
                 streamClosed: false,
                 releaseRequested: false,

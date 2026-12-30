@@ -1,10 +1,12 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
-  type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+  type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -12,6 +14,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protoco
 import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type HeldWorkflowRunV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { BrowserPreparationRow, BrowserPreparationRows } from './workflowBrowserPreparation';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import type { StoredCredentials } from '@/persistence';
 import { createAutomationAccountEncryptionMaterialSnapshotV1,
@@ -25,6 +28,27 @@ import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol
 import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 
 const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
+const workflowMetricNotice = Symbol('workflowMetricNotice');
+export type WorkflowMetricNotice = Readonly<{
+  kind: 'crossing' | 'recovery';
+  curve?: WorkflowMetricNoticeCurveV1;
+}>;
+type WorkflowMetricNoticeContext = Readonly<{
+  [workflowMetricNotice]?: Readonly<{ actionRequestId: string; notice: WorkflowMetricNotice }>;
+}>;
+
+export function withWorkflowMetricNotice<T extends ActionExecutorContext>(
+  context: T,
+  actionRequestId: string,
+  notice: WorkflowMetricNotice,
+): T & WorkflowMetricNoticeContext {
+  return { ...context, [workflowMetricNotice]: { actionRequestId, notice } };
+}
+
+export function readWorkflowMetricNotice(context: ActionExecutorContext): WorkflowMetricNotice | undefined {
+  const snapshot = (context as ActionExecutorContext & WorkflowMetricNoticeContext)[workflowMetricNotice];
+  return snapshot?.actionRequestId === context.actionRequestId ? snapshot?.notice : undefined;
+}
 
 export type WorkflowCanvasDiscussionAdmission = Readonly<{
   machineId: string;
@@ -139,7 +163,8 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
   if (source.kind === 'repo' || accepted.origin?.triggerAsks) return false;
   const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'automation' ? source.inlineSavedBy
-    : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
+    : source.kind === 'inline' && (source.sourceArtifactId !== undefined || source.sourceSavedBy !== undefined)
+      ? source.sourceSavedBy ?? null : undefined;
   const children = sourceKey === '$root' ? [] : frozenChildrenSavedBy === undefined ? [null] : Object.values(frozenChildrenSavedBy);
   return isWorkflowVersionOfOwnerV1([...(savedBy === undefined && !by ? [] : [savedBy]), ...children], ownerAccountId, by);
 }
@@ -261,6 +286,10 @@ export type WorkflowActionAdmission = Readonly<{
   openInvocation(value: unknown): WorkflowInvocationBindingRowV1 | undefined;
   readInvocation(id: string): Promise<WorkflowInvocationBindingRowV1 | undefined>;
   readActionInvocation(phase: 'prepare' | 'dispatch' | 'approval_replay'): Promise<WorkflowInvocationBindingRowV1 | undefined>;
+  browserPreparationRows?: BrowserPreparationRows;
+  /** Only a Run read back from Home; a running coordinator has its own rows. */
+  readFinishedSteps?(): Promise<readonly Readonly<{ runId: string; lifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
+    execution?: WorkflowProgressEnvelopeV1['execution'] }>[]>;
 }>;
 
 /** Credentialed ingress and approval replay share the Account mode/material owner. */
@@ -329,7 +358,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       || run.data.workflowCustodyState !== 'pending' || !census.success || census.data.runId !== runId
       || census.data.ownerAccountId !== run.data.ownerAccountId || typeof stored.acceptedEnvelope !== 'string') return null;
     if (!material) return null;
-    const key = await resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data });
+    const key = await resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data, accountMadeOnly: true });
     if (key.kind !== 'available') return null;
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.data.ownerAccountId, runId },
@@ -390,7 +419,48 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       const row = openInvocationWithRow(detail, index.data);
       return row?.progress.logicalInvocationRecordId === logicalInvocationId && row.progress.blockKind === 'action' ? row : undefined;
     };
+    const readCompletedInvocations = async (required = false) => {
+      const steps: WorkflowInvocationBindingRowV1[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = record(await params.storage.execute({ operation: 'invocations.list', runId, lifecycles: ['completed'],
+          progressEnvelopes: true, ...(cursor ? { cursor } : {}), pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, options));
+        if (required && !Array.isArray(page.invocations)) throw new Error('workflow_invocations_unavailable');
+        const envelopes = record(page.progressEnvelopesByInvocationId);
+        for (const value of Array.isArray(page.invocations) ? page.invocations : []) {
+          const index = WorkflowRunInvocationIndexV1Schema.parse(value);
+          // Home leaves out an envelope that no longer fits the page.
+          const step = openInvocationWithRow({ contentEnvelope: envelopes[index.id] }, index) ?? await readInvocation(index.id);
+          if (step) steps.push(step);
+          else if (required) throw new Error('workflow_invocation_progress_unavailable');
+        }
+        cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+      } while (cursor);
+      return steps;
+    };
+    const projectPreparationRow = ({ index, progress }: WorkflowInvocationBindingRowV1): BrowserPreparationRow => ({
+      recordId: index.id, path: progress.invocationPath, lifecycle: index.lifecycle, sequence: index.sequence,
+      acceptedAtMs: Date.parse(index.createdAt), parentKey: index.parentRecordId ?? undefined,
+      memberOrdinal: index.memberOrdinal, execution: progress.execution,
+    });
+    const browserPreparationRows: BrowserPreparationRows = {
+      completed: async () => (await readCompletedInvocations(true)).map(projectPreparationRow),
+      parent: async key => {
+        const parent = await readInvocation(key);
+        if (!parent) throw new Error('workflow_invocation_progress_unavailable');
+        return projectPreparationRow(parent);
+      },
+      isCurrent: async row => {
+        if (!row.parentKey || row.memberOrdinal === undefined) throw new Error('workflow_invocation_slot_unavailable');
+        const detail = record(await params.storage.execute({ operation: 'invocations.current', runId,
+          parentRecordId: row.parentKey, memberOrdinal: row.memberOrdinal }, options));
+        const current = WorkflowRunInvocationIndexV1Schema.parse(record(detail.invocation).index);
+        return current.runId === runId && current.id === row.recordId;
+      },
+    };
+    const readFinishedSteps = async () => (await readCompletedInvocations())
+      .map(({ index, progress }) => ({ runId: index.runId, lifecycle: index.lifecycle, execution: progress.execution }));
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
-      openInvocation, readInvocation, readActionInvocation };
+      openInvocation, readInvocation, readActionInvocation, browserPreparationRows, readFinishedSteps };
   };
 }

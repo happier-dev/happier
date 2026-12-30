@@ -1,4 +1,5 @@
 import type { MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { WEEKLY_STORAGE_REVIEW_PROMPT } from '@/components/automations/storage/weeklyStorageReviewTemplate';
@@ -52,12 +53,13 @@ export type MachineResourceComposerSuggestion = Readonly<{
 export type MachineResourceSuggestionFacts = Readonly<{
     machine: MachineResourceSuggestionMachine;
     online: boolean;
-    /** The presence owner says this Home cannot reach a still-present machine. */
-    unreachableFromHome?: boolean;
+    /** The current Account owns this Machine, can reach its Home and has not enrolled it. */
+    canOfferOfflineAlert?: boolean;
     /** Offline because it is asleep (its native power state): it wakes, it does not come back. */
     asleep?: boolean;
     /** A resource sample retained by this app session, not just a daemon publication. */
-    hasLastReport?: boolean;
+    lastReport?: Pick<MachineResourceSummaryV1, 'sampledAt' | 'cpu' | 'memory' | 'disk'> | null;
+    lastStorageReportAt?: number | null;
     memoryPressure?: MachineResourceSummaryV1['memory']['pressure'];
     disk?: Readonly<Pick<MachineResourceSummaryV1['disk'], 'availableBytes' | 'totalBytes' | 'tone'>>;
     happierStorageBytes?: number | null;
@@ -72,6 +74,22 @@ export type MachineResourceSuggestionFacts = Readonly<{
     /** Chips on the Overview's compact Ask line: short titles; each still fills its full prompt. */
     compact?: boolean;
 }>;
+
+function vitalsReadings({ cpu, memory, disk }: NonNullable<MachineResourceSuggestionFacts['lastReport']>): string[] {
+    const readings: string[] = [];
+    if (cpu.busyPct !== null) {
+        const busy = formatWithCachedNumberFormatter(cpu.busyPct / 100, undefined, { style: 'percent', maximumFractionDigits: 1 });
+        readings.push(`${t('machineVitals.cpu.title')}: ${busy}`);
+    }
+    if (memory.availableBytes !== null) {
+        readings.push(`${t('machineVitals.memory.title')}: ${formatAppDataBytes(memory.availableBytes, { kind: 'memory' })} ${t('machineVitals.memory.freeWord')}`);
+    }
+    if (disk.availableBytes !== null) {
+        const volume = disk.volumeLabel ? ` (${disk.volumeLabel})` : '';
+        readings.push(`${t('machineVitals.disk.title')}${volume}: ${formatAppDataBytes(disk.availableBytes, { kind: 'storage' })} ${t('machineVitals.disk.freeWord')}`);
+    }
+    return readings;
+}
 
 /** Three current-report prompts online; offline, only prompts backed by retained reports. No side effects. */
 export function deriveMachineResourceSuggestions(
@@ -105,11 +123,20 @@ export function deriveMachineResourceSuggestions(
         const reason = '';
         const notify = (subject: typeof here | { machine: string }) => facts.asleep ? t('machineResources.askSuggestions.prompts.notifyWhenWakes')
             : t('machineResources.askSuggestions.prompts.notifyWhenBack', subject);
+        const report = (kind: 'lastReport' | 'lastStorageReport', at: number, readings: readonly string[]) => {
+            const suggestion = ask(kind, reason);
+            const context = [`${t(`machineResources.askSuggestions.short.${kind}`)} (${new Date(at).toISOString()})`, ...readings];
+            return { ...suggestion, fill: { ...suggestion.fill, text: `${suggestion.fill.text}\n\n${context.join('\n')}` } };
+        };
+        const { lastReport, lastStorageReportAt, happierStorageBytes } = facts;
         return retain([
-            ...(facts.hasLastReport ? [ask('lastReport', reason)] : []),
-            ...(facts.happierStorageBytes != null ? [ask('lastStorageReport', reason)] : []),
-            ...(facts.unreachableFromHome ? [] : [make('notifyWhenBack', notify(here), reason,
-                `${notify({ machine: machine.name })}. ${t('machineResources.askSuggestions.prompts.notifyWhenBackConsent', { machine: machine.name })}\nsettings.set ${JSON.stringify({ anchor: 'notifications.machineOffline', key: machine.machineId, value: true })}`)]),
+            ...(lastReport ? [report('lastReport', lastReport.sampledAt, vitalsReadings(lastReport))] : []),
+            ...(lastStorageReportAt != null && happierStorageBytes != null
+                ? [report('lastStorageReport', lastStorageReportAt, [t('machineResources.askSuggestions.reasons.storage', {
+                    amount: formatAppDataBytes(happierStorageBytes, { kind: 'storage' }),
+                })])] : []),
+            ...(facts.canOfferOfflineAlert ? [make('notifyWhenBack', notify(here), reason,
+                `${notify({ machine: machine.name })}. ${t('machineResources.askSuggestions.prompts.notifyWhenBackConsent', { machine: machine.name })}\nsettings.set ${JSON.stringify({ anchor: 'notifications.machineOffline', key: machine.machineId, value: true })}`)] : []),
         ]);
     }
 

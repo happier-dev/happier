@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
@@ -11,12 +11,14 @@ import { projectSessionActivityCompatibilityV1 } from '@happier-dev/protocol/ses
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { resolveMachineAgentTeamCredentialDemandV1, resolveTeamAdmissionProjectionV1,
-  TeamCredentialResourceDiscoveryPageV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+  TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 import {
+  compactVoiceToolResultForProvider,
   redactVoiceToolResultForProvider,
   redactVoiceActionExecutionResultForProvider,
   redactVoiceToolResultValue,
@@ -39,7 +41,8 @@ function makeVoiceTeamLookupFixture(mode: 'returned' | 'thrown' | 'partial', inc
         sourceKind: 'path', provenance: provider.provenance, definition: provider.definition },
     } } },
   });
-  const application = resolveMachineAgentTeamCredentialDemandV1(projection, agentTargetKey).applications[0];
+  const application = resolveMachineAgentTeamCredentialDemandV1(projection, agentTargetKey).applications
+    .find(candidate => 'implementationIdentity' in candidate);
   if (!application) throw new Error('Missing built-in Codex broker application');
   const personal = { agentTargetKey, providerConnectionId: 'pc_a', modelId: 'personal-model' };
   const providerProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: includeOrdinary
@@ -72,9 +75,16 @@ function makeVoiceTeamLookupFixture(mode: 'returned' | 'thrown' | 'partial', inc
     await beforeHome?.();
     if (mode === 'thrown') throw createActionExecuteFailureError(TEAM_LOOKUP_REFUSAL);
     if (actionId === 'teams.list') return teamPage;
-    if (mode !== 'partial') return resourcePage;
-    return input && typeof input === 'object' && 'cursor' in input
-      ? TEAM_LOOKUP_REFUSAL : { ...resourcePage, nextCursor: 'next-team-page' };
+    const query = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+    if (mode === 'partial' && query.cursor) return TEAM_LOOKUP_REFUSAL;
+    const nextCursor = mode === 'partial' ? 'next-team-page' : null;
+    const pageFor = (requested?: typeof query.application) => ({
+      resources: requested && matchesTeamCredentialProviderApplicationV1(requested, application) ? resourcePage.resources : [],
+      nextCursor,
+    });
+    return { ...pageFor(query.application), failures: [],
+      ...(query.applications ? { applicationPages: query.applications.map(pageFor) } : {}),
+    };
   });
   const providerActionExecute = vi.fn<NonNullable<ActionExecutorDeps['providerActionExecute']>>(async ({ input }) => {
     if (mode !== 'partial') return TEAM_LOOKUP_REFUSAL;
@@ -592,7 +602,7 @@ describe('redactVoiceToolResultValue', () => {
     expect(JSON.stringify(redacted)).not.toContain('permission_required');
     expect(JSON.stringify(redacted)).not.toContain('action_required');
     expect(JSON.stringify(redacted)).not.toContain('PRIVATE');
-    expect(redacted).toMatchObject({ operational: { primary: 'working', reasons: ['working'] } });
+    expect(redacted).toMatchObject({ runtime: 'waiting', operational: { primary: 'working', reasons: ['working'] } });
     expect(awareness.operational.primary).toBe('action_required');
   });
   it.each([
@@ -626,6 +636,33 @@ describe('redactVoiceToolResultValue', () => {
     expect(serialized).not.toContain('/Users/alice/Company/PrivateProject/README.md');
     expect(serialized).not.toContain('PRIVATE_REQUEST_ID');
     expect(serialized).toContain('visible');
+  });
+
+  it.each([
+    { shareDeviceInventory: false, shareSessionSummary: true },
+    { shareDeviceInventory: true, shareSessionSummary: false },
+    { shareDeviceInventory: false, shareSessionSummary: false },
+  ])('delivers Home labels and Session titles under their respective Voice settings (%j)', prefs => {
+    const result = {
+      ok: true, view: 'awareness', boundHomeId: 'home-a', serverId: 'home-b',
+      homes: [{ serverId: 'home-b', serverName: 'Private Workshop', availability: 'online' }],
+      sessions: [{ sessionId: 'invoice', title: 'Private Invoice' }],
+      nextCursor: 'page-two', hasNext: true,
+    };
+    for (const wrapped of [false, true]) {
+      const redact = wrapped ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider;
+      const redacted = redact('listSessions', wrapped ? { ok: true, result } : result, { ...SHARE_ALL, ...prefs });
+      const compact = compactVoiceToolResultForProvider(SESSION_LIST_ACTION_ID_V1, redacted, wrapped);
+      const body = wrapped ? (compact as { result: unknown }).result : compact;
+      expect(body).toMatchObject({ sessions: [{ sessionId: 'invoice' }], nextCursor: 'page-two', hasNext: true });
+      const delivered = JSON.stringify(compact);
+      expect(delivered.includes('Private Workshop')).toBe(prefs.shareDeviceInventory);
+      expect(delivered.includes('Private Invoice')).toBe(prefs.shareSessionSummary);
+    }
+    const offline = { ok: false, errorCode: 'network_error',
+      details: { homes: result.homes.map(home => ({ ...home, availability: 'offline' })) } };
+    expect(JSON.stringify(redactVoiceActionExecutionResultForProvider('listSessions', offline, { ...SHARE_ALL, ...prefs }))
+      .includes('Private Workshop')).toBe(prefs.shareDeviceInventory);
   });
 
   it('drops session titles (summaries) when shareSessionSummary is false', () => {
@@ -850,6 +887,35 @@ describe('redactVoiceToolResultForProvider', () => {
       expect(withheld).toMatchObject({ ok: true, result: { status: 'replied', outcome: { kind: outcome.kind, messageRef,
         withheld: expect.stringContaining('Privacy & data') } } });
     }
+  });
+
+  it.each([false, true])('projects an addressed Session reply with an additional target: %s', async includeRefusal => {
+    const target = { serverId: 'home', sessionId: 's1' };
+    const other = { serverId: 'other-home', sessionId: 's2' };
+    const messageRef = { kind: 'session' as const, session: target, messageId: 'm1' };
+    const answer = { kind: 'answer' as const, text: 'MAPLE READY', messageRef };
+    const refused = { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
+    const executor = createActionExecutor({
+      resolveSessionReference: async ({ context, sessionId }) => {
+        const address = [target, other].find(entry => entry.serverId === context.serverId && entry.sessionId === sessionId);
+        return address ? { kind: 'unique', address } : { kind: 'none' };
+      },
+      sessionSendMessage: async ({ sessionId }) => sessionId === other.sessionId
+        ? refused : { status: 'replied', localId: 'l1', outcome: answer },
+    });
+    const actionId = 'session.message.send';
+    const result = await executor.execute(actionId, {
+      sessionId: { selector: 'sessions', addresses: includeRefusal ? [target, other] : [target] },
+      message: 'Send a reply.', reply: 'wait',
+    }, { surface: 'voice', authority: 'present_user', serverId: target.serverId });
+    const envelope = (outcome: unknown) => ({ ok: true, result: { kind: 'fanout', results: [
+      { target, result: { ok: true, result: { status: 'replied', localId: 'l1', outcome } } },
+      ...(includeRefusal ? [{ target: other, result: { ...refused, requestId: expect.any(String) } }] : []),
+    ] } });
+    expect(result).toEqual(envelope(answer));
+    expect(redactVoiceActionExecutionResultForProvider(actionId, result, { ...SHARE_ALL, shareRecentMessages: true })).toEqual(result);
+    expect(redactVoiceActionExecutionResultForProvider(actionId, result, { ...SHARE_ALL, shareRecentMessages: false }))
+      .toEqual(envelope({ kind: 'answer', messageRef, withheld: expect.any(String) }));
   });
 
   const runState = { runId: 'run-1', intent: 'delegate', status: 'failed', startedAtMs: 1 };

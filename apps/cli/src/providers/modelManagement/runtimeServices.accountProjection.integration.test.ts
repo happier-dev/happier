@@ -17,6 +17,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from './runtimeServices';
+import { createAccountConnectionModelProjectionRequest } from '@/providers/broker/applicationProjection';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
 import { createAccountScopedProviderModelProjectionReader } from './remoteProjection';
@@ -25,6 +26,7 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineSharedProviderGatewayResolver } from '@/daemon/machine/bootstrapMachineSyncRuntime';
 import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices';
+import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
 import { createProviderManagedCatalogRuntimePort } from '@/providers/probe/managedRuntime';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { logger } from '@/ui/logger';
@@ -598,10 +600,12 @@ it('uses the selected worker Agent when the personal hub cannot activate that Ag
     expect(defaultRow, JSON.stringify(defaultRow)).toMatchObject({ status: 'success', groups: [{ rows: expect.arrayContaining([expect.objectContaining({
       descriptor: { id: 'retained-probe', name: 'retained-probe' }, catalog: { stale: true, staleAt: refreshedAt },
     })]) }] });
-    const sourceOnly = await hubServices.projectModels({ machineId: hub.machineId,
-      agentTargetKey: worker.agentTargetKey, sourceCatalog: true,
-      providerConnection: { connectionId: ProviderConnectionIdSchema.parse('run-gateway'),
-        expectedConnectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint }, refreshPolicy: 'current_only' });
+    const sourceOnly = await hubServices.projectModels({
+      ...createAccountConnectionModelProjectionRequest({ machineId: hub.machineId,
+        agentTargetKey: worker.agentTargetKey, connectionId: request.sourceConnectionId,
+        expectedConnectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint, refreshPolicy: 'current_only' }),
+      sourceCatalog: true,
+    });
     expect(sourceOnly).toMatchObject({ status: 'success' });
     expect(sourceOnly.status === 'success' && sourceOnly.groups.flatMap(group => group.rows).map(row => row.ref.modelId)).not.toContain('retained-probe');
     const staleLaunch = await createRuntimeProviderSpawnAuthorizationAttempt({ selection: { ...selection, ref: retainedRef }, machineId: workerId,
@@ -614,7 +618,7 @@ it('uses the selected worker Agent when the personal hub cannot activate that Ag
       currentSelection: { ...retainedRef, modelId: 'never-listed' } });
     expect(freeform, JSON.stringify(freeform)).toMatchObject({ status: 'success', currentSelectionRecovery: null,
       groups: [{ rows: expect.arrayContaining([expect.objectContaining({ descriptor: { id: 'never-listed', name: 'never-listed' },
-        confidence: 'manual', catalog: { stale: true }, loadState: 'unknown' })]) }] });
+        confidence: 'manual', catalog: { stale: true, selectionRecovery: true }, loadState: 'unknown' })]) }] });
   } finally { await hub.cleanup(); await worker.cleanup(); }
 }));
 
@@ -838,6 +842,304 @@ it('admits a cold peer through the real hub without scanning history when there 
     } finally { http.mockRestore(); }
   } finally { await fixture.cleanup(); }
 }));
+
+it.each(['picker success', 'picker refusal', 'settings'] as const)(
+  'starts healthy cold Provider work while another DNS lookup is pending (%s)', async flow => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true, requiredCapabilities: {} });
+    let releaseSlowDns = () => {};
+    const slowDns = new Promise<void>(resolve => { releaseSlowDns = resolve; });
+    try {
+      const registry = resolveProviderContributionRegistryView(fixture.lease.registry.contributes,
+        fixture.lease.registry.generation, fixture.lease.registry.readPluginOccurrenceId);
+      const urls = { healthy: 'https://healthy.example/v1', slow: 'https://slow.example/v1' };
+      const ungranted = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+        connections: Object.entries(urls).map(([id, baseUrl]) => ({
+          v: 1, id, role: 'named', displayName: id, displayNameMode: 'custom',
+          revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: {
+            v: 1, name: id, endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl,
+              capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+            catalog: { source: 'probe', manualModelPolicy: 'catalog-only',
+              probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+          } },
+        })),
+        modelPickerVisibilityByConnectionId: { healthy: true, slow: true },
+      });
+      const evidence = new Map([[urls.healthy, ['1.1.1.1']], [urls.slow, ['10.0.0.1']]]);
+      const resolve = (connectionId: string) => {
+        const resolved = resolveProviderConnectionForMachine({ connectionId: ProviderConnectionIdSchema.parse(connectionId), machineId: fixture.machineId,
+          providerSettings: ungranted, registry, dnsEvidenceByEndpointUrl: evidence });
+        if (resolved.status !== 'resolved') throw new Error('Expected an external Provider connection');
+        return resolved.record;
+      };
+      const healthy = resolve('healthy');
+      const slow = resolve('slow');
+      // Keep the installed Machine grant that still requires observed DNS locality.
+      const granted = ProviderSettingsV1Schema.parse({ ...ungranted,
+        accountGrants: [{ v: 1, connectionId: healthy.connectionId,
+          connectionSecurityFingerprint: healthy.connectionSecurityFingerprint, confirmedAt: 1 }],
+        machineGrants: [{ v: 1, connectionId: slow.connectionId, machineId: fixture.machineId,
+          ...slow.legacyGrantFingerprints, confirmedAt: 1 }],
+      });
+      const credentials = { token: 'cold-provider-catalog', encryption: null };
+      const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        providerConnectionsCatalog: { status: 'ready' as const, revision: 1,
+          catalog: splitProviderSettingsV1(granted).catalog },
+      };
+      setActiveAccountSettingsSnapshot(snapshot);
+      let slowDnsStarted = () => {};
+      const entered = new Promise<void>(resolve => { slowDnsStarted = resolve; });
+      const resolveAddresses = async (hostname: string) => {
+        if (hostname === 'slow.example') {
+          slowDnsStarted();
+          await slowDns;
+          if (flow === 'settings') throw new Error('Fixture DNS unavailable');
+          return ['10.0.0.1'];
+        }
+        expect(hostname).toBe('healthy.example');
+        return ['1.1.1.1'];
+      };
+      let firstHealthyWorkAt: number | undefined;
+      let healthyReads = 0;
+      let slowReads = 0;
+      const client = createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
+        const url = new URL(request.url);
+        expect(request.method).toBe('GET');
+        expect(url.pathname).toBe('/models');
+        if (url.hostname === 'healthy.example') {
+          healthyReads++;
+          firstHealthyWorkAt ??= performance.now();
+          return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":[{"id":"healthy-model"}]}') };
+        }
+        expect(url.hostname).toBe('slow.example');
+        slowReads++;
+        return flow === 'picker refusal' && slowReads === 1
+          ? { status: 503, headers: { 'content-type': 'application/json' }, body: Buffer.from('{}') }
+          : { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":[{"id":"slow-model"}]}') };
+      } });
+      const input = {
+        machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, registry,
+        featureGate: { isEnabled: () => true }, resolveAddresses, client,
+        getAccountSettingsSnapshot: () => snapshot,
+      };
+      const models = createRuntimeProviderModelManagementServices({ ...input,
+        acquireRuntimeLease: async () => {
+          const lease = fixture.gateway?.controller.tryAcquireRuntimeRegistry();
+          if (!lease) throw new Error('Expected live fixture registry');
+          return lease;
+        },
+        modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected mutation'); },
+      });
+      const connections = createRuntimeProviderConnectionServices({ ...input, credentials, resolveRegistry: async () => registry,
+        runtimeSummary: async request => {
+          const result = await models.summary(request);
+          if (request.connectionId === 'healthy' && result.status === 'success') firstHealthyWorkAt ??= performance.now();
+          return result;
+        },
+      });
+      const picker = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, mode: 'picker' as const };
+      const started = performance.now();
+      const pending = flow === 'settings' ? connections.describeConnections({ machineId: fixture.machineId })
+        : models.projectModels(picker);
+      let workBeforeRelease: number | undefined;
+      try {
+        await Promise.race([entered, pending.then(result => {
+          throw new Error(`The slow DNS lookup never started: ${JSON.stringify(result)}`);
+        })]);
+        await vi.waitFor(() => expect(firstHealthyWorkAt).toBeDefined(), { timeout: 1_000 }).catch(() => undefined);
+        workBeforeRelease = firstHealthyWorkAt;
+      } finally {
+        releaseSlowDns();
+      }
+      const result = await pending;
+      const elapsed = firstHealthyWorkAt === undefined ? 'never' : ((firstHealthyWorkAt - started) / 1000).toFixed(3) + ' s';
+      console.info(`Cold Provider ${flow}: healthy work ${elapsed} after open (${workBeforeRelease === undefined ? 'after' : 'before'} DNS release)`);
+      expect(workBeforeRelease, `Healthy work began ${elapsed} after open while slow DNS was held for 1 s`).toBeDefined();
+      if (flow === 'settings') {
+        expect(result).toMatchObject({ status: 'success', connections: [
+          { connectionId: 'healthy', authorized: true },
+          { connectionId: 'slow', authorized: false, authorizationError: { code: 'provider_connection_disabled' } },
+        ] });
+        expect(healthyReads).toBe(0);
+        expect(slowReads).toBe(0);
+      } else {
+        const row = (connectionId: string) => expect.objectContaining({ connectionId, rows: [
+          expect.objectContaining({ descriptor: expect.objectContaining({ id: `${connectionId}-model` }) }),
+        ] });
+        expect(result, JSON.stringify(result)).toMatchObject({ status: 'success', groups: expect.arrayContaining([row('healthy')]) });
+        if (flow === 'picker refusal') {
+          expect(result).toMatchObject({ refreshFailures: [{ connectionId: 'slow', error: { code: 'provider_endpoint_unavailable', action: 'retry' } }] });
+          await expect(models.projectModels({ ...picker, forceRefresh: true })).resolves.toMatchObject({
+            status: 'success', groups: expect.arrayContaining([row('healthy'), row('slow')]),
+          });
+        } else {
+          expect(result).toMatchObject({ groups: expect.arrayContaining([row('healthy'), row('slow')]) });
+          expect(healthyReads).toBe(1);
+          expect(slowReads).toBe(1);
+        }
+      }
+    } finally {
+      releaseSlowDns();
+      await fixture.cleanup();
+    }
+  },
+);
+
+it.each(['picker DNS', 'picker TCP', 'settings DNS'] as const)('delivers the healthy Provider before the unrelated wait (%s)', async flow => {
+  const fixture = await createManagedRunLaunchFixture({ physicalGateway: true, requiredCapabilities: {} });
+  const held = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let recovered = false;
+  try {
+    const registry = resolveProviderContributionRegistryView(fixture.lease.registry.contributes,
+      fixture.lease.registry.generation, fixture.lease.registry.readPluginOccurrenceId);
+    const urls = { healthy: 'https://healthy.example/v1', slow: 'https://slow.example/v1', hidden: 'https://hidden.example/v1' };
+    const ungranted = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+      connections: Object.entries(urls).map(([id, baseUrl]) => ({
+        v: 1, id, role: 'named', displayName: id, displayNameMode: 'custom',
+        revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: {
+          v: 1, name: id, endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl,
+            capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+          catalog: { source: 'probe', manualModelPolicy: 'catalog-only',
+            probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+        } },
+      })),
+      modelPickerVisibilityByConnectionId: { healthy: true, slow: true, hidden: false },
+    });
+    const slowIp = '10.0.0.1';
+    const evidence = new Map([[urls.healthy, ['1.1.1.1']], [urls.slow, [slowIp]], [urls.hidden, ['1.1.1.1']]]);
+    const resolve = (connectionId: string) => {
+      const result = resolveProviderConnectionForMachine({ connectionId: ProviderConnectionIdSchema.parse(connectionId),
+        machineId: fixture.machineId, providerSettings: ungranted, registry, dnsEvidenceByEndpointUrl: evidence });
+      if (result.status !== 'resolved') throw new Error('Expected an external Provider connection');
+      return result.record;
+    };
+    const healthy = resolve('healthy');
+    const slow = resolve('slow');
+    const hidden = resolve('hidden');
+    const granted = ProviderSettingsV1Schema.parse({ ...ungranted,
+      accountGrants: [healthy, hidden].map(connection => ({ v: 1, connectionId: connection.connectionId,
+        connectionSecurityFingerprint: connection.connectionSecurityFingerprint, confirmedAt: 1 })),
+      machineGrants: [{ v: 1, connectionId: slow.connectionId, machineId: fixture.machineId,
+        ...slow.legacyGrantFingerprints, confirmedAt: 1 }],
+    });
+    const credentials = { token: 'cold-provider-catalog', encryption: null };
+    const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(granted).catalog },
+    };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const resolveAddresses = async (hostname: string) => {
+      if (hostname !== 'slow.example') return ['1.1.1.1'];
+      if (flow !== 'picker TCP' && !recovered) {
+        entered.resolve();
+        await held.promise;
+        throw new Error('Fixture DNS unavailable');
+      }
+      return [slowIp];
+    };
+    const catalogReads: string[] = [];
+    const client = createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
+      const source = new URL(request.url).hostname.split('.')[0];
+      catalogReads.push(source);
+      if (source === 'slow' && !recovered) {
+        entered.resolve();
+        await held.promise;
+        throw new Error('Fixture TCP unavailable');
+      }
+      return { status: 200, headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ data: [{ id: source + '-model' }] })) };
+    } });
+    const input = {
+      machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, registry,
+      featureGate: { isEnabled: () => true }, resolveAddresses, client, getAccountSettingsSnapshot: () => snapshot,
+    };
+    const models = createRuntimeProviderModelManagementServices({ ...input,
+      acquireRuntimeLease: async () => {
+        const lease = fixture.gateway?.controller.tryAcquireRuntimeRegistry();
+        if (!lease) throw new Error('Expected live fixture registry');
+        return lease;
+      },
+      modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected mutation'); },
+    });
+    let settled = false;
+    const pending = flow === 'settings DNS'
+      ? (() => {
+          const connections = createRuntimeProviderConnectionServices({ ...input, credentials, resolveRegistry: async () => registry,
+            runtimeSummary: models.summary,
+          });
+          const updates: import('@/providers/connections/service').ProviderConnectionView[] = [];
+          const result = connections.describeConnections({ machineId: fixture.machineId }, undefined, view => { updates.push(view); })
+            .then(result => { settled = true; return result; });
+          return { result, updates, kind: 'settings' as const };
+        })()
+      : (() => {
+          const request = DaemonProviderModelProjectionRequestV1Schema.parse({ machineId: fixture.machineId,
+            agentTargetKey: fixture.agentTargetKey, mode: 'picker' });
+          const updates: Array<{ connectionId: string; projection: unknown }> = [];
+          const context = { sendProviderReadUpdate: async (value: unknown) => {
+            const projection = DaemonProviderModelProjectionResponseV1Schema.parse(value);
+            if (projection.status !== 'success') throw new Error('Expected a Provider source projection');
+            const sources = new Set([
+              ...projection.groups.map(group => group.connectionId),
+              ...(projection.hiddenSources ?? []).map(source => source.connectionId),
+              ...(projection.refreshFailures ?? []).map(failure => failure.connectionId),
+            ]);
+            expect(sources.size).toBe(1);
+            const [connectionId] = sources;
+            updates.push({ connectionId: connectionId!, projection });
+          } };
+          const result = models.projectModels(request, undefined, context).then(result => { settled = true; return result; });
+          return { result, updates, kind: 'picker' as const, request, context };
+        })();
+    try {
+      await Promise.race([entered.promise, pending.result.then(() => { throw new Error('The held boundary never started'); })]);
+      await vi.waitFor(() => expect(pending.updates.map(update => update.connectionId)).toContain('healthy'));
+      expect(pending.updates.map(update => update.connectionId)).not.toContain('slow');
+      expect(settled).toBe(false);
+    } finally {
+      held.resolve();
+      await pending.result;
+    }
+    const result = await pending.result;
+    if (pending.kind === 'settings') {
+      expect(result).toMatchObject({ status: 'success', connections: expect.arrayContaining(pending.updates) });
+      expect(pending.updates).toHaveLength(3);
+      expect(pending.updates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ connectionId: 'healthy', authorized: true }),
+        expect.objectContaining({ connectionId: 'hidden', authorized: true }),
+        expect.objectContaining({ connectionId: 'slow', authorized: false,
+          authorizationError: expect.objectContaining({ code: 'provider_connection_disabled' }) }),
+      ]));
+      expect(catalogReads).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ status: 'success' });
+      if (!('groups' in result)) throw new Error('Expected the terminal model projection');
+      expect(pending.updates[0]?.projection).toMatchObject({ status: 'success', groups: result.groups });
+      expect(result.groups).toMatchObject([{ connectionId: 'healthy', rows: [{ descriptor: { id: 'healthy-model' } }] }]);
+      expect(pending.updates[1]).toMatchObject({ connectionId: 'slow', projection: { status: 'success', groups: [],
+        refreshFailures: [{ connectionId: 'slow', error: { code: 'provider_endpoint_unreachable', action: 'retry' } }],
+      } });
+      expect(result.refreshFailures).toMatchObject([{ connectionId: 'slow', error: { code: 'provider_endpoint_unreachable', action: 'retry' } }]);
+      expect([...catalogReads].sort()).toEqual(flow === 'picker TCP' ? ['healthy', 'slow'] : ['healthy']);
+      recovered = true;
+      const cached = await models.projectModels({ ...pending.request, refreshPolicy: 'current_only' });
+      expect(cached).toMatchObject({ status: 'success', groups: result.groups });
+      pending.updates.length = 0;
+      catalogReads.length = 0;
+      const retried = await models.projectModels({ ...pending.request, forceRefresh: true }, undefined, pending.context);
+      expect(retried).toMatchObject({ status: 'success', groups: [
+        { connectionId: 'healthy', rows: [{ descriptor: { id: 'healthy-model' } }] },
+        { connectionId: 'slow', rows: [{ descriptor: { id: 'slow-model' } }] },
+      ] });
+      expect(pending.updates).toEqual(expect.arrayContaining([expect.objectContaining({ connectionId: 'slow',
+        projection: expect.objectContaining({ groups: [expect.objectContaining({ connectionId: 'slow' })] }),
+      })]));
+      expect([...catalogReads].sort()).toEqual(['healthy', 'slow']);
+    }
+  } finally {
+    held.resolve();
+    await fixture.cleanup();
+  }
+});
 
 it.each(['purpose', 'dns', 'selected'] as const)('retains healthy models and scopes failed source work (%s)', async slowBoundary => {
   const fixture = await createManagedRunLaunchFixture({ physicalGateway: true, probeCatalog: false });

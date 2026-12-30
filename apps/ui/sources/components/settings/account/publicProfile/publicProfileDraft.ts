@@ -1,6 +1,6 @@
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PUBLIC_PROFILE_FIELDS_V1, type PublicProfileField, type PublicProfileMetadataV1, type PublicProfilePolicyV1,
   type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
-import { resolvePublicProfileFieldDependencies } from '@happier-dev/protocol/account/projectPublicProfile';
+import { projectPublicProfileMetadata, resolvePublicProfileFieldDependencies } from '@happier-dev/protocol/account/projectPublicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, type PublicProfileAppearanceV1, type PublicProfileContextV1, type PublicProfileLayoutV1,
   type PublicProfileOwnerRecordV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { DEFAULT_HOME_ATMOSPHERE, type AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -45,6 +45,71 @@ export function publicProfileRecordPeriod(record: PublicProfileOwnerRecordV1 | n
 function recordMetadata(record: PublicProfileOwnerRecordV1 | null): PublicProfileMetadataSelectionV1 {
   const { projects: _projects, ...metadata } = record?.metadata ?? {};
   return { ...metadata, ...(record?.projectSelections?.length ? { projectSelections: record.projectSelections } : {}) };
+}
+
+/** Take Undo's value from the acknowledged edition. The editor may hold a different private value. */
+export function publicProfileConsentRestoration(record: PublicProfileOwnerRecordV1, field: PublicProfileField): PublicProfileMetadataSelectionV1 | undefined {
+  const metadata = record.metadata;
+  switch (field) {
+    case 'bio': return metadata?.bio ? { bio: metadata.bio } : undefined;
+    case 'links': return metadata?.links?.length ? { links: metadata.links } : undefined;
+    case 'avatar': return metadata?.avatar ? { avatar: metadata.avatar } : undefined;
+    case 'projects': return record.projectSelections.length ? { projectSelections: record.projectSelections } : undefined;
+    default: return undefined;
+  }
+}
+
+/** A sharing switch for authored content may be on before any content is published. */
+export function publicProfileConsentHasContent(record: PublicProfileOwnerRecordV1, field: PublicProfileField): boolean {
+  switch (field) {
+    case 'bio': return Boolean(record.metadata?.bio);
+    case 'links': return Boolean(record.metadata?.links?.length);
+    case 'projects': return Boolean(record.metadata?.projects?.length);
+    default: return true;
+  }
+}
+
+export function shareablePublicProfileDraftMetadata(draft: Pick<PublicProfileDraft, 'metadata' | 'policy'>): PublicProfileMetadataSelectionV1 {
+  const { projectSelections, ...metadata } = draft.metadata;
+  return { ...projectPublicProfileMetadata(metadata, draft.policy),
+    ...(draft.policy.fields.projects && projectSelections?.length ? { projectSelections } : {}) };
+}
+
+const emptyLayout: PublicProfileLayoutV1 = { v: 1, items: [] };
+const sameDraftMember = (a: unknown, b: unknown) =>
+  a === b || sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true });
+
+/**
+ * Follow the latest edition for each untouched value. The submitted draft is the baseline
+ * for acknowledged edits: its shared fields settle from the Home and private edits stay here.
+ */
+export function reconcilePublicProfileDraft(current: PublicProfileDraft | null, previous: PublicProfileOwnerRecordV1 | null,
+  record: PublicProfileOwnerRecordV1 | null, submitted?: PublicProfileDraft): PublicProfileDraft {
+  const next = createPublicProfileDraft(record, { layout: emptyLayout });
+  if (!current) return next;
+  if (!record) return current;
+  const prior = createPublicProfileDraft(previous, { layout: emptyLayout });
+  const baseline = submitted ?? prior;
+  const keepEdit = <T>(local: T, before: T, after: T) => sameDraftMember(local, before) ? after : local;
+  const metadata = { ...next.metadata };
+  for (const key of Object.keys({ ...prior.metadata, ...current.metadata, ...next.metadata }) as (keyof PublicProfileMetadataSelectionV1)[]) {
+    const field = key === 'projectSelections' ? 'projects' : key;
+    // Private text never participates in acknowledging a publication. A removed visible
+    // value still settles, including a repository that the forge left out.
+    const before = submitted?.policy.fields[field] && record.policy?.fields[field]
+      ? submitted.metadata[key] : prior.metadata[key];
+    if (!sameDraftMember(current.metadata[key], before)) {
+      if (current.metadata[key] === undefined) delete metadata[key];
+      else Object.assign(metadata, { [key]: current.metadata[key] });
+    }
+  }
+  return {
+    policy: next.policy, metadata,
+    period: keepEdit(current.period, baseline.period, next.period),
+    layout: keepEdit(current.layout, baseline.layout, next.layout),
+    appearance: !previous && !submitted ? current.appearance
+      : keepEdit(current.appearance, baseline.appearance, next.appearance),
+  };
 }
 
 export function publicProfileDraftQuery(draft: Pick<PublicProfileDraft, 'period'>) {
@@ -100,7 +165,7 @@ export function resolvePublicProfileDraftChanges(record: PublicProfileOwnerRecor
     layout: !record?.layout || (record.layout !== draft.layout && !sameStrictJsonValue(record.layout, draft.layout, { omitUndefinedObjectMembers: true })),
     appearance: draft.appearance.kind === 'candidate' || !sameStrictJsonValue(
       { ...draft.appearance.value, theme: draftVisitorTheme(draft) }, record?.appearance ?? null),
-    metadata: !sameStrictJsonValue(recordMetadata(record), draft.metadata),
+    metadata: !sameDraftMember(recordMetadata(record), shareablePublicProfileDraftMetadata(draft)),
     period: !record || publicProfileRecordPeriod(record) !== draft.period,
   };
 }
@@ -123,19 +188,15 @@ export function resolvePublicFieldPlacements(input: Readonly<{ context: PublicPr
   })) as Record<PublicProfileField, PublicFieldPlacement>;
 }
 
-/**
- * The page's own preview of the draft's metadata. Repository choices show as the link the applied
- * edition already holds, or the repository's own address until Publish or Apply asks the hosting owner
- * again; the reviewed write still goes through the canonical preparer, which refuses anything not public.
- */
+/** The draft preview can reuse applied links. Publish and Apply resolve new choices at the forge. */
 export function draftPreviewMetadata(draft: Pick<PublicProfileDraft, 'metadata'>,
   record: PublicProfileOwnerRecordV1 | null): PublicProfileMetadataV1 {
   const { projectSelections = [], ...metadata } = draft.metadata;
-  const known = record?.metadata?.projects ?? [];
-  const projects = projectSelections.flatMap(selection => {
-    const label = selection.repository.nameWithOwner;
-    const url = known.find(link => link.label === label)?.url ?? selection.repository.webUrl;
-    return url ? [{ label, url }] : [];
-  });
+  const projects = (record?.metadata?.projects ?? []).filter(link => projectSelections.some(selection => {
+    const { nameWithOwner, webUrl } = selection.repository;
+    const address = webUrl ?? `${selection.provider.baseUrl.replace(/\/+$/, '')}/${nameWithOwner}`;
+    return link.label === nameWithOwner && link.url === address
+      && record?.projectSelections.some(applied => sameStrictJsonValue(applied, selection));
+  }));
   return { ...metadata, ...(projects.length ? { projects } : {}) };
 }

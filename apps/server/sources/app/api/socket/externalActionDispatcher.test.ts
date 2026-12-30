@@ -8,6 +8,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredCo
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import {
+    computeExternalActionRequestEnvelopeDigestV1,
     createExternalActionDaemonDispatchResponse,
     createExternalActionDaemonDispatchResponseV1,
     createExternalActionResultTooLargeExecutionV1,
@@ -18,6 +19,7 @@ import {
     sealExternalActionRequestV2,
     type ExternalActionRequestEnvelopeV1,
 } from "@happier-dev/protocol/actions";
+import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
 import { RPC_ERROR_CODES } from "@happier-dev/protocol/rpc/errors";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { auth } from "@/app/auth/auth";
@@ -1062,6 +1064,43 @@ describe("createExternalActionDaemonDispatcher", () => {
         expect(rooms).toEqual(["session:session-1:account-1"]);
         expect(forwardRpc).toHaveBeenCalledWith(expect.objectContaining({
             method: `runner-machine:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+        }));
+    });
+
+    it.each([
+        { actionId: 'session.handoff', recap: true, method: EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 },
+        { actionId: 'machines.services.logs.read', recap: false, method: RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW },
+    ] as const)('relays a $actionId continuation to $method', async ({ actionId, recap, method }) => {
+        const handoff = { sessionId: 'session-1', sourceMachineId: 'machine-1', targetMachineId: 'machine-2', recap: true as const };
+        const envelope: ExternalActionRequestEnvelopeV1 = {
+            v: 1, requestId: 'continued-action', target: { kind: 'machine', machineId: 'machine-1' },
+            ...(recap ? { handoffAdmission: handoff } : {}),
+            input: {},
+        };
+        const actor = { accountId: principal.accountId, authority: 'present_user' as const,
+            authentication: { kind: 'account' as const, tokenEpoch: 0 } };
+        const machine = { machineId: 'machine-1', installationId: 'installation-1',
+            custodianAccountId: actor.accountId, actorAccountId: actor.accountId, encryptionMode: 'e2ee' as const, role: 'manage' as const };
+        const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'test-authorization',
+            binding: { accountId: actor.accountId, custodianAccountId: machine.custodianAccountId,
+                accountEncryptionMode: 'e2ee', authentication: actor.authentication,
+                machineId: machine.machineId, installationId: machine.installationId, serverIdentityId: 'server-1',
+                actionId, target: envelope.target, requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(recap ? { handoffAdmission: { ...handoff,
+                    sourceInstallationId: machine.installationId, targetInstallationId: 'installation-2' } } : {}),
+            },
+        });
+        const forwardRpc = vi.fn<ExternalActionForwardRpcCall>(async () => ({ ok: true, result: relayResponse(actionId, envelope) }));
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never, forwardRpc, resolveMachine: async () => 'available' });
+        const returnTo = { socketId: 'app-socket', requestId: 'app-request' };
+        await expect(dispatch({ actionId, envelope, principal: actor, executionAuthorization, admittedMachine: machine }, {
+            continuation: { returnTo, cancellation: { targetRequestId: 'daemon-request', signal: new AbortController().signal,
+                onTargetSelected: () => {} } },
+        })).resolves.toEqual(dispatchedResponse(response(actionId, envelope)));
+        expect(forwardRpc).toHaveBeenCalledWith(expect.objectContaining({
+            method: `machine-1:${method}`, continuationReturn: returnTo,
         }));
     });
 

@@ -16,6 +16,8 @@ import { useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
 import { useArrivalWordsFade, useOpeningWordsFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
+import { useWizardBrowserBack } from '../preAuth/useWizardBrowserBack';
+
 import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -88,10 +90,15 @@ export type WorkflowPanelProps = Readonly<{
     /** Shows the compact mobile product mark on focused public entry flows. */
     showMobileWordmark?: boolean;
     onBack?: () => void;
+    backLocked?: boolean;
+    wizardBrowserBack?: boolean;
     transitionKey: string;
     warmStepMotion?: boolean;
     presentation?: WorkflowPanelPresentation;
-    onColumnLayout?: (event: LayoutChangeEvent) => void;
+    /** `minLimb`, on the Welcome: where the planet's upper edge may start, clear of the column's words. */
+    onColumnLayout?: (event: LayoutChangeEvent, minLimb?: number) => void;
+    /** The same place when the column has moved without a new layout of its own. */
+    onWelcomeMinLimb?: (minLimb: number) => void;
     webAtmosphere?: () => HTMLElement | undefined;
     /**
      * One trailing control at the pane's bottom right (the signed-out Updates entry): the end of
@@ -119,15 +126,19 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const isFullBleed = props.presentation === 'fullBleed';
     const focused = useOptionalScreenIsFocused();
     const { slot: backSlot, inRow } = useStepBackSlot(focused ? props.onBack : undefined, isMobile || isFullBleed ? 'platform' : 'row');
+    const backLocked = focused && props.backLocked === true;
+    useWizardBrowserBack(
+        focused && props.wizardBrowserBack === true, props.transitionKey, props.isWelcomeStep, backSlot?.onBack, backLocked,
+    );
     // Android Back and Escape use the same slot as the visible control.
-    useNativeBackLayerBackHandler(backSlot !== null, () => {
+    useNativeBackLayerBackHandler(backSlot !== null || backLocked, () => {
         backSlot?.onBack();
         return true;
     });
     useEscapeLayer({
-        enabled: backSlot !== null,
+        enabled: backSlot !== null || backLocked,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
-        onEscape: () => backSlot?.onBack(),
+        onEscape: () => { backSlot?.onBack(); },
     });
     // A step that draws Back itself (in its row on a computer, or a dead end's pill on any device) claims the slot.
     const cornerBack = !inRow;
@@ -235,16 +246,34 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
         const { width, height } = event.nativeEvent.layout;
         setPaneSize(current => current?.width === width && current.height === height ? current : { width, height });
     }, []);
-    const { onColumnLayout } = props;
+    const { onColumnLayout, onWelcomeMinLimb } = props;
     const onOpeningLayout = useFirstOpenContentLayout();
-    const onStepLayout = React.useCallback((event: LayoutChangeEvent) => {
-        onColumnLayout?.(event);
-        onOpeningLayout?.(event, props.planetState);
+    const reportColumn = React.useCallback((event: LayoutChangeEvent, minLimb?: number) => {
+        onColumnLayout?.(event, minLimb);
+        onOpeningLayout?.(event, props.planetState, minLimb);
     }, [onColumnLayout, onOpeningLayout, props.planetState]);
+    const onStepLayout = React.useCallback((event: LayoutChangeEvent) => reportColumn(event), [reportColumn]);
+    const planetGap = theme.space.s40;
+    const welcomeColumnHeight = React.useRef<number | null>(null);
+    const placeWelcomeColumn = React.useCallback((y: number, height: number) => {
+        setHeaderClearance(Math.max(0, Math.floor(y - headerBottom)));
+        // A phone's column ends with the Home door and, without room above, the notice. Both stand on their own surface
+        // over the planet, so it only stays below the words above that door.
+        return isMobile ? y + height - welcomeOverflow - CORNER_PILL_HEIGHT_PX : y + height + planetGap;
+    }, [headerBottom, isMobile, planetGap, welcomeOverflow]);
     const onWelcomeColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
-        setHeaderClearance(Math.max(0, Math.floor(event.nativeEvent.layout.y - headerBottom)));
-        onStepLayout(event);
-    }, [headerBottom, onStepLayout]);
+        const { y, height } = event.nativeEvent.layout;
+        welcomeColumnHeight.current = height;
+        reportColumn(event, placeWelcomeColumn(y, height));
+    }, [placeWelcomeColumn, reportColumn]);
+    // On the web a View reports only a new size. A window made lower or taller moves the column without resizing it; the
+    // space above it, which ends where the column starts, does change size.
+    const onWelcomeLeadLayout = React.useCallback((event: LayoutChangeEvent) => {
+        if (welcomeColumnHeight.current === null) return;
+        const { y, height } = event.nativeEvent.layout;
+        const minLimb = placeWelcomeColumn(y + height, welcomeColumnHeight.current);
+        if (minLimb !== undefined) onWelcomeMinLimb?.(minLimb);
+    }, [onWelcomeMinLimb, placeWelcomeColumn]);
 
     // The disclosure stands on the Welcome's glass, as its doors and corner pill do: the planet reads through it, and
     // its words take the stronger ink the material gives text over the atmosphere.
@@ -371,7 +400,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
                     ) : (
                         <>
                             {/* The welcome's doors stand above the planet: two parts of the free height above, three below. */}
-                            <View style={[styles.welcomeLead, styles.welcomeLeadDesktop]} />
+                            <View testID="unauth-shell-welcome-lead" style={[styles.welcomeLead, styles.welcomeLeadDesktop]} onLayout={onWelcomeLeadLayout} />
                             <StepMotionLayer
                                 layerKey={FIRST_RUN_WORKFLOW_LAYER}
                                 webChrome={readWebChrome}

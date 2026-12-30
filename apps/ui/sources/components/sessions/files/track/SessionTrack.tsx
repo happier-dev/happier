@@ -48,7 +48,7 @@ function isInsideTrackCapsule(target: unknown): boolean {
 }
 
 export type SessionTrackModel = TrackAgentEditsModel &
-  Readonly<{ agentId: string | null; agentTitle: string; reveal: TrackReveal | null }>;
+  Readonly<{ agentId: string | null; agentTitle: string; reveal: TrackReveal | null; rootPath: string | null }>;
 
 const selectSessionTrackRawDetails = (scope: PaneScopeState | null) => scope?.details ?? null;
 
@@ -136,8 +136,8 @@ export function useSessionTrack(
     ? resolveAgentCatalogTitle(agentId)
     : t('newSession.wizardSection.agent');
   return React.useMemo(
-    () => ({ ...track, agentId, agentTitle, reveal }),
-    [agentId, agentTitle, reveal, track],
+    () => ({ ...track, agentId, agentTitle, reveal, rootPath: params.workspaceRoot }),
+    [agentId, agentTitle, params.workspaceRoot, reveal, track],
   );
 }
 
@@ -146,13 +146,14 @@ export function useSessionTrack(
  * on (following or paused by your input; the caret reports the agent, pausing only stops the following).
  */
 export function readTrackPresence(
-  track: Pick<SessionTrackModel, 'enabled' | 'paused' | 'target' | 'agentId' | 'agentTitle' | 'reveal'>,
+  track: Pick<SessionTrackModel, 'enabled' | 'paused' | 'target' | 'agentId' | 'agentTitle' | 'reveal' | 'rootPath'>,
 ): TrackPresence | null {
     const target = track.target;
     if (!track.enabled || !target) return null;
     const anchorText = target.region ? undefined : target.write.anchorText;
     if (!target.region && !anchorText) return null;
     return {
+        rootPath: track.rootPath,
         path: target.path,
         ...(target.region ? { region: target.region } : {}),
         ...(anchorText ? { anchorText } : {}),
@@ -205,10 +206,10 @@ export function TrackInputBoundary(
       following && Platform.OS !== 'web' ? { onTouchStart: () => pause('touch') } : null,
     [following, pause],
   );
-  const { enabled, paused, target, agentId, agentTitle, reveal } = props.track;
+  const { enabled, paused, target, agentId, agentTitle, reveal, rootPath } = props.track;
   const presence = React.useMemo(
-    () => readTrackPresence({ enabled, paused, target, agentId, agentTitle, reveal }),
-    [enabled, paused, target, agentId, agentTitle, reveal],
+    () => readTrackPresence({ enabled, paused, target, agentId, agentTitle, reveal, rootPath }),
+    [enabled, paused, target, agentId, agentTitle, reveal, rootPath],
   );
   return (
     <TrackPauseSignalProvider signal={pause} presence={presence}>

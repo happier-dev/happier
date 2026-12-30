@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   TriageListInstancesResultV1Schema,
   type TriageListInstancesResultV1,
@@ -231,13 +232,11 @@ describe('GitLab listInstances', () => {
  * that GitLab could not be read, when GitLab was never asked.
  */
 describe('GitLab listInstances with no connected account', () => {
-  function refusedListing(binding: unknown) {
+  function refusedListing(reasonCode: 'unselected' | 'target_unavailable') {
     const listAccounts = vi.fn(async () => {
-      throw Object.assign(new Error('resource not selected'), {
-        code: 'plugin_host_access_resource_not_selected',
-      });
+      throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode } });
     });
-    const getBinding = vi.fn(async () => binding);
+    const getBinding = vi.fn(async () => null);
     return {
       seam: { listAccounts, getBinding } as unknown as GitlabConnectedAccounts,
       listAccounts,
@@ -246,7 +245,7 @@ describe('GitLab listInstances with no connected account', () => {
   }
 
   it('reports an unbound purpose as a complete empty candidate set', async () => {
-    const stub = refusedListing(null);
+    const stub = refusedListing('unselected');
 
     const result = await listGitlabTriageInstances({
       connectedAccounts: stub.seam,
@@ -255,14 +254,11 @@ describe('GitLab listInstances with no connected account', () => {
 
     expect(() => TriageListInstancesResultV1Schema.parse(result)).not.toThrow();
     expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-    expect(stub.getBinding).toHaveBeenCalledWith(
-      GITLAB_CONNECTED_ACCOUNT_PURPOSE,
-      { signal: expect.anything() },
-    );
+    expect(stub.getBinding).not.toHaveBeenCalled();
   });
 
   it('still fails a refused listing while the purpose is bound', async () => {
-    const stub = refusedListing({ purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE });
+    const stub = refusedListing('target_unavailable');
 
     const result = await listGitlabTriageInstances({
       connectedAccounts: stub.seam,

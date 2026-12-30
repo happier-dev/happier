@@ -32,6 +32,7 @@ export function createServerRpcForwarder(params: Readonly<{
         return forwardRpcCall({
             io: params.io,
             targetUserId: userId,
+            scope: separator > 0 ? 'machine' : 'user',
             method,
             callParams,
             timeoutMs,

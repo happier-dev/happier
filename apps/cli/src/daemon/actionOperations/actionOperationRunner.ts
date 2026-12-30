@@ -2,7 +2,7 @@ import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence
 import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1, MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { randomUUID } from 'node:crypto';
-import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { LocalServiceStartFailureDetailsV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -27,7 +27,7 @@ import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1 } from '@happier
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { MachineReachabilityConfigureResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
-import { MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
+import { MachineServiceAdoptInputV1Schema, MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { normalizeSessionCreationSelectionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -35,7 +35,9 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectServiceRelocateInputV1, ProjectServiceMoveStartClaimResultV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
-import { MachineServiceExecResultV1Schema } from '@happier-dev/protocol/local/services/serviceExecV1';
+import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { MachineServiceCommandOutcomeV1Schema, MachineServiceExecResultV1Schema,
+  projectMachineServiceCommandObservation } from '@happier-dev/protocol/local/services/serviceExecV1';
 import { MachineStorageDockerPruneResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
@@ -80,12 +82,12 @@ type ActiveInvocation = Readonly<{
   controller: AbortController;
   cancellation: 'unsupported' | 'supported';
   result: Promise<ActionExecuteResult>;
-  acceptance: Promise<ActionExecuteResult>;
+  acceptance: Promise<Readonly<{ result: ActionExecuteResult; initialCallerOnly?: true }>>;
   notifyCancellationRequested: () => void;
   prepareCancellation: (context: ActionOperationCancellationContext) => Promise<void>;
   resumeSetupReview: () => void;
-  refreshSetupReview: () => Promise<void>;
-  decideSetupReview: (decision: ActionOperationSetupDecision) => Promise<void>;
+  refreshSetupReview: ReturnType<typeof createActionOperationSetupReview>['refresh'];
+  decideSetupReview: ReturnType<typeof createActionOperationSetupReview>['decide'];
   serviceMoveStart?: { claimed: boolean };
 }>;
 
@@ -212,9 +214,14 @@ export function createActionOperationRunner(deps: Readonly<{
         operationReview: { waitForResume: async () => { throw new Error('action_operation_unavailable'); } },
       });
     }
-    const existing = request.requestId
+    const exact = request.requestId
       ? deps.store.findByRequestIdentity(request.scope, request.actionId, request.requestId)
       : null;
+    const adoptionInput = !exact && request.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID
+      ? MachineServiceAdoptInputV1Schema.safeParse(request.input).data : undefined;
+    const reopenedAdoption = adoptionInput?.mode === 'apply'
+      ? deps.store.findServiceAdoptionContinuation(request.scope, adoptionInput) : null;
+    const existing = exact ?? reopenedAdoption;
     if (request.existingDeploymentOperationId && (request.actionId !== 'deployments.deploy'
       || !existing || existing.operationId !== request.existingDeploymentOperationId
       || existing.state !== 'accepted' && existing.state !== 'running'
@@ -226,14 +233,22 @@ export function createActionOperationRunner(deps: Readonly<{
     // Observation does not change executable input or the retained creation identity.
     const { observeSessionCommit, ...spawnIdentity } = { observeSessionCommit: undefined, ...spawnSelection };
     const terminalSpawnObserver = action.actionId === 'session.spawn_new' && observeSessionCommit !== true;
-    const approvedDeploymentObserver = action.actionId === 'deployments.deploy' && Boolean(request.approvedActionReplay);
-    const observeInvocation = async (operationId: string, invocation: Pick<ActiveInvocation, 'result' | 'acceptance'>): Promise<ActionExecuteResult> => {
+    const approvedDeploymentObserver = isDeploymentRolloutActionIdV1(action.actionId) && Boolean(request.approvedActionReplay);
+    const observeInvocation = async (
+      operationId: string,
+      invocation: Pick<ActiveInvocation, 'result' | 'acceptance'>,
+      initialCaller = false,
+    ): Promise<ActionExecuteResult> => {
+      const admissionReceipt = (): ActionExecuteResult => ({
+        ok: true, result: { status: 'accepted', operationId, machineId: request.scope.machineId },
+      });
       if (request.response === 'admission') {
         void invocation.result.catch(() => undefined);
-        return { ok: true, result: { status: 'accepted', operationId, machineId: request.scope.machineId } };
+        return admissionReceipt();
       }
       if (!approvedDeploymentObserver) return await (terminalSpawnObserver || request.response === 'terminal'
-        ? invocation.result : Promise.race([invocation.result, invocation.acceptance]));
+        ? invocation.result : Promise.race([invocation.result, invocation.acceptance.then(acceptance =>
+          acceptance.initialCallerOnly && !initialCaller ? admissionReceipt() : acceptance.result)]));
       // Approval settlement consumes the existing operation's terminal evidence,
       // while ordinary callers can still return its earlier private acceptance.
       const settledResult = () => {
@@ -277,7 +292,7 @@ export function createActionOperationRunner(deps: Readonly<{
           request.resumeRetained ? createCanonicalJsonSigningInput(comparableInput(request.input)) : inputIdentity));
     const hasMatchingOrigin = !existing || deps.store.hasMatchingDeploymentChildIdentity(existing.operationId, request.deploymentChildIdentity)
       && deps.store.hasMatchingDeploymentTokenOrigin(existing.operationId, request.deploymentTokenOrigin);
-    if (existing && (!hasMatchingOrigin || !hasMatchingInputIdentity && !reviewedReentry && !retainedReentry)) {
+    if (existing && (!hasMatchingOrigin || !hasMatchingInputIdentity && !reviewedReentry && !retainedReentry && !reopenedAdoption)) {
       return await timeWebLatencyPhase('action.operation.input_conflict', () => ({
         ok: false as const, errorCode: 'action_request_input_conflict', error: 'action_request_input_conflict',
       }), undefined, () => ({ operationId: existing.operationId,
@@ -329,8 +344,13 @@ export function createActionOperationRunner(deps: Readonly<{
         cancellationListeners.add(listener);
         return () => { cancellationListeners.delete(listener); };
       };
-      let accept!: (result: ActionExecuteResult) => void;
-      const acceptance = new Promise<ActionExecuteResult>((resolve) => { accept = resolve; });
+      let resolveAcceptance: ((value: Awaited<ActiveInvocation['acceptance']>) => void) | undefined;
+      const acceptance: ActiveInvocation['acceptance'] = new Promise(resolve => { resolveAcceptance = resolve; });
+      const accept = (result: ActionExecuteResult, initialCallerOnly?: true) => {
+        const resolve = resolveAcceptance;
+        resolveAcceptance = undefined;
+        resolve?.({ result, initialCallerOnly });
+      };
       const acceptFinite = (): void => {
         const operation = deps.store.get(request.scope, operationId);
         if (operation?.domainRef?.kind === 'projectCommand') accept({ ok: true, result: { operation } });
@@ -416,7 +436,12 @@ export function createActionOperationRunner(deps: Readonly<{
                 observeSessionBirth: (read: (launchEndTimeoutMs?: number) => Promise<import('@happier-dev/protocol').SessionSpawnNewResultV1 | null>) => sessionBirth.retain(operationId, read),
               } : {}),
               ...(previousSessionCreationFailure ? { previousSessionCreationFailure } : {}),
-              ...(resumeActionRequest && previousRestoreSnapshot ? { previousRestoreSnapshot } : {}), accept: (result) => {
+              ...(resumeActionRequest && previousRestoreSnapshot ? { previousRestoreSnapshot } : {}),
+              acceptInitialResult(project) {
+                if (!resolveAcceptance || controller.signal.aborted) return;
+                accept({ ok: true, result: project() }, true);
+              },
+              accept: (result) => {
               if (isFiniteProjectCommand(action.actionId)) acceptFinite();
               else {
                 if (action.actionId === 'session.spawn_new') {
@@ -570,7 +595,7 @@ export function createActionOperationRunner(deps: Readonly<{
               code: reachability.data.errorCode ?? 'action_outcome_unknown' }, reachability.data);
             return executionResult;
           }
-          const adoption = action.actionId === 'machines.services.adopt' && executionResult.ok
+          const adoption = action.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID && executionResult.ok
             ? MachineServiceAdoptResultV1Schema.safeParse(executionResult.result) : null;
           if (adoption?.success && adoption.data.kind === 'partial') {
             deps.store.updateObservation(operationId, { kind: 'outcome_uncertain', code: adoption.data.errorCode }, adoption.data);
@@ -619,8 +644,15 @@ export function createActionOperationRunner(deps: Readonly<{
             }
             return executionResult;
           }
+          const adoptionProgress = action.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID && nativeOutcome?.ok
+            ? MachineServiceAdoptResultV1Schema.safeParse(nativeOutcome.result).data : undefined;
           const failureResult = !executionResult.ok
-            ? (executionResult.errorCode === 'cancelled' ? undefined : request.failureResult?.project(executionResult))
+            ? (executionResult.errorCode === 'cancelled'
+                ? action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
+                  ? MachineServiceCommandOutcomeV1Schema.safeParse(projectMachineServiceCommandObservation(executionResult.details)).data
+                  : undefined
+                : request.failureResult?.project(executionResult))
+              ?? (adoptionProgress?.kind === 'partial' ? adoptionProgress : undefined)
               ?? projectDeploymentTargetLinkFailureV1(action.actionId, executionResult.details)?.details
               ?? projectDeploymentBackupFailureResultV1(action.actionId, executionResult.errorCode, executionResult.details)
               ?? (action.actionId === 'machines.reboot' ? MachineRebootResultV1Schema.safeParse(executionResult.details).data : undefined) : undefined;
@@ -632,9 +664,10 @@ export function createActionOperationRunner(deps: Readonly<{
                 return (interrupted && readActionOperationTerminalResultV1(interrupted)) ?? executionResult;
               }
             }
-            deps.store.cancel(operationId, failureResult);
+            deps.store.cancel(operationId, projectSessionHandoffFailureDetails(action.actionId, executionResult) ?? failureResult);
           } else if (executionResult.ok) {
-            deps.store.succeed(operationId, executionResult.result, completedBirth);
+            deps.store.succeed(operationId, action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
+              ? projectMachineServiceCommandObservation(executionResult.result) : executionResult.result, completedBirth);
             settleReviewedIsolationPredecessors({ store: deps.store, scope: request.scope, action, operationId,
               requestInput: request.input, result: executionResult.result, isActive: heldId => active.has(heldId) });
             const completed = deps.store.get(request.scope, operationId)?.domainRef;
@@ -666,8 +699,8 @@ export function createActionOperationRunner(deps: Readonly<{
               : null;
             const handoffDetails = projectSessionHandoffFailureDetails(action.actionId, executionResult);
             const failure = { errorCode: executionResult.errorCode, error: executionResult.error,
-              ...(handoffDetails ? { details: 'diagnostics' in handoffDetails
-                ? { diagnostics: handoffDetails.diagnostics } : handoffDetails } : {}),
+              ...(handoffDetails && 'diagnostics' in handoffDetails ? { details: { diagnostics: handoffDetails.diagnostics } } : {}),
+              ...(handoffDetails && ('kind' in handoffDetails || 'handoffWorkspace' in handoffDetails) ? { details: handoffDetails } : {}),
               ...(handoffRecovery?.success ? { handoffRecovery: handoffRecovery.data } : {}),
               ...(executionResult.requestId !== undefined ? { requestId: executionResult.requestId } : {}),
               ...(executionResult.effectAttempted !== undefined ? { effectAttempted: executionResult.effectAttempted } : {}),
@@ -763,14 +796,19 @@ export function createActionOperationRunner(deps: Readonly<{
         decideSetupReview: retainedReview.decide,
         notifyCancellationRequested: () => { for (const listener of cancellationListeners) listener(); },
         prepareCancellation: async context => { for (const listener of cancellationListeners) await listener(context); } });
-      return await observeInvocation(operationId, { result, acceptance });
+      return await observeInvocation(operationId, { result, acceptance }, true);
     };
     if (existing) {
       request.onOperation?.(existing);
       const invocation = active.get(existing.operationId);
       if (invocation) {
         if (existing.setupReview) invocation.resumeSetupReview();
-        return await observeInvocation(existing.operationId, invocation);
+        const observed = await observeInvocation(existing.operationId, invocation);
+        if (action.actionId !== MACHINE_SERVICE_EXEC_ACTION_ID) return observed;
+        if (observed.ok) return { ...observed, result: projectMachineServiceCommandObservation(observed.result) };
+        return observed.errorCode === 'cancelled'
+          ? { ...observed, details: projectMachineServiceCommandObservation(observed.details) }
+          : observed;
       }
       // Deferred approval is an intermediate result from the generic Action
       // executor, not the tracked Action's terminal effect. Retain its receipt as
@@ -973,13 +1011,15 @@ export function createActionOperationRunner(deps: Readonly<{
       invocation.serviceMoveStart.claimed = true;
       return { kind: 'claimed' };
     },
-    async refreshSetupReview(scope: ActionOperationQueryScope, operationId: string): Promise<void> {
+    async refreshSetupReview(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void> {
       if (!deps.store.get(scope, operationId)?.setupReview) return;
-      await active.get(operationId)?.refreshSetupReview();
+      const invocation = active.get(operationId);
+      // A refused review settles on its original invocation, which owns the typed failure.
+      if (invocation && await invocation.refreshSetupReview(fresh) === 'refused') await invocation.result.catch(() => undefined);
     },
-    /** Called only by the admitted human projects.prepare path; retains original execution custody. */
+    /** With no person's decision, return the existing question and leave the invocation held. */
     async decideSetupReview(scope: ActionOperationQueryScope, operationId: string, workspace: WorkspaceAddressV1,
-      phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision) {
+      phase: 'setup' | 'teardown', decision?: ActionOperationSetupDecision) {
       const snapshot = deps.store.get(scope, operationId);
       const invocation = active.get(operationId);
       const target = snapshot?.domainRef;
@@ -988,7 +1028,7 @@ export function createActionOperationRunner(deps: Readonly<{
         || target.workspaceRefId !== workspace.workspaceId
         || normalizeWorkspaceRootPathV1(target.cwd) !== normalizeWorkspaceRootPathV1(workspace.rootPath)
         || (target.purpose === 'teardown' ? 'teardown' : 'setup') !== phase) return null;
-      await invocation.decideSetupReview(decision);
+      if (decision && await invocation.decideSetupReview(decision) === 'refused') await invocation.result.catch(() => undefined);
       return deps.store.get(scope, operationId);
     },
     /** Final ingress is already closed; every registration shares this one Stop pass and settlement wait. */

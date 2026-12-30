@@ -79,6 +79,29 @@ describe('useTranscriptSelectionEligibleMessageIds', () => {
         }
     });
 
+    it('does not offer selection on a prompt containing only hidden attachment instructions', async () => {
+        const previousState = storage.getState();
+        try {
+            const meta = {
+                    happier: {
+                        kind: 'attachments.v1',
+                        payload: { attachments: [
+                            { name: 'file.txt', path: '.happier/uploads/messages/m1/file.txt', mimeType: 'text/plain', sizeBytes: 10, sha256: 'hash' },
+                        ] },
+                    },
+                };
+            writeSessionMessages([
+                message({ id: 'attachment', kind: 'user-text', text: '[attachments]\n- file.txt\n[/attachments]', meta }),
+                message({ id: 'prompt', kind: 'user-text', text: 'Read this\n\n[attachments]\n- file.txt\n[/attachments]', meta }),
+            ]);
+            const hook = await renderHook(() => useTranscriptSelectionEligibleMessageIds('s1', { enabled: true }));
+            expect(hook.getCurrent()).toEqual(['prompt']);
+            await hook.unmount();
+        } finally {
+            storage.setState(previousState);
+        }
+    });
+
     it('excludes hidden thinking messages from selectable ids', async () => {
         const previousState = storage.getState();
         try {

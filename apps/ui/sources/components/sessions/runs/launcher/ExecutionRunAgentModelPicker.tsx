@@ -18,9 +18,13 @@ import type { SessionModelPickerProps } from '@/components/sessions/modelPicker/
 import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
 import { t } from '@/text';
+import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
-import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
+import { applyExecutionRunModelPickerSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 
 /** Mount the exact Agent's Team demand only while its model detail is open. */
 type AgentModelPickerProps = Readonly<{
@@ -64,12 +68,24 @@ export function ExecutionRunAgentModelPicker(props: AgentModelPickerProps) {
 /** Account-only engines consume their Agent declaration, with no model catalog demand. */
 function ExecutionRunAccountPurposePicker(props: AgentModelPickerProps) {
     const catalog = props.choice.agentCatalogEntry;
+    const { binding: accountLifetime, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
+    const scope = accountLifetime?.scope ?? null;
+    const addressed = useStorage(state => props.serverId !== null && !areServerAccountScopesEqual(state.profileScope, scope),
+        { profileScope: true });
+    const inventory = useScopedConnectedAccounts(scope, addressed && Boolean(catalog?.connectedAccounts.length));
+    const addressedAccounts = addressed ? {
+        lifetime: accountLifetime,
+        status: accountLifetime ? inventory.status : resolution.kind === 'resolving' ? 'loading' as const : 'failed' as const,
+        accounts: inventory.status === 'ready' ? inventory.accounts : undefined,
+        retry: inventory.retry,
+    } : undefined;
     if (!catalog?.identity) return null;
     const consumer = catalog.identity;
     const serverIdentityId = props.serverId ? getServerProfileById(props.serverId)?.serverIdentityId : null;
     const initialMachineTarget = serverIdentityId && props.machineId ? { serverIdentityId, machineId: props.machineId } : null;
     return <>{catalog.connectedAccounts.map(declaration => <ExecutionRunAccountPurposeField key={declaration.purpose}
         declaration={declaration} consumer={consumer} agentTitle={props.choice.title} signInNeeded={props.signInNeeded} initialMachineTarget={initialMachineTarget}
+        accountLifetime={accountLifetime} addressedAccounts={addressedAccounts}
         bindings={props.connectedServices} setActionInput={props.setActionInput} />)}</>;
 }
 
@@ -79,6 +95,9 @@ function ExecutionRunAccountPurposeField(props: Readonly<{
     agentTitle: string;
     signInNeeded?: string;
     initialMachineTarget: ConnectSheetAccountRequest['initialMachineTarget'];
+    accountLifetime: ServerAccountScopeLifetime | null;
+    addressedAccounts?: NonNullable<React.ComponentProps<typeof ConnectedAccountPurposeTargetChooser>['addressedAccounts']>
+        & Pick<ReturnType<typeof useScopedConnectedAccounts>, 'status' | 'retry'>;
     bindings: SessionModelPickerProps['connectedServices'];
     setActionInput: AgentModelPickerProps['setActionInput'];
 }>) {
@@ -95,19 +114,23 @@ function ExecutionRunAccountPurposeField(props: Readonly<{
                 purpose: { consumer, purpose: declaration.purpose }, service: declaration.service, target, teamResource,
             }]),
         }));
-    const connection = useFirstConnection(null, declaration.service, account => select({ kind: 'account', account }, null), props.initialMachineTarget);
+    const { addressedAccounts, accountLifetime } = props;
+    const connection = useFirstConnection(accountLifetime, declaration.service, account => select({ kind: 'account', account }, null),
+        props.initialMachineTarget, undefined, addressedAccounts);
     const testID = `execution-run-account:${declaration.purpose}`;
     const ownSignIn = t('connectedServices.purposeTargets.ownSignIn', { agent: props.agentTitle });
-    if (connection.pending) return <SurfaceStateCard testID={`${testID}:pending`} size="line" kind="loading" title={t('common.loading')} />;
-    if (connection.unavailable) return <SurfaceStateCard testID={`${testID}:unavailable`} size="line" kind="unavailable"
+    if (connection.pending || addressedAccounts?.status === 'loading') return <SurfaceStateCard testID={`${testID}:pending`} size="line" kind="loading" title={t('common.loading')} />;
+    if (connection.unavailable || addressedAccounts?.status === 'failed') return <SurfaceStateCard testID={`${testID}:unavailable`} size="line" kind="unavailable"
         title={t('settings.connectedAccounts')} reason={t('errors.connectedAccountsUnavailable')}
-        action={{ label: t('common.retry'), onPress: connection.retry }} />;
+        action={connection.unavailable || accountLifetime
+            ? { label: t('common.retry'), onPress: addressedAccounts?.retry ?? connection.retry } : undefined} />;
     if (value === null && connection.missing) return <SurfaceStateCard testID={`${testID}:missing`} size="line" kind="unavailable"
         title={ownSignIn} reason={props.signInNeeded ?? t('connectedServices.authModal.nativeAuthSubtitle')}
         action={{ label: t('settings.connectAccount'), onPress: connection.connect, testID: `${testID}:connect` }} />;
     return <ConnectedAccountPurposeTargetChooser testID={testID} declaration={declaration}
         localizedTextPluginId={consumer.pluginId} accountsOnly value={value}
         noneLabel={ownSignIn} description={props.signInNeeded} onChange={select}
+        addressedAccounts={addressedAccounts} onReload={addressedAccounts?.retry}
         addAccount={{ label: t('settings.connectAccount'), onPress: connection.connect }} />;
 }
 
@@ -117,7 +140,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         props.selectBackend(props.choice.targetKey);
         props.setActionInput(update);
     }, [props.choice.targetKey, props.selectBackend, props.setActionInput]);
-    const team = useExecutionRunTeamCredentialModel({ ...props, selectedBackendChoice: props.choice,
+    const team = useExecutionRunTeamCredentialModel({ ...props, modelAgentTargetKey: props.choice.targetKey,
         inheritedSelection: props.inheritedTeamCredentialModel,
         // Browsing another Agent does not normalize or commit the draft.
         hasBackendChoices: false, setActionInput: setSelection });
@@ -130,8 +153,9 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     const anchorRef = React.useRef(null);
     const chipRenderContext = React.useMemo(() => ({ chipStyle: () => null, iconColor: theme.colors.text.secondary, showLabel: true,
         textStyle: null, countTextStyle: null, chipAnchorRef: anchorRef, popoverAnchorRef: anchorRef }), [theme.colors.text.secondary]);
-    const selectAccount = React.useCallback((value: SessionModelPickerProps['connectedServices']) => {
-        setSelection(previous => ({ ...clearExecutionRunChildSelection(previous), connectedServices: value }));
+    const selectAccount: NonNullable<React.ComponentProps<typeof SessionAuthoringConnectedServicesField>['onChange']> = React.useCallback((value, teamBindings) => {
+        setSelection(previous => ({ ...clearExecutionRunChildSelection(previous), connectedServices: value,
+            ...(teamBindings?.length ? { teamCredentialBindings: teamBindings } : {}) }));
     }, [setSelection]);
     const models = (
         <>
@@ -151,15 +175,14 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
                 onSelectOptionControlValue={selectOptionValue}
                 title={t('agentInput.model.title')}
                 fallbackLabel={t('runPage.menu.selectionChoose')}
-                onSelect={(ref, binding) => setSelection(previous => ref
-                    ? applyExecutionRunChildSelection(previous, ref, binding) : clearExecutionRunChildSelection(previous))}
+                onSelect={(ref, binding) => setSelection(previous => applyExecutionRunModelPickerSelection(previous, props.choice.targetKey, ref, binding))}
             />
         </>
     );
     return <View style={styles.panel}>
         {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
             nativeAgentTargetKey={props.choice.targetKey} connectedAccounts={catalog.connectedAccounts}
-            context={{ serverId: props.serverId }} value={connectedServices}
+            context={{ serverId: props.serverId, machineId: props.machineId }} value={connectedServices}
             onChange={selectAccount} chipRenderContext={chipRenderContext} trigger="select" testID="execution-run-native-account">
             {models}
         </SessionAuthoringConnectedServicesField> : models}

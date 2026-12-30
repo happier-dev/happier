@@ -66,7 +66,8 @@ async function artifactHttp(url: RequestInfo | URL, init?: RequestInit, boundary
             isDecrypted: true, header: { title: 'Unreadable layout' }, title: 'Unreadable layout', body: '{}',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'account-a'));
     if (artifactReadFails && /^\/v1\/artifacts\/[^/]+$/.test(path) && (init?.method ?? 'GET') === 'GET')
-        return Response.json({ error: artifactReadFailureStatus === 503 ? 'database_transaction_timeout' : 'Failed to get artifact' },
+        return Response.json({ error: artifactReadFailureStatus === 503 ? 'database_transaction_timeout'
+            : artifactReadFailureStatus === 403 ? 'artifact_access_forbidden' : 'Failed to get artifact' },
             { status: artifactReadFailureStatus });
     return boundary.handle(path + new URL(String(url)).search, init);
 }
@@ -875,6 +876,67 @@ it('keeps admitted widget frames still when the Usage cost basis settles and sho
     } finally { artifactReadFails = false; await screen.unmount(); }
 });
 
+it.each(['desktop dismissal', 'phone Done', 'bound phone dismissal'] as const)(
+    'closes the retained Add gallery through %s after a layout refresh refuses access', async dismissal => {
+    const { Popover } = await import('@/components/ui/popover/Popover');
+    const { WidgetAddSurface } = await import('../add/WidgetAddSurface');
+    const { WidgetSheetShell } = await import('../flow/WidgetFlowShell');
+    const { BaseModal } = await import('@/modal/components/BaseModal');
+    const { Dimensions } = await import('react-native');
+    const phone = dismissal !== 'desktop dismissal';
+    const originalDimensions = Dimensions.get('window');
+    const dimensions = phone ? vi.spyOn(Dimensions, 'get').mockReturnValue({ ...originalDimensions, width: 390, height: 844 }) : null;
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {} };
+    let ready = false;
+    let reload!: ReturnType<typeof useWidgetAreaLayout>['reload'];
+    function Area() {
+        const { port } = useCorePageWidgetAreaBinding(input);
+        const layout = useWidgetAreaLayout(port!, input.context);
+        ready = layout.state.status === 'ready';
+        reload = layout.reload;
+        return <WidgetArea port={port} context={input.context} layout={layout} geometry="grid"
+            title="Overview" surfaceName="Overview" testID="core.area" />;
+    }
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        const mounted = await (dismissal === 'bound phone dismissal'
+            ? renderMountedCurrentUiContext(<Area />)
+            : renderScreen(<Area />));
+        screen = mounted;
+        const gallery = () => mounted.findAllByType(WidgetAddSurface).find(node => node.props.testID === 'core.area.addPopover');
+        await vi.waitFor(() => expect(ready).toBe(true));
+        await screen.pressByTestIdAsync('core.area.add');
+        expect(gallery()).toBeDefined();
+        artifactReadFails = true;
+        await act(async () => { await reload(); });
+        expect(screen.findByTestId('core.area.readFailed')).not.toBeNull();
+        expect(gallery()).toBeDefined();
+        artifactReadFailureStatus = 403;
+        await act(async () => { await reload(); });
+        expect(screen.findByTestId('core.area.unavailable')).not.toBeNull();
+        expect(gallery()).toBeDefined();
+        if (dismissal === 'phone Done') {
+            await screen.pressByTestIdAsync('core.area.addPopover.done');
+        } else if (dismissal === 'bound phone dismissal') {
+            const modal = gallery()!.findByType(WidgetSheetShell).findByType(BaseModal);
+            const { onClose } = modal.props;
+            if (!onClose) throw new Error('Expected the widget sheet to expose a close callback');
+            await act(async () => { onClose(); });
+        } else {
+            const popover = gallery()!.findByType(Popover);
+            const { onRequestClose } = popover.props;
+            if (!onRequestClose) throw new Error('Expected the widget popover to expose a close callback');
+            await act(async () => { onRequestClose(); });
+        }
+        expect(gallery()).toBeUndefined();
+        expect(screen.findByTestId('core.area.unavailable')).not.toBeNull();
+    } finally {
+        artifactReadFails = false;
+        try { await screen?.unmount(); }
+        finally { dimensions?.mockRestore(); }
+    }
+});
+
 it.each(['account retirement', 'server deactivation', 'unmount'] as const)('refuses admitted core-page writes from a captured port after %s', async retirement => {
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -1225,7 +1287,7 @@ it('keeps the Usage tabs and the live preset projection in agreement after edit,
     await hook.unmount();
 });
 
-it('resets an edited Usage preset through its captured binding and Undo restores the exact Artifact', async () => {
+it('restores a reset Usage preset through its Undo notice after selecting a different preset', async () => {
     const names = Object.fromEntries(USAGE_WIDGET_PRESET_IDS.map(id => [id, id])) as Record<typeof USAGE_WIDGET_PRESET_IDS[number], string>;
     const providedContext = readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({ period: { startMs: 1000 } })));
     let binding: ReturnType<typeof useUsageWidgetAreaBinding> | undefined;
@@ -1237,7 +1299,8 @@ it('resets an edited Usage preset through its captured binding and Undo restores
     }
     const screen = await renderScreen(<Composition />);
     const port = binding?.port;
-    if (!port) throw new Error('missing_usage_binding');
+    if (!port?.surface) throw new Error('missing_usage_binding');
+    const overviewArtifactId = buildWidgetSurfaceArtifactIdV1(port.surface);
     const edited = await port.execute({ actionId: 'widgets.item.rename', instanceId: 'overview:group:0:widget:0', displayName: 'Personal daily' });
     if (!edited.ok) throw new Error(`setup_edit_failed: ${edited.errorCode}: ${edited.error}`);
     expect(edited).toMatchObject({ ok: true });
@@ -1250,11 +1313,20 @@ it('resets an edited Usage preset through its captured binding and Undo restores
     if (!reset.ok) throw new Error(reset.errorCode);
     const resetItems = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].parse(reset.result).items;
     expect(resetItems).toEqual(binding!.presets[0]!.items);
-    await act(async () => { readPresentationNotice()!.undo!.run(); });
+    const undo = readPresentationNotice()!.undo!;
+    await act(async () => { expect(await binding!.selectLayout('costs')).toMatchObject({ ok: true }); });
+    const costs = binding?.port;
+    if (!costs?.surface) throw new Error('missing_costs_binding');
+    expect(costs.surface.owner).toMatchObject({ layoutId: 'costs' });
+    const costsBeforeUndo = await costs.execute({ actionId: 'widgets.item.list' });
+    await act(async () => { undo.run(); });
     await vi.waitFor(async () => {
-        const restored = await port.execute({ actionId: 'widgets.item.list' });
-        expect(restored).toMatchObject({ ok: true, result: { items: editedItems } });
+        const persisted = artifacts.readPlainBody(overviewArtifactId);
+        expect(persisted && JSON.parse(persisted)).toMatchObject({ items: editedItems });
     });
+    expect(await costs.execute({ actionId: 'widgets.item.list' })).toEqual(costsBeforeUndo);
+    await act(async () => { expect(await binding!.selectLayout('overview')).toMatchObject({ ok: true }); });
+    expect(await binding!.port!.execute({ actionId: 'widgets.item.list' })).toMatchObject({ ok: true, result: { items: editedItems } });
     await screen.unmount();
 });
 

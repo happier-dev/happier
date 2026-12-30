@@ -65,11 +65,25 @@ const TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR = [
     '[role="combobox"]',
 ].join(', ');
 
-function isExcludedKeyboardTarget(target: unknown): boolean {
+const TRANSCRIPT_VIEWPORT_SPACE_CONTROL_SELECTOR = [
+    'button',
+    'summary',
+    '[role="button"]',
+    '[role="checkbox"]',
+    '[role="radio"]',
+    '[role="switch"]',
+    '[role="tab"]',
+].join(', ');
+const TRANSCRIPT_VIEWPORT_SPACE_EXCLUSION_SELECTOR =
+    `${TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR}, ${TRANSCRIPT_VIEWPORT_SPACE_CONTROL_SELECTOR}`;
+
+function isExcludedKeyboardTarget(target: unknown, key: string): boolean {
     if (isHappierTextEntryTarget(target)) return true;
     const candidate = target as Readonly<{ closest?: (selector: string) => unknown }> | null | undefined;
-    return typeof candidate?.closest === 'function'
-        && candidate.closest(TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR) !== null;
+    const selector = key === ' ' || key === 'Spacebar'
+        ? TRANSCRIPT_VIEWPORT_SPACE_EXCLUSION_SELECTOR
+        : TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR;
+    return typeof candidate?.closest === 'function' && candidate.closest(selector) !== null;
 }
 
 function isNode(target: EventTarget | null): target is Node {
@@ -176,8 +190,11 @@ export function focusRegisteredWebTranscriptKeyboardViewport(params: Readonly<{
     return true;
 }
 
-function isDocumentFallbackTarget(document: Document, target: EventTarget | null): boolean {
-    return target === document || target === document.body || target === document.documentElement;
+// A click on plain message text focuses the pane (or the page) around the transcript, not the transcript.
+function surroundsEntry(target: EventTarget | null, entry: RegisteredEntry | null): entry is RegisteredEntry {
+    if (!isNode(target) || !entry) return false;
+    const scroller = resolveEntryScroller(entry);
+    return scroller !== null && scroller !== target && target.contains(scroller);
 }
 
 function createDocumentRegistry(document: Document): DocumentRegistry {
@@ -186,6 +203,7 @@ function createDocumentRegistry(document: Document): DocumentRegistry {
         entries: new Map(),
         lastExplicitlyInteractedEntry: null,
         onFocusIn(event) {
+            if (surroundsEntry(event.target, registry.lastExplicitlyInteractedEntry)) return;
             registry.lastExplicitlyInteractedEntry = resolveContainingEntry(registry, event.target);
         },
         onPointerDown(event) {
@@ -194,21 +212,18 @@ function createDocumentRegistry(document: Document): DocumentRegistry {
         onKeyDown(event) {
             if (
                 !TRANSCRIPT_VIEWPORT_KEYBOARD_INPUT_KEYS.has(event.key) ||
-                isExcludedKeyboardTarget(event.target) ||
-                isExcludedKeyboardTarget(document.activeElement)
+                isExcludedKeyboardTarget(event.target, event.key) ||
+                isExcludedKeyboardTarget(document.activeElement, event.key)
             ) {
                 return;
             }
             const directEntry = resolveContainingEntry(registry, event.target);
-            const usesDocumentFallback =
-                directEntry === null &&
-                isDocumentFallbackTarget(document, event.target);
-            const entry = directEntry ?? (
-                usesDocumentFallback
-                    ? registry.lastExplicitlyInteractedEntry ?? resolveSoleConnectedEntry(registry)
-                    : null
-            );
+            const entry = directEntry
+                ?? registry.lastExplicitlyInteractedEntry
+                ?? resolveSoleConnectedEntry(registry);
             if (!entry || !registry.entries.has(entry.id)) return;
+            const targetSurroundsEntry = directEntry === null && surroundsEntry(event.target, entry);
+            if (directEntry === null && !targetSurroundsEntry) return;
             const scroller = resolveEntryScroller(entry);
             if (!scroller?.isConnected) {
                 entry.cachedScroller = null;
@@ -219,7 +234,7 @@ function createDocumentRegistry(document: Document): DocumentRegistry {
                 return;
             }
             entry.onViewportKeyboardInput(resolveKeyboardVerticalDirection(event));
-            if (usesDocumentFallback) {
+            if (targetSurroundsEntry) {
                 focusScroller(entry, scroller);
             }
         },

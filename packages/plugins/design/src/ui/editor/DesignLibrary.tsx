@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactAccessActionOutputSchemasV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { Button, Field, FlowSheet, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
+import { Button, Field, FlowSheet, HappierChoiceField, HappierFieldRow, ModalCardFooterActions, Row, Stack, TextField, usePluginTheme } from '@happier-dev/plugin-ui';
 
 import { collectDesignBlockLayer, designBlockParameters, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
@@ -17,6 +17,7 @@ import { DesignStylesheet } from '../DesignStylesheet.js';
 import { chooseDesignArtifactFolder, designArtifactFolderName } from '../designArtifactFolder.js';
 import { matchesDesignCatalogSearch, type DesignCatalogRow } from '../native/designCatalog.js';
 import { DESIGN_PARAMETER_FIELD_CSS, DesignParameterField } from './DesignFill.js';
+import { DesignSwitch } from './designEffectControls.js';
 import type { DesignLayerInsertTarget } from './designLayerCommands.js';
 import type { DesignParameterValue } from './designBulkRows.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
@@ -33,7 +34,22 @@ export type DesignLibraryDestination = Readonly<{
   audience?: string;
 }>;
 
+export function describeDesignLibraryAudience({ broad, team, grants, onlyYou }: Readonly<{
+  broad: boolean; team: boolean; grants?: string; onlyYou?: boolean;
+}>): string | undefined {
+  if (broad) return say('plugins.design.ui.shared', 'Shared');
+  if (team) return say('plugins.design.ui.sharedWithTeam', 'Shared with Team');
+  if (grants) return grants;
+  if (onlyYou) return say('plugins.design.ui.onlyYou', 'Only you');
+}
+
+export type DesignLibraryProjectSetup = Readonly<{
+  label: string;
+  open(onAttached: (destination: DesignLibraryDestination & { artifactId: string }) => void): void;
+}>;
+
 export type DesignLibrarySaveCatalog = Readonly<{
+  projectSetup?: DesignLibraryProjectSetup;
   destinations: readonly DesignLibraryDestination[];
   forkSources: readonly (DesignLibraryDestination & { artifactId: string })[];
 }>;
@@ -311,21 +327,23 @@ export function DesignSaveToLibrary({
   useEffect(() => {
     if (!open || !libraryId) return;
     const request = new AbortController();
-    void hostApi.executeAction('artifact.access.grants.list', { artifactId: libraryId, requestedAudience: [] }, { signal: request.signal })
+    void hostApi.executeAction('artifact.access.grants.list', { artifactId: libraryId }, { signal: request.signal })
       .then(result => {
         if (request.signal.aborted) return;
         const roster = ArtifactAccessActionOutputSchemasV1['artifact.access.grants.list'].safeParse(result).data;
         if (!roster) return;
-        const names = roster.grants.map(grant => grant.display.name ?? grant.display.username).filter(Boolean).join(', ');
+        const ownsLibrary = roster.access === 'owner';
+        const names = ownsLibrary
+          ? roster.grants.map(grant => grant.display.name ?? grant.display.username).filter(Boolean).join(', ')
+          : '';
         const sharedWithTeam = roster.owner?.kind === 'team' || roster.memberTeamIds?.length || roster.grants.some(grant => grant.principal.kind === 'team');
-        const audience = sharedWithTeam
-          ? say('plugins.design.ui.sharedWithTeam', 'Shared with Team')
-          : publicAudience === 'retained' || roster.inheritedAudienceAccess || roster.grants.length
-            ? names || say('plugins.design.ui.shared', 'Shared')
-            : publicAudience === 'none' && roster.access === 'owner'
-              ? say('plugins.design.ui.onlyYou', 'Only you')
-              : undefined;
-        setDestination(current => current?.artifactId === libraryId ? { ...current, audience } : current);
+        const audience = describeDesignLibraryAudience({
+          broad: publicAudience === 'retained' || Boolean(roster.inheritedAudienceAccess),
+          team: Boolean(sharedWithTeam),
+          grants: !ownsLibrary || roster.grants.length ? names || say('plugins.design.ui.shared', 'Shared') : undefined,
+          onlyYou: publicAudience === 'none' && ownsLibrary,
+        });
+        if (audience) setDestination(current => current?.artifactId === libraryId ? { ...current, audience } : current);
       }).catch(() => undefined);
     return () => request.abort();
   }, [open, libraryId, hostApi, publicAudience]);
@@ -352,6 +370,9 @@ export function DesignSaveToLibrary({
   }, [open, save, libraryId, placedFrom, pickComponent, catalogAttempt]);
   const library = snapshot?.artifactId === libraryId ? snapshot : undefined;
   const components = library?.blocks ?? [];
+  const theme = usePluginTheme();
+  const categories = [...new Set(components.flatMap(block => block.category?.trim() || []))].sort((a, b) => a.localeCompare(b));
+  const categoryLabel = say('plugins.design.ui.category', 'Category');
   const updating = components.find(block => block.id === componentId);
   const parameters = useMemo(
     () => boundParameters(work, source),
@@ -362,6 +383,7 @@ export function DesignSaveToLibrary({
   const name = title.trim();
   const newName = draft.name.trim();
   const target: DesignLibraryDestination | undefined = mode === 'existing' ? destination : newName ? { title: newName } : undefined;
+  const targetAudience = target?.artifactId ? target.audience : target && say('plugins.design.ui.onlyYou', 'Only you');
   const canSave = open && !!target && !!name && !saving && (!libraryId || !!library) && (mode !== 'fork' || !!forkFromId);
   const submit = () => {
     if (!target || !canSave) return;
@@ -486,7 +508,7 @@ export function DesignSaveToLibrary({
                           className="dce-mi2"
                           onClick={() => {
                             close();
-                            setDestination(row);
+                            setDestination(current => current?.artifactId === row.artifactId ? current : row);
                           }}
                         >
                           <span className="t">
@@ -497,12 +519,32 @@ export function DesignSaveToLibrary({
                       ))}
                       {visibleDestinations.length === 0 ? <span role="status">{say('plugins.design.ui.noMatchingLibraries', 'No matching libraries')}</span> : null}
                     </div>
+                    {catalog?.projectSetup ? <button type="button" className="dce-mi2" onClick={() => {
+                      close();
+                      catalog.projectSetup?.open(row => {
+                        setCatalog(current => current && {
+                          destinations: [row, ...current.destinations.filter(item => item.artifactId !== row.artifactId)],
+                          forkSources: [row, ...current.forkSources.filter(item => item.artifactId !== row.artifactId)],
+                        });
+                        setDestination(row);
+                      });
+                    }}><span className="t">{catalog.projectSetup.label}</span></button> : null}
+                    <div className="dce-libnew">
+                      <button type="button" className="dce-mi2" disabled={saving} onClick={() => { close(); setMode('new'); }}>
+                        <DesignIcon name="plus" size={14} /><span className="t">{say('plugins.design.ui.newLibrary', 'New library')}</span>
+                      </button>
+                      {catalog?.forkSources.length ? (
+                        <button type="button" className="dce-mi2" disabled={saving} onClick={() => { close(); setMode('fork'); }}>
+                          <DesignIcon name="copy" size={14} /><span className="t">{say('plugins.design.ui.forkALibrary', 'Fork a library')}</span>
+                        </button>
+                      ) : null}
+                    </div>
                   </>
                 )}
               </DesignMenu>
             ) : null}
             {failed && (catalog === null || (libraryId && !library)) ? <Button title={say('plugins.design.ui.retry', 'Retry')} variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
-            {catalog ? (
+            {catalog && !(mode === 'existing' && destinations?.length) ? (
               <Row gap="small" wrap>
                 {mode !== 'existing' ? (
                   <Button title={say('plugins.design.ui.useExistingLibrary', 'Use existing library')} variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
@@ -541,22 +583,29 @@ export function DesignSaveToLibrary({
             </select>
           </Field>
         ) : null}
-        {target ? <Field label={say('plugins.design.ui.access', 'Access')}>
-          <span>{target.artifactId
-            ? destination?.audience ?? say('plugins.design.ui.unknown', 'Unknown')
-            : say('plugins.design.ui.onlyYou', 'Only you')}</span>
-        </Field> : null}
-        <Field label={say('plugins.design.ui.folder', 'Folder')}>
-          <Button title={draft.folder?.name ?? (draft.folder ? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None'))}
-            variant="secondary" disabled={saving} onPress={() => void chooseFolder()} />
-          <span className="dce-hint">{say('plugins.design.ui.onlyYouSeeHowYou', 'Only you see how you file. Sharing a design never shares your folders.')}</span>
-        </Field>
-        <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
-        <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
+        <HappierFieldRow stack="narrow">
+          <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
+          <Field label={categoryLabel}>
+            <HappierChoiceField
+              label={categoryLabel}
+              theme={theme}
+              options={[{ value: '', label: say('plugins.design.ui.none', 'None') }, ...categories.map(value => ({ value, label: value }))]}
+              value={category}
+              disabled={saving}
+              customValue={{
+                value: category,
+                searchLabel: say('plugins.design.ui.searchCategories', 'Search categories'),
+                actionLabel: say('plugins.design.ui.newCategory', 'New category'),
+                onChange: value => setCategory(value.trim()),
+              }}
+              onChange={value => { if (typeof value === 'string') setCategory(value); }}
+            />
+          </Field>
+        </HappierFieldRow>
         {parameters.length ? (
           <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
-              {say('plugins.design.ui.editableParameters2', 'Editable parameters')}<span>{editableParameters.length}</span>
+              {say('plugins.design.ui.editableParameters2', 'Editable parameters')}<span>{say('plugins.design.ui.of2', '{value} of {value2}', { value: editableParameters.length, value2: parameters.length })}</span>
             </span>
             <div className="dce-libfields" role="list">
               {parameters.map((parameter) => {
@@ -566,22 +615,17 @@ export function DesignSaveToLibrary({
                     <DesignIcon name={PARAMETER_GLYPH[parameter.kind]} size={14} />
                     <span className="x">
                       <b>{parameter.label}</b>
-                      <span>{parameter.kind}{value === undefined ? '' : ` · ${typeof value === 'object' ? say('plugins.design.ui.savedImage', 'Saved image') : String(value)}`}</span>
+                      {value === undefined ? null : <span>{typeof value === 'object' ? say('plugins.design.ui.savedImage', 'Saved image') : parameter.kind === 'text' ? `“${value}”` : String(value)}</span>}
                     </span>
-                    <input
-                      type="checkbox"
-                      aria-label={parameter.label}
-                      checked={!excludedParameters.has(parameter.key)}
+                    <DesignSwitch
+                      name={parameter.label}
+                      on={!excludedParameters.has(parameter.key)}
                       disabled={saving}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        setExcludedParameters((current) => {
-                          const next = new Set(current);
-                          if (checked) next.delete(parameter.key);
-                          else next.add(parameter.key);
-                          return next;
-                        });
-                      }}
+                      onFlip={() => setExcludedParameters((current) => {
+                        const next = new Set(current);
+                        if (!next.delete(parameter.key)) next.add(parameter.key);
+                        return next;
+                      })}
                     />
                   </div>
                 );
@@ -592,6 +636,16 @@ export function DesignSaveToLibrary({
             </span>
           </div>
         ) : null}
+        {targetAudience ? <Field label={say('plugins.design.ui.access', 'Access')}>
+          <span>{targetAudience}</span>
+        </Field> : null}
+        <Field label={say('plugins.design.ui.folder', 'Folder')}>
+          <button type="button" className="dce-fbox" aria-haspopup="dialog" disabled={saving} onClick={() => void chooseFolder()}>
+            <span className="v">{draft.folder?.name ?? (draft.folder ? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None'))}</span>
+            <DesignIcon name="chevD" size={12} />
+          </button>
+          <span className="dce-hint">{say('plugins.design.ui.onlyYouSeeHowYou', 'Only you see how you file. Sharing a design never shares your folders.')}</span>
+        </Field>
         {failed ? (
           <p className="dce-liberr" role="alert">
             {failed}
@@ -602,13 +656,18 @@ export function DesignSaveToLibrary({
   );
 }
 
-/** Inspector controls for a selected placed library block: Update, Reset overrides, Swap block, and Detach. */
+/** Inspector actions for a selected placed library component: Swap, Reset and Detach, and Update while its library is ahead. */
 export function DesignLibraryBlockSection({
+  work,
   placement,
   library,
+  showName,
 }: {
+  work: DesignWorkV1;
   placement: DesignLibraryPlacement;
   library: DesignLibraryControls;
+  /** The header names a part of the component, or a layer with its own name: say here which component it is. */
+  showName: boolean;
 }) {
   const [busy, setBusy] = useState<'update' | 'reset' | 'detach' | 'swap' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -616,6 +675,8 @@ export function DesignLibraryBlockSection({
   const currentArtworkRead = useRef(swap?.readPreviews);
   currentArtworkRead.current = swap?.readPreviews;
   const [artwork, setArtwork] = useState<Readonly<{ read: DesignLibraryContents['readPreviews']; blocks: ReadonlyMap<string, ReactNode> }>>();
+  const edited = useMemo(() => projectDesignPlacementParameters(work, placement.frameId, placement.nodeId).filter(field => field.edited).length,
+    [work, placement.frameId, placement.nodeId]);
   const targets = useMemo(
     () => (swap?.targets ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
     [swap, placement.blockId],
@@ -623,50 +684,18 @@ export function DesignLibraryBlockSection({
   const runAction = (
     kind: 'update' | 'reset' | 'detach' | 'swap',
     task: () => Promise<void>,
-    doneMessage?: string,
   ) => {
     if (busy) return;
     setBusy(kind);
     setFeedback(null);
-    void task().then(
-      () => {
-        setFeedback(doneMessage ?? null);
-      },
-      async (error: unknown) => {
-        setFeedback(await refusalText(error, say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.')));
-      },
-    ).finally(() => setBusy(null));
+    void task().catch(async (error: unknown) => {
+      setFeedback(await refusalText(error, say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.')));
+    }).finally(() => setBusy(null));
   };
   return (
-    <div className="dce-sec dce-libins" role="region" aria-label={say('plugins.design.ui.libraryBlock', 'Library block')}>
-      <div className="dce-sh">
-        <span className="t">{say('plugins.design.ui.libraryBlock', 'Library block')}</span>
-        <span className="dce-hint">
-          {placement.title ?? placement.blockId} · v{placement.revision}
-          {placement.behind && placement.latest !== undefined ? ` → v${placement.latest}` : ''}
-        </span>
-      </div>
+    <div className="dce-libins" role="region" aria-label={say('plugins.design.ui.libraryBlock', 'Library block')}>
+      {showName ? <p className="dce-hint">{placement.title ?? placement.blockId} · v{placement.revision}</p> : null}
       <div className="dce-libins-actions">
-        {placement.behind ? (
-          <button
-            type="button"
-            className="dce-btn secondary update"
-            disabled={busy !== null}
-            onClick={() => runAction('update', () => library.onUpdate([placement]))}
-          >
-            {say('plugins.design.ui.update', 'Update')}
-          </button>
-        ) : null}
-        {library.onReset ? (
-          <button
-            type="button"
-            className="dce-btn secondary"
-            disabled={busy !== null}
-            onClick={() => runAction('reset', () => library.onReset!(placement), say('plugins.design.ui.localOverridesReset', 'Local overrides reset'))}
-          >
-            {say('plugins.design.ui.resetOverrides', 'Reset overrides')}
-          </button>
-        ) : null}
         {library.onSwap && targets.length > 0 ? (
           <DesignMenu
             label={say('plugins.design.ui.swapBlock', 'Swap block')}
@@ -682,10 +711,7 @@ export function DesignLibraryBlockSection({
             triggerClassName="dce-btn secondary"
             menuClassName="dce-libdest"
             trigger={
-              <>
-                <span>{say('plugins.design.ui.swapBlock', 'Swap block')}</span>
-                <DesignIcon name="chevD" size={12} />
-              </>
+              <><DesignIcon name="swap" size={14} />{say('plugins.design.ui.swap', 'Swap')}</>
             }
           >
             {(close) =>
@@ -716,17 +742,40 @@ export function DesignLibraryBlockSection({
             }
           </DesignMenu>
         ) : null}
+        {library.onReset ? (
+          <button
+            type="button"
+            className="dce-btn secondary"
+            aria-label={say('plugins.design.ui.resetOverrides', 'Reset overrides')}
+            title={say('plugins.design.ui.resetOverrides', 'Reset overrides')}
+            disabled={busy !== null}
+            onClick={() => runAction('reset', () => library.onReset!(placement))}
+          >
+            <DesignIcon name="restore" size={14} />{say('plugins.design.ui.reset2', 'Reset')}{edited ? <span className="n">{edited}</span> : null}
+          </button>
+        ) : null}
         {library.onDetach ? (
           <button
             type="button"
-            className="dce-btn ghost"
+            className="dce-btn secondary"
             disabled={busy !== null}
-            onClick={() => runAction('detach', () => library.onDetach!(placement), say('plugins.design.ui.detachedFromLibrary', 'Detached from library'))}
+            onClick={() => runAction('detach', () => library.onDetach!(placement))}
           >
-            {say('plugins.design.ui.detach', 'Detach')}
+            <DesignIcon name="unlink" size={14} />{say('plugins.design.ui.detach', 'Detach')}
           </button>
         ) : null}
       </div>
+      {placement.behind ? (
+        <div className="dce-libins-behind">
+          <i aria-hidden="true" />
+          <span className="x">
+            <b>{placement.latest === undefined ? say('plugins.design.ui.updateAvailable3', 'Update available') : say('plugins.design.ui.versionAvailable', 'v{revision} available', { revision: placement.latest })}</b>
+            {edited ? <span>{sayCount(edited, ['plugins.design.ui.1LocalChangeKept', '1 local change kept.'], ['plugins.design.ui.localChangesKept', '{count} local changes kept.'])}</span> : null}
+          </span>
+          <button type="button" className="dce-btn secondary" disabled={busy !== null}
+            onClick={() => runAction('update', () => library.onUpdate([placement]))}>{say('plugins.design.ui.update', 'Update')}</button>
+        </div>
+      ) : null}
       {feedback ? <p className="dce-hint" role="status">{feedback}</p> : null}
     </div>
   );
@@ -767,21 +816,22 @@ export function DesignLibraryBlockParameters({ work, placement, focus, onFocused
         <span className="t">{say('plugins.design.ui.parameters', 'Parameters')}</span>
         {edited > 0 ? <span className="dce-hint">{say('plugins.design.ui.edited', '{edited} edited', { edited })}</span> : null}
       </div>
-      <p className="dce-hint">{say('plugins.design.ui.thisPlacementOnlyLibraryUpdates', 'This placement only. Library updates keep these values.')}</p>
+      <p className="dce-hint dce-libonly"><DesignIcon name="sliders" size={14} />{say('plugins.design.ui.thisPlacementOnlyLibraryUpdates', 'This placement only. Library updates keep these values.')}</p>
       {fields.map(({ parameter, value, edited: fieldEdited }) => (
         <div key={parameter.key} data-library-parameter={parameter.key}>
           <DesignParameterField key={parameter.kind === 'text' && typeof value === 'string' ? value : undefined}
             parameter={parameter} work={work} value={value}
             error={failure?.key === parameter.key ? failure.message : undefined}
             resolveAsset={resolveAsset} placement
+            note={fieldEdited ? (
+              <span className="dcf-edited">
+                <i aria-hidden="true" />{say('plugins.design.ui.edited2', 'Edited')}
+                <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.reset', 'Reset {label}', { label: parameter.label })}
+                  title={say('plugins.design.ui.reset', 'Reset {label}', { label: parameter.label })}
+                  onClick={() => commit(parameter.key, undefined)}><DesignIcon name="restore" size={12} /></button>
+              </span>
+            ) : undefined}
             onValue={next => commit(parameter.key, next)} onImage={file => commit(parameter.key, file)} />
-          {fieldEdited ? (
-            <div className="dce-sh">
-              <span className="dce-hint">{say('plugins.design.ui.edited2', 'Edited')}</span>
-              <button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.reset', 'Reset {label}', { label: parameter.label })}
-                onClick={() => commit(parameter.key, undefined)}>{say('plugins.design.ui.reset2', 'Reset')}</button>
-            </div>
-          ) : null}
         </div>
       ))}
     </div>
@@ -833,19 +883,28 @@ select.dce-fbox{appearance:none;padding-right:28px;background-repeat:no-repeat;b
 .dce-libdest .dce-mi2[aria-checked=true]{font-weight:var(--dce-medium);background:var(--dce-row-sel)}
 .dce-libfields{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
 .dce-libparam{display:flex;align-items:center;gap:12px;padding:8px 0;color:var(--dce-text2)}
-.dce-libparam input{margin:0 0 0 auto;accent-color:var(--dce-text)}
+.dce-libparam .dce-switch{margin-left:auto}
+.dce-libnew{margin-top:4px;border-top:1px solid var(--dce-divider);padding-top:4px;display:flex;flex-direction:column;gap:1px}
 .dce-libparam .x{display:flex;flex-direction:column;min-width:0}
 .dce-libparam b{color:var(--dce-text);font-weight:var(--dce-regular);font-size:14px;line-height:20px}
 .dce-libparam .x span::first-letter{text-transform:uppercase}
-.dce-libparam .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-libparam .x span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-hint{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
-.dce-libins .dce-sh{gap:8px}
-.dce-libins .dce-sh .t{flex:none}
-.dce-libins .dce-sh .dce-hint{flex:1;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-libins{display:flex;flex-direction:column;gap:8px;margin:0 16px 12px}
+.dce-libins .dce-hint,.dce-libonly{margin:0}
+.dce-sheet .dce-libins{margin:10px 0 0}
 .dce-libins-actions{display:flex;flex-wrap:wrap;gap:6px}
-.dce-libins-actions .dce-btn{height:28px;padding:0 10px;font-size:var(--dce-body-size)}
-.dce-libins-actions > .dce-crumbw{display:inline-flex}
-.dce-libins-actions .dce-btn.update{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--happier-plugin-color-orange,#E0890B) 45%,transparent);background:color-mix(in srgb,var(--happier-plugin-color-orange,#E0890B) 12%,transparent)}
+.dce-libins-actions .dce-btn{flex:1 0 auto;justify-content:center;height:30px;gap:4px;padding:0 6px;font-size:var(--dce-meta-size)}
+.dce-libins-actions > .dce-crumbw{display:flex;flex:1 0 auto}
+.dce-libins-actions .n{min-width:16px;padding:0 4px;border-radius:8px;background:var(--dce-field);color:var(--dce-text2);font-size:var(--dce-micro-size);line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
+.dce-libins-behind{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;border-radius:10px;background:color-mix(in srgb,var(--happier-plugin-color-orange,#E0890B) 12%,transparent)}
+.dce-libins-behind > i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B)}
+.dce-libins-behind .x{flex:1;min-width:0;display:flex;flex-direction:column}
+.dce-libins-behind .x b{font-weight:var(--dce-semi);color:var(--dce-text)}
+.dce-libins-behind .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-libins-behind .dce-btn{height:28px;padding:0 10px;font-size:var(--dce-body-size)}
+.dce-libonly{display:flex;align-items:flex-start;gap:8px}
+.dce-libonly svg{flex:none;margin-top:1px}
 .dce-liberr{margin:0;color:var(--happier-plugin-color-danger,#D70015)}
 .dce-libsave-foot{display:flex;align-items:center;gap:8px;padding:16px 24px 20px}
 .dce-libsave-foot .note{flex:1;min-width:0;color:var(--dce-text2);font-size:var(--dce-meta-size)}

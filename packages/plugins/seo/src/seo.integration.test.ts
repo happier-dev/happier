@@ -1,13 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { crawlSite as crawlHosted, projectHostedBingObservation } from './hosted.js';
 import { measureHostedSpeed } from './hostedSpeed.js';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
 import http, { createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http';
 import https from 'node:https';
 import { Socket } from 'node:net';
-import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { PassThrough, Writable } from 'node:stream';
+import { stat, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { Writable } from 'node:stream';
+import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
@@ -20,6 +22,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue,
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '../../../protocol/src/growth/gscRowsV1.js';
+import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows } from '../../../protocol/src/actions/actionApprovalPresentation.js';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.js';
 import * as dataForSeoModule from '../../seo-dataforseo/src/manifest.js';
@@ -28,8 +31,8 @@ import { validateWorkflowDefinition } from '../../../protocol/src/workflows/work
 import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
 import { activate as activateBing, bingAccount } from './bing.js';
-import { SEO_ACTION_IDS, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
-import { crawlMemberPrefix, readAuditSnapshot, transferPrefix } from './crawlRepository.js';
+import { SEO_ACTION_IDS, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
+import { crawlMemberPrefix, readAuditSnapshot, seoHistoryRowId, transferPrefix } from './crawlRepository.js';
 import { exportSiteHistoryPage } from './growthHistoryTransfer.js';
 import { hostedIndexNowReceiptRow } from './indexNowHistory.js';
 import { auditCrawl } from './audit.js';
@@ -41,7 +44,7 @@ import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/c
 import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
 import { saveSite } from './saveSite.js';
-import { sites as siteCollectionDefinition, trackAdmittedHistoryWork } from './sites.js';
+import { sites as siteCollectionDefinition, trackAdmittedHistoryWork, type Site } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
 import { resolveActionApprovalRouting } from '../../../protocol/src/actions/actionApprovalPolicy.js';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '../../../protocol/src/actions/executor/deploymentRoleChild.js';
@@ -140,7 +143,8 @@ async function siteFixture({ interceptSitemap = false } = {}) {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
     const baseUrl = `${fixtureOrigin}:${address.port}`;
-    return { baseUrl, requests, regress: () => { regressed = true; } };
+    return { baseUrl, requests, regress: () => { regressed = true; },
+        stop: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 
 type ApprovalContext = NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>;
@@ -170,7 +174,18 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const siteReads: string[] = [];
     let sitePageReads = 0;
     const triggers = new Map<string, JsonValue>();
+    const daemonValues = new Map<string, JsonValue>();
     const fail = { search: false, dailyTrigger: false, rebindMachine: false, removeMachine: false };
+    const siteStore = {
+        putError: undefined as Error | undefined,
+        refuseExpectedRevision: undefined as number | undefined,
+        commitBeforeError: false,
+        afterScheduleEnrollment: undefined as (() => Promise<void>) | undefined,
+        refuseReadback: false,
+    };
+    const cleanupWarnings = vi.fn();
+    const removalErrors = new Map<string, PluginError>();
+    let readbackUnavailable = false;
     const asked: string[] = [];
     async function checkTriggerApproval(actionId: 'workflow.trigger.add' | 'workflow.trigger.remove', input: JsonValue) {
         const spec = getActionSpec(actionId);
@@ -209,38 +224,69 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const receiptReads: JsonValue[] = [];
     // Only host storage, Action transport and HTTP cross the plugin boundary in this fixture.
     const services = {
+        logger: { debug() {}, info() {}, warn: cleanupWarnings, error() {} },
         storage: {
             account: { collection: (definition: { id: string }) => {
                 const sites = collections.get(definition.id) ?? new Map<string, Row>();
                 collections.set(definition.id, sites);
                 return ({
                 async get(id: string) {
-                    if (definition.id === 'sites') siteReads.push(id);
+                    if (definition.id === 'sites') {
+                        siteReads.push(id);
+                        if (readbackUnavailable) throw new PluginError({ code: 'plugin_account_data_unavailable' });
+                    }
                     return sites.get(id) ?? null;
                 },
                 async query() {
                     if (definition.id === 'sites') sitePageReads++;
                     return { rows: [...sites.values()], changeCursor: 0 };
                 },
-                async put(value: Record<string, JsonValue>) {
+                async put(value: Record<string, JsonValue>, options?: { expectedRevision: number | 'absent' }) {
                     const rowId = String(value.id);
-                    const row = { rowId, revision: (sites.get(rowId)?.revision ?? 0) + 1, value };
+                    const revision = sites.get(rowId)?.revision;
+                    if (definition.id === 'sites' && options && options.expectedRevision !== (revision ?? 'absent')) {
+                        throw new PluginError({ code: 'plugin_collection_conflict' });
+                    }
+                    const row = { rowId, revision: (revision ?? 0) + 1, value };
+                    const error = definition.id === 'sites' && (siteStore.refuseExpectedRevision === undefined
+                        || siteStore.refuseExpectedRevision === options?.expectedRevision) ? siteStore.putError : undefined;
+                    if (error) {
+                        siteStore.putError = undefined;
+                        readbackUnavailable = siteStore.refuseReadback;
+                        if (!siteStore.commitBeforeError) throw error;
+                    }
                     sites.set(rowId, row);
                     siteWrites.push(rowId);
+                    if (error) throw error;
                     return row;
                 },
                 async delete(id: string) { sites.delete(id); },
             }); } },
-            daemon: { async database(_name: string, options: { migrations: readonly { id: string; up(db: typeof sqlite.db): Promise<void> }[] }) {
-                migration ??= sqlite.db.transaction(async () => {
-                    for (const step of options.migrations) {
-                        if (step.id === 'seo-search-sources') await beforeSearchMigration?.(sqlite.db);
-                        await step.up(sqlite.db);
-                    }
-                });
-                await migration;
-                return db;
-            } },
+            daemon: {
+                async transaction<T>(operation: (tx: {
+                    get(key: string): Promise<JsonValue | null>;
+                    set(key: string, value: JsonValue): Promise<void>;
+                }) => Promise<T>) {
+                    const values = new Map(daemonValues);
+                    const result = await operation({
+                        async get(key) { return values.get(key) ?? null; },
+                        async set(key, value) { values.set(key, value); },
+                    });
+                    for (const [key, value] of values) daemonValues.set(key, value);
+                    return result;
+                },
+                async delete(key: string) { daemonValues.delete(key); },
+                async database(_name: string, options: { migrations: readonly { id: string; up(db: typeof sqlite.db): Promise<void> }[] }) {
+                    migration ??= sqlite.db.transaction(async () => {
+                        for (const step of options.migrations) {
+                            if (step.id === 'seo-search-sources') await beforeSearchMigration?.(sqlite.db);
+                            await step.up(sqlite.db);
+                        }
+                    });
+                    await migration;
+                    return db;
+                },
+            },
         },
         targetedContributions: { observeForSelf() {
             return { async readCurrent() {
@@ -283,14 +329,27 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     if (fail.dailyTrigger && trigger.kind === 'schedule') throw new PluginError({ code: 'fixture_daily_enrolment_unavailable' });
                     const automationId = 'automation-' + ++nextTrigger;
                     triggers.set(automationId, input);
+                    if (trigger.kind === 'schedule' && siteStore.afterScheduleEnrollment) {
+                        const afterEnrollment = siteStore.afterScheduleEnrollment;
+                        siteStore.afterScheduleEnrollment = undefined;
+                        await afterEnrollment();
+                    }
                     return { set: { automationId }, triggerId: 'trigger-' + nextTrigger };
                 }
                 if (ref === 'workflow.trigger.remove') {
                     const { automationId, triggerId } = WorkflowTriggerRemoveRequestV1Schema.parse(input);
                     await checkTriggerApproval(ref, input);
                     expect(triggerId).toBe('trigger-' + automationId.slice('automation-'.length));
-                    expect(triggers.delete(automationId)).toBe(true);
+                    const error = removalErrors.get(automationId);
+                    if (error) throw error;
+                    if (!triggers.has(automationId)) throw new PluginError({ code: 'content_unavailable' });
+                    triggers.delete(automationId);
                     return { set: { automationId }, triggerId };
+                }
+                if (ref === 'workflow.trigger.list') {
+                    // The inline list leaves out a schedule that was pointed at a saved Workflow; only the list of all is proof.
+                    expect(input).toEqual({ scope: 'account_all' });
+                    return { sets: [...triggers.keys()].map(automationId => ({ automationId })) };
                 }
                 if (ref === 'artifact.create') { artifacts.push(input); return { artifactId: 'learning-artifact' }; }
                 if (ref === 'artifact.get') {
@@ -300,15 +359,17 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 if (ref === 'projects.list') return { items: [{
                     projectKey: { id: 'project', serverId: 'server' }, project: { projectKey: 'project', serverId: 'server' },
                     serverId: 'server', rootPath: '/work/site', machineId: 'history',
-                    workspaceAddress: { workspaceId: 'project', serverId: 'server', machineId: 'history', rootPath: '/work/site' }, worktrees: [],
+                    workspaceAddress: { workspaceId: 'project', serverId: 'server', machineId: 'history', rootPath: '/work/site' }, worktrees: null,
                 }, {
                     projectKey: { id: 'sibling-checkout', serverId: 'server' }, project: { projectKey: 'project', serverId: 'server' },
                     serverId: 'server', rootPath: '/work/sibling', machineId: 'history',
-                    workspaceAddress: { workspaceId: 'sibling-checkout', serverId: 'server', machineId: 'history', rootPath: '/work/sibling' }, worktrees: [],
+                    workspaceAddress: { workspaceId: 'sibling-checkout', serverId: 'server', machineId: 'history', rootPath: '/work/sibling' }, worktrees: null,
                 }] };
                 if (ref === 'deployments.receipts.get') {
                     receiptReads.push(input);
-                    return { ok: true, investigation: { source: { kind: 'repository', sha: 'commit-sha' } } };
+                    // The platform can build another commit than the requested one, or report none.
+                    return { ok: true, investigation: { source: { kind: 'repository', sha: 'requested-sha' },
+                        sourceLabel: (input as { deploymentId?: string }).deploymentId === 'unreported' ? null : { kind: 'repository', sha: 'commit-sha' } } };
                 }
                 throw new Error(`Unexpected Action ${ref}`);
             },
@@ -346,7 +407,8 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         } },
     };
     return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads,
-        notifications, siteReads, siteWrites, readSitePageCount: () => sitePageReads, triggers, fail, asked, auditContributors, auditCalls, placementState };
+        notifications, siteReads, siteWrites, siteStore, removalErrors, cleanupWarnings,
+        readSitePageCount: () => sitePageReads, triggers, fail, asked, auditContributors, auditCalls, placementState };
 }
 
 async function createSeoTestHost(services: PluginTestServicesFixture, hasMachine = true) {
@@ -364,9 +426,11 @@ async function createSeoTestHost(services: PluginTestServicesFixture, hasMachine
 }
 
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
-    vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
+    vendorRequest?: HttpService['request']; localLabExec?: Pick<ExecService, 'prepareManagedBrowser' | 'run'>;
+    siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
+    cloudHistoryPages?: Array<readonly GrowthRow[]>;
     refuseCloudHistoryRead?: (kind: GrowthRow['kind'], idPrefix?: string) => boolean;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string;
     mountedActions?: boolean; beforeSearchMigration?: (db: DaemonDatabase) => Promise<void> } = {}) {
@@ -378,7 +442,9 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
         options.cloudPlacement, options.beforeSearchMigration, triggerCaller);
     let host: Awaited<ReturnType<typeof createPluginTestkit>>;
+    let historyExports = 0;
     const fixture = { ...services,
+        ...(options.localLabExec ? { exec: options.localLabExec } : {}),
         actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
             if (typeof ref === 'object' && ref !== null && 'pluginId' in ref && ref.pluginId === 'happier.seo'
                 && 'localId' in ref && typeof ref.localId === 'string'
@@ -408,6 +474,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                     throw new PluginError({ code: 'machine_target_unavailable' });
                 }
                 const localId = ref.localId;
+                if (localId === SEO_ACTION_IDS.historyExport) historyExports += 1;
                 const invoke = () => host.invokeAction(localId, input, placement);
                 return options.mountedActions ? triggerCaller.run({ context: pluginChild(localId) }, invoke) : invoke();
             }
@@ -424,10 +491,12 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 if (options.refuseCloudHistoryRead?.(kind, page.idPrefix)) {
                     throw new PluginError({ code: 'fixture_search_dimensions_unavailable' });
                 }
-                return (options.cloudRows as readonly GrowthRow[])
+                const rows = (options.cloudRows as readonly GrowthRow[])
                     .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
+                options.cloudHistoryPages?.push(rows);
+                return rows;
             },
             async countSiteRows(_siteId: string, kind: GrowthRow['kind'], idPrefix: string) {
                 return (options.cloudRows as readonly GrowthRow[])
@@ -445,7 +514,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
         context: { ...pluginChild(id), mountedHostedUiEffect: true },
         reviewedParent: { actionId: 'action.invoke', input: { action: { pluginId: plugin.manifest.id, localId: id }, input } },
     }, () => host.invokeAction(id, input, { ...placement, surface: 'ui' }));
-    return { ...saved, action, mountedAction, host, services, hostServices: fixture, ...state };
+    return { ...saved, action, mountedAction, host, services, hostServices: fixture, historyExports: () => historyExports, ...state };
 }
 
 it('removes a Cloud site when no history Machine is present', async () => {
@@ -531,6 +600,44 @@ it('tells an open Site list when a Site changes', async () => {
     await collection.put(site, { expectedRevision: 'absent' });
     expect(changed).toHaveBeenCalled();
     await watch.dispose();
+});
+
+it('observes new crawls from the Site’s own computer through the Account history Resource', async () => {
+    const baseUrl = 'https://placed-history.example/';
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const { host: machine, site, action, hostServices } = await hostFixture(baseUrl, {
+        request: async ({ url }) => url === baseUrl ? webResponse(url, '<title>Garden</title>') : webResponse(url, '', 404),
+    });
+    const input = { siteId: site.id };
+    const account = await createSeoTestHost({
+        ...hostServices,
+        actions: {
+            ...hostServices.actions,
+            async observe(ref, value, invalidate, options) {
+                if (options?.machineId !== 'history') throw new PluginError({ code: 'machine_target_unavailable' });
+                if (typeof ref === 'string' || ref.pluginId !== SEO_PLUGIN_ID) throw new Error('Expected the SEO Action');
+                return machine.observeAction(ref.localId, value, invalidate, { ...placement, surface: 'plugin', signal: options.signal });
+            },
+        },
+    }, false);
+    const resource = account.registration('resources', SEO_PLACED_HISTORY_RESOURCE_ID);
+    if (!resource?.observe) throw new Error('Expected the Account history Resource and its observer');
+    const ui = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+    const context = createTestResourceInvocationContext({
+        context: { kind: 'surface', mountInstanceKey: 'environment-overview', launchInput: input },
+        readAction: async (ref, value) => ({ ok: true, result: await account.invokeAction(ref.localId, value, ui) as JsonValue }),
+        observeAction: (ref, value, invalidate, options) =>
+            account.observeAction(ref.localId, value, invalidate, { ...ui, signal: options?.signal }),
+    });
+    const history = async () => JSON.parse(await resource.read(context) as string);
+    expect(await history()).toMatchObject({ items: [] });
+    const changed = vi.fn();
+    const watch = await resource.observe(changed, context);
+    try {
+        const { crawlId } = await action(SEO_ACTION_IDS.crawlRun, input) as { crawlId: string };
+        expect(changed).toHaveBeenCalled();
+        expect(await history()).toMatchObject({ items: [{ crawlId }] });
+    } finally { await watch.dispose(); }
 });
 
 it('looks up only the selected Site and avoids recency paging for a publication', async () => {
@@ -674,6 +781,10 @@ function movableHistoryFixture() {
             } else if (current.kind === 'cloud' && destination.kind === 'machine') {
                 current = { kind: 'moving', from: cloud, to: machine, imported: false };
                 revision += 1;
+            } else if (current.kind === 'moving' && !transfer && expected === revision && destination.kind === current.from.kind) {
+                if (current.from.kind === 'machine') rows.length = 0;
+                current = current.from;
+                revision += 1;
             } else if (current.kind === 'moving' && current.to.kind === 'machine' && transfer?.kind === 'machine') {
                 current = machine;
                 revision += 1;
@@ -706,6 +817,298 @@ function movableHistoryFixture() {
     };
     return { machine, cloud, rows, reads, placementService };
 }
+
+it('preserves the opposite placement and daily schedule when an older Move response arrives last', async () => {
+    const { machine, cloud, placementService } = movableHistoryFixture();
+    const cloudCommitted = Promise.withResolvers<void>();
+    const deliverCloudResponse = Promise.withResolvers<void>();
+    const homeMove = placementService.move;
+    placementService.move = async (...input) => {
+        const result = await homeMove(...input);
+        // Home has committed the first move and can accept the opposite move before replying.
+        if (result.ok && result.placement.kind === 'cloud') {
+            cloudCommitted.resolve();
+            await deliverCloudResponse.promise;
+        }
+        return result;
+    };
+    const { site, mountedAction, triggers } = await hostFixture('https://late-move.example', {
+        growthPlacementService: placementService, mountedActions: true,
+        siteOptions: { syncGscDaily: true, cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+    });
+    const move = (destination: typeof cloud | typeof machine) => mountedAction(SEO_ACTION_IDS.siteMove,
+        { siteId: site.id, destination });
+    const first = move(cloud);
+    const firstOutcome = first.then(value => value, (error: unknown) => error);
+    let machineSchedules: string[];
+    try {
+        await Promise.race([cloudCommitted.promise, first]);
+        await expect(move(machine)).resolves.toMatchObject({ placement: machine, revision: 5 });
+        machineSchedules = [...triggers.keys()];
+        expect(machineSchedules).toHaveLength(1);
+    } finally {
+        deliverCloudResponse.resolve();
+    }
+    expect.soft(await firstOutcome).toMatchObject({ code: 'placement_conflict' });
+    await expect.soft(mountedAction(SEO_ACTION_IDS.sitePlacement, { siteId: site.id })).resolves.toMatchObject({
+        placement: { placement: machine, revision: 5 }, rebindPending: false,
+    });
+    expect([...triggers.keys()]).toEqual(machineSchedules);
+});
+
+it.each([{ crawls: 2, pages: 71, imports: 2 }, { crawls: 6, pages: 500, imports: 4 }])(
+    'moves $crawls crawls of $pages pages without one Home import per database page', async ({ crawls, pages, imports }) => {
+        const { cloud, rows, placementService } = movableHistoryFixture();
+        const { site, action, sqlite, services, historyExports } = await hostFixture('https://move-volume.example/', { growthPlacementService: placementService });
+        const importPage = vi.spyOn(placementService, 'importCloudPage');
+        await services.storage.daemon.database('seo', seoDatabase);
+        for (let crawl = 0; crawl < crawls; crawl++) {
+            const id = `crawl-${crawl}`;
+            await sqlite.db.execute(`INSERT INTO crawls(id, site_id, trigger, serving_url, state, started_at, pages_total)
+                VALUES (?, ?, 'manual', ?, 'succeeded', ?, ?)`, [id, site.id, 'https://move-volume.example/', crawl, pages]);
+            await sqlite.db.execute(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?)
+                INSERT INTO crawl_pages(crawl_id, url, title, in_sitemap, schema_types, json_ld, fetched_at)
+                SELECT ?, 'https://move-volume.example/page-' || n, ?, 1, '[]', '[]', 1 FROM seq`,
+            [pages, id, 'a'.repeat(5100)]);
+        }
+        await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+            .resolves.toMatchObject({ placement: cloud });
+        expect(rows.filter(row => row.kind === 'seoHistory' && row.value.table === 'crawl_pages')).toHaveLength(crawls * pages);
+        expect(new Set(rows.map(row => row.id)).size).toBe(crawls * (pages + 1));
+        console.info('Site move export/import boundary', { crawls, pages, bytes: Buffer.byteLength(JSON.stringify(rows)),
+            exports: historyExports(), imports: importPage.mock.calls.length });
+        expect(importPage.mock.calls).toHaveLength(imports);
+    },
+);
+
+it('keeps an open Site and its six Machine reads working between export pages', async () => {
+    const baseUrl = 'https://read-during-move.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Source history</title><h1>Source history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action, host, services } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const input = { siteId: site.id };
+    const { crawlId } = await action(SEO_ACTION_IDS.crawlRun, input) as { crawlId: string };
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+    const resources = {
+        history: async () => {
+            const context = createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'site', launchInput: { ...input, speed: { url: baseUrl, formFactor: 'PHONE' } } },
+                readAction: async (ref, value) => ({ ok: true, result: await action(ref.localId, value) as JsonValue }),
+            });
+            const producer = await host.registration('resources', 'history')!.createProducer!(context);
+            try { return JSON.parse(await producer.read(context) as string); }
+            finally { await producer.dispose(); }
+        },
+        sites: async () => {
+            const context = createTestResourceInvocationContext({
+                accountStorage: services.storage.account as unknown as PluginAccountStorageScope,
+            });
+            return JSON.parse(await host.registration('resources', SEO_SITES_RESOURCE_ID)!.read(context) as string);
+        },
+    };
+    const importPage = placementService.importCloudPage.bind(placementService);
+    const receive = vi.spyOn(placementService, 'importCloudPage');
+    let checks: PromiseSettledResult<unknown>[] | undefined;
+    let placementAfterReads: unknown;
+    receive.mockImplementationOnce(async (...args) => {
+        const result = await importPage(...args);
+        expect(result.ok).toBe(true);
+        expect(rows).toEqual([expect.objectContaining({ value: expect.objectContaining({ table: 'crawls' }) })]);
+        const placed = await action(SEO_ACTION_IDS.sitePlacement, input);
+        expect(placed).toMatchObject({ placement: { placement: { kind: 'moving', from: machine, to: cloud } } });
+        checks = await Promise.allSettled([
+            action(SEO_ACTION_IDS.audit, input),
+            action(SEO_ACTION_IDS.gscReport, input),
+            action(SEO_ACTION_IDS.searchReport, { ...input, source: 'bing' }),
+            action(SEO_ACTION_IDS.cwvRead, input),
+            action(SEO_ACTION_IDS.redirectSuggestions, { ...input, urls: [baseUrl] }),
+            action(SEO_ACTION_IDS.indexNowReceipts, input),
+            resources.history(),
+            resources.sites(),
+            action(SEO_ACTION_IDS.audit, { ...input, connectedAccount }),
+        ]);
+        placementAfterReads = await placementService.read(site.id);
+        return result;
+    });
+
+    await expect.soft(action(SEO_ACTION_IDS.siteMove, { ...input, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud });
+    expect(placementAfterReads).toMatchObject({ placement: { kind: 'moving', from: machine, to: cloud } });
+    expect(receive.mock.calls.length).toBeGreaterThan(1);
+    expect(checks).toEqual(Array.from({ length: 9 }, () => expect.objectContaining({ status: 'fulfilled' })));
+    expect(checks?.[0]).toMatchObject({ value: { crawl: { crawlId } } });
+    expect(checks?.[6]).toMatchObject({ value: { items: [{ crawlId }], speed: expect.any(Object) } });
+    expect(checks?.[7]).toMatchObject({ value: { items: [{ id: site.id }] } });
+    expect(checks?.[8]).toMatchObject({ value: { crawl: { crawlId }, sourceErrors: [], findings: expect.arrayContaining([
+        expect.objectContaining({ code: 'gsc_keyword_cannibalization' }),
+    ]) } });
+    expect(rows.some(row => row.kind === 'seoHistory' && row.value.table === 'search_dimensions')).toBe(false);
+});
+
+it('lets a crawl win between export pages and transfers both crawls on retry', async () => {
+    const baseUrl = 'https://crawl-during-move.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Source history</title><h1>Source history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const input = { siteId: site.id };
+    const first = await action(SEO_ACTION_IDS.crawlRun, input) as { crawlId: string };
+    const importPage = placementService.importCloudPage.bind(placementService);
+    let second: { crawlId: string; state: string } | undefined;
+    vi.spyOn(placementService, 'importCloudPage').mockImplementationOnce(async (...args) => {
+        const result = await importPage(...args);
+        expect(result.ok).toBe(true);
+        expect(await placementService.read(site.id)).toMatchObject({ placement: { kind: 'moving', from: machine, to: cloud } });
+        second = await action(SEO_ACTION_IDS.crawlRun, input) as typeof second;
+        return result;
+    });
+
+    const move = () => action(SEO_ACTION_IDS.siteMove, { ...input, destination: cloud });
+    await expect(move()).rejects.toMatchObject({ code: 'placement_conflict' });
+    expect(second).toMatchObject({ state: 'succeeded', crawlId: expect.any(String) });
+    expect(second?.crawlId).not.toBe(first.crawlId);
+    expect(await placementService.read(site.id)).toMatchObject({ placement: machine });
+    await expect(move()).resolves.toMatchObject({ placement: cloud });
+    const transferred = rows.flatMap(row => row.kind === 'seoHistory' && row.value.table === 'crawls' ? [row.value.row.id] : []);
+    expect(transferred.sort()).toEqual([first.crawlId, second?.crawlId].sort());
+});
+
+it.each(['crawl', 'remove'] as const)('keeps history and can %s after an interrupted move to Cloud', async next => {
+    const baseUrl = 'https://interrupted-move.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Source history</title><h1>Source history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action, sqlite } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const first = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string };
+    vi.spyOn(placementService, 'importCloudPage').mockRejectedValueOnce(
+        new PluginError({ code: 'fixture_transfer_interrupted' }));
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .rejects.toMatchObject({ code: 'fixture_transfer_interrupted' });
+    expect(await placementService.read(site.id)).toMatchObject({ placement: { kind: 'moving', from: machine } });
+    await expect(action(SEO_ACTION_IDS.crawlsList, { siteId: site.id }))
+        .resolves.toEqual(expect.objectContaining({ items: expect.arrayContaining([expect.objectContaining({ crawlId: first.crawlId })]) }));
+    if (next === 'remove') {
+        const erase = vi.spyOn(placementService, 'eraseSite').mockImplementation(async siteId => {
+            expect(await placementService.read(siteId)).toMatchObject({ placement: machine });
+            return { ok: true };
+        });
+        await expect(action(SEO_ACTION_IDS.siteRemove, { siteId: site.id })).resolves.toEqual({ removed: true });
+        expect(erase).toHaveBeenCalledOnce();
+        await expect(action(SEO_ACTION_IDS.sitesList, { siteId: site.id })).resolves.toMatchObject({ items: [] });
+        await expect(sqlite.db.query('SELECT id FROM crawls WHERE site_id = ?', [site.id])).resolves.toEqual([]);
+        return;
+    }
+    const second = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string };
+    expect(second.crawlId).not.toBe(first.crawlId);
+    expect(await placementService.read(site.id)).toMatchObject({ placement: machine });
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud });
+    const transferredCrawls = rows.flatMap(row => row.kind === 'seoHistory' && row.value.table === 'crawls' ? [row.value.row.id] : []);
+    expect(transferredCrawls.sort()).toEqual([first.crawlId, second.crawlId].sort());
+});
+
+it('preserves completed Machine history when a concurrent return stops before its first page', async () => {
+    const baseUrl = 'https://return.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Retained history</title><h1>Retained history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action, sqlite } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const first = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string; state: string };
+    expect(first.state).toBe('succeeded');
+    await sqlite.db.execute("INSERT INTO search_daily VALUES (?,'gsc',?,'2026-12-05',4,10,0.4,2,125)", [site.id, baseUrl]);
+    await sqlite.db.execute("INSERT INTO cwv_crux_weekly VALUES (?,'origin',?,'PHONE','2026-11-08','2026-12-05',1,2,3,4)", [site.id, baseUrl]);
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud, revision: 3 });
+    expect(rows.map(row => row.kind === 'seoHistory' && row.value.table))
+        .toEqual(['crawls', 'crawl_pages', 'cwv_crux_weekly', 'search_daily']);
+    const transferred = [...rows];
+
+    const retry = new AsyncLocalStorage<boolean>();
+    let interruptFirst = true;
+    const list = placementService.listSiteRows.bind(placementService);
+    vi.spyOn(placementService, 'listSiteRows').mockImplementation((siteId, kind, page, options) => {
+        if ((interruptFirst || retry.getStore()) && !('ids' in page) && page.idPrefix === undefined) {
+            interruptFirst = false;
+            throw new PluginError({ code: 'fixture_transfer_interrupted' });
+        }
+        return list(siteId, kind, page, options);
+    });
+    const commit = placementService.move.bind(placementService);
+    const returnToMachine = () => action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: machine });
+    vi.spyOn(placementService, 'move').mockImplementation(async (siteId, revision, to, ack, options) => {
+        if (ack?.kind === 'machine') {
+            await expect(retry.run(true, returnToMachine)).rejects.toMatchObject({ code: 'fixture_transfer_interrupted' });
+        }
+        const result = await commit(siteId, revision, to, ack, options);
+        if (result.ok && ack?.kind === 'machine') rows.length = 0;
+        return result;
+    });
+
+    await expect(returnToMachine()).rejects.toMatchObject({ code: 'fixture_transfer_interrupted' });
+    expect(await placementService.read(site.id)).toMatchObject({ revision: 4, placement: { kind: 'moving' } });
+    expect(rows).toEqual(transferred);
+    await expect(returnToMachine()).resolves.toMatchObject({ placement: machine, revision: 5 });
+    await expect(returnToMachine()).resolves.toMatchObject({ placement: machine, revision: 5 });
+    expect(rows).toEqual([]);
+    await expect(action(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc' }))
+        .resolves.toMatchObject({ daily: [{ date: '2026-12-05', impressions: 10 }] });
+    await expect(sqlite.db.query('SELECT period_end FROM cwv_crux_weekly WHERE site_id=?', [site.id]))
+        .resolves.toEqual([{ period_end: '2026-12-05' }]);
+    await expect(sqlite.db.query('SELECT synced_at FROM search_daily WHERE site_id=?', [site.id]))
+        .resolves.toEqual([{ synced_at: 125 }]);
+
+    const second = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string; state: string };
+    expect(second.state).toBe('succeeded');
+    const replay = { siteId: site.id, expectedMachineId: machine.machineId, revision: 4 };
+    await action(SEO_ACTION_IDS.historyImportBegin, replay);
+    await action(SEO_ACTION_IDS.historyImport, { ...replay, rows: transferred });
+    await expect(sqlite.db.query('SELECT id FROM crawls WHERE site_id=? ORDER BY id', [site.id]))
+        .resolves.toEqual([first.crawlId, second.crawlId].sort().map(id => ({ id })));
+    await expect(sqlite.db.query('SELECT COUNT(*) AS pages FROM crawl_pages WHERE crawl_id IN (?,?)',
+        [first.crawlId, second.crawlId])).resolves.toEqual([{ pages: 2 }]);
+});
+
+it('recovers a refused schedule reference on Move and turns the recovered schedule off', async () => {
+    const baseUrl = 'https://schedule.example/';
+    const { cloud, placementService } = movableHistoryFixture();
+    const { site, mountedAction, siteStore, triggers, services } = await hostFixture(baseUrl, {
+        growthPlacementService: placementService, mountedActions: true,
+        siteOptions: { syncGscDaily: true, cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+    });
+    const original = [...triggers.keys()][0];
+    const move = (destination: typeof cloud | null) => mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination });
+    const sites = services.storage.account.collection({ id: 'sites' });
+    siteStore.afterScheduleEnrollment = async () => {
+        const winner = (await sites.get(site.id))!;
+        await sites.put({ ...winner.value, keywordAttachments: [{ listId: 'independent-list', targets: [] }] },
+            { expectedRevision: winner.revision });
+    };
+    await expect(move(cloud)).rejects.toMatchObject({ code: 'plugin_collection_conflict' });
+    expect(triggers.has(original)).toBe(false);
+    await expect(Promise.all([move(null), move(cloud)]))
+        .resolves.toEqual([expect.objectContaining({ placement: cloud }), expect.objectContaining({ placement: cloud })]);
+    expect(await sites.get(site.id)).toMatchObject({
+        value: { keywordAttachments: [{ listId: 'independent-list' }] },
+    });
+    expect([...triggers.values()]).toEqual([expect.objectContaining({
+        trigger: expect.objectContaining({ kind: 'schedule', enabled: true }),
+        cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id }),
+    })]);
+    await mountedAction(SEO_ACTION_IDS.siteSave, {
+        id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+        gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
+    });
+    expect(triggers.size).toBe(0);
+});
 
 it('keeps history and daily sync on the Machine when a Cloud move lacks its Saved Secret', async () => {
     const { machine, cloud, placementService } = movableHistoryFixture();
@@ -881,7 +1284,13 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
     });
     try {
         const web = await siteFixture();
-        const { site, action } = await hostFixture(web.baseUrl, { vendorRequest });
+        const downloadFailure = vi.fn<NonNullable<ExecService['prepareManagedBrowser']>>()
+            .mockResolvedValueOnce(resolve('managed-chrome'))
+            .mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_managed_browser_unavailable' }));
+        const { site, action } = await hostFixture(web.baseUrl, { vendorRequest, localLabExec: {
+            prepareManagedBrowser: downloadFailure,
+            run: async () => { throw new PluginError({ code: 'plugin_managed_dependency_install_failed' }); },
+        } });
         const input = { siteId: site.id, formFactor: 'PHONE' };
         await expect(action('cwv/sync', input)).resolves.toMatchObject({ status: 'synced', periods: 1 });
         await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id, deploymentId: 'one', deploymentObservedAt: 10 });
@@ -910,23 +1319,12 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
         await expect(action('cwv/crux-sync', { ...input, scope: 'url' })).resolves.toEqual({ status: 'no_field_data' });
         cruxStatus = 429;
         await expect(action('cwv/crux-sync', input)).resolves.toEqual({ status: 'rate_limited' });
-        // Neither program is on this host: the answer names the one to install first.
-        vi.stubEnv('HAPPIER_SEO_LIGHTHOUSE_BINARY', '/absent/lighthouse');
         await expect(action('cwv/lab-run', { ...input, runner: 'local' })).resolves.toEqual({
             status: 'unavailable', cause: 'lighthouse_missing',
-        });
-        const run = vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
-            const child = Object.assign(new Writable(), { stderr: new PassThrough() }) as unknown as ReturnType<typeof childProcess.spawn>;
-            queueMicrotask(() => {
-                child.stderr!.emit('data', 'Unable to connect: ERR_LAUNCHER_NOT_INSTALLED');
-                child.emit('close', 1, null);
-            });
-            return child;
         });
         await expect(action('cwv/lab-run', { ...input, runner: 'local' })).resolves.toEqual({
             status: 'unavailable', cause: 'chrome_missing',
         });
-        run.mockRestore();
         expect(vendorRequest).toHaveBeenCalledTimes(8);
     } finally { vi.unstubAllEnvs(); }
 });
@@ -939,26 +1337,30 @@ it('does not admit a Machine-only history writer after Cloud cutover', async () 
 
 it('retains the independent medians of three local Lighthouse passes with the latest known deploy', async () => {
     const web = await siteFixture();
-    const { site, action } = await hostFixture(web.baseUrl);
-    await action('crawls/run', { siteId: site.id, deploymentId: 'old', deploymentObservedAt: 10 });
-    await action('crawls/run', { siteId: site.id, deploymentId: 'latest', deploymentObservedAt: 20 });
-    await action('crawls/run', { siteId: site.id, deploymentId: 'redelivered-old', deploymentObservedAt: 5 });
     const audits = ['largest-contentful-paint', 'total-blocking-time', 'cumulative-layout-shift',
         'first-contentful-paint', 'speed-index', 'server-response-time', 'interaction-to-next-paint'];
     const values = [[3600, 100, 0.3, 500, 3000, 350, 50], [1200, 80, 0.1, 200, 2000, 200, 60],
         [2100, 400, 0.2, 300, 4500, 950, 70]];
-    const run = vi.spyOn(childProcess, 'spawn').mockImplementation((...args: Parameters<typeof childProcess.spawn>) => {
-        const [binary, flags] = args;
-        if (binary !== 'lighthouse' || !Array.isArray(flags)) throw new Error('Unexpected measurement process');
+    const managedChrome = resolve('managed-chrome');
+    const prepareManagedBrowser = vi.fn<NonNullable<ExecService['prepareManagedBrowser']>>().mockResolvedValue(managedChrome);
+    const run = vi.fn<ExecService['run']>(async ({ executable, args, cwd, env }) => {
+        expect(executable).toEqual({ kind: 'managedDependency', id: 'lighthouse' });
+        expect(env).toMatchObject({ CHROME_PATH: managedChrome, TMPDIR: cwd, TEMP: cwd, TMP: cwd });
         const index = run.mock.calls.length - 1;
-        const outputPath = flags.find(flag => flag.startsWith('--output-path='))!.slice('--output-path='.length);
-        writeFileSync(outputPath, JSON.stringify({
+        const outputPath = args?.find(flag => flag.startsWith('--output-path='))?.slice('--output-path='.length);
+        if (!outputPath) throw new Error('Missing Lighthouse report path');
+        await writeFile(outputPath, JSON.stringify({
             audits: Object.fromEntries(audits.map((id, i) => [id, { numericValue: values[index]![i] }])),
         }));
-        const child = new Writable() as unknown as ReturnType<typeof childProcess.spawn>;
-        queueMicrotask(() => child.emit('close', 0, null));
-        return child;
+        return {
+            termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+            stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+        } satisfies PluginProcessResult;
     });
+    const { site, action } = await hostFixture(web.baseUrl, { localLabExec: { prepareManagedBrowser, run } });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'old', deploymentObservedAt: 10 });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'latest', deploymentObservedAt: 20 });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'redelivered-old', deploymentObservedAt: 5 });
     const input = { siteId: site.id, runner: 'local', formFactor: 'DESKTOP' };
     const measured = await action('cwv/lab-run', input) as { run: { metrics: Record<string, unknown> } };
     expect(measured).toMatchObject({ status: 'measured', run: {
@@ -967,6 +1369,9 @@ it('retains the independent medians of three local Lighthouse passes with the la
     } });
     expect(measured.run.metrics).not.toHaveProperty('inp');
     expect(run).toHaveBeenCalledTimes(3);
+    const cwd = run.mock.calls[0]?.[0].cwd;
+    if (typeof cwd !== 'string') throw new Error('Missing Lighthouse scratch directory');
+    await expect(stat(cwd)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(action('cwv/read', { siteId: site.id, formFactor: 'DESKTOP' })).resolves.toMatchObject({ lab: [measured.run] });
 });
 
@@ -1283,8 +1688,20 @@ it.each([[3, 'bing_access_denied'], [4, 'rate_limited'], [1, 'bing_unavailable']
             vendorRequest: vi.fn<HttpService['request']>(async ({ url }) => bingRefusal(url, providerCode)),
             siteOptions: { bingProperty: fixtureOrigin + '/', bingConnectedAccountId: connectedAccount.accountId } });
         await expect(action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount }))
-            .rejects.toMatchObject({ code });
+            .rejects.toMatchObject({ code, ...(code === 'bing_unavailable' ? { retryable: true } : {}) });
     });
+
+it('reports an unreachable Bing Webmaster as a retryable provider refusal', async () => {
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    const vendorRequest = vi.fn<HttpService['request']>(async () => { throw new TypeError('fetch failed'); });
+    const { site, action } = await hostFixture(fixtureOrigin, {
+        vendorRequest,
+        siteOptions: { bingProperty: fixtureOrigin + '/', bingConnectedAccountId: connectedAccount.accountId },
+    });
+    await expect(action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount }))
+        .rejects.toMatchObject({ code: 'bing_unavailable', retryable: true });
+    expect(vendorRequest).toHaveBeenCalledTimes(3);
+});
 
 // 'unreadable' is the web App: Bing sends no CORS headers, so the browser can't read any answer.
 it.each(['accepted', 'refused', 'unreadable'] as const)('keeps a Bing key unless Bing refuses it: %s', async (answer) => {
@@ -1384,7 +1801,7 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
     placementState.cloud = true;
     const execute = vi.fn(async () => { throw new PluginError({ code: 'machine_target_unavailable' }); });
     rows.push(
-        { kind: 'gscDay', id: 'day', value: { property: fixtureOrigin, date: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
+        { kind: 'gscDay', id: `${fixtureOrigin}:2026-10-31`, value: { property: fixtureOrigin, date: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
         { kind: 'gscDimension', id: 'page', value: { property: fixtureOrigin, dimension: 'page', key: fixtureOrigin + '/',
             windowStart: '2026-10-24', windowEnd: '2026-10-31', clicks: 4, impressions: 8, ctr: 0.5, position: 2 } },
     );
@@ -1409,6 +1826,79 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
         ] });
     expect(execute).not.toHaveBeenCalled();
     expect(vendorRequest).toHaveBeenCalledTimes(10);
+});
+
+it('moves Bing history to Cloud and syncs a new day through the selected account with the history Machine offline', async () => {
+    const baseUrl = 'https://bing-move.example';
+    const { cloud, rows, placementService } = movableHistoryFixture();
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    let day = 23;
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => {
+        const dim = url.includes('GetPageStats') ? `${baseUrl}/guide` : 'growth';
+        const Date = `2026-12-${day}`;
+        return webResponse(url, JSON.stringify({ d: [{ Date, Query: dim, Clicks: day - 20, Impressions: 40 }] }));
+    });
+    const writeBingObservation = vi.fn<NonNullable<GrowthPlacementService['writeBingObservation']>>(async (id, revision, observation) => {
+        expect(await placementService.read(id)).toEqual({ revision, placement: cloud });
+        rows.push(...projectHostedBingObservation(id, observation, Date.now()).rows);
+        return { ok: true };
+    });
+    const { site, action, mountedAction, host } = await hostFixture(baseUrl, { vendorRequest,
+        growthPlacementService: { ...placementService, writeBingObservation },
+        siteOptions: { bingProperty: `${baseUrl}/`, bingConnectedAccountId: connectedAccount.accountId } });
+    const sync = { siteId: site.id, source: 'bing', bingAccount: connectedAccount } as const;
+    await action(SEO_ACTION_IDS.searchSync, sync);
+    await expect(mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud, revision: 3 });
+    day = 24;
+    vendorRequest.mockClear();
+    const otherMachine = { ...placement, surface: 'ui' as const,
+        chosenMachine: { machineId: 'connected-account-host', installationId: 'fixture' } };
+    await expect(host.invokeAction(SEO_ACTION_IDS.searchSync, sync, otherMachine))
+        .resolves.toEqual({ source: 'bing', dailyRows: 1, dimensionRows: 2 });
+    expect(vendorRequest.mock.calls.map(([{ url }]) => new URL(url).pathname.split('/').at(-1)).sort())
+        .toEqual(['GetPageStats', 'GetQueryStats', 'GetRankAndTrafficStats']);
+    expect(writeBingObservation).toHaveBeenCalledOnce();
+    await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'bing' }, {
+        surface: 'ui', requesterAccount: placement.requesterAccount,
+    })).resolves.toMatchObject({ daily: [{ date: '2026-12-23', clicks: 3 }, { date: '2026-12-24', clicks: 4 }] });
+});
+
+it('compares retained Bing daily totals in the same deploy windows on Machine and Cloud', async () => {
+    const web = await siteFixture();
+    const { cloud, placementService } = movableHistoryFixture();
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    let omitDay = true;
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => {
+        const d = url.includes('GetRankAndTrafficStats') ? Array.from({ length: 14 }, (_, index) => ({
+            Date: `2026-11-${String(index + 1).padStart(2, '0')}`,
+            Clicks: index < 7 ? 0 : 2, Impressions: index < 7 ? 10 : 20,
+        })).filter(row => !omitDay || row.Date !== '2026-11-02') : [];
+        return webResponse(url, JSON.stringify({ d }));
+    });
+    const { site, action, mountedAction } = await hostFixture(web.baseUrl, { vendorRequest,
+        growthPlacementService: placementService, siteOptions: {
+            gscProperty: null, gscConnectedAccountId: null,
+            bingProperty: `${web.baseUrl}/`, bingConnectedAccountId: connectedAccount.accountId,
+        } });
+    const { crawlId } = await action(SEO_ACTION_IDS.crawlRun, {
+        siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: Date.UTC(2026, 10, 8, 18),
+    }) as { crawlId: string };
+    const sync = () => action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount });
+    const report = () => action(SEO_ACTION_IDS.gscReport, { siteId: site.id, compareDeployCrawlId: crawlId, comparisonOnly: true });
+    await sync();
+    await expect(report()).resolves.toMatchObject({ bingDeployComparison: { status: 'insufficient_data' } });
+    omitDay = false;
+    await sync();
+    const expected = { bingDeployComparison: { status: 'comparable',
+        before: { startDate: '2026-11-01', endDate: '2026-11-07', clicks: 0, impressions: 70 },
+        after: { startDate: '2026-11-08', endDate: '2026-11-14', clicks: 14, impressions: 140 },
+    } };
+    vendorRequest.mockClear();
+    await expect(report()).resolves.toMatchObject(expected);
+    await mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud });
+    await expect(report()).resolves.toMatchObject(expected);
+    expect(vendorRequest).not.toHaveBeenCalled();
 });
 
 it('preserves older search observations while adding provider identity', async () => {
@@ -1439,13 +1929,82 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
         status: 'written', insufficientSample: true,
     });
     expect(artifacts).toEqual([{ header: { kind: 'markdown', title: 'Deploy impact · Site' },
-        body: expect.stringContaining('Insufficient sample') }]);
-    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
+        body: expect.stringContaining('There is not enough data yet') }]);
+    const { body } = artifacts[0] as { body: string };
+    expect(body).toContain('eligible');
+    // Pages without numbers are one sentence, not two refusals under each address.
+    expect(body.match(/too little data to compare yet/g)).toHaveLength(1);
+    expect(body).not.toMatch(/\d{4}-\d{2}-\d{2}|UTC|insufficient/i);
 });
 
-it.each(['hosted', 'machine'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
+it('uses retained body, title, and CrUX evidence in Machine and scheduled Cloud deploy learning', async ({ onTestFinished }) => {
+    vi.stubEnv('HAPPIER_SEO_CRUX_API_KEY', 'fixture-key');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const { readCloudDeployLearningDocument } = await import('./deployLearning.js');
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const pages = ['/', '/body-edit', '/title-edit', '/unchanged'];
+    let changed = false;
+    const request: HttpService['request'] = async ({ url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === '/robots.txt') return webResponse(url, '');
+        if (pathname === '/sitemap.xml') return webResponse(url, '<urlset>' + pages.map(path =>
+            '<url><loc>' + fixtureOrigin + path + '</loc></url>').join('') + '</urlset>');
+        if (pathname === '/llms.txt') return webResponse(url, '', 404);
+        const title = changed && pathname === '/title-edit' ? 'New title' : 'Original title';
+        const body = changed && pathname === '/body-edit' ? 'Updated body paragraphs' : 'Original body paragraphs';
+        return webResponse(url, '<html><title>' + title + '</title><main>' + body + '</main></html>');
+    };
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, JSON.stringify({
+        record: { collectionPeriods: [{ firstDate: { year: 2026, month: 10, day: 4 }, lastDate: { year: 2026, month: 10, day: 31 } }],
+            metrics: { largest_contentful_paint: { percentilesTimeseries: { p75s: [2400] } } },
+        },
+    })));
+    const { cloud, placementService, rows } = movableHistoryFixture();
+    const { site, action, artifacts, mountedAction } = await hostFixture(fixtureOrigin, { request, vendorRequest, growthPlacementService: placementService });
+    const now = Date.now();
+    const day = 86_400_000;
+    await action('crawls/run', { siteId: site.id, deploymentId: 'baseline', deploymentObservedAt: now - 40 * day });
+    changed = true;
+    const crawl = await action('crawls/run', {
+        siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: now - 21 * day,
+    }) as { crawlId: string };
+    await expect(action('cwv/sync', { siteId: site.id })).resolves.toMatchObject({ status: 'synced', periods: 1 });
+    vendorRequest.mockClear();
+    await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ changedPages: 2 });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(fixtureOrigin + '/body-edit') });
+    const retainedPeriod = '\n- Chrome users’ speed (CrUX), Oct 4 – Oct 31, all devices: LCP 2,400 ms.';
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(retainedPeriod) });
+    const publicDiff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId }) as {
+        changes: Array<{ url: string; code: string }>;
+    };
+    expect(publicDiff.changes.filter(change => change.code !== 'ttfb_changed').map(({ url, code }) => ({ url, code })))
+        .toEqual([{ url: fixtureOrigin + '/title-edit', code: 'title_changed' }]);
+
+    await action('crawls/run', { siteId: site.id, deploymentId: 'unchanged-html', deploymentObservedAt: now - 18 * day });
+    const retainedEvidence = expect.objectContaining({
+        deploymentId: 'unchanged-html', pages: [], chromeUsers: expect.objectContaining({
+            status: 'read', period: expect.objectContaining({ lcp: 2400 }),
+        }),
+    });
+    await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({
+        changedPages: 2, deploys: expect.arrayContaining([retainedEvidence]),
+    });
+
+    await expect(mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud })).resolves.toMatchObject({ placement: cloud });
+    expect(rows.some(row => row.kind === 'seoHistory')).toBe(true);
+    const report = await readCloudDeployLearningDocument({ siteId: site.id, history: placementService, invokedAtMs: now,
+        signal: new AbortController().signal });
+    expect(report).toMatchObject({ changedPages: 2, markdown: expect.stringContaining(fixtureOrigin + '/body-edit') });
+    expect(report!.markdown).toContain(fixtureOrigin + '/title-edit');
+    expect(report!.markdown).not.toContain(fixtureOrigin + '/unchanged');
+    expect(report!.markdown).toContain(retainedPeriod);
+    expect(report!.deploys).toEqual(expect.arrayContaining([retainedEvidence]));
+    expect(vendorRequest).not.toHaveBeenCalled();
+});
+
+it.each(['hosted', 'local collector', 'remote collector'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
     const web = await siteFixture();
-    const { site, action, artifacts, services } = await hostFixture(web.baseUrl, {
+    const { site, action, artifacts, services, host } = await hostFixture(web.baseUrl, {
         siteOptions: { environmentId: 'production', conversionGoalEvent: 'signup' } });
     const day = 86_400_000;
     const deployedAt = Date.now() - 21 * day;
@@ -1458,17 +2017,36 @@ it.each(['hosted', 'machine'] as const)('compares the %s site goal before and af
         expect(event).toBe('signup');
         return { totalEvents: since < deployedAt ? 3 : 11, uniqueActors: null, buckets: [] };
     });
-    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string }) => {
+    const field = vi.fn((input: JsonValue) => {
+        const { since, until } = input as { since: number; until: number };
+        expect(input).toMatchObject({ environmentId: 'production', groupBy: 'window' });
+        expect(until - since).toBe(14 * day);
+        return { hasMore: false, rows: [
+            { at: since, path: null, deploymentId: null, metric: 'LCP', p75: since < deployedAt ? 3000 : 2000, samples: 12 },
+            { at: since, path: null, deploymentId: null, metric: 'CLS', p75: 0, samples: 9 },
+        ] };
+    });
+    const collector = source === 'remote collector' ? 'collector-b' : placement.chosenMachine.machineId;
+    let refusal: 'machine_offline' | 'events_disabled' | null = null;
+    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string; machineAvailability?: 'current' }) => {
         if (ref === 'deployments.environments.get') return { ok: true, environment: {
-            telemetryPlacement: source, ...(source === 'machine' ? { telemetryMachineId: placement.chosenMachine.machineId } : {}),
+            telemetryPlacement: source === 'hosted' ? 'hosted' : 'machine',
+            ...(source === 'hosted' ? {} : { telemetryMachineId: collector }),
         } } as never;
         if (source === 'hosted' && ref === 'deployments.environments.analytics.query') {
-            expect(input).toMatchObject({ operation: 'trend' });
-            return { ok: true, result: query((input as { input: JsonValue }).input) } as never;
+            const { operation, input: window } = input as { operation: string; input: JsonValue };
+            return { ok: true, result: (operation === 'webVitals' ? field : query)(window) } as never;
         }
-        if (source === 'machine' && typeof ref !== 'string' && ref.localId === 'events/trend') {
-            if (options?.machineId) throw new PluginError({ code: 'plugin_action_execution_placement_unavailable' });
-            return query(input) as never;
+        if (typeof ref !== 'string' && ref.localId === SEO_ACTION_IDS.collectorAnalyticsRead) {
+            expect(options?.machineId).toBeUndefined();
+            return await host.invokeAction(ref.localId, input, { surface: 'plugin', requesterAccount: placement.requesterAccount }) as never;
+        }
+        if (source !== 'hosted' && typeof ref !== 'string' && ['events/trend', 'events/web-vitals'].includes(ref.localId)) {
+            const target = options?.machineId ?? placement.chosenMachine.machineId;
+            if (target !== collector) throw new PluginError({ code: 'machine_unavailable' });
+            expect(options?.machineAvailability).toBe('current');
+            if (refusal) throw new PluginError({ code: refusal });
+            return (ref.localId === 'events/trend' ? query : field)(input) as never;
         }
         return execute(ref, input) as never;
     });
@@ -1476,6 +2054,26 @@ it.each(['hosted', 'machine'] as const)('compares the %s site goal before and af
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('signup 3 → 11') });
     expect(artifacts[0]).not.toMatchObject({ body: expect.stringContaining('evidence is unavailable') });
     expect(query).toHaveBeenCalledTimes(2);
+    expect(field).toHaveBeenCalledTimes(2);
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('LCP p75: 3,000 ms (12 samples) → 2,000 ms (12 samples)') });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('CLS p75: 0 (9 samples) → 0 (9 samples)') });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('INP p75: not enough visits yet') });
+    if (source === 'remote collector') {
+        refusal = 'machine_offline';
+        // The Agent keeps the exact cause; the document says it in words.
+        await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({
+            status: 'written', insufficientSample: true,
+            deploys: [{ deploymentId: 'eligible', conversions: { status: 'unavailable', code: 'machine_offline' } }],
+        });
+        expect(artifacts[1]).toMatchObject({ body: expect.stringContaining('Conversions could not be read this time.') });
+        expect(artifacts[1]).not.toMatchObject({ body: expect.stringContaining('signup 0') });
+        // Product events switched off is a choice, not a failed read.
+        refusal = 'events_disabled';
+        await action('deploy-impact/learn', { siteId: site.id });
+        expect(artifacts[2]).toMatchObject({ body: expect.stringContaining('speed is not measured: product events are switched off') });
+        expect(artifacts[2]).toMatchObject({ body: expect.stringContaining('Conversions are not counted: product events are switched off') });
+        expect(artifacts[2]).not.toMatchObject({ body: expect.stringContaining('could not be read') });
+    }
 });
 
 it('writes measured Search Console changes for an eligible deployment and exposes the editable takeaways', async () => {
@@ -1514,8 +2112,18 @@ it('writes measured Search Console changes for an eligible deployment and expose
         });
         await expect(action(SEO_ACTION_IDS.deployLearning, { siteId: site.id, connectedAccount })).resolves.toMatchObject({
             status: 'written', artifactId: 'learning-artifact', insufficientSample: false,
+            deploys: [{ deploymentId: 'eligible', observedAt: now - 21 * 86_400_000,
+                search: { status: 'comparable', before: { startDate: '2026-10-28', endDate: '2026-11-03' },
+                    after: { startDate: '2026-11-04', endDate: '2026-11-10' } },
+                pages: expect.arrayContaining([expect.objectContaining({ url: web.baseUrl + '/',
+                    search: { pre: expect.objectContaining({ clicks: 0, position: 11 }), post: expect.objectContaining({ clicks: 4, position: 4 }) } })]) }],
         });
-        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Clicks 0 → 4, average position 11 → 4') });
+        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Oct 28 – Nov 3 compared with Nov 4 – Nov 10') });
+        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('clicks 0 → 4, average position 11 → 4') });
+        const body = (artifacts[0] as { body: string }).body;
+        expect(body).not.toMatch(/compares [^\n]* compared/u);
+        // The takeaway names the page that won, in the numbers above it.
+        expect(body.slice(body.indexOf('## Takeaways'))).toMatch(/more Google clicks on \[\/\]\([^)]*\) \(0 → 4\)/u);
         expect(pageWindows.slice(1)).toEqual([
             { startDate: '2026-10-28', endDate: '2026-11-03' },
             { startDate: '2026-11-04', endDate: '2026-11-10' },
@@ -1823,6 +2431,24 @@ it.each([
     }
 });
 
+it.each([
+    [SEO_ACTION_IDS.keywordsSave, { name: 'Autumn', terms: [{ keyword: 'rain boots' }, { keyword: 'wool socks' }] },
+        [['List name', 'Autumn'], ['Keywords', 'rain boots, wool socks']]],
+    [SEO_ACTION_IDS.siteRemove, { siteId: 'site-1', siteName: 'fathom.dev' }, [['Site', 'fathom.dev']]],
+    [SEO_ACTION_IDS.siteRemove, { siteId: 'site-1' }, []],
+])('names what %s is about in its question', (id, input, rows) => {
+    const action = plugin.manifest.contributes.actions.find(entry => entry.id === id)!;
+    const projection = projectTargetActionApprovalInput(input, [])!;
+    expect(projectTargetActionApprovalOperandRows(projection, action.confirmation!.inputFields ?? [])
+        .map(({ title, value }) => [title, value])).toEqual(rows);
+});
+
+it('refuses to remove a Site under another Site’s name', async () => {
+    const { site, action } = await hostFixture('https://named.example');
+    await expect(action(SEO_ACTION_IDS.siteRemove, { siteId: site.id, siteName: 'Another site' })).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ id: site.id }] });
+});
+
 it('uses the existing Site Move consent only to finish rebinding from the present user UI', () => {
     const declaration = plugin.manifest.contributes.actions.find(action => action.id === SEO_ACTION_IDS.siteMove)!;
     const recovery = { siteId: 'site-1', destination: null };
@@ -1931,6 +2557,44 @@ describe('crawler network boundaries and sitemap limits', () => {
             .rejects.toMatchObject({ code: 'site_address_disallowed' });
     });
 
+    it('rejects a stopped site crawl after saving its failure and keeps the previous audit', async () => {
+        const web = await siteFixture();
+        const { site, action } = await hostFixture(web.baseUrl);
+        const first = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id });
+        expect(first).toMatchObject({ state: 'succeeded', pagesTotal: 3 });
+
+        await web.stop();
+        await expect(action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }))
+            .rejects.toMatchObject({ code: 'inconclusive' });
+        await expect(action(SEO_ACTION_IDS.crawlsList, { siteId: site.id })).resolves.toMatchObject({
+            items: [{ state: 'failed', failureCode: 'inconclusive', pagesTotal: 0 },
+                { crawlId: first.crawlId, state: 'succeeded', pagesTotal: 3 }],
+        });
+        await expect(action(SEO_ACTION_IDS.audit, { siteId: site.id })).resolves.toMatchObject({
+            crawl: { crawlId: first.crawlId, pagesTotal: 3 },
+        });
+    });
+
+    it('rejects a recorded Cloud crawl failure with the Home’s cause', async () => {
+        const { site, host, services } = await hostFixture(fixtureOrigin, { cloudPlacement: true });
+        await expect(host.invokeAction(SEO_ACTION_IDS.crawlRun, { siteId: site.id }, {
+            ...placement,
+            services: { growthPlacement: { ...services.growthPlacement, async runSeoCrawl() {
+                return { ok: true, crawlId: 'failed-cloud-crawl', state: 'failed', failureCode: 'inconclusive', pagesTotal: 0 };
+            } } } as PluginTestServicesFixture,
+        })).rejects.toMatchObject({ code: 'inconclusive', details: { crawlId: 'failed-cloud-crawl' } });
+    });
+
+    it('explains an exhausted Cloud crawl allowance and preserves its typed cause', async () => {
+        const { site, host, services } = await hostFixture(fixtureOrigin, { cloudPlacement: true });
+        await expect(host.invokeAction(SEO_ACTION_IDS.crawlRun, { siteId: site.id }, {
+            ...placement,
+            services: { growthPlacement: { ...services.growthPlacement, async runSeoCrawl() {
+                return { ok: false, error: 'bucket_limit_exceeded' };
+            } } } as PluginTestServicesFixture,
+        })).rejects.toMatchObject({ code: 'bucket_limit_exceeded', message: expect.not.stringMatching(/^bucket_limit_exceeded$/) });
+    });
+
     it('never follows a saved local site to another port or address of the computer', async () => {
         const requests: string[] = [];
         const listen = async (answer: (url: string) => string | null) => {
@@ -1969,6 +2633,120 @@ describe('crawler network boundaries and sitemap limits', () => {
     function urlset(paths: string[]) {
         return `<urlset>${paths.map(path => `<url><loc>${fixtureOrigin}${path}</loc></url>`).join('')}</urlset>`;
     }
+
+    it.each(['plain', 'gzip', 'decoded', 'corrupt', 'oversized'] as const)(
+        'reads sitemap files delivered as %s on Machine and Cloud', async format => {
+            const { gzipSync } = await import('node:zlib');
+            vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+            const xml = urlset(['/unlinked']);
+            const body = format === 'gzip' ? gzipSync(xml)
+                : format === 'corrupt' ? Buffer.from([0x1f, 0x8b, 0, 0])
+                : format === 'oversized' ? gzipSync(xml + ' '.repeat(32 * 1024 * 1024)) : Buffer.from(xml);
+            const complete = format !== 'corrupt' && format !== 'oversized';
+            const child = format === 'plain' ? '/child.xml' : '/child.xml.gz';
+            const request: HttpService['request'] = async ({ url }) => {
+                const { pathname } = new URL(url);
+                if (pathname === '/robots.txt') return webResponse(url, '');
+                if (pathname === '/sitemap.xml') return webResponse(url, sitemapIndex([child]));
+                if (pathname === child) return { ...webResponse(url, '', 200, format === 'decoded'
+                    ? { 'content-encoding': 'gzip' } : {}), body };
+                return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+            };
+            const { site, action } = await hostFixture(fixtureOrigin, { request });
+            const expected = { sitemapStatus: complete ? 'present' : 'inconclusive' };
+            await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({
+                state: 'succeeded', pagesTotal: complete ? 2 : 1,
+            });
+            await expect(action('crawls/list', { siteId: site.id })).resolves.toMatchObject({ items: [expected] });
+            const cloud = await crawlHosted({ baseUrl: fixtureOrigin, maxPages: 4, reservedPages: 4,
+                signal: new AbortController().signal });
+            expect(cloud).toMatchObject({ state: 'succeeded', ...expected });
+            expect(cloud.pages.map(page => page.url)).toEqual(complete ? [fixtureOrigin + '/', fixtureOrigin + '/unlinked'] : [fixtureOrigin + '/']);
+        },
+    );
+
+    it.each([
+        { listing: 'fits the limit', listedPages: ['/', '/listed'] },
+        { listing: 'exceeds the limit', listedPages: ['/', '/listed', '/another-listed'] },
+    ])('reports an unreadable child sitemap when the first child $listing', async ({ listedPages }) => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/sitemap.xml') return webResponse(url, sitemapIndex(['/listed.xml', '/unreadable.xml']));
+            if (pathname === '/listed.xml') return webResponse(url, urlset(listedPages));
+            if (pathname === '/unreadable.xml') return webResponse(url, '<html>Error</html>', 500);
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            return webResponse(url, '<html><a href="/outside-sitemap">Extra page</a></html>');
+        };
+        const { site, action } = await hostFixture(fixtureOrigin, { request, sitemapPageLimit: 2 });
+        const crawl = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string };
+        await expect(action(SEO_ACTION_IDS.audit, { siteId: site.id, crawlId: crawl.crawlId })).resolves.toMatchObject({
+            crawl: { sitemapStatus: 'inconclusive', truncated: true, pagesTotal: 2 },
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'sitemap_inconclusive' })]),
+        });
+    });
+
+    it('raises no alarm when a sitemap longer than the page limit lists its pages in another order', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        let paths = ['/', '/first', '/second'];
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/sitemap.xml') return webResponse(url, urlset(paths));
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+        };
+        const { site, action, notifications } = await hostFixture(fixtureOrigin, { request, sitemapPageLimit: 2 });
+        await action('crawls/run', { siteId: site.id });
+        paths = ['/first', '/second', '/'];
+        const result = await action('crawls/run', { siteId: site.id, deploymentId: 'reordered' }) as { crawlId: string };
+        await expect(action('crawls/diff', { siteId: site.id, crawlId: result.crawlId })).resolves.toMatchObject({
+            changes: expect.arrayContaining([expect.objectContaining({ url: fixtureOrigin + '/',
+                code: 'dropped_from_sitemap', severity: 'Info' })]),
+        });
+        expect(notifications).toHaveLength(0);
+        const audit = await action(SEO_ACTION_IDS.audit, { siteId: site.id }) as { findings: { code: string }[] };
+        expect(audit.findings.map(finding => finding.code)).not.toContain('sitemap_inconclusive');
+    });
+
+    it.each(['skipped child', 'removed', 'page budget'] as const)(
+        'classifies a sitemap membership change with %s', async mode => {
+            vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+            let current = false;
+            const documents: Record<string, string> = {
+                '/pages.xml': urlset(['/kept', '/other']),
+                '/level-1.xml': sitemapIndex(['/level-2.xml']),
+                '/level-2.xml': sitemapIndex(['/level-3.xml']),
+                '/level-3.xml': sitemapIndex(['/level-4.xml']),
+                '/level-4.xml': urlset(['/']),
+            };
+            const completeSitemap = documents['/pages.xml']!;
+            const request: HttpService['request'] = async ({ url }) => {
+                const { pathname } = new URL(url);
+                if (pathname === '/robots.txt') return webResponse(url, '');
+                if (pathname === '/sitemap.xml') return webResponse(url, !current ? urlset(['/', '/kept', '/other'])
+                    : mode === 'skipped child' ? sitemapIndex(['/pages.xml', '/level-1.xml']) : completeSitemap);
+                if (documents[pathname]) return webResponse(url, documents[pathname]);
+                return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+            };
+            const { site, action, notifications } = await hostFixture(fixtureOrigin, { request });
+            await action('crawls/run', { siteId: site.id });
+            current = true;
+            if (mode === 'page budget') {
+                await expect(crawlHosted({ baseUrl: fixtureOrigin, maxPages: 5, reservedPages: 1,
+                    signal: new AbortController().signal })).resolves.toMatchObject({
+                    truncated: true, sitemapStatus: 'present', pages: [{ url: fixtureOrigin + '/' }],
+                });
+                return;
+            }
+            const result = await action('crawls/run', { siteId: site.id, deploymentId: 'updated' }) as { crawlId: string };
+            await expect(action('crawls/diff', { siteId: site.id, crawlId: result.crawlId })).resolves.toMatchObject({
+                changes: expect.arrayContaining([expect.objectContaining({ url: fixtureOrigin + '/',
+                    code: 'dropped_from_sitemap', severity: mode === 'removed' ? 'Critical' : 'Info' })]),
+            });
+            expect(notifications).toHaveLength(mode === 'removed' ? 1 : 0);
+        },
+    );
 
     it('diagnoses observed links after reload without probing unobserved targets', async () => {
         const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
@@ -2059,6 +2837,111 @@ describe('crawler network boundaries and sitemap limits', () => {
         });
         expect(purchase).toHaveBeenCalledOnce();
         expect(request).toHaveBeenCalledTimes(requests);
+    });
+
+    it('saves large language alternate evidence and only audits observed reciprocity', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const root = fixtureOrigin + '/';
+        const translated = fixtureOrigin + '/translated';
+        const unreturned = fixtureOrigin + '/unreturned';
+        const alternate = (href: string, language = 'fr') => '<link rel="alternate" hreflang="' + language + '" href="' + href + '">';
+        let title = 'Original';
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/sitemap.xml') return webResponse(url, urlset(['/', '/translated', '/unreturned']));
+            if (pathname === '/') return webResponse(url, '<html>' + alternate(translated) + alternate(unreturned, 'es') + '</html>');
+            if (pathname === '/translated') {
+                const links = Array.from({ length: 179 }, (_, index) =>
+                    alternate('https://translations.example.test/' + 'section/'.repeat(12) + index)).join('');
+                return webResponse(url, '<html><title>' + title + '</title>' + links + alternate(root, 'en') + '</html>');
+            }
+            return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+        };
+        const { site, action, sqlite } = await hostFixture(fixtureOrigin, { request });
+        const execute = sqlite.db.execute.bind(sqlite.db);
+        vi.spyOn(sqlite.db, 'execute').mockImplementation(async (statement, values = [], options) => {
+            if (statement.startsWith('INSERT INTO crawl_pages')) {
+                const bytes = Buffer.byteLength(statement) + values.reduce<number>((sum, value) =>
+                    sum + (typeof value === 'string' ? Buffer.byteLength(value) : typeof value === 'number' ? 8 : 1), 0);
+                expect(bytes, 'SQLite statement and bound values must fit the plugin Database input limit')
+                    .toBeLessThanOrEqual(limits.maximumInputBytes);
+            }
+            return execute(statement, values, options);
+        });
+        await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({ state: 'succeeded', pagesTotal: 3 });
+        title = 'Updated';
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const changes: Array<{ code: string; url: string }> = [];
+        let after: string | null = '';
+        do {
+            const diff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId, ...(after ? { after } : {}) }) as {
+                changes: typeof changes; nextCursor: string | null;
+            };
+            changes.push(...diff.changes);
+            after = diff.nextCursor;
+        } while (after !== null);
+        expect(changes).toContainEqual(expect.objectContaining({ code: 'title_changed', url: translated }));
+        const audit = await action('audit/run', { siteId: site.id, crawlId: crawl.crawlId }) as {
+            findings: Array<{ code: string; urls: string[] }>;
+        };
+        expect(audit.findings.filter(finding => finding.code === 'hreflang_not_reciprocal').map(finding => finding.urls))
+            .toEqual([[root, unreturned]]);
+    });
+
+    it('honors noindex in either robots tag order and in the response header', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const routes = ['/first', '/second', '/header'];
+        const meta = (directives: string[]) => directives.map(value =>
+            '<meta name="robots" content="' + value + '">').join('');
+        let excluded = false;
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/sitemap.xml') return webResponse(url, urlset(['/', ...routes]));
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            const tags = !excluded ? [] : pathname === '/first' ? ['index', 'noindex']
+                : pathname === '/second' ? ['noindex', 'index'] : [];
+            return webResponse(url, '<html>' + meta(tags) + '<main>Page</main></html>', 200,
+                excluded && pathname === '/header' ? { 'x-robots-tag': 'noindex' } : {});
+        };
+        const { site, action } = await hostFixture(fixtureOrigin, { request });
+        await action('crawls/run', { siteId: site.id });
+        excluded = true;
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const input = { siteId: site.id, crawlId: crawl.crawlId };
+        const audit = await action('audit/run', input) as { findings: Array<{ code: string; urls: string[] }> };
+        const diff = await action('crawls/diff', input) as { changes: Array<{ code: string; url: string }> };
+        const expected = routes.map(route => fixtureOrigin + route).sort();
+        expect.soft(audit.findings.filter(finding => finding.code === 'noindex').flatMap(finding => finding.urls).sort()).toEqual(expected);
+        expect(diff.changes.filter(change => change.code === 'became_noindex').map(change => change.url).sort()).toEqual(expected);
+    });
+
+    it.each([false, true])('starts the audit graph at the observed homepage (redirect: %s)', async redirect => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const apex = 'https://example.test';
+        const servingUrl = (redirect ? apex : 'https://www.example.test') + '/';
+        const homepage = 'https://www.example.test/';
+        const guide = homepage + 'guide';
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname, hostname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            if (redirect && hostname === 'example.test') {
+                return webResponse(url, '', 301, { location: new URL(pathname, homepage).href });
+            }
+            if (pathname === '/sitemap.xml') return webResponse(url, '<urlset>' + [homepage, guide].map(page =>
+                '<url><loc>' + page + '</loc></url>').join('') + '</urlset>');
+            return webResponse(url, pathname === '/' ? '<html><a href="/guide">Guide</a></html>' : '<html>Guide</html>');
+        };
+        const { site, action } = await hostFixture(servingUrl, { request });
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const audit = await action('audit/run', { siteId: site.id, crawlId: crawl.crawlId }) as { findings: Array<{ code: string }> };
+        expect.soft(audit).toMatchObject({ crawl: { servingUrl, sitemapStatus: 'present' },
+            analysis: { pages: expect.arrayContaining([{ url: homepage, depth: 0, inlinks: 0, pageRank: expect.any(Number) },
+                { url: guide, depth: 1, inlinks: 1, pageRank: expect.any(Number) }]) },
+        });
+        expect(audit.findings.map(finding => finding.code)).not.toContain('orphan_page');
     });
 
     it('reports observed chains in crawl order and diagnoses deep HTML checks after reload', async () => {
@@ -2236,6 +3119,9 @@ describe('SEO backend with SQLite and HTTP', () => {
         await expect(diffCrawl(site.id, second.crawlId, sqlite.db, signal)).resolves.toMatchObject({
             banners: ['detail_pruned'], counts: { critical: 0 }, changes: [],
         });
+        expect(await trackAdmittedHistoryWork(site.id, context,
+            () => runCrawl({ siteId: site.id, deploymentId: 'unreported', receiptRevision: 1 }, context, () => {})))
+            .toMatchObject({ commitSha: null });
     });
 
     it('skips Machine Search Console sync for a Home Cloud placement before opening local history', async () => {
@@ -2310,14 +3196,25 @@ describe('SEO backend with SQLite and HTTP', () => {
         });
         for (const migration of seoDatabase.migrations) await migration.up(sqlite.db);
         const transferredPage = `${baseUrl}/stale-transferred-page`;
-        const joint = JSON.stringify(['growth', `${baseUrl}/retained-joint-page`]);
+        const urls = [baseUrl + '/', baseUrl + '/article'];
+        const staleJoint = JSON.stringify(['growth', baseUrl + '/retained-joint-page']);
+        const jointWindow = { windowStart: current.startDate, windowEnd: current.endDate };
+        Object.assign(cloudRows[1]!.value, { queryPageWindow: jointWindow });
+        if (hasCurrent) for (const url of urls) {
+            const key = JSON.stringify(['growth', url]);
+            cloudRows.push({ kind: 'gscDimension',
+                id: growthGscDimensionRowId(growthGscDimensionRowPrefix(baseUrl, 'query_page', jointWindow), key),
+                value: { property: baseUrl, dimension: 'query_page', ...jointWindow,
+                    key, clicks: 4, impressions: 32, position: 11, ctr: 0.125, syncedAt: 123 },
+            });
+        }
         const transferredRows = [
             ['query', 'growth', current],
             ['query', 'stale-transferred-term', current],
             ['page', transferredPage, current],
             ['query', 'growth', prior],
             ['query', 'retained-prior-term', prior],
-            ['query_page', joint, current],
+            ['query_page', staleJoint, current],
         ] as const;
         for (const [dimension, key, period] of transferredRows) {
             await sqlite.db.execute(`INSERT INTO search_dimensions
@@ -2343,29 +3240,45 @@ describe('SEO backend with SQLite and HTTP', () => {
                 current: hasCurrent ? { clicks: 12, impressions: 96, position: 8 } : null,
                 prior: { clicks: 4, impressions: 32, position: 11 },
                 delta: hasCurrent ? { clicks: 8, impressions: 64, position: -3 } : null }],
-            cannibalization: { status: 'observed' },
+            cannibalization: { findings: hasCurrent ? [{ keyword: 'growth', urls }] : [] },
         } } } });
         const queryReads = cloudHistoryReads.filter(read => read.kind === 'gscDimension').map(read => read.idPrefix);
         const prefix = ({ startDate, endDate }: typeof current) =>
             growthGscDimensionRowPrefix(baseUrl, 'query', { windowStart: startDate, windowEnd: endDate });
-        expect(queryReads).toHaveLength(4);
-        expect(new Set(queryReads)).toEqual(new Set([prefix(current), prefix(prior)]));
+        expect.soft(queryReads).toHaveLength(6);
+        expect.soft(new Set(queryReads)).toEqual(new Set([prefix(current), prefix(prior),
+            growthGscDimensionRowPrefix(baseUrl, 'query_page', jointWindow)]));
+        const retainedCrawlId = 'cannibalization-crawl';
+        cloudRows.push({
+            kind: 'crawl', id: retainedCrawlId, value: {
+                header: { servingUrl: baseUrl, trigger: 'manual', startedAt: 1, finishedAt: 2 },
+                summary: { state: 'succeeded', pagesTotal: 1, discovery: 'links',
+                    sitemapStatus: 'absent', truncated: false, graphObserved: true },
+            },
+        }, { kind: 'crawlPage', id: JSON.stringify([retainedCrawlId, urls[0]]), value: { crawlId: retainedCrawlId, page: {
+            url: urls[0], statusCode: 200, robotsMeta: null, title: 'Docs',
+            inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2, analysis: htmlAnalysis,
+        } } });
+        const audit = await host.invokeAction(SEO_ACTION_IDS.audit, { siteId: site.id },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } }) as { findings: { code: string; urls: string[] }[] };
+        expect(audit.findings.filter(finding => finding.code === 'gsc_keyword_cannibalization')
+            .map(finding => finding.urls)).toEqual(hasCurrent ? [urls] : []);
         const report = await host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc' },
             { surface: 'ui', requesterAccount: { accountId: 'requester' } });
         expect(report).toMatchObject({ dimensions: expect.arrayContaining([
             expect.objectContaining({ dimension: 'query', key: 'retained-prior-term', windowEnd: prior.endDate }),
-            expect.objectContaining({ dimension: 'query_page', key: joint, windowEnd: current.endDate }),
         ]) });
         expect(report).toHaveProperty('dimensions');
         const { dimensions } = report as { dimensions: Array<{ key: string; windowEnd: string | null }> };
         expect(dimensions.filter(row => row.windowEnd === current.endDate).map(row => row.key).sort())
-            .toEqual((hasCurrent ? [joint, 'growth', 'untracked'] : [joint]).sort());
+            .toEqual((hasCurrent ? [...urls.map(url => JSON.stringify(['growth', url])), 'growth', 'untracked'] : []).sort());
         const priorReport = await host.invokeAction(SEO_ACTION_IDS.searchReport, {
             siteId: site.id, source: 'gsc', ...prior,
         }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
         expect(priorReport).toMatchObject({ dimensions: [
             { dimension: 'query', key: 'growth', windowStart: prior.startDate, windowEnd: prior.endDate,
                 clicks: 4, impressions: 32, position: 11 },
+            { dimension: 'query', key: 'growth', windowStart: prior.endDate, position: 1 },
             { dimension: 'query', key: 'retained-prior-term', windowEnd: prior.endDate, clicks: 3 },
         ] });
         const dashboard = await host.invokeAction(SEO_ACTION_IDS.gscReport, { siteId: site.id },
@@ -2376,6 +3289,32 @@ describe('SEO backend with SQLite and HTTP', () => {
             opportunities: { strikingDistance: hasCurrent ? [expect.objectContaining({ key: 'growth', position: 8 })] : [] },
         });
         expect(searchRequests).toHaveLength(0);
+    });
+
+    it('includes retained intermediate query observations in a date-bounded Cloud search report', async () => {
+        const property = 'https://search-window.example/';
+        const current = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+        const middle = { windowStart: '2026-10-12', windowEnd: '2026-11-08' };
+        const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+        const { machine, cloud, rows, placementService } = movableHistoryFixture();
+        const { site, action } = await hostFixture(property, { growthPlacementService: placementService });
+        const move = (destination: typeof cloud | typeof machine) => action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination });
+        await expect(move(cloud)).resolves.toMatchObject({ placement: cloud });
+        rows.push(
+            { kind: 'site', id: growthGscSyncStateRowId(property),
+                value: { property, latestFinalDate: current.windowEnd, ...current, syncedAt: 123 } },
+            ...([['current', current], ['middle', middle], ['prior', prior]] as const).map(([key, window]) => ({
+                kind: 'gscDimension' as const, id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), key),
+                value: { property, dimension: 'query', key, ...window, clicks: 4, impressions: 20, ctr: 0.2, position: 4, syncedAt: 123 },
+            })),
+        );
+        const report = () => action(SEO_ACTION_IDS.searchReport, {
+            siteId: site.id, source: 'gsc', startDate: '2026-10-12', endDate: '2026-10-12',
+        });
+        const before = await report();
+        expect(before).toMatchObject({ dimensions: [{ key: 'middle', ...middle }, { key: 'prior', ...prior }] });
+        await expect(move(machine)).resolves.toMatchObject({ placement: machine });
+        await expect(report()).resolves.toEqual(before);
     });
 
     it('keeps the same migrated prior Search Console query in Keywords and Search Report after moving to Cloud', async () => {
@@ -2440,6 +3379,20 @@ describe('SEO backend with SQLite and HTTP', () => {
             VALUES (?,'gsc',?,?,3,25,0.12,19,100)`, [site.id, baseUrl, current.endDate]);
         await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
             .resolves.toMatchObject({ placement: cloud });
+        const keyword = 'retained prior term';
+        await action(SEO_ACTION_IDS.keywordsSave, { name: 'Site terms', siteId: site.id,
+            terms: [{ id: 'term', keyword, priority: 1, source: 'manual' }] });
+        const superseded = rows.find(row => row.kind === 'seoHistory' && row.value.table === 'search_dimensions'
+            && typeof row.value.row === 'object' && row.value.row !== null && 'key' in row.value.row
+            && row.value.row.key === 'superseded current term')!;
+        rows.splice(rows.indexOf(superseded), 1);
+        await expect.soft(host.invokeAction(SEO_ACTION_IDS.keywordsList, { siteId: site.id, includeTracking: true },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
+            .resolves.toMatchObject({ tracking: { gsc: { status: 'ready', evidence: {
+                periods: { current, prior },
+                terms: [{ keyword, current: null, prior: { position: 19 }, delta: null }],
+            } } } });
+        rows.push(superseded);
         rows.push({ kind: 'site', id: growthGscSyncStateRowId(baseUrl),
             value: { property: baseUrl, latestFinalDate: current.endDate, windowStart: current.startDate,
                 windowEnd: current.endDate, syncedAt: 123 } });
@@ -2603,6 +3556,39 @@ describe('SEO backend with SQLite and HTTP', () => {
             deployDays: ['2026-11-20'] });
         expect(result.daily).toHaveLength(1);
         expect(result.deployPages).toEqual([expect.objectContaining({ windowStart: '2026-11-20', windowEnd: '2026-11-26' })]);
+    });
+
+    it('reads daily observations for the selected property and retains legacy days as a fallback', async () => {
+        const property = 'https://selected.example/';
+        const cloudRows: GrowthRow[] = [];
+        const cloudHistoryPages: Array<readonly GrowthRow[]> = [];
+        const { site, action } = await hostFixture(property, { cloudPlacement: true, cloudRows, cloudHistoryPages });
+        const day = (property: string, date: string): GrowthRow => ({
+            kind: 'seoHistory', id: seoHistoryRowId('search_daily', site.id, 'gsc', property, date),
+            value: { table: 'search_daily', row: { site_id: site.id, source: 'gsc', property, date,
+                clicks: 1, impressions: 2, ctr: 0.5, position: 3, synced_at: 4 } },
+        });
+        const legacy = day('', '2026-12-01');
+        const selected = day(property, '2026-12-02');
+        const native: GrowthRow = { kind: 'gscDay', id: `${property}:2026-12-03`,
+            value: { property, date: '2026-12-03', clicks: 2, impressions: 4, ctr: 0.5, position: 3 } };
+        cloudRows.push(legacy, native);
+        for (let i = 0; i < 12; i++) {
+            const other = `https://other-${i}.example/`;
+            cloudRows.push(day(other, '2026-12-01'), {
+                kind: 'gscDay', id: `${other}:2026-12-03`, value: { property: other, date: '2026-12-03', clicks: 2, impressions: 4, ctr: 0.5, position: 3 },
+            });
+        }
+        const read = () => action(SEO_ACTION_IDS.gscReport, { siteId: site.id });
+        const dailyRows = () => cloudHistoryPages.flat().filter(row =>
+            row.kind === 'gscDay' || row.kind === 'seoHistory' && row.value.table === 'search_daily');
+        await expect(read()).resolves.toMatchObject({ daily: [{ date: '2026-12-01' }, { date: '2026-12-03' }] });
+        expect(new Set(dailyRows().map(row => row.id))).toEqual(new Set([legacy.id, native.id]));
+
+        cloudHistoryPages.length = 0;
+        cloudRows.push(selected);
+        await expect(read()).resolves.toMatchObject({ daily: [{ date: '2026-12-02' }, { date: '2026-12-03' }] });
+        expect(new Set(dailyRows().map(row => row.id))).toEqual(new Set([selected.id, native.id]));
     });
 
     it('names the last Search sync of a Cloud site and compares deploys across days without observations', async () => {
@@ -2784,6 +3770,200 @@ describe('SEO daemon Actions', () => {
         expect(result).toMatchObject({ code: 'seo_site_not_found' });
     });
 
+    it.each(['add', 'edit'] as const)('settles trigger effects when a sites/save write is refused (%s)', async mode => {
+        const { baseUrl } = await siteFixture();
+        const { site, mountedAction: save, action, siteStore, triggers } = await hostFixture(baseUrl, {
+            mountedActions: true, siteOptions: mode === 'add' ? undefined : { syncGscDaily: true },
+        });
+        const before = await action(SEO_ACTION_IDS.sitesList);
+        const oldTriggers = [...triggers];
+        const input = {
+            ...(mode === 'add' ? {} : { id: site.id }),
+            displayName: 'Updated site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/new-workspace' },
+            crawlAfterDeploy: true, syncGscDaily: true,
+        };
+        const refusal = new PluginError({ code: mode === 'add' ? 'collection_quota_exceeded' : 'plugin_collection_conflict' });
+        siteStore.putError = refusal;
+        await expect(save(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({
+            code: refusal.code,
+        });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toEqual(before);
+        expect([...triggers]).toEqual(oldTriggers);
+
+        const saved = await save(SEO_ACTION_IDS.siteSave, input);
+        expect(triggers.size).toBe(2);
+        for (const [automationId] of oldTriggers) expect(triggers.has(automationId)).toBe(false);
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: expect.arrayContaining([
+            expect.objectContaining((saved as { site: object }).site),
+        ]) });
+    });
+
+    it.each([false, true])('preserves accepted triggers after an uncertain sites/save write (read fails: %s)', async refuseReadback => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, siteStore, siteReads, triggers } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const old = [...triggers.keys()][0];
+        const input = {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: true,
+            workspaceTarget: { machineId: 'history', directory: '/new-workspace' },
+        };
+        const refusal = new PluginError({ code: 'plugin_collection_outcome_unknown' });
+        Object.assign(siteStore, { putError: refusal, commitBeforeError: true, refuseReadback });
+        const reads = siteReads.length;
+        await expect(action(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({ code: refusal.code });
+        expect(siteReads.slice(reads)).toEqual([site.id, site.id]);
+        expect(triggers.has(old)).toBe(refuseReadback);
+        expect(triggers.size).toBe(refuseReadback ? 2 : 1);
+    });
+
+    it('keeps the original sites/save refusal if compensating removal fails', async () => {
+        const { baseUrl } = await siteFixture();
+        const { action, siteStore, removalErrors, cleanupWarnings } = await hostFixture(baseUrl);
+        const refusal = new PluginError({ code: 'plugin_collection_invalid_value' });
+        siteStore.putError = refusal;
+        removalErrors.set('automation-1', new PluginError({ code: 'target_unavailable' }));
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            displayName: 'New site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: true,
+        })).rejects.toMatchObject({ code: refusal.code });
+        expect(cleanupWarnings).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ code: 'target_unavailable' }));
+    });
+
+    it.each(['turn off', 'replace', 'move', 'remove'] as const)('goes on when the schedule was already deleted in Workflows (%s)', async mode => {
+        const { baseUrl } = await siteFixture();
+        const { cloud, placementService } = movableHistoryFixture();
+        const { site, action, mountedAction, removalErrors, triggers } = await hostFixture(baseUrl, {
+            mountedActions: true, ...(mode === 'move' ? { growthPlacementService: placementService } : {}),
+            siteOptions: { syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/work/site' },
+                cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+        });
+        const [[old, schedule]] = [...triggers];
+        const change = () => {
+            const settings = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+                gscProperty: baseUrl, gscConnectedAccountId: 'search', cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } };
+            if (mode === 'remove') return mountedAction(SEO_ACTION_IDS.siteRemove, { siteId: site.id });
+            if (mode === 'move') return action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud });
+            return action(SEO_ACTION_IDS.siteSave, mode === 'turn off' ? { ...settings, syncGscDaily: false }
+                : { ...settings, syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/new-workspace' } });
+        };
+        // Still there but unreadable: nothing may be forgotten.
+        removalErrors.set(old, new PluginError({ code: 'content_unavailable' }));
+        await expect(change()).rejects.toMatchObject({ code: 'content_unavailable' });
+        expect(triggers.get(old)).toBe(schedule);
+        await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({
+            items: [{ id: site.id, workflowTriggers: { daily: { automationId: old } } }] });
+
+        removalErrors.delete(old);
+        triggers.delete(old);
+        await change();
+        expect(triggers.size).toBe(mode === 'replace' || mode === 'move' ? 1 : 0);
+        const { items } = await action(SEO_ACTION_IDS.sitesList) as { items: { workflowTriggers?: { daily?: { automationId: string } } }[] };
+        expect(items.map(item => item.workflowTriggers?.daily?.automationId)).toEqual(mode === 'remove' ? [] : [[...triggers.keys()][0]]);
+    });
+
+    it.each(['turn off', 'replace'] as const)('restores the site when trigger retirement fails and retries the change (%s)', async mode => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, removalErrors, triggers } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const before = await action(SEO_ACTION_IDS.sitesList);
+        const oldTriggers = [...triggers];
+        const [[old]] = oldTriggers;
+        const refusal = new PluginError({ code: mode === 'turn off' ? 'approval_required' : 'target_unavailable' });
+        removalErrors.set(old, refusal);
+        const always = {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search',
+        };
+        const input = mode === 'turn off' ? { ...always, syncGscDaily: false } : {
+            ...always, syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/new-workspace' },
+        };
+        await expect(action(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({ code: refusal.code });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toEqual(before);
+        expect([...triggers]).toEqual(oldTriggers);
+
+        removalErrors.delete(old);
+        const saved = await action(SEO_ACTION_IDS.siteSave, input);
+        expect(triggers.has(old)).toBe(false);
+        if (mode === 'turn off') {
+            expect(triggers.size).toBe(0);
+            expect(saved).toMatchObject({ site: { syncGscDaily: false, workflowTriggers: {} } });
+        } else {
+            expect(triggers.size).toBe(1);
+            const [replacement] = triggers.keys();
+            expect(saved).toMatchObject({ site: { syncGscDaily: true, workspaceTarget: input.workspaceTarget,
+                workflowTriggers: { daily: { automationId: replacement } } } });
+        }
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [(saved as { site: object }).site] });
+    });
+
+    it('keeps both old schedules working when retiring one succeeds and the other is refused', async () => {
+        const { baseUrl } = await siteFixture();
+        const workspaceTarget = { machineId: 'history', directory: '/old-workspace' };
+        const { site, action, removalErrors, triggers } = await hostFixture(baseUrl, {
+            siteOptions: { environmentId: 'production', crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget },
+        });
+        const working = [...triggers.values()];
+        const daily = [...triggers].find(([, request]) => WorkflowTriggerAddRequestV1Schema.parse(request).trigger.kind === 'schedule')!;
+        removalErrors.set(daily[0], new PluginError({ code: 'approval_required' }));
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget: { ...workspaceTarget, directory: '/new-workspace' },
+        })).rejects.toMatchObject({ code: 'approval_required' });
+        await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({
+            items: [{ id: site.id, workspaceTarget, crawlAfterDeploy: true, syncGscDaily: true }],
+        });
+        expect([...triggers.values()]).toEqual(expect.arrayContaining(working));
+    });
+
+    it('keeps the saved site and its working triggers when a replacement cannot be created', async () => {
+        const { baseUrl } = await siteFixture();
+        const workspaceTarget = { machineId: 'history', directory: '/old-workspace' };
+        const { site, action, fail, triggers } = await hostFixture(baseUrl, {
+            siteOptions: { environmentId: 'production', crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget },
+        });
+        const before = await action(SEO_ACTION_IDS.sitesList);
+        const working = [...triggers];
+        fail.dailyTrigger = true;
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget: { ...workspaceTarget, directory: '/new-workspace' },
+        })).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toEqual(before);
+        expect([...triggers]).toEqual(working);
+    });
+
+    it('preserves the trigger retirement error if restoring the site is refused', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, removalErrors, siteStore, triggers, hostServices } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const [old] = triggers.keys();
+        removalErrors.set(old, new PluginError({ code: 'approval_required' }));
+        siteStore.putError = new PluginError({ code: 'plugin_collection_conflict' });
+        siteStore.refuseExpectedRevision = 2;
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
+        })).rejects.toMatchObject({ code: 'approval_required' });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ syncGscDaily: false,
+            workflowTriggers: { daily: { automationId: old } } }] });
+        expect([...triggers.keys()]).toEqual([old]);
+
+        removalErrors.clear();
+        siteStore.putError = undefined;
+        siteStore.refuseExpectedRevision = undefined;
+        await action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
+        });
+        const otherClient = await createSeoTestHost(hostServices);
+        expect(await otherClient.invokeAction(SEO_ACTION_IDS.sitesList, {}, placement)).toMatchObject({
+            items: [{ syncGscDaily: false, workflowTriggers: {} }],
+        });
+        expect(triggers.size).toBe(0);
+    });
+
     it('reconciles site workflow triggers on save and remove without writes on refresh', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, siteWrites, triggers, fail } = await hostFixture(baseUrl);
@@ -2793,11 +3973,11 @@ describe('SEO daemon Actions', () => {
         expect(triggers.size).toBe(0);
         fail.dailyTrigger = true;
         await expect(action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true })).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
-        expect(triggers.size).toBe(1);
-        const deployId = [...triggers.keys()][0];
+        expect(triggers.size).toBe(0);
         fail.dailyTrigger = false;
         await action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true });
-        expect(triggers.size).toBe(2);
+        const enrolled = [...triggers.keys()];
+        expect(enrolled).toHaveLength(2);
         expect([...triggers.values()]).toEqual(expect.arrayContaining([
             expect.objectContaining({ project: input.workspaceTarget, trigger: expect.objectContaining({ kind: 'pluginEvent' }) }),
             expect.objectContaining({ project: input.workspaceTarget, trigger: expect.objectContaining({ kind: 'schedule' }) }),
@@ -2806,7 +3986,7 @@ describe('SEO daemon Actions', () => {
         await action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true });
         expect(siteWrites).toHaveLength(count);
         await action('sites/save', { ...input, workspaceTarget: { ...input.workspaceTarget, directory: '/moved' }, crawlAfterDeploy: true, syncGscDaily: false });
-        expect(triggers.has(deployId)).toBe(false);
+        for (const id of enrolled) expect(triggers.has(id)).toBe(false);
         expect(triggers.size).toBe(1);
         await action('sites/remove', { siteId: site.id });
         expect(triggers.size).toBe(0);
@@ -2858,6 +4038,26 @@ describe('SEO daemon Actions', () => {
             expect.objectContaining({ inputs: expect.objectContaining({ siteId: saved.site.id }),
                 trigger: expect.objectContaining({ kind: 'schedule' }) }),
         ]));
+    });
+
+    it.each([false, true])('keeps a fallback-only crawl the same on Machine and Home (no sitemap: %s)', async interceptSitemap => {
+        const { baseUrl } = await siteFixture({ interceptSitemap });
+        const { site, action } = await hostFixture(baseUrl);
+        const workspaceTarget = { machineId: 'history', directory: '/workspace' };
+        const save = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history',
+            serverId: 'srv_' + 'e'.repeat(32), environmentId: 'production', crawlAfterDeploy: true,
+            noSitemapPageLimit: 1, workspaceTarget };
+        await action('sites/save', save);
+        const pagesTotal = interceptSitemap ? 1 : 3;
+        await expect(action(SEO_ACTION_IDS.crawlRun, { siteId: site.id })).resolves.toMatchObject({ pagesTotal });
+        const cloud = await hostFixture(baseUrl, { cloudPlacement: true });
+        await cloud.action('sites/save', { ...save, id: cloud.site.id });
+        const [{ cloudGrowth }] = [...cloud.triggers.values()] as [{ cloudGrowth: {
+            baseUrl: string; maxPages?: number; noSitemapPageLimit: number;
+        } }];
+        // Simulate a three-page reservation from Home. The crawler and HTTP fixture are real.
+        const result = await crawlHosted({ ...cloudGrowth, reservedPages: 3, signal: new AbortController().signal });
+        expect(result).toMatchObject({ state: 'succeeded', pages: { length: pagesTotal } });
     });
 
     it('saves both Cloud crawl limits with the Environment and rebinds when only the fallback changes', async () => {
@@ -2916,6 +4116,23 @@ describe('SEO daemon Actions', () => {
         })] });
     });
 
+    it('replaces a legacy Cloud Search Console Site schedule through ordinary connected-account consent', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, mountedAction, triggers } = await hostFixture(baseUrl, { cloudPlacement: true, mountedActions: true });
+        const saved = { id: site.id, displayName: 'Site', baseUrl,
+            homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true };
+        await action(SEO_ACTION_IDS.siteSave, { ...saved, cloudGscSecret: { resourceId: 'legacy-home-grant', revision: 1 } });
+        const old = [...triggers.keys()][0];
+
+        const result = await mountedAction(SEO_ACTION_IDS.siteSave, { ...saved, gscCredential: { accountId: 'search', custody: 'broker' } });
+        expect(result).not.toMatchObject({ site: { cloudGscSecret: expect.anything() } });
+        expect(triggers.has(old)).toBe(false);
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync', gscProperty: baseUrl, connectedAccountId: 'search' },
+        })]);
+    });
+
     it('keeps the original history Machine when another Machine submits site settings', async () => {
         const baseUrl = 'https://history-owner.example';
         const { site, host, action } = await hostFixture(baseUrl);
@@ -2929,7 +4146,7 @@ describe('SEO daemon Actions', () => {
             .resolves.toMatchObject({ items: [{ id: site.id, homeMachineId: 'history' }] });
     });
 
-    it('leaves Cloud trigger bindings in place when settings are saved during a move', async () => {
+    it('can turn off the original Cloud schedule after an interrupted move', async () => {
         const baseUrl = 'https://moving-site.example';
         const { site, host, action, triggers, services } = await hostFixture(baseUrl, { cloudPlacement: true });
         const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
@@ -2937,15 +4154,17 @@ describe('SEO daemon Actions', () => {
             cloudGscSecret: { resourceId: 'gsc-secret', revision: 1 },
             workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true };
         await action(SEO_ACTION_IDS.siteSave, input);
-        const before = [...triggers];
-        expect(before).toHaveLength(1);
+        expect(triggers.size).toBe(1);
         await expect(host.invokeAction(SEO_ACTION_IDS.siteSave, { ...input, syncGscDaily: false }, {
             ...placement, services: { growthPlacement: { ...services.growthPlacement, async read() {
                 return { revision: 2, placement: { kind: 'moving' as const, from: { kind: 'cloud' as const },
                     to: { kind: 'machine' as const, machineId: 'history' }, imported: false } };
+            }, async move(_siteId, revision, destination) {
+                expect({ revision, destination }).toEqual({ revision: 2, destination: { kind: 'cloud' } });
+                return { ok: true, revision: 3, placement: { kind: 'cloud' } };
             } } } as PluginTestServicesFixture,
-        })).rejects.toMatchObject({ code: 'placement_conflict' });
-        expect([...triggers]).toEqual(before);
+        })).resolves.toMatchObject({ site: { workflowTriggers: {} } });
+        expect(triggers.size).toBe(0);
     });
 
     it('refuses daily enrolment when the Home placement service is unavailable', async () => {

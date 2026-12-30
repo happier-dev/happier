@@ -8,9 +8,11 @@ import {
 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import { renderScreen as renderTestScreen } from '@/dev/testkit';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from '@/components/ui/forms/largeTextInputPolicy';
+import type { NativeHardwareKeyboardEvent } from './subscribeToIosHardwareShiftEnter';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 
 
@@ -57,6 +59,10 @@ const hardwareShiftEnterState = vi.hoisted(() => ({
     listener: null as null | (() => void),
     remove: vi.fn(),
 }));
+
+let physicalKeyboardConnected = false;
+const keyboardPresenceListeners = new Set<() => void>();
+let uninstallHardwareKeyboardModule: () => void;
 
 type CommandMenuMockProps = {
     open?: boolean;
@@ -225,7 +231,8 @@ vi.mock('@/components/autocomplete/applySuggestion', () => ({
     applySuggestion: (text: string) => ({ text, cursorPosition: text.length }),
 }));
 
-vi.mock('@/components/ui/popover', () => ({
+vi.mock('@/components/ui/popover', async () => ({
+    ...(await import('@/components/ui/popover/OverlayPortal')),
     Popover: () => null,
     PopoverScope: ({ children }: any) => React.createElement(React.Fragment, null, children),
     MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS: { web: { target: 'body' }, native: true },
@@ -257,15 +264,6 @@ vi.mock('@/components/ui/scroll/ScrollEdgeIndicators', () => ({
 vi.mock('@/components/sessions/sourceControl/status', () => ({
     SourceControlStatusBadge: () => null,
     useHasMeaningfulScmStatus: () => false,
-}));
-
-vi.mock('./subscribeToIosHardwareShiftEnter', () => ({
-    subscribeToIosHardwareShiftEnter: (listener: () => void) => {
-        hardwareShiftEnterState.listener = listener;
-        return {
-            remove: hardwareShiftEnterState.remove,
-        };
-    },
 }));
 
 const { AgentInput } = await import('./AgentInput');
@@ -306,7 +304,25 @@ describe('AgentInput (enter to send on native)', () => {
         await screen.unmount();
     });
 
+    beforeEach(() => {
+        uninstallHardwareKeyboardModule = installOptionalNativeModuleForTests('HappierHardwareKeyboardShortcuts', {
+            setShiftEnterEnabled() {},
+            hasPhysicalKeyboard: () => physicalKeyboardConnected,
+            addListener(event: 'shiftEnter' | 'hardwareKeyboardPresenceChanged', listener: () => void) {
+                if (event === 'shiftEnter') {
+                    hardwareShiftEnterState.listener = listener;
+                    return { remove: hardwareShiftEnterState.remove };
+                }
+                keyboardPresenceListeners.add(listener);
+                return { remove: () => keyboardPresenceListeners.delete(listener) };
+            },
+        });
+    });
+
     afterEach(() => {
+        uninstallHardwareKeyboardModule();
+        keyboardPresenceListeners.clear();
+        physicalKeyboardConnected = false;
         settingState.webEnterToSend = true;
         settingState.nativeEnterToSend = false;
         hardwareShiftEnterState.listener = null;
@@ -316,6 +332,59 @@ describe('AgentInput (enter to send on native)', () => {
         mocks.lastSuggestionQuery = undefined;
         commandMenuState.lastProps = null;
         vi.clearAllMocks();
+    });
+
+    it('follows Android keyboard connections after Send until the person pins a focus preference', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previousPreference = storage.getState().localSettings.composerKeepFocusAfterSend;
+        nativeDisplay.os = 'android';
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1" value="draft" placeholder="p"
+            onChangeText={mocks.onChangeText} onSend={mocks.onSend}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+        />);
+        try {
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(1);
+            expect(mocks.inputFocus).not.toHaveBeenCalled();
+
+            await act(async () => {
+                physicalKeyboardConnected = true;
+                for (const listener of keyboardPresenceListeners) listener();
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(1);
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                physicalKeyboardConnected = false;
+                for (const listener of keyboardPresenceListeners) listener();
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(2);
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                storage.getState().applyLocalSettings({ composerKeepFocusAfterSend: true }, { persist: false });
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(2);
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(2);
+
+            await act(async () => {
+                physicalKeyboardConnected = true;
+                for (const listener of keyboardPresenceListeners) listener();
+                storage.getState().applyLocalSettings({ composerKeepFocusAfterSend: false }, { persist: false });
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(3);
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(2);
+            expect(mocks.onSend).toHaveBeenCalledTimes(5);
+        } finally {
+            await screen.unmount();
+            storage.getState().applyLocalSettings({ composerKeepFocusAfterSend: previousPreference }, { persist: false });
+            nativeDisplay.os = 'ios';
+        }
     });
 
     describe('full-screen Android phone in landscape', () => {
@@ -541,6 +610,142 @@ describe('AgentInput (enter to send on native)', () => {
                 expect.objectContaining({ id: 'prompt-picker', label: 'agentInput.promptPicker.menu' }),
             ],
         }));
+    });
+
+    describe('physical typing before the composer has focus', () => {
+        let stop: () => void;
+        const listeners = new Set<(event: NativeHardwareKeyboardEvent) => void>();
+
+        const deliver = (overrides: Partial<NativeHardwareKeyboardEvent> = {}) => {
+            const event: NativeHardwareKeyboardEvent = {
+                key: 'h', code: 'KeyH', characters: 'H', repeat: false,
+                target: nativeDisplay.os === 'android' ? 'activityPrintable' : 'appDelegate',
+                isEditableTarget: false,
+                modifiers: { shift: true, ctrl: false, meta: false, alt: false },
+                ...overrides,
+            };
+            for (const listener of listeners) listener(event);
+        };
+
+        beforeEach(() => {
+            stop = installOptionalNativeModuleForTests('HappierHardwareKeyboardShortcuts', {
+                hasPhysicalKeyboard: () => true,
+                setHardwareKeyEventsEnabled() {},
+                addListener(event: string, listener: (event: NativeHardwareKeyboardEvent) => void) {
+                    if (event === 'hardwareKey') listeners.add(listener);
+                    return { remove: () => listeners.delete(listener) };
+                },
+            });
+        });
+
+        afterEach(() => {
+            stop();
+            listeners.clear();
+            nativeDisplay.os = 'ios';
+        });
+
+        it.each(['android', 'ios'] as const)('types the first physical key and the next queued key at the native caret on %s', async (os) => {
+            nativeDisplay.os = os;
+            const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+            const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+                <AgentInput sessionId="session-1" value="draft" placeholder="p"
+                    onChangeText={mocks.onChangeText} autocompleteKinds={[]} autocompleteSuggestions={async () => []} />
+            </KeyboardShortcutProvider>);
+            try {
+                expect(listeners.size).toBe(1);
+                const input = findNativeTextInput(screen);
+                await act(async () => {
+                    input.props.onComposerSelection?.({ nativeEvent: { selection: { start: 2, end: 2 } } });
+                });
+                await act(async () => {
+                    deliver();
+                    deliver({ key: 'i', code: 'KeyI', characters: 'i', modifiers: { shift: false, ctrl: false, meta: false, alt: false } });
+                    // A key already delivered to the native editor must not be inserted again.
+                    deliver({ isEditableTarget: true, target: 'reactNativeTextInput' });
+                });
+                expect(mocks.onChangeText.mock.calls).toEqual([['drHaft'], ['drHiaft']]);
+                expect(mocks.inputFocus).toHaveBeenCalled();
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('leaves Space, legacy placeholders, and an open dialog alone while preserving the registered shortcut', async () => {
+            nativeDisplay.os = 'android';
+            const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+            const { BaseModal } = await import('@/modal/components/BaseModal');
+            const shortcut = vi.fn();
+            const render = (dialogOpen: boolean) => (
+                <KeyboardShortcutProvider handlers={{ 'commandPalette.open': shortcut }}>
+                    <AgentInput sessionId="session-1" value="draft" placeholder="p"
+                        onChangeText={mocks.onChangeText} autocompleteKinds={[]} autocompleteSuggestions={async () => []} />
+                    <BaseModal visible={dialogOpen} motion="none">{null}</BaseModal>
+                </KeyboardShortcutProvider>
+            );
+            const screen = await renderScreen(render(false));
+            try {
+                await act(async () => {
+                    deliver({ key: ' ', code: 'Space', characters: ' ', modifiers: { shift: false, ctrl: false, meta: false, alt: false } });
+                    deliver({ key: 'k', code: 'KeyK', characters: 'k', target: 'activity' });
+                    deliver({ key: 'k', code: 'KeyK', characters: 'k', modifiers: { shift: false, ctrl: true, meta: false, alt: false } });
+                });
+                expect(shortcut).toHaveBeenCalledTimes(1);
+                expect(mocks.onChangeText).not.toHaveBeenCalled();
+                expect(mocks.inputFocus).not.toHaveBeenCalled();
+
+                await screen.update(render(true));
+                await act(async () => { deliver(); });
+                expect(mocks.onChangeText).not.toHaveBeenCalled();
+                expect(mocks.inputFocus).not.toHaveBeenCalled();
+
+                await screen.update(render(false));
+                await act(async () => { deliver(); });
+                expect(mocks.onChangeText).toHaveBeenCalledExactlyOnceWith('draftH');
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('leaves an absent or read-only composer alone and respects turning off type-to-focus', async () => {
+            nativeDisplay.os = 'android';
+            const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const before = storage.getState().localSettings.composerTypeToFocusEnabled;
+            const render = (composer: 'absent' | 'readonly' | 'editable') => (
+                <KeyboardShortcutProvider handlers={{ 'commandPalette.open': () => {} }}>
+                    {composer !== 'absent' && <AgentInput sessionId="session-1" value="draft" placeholder="p"
+                        onChangeText={composer === 'editable' ? mocks.onChangeText : undefined}
+                        autocompleteKinds={[]} autocompleteSuggestions={async () => []} />}
+                </KeyboardShortcutProvider>
+            );
+            const screen = await renderScreen(render('absent'));
+            try {
+                expect(listeners.size).toBe(1);
+                await act(async () => { deliver(); });
+                await screen.update(render('readonly'));
+                await act(async () => { deliver(); });
+                expect(mocks.inputFocus).not.toHaveBeenCalled();
+
+                await act(async () => {
+                    storage.getState().applyLocalSettings({ composerTypeToFocusEnabled: false }, { persist: false });
+                });
+                await screen.update(render('editable'));
+                await act(async () => { deliver(); });
+                expect(mocks.onChangeText).not.toHaveBeenCalled();
+                expect(mocks.inputFocus).not.toHaveBeenCalled();
+
+                await act(async () => {
+                    storage.getState().applyLocalSettings({ composerTypeToFocusEnabled: true }, { persist: false });
+                });
+                await act(async () => { deliver(); });
+                expect(mocks.onChangeText).toHaveBeenCalledExactlyOnceWith('draftH');
+            } finally {
+                await screen.unmount();
+                await act(async () => {
+                    storage.getState().applyLocalSettings({ composerTypeToFocusEnabled: before }, { persist: false });
+                });
+            }
+        });
     });
 
     it('reports real input focus changes and exposes the incumbent focus request without changing native input behavior', async () => {

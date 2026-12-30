@@ -1,16 +1,17 @@
 import {
     PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
-    ProjectTrustInventoryResponseV1Schema,
-    ProjectTrustListResponseV1Schema, ProjectTrustMutationRequestV1Schema, ProjectTrustMutationResponseV1Schema, ProjectWorkflowTrustMutationRequestV1Schema,
+    ProjectTrustInventoryResponseV1Schema, ProjectTrustStorageUnavailableV1Schema,
+    projectTrustRowsForRevocationV1, ProjectTrustMutationRequestV1Schema, ProjectTrustMutationResponseV1Schema, ProjectWorkflowTrustMutationRequestV1Schema,
     ProjectTrustRowReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
     StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema, assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1,
     type ProjectTrustContentV1, type ProjectTrustRowContentV1, type ProjectTrustMutationResponseV1, type ProjectTrustRowMutationRequestV1, type ProjectTrustValueV1,
-    type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
+    replaceProjectWorkflowTrustDigestsV1, type ProjectTrustRevocationInputV1, type ProjectTrustRevocationListRowV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext,
     type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
@@ -19,7 +20,6 @@ import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountSto
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 
 const StoredReadSchema = createStoredReadSchema(ProjectTrustRowReadResponseV1Schema);
-const StoredListSchema = createStoredReadSchema(ProjectTrustListResponseV1Schema);
 const StoredInventorySchema = createStoredReadSchema(ProjectTrustInventoryResponseV1Schema);
 export type OpenedProjectTrustRead =
     | Readonly<{ status: 'present'; revision: number; value: ProjectTrustValueV1 }>
@@ -32,8 +32,7 @@ export type OpenedProjectTrustInventoryRow = OpenedProjectTrustRow | Readonly<{
     revision: number;
     value: ProjectWorkflowTrustValueV1;
 }>;
-export type SavedWorkflowFiles = Readonly<{ project: QualifiedProjectTrustProjectV1; expectedRevision: number | 'absent';
-    digestsByPath: Readonly<Record<string, string>> }>;
+export type SavedWorkflowFiles = Readonly<ProjectWorkflowTrustValueV1 & { expectedRevision: number | 'absent' }>;
 export type RememberReviewedProjectEffect = Readonly<ProjectTrustValueV1 & {
     currentEffectDigest: string; expectedRevision: number | 'absent';
 }>;
@@ -100,25 +99,26 @@ async function readResponse(request: TrustRequest, path: string, body: unknown, 
     }
 }
 
-/** Ordinary Project setup callers receive only setup consent. */
+/** Approved Projects available for withdrawal. */
 export async function fetchProjectTrustInventory(params: Readonly<{
     material: AccountScopedContentCryptoMaterial | null; mode: 'plain' | 'e2ee'; request: TrustRequest;
     project?: QualifiedProjectTrustProjectV1; assertCurrent?: () => void; signal?: AbortSignal;
     readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
-}>): Promise<readonly OpenedProjectTrustRow[]> {
+}>): Promise<readonly ProjectTrustRevocationListRowV1[]> {
     const project = params.project === undefined ? undefined : QualifiedProjectTrustProjectV1Schema.parse(params.project);
     params.assertCurrent?.();
-    const response = await readResponse(params.request, `${PROJECT_TRUST_ROUTE_V1}/list`, project ? { project } : {}, params.signal, params.assertCurrent);
+    const response = await readResponse(params.request, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, project ? { project } : {}, params.signal, params.assertCurrent);
     params.assertCurrent?.();
     const raw = await responseJson(response); params.assertCurrent?.();
-    const parsed = StoredListSchema.safeParse(raw);
+    const parsed = StoredInventorySchema.safeParse(raw);
     if (!parsed.success) return failure('project_trust_storage_unavailable');
     const history = createAccountScopedBlobHistoryReader(params.readPredecessorHistory);
     try {
-        const rows = await Promise.all(parsed.data.rows.flatMap(row => {
+        const rows = await Promise.all(projectTrustRowsForRevocationV1(parsed.data.rows).map(async row => {
             if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return failure('project_trust_identity_mismatch');
-            return row.content === null ? [] : [openContent(row.project, row.content, params.mode, params.material, history.open)
-                .then(value => ({ project: row.project, revision: row.revision, value }))];
+            const { project: qualifiedProject, revision } = row;
+            if ('purpose' in row) return { project: qualifiedProject, revision, purpose: row.purpose };
+            return { project: qualifiedProject, revision, value: await openContent(qualifiedProject, row.content, params.mode, params.material, history.open) };
         }));
         params.assertCurrent?.();
         return rows;
@@ -134,6 +134,9 @@ export async function fetchProjectTrustMigrationInventory(params: Readonly<{
 }>): Promise<readonly OpenedProjectTrustInventoryRow[]> {
     const { material } = params;
     const response = await readResponse(params.request, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, {});
+    if (!response.ok) throw await homeDomainReadResponseError(
+        response, 'Project Trust migration census is unavailable', ProjectTrustStorageUnavailableV1Schema,
+    );
     const parsed = StoredInventorySchema.safeParse(await responseJson(response));
     if (!parsed.success) return failure('project_trust_storage_unavailable');
     const history = createAccountScopedBlobHistoryReader(params.readPredecessorHistory);
@@ -222,13 +225,15 @@ export function createProjectTrustClientForAccount(account: Account) {
         async readWorkflowFiles(project: QualifiedProjectTrustProjectV1, signal?: AbortSignal): Promise<SavedWorkflowFiles> {
             const row = await readRow(project, { purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 },
                 value => StoredProjectWorkflowTrustValueV1Schema.safeParse(value), signal);
-            return { project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, digestsByPath: row.status === 'present' ? row.value.digestsByPath : {} };
+            return row.status === 'present' ? { ...row.value, expectedRevision: row.revision }
+                : { project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, digestsByPath: {} };
         },
-        async rememberWorkflowFiles({ project, expectedRevision, digestsByPath }: SavedWorkflowFiles, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1> {
+        async rememberWorkflowFiles(saved: SavedWorkflowFiles, nextDigestsByPath: Record<string, string>, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1> {
+            const { project, expectedRevision } = saved;
             return mutate(ProjectWorkflowTrustMutationRequestV1Schema.parse({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, project, expectedRevision,
-                content: await sealValue({ project, digestsByPath }, signal) }), signal);
+                content: await sealValue(replaceProjectWorkflowTrustDigestsV1(saved, nextDigestsByPath), signal) }), signal);
         },
-        async list(project?: QualifiedProjectTrustProjectV1, signal?: AbortSignal): Promise<readonly OpenedProjectTrustRow[]> {
+        async list(project?: QualifiedProjectTrustProjectV1, signal?: AbortSignal): Promise<readonly ProjectTrustRevocationListRowV1[]> {
             const context = await modeContext('identity', signal);
             const rows = await fetchProjectTrustInventory({ ...context,
                 request: (path, init) => account.request(path, init, { retry: 'none' }), project, signal, assertCurrent: account.assertCurrent });
@@ -241,11 +246,14 @@ export function createProjectTrustClientForAccount(account: Account) {
             return mutate(ProjectTrustMutationRequestV1Schema.parse({ project: value.project, expectedRevision: decision.expectedRevision,
                 content: await sealValue(value, signal) }), signal);
         },
-        async revoke(input: Readonly<{ project: QualifiedProjectTrustProjectV1; expectedRevision: number; expectedEffectDigest: string }>, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1 | Readonly<{ status: 'notFound' }>> {
+        async revoke(input: ProjectTrustRevocationInputV1, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1> {
             const row = await read(input.project, signal);
-            if (row.status !== 'present') return { status: 'notFound' };
-            if (row.revision !== input.expectedRevision || row.value.reviewedEffectDigest !== input.expectedEffectDigest) return { status: 'conflict', revision: row.revision };
-            return mutate(ProjectTrustMutationRequestV1Schema.parse({ project: row.value.project, expectedRevision: row.revision, content: null }), signal);
+            if (row.status === 'present' && (row.revision !== input.expectedRevision || row.value.reviewedEffectDigest !== input.expectedEffectDigest)) {
+                return { status: 'conflict', revision: row.revision };
+            }
+            return mutate(ProjectTrustMutationRequestV1Schema.parse({
+                project: input.project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, content: null,
+            }), signal);
         },
     };
 }

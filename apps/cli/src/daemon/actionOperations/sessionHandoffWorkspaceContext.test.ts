@@ -60,7 +60,7 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
     const { child, facts } = enrolledBindChild();
     const input = { serverId: 'server-1', action: { kind: 'linked_workspace' as const },
       workspaceRefs: [...refs, child], relationships: [{ ...relationship, mode: 'keep_both_in_sync' as const }], childMachines: [facts],
-      sourceMachineId: child.machineId, sourceRootPath: child.rootPath, targetMachineId: 'target-machine', targetRootPath: '/target' };
+      sourceMachineId: child.machineId, sourceSessionPath: child.rootPath, targetMachineId: 'target-machine', targetRootPath: '/target' };
     expect(() => resolveSessionHandoffWorkspaceContext(input))
       .toThrowError(expect.objectContaining({ code: 'relationship_target_mismatch' }));
     expect(resolveSessionHandoffWorkspaceContext({ ...input, relationships: [{ ...relationship, relationshipId: 'child-link',
@@ -75,7 +75,7 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
       workspaceRefs: [...refs.map((ref) => ({ ...ref, serverId: 'server-2' })), ...refs],
       relationships: [relationship],
       sourceMachineId: 'source-machine',
-      sourceRootPath: '/source',
+      sourceSessionPath: '/source',
       targetMachineId: 'target-machine',
       targetRootPath: '/target',
     })).toMatchObject({ sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'target-ref' });
@@ -89,7 +89,7 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
         controller: { machineId: 'source-machine', installationId: 'installation-1' }, rootPath: '/guest', createdAtMs: 1 }, ...refs],
       relationships: [relationship],
       sourceMachineId: 'source-machine',
-      sourceRootPath: '/source',
+      sourceSessionPath: '/source',
       targetMachineId: 'target-machine',
     })).toMatchObject({ targetWorkspaceRefId: 'target-ref', targetRootPath: '/target' });
   });
@@ -101,12 +101,13 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
       workspaceRefs: refs,
       relationships: [relationship],
       sourceMachineId: 'source-machine',
-      sourceRootPath: '/source',
+      sourceSessionPath: '/source',
       targetMachineId: 'target-machine',
     })).toEqual({
       sourceWorkspaceRefId: 'source-ref',
       targetWorkspaceRefId: 'target-ref',
       sourceRootPath: '/source',
+      sessionRelativeCwd: '',
       targetRootPath: '/target',
       controllerMachineId: 'source-machine',
       contentSelection: 'all_files',
@@ -120,9 +121,21 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
       workspaceRefs: refs,
       relationships: [relationship],
       sourceMachineId: 'source-machine',
-      sourceRootPath: '/source',
+      sourceSessionPath: '/source',
       targetMachineId: 'target-machine',
       targetRootPath: '/somewhere-else',
+    })).toThrowError(expect.objectContaining({ code: 'relationship_target_mismatch' }));
+  });
+
+  it('refuses to suggest a linked target whose machine/root scope would be ambiguous on submission', () => {
+    expect(() => resolveSessionHandoffWorkspaceContext({
+      serverId: 'server-1',
+      action: { kind: 'relationship', relationshipId: 'relationship-1', flushBeforeCommit: true },
+      workspaceRefs: [...refs, { ...refs[1]!, id: 'duplicate-target' }],
+      relationships: [relationship],
+      sourceMachineId: 'source-machine',
+      sourceSessionPath: '/source/inner/task',
+      targetMachineId: 'target-machine',
     })).toThrowError(expect.objectContaining({ code: 'relationship_target_mismatch' }));
   });
 
@@ -133,7 +146,7 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
       workspaceRefs: [...refs, { ...refs[0]!, id: 'duplicate-source' }],
       relationships: [relationship],
       sourceMachineId: 'source-machine',
-      sourceRootPath: '/source',
+      sourceSessionPath: '/source',
       targetMachineId: 'target-machine',
     })).toThrowError(expect.objectContaining({ code: 'relationship_source_mismatch' }));
   });
@@ -160,7 +173,7 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
       workspaceRefs: refs,
       relationships: [sourceHub, hubTarget],
       sourceMachineId: 'source-machine',
-      sourceRootPath: '/source',
+      sourceSessionPath: '/source',
       targetMachineId: 'target-machine',
       targetRootPath: '/target',
     })).toMatchObject({

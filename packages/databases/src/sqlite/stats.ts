@@ -1,7 +1,7 @@
 import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsBoolean, statsOptional, statsCounter, statsSize, statsRelation, statsJsonArray } from '../stats.js';
-import { quoteSqliteIdentifier } from './identifiers.js';
+import { quoteSqliteIdentifier, SQLITE_INTERNAL_OBJECT_NAME_GLOB } from './identifiers.js';
 export type SqliteStatsCompilationV1 = Readonly<{ dbstat?: boolean }>;
 export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilities: SqliteStatsCompilationV1 = {}): DatabaseStatsSqlPlanV1 {
     if (operation.group==='statements'||operation.group==='activity'||operation.group==='indexAdvice') return {status:'unavailable',reason:'unsupported_group'};
@@ -33,7 +33,7 @@ export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilitie
         const order=capabilities.dbstat?'COALESCE(s.bytes,0) DESC,t.name':'t.name';
         const pagination=page();
         return statsSqlPlan('sqlite',operation,{sql:`${sized}SELECT t.name AS key,${bind(schema)} AS schema_name,t.name AS relation_name${sizes}
-            FROM ${qualified}.sqlite_schema t ${join} WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where}
+            FROM ${qualified}.sqlite_schema t ${join} WHERE t.type='table' AND t.name NOT GLOB '${SQLITE_INTERNAL_OBJECT_NAME_GLOB}' AND ${where}
             ORDER BY ${order}${pagination}`,parameters},rows=>rows.map(row=>({relation:statsRelation(row),
             ...(row.size_bytes===undefined?{}:{size:statsSize(row,'page_allocation')})})),capabilities.dbstat?[]:['dbstat_unavailable']);
     }
@@ -45,7 +45,7 @@ export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilitie
         ${capabilities.dbstat?`,CAST((SELECT COALESCE(SUM(pgsize),0) FROM ${qualified}.dbstat WHERE name=r.index_name) AS TEXT) AS size_bytes`:''}
         FROM (SELECT t.name AS relation_name,il.name AS index_name,il.\`unique\` AS is_unique,il.origin
             FROM ${qualified}.sqlite_schema t JOIN pragma_index_list(t.name,${bind(schema)}) il
-            WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where}
+            WHERE t.type='table' AND t.name NOT GLOB '${SQLITE_INTERNAL_OBJECT_NAME_GLOB}' AND ${where}
             ORDER BY t.name,il.name${pagination}) r ORDER BY r.relation_name,r.index_name`,parameters},rows=>rows.map(row=>({
         relation:statsRelation(row),name:statsText(row,'index_name'),columns:statsJsonArray(row.columns_json),
         unique:statsBoolean(row,'is_unique'),primary:statsBoolean(row,'is_primary'),constraint:statsBoolean(row,'is_constraint'),

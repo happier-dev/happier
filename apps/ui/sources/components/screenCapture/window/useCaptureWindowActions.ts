@@ -5,6 +5,7 @@ import {
     executeDesktopWindowActionWithResult,
     type DesktopWindowActionResult,
 } from '@/utils/platform/desktopWindowActionBridge';
+import { readCaptureDeliveryDetails } from './captureDeliveryOutcome';
 
 type Delivery = ReturnType<typeof ScreenCaptureDeliveryInputSchema.parse>;
 type NewSession = Readonly<{ captureRef: string; note?: string }>;
@@ -19,7 +20,10 @@ export type CaptureWindowActionState =
 
 /** Thin window-side controls: no Sync, attachment store or draft writer is loaded here. */
 export function useCaptureWindowActions(signal?: AbortSignal) {
-    const [state, setState] = React.useState<CaptureWindowActionState>({ status: 'idle' });
+    // A result belongs to the presentation that asked for it; a reopened window starts with working controls.
+    const [settled, setSettled] = React.useState<Readonly<{ signal?: AbortSignal; state: CaptureWindowActionState }> | null>(null);
+    const state: CaptureWindowActionState = settled && settled.signal === signal ? settled.state : { status: 'idle' };
+    const setState = (next: CaptureWindowActionState) => setSettled({ signal, state: next });
     const failedOperation = React.useRef<FailedOperation | null>(null);
     const run = async (
         action: DeliveryOperation,
@@ -32,11 +36,8 @@ export function useCaptureWindowActions(signal?: AbortSignal) {
             ...(retry ? { intent: 'retry' as const } : {}),
         }, { signal }));
         if (signal?.aborted) return result;
-        const details = result.details;
-        const staged = Boolean(details && typeof details === 'object' && 'captureStaged' in details && details.captureStaged === true);
-        const delivered = details && typeof details === 'object' && 'delivered' in details ? details.delivered : null;
-        const alreadyApplied = delivered !== null && typeof delivered === 'object';
-        failedOperation.current = action !== 'discard' && !result.ok && !alreadyApplied ? { action, input, staged } : null;
+        const { staged, delivered } = readCaptureDeliveryDetails(result.details);
+        failedOperation.current = action !== 'discard' && !result.ok && !delivered ? { action, input, staged } : null;
         setState({ status: 'settled', result });
         return result;
     };

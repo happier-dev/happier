@@ -33,6 +33,7 @@ import type {
 } from '@/agents/backendCatalog/mergedProjectionTypes';
 import { clearMachineAdministrationTargetPreferenceFixture, machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resetAccountSettingsRawSnapshotsForTests } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -303,6 +304,7 @@ await vi.hoisted(async () => {
         }).module,
     });
 });
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 // The unified search owner consumes real store hooks; partial store mocks can
 // deadlock their dependency cycle and cannot characterize the content boundary.
 vi.unmock('@/sync/domains/state/storage');
@@ -490,6 +492,22 @@ function findDropdownMenuByTriggerTestId(
 describe('ExternalSessionsBrowseScreen', () => {
     let home: Awaited<ReturnType<typeof serveExternalSessionBrowseHome>>;
     let disconnectHome: (() => Promise<void>) | undefined;
+
+    async function publishSettings(version: number) {
+        const update = UpdateContainerSchema.parse({
+            id: `browse-settings-${version}`, seq: version, createdAt: version,
+            body: {
+                t: 'update-account', id: 'browse-account',
+                settingsV2: { content: { t: 'plain', v: accountSettingsState.current }, version },
+            },
+        });
+        await act(async () => {
+            for (const boundary of socketBoundaries()) {
+                if (boundary.serverUrl === home.homes.focused!.serverUrl) boundary.trigger('update', update);
+            }
+        });
+        await vi.waitFor(() => expect(fixtureStorage.getState().settingsVersion).toBe(version));
+    }
     beforeEach(async () => {
         vi.useRealTimers();
         accountSettingsState.current = { ...settingsMock, experiments: true, featureToggles: { 'memory.search': true } };
@@ -774,21 +792,6 @@ describe('ExternalSessionsBrowseScreen', () => {
         }) });
         await act(async () => { fixtureStorage.getState().applySettings(fixtureStorage.getState().settings, 7); });
         if (placement !== 'settings-action-policy') expect(commits).toBe(before);
-        const publishSettings = async () => {
-            const update = UpdateContainerSchema.parse({
-                id: `browse-settings-${settingsReadVersion}`, seq: settingsReadVersion, createdAt: settingsReadVersion,
-                body: { t: 'update-account', id: 'browse-account',
-                    settingsV2: { content: { t: 'plain', v: accountSettingsState.current }, version: settingsReadVersion },
-                    encryptionCurrentness: { mode: 'plain', version: settingsReadVersion, settingsVersion: settingsReadVersion,
-                        updatedAt: settingsReadVersion, signingKeyFingerprint: null, contentKeyFingerprint: null } },
-            });
-            await act(async () => {
-                for (const boundary of socketBoundaries()) {
-                    if (boundary.serverUrl === home.homes.focused!.serverUrl) boundary.trigger('update', update);
-                }
-            });
-            await vi.waitFor(() => expect(fixtureStorage.getState().settingsVersion).toBe(settingsReadVersion));
-        };
         if (placement === 'settings-action-policy') {
             settingsReadVersion = 8;
             await act(async () => {
@@ -797,7 +800,7 @@ describe('ExternalSessionsBrowseScreen', () => {
                 };
 
             });
-            await publishSettings();
+            await publishSettings(settingsReadVersion);
             expect(fixtureStorage.getState().settings.actionsSettingsV1.actions['settings.set']?.disabledSurfaces).toContain('ui');
             await act(async () => { await select('auto-link'); });
             expect(settingsPostSpy).not.toHaveBeenCalled();
@@ -810,7 +813,7 @@ describe('ExternalSessionsBrowseScreen', () => {
             };
 
         });
-        await publishSettings();
+        await publishSettings(settingsReadVersion);
         await act(async () => { await select('auto-link'); });
         await vi.waitFor(() => expect(settingsPostSpy).toHaveBeenCalledTimes(1));
         expect(settingsPostSpy.mock.calls[0]?.[0]).toMatchObject({ expectedVersion: 9 });
@@ -1026,20 +1029,7 @@ describe('ExternalSessionsBrowseScreen', () => {
             accountSettingsState.current = { ...accountSettingsState.current,
                 actionsSettingsV1: { v: 1, actions: { 'sessions.external.candidate.delete': { disabledSurfaces: ['ui'] } } },
             };
-            const update = UpdateContainerSchema.parse({
-                id: 'browse-delete-policy', seq: 2, createdAt: 2,
-                body: { t: 'update-account', id: 'browse-account',
-                    settingsV2: { content: { t: 'plain', v: accountSettingsState.current }, version: 2 },
-                    encryptionCurrentness: { mode: 'plain', version: 2, settingsVersion: 2,
-                        updatedAt: 2, signingKeyFingerprint: null, contentKeyFingerprint: null } },
-            });
-            await act(async () => {
-                for (const boundary of socketBoundaries()) {
-                    if (boundary.serverUrl === home.homes.focused!.serverUrl) boundary.trigger('update', update);
-                }
-            });
-            const { getStorage } = await import('@/sync/domains/state/storageStore');
-            await vi.waitFor(() => expect(getStorage().getState().settingsVersion).toBe(2));
+            await publishSettings(2);
             const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
             const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
             await waitForHomeGovernance(async () => {
@@ -1416,6 +1406,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         await disconnectHome?.();
         disconnectHome = undefined;
         await home.dispose();
+        resetAccountSettingsRawSnapshotsForTests();
     });
 
     it('loads candidates for the persisted Administration target and default provider', async () => {
@@ -1770,6 +1761,25 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(text).not.toContain('Machine RPC timed out');
     });
 
+    it('shows the existing unhealthy-service message for an attached OpenCode history refusal', async () => {
+        candidatesListSpy.mockResolvedValue({
+            ok: false,
+            errorCode: 'agent_error',
+            error: 'opencode_managed_server_unhealthy',
+            retryable: true,
+        });
+        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+        const screen = await renderScreen(<ExternalSessionsBrowseScreen
+            lockScope={{ serverId: serverA, machineId: 'machine-1', providerId: 'opencode',
+                source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' } }}
+        />);
+
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain('projects.deployments.overviewStatus.serviceUnhealthy');
+        });
+    });
+
     it('maps typed candidate-list failures without rendering daemon-owned messages', async () => {
         candidatesListSpy.mockResolvedValue({
             ok: false,
@@ -1953,7 +1963,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(findVisibleRowText(candidateItem, 'Augmented app-server result')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-fast-only-session-8')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-augmented-only-session-7')).toBeTruthy();
-        expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeNull();
+        expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeTruthy();
     });
 
     it('makes retained rows offline-aware instead of leaving them falsely actionable', async () => {
@@ -2351,6 +2361,50 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
         expect(linkEnsureSpy).not.toHaveBeenCalled();
         expect(routerPushSpy).not.toHaveBeenCalled();
+    });
+
+    it('closes the fullscreen Resume Browse picker from its phone header', async () => {
+        const { Dimensions, Text, TextInput, View } = await import('react-native');
+        const { ModalProvider, useVisibleModalKind } = await import('@/modal/ModalProvider');
+        const { Modal } = await import('@/modal/ModalManager');
+        const modalBoundary = await import('@/modal');
+        const { openExternalSessionsResumeIdPickerModal } = await import('./openExternalSessionsResumeIdPickerModal');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const resolved = vi.fn();
+        function Draft() {
+            const modalKind = useVisibleModalKind();
+            const [resumeId, setResumeId] = React.useState('');
+            return <View>
+                <Text>{modalKind === null ? 'Draft available' : 'Draft covered'}</Text>
+                <TextInput testID="draft-resume-id" value={resumeId} onChangeText={setResumeId} />
+            </View>;
+        }
+
+        try {
+            const screen = await renderScreen(<ModalProvider><Draft /></ModalProvider>);
+            await act(async () => screen.changeTextByTestId('draft-resume-id', 'existing-resume-id'));
+            vi.mocked(modalBoundary.Modal.show).mockImplementationOnce(Modal.show);
+            await act(async () => {
+                void openExternalSessionsResumeIdPickerModal({
+                    lockScope: {
+                        machineId: 'machine-1',
+                        serverId: home.homes.focused!.id,
+                        providerId: 'codex',
+                        source: { kind: 'codexHome', home: 'user' },
+                    },
+                }).then(resolved);
+            });
+
+            expect(screen.getTextContent()).toContain('Draft covered');
+            const close = screen.findByTestId('external-sessions-browse-close');
+            expect(close).not.toBeNull();
+            await screen.pressByTestIdAsync('external-sessions-browse-close');
+            expect(resolved).toHaveBeenCalledExactlyOnceWith(null);
+            expect(screen.getTextContent()).toContain('Draft available');
+            expect(screen.findByTestId('draft-resume-id')?.props.value).toBe('existing-resume-id');
+        } finally {
+            dimensions.mockRestore();
+        }
     });
 
     it('fences a stale-scope candidate press before it picks a remote session id', async () => {

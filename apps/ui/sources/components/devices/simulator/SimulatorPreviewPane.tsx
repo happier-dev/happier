@@ -2,11 +2,13 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
-import { containRect, useFirstFrameSize } from '@/components/browser/adapters/BrowserStreamedTarget';
+import { containRect } from '@/components/browser/adapters/BrowserStreamedTarget';
+import type { BrowserShellRecordingState } from '@/components/browser/BrowserShell';
+import { useDisplayedFrameSize } from '@/components/stream/LiveStreamPlayer';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -32,7 +34,7 @@ function useSimulatorPictureBox(viewModel: SimulatorPreviewViewModel) {
     const simulatorId = viewModel.selectedSimulatorId;
     const [stage, setStage] = React.useState<Size | null>(null);
     const [decoded, setDecoded] = React.useState<Readonly<{ simulatorId: string | null; size: Size }> | null>(null);
-    const imageSize = useFirstFrameSize(viewModel.stream.lastFrameUrl, viewModel.stream.phase);
+    const { frameSize: imageSize, onImageSize } = useDisplayedFrameSize();
     const onStageLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
         setStage((current) => (current?.width === width && current.height === height ? current : { width, height }));
@@ -44,7 +46,7 @@ function useSimulatorPictureBox(viewModel: SimulatorPreviewViewModel) {
         const { x, y, width, height } = containRect(stage, picture);
         return { position: 'absolute' as const, left: x, top: y, width, height };
     }, [picture, stage]);
-    return { style, onStageLayout, onPictureSize };
+    return { style, onStageLayout, onPictureSize, onImageSize };
 }
 
 /**
@@ -59,10 +61,23 @@ export function SimulatorPreviewPane(props: Readonly<{
     /** The Session this viewer belongs to: where a screenshot lands. */
     sessionId?: string;
     recording?: React.ComponentProps<typeof SimulatorToolbar>['recording'];
+    recordingView?: Readonly<{
+        browserSessionId: string;
+        viewId: string;
+        onViewAttached: BrowserShellRecordingState['onViewAttached'];
+    }>;
     testID: string;
 }>): React.ReactElement {
-    const { viewModel, actions } = props;
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    const { viewModel, actions, recording } = props;
+    const { browserSessionId, viewId, onViewAttached } = props.recordingView ?? {};
+    const streaming = viewModel.stream.phase === 'playing';
+    const recordingChangeSequence = viewModel.stream.recordingChangeSequence;
+    React.useEffect(() => {
+        if (browserSessionId && viewId) return onViewAttached?.({ browserSessionId, viewId });
+    }, [browserSessionId, onViewAttached, recordingChangeSequence, streaming, viewId]);
+    const activeRecording = recording?.activeRecording;
+    const onDiscard = recording?.onDiscard;
+    const bottomClearance = useSessionCockpitPageBottomClearance();
     const [paneWidth, setPaneWidth] = React.useState(0);
     const [toolsOpen, setToolsOpen] = React.useState(false);
     const [controlsHidden, setControlsHidden] = React.useState(false);
@@ -129,7 +144,7 @@ export function SimulatorPreviewPane(props: Readonly<{
         <GlassLivePictureBackdropContext.Provider value>
             <View
                 testID={props.testID}
-                style={[simulatorStreamStyles.paneRoot, { paddingBottom: bottomChromeHeight }]}
+                style={[simulatorStreamStyles.paneRoot, { paddingBottom: bottomClearance }]}
                 onLayout={onLayout}
             >
                 {viewModel.resource && viewModel.snapshotRefreshState === 'error' ? (
@@ -166,6 +181,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                 onStartDevice={(simulatorId) => { void startDevice(simulatorId); }}
                                 onPowerOff={powerOff}
                                 powerOffPending={operations.pending === 'power_off'}
+                                onDiscardRecording={activeRecording && onDiscard ? () => onDiscard(activeRecording) : undefined}
                                 testID={`${props.testID}-bar`}
                             />
                         )}
@@ -186,6 +202,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                     starting={operations.pending === `boot:${selectedDevice?.simulatorId}`}
                                     pictureStyle={pictureBox.style}
                                     onPictureSize={pictureBox.onPictureSize}
+                                    onImageSize={pictureBox.onImageSize}
                                     testID={`${props.testID}-stream`}
                                 />
                                 {viewModel.controls.canControl ? (
@@ -217,7 +234,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                     actions={actions}
                                     operations={operations}
                                     sessionId={props.sessionId}
-                                    recording={props.recording}
+                                    recording={recording}
                                     orientation={stacked ? 'horizontal' : 'vertical'}
                                     testID={`${props.testID}-toolbar`}
                                 />

@@ -5,6 +5,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/plugin-sdk/agents/runtime';
 
+export type ClaudeGoalPublicationReceipt = Extract<AgentSessionGoalMutationResult, { status: 'applied' | 'unchanged' }>;
+
 export type ClaudeNativeGoalOperations = Readonly<{
   setGoal?(
     objective: string | undefined,
@@ -76,7 +78,12 @@ export function createClaudeNativeGoalControl() {
         if (!operations?.setGoal) return unavailable('claude_goal_live_session_unavailable');
         const result = await operations.setGoal(objective, undefined);
         const failure = readLiveFailure(result);
-        return failure ?? pending(context.session.id);
+        if (failure) return failure;
+        if (result && typeof result === 'object' && 'status' in result && 'revision' in result
+          && (result.status === 'applied' || result.status === 'unchanged') && typeof result.revision === 'string') {
+          return { status: result.status, revision: result.revision };
+        }
+        return pending(context.session.id);
       }
 
       // Only the live /goal effector can change Claude's objective. The host

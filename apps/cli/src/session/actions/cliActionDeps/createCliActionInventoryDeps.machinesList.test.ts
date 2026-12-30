@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { DeploymentSuggestionActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/suggestions/actionsV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliActionInventoryDeps } from './createCliActionInventoryDeps';
 import tweetnacl from 'tweetnacl';
@@ -41,6 +42,33 @@ describe('machines.list installation discovery', () => {
     } });
     await expect(executor.execute('machines.detail', { machineId: 'other' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'machine_not_found' });
+  });
+
+  it('omits a nameless Machine label from the Agent’s checked suggestion snapshot', async () => {
+    const token = 'requester-token';
+    http.get.mockReset();
+    http.get.mockImplementation(async (url: string) => {
+      if (url !== 'https://machines.example.test/v1/machines') throw new Error(`Unexpected inventory read: ${url}`);
+      return { status: 200, data: [
+        { id: 'named-machine', active: false, revokedAt: null, replacedByMachineId: null, storageMode: 'plain', metadata: encodePlainMachineStoredContent({
+          host: 'build-box', displayName: 'Build box', platform: 'linux', homeDir: '/home/operator',
+          happyHomeDir: '/home/operator/.happier', happyCliVersion: '0.3.0',
+        }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER },
+        { id: 'nameless-machine', active: false, revokedAt: null, replacedByMachineId: null },
+      ] };
+    });
+    const inventory = createCliActionInventoryDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
+      ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://machines.example.test' });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      machinesList: inventory.machinesList, registryActionExecute: async () => ({ pages: [] }) });
+    const result = await executor.execute('deployments.suggestions.check', { suggestion: { recommendations: [] } },
+      { surface: 'agent', authority: 'account_automation', serverId: 'home' });
+    if (!result.ok) throw new Error(result.errorCode);
+    const checked = DeploymentSuggestionActionOutputSchemasV1['deployments.suggestions.check'].parse(result.result);
+    expect(checked.catalog.machines).toEqual([
+      { machineId: 'named-machine', label: 'Build box', online: false, readiness: 'unknown', homeDir: '/home/operator' },
+      { machineId: 'nameless-machine', online: false, readiness: 'unknown' },
+    ]);
   });
 
   it.each(['manage', 'use'] as const)('retains the visible %s target identity without disclosing stored content', async role => {

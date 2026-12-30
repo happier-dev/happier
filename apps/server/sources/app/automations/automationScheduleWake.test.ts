@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedVoiceMintWake, startSplitRoleWakes,
+import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedPresetWake, emitHostedVoiceMintWake, startSplitRoleWakes,
     subscribeAutomationReplyHandoffWake, subscribeAutomationScheduleWake } from './automationScheduleWake';
+
+import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 
 const { getRedisClient } = vi.hoisted(() => ({ getRedisClient: vi.fn() }));
 vi.mock('@/storage/redis/redis', () => ({ getRedisClient }));
@@ -11,6 +13,7 @@ let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {
     await stop?.();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
 });
 
 function startPublisher() {
@@ -83,18 +86,18 @@ it('carries the earliest committed Voice mint deadline through Redis and reconci
     const committedDeadlines: Array<number | undefined> = [];
     const worker = startSplitRoleWakes('test-deployment', (deadlineMs?: number) => committedDeadlines.push(deadlineMs));
     stop = worker.stop;
-    await worker.ready;
+    await vi.advanceTimersByTimeAsync(0);
     connection.emit('message', channel, message);
     // The undated token also reaches any worker still running the preceding decoder.
     expect(message.split(',')).toContain('voice');
-    expect(committedDeadlines).toEqual([earlierDeadline]);
+    expect(committedDeadlines).toEqual([undefined, earlierDeadline]);
 
     connection.emit('message', channel, 'voice');
-    expect(committedDeadlines).toEqual([earlierDeadline, undefined]);
+    expect(committedDeadlines).toEqual([undefined, earlierDeadline, undefined]);
     connection.emit('close');
     connection.emit('ready');
     await vi.advanceTimersByTimeAsync(0);
-    expect(committedDeadlines).toEqual([earlierDeadline, undefined, undefined]);
+    expect(committedDeadlines).toEqual([undefined, earlierDeadline, undefined, undefined]);
 });
 
 it('retries rejected publishes with backoff while the Redis connection stays ready', async () => {
@@ -126,6 +129,32 @@ it('retries rejected publishes with backoff while the Redis connection stays rea
     expect(redis.publish.mock.calls.at(-1)).toEqual(['test-deployment#due-work', 'voice']);
     await vi.advanceTimersByTimeAsync(50);
     expect(redis.publish).toHaveBeenCalledTimes(5);
+});
+
+it.each([
+    { channel: 'happier:hosted-preset:wake',
+        emit: () => emitHostedPresetWake({ kind: 'machine', machineId: 'new-computer', acceptedWork: true }),
+        hint: { hint: { kind: 'machine', machineId: 'new-computer', acceptedWork: true } } },
+    { channel: 'happier:home-growth:changed',
+        emit: () => publishHomeWorkerWake('growth', 'new-run'), hint: { runId: 'new-run' } },
+])('repeats a refused first publication to $channel without a reconnect', async ({ channel, emit, hint }) => {
+    vi.stubEnv('REDIS_URL', 'redis://fixture.invalid');
+    vi.useFakeTimers();
+    const redis = startPublisher();
+    const received = vi.fn();
+    redis.publish.mockRejectedValueOnce(new Error('Redis temporarily refused PUBLISH'));
+    redis.publish.mockImplementation(async (name, message) => {
+        received(name, JSON.parse(message));
+        return 1;
+    });
+    emit();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(redis.publish).toHaveBeenCalledTimes(1);
+    expect(received).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toHaveBeenCalledExactlyOnceWith(channel, expect.objectContaining(hint));
+    expect(redis.publish.mock.calls[1]).toEqual(redis.publish.mock.calls[0]);
 });
 
 it('recovers a wake rejected during disconnect without carrying it into a stopped API lifecycle', async () => {
@@ -171,7 +200,6 @@ it('reconciles all due work after Redis rejects SUBSCRIBE on a connection that s
     const split = startSplitRoleWakes('test-deployment', () => seen.push('voice'));
     stop = split.stop;
     try {
-        await split.ready;
         await vi.advanceTimersByTimeAsync(49);
         expect(seen).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);

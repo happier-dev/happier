@@ -1,3 +1,4 @@
+import type { WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -11,6 +12,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
+import { readWorkflowRunDisplayMetadataV1 } from './workflowRunDisplayMetadataV1.js';
 import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock } from './workflowV1.js';
 import {
@@ -76,10 +78,36 @@ export type WorkflowInvocationProgressStoredBindingV1 = z.infer<typeof WorkflowI
 export type WorkflowCheckpointStoredBindingV1 = z.infer<typeof WorkflowCheckpointStoredBindingV1Schema>;
 export type WorkflowFinalResultStoredBindingV1 = z.infer<typeof WorkflowFinalResultStoredBindingV1Schema>;
 
-const WorkflowAcceptedSnapshotStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema,
-  content: WorkflowRunAcceptedContentV1Schema,
-}));
+function workflowAcceptedSnapshotStoredPayloadSchema<T extends z.core.$ZodType>(content: T) {
+  return z.strictObject({ v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema, content });
+}
+
+const WorkflowAcceptedSnapshotStoredPayloadV1Schema = lazyZodSchema(() =>
+  workflowAcceptedSnapshotStoredPayloadSchema(WorkflowRunAcceptedContentV1Schema));
+const WorkflowAcceptedSnapshotStoredHeaderV1Schema = lazyZodSchema(() =>
+  createStoredReadSchema(workflowAcceptedSnapshotStoredPayloadSchema(z.unknown())));
+
+type LastAcceptedContentV1 = {
+  checked?: Readonly<{ raw: unknown; content: WorkflowRunAcceptedContentV1 }>;
+};
+
+function parsePlainAcceptedSnapshotForBatch(
+  value: unknown,
+  parseContext: z.core.ParseContext<z.core.$ZodIssue>,
+  last: LastAcceptedContentV1,
+): ParsedWorkflowStoredPayloadV1 | null {
+  const header = WorkflowAcceptedSnapshotStoredHeaderV1Schema.safeParse(value, parseContext);
+  if (!header.success) return null;
+  const raw = header.data.content;
+  let checked = last.checked;
+  if (!checked || !sameStrictJsonValue(raw, checked.raw)) {
+    const parsed = createStoredReadSchema(WorkflowRunAcceptedContentV1Schema).safeParse(raw, parseContext);
+    if (!parsed.success) return null;
+    last.checked = checked = { raw, content: parsed.data };
+  }
+  return { purpose: 'accepted_snapshot', payload: { ...header.data, content: checked.content } };
+}
+
 // Run lists read the same authenticated payload through the listed facts only.
 const WorkflowAcceptedSnapshotListingStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema,
@@ -136,13 +164,12 @@ type WorkflowStoredEnvelopeSealModeV1 =
 
 // Development direct cut: Account-derived ciphertext is intentionally not readable.
 export const WORKFLOW_RUN_CIPHERTEXT_PREFIX = 'wfr1:';
-function readWorkflowRunCiphertext(ciphertext: string): Uint8Array | null {
+function readWorkflowRunCiphertextEncoding(ciphertext: string): string | null {
   if (!ciphertext.startsWith(WORKFLOW_RUN_CIPHERTEXT_PREFIX)) return null;
   const encoded = ciphertext.slice(WORKFLOW_RUN_CIPHERTEXT_PREFIX.length);
   const length = readCanonicalPaddedBase64DecodedLength(encoded);
   if (length === null || length < tweetnacl.secretbox.nonceLength + tweetnacl.secretbox.overheadLength) return null;
-  const bytes = decodeBase64(encoded);
-  return encodeBase64(bytes) === encoded ? bytes : null;
+  return encoded;
 }
 
 function isWorkflowRunDataKey(key: unknown): key is Uint8Array {
@@ -166,12 +193,16 @@ function parsePayloadForBinding(
   storedRead = false,
   listing = false,
   parseContext?: z.core.ParseContext<z.core.$ZodIssue>,
+  lastAcceptedContent?: LastAcceptedContentV1,
 ): ParsedWorkflowStoredPayloadV1 | null {
   switch (binding.purpose) {
     case 'accepted_snapshot': {
       if (listing) {
         const parsed = createStoredReadSchema(WorkflowAcceptedSnapshotListingStoredPayloadV1Schema).safeParse(value, parseContext);
         return parsed.success ? { purpose: 'accepted_snapshot_listing', payload: parsed.data } : null;
+      }
+      if (lastAcceptedContent && parseContext) {
+        return parsePlainAcceptedSnapshotForBatch(value, parseContext, lastAcceptedContent);
       }
       const parsed = (storedRead ? createStoredReadSchema(WorkflowAcceptedSnapshotStoredPayloadV1Schema) : WorkflowAcceptedSnapshotStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
@@ -208,11 +239,30 @@ function sameBinding(left: WorkflowStoredContentBindingV1, right: WorkflowStored
 
 type WorkflowStoredEnvelopeInputV1 = Readonly<{ envelope: unknown }> | Readonly<{ serializedEnvelope: string }>;
 
-export function validateWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
+type WorkflowStoredEnvelopeValidationScopeV1 = Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1;
-}> & WorkflowStoredEnvelopeInputV1): WorkflowStoredContentOuterValidationV1 {
+}>;
+
+export function validateWorkflowStoredEnvelopeOuterForModeV1(
+  params: WorkflowStoredEnvelopeValidationScopeV1 & WorkflowStoredEnvelopeInputV1,
+): WorkflowStoredContentOuterValidationV1 {
+  return validateWorkflowStoredEnvelopeOuterForMode(params);
+}
+
+/** Consecutive Runs of one Workflow can share their complete accepted content.
+ * Reuse only that plain payload check. Each Run still admits its own binding. */
+export function createWorkflowStoredEnvelopeBatchValidatorV1() {
+  const lastAcceptedContent: LastAcceptedContentV1 = {};
+  return (params: WorkflowStoredEnvelopeValidationScopeV1 & Readonly<{ serializedEnvelope: string }>) =>
+    validateWorkflowStoredEnvelopeOuterForMode(params, lastAcceptedContent);
+}
+
+function validateWorkflowStoredEnvelopeOuterForMode(
+  params: WorkflowStoredEnvelopeValidationScopeV1 & WorkflowStoredEnvelopeInputV1,
+  lastAcceptedContent?: LastAcceptedContentV1,
+): WorkflowStoredContentOuterValidationV1 {
   const validated = readWorkflowStoredEnvelopeOuterForModeV1(
-    'serializedEnvelope' in params ? { ...params, decodedJsonValidationOnly: true } : params,
+    'serializedEnvelope' in params ? { ...params, decodedJsonValidationOnly: true, lastAcceptedContent } : params,
   );
   return validated.kind === 'available'
     ? { kind: 'available', envelope: validated.envelope }
@@ -220,15 +270,15 @@ export function validateWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
 }
 
 type ReadWorkflowStoredEnvelopeOuterV1 =
-  | Readonly<{ kind: 'available'; envelope: Extract<WorkflowStoredContentEnvelopeV1, { t: 'plain' }>; bytes: null; payload: ParsedWorkflowStoredPayloadV1 }>
-  | Readonly<{ kind: 'available'; envelope: Extract<WorkflowStoredContentEnvelopeV1, { t: 'encrypted' }>; bytes: Uint8Array; binding: WorkflowStoredContentBindingV1 }>
+  | Readonly<{ kind: 'available'; envelope: Extract<WorkflowStoredContentEnvelopeV1, { t: 'plain' }>; encoded: null; payload: ParsedWorkflowStoredPayloadV1 }>
+  | Readonly<{ kind: 'available'; envelope: Extract<WorkflowStoredContentEnvelopeV1, { t: 'encrypted' }>; encoded: string; binding: WorkflowStoredContentBindingV1 }>
   | Exclude<WorkflowStoredContentOuterValidationV1, { kind: 'available' }>;
 
-// Keep the validated ciphertext with this read so opening does not decode and
-// re-encode it again. The public outer-only validator still returns no bytes.
+// The outer check needs only canonical spelling and length. Decode at open.
 function readWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1; listing?: boolean;
   decodedJsonValidationOnly?: boolean;
+  lastAcceptedContent?: LastAcceptedContentV1;
 }> & WorkflowStoredEnvelopeInputV1): ReadWorkflowStoredEnvelopeOuterV1 {
   const binding = WorkflowStoredContentBindingV1Schema.safeParse(params.binding);
   const parseContext = params.decodedJsonValidationOnly && 'serializedEnvelope' in params
@@ -243,14 +293,14 @@ function readWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
     return { kind: 'modeMismatch' };
   }
   if (envelope.t === 'encrypted') {
-    const bytes = readWorkflowRunCiphertext(envelope.c);
-    return bytes
-      ? { kind: 'available', envelope: envelope, bytes, binding: binding.data } : { kind: 'contentInvalid' };
+    const encoded = readWorkflowRunCiphertextEncoding(envelope.c);
+    return encoded !== null
+      ? { kind: 'available', envelope, encoded, binding: binding.data } : { kind: 'contentInvalid' };
   }
-  const payload = parsePayloadForBinding(binding.data, envelope.v, true, params.listing, parseContext);
+  const payload = parsePayloadForBinding(binding.data, envelope.v, true, params.listing, parseContext, params.lastAcceptedContent);
   if (!payload) return { kind: 'payloadInvalid' };
   return sameBinding(payload.payload.binding, binding.data)
-    ? { kind: 'available', envelope: envelope, bytes: null, payload }
+    ? { kind: 'available', envelope, encoded: null, payload }
     : { kind: 'bindingMismatch' };
 }
 
@@ -283,12 +333,12 @@ function openWorkflowStoredEnvelopeV1(params: Readonly<{
   const outer = readWorkflowStoredEnvelopeOuterForModeV1(params);
   if (outer.kind !== 'available') return outer;
   let rawPayload: unknown;
-  if (outer.bytes === null) {
+  if (outer.encoded === null) {
     return { kind: 'available', payload: outer.payload };
   } else {
     if (params.runDataKey === undefined) return { kind: 'materialUnavailable' };
     if (!isWorkflowRunDataKey(params.runDataKey)) return { kind: 'contentInvalid' };
-    const bytes = outer.bytes;
+    const bytes = decodeBase64(outer.encoded);
     const opened = tweetnacl.secretbox.open(bytes.subarray(tweetnacl.secretbox.nonceLength),
       bytes.subarray(0, tweetnacl.secretbox.nonceLength), params.runDataKey);
     if (!opened) return { kind: 'contentInvalid' };
@@ -382,7 +432,8 @@ export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowRunAccepted
     stepNames: projectWorkflowRunStepNamesV1(snapshot),
     targetSessionIds: listed.targetSessionIds ?? deriveWorkflowDestinationsV1({ definition: snapshot.definition,
       materializedLeaves: snapshot.materializedLeaves, originSessionId: 'origin' in snapshot ? snapshot.origin?.originSessionId : undefined }).targetSessionIds,
-    startedBy: listed.startedBy, authoredDefinition: listed.authoredDefinition, metadata: listed.metadata,
+    startedBy: listed.startedBy, authoredDefinition: listed.authoredDefinition,
+    metadata: readWorkflowRunDisplayMetadataV1({ ...listed, accepted: snapshot }, undefined, { fallback: false }),
     source: listed.source, machineId: listed.machineId, workspaceTarget: listed.workspaceTarget,
     ...(listed.origin ? { origin: listed.origin } : {}),
     ...(listed.visibleTeamId ? { visibleTeamId: listed.visibleTeamId } : {}),
@@ -415,7 +466,7 @@ export function openWorkflowRunDisplaySummaryStoredEnvelopeV1(params: Readonly<{
  */
 export function sealWorkflowRunAcceptedEnvelopesV1(params: Readonly<{
   accountId: string; runId: string; acceptedSnapshot: WorkflowRunAcceptedContentV1;
-}> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string; hasCleanup: boolean }> {
+}> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string; hasCleanup: boolean; starterOrigin?: WorkflowStarterOriginV1 }> {
   const { accountId, runId, acceptedSnapshot } = params;
   const hasCleanup = [acceptedSnapshot.authoredDefinition, ...Object.values(acceptedSnapshot.frozenChildren)]
     .some(definition => Boolean(definition.alwaysAtEnd?.length)
@@ -423,6 +474,8 @@ export function sealWorkflowRunAcceptedEnvelopesV1(params: Readonly<{
         .some(block => block.kind === 'group' && Boolean(block.always?.length)));
   return {
     hasCleanup,
+    ...(acceptedSnapshot.authoredDefinition.starterOrigin === undefined ? {}
+      : { starterOrigin: acceptedSnapshot.authoredDefinition.starterOrigin }),
     acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       ...params, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
     })),
@@ -456,6 +509,19 @@ function digestWorkflowDestinations(destinations: readonly WorkflowRunDestinatio
   return bytesToHex(sha256(new TextEncoder().encode(createCanonicalJsonSigningInput(destinations))));
 }
 
+export function sealWorkflowDestinationProgressV1(params: Readonly<{
+  accountId: string;
+  runId: string;
+  ordinal: number;
+  content: WorkflowRunDestinationProgressV1;
+}> & WorkflowStoredEnvelopeSealModeV1): string {
+  const { accountId, runId, ordinal, content } = params;
+  const binding = { v: 1 as const, purpose: 'run_destination' as const, accountId, runId, ordinal };
+  return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowStoredEnvelopeV1({
+    ...params, binding, payload: { v: 2, binding, content },
+  }));
+}
+
 export function prepareWorkflowDestinationPublicationV1(params: Readonly<{
   accountId: string;
   runId: string;
@@ -466,19 +532,15 @@ export function prepareWorkflowDestinationPublicationV1(params: Readonly<{
   progress: WorkflowProgressEnvelopeV1;
   destinationWrites: readonly WorkflowRunDestinationWriteV1[];
 }> {
-  const { accountId, runId, progress, previous, changedDestinationOrdinals } = params;
+  const { progress, previous, changedDestinationOrdinals } = params;
   const stepProgress = progress.stepProgress;
   if (!stepProgress?.destinations) return { progress, destinationWrites: [] };
   const { destinations, ...counts } = stepProgress;
   const old = previous?.destinationSnapshotDigest ? previous.stepProgress?.destinations : undefined;
   if (old && old.length !== destinations.length) throw new Error('workflow_destination_catalog_changed');
-  const sealOrdinal = (ordinal: number): WorkflowRunDestinationWriteV1 => {
-    const content = destinations[ordinal]!;
-    const binding = { v: 1 as const, purpose: 'run_destination' as const, accountId, runId, ordinal };
-    return { ordinal, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowStoredEnvelopeV1({
-      ...params, binding, payload: { v: 2, binding, content },
-    })) };
-  };
+  const sealOrdinal = (ordinal: number): WorkflowRunDestinationWriteV1 => ({
+    ordinal, contentEnvelope: sealWorkflowDestinationProgressV1({ ...params, ordinal, content: destinations[ordinal]! }),
+  });
   const destinationWrites = old && changedDestinationOrdinals !== undefined
     ? [...new Set(changedDestinationOrdinals)]
       .filter((ordinal) => Number.isInteger(ordinal) && ordinal >= 0 && ordinal < destinations.length)

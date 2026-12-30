@@ -91,6 +91,34 @@ const machine = (id: string, online: boolean, updates: object | null) =>
     },
   });
 
+it('withdraws retained update facts and rollout targets when the online check becomes unavailable', async () => {
+  const serverId = getActiveServerSnapshot().serverId;
+  const facts = { backend: 'apt', pendingSecurity: 3, pendingAll: 7, rebootNeeded: true, heldPackages: ['openssl'], checkedAt: 1_700_000_000_000 };
+  const publish = (status: string, version: number) => storage.getState().applyMachines([
+    { ...machine('build', true, { ...facts, status }), daemonStateVersion: version },
+  ], true, { sourceServerId: serverId });
+  publish('drifted', 1);
+  const screen = await renderScreen(<MachineFleetUpdatesEntry serverId={serverId} item={{ testID: 'freshness', title: 'Updates' }} />);
+  const fleet = await renderHook(() => useFleetUpdates(serverId));
+  const badge = () => screen.root.findAll(node => node.props.testID === 'freshness' && node.props.title === 'Updates')[0]?.props.detail;
+  expect(badge()).toBe('1');
+  expect(fleetUpdates.fleetRolloutCandidates(fleet.getCurrent().rows, 'all')).toHaveLength(1);
+
+  for (const [status, version] of [['unavailable', 2], ['unverifiable', 3]] as const) {
+    await act(async () => { publish(status, version); });
+    expect(badge()).toBeUndefined();
+    expect(fleet.getCurrent().rows[0]).toMatchObject({
+      online: true, security: null, all: null, restartNeeded: false, checkedAt: facts.checkedAt,
+    });
+    expect(fleet.getCurrent().rows[0]?.held).toBeUndefined();
+    expect(fleetUpdates.fleetRolloutCandidates(fleet.getCurrent().rows, 'all')).toEqual([]);
+  }
+
+  await act(async () => { publish('drifted', 4); });
+  expect(badge()).toBe('1');
+  expect(fleetUpdates.fleetRolloutCandidates(fleet.getCurrent().rows, 'all')).toHaveLength(1);
+});
+
 it('counts the Machines with system updates waiting, from their pushed facts, and says nothing when none wait', async () => {
   const serverId = getActiveServerSnapshot().serverId;
   const apply = (machines: ReturnType<typeof machine>[]) =>

@@ -35,6 +35,23 @@ it('refuses an explicit Agent that cannot enforce no-tools, while preserving exp
         .toEqual({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_matching_model', unavailableAgents: [] });
 });
 
+it('refuses an explicit native choice only for a confirmed sign-out and keeps explicit connected routes', () => {
+    const modelSelection = { ...models[0]!.modelSelection, modelId: 'saved-unlisted-model' };
+    const choice = { v: 1 as const, modelSelection };
+    const unavailableAgents = [{ agentTargetKey: modelSelection.agentTargetKey, reason: 'sign_in_required' as const }];
+    const input = { task: 'deploy_suggestion' as const, candidates: [], unavailableAgents };
+    expect(resolveLlmTaskRunnerV1({ ...input, choice }))
+        .toMatchObject({ ok: false, reason: 'no_ready_agent', unavailableAgents });
+    // A check that couldn't tell never refuses what the person chose.
+    for (const unknown of [[], [{ agentTargetKey: modelSelection.agentTargetKey, reason: 'auth_unavailable' as const }]]) {
+        expect(resolveLlmTaskRunnerV1({ ...input, choice, unavailableAgents: unknown }))
+            .toMatchObject({ ok: true, source: 'explicit', runner: choice });
+    }
+    const connectedChoice = { ...choice, modelSelection: { ...modelSelection, providerConnectionId: 'saved-provider' } };
+    expect(resolveLlmTaskRunnerV1({ ...input, choice: connectedChoice }))
+        .toMatchObject({ ok: true, source: 'explicit', runner: connectedChoice });
+});
+
 it('prefers standard then premium then low for deploy suggestions while commit tasks stay cheapest-first', () => {
     for (const [candidates, modelId] of [
         [models, 'standard'],

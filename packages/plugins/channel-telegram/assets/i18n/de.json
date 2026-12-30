@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "Nachrichten empfangen",
   "channels.telegram.setup.transport.poll": "Happier fragt regelmäßig nach",
   "channels.telegram.setup.transport.webhooks": "Telegram schickt sie",
-  "channels.telegram.setup.transport.description": "Wenn Telegram sie schickt, kann eine Nachricht einen schlafenden Computer wecken. Das geht für einen privaten Chat, den du später mit einem Code verknüpfst. Regelmäßiges Nachfragen geht auch für Gruppen, aber Nachrichten wecken den Computer dann nicht.",
+  "channels.telegram.setup.transport.wakeDescription": "Wenn Telegram sie schickt, kann eine Nachricht einen schlafenden Computer wecken, und der Bot ist für einen privaten Chat, eine Gruppe oder ein Thema da. Beim regelmäßigen Nachfragen sind mehrere möglich, aber Nachrichten warten, bis der Computer eingeschaltet ist.",
   "channels.telegram.setup.statusNoticeToken": "Telegram-Bot-Token",
   "channels.telegram.setup.statusNoticeToken.placeholder": "Token von @BotFather einfügen",
   "channels.telegram.remediation.title": "Telegram-Webhook entfernen",

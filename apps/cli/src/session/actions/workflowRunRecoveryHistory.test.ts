@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import axios from 'axios';
 import { tmpdir } from 'node:os';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -104,11 +105,13 @@ it.each(scenarios)('$name', async ({ actionId, foreignComputer, current, history
       expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
     }
     if (url === `${signIn.origin}/v1/actions/${actionId}/execution-authorization/verify`) {
+      assert(body && typeof body === 'object' && 'v' in body && 'binding' in body);
       expect(body.v).toBe(1);
       expect([root.binding, expectedBinding]).toContainEqual(body.binding);
       return { status: 200, data: { ok: true } };
     }
     if (url !== signIn.origin + '/v3/automations/runs/workflow-storage') return post(url, body, options);
+    assert(body && typeof body === 'object' && 'operation' in body);
     if (body.operation === 'invocations.get') {
       expect(body).toMatchObject({ runId, invocationId });
       return readInvocation();

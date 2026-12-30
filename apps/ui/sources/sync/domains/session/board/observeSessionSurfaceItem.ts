@@ -11,6 +11,17 @@ export type SessionSurfaceItemBinding = Readonly<{
     loading: 'idle' | 'initial' | 'refreshing';
 }> | Readonly<{ status: 'unavailable'; reason: SessionSystemRecordUnavailableReason }>;
 
+function readSurfaceItemFailure(itemId: string, snapshot: ReturnType<SessionSystemRecordObservationBase['repository']['getSnapshot']>): SessionSurfaceItemBinding | null {
+    const error = snapshot.lastError;
+    if (!error || (snapshot.data && (error.status === 'offline' || error.status === 'server_error'))) return null;
+    // The Session transport deliberately masks an unreadable Session as not found.
+    if (error.status !== 'not_found' || !error.recordAbsent) return { status: 'unavailable', reason: error.status };
+    return {
+        status: 'ready', item: { itemId, revision: null, state: { kind: 'removed' } },
+        freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading,
+    };
+}
+
 /** The already-opened record, guarded by the same authority as its observer. No work starts here. */
 export function readRetainedSessionSurfaceItem(options: Pick<SessionSystemRecordObservationBase,
     'session' | 'repository' | 'isCurrent' | 'readCapabilities' | 'readContentContext'> & Readonly<{ itemId: string }>): SessionSurfaceItemBinding | null {
@@ -20,15 +31,12 @@ export function readRetainedSessionSurfaceItem(options: Pick<SessionSystemRecord
     const snapshot = options.repository.getSnapshot(options.session, { type: 'read', address: {
         owner: 'host', namespace: 'surface', kind: 'item.v1', localId: options.itemId,
     } });
-    if (snapshot.lastError && (!snapshot.data || (snapshot.lastError.status !== 'offline' && snapshot.lastError.status !== 'server_error'))) {
-        return snapshot.lastError.status === 'not_found'
-            ? { status: 'ready', item: { itemId: options.itemId, revision: null, state: { kind: 'removed' } },
-                freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading }
-            : { status: 'unavailable', reason: snapshot.lastError.status };
-    }
+    const failure = readSurfaceItemFailure(options.itemId, snapshot);
+    if (failure) return failure;
     const outcome = snapshot.data && options.repository.readOpenedSurfaceItem(snapshot.data, options.readContentContext());
     if (!outcome || !snapshot.data) return null;
-    return { status: 'ready', item: { itemId: options.itemId, revision: snapshot.data.revision,
+    return { status: 'ready', item: { itemId: options.itemId, revision: snapshot.data.revision, changedAt: Date.parse(snapshot.data.updatedAt),
+        ...(snapshot.data.contentWrittenByViewer ? { contentWrittenByViewer: snapshot.data.contentWrittenByViewer } : {}),
         state: deriveSessionBoardItemState({ revision: snapshot.data.revision, outcome }, { complete: false }) },
         freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading };
 }
@@ -51,12 +59,8 @@ export function observeSessionSurfaceItem(options: SessionSystemRecordObservatio
         currentJob = job;
         const isCurrent = () => !stopped && currentJob === job && authorized();
         if (!authorized()) { emit({ status: 'unavailable', reason: 'forbidden' }); return; }
-        const error = next.lastError;
-        if (error && (!next.data || (error.status !== 'offline' && error.status !== 'server_error'))) {
-            if (error.status === 'not_found') emit({ status: 'ready', item: { itemId: options.itemId, revision: null, state: { kind: 'removed' } }, freshness: next.freshness, reachability: next.reachability, loading: next.loading });
-            else emit({ status: 'unavailable', reason: error.status });
-            return;
-        }
+        const failure = readSurfaceItemFailure(options.itemId, next);
+        if (failure) { emit(failure); return; }
         if (previous && (previous.freshness !== next.freshness || previous.loading !== next.loading || previous.reachability !== next.reachability)) {
             previous = { ...previous, freshness: next.freshness, loading: next.loading, reachability: next.reachability };
             emit(previous);
@@ -67,9 +71,12 @@ export function observeSessionSurfaceItem(options: SessionSystemRecordObservatio
             if (!isCurrent()) return;
             const item: SessionBoardItemProjection = {
                 itemId: options.itemId, revision: next.data?.revision ?? null,
+                ...(next.data ? { changedAt: Date.parse(next.data.updatedAt) } : {}),
+                ...(next.data?.contentWrittenByViewer ? { contentWrittenByViewer: next.data.contentWrittenByViewer } : {}),
                 state: deriveSessionBoardItemState(outcome && next.data ? { revision: next.data.revision, outcome } : undefined, { complete: false }),
             };
             const retained = previous?.item.revision === item.revision && previous.item.state.kind === item.state.kind
+                && previous.item.contentWrittenByViewer === item.contentWrittenByViewer
                 && (item.state.kind !== 'ready' || (previous.item.state.kind === 'ready' && previous.item.state.item === item.state.item))
                 && (item.state.kind !== 'unopenable' || (previous.item.state.kind === 'unopenable' && previous.item.state.reason === item.state.reason))
                 && (item.state.kind !== 'unsupported' || (previous.item.state.kind === 'unsupported' && previous.item.state.version === item.state.version))

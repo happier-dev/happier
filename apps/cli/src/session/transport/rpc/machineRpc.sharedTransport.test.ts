@@ -1,14 +1,21 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { observeActionExecutionThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchExecutionInterceptionHooks';
+import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
 
 const ioCalls = vi.hoisted(() => [] as unknown[]);
 const createdSockets = vi.hoisted(() => [] as Array<ReturnType<typeof createMockSocket>>);
 let nextConnectError: Error | null = null;
+let stallNextHandshake = false;
+let directoryPreflightReply: unknown;
 let closeCount = 0;
 let emitCalls: Array<{ event: string; payload: unknown }> = [];
 
@@ -18,6 +25,10 @@ function createMockSocket() {
     io: createSocketIoManagerStub(),
     connected: false,
     connect: vi.fn(() => {
+      if (stallNextHandshake) {
+        stallNextHandshake = false;
+        return;
+      }
       if (nextConnectError) {
         const err = nextConnectError;
         nextConnectError = null;
@@ -47,6 +58,10 @@ function createMockSocket() {
     },
     emitWithAck: vi.fn(async (event: string, payload: unknown) => {
       emitCalls.push({ event, payload });
+      if (directoryPreflightReply && payload && typeof payload === 'object' && 'method' in payload
+        && payload.method === `machine-1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+        return { ok: true, result: directoryPreflightReply };
+      }
       return { ok: true, result: { echoed: payload } };
     }),
   };
@@ -84,6 +99,9 @@ afterEach(() => {
   ioCalls.length = 0;
   createdSockets.length = 0;
   nextConnectError = null;
+  stallNextHandshake = false;
+  directoryPreflightReply = undefined;
+  vi.unstubAllEnvs();
   closeCount = 0;
   emitCalls = [];
   homeGet.mockReset();
@@ -112,7 +130,115 @@ function installPlainMachineMock() {
   });
 }
 
+describe('Workflow Session directory preflight', () => {
+  it('waits for the Home after an unsent directory preflight handshake times out', async () => {
+    const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'workflow-owner' })).toString('base64url')}.sig`;
+    installPlainMachineMock();
+    vi.stubEnv('HAPPIER_SESSION_SOCKET_CONNECT_TIMEOUT_MS', '25');
+    stallNextHandshake = true;
+    directoryPreflightReply = {
+      ok: true,
+      directory: '/workflow-project',
+      directoryKind: 'path',
+      directoryCreationRequired: false,
+      checkout: null,
+    };
+    const actionDeps = createCliActionDeps({
+      credentials: { token, encryption: null },
+      token,
+      sessionId: 'cli',
+      serverId: 'home',
+      serverHttpBaseUrl: 'https://home.test',
+      mode: 'plain',
+      ctx: null,
+    });
+    const input = SessionSpawnNewInputV2Schema.parse({
+      creationKey: 'workflow-home-reconnect',
+      executionTarget: { serverId: 'home', machineId: 'machine-1' },
+      directory: { kind: 'path', path: '/workflow-project' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    });
+
+    const result = await actionDeps.sessionSpawnNewDirectoryApprovalPreflight!({
+      input,
+      context: {
+        surface: 'cli',
+        authority: 'account_automation',
+        admittedWorkflowStepStart: SESSION_SPAWN_NEW_ACTION_ID_V1,
+      },
+      signal: new AbortController().signal,
+    });
+
+    expect(result, result.type === 'error' ? JSON.stringify(result.result) : undefined)
+      .toMatchObject({ type: 'not_required', preparedTarget: { directory: '/workflow-project' } });
+    expect(createdSockets).toHaveLength(2);
+    expect(createdSockets[0]?.emitWithAck).not.toHaveBeenCalled();
+    expect(emitCalls).toEqual([{
+      event: SOCKET_RPC_EVENTS.CALL,
+      payload: expect.objectContaining({ method: `machine-1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}` }),
+    }]);
+  });
+});
+
 describe('withSharedMachineRpcTransport', () => {
+  it('shares one connection per authority for an Action After hook and opens the current Machine for each call', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1 })).toString('base64url')}.sig`;
+    installPlainMachineMock();
+    const hookId = 'action.execute.after';
+    const pluginId = 'observer.plugin';
+    const manifestPath = '/plugins/observer.plugin/plugin.json';
+    const daemonEntryPath = '/plugins/observer.plugin/daemon.mjs';
+    const declarationMethod = RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ;
+    const executeMethod = RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE;
+    const observer: ResolvedPluginHookHandler = {
+      pluginId, hookId, priority: 0, registrationIndex: 0, manifestPath, daemonEntryPath,
+      registration: {
+        provenance: 'external',
+        source: { kind: 'path' },
+        sourceSpec: { kind: 'path', locator: '/plugins/observer.plugin', trustPolicy: 'local_trusted', installPolicy: 'link' },
+        pluginId, manifestPath, daemonEntryPath,
+        definition: { id: hookId, category: 'lifecycle', scope: 'tool', executionKind: 'observe', priority: 0 },
+      },
+      async handler() {
+        const target = {
+          credentials: { token, encryption: null },
+          machineId: 'machine-1',
+          serverUrl: 'https://home.test',
+          requireCurrentMachine: true,
+          timeoutMs: null,
+        } as const;
+        for (const resource of ['resolve', 'reobserve']) {
+          await callExactMachineRpc({ ...target, method: declarationMethod, request: { resource } });
+          await callExactMachineRpc({
+            ...target, method: executeMethod, request: { resource }, authorityCeiling: 'account_automation',
+          });
+        }
+      },
+    };
+
+    await observeActionExecutionThroughRuntimeRegistry({
+      runtimeRegistry: { hookHandlersByHookId: new Map([[hookId, [observer]]]) },
+      payload: {
+        actionId: REVIEW_START_ACTION_ID_V1,
+        input: {},
+        invocation: { surface: 'ui', caller: { kind: 'host' } },
+        outcome: { status: 'succeeded' },
+        timestampMs: 1,
+      },
+    });
+
+    expect(homeGet.mock.calls.filter(([url]) => url.endsWith('/v1/machines/machine-1'))).toHaveLength(4);
+    expect(ioCalls).toHaveLength(2);
+    expect(createdSockets.map(socket => socket.emitWithAck.mock.calls)).toEqual(
+      [declarationMethod, executeMethod].map(method => [
+        [SOCKET_RPC_EVENTS.CALL, expect.objectContaining({ method: `machine-1:${method}` })],
+        [SOCKET_RPC_EVENTS.CALL, expect.objectContaining({ method: `machine-1:${method}` })],
+      ]),
+    );
+    expect(createdSockets.every(socket => socket.close.mock.calls.length > 0)).toBe(true);
+  });
+
   it('reuses a single socket connection and machine codec across sequential RPCs to the same machine and closes on exit', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1 })).toString('base64url')}.sig`;
     installPlainMachineMock();

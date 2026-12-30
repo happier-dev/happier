@@ -19,10 +19,10 @@ export const Projects = defineAccountCollection({
     },
     rowIdField: 'id',
     identityFields: [],
-    serverReadable: ['title'],
+    serverReadable: ['id'],
     indexes: [{
-        id: 'by-title',
-        fields: [{ field: 'title', direction: 'asc' }],
+        id: 'by-id',
+        fields: [{ field: 'id', direction: 'asc' }],
     }],
     uiQueries: [],
     relations: [],
@@ -45,7 +45,7 @@ export const Tasks = defineAccountCollection({
     },
     rowIdField: 'id',
     identityFields: [],
-    serverReadable: ['title', 'status', 'dueAt', 'projectId'],
+    serverReadable: ['id', 'status', 'dueAt', 'projectId'],
     indexes: [{
         id: 'byProjectAndStatus',
         fields: [
@@ -64,7 +64,7 @@ export const Tasks = defineAccountCollection({
         ],
         order: 'asc',
         pageSize: 50,
-        projectedFields: ['title', 'status', 'dueAt'],
+        projectedFields: ['id', 'status', 'dueAt'],
     }],
     relations: [{
         id: 'project',

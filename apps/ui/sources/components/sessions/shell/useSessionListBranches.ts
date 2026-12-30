@@ -52,11 +52,20 @@ export function useSessionListBranches(
             result.set(nodeId, { contextKey, key: buildSessionListCollapseKey(contextKey, groupKey), groupKey,
                 defaultCollapsed: false, parentKey, sessionId: undefined, serverId });
         };
+        const sidebarFolderPath: string[] = [];
         for (const item of items ?? EMPTY) {
             if (item.type === 'header') {
-                if (item.headerKind !== 'folder') continue;
-                if (!displayedParentKeys) addFolder(item, resolveSessionListHeaderCollapseKey(item));
-                else {
+                if (item.headerKind !== 'folder') {
+                    sidebarFolderPath.length = 0;
+                    continue;
+                }
+                if (!displayedParentKeys) {
+                    const key = resolveSessionListHeaderCollapseKey(item);
+                    const depth = item.folderDepth ?? 0;
+                    addFolder(item, key, sidebarFolderPath[depth - 1]);
+                    sidebarFolderPath.length = depth;
+                    sidebarFolderPath.push(key);
+                } else {
                     const nodeId = buildSessionListIndexNodeId(item);
                     const parentKey = displayedParentKeys.get(nodeId);
                     if (parentKey !== undefined) addFolder(item, nodeId, parentKey ?? undefined);
@@ -69,12 +78,13 @@ export function useSessionListBranches(
             const accountId = viewerAccountIdByServerId?.get(item.serverId);
             if (!accountId) continue;
             const contextKey = buildSessionListBranchCollapseContextKey(item.serverId, accountId);
-            const parentKey = displayedParentKeys?.get(nodeId);
+            const parentKey = displayedParentKeys ? displayedParentKeys.get(nodeId)
+                : item.reportsParentNodeId ?? (item.groupKind === 'folder' ? item.groupKey : undefined);
             result.set(nodeId, {
                 contextKey,
                 key: buildSessionListCollapseKey(contextKey, nodeId),
                 groupKey: nodeId,
-                defaultCollapsed: item.type === 'session' && item.reportsDefaultCollapsed === true,
+                defaultCollapsed: item.reportsDefaultCollapsed === true,
                 parentKey: parentKey === undefined ? item.reportsParentNodeId : parentKey ?? undefined,
                 sessionId: item.type === 'session' ? item.sessionId : undefined,
                 serverId: item.serverId,

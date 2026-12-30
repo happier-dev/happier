@@ -1,26 +1,35 @@
 import { Platform } from 'react-native';
+import { presentHomeCertificateChoice } from '@/components/homes/add/HomeAddressDecisionQuestion';
+import { log } from '@/log';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
-import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
+import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import {
+    cancelHomeClientCertificateAttempt,
+    commitVerifiedHomeClientCertificate,
     isManagedHomeClientCertificateLocked,
     readHomeClientCertificateBinding,
+    resolveHomeClientCertificateControlNative,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
 import { acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AuthCredentialLifecycleResult, AuthCredentialPersistenceOptions } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
-import { createHomeOAuthRequestContext, createTeamOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
+import { signInWithUnansweredKey } from '@/auth/flows/signInWithUnansweredKey';
+import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
+import { createHomeOAuthRequestContext, createTeamOAuthRequestContext, withHomeOAuthTransport } from '@/auth/providers/homeExternalAuthTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { describeHomeAuthenticationAction, describeOAuthProvider } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import type { ExternalAuthStartInput, TeamOAuthRequestContext, TeamOAuthStart } from '@/auth/providers/types';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { type AccountHomeAuthenticationContinuation, type AuthCredentials, type PendingExternalAuth, TokenStorage } from '@/auth/storage/tokenStorage';
+import { readTeamSignInContinuationOrigin } from '@/components/teams/entry/teamSignInPath';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { encodeBase64 } from '@/encryption/base64';
@@ -32,13 +41,15 @@ import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
+    verifyHomeEndpointIdentity,
     type VerifiedHomeServerFeaturesObservation,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
-import { resolveAppUrlScheme } from '@/utils/url/appScheme';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -51,10 +62,11 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
-import { resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
+import { confirmCertificateAccountCreation, prepareCertificateBrowserProof, readCertificateAccountCreationChallenge, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
+import { completeMtlsTeamConnect } from './completeMtlsTeamConnect';
 
 type LoginWithCredentials = (
     credentials: AuthCredentials,
@@ -68,6 +80,8 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     automatic?: true;
     /** A chosen method entered from a surface that has not presented its certificate sources. */
     offerCertificateSourceChoice?: true;
+    chooseAnotherCertificate?: true;
+    confirmCertificateGateway?: true;
     transport?: AccountDirectoryAuthTransport;
     /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
@@ -101,10 +115,10 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     }>;
 }>;
 
-async function promptRetryGeneratedKeyModeResolution(error: unknown, signal?: AbortSignal): Promise<boolean> {
+async function promptRetryGeneratedKeyModeResolution(error: unknown, homeUrl: string, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
     let retry = false;
-    const problem = describeSignInError(error);
+    const problem = describeSignInError(error, homeUrl);
     const alert = Modal.alertAsync(problem.title, problem.body, [
         { text: t('common.retry'), onPress: () => { retry = true; } },
         { text: t('common.cancel'), style: 'cancel' },
@@ -141,6 +155,7 @@ async function startTeamAdmissionConnect(input: Readonly<{
     presentation: WelcomeAuthenticationMethod['method']['presentation'];
     credentials: AuthCredentials;
     teamAdmission: NonNullable<ExecuteHomeAuthenticationOptions['teamAdmission']>;
+    home: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>;
     callbackTarget: Readonly<{ serverId: string; serverUrl: string }>;
     /** The exact Home whose saved credential starts this connect. */
     credentialTarget: Readonly<{ serverId: string; serverUrl: string }>;
@@ -152,15 +167,6 @@ async function startTeamAdmissionConnect(input: Readonly<{
     try {
         const provider = getAuthProvider(input.providerId, input.presentation);
         if (!provider) throw new Error('Home OAuth provider is unavailable');
-        const requestContext = createTeamOAuthRequestContext(
-            input.callbackTarget,
-            input.teamAdmission.teamId,
-            input.transport,
-            input.signal,
-            input.teamAdmission.invitationToken,
-            input.teamAdmission.origin,
-        );
-        if (!requestContext) throw new Error('Team OAuth target is unavailable');
         // The connect continuation owns its own return custody, exactly as the
         // Account Security link journey does; no keypair or proof is minted. It
         // is bound to the exact Home whose credential starts it, so the browser
@@ -174,7 +180,22 @@ async function startTeamAdmissionConnect(input: Readonly<{
         })) {
             throw new Error('Failed to persist pending external connection');
         }
-        const start = await provider.getConnectUrl(input.credentials, requestContext);
+        const start = await withHomeOAuthTransport({
+            serverIdentityId: input.home.serverIdentityId,
+            canonicalServerUrl: input.home.canonicalServerUrl,
+            fallbackAddress: input.home.endpointUrl,
+        }, input, async (transport) => {
+            const requestContext = createTeamOAuthRequestContext(
+                input.callbackTarget,
+                input.teamAdmission.teamId,
+                transport,
+                input.signal,
+                input.teamAdmission.invitationToken,
+                input.teamAdmission.origin,
+            );
+            if (!requestContext) throw new Error('Team OAuth target is unavailable');
+            return await provider.getConnectUrl(input.credentials, requestContext);
+        });
         if (input.signal?.aborted) throw new Error('Home authentication cancelled');
         if (!isSafeExternalAuthUrl(start.url)) throw new Error('Invalid Home OAuth URL');
         await openExternalAuthenticationUrl(start.url);
@@ -182,7 +203,7 @@ async function startTeamAdmissionConnect(input: Readonly<{
         await input.onExternalAuthStarted?.();
     } catch (error) {
         await TokenStorage.clearPendingExternalConnect().catch(() => false);
-        if (!input.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
+        if (!input.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error, input.home.canonicalServerUrl) };
     }
 }
 
@@ -223,18 +244,20 @@ export async function proveCurrentAccountTeamSignIn(input: Readonly<{
         presentation: input.presentation,
         credentials,
         teamAdmission: { teamId: input.teamId },
+        home: resolvedTarget,
         callbackTarget: homeOAuthCallbackTarget(input.target, resolvedTarget),
         credentialTarget,
         returnTo: input.returnTo,
     });
 }
 
-function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; admissionReference: string }> | null {
+function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; admissionReference?: string }> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
     if (typeof record.startUrl !== 'string' || !record.startUrl.trim()) return null;
-    if (typeof record.admissionReference !== 'string' || !record.admissionReference.trim()) return null;
-    return { startUrl: record.startUrl, admissionReference: record.admissionReference };
+    const admissionReference = typeof record.admissionReference === 'string' && record.admissionReference.trim()
+        ? record.admissionReference : undefined;
+    return { startUrl: record.startUrl, admissionReference };
 }
 
 /**
@@ -244,7 +267,9 @@ function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; adm
  * fallthrough (L02-R28).
  */
 export type CertificateAuthenticationFailure =
-    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'no_https_address'; gatewayUrl?: string }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'account_not_eligible'; canChooseAnotherCertificate?: true }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
 
@@ -264,7 +289,7 @@ function readCertificateAccountRefusal(status: number, payload: unknown): Certif
         return { kind: 'certificate_failed', reason: 'method_off' };
     }
     if (status === 403 && payload.error === 'not-eligible') {
-        return { kind: 'certificate_failed', reason: 'certificate_rejected' };
+        return { kind: 'certificate_failed', reason: 'account_not_eligible' };
     }
     if (status === 409 && payload.error === 'restore-required') {
         return { kind: 'certificate_failed', reason: 'restore_required' };
@@ -322,7 +347,7 @@ export async function executeHomeAuthentication(
     try {
         return await runExecutableHomeAuthentication(options, acquireHomeTransport) ?? { kind: 'handled' };
     } finally {
-        await acquired?.close();
+        if (acquired) await closeHomeAuthenticationTransport(acquired.close);
     }
 }
 
@@ -338,7 +363,9 @@ async function runExecutableHomeAuthentication(
 > {
     const request = options.request;
     if (request.authority.purpose !== 'home') return;
-    const resolvedTarget = resolveHomeAuthenticationTarget(request.authority.target);
+    const homeTarget = request.authority.target;
+    const resolveTarget = () => resolveHomeAuthenticationTarget(homeTarget, request.execution.kind === 'mtls' ? options : undefined);
+    const resolvedTarget = resolveTarget();
     if (!resolvedTarget || options.signal?.aborted) return;
     const isPersonalHome = isPersonalHomeAuthenticationTarget(request.authority.target);
     if (options.accountContinuation?.homeServerIdentityId !== undefined
@@ -359,6 +386,8 @@ async function runExecutableHomeAuthentication(
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
         let signedIn = false;
+        // The Home got this key but its answer was lost: the Account may exist, and an invitation may be used up.
+        let unanswered = false;
         let admittedTeamId: string | null | undefined = options.teamAdmission?.teamId;
         try {
             const hostedTermsRequired = isHappierCloudServerUrl(resolvedTarget.canonicalServerUrl);
@@ -384,18 +413,42 @@ async function runExecutableHomeAuthentication(
                         serverId: resolvedTarget.serverId,
                         serverIdentityId: resolvedTarget.serverIdentityId,
                     });
-                    credentials ??= await authGetTokenAtEndpoint({
-                        ...resolvedTarget,
-                        ...homeTransportFields(transport),
-                        signal: options.signal,
-                        secret,
-                        ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-                        ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
-                        ...(options.teamAdmission?.invitationToken
-                            ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
-                            : {}),
-                        onAdmittedTeam: (teamId) => { admittedTeamId = teamId; },
-                    });
+                    const endpoint = { ...resolvedTarget, ...homeTransportFields(transport) };
+                    const signInWithSentKey = async (sentSecret: Uint8Array) => {
+                        const token = await signInWithUnansweredKey(endpoint, sentSecret);
+                        unanswered = false;
+                        if (token === null) return undefined;
+                        // The lost answer said whether the Team's seat waits for approval; the Team's own page asks again.
+                        admittedTeamId = undefined;
+                        return { token };
+                    };
+                    if (unanswered) credentials = await signInWithSentKey(secret);
+                    if (!credentials) {
+                        let sent = false;
+                        try {
+                            credentials = await authGetTokenAtEndpoint({
+                                ...endpoint,
+                                signal: options.signal,
+                                secret,
+                                ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+                                ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
+                                ...(options.teamAdmission?.invitationToken
+                                    ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
+                                    : {}),
+                                onProofSent: () => { sent = true; },
+                                onAdmittedTeam: (teamId) => { admittedTeamId = teamId; },
+                            });
+                        } catch (error) {
+                            // Only a refusal is an answer: a cut body or a gateway's error says nothing about the Account.
+                            // A proof works once: refused as used, it can mean the browser sent this request twice and the
+                            // first one made the Account. A person who left doesn't want one.
+                            const refused = error instanceof HappyError && error.kind === 'auth' && error.code !== 'invalid-signature';
+                            if (!sent || options.signal?.aborted || refused) throw error;
+                            unanswered = true;
+                            credentials = await signInWithSentKey(secret);
+                            if (!credentials) throw error;
+                        }
+                    }
                     const created = credentials;
                     const requestAtTarget = createServerFetchAtEndpoint({
                         endpointUrl: resolvedTarget.endpointUrl,
@@ -411,7 +464,7 @@ async function runExecutableHomeAuthentication(
                             }));
                         } catch (error) {
                             if (progress) throw error;
-                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(error, options.signal)) return;
+                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(error, resolvedTarget.canonicalServerUrl, options.signal)) return;
                         }
                     }
                     const accountMode = mode;
@@ -444,13 +497,15 @@ async function runExecutableHomeAuthentication(
                         if (await progress.failed(typed) && !options.signal?.aborted) continue;
                         return;
                     }
-                    const problem = typed ? { title: t('welcome.homeSignInRefusedTitle'), body: typed } : describeSignInError(error);
+                    const problem = typed ? { title: t('welcome.homeSignInRefusedTitle'), body: typed } : describeSignInError(error, signedIn ? undefined : resolvedTarget.canonicalServerUrl);
                     if (!signedIn) return { kind: 'sign_in_failed', ...problem };
                     await Modal.alert(problem.title, problem.body);
                     return;
                 }
             }
         } finally {
+            // The Account exists, or may exist, and this device kept nothing of it.
+            if (secret && (credentials || unanswered) && !signedIn) await discloseProvisionedRecoveryKey(secret, persistenceTarget, true);
             secret?.fill(0);
         }
     }
@@ -474,6 +529,7 @@ async function runExecutableHomeAuthentication(
                     presentation: request.method.presentation,
                     credentials: existing,
                     teamAdmission: options.teamAdmission,
+                    home: resolvedTarget,
                     callbackTarget,
                     credentialTarget: persistenceTarget,
                     returnTo: options.returnTo,
@@ -485,6 +541,7 @@ async function runExecutableHomeAuthentication(
                 });
             }
         }
+        let persistedPending: PendingExternalAuth | undefined;
         try {
             let mayStart = false;
             await presentFirstKeyCredentialLifecycle({
@@ -542,7 +599,7 @@ async function runExecutableHomeAuthentication(
                     ...startPresentation,
                     proof,
                     ...(start.desktopAttemptId ? { desktopAttemptId: start.desktopAttemptId } : {}),
-                    ...(secret ? { secret } : {}),
+                    ...(secret ? { secret, intent: 'signup' as const } : {}),
                     ...callbackTarget,
                     teamContinuation: {
                         v: 1 as const,
@@ -551,6 +608,7 @@ async function runExecutableHomeAuthentication(
                         teamId: options.teamAdmission.teamId,
                         homeServerIdentityId: resolvedTarget.serverIdentityId,
                         destination: { kind: 'team_sign_in' as const, teamId: options.teamAdmission.teamId },
+                        ...readTeamSignInContinuationOrigin(options.teamAdmission.teamId, options.returnTo),
                     },
                 };
             } else {
@@ -573,13 +631,15 @@ async function runExecutableHomeAuthentication(
                     ...(options.accountContinuation ? { accountContinuation: options.accountContinuation } : {}),
                 };
             }
+            options.signal?.throwIfAborted();
             if (!await TokenStorage.setPendingExternalAuth(pending, callbackTarget)) {
                 throw new Error('Failed to persist pending external authentication');
             }
-            if (options.signal?.aborted) throw new Error('Home authentication cancelled');
+            persistedPending = pending;
+            options.signal?.throwIfAborted();
             if (!isSafeExternalAuthUrl(url)) throw new Error('Invalid Home OAuth URL');
             const handoff = await openExternalAuthenticationUrl(url, pending.desktopAttemptId);
-            if (options.signal?.aborted) return;
+            options.signal?.throwIfAborted();
             if (handoff === 'system_browser') {
                 options.onBrowserHandoff?.({
                     ...describeOAuthProvider(providerId, request.method.presentation),
@@ -590,16 +650,43 @@ async function runExecutableHomeAuthentication(
             }
             await options.onExternalAuthStarted?.();
         } catch (error) {
-            await TokenStorage.clearPendingExternalAuth(callbackTarget).catch(() => false);
-            if (!options.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
+            if (persistedPending) {
+                await TokenStorage.clearPendingExternalAuth({ ...callbackTarget, removeExact: persistedPending }).catch(() => false);
+            }
+            if (!options.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error, resolvedTarget.canonicalServerUrl) };
         }
         return;
     }
 
-    if (request.execution.kind !== 'mtls' || request.action.id === 'connect') return;
+    if (request.execution.kind !== 'mtls') return;
+    const connect = request.action.id === 'connect';
+    const teamConnect = connect && options.teamAdmission?.accountSelection !== 'another'
+        && !options.teamAdmission?.invitationToken ? options.teamAdmission : undefined;
+    if (connect && !teamConnect) return;
+    const plannedTarget = resolvedTarget.certificateTarget;
+    let trial: Readonly<{ address: string; attempt: HomeCertificateAttempt }> | undefined;
     try {
-        const certificateTarget = resolvedTarget.certificateTarget;
-        if (certificateTarget.status !== 'ready') return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        const existing = teamConnect ? await TokenStorage.getCredentialsForServerUrl(
+            persistenceTarget.serverUrl, { serverId: persistenceTarget.serverId },
+        ) : null;
+        if (options.signal?.aborted) return;
+        if (teamConnect && !existing) return { kind: 'certificate_failed', reason: 'restore_required' };
+        if (plannedTarget.status === 'unavailable') return { kind: 'certificate_failed', reason: 'no_https_address' };
+        const { applicationUrl } = plannedTarget;
+        const needsGatewayConfirmation = plannedTarget.status === 'confirmation_required';
+        if (needsGatewayConfirmation && (options.automatic || !options.confirmCertificateGateway)) {
+            return { kind: 'certificate_failed', reason: 'no_https_address', gatewayUrl: applicationUrl };
+        }
+        const certificateTarget = { status: 'ready' as const, applicationUrl };
+        const targetIsCurrent = () => {
+            const current = resolveTarget();
+            const currentTarget = current?.certificateTarget;
+            return current?.serverId === resolvedTarget.serverId
+                && current.serverIdentityId === resolvedTarget.serverIdentityId
+                && current.endpointUrl === resolvedTarget.endpointUrl
+                && currentTarget?.status === plannedTarget.status
+                && currentTarget.applicationUrl === applicationUrl;
+        };
         const desktopHomeCertificate = desktopHostKind() === 'tauri';
         const isWebBrowser = Platform.OS === 'web' && !desktopHomeCertificate;
         const webOrigin = isWebBrowser ? globalThis.location?.origin : undefined;
@@ -628,8 +715,25 @@ async function runExecutableHomeAuthentication(
             return { kind: 'certificate_source_choice', label: device.label };
         }
         const needsBrowserHandoff = requestedBrowser || crossOriginBrowser || (nativeCertificatePlatform && !device);
+        const canChooseAnotherCertificate = request.action.id === 'login' && !options.teamAdmission
+            && device !== null && !managedLock && !device.locked && !needsBrowserHandoff
+            && resolveHomeClientCertificateControlNative() !== null;
+        if (options.chooseAnotherCertificate && !canChooseAnotherCertificate) {
+            return { kind: 'certificate_failed', reason: 'transport_failed', code: managedLock || device?.locked
+                ? 'client_certificate_locked' : 'client_certificate_unavailable' };
+        }
         if (options.automatic && needsBrowserHandoff) {
             return { kind: 'certificate_failed', reason: 'consent_required' };
+        }
+        const chooserShowsExactAddress = options.chooseAnotherCertificate && toServerUrlDisplay(applicationUrl) === applicationUrl;
+        if (needsGatewayConfirmation && !chooserShowsExactAddress) {
+            const approved = await Modal.confirm(
+                t('homesJourneys.certificate.gatewayQuestion'),
+                t('homesJourneys.certificate.gatewayQuestionBody', { address: applicationUrl }),
+                { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal: options.signal },
+            );
+            if (!approved || options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
         }
         const readAdmittedTeam = (payload: { teamId?: unknown }) => {
             if (!options.teamAdmission) return undefined;
@@ -637,32 +741,56 @@ async function runExecutableHomeAuthentication(
             if (payload.teamId !== options.teamAdmission.teamId) throw new Error('Certificate response Team does not match the selected Team');
             return options.teamAdmission.teamId;
         };
+        if (teamConnect && existing && !needsBrowserHandoff) {
+            const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
+            const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
+            if (options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            const purpose = 'account_identity_connect';
+            const post = (body: object): RequestInit => ({
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+                signal: options.signal, redirect: 'error',
+            });
+            const preview = await withApprovedHomeCertificateDispatch({
+                target: certificateTarget,
+                canonicalAuthUrl: resolvedTarget.canonicalServerUrl,
+                expectedHome: {
+                    serverIdentityId: resolvedTarget.serverIdentityId,
+                    verification: { kind: 'authenticated', token: existing.token },
+                },
+                credentials: existing,
+                signal: options.signal,
+            }, send => send('/v1/auth/mtls', post({ purpose, proofHash, teamId: teamConnect.teamId }),
+                async response => ({ response, payload: await response.json().catch(() => null) })));
+            const result = await completeMtlsTeamConnect({
+                preview, credentials: existing, target: persistenceTarget, teamId: teamConnect.teamId,
+                isCurrent: targetIsCurrent, signal: options.signal,
+                claim: async code => {
+                    const transport = await acquireHomeTransport(resolvedTarget);
+                    return await createServerFetchAtEndpoint({
+                        endpointUrl: callbackTarget.serverUrl,
+                        serverId: callbackTarget.serverId,
+                        ...homeTransportFields(transport),
+                        credentials: existing,
+                        isCurrent: targetIsCurrent,
+                    })('/v1/auth/mtls/claim', post({ purpose, code, proof }), { retry: 'none', recoveryRead: false });
+                },
+            });
+            if (result.kind === 'stale' || result.kind === 'declined') return;
+            if (result.kind === 'invalid') throw new Error('Invalid certificate connection response');
+            if (result.kind === 'refused') throw createAuthenticationFailure(result.response.status, result.payload);
+            await presentFirstKeyCredentialLifecycle({
+                run: () => options.loginWithCredentials(result.credentials, { target: persistenceTarget, expectedCredentials: existing }),
+                onCompleted: () => authenticated(result.credentials, result.teamId),
+            });
+            return;
+        }
         const keyedEnrollment = request.action.id === 'provision' && request.action.mode === 'keyed';
         if (keyedEnrollment && !needsBrowserHandoff) {
-            const homeTarget = request.authority.target;
             const expectedAudience = resolveHomeKeyChallengeExpectedAudience(homeTarget);
             if (!expectedAudience) {
                 return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             }
-            const isCurrentCertificateHome = () => {
-                const current = resolveHomeAuthenticationTarget(homeTarget);
-                return current?.serverId === resolvedTarget.serverId
-                    && current.serverIdentityId === resolvedTarget.serverIdentityId
-                    && current.endpointUrl === resolvedTarget.endpointUrl
-                    && current.certificateTarget.status === 'ready'
-                    && current.certificateTarget.applicationUrl === certificateTarget.applicationUrl;
-            };
-            const ordinaryTransport = homeTransportFields(await acquireHomeTransport(resolvedTarget));
-            const requestOrdinaryHome = createServerFetchAtEndpoint({
-                endpointUrl: callbackTarget.serverUrl,
-                serverId: callbackTarget.serverId,
-                ...ordinaryTransport,
-                isCurrent: isCurrentCertificateHome,
-            });
-            const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-                signal, redirect: 'error',
-            }, { includeAuth: false, retry: 'none' });
             const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
             const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
             options.signal?.throwIfAborted();
@@ -685,7 +813,7 @@ async function runExecutableHomeAuthentication(
                 pending: await response.json().catch(() => null),
             })));
             if (options.signal?.aborted) return;
-            if (!isCurrentCertificateHome()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             const startRefusal = readCertificateAccountRefusal(started.status, pending);
             if (startRefusal) return startRefusal;
             if (!started.ok) throw createAuthenticationFailure(started.status, pending);
@@ -700,12 +828,24 @@ async function runExecutableHomeAuthentication(
             }
             if (pending?.success !== true || typeof pending.pending !== 'string' || !pending.pending) throw new Error('Invalid certificate enrollment response');
 
+            const ordinaryTransport = homeTransportFields(await acquireHomeTransport(resolvedTarget));
+            const requestOrdinaryHome = createServerFetchAtEndpoint({
+                endpointUrl: callbackTarget.serverUrl,
+                serverId: callbackTarget.serverId,
+                ...ordinaryTransport,
+                isCurrent: targetIsCurrent,
+            });
+            const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+                signal, redirect: 'error',
+            }, { includeAuth: false, retry: 'none' });
             const completion = await finalizeMtlsKeyedEnrollment({
                 claim: { code: pending.pending, proof },
                 home: { canonicalServerUrl: resolvedTarget.canonicalServerUrl, audience: expectedAudience },
                 target: persistenceTarget,
                 endpoint: { ...resolvedTarget, ...ordinaryTransport },
-                current: isCurrentCertificateHome,
+                current: targetIsCurrent,
+                confirmTeamInvitation: options.teamAdmission?.invitationToken !== undefined,
                 post,
                 signal: options.signal,
             });
@@ -730,7 +870,7 @@ async function runExecutableHomeAuthentication(
                     loginWithCredentials: options.loginWithCredentials,
                     signal: options.signal,
                     onCompleted: async () => {
-                        if (options.signal?.aborted || !isCurrentCertificateHome()) return;
+                        if (options.signal?.aborted || !targetIsCurrent()) return;
                         await options.onProvisioned?.();
                         await authenticated(credentials, teamId);
                     },
@@ -741,6 +881,26 @@ async function runExecutableHomeAuthentication(
             return;
         }
         if (needsBrowserHandoff) {
+            let gatewayUnreadable = false;
+            if (needsGatewayConfirmation
+                || (resolvedTarget.certificateTargetFromObservation && applicationUrl !== resolvedTarget.endpointUrl)) {
+                const identity = await verifyHomeEndpointIdentity({
+                    canonicalServerUrl: resolvedTarget.canonicalServerUrl,
+                    runtimeOrigin: applicationUrl,
+                    serverIdentityId: resolvedTarget.serverIdentityId,
+                    redirect: 'error',
+                    signal: options.signal,
+                });
+                // The verified Home declares this gateway and the person approved its exact address, but only
+                // their browser can read it. The Home there compares itself before it starts the sign-in.
+                gatewayUnreadable = needsGatewayConfirmation && !options.teamAdmission
+                    && identity.kind === 'unavailable' && identity.observation.status === 'error'
+                    && (identity.observation.reason === 'network'
+                        || (identity.observation.reason === 'response_status' && identity.observation.httpStatus === 400));
+                if (!targetIsCurrent() || (identity.kind !== 'verified' && !gatewayUnreadable)) {
+                    return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+                }
+            }
             // A saved Home's return is stored under its own address; its requests still go to the one the person kept.
             const pendingTarget = {
                 serverId: callbackTarget.serverId,
@@ -748,20 +908,15 @@ async function runExecutableHomeAuthentication(
                     ? resolvedTarget.addressAnchorUrl.replace(/\/+$/, '')
                     : callbackTarget.serverUrl,
             };
-            const callbackUrl = webOrigin
-                ? new URL('/mtls', webOrigin)
-                : new URL(`${resolveAppUrlScheme()}:///mtls`);
             let mtlsPending: PendingExternalAuth | null = null;
             try {
                 if (options.signal?.aborted) return;
-                const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
-                const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
-                const desktopAttemptId = desktopHomeCertificate
-                    ? encodeHex(await getRandomBytesAsync(16))
-                    : undefined;
+                const { callbackUrl, proof, proofHash, desktopAttemptId } = await prepareCertificateBrowserProof(webOrigin, desktopHomeCertificate);
                 if (options.signal?.aborted) return;
-                if (desktopAttemptId) callbackUrl.searchParams.set('desktopAttemptId', desktopAttemptId);
                 const openBrowserHandoff = async (pending: PendingExternalAuth, startUrl: string) => {
+                    if ((teamConnect || gatewayUnreadable) && !targetIsCurrent()) {
+                        throw new Error('Home authentication target changed');
+                    }
                     if (!await TokenStorage.setPendingExternalAuth(pending, pendingTarget)) {
                         throw new Error('Failed to persist pending mTLS authentication');
                     }
@@ -793,13 +948,14 @@ async function runExecutableHomeAuthentication(
                     };
                     const startQuery = new URLSearchParams({ returnTo: callbackUrl.href, proofHash });
                     if (keyedEnrollment) startQuery.set('purpose', 'mtls_account_enrollment');
+                    if (gatewayUnreadable) startQuery.set('expectedHomeServerIdentityId', resolvedTarget.serverIdentityId);
                     const startUrl = resolveMtlsBrowserStartUrl(`/v1/auth/mtls/start?${startQuery}`, certificateTarget.applicationUrl);
                     if (!startUrl) throw new Error('Invalid mTLS start URL');
                     await openBrowserHandoff(pending, startUrl);
                     return;
                 }
                 const teamAdmission = options.teamAdmission;
-                const acquiredHome = await acquireAccountServiceAuthTransport({
+                const acquiredHome = teamConnect ? undefined : await acquireAccountServiceAuthTransport({
                     serverIdentityId: resolvedTarget.serverIdentityId,
                     canonicalServerUrl: resolvedTarget.canonicalServerUrl,
                     certificateScope: 'home',
@@ -808,10 +964,12 @@ async function runExecutableHomeAuthentication(
                 const readPreparedHandoff = async () => {
                     try {
                         if (options.signal?.aborted) return null;
+                        const transport = acquiredHome?.transport ?? await acquireHomeTransport(resolvedTarget);
                         const requestAtTarget = createServerFetchAtEndpoint({
                             endpointUrl: callbackTarget.serverUrl,
                             serverId: callbackTarget.serverId,
-                            ...homeTransportFields(acquiredHome.transport),
+                            ...homeTransportFields(transport),
+                            ...(teamConnect ? { credentials: existing, isCurrent: targetIsCurrent } : {}),
                             signal: options.signal,
                         });
                         return await requestAtTarget('/v1/auth/mtls/start', {
@@ -821,18 +979,19 @@ async function runExecutableHomeAuthentication(
                             body: JSON.stringify({
                                 returnTo: callbackUrl.href,
                                 proofHash,
-                                ...(keyedEnrollment ? { purpose: 'mtls_account_enrollment' } : {}),
+                                ...(teamConnect ? { purpose: 'account_identity_connect' }
+                                    : keyedEnrollment ? { purpose: 'mtls_account_enrollment' } : {}),
                                 teamId: teamAdmission.teamId,
-                                ...(teamAdmission.invitationToken
+                                ...(!teamConnect && teamAdmission.invitationToken
                                     ? { admission: { kind: 'team_invitation' as const, token: teamAdmission.invitationToken } }
                                     : {}),
                             }),
-                        }, { includeAuth: false, retry: 'none' }, async (response) => ({
+                        }, { includeAuth: Boolean(teamConnect), retry: 'none', ...(teamConnect ? { recoveryRead: false } : {}) }, async (response) => ({
                             response,
                             payload: await response.json().catch(() => null),
                         }));
                     } finally {
-                        await acquiredHome.close();
+                        if (acquiredHome) await closeHomeAuthenticationTransport(acquiredHome.close);
                     }
                 };
                 const preparedHandoff = await readPreparedHandoff();
@@ -841,8 +1000,10 @@ async function runExecutableHomeAuthentication(
                 if (!response.ok) throw createAuthenticationFailure(response.status, payload);
                 const start = parseMtlsBrowserStart(payload);
                 const startUrl = start ? resolveMtlsBrowserStartUrl(start.startUrl, certificateTarget.applicationUrl) : null;
-                if (!start || !startUrl) throw new Error('Invalid mTLS start response');
-                const pending = {
+                const teamProof = teamConnect ? { purpose: 'account_identity_connect' as const }
+                    : start?.admissionReference ? { purpose: 'team_admission' as const, admissionReference: start.admissionReference } : null;
+                if (!teamProof || !startUrl) throw new Error('Invalid mTLS start response');
+                const pending: PendingExternalAuth = {
                     provider: 'mtls',
                     proof,
                     ...(keyedEnrollment ? { intent: 'signup' as const } : {}),
@@ -850,11 +1011,11 @@ async function runExecutableHomeAuthentication(
                     ...(desktopAttemptId ? { desktopAttemptId } : {}),
                     teamContinuation: {
                         v: 1 as const,
-                        purpose: 'team_admission' as const,
-                        admissionReference: start.admissionReference,
+                        ...teamProof,
                         teamId: options.teamAdmission.teamId,
                         homeServerIdentityId: resolvedTarget.serverIdentityId,
                         destination: { kind: 'team_sign_in' as const, teamId: options.teamAdmission.teamId },
+                        ...readTeamSignInContinuationOrigin(options.teamAdmission.teamId, options.returnTo),
                     },
                 };
                 await openBrowserHandoff(pending, startUrl);
@@ -866,40 +1027,85 @@ async function runExecutableHomeAuthentication(
             }
             return;
         }
-        const { response, payload } = await withApprovedHomeCertificateDispatch({
+        if (options.chooseAnotherCertificate) {
+            const address = certificateTarget.applicationUrl;
+            const attempt = await presentHomeCertificateChoice({ address, signal: options.signal });
+            if (!attempt) return;
+            trial = { address, attempt };
+            if (options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        }
+        const signIn = (provisionPlain?: true) => withApprovedHomeCertificateDispatch({
             target: certificateTarget,
             canonicalAuthUrl: resolvedTarget.canonicalServerUrl,
             expectedHome: { serverIdentityId: resolvedTarget.serverIdentityId, verification: { kind: 'enrollment' } },
             credentials: null,
+            certificateAttempt: trial?.attempt,
             signal: options.signal,
         }, requestCertificate => requestCertificate('/v1/auth/mtls', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                provisionPlain,
                 ...(options.teamAdmission ? { teamId: options.teamAdmission.teamId } : {}),
                 ...(options.teamAdmission?.invitationToken
                     ? { admission: { kind: 'team_invitation', token: options.teamAdmission.invitationToken } }
                     : {}),
             }),
         }, async response => ({ response, payload: await response.json().catch(() => null) })));
-        const currentHome = resolveHomeAuthenticationTarget(request.authority.target);
-        if (currentHome?.serverIdentityId !== resolvedTarget.serverIdentityId
-            || currentHome.serverId !== resolvedTarget.serverId
-            || currentHome.certificateTarget.status !== 'ready'
-            || currentHome.certificateTarget.applicationUrl !== certificateTarget.applicationUrl) {
-            return { kind: 'certificate_failed', reason: 'destination_unavailable' };
-        }
+        let { response, payload } = await signIn();
         if (options.signal?.aborted) return;
+        if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        const creationChallenge = readCertificateAccountCreationChallenge(response.status, payload);
+        if (creationChallenge) {
+            if (options.automatic) return { kind: 'certificate_failed', reason: 'consent_required' };
+            if (!await confirmCertificateAccountCreation('plain', options.signal, creationChallenge) || options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            ({ response, payload } = await signIn(true));
+            if (options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        }
         const refusal = readCertificateAccountRefusal(response.status, payload);
-        if (refusal) return refusal;
+        if (refusal) {
+            return refusal.reason === 'account_not_eligible' && canChooseAnotherCertificate
+                ? { ...refusal, canChooseAnotherCertificate: true } : refusal;
+        }
         if (!response.ok) throw createAuthenticationFailure(response.status, payload);
         if (!payload || typeof payload.token !== 'string') throw new Error('Invalid mTLS response');
         if (options.signal?.aborted) return;
         const credentials = { token: String(payload.token) };
         const teamId = readAdmittedTeam(payload);
+        const saveCertificate = async () => {
+            if (!trial || options.signal?.aborted) return;
+            try {
+                const failure = await commitVerifiedHomeClientCertificate(trial.address, trial.attempt);
+                if (!failure) {
+                    trial = undefined;
+                    return;
+                }
+                log.log(`[homeAuthentication] Could not save the certificate used for sign-in: ${failure.code}`);
+            } catch {
+                log.log('[homeAuthentication] Could not save the certificate used for sign-in');
+            }
+            publishPresentationNotice({
+                key: 'home-sign-in-certificate-save',
+                severity: 'warning',
+                message: `${t('settingsAccount.certificateOnThisDevice')}. ${t('common.saveError')}`,
+            });
+        };
+        const complete = async () => {
+            const save = saveCertificate();
+            try {
+                await authenticated(credentials, teamId);
+            } finally {
+                await save;
+            }
+        };
         await presentFirstKeyCredentialLifecycle({
-            run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-            onCompleted: () => authenticated(credentials, teamId),
+            run: () => options.signal?.aborted
+                ? Promise.resolve({ kind: 'kept' as const })
+                : options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
+            onCompleted: complete,
         });
     } catch (error) {
         if (options.signal?.aborted) return;
@@ -907,5 +1113,11 @@ async function runExecutableHomeAuthentication(
         if (transportFailure) return { kind: 'certificate_failed', reason: 'transport_failed', code: transportFailure.code };
         const message = authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome });
         return { kind: 'certificate_failed', reason: 'request_failed', ...(message ? { message } : {}) };
+    } finally {
+        if (trial) {
+            await cancelHomeClientCertificateAttempt(trial.address, trial.attempt).catch(() => {
+                log.log('[homeAuthentication] Could not release an unused certificate choice');
+            });
+        }
     }
 }

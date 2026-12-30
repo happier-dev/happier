@@ -4,8 +4,9 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from
 
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { useActionOperationsHaveUnseenTerminal } from '@/sync/domains/actionOperations/useActionOperations';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage } from '@/sync/domains/state/storageStore';
 
 // The Machine RPC transport is the only boundary: `get` answers like the daemon, with the result a list omits.
@@ -13,7 +14,9 @@ const rpc = vi.hoisted(() => ({ calls: [] as Array<{ method: string; payload: un
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (input: { method: string; payload: unknown; machineId: string }) => {
         rpc.calls.push(input);
-        return { kind: 'found', operation: rpc.stored };
+        return rpc.stored === null
+            ? { error: 'Transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }
+            : { kind: 'found', operation: rpc.stored };
     },
 }));
 
@@ -97,16 +100,18 @@ describe('the Session Browser first-use state', () => {
         }
     });
 
-    it('counts a failure the Browser shows as seen, and leaves one in another Session under "Needs you"', async () => {
+    it('preserves Needs you while a first-use failure is observed behind the current page', async () => {
         const failed = (operationId: string, sessionId: string) => open({ operationId, revision: 2, state: 'failed', settledAt: 3,
             error: { errorCode: 'sandbox_unavailable', error: 'sandbox' }, scope: { accountId: scope.accountId, machineId: scope.machineId, sessionId } });
         actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [failed('elsewhere', 'other-session')] });
         const hook = await renderHook(() => ({ firstUse: useBrowserOpenFirstUse(scope), needsYou: useActionOperationsHaveUnseenTerminal() }));
         await act(async () => actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [failed('open-1', scope.sessionId)] }));
         expect(hook.getCurrent()).toMatchObject({ firstUse: { kind: 'sandboxUnavailable' }, needsYou: true });
-        const seen = [...actionOperationStore.getSnapshot().seenAtByOperationKey.keys()];
-        expect(seen).toEqual([actionOperationAddressKey({ serverId: scope.serverId, operationId: 'open-1' })]);
-        await hook.unmount();
+        try {
+            expect(actionOperationStore.getSnapshot().seenAtByOperationKey.size).toBe(0);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('recovers a settled open\'s sandbox result after a reload and never calls get for a live open', async () => {
@@ -121,9 +126,27 @@ describe('the Session Browser first-use state', () => {
         actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [open({ revision: 2, state: 'succeeded', settledAt: 3 })] });
         const reloaded = await renderHook(() => useBrowserOpenFirstUse(scope));
         await flushHookEffects({ cycles: 4, turns: 4 });
-        expect(reloaded.getCurrent()).toEqual({ kind: 'sandboxUnavailable' });
+        expect(reloaded.getCurrent()).toMatchObject({ kind: 'sandboxUnavailable' });
         expect(rpc.calls).toHaveLength(1);
         await reloaded.unmount();
+    });
+
+    it('recovers the exact settled result when its Home reconnects while Browser stays open', async () => {
+        actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [open({ revision: 2, state: 'succeeded', settledAt: 3 })] });
+        const hook = await renderHook(() => useBrowserOpenFirstUse(scope));
+        try {
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(rpc.calls).toHaveLength(1);
+            rpc.stored = open({ revision: 2, state: 'succeeded', settledAt: 3, result: sandboxResult });
+            await act(async () => publishHomeAccountChange('another-home', undefined, { source: 'connected' }));
+            expect(rpc.calls).toHaveLength(1);
+            await act(async () => publishHomeAccountChange(scope.serverId, undefined, { source: 'connected' }));
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(hook.getCurrent()).toMatchObject({ kind: 'sandboxUnavailable' });
+            expect(rpc.calls).toHaveLength(2);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('does not re-render on Artifact writes while no open is in flight', async () => {

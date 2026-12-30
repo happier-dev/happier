@@ -57,6 +57,7 @@ export function createHostApiStub(
     readResource: async () => resource,
     statOpenableContent: async () => unsupportedHostMethod(),
     readOpenableContent: async () => unsupportedHostMethod(),
+    watchOpenableContent: async () => unsupportedHostMethod(),
     watchResource: async () => unsupportedHostMethod(),
     openSurface: async () => undefined,
     openResource: async () => unsupportedHostMethod(),

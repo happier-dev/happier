@@ -11,10 +11,19 @@ export type Base64Variant = 'base64' | 'base64url';
 const INVALID_BASE64_CHARACTER = /[^A-Za-z0-9+/]/;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
+function getPaddedBase64PaddingLength(input: string): number {
+  return input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0;
+}
+
+/** Compute the decoded length of already validated padded Base64 in constant time. */
+export function getValidatedPaddedBase64DecodedLength(input: string): number {
+  return (input.length / 4) * 3 - getPaddedBase64PaddingLength(input);
+}
+
 /** Structural padded-base64 grammar; unused pad bits need not be zero. */
 export function readPaddedBase64DecodedLength(input: string): number | null {
   if (input.length % 4 !== 0) return null;
-  const paddingLength = input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0;
+  const paddingLength = getPaddedBase64PaddingLength(input);
   const paddingStart = input.length - paddingLength;
   // One native alphabet scan avoids per-character JS work and ciphertext copies.
   // The first non-alphabet character must be exactly the terminal padding start.
@@ -26,7 +35,7 @@ export function readPaddedBase64DecodedLength(input: string): number | null {
 export function readCanonicalPaddedBase64DecodedLength(input: string): number | null {
   const length = readPaddedBase64DecodedLength(input);
   if (length === null) return null;
-  const paddingLength = input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0;
+  const paddingLength = getPaddedBase64PaddingLength(input);
   const paddingStart = input.length - paddingLength;
   // Padded encodings have unused low bits in their last alphabet character.
   // Reject alternate spellings of the same bytes at the canonical boundary.

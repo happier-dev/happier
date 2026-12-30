@@ -40,7 +40,8 @@ const markFit = 1.1;
 const sunriseInk = 0, floatInk = 1, markGreyInk = 2;
 type LooseInk = typeof sunriseInk | typeof floatInk | typeof markGreyInk;
 
-type OpeningFrame = Readonly<{ width: number; height: number; windowRect?: GlyphRect }>;
+/** `minLimb`: the highest place for the planet's upper edge where it lands, inside `windowRect` or the frame. */
+type OpeningFrame = Readonly<{ width: number; height: number; windowRect?: GlyphRect; minLimb?: number }>;
 /**
  * A slow boot's launch curtain already shows the Loading mark: the opening carries that very mark on. `sinceS` is how
  * long the curtain's mark has been on its clock at the opening's 0 s, `decodesIn` whether it decoded in from that clock's
@@ -115,14 +116,14 @@ type LiveTravel = Readonly<{
 }>;
 
 /** Where the mark stands and how the planet falls to the pose and look the Welcome draws in this window. */
-function openingPlacement({ width, height, windowRect }: OpeningFrame, destinationPose: WelcomePlanetState) {
+function openingPlacement({ width, height, windowRect, minLimb }: OpeningFrame, destinationPose: WelcomePlanetState) {
     const target = windowRect ?? { x: 0, y: 0, width, height };
     // The in-app compact window is a phone.
     const compact = unauthShellLayoutFor(target.width) === 'compact';
     const phone = compact && !windowRect;
     const centre = { x: width / 2, y: height * (phone ? 0.42 : 0.46) };
     const radius = phone ? width * 0.26 : Math.min(width, height) * 0.2;
-    const rest = welcomePlanetPose(destinationPose, target, { phone: compact });
+    const rest = welcomePlanetPose(destinationPose, target, { phone: compact, minLimb });
     const end = { x: rest.cx + target.x, y: rest.cy + target.y };
     const fallAt = (time: number) => {
         const k = cubicOut(progress(time, fallStart, fallEnd) ** 1.5);
@@ -161,9 +162,9 @@ function runTone(centre: GlyphPoint, half: number, x: number, y: number): number
  * pass of light crosses it, then it turns, takes its colours together and dissolves cell by cell as the planet falls
  * (owner 12-11, FO-D44).
  */
-export function createOpeningTimeline({ width, height, theme, ink, continueFrom, windowRect, cursor, planet = true, destinationPose = 'welcome' }: OpeningGeometry):
+export function createOpeningTimeline({ width, height, theme, ink, continueFrom, windowRect, minLimb, cursor, planet = true, destinationPose = 'welcome' }: OpeningGeometry):
     (seconds: number) => readonly GlyphLayer[] {
-    const { phone, centre, radius, end, fallAt, planetAt } = openingPlacement({ width, height, windowRect }, destinationPose);
+    const { phone, centre, radius, end, fallAt, planetAt } = openingPlacement({ width, height, windowRect, minLimb }, destinationPose);
     // The mark stands as wide as the opening's mark always has (`radius / 1.05` each way) when the flyers land.
     const markRadius = radius / 1.05 / markFit;
     const sinceAtZero = continueFrom ? continueFrom.sinceS : 0;

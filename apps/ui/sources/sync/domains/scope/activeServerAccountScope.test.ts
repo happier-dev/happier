@@ -167,7 +167,6 @@ describe('getActiveServerAccountScope', () => {
 
 describe('local Account presentation', () => {
     const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.sig', secret: 'fixture' };
-    const nextCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWIifQ.sig', secret: 'fixture' };
 
     afterEach(() => {
         retireLocalAccountPresentation();
@@ -203,7 +202,7 @@ describe('local Account presentation', () => {
                 if (reason === 'Home switch') {
                     await setActiveServer({ serverId: other.id });
                 } else if (reason === 'Account switch') {
-                    replayHomeCredentialMutation({ ...target, kind: 'credentials_set', credentials: nextCredentials });
+                    replayHomeCredentialMutation({ ...target, kind: 'credentials_set' });
                 } else if (reason === 'sign-out') {
                     replayHomeCredentialMutation({ ...target, kind: 'credentials_removed' });
                 } else if (reason === 'revocation') {

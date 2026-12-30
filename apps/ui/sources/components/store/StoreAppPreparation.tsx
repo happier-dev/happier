@@ -15,6 +15,8 @@ import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewI
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { renderDeploymentCreationDefaultsRows } from '@/components/projects/deployments/DeploymentCreationDefaultsRows';
 import { DeploymentProjectChoiceGroups, useDeploymentProjectChoice } from '@/components/projects/deployments/DeploymentProjectChoice';
+import { DeploymentSharedMachineStop, useSharedMachineStops } from '@/components/projects/deployments/DeploymentSharedMachineStop';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -27,8 +29,6 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -58,6 +58,8 @@ type ReviewProps = Readonly<{
   ready: Ready;
   lifetime: ServerAccountScopeLifetime;
   projectSourceId?: string;
+  initialProjectSourceId?: string;
+  onCreated?: () => void;
   /** The listing's name for the App; the template's own title when omitted. */
   name?: string;
   /** Explicit Store route choice, captured before the review opens. */
@@ -124,7 +126,7 @@ export function StoreAppPreparationReview(
   props: ReviewProps & Partial<Pick<CustomModalInjectedProps, 'setChrome'>>,
 ) {
   const { theme } = useUnistyles();
-  const { ready, lifetime, onClose } = props;
+  const { ready, lifetime, onClose, onCreated } = props;
   const { serverId, accountId } = lifetime.scope;
   const name =
     props.name ?? catalogText(ready.app.title) ?? ready.item.summary.title;
@@ -134,7 +136,9 @@ export function StoreAppPreparationReview(
     () => (allMachines ?? []).filter((machine) => Boolean(machine.installationId)),
     [allMachines],
   );
-  const projectChoice = useDeploymentProjectChoice({ lifetime, fixedProjectSourceId: props.projectSourceId });
+  const projectChoice = useDeploymentProjectChoice({
+    lifetime, fixedProjectSourceId: props.projectSourceId, initialProjectSourceId: props.initialProjectSourceId,
+  });
   const sources = projectChoice.sources;
   const [reviewState] = React.useState(() => props.reviewState ?? createReviewState(props));
   const { machineId, controllerId, pending, prepared, refusal, environmentName, domainHostnames, production, creating, templateChoices } = useStore(reviewState);
@@ -174,11 +178,14 @@ export function StoreAppPreparationReview(
     },
     [allMachines],
   );
+  const stopped = useSharedMachineStops({ lifetime, machine: chosen, owner: projectChoice.owner });
+  const ownMachine = stopped ? machines.find((machine) => !machine.isShared && selectable.has(machine.id)) ?? null : null;
   // What Review still waits for, in the order the sheet asks; the footer says it. Review only reviews, so nothing
   // the person must answer is left for after it.
   const missingVariable = missingDeploymentTemplateVariable(ready.app, templateChoices, domainChoices.bindings);
   const missing = !chosen
     ? t('capabilities.store.appPage.chooseMachine')
+    : stopped ? t('newApp.deploy.sharedMachine.wait')
     : !environmentName.trim()
       ? t('capabilities.store.appPage.nameEnvironment')
       : domainChoices.missingRequired
@@ -225,13 +232,13 @@ export function StoreAppPreparationReview(
     reviewState.setState({ creating: false });
     if ('environmentId' in outcome) {
       onClose();
+      onCreated?.();
       const href = ready.environmentHref(outcome);
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag: 'StoreAppPreparation.created' });
+      router.push(href as never);
       return;
     }
     reviewState.setState({ refusal: { code: outcome.errorCode, step: 'create', failure: outcome } });
-  }, [onClose, ready, reviewState, router]);
+  }, [onClose, onCreated, ready, reviewState, router]);
 
   const create = React.useCallback(async () => {
     if (!prepared || reviewState.getState().creating) return;
@@ -454,6 +461,11 @@ export function StoreAppPreparationReview(
           />
         ) : null}
       </ItemGroup>
+      {stopped && chosen ? <DeploymentSharedMachineStop testID="store.app.prepare.sharedMachine" machine={nameOf(chosen.id)}
+        ownMachine={ownMachine && { name: nameOf(ownMachine.id), onUse: () => reviewState.setState({ machineId: ownMachine.id }) }}
+        onAddMachine={() => { presentMachineAddSheet({ purpose: 'machine', serverId, initialPath: 'ssh',
+          onUseMachine: ({ machineId }) => reviewState.setState({ machineId }) }); }}
+        projectChoice={projectChoice} /> : null}
       <ItemGroup title={ready.app.domains.length > 0
         ? t('capabilities.store.appPage.nameAndAddressTitle')
         : t('projects.deployments.newEnvironment')}>

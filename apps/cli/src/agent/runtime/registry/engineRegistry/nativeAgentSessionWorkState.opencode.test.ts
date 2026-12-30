@@ -3,6 +3,8 @@ import { PluginAgentSessionCapabilitiesV2Schema, readSessionWorkStateV1FromMetad
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Metadata } from '@/api/types';
+import { CURSOR_PLUGIN } from '../../../../../../../packages/plugins/cursor/src/manifest';
+import { createCursorTodoWorkStateUpdater } from '../../../../../../../packages/plugins/cursor/src/agent/acp/workState/projection';
 import { OPENCODE_PLUGIN } from '../../../../../../../packages/plugins/opencode/src/manifest';
 import { createOpenCodeRuntimeContext } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/runtimeContext';
 import { createOpenCodeServerRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/runtime';
@@ -10,16 +12,21 @@ import type { OpenCodeServerClient } from '../../../../../../../packages/plugins
 
 import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWorkState';
 
-describe('OpenCode native todo host composition', () => {
+const localizedTodo = { content: '日本語の計画を見直して次の手順を確認する', status: 'in_progress' };
+const namedTodo = { id: 'todo-1', content: 'Review the next step', status: 'pending' };
+
+describe('Native todo host composition', () => {
     it('merges a native todo event into Session work-state using the OpenCode declaration', async () => {
         let metadata: Metadata = {
             path: '/repo', host: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/.happier',
             happyLibDir: '/tmp/.happier/lib', happyToolsDir: '/tmp/.happier/tools',
         };
+        let transcriptSeq = 10;
         const declaration = OPENCODE_PLUGIN.manifest.contributes?.agents?.find((agent) => agent.id === 'opencode');
         const workState = createNativeAgentSessionWorkStateService({
             session: {
                 sessionId: 'happy-session-1',
+                getLastObservedMessageSeq: () => transcriptSeq,
                 async updateMetadata(updater) { metadata = updater(metadata); },
             },
             pluginId: OPENCODE_PLUGIN.manifest.id,
@@ -64,7 +71,7 @@ describe('OpenCode native todo host composition', () => {
             sessionChildInventory: vi.fn(async () => null),
             sessionMessages: vi.fn(async () => []),
             sessionMessage: vi.fn(async () => undefined),
-            sessionTodo: vi.fn(async () => [{ id: 'todo-1', content: 'Ship OpenCode runtime', status: 'in_progress', priority: 'high' }]),
+            sessionTodo: vi.fn(async () => [localizedTodo, namedTodo]),
             permissionList: vi.fn(async () => []),
             questionList: vi.fn(async () => []),
             permissionReply: vi.fn(async () => undefined),
@@ -78,6 +85,7 @@ describe('OpenCode native todo host composition', () => {
             defaultModelGet: vi.fn(async () => null),
             mcpAdd: vi.fn(async () => ({ status: 'connected' as const })),
             mcpRemove: vi.fn(async () => undefined),
+            resetCatalogActivation() {},
         } satisfies OpenCodeServerClient;
         const runtime = createOpenCodeServerRuntime({
             ctx, directory: '/repo', happierSessionId: 'happy-session-1', client,
@@ -91,11 +99,21 @@ describe('OpenCode native todo host composition', () => {
 
             const snapshot = readSessionWorkStateV1FromMetadata(metadata);
             expect(snapshot?.items).toEqual([
-                expect.objectContaining({ kind: 'todo', status: 'active', title: 'Ship OpenCode runtime', agentId: 'opencode', vendorRef: 'todo-1' }),
+                expect.objectContaining({ kind: 'todo', status: 'active', title: localizedTodo.content, agentId: 'opencode', startedSeq: 10 }),
+                expect.objectContaining({ title: namedTodo.content, vendorRef: namedTodo.id }),
             ]);
             expect(snapshot?.primaryItemId).toBe(snapshot?.items[0]?.id);
 
             now.mockReturnValue(1_001);
+            transcriptSeq = 12;
+            client.sessionTodo.mockResolvedValue([namedTodo, { ...localizedTodo, status: 'completed' }]);
+            await runtime.handleProviderEvent({ payload: { type: 'todo.updated', properties: { sessionID: 'ses-1' } } });
+            expect(readSessionWorkStateV1FromMetadata(metadata)?.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ title: namedTodo.content, id: snapshot?.items[1]?.id, vendorRef: namedTodo.id }),
+                expect.objectContaining({ title: localizedTodo.content, status: 'complete', startedSeq: 10, completedSeq: 12, order: 1 }),
+            ]));
+
+            now.mockReturnValue(1_002);
             client.sessionTodo.mockResolvedValue([]);
             await runtime.handleProviderEvent({ payload: { type: 'todo.updated', properties: { sessionID: 'ses-1' } } });
             expect(readSessionWorkStateV1FromMetadata(metadata)?.items).toEqual([]);
@@ -104,4 +122,39 @@ describe('OpenCode native todo host composition', () => {
             await runtime.resetOrDisposeRuntime();
         }
     });
+    it('keeps a localized Cursor todo and its transcript span across reordered snapshots', async () => {
+        let metadata: Metadata = {
+            path: '/repo', host: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/.happier',
+            happyLibDir: '/tmp/.happier/lib', happyToolsDir: '/tmp/.happier/tools',
+        };
+        let transcriptSeq = 10;
+        const declaration = CURSOR_PLUGIN.manifest.contributes?.agents?.find(agent => agent.id === 'cursor');
+        const workState = createNativeAgentSessionWorkStateService({
+            session: {
+                sessionId: 'happy-session-1',
+                getLastObservedMessageSeq: () => transcriptSeq,
+                async updateMetadata(updater) { metadata = updater(metadata); },
+            },
+            pluginId: CURSOR_PLUGIN.manifest.id,
+            contributionId: 'cursor', agentId: 'cursor', occurrenceId: 'cursor-occurrence',
+            declarations: PluginAgentSessionCapabilitiesV2Schema.parse(Reflect.get(declaration?.capabilities ?? {}, 'sessions')).workStateSources ?? [],
+            isCurrent: () => true,
+        });
+        const updateTodos = createCursorTodoWorkStateUpdater({ workState });
+        await updateTodos({ todos: [localizedTodo, namedTodo], merge: false });
+        const first = readSessionWorkStateV1FromMetadata(metadata);
+        expect(first?.items).toEqual([
+            expect.objectContaining({ title: localizedTodo.content, status: 'active', startedSeq: 10 }),
+            expect.objectContaining({ title: namedTodo.content, vendorRef: namedTodo.id }),
+        ]);
+        expect(first?.primaryItemId).toBe(first?.items[0]?.id);
+
+        transcriptSeq = 12;
+        await updateTodos({ todos: [namedTodo, { ...localizedTodo, status: 'completed' }], merge: false });
+        expect(readSessionWorkStateV1FromMetadata(metadata)?.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ title: namedTodo.content, id: first?.items[1]?.id, vendorRef: namedTodo.id }),
+            expect.objectContaining({ title: localizedTodo.content, status: 'complete', startedSeq: 10, completedSeq: 12, order: 1 }),
+        ]));
+    });
+
 });

@@ -1,8 +1,9 @@
 import type { ExecutionRunLaunchOrigin} from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import type { SessionSubagentStatusSourceV1 } from '@happier-dev/protocol/sessions/work/agentActivity/adapters/fromSubagentStatus';
 
 export type SessionSubagentKind = 'execution_run' | 'agent_team_member' | 'subagent_sidechain';
-export type SessionSubagentStatus = 'running' | 'succeeded' | 'failed' | 'timedOut' | 'cancelled' | 'terminated' | 'unknown';
+export type SessionSubagentStatus = SessionSubagentStatusSourceV1;
 
 export type SessionSubagentRunRef = Readonly<{
     runId: string;

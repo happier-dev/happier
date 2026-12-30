@@ -4,9 +4,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { downloadReleaseAssetWithRetry } from '../pipeline/github/lib/release-asset-transfer.mjs';
+import { downloadReleaseAssetWithRetry, transferReleaseAssets } from '../pipeline/github/lib/release-asset-transfer.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
+
+test('release assets transfer four at a time and settle before a failure ends the batch', async () => {
+  const refusal = new Error('refused');
+  let active = 0;
+  let most = 0;
+  /** @type {number[]} */
+  const settled = [];
+  await assert.rejects(transferReleaseAssets([1, 2, 3, 4, 5, 6, 7, 8, 9], async (asset) => {
+    active += 1;
+    most = Math.max(most, active);
+    await new Promise((resolve) => setTimeout(resolve, asset === 5 ? 0 : 5));
+    active -= 1;
+    if (asset === 5) throw refusal;
+    settled.push(asset);
+  }), (error) => error === refusal);
+  assert.equal(most, 4);
+  assert.equal(active, 0);
+  assert.deepEqual(settled.sort(), [1, 2, 3, 4, 6, 7, 8]);
+});
 
 for (const status of [403, 404]) {
   test(`shared asset download refuses HTTP ${status} without retrying`, async () => {

@@ -523,6 +523,7 @@ export function projectGithubChangedFileRows(
   raw: unknown,
   bounds: GithubDetailBoundsV1,
   includePatchEvidence = false,
+  maxRows = GITHUB_MAX_CHANGED_FILE_ROWS_V1,
 ): GithubPageProjectionV1<GithubProjectedChangedFileRowV1> {
   if (!Array.isArray(raw)) return emptyPage();
 
@@ -542,7 +543,7 @@ export function projectGithubChangedFileRows(
       omittedRowCount += 1;
       continue;
     }
-    if (rows.length >= GITHUB_MAX_CHANGED_FILE_ROWS_V1) {
+    if (rows.length >= maxRows) {
       omittedRowCount += 1;
       projectionTruncated = true;
       continue;

@@ -11,10 +11,13 @@ import { t } from '@/text';
 import type { ArtifactQuota } from './artifactActionsClient';
 import { useOpenArtifactStorage } from './useOpenArtifactStorage';
 
-/** The existing budget explanation, shared by Artifact notices and owner-only Session Delete failures. */
+/**
+ * The existing budget explanation, shared by Artifact notices and owner-only Session Delete failures. A refusal's
+ * `usedBytes` is the total the write would have reached; only a `full` standing carries what is stored now.
+ */
 export function describeArtifactQuota(
   quota: ArtifactQuota,
-  options?: Readonly<{ editsPreserved?: boolean }>,
+  options?: Readonly<{ editsPreserved?: boolean; standing?: 'full' }>,
 ): Readonly<{ title: string; description: string }> {
   const used = formatAppDataBytes(quota.usedBytes, { kind: 'storage' });
   const limit = formatAppDataBytes(quota.limitBytes, { kind: 'storage' });
@@ -22,8 +25,11 @@ export function describeArtifactQuota(
     ? { title: t('artifacts.browser.quota.documentTitle'),
       description: t('artifacts.browser.quota.documentBody', { size: used, limit,
         ...(options?.editsPreserved === undefined ? {} : { editsPreserved: options.editsPreserved }) }) }
-    : { title: t('artifacts.browser.quota.accountTitle'),
-      description: t('artifacts.browser.quota.accountBody', { used, limit }) };
+    : options?.standing === 'full'
+    ? { title: t('artifacts.browser.quota.accountTitle'),
+      description: t('artifacts.browser.quota.accountBody', { used, limit }) }
+    : { title: t('artifacts.browser.quota.accountRefusedTitle'),
+      description: t('artifacts.browser.quota.accountRefusedBody', { needed: used, limit }) };
 }
 
 /**
@@ -43,14 +49,17 @@ export function ArtifactQuotaNotice(
     quota: ArtifactQuota;
     testID: string;
     placement?: 'page-section' | 'inline';
-    /** The Account budget is near its limit but nothing is refused: the quiet line, not the banner. */
-    standing?: 'near';
+    /**
+     * The Account budget as it stands, with nothing refused: `near` its limit is the quiet line, `full` the banner.
+     * Left out, the quota is a refused write's.
+     */
+    standing?: 'near' | 'full';
     /** The Account budget's action in place of opening Storage (the Storage view lists its biggest Artifacts). */
     usageAction?: AttentionBannerAction;
     onOpenUsage?: () => void;
   }>,
 ): React.ReactElement {
-  const description = describeArtifactQuota(props.quota);
+  const description = describeArtifactQuota(props.quota, props.standing === 'full' ? { standing: 'full' } : undefined);
   const document = props.quota.budget === 'document';
   const label = t('artifacts.browser.storageView.seeUsage');
   const openStorage = useOpenArtifactStorage(!document && props.usageAction === undefined, label, props.onOpenUsage);

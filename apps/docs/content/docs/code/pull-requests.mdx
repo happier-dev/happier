@@ -69,8 +69,9 @@ If Happier cannot create a request directly, it opens the provider's compare
 page so you can finish in the browser.
 
 In development builds, that fallback is reported as input still needed, not as
-a created request. An uncertain response after a write requires checking for
-the existing request before trying again.
+a created request. If the compare page cannot open, Happier shows the failure
+and keeps your draft so you can try again. An uncertain response after a write
+requires checking for the existing request before trying again.
 
 ### Default branch guard
 
@@ -214,10 +215,10 @@ development work, not availability in a released or installed build.
 
 ### PR watch integration
 
-The developing watch flow offers Notify after a proven PR open/link, with Off,
-Analyse, Address and Auto-fix choices. The Account default is Notify, with a
-three-round fixing allowance and an explicit Never stop choice. Defaults do not
-silently change a watch you already configured. The shared continuation and phone
+The developing watch flow supports GitHub pull requests. After Happier opens or
+links one, the watch offers Notify, Off, Analyse, Address and Auto-fix. The
+Account default is Notify, with a three-round fixing allowance and an explicit
+Never stop choice. Defaults do not silently change a watch you already configured. The shared continuation and phone
 journey are still being integrated; this is not a released watch-availability
 claim.
 

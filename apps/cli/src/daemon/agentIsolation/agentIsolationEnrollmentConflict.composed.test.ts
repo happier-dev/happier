@@ -121,7 +121,7 @@ it.skipIf(process.platform !== 'linux').each(['unrelated', 'desired', 'desired-n
                 } });
             return { ok: true, result: {} };
         } });
-    if (publication === 'unrelated' || desiredPublication && publication !== 'post-apply-target') {
+    if (publication === 'unrelated' || publication === 'native' || desiredPublication && publication !== 'post-apply-target') {
         await expect(outcome).resolves.toMatchObject({ ok: true });
         expect(await operations.handlers.getV2({ operationId: 'bootstrap-conflict', waitForTerminal: true }))
             .toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
@@ -143,6 +143,8 @@ it.skipIf(process.platform !== 'linux').each(['unrelated', 'desired', 'desired-n
             expect(applyResult).toMatchObject({ kind: 'accepted', status: { kind: 'unavailable', code: 'provisioning_unavailable',
                 setup: { reasonCode: 'native_check_unavailable' } } });
             expect(machine.daemonState?.agentIsolation?.kind).toBe('unavailable');
+        } else if (publication === 'native') {
+            expect(machine.daemonState?.agentIsolation).toEqual({ kind: 'applying', phase: 'runtime_replacement' });
         } else expect(machine.daemonState?.agentIsolation).toEqual({ kind: 'unavailable', code: 'agent_user_missing' });
         expect(native.mutations.length).toBeGreaterThan(0);
         // Only the explicit c6 inspection and registered pending repair add a Preview.

@@ -95,8 +95,6 @@ describe('CLI command-surface manifest', () => {
       'ohmypi',
       'pi',
       'copilot',
-      'coderabbit',
-      'deepsec',
       'codebuddy',
       'custom-acp',
       'devin',
@@ -104,6 +102,9 @@ describe('CLI command-surface manifest', () => {
       'fx',
       'herdr',
     ]));
+
+    expect(commands).not.toContain('coderabbit');
+    expect(commands).not.toContain('deepsec');
 
     for (const entry of entries) {
       expect(entry.rootHelpLabel).toBeTypeOf('string');

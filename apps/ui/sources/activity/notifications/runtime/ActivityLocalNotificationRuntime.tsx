@@ -1,6 +1,8 @@
 import { usePresentedAgentRequestSettlement } from './usePresentedAgentRequestSettlement';
 import { useActivityStoreSourceDetail } from '@/activity/source/useActivityAttentionSource';
 import { useActivityPersonalSessionMembership } from '@/activity/source/activityPersonalSessionMembership';
+import { readActivityFollowRuleStoreFacts } from '@/activity/source/createActivityAttentionStoreSourceSelector';
+import { readActivitySessionRuleMatches } from '@/activity/source/readActivitySessionRulePolicies';
 import { buildSessionListHomeObservations } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import * as React from 'react';
 
@@ -13,6 +15,7 @@ import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1 } from '@happier-dev/protocol/pus
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { resolveActivityRequestEventIdentityV1, resolveActivitySequenceEventIdentityV1, resolveActivityTranscriptLocalIdEventIdentityV1, resolveActivityTurnEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 import { resolveSessionPersonalEventEligibilityV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
+import { resolveSessionPersonalFollowEventV1 } from '@happier-dev/protocol/sessions/personal/eventKindV1';
 import { resolveEffectiveAccountFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
 import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
@@ -220,7 +223,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
         const command = parsed.command;
         fireAndForget(navigateWithNotificationAccount({
             target: { serverId: command.serverId, serverUrl: command.serverUrl,
-                route: command.route, accountId: parsed.accountId },
+                route: command.route, accountId: parsed.accountId, questionTarget: command.questionTarget },
             refreshAuth: refreshFromActiveServer ?? null,
             // Browser notifications remain clickable after their delivering effect retires.
             isDisposed: () => false,
@@ -299,8 +302,16 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                 access: session.access,
                 active: session.active,
             });
-            const followEvent = stalledOccurrence ? { kind: 'stalled' as const }
-                : event.kind === 'session-update' && event.event === 'message' ? event.followEvent : undefined;
+            const nowMs = Date.now();
+            const admittedRulePolicies = event.kind !== 'ready' && viewer
+                ? readActivitySessionRuleMatches({
+                    ...readActivityFollowRuleStoreFacts(state),
+                    personalFollowRulesByServerId: personalMembership.followRulesByServerId,
+                }, event.address, session, nowMs).map(match => match.policy)
+                : [];
+            const followEvent = (stalledOccurrence ? { kind: 'stalled' as const }
+                : event.kind === 'session-update' && event.event === 'message' ? event.followEvent : undefined)
+                ?? (admittedRulePolicies.length > 0 ? resolveSessionPersonalFollowEventV1(event.event) : null);
             if (event.kind !== 'ready' && !resolveSessionPersonalEventEligibilityV1({
                 event: event.event,
                 isSessionOwner,
@@ -314,6 +325,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                 targeted: false,
                 followFacts: viewer ? viewer.follow : { follows: false, notificationLevel: null },
                 followEvent: followEvent ?? undefined,
+                admittedRulePolicies,
                 capabilities: {
                     canSubmitAgentInput: interaction.canSendMessages,
                     canApprovePermissions: interaction.canApprovePermissions,
@@ -324,7 +336,6 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
             const followPolicy = followEvent ? resolveEffectiveAccountFollowPolicyV1({
                 facts: viewer?.follow ?? { follows: false, notificationLevel: null }, isSessionOwner,
             }) : null;
-            const nowMs = Date.now();
             const deliveryPlan = resolveActivityAttentionDeliveryPlan({
                 accountSettings,
                 localSettings,
@@ -333,7 +344,10 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                 sameSessionVisible: isSessionActivelyViewedForLocalNotification(event, scope.accountId),
                 foregroundState: resolveDocumentHostForegroundState(),
                 now: new Date(nowMs),
-                ...(followEvent ? { follow: { event: followEvent, policies: followPolicy ? [followPolicy] : [] } } : {}),
+                ...(followEvent ? { follow: {
+                    event: followEvent,
+                    policies: followPolicy ? [followPolicy, ...admittedRulePolicies] : admittedRulePolicies,
+                } } : {}),
             });
             if (deliveryPlan.delivery === 'suppress') {
                 return;
@@ -490,6 +504,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
         audienceSource.audienceScopes,
         audienceSource.audiencePresentationsBySessionKey,
         personalMembership.statesByServerId,
+        personalMembership.followRulesByServerId,
     ]);
 
     // Phones get the guard's stop warning as a push; a desktop host announces it locally.

@@ -24,7 +24,7 @@ import { resumeActionExecutionResult } from '@/components/approvals/actionApprov
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isAbortError } from '@/sync/http/abortError';
@@ -157,8 +157,8 @@ export function useWidgetAreaLayouts(
 
   const run = React.useCallback(
     async (actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, confirmed?: true,
-      callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> => {
-      if (!scope || !isCurrent())
+      callerContext?: ActionExecutorContext, actionScope = scope): Promise<ActionExecuteResult> => {
+      if (!actionScope || !isCurrent())
         return {
           ok: false as const,
           errorCode: 'widget_area_scope_unavailable',
@@ -166,8 +166,8 @@ export function useWidgetAreaLayouts(
         };
       const result = await execute(actionId, args, {
         ...(callerContext ?? { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }),
-        serverId: scope.serverId,
-        expectedAccountId: scope.accountId,
+        serverId: actionScope.serverId,
+        expectedAccountId: actionScope.accountId,
         signal: interest.controller.signal,
       }, confirmed);
       return result;
@@ -266,13 +266,15 @@ export function useWidgetAreaLayouts(
       /** The person already confirmed this exact request on the surface (a named delete). */
       confirmed?: true,
       callerContext?: ActionExecutorContext,
+      viewerScope?: ServerAccountScope,
     ): Promise<ProjectDashboardMutation> => {
       const refusal = (result: ActionExecuteFailure) => reportFailure(result, retry);
-      if (!scope || !isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable', error: t('errors.operationFailed') };
+      const actionScope = viewerScope ?? scope;
+      if (!actionScope || !isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable', error: t('errors.operationFailed') };
       let outcome: ActionExecuteResult;
       try {
-        outcome = await resumeActionExecutionResult({ result: await run(actionId, args, confirmed, callerContext), actionId, actionInput: args,
-          scope, signal: interest.controller.signal, onApprovalPending: registration => {
+        outcome = await resumeActionExecutionResult({ result: await run(actionId, args, confirmed, callerContext, actionScope), actionId, actionInput: args,
+          scope: actionScope, signal: interest.controller.signal, onApprovalPending: registration => {
             if (!isCurrent()) return;
             approval.requestApproval(registration);
             publishPresentationNotice({ key: 'widget-area-layout:outcome', severity: 'info', message: t('widgetAdd.areaApprovalPending') });
@@ -282,10 +284,13 @@ export function useWidgetAreaLayouts(
           ? error.code : 'widget_area_unavailable', error: t('errors.operationFailed') });
       }
       if (!isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable', error: t('errors.operationFailed') };
-      if (!outcome.ok) { await load(callerContext); return refusal(outcome); }
+      if (!outcome.ok) {
+        if (!viewerScope) await load(callerContext);
+        return refusal(outcome);
+      }
       const parsed = getActionSpec(actionId).outputSchema?.safeParse(outcome.result);
       if (!parsed?.success) return refusal({ ok: false, errorCode: 'invalid_action_output', error: t('errors.operationFailed') });
-      await load(callerContext);
+      if (!viewerScope) await load(callerContext);
       const summary =
         actionId === 'widgets.area.layout.delete'
           ? null
@@ -307,7 +312,7 @@ export function useWidgetAreaLayouts(
       approvalPending: approval.approvalPending,
       reload,
       select,
-      prepareToShare: (dashboard: WidgetAreaLayoutSummaryV1): Promise<ProjectDashboardMutation> =>
+      materializePreset: (dashboard: WidgetAreaLayoutSummaryV1): Promise<ProjectDashboardMutation> =>
         dashboard.isPreset && dashboard.revision === null
           // The existing rename owner intentionally materializes a missing host preset through
           // its one Artifact/CAS path. Retain its exact identity, name and default contents.
@@ -326,12 +331,13 @@ export function useWidgetAreaLayouts(
               errorCode: 'widget_area_scope_unavailable',
               error: t('errors.operationFailed'),
             }),
-      rename: (dashboard: Pick<WidgetAreaLayoutSummaryV1, 'surface' | 'revision'>, name: string, retry?: () => void, callerContext?: ActionExecutorContext) =>
+      rename: (dashboard: Pick<WidgetAreaLayoutSummaryV1, 'surface' | 'revision'> & Readonly<{ viewerScope?: ServerAccountScope }>,
+        name: string, retry?: () => void, callerContext?: ActionExecutorContext) =>
         mutate('widgets.area.layout.rename', {
           surface: dashboard.surface,
           expectedRevision: dashboard.revision,
           name,
-        }, retry, undefined, callerContext),
+        }, retry, undefined, callerContext, dashboard.viewerScope),
       /** `confirmed`: the person confirmed it with `confirmDashboardDelete`; otherwise the Action's own policy asks. */
       remove: (dashboard: WidgetAreaLayoutSummaryV1, retry?: () => void, confirmed?: true) =>
         mutate('widgets.area.layout.delete', {

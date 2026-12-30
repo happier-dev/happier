@@ -28,7 +28,7 @@ export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
   'registries.sources.token.set':lazyZodSchema(()=>z.strictObject({sourceId:id(),token:z.optional(z.nullable(RegistryTokenBindingV1Schema)),
     npmRegistryProfileId:z.optional(z.nullable(id()))})),
   'registries.sources.delete':lazyZodSchema(()=>z.strictObject({sourceId:id()})),
-  'registries.items.list':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceIds:z.optional(z.array(id())),contributionFamily:z.optional(RegistryContributionFamilyV1Schema),query:z.optional(z.string()),cursor:z.optional(z.nullable(z.string())),refresh:z.optional(z.boolean())})),
+  'registries.items.list':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceIds:z.optional(z.array(id())),categoryId:z.optional(id()),contributionFamily:z.optional(RegistryContributionFamilyV1Schema),query:z.optional(z.string()),cursor:z.optional(z.nullable(z.string())),refresh:z.optional(z.boolean())})),
   'registries.items.read':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceId:id(),itemId:z.string(),version:z.optional(id()),creatorProfile:z.optional(z.literal(true)),listingDetails:z.optional(z.literal(true)),appMappingCorrection:z.optional(RegistryAppMappingV1Schema)})),
   'registries.updates.check':lazyZodSchema(()=>z.union([
     z.strictObject({ kind: z.enum(COMMUNITY_ARTIFACT_KINDS_V1), source: RegistryItemPointerV1Schema }),

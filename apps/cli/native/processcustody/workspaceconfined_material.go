@@ -236,10 +236,12 @@ func workspaceConfinedWriteRecoveryRecord(path string, record workspaceConfinedR
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// Discovery only reads the published workspace-recovery-* names.
+	file, err := os.CreateTemp(filepath.Dir(path), ".workspace-recovery-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(file.Name())
 	_, writeErr := file.Write(encoded)
 	syncErr := file.Sync()
 	closeErr := file.Close()
@@ -249,7 +251,11 @@ func workspaceConfinedWriteRecoveryRecord(path string, record workspaceConfinedR
 	if syncErr != nil {
 		return syncErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	// Link publishes the completed file without replacing an existing record.
+	return os.Link(file.Name(), path)
 }
 
 func workspaceConfinedReadRecoveryRecord(path string) (workspaceConfinedRecoveryRecord, error) {

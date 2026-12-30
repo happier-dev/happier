@@ -2,6 +2,9 @@ import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machin
 
 export type MachineSharingCopy = Readonly<{
     title: string; description: string; recipientDescription: string; trustedOsLead: string; trustedOsDetail: string;
+    /** A sharing request's own sentence. `{person}` is its subject and `{machine}` stands where people work "on" it, so the unnamed words fit both. */
+    approval: Readonly<{ share: string; remove: string; prepareKeys: string; restrictSelf: string; team: string; group: string;
+        unnamed: Readonly<{ machine: string; account: string; team: string; group: string }> }>;
     memberUsersLead: string; memberUsersDetail: string; memberUsersPendingLead: string; memberUsersPendingDetail: string;
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
     loading: string; readError: string; offline: string; offlineRecipient: string; asleep: string; asleepRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
@@ -37,6 +40,7 @@ export type MachineSharingCopy = Readonly<{
         adminDisabled: string; adminCheckRequired: string; managedCliRequired: string;
         /** The open Tailscale administration socket, said only when the readiness owner names it (P11). */
         tailscaleSocketReachable: string;
+        sudoPasswordRequired: string;
         prerequisites: Readonly<Record<Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>['code'], string>> }>;
     terminals: Readonly<{ projectEmpty: string; opening: string; sharedOsLead: string; sharedOsDetail: string; denied: string;
         rootDenied: string; offline: string; openUnknown: string; unavailable: string; failed: string }>;
@@ -50,11 +54,19 @@ export type MachineSharingCopy = Readonly<{
 /** Locale-owned templates retain the typed interpolation contract. */
 export function createMachineSharingTranslations(copy: MachineSharingCopy) {
     const format = (value: string, parameters: Readonly<Record<string, string>>) =>
-        value.replace(/\{(machine|person|people|work|audience|team|owner|platform|draft|current|given)\}/g, (match, name: string) => parameters[name] ?? match);
+        value.replace(/\{(machine|person|people|work|audience|team|owner|platform|draft|current|given|name)\}/g, (match, name: string) => parameters[name] ?? match);
     const machine = (value: string) => (parameters: Readonly<{ machine: string }>) => format(value, parameters);
     return { machines: { sharing: {
         title: copy.title, description: machine(copy.description), recipientDescription: machine(copy.recipientDescription),
         trustedOsLead: machine(copy.trustedOsLead), trustedOsDetail: machine(copy.trustedOsDetail),
+        approval: {
+            share: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.approval.share, parameters),
+            remove: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.approval.remove, parameters),
+            prepareKeys: machine(copy.approval.prepareKeys), restrictSelf: machine(copy.approval.restrictSelf),
+            team: (parameters: Readonly<{ name: string }>) => format(copy.approval.team, parameters),
+            group: (parameters: Readonly<{ name: string }>) => format(copy.approval.group, parameters),
+            unnamed: copy.approval.unnamed,
+        },
         memberUsersLead: machine(copy.memberUsersLead), memberUsersDetail: machine(copy.memberUsersDetail),
         memberUsersPendingLead: machine(copy.memberUsersPendingLead), memberUsersPendingDetail: machine(copy.memberUsersPendingDetail),
         recipientTrustLead: machine(copy.recipientTrustLead), recipientTrustDetail: machine(copy.recipientTrustDetail),
@@ -108,6 +120,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             unavailable: machine(copy.fallback.unavailable), approval: copy.fallback.approval,
             adminDisabled: copy.fallback.adminDisabled, adminCheckRequired: copy.fallback.adminCheckRequired,
             managedCliRequired: copy.fallback.managedCliRequired, tailscaleSocketReachable: copy.fallback.tailscaleSocketReachable,
+            sudoPasswordRequired: copy.fallback.sudoPasswordRequired,
             prerequisites: copy.fallback.prerequisites,
         },
     }, destinations: {

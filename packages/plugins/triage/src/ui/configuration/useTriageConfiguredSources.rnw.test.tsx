@@ -16,6 +16,7 @@ import {
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { REVIEW_DESCRIPTOR_V1 } from '../../reviews/contribution.js';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
 import { subscribeToTriageConfiguredSources } from '../window/mountedWindow.js';
 import { useTriageListWindow } from '../window/useTriageListWindow.js';
@@ -132,6 +133,33 @@ describe('useTriageConfiguredSources query economy', () => {
 
     expect(getQueryCount()).toBe(1);
     expect(latest.sources.some(source => source.sourceInstanceId === REVIEW_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId)).toBe(true);
+  });
+
+  it('names the built-in tasks source in the reader’s language', async () => {
+    const { dataClient } = createCountingDataClient();
+    let latest!: TriageMountedConfiguredSourcesV1;
+    const Probe = defineUiSurface(() => {
+      latest = useTriageConfiguredSources();
+      return null;
+    });
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'configured-sources-locale', mountNonce: 'configured-sources-locale-1' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: (context) => React.cloneElement(
+          Probe({ ...context, activity: { active: true } }) as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+          { dataClient },
+        ),
+        surfaceContext: createSurfaceContextFixture({ locale: 'de', translations: { 'plugins.triage.source.tasks': 'Happier-Aufgaben' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      });
+    });
+    mounted.push(fixture);
+    await act(async () => { await Promise.resolve(); });
+
+    const tasks = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
+    expect(latest.sources.find(source => source.sourceInstanceId === tasks)?.displayLabel).toBe('Happier-Aufgaben');
   });
 
   it('shares a single live-watched source-instances read through mountedWindow across remounts and refreshes on watch invalidation', async () => {

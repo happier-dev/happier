@@ -1,21 +1,19 @@
 import * as React from 'react';
-import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import {
   DEFAULT_MEMORY_SETTINGS,
   MemorySettingsV1Schema,
+  type MemoryHintRunnerPatchRequestV1,
   type MemorySettingsV1,
 } from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
-import {
-  fetchDaemonMemorySettings,
-  writeDaemonMemorySettings,
-} from '@/sync/domains/memory/fetchDaemonMemorySettings';
+import { fetchDaemonMemorySettings } from '@/sync/domains/memory/fetchDaemonMemorySettings';
 import { fetchDaemonMemoryStatus } from '@/sync/domains/memory/fetchDaemonMemoryStatus';
 import type { ArchivedMemoryStatusRequestState } from '@/sync/domains/memory/resolveArchivedMemoryEligibilityControl';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
@@ -36,6 +34,8 @@ export type MachineMemorySettingsAccess =
   | 'ready'
   | 'updateRequired'
   | 'unreachable';
+
+export type MachineMemorySettingsWriter = (update: (current: MemorySettingsV1) => MemorySettingsV1) => Promise<boolean>;
 
 /** The outcome of the last settled settings read, for the machine it was read from. */
 type SettledMachineRead = Readonly<{
@@ -66,20 +66,22 @@ export function useMachineMemorySettings(
   const enabled = options.enabled && presented;
   const administrationTargetSelection = useMachineAdministrationTargetSelection(
     MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory,
+    { machines: 'own' },
   );
-  const executionTarget =
-    administrationTargetSelection.resolveExecutionTarget();
+  const { resolveExecutionTarget } = administrationTargetSelection;
+  const executionTarget = resolveExecutionTarget();
   const executionTargetKey = resolveExecutionTargetKey(executionTarget);
   const hasExecutionTarget = executionTarget !== null;
+  const action = useMountedActionExecution(enabled ? executionTarget?.serverId : null);
+  const { executeForPresentation } = action;
   const isExecutionTargetCurrent = React.useCallback(
     (target: FreshMachineAdministrationExecutionTargetV1) => {
       return isMachineAdministrationExecutionTargetCurrent({
         expectedTarget: target,
-        resolveCurrentTarget:
-          administrationTargetSelection.resolveExecutionTarget,
+        resolveCurrentTarget: resolveExecutionTarget,
       });
     },
-    [administrationTargetSelection.resolveExecutionTarget],
+    [resolveExecutionTarget],
   );
 
   const [settings, setSettings] = React.useState<MemorySettingsV1>(
@@ -102,6 +104,7 @@ export function useMachineMemorySettings(
   const [loading, setLoading] = React.useState(false);
   const scopeController = React.useRef<AbortController | null>(null);
   const readController = React.useRef<AbortController | null>(null);
+  const pendingWrite = React.useRef<Promise<unknown>>(Promise.resolve());
   React.useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -136,7 +139,7 @@ export function useMachineMemorySettings(
   const fetchSettings = React.useCallback(async () => {
     if (!enabled) return;
     if (!scopeController.current || scopeController.current.signal.aborted) return;
-    const target = administrationTargetSelection.resolveExecutionTarget();
+    const target = resolveExecutionTarget();
     if (!target) return;
     readController.current?.abort();
     const controller = new AbortController();
@@ -185,7 +188,7 @@ export function useMachineMemorySettings(
       }
     }
   }, [
-    administrationTargetSelection.resolveExecutionTarget,
+    resolveExecutionTarget,
     enabled,
     isExecutionTargetCurrent,
     settleRead,
@@ -214,72 +217,93 @@ export function useMachineMemorySettings(
   const resolveWritableTarget =
     React.useCallback((): FreshMachineAdministrationExecutionTargetV1 | null => {
       if (!enabled) return null;
-      const target = administrationTargetSelection.resolveExecutionTarget();
+      const target = resolveExecutionTarget();
       if (!target) return null;
       const read = settledReadRef.current;
       return read?.targetKey === resolveExecutionTargetKey(target) &&
         read.access === 'ready'
         ? target
         : null;
-    }, [administrationTargetSelection.resolveExecutionTarget, enabled]);
+    }, [resolveExecutionTarget, enabled]);
 
-  const writeSettings = React.useCallback(
-    async (next: MemorySettingsV1) => {
-      const target = resolveWritableTarget();
-      if (!target) return;
-      const signal = scopeController.current?.signal;
-      if (!signal || signal.aborted) return;
-      const result = await writeDaemonMemorySettings({
-        machineId: target.machine.id,
-        serverId: target.serverId,
-        settings: next,
-        signal,
-      });
-      if (signal.aborted || !isExecutionTargetCurrent(target)) return;
-      setSettings(result.settings);
-      if (!result.supported) {
-        settleRead({
-          targetKey: resolveExecutionTargetKey(target)!,
-          access: 'updateRequired',
-        });
-        return;
+  const saveSettings = React.useCallback(async (
+    target: FreshMachineAdministrationExecutionTargetV1,
+    signal: AbortSignal,
+    request: Readonly<{ settings: MemorySettingsV1 }> | MemoryHintRunnerPatchRequestV1,
+  ) => {
+    const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
+    const presentFailure = (failure: unknown) => {
+      if (readActionErrorCodeV1(failure) === RPC_ERROR_CODES.METHOD_NOT_FOUND) {
+        settleRead({ targetKey: resolveExecutionTargetKey(target)!, access: 'updateRequired' });
+      } else {
+        presentSettingWriteFailure(failure, 'search.settings.set');
       }
-      await refreshStatus(target);
+    };
+    try {
+      const result = await executeForPresentation('search.settings.set', { machineId: target.machine.id, ...request }, { signal });
+      if (!result || !isCurrent()) return false;
+      if (!result.ok) {
+        presentFailure(result);
+        return false;
+      }
+      setSettings(MemorySettingsV1Schema.parse(result.result));
+      return true;
+    } catch (error) {
+      if (isCurrent()) presentFailure(error);
+      return false;
+    }
+  }, [executeForPresentation, isExecutionTargetCurrent, settleRead]);
+
+  const writeSettings = React.useCallback<MachineMemorySettingsWriter>(
+    async (update) => {
+      const target = resolveWritableTarget();
+      const signal = scopeController.current?.signal;
+      if (!target || !signal || signal.aborted) return false;
+      const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
+      const request = { machineId: target.machine.id, serverId: target.serverId, signal };
+      // Each edit reads after the preceding edit has settled on this screen.
+      const write = pendingWrite.current.then(async () => {
+        if (!isCurrent()) return false;
+        try {
+          const current = await fetchDaemonMemorySettings(request);
+          if (!isCurrent()) return false;
+          if (!current.supported) {
+            settleRead({ targetKey: resolveExecutionTargetKey(target)!, access: 'updateRequired' });
+            return false;
+          }
+          const next = update(current.settings);
+          if (next === current.settings) return false;
+          const saved = await saveSettings(target, signal, { settings: next });
+          if (!saved || !isCurrent()) return false;
+          await refreshStatus(target);
+          return isCurrent();
+        } catch (error) {
+          if (isCurrent()) presentSettingWriteFailure(error, 'search.settings.set');
+          return false;
+        }
+      });
+      pendingWrite.current = write;
+      return write;
     },
     [
       isExecutionTargetCurrent,
       refreshStatus,
       resolveWritableTarget,
+      saveSettings,
       settleRead,
     ],
   );
 
   const writeHintRunner = React.useCallback(async (
     summarizerRunner: MemorySettingsV1['hints']['summarizerRunner'],
-    execute: ReturnType<typeof useMountedActionExecution>['executeForPresentation'],
   ) => {
     const target = resolveWritableTarget();
     const signal = scopeController.current?.signal;
     if (!target || !signal || signal.aborted) return;
-    const actionId = 'search.settings.set';
-    const presentFailure = (failure: unknown) => {
-      if (!presentActionTurnedOffNoticeIfOff({ errorCode: readActionErrorCodeV1(failure) }, actionId)) {
-        presentSettingWriteFailure(failure);
-      }
-    };
-    const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
-    try {
-      const result = await execute(actionId, {
-        machineId: target.machine.id,
-        patch: { hints: { summarizerRunner: summarizerRunner === undefined ? 'inherit' : summarizerRunner } },
-      }, { signal });
-      if (!result || !isCurrent()) return;
-      if (result.ok) setSettings(MemorySettingsV1Schema.parse(result.result));
-      else presentFailure(result);
-    } catch (error) {
-      if (isCurrent()) presentFailure(error);
-    }
-  }, [isExecutionTargetCurrent, resolveWritableTarget]);
+    await saveSettings(target, signal, {
+      patch: { hints: { summarizerRunner: summarizerRunner === undefined ? 'inherit' : summarizerRunner } },
+    });
+  }, [resolveWritableTarget, saveSettings]);
 
   const access: MachineMemorySettingsAccess = !hasExecutionTarget
     ? 'noMachine'
@@ -298,6 +322,7 @@ export function useMachineMemorySettings(
     fetchSettings,
     writeSettings,
     writeHintRunner,
+    action,
     resolveWritableTarget,
     refreshStatus,
   };

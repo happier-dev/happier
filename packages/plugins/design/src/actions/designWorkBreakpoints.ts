@@ -9,20 +9,28 @@ export const DesignPreferencesSchema = z.strictObject({
     redesignSessionId: z.string().trim().min(1).optional(),
 });
 
-/** Resolve the viewer's widths using an already opened Work and its exact Project Source. */
-export async function readOpenedDesignBreakpoints(opened: Readonly<{
+export type OpenedDesignBreakpointBasis = Readonly<{
     artifact: { header: Readonly<Record<string, unknown>> };
     work: Pick<DesignWorkV1, 'breakpoints'>;
-}>, read: Readonly<{
+}>;
+
+export async function readOpenedDesignBaseWidths(
+    { work, artifact: { header: { projectSourceId } } }: OpenedDesignBreakpointBasis,
+    readProjectBreakpoints: (sourceId: string) => Promise<readonly number[] | undefined>,
+) {
+    return work.breakpoints ?? (typeof projectSourceId === 'string' ? readProjectBreakpoints(projectSourceId) : undefined);
+}
+
+/** Resolve the viewer's widths using an already opened Work and its exact Project Source. */
+export async function readOpenedDesignBreakpoints(opened: OpenedDesignBreakpointBasis, read: Readonly<{
     readPreferences(): Promise<z.output<typeof DesignPreferencesSchema>>;
     readProjectBreakpoints(sourceId: string): Promise<readonly number[] | undefined>;
 }>) {
-    const { work, artifact: { header: { projectSourceId } } } = opened;
-    const [account, project] = await Promise.all([
+    const [account, base] = await Promise.all([
         read.readPreferences(),
-        work.breakpoints === undefined && typeof projectSourceId === 'string'
-            ? read.readProjectBreakpoints(projectSourceId) : undefined,
+        readOpenedDesignBaseWidths(opened, sourceId => read.readProjectBreakpoints(sourceId)),
     ]);
-    return projectDesignBreakpoints({ work: work.breakpoints, project,
-        account: account.breakpoints, alwaysIncludePersonal: account.alwaysIncludePersonalBreakpoints });
+    return { ...projectDesignBreakpoints({ work: base,
+        account: account.breakpoints, alwaysIncludePersonal: account.alwaysIncludePersonalBreakpoints }),
+        sharedBreakpoints: base ?? null };
 }

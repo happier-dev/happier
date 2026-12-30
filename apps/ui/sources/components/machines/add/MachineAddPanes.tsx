@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
@@ -28,6 +29,7 @@ import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedbac
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { MachineArrivalHardening } from './MachineArrivalHardening';
+import type { MachineAddTaskHandle } from './machineAddFlowStore';
 import type { MachineAddArrivalNext } from './useMachineAddFlow';
 
 /** A pushed way's page (lab add/sshp, phone-system-1109 p5-pair): its page header names the way and shows its lead. */
@@ -80,6 +82,12 @@ function Elapsed(props: Readonly<{ sinceMs: number }>) {
 
 /** Published docs: setting up certificate sign-in, including the files a new computer needs. */
 const MTLS_GUIDE_URL = 'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development';
+
+export function MachineAddApprovalNotice({ testID, openApproval }: Readonly<{ testID: string; openApproval: () => void }>) {
+    useCurrentUiContextLocalCommands([{ key: testID, title: t('approvals.details'), invoke: openApproval }]);
+    return <AttentionBanner testID={testID} title={t('approvals.title')} description={t('approvals.status.open')}
+        action={{ label: t('approvals.details'), onPress: openApproval }} />;
+}
 
 /**
  * A remote computer's CLI cannot use this device's certificate: it joins with its own files (MTLS M3).
@@ -241,6 +249,20 @@ export const MachineAddFailureNotice = React.memo(function MachineAddFailureNoti
     );
 });
 
+export function useMachineArrivalAction(
+    next: MachineAddArrivalNext,
+    onUseMachine: (machine: Readonly<{ machineId: string; serverId: string }>) => void,
+) {
+    const router = useRouter();
+    return React.useCallback((machine: Readonly<{ machineId: string; serverId: string }>) => {
+        if (next === 'machine') {
+            router.push(machinePageHref({ door: 'settings', target: machine, tab: { id: 'services' } }) as never);
+        } else {
+            onUseMachine(machine);
+        }
+    }, [next, onUseMachine, router]);
+}
+
 /**
  * The machine that just joined (lab MX 3, the Git SX grammar): one quiet success line, the machine's card
  * with one soft ring, and the next step. Phones get one light success haptic.
@@ -251,6 +273,7 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     serverId: string;
     name: string;
     facts: string;
+    remoteHostSaveFailure?: MachineAddTaskHandle['remoteHostSaveFailure'];
     /** Where continuing takes the person (the add flow decides from where they started); absent, Start a session. */
     next?: MachineAddArrivalNext;
     hardeningOffer?: React.ReactNode;
@@ -263,7 +286,6 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     onAddAnother: () => void;
 }>) {
     const styles = stylesheet;
-    const router = useRouter();
     // The arrival line (ruling 08:07Z): what the first successful read of this Machine found, said here and nowhere else.
     const { rows, firstInventoryCount } = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId, active: true });
     const { discovery } = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId, active: true });
@@ -281,10 +303,9 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
         return firstInventoryCount > 0 ? firstInventoryCount : null;
     }, [discovery, firstInventoryCount, rows]);
     const next = props.next ?? 'session';
-    const { machineId, serverId, onStartSession } = props;
-    const openServices = React.useCallback(() => {
-        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId }, tab: { id: 'services' } }) as never);
-    }, [machineId, router, serverId]);
+    const { machineId, serverId } = props;
+    const continueWithMachine = useMachineArrivalAction(next, props.onStartSession);
+    const continueArrival = () => continueWithMachine({ machineId, serverId });
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const ring = useSharedValue(reducedMotion ? 0 : 1);
@@ -296,19 +317,24 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     const inFlow = props.presentation === 'flow';
     const foundServices = arrivalCount === null ? undefined : t('addFlows.machineFoundServices', { count: arrivalCount });
 
+    const saveWarning = props.remoteHostSaveFailure
+        ? `${t('setupOnboarding.remoteHosts.saveHostTitle')} · ${t('errors.operationFailed')}`
+        : undefined;
+    const reason = [foundServices, saveWarning].filter(Boolean).join(' · ');
+
     return (
         <View testID={props.testID} style={styles.arrived}>
             {inFlow ? (
                 <View testID={`${props.testID}.line`} style={styles.flowLine} accessibilityRole="text" accessibilityLiveRegion="polite">
                     <Text style={styles.flowTitle}>{t('addFlows.machineArrived', { machine: props.name })}</Text>
-                    {foundServices ? <Text style={styles.cardFact}>{foundServices}</Text> : null}
+                    {reason ? <Text style={styles.cardFact}>{reason}</Text> : null}
                 </View>
             ) : <SurfaceStateCard
                 testID={`${props.testID}.line`}
                 kind="success"
                 size="line"
                 title={t('addFlows.machineArrived', { machine: props.name })}
-                reason={foundServices}
+                reason={reason || undefined}
                 accessibilitySemantics="status"
             />}
             <View style={styles.cardFrame}>
@@ -337,12 +363,12 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
                     testID={`${props.testID}.startSession`}
                     size="small"
                     title={t('addFlows.machineStartSession', { machine: props.name })}
-                    onPress={onStartSession}
+                    onPress={continueArrival}
                 /> : <RoundButton
                     testID={`${props.testID}.continue`}
                     size="small"
                     title={t(next === 'picker' ? 'addFlows.machineUse' : 'addFlows.machineOpen', { machine: props.name })}
-                    onPress={next === 'picker' ? onStartSession : openServices}
+                    onPress={continueArrival}
                 />}
                 <RoundButton
                     testID={`${props.testID}.addAnother`}

@@ -4,6 +4,7 @@ import {
     getModelOptionsForAgentType,
     getModelOptionsForModes,
     getModelOptionsForSession,
+    computeOfferedModelOptionControls,
     computeSessionModelConfigOptionControls,
     getSelectableModelIdsForSession,
     hasDynamicModelListForSession,
@@ -29,6 +30,28 @@ function withMetadata(overrides: Partial<Metadata>): Metadata {
 }
 
 describe('modelOptions', () => {
+    it('offers OpenCode effort only for an identified model that advertises it', () => {
+        const modelId = 'local/probe';
+        const effort = { id: 'reasoning_effort', name: 'Effort', type: 'select' as const, currentValue: null,
+            options: [{ value: 'high', name: 'High' }] };
+        const modelOptions = getModelOptionsForSession('opencode', null, {
+            preflight: { supportsFreeform: false, availableModels: [{ id: modelId, name: 'Probe', modelOptions: [effort] }] },
+        });
+        const offered = (id: string) => computeOfferedModelOptionControls({
+            providerId: 'opencode', modelOptions, modelId: id, optionValues: { reasoning_effort: 'high' },
+        });
+        expect(offered('default')).toBeNull();
+        expect(offered(modelId)).toMatchObject([{ option: { id: 'reasoning_effort' }, effectiveValue: 'high' }]);
+
+        const metadata = withMetadata({
+            sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1, currentModelId: 'default',
+                availableModels: [{ id: modelId, name: 'Probe', modelOptions: [effort] }] },
+        });
+        expect(computeSessionModelConfigOptionControls({ agentId: 'opencode', metadata, modelId: 'default' })).toBeNull();
+        expect(computeSessionModelConfigOptionControls({ agentId: 'opencode', metadata, modelId }))
+            .toMatchObject([{ option: { id: 'reasoning_effort' } }]);
+    });
+
     it('offers the active model’s explicit effort choices before the runtime reports a selected value', () => {
         const effort = {
             id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: null,

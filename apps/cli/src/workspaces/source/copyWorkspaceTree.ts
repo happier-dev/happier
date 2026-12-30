@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { logger } from '@/ui/logger';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 import type { WorkspaceDirent, WorkspaceSource } from './workspaceSource';
@@ -52,23 +53,19 @@ export async function copyWorkspaceTree(input: Readonly<{
     await to.source.symlink(linkTarget, destination);
   };
 
-  const copyFile = async (source: string, destination: string, knownSize: number | undefined, parentDirCreated: boolean): Promise<void> => {
-    if (limits?.maxTotalBytes !== undefined) {
-      const size = knownSize ?? (await from.source.lstat(source)).size;
-      count(size);
-    } else {
-      count(knownSize ?? 0);
-    }
+  const copyFile = async (source: string, destination: string, knownStats: WorkspaceDirent['stats'], parentDirCreated: boolean): Promise<void> => {
+    const stats = knownStats?.mode === undefined ? await from.source.lstat(source) : { size: knownStats.size, mode: knownStats.mode };
+    count(stats.size);
     if (!parentDirCreated) {
       await to.source.mkdir(dirname(destination), { recursive: true });
     }
-    await to.source.writeFile(destination, await from.source.readFile(source));
+    await to.source.writeFile(destination, await from.source.readFile(source), { mode: stats.mode & 0o777 });
   };
 
   const copyDirectory = async (source: string, destination: string, depth: number): Promise<void> => {
     count(0);
     await to.source.mkdir(destination, { recursive: true });
-    const dirents = await from.source.readdir(source);
+    const dirents = await from.source.readdir(source, { fileStatConcurrency: COPY_TREE_CONCURRENCY });
     const visible: WorkspaceDirent[] = [];
     for (const entry of dirents) {
       if (depth === 0 && excludedTopLevel?.has(entry.name) && entry.isDirectory()) continue;
@@ -83,7 +80,7 @@ export async function copyWorkspaceTree(input: Readonly<{
       } else if (entry.isDirectory()) {
         await copyDirectory(childSource, childDestination, depth + 1);
       } else if (entry.isFile()) {
-        await copyFile(childSource, childDestination, entry.stats?.size, true);
+        await copyFile(childSource, childDestination, entry.stats, true);
       } else {
         await copyWithLstat(childSource, childDestination, depth + 1, true);
       }
@@ -102,7 +99,7 @@ export async function copyWorkspaceTree(input: Readonly<{
       return;
     }
     if (!stats.isFile()) return;
-    await copyFile(source, destination, stats.size, parentDirCreated);
+    await copyFile(source, destination, stats, parentDirCreated);
   };
 
   await copyWithLstat(from.path, to.path, 0, false);
@@ -113,7 +110,26 @@ function resolvesInsideCopiedTree(treeRoot: string, linkPath: string, linkTarget
   return rest !== '' && rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
 }
 
-export type WorkspaceTreeInstallOutcome = Readonly<{ status: 'installed' }> | Readonly<{ status: 'restored' }>;
+export type WorkspaceTreeInstallOutcome = Readonly<{ status: 'installed' }> | Readonly<{ status: 'restored'; error: unknown }>;
+
+/** Move `from` onto the entry at `to`: set that entry aside, move in, and put it back when the move fails. */
+export async function replaceWorkspaceEntry(source: WorkspaceSource, from: string, to: string): Promise<WorkspaceTreeInstallOutcome> {
+  const backup = join(dirname(to), `.happier-previous-${randomUUID()}`);
+  await source.rename(to, backup);
+  try {
+    await source.rename(from, to);
+  } catch (error) {
+    await source.rename(backup, to).catch((restoreError: unknown) => {
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new Error(`${cause}. The previous entry could not be put back and is kept at ${backup}`, { cause: restoreError });
+    });
+    return { status: 'restored', error };
+  }
+  await source.rm(backup, { recursive: true, force: true }).catch((error: unknown) => {
+    logger.warn('[workspace] The replaced entry could not be removed', { backup, error });
+  });
+  return { status: 'installed' };
+}
 
 /**
  * Install a copy at `to`: stage it beside the destination in the destination
@@ -128,29 +144,23 @@ export async function installWorkspaceTree(input: Readonly<{
   assertCurrentAuthority?: () => Promise<void>;
 }>): Promise<WorkspaceTreeInstallOutcome> {
   const destination = input.to.source;
-  const nonce = randomUUID();
-  const staged = join(dirname(input.to.path), `.${basename(input.to.path)}.happier-copy-${nonce}`);
-  const backup = join(dirname(input.to.path), `.${basename(input.to.path)}.happier-previous-${nonce}`);
+  const staged = join(dirname(input.to.path), `.happier-copy-${randomUUID()}`);
   const exists = async (path: string) => await destination.lstat(path).then(() => true, (error: unknown) =>
     error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT' ? false : Promise.reject(error));
-  let backedUp = false;
+  const removeStaged = () => destination.rm(staged, { recursive: true, force: true }).catch(() => undefined);
   try {
     await copyWorkspaceTree({ from: input.from, to: { source: destination, path: staged }, signal: input.signal });
     await input.assertCurrentAuthority?.();
     if (await exists(input.to.path)) {
       if (!input.overwrite) throw Object.assign(new Error('Destination already exists'), { code: 'EEXIST' });
-      await destination.rename(input.to.path, backup);
-      backedUp = true;
+      const outcome = await replaceWorkspaceEntry(destination, staged, input.to.path);
+      if (outcome.status === 'restored') await removeStaged();
+      return outcome;
     }
     await destination.rename(staged, input.to.path);
+    return { status: 'installed' };
   } catch (error) {
-    await destination.rm(staged, { recursive: true, force: true }).catch(() => undefined);
-    if (backedUp) {
-      await destination.rename(backup, input.to.path);
-      return { status: 'restored' };
-    }
+    await removeStaged();
     throw error;
   }
-  if (backedUp) await destination.rm(backup, { recursive: true, force: true });
-  return { status: 'installed' };
 }

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -10,6 +12,7 @@ vi.mock('socket.io-client', async importOriginal =>
 const directBackends = { claude: { available: true, intents: ['review'] } };
 const staleBackends = { codex: { available: true, intents: ['plan'] } };
 const peerBackends = { gemini: { available: true, intents: ['review'] } };
+let availableDirectBackends: typeof directBackends | typeof peerBackends;
 let account: ReturnType<typeof import('@/dev/testkit/harness/providerSettingsHarness').createProviderSettingsAccountHarness>;
 let transport: ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').installDisconnectedServerSocketBoundary>;
 const requests: { method: string; machineId: string; serverId: string | null }[] = [];
@@ -58,6 +61,7 @@ describe('useExecutionRunsBackendsForSession', () => {
       await import('@/dev/testkit/harness/serverAccountConnectionHarness');
     const machines = [directMachineId, staleMachineId].map(id => createMachineFixture({ id, active: true, activeAt: Date.now() }));
     requests.length = 0;
+    availableDirectBackends = directBackends;
     account = createProviderSettingsAccountHarness();
     // Only Socket SDK acknowledgements are replaced; cache, scoped routing and parsing remain real.
     transport = installDisconnectedServerSocketBoundary((socket, serverUrl) => {
@@ -74,7 +78,7 @@ describe('useExecutionRunsBackendsForSession', () => {
         requests.push({ machineId, method, serverId: isPeer ? peerServerId : activeServerId });
         return { ok: true, result: { protocolVersion: 1,
           results: { 'tool.executionRuns': { ok: true, checkedAt: 1, data: { backends:
-            isPeer ? peerBackends : machineId === directMachineId ? directBackends : staleBackends,
+            isPeer ? peerBackends : machineId === directMachineId ? availableDirectBackends : staleBackends,
           } } } } };
       });
     });
@@ -124,6 +128,23 @@ describe('useExecutionRunsBackendsForSession', () => {
     await vi.waitFor(() => expect(hook.getCurrent()).toEqual(peerBackends));
     expect(requests.filter(request => request.method === 'capabilities.detect').map(request => request.serverId))
       .toEqual([activeServerId, peerServerId]);
+  });
+
+  it('refreshes the Session picker opened before and after the daemon contribution registry changes', async () => {
+    await seedSession(linkedMetadata(), activeServerId);
+    const hook = await mount('session-1', activeServerId);
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent()).toEqual(directBackends));
+      availableDirectBackends = peerBackends;
+      await act(async () => publishMachineContributionRegistryProjectionInvalidation({
+        machineId: directMachineId, serverId: activeServerId,
+      }, 'authority'));
+      await vi.waitFor(() => expect(hook.getCurrent()).toEqual(peerBackends));
+    } finally { await hook.unmount(); }
+    const reopened = await mount('session-1', activeServerId);
+    try {
+      await vi.waitFor(() => expect(reopened.getCurrent()).toEqual(peerBackends));
+    } finally { await reopened.unmount(); }
   });
 
   it('normalizes session ids before resolving execution-run backends', async () => {

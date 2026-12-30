@@ -4,6 +4,7 @@ import type { useRouter } from 'expo-router';
 import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { useOptionalScreenFocusSignal, useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
+import { allSignals, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { shallow } from 'zustand/shallow';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -17,9 +18,12 @@ export type OpenTemporaryWorkspacePage = (href: string,
     stage: (page: MountedTemporaryWorkspacePage) => boolean) => boolean;
 
 export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 'replace' | 'back'>
-    & Partial<ReturnType<typeof useRouter>> & {
+    & Omit<Partial<ReturnType<typeof useRouter>>, 'setParams'> & {
+        setParams?: (values: Parameters<ReturnType<typeof useRouter>['setParams']>[0], history?: 'push') => void;
         /** Read whether this destination still owns navigation in the focused tab. */
         isFocusedDestination?: (ref: DestinationRef) => boolean;
+        /** Commit params only while this tab still addresses the expected destination. */
+        setCurrentParams?: (ref: DestinationRef, values: Readonly<Record<string, string>>) => void;
         /** Automatic route selection, distinct from an explicit replacement chosen by the user. */
         redirect?: ReturnType<typeof useRouter>['replace'];
         /** Open another destination without retiring the caller's mounted draft. */
@@ -35,6 +39,8 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
         openTemporaryPage?: OpenTemporaryWorkspacePage;
         /** Retain this pane before acquiring work that outlives its preview. */
         retainCurrent?: () => void;
+        /** Persist a preview's local tab identity when its editor has a device draft. */
+        persistDraftPreview?: () => void;
     };
 
 export type DestinationInstanceContextValue = Readonly<{
@@ -206,6 +212,25 @@ export function useDestinationFocusSignal(): DestinationFocusSignal {
 /** Visibility belongs to the same retained destination context, without loading shell composition. */
 export function useDestinationVisibility(): boolean {
     return useDestinationInstanceFacts()?.visible ?? true;
+}
+
+export function useDestinationPresentationSignal(): DestinationFocusSignal {
+    const route = React.useContext(DestinationRouteContext);
+    const screen = useOptionalScreenFocusSignal();
+    const layout = useLayoutPresentationSignal();
+    return React.useMemo(() => allSignals(layout, route ? {
+        get: () => route.getSnapshot()?.visible ?? screen.get(),
+        subscribe: (listener) => {
+            const stopRoute = route.subscribe(listener);
+            const stopScreen = screen.subscribe(listener);
+            return () => { stopScreen(); stopRoute(); };
+        },
+    } : screen), [route, screen, layout]);
+}
+
+export function useDestinationPresentation(): boolean {
+    const presentation = useDestinationPresentationSignal();
+    return React.useSyncExternalStore(presentation.subscribe, presentation.get, presentation.get);
 }
 
 const ALWAYS_VISIBLE: DestinationFocusSignal = Object.freeze({ get: () => true, subscribe: () => () => {} });

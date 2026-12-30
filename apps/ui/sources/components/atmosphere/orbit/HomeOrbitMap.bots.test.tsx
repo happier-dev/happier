@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import * as React from 'react';
 import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -136,6 +138,30 @@ describe('Home Bot moons (plan U3, Q2)', () => {
     await screen.unmount();
   });
 
+  it('holds a working Bot on its resting arc while keyboard focus stays on its control', async () => {
+    const open = vi.fn();
+    const element = (eligible = true) => <HomeOrbitMap scene={scene}
+      bots={botProps({ eligible, onPress: open })} accessibilityLabel="Bots" testID="map" />;
+    const screen = await renderScreen(element());
+    expect(driveFrames(600)).toBe(600);
+    const target = () => screen.findAllByTestId('map.bot.release').find(node => typeof node.props.onFocus === 'function')!;
+    expect(target()).toBeDefined();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    await act(async () => {
+      target().props.onFocus({ target: { matches: (selector: string) => selector === ':focus-visible' } });
+    });
+    expect(driveFrames(40)).toBe(0);
+    await screen.update(element(false));
+    await screen.update(element());
+    expect(driveFrames(40)).toBe(0);
+    await screen.pressByTestIdAsync('map.bot.release');
+    expect(open).toHaveBeenCalledWith('release');
+    await act(async () => { target().props.onBlur({}); });
+    await vi.waitFor(() => expect(driveFrames(1)).toBe(1));
+    expect(driveFrames(40)).toBe(40);
+    await screen.unmount();
+  });
+
   it('settles when the work stops: an all-quiet orbit runs nothing', async () => {
     const quiet = layoutHomeOrbitBots(
       { width: 900, height: 600 },
@@ -179,8 +205,8 @@ describe('Home Bot moons (plan U3, Q2)', () => {
         testID="map"
       />,
     );
-    const moon = screen.findByTestId('map.bot.release')!;
-    expect(moon.props.accessibilityRole).toBe('button');
+    const moon = screen.findHostByTestId('map.bot.release')!;
+    expect(moon.props.role ?? moon.props.accessibilityRole).toBe('button');
     expect(moon.props.accessibilityLabel).toBe('Release captain, working');
     await act(async () => {
       moon.props.onPress();

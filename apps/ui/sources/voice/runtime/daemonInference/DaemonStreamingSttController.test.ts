@@ -578,9 +578,9 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
   });
 
   it.each([
-    ['runtime_unavailable', 'settingsVoice.local.daemonInference.states.runtimeUnavailable'],
-    ['model_not_installed', 'voice.readiness.model_missing'],
-  ] as const)('presents the daemon startup refusal %s in the Voice card', async (errorCode, copyKey) => {
+    ['runtime_unavailable', 'settingsVoice.local.daemonInference.states.runtimeUnavailable', 'retry', 'user_action'],
+    ['model_not_installed', 'voice.readiness.model_missing', 'select_speech_engine', 'never'],
+  ] as const)('presents the daemon startup refusal %s in the Voice card', async (errorCode, copyKey, recoveryAction, retryPolicy) => {
     rpc.mockImplementation(async request => request.method === methods.start
       ? DaemonVoiceInferenceSttStreamStartResponseSchema.parse({ ok: false, errorCode, error: `daemon_voice_inference_${errorCode}`, retryable: false })
       : respond(request));
@@ -591,7 +591,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provider_error', phase: 'runtime', presentation: 'notice',
       reason: `daemon_streaming_stt_${errorCode}`, recoverable: true,
-      recoveryAction: 'retry', retryPolicy: 'user_action',
+      recoveryAction, retryPolicy,
     }));
     expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toMatchObject({ code: errorCode });
     expect(browser.micSession.getStream()).toBeNull();
@@ -695,6 +695,44 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
       expect(requests('start')).toHaveLength(1);
     } finally { warn.mockRestore(); }
+  });
+
+  it('returns an append failure during Send without returning the recognized prefix', async () => {
+    const append = createDeferred<void>();
+    const cleanup = createDeferred<void>();
+    chunkEvents = [{ type: 'final', seq: 0, text: 'recognized prefix', language: 'en', modelPackId: 'pack' }];
+    rpc.mockImplementation(async request => {
+      if (request.method === methods.chunk && DaemonVoiceInferenceSttStreamChunkRequestSchema.parse(request.payload).seq === 1) {
+        await append.promise;
+        return DaemonVoiceInferenceSttStreamChunkResponseSchema.parse({
+          ok: false, errorCode: 'request_timeout', error: 'append timed out', retryable: true,
+        });
+      }
+      if (request.method === methods.cancel) await cleanup.promise;
+      return respond(request);
+    });
+    const runtime = controller();
+    const params = startParams();
+    await runtime.start(params);
+    try {
+      emitPcm();
+      await vi.waitFor(() => expect(params.sink.onFinal).toHaveBeenCalledWith('recognized prefix'));
+      emitPcm();
+      await vi.waitFor(() => expect(requests('chunk')).toHaveLength(2));
+      const stopping = runtime.stop();
+      append.resolve();
+      await network.waitForRpcRequest(request => request.method === methods.cancel);
+      cleanup.resolve();
+      await expect(stopping).resolves.toEqual({ error: expect.objectContaining({
+        kind: 'provider_error', reason: 'daemon_streaming_stt_pcm_chunk_failed',
+        failureCause: expect.objectContaining({ errorCode: 'request_timeout' }),
+      }) });
+      expect(params.sink.onError).not.toHaveBeenCalled();
+      expect(requests('finish')).toHaveLength(0);
+    } finally {
+      append.resolve();
+      cleanup.resolve();
+    }
   });
 
   it('cancels the active daemon stream when PCM chunk delivery fails during capture', async () => {

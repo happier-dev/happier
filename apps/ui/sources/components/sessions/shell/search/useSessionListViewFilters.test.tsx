@@ -35,6 +35,26 @@ afterEach(() => {
 });
 
 describe('useSessionListViewFilters', () => {
+    it('keeps both open lists on their shared saved Space draft when either list changes source', async () => {
+        const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
+        const savedSpace = { accountScopeKey: 'account-a', id: 'saved', filter: { ...defaults, source: 'persisted' as const } };
+        const input = { contextKey: 'global', defaults, savedSpace,
+            accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }) };
+        const first = await renderHook(() => useSessionListViewFilters(input));
+        const second = await renderHook(() => useSessionListViewFilters(input));
+        const other = await renderHook(() => useSessionListViewFilters({ ...input, contextKey: 'other' }));
+
+        await act(async () => first.getCurrent().setSearchQuery('existing search'));
+        await act(async () => first.getCurrent().updateFilters(current => ({ ...current, source: 'direct' })));
+        expect(second.getCurrent().filters).toMatchObject({ source: 'direct', searchQuery: 'existing search' });
+        expect(other.getCurrent().filters).toMatchObject({ source: 'persisted', searchQuery: '' });
+        await act(async () => second.getCurrent().updateFilters(current => ({ ...current, source: 'persisted' })));
+        expect(first.getCurrent().filters).toMatchObject({ source: 'persisted', searchQuery: 'existing search' });
+        await act(async () => second.getCurrent().resetFilters());
+        expect(first.getCurrent().filters).toMatchObject({ source: 'persisted', searchQuery: '' });
+        expect(first.getCurrent().savedLens?.source).toBe('persisted');
+    });
+
     it('retires a pending machine navigation on a credential change before the global list mounts', async () => {
         showMachineSessionsInSessionList({ serverId: 'home-a', accountId: 'account-a' }, 'machine-a');
         retireSessionListViewFilterCredentialContributions('home-a');
@@ -288,7 +308,7 @@ describe('useSessionListViewFilters', () => {
         expect(remounted.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['you', 'other_account'] });
     });
 
-    it.each(['team', 'global'] as const)('preserves the %s audience boundary through authoritative Group pruning', async (kind) => {
+    it.each(['team', 'global'] as const)('preserves the %s audience boundary through explicit Group removal', async (kind) => {
         const team = { serverId: 'home-a', teamId: 'team-a' };
         const viewContext: SessionListViewContext = kind === 'team' ? { kind, team } : { kind };
         const context = resolveSessionListViewContextDefaults(viewContext, [team.serverId], 'all');
@@ -316,30 +336,28 @@ describe('useSessionListViewFilters', () => {
             { kind: 'group', teamId: team.teamId, groupId: 'group-a' },
             { kind: 'group', teamId: team.teamId, groupId: 'group-b' },
         ], exclude: [] });
-        await act(async () => hook.getCurrent().removeAuthoritativelyDeletedSelections({ deletedAudiences: [group('group-a')] }));
+        await act(async () => hook.getCurrent().updateFilters((filters) => reduceSessionListFilterEditorSelection(
+            filters, `audience:${buildQualifiedAudienceSelectionKey(group('group-a'))}`, { fixedAudienceKeys },
+        )));
         expect(queryAudiences()).toEqual({ include: [{ kind: 'group', teamId: team.teamId, groupId: 'group-b' }], exclude: [] });
-        await act(async () => hook.getCurrent().removeAuthoritativelyDeletedSelections({ deletedAudiences: [group('group-b')] }));
+        await act(async () => hook.getCurrent().updateFilters((filters) => reduceSessionListFilterEditorSelection(
+            filters, `audience:${buildQualifiedAudienceSelectionKey(group('group-b'))}`, { fixedAudienceKeys },
+        )));
         expect(queryAudiences()).toEqual({ include: kind === 'team' ? [{ kind: 'team', teamId: team.teamId }] : [], exclude: [] });
         expect(hook.getCurrent().filters.searchQuery).toBe('retain this search');
         expect(hook.getCurrent().filters.homeServerIds).toEqual([team.serverId]);
         await hook.unmount();
-        const remounted = await renderHook(() => useSessionListViewFilters({
+        const initialProps: Parameters<typeof useSessionListViewFilters>[0] = {
             ...context, viewContext,
             accountScopeResolutions: boundAccountScopes({ serverId: team.serverId, accountId: 'account-a' }),
-        }));
+        };
+        const remounted = await renderHook(useSessionListViewFilters, { initialProps });
         expect(remounted.getCurrent().filters.audiences).toEqual({ include: kind === 'team' ? [{ ...team, kind: 'team' }] : [], exclude: [] });
-        if (kind === 'team') {
-            const before = remounted.getCurrent().filters;
-            await act(async () => remounted.getCurrent().removeAuthoritativelyDeletedSelections({
-                deletedAudiences: [{ ...team, kind: 'team' }],
-            }));
-            // The destination's fixed identity survives catalog removal without
-            // producing an endless prune/restore render loop.
-            expect(remounted.getCurrent().filters).toBe(before);
-        }
-        await act(async () => remounted.getCurrent().removeAuthoritativelyDeletedSelections({
-            deletedHomeServerIds: [team.serverId],
-        }));
+        await remounted.rerender({
+            ...context, viewContext,
+            authoritativeHomeServerIds: [],
+            accountScopeResolutions: new Map(),
+        });
         expect(remounted.getCurrent().filters.homeServerIds).toEqual([]);
         expect(remounted.getCurrent().filters.audiences).toEqual({ include: [], exclude: [] });
         // Empty list selections do not narrow the mounted Home census. Pruning
@@ -550,7 +568,7 @@ describe('useSessionListViewFilters', () => {
         });
     });
 
-    it('retains transiently missing selections and durably prunes only explicit Team, Group and tag deletions', async () => {
+    it('retains saved audiences across a committed tag deletion and remount', async () => {
         const render = () => renderHook(() => useSessionListViewFilters({
             contextKey: 'global',
             accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }),
@@ -561,8 +579,8 @@ describe('useSessionListViewFilters', () => {
         await act(async () => hook.getCurrent().updateFilters((current) => ({
             ...current,
             audiences: { include: [
-                { serverId: 'home-a', kind: 'team', teamId: 'deleted-team' },
-                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'deleted-group' },
+                { serverId: 'home-a', kind: 'team', teamId: 'unavailable-team' },
+                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'unavailable-group' },
                 { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'retained-group' },
             ], exclude: [] },
             tagIds: { include: [
@@ -576,26 +594,28 @@ describe('useSessionListViewFilters', () => {
         expect((await hook.rerender()).filters.audiences.include).toHaveLength(3);
         expect(hook.getCurrent().filters.tagIds.include).toHaveLength(2);
 
-        await act(async () => hook.getCurrent().removeAuthoritativelyDeletedSelections({
-            deletedAudiences: [
-                { serverId: 'home-a', kind: 'team', teamId: 'deleted-team' },
-                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'deleted-group' },
-            ],
-        }));
         removeAuthoritativelyDeletedSessionListTagsForAccount(
             { serverId: 'home-a', accountId: 'account-a' },
             ['deleted-tag'],
         );
         await hook.rerender();
         expect(hook.getCurrent().filters).toMatchObject({
-            audiences: { include: [{ serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'retained-group' }], exclude: [] },
+            audiences: { include: [
+                { serverId: 'home-a', kind: 'team', teamId: 'unavailable-team' },
+                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'unavailable-group' },
+                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'retained-group' },
+            ], exclude: [] },
             tagIds: { include: [{ serverId: 'home-a', tagId: 'retained-tag' }], exclude: [] },
         });
 
         await hook.unmount();
         const remounted = await render();
         expect(remounted.getCurrent().filters).toMatchObject({
-            audiences: { include: [{ serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'retained-group' }], exclude: [] },
+            audiences: { include: [
+                { serverId: 'home-a', kind: 'team', teamId: 'unavailable-team' },
+                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'unavailable-group' },
+                { serverId: 'home-a', kind: 'group', teamId: 'team-a', groupId: 'retained-group' },
+            ], exclude: [] },
             tagIds: { include: [{ serverId: 'home-a', tagId: 'retained-tag' }], exclude: [] },
         });
     });

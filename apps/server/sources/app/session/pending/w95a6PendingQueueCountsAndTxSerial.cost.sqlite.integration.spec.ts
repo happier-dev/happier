@@ -218,6 +218,22 @@ describe('W95A-6 Pending Queue Counts & Tx Serialization Contract (SQLite)', () 
         expect(large.every(read => read.rows <= 1)).toBe(true);
     });
 
+    it('looks at an empty Pending queue once and still claims past a stale zero counter', async () => {
+        const { owner, session, publisherAuthority } = await createBoundSessionFixture();
+        const claim = () => materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id, publisherAuthority,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+
+        const empty = await measureTxAndSql('claim(empty)', claim);
+        expect(empty.result).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        expect(empty.countForModel('SessionPendingMessage'), JSON.stringify(empty.countsSnapshot)).toBe(1);
+
+        expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: 'behind-stale-zero',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'waiting' } } },
+            requestedAction: { v: 1, kind: 'enqueue' }, authentication })).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: session.id }, data: { pendingCount: 0 } });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'behind-stale-zero' } });
+    });
+
     it('drops both redundant COUNT(*) queries in execution-run listPendingMessages, serializes tx ops, and enforces cross-account refusal', async () => {
         const { owner, outsider, session } = await createBoundSessionFixture();
         const runId = `run-list-${randomUUID()}`;
@@ -430,6 +446,48 @@ describe('W95A-6 Pending Queue Counts & Tx Serialization Contract (SQLite)', () 
             includeDiscarded: false,
             authentication,
         })).toEqual({ ok: false, error: 'session-not-found' });
+    });
+
+    it('delivers two waiting Run inputs in order without interrupting the first turn or writing to the Session', async () => {
+        const { owner, session, publisherAuthority } = await createBoundSessionFixture();
+        const runId = `run-${randomUUID()}`;
+        const sidechainId = randomUUID();
+        const firstId = 'waiting-first';
+        const secondId = 'waiting-second';
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: runId };
+        for (const localId of [firstId, secondId]) {
+            expect(await enqueuePendingMessage({
+                ...target, localId, authentication, requestedAction: { v: 1, kind: 'send_now' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId }, meta: {
+                    happier: { kind: 'participant_message.v1', payload: { recipient: { kind: 'execution_run', runId } } },
+                } } },
+            })).toMatchObject({ ok: true, didWrite: true });
+        }
+
+        const claim = (foregroundState: 'ready' | 'active_unsteerable', waitingSendNowLocalIds: readonly string[]) =>
+            materializeNextPendingMessage({ ...target, expectedSidechainId: sidechainId, publisherAuthority,
+                deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState, waitingSendNowLocalIds });
+        const accept = async (localId: string) => {
+            const delivery = { kind: 'newTurn', turnId: `turn-${localId}` } as const;
+            expect(await resolveAcceptedPendingDelivery({ ...target, expectedSidechainId: sidechainId, publisherAuthority, localId,
+                acceptedTurn: delivery, acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: 1, delivery } },
+            })).toMatchObject({ ok: true, didResolve: true });
+        };
+        const first = await claim('ready', []);
+        expect(first).toMatchObject({ ok: true, didMaterialize: true, message: { localId: firstId, providerAction: 'send' } });
+        if (!first.ok || !first.didMaterialize) throw new Error('First input was not claimed');
+        await accept(firstId);
+        expect(await claim('active_unsteerable', first.waitingSendNowLocalIds ?? [])).toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn',
+        });
+        expect(await claim('ready', [])).toMatchObject({ ok: true, didMaterialize: true,
+            message: { localId: secondId, providerAction: 'send' },
+        });
+        await accept(secondId);
+        expect(await claim('ready', [])).toMatchObject({ ok: true, didMaterialize: false });
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: 'asc' },
+            select: { localId: true, sidechainId: true },
+        })).toEqual([{ localId: firstId, sidechainId }, { localId: secondId, sidechainId }]);
     });
 
     it('collapses dual COUNT(*) into 1 same-snapshot groupBy and enforces maxConcurrentTxOps === 1 across enqueue, block, materialize, accept, recovery, returnedAnswer, and activation authorization', async () => {
@@ -1044,6 +1102,7 @@ describe('W95A-6 Pending Queue Counts & Tx Serialization Contract (SQLite)', () 
                 turnId: sourceTurnId,
                 status: 'completed',
                 transcriptAnchorsJson: null,
+                lastRuntimeIssueJson: null,
             })),
         );
         console.info('[W95A6-METRIC] projectSessionInputRepliesFromTurnInTx(releaseObservers)', JSON.stringify({

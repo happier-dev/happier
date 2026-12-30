@@ -1,6 +1,5 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
-import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { readMachineSetupScriptSavedSecretReferencesV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { StoredCredentials } from '@/persistence';
@@ -25,8 +24,8 @@ export async function prepareMachineSetupSecretEnvironment(input: MachineSetupSe
     signal: AbortSignal;
     isCurrent(): Promise<boolean>;
 }>): Promise<Readonly<{ environment?: ApplyMachineSetupInput['secretEnvironment']; dispose(): void }>> {
-    const scriptSources = input.sources.filter(setup => setup.scripts?.some(script => script.body));
-    if (!scriptSources.some(setup => setup.secretRefs)) return { dispose() {} };
+    const references = readMachineSetupScriptSavedSecretReferencesV1(input.sources);
+    if (!references.length) return { dispose() {} };
     const custody = resolveRequesterSavedSecretActionCustody(input);
     let context = custody.operation;
     let ownedContext: SavedSecretOperationContextV1 | undefined;
@@ -41,8 +40,6 @@ export async function prepareMachineSetupSecretEnvironment(input: MachineSetupSe
             context = ownedContext = createInvocationSavedSecretOperationContextV1({ credentials: custody.credentials, snapshot,
                 serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: input.isCurrent });
         }
-        const references = scriptSources.flatMap(setup => setup.secretRefs
-            ? listSecretReferenceOverlayV1BindingNames(setup.secretRefs).map(name => readSecretReferenceOverlayV1Reference(setup.secretRefs!, name)!) : []);
         const secrets = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: resolveAccountSettingsScopeKeyForToken(custody.credentials.token),
             references, operationContext: context, signal: input.signal });
         input.signal.throwIfAborted();

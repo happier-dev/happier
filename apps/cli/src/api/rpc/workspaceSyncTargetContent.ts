@@ -6,6 +6,7 @@ import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceRout
   WorkspaceSyncTargetRoutingV1Schema, type WorkspaceSyncTargetRoutingV1,
   WorkspaceSyncSeedRoutingV1Schema, type WorkspaceSyncSeedRoutingV1,
   type WorkspaceSyncSourceWriterTargetRoutingV1, type WorkspaceSyncSourceRoutingV1 } from '@happier-dev/protocol/socketRpc';
+import { SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema, type SocketRpcWorkflowProjectFilesCopyAdmissionV1 } from '@happier-dev/protocol/socketRpc';
 import { DeploymentChildExecutionProofV1Schema, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1';
 import { DeploymentChildRoutingV1Schema, type DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -20,7 +21,7 @@ import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInst
 
 /** A deployment step names its signed step here, and an image copy its step and image; their computers can belong to different people too. */
 type InstalledWorkspaceRouting = WorkspaceSyncSourceWriterTargetRoutingV1 | WorkspaceSyncSourceRoutingV1 | WorkspaceSyncSeedRoutingV1 | WorkspaceSyncTargetRoutingV1
-  | DeploymentChildExecutionProofV1 | DeploymentChildRoutingV1;
+  | DeploymentChildExecutionProofV1 | DeploymentChildRoutingV1 | SocketRpcWorkflowProjectFilesCopyAdmissionV1;
 
 const UTF8_ENCODER = new TextEncoder();
 const REPLY_KEY_BYTES = 32;
@@ -31,7 +32,8 @@ let cachedSchemas: ReturnType<typeof buildSchemas> | undefined;
 function buildSchemas() {
   const recipient = { v: z.literal(1), machineId: z.string().check(z.minLength(1)), installationId: z.string().check(z.minLength(1)) };
   const installedRouting = z.union([WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceRoutingV1Schema,
-    WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, DeploymentChildExecutionProofV1Schema, DeploymentChildRoutingV1Schema]);
+    WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, DeploymentChildExecutionProofV1Schema, DeploymentChildRoutingV1Schema,
+    SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema]);
   return {
     requestEnvelope: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), ciphertext: z.string().check(z.minLength(1)) }),
     responseEnvelope: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), ciphertext: z.string().check(z.minLength(1)) }),

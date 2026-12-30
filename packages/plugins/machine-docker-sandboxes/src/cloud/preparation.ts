@@ -1,6 +1,6 @@
 import { buildMachineProvisionerPreparationInstallScript } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { Buffer } from 'node:buffer';
-import { CloudError, cloudCode, object, invalidResponse, type createCloudClient } from './nativeClient.js';
+import { CloudError, CloudSandboxNotFound, cloudCode, object, invalidResponse, type createCloudClient } from './nativeClient.js';
 import { reference, type PreparationInput, type PreparationOperation } from './schemas.js';
 
 type Client = ReturnType<typeof createCloudClient>;
@@ -25,7 +25,7 @@ export function createCloudPreparation(client: Client, waitForNativeObservation:
   async function builder(operation: PreparationOperation) {
     try { return await client.locate({ managedId: 'prepare-' + operation.operationId, launch: operation.launch,
       ...(operation.sandboxName ? { sandboxName: operation.sandboxName } : {}) }); }
-    catch (error) { if (error instanceof CloudError && error.status === 404) return undefined; throw error; }
+    catch (error) { if (error instanceof CloudSandboxNotFound) return undefined; throw error; }
   }
   async function captured(operation: PreparationOperation) {
     try {
@@ -52,7 +52,6 @@ export function createCloudPreparation(client: Client, waitForNativeObservation:
     } catch (error) { return unknown(operation, cloudCode(error)); }
   }
   async function build(operationId: string, input: PreparationInput) {
-    await client.authorize();
     let operation: PreparationOperation = { operationId, launch: input.launch.choices };
     try {
       let acquired = await client.acquire(operation.launch, 'prepare-' + operationId);
@@ -61,6 +60,9 @@ export function createCloudPreparation(client: Client, waitForNativeObservation:
         operation = { ...operation, sandboxName: acquired.nativeOperationRef.value.sandboxName };
         await waitForNativeObservation();
         acquired = await client.recover(acquired.nativeOperationRef.value);
+      }
+      if (acquired.kind === 'failed') {
+        return unknown({ ...operation, sandboxName: acquired.resource.value.sandboxName }, 'docker_cloud_failed');
       }
       if (acquired.kind !== 'bound') return unknown(operation, 'docker_cloud_builder_identity_unconfirmed');
       operation = { ...operation, sandboxName: acquired.resource.value.sandboxName };

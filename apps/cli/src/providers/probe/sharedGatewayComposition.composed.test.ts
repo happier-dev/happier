@@ -249,6 +249,7 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                 const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: hubMachineId,
                   resolveTrustRoots: () => trustRoots, nowMs: Date.now, createRequestId: () => 'peer-request',
                   accountConnection: { homeId: 'home', accountId: 'account',
+                    readAccountMode: async () => 'plain', readAccountProofKeys: async () => ({}),
                     open: async ({ authority, signal }) => await openSource({ source: authority.payload.source,
                       application: authority.payload.application, consumer: authority.payload.consumer,
                       consumerMachineId: authority.payload.initiator.machineId, signal }),

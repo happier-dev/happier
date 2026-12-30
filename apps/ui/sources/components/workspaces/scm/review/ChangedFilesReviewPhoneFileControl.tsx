@@ -30,7 +30,8 @@ export function ChangedFilesReviewPhoneFileControl(props: Readonly<{
     onFocusPath: (path: string) => void;
 }>) {
     const { theme } = useUnistyles();
-    const display = useGitDisplaySettings();
+    const { changesLayout } = useGitDisplaySettings();
+    const showTree = changesLayout === 'tree';
     const [open, setOpen] = React.useState(false);
     const { files, items, indexById } = props.fileIndex;
     const index = Math.max(0, props.activePath ? indexById.get(props.activePath) ?? -1 : -1);
@@ -48,11 +49,15 @@ export function ChangedFilesReviewPhoneFileControl(props: Readonly<{
     const focus = React.useCallback((path: string) => { props.onFocusPath(path); setOpen(false); }, [props.onFocusPath]);
     return <View testID="scm-comparison-file-control" style={styles.control}>
         <DropdownMenu testID="scm-comparison-file-picker" open={open} onOpenChange={setOpen}
-            items={[]} itemSource={display.changesLayout === 'tree' ? undefined : itemSource} selectedId={props.activePath} onSelect={focus}
+            items={[]} itemSource={showTree ? undefined : itemSource} selectedId={props.activePath} onSelect={focus}
             emptyLabel={null}
-            footer={display.changesLayout === 'tree' ? <><ChangedFilesReviewIndex files={files} totalFiles={props.totalFiles} activePath={props.activePath}
-                findModel={props.findModel}
-                commentCountByPath={props.commentCountByPath} onFocusPath={focus} rootPath={props.rootPath} placement="comparisonStream" />{props.listFooter}</> : props.listFooter}
+            footer={props.listFooter}
+            contentOwnsScroll={showTree}
+            renderContent={showTree ? ({ maxHeight }) => (
+                <ChangedFilesReviewIndex files={files} totalFiles={props.totalFiles} activePath={props.activePath}
+                    findModel={props.findModel} treeMaxViewportHeight={maxHeight}
+                    commentCountByPath={props.commentCountByPath} onFocusPath={focus} rootPath={props.rootPath} placement="floating" />
+            ) : undefined}
             trigger={({ toggle }) => <HappierPressable testID="scm-comparison-file-trigger" accessibilityRole="button"
                 accessibilityLabel={`${position} · ${active?.fullPath ?? ''}`} onPress={toggle}
                 style={(state) => [styles.trigger, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>

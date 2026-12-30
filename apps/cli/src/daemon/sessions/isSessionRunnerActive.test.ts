@@ -73,6 +73,26 @@ describe('probeSessionRunnerServiceability', () => {
     expect(probeCapability).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [123, { state: 'runner_absent' }],
+    [456, { state: 'runner_unknown', reason: 'runner_presence_unproven' }],
+    [null, { state: 'runner_unknown', reason: 'runner_presence_unproven' }],
+  ])('uses the stopped runner lock only when it names the tracked holder (PID %s)', async (lockPid, expected) => {
+    const tracked: TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', pid: 123,
+      happySessionId: 'sess_1', processStartTimeMs: 1_000,
+    };
+    await expect(probeSessionRunnerPresence({
+      sessionId: 'sess_1',
+      trackedSessions: [tracked],
+      readProcessRunState: async () => 'stopped',
+      readSessionRunnerLockStatus: async () => lockPid === null ? { ok: false, reason: 'not_found' } : { ok: true, lock: {
+        sessionId: 'sess_1', pid: lockPid, acquiredAtMs: 1, processStartTimeMs: 1_000,
+      } },
+      readProcessIdentityByPid: async (pid) => ({ pid, processStartTimeMs: 1_000, command: 'runner' }),
+    })).resolves.toEqual(expected);
+  });
+
   it('accepts predecessor fingerprint evidence when it proves a live lock PID was reused', async () => {
     const probeCapability = vi.fn(async () => ({ state: 'servable' as const }));
     await expect(probeSessionRunnerServiceability({

@@ -3,7 +3,7 @@ import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/provi
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionUsageLimitRecoveryV1, SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import fs from 'fs/promises';
 import { reconcileSessionManagerNotice } from '../sessions/sessionManagerNotice';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
+import { localRelayRuntimeHostsHome } from '@happier-dev/cli-common/firstPartyRuntime';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -33,11 +34,17 @@ import type { CliUpdateFacts } from '@happier-dev/protocol';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createFileTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
-import { readDaemonPluginUiArtifactBytes } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { writeZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
+import {
+  PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME,
+  PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { readDaemonPluginUiArtifactBytes, readDaemonPluginUiArtifactFileSet } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import type { DirectTransferExportPrepareRequest } from '@/api/machine/rpcHandlers.directTransferExports';
 import type { DirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import type { PreparedFilesystemTransferScope } from '@/machines/transfer/preparedFilesystemTransferScope';
 import { prepareFoundSkillExport } from '@/machines/transfer/prepareFoundSkillExport';
+import { publishPreparedDownloadSource } from '@/machines/transfer/publishPreparedDownloadSource';
 import { resolveRegistryItemDownloadSource } from '@/registries/registryTransferPayload';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspaceFileExport';
@@ -70,7 +77,9 @@ import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/s
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
+import { readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
+import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
@@ -92,6 +101,7 @@ import { readOrphanedDeadPlainRunnerMarkers, type OrphanedDeadDaemonSession } fr
 import { reconcileDaemonSessionStarting } from '../spawn/daemonSessionStarting';
 import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/retireOrphanedTerminalControlServiceability';
 import { requestDeadRunnerMessageStart } from '@/daemon/sessions/requestDeadRunnerMessageStart';
+import { resumeOrphanedCloudTurn } from '@/daemon/sessions/resumeOrphanedCloudTurn';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
@@ -116,10 +126,8 @@ import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSetti
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { resetAccountSettingsRefreshBackoff } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createProviderAccountSettingsController } from '@/daemon/lifecycle/providerAccountSettings';
-import {
-  fetchServerFeaturesSnapshot,
-  type CliServerFeaturesSnapshot,
-} from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { createRuntimeProviderModelManagementServices, createProviderAccountOperationScope, type RuntimeProviderAccountModelProjectionContext } from '@/providers/modelManagement/runtimeServices';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
@@ -140,6 +148,9 @@ import {
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { createMachineEndpointProof, readMachineCarrierPublication } from '@/daemon/peer/iroh/machineCarrier';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readManagedMachines } from '@/machines/managed/readManagedMachine';
 import { PeerLoopbackEndpointCandidateV1Schema } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
 import type { FeaturesResponse, PeerLoopbackEndpointCandidateV1 } from '@happier-dev/protocol';
@@ -196,6 +207,7 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
+import type { ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createWorkflowRecoveryTriggers } from '@/daemon/workflows/recoveryTriggers';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -305,29 +317,9 @@ type PeerMediationMachineRpcBootstrapConfig = Readonly<{
   >['resolveRunnerBrokerReadinessApplicationTarget'];
 }>;
 
-type PeerTcpTunnelRelayBootstrapContext = Readonly<{
-  accountId: string;
-  serverFeatures: FeaturesResponse;
-}>;
-
-const PEER_MEDIATION_MACHINE_RPC_FEATURES_TIMEOUT_MS = 1_500;
-
 function normalizeNonEmptyString(value: string | null | undefined): string | null {
   const normalized = value?.trim() ?? '';
   return normalized ? normalized : null;
-}
-
-async function resolvePeerMediationMachineRpcServerFeatures(
-  config: PeerMediationMachineRpcBootstrapConfig | undefined,
-): Promise<FeaturesResponse | null> {
-  if (config?.serverFeatures !== undefined) {
-    return config.serverFeatures;
-  }
-  const snapshot = await fetchServerFeaturesSnapshot({
-    serverUrl: resolveServerHttpBaseUrl(),
-    timeoutMs: PEER_MEDIATION_MACHINE_RPC_FEATURES_TIMEOUT_MS,
-  });
-  return snapshot.status === 'ready' ? snapshot.features : null;
 }
 
 function mergePeerMediationLoopbackEndpoint(
@@ -358,15 +350,15 @@ function mergePeerMediationLoopbackEndpoint(
 
 function reconcileMachineIrohEndpoint(
   state: DaemonState,
-  runtime: DaemonMachineIrohRuntime | undefined,
+  iroh: NonNullable<DaemonState['peerMediation']>['iroh'],
 ): DaemonState {
   const base = StoredMachinePublishedDaemonStateV1Schema.parse(state);
-  if (!runtime && !base.peerMediation?.iroh) return base;
+  if (!iroh && !base.peerMediation?.iroh) return base;
   return {
     ...base,
     peerMediation: {
       ...base.peerMediation,
-      iroh: runtime ? { endpoint: runtime.endpoint } : undefined,
+      iroh,
     },
   };
 }
@@ -397,12 +389,12 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   acquireWorkspaceSyncMachineIngress?: BootstrapMachineSyncRuntimeParams['acquireWorkspaceSyncMachineIngress'];
   acquireLocalServicePreviewApplication?: BootstrapMachineSyncRuntimeParams['acquireLocalServicePreviewApplication'];
   resolveServiceExport?: BootstrapMachineSyncRuntimeParams['resolveServiceExport'];
+  isDaemonShuttingDown?: BootstrapMachineSyncRuntimeParams['isDaemonShuttingDown'];
   onServiceExportTunnelsReady?: BootstrapMachineSyncRuntimeParams['onServiceExportTunnelsReady'];
-  getServerFeaturesSnapshot?: BootstrapMachineSyncRuntimeParams['getServerFeaturesSnapshot'];
   resolvePeerMediationTrustRoots?: BootstrapMachineSyncRuntimeParams['resolvePeerMediationTrustRoots'];
   resolveCurrentMachineExecutionOriginContext?: BootstrapMachineSyncRuntimeParams['resolveCurrentMachineExecutionOriginContext'];
 }>): Promise<StartedPeerMediationLoopback | null> {
-  const serverFeatures = await resolvePeerMediationMachineRpcServerFeatures(params.config);
+  const serverFeatures = params.config?.serverFeatures;
   if (!serverFeatures) return null;
   const accountId = normalizeNonEmptyString(params.config?.accountId)
     ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
@@ -419,6 +411,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
     tunnel: {
       ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
       ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
+      ...(params.isDaemonShuttingDown ? { isDaemonShuttingDown: params.isDaemonShuttingDown } : {}),
       ...(params.acquireLocalServicePreviewApplication ? { acquirePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
       ...(params.voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer: params.voiceBinaryAppendConsumer } : {}),
       ...(params.voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer: params.voiceBinaryTerminalConsumer } : {}),
@@ -441,7 +434,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
         // readiness branches are admitted by their own resolvers below.
         allowedFlows: ['finite_transfer', 'workspace_sync', 'tcp_tunnel'] as const,
         resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
-        resolveApplicationTarget: async ({ handshake, signal }) => {
+        resolveApplicationTarget: async ({ handshake, authenticatedRemoteEndpointId, signal }) => {
           if (handshake.flow === 'tcp_tunnel') {
             // The outer carrier always reaches the canonical tunnel listener.
             // Signed destination/port admission and grant consumption stay in
@@ -453,13 +446,15 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
             if (!params.directPeerServerLifecycle) return null;
             const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
             return await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(
-              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined);
+              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined,
+              authenticatedRemoteEndpointId);
           }
           if (handshake.flow !== 'workspace_sync') return null;
           if (!params.acquireWorkspaceSyncMachineIngress) return null;
           if (handshake.initiator.kind !== 'machine') return null;
           const ingress = await params.acquireWorkspaceSyncMachineIngress({
             actorAccountId: handshake.accountId,
+            authenticatedRemoteEndpointId,
             operationId: handshake.operationId,
             sourceMachineId: handshake.initiator.machineId,
             targetMachineId: handshake.target.machineId,
@@ -496,18 +491,6 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   };
 }
 
-async function resolvePeerTcpTunnelRelayBootstrapContext(params: Readonly<{
-  config: PeerMediationMachineRpcBootstrapConfig | undefined;
-  credentials: StoredCredentials | undefined;
-}>): Promise<PeerTcpTunnelRelayBootstrapContext | null> {
-  const serverFeatures = await resolvePeerMediationMachineRpcServerFeatures(params.config);
-  if (!serverFeatures) return null;
-  const accountId = normalizeNonEmptyString(params.config?.accountId)
-    ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
-  if (!accountId) return null;
-  return { accountId, serverFeatures };
-}
-
 export type BootstrapMachineSyncRuntimeResult = Readonly<{
   externalSessionPluginAdmissionOwner?: ExternalSessionPluginAdmissionOwner;
   externalSessionHostActionExecutor?: RpcActionExecutor;
@@ -527,6 +510,7 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   daemonSessionMutationCustody: DaemonSessionMutationCustody | null;
   cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input: Readonly<{
     sessionId: string;
+    recovery?: SessionUsageLimitRecoveryV1;
   }>): Promise<unknown>;
   /** Whether a message waits for a start of this Session, whose process ended. `startedFor` is the message that process was started for.
    * Reads only this one; a reconnect checks all. */
@@ -625,7 +609,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   machineId: string;
   machine: Machine;
   credentials?: StoredCredentials;
-  peerMediationApi?: Pick<ApiClient, 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
+  peerMediationApi?: Pick<ApiClient, 'getMachine' | 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
   providerAccountUsageStore?: Pick<ProviderAccountUsageStore, 'resolveBySource' | 'subscribeToAdvancedSnapshots'>;
   providerAccountSettings?: Pick<Parameters<typeof createProviderAccountSettingsController>[0],
     'scopeKey' | 'processEnv' | 'materializationBaseDir' | 'activeServerDir'>;
@@ -633,6 +617,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   resolveCurrentMachineExecutionOriginContext?: () => Promise<CurrentMachineExecutionOriginContext | null>;
   resolveRequesterSessionRuntimeContext?: ResolveRequesterSessionRuntimeContext;
   cleanupArchivedManagedCheckout?: (sessionId: string) => Promise<void>;
+  removeMemberReviewWork?: RemoveMemberReviewWork;
   readRequesterSessionCredentialBindings?: () => Promise<RequesterSessionCredentialBindingsResult>;
   releaseRequesterSessionRuntimeContext?: (context: RequesterSessionRuntimeContext) => Promise<void>;
   dispatchSessionFollowOccurrence?: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | import('@/daemon/sessions/sessionActivityChangedContract').SessionActivityChangedResult | void>;
@@ -649,6 +634,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   organizationPolicySummaryV1?: MachineMetadata['organizationPolicySummaryV1'];
   /** K5 (plan R13): this daemon's CLI update facts, published with its daemon-owned metadata. */
   readCliUpdateFacts?: () => CliUpdateFacts | undefined;
+  resolveCurrentServerIdentityId?: () => string | null;
   /**
    * Calls `onChange` whenever an update attempt records its end (`last-update.json`), so a remote
    * update that ended without restarting this daemon is republished; returns the stop function.
@@ -688,6 +674,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   machineIrohRuntime?: DaemonMachineIrohRuntime;
   acquireLocalServicePreviewApplication?: import('../local/services/preview/routes').LocalServicePreviewRoutes['acquireNativeApplication'];
   resolveServiceExport?: import('../peer/mediation/tunnel/open').OpenPeerTcpTunnelInput['resolveServiceExport'];
+  isDaemonShuttingDown?: () => boolean;
   onServiceExportTunnelsReady?: import('../peer/mediation/tunnel/registerRoutes').RegisterPeerTcpTunnelLoopbackRoutesOptions['onServiceExportTunnelsReady'];
   resolveLocalServicePreviewApplication?: import('../local/services/preview/routes').LocalServicePreviewRoutes['resolveApplication'];
   prepareServerTransportForReconnect?: () => Promise<ReadinessProbeResult>;
@@ -721,6 +708,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   startSharedInferenceWorkerForMachine?: (machineId: string, accountId: string | null) => VoiceInferenceWorkerHandle;
   startVoiceInferenceWorkerForMachine: (machineId: string, accountId: string | null) => Promise<VoiceInferenceWorkerHandle | null>;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
+  subscribeServerFeaturesSnapshot?: ServerFeaturesSnapshotStore['subscribe'];
   resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
   peerMediationMachineRpc?: PeerMediationMachineRpcBootstrapConfig;
   inactiveUsageLimitRecoveryStore?: DurableBackoffRecoveryStore<UsageLimitRecoveryIntent>;
@@ -760,8 +748,10 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   resolveExecutionRunLiveBrokerAuthority?: MachineRpcHandlerDeps['resolveExecutionRunLiveBrokerAuthority'];
   withSessionConfigOptionEnvironment?: MachineRpcHandlerDeps['withSessionConfigOptionEnvironment'];
   readSessionConnectedServiceAuthOptions?: MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions'];
+    switchScopedSessionConnectedAccount?: MachineRpcHandlerDeps['switchScopedSessionConnectedAccount'];
   externalActionIngressOwner?: ExternalActionIngressOwner;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
+  readRunModelWithdrawal?: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
   recoverWorkflowRuns?: (trigger: WorkflowRecoveryTrigger) => Promise<void>;
 }>;
@@ -798,7 +788,6 @@ export async function bootstrapMachineSyncRuntime(
   let externalSessionPluginAdmissionOwner:
     ExternalSessionPluginAdmissionOwner | undefined;
   let externalSessionHostActionExecutor: RpcActionExecutor | undefined;
-  let sessionSpawnDirectTargetTransport: SessionSpawnDirectTargetTransport | undefined;
   let providerOperationsProducer: RuntimeProviderOperationsProducer | null = null;
   let roleActivations: MachineRoleActivationRuntime | null = null;
   let voiceBinaryAppendConsumer: PeerTcpTunnelVoiceBinaryAppendConsumer | undefined;
@@ -813,8 +802,26 @@ export async function bootstrapMachineSyncRuntime(
   };
   let peerMediationLoopback: StartedPeerMediationLoopback | null = null;
   let activeMachineIrohRuntime: DaemonMachineIrohRuntime | undefined;
-  let stopPeerMediationLoopbackServer: () => Promise<void> = async () => {};
-  let stopMachineIrohAcceptor: () => Promise<void> = async () => {};
+  let closePeerMediationLoopback: () => Promise<void> = async () => {};
+  let closeLiveStreamRelay: () => Promise<void> = async () => {};
+  let closeMachineIrohAcceptor: () => Promise<void> = async () => {};
+  let stopWaitingForPeerMediationFeatures: (() => void) | undefined;
+  let peerMediationStartup: Promise<void> | undefined;
+  let peerMediationRetired = false;
+  const retirePeerMediationStartup = () => {
+    peerMediationRetired = true;
+    stopWaitingForPeerMediationFeatures?.();
+  };
+  const stopPeerMediationLoopbackServer = async () => {
+    retirePeerMediationStartup();
+    await peerMediationStartup;
+    await Promise.all([closePeerMediationLoopback(), closeLiveStreamRelay()]);
+  };
+  const stopMachineIrohAcceptor = async () => {
+    retirePeerMediationStartup();
+    await peerMediationStartup;
+    await closeMachineIrohAcceptor();
+  };
   let cleanupMachineLiveStreamRelay: (() => void) | null = null;
   let cleanupPeerTcpTunnelRelay: (() => void) | null = null;
   let resumeMachineConnectionPublications = async (): Promise<void> => {};
@@ -822,20 +829,33 @@ export async function bootstrapMachineSyncRuntime(
   const refreshPeerMediationEndpointPublication = async () => {
     // The Machine client owns publication quiescence. General admission drains
     // must not suppress the endpoint needed by already-admitted broker work.
-    if (!connectedApiMachine) return 'suppressed' as const;
+    const apiMachine = connectedApiMachine;
+    if (!apiMachine) return 'suppressed' as const;
     try {
-      return await runMachineReconnectPhase('endpoint-publication', () => connectedApiMachine!.updateDaemonState((state) => {
-        // The canonical Machine drain owns ordering and conflict reconciliation.
-        // Always read the live listener when this reducer actually runs.
-        const loopback = peerMediationLoopback;
-        const endpoint = loopback?.readEndpoint();
-        return reconcileMachineIrohEndpoint(
-          loopback && endpoint
-            ? mergePeerMediationLoopbackEndpoint(state, endpoint, loopback.activeFlows)
-            : removePeerMediationLoopbackEndpoint(state),
-          activeMachineIrohRuntime,
-        );
-      }));
+      return await runMachineReconnectPhase('endpoint-publication', async () => {
+        const credentials = params.credentials;
+        const activeKeys = credentials && activeMachineIrohRuntime ? await readCliInstalledActiveAccountKeys(credentials) : undefined;
+        return apiMachine.updateDaemonState((state) => {
+          // The canonical Machine drain owns ordering and conflict reconciliation.
+          // Always read the live listener when this reducer actually runs.
+          const loopback = peerMediationLoopback;
+          const endpoint = loopback?.readEndpoint();
+          const irohEndpoint = activeMachineIrohRuntime?.endpoint;
+          const accountId = irohEndpoint && credentials && apiMachine.getMachineEncryptionMode() === 'e2ee'
+            ? readAccountIdFromToken(credentials.token) : undefined;
+          const endpointProof = irohEndpoint && credentials && accountId
+            ? createMachineEndpointProof({
+                accountId, machineId: params.machineId, endpointId: irohEndpoint.endpointId,
+              }, activeKeys, () => readInstallationIdentityIfExistsSync()?.privateKey)
+            : undefined;
+          return reconcileMachineIrohEndpoint(
+            loopback && endpoint
+              ? mergePeerMediationLoopbackEndpoint(state, endpoint, loopback.activeFlows)
+              : removePeerMediationLoopbackEndpoint(state),
+            irohEndpoint ? { endpoint: irohEndpoint, ...(endpointProof ? { endpointProof } : {}) } : undefined,
+          );
+        });
+      });
     } catch (error) {
       // The existing connect/resume wake re-reads the live owner, including a
       // failed withdrawal after its listener has stopped. No timed retry.
@@ -906,28 +926,57 @@ export async function bootstrapMachineSyncRuntime(
             return await prepareSessionHandoffFiniteSourceExport({ request: input, context,
               lifecycle: directPeerServerLifecycle,
               sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir: configuration.activeServerDir }),
+              credentials: params.credentials,
+              readMachineEncryptionMode: () => connectedApiMachine?.getMachineEncryptionMode(),
+              readExpectedReceiverEndpoint: async (receiver, { signal, ...accountKeys }) => {
+                const { credentials, peerMediationApi } = params;
+                if (!credentials || !peerMediationApi) return null;
+                if (!credentials.encryption && readRestrictedMachineCredentialScope(credentials.token)) return undefined;
+                const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
+                const { expectedRemoteEndpointId } = await readMachineCarrierPublication({
+                  client: peerMediationApi, machineId: receiver.machineId, actingAccountId: receiver.custodianAccountId,
+                  reader: { credentials, homeId, ...accountKeys }, retainedSourceCustodianAccountId: receiver.custodianAccountId, signal,
+                });
+                return expectedRemoteEndpointId;
+              },
             });
           }
           if (input.t === 'plugin_ui_artifact_download_v1') {
-            context?.signal?.throwIfAborted();
-            const response = await readDaemonPluginUiArtifactBytes(input.request);
-            context?.signal?.throwIfAborted();
-            const body = JSON.stringify(response);
+            const signal = context?.signal;
+            let name: string;
+            let body: Uint8Array;
+            if (input.format === 'zip') {
+              const response = await readDaemonPluginUiArtifactFileSet(input.request, undefined, signal);
+              if (response.ok) {
+                name = PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME;
+                body = await writeZipEntriesV1(response.files.map(file => ({ path: file.relativePath, bytes: file.bytes })), {
+                  compression: 'deflate',
+                  ...(signal ? { signal } : {}),
+                });
+              } else {
+                name = PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME;
+                body = Buffer.from(JSON.stringify(response), 'utf8');
+              }
+            } else {
+              const response = await readDaemonPluginUiArtifactBytes(input.request, undefined, signal);
+              name = PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME;
+              body = Buffer.from(JSON.stringify(response), 'utf8');
+            }
+            signal?.throwIfAborted();
             const directory = createHappierTempDir({ purpose: 'plugin-ui-artifact-download' });
-            const name = 'plugin-ui-artifact.json';
             const filePath = join(directory, name);
-            const sizeBytes = Buffer.byteLength(body, 'utf8');
+            const sizeBytes = body.byteLength;
             try {
-              await fs.writeFile(filePath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-              context?.signal?.throwIfAborted();
+              await fs.writeFile(filePath, body, { flag: 'wx', mode: 0o600, ...(signal ? { signal } : {}) });
+              signal?.throwIfAborted();
               const payloadSource = createFileTransferPayloadSource({ filePath, sizeBytes, name,
                 dispose: async () => { await removeHappierTempDirAsync(directory); } });
               const published = await directPeerServerLifecycle.publishTransferWhenReady({
                 transferId: `plugin-ui-artifact:${randomUUID()}`, payloadSource,
               });
-              if (context?.signal?.aborted) {
+              if (signal?.aborted) {
                 directPeerServerLifecycle.clearPublishedTransfer(published.transferId);
-                context.signal.throwIfAborted();
+                signal.throwIfAborted();
               }
               return { transferId: published.transferId, endpointCandidates: published.endpointCandidates,
                 expiresAt: published.expiresAt, name, sizeBytes };
@@ -984,43 +1033,12 @@ export async function bootstrapMachineSyncRuntime(
               ...('code' in resolvedSource ? { code: resolvedSource.code } : {}),
             });
           }
-          const sourceOffsetBytes = 'sourceOffsetBytes' in resolvedSource.source
-            && typeof resolvedSource.source.sourceOffsetBytes === 'number'
-            ? resolvedSource.source.sourceOffsetBytes
-            : undefined;
-          const payloadSource = createFileTransferPayloadSource({
-            filePath: resolvedSource.source.filePath,
-            sizeBytes: resolvedSource.source.sizeBytes,
-            name: resolvedSource.source.name,
-            dispose: resolvedSource.source.deleteFileOnClose
-              ? async () => {
-                  await fs.rm(resolvedSource.source.filePath, { force: true }).catch(() => undefined);
-                }
-              : undefined,
-            ...(typeof sourceOffsetBytes === 'number'
-              ? { sourceOffsetBytes }
-              : {}),
+          const transferId = `${input.t === 'prompt_registry_download_v1'
+            ? 'prompt-registry-download'
+            : 'composer-media-inspection'}:${randomUUID()}`;
+          return await publishPreparedDownloadSource({
+            lifecycle: directPeerServerLifecycle, transferId, source: resolvedSource.source,
           });
-
-          const transferId = `${
-            input.t === 'prompt_registry_download_v1'
-              ? 'prompt-registry-download'
-              : input.t === 'composer_media_stage_inspect_v1'
-                  ? 'composer-media-inspection'
-                : 'workspace-file-download'
-          }:${randomUUID()}`;
-          const published = await directPeerServerLifecycle.publishTransferWhenReady({
-            transferId,
-            payloadSource,
-          });
-
-          return {
-            transferId: published.transferId,
-            endpointCandidates: published.endpointCandidates,
-            expiresAt: published.expiresAt,
-            name: resolvedSource.source.name,
-            sizeBytes: resolvedSource.source.sizeBytes,
-          };
         },
       }
     : null;
@@ -1093,7 +1111,12 @@ export async function bootstrapMachineSyncRuntime(
         token: storedCredentials.token,
         stopSession: params.stopSession,
         purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
-        onSessionDeletedChange: (listener) => connectedApiMachine.onSessionDeletedChange(listener),
+        onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {
+          await listener(change);
+          if (change.deletedFromHomeId !== undefined) {
+            await deleteAttachedExecutionRunHistory({ sessionId: change.sessionId, homeId: change.deletedFromHomeId }, params.removeMemberReviewWork);
+          }
+        }),
         onSessionAccessReset: (listener) => connectedApiMachine.onSessionAccessReset(listener),
         requesterCustody: {
           happyHomeDir: configuration.happyHomeDir,
@@ -1241,7 +1264,16 @@ export async function bootstrapMachineSyncRuntime(
       featureGate: providerFeatureGate,
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
       readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
-      ...(storedCredentials ? { readPoolTeamModels: async request => {
+      ...(storedCredentials ? { openDirectCatalogMaterial: async request => {
+        const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
+        const { ConnectedServiceCredentialHttpClient } = await import('@/api/client/connectedServiceCredentialApi');
+        const serverHttpBaseUrl = readProviderHomeServerUrl();
+        const accountClient = new ConnectedServiceCredentialHttpClient(storedCredentials);
+        return createRequesterTeamCredentialDirectMaterialClient({ credentials: storedCredentials, serverHttpBaseUrl,
+          readAccountEncryptionMode: signal => runWithServerHttpBaseUrl(serverHttpBaseUrl,
+            () => accountClient.getAccountEncryptionMode({ signal })),
+        }).open(request);
+      }, readPoolTeamModels: async request => {
         const { readPoolTeamModels } = await import('@/session/services/poolTeamCredentialLaunch');
         return await readPoolTeamModels({ ...request, credentials: storedCredentials, serverHttpBaseUrl: readProviderHomeServerUrl() });
       } } : {}),
@@ -1352,8 +1384,6 @@ export async function bootstrapMachineSyncRuntime(
           ?? providerProfileMigrationUnavailable,
         confirmProfileMigrationConflict: providerProfileMigrationRpcServices?.confirmProfileMigrationConflict
           ?? providerProfileMigrationUnavailable,
-        prepareProfileMigrationSource: providerProfileMigrationRpcServices?.prepareProfileMigrationSource
-          ?? providerProfileMigrationUnavailable,
       },
     });
 
@@ -1454,6 +1484,7 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
         ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
         sessionPendingResetStartInstalled: pendingResetStartPorts !== null && pendingResetStartReady,
+        sessionPendingNativeAnswerReceiverInstalled: true,
         onAgentInventoryPublicationDeferred: () => { didRefreshMachineMetadata = false; },
         npmRegistryProfiles: {
           machineId: params.machineId,
@@ -1489,6 +1520,7 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.prepareRunTeamCredentialProviderBinding
           ? { prepareRunTeamCredentialProviderBinding: params.prepareRunTeamCredentialProviderBinding }
           : {}),
+        ...(params.readRunModelWithdrawal ? { readRunModelWithdrawal: params.readRunModelWithdrawal } : {}),
         ...(params.openAccountConnectionManagedConsumerSource
           ? { openAccountConnectionManagedConsumerSource: params.openAccountConnectionManagedConsumerSource }
           : {}),
@@ -1507,6 +1539,7 @@ export async function bootstrapMachineSyncRuntime(
         } : {}),
         withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
         readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
+        switchScopedSessionConnectedAccount: params.switchScopedSessionConnectedAccount,
         ...(params.resolveExecutionRunLiveBrokerAuthority
           ? { resolveExecutionRunLiveBrokerAuthority: params.resolveExecutionRunLiveBrokerAuthority }
           : {}),
@@ -1529,9 +1562,7 @@ export async function bootstrapMachineSyncRuntime(
               stageUsageLimitRecoveryMutation: async (input) => {
                 await usageLimitRecoveryMutationCustody.stage(input);
               },
-              stageWorkStateMutation: async (input) => {
-                await usageLimitRecoveryMutationCustody.stageWorkState(input);
-              },
+              stageWorkStateMutation: usageLimitRecoveryMutationCustody.stageWorkState,
             }
           : {}),
         resumeInactiveSessionWhenUsageLimitReady: async ({ sessionId, rawSession, metadata, readiness, account }) =>
@@ -1543,10 +1574,11 @@ export async function bootstrapMachineSyncRuntime(
             readiness,
             customResumePrompt: (account?.settings ?? getActiveAccountSettingsSnapshot()?.settings)?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
           }) : false,
-        scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, probeIfUnscheduled, runCheckNow }) => {
+        scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, previousFingerprint, probeIfUnscheduled, runCheckNow }) => {
           await inactiveUsageLimitRecoveryCheckOwner.schedule({
             sessionId,
             recovery,
+            previousFingerprint,
             probeIfUnscheduled,
             runCheckNow,
             scheduler: inactiveUsageLimitRecoveryScheduler,
@@ -1607,7 +1639,6 @@ export async function bootstrapMachineSyncRuntime(
     // composes it; Machine-client fakes without an RPC composition leave the role with nothing to register.
     const sessionsRoleFamily = machineRpcLifecycleRegistration.sessionsRoleFamily;
     if (sessionsRoleFamily) await roleRuntime.provide('sessions', { family: sessionsRoleFamily });
-    sessionSpawnDirectTargetTransport = roleRuntime.get('sessions')?.sessionSpawnDirectTargetTransport;
     // Stable consumers follow live voice role toggles; they refuse typed while voice is off.
     voiceBinaryAppendConsumer = roleRuntime.voiceBinaryConsumers.append;
     voiceBinaryTerminalConsumer = roleRuntime.voiceBinaryConsumers.terminal;
@@ -1619,137 +1650,135 @@ export async function bootstrapMachineSyncRuntime(
     // store. Narrow callers without that shared runtime do not collect into an unread fallback.
     const peerMediationObservabilityEmitter = params.peerMediationMachineRpc?.observability;
 
-    peerMediationLoopback = await timeWebLatencyPhase('machine.bootstrap.peerLoopback', () => maybeStartPeerMediationLoopback({
-      config: params.peerMediationMachineRpc,
-      observability: peerMediationObservabilityEmitter,
-      connectedApiMachine,
-      credentials: params.credentials,
-      machine: params.machine,
-      machineId: params.machineId,
-      ...(params.machineIrohRuntime ? { machineIrohRuntime: params.machineIrohRuntime } : {}),
-      directPeerServerLifecycle: params.directPeerServerLifecycle,
-      ...(params.acquireLocalServicePreviewApplication ? { acquireLocalServicePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
-      ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
-      ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
-      ...(params.acquireWorkspaceSyncMachineIngress
-        ? { acquireWorkspaceSyncMachineIngress: params.acquireWorkspaceSyncMachineIngress }
-        : {}),
-      ...(params.getServerFeaturesSnapshot
-        ? { getServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
-        : {}),
-      ...(params.resolvePeerMediationTrustRoots
-        ? { resolvePeerMediationTrustRoots: params.resolvePeerMediationTrustRoots }
-        : {}),
-      ...(params.resolveCurrentMachineExecutionOriginContext
-        ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
-        : {}),
-      ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
-      ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),
-    })).catch((error) => {
-      logger.warn('[DAEMON RUN] Failed to start peer mediation loopback route', error);
-      return null;
-    });
-    if (peerMediationLoopback) {
-      const startedPeerMediationLoopback = peerMediationLoopback;
-      const unsubscribeEndpointChanges = startedPeerMediationLoopback.subscribeEndpointChanges(() => {
-        void refreshPeerMediationEndpointPublication();
+    const startPeerMediation = async (serverFeatures: FeaturesResponse): Promise<void> => {
+      const accountId = normalizeNonEmptyString(params.peerMediationMachineRpc?.accountId)
+        ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
+      if (!accountId || peerMediationRetired || params.isShuttingDown()) return;
+      peerMediationLoopback = await timeWebLatencyPhase('machine.bootstrap.peerLoopback', () => maybeStartPeerMediationLoopback({
+        config: { ...params.peerMediationMachineRpc, accountId, serverFeatures },
+        observability: peerMediationObservabilityEmitter,
+        connectedApiMachine,
+        credentials: params.credentials,
+        machine: params.machine,
+        machineId: params.machineId,
+        ...(params.machineIrohRuntime ? { machineIrohRuntime: params.machineIrohRuntime } : {}),
+        directPeerServerLifecycle: params.directPeerServerLifecycle,
+        ...(params.acquireLocalServicePreviewApplication ? { acquireLocalServicePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
+        ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
+        ...(params.isDaemonShuttingDown ? { isDaemonShuttingDown: params.isDaemonShuttingDown } : {}),
+        ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
+        ...(params.acquireWorkspaceSyncMachineIngress
+          ? { acquireWorkspaceSyncMachineIngress: params.acquireWorkspaceSyncMachineIngress }
+          : {}),
+        ...(params.resolvePeerMediationTrustRoots
+          ? { resolvePeerMediationTrustRoots: params.resolvePeerMediationTrustRoots }
+          : {}),
+        ...(params.resolveCurrentMachineExecutionOriginContext
+          ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
+          : {}),
+        ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
+        ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),
+      })).catch((error) => {
+        logger.warn('[DAEMON RUN] Failed to start peer mediation loopback route', error);
+        return null;
       });
-      const hasNativePreviewApplication = Boolean(
-        params.acquireLocalServicePreviewApplication && peerMediationLoopback.activeFlows.tcp_tunnel,
-      );
-      stopPeerMediationLoopbackServer = async () => {
-        if (peerMediationLoopback !== startedPeerMediationLoopback) return;
-        peerMediationLoopback = null;
-        unsubscribeEndpointChanges();
-        if (hasNativePreviewApplication) {
-          await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
-            logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
-          });
-        }
-        try {
-          await startedPeerMediationLoopback.stop();
-        } finally {
-          // The Machine drain orders this withdrawal after any older write;
-          // pending live-owner reducers already see the retired listener.
-          await connectedApiMachine.updateDaemonState(removePeerMediationLoopbackEndpoint, {
-            allowWhileQuiescing: true,
-          }).catch((error) => {
-            logger.warn('[DAEMON RUN] Failed to withdraw peer mediation loopback endpoint', error);
-          });
-        }
-      };
-      if (params.machineIrohRuntime) {
-        const admissionPort = Number(new URL(peerMediationLoopback.endpoint.url).port);
-        try {
-          await timeWebLatencyPhase('machine.bootstrap.irohAcceptor',
-            () => params.machineIrohRuntime!.startAttemptAcceptor({ admissionPort }));
-          activeMachineIrohRuntime = params.machineIrohRuntime;
-          let stopped = false;
-          stopMachineIrohAcceptor = async () => {
-            if (stopped) return;
-            stopped = true;
-            activeMachineIrohRuntime = undefined;
-            if (hasNativePreviewApplication) {
-              await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
-                logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
-              });
-            }
-            await params.machineIrohRuntime!.stopActiveTunnels().catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to close active Iroh machine tunnels', error);
+      if (peerMediationLoopback) {
+        const startedPeerMediationLoopback = peerMediationLoopback;
+        const unsubscribeEndpointChanges = startedPeerMediationLoopback.subscribeEndpointChanges(() => {
+          void refreshPeerMediationEndpointPublication();
+        });
+        const hasNativePreviewApplication = Boolean(
+          params.acquireLocalServicePreviewApplication && peerMediationLoopback.activeFlows.tcp_tunnel,
+        );
+        closePeerMediationLoopback = async () => {
+          if (peerMediationLoopback !== startedPeerMediationLoopback) return;
+          peerMediationLoopback = null;
+          unsubscribeEndpointChanges();
+          if (hasNativePreviewApplication) {
+            await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
+              logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
             });
-            await params.machineIrohRuntime!.stopAttemptAcceptor().catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to stop Iroh machine acceptor', error);
-            });
-            await connectedApiMachine.updateDaemonState(removeMachineIrohEndpoint, {
+          }
+          try {
+            await startedPeerMediationLoopback.stop();
+          } finally {
+            // The Machine drain orders this withdrawal after any older write;
+            // pending live-owner reducers already see the retired listener.
+            await connectedApiMachine.updateDaemonState(removePeerMediationLoopbackEndpoint, {
               allowWhileQuiescing: true,
             }).catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to remove retired Iroh machine endpoint publication', error);
+              logger.warn('[DAEMON RUN] Failed to withdraw peer mediation loopback endpoint', error);
             });
-          };
-        } catch (error) {
-          logger.warn('[DAEMON RUN] Failed to start Iroh machine acceptor', error);
-        }
-        if (activeMachineIrohRuntime && hasNativePreviewApplication) {
-          await timeWebLatencyPhase('machine.bootstrap.nativePreview',
-            () => connectedApiMachine.setLocalServicePreviewNativeAccessLive(true)).catch((error) => {
-            logger.warn('[DAEMON RUN] Failed to publish native preview capability', error);
-          });
+          }
+        };
+        if (params.machineIrohRuntime && !peerMediationRetired && !params.isShuttingDown()) {
+          const admissionPort = Number(new URL(peerMediationLoopback.endpoint.url).port);
+          try {
+            await timeWebLatencyPhase('machine.bootstrap.irohAcceptor',
+              () => params.machineIrohRuntime!.startAttemptAcceptor({ admissionPort }));
+            if (!peerMediationRetired && !params.isShuttingDown()) {
+              activeMachineIrohRuntime = params.machineIrohRuntime;
+            }
+            let stopped = false;
+            closeMachineIrohAcceptor = async () => {
+              if (stopped) return;
+              stopped = true;
+              activeMachineIrohRuntime = undefined;
+              if (hasNativePreviewApplication) {
+                await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
+                  logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
+                });
+              }
+              await params.machineIrohRuntime!.stopActiveTunnels().catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to close active Iroh machine tunnels', error);
+              });
+              await params.machineIrohRuntime!.stopAttemptAcceptor().catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to stop Iroh machine acceptor', error);
+              });
+              await connectedApiMachine.updateDaemonState(removeMachineIrohEndpoint, {
+                allowWhileQuiescing: true,
+              }).catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to remove retired Iroh machine endpoint publication', error);
+              });
+            };
+          } catch (error) {
+            logger.warn('[DAEMON RUN] Failed to start Iroh machine acceptor', error);
+          }
+          if (activeMachineIrohRuntime && hasNativePreviewApplication && !peerMediationRetired && !params.isShuttingDown()) {
+            void timeWebLatencyPhase('machine.bootstrap.nativePreview',
+              () => connectedApiMachine.setLocalServicePreviewNativeAccessLive(true)).catch((error) => {
+              logger.warn('[DAEMON RUN] Failed to publish native preview capability', error);
+            });
+          }
         }
       }
-    }
 
-    const peerTcpTunnelRelayContext = await timeWebLatencyPhase('machine.bootstrap.peerRelay', () => resolvePeerTcpTunnelRelayBootstrapContext({
-      config: params.peerMediationMachineRpc,
-      credentials: params.credentials,
-    })).catch((error) => {
-      logger.warn('[DAEMON RUN] Failed to resolve peer TCP tunnel relay context', error);
-      return null;
-    });
-    if (peerTcpTunnelRelayContext) {
+      if (peerMediationRetired || params.isShuttingDown()) return;
       const nowMs = params.peerMediationMachineRpc?.nowMs ?? (() => Date.now());
       const relayRuntime = registerMachinePeerTcpTunnelRelayRuntime({
-          accountId: peerTcpTunnelRelayContext.accountId,
-          machineId: params.machineId,
-          serverFeatures: peerTcpTunnelRelayContext.serverFeatures,
-          resolvePreviewApplication: params.resolveLocalServicePreviewApplication,
-          nowMs,
-          eventPort: {
-            subscribe: (listener) => connectedApiMachine.onPeerTcpTunnelRelayEnvelope(listener),
-            emit: (payload) => connectedApiMachine.sendPeerTcpTunnelRelayEnvelope(payload),
-          },
-          observability: peerMediationObservabilityEmitter,
-          // The role runtime always supplies stable voice consumers; they refuse typed while voice is off.
-          voiceBinaryAppendConsumer, voiceBinaryTerminalConsumer,
-          ...(params.peerMediationMachineRpc?.resolveExternalProviderBrokerApplicationTarget
-            ? {
-                resolveProviderBrokerApplicationTarget:
-                  params.peerMediationMachineRpc.resolveExternalProviderBrokerApplicationTarget,
-              }
-            : {}),
-          onHandlerError: (error) => {
-            logger.warn('[DAEMON RUN] Peer TCP tunnel relay handler failed', error);
-          },
-        });
+        accountId,
+        machineId: params.machineId,
+        serverFeatures,
+        resolveRelayAuthorizationTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
+        resolvePreviewApplication: params.resolveLocalServicePreviewApplication,
+        nowMs,
+        eventPort: {
+          subscribe: (listener) => connectedApiMachine.onPeerTcpTunnelRelayEnvelope(listener),
+          emit: (payload) => connectedApiMachine.sendPeerTcpTunnelRelayEnvelope(payload),
+        },
+        observability: peerMediationObservabilityEmitter,
+        // The role runtime always supplies stable voice consumers; they refuse typed while voice is off.
+        voiceBinaryAppendConsumer, voiceBinaryTerminalConsumer,
+        ...(params.peerMediationMachineRpc?.resolveExternalProviderBrokerApplicationTarget
+          ? {
+              resolveProviderBrokerApplicationTarget:
+                params.peerMediationMachineRpc.resolveExternalProviderBrokerApplicationTarget,
+            }
+          : {}),
+        onHandlerError: (error) => {
+          logger.warn('[DAEMON RUN] Peer TCP tunnel relay handler failed', error);
+        },
+      });
       if (relayRuntime) {
         cleanupPeerTcpTunnelRelay = () => {
           cleanupPeerTcpTunnelRelay = null;
@@ -1758,6 +1787,28 @@ export async function bootstrapMachineSyncRuntime(
           });
         };
       }
+    };
+
+    const configuredPeerFeatures = params.peerMediationMachineRpc?.serverFeatures;
+    const homeFeatures = params.getServerFeaturesSnapshot?.();
+    const availablePeerFeatures = configuredPeerFeatures === undefined
+      ? (homeFeatures?.status === 'ready' ? homeFeatures.features : undefined)
+      : configuredPeerFeatures;
+    if (availablePeerFeatures) {
+      await startPeerMediation(availablePeerFeatures);
+    } else if (availablePeerFeatures === undefined) {
+      // The Home owner already refreshes on startup and reconnect. A cold read must
+      // leave Machine readiness independent of the optional listeners.
+      stopWaitingForPeerMediationFeatures = params.subscribeServerFeaturesSnapshot?.((snapshot) => {
+        if (snapshot?.status !== 'ready' || peerMediationStartup || peerMediationRetired || params.isShuttingDown()) return;
+        peerMediationStartup = startPeerMediation(snapshot.features).then(() => {
+          if (!peerMediationRetired && !params.isShuttingDown() && peerMediationLoopback) {
+            void refreshPeerMediationEndpointPublication();
+          }
+        }).catch((error) => {
+          logger.warn('[DAEMON RUN] Failed to start peer mediation after Home features became available', error);
+        }).finally(() => stopWaitingForPeerMediationFeatures?.());
+      });
     }
 
     const liveStreamOptions = params.peerMediationMachineRpc?.stream;
@@ -1778,13 +1829,7 @@ export async function bootstrapMachineSyncRuntime(
           ? { readActiveControlLease: liveStreamOptions.readActiveControlLease }
           : {}),
       });
-      const stopPriorPeerMediationRuntime = stopPeerMediationLoopbackServer;
-      stopPeerMediationLoopbackServer = async () => {
-        await Promise.all([
-          stopPriorPeerMediationRuntime(),
-          liveStreamRelayTerminator.dispose(),
-        ]);
-      };
+      closeLiveStreamRelay = () => liveStreamRelayTerminator.dispose();
       // SIM-P0-1: the viewer cannot start a server-relayed stream on its own socket, so the UI
       // delivers the server-minted, signed startRequest over machine RPC; the terminator starts
       // capture and echoes the start on this machine-scoped socket for server-side verification.
@@ -1851,6 +1896,7 @@ export async function bootstrapMachineSyncRuntime(
     let recoverManagerNoticesAfterConnect = async (): Promise<void> => {};
     let recoverUsageLimitWaitsAfterConnect = async (): Promise<void> => {};
     let recoverLegacySessionStateAfterStartup = (): void => {};
+    const followLifetime = new AbortController();
     if (storedCredentials) {
       const credentials = storedCredentials;
       const followMachine = connectedApiMachine;
@@ -1858,7 +1904,6 @@ export async function bootstrapMachineSyncRuntime(
       const followHome = { serverId: params.requesterServerId ?? configuration.activeServerId,
         get serverUrl() { return readFollowHomeServerUrl(); } };
       const followAccountId = readAccountIdFromToken(credentials.token);
-      const followLifetime = new AbortController();
       const reconcileManagerNoticeAtHome = async (
         sessionId: string, context?: RequesterSessionRuntimeContext, listedRevision?: number,
       ): Promise<void> => {
@@ -1973,6 +2018,7 @@ export async function bootstrapMachineSyncRuntime(
         reconcile: (context?: RequesterSessionRuntimeContext) => Promise<void>,
         requireCurrent: boolean,
         requesterOnly = false,
+        reconcileScoped?: () => Promise<void>,
       ): Promise<void> => {
         const discovery = await params.readRequesterSessionCredentialBindings?.();
         const custody = discovery ? findRequesterSessionCredentialBinding(discovery, sessionId) : { status: 'absent' } as const;
@@ -1981,8 +2027,7 @@ export async function bootstrapMachineSyncRuntime(
           if (requireCurrent) throw new Error('manager_notice_requester_bindings_unavailable');
           return;
         }
-        // Someone else's Session without their sign-in here waits until it is next opened.
-        if (custody.status === 'absent') return requesterOnly ? undefined : reconcile();
+        if (custody.status === 'absent') return requesterOnly ? reconcileScoped?.() : reconcile();
         const binding = custody.binding;
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
@@ -2000,7 +2045,18 @@ export async function bootstrapMachineSyncRuntime(
         }
       };
       const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string, requesterOnly = false): Promise<void> =>
-        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly);
+        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly,
+          sourceSessionId ? undefined : async () => {
+            if (followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const home = { token: credentials.token, serverId: followHome.serverId, serverHttpBaseUrl: followHome.serverUrl };
+            const observed = await readScopedSessionFollowObservations({ destinationSessionId: sessionId, home,
+              machineId: params.machineId, signal: followLifetime.signal });
+            if (!observed || followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const observations = observed.observations.filter((observation): observation is SessionFollowSessionPendingObservationV1 =>
+              'sourceSessionId' in observation && !('kind' in observation) && observation.relation !== 'rule');
+            await params.dispatchSessionFollowOccurrence?.({ destinationSessionId: sessionId, observations,
+              scopedReceiver: { accountId: observed.target.accountId, serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl } });
+          });
       const recoverFollowReceivers = async (context?: RequesterSessionRuntimeContext, receivers?: ReadonlySet<string>): Promise<void> => {
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || followLifetime.signal.aborted || params.isShuttingDown()
@@ -2222,11 +2278,11 @@ export async function bootstrapMachineSyncRuntime(
         hint?: PendingSessionActivationInput,
         retryAfterEndpointPublication?: Promise<boolean>,
         pendingBootstrap?: RequesterPendingSessionBootstrapRecovery,
-      ): Promise<void> => {
+      ) => {
         if (!params.resolveRequesterSessionRuntimeContext || !params.releaseRequesterSessionRuntimeContext
           || !params.resolveCurrentMachineExecutionOriginContext
-          || binding.attribution.machineId !== params.machineId) return;
-        await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
+          || binding.attribution.machineId !== params.machineId) return { status: 'not-needed', reason: 'authorization-stale' } as const;
+        return await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
           resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
           releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
@@ -2254,7 +2310,11 @@ export async function bootstrapMachineSyncRuntime(
       const pendingBootstrapOf = (descriptor: SessionPendingRequesterBootstrapV1): RequesterPendingSessionBootstrapRecovery => ({ descriptor,
         consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: descriptor.target.sessionId,
           requestId: descriptor.requestId }) });
-      const activatePendingSession = async (hint: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {
+      const activatePendingSession = async (
+        hint: PendingSessionActivationInput,
+        retryAfterEndpointPublication?: Promise<boolean>,
+        knownHandover?: SessionPendingRequesterBootstrapV1,
+      ): Promise<void> => {
         const target = hint.target;
         let ownBootstrap: SessionPendingRequesterBootstrapV1 | undefined;
         if (target) {
@@ -2285,7 +2345,24 @@ export async function bootstrapMachineSyncRuntime(
           sessionId: hint.sessionId,
           requestId: hint.requestId,
           pendingVersion: hint.pendingVersion,
-          ...(target ? { expectedTarget: target } : {}),
+          ...(target ? { expectedTarget: target } : { activateWithRequesterCustody: async authorization => {
+            const admitted = authorization.admittedTarget;
+            const serverId = params.requesterServerId;
+            if (!admitted || !serverId) return null;
+            // Compact rows and durable hints omit the private handover. Check the
+            // exact waiting input before committing to the installed sign-in.
+            const matchesReceipt = (item: SessionPendingRequesterBootstrapV1) =>
+              item.target.sessionId === hint.sessionId && item.requestId === authorization.requestId;
+            const descriptor = knownHandover && matchesReceipt(knownHandover) ? knownHandover
+              : (await connectedApiMachine.listPendingRequesterSessionBootstraps(hint.sessionId)).find(matchesReceipt);
+            if (descriptor?.requesterBootstrap.kind !== 'installation_sealed_v1') return null;
+            const result = await activateRequesterSession({ sessionId: admitted.sessionId, attribution: {
+              serverId, accountId: admitted.accountId, machineId: admitted.machineId, installationId: admitted.installationId,
+            } }, { ...hint, requestedAt: authorization.requestedAt }, retryAfterEndpointPublication, pendingBootstrapOf(descriptor));
+            if (result.status !== 'requester-sign-in-unavailable') return result;
+            if (admitted.accountId === followAccountId) return null;
+            return { status: 'not-needed', reason: 'authorization-stale' };
+          } }),
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
           waitForStartupAgentIsolation,
           awaitSourceHandoff,
@@ -2380,6 +2457,10 @@ export async function bootstrapMachineSyncRuntime(
                   .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
                 // A Session with a kept start is reopened from it below, and only there.
                 if (kept.has(binding.sessionId)) return;
+                // The owned Pending scan opens this handover. Retained custody
+                // without a handover still uses its existing reconnect path.
+                if (pendingBootstraps.has(binding.sessionId) && binding.attribution.serverId === followHome.serverId
+                  && binding.attribution.accountId === followAccountId) return;
                 await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
                   sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
                 }));
@@ -2414,13 +2495,18 @@ export async function bootstrapMachineSyncRuntime(
         const attribution = custody?.status === 'bound' ? custody.binding.attribution
           : descriptor && params.requesterServerId ? { serverId: params.requesterServerId, accountId: descriptor.target.accountId,
             machineId: descriptor.target.machineId, installationId: descriptor.target.installationId } : null;
-        if (attribution) await activateRequesterSession({ sessionId, attribution }, undefined, undefined, descriptor && pendingBootstrapOf(descriptor));
-        // Another person's Session never starts as this computer's owner.
-        if (attribution && (attribution.serverId !== followHome.serverId || attribution.accountId !== followAccountId)) return;
+        if (attribution) {
+          const ownAccount = attribution.serverId === followHome.serverId && attribution.accountId === followAccountId;
+          // The exact owned Pending path handles a sealed handover once, including any installed sign-in fallback.
+          if (!ownAccount || !descriptor) {
+            const result = await activateRequesterSession({ sessionId, attribution }, undefined, undefined, descriptor && pendingBootstrapOf(descriptor));
+            if (!ownAccount || result.status !== 'requester-sign-in-unavailable') return;
+          }
+        }
         const session = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionById({
           reason: 'session-control', token: credentials.token, sessionId, serverUrl: followHome.serverUrl }));
         const own = session && readOwnedWaitingActivation(session);
-        if (own) return await activatePendingSession(own);
+        if (own) return await activatePendingSession(own, undefined, descriptor);
         if (attribution) return;
         const guest = await readWaitingGuestStart(sessionId);
         if (guest) await refuseGuestStart(guest);
@@ -2524,6 +2610,9 @@ export async function bootstrapMachineSyncRuntime(
     });
 
     daemonConnectivityCoordinator = createDaemonConnectivityCoordinator({
+      onTransitionError: (resourceName, error) => {
+        logger.warn('[DAEMON RUN] Failed to apply daemon connectivity state', { resourceName }, error);
+      },
       resources: [
         ...(activeAutomationWorker
           ? [
@@ -2592,9 +2681,7 @@ export async function bootstrapMachineSyncRuntime(
           logger.warn('[DAEMON RUN] Failed to refresh reconnect-owned daemon work', error);
         });
       } else onlinePreparation = null;
-      void daemonConnectivityCoordinator!.applyState(state).catch((error) => {
-        logger.warn('[DAEMON RUN] Failed to apply daemon connectivity state', error);
-      });
+      void daemonConnectivityCoordinator!.applyState(state);
     });
     let didCleanupMachineConnectionState = false;
     let stopWatchingCliUpdateRecord: (() => void) | null = null;
@@ -2604,6 +2691,7 @@ export async function bootstrapMachineSyncRuntime(
         return;
       }
       didCleanupMachineConnectionState = true;
+      retirePeerMediationStartup();
       cleanupManagedSessionDirectoryRemoval?.();
       stopWatchingCliUpdateRecord?.();
       stopWatchingCliUpdateRecord = null;
@@ -2653,9 +2741,25 @@ export async function bootstrapMachineSyncRuntime(
             ...(cliUpdate ? { cliUpdate } : {}),
           });
         }, { agentInventoryObservation: { snapshot: cliSnapshot, checkedAt: agentInventoryCheckedAt } });
-        if (outcome !== 'suppressed') {
-          didRefreshMachineMetadata = true;
-          publishedCliUpdateFacts = JSON.stringify(cliUpdate ?? null);
+        if (outcome !== 'published' && outcome !== 'unchanged') return;
+        didRefreshMachineMetadata = true;
+        publishedCliUpdateFacts = JSON.stringify(cliUpdate ?? null);
+
+        // Older Homes can refuse this optional field after the ordinary metadata has settled.
+        if (!params.resolveCurrentServerIdentityId) return;
+        try {
+          const homeServerIdentityId = params.resolveCurrentServerIdentityId();
+          const hostsHome = homeServerIdentityId !== null && await localRelayRuntimeHostsHome(os.homedir(), homeServerIdentityId);
+          const snapshot = connectedApiMachine.getMachineMetadataSnapshot();
+          if (snapshot.status !== 'ready' || (snapshot.metadata.hostsHome === true) === hostsHome) return;
+          await connectedApiMachine.updateMachineMetadata(metadata => {
+            const current = metadata ?? snapshot.metadata;
+            if (hostsHome) return { ...current, hostsHome: true };
+            const { hostsHome: _previous, ...remaining } = current;
+            return remaining;
+          }, { settleWhenDisconnected: true });
+        } catch (error) {
+          logger.debug('[DAEMON RUN] Home placement metadata publication failed', error);
         }
       }).catch((error) => {
         logger.warn('[DAEMON RUN] Failed to refresh machine metadata on reconnect', error);
@@ -2725,11 +2829,19 @@ export async function bootstrapMachineSyncRuntime(
             serverId: params.requesterServerId ?? configuration.activeServerId,
             apiMachine: connectedApiMachine,
             orphanedDeadDaemonSessions: pendingOrphanedSessions,
+            flushStopHold: usageLimitRecoveryMutationCustody?.flushStopHold,
             isSessionAlreadyRunning: params.isSessionAlreadyRunning,
             ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
             ...(params.isSessionAgentKept ? { isSessionAgentKept: params.isSessionAgentKept } : {}),
             isShuttingDown: params.isPublicationQuiescing ?? params.isShuttingDown,
-            ...(params.credentials ? { retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
+            ...(params.credentials ? {
+              resumeRetainedCloudTurn: marker => resumeOrphanedCloudTurn({
+                marker, credentials: params.credentials!, machineId: params.machineId, signal: followLifetime.signal,
+                spawnSession: params.spawnSessionForInternalResume, isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+                resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
+                releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
+              }),
+              retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
               // No exit callback is left for this runner, so the servers it started end with its Session here.
               await params.retireSessionRunnerOwnedManagedServices?.(marker.sessionId);
               await retireOrphanedTerminalControlServiceability({ marker, credentials: params.credentials!,
@@ -2895,9 +3007,9 @@ export async function bootstrapMachineSyncRuntime(
   if (!params.isShuttingDown()) inactiveUsageLimitRecoveryScheduler.hydrate();
 
   return {
-    ...(sessionSpawnDirectTargetTransport
-      ? { sessionSpawnDirectTargetTransport }
-      : {}),
+    get sessionSpawnDirectTargetTransport() {
+      return roleActivations?.get('sessions')?.sessionSpawnDirectTargetTransport;
+    },
     ...(externalSessionHostActionExecutor
       ? { externalSessionHostActionExecutor }
       : {}),
@@ -2918,11 +3030,13 @@ export async function bootstrapMachineSyncRuntime(
     refreshPeerMediationEndpointPublication,
     resumeMachineConnectionPublications,
     daemonSessionMutationCustody: usageLimitRecoveryMutationCustody,
-    cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async ({ sessionId }) =>
-      await inactiveUsageLimitRecoveryCheckOwner.cancelSession({
-        sessionId,
-        scheduler: inactiveUsageLimitRecoveryScheduler,
-      }),
+    cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async ({ sessionId, recovery }) =>
+      recovery
+        ? await inactiveUsageLimitRecoveryCheckOwner.cancelExact({
+            sessionId, issueFingerprint: recovery.issueFingerprint, armedAtMs: recovery.armedAtMs,
+            acceptedCancellation: recovery, scheduler: inactiveUsageLimitRecoveryScheduler,
+          })
+        : await inactiveUsageLimitRecoveryCheckOwner.cancelSession({ sessionId, scheduler: inactiveUsageLimitRecoveryScheduler }),
     recoverWaitingSessionStart: (sessionId, startedFor) => recoverWaitingSessionStart(sessionId, startedFor),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,

@@ -4,10 +4,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
+import { appHarnessSpecs } from './vitestAppHarnessSpecs';
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { workspacePackageSourcesPlugin as cliWorkspacePackageSourcesPlugin } from '../cli/scripts/vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
-import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
+import uiConfig from '../ui/vitest.config';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const homeIrohRealIntegrationTest = 'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts';
@@ -15,14 +16,24 @@ const dbProvider = (process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROV
 
 export default defineConfig({
   server: { fs: { allow: [resolve(__dirname, '../..')] } },
+  // Composed Home enrollment and Start load the App under Node. Use the App's
+  // native SDK and packaged asset boundaries while keeping each package's @/.
+  resolve: {
+    alias: uiConfig.resolve.alias.filter(({ find }) => find !== '@'),
+  },
+  oxc: uiConfig.oxc,
+  define: uiConfig.define,
   test: {
+    server: {
+      deps: { inline: [...uiConfig.test.server.deps.inline, /[\/]node_modules[\/]zod[\/]/] },
+    },
     globals: true,
     environment: 'node',
     // Composed specs run CLI modules that load packages through Node's own resolver. Resolve those
     // from source there too, as the CLI tests do, because test workers have no built packages.
     execArgv: ['--conditions=happier-source', '--import',
       pathToFileURL(resolve(__dirname, '../../packages/cli-common/registerSourceRuntime.mjs')).href],
-    setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts', './sources/testkit/reportUnexpectedErrors.ts'],
+    setupFiles: ['./sources/testkit/sqliteMacos13Setup.ts', resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts', './sources/testkit/reportUnexpectedErrors.ts'],
     globalSetup: ['./scripts/prepareIntegrationRedis.ts'],
     sequence: { setupFiles: 'list' },
     testTimeout: 60_000,
@@ -40,28 +51,8 @@ export default defineConfig({
         'sources/app/discussions/commentKeysAtConversion.dbcontract.spec.ts'] : []),
     ],
     exclude: [
-            'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
-      'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/actions/guestNotificationChannels.sqlite.composed.integration.spec.ts',
+      ...appHarnessSpecs,
       ...resolveVitestFeatureTestExcludeGlobs(),
-      // The public integration lane runs this with the UI's native/Expo boundary harness.
-      'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/auth/accountSecurity.clientProof.composed.integration.spec.ts',
-      'sources/app/kv/accountKvAppHeldIdentity.sqlite.composed.integration.spec.ts',
-      'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
-      'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
-      'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
-      'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
-      'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/session/sessionManagerDrop.sqlite.composed.integration.spec.ts',
-      'sources/app/automations/automationCrudService.composed.integration.spec.ts',
-      'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/machines/machinesRoutes.requesterCustody.sqlite.composed.integration.spec.ts',
-      'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
-      'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
-      'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',
       ...(process.env.HAPPIER_IROH_REQUIRE_NODE_ADDON === '1' ? [] : [homeIrohRealIntegrationTest]),
     ],
     isolate: true,
@@ -80,7 +71,7 @@ export default defineConfig({
   // its real source boundary. `vite-tsconfig-paths` selects the nearest project
   // for each importer, so server, UI, and CLI `@/` aliases remain separate owners.
   plugins: [
-    generatedFilesPlugin,
+    ...uiConfig.plugins,
     serverWorkspacePackageSourcesPlugin,
     // Composed Action/approval specs consume the CLI's production wiring; use
     // its manifest-derived source closure instead of externalizing stale dist.

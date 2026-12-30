@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
+import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { configuration } from '@/configuration';
@@ -106,6 +107,8 @@ type ReadArtifactWorkspaceFileInput = Readonly<{
   caller: ArtifactWorkspaceCaller;
   path: string;
   entrypoint?: string;
+  /** Opens a folder at this page when the caller names only the folder. */
+  folderEntrypoint?: string;
   mime?: string;
   kind?: string;
   title?: string;
@@ -115,12 +118,14 @@ type ReadArtifactWorkspaceFileInput = Readonly<{
 }>;
 
 /** Every Artifact file input uses the same confined workspace transfer owner and its byte budget. */
-export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFileInput) {
+export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFileInput, admittedSource?: WorkspaceSource) {
   params.signal?.throwIfAborted();
   if ((!params.caller.sessionId && !params.caller.rootPath) || !params.caller.machineId || !isAbsolute(params.caller.directory)) {
     throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
   }
-  return await runInCallerWorkspace(params.caller, workspace => readArtifactFromSource(params, workspace));
+  return admittedSource
+    ? await readArtifactFromSource(params, admittedSource)
+    : await runInCallerWorkspace(params.caller, workspace => readArtifactFromSource(params, workspace));
 }
 
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {
@@ -143,10 +148,11 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
     if (sourceStats.isSymbolicLink()) throw forbidden();
   }
   if (sourceStats.isSymbolicLink() || (!sourceStats.isFile() && !sourceStats.isDirectory())) throw forbidden();
+  const entrypoint = params.entrypoint ?? (sourceStats.isDirectory() ? params.folderEntrypoint : undefined);
   if (sourceStats.isDirectory()) {
-    if (params.entrypoint === undefined || !isArtifactHtmlBundleEntrypointV1(params.entrypoint)) throw forbidden();
+    if (entrypoint === undefined || !isArtifactHtmlBundleEntrypointV1(entrypoint)) throw forbidden();
     try {
-      if (!(await workspace.lstat(join(sourcePath, ...params.entrypoint.split('/')))).isFile()) throw forbidden();
+      if (!(await workspace.lstat(join(sourcePath, ...entrypoint.split('/')))).isFile()) throw forbidden();
     } catch {
       params.signal?.throwIfAborted();
       throw forbidden();
@@ -160,7 +166,14 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
       params.signal?.throwIfAborted();
       const resolved = await resolveWorkspaceFileDownloadSource({ workingDirectory: params.caller.directory,
         path, asZip: false, confinedToWorkingDirectory: true });
-      if (!resolved.success) throw forbidden();
+      if (!resolved.success) {
+        if (resolved.errorCode === 'not_found') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        if (resolved.errorCode === 'download_too_large') {
+          throw createActionExecuteFailureError({ ok: false, errorCode: resolved.errorCode, effectAttempted: false,
+            error: `The file is larger than the ${configuration.filesDownloadMaxFileBytes} bytes that can be kept.` });
+        }
+        throw forbidden();
+      }
       const session = await lifecycle.openDownloadTransferSession({ source: resolved.source });
       const chunks: Buffer[] = [];
       let index = 0;
@@ -180,7 +193,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
     };
     const metadata = { name: basename(sourcePath), path: sourceRelativePath.split(sep).join('/') || '.' };
     if (sourceStats.isFile()) {
-      if (params.entrypoint !== undefined) throw forbidden();
+      if (entrypoint !== undefined) throw forbidden();
       const bytes = await readFile(sourcePath);
       const file = { ...metadata, bytes, sha: createHash('sha256').update(bytes).digest('hex') };
       const prepared = prepareArtifactWorkspaceFileV1({ caller: params.caller, file, input: params });
@@ -204,7 +217,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
     };
     const files = await visit(sourcePath);
     params.signal?.throwIfAborted();
-    const bundle = assembleArtifactHtmlBundleV1({ entrypoint: params.entrypoint!, files });
+    const bundle = assembleArtifactHtmlBundleV1({ entrypoint: entrypoint!, files });
     const bytes = Buffer.from(JSON.stringify(bundle), 'utf8');
     const file = { ...metadata, bytes, sha: createHash('sha256').update(bytes).digest('hex'), bundle };
     return { ...file, content: prepareArtifactWorkspaceFileV1({ caller: params.caller, file, input: params }) };
@@ -217,14 +230,31 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   store: ReturnType<typeof createAccountArtifactStore>;
   caller: ArtifactWorkspaceCaller;
   input: Readonly<{ path: string; entrypoint?: string; title?: string; mime?: string; kind?: string;
-    requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
+    checks?: readonly ReturnedCheckV1[]; requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
   savedBy?: ArtifactSavedByV1;
+  returnPublication?: ArtifactReturnPublicationV1;
   signal?: AbortSignal;
 }>) {
-  const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input, signal: params.signal });
+  const { returnPublication, store } = params;
+  const options = { savedBy: params.savedBy, checks: params.input.checks, ...(params.signal ? { signal: params.signal } : {}) };
+  // The same output of the same report is one entry, even if its file changed, was renamed or is gone. Home could test
+  // guesses against the id of a sealed entry, so the file's name isn't part of it.
+  let artifactId: string | undefined;
+  if (returnPublication) {
+    const { returned: { by }, eventId, outputIndex } = returnPublication;
+    const source = JSON.stringify(['returned', by.kind, by.id, eventId, outputIndex]);
+    const existing = await store.lookupReturnedFile(source, ARTIFACT_RETURNED_BODY_VERSION_V1, params.signal);
+    artifactId = existing.artifactId;
+    if (existing.kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: ARTIFACT_RETURNED_BODY_VERSION_V1 },
+      ...(existing.mime ? { mime: existing.mime } : {}) };
+  }
+  const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
+    ...(returnPublication ? { folderEntrypoint: 'index.html' } : {}), signal: params.signal });
   const { bundle: _bundle, ...content } = file.content;
   params.signal?.throwIfAborted();
-  return params.store.create({ ...content,
-    savedBy: params.savedBy,
-    ...(params.signal ? { signal: params.signal } : {}) });
+  if (!returnPublication) return await store.create({ ...content, ...options });
+  const { returned, projectKey } = returnPublication;
+  const created = await store.create({ ...content, ...options, artifactId,
+    header: { ...content.header, returned, ...(projectKey ? { projectKey } : {}) } });
+  return { ...created, mime: content.header.mime };
 }

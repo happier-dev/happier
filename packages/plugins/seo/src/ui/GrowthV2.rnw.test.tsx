@@ -112,7 +112,7 @@ describe('Speed tab', () => {
     expect(onFix).toHaveBeenCalledWith(LAB_RUN);
   });
 
-  it('says what Analytics would add instead of a zero when it is not installed', async () => {
+  it('hides the real-user chart when Analytics is absent and keeps setup available', async () => {
     const lanes = speedLanes({
       metric: 'inp',
       rum: {
@@ -128,8 +128,9 @@ describe('Speed tab', () => {
     mounted = await mountSeo(() => (
       <SeoSpeedTab {...speedProps({ lanes, onLaneAction: onLane })} />
     ));
-    const rum = mounted.byTestId('seo-speed-lane-label-rum')!.textContent ?? '';
-    expect(rum).not.toMatch(/\b0 ms\b/u);
+    expect(mounted.byTestId('seo-speed-lane-row-rum')).toBeNull();
+    expect(mounted.byTestId('seo-speed-lane-row-crux')).not.toBeNull();
+    expect(mounted.byTestId('seo-speed-lane-row-lab')).not.toBeNull();
     await mounted.pressByName('Add Analytics with agent');
     expect(onLane).toHaveBeenCalledWith('rum');
     expect(mounted.text()).toContain('240 ms');
@@ -163,6 +164,10 @@ describe('Speed tab', () => {
     const row = mounted.byTestId('seo-lab-row-run-143')!.textContent ?? '';
     expect(row).toContain('4f2a91c');
     expect(row).toContain('+180 ms since last deploy');
+    // The person's own clock and words, as in the crawl list.
+    const local = new Date(LAB_RUN.observedAt);
+    expect(row).toContain(local.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
+    expect(row).toContain(local.toLocaleDateString('en-US', { month: 'short' }));
     expect(mounted.byTestId('seo-lab-row-run-loose')!.textContent).not.toContain('since last deploy');
     expect(mounted.byTestId('seo-lab-detail')!.textContent).not.toContain('Since the last deploy');
   });
@@ -232,6 +237,9 @@ describe('URL Inspection', () => {
     expect(mounted.text()).toContain('Google has no API to request indexing');
     expect(mounted.text()).toContain('Google-selected canonical');
     expect(mounted.text()).toContain('https://fathom.dev/plans');
+    // Whether Google can show the page, and why, comes before every other fact.
+    expect(mounted.byTestId('seo-inspection-answer')?.textContent).toContain('Google can show this page');
+    expect(mounted.byTestId('seo-inspection-answer')?.textContent).toContain('Google uses another address for this page.');
     await mounted.pressByName('Fix canonical with agent');
     expect(onFix).toHaveBeenCalledTimes(1);
   });
@@ -290,13 +298,17 @@ describe('Keywords library', () => {
           prompt: 'low KD terms',
           onPromptChange: () => undefined,
           onSearch,
-          added: [list.terms[1]!],
-          onUndo,
-          undoing: false,
+          addition: { id: 'ai-add', terms: [list.terms[1]!] },
+          onUndoSettled: onUndo,
           onResearchConnected: () => undefined,
         }}
       />
-    ));
+    ), {
+      executeAction: ({ input }) => {
+        expect(input).toEqual({ listId: 'core', operation: { kind: 'undo', id: 'ai-add' } });
+        return {};
+      },
+    });
     expect(mounted.byTestId('seo-keywords-ai-cost')!.textContent).toContain(
       'asks you before it runs',
     );
@@ -304,7 +316,7 @@ describe('Keywords library', () => {
     expect(mounted.text()).toContain('Search Console');
     expect(mounted.text()).toContain('Added 1 keyword in 1 cluster');
     await mounted.pressByName('Undo');
-    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(onUndo).toHaveBeenCalledExactlyOnceWith('ai-add', true);
     expect(onSearch).not.toHaveBeenCalled();
   });
 });
@@ -348,7 +360,6 @@ describe('Referrals', () => {
     mounted = await mountSeo(() => (
       <SeoReferrals
         columns={columns}
-        socialAvailable
         analyticsMissing={false}
         onOpenPost={onOpen}
         onAddAnalytics={() => undefined}
@@ -381,29 +392,6 @@ describe('Referrals', () => {
     expect(onOpen).toHaveBeenCalledWith('post-launch');
   });
 
-  it('keeps Analytics totals and an attributed row when Social is unavailable', async () => {
-    mounted = await mountSeo(() => (
-      <SeoReferrals
-        columns={columns}
-        socialAvailable={false}
-        analyticsMissing={false}
-        onOpenPost={() => undefined}
-        onAddAnalytics={() => undefined}
-        posts={[{
-          targetKey: 'post-launch',
-          title: 'Launch',
-          when: null,
-          visits: measured(642, 'analytics'),
-          signups: measured(31, 'analytics'),
-        }]}
-      />
-    ));
-    expect(mounted.byTestId('seo-referrals-ai-total')?.textContent).toBe('714');
-    expect(mounted.byTestId('seo-referrals-social-total')?.textContent).toBe('1,064');
-    expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('642 visits');
-    expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
-  });
-
   it('degrades in place without Analytics or Social: Not measured, never 0, and no post links', async () => {
     const missing = unknown('analytics', 'notInstalled');
     const degraded = columns.map((column) =>
@@ -414,7 +402,6 @@ describe('Referrals', () => {
     mounted = await mountSeo(() => (
       <SeoReferrals
         columns={degraded}
-        socialAvailable={false}
         analyticsMissing
         onOpenPost={() => undefined}
         onAddAnalytics={() => undefined}

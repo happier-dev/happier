@@ -5,17 +5,17 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { useShallow } from 'zustand/react/shallow';
 
 import { managedMachineReceiptKeys } from './managedMachineReceipts';
-import { actionOperationSelectors, createActionOperationSelectors, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
+import { actionOperationSelectors, createActionOperationSelectors, readActionOperationSudoPrompt, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationReadOwner } from './actionOperationStore';
 import type { ActionOperationAddress, ActionOperationSessionAddress, ActionOperationProjectScriptQuery, ActionOperationProjectWorkspaceQuery, ActionOperationManagedMachineQuery, ActionOperationProjectServicesQuery } from './qualifiedActionOperation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '../scope/serverAccountScope';
-import { readDeploymentServiceInterruption } from '../artifacts/projectExpectedHealthNotice';
+import { isExpectedHealthOperationCandidate, readDeploymentServiceInterruption } from '../artifacts/projectExpectedHealthNotice';
 import type { ActionOperationProjectSourceQuery } from './qualifiedActionOperation';
 import type { ActionOperationMachineSetupRunQuery, ActionOperationMachineSetupQuery } from './qualifiedActionOperation';
 
-function useActionOperationSelector<T>(selector: () => T): T {
+function useActionOperationSelector<T>(selector: () => T, enabled = true): T {
     return React.useSyncExternalStore(
-        actionOperationStore.subscribe,
+        enabled ? actionOperationStore.subscribe : subscribeToNothing,
         selector,
         selector,
     );
@@ -81,7 +81,7 @@ export function useActionOperation(address: ActionOperationAddress | null, accep
         const snapshot = actionOperationSelectors.selectSnapshotByRequestId(state, requestId, serverId, lifetime.scope.accountId, actionId);
         if (snapshot?.scope.machineId !== machineId) return null;
         return actionOperationSelectors.selectById(state, { serverId, operationId: snapshot.operationId });
-    });
+    }, address !== null || requestId !== undefined);
     const terminalComplete = operation?.snapshotComplete === true && isActionOperationTerminal(operation.snapshot.state);
     React.useEffect(() => {
         if (!serverId || !machineId || !actionId || !lifetime || terminalComplete || !lifetime.isCurrent()) return;
@@ -116,6 +116,7 @@ export function useActionOperationByRequestId(
     requestId: string | null,
     serverId: string | null,
     accountId?: string | null,
+    options?: Readonly<{ includeUnavailable?: boolean }>,
 ) {
     const normalizedRequestId = typeof requestId === 'string' ? requestId.trim() : '';
     const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
@@ -130,16 +131,17 @@ export function useActionOperationByRequestId(
         }
         return actionOperationStore.subscribe(listener);
     }, [normalizedAccountId, normalizedRequestId, normalizedServerId]);
-    const read = () => (
-        normalizedRequestId
-            ? actionOperationSelectors.selectSnapshotByRequestId(
-                actionOperationStore.getSnapshot(),
-                normalizedRequestId,
-                serverId,
-                accountId,
-            )
-            : null
-    );
+    const read = () => {
+        if (!normalizedRequestId) return null;
+        const operation = actionOperationSelectors.selectSnapshotByRequestId(
+            actionOperationStore.getSnapshot(), normalizedRequestId, serverId, accountId,
+        );
+        if (options?.includeUnavailable === false && normalizedServerId && operation && actionOperationStore.isOperationUnavailable(
+            { serverId: normalizedServerId, operationId: operation.operationId },
+            { ...operation.scope, actionId: operation.actionId },
+        )) return null;
+        return operation;
+    };
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
@@ -165,6 +167,15 @@ export function useIssuedMachineActionOperation(input: Readonly<{
 
 export function useActiveActionOperations() {
     return useActionOperationSelector(() => actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()));
+}
+
+/** The Inbox badge only subscribes to readable operations that can explain downtime. */
+export function useExpectedHealthActionOperations(scope: ServerAccountScope | null) {
+    const select = useShallow(() => scope
+        ? actionOperationSelectors.selectActive(actionOperationStore.getSnapshot())
+            .filter(operation => isExpectedHealthOperationCandidate(operation, scope))
+        : []);
+    return useActionOperationSelector(() => select(undefined));
 }
 
 export function useMachineRebootActionOperations(scope: Readonly<{ serverId: string; accountId: string }> | null) {
@@ -201,6 +212,10 @@ export function useSessionActionOperations(address: ActionOperationSessionAddres
     return useActionOperationSelector(() => (
         actionOperationSelectors.selectForSession(actionOperationStore.getSnapshot(), address)
     ));
+}
+
+export function useLatestUnseenSessionHandoffFailure(address: ActionOperationSessionAddress & { accountId: string }) {
+    return useActionOperationSelector(() => actionOperationSelectors.selectLatestUnseenSessionHandoffFailure(actionOperationStore.getSnapshot(), address));
 }
 
 /** One creation record, observed over the same store channel as Session work. */
@@ -303,6 +318,13 @@ export function useMachineSetupActionOperation(query: ActionOperationMachineSetu
 export function useMachineSetupRunActionOperation(query: ActionOperationMachineSetupRunQuery | null) {
     return useActionOperationSelector(() => query
         ? actionOperationSelectors.selectForMachineSetupRun(actionOperationStore.getSnapshot(), query) : null);
+}
+
+/** The change on this Machine that waits for its administrator password, or null. */
+export function useMachinePasswordOperationId(serverId: string, machineId: string | null): string | null {
+    return useActionOperationSelector(() => machineId === null ? null
+        : actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()).find(({ serverId: owner, snapshot }) => owner === serverId
+            && snapshot.scope.machineId === machineId && readActionOperationSudoPrompt(snapshot) !== null)?.snapshot.operationId ?? null);
 }
 
 /** Which of these Runs hold a setup question for this person to answer, as one text that changes when the answer does. */

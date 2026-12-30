@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 
 import type { HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
-import { splitHomeClientCertificateFailureCode, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { splitHomeClientCertificateFailureCode, type HomeCertificateChangeFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
@@ -52,6 +52,18 @@ export function describeHomeCertificateFailure(failureCode: HomeClientCertificat
         case 'http_bad_request':
             return null;
     }
+}
+
+export function describeHomeCertificateChangeFailure(
+    failure: HomeCertificateChangeFailure, home: string, locked: boolean,
+): CertificateCopy | null {
+    if (failure.code === 'home_identity_mismatch') {
+        return { title: t('welcome.serverUnavailableTitle'), body: t('errors.homeIdentityMismatch', { home }) };
+    }
+    if (failure.code === 'server_unreachable') {
+        return { title: t('welcome.homeUnreachableTitle', { home }), body: t('homesJourneys.homeUnreachable') };
+    }
+    return describeHomeCertificateFailure(failure.code, locked);
 }
 
 export type HomeCertificateProblem = CertificateCopy & Readonly<{

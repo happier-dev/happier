@@ -21,6 +21,8 @@ const common = {
   cli: { commands: [], acceptsServerId: true },
 } satisfies Pick<PreNormalizedActionSpec, 'safety' | 'sideEffectClass' | 'requiredAuthority' | 'executionPlacement' | 'placements' | 'surfaces' | 'cli'>;
 
+const priceFields = [{ path: 'modelIds', title: 'Exact model ids', widget: 'text_list', listSeparator: 'newline' },
+  { path: 'includeCatalog', title: 'Include the whole price list', widget: 'boolean' }] as const satisfies readonly InputFieldHint[];
 const recapSourceSelectionField = { path: 'sourceSelection', title: 'Private usage sources', widget: 'select',
   options: [{ value: 'whole_usage', label: 'Whole usage' }, { value: 'happier_only', label: 'Happier only' }] } satisfies InputFieldHint;
 const recapAppearanceFields = [
@@ -79,14 +81,14 @@ function createUsageActionSpecs(): UsageActionSpecs {
     inputHints: { description: 'Render a recap from your selected private Usage and copy, save or share it on this device.', fields: [...privateRecapFields, recapDeliveryField] } },
   { ...common, id: USAGE_PRICE_ACTION_IDS.get, approval: {result: 'none'}, title: 'Read model prices',
     serverTransport: { method: 'GET', path: '/v1/account/usage/prices' },
-    description: 'Read public standard API prices and provenance. Every caller receives modelCount and provenance by default. Supply modelIds for exact catalog entries or includeCatalog: true for the full catalog. Unknown model ids remain absent. Account data is never sent to the price source.',
+    description: 'Read public standard API prices and provenance. Every caller receives modelCount and provenance by default. Supply modelIds to select the catalog entries needed to price those models, or includeCatalog: true for the full catalog. Unknown model ids remain absent. Account data is never sent to the price source.',
     bindings: { mcpToolName: 'usage_prices_get' }, inputSchema: UsageModelPriceReadInputSchema, outputSchema: UsageModelPriceReadResultSchema,
-    inputHints: { description: 'See public model API prices and where the prices came from.', fields: [{ path: 'modelIds', title: 'Exact model ids', widget: 'text_list', listSeparator: 'newline' }] } },
+    inputHints: { description: 'See public model API prices and where the prices came from.', fields: priceFields } },
   { ...common, id: USAGE_PRICE_ACTION_IDS.refresh, approval: {result: 'none'}, title: 'Refresh model prices', sideEffectClass: 'write', changesAccount: false,
     serverTransport: { method: 'POST', path: '/v1/account/usage/prices/refresh' },
-    description: 'Fetch and cache the fixed public LiteLLM catalog when server configuration permits it. Every caller receives modelCount and provenance by default. Supply modelIds for exact catalog entries or includeCatalog: true for the full catalog. Unknown model ids remain absent. No Account or session data is sent; failure retains cached or bundled prices with visible provenance.',
+    description: 'Fetch and cache the fixed public LiteLLM catalog when server configuration permits it. Every caller receives modelCount and provenance by default. Supply modelIds to select the catalog entries needed to price those models, or includeCatalog: true for the full catalog. Unknown model ids remain absent. No Account or session data is sent; failure retains cached or bundled prices with visible provenance.',
     bindings: { mcpToolName: 'usage_prices_refresh' }, inputSchema: UsageModelPriceReadInputSchema, outputSchema: UsageModelPriceReadResultSchema,
-    inputHints: { description: 'Fetch the latest public model price catalog without sending your Account or Session data.', fields: [{ path: 'modelIds', title: 'Exact model ids', widget: 'text_list', listSeparator: 'newline' }] } },
+    inputHints: { description: 'Fetch the latest public model price catalog without sending your Account or Session data.', fields: priceFields } },
   { ...common, id: USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1, approval: { result: 'none' }, title: 'Read native usage import coverage',
     serverTransport: { method: 'POST', path: '/v2/usage/sources/import-coverage' },
     description: 'Read the Account’s accepted native usage record count, coverage dates and latest receipt by Machine and Agent. Works while the source Machine is offline. Supply agents, machines or accounting sources to narrow the read.',

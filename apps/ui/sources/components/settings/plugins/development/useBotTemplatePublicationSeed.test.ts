@@ -5,6 +5,7 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { skillFileFromBytesV1 } from '@happier-dev/protocol/prompts/library/skills/skillZipV1';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createBotTemplateEditorBuffer } from '@/components/sessions/bots/templates/botTemplateEditorBuffer';
 import { useBotTemplatePublicationSeed } from './useBotTemplatePublicationSeed';
@@ -17,7 +18,7 @@ let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined
 afterEach(async () => { standardCleanup(); await home?.dispose(); home = undefined; });
 
 describe('Bot publication seed from the original Account', () => {
-    it.each(['existing', 'missing', 'unavailable'] as const)('opens %s release bytes without creating a release', async mode => {
+    it.each(['existing', 'missing', 'unavailable', 'invalid'] as const)('handles %s release bytes without creating a release', async mode => {
         let unavailable = mode === 'unavailable';
         home = await createPlainArtifactHomeFixture(`https://publication-seed-${mode}.test`, { currentAccount: true,
             handleRequest: async path => unavailable && path.startsWith('/v1/artifacts')
@@ -34,16 +35,26 @@ describe('Bot publication seed from the original Account', () => {
                 memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
         const release = { v: 1 as const, version: '1.0.0', changelog: '', releasedAtMs: 123, content: draft.content };
         const artifact = { v: 1 as const, state: 'released' as const, release };
-        if (mode !== 'missing') home.boundary.replaceStoredRow({ id: draft.releaseArtifactId,
+        if (mode === 'existing' || mode === 'unavailable') home.boundary.replaceStoredRow({ id: draft.releaseArtifactId,
             ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
+        if (mode === 'invalid') draft.content.startsAs.skills.push({ key: 'guide', title: 'Review guide',
+            bundleSchemaId: 'skills.skill_md_v1', entries: [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('Guide text'))] });
         const buffer = createBotTemplateEditorBuffer({ draft, revision: { headerVersion: 2, bodyVersion: 3 } });
         const hook = await renderHook(() => useBotTemplatePublicationSeed({
             artifactId: '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d', buffer, scope: binding.scope,
         }));
+        if (mode === 'invalid') {
+            expect(hook.getCurrent()).toMatchObject({ seed: null, failure: {
+                errorCode: 'invalid_skill_name', details: { skillTitle: 'Review guide', entryPath: 'SKILL.md' },
+            } });
+            expect(home.boundary.list()).toHaveLength(0);
+            expect(buffer.getSnapshot().status).toBe('saved');
+            return;
+        }
         if (mode === 'unavailable') {
             await vi.waitFor(() => expect(hook.getCurrent().failed).toBe(true));
             expect(hook.getCurrent().seed).toBeNull();

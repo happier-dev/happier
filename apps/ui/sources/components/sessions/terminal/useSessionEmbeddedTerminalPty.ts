@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { SessionTerminalTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
+import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionMachineDisplayTarget, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
@@ -10,6 +11,7 @@ import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessio
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { SessionTerminalMode } from './sessionTerminalMode';
 import { isTerminalTargetReadOnly } from './terminalAttachment';
+import { readSessionTerminalRequestSessionId } from './sessionTerminalRequest';
 
 export function readExplicitSessionTerminalMachineId(target?: SessionTerminalTargetV1): string | null {
     return target?.kind === 'machine_shell' || target?.kind === 'terminal_view' ? target.machineId : null;
@@ -30,6 +32,9 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
     const explicitMachineId = readExplicitSessionTerminalMachineId(target);
     const needsSessionTarget = explicitMachineId === null;
     const sessionTargetSessionId = needsSessionTarget ? params.sessionId : '';
+    const endedSession = useSessionSelector(sessionTargetSessionId, params.serverId,
+        session => session?.active === false ? session : null);
+    const machineAccessRemoved = useSessionMachineAccessRemoved(endedSession, params.serverId);
     const machineTarget = useSessionMachineTarget(needsSessionTarget ? params.sessionId : null, params.serverId);
     const machineDisplayTarget = useSessionMachineDisplayTarget(sessionTargetSessionId, params.serverId);
     const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(sessionTargetSessionId, params.serverId);
@@ -46,13 +51,13 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
     const machineId = params.available === false ? null : explicitMachineId ?? sessionTarget?.machineId ?? null;
     const controller = useMachineTerminalSession({
         serverId: params.serverId,
-        machineId,
+        machineId: machineAccessRemoved ? null : machineId,
         cwd: target?.kind === 'machine_shell' || target?.kind === 'terminal_view' ? target.cwd : kind === 'workspace_shell' ? sessionTarget?.basePath ?? null : null,
         launch,
         attachedTerminalId: target?.kind === 'terminal_view' ? target.terminalId : undefined,
         readOnly: isTerminalTargetReadOnly(target),
         workspace: target?.kind === 'terminal_view' ? target.workspace : undefined,
-        sessionId: params.sessionId,
+        sessionId: readSessionTerminalRequestSessionId(params.sessionId, kind, target),
         machineReachable: explicitMachineId
             ? machinePresence.reachability === 'unknown' ? null : machinePresence.reachability === 'reachable'
             : machineReachability === 'unknown' ? null : machineReachable,
@@ -66,6 +71,9 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
     // A guest is never told the owner's folder, so this is a refusal to explain, not a broken Session.
     const guest = useSessionSelector(sessionTargetSessionId, params.serverId, session => session !== null
         && isSessionAccessRecipient(session.access, session.accessLevel));
+    if (machineAccessRemoved) {
+        return { ...controller, status: 'error' as const, error: 'terminal_access_denied', errorReason: undefined, machineId };
+    }
     const error = guest && controller.error === 'terminal_missing_machine_target' ? 'terminal_shared_session_folder' : controller.error;
     return { ...controller, error, machineId };
 }

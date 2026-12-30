@@ -1,5 +1,7 @@
 import { createCliChannelsJourney as journey } from './channelsJourney.composed.testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { CanceledError } from 'axios';
+import { createDeferred } from '@/testkit/async/deferred';
 import { AccountEncryptionCurrentnessResponseSchema, materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1, SessionSharedMetadataV1Schema, SessionOwnerMetadataV1Schema, createPlainSessionOwnerMetadataEnvelopeV1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { ConversationObservationV1Schema, type ConversationObservationV1, ConversationDeliveryResolveInputV1Schema, ConversationDeliveryResolveResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
@@ -77,6 +79,238 @@ function record(value: unknown): Record<string, unknown> {
 
 
 describe('registered Channels composed journeys through real CLI Session admission', { timeout: 60_000 }, () => {
+  it('cancels the inbound Session detail request with the plugin invocation', async () => {
+    const releaseResponse = createDeferred();
+    let holdResponse = false;
+    let lookupStarted = false;
+    let requestCancelled = false;
+    const fixture = await journey({ beforeSessionDetailResponse: async signal => {
+      if (!holdResponse) return;
+      lookupStarted = true;
+      await new Promise<void>((resolve, reject) => {
+        signal?.addEventListener?.('abort', () => {
+          requestCancelled = true;
+          reject(new CanceledError());
+        }, { once: true });
+        void releaseResponse.promise.then(resolve);
+      });
+    } });
+    let settled: Promise<unknown> | undefined;
+    try {
+      await fixture.poll();
+      holdResponse = true;
+      fixture.pending.push(observation('cancelled-detail', 'Check the Session', true));
+      const controller = new AbortController();
+      let outcome: unknown;
+      settled = fixture.pollWithSignal(controller.signal).then(result => { outcome = result; }, error => { outcome = error; });
+      await expect.poll(() => lookupStarted).toBe(true);
+      controller.abort();
+      await expect.poll(() => outcome).toMatchObject({ code: 'channels_ingress_cancelled' });
+      expect(requestCancelled).toBe(true);
+      expect(fixture.admissions).toEqual([]);
+    } finally {
+      releaseResponse.resolve();
+      await settled;
+      await fixture.dispose();
+    }
+  });
+
+  it.each(['waiting at start', 'arriving during a turn'] as const)('delivers an isolated reply to each external thread %s', async timing => {
+    const fixture = await journey({ allowedPrincipalIds: ['sender-1', 'sender-2'] });
+    try {
+      const first = observation('existing-thread-message', 'First private question', true);
+      const second = ConversationObservationV1Schema.parse({
+        ...observation('new-thread-message', 'Second private question', true),
+        endpoint: { ...first.endpoint, id: 'thread-2' },
+        actor: { ...first.actor, principalId: 'sender-2', label: 'Lin' },
+      });
+      const pollFollowUp = async () => {
+        fixture.pending.push(second, first);
+        await fixture.poll();
+      };
+      await fixture.poll();
+      fixture.pending.push(first);
+      await fixture.poll();
+      if (timing === 'waiting at start') await pollFollowUp();
+      await fixture.answerQueuedInputs(timing === 'arriving during a turn' ? pollFollowUp : undefined);
+      expect(fixture.admissions).toHaveLength(2);
+      await fixture.outward();
+      await fixture.outward();
+      expect(fixture.delivered.map(({ content, replyContext }) => [content.text, replyContext])).toEqual([
+        ['First private question', { replyToMessageId: 'existing-thread-message', threadId: 'thread-1' }],
+        ['Second private question', { replyToMessageId: 'new-thread-message', threadId: 'thread-2' }],
+      ]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps a correction behind a queued input for another thread', async () => {
+    const fixture = await journey();
+    try {
+      await fixture.poll();
+      const first = observation('first-input', 'First question', true);
+      const other = ConversationObservationV1Schema.parse({
+        ...observation('other-input', 'Other question', true),
+        endpoint: { ...first.endpoint, id: 'thread-2' },
+      });
+      fixture.pending.push(first);
+      await fixture.poll();
+      await fixture.answerQueuedInputs(async () => {
+        fixture.pending.push(other, observation('correction', 'Use the other file', true));
+        await fixture.poll();
+      });
+      await fixture.outward();
+      await fixture.outward();
+      expect(fixture.admissions.map(({ requestedAction }) => requestedAction.kind)).toEqual([
+        'steer_if_active', 'enqueue', 'enqueue',
+      ]);
+      expect(fixture.delivered.map(({ content, replyContext }) => [content.text, replyContext])).toEqual([
+        ['First question', { replyToMessageId: 'first-input', threadId: 'thread-1' }],
+        ['Other question', { replyToMessageId: 'other-input', threadId: 'thread-2' }],
+        ['Use the other file', { replyToMessageId: 'correction', threadId: 'thread-1' }],
+      ]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('uses the ordinary steering policy once the other thread has been answered', async () => {
+    const fixture = await journey();
+    try {
+      await fixture.poll();
+      const first = observation('answered-input', 'First question', true);
+      fixture.pending.push(first);
+      await fixture.poll();
+      await fixture.answerQueuedInputs();
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(1);
+      fixture.pending.push(ConversationObservationV1Schema.parse({
+        ...observation('later-input', 'Other question', true),
+        endpoint: { ...first.endpoint, id: 'thread-2' },
+      }));
+      await fixture.poll();
+      expect(fixture.admissions.map(({ requestedAction }) => requestedAction.kind)).toEqual([
+        'steer_if_active', 'steer_if_active',
+      ]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('restores same-thread steering after a later turn answers following a stopped turn', async () => {
+    const fixture = await journey();
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    async function pollThread(threadId: string, messageId: string, text: string) {
+      now += 1;
+      const message = observation(messageId, text, true);
+      fixture.pending.push(ConversationObservationV1Schema.parse({
+        ...message, endpoint: { ...message.endpoint, id: threadId },
+      }));
+      await fixture.poll();
+    }
+    try {
+      await fixture.poll();
+      await pollThread('thread-1', 'stopped-input', 'Stopped question');
+      await fixture.answerQueuedInputs(undefined, { stopWithoutReply: true });
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(0);
+      await pollThread('thread-2', 'answered-input', 'Separate question');
+      expect(fixture.admissions[1]?.requestedAction.kind).toBe('enqueue');
+      await fixture.answerQueuedInputs(undefined, { startIndex: 1 });
+      await fixture.outward();
+      expect(fixture.delivered.map(({ content }) => content.text)).toEqual(['Separate question']);
+
+      await pollThread('thread-3', 'later-input', 'Another question');
+      await fixture.answerQueuedInputs(async () => {
+        await pollThread('thread-3', 'later-correction', 'Use the other file');
+      }, { startIndex: 2 });
+      await fixture.outward();
+      expect(fixture.admissions.map(({ requestedAction }) => requestedAction.kind)).toEqual([
+        'steer_if_active', 'enqueue', 'steer_if_active', 'steer_if_active',
+      ]);
+      expect(fixture.delivered.map(({ content, replyContext }) => [content.text, replyContext])).toEqual([
+        ['Separate question', { replyToMessageId: 'answered-input', threadId: 'thread-2' }],
+        ['Another question + Use the other file', { replyToMessageId: 'later-correction', threadId: 'thread-3' }],
+      ]);
+    } finally {
+      clock.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps an unanswered thread separate when it shares the last answered input’s creation time', async () => {
+    const fixture = await journey();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      await fixture.poll();
+      const first = observation('first-input', 'First question', true);
+      fixture.pending.push(first, ConversationObservationV1Schema.parse({
+        ...observation('other-input', 'Other question', true),
+        endpoint: { ...first.endpoint, id: 'thread-2' },
+      }));
+      await fixture.poll();
+      fixture.answer('First answer', [fixture.admissions[0]!.localId]);
+      await fixture.outward();
+      expect(fixture.delivered.map(({ content }) => content.text)).toEqual(['First answer']);
+
+      fixture.pending.push(observation('correction', 'Use the other file', true));
+      await fixture.poll();
+      expect(fixture.admissions.map(({ requestedAction }) => requestedAction.kind)).toEqual([
+        'steer_if_active', 'enqueue', 'enqueue',
+      ]);
+    } finally {
+      clock.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('rejoins a queued send after its admission response is lost and the other thread is answered', async () => {
+    const fixture = await journey({ loseAdmissionResponseFor: 'Other question' });
+    try {
+      await fixture.poll();
+      const first = observation('first-input', 'First question', true);
+      fixture.pending.push(first, ConversationObservationV1Schema.parse({
+        ...observation('other-input', 'Other question', true),
+        endpoint: { ...first.endpoint, id: 'thread-2' },
+      }));
+      await fixture.poll();
+      expect(fixture.admissions.map(({ requestedAction }) => requestedAction.kind)).toEqual([
+        'steer_if_active', 'enqueue',
+      ]);
+      fixture.answer('First answer', [fixture.admissions[0]!.localId]);
+      await fixture.outward();
+      expect(fixture.delivered.map(({ content }) => content.text)).toEqual(['First answer']);
+      const due = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      try {
+        await fixture.due();
+      } finally {
+        due.mockRestore();
+      }
+      expect(fixture.admissions).toHaveLength(2);
+      fixture.answer('Other answer', [fixture.admissions[1]!.localId]);
+      await fixture.outward();
+      expect(fixture.delivered.map(({ content, replyContext }) => [content.text, replyContext])).toEqual([
+        ['First answer', { replyToMessageId: 'first-input', threadId: 'thread-1' }],
+        ['Other answer', { replyToMessageId: 'other-input', threadId: 'thread-2' }],
+      ]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([false, true])('steers a correction to the same reply destination and sends one answer (thread: %s)', async thread => {
+    const fixture = await journey();
+    try {
+      await fixture.poll();
+      fixture.pending.push(observation('first-input', 'First question', thread));
+      await fixture.poll();
+      await fixture.answerQueuedInputs(async () => {
+        fixture.pending.push(observation('correction', 'Use the other file', thread));
+        await fixture.poll();
+      });
+      expect(fixture.admissions).toHaveLength(2);
+      await fixture.outward();
+      await fixture.outward();
+      expect(fixture.delivered.map(({ content, replyContext }) => [content.text, replyContext])).toEqual([
+        ['First question + Use the other file', { replyToMessageId: 'correction', ...(thread ? { threadId: 'thread-1' } : {}) }],
+      ]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('settles a missing Machine placement refusal through real plugin Session admission and replies once', async () => {
     const fixture = await journey();
     try {

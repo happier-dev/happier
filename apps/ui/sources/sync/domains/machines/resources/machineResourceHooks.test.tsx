@@ -946,7 +946,7 @@ describe('machine resource visibility and demand', () => {
 
     it.each([
         { reason: 'helper_missing', expected: { kind: 'not_reported', reason: 'unsupported' } },
-        { reason: 'reader_failed', expected: { kind: 'reporting', summary: null, freshness: 'stale', attention: { level: 'calm', reasons: [] } } },
+        { reason: 'reader_failed', expected: { kind: 'unavailable' } },
     ] as const)('maps first-read unavailable $reason without host facts or value demand', async ({ reason, expected }) => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -1025,7 +1025,7 @@ describe('machine resource visibility and demand', () => {
         const key = { serverId: homeA, machineId: 'machine-a', expectedAccountId: 'owner', view: 'summary' as const };
         let renders = 0;
         const hook = await renderHook(() => { renders++; return useMachineResourceSummary(key); });
-        expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', summary: null, freshness: 'stale' });
+        expect(hook.getCurrent()).toEqual({ kind: 'unavailable' });
         const publishFailure = async (since: number, version: number) => {
             await act(async () => {
                 await publishRecoveryInventory({ serverId: homeA, accountId: 'owner' }, [{ ...machine,

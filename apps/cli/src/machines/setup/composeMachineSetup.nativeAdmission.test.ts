@@ -22,7 +22,11 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
+import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from './composeMachineSetup';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 const homeUrl = 'https://home.test';
 
@@ -104,6 +108,94 @@ describe('native Setup reviewed child admission', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('runs a Workflow step’s Apply directly once the person answered that step’s own question', async () => {
+    const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: 'machine-a',
+      targets: [{ homeId: 'srv_home', machineId: 'machine-a', desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }], recipePlans: [] }] });
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const caller = { kind: 'workflowRun' as const, runId,
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } };
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+      executionRunWorkflowRunId: runId, actionRequestId: `${runId}/setup/0` };
+    // The Run's start didn't cover this step, so its own question decided it.
+    const deps: ActionExecutorDeps = { ...createUnavailableActionTransportDeps(), readApprovedOperation: async () => null };
+    const dispatch = createMachineSetupApplyDispatcher({ readDeps: () => deps,
+      native: async () => 'this computer', compose: async () => 'a Run of its own' });
+    const answered = (answeredRunId: string): ActionExecutorContext => ({ ...context, approvedActionReplay: { artifactId: 'answered-question',
+      origin: { authority: 'account_automation', surface: 'agent', caller: { ...caller, runId: answeredRunId } } } });
+    expect(await dispatch({ input, context: answered(runId) })).toBe('this computer');
+    // Without this step's own answer, Setup still reviews it in a Run of its own.
+    expect(await dispatch({ input, context })).toBe('a Run of its own');
+    expect(await dispatch({ input, context: answered('22222222-2222-4222-8222-222222222222') })).toBe('a Run of its own');
+  });
+
+  it('runs a Workflow step on the person’s own computer once they answered its question', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt-none', accountEncryptionMode: 'plain', serverHttpBaseUrl: homeUrl });
+    const actionId = 'machines.setup.apply' as const;
+    const target = { kind: 'machine' as const, machineId: fixture.machine.id };
+    const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: target.machineId,
+      targets: [{ homeId: 'srv_home', machineId: target.machineId, desiredRevision: 99, sources: [{ kind: 'direct', setup: {} }], recipePlans: [] }] });
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const requestId = `${runId}/setup/0`;
+    const caller = { kind: 'workflowRun' as const, runId,
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } };
+    // This computer sends its own step through Home, which delivers it back here. Its rules ask before every Setup.
+    const delivered: unknown[] = [];
+    const receiver = fixture.createExecutor(fixture.credentials);
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'alice' } };
+      if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      expect(String(url)).toBe(homeUrl + '/v1/machines/' + target.machineId);
+      return { status: 200, data: { machine: { id: target.machineId, kind: 'persistent', active: true,
+        managedMachineRef: null, installationId: fixture.installation.installationId, revokedAt: null,
+        replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+        installationPublicKey: Buffer.from(fixture.pair.publicKey).toString('base64'),
+        access: { custodian: { accountId: 'alice', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const { binding } = fixture.context(actionId, requestId).externalActionExecutionAuthorization!;
+      if (String(url).endsWith('/execution-authorization')) return { status: 200, data: JSON.parse(JSON.stringify(
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-computer-step',
+          installationRecipient: installationRecipientAnswerFixture(fixture.pair, fixture.installation.installationId),
+          binding: { ...binding, target, admittedMachineRole: 'manage', workflowActionOrigin: request.workflowActionOrigin,
+            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }))) };
+      expect(String(url)).toBe(homeUrl + '/v1/actions/' + actionId);
+      const authorization = request.executionAuthorization!;
+      delivered.push(authorization.binding.workflowActionOrigin);
+      const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: request.envelope,
+        principal: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'account_automation',
+          workflowActionOrigin: authorization.binding.workflowActionOrigin },
+        currentMachineId: target.machineId, currentAccountId: 'alice', currentServerId: 'fixture-home',
+        currentServerHttpBaseUrl: homeUrl, currentInstallationId: fixture.installation.installationId,
+        executionAuthorization: authorization, machineAdmission: fixture.context(actionId).machineAdmission,
+        externalActionMachineRequestPrivateKey: fixture.pair.secretKey,
+        verifyExecutionAuthorization: value => verifyExternalActionExecutionAuthorizationCurrent({ ...value,
+          installationId: fixture.installation.installationId, privateKey: fixture.pair.secretKey, serverHttpBaseUrl: homeUrl }),
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: fixture.credentials }), executor: receiver });
+      if (received.kind !== 'response') throw new Error(`This computer refused its own step: ${JSON.stringify(received)}`);
+      return { status: 200, data: received.response };
+    });
+    const executor = createCliActionExecutorFromCredentials({ credentials: fixture.credentials, serverId: 'fixture-home',
+      serverIdentityId: 'srv_home', serverApiUrl: homeUrl, machineId: target.machineId, pluginActionExecutionOwner: 'current_process',
+      externalActionMachineRequestPrivateKey: fixture.pair.secretKey, externalActionMachineInstallationId: fixture.installation.installationId,
+      runActionOperation: fixture.operations.runActionOperation,
+      machineActionDirectTargetTransport: { machineId: target.machineId, machineSetupApply: fixture.machineSetupApply,
+        invoke: async () => { throw new Error('Setup has its own way to this computer'); } } });
+    try {
+      const result = await executor.execute(actionId, input, { surface: 'agent', authority: 'account_automation', serverId: 'fixture-home',
+        serverIdentityId: 'srv_home', runtimeAccountId: 'alice', actionRequestId: requestId, executionRunWorkflowRunId: runId, actionCaller: caller,
+        bypassApprovals: true, approvedActionReplay: { artifactId: 'answered-question', origin: { authority: 'account_automation', surface: 'agent', caller, accountId: 'alice' } } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(delivered).toEqual([{ runId, requestId, reviewedChild: { actionId, role: actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, input) } }]);
+      const receipt = ActionOperationAcceptedResultSchema.parse(z.looseObject({ result: z.unknown() }).parse(result).result);
+      // The outdated review is refused by this computer's own Setup, so the step got all the way there.
+      expect(await fixture.operations.handlers.getV2({ operationId: receipt.operationId, waitForTerminal: true }, fixture.context(actionId)))
+        .toMatchObject({ kind: 'found', operation: { state: 'failed', error: { errorCode: 'plan_changed' } } });
+    } finally { get.mockRestore(); post.mockRestore(); await fixture.dispose(); }
+  }, 30_000);
+
   it.each(['plain', 'e2ee'] as const)('delivers a private reviewed leaf from a different Machine to the real native decider (%s)', async mode => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt-none', accountEncryptionMode: mode, serverHttpBaseUrl: homeUrl });
     const sourceKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
@@ -155,7 +247,7 @@ describe('native Setup reviewed child admission', () => {
       }
       expect(String(url)).toBe('https://home.test/v1/actions/machines.setup.apply');
       const authorization = request.executionAuthorization!;
-      const received = await executeExternalAction({ actionId: 'machines.setup.apply', envelope: request.envelope,
+      const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'machines.setup.apply', envelope: request.envelope,
         principal: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'account_automation',
           workflowActionOrigin: authorization.binding.workflowActionOrigin },
         currentMachineId: target.machineId, currentAccountId: 'alice', currentServerId: 'fixture-home',

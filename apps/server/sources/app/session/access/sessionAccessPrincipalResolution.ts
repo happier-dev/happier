@@ -14,14 +14,17 @@ import { projectTeamCreationPolicy } from "@/app/teams/creationPolicy";
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessCandidatesInspectResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { assertSessionAccessManageAccessInTx } from './sessionAccessGrantService';
+import { readSessionRecipientTranscriptAccessInTx } from './sessionAccess';
 import { classifySubjectsExternalToTeamInTx, enforceTeamExternalSharingPolicyInTx } from './sessionAccessExternalSharingPolicy';
 
-/** Preview the same external-audience refusal the grant writer enforces at commit. */
+/** Preview grant policy and optional recipient access after manager admission. */
 export async function inspectSessionAccessCandidatesInTx(input: Readonly<{
     tx: Tx;
     actorAccountId: string;
     sessionId: string;
     subjects: readonly PrincipalRefV1[];
+    includeRecipientReadAccess?: boolean;
+    includeTeamSignIn?: boolean;
     authentication: SessionAccessAuthentication;
 }>) {
     const error = await assertSessionAccessManageAccessInTx(input.tx, input);
@@ -36,10 +39,25 @@ export async function inspectSessionAccessCandidatesInTx(input: Readonly<{
     const subjects = [...new Map(input.subjects.map((subject) => [principalKey(subject), subject])).values()];
     const external = externalSharingReason !== null && primaryTeamId !== null
         ? await classifySubjectsExternalToTeamInTx(input.tx, { primaryTeamId, subjects }) : [];
-    const candidates = subjects.map((subject, index) => ({
-        subject,
-        reason: external[index] ? externalSharingReason : null,
-    }));
+    const recipientAccess = input.includeRecipientReadAccess === true
+        ? await readSessionRecipientTranscriptAccessInTx(input.tx, {
+            sessionId: input.sessionId,
+            accountIds: subjects.flatMap(subject => subject.kind === "account" ? [subject.accountId] : []),
+        })
+        : undefined;
+    const candidates = subjects.map((subject, index) => {
+        const access = subject.kind === "account" ? recipientAccess?.get(subject.accountId) : undefined;
+        return {
+            subject,
+            reason: external[index] ? externalSharingReason : null,
+            ...(access ? {
+                canReadSession: access.transcriptAccess === "conditional" ? undefined : access.transcriptAccess === "allowed",
+                ...(input.includeTeamSignIn && access.canReadSessionAfterTeamSignIn
+                    ? { canReadSessionAfterTeamSignIn: access.canReadSessionAfterTeamSignIn } : {}),
+                canAnswerQuestion: access.canAnswerQuestion,
+            } : undefined),
+        };
+    });
     const value: SessionAccessCandidatesInspectResponseV1 = {
         v: 1,
         context: session.primaryTeam ? { teamId: session.primaryTeam.id, name: session.primaryTeam.name,
@@ -99,19 +117,6 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
         groups: groupSubjects.filter(subject => grantableTeamIds.has(subject.teamId)),
         grantableTeamIds,
     });
-    // Grantability remains the membership owner's identity-only answer. Display
-    // bytes are read separately at this output boundary and projected only to
-    // the admitted requester.
-    const grantableGroupLabels: Array<{ id: string; name: string }> = [];
-    if (grantableGroups.size > 0) {
-        for (const ids of portableQueryChunks({ values: [...grantableGroups.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
-            grantableGroupLabels.push(...await input.tx.teamGroup.findMany({
-                where: { id: { in: [...ids] } },
-                select: { id: true, name: true },
-            }));
-        }
-    }
-    const groupLabelsById = new Map(grantableGroupLabels.map((group) => [group.id, group.name]));
     const supporterEnabled = accounts.some((account) => account.supporterRing === true)
         && await isServerFeatureEnabledForHome("supporter", { tx: input.tx });
     const result: ResolveSessionAccessPrincipalsResponseV1["principals"] = [];
@@ -128,10 +133,9 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
             continue;
         }
         const group = grantableGroups.get(subject.groupId);
-        const serializedName = groupLabelsById.get(subject.groupId);
-        if (group?.teamId === subject.teamId && serializedName !== undefined) {
+        if (group?.teamId === subject.teamId) {
             result.push({ kind: "group", teamId: group.teamId, groupId: group.groupId,
-                name: projectTeamGroupNameForRecipient({ serialized: serializedName, recipientAccountId: input.actorAccountId }),
+                name: projectTeamGroupNameForRecipient({ serialized: group.name, recipientAccountId: input.actorAccountId }),
                 teamName: context.team.name });
         }
     }

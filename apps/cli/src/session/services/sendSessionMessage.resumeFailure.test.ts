@@ -1,8 +1,9 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
+import '../../../../ui/sources/dev/vitestSetup';
 
-import { sendSessionMessage } from './sendSessionMessage';
+import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { projectDaemonSpawnUnavailable, projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
@@ -12,34 +13,60 @@ import { SessionMessageContentSchema } from '@/api/types';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { createSocketTransportAdapter, markRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
-import { enqueueWorkflowSessionInput } from '@/daemon/workflows/stepExecution';
+import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { handleSessionCommand } from '@/cli/commands/session/handleSessionCommand';
-import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { classifyActionCliResult, loadActionCliPresentation } from '@/cli/actions/commandPresentation';
+import { findCompiledActionCliCommandAsync } from '@/cli/actions/compiledCommands';
+import { buildConnectedServiceCredentialRefreshSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
+import { ConnectedServiceSpawnCredentialRefreshError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { openExternalActionRequesterAccountContextV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import tweetnacl from 'tweetnacl';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn(), refuseMachineRpc: false }));
+const machine = vi.hoisted(() => ({ resume: null as null | { type: 'error'; errorCode: string; errorMessage: string } }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>();
+  return { ...actual, callMachineRpc: (request: Parameters<typeof actual.callMachineRpc>[0]) => {
+    if (machine.resume && request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) return Promise.resolve(machine.resume);
+    return actual.callMachineRpc(request);
+  } };
+});
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(),
+    async url => (await http.get(url)).data);
+});
 // HTTP and Machine RPC are external boundaries; admission and resume logic stay real.
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
@@ -66,6 +93,7 @@ vi.mock('@/api/session/sockets', async importOriginal => {
 
 const sessionId = 'c123456789012345678901234';
 let receiverActive = false;
+let receiverArchivedAt: number | null = null;
 let receiverMetadata: Record<string, unknown> = {};
 let receiverMuteScopes: unknown[] = [];
 let muteReadAvailable = true;
@@ -79,10 +107,12 @@ const protectedSender = {
 
 beforeEach(() => {
   receiverActive = false;
+  receiverArchivedAt = null;
   receiverMetadata = {};
   receiverMuteScopes = [];
   muteReadAvailable = true;
   sockets.refuseMachineRpc = false;
+  machine.resume = null;
   sockets.connect.mockReset();
   http.get.mockReset();
   http.post.mockReset();
@@ -95,7 +125,7 @@ beforeEach(() => {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: {
-      id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: receiverActive, activeAt: 1, archivedAt: null,
+      id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: receiverActive, activeAt: 1, archivedAt: receiverArchivedAt,
       latestTurnStatus: receiverActive ? 'in_progress' : 'completed',
       pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
       encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
@@ -112,6 +142,38 @@ beforeEach(() => {
     if (url.endsWith('/discard')) return { status: 200, data: { ok: true } };
     throw new Error(`Unexpected HTTP request: ${url}`);
   });
+});
+
+it.each(['accepted', 'refused', 'automation'] as const)('handles a send to an archived Session (%s)', async scenario => {
+  receiverArchivedAt = 3;
+  const effects: string[] = [];
+  const previousPost = http.post.getMockImplementation();
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/unarchive')) {
+      effects.push('unarchive');
+      if (scenario === 'refused') return { status: 404, data: { error: 'Session not found' } };
+      receiverArchivedAt = null;
+      return { status: 200, data: { success: true, archivedAt: null } };
+    }
+    if (url.endsWith('/pending')) {
+      effects.push('pending');
+      expect(receiverArchivedAt).toBeNull();
+    }
+    return previousPost?.(url, body);
+  });
+  const result = sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'Keep going',
+    wait: false, timeoutMs: 1000, explicitMessageSend: true, resumeInactiveSession: false,
+    requestedAction: { v: 1, kind: 'enqueue' },
+    executionAuthority: scenario === 'automation' ? 'account_automation' : 'present_user',
+  });
+  if (scenario === 'refused') {
+    await expect(result).rejects.toMatchObject({ errorCode: 'session_not_found', error: 'Session not found' });
+  } else {
+    await expect(result).resolves.toMatchObject(scenario === 'accepted' ? { ok: true, sessionId }
+      : { ok: false, code: 'session_archived' });
+  }
+  expect(effects).toEqual(scenario === 'accepted' ? ['unarchive', 'pending'] : scenario === 'refused' ? ['unarchive'] : []);
 });
 
 it('accepts the Discussion original into Machine Pending before reusing the hosting daemon local resume owner', async () => {
@@ -149,6 +211,118 @@ describe('a message send after Stop', () => {
   };
   const transport = () => vi.fn(async (_method: string, _request: unknown) => ({ type: 'success', sessionId }));
 
+  // 'another' computer was installed by somebody else; the person works on it through a Team or a share.
+  it.each([
+    { origin: 'person', surface: 'voice', computer: 'own', stoppedBy: 'person' },
+    { origin: 'disabled', surface: 'voice', computer: 'own', stoppedBy: 'person' },
+    { origin: 'person', surface: 'ui', computer: 'another', stoppedBy: 'person' },
+    { origin: 'person', surface: 'voice', computer: 'another', stoppedBy: 'person' },
+    { origin: 'person', surface: 'voice', computer: 'another', stoppedBy: 'manager' },
+    { origin: 'disabled', surface: 'voice', computer: 'another', stoppedBy: 'person' },
+    { origin: 'disabled', surface: 'voice', computer: 'another', stoppedBy: 'manager' },
+    { origin: 'noAccess', surface: 'voice', computer: 'another', stoppedBy: 'person' },
+  ] as const)('preserves $origin $surface authority on $computer computer after a $stoppedBy Stop across the signed Account relay', async ({ origin, surface, computer, stoppedBy }) => {
+    const stop = heldStop();
+    if (stoppedBy === 'manager') receiverMetadata.sessionExplicitStopV1 = { ...stop, managerSessionId: 'manager-session' };
+    const currentnessChannel = await createRequesterCurrentnessSocketHarness({ preserveScopedRpcOrigin: true });
+    onTestFinished(() => currentnessChannel.close());
+    const accountId = 'speaker';
+    const custodianAccountId = computer === 'another' ? 'manager' : accountId;
+    const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
+    const credentials = { token: `header.${tokenBody}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const { machineId, installationId, serverId, serverIdentityId, serverHttpBaseUrl } = {
+      machineId: 'machine-1', installationId: 'installation-1', serverId: 'profile',
+      serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
+    };
+    const fetchFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
+      const url = String(request);
+      if (!url.endsWith('/v1/features') && !url.endsWith('/v1/features/authenticated')) {
+        throw new Error(`Unexpected fetch request: ${url}`);
+      }
+      return Response.json({ features: { workflows: { enabled: false } }, capabilities: { serverIdentity: { serverIdentityId } } });
+    });
+    onTestFinished(() => { fetchFeatures.mockRestore(); });
+    const target = { kind: 'machine' as const, machineId };
+    const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const envelope = { v: 1 as const, requestId: 'spoken-send', target,
+      input: { sessionId, message: 'Pick this back up', localId: 'spoken-send', reply: 'none' } };
+    const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+    const authority = resolveInvocationAuthority({ credential: 'account', surface,
+      voiceCanApproveRequests: origin !== 'disabled' });
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, authentication, target,
+      account: { accountId, serverId: serverIdentityId }, context: { actionCaller: { kind: 'host' }, surface, authority },
+      requesterPolicy: { requestId: envelope.requestId, input: envelope.input, settings: ActionsSettingsV1Schema.parse({ v: 1 }), settingsVersion: 1 },
+    });
+    if (!invocation || 'ok' in invocation) throw new Error('Voice invocation was refused before relay');
+    const authorization = sealExternalActionRequesterAccountContextV1({
+      authorization: { v: 1, token: 'home-proof', binding: { accountId, custodianAccountId, authentication,
+        accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId, actionId, requestId: envelope.requestId,
+        target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
+      credentials: { token: credentials.token }, invocation,
+      purpose: { kind: 'external_action' }, ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes,
+    });
+    const readSession = http.get.getMockImplementation();
+    http.get.mockImplementation(async (url: string) => {
+      if (origin === 'noAccess' && url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 404, data: { error: 'Session not found' } };
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: {
+        id: machineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+        access: { custodian: { accountId: custodianAccountId, displayName: 'Manager' },
+          role: computer === 'another' ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } } };
+      return readSession?.(url);
+    });
+    const resume = transport();
+    const acceptPending = vi.fn(async (request: { localId: string }) => ({
+      status: 'accepted' as const, localId: request.localId,
+    }));
+    const post = http.post.getMockImplementation();
+    http.post.mockImplementation(async (url: string, body: unknown) => {
+      if (url.endsWith(`/v1/actions/${actionId}/execution-authorization/verify`)) return { status: 200, data: { ok: true } };
+      return post?.(url, body);
+    });
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
+      principal: { accountId, authority: 'present_user', authentication }, currentMachineId: machineId,
+      currentAccountId: custodianAccountId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+      currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+      executor: createCliActionExecutorFromCredentials({ credentials }),
+      prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({
+        authorization: request.authorization, purpose: { kind: 'external_action' }, machineId, installationId,
+        installationPrivateKey: installation.secretKey, serverId, serverIdentityId, serverHttpBaseUrl,
+        ...(computer === 'another' ? {} : { ownCredentials: credentials, resolveAuthenticatedOwnAccountId: async () => accountId }),
+        isCurrent: async () => true,
+        createExecutor: admitted => createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
+          serverId, serverIdentityId, serverApiUrl: serverHttpBaseUrl, machineId,
+          externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
+          machineActionDirectTargetTransport: { machineId, invoke: resume }, machineAdmissionTransport: acceptPending,
+        }),
+      }),
+    });
+    const observed = JSON.stringify(result.kind === 'response' ? result.response : result);
+    if (origin === 'noAccess') {
+      expect(observed).toContain('"errorCode":"target_unavailable"');
+      expect(acceptPending).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    } else if (origin === 'person') {
+      expect(result, observed).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { status: 'accepted' } } } });
+      expect(resume).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        executionAuthorization: { provenance: 'user_request', requestId: 'spoken-send' },
+      }), expect.anything());
+    } else {
+      expect(result, observed).toMatchObject({ kind: 'response', response: { execution: { ok: true,
+        result: { status: 'held', localId: 'spoken-send', failureCause: { errorCode: stoppedBy === 'manager' ? 'held_by_manager' : 'held_by_person' } } } } });
+      expect(acceptPending).toHaveBeenCalledWith(expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' } }), expect.anything());
+      expect(resume).not.toHaveBeenCalled();
+    }
+  });
+
   it('refuses a Send before writing Pending when a foreign host requires a separate Resume', async () => {
     heldStop();
     const readSession = http.get.getMockImplementation();
@@ -175,7 +349,7 @@ describe('a message send after Stop', () => {
 
   // The person's own Send lifts their Stop wherever the Session runs, from the App or from their terminal.
   it.each([
-    ...(['physical Stop', 'person Stop', 'denied Resume', 'managed guest after Start', 'managed guest while stopped', 'owned managed guest after Start', 'refused start', 'person Stop, then Open'] as const)
+    ...(['physical Stop', 'person Stop', 'denied Resume', 'managed guest after Start', 'managed guest while stopped', 'owned managed guest after Start', 'archived Session', 'archive refusal', 'refused start', 'person Stop, then Open'] as const)
       .map(scenario => ({ signIn: 'terminal' as const, scenario })),
     ...(['physical Stop', 'person Stop', 'denied Resume', 'refused start', 'person Stop, then Open'] as const).map(scenario => ({ signIn: 'account' as const, scenario })),
   ])('routes a $signIn sign-in Send through Home and the Session Resume Action after $scenario', async ({ signIn, scenario }) => {
@@ -185,9 +359,11 @@ describe('a message send after Stop', () => {
       const errorDetail = { kind: 'provider_error', providerError } as const;
       const opens = scenario === 'person Stop, then Open';
       if (opens || scenario === 'person Stop' || scenario === 'refused start') heldStop();
-      const own = scenario === 'owned managed guest after Start';
+      const archivedSend = scenario === 'archived Session' || scenario === 'archive refusal';
+      if (archivedSend) receiverArchivedAt = 3;
+      const own = archivedSend || scenario === 'owned managed guest after Start';
       const managed = own || scenario === 'managed guest after Start' || scenario === 'managed guest while stopped';
-      const reachable = scenario !== 'managed guest while stopped';
+      const reachable = !archivedSend && scenario !== 'managed guest while stopped';
       const custodianAccountId = own ? 'member' : 'custodian';
       const role = own ? 'manage' : 'use';
       receiverMetadata.lifecycleState = 'stopped';
@@ -200,7 +376,7 @@ describe('a message send after Stop', () => {
       const readSession = http.get.getMockImplementation();
       http.get.mockImplementation(async (url: string) => {
         if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-          id: sessionId, encryptionMode: 'plain', share: null, active: false, machineId: 'machine-1',
+          id: sessionId, encryptionMode: 'plain', share: null, active: false, machineId: 'machine-1', archivedAt: receiverArchivedAt,
           metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1',
             runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, ...receiverMetadata }),
         }) } };
@@ -225,6 +401,12 @@ describe('a message send after Stop', () => {
       const ceilings: unknown[] = [];
       let pendingInput: unknown;
       http.post.mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, unknown> }) => {
+        if (url.endsWith('/unarchive')) {
+          effects.push('unarchive');
+          if (scenario === 'archive refusal') return { status: 403, data: { error: 'Forbidden' } };
+          receiverArchivedAt = null;
+          return { status: 200, data: { success: true, archivedAt: null } };
+        }
         if (url.endsWith('/session.open/execution-authorization')) {
           effects.push('resume admission');
           ceilings.push(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]);
@@ -287,8 +469,14 @@ describe('a message send after Stop', () => {
             readCredentialsFn: async () => credentials,
           });
           const result = stdout.json();
+          if (scenario === 'archive refusal') {
+            expect(result, JSON.stringify({ result, effects })).toMatchObject({ ok: false, error: { code: 'access_denied' } });
+            expect(effects).toEqual(['unarchive']);
+            return;
+          }
           expect(result, JSON.stringify({ result, effects })).toMatchObject({ ok: true, kind: 'session_send', data: { sessionId } });
-          expect(effects).toEqual(reachable ? ['resume admission', 'pending', 'resume dispatch'] : ['pending']);
+          expect(effects).toEqual(archivedSend ? ['unarchive', 'pending']
+            : reachable ? ['resume admission', 'pending', 'resume dispatch'] : ['pending']);
           expect(pendingInput).toMatchObject({
             targetMachineId: 'machine-1', requestedAction: { kind: 'steer_if_active' }, resumeWhenAvailable: true,
           });
@@ -319,7 +507,8 @@ describe('a message send after Stop', () => {
         expect(stdout.json()).toMatchObject(scenario === 'denied Resume' ? { ok: false, error: { code: 'session_input_target_unavailable',
             message: expect.stringContaining('could not be started'),
             details: { status: 'rejected', failureCause: { errorCode: 'target_unavailable' } } } }
-          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed', message: expect.stringContaining(describeProviderRefusalV1(providerError)),
+          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed',
+            message: expect.stringMatching(/happier providers enable connection-1 --machine machine-1.*Re-queue.*Not sent/u),
             details: { status: 'failed', errorDetail } } }
           : { ok: true, data: { status: 'accepted' } });
       } finally {
@@ -875,6 +1064,42 @@ it.each([
   ]);
 });
 
+it.each([
+  { reason: 'machine_offline', requiredFact: 'machine_online', code: 'machine_offline', delivery: ['queued'] },
+  { reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability',
+    code: 'target_unavailable', delivery: ['queued', 'blocked'] },
+])('settles Send after a Home Machine refusal for $reason', async ({ reason, requiredFact, code, delivery }) => {
+  const localId = 'home-refused-input';
+  const deliveryEvents: string[] = [];
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/pending')) {
+      deliveryEvents.push('queued');
+      return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    }
+    if (url.endsWith(`/pending/${localId}/delivery/block`)) {
+      expect(body).toEqual({ reason: 'session_input_target_unavailable' });
+      deliveryEvents.push('blocked');
+      return { status: 200, data: { ok: true } };
+    }
+    throw new Error(`Unexpected HTTP request: ${url}`);
+  });
+  const machineAvailabilityDiagnostic = { reason, requiredFact, remedy: 'reconnect_machine' };
+  const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null };
+  const machineResumeTransport = () => socketRpcCodec.decodeResult({ mode: 'plain' }, {
+    ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable',
+    effectAttempted: false, failureCause, machineAvailabilityDiagnostic,
+  }, 'spawn');
+  await expect(sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
+    message: 'Keep this exact input', localId, wait: false, timeoutMs: 1000, machineResumeTransport,
+  })).resolves.toMatchObject({
+    ok: false, code, failureCause, requestDisposition: 'notSent', effectAttempted: false,
+    details: machineAvailabilityDiagnostic, admissionResult: { status: 'accepted', localId },
+    startFailure: { code },
+  });
+  expect(deliveryEvents).toEqual(delivery);
+});
+
 it('leaves the message waiting for its computer when Home reports the Machine offline', async () => {
   const localId = 'offline-input';
   const deliveryEvents: string[] = [];
@@ -929,14 +1154,16 @@ it.each([
   expect(outcome).toMatchObject({ ok: true, result: { status: 'accepted', localId, startFailure: { kind: 'launch_error', code, message } } });
 });
 
-it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried input when Machine resume is refused with %s', async (errorCode) => {
-  const errorDetail = errorCode === 'SESSION_DIRECTORY_MISSING'
-    ? { kind: 'launch_error', code: errorCode } : undefined;
+it.each([
+  { errorCode: 'SESSION_DIRECTORY_MISSING', keepPending: true },
+  { errorCode: 'agent_cli_missing', keepPending: true },
+  { errorCode: 'SPAWN_FAILED', keepPending: false },
+])('keeps the carried input only for a recoverable prerequisite ($errorCode)', async ({ errorCode, keepPending }) => {
   let pendingCount = 0;
   http.post.mockImplementation(async (url: string, body: unknown) => {
     if (url.endsWith('/pending')) { pendingCount += 1; return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } }; }
     if (url.endsWith('/pending/resume-refusal-input/discard')) {
-      expect(body).toEqual({ reason: 'resume_failed', ...(errorDetail ? { errorDetail } : {}) });
+      expect(body).toEqual({ reason: 'resume_failed' });
       pendingCount -= 1;
       return { status: 200, data: { ok: true, pendingCount } };
     }
@@ -950,11 +1177,53 @@ it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried inpu
   })).resolves.toMatchObject({
     ok: false, code: errorCode,
     admissionResult: { status: 'accepted', localId: 'resume-refusal-input' },
-    settlementResult: { status: 'failed', code: 'resume_failed', localId: 'resume-refusal-input',
-      ...(errorDetail ? { errorDetail } : {}) },
+    ...(keepPending
+      ? { startFailure: { kind: 'launch_error', code: errorCode } }
+      : { settlementResult: { status: 'failed', code: 'resume_failed', localId: 'resume-refusal-input' } }),
   });
   expect(machineResumeTransport).toHaveBeenCalledOnce();
-  expect(pendingCount).toBe(0);
+  expect(pendingCount).toBe(keepPending ? 1 : 0);
+});
+
+it.each(['SESSION_DIRECTORY_MISSING', 'agent_cli_missing'])('settles an existing-Session Workflow with the launch refusal %s', async errorCode => {
+  const workflow = { purpose: 'invocation', runId: 'workflow', invocationRecordId: 'step' } as const;
+  const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+  const credentials = { token: 'account-token', encryption: null };
+  machine.resume = { type: 'error', errorCode, errorMessage: 'The Machine refused to start the Session.' };
+  const socket = createApiSessionSocketStub({ connected: true });
+  sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
+  const readSession = http.get.getMockImplementation();
+  let discarded: unknown;
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    if (!url.endsWith(`/pending/${encodeURIComponent(localId)}/discard`)) throw new Error(`Unexpected HTTP request: ${url}`);
+    expect(body).toMatchObject({ reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: errorCode } });
+    const request = body as { reason: string; errorDetail: unknown };
+    discarded = { localId, createdAt: 2, discardedAt: 3, status: 'discarded', discardedReason: request.reason,
+      failure: { code: request.reason, errorDetail: request.errorDetail } };
+    return { status: 200, data: { ok: true, didUpdate: true } };
+  });
+  http.get.mockImplementation(async (url: string) => {
+    if (url.endsWith('/pending?includeDiscarded=true')) return { status: 200, data: { pending: discarded ? [discarded] : [] } };
+    if (url.endsWith(`/messages/by-local-id/${encodeURIComponent(localId)}`)) throw pendingHttpRefusal({ status: 404, error: 'message_not_found' });
+    if (url.includes('/messages/reply') && !url.endsWith('/messages/reply-capability')) {
+      throw pendingHttpRefusal({ status: 404, error: 'reply_not_found' });
+    }
+    return readSession?.(url);
+  });
+  const admitted = await enqueueWorkflowSessionInput({ credentials, sessionId, workflow, text: 'Continue',
+    machineAdmissionTransport: async () => ({ status: 'accepted', localId }) });
+  expect(admitted, JSON.stringify({ admitted, get: http.get.mock.calls.map(([url]) => url),
+    post: http.post.mock.calls.map(([url]) => url) })).toMatchObject({ status: 'accepted', localId });
+  const observed = await observeWorkflowSessionInputResult({ credentials, sessionId, localId, snapshotAtMs: Date.now() });
+  expect(observed.ok && classifyWorkflowSessionInputResult(observed.result)).toMatchObject({ kind: 'failed', code: errorCode });
+  await expect(waitForSessionInputResult({
+    credentials, idOrPrefix: sessionId, localId, observeReply: true,
+    observation: { kind: 'snapshot', atMs: Date.now() },
+  })).resolves.toMatchObject({ ok: true, blockedSend: {
+    settlementResult: { status: 'failed', code: 'resume_failed', errorDetail: { kind: 'launch_error', code: errorCode } },
+  } });
+  expect(discarded).toBeDefined();
 });
 
 it.each(['daemon_draining', 'daemon_shutting_down'] as const)('keeps an accepted input waiting when the daemon is replaced before it starts the Session (%s)', async code => {
@@ -1004,6 +1273,95 @@ it('retains the typed Machine refusal through ordinary Send after accepting Pend
   });
 });
 
+it.each(['settled', 'retained'] as const)('shows a known signed-out approval answer with %s Pending custody', async custody => {
+  const { presentApprovalResultDelivery } = await import('../../../../ui/sources/components/approvals/approvalResultDelivery');
+  const { t } = await import('../../../../ui/sources/text');
+  const artifactId = 'title-approval';
+  const localId = 'approval-result:title-approval';
+  let request: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+  let title = '';
+  let effects = 0;
+  let pending = false;
+  let signedIn = false;
+  let deliveries = 0;
+  const credentials = { token: 'account-token', encryption: null };
+  const errorDetail = { kind: 'launch_error', code: 'agent_signed_out', message: 'The Agent needs sign-in' } as const;
+  const send = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'daemon-global', mode: 'plain', ctx: null,
+    machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => {
+      if (!signedIn) return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: errorDetail.message, errorDetail };
+      expect(pending).toBe(true);
+      deliveries++;
+      pending = false;
+      receiverActive = true;
+      return { type: 'success', sessionId };
+    } },
+    machineAdmissionTransport: async input => {
+      expect(input.localId).toBe(localId);
+      pending = true;
+      return { status: 'accepted', localId };
+    } });
+  const post = http.post.getMockImplementation();
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (!url.endsWith(`/pending/${encodeURIComponent(localId)}/discard`)) return post?.(url, body);
+    expect(body).toEqual({ reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: 'agent_signed_out' } });
+    if (custody === 'retained') throw pendingHttpRefusal({ status: 503, error: 'service-unavailable' });
+    pending = false;
+    return { status: 200, data: { ok: true } };
+  });
+  const executor = createActionExecutor({
+    sessionSendMessage: send.sessionSendMessage,
+    approvalsCreate: async ({ request: next }) => {
+      request = ApprovalRequestV2Schema.parse(next);
+      return { artifactId };
+    },
+    approvalsGet: async () => request,
+    approvalsUpdate: async ({ request: value, expectedStatus }) => {
+      const next = ApprovalRequestV2Schema.parse(value);
+      const transition = decideApprovalRequestTransition(request!, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      request = next;
+      return { ok: true };
+    },
+    isApprovalExecutionOriginCurrent: async () => true,
+    sessionStateFieldSet: async ({ value }) => {
+      title = String(value);
+      effects++;
+      return { ok: true };
+    },
+  });
+  const home = { runtimeAccountId: 'account', serverId: 'home', serverIdentityId: 'home' };
+  const reviewer = { ...home, surface: 'ui', authority: 'present_user' } as const;
+  expect(await executor.execute('session.title.set', { title: 'Reviewed title' }, {
+    ...home, surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+    defaultSessionMachineId: 'machine-1',
+    actionRequestAttributionV1: materializeActionRequestAttributionV1({
+      requestRef: 'title-ask', requester: { serverId: 'home', accountId: 'account' },
+      persona: { serverId: 'home', sessionId }, origin: null,
+    }),
+    actionRequestId: 'title-ask', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'session.title.set': { approvalRequiredSurfaces: ['agent'] },
+    } }),
+  })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, reviewer);
+  const delivery = { status: custody === 'retained' ? 'held' : 'rejected', code: 'session_input_target_unavailable',
+    failureCause: { errorCode: 'agent_signed_out' } };
+  expect({ title, effects, pending }).toEqual({ title: 'Reviewed title', effects: 1, pending: custody === 'retained' });
+  expect(decision).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
+  const reopened = await executor.execute('approval.request.get', { artifactId }, reviewer);
+  expect(reopened).toMatchObject({ ok: true, result: { request: { delivery } } });
+  expect(presentApprovalResultDelivery(request!['delivery'])).toMatchObject({
+    kind: 'not_sent', detail: t('session.askRecord.notSent'), subtitle: t('approvals.deliveryAgentSignedOut'),
+  });
+
+  signedIn = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, reviewer))
+      .toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted', localId } } });
+  }
+  expect({ effects, deliveries, pending }).toEqual({ effects: 1, deliveries: 1, pending: false });
+});
+
 function pendingHttpRefusal(reply: { status: number; error: string }) {
   return Object.assign(new AxiosError(`Request failed with status code ${reply.status}`), {
     response: { status: reply.status, data: { error: reply.error } },
@@ -1014,16 +1372,34 @@ it.each([
   { entry: 'service', description: 'retained input through the service' },
   { entry: 'action', description: 'retained input through the Action' },
   { entry: 'continuity-action', description: 'continuity refusal through the Action' },
+  { entry: 'action', description: 'signed-out Connected Account through the Action', connectedAccountFailure: 'reconnect_required',
+    startupText: /signed out.*Sign it in again or choose another account \(connected_service_credential_reconnect_required\)\. Use Re-queue/u },
+  { entry: 'action', description: 'signed-out Connected Account with delivery settlement unavailable',
+    connectedAccountFailure: 'reconnect_required', settlementReply: { status: 503, error: 'service-unavailable' }, unsettled: true,
+    acceptedStartupText: /Its Session could not start: .*signed out.*Sign it in again or choose another account \(connected_service_credential_reconnect_required\)\./u },
+  { entry: 'action', description: 'temporary Connected Account refresh failure through the Action', connectedAccountFailure: 'transient_refresh_failed',
+    startupText: /could not start: connected_service_credential_refresh_unavailable\. Use Re-queue/u },
   { entry: 'action', description: 'runner-owned input through the Action', settlementReply: { status: 409, error: 'delivery-settlement-conflict' } },
   { entry: 'action', description: 'input already removed from Pending through the Action', settlementReply: { status: 404, error: 'not-found' } },
-  { entry: 'service', description: 'unrecognized settlement failure through the service', settlementReply: { status: 409, error: 'pending-mutation-conflict' }, propagateFailure: true },
-  { entry: 'service', description: 'missing Session through the service', settlementReply: { status: 404, error: 'session-not-found' }, propagateFailure: true },
+  { entry: 'service', description: 'unrecognized settlement failure through the service', settlementReply: { status: 409, error: 'pending-mutation-conflict' }, unsettled: true },
+  { entry: 'service', description: 'missing Session through the service', settlementReply: { status: 404, error: 'session-not-found' }, unsettled: true },
+  { entry: 'service', description: 'Home unavailable during settlement through the service', settlementReply: { status: 503, error: 'service-unavailable' }, unsettled: true },
+  { entry: 'action', description: 'Home unavailable during settlement through the Action', settlementReply: { status: 503, error: 'service-unavailable' }, unsettled: true },
 ] as const)('handles a waiting send startup refusal for $description', async row => {
   const { entry } = row;
+  const unsettled = 'unsettled' in row && row.unsettled;
   const settlementFailure = 'settlementReply' in row && row.settlementReply ? pendingHttpRefusal(row.settlementReply) : null;
   const localId = 'failed-start-later-send';
   receiverMetadata = { lifecycleState: 'failed' };
-  const errorDetail = entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
+  const connectedAccountRefusal = 'connectedAccountFailure' in row
+    ? buildConnectedServiceCredentialRefreshSpawnErrorResult({
+      agentId: 'claude',
+      error: new ConnectedServiceSpawnCredentialRefreshError({
+        kind: row.connectedAccountFailure, serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work',
+      }),
+    })
+    : null;
+  const errorDetail = connectedAccountRefusal?.errorDetail ?? (entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'gemini',
     reason: 'gemini_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume',
       failurePhase: 'continuity', source: 'spawn_resume', agentId: 'gemini', retryable: false,
@@ -1033,9 +1409,10 @@ it.each([
     message: 'Review the selected model.', failureCause: { code: 'agent_startup_model_reconciliation_failed',
       phase: 'client_start', failureReason: 'model_selection_required', retryable: false },
     childExit: { code: 1, signal: null, stderrHead: 'Error: cannot open /home/alice/private-repo/.env' },
-    spawnFailure: { reason: 'too_many_open_files', errno: 'EMFILE', cwd: '/home/alice/private-repo' } } as const;
+    spawnFailure: { reason: 'too_many_open_files', errno: 'EMFILE', cwd: '/home/alice/private-repo' } } as const);
   // Pending settlement is plaintext on the server: only the typed cause leaves this CLI.
-  const settledCause = entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
+  const settledCause = connectedAccountRefusal ? projectPendingDeliveryFailureCauseV1(errorDetail)
+    : entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity',
       source: 'spawn_resume', retryable: false,
       suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'] } }
@@ -1058,6 +1435,7 @@ it.each([
   sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
   http.post.mockImplementation(async (url: string, body: unknown) => {
     if (url.endsWith(`/v2/sessions/${sessionId}/pending`)) {
+      expect(retainedInput).toBeUndefined();
       retainedInput = body;
       return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
     }
@@ -1073,6 +1451,7 @@ it.each([
   let admittedSpawnNonce: string | undefined;
   const machineResumeTransport = vi.fn(async (method: string, request: unknown) => {
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+      if (connectedAccountRefusal) return connectedAccountRefusal;
       // The Action admits first and observes the reply separately. Only the service asks Spawn to await readiness.
       if (entry !== 'service') return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Resume refused', errorDetail };
       const nonce = request && typeof request === 'object' ? Reflect.get(request, 'spawnNonce') : undefined;
@@ -1092,13 +1471,16 @@ it.each([
     const send = sendSessionMessage({ credentials, idOrPrefix: sessionId,
       message: 'Keep this prompt for recovery', localId, wait: true, timeoutMs: 1000, machineResumeTransport,
     });
-    if ('propagateFailure' in row) await expect(send).rejects.toBe(settlementFailure);
-    else await expect(send).resolves.toMatchObject({ ok: false, code: 'agent_startup_model_reconciliation_failed', errorDetail,
-      admissionResult: { status: 'accepted', localId }, settlementResult: expectedFailure });
+    const outcome = await send;
+    expect(outcome).toMatchObject({ ok: false, code: 'agent_startup_model_reconciliation_failed', errorDetail,
+      admissionResult: { status: 'accepted', localId },
+      ...(unsettled ? { startFailure: errorDetail } : { settlementResult: expectedFailure }) });
+    if (unsettled) expect(outcome).not.toHaveProperty('settlementResult');
   } else {
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global',
       mode: 'plain', ctx: null, machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: machineResumeTransport },
       machineAdmissionTransport: async request => {
+        expect(retainedInput).toBeUndefined();
         retainedInput = request;
         return { status: 'accepted', localId: request.localId };
       } });
@@ -1108,7 +1490,26 @@ it.each([
     }, { surface: 'ui', authority: 'present_user' });
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) throw new Error(outcome.error);
-    expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(expectedFailure);
+    expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(
+      unsettled ? { status: 'accepted', localId, startFailure: errorDetail } : expectedFailure,
+    );
+    if ('startupText' in row) {
+      expect(await classifyActionCliResult(SESSION_MESSAGE_SEND_ACTION_ID_V1, outcome.result)).toMatchObject({
+        errorCode: 'resume_failed',
+        errorMessage: expect.stringMatching(row.startupText),
+        details: { errorDetail },
+      });
+    }
+    if ('acceptedStartupText' in row) {
+      const command = await findCompiledActionCliCommandAsync(['session', 'send']);
+      const presentation = await loadActionCliPresentation(SESSION_MESSAGE_SEND_ACTION_ID_V1);
+      if (!command || !presentation?.presentSuccess) throw new Error('Session Send presentation unavailable');
+      const output = captureConsoleText();
+      try {
+        expect(await presentation.presentSuccess(outcome.result, { command, json: false, input: { sessionId }, callerInput: {} })).toBe(true);
+        expect(output.text()).toMatch(row.acceptedStartupText);
+      } finally { output.restore(); }
+    }
   }
   expect(handledSettlementRequest).toBe(true);
   expect(retainedInput).toMatchObject({ localId, content: { t: 'plain', v: {

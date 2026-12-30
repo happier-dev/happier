@@ -60,6 +60,38 @@ describe('auth command error presentation', () => {
     expect(settled.error).toBe(failure.message);
     if (authority) expect(settled.details).toEqual({ kind: 'homeAuthorityMismatch', ...authority });
   });
+  it('explains which address to use when a private HTTP Home cannot be selected as a sign-in service', async () => {
+    const endpoint = 'http://10.200.95.2:3005';
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      if (String(input) !== `${endpoint}/v1/features`) return new Response(null, { status: 404 });
+      return Response.json({
+        features: {},
+        capabilities: {
+          server: { canonicalServerUrl: endpoint },
+          serverIdentity: { serverIdentityId: 'srv_private_home' },
+          accountDirectory: {
+            version: 1,
+            homeDirectory: true,
+            homeEnrollment: true,
+            deviceApproval: true,
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+          },
+        },
+      });
+    });
+    const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test_exit'); });
+    try {
+      await expect(handleAuthCliCommand({ args: ['auth', 'service', 'use', endpoint], rawArgv: [], terminalRuntime: null }))
+        .rejects.toThrow('test_exit');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(output.mock.calls.flat().join(' ')).toContain('Use an HTTPS address');
+      expect(output.mock.calls.flat().join(' ')).toContain('happier setup --home-url <home-address>');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('requires JSON for finite auth wait through the typed owner boundary', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test_exit'); });

@@ -1,3 +1,4 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 import type { TeamSectionContext } from '../teamSectionContext';
-import type { TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
+import type { TeamCredentialLimitEditor, TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,7 +17,7 @@ installSettingsViewCommonModuleMocks({
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT } = await import('./teamCredentialEditorDraft');
+const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, stageTeamCredentialLimit } = await import('./teamCredentialEditorDraft');
 const { TeamCredentialLimitsEditorSection } = await import('./TeamCredentialLimitsEditorSection');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
@@ -60,6 +61,7 @@ async function mount(initial: TeamCredentialResourceDraft) {
     let latest = initial;
     function ControlledEditor() {
         const [draft, setDraft] = React.useState(initial);
+        const [editor, setEditor] = React.useState<TeamCredentialLimitEditor | null>(null);
         latest = draft;
         return (
             <TeamCredentialLimitsEditorSection
@@ -67,6 +69,9 @@ async function mount(initial: TeamCredentialResourceDraft) {
                 resource={teamCredentialResourceFixture({ usageCapabilities })}
                 usageCapabilities={usageCapabilities}
                 draft={draft}
+                editor={editor}
+                onEditorChange={setEditor}
+                stagedLimits={stageTeamCredentialLimit(draft, editor, usageCapabilities)}
                 busy={false}
                 onRequestDraftChange={setDraft}
             />
@@ -104,9 +109,34 @@ describe('TeamCredentialLimitsEditorSection', () => {
             .toContain('Platform'));
         await screen.pressByTestIdAsync('team-credential-limit-edit:maya');
         expect(rowText('team-credential-limit-member-account:account-maya')).toContain('Maya');
+        expect(screen.findByTestId('team-credential-limit-member-choose')).toBeNull();
         await screen.pressByTestIdAsync('team-credential-limit-cancel');
         await screen.pressByTestIdAsync('team-credential-limit-edit:platform');
         expect(screen.findAllByTestId('team-credential-limit-group:group-platform')[0]?.props.title).toBe('Platform');
+        expect(screen.findByTestId('team-credential-limit-group-choose')).toBeNull();
+    });
+
+    it('identifies a known encrypted Group to a Home-managed Account in the list and when reopened', async () => {
+        await harness.selectHomes([context.scope.serverId]);
+        harness.answer(context.scope.serverId, '/v1/teams/groups/list', { body: {
+            items: [teamGroupFixture({ id: 'group-locked', name: { kind: 'available',
+                label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+            } })],
+            nextCursor: null,
+        } });
+        const { screen } = await mount({
+            ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
+            limits: [{
+                id: 'locked', subjectKind: 'team_group', subjectId: 'group-locked',
+                metric: 'inference_requests', period: 'month', maximum: '10', enabled: true,
+            }],
+        });
+
+        await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-limit-edit:locked')[0]?.props.title)
+            .toContain('artifacts.browser.locked.plainTitle'));
+        await screen.pressByTestIdAsync('team-credential-limit-edit:locked');
+        expect(screen.findAllByTestId('team-credential-limit-group:group-locked')[0]?.props.title)
+            .toBe('artifacts.browser.locked.plainTitle');
     });
 
     it('keeps a group rule visible when its recipient label is unavailable', async () => {
@@ -152,6 +182,9 @@ describe('TeamCredentialLimitsEditorSection', () => {
         const { screen, draft } = await mount(initial);
 
         await screen.pressByTestIdAsync('team-credential-limit-edit:limit-existing');
+        expect(screen.findByTestId('team-credential-limit-period:week')).toBeNull();
+        expect(screen.findByTestId('team-credential-limit-subject:each_member')).toBeNull();
+        expect(screen.findByTestId('team-credential-limit-metric:inference_requests')).toBeNull();
         expect(draft().pendingLimit).toEqual(initial.limits[0]);
         expect(screen.findByTestId('team-credential-limit-maximum')?.props.value).toBe('raw-invalid-value');
 
@@ -192,6 +225,7 @@ describe('TeamCredentialLimitsEditorSection', () => {
         expect(screen.findByTestId('team-credential-limit-metric:total_tokens')).not.toBeNull();
         expect(screen.findByTestId('team-credential-limit-metric:cost_usd')).toBeNull();
         await screen.pressByTestIdAsync('team-credential-limit-subject:team_member');
+        await screen.pressByTestIdAsync('team-credential-limit-period:week');
 
         const picker = screen.tree.root.findAll((node) => (
             node.props.testID === 'team-credential-limit-member-choose'
@@ -208,6 +242,7 @@ describe('TeamCredentialLimitsEditorSection', () => {
             subjectKind: 'team_member',
             subjectId: 'account-maya',
             metric: 'inference_requests',
+            period: 'week',
             maximum: '10',
         })]);
         expect(screen.findAllByTestId('team-credential-limit-edit:new-0')[0]?.props.title).toContain('Maya');

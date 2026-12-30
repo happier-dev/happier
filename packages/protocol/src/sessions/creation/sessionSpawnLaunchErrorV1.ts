@@ -1,10 +1,11 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, SCOPED_RPC_SOCKET_CONNECTION_PHASES } from '../../rpc/errors.js';
 import { utf8ByteLength } from '../../bugs/reports/utf8.js';
 import { ConnectedServicePoolSelectionV1Schema } from '../../connect/connectedServicePoolSelection.js';
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
-import { SESSION_WORKSPACE_FAILURE_PREVIEWS, SessionRuntimeFailureCauseV1Schema, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
+import { SESSION_WORKSPACE_FAILURE_PREVIEWS, SessionRuntimeFailureCauseV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
 import { MachineElevatedNotAppliedResultV1Schema, MachineElevationFailureV1Schema } from '../../machines/adminAccessV1.js';
 import { MachineAgentIsolationProbeFailureV1Schema, MachineAgentIsolationUnavailableStatusV1Schema } from '../../machines/agentIsolationV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
@@ -62,16 +63,20 @@ export const SessionSpawnLaunchErrorV1Schema = lazyZodSchema(() => z.strictObjec
   rpcErrorCode: z.optional(z.enum([MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES.OUTCOME_UNKNOWN, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE])),
   connectionPhase: z.optional(z.enum(SCOPED_RPC_SOCKET_CONNECTION_PHASES)),
   currentnessFailure: z.optional(SessionCreationCurrentnessFailureV1Schema),
+  accountRecipientRefusal: z.optional(z.strictObject({
+    reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema, z.literal('update_required')]),
+  })),
   childExit: z.optional(SessionSpawnChildExitV1Schema),
   spawnFailure: z.optional(SpawnFailureV1Schema),
   failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+  teamCredential: z.optional(SessionRuntimeTeamCredentialDenialDetailsV1Schema),
   pluginCodeRefusal: z.optional(z.strictObject({
     remedy: SessionAgentIsolationRefusalRemedyV1Schema,
   })),
   agentIsolationRefusal: z.optional(SessionAgentIsolationRefusalV1Schema),
   profileRefusal: z.optional(z.strictObject({
     profileId: z.string().check(z.trim(), z.minLength(1)),
-    reason: z.enum(['profile_catalog_unavailable', 'profile_changed', 'profile_overlay_mismatch', 'profile_resume_unavailable', 'profile_target_incompatible']),
+    reason: z.enum(['profile_catalog_unavailable', 'profile_changed', 'profile_overlay_mismatch', 'profile_resume_unavailable', 'profile_target_incompatible', 'profile_program_path_missing']),
     catalogStatus: z.optional(z.enum(['loading', 'partial', 'unavailable'])),
   })),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),

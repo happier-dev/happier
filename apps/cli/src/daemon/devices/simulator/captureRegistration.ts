@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { MachineLiveStreamCaptureSourceV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/captureV1';
 import { simulatorCaptureStreamFamilyV1 } from '@happier-dev/protocol/devices/simulator/v1';
 import { BACKED_SIMULATOR_SIDEBAND_KINDS_V1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 import type { MachineLiveStreamCaptureSourceV1, SimulatorCaptureCapabilitiesV1, SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
@@ -53,7 +52,7 @@ function capabilitiesForResource(
     resource: SimulatorDeviceResourceV1 & { capture: SimulatorCaptureCapabilitiesV1 },
     maxFramesPerSecond: number,
 ): MachineLiveStreamCaptureSourceV1 {
-    return MachineLiveStreamCaptureSourceV1Schema.parse({
+    return {
         v: 1,
         sourceId: resource.capture.sourceId,
         sourceKind: 'simulator',
@@ -63,14 +62,20 @@ function capabilitiesForResource(
         inputMode: resource.capture.inputMode,
         sidebands: [...BACKED_SIMULATOR_SIDEBAND_KINDS_V1],
         health: { status: 'available' },
-    });
+    };
 }
 
 export function createSimulatorCaptureRegistryReconciler(
     input: CreateSimulatorCaptureRegistryReconcilerInput,
 ): SimulatorCaptureRegistryReconciler {
     const managedResources = new Map<string, Readonly<{
-        resource: SimulatorDeviceResourceV1;
+        registration: Readonly<{
+            platform: SimulatorDeviceResourceV1['platform'];
+            simulatorId: string;
+            deviceId: string;
+            pooled: boolean;
+            capabilities: MachineLiveStreamCaptureSourceV1;
+        }>;
         retirementSignal?: AbortSignal;
         hasActiveAttachment?: () => boolean;
     }>>();
@@ -97,11 +102,18 @@ export function createSimulatorCaptureRegistryReconciler(
                 if (!isCaptureAvailable(resource)) continue;
 
                 const sourceId = resource.capture.sourceId;
-                // Re-registering retires the admitted occurrence and its active capture.
-                // Snapshot and sideband reads must preserve unchanged registrations.
+                const registration = {
+                    platform: resource.platform,
+                    simulatorId: resource.simulatorId,
+                    deviceId: resource.deviceId,
+                    pooled: resource.pool !== undefined,
+                    capabilities: capabilitiesForResource(resource, maxFramesPerSecond),
+                };
+                // Re-registering retires the active capture. Compare the adapter's identity
+                // and published capabilities so refreshed input discovery keeps that capture.
                 const existing = managedResources.get(sourceId);
                 if (existing && !existing.retirementSignal?.aborted
-                    && (existing.hasActiveAttachment?.() || isDeepStrictEqual(existing.resource, resource))) {
+                    && (existing.hasActiveAttachment?.() || isDeepStrictEqual(existing.registration, registration))) {
                     nextSourceIds.add(sourceId);
                     registered.push(sourceId);
                     continue;
@@ -156,9 +168,9 @@ export function createSimulatorCaptureRegistryReconciler(
                     streamFamily,
                     ...selection,
                     adapter,
-                    capabilities: capabilitiesForResource(resource, maxFramesPerSecond),
+                    capabilities: registration.capabilities,
                 });
-                managedResources.set(sourceId, { resource, retirementSignal: selection.retirementSignal,
+                managedResources.set(sourceId, { registration, retirementSignal: selection.retirementSignal,
                     hasActiveAttachment: selection.hasActiveAttachment });
                 nextSourceIds.add(sourceId);
                 registered.push(sourceId);

@@ -79,7 +79,7 @@ export async function applySidechainJumpToMessageRequest<TItem>(params: Readonly
     containsMessageId: (item: TItem, messageId: string) => boolean;
     estimatedItemSizePx: number;
     getItems: () => readonly TItem[];
-    listRef: SidechainJumpToMessageListRef | null | undefined;
+    getListRef: () => SidechainJumpToMessageListRef | null | undefined;
     loadOlder: () => Promise<SidechainOlderPageLoadResult | null>;
     messageId: string;
     ownsMessageId: (item: TItem, messageId: string) => boolean;
@@ -102,7 +102,7 @@ export async function applySidechainJumpToMessageRequest<TItem>(params: Readonly
         if (target.ok) {
             const applied = applySidechainJumpToMessage({
                 estimatedItemSizePx: params.estimatedItemSizePx,
-                listRef: params.listRef,
+                listRef: params.getListRef(),
                 targetIndex: target.targetIndex,
             });
             return {
@@ -149,7 +149,7 @@ export async function applySidechainJumpToMessageRequest<TItem>(params: Readonly
     if (finalTarget.ok) {
         const applied = applySidechainJumpToMessage({
             estimatedItemSizePx: params.estimatedItemSizePx,
-            listRef: params.listRef,
+            listRef: params.getListRef(),
             targetIndex: finalTarget.targetIndex,
         });
         return {

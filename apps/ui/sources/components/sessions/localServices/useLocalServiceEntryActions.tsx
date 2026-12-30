@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+
 import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -64,7 +65,7 @@ export type LocalServiceEntryActionsWiring = Readonly<{
   review: React.ReactElement;
   /** The Account the surface acts as: its own services carry no "Started by". */
   viewerAccountId: string | null;
-  onRestartBackgroundProgram: (target: Readonly<{ terminalId: string; terminalKey: string }>) => Promise<unknown>;
+  onRestartBackgroundProgram: (target: Readonly<{ sessionId: string; terminalId: string; terminalKey: string }>) => Promise<unknown>;
   /** The selected retained occurrence; the surface mounts the canonical service log viewer. */
   logOccurrence: LocalServiceLogOccurrence | null;
   dismissServiceLogs: () => void;
@@ -162,16 +163,17 @@ export function useLocalServiceEntryActions(
     sessionId,
   };
   const executeLocalServiceAction = useLocalServiceActionExecutor(bound);
-  const onRestartBackgroundProgram = React.useCallback(async (target: Readonly<{ terminalId: string; terminalKey: string }>) => {
-    if (!machineId || !serverId || !sessionId || !executeLocalServiceAction) return undefined;
+  const onRestartBackgroundProgram = React.useCallback<LocalServiceEntryActionsWiring['onRestartBackgroundProgram']>(async (target) => {
+    if (!machineId || !serverId || !executeLocalServiceAction) return undefined;
+    const { sessionId, terminalId, terminalKey } = target;
     const outcome = await executeLocalServiceAction({
       actionId: 'machines.terminal.restart',
-      input: { machineId, serverId, sessionId, terminalKey: target.terminalKey, recordedTerminalId: target.terminalId },
+      input: { machineId, serverId, sessionId, terminalKey, recordedTerminalId: terminalId },
       context: { serverId, defaultSessionId: sessionId, surface: 'ui' },
     });
     void onRefresh?.();
     return outcome;
-  }, [executeLocalServiceAction, machineId, onRefresh, serverId, sessionId]);
+  }, [executeLocalServiceAction, machineId, onRefresh, serverId]);
   const onTerminateDetectedService =
     useDetectedLocalServiceTerminateAction({ ...bound, scope });
   const onForgetDetectedService = useDetectedLocalServiceForgetAction(bound);

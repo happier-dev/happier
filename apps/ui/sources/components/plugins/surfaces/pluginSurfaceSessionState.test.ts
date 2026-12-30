@@ -17,7 +17,7 @@ import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const { mockSessionRpcWithPreferredSessionScope, mockMachineRpcWithServerScope } = vi.hoisted(() => ({
@@ -53,7 +53,9 @@ const { createSessionAccessFixture, createSessionFixture, createSessionViewerFix
 const { storage } = await import('@/sync/domains/state/storage');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
-const { notifyExecutionRunActivityFromUpdate } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
+const { notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } =
+    await import('@/sync/runtime/executionRuns/executionRunActivityBus');
+const { subscribeSessionRunningExecutionRunRoster } = await import('@/hooks/session/useSessionRunningExecutionRuns');
 import type { Session } from '@/sync/domains/state/storageTypes';
 const { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnreadMessagesFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
@@ -379,6 +381,24 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         } finally { mounted.dispose(); }
     });
 
+    it('says a Session is settled once its turn completed and none of its own Sessions still works, read or not', async () => {
+        const rested = { agentState: null, latestTurnStatus: 'completed', latestTurnStatusObservedAt: NOW, viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' },
+        }) } as const;
+        storage.getState().applySessions([
+            waitingSession({ ...rested, id: 'unread' }),
+            waitingSession({ ...rested, id: 'leading', managedSessions: { total: 1, working: 1, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: 'thinking' } }),
+            waitingSession({ agentState: null, id: 'silent' }),
+        ]);
+        const mounted = mountSurface();
+        try {
+            await expect(mounted.api.readSession('unread', { includeActivity: false })).resolves.toMatchObject({ settled: true, workStatus: { state: 'unread' } });
+            for (const id of ['leading', 'silent']) {
+                expect(await mounted.api.readSession(id, { includeActivity: false })).not.toHaveProperty('settled');
+            }
+        } finally { mounted.dispose(); }
+    });
+
     it('reads what a waiting Session wants to run, where, and which answers the viewer may give', async () => {
         storage.getState().applySessions([waitingSession({ viewer: createSessionViewerFixture({
             attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
@@ -582,6 +602,49 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             expect(mockSessionRpcWithPreferredSessionScope).not.toHaveBeenCalled();
             await watch.dispose();
         } finally { mounted.dispose(); }
+    });
+
+    it('publishes the shared roster settlement to a linked Session watch and a reopened surface', async () => {
+        const accountId = 'account-a';
+        const serverId = await homes.addHome({ name: 'Run Home', serverUrl: 'https://run-home.test', accountId });
+        homes.answer(serverId, '/v1/auth/ping', { body: {} });
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(homes.request);
+        const session = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ agentState: null }) });
+        const sibling = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ id: 'other-session', agentState: null }) });
+        const address = { serverId, sessionId: session.id };
+        const run = {
+            runId: 'run-1', callId: 'call-1', sidechainId: 'call-1', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: NOW,
+        };
+        let status = 'running';
+        installSessionActionRpcBoundary(request => {
+            expect(request.method).toBe(`${session.id}:execution.run.list`);
+            return { runs: [{ ...run, status }] };
+        });
+        const stopRoster = subscribeSessionRunningExecutionRunRoster(address, () => {});
+        const mounted = mountSurface({ serverId, accountId });
+        const reopened = mountSurface({ serverId, accountId });
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).runs).toHaveLength(1));
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), { includeActivity: false });
+            status = 'succeeded';
+            refreshRunningExecutionRunRoster(address);
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).finishedRuns).toHaveLength(1));
+            await expect(reopened.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({
+                taskClaimFacts: { terminalRunIds: ['run-1'] },
+            });
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(reopened.api.readSession(sibling.id, { includeActivity: false })).resolves.not.toHaveProperty('taskClaimFacts.terminalRunIds');
+            await watch.dispose();
+        } finally {
+            mounted.dispose();
+            reopened.dispose();
+            stopRoster();
+            installDisconnectedServerSocketBoundary();
+        }
     });
 
     it('projects the shared Work classification, including outstanding reports and offline settlement', async () => {
@@ -789,10 +852,14 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         installSessionActionFixture({ homes, storage, serverId, session: waitingSession() });
         const mounted = mountSurface({ serverId, accountId: 'account-a' });
 
+        const shown = await mounted.api.readSession('linked-1');
+        const requestCreatedAt = shown?.pendingPermissions.find(request => request.requestId === 'req-1')?.createdAtMs;
+        expect(requestCreatedAt).toBe(NOW - 1_000);
         await expect(mounted.api.respondToSessionPermission({
             sessionId: 'linked-1',
             requestId: 'req-1',
             answer: 'allowForSession',
+            requestCreatedAt,
         })).resolves.toEqual({ status: 'answered' });
 
         const call = mockSessionRpcWithPreferredSessionScope.mock.calls.at(-1)?.[0] as
@@ -803,10 +870,40 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         expect(call.payload).toMatchObject({
             id: 'req-1',
             turnId: 'turn-1',
+            requestCreatedAt,
             approved: true,
             allowedTools: ['Bash'],
         });
         mounted.dispose();
+    });
+
+    it('publishes a Home-retained permission answer on the receipt and on reopening the plugin page', async () => {
+        const serverUrl = 'https://plugin-approval.test';
+        const serverId = await homes.addHome({ name: 'Plugin approval Home', serverUrl, accountId: 'account-a', currentAccount: true });
+        const scope = { serverId, accountId: 'account-a' };
+        installSessionActionFixture({ homes, storage, serverId, session: waitingSession() });
+        mockSessionRpcWithPreferredSessionScope.mockResolvedValue({ ok: true, pendingAnswerLocalId: '0123456789abcdef0123456789abcdef' });
+        const restoreHome = applyRevealHome(serverId, serverUrl);
+        try {
+            const mounted = mountSurface(scope);
+            const events: ResourceSubscriptionEvent[] = [];
+            try {
+                await mounted.api.watchSession('linked-1', event => { events.push(event); }, { includeActivity: false, includeWaitingAnswer: true });
+                await expect(mounted.api.respondToSessionPermission({
+                    sessionId: 'linked-1', requestId: 'req-1', answer: 'allowOnce', includeWaitingAnswer: true,
+                })).resolves.toEqual({ status: 'answered', waiting: true });
+                await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'invalidated' })));
+            } finally { mounted.dispose(); }
+
+            const reopened = mountSurface(scope);
+            try {
+                const legacy = await reopened.api.readSession('linked-1', { includeActivity: false });
+                expect(legacy?.pendingPermissions[0]).toMatchObject({ requestId: 'req-1' });
+                expect(legacy?.pendingPermissions[0]).not.toHaveProperty('waiting');
+                await expect(reopened.api.readSession('linked-1', { includeActivity: false, includeWaitingAnswer: true }))
+                    .resolves.toMatchObject({ pendingPermissions: [{ requestId: 'req-1', waiting: true }] });
+            } finally { reopened.dispose(); }
+        } finally { restoreHome(); }
     });
 
     it('reads and answers an opaque offered permission through the real plugin UI bridge', async () => {

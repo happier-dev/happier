@@ -1,5 +1,5 @@
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageEvidenceV1, prepareTeamSharedUsageCoverageV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
+import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageCostV1, hasTeamSharedUsageEvidenceV1, prepareTeamSharedUsageCoverageV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingLevelV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
@@ -120,7 +120,7 @@ export function orderTeamSharedUsageMembers(members: readonly TeamSharedUsageMem
 export function teamSharedUsageUnpricedBuckets(members: readonly TeamSharedUsageMemberV1[], range: UsageCalendarRange): readonly string[] {
   const priced = new Map<string, boolean>();
   for (const day of members.filter(isSharingMember).flatMap(({ usage }) => usage.days)) {
-    if (day.eventCount === 0) continue;
+    if (!hasTeamSharedUsageCostV1(day)) continue;
     const id = String(resolveUsageBucketBounds(range.granularity, day.bucketStartMs, range.timeZoneOffsetMinutes).bucketStartMs);
     priced.set(id, priced.get(id) === true || projectUsageCostBucket(day.cost, 'auto').amountUsd !== null);
   }
@@ -137,22 +137,29 @@ export function teamSharedUsageSeries(input: Readonly<{
   otherColor: string;
 }>): readonly HappierSeries[] {
   const { range, metric } = input;
+  let hasDailyValues = false;
   const rows = input.members.filter(isSharingMember).map(({ accountId, usage }) => {
     // The Home answers days; a long period draws them as weeks, as every Usage chart does.
     const buckets = new Map<number, UsageCalendarTrendPoint>();
     for (const day of usage.days) {
       const { bucketStartMs } = resolveUsageBucketBounds(range.granularity, day.bucketStartMs, range.timeZoneOffsetMinutes);
       const earlier = buckets.get(bucketStartMs);
+      const tokens = day.eventCount > 0 ? resolveUsageMeasuredTokens(day.tokens).total : null;
+      const hasCost = hasTeamSharedUsageCostV1(day);
+      const cost = hasCost ? projectUsageCostBucket(day.cost, 'auto').amountUsd : null;
+      hasDailyValues ||= (metric === 'cost' ? cost : tokens) !== null;
       buckets.set(bucketStartMs, {
         timestamp: bucketStartMs / 1000,
-        tokens: addUsageMeasurements(earlier?.tokens ?? null, day.eventCount === 0 ? 0 : resolveUsageMeasuredTokens(day.tokens).total),
-        cost: addUsageMeasurements(earlier?.cost ?? null, day.eventCount === 0 ? 0 : projectUsageCostBucket(day.cost, 'auto').amountUsd),
+        tokens: addUsageMeasurements(earlier?.tokens ?? null, day.eventCount === 0 ? 0 : tokens),
+        cost: addUsageMeasurements(earlier?.cost ?? null, hasCost ? cost : 0),
         reportCount: (earlier?.reportCount ?? 0) + day.eventCount,
       });
     }
     const points = fillUsageTrendCalendar([...buckets.values()], range, usage.coverage).map((point) => ({ startMs: point.timestamp * 1000, value: point[metric] }));
     return { key: accountId, points, total: readTeamSharedUsageFigure([usage], metric).value };
   });
+  // A calendar filled from coverage can prove quiet days, but cannot supply a measured amount.
+  if (!hasDailyValues) return [];
   const ranked = rankUsageTimelineSeries(rows);
   // One person alone is named, not "Other".
   const leaders = ranked.other.length === 1 ? [...ranked.leaders, ...ranked.other] : ranked.leaders;
@@ -233,27 +240,39 @@ function orderNamedRows<TRow extends TeamSharedUsageNamedRow>(rows: readonly TRo
  */
 export function teamSharedUsageProjectRows(
   members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames, metric: TeamSharedUsageMetric,
+  includeNamedProjects = false,
 ): readonly TeamSharedUsageProjectRow[] {
   const rows: TeamSharedUsageProjectRow[] = [];
-  for (const { accountId, sharing, usage } of members.filter(isSharingMember)) {
+  for (const member of members.filter(isSharingMember)) {
+    const { accountId, usage } = member;
     const own = new Map<string, TeamSharedUsageProjectRow>();
-    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts' | 'usages'>, amount: TeamSharedUsageAmounts & Readonly<{ key?: string }>) =>
-      own.set(row.id, { ...row, accountIds: [accountId], usages: [usage], amounts: [...(own.get(row.id)?.amounts ?? []), amount],
-        keys: [...(own.get(row.id)?.keys ?? []), ...(amount.key ? [{ accountId, key: amount.key }] : [])] });
+    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts' | 'usages'>, key?: string, amount?: TeamSharedUsageAmounts) => {
+      const previous = own.get(row.id);
+      const keys = previous?.keys ?? [];
+      own.set(row.id, { ...row, accountIds: [accountId], usages: [usage],
+        amounts: amount ? [...(previous?.amounts ?? []), amount] : previous?.amounts ?? [],
+        keys: key && !keys.some((entry) => entry.key === key) ? [...keys, { accountId, key }] : keys });
+    };
     const list = names[accountId]?.projects ?? 'waiting';
-    if (!TEAM_USAGE_NAME_LISTS_V1[sharing.level].includes('projects')) add({ id: 'totals_only', kind: 'totals_only', name: null }, usage.totals);
+    const namedRow = ({ name, anchor, repository }: Exclude<typeof list, string>[string]) =>
+      ({ id: `${accountId}:${anchor}`, kind: 'named' as const, name, ...(repository ? { repository } : {}) });
+    // Budgets span reporting windows, so a known Project can identify the row even without usage in this window.
+    if (includeNamedProjects && sharesProjectNames(member) && typeof list === 'object') {
+      for (const [key, project] of Object.entries(list)) {
+        if (key !== WITHOUT_PROJECT) add(namedRow(project), key);
+      }
+    }
+    if (!sharesProjectNames(member)) add({ id: 'totals_only', kind: 'totals_only', name: null }, undefined, usage.totals);
     else if (!hasTeamSharedUsageEvidenceV1(usage)) {
-      add({ id: 'usage_unknown', kind: 'usage_unknown', name: null }, usage.totals);
+      add({ id: 'usage_unknown', kind: 'usage_unknown', name: null }, undefined, usage.totals);
     }
     else for (const entry of usage.projects ?? []) {
       const known = typeof list === 'string' ? undefined : list[entry.key];
-      if (entry.key === WITHOUT_PROJECT) add({ id: 'without_project', kind: 'without_project', name: null }, entry);
-      else if (known) {
-        const { name, anchor, repository } = known;
-        add({ id: `${accountId}:${anchor}`, kind: 'named', name, ...(repository ? { repository } : {}) }, entry);
-      } else {
+      if (entry.key === WITHOUT_PROJECT) add({ id: 'without_project', kind: 'without_project', name: null }, entry.key, entry);
+      else if (known) add(namedRow(known), entry.key, entry);
+      else {
         const kind = list === 'unreadable' ? 'unreadable' : 'waiting';
-        add({ id: `${kind}:${accountId}`, kind, name: null }, entry);
+        add({ id: `${kind}:${accountId}`, kind, name: null }, entry.key, entry);
       }
     }
     for (const row of own.values()) {

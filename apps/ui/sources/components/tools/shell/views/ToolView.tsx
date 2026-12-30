@@ -9,12 +9,13 @@ import { resolveToolRowPaint } from './toolRowPaint';
 import { View, TouchableOpacity, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
-import { getToolViewComponent } from '@/components/tools/renderers/core/_registry';
 import { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
+import { useToolKeptAnswer } from '../permissions/useToolKeptAnswer';
+import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
@@ -33,7 +34,7 @@ import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/present
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
-import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
+import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { doesToolInlineBodyStateError, resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
@@ -42,6 +43,7 @@ import {
     type ToolViewDetailLevelSetting,
     type ToolViewExpandedDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
+import { resolveAskUserQuestionHeaderSubtitle } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
@@ -108,6 +110,7 @@ interface ToolViewProps {
         canApprovePermissions: boolean;
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
         machineOffline?: boolean;
+        processLost?: boolean;
         machinePowerWord?: string;
     };
 }
@@ -147,13 +150,14 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const viewerCanAnswer = interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null;
     const { theme } = useUnistyles();
     const [isExpanded, setIsExpanded] = React.useState(false);
+    const [expandedByUser, setExpandedByUser] = React.useState(false);
     const find = useTranscriptFindRow(messageId);
     const findBodyReveal = find?.reveal && find.reveal.blockId !== 'tool-title';
     const findRevealId = findBodyReveal ? find?.reveal?.requestId : undefined;
     React.useEffect(() => {
         if (findRevealId !== undefined) setIsExpanded(true);
     }, [findRevealId]);
-    const findRanges = (blockId: string) => find?.blocks.find((block) => block.id === blockId)?.sourceRanges;
+    const findRanges = (blockId: string) => find?.ranges(blockId);
     const {
         toolViewDetailLevelDefault,
         toolViewDetailLevelDefaultLocalControl,
@@ -183,8 +187,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             tool,
             permissionDisabledReason: interaction.permissionDisabledReason,
             machineOffline: interaction.machineOffline,
+            processLost: interaction.processLost,
         });
-    }, [interaction.machineOffline, interaction.permissionDisabledReason, tool]);
+    }, [interaction.machineOffline, interaction.processLost, interaction.permissionDisabledReason, tool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool });
 
     const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);
@@ -202,16 +207,23 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }, [contributedActionTitle, historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
 
     const toolForRendering = headerModel.toolForRendering;
-    const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
-    const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId);
+    // A command whose computer is away still asks, unless its Session was stopped.
+    const isWaitingForPermission = headerModel.isWaitingForPermission && !(isMachineOffline && interaction.permissionDisabledReason === 'inactive');
+    const keptAnswer = useToolKeptAnswer(transcriptSource, toolForRendering);
+    const answerWaits = keptAnswer.waits;
+    const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId, {
+        turnId: toolForRendering.permission?.turnId,
+        requestCreatedAt: toolForRendering.permission?.requestCreatedAt,
+    }, true);
     const pendingLandingToken = messageId ? pendingLanding?.token : undefined;
     React.useEffect(() => {
         if (pendingLandingToken !== undefined) setIsExpanded(true);
     }, [pendingLandingToken]);
 
     const handleToggleExpanded = React.useCallback(() => {
-        setIsExpanded((v) => !v);
-    }, []);
+        setIsExpanded(!isExpanded);
+        setExpandedByUser(!isExpanded);
+    }, [isExpanded]);
 
     const normalizedToolName = headerModel.normalizedToolName;
     const matchingApprovalRequests = React.useMemo(() => {
@@ -255,25 +267,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
 
     const description: string | null = headerModel.subtitle;
     const status: string | null = headerModel.statusText;
-    let minimal = false;
-    let noStatus = false;
-    let hideDefaultError = false;
-    
-    // For some agents (e.g. Gemini): unknown tools should be rendered as minimal (hidden)
-    // to avoid showing raw INPUT/OUTPUT for internal tools we haven't explicitly supported yet.
-    if (headerModel.shouldHideBodyPermanently) {
-        minimal = true;
-    }
+    const noStatus = knownTool?.noStatus === true;
 
     // Handle optional title and function type
     const toolTitle = headerModel.title;
-    if (knownTool && knownTool.minimal !== undefined) {
-        if (typeof knownTool.minimal === 'function') {
-            minimal = knownTool.minimal({ tool: toolForRendering, metadata: props.metadata, messages: props.messages });
-        } else {
-            minimal = knownTool.minimal;
-        }
-    }
 
     const collapsedDetailLevel = toolForRendering.name.startsWith('mcp__') || headerModel.shouldCollapseUnknownToolByDefault
         ? 'title'
@@ -297,7 +294,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             toolName: normalizedToolName,
         });
 
-    const effectiveDetailLevel = isExpanded ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;
+    const effectiveDetailLevel = isExpanded || keptAnswer.notSentInBody ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;
 
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
@@ -341,22 +338,6 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             : headerModel.icon;
     }, [headerModel.icon, iconSize]);
 
-    // Apply the per-tool detail level preference for the timeline card.
-    // - title: hide the tool body
-    // - compact: hide the tool body, keep a short inline subtitle
-    // - summary: default current behavior
-    // - full: prefer full-view component when available
-    if (effectiveDetailLevel === 'title' || effectiveDetailLevel === 'compact') {
-        minimal = true;
-    }
-    
-    if (knownTool && typeof knownTool.noStatus === 'boolean') {
-        noStatus = knownTool.noStatus;
-    }
-    if (knownTool && typeof knownTool.hideDefaultError === 'boolean') {
-        hideDefaultError = knownTool.hideDefaultError;
-    }
-
     let statusIcon = null;
     const waitsForMessage = useToolCallWaitsForMessage(toolForRendering);
 
@@ -366,16 +347,15 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }
 
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
+    const actionFailure = statusKind === 'error' ? resolveToolActionFailure(toolForRendering) : null;
     // A typed refusal is the product working as designed: quiet ink, not the failure rose.
-    const isRefusal = statusKind === 'error' && resolveToolActionFailure(toolForRendering)?.outcome === 'refused';
+    const isRefusal = actionFailure?.outcome === 'refused';
     if (statusKind === 'permission_blocked' || statusKind === 'stopped') {
         statusIcon = <Icon name="minus-circle" size={20} color={theme.colors.text.secondary} />;
     } else if (statusKind === 'permission_pending') {
         statusIcon = <Icon name="lock" size={20} color={theme.colors.state.neutral.foreground} />;
     } else if (isToolUseError) {
         statusIcon = <Icon name="minus-circle" size={20} color={theme.colors.text.secondary} />;
-        hideDefaultError = true;
-        minimal = true;
     } else {
         switch (statusKind) {
             case 'running':
@@ -413,7 +393,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 : null;
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
-    const isBodyVisible = effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
+    const isBodyVisible = !headerModel.shouldHideBodyPermanently
+        && effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
     const scriptChildApproval = normalizedToolName === 'Script' ? selectScriptChildApprovalRequest({
         requests: props.approvalRequests, sessionId, messageId, parentToolCallId: toolForRendering.id,
     }) : undefined;
@@ -432,33 +413,48 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
     const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
         ? 'transcript'
-        : resolvePermissionPromptSurface(permissionPromptSurface);
+        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
     const approvalLocation = React.useMemo(
         () => buildApprovalToolCallLocation({ messageId }),
         [messageId],
     );
 
-    const headerDescription = effectiveDetailLevel === 'title' ? null : description;
+    const headerDescription = normalizedToolName === 'AskUserQuestion' && (isBodyVisible || toolForRendering.state === 'running')
+        ? resolveAskUserQuestionHeaderSubtitle(toolForRendering, description, effectiveDetailLevel, isBodyVisible)
+        : effectiveDetailLevel === 'title' ? null : description;
     const headerStatusText = effectiveDetailLevel === 'title' ? null : status;
     const showSubtitleInline = timelineDensity === 'compact' || effectiveDetailLevel === 'compact';
     // One place states a failure: the open body's error block when it draws one, otherwise the
     // header summary (a closed or compact card).
-    const bodyStatesError = isBodyVisible && doesToolInlineBodyStateError(
-        resolveToolInlineErrorDisplay({
+    const errorDisplay = React.useMemo(() => statusKind === 'error' && isBodyVisible
+        ? resolveToolInlineErrorDisplay({
             tool: toolForRendering,
             normalizedToolName,
             metadata: props.metadata ?? null,
             permissionDisabledReason: interaction.permissionDisabledReason,
             historicalAgentId,
-        }),
-        { hasSpecificView: Boolean(getToolViewComponent(normalizedToolName)), minimal },
+            answerSaysHowItEnded: keptAnswer.saysHowItEnded,
+        })
+        : undefined,
+        [keptAnswer.saysHowItEnded, historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, statusKind, toolForRendering],
     );
-    const errorSummary =
-        statusKind === 'error' && !bodyStatesError ? (resolveToolErrorSummary(toolForRendering) ?? t('common.error')) : null;
+    const bodyStatesError = errorDisplay && doesToolInlineBodyStateError(errorDisplay);
+    let errorSummary: string | null = null;
+    if (statusKind === 'error' && !bodyStatesError) {
+        if (actionFailure) {
+            const outcome = toolActionOutcomeLabel(actionFailure.outcome, actionFailure.code);
+            const cause = actionFailure.summary;
+            errorSummary = cause && cause !== outcome ? `${outcome} · ${cause}` : outcome;
+        } else {
+            errorSummary = resolveToolErrorSummary(toolForRendering) ?? t('common.error');
+        }
+    }
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
 
     return (
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
+            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent) && isBodyVisible && !headerModel.shouldHideBodyPermanently}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === sessionId ? normalizeSessionAddress(transcriptSource.serverId, sessionId) : null}
@@ -494,7 +490,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             </Text>
                         ) : null}
                     </View>
-                    {tool.state === 'running' && !isWaitingForPermission && !waitsForMessage && !isMachineOffline && (
+                    {statusKind === 'running' && !waitsForMessage && !isMachineOffline && (
                         <View style={styles.elapsedContainer}>
                             <ElapsedView from={toolForRendering.startedAt ?? toolForRendering.createdAt} />
                         </View>
@@ -503,7 +499,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 </TouchableOpacity>
 
                 <View style={styles.headerRight}>
-                    {isMachineOffline ? (
+                    {isMachineOffline && !answerWaits ? (
                         <ToolOutcomeStatus testID="tool-view-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
                     ) : null}
                     {errorSummary ? (
@@ -557,48 +553,54 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             </View>
 
             {/* Content area - either custom children or tool-specific view */}
-            <TranscriptCollapsible id={collapsibleId} createdAt={toolForRendering.createdAt} expanded={isBodyVisible}>
-                <View style={styles.content}>
-                    {showSidechainHydrationStatus ? (
-                        <SidechainHydrationInlineStatus
-                            testID="tool-view-sidechain-hydration-status"
-                            status={sidechainHydrationStatus}
+            {headerModel.shouldHideBodyPermanently ? null : (
+                <TranscriptCollapsible id={collapsibleId} createdAt={toolForRendering.createdAt} expanded={isBodyVisible}>
+                    <View style={styles.content}>
+                        {showSidechainHydrationStatus ? (
+                            <SidechainHydrationInlineStatus
+                                testID="tool-view-sidechain-hydration-status"
+                                status={sidechainHydrationStatus}
+                            />
+                        ) : null}
+                        <ToolInlineBody
+                            mode="card"
+                            readDetachedOutput={isBodyVisible && (expandedByUser || collapsedDetailLevel === 'summary' || collapsedDetailLevel === 'full')}
+                            errorDisplay={errorDisplay}
+                            tool={toolForRendering}
+                            normalizedToolName={normalizedToolName}
+                            metadata={props.metadata}
+                            messages={normalizedToolName !== 'Script' || isBodyVisible ? props.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES}
+                            sessionId={sessionId}
+                            serverId={props.serverId}
+                            messageId={messageId}
+                            findBodyBlockId={props.findBodyBlockId ?? (findBodyReveal ? find?.reveal?.blockId : undefined)}
+                            interaction={interaction}
+                            detailLevel={renderBodyDetailLevel}
+                            setHeaderActions={setHeaderActions}
+                            declinedApprovalShown={declinedApprovalShown}
+                            answerSaysHowItEnded={keptAnswer.saysHowItEnded}
+                            answerNotSent={keptAnswer.notSentInBody}
                         />
-                    ) : null}
-                    <ToolInlineBody
-                        mode="card"
-                        tool={toolForRendering}
-                        normalizedToolName={normalizedToolName}
-                        metadata={props.metadata}
-                        messages={normalizedToolName !== 'Script' || isBodyVisible ? props.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES}
-                        sessionId={sessionId}
-                        serverId={props.serverId}
-                        messageId={messageId}
-                        findBodyBlockId={props.findBodyBlockId}
-                        interaction={interaction}
-                        detailLevel={renderBodyDetailLevel}
-                        setHeaderActions={setHeaderActions}
-                        declinedApprovalShown={declinedApprovalShown}
-                    />
-                    {isExpanded ? props.children : null}
-                </View>
-            </TranscriptCollapsible>
+                        {isExpanded ? props.children : null}
+                    </View>
+                </TranscriptCollapsible>
+            )}
 
             {renderToolPermissionFooter({
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
                 metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
-                showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+                showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent,
                 composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'card' : undefined,
             })}
             {normalizedToolName === 'Script' && sessionId ? (
                 <ScriptChildPrompt sessionId={sessionId} serverId={props.serverId} metadata={props.metadata}
-                    sidechainId={toolForRendering.id} approval={scriptChildApproval} showPermission={showPermissionPromptsInTranscript}
+                    sidechainId={toolForRendering.id} approval={scriptChildApproval}
+                    composerPointer={showPermissionPromptsInTranscript ? undefined : 'card'}
                     canApprovePermissions={viewerCanAnswer} disabledReason={interaction.permissionDisabledReason} />
             ) : null}
             {matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (
                 // While it waits, the one full card lives in the composer; the call's card only points to it.
-                <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="card"
-                sessionId={sessionId} requestId={request.artifact.id} />
+                <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="card" />
             ) : (
                 <ApprovalPromptCard
                     key={request.artifact.id}
@@ -621,10 +623,11 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 <View testID="tool-view-waiting-edge" pointerEvents="none" style={styles.waitingEdge} />
             ) : null}
         </TranscriptJumpAttention>
-        <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId}
+        <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId} messageId={props.messageId}
             approvalRequests={matchingApprovalRequests}
             mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
         </TranscriptRowSeqProvider>
+        </NativePlanApprovalScope>
     );
 });
 

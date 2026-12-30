@@ -1,14 +1,17 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import type { BuildOptions, BuildResult } from 'esbuild';
 
+import { ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1, ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlWorkerScriptV1';
 import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
+import { PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 
 import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
 
 import { PluginUiBuildError } from './errors.js';
 import { isSvgAndroidTouchSoundImport } from './isSvgAndroidTouchSoundImport.js';
+import { hostedWebModuleAssets, hostedWebModuleOutputNames, type HostedWebOutputAsset } from './hostedWebModuleAssets.js';
 import {
     discoverAllPluginUiArtifacts,
     type DiscoveredHostedStaticPluginUiArtifact,
@@ -53,6 +56,18 @@ type StagedArtifactFile = Readonly<{
     bytes: Uint8Array;
     relativePath: string;
 }>;
+
+/**
+ * Browsers offer crypto.randomUUID only in a secure context. A page from an HTTP
+ * Home is none, and neither is a worker of the opaque frame that shows a hosted page.
+ */
+const RANDOM_UUID_BANNER = `globalThis.crypto && !crypto.randomUUID && Object.defineProperty(crypto, "randomUUID", {
+configurable: true, writable: true, value() {
+const bytes = crypto.getRandomValues(new Uint8Array(16));
+bytes[6] = bytes[6] & 15 | 64; bytes[8] = bytes[8] & 63 | 128;
+const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+} });`;
 
 async function collectHostedStaticFiles(
     declaration: DiscoveredHostedStaticPluginUiArtifact,
@@ -140,12 +155,12 @@ async function collectHostedStaticFiles(
     await visit(declaration.sourceRoot, '');
     if (hasConventionalSourceEntry) {
         const { build } = await import('esbuild');
-        let compiled;
+        const outputDirectory = join(declaration.sourceRoot, 'assets');
+        const workerAssets = new Map<string, HostedWebOutputAsset>();
+        let compiledFiles: readonly HostedWebOutputAsset[];
         try {
-            compiled = await build({
+            const options: BuildOptions = {
                 absWorkingDir: declaration.sourceRoot,
-                entryPoints: [conventionalSourceEntry],
-                outfile: join(declaration.sourceRoot, 'assets/app.js'),
                 bundle: true,
                 platform: 'browser',
                 alias: {
@@ -185,9 +200,37 @@ async function collectHostedStaticFiles(
                 legalComments: 'none',
                 charset: 'utf8',
                 target: 'es2020',
+                // React Native Web's animations read `global`; a browser page only has `globalThis`.
+                define: { global: 'globalThis' },
+                banner: { js: RANDOM_UUID_BANNER },
                 write: false,
                 logLevel: 'silent',
+                ...hostedWebModuleOutputNames,
+            };
+            const buildModules = (entry: string, worker: boolean): Promise<BuildResult<{ write: false }>> => build({
+                ...options,
+                write: false,
+                entryPoints: { [worker ? 'worker' : 'app']: entry },
+                outdir: outputDirectory,
+                ...(worker ? {
+                    // The resource server serves a module. The opaque browser
+                    // host rewrites the banner URL and runs the same standalone
+                    // body as a classic worker, which can load an opaque blob.
+                    format: 'iife',
+                    define: { ...options.define, 'import.meta.url': ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 },
+                    banner: { js: `${ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1}\n${RANDOM_UUID_BANNER}` },
+                } satisfies BuildOptions : {}),
+                plugins: [
+                    ...options.plugins ?? [],
+                    hostedWebModuleAssets(
+                        async (source) => (await buildModules(source, true)).outputFiles!,
+                        outputDirectory,
+                        workerAssets,
+                    ),
+                ],
             });
+            const compiled = await buildModules(conventionalSourceEntry, false);
+            compiledFiles = [...workerAssets.values(), ...compiled.outputFiles!];
         } catch (cause) {
             const diagnostic = (cause as Readonly<{
                 errors?: readonly Readonly<{ text?: string }>[];
@@ -199,25 +242,23 @@ async function collectHostedStaticFiles(
                 declaration.artifactId,
             );
         }
-        // esbuild emits imported library stylesheets as one sibling `app.css`;
-        // the author's index.html links it. Any other output shape is refused.
-        const scripts = compiled.outputFiles.filter((file) => file.path.endsWith('.js'));
-        const styles = compiled.outputFiles.filter((file) => file.path.endsWith('.css'));
-        if (scripts.length !== 1 || styles.length > 1 || scripts.length + styles.length !== compiled.outputFiles.length) {
-            throw new PluginUiBuildError(
-                'hosted_static_output_graph_invalid',
-                `Hosted-static artifact "${declaration.artifactId}" source entry must emit one JavaScript file and at most one stylesheet`,
-                declaration.artifactId,
-            );
-        }
-        files.push(Object.freeze({
-            bytes: new Uint8Array(scripts[0]!.contents),
-            relativePath: `hosted-web/${declaration.artifactId}/assets/app.js`,
-        }));
-        if (styles[0]) {
+        const stagedPaths = new Map(files.map((file) => [file.relativePath, file.bytes]));
+        for (const file of compiledFiles) {
+            const outputPath = relative(outputDirectory, file.path).split(sep).join('/');
+            const relativePath = `hosted-web/${declaration.artifactId}/assets/${outputPath}`;
+            const staged = stagedPaths.get(relativePath);
+            if (staged) {
+                if (Buffer.from(staged).equals(file.contents)) continue;
+                throw new PluginUiBuildError(
+                    'hosted_static_output_graph_invalid',
+                    `Hosted-static artifact "${declaration.artifactId}" emits conflicting bytes at "${relativePath}"`,
+                    declaration.artifactId,
+                );
+            }
+            stagedPaths.set(relativePath, file.contents);
             files.push(Object.freeze({
-                bytes: new Uint8Array(styles[0].contents),
-                relativePath: `hosted-web/${declaration.artifactId}/assets/app.css`,
+                bytes: file.contents,
+                relativePath,
             }));
         }
         files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
@@ -288,7 +329,7 @@ export async function buildUniversalPluginUiArtifacts(
             builtWith: Object.freeze({ bundler: 'esbuild' as const, version: artifact.esbuildVersion }),
             // Hosts admit the artifact only when they provide every module it left external.
             executable: Object.freeze({ exports: artifact.exports, hostModules: artifact.externalSpecifiers }),
-            hostUiApiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}`,
+            hostUiApiRange: PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
         });
     });
     for (const artifact of stagedHostedStatic) {
@@ -304,7 +345,7 @@ export async function buildUniversalPluginUiArtifacts(
             files,
             digest: computePluginUiArtifactFileSetSha256DigestV1(artifact.files),
             builtWith: Object.freeze({ staging: 'staticDirectory' as const }),
-            hostUiApiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}`,
+            hostUiApiRange: PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
         }));
     }
     const manifest = PluginUiArtifactsManifestV2Schema.parse({

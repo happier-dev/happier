@@ -206,7 +206,7 @@ describe('navigation placement customization', () => {
 
     it('lists each context group under its own heading, keeps one identity per item, and moves only within a group', async () => {
         // A saved order that interleaves the groups must not reorder the group headings.
-        let preferences: NavigationPlacementPreferences = { orderedIds: ['workflowInputs', 'machine', 'engine', 'goal'], placements: {} };
+        let preferences: NavigationPlacementPreferences = { orderedIds: ['workflowInputs', 'machine', 'engine', 'goal', 'checkout'], placements: {} };
         function Fixture() {
             const [value, setValue] = React.useState(preferences);
             return <NavigationPlacementCustomizerView surfaceId="composer" preferences={value} showHeader={false} scope={scope}
@@ -214,6 +214,7 @@ describe('navigation placement customization', () => {
                     { id: 'engine', title: 'Model', group: 'Session' },
                     { id: 'goal', title: 'Goal', group: 'Session' },
                     { id: 'machine', title: 'Machine', group: 'New session' },
+                    { id: 'checkout', title: 'Checkout', group: 'New session' },
                     { id: 'workflowInputs', title: 'Inputs', group: 'Workflow' },
                 ]}
                 fixedItems={[{ id: 'stop', title: 'Stop' }]}
@@ -225,13 +226,13 @@ describe('navigation placement customization', () => {
             && typeof node.props.testID === 'string' && node.props.testID.startsWith('navigation-placement-customizer.move:'))
             .map(node => (node.props.testID as string).split('move:')[1]);
         expect(groups.map(group => group.props.title)).toEqual(['Session', 'New session', 'Workflow', undefined]);
-        expect(groups.map(idsIn)).toEqual([['engine', 'goal'], ['machine'], ['workflowInputs'], []]);
+        expect(groups.map(idsIn)).toEqual([['engine', 'goal'], ['machine', 'checkout'], ['workflowInputs'], []]);
         // Stop is listed once, after the context groups, outside reorder and placement.
         expect(groups[3]!.findAll(node => node.props.testID === 'navigation-placement-customizer.fixed:stop').length).toBeGreaterThan(0);
         // Reorder identity stays the item id: a move inside a group writes one canonical order.
         const rows = screen.findAllByType('View').filter(node => typeof node.props.onLayout === 'function' && node.props.testID !== 'navigation-placement-customizer.reorder');
         await act(async () => {
-            for (const [index, id] of ['engine', 'goal', 'machine', 'workflowInputs'].entries()) {
+            for (const [index, id] of ['engine', 'goal', 'machine', 'checkout', 'workflowInputs'].entries()) {
                 rows.find(node => node.findAll(child => child.props.testID === `navigation-placement-customizer.move:${id}`).length > 0
                     && node.findAll(child => typeof child.props.testID === 'string' && child.props.testID.includes('.move:')).length === 1)
                     ?.props.onLayout({ nativeEvent: { layout: { x: 0, y: index * 64, width: 600, height: 64 } } });
@@ -242,10 +243,30 @@ describe('navigation placement customization', () => {
         }); };
         // The last row of a group cannot step into the next group: nothing is written.
         for (const keyName of [' ', 'ArrowDown', 'Enter', 'Escape']) await press('goal', keyName);
-        expect(preferences.orderedIds).toEqual(['workflowInputs', 'machine', 'engine', 'goal']);
+        expect(preferences.orderedIds).toEqual(['workflowInputs', 'machine', 'engine', 'goal', 'checkout']);
         for (const keyName of [' ', 'ArrowUp', 'Enter']) await press('goal', keyName);
         expect(preferences.orderedIds.filter(id => ['engine', 'goal'].includes(id))).toEqual(['goal', 'engine']);
         expect(preferences.orderedIds).toEqual(expect.arrayContaining(['machine', 'workflowInputs']));
+        for (const keyName of [' ', 'ArrowUp', 'Enter']) await press('checkout', keyName);
+        expect(preferences.orderedIds.filter(id => id === 'machine' || id === 'checkout')).toEqual(['checkout', 'machine']);
+        const unchanged = preferences.orderedIds;
+        for (const keyName of [' ', 'ArrowUp', 'Enter', 'Escape']) await press('checkout', keyName);
+        expect(preferences.orderedIds).toEqual(unchanged);
+
+        const openedMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.open === true);
+        vi.useFakeTimers();
+        try {
+            await screen.pressByTestIdAsync('navigation-placement-customizer.move:checkout');
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally {
+            vi.useRealTimers();
+        }
+        const menu = openedMenu();
+        if (!menu) throw new Error('Expected the row’s Move chooser to open');
+        const available = (menu.props.items as Array<{ id: string; disabled?: boolean }>).filter(item => !item.disabled);
+        expect(available).toHaveLength(1);
+        await act(async () => { await menu.props.onSelect(available[0]!.id); });
+        expect(preferences.orderedIds.filter(id => id === 'machine' || id === 'checkout')).toEqual(['machine', 'checkout']);
     });
     it('selects the legal default for a forbidden saved choice and lists a fixed control outside placement', async () => {
         let preferences: NavigationPlacementPreferences = { orderedIds: [], placements: { permission: 'hidden' } };

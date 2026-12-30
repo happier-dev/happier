@@ -22,6 +22,7 @@ import {
 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
+import * as actionInputJsonSchema from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
@@ -206,6 +207,25 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    // First in this file: the prepared list lasts as long as the process.
+    it("prepares the tool list once a signed-in person opens the consent page", async () => {
+        const project = vi.spyOn(actionInputJsonSchema, "zodSchemaToJsonSchemaObject");
+        const account = await db.account.create({ data: { publicKey: `pk-tool-list-${randomUUID()}` } });
+        const person = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        try {
+            const url = `/oauth/mcp/authorize?${publicClientOAuthParams(VALID_CLIENT_ID, VALID_REDIRECT_URI)}&resume=1`;
+            expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+            expect(project).not.toHaveBeenCalled();
+            const opened = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${person}` } });
+            expect(opened.statusCode, opened.body).toBe(200);
+            // The page answers without waiting for the list.
+            await vi.waitFor(() => expect(project).toHaveBeenCalled(), { timeout: 10_000 });
+        } finally {
+            await app.close();
+        }
     });
 
     it.each([
@@ -786,6 +806,22 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         await app.ready();
         try {
             const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // The grant must cover at least one capability exposed by this resource.
+            const authorizationQuery = new URLSearchParams({
+                response_type: "code", client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge, code_challenge_method: "S256",
+                resource: "https://home.happier.example/mcp",
+            });
+            const discovery = () => app.inject({
+                method: "GET", url: `/oauth/mcp/authorize?${authorizationQuery}`, headers: { accept: "application/json" },
+            });
+            authorizationQuery.set("scope", "calendar:read contacts:read");
+            const unsupported = await discovery();
+            expect.soft(unsupported.statusCode).toBe(400);
+            expect.soft(unsupported.json()).toMatchObject({ error: "invalid_scope" });
+            authorizationQuery.delete("scope");
+            expect((await discovery()).json()).toMatchObject({ scope: "mcp:tools" });
 
             // 1. Authorization request discovery (GET /oauth/mcp/authorize) validates CIMD + PKCE
             const authorizeGet = await app.inject({

@@ -40,6 +40,32 @@ describe('Lume acquisition availability', () => {
 });
 
 describe('Lume prepared launch', () => {
+  it.each(['connection', 'http'] as const)('retains the allocated VM and a configure %s failure', async failure => {
+    const source = { storage: 'home', vmName: 'happier-prepared-build' };
+    const vmName = 'happier-managed-1';
+    const mutations: string[] = [];
+    const native = createLumeNativeClient({ baseUrl: 'http://localhost:7777', fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') mutations.push(`${method} ${path}`);
+      if (path === '/lume/host/status') return Response.json({ version: '0.6.1' });
+      if (path === '/lume/config/locations') return Response.json([{ name: 'home' }]);
+      if (path === '/lume/vms/clone') return Response.json({ source: source.vmName, destination: vmName });
+      if (path === '/lume/vms') return Response.json([{ ...details, name: source.vmName, locationName: 'home', status: 'stopped' }]);
+      if (method === 'PATCH') {
+        if (failure === 'connection') throw new TypeError('private address', { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) });
+        return Response.json({ message: 'private body' }, { status: 404 });
+      }
+      return Response.json({ ...details, name: path.endsWith(source.vmName) ? source.vmName : vmName, locationName: 'home', status: 'stopped' });
+    } });
+    const result = await createLumeProvider({ native, observedAt: 1 }).acquire({ storage: 'home',
+      image: { kind: 'prepared', ...source }, cpu: 4, memoryBytes: details.memorySize, diskBytes: details.diskSize.total }, 'managed-1');
+    expect(result).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { vmName, storage: 'home' } },
+      nativeCause: failure === 'connection' ? { localCause: 'native_route_unavailable' }
+        : { localCause: 'native_route_not_found', httpStatus: 404, route: 'configure' } });
+    expect(mutations).toEqual(['POST /lume/vms/clone', `PATCH /lume/vms/${vmName}`]);
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
   it.each(['personal-vm', 'happier-prepared-a/b', 'happier-prepared-a:b'])('rejects a non-owned or aliased prepared source (%s) before native effects', async vmName => {
     let effects = 0;
     const native = createLumeNativeClient({ baseUrl: 'http://localhost:7777', fetch: async () => { effects++; throw new Error('unexpected native effect'); } });

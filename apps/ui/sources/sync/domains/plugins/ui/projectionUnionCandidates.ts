@@ -52,12 +52,11 @@ export function derivePluginUiExecutionOriginCandidateFacts(
             if (!origin || getPluginMachineExecutionOriginRef(origin).pluginId !== params.pluginId) continue;
             if (supply.executionTargetDefault && !conflict
                 && appendFirstOrigin(defaultOrigins, origin)) declaredDefaultOrigins.push(origin);
-            // Local installations retain their real materialization origin even
-            // when their custodian's census is absent from the Use viewer's
-            // Account. Explicit local custody supplies this fact; a missing
-            // portable release never does.
+            // Development, folder, and Git installations can prove their exact
+            // execution origin through the daemon even without an Account census row.
             const localInstallation = supply.sourceCustody?.kind === 'development'
-                || supply.sourceCustody?.kind === 'managed' && supply.sourceCustody.installSource === 'localPath';
+                || (supply.sourceCustody?.kind === 'managed'
+                    && (supply.sourceCustody.installSource === 'localPath' || supply.sourceCustody.installSource === 'git'));
             if ((!('sourceRef' in origin) && !localInstallation) || !supply.occurrenceId || !supply.pluginVersion
                 || !supply.serverId
                 || !appendFirstOrigin(sourceOrigins, origin)) continue;

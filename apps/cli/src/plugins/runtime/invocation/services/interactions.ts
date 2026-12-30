@@ -36,6 +36,7 @@ type AppliedPresentationResult = Readonly<{ status: 'applied' | 'unchanged'; rev
 type CurrentSessionUiBinding = Readonly<{
     interactions?: CurrentSessionUiServices['interactions'];
     presentation?: CurrentSessionUiServices['presentation'];
+    readObservedActiveTurnId?: CurrentSessionUiServices['readObservedActiveTurnId'];
 }>;
 
 function assertPresentationApplied(result: PresentationResult): asserts result is AppliedPresentationResult {
@@ -116,12 +117,14 @@ type InvocationPresentationParams = Omit<InvocationInteractionParams, 'isOccurre
 
 export function readActiveTurnPermissionContext(
     params: Pick<InvocationInteractionParams, 'readActiveTurnAdmissionWitness'>,
+    readObservedActiveTurnId?: () => string | null,
 ) {
-    if (!params.readActiveTurnAdmissionWitness) return undefined;
+    if (!params.readActiveTurnAdmissionWitness && !readObservedActiveTurnId) return undefined;
     try {
-        const witness = params.readActiveTurnAdmissionWitness();
+        const witness = params.readActiveTurnAdmissionWitness?.();
         return Object.freeze({
-            turnId: witness?.turnId ?? null,
+            // A provider-started Turn can be observed before any requester is admitted.
+            turnId: witness?.turnId ?? readObservedActiveTurnId?.() ?? null,
             causalPermissionAuthority: witness?.causalPermissionAuthority ?? null,
             ...(witness?.callerPermissionMode !== undefined ? { callerPermissionMode: witness.callerPermissionMode } : {}),
             ...(witness?.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
@@ -157,15 +160,18 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
     };
     const operationOptions = (options?: ApprovalInteractionOptions): HostSessionInteractionOptions => {
         const signal = options?.signal;
-        const activeTurnPermissionContext = readActiveTurnPermissionContext(params);
+        const activeTurnPermissionContext = readActiveTurnPermissionContext(params, currentSession?.readObservedActiveTurnId);
         const requireExplicitApproval = options?.requireExplicitApproval === true;
+        const nativeSubagentInheritsPlan = options?.nativeSubagentInheritsPlan === true;
         const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
-            || options?.lifetime !== undefined || options?.toolCallId !== undefined || requireExplicitApproval
+            || options?.lifetime !== undefined || options?.toolCallId !== undefined
+            || requireExplicitApproval || nativeSubagentInheritsPlan
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
                 ...(options?.lifetime ? { lifetime: options.lifetime } : {}),
                 ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: 'provider' as const } : {}),
+                ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(activeTurnPermissionContext !== undefined
                     ? {
                         turnId: activeTurnPermissionContext.turnId,

@@ -3,14 +3,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { useUnistyles } from 'react-native-unistyles';
-import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isHomeMadeMachineOfAccount } from '@happier-dev/protocol/machines/managed/homeCreationV1';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { isMachineRetainedWakeEligibleV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineRetainedWakeEligibleV1, isManagedMachineActiveBoundV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -22,6 +22,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { Item } from '@/components/ui/lists/Item';
+import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Typography } from '@/constants/Typography';
@@ -32,7 +33,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useProfile, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
-import { readRetainedOrganizationId } from '@happier-dev/cli-common/machines/managed';
+import { canReconnectManagedDeleteConnection } from '@happier-dev/cli-common/machines/managed';
+import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
+import { canInspectManagedMachineWithoutProvider } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -49,9 +52,12 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { getMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName, readManagedLaunchName } from '@/utils/sessions/machineDisplayNames';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
+import { machineCollectionHref } from '../collection/machineCollectionModel';
+import { showManagedGetTheAppModal } from './ManagedGetTheAppModal';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { t } from '@/text';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
@@ -69,27 +75,30 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { MachineDeleteAudience } from '@/components/sharing/machines/MachineDeleteAudience';
 import { projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { cloudComputerSizeText } from './managedSizePresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
-import { describeKeepCosts, describeProviderStopDeletion, describeRetention, describeRetentionConsequence, formatRetentionDuration, isDeleteNobodyCarriesOut,
-    isManagedMachineLeftToItsPerson, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
+import { describeKeepCosts, describeRetention, describeRetentionConsequence, describeRetainedWorkspaceComputer, describeStopDeletion, formatRetentionDuration, isDeleteNobodyCarriesOut,
+    isManagedMachineLeftToItsPerson, managedControlRetentionIntents, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { ManagedMachineStateRow } from './ManagedMachineStateRow';
 import { describeManagedLifecycleState, describeManagedNativePower, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineNotFound, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, type ManagedCreationContext } from './managedCreationPresentation';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { canPresentManagedMachineControl, canStartManagedMachine, controllerRequired, managedConfirmedAbsenceState, managedCreationState, readManagedStartRefusalCode, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
-import { describeMachineSignInRefusal, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import { describeMachineSignInRefusal } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ManagedMachineFullAccessSection } from './ManagedMachineFullAccessSection';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { useManagedMachineOperationRead } from './useManagedMachineOperationRead';
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
-import { cloudComputerSizeFacts, describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
-import { useCloudComputerOffer } from './useCloudComputerOffer';
+import { describeCloudComputerHours } from './cloudComputerPresentation';
+import { useManagedMachineStartOffer } from './useManagedMachineStartOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { useManagedEnrolledMachine, type ManagedEnrolledMachine } from './useManagedEnrolledMachine';
@@ -125,7 +134,7 @@ type SectionProps = Readonly<{
     staleRead?: Readonly<{ retry: () => void }>;
     onDenied: (code: string) => void;
 }>;
-type FullSectionProps = Omit<SectionProps, 'machine'> & Readonly<{ machine: ManagedMachineFullV1 }>;
+type FullSectionProps = Omit<SectionProps, 'machine'> & Readonly<{ machine: ManagedMachineFullV1; startRefusalRecovery: React.ReactNode }>;
 
 /**
  * One mounted detail consumer for pre-enrollment and ordinary enrolled Machine pages (lab `m-detail`):
@@ -141,15 +150,21 @@ function controllerNameOrPending(controller: Parameters<typeof getMachineDisplay
     return getMachineDisplayName(controller, list ?? []) ?? undefined;
 }
 
-function controllerRequired(name: string | null | undefined): string {
-    return name == null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
-}
-
 export function ManagedMachineSections(props: SectionProps) {
-    if (isManagedOpaquePresetMachineV1(props.machine)) return <SurfaceStateCard
-        testID="managed-machine.private-content-state" kind="unavailable" title={t('managedMachines.detail.loadFailed')}
-        diagnosticCode="content_unavailable" action={{ label: t('common.retry'), onPress: props.onChanged }} />;
-    return <ManagedMachineFullSections {...props} machine={props.machine} />;
+    const { machine } = props;
+    const startRefusalRecovery = readManagedStartRefusalCode(machine) === 'home_sign_in_address_missing'
+        ? <SectionContentRow continuesRow><HomeSignInAddressSetup scope={props.binding?.scope} /></SectionContentRow>
+        : null;
+    if (!isManagedOpaquePresetMachineV1(machine)) return <ManagedMachineFullSections {...props} machine={machine} startRefusalRecovery={startRefusalRecovery} />;
+    if (machine.allocation === 'confirmed-absent') {
+        return <ItemGroup>
+            <ManagedMachineStateRow state={managedCreationState(machine)} ended mark={null} handlers={{}} testID="managed-machine.progress" />
+            {startRefusalRecovery}
+        </ItemGroup>;
+    }
+    return <SurfaceStateCard testID="managed-machine.private-content-state" kind="unavailable"
+        title={t('managedMachines.detail.loadFailed')} diagnosticCode="content_unavailable"
+        action={{ label: t('common.retry'), onPress: props.onChanged }} />;
 }
 
 export function ManagedMachineResizeResult({ output }: Readonly<{ output: ManagedMachineActionOutputV1<'machines.managed.resize'> }>) {
@@ -164,8 +179,13 @@ export function ManagedMachineResizeResult({ output }: Readonly<{ output: Manage
 }
 
 /** The provider account the machine was made with is gone, or the provider no longer takes its key. */
+function describeManagedProviderUnreachable(code: string | undefined): string | undefined {
+    return code === 'provider_unavailable' ? t('session.providerEndpointFailure.unreachable') : undefined;
+}
+
 function isMissingConnectionCode(code: string | undefined): boolean {
-    return code === 'connected_service_credential_reconnect_required' || code === 'credential_unavailable';
+    return code === 'connected_service_credential_reconnect_required' || code === 'credential_unavailable'
+        || code === 'plugin_connected_account_binding_unavailable';
 }
 
 function ManagedMachineFullSections(props: FullSectionProps) {
@@ -209,7 +229,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const wakeAvailability = (controller ? undefined : enrolledMachine?.managedInputRuntime?.newSessionWake)
         ?? resolveManagedWakeAvailability(machine.controller, controller && controllerPresence
         ? { ...controller, online: controllerPresence.online } : undefined);
-    const requiredController = machine.controller && controller?.installationId === machine.controller.installationId ? controller : null;
+    const requiredController = isAssignedManagedController(machine.controller, controller) ? controller : null;
     const provisionerPresentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: machine.controller,
         accountScope: reachabilityScope, provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion, purpose: 'picker' });
     // A machine on one of this person's saved SSH hosts: the saved host already says how to reach it.
@@ -222,10 +242,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check'; mayRunAtProvider?: boolean; missesConnection?: boolean }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check' | 'start' | 'receipt'; mayRunAtProvider?: boolean; missesConnection?: boolean; title?: string }> | null>(null);
     const error = failure?.diagnostic ?? null;
-    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check', mayRunAtProvider?: boolean, missesConnection?: boolean) =>
-        setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider, missesConnection }), []);
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check' | 'start' | 'receipt', mayRunAtProvider?: boolean, missesConnection?: boolean, title?: string) =>
+        setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider, missesConnection, title }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
         observation: ManagedMachineFullV1['observation'];
@@ -369,14 +389,19 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const attached = machine.workspaceAttachment !== undefined;
     // A provider that doesn't answer never takes controls off a computer it made: its own description still says what it can do.
     const capabilities = policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities ?? provisionerPresentation.descriptor?.retention;
-    const supportedIntents = (capabilities?.supportedIntents ?? [])
-        .filter(intent => !attached || intent !== 'delete' && intent !== 'rebuild');
+    const workspaceComputer = describeRetainedWorkspaceComputer(machine, capabilities, () => controllerName);
+    const supportedIntents = managedControlRetentionIntents(machine, capabilities);
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const mayStart = canStartManagedMachine(props.binding?.accountId, machine, requiredController);
     const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);
     // The installation that managed it is gone: the computer left the Account, or Happier was installed again on it.
     // Nothing it is asked reaches the machine, so its controls say why instead of sending a request nobody can run.
-    const controllerGone = Boolean(machine.controller) && !creatorScoped && requiredController === null && controllerName !== null;
+    const deletionController = readManagedDeletionController(machine.controller, controller, {
+        rosterKnown: !creatorScoped && reachabilityScope?.accountId === machine.custodianAccountId && controllerMachines !== null,
+        name: controllerName && readDisplayedMachineName(controller, []) ? controllerName : undefined,
+        online: controllerPresence?.status === 'unknown' ? undefined : controllerPresence?.online ?? undefined,
+    });
+    const controllerGone = deletionController?.kind === 'gone';
     // Whoever created it from another person's preset can't see that person's machine: it is private, not offline.
     const othersController = Boolean(machine.controller) && creatorScoped && requiredController === null && controllerName === undefined;
     const settled = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
@@ -393,8 +418,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         && machine.creationState === 'active' && (canManage || creatorScoped);
     const canRecoverCreation = canPresentCreationRecovery && pending === null && !approval.approvalPending;
     const bound = machine.allocation === 'bound' && Boolean(machine.resource);
-    const operation = useManagedMachineActionOperation({ serverId: props.serverId, accountId: props.binding?.accountId ?? null,
-        homeId: machine.homeId, machineId: machine.controller?.machineId ?? '', managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
+    const operationQuery = { serverId: props.serverId, accountId: props.binding?.accountId ?? null,
+        homeId: machine.homeId, machineId: machine.controller?.machineId ?? '', managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine };
+    const operation = useManagedMachineActionOperation(operationQuery);
+    const creationOperation = useManagedMachineActionOperation({ ...operationQuery, actionId: MANAGED_ACQUIRE_ACTION_ID_V1 });
     const operationDeleteWarning = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.snapshot.state === 'succeeded'
         ? presentManagedDeleteWarning(operation.snapshot.result) : null;
     const deleteWarning = props.binding?.isCurrent()
@@ -432,23 +459,32 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             if (!binding.isCurrent() || interest.signal.aborted) return;
             // Nothing failed: Home leaves this sign-in to the person, and the question below asks them.
             if (code === 'present_user_required' && input && typeof input === 'object' && 'unattended' in input && input.unattended) { release(); return; }
+            const stopping = actionId === 'machines.managed.power.set' && ['stop', 'suspend'].includes(String((input as { intent?: unknown }).intent));
             const placement = actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip'
                 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? 'recovery'
                 : actionId === 'machines.managed.inspect' && !(input && typeof input === 'object' && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics)
-                    ? 'check' : undefined;
+                    ? 'check'
+                    : actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === 'machines.managed.references.get' ? 'receipt'
+                        : actionId === 'machines.managed.power.set' ? stopping ? 'receipt' : 'start' : undefined;
+            const stoppingOrDeleting = actionId === MANAGED_DELETE_ACTION_ID_V1 || stopping;
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
-                (actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null) ?? (code === 'computer_key_unavailable' ? describeManagedComputerKeyUnavailable(machine, providerName) : resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
+                ((actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null)
+                    ?? (stoppingOrDeleting ? describeManagedProviderUnreachable(code) : undefined) ?? (code === 'computer_key_unavailable' ? describeManagedComputerKeyUnavailable(machine, providerName) : resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
+                    // A cause it can't name stays empty: the title alone says what failed.
                     // Everything but Setup is carried by the managing computer: a refusal for one that's away names it.
-                    t('common.requestFailed'), { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
-                        ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) })) ?? undefined,
+                    '', { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
+                        ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) }))) || undefined,
                 placement,
                 // Its managing computer is away, so nothing reached the provider and the computer may run on there.
                 canManage && machine.controller !== undefined && readMachineAvailabilityReason(failure?.details) === 'machine_offline'
-                    && (actionId === MANAGED_DELETE_ACTION_ID_V1
-                        || actionId === 'machines.managed.power.set' && (input as { intent?: unknown }).intent === 'stop')
+                    && stoppingOrDeleting
                     && billing?.location === 'cloud' && !isManagedMachineResourceAbsent(machine)
                     && machine.observation?.power !== 'stopped' && machine.observation?.power !== 'suspended',
-                actionId === MANAGED_DELETE_ACTION_ID_V1 && isMissingConnectionCode(code));
+                (actionId === MANAGED_DELETE_ACTION_ID_V1 || placement === 'start') && isMissingConnectionCode(code),
+                // The answer names the press that failed; why comes after it.
+                actionId === MANAGED_DELETE_ACTION_ID_V1 ? t('managedMachines.creation.removalFailedTitle', { name: machineName })
+                    : actionId === 'machines.managed.references.get' ? t('managedMachines.dependencies.partial')
+                        : placement === 'start' ? t('managedMachines.creation.startFailed', { name: machineName }) : undefined);
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -560,13 +596,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const homeMadeForAccount = machine.enrolledMachineId !== undefined && isHomeMadeMachineOfAccount(machine, {
         homeId: machine.homeId, enrolledMachineId: machine.enrolledMachineId, accountId: machine.custodianAccountId,
     });
-    const cloudComputerOffer = useCloudComputerOffer(props.binding ?? null, { enabled: includedHours?.kind === 'home' && machine.archivedAt === undefined,
-        readAgainOn: `${machine.observation?.power}:${machine.startRefusal}` });
+    const cloudComputerOffer = useManagedMachineStartOffer(props.binding ?? null, machine, includedHours);
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, props.binding?.accountId, includedHours?.kind === 'home' && machine.archivedAt === undefined ? includedHours : null);
     const movable = !includedHours && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
-    const canMove = canMutate && movable;
+    const resourceConfirmedAbsent = isManagedMachineDefinitelyAbsent(machine);
+    const activeBound = isManagedMachineActiveBoundV1(machine, bound);
+    const canMove = canMutate && movable && activeBound && !resourceConfirmedAbsent
+        && !(machine.controller && !requiredController && controllerName === null);
     const controllerReinstalled = controllerGone && Boolean(controller?.installationId);
-    const controllerReason = controllerReinstalled && controllerName
+    const controllerReason = controllerReinstalled && controllerName && activeBound
         ? t(movable ? 'managedMachines.controller.reinstalledMovable' : 'managedMachines.controller.reinstalledLocal', { controller: controllerName })
         : othersController ? t('managedMachines.controller.othersMachineDetail') : controllerRequired(controllerName);
     const reviewMove = () => {
@@ -606,6 +644,30 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         fireAndForget(runConfirmed('machines.managed.controller.update', { ...target, expectedIntentRevision: machine.intentRevision,
             controller, reviewedPendingEffects: true }), { tag: 'ManagedMachineSections.move' });
     };
+    // Controller and Home work keep their own transport. Qualify only the provider work this host would run.
+    const withProviderHandoff = (row: ManagedMachineReadSnapshotV1,
+        actionId: typeof MANAGED_DELETE_ACTION_ID_V1 | typeof MANAGED_INSPECT_ACTION_ID_V1, dispatch: () => void) => {
+        const provisioner = row.reviewedFacts?.provisioner;
+        const needsProvider = actionId === MANAGED_INSPECT_ACTION_ID_V1
+            ? row.homeStop !== true && !canInspectManagedMachineWithoutProvider(row)
+            : row.allocation !== 'confirmed-absent' && !isManagedHomeOwnedControlV1(row, actionId, {});
+        const serverUrl = provisioner && !row.controller && needsProvider ? getServerProfileById(props.serverId)?.serverUrl : undefined;
+        if (!provisioner || !serverUrl) {
+            dispatch();
+            return;
+        }
+        const interest = interestRef.current;
+        fireAndForget((async () => {
+            const host = await readRuntimeFetchHost(serverUrl);
+            if (!binding?.isCurrent() || !props.current || !interest || interest.signal.aborted || pendingRef.current) return;
+            if (readMachineProvisionerHostAvailability({ host, provisioner }).available) {
+                dispatch();
+                return;
+            }
+            showManagedGetTheAppModal({ machineHref: machineCollectionHref({ kind: 'managed',
+                managedId: row.id, enrolledMachineId: row.enrolledMachineId, serverId: props.serverId }) });
+        })(), { tag: 'ManagedMachineSections.providerHost' });
+    };
     // One Action serves Check now and Read log; the purpose says which button shows the work.
     const inspect = (onInspected?: (machine: ManagedMachineReadSnapshotV1) => void) => {
         setInspectPurpose('check');
@@ -630,12 +692,17 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const reviewDependencies = (row: ManagedMachineReadSnapshotV1 = machine) => {
         if (pendingDeleteApprovalId) { openApproval(pendingDeleteApprovalId); return; }
         if (!canDelete) return;
-        setDeleteReview(null);
-        fireAndForget(run('machines.managed.references.get', target, result => {
-            const review = qualifyManagedMachineDeleteReview(row, result);
-            if (!review || !props.binding?.scope) { setError('managed_response_invalid'); return; }
-            setDeleteReview({ key: deleteReviewKeyOf(row), review, answers: readManagedMachineDeleteSubject(props.binding.scope, row) });
-        }), { tag: 'ManagedMachineSections.dependencies' });
+        withProviderHandoff(row, MANAGED_DELETE_ACTION_ID_V1, () => {
+            setDeleteReview(null);
+            fireAndForget(run('machines.managed.references.get', target, result => {
+                const review = qualifyManagedMachineDeleteReview(row, result);
+                if (!review || !props.binding?.scope) {
+                    setError('managed_response_invalid', undefined, 'receipt', false, false, t('managedMachines.dependencies.partial'));
+                    return;
+                }
+                setDeleteReview({ key: deleteReviewKeyOf(row), review, answers: readManagedMachineDeleteSubject(props.binding.scope, row) });
+            }), { tag: 'ManagedMachineSections.dependencies' });
+        });
     };
     const deleteReviewed = async () => {
         const scope = props.binding?.scope;
@@ -717,8 +784,6 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             }
         }
     };
-    // Not found with the current connection is no end: it may run on in another account.
-    const resourceConfirmedAbsent = isManagedMachineResourceAbsent(machine) && !isManagedMachineNotFound(machine);
     const resourceGone = isManagedMachineResourceAbsent(machine) || machine.observation?.storage === 'lost';
     const canRebuild = canMutate && bound && machine.creationState === 'active' && !resourceGone
         && requiredController !== null && controllerPresence?.online === true && supportedIntents.includes('rebuild');
@@ -766,11 +831,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
         // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.
-        ...((canManage || creatorScoped) && supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
+        ...(!deletesEnded && (canManage || creatorScoped) && supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
     ].map(action => controllerGone && canManage ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
-    const providerStopDeletion = describeProviderStopDeletion(capabilities);
+    const homePaid = includedHours ? { deleteAt: machine.hostedLifecycle?.deleteAt } : undefined;
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
@@ -781,7 +846,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         homeName: resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId), preset: machine.preset, created: true,
         // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
         ...(resourceConfirmedAbsent ? { absent: true } : {}),
-        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer, hoursHeld) } : {}),
+        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer, hoursHeld, true) } : {}),
         nativeLifetimePresented: policyParent?.capabilities.finiteOnly === true,
         // The reviewed controller is usually the current one: then it is the same name, pending or read, as the page's.
         // An Account-created machine has no controller: no Managed from row (58d U4/U7).
@@ -791,10 +856,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 candidate.id === receiptController.machineId
                 && candidate.installationId === receiptController.installationId), controllerMachines),
         credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
-        ...(includedHours?.kind === 'home' && includedHours.size ? { spec: managedSizeDimensions(cloudComputerSizeFacts(includedHours.size)).join(' · ') } : {}),
+        ...(includedHours?.kind === 'home' && includedHours.size ? { spec: cloudComputerSizeText(includedHours.size) } : {}),
         ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}),
-        ...(providerStopDeletion && allReceiptActions.some(action => action.testID === 'managed-machine.stop')
-            ? { secondaryNote: providerStopDeletion } : {}) };
+        ...(allReceiptActions.some(action => action.testID === 'managed-machine.stop')
+            ? { secondaryNote: describeStopDeletion(capabilities, homePaid, Date.now()) } : {}) };
     const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
     const nativeEndState = resolveManagedNativeEndState({
         provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
@@ -816,21 +881,32 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const offeredEffects = offeredRetentionEffects(supportedIntents, leftToItsPerson);
     // On included hours nothing is billed here: what a rule means is the hours it uses, or what it deletes.
     const consequence = (retention: MachineRetentionPolicyV1['retention']) => {
+        const localFacts = { location: 'local', stoppedBilling: 'unknown', provider: '', workspaceComputer } as const;
         const description = isDeleteNobodyCarriesOut(retention, leftToItsPerson)
             ? describeRetentionConsequence(retention, { location: billing?.location ?? 'unknown', stoppedBilling: billing?.stoppedBilling ?? 'unknown',
                 provider: providerName ?? '', leftToItsPerson }) : includedHours
             ? retention.kind !== 'until-delete' && retention.effect === 'delete'
-                ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) : t('cloudComputers.hoursWhileOn')
+                ? describeRetentionConsequence(retention, localFacts) : t('cloudComputers.hoursWhileOn')
             : billing && providerName
                 ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
                     ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
-                    parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
-                : describeRetention(retention, undefined, parking);
-        return providerStopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
-            ? `${description} ${providerStopDeletion}` : description;
+                    parking, workspaceComputer, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
+                : retention.kind !== 'until-delete' && retention.effect === 'delete'
+                    ? describeRetentionConsequence(retention, localFacts)
+                    : describeRetention(retention, undefined, parking);
+        const stopDeletion = describeStopDeletion(capabilities, homePaid);
+        return stopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
+            ? `${description} ${stopDeletion}` : description;
     };
+    const enrollmentMissing = controllerMachines !== null && reachabilityScope?.accountId === machine.custodianAccountId && (!enrolledMachine || !isMachineVisibleForSelection(enrolledMachine));
+    const wakeProjectionPending = machine.enrolledMachineId !== undefined && enrolledMachine?.managedInputRuntime == null;
+    // The offer can explain why nothing starts it before the enrolled Machine's wake projection arrives.
+    const resolvedAsleepWake = cloudComputerOffer.loading ? undefined
+        : cloudComputerOffer.blockedWake ?? resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage,
+            availability: wakeAvailability, controllerName: controllerName ?? null });
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
-        ...(reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
+        deletionController, offersMove: canMove,
+        ...(enrollmentMissing ? { enrolledMachine: null } : reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
             machineId: enrolledMachine.id, installationId: enrolledMachine.installationId,
             online: enrolledPresence?.online ?? false,
             serviceManaged: enrolledDaemonState.success && enrolledDaemonState.data.serviceManaged === true,
@@ -838,21 +914,22 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         } } : {}),
         providerAvailable: (!machine.controller || requiredController) && provisionerPresentation.projectionReady ? provisionerPresentation.title !== null : undefined,
         ...(controller && controllerPresence && typeof controllerName === 'string' ? { controller: { name: controllerName, online: controllerPresence.online } } : {}),
-        // Until its hours are read, the page doesn't promise what would start it.
-        asleepWake: cloudComputerOffer.loading ? undefined : resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
-            controllerName: controllerName ?? null, hours: readCloudComputerAsleepHours(includedHours, cloudComputerOffer.offer) }),
+        asleepWake: wakeProjectionPending && canStartAsleepManagedMachine(resolvedAsleepWake) ? undefined : resolvedAsleepWake,
         ...(startApprovalId ? { startWaiting: true } : {}) };
     // One recovery for a Machine that needs attention (retry, update or restart), decided by the recovery owner from the
     // facts this page already holds; the press runs through this page's dispatch for its pending, approval and failure.
     const recovery = useMachineRecovery({ managed: machine, online: creationContext.enrolledMachine?.online ?? null,
+        activeAt: creationContext.enrolledMachine?.activeAt,
         guestPayloadStale, operation, providerAvailable: creationContext.providerAvailable, execute: props.executeAction });
     // Asleep with its disk kept, Start is the next step: it moves to the state row that opens the page, the same action
     // and the same offer, so it is one press from where the person looks on every width.
-    const canStart = canStartAsleepManagedMachine(creationContext.asleepWake);
+    const canStart = cloudComputerOffer.canStart;
     // Some providers call it Resume; for the person it is the same Start.
     const starts = (action: Readonly<{ testID?: string }>) => action.testID === 'managed-machine.start' || action.testID === 'managed-machine.resume';
     const startAction = canStart ? allReceiptActions.find(action => starts(action) && !action.disabled) : undefined;
-    const asleepWithStorage = managedCreationState(machine, creationContext).kind === 'stoppedStorage';
+    const lifecycleState = managedCreationState(machine, creationContext);
+    const deletionWaiting = lifecycleState.kind === 'deleting' ? lifecycleState.notStarted : undefined;
+    const asleepWithStorage = lifecycleState.kind === 'stoppedStorage';
     const offerStartOnRow = startAction !== undefined && asleepWithStorage;
     const receiptActions = offerStartOnRow || !canStart ? allReceiptActions.filter(action => !starts(action)) : allReceiptActions;
     // Keep the last hours visible. If that answer blocks Start after a failed read, the person can check again here.
@@ -883,8 +960,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const keepChannel = useLiveValueChannel(keep);
     const installationOperation = currentManagedCreationOperation(machine, operation);
     // A Delete that ended for want of its connection names it and offers it, whether this press failed or the recorded operation did.
-    const deleteOperationMissesConnection = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.snapshot.state === 'failed'
-        && machine.cleanup?.disposition === 'pending' && isMissingConnectionCode(operation.snapshot.error?.errorCode);
+    const deleteOperationErrorCode = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1
+        && operation.snapshot.state === 'failed' && machine.cleanup?.disposition === 'pending'
+        ? operation.snapshot.error?.errorCode : undefined;
+    const deleteOperationMissesConnection = isMissingConnectionCode(deleteOperationErrorCode);
     const missesConnection = failure?.missesConnection || !failure && deleteOperationMissesConnection;
     const recordedCredential = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
     const recordedAccount = recordedCredential && 'account' in recordedCredential ? recordedCredential.account : undefined;
@@ -896,24 +975,31 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ...(account ? { intent: 'reconnect', account } : {}) }),
             { tag: 'ManagedMachineSections.reconnect' });
     };
-    // Without that connection or an organization to replace it by, the computer can only be deleted at its provider.
-    const connectionRemoved = useProfile(profile => missesConnection && recordedAccount !== undefined && profile.id === machine.custodianAccountId
+    // Without a usable connection or retained provider scope, the computer can only be deleted at its provider.
+    const canReconnectDelete = canReconnectManagedDeleteConnection(machine);
+    const connectionRemoved = useProfile(profile => missesConnection && failure?.placement !== 'start' && recordedAccount !== undefined && profile.id === machine.custodianAccountId
         && profile.connectedAccountsV4?.every(candidate => !sameQualifiedConnectedAccountRef(candidate.ref, recordedAccount)) === true, ['id', 'connectedAccountsV4'])
-        && readRetainedOrganizationId(machine) === undefined ? t('managedMachines.creation.connectionRemoved', { provider: providerName }) : undefined;
+        && !canReconnectDelete ? t('managedMachines.creation.connectionRemoved', { provider: providerName }) : undefined;
     const removedInBanner = connectionRemoved !== undefined && deleteOperationMissesConnection
         && managedCreationState(machine, creationContext).kind === 'cleanupPending';
     const reconnectAction = missesConnection && canMutate && props.binding?.accountId === machine.custodianAccountId
-        // A connection that was removed can't be signed in to again. A new one takes over only where the machine's record
-        // names the provider's organization; elsewhere it would change nothing, and Remove is the way out.
-        && (recordedProfile || readRetainedOrganizationId(machine) !== undefined)
+        && (recordedProfile || canReconnectDelete)
         ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
-    // A Setup, installation or Check now failure answers beside the control that was pressed; the others close the page.
-    const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
-        ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
-            ? t('managedController.moveIncomplete') : connectionRemoved ?? failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
-        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : missesConnection && !connectionRemoved ? connectionName : undefined} action={reconnectAction}
+    // A failure answers beside the control that was pressed: Start stands on the state row or in the receipt, Stop and
+    // Delete in the receipt. The others close the page.
+    const failureTitle = error === 'intent_changed' ? t('managedRetention.conflict')
+        : error === 'managed_binding_move_incomplete' ? t('managedController.moveIncomplete')
+            : connectionRemoved ?? failure?.title;
+    // Only the account it was made with can sign in there again; anyone else reads the plain cause.
+    const failureCause = missesConnection && connectionName && props.binding?.accountId === machine.custodianAccountId
+        ? t('managedMachines.creation.checkSignIn', { connection: connectionName }) : failure?.reason;
+    const consoleHelp = failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : undefined;
+    const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line"
+        title={failureTitle ?? failureCause ?? t('common.requestFailed')} diagnosticCode={error}
+        reason={[failureTitle && failureTitle === failure?.title ? failureCause : undefined, consoleHelp].filter(Boolean).join(' ') || undefined} action={reconnectAction}
         testID="managed-machine.control-error" /> : missesConnection ? <SurfaceStateCard kind="error" size="line"
             title={connectionRemoved ?? connectionName ?? t('managedMachines.creation.signInEnded')} action={reconnectAction} testID="managed-machine.missing-connection" /> : null;
+    const failurePlace = !failure ? 'receipt' : failure.placement === 'start' ? offerStartOnRow ? 'check' : 'receipt' : failure.placement;
     // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
@@ -927,8 +1013,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     } : undefined;
     const installationPrompt = readManagedInstallationPrompt(installationOperation);
     // Someone who can't read the managing computer's task still has the sign-in the Home keeps waiting for them.
-    const waitingSignIn = useInboxMachineSignInItems(props.binding ?? null).find(item => item.openTarget.managedId === machine.id)?.openTarget;
-    const signIn = useMachineSignInConfirmation(waitingSignIn, confirmSignIn);
+    const waitingSignIn = useInboxMachineSignInItems(props.binding ?? null).find(item => item.openTarget.managedId === machine.id);
     // A computer that already works is asked again only for full access: the question's one answer is that button.
     const fullAccessQuestion = creatorScoped && machine.enrolledMachineId && installationPrompt?.kind === 'auth.approveRemoteProvisioning'
         ? installationPrompt : null;
@@ -970,27 +1055,27 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     })(), { tag: 'ManagedMachineSections.giveFullAccess' });
     // Only the member it was made for sees this, and only while it works without their key.
     const worksWithoutKey = enrolledMachine?.accessClass === 'restricted' && machine.creationState === 'active' && !resourceEnded;
+    // The creation still sets this computer up or starts its first Session, for the access it has now.
+    const stillCreating = creationOperation?.snapshot.state === 'running' && !creationOperation.isUnavailableProjection && !fullAccessQuestion;
     const fullAccess = !worksWithoutKey ? null : includedHours ? cloudComputerOffer.offer?.encrypted === true ? <ManagedMachineFullAccessSection /> : null
         : creatorScoped ? <ManagedMachineFullAccessSection give={{ onPress: giveFullAccess,
             loading: pending === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || signsInAgain && !fullAccessQuestion,
-            disabled: !canRecoverCreation || signsInAgain && !fullAccessQuestion || wakeAvailability?.kind === 'unavailable',
-            ...(wakeAvailability?.kind === 'unavailable' ? { waitsFor: controllerRequired(controllerName) } : {}) }} /> : null;
+            disabled: !canRecoverCreation || signsInAgain && !fullAccessQuestion || stillCreating || wakeAvailability?.kind === 'unavailable',
+            ...(wakeAvailability?.kind === 'unavailable' ? { waitsFor: controllerRequired(controllerName) }
+                : stillCreating ? { waitsFor: t('machineSignIn.fullAccessAfterCreation') } : {}) }} /> : null;
     const offersDeleteNow = canDelete && (currentControllerAvailable || creatorScoped);
+    const offersRecoveryDelete = offersDeleteNow && lifecycleState.kind === 'mayExist' && lifecycleState.deletable === true;
     const canCancelCreation = !attached && !machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation !== 'confirmed-absent';
     const cancelCreation = () => fireAndForget(runConfirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }),
         { tag: 'ManagedMachineSections.cancel' });
-    // One destructive action, decided by the lifecycle owner: once a bound resource can be deleted, Delete is it and
-    // the closing Cancel creation row would end the same resource a second way (TH MB-6).
-    const canCancelCreationRow = (canManage || creatorScoped) && canCancelCreation
+    // Delete's review ends a bound resource or a recovered acquisition; Cancel would end it a second way.
+    const canCancelCreationRow = (canManage || creatorScoped) && canCancelCreation && !offersRecoveryDelete
         && resolveManagedDestructiveAction({ allocation: machine.allocation, deleteSupported: supportedIntents.includes('delete') }) === 'cancelCreation'
         && !describeManagedCreation(machine, creationContext).actions.includes('cancel');
     // Changed here means it differs from the default it would reset to; otherwise say what the rule governs.
     const policyDescription = policyParent && !sameStrictJsonValue(policyParent.policy,
         { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage })
         ? t('managedRetention.changedFor', { name: machineName }) : t('managedRetention.policyDescription');
-    // Its own rule decides when it stops; its files then stay as long as this Home keeps them. Once stopped, the state row dates it.
-    const keptDescription = includedHours && machine.hostedLifecycle?.deleteAt == null
-        ? `${policyDescription} ${t('cloudComputers.keptAfterStop', { days: HOSTED_SANDBOX_DELETE_AFTER_MS / 86_400_000 })}` : policyDescription;
     // The hours that paid for it are no longer this person's: it runs on until it stops, then never starts again.
     const hoursGone = !resourceEnded && creationContext.asleepWake?.kind === 'hoursGone';
     // Delete… opens its review in place, under the receipt that holds it (destructive pattern): what references it,
@@ -1011,7 +1096,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             title={describeManagedMachineDeleteWork(props.binding.scope, machine.enrolledMachineId)}
             testID="managed-machine.delete-work-warning" /> : null}
         {/* The decision is one quiet button row: the way back, then the irreversible step last, then its consequence. */}
-        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, machineName, capabilities)}
+        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(machine, machineName, workspaceComputer)}
             onCancel={canDelete ? () => setDeleteReview(null) : undefined}
             confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canDelete,
                 loading: pending === 'machines.managed.delete', onPress: () => fireAndForget(deleteReviewed(), { tag: 'ManagedMachineSections.delete' }) }} /></View> : null;
@@ -1039,8 +1124,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             });
         })(), { tag: 'ManagedMachineSections.resize' })} /> : null;
     const resizeResultView = resizeResult ? <ManagedMachineResizeResult output={resizeResult} /> : null;
+    const deleteReviewPending = pending === 'machines.managed.references.get' ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('managedMachines.dependencies.title')}
+            accessibilitySemantics="status" testID="managed-machine.delete-review-pending" />
+    ) : null;
     return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} compactReceipt={includedHours ? 'first' : 'last'} testID="managed-machine.detail"
-        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}</>}>
+        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewPending}{deleteReviewView}{failurePlace === 'receipt' ? failureCard : null}</>}>
         {hoursGone ? <AttentionBanner testID="managed-machine.hours-gone" tone="warning"
             title={t(includedHours?.teamId ? 'cloudComputers.teamHoursGone' : 'cloudComputers.ownHoursGone')}
             description={machine.hostedLifecycle?.deleteAt == null ? t('cloudComputers.hoursGoneWhenStopped')
@@ -1055,20 +1144,21 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 title={t('approvals.title')} description={t('approvals.status.open')}
                 action={approvalAction} />
             : null}
-        <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.placement === 'recovery' ? failureCard : undefined} provider={providerName}
+        <ManagedCreationProgress machine={machine} startRefusalRecovery={props.startRefusalRecovery} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.placement === 'recovery' ? failureCard : undefined} provider={providerName}
             hasCheckFailure={attached && failure?.placement === 'check'}
             enrolledMachine={creationContext.enrolledMachine} asleepWake={creationContext.asleepWake} title={machineName}
-            startWaiting={creationContext.startWaiting} deleteRefusal={connectionRemoved}
+            startWaiting={creationContext.startWaiting} deleteRefusal={connectionRemoved ?? describeManagedProviderUnreachable(deleteOperationErrorCode)}
+            deletionController={creationContext.deletionController} offersMove={creationContext.offersMove}
             guestPayloadStale={guestPayloadStale}
             {...(props.staleRead ? { staleRead: props.staleRead } : {})}
             {...(!pendingDeleteApprovalId ? { reviewApproval: (artifactId: string) => router.push(
                 `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(props.serverId)}` as never) } : {})}
             answerPrompt={answerPrompt}
-            {...(waitingSignIn && !installationPrompt && !worksWithoutKey ? { signIn } : {})}
+            {...(waitingSignIn && !installationPrompt && !worksWithoutKey ? { signIn: waitingSignIn, confirmSignIn } : {})}
             checking={pending === 'machines.managed.inspect' && inspectPurpose === 'check'}
             starting={pending === 'machines.managed.power.set'}
             providerAvailable={creationContext.providerAvailable}
-            mark={includedHours ? <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.row} /> : provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => inspect() } : {}),
+            mark={includedHours ? <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.row} /> : provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => withProviderHandoff(machine, MANAGED_INSPECT_ACTION_ID_V1, () => inspect()) } : {}),
             ...(offerStartOnRow ? { start: startAction.onPress } : {}),
             ...(startApprovalId && asleepWithStorage ? { review: () => openApproval(startApprovalId) } : {}),
             ...(canCancelCreation && canRecoverCreation ? { cancel: cancelCreation } : {}),
@@ -1077,7 +1167,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 fireAndForget(openExternalUrl(recoveryConsoleUrl), { tag: 'ManagedMachineSections.openConsole' });
             } } : {}),
             ...(canRemove ? { remove: reviewRemoval } : {}),
-            // An ended resource's lifecycle offers Create another: the same configurator, made like its preset on its controller.
+            // Lifecycle recovery opens the same configurator, made like its preset on its controller.
             ...(props.current && props.binding?.isCurrent() === true && canManage ? { createAnother: () => router.push(
                 buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(machine.launch.provider),
                     ...(machine.controller ? { controller: machine.controller } : {}),
@@ -1093,20 +1183,21 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 // The press is the person's yes: the button names what it does, so no window asks a second time.
                 reinstall: () => fireAndForget(runConfirmed(recovery.actionId, recovery.input), { tag: 'ManagedMachineSections.retryInstall' }),
             } : {}) }} />
-        {failure?.placement === 'check' ? failureCard : null}
+        {failurePlace === 'check' ? failureCard : null}
         {/* Ended (lab m-life): the record says what went and what stays; nothing is left to check or read. */}
         {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"
-            title={t('managedPower.endedRecordTitle')} description={t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
-        {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
-        {attached || isManagedCreationCanceledBeforeMade(machine) ? null
+            title={t('managedPower.endedRecordTitle')} description={workspaceComputer
+                ? t('managedPower.endedRecordKeepsWorkspace', { computer: workspaceComputer }) : t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
+        {/* A canceled creation without a retained native identity has no session rule to follow. */}
+        {attached || lifecycleState.kind === 'creationCanceled' ? null
             : <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding}
                 disabled={!canMutate || pending !== null} supportedEffects={offeredEffects}
                 onChange={effect => { fireAndForget(run('machines.managed.retention.update', { ...target,
                     expectedIntentRevision: machine.intentRevision, creationScopeRetention: effect === 'keep' ? null : { effect } }),
                     { tag: 'ManagedMachineSections.scopePolicy' }); }} />}
         {/* A resource confirmed gone, one that can't start again, or a creation canceled has nothing left to keep; its state row says what remains. */}
-        {attached || resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={keptDescription} keep={keep} readOnly={!canManage}
-            compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking),
+        {attached || resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={policyDescription} keep={keep} readOnly={!canManage}
+            compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking, machineName),
                 onPress: () => {
                     closeKeepSheet();
                     keepSheetRef.current = showManagedKeepSheet(keepChannel, 'managed-machine.policy-sheet');
@@ -1125,13 +1216,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={machine.controller
                 ? controllerName ?? t(othersController ? 'managedMachines.controller.othersMachine' : 'common.unavailable')
                 : t('managedMachines.config.managedFromApp')}
-                subtitle={machine.controller ? controllerReason : undefined} subtitleLines={0} mode="info" showChevron={false}
+                subtitle={machine.controller && deletionWaiting?.kind !== 'gone' ? controllerReason : undefined}
+                subtitleLines={0} mode="info" showChevron={false}
                 testID="managed-machine.controller-unavailable" accessoryLayout="adaptive" rightElement={canMove ?
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"
                         testID="managed-machine.controller-unavailable:move"
                         onPress={reviewMove} /> : undefined} /></ItemGroup>}
         {fullAccess}
         {moveReview?.key === reviewKey && canMove ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
+            carriesDeletion={deletionWaiting?.kind !== 'home' && deletionWaiting?.canMove}
             checkingId={moveCheckingId} onCheck={id => fireAndForget(checkMoveDestination(id), { tag: 'ManagedMachineSections.moveCheck' })}
             candidates={(controllerMachines ?? []).map(row => {
                 const name = getMachineDisplayName(row, controllerMachines ?? []) ?? row.id;
@@ -1146,7 +1239,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 const failure = checked?.failure ? presentManagedReadFailure(checked.failure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
                 return { id: row.id, name, icon: machineMark,
                     technicalDetails: failure?.technicalDetails,
-                    subtitle: failure?.reason ?? (checked && checkable ? t(reachable ? 'managedController.reachableAccount'
+                    subtitle: isMissingConnectionCode(checked?.failure?.code) ? t('managedController.signInUnavailable')
+                        : failure?.reason ?? (checked && checkable ? t(reachable ? 'managedController.reachableAccount'
                         : 'managedController.unavailableAccount', { account: credentialNames }) : presence.label),
                     online: presence.online, current, reachable, checkable, checked: checked !== undefined };
             })} onMove={moveController} /> : null}
@@ -1193,7 +1287,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         </> : null}
         {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete.
             A failed Delete stays pressable, so a computer whose connection was removed offers both. */}
-        {canRemove && !(deletesEnded && offersDeleteNow) && removeReviewKey !== reviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
+        {canRemove && !(deletesEnded && offersDeleteNow) && (!offersRecoveryDelete || connectionRemoved !== undefined)
+            && removeReviewKey !== reviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
             && (connectionRemoved !== undefined || !receiptActions.some(action => action.testID === 'managed-machine.delete'))
             ? <ItemGroup surface="none"><SectionButtonRow testID="managed-machine.remove-row"
                 trailing={<RoundButton title={t('managedMachines.actions.remove')} display="secondary" size="small"
@@ -1214,7 +1309,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ? t('managedMachines.detail.cancelDescriptionBound') : t('managedMachines.detail.cancelDescription')}
             confirm={{ label: t('managedMachines.actions.cancelCreation'), testID: 'managed-machine.cancel', disabled: !canRecoverCreation,
                 loading: pending === 'machines.managed.cancel', onPress: cancelCreation }} /> : null}
-        {failure?.placement ? null : failureCard}
+        {failurePlace ? null : failureCard}
     </ManagedReceiptColumns>;
 }
 
@@ -1310,7 +1405,8 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     // the preset owner's ready summary (no second freshness check).
     const olderImage = useManagedMachineOlderPresetImage(fullMachine, serverId);
     if (!machine) return null;
-    if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [], presence };
+    if (!fullMachine) return { name: readManagedLaunchName(machine) ?? t('common.machine'),
+        mark: <Icon name="desktop" />, description: null, meta: [], presence };
     const provider = presentation.title;
     // The Home made it with its own account: this person never made a preset or chose a provider, so one line names it.
     if (readManagedMachineIncludedHours(fullMachine)) return { name: fullMachine.launch.name,

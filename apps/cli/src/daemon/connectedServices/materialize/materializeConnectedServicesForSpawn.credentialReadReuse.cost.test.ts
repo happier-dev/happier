@@ -274,7 +274,7 @@ describe('materializeConnectedServicesForSpawn invocation-local established_cred
         await rm(runtimeHome, { recursive: true, force: true });
     });
 
-    it('Grok non-durable probe (no native_home_queue): reduces established reads 4->1 and export-projection writes 4->1 while producing all 3 env vars and auth.json', async () => {
+    it('Grok non-durable probe (no native_home_queue): shares one credential read and export write across the sign-in projections', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-grok-probe-cred-reuse-'));
         cleanupDirs.push(root);
         const nativeHome = join(root, 'native-grok');
@@ -366,16 +366,16 @@ describe('materializeConnectedServicesForSpawn invocation-local established_cred
         expect(materialized!.env.GROK_OAUTH2_CLIENT_ID).toBe('grok-client-v1');
         expect(await readFile(join(materialized!.targetMaterializedRoot!, 'auth.json'), 'utf8')).toContain('grok-access-v1');
 
-        // Without native_home_queue: all 4 sibling projections share 1 read and 1 export-projection write (HEAD: 4 / 4).
+        // Four environment projections and the native home share one established read and export write.
         expect(established.metrics()).toEqual({
-            materializationInvocations: 4,
+            materializationInvocations: 5,
             establishedReads: 1,
             establishedReadAccountIds: ['grok-account-1'],
             exportProjectionWrites: 1,
         });
     }, 30_000);
 
-    it('Grok durable Session spawn (with native_home_queue): collapses launch_credentials 3->1 and opens a fresh post-queue read for native_home_credentials (4->2 reads, 4->2 export writes)', async () => {
+    it('Grok durable Session spawn (with native_home_queue): shares launch credential reads and reads afresh after the native home queue', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-grok-durable-cred-reuse-'));
         cleanupDirs.push(root);
         const nativeHome = join(root, 'native-grok');
@@ -466,9 +466,9 @@ describe('materializeConnectedServicesForSpawn invocation-local established_cred
         expect(materialized!.env.GROK_OAUTH2_CLIENT_ID).toBe('grok-client-v1');
         expect(await readFile(join(materialized!.targetMaterializedRoot!, 'auth.json'), 'utf8')).toContain('grok-access-v1');
 
-        // Safe implementation across native_home_queue: 3 launch_credentials -> 1 read + 1 fresh post-queue read = 2 total (HEAD: 4).
+        // The four environment projections share one read. The native home reads afresh after its queue.
         expect(established.metrics()).toEqual({
-            materializationInvocations: 4,
+            materializationInvocations: 5,
             establishedReads: 2,
             establishedReadAccountIds: ['grok-account-1', 'grok-account-1'],
             exportProjectionWrites: 2,
@@ -894,8 +894,8 @@ describe('materializeConnectedServicesForSpawn invocation-local established_cred
             spawn: { materializationInvocations: spawnMetrics.materializationInvocations, establishedReads: spawnMetrics.establishedReads },
             remat: { materializationInvocations: rematMetrics.materializationInvocations, establishedReads: rematMetrics.establishedReads },
         }).toEqual({
-            spawn: { materializationInvocations: 4, establishedReads: 2 },
-            remat: { materializationInvocations: 4, establishedReads: 2 },
+            spawn: { materializationInvocations: 5, establishedReads: 2 },
+            remat: { materializationInvocations: 5, establishedReads: 2 },
         });
     }, 30_000);
 

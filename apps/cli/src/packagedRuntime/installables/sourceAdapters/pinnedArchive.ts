@@ -22,7 +22,7 @@ import {
 } from '@happier-dev/cli-common/agents';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { ArchiveExtractionTimeoutError, extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
+import { ArchiveExpandedByteLimitError, ArchiveExtractionTimeoutError, extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
 
 import type { InstallableDependencyDescriptor, InstallChecksumStateV1 } from '@happier-dev/protocol/installables';
 
@@ -45,7 +45,7 @@ export type PinnedArchiveAsset = Readonly<{
 
 export type PinnedArchiveInstallResult =
   | Readonly<{ ok: true; executablePath: string; version: string; integrityDigest: string | null; checksum: InstallChecksumStateV1 }>
-  | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode }>;
+  | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode; cause?: Error }>;
 
 export type { PinnedArchiveManagedVersion };
 
@@ -161,6 +161,7 @@ export async function installPinnedArchive(params: Readonly<{
         definitionId: params.managedAcpDefinition.definitionId,
         title: params.managedAcpDefinition.title,
         kind: 'archive',
+        sha256: params.asset.sha256 ?? null,
       }))
       : params.retainArchiveDigest
         ? JSON.stringify(ArchiveReleaseReceiptSchema.parse({
@@ -169,13 +170,15 @@ export async function installPinnedArchive(params: Readonly<{
         : params.version;
     await writeBytesAtomic(join(candidateDir, PINNED_ARCHIVE_MANAGED_VERSION_FILENAME), new TextEncoder().encode(versionContent));
     await writeBytesAtomic(join(candidateDir, PINNED_ARCHIVE_MANAGED_EXECUTABLE_DIGEST_FILENAME), new TextEncoder().encode(executableDigest));
-    await promoteManagedCurrentInstall({
+    const refusal = await promoteManagedCurrentInstall({
       signal: params.signal,
       installRoot: root,
       candidatePath: candidateDir,
-      preserveExistingCurrent: params.managedAcpDefinition !== undefined,
+      preserveExistingCurrent: params.managedAcpDefinition !== undefined && !params.canReplaceExistingCurrent,
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       currentPath: currentRoot(params.installId, params.env),
     });
+    if (refusal) return { ok: false, ...refusal };
     const executablePath = safePinnedArchiveExecutablePath(currentRoot(params.installId, params.env), params.asset.executableSubpath);
     if (!executablePath) return { ok: false, errorMessage: 'Pinned archive executable path is unsafe' };
     return { ok: true, executablePath, version: params.version, integrityDigest: archiveIntegrityDigest, checksum: integrityDigest ? 'verified' : 'not_published' };
@@ -187,9 +190,11 @@ export async function installPinnedArchive(params: Readonly<{
     return {
       ok: false,
       errorMessage: error instanceof Error ? error.message : 'Pinned archive install failed',
+      ...(error instanceof Error ? { cause: error } : {}),
       errorCode: error instanceof ArchiveExtractionTimeoutError
         ? 'command-timed-out'
-        : error instanceof AgentCliDownloadError ? error.errorCode : errorCode,
+        : error instanceof ArchiveExpandedByteLimitError ? error.code
+          : error instanceof AgentCliDownloadError ? error.errorCode : errorCode,
     };
   } finally {
     await removeHappierTempDirAsync(scratchDir);

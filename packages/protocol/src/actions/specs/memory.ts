@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ExternalSessionsRpcErrorCodeSchema } from '../../sessions/external/rpcErrorCodes.js';
 import { MemorySearchQueryV1Schema, MemorySearchScopeSchema, MemoryDocumentSearchCoverageV1Schema, MemorySearchResultHitV1Schema, MemorySearchResultV1Schema } from '../../memory/memorySearch.js';
 import { MemoryWindowV1Schema, MemoryWindowRequestV1Schema } from '../../memory/memoryWindow.js';
-import { MemoryHintRunnerPatchRequestV1Schema, MemorySettingsV1Schema } from '../../memory/memorySettings.js';
+import { MemoryHintRunnerPatchRequestV1Schema, MemorySettingsReplacementV1Schema, MemorySettingsV1Schema } from '../../memory/memorySettings.js';
 import { MemoryStatusV1Schema } from '../../memory/memoryStatus.js';
 import { ExternalSessionsSourceSchema, ExternalSessionCandidateV1Schema } from '../../sessions/external/daemonRpcV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
@@ -20,7 +20,7 @@ export const MemoryMachineInputSchema = lazyZodSchema(() => z.strictObject({
 }));
 const SearchSettingsReplaceInputSchema = lazyZodSchema(() => z.strictObject({
   ...MemoryMachineInputSchema.shape,
-  settings: MemorySettingsV1Schema,
+  settings: MemorySettingsReplacementV1Schema,
 }));
 export const SearchSettingsSetInputSchema = lazyZodSchema(() => z.union([
   SearchSettingsReplaceInputSchema,

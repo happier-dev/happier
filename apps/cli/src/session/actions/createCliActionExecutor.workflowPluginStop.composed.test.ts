@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
+import { SavedDatabaseQueryRevisionContentV1Schema } from '@happier-dev/plugin-sdk/database';
+import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
+import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries';
+import { listSavedDatabaseQueriesAction, savedDatabaseQueries } from '../../../../../packages/plugins/database-workbench/src/savedQueries';
+import { databaseAccountStorageAccess } from '../../../../../packages/plugins/database-workbench/src/storageAccess';
 import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
@@ -16,12 +23,16 @@ import { abortAutomationRunForAuthoritativeCancellation } from '@/daemon/automat
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { ANALYTICS_VIEW_ACTION_IDS } from '../../../../../packages/plugins/analytics-views/src/actionIds';
 import { plugin as analyticsViewsPlugin } from '../../../../../packages/plugins/analytics-views/src/manifest';
 import { bigQueryEngine } from '../../../../../packages/plugins/database-bigquery/src/connection';
 import { createDatabaseActions } from '../../../../../packages/plugins/database-workbench/src/actions';
 import { createDatabaseRuntime } from '../../../../../packages/plugins/database-workbench/src/runtime';
+import { savedQueryInputTypes, savedQueryOptionResources } from '../../../../../packages/plugins/database-workbench/src/savedCatalogue';
+import * as persistence from '@/persistence';
 import { createCliActionExecutor } from './createCliActionExecutor';
+import { registerAccountHomeHttp } from './widgetApproval.testkit';
 
 it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt for a committed Workflow %s after Stop cancels its first results read', async (entry) => {
   const ownerAccountId = 'sql-requester';
@@ -46,9 +57,25 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
   const localId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
   const action = createDatabaseActions(runtime)[localId];
   if (!action) throw new Error('The Statement Action must have a registration');
-  const plugin = definePlugin({ id: 'happier.database', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: { [localId]: action } });
+  const plugin = definePlugin({ id: 'happier.database', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+    hostAccess: databaseAccountStorageAccess,
+    accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries },
+    actions: { [localId]: action, [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction },
+    inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources });
   const settings = normalizeActionsSettingsV1(undefined);
   const savedQuery = { ownerAccountId, rowId: 'approved-query', revision: 1 };
+  const contribution = plugin.manifest.contributes.accountCollections?.find(value => value.id === savedDatabaseQueries.id);
+  if (!contribution) throw new Error('The saved query must have a Collection declaration');
+  const contract = normalizePluginAccountCollectionContractV1({ pluginId: plugin.manifest.id, contribution });
+  const retained = encodePluginCollectionLogicalValueV1({
+    contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema), encryptionMode: 'plain',
+    material: null, writePolicy: null, randomBytes: length => new Uint8Array(length),
+    value: { rowId: savedQuery.rowId, connectionOwnerAccountId: ownerAccountId, connectionId: connectionRef.connectionId,
+      body: SavedDatabaseQueryRevisionContentV1Schema.parse({ ...savedQuery, queryId: 'approved', label: 'Approved query',
+        connectionRef, sql: 'SELECT 42', parameters: [], visibility: 'private' }), events: [] },
+  });
+  if (retained.status !== 'encoded') throw new Error('The saved query could not be stored');
+  const storedRow = { rowId: retained.rowId, revision: 1, content: retained.content, projection: retained.projection };
   const statementInput = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
   const viewRead = { action: { pluginId: analyticsViewsPlugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.read }, input: {
     definition: { title: 'Saved View', source: { kind: 'database-query', savedQuery }, presentation: { kind: 'table' } },
@@ -70,20 +97,47 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
   ).map(async path => [path, await readFile(new URL(`../../../../../packages/plugins/analytics-views/${path}`, import.meta.url), 'utf8')] as const)));
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.fixture`;
   const home = fastify();
-  home.all('/*', async (_request, reply) => reply.code(503).send({ error: 'unsupported_fixture_transport' }));
+  registerAccountHomeHttp(home, { accountId: ownerAccountId, serverId });
+  home.all('/*', async (request, reply) => {
+    const availability = readBundledPluginAvailabilityHttpFixture(request.url, request.body);
+    if (availability !== undefined) {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      return reply.send(availability);
+    }
+    return reply.code(503).send({ error: 'unsupported_fixture_transport' });
+  });
   const origin = 'http://workflow-plugin-stop.test';
   const restoreTransport = installAxiosFastifyAdapter({ app: home, origin });
-  const fixture = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
+  const signIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
+  const fixture = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest, replaceExisting: true,
     files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) },
     ...(entry === 'Board' ? [{ manifest: widget.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
       instantiateCommittedModule: () => ({ activate: widget.activate }) }] : []),
-    ...(entry !== 'Statement' ? [{ manifest: analyticsViewsPlugin.manifest,
+    ...(entry !== 'Statement' ? [{ manifest: analyticsViewsPlugin.manifest, replaceExisting: true,
       files: { ...viewAssets, [requireDaemonEntrypoint(analyticsViewsPlugin.manifest)]: 'export function activate() {}' },
       instantiateCommittedModule: () => ({ activate: analyticsViewsPlugin.activate }) }] : [])],
     runtimeOptions: { resolveCurrentMachineId: () => machineId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
-      scopedActionRuntime: { credentials: { token, encryption: null }, actionsSettingsProvider: { getActionsSettings: () => settings } } },
+      accountStorageDependencies: {
+        readCredentials: async () => ({ token, encryption: null }),
+        resolveBaseUrl: () => origin,
+        resolveAccountScopeKey: () => ownerAccountId,
+        isCurrentAccount: () => true,
+        resolveAccountEncryptionCurrentness: async () => ({ mode: 'plain', version: 1, updatedAt: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null }),
+        http: {
+          async get(url) { throw new Error(`Unexpected fixture Account Data GET: ${url}`); },
+          async post(url, _body, config) {
+            expect(config.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+            if (url.endsWith('/v1/plugins/data/query')) return { status: 200, data: { rows: [storedRow], changeCursor: 1 } };
+            if (url.endsWith('/claim')) return { status: 200, data: {} };
+            throw new Error(`Unexpected fixture Account Data POST: ${url}`);
+          },
+        },
+      },
+    },
   })).catch(async (error) => {
+    signIn.mockRestore();
     restoreTransport();
     await home.close();
     throw error;
@@ -139,7 +193,10 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
     abortAutomationRunForAuthoritativeCancellation(stoppedBeforeAdmission);
     const refused = await runWithServerHttpBaseUrl(origin, () => executor.prepare(ACTION_INVOKE_ACTION_ID_V1, input,
       { ...context, signal: stoppedBeforeAdmission.signal }));
-    expect(refused).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'cancelled' } });
+    const refusedOutcome = refused.kind === 'ready'
+      ? await runWithServerHttpBaseUrl(origin, () => refused.invocation.run())
+      : refused.result;
+    expect(refusedOutcome).toMatchObject({ ok: false, errorCode: 'cancelled' });
     expect(submissions).toBe(0);
     expect(cancelledJobs).toEqual([]);
 
@@ -182,6 +239,7 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
     finishProviderCancel.resolve();
     await fixture.dispose();
     network.mockRestore();
+    signIn.mockRestore();
     restoreTransport();
     await home.close();
   }

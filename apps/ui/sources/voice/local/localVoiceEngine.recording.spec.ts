@@ -6,10 +6,8 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { DaemonVoiceSpeechTranscribeRequestSchema, DaemonVoiceSpeechTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
+import { DaemonVoiceInferenceSttTranscribeRequestSchema, DaemonVoiceInferenceSttUploadChunkRequestSchema, DaemonVoiceInferenceSttUploadInitRequestSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { createDeferred } from '@/dev/testkit';
-import { createElement } from 'react';
-import { renderScreen } from '@/dev/testkit';
-import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 
@@ -44,28 +42,6 @@ describe('local voice engine recording lifecycle', () => {
         return resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason);
     }
 
-    it('suspends a recording for private entry and restores the existing microphone choice', async () => {
-        const { toggleLocalVoiceTurn, setLocalVoiceMuted } = await loadLocalVoiceEngineWithCompatState();
-        const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
-        function PrivateEntry() {
-            usePrivateEntry(true);
-            return null;
-        }
-        await toggleLocalVoiceTurn('private-recording');
-        const recorder = localVoiceSpeechOutputBoundary.fileRecording;
-        const entry = await renderScreen(createElement(PrivateEntry));
-        try {
-            expect(recorder.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
-            expect(getVoiceConversationRuntimeSnapshot().micMuted).toBe(false);
-            await setLocalVoiceMuted('private-recording', true);
-        } finally {
-            await entry.unmount();
-        }
-        expect(recorder.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
-        await setLocalVoiceMuted('private-recording', false);
-        expect(recorder.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
-    });
-
     it.each([
         ['HE BEGAN A CONFUSED COMPLAINT AGAINST THE WIZARD.', 'He began a confused complaint against the wizard.'],
         ['Open README.md for API', 'Open README.md for API'],
@@ -77,6 +53,55 @@ describe('local voice engine recording lifecycle', () => {
         expect(localVoicePendingEnqueue).toHaveBeenCalledWith(expect.objectContaining({
             sessionId: 's1', body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
                 role: 'user', content: { type: 'text', text: expected },
+            }) } }),
+        }));
+    });
+
+    it('sends what a person said with the speech model on the computer that hears a whole utterance at once', async () => {
+        const packId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalDirectVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice,
+            providerId: 'local_direct', executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+            providers: { ...voice.providers, local_direct: { schemaVersion: 1, config: { ...config,
+                stt: { ...config.stt, provider: 'local_neural', localNeural: { assetId: packId, language: 'en', execution: 'daemon' } },
+                tts: { ...config.tts, autoSpeakReplies: false },
+                handsFree: { ...config.handsFree, enabled: true },
+            } } } } } });
+        const fallback = machineRpcWithServerScope.getMockImplementation();
+        let uploadedBytes = 0;
+        // The receiving computer: this pack answers a whole recording and refuses a live stream.
+        machineRpcWithServerScope.mockImplementation(async (request: any) => {
+            switch (request?.method) {
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START:
+                    return { ok: false, errorCode: 'runtime_unavailable', error: 'runtime_unavailable' };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT:
+                    DaemonVoiceInferenceSttUploadInitRequestSchema.parse(request.payload);
+                    return { success: true, uploadId: 'utterance', chunkSizeBytes: 64 * 1024 };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK:
+                    uploadedBytes += DaemonVoiceInferenceSttUploadChunkRequestSchema.parse(request.payload).contentBase64.length;
+                    return { success: true };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE:
+                    return { success: true, uploadId: 'utterance', path: '/tmp/utterance', sizeBytes: uploadedBytes, sha256: 'utterance' };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE: {
+                    const input = DaemonVoiceInferenceSttTranscribeRequestSchema.parse(request.payload);
+                    return { ok: true, requestId: input.requestId, language: 'en', modelPackId: input.packId,
+                        text: input.packId === packId && uploadedBytes > 0 ? 'Check the forecast.' : '' };
+                }
+                default:
+                    return await fallback!(request);
+            }
+        });
+
+        const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        expect(getLocalVoiceState()).toMatchObject({ status: 'recording', error: null });
+        await toggleLocalVoiceTurn('s1');
+
+        expect(localVoicePendingEnqueue).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: 's1', body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: 'Check the forecast.' },
             }) } }),
         }));
     });
@@ -149,7 +174,7 @@ describe('local voice engine recording lifecycle', () => {
             throw new Error('Expected the Home presence verdict to refuse the RPC');
         });
         await toggleLocalVoiceTurn('s1');
-        expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.machineUnavailableDescription');
+        expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.machineOfflineTitle');
     });
 
     it.each([
@@ -165,6 +190,33 @@ describe('local voice engine recording lifecycle', () => {
         storage.__setState({ machines: { ...storage.getState().machines,
             'machine-1': { ...storage.getState().machines['machine-1'], active: false, presenceProtocolVersion: 1 } } });
         expect(getLocalVoiceState().error).toBe(reason);
+    });
+
+    it.each([
+        [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'before', 'server_unreachable'],
+        [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'after', 'server_unreachable'],
+        ['model_not_installed', 'after', 'stt_model_not_installed'],
+    ] as const)('names the lost Home when transcription failed with %s and the connection was known lost %s it', async (errorCode, known, reason) => {
+        const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
+        const storage = await getStorage();
+        await toggleLocalVoiceTurn('s1');
+        machineRpcWithServerScope.mockImplementationOnce(async () => {
+            if (known === 'before') storage.__setState({ endpointStatus: 'offline' });
+            throw createRpcCallError({ error: 'no answer', errorCode });
+        });
+        try {
+            await toggleLocalVoiceTurn('s1');
+            if (known === 'after') {
+                expect(getLocalVoiceState().error).not.toBe('server_unreachable');
+                storage.__setState({ endpointStatus: 'offline' });
+            }
+            expect(getLocalVoiceState().error).toBe(reason);
+            // The call has ended: a returning Home does not take its reason away.
+            storage.__setState({ endpointStatus: 'online' });
+            expect(getLocalVoiceState().error).toBe(reason);
+        } finally {
+            storage.__setState({ endpointStatus: 'online' });
+        }
     });
 
     it('resets to idle when STT request throws (network error)', async () => {

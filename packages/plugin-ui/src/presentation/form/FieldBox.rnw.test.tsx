@@ -2,8 +2,12 @@ import { Text, TextInput } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { HappierMaterialRoleProvider } from '../layout/Surface.js';
-import { HAPPIER_FIELD_BOX_METRICS, HappierFieldBoxHeightScope, HappierFieldBoxTrigger, HappierFieldTextBox } from './FieldBox.js';
+import { resolveHappierTypeScale } from '../text/typeScale.js';
+import {
+  HAPPIER_FIELD_BOX_METRICS, HappierFieldBoxHeightScope, HappierFieldBoxTrigger, HappierFieldTextBox, resolveHappierFieldTextInputMetrics,
+} from './FieldBox.js';
 
 /**
  * WF-ACCEPT-1119B item 6: on a popover (the floating glass plane) the field box took the plane's translucent coat, so
@@ -77,6 +81,14 @@ describe('field box height scope', () => {
     } finally {
       scoped.unmount();
       page.unmount();
+    }
+  });
+
+  it('types at the small control\'s text step in a field of its height, and at the field\'s own step in any other', () => {
+    const { fontSize, lineHeight } = resolveHappierTypeScale('body', 'web');
+    expect(resolveHappierFieldTextInputMetrics({ heightPx: HAPPIER_PAGE_METRICS.smallControlHeightPx })).toMatchObject({ fontSize, lineHeight });
+    for (const input of [{}, { heightPx: 42 }]) {
+      expect(resolveHappierFieldTextInputMetrics(input).fontSize).toBe(HAPPIER_FIELD_BOX_METRICS.fontSizePx);
     }
   });
 });

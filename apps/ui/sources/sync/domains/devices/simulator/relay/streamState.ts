@@ -12,7 +12,7 @@ import type { LiveStreamViewerCapabilities } from '@/sync/domains/machines/peer/
 
 import { frameToAvccChunks, frameToUrl, resolveFrameCodecId } from '../selectors';
 import type { SimulatorPreviewStreamState } from '../types';
-import { SimulatorSidebandMessageV1Schema, type SimulatorSidebandMessageV1, type SimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/sidebandV1';
+import { SimulatorRecordingChangedV1Schema, SimulatorSidebandMessageV1Schema, type SimulatorSidebandMessageV1, type SimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/sidebandV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { decodeUTF8 } from '@/encryption/text';
 
@@ -27,11 +27,13 @@ export type SimulatorRelayStreamState = Readonly<{
     sidebands?: Partial<Record<SimulatorSidebandKindV1, SimulatorSidebandMessageV1>>;
     player: LiveStreamPlayerState;
     streamId?: string;
+    recordingChangeSequence?: number;
     avccChunks?: readonly Uint8Array[];
 }>;
 
 export type SimulatorRelayIngestionEvent =
     | Readonly<{ type: 'sideband'; message: SimulatorSidebandMessageV1 }>
+    | Readonly<{ type: 'recording_changed'; sequence: number }>
     | Readonly<{
         type: 'open';
         sourceCodecs: readonly MachineLiveStreamCodecIdV1[];
@@ -45,9 +47,9 @@ export type SimulatorRelayIngestionEvent =
         capabilities: LiveStreamViewerCapabilities;
         preferredCodec?: MachineLiveStreamCodecIdV1;
     }>
-    | Readonly<{ type: 'frame'; frame: MachineLiveStreamFrameV1 }>
+    | Readonly<{ type: 'frame'; frame: MachineLiveStreamFrameV1; avccChunks?: readonly Uint8Array[] }>
     | Readonly<{ type: 'frame_decoded'; streamId: string }>
-    | Readonly<{ type: 'reconnecting'; reasonCode: string; streamId?: string }>
+    | Readonly<{ type: 'reconnecting'; reasonCode: string; streamId?: string; discardAvcc?: boolean }>
     | Extract<LiveStreamPlayerEvent, { type: 'error' }>
     | Readonly<{ type: 'stopped'; reasonCode?: string }>;
 
@@ -65,6 +67,8 @@ export function reduceSimulatorRelayStreamState(
     switch (event.type) {
         case 'sideband':
             return { ...state, sidebands: { ...state.sidebands, [event.message.kind]: event.message } };
+        case 'recording_changed':
+            return { ...state, recordingChangeSequence: event.sequence };
         case 'reset_open':
             return reduceSimulatorRelayStreamState(
                 createSimulatorRelayStreamState(event.streamId),
@@ -91,7 +95,7 @@ export function reduceSimulatorRelayStreamState(
             const streamId = event.frame.streamId;
             if (codecId === 'h264.avcc') {
                 if (state.player.selectedCodec !== codecId || state.player.activeRenderer !== 'webcodecs') return state;
-                const chunks = frameToAvccChunks(event.frame);
+                const chunks = event.avccChunks ?? frameToAvccChunks(event.frame);
                 if (!chunks || chunks.length === 0) {
                     return {
                         ...state,
@@ -149,11 +153,13 @@ export function reduceSimulatorRelayStreamState(
             return {
                 ...state,
                 ...(event.streamId ? { streamId: event.streamId } : {}),
+                ...(event.discardAvcc ? { avccChunks: undefined } : {}),
                 player: reduceLiveStreamPlayerState(state.player, { type: 'reconnecting', reasonCode: event.reasonCode }),
             };
         case 'error':
             return {
                 ...state,
+                avccChunks: undefined,
                 player: reduceLiveStreamPlayerState(state.player, event),
             };
         case 'stopped':
@@ -171,6 +177,7 @@ export function toSimulatorPreviewStreamState(state: SimulatorRelayStreamState):
     const player = state.player;
     return {
         ...(state.sidebands ? { sidebands: state.sidebands } : {}),
+        ...(state.recordingChangeSequence !== undefined ? { recordingChangeSequence: state.recordingChangeSequence } : {}),
         phase: player.phase,
         selectedCodec: player.selectedCodec,
         activeRenderer: player.activeRenderer,
@@ -201,7 +208,11 @@ export function mapSimulatorRelayEnvelopeToIngestionEvent(input: Readonly<{
             if (message.frame.streamId !== input.streamId) return null;
             if (message.frame.payloadKind === 'metadata') {
                 try {
-                    const parsed = SimulatorSidebandMessageV1Schema.safeParse(JSON.parse(decodeUTF8(decodeBase64(message.frame.payloadBase64))));
+                    const payload: unknown = JSON.parse(decodeUTF8(decodeBase64(message.frame.payloadBase64)));
+                    if (SimulatorRecordingChangedV1Schema.safeParse(payload).success) {
+                        return { type: 'recording_changed', sequence: message.frame.sequence };
+                    }
+                    const parsed = SimulatorSidebandMessageV1Schema.safeParse(payload);
                     return parsed.success ? { type: 'sideband', message: parsed.data } : null;
                 } catch { return null; }
             }

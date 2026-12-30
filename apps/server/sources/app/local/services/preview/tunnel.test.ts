@@ -560,6 +560,7 @@ describe("local service preview PMS tunnel opener", () => {
         const substreamId = decodedSubstreamOpen.header.substreamId!;
         const responseBytes = new TextEncoder().encode("HTTP/1.1 200 OK\r\n\r\nok");
         const read = stream.read()[Symbol.asyncIterator]();
+        await stream.endWrite();
 
         vi.useFakeTimers();
         try {
@@ -594,7 +595,8 @@ describe("local service preview PMS tunnel opener", () => {
                         kind: "close",
                         tunnelId,
                         substreamId,
-                        halfClose: false,
+                        halfClose: true,
+                        direction: "daemon_to_client",
                         reasonCode: "upstream_closed",
                         payloadLength: 0,
                     },
@@ -606,6 +608,7 @@ describe("local service preview PMS tunnel opener", () => {
                 done: false,
                 value: responseBytes,
             });
+            await expect(read.next()).resolves.toEqual({ done: true, value: undefined });
             expect(relay.close).toHaveBeenCalledTimes(1);
         } finally {
             vi.useRealTimers();

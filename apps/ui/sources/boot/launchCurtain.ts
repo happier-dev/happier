@@ -75,6 +75,15 @@ export function finishLaunchCurtain(): void {
   if (current() !== 'gone') publish('gone');
 }
 
+/** Starts another page's curtain: a page has only one, so tests that need a second one ask for it. */
+export function resetLaunchCurtainForTests(): void {
+  if (pendingRelease !== null) cancelAnimationFrame(pendingRelease);
+  pendingRelease = null;
+  state = null;
+  holds = 0;
+  mountedBodyPathname = undefined;
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {

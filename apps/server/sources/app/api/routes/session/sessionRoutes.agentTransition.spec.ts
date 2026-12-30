@@ -166,12 +166,14 @@ describe("sessionRoutes Agent-transition cutover publication", () => {
         });
         const stale = await route.invoke({ body: { ...body, publisher: { ...body.publisher, publisherGeneration: "6" } } });
         const foreign = await route.invoke({ userId: f.viewer.id });
-        for (const result of [stale, foreign]) {
+        const signed = { kind: "runtime-call", machineId: machine.id };
+        const wrongMachine = await route.invoke({ restrictedMachineSessionAdmission: { ...signed, machineId: randomUUID() } });
+        for (const result of [stale, foreign, wrongMachine]) {
             expect(result.reply.statusCode).toBe(403);
             expect(result.response).toEqual({ error: "session_publisher_authority_lost" });
         }
         expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
-        const first = await route.invoke();
+        const first = await route.invoke({ restrictedMachineSessionAdmission: signed });
         expect(first.reply.statusCode).toBe(200);
         const divider = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId } } });
         expect(divider.content).toEqual(body.divider.content);

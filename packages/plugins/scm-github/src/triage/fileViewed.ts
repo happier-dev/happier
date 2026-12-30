@@ -43,12 +43,12 @@ function viewedState(value: unknown): ScmFileViewedStateV1 | null {
 export async function readGithubFileViewed(input: unknown, context: GithubTriageInvocationContext): Promise<ScmFileViewedReadResultV1> {
   const parsed = GithubFileViewedReadInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT);
-  const limit = parsed.data.limit;
+  const { limit, continuation } = parsed.data;
   const admitted = await admitGithubDetailInvocation({ ...parsed.data, admissibleKinds: ['pull-request'] }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
   const files: Array<{ path: string; state: ScmFileViewedStateV1 }> = [];
-  let cursor: string | null = null;
-  let headOid: string | undefined;
+  let cursor: string | null = continuation?.cursor ?? null;
+  let headOid = continuation?.headOid;
   do {
     const result = await sendGithubGraphqlRequest({ query: READ_QUERY, readOnlyGraphql: true,
       variables: { ...admitted.route, number: Number(admitted.entryNumber), cursor } }, { client: admitted.client, now: Date.now });
@@ -68,11 +68,16 @@ export async function readGithubFileViewed(input: unknown, context: GithubTriage
       files.push({ path: row.path, state });
     }
     const page = pr.files.pageInfo;
-    if (!page.hasNextPage || (limit !== undefined && files.length >= limit)) {
-      return { kind: 'ready', headOid, files: limit === undefined ? files : files.slice(0, limit) };
+    const nextCursor = page.hasNextPage && typeof page.endCursor === 'string' ? page.endCursor : null;
+    if (page.hasNextPage && (!nextCursor || nextCursor === cursor)) {
+      return unavailable(INVALID_RESPONSE);
     }
-    if (typeof page.endCursor !== 'string' || !page.endCursor || page.endCursor === cursor) return unavailable(INVALID_RESPONSE);
-    cursor = page.endCursor;
+    if (!page.hasNextPage || (limit !== undefined && files.length >= limit)) {
+      // A cursor can only advance past rows the caller actually received.
+      return { kind: 'ready', headOid, files: limit === undefined ? files : files.slice(0, limit),
+        ...(limit !== undefined && files.length <= limit ? { nextCursor } : {}) };
+    }
+    cursor = nextCursor;
   } while (true);
 }
 

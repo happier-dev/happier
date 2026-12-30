@@ -141,7 +141,9 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const projectFilesOverride = inPlace ? undefined : currentChoice
         ?? (managedProjectMode === 'copy' ? MANAGED_PROJECT_COPY_DEFAULT : undefined);
     const onProjectFilesChange = React.useCallback((value: SessionProjectFilesV1 | undefined) => {
-        setEdit({ key: placementKey, value, managedProjectMode });
+        setEdit(previous => previous?.key === placementKey
+            ? { ...previous, value, managedProjectMode }
+            : { key: placementKey, value, managedProjectMode });
     }, [managedProjectMode, placementKey]);
     const selectCloudRepository = React.useCallback((selection: Readonly<{ source: ScmCredentialFreeRepositorySelectorV1; branch: string; gitAccount?: QualifiedConnectedAccountRef; gitHubApp?: GitHubAppCloneSelectionV1 }>) => {
         setEdit({ key: placementKey, value: { kind: 'git_clone', ...selection }, managedProjectMode });

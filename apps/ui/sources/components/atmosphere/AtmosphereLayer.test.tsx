@@ -10,7 +10,8 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AtmosphereLayer } from './AtmosphereLayer';
 import { AtmosphereDissolve } from './AtmosphereDissolve';
-import { atmosphereStageStore } from './atmosphereStage';
+import { atmosphereResettleFact, atmosphereStageStore } from './atmosphereStage';
+import { HomeIdleResettle } from './HomeIdleResettle';
 import { pictureStore } from './pictureStore';
 import type { BackdropWorkerRequest, BackdropWorkerResponse } from './backdropCanvas.types';
 import { GlassAtmosphereBehindSetterProvider, GlassAtmosphereToneSetterProvider, GlassRuntimeEnvironmentProvider, useGlassRuntimeEnvironment } from '@/components/ui/glass/glassRuntimeEnvironment';
@@ -28,6 +29,8 @@ import { PublicProfilePictureDescriptorV1Schema } from '@happier-dev/protocol/ac
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storeUserAtmospherePicture } from './atmosphereSettings';
 import { PageAtmosphereStage } from './PageAtmosphereStage';
+
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
 
 const host = vi.hoisted(() => ({ emitter: null as ReturnType<typeof import('@/dev/testkit/mocks/reactNative').createReactNativeAppStateEmitter> | null }));
 
@@ -89,7 +92,7 @@ it.each(['window', 'profile', 'reviewed'] as const)('releases clipped %s preview
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     let paints = 0;
     try {
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture']) });
         storage.setState(state => ({ ...state, settings: { ...state.settings, homeAtmosphere: presentation } }));
         const preview = kind === 'reviewed'
             ? <PublicPictureBand picture={{ layout: 'horizon', descriptor }} data="data:image/png;base64,YWJj" copyId="clipped-reviewed" />
@@ -117,7 +120,88 @@ it.each(['window', 'profile', 'reviewed'] as const)('releases clipped %s preview
     } finally {
         await screen?.unmount();
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
+    }
+});
+
+it('pauses and resumes both wallpaper haze canvases while the Home composer is writing', async () => {
+    const previous = storage.getState();
+    const canvases: { frames: number }[] = [];
+    const home = { id: -1, surface: 'home' as const, geometry: {
+        rect: { x: 0, y: 0, width: 80, height: 60 }, band: 35, horizonAt: 0.86, focus: { x: 40, y: 25 },
+    } };
+    vi.stubGlobal('Worker', class {
+        onmessage: ((event: { data: BackdropWorkerResponse }) => void) | null = null;
+        postMessage(message: BackdropWorkerRequest) {
+            if (!('request' in message)) return;
+            const { width: w, height: h } = message.request;
+            const target = 'localId' in message.request.source && message.request.source.localId === 'haze-new';
+            queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ok: true,
+                result: { rgba: new Uint8ClampedArray(w * h * 4).fill(target ? 210 : 10), w, h } } }));
+        }
+        terminate() {}
+    });
+    vi.stubGlobal('ImageData', class {
+        constructor(public data: Uint8ClampedArray, public width: number, public height: number) {}
+    });
+    const frames = new Map<number, FrameRequestCallback>();
+    let token = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++token, callback); return token; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    const step = () => act(async () => {
+        const callbacks = [...frames.values()];
+        frames.clear();
+        for (const callback of callbacks) callback(performance.now() + 16);
+    });
+    const select = (localId: string) => storage.setState(state => ({
+        settingsScope: pictureAccountScope,
+        settings: { ...state.settings, homeAtmosphere: { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture',
+            picture: { ref: { kind: 'user', localId }, layout: 'wallpaper' } } },
+    }));
+    const element = (writing: boolean) => <>
+        <HomeIdleResettle picture={null} focused writing={writing} sending={false} />
+        <AtmosphereLayer sheetRadius={12} chrome={false} />
+    </>;
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        for (const localId of ['haze-old', 'haze-new']) {
+            await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob([localId]) });
+        }
+        select('haze-old');
+        atmosphereStageStore.setStage(home, true);
+        screen = await renderScreen(element(false), { createNodeMock: element => {
+            if (element.type !== 'canvas') {
+                return { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, 80, 60) };
+            }
+            const canvas = { frames: 0 };
+            canvases.push(canvas);
+            return {
+                getContext: () => ({
+                    getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(10) }),
+                    putImageData: () => { canvas.frames++; },
+                }),
+            };
+        } });
+        const counts = () => canvases.map(canvas => canvas.frames);
+        await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1]));
+        await act(async () => { atmosphereResettleFact.announce('haze-new', false); select('haze-new'); });
+        await vi.waitFor(async () => {
+            await step();
+            for (const canvas of canvases) expect(canvas.frames).toBeGreaterThan(1);
+        });
+        await screen.update(element(true));
+        const pausedCounts = counts();
+        await step();
+        expect(counts()).toEqual(pausedCounts);
+        await screen.update(element(false));
+        await step();
+        expect(counts()).toEqual(pausedCounts.map(count => count + 1));
+    } finally {
+        await screen?.unmount();
+        atmosphereResettleFact.clear();
+        atmosphereResettleFact.setPaused(true);
+        storage.setState(previous, true);
+        for (const localId of ['haze-old', 'haze-new']) await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -147,7 +231,7 @@ it.each(['horizon', 'wallpaper'] as const)('hands the planet over to a painted %
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     let paints = 0;
     try {
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture']) });
         storage.setState(state => ({ ...state, settings: { ...state.settings, homeAtmosphere: DEFAULT_HOME_ATMOSPHERE } }));
         atmosphereStageStore.setStage(home, true);
         screen = await renderScreen(<AtmosphereLayer sheetRadius={12} chrome={false} />, { createNodeMock: element =>
@@ -224,7 +308,7 @@ it.each(['horizon', 'wallpaper'] as const)('hands the planet over to a painted %
     } finally {
         await screen?.unmount();
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -293,7 +377,7 @@ it.each(['page', 'Project'] as const)('keeps an excluded %s opaque beside Home t
         expect(Color(flattenTestStyle(masks()[0]!.props.style).backgroundColor as string).alpha()).toBe(1);
     };
     try {
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture']) });
         storage.setState(state => ({ ...state, settings: { ...state.settings, glassBlurEnabled: true,
             glassSurfaceMaterials: glassPresetMaterials('auto'), homeAtmosphere: {
                 ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', showOn: ['home'],
@@ -333,7 +417,7 @@ it.each(['page', 'Project'] as const)('keeps an excluded %s opaque beside Home t
     } finally {
         await screen?.unmount();
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -413,7 +497,7 @@ it.each(['host', 'presentation'] as const)('defers automatic picture acquisition
         expect(paints).toBe(0);
         // An explicit admitted add uses the existing ingress even with no automatic presentation
         // demand; hiding the host must not turn pictureStore into another admission authority.
-        await act(async () => { added = await storeUserAtmospherePicture(new Blob(['chosen user pixels']), () => true); });
+        await act(async () => { added = await storeUserAtmospherePicture(new Blob(['chosen user pixels']), pictureAccountScope, () => true); });
         expect(added).not.toBeNull();
         expect(decode).toHaveBeenCalledTimes(1);
         expect(fetchPicture).not.toHaveBeenCalled();
@@ -436,7 +520,7 @@ it.each(['host', 'presentation'] as const)('defers automatic picture acquisition
         visibilityState = 'visible';
         await act(async () => host.emitter!.emit('active'));
         storage.setState(previous, true);
-        if (added) await pictureStore.remove(added);
+        if (added) await pictureStore.remove(added, pictureAccountScope);
         await pictureStore.remove(`builtin:${first.id}`);
         await pictureStore.remove(`builtin-thumb:${first.id}`);
         await pictureStore.remove(`builtin:${latest.id}`);
@@ -479,7 +563,7 @@ it('paints Home Horizon after a zero-size layout and a real resize, then restore
     const localId = 'home-horizon-recovery';
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture']) });
         storage.setState(state => ({ ...state, settings: { ...state.settings, homeAtmosphere: {
             ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', picture: { ref: { kind: 'user', localId }, layout: 'horizon' },
         } } }));
@@ -502,7 +586,7 @@ it('paints Home Horizon after a zero-size layout and a real resize, then restore
         await screen?.unmount();
         vi.useRealTimers();
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -529,7 +613,7 @@ it('does not remeasure a shared band render when another pane projects the same 
     const localId = 'band-tone-cost';
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture']) });
         storage.setState(state => ({ ...state, settings: { ...state.settings, homeAtmosphere: {
             ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', picture: { ref: { kind: 'user', localId }, layout: 'horizon' },
         } } }));
@@ -569,7 +653,7 @@ it('does not remeasure a shared band render when another pane projects the same 
     } finally {
         await screen?.unmount();
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -592,7 +676,7 @@ it('withdraws a hidden retained Project band without worker jobs or paints, and 
     });
     const previous = storage.getState();
     const localId = 'retained-project-band';
-    await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture'], { type: 'image/webp' }) });
+    await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture'], { type: 'image/webp' }) });
     let currentFocus = true;
     const scene = (visible: boolean) => {
         currentFocus = visible;
@@ -654,7 +738,7 @@ it('withdraws a hidden retained Project band without worker jobs or paints, and 
         await screen?.unmount();
         vi.useRealTimers();
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -770,7 +854,7 @@ it('projects one continuous picture in a scrolling Home beside stationary Projec
     });
     const previous = storage.getState();
     const localId = 'split-scroll-test';
-    await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture'], { type: 'image/webp' }) });
+    await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture'], { type: 'image/webp' }) });
     const home = { id: -1, surface: 'home' as const, geometry: {
         rect: { x: 0, y: 0, width: 500, height: 600 }, band: 350, horizonAt: 0.86, focus: { x: 250, y: 250 },
     } };
@@ -813,7 +897,7 @@ it('projects one continuous picture in a scrolling Home beside stationary Projec
         await screen.unmount();
     } finally {
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -841,7 +925,7 @@ it('measures the tone again where the content settles, without waiting for anoth
     });
     const previous = storage.getState();
     const localId = 'settling-geometry-test';
-    await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture'], { type: 'image/webp' }) });
+    await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture'], { type: 'image/webp' }) });
     const rect = { x: 0, y: 0, width: 800, height: 600 };
     const tones: (GlassAtmosphereTone | undefined)[] = [];
     try {
@@ -868,7 +952,7 @@ it('measures the tone again where the content settles, without waiting for anoth
         await screen.unmount();
     } finally {
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 
@@ -893,7 +977,7 @@ it('holds the tone through a live resize and measures it once where the content 
     });
     const previous = storage.getState();
     const localId = 'live-resize-tone-test';
-    await pictureStore.put({ localId, kind: 'user', data: new Blob(['prepared picture'], { type: 'image/webp' }) });
+    await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture'], { type: 'image/webp' }) });
     const rect = { x: 0, y: 0, width: 800, height: 600 };
     const tones: (GlassAtmosphereTone | undefined)[] = [];
     const nodeMock = (element: { type: unknown }) => element.type === 'canvas' ? { getContext: () => ({ putImageData() {} }) } : {
@@ -929,7 +1013,7 @@ it('holds the tone through a live resize and measures it once where the content 
         await screen.unmount();
     } finally {
         storage.setState(previous, true);
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 

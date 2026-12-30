@@ -10,6 +10,7 @@ const fixtureMetadata = (() => {
     return metadata;
 })();
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
+import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import type {
   ServerAccountRequestAuthority,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -113,7 +114,7 @@ describe('canonical History Account boundary', () => {
 
   it('loads one discovery page at a time and reuses warm metadata on explicit refresh', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
-    const { sync } = await import('@/sync/sync');
+    const { sync } = await import('@/sync/syncEngine');
     const { planSessionTranscriptEviction } = await import('@/sync/engine/sessions/sessionTranscriptRetention');
     const { readMountedSessionTranscriptConsumerSessionIdsForRetention } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
     const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -216,7 +217,7 @@ describe('canonical History Account boundary', () => {
 
   it.each([false, true])('exports all saved pages and clears only the selected Account (legacy artifact: %s)', async (legacyArtifact) => {
     const { storage } = await import('@/sync/domains/state/storage');
-    const { sync } = await import('@/sync/sync');
+    const { sync } = await import('@/sync/syncEngine');
     const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const accountA = 'history-account-a';
@@ -237,7 +238,12 @@ describe('canonical History Account boundary', () => {
       const id = `history-carrier-${label}`;
       const { machineId: _machineId, ...metadata } = fixtureMetadata;
       const session = createSessionFixture({ id, serverId: homeId, seq: seqs[0], active: false,
-        metadata: { ...metadata, ...buildVoiceConversationMetadata() } });
+        metadata: {
+          ...metadata,
+          ...(label === 'a'
+            ? buildSystemSessionMetadataV1({ key: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY, hidden: true })
+            : buildVoiceConversationMetadata()),
+        } });
       const wire = SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session);
       carriers.set(authorization, wire);
       const ownsCarrier = (init?: RequestInit) => bearer(init) === authorization && carriers.has(authorization);

@@ -24,15 +24,19 @@ function findingTargetsRelay(finding: RepairFinding, entry: LocalRelayEntry): bo
   return false;
 }
 
+export function localRelayStatus(entry: LocalRelayEntry) {
+  if (entry.serviceActive !== true) return 'stopped';
+  return entry.healthy === false ? UNHEALTHY_WORD : HEALTHY_WORD;
+}
+
 function cardFor(entry: LocalRelayEntry, findings: readonly RepairFinding[], invoker: string): string[] {
   const hit = findings.filter((f) => findingTargetsRelay(f, entry));
-  const running = entry.serviceActive === true;
-  const unhealthy = entry.healthy === false;
+  const statusWord = localRelayStatus(entry);
   const hasFinding = hit.length > 0;
 
   const g = hasFinding
     ? glyph.action()
-    : running && !unhealthy
+    : statusWord === HEALTHY_WORD
       ? glyph.success()
       : glyph.info();
 
@@ -40,12 +44,7 @@ function cardFor(entry: LocalRelayEntry, findings: readonly RepairFinding[], inv
   const version = cleanRelayRuntimeVersion(entry.version);
   const url = entry.relayUrl ?? '(no URL)';
   const scope = `${entry.mode} scope`;
-  const statusWord = running && !unhealthy
-    ? HEALTHY_WORD
-    : running && unhealthy
-      ? UNHEALTHY_WORD
-      : 'stopped';
-  const statusRendered = running && !unhealthy
+  const statusRendered = statusWord === HEALTHY_WORD
     ? severity.success(statusWord)
     : severity.info(statusWord);
 

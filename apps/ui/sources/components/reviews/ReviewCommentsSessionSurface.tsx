@@ -8,7 +8,6 @@ import type {
     ReviewCommentBulkTransitionResponseV1,
     ReviewCommentEditResponseV1,
     ReviewCommentRedactResponseV1,
-    ReviewCommentReplyResponseV1,
     ReviewCommentTransitionResponseV1} from '@happier-dev/protocol/reviews/comments/actions';
 import type {
     ReviewCommentStateV1,
@@ -35,6 +34,7 @@ import { createReviewCommentsActions } from '@/sync/domains/reviews/comments/act
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     recordReviewCommentWrites,
+    refreshReviewCommentReply,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { partitionReviewComments, selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
 import {
@@ -67,13 +67,53 @@ const ACTIVE_REVIEW_COMMENT_STATES: readonly ReviewCommentStateV1[] = [
 
 const REVIEW_COMMENT_UI_MUTATION_PREFIX = 'review-comment-ui';
 
+type ReplyRecovery = Readonly<{
+    refresh: () => ReturnType<typeof refreshReviewCommentReply>;
+    reopenDraft: () => Promise<void>;
+    checkedAbsent?: true;
+}>;
+
 type CommentMutationProblem = Readonly<{
+    replyRecovery?: ReplyRecovery;
     failure: ActionExecuteFailure | null;
-    recovery?: 'check-session' | 'check-session-before-retry' | 'check-session-after-failure' | 'refresh-comment';
+    recovery?: 'check-session' | 'check-session-after-failure' | 'refresh-comment';
 }>;
 
 function readCommentMutationFailure(error: unknown): ActionExecuteFailure | null {
     return readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+}
+
+async function sendCommentDelegation(send: () => Promise<unknown>,
+    options?: Readonly<{ allowUnchanged: boolean }>): Promise<void | CommentMutationProblem> {
+    let sent: unknown;
+    try {
+        sent = await send();
+    } catch (error) {
+        const failure = readCommentMutationFailure(error);
+        if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
+            return { failure, recovery: 'check-session' };
+        }
+        throw error;
+    }
+    if (options?.allowUnchanged && sent && typeof sent === 'object' && 'status' in sent && sent.status === 'unchanged') return;
+    const admission = readSessionComposerMessageAdmission(sent);
+    if (admission.kind === 'unaccepted') {
+        const { receipt, code } = admission;
+        return {
+            failure: { ok: false, errorCode: code, error: code,
+                ...(receipt?.status === 'rejected' ? { failureCause: receipt.failureCause,
+                    details: receipt.details, effectAttempted: receipt.effectAttempted } : {}),
+            },
+            ...(!receipt || receipt.status === 'outcomeUnknown' ? { recovery: 'check-session' } : {}),
+        };
+    }
+    const receipt = admission.receipt;
+    if (receipt.status === 'failed' || receipt.status === 'cancelled') {
+        // Draft custody can settle before delivery fails. The admitted input is already in the Session.
+        return { failure: { ok: false, errorCode: receipt.code, error: receipt.code,
+            ...('errorDetail' in receipt && receipt.errorDetail ? { details: receipt.errorDetail } : {}) },
+            recovery: 'check-session-after-failure' };
+    }
 }
 
 export type ReviewCommentsSessionSurfaceProps = Readonly<{
@@ -243,12 +283,11 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         if (!props.sessionId) return;
         if (original.finding && (original.reviewId || original.runId)) {
             if (!await comments.decide(original.id, 'accept')) throw new Error(t('runPage.review.couldNotSaveChoice'));
-            await props.execute('review.apply', original.reviewId
+            return sendCommentDelegation(() => props.execute('review.apply', original.reviewId
                 ? { sessionId: props.sessionId, reviewId: original.reviewId, commentIds: [original.id] }
                 : { sessionId: props.sessionId, reviews: [{ runId: original.runId!, findings: [{ ...original.finding,
                     comment: { id: original.id, state: original.state, serverRevision: original.serverRevision,
-                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] });
-            return;
+                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] }), { allowUnchanged: true });
         }
         const body = resolveReviewCommentBodyPromptDefault(original.body);
         if (body === undefined) throw new Error('review_comment_body_unavailable');
@@ -261,35 +300,9 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             ...(snapshot ? { snapshot } : {}),
             engineId: original.engineId, flags: original.flags, comment: original,
         }])}`;
-        let sent: unknown;
-        try {
-            sent = await props.execute('session.message.send', { sessionId: props.sessionId, message: text },
-                { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') });
-        } catch (error) {
-            const failure = readCommentMutationFailure(error);
-            if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
-                return { failure, recovery: 'check-session' };
-            }
-            throw error;
-        }
-        const admission = readSessionComposerMessageAdmission(sent);
-        if (admission.kind === 'unaccepted') {
-            const { receipt, code } = admission;
-            return {
-                failure: { ok: false, errorCode: code, error: code,
-                    ...(receipt?.status === 'rejected' ? { failureCause: receipt.failureCause,
-                        details: receipt.details, effectAttempted: receipt.effectAttempted } : {}),
-                },
-                ...(!receipt || receipt.status === 'outcomeUnknown' ? { recovery: 'check-session-before-retry' } : {}),
-            };
-        }
-        const receipt = admission.receipt;
-        if (receipt.status === 'failed' || receipt.status === 'cancelled') {
-            // Draft custody can settle before delivery fails. The admitted input is already in the Session.
-            return { failure: { ok: false, errorCode: receipt.code, error: receipt.code,
-                ...('errorDetail' in receipt && receipt.errorDetail ? { details: receipt.errorDetail } : {}) },
-                recovery: 'check-session-after-failure' };
-        }
+        const problem = await sendCommentDelegation(() => props.execute('session.message.send', { sessionId: props.sessionId, message: text },
+            { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') }));
+        if (problem) return problem;
         let comment = original;
         const transition = async (toState: ReviewCommentStateV1) => {
             const response = await actions.transition({
@@ -325,35 +338,11 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
     const commentsById = React.useRef(commentsState.byId);
     commentsById.current = commentsState.byId;
 
-    const replyToComment = React.useCallback(async (input: Readonly<{ parentCommentId: string }>) => {
-        const parent = commentsById.current[input.parentCommentId];
-        if (!parent) return;
-        const body = trimPromptValue(await Modal.prompt(
-            t('files.reviewComments.durable.replyPromptTitle'),
-            t('files.reviewComments.durable.replyPromptBody'),
-            {
-                confirmText: t('files.reviewComments.durable.reply'),
-                cancelText: t('common.cancel'),
-            },
-        ));
-        if (!body) return;
-        const response = await actions.reply({
-            parentCommentId: input.parentCommentId,
-            reviewId: parent.reviewId,
-            projectId: parent.projectId,
-            workspace: parent.workspace,
-            expectedParentServerRevision: parent.serverRevision,
-            body,
-            clientMutationId: createReviewCommentClientMutationId('reply'),
-        }) as ReviewCommentReplyResponseV1;
-        upsertUpdatedComments([response.parent, response.comment]);
-    }, [actions, upsertUpdatedComments]);
-
     const bulkTransition = React.useCallback(async (input: ReviewCommentBulkTransitionInput) => {
         const groups = new Map<string, ReviewCommentV1[]>();
         for (const id of input.commentIds) {
             const comment = commentsById.current[id];
-            if (!comment) continue;
+            if (!comment || comment.state === input.toState) continue;
             const key = JSON.stringify([comment.reviewId, comment.projectId, comment.workspace, comment.state]);
             const group = groups.get(key) ?? [];
             group.push(comment);
@@ -415,10 +404,31 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         ? presentActionExecutionFailure(mutationFailure.failure, t('errors.operationFailed')) : null, [mutationFailure, language]);
     const renderMutationFailure = React.useCallback(() => {
         if (!mutationFailure) return null;
+        const { replyRecovery } = mutationFailure;
+        if (replyRecovery) {
+            const refresh = async () => {
+                const result = await replyRecovery.refresh().catch(() => 'unknown' as const);
+                setMutationFailure(current => current !== mutationFailure ? current : result === 'saved' ? null
+                    : { ...current, replyRecovery: { ...replyRecovery, checkedAbsent: result === 'absent' ? true : undefined } });
+            };
+            return <View testID={failureTestID} accessibilityRole="alert">
+                <SurfaceStateCard
+                    size="line"
+                    kind="error"
+                    title={t('toolView.pending.unknownTitle')}
+                    reason={failurePresentation?.reason}
+                    diagnosticCode={mutationFailure.failure?.errorCode}
+                    action={{ label: t('files.reviewComments.durable.refresh'), onPress: () => void refresh(), testID: `${failureTestID}-refresh` }}
+                    secondaryAction={replyRecovery.checkedAbsent
+                        ? { label: t('files.reviewComments.durable.reply'), onPress: () => void replyRecovery.reopenDraft(), testID: `${failureTestID}-reply` }
+                        : undefined}
+                />
+            </View>;
+        }
         const { recovery } = mutationFailure;
-        const uncertain = recovery === 'check-session' || recovery === 'check-session-before-retry';
+        const uncertain = recovery === 'check-session';
         const refreshOnly = recovery === 'refresh-comment';
-        const retry = !recovery || recovery === 'check-session-before-retry';
+        const retry = !recovery;
         const checkSession = uncertain || recovery === 'check-session-after-failure';
         const reason = checkSession
             ? [uncertain ? null : failurePresentation?.reason, t('files.reviewComments.durable.delegationCheckSession')].filter(Boolean).join(' ')
@@ -458,8 +468,36 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         onRedact: (comment) => runCommentMutation(comment, redactComment),
         ...(props.sessionId ? { onDelegate: (comment: ReviewCommentV1) => runCommentMutation(comment, delegateComment) } : {}),
     }), [historyCardActions, runCommentMutation, editComment, redactComment, props.sessionId, delegateComment]);
-    const onReply = React.useCallback((input: Readonly<{ parentCommentId: string }>) => runMutation(() => replyToComment(input), input.parentCommentId),
-        [runMutation, replyToComment]);
+    const onReply = React.useCallback(async ({ parentCommentId }: Readonly<{ parentCommentId: string }>) => {
+        if (!target) return;
+        const draftTarget = target;
+        async function openReply(defaultValue?: string) {
+            const body = trimPromptValue(await Modal.prompt(
+                t('files.reviewComments.durable.replyPromptTitle'),
+                t('files.reviewComments.durable.replyPromptBody'),
+                {
+                    defaultValue,
+                    confirmText: t('files.reviewComments.durable.reply'),
+                    cancelText: t('common.cancel'),
+                },
+            ));
+            if (!body) return;
+            await runMutation(async () => {
+                const clientMutationId = createReviewCommentClientMutationId('reply');
+                try {
+                    await comments.reply(parentCommentId, body, clientMutationId);
+                } catch (error) {
+                    const failure = readCommentMutationFailure(error);
+                    if (!failure || !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) throw error;
+                    return { failure, replyRecovery: {
+                        refresh: () => refreshReviewCommentReply({ ...draftTarget, execute: props.execute, parentCommentId, clientMutationId }),
+                        reopenDraft: () => openReply(body),
+                    } };
+                }
+            }, parentCommentId);
+        }
+        await openReply();
+    }, [comments.reply, props.execute, runMutation, target]);
     const onBulkTransition = React.useCallback((input: ReviewCommentBulkTransitionInput) => runMutation(() => bulkTransition(input)), [runMutation, bulkTransition]);
     const listFooter = React.useMemo(() => commentsState.cursor ? <TextLinkButton
         testID={`${props.testID ?? 'review-comments'}-load-more`}

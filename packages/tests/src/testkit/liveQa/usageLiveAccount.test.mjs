@@ -12,13 +12,15 @@ import * as liveUsage from './usageLiveAccount.mjs';
 
 const { withLiveUsageAccount } = liveUsage;
 
-function fixtureHomeChallenge(home) {
+const fixtureServerId = 'srv_01234567890123456789012345678901';
+
+function fixtureHomeChallenge(home, serverIdentityId = fixtureServerId) {
     return Response.json({
         challengeId: 'fixture-challenge',
         nonce: 'fixture-nonce',
         issuedAt: '2026-12-22T00:00:00.000Z',
         expiresAt: '2026-12-22T00:01:00.000Z',
-        audience: { origin: home.origin },
+        audience: { origin: home.origin, serverIdentityId },
     });
 }
 
@@ -112,11 +114,15 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
             phase: 'session.launch.client_start', causeCode: 'metadata_privacy_upgrade_required', httpStatus: 409 }]);
     });
 
-    for (const { name, hasRequest, available, sameAccount } of [
+    for (const { name, hasRequest, available, sameAccount, homeName, answeringServerId, failedStep } of [
+        { name: 'reopens an Account on a Home that calls itself by another address', hasRequest: true, available: true, sameAccount: true,
+            homeName: 'http://named-home.fixture.invalid' },
+        { name: 'signs nothing for another Home at the same address', hasRequest: true, available: true, sameAccount: true,
+            answeringServerId: 'srv_98765432109876543210987654321098', failedStep: 'sign_in' },
         { name: 'reopens the same Account after present-user refusal', hasRequest: true, available: true, sameAccount: true },
         { name: 'retires an already held Account from its record', hasRequest: false, available: true, sameAccount: true },
-        { name: 'leaves erasure pending when proof opens a different Account', hasRequest: true, available: true, sameAccount: false },
-        { name: 'leaves erasure pending when the local record is unavailable', hasRequest: true, available: false, sameAccount: true },
+        { name: 'leaves erasure pending when proof opens a different Account', hasRequest: true, available: true, sameAccount: false, failedStep: 'profile' },
+        { name: 'leaves erasure pending when the local record is unavailable', hasRequest: true, available: false, sameAccount: true, failedStep: 'record' },
     ]) test(name, async t => {
         const directory = await mkdtemp(join(tmpdir(), 'usage-account-present-user-test-'));
         t.after(() => rm(directory, { recursive: true, force: true }));
@@ -125,7 +131,7 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         const locator = join(directory, 'recovery.json');
         const recoveryKey = formatRecoveryKey(new Uint8Array(32));
         if (available) {
-            await writeFile(locator, JSON.stringify({ home: home.origin, accountId, recoveryKey }), { mode: 0o600 });
+            await writeFile(locator, JSON.stringify({ home: home.origin, serverId: fixtureServerId, accountId, recoveryKey }), { mode: 0o600 });
         }
         const calls = [];
         let erased = false;
@@ -133,7 +139,7 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
             const path = new URL(input).pathname;
             calls.push(path);
             if (path === '/v1/auth/challenge') {
-                return fixtureHomeChallenge(home);
+                return fixtureHomeChallenge(new URL(homeName ?? home), answeringServerId);
             }
             if (path === '/v1/auth') {
                 const proof = JSON.parse(init.body);
@@ -156,13 +162,14 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         });
         const request = hasRequest ? (path, method, body) => fetch(new URL(path, home), { method, body: JSON.stringify(body) }) : undefined;
         const outcome = await liveUsage.retireLiveUsageAccount({ home, accountId, locator, request });
-        assert.deepEqual(outcome, available && sameAccount
-            ? { status: 'deleted', httpStatus: 200 }
-            : { status: 'pending', code: 'present_user_required', httpStatus: 403, locator });
+        assert.deepEqual(outcome, failedStep
+            ? { status: 'pending', code: 'present_user_required', httpStatus: 403, locator, failedStep }
+            : { status: 'deleted', httpStatus: 200 });
         assert.deepEqual(calls, [
             ...(hasRequest ? ['/v1/account/profile', '/v1/auth/account/delete'] : []),
-            ...(available ? ['/v1/auth/challenge', '/v1/auth', '/v1/account/profile'] : []),
-            ...(available && sameAccount ? ['/v1/auth/account/delete', '/v1/account/profile'] : []),
+            ...(available ? ['/v1/auth/challenge'] : []),
+            ...(available && failedStep !== 'sign_in' ? ['/v1/auth', '/v1/account/profile'] : []),
+            ...(!failedStep ? ['/v1/auth/account/delete', '/v1/account/profile'] : []),
         ]);
         if (available && !sameAccount) assert.ok(await stat(locator));
     });

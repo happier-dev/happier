@@ -1,5 +1,6 @@
 import type { AgentAccountUsageMeter } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { isCodexAppServerApplicationRejectionForMethod, isCodexAppServerInvalidParamsError } from '../../../runtime/appServer/compatibility.js';
 import { mapCodexRateLimitSnapshotToUsageMeters } from './rateLimitSnapshot.js';
 
 export type CodexRuntimeRateLimitsClient = Readonly<{
@@ -27,6 +28,8 @@ export async function readCodexRuntimeRateLimitsSnapshot(
       rawSnapshot: await client.request('account/rateLimits/read', null),
     };
   } catch (firstError) {
+    if (!isCodexAppServerApplicationRejectionForMethod(firstError, 'account/rateLimits/read')
+      || !isCodexAppServerInvalidParamsError(firstError)) throw firstError;
     try {
       return {
         status: 'loaded',

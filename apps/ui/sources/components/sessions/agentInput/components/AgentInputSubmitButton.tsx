@@ -321,7 +321,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
 
     if (armedSubmit && !sendMenuEnabled) return armedSubmit;
     const tooltipLabel = disabledReason ?? (sendMenuEnabled
-        ? (props.sendMenuItems ?? []).map(item => item.shortcut ? `${item.title} (${item.shortcut})` : item.title).join('\n')
+        ? (props.sendMenuItems ?? []).filter(item => item.options).map(item => item.shortcut ? `${item.title} (${item.shortcut})` : item.title).join('\n')
         : hasSendIntent ? props.submitTooltipLabel : undefined);
 
     return (
@@ -428,10 +428,12 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                     shortcut: item.shortcut,
                     testID: `agent-input-send-option-${item.id}`,
                     title: item.title,
+                    subtitle: item.subtitle,
+                    disabled: item.options === undefined,
                 }))}
                 onSelect={(id) => {
                     const item = props.sendMenuItems?.find((candidate) => candidate.id === id);
-                    if (!item) return;
+                    if (!item?.options) return;
                     setSendMenuOpen(false);
                     props.onSend(item.options);
                 }}

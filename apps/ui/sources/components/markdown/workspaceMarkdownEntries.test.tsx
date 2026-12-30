@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WORKSPACE_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import { act, applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture, createThemeFixture, renderScreen } from '@/dev/testkit';
@@ -37,7 +38,14 @@ vi.mock(fs.nativeModulePath, () => ({ default: {
 // The native image decoder is the presentation boundary; Markdown, wells and byte transfer stay real.
 vi.mock('expo-image', () => ({ Image: 'NativeImage' }));
 
-const markdown = '![Screen](./shot.png)\n\n![Second](./second.png)\n\n![Remote](https://remote.test/shot.png)';
+const markdown = [
+    '![Screen](./shot.png)',
+    '![Second](./second.png)',
+    '![Remote](https://remote.test/shot.png)',
+    '[Sibling](CHAPTER.md) and [Nested](./examples/setup.md#L7)',
+    '[Outside base](../../outside.md)',
+    '[External](https://external.test/documentation)',
+].join('\n\n');
 await prepareSessionFilesViewTestkit();
 
 async function waitForImage(screen: Awaited<ReturnType<typeof renderScreen>>, count = 1) {
@@ -143,6 +151,123 @@ describe('workspace Markdown entry points', () => {
         expect(fixture.storage.getState().localSettings.remoteImageConsentV1).toEqual([]);
         expect(transfer.prepares).toHaveLength(2);
         await screen.unmount();
+    });
+
+    it('reloads a README image replaced at the same path and opens the updated bytes in the gallery', async () => {
+        const { CodeReadmeCard } = await import('@/components/projects/files/code/CodeReadmeCard');
+        const { ModalProvider } = await import('@/modal');
+        const view = (revision: number) => <ModalProvider>
+            <CodeReadmeCard scope={fixture.scope} path="docs/README.md" reloadToken={revision} />
+        </ModalProvider>;
+        const screen = await renderScreen(view(1));
+        try {
+            await waitForImage(screen, 2);
+            const bytes = () => screen.findAllByType('NativeImage').map(node => fs.files.get(node.props.source.uri));
+            expect(bytes()).toContainEqual([97, 98, 99]);
+
+            transfer.setPayload(new Uint8Array([100, 101, 102]));
+            await screen.update(view(2));
+            await vi.waitFor(() => expect(bytes()).toEqual([[100, 101, 102], [100, 101, 102]]));
+            await act(async () => screen.findAllByTestId('markdown-image-open')[0]!.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).toBeTruthy());
+            expect(bytes().every(image => image?.join() === '100,101,102')).toBe(true);
+            expect(transfer.prepares).toHaveLength(4);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['file', 'readme'] as const)('%s opens relative links in its own workspace at the referenced line', async entry => {
+        const { FileContentPanel } = await import('@/components/workspaces/files/file/FileContentPanel');
+        const { CodeReadmeCard } = await import('@/components/projects/files/code/CodeReadmeCard');
+        const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+        const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+        const { Linking } = await import('react-native');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const state = createWorkspaceState({ id: 'markdown-tab', target: { kind: 'session', params: {
+            id: fixture.session.id, serverId: fixture.scope.serverId,
+        } }, pinned: true, preview: false });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog,
+            dispatch() {}, createId: () => 'file-tab', onChange() {}, transport: { commit() {} } });
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => 'file-tab' });
+        const opened: unknown[] = [];
+        const unregister = registerMountedWorkspaceAction(async request => {
+            const result = await execute(request.actionId, request.input, request.context);
+            const parsed = WORKSPACE_ACTION_INPUT_SCHEMAS['workspace.tabs.open'].safeParse(request.input);
+            if (result.ok && parsed.success && parsed.data.file) opened.push(parsed.data.file);
+            return result;
+        });
+        const fileLinkTarget = entry === 'file'
+            ? { kind: 'session' as const, sessionId: fixture.session.id, serverId: fixture.scope.serverId }
+            : { kind: 'project' as const, workspaceRefId: 'markdown-checkout', ...fixture.scope };
+        const targetProps = { fileLinkTarget };
+        const content = entry === 'file'
+            ? <FileContentPanel workspaceScope={fixture.scope} theme={createThemeFixture()} displayMode="markdown" sessionId={fixture.session.id}
+                filePath="docs/README.md" fileContent={markdown} diffContent={null} language="markdown"
+                selectedLineKeys={new Set()} lineSelectionEnabled={false} onToggleLine={() => {}} {...targetProps} />
+            : <CodeReadmeCard scope={fixture.scope} path="docs/README.md" {...targetProps} />;
+        const screen = await fixture.render(<WorkspaceNavigationProvider value={{
+            active: true, state, canGoBack: false, canGoForward: false, openHref: () => false, activateTab() {}, closeTab() {},
+            closeTabs() {}, dispatch() {}, navigationForTab: () => ({ push() {}, replace() {}, back() {} }),
+            registerBackStep: () => () => {}, back() {}, forward() {},
+        }}>{content}</WorkspaceNavigationProvider>);
+        const external = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        try {
+            const findProse = (label: string) => screen.findAllByType('EnrichedMarkdownText').find(
+                node => typeof node.props.markdown === 'string' && node.props.markdown.includes(label),
+            );
+            await vi.waitFor(() => expect(findProse('Sibling')).toBeTruthy());
+            const prose = findProse('Sibling')!;
+            expect.soft(prose.props.markdown).toContain('[Sibling](CHAPTER.md)');
+            expect.soft(prose.props.markdown).toContain('[Nested](./examples/setup.md#L7)');
+            await act(async () => prose.props.onLinkPress({ url: 'CHAPTER.md' }));
+            await act(async () => prose.props.onLinkPress({ url: './examples/setup.md#L7' }));
+            const outside = findProse('Outside base')!;
+            await act(async () => outside.props.onLinkPress({ url: '../../outside.md' }));
+            const externalProse = findProse('External')!;
+            await act(async () => externalProse.props.onLinkPress({ url: 'https://external.test/documentation' }));
+            await vi.waitFor(() => expect(external.mock.calls).toEqual([['https://external.test/documentation']]));
+            await vi.waitFor(() => expect(opened).toEqual([
+                expect.objectContaining({ target: fileLinkTarget, path: 'docs/CHAPTER.md' }),
+                expect.objectContaining({ target: fileLinkTarget, path: 'docs/examples/setup.md',
+                    anchor: { kind: 'fileLine', startLine: 7 } }),
+            ]));
+        } finally {
+            external.mockRestore();
+            unregister();
+            await screen.unmount();
+        }
+    });
+
+    it('opens the same workspace file reference in an expanded table', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const { ModalProvider } = await import('@/modal');
+        const onLinkPress = vi.fn(() => true);
+        const path = 'CHAPTER.md';
+        const markdown = ['| Guide |', '| --- |', '| [Setup](' + path + ') |'].join('\n');
+        const screen = await renderScreen(<ModalProvider>
+            <MarkdownView markdown={markdown} workspaceFileLinks onLinkPress={onLinkPress} />
+        </ModalProvider>);
+        const readLink = () => screen.findAllByType('Text').filter(node =>
+            node.props.accessibilityRole === 'link' && node.props.children === 'Setup',
+        );
+        try {
+            await act(async () => readLink()[0]!.props.onPress());
+            expect(onLinkPress).toHaveBeenLastCalledWith(path);
+            onLinkPress.mockClear();
+
+            await act(async () => screen.findByTestId('markdown-table-open')!.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('markdown-table-viewer-scroll-y')).toBeTruthy());
+            expect(readLink()).toHaveLength(2);
+            await act(async () => readLink()[1]!.props.onPress());
+            expect(onLinkPress).toHaveBeenLastCalledWith(path);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each(['session', 'project'] as const)('public plugin Markdown resolves workspace images through its admitted %s target', async kind => {

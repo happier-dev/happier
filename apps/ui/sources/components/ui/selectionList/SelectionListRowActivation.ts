@@ -18,9 +18,8 @@
  *      type contract for safety.
  *   4. A collapsible section's disclosure row only toggles its section.
  *   5. Otherwise: invoke the option-level `onSelect` first, then bubble to
- *      the orchestrator's top-level `onSelect`. The order is observable —
- *      consumers rely on the option-level callback to mutate state before the
- *      orchestrator's `onSelect` reads it.
+ *      the orchestrator's top-level `onSelect` if the row accepts the choice.
+ *      An explicit false consumes activation while keeping the list open.
  */
 
 import type { GestureResponderEvent } from 'react-native';
@@ -62,11 +61,13 @@ export function activateSelectionListRow(args: ActivateSelectionListRowArgs) {
         return true;
     }
     if (args.context || args.invocation) {
-        option.onSelect?.(args.event, args.context, args.invocation);
+        const rowResult: unknown = option.onSelect?.(args.event, args.context, args.invocation);
+        if (rowResult === false) return true;
         const result = onSelect(option.id, option, args.context, args.invocation);
         if (result instanceof Promise) return result;
     } else {
-        option.onSelect?.(args.event);
+        const rowResult: unknown = option.onSelect?.(args.event);
+        if (rowResult === false) return true;
         onSelect(option.id, option);
     }
     return true;

@@ -91,7 +91,9 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
       customResumePrompt: 'Frozen custom continuation',
     });
 
-    expect(first).toEqual({ status: 'enqueued', localId: expect.any(String) });
+    expect(first).toEqual({ status: 'enqueued', localId: expect.any(String), admittedLocalId: expect.any(String) });
+    expect(first.status === 'enqueued' ? first.admittedLocalId : null)
+      .toBe(first.status === 'enqueued' ? first.localId : undefined);
     expect(first.status === 'enqueued' ? readPendingLocalId(first.localId) : null)
       .toBe(first.status === 'enqueued' ? first.localId : null);
     expect(duplicate).toEqual(first);
@@ -112,7 +114,7 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
       resumePromptMode: 'custom',
       customResumePrompt: 'Frozen custom continuation',
     });
-    expect(distinctOrigin).toEqual({ status: 'enqueued', localId: expect.any(String) });
+    expect(distinctOrigin).toEqual({ status: 'enqueued', localId: expect.any(String), admittedLocalId: expect.any(String) });
     expect(distinctOrigin.status === 'enqueued' && first.status === 'enqueued'
       ? distinctOrigin.localId
       : null).not.toBe(first.status === 'enqueued' ? first.localId : null);
@@ -226,6 +228,8 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
 
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       message: 'Continue where you left off',
+      pendingAdmissionMode: undefined,
+      requestedAction: { v: 1, kind: 'send_now' },
     }));
   });
 

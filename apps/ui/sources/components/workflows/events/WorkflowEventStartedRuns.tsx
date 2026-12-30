@@ -80,7 +80,7 @@ const StartedRunRow = React.memo(function StartedRunRow(
     props.run.state === 'running'
       ? describeWorkflowRunProgress(props.run.stepProgress)
       : null;
-  const state = formatWorkflowRunStateLabel(props.run.state);
+  const state = formatWorkflowRunStateLabel(props.run);
   const serverId = props.scope?.serverId ?? null;
   // When it started, in the meta column the event rows use, on the same shared clock.
   const startedAt = Date.parse(props.run.createdAt);
@@ -101,7 +101,7 @@ const StartedRunRow = React.memo(function StartedRunRow(
       }
       onPress={() => router.push(createWorkflowRunListRowRoute({
         id: props.run.id, summary: props.run, automation: null,
-      }, serverId) as never)}
+      }, serverId, props.scope?.accountId) as never)}
     />
   );
 });

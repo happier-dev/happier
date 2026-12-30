@@ -313,7 +313,7 @@ describe("connectRoutes (external auth finalize keyless) (integration)", () => {
         const account = await db.account.create({ data: { encryptionMode: input.encryptionMode, publicKey: null } });
         const identity = await db.accountIdentity.create({ data: {
             accountId: account.id, provider: "github", providerUserId: "123", providerLogin: "octocat", profile: { id: 123, login: "octocat" },
-            token: input.token && encryptString(["user", account.id, "github", "token"], input.token),
+            token: input.token ? encryptString(["user", account.id, "github", "token"], input.token) : null,
             eligibilityStatus: input.stored, eligibilityCheckedAt: new Date(), eligibilityNextCheckAt: new Date(Date.now() + 86_400_000),
         } });
         const app = createTestApp();

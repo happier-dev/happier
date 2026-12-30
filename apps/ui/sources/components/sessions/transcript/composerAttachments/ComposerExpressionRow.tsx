@@ -36,10 +36,11 @@ function ComposerExpressionList(props: ComposerExpressionRowProps) {
   const { binding } = useServerCredentialAccountScopeBinding(homeServerId);
   const expressions = React.useMemo(
     () =>
-      props.expressions.map(({ instanceId, expression }) => ({
+      props.expressions.map(({ instanceId, expression, expressionItemType }) => ({
         key: instanceId,
         testID: `transcript-composer-expression:${props.messageId}:${instanceId}`,
         expression,
+        expressionItemType,
       })),
     [props.expressions, props.messageId],
   );

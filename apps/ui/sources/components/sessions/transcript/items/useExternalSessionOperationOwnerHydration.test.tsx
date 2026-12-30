@@ -419,6 +419,33 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         expect(hook.getCurrent().status).toBe('ready');
     });
 
+    it('joins a pending Check Again read and settles both presses with its outcome', async () => {
+        const progress = createProgress();
+        const retry = createDeferred<{ ok: true; progress: ExternalSessionOperationProgressV1 }>();
+        machineExternalSessionOperationStatusSpy
+            .mockRejectedValueOnce(new Error('status read failed'))
+            .mockReturnValueOnce(retry.promise)
+            .mockResolvedValue({ ok: true, progress });
+        const hook = await renderOwnerHydration({
+            presentation: createPresentation(),
+            isExactOwner: true,
+            machineOnline: true,
+        });
+        expect(hook.getCurrent().status).toBe('unavailable');
+
+        await act(async () => {
+            const first = hook.getCurrent().checkAgain();
+            const firstSignal = machineExternalSessionOperationStatusSpy.mock.calls[1]?.[1]?.signal;
+            const second = hook.getCurrent().checkAgain();
+            retry.resolve({ ok: true, progress });
+            expect(await Promise.all([first, second])).toEqual([true, true]);
+            expect(firstSignal?.aborted).toBe(false);
+        });
+
+        expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(2);
+        expect(hook.getCurrent().progress).toEqual(progress);
+    });
+
     it('separates not-owner and offline from a failed read', async () => {
         machineExternalSessionOperationStatusSpy.mockResolvedValue({
             ok: true,

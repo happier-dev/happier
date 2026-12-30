@@ -9,54 +9,28 @@
  * translation job, and it is why they live in `Route.i18n` rather than in the
  * string catalogue.
  *
- * Bundles and imports rather than parsing, for the same reason the string
+ * Loads the route table rather than parsing it, for the same reason the string
  * extractor does: several titles are built from `AGENTS.length` and friends, and
- * a static read would capture the template instead of the sentence.
+ * a static read would capture the template instead of the sentence. Vite loads
+ * it, as in the site's own build, so the pages may use what only Vite knows.
  */
-import { build } from 'esbuild';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { websiteDeployment } from './siteDeployment.mjs';
+import { fileURLToPath } from 'node:url';
+import { createServer, defaultServerConditions } from 'vite';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'src/i18n/generated/routeMeta.en.json');
 
-const tmp = mkdtempSync(join(ROOT, '.route-meta-'));
+const vite = await createServer({
+    root: ROOT, appType: 'custom', logLevel: 'error', cacheDir: join(ROOT, 'node_modules/.vite-route-meta'),
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
+    // The workspace packages may not be built yet.
+    ssr: { resolve: { conditions: ['happier-source', ...defaultServerConditions] } },
+});
 
 try {
-    const bundled = join(tmp, 'routes.mjs');
-    await build({
-        entryPoints: [join(ROOT, 'src/routes.tsx')],
-        outfile: bundled,
-        bundle: true,
-        format: 'esm',
-        platform: 'node',
-        target: 'node20',
-        jsx: 'automatic',
-        packages: 'external',
-        // Route metadata only reads the eager route table. Leave browser-only
-        // dynamic imports for the site build that loads those routes.
-        plugins: [{
-            name: 'defer-browser-route-imports',
-            setup(context) {
-                context.onResolve({ filter: /^\./ }, (args) => (
-                    args.kind === 'dynamic-import' ? { path: args.path, external: true } : undefined
-                ));
-            },
-        }],
-        // routes.tsx reaches the analytics module, which reads
-        // `import.meta.env.VITE_POSTHOG_KEY`. That is a Vite substitution and
-        // plain Node has no `import.meta.env` at all, so the import throws
-        // before a single route is read. Nothing here needs the value.
-        define: {
-            'import.meta.env': '{}',
-            'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(websiteDeployment().siteOrigin),
-        },
-        logLevel: 'silent',
-    });
-
-    const { ROUTES } = await import(pathToFileURL(bundled).href);
+    const { ROUTES } = await vite.ssrLoadModule('/src/routes.tsx');
     const meta = {};
     for (const route of ROUTES) {
         if (!route.locales?.some(locale => locale !== 'en')) continue;
@@ -80,7 +54,7 @@ try {
         );
     }
 } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    await vite.close();
 }
 
 if (process.argv.includes('--write-locales')) await import('./i18n-apply-route-meta.mjs');

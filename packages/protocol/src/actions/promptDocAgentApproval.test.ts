@@ -38,7 +38,7 @@ function harness() {
     serversList: inventory, reviewEnginesList: inventory, agentsBackendsList: inventory,
     agentsModelsList: inventory, sessionSendMessage: empty, sessionPermissionRespond: empty,
     sessionUserActionAnswer: empty, sessionTargetPrimarySet: empty, sessionTargetTrackedSet: empty,
-    sessionList: empty, sessionActivityGet: empty, sessionRecentMessagesGet: empty,
+    sessionList: empty, sessionActivityGet: empty,
     daemonMemorySearch: async () => ({ v: 1, ok: true, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: empty, resetGlobalVoiceAgent: async () => {},

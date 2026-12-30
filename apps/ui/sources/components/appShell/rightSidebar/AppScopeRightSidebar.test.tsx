@@ -406,6 +406,65 @@ describe('AppScopeRightSidebar', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['palette', 'plugin'] as const)('opens a populated standalone App panel from Discussion via %s', async (opener) => {
+        const { router } = await import('expo-router');
+        const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { DiscussionPaneHost } = await import('@/components/discussions/DiscussionRightSidebar');
+        const { buildDiscussionPaneScopeId } = await import('@/components/discussions/discussionPaneScope');
+        const { AppScopeRightSidebar } = await import('./AppScopeRightSidebar');
+        const discussionId = 'discussion-a';
+        const scopeId = buildDiscussionPaneScopeId({ discussionId });
+        const destination = appDetailPlacement.binding.destination;
+        const projection = projectionWith(withSelectedContributionOrigin(appDetailPlacement, {
+            generation: 1, machineId: 'machine-a', materializationId: 'install-a',
+        }));
+        let binding: PluginSurfaceDestinationNavigationBinding | undefined;
+        let pane: Pick<ReturnType<typeof useAppPaneContext>, 'dispatch' | 'getReadState'> | undefined;
+        let openFromPalette: ReturnType<typeof useOpenAppRightSidebarTab> | undefined;
+        const onBinding = (next: PluginSurfaceDestinationNavigationBinding) => { binding = next; };
+        function Opener() {
+            pane = useAppPaneContext(value => ({ dispatch: value.dispatch, getReadState: value.getReadState }));
+            openFromPalette = useOpenAppRightSidebarTab();
+            return null;
+        }
+        const screenFor = (appPanel: boolean) => <AppTargetNavigationScope projection={projection} onBinding={onBinding}>
+            <Opener />
+            {appPanel
+                ? <AppScopeRightSidebar scopeId={APP_PANE_SCOPE_ID} pluginUiProjection={projection} platform="web" />
+                : <DiscussionPaneHost discussionId={discussionId} main={null} />}
+        </AppTargetNavigationScope>;
+        routerState.pathname = '/discussions/discussion-a';
+        const screen = await renderScreen(screenFor(false));
+        try {
+            expect(pane?.getReadState().activeScopeId).toBe(scopeId);
+            await act(async () => pane?.dispatch({
+                type: 'selectRightDestination', scopeId, destination: { kind: 'builtin', id: 'discussionParticipants' },
+            }));
+            const before = pane?.getReadState().scopes[scopeId].right;
+            expect(before?.isOpen).toBe(true);
+            const push = vi.mocked(router.push);
+            push.mockClear();
+            const input = { itemId: 'discussion-item' };
+            await act(async () => {
+                if (opener === 'palette') {
+                    if (!openFromPalette) throw new Error('Expected the mounted palette opener');
+                    openFromPalette(destination);
+                } else {
+                    if (!binding) throw new Error('Expected the mounted plugin opener');
+                    await expect(binding.openSurface({ destination, input })).resolves.toEqual({ ok: true });
+                }
+            });
+            expect(pane?.getReadState().scopes[scopeId].right).toEqual(before);
+            expect(push).toHaveBeenCalledWith('/plugins/panels?pluginId=acme.preview&destinationId=detail-panel');
+            routerState.pathname = '/plugins/panels';
+            await screen.update(screenFor(true));
+            expect(latestMountFor('detail-panel')?.placement.binding).toHaveProperty('destination', destination);
+            expect(latestMountFor('detail-panel')?.launchInput).toEqual(opener === 'plugin' ? input : undefined);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('mounts an available app-scope plugin tab surface through the canonical host', async () => {
         const { AppScopeRightSidebar } = await import('./AppScopeRightSidebar');
         paneScopeSeed.selectedDestination = {
@@ -447,31 +506,33 @@ describe('AppScopeRightSidebar', () => {
         expect(latestMountFor('app-panel')?.binding?.openSurface).toBeUndefined();
     });
 
-    it('selects the exact qualified destination requested by the compact App route', async () => {
+    it('applies each App deep link once, after its exact panel appears', async () => {
         const { AppScopeRightSidebar } = await import('./AppScopeRightSidebar');
-
-        const screen = await renderScreen(
+        const nextPlacement = createAppSidebarPlacement({ descriptorId: 'next-panel', rendererId: 'detail-panel', order: 30 });
+        const requested = appDetailPlacement.binding.destination;
+        const render = (projection: PluginUiProjectionModel, destination = requested) => (
             <AppScopeRightSidebar
                 scopeId={APP_PANE_SCOPE_ID}
-                requestedDestination={{ pluginId: 'acme.preview', localId: 'detail-panel' }}
-                pluginUiProjection={projectionWith(
-                    withSelectedContributionOrigin(appSidebarPlacement, {
-                        generation: 1,
-                        machineId: 'machine-a',
-                        materializationId: 'install-a',
-                    }),
-                    withSelectedContributionOrigin(appDetailPlacement, {
-                        generation: 1,
-                        machineId: 'machine-a',
-                        materializationId: 'install-a',
-                    }),
-                )}
+                requestedDestination={destination}
+                pluginUiProjection={projection}
                 platform="web"
-            />,
+            />
         );
 
+        const screen = await renderScreen(render(projectionWith(appSidebarPlacement)));
+        expect(runtime.pane.scopeState?.right.selectedDestination ?? null).toBeNull();
+        const projection = projectionWith(appSidebarPlacement, appDetailPlacement, nextPlacement);
+        await screen.update(render(projection));
         expect(latestMountFor('detail-panel')).toBeTruthy();
         expect(latestMountFor('app-panel')).toBeNull();
+
+        await screen.pressByTestIdAsync('app-scope-right-sidebar-tab:plugin:acme.preview:app-panel');
+        expect(runtime.pane.scopeState?.right.selectedDestination).toEqual({ kind: 'plugin', destination: appSidebarPlacement.binding.destination });
+        expect(latestMountFor('app-panel')).toBeTruthy();
+
+        await screen.update(render(projection, nextPlacement.binding.destination));
+        expect(runtime.pane.scopeState?.right.selectedDestination).toEqual({ kind: 'plugin', destination: nextPlacement.binding.destination });
+        expect(latestMountFor('next-panel')).toBeTruthy();
     });
 
     // §3.1: connectivity is no longer this sidebar's decision. The bound

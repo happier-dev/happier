@@ -7,11 +7,12 @@ import { assertProfileCompatibleWithBackendTarget, resolveAccountProfileForSessi
 import { DEFAULT_AGENT_ID, normalizeBundledAgentRoutingId, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import { BackendTargetKeyV2InputSchema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildConfiguredAcpAgentSelectionV1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol';
@@ -21,12 +22,11 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
+import { readCliMcpServerCatalogFromCredentials } from '@/settings/mcp/mcpServerStore';
 import { readSkillLibraryItems } from '@/prompts/skills/library/readSkillLibraryItems';
 import { readAccountPluginSkills } from '@/prompts/skills/library/readAccountPluginSkills';
-import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { UnavailableAgentPlugin } from '@/plugins/projection/registry/types';
 
 import type { SessionCreateSpawnRequest } from './parseSessionCreateSpawnOptions';
@@ -109,12 +109,10 @@ function defaultNormalizerDeps(): SessionCreateSpawnRequestNormalizerDeps {
     readCapabilityCatalogs: async (kinds) => {
       const credentials = await readStoredCredentials();
       if (!credentials) throw Object.assign(new Error('Capability catalogs unavailable'), { code: 'catalog_unavailable' });
-      const settings = await resolveAvailableAccountSettings({ credentials });
-      if (!settings) throw Object.assign(new Error('Capability catalogs unavailable'), { code: 'catalog_unavailable' });
       const [mcp, skills] = await Promise.all([
-        kinds.mcp ? createCliMcpServerStore({ credentials }).readCatalog() : null,
+        kinds.mcp ? readCliMcpServerCatalogFromCredentials(credentials) : null,
         kinds.skills ? readSkillLibraryItems({ ...createCredentialedAccountArtifactStore(credentials),
-          readPluginSkills: (signal, skillIds) => readAccountPluginSkills({ credentials, settings, signal, skillIds, availableOnly: true }) }) : [],
+          readPluginSkills: (signal, skillIds) => readAccountPluginSkills({ credentials, signal, skillIds, availableOnly: true }) }) : [],
       ]);
       if (mcp && mcp.status !== 'ready') throw Object.assign(new Error('MCP catalog unavailable'), { code: 'catalog_unavailable' });
       return { mcp: mcp?.catalog.servers ?? [], skills };
@@ -192,9 +190,16 @@ function resolveConfiguration(
   };
 }
 
+type SessionCreateNormalizationContext = Readonly<{
+  creationKey?: SessionCreationKeyV1;
+  credentials?: StoredCredentials | null;
+  signal?: AbortSignal;
+}>;
+
 async function resolveAgentTarget(
   request: SessionCreateSpawnRequest,
   deps: SessionCreateSpawnRequestNormalizerDeps,
+  context: SessionCreateNormalizationContext,
 ): Promise<Readonly<{
   agentId?: string;
   agentTarget: SessionSpawnNewInputV2['agentTarget'];
@@ -259,6 +264,23 @@ async function resolveAgentTarget(
       }
     }
   }
+  if (!agent?.identity && requestedTarget?.kind === 'backend' && context.credentials) {
+    const { credentials, signal } = context;
+    const [{ createRequesterAgentReads }, { resolveServerHttpBaseUrl }, { requireReadyAcpCatalog }] = await Promise.all([
+      import('@/session/creation/requesterAgentReads'),
+      import('@/api/client/serverHttpBaseUrl'),
+      import('@happier-dev/protocol/acp/catalog/catalogRowsV1'),
+    ]);
+    const requester = createRequesterAgentReads({
+      credentials, signal, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => !signal?.aborted,
+    });
+    const catalog = requireReadyAcpCatalog(await requester.readAcpCatalog());
+    const definition = catalog.record.definitions.find(({ name }) => name === requestedTarget.backendId);
+    if (definition) {
+      const { agentTarget } = buildConfiguredAcpAgentSelectionV1(definition.id);
+      return { agentTarget, backendTargetKey: buildBackendTargetKeyV2(agentTarget) };
+    }
+  }
   if (!agent?.identity) {
     invalidSessionCreateAgent(requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : selectedAgentId, 'agent_identity_unavailable');
   }
@@ -308,8 +330,10 @@ async function resolveExecutionTarget(
 export async function normalizeSessionCreateSpawnRequest(
   request: SessionCreateSpawnRequest,
   suppliedDeps?: SessionCreateSpawnRequestNormalizerDeps,
+  context: SessionCreateNormalizationContext = {},
 ): Promise<NormalizedSessionCreateSpawnRequest> {
   const deps = suppliedDeps ?? defaultNormalizerDeps();
+  const scoped = context.creationKey !== undefined;
 
   const directory = readWorkspacePathSpellingV1(request.directory);
   if (!directory) {
@@ -317,7 +341,7 @@ export async function normalizeSessionCreateSpawnRequest(
   }
   const profileId = nonEmptyString(request.profileId);
   const builtInPreset = profileId ? readBuiltInSessionPreset(profileId) : undefined;
-  const selectedProfile = profileId && !builtInPreset ? await (async () => {
+  const selectedProfile = !scoped && profileId && !builtInPreset ? await (async () => {
     const credentials = await readStoredCredentials();
     if (!credentials) throw new Error('Authentication required to select a preset.');
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
@@ -331,10 +355,10 @@ export async function normalizeSessionCreateSpawnRequest(
     ? { ...request, backendTargetKey: buildBackendTargetKeyV2(preferredTarget) } : request;
   const updatedAtMs = deps.now();
   const deferAgent = !effectiveRequest.backendTargetKey
-    && (builtInPreset !== undefined || modernPreset || request.projectContext !== undefined);
+    && (scoped || builtInPreset !== undefined || modernPreset || request.projectContext !== undefined);
   const [executionTarget, resolvedAgent] = await Promise.all([
-    resolveExecutionTarget(request, deps),
-    deferAgent ? null : resolveAgentTarget(effectiveRequest, deps),
+    scoped ? undefined : resolveExecutionTarget(request, deps),
+    deferAgent ? null : resolveAgentTarget(effectiveRequest, scoped ? { ...deps, readAgentDefinitions: () => [] } : deps, scoped ? {} : context),
   ]);
   if (selectedProfile && !modernPreset && resolvedAgent) {
     assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
@@ -355,6 +379,9 @@ export async function normalizeSessionCreateSpawnRequest(
     invalidSessionCreateArgument(`permission mode "${permissionModeRaw}" is invalid.`);
   }
   const agentModeId = nonEmptyString(request.agentModeId);
+  if (scoped && request.capabilitySelectionNames) {
+    invalidSessionCreateArgument('in an Agent shell, pass the exact Skill and MCP server ids in the selection JSON.');
+  }
   const capabilitySelection = await resolveCapabilityNames(request, deps);
   // The `default` reset sentinel is native-only: a Provider connection may serve
   // a model literally named `default`, so the canonical resolver — not this
@@ -373,6 +400,7 @@ export async function normalizeSessionCreateSpawnRequest(
   })();
   const candidate = {
     ...(executionTarget ? { executionTarget } : {}),
+    ...(context.creationKey ? { creationKey: context.creationKey } : {}),
     ...(request.projectContext ? { projectContext: request.projectContext } : {}),
     ...(request.approvalProfileId !== undefined ? { approvalProfileId: request.approvalProfileId } : {}),
     directory: { kind: 'path', path: directory },

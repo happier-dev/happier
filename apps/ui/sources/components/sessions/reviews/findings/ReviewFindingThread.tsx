@@ -4,7 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import type { ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewQuestionRunReference } from '@/components/reviews/detail/useReviewQuestionRuns';
+import { isReviewCommentReplyForMutation, type ReviewCommentReplyIdentity } from '@/sync/domains/reviews/comments/reviewRunComments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -61,6 +62,8 @@ export function ReviewFindingCommentReply(props: Readonly<{ entry: ReviewFinding
     );
 }
 
+export type ReviewFindingPendingQuestion = Readonly<{ body: string; reply: ReviewCommentReplyIdentity | null }>;
+
 /** Where a finding's questions are composed and who they go to. */
 export type ReviewFindingAskContext = Readonly<{
     /** The reviewer's Session; none for a background reviewer. */
@@ -72,7 +75,7 @@ export type ReviewFindingAskContext = Readonly<{
     /** "Waiting for Sonnet 5…" while a sent question has no answer yet. */
     waitingLabel: string;
     /** The Run that was asked, once it ended without an answer arriving here. */
-    endedRun?: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
+    endedRun?: ReviewQuestionRunReference;
 }>;
 
 /**
@@ -84,7 +87,7 @@ export function ReviewFindingThread(props: Readonly<{
     finding: ReviewFinding;
     entries: readonly ReviewFindingThreadEntryView[];
     /** A question sent whose answer has not arrived yet. */
-    pendingQuestion: string | null;
+    pendingQuestion: ReviewFindingPendingQuestion | null;
     askContext: ReviewFindingAskContext;
     onAsk: (messageMarkdown: string) => Promise<boolean>;
     findBlockPrefix?: string;
@@ -121,7 +124,9 @@ function MissingAnswer(props: Readonly<{ rowId: string; run: NonNullable<ReviewF
         <View style={styles.missing}>
             <Text style={styles.waiting}>{t('runPage.review.answerMissing')}</Text>
             <TextLinkButton size="meta" testID={`review-finding-open-answer-run:${props.rowId}`} label={t('runs.openRun')}
-                onPress={() => { void openRun({ sessionId: run.sessionId ?? null, serverId, machineId: run.machineId, runId: run.runId }); }} />
+                onPress={() => { void openRun(run.machineId === undefined
+                    ? { sessionId: run.sessionId, serverId, runId: run.runId }
+                    : { sessionId: run.sessionId ?? null, serverId, machineId: run.machineId, runId: run.runId }); }} />
         </View>
     );
 }
@@ -133,16 +138,19 @@ function MissingAnswer(props: Readonly<{ rowId: string; run: NonNullable<ReviewF
 export function ReviewFindingThreadEntries(props: Readonly<{
     rowId: string;
     entries: readonly ReviewFindingThreadEntryView[];
-    pendingQuestion: string | null;
+    pendingQuestion: ReviewFindingPendingQuestion | null;
     askContext: ReviewFindingAskContext;
     onAsk: (messageMarkdown: string) => Promise<boolean>;
     findBlockPrefix?: string;
+    /** The page has the field elsewhere (`ReviewFindingAskField`), so only what was said stands here. */
+    fieldElsewhere?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const find = useStructuredFindState();
     // The saved question takes the place of its echo while its answer is on the way.
-    const last = props.entries.at(-1);
-    const questionShown = last?.kind === 'comment' && last.comment.author.kind === 'user';
+    const reply = props.pendingQuestion?.reply;
+    const questionShown = reply && props.entries.some(entry => entry.kind === 'comment'
+        && isReviewCommentReplyForMutation(entry.comment, reply));
     return (
         <>
             {props.entries.map((entry, index) => entry.kind === 'comment' ? (
@@ -167,26 +175,37 @@ export function ReviewFindingThreadEntries(props: Readonly<{
             {props.pendingQuestion ? (
                 <View style={styles.entry}>
                     {questionShown ? null : <View style={styles.question}>
-                        <Text style={styles.questionText}>{props.pendingQuestion}</Text>
+                        <Text style={styles.questionText}>{props.pendingQuestion.body}</Text>
                     </View>}
                     {props.askContext.endedRun && props.askContext.serverId
                         ? <MissingAnswer rowId={props.rowId} run={props.askContext.endedRun} serverId={props.askContext.serverId} />
                         : <Text style={styles.waiting}>{props.askContext.waitingLabel}</Text>}
                 </View>
             ) : null}
-            <React.Suspense fallback={null}>
-                <LazyReviewFollowUpComposer
-                    testID={`review-finding-ask-field:${props.rowId}`}
-                    sessionId={props.askContext.sessionId}
-                    serverId={props.askContext.serverId}
-                    accountLifetime={props.askContext.accountLifetime}
-                    draftRunId={props.askContext.draftRunId}
-                    placeholder={t('runPage.review.askPlaceholder')}
-                    recipient={props.askContext.recipient}
-                    onSend={props.onAsk}
-                />
-            </React.Suspense>
+            {props.fieldElsewhere ? null : <ReviewFindingAskField rowId={props.rowId} askContext={props.askContext} onAsk={props.onAsk} />}
         </>
+    );
+}
+
+/** The one field for the next question about a finding. */
+export function ReviewFindingAskField(props: Readonly<{ rowId: string; askContext: ReviewFindingAskContext; onAsk: (messageMarkdown: string) => Promise<boolean>;
+    /** It stands inside a card of its host. */
+    onCard?: boolean }>) {
+    const { recipient } = props.askContext;
+    return (
+        <React.Suspense fallback={null}>
+            <LazyReviewFollowUpComposer
+                testID={`review-finding-ask-field:${props.rowId}`}
+                sessionId={props.askContext.sessionId}
+                serverId={props.askContext.serverId}
+                accountLifetime={props.askContext.accountLifetime}
+                draftRunId={props.askContext.draftRunId}
+                placeholder={props.onCard && recipient.backendIds.length < 2 ? t('reviewOneByOne.askAbout', { reviewer: recipient.label }) : t('runPage.review.askPlaceholder')}
+                recipient={recipient}
+                embedded={props.onCard}
+                onSend={props.onAsk}
+            />
+        </React.Suspense>
     );
 }
 

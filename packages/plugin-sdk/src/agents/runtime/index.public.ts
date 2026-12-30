@@ -13,6 +13,10 @@ export type {
 export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from '../../agentRuntime/projections.js';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
+  GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
+  GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
+  STEER_REQUIRES_OWN_TURN,
+  readCodexSpendLimitCode,
   estimateUsageModelCost,
   isSessionModeSelectionUnavailable,
   listHappierToolAutoApprovedNamesV1,
@@ -173,6 +177,7 @@ export type { AgentConnectedAccountRuntimeAuthAdapterResultV1 } from '../../agen
 export type { AgentConnectedAccountRuntimeAuthFailureKind } from '../../agentRuntime/projections.js';
 export { createAcpAgentRuntime, createAcpConversationOpener, requireAcpExecutionRunConversation } from '../../agentRuntime/createAcpAgentRuntime.js';
 export type { AgentAcpConversationLaunch } from '../../agentRuntime/createAcpAgentRuntime.js';
+export { requestAcpPlanReview } from '../../agentRuntime/acpPlanReview.js';
 export { createAcpSessionLoadResumeReachabilityProbe } from '../../agentRuntime/acpResumeReachability.js';
 export type { AgentConnectedAccountRuntimeAuthSelectionV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthHotApplyInputV1 } from '../../agentRuntime/projections.js';
@@ -272,7 +277,14 @@ export type { AgentSessionHooksService } from '../../agentRuntime/projections.js
 export { classifyManagedSessionHookRpcFailure } from '../../agentRuntime/managedHooks.js';
 export type { AgentSessionHostServices } from '../../agentRuntime/projections.js';
 export type { AgentSessionInputFilesService } from '../../agentRuntime/projections.js';
-export { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentInputImageUnavailableSendResult } from '../../agentRuntime/verifiedInputImages.js';
+export {
+    AgentInputImageUnavailableError,
+    assertAgentModelAcceptsImageInput,
+    readAgentInputImageReferences,
+    resolveVerifiedAgentInputImages,
+    type AgentInputImageUnavailableSendResult,
+    type AgentModelImageInput,
+} from '../../agentRuntime/verifiedInputImages.js';
 export type { AgentSessionVerifiedImageInput } from '../../agentRuntime/projections.js';
 export type { AgentSessionHappierToolsService } from '../../agentRuntime/projections.js';
 export type { AgentSessionNativeHomeService } from '../../agentRuntime/projections.js';

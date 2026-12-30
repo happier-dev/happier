@@ -91,6 +91,98 @@ describe('apiSocket reachability supervision', () => {
         }
     });
 
+    it('reconnects through the retained Iroh listener after Retry fails while the Home is down', async () => {
+        const boundary = createSocketIoBoundaryStub({ autoConnect: false });
+        const serverUrl = 'https://iroh-retry.example.test';
+        const origin = 'http://127.0.0.1:45981';
+        const homeIdentity = 'srv_home_retry';
+        const token = createAccountTokenForTests('account-iroh-retry');
+        let homeOnline = true;
+        let listenerActive = false;
+        let connectionActive = false;
+        let socketOrigin: string;
+        vi.doMock('socket.io-client', () => ({
+            io: (url: string) => {
+                socketOrigin = new URL(url).origin;
+                return boundary.socket;
+            },
+        }));
+        boundary.socket.connect.mockImplementation(() => {
+            if (socketOrigin === origin && listenerActive && homeOnline) {
+                connectionActive = true;
+                boundary.trigger('connect');
+            } else {
+                boundary.socket.active = false;
+                boundary.trigger('connect_error', new Error('Home unreachable'));
+            }
+        });
+        const owners = await loadConnectionOwners();
+        const previousServerId = owners.runtime.getActiveServerSnapshot().serverId;
+        await owners.runtime.upsertAndActivateServer({ serverUrl });
+        owners.fetch.setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.origin !== origin || !listenerActive || !homeOnline) throw new TypeError('Network request failed');
+            connectionActive = true;
+            return Response.json(url.pathname === '/v1/features'
+                ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } }
+                : { ok: true });
+        });
+        const { createIrohHomeTunnelRuntime } = await import('@/sync/runtime/nativeIrohTunnels/runtime');
+        const iroh = createIrohHomeTunnelRuntime({
+            native: {
+                async ensureHomeTunnel() {
+                    if (!homeOnline) throw new Error('Home unreachable');
+                    listenerActive = true;
+                    connectionActive = true;
+                    return {
+                        leaseId: 'native-iroh-retry', homeServerIdentityId: homeIdentity,
+                        homeEndpointId: 'endpoint-retry', runtimeOrigin: origin,
+                        carrier: 'iroh', observedPath: 'direct', startedAtMs: 1,
+                    };
+                },
+                async releaseHomeTunnel() {
+                    listenerActive = false;
+                    connectionActive = false;
+                },
+                async getTunnelStatus() {
+                    return listenerActive ? { active: true, connectionActive, observedPath: 'direct' } : null;
+                },
+            },
+        });
+        const request = {
+            homeServerIdentityId: homeIdentity,
+            endpoint: { endpointId: 'endpoint-retry' },
+            canonicalServerUrl: serverUrl,
+            verification: { kind: 'authenticated' as const, token },
+        };
+        const { apiSocket } = await import('./apiSocket');
+        vi.useFakeTimers();
+        try {
+            await iroh.ensureHomeTunnel(request);
+            apiSocket.initialize({ endpoint: serverUrl, token, runtimeOrigin: origin, carrier: 'iroh' }, null);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(boundary.socket.connected).toBe(true);
+
+            homeOnline = false;
+            connectionActive = false;
+            boundary.trigger('disconnect', 'transport close');
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(boundary.socket.connected).toBe(false);
+            expect(owners.runtime.getActiveServerSnapshot().runtimeOrigin).toBe(origin);
+            await expect(iroh.ensureHomeTunnel(request)).rejects.toThrow();
+
+            homeOnline = true;
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(boundary.socket.connected).toBe(true);
+            expect(owners.runtime.getActiveServerSnapshot().runtimeOrigin).toBe(origin);
+        } finally {
+            apiSocket.disconnect();
+            await iroh.dispose();
+            owners.fetch.resetRuntimeFetch();
+            await owners.runtime.setActiveServer({ serverId: previousServerId });
+        }
+    });
+
     it('asks the Home why once its live connection keeps being turned away', async () => {
         const boundary = createSocketIoBoundaryStub({ autoConnect: false });
         vi.doMock('socket.io-client', () => ({ io: () => boundary.socket }));

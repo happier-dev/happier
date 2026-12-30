@@ -112,4 +112,25 @@ describe('runHsetupCli (interactive system tasks)', () => {
       ok: true,
     });
   });
+
+  it('accepts a pasted private key when a computer is added over SSH', async () => {
+    const lines: string[] = [];
+    await runHsetupCli(['system-tasks', 'run', '--spec-json', JSON.stringify({
+      protocolVersion: 1,
+      kind: 'remote.ssh.bootstrapMachine.v1',
+      params: {
+        relay: { relayUrl: 'https://home.example.test' },
+        // Nothing listens on this port, so the run ends at the host check, after the key was accepted.
+        ssh: { target: 'root@127.0.0.1', port: 1, auth: 'keyfile', identityPrivateKey: 'pasted-key-fixture' },
+      },
+    })], {
+      stdin: { async readAll() { return ''; }, async readLine() { return null; } },
+      stdout: { write(chunk) { lines.push(chunk); } },
+      stderr: { write() {} },
+    });
+    const events = lines.join('').trim().split('\n').map((line) => JSON.parse(line));
+    expect(events.at(-1).error?.message).not.toContain('private key');
+    expect(events).toContainEqual(expect.objectContaining({ stepId: 'ssh.trust' }));
+    expect(lines.join('')).not.toContain('pasted-key-fixture');
+  });
 });

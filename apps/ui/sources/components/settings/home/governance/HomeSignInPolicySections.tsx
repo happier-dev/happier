@@ -135,17 +135,6 @@ function methodEffectivelyOn(method: AuthenticationMethod): boolean {
         && (action.enabled || (action.reason !== undefined && action.reason !== 'method_not_enabled')));
 }
 
-/**
- * A method's switch: a deployment lock or a missing prerequisite answers first,
- * then the stored list, then what the Home offers today. A method that lacks its
- * prerequisite reads as the stored list has it, so one left on can be turned off.
- */
-function methodOn(method: AuthenticationMethod, draft: SignInPolicyDraft): boolean {
-    if (method.unavailable) return draft.enabledMethodIds?.includes(method.id) === true;
-    if (method.fixedBy) return methodEffectivelyOn(method);
-    return draft.enabledMethodIds ? draft.enabledMethodIds.includes(method.id) : methodEffectivelyOn(method);
-}
-
 function methodRowsFor(options: HomeAuthenticationOptionsV1, draft: SignInPolicyDraft): readonly AuthenticationMethod[] {
     const offered = new Set(options.methods.map((method) => method.id));
     // A stored method the deployment no longer lists stays visible so it can be removed.
@@ -155,10 +144,16 @@ function methodRowsFor(options: HomeAuthenticationOptionsV1, draft: SignInPolicy
     return [...options.methods, ...retained];
 }
 
-function onMethodIds(rows: readonly AuthenticationMethod[], draft: SignInPolicyDraft, offered: ReadonlySet<string>): string[] {
-    return rows
-        .filter((method) => (offered.has(method.id) ? methodOn(method, draft) : draft.enabledMethodIds?.includes(method.id) === true))
-        .map((method) => method.id);
+function inheritedMethodOn(method: AuthenticationMethod): boolean {
+    return method.unavailable === undefined && (methodEffectivelyOn(method)
+        || (method.fixedBy !== undefined && method.actions.some(action => action.id === 'connect' && action.enabled)));
+}
+
+function onMethodIds(options: HomeAuthenticationOptionsV1, draft: SignInPolicyDraft): readonly string[] {
+    // A method fixed on by the deployment stays in the first list while its prerequisites are missing.
+    return draft.enabledMethodIds ?? options.methods
+        .filter(method => inheritedMethodOn(method) || (method.fixedBy !== undefined && method.unavailable !== undefined))
+        .map(method => method.id);
 }
 
 function accountModesView(draft: SignInPolicyDraft, options: HomeAuthenticationOptionsV1): readonly AccountMode[] {
@@ -268,7 +263,11 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const homeAddress = homeProfile ? resolveHomeDisplayAddress(homeProfile) : context.homeName;
     const committed = draftFromProjection(context);
     const committedKey = committed ? JSON.stringify(committed) : '';
-    const [draft, setDraft] = React.useState<SignInPolicyDraft | null>(null);
+    const [pendingPolicy, setPendingPolicy] = React.useState<Readonly<{
+        draft: SignInPolicyDraft;
+        expectedRevision: number;
+    }> | null>(null);
+    const draft = pendingPolicy?.draft ?? null;
     const [saving, setSaving] = React.useState(false);
     const [admissionOpen, setAdmissionOpen] = React.useState(false);
     const [askingWidening, setAskingWidening] = React.useState(false);
@@ -290,7 +289,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
 
     React.useEffect(() => {
         operationInFlightRef.current = null;
-        setDraft(null);
+        setPendingPolicy(null);
         setRefusal(null);
         setSaving(false);
         // A question asked for another Home or Account, or a page that goes away, is a "no".
@@ -298,12 +297,12 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     }, [answerWidening, context.scope.serverId, context.scope.accountId]);
 
     React.useEffect(() => {
-        setDraft((current) => (current && JSON.stringify(current) === committedKey ? null : current));
+        setPendingPolicy((current) => (current && JSON.stringify(current.draft) === committedKey ? null : current));
     }, [committedKey]);
 
     const navigation = useNavigation();
     const dirty = committed !== null && draft !== null && !sameDraft(draft, committed);
-    const discard = React.useCallback(() => setDraft(null), []);
+    const discard = React.useCallback(() => setPendingPolicy(null), []);
     useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onDiscard: discard, tag: 'SignInPolicyEditor.beforeRemove' });
 
     if (!committed || !selected) {
@@ -317,10 +316,12 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const interactive = editable && !saving;
     const offered = new Set(options.methods.map((method) => method.id));
     const methodRows = methodRowsFor(options, selected);
-    const onIds = onMethodIds(methodRows, selected, offered);
-    const committedOnIds = onMethodIds(methodRows, committed, offered);
-    // The last way in is the last method that works: one left on without its prerequisite does not count.
-    const workingOnIds = onIds.filter((id) => methodRows.find((method) => method.id === id)?.unavailable === undefined);
+    const onIds = onMethodIds(options, selected);
+    const committedOnIds = onMethodIds(options, committed);
+    // A fixed Connect/Restore method must stay in the list, but is not a standalone sign-in method.
+    const workingOn = options.methods.filter((method) => onIds.includes(method.id)
+        && method.unavailable === undefined && (!method.fixedBy || methodEffectivelyOn(method)));
+    const lastWorkingMethodId = workingOn.length === 1 ? workingOn[0]?.id : undefined;
     const modes = accountModesView(selected, options);
     const valid = (selected.enabledMethodIds === null || selected.enabledMethodIds.length > 0)
         && modes.length > 0
@@ -328,24 +329,28 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
 
     const patch = (values: Partial<SignInPolicyDraft>) => {
         setRefusal(null);
-        setDraft({ ...selected, ...values });
+        const next: SignInPolicyDraft = { ...selected, ...values };
+        setPendingPolicy(sameDraft(next, committed) ? null : {
+            draft: next,
+            expectedRevision: pendingPolicy?.expectedRevision ?? context.projection.policy.revision,
+        });
     };
     const toggleMethod = (method: AuthenticationMethod) => {
         const on = onIds.includes(method.id);
-        if (on && method.unavailable === undefined && workingOnIds.length === 1) return;
+        if (method.id === lastWorkingMethodId) return;
         patch({ enabledMethodIds: on ? onIds.filter((id) => id !== method.id) : [...onIds, method.id] });
     };
 
     const save = async () => {
-        if (operationInFlightRef.current !== null || !draft || !valid) return;
+        if (operationInFlightRef.current !== null || !pendingPolicy || !valid) return;
         const operationIdentity = Symbol('sign-in-policy');
         operationInFlightRef.current = operationIdentity;
         setSaving(true);
         try {
             const outcome = await setHomeAuthenticationPolicies({
                 scope: context.scope,
-                expectedRevision: context.projection.policy.revision,
-                authenticationPolicy: documentFromDraft(draft),
+                expectedRevision: pendingPolicy.expectedRevision,
+                authenticationPolicy: documentFromDraft(pendingPolicy.draft),
                 // The Home asks before anyone may create an account: inline, under that choice.
                 confirmWidening: () => new Promise<boolean>((resolve) => {
                     wideningRef.current = resolve;
@@ -355,7 +360,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             if (operationInFlightRef.current !== operationIdentity) return;
             if (outcome.kind === 'succeeded') {
                 // The Home was re-read before the answer came back; its document is the truth now.
-                setDraft(null);
+                setPendingPolicy(null);
                 return;
             }
             if (outcome.kind === 'approval_pending') {
@@ -371,7 +376,8 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             }
             // Turning a method off was refused for a reason that belongs to it (a Team needs it, an Account would
             // be left without a way in): say so at its row and show it on again, as the Home still has it.
-            const withdrawn = committedOnIds.filter((id) => !onMethodIds(methodRows, draft, offered).includes(id));
+            const draft = pendingPolicy.draft;
+            const withdrawn = committedOnIds.filter((id) => !onMethodIds(options, draft).includes(id));
             if (outcome.failure.code !== null && METHOD_WITHDRAWAL_REFUSALS.has(outcome.failure.code) && withdrawn.length > 0) {
                 const restored: SignInPolicyDraft = {
                     ...draft,
@@ -379,7 +385,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                         ? [...draft.enabledMethodIds, ...withdrawn.filter((id) => !draft.enabledMethodIds?.includes(id))]
                         : null,
                 };
-                setDraft(sameDraft(restored, committed) ? null : restored);
+                setPendingPolicy(sameDraft(restored, committed) ? null : { ...pendingPolicy, draft: restored });
                 const methodId = withdrawn[0]!;
                 setRefusal({
                     methodId,
@@ -467,7 +473,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     const committedOn = committedOnIds.includes(method.id);
                     const locked = method.fixedBy !== undefined || (method.unavailable !== undefined && !on && !committedOn);
                     const canToggle = interactive && !locked && (!retained || on)
-                        && !(on && method.unavailable === undefined && workingOnIds.length === 1);
+                        && method.id !== lastWorkingMethodId;
                     const missingKeys = method.fixedBy ? [] : method.unavailable?.requires ?? [];
                     // Keys this Home can set itself lead to the row that sets them (DR-03); only keys
                     // the deployment alone provides are named, as chips.
@@ -498,12 +504,10 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     }
                     const subtitle = method.fixedBy || missingKeys.length > 0
                         ? undefined
-                        : method.unavailable
+                        : method.unavailable || retained
                             ? t('homeGovernance.signInPolicy.methodUnavailable')
-                            : retained
-                                ? t('homeGovernance.policyEditingUnavailable')
-                                : on ? problemActionsDescription(method)
-                                    : method.id === 'mtls' && committedOn ? t('homeGovernance.signInPolicy.withdrawal.certificateStops') : undefined;
+                            : on ? problemActionsDescription(method)
+                                : method.id === 'mtls' && committedOn ? t('homeGovernance.signInPolicy.withdrawal.certificateStops') : undefined;
                     return (
                         <React.Fragment key={method.id}>
                         <Item
@@ -522,7 +526,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             rightElement={(
                                 <Switch
                                     testID={`home-policy-auth-method:${method.id}-switch`}
-                                    value={on}
+                                    value={method.fixedBy ? inheritedMethodOn(method) : on}
                                     disabled={!canToggle}
                                     onValueChange={() => toggleMethod(method)}
                                 />
@@ -667,17 +671,22 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                 ) : null}
                 {/* One decision: which account types this Home allows. "None" is not a choice, so the last
                     type can never be switched off (lab `hcPolicies-A`, "Account modes allowed"). */}
-                <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes}><SegmentedChoiceItem<AccountModeSet>
-                    testID="home-policy-auth-modes"
-                    testIDPrefix="home-policy-auth-modes"
-                    title={t('homeGovernance.signInPolicy.accountTypes')}
-                    subtitle={accountModeSetDescription(accountModeSetOf(modes))}
-                    subtitleLines={0}
-                    options={ACCOUNT_MODE_SETS.map((set) => ({ id: set, label: accountModeSetLabel(set) }))}
-                    value={accountModeSetOf(modes)}
-                    onChange={(set) => patch({ permittedAccountModes: [...ACCOUNT_MODE_SET_MODES[set]] })}
-                    disabled={!interactive}
-                /></SettingAnchor>
+                <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes}>
+                    {options.permittedAccountModes.length === 0 ? <Item
+                        title={t('homeGovernance.signInPolicy.accountTypes')}
+                        subtitle={t('homeGovernance.signInPolicy.admissionNobodyDescription')}
+                    /> : <SegmentedChoiceItem<AccountModeSet>
+                        testID="home-policy-auth-modes"
+                        testIDPrefix="home-policy-auth-modes"
+                        title={t('homeGovernance.signInPolicy.accountTypes')}
+                        subtitle={accountModeSetDescription(accountModeSetOf(modes))}
+                        subtitleLines={0}
+                        options={ACCOUNT_MODE_SETS.map((set) => ({ id: set, label: accountModeSetLabel(set) }))}
+                        value={accountModeSetOf(modes)}
+                        onChange={(set) => patch({ permittedAccountModes: [...ACCOUNT_MODE_SET_MODES[set]] })}
+                        disabled={!interactive}
+                    />}
+                </SettingAnchor>
                 {/* A recommendation chooses between types; with one type allowed it has nothing to choose, unless a
                     stored one no longer fits and must stay reachable to be fixed. */}
                 {modes.length > 1 || !recommendationFits ? <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.recommendedProvisioningMode}><SegmentedChoiceItem<AccountMode | 'inherited'>

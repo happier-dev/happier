@@ -12,7 +12,7 @@ import { readSessionActionCommandIdentity } from './sessionMenuCommands';
 import type { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 
 type SessionCommandTargetParams = Readonly<{
-    commandId: string;
+    commandKey: string;
     title: string;
     reader: CurrentUiContextReader;
     pickerContext?: InputTypePickerHostContext;
@@ -22,7 +22,8 @@ type SessionCommandTargetParams = Readonly<{
 
 /** The chosen Session's ordinary mounted presenter still owns availability, dialogs and effects. */
 export async function openSessionCommandTarget(params: SessionCommandTargetParams): Promise<void> {
-    if (!params.navigateToSession) {
+    const identity = readSessionActionCommandIdentity(params.commandKey);
+    if (!params.navigateToSession || !identity) {
         presentActionExecutionResult({ ok: false, errorCode: 'unsupported_action', error: 'current_ui_command_unavailable' });
         return;
     }
@@ -52,8 +53,8 @@ export async function openSessionCommandTarget(params: SessionCommandTargetParam
     presentActionInputForm({ form, pickerContext: params.pickerContext });
     const target = await selected;
     if (!target) return;
-    const mounted = waitForTargetSessionCommand(params.reader, params.commandId, target, accountLifetime);
-    const routeSuffix = readSessionActionCommandIdentity(params.commandId)?.routeSuffix;
+    const { id, routeSuffix } = identity;
+    const mounted = waitForTargetSessionCommand(params.reader, id, routeSuffix, target, accountLifetime);
     if (routeSuffix || !areSessionAddressesEqual(params.reader.readCurrentSessionAddress?.(), target)) {
         await params.navigateToSession(target.sessionId, { serverId: target.serverId, ...(routeSuffix ? { suffix: routeSuffix } : {}) });
     }
@@ -64,7 +65,7 @@ export async function openSessionCommandTarget(params: SessionCommandTargetParam
 
 type TargetSessionCommandResult = Readonly<{ ok: true; command: CurrentUiContextMountedCommand | undefined }> | ActionExecuteFailure;
 
-function waitForTargetSessionCommand(reader: CurrentUiContextReader, commandId: string,
+function waitForTargetSessionCommand(reader: CurrentUiContextReader, commandId: string, routeSuffix: string,
     target: SessionAddress, accountLifetime: ActiveServerAccountScopeLifetime | null): Promise<TargetSessionCommandResult> {
     return new Promise(resolve => {
         let selectedSessionPresented = false;
@@ -96,7 +97,6 @@ function waitForTargetSessionCommand(reader: CurrentUiContextReader, commandId: 
                 return;
             }
             selectedSessionPresented = true;
-            const routeSuffix = readSessionActionCommandIdentity(commandId)?.routeSuffix ?? '';
             if (snapshot.navigation.screen !== `session/:id${routeSuffix}`) return;
             const commands = snapshot?.commands.flatMap(descriptor => {
                 const resolved = reader.resolveCurrentUiCommand(descriptor.id);

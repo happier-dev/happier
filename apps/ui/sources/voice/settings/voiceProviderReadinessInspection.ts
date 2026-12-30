@@ -1,3 +1,4 @@
+import { getBundledDirectSpeech } from '@/voice/registry/internalContributions';
 import { readMachineAgentsForScope, refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { getVoiceSessionActiveAgentRuntime } from '@/voice/session/voiceSessionStore';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
@@ -21,7 +22,7 @@ import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/co
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
 import { resolveAccountVoiceCredentialSourceSelection, resolveSelectedVoiceCredentialRawGrants } from '@/voice/credentials/accountVoiceCredential';
 import { inspectRawCredentialAuthorizationReadiness } from '@/voice/credentials/rawCredentialAuthorizationClient';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice, resolveLocalVoiceDaemonSpeechModels } from '@/voice/local/localVoiceSettings';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectVoiceProviderAgentRealtimePassiveSetup, readVoiceProviderConnectedServicesBinding, readVoiceProviderPassiveRealtimeSetupResult, type VoiceProviderAgentRealtimePassiveSetup } from './passiveSetup';
 import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
@@ -48,7 +49,6 @@ import { readDeviceSpeechRecognitionAvailability } from '@/voice/input/deviceSpe
 import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
-import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
 import { readPassiveBrowserWebSpeechCapability } from './browserWebSpeechCapability';
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
@@ -56,6 +56,8 @@ import { projectVoiceConversationAgentSelection, projectVoiceConversationReadine
 import { resolveVoiceDaemonDirectRouteAvailability, resolveVoiceDaemonModelAvailabilityFromCatalogState, resolveVoiceDaemonModelKindAvailabilityFromCatalogState, resolveVoiceProviderLocalAvailability } from './voiceProviderLocalAvailability';
 import type { VoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { captureDaemonVoiceModelCatalogObservation, readDaemonVoiceModelCatalogErrorCode } from './panels/modelCatalog/daemonVoiceModelCatalogObservation';
+
+import { readNativeConversationModelReadiness, resolveNativeConversationModels } from './nativeConversationModelReadiness';
 
 export type VoiceRawSpeechReadinessTarget = Readonly<{
     providerId: string;
@@ -74,6 +76,7 @@ export function projectVoiceRawSpeechReadinessTargets(settings: Pick<Settings, '
     for (const providerId of new Set(providerIds)) {
         const entry = registry.get(providerId);
         if (entry?.kind !== 'voice.speech-engine.v1' || entry.declaration?.kind !== 'speech' || !entry.declaration.credentials) continue;
+        if (!machineId && getBundledDirectSpeech(entry)) continue;
         const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
         try {
             const source = resolveAccountVoiceCredentialSourceSelection({ settings, connectedPurposes, contribution,
@@ -89,12 +92,13 @@ export function projectVoiceRawSpeechReadinessTargets(settings: Pick<Settings, '
 
 export async function inspectVoiceDictationSettingsReadiness(input: Readonly<{
     packId: string | null;
+    language: string | null;
     rawTarget: Pick<VoiceRawSpeechReadinessTarget, 'contribution' | 'rawGrants'> | null;
     signal?: AbortSignal;
 }>) {
     const rawTarget = input.rawTarget;
     const [nativeLocalNeuralModel, rawCredentialAuthorization] = await Promise.all([
-        input.packId ? readVoiceDictationNativeModelReadiness(input.packId) : Promise.resolve(null),
+        input.packId ? readVoiceDictationNativeModelReadiness(input.packId, input.language) : Promise.resolve(null),
         rawTarget ? Promise.all(rawTarget.rawGrants.map(grant => inspectRawCredentialAuthorizationReadiness(rawTarget.contribution, grant, input.signal)))
             .then(values => values.some(value => value === 'unknown') ? 'unknown' as const : values.some(value => value === 'approval_required') ? 'approval_required' as const : 'ready' as const)
             : Promise.resolve(null),
@@ -145,12 +149,14 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const localAdapter = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? voice);
     const localConfig = localAdapter.config;
     const stt = parseLocalVoiceSttSettings(localConfig.stt);
-    const tts = parseLocalVoiceTtsSettings(localConfig.tts);
     const localSelected = voice.providerId === 'local_conversation';
-    const requireStt = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected) && stt.provider === 'local_neural'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
-    const requireTts = purpose === 'conversation' && localSelected && tts.provider === 'local_neural'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
+    const modelsForSpeech = resolveLocalVoiceDaemonSpeechModels(dictation?.settings.voice ?? voice, {
+        recognition: dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected),
+        synthesis: purpose === 'conversation' && localSelected,
+        capturePurpose: purpose,
+        platformOs: platform,
+    });
+    const { requireStt, requireTts, selectedSttPackId, selectedTtsPackId, sttLanguageUnavailable } = modelsForSpeech;
     const [hostedEnabled, daemonFeatureEnabled, accountGroupsEnabled] = await Promise.all([
         context.isFeatureEnabled?.('voice.happierVoice') ?? false,
         context.isFeatureEnabled?.('voice.daemonInference') ?? false, context.isFeatureEnabled?.('connectedServices.accountGroups') ?? false,
@@ -167,14 +173,14 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const daemonFeatureAvailability = resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
         featureId: 'voice.daemonInference', settings, snapshot: featureSnapshot ?? { status: 'loading' },
     }));
-    const [{ models, modelError }, credentials, nativeDeviceSpeechRecognition, inspectedConnectedPurposes] = await Promise.all([
+    const [{ models, modelError }, credentials, nativeDeviceSpeechRecognition, nativeDeviceSpeechModels, inspectedConnectedPurposes] = await Promise.all([
         (async () => {
             let models: readonly DaemonVoiceInferenceModelStatus[] = [];
             let modelError: Parameters<typeof resolveVoiceDaemonModelAvailabilityFromCatalogState>[0]['errorCode'] = null;
-            if ((requireStt || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
+            if (((requireStt && selectedSttPackId) || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
                 try {
-                    const packIds = [requireStt ? stt.localNeural.assetId ?? getDefaultModelPackId('stt_sherpa') : null,
-                        requireTts ? tts.localNeural.assetId ?? getDefaultModelPackId('tts_sherpa') : null]
+                    const packIds = [requireStt ? selectedSttPackId : null,
+                        requireTts ? selectedTtsPackId ?? getDefaultModelPackId('tts_sherpa') : null]
                         .filter((id): id is string => Boolean(id));
                     models = await captureDaemonVoiceModelCatalogObservation(machine.machineId).read({
                         client: new DaemonVoiceInferenceClient(), packIds, requireNewObservation: true, isCurrent: input.isCurrent, signal: context.signal,
@@ -189,23 +195,27 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
             ? TokenStorage.getCredentialsForServerUrl(appliedServer.serverUrl, { serverId: appliedServer.serverId }) : null,
         platform === 'web' || dictation?.source === 'hosted' || stt.provider !== 'device' ? 'unknown' as const
             : import('expo-speech-recognition').then(({ ExpoSpeechRecognitionModule }) => readDeviceSpeechRecognitionAvailability(ExpoSpeechRecognitionModule), () => 'unknown' as const),
+        purpose === 'conversation' && input.isCurrent()
+            ? readNativeConversationModelReadiness(resolveNativeConversationModels(voice, platform)) : undefined,
         context.services?.readConnectedAccountPurposes?.(context.signal),
     ]);
     const modelAvailability = resolveVoiceDaemonModelAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-        statuses: models, selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts });
+        statuses: models, ...modelsForSpeech });
     const selectedMachine = machine.machineId ? resolveMachineForActiveServerFromState(state, machine.machineId, { serverId }) : null;
     const localAvailability = resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled,
         daemonFeatureAvailability, platformOs: platform,
-        browserSpeechCapability: readPassiveBrowserWebSpeechCapability({ platformOs: platform }), nativeDeviceSpeechRecognition,
+        browserSpeechCapability: readPassiveBrowserWebSpeechCapability({ platformOs: platform }), nativeDeviceSpeechRecognition, nativeDeviceSpeechModels,
         daemonModelState: modelAvailability.modelState, daemonRuntimeState: modelAvailability.runtimeState,
         daemonSpeech: {
             stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-                statuses: models, kind: 'stt_sherpa', selectedPackId: stt.localNeural.assetId }),
+                statuses: models, kind: 'stt_sherpa', selectedPackId: selectedSttPackId,
+                languageUnavailable: sttLanguageUnavailable }),
             tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-                statuses: models, kind: 'tts_sherpa', selectedPackId: tts.localNeural.assetId }),
+                statuses: models, kind: 'tts_sherpa', selectedPackId: selectedTtsPackId }),
         },
         daemonPcmCapture: resolveDaemonSpeechPcmCaptureAvailability(), daemonDirectRouteAvailability: resolveVoiceDaemonDirectRouteAvailability({
-            serverFeatures, credentials, endpoint: selectedMachine?.daemonState?.peerMediation?.loopback?.endpoint ?? null }) });
+            serverId, machineId: machine.machineId, serverFeatures, credentials,
+            endpoint: selectedMachine?.daemonState?.peerMediation?.loopback?.endpoint ?? null }) });
     const purposeSnapshot = getConnectedAccountCatalogValue(scope, 'purposes');
     const connectedPurposes = inspectedConnectedPurposes === undefined
         ? purposeSnapshot.status === 'ready' && !purposeSnapshot.stale ? purposeSnapshot.value : null
@@ -218,7 +228,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     if (rawTargets === null) throw Object.assign(new Error('connected_purpose_catalog_unavailable'), { code: 'connected_purpose_catalog_unavailable' });
     if (purpose === 'dictation') {
         const selection = resolveVoiceDictationNativeLocalNeuralModelSelection({ registry, settings, platform });
-        const inspection = await inspectVoiceDictationSettingsReadiness({ packId: selection.packId, rawTarget: rawTargets?.[0] ?? null, signal: context.signal });
+        const inspection = await inspectVoiceDictationSettingsReadiness({ ...selection, rawTarget: rawTargets?.[0] ?? null, signal: context.signal });
         const readiness = resolveVoiceDictationReadiness({ registry, settings, platform, connectedPurposes, hostedVoiceEnabled: hostedEnabled,
             executionMachineId: machine.machineId, executionMachineSelectionKind: machine.selectionKind, localAvailability,
             nativeLocalNeuralModel: inspection.nativeLocalNeuralModel ?? undefined, resolveSavedSecret,

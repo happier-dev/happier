@@ -67,7 +67,10 @@ export function projectActivity(
       blockedBy.set(key, (blockedBy.get(key) ?? 0) + 1);
   }
   const views = observation.data.map((session) => {
-    const started = session.queryStartedAt ?? session.transactionStartedAt;
+    const started = session.state === 'idle' ? undefined
+      : session.state === 'idle in transaction' || session.state === 'idle in transaction (aborted)'
+        ? session.transactionStartedAt
+        : session.queryStartedAt ?? session.transactionStartedAt;
     const at = started ? Date.parse(started) : Number.NaN;
     return {
       session,

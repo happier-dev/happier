@@ -365,6 +365,69 @@ describe('AgentInput (history navigation)', () => {
     expect(mocks.historyReset).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the next draft and acknowledges Enter while the previous send is in flight', async () => {
+    const { AgentInput } = await import('./AgentInput');
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const sent: string[] = [];
+    let finishAdmission: () => void = () => { throw new Error('No admission started'); };
+
+    function Composer() {
+      const [value, setValue] = React.useState('');
+      const [isSending, setIsSending] = React.useState(false);
+      return (
+        <AgentInput
+          value={value}
+          placeholder="p"
+          onChangeText={setValue}
+          isSending={isSending}
+          onSend={(options) => {
+            sent.push(options?.inputTextOverride ?? value);
+            setValue('');
+            setIsSending(true);
+            finishAdmission = () => setIsSending(false);
+          }}
+          autocompleteKinds={[]}
+          autocompleteSuggestions={async () => []}
+        />
+      );
+    }
+
+    const screen = await renderScreen(<Composer />);
+    try {
+      const type = async (text: string) => {
+        await act(async () => findMultiTextInput(screen).props.onChangeText(text));
+      };
+      const enter = async (text: string) => {
+        let handled = false;
+        await act(async () => {
+          handled = findMultiTextInput(screen).props.onKeyPress({
+            key: 'Enter',
+            inputState: { text, selection: { start: text.length, end: text.length } },
+          });
+        });
+        return handled;
+      };
+
+      await type('first message');
+      expect(await enter('first message')).toBe(true);
+      expect(sent).toEqual(['first message']);
+
+      await type('next message');
+      const handled = await enter('next message');
+      expect(sent).toEqual(['first message']);
+      expect(findMultiTextInput(screen).props.value).toBe('next message');
+      expect(handled).toBe(true);
+      expect(readPresentationNotice()).toMatchObject({ message: 'agentInput.sendAlreadyInProgress' });
+
+      await act(async () => finishAdmission());
+      expect(await enter('next message')).toBe(true);
+      expect(sent).toEqual(['first message', 'next message']);
+    } finally {
+      retirePresentationNotice();
+      await screen.unmount();
+    }
+  });
+
   it('routes direct and form contributed slash selections through the existing command-menu selection controller', async () => {
     const directAction = {
       identity: { pluginId: 'acme.alpha', localId: 'review' },
@@ -529,7 +592,7 @@ describe('AgentInput (history navigation)', () => {
     const controller = {
       list: () => [],
       listSlashCommands: () => [],
-      open: vi.fn(() => new Promise<PluginContributedActionOpenOutcome>((resolve) => {
+      open: vi.fn((_action: PluginContributedActionDescriptor) => new Promise<PluginContributedActionOpenOutcome>((resolve) => {
         queueMicrotask(() => {
           resolve(expected);
           abortController.abort();
@@ -796,6 +859,42 @@ describe('AgentInput (history navigation)', () => {
     expect(handled).toBe(false);
     expect(mocks.onSend).not.toHaveBeenCalled();
     expect(mocks.historyReset).not.toHaveBeenCalled();
+  });
+
+  it.each(['MacIntel', 'Win32'])('only sends ordinary text and the next queued message when steering is unavailable on %s', async (webPlatform) => {
+    const { AgentInput } = await import('./AgentInput');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { decideSessionMessageDelivery, resolveSessionComposerSendActions } = await import('@/sync/domains/session/control/submitMode');
+    const baseSession = createSessionFixture();
+    const session = createSessionFixture({
+      active: true, latestTurnStatus: 'in_progress', pendingVersion: 2,
+      metadata: { ...baseSession.metadata!, version: '999.0.0' },
+      agentState: { capabilities: { inFlightSteerSupported: false, inFlightSteerAvailable: false } },
+    });
+    const options = { session, configuredMode: 'agent_queue' as const };
+    const composer = (value: string) => <AgentInput sessionId={session.id} value={value}
+      placeholder="Type" onChangeText={mocks.onChangeText} onSend={mocks.onSend} canSendNextQueued
+      alternateSendMode={resolveSessionComposerSendActions(options).alternateMode}
+      autocompleteKinds={[]} autocompleteSuggestions={async () => []} />;
+    const key = { key: 'Enter', platformOS: 'web', webPlatform,
+      metaKey: webPlatform === 'MacIntel', ctrlKey: webPlatform === 'Win32' };
+    const screen = await renderScreen(composer('Check the workspace'));
+    try {
+      await act(async () => { findMultiTextInput(screen).props.onKeyPress?.(key); });
+      expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith(undefined);
+
+      mocks.onSend.mockClear();
+      await act(async () => { screen.pressByTestId('session-composer-send'); });
+      expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(decideSessionMessageDelivery(options).requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+    } finally { await screen.unmount(); }
+
+    mocks.onSend.mockClear();
+    const empty = await renderScreen(composer(''));
+    try {
+      await act(async () => { findMultiTextInput(empty).props.onKeyPress?.(key); });
+      expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith({ deliveryIntent: 'agent_queue', sendNextQueued: true });
+    } finally { await empty.unmount(); }
   });
 
   it.each(['agent_queue', 'server_pending'] as const)('uses the resolved %s alternative for a typed draft', async (alternateSendMode) => {

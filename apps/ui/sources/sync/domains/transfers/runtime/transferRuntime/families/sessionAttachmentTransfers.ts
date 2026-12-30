@@ -14,7 +14,10 @@ import {
     settleTransferFinalizeRecovery,
     type TransferFinalizeRecoveryFailure,
 } from '../plumbing/directTransferFinalizeRecovery';
-import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '../plumbing/directTransferImportClient';
+import {
+    DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+    TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
+} from '../plumbing/directTransferImportClient';
 
 export type SessionAttachmentTransferContext = Readonly<{
     kind: 'sessionBound';
@@ -23,9 +26,10 @@ export type SessionAttachmentTransferContext = Readonly<{
 }>;
 
 /** The Protocol schema owns the method/direction relation; transport adds no parallel map. */
-export function createSessionAttachmentTransferRouting(sessionId: string, method: string): SessionTransferRoutingV1 {
-    const upload = SessionTransferRoutingV1Schema.safeParse({ sessionId, method, t: 'session_attachment_upload_v1' });
-    return upload.success ? upload.data : SessionTransferRoutingV1Schema.parse({ sessionId, method, t: 'session_attachment_download_v1' });
+export function createSessionAttachmentTransferRouting(sessionId: string, method: string, machineId?: string): SessionTransferRoutingV1 {
+    const target = { sessionId, method, ...(machineId ? { machineId } : {}) };
+    const upload = SessionTransferRoutingV1Schema.safeParse({ ...target, t: 'session_attachment_upload_v1' });
+    return upload.success ? upload.data : SessionTransferRoutingV1Schema.parse({ ...target, t: 'session_attachment_download_v1' });
 }
 
 type SessionRpcFailure = Readonly<{ success: false; error: string; errorCode?: string }>;
@@ -94,7 +98,11 @@ export async function uploadDaemonSessionAttachmentFromReader(params: SessionAtt
             if (response.success) {
                 const parsed = SessionAttachmentHandleV1Schema.safeParse(response.attachmentHandle);
                 if (!parsed.success || parsed.data.sessionId !== context.sessionId) {
-                    return { success: false, error: 'Upload finalized without a valid Session attachment handle' };
+                    return {
+                        success: false,
+                        error: 'Upload finalized without a valid Session attachment handle',
+                        errorCode: DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE,
+                    };
                 }
                 return { ...response, attachmentHandle: parsed.data };
             }
@@ -116,7 +124,9 @@ export async function uploadDaemonSessionAttachmentFromReader(params: SessionAtt
                             const retried = await readFinalizeResponse(request, signal);
                             if (retried.success) return settleTransferFinalizeRecovery({ status: 'finalized', response: retried });
                             if (retried.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) return retainTransferFinalizeRecovery({ status: 'recovery_required', error: retried.error });
-                            return settleTransferFinalizeRecovery({ status: 'unavailable', reason: 'session_unavailable', error: retried.error });
+                            const reason = retried.errorCode === DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE
+                                ? 'result_unusable' : 'session_unavailable';
+                            return settleTransferFinalizeRecovery({ status: 'unavailable', reason, error: retried.error });
                         } catch (error) {
                             return retainTransferFinalizeRecovery({ status: 'unavailable', reason: 'session_unavailable', error: error instanceof Error ? error.message : 'Session attachment scope is unavailable' });
                         }

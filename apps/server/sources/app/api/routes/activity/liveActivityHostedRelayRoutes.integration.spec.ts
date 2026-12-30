@@ -5,6 +5,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const sendApnsRequest = vi.fn();
@@ -107,7 +108,6 @@ function createRelayPayload(extra: Record<string, unknown> = {}) {
 }
 
 describe("liveActivityHostedRelayRoutes (integration)", () => {
-    // The route reads the Home's settings, so it needs a real Home database.
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "hosted-relay-routes-", initAuth: false }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
@@ -115,6 +115,25 @@ describe("liveActivityHostedRelayRoutes (integration)", () => {
         await closeTrackedApps();
         vi.unstubAllEnvs();
         sendApnsRequest.mockReset();
+    });
+
+    it("returns disabled without loading Home settings", async () => {
+        resetHostedRelayEnv({ HAPPIER_LIVE_ACTIVITY_HOSTED_RELAY_SERVICE_ENABLED: "0" });
+        const app = await createTestApp();
+        let settingsReads = 0;
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model === "HomeSettings") settingsReads += 1;
+        } });
+        const result = await app.inject({
+            method: "POST",
+            url: "/v1/live-activity-hosted-relay",
+            headers: { authorization: "Bearer relay-access-key" },
+            payload: createRelayPayload(),
+        }).finally(stopObserving);
+        expect(result.statusCode).toBe(404);
+        expect(result.json()).toMatchObject({ code: "live_activity_hosted_relay_disabled" });
+        expect(sendApnsRequest).not.toHaveBeenCalled();
+        expect(settingsReads).toBe(0);
     });
 
     it("derives APNs liveactivity headers and coalesces duplicate relay requests", async () => {

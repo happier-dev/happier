@@ -366,7 +366,7 @@ export async function collectBugReportDiagnosticsArtifacts(input: {
         }
     }
 
-    if (allowDaemonDiagnostics && logSelection.daemon) {
+    if (allowDaemonDiagnostics) {
         const pasted = String(input.pastedCliDoctorSnapshotJson ?? '').trim();
         if (pasted.length > 0) {
             const parsed = parseDoctorSnapshotSafe(pasted);

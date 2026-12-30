@@ -111,10 +111,11 @@ import {
 } from '@/voice/registry/bundledConversationRuntimeGeneration';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import { usePluginUiExecutableConsumerDemand } from '@/components/plugins/reactNative/clientExecutableConsumerDemand';
+import { isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
 import { useVoiceProviderRuntimeDemand } from '@/voice/session/useVoiceProviderRuntimeDemand';
 import { getExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { bindVoiceProviderRuntimeDemandActivation, rejectVoiceProviderRuntimeDemands } from '@/voice/session/voiceProviderRuntimeDemand';
-import { resolveStoredVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { hasSelectedContributedVoiceProvider } from '@/voice/settings/resolveVoiceProviderId';
 
 import { PluginPageLaunchInputScope } from '@/components/plugins/pages/pluginPageNavigation';
 import {
@@ -663,9 +664,12 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     }, [phase, pluginUiProjection]);
     const platform = resolvePluginUiProjectionPlatform();
     const clientExecutablePlatform = resolvePluginUiClientExecutablePlatform();
-    const voiceProviderIds = useVoiceProviderRuntimeDemand();
+    const voiceRuntimeDemand = useVoiceProviderRuntimeDemand();
+    const voiceProviderIds = React.useMemo(() => new Set(
+        [...voiceRuntimeDemand].filter(id => !isBundledAgentSessionRealtimeProvider(id)),
+    ), [voiceRuntimeDemand]);
     const consumerDemand = usePluginUiExecutableConsumerDemand(accountLifetime?.scope ?? null);
-    const selectedVoiceProviderId = useSettingsSelector(settings => resolveStoredVoiceProviderId(settings.voiceSettingsV1.providerId), ['voiceSettingsV1']);
+    const selectedContributedVoice = useSettingsSelector(settings => hasSelectedContributedVoiceProvider(settings.voice), ['voice']);
     // A selected Voice provider needs its catalog at startup. Only an active
     // adapter needs the owning plugin's renderer and bundle declarations.
     const voiceSections = React.useMemo(() => {
@@ -678,8 +682,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
             ...[...pluginIds].sort().map(pluginId => daemonProjectionPluginSectionId('familiesById.pluginUi', pluginId)),
         ]);
     }, [voiceProviderIds]);
-    const voiceProjectionDemand = (selectedVoiceProviderId !== null && parseQualifiedPluginContributionKey(selectedVoiceProviderId) !== null)
-        || voiceSections !== VOICE_PROVIDER_PROJECTION_SECTIONS;
+    const voiceProjectionDemand = selectedContributedVoice || voiceSections !== VOICE_PROVIDER_PROJECTION_SECTIONS;
     usePluginAccountAvailabilityDemand(accountLifetime?.scope ?? null, voiceProjectionDemand);
     // Settings can also acquire the same catalog. Keep the Shell's wider
     // presentation observer passive and share Machine currentness and bytes.
@@ -689,7 +692,8 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         enabled: declarationReady && voiceProjectionDemand,
         sections: voiceSections,
     });
-    const voiceProjectionCurrentness = voiceCurrentness && (!voiceProjectionDemand || voiceCurrentness.phase === 'current')
+    const voiceProjectionCurrentness = voiceCurrentness
+        && (!voiceProjectionDemand || (voiceCurrentness.phase === 'current' && voiceCurrentness.voiceProviderProjection))
         ? voiceCurrentness : scopedVoiceCurrentness;
     const voiceProjectionAcquiring = voiceProjectionDemand && Boolean(voiceExecutionMachineId) && (
         !declarationReady
@@ -698,12 +702,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     const {
         interactionEnabled: voiceInteractionEnabled,
         machineId: voiceMachineId,
-        pluginUiProjection: voicePresentation,
-        partialVoiceProviderProjection,
+        voiceProviderProjection: voicePluginUiProjection = null,
         serverId: voiceServerId,
     } = voiceProjectionCurrentness;
-    // A Settings read settles Voice declarations without loading the rest of the Machine's UI.
-    const voicePluginUiProjection = partialVoiceProviderProjection ?? voicePresentation;
     const connectedAccountScopeKey = activeServer.serverId?.trim() || 'default';
     const voiceRuntimeGenerationRevision = React.useSyncExternalStore(
         subscribeBundledConversationRuntimeGeneration,
@@ -1182,17 +1183,22 @@ export function useAppShellPluginUiProjectionSubscription(): AppShellPluginUiPro
     return React.useContext(AppShellPluginUiProjectionContext);
 }
 
-/** A finite presentation reader waits on the exact Machine answers the union has committed. */
+/** Imperative readers can follow Machine catalogue publication without subscribing the mounted tree. */
+export function useAppShellMachineProjectionPublication() {
+    return React.useContext(MachineProjectionPublicationContext);
+}
+
+/** A finite presentation reader waits for the requested sections from each Machine. */
 export function useAppShellMachinePresentationCoverage(
     lifetime: ActiveServerAccountScopeLifetime | null,
     machineIds: readonly string[],
     sections: readonly AppShellPresentationSection[],
 ): 'pending' | 'complete' | 'partial' {
-    const publication = React.useContext(MachineProjectionPublicationContext);
+    const publication = useAppShellMachineProjectionPublication();
     const presented = useLayoutPresentationActive();
     usePluginAccountAvailabilityDemand(lifetime?.scope ?? null, presented && publication !== null);
     const subscribe = React.useCallback((listener: () => void) =>
-        publication?.subscribe(listener, 'committed') ?? noProjectionSubscription(),
+        publication?.subscribe(listener) ?? noProjectionSubscription(),
     [publication]);
     const read = () => {
         if (!publication) return 'complete';
@@ -1226,11 +1232,16 @@ export function useAppShellPluginUiProjection<T>(selector: (value: AppShellPlugi
  * activation, mounted Actions and Connected Account descriptors are AppShell diagnostics this value also
  * carries; selecting the currentness fields keeps their transitions from redrawing every hosted body.
  */
-function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProjectionValue): PluginUiProjectionCurrentness {
+export type AppShellPluginUiSurfaceProjection = PluginUiProjectionCurrentness
+    & Pick<AppShellPluginUiProjectionValue, 'accountCensusPending' | 'hasEstablishingMembers'>;
+
+function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProjectionValue): AppShellPluginUiSurfaceProjection {
     return {
         pluginUiProjection: value.pluginUiProjection,
         pluginBrowserProjection: value.pluginBrowserProjection,
         phase: value.phase,
+        accountCensusPending: value.accountCensusPending,
+        hasEstablishingMembers: value.hasEstablishingMembers,
         ...(value.unavailableReasonCode !== undefined ? { unavailableReasonCode: value.unavailableReasonCode } : {}),
         interactionEnabled: value.interactionEnabled,
         machineId: value.machineId,
@@ -1240,7 +1251,7 @@ function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProj
     };
 }
 
-export function useAppShellPluginUiProjectionCurrentness(enabled = true): PluginUiProjectionCurrentness {
+export function useAppShellPluginUiProjectionCurrentness(enabled = true): AppShellPluginUiSurfaceProjection {
     return useAppShellPluginUiProjection(selectAppShellPluginUiProjectionCurrentness, enabled);
 }
 

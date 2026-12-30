@@ -55,6 +55,59 @@ it.each([undefined, 6])('refuses launch Settings version %s below floor 7 withou
   }
 });
 
+it('lets a dedicated runner read its own encrypted requester Settings on resume', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'happier-requester-resume-'));
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACCOUNT_SETTINGS_MODE']);
+  env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
+  reloadConfiguration();
+  const requests: Array<{ url: string | undefined; authorization: string | undefined }> = [];
+  const server = createServer((request, response) => {
+    requests.push({ url: request.url, authorization: request.headers.authorization });
+    // Stop startup at the Home boundary without launching an Agent process.
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+  const serverHttpBaseUrl = `http://127.0.0.1:${address.port}`;
+  const serverId = 'fixture-home';
+  const accountId = 'requester-account';
+  const machineId = 'requester-machine';
+  const sessionId = 'requester-session';
+  const exited = new Error('Runner exited');
+  const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw exited; });
+  const errorOutput = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runBackendSessionCliCommand({
+      context: {
+        args: ['claude', '--started-by', 'daemon', '--existing-session', sessionId, '--profile', 'fixture-profile'],
+        rawArgv: [], terminalRuntime: null,
+        sessionStart: {
+          credentials: {
+            token: 'requester-bearer', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+            requesterSessionCredentialScope: {
+              serverId, serverHttpBaseUrl, requesterSession: {
+                sessionId, attribution: { accountId, serverId, machineId, installationId: 'fixture-installation' },
+                machineAdmission: { custodianAccountId: accountId, role: 'manage' },
+              },
+            },
+          },
+          machineId, daemonAdmitted: true,
+        },
+      },
+      backendIdForSessionRuntime: 'claude', agentIdForAccountSettings: 'claude', resolveSessionRuntimePreferences: null,
+    }))).rejects.toBe(exited);
+    expect(requests).toEqual([{ url: '/v2/account/settings', authorization: 'Bearer requester-bearer' }]);
+  } finally {
+    errorOutput.mockRestore();
+    exit.mockRestore();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    env.restore();
+    reloadConfiguration();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it.each([
   { label: "the Machine owner's own Session", withheld: false },
   { label: "another person's Session", withheld: true },

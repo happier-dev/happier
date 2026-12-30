@@ -8,7 +8,7 @@ import {
   createDeploymentReceiptDetailV1,
 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { act, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, createMachineMetadataFixture, standardCleanup } from '@/dev/testkit';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
 import {
   createHomeGovernanceHarness,
@@ -50,6 +50,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { DeploymentReceiptDetail } = await import('./DeploymentReceiptDetail');
 const { Modal } = await import('@/modal');
+const { storage } = await import('@/sync/domains/state/storage');
 
 describe('removal receipt title (PAGE-ACCEPT-176 R21-D4)', () => {
   beforeEach(async () => {
@@ -160,4 +161,63 @@ describe('removal receipt title (PAGE-ACCEPT-176 R21-D4)', () => {
       }
     },
   );
+
+  it.each([false, true])('attributes same-named volumes to their Machines (reverse proofs: %s)', async reverse => {
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({
+      name: 'Home', serverUrl: 'https://removal-volumes.test',
+      serverIdentityId: `srv_${'a'.repeat(32)}`, accountId, currentAccount: true,
+    });
+    const members = [
+      { machineId: 'machine-a', installationId: 'installation-a' },
+      { machineId: 'machine-b', installationId: 'installation-b' },
+    ];
+    const names = ['North', 'South'];
+    storage.getState().applyMachines(members.map(({ machineId }, index) => createMachineFixture({
+      id: machineId, metadata: createMachineMetadataFixture({ host: names[index] }),
+    })), true, { sourceServerId: serverId });
+    const base = createDeploymentReceiptDetailV1();
+    const volume = 'app_data';
+    const proofs = members.map((member, index) => ({
+      ...member, step: 'verify' as const, state: 'succeeded' as const,
+      resources: [{ resourceId: volume, disposition: index === 0 ? 'absent' as const : 'retained' as const }],
+    }));
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: { ...base.deployment, operation: 'teardown', state: 'succeeded' },
+      content: { ...base.content, machines: members.map(member => member.machineId), teardown: {
+        reason: 'manual', targetLinkRevision: 1, machines: members,
+        resources: members.map(({ machineId }, index) => ({
+          machineId, id: volume, kind: 'data', ownership: 'owned', disposition: index === 0 ? 'remove' : 'retain',
+        })),
+        proofs: reverse ? [...proofs].reverse() : proofs,
+      } },
+    });
+    const controller = createDeploymentReadControllerV1({
+      scope: { serverId, accountId },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: createDeploymentEnvironmentDetailV1() }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      },
+    });
+    try {
+      const screen = await renderAccountScreen(
+        <DeploymentReceiptDetail controller={controller} environmentId={receipt.deployment.environmentId}
+          deploymentId={receipt.deployment.id} environmentName="Production" accountId={accountId} serverId={serverId}
+          demand={{ mounted: true, visible: true, focused: true }} readLogs={null} onBack={() => {}}
+          rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
+          review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />,
+      );
+      const rowId = 'project-deployments.receipt.outcome.removed.row';
+      await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)).not.toBeNull());
+      const subtitle = screen.findAll(node => node.props.testID === rowId && typeof node.props.subtitle === 'string')[0]?.props.subtitle;
+      const [deleted, kept] = String(subtitle).split('\n');
+      expect(kept, subtitle).toMatch(/^Kept /);
+      expect(deleted).toMatch(/^Deleted .*app_data.*North/);
+      expect(deleted).not.toContain('South');
+      expect(kept).toMatch(/^Kept .*app_data.*South/);
+      expect(kept).not.toContain('North');
+    } finally { controller.retire(); }
+  });
 });

@@ -6,6 +6,7 @@ import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import type { AutomationListItem, AutomationTriggerItem } from "./automationTypes";
 
 const deadlinePrefix = "pr-watch-deadline:";
+export const automationPullRequestWatchDeadlineWhere = { id: { startsWith: deadlinePrefix } };
 
 export function isPullRequestWatchDeadlineId(id: string): boolean {
     return id.startsWith(deadlinePrefix);
@@ -59,7 +60,8 @@ export async function writeAutomationPullRequestWatchDeadlineTx(params: Readonly
     enabled: boolean;
     scheduledAt: Date | null;
     existing?: AutomationTriggerItem;
-}>): Promise<void> {
+    initialNextRunAt?: Date | null;
+}>): Promise<AutomationTriggerItem["watchDeadline"]> {
     const where = {
         id: automationPullRequestWatchDeadlineId(params.triggerId),
         automationId: params.automationId,
@@ -85,9 +87,10 @@ export async function writeAutomationPullRequestWatchDeadlineTx(params: Readonly
         enabled: params.enabled,
         deletedAt: null,
         remainingOccurrences: sameDeadline ? previous.remainingOccurrences : 1,
-        nextRunAt: params.enabled && sameDeadline ? previous.nextRunAt : null,
+        nextRunAt: params.enabled && sameDeadline ? previous.nextRunAt : params.initialNextRunAt ?? null,
     };
     const updated = await params.tx.automationTrigger.updateMany({ where, data });
     if (!updated.count) await params.tx.automationTrigger.create({ data: { ...where, ...data } });
     afterTx(params.tx, emitAutomationScheduleWake);
+    return { scheduledAt: data.scheduledAt, nextRunAt: data.nextRunAt, remainingOccurrences: data.remainingOccurrences };
 }

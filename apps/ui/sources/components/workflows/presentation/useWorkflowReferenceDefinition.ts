@@ -1,13 +1,16 @@
 import * as React from 'react';
-import { parseWorkflowDefinitionRefV1, resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { getBuiltinWorkflowCatalogV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { affectsSelectedWorkflowDefinition, useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { usePreferredLanguage } from '@/text';
+import { localizeWorkflowBuiltinDefinition } from './workflowBuiltinInputPresentation';
 import { formatWorkflowDefinitionLibraryTitle } from './workflowProblemPresentation';
 
 /** Accessible definition content, shared by child bindings and trigger inputs. Saved/shared
@@ -25,6 +28,13 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
     const scope = lifetime?.scope ?? null;
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
     const reference = parseWorkflowDefinitionRefV1(ref);
+    const builtinRef = reference?.kind === 'builtin' ? ref : null;
+    const language = usePreferredLanguage(builtinRef !== null);
+    const builtinDefinition = React.useMemo(() => {
+        if (builtinRef === null) return null;
+        const entry = getBuiltinWorkflowCatalogV1().find((item) => item.id === builtinRef);
+        return entry ? localizeWorkflowBuiltinDefinition(entry.id, entry.definition, language) : null;
+    }, [builtinRef, language]);
     const plugin = useWorkflowPluginSource(reference?.kind === 'plugin' ? ref : null, libraryEnabled, accountLifetime);
     const artifactId = reference?.kind === 'artifact' ? reference.artifactId : null;
     const [attempt, setAttempt] = React.useState(0);
@@ -32,6 +42,13 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
         ref: string; scopeKey: string; definition: WorkflowDefinitionV1 | null; title: string | null; failed: boolean;
         lifetime: ActiveServerAccountScopeLifetime;
     }> | null>(null);
+    const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
+    React.useEffect(() => {
+        if (!libraryEnabled || artifactId === null || !lifetime?.isCurrent()) return;
+        return subscribeHomeAccountChange(event => {
+            if (affectsSelectedWorkflowDefinition(event, lifetime, artifactId)) retry();
+        });
+    }, [artifactId, libraryEnabled, lifetime, retry]);
     React.useEffect(() => {
         if (!libraryEnabled || artifactId === null || scopeKey === null || lifetime === null) return;
         const controller = new AbortController();
@@ -48,11 +65,9 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
         });
         return () => controller.abort();
     }, [artifactId, attempt, libraryEnabled, lifetime, scopeKey, accountLifetime]);
-    const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
     if (ref === null) return { definition: null, title: null, status: 'idle', retry };
     if (reference?.kind === 'builtin') {
-        const definition = resolveBuiltinWorkflowDefinitionV1(reference.id)?.definition ?? null;
-        return { definition, title: null, status: definition === null ? 'failed' : 'ready', retry };
+        return { definition: builtinDefinition, title: null, status: builtinDefinition === null ? 'failed' : 'ready', retry };
     }
     if (!libraryEnabled || scopeKey === null) return { definition: null, title: null, status: 'failed', retry };
     if (reference?.kind === 'plugin') {

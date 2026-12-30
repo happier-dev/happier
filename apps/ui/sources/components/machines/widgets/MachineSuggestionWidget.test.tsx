@@ -5,7 +5,7 @@ import {
 } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
@@ -88,7 +88,9 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key) => key });
+  return createTextModuleMock({
+    translate: (key, params) => key === 'machineStorage.volumes.afterCleanupGain' ? `${key} ${params?.amount}` : key,
+  });
 });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -257,12 +259,12 @@ const calls = (method: string) =>
     .map(([call]) => call)
     .filter((call) => call.method === method);
 
-function putArtifact(request: ApprovalRequestV2, id = 'approval-1', createdAt = Date.now() - 12 * 60_000) {
+function putArtifact(request: ApprovalRequestV2, id = 'approval-1', createdAt = Date.now() - 12 * 60_000, headerOnly = false) {
   storage.setState({ isDataReady: true });
   storage.getState().applyArtifacts([{
     id,
     header: buildApprovalRequestArtifactHeaderV1(request),
-    body: JSON.stringify(request),
+    body: headerOnly ? undefined : JSON.stringify(request),
     title: null,
     headerVersion: 1,
     bodyVersion: 1,
@@ -322,11 +324,11 @@ describe('MachineSuggestionWidget', () => {
     ]);
     daemonRpc.mockReset();
     daemonRpc.mockImplementation(async (call) => {
-      const payload = (call.payload ?? {}) as { refs?: ReadonlyArray<{ itemId: string }>; items?: unknown[] };
+      const payload = (call.payload ?? {}) as { refs?: ReadonlyArray<{ itemId: string; path: string }>; items?: unknown[] };
       switch (call.method) {
         case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK: {
           const review: PileReviewV1 = {
-            items: (payload.refs ?? []).map((entry) => ({ ref: ref(entry.itemId), expect: `claimed-${entry.itemId}`, verdict: 'safe',
+            items: (payload.refs ?? []).map((entry) => ({ ref: { ...ref(entry.itemId), path: entry.path }, expect: `claimed-${entry.itemId}`, verdict: 'safe',
               reason: { code: 'rebuilds' }, size: size(GB), absorbs: [] })),
             staying: [], countedOnceBytes: 6 * GB, totalFreesBytes: 6 * GB, trashVolumes: [],
           };
@@ -348,12 +350,119 @@ describe('MachineSuggestionWidget', () => {
     webLocks = undefined;
   });
 
+  it('loads open proposal bodies from Home and shows the newer proposal without opening Inbox', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const active = getActiveServerSnapshot();
+    const credentials = await TokenStorage.getCredentialsForServerUrl(active.serverUrl, { serverId: active.serverId });
+    assert(credentials);
+    await restoreConnectionToActiveServer(credentials);
+
+    const older = proposal();
+    const newer = signed({
+      ...older,
+      summary: 'Review the newer cleanup',
+      executionOriginV1: { ...older.executionOriginV1, requestId: 'request-newer' },
+      actionArgs: { ...proposalArgs, items: proposalArgs.items.slice(1, 2) },
+    });
+    const project = home.artifacts(homeId);
+    await seed(older, 'approval-older');
+    await seed(newer, 'approval-newer');
+    const oldRow = project.read('approval-older');
+    const newRow = project.read('approval-newer');
+    assert(oldRow && newRow);
+    project.replaceStoredRow({ ...oldRow, createdAt: 1 });
+    project.replaceStoredRow({ ...newRow, createdAt: 2 });
+    putArtifact(older, 'approval-older', 1, true);
+    putArtifact(newer, 'approval-newer', 2, true);
+    expect(Object.keys(storage.getState().artifactListedOpenApprovals)).toEqual(['approval-older', 'approval-newer']);
+    expect(storage.getState().artifactOpenApprovalEntries).toEqual({});
+
+    let releaseRead: () => void = () => {};
+    const held = new Promise<void>(resolve => { releaseRead = resolve; });
+    home.answer(homeId, 'POST /v1/artifacts/read', {
+      select: async (_input, { init }) => {
+        const response = await project.handle('/v1/artifacts/read', init);
+        assert(response);
+        return { body: await response.json(), status: response.status, respondAfter: held };
+      },
+    });
+
+    const screen = await render('full', null);
+    try {
+      await vi.waitFor(() => expect(home.requests.some(request => request.serverId === homeId
+        && request.method === 'POST' && request.path === '/v1/artifacts/read'
+        && expect.objectContaining({ artifactIds: ['approval-newer', 'approval-older'] }).asymmetricMatch(request.input))).toBe(true));
+      expect(screen.findByTestId('widget.loading')).toBeTruthy();
+      expect(screen.findByTestId('widget.empty')).toBeNull();
+      releaseRead();
+      await vi.waitFor(() => expect(screen.findByTestId('widget.row.node-modules')).toBeTruthy());
+      expect(screen.findByTestId('widget.row.wt-merged')).toBeNull();
+      expect(Object.keys(storage.getState().artifactOpenApprovalEntries).sort()).toEqual(['approval-newer', 'approval-older']);
+    } finally {
+      releaseRead();
+      await screen.unmount();
+    }
+  });
+
+  it('says a proposal could not be loaded and shows it after Retry', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const active = getActiveServerSnapshot();
+    const credentials = await TokenStorage.getCredentialsForServerUrl(active.serverUrl, { serverId: active.serverId });
+    assert(credentials);
+    await restoreConnectionToActiveServer(credentials);
+    const request = proposal();
+    await seed(request);
+    putArtifact(request, 'approval-1', 1, true);
+    const project = home.artifacts(homeId);
+    let refused = true;
+    home.answer(homeId, 'POST /v1/artifacts/read', {
+      select: async (_input, { init }) => {
+        if (refused) return { status: 403, body: { error: 'refused' } };
+        const response = await project.handle('/v1/artifacts/read', init);
+        assert(response);
+        return { body: await response.json(), status: response.status };
+      },
+    });
+
+    const screen = await render('full', null);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.error')).toBeTruthy());
+    expect(screen.findByTestId('widget.empty')).toBeNull();
+    refused = false;
+    await screen.pressByTestIdAsync('widget.error-action');
+    await vi.waitFor(() => expect(screen.findByTestId('widget.row.node-modules')).toBeTruthy());
+    expect(screen.findByTestId('widget.error')).toBeNull();
+    await screen.unmount();
+  });
+
   it('shows only Review and Not now where the items are not all visible (Small)', async () => {
     const screen = await render('small', proposal());
     await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
     await vi.waitFor(() => expect(screen.findByTestId('widget.review')).toBeTruthy());
     expect(screen.findByTestId('widget.notNow')).toBeTruthy();
     expect(screen.findByTestId('widget.approve')).toBeNull();
+  });
+
+  it('offers Check again after a refused proposal check while keeping Review available', async () => {
+    const reply = daemonRpc.getMockImplementation()!;
+    let refused = true;
+    daemonRpc.mockImplementation(async call => {
+      if (refused && call.method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) {
+        return { ok: false, errorCode: 'permission_denied', error: 'Check refused' };
+      }
+      return reply(call);
+    });
+    const screen = await render('full', proposal());
+    await vi.waitFor(() => expect(screen.findByTestId('widget.checkAgain')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('resourceProposal.checkUnavailable');
+    expect(screen.findByTestId('widget.review')).not.toBeNull();
+    expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(true);
+    refused = false;
+    await act(async () => { screen.pressByTestId('widget.checkAgain'); });
+    await vi.waitFor(() => expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false));
   });
 
   it('keeps the mounted proposal check on unrelated Artifact updates and checks the operands of a new proposal', async () => {
@@ -422,6 +531,37 @@ describe('MachineSuggestionWidget', () => {
     await screen.unmount();
   });
 
+  it('shows a suggestion that is still waiting once a newer one is declined, and the declined answer when none is', async () => {
+    const request = proposal();
+    const older = signed({ ...request, executionOriginV1: { ...request.executionOriginV1, requestId: 'request-older' },
+      actionArgs: { ...proposalArgs, items: proposalArgs.items.slice(0, 3) } });
+    await seed(older, 'approval-older');
+    putArtifact(older, 'approval-older', Date.now() - 60 * 60_000);
+    const screen = await render('full', request);
+    const publish = (answered: ApprovalRequestV2, id: string) => act(async () => {
+      const artifact = storage.getState().artifacts[id];
+      if (!artifact?.isDecrypted) throw new Error('Answered proposal is not readable');
+      storage.getState().applyArtifacts([{ ...artifact,
+        header: buildApprovalRequestArtifactHeaderV1(answered), body: JSON.stringify(answered),
+        headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: Date.now() }]);
+    });
+    const declined = (asked: ApprovalRequestV2) => ApprovalRequestV2Schema.parse({ ...asked, status: 'rejected',
+      updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } });
+    await vi.waitFor(() => expect(screen.findByTestId('widget.notNow')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('widget.notNow');
+    await publish(declined(request), 'approval-1');
+
+    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({
+      refs: proposalArgs.items.slice(0, 3).map(item => ({ itemId: item.ref.itemId })) }));
+    expect(screen.findByTestId('widget.receipt')).toBeNull();
+
+    await vi.waitFor(() => expect(screen.findByTestId('widget.notNow')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('widget.notNow');
+    await publish(declined(older), 'approval-older');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('machines.widgets.body.suggestion.declined'));
+    await screen.unmount();
+  });
+
   it('shows and approves the selected amount when a Caution item is present', async () => {
     const [safe, caution] = proposalArgs.items;
     const fallback = daemonRpc.getMockImplementation();
@@ -450,18 +590,27 @@ describe('MachineSuggestionWidget', () => {
   });
 
   it.each([
-    { paths: ['/mnt/cache/one', '/mnt/cache/two'], expectedVolume: 'cache' },
-    { paths: ['/mnt/cache/one', '/mnt/cache-backup/two'], expectedVolume: null },
-  ])('shows a disk projection only when every proposed path shares a disk ($expectedVolume)', async ({ paths, expectedVolume }) => {
+    { paths: ['/mnt/cache/one', '/mnt/cache/two'], volume: 'cache', allocated: '7 GB', gain: '3 GB' },
+    { paths: ['/mnt/cache/one', '/mnt/cache-backup/two'], volume: 'mac', allocated: '4 GB', gain: '2 GB' },
+  ])('shows the forecast for the reviewed $volume disk', async ({ paths, volume, allocated, gain }) => {
     const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
     machineStorageStore.reset();
     const [main] = SUMMARY_NO_SUGGESTIONS.volumes;
     const fallback = daemonRpc.getMockImplementation();
     if (!fallback || !main) throw new Error('Missing storage fixture');
-    daemonRpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
-      ? { ...SUMMARY_NO_SUGGESTIONS, volumes: [main, { ...main,
-          volume: { volumeId: 'cache', mountPath: '/mnt/cache', label: 'Cache disk' }, happierBytes: 8 * GB }] }
-      : fallback(call));
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+        return { ...SUMMARY_NO_SUGGESTIONS, volumes: [main, { ...main,
+          volume: { volumeId: 'cache', mountPath: '/mnt/cache', label: 'Cache disk' }, happierBytes: 8 * GB }] };
+      }
+      const result = await fallback(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      const review = result as PileReviewV1;
+      return { ...review, totalFreesBytes: 3 * GB, countedOnceBytes: 0,
+        items: review.items.map((row, index) => ({
+          ...row, size: { ...size((index + 3) * GB), freesBytes: (index + 1) * GB },
+        })) };
+    });
     const items = proposalArgs.items.slice(0, paths.length).map((item, index) => ({
       ...item, ref: { ...item.ref, path: paths[index] ?? item.ref.path },
     }));
@@ -469,9 +618,13 @@ describe('MachineSuggestionWidget', () => {
     await vi.waitFor(() => {
       expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false);
       expect(calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1);
-      expect(screen.findByTestId('machine-storage-volume-mac')).toBeNull();
-      if (expectedVolume) expect(screen.findByTestId(`machine-storage-volume-${expectedVolume}`)).toBeTruthy();
-      else expect(screen.findByTestId('machine-storage-volume-cache')).toBeNull();
+      const bar = screen.findByTestId(`machine-storage-volume-${volume}`);
+      const forecast = screen.findByTestId(`machine-storage-volume-${volume}-after`);
+      assert(bar !== null, 'Expected storage bar for the selected volume');
+      assert(forecast !== null, 'Expected cleanup forecast for the selected volume');
+      expect(screen.getTextContent(bar)).toContain(allocated);
+      expect(screen.getTextContent(forecast)).toContain(`machineStorage.volumes.afterCleanupGain ${gain}`);
+      expect(screen.findByTestId(`machine-storage-volume-${volume === 'mac' ? 'cache' : 'mac'}`)).toBeNull();
     });
   });
 

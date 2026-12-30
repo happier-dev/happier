@@ -5,10 +5,16 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createOnChildExited } from '@/daemon/sessions/onChildExited';
+import type { TrackedSession } from '@/daemon/types';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
+import { cloudEngines } from '@/testkit/engines/cloud';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { ingestPluginManifestV2, type ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture,
   createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -19,6 +25,8 @@ type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeP
 /** What the Home keeps of a Session whose runner died with this computer. */
 type HomeSession = {
   active: boolean;
+  cloudTurn?: Readonly<{ turnId: string; agentTurnId: string; launcher?: string; starter?: string }>;
+  metadata?: Record<string, unknown>;
   /** When the Home saw the runner's connection end; it did not see it while the Session still looks connected. */
   connectionEndedAt?: number;
   messages: Array<{ localId: string; at: number; owner?: string }>;
@@ -59,31 +67,84 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
     guestPolicy?: string;
     guestSignedOut?: boolean;
     running?: (sessionId: string) => boolean;
+    hostedCommandEnded?: true;
     respawning?: (sessionId: string) => boolean;
     refuseAsk?: () => boolean;
+    spawn?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
   }> = {}) {
     const asks: string[] = [];
+    const turnEnds: ExactSessionTurnEndMutationV1[] = [];
+    const pendingReads: string[] = [];
     const markers: Record<string, ReturnType<typeof legacyPidSessionTrackingKey>> = {};
     for (const [sessionId, session] of Object.entries(sessions)) {
-      const owner = session.messages.find(message => message.owner)?.owner;
+      const owner = session.cloudTurn?.launcher ?? session.messages.find(message => message.owner)?.owner;
       const trackingKey = markers[sessionId] = legacyPidSessionTrackingKey(++pid);
       await writeSessionMarker({ trackingKey, pid, processStartTimeMs: 1, happySessionId: sessionId, startedBy: 'daemon',
+        ...(session.cloudTurn ? { activeTurnId: session.cloudTurn.turnId } : {}),
         ...(owner ? { requesterWorkAttributionV1: attribution(owner) } : {}),
         ...(session.guestWithoutSignIn ? { scopedSessionRequester: {
           homeServerIdentityId: 'home', attribution: attribution('guest') } } : {}) });
+      if (options.hostedCommandEnded && session.cloudTurn) {
+        const tracked: TrackedSession = {
+          trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', processStartTimeMs: 1,
+          activeTurnId: session.cloudTurn.turnId, stopRequestedAtMs: 13,
+          happySessionMetadataFromLocalWebhook: session.metadata as TrackedSession['happySessionMetadataFromLocalWebhook'],
+          hostedSession: { hasReportedCommandEnd: () => true } as NonNullable<TrackedSession['hostedSession']>,
+        };
+        const admissionDrain = createDaemonAdmissionDrain();
+        const release = admissionDrain.beginTemporaryDrain(true);
+        const onChildExited = createOnChildExited({
+          admissionDrain, trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+          spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+          getApiMachineForSessions: () => ({
+            captureMachineSessionTerminal: async sessionId => ({ v: 1, status: 'already_inactive', sessionId }),
+            finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive'); },
+            enqueueDaemonTerminalExactTurnEnd: async end => { turnEnds.push(end); },
+          }),
+        });
+        try {
+          await onChildExited(pid, { reason: 'process-exited', code: 0, signal: null, trackingKey });
+          expect(turnEnds).toEqual([]);
+          expect(await readSessionMarker(trackingKey)).toMatchObject({
+            activeTurnId: session.cloudTurn.turnId, hostedCommandEnded: true,
+          });
+        } finally {
+          release();
+        }
+      }
     }
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const { pathname } = new URL(String(url));
       if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
       if (pathname === '/v2/account/settings') return { status: 200, data: { version: 1,
         content: { t: 'plain', v: { sessionInactiveResumePolicy: await (options.ownPolicy ?? (async () => 'online_only'))() } } } };
+      const [, turnSessionId] = /^\/v1\/sessions\/([^/]+)\/turns$/u.exec(pathname) ?? [];
+      if (turnSessionId) {
+        const cloudTurn = sessions[turnSessionId]?.cloudTurn;
+        return { status: 200, data: { v: 1, sessionId: turnSessionId, updatedAt: 12,
+          ...(cloudTurn ? { latestTurnId: cloudTurn.turnId,
+            latestTurnAuthorityInput: { turnId: cloudTurn.turnId, localId: 'accepted-input', observedAt: 11 } } : {}),
+          turns: cloudTurn ? [{ turnId: cloudTurn.turnId, agentTurnId: cloudTurn.agentTurnId, status: 'in_progress', startedAt: 11, updatedAt: 12 }] : [] } };
+      }
+      const [, inputSessionId] = /^\/v2\/sessions\/([^/]+)\/messages\/by-local-id\/accepted-input$/u.exec(pathname) ?? [];
+      if (inputSessionId) {
+        const turn = sessions[inputSessionId]!.cloudTurn!;
+        return { status: 200, data: { message: { id: 'input', localId: 'accepted-input', seq: 1,
+          createdAt: 10, updatedAt: 11, content: { t: 'plain', v: {} }, messageRole: 'user',
+          turnStartWitnessId: turn.turnId, acceptedTurnId: turn.turnId,
+          inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: turn.starter ?? 'owner', sessionRelationship: 'owner' } } } };
+      }
       const [, sessionId, pending] = /^\/v2\/sessions\/([^/]+)(\/pending)?$/u.exec(pathname) ?? [];
       const session = sessionId ? sessions[sessionId] : undefined;
-      if (session && pending) return { status: 200, data: { pendingVersion: 1, pending: session.messages.map(message => ({
-        localId: message.localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction: { v: 1, kind: 'enqueue' },
-        createdAt: message.at, updatedAt: message.at })) } };
+      if (session && pending) {
+        const authorization = config?.headers?.Authorization;
+        pendingReads.push(authorization === `Bearer ${token('guest')}` ? 'guest' : 'owner');
+        return { status: 200, data: { pendingVersion: 1, pending: session.messages.map(message => ({
+          localId: message.localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction: { v: 1, kind: 'enqueue' },
+          createdAt: message.at, updatedAt: message.at })) } };
+      }
       if (session) return { status: 200, data: { session: { ...createSessionRecordFixture({ id: sessionId, active: session.active, encryptionMode: 'plain',
-        metadataLayoutVersion: 0, metadataVersion: 1, metadata: JSON.stringify({ machineId, path: root }),
+        metadataLayoutVersion: 0, metadataVersion: 1, metadata: JSON.stringify({ machineId, path: root, ...session.metadata }),
         ...(session.guestWithoutSignIn ? { share: { accessLevel: 'edit', canApprovePermissions: false } } : {}) }),
         runtimeActivityState: session.connectionEndedAt === undefined ? 'idle' : 'unknown', runtimeActivityActiveCount: 0,
         runtimeActivityObservedAt: session.connectionEndedAt ?? 1, runtimeActivityRevision: 1 } } };
@@ -116,7 +177,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       emitExternalSessionTranscriptUpdate: () => {},
       sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
-      enqueueDaemonTerminalExactTurnEnd: async () => {},
+      enqueueDaemonTerminalExactTurnEnd: async (mutation: ExactSessionTurnEndMutationV1) => { turnEnds.push(mutation); },
       captureMachineSessionTerminal: async (sessionId: string): ReturnType<MachineClient['captureMachineSessionTerminal']> =>
         sessions[sessionId]!.active ? { v: 1, status: 'captured', sessionId, authority: { kind: 'generation', publisherGeneration: '1' } }
           : { v: 1, status: 'already_inactive', sessionId },
@@ -139,7 +200,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
       startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
       spawnSession: async () => { throw new Error('The Home decides about the start'); },
-      spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' }),
+      spawnSessionForInternalResume: options.spawn ?? (async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' })),
       stopSession: async () => ({ status: 'stopped' }),
       isSessionAlreadyRunning: async sessionId => options.running?.(sessionId) === true,
       isSessionRespawnPending: sessionId => options.respawning?.(sessionId) === true,
@@ -155,10 +216,91 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
     retire = () => retireMachineSyncRuntimeAttempt(runtime);
-    return { asks, connect: async () => { await onConnect!(); },
+    return { asks, pendingReads, turnEnds, connect: async () => { await onConnect!(); },
       keepsMarker: async (sessionId: string) => await readSessionMarker(markers[sessionId]!) !== null };
   }
   const message = (localId: string, at = 10, owner?: string) => ({ localId, at, ...(owner ? { owner } : {}) });
+
+  const restartCases = cloudEngines.filter(engine => !engine.unsupported.restartRunning).flatMap(engine =>
+    (['waiting', 'empty', 'ended-hosted', 'kept-host', 'stopped', 'refused', 'guest', 'requester-mismatch', 'guest-signed-out'] as const)
+      .filter(scenario => engine.agentId === 'kilo' || !['guest', 'requester-mismatch', 'guest-signed-out'].includes(scenario))
+      .map(scenario => ({ engine, vendorId: engine.agentId, scenario })));
+
+  it.each(restartCases)('handles the accepted $vendorId turn at paired startup ($scenario)', async ({ engine, scenario }) => {
+    const vendor = engine.createVendor();
+    const manifest = ingestPluginManifestV2(engine.manifest);
+    if (!manifest.ok) throw new Error('Expected the Cloud Agent declaration');
+    const signal = new AbortController().signal;
+    const turnId = 'in-flight-cloud-turn';
+    const runtime = await engine.factory({ agent: { id: engine.agentId }, signal,
+      plugin: { id: manifest.manifest.id, version: manifest.manifest.version } });
+    const sessions = runtime.sessions!;
+    const providerSessionId = engine.retainedId;
+    const runtimeDescriptorV1 = await sessions.resolveCloudSourceDescriptor!({ kind: 'resume', providerSessionId })
+      ?? await sessions.resolveCloudSourceDescriptor!({ kind: 'environment', selection: engine.environment });
+    const original = await sessions.open({
+      kind: 'resume', sessionId: 'cloud', cwd: root, providerSessionId, runtimeDescriptorV1, sessionDirectoryKind: 'managed',
+    }, { signal, services: vendor.services, session: {
+      id: 'cloud', services: { modes: { bind: () => ({ dispose() {} }) } },
+    } } as AgentSessionRuntimeContext);
+    const vendorTurn = createDeferred<string>();
+    original.watch(event => {
+      if (event.kind === 'turn-start' && event.agentTurnId) vendorTurn.resolve(event.agentTurnId);
+    });
+    const sending = original.send({ inputIds: ['accepted-input'], input: { text: 'Read README.md' },
+      delivery: { kind: 'newTurn', turnId },
+    });
+    let agentTurnId: string;
+    try {
+      // Cursor's send keeps following the open stream after publishing acceptance.
+      agentTurnId = await vendorTurn.promise;
+      expect(vendor.submissions).toEqual(['Read README.md']);
+    } finally {
+      await original.dispose();
+      await expect(sending).resolves.toEqual({ status: 'admitted' });
+    }
+    if (vendor.turnId) expect(agentTurnId).toBe(vendor.turnId);
+    vendor.end({ text: 'Answer from the original cloud turn' });
+    vendor.releaseFinishedStream?.();
+
+    const spawn = vi.fn<BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume']>(async () =>
+      scenario === 'refused' ? { type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'Agent unavailable' }
+        : { type: 'success', sessionId: 'cloud' });
+    const guest = scenario === 'guest' || scenario === 'guest-signed-out';
+    const f = await computer({ cloud: { active: true, messages: scenario === 'waiting' ? [message('waiting')] : [],
+      cloudTurn: { turnId, agentTurnId, ...(guest ? { launcher: 'guest' } : {}),
+        ...(guest || scenario === 'requester-mismatch' ? { starter: 'guest' } : {}) },
+      metadata: { flavor: engine.agentId, runtimeDescriptorV1, nativeResumeIdentityV1: { v: 1, vendorResumeId: providerSessionId },
+        ...(scenario === 'stopped' ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 13 } } : {}) },
+    } }, { spawn, guestSignedOut: scenario === 'guest-signed-out',
+      ...(scenario === 'ended-hosted' ? { hostedCommandEnded: true } : {}),
+      ...(scenario === 'kept-host' ? { running: sessionId => sessionId === 'cloud' } : {}),
+    });
+    try {
+      await f.connect();
+
+      if (scenario === 'empty' || scenario === 'ended-hosted' || scenario === 'refused' || scenario === 'guest') {
+        expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: 'cloud',
+          ...(guest ? { requesterWorkAttributionV1: attribution('guest') } : {}),
+        }), undefined, expect.any(AbortSignal));
+      } else {
+        expect(spawn).not.toHaveBeenCalled();
+      }
+      const ends = f.turnEnds.filter(end => end.turnId === turnId);
+      if (scenario === 'waiting' || scenario === 'empty' || scenario === 'ended-hosted' || scenario === 'kept-host' || scenario === 'guest') {
+        expect(ends).toEqual([]);
+      } else {
+        expect(ends).toHaveLength(1);
+      }
+      if (scenario === 'empty' || scenario === 'ended-hosted' || scenario === 'waiting' || scenario === 'refused' || scenario === 'guest') {
+        expect(f.pendingReads).toEqual([guest ? 'guest' : 'owner']);
+      }
+      expect(f.asks).toEqual([]);
+      expect(vendor.submissions).toEqual(['Read README.md']);
+    } finally {
+      vendor.dispose?.();
+    }
+  });
 
   it('once, after the Home knows the Session ended, for the Session that has one', async () => {
     const f = await computer({ waiting: { active: true, messages: [message('first'), message('second')] },

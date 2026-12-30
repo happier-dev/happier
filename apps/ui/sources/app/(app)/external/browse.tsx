@@ -107,6 +107,9 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
         setProjectionRefreshKey((current) => current + 1);
     }, []);
 
+    // Closing leaves the route even when it was the first entry (a deep link): back, else home.
+    const close = React.useCallback(() => safeRouterBack({ router, navigation, fallbackHref: '/' }), [router, navigation]);
+
     if (scoped && !lockScope) {
         const loading = routeScope.kind === 'scoped'
             && (daemonMergedProjection.phase === 'loading' || settingsPending);
@@ -136,7 +139,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
                     action={{ label: t('common.retry'), onPress: retryProjection }}
                     secondaryAction={{
                         label: t('common.close'),
-                        onPress: () => router.back(),
+                        onPress: close,
                     }}
                 />
             );
@@ -158,23 +161,22 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
                     ? {
                         secondaryAction: {
                             label: t('common.close'),
-                            onPress: () => router.back(),
+                            onPress: close,
                         },
                     }
                     : {
                         action: {
                             label: t('common.close'),
-                            onPress: () => router.back(),
+                            onPress: close,
                         },
                     })}
             />
         );
     }
-    // Closing leaves the route even when it was the first entry (a deep link): back, else home.
     return (
         <ExternalSessionsBrowseSurface
             lockScope={lockScope}
-            onRequestClose={() => safeRouterBack({ router, navigation, fallbackHref: '/' })}
+            onRequestClose={close}
         />
     );
 });

@@ -9,9 +9,10 @@ import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingId } from '@h
 import { joinPathForPathShape } from '../path/pathShape.js';
 import { doesVersionMatchReleaseRing } from '../update/index.js';
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
+import { resolveInstalledFirstPartyComponentPaths } from './resolveInstalledComponentPaths.js';
 import { getFirstPartyComponentCatalogEntry } from './componentCatalog.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, type FirstPartyInstallLayout } from './installLayout.js';
-import { activateVersionedPayload, pruneInstalledVersions } from './installVersionedPayload.js';
+import { activateVersionedPayload, describeCliPayloadDowngrade, pruneInstalledVersions } from './installVersionedPayload.js';
 import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   type PreparedFirstPartyComponentPayload,
@@ -307,11 +308,36 @@ async function activateAndProve(input: Readonly<{
   targetVersion: string;
   record: (result: LastUpdateRecord) => Promise<void>;
 }>): Promise<ManagedCliUpdateResult> {
-  const { params, layout, targetVersion, record } = input;
+  const { params, layout, record } = input;
+  let { targetVersion } = input;
   const restart = params.restartServiceDaemon;
   const { currentVersionId } = await readInstalledVersionMarkers(layout);
 
-  if (currentVersionId === targetVersion) {
+  let installedVersion = doesVersionMatchReleaseRing(currentVersionId, params.channel) ? currentVersionId : null;
+  if (!installedVersion) {
+    const installed = resolveInstalledFirstPartyComponentPaths({
+      componentId: COMPONENT_ID, channel: params.channel, processEnv: params.processEnv,
+    });
+    const installedBinaryPath = installed.resolvedBinaryPath ?? installed.binaryPath;
+    if (existsSync(installedBinaryPath)) {
+      try {
+        installedVersion = await params.readVersion(installedBinaryPath);
+      } catch {
+        // The verified staged CLI can repair an installed executable that cannot report its version.
+      }
+    }
+  }
+  const downgrade = describeCliPayloadDowngrade({
+    installedVersion,
+    candidateVersion: targetVersion,
+    explicitlyRequested: Boolean(params.targetVersion),
+  });
+  if (downgrade) {
+    (params.onWarning ?? reportWarning)(downgrade.message);
+    if (downgrade.keepInstalled && installedVersion) targetVersion = installedVersion;
+  }
+
+  if (currentVersionId === targetVersion || downgrade?.keepInstalled) {
     // Nothing to activate. A service daemon still on an older build is moved onto it.
     if (restart) {
       try {
@@ -340,12 +366,15 @@ async function activateAndProve(input: Readonly<{
    */
   const rollBack = async (failure: unknown): Promise<ManagedCliUpdateResult> => {
     const reason = `Happier CLI ${targetVersion} did not start on this machine (${describeError(failure)})`;
+    const restoreError = await restoreActivationStateAfterUpdate(snapshot).then(() => null, (error: unknown) => error);
     if (!previousVersion) {
-      const message = `${reason}, and no previous version was installed to restore.`;
+      if (restoreError === null) await discardActivationStateSnapshot(snapshot);
+      const message = restoreError === null
+        ? `${reason}, and no previous version was installed to restore.`
+        : `${reason}, and restoring the pre-update installation state failed: ${describeError(restoreError)}`;
       await record({ targetVersion, outcome: 'failed', message });
       return { outcome: 'failed', previousVersion, targetVersion, message };
     }
-    const restoreError = await restoreActivationStateAfterUpdate(snapshot).then(() => null, (error: unknown) => error);
     const restartError = restart
       ? await restart({ expectedVersion: previousVersion, phase: 'restored' }).then(() => null, (error: unknown) => error)
       : null;

@@ -79,7 +79,7 @@ export function UpdatesPopoverRows(props: Readonly<{ model: UpdatesContentModel 
         };
     }), [model.groups, model.sessionsRunningOn, runItem, theme.colors.text.secondary, toneColor, updateGroup]);
 
-    const extras: ActionListItem[] = model.whatsNewUnread ? [{
+    const extras: ActionListItem[] = model.whatsNewUnread && model.openWhatsNew ? [{
         id: 'updates-whats-new',
         testID: 'updates.whatsNew',
         label: t('updates.action.whatsNew'),

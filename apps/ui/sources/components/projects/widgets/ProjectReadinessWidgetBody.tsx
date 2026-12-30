@@ -5,7 +5,6 @@ import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deploymen
 import type { ProjectReadinessFactV1, ProjectReadinessReadInputV1 } from '@happier-dev/protocol/projects/readinessV1';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierCountedDisclosure } from '@happier-dev/plugin-ui/presentation';
@@ -25,6 +24,7 @@ import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widge
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
 import { t } from '@/text';
+import { useProjectAccountLifetime } from '../useProjectContext';
 import { useDeploymentProject } from '../deployments/useDeploymentProject';
 import { useDeploymentCollection } from '../deployments/useDeploymentReads';
 import { deploymentEnvironmentRoute } from '../deployments/deploymentNavigation';
@@ -56,9 +56,9 @@ function useChosenEnvironment(lifetime: ServerAccountScopeLifetime | null, proje
 }
 
 /** The selected Environment is presentation state; every fact comes from the composite Action. */
-export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurfaceTargetV1; testID: string }>) {
+export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurfaceTargetV1; serverId: string; testID: string }>) {
   const { theme } = useUnistyles();
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const { lifetime } = useProjectAccountLifetime(props.serverId);
   const visible = useLayoutPresentationActive();
   const projectId = props.target.source?.source.id ?? null;
   const demand = { mounted: true, visible, focused: visible };
@@ -76,6 +76,7 @@ export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurf
   const input = React.useMemo<ProjectReadinessReadInputV1 | null>(() => environment?.controllerMachineId && projectId ? {
     serverId: environment.serverId, machineId: environment.controllerMachineId, projectId,
     environments: [{ environmentId: environment.id, expectedRevision: environment.revision }],
+    observeHealthChecks: true,
   } : null, [environment?.serverId, environment?.controllerMachineId, environment?.id, environment?.revision, projectId]);
   const readiness = useProjectReadiness(lifetime, input, visible);
   const openNewApp = useOpenNewApp();
@@ -164,7 +165,7 @@ function ReadinessFact(props: Readonly<{ fact: ProjectReadinessFactV1; deploymen
     const kind = props.fact.kind;
     if (kind === 'health' || kind === 'alerts') { setOpeningChecks(true); return; }
     if (kind === 'ci' || kind === 'security') {
-      if (props.fact.reason === 'project_repository_required') { router.push(projectSourceRoute(props.projectId)); return; }
+      if (props.fact.reason === 'project_repository_required') { router.push(projectSourceRoute(props.projectId, props.serverId)); return; }
       if (props.fact.setupSurface) {
         if (navigation?.targetKind !== 'project') { setSetupFailure('plugin_surface_open_owner_unavailable'); return; }
         const result = await navigation.openSurface({ destination: props.fact.setupSurface });

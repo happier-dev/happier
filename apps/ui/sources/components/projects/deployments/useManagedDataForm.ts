@@ -8,15 +8,16 @@ import type { ManagedDataOperation } from './managedData';
 const organizationProfileKeys = { profile: ['connectedAccountsV4'], profileScope: true } as const;
 
 /** Shared operands for managed data forms; declared organization fields receive an editable profile default. */
-export function useManagedDataForm(operation: ManagedDataOperation | null | undefined, lifetime: ServerAccountScopeLifetime) {
-  const [account, selectAccount] = React.useState<QualifiedConnectedAccountRef | null>(null);
-  const [values, setValues] = React.useState<Record<string, unknown>>({});
+export function useManagedDataForm(operation: ManagedDataOperation | null | undefined, lifetime: ServerAccountScopeLifetime,
+    initial?: Readonly<{ account: QualifiedConnectedAccountRef; values: Record<string, unknown> }>) {
+  const [account, selectAccount] = React.useState<QualifiedConnectedAccountRef | null>(initial?.account ?? null);
+  const [values, setValues] = React.useState<Record<string, unknown>>(() => initial?.values ?? {});
   const organizationId = useStorage(state => account && areServerAccountScopesEqual(state.profileScope, lifetime.scope)
     ? state.profile.connectedAccountsV4.find(profile => sameQualifiedConnectedAccountRef(profile.ref, account))?.providerIdentity?.organizationId ?? undefined
     : undefined, organizationProfileKeys);
   const seeded = React.useMemo(() => {
     if (!operation) return values;
-    const organizationField = operation.inputHints.fields.some(field => field.path === 'providerAccountId');
+    const organizationField = operation.inputHints.fields.some(field => field.path === 'providerAccountId' && field.widget === 'text');
     const defaults = organizationField && organizationId && values.providerAccountId === undefined
       ? { ...values, providerAccountId: organizationId } : values;
     return seedInputByFieldHints(operation, defaults);

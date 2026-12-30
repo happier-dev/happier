@@ -310,7 +310,7 @@ export function resolveConnectedServiceRuntimeAuthContextFromSessionMetadata(
     const groupGeneration = readNonnegativeInteger((binding as Record<string, unknown>).groupGeneration);
     return {
       serviceId,
-      profileId: binding.profileId ?? null,
+      profileId: binding.appliedProfileId ?? binding.profileId ?? null,
       groupId: binding.groupId,
       ...(groupGeneration !== null ? { groupGeneration } : {}),
     };

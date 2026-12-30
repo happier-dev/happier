@@ -1,6 +1,8 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { Server } from 'socket.io';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -9,15 +11,19 @@ import { expect, it, vi } from 'vitest';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { executeCliConnectedCommunityIndexPublisher } from '@/api/communityIndexPublisher';
+import { authenticateCliAccountService } from '@/auth/accountService/cliAccountServiceAuth';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { refreshCliDesignCloudPublication } from '@/session/actions/cliActionDeps/designCloudRefresh';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import credentialAxios from '@/api/client/credentialAxios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import credentialAxios, { accountServiceCredentialAxios } from '@/api/client/credentialAxios';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
+import { addServerProfile } from '@/server/serverProfiles';
 import { probeServerVersion } from '@/server/serverTest';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { retainManagedHomeHttpsRoute } from './resolveManagedHomeHttpsTransport';
 import {
   fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
 } from './resolveHomeTransportForUrl';
@@ -42,7 +48,7 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
   let homeHandle = 'home';
   let homeCapability = 'home-admission';
   const seen: string[] = [];
-  const http = createServer((request, response) => {
+  const http = createServer(async (request, response) => {
     const capability = request.headers[admissionHeader];
     const binding = typeof capability === 'string' ? capabilities.get(capability) : undefined;
     if (!binding) {
@@ -50,6 +56,20 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
       return;
     }
     seen.push(request.url ?? '');
+    if (request.url === '/account/v1/auth/mtls') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const directorySignIn = binding === 'account' && body.credentialKind === 'account_directory';
+      response.writeHead(directorySignIn ? 200 : 403, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify(directorySignIn ? { success: true, token: 'fixture-directory' } : { error: 'not-eligible' }),
+      );
+      return;
+    }
+    if (request.url === '/account/redirect') {
+      response.writeHead(502, { 'x-happier-home-client-certificate-status': '308', location: '/account/v1/features' }).end();
+      return;
+    }
     if (request.url === '/home/redirect') {
       response.writeHead(502, { 'x-happier-home-client-certificate-status': '307', location: '/home/v1/machines' }).end();
       return;
@@ -86,9 +106,9 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     ? { handle: homeHandle, port, capability: homeCapability }
     : { handle: 'account', port, capability: 'account-admission' });
   native.stopManagedHomeHttps.mockResolvedValue(undefined);
-  const policy = (locked: boolean) => resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+  const policy = (locked: boolean, lockHome = true) => resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
     schemaVersion: 4, organization: 'Example',
-    home: { url: endpoint, locked: true, clientCertificate: { reference: 'organization-managed-identity', locked } },
+    home: { url: endpoint, locked: lockHome, clientCertificate: { reference: 'organization-managed-identity', locked } },
     accountService: { url: `${origin}/account`, locked: true, clientCertificate: { reference: 'managed-account-identity', locked: true } },
   }) } });
   const originalPolicy = configuration.organizationPolicy;
@@ -139,9 +159,28 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     await expect(fetchWithConfiguredHomeTransport(`${endpoint}/off-origin`, { redirect: 'error' })).rejects.toThrow();
     await expect(credentialAxios.get(`${endpoint}/expired`)).rejects.toMatchObject({ code: 'client_certificate_unavailable', reason: 'expired' });
     const { createAccountServiceTransportFetch } = await import('./resolveHomeTransportForUrl');
-    const accountFetch = createAccountServiceTransportFetch();
-    expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
-      .toEqual({ path: '/account/v1/features', binding: 'account' });
+    const readCertificate = configuration.readHomeClientCertificateForUrl;
+    const accountFetch = createAccountServiceTransportFetch({ recheck: true });
+    Object.defineProperty(configuration, 'readHomeClientCertificateForUrl', {
+      value: () => ({ origin, certificatePath: '/missing-client.pem', keyPath: '/missing-key.pem' }),
+    });
+    try {
+      expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
+        .toEqual({ path: '/account/v1/features', binding: 'account' });
+      expect((await accountServiceCredentialAxios.get(`${origin}/account/v1/features`)).data)
+        .toEqual({ path: '/account/v1/features', binding: 'account' });
+      expect(await (await fetchWithCredentialRedirectRefusal(`${origin}/account/redirect`, undefined, accountFetch)).json())
+        .toEqual({ path: '/account/v1/features', binding: 'account' });
+    } finally {
+      Object.defineProperty(configuration, 'readHomeClientCertificateForUrl', { value: readCertificate });
+    }
+    await expect(authenticateCliAccountService({
+      service: { endpoint: `${origin}/account`, canonicalServerUrl: origin, serverIdentityId: 'srv_managed_directory',
+        advertisedMethods: { keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null } },
+      method: { kind: 'certificate', action: 'login', mode: 'keyless' },
+    }, {
+      request: (path, init) => accountFetch(`${origin}/account${path}`, init),
+    })).resolves.toEqual({ kind: 'authenticated', credential: { token: 'fixture-directory' } });
     expect(await resolveConfiguredHomeTransportForUrl('https://managed-home.invalid:8444/home/v1/features')).toBeUndefined();
     const daemonHome = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: endpoint } });
     await daemonHome.release();
@@ -170,13 +209,42 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     expect(await resolveConfiguredHomeTransportForUrl(`${endpoint}/v1/features`)).toBeDefined();
     expect(await (await fetchWithRecheckedHomeTransport(`${endpoint}/v1/features`)).json())
       .toEqual({ path: '/home/v1/features', binding: 'renewed' });
+    await withTempDir('happier-managed-route-profile-', async (happyHomeDir) => {
+      const storage = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      storage.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+      Object.defineProperty(configuration, 'organizationPolicy', { value: policy(false, false) });
+      reloadConfiguration();
+      try {
+        const personalUrl = `${origin}/personal`;
+        const clientCertificate = { origin, certificatePath: join(happyHomeDir, 'client.pem'), keyPath: join(happyHomeDir, 'key.pem') };
+        const managed = await addServerProfile({ name: 'managed', serverUrl: endpoint, webappUrl: endpoint });
+        const personal = await addServerProfile({ name: 'personal', serverUrl: personalUrl, webappUrl: personalUrl, clientCertificate });
+        reloadConfiguration();
+        const managedTarget = { serverId: managed.id, serverApiUrl: endpoint };
+        const held = await runWithServerHttpBaseUrl(managedTarget, () => prepareConfiguredManagedCertificateForUrl(endpoint, 'home'));
+        const beforeOtherProfile = native.prepareManagedHomeHttps.mock.calls.length;
+        await runWithServerHttpBaseUrl({ serverId: personal.id, serverApiUrl: personalUrl }, async () => {
+          expect(await prepareConfiguredManagedCertificateForUrl(personalUrl, 'home')).toBeUndefined();
+        });
+        await runWithServerHttpBaseUrl(managedTarget, async () => {
+          expect(await (await fetchWithConfiguredHomeTransport(`${endpoint}/v1/features`)).json())
+            .toEqual({ path: '/home/v1/features', binding: 'renewed' });
+          const resumed = await prepareConfiguredManagedCertificateForUrl(endpoint, 'home');
+          expect.soft(resumed === held).toBe(true);
+        });
+        expect(native.prepareManagedHomeHttps).toHaveBeenCalledTimes(beforeOtherProfile);
+      } finally {
+        storage.restore();
+        Object.defineProperty(configuration, 'organizationPolicy', { value: policy(false) });
+        reloadConfiguration();
+      }
+    });
   } finally {
     await transport.destroy();
     Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
     env.restore();
-    const { prepareConfiguredManagedCertificateForUrl } = await import('./resolveHomeTransportForUrl');
-    prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'home');
-    prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'accountService');
+    retainManagedHomeHttpsRoute('home', () => false);
+    retainManagedHomeHttpsRoute('accountService', () => false);
     await socketServer.close();
   }
 });
@@ -235,7 +303,7 @@ it('contacts the protected Directory with its own grant for connected Index and 
     await withTempDir('happier-managed-action-directory-', async happyHomeDir => {
       const session = createCliAccountServiceSessionOwner({ happyHomeDir });
       await session.selectService(service);
-      await session.replaceCredential({ service, credential: { token: directoryToken } });
+      await session.replaceCredential({ service, credential: { token: directoryToken, refreshCredential: 'fixture-directory-refresh' } });
       const requester = { accountId: 'home-requester', homeId: 'srv_action_home', endpoint: homeOrigin, token: homeToken };
       const index = await executeCliConnectedCommunityIndexPublisher({
         happyHomeDir, home: requester, requesterAccountId: requester.accountId,
@@ -256,7 +324,7 @@ it('contacts the protected Directory with its own grant for connected Index and 
   } finally {
     boundary.mockRestore();
     Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
-    prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'accountService');
+    retainManagedHomeHttpsRoute('accountService', () => false);
     await new Promise<void>(resolve => {
       listener.close(() => resolve());
       listener.closeAllConnections();

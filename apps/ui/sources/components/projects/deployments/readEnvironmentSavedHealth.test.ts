@@ -83,6 +83,22 @@ describe('Environment saved health member read', () => {
         expect(items).toMatchObject(subjects);
     });
 
+    it('reads an own saved check from the exact observer already named by its definition', async () => {
+        const { items } = await readEnvironmentSavedHealth({ environment, credentials, context: { serverId: 'home',
+            request: async () => Response.json({ savedHealthWatchers: [], nextCursor: null }) },
+            watchers: [{ environmentId: environment.environmentId, triggerId, machineId: 'my-computer',
+                installationId: 'my-installation', authorAccountId: 'me' }],
+            execute: async (_actionId, input, options) => {
+                expect(options?.externalActionTarget).toEqual({ kind: 'machine', machineId: 'my-computer' });
+                expect(readRecord(input).input).toEqual({ ...environment, triggerIds: [triggerId] });
+                return { items: [{ automationId: 'my-check', triggerId, checkId: 'ping', enabled: true,
+                    kind: { pluginId: 'happier.telemetry', localId: 'key-flow' },
+                    retained: { result: { status: 'up', observedAt: 2000 } } }] };
+            },
+        });
+        expect(items).toMatchObject([{ triggerId, retained: { result: { observedAt: 2000 } } }]);
+    });
+
     it('preserves the typed Home refusal and does not dispatch an observer read', async () => {
         const request = async () => Response.json({ error: 'source_access_denied' }, { status: 403 });
         await expect(readEnvironmentSavedHealth({ environment, credentials,

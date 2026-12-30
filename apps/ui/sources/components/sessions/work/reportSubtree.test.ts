@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { selectSessionReportSubtree } from './reportSubtree';
+import { readSessionRelationFacts, selectSessionReports, selectSessionReportSubtree } from './reportSubtree';
+import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
+
+it('stops at a report hidden while recording, even when its own report is visible', () => {
+    const serverId = 'home-a';
+    const relations = readSessionRelationFacts({
+        child: createSessionFixture({ id: 'child', serverId, manager: { sessionId: 'lead' } }),
+        grandchild: createSessionFixture({ id: 'grandchild', serverId, manager: { sessionId: 'child' } }),
+        sibling: createSessionFixture({ id: 'sibling', serverId, manager: { sessionId: 'lead' } }),
+    });
+    const visibility = (recording: boolean) => createSessionRecordingVisibility(
+        recording, { [serverId]: ['private'] }, ({ sessionId }) => sessionId === 'child' ? ['private'] : [], serverId,
+    );
+    expect(selectSessionReports(relations, 'lead', { serverId, isSessionVisible: visibility(true) }))
+        .toEqual({ reportIds: ['sibling'], recordingPrivacyWithheld: true });
+    expect(selectSessionReports(relations, 'lead', { serverId, isSessionVisible: visibility(false) }))
+        .toEqual({ reportIds: expect.arrayContaining(['child', 'grandchild', 'sibling']), recordingPrivacyWithheld: false });
+});
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';

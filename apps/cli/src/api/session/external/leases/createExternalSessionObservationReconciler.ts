@@ -1172,6 +1172,7 @@ export function createExternalSessionObservationReconciler(
     function requestResourceReconciliation(
         resource: ResourceRecord,
         requestedLinkKeys: ReadonlySet<ExternalAgentObservationLinkKeyV1>,
+        request: 'read' | 'invalidation' = 'read',
     ): Promise<ResourceReconciliationResult> {
         if (disposed) {
             return Promise.resolve({ state: 'disposed' });
@@ -1181,7 +1182,9 @@ export function createExternalSessionObservationReconciler(
         }
 
         for (const linkKey of requestedLinkKeys) {
-            if (!resource.reconcilingLinkKeys.has(linkKey)) {
+            // In-flight evidence can satisfy a concurrent read, but not a
+            // newer invalidation. The pending set coalesces those invalidations.
+            if (request === 'invalidation' || !resource.reconcilingLinkKeys.has(linkKey)) {
                 resource.pendingReconciliationLinkKeys.add(linkKey);
             }
         }
@@ -1271,7 +1274,7 @@ export function createExternalSessionObservationReconciler(
                 requestedLinkKeys.add(link.identity.linkKey);
             }
         }
-        void requestResourceReconciliation(resource, requestedLinkKeys).catch(() => undefined);
+        void requestResourceReconciliation(resource, requestedLinkKeys, 'invalidation').catch(() => undefined);
     }
 
     function requestTranscriptRefreshForLink(link: LinkRecord): void {
@@ -1776,7 +1779,7 @@ export function createExternalSessionObservationReconciler(
                 }
                 for (const [affected, linkKeys] of evidenceLinkKeysByResource) {
                     if (!topologyRedescription && linkKeys.size > 0) {
-                        void requestResourceReconciliation(affected, linkKeys).catch(() => undefined);
+                        void requestResourceReconciliation(affected, linkKeys, 'invalidation').catch(() => undefined);
                     }
                 }
                 if (

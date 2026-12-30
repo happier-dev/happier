@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createSessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
@@ -31,25 +33,68 @@ describe('simulator device Action integration', () => {
         } finally { await runtime.stop(); }
     });
 
-    it('persists actual screenshot bytes through Session media and binds agent captures to their Session', async () => {
+    it('carries a failed iOS Launch diagnosis through the route and Action completion', async () => {
+        const { createSimulatorDeviceOperations } = await import('../operations/deviceOperations');
+        const { createSimulatorDeviceOperationRoutes } = await import('../operations/routes');
+        const runtime = createSimulatorPreviewDaemonRuntime({ machineId: 'machine' });
+        const operations = createSimulatorDeviceOperations({ platform: 'darwin', run: async () => ({
+            exitCode: 14, stdout: Buffer.alloc(0),
+            stderr: 'The application is not installed at /Users/fixture/Library/Example.app',
+        }) });
+        const routes = createSimulatorDeviceOperationRoutes({
+            previewRoutes: runtime.routes,
+            execute: (operation, context) => operations.execute(operation, context.signal),
+            mediaWriter: createSessionImageMediaWriter({ workingDirectory: tmpdir(), storage: 'daemon',
+                pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+        });
+        const operation = { operation: 'app_launch', platform: 'ios', deviceId: 'device', appId: 'example.app' } as const;
+        const failure = { ok: false, errorCode: 'simulator_tool_failed', step: 'app_launch', exitCode: 14,
+            nativeErrorText: expect.stringContaining('The application is not installed') };
+        const action = createActionExecutor({
+            runtimeActionExecute: createSimulatorDaemonRuntimeActionExecutor({ routes, featureGate: gate }),
+        });
+        try {
+            const routeResult = await routes.dispatchDeviceOperation?.(operation, { authority: 'present_user' });
+            const actionResult = await action.execute(SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1.app_launch, operation,
+                { authority: 'present_user', surface: 'ui', bypassApprovals: true });
+            expect(routeResult).toMatchObject(failure);
+            expect(JSON.stringify(routeResult)).not.toContain('/Users/fixture');
+            expect(actionResult).toMatchObject({ ok: false, errorCode: failure.errorCode, details: failure });
+        } finally {
+            await runtime.stop();
+        }
+    });
+
+    it.each(['ios', 'android'] as const)('persists %s screenshot bytes from the selected device through Session media', async platform => {
         const { createSimulatorDeviceOperations } = await import('../operations/deviceOperations');
         const { createSimulatorDeviceOperationRoutes } = await import('../operations/routes');
         const cwd = await mkdtemp(join(tmpdir(), 'happier-simulator-media-'));
         const runtime = createSimulatorPreviewDaemonRuntime({ machineId: 'machine' });
         // The native process is the boundary; operation dispatch and media persistence are real.
         let nativeCaptures = 0;
-        const operations = createSimulatorDeviceOperations({ platform: 'linux',
-            resolveAdb: async () => ({ ok: true, command: '/sdk/adb', source: 'path' }), run: async () => {
-            nativeCaptures += 1;
-            return { exitCode: 0, stdout: PNG, stderr: '' };
-        } });
+        const operations = createSimulatorDeviceOperations({
+            platform: platform === 'ios' ? 'darwin' : 'linux',
+            resolveAdb: async () => ({ ok: true, command: '/sdk/adb', source: 'path' }),
+            run: async ({ args }) => {
+                nativeCaptures += 1;
+                if (platform === 'ios') {
+                    const screenshotPath = args[5];
+                    expect(args.slice(0, 5)).toEqual(['simctl', 'io', 'owned-device', 'screenshot', '--type=png']);
+                    expect(screenshotPath).toBeDefined();
+                    await writeFile(screenshotPath, PNG);
+                    return { exitCode: 0, stdout: Buffer.alloc(0), stderr: '' };
+                }
+                expect(args).toEqual(['-s', 'owned-device', 'exec-out', 'screencap', '-p']);
+                return { exitCode: 0, stdout: PNG, stderr: '' };
+            },
+        });
         const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes,
             execute: (operation, context) => operations.execute(operation, context.signal),
             mediaWriter: createSessionImageMediaWriter({ workingDirectory: cwd, storage: 'daemon',
                 pathAllowanceRegistry: createTransferPathAllowanceRegistry() }) });
         const execute = createSimulatorDaemonRuntimeActionExecutor({ routes, featureGate: gate });
         try {
-            const input = { operation: 'screenshot', platform: 'android', deviceId: 'owned-device', sessionId: 'session-1' };
+            const input = { operation: 'screenshot', platform, deviceId: 'owned-device', sessionId: 'session-1' };
             const captured = await execute({ actionId: 'devices.simulator.screenshot.capture', input,
                 context: { defaultSessionId: 'session-1' } });
             expect(captured).toMatchObject({ ok: true, media: { width: 1, height: 1,

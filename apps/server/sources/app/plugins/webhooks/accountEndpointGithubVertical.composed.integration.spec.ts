@@ -2,6 +2,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Redis } from "ioredis";
 import { Server as SocketServer } from "socket.io";
@@ -57,12 +58,20 @@ import { createConnectedAccountCredentialSettlement } from "../../../../../../pa
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
 import { startTeamCredentialActionSocketPresence } from "@/testkit/teamCredentialActionSocketPresence.testkit";
 import { registerManagedPluginWebhookForEndpoint } from "./registerManagedPluginWebhookForEndpoint";
+import { settleManagedWebhookSaves } from "./settleManagedRepositoryWebhookSaves";
+import { getAutomation } from "@/app/automations/automationCrudService";
+import { toAutomationTriggerSummaryProjection } from "@/app/automations/automationApiProjection";
 import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepositoryWebhook";
 import { sweepSep3415WebhookSubscriptionRenewalsV1 } from "./sep3415WebhookIngress";
 
 import { auth } from "@/app/auth/auth";
+import { eventRouter } from "@/app/events/connectionEventRouter";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
 import { db } from "@/storage/db";
+import { PluginManifestV2Schema } from "@happier-dev/protocol/plugins/manifest/v2";
+import { compactReleaseLessDeclarations, createReleaseLessDeclarationV1, resolveCurrentPluginDeclarationTx } from "@/app/plugins/availability/currentDeclaration";
+import { inTx } from "@/storage/inTx";
+import { splitMigrationStatements } from "@/migrations/missingMigrationReconciliation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
@@ -405,7 +414,7 @@ async function startGithubHomeApp(
     env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID = registration.registration.id;
     env.HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID = opaqueRouteId;
     registerGithubSharedInstallationOAuthRoutes(app, { env });
-    const github = { installed: true, role: "admin", account: { type: "Organization", id: 789, login: "fixture-org" } };
+    const github = { installed: true, role: "admin", account: { type: "Organization", id: 789, login: "fixture-org" }, userUnavailable: false };
     githubRequest.fetch = async (target, init) => {
         const url = new URL(target);
         switch (url.pathname) {
@@ -413,6 +422,7 @@ async function startGithubHomeApp(
                 expect(JSON.parse(String(init?.body)).code_verifier).toBeTruthy();
                 return Response.json({ access_token: "github-user-token" });
             case "/user":
+                if (github.userUnavailable) throw new TypeError("GitHub user endpoint is unreachable");
                 return Response.json({ id: 25, login: "fixture-admin" });
             case "/repos/fixture-org/app/installation":
             case "/repos/fixture-admin/app/installation":
@@ -714,10 +724,12 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(contentKeys.publicKey) }, select: { id: true },
         }) : null;
         const accountId = await seedAccount(manifest, MACHINE_ID, encryptedAccount?.id);
-        const directEndpoint = transport === "webhook-only" ? await createPluginWebhookEndpointActionsV1().ensure({
+        const ensureRequest = {
             accountId, input: { webhookContribution: { pluginId, localId: "sep3415-standard-webhook" },
                 targetMaterialization: materialization, sourceInstanceId, setup: { kind: "accountEndpointV1", credential: "serverGenerated" }, idempotencyKey: randomUUID() },
-        }) : null;
+        } as const;
+        const endpointActions = createPluginWebhookEndpointActionsV1();
+        const directEndpoint = transport === "webhook-only" ? await endpointActions.ensure(ensureRequest) : null;
         const triggerId = randomUUID();
         const automationId = randomUUID();
         const eventRef = { pluginId, localId };
@@ -774,8 +786,11 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             cursor: "issue-watermark",
         };
         const forward: ForwardManagedPluginWebhookOperation = async ({ target, operation }) => {
-            subscribeCount++;
             expect(target).toEqual({ accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID });
+            if (operation.kind === "unsubscribeSep3415") {
+                return { kind: "unavailable", code: "target_unavailable" };
+            }
+            subscribeCount++;
             expect(operation).toMatchObject({ kind: "subscribeSep3415", binding: { triggerId } });
             if (operation.kind !== "subscribeSep3415") throw new Error("Expected the managed SEP-3415 operation");
             if (mode === "e2ee") expect(operation).toMatchObject({ sourceInstanceId, storedDefinitionEnvelope: { t: "encrypted" } });
@@ -1039,7 +1054,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const witness = deriveAutomationAccountCurrentnessWitness(current);
                 if (witness?.mode !== "e2ee") throw new Error("Expected the enrolled encrypted Account");
                 const unused = async (): Promise<never> => { throw new Error("Unexpected Workflow transport"); };
-                const expectedWarning = "mcp_webhook_removal_unconfirmed";
+                const offline = outcome === "no-expiry with the Machine offline";
+                const expectedWarning = offline ? "mcp_webhook_removal_unconfirmed" : undefined;
                 const automationPath = `/v3/automations/${automationId}`;
                 const triggers = createAccountWorkflowTriggerActions({
                     resolveEncryption: async () => ({ kind: "available", witness, material: cryptoMaterial, writePolicy }),
@@ -1075,7 +1091,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const action = createActionExecutor({ workflowAction: createWorkflowActionExecutor({
                     isWorkflowFeatureEnabled: () => true, definitions, triggers, runs: { execute: unused },
                 }) } as ActionExecutorDeps);
-                const wholeSet = outcome === "no-expiry with the Machine offline";
+                const wholeSet = offline;
                 const removed = await action.execute(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, {
                     automationId, ...(wholeSet ? {} : { triggerId }),
                 }, { surface: "ui", authority: "present_user",
@@ -1094,10 +1110,40 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 }
                 const retired = await sendSigned(callback.path, callback.secret, event, "after-delete");
                 expect(retired.statusCode, retired.body).toBe(404);
-                expect.soft(cleanupPackets).toEqual([]);
-                expect(removed).toMatchObject({ ok: true, result: {
-                    postWriteFailure: { ok: false, errorCode: expectedWarning },
-                } });
+                if (offline) {
+                    expect(cleanupPackets).toEqual([]);
+                    expect(removed).toMatchObject({ ok: true, result: {
+                        postWriteFailure: { ok: false, errorCode: expectedWarning },
+                    } });
+                } else {
+                    expect(cleanupPackets).toMatchObject([{
+                        method: cleanupMethod,
+                        params: {
+                            kind: "unsubscribeSep3415", publicUrl: callback.url, endpointId: endpoint.id,
+                            binding: { triggerId }, storedDefinitionEnvelope: { t: "encrypted" },
+                        },
+                    }]);
+                    expect(removed).toMatchObject({ ok: true });
+                    expect(removed).not.toHaveProperty("result.postWriteFailure");
+                }
+                await expect(endpointActions.ensure({ ...ensureRequest, input: { ...ensureRequest.input,
+                    sourceInstanceId: buildSep3415EventSourceInstanceIdV1({ ...source, input: { team: "OPS" } }),
+                } })).rejects.toMatchObject({ code: "idempotency_conflict" });
+                const upgradedVersion = "1.1.0";
+                await db.$transaction([
+                    db.accountPluginIntent.updateMany({ where: { accountId, pluginId }, data: { desiredVersion: upgradedVersion } }),
+                    db.accountPluginRelease.updateMany({ where: { accountId, pluginId }, data: {
+                        version: upgradedVersion, normalizedManifest: { ...manifest, version: upgradedVersion },
+                    } }),
+                    db.pluginMachineMaterialization.updateMany({ where: { accountId, pluginId }, data: { version: upgradedVersion } }),
+                ]);
+                const replacement = await endpointActions.ensure(ensureRequest);
+                expect(replacement.readiness).toBe("providerConfirmationRequired");
+                expect(replacement.webhookEndpointId).not.toBe(endpoint.id);
+                expect(replacement.publicUrl).not.toBe(callback.url);
+                const rejoined = await endpointActions.ensure(ensureRequest);
+                expect(rejoined.webhookEndpointId).toBe(replacement.webhookEndpointId);
+                expect((await sendSigned(callback.path, callback.secret, event, "after-replacement")).statusCode).toBe(404);
                 return;
             }
             await db.machine.update({ where: { accountId_id: { accountId, id: MACHINE_ID } }, data: { active: false } });
@@ -1252,8 +1298,45 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         }
     });
 
-    it.each(["full", "light"])("admits a signed GitHub delivery through the %s-server public route without Redis", async (flavor) => {
+    it.each([
+        { flavor: "full", migrated: false },
+        { flavor: "light", migrated: false },
+        { flavor: "light", migrated: true },
+    ])("admits and routes a signed GitHub delivery on $flavor without Redis (migrated $migrated)", async ({ flavor, migrated }) => {
         const accountId = await seedAccount();
+
+        if (migrated) {
+            const pluginId = MANIFEST.pluginId;
+            const declaration = createReleaseLessDeclarationV1(PluginManifestV2Schema.parse(MANIFEST.normalizedManifest));
+            const { manifests, ...references } = compactReleaseLessDeclarations({
+                schemaVersion: 2, legacyDeclaration: declaration,
+                machines: [MACHINE_ID, "another-machine"].map(machineId =>
+                    ({ machineId, machineInstallationId: MACHINE_INSTALLATION_ID, declaration })),
+            }, pluginId);
+            // Old V4 writes retained the complete body in the usage row. Seed the
+            // old on-disk representation and run the real migration SQL.
+            await db.accountPluginIntent.updateMany({ where: { accountId, pluginId },
+                data: { desiredVersion: null, releaseLessDeclaration: { ...references, schemaVersion: 4 } } });
+            await db.accountPluginRelease.deleteMany({ where: { accountId, pluginId } });
+            await db.pluginMachineMaterialization.updateMany({ where: { accountId, pluginId }, data: {
+                sourceClass: "bundledFirstParty", portableRelease: false, archiveDigestSha256: null,
+            } });
+            await db.accountPluginDeclarationBody.create({ data: {
+                accountId, pluginId, declarationDigest: declaration.manifestDigestSha256,
+                manifest: JSON.parse(JSON.stringify(manifests[declaration.manifestDigestSha256]!)),
+            } });
+            const migration = await readFile(new URL("../../../../prisma/sqlite/migrations/20261229030000_share_reserved_plugin_declaration_bodies/migration.sql", import.meta.url), "utf8");
+            await db.$transaction(async tx => {
+                for (const statement of splitMigrationStatements(migration)) await tx.$executeRawUnsafe(statement);
+            });
+            for (const machineId of [MACHINE_ID, "another-machine"]) {
+                const current = await inTx(tx => resolveCurrentPluginDeclarationTx({
+                    tx, accountId, pluginId, machineId, machineInstallationId: MACHINE_INSTALLATION_ID, version: MANIFEST.version,
+                }));
+                expect(current).toMatchObject({ declarationDigestSha256: declaration.manifestDigestSha256,
+                    manifest: declaration.manifest });
+            }
+        }
 
         const ensured = await ensureGithubEndpoint(accountId, "ensure-github-account-endpoint-1");
         expect(ensured.readiness).toBe("providerConfirmationRequired");
@@ -1428,6 +1511,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         } });
 
         const hookId = "123";
+        let createdHookId = hookId;
         let providerAllowsWrite = false;
         let registration: { url: string; secret: string } | undefined;
         const writes: string[] = [];
@@ -1440,7 +1524,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const body = JSON.parse(new TextDecoder().decode(request.body));
                 expect(body).toMatchObject({ active: true, events: ["push"], config: { content_type: "json", insecure_ssl: "0" } });
                 registration = { url: body.config.url, secret: body.config.secret };
-                return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(hookId) })) };
+                return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(createdHookId) })) };
             }
             if (request.method === "PATCH") {
                 expect(path).toBe(`/repos/fixture/example/hooks/${hookId}`);
@@ -1502,24 +1586,30 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         // Account ids and ordinary PR-event Automations cannot change it.
         const previewId = 'preview-workflow';
         const previewTrigger = AutomationTriggerIdSchema.parse('preview-trigger');
-        const previewSelector = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
-        const previewEventRef = { ...eventRef, localId: PREVIEW_LIFECYCLE_EVENT };
-        const previewEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            mode: 'plain',
-            binding: { v: 1, automationId: previewId, triggerId: previewTrigger, triggerRevision: 0, triggerKind: 'pluginEvent',
-                eventRef: previewEventRef, sourceSelectorId: previewSelector },
-            definition: { v: 1, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceConfig, displayLabel: repository.full_name,
-                filter: null, maximumObservationAgeMs: null },
-        });
-        await db.automation.create({ data: {
-            id: previewId, accountId, name: 'Preview PR', enabled: true, templateCiphertext: '{}',
-            triggers: { create: { id: previewTrigger, kind: 'pluginEvent', enabled: true, revision: 0,
-                sourceSelectorId: previewSelector, sourceContractVersion: 1, eventPluginId: previewEventRef.pluginId,
-                eventLocalId: previewEventRef.localId, observationTransport: 'checkpointedPull',
-                watcherMachineId: MACHINE_ID, watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
-                watcherMaterializationId: MATERIALIZATION_ID, watcherPluginId: MANIFEST.pluginId,
-                webhookEndpointId: null, observationStartsAt: null, definitionEnvelope: JSON.stringify(previewEnvelope) } },
-        } });
+        const secondPushId = 'second-push-workflow';
+        const secondPushTrigger = AutomationTriggerIdSchema.parse('second-push-trigger');
+        const seedPollingConsumer = async (id: string, consumerTriggerId: typeof triggerId, localId: string) => {
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+            const consumerEventRef = { ...eventRef, localId };
+            const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, automationId: id, triggerId: consumerTriggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+                    eventRef: consumerEventRef, sourceSelectorId },
+                definition: { v: 1, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceConfig, displayLabel: repository.full_name,
+                    filter: null, maximumObservationAgeMs: null },
+            });
+            await db.automation.create({ data: {
+                id, accountId, name: id, enabled: true, templateCiphertext: '{}',
+                triggers: { create: { id: consumerTriggerId, kind: 'pluginEvent', enabled: true, revision: 0,
+                    sourceSelectorId, sourceContractVersion: 1, eventPluginId: consumerEventRef.pluginId,
+                    eventLocalId: localId, observationTransport: 'checkpointedPull',
+                    watcherMachineId: MACHINE_ID, watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
+                    watcherMaterializationId: MATERIALIZATION_ID, watcherPluginId: MANIFEST.pluginId,
+                    definitionEnvelope: JSON.stringify(envelope) } },
+            } });
+        };
+        await seedPollingConsumer(secondPushId, secondPushTrigger, eventRef.localId);
+        await seedPollingConsumer(previewId, previewTrigger, PREVIEW_LIFECYCLE_EVENT);
         const previewSetup = { ...setup, automationId: previewId, triggerId: previewTrigger };
         await expect(registerManagedPluginWebhookForEndpoint(previewSetup)).resolves.toMatchObject({ kind: 'polling' });
         await db.automation.update({ where: { id: previewId }, data: { deploymentPreviewRole: 'preview_admission' } });
@@ -1528,16 +1618,52 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             .resolves.toMatchObject({ kind: 'polling' });
         await expect(registerManagedPluginWebhookForEndpoint(setup)).resolves.toEqual({ kind: 'webhook' });
         expect(writes).toEqual(['POST', 'POST']);
-        await expect(registerManagedPluginWebhookForEndpoint(previewSetup)).resolves.toEqual({ kind: 'webhook' });
-        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: previewTrigger } }))
-            .toMatchObject({ observationTransport: 'durablePush', webhookEndpointId: trigger.webhookEndpointId });
+        for (const [id, consumerTriggerId] of [[secondPushId, secondPushTrigger], [previewId, previewTrigger]] as const) {
+            const saved = await getAutomation({ accountId, automationId: id });
+            if (!saved) throw new Error('Expected the just-saved Automation');
+            expect(saved.triggers[0]?.observationTransport).toBe('checkpointedPull');
+            const settled = await settleManagedWebhookSaves({
+                request: {}, publicBaseUrl: PUBLIC_SERVER_URL, accountId, accountMode: 'plain',
+                automation: saved, mutations: [{ triggerId: consumerTriggerId, managedGithubRepositoryId: repositoryId }], forward,
+            });
+            expect(settled.webhookSaves).toEqual({ managedGithubRepositoryHooks: [{ triggerId: consumerTriggerId, result: { kind: 'webhook' } }] });
+            const committed = await getAutomation({ accountId, automationId: id });
+            const committedTrigger = committed?.triggers[0];
+            const responseTrigger = settled.automation.triggers[0];
+            if (!committedTrigger || !responseTrigger) throw new Error('Expected the saved trigger');
+            const project = (item: typeof responseTrigger) => toAutomationTriggerSummaryProjection(item, new Map(), new Map());
+            const expected = project(committedTrigger);
+            expect(expected).toMatchObject({ observation: { kind: 'durablePush', webhookEndpointId: trigger.webhookEndpointId,
+                observationStartsAt: expect.any(Number) } });
+            expect.soft(project(responseTrigger)).toEqual(expected);
+        }
+        await db.automationTrigger.delete({ where: { id: secondPushTrigger } });
         const previewConsumer = await db.automationTrigger.delete({ where: { id: previewTrigger } });
         await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: previewConsumer, forward }))
             .resolves.toEqual({ kind: 'retained' });
         expect(writes).toEqual(['POST', 'POST', 'PATCH add', 'PATCH remove']);
         await db.automationTrigger.delete({ where: { id: triggerId } });
-        await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: promoted, forward })).resolves.toEqual({ kind: "removed" });
-        expect(writes).toEqual(["POST", "POST", "PATCH add", "PATCH remove", "DELETE"]);
+        // While GitHub still deletes the hook, another Workflow is saved for the same repository.
+        const lateId = 'late-push-workflow';
+        const lateTriggerId = AutomationTriggerIdSchema.parse('late-push-trigger');
+        await seedPollingConsumer(lateId, lateTriggerId, eventRef.localId);
+        createdHookId = "124";
+        await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: promoted, forward: async (request) => {
+            await registerManagedPluginWebhookForEndpoint({ ...setup, automationId: lateId, triggerId: lateTriggerId });
+            return await forward(request);
+        } })).resolves.toEqual({ kind: "removed" });
+        const lateTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: lateTriggerId } });
+        expect(lateTrigger).toMatchObject({ observationTransport: "checkpointedPull", watcherMachineId: MACHINE_ID });
+        expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: lateTrigger.webhookEndpointId! } }))
+            .toMatchObject({ enabled: true, revokedAt: null, providerRepositoryHookId: "124" });
+        expect(writes).toEqual(["POST", "POST", "PATCH add", "PATCH remove", "POST", "DELETE"]);
+        await expect(ingestPluginWebhookV1({
+            opaqueRouteId: readOpaqueRouteId(registration.url), rawBody,
+            headers: { "x-github-event": "push", "x-github-delivery": "late-push-proof", "x-github-hook-id": "124",
+                "x-hub-signature-256": `sha256=${createHmac("sha256", registration.secret).update(rawBody).digest("hex")}` },
+        })).resolves.toMatchObject({ kind: "accepted" });
+        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: lateTriggerId } }))
+            .toMatchObject({ observationTransport: "durablePush" });
     });
 
     it("refuses to report webhook for un-registered manual durablePush endpoints and reports pendingVerification for unconfirmed managed endpoints", async () => {
@@ -1773,15 +1899,39 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         })).resolves.toMatchObject({ kind: "accepted" });
         await expect(readEndpoint()).resolves.toMatchObject({ readiness: "providerConfirmationRequired" });
 
-        // Positive twin: the reconfigured provider's first delivery confirms
-        // the current credential, so the states above are the rotation and not
-        // a permanently unconfirmable endpoint.
-        await expect(ingestPluginWebhookV1({
-            opaqueRouteId,
-            rawBody: PUSH_BODY,
-            headers: githubHeaders(rotatedSecret, "delivery-rotation-3"),
-        })).resolves.toMatchObject({ kind: "accepted" });
-        await expect(readEndpoint()).resolves.toMatchObject({ readiness: "ready" });
+        const readMarker = () => db.accountChange.findFirstOrThrow({
+            where: { accountId, kind: "pluginDomain", entityId: `pluginDomain/${MANIFEST.pluginId}/webhook` },
+            select: { cursor: true },
+        });
+        const before = await readMarker();
+        const deliveryCount = await db.pluginWebhookDelivery.count({ where: { accountId } });
+        const wakes: unknown[] = [];
+        eventRouter.setIo({ to: () => ({
+            emit: (event, payload) => { if (event === "update") wakes.push(payload); },
+            disconnectSockets: () => undefined,
+        }) });
+        try {
+            const redeliver = (secret: string) => ingestPluginWebhookV1({
+                opaqueRouteId, rawBody: PUSH_BODY,
+                headers: githubHeaders(secret, "delivery-rotation-2"),
+            });
+            await expect(redeliver(ensured.oneTimeGeneratedSecret!)).resolves.toMatchObject({ kind: "accepted" });
+            await expect(readEndpoint()).resolves.toMatchObject({ readiness: "providerConfirmationRequired" });
+            expect(await readMarker()).toEqual(before);
+            expect(wakes).toHaveLength(0);
+
+            await expect(redeliver(rotatedSecret)).resolves.toMatchObject({ kind: "accepted" });
+            await expect(readEndpoint()).resolves.toMatchObject({ readiness: "ready" });
+            expect(await readMarker()).toEqual({ cursor: before.cursor + 1 });
+            expect(wakes).toHaveLength(1);
+
+            await expect(redeliver(rotatedSecret)).resolves.toMatchObject({ kind: "accepted" });
+            expect(await readMarker()).toEqual({ cursor: before.cursor + 1 });
+            expect(wakes).toHaveLength(1);
+            expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(deliveryCount);
+        } finally {
+            eventRouter.clearIo();
+        }
     });
 
     it("rejects a delivery signed with any secret other than the one disclosed by ensure", async () => {
@@ -1797,6 +1947,39 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         expect(ingested).toMatchObject({ kind: "rejected", statusCode: 401 });
         expect(await db.pluginWebhookDelivery.count()).toBe(0);
     });
+
+    it.each(["https://home.example.test", "https://api.happier.dev", "https://api-alpha.happier.dev"])(
+        "settles the generated endpoint credential request at %s", async url => {
+            process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+            const accountId = await seedAccount();
+            const app = createAuthenticatedTestApp();
+            registerPluginWebhookEndpointRoutes(app, undefined, {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            });
+            try {
+                const response = await app.inject({
+                    method: "POST",
+                    url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"],
+                    headers: { "x-test-user-id": accountId },
+                    payload: {
+                        webhookContribution: { pluginId: MANIFEST.pluginId, localId: MANIFEST.webhookLocalId },
+                        targetMaterialization: MATERIALIZATION_REF, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
+                        setup: { kind: "accountEndpointV1", credential: "serverGenerated" },
+                        idempotencyKey: "endpoint-credential-fixture",
+                    },
+                });
+                if (url === "https://home.example.test") {
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(await db.pluginWebhookCredential.count()).toBe(1);
+                } else {
+                    expect.soft(response.statusCode, response.body).toBe(503);
+                    expect.soft(response.json()).toMatchObject({ errorCode: "broker_operation_unavailable" });
+                    expect(await db.pluginWebhookCredential.count()).toBe(0);
+                    expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+                }
+            } finally { await app.close(); }
+        });
 
     it("cannot mint an Account endpoint while the same plugin declares shared-installation routing", async () => {
         const accountId = await seedAccount(manifestWithWebhookRouting("providerInstallation"));
@@ -1888,7 +2071,15 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect.soft((await visit(`${PUBLIC_SERVER_URL}/v1/plugins/webhooks/github/callback?installation_id=123&setup_action=update`))
                 .searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("approval_not_started");
 
-            // A second trigger's approval, given before the first one is connected.
+            github.userUnavailable = true;
+            const unavailable = await approve();
+            github.userUnavailable = false;
+            expect(unavailable.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
+            expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+            expect.soft(unavailable.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error))
+                .toBe("github_administrator_evidence_unavailable");
+
+            // A fresh approval works once GitHub is reachable again, before the first trigger is connected.
             const second = JSON.parse((await approve()).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!);
 
             // Another person's personal account isn't theirs to connect.

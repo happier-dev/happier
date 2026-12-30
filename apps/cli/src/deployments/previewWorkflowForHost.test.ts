@@ -5,20 +5,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentTargetLinkActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { EnvironmentVariableBindingInputV1Schema, EnvironmentVariableBindingV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
-import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { normalizeGithubWebhookDelivery } from '../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { ScmHostingPullRequestLifecycleV1ProtocolSchema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { PLUGIN_MANIFEST as neon } from '../../../../packages/plugins/deployment-neon/src/manifest';
 import { PLUGIN_MANIFEST as supabase } from '../../../../packages/plugins/deployment-supabase/src/manifest';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -30,6 +35,8 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { resolvePreviewWorkflowForHost, type PreviewLifecycleEventForHost } from './previewWorkflowForHost';
+import { readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
+import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { preparePreviewDomainForHost, readPreviewDomainForHost } from './previewDomainForHost';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DeploymentBackupRestoreInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
@@ -87,6 +94,24 @@ const event: PreviewLifecycleEventForHost = { id: '77', number: 12, action: 'ope
 const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'automation-1',
     triggerId: 'preview-trigger', triggerRevision: 7, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
 
+function githubPreviewDelivery(action: 'opened' | 'synchronize' | 'closed' | 'reopened', headSha = event.headSha) {
+    const repo = { id: 501, full_name: 'acme/widgets' };
+    const timestamp = '2026-04-04T12:00:00Z';
+    const rawBody = new TextEncoder().encode(JSON.stringify({
+        action, repository: repo, pull_request: {
+            id: 435, number: 87, title: 'Preview change', user: { id: 92, login: 'chris', type: 'User' },
+            base: { ref: 'main', repo }, head: { sha: headSha, ref: 'topic/new-preview', repo },
+            created_at: timestamp, updated_at: timestamp, closed_at: timestamp,
+        },
+    }));
+    const delivery = normalizeGithubWebhookDelivery({ rawBody, eventType: 'pull_request',
+        providerDeliveryId: `delivery-${action}`, receivedAtMs: Date.parse(timestamp) });
+    const occurrence = delivery.automationEvents.find(value =>
+        value.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    if (!occurrence || !('pullRequest' in occurrence.payload)) throw new Error('Expected GitHub to produce a preview lifecycle occurrence');
+    return { occurrenceKey: occurrence.occurrenceId, event: ScmHostingPullRequestLifecycleV1ProtocolSchema.parse(occurrence.payload.pullRequest) };
+}
+
 function fixture(manifest: Parameters<typeof normalizePluginManifestV2>[0]) {
     const parsed = normalizePluginManifestV2(manifest);
     const loaded: LoadedPlugin = { pluginId: parsed.id, pluginRootPath: '/plugins/data', manifestPath: '/plugins/data/plugin.json',
@@ -134,6 +159,110 @@ async function bindings(input: Readonly<Record<string, WorkflowActionFieldBindin
 }
 
 describe('saved deployment preview Workflow composition', () => {
+    it('sets the connection in an exact linked Vercel Preview branch before the owned deploy', async () => {
+        const fixtureData = fixture(neon);
+        const { detail, input } = fixtureData;
+        const runtime = createDeploymentTargetLinkHeaderV1({ id: detail.environment.runtimeTargetLinkId!,
+            environmentId: detail.environment.id, role: 'runtime', targetKind: 'vercel',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+            machines: [], members: [] });
+        detail.targetLinks.push(runtime);
+        const vercel = DeploymentTargetLinkProviderContentV1Schema.parse({ ...fixtureData.provider,
+            providerIdentity: { providerAccountId: 'team-one', providerResourceId: 'linked-project', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            repositoryAccess: { status: 'ready', repository },
+            sourceMethod: 'gitIntegration', preparedNative: { projectName: 'widgets', gitSource: { type: 'github', repoId: '123' } },
+        });
+        const workflow = await resolvePreviewWorkflowForHost({ ...input,
+            readTargetLink: async reference => reference.targetLinkId === runtime.id ? { header: runtime, provider: vercel } : input.readTargetLink(),
+        });
+        expect(workflow.kind).toBe('available');
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        const actions = workflow.definition.blocks.filter(block => block.kind === 'action');
+        const link = actions.find(block => block.id === 'preview-runtime-link');
+        const deploy = actions.find(block => block.id === 'preview-deploy');
+        expect(link).toBeDefined();
+        expect(await bindings(link!.input, { 'preview-create': { environmentId: 'child', revision: 1 } })).toMatchObject({
+            environmentId: 'child', provider: { providerIdentity: { providerResourceId: 'linked-project' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: event.headRef } } },
+        });
+        expect(actions.map(action => action.id)).toEqual([
+            'preview-create', 'preview-runtime-link', 'preview-data-0', 'preview-data-link-0',
+            'preview-data-bind-0', 'preview-deploy',
+        ]);
+        expect(await bindings(deploy!.input, { 'preview-create': { environmentId: 'child' },
+            'preview-runtime-link': { targetLinkId: 'child-runtime' } })).toMatchObject({ sha: event.headSha, targetLinkId: 'child-runtime' });
+        const canDeploy = (providerVariables: { persisted: boolean; failures: { key: string }[] }) =>
+            evaluateWorkflowCondition(deploy!.onlyWhen!, { inputs: {}, resolveWorkspace: async () => { throw new Error('Unexpected workspace'); }, resolveResult: async ({ blockId }) =>
+                StrictJsonValueSchema.parse(blockId === 'preview-data-0' ? { connectionSave: { status: 'complete' } } : { providerVariables }) });
+        await expect(canDeploy({ persisted: true, failures: [] })).resolves.toBe(true);
+        await expect(canDeploy({ persisted: true, failures: [{ key: 'DATABASE_URL' }] })).resolves.toBe(false);
+
+        const child = { ...detail.environment, id: 'existing-child', runtimeTargetLinkId: 'child-runtime', revision: 6 };
+        const push = { ...event, action: 'synchronize' as const, headSha: 'b'.repeat(40) };
+        const resolvePush = (unfinished?: Readonly<Record<string, JsonValue>>) =>
+            resolvePreviewWorkflowForHost({ ...input, event: push, readCurrentPullRequest: async () => push,
+                readExistingPreview: async () => ({ environment: child, nativeData: unfinished ? 'incomplete' : 'ready', unfinished }),
+            });
+        const next = await resolvePush();
+        if (next.kind !== 'available') throw new Error(next.reason);
+        expect(next.definition.blocks).toMatchObject([{ id: 'preview-deploy', input: {
+            environmentId: { kind: 'literal', value: child.id }, targetLinkId: { kind: 'literal', value: 'child-runtime' },
+            sha: { kind: 'literal', value: push.headSha },
+        } }]);
+        const connection = { purpose: 'variable', name: 'DATABASE_URL', phase: 'runtime',
+            source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('connection'), resourceRevision: 1 } };
+        const retried = await resolvePush({
+            'preview-create': { environmentId: child.id, revision: 1 },
+            hostedBindings: { environmentId: child.id, serverId: child.serverId, expectedRevision: 3, set: [connection], remove: [] },
+        });
+        if (retried.kind !== 'available') throw new Error(retried.reason);
+        expect(retried.definition.blocks).toMatchObject([
+            { id: 'preview-variables', input: { set: { kind: 'literal', value: [connection] } } },
+            { id: 'preview-deploy', onlyWhen: { kind: 'all' } },
+        ]);
+    });
+
+    it('reconciles an empty hosted preview before the first deploy and after a failed cleanup', async () => {
+        const { detail, input, provider } = fixture(neon);
+        detail.content = DeploymentEnvironmentContentV1Schema.parse({ ...detail.content,
+            previewTemplate: { ...detail.content.previewTemplate!, data: [], bindingBlueprints: [] } });
+        const runtime = createDeploymentTargetLinkHeaderV1({ id: detail.environment.runtimeTargetLinkId!,
+            environmentId: detail.environment.id, role: 'runtime', targetKind: 'vercel',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+            machines: [], members: [] });
+        detail.targetLinks.push(runtime);
+        const vercel = DeploymentTargetLinkProviderContentV1Schema.parse({ ...provider,
+            providerIdentity: { providerAccountId: 'team-one', providerResourceId: 'linked-project', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            repositoryAccess: { status: 'ready', repository },
+            sourceMethod: 'gitIntegration', preparedNative: { projectName: 'widgets', gitSource: { type: 'github', repoId: '123' } },
+        });
+        const hostedInput = { ...input, readTargetLink: async () => ({ header: runtime, provider: vercel }) };
+        const first = await resolvePreviewWorkflowForHost(hostedInput);
+        const child = { ...detail.environment, id: 'existing-child', runtimeTargetLinkId: 'child-runtime', revision: 6 };
+        const next = await resolvePreviewWorkflowForHost({ ...hostedInput, readExistingPreview: async () => ({
+            environment: child, nativeData: 'incomplete', unfinished: {
+                'preview-create': { environmentId: child.id, revision: 1 },
+                hostedBindings: { environmentId: child.id, serverId: child.serverId, expectedRevision: 3, set: [], remove: [] },
+            },
+        }) });
+        for (const workflow of [first, next]) {
+            if (workflow.kind !== 'available') throw new Error(workflow.reason);
+            const sync = workflow.definition.blocks.find(block => block.id === 'preview-variables');
+            const deploy = workflow.definition.blocks.find(block => block.id === 'preview-deploy');
+            expect(sync).toMatchObject({ kind: 'action', input: { set: { kind: 'literal', value: [] } } });
+            if (deploy?.kind !== 'action') throw new Error('Missing hosted deployment');
+            const canDeploy = (failures: { key: string }[]) => evaluateWorkflowCondition(deploy.onlyWhen!, {
+                inputs: {}, resolveWorkspace: async () => { throw new Error('Unexpected workspace'); },
+                resolveResult: async ({ blockId }) => StrictJsonValueSchema.parse(blockId === 'preview-variables'
+                    ? { providerVariables: { persisted: true, failures } } : {}),
+            });
+            await expect(canDeploy([])).resolves.toBe(true);
+            await expect(canDeploy([{ key: 'STALE' }])).resolves.toBe(false);
+        }
+    });
+
     it('refuses a provider Domain awaiting an assigned hostname as a preview route', () => {
         const domain = DeploymentDomainContentV1Schema.parse({ hostname: null, target: { kind: 'provider' } });
 
@@ -150,10 +279,10 @@ describe('saved deployment preview Workflow composition', () => {
             pullRequestNumber: 12, selection: { domainId: domain.id, templateSlug: 'app',
                 hostnamePattern: 'pr-{number}-{template-slug}' } }, {
             readMetadata: async () => ({ ok: true, environmentId: domain.environmentId, revision: 1, domain }),
-            open: async artifactId => ({ artifactId, header: { kind: 'deployment-domain.v1', title: 'Preview' },
-                revision: { headerVersion: 1, bodyVersion: 1 },
+            open: async artifactId => ({ artifactId, access: 'owner', encryptionMode: 'plain',
+                header: { kind: 'deployment-domain.v1', title: 'Preview' }, revision: { headerVersion: 1, bodyVersion: 1 },
                 body: JSON.stringify({ hostname: '*.preview.test', target: { service: 'app', containerPort: 8080 } }) }),
-        })).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
+        }, { authority: 'account_automation' })).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
     });
     it.each([undefined, 7])('activates the planned preview Domain after Deploy using the selected fresh runtime Link (retained revision: %s)', async domainRevision => {
         const current = fixture(neon);
@@ -390,11 +519,13 @@ describe('saved deployment preview Workflow composition', () => {
         const current = fixture(neon);
         current.detail.content.previewTemplate!.data = [];
         const latestSha = 'c'.repeat(40);
+        const delivered = githubPreviewDelivery('synchronize');
+        const live = githubPreviewDelivery('synchronize', latestSha).event;
         const child = createDeploymentEnvironmentHeaderV1({ id: 'existing-child', runtimeTargetLinkId: 'existing-runtime', purpose: 'preview',
-            previewTemplateEnvironmentId: current.detail.environment.id, previewRepositoryId: 'repository-1',
-            previewPullRequestId: event.id, previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
-        const updated = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
+            previewTemplateEnvironmentId: current.detail.environment.id, previewRepositoryId: '501',
+            previewPullRequestId: '435', previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
+        const updated = await resolvePreviewWorkflowForHost({ ...current.input, ...delivered,
+            readCurrentPullRequest: async () => live,
             readServingHead: async () => event.headSha ?? null,
             readExistingPreview: async () => ({ environment: child }) });
         expect(updated.kind).toBe('available');
@@ -404,8 +535,8 @@ describe('saved deployment preview Workflow composition', () => {
         expect(await bindings(deploy.input)).toMatchObject({
             environmentId: 'existing-child', targetLinkId: 'existing-runtime', sha: latestSha, whenBusy: 'supersede',
         });
-        const alreadyServing = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
+        const alreadyServing = await resolvePreviewWorkflowForHost({ ...current.input, ...delivered,
+            readCurrentPullRequest: async () => live,
             readServingHead: async () => latestSha,
             readExistingPreview: async () => { throw new Error('Already serving current head must skip before reading existing child'); } });
         expect(alreadyServing).toEqual({ kind: 'skipped', reason: 'already_deployed' });
@@ -431,10 +562,32 @@ describe('saved deployment preview Workflow composition', () => {
 
     it('skips a stale closed delivery when the exact PR reader reports the PR was reopened', async () => {
         const current = fixture(neon);
-        const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'closed' },
-            readCurrentPullRequest: async () => ({ ...event, action: 'reopened' }),
+        const result = await resolvePreviewWorkflowForHost({ ...current.input, ...githubPreviewDelivery('closed'),
+            readCurrentPullRequest: async () => githubPreviewDelivery('reopened').event,
             readCloseDefinition: async () => { throw new Error('Reopened PR must not compose close teardown'); } });
         expect(result).toEqual({ kind: 'skipped', reason: 'pull_request_reopened' });
+        expect(current.reads()).toBe(0);
+    });
+
+    it('composes teardown and deletion of the persisted child from a confirmed GitHub close', async () => {
+        const current = fixture(neon);
+        const closed = githubPreviewDelivery('closed');
+        const child = createDeploymentEnvironmentDetailV1();
+        child.environment.id = 'preview-child';
+        child.environment.purpose = 'preview';
+        const result = await resolvePreviewWorkflowForHost({
+            ...current.input, ...closed,
+            readCloseDefinition: ({ event }) => readPreviewCloseWorkflowForHost({
+                readEnvironments: async () => [child.environment],
+                readEnvironment: async id => id === child.environment.id && event.id === '435' ? child : null,
+                readInvocations: async () => { throw new Error('This child has no captured creation Run'); },
+            }),
+        });
+        const childBinding = { kind: 'literal', value: child.environment.id };
+        expect(result).toMatchObject({ kind: 'available', definition: { blocks: [
+            { actionId: 'deployments.teardown', input: { environmentId: childBinding } },
+            { actionId: 'deployments.environments.delete', input: { environmentId: childBinding } },
+        ] } });
         expect(current.reads()).toBe(0);
     });
 
@@ -461,13 +614,18 @@ describe('saved deployment preview Workflow composition', () => {
     it('creates a fresh request identity when a deleted PR child reopens at the same head', async () => {
         const current = fixture(neon);
         current.detail.content.previewTemplate!.data = [];
-        const opened = await resolvePreviewWorkflowForHost(current.input);
-        const reopened = await resolvePreviewWorkflowForHost({ ...current.input, occurrenceKey: 'delivery-reopened', event: { ...event, action: 'reopened' } });
+        const opened = await resolvePreviewWorkflowForHost({ ...current.input, ...githubPreviewDelivery('opened') });
+        const reopened = await resolvePreviewWorkflowForHost({ ...current.input, ...githubPreviewDelivery('reopened') });
         if (opened.kind !== 'available' || reopened.kind !== 'available') throw new Error('Expected preview creation');
         const first = opened.definition.blocks[0];
         const next = reopened.definition.blocks[0];
         if (first?.kind !== 'action' || next?.kind !== 'action') throw new Error('Expected create Actions');
-        expect((await bindings(first.input)).requestKey).not.toBe((await bindings(next.input)).requestKey);
+        const firstCreate = await bindings(first.input);
+        const reopenedCreate = await bindings(next.input);
+        expect(firstCreate).toMatchObject({ preview: { headSha: event.headSha,
+            provenance: { pullRequestId: '435', pullRequestNumber: 87 } } });
+        expect(reopenedCreate).toMatchObject({ preview: firstCreate.preview });
+        expect(reopenedCreate.requestKey).not.toBe(firstCreate.requestKey);
     });
     it('uses the bundled Neon declaration to save the preview connection during branch Create', async () => {
         const manifest = readBundledPluginManifestInput(
@@ -628,19 +786,115 @@ describe('saved deployment preview Workflow composition', () => {
         }
     });
 
-    it.each([neon, supabase])('refuses $id provider-native data without an exact provider-owned PR relation', async manifest => {
+    it.each([neon, supabase])('uses an exact $id provider-owned branch without creating it', async manifest => {
         const current = fixture(manifest);
-        current.detail.content.previewTemplate!.data = [{
-            kind: 'managed', ownership: 'providerNative', dataTargetLinkId: 'template-database',
-            parentBranchRef: { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' },
-        }];
-        current.input.readTargetLink = async () => { throw new Error('Do not infer a provider-native PR relation from a data link'); };
-        const workflow = await resolvePreviewWorkflowForHost(current.input);
-        expect(workflow).toEqual({ kind: 'refused', reason: 'deployment_target_role_unavailable' });
-        const synchronize = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readServingHead: async () => { throw new Error('A serving commit does not prove that native data is ready'); },
+        const [selection] = current.detail.content.previewTemplate!.data;
+        if (selection?.kind !== 'managed') throw new Error('Expected the linked parent');
+        current.detail.content.previewTemplate!.data = [{ ...selection, ownership: 'providerNative' }];
+        const nativeBranch = {
+            providerIdentity: { ...current.provider.providerIdentity, providerEnvironment: 'provider-branch' },
+            providerEnvironment: { kind: 'native' as const, selection: { branchId: 'provider-branch' } },
+        };
+        const read = vi.fn(async () => ({ kind: 'found' as const, branch: nativeBranch }));
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, readProviderPreviewBranch: read });
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
+            providerNativePreview: expect.objectContaining({ pullRequestNumber: 12, headRef: 'feature/preview', repository }),
+        }) }));
+        expect(workflow.definition.blocks.map(block => block.id)).toEqual([
+            'preview-create', 'preview-data-link-0', 'preview-data-save-0', 'preview-data-bind-0', 'preview-deploy',
+        ]);
+        const link = workflow.definition.blocks[1];
+        expect(link).toMatchObject({ input: { provider: { fields: {
+            providerIdentity: { kind: 'literal', value: nativeBranch.providerIdentity },
+            providerEnvironment: { kind: 'literal', value: nativeBranch.providerEnvironment },
+        } } } });
+        const missing = await resolvePreviewWorkflowForHost({ ...current.input,
+            readProviderPreviewBranch: async () => ({ kind: 'refused', reason: 'deployment_preview_provider_branch_missing' }),
         });
-        expect(synchronize).toEqual(workflow);
+        expect(missing).toEqual({ kind: 'refused', reason: 'deployment_preview_provider_branch_missing' });
+    });
+
+    it.each([
+        ['own server', 'connection save'],
+        ['Vercel', 'connection save'],
+        ['Vercel', 'runtime link'],
+    ] as const)('continues a %s preview after a failed %s', async (target, failedStep) => {
+        const current = fixture(supabase);
+        const [selection] = current.detail.content.previewTemplate!.data;
+        if (selection?.kind !== 'managed') throw new Error('Expected the linked parent');
+        current.detail.content.previewTemplate!.data = [{ ...selection, ownership: 'providerNative' }];
+        const runtime = createDeploymentTargetLinkHeaderV1({ id: current.detail.environment.runtimeTargetLinkId!,
+            environmentId: current.detail.environment.id, role: 'runtime', targetKind: 'vercel',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+            machines: [], members: [] });
+        if (target === 'Vercel') current.detail.targetLinks.push(runtime);
+        const vercel = DeploymentTargetLinkProviderContentV1Schema.parse({ ...current.provider,
+            providerIdentity: { providerAccountId: 'team-one', providerResourceId: 'linked-project', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            repositoryAccess: { status: 'ready', repository },
+            sourceMethod: 'gitIntegration', preparedNative: { projectName: 'widgets', gitSource: { type: 'github', repoId: '123' } },
+        });
+        const branch = {
+            providerIdentity: { ...current.provider.providerIdentity, providerEnvironment: 'new-native-branch' },
+            providerEnvironment: { kind: 'native' as const, selection: { branchId: 'new-native-branch' } },
+        };
+        const runtimeNotYetLinked = failedStep === 'runtime link';
+        const child = { ...current.detail.environment, id: 'existing-preview',
+            revision: runtimeNotYetLinked ? 2 : 4,
+            runtimeTargetLinkId: runtimeNotYetLinked ? undefined : 'child-runtime', purpose: 'preview' as const };
+        const childData = { ...current.detail.targetLinks[0]!, id: 'child-data', environmentId: child.id, revision: runtimeNotYetLinked ? 1 : 2 };
+        const childRuntime = target === 'Vercel'
+            ? { ...runtime, id: 'child-runtime', environmentId: child.id }
+            : createDeploymentTargetLinkHeaderV1({ id: 'child-runtime', environmentId: child.id });
+        const index = { id: 'create', runId: 'creation-run', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+            contentRevision: '0', lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
+        const creation = WorkflowInvocationListResultV1Schema.parse({ invocations: [index], parentRevision: 1,
+            invocationDetails: [{ index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+                invocationPath: { blockId: 'preview-create', scope: [] }, logicalInvocationRecordId: index.id, attempt: '0',
+                execution: { kind: 'action', actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, actionRequestId: 'request',
+                    localInputId: 'create', input: {}, output: { ok: true, environmentId: child.id, projectSourceId: child.projectSourceId,
+                        revision: target === 'Vercel' ? 2 : 3,
+                        ...(target === 'own server' ? { runtimeTargetLinkId: childRuntime.id } : {}),
+                        previewDataTargets: [{ templateDataTargetLinkId: selection.dataTargetLinkId,
+                            targetLinkId: childData.id, targetLinkRevision: 1 }] } } } }] });
+        const unfinished = await readPreviewUnfinishedCreationForHost({
+            content: { ...current.detail.content, previewCreationRunId: index.runId },
+        }, { readInvocations: async () => creation, readCreationState: async () => 'failed' },
+        target === 'Vercel' && !runtimeNotYetLinked ? child : undefined);
+        const event = { ...current.input.event, action: 'synchronize' as const, headSha: 'b'.repeat(40) };
+        const lookup = vi.fn(async () => ({ kind: 'found' as const, branch }));
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, event,
+            readCurrentPullRequest: async () => event, readProviderPreviewBranch: lookup,
+            readTargetLink: async reference => reference.targetLinkId === runtime.id ? { header: runtime, provider: vercel } : current.input.readTargetLink(),
+            readExistingPreview: async () => ({ environment: child,
+                targetLinks: runtimeNotYetLinked ? [childData] : [childRuntime, childData], nativeData: 'incomplete', unfinished }),
+        });
+        expect(workflow.kind).toBe('available');
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        expect(lookup).toHaveBeenCalledOnce();
+        const first = workflow.definition.blocks[0];
+        if (first?.kind !== 'action') throw new Error('Expected a Link action');
+        const linkInput = DeploymentTargetLinkActionInputV1Schema.parse(await bindings(first.input, {}));
+        expect(readDeploymentTargetLinkSelectionConflictV1(linkInput, child, linkInput.role === 'data' ? childData : undefined)).toBeNull();
+        expect(workflow.definition.blocks.filter(block => block.id === 'preview-runtime-link')).toHaveLength(runtimeNotYetLinked ? 1 : 0);
+        const runtimeResults = runtimeNotYetLinked
+            ? { 'preview-runtime-link': { targetLinkId: childRuntime.id, revision: child.revision + 1 } } : {};
+        const link = workflow.definition.blocks.find(block => block.id === 'preview-data-link-0');
+        if (link?.kind !== 'action') throw new Error('Expected relink');
+        expect(await bindings(link.input, runtimeResults)).toMatchObject({
+            environmentId: child.id, expectedRevision: runtimeNotYetLinked ? child.revision + 1 : child.revision, replacesLinkId: childData.id,
+            expectedTargetLinkRevision: childData.revision, provider: branch,
+        });
+        const deploy = workflow.definition.blocks.find(block => block.id === 'preview-deploy');
+        if (deploy?.kind !== 'action' || !deploy.onlyWhen) throw new Error('Expected gated deploy');
+        expect(await bindings(deploy.input, runtimeResults)).toMatchObject({
+            environmentId: child.id, targetLinkId: childRuntime.id, sha: event.headSha,
+        });
+        await expect(evaluateWorkflowCondition(deploy.onlyWhen, {
+            inputs: {}, resolveResult: async () => ({ status: 'partial' }),
+            resolveWorkspace: async () => { throw new Error('Unneeded workspace'); },
+        })).resolves.toBe(false);
     });
 
     it('overlaps managed artifact reads and sequences a branch that does not save automatic connections', async () => {

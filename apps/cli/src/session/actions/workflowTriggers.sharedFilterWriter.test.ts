@@ -20,7 +20,9 @@ afterEach(() => vi.restoreAllMocks());
 it.each(['plain', 'e2ee'] as const)('writes and re-saves a retained Workflow filter through its resource codec (%s)', async mode => {
   const machineKey = new Uint8Array(32).fill(43);
   const credentials = { token: 'author', encryption: { type: 'dataKey' as const,
-    machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    machineKey, publicKey: x25519.getPublicKey(machineKey) },
+    // An unencrypted Account keeps its earlier keys only for reading.
+    ...(mode === 'plain' ? { accountE2eeCustody: 'historical' as const } : {}) };
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));

@@ -1,6 +1,5 @@
 import { storage } from '@/sync/domains/state/storage';
 import type { Settings } from '@/sync/domains/settings/settings';
-import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import {
     readLocalConversationVoiceSettings,
     voiceSettingsParse,
@@ -15,10 +14,6 @@ import { DaemonSttController } from '@/voice/runtime/daemonInference/DaemonSttCo
 import { recordedAudioTranscriptionController } from '@/voice/runtime/input/recordedAudioTranscriptionController';
 
 import { normalizeVoiceQaText } from './voiceQaSessionResolution';
-import {
-    createVoiceQaTemporarySettingsScopeCoordinator,
-    type VoiceQaTemporarySettingsScopeCoordinator,
-} from './voiceQaTemporarySettingsScope';
 
 const DEFAULT_RECORDED_AUDIO_DAEMON_STT_LANGUAGE = 'en';
 
@@ -29,13 +24,11 @@ export type VoiceQaRecordedAudioTranscriptionRequest = Readonly<{
     machineId: string;
     basePath: string;
     webFile?: File | null;
-    settingsScopeOwnerId?: string | null;
     signal?: AbortSignal | null;
 }>;
 
 export type VoiceQaRecordedAudioController = Readonly<{
     transcribe: (params: VoiceQaRecordedAudioTranscriptionRequest) => Promise<string | null>;
-    releaseTemporarySettingsForOwner: (ownerId: string) => void;
 }>;
 
 export type VoiceQaRecordedAudioTranscriptionMode = 'explicit_daemon' | 'configured_runtime';
@@ -116,22 +109,10 @@ async function transcribeRecordedAudioWithExplicitDaemonQaTarget(
     }>,
     daemonClientDeps?: Partial<DaemonVoiceInferenceClientDeps>,
 ): Promise<string | null> {
-    const preparedSource = params.webFile
-        ? {
-            source: {
-                kind: 'web' as const,
-                file: params.webFile,
-            },
-            inputMimeType: params.webFile.type || 'audio/wav',
-            normalization: {
-                inputTransport: 'upload_transfer' as const,
-                strategy: 'ui_pretranscoded_pcm16_fallback' as const,
-                systemFfmpegAllowed: false as const,
-            },
-        }
-        : await prepareDaemonVoiceInferenceSttSource({
-            uri: params.uri,
-        });
+    const preparedSource = await prepareDaemonVoiceInferenceSttSource({
+        uri: params.uri,
+        webBlob: params.webFile,
+    });
 
     const transcription = await new DaemonSttController({
         client: new DaemonVoiceInferenceClient({
@@ -154,28 +135,7 @@ async function transcribeRecordedAudioWithExplicitDaemonQaTarget(
 
 export function createVoiceQaRecordedAudioController(options?: Readonly<{
     daemonClientDeps?: Partial<DaemonVoiceInferenceClientDeps>;
-    settingsScopeCoordinator?: VoiceQaTemporarySettingsScopeCoordinator;
 }>): VoiceQaRecordedAudioController {
-    const settingsScopeCoordinator = options?.settingsScopeCoordinator
-        ?? createVoiceQaTemporarySettingsScopeCoordinator({
-            readSettings: () => storage.getState().settings,
-            applySettingsLocal: (delta) => {
-                const state = storage.getState();
-                state.applySettingsLocal(
-                    normalizeVoiceSettingsLocalDelta(delta, state.settings),
-                );
-            },
-        });
-
-    const transcribeConfiguredRuntime = async (params: VoiceQaRecordedAudioTranscriptionRequest): Promise<string | null> => {
-        const transcription = await recordedAudioTranscriptionController.transcribe({
-            sessionId: params.sessionId,
-            uri: params.uri,
-            settings: storage.getState().settings,
-        });
-        return transcription || null;
-    };
-
     return {
         transcribe: async (params): Promise<string | null> => {
             const sessionId = normalizeVoiceQaText(params.sessionId);
@@ -196,19 +156,17 @@ export function createVoiceQaRecordedAudioController(options?: Readonly<{
                 }, options?.daemonClientDeps);
             }
 
-            if (!packId) {
-                return await transcribeConfiguredRuntime(params);
-            }
-
-            const state = storage.getState();
-            return await settingsScopeCoordinator.run({
-                ownerId: normalizeVoiceQaText(params.settingsScopeOwnerId) || 'voiceQaRecordedAudioController',
-                delta: buildRecordedAudioQaSettingsDelta(state.settings, packId),
-                signal: params.signal ?? null,
-            }, async () => await transcribeConfiguredRuntime(params));
-        },
-        releaseTemporarySettingsForOwner: (ownerId) => {
-            settingsScopeCoordinator.releaseOwner(ownerId);
+            const settings = storage.getState().settings;
+            const requestSettings = packId ? { ...settings, ...buildRecordedAudioQaSettingsDelta(settings, packId) } : settings;
+            const transcription = await recordedAudioTranscriptionController.transcribe({
+                sessionId: params.sessionId,
+                uri: params.uri,
+                settings: requestSettings,
+                featureSettings: packId ? requestSettings : undefined,
+                webBlob: params.webFile,
+                signal: params.signal,
+            });
+            return transcription || null;
         },
     };
 }

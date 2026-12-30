@@ -214,6 +214,29 @@ describe('SessionResponsibilitySection', () => {
             { sessionId: 'session-1', responsibleAccountId: 'account-alice' },
         ]);
     });
+    it('refreshes the searched candidate page after the chosen person becomes unavailable', async () => {
+        editableSession();
+        candidateResponse.mockResolvedValueOnce(candidatePage('Alice', 'alice', 'account-alice'))
+            .mockResolvedValueOnce(candidatePage())
+            .mockImplementation(async (input) => {
+                const { query, cursor } = SessionResponsibilityCandidatesRequestSchema.parse(input);
+                if (query !== 'bo') return candidatePage('Alice', 'alice', 'account-alice');
+                if (cursor === 'filtered-next') return candidatePage('Boris', 'boris', 'account-boris');
+                return candidatePage('Bonnie', 'bonnie', 'account-bonnie', 'filtered-next');
+            });
+        mutationResponse.mockResolvedValue(deny(409, SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1));
+        const screen = await renderPicker();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alice'));
+        await act(async () => { screen.changeTextByTestId('session-responsibility-picker.list:header:input', 'bo'); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(BOB_OPTION)).not.toBeNull());
+        await screen.pressByTestIdAsync(BOB_OPTION);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Bonnie'));
+
+        await screen.pressByTestIdAsync('session-responsibility-picker.list:pagination:more');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Boris'));
+        expect(screen.getTextContent()).not.toContain('Alice');
+    });
+
     it('announces a committed responsibility change and never the value already on screen', async () => {
         editableSession();
         await renderSection();
@@ -460,6 +483,29 @@ describe('useSessionResponsibilityController', () => {
         expect(controller().candidates.failed).toBe(true);
         expect(controller().availability).toBe('editable');
     });
+    it.each([
+        { status: 404, body: { error: 'Session not found' }, failure: 'not-found', availability: 'read_only', candidateCount: 0 },
+        { status: 403, body: { error: 'team_authentication_required', signInTeamId: 'team-1' },
+            failure: 'session_access_authentication_required', availability: 'editable', candidateCount: 0 },
+        { status: 503, body: { error: 'team_authentication_unavailable' },
+            failure: 'session_access_authentication_unavailable', availability: 'editable', candidateCount: 0 },
+        { status: 404, body: { error: 'Route not found' }, failure: 'unknown', availability: 'editable', candidateCount: 1 },
+    ])('applies the canonical Session read refusal after losing the assignment response ($failure)', async ({
+        status, body, failure, availability, candidateCount,
+    }) => {
+        editableSession();
+        candidateResponse.mockResolvedValue(candidatePage());
+        mutationResponse.mockResolvedValue({ dispatchThenFail: true });
+        harness.answer(scope.serverId, DETAIL_PATH, { status, body });
+        const { controller } = await renderController();
+        await act(async () => controller().loadCandidates());
+        expect(controller().candidates.candidates).toHaveLength(1);
+        await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
+        expect(controller().failure).toBe(failure);
+        expect(controller().availability).toBe(availability);
+        expect(controller().candidates.candidates).toHaveLength(candidateCount);
+    });
+
     it('reconciles an unknown mutation outcome from the exact Home before retry', async () => {
         editableSession({ responsibleAccountId: 'account-alice', responsibleAccount: summary('account-alice', 'Alice', 'alice') });
         mutationResponse.mockResolvedValue({ dispatchThenFail: true });

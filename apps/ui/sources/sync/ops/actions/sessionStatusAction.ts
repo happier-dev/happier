@@ -9,6 +9,7 @@ import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1,
   type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { findAccountProviderConnectionForAgentV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -28,6 +29,7 @@ import { providerDeclarationContext, readAccountAgentProviderRequirements, readA
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { areTeamResourceConnectedServiceSelectionsEqual } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readTeamCredentialResourceCatalogs } from '@/sync/store/teams/teamsSnapshots';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKey } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -43,7 +45,7 @@ import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/syn
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { readControllerConnectedAccountReadiness } from '@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness';
 import { readAgentSessionCompactionAvailability, readAgentSessionRollbackModes } from '@/agents/backendCatalog/currentAgentCapabilities';
-import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
+import { findSessionStatusPendingRequestIndex, listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
@@ -51,8 +53,13 @@ type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
 /** Shared Session Status operation for the Action and an already scoped picker read. */
 export async function readUiSessionStatus(
   account: LazyActionAccountContext | null | undefined,
-  { sessionId, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
-  options?: Readonly<{ refreshReadiness?: boolean; readAdmittedInventory?: boolean }>,
+  { sessionId, pendingRequest, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
+  options?: Readonly<{
+    refreshReadiness?: boolean;
+    readAdmittedInventory?: boolean;
+    /** Local readiness callers do not present turn-dependent status or pending requests. */
+    includeTurns?: false;
+  }>,
 ): ReturnType<SessionStatusGet> {
     if (!account) return { ok: false, code: 'not_authenticated' };
     account.assertCurrent();
@@ -63,7 +70,7 @@ export async function readUiSessionStatus(
     try {
       ({ session } = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
         activeRequest: account.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-          isCurrent: account.accountLifetime.isCurrent, signal })));
+          includeTurns: options?.includeTurns, isCurrent: account.accountLifetime.isCurrent, signal })));
     } catch (error) {
       // The Home answered that this Session does not exist: a definite answer, unlike an unreachable Home.
       if (error instanceof SessionSnapshotReadError && error.httpStatus === 404) return { ok: false, code: 'session_not_found' };
@@ -89,6 +96,10 @@ export async function readUiSessionStatus(
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
     const pending = listPendingRequests(readPendingRequestFactsFromSession(session), []);
     const pendingRequests = projectSessionStatusPendingRequestsV1(pending);
+    const selectedRequestIndex = pendingRequest ? findSessionStatusPendingRequestIndex(pending, pendingRequest) : -1;
+    const triggeringPendingRequest = pendingRequests[selectedRequestIndex];
+    const selectedRequest = pendingRequest?.readQuestionCreatedAt ? pending[selectedRequestIndex] : undefined;
+    const selectedPendingQuestionCreatedAt = selectedRequest?.kind === 'user_action' ? selectedRequest.createdAt : null;
     const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
     const capabilityQuery = { agentId: resolveAgentIdFromSessionMetadata(metadata), metadata };
     const rollbackModes = readAgentSessionRollbackModes(capabilityQuery);
@@ -97,6 +108,8 @@ export async function readUiSessionStatus(
       ...(rollbackModes ? { rollbackModes } : {}),
       ...(observedControls ? { observedControls } : {}),
       pendingRequests,
+      ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
+      ...(selectedPendingQuestionCreatedAt !== null ? { selectedPendingQuestionCreatedAt } : {}),
       agentState: session.agentState ? { controlledByUser: session.agentState.controlledByUser === true, pendingRequestsCount: pending.length } : null,
       ...(agentTarget ? { agentTarget } : {}),
       ...workspaceContext };
@@ -143,9 +156,10 @@ export async function readUiSessionStatus(
     const acceptedTeamProviderBinding = session.acceptedTeamCredentialBinding?.slot.kind === 'provider_model'
       && session.acceptedTeamCredentialBinding.resourceId !== null
       ? session.acceptedTeamCredentialBinding : null;
-    if (!teamRoute && acceptedTeamProviderBinding?.teamId && disposition?.contextSelection) {
+    const acceptedTeamId = acceptedTeamProviderBinding?.teamId;
+    if (!teamRoute && acceptedTeamProviderBinding && acceptedTeamId !== undefined && disposition?.contextSelection) {
       teamRoute = { kind: 'team_credential_provider_model', resourceId: acceptedTeamProviderBinding.resourceId,
-        teamId: acceptedTeamProviderBinding.teamId,
+        teamId: acceptedTeamId,
         expectedResourceRevision: acceptedTeamProviderBinding.expectedResourceRevision,
         deliveryMode: acceptedTeamProviderBinding.deliveryMode,
         agentTargetKey: disposition.contextSelection.agentTargetKey,
@@ -171,8 +185,8 @@ export async function readUiSessionStatus(
     const credentialBindings = agentId ? readSessionConnectedServiceBindings({ metadata, agentId }) : null;
     const teamBindings = Object.entries(credentialBindings?.bindingsByServiceId ?? {})
       .flatMap(([serviceId, binding]) => binding.source === 'team_resource' ? [{ serviceId, binding }] : []);
-    let credential: SessionCredentialReadinessV1 = acceptedTeamProviderBinding?.teamId
-      ? { kind: 'team', teamId: acceptedTeamProviderBinding.teamId,
+    let credential: SessionCredentialReadinessV1 = acceptedTeamProviderBinding && acceptedTeamId !== undefined
+      ? { kind: 'team', teamId: acceptedTeamId,
         resourceId: acceptedTeamProviderBinding.resourceId, readiness: null, recoveryAction: null }
       : { kind: operation === 'credential' ? 'unknown' : 'not_required' };
     let selection: Parameters<typeof buildSessionReadinessViewModel>[0]['selection'] = native || credentialBindings
@@ -200,35 +214,40 @@ export async function readUiSessionStatus(
       if (acceptedTeamProviderBinding) resourceIds.add(acceptedTeamProviderBinding.resourceId);
       const candidateTeamIds = new Set([
         ...(teamRoute ? [teamRoute.teamId] : []),
-        ...(acceptedTeamProviderBinding?.teamId ? [acceptedTeamProviderBinding.teamId] : []),
+        ...(acceptedTeamProviderBinding ? [acceptedTeamProviderBinding.teamId] : []),
         ...(invocation?.primaryTeamId ? [invocation.primaryTeamId] : []),
         ...(invocation?.audienceContext ? [invocation.audienceContext.teamId] : []),
         ...(invocation?.sources.flatMap(source => 'teamId' in source ? [source.teamId] : []) ?? []),
         ...readTeamCredentialResourceCatalogs(account.accountLifetime.scope)
           .filter(resource => resourceIds.has(resource.id)).map(resource => resource.teamId),
-      ]);
+      ].filter(teamId => typeof teamId === 'string'));
       const resources: TeamCredentialResourceCatalogEntryV1[] = [];
       let resourcesCurrent = candidateTeamIds.size > 0;
-      if (candidateTeamIds.size > 0 && resourceIds.size > 0) {
+      if (resourceIds.size > 0) {
         const requestedTeamIds = [...candidateTeamIds];
         const requestedResourceIds = [...resourceIds];
         const missing = new Set(resourceIds);
-        const resourcesByTeam = new Map<string, TeamCredentialResourceCatalogEntryV1[]>();
+        const resourcesByAudience = new Map<string | null, TeamCredentialResourceCatalogEntryV1[]>();
         const failedTeams = new Set<string>();
         let cursor: string | undefined;
+        let includeAccountShares: true | undefined = true;
         try {
           do {
             const outcome = await discoverEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
-              teamIds: requestedTeamIds, resourceIds: requestedResourceIds, cursor, signal,
+              teamIds: requestedTeamIds, resourceIds: requestedResourceIds, includeAccountShares, cursor, signal,
               shouldContinue: account.accountLifetime.isCurrent });
             account.assertCurrent();
             if (outcome.kind !== 'succeeded') { resourcesCurrent = false; break; }
-            for (const { teamId } of outcome.value.failures) failedTeams.add(teamId);
+            includeAccountShares = outcome.includeAccountShares;
+            if (!cursor && includeAccountShares) resourcesCurrent = true;
+            for (const { teamId } of outcome.value.failures) {
+              if (teamId !== null) failedTeams.add(teamId);
+            }
             for (const resource of outcome.value.resources) {
-              if (!resourceIds.has(resource.id) || !candidateTeamIds.has(resource.teamId)) continue;
-              const teamResources = resourcesByTeam.get(resource.teamId) ?? [];
-              teamResources.push(resource);
-              resourcesByTeam.set(resource.teamId, teamResources);
+              if (!resourceIds.has(resource.id) || (resource.teamId !== null && !candidateTeamIds.has(resource.teamId))) continue;
+              const audienceResources = resourcesByAudience.get(resource.teamId) ?? [];
+              audienceResources.push(resource);
+              resourcesByAudience.set(resource.teamId, audienceResources);
               missing.delete(resource.id);
             }
             cursor = outcome.value.nextCursor ?? undefined;
@@ -237,9 +256,9 @@ export async function readUiSessionStatus(
         // Preserve the established candidate order. A failure from a later Team
         // cannot change readiness once the earlier Teams have supplied every binding.
         const unresolved = new Set(resourceIds);
-        for (const teamId of requestedTeamIds) {
-          if (failedTeams.has(teamId)) resourcesCurrent = false;
-          for (const resource of resourcesByTeam.get(teamId) ?? []) {
+        for (const teamId of [...requestedTeamIds, null]) {
+          if (teamId !== null && failedTeams.has(teamId)) resourcesCurrent = false;
+          for (const resource of resourcesByAudience.get(teamId) ?? []) {
             resources.push(resource);
             unresolved.delete(resource.id);
           }
@@ -259,13 +278,15 @@ export async function readUiSessionStatus(
         if (applications.length > 0) {
           const route = teamRoute;
           let cursor: string | undefined;
+          let includeAccountShares: true | undefined = route.teamId === null ? true : undefined;
           try {
             do {
               const outcome = await discoverEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
-                teamIds: [route.teamId], resourceIds: [route.resourceId], applications, cursor, signal,
+                teamIds: route.teamId === null ? [] : [route.teamId], resourceIds: [route.resourceId], applications, includeAccountShares, cursor, signal,
                 shouldContinue: account.accountLifetime.isCurrent });
               account.assertCurrent();
               if (outcome.kind !== 'succeeded') break;
+              includeAccountShares = outcome.includeAccountShares;
               routeResources.push(...(outcome.value.applicationPages ?? []).flatMap(page =>
                 page.resources.filter(resource => resource.id === route.resourceId && resource.teamId === route.teamId)));
               cursor = outcome.value.nextCursor ?? undefined;
@@ -297,10 +318,10 @@ export async function readUiSessionStatus(
       const fallbackResource = fallbackBinding ? resources.find(resource => resource.id === fallbackBinding.resourceId
         && resource.connectedServiceSelections.some(selection =>
           areTeamResourceConnectedServiceSelectionsEqual(selection, fallbackBinding))) ?? null : null;
-      const fallbackTeamId = fallbackResource?.teamId ?? (candidateTeamIds.size === 1 ? [...candidateTeamIds][0]! : null);
+      const fallbackTeamId = candidateTeamIds.size === 1 ? [...candidateTeamIds][0] : undefined;
       const credentialIdentity = teamRoute ? { teamId: teamRoute.teamId, resourceId: teamRoute.resourceId }
-        : acceptedTeamProviderBinding?.teamId ? { teamId: acceptedTeamProviderBinding.teamId,
-          resourceId: acceptedTeamProviderBinding.resourceId }
+        : acceptedTeamProviderBinding && acceptedTeamId !== undefined ? { teamId: acceptedTeamId, resourceId: acceptedTeamProviderBinding.resourceId }
+        : fallbackResource ? { teamId: fallbackResource.teamId, resourceId: fallbackResource.id }
         : fallbackBinding && fallbackTeamId ? { teamId: fallbackTeamId, resourceId: fallbackBinding.resourceId } : null;
       let providerRoute: NonNullable<Parameters<typeof buildSessionReadinessViewModel>[0]['selection']>['providerRoute'] = null;
       if (teamRoute) {
@@ -328,11 +349,16 @@ export async function readUiSessionStatus(
         credentialBindingsReady: resourcesCurrent && (relevantTeamBindings.length === 0 || credentialIdentity !== null),
         ...(providerRoute ? { providerRoute } : {}) };
     } else if (routeProviderConnectionId && targetKey && selectedMachineId) {
-      // The Session runs through the person's own Provider connection, not the Agent's sign-in. A connection that
-      // stopped working says so when the Session answers.
       const context = providerDeclarationContext(selectedMachineId, await readProjection(selectedMachineId));
       const requirements = readAccountAgentProviderRequirements(targetKey, context);
-      selection = { credentialBindings, providerRoute: { ready: requirements !== null,
+      // A stopped Session can use the saved connection only if the Account catalog still allows it here.
+      const saved = session.active ? null : getProviderCatalogSnapshot(account.accountLifetime.scope)?.catalog;
+      const routeReady = requirements !== null && (saved?.status !== 'ready' || findAccountProviderConnectionForAgentV1({
+        catalog: { ...saved.catalog, connections: saved.catalog.connections.filter(connection => connection.id === routeProviderConnectionId) },
+        definitions: readAccountProviderDeclarations({ kind: 'account', projection: context.projection }),
+        machineId: selectedMachineId, machineIsShared: machine?.isShared === true, agentTargetKey: targetKey, agent: requirements,
+      }) !== null);
+      selection = { credentialBindings, providerRoute: { ready: routeReady,
         suppressedConnectedServiceIds: requirements?.authIsolation.suppressConnectedServiceIds ?? [],
         acceptedConnectedServiceIds: resolveProjectedConnectedAccountServiceKeys(readAccountAgentQualifiedConnectedAccounts(targetKey, context) ?? []) } };
     }

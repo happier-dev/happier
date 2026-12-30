@@ -9,6 +9,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Switch } from '@/components/ui/forms/Switch';
+import { ItemRowOwnsSwitchProvider } from '@/components/ui/lists/ItemRowAccessibleName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
@@ -151,8 +152,10 @@ export function ScmComparisonHeaderToggle(props: Readonly<{
         >
             <Icon name={props.icon} size={ICON_SIZE.sm} color={props.value ? theme.colors.accent.blue : theme.colors.text.secondary} />
             <Text style={styles.explainLabel}>{props.label}</Text>
-            <View pointerEvents="none">
-                <Switch value={props.value} onValueChange={props.onChange} accessibilityElementsHidden importantForAccessibility="no" />
+            <View>
+                <ItemRowOwnsSwitchProvider value>
+                    <Switch value={props.value} />
+                </ItemRowOwnsSwitchProvider>
             </View>
         </HappierPressable>
     );

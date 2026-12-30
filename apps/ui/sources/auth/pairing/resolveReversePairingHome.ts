@@ -46,11 +46,16 @@ export function resolveReversePairingHome(profile: ServerProfile, publicDiscover
     };
 }
 
-export function resolveObservedReversePairingHome(profile: ServerProfile) {
+/** The same answer from what this device last heard from the Home, with the reason when it refuses. */
+export function observeReversePairingHome(profile: ServerProfile) {
     const observation = getCachedServerFeaturesSnapshot({ serverId: profile.id });
-    const admission = resolveReversePairingHome(profile, observation?.status === 'ready' ? {
+    return resolveReversePairingHome(profile, observation?.status === 'ready' ? {
         serverIdentityId: observation.serverIdentityId ?? null,
         descriptor: observation.features.homeConnectionDescriptor,
     } : undefined);
+}
+
+export function resolveObservedReversePairingHome(profile: ServerProfile) {
+    const admission = observeReversePairingHome(profile);
     return admission && 'descriptor' in admission ? admission : null;
 }

@@ -139,8 +139,6 @@ export type SessionAgentActivityParams = Readonly<{
      * that has one passes it so both derivations see the same object.
      */
     session?: Session | null;
-    /** A companion can show source metadata without demanding the Session's Run roster. */
-    executionRunRosterEnabled?: boolean;
     /**
      * Forwarded to `useSessionSubagents`, which uses it only to decide whether execution runs are
      * CONTROLLABLE. A host that already has one passes it rather than letting a second runtime
@@ -190,7 +188,6 @@ export function useSessionAgentActivity(params: SessionAgentActivityParams): Ses
         serverId: serverScopeId || params.serverId,
         session,
         messages: session ? messages : EMPTY_MESSAGES,
-        executionRunRosterEnabled: params.executionRunRosterEnabled,
         ...(params.externalSessionRuntime ? { externalSessionRuntime: params.externalSessionRuntime } : {}),
     });
 
@@ -225,7 +222,6 @@ export function useSessionAgentActivityRoster(
         serverId: serverScopeId || params.serverId,
         session,
         messages: session ? messages : EMPTY_MESSAGES,
-        executionRunRosterEnabled: params.executionRunRosterEnabled,
         ...(params.externalSessionRuntime ? { externalSessionRuntime: params.externalSessionRuntime } : {}),
     });
     const enrichment = useSessionAgentActivityTranscriptEnrichment({
@@ -295,6 +291,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
     }, [params.headline, session]);
 
     const { attentionKindsBySubagentId } = enrichment;
+    const { runListAnswered } = params.roster;
     const hasRuns = subagents.some((subagent) => subagent.kind === 'execution_run');
     const pendingByRun = React.useMemo(
         () => session && hasRuns ? groupPendingSessionRequestsByRun(session) : null,
@@ -317,8 +314,8 @@ function useMergedSessionAgentActivity(params: Readonly<{
             if (asksThisPerson) kinds.add('user_action');
             return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
         });
-        return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs });
-    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, runtimeLostSinceMs]);
+        return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs, runListAnswered });
+    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, runtimeLostSinceMs, runListAnswered]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

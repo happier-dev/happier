@@ -31,8 +31,9 @@ function createMembershipState(board: WorkBoardV1, homes: BoardHomes) {
         if (reader === snapshot.reader) return;
         refresh = undefined;
         // A retained answer is display truth, never permission to prune during reacquisition.
-        snapshot = { reader, membership: snapshot.membership.complete
-            ? { ...snapshot.membership, complete: false } : snapshot.membership };
+        const membership = snapshot.membership;
+        snapshot = { reader, membership: membership.complete || membership.filterRunRead
+            ? { ...membership, complete: false, filterRunRead: undefined } : membership };
         notify();
     };
     return {
@@ -51,17 +52,18 @@ function createMembershipState(board: WorkBoardV1, homes: BoardHomes) {
             notify();
         },
         publish(reader: symbol, board: WorkBoardV1, sources: BoardMembershipSources,
-            tasks: Pick<BoardMembership, 'taskItems' | 'refreshTaskItems'>, withdrawn: boolean) {
+            details: Pick<BoardMembership, 'taskItems' | 'refreshTaskItems' | 'filterRunRead'>, withdrawn: boolean) {
             if (retired || snapshot.reader !== reader) return;
-            refresh = tasks.refreshTaskItems;
+            refresh = details.refreshTaskItems;
             const next = project(board, sources);
             const previous = snapshot.membership;
             const membership: Membership = !next.settled && previous.settled && !withdrawn
-                ? { ...previous, complete: false }
-                : { ...next, taskItems: tasks.taskItems, refreshTaskItems };
+                ? { ...previous, complete: false, filterRunRead: details.filterRunRead }
+                : { ...next, taskItems: details.taskItems, refreshTaskItems, filterRunRead: details.filterRunRead };
             if (previous.members === membership.members && previous.complete === membership.complete
                 && previous.settled === membership.settled && previous.taskItems === membership.taskItems
                 && previous.taskItemsComplete === membership.taskItemsComplete
+                && previous.filterRunRead === membership.filterRunRead
                 && previous.representedSessionKeys === membership.representedSessionKeys
                 && previous.undetermined.count === membership.undetermined.count
                 && previous.undetermined.reasons.length === membership.undetermined.reasons.length

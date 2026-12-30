@@ -1,7 +1,35 @@
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderModalityUsageSchema, hostedVoiceProviderUsageReportSchema,
     hostedVoiceProviderUsageSchema, voiceHeartbeatIntervalMs, voiceHeartbeatGraceMs,
-    type HostedVoiceProviderUsage } from "@happier-dev/protocol/voice/hostedVoice";
-import type { Tx } from "@/storage/inTx";
+    hostedVoiceConversationChangedType, type HostedVoiceProviderUsage } from "@happier-dev/protocol/voice/hostedVoice";
+import { eventRouter } from "@/app/events/connectionEventRouter";
+import { afterTx, type Tx } from "@/storage/inTx";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
+
+/** The Account's live conversations, excluding reservations, dictation and ended claims awaiting settlement. */
+export async function hasRunningHostedVoiceConversation(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+    return await tx.voiceSessionLease.findFirst({
+        where: {
+            accountId, providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+            claimedAt: { not: null }, providerConversationId: { not: null }, conversation: null,
+            endedAt: null, expiresAt: { gt: now }, ...hostedVoiceLeaseHeartbeatWhere(now, "live"),
+        },
+        select: { id: true },
+    }) !== null;
+}
+
+export function wakeHostedVoiceConversationAfterCommit(
+    tx: Tx, leases: readonly Readonly<{ accountId: string; purpose: string }>[],
+): void {
+    const accounts = new Set(leases.filter(lease => lease.purpose === "conversation").map(lease => lease.accountId));
+    if (accounts.size === 0) return;
+    afterTx(tx, async () => {
+        for (const userId of accounts) await eventRouter.emitEphemeral({
+            userId,
+            payload: { type: hostedVoiceConversationChangedType },
+            recipientFilter: { type: "user-scoped-only" },
+        });
+    });
+}
 
 /** Ends an Account's leases that no call has claimed. A claimed lease belongs to settlement. */
 export async function endUnclaimedHostedVoiceLeases(
@@ -103,10 +131,14 @@ function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
 
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */
 export function mergeHostedVoiceProviderUsage(stored: unknown, reported?: HostedVoiceProviderUsage): HostedVoiceProviderUsage {
-    const previous = readStoredProviderUsage(stored);
-    if (!reported) return previous;
+    const storedUsage = readStoredProviderUsage(stored);
+    if (!reported) return storedUsage;
+    const { modelRequestCount, ...previous } = storedUsage;
     const aggregate = {
         inputTokens: Math.max(previous.inputTokens, reported.inputTokens),
+        // A report from a bridge without the counter leaves the full call total unknown.
+        ...(reported.modelRequestCount !== undefined
+            ? { modelRequestCount: Math.max(modelRequestCount ?? 0, reported.modelRequestCount) } : {}),
         outputTokens: Math.max(previous.outputTokens, reported.outputTokens),
         cachedInputTokens: Math.max(previous.cachedInputTokens, reported.cachedInputTokens),
         ...(previous.interruptedInputTokens !== undefined || reported.interruptedInputTokens !== undefined

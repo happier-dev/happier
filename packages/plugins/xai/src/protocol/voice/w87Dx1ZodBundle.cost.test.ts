@@ -20,7 +20,7 @@ describe('xai voice DX-1 zero-zod contract', () => {
     expect(XaiRealtimeSettingsV1Schema.safeParse({ outputSpeed: Number.NaN }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ outputSpeed: 1.51 }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { languageHint: 'xx-YY' } }).success).toBe(false);
-    expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { keyterms: ['Alpha', 'alpha'] } }).success).toBe(false);
+    expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { keyterms: ['Alpha', ' '] } }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ turnDetection: { silenceDurationMs: 1.5 } }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ turnDetection: { idleTimeoutMs: 0 } }).success).toBe(false);
     expect(XaiRealtimeSettingsV1Schema.safeParse({ turnDetection: { threshold: 0.95 } }).success).toBe(false);

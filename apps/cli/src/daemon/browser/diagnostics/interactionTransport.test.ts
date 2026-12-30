@@ -67,6 +67,7 @@ function createHarness(options: {
   const contextCapture: BrowserDiagnosticsInteractionContextCapture = {
     transport: { dispatchPageCommand },
     resolvePageHandle,
+    getNavigationState: () => ({ navigationGeneration: 0 }),
     subscribeViewLifecycle: (listener) => {
       lifecycleListener = listener;
       return () => {
@@ -261,6 +262,41 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
       enable.resolve({});
       expect(harness.dispatchPageCommand.mock.calls.some(([command]) => command.method === 'Runtime.evaluate')).toBe(false);
     } finally { enable.resolve({}); await pending; await transport.dispose(); }
+  });
+
+  it('evaluates only on the navigation for which the expression was requested', async () => {
+    const harness = createHarness();
+    const enable = deferred<unknown>();
+    const enabling = deferred<void>();
+    let generation = 0;
+    harness.dispatchPageCommand.mockImplementation(async ({ method }) => {
+      if (method === 'Runtime.enable') {
+        enabling.resolve();
+        return enable.promise;
+      }
+      return { result: { type: 'number', value: 2 } };
+    });
+    const contextCapture = {
+      ...harness.contextCapture,
+      getNavigationState: () => ({ navigationGeneration: generation }),
+    };
+    const transport = createBrowserDiagnosticsInteractionTransport({ contextCapture });
+    harness.bindView();
+    const pending = transport.dispatch('browser.diagnostics.eval', evalRequest(), BROWSER_SESSION_ID);
+    try {
+      await enabling.promise;
+      generation = 1;
+      enable.resolve({});
+      await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'navigation_stale' });
+      expect(harness.dispatchPageCommand.mock.calls.some(([command]) => command.method === 'Runtime.evaluate')).toBe(false);
+      await expect(transport.dispatch('browser.diagnostics.eval',
+        evalRequest({ evalRequestId: 'eval_current', navigationGeneration: generation }), BROWSER_SESSION_ID,
+      )).resolves.toMatchObject({ status: 'completed', result: { value: 2 } });
+    } finally {
+      enable.resolve({});
+      await pending;
+      await transport.dispose();
+    }
   });
 
   it('aborts the real CDP transport await when a pending evaluation is cancelled', async () => {
@@ -667,6 +703,8 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
   it.each([true, false])('describes the exact Overlay-selected node with React metadata available: %s', async (reactAvailable) => {
     function CheckoutButton() {}
     const node = { nodeType: 1, tagName: 'BUTTON', previousElementSibling: null, parentElement: null,
+      matches: () => true,
+      hasAttribute: () => false,
       getAttribute: (name: string) => name === 'aria-label' ? 'Checkout' : null,
       getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
       ...(reactAvailable ? { '__reactFiber$test': { type: CheckoutButton,
@@ -684,7 +722,9 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
         expect(params?.objectId).toBe('selected_node');
         expect(params?.returnByValue).toBe(true);
         // CDP and the selected DOM node are the external boundary; execute the shipped descriptor.
-        return { result: { value: new Function(`return (${String(params?.functionDeclaration)}).call(this);`).call(node) } };
+        const describe = new Function('document', 'window', 'Element', 'HTMLElement',
+          `return (${String(params?.functionDeclaration)}).call(this);`);
+        return { result: { value: describe.call(node, { querySelectorAll: () => [node] }, {}, Object, Object) } };
       }
       return {};
     };
@@ -703,7 +743,7 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
     }, BROWSER_SESSION_ID));
 
     expect(result).toMatchObject({ status: 'selected', backendNodeRef: '99',
-      selectorPath: 'button:nth-of-type(1)', accessibleName: 'Checkout',
+      selectorPath: 'role=button[name="Checkout"][context=""]', accessibleName: 'Checkout',
       rect: { x: 10, y: 20, width: 80, height: 30 } });
     if (reactAvailable) {
       expect(result).toMatchObject({ componentName: 'CheckoutButton', sourceLocation: { file: 'src/Checkout.tsx', line: 12, column: 4 } });

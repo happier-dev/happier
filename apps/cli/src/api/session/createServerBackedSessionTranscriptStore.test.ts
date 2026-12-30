@@ -105,6 +105,31 @@ describe('createServerBackedSessionTranscriptStore', () => {
     expect(listeners.size).toBe(0);
   });
 
+  it('follows a streaming row already at the tail until its completed revision', async () => {
+    const row = (segmentState: 'streaming' | 'complete', text: string) => ({
+      id: 'answer-row', seq: 4, createdAt: 1,
+      content: { t: 'plain', v: {
+        role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: text } },
+        meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState } },
+      } },
+    });
+    const page = (messages: ReturnType<typeof row>[]) => ({ messages, hasMore: false, nextAfterSeq: null });
+    fetchEncryptedTranscriptMessagesPageMock.mockImplementation(async ({ messageId, afterSeq }) =>
+      messageId === 'answer-row' ? page([row('complete', 'Completed answer')])
+        : afterSeq === undefined ? page([row('streaming', 'Partial')]) : page([]));
+    const follow = createSettledTranscriptHistoryFollow();
+    const store = createServerBackedSessionTranscriptStore({
+      token: 'token', sessionId: 'session', mode: 'plain', ctx: null, settledHistoryFollow: follow,
+    });
+    const tail = await store.readAfter({ cursor: 'tail' });
+    expect(tail).toMatchObject({ items: [], nextCursor: '4' });
+    follow.onChange({ kind: 'revision', messageId: 'answer-row', seq: 4 });
+    const result = await store.readAfter({ cursor: tail.nextCursor });
+    expect(normalizeTranscriptHistoryResult(result, 'compact', { includeMeta: false, includeStructuredPayload: false })
+      .messages).toMatchObject([{ seq: 4, text: 'Completed answer' }]);
+    expect(fetchEncryptedTranscriptMessagesPageMock.mock.calls.filter(([read]) => read.messageId === 'answer-row')).toHaveLength(1);
+  });
+
   it('starts an empty tail at zero so a later row can be read after it', async () => {
     fetchEncryptedTranscriptMessagesPageMock
       .mockResolvedValueOnce({

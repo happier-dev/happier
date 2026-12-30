@@ -11,7 +11,7 @@ import { readCrewCreation, type CrewEditorActions, type CrewActionFailure, type 
 import type { PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 
 /** Why a change was not saved; one that saves a Preset first carries that Preset's own refusal. */
-type CrewSaveFailure = CrewActionFailure & Readonly<{ presetRefusal?: LaunchProfileSaveRefusal }>;
+export type CrewSaveFailure = CrewActionFailure & Readonly<{ presetRefusal?: LaunchProfileSaveRefusal }>;
 type PreparedRow = Readonly<{ ok: true; apply: (row: CrewRowV1) => CrewRowV1 }> | CrewSaveFailure;
 type Change = (crew: CrewArtifactV1) => CrewArtifactV1;
 type Location = string;
@@ -68,7 +68,7 @@ export function useCrewEditor(
         });
     }
 
-    function enqueue(location: Location, operation: () => Promise<CrewActionFailure | null | void>) {
+    function enqueue(location: Location, operation: () => Promise<CrewSaveFailure | null | void>): Promise<CrewSaveFailure | null> {
         const run = queue.current.then(async () => {
             if (!active.current) return null;
             setPending(location);
@@ -185,7 +185,9 @@ export function useCrewEditor(
         const crewName = row?.label ?? row?.roleId;
         const branch = crewName ? projectCrewBranchDraft(base.crew, rowId, crewName) : null;
         if (!branch?.members.length) return;
-        const result = await api.create(CrewArtifactV1Schema.parse(branch));
+        const owner = base.saved.owner;
+        const body = CrewArtifactV1Schema.parse(branch);
+        const result = owner?.kind === 'team' ? await api.create(body, owner) : await api.create(body);
         if (!result.ok) {
             showRefusal(rowId, { result });
             return;

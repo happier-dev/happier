@@ -10,8 +10,11 @@ import { workStatusWordStyle } from '@/components/work/status/workStatusTreatmen
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { t } from '@/text';
 
+import { SessionWorkGroupedMap } from './SessionWorkGroupedMap';
+import { readWorkMapGroups } from './workMapGroups';
 import { readWorkFoldedFromMap, type SessionWorkMap, type SessionWorkMapNode } from './workMapProducer';
 import type { WorkItem, WorkProjection } from './workProjection';
+import { WorkPieceMarks } from './WorkPieceRow';
 
 /**
  * The Work tab's Map (lab `session-A2`, `session-B`): the lead and what it started, drawn by the one
@@ -39,9 +42,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    statusWithPieces: {
+        flexDirection: 'row',
+        flexShrink: 1,
+        alignItems: 'center',
+        gap: theme.space.s8,
+        minWidth: 0,
+    },
 }));
 
-export const SessionWorkMapView = React.memo((props: Readonly<{
+type SessionWorkMapViewProps = Readonly<{
     map: SessionWorkMap;
     projection: WorkProjection;
     /**
@@ -50,9 +60,23 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
      */
     showFacts: boolean;
     testIDPrefix: string;
+    /** Show leaves only the agents: they stand without their pieces. */
+    agentsOnly?: boolean;
     onOpenItem: (item: WorkItem) => void;
     canOpenItem?: (item: WorkItem) => boolean;
-}>) => {
+}>;
+
+export const SessionWorkMapView = React.memo((props: SessionWorkMapViewProps) => {
+    const groups = React.useMemo(() => readWorkMapGroups(props.projection), [props.projection]);
+    const lead = props.map.nodesById.get(props.map.rootNodeIds[0] ?? '');
+    return groups && lead?.kind === 'lead'
+        ? <SessionWorkGroupedMap groups={groups} lead={{ title: lead.label, agentId: lead.agentId }} projection={props.projection} showPieces={!props.agentsOnly}
+            testIDPrefix={props.testIDPrefix} onOpenItem={props.onOpenItem} canOpenItem={props.canOpenItem} />
+        : <SessionWorkCardMap {...props} />;
+});
+
+/** A few agents: a card for each, under whoever it reports to. */
+const SessionWorkCardMap = React.memo((props: SessionWorkMapViewProps) => {
     const styles = stylesheet;
     const { map, projection, onOpenItem, canOpenItem, showFacts } = props;
     const itemByKey = React.useMemo(() => {
@@ -73,8 +97,10 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
                 : null,
         ].filter(Boolean).join(', ');
     }, [map]);
-    const renderStatus = React.useCallback((node: SessionWorkMapNode) => (
-        node.status ? (
+    // Its pieces are small marks at their agent, beside its state: a lane's narrow card has no other line.
+    const { piecesByWorkerKey } = projection;
+    const renderStatus = React.useCallback((node: SessionWorkMapNode) => {
+        const word = node.status ? (
             <Text
                 numberOfLines={1}
                 style={[
@@ -84,8 +110,10 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
             >
                 {node.status.word}
             </Text>
-        ) : null
-    ), [styles]);
+        ) : null;
+        const pieces = piecesByWorkerKey.get(node.nodeId);
+        return pieces ? <View style={styles.statusWithPieces}>{word}<WorkPieceMarks workerKey={node.nodeId} pieces={pieces} /></View> : word;
+    }, [piecesByWorkerKey, styles]);
     const onOpen = React.useCallback((node: SessionWorkMapNode) => {
         const item = itemByKey.get(node.nodeId);
         if (item) onOpenItem(item);

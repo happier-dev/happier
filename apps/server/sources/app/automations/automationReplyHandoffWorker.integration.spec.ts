@@ -495,7 +495,7 @@ describe("Automation reply handoff worker", () => {
             dispatch: async (req) => ({
                 kind: "settled",
                 settlement: { kind: "accepted" },
-                accountCurrentness: (req as { handoff: { accountCurrentness: never } }).handoff.accountCurrentness,
+                accountCurrentness: req.handoff.accountCurrentness,
             }),
         });
         await expect(db.automationRun.findUniqueOrThrow({

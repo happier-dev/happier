@@ -83,7 +83,6 @@ export function handleSessionNewMessageUpdate(params: {
     consumeLocallyAuthoredTranscriptObservationLocalId?: (localId: string) => boolean;
     onConnectedServiceTurnLifecycleEvent?: (event: 'prompt_or_steer' | 'task_started' | 'assistant_message_end' | 'turn_cancelled') => void;
     debug: (message: string, data?: unknown) => void;
-    debugLargeJson: (message: string, data: unknown) => void;
 } & SessionStoredContentCryptoContext): {
     handled: boolean;
     lastObservedMessageSeq: number;
@@ -252,7 +251,6 @@ export function handleSessionNewMessageUpdate(params: {
         }
     }
 
-    params.debugLargeJson('[SOCKET] [UPDATE] Received update:', bodyWithTransportFields);
     let shouldMarkReceivedMessageId = !hasMessageId;
 
     // The Home admitted this row as something other than input, so its body can't make it input here.

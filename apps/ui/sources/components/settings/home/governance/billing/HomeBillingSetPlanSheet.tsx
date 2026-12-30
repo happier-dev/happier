@@ -9,7 +9,8 @@ import {
   toHappierLocalDateTimeDraft,
   type HappierLocalDateTimeDraft,
 } from '@happier-dev/plugin-ui/presentation';
-import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeBillingPersonGetResultV1, HomeBillingPlanSetResultV1 } from '@happier-dev/protocol/home/governance';
+import { billingPlanChangeSourceV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { planShortName } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -114,13 +115,13 @@ export function HomeBillingSetPlanSheet(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
   );
-  // The plan they're on, or Cloud Free when the Home no longer sells it.
+  const currentPlanId = mode.kind === 'polar' ? payer?.planId ?? null : person.effective.planId;
   const currentPlan =
-    plans.find((plan) => plan.id === person.effective.planId) ??
+    plans.find((plan) => plan.id === currentPlanId) ??
     plans[0] ??
     null;
   const [planId, setPlanId] = React.useState<string | null>(null);
-  const [when, setWhen] = React.useState<'now' | 'renewal'>('now');
+  const [chosenTiming, setWhen] = React.useState<'now' | 'renewal'>('now');
   const [ends, setEnds] = React.useState<Ends>({ kind: 'none' });
   const [note, setNote] = React.useState('');
   const [done, setDone] = React.useState<Readonly<{
@@ -130,6 +131,9 @@ export function HomeBillingSetPlanSheet(
   const write = useHomeBillingWrite(subject, onClose);
   const target =
     plans.find((plan) => plan.id === planId && plan.id !== null) ?? null;
+  // Polar changes the same plan from yearly to monthly at renewal.
+  const atRenewalOnly = changesToMonthly && target?.id === currentPlanId;
+  const when = atRenewalOnly ? 'renewal' : chosenTiming;
   const endsAt =
     ends.kind === 'date'
       ? resolveHappierFutureLocalDateTime(ends.time, ends.nowMs)
@@ -164,15 +168,22 @@ export function HomeBillingSetPlanSheet(
 
   const submit = React.useCallback(async () => {
     if (!target?.id || endInPast) return;
-    const value = await write.run(() =>
-      setHomeBillingPlan({
+    const targetPlanId = target.id;
+    const value = await write.run<HomeBillingPlanSetResultV1>(async () => {
+      const reviewedSource = payer
+        ? billingPlanChangeSourceV1({ ...payer, subscriptionId: person.polarSubscriptionId })
+        : undefined;
+      if (mode.kind === 'polar' && !reviewedSource) {
+        return { kind: 'failed', failure: { kind: 'conflict', retryable: false, code: 'home_billing_plan_changed' } };
+      }
+      return setHomeBillingPlan({
         scope: subject.scope,
         accountId: subject.accountId,
-        planId: target.id!,
-        ...(mode.kind === 'polar' ? { effectiveAt: when } : { endsAt }),
+        planId: targetPlanId,
+        ...(mode.kind === 'polar' ? { effectiveAt: when, reviewedSource } : { endsAt }),
         ...homeBillingReason(note),
-      }),
-    );
+      });
+    });
     if (value)
       setDone({ plan: target.name, recovery: value.providerRecoveryNeeded });
   }, [
@@ -180,6 +191,8 @@ export function HomeBillingSetPlanSheet(
     endsAt,
     mode.kind,
     note,
+    payer,
+    person.polarSubscriptionId,
     subject.accountId,
     subject.scope,
     target,
@@ -232,7 +245,7 @@ export function HomeBillingSetPlanSheet(
       : -1;
   const options = plans.flatMap((plan) => {
     if (plan.id === null) return [];
-    const current = plan.id === person.effective.planId;
+    const current = plan.id === currentPlanId && !changesToMonthly;
     const lower =
       mode.kind === 'store' &&
       homeBillingPlanRank(plan.id, subject.plans) <= storeRank;
@@ -257,13 +270,12 @@ export function HomeBillingSetPlanSheet(
         title: plan.name,
         ...(description ? { description } : {}),
         ...(priced && !lower ? { trailing: priced } : {}),
-        disabled: lower || (mode.kind === 'polar' && current),
+        disabled: lower || (mode.kind === 'polar' && (current || !plan.monthlyAvailable)),
       },
     ];
   });
-  const payerPlan = plans.find((plan) => plan.id === payer?.planId) ?? currentPlan;
   const currentPrice = homeBillingPayerPrice(payer, subject.plans, locale)
-    ?? (changesToMonthly ? null : payerPlan?.price ?? noCharge);
+    ?? (changesToMonthly ? null : currentPlan?.price ?? noCharge);
   // A grant always says when it ends, and what it is worth where prices show.
   const prices =
     !target || !currentPlan
@@ -275,7 +287,7 @@ export function HomeBillingSetPlanSheet(
               kind: 'polar',
               target,
               price: target.price,
-              current: payerPlan?.name ?? currentPlan.name,
+              current: currentPlan.name,
               currentPrice,
             } as const)
           : null;
@@ -307,7 +319,7 @@ export function HomeBillingSetPlanSheet(
             accessibilityLabel={t('homeGovernance.billing.sheets.whenLabel')}
             testIDPrefix="home-billing-set-plan-when"
             labelSize="field"
-            disabled={write.busy}
+            disabled={write.busy || atRenewalOnly}
             activeTabId={when}
             onSelectTab={setWhen}
             tabs={[

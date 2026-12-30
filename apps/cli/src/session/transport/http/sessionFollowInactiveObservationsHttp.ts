@@ -19,6 +19,9 @@ type FollowObservationUnavailable = Readonly<{
 export type InactiveSessionFollowObservationResult = SessionFollowObserveInactiveResponseV1 | null | FollowObservationUnavailable;
 export type PendingSessionFollowReceiversResult = SessionFollowPendingReceiversResponseV1 | null | FollowObservationUnavailable;
 
+type FollowObservationRequestProof = (request: Readonly<{ method: 'POST'; path: string; body: unknown }>,
+  signal?: AbortSignal) => Promise<Readonly<Record<string, string>> | null>;
+
 type FollowObservationScope = Readonly<{
   token: string; machineId: string; installationId: string; signal?: AbortSignal;
   reason: 'receiver-recovery' | 'manager-turn-admission';
@@ -27,6 +30,7 @@ type FollowObservationScope = Readonly<{
 /** Read-only exact retained placement; this creates neither a runtime principal nor an ACK. */
 export async function fetchInactiveSessionFollowObservations(input: FollowObservationScope & Readonly<{
   destinationSessionId: string;
+  authorizeRequest?: FollowObservationRequestProof;
 }>): Promise<InactiveSessionFollowObservationResult> {
   const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.inactiveObservations.replace(':destinationSessionId', encodeURIComponent(input.destinationSessionId));
   return requestFollowObservation({ ...input, path, responseSchema: SessionFollowObserveInactiveResponseV1Schema,
@@ -42,13 +46,16 @@ export async function fetchPendingSessionFollowReceivers(input: FollowObservatio
 }
 
 async function requestFollowObservation<T extends Readonly<{ ok: boolean; error?: string }>>(input: FollowObservationScope & Readonly<{
-  path: string; responseSchema: { parse: (value: unknown) => T }; validate?: (value: T) => void;
+  path: string; authorizeRequest?: FollowObservationRequestProof; responseSchema: { parse: (value: unknown) => T }; validate?: (value: T) => void;
 }>): Promise<T | null | FollowObservationUnavailable> {
   const body = SessionFollowObserveInactiveRequestV1Schema.parse({ v: 1, machineId: input.machineId, installationId: input.installationId });
   try {
+    const proof = await input.authorizeRequest?.({ method: 'POST', path: input.path, body }, input.signal);
+    if (input.authorizeRequest && !proof) return null;
     const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${input.path}`, body, {
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.token}`,
-        'X-Happier-Request-Purpose': `session-follow:${input.reason}` },
+        'X-Happier-Request-Purpose': `session-follow:${input.reason}`, ...proof },
+      ...(proof ? { maxRedirects: 0 } : {}),
       timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true,
       ...(input.signal ? { signal: input.signal } : {}),
     });

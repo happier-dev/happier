@@ -31,7 +31,7 @@ import { deploymentProjectBands } from './deploymentProjectGroups';
 import { SERVICES_ONE_SHEET, ServicesPageList } from './DeploymentEnvironmentRows';
 import { serviceBackupCoverage } from './deploymentBackupCoverage';
 import { useVisibleBackupCoverage } from './useVisibleBackupCoverage';
-import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import { buildDeploymentNewDefinitionHref, deploymentEnvironmentRoute } from './deploymentNavigation';
 import {
   useDeploymentDataServicePage,
   useDeploymentDomainPage,
@@ -123,6 +123,7 @@ type DatabaseRow = Readonly<{
   /** The Environment that holds it (lab svcDb Environment column). */
   environmentTitle: string;
   service: string;
+  opensDatabase: boolean;
   engine: string | null;
   growth: string | null;
   /** Under the Size column's head. */
@@ -138,7 +139,7 @@ const NO_DATABASES: readonly DatabaseRow[] = Object.freeze([]);
 /**
  * Databases (lab svcDb): every Environment's data services with the size DB-SIZE-1113's read reports and the
  * Environment's backup coverage from its owner, on one sheet through the one Services band rule (deploymentProjectBands);
- * a row says its Environment and opens its database page.
+ * a row opens the database page when the template supplies a connection, or the Compose service’s Environment.
  */
 export function ServicesDatabasesView(
   props: Readonly<{
@@ -146,6 +147,8 @@ export function ServicesDatabasesView(
     demand: DeploymentReadDemandV1;
     serverId: string;
     lifetime: ServerAccountScopeLifetime | null;
+    /** Whether this Account may start new deployment work here: the empty page then leads to a new Environment. */
+    canDeploy: boolean;
     onCount: (count: ServicesViewCount) => void;
   }>,
 ) {
@@ -161,10 +164,11 @@ export function ServicesDatabasesView(
     return environment ? serviceBackupCoverage(environment, row.service)
       : { status: row.outsideBackup ? 'uncovered' as const : undefined, lastBackupAt: null };
   }, [coverage]);
-  const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) =>
-    (item.databaseSizes ?? []).map((database) => {
-      const declared = item.content?.template?.data?.find((data) => data.service === database.service);
-      const backup = item.content?.backup;
+  const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) => {
+    const sizes = new Map(item.databaseSizes?.map((measurement) => [measurement.service, measurement]));
+    const backup = item.content?.backup;
+    return (item.databaseDeclarations ?? []).map((database) => {
+      const measurement = sizes.get(database.service);
       return {
         key: `${item.environment.id}:${database.service}`,
         environmentId: item.environment.id,
@@ -172,14 +176,16 @@ export function ServicesDatabasesView(
         projectName: item.projectSourceName ?? null,
         environmentTitle: item.title,
         service: database.service,
-        engine: declared ? databaseEngineTitle(declared) : null,
-        growth: describeDatabaseGrowth(database.growth),
-        size: describeDatabaseSize(database.size, 'labelled'),
-        sizeInline: describeDatabaseSize(database.size, 'inline'),
+        opensDatabase: database.source === 'template',
+        engine: databaseEngineTitle(database),
+        growth: measurement ? describeDatabaseGrowth(measurement.growth) : null,
+        size: describeDatabaseSize(measurement?.size ?? null, 'labelled'),
+        sizeInline: describeDatabaseSize(measurement?.size ?? null, 'inline'),
         outsideBackup: backup !== undefined && !('notNeeded' in backup)
           && !backup.sources.some((source) => source.service === database.service),
       };
-    })), [items]);
+    });
+  }), [items]);
   const groups = React.useMemo(() => {
     const bands = deploymentProjectBands(rows, t('projects.deployments.allOtherProject'));
     return { axis: bands.groups.map((group) => ({ key: group.key, title: group.title, section: SERVICES_ONE_SHEET })),
@@ -190,7 +196,7 @@ export function ServicesDatabasesView(
     const row = key === null ? undefined : rows.find((candidate) => candidate.key === String(key));
     if (!row) return;
     router.push(deploymentEnvironmentRoute({ serverId, projectSourceId: row.projectSourceId,
-      environmentId: row.environmentId, database: row.service }));
+      environmentId: row.environmentId, ...(row.opensDatabase ? { database: row.service } : {}) }));
   }, [router, rows, serverId]);
   const model = useHappierCollection<DatabaseRow>({ items: rows, keyOf: keyOfDatabase, groups, openKey: null, onOpenChange: open });
   const anatomy = React.useMemo<CollectionAnatomy<DatabaseRow>>(() => {
@@ -235,7 +241,7 @@ export function ServicesDatabasesView(
   const countParts = React.useMemo(() => read.snapshot.value ? [
     rows.length > 0 ? t('projects.deployments.services.countDatabases', { count: rows.length }) : null,
     uncovered > 0 ? { text: t('projects.deployments.notBackedUpCount', { count: uncovered }), tone: 'warning' as const } : null,
-  ] : null, [read.snapshot.value, rows.length, uncovered]);
+  ] : read.snapshot.status === 'unavailable' ? [] : null, [read.snapshot.status, read.snapshot.value, rows.length, uncovered]);
   useReportViewCount('databases', countParts, props.onCount, uncovered);
   if (!read.snapshot.value) {
     return read.snapshot.status === 'unavailable' ? (
@@ -263,7 +269,11 @@ export function ServicesDatabasesView(
         layout="page"
         scene="shipped"
         title={t('projects.deployments.services.noDatabases')}
-        subtitle={t('projects.deployments.services.noDatabasesBody')}
+        subtitle={t('projects.deployments.services.noDatabasesBody', { apps: t('projects.deployments.services.apps'),
+          add: t('projects.deployments.dataAdd') })}
+        // Without an app: the form that saves an Environment and deploys nothing; its Data then adds the database.
+        primaryAction={props.canDeploy ? { label: t('projects.deployments.newEnvironment'), testID: 'services.databases.empty.newEnvironment',
+          onPress: () => router.push(buildDeploymentNewDefinitionHref({ serverId, kind: 'compose' })) } : undefined}
       />
     );
   }
@@ -368,7 +378,7 @@ export function ServicesDomainsView(
     attached: isDeploymentDomainAttachedV1(item.domain, item.environment) })), [domainItems]);
   // The page head's count line (lab svcDom): how many addresses, then the ones that need the person, by their need.
   const countParts = React.useMemo(() => {
-    if (!read.snapshot.value) return null;
+    if (!read.snapshot.value) return read.snapshot.status === 'unavailable' ? [] : null;
     const needs = items.map(item => deploymentDomainNeedKind(item, item.attached));
     const waiting = needs.filter((need) => need === 'waitingForDns').length;
     const unreachable = needs.filter((need) => need === 'notReachable').length;
@@ -378,7 +388,7 @@ export function ServicesDomainsView(
       waiting > 0 ? { text: t('projects.deployments.editors.domainsWaitingForDns', { count: waiting }), tone: 'warning' as const } : null,
       unreachable > 0 ? { text: t('projects.deployments.editors.domainsNotReachable', { count: unreachable }), tone: 'danger' as const } : null,
     ];
-  }, [items, read.snapshot.value]);
+  }, [items, read.snapshot.status, read.snapshot.value]);
   // The Domains tab's needs-you count: the addresses its count line says need the person.
   const domainsNeedYou = React.useMemo(() => items.filter((item) => {
     const need = deploymentDomainNeedKind(item, item.attached);

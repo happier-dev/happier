@@ -78,6 +78,19 @@ describe('Files comparison (one owner for what Files shows)', () => {
                 .toEqual(new Set(['workingTree', 'session', 'turnCheckpoint', 'branch', 'commit', 'pullRequest']));
         }
     });
+    it('keeps the live pending changes beside the saved ones on screen, each under its own name and count', () => {
+        const current = { kind: 'workingTree', comparisonId: 'saved-pending' } as const;
+        const pending = listFilesComparisonScopeOptions(NONE, null, current, { pendingFileCount: 9, currentFileCount: 4 })
+            .filter(option => option.sourceKind === 'workingTree');
+        expect(pending).toMatchObject([
+            { comparison: { kind: 'workingTree' }, fileCount: 9, group: 'explainAndCommit' },
+            { comparison: current, fileCount: 4, group: 'explainAndCommit' },
+        ]);
+        expect(pending[0]?.comparison).not.toHaveProperty('comparisonId');
+        expect(pending[1]?.label).not.toBe(pending[0]?.label);
+        // Unknown until the saved files are read; the live count is not theirs.
+        expect(listFilesComparisonScopeOptions(NONE, null, current, { pendingFileCount: 9 })[1]?.fileCount).toBeNull();
+    });
     it('explains each scope consequence, with observed counts instead of guessing unavailable totals', () => {
         const options = listFilesComparisonScopeOptions(ALL, 'turn-7', null, {
             pendingFileCount: 9, sessionFileCount: 6, latestTurnFileCount: 2,

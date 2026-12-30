@@ -10,7 +10,7 @@ import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 import { writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx, settleAccountPrivateFileUploadsInTx,
-    discardAccountPrivateFileCandidate, deleteAccountPrivateFileUpload, deleteAccountPrivateFileUploads,
+    discardAccountPrivateFileCandidate, deleteAccountPrivateFileUploads,
     discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
@@ -32,6 +32,30 @@ const binaryPath = (blobId: string) => ['storage', 'discussion-attachment', blob
 export const discussionAttachmentCandidateStorageKey = (blobId: string, uploadId: string) =>
     normalizePrivateFileKey(`discussions/${blobId}/${uploadId}`);
 export const discussionAttachmentRejectedUploadReuseKey = (blobId: string) => `${discussionAttachmentRejectedUploadPrefix}${blobId}`;
+
+/** Keep exact private object locators under the storage owner before removing live references. */
+export async function retainDiscussionAttachmentUploadsInTx(
+    tx: Tx,
+    accountId: string,
+    attachments: readonly Pick<DiscussionAttachmentRow, 'blobId' | 'storageKey'>[],
+) {
+    const uploads = attachments.map(({ blobId, storageKey }) => ({
+        id: randomUUID(), accountId, path: storageKey, reuseKey: discussionAttachmentRejectedUploadReuseKey(blobId),
+    }));
+    // Prisma also supplies createdAt and updatedAt for each row.
+    for (const data of portableQueryChunks({ values: uploads, bindingsPerValue: 6 })) {
+        await tx.uploadedFile.createMany({ data: [...data] });
+    }
+    return uploads;
+}
+
+export async function deleteRetainedDiscussionAttachmentUploads(uploads: Parameters<typeof deleteAccountPrivateFileUploads>[0]): Promise<void> {
+    try {
+        await deleteAccountPrivateFileUploads(uploads);
+    } catch {
+        log({ module: 'api', level: 'warn' }, 'Discussion private file cleanup failed; the file is kept for a later attempt');
+    }
+}
 
 export async function openDiscussionAttachmentBytes(row: Pick<DiscussionAttachmentRow, 'blobId' | 'storageKey' | 'encryptionMode'>): Promise<Uint8Array> {
     return openPrivateBinaryContent(binaryPath(row.blobId), row);
@@ -65,6 +89,7 @@ export async function discardDiscussionAttachmentCandidate(prepared: Pick<Prepar
     // Only the exact committed locator protects bytes; a shared blob id does not.
     if (await db.discussionAttachment.findFirst({ where: { storageKey: prepared.row.storageKey }, select: { blobId: true } })) return;
     await discardAccountPrivateFileCandidate({ accountId: prepared.accountId, path: prepared.row.storageKey,
+        writingReuseKey: `${discussionAttachmentWritingUploadPrefix}${prepared.row.blobId}`,
         rejectedReuseKey: discussionAttachmentRejectedUploadReuseKey(prepared.row.blobId) });
 }
 
@@ -73,7 +98,7 @@ export async function cleanupRejectedDiscussionAttachmentUploads(accountId: stri
         where: { accountId, reuseKey: { startsWith: discussionAttachmentRejectedUploadPrefix } },
         select: { id: true, path: true, reuseKey: true },
     });
-    await deleteAccountPrivateFileUploads(candidates.map(candidate => ({
+    await deleteRetainedDiscussionAttachmentUploads(candidates.map(candidate => ({
         id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey,
     })));
 }
@@ -160,7 +185,7 @@ export async function bindDiscussionAttachmentsInTx(tx: Tx, messageId: string, p
 
 type Reader = DiscussionAttachmentReadInputV1 & Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
 async function captureAttachmentInTx(tx: Tx, input: Reader) {
-    const read = await readDiscussionMessageWithContextInTx(tx, { ...input, recipientEnvelopeUse: 'ordinary_read' });
+    const read = await readDiscussionMessageWithContextInTx(tx, input);
     if (!read.ok) return read;
     const { message, context } = read.value;
     if (!message || input.throughSeq !== undefined && message.seq > input.throughSeq) return discussionFailure('discussion_not_found');
@@ -202,26 +227,22 @@ export async function removeDiscussionAttachment(input: DiscussionAttachmentRead
         if (!row || !viewerMayRemoveDiscussionAttachment(actorAccountId, row.message.authorAccountId, row.message.discussion.ownerAccountId)) {
             return discussionFailure('discussion_manage_denied');
         }
-        const reuseKey = discussionAttachmentRejectedUploadReuseKey(blobId);
-        const custodySelect = { id: true, accountId: true, path: true, reuseKey: true } as const;
-        let custody: { id: string; accountId: string; path: string; reuseKey: string | null } | null;
+        const accountId = row.message.discussion.ownerAccountId;
+        let custody: Parameters<typeof deleteAccountPrivateFileUploads>[0];
         if (row.removedByAccountId === null) {
-            const accountId = row.message.discussion.ownerAccountId;
-            custody = await tx.uploadedFile.create({ data: { accountId, path: row.storageKey, reuseKey }, select: custodySelect });
+            custody = await retainDiscussionAttachmentUploadsInTx(tx, accountId, [{ blobId, storageKey: row.storageKey }]);
             await tx.discussionAttachment.update({ where: { blobId },
                 data: { removedByAccountId: actorAccountId, storedSizeBytes: 0 } });
             await markDiscussionReadersChangedInTx({ tx, discussionId, messageSeq: row.message.seq });
         } else {
-            custody = await tx.uploadedFile.findFirst({ where: { path: row.storageKey, reuseKey }, select: custodySelect });
+            custody = await tx.uploadedFile.findMany({
+                where: { accountId, path: row.storageKey, reuseKey: discussionAttachmentRejectedUploadReuseKey(blobId) },
+                select: { id: true, accountId: true, path: true, reuseKey: true },
+            });
         }
         return discussionSuccess({ removed: { blobId, removedByAccountId: row.removedByAccountId ?? actorAccountId }, custody });
     }, { prepare: () => prepareDiscussionMutationAccounts(input) });
     if (!result.ok) return result;
-    try {
-        if (result.value.custody) await deleteAccountPrivateFileUpload(result.value.custody);
-    } catch {
-        // The committed tombstone blocks reads. The existing custody row keeps the exact private locator for retry.
-        log({ module: 'api', level: 'warn' }, 'Discussion attachment removal committed but private file cleanup failed');
-    }
+    await deleteRetainedDiscussionAttachmentUploads(result.value.custody);
     return discussionSuccess(result.value.removed);
 }

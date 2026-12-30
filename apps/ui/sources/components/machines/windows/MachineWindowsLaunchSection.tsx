@@ -12,7 +12,7 @@ import {
     readMachineWindowsRemoteSessionLaunchMode,
     resolveEffectiveWindowsRemoteSessionLaunchMode,
 } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
-import { WINDOWS_REMOTE_SESSION_LAUNCH_MODE_OPTIONS } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchModeOptions';
+import { listAvailableWindowsRemoteSessionLaunchModes, WINDOWS_REMOTE_SESSION_LAUNCH_MODE_OPTIONS } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchModeOptions';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { sync } from '@/sync/sync';
@@ -43,6 +43,7 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
         machineMetadata: metadata,
         settings: { sessionWindowsRemoteSessionLaunchMode: windowsRemoteSessionLaunchModeDefault },
     }).mode;
+    const availableModes = listAvailableWindowsRemoteSessionLaunchModes({ windowsTerminalAvailable });
 
     const updateMachineWindowsRemoteSessionLaunchMode = React.useCallback(async (mode: 'hidden' | 'windows_terminal' | 'console' | null) => {
         if (!machine.metadata || machine.metadata.platform !== 'win32') return;
@@ -50,6 +51,8 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
         try {
             const execution = await stopExecution.execute('machines.metadata.update', {
                 serverId: machineServerId, machineId, expectedVersion: machine.metadataVersion,
+                expectedFields: { windowsRemoteSession: { launchMode: machine.metadata.windowsRemoteSessionLaunchMode ?? null,
+                    legacyConsole: machine.metadata.windowsRemoteSessionConsole ?? null } },
                 patch: { windowsRemoteSessionLaunchMode: mode },
             });
             if (!execution.ok) throw new Error(resolveActionExecutionErrorMessage(execution, t('machine.windows.remoteSessionConsoleUpdateFailed')));
@@ -69,8 +72,13 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
             await updateMachineWindowsRemoteSessionLaunchMode(null);
             return;
         }
-        await updateMachineWindowsRemoteSessionLaunchMode(effectiveWindowsRemoteSessionLaunchMode ?? windowsRemoteSessionLaunchModeDefault);
-    }, [effectiveWindowsRemoteSessionLaunchMode, updateMachineWindowsRemoteSessionLaunchMode, windowsRemoteSessionLaunchModeDefault]);
+        const initialMode = effectiveWindowsRemoteSessionLaunchMode ?? windowsRemoteSessionLaunchModeDefault;
+        if (!availableModes.includes(initialMode)) {
+            setOpenWindowsRemoteSessionLaunchModeMenu(true);
+            return;
+        }
+        await updateMachineWindowsRemoteSessionLaunchMode(initialMode);
+    }, [availableModes, effectiveWindowsRemoteSessionLaunchMode, updateMachineWindowsRemoteSessionLaunchMode, windowsRemoteSessionLaunchModeDefault]);
 
     if (!isWindowsMachine || !canManageMachine(machine)) return null;
     return (
@@ -93,23 +101,25 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
                 disabled={isUpdatingWindowsConsoleMode}
                 onPress={() => setWindowsRemoteSessionLaunchModeOverrideEnabled(!windowsRemoteSessionLaunchModeOverrideEnabled)}
             />
-            {windowsRemoteSessionLaunchModeOverrideEnabled ? (
+            {windowsRemoteSessionLaunchModeOverrideEnabled || openWindowsRemoteSessionLaunchModeMenu ? (
                 <DropdownMenu
                     open={openWindowsRemoteSessionLaunchModeMenu}
                     onOpenChange={setOpenWindowsRemoteSessionLaunchModeMenu}
-                    items={WINDOWS_REMOTE_SESSION_LAUNCH_MODE_OPTIONS.map((option) => ({
-                        id: option.value,
-                        title: t(option.labelKey),
-                        subtitle: option.value === 'windows_terminal' && !windowsTerminalAvailable
-                            ? `${t(option.subtitleKey)} ${t('machine.windows.windowsTerminalUnavailableSuffix')}`
-                            : t(option.subtitleKey),
-                        disabled: option.value === 'windows_terminal' && !windowsTerminalAvailable,
-                    }))}
-                    selectedId={machineWindowsRemoteSessionLaunchMode ?? effectiveWindowsRemoteSessionLaunchMode ?? windowsRemoteSessionLaunchModeDefault}
+                    items={WINDOWS_REMOTE_SESSION_LAUNCH_MODE_OPTIONS.map((option) => {
+                        const disabled = !availableModes.includes(option.value);
+                        return {
+                            id: option.value,
+                            title: t(option.labelKey),
+                            subtitle: disabled
+                                ? `${t(option.subtitleKey)} ${t('machine.windows.windowsTerminalUnavailableSuffix')}`
+                                : t(option.subtitleKey),
+                            disabled,
+                        };
+                    })}
+                    selectedId={machineWindowsRemoteSessionLaunchMode ?? null}
                     onSelect={(id) => {
-                        if (id === 'hidden' || id === 'windows_terminal' || id === 'console') {
-                            void updateMachineWindowsRemoteSessionLaunchMode(id);
-                        }
+                        const mode = availableModes.find(value => value === id);
+                        if (mode) void updateMachineWindowsRemoteSessionLaunchMode(mode);
                     }}
                     itemTrigger={{
                         title: t('machine.windows.remoteSessionModeTitle'),

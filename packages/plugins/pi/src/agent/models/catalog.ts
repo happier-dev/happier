@@ -2,9 +2,10 @@ import type {
   AgentSessionModel,
   AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { formatReasoningEffortTierLabel } from '@happier-dev/plugin-sdk/providers';
 
 import { PI_PROVIDER_ID } from '../providerBinding.js';
-import { normalizePiThinkingLevel } from '../../protocol/thinking.js';
+import { normalizePiThinkingLevel, PI_THINKING_LEVELS } from '../../protocol/thinking.js';
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -16,9 +17,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
-function normalizeThinkingEffort(value: unknown) {
-  return readString(value)?.toLowerCase() === 'max' ? 'xhigh' : normalizePiThinkingLevel(value);
-}
+const thinkingOptions = PI_THINKING_LEVELS.map(value => ({ value, name: formatReasoningEffortTierLabel(value) }));
 
 export function qualifyPiModelId(providerRaw: unknown, modelIdRaw: unknown, providerModelId?: string): string | null {
   const provider = readString(providerRaw);
@@ -62,15 +61,8 @@ export function createPiModelCatalogEntry(params: Readonly<{
         id: 'reasoning_effort',
         name: 'Thinking',
         type: 'select',
-        currentValue: normalizeThinkingEffort(params.thinkingEffort),
-        options: [
-          { value: 'off', name: 'Off' },
-          { value: 'minimal', name: 'Minimal' },
-          { value: 'low', name: 'Low' },
-          { value: 'medium', name: 'Medium' },
-          { value: 'high', name: 'High' },
-          { value: 'xhigh', name: 'Max' },
-        ],
+        currentValue: normalizePiThinkingLevel(params.thinkingEffort),
+        options: thinkingOptions,
       }],
     } : {}),
   };
@@ -87,7 +79,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
   const state = readRecord(params.state);
   const current = readRecord(state?.model);
   const currentModelId = qualifyPiModelId(current?.provider, current?.id, params.providerModelId);
-  const thinkingEffort = normalizeThinkingEffort(state?.thinkingLevel);
+  const thinkingEffort = normalizePiThinkingLevel(state?.thinkingLevel);
   const previousModels = params.previous?.models;
   let models = params.previous?.observedAt === 0 ? null : previousModels ?? null;
   if (params.availableModels !== undefined) {
@@ -150,7 +142,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
   const observedAt = params.observedAt ?? params.previous?.observedAt ?? (currentModelId ? 0 : undefined);
   const effort = params.providerConnectionId && currentModelId && currentModelId === params.providerModelId
     ? { modelId: currentModelId, providerConnectionId: params.providerConnectionId,
-      value: normalizePiThinkingLevel(state?.thinkingLevel) }
+      value: thinkingEffort }
     : undefined;
   const previousEffort = params.previous?.currentReasoningEffort;
   if (params.previous && params.previous.models === models

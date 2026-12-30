@@ -14,7 +14,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true, confirmResult: true,
 }).module);
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { MachinePageHeader } = await import('./MachinePageHeader');
 const { MachinePagePresenceProvider } = await import('./machinePagePresence');
@@ -30,7 +30,10 @@ function HeaderWithWorkingCounts(props: React.ComponentProps<typeof MachinePageH
 const { MachineDetailsSection } = await import('../details/MachineDetailsSection');
 const { MachineWindowsLaunchSection } = await import('../windows/MachineWindowsLaunchSection');
 
-afterEach(() => standardCleanup());
+afterEach(() => {
+    standardCleanup();
+    Modal.hideAll();
+});
 
 it.each([
     { refusal: 'revoked', reasonKey: 'machineDetailPage.startUnavailable.removed' },
@@ -145,7 +148,7 @@ it('keeps unobserved presence unknown, then follows offline and ready activity a
     }
 });
 
-it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Machine administration controls only with Manage: %s', async role => {
+it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Manage controls by role and reserves Remove for the owner: %s', async role => {
     const allowed = role === 'manage' || role === 'owner';
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://machine-access.test',
         accountId: role === 'owner' ? 'owner' : 'viewer', currentAccount: true }], route: () => undefined });
@@ -172,7 +175,7 @@ it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Machine administr
         const menu = screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'machine-detail-menu');
         const ids = menu?.props.items.map((item: { id: string }) => item.id) ?? [];
         for (const id of ['rename', 'environment-apply', 'replace']) expect.soft(ids.includes(id), id).toBe(allowed);
-        expect.soft(screen.findAllByTestId('machine-detail-remove').length > 0).toBe(allowed);
+        expect.soft(screen.findAllByTestId('machine-detail-remove').length > 0).toBe(role === 'owner');
         expect.soft(screen.findAllByType(ItemGroup).some(group => group.props.title === t('machine.windows.title'))).toBe(allowed);
         // Late replacement and access publications update the retained header; no remount or presence change is needed.
         await screen.update(content({ ...machine, replacedByMachineId: 'candidate' }));
@@ -188,23 +191,54 @@ it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Machine administr
     }
 });
 
-it('projects only the changed presence row in an open 400-Machine replacement picker', async () => {
-    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://replacement-count.test',
-        accountId: 'owner', currentAccount: true }],
-        route: request => request.path === '/v1/machines/read-batch'
-            ? createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({
-                id, accountId: 'owner', machine: createMachineFixture({ id }),
-            })) : undefined });
+it('offers replacement only with an owned candidate and omits shared candidates from the picker', async () => {
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://replacement-custody.test',
+        accountId: 'owner', currentAccount: true }], route: () => undefined });
     const serverId = homes.homes.a!.id;
     const store = getStorage();
     const previous = store.getState();
-    const rows = Array.from({ length: 400 }, (_, index) => createMachineFixture({
-        id: `picker-${index}`, active: true, activeAt: Date.now(), presenceProtocolVersion: 1, isShared: false,
+    const machine = createHydratedPlainMachineFixture({ id: 'old', accountId: 'owner', machine: { isShared: false } });
+    const shared = createMachineFixture({ id: 'shared-candidate', isShared: true });
+    const owned = createHydratedPlainMachineFixture({ id: 'owned-candidate', accountId: 'owner', machine: { isShared: false } });
+    store.getState().applyMachines([machine, shared], true, { sourceServerId: serverId });
+    const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
+        machineName: 'Old', machineSentenceName: 'Old', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
+    const screen = await renderScreen(<ModalProvider>
+        <HeaderWithWorkingCounts target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+    </ModalProvider>);
+    try {
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
+        expect.soft(menu().props.items.some((item: { id: string }) => item.id === 'replace')).toBe(false);
+        await act(async () => store.getState().applyMachines([machine, shared, owned], true, { sourceServerId: serverId }));
+        await act(async () => menu().props.onSelect('replace'));
+        expect(screen.findByTestId('machine-replacement-picker-candidate:owned-candidate')).not.toBeNull();
+        expect(Boolean(screen.findByTestId('machine-replacement-picker-candidate:shared-candidate'))).toBe(false);
+    } finally {
+        await screen.unmount();
+        await homes.dispose();
+        store.setState(previous);
+    }
+});
+
+it('projects only the changed presence row in an open 400-Machine replacement picker', async () => {
+    const activeAt = Date.now();
+    const rows = new Map(Array.from({ length: 400 }, (_, index) => {
+        const id = `picker-${index}`;
+        const machine = createMachineFixture({ id, active: true, activeAt, presenceProtocolVersion: 1, isShared: false });
+        return [id, createPlainMachineRowFixture({ id, accountId: 'owner', machine })] as const;
     }));
-    rows[0] = createHydratedPlainMachineFixture({ id: 'picker-0', accountId: 'owner',
-        machine: { active: true, activeAt: Date.now(), isShared: false } });
-    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, rows);
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://replacement-count.test',
+        accountId: 'owner', currentAccount: true }],
+        route: request => request.path === '/v1/machines' ? Response.json([...rows.values()])
+            : request.path === '/v1/machines/read-batch'
+                ? createMachineReadBatchResponseFixture(request.body, id => rows.get(id) ?? null)
+                : undefined });
+    const serverId = homes.homes.a!.id;
+    const store = getStorage();
+    const previous = store.getState();
+    // Both bootstrap and exact reads see the same Home inventory before measuring a single presence arrival.
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshMachinesThrottled();
     const machine = store.getState().machineRecordsByServerId[serverId]!['picker-0']!;
     const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
         machineName: 'Source', machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
@@ -217,20 +251,53 @@ it('projects only the changed presence row in an open 400-Machine replacement pi
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
         await act(async () => menu.props.onSelect('replace'));
         const picker = await import('@/components/machines/MachineReplacementPickerModal');
-        const opened = () => screen.findAllByType(picker.MachineReplacementPickerModal)[0];
-        await vi.waitFor(() => expect(opened()).toBeDefined());
-        const read = (): readonly import('@/components/machines/MachineReplacementPickerModal').MachineReplacementPickerCandidate[] => opened()!.props.candidates;
+        const opened = () => screen.findAllByType(picker.MachineReplacementPickerModal);
+        await vi.waitFor(() => expect(opened()).toHaveLength(1));
+        const read = (): readonly import('@/components/machines/MachineReplacementPickerModal').MachineReplacementPickerCandidate[] => opened()[0]!.props.candidates;
         const before = read();
         expect(before).toHaveLength(399);
+        expect(before.find(row => row.id === 'picker-399')).toMatchObject({ online: true });
         resolve.mockClear();
         await act(async () => store.getState().applyMachineActivityUpdates([
-            { id: 'picker-399', active: false, activeAt: Date.now() + 1 },
+            { id: 'picker-399', active: false, activeAt },
         ], { sourceServerId: serverId }));
         const after = read();
         expect({ visits: resolve.mock.calls.filter(([, row]) => row?.id.startsWith('picker-') && row.id !== machine.id).length,
             changes: after.filter((row, index) => row !== before[index]).length }).toEqual({ visits: 1, changes: 1 });
         expect(after.find(row => row.id === 'picker-399')).toMatchObject({ online: false });
     } finally { resolve.mockRestore(); await screen.unmount(); await homes.dispose(); store.setState(previous); }
+});
+
+it('asks the person to connect the computer again when Undo is refused after an encryption change', async () => {
+    const machineId = 'replaced-source';
+    const path = `/v1/machines/${machineId}/replacement`;
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://replacement-undo.test', accountId: 'owner', currentAccount: true }],
+        route: request => request.path === path && request.method === 'DELETE'
+            ? Response.json({ error: 'machine_storage_mode_mismatch' }, { status: 409 }) : undefined,
+    });
+    const serverId = homes.homes.a!.id;
+    const store = getStorage();
+    const previous = store.getState();
+    const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'owner',
+        machine: { isShared: false, replacedByMachineId: 'replacement-target' } });
+    store.getState().applyMachines([machine], true, { sourceServerId: serverId });
+    const screen = await renderScreen(<ModalProvider>
+        <HeaderWithWorkingCounts target={{ machineId, requestedServerId: serverId, serverId, activeServerId: serverId,
+            machine, machineName: 'Source', machineSentenceName: 'Source', isServerSwitching: false,
+            isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />
+    </ModalProvider>);
+    try {
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
+        await act(async () => menu.props.onSelect('undo-replacement'));
+        await vi.waitFor(() => expect(homes.requests.find(request => request.path === path)?.method).toBe('DELETE'));
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'),
+            'You need to connect this computer again.'));
+    } finally {
+        await screen.unmount();
+        await homes.dispose();
+        store.setState(previous);
+    }
 });
 
 it.each([false, true])('replaces a Machine using its current active fact after a retained %s snapshot changes', async initialActive => {

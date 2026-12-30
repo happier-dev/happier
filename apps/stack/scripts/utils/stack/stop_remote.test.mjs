@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -79,6 +78,7 @@ for (const dependencyState of ['failed', 'locked']) test(`browser retirement ign
     'apps/stack/scripts/utils/proc/ownership.mjs',
     'apps/stack/scripts/utils/proc/proc.mjs',
     'apps/stack/scripts/utils/proc/childErrorLine.mjs',
+    'apps/stack/scripts/utils/proc/released_spawn.mjs',
     'apps/stack/scripts/utils/execution_host/foreground_child.mjs',
     'apps/stack/scripts/utils/proc/pids.mjs',
     'apps/stack/scripts/utils/proc/terminate.mjs',
@@ -126,7 +126,7 @@ writeFileSync(${JSON.stringify(publicationEntered)}, 'entered');
 await withDependencyConsumption({ installDir: ${JSON.stringify(mirror)}, env: { ...process.env,
   HAPPIER_STACK_HOME_DIR: ${JSON.stringify(dependencyEnv.HAPPIER_STACK_HOME_DIR)} }, wait: false }, () => {});
 `);
-  const healthy = { ...f.target, name: 'reachable', ssh: 'test-reachable', repoDir: mirror };
+  const healthy = { ...f.target, name: 'reachable', ssh: 'test-reachable', repoDir: mirror, cliHomeDir: join(f.baseDir, 'remote-home') };
   const offline = { ...healthy, name: 'offline', ssh: 'test-offline' };
   await writeFile(join(f.baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: [healthy, offline] }));
   const paths = resolveRemoteStackStatePaths(healthy, { stackName: f.input.stackName, runtimeMode: 'controlled' });
@@ -163,10 +163,10 @@ await withDependencyConsumption({ installDir: ${JSON.stringify(mirror)}, env: { 
   await assert.rejects(access(publicationEntered), { code: 'ENOENT' });
   const secondOwned = await browser(f.input.stackName, paths.stackEnvPath, 'browser');
   let preparation = 0;
-  const captureRemote = async (command, args) => {
+  const captureRemote = async (command, args, options) => {
     if (command !== 'ssh') { preparation++; return { ok: false, exitCode: 1, out: '', err: `dependency publication ${dependencyState}` }; }
     if (args.includes('test-offline')) return { ok: false, exitCode: 255, out: '', err: 'host offline' };
-    return runCaptureResult('/bin/bash', ['-c', args.at(-1)], { env: remoteEnv });
+    return runCaptureResult('/bin/bash', ['-c', args.at(-1)], { env: remoteEnv, input: options.input });
   };
   const stopped = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
   assert.equal(stopped.finalization.finalized, true);
@@ -176,20 +176,8 @@ await withDependencyConsumption({ installDir: ${JSON.stringify(mirror)}, env: { 
   assert.equal(stopped.browsers.warnings[0].code, 'browser_cleanup_unreachable:offline');
   assert.match(stopped.browsers.warnings[0].error, /host offline/);
   assert.equal(stopped.browsers.warnings.length, 1);
-  await rm(join(mirror, 'apps/stack/scripts/utils/proc/ownership.mjs'));
-  const incomplete = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
-  assert.equal(incomplete.finalization.finalized, true, 'an incomplete source helper must settle unavailable');
-  assert.match(incomplete.browsers.warnings.find(warning => warning.code.endsWith(':reachable')).error, /source module missing/);
-  await rm(join(mirror, 'apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs'));
-  const unavailable = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
-  assert.equal(unavailable.finalization.finalized, true, 'an unpublished native helper must remain optional');
-  assert.deepEqual(unavailable.browsers.warnings.map(warning => warning.code).sort(), [
-    'browser_cleanup_unreachable:offline', 'browser_cleanup_unreachable:reachable',
-  ]);
-  assert.match(unavailable.browsers.warnings.find(warning => warning.code.endsWith(':reachable')).error, /helper unavailable/);
-  for (const relative of ['apps/stack/scripts/utils/proc/ownership.mjs', 'apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs']) {
-    await copyFile(new URL(`../../../../../${relative}`, import.meta.url), join(mirror, relative));
-  }
+  // The host needs no copy of the checkout: the stop brings its helper along.
+  await rm(mirror, { recursive: true });
   const recoveredOwned = await browser(f.input.stackName, paths.stackEnvPath, 'browser');
   const recovered = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
   assert.equal(recovered.finalization.finalized, true);

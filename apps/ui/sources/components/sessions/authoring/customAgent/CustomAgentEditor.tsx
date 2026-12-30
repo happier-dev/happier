@@ -1,13 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Checkbox } from '@happier-dev/plugin-ui/components';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
+import { SetupPlacementDirectoryField, useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
 import { SessionAuthoringCapabilitiesField } from '@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField';
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
 import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
@@ -15,16 +13,14 @@ import { SessionAuthoringControls, useSessionAuthoringChipRenderContext, type Se
 import { findSessionAuthoringAgentTargetOption } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { CustomAgentFrame } from './CustomAgentFrame';
 import { applySetupAuthoringSelection, readSetupAuthoringSelection } from './setupAuthoringSelection';
 
 const ENGINE_FIELDS = ['agentTarget'] as const;
@@ -32,8 +28,8 @@ const PERMISSION_FIELDS = ['permissionMode', 'approvalProfileId'] as const;
 const INHERITED_ENGINE = 'inherited-engine';
 
 /**
- * A Custom agent: the composer's own chips over one Setup, framed where they are asked for. Each choice applies as it
- * is made; "Save as a preset" also keeps it for elsewhere, and then its host uses that preset.
+ * A Custom agent over one Setup: the composer's own chips in the shared Custom agent frame. The host takes the Setup
+ * with "Use here", or the preset it was saved as.
  */
 export function CustomAgentEditor(props: Readonly<{
     initialSetup: SessionSetupBodyV1;
@@ -43,29 +39,28 @@ export function CustomAgentEditor(props: Readonly<{
     inheritedEngine: Readonly<{ label: string; icon?: React.ReactNode }>;
     /** What an unset place follows; omitted where the host fixes the place (a Subagent runs beside its parent). */
     inheritedPlacementLabel?: string;
+    folderHint?: string;
     /** The row's Role may not change files, so only Agents that can be kept from it are offered. */
     requireWorkspaceWriteDenial?: boolean;
     scope: ServerAccountScope | null;
-    onChange: (choice: Readonly<{ kind: 'custom'; setup: SessionSetupBodyV1 }>) => void;
+    /** "Use here", after a choice was made; without one the host keeps what it had. */
+    onUse: (choice: Readonly<{ kind: 'custom'; setup: SessionSetupBodyV1 }>) => void;
     /** Saves the preset and uses it, also when this editor is gone by then. `false` when refused; the host says why. */
     onSavePreset: (preset: AiLaunchProfile) => Promise<boolean>;
-    /** Closes the editor; the choices already apply. */
-    onDone: () => void;
+    /** Closes the editor: used, saved or canceled. */
+    onClose: () => void;
     testID: string;
 }>) {
     const { scope, testID } = props;
-    const [setup, setSetup] = React.useState(props.initialSetup);
+    const [openedWith] = React.useState(props.initialSetup);
+    const [setup, setSetup] = React.useState(openedWith);
     // One pick may change several fields in turn, each on top of the last.
     const latestSetup = React.useRef(setup);
     const changeSetup = useEventCallback((change: (current: SessionSetupBodyV1) => SessionSetupBodyV1) => {
         latestSetup.current = change(latestSetup.current);
         setSetup(latestSetup.current);
-        props.onChange({ kind: 'custom', setup: latestSetup.current });
     });
-    const [keep, setKeep] = React.useState(false);
-    const [name, setName] = React.useState('');
-    const [saving, setSaving] = React.useState(false);
-    const [refused, setRefused] = React.useState(false);
+    const changePlacement = (placement: Placement) => changeSetup(current => ({ ...current, placement }));
 
     const serverId = scope?.serverId ?? null;
     const fixed = typeof setup.placement === 'object' && setup.placement !== null && 'fixed' in setup.placement ? setup.placement.fixed : null;
@@ -94,26 +89,20 @@ export function CustomAgentEditor(props: Readonly<{
         valueLabel: inheritedLabel,
     }], [changeFields, inheritedIcon, inheritedLabel, inheritsEngine]);
 
-    const trimmed = name.trim();
-    const saveAsPreset = async () => {
-        setSaving(true);
-        try {
-            const saved = await props.onSavePreset({ ...createEmptyCustomProfile(), ...setup, name: trimmed });
-            setRefused(!saved);
-            if (saved) props.onDone();
-        } finally {
-            setSaving(false);
-        }
+    const savePreset = async (name: string) => {
+        const saved = await props.onSavePreset({ ...createEmptyCustomProfile(), ...latestSetup.current, name });
+        if (saved) props.onClose();
+        return saved;
     };
 
-    return <View testID={testID} style={styles.card}>
-        <View style={styles.heading}>
-            <Text variant="body" emphasis="semiBold">{t('crews.customAgent')}</Text>
-            <Text variant="meta" style={styles.quiet}>{props.subtitle}</Text>
-        </View>
-        <View ref={anchorRef} collapsable={false} style={styles.chips}>
+    return <CustomAgentFrame testID={testID} subtitle={props.subtitle} onSavePreset={savePreset} onCancel={props.onClose}
+        onUse={() => {
+            if (latestSetup.current !== openedWith) props.onUse({ kind: 'custom', setup: latestSetup.current });
+            props.onClose();
+        }}>
+        {saving => <><View ref={anchorRef} collapsable={false} style={styles.chips}>
             <SessionAuthoringControls presentation="chips" fields={ENGINE_FIELDS} values={values} facts={facts}
-                engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
+                canonicalReasoningEffort engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
                 disabled={saving} testIDPrefix={testID} />
             {agent && authoredAgentTargetKey && catalogEntry?.identity && catalogEntry.connectedAccounts.length > 0
                 ? <SessionAuthoringConnectedServicesField
@@ -139,25 +128,12 @@ export function CustomAgentEditor(props: Readonly<{
                 chipRenderContext={chipRenderContext} testID={`${testID}.tools`} /> : null}
             {props.inheritedPlacementLabel === undefined ? null : <PlacementChip
                 placement={setup.placement} inheritedLabel={props.inheritedPlacementLabel} serverId={serverId} disabled={saving}
-                onChange={placement => changeSetup(current => ({ ...current, placement }))} testID={`${testID}.placement`} />}
+                onChange={changePlacement} testID={`${testID}.placement`} />}
         </View>
-        <View style={styles.foot}>
-            <CorePluginUiPresentationScope>
-                <Checkbox testID={`${testID}.keep`} checked={keep} disabled={saving} label={t('crews.saveAsPreset')}
-                    {...(keep ? {} : { hint: t('crews.saveAsPresetHint') })}
-                    onChange={next => { setKeep(next); setRefused(false); }} />
-            </CorePluginUiPresentationScope>
-            {keep ? <View style={styles.name}>
-                <FieldTextInput testID={`${testID}.name`} value={name} onChangeText={setName} autoFocus editable={!saving}
-                    accessibilityLabel={t('crews.presetName')} placeholder={t('crews.presetName')} />
-            </View> : null}
-            <View style={styles.actions}>
-                {keep ? <RoundButton testID={`${testID}.use`} size="small" loading={saving} disabled={trimmed.length === 0}
-                    title={refused ? t('common.retry') : t('crews.saveAndUse')} action={saveAsPreset} />
-                    : <RoundButton testID={`${testID}.done`} size="small" display="secondary" title={t('common.done')} onPress={props.onDone} />}
-            </View>
-        </View>
-    </View>;
+        {props.inheritedPlacementLabel === undefined ? null : <SetupPlacementDirectoryField placement={setup.placement}
+            onChange={changePlacement} inputTestID={`${testID}.placement.directory`}
+            subtitle={props.folderHint} placeholder={props.folderHint === undefined ? undefined : ''} />}</>}
+    </CustomAgentFrame>;
 }
 
 type Placement = SessionSetupBodyV1['placement'];
@@ -189,17 +165,5 @@ function PlacementChip(props: Readonly<{
 }
 
 const styles = StyleSheet.create(theme => ({
-    card: {
-        borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base,
-        padding: theme.space.s12, gap: theme.space.s10,
-    },
-    heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: theme.space.s8 },
-    quiet: { color: theme.colors.text.tertiary },
     chips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, marginStart: -2 },
-    foot: {
-        flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s10,
-        paddingTop: theme.space.s12, borderTopWidth: 1, borderTopColor: theme.colors.border.subtle,
-    },
-    name: { flexGrow: 1, flexShrink: 1, flexBasis: 170, minWidth: 0 },
-    actions: { flexDirection: 'row', gap: theme.space.s6, marginStart: 'auto' },
 }));

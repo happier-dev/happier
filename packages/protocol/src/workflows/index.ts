@@ -13,6 +13,7 @@ export * from './builtins/machineUpdatesV1.js';
 export * from './triggers/triggerTargetV1.js';
 export * from './workflowWorkspaceV1.js';
 export * from './workflowV1.js';
+export * from './workflowStarterOriginV1.js';
 export * from './workflowStepLabel.js';
 export * from './workflowLeafV1.js';
 export * from './stepActionsV1.js';
@@ -39,6 +40,7 @@ export * from './workflowDiscussionRoundV1.js';
 export * from './composeWorkflowRunWorkerUpdateV1.js';
 export * from './actionsV1.js';
 export * from './workflowStartPreparationV1.js';
+export * from './workflowPrivateReuseV1.js';
 export { sameStrictJsonValue } from '../json/strictJsonValue.js';
 export * from './triggers/workflowTriggerActionsV1.js';
 export {
@@ -48,3 +50,5 @@ export {
 // Re-export the Automation owner rather than copying the real materialized-input boundary.
 export { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
 export * from './workflowMetricSeriesV1.js';
+export * from './workflowReadingV1.js';
+export { projectOwnSessionCaptureRequestV1 } from './workflowSessionCaptureRequestSourceV1.js';

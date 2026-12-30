@@ -9,14 +9,16 @@ import { CollectionAddMenu } from '@/components/ui/lists/collection/CollectionAd
 import { t } from '@/text';
 
 import { useBrowseCrews } from './useBrowseCrews';
+import { useCrewSettingsCollection } from './useCrewCollection';
 
 /**
  * Describe it to Happier: an ordinary session drafts the Crew with you. New Session picks where it runs, so this reads
  * the Agents Machines only to know whether there is one, and goes to Machine setup when there is none.
  */
 export function useDescribeCrew() {
-    const targetSelection = useAgentsAdministrationTargetSelection();
-    const { available, open } = useAgentAuthoringEntry({ targetSelection, executionTarget: null });
+    const binding = useCrewSettingsCollection()?.binding ?? null;
+    const targetSelection = useAgentsAdministrationTargetSelection(undefined, 'choices', binding?.scope ?? null);
+    const { available, open } = useAgentAuthoringEntry({ targetSelection, executionTarget: null }, binding);
     return { available, describe: React.useCallback(() => open('createCrew'), [open]) };
 }
 

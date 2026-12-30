@@ -2,7 +2,6 @@ import { z } from 'zod/mini';
 
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { AcpBackendCapabilitiesV1Schema, AcpConfiguredRuntimeV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
-import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
 import type { ResolvedConfiguredAcpBackend } from './resolveBackend';
 import type { AcpLaunchResolution } from './resolveAcpLaunch';
@@ -71,14 +70,4 @@ export function projectConfiguredAcpLaunchMaterial(
     ...(resolved.runtimeEnv ? { runtimeEnv: { ...resolved.runtimeEnv } } : {}),
     launchEnv: { ...launchEnv },
   };
-}
-
-/** Only values materialized from Saved Secret references join the redaction lease. */
-export function listConfiguredAcpLaunchSecretValues(
-  backend: Pick<ResolvedConfiguredAcpBackend, 'env'>,
-  launchEnv: Readonly<Record<string, string>>,
-): readonly string[] {
-  return Object.entries(backend.env)
-    .filter(([key, value]) => listValueRefSecretIdsV1(value).length > 0 && (launchEnv[key] ?? '').length > 0)
-    .map(([key]) => launchEnv[key]!);
 }

@@ -1,16 +1,16 @@
 import { PluginSurfaceFailureSummaryContext } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginCompanionOpenedFromContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 import { resolveQualifiedPluginPageArtifact } from '@/components/plugins/pages/pluginPages';
-import { PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
+import { hasPluginSurfaceMachineChoice, PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
 import { readCurrentPluginUiRendererProjection, resolveBundledPluginUiRendererArtifact } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useProjectContext } from '@/components/projects/useProjectContext';
+import { isPluginPageFromOwnComputer } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
-import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import type { PluginPageLaunchOpen } from '@/components/plugins/pages/pluginPageNavigation';
 import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -23,13 +23,17 @@ import { usePluginHostReadiness, useWidgetPresentation, type PassiveDocumentProp
 import type { PluginUiPresentationHost, PluginUiResourceStore, PluginUiWidgetAreaPresentation } from '@happier-dev/plugin-ui/advanced';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
+import { useMountedEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientDragSourceRegistration, resolvePluginUiClientDropTargetRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
-import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
+import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildPluginDetailRoute, buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import { usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { useExpressionMediaSourceContext } from '@/components/expressions/useExpressionMediaSources';
 import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
@@ -40,7 +44,7 @@ import { PluginLiveStreamViewer } from './PluginLiveStreamViewer';
 import { usePaneRegionPluginSurfaceOpener, usePluginSurfaceDestinationNavigationBinding } from './pluginSurfaceDestinationNavigation';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize, useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useUnistyles } from 'react-native-unistyles';
@@ -58,9 +62,10 @@ import type { PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 } from '@
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
-import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
+import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { MACHINES_ADD_ROUTE, MACHINES_COLLECTION_ROOT } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useMissingMachineRecovery } from '@/components/machines/add/useMissingMachineRecovery';
-import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
+import { pluginReadsContributedSources, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import {
@@ -130,7 +135,7 @@ import {
 import {
     readCurrentUiContextMountLifecycleActive,
     useCurrentUiContextMountLifecycleActive,
-    useCurrentUiContextMountEligibility,
+    useCurrentUiContextMountPresentation,
     useCurrentUiContextMountPublisher,
     useOptionalCurrentUiContextReader,
 } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -163,7 +168,7 @@ import {
     type PluginSurfacePresentationState,
 } from '@/sync/domains/surfaces/copy';
 import { getPreferredLanguage, t } from '@/text';
-import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine, useServerScopedMachineName } from '@/sync/store/hooks';
 import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -224,7 +229,7 @@ import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n
 import { bindMountedPluginUiActivity, type PluginSurfaceHostApiV1 } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceManagedMachineConfigurationHandler } from './pluginSurfaceManagedMachineConfiguration';
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
-import { readMountedWorkspaceFileViewerLaunch, readPluginSurfaceFileViewerHostPurpose } from './pluginSurfaceOpenableContent';
+import { readMountedOpaqueWorkspaceFileViewerLaunch, readMountedWorkspaceFileViewerLaunch, readPluginSurfaceFileViewerHostPurpose } from './pluginSurfaceOpenableContent';
 import {
     isMountedPluginPageForeign,
     readRequiredPluginSurfaceHostMethods,
@@ -243,7 +248,9 @@ import {
     resolvePluginSurfaceTarget,
     usePluginSurfaceAccountEncryptionMode,
     usePluginSurfaceEnvironment,
+    usePluginSurfaceInstallationId,
     usePluginSurfacePreferredAgent,
+    usePluginSurfaceProjectContext,
     usePluginSessionSurfaceTarget,
     type PluginSurfaceEnvironment,
     type PluginSurfaceTargetFacts,
@@ -313,10 +320,11 @@ import { derivePluginUiEphemeralSharedScopeIdentity, usePluginUiEphemeralSharedS
 import {
     pluginUiProjectionAdmissionTargetKey,
     readPluginUiProjectionTargetedAdmissionSnapshot,
+    useBrowserPluginUiProjectionWarmCache,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { createPluginUiDataClient } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
-import { createHostedWebArtifactBinary, type HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { createHostedWebArtifactBinary, isNativeDesignHomeCoverSurface, type HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import type { ScopedPluginSettingsDaemonTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -615,6 +623,7 @@ type DeclarativePluginSurfaceWithDocumentSourceProps = Readonly<{
     unavailableAction?: SurfaceStateAction;
     staticModel: Readonly<Record<string, unknown>>;
     documentSource: unknown;
+    renderInactiveDocument: () => React.ReactElement;
     /** The exact Registry container published through the public SDK context. */
     surfaceMount: SurfaceContext['mount'];
     surfaceTarget: PluginSurfaceTarget;
@@ -661,6 +670,11 @@ type DeclarativePluginSurfaceWithDocumentSourceProps = Readonly<{
     policyContext?: PluginUiPolicyEvaluationContext;
 }>;
 
+function isEmptyDeclarativeDocumentPlaceholder(model: Readonly<Record<string, unknown>>): boolean {
+    const root = readRecord(model.root);
+    return root?.kind === 'stack' && Array.isArray(root.children) && root.children.length === 0;
+}
+
 function resolveDeclarativeDocumentPluginSurfaceState(
     presentation: DeclarativeDocumentSourcePresentation,
 ): PluginSurfacePresentationState {
@@ -700,13 +714,20 @@ function DeclarativePluginSurfaceDocumentContent(
             ? {}
             : { preparedTargetedSurfaces: props.preparedTargetedSurfaces }),
     });
-    // Nothing can load while the host holds this surface's reads for a Machine it does not have. The widget frame's
-    // missing-Machine card then is the body's one state: claim it and draw it here, as every plugin body does, so the
-    // placeholder model is not drawn beside it.
+    // While reads are held, an empty packaged model cannot stand in for the
+    // document. Claim the frame's Machine notice when it has one to show.
     const hostNotice = React.useContext(PluginUiSurfaceNoticeContext);
-    const claimedMissingMachine = useClaimedHostFailureNotice(
-        document.presentation === 'inactive' && hostNotice?.replacement != null, false,
+    const inactivePlaceholder = document.presentation === 'inactive' && isEmptyDeclarativeDocumentPlaceholder(props.staticModel);
+    const claimedMachineNotice = useClaimedHostFailureNotice(
+        inactivePlaceholder || (document.presentation === 'inactive' && hostNotice?.replacement != null), false,
     );
+    if (claimedMachineNotice?.replacement) return <>{claimedMachineNotice.replacement}</>;
+    if (inactivePlaceholder) {
+        return claimedMachineNotice
+            ? <SurfaceStateCard kind="unavailable" size="line" title={claimedMachineNotice.sentence}
+                accessibilitySemantics="status" action={claimedMachineNotice.action ?? undefined} />
+            : props.renderInactiveDocument();
+    }
     const documentSurfacePresentation = resolvePluginSurfaceStatePresentation({
         state: resolveDeclarativeDocumentPluginSurfaceState(document.presentation),
         reasonCode: document.invalidDocument
@@ -717,7 +738,6 @@ function DeclarativePluginSurfaceDocumentContent(
         // LKG until a complete dynamic document is atomically adopted.
         hasRetainedContent: true,
     });
-    if (claimedMissingMachine?.replacement) return <>{claimedMissingMachine.replacement}</>;
     return (
         <DeclarativePluginSurface
             environment={props.presentationEnvironment}
@@ -754,8 +774,9 @@ function DeclarativePluginSurfaceDocumentContent(
                     manageAction: props.unavailableAction,
                 }),
             }}
+            readTablePage={document.readPage}
             documentSourceSnapshot={{ current: document.presentation === 'fresh', readIdentity: document.readIdentity,
-                readAuthorized: document.readAuthorized, digest: document.digest, refresh: document.retry }}
+                readAuthorized: document.readAuthorized, digest: document.digest, refresh: document.refresh }}
             captureIsCurrent={props.controller.isCurrent}
             renderTargetedSurface={props.renderTargetedSurface}
             reportUnsupportedNestedTargetedSurface={props.reportUnsupportedNestedTargetedSurface}
@@ -866,6 +887,7 @@ function DeclarativePluginSurfaceWithDocumentSource(
         : null,
     [latestControllerLifetime, occurrenceId, props.accountLifetime, props.pluginId]);
     if (!hostApiAdapter || !documentMountScope) {
+        if (isEmptyDeclarativeDocumentPlaceholder(props.staticModel)) return props.renderInactiveDocument();
         return (
             <DeclarativePluginSurface
                 environment={presentationEnvironment}
@@ -966,6 +988,26 @@ const LazyPluginPassiveDocumentFrame = React.lazy(() => import('./PluginPassiveD
 
 function renderPluginPassiveDocument(input: PassiveDocumentProps): React.ReactNode {
     return <React.Suspense fallback={null}><LazyPluginPassiveDocumentFrame {...input} /></React.Suspense>;
+}
+
+function PluginDependencyRecovery({ pluginId, name, reason, machine }: Readonly<{
+    pluginId: string;
+    name?: string;
+    reason: string;
+    machine: Parameters<typeof buildPluginDetailRoute>[4];
+}>) {
+    const router = useRouter();
+    return <SurfaceStateCard kind="unavailable" size="line" title={reason}
+        testID="plugin-surface-manage-plugin" action={{ label: t('settingsPlugins.managePlugin'),
+            onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId, undefined, undefined, machine, name)); } }} />;
+}
+
+/** A secret nobody chose yet: the way to that setting of the plugin. */
+function PluginSecretRecovery({ path }: Readonly<{ path: string }>) {
+    const router = useRouter();
+    return <SurfaceStateCard kind="unavailable" size="line" title={t('pluginRuntime.secretMissing')}
+        testID="plugin-surface-secret-missing" action={{ label: t('modals.openSettings'),
+            onPress: () => { router.push(path as never); } }} />;
 }
 
 function PluginReactNativeSurfaceHost(props: Readonly<{
@@ -1105,15 +1147,24 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     });
     const presented = useLayoutPresentationActive();
     const activeUi = rendererMount.isCurrent() && props.interactionEnabled && presented;
-    const activeUiRef = React.useRef(false);
+    const activeUiRef = React.useRef<AbortController | null>(null);
     React.useLayoutEffect(() => {
-        activeUiRef.current = activeUi;
+        if (!activeUi) return;
+        const activity = new AbortController();
+        activeUiRef.current = activity;
+        return () => {
+            activeUiRef.current = null;
+            activity.abort();
+        };
     }, [activeUi]);
+    const brokerServerId = canonicalIdentity.pluginId === SEO_PLUGIN_ID ? canonicalIdentity.accountLifetime?.scope.serverId : undefined;
+    const connectedAccountBrokerConfigured = usePrivateBrokerConfigured(brokerServerId ?? '', brokerServerId !== undefined);
     const surfaceSource = React.useMemo(() => createPluginSurfaceContext({
         mountId: rendererMount.identity?.instanceId,
         mount: canonicalIdentity.mount,
         target: canonicalIdentity.target,
         accountEncryptionMode: canonicalIdentity.accountEncryptionMode,
+        ...(brokerServerId ? { connectedAccountBrokerConfigured } : {}),
         accountLifetime: canonicalIdentity.accountLifetime,
         preferredAgent,
         environment,
@@ -1128,6 +1179,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         canonicalIdentity.mount,
         canonicalIdentity.target,
         canonicalIdentity.accountEncryptionMode,
+        brokerServerId,
+        connectedAccountBrokerConfigured,
         canonicalIdentity.accountLifetime,
         canonicalIdentity.translations,
         canonicalIdentity.targetedContributions,
@@ -1205,7 +1258,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             surface,
             requestSurface: props.requestSurface,
             handleRequest: bindMountedPluginUiActivity(props.hostApi.handleRequest,
-                () => activeUiRef.current && rendererMount.isCurrent()),
+                () => activeUiRef.current !== null && rendererMount.isCurrent(),
+                () => activeUiRef.current?.signal),
             installedMethods: props.hostApi.installedMethods,
             getInstalledMethods: () => props.hostApi.installedMethods,
             getAdmissionMethods: () => props.hostApi.admissionMethods,
@@ -1336,7 +1390,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             publishPageName: namesDetailsTab ? (name: string | undefined) => { pageName = name; publish(); } : undefined,
         };
     }, [namesDetailsTab, setDetailTitle, setPageTitle]);
-    const { publishBack, publishTitle } = usePluginPageBar();
+    const { publishBack, publishPlace, publishTitle } = usePluginPageBar();
     const BackControl = useNavigationBackControl();
     const columnMaxWidthPx = useLayoutMaxWidth();
     // The header's own Back answers a page-internal step before it leaves the page, so a pushed detail draws none of its own.
@@ -1356,10 +1410,11 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         renderListScope: renderPluginListScope,
         navigationBackSpendsStep,
         ...(publishBack === undefined ? {} : { publishBack }),
+        ...(publishPlace === undefined ? {} : { publishPlace }),
         ...(publishTitle === undefined ? {} : { publishTitle }),
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishBack, publishTitle, titlePublishers]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishBack, publishPlace, publishTitle, titlePublishers]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();
@@ -1450,15 +1505,26 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 ...(hostStateSize === undefined ? {} : { stateSize: hostStateSize }),
                 ...(hostQuietStateActions ? { stateActions: 'quiet' as const } : {}),
                 readMachineResourceRecovery,
-                ...(presentsActionFailureRecovery ? {
-                    renderActionFailureRecovery: failure => {
-                        const remediation = failure.remediation;
-                        if (remediation?.kind !== 'openSettings' || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
-                        const recovery = readMachineResourceRecovery();
-                        return recovery ? <SurfaceStateCard kind="unavailable" size="line" title={recovery.description}
-                            testID="plugin-surface-machine-required" action={recovery.action} /> : undefined;
-                    },
-                } : {}),
+                renderActionFailureRecovery: failure => {
+                    const remediation = failure.remediation;
+                    if (remediation?.kind !== 'openSettings') return undefined;
+                    const pluginPath = SETTINGS_ROUTES.plugins + '/';
+                    if (failure.errorCode === 'plugin_service_unavailable' && remediation.path.startsWith(pluginPath)) {
+                        const plugin = PluginIdSchema.safeParse(remediation.path.slice(pluginPath.length));
+                        const reason = failure.message ?? failure.error;
+                        if (plugin.success && reason) return <PluginDependencyRecovery pluginId={plugin.data} reason={reason}
+                            name={readOptionalString(readRecord(failure.details)?.enginePluginName)}
+                            machine={props.machineId && props.liveStreamServerId
+                                ? { machineId: props.machineId, serverId: props.liveStreamServerId } : null} />;
+                    }
+                    if (failure.errorCode === 'plugin_secret_missing' && remediation.path.startsWith(pluginPath)) {
+                        return <PluginSecretRecovery path={remediation.path} />;
+                    }
+                    if (!presentsActionFailureRecovery || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
+                    const recovery = readMachineResourceRecovery();
+                    return recovery ? <SurfaceStateCard kind="unavailable" size="line" title={recovery.description}
+                        testID="plugin-surface-machine-required" action={recovery.action} /> : undefined;
+                },
                 ...(detailsPaneBinding === null ? {} : { detailsPane: detailsPaneBinding }),
                 ...(paneHeaderBinding === null ? {} : { paneHeader: paneHeaderBinding }),
             },
@@ -1471,6 +1537,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             mediaStage,
             props.openableContentViewer,
             props.entityDragBinding,
+            props.machineId,
+            props.liveStreamServerId,
             hostStateSize,
             hostQuietStateActions,
             presentsActionFailureRecovery,
@@ -1733,7 +1801,8 @@ function readRendererBindingId(renderer: Readonly<Record<string, unknown>>): str
     return readOptionalString(renderer.contributionId) ?? null;
 }
 
-function resolveHostedWebProjectionMount(params: Readonly<{
+function resolvePluginRendererProjectionMount(params: Readonly<{
+    family: 'hostedWeb' | 'reactNativeBundle';
     pluginId: string;
     contributionId: unknown;
     entriesById: Readonly<Record<string, unknown>>;
@@ -1742,7 +1811,7 @@ function resolveHostedWebProjectionMount(params: Readonly<{
     contribution: Readonly<Record<string, unknown>> | null;
 }> | null {
     const contributionId = resolvePluginUiProjectionContributionId({
-        family: 'hostedWeb',
+        family: params.family,
         pluginId: params.pluginId,
         contributionId: params.contributionId,
         entriesById: params.entriesById,
@@ -1935,18 +2004,23 @@ function readPluginCodeSupplier(contribution: unknown): string {
     return readPluginUiContributionOrigin(contribution)?.machineId ?? '';
 }
 
-/**
- * The same page in the next web renderer its plugin declares, for a page whose native code belongs to another
- * person's computer. The web pane keeps its own artifact and frame admission.
- */
-function resolveNextWebRendererMount(props: PluginSurfaceHostProps): PluginSurfaceHostDestinationInput | null {
-    if (!props.descriptor || props.renderer.kind !== 'reactNative') return null;
+/** The next declared renderer in the same placement. The new mount owns its own admission. */
+function resolveNextRendererMount(
+    props: PluginSurfaceHostProps,
+    kind: 'hostedWeb' | 'reactNative',
+): PluginSurfaceHostDestinationInput | null {
+    if (!props.descriptor || props.renderer.kind === kind) return null;
     const { binding, pluginId } = props.descriptor;
     const chain = binding.rendererChain;
     const next = chain.slice(chain.findIndex(member => member.localId === binding.renderer.localId) + 1).find(member => {
-        const entry = resolveHostedWebProjectionMount({ pluginId, contributionId: member.localId,
-            entriesById: props.pluginUiProjection?.hostedWebById ?? {} })?.contribution;
+        const entry = resolvePluginRendererProjectionMount({
+            family: kind === 'hostedWeb' ? 'hostedWeb' : 'reactNativeBundle',
+            entriesById: (kind === 'hostedWeb' ? props.pluginUiProjection?.hostedWebById : props.pluginUiProjection?.reactNativeBundlesById) ?? {},
+            pluginId,
+            contributionId: member.localId,
+        })?.contribution;
         const decision = readRecord(readRecord(entry?.runtime)?.decision);
+        if (kind === 'reactNative') return decision?.state === 'load';
         return decision?.state === 'render' || decision?.state === 'load' || decision?.reason === 'hosted_web_frame_adapter_unknown';
     });
     if (!next) return null;
@@ -1954,7 +2028,7 @@ function resolveNextWebRendererMount(props: PluginSurfaceHostProps): PluginSurfa
         ? selectPluginUiDestinationBindingRendererV1(binding, [next.localId])
         : selectPluginUiInlineSurfaceBindingRendererV1(binding, [next.localId]);
     if (!nextBinding) return null;
-    const renderer = { kind: 'hostedWeb', contributionId: next.localId };
+    const renderer = { kind, contributionId: next.localId };
     return { descriptor: { ...props.descriptor, binding: nextBinding, renderer } as PluginSurfaceHostDescriptor, renderer };
 }
 
@@ -1970,7 +2044,7 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
     const compactComposerSlot = composerRole === 'region'
         || composerRole === 'controlCompact'
         || composerRole === 'attachmentDisplay';
-    const inlineContent = props.inlineMount?.presentation === 'content' && !insideWidgetFrame;
+    const inlineContent = (props.optionalContent || props.inlineMount?.presentation === 'content') && !insideWidgetFrame;
     const unsizedEmbeddedContent = enclosingSize === undefined
         && props.targetedMount?.request.mount.mount.presentation === 'content';
     const size = inlineContent || compactComposerSlot || unsizedEmbeddedContent ? 'line' : enclosingSize;
@@ -1978,7 +2052,7 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
     // Holds only while this supplier is mounted: once the person installs the plugin, the page opens natively again.
     const [refusedSupplier, setRefusedSupplier] = React.useState<string | null>(null);
     const refused = refusedSupplier !== null && refusedSupplier === supplier;
-    const webMount = React.useMemo(() => refused ? resolveNextWebRendererMount(props) : null,
+    const webMount = React.useMemo(() => refused && props.renderer?.kind === 'reactNative' ? resolveNextRendererMount(props, 'hostedWeb') : null,
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [refused, props.descriptor, props.renderer, props.pluginUiProjection?.hostedWebById]);
     if (nested) return null;
@@ -2038,6 +2112,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     /** The route owner's existing staged open, projected without its private authority. */
     launch?: PluginPageLaunchOpen;
     joinedArtifact?: HostedJoinedArtifact;
+    /** A quick preview in a hosted File page shares the enclosing renderer's machine chrome. */
+    machineChromeOwnedByParent?: boolean;
     /** Persisted widget egress choice, intersected with the installed renderer ceiling. */
     guestNetworkOverride?: UiSurfaceNetworkRequestV1;
     /** Resolver-stamped ephemeral instance identity; absent for legacy singleton mounts. */
@@ -2058,6 +2134,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     isHostCurrent?: () => boolean;
     policyContext?: PluginUiPolicyEvaluationContext;
     reactNativeLoaderBackend?: PluginReactNativeLoaderBackend;
+    /** Optional content in a host page can return its owner's body when it cannot render. */
+    optionalContent?: boolean | React.ReactElement;
     /** Exact host-owned inline placement; admission remains in the Surface Registry. */
     inlineMount?: Readonly<{
         role: PluginUiInlineSurfaceRoleV1;
@@ -2198,14 +2276,9 @@ function PluginSurfaceHostMount(props: Readonly<(
     const addressedSessionId = targetedMount?.physicalTarget.kind === 'session' ? targetedMount.physicalTarget.sessionId
         : composerMount?.physicalTarget.kind === 'session' ? composerMount.physicalTarget.sessionId
             : surfaceScope.declared && surfaceScope.targetKind === 'session' ? props.sessionId ?? null : null;
-    const addressedProjectRef = useProjectAccountWorkspaceRef(surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
-        && props.projectContext === undefined ? props.projectId ?? null : null, props.serverId ?? undefined);
-    const readProjectContext = useProjectContext({ serverId: props.serverId ?? addressedProjectRef?.serverId ?? '',
-        sessionId: addressedSessionId,
-        projectRef: addressedSessionId ? undefined : addressedProjectRef, activeCheckout: addressedSessionId ? undefined : addressedProjectRef });
-    const suppliedProjectContext = props.projectContext === undefined ? readProjectContext : props.projectContext;
-    const projectContext = suppliedProjectContext && (suppliedProjectContext.scope.authority?.isCurrent() ?? true)
-        && (!props.serverId || areServerProfileIdentifiersEquivalent(suppliedProjectContext.scope.serverId, props.serverId)) ? suppliedProjectContext : null;
+    const projectContext = usePluginSurfaceProjectContext({ serverId: props.serverId, sessionId: addressedSessionId,
+        projectRefId: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
+            ? props.projectId : null, projectContext: props.projectContext });
     // F7 — an app-scope projection is a UNION across every eligible online
     // machine, so the CONTRIBUTION carries the machine that produced it. Every
     // effect this mount performs — action dispatch, resource reads, artifact
@@ -2264,26 +2337,28 @@ function PluginSurfaceHostMount(props: Readonly<(
     const widgetGlance = insideWidgetFrame || widgetPresentation !== undefined;
     // Inside a page column that already pads its edge (a Details tab's body), the chip band keeps only the rest.
     const executionOriginBandInsetPx = Math.max(0, HEADER_BAND_HORIZONTAL_PADDING_PX - React.useContext(HappierColumnEdgeContext));
-    // A widget is a glance: it offers the plugin-wide Run-on choice only when it reads its own data on a
-    // Machine (Channels' conversations). One bound only by its plugin's daemon Actions or contributed sources
-    // (My tasks: Account tasks) keeps the automatic choice and leaves choosing to the plugin's page, so an
-    // Account-backed glance never says "No machine can run it".
+    // A widget is a glance: it offers the plugin-wide Run-on choice when it reads its own data on a Machine
+    // (Channels' conversations). One whose rows come from contributed sources (PRs & Issues, My tasks) offers it
+    // only when there is more than one Machine to choose, so an Account-backed glance never says "No machine can
+    // run it". One bound only by its plugin's daemon Actions leaves choosing to the plugin's page.
     // An app page draws its Machine chip in its own route controls, an inline placement's host owns its Machine
     // scope, and Details beside its own plugin's side column leaves the chip there; every other placement draws it here.
     const pageOwnsMachineChip = pluginSurfacePageOwnsMachineChip(props.descriptor,
         React.useContext(PluginCompanionOpenedFromContext) !== null, props.inlineMount?.role,
-        React.useContext(PluginSideColumnPluginContext));
-    const showsExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
+        React.useContext(PluginSideColumnPluginContext)) || props.machineChromeOwnedByParent === true;
+    const glanceNeedsMachineChoice = widgetGlance && machineDemand !== 'data';
+    const mayShowExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
         && !pageOwnsMachineChip
-        && (!widgetGlance || machineDemand === 'data');
-    const widgetOwnsMachineConnection = insideWidgetFrame && (machineDemand !== 'data' || showsExecutionOriginSelector);
+        && (!glanceNeedsMachineChoice || pluginReadsContributedSources(props.pluginUiProjection, mountedPluginId));
+    const widgetOwnsMachineConnection = insideWidgetFrame && (machineDemand !== 'data' || mayShowExecutionOriginSelector);
     // An input picker opened from an Action form runs on its plugin's Run-on Machine too: when that Machine
     // cannot answer, it offers the same Machine choice as the plugin's pages.
     const ephemeralMachineChoice = ephemeralBinding !== null;
     const pluginExecution = usePluginSurfaceExecutionOrigin({
         pluginId: mountedPluginId, projection: props.pluginUiProjection, entry: descriptor,
         enabled: needsMachineExecution || ephemeralMachineChoice,
-        includeMachineCandidates: showsExecutionOriginSelector || ephemeralMachineChoice,
+        workspaceFileTarget: (props.binding?.openableWorkspaceFile ?? props.binding?.openableContent?.workspaceFile)?.target,
+        includeMachineCandidates: mayShowExecutionOriginSelector || ephemeralMachineChoice,
         contextualTarget: props.contextualExecutionTarget,
         surfaceTarget: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
             ? projectContext?.target : undefined,
@@ -2344,7 +2419,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         enabled: needsMachineExecution,
     });
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
-    const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
+    const refusingMachineShared = useServerScopedMachine(serverId,
+        executionSelectionState?.kind === 'unavailable' && executionSelectionState.storedTarget
+            ? executionSelectionState.storedTarget.machineId : refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
         machine => machine?.isShared === true);
     const installationTarget = executionOrigin ? getPluginMachineExecutionRouting(executionOrigin)
         : (needsMachineExecution ? pluginExecution.selection.storedTarget ?? pluginExecution.selection.projectionTarget : null)
@@ -2388,21 +2465,34 @@ function PluginSurfaceHostMount(props: Readonly<(
     const accountLifetime: ActiveServerAccountScopeLifetime | null = addressed ? addressed.accountLifetime : serverId
         ? routedAccountBindings.values().next().value ?? null
         : activeAccountLifetime;
-    // Machines that are all off come back by themselves: Retry, never another Machine to add.
+    // Machines that are all off come back by themselves and Retry starts none: their page starts a stopped one, or adds one.
     const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
+    // With every computer off there is nothing to choose either, and the glance already says so.
+    const fileViewerHostPurpose = readPluginSurfaceFileViewerHostPurpose(props.binding);
+    const mountedFileViewer = fileViewerHostPurpose !== undefined;
+    const machineChipFit = React.useContext(PluginMachineExecutionChipFitContext);
+    const fileMenuOwnsMachineChoice = mountedFileViewer && machineChipFit !== undefined && 'canvas' in machineChipFit && machineChipFit.fileMenu === true;
+    const showsExecutionOriginSelector = mayShowExecutionOriginSelector
+        && (!mountedFileViewer || (fileMenuOwnsMachineChoice && hasPluginSurfaceMachineChoice(pluginExecution.selection.candidates)))
+        && (!glanceNeedsMachineChoice || (pluginExecution.selection.candidates.length > 1 && !everyMachineOff));
+    const openMachines = React.useMemo(() => ({
+        label: t('connectedServicesSettings.emptyAction'),
+        onPress: () => { router.push(MACHINES_COLLECTION_ROOT); },
+    }), [router]);
     const missingMachine = useMissingMachineRecovery({
         serverId: accountLifetime?.scope.serverId ?? null,
         missing: needsMachineExecution && homeMachineAvailability.kind === 'empty',
     });
     const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
         && (pluginExecution.unverified || selectionOffline) ? {
-        retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
+        primary: everyMachineOff ? openMachines
+            : { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
         // With every computer off, or no other one, there is nothing to choose.
         ...(openMachinePicker && !everyMachineOff ? { chooseMachine: {
             label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
         } } : {}),
         ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.title ?? homeMachineOutage.sentence } : {}),
-    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
+    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, needsMachineExecution, openMachinePicker, openMachines, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const daemonInteraction = usePluginSurfaceDaemonInteraction({
         machineId,
         serverId,
@@ -2530,8 +2620,12 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Publish each positive loading prerequisite used by the controller's
     // existing Machine gate. Account reads and surface activity remain
     // independent of these Machine facts.
+    // A retained surface can receive its next launch before it is presented again.
+    // Its exact, reachable supplier is waiting on presentation to resume selection.
     const machinePrerequisitesPending = isPluginSurfaceMachineConnectionPending({
-        needsMachineExecution, executionLoading: pluginExecution.loading,
+        needsMachineExecution,
+        executionLoading: pluginExecution.loading || (!layoutPresented && daemonInteraction.daemonReachable
+            && pluginExecution.selectedSupply?.phase === 'current' && pluginExecution.selectedSupply.interactionEnabled),
         targetReadRequired: mountedTargetSnapshotRequired, targetReadReady: mountedTargetReady,
         targetReadLoading: mountedTargetRead.phase === 'loading', machineId,
     });
@@ -2540,6 +2634,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     const mountedTargetFallback = mountedTargetRead.phase === 'failed'
         ? resolveMountedTargetProjectionFallback(mountedTargetRead) : null;
     const mountedTargetRetryable = isRetryableMountedTargetFailure(mountedTargetRead);
+    const sharedPackagesRefusal = needsMachineExecution && !homeMachineOutage && pluginExecution.selection.state.kind === 'unavailable'
+        ? pluginExecution.sharedPackagesRefusal : null;
     const daemonConnectionFailure = mountedTargetFallback?.state === 'unavailable'
         ? { code: mountedTargetRead.failure?.reason === 'timeout' ? 'timeout' as const : 'unavailable' as const,
             reasonCode: mountedTargetFallback.reasonCode }
@@ -2551,6 +2647,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // read-only by construction, since `daemonReachable` being false is exactly
     // what withholds every daemon-owned method from this mount. The moment a
     // daemon answers, the live snapshot above supersedes it.
+    const browserWarmProjection = useBrowserPluginUiProjectionWarmCache(
+        accountLifetime?.isCurrent() ? accountLifetime.scope : null,
+        !hasEmbeddedRendererMount && Boolean(mountedTarget) && !daemonInteraction.daemonReachable,
+    );
     const retainedOfflineTargetedContributions = React.useMemo(() => (
         !hasEmbeddedRendererMount
         && mountedTarget
@@ -2566,6 +2666,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             : null
     ), [
         accountLifetime,
+        browserWarmProjection,
         daemonInteraction.daemonReachable,
         hasEmbeddedRendererMount,
         machineId,
@@ -2625,12 +2726,15 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Addressed record facts are independent of the selected plugin execution origin.
     // Subscribe only to the installation scalar; presence/daemon changes do not republish context.
     const addressedCheckout = projectContext?.target?.checkout;
-    const addressedInstallationId = useServerScopedMachine(addressedCheckout?.serverId ?? props.serverId,
+    const checkoutMachineName = useServerScopedMachineName(
+        addressedCheckout?.serverId,
+        surfaceTargetKind === 'project' ? addressedCheckout?.machineId : null,
+        { loadHistorical: false },
+    );
+    const addressedInstallationId = usePluginSurfaceInstallationId(addressedCheckout?.serverId ?? props.serverId,
         surfaceTargetKind === 'machine' ? props.machineId
             : surfaceTargetKind === 'services' || surfaceTargetKind === 'project' || surfaceTargetKind === 'session'
-                ? addressedCheckout?.machineId ?? props.machineId : null,
-        React.useCallback((machine: Machine | null) => machine && !machine.revokedAt && !machine.replacedByMachineId
-            ? machine.installationId ?? null : null, []));
+                ? addressedCheckout?.machineId ?? props.machineId : null);
     const sessionTarget = usePluginSessionSurfaceTarget({
         sessionId: addressedSessionId, serverId, agentId: props.agentId, authority: accountLifetime,
         project: projectContext?.target, installationId: addressedInstallationId,
@@ -2649,6 +2753,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         agentId: props.agentId,
         session: sessionTarget,
         project: projectContext?.target,
+        checkoutMachineName,
         deploymentEnvironment: props.deploymentEnvironment,
         browserTarget: declaredBrowserTarget,
     }), [
@@ -2660,6 +2765,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         props.agentId,
         sessionTarget,
         projectContext?.target,
+        checkoutMachineName,
         props.deploymentEnvironment,
         props.serverId,
         props.machineId,
@@ -2673,12 +2779,28 @@ function PluginSurfaceHostMount(props: Readonly<(
             : ephemeralMount
                 ? Object.freeze({ resolved: true as const, target: ephemeralMount.physicalTarget })
         : surfaceTargetResolution;
+    const supplyMachineIds = React.useMemo(() => machineId || !descriptor ? undefined
+        : readPluginUiContributionSupplies(descriptor).map(supply => supply.machineId), [descriptor, machineId]);
+    // Account data belongs to the person's own installation. A page that another person's computer
+    // wrote gets no client; the Machine row says whose computer it is.
+    const pageCodeForeign = useServerScopedMachine(accountLifetime?.scope.serverId, machineId, () => isMountedPluginPageForeign({
+        ...(accountExecutionOrigin ? { accountExecutionOrigin } : {}), machineId, supplyMachineIds, pluginId: mountedPluginId, accountLifetime,
+        ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
+    }));
     // Both rendering and Resources consume one frozen launch snapshot. A File
     // selection names its mounted checkout through the host's resolved target.
     const rawLaunchInput = props.launch === undefined ? props.launchInput : props.launch.input;
     const stagedWorkspaceFile = props.binding?.openableWorkspaceFile;
-    const stagedWorkspaceFileTarget = stagedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
-    const stagedWorkspaceFileAccount = stagedWorkspaceFile ? accountLifetime?.scope : undefined;
+    const mountedContent = props.binding?.openableContent;
+    const fileViewerPosition = props.binding?.fileViewerPosition;
+    const mountedWorkspaceFile = stagedWorkspaceFile ?? mountedContent?.workspaceFile;
+    // The bound file and the checkout are both selected by the host.
+    const stagedWorkspaceFileTarget = mountedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
+    const stagedWorkspaceFileAccount = mountedWorkspaceFile ? accountLifetime?.scope : undefined;
+    const wordViewerScope = mountedPluginId === 'happier.document-previews' && mountedWorkspaceFile?.path.toLowerCase().endsWith('.docx')
+        ? stagedWorkspaceFileAccount ?? null : null;
+    const wordAuthor = useShareViewerProfile(wordViewerScope);
+    const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const ordinaryLaunchInput = React.useMemo(() => {
         if (stagedWorkspaceFile) {
             return readMountedWorkspaceFileViewerLaunch({
@@ -2687,9 +2809,19 @@ function PluginSurfaceHostMount(props: Readonly<(
                 file: stagedWorkspaceFile,
             });
         }
+        if (mountedContent?.workspaceFile) {
+            const checkout = readMountedOpaqueWorkspaceFileViewerLaunch({
+                target: stagedWorkspaceFileTarget,
+                account: stagedWorkspaceFileAccount,
+                binding: mountedContent,
+                fileViewerPosition,
+                pageCodeForeign,
+            });
+            return wordAuthorName && 'workspaceFile' in checkout ? { ...checkout, authorName: wordAuthorName } : checkout;
+        }
         return rawLaunchInput === undefined ? undefined
             : cloneStrictPluginJsonValue(rawLaunchInput, 'surface.launchInput') as PluginUiLaunchInputV1;
-    }, [rawLaunchInput, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
+    }, [rawLaunchInput, mountedContent, fileViewerPosition, pageCodeForeign, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget, wordAuthorName]);
     const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
         : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
     [ordinaryLaunchInput, props.launch]);
@@ -2746,11 +2878,11 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Read the surrounding route/tab eligibility exactly once at the generalized
     // physical mount, then lend the fact to every renderer interaction boundary.
     const presentationFocusEligible = usePluginSurfaceFocusEligibility();
-    const inheritedCurrentUiContextFocusEligible = useCurrentUiContextMountEligibility();
+    const inheritedCurrentUiContextPresentation = useCurrentUiContextMountPresentation();
     // A targeted B is a physical presentation child of its parent A. It may
     // inherit ordinary focus, but that inherited root fact must not make it a
     // second semantic-current publisher alongside the selected page mount.
-    const currentUiContextFocusEligible = inheritedCurrentUiContextFocusEligible && targetedBinding === null;
+    const currentUiContextPresentation = targetedBinding === null && inheritedCurrentUiContextPresentation;
     const currentUiContextMountLifecycleActive = useCurrentUiContextMountLifecycleActive();
     const currentUiContextMountPublisher = useCurrentUiContextMountPublisher();
     const currentUiContextReader = useOptionalCurrentUiContextReader();
@@ -2773,7 +2905,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             binding: selectedSurfaceBinding,
             platform: surfacePlatform,
             formFactor: runtimeFormFactor,
-            hostPurpose: readPluginSurfaceFileViewerHostPurpose(props.binding),
+            hostPurpose: fileViewerHostPurpose,
         })
         : false;
     // Resource admission is a fact of the exact selected surface member. Do not
@@ -2807,14 +2939,6 @@ function PluginSurfaceHostMount(props: Readonly<(
         pluginId: mountedPluginId,
     });
     const accountDataRendererEligible = currentAccountDataCapability?.kind === 'available';
-    const supplyMachineIds = React.useMemo(() => machineId || !descriptor ? undefined
-        : readPluginUiContributionSupplies(descriptor).map(supply => supply.machineId), [descriptor, machineId]);
-    // Account data belongs to the person's own installation. A page that another person's computer
-    // wrote gets no client; the Machine row says whose computer it is.
-    const pageCodeForeign = useServerScopedMachine(accountLifetime?.scope.serverId, machineId, () => isMountedPluginPageForeign({
-        ...(accountExecutionOrigin ? { accountExecutionOrigin } : {}), machineId, supplyMachineIds, pluginId: mountedPluginId, accountLifetime,
-        ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
-    }));
     // One client belongs to this mounted plugin, its captured Account
     // lifetime and its current Account Data admission. It is only a thin
     // adapter over the Data owner: no UI cache, query planner, cursor, watcher,
@@ -2841,13 +2965,16 @@ function PluginSurfaceHostMount(props: Readonly<(
     // lifecycle owns request/cancel/currentness; Data remains the only owner
     // of queries, cursors, snapshots, and Account retirement.
     const nativeArtifactBinaryEnabled = renderer.kind === 'reactNative' && mountedPluginUiDataClient !== null;
+    const designHomeCoverReads = nativeArtifactBinaryEnabled && Platform.OS !== 'web'
+        && isNativeDesignHomeCoverSurface(selectedSurfaceBinding);
     const hostedArtifactBinary = React.useMemo(() => accountLifetime && (renderer.kind === 'hostedWeb' || nativeArtifactBinaryEnabled)
         ? createHostedWebArtifactBinary({
             accountLifetime,
             pluginId: mountedPluginId,
             joinedArtifact: nativeArtifactBinaryEnabled ? undefined : props.joinedArtifact,
-            projectReadsOnly: nativeArtifactBinaryEnabled,
-        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.joinedArtifact, props.mountInstanceKey, renderer.kind, nativeArtifactBinaryEnabled]);
+            projectReadsOnly: nativeArtifactBinaryEnabled && !designHomeCoverReads,
+            retireMissingCover: designHomeCoverReads,
+        }) : undefined, [accountLifetime, designHomeCoverReads, mountedPluginId, props.joinedArtifact, props.mountInstanceKey, renderer.kind, nativeArtifactBinaryEnabled]);
     const nativeArtifactBinary = React.useMemo(() => nativeArtifactBinaryEnabled ? hostedArtifactBinary?.mountedReader() : undefined,
         [hostedArtifactBinary, nativeArtifactBinaryEnabled]);
     React.useLayoutEffect(() => {
@@ -3067,8 +3194,93 @@ function PluginSurfaceHostMount(props: Readonly<(
     const pointsFreeResourceDeclarations = React.useMemo(() => pointsFreeResourceOccurrence
         ? readCompletePluginUiResourceDeclarations(pointsFreeResourceProjection, baseControllerFacts.pluginId, pointsFreeResourceOccurrence)
         : undefined, [baseControllerFacts.pluginId, pointsFreeResourceOccurrence, pointsFreeResourceProjection]);
-    const controllerFacts = Object.freeze({
+    const pendingMountedActionTarget = needsMachineExecution && machinePrerequisitesPending
+        && pluginExecution.selection.state.kind === 'selected' ? pluginExecution.selection.projectionTarget : null;
+    const resolveRendererArtifact = (
+        projectedContribution: Readonly<Record<string, unknown>> | null,
+        rendererKind: 'hostedWeb' | 'reactNative',
+    ) => {
+        const scope = accountLifetime?.scope;
+        const projections = scope ? readCurrentPluginUiRendererProjection(scope) : null;
+        const contribution = resolveBundledPluginUiRendererArtifact(projectedContribution, projections);
+        const selectsMachineRenderer = (selectedSurfaceBinding?.targetKind === 'deploymentEnvironment' && accountExecutionOrigin === null)
+            || (contribution?.artifactSelectionOwner === 'daemonProjection'
+                && props.contextualExecutionTarget?.installationId !== undefined);
+        const exactPage = selectsMachineRenderer && needsMachineExecution
+            && selectedSurfaceBinding?.kind === 'destination' && selectedSurfaceBinding.container === 'appPage'
+            ? descriptor : null;
+        const candidate = exactPage ? resolveQualifiedPluginPageArtifact({
+            projection: pluginExecution.machineProjection,
+            pagePlacementId: exactPage.id,
+            pluginId: exactPage.pluginId,
+            occurrenceId: pluginExecution.selectedSupply?.occurrenceId ?? null,
+            executionOrigin,
+            rendererKind,
+        }) : contribution;
+        const candidateMachineId = (accountExecutionOrigin || exactPage)
+            ? readPluginUiContributionOrigin(candidate)?.machineId ?? (exactPage ? machineId : null)
+            : null;
+        // A renderer from another computer cannot replace code the App or Account already has.
+        const accountProjection = projections?.accountProjection;
+        if (candidateMachineId && accountProjection?.installedPackagesById[mountedPluginId]
+            && !isPluginPageFromOwnComputer({ kind: 'machine', machineId: candidateMachineId }, scope)) {
+            return { contribution: resolveBundledPluginUiRendererArtifact(projectedContribution, {
+                accountProjection, selectedProjection: accountProjection,
+            }), exactSelectionMissing: false };
+        }
+        return { contribution: candidate, exactSelectionMissing: Boolean(exactPage) && candidate === null };
+    };
+    const readHostedWebRenderer = (localId: unknown) => {
+        if (selectedEmbeddedRenderer) {
+            return { contributionId: selectedEmbeddedRenderer.identity.localId, contribution: mountedRendererArtifact };
+        }
+        return resolvePluginRendererProjectionMount({
+            family: 'hostedWeb',
+            pluginId: descriptor!.pluginId,
+            contributionId: localId,
+            entriesById: props.pluginUiProjection?.hostedWebById ?? {},
+        });
+    };
+    const readHostedWebRequiredMethods = (contribution: Readonly<Record<string, unknown>> | null) =>
+        readRequiredPluginSurfaceHostMethods(contribution?.requiredHostMethods);
+    const readReactNativeRequiredMethods = (declaredMethods: unknown, contribution: Readonly<Record<string, unknown>> | null) =>
+        readRequiredPluginSurfaceHostMethods(declaredMethods ?? contribution?.requiredHostMethods);
+    const readReactNativeRenderer = (localId: unknown) => {
+        const contributionId = selectedEmbeddedRenderer
+            ? selectedEmbeddedRenderer.identity.localId
+            : resolvePluginUiProjectionContributionId({
+                family: 'reactNativeBundle',
+                pluginId: descriptor!.pluginId,
+                contributionId: localId,
+                entriesById: props.pluginUiProjection?.reactNativeBundlesById ?? {},
+            });
+        const projectedContribution = selectedEmbeddedRenderer
+            ? mountedRendererArtifact
+            : contributionId
+                ? props.pluginUiProjection?.reactNativeBundlesById[contributionId] ?? null
+                : null;
+        const { contribution, exactSelectionMissing } = resolveRendererArtifact(projectedContribution, 'reactNative');
+        return { contributionId, contribution, exactSelectionMissing };
+    };
+    const readOpenableContentRequiredMethods = () => {
+        if (renderer.kind === 'reactNative') {
+            return readReactNativeRequiredMethods(renderer.requiredHostMethods, readReactNativeRenderer(renderer.contributionId).contribution);
+        }
+        if (renderer.kind === 'hostedWeb') {
+            const projected = readHostedWebRenderer(renderer.contributionId)?.contribution ?? null;
+            return readHostedWebRequiredMethods(resolveRendererArtifact(projected, 'hostedWeb').contribution);
+        }
+        return readRequiredPluginSurfaceHostMethods(renderer.requiredHostMethods);
+    };
+    const controllerFacts: Parameters<typeof useBoundPluginSurfaceController>[0]['facts'] = Object.freeze({
         ...baseControllerFacts,
+        ...(props.binding?.openableContent ? {
+            openableContentRequiredHostMethods: readOpenableContentRequiredMethods(),
+        } : {}),
+        ...(pendingMountedActionTarget ? { pendingMountedActionTarget: {
+            machineId: pendingMountedActionTarget.machineId, serverId: pendingMountedActionTarget.serverIdentityId,
+        } } : {}),
+        resolveMountedActionTarget: needsMachineExecution ? pluginExecution.resolveMountedActionTarget : undefined,
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
         daemonReachable: daemonInteraction.daemonReachable,
         surfaceTarget: resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined,
@@ -3086,11 +3298,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         machinePresentationOrigin: needsMachineExecution ? pluginExecution.machinePresentationOrigin : null,
         ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
         executionOriginSelectionKind: needsMachineExecution ? pluginExecution.selection.state.kind : undefined,
-        ...(executionSelectionState?.kind === 'unavailable' && executionSelectionState.candidates.length > 0
+        ...(executionSelectionState?.kind === 'unavailable' && (executionSelectionState.storedTarget || executionSelectionState.candidates.length > 0)
             ? { executionOriginRefusal: Object.freeze({
                 reasons: executionSelectionState.reasons,
-                ...(refusingMachineIds.length === 1 ? { machineDisplayName: machineDisplayNamesById[refusingMachineIds[0]!] ?? null,
-                    machineShared: refusingMachineShared } : {}),
+                ...(executionSelectionState.storedTarget ? { machineDisplayName, machineShared: refusingMachineShared }
+                    : refusingMachineIds.length === 1 ? { machineDisplayName: machineDisplayNamesById[refusingMachineIds[0]!] ?? null,
+                        machineShared: refusingMachineShared } : {}),
             }) }
             : {}),
         isDaemonConnectionPending: () => machinePrerequisitesPending && !homeMachineOutage,
@@ -3099,9 +3312,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         daemonConnectionFailure: contextualTargetRefusal
             ? { code: contextualTargetRefusal.code, reasonCode: contextualTargetRefusal.code, layer: 'executionSelection',
                 phase: 'admission', retryable: contextualTargetRefusal.retryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']>
-            : !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
-                ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
-                    retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
+            : sharedPackagesRefusal
+                ? { code: 'unavailable', reasonCode: sharedPackagesRefusal, layer: 'executionSelection', phase: 'admission',
+                    retryable: sharedPackagesRefusal === 'plugin_daemon_unavailable' } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']>
+                : !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
+                    ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
+                        retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
         resolveContributedAction,
         ...(currentUiContextReader
             ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
@@ -3177,6 +3393,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const localizeMountedPluginTextRef = React.useRef(localizeMountedPluginText);
     localizeMountedPluginTextRef.current = localizeMountedPluginText;
     const entityDragRuntime = useEntityDragDropRuntime();
+    const mentionInComposer = useMountedEntityComposerMention();
     const entityDragMountKey = React.useId();
     const entityDragBindingRef = React.useRef<PluginEntityDragDropBinding | null>(null);
     const entityDragHostControllerRef = React.useRef<BoundPluginSurfaceController | null>(null);
@@ -3220,6 +3437,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         }
         const handlers = createComposerPresentationHostHandlers({
             scope: accountLifetime?.scope,
+            ...(mountedFileViewer && controllerFacts.sessionId
+                ? { mountedComposer: { kind: 'session', sessionId: controllerFacts.sessionId } }
+                : {}),
             owner: mountedComposerOwner,
             transactionApplier: mountedComposerTransactionApplier,
             ...(mountedComposerMediaExecutionTarget
@@ -3234,6 +3454,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         });
     }, [
         accountLifetime,
+        controllerFacts.sessionId,
+        mountedFileViewer,
         mountedComposerMediaExecutionTarget,
         mountedComposerOwner,
         mountedComposerPublisherCapable,
@@ -3346,7 +3568,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         }) : null;
         entityDragBindingRef.current = entityBinding;
         const hostedEntity = entityBinding ? createHostedEntityDragDropHandlers({ binding: entityBinding,
-            isCurrent: input.isCurrent, readSessionItem: () => controllerFacts.sessionId && accountLifetime?.isCurrent()
+            isCurrent: input.isCurrent, mentionInComposer, readSessionItem: () => controllerFacts.sessionId && accountLifetime?.isCurrent()
                 ? { kind: 'session', scope: accountLifetime.scope, address: { serverId: accountLifetime.scope.serverId, sessionId: controllerFacts.sessionId } } : null }) : null;
         // Factory construction happens during render. Creating this small
         // closure is inert; the bound controller activates it only after the
@@ -3364,10 +3586,10 @@ function PluginSurfaceHostMount(props: Readonly<(
             return mountPublication;
         };
         let activated = false;
-        let eligible = false;
+        let presentation: boolean | 'covered' = false;
         let hasRetainedEnrichment = false;
         let retainedEnrichment: CurrentUiContextMountedEnrichment | null = null;
-        const canPublish = (): boolean => input.isCurrent() && activated && eligible;
+        const canPublish = (): boolean => input.isCurrent() && activated && presentation === true;
         const suspendCurrentUiContext = (): void => mountPublication?.clear();
         const currentUiContext = currentUiContextMountPublisher
             ? Object.freeze({
@@ -3391,6 +3613,10 @@ function PluginSurfaceHostMount(props: Readonly<(
                     // before this host's layout effect has delivered focus.
                     // Retain only the exact mount's latest bounded data and
                     // expose it once that incumbent presentation fact arrives.
+                    if (activated && presentation === 'covered') {
+                        mountPublication?.publish(scopedEnrichment, true);
+                        return true;
+                    }
                     return !canPublish() || getMountPublication()?.publish(scopedEnrichment) === true;
                 },
                 clear: (): void => {
@@ -3420,16 +3646,13 @@ function PluginSurfaceHostMount(props: Readonly<(
             }
             : undefined;
         const setCurrentUiContextEligibility = mountedBundle?.setCurrentUiContextEligibility || currentUiContext || entityBinding
-            ? (nextEligible: boolean): void => {
-                mountedBundle?.setCurrentUiContextEligibility?.(nextEligible);
-                eligible = nextEligible;
+            ? (nextPresentation: boolean | 'covered'): void => {
+                mountedBundle?.setCurrentUiContextEligibility?.(nextPresentation === true);
+                presentation = nextPresentation;
                 entityBinding?.refresh();
                 if (!activated) return;
-                if (eligible) {
-                    currentUiContext?.restore();
-                } else {
-                    suspendCurrentUiContext();
-                }
+                if (presentation === true) currentUiContext?.restore();
+                else if (presentation === false) suspendCurrentUiContext();
             }
             : undefined;
         return Object.freeze({
@@ -3449,7 +3672,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 if (entityDragBindingRef.current === entityBinding) entityDragBindingRef.current = null;
             },
         });
-    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mountedPluginId, onCurrentEntityLabel,
+    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mentionInComposer, mountedPluginId, onCurrentEntityLabel,
         configurationTarget?.serverId, configurationTarget?.machineId, configurationTarget?.homeId, configurationTarget?.installationId, router, serverId, unsavedChanges]);
     const { approval: pluginActionApproval, pendingApproval, execute: defaultPluginActionExecute } = usePluginSurfaceActionApproval({
         accountLifetime,
@@ -3515,11 +3738,13 @@ function PluginSurfaceHostMount(props: Readonly<(
         const notice = describeUnreachableMachine?.();
         if (!notice) return undefined;
         if (notice.addMachine) return { description: missingMachine.sentence ?? notice.sentence, action: missingMachine.action };
-        const action = !everyMachineOff && openMachinePicker && sourceCause === 'required'
+        const action = everyMachineOff ? openMachines : openMachinePicker && sourceCause === 'required'
             ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
-            : machineRecovery?.retry;
+                : notice.managePluginId ? { label: t('settingsPlugins.managePlugin'),
+                    onPress: () => { router.push(buildPluginDetailRoute('settings', notice.managePluginId!) as never); } }
+                    : machineRecovery?.primary;
         return { description: notice.sentence, action };
-    }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, sourceCause]);
+    }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, openMachines, router, sourceCause]);
     const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {
         if (!machineId || !accountLifetime?.isCurrent()) return;
         // The incumbent reverse RPC socket belongs to the applied Home. A
@@ -3598,13 +3823,17 @@ function PluginSurfaceHostMount(props: Readonly<(
         // an accompanying focus loss. Foreground applies the latest focus fact
         // once through this controller's existing retained publication path.
         if (!currentUiContextMountLifecycleActive) return;
-        controller.setCurrentUiContextEligibility?.(currentUiContextFocusEligible);
+        controller.setCurrentUiContextEligibility?.(currentUiContextPresentation);
+    }, [controller, currentUiContextPresentation, currentUiContextMountLifecycleActive]);
+    const currentUiContextLayoutEligible = currentUiContextPresentation !== false;
+    React.useLayoutEffect(() => {
+        if (!currentUiContextLayoutEligible || !currentUiContextMountLifecycleActive) return;
         return () => {
-            // Withdraw the previous foreground before the next mount's layout
-            // publication. Native background retirement stays with its owner.
+            // Withdraw on layout loss before another mount publishes. A modal
+            // cover leaves the exact mounted declaration in the same slot.
             if (readCurrentUiContextMountLifecycleActive()) controller.setCurrentUiContextEligibility?.(false);
         };
-    }, [controller, currentUiContextFocusEligible, currentUiContextMountLifecycleActive]);
+    }, [controller, currentUiContextLayoutEligible, currentUiContextMountLifecycleActive]);
     React.useLayoutEffect(() => () => {
         // Controller replacement and physical unmount remain their existing
         // publication-owner retirement paths, independent of app visibility.
@@ -3685,6 +3914,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // explicit `null` means "render no fallback"; a value-level `??` merge
     // turned that into `undefined` and every downstream presence check then
     // rendered the generic unavailable presentation the author suppressed.
+    const optionalContentFallback = React.isValidElement(props.optionalContent) ? props.optionalContent : null;
     const embeddedFallback = targetedRequest
         ? targetedRequest.fallback
         : composerMount
@@ -3951,6 +4181,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         onRetry?: () => void,
         diagnosticDetail?: string,
     ): React.ReactElement => {
+        if (props.optionalContent) return <>{optionalContentFallback}</>;
         const offlineReason = reason === 'renderer_unavailable' && renderer.kind === 'hostedWeb'
             && selectedSurfaceBinding?.kind === 'destination' && selectedSurfaceBinding.container === 'appPage'
             && selectionOffline ? t('pluginSurfaces.state.offline.titleNothingLoaded') : undefined;
@@ -4001,11 +4232,11 @@ function PluginSurfaceHostMount(props: Readonly<(
         );
     };
     if (pluginDisabled) {
-        return renderPluginSurfaceUnavailable('plugin_disabled', props.unavailableAction,
-            'unavailable', undefined, projectedBrand?.displayName);
+        return renderUnavailable('plugin_disabled');
     }
     if (mountedTargetRead.recoveringOccurrence) return renderMountedTargetProjectionFallback();
     if (!renderGate.canRender) {
+        if (props.optionalContent) return optionalContentFallback;
         if (renderGate.state === 'loading') {
             const { reason, state } = renderGate;
             return <PluginSurfacePresentation lifetime={controller}
@@ -4108,6 +4339,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             return renderUnavailable('declarative_model_unavailable');
         }
         const model = admittedModel.model;
+        const bindPortableActions = accountExecutionOrigin !== null && admittedModel.occurrenceId === undefined;
         const renderStaticModel = () => (
             <DeclarativePluginSurface
                 environment={declarativePresentationEnvironment}
@@ -4126,6 +4358,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 resolveContributedAction={resolveContributedAction}
                 actionAvailable={controller.installedMethods.includes('executeAction')}
                 actionsReadOnly={controller.actionsReadOnly}
+                bindPortableActions={bindPortableActions}
                 {...(composerBinding ? { composerRef: composerBinding.mount.composer } : {})}
                 applyComposer={controller.applyComposer}
                 composerApplyAvailable={controller.installedMethods.includes('applyComposer')}
@@ -4158,21 +4391,27 @@ function PluginSurfaceHostMount(props: Readonly<(
             />
         );
         const documentSource = readRecord(renderer.documentSource);
-        if (
-            documentSource?.kind === 'resource'
-            && readOptionalString(documentSource.resourceId)
-            && targetedContributions !== null
-        ) {
-            // A missing Account lifetime preserves the incumbent inert static
-            // snapshot. It never builds the document Host API/context; active
-            // Accounts are withheld by the mode gate above instead.
-            if (!accountEncryptionMode) return renderWithTargetedSurfaceBoundary(renderStaticModel());
+        if (documentSource?.kind === 'resource' && readOptionalString(documentSource.resourceId)) {
+            const renderInactiveDocument = (): React.ReactElement => {
+                if (mountedTargetFallback) return renderMountedTargetProjectionFallback();
+                if (machineConnectionPending) return renderUnavailable('plugin_execution_origin_pending', 'loading');
+                const recovery = readMachineResourceRecovery();
+                return recovery
+                    ? <SurfaceStateCard kind="unavailable" size="line" title={recovery.description}
+                        accessibilitySemantics="status" testID="plugin-surface-machine-required" action={recovery.action} />
+                    : renderUnavailable('plugin_resource_unavailable');
+            };
+            if (targetedContributions === null || !accountEncryptionMode) {
+                return renderWithTargetedSurfaceBoundary(isEmptyDeclarativeDocumentPlaceholder(model)
+                    ? renderInactiveDocument() : renderStaticModel());
+            }
             return renderWithTargetedSurfaceBoundary(
                 <DeclarativePluginSurfaceWithDocumentSource
                     pluginId={mountedPluginId}
                     unavailableAction={props.unavailableAction}
                     staticModel={model}
                     documentSource={documentSource}
+                    renderInactiveDocument={renderInactiveDocument}
                     surfaceMount={surfaceMount}
                     surfaceTarget={surfaceTarget}
                     accountEncryptionMode={accountEncryptionMode}
@@ -4205,37 +4444,17 @@ function PluginSurfaceHostMount(props: Readonly<(
                 />
             );
         }
-        return renderWithTargetedSurfaceBoundary(renderStaticModel());
+        const actionRecovery = bindPortableActions && needsMachineExecution
+            ? (insideWidgetFrame ? undefined : readMachineResourceRecovery())
+                ?? (controller.actionsReadOnly ? { description: t('errors.permissionDenied'), action: undefined } : undefined)
+            : undefined;
+        return renderWithTargetedSurfaceBoundary(<>
+            {actionRecovery ? <SurfaceStateCard kind="unavailable" size="line" title={actionRecovery.description}
+                accessibilitySemantics="status" testID="plugin-surface-machine-required" action={actionRecovery.action} /> : null}
+            {renderStaticModel()}
+        </>);
     };
 
-    const resolveRendererArtifact = (
-        projectedContribution: Readonly<Record<string, unknown>> | null,
-        rendererKind: 'hostedWeb' | 'reactNative',
-    ) => {
-        const contribution = resolveBundledPluginUiRendererArtifact(projectedContribution,
-            accountLifetime ? readCurrentPluginUiRendererProjection(accountLifetime.scope) : null);
-        const selectsMachineRenderer = (selectedSurfaceBinding?.targetKind === 'deploymentEnvironment' && accountExecutionOrigin === null)
-            || (contribution?.artifactSelectionOwner === 'daemonProjection'
-                && props.contextualExecutionTarget?.installationId !== undefined);
-        if (!selectsMachineRenderer || !descriptor || !needsMachineExecution || (selectedSurfaceBinding?.kind !== 'destination' || selectedSurfaceBinding.container !== 'appPage')) {
-            return { contribution, exactSelectionMissing: false };
-        }
-        const exactContribution = resolveQualifiedPluginPageArtifact({
-            projection: pluginExecution.machineProjection,
-            pagePlacementId: descriptor.id,
-            pluginId: descriptor.pluginId,
-            occurrenceId: pluginExecution.selectedSupply?.occurrenceId ?? null,
-            executionOrigin,
-            rendererKind,
-        });
-        // Another person's computer does not replace the version the App or this Account already has.
-        if (contribution && accountLifetime && machineId
-            && readCurrentPluginUiRendererProjection(accountLifetime.scope).accountProjection?.installedPackagesById[descriptor.pluginId]
-            && isUiAccountActionForeignMachine(accountLifetime.scope, machineId)) {
-            return { contribution, exactSelectionMissing: false };
-        }
-        return { contribution: exactContribution, exactSelectionMissing: exactContribution === null };
-    };
     const renderMissingPageArtifact = () => machineConnectionPending || pluginExecution.loading
         ? renderUnavailable('plugin_ui_declaration_pending', 'loading')
         : renderUnavailable('artifact_not_current');
@@ -4276,9 +4495,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         // while renderer eligibility comes from the shared structural admission
         // owner below. A transient daemon outage therefore stays a typed runtime
         // unavailability instead of de-admitting only hosted web.
-        const requiredHostMethods = readRequiredPluginSurfaceHostMethods(
-            inlineDocument ? renderer.requiredHostMethods : contribution?.requiredHostMethods,
-        );
+        const requiredHostMethods = inlineDocument
+            ? readRequiredPluginSurfaceHostMethods(renderer.requiredHostMethods)
+            : readHostedWebRequiredMethods(contribution);
         const hostedWebInteractionEnabled = controller.interactive && rendererInteractionEnabled;
         const canonicalHostedSource = inlineDocument !== undefined || contribution?.generatedV2 === true;
         const hostedWebTechnicalAdmission = canonicalHostedSource
@@ -4368,7 +4587,8 @@ function PluginSurfaceHostMount(props: Readonly<(
             nowMs: props.nowMs,
             hostApi: resolvedHostApi,
             canonicalHostApi,
-            ...(embeddedFallback === undefined ? {} : { targetedFallback: embeddedFallback }),
+            ...(props.optionalContent ? { targetedFallback: optionalContentFallback }
+                : embeddedFallback === undefined ? {} : { targetedFallback: embeddedFallback }),
             ...(physicalComposerSubscriptionPublisherSetter
                 ? { setComposerSubscriptionPublisher: physicalComposerSubscriptionPublisherSetter }
                 : {}),
@@ -4393,6 +4613,15 @@ function PluginSurfaceHostMount(props: Readonly<(
             ...(composerBinding ? { composerRef: composerBinding.mount.composer } : {}),
         };
         if (contribution?.generatedV2 === true) {
+            const renderAcquisitionFallback = !hasEmbeddedRendererMount && props.binding?.openableContent
+                ? () => {
+                    const previewMount = resolveNextRendererMount(props, 'reactNative');
+                    return previewMount && <PluginSurfaceHostMount {...props}
+                        targetedMount={undefined} composerMount={undefined} ephemeralMount={undefined}
+                        machineChromeOwnedByParent={mountedFileViewer && (pageOwnsMachineChip || mayShowExecutionOriginSelector)}
+                        {...previewMount} onCodeFromOtherComputer={undefined} />;
+                }
+                : undefined;
             return (
                 <PluginHostedWebArtifactAdoptionPane
                     paneProps={paneProps}
@@ -4405,6 +4634,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     artifactSources={readPluginUiArtifactDaemonSources(contribution)}
                     onAccountHosting={reportAccountHosting}
                     admission={hostedArtifactAdmission}
+                    renderAcquisitionFallback={renderAcquisitionFallback}
                     isCurrent={controller.isCurrent}
                 />
             );
@@ -4456,11 +4686,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 ? renderWithTargetedSurfaceBoundary(embeddedPane)
                 : embeddedPane;
         }
-        const hostedWebMount = resolveHostedWebProjectionMount({
-            pluginId: descriptor!.pluginId,
-            contributionId: renderer.contributionId,
-            entriesById: props.pluginUiProjection?.hostedWebById ?? {},
-        });
+        const hostedWebMount = readHostedWebRenderer(renderer.contributionId);
         return renderHostedWebPane(
             hostedWebMount?.contributionId ?? '',
             hostedWebMount?.contribution ?? null,
@@ -4487,20 +4713,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     ? 'ephemeral_renderer_artifact_unavailable'
                     : 'targeted_renderer_artifact_unavailable');
         }
-        const contributionId = selectedEmbeddedRenderer
-            ? selectedEmbeddedRenderer.identity.localId
-            : resolvePluginUiProjectionContributionId({
-                family: 'reactNativeBundle',
-                pluginId: descriptor!.pluginId,
-                contributionId: renderer.contributionId,
-                entriesById: props.pluginUiProjection?.reactNativeBundlesById ?? {},
-            });
-        const projectedContribution = selectedEmbeddedRenderer
-            ? mountedRendererArtifact
-            : contributionId
-                ? props.pluginUiProjection?.reactNativeBundlesById[contributionId] ?? null
-                : null;
-        const { contribution, exactSelectionMissing } = resolveRendererArtifact(projectedContribution, 'reactNative');
+        const { contributionId, contribution, exactSelectionMissing } = readReactNativeRenderer(renderer.contributionId);
         if (exactSelectionMissing) return renderMissingPageArtifact();
         const runtime = readReactNativeRuntimeState(
             contribution ?? null,
@@ -4523,9 +4736,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const moduleReference = generatedV2
             ? readPluginUiGeneratedReactNativeModuleReference(artifactGraph)
             : undefined;
-        const reactNativeRequiredHostMethods = readRequiredPluginSurfaceHostMethods(
-            renderer.requiredHostMethods ?? contribution?.requiredHostMethods,
-        );
+        const reactNativeRequiredHostMethods = readReactNativeRequiredMethods(renderer.requiredHostMethods, contribution);
         const reactNativeTechnicalAdmission = generatedV2
             ? resolvePluginUiRendererTechnicalAdmission({
                 requiredHostMethods: reactNativeRequiredHostMethods,
@@ -4596,6 +4807,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const reactNativeInteractionEnabled = controller.interactive
             && rendererInteractionEnabled
             && generatedArtifactAdmissionSatisfied;
+        if (props.optionalContent && !reactNativeInteractionEnabled) return optionalContentFallback;
         if (!generatedV2 || !artifactGraph || !requestSurface) {
             return renderUnavailable('canonical_render_context_unavailable');
         }
@@ -4677,7 +4889,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     ? {}
                     : { boundaryResetKey: composerBoundaryResetKey ?? ephemeralBoundaryResetKey })}
                 snapshotTitle={snapshotTitle}
-                framedByOwner={hasEmbeddedRendererMount}
+                framedByOwner={hasEmbeddedRendererMount || Boolean(props.optionalContent)}
                 requestSurface={requestSurface}
                 decision={runtime?.decision ?? {
                     state: 'fallback',
@@ -4697,6 +4909,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 runPress={runPress}
                 actionControls={controller.actionControls}
                 readMachineResourceRecovery={readMachineResourceRecovery}
+                {...(props.optionalContent ? { targetedFallback: optionalContentFallback } : {})}
                 {...(targetedBinding || composerBinding || ephemeralBinding ? {
                     ...(embeddedFallback !== undefined && composerRole !== 'controlCompact'
                         ? { targetedFallback: embeddedFallback }
@@ -4712,7 +4925,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 resourceStore={controller.resourceStore}
                 interactionEnabled={reactNativeInteractionEnabled}
                 focusEligible={presentationFocusEligible}
-                embeddedPresentation={surfaceMount.kind === 'embedded' ? surfaceMount.presentation : undefined}
+                embeddedPresentation={props.optionalContent ? 'content' : surfaceMount.kind === 'embedded' ? surfaceMount.presentation : undefined}
                 {...(cacheIdentity && renderOccurrenceId ? {
                     loadedRuntimeIdentity: {
                         pluginId: cacheIdentity.pluginId,
@@ -4760,6 +4973,23 @@ function PluginSurfaceHostMount(props: Readonly<(
             }}
         />
     );
+    const renderExecutionOriginSelector = (compact: boolean) => <PluginMachineExecutionOriginSelectorView
+        selection={pluginExecution.selection}
+        // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
+        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId, pagePicker } : {})}
+        presentation="chip" compact={compact} groupTitle={t('settingsPlugins.executionOriginTitle')}
+        testIDPrefix="plugin-surface-execution" />;
+    const executionOriginChrome = !props.optionalContent && pluginExecution.canChooseMachine
+        && (!mountedFileViewer || fileMenuOwnsMachineChoice)
+        && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery))
+        ? fileMenuOwnsMachineChoice ? renderExecutionOriginSelector(false) : (
+            <WidgetFrameHeaderAction>{inHeader => inHeader ? renderExecutionOriginSelector(true) : (
+                <View style={[surfaceHostStyles.executionOriginBand, { paddingHorizontal: executionOriginBandInsetPx },
+                    widgetGlance ? surfaceHostStyles.executionOriginBandInWidget : null]}>
+                    {renderExecutionOriginSelector(false)}
+                </View>
+            )}</WidgetFrameHeaderAction>
+        ) : null;
     return (
         <PluginSurfacePresentation lifetime={controller}>
         <InputTypePickerHostProvider enabled={renderer.kind === 'reactNative'}
@@ -4767,26 +4997,12 @@ function PluginSurfaceHostMount(props: Readonly<(
             pluginUiProjection={mountedPresentationUiProjection} pluginUiMachineId={machineId ?? null}
             accountLifetime={accountLifetime ?? undefined} isCurrent={controller.isCurrent}
             contextKey={surfaceTargetAuthorityKey ?? undefined}>
-            {pluginExecution.canChooseMachine && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery)) ? (
-                <WidgetFrameHeaderAction>{inHeader => {
-                    const chip = <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
-                        // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
-                        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId, pagePicker } : {})}
-                        presentation="chip" compact={inHeader} groupTitle={t('settingsPlugins.executionOriginTitle')}
-                        testIDPrefix="plugin-surface-execution" />;
-                    return inHeader ? chip : (
-                        <View style={[surfaceHostStyles.executionOriginBand, { paddingHorizontal: executionOriginBandInsetPx },
-                            widgetGlance ? surfaceHostStyles.executionOriginBandInWidget : null]}>
-                            {chip}
-                        </View>
-                    );
-                }}</WidgetFrameHeaderAction>
-            ) : null}
+            {executionOriginChrome}
         {/* A framed widget’s Machine-dependent data has its own recovery chip. Account bodies keep reading while
             optional Machine Actions connect. A page with a Machine chip owns the connection status in its header. */}
-        {machineConnectionPending && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
+        {!props.optionalContent && machineConnectionPending && !mountedFileViewer && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
         <PluginSurfaceSourceCauseContext.Provider value={sourceCause}>
-        <PluginSurfaceMachineRecoveryContext.Provider value={machineRecovery ?? null}>
+        <PluginSurfaceMachineRecoveryContext.Provider value={props.optionalContent ? null : machineRecovery ?? null}>
             {/* Always mounted: an upload starting after first paint must not remount the surface. */}
             <PluginArtifactHostingStatusProvider isCurrent={controller.isCurrent}
                 completion={accountHosting?.owner === controller ? accountHosting.completion : null}>
@@ -4841,6 +5057,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     isHostCurrent?: () => boolean;
     policyContext?: PluginUiPolicyEvaluationContext;
     reactNativeLoaderBackend?: PluginReactNativeLoaderBackend;
+    optionalContent?: boolean | React.ReactElement;
     inlineMount?: Readonly<{
         role: PluginUiInlineSurfaceRoleV1;
         presentation: 'content' | 'fill';
@@ -4882,6 +5099,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
             isHostCurrent={props.isHostCurrent}
             policyContext={props.policyContext}
             reactNativeLoaderBackend={props.reactNativeLoaderBackend}
+            optionalContent={props.optionalContent}
             inlineMount={props.inlineMount}
             reviewContext={props.reviewContext}
         />

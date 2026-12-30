@@ -79,6 +79,13 @@ function createService(options?: Readonly<{ current?: () => boolean; controller?
 }
 
 describe('createStablePluginExecService', () => {
+    it('refuses managed Chrome acquisition after the invocation is cancelled', async () => {
+        const controller = new AbortController();
+        const service = createService({ controller });
+        controller.abort();
+        await expect(service.prepareManagedBrowser!()).rejects.toMatchObject({ code: 'plugin_exec_aborted' });
+    });
+
     it.skipIf(process.platform === 'win32').each([
         { mode: 'renewing', stop: 'dispose', signalHandler: 'setTimeout(save, 1000)' },
         { mode: 'ignoring SIGTERM', stop: 'abort', signalHandler: 'undefined' },
@@ -777,6 +784,27 @@ describe('createStablePluginExecService', () => {
         expect(output).toMatchObject({ exitCode, stdoutTruncated: true });
         expect(Buffer.byteLength(output.stdout)).toBe(8 * 1024 * 1024);
         expect(output.stdout).toBe(('value\n' + ('q'.repeat(1023) + '\n').repeat(9 * 1024)).slice(0, 8 * 1024 * 1024));
+    });
+
+    it.each([undefined, 1])('preserves the unscoped native result or output refusal when cleanup is unconfirmed (stdout cap %s)', async maxStdoutBytes => {
+        const io = createProjectNativeToolchainIoForHost({ resolveTool: async () => null });
+        const join = vi.spyOn(processTreeBoundary, 'terminateProcessTree')
+            .mockRejectedValue(new PluginError({ code: 'plugin_exec_termination_incomplete' }));
+        try {
+            const result = io.run({
+                command: process.execPath, cwd: process.cwd(), env: {}, maxStdoutBytes,
+                // Leave the native process live during the first-output capture.
+                args: ['-e', 'process.stdout.write("diagnostics");setTimeout(()=>{process.exitCode=23},300)'],
+            });
+            if (maxStdoutBytes === undefined) {
+                await expect(result).resolves.toMatchObject({ exitCode: 23, stdout: 'diagnostics' });
+            } else {
+                await expect(result).rejects.toMatchObject({ code: 'project_native_toolchain_output_incomplete' });
+            }
+            expect(join).toHaveBeenCalledOnce();
+        } finally {
+            join.mockRestore();
+        }
     });
 
     it('streams native diagnostics without retaining a second result buffer when the reader owns projection', async () => {
@@ -2205,18 +2233,24 @@ describe('createStablePluginExecService', () => {
         })).rejects.toMatchObject({ code: 'plugin_exec_spawn_failed' });
     });
 
-    it('reports a completed native tool failure while Exec retains unverified descendant cleanup', async () => {
+    it.each([undefined, 'preserve-on-success'] as const)('reports a completed tool failure while Exec retains unverified descendant cleanup (%s)', async descendantDisposition => {
         const service = bindPluginExecProcessOwnerForHost(createService(), { kind: 'run', runId: 'native-tool-failure' });
         const custody = readPluginExecProcessCustodyForHost(service);
         const join = vi.spyOn(processTreeBoundary, 'terminateProcessTree')
             .mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_termination_incomplete' }));
+        const reportUncertainty = vi.fn();
+        const unsubscribe = custody.onOutcomeUncertain(reportUncertainty);
         try {
-            const result = await service.run({ executable, args: ['-e', 'process.exit(23)'] },
-                { descendantDisposition: 'preserve-on-success' });
+            const result = await service.run({
+                executable,
+                args: ['-e', 'process.stdout.write("completed diagnostics");process.exitCode=23'],
+            }, descendantDisposition ? { descendantDisposition } : undefined);
             expect(result.termination).toEqual({ observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } });
-            expect(join).toHaveBeenCalled();
+            expect(Buffer.from(result.stdout).toString('utf8')).toBe('completed diagnostics');
+            expect(reportUncertainty).toHaveBeenCalledWith(expect.objectContaining({ code: 'plugin_exec_termination_incomplete' }));
             expect(custody.hasUnsettledProcesses()).toBe(true);
         } finally {
+            unsubscribe();
             join.mockRestore();
             await custody.requestStop();
             await custody.waitForSettlement();
@@ -2433,6 +2467,51 @@ describe('createStablePluginExecService', () => {
                 stderrPreview: expect.stringContaining('Native startup refused:') });
             expect(error).toMatchObject({ stderrPreview: expect.stringContaining('[REDACTED]') });
             expect(JSON.stringify(error)).not.toContain('private-exit-token');
+        } finally { await handle.dispose(); }
+    });
+
+    it('retains the startup exit code and stderr while a JSON-RPC request is pending', async () => {
+        const handle = await createService().clients.spawn({
+            kind: 'jsonRpc', framing: 'jsonLines',
+            launch: { executable, args: ['-e',
+                'process.stdin.once("data", () => process.stderr.write("Error loading configuration: invalid type\\n", () => process.exit(1)))',
+            ] },
+        });
+        try {
+            await expect(handle.client.request('initialize', {}, { timeoutMs: null })).rejects.toMatchObject({
+                code: 'PLUGIN_EXEC_CLIENT_EXITED',
+                message: expect.stringContaining('exit code 1'),
+                stderrPreview: 'Error loading configuration: invalid type',
+            });
+        } finally { await handle.dispose(); }
+    });
+
+    it.skipIf(process.platform === 'win32')('retains the signal that killed a JSON-RPC child with a pending request', async () => {
+        const handle = await createService().clients.spawn({
+            kind: 'jsonRpc', framing: 'jsonLines',
+            launch: { executable, args: ['-e', 'process.stdin.once("data", () => process.kill(process.pid, "SIGKILL"))'] },
+        });
+        try {
+            await expect(handle.client.request('initialize', {}, { timeoutMs: null })).rejects.toMatchObject({
+                code: 'PLUGIN_EXEC_CLIENT_EXITED',
+                message: expect.stringContaining('signal SIGKILL'),
+            });
+        } finally { await handle.dispose(); }
+    });
+
+    it('ends a pending JSON-RPC request when the child closes stdout and keeps running', async () => {
+        const handle = await createService().clients.spawn({
+            kind: 'jsonRpc', framing: 'jsonLines',
+            launch: { executable, args: ['-e', 'process.stdin.on("data", () => require("node:fs").closeSync(1))'] },
+        });
+        try {
+            await expect(handle.client.request('initialize', {}, { timeoutMs: null })).rejects.toMatchObject({
+                code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+                message: 'JSON-RPC stdout is closed',
+            });
+            await expect(handle.process.waitForExit()).resolves.toMatchObject({
+                requestedBy: { kind: 'dispose', reason: 'runtimeRecovery' },
+            });
         } finally { await handle.dispose(); }
     });
 

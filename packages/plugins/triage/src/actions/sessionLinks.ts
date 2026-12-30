@@ -1,3 +1,5 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 
@@ -27,10 +29,22 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
     TriageLinkEntryToSessionActionResultV1
 > {
     return async (input, context: TriageDataActionContext) => {
-        const sessionId = SessionIdSchema.parse(input.sessionId);
+        if ('release' in input) {
+            const result = await releaseInternalTaskForSession(input.entryRef, input.claimSessionId, input.release, context);
+            if (result.kind === 'failed') throw new PluginError({ code: result.code });
+            return { v: 1, status: 'linked', taskClaim: { attempt: input.release.attempt, version: result.version } };
+        }
+        if ('take' in input) {
+            const result = await takeInternalTaskForSession(input.entryRef, input.claimSessionId, input.take, context.requestId, context);
+            if (result.status === 'failed') {
+                throw new PluginError({ code: result.takeRefusal ?? result.failure?.codes[0] ?? 'action_failed' });
+            }
+            return { v: 1, status: 'linked',
+                ...(result.claimOwnedByCall === true ? { taskClaim: result.taskClaim } : {}) };
+        }
         const collections = bindCorpusCollections(requireTriageAccountStorage(context));
         const result = await createTriageSourceSessionRelations(context, collections).write({ ...input,
-            sessionId, linked: true });
+            sessionId: SessionIdSchema.parse(input.sessionId), linked: true });
         if (result.status === 'failed') throw result.failure;
         return { v: 1, status: result.status === 'linked' ? 'linked' : 'failed' };
     };

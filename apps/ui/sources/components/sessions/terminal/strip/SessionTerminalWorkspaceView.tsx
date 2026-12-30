@@ -32,8 +32,8 @@ export type SessionTerminalWorkspaceViewProps = Readonly<{
     onFocusTerminal: (terminalId: string) => void;
     onResize: (command: ResizeCommand) => void;
     canOpenNewShell?: boolean;
-    tabMenuItems: (tabId: string) => readonly DropdownMenuItem[];
-    onTabMenuSelect: (tabId: string, itemId: string) => void;
+    tabMenuItems: (tabId: string, terminalId?: string) => readonly DropdownMenuItem[];
+    onTabMenuSelect: (tabId: string, itemId: string, terminalId?: string) => void;
     emptyAction?: () => void;
     /** Why the list stands in for the terminal (recovered Shells), said once above it. */
     listNote?: string;
@@ -49,7 +49,7 @@ export const SessionTerminalWorkspaceView = React.memo(function SessionTerminalW
     const styles = stylesheet;
     const { workspace } = props;
     const [widthPx, setWidthPx] = React.useState<number | null>(null);
-    const [tabMenu, setTabMenu] = React.useState<Readonly<{ tabId: string; anchor: PopoverAnchor | undefined }> | null>(null);
+    const [tabMenu, setTabMenu] = React.useState<Readonly<{ tabId: string; terminalId?: string; anchor: PopoverAnchor | undefined }> | null>(null);
 
     const descriptorByTabId = React.useMemo(
         () => new Map(props.tabs.map((descriptor) => [descriptor.tabId, descriptor] as const)),
@@ -66,6 +66,8 @@ export const SessionTerminalWorkspaceView = React.memo(function SessionTerminalW
     const focusedTerminalId = activeTab?.focusedTerminalId ?? null;
 
     const onTabMenu = React.useCallback((tabId: string, event: unknown) => setTabMenu({ tabId, anchor: resolvePointerMenuAnchor(event) }), []);
+    const onRowMenu = React.useCallback((tabId: string, event: unknown, terminalId: string) => setTabMenu({ tabId, terminalId, anchor: resolvePointerMenuAnchor(event) }), []);
+    const tabMenuItems = tabMenu ? props.tabMenuItems(tabMenu.tabId, tabMenu.terminalId) : [];
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = Math.round(event.nativeEvent.layout.width);
         setWidthPx((current) => (current === next ? current : next));
@@ -89,7 +91,7 @@ export const SessionTerminalWorkspaceView = React.memo(function SessionTerminalW
             <View style={styles.body}>
                 {props.renderTerminals === false && props.tabs.length > 0 ? (
                     <SessionTerminalList tabs={props.tabs} activeTabId={workspace.activeTabId} focusedTerminalId={focusedTerminalId}
-                        onActivateTab={props.onActivateTab} onFocusTerminal={props.onFocusTerminal} onTabMenu={onTabMenu} note={props.listNote}
+                        onActivateTab={props.onActivateTab} onFocusTerminal={props.onFocusTerminal} onTabMenu={onRowMenu} note={props.listNote}
                         testIdPrefix={props.testIdPrefix ? `${props.testIdPrefix}-list` : undefined} />
                 ) : activeTab && props.renderTerminals !== false ? (
                     <View style={styles.canvas}>
@@ -120,18 +122,18 @@ export const SessionTerminalWorkspaceView = React.memo(function SessionTerminalW
                         focusedTerminalId={focusedTerminalId}
                         onActivateTab={props.onActivateTab}
                         onFocusTerminal={props.onFocusTerminal}
-                        onTabMenu={onTabMenu}
+                        onTabMenu={onRowMenu}
                         testIdPrefix={props.testIdPrefix ? `${props.testIdPrefix}-list` : undefined}
                     />
                 ) : null}
             </View>
             </SurfaceStateSizeProvider>
-            {tabMenu ? (
+            {tabMenu && tabMenuItems.length > 0 ? (
                 <DropdownMenu
                     open
                     onOpenChange={(open) => { if (!open) setTabMenu(null); }}
-                    items={props.tabMenuItems(tabMenu.tabId)}
-                    onSelect={(itemId) => { const tabId = tabMenu.tabId; setTabMenu(null); props.onTabMenuSelect(tabId, itemId); }}
+                    items={tabMenuItems}
+                    onSelect={(itemId) => { const { tabId, terminalId } = tabMenu; setTabMenu(null); props.onTabMenuSelect(tabId, itemId, terminalId); }}
                     search={false}
                     trigger={null}
                     popoverAnchor={tabMenu.anchor}

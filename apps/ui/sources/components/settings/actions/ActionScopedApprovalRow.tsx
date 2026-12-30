@@ -16,6 +16,7 @@ export const ActionScopedApprovalRow = React.memo(function ActionScopedApprovalR
     subtitle?: string;
     icon?: React.ReactNode;
     value: ActionScopedApprovalMode;
+    approvalWaivable: boolean;
     disabled?: boolean;
     onChange: (mode: ActionScopedApprovalMode) => void;
     /** Injected by `ItemGroup`, which owns the section's row dividers. */
@@ -24,8 +25,8 @@ export const ActionScopedApprovalRow = React.memo(function ActionScopedApprovalR
     const options = React.useMemo(() => [
         { id: 'default' as const, label: t('settingsActions.scopedMachines.default') },
         { id: 'ask_first' as const, label: t('settingsActions.modes.askFirst') },
-        { id: 'allowed' as const, label: t('settingsActions.modes.allowed') },
-    ], []);
+        ...(props.approvalWaivable ? [{ id: 'allowed' as const, label: t('settingsActions.modes.allowed') }] : []),
+    ], [props.approvalWaivable]);
     return (
         <SegmentedChoiceItem
             testID={props.testIDPrefix}

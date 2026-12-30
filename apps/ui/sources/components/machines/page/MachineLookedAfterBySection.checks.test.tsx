@@ -6,6 +6,7 @@ import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HOME_MON
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
   createProviderSettingsAccountHarness,
@@ -33,11 +34,14 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
 const { MachineServicesHubTab } = await import('./MachineTabCompositions');
+const { MachinePageStateContext } = await import('./machinePageContext');
+const { useManagedEnrolledMachine } = await import('@/components/settings/machines/managed/useManagedEnrolledMachine');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
 const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
 const { buildTriggerTarget } = await import('@/components/workflows/triggers/sessionTriggerForm');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { t } = await import('@/text');
 
 afterEach(async () => {
@@ -92,9 +96,11 @@ const HOME_RATE = { intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBe
 const NOTIFY_WORKFLOW = '11111111-1111-4111-8111-111111111111';
 const homeId = (n: number) => `srv_looked_after_checks_${n}`;
 let homes = 0;
-async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean }> = {}) {
+async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean; twoProjects?: boolean; otherHomeActive?: boolean; shared?: boolean }> = {}) {
   const serverIdentityId = homeId(++homes);
   const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'shop', projectSourceId: 'shop-source' });
+  const twin = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'blog', projectSourceId: 'blog-source' });
+  const environments = options.twoProjects ? [environment, twin] : [environment];
   const details = [await environmentCheck('1', 'shop'), await environmentCheck('2', 'elsewhere'),
     await homeCheck('3', { definition: { kind: 'daemon_offline', target: { machineId: MACHINE_ID }, ...HOME_RATE } }),
     await homeCheck('4', { definition: { kind: 'daemon_offline', target: { machineId: 'other' }, ...HOME_RATE } }),
@@ -106,8 +112,11 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
       // A Home without plans looks after Machines itself, at no price.
       '/v1/account/plan': { status: 404, body: { error: 'not_found' } },
       '/v1/deployments/machine-references': { body: { homeId: serverIdentityId, machineId: MACHINE_ID, coverage: 'complete', nextCursor: null,
-        references: [{ kind: 'deployment_environment', id: 'shop', name: '', deploymentRoles: ['runtime'] }] } },
-      '/v1/deployments/environments': { body: { ok: true, items: [environment], nextCursor: null } },
+        references: environments.map(({ id }) => ({ kind: 'deployment_environment', id, name: '', deploymentRoles: ['runtime'] })) } },
+      '/v1/deployments/environments': { body: { ok: true, items: environments, nextCursor: null } },
+      '/v1/projects/sources': { body: { ok: true, sources: environments.map(({ projectSourceId }) => ({ id: projectSourceId, revision: 1,
+        name: projectSourceId === 'shop-source' ? 'Shop' : 'Blog', audience: [], owner: { kind: 'account', accountId: 'account-a' }, createdByAccountId: 'account-a' })),
+        coverage: { complete: true, nextCursor: null } } },
       'POST /v3/automations/query': { select: input => ({ body: typeof input === 'object' && input !== null && 'subject' in input
         ? { automations: [], nextCursor: null, skippedNotSharedCount: 0, attached: options.savedNotify ? [{
           automationId: 'tell-me', triggerId: 'offline', workflowDefinitionId: NOTIFY_WORKFLOW, relation: 'direct',
@@ -120,8 +129,8 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
   const writer = await captureLazyActionAccountContext(serverId);
   const { scope } = writer.accountLifetime;
   try {
-    await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
-      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop Production' }, body: '{}' });
+    for (const { id, contentArtifactId } of environments) await writer.createArtifactDocument({ artifactId: contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: options.twoProjects ? 'Production' : `${id === 'shop' ? 'Shop' : 'Blog'} Production` }, body: '{}' });
     const target = buildTriggerTarget({ kind: 'notifyMe', message: 'It went offline', title: '', channels: [] }, 'account');
     if (target?.kind !== 'inline') throw new Error('Expected the notify steps');
     await writer.createArtifactDocument({ artifactId: NOTIFY_WORKFLOW,
@@ -132,17 +141,66 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
   await act(async () => { storage.setState({ automations: { '1': checkSummary('1'), '2': checkSummary('2'),
     ...Object.fromEntries(['3', '4', '5'].map(id => [id, checkSummary(id, HOME_MONITOR_EVENT_REFS_V1.monitor)])) }, isDataReady: true,
     automationDefinitionNextCursor: null }); });
-  const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider>
+  const activeHome = options.otherHomeActive ? await account.addHome({
+    name: 'Other Home', serverUrl: 'https://other-machine-checks.example', accountId: 'other-owner',
+  }) : serverId;
+  // The page around this tab, with the Machine and managed record it has read.
+  function Page(props: React.PropsWithChildren) {
+    const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: MACHINE_ID });
+    const target = { machineId: MACHINE_ID, requestedServerId: serverId, serverId, activeServerId: activeHome,
+      machine: { ...machine, isShared: options.shared === true }, machineName: 'hetzner-vps', machineSentenceName: 'hetzner-vps',
+      isServerSwitching: false, isHydratingMachine: false, switchReady: true };
+    return <MachinePageStateContext.Provider value={{ target, managedEnrolled, refreshKey: 0, reload: async () => {} }}>{props.children}</MachinePageStateContext.Provider>;
+  }
+  const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider><Page>
     <MachineServicesHubTab serverId={serverId} machineId={MACHINE_ID} machineName="hetzner-vps" online
       params={{ id: 'services' }} setParams={() => {}} />
-  </AppPaneProvider></InboxArtifactSourceBoundary>);
+  </Page></AppPaneProvider></InboxArtifactSourceBoundary>);
   const settle = (check: () => unknown) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
   const label = (testID: string) => screen.findHostByTestId(testID)?.props.accessibilityLabel as string | undefined;
-  await settle(() => expect(screen.findHostByTestId('machine-detail.response.tellYou'), screen.getTextContent()).not.toBeNull());
-  return { screen, settle, label, scope };
+  if (!options.otherHomeActive) {
+    await settle(() => expect(screen.findHostByTestId('machine-detail.response.tellYou'), screen.getTextContent()).not.toBeNull());
+  }
+  return { screen, settle, label, scope, activeHome };
 }
 
 const section = 'alwaysOnLookAfter' as const;
+
+it('opens the Machine health starter on its addressed Home with the check left for setup', async () => {
+  const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+  const { screen, settle, scope, activeHome } = await openServices({ otherHomeActive: true });
+  const restorePopoverGlobals = withPopoverWebGlobals();
+  try {
+    expect(getActiveServerId()).toBe(activeHome);
+    const starter = 'subject-triggers-starter:healthFailed';
+    await settle(() => expect(screen.findByTestId(starter), screen.getTextContent()).not.toBeNull());
+    await act(async () => screen.findByTestId(starter)!.props.onPress());
+    await act(async () => screen.findByTestId('workflow-builder-open-editor')!.props.onPress());
+    const route = routerMock.spies.push.mock.calls.at(-1)?.[0];
+    if (typeof route !== 'object' || route === null || !('params' in route)) throw new Error('Expected Workflow editor route');
+    const params = route.params;
+    if (typeof params !== 'object' || params === null || !('definitionDraftSeedId' in params) ||
+        typeof params.definitionDraftSeedId !== 'string') throw new Error('Expected Workflow definition draft seed ID');
+    const seed = readWorkflowDefinitionDraftSeed(params.definitionDraftSeedId, scope);
+    expect(seed?.incompleteTriggers?.pending[0]?.eventSeed).toEqual({
+      eventRef: HEALTH_CHECK_EVENT_REFS_V1.failed,
+      monitoringMachineId: MACHINE_ID,
+      setupInput: { v: 1, serverId: scope.serverId },
+    });
+    expect(getActiveServerId()).toBe(activeHome);
+  } finally {
+    restorePopoverGlobals();
+    await screen.unmount();
+  }
+});
+
+// Watching runs as the computer's owner, so nobody else is offered a folder or a health check of it to watch.
+it.each([true, false])('offers to watch a folder or a health check only on an own computer (shared: %s)', async (shared) => {
+  const { screen, settle } = await openServices({ shared });
+  await settle(() => expect(screen.findByTestId('subject-triggers-starter:nightly'), screen.getTextContent()).not.toBeNull());
+  expect(['folderWatch', 'healthFailed'].filter(starter => screen.findByTestId(`subject-triggers-starter:${starter}`) !== null))
+    .toEqual(shared ? [] : ['folderWatch', 'healthFailed']);
+});
 
 it('lists the checks of what runs on this Machine and no other, and opens one', async () => {
   const { screen, settle } = await openServices();
@@ -166,6 +224,14 @@ it('adds a check for what runs here, observed from this Machine', async () => {
     deploymentEnvironment: { projectSourceId: 'shop-source', environmentId: 'shop' },
     seed: { monitoringMachineId: MACHINE_ID, setupInput: { subject: { kind: 'environment', environmentId: 'shop' }, environmentName: 'Shop Production' } },
   });
+});
+
+it('names the Project of each subject when several run here, since Environments share names', async () => {
+  const { screen, settle } = await openServices({ twoProjects: true });
+  await settle(() => expect(screen.findHostByTestId('machine-detail.checks.add')).not.toBeNull());
+  const titles = () => screen.findAllByType(DropdownMenu).flatMap(menu => menu.props.items as readonly { id: string; title: string }[])
+    .filter(item => item.id.startsWith('environment:')).map(item => item.title).sort();
+  await settle(() => expect(titles()).toEqual(['Blog · Production', 'Shop · Production']));
 });
 
 it('says each response is off until it is saved, and opens it filled in for this Machine', async () => {

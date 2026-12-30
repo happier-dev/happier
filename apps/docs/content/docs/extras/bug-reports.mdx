@@ -25,7 +25,7 @@ Use these env vars on the Happier server:
 - `HAPPIER_FEATURE_BUG_REPORTS__ACCEPTED_ARTIFACT_KINDS` (comma-separated allowlist)
 - `HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ENABLED` (default `0`)
 - `HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ACCESS_MODE` (default `owner`, allowed: `authenticated`, `owner`)
-- `HAPPIER_SERVER_OWNER_USER_IDS` (comma-separated server owner account ids for owner-gated features)
+- `HAPPIER_SERVER_OWNER_USER_IDS` (comma-separated server owner account ids or one id per line)
 - `HAPPIER_BUG_REPORTS_SERVER_LOG_PATH` (optional explicit server log path)
 - `HAPPIER_BUG_REPORTS_SERVER_LOG_MAX_BYTES` (default `262144`, max tail bytes read from server log snapshot)
 - `HAPPIER_DIAGNOSTICS_BUG_REPORT_SNAPSHOT_RATE_LIMIT_MAX` (default `30`)
@@ -47,7 +47,7 @@ For shared servers, keep `HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ACCESS_MODE=own
 
 ## Similar issues (duplicates)
 
-To reduce duplicate reports, Happier can search GitHub for potentially similar issues while you fill the report.
+To reduce duplicate reports, Happier can search for potentially similar GitHub issues while you fill the report. For this, the text entered so far goes to the report service with recognized secrets removed, before you send the report.
 
 - In the app, you can select one of the suggested issues to post your report as a comment instead of opening a new issue.
 - In the CLI, you can:
@@ -64,7 +64,7 @@ Only a title and **What happened?** are required text fields. **Add more detail*
 
 Diagnostics include limited technical context by default, such as versions and collection status. To share raw logs, select **App and daemon logs**, **Happier session logs**, or **Provider transcript**. Session logs can contain conversation excerpts. Automatic transcript attachment currently supports Claude Code and Codex, using matching files in their configured local homes.
 
-Use **Preview diagnostics** to inspect the attachments and their collection status. Missing files, offline machines and older CLIs remain visible as unavailable or needing an update; they do not prevent sending the report text. Happier does not substitute a different session's logs. With the same session and collection settings, submission reuses the attachment contents prepared for the preview. Preview again after changing those settings.
+Use **Preview diagnostics** to inspect the attachments and their collection status. Missing files, offline machines and older CLIs remain visible as unavailable or needing an update; they do not prevent sending the report text. Happier does not substitute a different session's logs. With the same session and collection settings, submission reuses the attachment contents prepared for the preview. Preview again after changing those settings or discarding a saved crash. A pasted CLI doctor report is available to preview when daemon attachments are selected, even with raw logs turned off.
 
 Report text is public in the GitHub issue or comment. Diagnostic attachments are sent privately to Happier maintainers. Collection redacts recognized secrets, but this does not remove all personal, project or conversation content. Review both your report text and attachments before sharing them.
 
@@ -72,7 +72,7 @@ Report text is public in the GitHub issue or comment. Diagnostic attachments are
 
 Development source captures the latest UI exception, React component stack, timestamp, app/OTA metadata, loaded browser asset URLs, desktop wrapper version when available, OS details and recent action trail before either recovery restart action. Browser asset URLs can identify production bundles; a development Metro URL does not establish an exact source revision. **Restart and open bug report** also opens the report composer after restarting. These changes are not yet established as available in a released app.
 
-The composer fills the title, summary, current behavior and available environment fields from the saved crash. Review and edit those fields before submitting, including removing any remaining private information. Crash-prefilled drafts do not run automatic similar-issue searches. Optional logs and action-trail diagnostics still use the existing preview and consent controls; the original stack is not attached again behind your edited fields.
+The composer fills the title, summary, current behavior and available environment fields from the saved crash. Review and edit those fields before submitting, including removing any remaining private information. Crash-prefilled drafts do not run automatic similar-issue searches. You can still preview optional logs and action-trail diagnostics and choose whether to attach them; the original stack is not attached again behind your edited fields.
 
 The saved crash survives opening, leaving and reopening the composer. A successful submission or **Discard saved crash** removes it; a newer crash replaces it. Long stacks are visibly shortened to fit the report field. **Copy error details** copies the full saved stack so you can review the omitted portion locally.
 

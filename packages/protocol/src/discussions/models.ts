@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { ReactionFactV1Schema } from '../expressions/reactionsV1.js';
+import { DiscussionReactionFactV1Schema } from '../expressions/reactionsV1.js';
 
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageAccountActorV1Schema } from '../sessions/messages/sessionMessageAccountActorV1.js';
@@ -121,8 +121,12 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: z.nullable(DiscussionLocalIdSchema),
   titleContent: createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema),
   latestMessage: DiscussionLatestMessageV1Schema,
-  /** Present only for Doc-scoped preparation; null is a known admission/key refusal. */
+  /** Present on artifact-scoped lists; null is a known admission/key refusal. */
   firstMessage: z.optional(z.nullable(DiscussionMessageV1Schema)),
+  /** Negotiated on Doc lists; includes a settled suggestion so an older one cannot reappear. */
+  currentDocProposal: z.optional(z.nullable(DiscussionMessageV1Schema)),
+  /** Present on active Canvas lists; null means there is no readable open proposal. */
+  newestOpenCanvasProposal: z.optional(z.nullable(DiscussionMessageV1Schema)),
   messageSeq: SequenceSchema,
   /** null means no active tracked cursor. It never means implicit zero. */
   lastReadSeq: z.nullable(SequenceSchema),
@@ -168,7 +172,7 @@ export const DiscussionMessageV1Schema = lazyZodSchema(() => z.strictObject({
   requesterAccountActor: z.optional(z.nullable(SessionMessageAccountActorV1Schema)),
   producerV1: z.nullable(DiscussionProducerV1Schema),
   content: createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema),
-  reactions: z.optional(z.array(ReactionFactV1Schema)),
+  reactions: z.optional(z.array(DiscussionReactionFactV1Schema)),
   mentionedAccountIds: z.array(DiscussionAccountIdSchema),
   /** Null/absent only for retained messages committed before executable addressing existed. */
   addressingV1: z.optional(z.nullable(DiscussionMessageAddressingV1Schema)),

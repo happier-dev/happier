@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
@@ -171,7 +172,7 @@ import { resolveWorkspaceFileQueryLimit, resolveWorkspaceFileSearchPageAvailabil
 import { tryBuildWorkspaceCacheKey, workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { createWorkspaceSymbolSearchSource, type WorkspaceSymbolSearchInput } from './workspaceSymbolSearchSource';
 import { useOpenProject } from '@/components/projects/useOpenProject';
-import { useAddressedProjectCheckoutCensuses } from '@/components/projects/detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensuses } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import {
@@ -293,6 +294,7 @@ export type UniversalSearchControllerProps = Readonly<{
     commands: readonly Command[];
     /** An imperative modal receives the opener captured by its retained Workspace owner. */
     openWorkspaceFile?: ReturnType<typeof useWorkspaceFileOpener>['open'];
+    navigateToSession?: ReturnType<typeof useNavigateToSession>;
     /** P7/PAGE supplies the existing active document holder; Search never loads a second document. */
     symbols?: WorkspaceSymbolSearchInput;
     initialQuery?: string;
@@ -406,7 +408,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         pluginAccount.lifetime,
         pluginAccount.revision,
     );
-    const navigateToSession = useNavigateToSession();
+    const inheritedNavigateToSession = useNavigateToSession();
+    const navigateToSession = props.navigateToSession ?? inheritedNavigateToSession;
     const paneContext = useOptionalAppPaneContext();
     const router = useRouter();
     const openProject = useOpenProject();
@@ -1024,7 +1027,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 const literalFile = literalPage?.items.find(file => file.fullPath === value);
                 const pageItems = literalFile ? [literalFile, ...page.items.filter(file => file.fullPath !== literalFile.fullPath)]
                     : [...page.items, ...(literalPage?.items ?? []).filter((candidate) => !page.items.some((item) => item.fullPath === candidate.fullPath))];
-                const existingPaths = page.corpusTruncated ? null : workspaceFileSearchCache.readFilePaths(workspaceScope, selectedCredentialBinding);
+                const existingPaths = workspaceFileSearchCache.readFilePaths(workspaceScope, selectedCredentialBinding);
                 const recentMatches = new Set(matchWorkspaceFileNames(quickOpenSources.recentPaths.map(workspacePathToFileSearchItem), searchQuery).map(file => file.fullPath));
                 const recentPaths = literalFile ? [] : selectRecentWorkspaceFiles(quickOpenSources.recentPaths, existingPaths, recentMatches);
                 const recentSet = new Set(recentPaths);
@@ -1104,9 +1107,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         accountLifetime: selectedCredentialIsCurrent ? selectedCredentialBinding : null,
         matcher: replaceMatcher, unsavedPaths,
     });
-    useReplaceUndoOnClose(replaceModel, replaceModel.undoOnClose
-        ? machineNameById.get(replaceModel.undoOnClose.machineId) ?? t('universalSearch.thisMachine')
-        : machineLabel);
+    useReplaceUndoOnClose(replaceModel, machineNameById);
     const reviewActive = replaceMatcher !== null;
     const commits = React.useMemo<UniversalSearchSource>(() => {
         // An offline folder is said once, under Text in files (lab ST "Machine offline"); this group steps aside.
@@ -1545,7 +1546,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             return { ok: false };
         } finally {
             retirement.dispose();
-            await authority?.release();
+            await releaseCompletedServerRequest(authority);
         }
     }, [credentialBindings]);
 
@@ -1565,6 +1566,14 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             ?? readCommandPaletteOptionCommand(option);
         committedResultRef.current = null;
         committedPluginActivationRef.current = null;
+        if (commandIntent === 'current' && command?.searchMode) {
+            selectSource(command.searchMode.source);
+            if (command.searchMode.source === 'fileContent') {
+                replaceToggledOpen.current = command.searchMode.replace === true;
+                setReplaceOpen(command.searchMode.replace === true);
+            }
+            return;
+        }
         setSelectedOptionId(optionId);
         const sourceAccountIsCurrent = () => {
             if (!result || !('accountId' in result.target)) return true;
@@ -1609,13 +1618,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                             });
                         },
                         navigateToSession: (sessionId, options) => {
-                            const { find, ...destination } = options ?? {};
+                            const { find, query, ...destination } = options ?? {};
                             return openChatWithFindSeed({
                                 handoff: paneContext?.fileFindSeedHandoff,
                                 destination: { sessionId, serverId: destination.serverId ?? '' }, seed: find,
                                 // The destination owns launch custody after Search dismisses.
                                 authority: paneContext?.fileFindSeedAccountBindings.get(resolveServerProfileScopeIdForIdentifier(destination.serverId)),
-                                open: () => navigateToSession(sessionId, destination),
+                                query, open: routeQuery => navigateToSession(sessionId, { ...destination, query: routeQuery }),
                             });
                         },
                         push: (path) => { router.push(path as never); },

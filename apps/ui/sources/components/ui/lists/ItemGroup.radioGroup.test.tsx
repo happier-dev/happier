@@ -72,6 +72,35 @@ function keyEvent(key: string) {
 }
 
 describe('ItemGroup radio selection', () => {
+    it('tabs into Choose by hand when checked and selects a preset once with an arrow', async () => {
+        const { ManagedStartFromSection } = await import('@/components/settings/machines/managed/ManagedStartFromSection');
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { opened } = createPlainManagedMachinePresetFixture({
+            id: 'saved', homeId: 'home', revision: 1, name: 'Saved preset',
+            owner: { kind: 'account', accountId: 'owner' },
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'server' }, schemaVersion: 1, name: 'Saved preset', choices: {} },
+        });
+        const onChange = vi.fn();
+        const focusPreset = vi.fn();
+        function Harness() {
+            const [selectedId, setSelectedId] = React.useState<string | null>(null);
+            return <ManagedStartFromSection presets={[opened]} selectedId={selectedId} disabled={false}
+                onChange={id => { onChange(id); setSelectedId(id); }} testID="start-from" />;
+        }
+        const screen = await renderScreen(<Harness />, {
+            createNodeMock: (element) => element.props.testID === 'start-from:saved' ? { focus: focusPreset } : {},
+        });
+        const hand = screen.findByTestId('start-from:hand')!;
+        expect(hand.props['aria-checked']).toBe(true);
+        expect(hand.props.tabIndex).toBe(0);
+        await screen.pressByTestIdAsync('start-from:hand');
+        expect(onChange).not.toHaveBeenCalled();
+        await act(async () => hand.props.onKeyDown(keyEvent('ArrowDown')));
+        expect(onChange.mock.calls).toEqual([['saved']]);
+        expect(focusPreset).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('start-from:saved')!.props['aria-checked']).toBe(true);
+        expect(screen.findByTestId('start-from:saved')!.props.tabIndex).toBe(0);
+    });
     it.each([undefined, 'Explicit name'])('names a titled radio group with its title unless explicitly labeled (%s)', async (accessibilityLabel) => {
         const screen = await renderScreen(
             <ItemGroupComponent title="Use" accessibilityRole="radiogroup" accessibilityLabel={accessibilityLabel}>
@@ -131,6 +160,27 @@ describe('ItemGroup radio selection', () => {
                 checked: false,
                 disabled: true,
             });
+        } finally {
+            (Platform as { OS: string }).OS = previousPlatform;
+        }
+    });
+
+    it('exposes a named native radio group for a bare Home picker', async () => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
+        (Platform as { OS: string }).OS = 'ios';
+        try {
+            const screen = await renderScreen(
+                <ItemGroupComponent surface="none" accessibilityRole="radiogroup" accessibilityLabel="Choose a Home">
+                    <ItemComponent title="Home A" testID="home-a" accessibilityRole="radio" selected onPress={() => {}} />
+                    <ItemComponent title="Home B" testID="home-b" accessibilityRole="radio" onPress={() => {}} />
+                </ItemGroupComponent>,
+            );
+            const group = screen.findAllByType('View' as never)
+                .find(node => node.props.accessibilityRole === 'radiogroup');
+            expect(group?.props.accessibilityLabel).toBe('Choose a Home');
+            expect(screen.findByTestId('home-a')?.props.accessibilityState.checked).toBe(true);
+            expect(screen.findByTestId('home-b')?.props.accessibilityState.checked).toBe(false);
         } finally {
             (Platform as { OS: string }).OS = previousPlatform;
         }

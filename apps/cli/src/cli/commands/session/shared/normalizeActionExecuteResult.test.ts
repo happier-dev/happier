@@ -1,14 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { LOCAL_SERVICES_PRESENTATION } from '@/cli/actions/localServicesPresentation';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance/accounts';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
+
+it('prints the automatic rollback refusal beside the original migration failure', () => {
+  const errorCode = 'deployment_migration_failed';
+  const rollbackFailureCode = 'action_forbidden';
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode, details: {
+    serverId: 'home', environmentId: 'environment', targetLinkId: 'target', deploymentId: 'deployment',
+    failure: { code: errorCode, phase: 'activate' }, rollbackFailureCode,
+  } });
+  if (failure.ok) throw new Error('Expected a failed deployment');
+  expect(projectCliActionFailure(failure)).toMatchObject({ code: errorCode, details: { rollbackFailureCode } });
+  const text = formatCliActionFailureText(undefined, failure);
+  expect(text).toContain(errorCode);
+  expect(text).toContain(rollbackFailureCode);
+});
 
 it('carries the API token refusal from the Home to the terminal', () => {
   const refusal = {
@@ -22,6 +38,33 @@ it('carries the API token refusal from the Home to the terminal', () => {
     errorCode: 'present_user_required',
     errorMessage: refusal.error,
   });
+});
+
+it('renders a reviewed Duplicate’s exact database recovery and provider page', () => {
+  const contribution = { pluginId: 'example.copy-data', localId: 'postgres' };
+  const errorCode = 'action_forbidden';
+  const details = {
+    kind: 'partial', phase: 'target', errorCode, environmentId: 'copy', revision: 1, savedSecrets: [],
+    remedy: 'Billing sandbox was created and is not connected. Run the provided Link action to connect it to the copy.',
+    continuation: { actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, input: {
+      serverId: 'home', environmentId: 'copy', expectedRevision: 1, requestKey: 'link-billing', title: 'Billing sandbox',
+      targetId: 'postgres', targetKind: 'database', role: 'data', machines: [],
+      source: { kind: 'plugin', contribution },
+      provider: { credentialPrincipal: { kind: 'account', accountId: 'alice',
+        purpose: { consumer: contribution, purpose: 'manage' },
+        target: { kind: 'account', account: { service: { pluginId: 'example.copy-data', localId: 'account' }, accountId: 'personal' } } },
+        providerIdentity: { providerAccountId: 'account', providerResourceId: 'database-id', providerEnvironment: 'primary' },
+        providerEnvironment: { kind: 'native', selection: { branchId: 'primary' } },
+        data: { engine: 'postgres', providerConsole: { label: 'Open provider', url: 'https://provider.test/billing' } } },
+    } },
+  };
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode, details });
+  expect(failure).toMatchObject({ ok: false, details });
+  if (failure.ok) throw new Error('Expected partial failure');
+  const rendered = formatCliActionFailureText(undefined, failure);
+  expect(rendered).toContain('Billing sandbox was created and is not connected.');
+  expect(rendered).toContain(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1);
+  expect(rendered).toContain('https://provider.test/billing');
 });
 
 it('says in words that the person turned an Action off', () => {
@@ -99,7 +142,42 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
   expect(project('encryption_inconsistent').message).not.toContain('happier auth recovery-key login');
 });
 
+it('preserves the concurrent computer refusal and tells the requester what to do', () => {
+  const errorCode = 'concurrent_computer_limit_reached';
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode });
+  if (failure.ok) throw new Error('Expected a refusal');
+  expect(projectCliActionFailure(failure)).toMatchObject({
+    code: errorCode,
+    message: expect.stringMatching(/running at the same time.*Stop one/),
+  });
+  expect(formatCliActionFailureText(undefined, failure)).toMatch(/running at the same time.*Stop one/);
+});
+
 describe('CLI Action failure presentation', () => {
+  it.each([
+    ['managed_start_failed', 'This machine couldn’t start.'],
+    ['controller_unavailable', 'The computer that manages this machine needs to be online.'],
+  ])('heads the settled managed wake refusal %s with recovery copy', (nativeErrorReason, heading) => {
+    const errorCode = 'target_unavailable';
+    const failureCause = { phase: 'machines.managed.wake', errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason };
+    const refusal = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+      error: 'invalid_request', code: errorCode, failureCause,
+    }));
+    const failure = normalizeActionExecuteResult(refusal);
+    if (failure.ok) throw new Error('Expected the Home to refuse');
+
+    expect(formatCliActionFailureText(undefined, failure).split('\n')[0]).toBe(heading);
+    expect(projectCliActionFailure(failure)).toMatchObject({ code: errorCode, failureCause });
+  });
+
+  it('carries a missing Home sign-in address through the Action refusal with Reach recovery', () => {
+    const code = 'home_sign_in_address_missing';
+    const failure = normalizeActionExecuteResult({ ok: false, errorCode: code, error: code });
+    if (failure.ok) throw new Error('Expected the Home to refuse');
+    expect(projectCliActionFailure(failure)).toMatchObject({ code });
+    expect(formatCliActionFailureText(undefined, failure)).toMatch(/administrator.*Administration > Reach/);
+  });
+
   it('reports the Setup exit consistently for Start and Move', () => {
     const actionId = 'localServices.launcher.start';
     const reasonCode = 'project_setup_step_failed';
@@ -109,8 +187,11 @@ describe('CLI Action failure presentation', () => {
       snapshot: { v: 1, machineId: 'machine', updatedAt: 1, targets: [] },
     }, { actionId });
     if (!start) throw new Error('Expected a failed Start');
-    const move = { ok: false as const, error: reasonCode, errorCode: reasonCode, details: { establishmentFailure } };
-    for (const [result, id] of [[start, actionId], [move, 'projects.service.relocate']] as const) {
+    const failures: Array<[Parameters<typeof normalizeActionExecuteResult>[0], string]> = [
+      [{ ...start, ok: false, error: start.errorCode }, actionId],
+      [{ ok: false, error: reasonCode, errorCode: reasonCode, details: { establishmentFailure } }, 'projects.service.relocate'],
+    ];
+    for (const [result, id] of failures) {
       const failure = normalizeActionExecuteResult(result);
       if (failure.ok) throw new Error('Expected a failed Action');
       expect(projectCliActionFailure(failure)).toMatchObject({ code: reasonCode, details: { establishmentFailure } });
@@ -131,6 +212,31 @@ describe('CLI Action failure presentation', () => {
     const ready = { ...details, confirmation: 'a'.repeat(64), impact: { ...details.impact, nextCursor: null } };
     expect(formatCliActionFailureText(undefined, { errorCode: details.error, details: ready }))
       .toContain(`--mtls-mapping-confirmation ${'a'.repeat(64)}`);
+  });
+
+  it('shows one page of a full certificate review in the terminal and keeps every row in JSON', () => {
+    const pageSize = HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    const items = Array.from({ length: pageSize + 1 }, (_, index) => ({
+      accountId: `person-${index + 1}`, displayName: `Person ${index + 1}`, status: 'automatic', reason: null,
+    }));
+    const details = HomeMtlsMappingReviewV1Schema.parse({
+      error: 'home_mtls_mapping_review', confirmation: null,
+      impact: { counts: { automatic: items.length, needsAttention: 0, blocked: 0 }, items, nextCursor: null },
+    });
+    const failure = normalizeActionExecuteResult({ ok: false, errorCode: details.error, error: details.error, details });
+    if (failure.ok) throw new Error('Expected a review');
+
+    expect(projectCliActionFailure(failure).details).toEqual(details);
+    const text = formatCliActionFailureText(undefined, failure);
+    expect(text.split('\n').filter(line => /^  Person \d+:/.test(line))).toHaveLength(pageSize);
+    expect(text).toContain(`  Person ${pageSize}: moves along`);
+    expect(text).not.toContain(`  Person ${pageSize + 1}:`);
+    expect(text).toContain(`--mtls-mapping-cursor person-${pageSize}`);
+
+    const lastPage = { ...details, impact: { ...details.impact, items: items.slice(pageSize) } };
+    const lastPageText = formatCliActionFailureText(undefined, { errorCode: details.error, details: lastPage });
+    expect(lastPageText).toContain(`  Person ${pageSize + 1}: moves along`);
+    expect(lastPageText).not.toContain('--mtls-mapping-cursor');
   });
 
   it('says how to pass the key on when a member change would lock encrypted Team items', () => {
@@ -345,4 +451,10 @@ it('preserves authored guidance and does not redirect unrelated credential refus
     { errorCode: 'approval_execution_outcome_unknown', errorMessage: 'The Machine must reconnect.', details: { reasonCode: 'target_unavailable' } },
     { errorCode: 'approval_execution_outcome_unknown', errorMessage: 'Review this exact request in your organization app.', details: { reasonCode: 'credential_scope_denied' } },
   ]) expect(projectCliActionFailure(refusal).message).toBe(refusal.errorMessage);
+});
+
+it('explains a repeated Session takeover in the terminal and preserves the JSON refusal', () => {
+  const failure = { errorCode: 'invalid_request', errorMessage: 'session_is_not_external' };
+  expect(formatCliActionFailureText(undefined, failure)).toMatch(/already runs in Happier.*continue/i);
+  expect(projectCliActionFailure(failure)).toMatchObject({ code: 'invalid_request', message: 'session_is_not_external' });
 });

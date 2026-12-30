@@ -64,7 +64,7 @@ export function createPluginCollectionTableQuery<
     return index;
   };
 
-  const fetch = async (reset: boolean): Promise<void> => {
+  const fetch = async (reset: boolean, requestedSort = sort): Promise<void> => {
     if (inFlight !== undefined) return inFlight;
     const cursor = reset ? undefined : nextCursor;
     if (!reset && cursor === undefined) return;
@@ -73,14 +73,15 @@ export function createPluginCollectionTableQuery<
     inFlight = (async () => {
       try {
         const request: PluginCollectionQuery = {
-          index: indexFor(sort.field),
-          order: toWireOrder(sort.direction),
+          index: indexFor(requestedSort.field),
+          order: toWireOrder(requestedSort.direction),
           ...(cursor === undefined ? {} : { cursor }),
           limit: input.pageSize,
         };
         const page = await input.query(request);
         rows = reset ? page.rows : [...rows, ...page.rows];
         nextCursor = page.nextCursor;
+        sort = requestedSort;
         status = 'ready';
       } catch (caught: unknown) {
         error = caught;
@@ -105,11 +106,10 @@ export function createPluginCollectionTableQuery<
     loadMore: () => fetch(false),
     setSort: async (field, direction) => {
       indexFor(field);
-      sort = { field, direction };
       if (inFlight !== undefined) {
         await inFlight.catch(() => undefined);
       }
-      await fetch(true);
+      await fetch(true, { field, direction });
     },
   };
 }

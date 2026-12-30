@@ -1,30 +1,45 @@
-import { AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
+import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessionGoalControlFailureV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { isPluginError } from '../plugins/errorPredicate.js';
-import { ApprovalProfileResolutionV1Schema } from './approvalProfileIdV1.js';
-import { BrowserReviewedFormV1Schema } from '../browser/automation/reviewedForm.js';
+import { ActionApprovalRequestCreatedResultSchema } from './actionApprovalRequestCreatedResultV1.js';
+export { ActionApprovalRequestCreatedResultSchema, ActionApprovalRequestCreatedResultProtocolSchema,
+  type ActionApprovalRequestCreatedResult } from './actionApprovalRequestCreatedResultV1.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';
 import { WorkflowDefinitionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { ActionFailureCauseV1Schema, ActionFailurePhaseV1Schema, readActionFailureCauseV1,
-  readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
+  readUnexpectedActionErrorDiagnosticV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema,
+  type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
 export { ActionFailureCauseV1ProtocolSchema, ActionFailureCauseV1Schema, readActionFailureCauseV1,
   readUnexpectedActionErrorDiagnosticV1, UNKNOWN_ACTION_FAILURE_CAUSE_V1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
+export { SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema, SavedContentAuthorshipKindSchema,
+  type SavedContentAuthorshipKind } from './actionFailureCauseV1.js';
 export { readActionErrorCodeV1 } from './actionErrorClassV1.js';
 export { readActionFailurePresentationV1, projectActionFailureForAgentV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
 /** An older requester admission needs to be issued again before it can create an Ask. */
 export const REQUESTER_READMISSION_REQUIRED_REASON_V1 = 'requester_readmission_required';
-export const SAVED_CONTENT_AUTHORSHIP_REQUIRED = 'saved_content_authorship_required';
-export type SavedContentAuthorshipKind = 'workflow' | 'environment' | 'preset' | 'pluginArchive';
+
+export const RequesterAccountMaterialUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  requirement: z.enum(['requester_actions_policy', 'requester_account_settings', 'saved_secret']),
+}));
+export type RequesterAccountMaterialUnavailableDetailsV1 = z.infer<typeof RequesterAccountMaterialUnavailableDetailsV1Schema>;
+
+/** Content-free causes owned by the current-Session scope guard, never authority. */
+export const ActionCurrentSessionScopeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  cause: z.enum(['default_session_unavailable', 'current_session_only', 'session_scope_unavailable',
+    'action_scope_restricted', 'caller_context_unavailable', 'caller_identity_mismatch',
+    'subtree_observation_unavailable', 'target_outside_led_subtree']),
+  retryable: z.optional(z.literal(true)),
+}));
+export type ActionCurrentSessionScopeFailureDetailsV1 = Readonly<z.infer<typeof ActionCurrentSessionScopeFailureDetailsV1Schema>>;
 
 /** Approval conflicts expose only the compared subject's fixed field names. */
 export const ApprovalRequestConflictFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -166,22 +181,6 @@ export const ActionOperationAcceptedResultSchema = lazyZodSchema(() => z.strictO
 }));
 export type ActionOperationAcceptedResult = z.infer<typeof ActionOperationAcceptedResultSchema>;
 
-/** A policy-deferred Action has not failed or executed; the present user owns the next step. */
-export const ActionApprovalRequestCreatedResultSchema = lazyZodSchema(() => z.strictObject({
-  approvalProfile: z.optional(ApprovalProfileResolutionV1Schema),
-  accountErasure: z.optional(AccountErasureReviewV1Schema),
-  /** The draft a Voice Browser submit is waiting on, as the page holds it. */
-  browserForm: z.optional(BrowserReviewedFormV1Schema),
-  kind: z.literal('approval_request_created'),
-  artifactId: z.string().check(z.trim(), z.minLength(1)),
-  actionId: z.string().check(z.trim(), z.minLength(1)),
-}));
-
-export type ActionApprovalRequestCreatedResult = Readonly<
-  z.infer<typeof ActionApprovalRequestCreatedResultSchema>
->;
-export const ActionApprovalRequestCreatedResultProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionApprovalRequestCreatedResultSchema));
-
 /** Content-free diagnosis of a Home mutation whose acknowledgement was lost. */
 export const AccountActionHttpFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   category: z.enum(['transport_timeout', 'transport_error', 'acknowledgement_schema']),
@@ -307,6 +306,28 @@ export type ActionExecuteResult = Readonly<{
   | Readonly<{ ok: true; result: unknown }>
   | ActionExecuteFailure);
 
+function selectedTargetOutcomeDiagnostics() {
+  return {
+    code: z.optional(z.string()),
+    reason: z.optional(z.string()),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+  };
+}
+
+/** The result of one selected effect. The target's owner supplies the evidence for completion. */
+export function createSelectedTargetOutcomeSchema<TSchema extends z.core.$ZodType>(target: TSchema) {
+  return z.discriminatedUnion('status', [
+    z.strictObject({ target, status: z.literal('pending'), ...selectedTargetOutcomeDiagnostics() }),
+    z.strictObject({ target, status: z.literal('done') }),
+    z.strictObject({ target, status: z.literal('refused'), ...selectedTargetOutcomeDiagnostics() }),
+    z.strictObject({ target, status: z.literal('unconfirmed'), ...selectedTargetOutcomeDiagnostics() }),
+  ]);
+}
+
+export type SelectedTargetOutcome<TTarget> = Readonly<
+  z.output<ReturnType<typeof createSelectedTargetOutcomeSchema<z.core.$ZodType<TTarget>>>>
+>;
+
 /** The complete public Action settlement, including original operation custody. */
 export function createActionExecuteResultSchema<TSchema extends z.core.$ZodType>(resultSchema: TSchema) {
   return z.union([
@@ -427,7 +448,11 @@ export function createActionExecuteFailureError(
   result: ActionExecuteFailure,
   fallbackRequestId?: string,
 ): Error & ActionExecuteFailure & Readonly<{ code: string }> {
-  const failure = projectActionExecuteFailure(result, fallbackRequestId);
+  const details = result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && result.failureCause === undefined
+    ? SavedContentAuthorshipDetailsV1Schema.safeParse(result.details).data : undefined;
+  const failure = projectActionExecuteFailure(details === undefined ? result : {
+    ...result, failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: result.errorCode, httpStatus: null, details },
+  }, fallbackRequestId);
   return Object.assign(new Error(failure.error), failure, { code: failure.errorCode });
 }
 

@@ -17,6 +17,7 @@ import { normalizeOptionalParam } from '@/profileRouteParams';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReachable, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
+import { isSyncedCoreMachineRoleOff } from '@/sync/domains/machines/roles/machineRoles';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerScopedLaunchMachine } from '@/sync/store/hooks';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -112,6 +113,32 @@ function readLastUsedCloudMachineId(
     }) ?? null;
 }
 
+function resolveAutomaticNewSessionMachineId(input: Readonly<{
+    scope?: MachineReachabilityScope | null;
+    machines: ReadonlyArray<Machine>;
+    recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string; path: string }>>;
+    sessions?: RecentPathSessionsInput;
+    preferredMachineId?: string | null;
+    reachableOnly?: boolean;
+    preferOwnComputer?: boolean;
+}>): string | null {
+    const withSessions = input.machines.filter(machine => !isSyncedCoreMachineRoleOff(machine, 'sessions'));
+    // When Sessions is off everywhere, the page names that computer and says why.
+    const eligible = withSessions.length > 0 ? withSessions : input.machines;
+    const preferred = input.machines.find(machine => machine.id === input.preferredMachineId);
+    const keepPreferred = !preferred || (eligible.includes(preferred)
+        && !(input.preferOwnComputer && preferred.managedMachineRef && eligible.some(isOwnComputerDefaultCandidate)));
+    const candidates = input.reachableOnly
+        ? eligible.filter(machine => isMachineReachable(input.scope, machine)) : eligible;
+    return resolvePreferredLaunchMachineId({
+        scope: input.scope,
+        machines: candidates,
+        recentMachinePaths: input.recentMachinePaths,
+        preferredMachineId: (keepPreferred ? input.preferredMachineId : null)
+            ?? readLastUsedSharedMachineId(candidates, input.recentMachinePaths),
+    }) ?? readLastUsedCloudMachineId(input.scope, eligible, input.recentMachinePaths, input.sessions);
+}
+
 function isMachineHomeFolder(path: string, homeDir: string | null | undefined): boolean {
     return formatPathRelativeToHome(path, homeDir ?? undefined) === '~';
 }
@@ -160,12 +187,7 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
     const machineId = keepsPersistedTarget
         ? (input.persistedExecutionTarget?.kind === 'machine' ? input.persistedExecutionTarget.target.machineId : null)
         : input.serverId
-            ? requestedMachineId || persistedMachineId || (resolvePreferredLaunchMachineId({
-                scope: input.scope,
-                machines: input.machines,
-                recentMachinePaths: input.recentMachinePaths,
-                preferredMachineId: readLastUsedSharedMachineId(input.machines, input.recentMachinePaths),
-            }) ?? readLastUsedCloudMachineId(input.scope, input.machines, input.recentMachinePaths, input.sessions))
+            ? requestedMachineId || persistedMachineId || resolveAutomaticNewSessionMachineId(input)
             : null;
 
     const requestedPath = normalizePathParam(input.pathParam);
@@ -281,6 +303,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     /** The intent the session is created with; `null` while a folder intent has no path yet. */
     directoryIntent: SessionDirectoryIntentV1 | null;
     authoredDirectoryIntent: SessionDirectoryIntentV1 | null;
+    directoryStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['directory'];
     /** True when a surface fixed the intent; the folder and checkout controls render nothing. */
     directoryIntentFixed: boolean;
     /** The one directory-intent writer: every removal and restoration path calls it. */
@@ -306,23 +329,19 @@ export function useNewSessionMachinePathState(params: Readonly<{
         cacheScopeKey: params.cacheScopeKey,
     });
 
-    const resolveMachineId = React.useCallback((preferredMachineId: string | null): string | null => {
-        const inventory = readMachines();
-        const machines = inventory.filter(machine => isMachineReachable(scope, machine));
-        return resolvePreferredLaunchMachineId({
+    const resolveMachineId = React.useCallback((preferredMachineId: string | null, preferOwnComputer = false): string | null =>
+        resolveAutomaticNewSessionMachineId({
             scope,
-            machines,
-            preferredMachineId: preferredMachineId ?? readLastUsedSharedMachineId(machines, recentMachinePaths),
+            machines: readMachines(),
             recentMachinePaths,
-        }) ?? readLastUsedCloudMachineId(scope, inventory, recentMachinePaths, params.sessions);
-    }, [readMachines, scope, recentMachinePaths, params.sessions]);
+            sessions: params.sessions,
+            preferredMachineId,
+            reachableOnly: true,
+            preferOwnComputer,
+        }), [readMachines, scope, recentMachinePaths, params.sessions]);
     /** Keeps the current default, except a cloud computer once the person's own computer is there. */
-    const resolveCurrentDefaultMachineId = React.useCallback((machineId: string | null): string | null => {
-        const machines = readMachines();
-        const givesWay = machines.some(machine => machine.id === machineId && machine.managedMachineRef)
-            && machines.some(isOwnComputerDefaultCandidate);
-        return resolveMachineId(givesWay ? null : machineId);
-    }, [readMachines, resolveMachineId]);
+    const resolveCurrentDefaultMachineId = React.useCallback((machineId: string | null): string | null =>
+        resolveMachineId(machineId, true), [resolveMachineId]);
 
     const getPersistedPathForMachine = React.useCallback((machineId: string | null): string => readPersistedPathForMachine({
         persistedExecutionTarget: params.persistedExecutionTarget,
@@ -1079,6 +1098,10 @@ export function useNewSessionMachinePathState(params: Readonly<{
         directoryIntent,
         authoredDirectoryIntent: fixedDirectoryIntent || hasAuthoredDirectory || directoryKind === 'managed'
             || Boolean(normalizePathParam(params.persistedPath)) ? directoryIntent : null,
+        directoryStartSource: fixedDirectoryIntent || (directoryKind === 'managed' && directoryKindState === 'managed')
+            || (directoryKind === 'path' && hasAuthoredDirectory) ? 'composer'
+            : directoryKind === 'path' && selectedPath && !isMachineHomeFolder(selectedPath, machineHomeDir)
+                && ownIsolation.status?.protection !== 'member_separated' ? 'member' : 'none',
         directoryIntentFixed: fixedDirectoryIntent !== null,
         setDirectoryIntent,
         setSelectedPath,

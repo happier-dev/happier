@@ -7,7 +7,7 @@ import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot, type VerifiedHom
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 
 import { isManagedHomeClientCertificateLocked } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 import { createUsableAuthEntryObservation, type AuthEntryOptions, type UsableAuthEntryObservation } from './useAuthEntryOptions';
 
@@ -18,6 +18,8 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     state: 'loading' | 'ready' | 'unavailable';
     /** The Home's own advertised methods; empty until `ready`. */
     actions: AuthenticationActions;
+    /** Public entry decision from this Home. Undefined until it can be verified. */
+    automaticMethodId?: string | null;
     transport: HomeAuthTransport | null;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     /** Whether an `unavailable` Home answered as incompatible rather than unreachable. */
@@ -34,6 +36,8 @@ type EntryTarget = Readonly<{
     homeServerIdentityId: string;
     attempt: number;
     profileId: string;
+    settingsRevision?: number;
+    policyRevision?: number;
 }>;
 type EntryObservation = Readonly<{
     target: EntryTarget;
@@ -56,15 +60,18 @@ const NO_ACTIONS: AuthenticationActions = [];
  */
 export function useExactSavedHomeAuthenticationCatalog(
     profile: ServerProfile | null,
+    configurationRevision?: Readonly<{ settings: number | undefined; policy: number }>,
 ): ExactSavedHomeAuthenticationCatalog {
     const homeServerIdentityId = profile?.serverIdentityId?.trim() || null;
     const canonicalServerUrl = homeServerIdentityId ? profile?.canonicalServerUrl ?? profile?.serverUrl ?? null : null;
     const [attempt, setAttempt] = React.useState(0);
     const consumedRetryAttempt = React.useRef(0);
     const profileId = profile?.id;
+    const settingsRevision = configurationRevision?.settings;
+    const policyRevision = configurationRevision?.policy;
     const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId && profileId
-        ? { canonicalServerUrl, homeServerIdentityId, attempt, profileId }
-        : null, [attempt, canonicalServerUrl, homeServerIdentityId, profileId]);
+        ? { canonicalServerUrl, homeServerIdentityId, attempt, profileId, settingsRevision, policyRevision }
+        : null, [attempt, canonicalServerUrl, homeServerIdentityId, policyRevision, profileId, settingsRevision]);
     const [observation, setObservation] = React.useState<EntryObservation | null>(null);
 
     React.useEffect(() => {
@@ -72,6 +79,7 @@ export function useExactSavedHomeAuthenticationCatalog(
         const controller = new AbortController();
         const { signal } = controller;
         let close = async () => {};
+        let certificateAddress: string | undefined;
         const certificateFailure = (failure: HomeClientCertificateFailure | undefined, address: string | undefined) =>
             failure && address ? {
                 failure,
@@ -86,6 +94,7 @@ export function useExactSavedHomeAuthenticationCatalog(
                 signal,
             });
             close = acquired.close;
+            certificateAddress = acquired.transport.homeCarrier ? undefined : acquired.transport.runtimeOrigin ?? target.canonicalServerUrl;
             if (signal.aborted) return;
             const requestTarget = {
                 endpointUrl: target.canonicalServerUrl,
@@ -105,10 +114,10 @@ export function useExactSavedHomeAuthenticationCatalog(
             if (entry.status === 'rejected') throw entry.reason;
             if (signal.aborted) return;
             const snapshot = features.value;
-            const failure = snapshot.status === 'error' ? snapshot.certificateFailure : undefined;
-            const address = acquired.transport.homeCarrier ? undefined : acquired.transport.runtimeOrigin ?? target.canonicalServerUrl;
+            const failure = (snapshot.status === 'error' ? snapshot.certificateFailure : undefined)
+                ?? (entry.value.kind === 'unavailable' ? entry.value.certificateFailure : undefined);
             setObservation({
-                certificateFailure: certificateFailure(failure, address),
+                certificateFailure: certificateFailure(failure, certificateAddress),
                 target,
                 transport: acquired.transport,
                 entry: entry.value,
@@ -126,7 +135,10 @@ export function useExactSavedHomeAuthenticationCatalog(
             if (!signal.aborted) setObservation({
                 target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null,
                 differentHome: error instanceof HomeCarrierPolicyError && error.code === 'identity_mismatch',
-                certificateFailure: certificateFailure(readHomeClientCertificateFailure(error), target.canonicalServerUrl),
+                certificateFailure: certificateFailure(
+                    readHomeClientCertificateFailure(error),
+                    (error instanceof HomeClientCertificateTransportError ? error.address : undefined) ?? certificateAddress,
+                ),
             });
         });
         return () => {
@@ -172,6 +184,7 @@ export function useExactSavedHomeAuthenticationCatalog(
     }
     return {
         state: 'ready',
+        automaticMethodId: projection?.scope.kind === 'home' ? projection.autoRedirect?.methodId ?? null : undefined,
         actions: usable.options.authenticationActions,
         transport: current.transport,
         verifiedServerFeatures: current.verifiedServerFeatures,

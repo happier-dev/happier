@@ -241,10 +241,11 @@ describe('approved folder visual through native publication and fork', () => {
                 const prompt = vi.spyOn(terminalPrompt, 'promptConfirmYesNo').mockResolvedValue(true);
                 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
                 const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+                const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
                 const previousExit = process.exitCode;
                 let link: URL;
                 try {
-                    for (const stream of [process.stdin, process.stdout]) {
+                    for (const stream of [process.stdin, process.stdout, process.stderr]) {
                         Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
                     }
                     const credentialSource = { readCredentialsFn: async () => credentials };
@@ -268,7 +269,7 @@ describe('approved folder visual through native publication and fork', () => {
                     expect(output.json()).toMatchObject({ ok: false, error: { code: 'approval_required' } });
                     expect(output.logs.join('\n').includes(link.hash)).toBe(false);
                 } finally {
-                    for (const [stream, descriptor] of [[process.stdin, stdinTty], [process.stdout, stdoutTty]] as const) {
+                    for (const [stream, descriptor] of [[process.stdin, stdinTty], [process.stdout, stdoutTty], [process.stderr, stderrTty]] as const) {
                         if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
                         else Reflect.deleteProperty(stream, 'isTTY');
                     }

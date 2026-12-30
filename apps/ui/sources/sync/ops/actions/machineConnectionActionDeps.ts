@@ -65,13 +65,14 @@ export type UiHomePairingDelivery = Pick<Parameters<typeof startPairingForHome>[
 
 /** Local prompts and presentation details for one mounted Home connection. */
 export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput,
-    'source' | 'certificateAttempt' | 'confirmInsecureHttp' | 'confirmCanonicalUrl'> & Readonly<{
+    'source' | 'certificateAttempt' | 'confirmCanonicalUrl'> & Readonly<{
     onResult: (result: ConnectHomeAtAddressResult) => void;
 }>;
 
 /** Local intent held by the client that presented the certificate control. */
 export type UiHomeCertificateDelivery = Readonly<{
     address: string;
+    targetProfileId?: string;
 }> & ({ operation: 'replace'; attempt: HomeCertificateAttempt } | { operation: 'remove' });
 
 // Address the issuing client's existing live lifecycle without retaining its link or QR secret here.
@@ -88,7 +89,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         const delivery = options.homeAddressDelivery;
         const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
             ...(delivery?.certificateAttempt ? { certificateAttempt: delivery.certificateAttempt } : {}),
-            signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
+            ...(!delivery ? { addressEnteredByPerson: false as const } : {}),
+            signal: context.signal,
             confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async () => false),
             useMainAddress: input.acceptCanonicalUrl,
         });
@@ -98,7 +100,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         if (outcome.kind === 'identity_mismatch') return {
             ok: false, errorCode: 'home_identity_mismatch', error: 'The address answered as a different Home.',
         };
-        if (outcome.kind === 'unreachable') return { kind: 'unreachable' };
+        if (outcome.kind === 'unreachable' || outcome.kind === 'invalid_address') return { kind: outcome.kind };
         return outcome;
     };
     return {
@@ -110,8 +112,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             }
             if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             const failure = delivery.operation === 'replace'
-                ? await replaceSavedHomeCertificate(input.address, delivery.attempt, context.signal)
-                : await removeSavedHomeCertificate(input.address);
+                ? await replaceSavedHomeCertificate(input.address, delivery.attempt, context.signal, delivery.targetProfileId)
+                : await removeSavedHomeCertificate(input.address, delivery.targetProfileId);
             return failure ? { ok: false, errorCode: failure.code, error: failure.code } : { status: 'done' };
         },
         homeClientSelection: async (request, context) => {
@@ -211,7 +213,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                 const invoke = () => machineCapabilitiesInvoke(request.machineId, { id: request.capabilityId, method: request.method },
                     { serverId, accountId: scope.accountId, timeoutMs: 5 * 60_000, signal: context.signal });
                 const result = item?.action.kind === 'run'
-                    ? await observeMachineToolItemUpdate(item.id, scope, request.machineId, invoke)
+                    ? await observeMachineToolItemUpdate(item, scope, request.machineId, invoke)
                     : await invoke();
                 return !result.supported && result.actionFailure ? projectMachineActionRpcFailure(result.actionFailure) : result;
             }
@@ -239,7 +241,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             if (request.patch.windowsRemoteSessionLaunchMode !== undefined && machine.metadata.platform !== 'win32') {
                 return { ok: false, errorCode: 'machine_platform_mismatch', error: 'machine_platform_mismatch' };
             }
-            return machineUpdateMetadata(request.machineId, request.patch, request.expectedVersion ?? machine.metadataVersion, context.signal);
+            return machineUpdateMetadata(request.machineId, request.patch, request.expectedVersion ?? machine.metadataVersion,
+                { signal: context.signal, expectedFields: request.expectedFields });
         },
         machineManagedInstallationRespond: createManagedMachineInstallationRespond(options.account),
         machineAddSshTaskAction: createMachineAddSshTaskAction(options.runner),
@@ -346,8 +349,12 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                     context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' },
                         surface: context.surface ?? 'rpc', authority: context.authority ?? 'account_automation' } });
                 if (!invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                const restrictedShellSessionId = 'terminalKey' in request
+                    ? 'sessionId' in request && !request.workspace && !request.launch ? request.sessionId : undefined
+                    : ('workspace' in request && request.workspace) || ('machineShell' in request && request.machineShell)
+                        ? undefined : context.defaultSessionId ?? undefined;
                 const run = () => executeOriginalAccountMachineAction({ account, actionId,
-                        input: request, machineId: request.machineId,
+                        input: request, machineId: request.machineId, restrictedShellSessionId,
                         requestId, authority: invocation.authority, invocation, foreignTargetOnly: true, ...(signal ? { signal } : {}) });
                 const execution = 'terminalKey' in request && typeof request.terminalKey === 'string'
                     ? await trackPendingMachineTerminalCreation(request.machineId, request.terminalKey, run,

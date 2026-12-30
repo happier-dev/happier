@@ -69,13 +69,16 @@ export function selectMachineSetupRecipeItemsV1(setups: readonly MachineSetupV1[
   exclusions: readonly MachineSetupExclusionV1[], executionSources?: readonly MachineSetupV1[]):
   readonly Readonly<{ sourceIndex: number; itemIndex: number; item: SetupItem; execute: boolean }>[] {
   const selected: { sourceIndex: number; itemIndex: number; item: SetupItem; execute: boolean }[] = [];
+  const executableKeys = new Set<string>();
   for (const [sourceIndex, setup] of setups.entries()) {
     const executing = executionSources && new Set((executionSources[sourceIndex]?.items ?? [])
       .flatMap(item => isMachineSetupRecipeItemV1(item) ? [machineSetupItemKeyV1(item)] : []));
     for (const [itemIndex, item] of (setup.items ?? []).entries()) {
       if (!isMachineSetupRecipeItemV1(item) || isMachineSetupRecipeExcludedV1(item.selection.ref, exclusions)) continue;
-      selected.push({ sourceIndex, itemIndex, item,
-        execute: !executing || executing.has(machineSetupItemKeyV1(item)) });
+      const key = machineSetupItemKeyV1(item);
+      const execute = (!executing || executing.has(key)) && !executableKeys.has(key);
+      if (execute) executableKeys.add(key);
+      selected.push({ sourceIndex, itemIndex, item, execute });
     }
   }
   return selected;
@@ -296,6 +299,12 @@ export const MachineSetupSourceApplyV1Schema = lazyZodSchema(() => z.array(Machi
     { message: 'Each setup source is attached once.' }),
 ));
 export type MachineSetupSourceApplyV1 = z.infer<typeof MachineSetupSourceApplyV1Schema>;
+
+/** The direct and bundled wire arms are the same schemas as local copies. */
+export function hasOnlyLocalSetupSources(sources: MachineSetupSourceApplyV1): sources is Exclude<
+  MachineSetupSourceApplyV1[number], { kind: 'accountPresetOpaque' }>[] {
+  return sources.every(source => source.kind !== 'accountPresetOpaque');
+}
 
 export const MachineSetupRecipePlanV1Schema = lazyZodSchema(() => z.strictObject({
   sourceIndex: z.int().check(z.gte(0)), itemIndex: z.int().check(z.gte(0)), plan: MachineSetupEffectPlanV1Schema,

@@ -91,6 +91,7 @@ export type GitPullRequestFormAfterCreate = Readonly<{
     clearDraft: boolean;
     closeForm: boolean;
     created: ScmPullRequestSummary | null;
+    reused?: ScmPullRequestSummary;
     failure: Readonly<{ errorCode?: ScmOperationErrorCode; blocked?: boolean; message: string }> | null;
     openedProviderPage: string | null;
 }>;
@@ -99,7 +100,6 @@ export type GitPullRequestFormAfterCreate = Readonly<{
 export function resolveGitPullRequestFormAfterCreate(outcome: GitPullRequestCreateOutcome): GitPullRequestFormAfterCreate {
     switch (outcome.kind) {
         case 'created':
-        case 'reused':
             return {
                 clearDraft: true,
                 closeForm: true,
@@ -107,6 +107,9 @@ export function resolveGitPullRequestFormAfterCreate(outcome: GitPullRequestCrea
                 failure: null,
                 openedProviderPage: null,
             };
+        case 'reused':
+            return { clearDraft: false, closeForm: false, created: null, reused: outcome.pullRequest,
+                failure: null, openedProviderPage: null };
         case 'provider-page':
             return { clearDraft: false, closeForm: false, created: null, failure: null, openedProviderPage: outcome.url };
         case 'failed':

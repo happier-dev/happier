@@ -151,9 +151,9 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
     session.screen.dispose();
   }
 
-  async function writeToSession(session: PtyTerminalHostSession, data: string): Promise<boolean> {
+  async function writeToSession(session: PtyTerminalHostSession, data: string, signal?: AbortSignal): Promise<boolean> {
     if (session.ended) return false;
-    return (await terminals.input({ terminalId: session.terminalId, data })).ok;
+    return (await terminals.input({ terminalId: session.terminalId, data }, signal ? { signal } : undefined)).ok;
   }
 
   async function waitForPostWriteLiveness(session: PtyTerminalHostSession): Promise<boolean> {
@@ -181,27 +181,27 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
     });
   }
 
-  function createControlPort(handle: TerminalHostHandle): TerminalControlPort {
+  function createControlPort(handle: TerminalHostHandle, signal?: AbortSignal): TerminalControlPort {
     return {
       hostKind: 'pty',
       async sendLiteralText(text) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        return await writeToSession(session, text)
+        return await writeToSession(session, text, signal)
           ? { status: 'sent', at: now() }
           : { status: 'host_dead', recoverable: false };
       },
       async sendRawSequence(sequence) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        return await writeToSession(session, sequence)
+        return await writeToSession(session, sequence, signal)
           ? { status: 'sent', at: now() }
           : { status: 'host_dead', recoverable: false };
       },
       async sendSpecialKey(key) {
         const session = readSession(handle);
         if (!session) return { status: 'host_dead', recoverable: !readEndedSession(handle) };
-        return await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES[key])
+        return await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES[key], signal)
           ? { status: 'sent', at: now() }
           : { status: 'host_dead', recoverable: false };
       },
@@ -226,6 +226,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   return {
     kind: 'pty',
     nativePreambleTransport: 'pty',
+    ...(heldAgent ? { observesHeldReplacementExit: true as const } : {}),
     interruptSendsEscape: true,
     async createOrAttachHost(opts) {
       const existing = sessions.get(opts.sessionName);
@@ -281,6 +282,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
         agent: {
           ...(heldAgent ? { startHeld: request => startHeldAgent({ ...request,
             gracefulRootExitGraceMs: opts.gracefulRootExitGraceMs }) } : {}),
+          ...(opts.onReplacementExit ? { onReplacementExit: opts.onReplacementExit } : {}),
           ...(opts.requiredFiles ? { requiredFiles: opts.requiredFiles } : {}),
           ...(stdinPreamble ? { stdinPreamble } : {}),
           // Bytes: the screen model decodes UTF-8 itself, across chunk boundaries.
@@ -364,12 +366,12 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
       }
       if (input.images?.length) {
         return submitTerminalPromptImages({
-          input, handle, port: createControlPort(handle), codec: promptSubmitVerification?.imageStaging, now,
+          input, handle, port: createControlPort(handle, input.signal), codec: promptSubmitVerification?.imageStaging, now,
         });
       }
       const shouldVerifyPrompt = promptSubmitVerification?.shouldVerifyAfterSubmit(input.text) === true;
       if (!shouldVerifyPrompt) {
-        if (!await writeToSession(session, `${input.text}\r`)) {
+        if (!await writeToSession(session, `${input.text}\r`, input.signal)) {
           return failedInjectionResult({
             handle,
             reason: 'host_unreachable',
@@ -403,7 +405,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
       const textToWrite = input.multiline && shouldStagePrompt
         ? encodeTerminalPasteInput(input.text, true)
         : input.text;
-      if (!await writeToSession(session, textToWrite)) {
+      if (!await writeToSession(session, textToWrite, input.signal)) {
         return failedInjectionResult({
           handle,
           reason: 'host_unreachable',
@@ -437,7 +439,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
           : {}),
         submitEnter: async ({ remainingTimeoutMs }) => {
           if (remainingTimeoutMs === 0) return 'timeout';
-          if (!await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES.Enter)) return 'failed';
+          if (!await writeToSession(session, TERMINAL_SPECIAL_KEY_RAW_SEQUENCES.Enter, input.signal)) return 'failed';
           return await waitForPostWriteLiveness(session) ? 'success' : 'failed';
         },
         remainingTimeoutMs: () => remainingTerminalHostDeadlineMs(submissionDeadline),

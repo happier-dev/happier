@@ -88,10 +88,11 @@ describe('explicit Usage history Action admission', () => {
     }).success).toBe(true);
   });
 
-  it('keeps compact History incomplete when its explicit conversion cannot finish', async () => {
+  it.each([false, true])('keeps unfinished History unread (deferred: %s)', async deferUnconvertedTranscripts => {
     const fixture = createUsageHistoryConversionFixture();
     const { id, active } = fixture.session;
-    const query = normalizeUsageQuery({ ...fixture.query(), deferUnconvertedTranscripts: true });
+    const query = normalizeUsageQuery({ ...fixture.query(), period: { relative: '7days' },
+      ...(deferUnconvertedTranscripts ? { deferUnconvertedTranscripts: true } : {}) });
     const history = new UsageHistoryEntry();
     const result = await history.read({
       errorCode: () => 'invalid_response',

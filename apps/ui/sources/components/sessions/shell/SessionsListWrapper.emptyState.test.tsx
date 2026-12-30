@@ -200,7 +200,8 @@ vi.mock('@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseMode
 vi.mock('@/components/sessions/shell/SessionsList', () => ({
     SessionsList: (props: any) => React.createElement('SessionsList', props),
     SessionsListView: (props: any) => React.createElement('SessionsListView', props),
-    SessionsListViewWithFilterController: (props: any) => React.createElement('SessionsListView', props),
+    SessionsListViewWithFilterController: (props: React.ComponentProps<typeof import('./SessionsList').SessionsListViewWithFilterController>) =>
+        props.firstRunBody ?? React.createElement('SessionsListView', props),
 }));
 vi.mock('@/components/ui/feedback/ActivitySpinner', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/components/ui/feedback/ActivitySpinner')>(),

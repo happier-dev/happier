@@ -72,7 +72,7 @@ describe('Pi v3 semantic-format fixtures', () => {
     expect(folded.diagnostics.missingParentIds).toEqual(['missing']);
   });
 
-  it('classifies only agent_end and keeps retrying ends non-final', async () => {
+  it('recognizes native settlement and keeps retrying ends open', async () => {
     const scanned = await readJsonlFileForward({
       filePath: fileURLToPath(fixtureUrl('pi-agent-end-lifecycle.jsonl')),
       offsetBytes: 0,
@@ -81,9 +81,9 @@ describe('Pi v3 semantic-format fixtures', () => {
     });
 
     expect(scanned.reachedEnd).toBe(true);
-    expect(scanned.items.map((item) => classifyPiAgentEndBoundary(item.value))).toEqual([
+    expect(scanned.items.map((item) => classifyPiAgentEndBoundary(item.value, { supportsAgentSettled: true }))).toEqual([
       'retrying',
-      null,
+      'final',
       'final',
       'final',
     ]);

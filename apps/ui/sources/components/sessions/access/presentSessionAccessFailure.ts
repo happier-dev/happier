@@ -1,4 +1,5 @@
 import {
+    SESSION_TRANSCRIPT_NOT_SHAREABLE_V1,
     SessionAccessErrorCodeV1Schema,
     type SessionAccessErrorCodeV1,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -40,6 +41,8 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
             return t('session.access.ownerGrantManaged');
         case 'invalid_request':
             return t('session.access.requestInvalid');
+        case SESSION_TRANSCRIPT_NOT_SHAREABLE_V1:
+            return t('externalSessions.sharingImportIncomplete');
         case 'session_access_session_not_found':
             return t('session.access.sessionNotAvailable');
         case 'session_access_permission_delegation_forbidden':
@@ -54,6 +57,8 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
             return t('session.access.subjectNotFound');
         case 'session_access_subject_ineligible':
             return t('session.access.subjectIneligible');
+        case 'session_access_forbidden':
+            return t('session.access.ownerOrAdminOnly');
         case 'session_access_authentication_required':
             return t('session.access.authenticationRequired');
         case 'session_access_authentication_unavailable':
@@ -84,7 +89,7 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
         case 'outcome_unknown':
             return t('session.access.outcomeUnknown');
         default:
-            return t(status === 403 || code === 'session_access_forbidden'
+            return t(status === 403
                 ? 'errors.permissionDenied'
                 : 'errors.operationFailed');
     }
@@ -108,11 +113,20 @@ export function presentSessionAccessApprovalSettlement(code: string): SessionAcc
     ));
 }
 
+/** Why a change the person made here did not happen. `null` when they closed their own question: nothing changed. */
+export function presentSessionAccessChangeFailure(
+    error: unknown,
+    options?: Readonly<{ outcomeUnknown?: boolean }>,
+): SessionAccessUiError | null {
+    if (error instanceof SessionAccessApiError && isActionApprovalDeclinedErrorCode(error.code)) return null;
+    return presentSessionAccessFailure(error, options);
+}
+
 /** One presentation mapping for grant, context, and public-link access failures. */
 export function presentSessionAccessFailure(
     error: unknown,
     options?: Readonly<{ outcomeUnknown?: boolean }>,
-): SessionAccessUiError {
+): SessionAccessUiError & Readonly<{ diagnosticDetail?: string }> {
     if (options?.outcomeUnknown && !(error instanceof SessionAccessApiError) && !(error instanceof HappyError)) {
         return { code: 'outcome_unknown', message: t('session.access.outcomeUnknown'), retryable: true };
     }
@@ -138,7 +152,10 @@ export function presentSessionAccessFailure(
             || (error.status !== undefined && error.status >= 400 && error.status < 500)
             || error.code === 'public_share_isolation_unavailable'
             || error.code === 'unsupported_action';
-        return { code: error.code, message, retryable: !terminal };
+        return { code: error.code, message, retryable: !terminal,
+            // What the Home's owner sets up is not the reader's to act on, so it stays with the technical details.
+            ...(error.code === 'public_share_isolation_unavailable'
+                ? { diagnosticDetail: t('session.collaboration.pane.linkUnavailableSetup') } : {}) };
     }
     if (error instanceof HappyError) {
         return { code: error.code ?? 'session_access_failed', message: error.message, retryable: error.canTryAgain };

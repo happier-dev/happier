@@ -447,7 +447,7 @@ export async function setupDiscordAutomationMessageSource(
   const label = channel.label?.trim();
   return {
     v: 1,
-    ...(currentConnection.webhookEndpoint ? { webhookDelivery: 'required' as const, webhookEndpoint: currentConnection.webhookEndpoint } : { webhookDelivery: 'disabled' as const }),
+    webhookDelivery: 'disabled',
     sourceInstanceId: createDiscordAutomationMessageSourceInstanceId(sourceConfig),
     sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
     sourceConfig,

@@ -1,8 +1,17 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { resolveReachV1 } from '@happier-dev/protocol/reach/resolveReachV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 as service, MCP_OAUTH_CALLBACK_URL_V1 as callbackUrl } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -31,6 +40,8 @@ const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { McpServerDetailPage } = await import('./McpServerDetailPage');
 const { ValueRefEditorModal } = await import('@/components/ui/forms/valueRefs/ValueRefEditorModal');
 const { McpServerWhereAndTools } = await import('./McpServerDetailBody');
+const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
+const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
 const { McpSignInSection } = await import('../signIn/McpSignInSection');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { McpServerEditorScreen } = await import('../McpServerEditorScreen');
@@ -169,6 +180,44 @@ describe('saved MCP detail recovery wiring', () => {
     await waitForHomeGovernance(() => expect(catalogServer.stdio?.command).toBe('new-command'));
   });
 
+  it('uses the installed external Agent title in saved MCP reach and tool availability', async () => {
+    const scope = getStorage().getState().settingsScope!;
+    const agentId = 'acme.review/host';
+    const title = 'Review Host Agent';
+    const projection = PluginProjectionV2Schema.parse({
+      ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+      agentsById: {
+        [agentId]: {
+          id: agentId, identity: { pluginId: 'acme.review', localId: 'host' }, title,
+          capabilities: { tools: { delivery: 'native_extension', mcpToolControl: { off: 'blocked', approval: 'host' } } },
+        },
+      },
+    });
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [agentId] } },
+    } });
+    getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    publishMachineActivity(machine, machine, []);
+    catalogBindings = [{ id: 'on', serverId: base.id, agentId, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
+    boundary.rpc.mockImplementation(async ({ method }) => {
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };
+      throw new Error(`Unexpected Machine request: ${method}`);
+    });
+    const { tree } = await page();
+    await waitForHomeGovernance(() => {
+      const detail = tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.reach.status).toBe('ready');
+      expect(detail.tools.list?.perAgent.machineId).toBe(machine.id);
+      expect(detail.names.agentName(agentId)).toBe(title);
+    });
+    const textOf = (node: import('react-test-renderer').ReactTestInstance): string =>
+      node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
+    expect(textOf(tree.findByTestId('mcp.server.tools:agents')!)).toContain(title);
+    expect(textOf(tree.findByTestId('mcp.server.where:consequence')!)).toContain(title);
+    expect(textOf(tree.findByTestId('mcp.server.where:sentence')!)).toContain(title);
+  });
+
   it('excludes Agents without MCP delivery from the saved server availability sentence', async () => {
     const scope = getStorage().getState().settingsScope!;
     const machine = createMachineFixture({ id: 'mcp-machine', activeAt: Date.now(),
@@ -180,6 +229,49 @@ describe('saved MCP detail recovery wiring', () => {
     await waitForHomeGovernance(() => expect(current.tree.findByType(McpServerWhereAndTools).props.detail.reach.status).toBe('ready'));
     const agent = resolveAgentCatalogProjection('coderabbit', { enabledAgentIds: ['coderabbit'] }).title;
     expect(current.tree.getTextContent()).toContain(t('capabilities.where.cantTake', { agent, kind: 'mcp_server', count: 1 }));
+  });
+
+  it('shows the saved folder for a server brought in from Found', async () => {
+    const machineId = 'mcp-machine';
+    const workspaceRoot = '/work/client-app';
+    let catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
+    const execute = createMcpServerActionExecuteV1({
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
+        readRow: async () => ({ status: 'present', revision: catalogRevision,
+          content: { t: 'plain', v: JSON.parse(JSON.stringify(catalog)) } }) }),
+      mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision: catalogRevision, change, scope: null,
+        writeCatalog: async candidate => {
+          expect(candidate.expectedRevision).toBe(expectedRevision);
+          catalog = candidate.catalog;
+          return { status: 'updated', revision: ++catalogRevision, cursor: catalogRevision };
+        } }),
+      machine: async () => { throw new Error('Already discovered'); },
+    });
+    const adopted = await execute({ actionId: 'mcp.found.adopt',
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+      input: { machineId, items: [{ provider: 'claude', name: 'client-tools', transport: 'stdio',
+        stdio: { command: './tool', args: [] }, envKeys: [], enabled: true,
+        source: { kind: 'project', path: '/home/user/.claude.json', workspaceRoot } }] },
+    });
+    expect(adopted).toMatchObject({ ok: true });
+    catalogBindings = catalog.bindings;
+    const enabled = (directory: string) => resolveReachV1(catalogBindings,
+      { machineId, directory, machinePlatform: 'posix', projectKey: null, agentId: 'claude' }).enabled;
+    expect(enabled('/work/client-app/src')).toBe(true);
+    expect(enabled('/work/client-app-copy')).toBe(false);
+    const current = await page(catalog.servers[0]!);
+    await waitForHomeGovernance(() => {
+      const detail = current.tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.reach.status).toBe('ready');
+      expect(detail.onMachines).toEqual([]);
+      expect(current.tree.findByTestId('mcp.server.machines:action')).toBeNull();
+      expect(current.tree.getTextContent()).not.toContain(t('capabilities.mcp.detail.onNowhere'));
+      expect(current.tree.getTextContent()).not.toContain(t('capabilities.where.availableNowhere'));
+      const machineScope = current.tree.findByTestId('mcp.server.machines:none');
+      expect(machineScope).not.toBeNull();
+      expect(current.tree.getTextContent(machineScope!)).toContain(workspaceRoot);
+      expect(current.tree.getTextContent()).toContain(workspaceRoot);
+    });
   });
 
   it('explicit Test reaches an unreachable enabled machine and settles its deadline failure without an automatic probe', async () => {
@@ -224,6 +316,67 @@ describe('saved MCP detail recovery wiring', () => {
       .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
   });
 
+  it('shows a warning beside successful tools when the event list cannot be read', async () => {
+    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const previous = applied.getAppliedActiveServerSnapshot();
+    const available = applied.isAppliedActiveServerRuntimeAvailable();
+    restoreAppliedRuntime = () => applied.publishAppliedActiveServerSnapshot(previous, available);
+    applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const scope = getStorage().getState().settingsScope!;
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      active: true, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    } });
+    getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
+    boundary.rpc.mockResolvedValue({ ok: true, toolCount: 1, durationMs: 1, eventListFailure: 'wrong_answer' });
+    const { tree } = await page();
+    await waitForHomeGovernance(() => {
+      const detail = tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.execution.ready).toBe(true);
+      expect(detail.reach.status).toBe('ready');
+    });
+    await tree.pressByTestIdAsync('mcp.server.machines:action');
+    await waitForHomeGovernance(() => {
+      expect(tree.findByType(McpServerWhereAndTools).props.detail.tests.results[machine.id])
+        .toMatchObject({ ok: true, toolCount: 1 });
+    });
+    const rowId = `mcp.server.machines:machine:${machine.id}`;
+    if (!tree.findByTestId(rowId)) await tree.pressByTestIdAsync('mcp.server.machines:summary');
+    expect(tree.findByTestId(`${rowId}:note`)?.props.children.props.children)
+      .toBe(t('capabilities.mcp.detail.eventListFailure.wrong_answer'));
+  });
+
+  it('shows what a failing remote server answered under Details', async () => {
+    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const previous = applied.getAppliedActiveServerSnapshot();
+    const available = applied.isAppliedActiveServerRuntimeAvailable();
+    restoreAppliedRuntime = () => applied.publishAppliedActiveServerSnapshot(previous, available);
+    applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const scope = getStorage().getState().settingsScope!;
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      active: true, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    } });
+    getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
+    const answer = 'The records database is down.';
+    boundary.rpc.mockResolvedValue({ ok: false, errorCode: 'mcp_connect_failed', error: answer, durationMs: 1 });
+    const { tree } = await page();
+    await waitForHomeGovernance(() => {
+      const detail = tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.execution.ready).toBe(true);
+      expect(detail.reach.status).toBe('ready');
+    });
+    await tree.pressByTestIdAsync('mcp.server.machines:action');
+    await waitForHomeGovernance(() => expect(tree.findByType(McpServerWhereAndTools).props.detail.tests.results[machine.id])
+      .toMatchObject({ ok: false, message: answer }));
+    await act(async () => { tree.findAllByType(ExpandableItem).find(item => item.props.testID === 'mcp.server.details')!.props.onExpandedChange(true); });
+    expect(tree.findByType(CodeBlockView).props.code).toBe(answer);
+  });
+
   it('offers an inline own-app form with a masked optional secret and submits through sign-in', async () => {
     const start = vi.fn(async () => {});
     const clientSecret = crypto.randomUUID();
@@ -254,6 +407,35 @@ describe('saved MCP detail recovery wiring', () => {
     expect(props.onSubmit({ key: 'TOKEN', valueRef: { t: 'savedSecret', secretId: 'replacement' } })).toBe(true);
     expect(current.draft().env.TOKEN).toEqual({ t: 'savedSecret', secretId: 'replacement' });
     expect(current.commit).toHaveBeenCalled();
+  });
+
+  it('repairs a deleted address-template key through the existing Saved Secret picker', async () => {
+    const pending = formatSharedSavedSecretRefV1('resolving-address-key');
+    const replacement = formatSharedSavedSecretRefV1('new-address-key');
+    const urlTemplate = { t: 'template', template: 'https://mcp.linear.app/{region}/mcp?key={key}', vars: {
+      region: { t: 'savedSecret', secretId: pending }, key: { t: 'savedSecret', secretId: 'deleted-address-key' },
+    } };
+    const server = McpServerCatalogEntryV1Schema.parse({ ...base, remote: { ...base.remote, urlTemplate } });
+    const current = await page(server);
+
+    await current.tree.pressByTestIdAsync('mcp.server.banner.action');
+    const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    expect(opened.props?.request).toMatchObject({
+      service: { kind: 'key', suggestedName: 'key' }, intent: 'link', current: 'deleted-address-key',
+    });
+    expect(current.commit).not.toHaveBeenCalled();
+    await act(async () => { opened.props?.onResult({ kind: 'dismissed' }); });
+    expect(current.draft()).toBe(server);
+    expect(current.commit).not.toHaveBeenCalled();
+
+    await current.tree.pressByTestIdAsync('mcp.server.banner.action');
+    const reopened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    await act(async () => { reopened.props?.onResult({ kind: 'selected', secretRef: replacement }); });
+    expect(current.draft().remote).toMatchObject({
+      url: base.remote!.url,
+      urlTemplate: { ...urlTemplate, vars: { ...urlTemplate.vars, key: { t: 'savedSecret', secretId: replacement } } },
+    });
+    expect(current.commit).toHaveBeenCalledOnce();
   });
 
   it('client refusal keeps the API-key alternative and saves through the existing header editor', async () => {

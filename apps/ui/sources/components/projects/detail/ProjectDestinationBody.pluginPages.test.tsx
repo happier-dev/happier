@@ -7,7 +7,9 @@ import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableRele
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, renderScreen } from '@/dev/testkit';
+import { createScmCapabilities, ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -15,6 +17,7 @@ import { projectLastActiveRootPathState, projectLastActiveWorktreeIdState } from
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 
 const viewport = vi.hoisted(() => ({ width: 1440 }));
@@ -42,6 +45,7 @@ const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjectio
 const { getInstalledPluginReactNativeModuleRegistry } = await import('@/components/plugins/reactNative/moduleRegistry');
 const { createInstalledPluginUiReactNativeRuntimeProjectionSource } = await import('@/components/plugins/reactNative/projectionInvalidation');
 const { ProjectDestinationBody } = await import('./ProjectDestinationBody');
+const { SourceControlUnavailableState } = await import('@/components/workspaces/scm/states/SourceControlUnavailableState');
 const { PluginSurfaceFallback } = await import('@/components/sessions/panes/PluginSurfaceFallback');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
@@ -106,13 +110,24 @@ it('keeps the addressed checkout in the Project header, Overview, and both detac
     const availableOn = menuActions?.find(action => action.id === 'availableOn');
     expect(availableOn).toBeDefined();
     await act(async () => { availableOn?.onSelect(); });
+    // Every result of this Project is one press away, whether or not Overview shows a widget that lists some.
+    const push = vi.spyOn(navigation, 'push').mockImplementation(() => {});
+    await act(async () => { menuActions?.find(action => action.id === 'allResults')?.onSelect(); });
+    expect(push.mock.calls.map(([href]) => href)).toEqual([allResultsRoute({ workspaceRefId: checkout.id, serverId })]);
+    push.mockRestore();
     const address = { kind: 'paneTab' as const, serverId, accountId: 'other-account', layoutId: 'layout', scopeId };
+    // The Project shows another checkout; its Changes and Stash keep it in their own window.
+    const { persistProjectSelectionUiState } = await import('@/sync/domains/state/projectSelectionUiState');
+    const { resolveProjectSelectionPreferenceKeys } = await import('@/sync/domains/settings/projectSelectionPersistence');
+    persistProjectSelectionUiState(resolveProjectSelectionPreferenceKeys([checkout], checkout), '/other/project-feature', 'feature');
     await screen.update(wrap(<PaneTabDestination address={{ ...address, tabKey: 'workspaceInfo' }} detached />));
     await vi.waitFor(() => expect(screen.findAllByType(WorkspaceDetailsPanel).length
         + screen.findAllByType(DetailsSurfaceFallback).length).toBeGreaterThan(0));
     expect(screen.findAllByType(WorkspaceDetailsPanel).map(panel => panel.props.workspaceRef)).toEqual([
         expect.objectContaining(checkout),
     ]);
+    expect(screen.findByType(WorkspaceDetailsPanel).props)
+        .toMatchObject({ activeRootPath: '/other/project-feature', activeWorktreeId: 'feature' });
     const selectedTabKey = selectedPaneDestinationTabKey('right');
     await screen.update(wrap(<PaneTabDestination address={{ ...address, tabKey: selectedTabKey }} detached />));
     await vi.waitFor(() => expect(screen.findByType(ProjectPagePaneScopeHost).props.surfaceScope).toMatchObject({
@@ -167,14 +182,40 @@ it('preserves companion navigation from a sibling checkout widget on the address
 });
 
 describe('external Project page through the real destination host', () => {
-    it.each([1440, 390])('renders offline at width %i without Run-on, keeps exact local location, and leaves never-presented siblings asleep', async width => {
+    it.each([
+        { width: 1440, worktree: 'base' },
+        { width: 390, worktree: 'base' },
+        { width: 1440, worktree: 'feature' },
+        { width: 1440, worktree: 'missing' },
+        { width: 1440, worktree: 'offline' },
+    ] as const)('settles the $worktree checkout at width $width', async ({ width, worktree }) => {
         viewport.width = width;
         const pluginId = 'fixture.project-pages';
         const ids = ['builds', 'notes'] as const;
-        const workspaceRef = { id: 'wr_external', serverId: runtime.serverId, machineId: 'offline-checkout',
+        const workspaceRef = { id: `wr_external_${worktree}`, serverId: runtime.serverId, machineId: `checkout-${worktree}`,
             rootPath: '/offline/repo', projectKey: 'logical-project', createdAtMs: 1 };
-        applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef] });
-        storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
+        const requiresDiscovery = worktree !== 'base';
+        const machineOffline = worktree === 'offline';
+        const featurePath = '/checkouts/feature';
+        const featureRef = { ...workspaceRef, id: `${workspaceRef.id}_feature`, rootPath: featurePath };
+        const workspaceRefs = worktree === 'feature' ? [workspaceRef, featureRef] : [workspaceRef];
+        applyProjectAccountRowsFixture(storage, { workspaceRefs });
+        const expectedRootPath = worktree === 'feature' ? featurePath : workspaceRef.rootPath;
+        const expectedWorktreeId = worktree === 'feature' ? 'gitwt_feature' : '@root';
+        const reply = createDeferred<unknown>();
+        const defaultRpc = daemon.getMockImplementation()!;
+        onTestFinished(() => { daemon.mockImplementation(defaultRpc); });
+        if (requiresDiscovery) {
+            daemon.mockImplementation(request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
+                ? reply.promise : defaultRpc(request));
+        }
+        storage.getState().applyMachines(requiresDiscovery
+            ? [
+                createMachineFixture({ id: workspaceRef.machineId, active: !machineOffline, activeAt: machineOffline ? 1 : Date.now(),
+                    metadata: createMachineMetadataFixture({ displayName: 'North laptop' }) }),
+                createMachineFixture({ id: 'sibling-machine', metadata: createMachineMetadataFixture({ displayName: 'Blue workstation' }) }),
+            ] : [],
+            true, { sourceServerId: runtime.serverId });
         // This journey opens only the page. Tablet's optional, initially open Git
         // companion has its own checkout workload and is not part of page discovery.
         storage.setState({ settings: { ...storage.getState().settings, mobileWorkspaceExperienceV1: 'cockpit' },
@@ -251,6 +292,7 @@ describe('external Project page through the real destination host', () => {
             <AppShellPluginUiProjectionValueProvider value={projection}>
                 <DestinationInstanceHost tabId="external-project" ref={{ kind: 'project', params: {
                     workspaceRefId: workspaceRef.id, serverId: runtime.serverId,
+                    ...(requiresDiscovery ? { worktreeId: `gitwt_${machineOffline ? 'feature' : worktree}` } : {}),
                     ...(projectRoot ? {} : { pageId: `plugins/${pluginId}/builds${subPath ? `/${subPath}` : ''}` }),
                 } }} pathname={projectRoot ? `/projects/${workspaceRef.id}`
                     : `/projects/${workspaceRef.id}/plugins/${pluginId}/builds${subPath ? `/${subPath}` : ''}`}
@@ -264,20 +306,49 @@ describe('external Project page through the real destination host', () => {
         const settingsWrite = vi.spyOn(storage.getState(), 'applyLocalSettings');
         onTestFinished(() => settingsWrite.mockRestore());
         const screen = await renderScreen(render('', false));
-        expect(daemon.mock.calls).toHaveLength(0);
+        if (!requiresDiscovery) expect(daemon.mock.calls).toHaveLength(0);
         expect(contexts).toHaveLength(0);
         expect(siblingRenders).toBe(0);
-        const preferenceKeys = resolveProjectSelectionPreferenceKeys([workspaceRef], workspaceRef)!;
+        const preferenceKeys = resolveProjectSelectionPreferenceKeys(workspaceRefs, workspaceRef)!;
         expect(projectLastActiveRootPathState.read(preferenceKeys.storageKey)).toBeUndefined();
         await screen.update(render('runs/42', true));
+        if (requiresDiscovery) {
+            expect(contexts).toHaveLength(0);
+            expect(projectLastActiveRootPathState.read(preferenceKeys.storageKey)).toBeUndefined();
+            expect(projectLastActiveWorktreeIdState.read(preferenceKeys.storageKey)).toBeUndefined();
+            if (machineOffline) {
+                await vi.waitFor(() => expect(screen.findByType(SourceControlUnavailableState).props).toMatchObject({
+                    errorCode: 'machine_offline',
+                    workspaceScope: { machineId: workspaceRef.machineId, rootPath: workspaceRef.rootPath },
+                }));
+                expect(daemon.mock.calls.some(([request]) => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toBe(false);
+                await screen.unmount();
+                return;
+            }
+            await vi.waitFor(() => expect(daemon.mock.calls.some(([request]) => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toBe(true));
+            await act(async () => reply.resolve({ success: true, snapshot: ScmWorkingSnapshotSchema.parse({
+                projectKey: workspaceRef.projectKey, fetchedAt: Date.now(),
+                repo: { isRepo: true, rootPath: workspaceRef.rootPath, backendId: 'git', mode: '.git',
+                    worktrees: [{ id: 'gitwt_feature', path: featurePath, branch: 'feature', isCurrent: false }] },
+                capabilities: createScmCapabilities({ readStatus: true }),
+                branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
+                hasConflicts: false, entries: [],
+                totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                    includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+                detail: 'summary',
+            }) }));
+        }
         await vi.waitFor(() => expect(screen.findHostByTestId('external-project-builds'), JSON.stringify(
             screen.findAllByType(PluginSurfaceFallback).map(node => ({ testID: node.props.testID, reasonCode: node.props.reasonCode })),
         )).not.toBeNull());
         expect(screen.findHostByTestId('plugin-page-execution.chip')).toBeNull();
         expect(screen.findHostByTestId('plugin-page-execution.current')).toBeNull();
         expect(contexts.at(-1)?.surface.target).toMatchObject({ kind: 'project', projectKey: workspaceRef.projectKey,
-            checkout: { id: workspaceRef.id, serverId: runtime.serverId, machineId: workspaceRef.machineId } });
+            checkout: { id: worktree === 'feature' ? featureRef.id : workspaceRef.id, serverId: runtime.serverId, machineId: workspaceRef.machineId } });
+        expect(contexts.at(-1)?.surface.target).toMatchObject(requiresDiscovery ? { checkoutMachineName: 'North laptop' } : {});
+        if (!requiresDiscovery) expect(contexts.at(-1)?.surface.target).not.toHaveProperty('checkoutMachineName');
         expect(contexts.at(-1)?.subPath).toBe('runs/42');
+        expect(contexts[0]?.surface.target).toMatchObject({ checkout: { rootPath: expectedRootPath } });
         if (width === 390) {
             const pageIds = ids.map(id => `plugin:${pluginId}:${id}`);
             expect(screen.findByType(ProjectCockpitTabBar).props.pages.map((page: { id: string }) => page.id))
@@ -289,8 +360,8 @@ describe('external Project page through the real destination host', () => {
             expect(more()?.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(pageIds));
             await act(async () => more()!.props.onOpenChange(false));
         }
-        expect(projectLastActiveRootPathState.read(preferenceKeys.storageKey)).toBe('/offline/repo');
-        expect(projectLastActiveWorktreeIdState.read(preferenceKeys.storageKey)).toBe('@root');
+        expect(projectLastActiveRootPathState.read(preferenceKeys.storageKey)).toBe(expectedRootPath);
+        expect(projectLastActiveWorktreeIdState.read(preferenceKeys.storageKey)).toBe(expectedWorktreeId);
         expect(settingsWrite).not.toHaveBeenCalled();
         await screen.update(render('runs/42/page', true));
         await vi.waitFor(() => expect(contexts.at(-1)?.subPath).toBe('runs/42/page'));
@@ -302,7 +373,7 @@ describe('external Project page through the real destination host', () => {
             .filter(surface => surface.findAllByProps({ testID: 'external-project-builds' }).length > 0);
         expect(kept.some(surface => surface.props.isActive === false)).toBe(true);
         expect(siblingRenders).toBe(0);
-        expect(daemon.mock.calls).toHaveLength(0);
+        if (!requiresDiscovery) expect(daemon.mock.calls).toHaveLength(0);
         if (width === 390) {
             await screen.update(render('', true, true, true));
             expect(screen.findByType(ProjectCockpitTabBar).props.pages.map((page: { id: string }) => page.id))

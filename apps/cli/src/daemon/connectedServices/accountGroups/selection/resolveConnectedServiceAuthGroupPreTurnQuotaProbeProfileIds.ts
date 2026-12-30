@@ -3,7 +3,11 @@ import type {
     ConnectedServiceAuthGroupMemberRuntimeState,
     ConnectedServiceAuthGroupPolicyV2,
 } from './selectConnectedServiceAuthGroupCandidate';
-import { credentialHealthAllowsSelection } from './selectConnectedServiceAuthGroupCandidate';
+import {
+    credentialHealthAllowsSelection,
+    projectConnectedServiceAuthGroupQuotaSnapshot,
+    resolveQuotaSnapshotExhaustionRetryAtMs,
+} from './selectConnectedServiceAuthGroupCandidate';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 
 function normalizeProfileId(value: string | null | undefined): string | null {
@@ -12,20 +16,25 @@ function normalizeProfileId(value: string | null | undefined): string | null {
 
 function isQuotaSnapshotStale(input: Readonly<{
     state: ConnectedServiceAuthGroupMemberRuntimeState | null;
+    modelId?: string | null;
     policy: ConnectedServiceAuthGroupPolicyV2;
     nowMs: number;
 }>): boolean {
     const snapshot = input.state?.quotaSnapshot;
     const capturedAtMs = snapshot?.capturedAtMs;
     if (!snapshot || typeof capturedAtMs !== 'number' || !Number.isFinite(capturedAtMs)) return true;
-    // A pre-reset zero is no evidence about the new allowance window. A vendor can also go on answering
-    // zero for a moment after the reset, so a later zero counts only for half as long as the time that
-    // had passed since the reset when it was read. That asks again soon and less often from then on.
+    // A pre-reset zero is no evidence about the new allowance window.
     if ((snapshot.meters ?? []).some(meter =>
         meter.remainingPct !== null && meter.remainingPct <= 0
         && meter.resetAtMs !== null && meter.resetAtMs <= input.nowMs
-        && (capturedAtMs < meter.resetAtMs || input.nowMs - capturedAtMs > (capturedAtMs - meter.resetAtMs) / 2)
+        && (capturedAtMs < meter.resetAtMs
+            || (meter.limitCategory !== 'usage_limit' && input.nowMs - capturedAtMs > (capturedAtMs - meter.resetAtMs) / 2))
     )) return true;
+    const projected = projectConnectedServiceAuthGroupQuotaSnapshot(snapshot, input.policy, input.modelId);
+    if (projected) {
+        const { postResetLook } = resolveQuotaSnapshotExhaustionRetryAtMs(projected, input.state, input.nowMs, input.policy);
+        if (postResetLook && postResetLook.atMs <= input.nowMs) return true;
+    }
     const probeIfSnapshotOlderThanMs =
         typeof input.policy.probeIfSnapshotOlderThanMs === 'number'
         && Number.isFinite(input.policy.probeIfSnapshotOlderThanMs)
@@ -45,6 +54,7 @@ export function resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds(inpu
     policy: ConnectedServiceAuthGroupPolicyV2;
     nowMs: number;
     allowCurrentProfileRetry: boolean;
+    modelId?: string | null;
 }>): ReadonlyArray<string> {
     const mode = input.policy.preTurnProbeMode;
     if (mode === 'never') return [];
@@ -63,6 +73,7 @@ export function resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds(inpu
         .filter((member) => mode === 'always_for_group' || isQuotaSnapshotStale({
             state: input.memberStatesByProfileId.get(member.profileId) ?? null,
             policy: input.policy,
+            modelId: input.modelId,
             nowMs: input.nowMs,
         }))
         .map((member) => member.profileId);

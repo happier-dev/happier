@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { buildScopedSessionRouteHref, formatSessionCutoffJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -47,7 +47,7 @@ export function ForkDividerRow(props: Readonly<{
     transcriptSource.navigate?.(buildScopedSessionRouteHref({
       sessionId: props.parentSessionId,
       serverId: parentServerId,
-      query: { jumpSeq: seq },
+      query: { jumpSeq: formatSessionCutoffJumpSeq(seq) },
     }));
   }, [parentServerId, props.parentCutoffSeqInclusive, props.parentSessionId, transcriptSource]);
 

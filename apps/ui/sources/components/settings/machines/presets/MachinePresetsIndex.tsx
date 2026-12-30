@@ -27,7 +27,6 @@ import { useReconciledStableRows } from '@/hooks/session/reconcileStableRows';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type {
   MachinePresetCollectionRow,
@@ -46,7 +45,7 @@ import { useMachinePresetsWithoutCloudRuns } from '../managed/usePresetsWithoutC
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type MachinePresetCollectionSettledResult, type OpenedMachinePresetActionOutputV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, type PresetNeed, type PresetTableItem } from './presetTable';
+import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, usePresetTableRowItem, type PresetNeed, type PresetTableItem } from './presetTable';
 import { projectManagedPresetAllocationCounts } from '../managed/hostMachineSandboxes';
 import { projectSandboxPresetHostCounts } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -97,7 +96,7 @@ export function MachinePresetsIndex() {
       const sandboxes = projectSandboxPresetHostCounts(group.machines);
       for (const preset of presetInventory.presetsByServerId?.[group.serverId] ?? []) {
         const count = (cloud.get(preset.id)?.allocated ?? 0) + (sandboxes.counts.get(preset.id) ?? 0);
-        if (count > 0 || (managedSettled && sandboxes.complete)) result.set(machinePresetCollectionRowKey({ serverId: group.serverId, presetId: preset.id }), count);
+        if (count > 0 || (group.status === 'idle' && managedSettled && sandboxes.complete)) result.set(machinePresetCollectionRowKey({ serverId: group.serverId, presetId: preset.id }), count);
       }
     }
     return result;
@@ -148,13 +147,7 @@ export function MachinePresetsPage(props: Readonly<{
   const back = inheritedBack ?? (phone ? pageBack : null);
   const open = React.useCallback(
     (serverId: string, presetId: string) => {
-      const result = runGuardedNavigation(() =>
-        router.push(
-          machinePresetCollectionHref({ serverId, presetId }) as never,
-        ),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'MachinePresetsIndex.open' });
+      router.push(machinePresetCollectionHref({ serverId, presetId }) as never);
     },
     [router],
   );
@@ -169,9 +162,8 @@ export function MachinePresetsPage(props: Readonly<{
   // Actions and routes. Archive and Duplicate are offered on presets this Account owns.
   const serverIds = React.useMemo(() => [...new Set(sections.map((section) => section.serverId))], [sections]);
   const commands = useMachinePresetRowCommands(serverIds);
-  const navigate = React.useCallback((href: string, tag: string) => {
-    const result = runGuardedNavigation(() => router.push(href as never));
-    if (result !== true) fireAndForget(result, { tag });
+  const navigate = React.useCallback((href: string) => {
+    router.push(href as never);
   }, [router]);
   const menu = React.useMemo<PresetRowMenu>(() => ({
     onNextStep,
@@ -179,17 +171,17 @@ export function MachinePresetsPage(props: Readonly<{
     createMachine: (serverId, preset) => {
       if (!hasOpenedManagedMachinePresetCreationV1(preset)) return;
       navigate(buildManagedMachineConfigurationRoute({ serverId, presetId: preset.id,
-        provisioner: buildQualifiedPluginContributionKey(preset.launch.provider) }), 'MachinePresetsIndex.createMachine');
+        provisioner: buildQualifiedPluginContributionKey(preset.launch.provider) }));
     },
     duplicate: (serverId, preset) => fireAndForget((async () => {
       const result = await commands.duplicate(serverId, preset, t('machinePresets.copyName', { name: preset.name }));
-      if (result.kind === 'approval_pending') navigate(approvalHref(result.approval.artifactId, serverId), 'MachinePresetsIndex.duplicateApproval');
+      if (result.kind === 'approval_pending') navigate(approvalHref(result.approval.artifactId, serverId));
       else if (result.kind === 'succeeded' && result.value.kind === 'saved') open(serverId, result.value.preset.id);
       else await presentPresetWriteFailure(result);
     })(), { tag: 'MachinePresetsIndex.duplicate' }),
     archive: (serverId, preset) => fireAndForget((async () => {
       const result = await commands.archive(serverId, preset);
-      if (result.kind === 'approval_pending') navigate(approvalHref(result.approval.artifactId, serverId), 'MachinePresetsIndex.archiveApproval');
+      if (result.kind === 'approval_pending') navigate(approvalHref(result.approval.artifactId, serverId));
       else if (result.kind !== 'succeeded' || result.value.kind !== 'saved') await presentPresetWriteFailure(result);
     })(), { tag: 'MachinePresetsIndex.archive' }),
   }), [commands, navigate, onNextStep, open]);
@@ -203,13 +195,7 @@ export function MachinePresetsPage(props: Readonly<{
             label: createLabel,
             testID: 'machine-presets.new',
             onPress: () => {
-              const result = runGuardedNavigation(() =>
-                router.push(
-                  `/settings/machines/presets/new?serverId=${encodeURIComponent(activeServerId)}` as never,
-                ),
-              );
-              if (result !== true)
-                fireAndForget(result, { tag: 'MachinePresetsIndex.new' });
+              router.push(`/settings/machines/presets/new?serverId=${encodeURIComponent(activeServerId)}` as never);
             },
           }
         : null,
@@ -340,6 +326,7 @@ export function MachinePresetsPage(props: Readonly<{
           <Collection<PresetTableItem & { sectionKey: string }>
             testID="machine-presets.table"
             useRowActions={usePresetRowActions}
+            useRowItem={usePresetTableRowItem}
             model={model}
             anatomy={anatomy}
             accessibilityLabel={t('machinePresets.short')}
@@ -365,6 +352,7 @@ export function MachinePresetsPage(props: Readonly<{
                 <Collection<PresetTableItem & { sectionKey: string }>
                   testID="machine-presets.archived.table"
                   useRowActions={usePresetRowActions}
+                  useRowItem={usePresetTableRowItem}
                   model={archivedModel}
                   anatomy={anatomy}
                   accessibilityLabel={t('managedCleanup.archiveTitle')}
@@ -417,13 +405,7 @@ function MachinePresetHomeNotices(
             props.named ? (props.section.title ?? undefined) : undefined
           }
           onPress={() => {
-            const result = runGuardedNavigation(() =>
-              router.push(
-                `/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(serverId)}` as never,
-              ),
-            );
-            if (result !== true)
-              fireAndForget(result, { tag: 'MachinePresetsIndex.approval' });
+            router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(serverId)}` as never);
           }}
         />
       ) : null}

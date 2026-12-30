@@ -2,8 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits, AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ANALYTICS_CAMPAIGN_KEYS as campaignKeys, ANALYTICS_PUBLICATION_CAMPAIGN_KEY as publicationKey,
     sanitizeAnalyticsCampaignLabel as campaignLabel } from '@happier-dev/analytics/attribution';
-import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from './uaAndPrivacy.js';
+import { classifyBot, createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from './uaAndPrivacy.js';
 import type { AnalyticsEventV1 } from './types.js';
+import { botVisitEvent } from './botTraffic.js';
 import { pageview, referrerHost } from './attribution.js';
 import { isWebVitalDevice, isWebVitalSample, webVitalEvent } from './webVitals.js';
 
@@ -12,6 +13,9 @@ export function parseAnalyticsIngestBatch(value: unknown) {
     const batch = AnalyticsIngestBatchV1Schema.safeParse(value);
     if (!batch.success) return { ok: false, status: 400, code: 'invalid_batch', message: 'Invalid product event batch' } as const;
     for (const event of batch.data.events) {
+        if (event.name === botVisitEvent) {
+            return { ok: false, status: 400, code: 'invalid_batch', message: 'Invalid product event batch' } as const;
+        }
         if (Buffer.byteLength(JSON.stringify(event)) > limits.eventBytes) {
             return { ok: false, status: 413, code: 'event_too_large', message: 'Product event exceeds the ingress byte bound' } as const;
         }
@@ -52,16 +56,30 @@ function campaignProperties(properties: AnalyticsEventV1['properties'], query: U
     return updated ?? properties;
 }
 
-export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltSecret?: string }>) {
+function botVisitId(eventId: string | undefined, batchId: string | undefined, index: number) {
+    const identity = eventId !== undefined ? [botVisitEvent, eventId]
+        : batchId !== undefined ? [botVisitEvent, batchId, index] : undefined;
+    return identity ? createHash('sha256').update(JSON.stringify(identity)).digest('hex') : randomUUID();
+}
+
+export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltSecret?: string; recordBotVisits?: boolean }>) {
     const visitorHash = createDailyAnalyticsVisitorHash(options);
     return (
         events: ReturnType<typeof AnalyticsIngestBatchV1Schema.parse>['events'],
         context: Readonly<{ now: number; partition: string; browser: boolean; ip?: string; ua?: string; batchId?: string }>,
     ): AnalyticsEventV1[] => {
         const { now, partition, ip, ua, batchId } = context;
+        const bot = ua && context.browser ? classifyBot(ua) : undefined;
+        if (bot) {
+            if (!options?.recordBotVisits) return [];
+            return events.flatMap((event, index) => event.name === pageview ? [{
+                id: botVisitId(event.id, batchId, index),
+                at: Math.min(event.at ?? now, now),
+                name: botVisitEvent,
+                properties: { family: bot.botFamily, purpose: bot.botPurpose },
+            }] : []);
+        }
         const browser = ua && context.browser ? parseAnalyticsUserAgent(ua) : undefined;
-        // A crawler that runs the page's script is not a visit.
-        if (browser?.isBot) return [];
         const pseudonym = ip && context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
         return events.flatMap((event, index) => {
             const vital = event.name === webVitalEvent;
@@ -83,6 +101,16 @@ export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltS
                 properties,
                 device: dimensions.device ?? (vital && isWebVitalDevice(properties?.device) ? properties.device : undefined),
                 actorId: event.actorId ?? pseudonym ?? null,
+                versionContext: event.versionContext?.map(entry => {
+                    if (entry.kind === 'flag') return entry;
+                    const { outcome, ...test } = entry;
+                    return {
+                        ...test,
+                        ...(event.name === '$version' && outcome !== undefined ? { outcome } : {}),
+                        // A browser pseudonym occupies actorId but was not supplied by the caller.
+                        ...(event.actorId == null ? { anonymous: true } : {}),
+                    };
+                }),
                 serviceVersion: event.serviceVersion ?? appVersion,
             }];
         });

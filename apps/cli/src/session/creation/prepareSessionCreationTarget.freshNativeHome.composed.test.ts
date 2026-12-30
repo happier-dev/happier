@@ -1,3 +1,10 @@
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { prepareSessionCreationTarget } from './prepareSessionCreationTarget';
 import fs from 'fs/promises';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -196,5 +203,95 @@ describe('fresh native Session directory preflight', () => {
       homeGet.mockRestore(); homePost.mockRestore(); homeRequest.mockRestore(); homeRpc.mockRestore(); ordinaryHomeRpc.mockRestore();
       nativeAccess.mockRestore(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('repeated Session worktree starts', () => {
+  it.each(['named draft', 'saved Preset', 'named draft with a saved Preset'] as const)('starts %s twice and finds its suffixed checkout after daemon replacement', async source => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-repeat-worktree-'));
+    const git = (...args: string[]) => runScmExecutable(root, 'git', args);
+    const openMachine = () => {
+      const rpc = new RpcHandlerManager({ scopePrefix: 'worktree-machine', encryptionMode: 'plain', logger() {} });
+      const scmRegistry = createTestGitScmBackendRegistry();
+      registerSessionCreationTargetPreparationRpc({
+        rpcHandlerManager: rpc,
+        prepare: input => prepareSessionCreationTarget({ ...input, scmRegistry }),
+      });
+      return rpc;
+    };
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const directory = { kind: 'path', path: root } as const;
+    const draft = { kind: 'git_worktree', displayName: 'fix-login', baseRef: 'main', branchMode: 'new' } as const;
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'daily', name: 'Daily',
+      checkout: 'create_worktree', createdAt: 1, updatedAt: 1 });
+    const admit = (creationKey: string) => {
+      const admitted = projectSessionSpawnStartV1({
+        agentTarget, directory, creationKey, executionTarget: { serverId: 'home', machineId: 'worktree-machine' },
+        ...(source !== 'saved Preset' ? { checkoutCreationDraft: draft } : {}),
+      }, {
+        ...(source !== 'named draft' ? { documents: { preset } } : {}),
+        managed: {}, routingFor: key => ({ key, target: agentTarget }),
+      });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted));
+      return {
+        directory: admitted.input.directory,
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'present-user', creationKey }),
+        checkoutCreationDraft: admitted.input.checkoutCreationDraft,
+      };
+    };
+    const prepare = async (machine: RpcHandlerManager, request: ReturnType<typeof admit>) => {
+      const result = SessionCreationTargetPreparationResultV1Schema.parse(
+        await machine.invokeLocal(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, request),
+      );
+      if (!result.ok || !result.checkout) throw new Error(JSON.stringify(result));
+      return result.checkout;
+    };
+    try {
+      git('init', '--initial-branch=main');
+      git('config', 'user.name', 'Worktree fixture');
+      git('config', 'user.email', 'worktree@example.invalid');
+      await fs.writeFile(join(root, 'tracked.txt'), 'original\n');
+      git('add', 'tracked.txt');
+      git('commit', '-m', 'Initial revision');
+      const firstRequest = admit('first-start');
+      const first = await prepare(openMachine(), firstRequest);
+      const automatic = source === 'saved Preset';
+      if (automatic) expect(first.branchName).toMatch(/-[a-f0-9]{8}$/);
+      else expect(first).toMatchObject({
+        branchName: 'fix-login', finalDirectory: join(root, '.dev', 'worktree', 'fix-login'), created: true,
+      });
+      const edits = join(first.finalDirectory, 'tracked.txt');
+      await fs.writeFile(edits, 'first start edits\n');
+
+      const secondRequest = admit('second-start');
+      const second = await prepare(openMachine(), secondRequest);
+      expect(second.created).toBe(true);
+      expect(second.branchName).toMatch(automatic ? /-[a-f0-9]{8}$/ : /^fix-login-[a-f0-9]{8}$/);
+      expect(second.finalDirectory).toBe(join(root, '.dev', 'worktree', second.branchName!));
+      expect(second.finalDirectory).not.toBe(first.finalDirectory);
+
+      // Losing the second response also loses the in-memory daemon and registry.
+      const reopenedMachine = openMachine();
+      const retry = await prepare(reopenedMachine, secondRequest);
+      expect(retry).toMatchObject({ finalDirectory: second.finalDirectory, branchName: second.branchName, created: false });
+      expect(await fs.readFile(join(second.finalDirectory, 'tracked.txt'), 'utf8')).toBe('original\n');
+      expect(await fs.readFile(edits, 'utf8')).toBe('first start edits\n');
+      expect(await fs.readFile(join(root, 'tracked.txt'), 'utf8')).toBe('original\n');
+      expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(3);
+      if (!first.branchName) throw new Error('Missing first branch');
+      const existing = await prepare(reopenedMachine, { ...admit('open-existing'),
+        checkoutCreationDraft: { ...draft, displayName: first.branchName, branchMode: 'existing' } });
+      expect(existing).toMatchObject({ finalDirectory: first.finalDirectory, created: false });
+      if (source === 'named draft') {
+        // The first reply can be lost before the caller retains the plain path.
+        const firstReplay = await prepare(openMachine(), firstRequest);
+        expect(firstReplay.branchName).toMatch(/^fix-login-[a-f0-9]{8}$/);
+        expect(firstReplay.finalDirectory).not.toBe(second.finalDirectory);
+        expect(await prepare(openMachine(), firstRequest)).toMatchObject({
+          finalDirectory: firstReplay.finalDirectory, created: false,
+        });
+        expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(4);
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

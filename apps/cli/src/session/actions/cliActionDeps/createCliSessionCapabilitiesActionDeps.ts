@@ -5,7 +5,7 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
-import { readCapabilityLaunchRestartFromMetadataV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
+import { readCapabilityLaunchRestartFromMetadataV1, readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { readPendingCapabilityApplyV1, readCapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
@@ -160,12 +160,14 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       try {
         const session = await read(input.sessionId, context, 'session.capabilities.get');
         if (!session) return { ok: false, code: 'not_found' };
-        const [{ readSessionOwnerLocality }, { resolveBackendTargetFromSessionMetadata }] = await Promise.all([import("@/session/transport/encryption/sessionEncryptionContext"), import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata")]);
+        const [{ readSessionOwnerLocality }, { resolveSessionCapabilityPreviewAgentId }] = await Promise.all([
+          import('@/session/transport/encryption/sessionEncryptionContext'), import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata'),
+        ]);
         const machineId = readSessionOwnerLocality({ metadata: session.metadata, rawSession: session.transport.rawSession })?.machineId;
-        const agent = resolveBackendTargetFromSessionMetadata(session.metadata);
-        if (!machineId || agent?.kind !== 'backend') return { ok: false, code: 'session_unavailable' };
+        const agentId = resolveSessionCapabilityPreviewAgentId(session.metadata);
+        if (!machineId || !agentId) return { ok: false, code: 'session_unavailable' };
         const wire = await params.callMachineAction({ machineId, serverId: context.serverId ?? params.serverId,
-          method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId: agent.backendId, sessionId: input.sessionId },
+          method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId, sessionId: input.sessionId },
           context, effectActionId: 'session.capabilities.get', exactMachine: true, timeoutMs: null, signal: context.signal });
         const result = wire !== null && typeof wire === 'object' ? wire as Record<string, unknown> : {};
         if (result.ok !== true) return readPendingProjectMcpPreviewFailureV1(result) ?? resolveSessionCapabilitiesGetFailureV1(result);
@@ -184,15 +186,21 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       readSession: async (input, context) => {
         const session = await read(input.sessionId, context);
         if (!session) return null;
-        const [{ resolveBackendTargetFromSessionMetadata }, { findCatalogEntry }, { resolveCapabilityApplyAgentFacts }] = await Promise.all([import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata"), import("@/agent/catalog/registry"), import("@/session/runtime/capabilityApplyFacts")]);
+        const [{ readBuiltInBackendId, resolveBackendTargetFromSessionMetadata }, { findCatalogEntry }, { resolveCapabilityApplyAgentFacts }] = await Promise.all([
+          import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata'), import('@/agent/catalog/registry'), import('@/session/runtime/capabilityApplyFacts'),
+        ]);
         const target = resolveBackendTargetFromSessionMetadata(session.metadata);
-        if (target?.kind !== 'backend') throw Object.assign(new Error('Session Agent is unavailable'), { code: 'session_unavailable' });
-        const entry = findCatalogEntry(target.backendId);
-        if (!entry) throw Object.assign(new Error('Session Agent is unavailable'), { code: 'session_unavailable' });
-        return { metadata: session.metadata,
-          sessionRunning: session.transport.rawSession.active === true,
-          agent: await resolveCapabilityApplyAgentFacts({ agentId: target.backendId, metadata: session.metadata,
-            sessionRunning: session.transport.rawSession.active === true }),
+        const agentId = readBuiltInBackendId(target);
+        const catalogAgentId = agentId && findCatalogEntry(agentId) ? agentId : null;
+        const configured = target?.sourceKind === 'configured';
+        const sessionRunning = session.transport.rawSession.active === true;
+        if (!sessionRunning && (configured || catalogAgentId)) return { metadata: session.metadata, sessionRunning };
+
+        const agent = catalogAgentId
+          ? await resolveCapabilityApplyAgentFacts({ agentId: catalogAgentId, metadata: session.metadata, sessionRunning })
+          : configured ? readSessionCapabilityAgentFactsV1(session.metadata) : null;
+        if (!agent) throw Object.assign(new Error('Session Agent is unavailable'), { code: 'session_unavailable' });
+        return { metadata: session.metadata, sessionRunning, agent,
           launchRestart: readCapabilityLaunchRestartFromMetadataV1(session.metadata) };
       },
       resolveItem: async (input, context) => withinHome(async () => {

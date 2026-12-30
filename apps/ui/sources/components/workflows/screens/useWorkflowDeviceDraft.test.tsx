@@ -1,12 +1,24 @@
+import * as React from 'react';
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { renderHook } from '@/dev/testkit';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import type { WorkflowBlock, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { listWorkflowDraftDifferences } from '@/sync/domains/workflows/workflowDraftDifferences';
+import { WorkflowInputsEditor } from '../editor/WorkflowInputsEditor';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowDeviceDraft, WORKFLOW_DEVICE_DRAFT_PREFIX, type WorkflowDeviceDraft } from './useWorkflowDeviceDraft';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const lifetime: ServerAccountScopeLifetime = {
     scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }),
@@ -20,7 +32,34 @@ const deviceDraft = (name: string): WorkflowDeviceDraft => ({
     },
 });
 
-afterEach(() => { for (const key of storedKeys()) getPersistenceStorage().delete(key); });
+afterEach(async () => {
+    await standardCleanup();
+    for (const key of storedKeys()) getPersistenceStorage().delete(key);
+});
+
+it.each([false, true])('recovers a suite sign-in after remount (pending Run = %s)', async (pending) => {
+    const draft = deviceDraft('Checks');
+    const defaults = { browserProfileId: 'member' };
+    const stored: WorkflowDeviceDraft = {
+        ...draft,
+        snapshot: {
+            ...draft.snapshot,
+            draft: { ...draft.snapshot.draft, purpose: 'suite', defaults },
+        },
+        ...(pending ? {
+            pendingComputerRunId: 'pending-run',
+            pendingComputerRunPlace: { machineId: 'test-machine', directory: '/test' },
+            pendingComputerRunDefaults: defaults,
+        } : {}),
+    };
+    const mounted = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:suite'));
+    mounted.getCurrent().write(stored);
+    await mounted.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:suite'));
+    expect(reopened.getCurrent().recovered).toMatchObject(stored);
+    await reopened.unmount();
+});
 
 it('clears the draft a first Save moved, before the editor has rendered under its saved identity', async () => {
     const editor = await renderHook((props: { sourceKey: string }) => useWorkflowDeviceDraft(lifetime, props.sourceKey), { initialProps: { sourceKey: 'new' } });
@@ -50,6 +89,32 @@ it('clears the draft a first Save moved, before the editor has rendered under it
     await editor.unmount();
 });
 
+it('omits nested plugin readings from a native backtest device draft', async () => {
+    const draft = deviceDraft('Backtest');
+    const token = 'example-private-depot-token';
+    const source = { kind: 'literal', value: {
+        action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+        inputs: { connection: { token }, depot: 'east' }, measure: 'dispatched', unit: 'parcels',
+        subject: 'east', granularity: 'day', rangeInput: 'window',
+    } } as const;
+    const viewRef = { kind: 'literal', value: { artifactId: 'view', revision: { headerVersion: 1, bodyVersion: 1 } } } as const;
+    const threshold = { kind: 'literal', value: 25 } as const;
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'backtest'));
+    editor.getCurrent().write({ ...draft, snapshot: { ...draft.snapshot, draft: { ...draft.snapshot.draft, blocks: [
+        { kind: 'action', id: 'plugin-backtest', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: { source, threshold } },
+        { kind: 'action', id: 'analytics-backtest', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: { viewRef, threshold } },
+    ] } } });
+    expect(getPersistenceStorage().getString(editor.getCurrent().key!) ?? '').not.toContain(token);
+    await editor.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'backtest'));
+    expect(reopened.getCurrent().recovered).toMatchObject({
+        omittedPrivateValues: true,
+        snapshot: { draft: { blocks: [{ input: { threshold } }, { input: { viewRef, threshold } }] } },
+    });
+    expect(reopened.getCurrent().recovered?.snapshot.draft.blocks[0]).not.toHaveProperty('input.source');
+});
+
 it('keeps public JSON intact while omitting typed Workflow secrets', async () => {
     const draft = deviceDraft('Review');
     const privateValue = ['workflow', 'private', 'setup', 'fixture'].join('-');
@@ -68,12 +133,20 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
         secret: { kind: 'literal', value: privateValue },
         public: { kind: 'input', name: 'payload' },
     } } as const;
+    const series = { kind: 'action', id: 'series',
+        actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1),
+        input: { viewRef: { kind: 'literal', value: { artifactId: 'view', revision: {
+            headerVersion: 1, bodyVersion: 1,
+        }, token: privateValue } } },
+    } as const;
     const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
     editor.getCurrent().write({ ...draft, snapshot: {
         ...draft.snapshot,
         draft: { ...draft.snapshot.draft, inputs: [{ name: 'payload', valueType: 'json', required: false, default: value }],
-            onRunFailure: [{ ...action, execution: { environmentVariables: { API_KEY: privateValue } } }] },
-        triggers: { ...draft.snapshot.triggers, rows: [{ identity: { clientId: 'existing' }, trigger, enabled: true }] },
+            blocks: [series], onRunFailure: [{ ...action, execution: { environmentVariables: { API_KEY: privateValue } } }] },
+        triggers: { ...draft.snapshot.triggers, rows: [{
+            identity: { clientId: 'existing', triggerId: AutomationTriggerIdSchema.parse('saved-event') }, trigger, enabled: true,
+        }] },
         incompleteTriggers: { edits: {}, pending: [{ clientId: 'unfinished',
             when: { kind: 'pluginEvent', value: null, eventRef }, eventSeed: { eventRef, setupInput: { token: privateValue } },
         }] },
@@ -87,6 +160,7 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
     const recovered = reopened.getCurrent().recovered;
     expect(recovered?.omittedPrivateValues).toBe(true);
     expect(recovered?.snapshot.draft.inputs[0]?.default).toEqual(value);
+    expect(recovered?.snapshot.draft.blocks[0]).toEqual({ ...series, input: {} });
     expect(recovered?.snapshot.draft.onRunFailure?.[0]).toEqual({ ...action, execution: {}, input: { public: { ...action.input.public, path: [] } } });
     expect(recovered?.snapshot.triggers.rows[0]?.trigger).toBeNull();
     expect(recovered?.snapshot.incompleteTriggers.pending[0]?.eventSeed?.setupInput).toEqual({});
@@ -101,5 +175,107 @@ it('reopens an unsaved Store copy still knowing the listing it came from', async
     await editor.unmount();
     const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
     expect(reopened.getCurrent().recovered?.snapshot.draft.storeCopy).toEqual(storeCopy);
+    await reopened.unmount();
+});
+
+it('recovers unfinished JSON as an input repair without mistaking it for a null default', async () => {
+    const source = deviceDraft('Review');
+    const baseline: WorkflowDeviceDraft['snapshot'] = { ...source.snapshot, description: 'Unpublished notes', draft: {
+        ...createWorkflowEditorDraft({ draftId: 'draft', name: 'Review', blocks: [{ kind: 'finish', id: 'finish', outcome: 'no_work' }] }),
+        inputs: [{ name: 'payload', valueType: 'json', required: false, default: null }] as const,
+    } };
+    const field = 'wf-input-0-default';
+    let snapshot = baseline;
+    function Host() {
+        const device = useWorkflowDeviceDraft(lifetime, 'json-input');
+        const [current, setCurrent] = React.useState(() => device.recovered?.snapshot ?? baseline);
+        snapshot = current;
+        return <WorkflowInputsEditor testIDPrefix="wf" inputs={current.draft.inputs} onChange={(inputs) => {
+            const updated = { ...current, draft: setWorkflowInputs(current.draft, inputs) };
+            setCurrent(updated);
+            device.write({ baseRevision: null, snapshot: updated });
+        }} />;
+    }
+    const inputLabel = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+        screen.findHostByTestId(field)?.props.accessibilityLabel;
+    let screen = await renderScreen(<Host />);
+    const expectedLabel = inputLabel(screen);
+    const unfinished = '{"amount":';
+    await act(async () => screen.changeTextByTestId(field, unfinished));
+    expect(validateWorkflowEditorDraft(snapshot.draft)).toMatchObject({
+        valid: false, issues: expect.arrayContaining([expect.objectContaining({ path: '/inputs/0/default' })]),
+    });
+    expect.soft(listWorkflowDraftDifferences(snapshot.draft, baseline.draft).settings).toBe(true);
+    await screen.unmount();
+
+    screen = await renderScreen(<Host />);
+    expect.soft(screen.findHostByTestId(field)?.props.value).toBe(unfinished);
+    expect.soft(inputLabel(screen)).not.toBe(expectedLabel);
+    expect.soft(snapshot.description).toBe('Unpublished notes');
+    expect.soft(validateWorkflowEditorDraft(snapshot.draft)).toMatchObject({
+        valid: false, issues: expect.arrayContaining([expect.objectContaining({ path: '/inputs/0/default' })]),
+    });
+    const object = { sourceConfig: 'blue' };
+    for (const value of [null, object]) {
+        await act(async () => screen.changeTextByTestId(field, JSON.stringify(value)));
+        const validation = validateWorkflowEditorDraft(snapshot.draft);
+        expect(validation.valid).toBe(true);
+        expect(resolveWorkflowRunStartInputsV1(validation.normalizedDefinition!, undefined)).toEqual({ payload: value });
+        expect(inputLabel(screen)).toBe(expectedLabel);
+    }
+    await screen.unmount();
+});
+
+const decision = (decisionMode: NonNullable<WorkflowStep['decisionMode']>): WorkflowStep => ({
+    kind: 'step', id: 'decide', document: { text: 'Classify it', references: [], attachments: [] },
+    input: [], result: { kind: 'text' }, decisionMode,
+});
+const loop = (maxIterations: number): WorkflowBlock => ({
+    kind: 'loop', id: 'repeat', repetition: { kind: 'until', maxIterations,
+        stopWhen: { kind: 'exists', value: { kind: 'literal', value: true } } },
+    body: [{ kind: 'wait', id: 'check', document: { text: 'Check the result', references: [], attachments: [] } }],
+});
+
+it.each([
+    { kind: 'zero retry attempts', unfinished: { ...decision({ kind: 'yesno' }), retry: { maxAttempts: 0 } },
+        corrected: decision({ kind: 'yesno' }), path: '/blocks/0/retry/maxAttempts' },
+    { kind: 'an unfinished timeout', unfinished: { ...decision({ kind: 'yesno' }), timeoutMs: Number.NaN },
+        corrected: decision({ kind: 'yesno' }), path: '/blocks/0/timeoutMs' },
+    { kind: 'empty Choice', unfinished: decision({ kind: 'choice', choices: [] }),
+        corrected: decision({ kind: 'choice', choices: ['Pass', 'Fail'] }), path: '/blocks/0/decisionMode/choices' },
+    { kind: 'one Choice', unfinished: decision({ kind: 'choice', choices: ['Pass'] }),
+        corrected: decision({ kind: 'choice', choices: ['Pass', 'Fail'] }), path: '/blocks/0/decisionMode/choices' },
+    { kind: 'one Score bound', unfinished: decision({ kind: 'score', min: 0, max: Number.NaN }),
+        corrected: decision({ kind: 'score', min: 0, max: 10 }), path: '/blocks/0/decisionMode/max' },
+    { kind: 'a cleared loop bound', unfinished: loop(Number.NaN), corrected: loop(2), path: '/blocks/0/repetition/maxIterations' },
+    { kind: 'a cleared condition limit', unfinished: {
+        ...decision({ kind: 'yesno' }), onlyWhen: {
+            kind: 'not', condition: {
+                kind: 'threshold', direction: 'below', threshold: Number.NaN, seasonality: 'none', cooldownMs: 0,
+                series: { kind: 'result', producer: { blockId: 'earlier', scope: { kind: 'current' } }, path: [] },
+            },
+        },
+    } satisfies WorkflowBlock, corrected: decision({ kind: 'yesno' }), path: '/blocks/0/onlyWhen/condition/threshold' },
+])('recovers unrelated edits beside $kind and still requires a repair', async ({ unfinished, corrected, path }) => {
+    const original = deviceDraft('Triage');
+    const draft = { ...original, snapshot: {
+        ...original.snapshot, description: 'Keep my description',
+        draft: createWorkflowEditorDraft({ draftId: 'draft', name: 'Triage', blocks: [unfinished],
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        }),
+    } };
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'decision'));
+    editor.getCurrent().write(draft);
+    await editor.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'decision'));
+    expect(reopened.getCurrent().failed).toBe(false);
+    const recovered = reopened.getCurrent().recovered!.snapshot;
+    expect(recovered.description).toBe('Keep my description');
+    expect(recovered.draft.blocks).toMatchObject([unfinished]);
+    expect(validateWorkflowEditorDraft(recovered.draft)).toMatchObject({
+        valid: false, issues: expect.arrayContaining([expect.objectContaining({ path })]),
+    });
+    expect(validateWorkflowEditorDraft({ ...recovered.draft, blocks: [corrected] }).valid).toBe(true);
     await reopened.unmount();
 });

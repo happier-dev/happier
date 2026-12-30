@@ -8,12 +8,10 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
-import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useStorage } from '@/sync/domains/state/storage';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -26,7 +24,7 @@ import {
   type WorkflowRunsNow,
   type WorkflowRunsNowMachine,
 } from './workflowRunsNow';
-import { applyWorkflowRunsBotPause, projectWorkflowRunsBotPause, type WorkflowRunsBotPause } from './workflowRunsBotPause';
+import { useWorkflowRunsBotPause } from './workflowRunsBotPause';
 
 /**
  * How many waiting runs the hero draws as cards. The table below keeps every run (its Group by, search and filters stay
@@ -45,6 +43,7 @@ export const WorkflowRunsNowSections = React.memo(
     props: Readonly<{
       now: WorkflowRunsNow;
       serverId: string | null;
+      accountLifetime: ServerAccountScopeLifetime | null;
     }>,
   ) {
     const { now } = props;
@@ -52,18 +51,26 @@ export const WorkflowRunsNowSections = React.memo(
     const hero = now.needsYou.slice(0, WORKFLOW_RUNS_NOW_HERO_CARDS);
     const more = now.needsYou.length - hero.length;
     const anyParked = now.machines.some((machine) => machine.parked > 0);
-    const botPause = useWorkflowRunsBotPause(props.serverId);
+    const botPause = useWorkflowRunsBotPause(props.serverId, props.accountLifetime, now.machines.length > 0);
     return (
       <>
-        {botPause.state.pausedBotIds.length === 0 ? null : (
+        {botPause.partial ? (
+          <SurfaceFreshnessLine
+            testID="workflow-runs:now:bots-partial"
+            tone="warning"
+            reason={t('bots.partial')}
+            action={{ label: t('common.retry'), onPress: botPause.retry, testID: 'workflow-runs:now:bots-retry' }}
+          />
+        ) : null}
+        {botPause.state.resumeIds.length === 0 ? null : (
           <AttentionBanner
             testID="workflow-runs:now:bots-paused"
             placement="page-section"
             tone="neutral"
             iconName="pause-circle"
             title={t('workflows.destination.now.botsPausedTitle', {
-              count: botPause.state.pausedBotIds.length,
-              total: botPause.state.ownBotIds.length,
+              count: botPause.state.resumeIds.length,
+              total: botPause.state.ownCount,
             })}
             description={t('workflows.destination.now.botsPausedBody')}
             action={{
@@ -107,7 +114,7 @@ export const WorkflowRunsNowSections = React.memo(
           <ItemGroup
             testID="workflow-runs:now:slots"
             title={t('workflows.destination.now.slotsTitle')}
-            {...(botPause.state.ownBotIds.length > botPause.state.pausedBotIds.length ? {
+            {...(botPause.state.pauseIds.length > 0 ? {
               action: (
                 <SectionActionButton
                   testID="workflow-runs:now:bots-pause-all"
@@ -160,7 +167,7 @@ export function WorkflowRunsNowForCollection(props: Readonly<{ model: WorkflowRu
   }, [complete, model.rows]);
   const serverId = model.runs.serverId ?? null;
   return <>
-    <WorkflowRunsNowSections now={now} serverId={serverId} />
+    <WorkflowRunsNowSections now={now} serverId={serverId} accountLifetime={model.runs.accountLifetime} />
     <WorkflowRunsStartingComputerSection serverId={serverId} />
   </>;
 }
@@ -204,54 +211,6 @@ function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string 
       ))}
     </ItemGroup>
   );
-}
-
-/**
- * The person's own Bots on this Home and their pause (work-loop factory lab `queue:A`): Pause all stops new
- * scheduled, Event and message work for every own Bot, Resume lifts it. The state is each Bot's pushed
- * `botPausedAt`; only the in-flight press is held here.
- */
-function useWorkflowRunsBotPause(serverId: string | null): Readonly<{
-  state: WorkflowRunsBotPause;
-  pending: 'pause' | 'resume' | null;
-  pauseAll: () => void;
-  resume: () => void;
-}> {
-  const botRowsScope = React.useMemo(
-    () => ({ sessionListBotRowsByServerId: serverId === null ? ([] as readonly string[]) : ([serverId] as const) }),
-    [serverId],
-  );
-  const rows = useStorage((state) => (serverId === null ? undefined : state.sessionListBotRowsByServerId[serverId]), botRowsScope);
-  const previous = React.useRef<WorkflowRunsBotPause | undefined>(undefined);
-  const botPause = React.useMemo(() => {
-    previous.current = projectWorkflowRunsBotPause(rows, previous.current);
-    return previous.current;
-  }, [rows]);
-  const [pending, setPending] = React.useState<'pause' | 'resume' | null>(null);
-  const apply = useEventCallback(async (intent: 'pause' | 'resume') => {
-    if (pending !== null || serverId === null) return;
-    setPending(intent);
-    try {
-      const { failed } = await applyWorkflowRunsBotPause({
-        pause: botPause, intent, now: Date.now(),
-        write: (sessionId, pausedAt) => sessionDisplayActions.setBotPausedAt(sessionId, pausedAt, { serverId }),
-      });
-      if (failed > 0) {
-        publishPresentationNotice({
-          key: 'workflow-runs:bots-pause',
-          message: intent === 'pause'
-            ? t('workflows.destination.now.botsPauseFailed')
-            : t('workflows.destination.now.botsResumeFailed'),
-          severity: 'error',
-        });
-      }
-    } finally {
-      setPending(null);
-    }
-  });
-  const pauseAll = useEventCallback(() => { void apply('pause'); });
-  const resume = useEventCallback(() => { void apply('resume'); });
-  return { state: botPause, pending, pauseAll, resume };
 }
 
 /**

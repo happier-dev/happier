@@ -7,28 +7,31 @@ import type {
   DaemonAgentInstallReadResponse,
   DaemonAgentInstallStartResponse,
 } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
+import type { RegistryItemV1 } from '@happier-dev/protocol/registries/registryItemsV1';
 import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { AgentsAcpBackendsGetOutputV1Schema } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { MachinesAgentsListOutputSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
 import { readRegistryAgentCliLocatorV1 } from '@happier-dev/protocol/actions/specs/registries';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readStoredCredentials, sameStoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { parseActionCliInput, composeActionCliInput } from '../parseCommandInput';
+import { parseActionCliInput, composeActionCliInput, validateActionCliCallerFields } from '../parseCommandInput';
 import { readActionCliServerId, resolveActionCliCredentialTarget } from '../actionServerTarget';
-import { runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
+import { reportActionCliInputFailure, runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
 import { throwCliActionFailure } from '@/cli/commands/session/shared/cliActionFailureError';
 import { describeDaemonNotRunning } from '@/daemon/describeDaemonRestartFailure';
 import { readDaemonPresenceForServerId } from '@/daemon/multiDaemon';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type AgentCliInstallOutcome = Readonly<{ agentId: string; jobId: string; outcome: AgentInstallJobOutcome }>;
 type AgentCliOptions = Readonly<{ argv: readonly string[]; signal?: AbortSignal; confirmedByPerson?: boolean; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
@@ -90,14 +93,15 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
     await runCompiledActionCliCommand({ command, argv, signal: params.signal, deps: params.actionExecutionDeps });
     return true;
   }
-  if (parsed.callerOverlay.dryRun === true && !registryInstall) {
+  if (!parsed.canonicalBase && parsed.callerOverlay.dryRun === true && options.includes('--dry-run')
+    && command.actionId === 'machines.agents.install') {
     const { handleAgentsCommand } = await import('@/cli/commands/agents');
     await handleAgentsCommand(argv.slice(1), { signal: params.signal, actionExecutionDeps: params.actionExecutionDeps });
     return true;
   }
   const validated = parsed.canonicalBase ? command.wholeInputSchema.safeParse(parsed.canonicalBase)
     : command.callerSchema.safeParse(parsed.callerOverlay);
-  if (!validated.success) {
+  if (!validated.success || (parsed.canonicalBase && validateActionCliCallerFields(command.callerSchema, parsed.callerOverlay))) {
     await runCompiledActionCliCommand({ command, argv, signal: params.signal, deps: params.actionExecutionDeps });
     return true;
   }
@@ -105,7 +109,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   const deps = params.actionExecutionDeps;
   const captured = await resolveActionCliCredentialTarget({ requestedServerId, deps: {
     readCredentialsFn: deps?.readCredentialsFn ?? readStoredCredentials,
-    readCredentialsForServerIdFn: deps?.readCredentialsForServerIdFn ?? readStoredCredentialsForServerId,
+    readCredentialsForServerIdFn: deps?.readCredentialsForServerIdFn ?? (serverId => readStoredCredentials({ serverId })),
     getServerProfileFn: deps?.getServerProfileFn ?? getServerProfile,
   } });
   const capturedCredentials = captured.credentials;
@@ -251,7 +255,6 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       input = composed.input;
     }
     else {
-      if (caller.dryRun === true) throw Object.assign(new Error('--dry-run is available for command Agents. Choose --install first-use to add a registry Agent without downloading it.'), { code: 'invalid_arguments' });
       const locator = typeof caller.registryItem === 'string' ? caller.registryItem : '';
       const pointer = readRegistryAgentCliLocatorV1(locator);
       let item: RegistryItemV1 | undefined;
@@ -262,8 +265,18 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       const pinned = item;
       let installOn: string[] = [];
       if (caller.install !== 'first-use') {
-        const selected = await readInstallNowMachines(pinned, Array.isArray(caller.machine) ? caller.machine : undefined);
+        const { installOn: explicitInstallOn, machine } = readRecord(validated.data);
+        const requested = explicitInstallOn ?? machine;
+        const requestedMachines = Array.isArray(requested) ? requested : undefined;
+        const selected = await readInstallNowMachines(pinned, requestedMachines);
         if (!selected) return true;
+        const missing = [...new Set(requestedMachines)].filter(id => !selected.includes(String(id)));
+        if (missing.length > 0) {
+          await reportActionCliInputFailure({ command, json, code: 'machine_unavailable', help: null,
+            message: `Nothing was added. This Agent can't be installed on ${missing.map(id => JSON.stringify(id)).join(', ')} now: `
+              + `the computer is unknown, offline, not open to you, or not supported by this Agent. See ${readCliToolName()} machines list.` });
+          return true;
+        }
         installOn = selected;
       }
       input = { fromRegistry: { sourceId: pinned.summary.sourceId, itemId: pinned.summary.itemId, version: pinned.summary.version },

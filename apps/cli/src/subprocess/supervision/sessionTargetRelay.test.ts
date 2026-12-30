@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
@@ -50,7 +50,7 @@ const holderExecutable = resolveSessionHolderExecutablePath();
 describe('Session target mapping across original Machine path styles', () => {
     it.each([
         { hostRoot: 'C:\\Users\\alice\\project\\', hostPath: 'c:/USERS/alice/project/src\\feature', expected: '/workspace/project/src/feature' },
-        { hostRoot: '/Users/alice/project/', hostPath: '/Users/alice/project/src\\feature', expected: '/workspace/project/src/feature' },
+        { hostRoot: '/Users/alice/project/', hostPath: '/Users/alice/project/src\\feature', expected: '/workspace/project/src\\feature' },
         { hostRoot: '\\\\server\\share\\project', hostPath: '//SERVER/share/project/src/feature', expected: '/workspace/project/src/feature' },
     ])('maps the original source without the controller OS parser: $hostRoot', ({ hostRoot, hostPath, expected }) => {
         const workspace = { hostRoot, targetRoot: '/workspace/project' };
@@ -539,7 +539,7 @@ createInterface({ input: process.stdin }).once('line', () => {
         }
     });
 
-    it('places a terminal Agent through the same Session process owner', async () => {
+    it('places terminal Agents, forwards inherited stderr and drains piped stderr without retention', async () => {
         const session = new AbortController();
         const channels: ChildProcess[] = [];
         const { socketPath } = await serveSessionTargetRelay({ operations: shellOperations(channels), lifetime: session.signal,
@@ -557,10 +557,23 @@ createInterface({ input: process.stdin }).once('line', () => {
             const terminal = createTerminalRuntimeProcessService({
                 readNativeLaunchAuthority: () => captureAgentNativeLaunchAuthorityForHost(exec, 'terminal') });
             if (!terminal.launch) throw new Error('Expected the terminal launch capability');
+            const marker = 'terminal relay stderr fixture';
+            const write = vi.spyOn(process.stderr, 'write');
+            try {
+                const inherited = await terminal.launch({ executable: { path: process.execPath }, cwd: directory,
+                    stdio: 'inherit', args: ['-e', `process.stderr.write(${JSON.stringify(marker)})`] });
+                expect(await inherited.waitForTermination()).toMatchObject({ type: 'exited', code: 0 });
+                expect(write.mock.calls.some(([chunk]) => String(chunk).includes(marker))).toBe(true);
+            } finally { write.mockRestore(); }
+
             const handle = await terminal.launch({ executable: { path: process.execPath }, cwd: directory,
-                args: ['-e', 'process.stderr.write(JSON.stringify({cwd:process.cwd(),home:process.env.HAPPIER_TEST_AGENT_HOME??null}))'] });
+                args: ['-e', [
+                    `if (process.cwd() !== ${JSON.stringify(targetRoot)} || process.env.HAPPIER_TEST_AGENT_HOME !== '/target/terminal-home') process.exit(1)`,
+                    'process.stderr.write(Buffer.alloc(256 * 1024, 97))',
+                ].join(';')] });
             expect(await handle.waitForTermination()).toMatchObject({ type: 'exited', code: 0 });
-            expect(JSON.parse(handle.readBufferedStderr!())).toEqual({ cwd: targetRoot, home: '/target/terminal-home' });
+            const previousStderrReader = Reflect.get(handle, 'readBufferedStderr');
+            expect(typeof previousStderrReader === 'function' ? previousStderrReader().length : 0).toBe(0);
         } finally { session.abort(); delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY]; }
     });
 
@@ -590,36 +603,49 @@ createInterface({ input: process.stdin }).once('line', () => {
         } finally { session.abort(); delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY]; }
     });
 
-    it('places Session Bash RPC argv and shell commands in the target workspace', async () => {
+    it.each(['posix', 'win32'] as const)('places Session Bash RPC argv and shell commands from a %s controller', async platform => {
         const session = new AbortController();
         const channels: ChildProcess[] = [];
         const { socketPath } = await serveSessionTargetRelay({ operations: shellOperations(channels), lifetime: session.signal,
-            readTrustedCallerPid: () => process.pid, socketPath: join(directory, 'bash-relay.sock') });
-        const targetRoot = join(directory, 'bash-workspace');
-        await mkdir(targetRoot);
+            readTrustedCallerPid: () => process.pid, socketPath: join(directory, `bash-${platform}-relay.sock`),
+            observePeer: async () => ({ pid: process.pid, uid: process.getuid?.() ?? null }) });
+        const hostRoot = platform === 'win32' ? 'C:\\work' : join(directory, 'bash-controller');
+        const hostJoin = platform === 'win32' ? win32.join : join;
+        const targetRoot = join(directory, `bash-${platform}-workspace`);
+        await mkdir(join(targetRoot, 'src'), { recursive: true });
         sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify({
             id: 'managed:bash', holderPath: holderExecutable, socketDirectory: directory, relaySocketPath: socketPath,
-            primarySocketPath: join(directory, 'bash-primary.sock'),
-            launch: { executables: { [process.execPath]: process.execPath }, env: {}, workspace: { hostRoot: directory, targetRoot } } });
+            primarySocketPath: join(directory, `bash-${platform}-primary.sock`),
+            launch: { executables: { [process.execPath]: process.execPath }, env: {}, workspace: { hostRoot, targetRoot } } });
         const primary = spawnSupervisedPluginProcess({ command: process.execPath,
-            args: ['-e', 'setInterval(()=>{},1000)'], cwd: directory,
+            args: ['-e', 'setInterval(()=>{},1000)'], cwd: hostRoot,
             sessionHolder: resolveAgentSessionHolderLaunch({ role: 'primary' }) });
-        await new Promise<void>((resolve, reject) => { primary.child.once('spawn', resolve); primary.child.once('error', reject); });
         const context: RpcHandlerContext = { signal: session.signal, callerAuthority: 'present_user',
             machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
                 installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
-        let run: (request: { argv?: string[]; command?: string; cwd?: string; timeout: number }) => Promise<unknown> = async () => { throw new Error('Bash not registered'); };
+        let run: (request: { argv?: string[]; command?: string; cwd?: string; cwdMode?: 'explicit'; timeout: number }) => Promise<unknown> = async () => { throw new Error('Bash not registered'); };
         registerBashHandler({ registerHandler(_method, handler) { run = async request => handler(request as Parameters<typeof handler>[0], context); } },
-            directory, { resolveHostHomeServerIdentityId: async () => 'home' });
+            hostRoot, { resolveHostHomeServerIdentityId: async () => 'home' });
+        const nativePlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
         try {
+            await new Promise<void>((resolve, reject) => { primary.child.once('spawn', resolve); primary.child.once('error', reject); });
+            // Bash's filesystem admission uses the controller OS. The holder keeps the actual guest OS.
+            if (platform === 'win32') Object.defineProperty(process, 'platform', { ...nativePlatform, value: 'win32' });
             expect(await run({ argv: [process.execPath, '-e', 'process.stdout.write(process.cwd())'], timeout: 0 }))
                 .toMatchObject({ success: true, stdout: targetRoot });
             expect(await run({ command: 'pwd', timeout: 0 })).toMatchObject({ success: true, stdout: targetRoot + '\n' });
-            expect(await run({ command: 'pwd', cwd: targetRoot, timeout: 0 })).toMatchObject({ success: true, stdout: targetRoot + '\n' });
+            for (const cwd of [hostJoin(hostRoot, 'src'), join(targetRoot, 'src')]) {
+                expect(await run({ command: 'pwd', cwd, cwdMode: 'explicit', timeout: 0 }))
+                    .toMatchObject({ success: true, stdout: join(targetRoot, 'src') + '\n' });
+            }
+            await expect(run({ command: 'pwd', cwd: hostJoin(hostRoot, '..', 'outside'), cwdMode: 'explicit', timeout: 0 }))
+                .resolves.toMatchObject({ success: false, stdout: '', exitCode: -1 });
+            Object.defineProperty(process, 'platform', nativePlatform);
             await primary.dispose();
             expect(await run({ argv: [process.execPath, '-e', 'process.stdout.write("host fallback")'], timeout: 0 }))
                 .toMatchObject({ success: false, errorCode: 'agent_cli_target_unavailable', stdout: '' });
         } finally {
+            Object.defineProperty(process, 'platform', nativePlatform);
             await primary.dispose(); session.abort();
             delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY];
         }

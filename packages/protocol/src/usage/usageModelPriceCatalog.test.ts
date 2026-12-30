@@ -3,6 +3,7 @@ import { bundledUsageModelPriceCatalog, BUNDLED_USAGE_MODEL_PRICE_REVISION, cano
 import { estimateUsageModelCost, repriceUsageAnalyticsResponse } from './usageCost.js';
 import { UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { UsageModelPriceCatalogSchema } from './usageModelPriceSchemas.js';
+import { projectUsageModelPriceDelivery } from './usageModelPriceDelivery.js';
 import { LITELLM_BUNDLED_SNAPSHOT } from './usageModelPriceSnapshot.js';
 
 describe('canonical model price catalog', () => {
@@ -76,6 +77,30 @@ describe('canonical model price catalog', () => {
       .toEqual([20, 20]);
     expect(resolveUsageModelPrice('claude-haiku-4-5-20990101', bundledUsageModelPriceCatalog)).toBeNull();
     expect(resolveUsageModelPrice('vertex_ai/claude-haiku-4-5', bundledUsageModelPriceCatalog)?.modelId).toBe('vertex_ai/claude-haiku-4-5');
+  });
+
+  it('preserves the provider-qualified Haiku snapshot in selected delivery', () => {
+    const modelId = 'anthropic/claude-haiku-4-5-20251001';
+    const snapshotId = 'claude-haiku-4-5-20251001';
+    const aliasId = 'claude-haiku-4-5';
+    const snapshot = { inputUsdPerMillion: 1, outputUsdPerMillion: 5, provider: 'anthropic' };
+    const alias = { ...snapshot, inputUsdPerMillion: 2 };
+    const exact = { ...snapshot, inputUsdPerMillion: 3 };
+    const override = { kind: 'rates' as const, inputUsdPerMillion: 4, outputUsdPerMillion: 5 };
+    const overrides = { [modelId]: override };
+    for (const [models, expectedRates] of [
+      [{ [snapshotId]: snapshot }, snapshot],
+      [{ [snapshotId]: snapshot, [aliasId]: alias }, alias],
+      [{ [snapshotId]: snapshot, [aliasId]: alias, [modelId]: exact }, exact],
+      [{ [snapshotId]: { ...snapshot, provider: 'openai' }, [aliasId]: alias }, null],
+    ] as const) {
+      const catalog = { ...bundledUsageModelPriceCatalog, models };
+      const selected = UsageModelPriceCatalogSchema.parse(projectUsageModelPriceDelivery(catalog, { modelIds: [modelId] }));
+      const expected = resolveUsageModelPrice(modelId, catalog);
+      expect(expected?.rates ?? null).toEqual(expectedRates);
+      expect(resolveUsageModelPrice(modelId, selected)).toEqual(expected);
+      expect(resolveUsageModelPrice(modelId, selected, overrides)?.rates).toEqual(override);
+    }
   });
 
   it('projects standard text-token rates from the heterogeneous public file without inventing cache prices', () => {

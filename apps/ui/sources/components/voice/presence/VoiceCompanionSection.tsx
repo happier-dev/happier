@@ -3,15 +3,16 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { SessionCompanionItemFrame } from '@/components/sessions/companion/SessionCompanionItemFrame';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useIsNearViewport, type NearViewportSpan, type NearViewportTracker } from '@/components/widgets/nearViewport';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useVoiceSurfaceModel } from '@/components/voice/surface/useVoiceSurfaceModel';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { t } from '@/text';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import {
+    canDismissVoiceSessionFailedAttempt,
     getVoiceSessionEndedAttempt,
     subscribeToVoiceSessionEndedAttempt,
 } from '@/voice/session/voiceSessionStore';
@@ -30,28 +31,31 @@ const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
  * neighbours), not another floating container.
  *
  * After a clean End it stays as "Voice ended" with the way back to the conversation, until the next
- * start or a dismiss. Closed, it costs one snapshot read: the surface model and its transcript
- * subscription mount only while a conversation exists or has just ended.
+ * start or a dismiss. A failed conversation stays with its recovery controls. The surface model
+ * and its transcript subscription only mount when there is an attempt to present.
  */
 export const VoiceCompanionSection = React.memo(function VoiceCompanionSection(props: Readonly<{
     testID?: string;
     onReveal?: () => boolean;
     tracker: NearViewportTracker;
 }>): React.ReactElement | null {
-    const voiceEnabled = useFeatureEnabled('voice');
-    const live = useVoiceSessionSnapshot().status !== 'disconnected';
+    const { showControls } = useVoiceTransportAvailability();
+    const snapshot = useVoiceSessionSnapshot();
     const ended = React.useSyncExternalStore(
         subscribeToVoiceSessionEndedAttempt,
         getVoiceSessionEndedAttempt,
         getVoiceSessionEndedAttempt,
     ) !== null;
-    if (voiceEnabled !== true || (!live && !ended)) return null;
+    if (!showControls || (snapshot.status === 'disconnected' && !ended && !canDismissVoiceSessionFailedAttempt(snapshot))) return null;
     return <VoiceCompanionSectionPresentation tracker={props.tracker} testID={props.testID ?? 'voice-companion-section'} onReveal={props.onReveal} />;
 });
 
 function VoiceCompanionSectionPresentation(props: Readonly<{ tracker: NearViewportTracker; testID: string; onReveal?: () => boolean }>) {
     const [span, setSpan] = React.useState<NearViewportSpan | null>(null);
-    const presented = useIsNearViewport(props.tracker, span);
+    // A hidden tab stays mounted with its layout; nothing in it is on screen.
+    const active = useLayoutPresentationActive();
+    const nearViewport = useIsNearViewport(props.tracker, span);
+    const presented = active && nearViewport;
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { y, height } = event.nativeEvent.layout;
         setSpan((current) => current?.top === y && current.height === height ? current : { top: y, height });
@@ -60,7 +64,7 @@ function VoiceCompanionSectionPresentation(props: Readonly<{ tracker: NearViewpo
     // Keep the model, turns and semantic pose mounted; only presentation demand changes on scroll.
     return <View onLayout={onLayout} testID={`${props.testID}-presentation`}>
         <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
-            <VoiceCompanionSectionRuntime testID={props.testID} onReveal={props.onReveal} />
+            <VoiceCompanionSectionRuntime testID={props.testID} onReveal={active ? props.onReveal : undefined} />
         </PluginSurfaceFocusEligibilityProvider>
     </View>;
 }
@@ -87,11 +91,12 @@ function VoiceCompanionSectionRuntime(props: Readonly<{ testID: string; onReveal
     // A container's caption reveals this section instead of opening a popover copy: one ring that
     // answers "where did it go?", once, then still.
     const [revealCount, setRevealCount] = React.useState(0);
-    React.useEffect(() => model ? registerVoiceCompanionSection(() => {
-        if (!props.onReveal?.()) return false;
+    const onReveal = props.onReveal;
+    React.useEffect(() => model && onReveal ? registerVoiceCompanionSection(() => {
+        if (!onReveal()) return false;
         setRevealCount((count) => count + 1);
         return true;
-    }) : undefined, [model !== null, props.onReveal]);
+    }) : undefined, [model !== null, onReveal]);
 
     if (!model) return null;
     return (

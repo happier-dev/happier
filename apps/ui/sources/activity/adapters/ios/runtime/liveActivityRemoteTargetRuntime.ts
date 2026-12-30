@@ -37,7 +37,7 @@ export type LiveActivityPushTokenSubscription = Readonly<{
 
 const DEFAULT_LIVE_ACTIVITY_APNS_ENVIRONMENT: LiveActivityRemoteClientMetadata['environment'] = 'sandbox';
 
-type LiveActivityRemotePolicy = ReturnType<typeof accountSettingsParse>['attentionDeliveryPolicyV1']['liveActivityRemoteUpdates'];
+type LiveActivityRemotePolicy = Pick<ReturnType<typeof accountSettingsParse>['attentionDeliveryPolicyV1'], 'liveActivityRemoteUpdates' | 'privacy'>;
 type LiveActivityDeviceOverrides = ReturnType<typeof AttentionDeviceOverridesV1Schema.parse>['liveActivities'];
 
 // Account and device settings revisions are immutable objects. Reuse their
@@ -48,7 +48,8 @@ const liveActivityDeviceOverridesByRaw = new WeakMap<object, LiveActivityDeviceO
 function readLiveActivityRemotePolicy(accountSettings: ExactHomeAccountSettings): LiveActivityRemotePolicy {
     const cached = liveActivityRemotePolicyByAccountSettings.get(accountSettings);
     if (cached) return cached;
-    const parsed = accountSettingsParse(accountSettings).attentionDeliveryPolicyV1.liveActivityRemoteUpdates;
+    const { liveActivityRemoteUpdates, privacy } = accountSettingsParse(accountSettings).attentionDeliveryPolicyV1;
+    const parsed = { liveActivityRemoteUpdates, privacy };
     liveActivityRemotePolicyByAccountSettings.set(accountSettings, parsed);
     return parsed;
 }
@@ -99,7 +100,7 @@ export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     if (!params.accountSettings) {
         return { mode: 'disabled', status: 'disabled', reasons: [] };
     }
-    const remotePolicy = readLiveActivityRemotePolicy(params.accountSettings);
+    const { liveActivityRemoteUpdates: remotePolicy, privacy } = readLiveActivityRemotePolicy(params.accountSettings);
     const deviceLiveActivityOverrides = readLiveActivityDeviceOverrides(
         params.localSettings.attentionDeviceOverridesV1,
     );
@@ -121,6 +122,7 @@ export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     const resolution = resolveLiveActivityRemoteUpdateMode({
         preferredMode: remotePolicy.preferredMode,
         diagnostics,
+        encryptedContentOnly: privacy.encryptedContentOnly,
         allowFallback: remotePolicy.allowBackgroundWakeFallback
             || deviceLiveActivityOverrides.allowBackgroundWakeFallback,
     });
@@ -214,7 +216,7 @@ function rememberRegisteredRemoteTarget(
     registry: ReturnType<typeof createLiveActivityRemoteTargetRegistry>,
     result: Awaited<ReturnType<typeof registerLiveActivityRemoteTargetFromTokenEvent>>,
     snapshot: LiveActivitySnapshot,
-    activityId?: string,
+    metadata?: Readonly<{ activityId?: string; expoPushToken?: string }>,
 ): void {
     if (result.status !== 'registered') return;
     registry.remember({
@@ -222,7 +224,7 @@ function rememberRegisteredRemoteTarget(
         targetId: result.targetId,
         mode: result.mode,
         serverId: snapshot.serverId,
-        activityId,
+        ...metadata,
         previewCeiling: snapshot.previewCeiling,
     });
 }
@@ -243,7 +245,7 @@ async function registerLiveActivityRemoteTargetEvent(params: Readonly<{
         registerTarget: registerLiveActivityTarget,
     });
 
-    rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot, params.event.activityId);
+    rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot, { activityId: params.event.activityId });
     if (result.status === 'registered') {
         retryPendingLiveActivityRemoteTargetEndsBestEffort({
             registry: params.remoteTargetRegistry,
@@ -285,6 +287,7 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
     serverFeaturesSnapshot: ServerFeaturesMainSelectionSnapshot;
     pushTokenSubscriptions: Map<string, LiveActivityPushTokenSubscription>;
     remoteTargetRegistry: ReturnType<typeof createLiveActivityRemoteTargetRegistry>;
+    backgroundWakeActivityKey?: string | null;
 }>): void {
     const activityKey = params.snapshot.activityInstanceKey;
     // Reconciliation is the incumbent lifecycle/reconnect entry. Retired targets remain in this
@@ -316,7 +319,7 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
 
     if (plan.mode === 'background_wake_best_effort') {
         removeLiveActivityPushTokenSubscription(params.pushTokenSubscriptions, activityKey);
-        if (!resolveLiveActivityBackgroundWakeStaticConfigSupported()) {
+        if (params.backgroundWakeActivityKey !== activityKey || !resolveLiveActivityBackgroundWakeStaticConfigSupported()) {
             markLiveActivityRemoteTargetEndedBestEffort({
                 registry: params.remoteTargetRegistry,
                 activityInstanceKey: activityKey,
@@ -324,8 +327,10 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
             });
             return;
         }
-        if (existingTarget?.mode === 'background_wake_best_effort'
-            && existingTarget.previewCeiling === params.snapshot.previewCeiling) {
+        const expoPushToken = loadLastRegisteredExpoPushToken();
+        if (!expoPushToken || (existingTarget?.mode === 'background_wake_best_effort'
+            && existingTarget.previewCeiling === params.snapshot.previewCeiling
+            && existingTarget.expoPushToken === expoPushToken)) {
             return;
         }
 
@@ -334,10 +339,10 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
                 snapshot: params.snapshot,
                 registrationPlan: plan,
                 clientMetadata: resolveLiveActivityRemoteClientMetadata(),
-                expoPushToken: loadLastRegisteredExpoPushToken(),
+                expoPushToken,
                 registerTarget: registerLiveActivityTarget,
             });
-            rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot);
+            rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot, { expoPushToken });
             retryPendingLiveActivityRemoteTargetEndsBestEffort({
                 registry: params.remoteTargetRegistry,
                 activityInstanceKey: activityKey,

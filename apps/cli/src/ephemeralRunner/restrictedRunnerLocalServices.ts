@@ -10,6 +10,7 @@ import type {
 
 import type { DaemonLocalServicesMachineRpcRoutes } from '@/rpc/handlers/daemonLocalServices';
 import type { LocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
+import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
 import { localServiceInventoryEntryMatchesWorkspaceScope } from '@/daemon/local/services/launch/suggestions';
 import type { LocalServicePublicPreviewRoutes } from '@/daemon/local/services/public/routes';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -28,12 +29,18 @@ function requireExactTarget(
 
 function scopeInventorySnapshot(
   snapshot: Awaited<ReturnType<LocalServicesDaemonRuntime['inventoryRoutes']['getSnapshot']>>,
-  workingDirectory: string,
+  scope: Readonly<{ sessionId: string; workingDirectory: string }>,
 ) {
   return {
     ...snapshot,
     entries: snapshot.entries.filter((entry) => (
-      localServiceInventoryEntryMatchesWorkspaceScope(entry, [workingDirectory])
+      localServiceInventoryEntryMatchesWorkspaceScope(entry, [scope.workingDirectory])
+    )),
+    backgroundPrograms: snapshot.backgroundPrograms?.filter((program) => (
+      program.sessionId === scope.sessionId && isWorkspacePathWithin(scope.workingDirectory, program.workspacePath)
+    )),
+    recordedProgramFailures: snapshot.recordedProgramFailures?.filter((program) => (
+      program.sessionId === scope.sessionId && isWorkspacePathWithin(scope.workingDirectory, program.cwd)
     )),
   };
 }
@@ -69,17 +76,17 @@ export function createRestrictedRunnerLocalServicesRoutes(input: Readonly<{
   const inventoryRoutes: NonNullable<DaemonLocalServicesMachineRpcRoutes['localServicesInventory']> = {
     getSnapshot: async () => scopeInventorySnapshot(
       await input.runtime.inventoryRoutes.getSnapshot(),
-      input.workingDirectory,
+      input,
     ),
     refreshSnapshot: async () => scopeInventorySnapshot(
       await input.runtime.inventoryRoutes.refreshSnapshot(),
-      input.workingDirectory,
+      input,
     ),
     watchSnapshot: async (request) => {
       const result = await input.runtime.inventoryRoutes.watchSnapshot(request);
       return result.changed
-        ? { changed: true, snapshot: scopeInventorySnapshot(result.snapshot, input.workingDirectory),
-          ...(result.base ? { base: scopeInventorySnapshot(result.base, input.workingDirectory) } : {}) }
+        ? { changed: true, snapshot: scopeInventorySnapshot(result.snapshot, input),
+          ...(result.base ? { base: scopeInventorySnapshot(result.base, input) } : {}) }
         : result;
     },
   };
@@ -107,7 +114,7 @@ export function createRestrictedRunnerLocalServicesRoutes(input: Readonly<{
       if (request.inventoryEntryId) {
         const inventory = scopeInventorySnapshot(
           await input.runtime.inventoryRoutes.getSnapshot(),
-          input.workingDirectory,
+          input,
         );
         if (!inventory.entries.some((entry) => entry.id === request.inventoryEntryId)) scopeMismatch();
       }
@@ -161,12 +168,14 @@ export function createRestrictedRunnerLocalServicesRoutes(input: Readonly<{
   };
 
   return Object.freeze({
+    readScope: 'restricted_runner_workspace',
     localServicesInventory: inventoryRoutes,
     localServicesLauncher: {
-      getSnapshot: async () => await input.runtime.launcherRoutes.getSnapshot({
+      getSnapshot: async (request?: Parameters<LocalServicesDaemonRuntime['launcherRoutes']['getSnapshot']>[0]) => await input.runtime.launcherRoutes.getSnapshot({
         sessionId: input.sessionId,
         scope: 'workspace',
         workspaceRoot: input.workingDirectory,
+        signal: request?.signal,
       }),
     },
     localServicesPreview: previewRoutes,

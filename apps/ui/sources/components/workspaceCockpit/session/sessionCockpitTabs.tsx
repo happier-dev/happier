@@ -21,6 +21,7 @@ import {
 } from '@react-navigation/native';
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { PhoneComposerDockContext } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 
 export const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
     headerShown: false,
@@ -41,7 +42,12 @@ export const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
 export type SessionCockpitRaisedScene = Readonly<{
     routeName: string;
     raised: boolean;
-    Frame: React.ComponentType<React.PropsWithChildren<Readonly<{ raised: boolean }>>>;
+    dockedUnder?: string;
+    Frame: React.ComponentType<React.PropsWithChildren<Readonly<{
+        raised: boolean;
+        docked: boolean;
+        onDockedHeightChange: (height: number) => void;
+    }>>>;
 }>;
 
 type SessionCockpitTabsProps = BottomTabNavigatorProps & Readonly<{ raisedScene?: SessionCockpitRaisedScene }>;
@@ -64,8 +70,11 @@ function SessionCockpitTabsNavigator({
     });
     const hostedKey = raisedScene ? state.routes.find((route) => route.name === raisedScene.routeName)?.key : undefined;
     const focused = hostedKey !== undefined && state.routes[state.index]?.key === hostedKey;
-    const raised = hostedKey !== undefined && !focused && raisedScene?.raised === true;
-    const visible = focused || raised;
+    const docked = hostedKey !== undefined && !focused && raisedScene?.dockedUnder !== undefined
+        && raisedScene.dockedUnder === state.routes[state.index]?.name;
+    const raised = hostedKey !== undefined && !focused && !docked && raisedScene?.raised === true;
+    const visible = focused || raised || docked;
+    const [dockedHeight, setDockedHeight] = React.useState(0);
     // Lazy like the tab view's own scenes: mounted once first shown (or preloaded), then kept.
     const [hostedLoaded, setHostedLoaded] = React.useState(false);
     const hosted = hostedKey ? descriptors[hostedKey] : undefined;
@@ -80,17 +89,21 @@ function SessionCockpitTabsNavigator({
     return (
         <NavigationContent>
             <View style={styles.root}>
-                <BottomTabView {...rest} state={state} navigation={navigation} descriptors={tabDescriptors} />
+                <View style={[styles.root, docked ? { marginBottom: dockedHeight } : null]}>
+                    <BottomTabView {...rest} state={state} navigation={navigation} descriptors={tabDescriptors} />
+                </View>
                 {hosted && Frame && hostedLoaded ? (
                     <View
                         style={[StyleSheet.absoluteFill, visible ? null : styles.hidden]}
                         pointerEvents={visible ? 'box-none' : 'none'}
                     >
-                        <Frame raised={raised}>
+                        <Frame raised={raised} docked={docked} onDockedHeightChange={setDockedHeight}>
                             {/* Withdraws the scene's presentation before freezing it, so what the scene presented (a
                                 sheet portaled out of it) leaves with it instead of staying over the next scene. */}
                             <RetainedPanelSurface isActive={visible} suspendWhenHidden={hosted.options.freezeOnBlur === true}>
-                                {hosted.render()}
+                                <PhoneComposerDockContext.Provider value={docked}>
+                                    {hosted.render()}
+                                </PhoneComposerDockContext.Provider>
                             </RetainedPanelSurface>
                         </Frame>
                     </View>

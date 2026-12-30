@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
@@ -52,6 +53,7 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 
 import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import {
     resolveSessionAppearanceColorMenuChoice,
     type SessionAppearanceColorMenuInput,
@@ -63,7 +65,6 @@ import type { SessionRowGoToProject, SessionRowSectionMove, SessionRowSpaceMembe
 import { Icon } from '@/components/ui/icons/Icon';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
-import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
 
 const executeRowAction = createFrontDoorActionExecute();
 const SETTLE_MENU_ID = 'row-settle';
@@ -75,8 +76,9 @@ import {
     SESSION_ROW_ACTION_SELECT_ID,
     type SessionRowActionMenuState,
 } from './sessionRowActionMenuTypes';
-import { isSessionReminderMenuItemId } from './handleSessionReminderMenuSelection';
-import { runSessionMenuTriage, useSessionReminderMenu } from './useSessionReminderMenu';
+import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
+import { bindSessionMenuReminder, runSessionMenuTriage } from '@/components/sessions/actions/sessionTriage';
+import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
 import { useSessionRowPluginActions } from './useSessionRowPluginActions';
 
 function findMenuItem(items: readonly DropdownMenuItem[], itemId: string): DropdownMenuItem | null {
@@ -99,26 +101,19 @@ function showActionError(error: unknown): void {
 async function executeLocalSessionAction(params: Readonly<{
     target: SessionActionTarget;
     actionId:
-        | typeof SESSION_ACTION_EDIT_TAGS_ID
         | typeof SESSION_ACTION_MOVE_TO_FOLDER_ID
         | typeof SESSION_ACTION_PIN_ID
         | typeof SESSION_ACTION_UNPIN_ID;
-    tags?: readonly string[];
-    onSetTags?: ((newTags: string[]) => void) | null;
     onTogglePinned?: (() => void) | null;
     onMoveToFolder?: (() => void) | null;
 }>): Promise<void> {
     await executeSessionAction({
         actionId: params.actionId,
         target: params.target,
-        input: params.tags ? { tags: params.tags } : undefined,
         context: {
             operations: {
                 setPinned: () => {
                     params.onTogglePinned?.();
-                },
-                setTags: (_sessionId, tags) => {
-                    params.onSetTags?.([...tags]);
                 },
                 moveToFolder: () => {
                     params.onMoveToFolder?.();
@@ -137,7 +132,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     activeTags: readonly string[];
     knownTags: readonly string[];
     tagsEnabled: boolean;
-    onSetTags?: ((newTags: string[]) => void) | null;
+    onSetTags?: ((tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
     onTogglePinned?: (() => void) | null;
     leadingMenuItems?: readonly DropdownMenuItem[];
     trailingMenuItems?: readonly DropdownMenuItem[];
@@ -170,6 +165,10 @@ export function useSessionRowActionMenu(params: Readonly<{
     closeMenus?: () => void;
 }>): SessionRowActionMenuState {
     const target = params.target;
+    const followPreset = useSessionFollowDisplayPreset(
+        params.menuOpen && params.surface !== 'botsRoster' && target.followEnabled ? target.serverId : null,
+        target.sessionId, target.session,
+    );
     const sideChat = useSideChat();
     const address = resolveRowSideChatAddress(sideChat?.serverId ?? null, target);
     const sideChatShortcut = useKeyboardShortcutLabel(params.surface === 'botsRoster' ? undefined : 'sessions.triage.openInSideChat');
@@ -189,33 +188,21 @@ export function useSessionRowActionMenu(params: Readonly<{
         [customColorPickerLoading, params.appearance],
     );
     const pluginActions = useSessionRowPluginActions({ serverId: target.serverId, sessionId: target.sessionId,
-        open: params.menuOpen === true });
-    const archivePending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
-    const { presets: reminderPresets, select: selectReminder } = useSessionReminderMenu();
+        open: params.menuOpen === true, closeMenus: params.closeMenus });
+    const archiveOperationPending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
+    const { item: reminderMenu, available: canRemind, select: selectReminder } = useLaterMenu({
+        wording: 'remind', open: params.menuOpen === true, iconColor: params.iconColor,
+        current: params.reminder ?? null, canSchedule: target.reminderAction.canSchedule,
+        canClear: Boolean(params.reminder) && target.reminderAction.canClear,
+        bind: () => bindSessionMenuReminder(target),
+    });
     const applyTagToggle = React.useCallback((tagId: string) => {
-        if (!params.onSetTags) return;
-        const next = params.activeTags.includes(tagId)
-            ? params.activeTags.filter((tag) => tag !== tagId)
-            : [...params.activeTags, tagId];
-        void executeLocalSessionAction({
-            target,
-            actionId: SESSION_ACTION_EDIT_TAGS_ID,
-            tags: next,
-            onSetTags: params.onSetTags,
-        }).catch(showActionError);
-    }, [params.activeTags, params.onSetTags, target]);
+        params.onSetTags?.([tagId], params.activeTags.includes(tagId) ? 'remove' : 'add');
+    }, [params.activeTags, params.onSetTags]);
 
     const applyTagCreate = React.useCallback((query: string) => {
-        if (!params.onSetTags) return;
-        const newTag = query.trim();
-        if (!newTag || params.activeTags.includes(newTag)) return;
-        void executeLocalSessionAction({
-            target,
-            actionId: SESSION_ACTION_EDIT_TAGS_ID,
-            tags: [...params.activeTags, newTag],
-            onSetTags: params.onSetTags,
-        }).catch(showActionError);
-    }, [params.activeTags, params.onSetTags, target]);
+        if (!params.activeTags.includes(query)) params.onSetTags?.([query], 'add');
+    }, [params.activeTags, params.onSetTags]);
     const tagMenuContent = React.useMemo(() => buildSessionTagsMenuContent({
         tags: params.knownTags.map((tag) => ({ id: tag, label: tag })),
         selectedTagIds: params.activeTags,
@@ -235,25 +222,19 @@ export function useSessionRowActionMenu(params: Readonly<{
         });
     });
 
-    const alsoArchiveReportsRef = React.useRef(false);
-    const [archivingSession, performArchiveMutation] = useHappyAction(async () => {
+    const [archivingSession, confirmArchiveSession] = useHappyAction(async () => {
+        const confirmation = await confirmSessionArchive({ leadSessionId: target.sessionId, serverId: target.serverId, lead: target.session });
+        if (!confirmation.confirmed) return;
         const context = { hideInactiveSessions: params.hideInactiveSessions };
-        const alsoArchiveReports = alsoArchiveReportsRef.current;
-        alsoArchiveReportsRef.current = false;
         await executeSessionAction({
             actionId: SESSION_ACTION_ARCHIVE_ID,
             target,
-            input: { alsoArchiveReports },
+            input: { alsoArchiveReports: confirmation.alsoArchiveReports },
             context,
         });
     });
 
-    const confirmArchiveSession = React.useCallback(async () => {
-        const confirmation = await confirmSessionArchive({ leadSessionId: target.sessionId, serverId: target.serverId });
-        if (!confirmation.confirmed) return;
-        alsoArchiveReportsRef.current = confirmation.alsoArchiveReports;
-        performArchiveMutation();
-    }, [performArchiveMutation, target.serverId, target.sessionId]);
+    const archivePending = archiveOperationPending || archivingSession;
 
     const handleRenameSession = React.useCallback(async () => {
         const newName = await Modal.prompt(
@@ -313,22 +294,14 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
     }, [target]);
 
-    const [deletingSession, performDeleteMutation] = useHappyAction(async (deleteTarget: SessionActionTarget) => {
+    const [deletingSession, handleDeleteSession] = useHappyAction(async () => {
+        if (!await confirmSessionDelete({ target })) return;
         await executeSessionAction({
             actionId: SESSION_ACTION_DELETE_ID,
-            target: deleteTarget,
+            target,
             context: { confirmed: true },
         });
     });
-    const handleDeleteSession = React.useCallback(async () => {
-        const deleteTarget = target;
-        try {
-            const confirmed = await confirmSessionDelete({ target: deleteTarget });
-            if (confirmed) await performDeleteMutation(deleteTarget);
-        } catch (error) {
-            showActionError(error);
-        }
-    }, [performDeleteMutation, target]);
 
     const settle = React.useCallback(async () => {
         presentActionExecutionResult(await runSessionMenuTriage({ verb: 'settle' }, target));
@@ -352,10 +325,11 @@ export function useSessionRowActionMenu(params: Readonly<{
         if (params.surface === 'botsRoster') {
             return [...pluginActions.items, ...settleItems,
                 ...buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending,
-                    sideChatAvailable, reminderPresets, reminder: params.reminder })];
+                    sideChatAvailable, reminderMenu })];
         }
         return buildSessionRowMoreMenuItems({
             target,
+            followPreset,
             archivePending,
             sideChatAvailable,
             sideChatShortcut,
@@ -371,9 +345,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             sectionMoveItems: params.menuOpen ? params.sectionMove?.readMenuItems(params.iconColor) ?? null : null,
             spaceMembershipMenu,
             canGoToProject: params.menuOpen === true && params.goToProject?.isAvailable() === true,
-            reminderPresets,
-            reminder: params.reminder,
-            reminderNowMs: Date.now(),
+            reminderMenu,
             appearance: appearanceMenu,
         });
     }, [
@@ -381,6 +353,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         spaceMembershipMenu,
         archivePending,
         canSettle,
+        followPreset,
         pluginActions.items,
         params.iconColor,
         params.touchPrimaryPointer,
@@ -394,8 +367,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.selectionModeActive,
         params.selectionModeAvailable,
         params.surface,
-        reminderPresets,
-        params.reminder,
+        reminderMenu,
         sideChatAvailable,
         sideChatShortcut,
         target,
@@ -445,7 +417,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             return;
         }
         if (isSessionReminderMenuItemId(itemId)) {
-            await selectReminder(itemId, reminderTarget);
+            await selectReminder(itemId);
             return;
         }
         if (itemId === 'ui.session.follow') {
@@ -514,13 +486,13 @@ export function useSessionRowActionMenu(params: Readonly<{
                 performStopMutation();
                 return;
             case SESSION_ACTION_ARCHIVE_ID:
-                await confirmArchiveSession();
+                confirmArchiveSession();
                 return;
             case SESSION_ACTION_UNARCHIVE_ID:
                 await handleUnarchiveSession();
                 return;
             case SESSION_ACTION_DELETE_ID:
-                await handleDeleteSession();
+                handleDeleteSession();
                 return;
             case SESSION_ACTION_WORK_OPEN_ID:
             case SESSION_ACTION_TALK_ID:
@@ -638,7 +610,8 @@ export function useSessionRowActionMenu(params: Readonly<{
 
     return {
         settle: canSettle ? settle : undefined,
-        reminderMenu: moreMenuItems.find(item => item.id === SESSION_ATTENTION_REMINDER_MENU_ID),
+        reminderMenu,
+        canRemind,
 
         tagMenuItems,
         handleTagMenuSelect,
@@ -647,6 +620,6 @@ export function useSessionRowActionMenu(params: Readonly<{
         handleMoreMenuSelect,
         contextMenuItems,
         handleContextMenuSelect,
-        mutatingSession: stoppingSession || archivingSession || deletingSession || archivePending,
+        mutatingSession: stoppingSession || deletingSession || archivePending,
     };
 }

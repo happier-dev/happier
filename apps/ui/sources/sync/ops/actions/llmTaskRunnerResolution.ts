@@ -1,3 +1,4 @@
+import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { LlmTaskRunnerResolutionWireV1Schema, type LlmTaskIdV1, type LlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
@@ -32,8 +33,9 @@ export async function executeLlmTaskRunnerResolutionOnMachine(account: ActionAcc
 }
 
 /** What a background task runs on this Machine: the stored choice, or what Auto picks there now. */
-export async function readLlmTaskRunnerResolutionForMachine(account: ActionAccount, params: RunnerResolutionParams): Promise<LlmTaskRunnerResolutionWireV1 | null> {
+export async function readLlmTaskRunnerResolutionForMachine(account: ActionAccount, params: RunnerResolutionParams): Promise<LlmTaskRunnerResolutionWireV1 | ActionExecuteFailure | null> {
     const result = await executeLlmTaskRunnerResolutionOnMachine(account, params);
+    if (isActionExecuteFailure(result)) return result;
     const parsed = LlmTaskRunnerResolutionWireV1Schema.safeParse(result && typeof result === 'object'
         && 'llmTaskRunner' in result ? result.llmTaskRunner : null);
     return parsed.success ? parsed.data : null;

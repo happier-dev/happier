@@ -8,7 +8,7 @@ import { LocaleProvider } from '../i18n';
 import { R11AgentDetailPage } from './R11AgentDetailPage';
 
 describe('an agent page on phones', () => {
-  it('shows its hero capture at a phone crop of the live session list, loaded with the first screen', () => {
+  it('shows the app’s window at a phone crop of the live session list, loaded when somebody scrolls to it', () => {
     const agent = AGENTS[0];
     const page = document.createElement('div');
     page.innerHTML = renderToStaticMarkup(
@@ -20,6 +20,6 @@ describe('an agent page on phones', () => {
     const hero = page.querySelector('.ed-hero__desk .ed-shot');
     expect(hero?.hasAttribute('data-mcrop')).toBe(true);
     expect(hero?.getAttribute('style')).toContain('--mar:');
-    expect(hero?.querySelector('img')?.getAttribute('loading')).toBe('eager');
+    expect(hero?.querySelector('img')?.getAttribute('loading')).toBe('lazy');
   });
 });

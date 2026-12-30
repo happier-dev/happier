@@ -31,14 +31,23 @@ export function createUiManagedAccountSshTask(input: Readonly<{
             }),
         });
         const runner = createSystemTaskRunner({ bridge, mode: 'native' });
-        const taskId = await runner.start({ protocolVersion: 1, kind: NATIVE_SSH_BOOTSTRAP_TASK_KIND,
+        const started: Promise<string> = runner.start({ protocolVersion: 1, kind: NATIVE_SSH_BOOTSTRAP_TASK_KIND,
             params: projectNativeJsonValueForTransport({ ...task.configuration, remoteHostId: `managed-bootstrap:${task.carrier.user}@${task.carrier.address}`,
                 knownHostsMode: 'app', ssh: { target: `${task.carrier.user}@${task.carrier.address}`, auth: 'keyfile',
                     identityPrivateKey: privateKey, ...(task.carrier.port ? { port: task.carrier.port } : {}),
                     ...(task.carrier.hostKeyEvidence ? { hostKeyEvidence: task.carrier.hostKeyEvidence } : {}),
                     ...(task.trustedHostKey ? { trustedHostKey: task.trustedHostKey } : {}),
                 } }),
-        }, input.prompt);
+        }, async prompt => {
+            try {
+                return await input.prompt(prompt);
+            } catch (error) {
+                if (!(error instanceof SystemTaskExecutionError) || error.code !== 'cancelled') throw error;
+                // The bridge can replay a prompt while start is still subscribing.
+                await runner.cancel(await started);
+            }
+        });
+        const taskId = await started;
         let unlisten = () => {};
         const cancel = () => { void runner.cancel(taskId); };
         try {

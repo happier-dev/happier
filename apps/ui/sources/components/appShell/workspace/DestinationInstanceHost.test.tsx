@@ -477,8 +477,10 @@ describe('DestinationInstanceHost', () => {
     it('gives concurrent destinations separate identity, focus, and visibility outside the Stack', async () => {
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
         await loadSyncSingletonForTests();
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { serverId } = getActiveServerSnapshot();
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-            <DestinationInstanceHost tabId="tab-a" ref={{ kind: 'session', params: { id: 'A', serverId: 'home-a' } }}
+            <DestinationInstanceHost tabId="tab-a" ref={{ kind: 'session', params: { id: 'A', serverId } }}
                 pathname="/session/A" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
                 <IdentityProbe />
             </DestinationInstanceHost>
@@ -488,7 +490,7 @@ describe('DestinationInstanceHost', () => {
             </DestinationInstanceHost>
         </InjectedAuthProvider>);
         expect(screen.root.findAllByType('IdentityProbe').map((node) => node.props)).toEqual([
-            { params: { id: 'A', serverId: 'home-a' }, pathname: '/session/A', focused: true, visible: true, instanceKey: 'tab-a' },
+            { params: { id: 'A', serverId }, pathname: '/session/A', focused: true, visible: true, instanceKey: 'tab-a' },
             { params: { pageId: 'appearance' }, pathname: '/settings/appearance', focused: false, visible: true, instanceKey: 'tab-b' },
         ]);
     });
@@ -519,21 +521,27 @@ describe('DestinationInstanceHost', () => {
     });
 
     it('sends each hosted page action through its own tab navigation owner', async () => {
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { serverId } = getActiveServerSnapshot();
         const opened: string[] = [];
-        const screen = await renderScreen(React.createElement(React.Fragment, null,
-            React.createElement(DestinationInstanceHost, {
-                tabId: 'tab-a', ref: { kind: 'session', params: { id: 'A' } }, pathname: '/session/A',
-                focused: true, visible: true,
-                navigation: { push: () => { opened.push('tab-a'); }, replace: () => {}, back: () => {} },
-                children: React.createElement(NavigationProbe),
-            }),
-            React.createElement(DestinationInstanceHost, {
-                tabId: 'tab-b', ref: { kind: 'session', params: { id: 'B' } }, pathname: '/session/B',
-                focused: false, visible: true,
-                navigation: { push: () => { opened.push('tab-b'); }, replace: () => {}, back: () => {} },
-                children: React.createElement(NavigationProbe),
-            }),
-        ));
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <DestinationInstanceHost
+                tabId="tab-a" ref={{ kind: 'session', params: { id: 'A', serverId } }} pathname="/session/A"
+                focused visible
+                navigation={{ push: () => { opened.push('tab-a'); }, replace: () => {}, back: () => {} }}
+            >
+                <NavigationProbe />
+            </DestinationInstanceHost>
+            <DestinationInstanceHost
+                tabId="tab-b" ref={{ kind: 'session', params: { id: 'B', serverId } }} pathname="/session/B"
+                focused={false} visible
+                navigation={{ push: () => { opened.push('tab-b'); }, replace: () => {}, back: () => {} }}
+            >
+                <NavigationProbe />
+            </DestinationInstanceHost>
+        </InjectedAuthProvider>);
         screen.root.findAllByType('NavigationProbe').forEach((node) => node.props.open());
         expect(opened).toEqual(['tab-a', 'tab-b']);
     });

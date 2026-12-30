@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Un profil définit ce que peuvent faire les sessions qui l’utilisent.",
     offDescription: "Seules les actions de cette liste peuvent s’exécuter. Tout le reste est désactivé.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} fonctionne comme les réglages de votre compte tant que vous n’ajoutez pas d’actions.",
     defaultTitle: "Par défaut pour les autres actions",
     defaultOff: "Désactivées (seulement ce que j’ajoute)",
-    defaultOffDescription: "Tout ce qui n’est pas dans la liste est désactivé, y compris les actions ajoutées plus tard.",
+    defaultOffDescription: fillCount('fr', { other: "Tout ce qui n’est pas dans la liste ({count}) est désactivé, y compris les actions ajoutées plus tard." }),
     defaultInherit: "Hériter des réglages de mon compte",
     defaultInheritDescription: "Tout ce qui n’est pas dans la liste suit les réglages de votre compte.",
     remove: "Retirer de ce profil",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Ce profil a changé ailleurs",
     conflictBody: "Vos modifications ne peuvent pas l’écraser. Annulez-les pour voir le profil actuel, puis refaites-les.",
     widenTitle: "Autoriser davantage ?",
+    widenTitleCount: fillCount('fr', { one: "Autoriser {count} action de plus ?", other: "Autoriser {count} actions de plus ?" }),
+    widenConnectionsNamed: "Utilisent ce profil : {names}. Pour ces connexions, les réglages de votre compte et les limites de chaque clé s’appliquent toujours.",
     widenBody: "{names} : pourra faire plus partout où {profile} est utilisé, même là où les réglages de votre compte vous demandent d’abord.",
     widenNamesMore: "{names} et {count} de plus",
     widenDefault: "Les actions absentes de la liste suivront les réglages de votre compte au lieu d’être désactivées.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Copier depuis",
     affects: "connexions concernées : {count}",
     stopsEmbeds: "Les clés d’intégration créées à partir de {names} cessent de fonctionner à l’enregistrement ({count}). Créez-en de nouvelles ensuite dans Intégrations. Les connexions elles-mêmes restent.",
+    stopsEmbedsTitle: fillCount('fr', { one: "L’enregistrement arrête {count} clé d’intégration créée à partir de {names}.", other: "L’enregistrement arrête {count} clés d’intégration créées à partir de {names}." }),
+    stopsEmbedsAfter: "Créez-en de nouvelles ensuite dans Intégrations.",
+    staysConnected: fillCount('fr', { one: "{names} reste connecté.", other: "{names} restent connectés." }),
     stopsEmbedsUnknown: "Vos connexions n’ont pas pu être lues. Les clés d’intégration de celles qui utilisent ce profil cessent de fonctionner à l’enregistrement ; créez-en de nouvelles ensuite dans Intégrations.",
     widenConnections: "Pour les connexions, les réglages de votre compte et les limites de chaque clé s’appliquent toujours.",
     saveAsTitle: "Enregistrer comme profil",

@@ -47,6 +47,11 @@ describe('native compact admission presentation', () => {
     });
 });
 
+const reportStatistic = vi.hoisted(() => vi.fn());
+vi.mock('@/track', async importOriginal => ({
+  ...await importOriginal<typeof import('@/track')>(),
+  tracking: { capture: reportStatistic, identify: vi.fn(), flush: vi.fn(async () => {}), optIn: vi.fn(), optOut: vi.fn() },
+}));
 const clipboard = vi.hoisted(() => vi.fn<(text: string) => Promise<boolean>>());
 const publicLinkModal = vi.hoisted(() => ({ confirm: vi.fn<IModal['confirm']>(), show: vi.fn<IModal['show']>() }));
 const daemonRpc = vi.hoisted(() => vi.fn<(request: Readonly<{
@@ -214,6 +219,56 @@ describe('composed UI Action front-door adapters', () => {
         expect(homes.artifacts(serverId).list()).toEqual([]);
     });
 
+    it('reports only an acknowledged own Workflows preference change through settings.set', async () => {
+        await loadSyncSingletonForTests();
+        const serverUrl = 'https://setting-statistic.test';
+        const serverIdentityId = 'srv_setting_statistic';
+        const accountId = 'alice';
+        const serverId = await homes.addHome({ name: 'Home', serverUrl, serverIdentityId, accountId, currentAccount: true });
+        await setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+        await storage.getState().activateSettingsScope({ serverId: serverIdentityId, accountId });
+        const initial = { analyticsOptOut: false, featureToggles: { automations: true } };
+        let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: initial };
+        let version = 5;
+        let accept = false;
+        homes.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
+        homes.answer(serverId, 'POST /v2/account/settings', { select: raw => {
+            const update = AccountSettingsV2UpdateRequestSchema.parse(raw);
+            expect(update.expectedVersion).toBe(version);
+            expect(changes()).toHaveLength(version < 6 ? 0 : 1);
+            if (!accept) return { status: 403, body: { error: 'forbidden' } };
+            if (update.content?.t !== 'plain') throw new Error('Expected the Plain Account');
+            content = update.content;
+            return { body: { success: true, version: ++version } };
+        } });
+        const execute = createFrontDoorActionExecute();
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId } as const;
+        const set = (value: boolean) => execute('settings.set', { anchor: 'features.workflows', value }, context);
+        const changes = () => reportStatistic.mock.calls.filter(([name]) => name === 'setting_changed');
+        reportStatistic.mockClear();
+
+        expect(await set(false)).toMatchObject({ ok: false });
+        expect(homes.requestsFor('/v2/account/settings').filter(request => request.method === 'POST')).toHaveLength(1);
+        expect(changes()).toEqual([]);
+        accept = true;
+        const result = await set(false);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        expect(version).toBe(6);
+        expect(changes()).toEqual([['setting_changed', expect.objectContaining({
+            setting_key: 'workflows', scope: 'feature_pref', prev_value: true, next_value: false, source: 'ui',
+        })]]);
+
+        expect(await set(false)).toMatchObject({ ok: true });
+        expect(version).toBe(6);
+        expect(changes()).toHaveLength(1);
+
+        content = { t: 'plain', v: { ...initial, analyticsOptOut: true } };
+        version++;
+        expect(await set(false)).toMatchObject({ ok: true });
+        expect(version).toBe(8);
+        expect(changes()).toHaveLength(1);
+    });
+
     it('prepares and confirms through the captured Account host on a non-UI surface without borrowing focused Voice policy', async () => {
         await loadSyncSingletonForTests();
         const serverId = await homes.addHome({ name: 'Requested Home', serverUrl: 'https://confirmed-voice-home.test',
@@ -326,6 +381,7 @@ describe('composed UI Action front-door adapters', () => {
     ] as const)('settles mounted Webhook $operation with the native confirmation (accepted=$confirm)', async ({ operation, kind, confirm }) => {
         const serverId = await homes.addHome({ name: 'Webhook Home', serverUrl: 'https://webhook-recovery.test',
             serverIdentityId: 'webhook-recovery', accountId: 'alice' });
+        if (operation === 'replay') await homes.requireUiApproval(serverId, 'plugin.webhook.delivery.replay');
         const path = `/v1/plugins/webhooks/deliveries/${operation}`;
         const input = { deliveryId: 'delivery-1', expectedRevision: 3 };
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }) });
@@ -541,7 +597,7 @@ describe('composed UI Action front-door adapters', () => {
             actions: createLocalServicePublicPreviewActions({ runtimeActionExecute: async request => {
                 const outcome = await execute(request); outcomes.push(outcome); return outcome;
             }, serverId,
-                expectedAccountId: 'alice', copyToClipboard: async () => true }),
+                expectedAccountId: 'alice', copyToClipboard: async () => ({ ok: true, result: { status: 'copied' } } as const) }),
         }));
         try {
             const testID = operation === 'create' ? 'local-service-public-preview-controls-target:preview-1-create'

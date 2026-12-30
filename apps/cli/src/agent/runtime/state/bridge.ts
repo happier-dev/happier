@@ -20,7 +20,6 @@ export type CliRuntimeSessionStateBridge = Readonly<{
     metadataReason: string;
     ctx?: RuntimeFacetCtx;
     maxAttempts?: number;
-    mirrorToProvider?: boolean;
   }>): ReturnType<SessionStateSyncEngine['writeHappierField']>;
 }>;
 

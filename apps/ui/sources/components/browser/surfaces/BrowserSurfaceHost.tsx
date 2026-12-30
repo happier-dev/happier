@@ -12,6 +12,7 @@ import type {
     BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
 import type {
     ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type {
     FeatureDecision,
 } from '@happier-dev/protocol/features/decision';
@@ -19,6 +20,12 @@ import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 
 import { BrowserShell } from '@/components/browser/BrowserShell';
+import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { BrowserAutomationTimelineV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import type { ReadBrowserAutomationTimeline } from '@/components/browser/diagnostics/BrowserAutomationTimelinePanel';
+import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { BrowserDaemonControlCommandSender } from '@/sync/domains/browser/control/machineRpc';
 import { useBrowserAutomationRuntime } from '@/components/browser/automation/useBrowserAutomationRuntime';
 import { BrowserStreamedSurfaceRuntimeHost } from '@/components/browser/streamed/useBrowserStreamedSurfaceRuntime';
@@ -29,7 +36,8 @@ import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
-import type { BrowserControlCommandDispatchResult, BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
+import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
+import type { BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
 import { publishRegisteredBrowserViews, registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { closeBrowserAnnotationView } from '@/sync/domains/browser/context/annotationDraft';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
@@ -45,11 +53,11 @@ import { resolveLocalBrowserProfile, resolveManagedBrowserProfile } from '@/sync
 import { resolveBrowserViewPageTarget, resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
 import { resolveBrowserViewIdentityForTarget } from '@/sync/domains/browser/store';
 import { useShallow } from 'zustand/react/shallow';
-import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useSessionSelector, useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
-import { useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
+import { BrowserFirstUseFailurePresentationContext, useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
 import { recoverBrowserSandbox } from '@/components/browser/streamed/useBrowserSandboxAllowance';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
@@ -83,8 +91,9 @@ import type {
 import {
     reconcileBrowserPresentationSlots,
 } from './browserSurfaceLifecycle';
-import { BrowserPluginSurfacePlacements } from './BrowserPluginSurfacePlacements';
-import { BrowserSurfaceFallback, type BrowserSurfaceUnavailableReason } from './BrowserSurfaceFallback';
+import { BrowserPluginSurfacePlacements, type BrowserPluginPanelToggle } from './BrowserPluginSurfacePlacements';
+import { BrowserSurfaceFallback } from './BrowserSurfaceFallback';
+import { browserSurfaceFeatureScope, resolveBrowserSurfaceUnavailableReason } from './browserSurfaceAvailability';
 import { BrowserTargetSwitcher, type BrowserTargetChoice, type BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
 import { RetainedPresentationSlotBinder, useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
 import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
@@ -98,12 +107,18 @@ import { useRetainedPresentationSlotGeometry } from '@/components/ui/presentatio
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { t } from '@/text';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
 import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
+import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
+
+const selectReviewStartAvailable = (state: Parameters<typeof isActionEnabledInState>[0]) =>
+    isActionEnabledInState(state, REVIEW_START_ACTION_ID_V1, { surface: 'ui', placement: 'session_action_menu' });
 
 type BrowserSurfaceState = Readonly<{
     browserState: BrowserControlState;
@@ -201,16 +216,6 @@ function resolveUrlOrigin(value: string | null | undefined): string | null {
     }
 }
 
-function decisionEnabled(decision: ReturnType<typeof useFeatureDecision>): boolean {
-    return decision?.state === 'enabled';
-}
-
-function resolveUnavailableReason(policy: BrowserSurfacePolicyDecisionV1): BrowserSurfaceUnavailableReason | null {
-    if (!policy.browserEnabled) return 'disabled';
-    if (!policy.viewTargetsEnabled) return 'view_targets_disabled';
-    return null;
-}
-
 function createPresentationSlot(props: Readonly<{
     presentationSlotId?: string;
     visible?: boolean;
@@ -251,11 +256,13 @@ type BrowserSurfaceHostProps = Readonly<{
      */
     onOpenNewTab?: () => void;
     onCloseTab?: () => void;
+    onFocusTab?: () => ReturnType<AppPaneScopeApi['setActiveDetailsTab']>;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
     allowExternalUrlBrowsing?: boolean;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     pluginUiProjection?: PluginUiProjectionModel | null;
     pluginAccountLifetime?: ServerAccountScopeLifetime | null;
     pluginUiInteractionEnabled?: boolean;
@@ -365,26 +372,30 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const measuredRect = props.measuredRect === undefined ? retainedRect : props.measuredRect;
     const visible = props.visible !== false && presentationVisible;
     const currentUiContextReader = useOptionalCurrentUiContextReader();
-    const browserDecision = useFeatureDecision('browser', { scopeKind: 'runtime' });
-    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', { scopeKind: 'runtime' });
-    const diagnosticsDecision = useFeatureDecision('browser.diagnostics', { scopeKind: 'runtime' });
-    const contextDecision = useFeatureDecision('browser.context', { scopeKind: 'runtime' });
-    const automationDecision = useFeatureDecision('browser.automation', { scopeKind: 'runtime' });
-    const recordingDecision = useFeatureDecision('browser.recording', { scopeKind: 'runtime' });
+    const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
+    const featureScope = browserSurfaceFeatureScope(props.pluginBrowserActionContext?.serverId
+        ?? props.pluginAccountLifetime?.scope.serverId ?? borrowedAccountLifetime?.scope.serverId
+        ?? props.localServicePreviewServerId);
+    const browserDecision = useFeatureDecision(props.browserFeatureDecision === undefined ? 'browser' : null, featureScope);
+    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', featureScope);
+    const diagnosticsDecision = useFeatureDecision('browser.diagnostics', featureScope);
+    const contextDecision = useFeatureDecision('browser.context', featureScope);
+    const automationDecision = useFeatureDecision('browser.automation', featureScope);
+    const recordingDecision = useFeatureDecision('browser.recording', featureScope);
+    const browserFeatureDecision = props.browserFeatureDecision === undefined ? browserDecision : props.browserFeatureDecision;
     const policy = props.policy ?? {
-        browserEnabled: decisionEnabled(browserDecision),
-        viewTargetsEnabled: decisionEnabled(viewTargetsDecision),
-        diagnosticsEnabled: decisionEnabled(diagnosticsDecision),
-        contextEnabled: decisionEnabled(contextDecision),
-        automationEnabled: decisionEnabled(automationDecision),
-        recordingEnabled: decisionEnabled(recordingDecision),
+        browserEnabled: browserFeatureDecision?.state === 'enabled',
+        viewTargetsEnabled: viewTargetsDecision?.state === 'enabled',
+        diagnosticsEnabled: diagnosticsDecision?.state === 'enabled',
+        contextEnabled: contextDecision?.state === 'enabled',
+        automationEnabled: automationDecision?.state === 'enabled',
+        recordingEnabled: recordingDecision?.state === 'enabled',
     };
-    const browserFeatureDecision = props.browserFeatureDecision ?? browserDecision;
     const desktopWebViewAvailability = useDesktopWebViewNativeAvailability({
         platform: props.platform,
         availability: props.desktopWebViewAvailability,
     });
-    const unavailableReason = resolveUnavailableReason(policy);
+    const unavailableReason = resolveBrowserSurfaceUnavailableReason(policy);
     const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(props.pluginBrowserActionContext?.machineId);
     const [surfaceState, setSurfaceState] = React.useState<BrowserSurfaceState>(() => ({
         browserState: props.initialBrowserState,
@@ -410,7 +421,6 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         return () => { mountedRef.current = false; };
     }, []);
     const previousLifecycleSnapshotRef = React.useRef<BrowserSurfaceLifecycleSnapshot | null>(null);
-    const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
     const browserActionAccountLifetime = React.useMemo(() => props.pluginAccountLifetime
         ?? borrowedAccountLifetime ?? captureActiveServerAccountScopeLifetime(),
     [borrowedAccountLifetime, props.pluginAccountLifetime, resetKey]);
@@ -429,6 +439,12 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const browserOperationScope = browserActionAccountLifetime?.isCurrent()
         && (!presenceServerId || areServerProfileIdentifiersEquivalent(presenceServerId, browserActionAccountLifetime.scope.serverId))
         ? browserActionAccountLifetime.scope : null;
+    const reviewStartAvailable = useStorage(selectReviewStartAvailable);
+    const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
+    const onTryApp = React.useCallback((address: string) => {
+        if (!browserOperationScope || !browserActionAccountLifetime?.isCurrent()) return;
+        void openExecutionRunDraft(reviewQaStartSeed({ scope: browserOperationScope, sessionId: presenceSessionId, address }));
+    }, [browserActionAccountLifetime, browserOperationScope, openExecutionRunDraft, presenceSessionId]);
     const firstUseScope = React.useMemo(() => (browserOperationScope && browserMachineId && presenceSessionId && sessionFacts.present
         ? { serverId: browserOperationScope.serverId, accountId: browserOperationScope.accountId, machineId: browserMachineId, sessionId: presenceSessionId }
         : null), [browserMachineId, browserOperationScope, presenceSessionId, sessionFacts.present]);
@@ -523,7 +539,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     }, [applyDaemonEvents, focusedView?.viewId, props.onOpenTarget]);
     const logicalViewId = focusedView?.viewId ?? props.browserSessionId;
     // The Browser view owns profile requests through Privacy's confirmation, even when the panel closes.
-    const { execute: executeMountedAction, executeValue: executeProfileAction, ready: profileActionsReady } =
+    const { execute: executeMountedAction, executeForPresentation, executeValue: executeProfileAction, ready: profileActionsReady } =
         useMountedActionExecution(browserActionAccountLifetime?.scope);
     // B-RC7 (dark-model wiring, §3.8): construct the already-built live-engine diagnostics runtime
     // for the active view. It is view-bound (it needs `focusedView`), so the host is its natural
@@ -534,15 +550,19 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         executeMountedAction(actionId, input, { ...operation, retainInvocation: true }), [executeMountedAction]);
     // Interactive diagnostics selections use the existing selected-element context owner. Frozen
     // annotation hover/picks settle their finite waiter and never enter this callback.
-    const handleElementPickerAnnotationBridge = React.useCallback((result: BrowserDiagnosticsElementPickerResultV1) => {
+    const onBrowserContextAttachUnavailable = (props.browserContext ?? props.productModels?.browserContext)?.onAttachUnavailable;
+    const handleElementPickerAnnotationBridge = React.useCallback(async (result: BrowserDiagnosticsElementPickerResultV1) => {
         if (result.status !== 'selected') return;
-        void executeDiagnosticsAction('browser.context.captureSelectedElement', {
+        const outcome = await executeForPresentation('browser.context.captureSelectedElement', {
             browserSessionId: props.browserSessionId,
             viewId: result.viewId,
             navigationGeneration: result.navigationGeneration,
             pickerResult: result,
         }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId });
-    }, [executeDiagnosticsAction, props.browserSessionId, props.pluginBrowserActionContext?.sessionId]);
+        if (outcome && !outcome.ok && Object.is(previousResetKeyRef.current, resetKey)) {
+            onBrowserContextAttachUnavailable?.(outcome);
+        }
+    }, [executeForPresentation, onBrowserContextAttachUnavailable, props.browserSessionId, props.pluginBrowserActionContext?.sessionId, resetKey]);
 
     const browserActionTarget = React.useMemo<ActionExecutorContext['externalActionTarget']>(() => {
         return browserMachineId ? { kind: 'machine', machineId: browserMachineId } : undefined;
@@ -656,13 +676,13 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const browserDiagnosticsForShell = policy.diagnosticsEnabled
         ? productModels?.browserDiagnostics ?? null
         : null;
-    const queryAnnotationElementAtPoint = React.useCallback(async (point: ImagePointV1, navigationGeneration?: number) => {
+    const queryAnnotationElementAtPoint = React.useCallback(async (point: ImagePointV1, navigationGeneration?: number, preview?: boolean) => {
         if (!focusedView) return null;
         const response = await executeDiagnosticsAction('browser.diagnostics.elementPicker.start', {
             v: 1, pickerRequestId: randomUUID(), browserSessionId: focusedView.browserSessionId,
             viewId: focusedView.viewId, navigationGeneration: navigationGeneration ?? focusedView.navigationGeneration,
             tier: focusedView.adapterKind === 'chromiumSidecar' ? 'cdp' : 'injectedPage',
-            action: 'start', point, diagnosticsInteractionEnabled: true,
+            action: 'start', point, ...(preview ? { preview } : {}), diagnosticsInteractionEnabled: true,
         }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId, externalActionTarget: browserActionTarget });
         if (!response.ok) return null;
         const result = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
@@ -711,8 +731,12 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         && browserActionAccountLifetime?.isCurrent()
         && (!browserActionServerId || areServerProfileIdentifiersEquivalent(browserActionServerId, browserActionAccountLifetime.scope.serverId))),
     [browserActionAccountLifetime, browserActionServerId, resetKey]);
-    const applyRuntimeDispatchResult = React.useCallback((result: BrowserControlCommandDispatchResult) => {
+    const applyRuntimeDispatchResult = React.useCallback<BrowserRuntimeControlAdapter['applyDispatchResult']>((result) => {
         if (!isBrowserActionCurrent()) return;
+        if (props.onFocusTab && result.effects.some(effect => effect.kind === 'clientLocalFocus')) {
+            const focus = props.onFocusTab();
+            if (!focus.ok) return { ok: false, errorCode: focus.code, error: focus.code };
+        }
         const next = {
             ...surfaceStateRef.current,
             browserState: result.state,
@@ -729,7 +753,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                     viewId: effect.command.viewId, target: effect.command.target });
             }
         }
-    }, [isBrowserActionCurrent, props.onViewTargetChange, releaseClosedView]);
+    }, [isBrowserActionCurrent, props.onFocusTab, props.onViewTargetChange, releaseClosedView]);
 
     const daemonCommandSender = props.sendDaemonCommand ?? productModels?.browserContext?.daemonControl?.sendCommand;
     const receiveDaemonEvents = React.useCallback((events: readonly BrowserEventV1[]) => {
@@ -817,7 +841,8 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         const serverId = props.pluginBrowserActionContext?.serverId;
         // An explicitly Home-bound pane must never advertise its room on another Home's socket.
         if (serverId && (!lifetime || !areServerProfileIdentifiersEquivalent(serverId, lifetime.scope.serverId))) return;
-        const view = { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId, sessionId };
+        const view = { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId, sessionId,
+            accountScope: lifetime?.scope };
         let disposed = false;
         let unregister: (() => void) | undefined;
         const retirement = lifetime?.onRetire(() => {
@@ -848,14 +873,14 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
         externalActionTarget: browserActionTarget,
         });
-        if (result.ok && browserActionAccountLifetime
+        const dispatched = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+        if (browserActionAccountLifetime
             && (command.kind === 'openView' || command.kind === 'setTarget' || command.kind === 'navigate')) {
-            const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
             const openedTarget = surfaceStateRef.current.browserState.viewsById[command.viewId]?.target;
             // Address resolution owns Service identity; managed streams reopen the requested page.
             const requestedTarget = command.kind === 'navigate' ? resolveExternalUrlTargetFromInput(command.url) : command.target;
             const recentTarget = openedTarget?.kind === 'localServicePreview' ? openedTarget : requestedTarget;
-            if (dispatched.success && dispatched.data.status === 'dispatched' && openedTarget && recentTarget) {
+            if (dispatched?.success && dispatched.data.status === 'dispatched' && openedTarget && recentTarget) {
                 rememberOpenedBrowserTarget(browserActionAccountLifetime.scope, recentTarget);
             }
         }
@@ -867,6 +892,17 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 browserSessionId: command.browserSessionId, viewId: command.viewId, occurredAt: 0 }]);
             publishPresentationNotice({ key: `browser-close-unanswered:${command.viewId}`, severity: 'info',
                 message: t('browserPresence.closedUnanswered') });
+        }
+        // The person's own browser can keep a tab (a page asking "Leave site?", a drag): say so, the page stays usable.
+        if (command.kind === 'closeView') {
+            const key = `browser-close-refused:${command.viewId}`;
+            if (!result.ok && result.errorCode === 'tab_still_open') {
+                publishPresentationNotice({ key, severity: 'info', message: t('browserPresence.closeRefused') });
+            } else retirePresentationNotice(key);
+        }
+        if (dispatched?.success && dispatched.data.status === 'dispatched' && dispatched.data.cleanupFailure) {
+            publishPresentationNotice({ key: `browser-replaced-tab-kept:${dispatched.data.cleanupFailure.viewId}`, severity: 'info',
+                message: t('browserPresence.replacedTabKept') });
         }
         return result;
     }, [executeBrowserAction, applyDaemonEvents, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
@@ -904,17 +940,20 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             machineId: browserMachineId, sessionId: presenceSessionId ?? undefined,
         }) : undefined), [executeBrowserAction, browserOperationScope, browserMachineId, presenceSessionId]);
 
-    const onCheckAgain = React.useCallback(async (target: Readonly<{ browserSessionId: string; viewId: string }>) => {
+    const readViewAutomation = React.useCallback(async (
+        target: Readonly<{ browserSessionId: string; viewId: string }>,
+        operation: 'snapshot' | 'timeline',
+    ) => {
         const view = runtimeControlAdapter.readState()?.viewsById[target.viewId];
         if (!view || view.browserSessionId !== target.browserSessionId) {
             return { ok: false as const, errorCode: 'runtime_action_disabled', error: 'browser_view_unavailable' };
         }
         const sessionId = props.pluginBrowserActionContext?.sessionId;
-        return await executeBrowserAction('browser.automation.snapshot', {
+        return await executeBrowserAction(operation === 'snapshot' ? 'browser.automation.snapshot' : 'browser.automation.timeline.get', {
             v: 1, ...target, automationRequestId: randomUUID(),
             navigationGeneration: view.navigationGeneration, requestedBy: 'user',
             requesterRef: sessionId ? { kind: 'session', id: sessionId } : { kind: 'browserView', id: view.viewId },
-            actionKind: 'snapshot',
+            actionKind: operation === 'snapshot' ? 'snapshot' : 'getActionTimeline',
         }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: browserActionAccountLifetime?.scope.serverId,
@@ -924,6 +963,18 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         });
     }, [executeBrowserAction, runtimeControlAdapter, browserActionAccountLifetime,
         props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
+
+    const onCheckAgain = React.useCallback((target: Readonly<{ browserSessionId: string; viewId: string }>) =>
+        readViewAutomation(target, 'snapshot'), [readViewAutomation]);
+    const readAutomationTimeline = React.useCallback<ReadBrowserAutomationTimeline>(async target => {
+        const result = await readViewAutomation(target, 'timeline');
+        if (!result.ok) return result;
+        const timeline = BrowserAutomationTimelineV1Schema.safeParse(result.result);
+        if (!timeline.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        // Present only the action and its outcome. Neither request details nor result details reach the drawer.
+        return { ok: true, entries: timeline.data.entries.map(({ timelineEntryId, actionKind, status, queuedAtMs }) =>
+            ({ timelineEntryId, actionKind, status, queuedAtMs })) };
+    }, [readViewAutomation]);
 
     // B-2 cause-2: in-app render engines (iframe / RN WebView / Wry-desktop child view) own their
     // own page-load lifecycle. They feed it back here through the SAME canonical
@@ -1005,8 +1056,10 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         targetChoice,
     ]);
 
+    const showingChrome = focusedView?.adapterKind === 'userBrowserExtension';
     const selectBrowserTarget = React.useCallback(async (choice: BrowserTargetChoice) => {
         if (focusedView) {
+            if (choice === 'userBrowser' && showingChrome && readChromeTabEnd(focusedView) === null) return;
             // A Machine's preview belongs to its Service; only a page with its own address can move.
             const page = focusedView.target.kind === 'localServicePreview' ? null : resolveBrowserViewPageTarget(focusedView);
             if (!page) return;
@@ -1015,9 +1068,9 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             if (!dispatch?.success || dispatch.data.status !== 'dispatched') return;
         }
         setTargetChoice(choice);
-    }, [focusedView, navigateCurrentTabInPlace]);
+    }, [focusedView, navigateCurrentTabInPlace, showingChrome]);
     // The page in view says which browser it is in; the last choice speaks only before a page is open.
-    const shownTarget: BrowserTargetChoice | undefined = focusedView?.adapterKind === 'userBrowserExtension' ? 'userBrowser'
+    const shownTarget: BrowserTargetChoice | undefined = showingChrome ? 'userBrowser'
         : hasManagedView ? 'managed' : targetChoice;
     // A service's preview outside the managed Browser is shown by the person's own device: it is in neither.
     const previewOnThisDevice = focusedView?.target.kind === 'localServicePreview' && !hasManagedView;
@@ -1036,17 +1089,27 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         [props.pluginUiProjection?.actionsById],
     );
     const pluginBrowserActionAccountLifetime = props.pluginAccountLifetime ?? null;
+    const pluginBrowserActionGeneration = props.pluginBrowserProjection?.generation;
     const pluginBrowserActionCurrentRef = React.useRef({
         accountLifetime: pluginBrowserActionAccountLifetime,
+        generation: pluginBrowserActionGeneration,
         interactionEnabled: props.pluginUiInteractionEnabled === true,
     });
     pluginBrowserActionCurrentRef.current = {
         accountLifetime: pluginBrowserActionAccountLifetime,
+        generation: pluginBrowserActionGeneration,
         interactionEnabled: props.pluginUiInteractionEnabled === true,
     };
     const onPluginBrowserAction = React.useCallback<NonNullable<React.ComponentProps<typeof BrowserShell>['onPluginBrowserAction']>>(
         (action, input) => {
-            void executePluginBrowserAction({
+            const isCurrent = () => (
+                mountedRef.current && Object.is(previousResetKeyRef.current, resetKey)
+                && pluginBrowserActionCurrentRef.current.accountLifetime === pluginBrowserActionAccountLifetime
+                && pluginBrowserActionCurrentRef.current.generation === pluginBrowserActionGeneration
+                && pluginBrowserActionAccountLifetime?.isCurrent() === true
+                && pluginBrowserActionCurrentRef.current.interactionEnabled
+            );
+            fireAndForget(executePluginBrowserAction({
                 action,
                 machineId: props.pluginBrowserActionContext?.machineId,
                 serverId: props.pluginBrowserActionContext?.serverId,
@@ -1059,18 +1122,20 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 ...(currentUiContextReader
                     ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
                     : {}),
-                isCurrent: () => (
-                    pluginBrowserActionCurrentRef.current.accountLifetime === pluginBrowserActionAccountLifetime
-                    && pluginBrowserActionAccountLifetime?.isCurrent() === true
-                    && pluginBrowserActionCurrentRef.current.interactionEnabled
-                ),
-            });
+                isCurrent,
+            }).then(outcome => {
+                if (!outcome.ok && !outcome.operationOwnsPresentation && isCurrent()
+                    && outcome.code !== 'stale_surface' && outcome.reason !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
+                    alertPluginActionFailure(outcome, undefined, action.pluginId);
+                }
+            }), { tag: 'BrowserSurfaceHost.pluginAction' });
         },
         [
             props.pluginBrowserActionContext?.machineId,
             props.pluginBrowserActionContext?.serverId,
             props.pluginBrowserActionContext?.sessionId,
-            props.pluginBrowserProjection?.generation,
+            resetKey,
+            pluginBrowserActionGeneration,
             pluginBrowserPolicyContext,
             pluginBrowserActionAccountLifetime,
             resolveContributedAction,
@@ -1087,34 +1152,23 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         );
     }
 
-    return (
-        // Discovery's delivered snapshot belongs to this surface projection. A reset must
-        // rehydrate from the daemon rather than keep a baseline for the discarded state.
-        <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
-            view: focusedView ?? null,
-            browserSessionId: presenceSessionId ?? props.browserSessionId,
-            enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
-            machineId: props.pluginBrowserActionContext?.machineId,
-            serverId: props.pluginBrowserActionContext?.serverId,
-            sessionRpcSessionId,
-            sessionMachineId: sessionFacts.sharedMachineId,
-            interactionEnabled,
-            machineName: browserMachineName,
-            firstUse,
-            onBrowserEvent: receiveBrowserEvent,
-            onDownloadOwnerChange,
-        }}>
+    function renderShell(panels: React.ReactNode, pluginPanelToggles: readonly BrowserPluginPanelToggle[]) {
+        return (
             <BrowserShell
+                accountLifetime={browserActionAccountLifetime}
                 agent={browserAgent}
                 browserSessionId={focusedView?.browserSessionId ?? props.browserSessionId}
                 viewId={focusedView?.viewId ?? null}
                 platform={props.platform}
                 state={surfaceState.browserState}
+                accountScope={browserOperationScope}
                 interactionEnabled={interactionEnabled}
                 onCommand={onCommand}
                 onCheckAgain={onCheckAgain}
+                readAutomationTimeline={visible && hostActivelyViewed && policy.automationEnabled ? readAutomationTimeline : undefined}
                 onAllowBrowserSandbox={onAllowBrowserSandbox}
                 onOpenInSystemBrowser={onOpenInSystemBrowser}
+                onTryApp={browserOperationScope && reviewStartAvailable ? onTryApp : undefined}
                 onImportLogins={onImportLogins}
                 openExternalAvailability={openExternalAvailability}
                 onOpenDevtools={onOpenDevtools}
@@ -1137,6 +1191,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
                 localServicePreviewState={localServicePreviewState}
                 localServicePreviewServerId={props.localServicePreviewServerId}
+                localServicePreviewAdmission={props.localServicePreviewAdmission}
                 pluginUiProjection={props.pluginUiProjection}
                 pluginUiInteractionEnabled={props.pluginUiInteractionEnabled}
                 pluginBrowserProjection={props.pluginBrowserProjection}
@@ -1153,24 +1208,53 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 supplementalDiagnostics={policy.diagnosticsEnabled ? productModels?.supplementalDiagnostics : null}
                 onOpenPageInBrowser={selectBrowserTarget}
                 headerAccessory={targetSwitcher ? <BrowserTargetSwitcher {...targetSwitcher} /> : null}
-                panels={(
-                    <BrowserPluginSurfacePlacements
-                        browserSessionId={props.browserSessionId}
-                        focusedTarget={focusedView?.target}
-                        platform={props.platform}
-                        pluginUiProjection={props.pluginUiProjection}
-                        projectionInteractionEnabled={props.pluginUiInteractionEnabled}
-                        localServicePreviewState={localServicePreviewState}
-                        executionMachineId={props.pluginBrowserActionContext?.machineId}
-                        executionServerId={props.pluginBrowserActionContext?.serverId}
-                        executionSessionId={props.pluginBrowserActionContext?.sessionId}
-                        nowMs={props.nowMs}
-                        testID={props.testID}
-                    />
-                )}
+                panels={panels}
+                pluginPanelToggles={pluginPanelToggles}
                 nowMs={props.nowMs}
                 testID={props.testID}
             />
+        );
+    }
+
+    // A tab with its own view keeps watching that Browser session after the view closes.
+    // An empty Session launchpad follows the coding Session for agent-opened views.
+    const discoveryBrowserSessionId = presenceSessionId && !selectActiveBrowserView(props.initialBrowserState, props.browserSessionId)
+        ? presenceSessionId
+        : props.browserSessionId;
+
+    return (
+        // Discovery's delivered snapshot belongs to this surface projection. A reset must
+        // rehydrate from the daemon rather than keep a baseline for the discarded state.
+        <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
+            view: focusedView ?? null,
+            browserSessionId: discoveryBrowserSessionId,
+            enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
+            machineId: props.pluginBrowserActionContext?.machineId,
+            serverId: props.pluginBrowserActionContext?.serverId,
+            sessionRpcSessionId,
+            sessionMachineId: sessionFacts.sharedMachineId,
+            interactionEnabled,
+            machineName: browserMachineName,
+            firstUse,
+            onBrowserEvent: receiveBrowserEvent,
+            onDownloadOwnerChange,
+        }}>
+            <BrowserFirstUseFailurePresentationContext.Provider value={firstUse?.acknowledgeFailure ?? null}>
+                <BrowserPluginSurfacePlacements
+                    browserSessionId={props.browserSessionId}
+                    focusedTarget={focusedView?.target}
+                    platform={props.platform}
+                    pluginUiProjection={props.pluginUiProjection}
+                    projectionInteractionEnabled={props.pluginUiInteractionEnabled}
+                    localServicePreviewState={localServicePreviewState}
+                    executionMachineId={props.pluginBrowserActionContext?.machineId}
+                    executionServerId={props.pluginBrowserActionContext?.serverId}
+                    executionSessionId={props.pluginBrowserActionContext?.sessionId}
+                    nowMs={props.nowMs}
+                    testID={props.testID}
+                    render={renderShell}
+                />
+            </BrowserFirstUseFailurePresentationContext.Provider>
         </BrowserStreamedSurfaceRuntimeHost>
     );
 }

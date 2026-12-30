@@ -1,0 +1,487 @@
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { planTodoRemovalV1 } from '@happier-dev/protocol/todos/todoRemovalV1';
+import { TASK_RESOURCE_DELETE_SUFFIX_V1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { createTodoItemV1, transitionTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
+import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
+import { createDiscussion } from '@/app/discussions/mutations';
+import { getDiscussion } from '@/app/discussions/queries';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { db } from '@/storage/db';
+import type { Tx } from '@/storage/inTx';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+const indexKey = 'todo.index';
+const taskKey = (id: string) => 'todo.' + id;
+const todo = (id: string, title: string) => createTodoItemV1({ id, title }, 1);
+const plain = (value: unknown) => ({ t: 'plain' as const, v: value });
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value));
+const headersFor = (id: string) => ({ 'x-test-user-id': id });
+const authentication = createPresentUserSessionAccessAuthentication();
+
+async function seedPlan(partCount: number) {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const rootId = crypto.randomUUID();
+    const partIds = Array.from({ length: partCount }, (_, index) => rootId + '-' + index);
+    const newPartId = rootId + '-new';
+    const index = { undoneOrder: [rootId, ...partIds], completedOrder: [] };
+    const initial = [
+        { key: taskKey(rootId), value: encode(plain(todo(rootId, 'Reviewed plan'))) },
+        ...partIds.map(id => ({ key: taskKey(id), value: encode(plain({ id, title: 'Reviewed part' })) })),
+        { key: indexKey, value: encode(plain(index)) },
+    ];
+    await db.userKVStore.createMany({ data: initial.map(row => ({ ...row, accountId: owner.id, version: 1 })) });
+
+    const payload = {
+        writes: [
+            { taskId: rootId, expectedVersion: 1, content: plain(todo(rootId, 'Revised plan')) },
+            { taskId: newPartId, expectedVersion: -1, content: plain(todo(newPartId, 'New part')) },
+        ],
+        index: { expectedVersion: 1, value: encode(plain({ undoneOrder: [rootId, newPartId], completedOrder: [] })).toString('base64') },
+        removals: partIds.map(taskId => ({ taskId, expectedVersion: 1 })),
+    };
+    const readRows = () => db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: 'asc' } });
+    return { owner, partIds, newPartId, rootId, payload, readRows };
+}
+
+describe('Task plan batch', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-task-plan-batch-', initAuth: true, initEncrypt: true, initFiles: true,
+            env: {
+                HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+                HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
+            },
+        });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    it('applies a qualified edit with the same authority as PUT and leaves the caller in charge of their creates and index', async () => {
+        const { owner: editor, rootId: taskId, payload } = await seedPlan(0);
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const key = taskKey(taskId);
+        const foreign = await db.userKVStore.create({ data: {
+            accountId: owner.id, key, value: encode(plain(todo(taskId, 'Foreign original'))), version: 1,
+        } });
+        await db.taskGrant.createMany({ data: [
+            { taskId: foreign.id, principalKind: 'account', accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id },
+            { taskId: foreign.id, principalKind: 'account', accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id },
+        ] });
+        const address = { taskId, ownerAccountId: owner.id };
+        const revised = { expectedVersion: 2, content: plain(todo(taskId, 'Qualified batch edit')) };
+        const taskUrl = '/v1/tasks/' + owner.id + '/' + taskId;
+        const request = { ...payload, writes: [{ ...address, ...revised }, payload.writes[1]!] };
+        const indexBefore = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: editor.id, key: indexKey } } });
+
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const put = await app.inject({ method: 'PUT', url: taskUrl, headers: headersFor(editor.id),
+                payload: { expectedVersion: 1, content: plain(todo(taskId, 'Single PUT edit')) } });
+            expect(put.statusCode, put.body).toBe(200);
+            for (const actor of [viewer, outsider]) {
+                const headers = headersFor(actor.id);
+                const denied = await app.inject({ method: 'PUT', url: taskUrl, headers, payload: revised });
+                expect(denied.statusCode, denied.body).toBe(404);
+                const batch = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload: {
+                    ...request, writes: [{ ...address, ...revised }], index: { ...request.index, expectedVersion: -1 },
+                } });
+                expect(batch.statusCode, batch.body).toBe(denied.statusCode);
+                expect(batch.json()).toEqual({ ...denied.json(), key });
+            }
+            const headers = headersFor(editor.id);
+            const removal = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload: {
+                ...request, writes: [], removals: [{ ...address, expectedVersion: 2 }],
+            } });
+            expect(removal.statusCode, removal.body).toBe(404);
+            expect(removal.json()).toEqual({ error: 'task_not_found', key });
+            const creation = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload: {
+                ...request, writes: [{ ...payload.writes[1]!, ownerAccountId: owner.id }],
+            } });
+            expect(creation.statusCode, creation.body).toBe(404);
+            expect(creation.json()).toEqual({ error: 'task_not_found', key: taskKey(payload.writes[1]!.taskId) });
+            const duplicate = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload: {
+                ...request, writes: [payload.writes[0]!, { ...payload.writes[0]!, ownerAccountId: editor.id }],
+            } });
+            expect(duplicate.statusCode, duplicate.body).toBe(400);
+            expect(duplicate.json()).toEqual({ error: 'task_invalid_content' });
+            expect(await db.userKVStore.findUnique({ where: { id: indexBefore.id } })).toEqual(indexBefore);
+
+            const applied = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload: request });
+            expect(applied.statusCode, applied.body).toBe(200);
+            expect(applied.json()).toEqual({ success: true, results: [
+                { key, ownerAccountId: owner.id, version: 3 },
+                { key: taskKey(payload.writes[1]!.taskId), version: 0 },
+                { key: indexKey, version: 2 },
+            ] });
+            const read = await app.inject({ method: 'GET', url: taskUrl, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ version: 3, content: revised.content });
+        });
+        expect(await db.userKVStore.findUnique({ where: { accountId_key: { accountId: editor.id, key } } })).toMatchObject({ version: 1 });
+        expect(await db.userKVStore.count({ where: { accountId: editor.id, key: taskKey(payload.writes[1]!.taskId), version: 0 } })).toBe(1);
+        expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(1);
+    });
+
+    it('refuses aliases returned by a database with padded key comparisons', async () => {
+        const { owner, rootId, payload, readRows } = await seedPlan(0);
+        const headers = headersFor(owner.id);
+        const url = '/v1/tasks/batch';
+        const before = await readRows();
+        const transaction = db.$transaction;
+        // Model MySQL's PAD SPACE only at the database lookup boundary. The transaction,
+        // grants and CAS remain real, including the rollback after an alias is refused.
+        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
+            const callback = args[0];
+            if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+            return Reflect.apply(target, receiver, [(tx: Tx) => callback(new Proxy(tx, { get(inner, property) {
+                if (property !== 'userKVStore') return Reflect.get(inner, property);
+                const delegate = inner.userKVStore;
+                return new Proxy(delegate, { get(model, method) {
+                    if (method === 'findUnique') return new Proxy(model.findUnique, { apply(find, calledOn, [query]) {
+                        const pair = query.where.accountId_key;
+                        return Reflect.apply(find, calledOn, [pair ? { ...query, where: {
+                            ...query.where, accountId_key: { ...pair, key: pair.key.trimEnd() },
+                        } } : query]);
+                    } });
+                    if (method === 'findFirst') return new Proxy(model.findFirst, { apply(find, calledOn, [query]) {
+                        const key = query.where?.key;
+                        return Reflect.apply(find, calledOn, [typeof key === 'string' ? { ...query, where: {
+                            ...query.where, key: key.trimEnd(),
+                        } } : query]);
+                    } });
+                    return Reflect.get(model, method);
+                } });
+            } })), ...args.slice(1)]);
+        } });
+        try {
+            await withAuthenticatedTestApp(taskRoutes, async app => {
+                for (const taskId of [rootId + ' ', 'index ']) {
+                    const refused = await app.inject({ method: 'POST', url, headers, payload: {
+                        ...payload, removals: [{ taskId, expectedVersion: 2 }],
+                    } });
+                    expect(refused.statusCode, refused.body).toBe(404);
+                    expect(refused.json()).toEqual({ error: 'task_not_found', key: taskKey(taskId) });
+                    expect(await readRows()).toEqual(before);
+                }
+                const accepted = await app.inject({ method: 'POST', url, headers, payload });
+                expect(accepted.statusCode, accepted.body).toBe(200);
+            });
+        } finally {
+            db.$transaction = transaction;
+        }
+    });
+
+    it('changes mixed Task and index rows in the same order as plain KV', async () => {
+        const seed = async () => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.userKVStore.createMany({ data: [
+                { accountId: owner.id, key: 'todo.a', value: encode(plain(todo('a', 'First'))), version: 1 },
+                { accountId: owner.id, key: indexKey, value: encode(plain({ undoneOrder: ['a'], completedOrder: [] })), version: 1 },
+                { accountId: owner.id, key: 'todo.z', value: encode(plain(todo('z', 'Last'))), version: 1 },
+            ] });
+            return owner.id;
+        };
+        const firstOwner = await seed();
+        const secondOwner = await seed();
+        const index = { expectedVersion: 1, value: encode(plain({ undoneOrder: ['a', 'b', 'z'], completedOrder: [] })).toString('base64') };
+        const writes = [
+            { taskId: 'z', expectedVersion: 1, content: plain(todo('z', 'Last changed')) },
+            { taskId: 'b', expectedVersion: -1, content: plain(todo('b', 'New')) },
+            { taskId: 'a', expectedVersion: 1, content: plain(todo('a', 'First changed')) },
+        ];
+        await db.$executeRawUnsafe('CREATE TABLE task_plan_write_order (accountId TEXT, key TEXT)');
+        for (const event of ['INSERT', 'UPDATE'] as const) {
+            await db.$executeRawUnsafe(`CREATE TRIGGER task_plan_order_${event} AFTER ${event} ON UserKVStore
+                BEGIN INSERT INTO task_plan_write_order VALUES (NEW.accountId, NEW.key); END`);
+        }
+        try {
+            await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+                const direct = await app.inject({ method: 'POST', url: '/v1/kv',
+                    headers: { ...headersFor(firstOwner), 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                    payload: { mutations: [{ key: indexKey, version: index.expectedVersion, value: index.value }, ...writes.map(write => ({
+                        key: taskKey(write.taskId), version: write.expectedVersion, value: encode(write.content).toString('base64'),
+                    }))] },
+                });
+                expect(direct.statusCode, direct.body).toBe(200);
+                const batch = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers: headersFor(secondOwner),
+                    payload: { index, writes, removals: [] },
+                });
+                expect(batch.statusCode, batch.body).toBe(200);
+            });
+            const rows = await db.$queryRaw<Array<{ accountId: string; key: string }>>`SELECT accountId, key FROM task_plan_write_order ORDER BY rowid`;
+            const order = (accountId: string) => rows.filter(row => row.accountId === accountId).map(row => row.key);
+            expect(order(firstOwner)).toEqual(['todo.a', 'todo.b', indexKey, 'todo.z']);
+            expect(order(secondOwner)).toEqual(order(firstOwner));
+        } finally {
+            await db.$executeRawUnsafe('DROP TRIGGER task_plan_order_INSERT');
+            await db.$executeRawUnsafe('DROP TRIGGER task_plan_order_UPDATE');
+            await db.$executeRawUnsafe('DROP TABLE task_plan_write_order');
+        }
+    });
+
+    it('answers an owner-only DELETE refusal while the database cannot start a transaction', async () => {
+        const { owner, rootId } = await seedPlan(0);
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const url = '/v1/tasks/' + owner.id + '/' + rootId + TASK_RESOURCE_DELETE_SUFFIX_V1;
+            const payload = { expectedVersion: 1, changes: [] };
+            const transaction = db.$transaction;
+            db.$transaction = new Proxy(transaction, { apply() { throw new Error('transaction unavailable'); } });
+            try {
+                const denied = await app.inject({ method: 'DELETE', url, headers: headersFor(outsider.id), payload });
+                expect(denied.statusCode, denied.body).toBe(404);
+                expect(denied.json()).toEqual({ error: 'task_not_found' });
+            } finally {
+                db.$transaction = transaction;
+            }
+            const deleted = await app.inject({ method: 'DELETE', url, headers: headersFor(owner.id), payload });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+        });
+    });
+
+    it('applies nothing when one of five reviewed parts has since started through Task PUT', async () => {
+        const { owner, partIds, payload, readRows } = await seedPlan(5);
+        const headers = headersFor(owner.id);
+
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const started = await app.inject({
+                method: 'PUT', url: '/v1/tasks/' + owner.id + '/' + partIds[3], headers,
+                payload: { expectedVersion: 1, content: plain(transitionTodoItemV1(todo(partIds[3], 'Reviewed part'), 'started', 2)) },
+            });
+            expect(started.statusCode).toBe(200);
+            const before = await readRows();
+            const cursorBefore = await db.accountChange.findMany({ where: { accountId: owner.id }, orderBy: { entityId: 'asc' } });
+
+            const revised = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload });
+
+            expect(revised.statusCode).toBe(409);
+            expect(revised.json()).toMatchObject({ error: 'task_version_conflict', key: taskKey(partIds[3]) });
+            expect(await readRows()).toEqual(before);
+            expect(await db.accountChange.findMany({ where: { accountId: owner.id }, orderBy: { entityId: 'asc' } }))
+                .toEqual(cursorBefore);
+        });
+    });
+
+    it('moves a retained child up with a plan revision and rolls back a stale graph change', async () => {
+        const { owner, rootId, partIds: [phaseId], newPartId, payload, readRows } = await seedPlan(1);
+        const childId = rootId + '-kept';
+        const phase = { todo: { ...todo(phaseId, 'Old phase'), group: true as const, parentId: rootId }, version: 1 };
+        const child = { todo: { ...todo(childId, 'Retained child'), parentId: phaseId }, version: 1 };
+        await db.userKVStore.update({
+            where: { accountId_key: { accountId: owner.id, key: taskKey(phaseId) } },
+            data: { value: encode(plain(phase.todo)) },
+        });
+        await db.userKVStore.create({ data: {
+            accountId: owner.id, key: taskKey(childId), version: child.version, value: encode(plain(child.todo)),
+        } });
+        const order = (ids: string[]) => encode(plain({ undoneOrder: ids, completedOrder: [] }));
+        await db.userKVStore.update({
+            where: { accountId_key: { accountId: owner.id, key: indexKey } },
+            data: { value: order([rootId, phaseId, childId]) },
+        });
+        const nextOrder = order([rootId, childId, newPartId]);
+        const { changes } = await planTodoRemovalV1(owner.id, [
+            { todo: todo(rootId, 'Reviewed plan'), version: 1 }, phase, child,
+        ], phase, []);
+        const graphChanges = changes.map(({ todo: edited, version }) => ({
+            taskId: edited.id, expectedVersion: version, content: plain(edited),
+        }));
+        const before = await readRows();
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const apply = (changes: typeof graphChanges, writes = payload.writes) => app.inject({
+                method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id),
+                payload: {
+                    writes, index: { ...payload.index, value: nextOrder.toString('base64') },
+                    removals: [{ taskId: phaseId, expectedVersion: phase.version, changes }],
+                },
+            });
+            const stale = await apply(graphChanges.map(change => ({ ...change, expectedVersion: 0 })));
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: 'task_version_conflict', key: taskKey(phaseId) });
+            expect(await readRows()).toEqual(before);
+
+            const duplicate = await apply(graphChanges, [
+                ...payload.writes, { taskId: childId, expectedVersion: child.version, content: plain(child.todo) },
+            ]);
+            expect(duplicate.statusCode, duplicate.body).toBe(400);
+            expect(await readRows()).toEqual(before);
+
+            const revised = await apply(graphChanges);
+            expect(revised.statusCode, revised.body).toBe(200);
+            const rows = await readRows();
+            expect(rows.find(row => row.key === taskKey(phaseId))).toMatchObject({ version: 2, value: null });
+            const retained = rows.find(row => row.key === taskKey(childId));
+            expect(retained?.version).toBe(2);
+            expect(JSON.parse(Buffer.from(retained!.value!).toString())).toMatchObject(plain({ parentId: rootId }));
+            const index = rows.find(row => row.key === indexKey);
+            expect(index?.version).toBe(2);
+            expect(Buffer.from(index!.value!)).toEqual(nextOrder);
+        });
+    });
+
+    it('retires the shared Task and its Discussion while updating Tasks and the private index', async () => {
+        const { owner, partIds: [taskId], payload, rootId, newPartId } = await seedPlan(1);
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const row = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: owner.id, key: taskKey(taskId) } } });
+        await db.taskGrant.create({ data: {
+            taskId: row.id, principalKind: 'account', accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const message = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Task discussion' }] };
+        const discussion = await createDiscussion({ actorAccountId: owner.id, authentication, request: buildDiscussionMutationRequestBodyV1({
+            kind: 'create', creationLocalId: crypto.randomUUID(),
+            titleContent: plain({ v: 1, title: 'Shared part' }),
+            anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } },
+            firstMessage: { localId: crypto.randomUUID(), content: plain(message), authoredContent: message, mentionedAccountIds: [] },
+        }) });
+        if (!discussion.ok) throw new Error(discussion.error);
+        const discussionId = discussion.value.discussion.id;
+
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const url = '/v1/tasks/' + owner.id + '/' + taskId;
+            expect((await app.inject({ method: 'GET', url, headers: headersFor(reader.id) })).statusCode).toBe(200);
+            expect(await getDiscussion({ discussionId, actorAccountId: reader.id, authentication })).toMatchObject({ ok: true });
+
+            const revised = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id), payload });
+
+            expect(revised.statusCode).toBe(200);
+            expect(revised.json()).toEqual({ success: true, results: [
+                { key: taskKey(rootId), version: 2 },
+                { key: taskKey(newPartId), version: 0 },
+                { key: indexKey, version: 2 },
+                { key: taskKey(taskId), version: 2 },
+            ] });
+            expect((await app.inject({ method: 'GET', url, headers: headersFor(reader.id) })).statusCode).toBe(404);
+            expect(await getDiscussion({ discussionId, actorAccountId: reader.id, authentication })).toEqual({
+                ok: false, error: 'discussion_not_found',
+            });
+        });
+
+        expect(await db.taskGrant.count({ where: { taskId: row.id } })).toBe(0);
+        expect(await db.userKVStore.findUnique({ where: { id: row.id } })).toMatchObject({ version: 2, value: null });
+        const index = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: owner.id, key: indexKey } } });
+        expect(Buffer.from(index.value!)).toEqual(Buffer.from(payload.index.value, 'base64'));
+        const readerChanges = await db.accountChange.findMany({ where: { accountId: reader.id } });
+        expect(readerChanges).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'kv', entityId: 'task:' + owner.id + ':' + taskId }),
+            expect.objectContaining({ kind: 'discussion', entityId: discussionId }),
+        ]));
+        expect(readerChanges.some(change => change.entityId === indexKey)).toBe(false);
+    });
+
+    it('fits a revision above the former Account KV row cap in a single request', async () => {
+        const { owner, partIds, payload, readRows } = await seedPlan(1);
+        const additions = Array.from({ length: 101 }, () => {
+            const taskId = crypto.randomUUID();
+            return { taskId, expectedVersion: -1, content: plain(todo(taskId, 'Added part')) };
+        });
+        const revised = { ...payload, writes: [...payload.writes, ...additions], index: {
+            ...payload.index, value: encode(plain({
+                undoneOrder: [...payload.writes.map(write => write.taskId), ...additions.map(write => write.taskId)], completedOrder: [],
+            })).toString('base64'),
+        } };
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id), payload: revised });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json().results).toHaveLength(revised.writes.length + revised.removals.length + 1);
+        });
+        const rows = await readRows();
+        expect(rows.filter(row => row.value !== null)).toHaveLength(revised.writes.length + 1);
+        expect(rows.find(row => row.key === taskKey(partIds[0]!))).toMatchObject({ version: 2, value: null });
+    });
+
+    it('removes every recipient envelope of a promoted E2EE Task', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const reader = await createEnrolledE2eeFixtureAccount();
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+        const cipher = createAccountKvCipher({
+            mode: 'e2ee', material: owner.cliEncryption, dataKeyCipher: key => ({
+                seal: async value => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+                open: value => openSessionDataKeyBundleV0(decodeBase64(value), key),
+            }),
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+        });
+        const taskId = crypto.randomUUID();
+        const taskDataKey = randomBytes(32);
+        const content = { t: 'encrypted' as const, k: 'task' as const,
+            c: encodeBase64(await sealSessionDataKeyBundleV0(todo(taskId, 'Shared encrypted part'), taskDataKey)) };
+        const { id: rowId } = await db.userKVStore.create({
+            data: { accountId: owner.id, key: taskKey(taskId), value: encode(content), version: 3 },
+        });
+        await db.taskGrant.create({ data: {
+            taskId: rowId, principalKind: 'account', accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const recipients = await Promise.all([owner.id, reader.id].map(async recipientAccountId => {
+            const sealed = await sealEnrolledRecipientKey(recipientAccountId, taskDataKey, 'task');
+            return { taskId: rowId, recipientAccountId, encryptedDataKey: decodeBase64(sealed.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint };
+        }));
+        await db.taskKeyEnvelope.createMany({ data: recipients });
+        await db.userKVStore.create({ data: { accountId: owner.id, key: indexKey, version: 3,
+            value: decodeBase64(await cipher.seal({ undoneOrder: [taskId], completedOrder: [] })) } });
+
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const url = '/v1/tasks/' + owner.id + '/' + taskId;
+            const before = await app.inject({ method: 'GET', url, headers: headersFor(reader.id) });
+            expect(before.statusCode, before.body).toBe(200);
+            expect(before.json()).toMatchObject({ content, encryptedDataKey: encodeBase64(recipients[1]!.encryptedDataKey) });
+
+            const revised = await app.inject({
+                method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id), payload: {
+                    writes: [], removals: [{ taskId, expectedVersion: 3 }],
+                    index: { expectedVersion: 3, value: await cipher.seal({ undoneOrder: [], completedOrder: [] }) },
+                },
+            });
+
+            expect(revised.statusCode, revised.body).toBe(200);
+            expect((await app.inject({ method: 'GET', url, headers: headersFor(reader.id) })).statusCode).toBe(404);
+        });
+        expect(await db.taskKeyEnvelope.count({ where: { taskId: rowId } })).toBe(0);
+    });
+
+    it('rolls back earlier writes and removals when storage fails during the middle removal', async () => {
+        const { owner, partIds, payload, readRows } = await seedPlan(3);
+        const middle = await db.userKVStore.findUniqueOrThrow({
+            where: { accountId_key: { accountId: owner.id, key: taskKey(partIds[1]) } },
+        });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        for (const row of await readRows()) {
+            if (!partIds.some(id => row.key === taskKey(id))) continue;
+            await db.taskGrant.create({ data: {
+                taskId: row.id, principalKind: 'account', accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+        }
+        // The trigger is installed only in the disposable SQLite harness, at the real storage boundary.
+        expect(middle.id).toMatch(/^[a-zA-Z0-9_-]+$/);
+        await db.$executeRawUnsafe(`
+            CREATE TRIGGER fail_plan_middle_removal BEFORE DELETE ON TaskGrant
+            WHEN OLD.taskId = '${middle.id}'
+            BEGIN SELECT RAISE(ABORT, 'forced plan removal failure'); END
+        `);
+        try {
+            const before = await readRows();
+            const grants = await db.taskGrant.findMany({ where: { accountId: reader.id }, orderBy: { taskId: 'asc' } });
+            await withAuthenticatedTestApp(taskRoutes, async app => {
+                const revised = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id), payload });
+                expect(revised.statusCode).toBe(500);
+            });
+            expect(await readRows()).toEqual(before);
+            expect(await db.taskGrant.findMany({ where: { accountId: reader.id }, orderBy: { taskId: 'asc' } })).toEqual(grants);
+            expect(await db.accountChange.count({ where: { accountId: { in: [owner.id, reader.id] } } })).toBe(0);
+        } finally {
+            await db.$executeRawUnsafe('DROP TRIGGER fail_plan_middle_removal');
+        }
+    });
+});

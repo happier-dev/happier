@@ -13,6 +13,7 @@ import { HOMES_ADD_SETTINGS } from '@/components/settings/server/serverSettings'
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
+import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { canSetUpPersonalHomeOverSsh } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { t } from '@/text';
@@ -42,12 +43,12 @@ export function useServerHomePlaces(): readonly ServerHomePlace[] {
 /**
  * "Set up a Home on a server" (desktop app): run a Home on this computer or on a server over SSH, with
  * the Personal Home bootstrap or the SSH host runner. Local setup opens the full bootstrap on Home;
- * SSH setup continues in "Connect to a Home directly" when the remote Home answers.
+ * SSH setup hands on the Home it made, saved on this device, to be signed in to.
  */
 export function ServerHomePane(props: Readonly<{
     testID: string;
-    /** An SSH Home answers: its address, and what its own set-up can still do on that machine (phone reach). */
-    onHomeReady: (address: string, completion: RemoteSshCompletion) => void;
+    /** The Home made over SSH, and what its own set-up can still do on that machine (phone reach). */
+    onHomeReady: (home: ServerProfile, completion: RemoteSshCompletion) => void;
     /** First start: a Home made here returns to the wizard, which asks next how a phone should reach it. */
     firstRun?: boolean;
     /** A host that moves on by its own primary once an SSH set-up is done. */
@@ -136,7 +137,7 @@ export function ServerHomePane(props: Readonly<{
                         onWizardSkipChange={props.onSetupSkipChange}
                         onRequestAdvance={props.onSetupAdvance}
                         onCompleted={(payload) => {
-                            if (payload.relayRuntimeUrl) onHomeReady(payload.relayRuntimeUrl, payload);
+                            if (payload.home) onHomeReady(payload.home, payload);
                         }}
                     />
                 ) : null}

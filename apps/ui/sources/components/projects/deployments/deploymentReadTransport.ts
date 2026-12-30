@@ -1,4 +1,13 @@
-import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import type { ProjectSourceIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
+import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
+import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
+import { hasDeploymentArtifactContentV1, readDeploymentArtifactContentV1, type DeploymentArtifactReadFailureV1, type OpenedDeploymentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { AutomationDatabaseSubjectV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -29,7 +38,7 @@ import { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArt
 import type {
     DeploymentReadTransportV1, DeploymentReadScopeV1, DeploymentReadOptionsV1, DeploymentReadResultV1, DeploymentWorkbenchTargetReadV1,
     DeploymentDataServiceReadItemV1, DeploymentSelectedDatabaseV1,
-    DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1,
+    DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1, DeploymentVersionDraftView,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -43,8 +52,8 @@ import { HappyError } from '@/utils/errors/errors';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
 import { projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
-    deploymentDataTargetOperands, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
-import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    deploymentDataTargetOperands, hasDeploymentRuntimeTargetPlacementV1, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1, selectPublicTelemetryCollectorDomainV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -55,6 +64,11 @@ import { deploymentReadIssue } from './deploymentPresentation';
 import { hasDeploymentManagedDataLink } from './deploymentRestore';
 import { readPlatformResourceName } from './platformTargetLink';
 import { createDeploymentTargetCatalogV1, listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
+import {
+    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+    DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1, type DeploymentVersionReadableItemV1,
+} from '@happier-dev/protocol';
+import { projectDeploymentVersionReadRow } from './versions/deploymentVersionReadRow';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
 const SHARED_ENVIRONMENT_FALLBACK_TITLE = 'Shared environment';
@@ -76,6 +90,33 @@ function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>
     return failure('deployment_read_failed', true);
 }
 
+async function readDeploymentEnvironmentAccess(lifetime: ServerAccountScopeLifetime,
+    input: { environmentIds: readonly string[]; includeTelemetryRoute?: true; includeDeployNames?: true }, signal: AbortSignal) {
+    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
+    const result = await requestHomeDomain({ scope: lifetime.scope, path: '/v1/deployments/environments/access',
+        input: { serverId, ...input },
+        schema: DeploymentEnvironmentAccessResultV1Schema, effect: 'read', signal,
+        errorSchema: { safeParse: error => {
+            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
+            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
+        } },
+    });
+    if (!result.ok) {
+        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
+        return { ok: false as const, failure: { code: homeDomainFailureCode(result.failure), retryable,
+            failureCause, requestId, effectAttempted } };
+    }
+    if (!result.value.ok) return failure(result.value.error);
+    return { ok: true as const, value: { serverId, items: result.value.items } };
+}
+
+export async function readDeploymentEnvironmentDeployNames(lifetime: ServerAccountScopeLifetime,
+    environmentIds: readonly string[], signal: AbortSignal) {
+    const access = await readDeploymentEnvironmentAccess(lifetime, { environmentIds, includeDeployNames: true }, signal);
+    return access.ok ? new Map(access.value.items.map(item => [item.environmentId, item.askNames ?? []])) : undefined;
+}
+
 export async function readDeploymentEnvironmentTelemetryRoute({ lifetime, environmentId, projectSourceId, signal }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     environmentId: string;
@@ -86,27 +127,13 @@ export async function readDeploymentEnvironmentTelemetryRoute({ lifetime, enviro
     projectSourceId: string;
     collectorMachineId: string;
 }> | null>> {
-    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
-    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
-    const result = await requestHomeDomain({ scope: lifetime.scope, path: '/v1/deployments/environments/access',
-        input: { serverId, environmentIds: [environmentId], includeTelemetryRoute: true },
-        schema: DeploymentEnvironmentAccessResultV1Schema, effect: 'read', signal,
-        errorSchema: { safeParse: error => {
-            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
-            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
-        } },
-    });
-    if (!result.ok) {
-        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
-        return { ok: false, failure: { code: homeDomainFailureCode(result.failure), retryable,
-            failureCause, requestId, effectAttempted } };
-    }
-    if (!result.value.ok) return failure(result.value.error);
+    const result = await readDeploymentEnvironmentAccess(lifetime, { environmentIds: [environmentId], includeTelemetryRoute: true }, signal);
+    if (!result.ok) return result;
     const item = result.value.items.find(item => item.environmentId === environmentId);
     const route = item?.telemetryRoute;
     if (!route) return { ok: true, value: null };
     if (projectSourceId !== undefined && route.projectSourceId !== projectSourceId) return failure('invalid_response');
-    return { ok: true, value: { serverId, ...route } };
+    return { ok: true, value: { serverId: result.value.serverId, ...route } };
 }
 
 function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectionV1['items'][number]['environment'],
@@ -285,6 +312,8 @@ type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironmen
     listReceiptHeadersBatch: (scope: DeploymentReadScopeV1,
         query: Omit<ReadDeploymentReceiptsBatchParams, 'account' | 'signal'>,
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<readonly DeploymentReceiptReadBatchItemV1[]>>;
+    readReceiptHeader: (scope: DeploymentReadScopeV1, environmentId: string, deploymentId: string,
+        options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentReceiptHeaderV1>>;
     openReceiptHeaders: (scope: DeploymentReadScopeV1,
         receipts: readonly DeploymentReceiptHeaderV1[],
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<ReturnType<typeof projectDeploymentReceiptHistoryPageV1>>>;
@@ -324,9 +353,62 @@ export async function readDeploymentDatabaseTargets(
 
 type SharedDeploymentAccountHolder = Readonly<{
     acquire(signal: AbortSignal): Promise<LazyActionAccountContext>;
+    collectorPinWrites: Set<string>;
 }>;
 
 const sharedDeploymentAccountHolders = new WeakMap<ServerAccountScopeLifetime, SharedDeploymentAccountHolder>();
+
+function reconcileCollectorPin(
+    account: LazyActionAccountContext,
+    environmentId: string,
+    link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'],
+    opened: NonNullable<OpenedArtifactContent>,
+    machineId: string,
+    savedCollector: InstallationKeyPinV1 | undefined,
+    writes: Set<string>,
+): void {
+    const { serverIdentityId: homeId, accountId } = account;
+    const artifactId = link.contentArtifactId;
+    if (!homeId || !artifactId || writes.has(environmentId)) return;
+    const local = readCurrentActionMachine(account, machineId);
+    const custodian = local?.access?.custodian.accountId;
+    if (!local?.installationId || !custodian) return;
+    const ownMachine = custodian === accountId;
+    const sharedCollector = ownMachine ? undefined : savedCollector;
+    const fingerprint = ownMachine
+        ? local.installationPublicKey && computeMachineInstallationKeyFingerprintV1(local.installationPublicKey)
+        : sharedCollector?.machineId === machineId ? sharedCollector.installationKeyFingerprint : undefined;
+    if (!fingerprint) return;
+    const existing = readDeploymentRuntimeLinkCollectorPinV1(link, opened, environmentId);
+    if (existing?.machineId === machineId && existing.installationId === local.installationId
+        && existing.installationKeyFingerprint === fingerprint) return;
+
+    writes.add(environmentId);
+    // Use the live inventory to suppress redundant work. The write still needs
+    // fresh Artifact custody and the current collector's installation.
+    void (async () => {
+        try {
+            const contentRoot = readActiveContentRoot(account);
+            if (!contentRoot) return;
+            const read = await account.readArtifactPublicLinkResource(artifactId, undefined, { prepareRecipientKeys: false });
+            if (!read?.revision || read.access !== 'owner' || read.encryptionMode !== 'e2ee' || read.dataKey === null) return;
+            const { machine } = await readActionMachineAtHome(account, machineId);
+            if (!machine || machine.access?.custodian.accountId !== custodian) return;
+            const header = prepareRuntimeLinkCollectorPinHeaderV1({
+                homeId, accountId, contentRoot, machineId, environmentId, link, machine,
+                ...(sharedCollector ? { sharedCollector } : {}),
+                artifact: { ...read, revision: read.revision, body: typeof read.body === 'string' ? read.body : null },
+            });
+            if (!header) return;
+            account.assertCurrent();
+            await account.updateArtifactDocument({ artifactId, expectedRevision: read.revision, header });
+        } catch {
+            // Pin repair is best effort. A later Environment open may try again.
+        } finally {
+            writes.delete(environmentId);
+        }
+    })();
+}
 
 function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     if (signal.aborted) {
@@ -406,9 +488,43 @@ function getSharedDeploymentAccountHolder(lifetime: ServerAccountScopeLifetime):
         return raceWithAbortSignal(pending, signal);
     };
 
-    const holder: SharedDeploymentAccountHolder = { acquire };
+    const holder: SharedDeploymentAccountHolder = { acquire, collectorPinWrites: new Set() };
     if (!retired) sharedDeploymentAccountHolders.set(lifetime, holder);
     return holder;
+}
+
+/** Prepare the exact private reference accepted by the version Save Action. */
+export async function prepareDeploymentVersionContent(lifetime: ServerAccountScopeLifetime, source: Pick<ProjectSourceIdentityV1, 'id' | 'owner'>,
+    environmentId: string, draft: DeploymentVersionDraftV1, requireReference = false) {
+    const account = await getSharedDeploymentAccountHolder(lifetime).acquire(new AbortController().signal);
+    if (!requireReference && source.owner.kind === 'account' && source.owner.accountId === account.accountId && await account.resolveAccountMode() === 'plain') {
+        return { draft };
+    }
+    const { artifactId, revision } = await account.createArtifactDocument({
+        header: nameArtifactProjectSourceV1({ environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: draft.title ?? '' },
+            source.id, source.owner, lifetime.scope.accountId),
+        body: JSON.stringify(draft),
+    });
+    if (!await account.readArtifactContent(artifactId, { versionEnvironmentId: environmentId, fresh: true })) {
+        throw new Error('deployment_content_unavailable');
+    }
+    return { content: { artifactId, ...revision } };
+}
+
+type DeploymentVersionContentReference = NonNullable<DeploymentVersionReadableItemV1['content']>;
+
+function readVersionDraftContent(ref: DeploymentVersionContentReference, document: OpenedDeploymentArtifactV1 | null) {
+    return readDeploymentArtifactContentV1({
+        contentArtifactId: ref.artifactId, contentHeaderVersion: ref.headerVersion, contentBodyVersion: ref.bodyVersion,
+    }, document, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+}
+
+export async function openDeploymentVersionContent(lifetime: ServerAccountScopeLifetime,
+    ref: DeploymentVersionContentReference, signal: AbortSignal) {
+    const account = await getSharedDeploymentAccountHolder(lifetime).acquire(signal);
+    const [document] = await readAccountArtifactContents(account, [ref.artifactId], { signal, fresh: true });
+    if (document?.status === 'rejected') throw document.reason;
+    return readVersionDraftContent(ref, document?.value ?? null);
 }
 
 /** The shared controller consumes the existing Action and mode-aware Account Artifact owners. */
@@ -559,7 +675,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }) } };
     }
     const readReceiptHeaders = async (environmentId: string,
-        query: Parameters<DeploymentReadTransportV1['listHistory']>[2] & Readonly<{ limit?: number }>,
+        query: Omit<Parameters<DeploymentReadTransportV1['listHistory']>[2], 'headersOnly'>,
         options: DeploymentReadOptionsV1) => {
         try {
             const page = decodeDeploymentReceiptHistoryPageV1(await execute(DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
@@ -570,18 +686,24 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return failureFromError(error);
         }
     };
+    const readReceiptMetadata = async (environmentId: string, deploymentId: string, options: DeploymentReadOptionsV1) => {
+        const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+            { ...home, environmentId, deploymentId }, { signal: options.signal }));
+        if (!parsed.success) return failure('invalid_response');
+        const receipt = parsed.data;
+        if (!receipt.ok) return failure(receipt.error);
+        if (receipt.deployment.environmentId !== environmentId || receipt.deployment.id !== deploymentId) return failure('invalid_response');
+        return { ok: true as const, value: receipt };
+    };
     const readReceipt = (
         scope: DeploymentReadScopeV1,
         environmentId: string,
         deploymentId: string,
         options: DeploymentReadOptionsV1,
     ) => scoped<DeploymentObservedReceiptV1>(scope, options, async account => {
-        const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
-            { ...home, environmentId, deploymentId }, { signal: options.signal }));
-        if (!parsed.success) return failure('invalid_response');
-        const receipt = parsed.data;
-        if (!receipt.ok) return failure(receipt.error);
-        if (receipt.deployment.environmentId !== environmentId || receipt.deployment.id !== deploymentId) return failure('invalid_response');
+        const metadata = await readReceiptMetadata(environmentId, deploymentId, options);
+        if (!metadata.ok) return metadata;
+        const receipt = metadata.value;
         if (!hasDeploymentReceiptContentV1(receipt.deployment)) {
             return { ok: true, value: { deployment: { ...receipt.deployment, contentArtifactId: null }, content: null,
                 ...(receipt.cancellable === undefined ? {} : { cancellable: receipt.cancellable }) } };
@@ -614,11 +736,23 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 document: { artifactId, header, body, revision } };
         }
         const openedReceipt = { deployment: receipt.deployment, content: content.content };
+        const { operation, state, promotedFromDeploymentId } = receipt.deployment;
+        let promotionSourceEnvironmentId: string | undefined;
+        if (operation === 'promote' && state === 'failed' && !content.content.platform && promotedFromDeploymentId) {
+            // The source receipt gives us its Environment even after it has left the Environment list.
+            const source = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
+                { ...home, deploymentId: promotedFromDeploymentId }, { signal: options.signal }).catch(() => undefined));
+            if (source.success && source.data.ok && source.data.deployment.id === promotedFromDeploymentId
+                && source.data.deployment.environmentId !== environmentId) {
+                promotionSourceEnvironmentId = source.data.deployment.environmentId;
+            }
+        }
         const presentation = readDeploymentReceiptArtifactHeaderV1(receipt.deployment, artifact ?? null);
         const cancellationConsequence = projectDeploymentCancellationConsequenceV1(openedReceipt);
         const cancellable = projectDeploymentReceiptCancellableV1(openedReceipt, receipt.cancellable);
         const cancellation = projectNativeDeploymentCancellationV1(openedReceipt);
         return { ok: true, value: { ...openedReceipt,
+            ...(promotionSourceEnvironmentId === undefined ? {} : { promotionSourceEnvironmentId }),
             ...(presentation.ok ? { collectionReceipt: projectCollectionReceipt(receipt.deployment, presentation, content.content) } : {}),
             ...(cancellable === undefined ? {} : { cancellable }),
             ...(cancellationConsequence ? { cancellationConsequence } : {}),
@@ -685,6 +819,62 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     };
 
     const transport = {
+        listVersionRows: (scope, options) => scoped(scope, options, async account => {
+            const input = { ...home, projectSourceId: scope.projectSourceId };
+            const actionOptions = { signal: options.signal };
+            const askable = { ...input, includeAskable: true };
+            // Strict older Homes may support Ask state without counted details.
+            const retryOlderHome = (error: unknown) => {
+                if (failureFromError(error).failure.code !== 'deployment_invalid') throw error;
+            };
+            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...askable, includeCountedDetails: true }, actionOptions)
+                .catch((error: unknown) => {
+                    retryOlderHome(error);
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, askable, actionOptions);
+                })
+                .catch((error: unknown) => {
+                    retryOlderHome(error);
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input, actionOptions);
+                });
+            const parsed = DeploymentVersionListResultV1Schema.safeParse(response);
+            if (!parsed.success) return failure('invalid_response');
+            const rows = parsed.data.items.filter(row => row.mayChange);
+            const closed = parsed.data.items.filter(row => !row.mayChange);
+            const closedEnvironmentIds = closed.map(row => row.environmentId);
+            const askableEntries = closed.flatMap(row => row.askable ? [[row.environmentId, row.askable] as const] : []);
+            const askableVersionsByEnvironment = askableEntries.length ? Object.fromEntries(askableEntries) : undefined;
+            const ids = [...new Set(rows.flatMap(row => row.content ? [row.content.artifactId] : []))];
+            const documents = ids.length ? await readAccountArtifactContents(account, ids,
+                { signal: options.signal, fresh: true }) : [];
+            const byId = new Map(ids.map((id, index) => [id, documents[index]]));
+            const items = [];
+            const drafts: DeploymentVersionDraftView[] = [];
+            let partial = false;
+            for (const row of rows) {
+                let draft = null;
+                let privateContentFailure: DeploymentArtifactReadFailureV1 | undefined;
+                if (row.content) {
+                    const document = byId.get(row.content.artifactId);
+                    const opened = readVersionDraftContent(row.content, document?.status === 'fulfilled' ? document.value : null);
+                    if (opened.ok) draft = opened.content;
+                    else {
+                        partial = true;
+                        privateContentFailure = opened;
+                    }
+                }
+                if (row.serving) {
+                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft, privateContentFailure));
+                } else if (draft) {
+                    const { key, environmentId, environmentName, production, revision, changedAtMs } = row;
+                    drafts.push({ key, environmentId, environmentName, production, revision, changedAtMs, ...draft,
+                        ...(draft.pageEditor ? { pageAddress: draft.pageEditor.pageAddress } : {}),
+                    });
+                } else {
+                    partial = true;
+                }
+            }
+            return { ok: true, value: { items, drafts, closedEnvironmentIds, askableVersionsByEnvironment, coverage: partial ? 'partial' : 'complete' } };
+        }),
         listDomainPage: (scope, query, options) => scoped(scope, options, async account => {
             const parsed = DeploymentDomainPageResultV1Schema.safeParse(await execute('deployments.domains.page',
                 { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal }));
@@ -1221,10 +1411,13 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         if (!currentReceiptContent.ok) coverage = 'partial';
                     } else coverage = 'partial';
                 } else if (current) currentDeployment = current.receipt;
-                const runtimeTargetLink = runtimeByEnvironment.get(environment.id) ?? null;
+                const selectedLink = runtimeByEnvironment.get(environment.id);
+                const runtimePlacementKnown = page.runtimeTargetLinks !== undefined
+                    && (selectedLink !== undefined || environment.runtimeTargetLinkId === undefined);
+                const runtimeTargetLink = selectedLink && hasDeploymentRuntimeTargetPlacementV1(selectedLink) ? selectedLink : null;
                 const managedDataTargetLink = managedDataEnvironments.get(environment.id);
                 let liveAddress: string | null | undefined;
-                if (addressMetadata && (runtimeTargetLink || environment.runtimeTargetLinkId === undefined)) {
+                if (addressMetadata && runtimePlacementKnown) {
                     if (!runtimeTargetLink?.activeDeploymentId) liveAddress = null;
                     else {
                         const active = servingById.get(runtimeTargetLink.activeDeploymentId);
@@ -1281,6 +1474,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         ...(includeDatabaseMoveCandidates
                             ? { databaseMoveCandidate: databaseMoveCandidate ?? false,
                                 ...(managedDataTargetLink ? { managedDataTargetLink } : {}) } : {}),
+                        metricsEnabled: resolveDeploymentTelemetryCapabilitiesV1(opened.content.telemetry).metrics,
                         previewTemplateConfigured: opened.content.previewTemplate !== undefined,
                         ...(opened.content.definition.kind === 'repository' && opened.content.definition.railpack
                             ? { railpack: true as const } : {}),
@@ -1288,7 +1482,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     liveVersionTitle: currentDeployment && runtimeTargetLink?.activeDeploymentId === currentDeployment.id
                         ? currentDeployment.title ?? null : null,
                     ...(liveAddress === undefined ? {} : { liveAddress }),
-                    ...(page.runtimeTargetLinks === undefined ? {} : { runtimeTargetLink }),
+                    ...(runtimePlacementKnown ? { runtimeTargetLink } : {}),
                     currentDeployment });
             }
             if (databaseMoveChecks.length > 0) {
@@ -1329,9 +1523,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const targetLinks: DeploymentEnvironmentDetailV1['targetLinks'] = detail.targetLinks.map(targetLink => ({ targetLink }));
             const runtime = selectDeploymentRuntimeTargetLinkV1({ environment: detail.environment, targetLinks });
             const platformLink = runtime?.source.kind === 'plugin' && runtime.contentArtifactId !== null ? runtime : undefined;
-            // Send consumes its selected platform's authored method. Open that
-            // link in the Environment batch, leaving retained link bodies closed.
-            const [artifact, linkArtifact] = await readArtifactsByRow([detail.environment.contentArtifactId, platformLink?.contentArtifactId ?? null],
+            const machineId = detail.environment.telemetryMachineId;
+            const pinLink = machineId && runtime?.contentArtifactId
+                && detail.environment.owner.kind === 'account' && detail.environment.owner.accountId === account.accountId
+                && readAccountE2eeCustody(account.credentials) === 'active'
+                && inlineArtifacts?.some(row => row.id === runtime.contentArtifactId)
+                ? runtime : undefined;
+            // Send consumes its selected platform's method. Collector repair uses
+            // the inline runtime Link in this same batch, without a fallback read.
+            const [artifact, linkArtifact] = await readArtifactsByRow([detail.environment.contentArtifactId,
+                (platformLink ?? pinLink)?.contentArtifactId ?? null],
                 ids => openOrReadAccountArtifactContents(account, ids, inlineArtifacts, { signal: options.signal,
                     ...(detail.pendingDeploy ? { includeAssociatedContentOpener: true } : {}) }));
             if (!artifact || artifact.status === 'rejected') return failure('deployment_content_unavailable');
@@ -1359,17 +1560,23 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 const row = targetLinks.find(row => row.targetLink.id === platformLink.id);
                 if (row) row.content = opened.content;
             }
+            if (pinLink && machineId && linkArtifact?.status === 'fulfilled' && linkArtifact.value) {
+                reconcileCollectorPin(account, environmentId, pinLink, linkArtifact.value, machineId,
+                    environment.content.telemetryCollector, getSharedDeploymentAccountHolder(lifetime).collectorPinWrites);
+            }
             return { ok: true, value: { environment: detail.environment, content: environment.content, targetLinks,
+                ...(detail.hostedBrokerEntry ? { hostedBrokerEntry: detail.hostedBrokerEntry } : {}),
                 ...(pendingDeployment === undefined ? {} : { pendingDeployment }),
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }),
                 ...(detail.secretScope === undefined ? {} : { secretScope: detail.secretScope }),
                 ...(detail.runtimeReinstall === undefined ? {} : { runtimeReinstall: detail.runtimeReinstall }),
                 ...(detail.controller ? { controller: detail.controller } : {}) } };
         }),
-        listHistory: (scope, environmentId, query, options) => scoped(scope, options, async account => {
+        listHistory: (scope, environmentId, { headersOnly, ...query }, options) => scoped(scope, options, async account => {
             const result = await readReceiptHeaders(environmentId, query, options);
             if (!result.ok) return result;
             const page = result.value;
+            if (headersOnly) return { ok: true, value: { ok: true, items: page.items, nextCursor: page.nextCursor } };
             // Visible attempts need their revision and recorded failure, which legacy headers do not carry.
             // Open this one page in a batch through the mode-aware Account owner, never one request per row.
             const contents = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),
@@ -1406,6 +1613,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 if (!batch.ok) return failure(batch.error);
                 return { ok: true, value: batch.results };
             }),
+        readReceiptHeader: (scope, environmentId, deploymentId, options) => scopedMetadata(scope, options, async () => {
+            const metadata = await readReceiptMetadata(environmentId, deploymentId, options);
+            return metadata.ok ? { ok: true, value: metadata.value.deployment } : metadata;
+        }),
         openReceiptHeaders: (scope, receipts, options) => receipts.length === 0
             ? Promise.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } })
             : scoped(scope, options, async account => {

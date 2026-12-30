@@ -3,6 +3,7 @@ import { readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import type { Prisma } from "@prisma/client";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
+import { isPrismaUniqueConstraintError } from "@/storage/prisma";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getOrCreateServerIdentityId, initializeServerIdentityCache, readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
@@ -489,6 +490,9 @@ export async function upsertAccountDirectoryLink(params: Readonly<{
         issuerSigningKeyId: body.issuerSigningKeyId,
         issuerSigningPublicKeyBase64Url: body.issuerSigningPublicKeyBase64Url,
     });
+    if (body.issuerSubjectId !== params.accountId && body.issuerServerIdentityId === await getOrCreateServerIdentityId()) {
+        throw new AccountDirectoryError("invalid_request", "Local issuer subject must match the Account");
+    }
     await inTx((tx) => upsertAccountDirectoryLinkInTx(tx, {
         accountId: params.accountId,
         issuerServerIdentityId: params.issuerServerIdentityId,
@@ -496,7 +500,13 @@ export async function upsertAccountDirectoryLink(params: Readonly<{
         issuerSigningKeyId: body.issuerSigningKeyId,
         issuerSigningPublicKey: storedPublicKey,
         relink: body.relink,
-    }));
+    })).catch((error: unknown) => {
+        if (isPrismaUniqueConstraintError(error)) {
+            // A conflict makes the App offer to link again, which cannot work for somebody else's identity.
+            throw new AccountDirectoryError("invalid_request", "Issuer identity is already linked");
+        }
+        throw error;
+    });
 }
 
 export async function readAccountDirectoryLinkSubject(
@@ -581,11 +591,11 @@ function isSameServiceSignInSelfForDeployment(env: NodeJS.ProcessEnv): boolean {
 }
 
 export async function prepareSameServiceHomeEntry(params: Readonly<{
-    env?: NodeJS.ProcessEnv;
+    env: NodeJS.ProcessEnv;
     /** Narrow canonical-owner seam for owner tests; production resolves the live Home descriptor. */
     resolveHomeConnectionDescriptor?: HomeConnectionDescriptorResolver;
 }>): Promise<SameServiceHomeEntryPreparation> {
-    const env = params.env ?? process.env;
+    const { env } = params;
     // Signing metadata is read first: the effective sign-in-service decision
     // also withholds `self` when the Account Service cannot sign, and that
     // shared cause keeps its own diagnostic reason here.
@@ -725,7 +735,9 @@ function createCurrentHomeConnectionDescriptorResolver(
     env: NodeJS.ProcessEnv,
 ): HomeConnectionDescriptorResolver {
     return async (tx, prepared) => {
-        if (tx) return prepared ? readPreparedHomeCredentialDestination({ env, prepared }) : undefined;
+        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
+        if (!continuityStore) return undefined;
+        if (tx) return prepared ? readPreparedHomeCredentialDestination({ env, prepared, continuityStore, tx }) : undefined;
         // The canonical descriptor publication binds to the server identity
         // primed once at startup. Establish it through the canonical owner so
         // the dual-role classification cannot collapse the recoverable
@@ -735,8 +747,6 @@ function createCurrentHomeConnectionDescriptorResolver(
         // storage-less environment still fails soft to null and stays
         // classified not-dual-role.
         await initializeServerIdentityCache(env);
-        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-        if (!continuityStore) return undefined;
         return await readRequiredAuthenticatedHomeConnectionDescriptor({
             env,
             continuityStore,

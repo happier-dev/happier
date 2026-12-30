@@ -4,6 +4,7 @@ import type { WidgetAreaLayout } from '@/components/widgets/area/useWidgetAreaLa
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { t } from '@/text';
 
+import { projectDashboardDisplayName } from '../navigation/projectPageDisplay';
 import {
   mergeProjectOverviewWidgetHeads,
   projectOverviewWidgetAreas,
@@ -71,10 +72,11 @@ export function projectOverviewAreaDashboard(
   return {
     addLabel: t('projects.widgets.add'),
     addTitle: t('projects.widgets.addTo', {
-      dashboard:
+      dashboard: projectDashboardDisplayName(
         layout.state.status === 'ready' && layout.state.documentState === 'present'
-          ? (layout.state.dashboard?.name ?? t('projects.pages.overview'))
-          : t('projects.pages.overview'),
+          ? { surface: layout.state.surface, name: layout.state.dashboard?.name }
+          : undefined,
+      ),
       area: t(
         area === 'main'
           ? 'projects.widgets.mainArea'

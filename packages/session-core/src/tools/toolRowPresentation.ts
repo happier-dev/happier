@@ -1,3 +1,5 @@
+import { SessionTurnReasonMaxLengthV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+
 import type { ToolCall } from '../messages/index.js';
 import { defaultToolTitleCatalog } from './toolTitleCatalog.js';
 import { inferToolNameForRendering } from './toolNameInference.js';
@@ -20,4 +22,15 @@ export function resolveToolRowPresentation(tool: ToolCall, declinedApproval: Dec
             knownTitle: definition?.({ tool, metadata: null }),
             unknownTitle: defaultToolTitleTranslation('tools.common.unknownToolTitle') });
     return { title, statusKind: resolveToolStatusIndicatorKind(tool, declinedApproval) };
+}
+
+/**
+ * The first line of a failure reason, using the persisted Session Turn reason limit. A line that only
+ * announces the next one ("Invalid arguments:") takes it along; with nothing after it, the colon goes.
+ */
+export function firstToolFailureLine(text: string): string {
+    const [, first = '', next = ''] = /^\s*(\S[^\r\n]*)(?:\s*[\r\n]\s*(\S[^\r\n]*))?/u.exec(text) ?? [];
+    const line = (/[:\uff1a]\s*$/u.test(first) ? `${first} ${next.replace(/^[-*\u2022]\s+/u, '')}` : first).replace(/\s*[:\uff1a]\s*$/u, '').trimEnd();
+    if (line.length <= SessionTurnReasonMaxLengthV1) return line;
+    return line.slice(0, SessionTurnReasonMaxLengthV1).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
 }

@@ -91,3 +91,38 @@ export function compareDatabaseEvidenceWindowsV1(previous: DatabaseMeasuredWindo
         ? { ...comparable, changePercent: null, changePercentUnavailableReason: 'zero_baseline' }
         : { ...comparable, changePercent: change / previous.value * 100 };
 }
+
+export const rateComparisonAlpha = 0.05;
+
+// Rational approximation of the standard normal lower-tail quantile (Abramowitz & Stegun 26.2.23).
+export function normalUpperQuantile(tail: number): number {
+    const t = Math.sqrt(-2 * Math.log(tail));
+    return t - (2.515517 + t * (0.802853 + t * 0.010328))
+        / (1 + t * (1.432788 + t * (0.189269 + t * 0.001308)));
+}
+
+export function planRateComparison(input: {
+    baselineRate: number; challengerRate: number; shares: readonly number[]; eligiblePerWeek: number; participation: number;
+}) {
+    const { baselineRate: p, challengerRate: q, shares, eligiblePerWeek, participation } = input;
+    const baselineShare = shares[0]!;
+    const critical = normalUpperQuantile(rateComparisonAlpha / (shares.length - 1));
+    const power = normalUpperQuantile(0.20);
+    const requiredTotal = Math.ceil(Math.max(...shares.slice(1).map(share => {
+        const pooled = (p * baselineShare + q * share) / (baselineShare + share);
+        const nullDeviation = Math.sqrt(pooled * (1 - pooled) * (1 / baselineShare + 1 / share));
+        const alternateDeviation = Math.sqrt(p * (1 - p) / baselineShare + q * (1 - q) / share);
+        return ((critical * nullDeviation + power * alternateDeviation) / Math.abs(p - q)) ** 2;
+    })));
+    return { needed: shares.map(share => Math.ceil(share * requiredTotal)), enrollmentWeeks: requiredTotal / (eligiblePerWeek * participation) };
+}
+
+/** Conservative one-sided Newcombe margin when the observed rates are equal.
+ * Each Wilson bound is at most z/(2√n) from the observed rate, since p(1-p) ≤ 1/4.
+ */
+export function rateComparisonHarmMargin(needed: readonly number[]): number {
+    const [original, ...challengers] = needed;
+    const smallestChallenger = Math.min(...challengers);
+    const critical = normalUpperQuantile(rateComparisonAlpha / challengers.length);
+    return (critical / 2) * Math.sqrt(1 / original! + 1 / smallestChallenger);
+}

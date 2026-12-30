@@ -2,6 +2,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../../../../packages/plugins/design/src/actions/designActionIds';
+import { designActions } from '../../../../packages/plugins/design/src/actions/designActions';
+import { PLUGIN_MANIFEST as designManifest } from '../../../../packages/plugins/design/src/manifest';
 
 import { reloadConfiguration } from '@/configuration';
 import * as daemonControl from '@/daemon/controlClient';
@@ -10,6 +14,9 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { openSessionMcpBoundary } from './commands/sessionMcpBoundary.testkit';
+import { dispatchCli } from './dispatch';
 import { handlePluginCommandCliCommand } from './pluginCommandContributions';
 
 const envScope = createEnvKeyScope([
@@ -24,7 +31,7 @@ afterEach(async () => {
   if (home) await removeTempDir(home);
 });
 
-it('dispatches a newly admitted Action CLI alias through the real installed registry', async () => {
+it('dispatches an admitted Action alias through the simple CLI handler', async () => {
   home = await createTempDir('happier-action-cli-alias-');
   envScope.patch({
     HAPPIER_HOME_DIR: home,
@@ -99,7 +106,8 @@ it('dispatches a newly admitted Action CLI alias through the real installed regi
     ok: true, kind: 'plugin_command',
     data: { commandId: 'acme.alias-dispatch/add', actionId: 'acme.alias-dispatch/add', result: { stored: 'hello' } },
   });
-  expect(execute).toHaveBeenCalledExactlyOnceWith({
+  expect(execute.mock.calls).toHaveLength(1);
+  expect(execute.mock.calls[0]?.[0]).toEqual({
     actionId: 'acme.alias-dispatch/add', input: { value: 'hello' }, surface: 'cli',
   });
   expect(await invokeAlias(['memo', 'add', '--input', '{}', '--json'])).toMatchObject({
@@ -107,3 +115,102 @@ it('dispatches a newly admitted Action CLI alias through the real installed regi
   });
   expect(execute).toHaveBeenCalledTimes(1);
 });
+
+it.runIf(supportsSessionMcpLocalTransport())(
+  'cancels a Design update before saving through the Session',
+  async () => {
+    home = await createTempDir('happier-design-cli-interrupt-');
+    envScope.patch({
+      HAPPIER_HOME_DIR: home,
+      HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+      HAPPIER_DAEMON_PROCESS_INVENTORY_FALLBACK: '0',
+    });
+    reloadConfiguration();
+
+    const update = designActions[DESIGN_ACTION_IDS.update];
+    const declaration = designManifest.contributes.actions?.find(action => action.id === DESIGN_ACTION_IDS.update);
+    if (!declaration?.cli) throw new Error('Design update CLI declaration missing');
+    const manifest = PluginManifestV2Schema.parse(createPluginManifestV2Fixture({
+      id: DESIGN_PLUGIN_ID, contributes: { actions: [declaration] },
+    }));
+    const pluginRoot = join(home, 'design-plugin');
+    await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+    await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(manifest));
+    await writeFile(join(pluginRoot, 'daemon.mjs'), 'export function activate() {}\n');
+    await seedCurrentLocalPathPluginFixture({
+      happyHomeDir: home, pluginRoot, pluginId: manifest.id, manifestVersion: manifest.version, devWatch: true,
+    });
+
+    const entered = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const input = {
+      ref: { kind: 'artifact', serverId: 'home', artifactId: 'work' },
+      expectedRevision: revision, projectKey: 'web',
+    };
+    const artifact = {
+      artifactId: 'work', header: { kind: 'design_work.v1', title: 'Untitled design' },
+      revision, access: 'owner', body: '',
+    };
+    const save = vi.fn(async () => ({ artifactId: 'work', revision }));
+    const hold = async (actionId: string, value: unknown, boundarySignal?: AbortSignal) => {
+      expect(actionId).toBe(designActionName(DESIGN_ACTION_IDS.update));
+      expect(value).toEqual(input);
+      const signal = boundarySignal ?? new AbortController().signal;
+      const onAbort = () => cancelled.resolve();
+      if (signal.aborted) onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      // Only the Home Action service is supplied by the fixture.
+      const context = {
+        signal, accountScope: { serverId: 'home', accountId: 'person' },
+        services: { actions: { async execute(action: string) {
+          if (action === 'artifact.update') return await save();
+          if (action !== 'artifact.get') throw new Error(`Unexpected Home Action: ${action}`);
+          entered.resolve();
+          await Promise.race([cancelled.promise, release.promise]);
+          signal.throwIfAborted();
+          return { artifact };
+        } } },
+      } as unknown as PluginAccountActionContext;
+      try {
+        return { ok: true as const, result: await update.run(input, context) };
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        return { ok: false as const, errorCode: 'cancelled' as const, error: 'Cancelled' };
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+    const execute = vi.spyOn(daemonControl, 'requestDaemonPluginActionExecution')
+      .mockRejectedValue(new Error('Design update escaped the Session'));
+    const boundary = await openSessionMcpBoundary(false, {
+      execute: async (id, value, context) => await hold(id, value, context?.signal),
+    });
+    const previousExitCode = process.exitCode;
+    const output = captureStdoutJsonOutput<unknown>();
+    const args = [...declaration.cli.path, '--input', JSON.stringify(input), '--json'];
+    const invocation = dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+    void invocation.catch(() => undefined);
+    try {
+      await Promise.race([entered.promise, invocation.then(() => {
+        throw new Error('Design update finished before reaching the Session Action');
+      })]);
+      expect(boundary.calls).toContainEqual(expect.objectContaining({
+        name: 'action_execute', arguments: expect.objectContaining({ actionId: designActionName(DESIGN_ACTION_IDS.update) }),
+      }));
+      process.emit('SIGINT');
+      await cancelled.promise;
+      await invocation.catch(() => undefined);
+      expect(save).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await invocation.catch(() => undefined);
+      output.restore();
+      process.exitCode = previousExitCode;
+      await boundary.close();
+      vi.unstubAllEnvs();
+    }
+  },
+);

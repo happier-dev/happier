@@ -105,6 +105,8 @@ describe('Triage Action parity across person and headless surfaces', () => {
       label: 'triage-read-parity',
       args: ['actions', 'invoke', formatQualifiedPluginActionId(action), '--input-json', JSON.stringify({ v: 1 }), '--json'],
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+      // A refusal still fails below, with its typed reason instead of only the exit code.
+      acceptedExitCodes: [1],
     });
     expect(cli, JSON.stringify(cli)).toMatchObject({ ok: true, kind: 'actions_invoke' });
     expect(TriageReadActionsResultV1Schema.parse(cli.data)).toEqual(TriageReadActionsResultV1Schema.parse(ui.result));

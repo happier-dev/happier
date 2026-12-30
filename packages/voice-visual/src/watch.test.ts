@@ -43,6 +43,7 @@ it('keeps a held-region watch subscribed without a viewer and reports the first 
     const source = createComputerRegionWatchSource(binding, subscribe);
     if (!source) throw new Error('Expected a held Computer picture');
     watch.start(source);
+    expect(publish).not.toHaveBeenCalled();
     deliver(frame());
     expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }]);
     deliver(frame(0));

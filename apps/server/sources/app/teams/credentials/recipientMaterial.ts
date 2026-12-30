@@ -1,8 +1,19 @@
-import { decodeTeamCredentialRecipientMaterial, encodeTeamCredentialRecipientMaterial } from "./recipientMaterialStorage";
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import {
+    teamCredentialBrokerRecipientKeySelect,
+    brokerPermissionWithdrawalRowSelect, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
+    removeTeamCredentialRecipientRowsInTx, writeTeamCredentialBrokerPermissionsInTx,
+} from './privateBrokerRecipient';
+import {
+    decodeTeamCredentialRecipientMaterial,
+    encodeTeamCredentialRecipientMaterial,
+    readPlainTeamCredentialRecipientMaterialStorageRefusal,
+} from "./recipientMaterialStorage";
 import type { TeamCredentialActionOperationConsumerV1 } from '@happier-dev/protocol/teams/credentials/actionOperationV1';
 import { admitTeamCredentialDirectActionDeclarationInTx } from './actionDeclarationAdmission';
 import type { CurrentPluginDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
-import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVersionBasisV1, parseTeamCredentialDirectMaterialStoredV1, parseTeamCredentialSourceVersionV1, type TeamCredentialDirectMaterialUseV1, type TeamCredentialDirectMaterialStoredV1, type TeamCredentialDirectMaterialMineResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVersionBasisV1, parseTeamCredentialDirectMaterialStoredV1, parseTeamCredentialSourceVersionV1, type TeamCredentialDirectMaterialConsumerV1, type TeamCredentialDirectMaterialUseV1, type TeamCredentialDirectMaterialStoredV1, type TeamCredentialDirectMaterialMineResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { type TeamCredentialPreparationOutputV1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 
@@ -12,10 +23,12 @@ import { storageSql } from "@/storage/storageSql";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import { admitTeamCredentialWithdrawalInTx } from "./resourceWithdrawalAdmission";
+import { admitTeamCredentialAccountResourceMutationInTx } from "./resourcePublication";
 import { readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import {
     TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+    admitAccountCredentialResourceCustodianInTx,
     resolveTeamCredentialEntitlementInTx,
     resolveTeamCredentialEntitlementsForResourceInTx,
     resolveTeamCredentialEntitlementsInTx,
@@ -33,7 +46,7 @@ import {
     readTeamCredentialRecipientBindingsInTx,
     type TeamDirectRecipientBindings,
 } from "./recipientMaterialCurrentness";
-import { recordTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
+import { recordTeamCredentialDirectDeliveryActivityInTx, teamCredentialResourceActivityScope } from "./resourceActivity";
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 import { admitTeamCredentialOperationBindingInTx, type ExecutionRunCredentialContext } from "./sessionBinding";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -43,12 +56,12 @@ type RecipientMode = "plain" | "e2ee";
 export type TeamCredentialRecipientMaterialReadResult =
     | Readonly<{ ok: true; resourceId: string; sourceMemberKey: string; sourceVersion: string; recipientMode: RecipientMode;
         recipientContentPublicKeyFingerprint: string | null; stored: TeamCredentialDirectMaterialStoredV1 }>
-    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_mode_mismatch" | "resource_corrupt" }>;
+    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_mode_mismatch" | "resource_corrupt" | "broker_operation_unavailable" | "unsupported_direct_source" }>;
 
 export type TeamCredentialRecipientMaterialUpsertResult =
     /** `changed` is false when the same logical tuple was already stored. */
     | Readonly<{ ok: true; resourceId: string; recipientAccountId: string; sourceMemberKey: string; sourceVersion: string; changed: boolean }>
-    | Readonly<{ ok: false; reason: "resource_not_found" | "source_owner_required" | "access_removed" | "disabled" | "invalid_material" | "resource_corrupt" | "resource_changed" | "source_changed" | "recipient_binding_changed" | "material_changed" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" }>;
+    | Readonly<{ ok: false; reason: "resource_not_found" | "source_owner_required" | "access_removed" | "disabled" | "invalid_material" | "resource_corrupt" | "resource_changed" | "source_changed" | "recipient_binding_changed" | "material_changed" | "team_authentication_required" | "team_authentication_policy_unavailable" | "team_seat_required" | "broker_operation_unavailable" }>;
 
 /**
  * Whether a stored tuple is the current one for its recipient: bound to the
@@ -73,11 +86,17 @@ function isStoredTeamCredentialRecipientTupleCurrent(
 async function qualifyCurrentTeamCredentialSourceCustodianInTx(
     tx: Tx,
     input: Readonly<{
-        teamId: string;
+        teamId: string | null;
+        custodianAccountId: string;
         actorAccountId: string;
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ) {
+    if (input.teamId === null) {
+        return await admitAccountCredentialResourceCustodianInTx(tx, input)
+            ? { ok: true as const }
+            : { ok: false as const, reason: "source_owner_required" as const };
+    }
     const actor = await resolveTeamActorContextInTx(tx, {
         teamId: input.teamId,
         actorAccountId: input.actorAccountId,
@@ -97,7 +116,7 @@ async function qualifyCurrentTeamCredentialSourceCustodianInTx(
 
 type TeamCredentialCensusInput = Readonly<{
     actorAccountId: string;
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     authentication?: TeamOperationAuthenticationContext;
 }>;
@@ -107,7 +126,8 @@ type TeamCredentialCensusInput = Readonly<{
  * outside the resource's Team cannot tell it from a missing resource; a Team
  * member learns that the custodian is required.
  */
-async function nonCustodianRefusalInTx(tx: Tx, input: Readonly<{ teamId: string; actorAccountId: string }>) {
+async function nonCustodianRefusalInTx(tx: Tx, input: Readonly<{ teamId: string | null; actorAccountId: string }>) {
+    if (input.teamId === null) return "resource_not_found" as const;
     const membership = await tx.teamMembership.findUnique({
         where: { teamId_accountId: { teamId: input.teamId, accountId: input.actorAccountId } },
         select: { id: true },
@@ -126,7 +146,7 @@ async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCe
     });
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, reason: "resource_not_found" as const };
     if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: await nonCustodianRefusalInTx(tx, input) };
-    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, input);
+    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, { ...input, custodianAccountId: resource.custodianAccountId });
     if (!qualification.ok) return qualification;
     if (!resource.enabled) return { ok: false as const, reason: "disabled" as const };
     const source = parseResourceSource(resource.sourceBindingJson);
@@ -139,7 +159,74 @@ async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCe
     if (resolution.status !== "current") return { ok: false as const, reason: "source_changed" as const };
     const sourceVersions = new Map(projectTeamCredentialDirectSourceCurrentnesses(source, resolution)
         .map(member => [computeTeamCredentialSourceMemberKeyV1(member.sourceMember), member.sourceVersion] as const));
-    return { ok: true as const, resource, published, sourceVersions };
+    return { ok: true as const, resource, published, sourceVersions, brokerSource: projectTeamCredentialBrokerAccountSource(resolution) };
+}
+
+async function readCredentialRecipientCandidatesInTx(
+    tx: Tx,
+    resource: Readonly<{ id: string; teamId: string | null }>,
+    cursor: string | null,
+) {
+    const account = { select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+        pqRecoveryRotationProofV1: true } } as const;
+    if (resource.teamId === null) {
+        const grants = await tx.teamCredentialAccountGrant.findMany({
+            where: { resourceId: resource.id, ...(cursor ? { accountId: { gt: cursor } } : {}) },
+            orderBy: { accountId: "asc" },
+            take: 101,
+            select: { accountId: true, account },
+        });
+        return grants.map(grant => ({ ...grant, id: grant.accountId }));
+    }
+    return await tx.teamMembership.findMany({
+        where: { teamId: resource.teamId },
+        orderBy: { id: "asc" },
+        take: 101,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        select: { id: true, accountId: true, account },
+    });
+}
+
+export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: TeamCredentialCensusInput & { cursor: string | null }) {
+    const basis = await readTeamCredentialCensusBasisInTx(tx, input);
+    if (!basis.ok) return basis;
+    const { resource, brokerSource } = basis;
+    if (!resource.teamId || !brokerSource) return { ok: false as const, reason: 'source_changed' as const };
+    const census = await readCredentialRecipientCandidatesInTx(tx, resource, input.cursor);
+    const page = census.slice(0, 100);
+    const nextCursor = census.length > page.length ? page.at(-1)?.id ?? null : null;
+    const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, { resource, accountIds: page.map(row => row.accountId) });
+    const accountIds = page.filter(row => row.accountId !== input.actorAccountId).flatMap(({ accountId }) => {
+        const entitlement = entitlements.get(accountId);
+        return entitlement?.ok && entitlement.mayBroker ? [accountId] : [];
+    });
+    const accounts = await tx.account.findMany({
+        where: { id: { in: [resource.custodianAccountId, ...accountIds] } },
+        select: { id: true, ...teamCredentialBrokerRecipientKeySelect },
+    });
+    const custodian = accounts.find(account => account.id === resource.custodianAccountId);
+    if (!custodian || (custodian.encryptionMode !== 'plain' && !readTeamCredentialBrokerRecipientKey(custodian))) {
+        return { ok: false as const, reason: 'broker_signer_unavailable' as const };
+    }
+    const rows = await tx.teamCredentialRecipientMaterial.findMany({
+        where: { resourceId: resource.id, sourceMemberKey: brokerSource.sourceMemberKey, recipientAccountId: { in: accountIds } },
+    });
+    const rowsByAccountId = new Map(rows.map(row => [row.recipientAccountId, row]));
+    const recipients = accounts.flatMap(account => {
+        if (account.id === resource.custodianAccountId) return [];
+        const key = readTeamCredentialBrokerRecipientKey(account);
+        const row = rowsByAccountId.get(account.id);
+        return key ? [{
+            accountId: account.id, ...key,
+            previous: row ? readStoredTeamCredentialBrokerPermission(row) : null,
+            storedSourceVersion: row?.sourceVersion ?? null,
+        }] : [];
+    });
+    const { sourceMemberKey, sourceVersion } = brokerSource;
+    const ending = input.cursor === null ? (await tx.teamCredentialRecipientMaterial.findMany({
+        where: { resourceId: resource.id }, select: brokerPermissionWithdrawalRowSelect,
+    })).filter(row => readStoredTeamCredentialBrokerPermission(row)?.ending) : [];
+    return { ok: true as const, ending, value: { resourceRevision: resource.revision, sourceMemberKey, sourceVersion, recipients, nextCursor } };
 }
 
 async function readTeamCredentialCensusPageInTx(
@@ -148,19 +235,8 @@ async function readTeamCredentialCensusPageInTx(
     cursor: string | null,
 ) {
     const { resource, published, sourceVersions } = basis;
-    const membershipRows = await tx.teamMembership.findMany({
-        where: { teamId: resource.teamId },
-        orderBy: { id: "asc" },
-        take: 101,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        select: {
-            id: true,
-            accountId: true,
-            account: { select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-                pqRecoveryRotationProofV1: true } },
-        },
-    });
-    const page = membershipRows.slice(0, 100);
+    const candidateRows = await readCredentialRecipientCandidatesInTx(tx, resource, cursor);
+    const page = candidateRows.slice(0, 100);
     const memberKeys = Array.from(sourceVersions.keys());
     const pageAccountIds = page.map(row => row.accountId);
     const rows: Array<{
@@ -222,7 +298,7 @@ async function readTeamCredentialCensusPageInTx(
         resourceRevision: resource.revision,
         sourceOwner: true as const,
         recipients,
-        nextCursor: membershipRows.length > 100 ? page.at(-1)?.id ?? null : null,
+        nextCursor: candidateRows.length > 100 ? page.at(-1)?.id ?? null : null,
     };
 }
 
@@ -261,9 +337,8 @@ export async function readTeamCredentialPreparationInTx(
 }
 
 /**
- * Drop the prepared direct material of every recipient this resource no longer
- * delivers to, and keep every row whose recipient still holds an effective
- * direct grant.
+ * Retain each recipient's material while an effective grant still authorizes
+ * its delivery mode. Group lifecycle changes can restrict pruning to Broker permissions.
  *
  * Who may receive direct material is decided by one owner —
  * `resolveTeamCredentialEntitlementInTx`, the same owner the readiness census
@@ -279,28 +354,21 @@ export async function readTeamCredentialPreparationInTx(
  */
 export async function retainEntitledTeamCredentialRecipientMaterialInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string }>,
+    input: Readonly<{ resourceId: string; actorAccountId?: string; brokerPermissionsOnly?: true }>,
 ): Promise<void> {
-    const rows = await tx.teamCredentialRecipientMaterial.findMany({
-        where: { resourceId: input.resourceId },
-        select: { recipientAccountId: true },
-        distinct: ["recipientAccountId"],
+    const materials = await tx.teamCredentialRecipientMaterial.findMany({
+        where: { resourceId: input.resourceId }, select: brokerPermissionWithdrawalRowSelect,
     });
+    const rows = input.brokerPermissionsOnly ? materials.filter(readStoredTeamCredentialBrokerPermission) : materials;
     if (rows.length === 0) return;
     const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
-        resourceId: input.resourceId, accountIds: rows.map(row => row.recipientAccountId),
+        resourceId: input.resourceId, accountIds: [...new Set(rows.map(row => row.recipientAccountId))],
     });
-    const unentitled: string[] = [];
-    for (const row of rows) {
-        const entitlement = entitlements.get(row.recipientAccountId)!;
-        if (!entitlement.ok || !entitlement.mayReceiveDirect) unentitled.push(row.recipientAccountId);
-    }
-    if (unentitled.length === 0) return;
-    for (const chunk of portableQueryChunks({ values: unentitled, bindingsPerValue: 1, fixedBindings: 2 })) {
-        await tx.teamCredentialRecipientMaterial.deleteMany({
-            where: { resourceId: input.resourceId, recipientAccountId: { in: [...chunk] } },
-        });
-    }
+    const ended = rows.filter(row => {
+        const entitlement = entitlements.get(row.recipientAccountId);
+        return !entitlement?.ok || (readStoredTeamCredentialBrokerPermission(row) ? !entitlement.mayBroker : !entitlement.mayReceiveDirect);
+    });
+    await removeTeamCredentialRecipientRowsInTx(tx, ended, { kind: 'end', actorAccountId: input.actorAccountId });
 }
 
 
@@ -313,7 +381,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        teamId: string;
+        teamId: string | null;
         resourceId: string;
         sourceMemberKey: string;
         cursor: string | null;
@@ -329,7 +397,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
     });
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, reason: "resource_not_found" as const };
     if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: await nonCustodianRefusalInTx(tx, input) };
-    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, input);
+    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, { ...input, custodianAccountId: resource.custodianAccountId });
     if (!qualification.ok) return qualification;
     if (!resource.enabled) return { ok: false as const, reason: "disabled" as const };
     const source = parseResourceSource(resource.sourceBindingJson);
@@ -361,21 +429,8 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         recipient,
     });
 
-    const membershipRows = await tx.teamMembership.findMany({
-        where: { teamId: resource.teamId },
-        orderBy: { id: "asc" },
-        take: 101,
-        ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
-        select: {
-            id: true,
-            accountId: true,
-            account: {
-                select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-                    pqRecoveryRotationProofV1: true },
-            },
-        },
-    });
-    const page = membershipRows.slice(0, 100);
+    const candidateRows = await readCredentialRecipientCandidatesInTx(tx, resource, input.cursor ?? null);
+    const page = candidateRows.slice(0, 100);
     const materials = await tx.teamCredentialRecipientMaterial.findMany({
         where: {
             resourceId: resource.id,
@@ -428,7 +483,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         sourceCredentialIncarnation: sourceCurrentness.sourceCredentialIncarnation,
         publishedSourceVersion: publishedSourceVersions[input.sourceMemberKey] ?? null,
         recipients,
-        nextCursor: membershipRows.length > 100 ? page.at(-1)?.id ?? null : null,
+        nextCursor: candidateRows.length > 100 ? page.at(-1)?.id ?? null : null,
     };
 }
 
@@ -437,7 +492,7 @@ export async function withdrawTeamCredentialRecipientMaterialInTx(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        teamId: string;
+        teamId: string | null;
         resourceId: string;
         sourceMemberKey: string;
         expectedResourceRevision: number;
@@ -448,12 +503,12 @@ export async function withdrawTeamCredentialRecipientMaterialInTx(
     const resource = await admitTeamCredentialWithdrawalInTx(tx, input);
     if (!resource || resource.teamId !== input.teamId) return { ok: false as const, reason: 'resource_not_found' as const };
     if (resource.custodianAccountId !== input.actorAccountId) return { ok: false as const, reason: await nonCustodianRefusalInTx(tx, input) };
-    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, input);
+    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, { ...input, custodianAccountId: resource.custodianAccountId });
     if (!qualification.ok) return qualification;
     if (resource.revision !== input.expectedResourceRevision) return { ok: false as const, reason: 'resource_changed' as const };
     const published = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
     if (!published) return { ok: false as const, reason: 'resource_corrupt' as const };
-    if (published[input.sourceMemberKey] === undefined) return { ok: true as const, changed: false };
+    if (published[input.sourceMemberKey] === undefined) return { ok: true as const, changed: false as const };
     if (published[input.sourceMemberKey] !== input.expectedPublishedSourceVersion) {
         return { ok: false as const, reason: 'source_changed' as const };
     }
@@ -463,10 +518,15 @@ export async function withdrawTeamCredentialRecipientMaterialInTx(
         data: { directSourceVersionsJson: JSON.stringify(published) },
     });
     if (updated.count !== 1) return { ok: false as const, reason: 'source_changed' as const };
-    await tx.teamCredentialRecipientMaterial.deleteMany({
-        where: { resourceId: resource.id, sourceMemberKey: input.sourceMemberKey },
+    const rows = await tx.teamCredentialRecipientMaterial.findMany({
+        where: { resourceId: resource.id, sourceMemberKey: input.sourceMemberKey }, select: brokerPermissionWithdrawalRowSelect,
     });
-    return { ok: true as const, changed: true };
+    await removeTeamCredentialRecipientRowsInTx(tx, rows, { kind: 'preserve' });
+    const accountRecipientIds = resource.teamId === null
+        ? (await tx.teamCredentialAccountGrant.findMany({ where: { resourceId: resource.id }, select: { accountId: true } }))
+            .map(grant => grant.accountId)
+        : [];
+    return { ok: true as const, changed: true as const, accountRecipientIds };
 }
 
 /** Assemble stored material from the caller's admitted source and recipient binding. */
@@ -503,8 +563,11 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
     }
     const binding = input.bindings.read.find(candidate => matchesTeamCredentialRecipientBinding(row, candidate));
     if (!binding) return { ok: false, reason: "recipient_mode_mismatch" };
-    const stored = decodeTeamCredentialRecipientMaterial({ ...input, recipientMode: binding.mode }, row.storedMaterial);
-    if (!stored || stored.t !== binding.format) return { ok: false, reason: "resource_corrupt" };
+    const decoded = decodeTeamCredentialRecipientMaterial({ ...input, recipientMode: binding.mode }, row.storedMaterial);
+    if (!decoded.ok) return decoded;
+    const { stored } = decoded;
+    if (stored.t === "broker_permission") return { ok: false, reason: "unsupported_direct_source" };
+    if (stored.t !== binding.format) return { ok: false, reason: "resource_corrupt" };
     return {
         ok: true,
         resourceId: row.resourceId,
@@ -528,19 +591,21 @@ export type CurrentTeamCredentialRecipientMaterialResult =
         stored: TeamCredentialDirectMaterialStoredV1;
         recipientContentPublicKeyFingerprint: string | null;
     }>
-    | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" | "team_seat_required" }>
+    | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" | "team_seat_required" | "unsupported_direct_source" }>
     | Readonly<{ ok: false; outcome: "operation_error"; error: "team_authentication_required" | "team_authentication_policy_unavailable"
-        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" }>;
+        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" | "broker_operation_unavailable"
+        | typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired }>;
 
 export async function readCurrentTeamCredentialRecipientMaterialInTx(
     tx: Tx,
     input: TeamCredentialDirectMaterialUseV1 & Readonly<{
-        teamId: string;
+        teamId: string | null;
         recipientAccountId: string;
         consumer: Readonly<
             | { kind: "session"; sessionId: string }
             | (ExecutionRunCredentialContext & { kind: "execution_run"; parentSessionId: string | null })
             | { kind: "platform_operation"; operationId: string }
+            | Extract<TeamCredentialDirectMaterialConsumerV1, { kind: "provider_model_catalog" }>
             | TeamCredentialActionOperationConsumerV1
         >;
         /** The verified executing installation; its owning Account's declaration admits the Action. */
@@ -548,6 +613,8 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             admittedReviewedChildActionId?: string;
             /** From `readTeamCredentialActionDeclaration`, read before this transaction's Account lock. */
             preparedDeclaration: CurrentPluginDeclarationV1 | null }>;
+        expectedResourceRevision?: number;
+        admittedDirectModelChange?: Parameters<typeof admitTeamCredentialOperationBindingInTx>[1]['admittedDirectModelChange'];
         sessionAuthentication: SessionAccessAuthentication;
         authentication: TeamOperationAuthenticationContext;
     }>,
@@ -555,8 +622,9 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId }, select: { custodianAccountId: true },
     });
-    const admissionSessionId = input.consumer.kind === "session" ? input.consumer.sessionId
-        : input.consumer.kind === "execution_run" ? input.consumer.parentSessionId : null;
+    const consumer = input.consumer;
+    const sessionId = consumer.kind === "session" || consumer.kind === "provider_model_catalog" ? consumer.sessionId : undefined;
+    const admissionSessionId = sessionId ?? (consumer.kind === "execution_run" ? consumer.parentSessionId : null);
     const declarationAccountId = input.consumer.kind === "action_operation" ? input.actionAdmission?.declarationAccountId : undefined;
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionId ? [admissionSessionId] : [],
         [input.recipientAccountId, ...(resourceIdentity ? [resourceIdentity.custodianAccountId] : []),
@@ -570,45 +638,41 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     if (resource.custodianAccountId !== resourceIdentity?.custodianAccountId) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
-    const actor = await resolveTeamActorContextInTx(tx, {
-        teamId: resource.teamId,
-        actorAccountId: input.recipientAccountId,
-    });
-    // Only a current Team member can be entitled; nobody else learns resource state.
-    if (!actor?.teamCapabilities.viewTeam) {
-        return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };
+    if (resource.teamId !== null) {
+        const actor = await resolveTeamActorContextInTx(tx, {
+            teamId: resource.teamId,
+            actorAccountId: input.recipientAccountId,
+        });
+        if (!actor?.teamCapabilities.viewTeam) {
+            return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };
+        }
+        // Keep the Team sign-in refusal visible before Session-derived policy.
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+        if (!qualification.ok) return { ok: false as const, outcome: "operation_error" as const, error: qualification.error };
+        if (!resource.enabled) return { ok: false as const, outcome: "unavailable" as const, reason: "disabled" as const };
     }
-    // Qualify the Team operation before evaluating Session-derived access. A
-    // restricted Team credential that is otherwise Session-visible must return
-    // the canonical authentication result, rather than collapsing missing
-    // credential evidence into a generic access-removal projection.
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-    if (!qualification.ok) return { ok: false as const, outcome: "operation_error" as const, error: qualification.error };
-    if (!resource.enabled) return { ok: false as const, outcome: "unavailable" as const, reason: "disabled" as const };
     // A Session reads through its accepted witness. A Run uses its attested
     // selection with the Session context supplied by the currentness resolver.
     // This request's credential qualified for this Team above, in this
     // transaction, so the binding admission does not qualify it again.
     const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
-        qualifiedAtAdmission: true,
-        consumer: input.consumer.kind === "session"
-            ? input.consumer
-            : input.consumer.kind !== "execution_run"
-                ? { kind: input.consumer.kind, resourceId: input.resourceId }
-                : { ...input.consumer, resourceId: input.resourceId },
+        ...(resource.teamId === null ? {} : { qualifiedAtAdmission: true as const }),
+        consumer: sessionId ? { kind: "session", sessionId, resourceId: input.resourceId }
+            : { ...consumer, resourceId: input.resourceId },
         accountId: input.recipientAccountId,
+        expectedResourceRevision: input.expectedResourceRevision,
+        admittedDirectModelChange: input.admittedDirectModelChange,
         slot: input.slot,
         deliveryMode: "direct",
         authentication: input.sessionAuthentication,
+        deferSourceAuthenticationFailure: true,
     });
     if (!admitted.ok) {
         if (admitted.reason === "team_context_required" || admitted.reason === "team_visibility_required") {
             return { ok: false, outcome: "operation_error", error: admitted.reason };
         }
-        return { ok: false, outcome: "unavailable", reason: "access_removed" };
-    }
-    if (admitted.binding.resourceId !== input.resourceId) {
-        return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };
+        return { ok: false, outcome: "unavailable",
+            reason: admitted.reason === "team_seat_required" || admitted.reason === "disabled" ? admitted.reason : "access_removed" };
     }
     if (input.consumer.kind === 'action_operation') {
         if (!input.actionAdmission) return { ok: false, outcome: 'unavailable', reason: 'access_removed' };
@@ -646,11 +710,17 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     if (!sourceCurrentness || sources.length !== 1) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
     }
+    if (input.consumer.kind === "provider_model_catalog" && sourceCurrentness.sourceMember.kind !== "provider_credential_slot") {
+        return { ok: false, outcome: "unavailable", reason: "access_removed" };
+    }
     const sourceMemberKey = sourceCurrentness.key;
     const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;
     if (sourceCurrentness.sourceVersion !== null
         && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion))) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
+    }
+    if (sourceCurrentness.authenticationFailure) {
+        return { ok: false, outcome: "operation_error", error: sourceCurrentness.authenticationFailure };
     }
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },
@@ -668,6 +738,9 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         bindings,
     });
     if (!material.ok) {
+        if (material.reason === "broker_operation_unavailable") {
+            return { ok: false, outcome: "operation_error", error: material.reason };
+        }
         // Stored recipient binding mismatches share this boundary's vocabulary.
         return {
             ok: false as const,
@@ -678,7 +751,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     const displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
     if (!displayName) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
     await recordTeamCredentialDirectDeliveryActivityInTx(tx, {
-        teamId: resource.teamId,
+        ...teamCredentialResourceActivityScope(resource),
         resourceId: input.resourceId,
         recipientAccountId: input.recipientAccountId,
         subjectDisplayName: displayName,
@@ -709,7 +782,7 @@ export type TeamCredentialRecipientMaterialBatchItemInput = Readonly<{
 }>;
 
 export type TeamCredentialRecipientMaterialBatchUpsertResult =
-    | Readonly<{ ok: true; results: readonly TeamCredentialRecipientMaterialUpsertResult[]; changedAnyTuple: boolean }>
+    | Readonly<{ ok: true; results: readonly TeamCredentialRecipientMaterialUpsertResult[]; changedAnyTuple: boolean; accountRecipientIds?: readonly string[] }>
     | Readonly<{ ok: false; error: "resource_not_found" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
 /**
@@ -722,29 +795,41 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        teamId: string;
+        teamId: string | null;
         resourceId: string;
         items: readonly TeamCredentialRecipientMaterialBatchItemInput[];
+        homeId?: string;
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamCredentialRecipientMaterialBatchUpsertResult> {
     const identity = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
-        select: { teamId: true },
+        select: { teamId: true, custodianAccountId: true },
     });
-    if (!identity || identity.teamId !== input.teamId) {
+    if (!identity || identity.teamId !== input.teamId
+        || (identity.teamId === null && identity.custodianAccountId !== input.actorAccountId)) {
         return { ok: false, error: "resource_not_found" };
     }
-    const distinctRecipientIds = [...new Set(input.items.map(item => item.recipientAccountId))];
-    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
-        teamId: identity.teamId,
-        accountIds: [input.actorAccountId, ...distinctRecipientIds],
-    });
     if (input.items.length === 0) {
         return { ok: true, results: [], changedAnyTuple: false };
     }
-    await acquireTeamMutationLockInTx(tx, identity.teamId);
-    await recheckAdmission();
+    const distinctRecipientIds = [...new Set(input.items.map(item => item.recipientAccountId))];
+    const accountGrantAudience = identity.teamId === null
+        ? await tx.teamCredentialAccountGrant.findMany({ where: { resourceId: input.resourceId }, select: { accountId: true } })
+        : [];
+    if (identity.teamId === null) {
+        await admitTeamCredentialAccountResourceMutationInTx(tx, {
+            custodianAccountId: input.actorAccountId,
+            accountIds: [...distinctRecipientIds, ...accountGrantAudience.map(grant => grant.accountId)],
+        });
+    } else {
+        const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: identity.teamId,
+            accountIds: [input.actorAccountId, ...distinctRecipientIds],
+        });
+        await acquireTeamMutationLockInTx(tx, identity.teamId);
+        await recheckAdmission();
+    }
 
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
@@ -755,8 +840,14 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         },
     });
     if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.teamId !== identity.teamId) {
+    if (resource.teamId !== identity.teamId || resource.custodianAccountId !== identity.custodianAccountId) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+    }
+    if (resource.teamId === null) {
+        const admittedAccountIds = new Set(accountGrantAudience.map(grant => grant.accountId));
+        if (resource.accountGrants.some(grant => !admittedAccountIds.has(grant.accountId))) {
+            throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+        }
     }
     if (resource.custodianAccountId !== input.actorAccountId) {
         return {
@@ -767,6 +858,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
     }
     const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, {
         teamId: resource.teamId,
+        custodianAccountId: resource.custodianAccountId,
         actorAccountId: input.actorAccountId,
         authentication: input.authentication,
     });
@@ -798,6 +890,22 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             resource,
             accountIds: matchingRevisionRecipientIds,
         });
+    if (input.items.some(item => item.stored !== null && typeof item.stored === 'object'
+        && 't' in item.stored && item.stored.t === 'broker_permission')) {
+        const source = parseResourceSource(resource.sourceBindingJson);
+        const resolution = source ? await resolveTeamCredentialResourceSourceInTx(tx, {
+            custodianAccountId: resource.custodianAccountId, source,
+        }) : null;
+        const brokerSource = resolution && projectTeamCredentialBrokerAccountSource(resolution);
+        if (source?.kind !== 'connected_account' || !resource.teamId || !brokerSource || !input.homeId) return {
+            ok: true, changedAnyTuple: false, results: input.items.map(() => ({ ok: false, reason: 'source_changed' })),
+        };
+        const results = await writeTeamCredentialBrokerPermissionsInTx(tx, {
+            homeId: input.homeId, resource: { ...resource, teamId: resource.teamId },
+            source: brokerSource, ref: source.target.account, items: input.items, entitlements,
+        });
+        return { ok: true, results, changedAnyTuple: results.some(result => result.ok && result.changed) };
+    }
     const entitledRecipientIds = matchingRevisionRecipientIds.filter(accountId => {
         const entitlement = entitlements.get(accountId);
         return entitlement?.ok === true && entitlement.mayReceiveDirect;
@@ -912,6 +1020,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
 
     const results: TeamCredentialRecipientMaterialUpsertResult[] = [];
     let changedAnyTuple = false;
+    let changedPublishedVersion = false;
 
     const flushPendingUpdates = async () => {
         if (pendingUpdates.length === 0) return;
@@ -1021,6 +1130,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         }
     };
 
+    const plainStorageRefusal = readPlainTeamCredentialRecipientMaterialStorageRefusal();
     for (const item of input.items) {
         if (resource.revision !== item.expectedResourceRevision) {
             results.push({ ok: false, reason: "resource_changed" });
@@ -1107,6 +1217,10 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             results.push({ ok: false, reason: "source_changed" });
             continue;
         }
+        if (plainStorageRefusal && stored.t === "plain") {
+            results.push({ ok: false, reason: plainStorageRefusal });
+            continue;
+        }
         if (existing
             && !advancesPublication
             && existing.sourceVersion === item.sourceVersion
@@ -1142,6 +1256,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             }
             currentPublishedSourceVersions[item.sourceMemberKey] = item.sourceVersion;
             currentDirectSourceVersionsJson = nextPublishedSourceVersions;
+            changedPublishedVersion = true;
         }
         const storedMaterial = encodeTeamCredentialRecipientMaterial({
             resourceId: input.resourceId,
@@ -1234,7 +1349,17 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
     }
     await flushPendingCreates();
     await flushPendingUpdates();
-    return { ok: true, results, changedAnyTuple };
+    const accountRecipientIds = resource.teamId === null
+        ? changedPublishedVersion
+            ? resource.accountGrants.map(grant => grant.accountId)
+            : results.flatMap(result => result.ok && result.changed ? [result.recipientAccountId] : [])
+        : undefined;
+    return {
+        ok: true,
+        results,
+        changedAnyTuple: changedAnyTuple || (resource.teamId === null && changedPublishedVersion),
+        accountRecipientIds,
+    };
 }
 
 /**

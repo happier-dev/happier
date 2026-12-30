@@ -69,10 +69,10 @@ function Reply(props: Readonly<{
         const grant = roster?.grants.find(entry => entry.principal.kind === 'account' && entry.principal.accountId === participant.accountId);
         return props.resolveAccountLabel(participant.accountId) ?? grant?.display.name ?? grant?.display.username ?? t('session.collaboration.unnamed');
     }, [props.resolveAccountLabel, props.resolveSessionLabel, roster?.grants]);
-    const recipients = useDiscussionRecipientSelection({ draft, roster, label });
+    const recipients = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participants.ensureRoster, label });
     const viewerProfile = useShareViewerProfile(binding.scope);
     const postable = summary?.archivedAt === null && summary.capabilities.postMessages;
-    const { mutation, composerDisabled, sendDisabled, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,
+    const { mutation, composerDisabled, sendDisabled, isSending, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,
         mutations: snapshot.mutations, messages: snapshot.thread?.messages ?? [], draft, draftAddress,
         canPost: postable, threadStatus: snapshot.thread?.status, recipientSelection: recipients, keepComposerOnReconnect: true,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner') });
@@ -85,7 +85,8 @@ function Reply(props: Readonly<{
         if (binding.isCurrent() && isCurrent()) setMentionFailure(result.outcome);
         return null;
     }, [binding, discussionId, participants.inviteExecutable, repository]);
-    const value = React.useMemo(() => ({ text: draft.text, mentions: draft.mentions }), [draft.mentions, draft.text]);
+    const { text, mentions, attachments } = draft;
+    const value = React.useMemo(() => ({ text, mentions, attachments }), [text, mentions, attachments]);
     const contextItems = React.useMemo(() => {
         const items: ReturnType<typeof createDiscussionReplyBadge>[] = [];
         // The card itself is the comment being answered.
@@ -123,8 +124,8 @@ function Reply(props: Readonly<{
                 : { label: t('session.collaboration.discussion.retry'), onPress: () => { void repository.retry(mutation.localId); } }} /> : null}
         {guestNotice}
         <DiscussionComposer scope={binding.scope} accountLifetime={binding} address={address} discussionId={discussionId}
-            roster={roster} onRefreshParticipants={participants.refresh} availability="available"
-            disabled={composerDisabled} isSendDisabled={sendDisabled} value={value} onChange={draft.setComposer} externalComment={externalComment}
+            roster={roster} onRefreshParticipants={participants.refresh} ensureParticipantRoster={participants.ensureRoster} availability="available"
+            disabled={composerDisabled} isSendDisabled={sendDisabled} isSending={isSending} value={value} onChange={draft.setComposer} externalComment={externalComment}
             onSend={(content, attachments) => { void send(content, attachments); }} draftAddress={draftAddress}
             prepareParticipantMentions={prepareParticipantMentions} recipients={recipients} contextItems={contextItems} focusOnOpen
             placeholder={t('artifacts.browser.passage.replyPlaceholder')} panelPresentation="embedded" />

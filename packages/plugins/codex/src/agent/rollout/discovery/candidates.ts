@@ -484,28 +484,19 @@ export async function selectCodexRolloutCandidateEntries(params: Readonly<{
       onProgress: params.onProgress,
       preparation: params.preparation,
     });
-    if (filenameMatches.length > 0) {
-      const exactIdMatch = filenameMatches.some(({ remoteSessionId }) => remoteSessionId.toLowerCase() === searchTerm);
+    const exactIdMatch = filenameMatches.some(({ remoteSessionId }) => remoteSessionId.toLowerCase() === searchTerm);
+    if (exactIdMatch || params.searchMode === 'fast') {
       return {
         kind: 'direct',
         entries: filenameMatches.slice(offset, offset + requestedLimit),
         totalCount: filenameMatches.length,
         buildMode: exactIdMatch ? 'knownRolloutFiles' : 'sessionStore',
-        ...(params.searchMode === 'fast' && !exactIdMatch ? { searchIncomplete: true } : {}),
-      };
-    }
-    if (params.searchMode === 'fast') {
-      return {
-        kind: 'direct',
-        entries: [],
-        totalCount: 0,
-        buildMode: 'sessionStore',
-        searchIncomplete: true,
+        ...(!exactIdMatch ? { searchIncomplete: true } : {}),
       };
     }
     if (params.filenameOnly) {
-      // Full mode continues past filename misses in the caller's own bounded
-      // searched window; this selection must not enumerate the corpus here.
+      // Full mode searches metadata in the caller's bounded window even when
+      // a filename matched. Keep that scan in the caller.
       return {
         kind: 'direct',
         entries: [],

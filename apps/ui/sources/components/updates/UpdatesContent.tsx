@@ -170,7 +170,7 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
                         testID="updates.skipVersion"
                     />
                 ) : null}
-                {group.kind === 'app' ? (
+                {group.kind === 'app' && model.openWhatsNew ? (
                     <Item
                         title={t('updates.action.whatsNew')}
                         icon={<Icon name="sparkle" size={ICON_SIZE.xl} color={theme.colors.text.secondary} />}
@@ -240,7 +240,7 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
     const screenFocused = useOptionalScreenIsFocused() !== false;
     const compact = presentation === 'popover';
     // Only one filled button is the primary: when "Update all" shows, row buttons are secondary.
-    const secondaryActions = model.summary.actionableCount >= 2 && !model.batch;
+    const secondaryActions = model.summary.batchCount >= 2 && !model.batch;
     // The calm empty state only when every row proved it is current (the header's own decision).
     const pageGroups = React.useMemo(() => partitionUpdatesPageGroups(model.groups), [model.groups]);
     const storeHost = useStoreUpdateRowHost(model.storeRows);

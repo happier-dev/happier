@@ -1,11 +1,16 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/executeConfigurationActionV1';
 
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import type { ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedResult } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
+import { scheduleRevokedConnectedAccountHomeCleanup } from '../../startDaemon';
+import { createConnectedAccountDaemonRuntime, type ConnectedAccountDaemonPersistence } from '../ConnectedAccountDaemonRuntime';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { resolveConnectedServiceNativeHomeTarget } from '../materialize/resolveConnectedServiceNativeHomeTarget';
@@ -87,6 +92,7 @@ describe('pool-selected native Account cleanup', () => {
   it('keeps cleanup queued while a previously materialized plugin is disabled and resumes after enablement', async () => {
     const root = await createTempDir('happier-disabled-account-cleanup-');
     const enabledFixture = fixture;
+    const deleteCredential = vi.fn(async () => ({ success: true as const }));
     try {
       const descriptor = (await (await fixture.registry.acquireAgentCatalogEntry!('kimi'))!.getConnectedServiceStateSharingDescriptor!())!;
       const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId: 'kimi', contributions: fixture.registry.contributes })!;
@@ -109,7 +115,66 @@ describe('pool-selected native Account cleanup', () => {
           pluginEnablementById: { 'happier.agent.kimi': { machineEnabled: false, enabled: false } },
         }) } });
       try {
-        await expect(scheduler.scheduleDeletedAccountCleanup({ account })).rejects.toMatchObject({ code: 'agent_not_installed' });
+        const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+        const daemon = createConnectedAccountDaemonRuntime({
+          reloadController: {} as PluginReloadController,
+          persistence: { attempts: {}, configuration: {} } as ConnectedAccountDaemonPersistence,
+          configurationConsequences: { assertAvailable: vi.fn(), apply: vi.fn() },
+          revocation: {
+            token: 'fixture',
+            resolveV4Support: () => 'advertised',
+            resolveRemovalReviewSupport: () => 'absent',
+            establishedRuntimeOwner: {
+              readCredentialRevision: async () => credentialRevision,
+              invoke: async () => { throw new Error('Unexpected non-revocation invocation'); },
+              invokeWithReceipt: async <TOperation extends ConnectedAccountRuntimeEstablishedOperation>({ operation }: { operation: TOperation }) => {
+                if (operation.kind !== 'revoke') throw new Error('Expected the revocation operation');
+                // The operation guard selects the revoke arm of the owner's generic result.
+                return {
+                  result: { status: 'remoteUnsupported' } as ConnectedAccountRuntimeEstablishedResult<TOperation>,
+                  basis: {
+                    credentialRevision,
+                    credentialConfigurationRevision: null,
+                    runtimeConfigurationRevision: 'runtime-1',
+                    occurrenceId: 'generation-1',
+                    sourceCustody: { kind: 'host' },
+                    isCurrent: () => true,
+                    prepareCredentialReplacement: () => { throw new Error('Unexpected credential replacement'); },
+                  },
+                };
+              },
+            },
+            deleteCredential,
+            cleanupAccountHomes: revoked => scheduleRevokedConnectedAccountHomeCleanup(scheduler, revoked),
+          },
+        });
+        const cleanupConnectedMetadata = vi.fn(async () => {});
+        const deleteCreatedAccountSecrets = vi.fn(async () => 'complete' as const);
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+          assertCurrent() {},
+          async mutatePurposeBindings(mutate) { expect(mutate({ v: 1, bindings: [] })).toBeNull(); },
+          async request() { throw new Error('Unexpected Home request from Action'); },
+          async resolveAgent() { return null; },
+          async resetQuota() {},
+          async readAccountCredential() {
+            return {
+              ref: account, revisionSemantics: 'revisioned', credentialRevision,
+              authenticationModeId: 'oauth', configurationRevision: null,
+              content: { t: 'encrypted', c: 'opaque' }, metadata: { scopes: [] },
+              createdSavedSecretResourceIds: ['created-for-connection'],
+            };
+          },
+          async prepareConnectedMetadataCleanup() {},
+          cleanupConnectedMetadata,
+          deleteCreatedAccountSecrets,
+          controlCommand: async (_machineId, command) => daemon.control(command),
+        };
+        await expect(executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.revoke', {
+          account, machineId: 'machine', cleanupGroupReferences: true,
+        })).resolves.toMatchObject({ status: 'revoked', account, metadataCleanup: { status: 'complete' } });
+        expect(deleteCredential).toHaveBeenCalledOnce();
+        expect(cleanupConnectedMetadata).toHaveBeenCalledOnce();
+        expect(deleteCreatedAccountSecrets).toHaveBeenCalledExactlyOnceWith({ account, resourceIds: ['created-for-connection'] });
         await expect(scheduler.cleanupPendingDeletedGroupHomes()).rejects.toMatchObject({ code: 'agent_not_installed' });
         for (const home of roots) for (const path of descriptor.authIsolation.secretEntries) {
           expect(await readFile(join(home, path), 'utf8')).toBe('fake-selected-B');
@@ -120,6 +185,7 @@ describe('pool-selected native Account cleanup', () => {
           runtimeOptions: { pluginIds: ['happier.agent.kimi', 'happier.agent.devin', 'happier.agent.codex'] } });
       }
       await scheduler.cleanupPendingDeletedGroupHomes();
+      expect(deleteCredential).toHaveBeenCalledOnce();
       for (const home of roots) {
         for (const path of descriptor.authIsolation.secretEntries) await expect(stat(join(home, path))).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await readFile(join(home, 'retained-history'), 'utf8')).toBe('session-history');

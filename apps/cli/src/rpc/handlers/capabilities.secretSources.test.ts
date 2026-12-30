@@ -27,6 +27,23 @@ describe('private native vault transport', () => {
     } finally { await source.dispose(); }
   });
 
+  it('lists destination vaults through the existing Machine list operation', async () => {
+    const source = await createSecretSourceHostFixture({ runtime: {
+      async acquire() { throw new Error('Listing must not acquire values'); },
+      async list(input) {
+        if (!('vaultsOnly' in input)) throw new Error('Destination intent must reach the plugin');
+        return { ok: true, fields: [], vaults: [{ id: 'destination', name: 'Empty vault' }] };
+      },
+    } });
+    try {
+      const { call } = createEncryptedRpcTestClient({ scopePrefix: 'machine-vault',
+        registerHandlers: manager => registerCapabilitiesHandlers(manager, { secretSources: source.host }) });
+      expect(await call(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE, { operation: 'list',
+        source: { contribution: source.contribution, account: 'work', vaultsOnly: true },
+        accountEncryptionMode: 'e2ee' })).toEqual({ ok: true, fields: [], vaults: [{ id: 'destination', name: 'Empty vault' }] });
+    } finally { await source.dispose(); }
+  });
+
   it('writes through the live source and returns only its reference, with Account mode admitted before native I/O', async () => {
     let written: string | null = null;
     const source = await createSecretSourceHostFixture({ runtime: {

@@ -78,6 +78,52 @@ describe('useUserMessageHistoryEntries all-day memory bound', () => {
         await account.reset();
     });
 
+    it('recovers the same older page after its contents cannot be opened', async () => {
+        const sessionId = 'recall-retry';
+        registerSessions([sessionId]);
+        const olderCursors: string[] = [];
+        const row = (seq: number, text: string) => ({
+            id: `prompt-${seq}`, seq, createdAt: 1000, localId: null, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+        });
+        account.home.answer(serverId, `/v1/sessions/${sessionId}/messages`, {
+            select: (_input, request) => {
+                const cursor = new URL(request.url).searchParams.get('beforeSeq');
+                if (cursor === null) {
+                    return { body: { messages: [row(25, 'Most recent prompt')], hasMore: true, nextBeforeSeq: 25 } };
+                }
+                olderCursors.push(cursor);
+                const older = row(24, 'Earlier prompt');
+                const stored = olderCursors.length === 1
+                    ? { ...older, content: { t: 'encrypted', c: 'unreadable-for-this-session' } }
+                    : older;
+                return { body: { messages: [stored], hasMore: false, nextBeforeSeq: null } };
+            },
+        });
+        const hook = await renderHook(() => useUserMessageHistoryRemoteEntries({ sessionId, serverId }));
+        try {
+            const requestPage = (retry = false) => act(async () => {
+                hook.getCurrent().requestNextPage(retry);
+                await flushHookEffects();
+            });
+            await requestPage();
+            await vi.waitFor(() => expect(hook.getCurrent().pagesLoaded).toBe(1));
+
+            await requestPage();
+            await vi.waitFor(() => expect(hook.getCurrent().failure).toBe('error'));
+            expect(hook.getCurrent()).toMatchObject({ hasMore: true, nextBeforeSeq: 25, pagesLoaded: 1 });
+            expect(hook.getCurrent().rows.map(entry => entry.text)).toEqual(['Most recent prompt']);
+
+            await requestPage(true);
+            await vi.waitFor(() => expect(hook.getCurrent().pagesLoaded).toBe(2));
+            expect(olderCursors).toEqual(['25', '25']);
+            expect(hook.getCurrent()).toMatchObject({ hasMore: false, failure: null });
+            expect(hook.getCurrent().rows.map(entry => entry.text)).toEqual(['Most recent prompt', 'Earlier prompt']);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('evicts oldest cached session history records instead of growing unboundedly across all-day sessions', async () => {
         const totalSessions = 80;
         const sessionIds = Array.from({ length: totalSessions }, (_, index) => `s-${index}`);

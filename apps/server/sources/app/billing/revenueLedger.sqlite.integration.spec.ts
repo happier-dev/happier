@@ -83,6 +83,7 @@ describe('verified revenue movements on SQLite', () => {
             expect(entries.map(entry => [entry.id, entry.grossCents, entry.occurredAt.toISOString(), entry.relatedEntryId])).toEqual([
                 [`polar:order:${order.id}`, 1200, order.created_at, null],
                 ['polar:refund:refund-jan', -300, '2026-01-15T12:00:00.000Z', `polar:order:${order.id}`],
+                ['polar:dispute:dispute-jan:lost', 0, '2026-01-16T12:00:00.000Z', `polar:order:${order.id}`],
                 ['polar:refund:refund-feb', -200, '2026-02-02T12:00:00.000Z', `polar:order:${order.id}`],
                 ['polar:refund:refund-transition', -100, '2026-02-03T12:00:00.000Z', `polar:order:${order.id}`],
                 [`polar:order:${secondOrder.id}`, 1400, secondOrder.created_at, null],
@@ -106,13 +107,38 @@ describe('verified revenue movements on SQLite', () => {
                 provider: 'polar', externalId: { not: 'never-succeeded' } },
                 orderBy: [{ occurredAt: 'asc' }, { grossCents: 'asc' }],
                 select: { accountId: true, grossCents: true, netCents: true, occurredAt: true, relatedEntryId: true } });
-            expect(retained.map(entry => entry.accountId)).toEqual(Array(7).fill(null));
-            expect(retained.map(entry => entry.grossCents)).toEqual([1200, -300, -200, -100, 1400, 100, 200]);
+            expect(retained.map(entry => entry.accountId)).toEqual(Array(8).fill(null));
+            expect(retained.map(entry => entry.grossCents)).toEqual([1200, -300, 0, -200, -100, 1400, 100, 200]);
             expect(retained.filter(entry => entry.occurredAt.toISOString() === reversedAt)
                 .map(entry => [entry.netCents, entry.relatedEntryId])).toEqual([
                 [100, 'polar:refund:refund-transition'],
                 [200, 'polar:refund:refund-feb'],
             ]);
+
+            // A refund meant to prevent a dispute failed: the money leaves once, with the lost dispute, in every order of arrival.
+            for (const [index, { sequence, cents }] of [
+                { sequence: ['refund', 'failed', 'lost'], cents: -300 }, { sequence: ['refund', 'lost', 'failed'], cents: -300 },
+                { sequence: ['lost', 'refund', 'failed'], cents: -300 }, { sequence: ['failed', 'refund', 'lost'], cents: -300 },
+                { sequence: ['refund', 'lost', 'second', 'failed'], cents: -300 },
+                { sequence: ['refund', 'lost', 'won', 'failed'], cents: 0 }, { sequence: ['lost', 'won', 'refund', 'failed'], cents: 0 },
+            ].entries()) {
+                const disputeId = `dispute-prevented-${index}`;
+                const prevention = { id: `prevention-${index}`, order_id: order.id, amount: 300, currency: 'usd', status: 'succeeded',
+                    created_at: '2026-03-10T12:00:00.000Z', dispute: { id: disputeId } };
+                const events: Record<string, [string, object]> = {
+                    refund: ['refund.created', prevention],
+                    second: ['refund.created', { ...prevention, id: `prevention-second-${index}` }],
+                    failed: ['refund.updated', { ...prevention, status: 'failed', modified_at: '2026-03-11T12:00:00.000Z' }],
+                    lost: ['dispute.updated', { id: disputeId, order_id: order.id, status: 'lost', amount: 300, currency: 'usd',
+                        modified_at: '2026-03-12T12:00:00.000Z' }],
+                    won: ['dispute.updated', { id: disputeId, order_id: order.id, status: 'won', amount: 300, currency: 'usd',
+                        modified_at: '2026-03-13T12:00:00.000Z' }],
+                };
+                for (const step of [...sequence, ...sequence]) expect((await deliver(...events[step]!)).statusCode).toBe(200);
+                const { _sum } = await db.billingRevenueEntry.aggregate({ _sum: { grossCents: true, netCents: true },
+                    where: { externalId: { in: [prevention.id, `prevention-second-${index}`, disputeId] } } });
+                expect.soft(_sum, sequence.join(', ')).toEqual({ grossCents: cents, netCents: cents });
+            }
 
             const lateDebit = { ...reversal, id: 'late-debit', amount: 150, status: 'succeeded',
                 created_at: '2026-02-20T12:00:00.000Z' };
@@ -137,6 +163,35 @@ describe('verified revenue movements on SQLite', () => {
             const settled = await readOperatorEconomicsOverview('2026-04-01', '2026-05-01');
             expect(settled.revenue).toEqual([{ currency: 'usd', grossCents: 150, feeCents: 0, netCents: 150, feeEstimated: true }]);
             expect(settled).not.toHaveProperty('periodStatus');
+
+            const lostAt = '2026-03-30T12:00:00.000Z';
+            const wonAt = '2026-04-02T12:00:00.000Z';
+            const monthlyNet = async () => Promise.all([
+                readOperatorEconomicsOverview('2026-03-01', '2026-04-01'),
+                readOperatorEconomicsOverview('2026-04-01', '2026-04-03'),
+            ]).then(months => months.map(month => month.revenue.find(row => row.currency === 'usd')?.netCents ?? 0));
+            for (const [sequence, net] of [
+                [['won'], [0, 0]],
+                [['lost'], [-300, 0]],
+                [['lost', 'won'], [-300, 300]],
+                [['won', 'lost'], [-300, 300]],
+                [['stale-win', 'lost'], [-300, 0]],
+                [['lost', 'stale-win'], [-300, 0]],
+            ] as const) {
+                const previous = await monthlyNet();
+                const dispute = { id: randomUUID(), order_id: order.id, amount: 300, currency: 'usd' };
+                for (let delivery = 0; delivery < 2; delivery++) {
+                    for (const status of sequence) {
+                        const result = await deliver('dispute.updated', {
+                            ...dispute, status: status === 'stale-win' ? 'won' : status,
+                            modified_at: status === 'stale-win' ? '2026-03-29T12:00:00.000Z' : status === 'lost' ? lostAt : wonAt,
+                        });
+                        expect(result.statusCode, result.body).toBe(200);
+                    }
+                    expect.soft(await monthlyNet(), `${sequence.join(', ')} delivery ${delivery + 1}`)
+                        .toEqual(previous.map((amount, index) => amount + net[index]!));
+                }
+            }
 
             const now = new Date();
             const currentMonth = now.toISOString().slice(0, 7);

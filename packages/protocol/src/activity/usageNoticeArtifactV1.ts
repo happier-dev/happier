@@ -1,11 +1,16 @@
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
+import { NotificationsNotifyMeOpenV1Schema } from '../account/notifications/notifyMeV1.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { WorkflowMetricNoticeCurveV1Schema, type WorkflowMetricNoticeCurveV1 } from '../workflows/workflowMetricAnomalyV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import type { InboxArtifactAdmissionDispositionV1 } from '../artifacts/artifactKindV1.js';
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { AccountNoticeRecoveryChoicesV1Schema } from './accountNoticeRecoveryV1.js';
 import { AttentionRemindAtV1Schema, resolveAttentionReminderV1, type AttentionReminderV1 } from './attentionReminderV1.js';
 export { AccountNoticeRecoveryChoiceV1Schema, AccountNoticeRecoveryChoicesV1Schema,
@@ -78,14 +83,55 @@ export const ServiceHealthNoticeSourceV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type ServiceHealthNoticeSourceV1 = z.infer<typeof ServiceHealthNoticeSourceV1Schema>;
 export const ServiceHealthNoticeSourceV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ServiceHealthNoticeSourceV1Schema));
+const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
+  const identity = { kind: z.literal('host'), topic: z.literal('managed_computer') };
+  const id = z.string().check(z.minLength(1));
+  const machine = z.strictObject({ kind: z.literal('machine'), id });
+  const managedMachine = z.strictObject({ kind: z.literal('managed_machine'), id });
+  const computer = z.union([machine, managedMachine]);
+  return z.discriminatedUnion('cause', [
+    z.strictObject({ ...identity, cause: z.literal('went_offline'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('back_online'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('automatic_repair_completed'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('missed_restart'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('repeated_restarts'), target: machine }),
+    z.strictObject({ ...identity, cause: z.literal('spending_limit'), target: z.discriminatedUnion('period', [
+      z.strictObject({ period: z.literal('day'), serverId: id, teamId: z.optional(id) }),
+      z.strictObject({ period: z.literal('month'), serverId: id, providerId: z.optional(id), teamId: z.optional(id) }),
+    ]) }),
+    z.strictObject({ ...identity, cause: z.literal('stopped_files_delete'), target: managedMachine,
+        deleteAt: DeploymentTimestampV1Schema, teamId: z.optional(id) }),
+    z.strictObject({ ...identity, cause: z.literal('ssh_host_key_changed'), target: computer }),
+    z.strictObject({ ...identity, cause: z.literal('provider_sign_in'), target: computer, reconnect: managedMachine }),
+    z.strictObject({ ...identity, cause: z.literal('unmatched_provider_resource'), target: z.strictObject({
+      kind: z.literal('provider'), provider: asProtocolZod(PluginContributionIdentityV1Schema),
+      serverId: id, providerId: id, teamId: z.optional(id),
+    }) }),
+  ]);
+});
+export type ManagedComputerNoticeSourceV1 = z.infer<typeof ManagedComputerNoticeSourceV1Schema>;
+const TaskAskNoticeSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('host'), topic: z.literal('task_ask'), event: z.enum(['asked', 'taken', 'not_now']),
+  actorAccountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
+  actorName: z.nullable(z.string()),
+  task: TaskResourceAddressV1Schema,
+}));
+export type TaskAskNoticeSourceV1 = z.infer<typeof TaskAskNoticeSourceV1Schema>;
 export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
+  TaskAskNoticeSourceV1Schema,
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('host'), topic: z.enum(['connected_service_usage', 'resource_limit']) }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('notify_me'),
+    actionRequestId: z.string().check(z.minLength(1)), open: z.optional(NotificationsNotifyMeOpenV1Schema) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('account_sign_in') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('backup_vault') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('home_check') }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_result'),
+    warning: z.optional(z.enum(['worse', 'few'])) }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_question') }),
+  ManagedComputerNoticeSourceV1Schema,
   ServiceHealthNoticeSourceV1Schema,
 ]));
 // The containing stored document may drop retired presentation fields, while
@@ -151,9 +197,13 @@ const accountNoticeContent = {
   communityIndexReportId: z.optional(z.string().check(z.minLength(1))),
   teamUsageBudget: z.optional(TeamUsageBudgetNoticeV1Schema),
   homeCheck: z.optional(HomeCheckNoticeV1Schema),
+  automaticRestartNowAsks: z.optional(z.literal(true)),
 };
+
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
   if (value.noticeActivity && value.source.kind !== 'plugin') return false;
+  if (value.automaticRestartNowAsks && (value.source.kind !== 'host' || value.source.topic !== 'managed_computer'
+    || value.source.cause !== 'missed_restart')) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'account_sign_in') !== (value.signInId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'community_index_report') !== (value.communityIndexReportId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'team_usage_budget') !== (value.teamUsageBudget !== undefined)) return false;
@@ -174,13 +224,26 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && (value.healthPhase === undefined || (value.type === 'blocked' || value.type === 'update')
       && (value.healthPhase !== 'recovered' || value.type === 'update')
       && (!value.resolved || value.healthPhase === 'recovered'));
+  if (value.source.topic === 'notify_me') return (value.type === 'update' || value.type === 'blocked') && !value.page && !value.notice
+    && !value.healthPhase && !value.investigation && !value.reviewAttention
+    && (!value.recoveryChoices || value.recoveryChoices.length === 1
+      && value.recoveryChoices[0]?.actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1);
   if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
-    || value.source.topic === 'team_usage_budget') return value.type === 'update' && !value.page && !value.notice
+    || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return value.type === 'update' && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  if (value.source.topic === 'task_ask') return (value.source.event === 'asked' ? value.type === 'decision' : value.type === 'update')
+    && !value.page && !value.body && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
     && !value.recoveryChoices && !value.reviewAttention
     && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
       || value.healthPhase === 'recovered' && value.type === 'update');
+  if (value.source.topic === 'deployment_version_result' || value.source.topic === 'deployment_version_question') {
+    const warning = value.source.topic === 'deployment_version_result' ? value.source.warning : undefined;
+    return (value.type === 'decision' && !warning || value.type === 'update' && value.source.topic === 'deployment_version_result')
+      && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
+      && (!warning || (value.page.page === 'deployment_version_result' && value.page.testId !== undefined))
+      && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  }
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;
   return value.notice === undefined && value.healthPhase !== undefined && value.investigation === undefined
@@ -201,6 +264,7 @@ function matchingRecoveryChoices(value: z.infer<ReturnType<typeof noticeContentS
       && sameStrictJsonValue(choice.input.service, subject)
     || choice.actionId === 'deployments.rollback' && choice.input.serverId === page.machine.serverId
       && choice.input.environmentId === subject.environmentId);
+  if (page.page !== 'environment') return false;
   if (subject.kind === 'backup') return value.recoveryChoices.every(choice => choice.actionId === 'deployments.backups.run'
     && choice.input.serverId === page.environment.serverId && choice.input.environmentId === subject.environmentId
     && choice.input.targetLinkId === page.targetLinkId);
@@ -229,7 +293,12 @@ function matchingHealthPage(source: ServiceHealthNoticeSourceV1, page: z.infer<t
     default: return page.page === 'machine_service' && sameStrictJsonValue(subject, page.service);
   }
 }
-export const AccountNoticeArtifactBodyV1Schema = lazyZodSchema(() => noticeContentSchema().check(z.refine(validNoticeContent)));
+const AccountNoticeArtifactBodyCoreV1Schema = lazyZodSchema(() => noticeContentSchema().check(z.refine(validNoticeContent)));
+const AccountNoticeMetricCurveV1Schema = lazyZodSchema(() => z.object({ metricCurve: WorkflowMetricNoticeCurveV1Schema }));
+export const AccountNoticeArtifactBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  ...accountNoticeContent, metricCurve: z.optional(WorkflowMetricNoticeCurveV1Schema),
+}).check(z.refine(value => validNoticeContent(value) && (value.metricCurve === undefined
+  || isNotifyMeNotice(value)))));
 export const AccountNoticeArtifactHeaderV1Schema = lazyZodSchema(() => z.strictObject({
   ...accountNoticeContent, kind: z.literal(ACCOUNT_NOTICE_ARTIFACT_KIND_V1), title: z.string().check(z.minLength(1)),
   status: z.enum(['open', 'dismissed']), readAt: z.optional(z.number().check(z.int(), z.nonnegative())), excerpt: z.optional(z.string()),
@@ -266,6 +335,10 @@ export const AccountNoticePushDataV1Schema = lazyZodSchema(() => z.strictObject(
 }).check(z.refine(value => Boolean(value.serverId || value.serverUrl) && (value.source.kind === 'plugin'
   ? (!value.page || !('kind' in value.page)) && (!value.pluginNotification || value.pluginNotification.pluginId === value.source.pluginId)
   : value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' ? !value.page && !value.pluginNotification
+  : value.source.topic === 'deployment_version_result' ? value.pluginNotification === undefined
+    && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
+    && (!value.source.warning || value.page.testId !== undefined)
+    && (!value.serverId || value.page.environment.serverId === value.serverId)
   : value.source.topic === 'service_health' && value.pluginNotification === undefined && matchingHealthPage(value.source, value.page)
     && (!value.serverId || value.page && 'kind' in value.page
       && (value.page.page === 'machine_service' ? value.page.machine.serverId : value.page.environment.serverId) === value.serverId)))));
@@ -307,6 +380,11 @@ export function inboxNoticeFocusKeyV1(serverId: string, artifactId: string): str
   return `notice:${encodeURIComponent(serverId)}:${encodeURIComponent(artifactId)}`;
 }
 
+/** A Notify me crossing asks to be read. Other Needs you notices require resolution. */
+export function canAcknowledgeAccountNoticeV1(header: Pick<AccountNoticeArtifactHeaderV1, 'source' | 'type'>): boolean {
+  return inboxItemViewV1(header.type) !== 'needs_you' || isNotifyMeNotice(header);
+}
+
 /** Shared transient notice row; source admission and page routing stay with their owners. */
 export function projectAccountNoticeInboxItemV1(input: Readonly<{
   artifactId: string; serverId: string; createdAt: number; header: AccountNoticeArtifactHeaderV1;
@@ -316,9 +394,14 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   if (header.status !== 'open' || header.resolved) return null;
   const reminder = readAccountNoticeReminderV1(header, input.nowMs ?? Date.now());
   const scheduled = reminder?.state === 'scheduled';
+  const view = inboxItemViewV1(header.type);
+  const acknowledged = view === 'needs_you' && header.readAt !== undefined && canAcknowledgeAccountNoticeV1(header);
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
-    view: scheduled ? 'updates' as const : inboxItemViewV1(header.type), title: header.title, context: header.body ?? null,
+    view: scheduled || acknowledged ? 'updates' as const : view, title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
+    ...(header.source.kind === 'host' && header.source.topic === 'task_ask' ? { taskAsk: header.source } : {}),
+    ...(header.investigation?.kind === 'alertEntry' && header.noticeActivity?.kind === 'triage'
+      ? { sourceLabel: header.noticeActivity.sourceLabel } : {}),
     createdAt: header.phaseAtMs ?? input.createdAt, read: header.readAt !== undefined,
     focus: { kind: 'notice' as const, id: artifactId, serverId }, pageRoute: input.pageRoute,
     // The generic Artifact excerpt contains the serialized notice envelope.
@@ -332,15 +415,25 @@ export function readAccountNoticeArtifactHeaderV1(raw: unknown): AccountNoticeAr
   const parsed = createStoredReadSchema(AccountNoticeArtifactHeaderV1Schema).safeParse(raw);
   return parsed.success ? parsed.data : null;
 }
-export function readAccountNoticeArtifactV1(input: Readonly<{ header: unknown; body: unknown }>): AccountNoticeArtifactHeaderV1 | null {
+function isNotifyMeNotice(notice: Pick<AccountNoticeArtifactHeaderV1, 'source'>): boolean {
+  return notice.source.kind === 'host' && notice.source.topic === 'notify_me';
+}
+
+function readAccountNoticeArtifactContentV1(input: Readonly<{ header?: unknown; body?: unknown }>) {
   const header = readAccountNoticeArtifactHeaderV1(input.header);
   if (!header || typeof input.body !== 'string') return null;
   try {
-    const body = createStoredReadSchema(AccountNoticeArtifactBodyV1Schema).safeParse(JSON.parse(input.body));
-    const expected = AccountNoticeArtifactBodyV1Schema.parse(Object.fromEntries(Object.keys(accountNoticeContent)
+    const raw: unknown = JSON.parse(input.body);
+    // Compare the shared header and body fields. Body-only presentation does not take part in admission.
+    const body = createStoredReadSchema(AccountNoticeArtifactBodyCoreV1Schema).safeParse(raw);
+    const expected = AccountNoticeArtifactBodyCoreV1Schema.parse(Object.fromEntries(Object.keys(accountNoticeContent)
       .filter(key => Reflect.get(header, key) !== undefined).map(key => [key, Reflect.get(header, key)])));
-    return body.success && sameStrictJsonValue(body.data, expected) ? header : null;
+    return body.success && sameStrictJsonValue(body.data, expected) ? { header, raw } : null;
   } catch { return null; }
+}
+
+export function readAccountNoticeArtifactV1(input: Readonly<{ header: unknown; body: unknown }>): AccountNoticeArtifactHeaderV1 | null {
+  return readAccountNoticeArtifactContentV1(input)?.header ?? null;
 }
 
 /** Content validation is not audience admission; readers retain Artifact access/mode checks. */
@@ -380,6 +473,15 @@ type OwnedNoticeArtifact = Readonly<{
 
 function isPrivateNoticeOwner(artifact: OwnedNoticeArtifact, accountId: string | null | undefined): boolean {
   return Boolean(accountId) && artifact.ownerAccountId === accountId && artifact.access === 'owner' && artifact.publicAudience === 'none';
+}
+
+/** Read optional curve data only for an opened, private Notify me notice. */
+export function readOwnedNoticeMetricCurveV1(artifact: OwnedNoticeArtifact,
+  accountId: string | null | undefined): WorkflowMetricNoticeCurveV1 | undefined {
+  if (!isPrivateNoticeOwner(artifact, accountId)) return undefined;
+  const opened = readAccountNoticeArtifactContentV1(artifact);
+  if (!opened || !isNotifyMeNotice(opened.header)) return undefined;
+  return AccountNoticeMetricCurveV1Schema.safeParse(opened.raw).data?.metricCurve;
 }
 
 function recoveryChoicesAddressNotice(notice: AccountNoticeArtifactHeaderV1, artifact: OwnedNoticeArtifact): boolean {

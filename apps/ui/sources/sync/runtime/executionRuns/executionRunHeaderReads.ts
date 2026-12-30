@@ -15,6 +15,7 @@ export type ExecutionRunHeaderReference = Readonly<{ source: Source; demanded: b
 export type ExecutionRunHeaderSnapshot = Readonly<{
     run?: ExecutionRunPublicState; loading: boolean; failed: boolean;
     unavailable?: 'target_unavailable';
+    readFailure?: Readonly<{ code: string; message: string }>;
 }>;
 /** A known offline target is a settled Run state, not an incomplete source read. */
 export function isExecutionRunTargetUnavailable(code: string | null | undefined): boolean {
@@ -34,7 +35,9 @@ function publish(header: Header, next: ExecutionRunHeaderSnapshot): void {
     const previous = header.snapshot;
     const run = next.run && previous.run && (next.run === previous.run || sameStrictJsonValue(next.run, previous.run, { omitUndefinedObjectMembers: true })) ? previous.run : next.run;
     if (previous.run === run && previous.loading === next.loading && previous.failed === next.failed
-        && previous.unavailable === next.unavailable) return;
+        && previous.unavailable === next.unavailable
+        && previous.readFailure?.code === next.readFailure?.code
+        && previous.readFailure?.message === next.readFailure?.message) return;
     header.snapshot = { ...next, ...(run ? { run } : {}) };
     for (const interest of header.interests.values()) interest.notify();
 }
@@ -64,10 +67,16 @@ function refresh(header: Header, lifetime: ServerAccountScopeLifetime): void {
                 publish(header, { run: response.run, loading: false, failed: false });
             } catch (error) {
                 if (!current()) return;
-                const unavailable = error instanceof WorkflowActionError && isExecutionRunTargetUnavailable(error.rawCode);
-                const retain = unavailable || error instanceof WorkflowActionError && error.rawCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
+                const refusal = error instanceof WorkflowActionError ? error : null;
+                const unavailable = isExecutionRunTargetUnavailable(refusal?.rawCode);
+                const retain = unavailable || refusal?.rawCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
                 publish(header, { ...(retain && header.snapshot.run ? { run: header.snapshot.run } : {}),
-                    loading: false, failed: !unavailable, ...(unavailable ? { unavailable: 'target_unavailable' } : {}) });
+                    loading: false, failed: !unavailable,
+                    ...(unavailable ? { unavailable: 'target_unavailable' } : {}),
+                    ...(!unavailable && refusal?.rawCode ? { readFailure: {
+                        code: refusal.rawCode,
+                        message: refusal.actionFailure?.error ?? refusal.message,
+                    } } : {}) });
             }
         } while (header.dirty && current() && demanded(header));
     })().finally(() => { if (header.request === controller) header.request = null; });

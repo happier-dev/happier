@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { randomUUID } from '@/platform/randomUUID';
 import { useRouter } from 'expo-router';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -30,34 +31,39 @@ export function useSavedWorkflowKeyboardCommands(enabled: boolean, options?: Rea
     return { commands, definitions: library.definitions };
 }
 
-/** Palette and key share exact revision lookup, declared defaults, preparation and ordinary admission. */
+/** Palette and key share Home placement and Session-origin admission. */
 export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readonly string[], options?: Readonly<{ demanded?: boolean }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const library = useSavedWorkflowKeyboardCommands(enabled, options);
     const runNow = useWorkflowRunNowController(lifetime);
     const preparation = useWorkflowComposerStart({ accountLifetime: lifetime, onStarted: () => {} });
     const router = useRouter();
+    const runIds = React.useRef(new Map<string, string>());
     const invoke = React.useCallback(async (definitionId: string, originSession?: ActionSessionAddressV1) => {
         try {
-            if (originSession && !areServerProfileIdentifiersEquivalent(originSession.serverId, lifetime?.scope.serverId)) {
+            if (!originSession) {
+                if (lifetime?.isCurrent()) openWorkflowToRun(router, definitionId);
+                return;
+            }
+            if (!areServerProfileIdentifiersEquivalent(originSession.serverId, lifetime?.scope.serverId)) {
                 throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
             }
             const saved = await getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
             if (!lifetime?.isCurrent()) return;
-            // Home's existing editor owns placement selection when there is no invoking Session.
             const prepared = prepareSavedWorkflowInputs(saved.definition.inputs, originSession);
-            if (!prepared.complete && !originSession) {
-                openWorkflowToRun(router, definitionId);
-                return;
-            }
             if (!prepared.complete) {
                 preparation.start({ id: saved.definitionId, name: saved.metadata.title, description: '', definition: saved.definition,
                     source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } }, { originSession });
                 return;
             }
-            await runNow.runNow({ source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+            // An unconfirmed start is repeated only by the command that made it, with the same inputs.
+            const press = JSON.stringify([saved.definitionId, originSession, prepared.inputs]);
+            const earlier = runIds.current.get(press);
+            const runId = earlier !== undefined && runNow.hasUnsettledAdmission(earlier) ? earlier : randomUUID();
+            runIds.current.set(press, runId);
+            await runNow.runNow({ runId, source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
                 reviewedDefinition: saved.definition, metadata: { title: saved.metadata.title },
-                inputs: prepared.inputs, originSessionId: originSession?.sessionId });
+                inputs: prepared.inputs, originSessionId: originSession.sessionId });
         } catch (error) {
             const problem = resolveWorkflowProblemPresentation(error);
             await Modal.alertAsync(t('workflows.start.workflow'), problem.message);

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewCommentListRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { reviewCommentTransitionAllowedV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -124,13 +124,13 @@ describe('ReviewCommentsSessionSurface', () => {
         const surface = () => <ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />;
         const screen = await renderScreen(surface());
         await flushHookEffects();
-        const inputs = () => screen.findByType<typeof ReviewCommentsList>(ReviewCommentsList).props;
+        const inputs = () => screen.findByType(ReviewCommentsList).props;
         const active = inputs();
         await screen.update(surface());
         expect(inputs().comments).toBe(active.comments);
         expect(inputs().cardActions).toBe(active.cardActions);
 
-        const panel = () => screen.findByType<typeof ReviewCommentsPanel>(ReviewCommentsPanel).props;
+        const panel = () => screen.findByType(ReviewCommentsPanel).props;
         const { onReply, onBulkTransition } = panel();
         expect(onReply).toBeTypeOf('function');
         expect(onBulkTransition).toBeTypeOf('function');
@@ -360,6 +360,84 @@ describe('ReviewCommentsSessionSurface', () => {
         ]);
     });
 
+    it('keeps the typed reply when its parent is settled while typing and the first write is refused', async () => {
+        const draft = deferred<string>();
+        modalMock.prompt.mockReturnValueOnce(draft.promise);
+        let parent = comment({ id: 'parent', threadId: 'parent', state: 'open', serverRevision: 3 });
+        const revisions: number[] = [];
+        const execute = async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: [parent], cursor: null };
+            const request = input as { expectedParentServerRevision: number; body: string };
+            revisions.push(request.expectedParentServerRevision);
+            if (revisions.length === 1) throw createActionExecuteFailureError({
+                ok: false, errorCode: 'review_comment_conflict', error: 'The comment changed.',
+            });
+            return { parent, comment: comment({ id: 'answer', threadId: parent.id,
+                parentCommentId: parent.id, state: 'proposed', body: request.body }) };
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('review-comment-parent-reply');
+        await act(async () => {
+            parent = { ...parent, state: 'resolved', serverRevision: 4 };
+            recordReviewCommentWrites([parent], RUN.scope);
+        });
+        await screen.pressByTestIdAsync('comments-show-history');
+        await act(async () => draft.resolve('The requested detail'));
+        await flushHookEffects();
+        expect(revisions).toEqual([4]);
+        await screen.pressByTestIdAsync('comments-mutation-error-retry');
+        await flushHookEffects();
+        expect(revisions).toEqual([4, 4]);
+        expect(modalMock.prompt).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('The requested detail');
+    });
+
+    it.each([true, false])('refreshes an unknown reply before offering its draft (saved: %s)', async (saved) => {
+        modalMock.prompt.mockResolvedValueOnce('The requested detail');
+        const parent = comment({ id: 'parent', threadId: 'parent', state: 'open' });
+        const earlier = comment({ id: 'earlier', parentCommentId: parent.id, threadId: parent.id, body: 'The requested detail' });
+        let answer: ReviewCommentV1 | undefined;
+        let writes = 0;
+        const execute = async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: [parent, earlier, ...(answer ? [answer] : [])], cursor: null };
+            expect(actionId).toBe('reviews.comments.reply');
+            const request = input as { body: string; clientMutationId: string };
+            writes += 1;
+            if (saved || writes > 1) {
+                answer = comment({ id: 'answer', parentCommentId: parent.id, threadId: parent.id, body: request.body,
+                    transitions: [{ transitionId: 'answered', toState: 'proposed', transitionedAt: 2,
+                        transitionedBy: parent.author, serverRevision: 1, clientMutationId: request.clientMutationId }] });
+            }
+            if (writes === 1) throw createActionExecuteFailureError({
+                ok: false, errorCode: 'outcome_unknown', error: 'The response was lost.',
+            });
+            return { parent, comment: answer };
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('review-comment-parent-reply');
+        await flushHookEffects();
+        expect(writes).toBe(1);
+        expect(screen.findHostByTestId('comments-mutation-error-retry')).toBeNull();
+        await screen.pressByTestIdAsync('comments-mutation-error-refresh');
+        await flushHookEffects();
+        expect(writes).toBe(1);
+        if (!saved) {
+            expect(screen.findHostByTestId('comments-mutation-error-retry')).toBeNull();
+            modalMock.prompt.mockResolvedValueOnce('The requested detail');
+            await screen.pressByTestIdAsync('comments-mutation-error-reply');
+            await flushHookEffects();
+            expect(modalMock.prompt).toHaveBeenLastCalledWith(expect.anything(), expect.anything(),
+                expect.objectContaining({ defaultValue: 'The requested detail' }));
+        }
+        expect(writes).toBe(saved ? 1 : 2);
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        expect(screen.findHostByTestId('comments-mutation-error')).toBeNull();
+        expect(answer?.body).toBe('The requested detail');
+        expect(modalMock.prompt).toHaveBeenCalledTimes(saved ? 1 : 2);
+    });
+
     it('takes a reply to a settled comment and keeps both together in History', async () => {
         modalMock.prompt.mockResolvedValueOnce('Checked again, still fine.');
         const settled = comment({ id: 'settled', state: 'resolved', serverRevision: 3 });
@@ -570,7 +648,7 @@ describe('ReviewCommentsSessionSurface', () => {
             },
             reviewCommentAction: async ({ actionId, input }) => {
                 if (actionId === 'reviews.comments.list') {
-                    const { commentIds } = ReviewCommentListRequestV1Schema.parse(input);
+                    const { commentIds } = ReviewCommentListActionRequestV1Schema.parse(input);
                     const items = other ? [current, other] : [current];
                     return { items: items.filter(item => commentIds === undefined || commentIds.includes(item.id)), cursor: null };
                 }
@@ -609,6 +687,64 @@ describe('ReviewCommentsSessionSurface', () => {
             expect(current.state).toBe('delegated');
             expect(current.serverRevision).toBe(state === 'open' ? 4 : 5);
             expect(execute).toHaveBeenCalledWith('session.message.send', expect.objectContaining({ sessionId: 'chosen-session', message: expect.stringContaining('reviews.comments.bulkTransition') }), expect.any(Object));
+        }
+    });
+
+    it.each([
+        { kind: 'review', result: 'rejected' },
+        { kind: 'review', result: 'outcomeUnknown' },
+        { kind: 'run', result: 'rejected' },
+        { kind: 'run', result: 'unchanged' },
+    ] as const)('shows the saved $kind finding delivery result ($result)', async ({ kind, result }) => {
+        let persisted = comment({
+            sessionId: 'chosen-session', state: 'open', serverRevision: 3,
+            ...(kind === 'review' ? { reviewId: 'review-1' } : { runId: 'run-1' }),
+            findingId: 'finding-1', findingIdentity: 'a'.repeat(64),
+            finding: { id: 'finding-1', title: 'One finding', summary: 'Finding details', severity: 'high', category: 'correctness' },
+        });
+        const send = vi.fn(async () => result === 'outcomeUnknown'
+            ? { status: 'outcomeUnknown' as const, localId: 'delegation', code: 'session_input_admission_identity_mismatch' }
+            : { status: 'rejected' as const, code: 'session_input_target_unavailable' });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            sessionSendMessage: send,
+            reviewCommentAction: async ({ actionId, input }) => {
+                if (actionId === 'reviews.comments.list') {
+                    const { commentIds, runId } = ReviewCommentListActionRequestV1Schema.parse(input);
+                    const row = result === 'unchanged' && runId && persisted.reviewTriageStatus === 'accept'
+                        ? { ...persisted, state: 'resolved' as const, serverRevision: persisted.serverRevision + 1 } : persisted;
+                    return { items: !commentIds || commentIds.includes(row.id) ? [row] : [], cursor: null };
+                }
+                if (actionId !== 'reviews.comments.transition') throw new Error(`unexpected action ${actionId}`);
+                const request = ReviewCommentTransitionRequestV1Schema.parse(input);
+                expect(request.expectedServerRevision).toBe(persisted.serverRevision);
+                persisted = { ...persisted, state: request.toState, serverRevision: persisted.serverRevision + 1,
+                    reviewTriageStatus: request.reviewTriageStatus };
+                return { comment: persisted };
+            },
+        }));
+        const execute = async (actionId: ActionId, input: unknown) => {
+            const execution = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+            if (!execution.ok) throw createActionExecuteFailureError(execution);
+            return execution.result;
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} sessionId="chosen-session" execute={execute} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-comment-comment-1')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-comment-comment-1-more');
+        await settleMenu();
+        await screen.pressByTestIdAsync('review-comment-comment-1-delegate');
+        await settleMenu();
+        expect(persisted.reviewTriageStatus).toBe('accept');
+        expect(send).toHaveBeenCalledTimes(result === 'unchanged' ? 0 : 1);
+        const failure = screen.findAllByType(SurfaceStateCard).find(card => card.props.diagnosticCode);
+        if (result === 'unchanged') {
+            expect(failure).toBeUndefined();
+        } else if (result === 'outcomeUnknown') {
+            expect(failure?.props.diagnosticCode).toBe('session_input_admission_identity_mismatch');
+            expect(screen.getTextContent()).toContain('files.reviewComments.durable.delegationCheckSession');
+            expect(screen.findByTestId('review-comments-mutation-error-retry')).toBeNull();
+        } else {
+            expect(failure?.props.diagnosticCode).toBe('session_input_target_unavailable');
+            expect(screen.findByTestId('review-comments-mutation-error-retry')).not.toBeNull();
         }
     });
 
@@ -659,7 +795,7 @@ describe('ReviewCommentsSessionSurface', () => {
         if (receipt.status !== 'accepted' && receipt.status !== 'held') {
             expect.soft(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === receipt.code)).toBe(true);
             const retry = screen.findByTestId('review-comments-mutation-error-retry');
-            if (receipt.status === 'failed' || receipt.status === 'outer-unknown') {
+            if (receipt.status === 'failed' || receipt.status === 'outer-unknown' || receipt.status === 'outcomeUnknown') {
                 expect.soft(retry).toBeNull();
             } else {
                 expect.soft(retry).not.toBeNull();
@@ -858,6 +994,32 @@ describe('ReviewCommentsSessionSurface', () => {
         expect(screen.getTextContent()).not.toContain('Sensitive body.');
     });
 
+    it('keeps a visible reply attached to its root when the root is filtered or settled', async () => {
+        let root = comment({ id: 'root', threadId: 'root', state: 'proposed', serverRevision: 3 });
+        const response = comment({ id: 'answer', threadId: 'root', parentCommentId: 'root', state: 'open' });
+        const execute = async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: [root, response], cursor: null };
+            const action = ReviewCommentTransitionRequestV1Schema.parse(input);
+            expect(action.commentId).toBe(root.id);
+            expect(reviewCommentTransitionAllowedV1(root.state, action.toState)).toBe(true);
+            root = { ...root, state: action.toState, serverRevision: root.serverRevision + 1 };
+            return { comment: root };
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('review-comment-filter-state-proposed');
+        expect(screen.findHostByTestId('review-comment-root')).toBeNull();
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        expect(screen.findByTestId('review-comment-answer-reply')).toBeNull();
+        await screen.pressByTestIdAsync('review-comment-filter-state-proposed');
+        expect(screen.findByTestId('review-comment-root-reply')).not.toBeNull();
+        await screen.pressByTestIdAsync('review-comment-root-dismiss');
+        await screen.pressByTestIdAsync('comments-show-history');
+        expect(screen.findHostByTestId('review-comment-root')).not.toBeNull();
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        expect(screen.findByTestId('review-comment-answer-reply')).toBeNull();
+    });
+
     it('filters active durable comments by selected state without changing the unresolved badge count', async () => {
         const execute = vi.fn(async (actionId: ActionId) => {
             if (actionId !== 'reviews.comments.list') {
@@ -898,6 +1060,40 @@ describe('ReviewCommentsSessionSurface', () => {
         expect(screen.getTextContent()).not.toContain('Proposed finding.');
         expect(screen.getTextContent()).not.toContain('Resolved finding.');
         expect(screen.getTextContent()).toContain('2');
+    });
+
+    it.each(['session-1', undefined])('retries only the unfinished bulk decisions (Session %s)', async (sessionId) => {
+        const rows = [
+            comment({ id: 'bulk-open', state: 'open', sessionId: 'session-1' }),
+            comment({ id: 'bulk-delegated', state: 'delegated', sessionId: 'session-1' }),
+        ];
+        let failDelegated = true;
+        const execute = vi.fn(async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: rows, cursor: null };
+            expect(actionId).toBe('reviews.comments.bulkTransition');
+            const request = ReviewCommentBulkTransitionRequestV1Schema.parse(input);
+            if (request.expectedState === 'delegated' && failDelegated) throw new Error('Connection interrupted');
+            if (request.expectedState === 'resolved') throw new Error('Already resolved');
+            return { bulkActionId: request.expectedState, failed: [], updated: rows
+                .filter(row => request.commentIds.includes(row.id))
+                .map(row => ({ ...row, state: 'resolved', serverRevision: 2 })) };
+        });
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1"
+            sessionId={sessionId} execute={execute} testID="bulk-retry" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('bulk-retry-panel-bulk-resolve');
+        await flushHookEffects();
+        expect(screen.findHostByTestId('review-comment-bulk-open')).toBeNull();
+        expect(screen.findHostByTestId('review-comment-bulk-delegated')).toBeTruthy();
+        expect(screen.findHostByTestId('bulk-retry-mutation-error')).toBeTruthy();
+        failDelegated = false;
+        execute.mockClear();
+        await screen.pressByTestIdAsync('bulk-retry-mutation-error-retry');
+        await flushHookEffects();
+        expect(execute.mock.calls.map(([, input]) => ReviewCommentBulkTransitionRequestV1Schema.parse(input).commentIds))
+            .toEqual([['bulk-delegated']]);
+        expect(screen.findHostByTestId('bulk-retry-mutation-error')).toBeNull();
+        expect(screen.findHostByTestId('review-comment-bulk-delegated')).toBeNull();
     });
 
     it('wires edit reply transition redact and bulk actions through durable review actions', async () => {

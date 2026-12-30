@@ -1,5 +1,6 @@
 import { resolvePreferredServerIdForSessionId } from './resolvePreferredServerIdForSessionId';
 import { sessionRpcWithServerScope } from './serverScopedSessionRpc';
+import type { NativeAnswerRetentionOptions } from '@happier-dev/sync-client';
 import type { SessionTransferRoutingV1 } from '@happier-dev/protocol/socketRpc';
 
 export async function sessionRpcWithPreferredSessionScope<R, A>(params: Readonly<{
@@ -8,6 +9,7 @@ export async function sessionRpcWithPreferredSessionScope<R, A>(params: Readonly
     method: string;
     payload: A;
     timeoutMs?: number | null;
+    retainNativeAnswer?: NativeAnswerRetentionOptions;
     onIssued?: () => void;
     signal?: AbortSignal;
     transferRouting?: SessionTransferRoutingV1;
@@ -18,6 +20,7 @@ export async function sessionRpcWithPreferredSessionScope<R, A>(params: Readonly
         method: params.method,
         payload: params.payload,
         timeoutMs: params.timeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued: params.onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,

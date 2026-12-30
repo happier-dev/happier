@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
-import type { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
+import { VIEWER_UNREACHABLE_STATE, type useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineLiveStreamCapsV1} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol/devices/simulator/v1';
@@ -76,13 +76,8 @@ function createViewerSocketUnavailablePlayerStates(input: Readonly<{
     }
 
     const streamState: SimulatorPreviewStreamState = {
-        phase: 'error',
+        ...VIEWER_UNREACHABLE_STATE,
         selectedCodec: resource.capture.supportedCodecs[0] ?? null,
-        activeRenderer: null,
-        decodedFrames: 0,
-        droppedFrames: 0,
-        bufferedBytes: 0,
-        diagnostic: { reasonCode: 'viewer_unreachable' },
         ...(failure ? { connectionFailure: projectMachineActionRpcFailure(failure.error)
             ?? { ok: false, errorCode: 'viewer_unreachable', error: 'viewer_unreachable' } } : {}),
     };
@@ -129,6 +124,7 @@ export function useSimulatorPreviewLiveSurface(
         targetMachineId: socket?.machineId,
         viewerId: socket?.viewerId,
         viewerSocketId: socket?.socketId,
+        allowSocketGap: true,
         ...(input.relay?.caps ? { caps: input.relay.caps } : {}),
         ...(input.relay?.createStreamId ? { createStreamId: input.relay.createStreamId } : {}),
         // Re-derive when the underlying runtime facts version changes (effect-bumped below) or
@@ -145,7 +141,7 @@ export function useSimulatorPreviewLiveSurface(
 
     const streamId = useMachineLiveStreamId(identity?.streamId ?? '');
     const ingestion = useSimulatorRelayIngestion({
-        enabled: relayEnabled && identity !== null,
+        enabled: relayEnabled && Boolean(identity?.viewerSocketId),
         transport,
         serverId: input.runtime.serverId,
         sourceMachineId: identity?.sourceMachineId ?? '',
@@ -176,7 +172,8 @@ export function useSimulatorPreviewLiveSurface(
     ]);
 
     const selectedResource = selectedResourceRef.current;
-    const attachmentPhase = identity ? ingestion.playerStatesBySimulatorId[identity.simulatorId]?.phase : undefined;
+    const admittedPlayer = identity ? ingestion.playerStatesBySimulatorId[identity.simulatorId] : undefined;
+    const attachmentPhase = admittedPlayer?.phase;
     const attachedResource = relayEnabled && selectedResource?.pool
         && (attachmentPhase === 'opening' || attachmentPhase === 'playing' || attachmentPhase === 'reconnecting' || attachmentPhase === 'degraded')
         ? selectedResource : undefined;
@@ -187,7 +184,7 @@ export function useSimulatorPreviewLiveSurface(
         ...input.runtime,
         attachedResource,
         playerStatesBySimulatorId:
-            viewerSocketUnavailablePlayerStates
+            (attachmentPhase === 'reconnecting' ? undefined : viewerSocketUnavailablePlayerStates)
             ?? input.runtime.playerStatesBySimulatorId
             ?? ingestion.playerStatesBySimulatorId,
     });

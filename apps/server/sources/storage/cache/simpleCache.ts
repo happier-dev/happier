@@ -2,8 +2,8 @@ import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 
-async function upsertSimpleCache(key: string, value: string) {
-    await db.simpleCache.upsert({
+async function upsertSimpleCache(key: string, value: string, writer: Pick<Tx, "simpleCache"> = db) {
+    await writer.simpleCache.upsert({
         where: { key },
         update: { value },
         create: { key, value },
@@ -11,13 +11,13 @@ async function upsertSimpleCache(key: string, value: string) {
     });
 }
 
-export async function writeToSimpleCache(key: string, value: string) {
-    const existing = await db.simpleCache.findUnique({
+export async function writeToSimpleCache(key: string, value: string, tx?: Tx) {
+    const existing = await (tx ?? db).simpleCache.findUnique({
         where: { key },
         select: { value: true },
     });
     if (existing?.value === value) return;
-    await upsertSimpleCache(key, value);
+    await upsertSimpleCache(key, value, tx);
 }
 
 export async function readFromSimpleCache(key: string, reader: Pick<Tx, "simpleCache"> = db): Promise<string | null> {

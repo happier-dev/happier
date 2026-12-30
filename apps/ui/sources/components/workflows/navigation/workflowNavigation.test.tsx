@@ -92,9 +92,17 @@ it.each(['workflowEditor', 'workflowRun'] as const)('detail-navigation.%s resolv
         await act(async () => { await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' }); });
         expect(selectPage.mock.calls).toEqual([['steps'], ['flow']]);
     } else {
-        const refused = await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' });
-        expect(refused).toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
-        expect(selectPage).not.toHaveBeenCalled();
+        expect(read).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: 'flow', available: true })]) });
+        await act(async () => storage.setState(state => ({ localSettings: { ...state.localSettings,
+            navigationSurfacePlacementsV1: { pageTabs: { workflowEditor: 'bottom' } },
+        } })));
+        expect(presentation!.shown.filter(item => item.id === 'flow').map(item => item.navigation.kind)).toEqual(['page']);
+        await act(async () => {
+            expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: true, tab: 'flow' }))
+                .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+            await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' });
+        });
+        expect(selectPage).toHaveBeenCalledExactlyOnceWith('flow');
     }
     expect(selectCompanion).not.toHaveBeenCalled();
     expect(closeCompanion).not.toHaveBeenCalled();
@@ -181,7 +189,7 @@ it('keeps the desktop page tabs still while the page around them re-renders for 
 });
 
 it.each([
-    { pageKind: 'workflowEditor', visible: ['steps', 'sentence'] },
+    { pageKind: 'workflowEditor', visible: ['steps', 'sentence', 'flow'] },
     { pageKind: 'workflowRun', visible: ['flow', 'steps', 'activity'] },
 ] as const)('shows the catalog phone pages in the classic $pageKind selector', async ({ pageKind, visible }) => {
     storage.setState(state => ({ settings: { ...state.settings, mobileWorkspaceExperienceV1: 'classic' } }));
@@ -195,10 +203,9 @@ it.each([
     const screen = await renderScreen(<PresentedDetailNavigationProvider><Fixture /></PresentedDetailNavigationProvider>);
     for (const id of visible) expect(screen.findByTestId('classic-pages:' + id)).not.toBeNull();
     if (pageKind === 'workflowEditor') {
-        expect(screen.findByTestId('classic-pages:flow')).toBeNull();
         expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' }))
-            .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
-        expect(selectPage).not.toHaveBeenCalled();
+            .toEqual({ ok: true });
+        expect(selectPage).toHaveBeenCalledExactlyOnceWith('flow');
     }
 });
 
@@ -281,7 +288,9 @@ it('lets an agent invoke the mounted editor pages and companion through opaque c
                 { commandId: sentence.id }, { surface: 'agent' })).toMatchObject({ ok: false });
         });
         expect(selectPage).not.toHaveBeenCalled();
-        await act(async () => storage.getState().applySettingsForScope(scope, settings, 3));
+        await act(async () => {
+            storage.getState().applySettingsForScope(scope, settings, 3);
+        });
         for (const id of ['sentence', 'steps', 'events']) {
             const item = model!.items.find(candidate => candidate.id === id)!;
             const command = commands().find(candidate => candidate.title === item.title);

@@ -94,8 +94,8 @@ export function GithubActionsPage({
     commitAvailable && target.kind === 'project' && target.repository?.kind === 'github'
       ? target.repository
       : null;
-  const fix = useGithubCiFixV1({ signal: context.signal });
-  const ci = useGithubCiBindingV1(repository, { signal: context.signal, fix });
+  const fix = useGithubCiFixV1({ signal: context.signal, button: true });
+  const ci = useGithubCiBindingV1(repository, { signal: context.signal, fix, fixAgentLabel: fix.agentLabel });
   if (!commitAvailable) {
     return <SurfaceState kind="unavailable" title={translate(
       'plugins.github.actions.commitUnavailable',
@@ -455,7 +455,9 @@ function ActionsBody({
         branch={branch}
         localRun={localRun}
         translate={translate}
-        workflows={workflows?.rows ?? null}
+        headSha={commit?.headSha ?? null}
+        page={workflows}
+        loadMore={workflowsLease?.loadMore ?? null}
         runs={runs?.rows ?? []}
         status={workflowsStatus}
         location={location}

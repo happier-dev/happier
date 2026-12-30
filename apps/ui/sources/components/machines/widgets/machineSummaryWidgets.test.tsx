@@ -274,6 +274,51 @@ function expectInlineChip(screen: { findByTestId: (id: string) => { props: { sty
 }
 
 describe('Vitals widget (lab rw V, VS)', () => {
+  it('offers Retry in both widgets when the first reading fails and displays the recovered sample', async () => {
+    const sampledAt = Date.now();
+    const machine = createMachineFixture({ id: 'm1', active: true, activeAt: sampledAt, daemonState: { resources } });
+    await seed(machine);
+    const first = createDeferred<unknown>();
+    const series5m = { cpu: [], memory: [], networkRx: [], networkTx: [] };
+    await installVitalsRelayBoundary();
+    let snapshotReads = 0;
+    boundary.rpc.mockImplementation(async ({ method, signal }) => {
+      if (method === 'daemon.machines.liveStream.source.admit') return {
+        protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' },
+      };
+      if (method === 'daemon.vitals.watch') {
+        const parked = createDeferred<unknown>();
+        signal?.addEventListener('abort', () => parked.resolve({ changed: false }), { once: true });
+        return parked.promise;
+      }
+      return snapshotReads++ === 0 ? first.promise : { state: 'reporting', sample: sample(sampledAt), series5m };
+    });
+    const screen = await renderScreen(
+      <MetaHost>
+        <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')! }}>
+          <MachineVitalsWidget input={{ machine: { serverId: HOME, machineId: 'm1' } }} serverId={HOME} testID="vitals" />
+          <MachineMetricWidget input={{ machine: { serverId: HOME, machineId: 'm1' }, metric: 'cpu' }} serverId={HOME} testID="metric" />
+        </WidgetPresentationProvider>
+      </MetaHost>,
+    );
+    try {
+      expect(screen.findHostByTestId('vitals.error-action')).toBeNull();
+      expect(screen.findHostByTestId('metric.error-action')).toBeNull();
+      await act(async () => first.resolve({ state: 'unavailable', reason: 'reader_failed', sample: null, series5m }));
+      await flushHookEffects();
+      await vi.waitFor(() => expect(machineResourceStore.getState({
+        serverId: HOME, expectedAccountId: 'owner', machineId: 'm1', view: 'summary',
+      }).snapshot).toMatchObject({ state: 'unavailable', reason: 'reader_failed' }));
+      expect(screen.findHostByTestId('vitals.error-action')).not.toBeNull();
+      expect(screen.findHostByTestId('metric.error-action')).not.toBeNull();
+      await screen.pressByTestIdAsync('vitals.error-action');
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('vitals.strip')).not.toBeNull();
+        expect(screen.findByTestId('metric.strip')).not.toBeNull();
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['vitals', 'metric', 'list'] as const)('projects monitoring Off for passive summaries in a Small %s without showing held numbers', async kind => {
     const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
     const { MachineListRowSummary } = await import('@/components/machines/summary/MachineListRowSummary');
@@ -305,6 +350,37 @@ describe('Vitals widget (lab rw V, VS)', () => {
       expect(boundary.rpc).not.toHaveBeenCalled();
       expect(machineResourceStore.getState(key).summary).toMatchObject({ cpu: { busyPct: 12 } });
     } finally { await screen.unmount(); storage.setState({ localSettings: originalLocalSettings }); }
+  });
+
+  it('shows enrollment recovery in Small Vitals and Metric before monitoring Off', async () => {
+    const { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } = await import('@happier-dev/protocol/account/encryptionMode');
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const machine = createMachineFixture({
+      id: 'm1', active: true, activeAt: Date.now(), daemonState: { resources },
+      operationProtocolCapabilities: { enrollmentRecovery: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED },
+      operationProtocolCapabilitiesRevision: 1,
+    });
+    const off = { ...machine, metadata: { ...machine.metadata!,
+      resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) } };
+    await seed(off);
+    const screen = await renderScreen(
+      <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')! }}>
+        <MachineVitalsWidget input={{ machine: { serverId: HOME, machineId: 'm1' } }} serverId={HOME} testID="vitals" />
+        <MachineMetricWidget input={{ machine: { serverId: HOME, machineId: 'm1' } }} serverId={HOME} testID="metric" />
+      </WidgetPresentationProvider>,
+    );
+    try {
+      await vi.waitFor(() => {
+        for (const widget of ['vitals', 'metric']) expect(screen.findByTestId(widget + '.recovery')).not.toBeNull();
+      });
+      await act(async () => seed({ ...off, operationProtocolCapabilities: { enrollmentRecovery: null }, operationProtocolCapabilitiesRevision: 2 }));
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('vitals.recovery')).toBeNull();
+        expect(screen.findByTestId('metric.recovery')).toBeNull();
+        expect(screen.getTextContent()).toContain('machineVitals.monitoring.offTitle');
+        expect(screen.getTextContent()).toContain('machineVitals.monitoring.modes.off');
+      });
+    } finally { await screen.unmount(); }
   });
 
   it.each(['24h', '7d'] as const)('publishes zero unchanged %s chart projections for live arrivals and refreshes changed history', async range => {
@@ -710,6 +786,41 @@ describe('Vitals widget (lab rw V, VS)', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('stops advertising Live and skips Retry for retained samples when Monitoring is Off', async () => {
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const serverId = getActiveServerSnapshot().serverId;
+    const now = Date.now();
+    const machines = ['off', 'monitored'].map(id => createMachineFixture({
+      id, active: true, activeAt: now, daemonState: { resources },
+    }));
+    const scope = { serverId, accountId: 'owner' };
+    await publishMachineInventoryForTest(scope, machines);
+    const keys = machines.map(({ id }) => ({ serverId, machineId: id }));
+    const [off, monitored] = keys.map(key => ({ ...key, expectedAccountId: 'owner', view: 'summary' as const }));
+    boundary.rpc.mockResolvedValue({
+      state: 'reporting', sample: sample(now), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+      attention: { level: 'calm', reasons: [] },
+    });
+    await machineResourceStore.read(off!);
+    const onlyKey = keys.slice(0, 1);
+    const onlyOff = await renderHook(() => useMachineSummaryFreshnessFacts(onlyKey, 'page'));
+    expect(onlyOff.getCurrent().map(fact => fact.testID)).toEqual(['page.live']);
+    const machine = storage.getState().machineRecordsByServerId[serverId]!['off']!;
+    await act(async () => storage.getState().applyMachines([{ ...machine, metadataVersion: machine.metadataVersion + 1,
+      metadata: { ...machine.metadata!,
+        resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+      },
+    }], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
+    expect.soft(onlyOff.getCurrent()).toEqual([]);
+    boundary.rpc.mockRejectedValue(new Error('transport unavailable'));
+    await machineResourceStore.retry(off!);
+    await machineResourceStore.retry(monitored!);
+    const fleet = await renderHook(() => useMachineSummaryFreshnessFacts(keys, 'page'));
+    boundary.rpc.mockClear();
+    await act(async () => { fleet.getCurrent().find(fact => fact.key === 'retry')!.onPress!(); });
+    await vi.waitFor(() => expect(boundary.rpc.mock.calls.map(([call]) => call.machineId)).toEqual(['monitored']));
   });
 
   it('keeps Counts when only a released summary ages and offers Retry when the demanded summary stops', async () => {
@@ -1270,6 +1381,30 @@ describe('Machines widget presentation', () => {
       await act(async () => { await publishMachineInventoryForTest(scope, [{ ...fresh, active: true, activeAt: at, daemonStateVersion: 1 }]); });
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.oneMachineTitle'));
     } finally { await screen.unmount(); }
+  });
+
+  it('opens the enrolled computer’s service controls from Fleet', async () => {
+    const { router } = await import('expo-router');
+    const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
+    const { publishLocalDaemonStatus, readLocalDaemonSharedState } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const runner = getSystemTasksRunner();
+    const previous = readLocalDaemonSharedState(runner).status;
+    const serverId = getActiveServerSnapshot().serverId;
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'local-stopped', active: false, activeAt: 0, daemonStateVersion: 3 }),
+    ]);
+    publishLocalDaemonStatus(runner, { machineId: 'local-stopped', serviceInstalled: true, daemonRunning: false });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')! }}>
+      <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('setupOnboarding.openSetupAction'));
+      await screen.pressByTestIdAsync('fleet.empty.action');
+      expect(router.push).toHaveBeenLastCalledWith('/settings/machines/this-computer');
+    } finally {
+      await screen.unmount();
+      publishLocalDaemonStatus(runner, previous);
+    }
   });
 
   it('updates the folded singleton name, native status and locale while Fleet stays mounted', async () => {
@@ -3045,6 +3180,41 @@ describe('Machines widget presentation', () => {
       ),
     ).toEqual({ style: 'rings', metrics: ['cpu', 'disk'] });
   });
+});
+
+it('opens the Work volume from a Vitals disk row and a disk Metric without collecting anything', async () => {
+  const sampledAt = Date.now();
+  await seed(createMachineFixture({ id: 'm1', activeAt: sampledAt, daemonState: { resources } }));
+  const root = { id: 'root', label: 'Root', mount: '/', totalBytes: 100e9, availableBytes: 80e9 };
+  const work = { id: 'work', label: 'Work', mount: '/work', totalBytes: 100e9, availableBytes: 20e9 };
+  boundary.rpc.mockImplementation(async ({ method }) => {
+    if (method === RPC_METHODS.DAEMON_VITALS_WATCH) return new Promise(() => {});
+    return {
+      state: 'reporting',
+      sample: { ...sample(sampledAt), disk: { reported: true, homeVolumeId: 'work', volumes: [root, work] } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+      attention: { level: 'calm', reasons: [] },
+    };
+  });
+
+  const { router } = await import('expo-router');
+  const { resolveMachinePageTab } = await import('../page/machinePageTabs');
+  const vitals = await renderVitals('medium');
+  const metric = await renderScreen(
+    <MetaHost>
+      <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')! }}>
+        <MachineMetricWidget input={{ machine: { serverId: HOME, machineId: 'm1' }, metric: 'disk_free', volume: 'work' }}
+          serverId={HOME} testID="metric" />
+      </WidgetPresentationProvider>
+    </MetaHost>,
+  );
+  for (const [screen, id] of [[vitals, 'vitals.disk'], [metric, 'metric.open']] as const) {
+    await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
+    await act(async () => screen.pressByTestId(id));
+    const query = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test').searchParams;
+    expect(resolveMachinePageTab(Object.fromEntries(query)).params).toEqual({ id: 'storage', volumeId: 'work' });
+  }
+  expect(boundary.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET)).toBe(false);
 });
 
 describe('Metric widget configuration', () => {

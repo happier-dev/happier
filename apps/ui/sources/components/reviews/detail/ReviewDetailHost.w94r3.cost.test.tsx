@@ -72,7 +72,7 @@ function createRunningReviewArtifact(params: Readonly<{
   };
 }
 
-it('hydrates an uncached running Review Stop action via 1 lean summary list call and 0 full workflow.run.get calls, then cancels on press', async () => {
+it('hydrates an uncached running Review Stop action via 1 lean summary list call and 0 full workflow.run.get calls, then allows Stop again after a refusal', async () => {
   const reviewId = 'w94-r3-cold-review';
   const runId = '55555555-5555-4555-8555-555555555551';
   const run = createWorkflowRunSummaryFixture({
@@ -88,6 +88,7 @@ it('hydrates an uncached running Review Stop action via 1 lean summary list call
     }),
   });
   const operations: WorkflowStorageOperation[] = [];
+  let stopAttempt = 0;
 
   fixture = await createSessionFilesViewFixture({
     serverUrl: 'https://w94-r3-cold.test',
@@ -109,6 +110,8 @@ it('hydrates an uncached running Review Stop action via 1 lean summary list call
         });
       }
       if (input.operation === 'cancel') {
+        stopAttempt += 1;
+        if (stopAttempt === 1) return Response.json({ error: 'currentness_conflict' }, { status: 409 });
         return Response.json(WorkflowRunControlResultV1Schema.parse({ run, intent: 'cancel_requested' }));
       }
       return Response.json({}, { status: 404 });
@@ -119,6 +122,7 @@ it('hydrates an uncached running Review Stop action via 1 lean summary list call
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
 
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).not.toBeNull());
@@ -133,13 +137,19 @@ it('hydrates an uncached running Review Stop action via 1 lean summary list call
     expect(getOps).toHaveLength(0);
     expect(invocationsOps).toHaveLength(0);
 
-    await screen.pressByTestIdAsync('review-detail:stop');
-    await vi.waitFor(() => expect(operations).toContainEqual({
-      operation: 'cancel',
-      runId,
-      expectedRevision: run.revision,
-    }));
-    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).toBeNull());
+    const stop = 'review-detail:stop';
+    const error = 'review-detail:stop-control-error';
+    await screen.pressByTestIdAsync(stop);
+    await vi.waitFor(() => expect(stopAttempt).toBe(1));
+    await vi.waitFor(() => expect(screen.findHostByTestId(error)).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('workflows.problem.runMovedOn'));
+
+    await screen.pressByTestIdAsync(stop);
+    await vi.waitFor(() => expect(screen.findHostByTestId(stop)).toBeNull());
+    expect(screen.findHostByTestId(error)).toBeNull();
+    expect(operations.filter(op => op.operation === 'cancel')).toEqual(
+      Array.from({ length: 2 }, () => ({ operation: 'cancel', runId, expectedRevision: run.revision })),
+    );
   } finally {
     await screen.unmount();
   }

@@ -1,4 +1,8 @@
+import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { bindServiceDatabaseFindingEvidence } from './automations/serviceDatabaseFindingEvidence';
 import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
@@ -19,6 +23,7 @@ import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows'
 import { bindWorktreeCheckoutAdmission, type OpenWorktreeCheckout } from './invocation/services/worktreeCheckout';
 import { createDatabaseEnginesService } from './lifecycle/contributions/databaseEngines';
 import { readCliHasAfterActionAutomationsV1 } from '@/api/actionAutomations';
+import { getDaemonServiceDatabaseFindingPublisher } from '@/daemon/machineAdmissionTransport';
 import { prepareServiceLaunchEnvironments } from './lifecycle/contributions/targetServiceLaunchEnvironments';
 import { deploymentUnavailableDiagnostic } from '@/deployments/deploymentFailure';
 import { createAccountMachineSourceDeclarationReader } from './invocation/actions/accountMachineSourceDeclarations';
@@ -28,6 +33,10 @@ import { createPluginInvocationHostEventsService, createStablePluginEventsBroker
 import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
 import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
+import { bindMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
+import { prepareMemberReviewLaunch } from '@/daemon/agentRuntime/memberReviewPlacement';
+import type { ExecutionRunLaunchInput, ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
@@ -50,7 +59,6 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionPresentationMetadataView, resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
-import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SharedManagedProviderGatewayBinding } from './invocation/services/managedServicesAdapter';
@@ -61,6 +69,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { readForeignOwnSessionReviewCountTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import {
     createPluginRuntimeOccurrenceId,
@@ -395,11 +405,11 @@ import type {
 import type { StablePluginManagedDependenciesHost } from './invocation/services/managedDependencies';
 import { composeProviderBindingProcessAccess } from './providerBindings/invocationAccess';
 import {
-    loadRetainedAgentRuntimeLeaf,
+    loadAttestedRunnerAgentRuntimeLeaf,
     verifyRunnerAgentBindingAgainstGeneration,
     type RetainedRunnerAgentServiceBinding,
 } from './runner/loadRetainedAgentRuntimeLeaf';
-import { isRunnerPinnedDevelopmentAgentSource, retainedAgentSourceMatchesRunner } from './retainedPluginSourceAttestation';
+import { isRunnerPinnedDevelopmentAgentSource } from './retainedPluginSourceAttestation';
 import type {
     AgentExecutionRunRunnerBindingV1,
 } from './runner/agentSessionRunnerFactoryBinding';
@@ -445,8 +455,10 @@ import {
 import {
     createAgentCliHostResolutionEnvironment,
     createDeclaredAgentCliSystemToolService,
+    prepareDeclaredAgentCliSystemToolService,
     readMemberAgentCliLaunchContext,
 } from './exec/system/tools/agentCliBinding';
+import { readInvocationMemberAgentCliLaunch } from './exec/system/tools/memberAgentCliLaunch';
 import type {
     BoundAgentCliLaunchSpec,
 } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -460,7 +472,7 @@ import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/re
 import {
     resolveFirstPartyManagedProviderRuntimeExecutable,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
-import { resolveExecutableManagedDependenciesRegistry } from '../projection/registry/managedDependencyExecutables';
+import { resolveAgentRuntimeManagedDependencyId, resolveExecutableManagedDependenciesRegistry } from '../projection/registry/managedDependencyExecutables';
 import { resolvePluginStorePaths } from '../store/paths';
 import {
     resolveNotificationChannelSettingsContributions,
@@ -621,6 +633,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         openWorktreeCheckout?: OpenWorktreeCheckout;
         /** Decides under which system user this Machine opens files an admitted requester names. */
         resolveRequesterWorkspaceReader?: ResolveRequesterWorkspaceReader;
+        publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
+        resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
+        executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
         worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
@@ -1048,6 +1063,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         pluginId: string;
         localAgentId: string;
         includeDefaults?: boolean;
+        withholdAccount?: boolean;
         signal?: AbortSignal;
     }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null> = async () => null;
     let targetActionInvocations: ReturnType<typeof buildTargetActionInvocationRegistry> | null = null;
@@ -1371,9 +1387,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const module = await loadPluginModule({ source, ...(cacheKey ? { cacheKey } : {}) });
         // A prepared graph already projected its author manifest at admission;
         // its executable namespace contains callbacks, not a second manifest.
-        return projectPluginAuthorModule(source.kind === 'prepared'
-            ? { ...module, manifest: target.manifest }
-            : module);
+        if (source.kind === 'prepared') {
+            return projectPluginAuthorModule({ ...module, manifest: target.manifest });
+        }
+        // A bundled daemon entry can defer its author projection until this
+        // validation needs it. Older bundled entries export the document directly.
+        if (source.kind === 'bundled' && module.manifest === undefined && typeof module.readManifest === 'function') {
+            return projectPluginAuthorModule({ ...module, manifest: module.readManifest() });
+        }
+        return projectPluginAuthorModule(module);
     };
     const accountStorageHost = createAccountPluginDataStorageHost({
         retirementSignal: consumerAssembly.allRetirementSignal,
@@ -2289,6 +2311,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         artifactDigest,
                     }),
                 });
+                if (collectionContractMatchesRef(targetContract, sourceContract)) {
+                    bindings.push(binding);
+                    continue;
+                }
                 const stage = accountStorageHost.createCollectionMigrationCandidate({
                     binding,
                     sourceContract,
@@ -2871,6 +2897,28 @@ export async function resolveExecutablePluginRuntimeRegistry(
         string,
         ReturnType<typeof createPluginExecSystemToolResolver>
     >();
+    const resolvePluginSystemTools = (pluginId: string) => {
+        const delegate = systemToolServicesByPluginId.get(pluginId);
+        if (!delegate) return undefined;
+        return Object.freeze({
+            resolve(request: Parameters<typeof delegate.resolve>[0]) {
+                const agent = authoritativeContributes.agents.find(candidate =>
+                    candidate.pluginId === pluginId && candidate.catalogEntry?.agentCliSystemTool?.toolId === request.toolId);
+                if (!agent) return delegate.resolve(request);
+                return createDeclaredAgentCliSystemToolService({
+                    agentId: agent.id,
+                    localAgentId: agent.identity?.localId ?? agent.id,
+                    binding: agent.catalogEntry?.agentCliSystemTool,
+                    runtimeSpec: agent.runtimeSpec,
+                    definitions: projectPluginSystemToolContributions(
+                        systemToolDefinitionsByPluginId.get(pluginId) ?? Object.freeze([]),
+                    ),
+                    processEnv: createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir }),
+                    delegate,
+                }).resolve(request);
+            },
+        });
+    };
     const refreshSystemToolRegistries = (): void => {
         const declarativeAcpPluginIds = new Set(
             [...agentRuntimesByAgentId.values()]
@@ -2910,6 +2958,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         definitions: Object.freeze([]),
         registerGrant() {},
     });
+    function isCurrentMcpRegistration(entry: (typeof activatedRegistry.targetRegistrations)[number]): boolean {
+        return isCurrentPluginOccurrence(entry.pluginId, entry.occurrenceId)
+            && activatedRegistry.targetRegistrations.includes(entry);
+    }
     function createMcpTargetContext(contextParams: Readonly<{
         ref: PluginMcpServerRef;
         family: 'mcp.servers' | 'mcp.discoverySources';
@@ -2928,9 +2980,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const immutableGenerationId = immutableGenerationIdsByPluginId.get(
             contextParams.ref.pluginId,
         );
-        const occurrenceId = readCurrentPluginOccurrenceId(contextParams.ref.pluginId);
+        const occurrenceId = contextParams.entry.occurrenceId;
         const sourceCustody = readCurrentPluginSourceCustody(contextParams.ref.pluginId);
-        if (!occurrenceId || !sourceCustody) {
+        if (!isCurrentMcpRegistration(contextParams.entry) || !sourceCustody) {
             throw new PluginError({
                 code: 'plugin_final_generation_retired',
                 message: 'Plugin runtime identity is unavailable',
@@ -2954,8 +3006,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
             isOccurrenceCurrent: () => (
                 contextParams.callerSeed.isOccurrenceCurrent()
-                && isCurrentPluginOccurrence(contextParams.ref.pluginId, occurrenceId)
-                && activatedRegistry.targetRegistrations.includes(contextParams.entry)
+                && isCurrentMcpRegistration(contextParams.entry)
             ),
         });
         const presentationOwner = runtimeSeed.session
@@ -3034,9 +3085,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!pluginVersion) return null;
             const runtime = entry.registration.value;
             return Object.freeze({
-                occurrenceId: entry.occurrenceId,
                 qualifiedId: `${ref.pluginId}/${ref.localId}`,
-                isCurrent: () => activatedRegistry.targetRegistrations.includes(entry),
+                isCurrent: () => isCurrentMcpRegistration(entry),
                 async listTools(request, callerSeed, options, projectResult) {
                     const { context, lifetime, redact } = createMcpTargetContext({
                         ref, family: 'mcp.servers', entry, pluginVersion, callerSeed,
@@ -3142,9 +3192,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!pluginVersion) return null;
             const discover = entry.registration.value;
             return Object.freeze({
-                occurrenceId: entry.occurrenceId,
                 qualifiedId: `${ref.pluginId}/${ref.localId}`,
-                isCurrent: () => activatedRegistry.targetRegistrations.includes(entry),
+                isCurrent: () => isCurrentMcpRegistration(entry),
                 async discover(query, callerSeed, options) {
                     const { context, lifetime } = createMcpTargetContext({
                         ref, family: 'mcp.discoverySources', entry, pluginVersion, callerSeed,
@@ -3306,7 +3355,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (!resolved.ok) {
             throw new PluginError({
                 code: 'plugin_system_tool_unavailable',
-                message: 'System tool is unavailable',
+                message: `System tool is unavailable (${request.executableNames.join(', ')})`,
             });
         }
         return Object.freeze({
@@ -3530,20 +3579,33 @@ export async function resolveExecutablePluginRuntimeRegistry(
     }
     function bindAgentPreflightManagedServices(input: Readonly<{
         pluginId: string; localAgentId: string; occurrenceId: string;
-        exec: ExecService; signal: AbortSignal; isCurrent(): boolean;
-    }>): PluginServices['managedServices'] {
+        exec: ExecService; signal: AbortSignal; withholdAccount?: boolean; isCurrent(): boolean;
+    }>): PluginServices['managedServices'] & { redactResultText(value: string): string } {
         const isCurrent = () => input.isCurrent()
             && readCurrentPluginOccurrenceId(input.pluginId) === input.occurrenceId
             && isPluginConsumerCurrent(input.pluginId);
         if (!isCurrent()) throw new Error('Agent preflight managed service belongs to a retired occurrence');
-        const requester = readDaemonManagedServiceRequester();
-        return daemonManagedServicesOwner.bindScope({
+        const requester = input.withholdAccount ? undefined : readDaemonManagedServiceRequester();
+        const operationId = randomUUID();
+        const seed = {
+            plugin: { id: input.pluginId }, occurrenceId: input.occurrenceId,
+            correlationId: operationId, signal: input.signal, isOccurrenceCurrent: isCurrent,
+        };
+        const diagnosticScope = { pluginId: input.pluginId, occurrenceId: input.occurrenceId, correlationId: operationId };
+        invocationServiceOwners.beginDiagnosticScope(diagnosticScope, input.signal, null, []);
+        const declaredSecretReadPort = input.withholdAccount ? null : invocationServiceOwners.bindManagedServiceSecretReadPort(seed);
+        const services = daemonManagedServicesOwner.bindScope({
             pluginId: input.pluginId, occurrenceId: input.occurrenceId,
             contributionQualifiedId: `${input.pluginId}/agents/${input.localAgentId}`,
-            operationId: randomUUID(), signal: input.signal, isOccurrenceCurrent: isCurrent,
+            operationId, signal: input.signal, isOccurrenceCurrent: isCurrent,
+            ...(declaredSecretReadPort ? { declaredSecretReadPort } : {}),
             ...(requester ? { requesterWorkAttributionV1: requester } : {}),
             ...(readCurrentPluginSourceCustody(input.pluginId) ? { sourceCustody: readCurrentPluginSourceCustody(input.pluginId)! } : {}),
         }, input.exec);
+        return {
+            ...services,
+            redactResultText: value => invocationServiceOwners.redactDiagnosticText(diagnosticScope, value, 'result'),
+        };
     }
     declaredMcpTransportConnector = createStableDeclaredMcpTransportConnector({
         resolveExecutable: executableResolver,
@@ -3855,7 +3917,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const accountCredentials = requester?.credentials ?? localAccountCredentials ?? (tokenRootAdmitted ? sessionCredentials : null);
 
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
-        if (definition && requester?.prepareSettings) await requester.prepareSettings(request.signal);
+        // An unconditional Account read can use the admitted requester's Home transport.
+        // Services that need withheld Settings still demand them at their own boundary.
+        if (definition && requester?.prepareSettings && !(accountTarget && definition.readOnly === true && requester.settingsWithheld)) {
+            await requester.prepareSettings(request.signal);
+        }
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
         const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
             && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
@@ -3888,6 +3954,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 actionId: formatQualifiedPluginActionId(request.action),
                 input: request.input,
                 context: { ...request.approvalContext, serverId: accountServerId, surface: 'plugin', authority: 'account_automation',
+                    // An admitted Session requester also supplies the principal for this Account Action.
+                    ...(requester ? { runtimeAccountId: readAccountIdFromToken(requester.credentials.token) ?? undefined } : {}),
                     ...(tokenRootAdmitted && tokenRootAuthorization ? { externalActionExecutionAuthorization: tokenRootAuthorization } : {}),
                     expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId,
                     actionCaller: request.initiatingActionCaller,
@@ -4293,7 +4361,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             })),
             resolveSourceOwner: resolveHealthCheckSourceOwner,
             readSavedSource: sourceInstanceId => automationAssembly.readHealthAlertSource(sourceInstanceId),
-            async readEnvironmentSavedResults(request, seed, signal) {
+            async readEnvironmentSavedResults(request, seed, signal, readLastCheckedAt) {
                 const credentials = await readHealthCheckCredentials();
                 const owner = resolveHealthCheckSourceOwner();
                 if (!credentials || !owner) throw new PluginError({ code: 'target_unavailable', retryable: true });
@@ -4306,7 +4374,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     serverHttpBaseUrl: notificationServerHttpBaseUrl, signal });
                 const definitions = await readDefinitions(request);
                 if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
-                return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions }, signal);
+                return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions, readLastCheckedAt }, signal);
             },
             async onDomainRemoved(request) {
                 const credentials = await readHealthCheckCredentialsFor(request.requester);
@@ -4382,7 +4450,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const credentials = await readSessionCredentials();
                 if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
                     || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
-                return { token: credentials.token, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
+                return { credentials, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
             },
         } } : {}),
         resolveCurrentPluginMaterializationRef,
@@ -4804,7 +4872,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             readSpawnFailureLimits: params?.readSpawnFailureLimits,
             agentCli: agentCliService,
             systemToolsForPlugin(pluginId) {
-                return systemToolServicesByPluginId.get(pluginId) ?? emptySystemToolService;
+                return resolvePluginSystemTools(pluginId) ?? emptySystemToolService;
             },
             resolveExecutable: executableResolver,
             async resolvePath() {
@@ -5548,6 +5616,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 throw error;
             }
         };
+        const validateCheckoutPath = (source: ReturnType<typeof currentWorkspaceSource>, path: string, root: string) =>
+            source.validatePathWithinRoot ? source.validatePathWithinRoot(path, root) : validatePath(path, root);
         const readDeclaredDotenv = (scope: DotenvScope, variable?: string) => readCheckout(scope, async selected => {
             try {
                 const { accepted, serverHttpBaseUrl } = selected;
@@ -5594,29 +5664,31 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 } : undefined;
             },
             async readFiles({ paths, ...scope }) {
-                const selected = await readAcceptedWorkspace(scope);
-                if (!selected) return undefined;
-                const root = selected.accepted.workspace.rootPath;
-                return Promise.all(paths.map(async path => {
-                    const file = validatePath(path, root);
-                    if (!file.valid) return undefined;
-                    try {
-                        if (!(await stat(file.resolvedPath)).isFile()) return undefined;
-                        return await readFile(file.resolvedPath, { signal: seed.signal });
-                    } catch (error) {
-                        seed.signal.throwIfAborted();
-                        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
-                        throw error;
-                    }
-                }));
+                return readCheckout(scope, async ({ accepted }) => {
+                    const source = currentWorkspaceSource();
+                    const root = accepted.workspace.rootPath;
+                    return await Promise.all(paths.map(async path => {
+                        try {
+                            const file = await validateCheckoutPath(source, path, root);
+                            const info = file.valid ? await source.stat(file.resolvedPath) : undefined;
+                            seed.signal.throwIfAborted();
+                            if (!file.valid || !info?.isFile()) return undefined;
+                            const bytes = await source.readFile(file.resolvedPath);
+                            seed.signal.throwIfAborted();
+                            return bytes;
+                        } catch (error) {
+                            seed.signal.throwIfAborted();
+                            if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
+                            throw error;
+                        }
+                    }));
+                });
             },
             async resolveExistingFile({ path, ...scope }) {
                 return readCheckout(scope, async ({ accepted }) => {
                     try {
                         const source = currentWorkspaceSource();
-                        const file = source.validatePathWithinRoot
-                            ? await source.validatePathWithinRoot(path, accepted.workspace.rootPath)
-                            : validatePath(path, accepted.workspace.rootPath);
+                        const file = await validateCheckoutPath(source, path, accepted.workspace.rootPath);
                         if (!file.valid) return undefined;
                         const info = await source.stat(file.resolvedPath);
                         seed.signal.throwIfAborted();
@@ -5690,8 +5762,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             : undefined;
                     }
                     : undefined;
+            const resolveRequesterSessionFile = params?.resolveRequesterSessionFile;
+            const requesterAccountId = seed.admittedRequesterAccountId;
             return invocationServiceOwners.createServices({ ...seed, worktreeEnvironment,
-                databaseEngines: { ...databaseEngines, mayUseComputerFiles: async () => (await readRequesterReader()).kind === 'daemon' },
+                databaseEngines: { ...databaseEngines, mayUseComputerFiles: async () => (await readRequesterReader()).kind === 'daemon',
+                    ...(approval && requesterAccountId && resolveRequesterSessionFile ? {
+                        readSessionFile: read => resolveRequesterSessionFile({
+                            read, context: { ...approval, externalActionExecutionAuthorization: authorization },
+                            requesterAccountId, signal: seed.signal,
+                        }),
+                    } : {}) },
                 readCheckpointedSourceAutomation,
                 requesterAccount: seed.requesterAccount ?? accountExecution?.savedSecretOperationContext,
                 growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,
@@ -5737,7 +5817,40 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;
     targetActionInvocations = buildTargetActionInvocationRegistry({
-        ...(designRender ? { bindNativeDaemonAction: identity => bindDaemonDesignRenderAction(designRender, identity) } : {}),
+        publishDocumentListener: params?.publishDocumentListener,
+        bindNativeDaemonAction(identity, invokeDefault) {
+            if (!isOwnSessionReviewCountActionV1(identity)) {
+                return designRender && bindDaemonDesignRenderAction(designRender, identity);
+            }
+            return async (input, context, admitted) => {
+                const binding = admitted?.externalActionExecutionAuthorization?.binding;
+                if (!binding || binding.accountId === binding.custodianAccountId || binding.admittedMachineRole !== 'use') {
+                    return invokeDefault(input, context, admitted);
+                }
+                if (!params?.executeNativeReviewCount || !admitted || !readForeignOwnSessionReviewCountTargetV1(binding)) {
+                    throw new PluginError({ code: 'machine_manage_required', message: 'This Action needs Manage on this Machine.' });
+                }
+                const [plugin] = resolvedRuntimeRegistry.readAdmittedBackgroundServicePlugins?.([identity.pluginId]) ?? [];
+                if (!plugin) throw new PluginError({ code: 'action_unavailable' });
+                const dependency = plugin.target.manifest.contributes.managedDependencies[0];
+                return params.executeNativeReviewCount({
+                    context: admitted, input, signal: context.signal,
+                    count: { generation: resolvedRuntimeRegistry.generation, plugin, localId: identity.localId,
+                        requesterAccountId: binding.accountId, correlationId: context.invocationId ?? randomUUID() },
+                    ...(dependency ? { readManagedTool: async () => {
+                        try {
+                            return await resolveAgentPreflightManagedExecutable({ pluginId: identity.pluginId,
+                                executable: { kind: 'managedDependency', id: dependency.id },
+                                isCurrent: () => isCurrentPluginOccurrence(identity.pluginId, plugin.occurrenceId) });
+                        } catch (error) {
+                            if (!isPluginError(error) || error.code !== 'plugin_managed_dependency_executable_unavailable') throw error;
+                            throw new PluginError({ code: error.code,
+                                message: 'Ask someone with Manage access to install the review tool on this Machine.' });
+                        }
+                    } } : {}),
+                });
+            };
+        },
         ...(params?.resolveSessionResourceAccess ? {
             resourceSessionHomeServerId: sessionCredentialsHomeServerIdentityId ?? sessionCredentialsServerId,
         } : {}),
@@ -5761,6 +5874,61 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     'deployment.target_role.approval_scope.host', 'client_required');
         },
         readMachineLocalDatabaseAgentLevel,
+        bindDesignBuilds(context, invocation) {
+            type DesignBuilds = NonNullable<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['bindDesignBuilds']>>;
+            const unavailable = () => new PluginError({ code: 'artifact_content_unavailable' });
+            let bound: Promise<{ serverUrl: string; service: DesignBuilds }> | undefined;
+            const bind = () => bound ??= (async () => {
+                const authority = params?.accountExecution;
+                const authorization = context.externalActionExecutionAuthorization;
+                const requester = readRequesterAccountActionTransportContext(authorization);
+                const serverId = context.serverId ?? authority?.serverIdentityId ?? sessionCredentialsServerId;
+                const credentials = requester?.credentials ?? (authorization ? null : await readSessionCredentials());
+                const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+                if (!credentials || !accountId || !serverId
+                    || (requester ? !await requester.isCurrent() : !await canUseLocalRuntimeAccount(context, accountId, serverId))) {
+                    throw new PluginError({ code: 'artifact_content_unavailable', message: 'Design Account access is unavailable.' });
+                }
+                const homeId = authorization?.binding.serverIdentityId ?? authority?.serverIdentityId
+                    ?? sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
+                const serverUrl = requester?.serverHttpBaseUrl ?? authority?.serverUrl ?? resolveServerHttpBaseUrl();
+                const readImage = invocation.services.sessions.current?.media.readImageBytes;
+                const service = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId ?? serverId }).bindDesignBuilds({
+                    signal: invocation.signal,
+                    ...artifactWriteAttributionFromActionContextV1({ ...context, runtimeAccountId: accountId }),
+                    sessionId: invocation.session?.id,
+                    ...(authorization ? { async mutationAuthorizationHeaders(request) {
+                        const headers = await authorization.requesterHttpProjection?.createRequestHeaders({
+                            ...request, effectActionId: authorization.binding.actionId, signal: invocation.signal,
+                        });
+                        if (!headers) throw unavailable();
+                        return headers;
+                    } } : {}),
+                    async verifyHome(requested) {
+                        if (!areServerProfileIdentifiersEquivalent(homeId, requested)
+                            && !areServerProfileIdentifiersEquivalent(serverId, requested)) {
+                            throw new PluginError({ code: 'artifact_content_unavailable', message: 'Select a Design Artifact on this Home.' });
+                        }
+                    },
+                    async readOriginalImage(image) {
+                        if (!readImage) throw unavailable();
+                        return readImage(image, { signal: invocation.signal });
+                    },
+                });
+                return { serverUrl, service };
+            })();
+            const run = async <Result>(invoke: (service: DesignBuilds) => Promise<Result>) => {
+                const { serverUrl, service } = await bind();
+                return runWithServerHttpBaseUrl(serverUrl, () => invoke(service));
+            };
+            return {
+                save: input => run(service => service.save(input)),
+                list: design => run(service => service.list(design)),
+                read: (design, number, selectPicture, options) => run(service => service.read(design, number, selectPicture, options)),
+                putDecisions: input => run(service => service.putDecisions(input)),
+                delete: (design, number) => run(service => service.delete(design, number)),
+            };
+        },
         bindCanvasEditDecision(context) {
             const authority = params?.accountExecution;
             const serverId = authority?.serverIdentityId ?? authority?.serverId;
@@ -5771,14 +5939,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return async (input, prepare) => {
                 const errorCode = 'doc_edit_proposal_present_person_required';
                 const credentials = await readSessionCredentials();
-                if (!credentials || !await authority.isCurrent()
-                    || !await canUseLocalRuntimeAccount(context, readAccountIdFromToken(credentials.token), serverId))
+                const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+                if (!credentials || !await authority.isCurrent() || !await canUseLocalRuntimeAccount(context, accountId, serverId))
                     return { ok: false, errorCode, error: errorCode };
                 const { createDiscussionActionDeps } = await import('@/discussions/discussionActionDeps');
                 const discussion = createDiscussionActionDeps({ credentials, serverId: requestedHome, serverHttpBaseUrl: authority.serverUrl,
                     ...(authority.readHomeFeatures ? { resolveServerFeaturesSnapshot: authority.readHomeFeatures } : {}) }).discussionAction;
                 return await runWithServerHttpBaseUrl(authority.serverUrl, () =>
-                    createCredentialedAccountArtifactStore(credentials).decideCanvasEditProposal(input, context, args => discussion({ ...args,
+                    createCredentialedAccountArtifactStore(credentials).decideCanvasEditProposal(input,
+                        { ...context, runtimeAccountId: accountId ?? context.runtimeAccountId }, args => discussion({ ...args,
                         context: { ...args.context, externalActionExecutionAuthorization: undefined } }), prepare));
             };
         },
@@ -6480,10 +6649,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             candidate.identity.pluginId === ref.pluginId
             && candidate.identity.localId === ref.localId
         ));
-        const target = resolveExactActivationTarget(ref.pluginId);
         if (
-            !target
-            || !provider
+            !provider
             || (kind === 'requestCost' || kind === 'batch' ? provider.definition[kind] === undefined
                 : (kind === 'catalog' ? readContributedProviderCatalogParserIds : readContributedProviderUsageParserIds)(
                     provider.definition as unknown as Readonly<Record<string, unknown>>,
@@ -6497,7 +6664,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }]);
         const projected = projectTargetProviderRuntimes({
             providers: Object.freeze([provider]),
-            activationTargets: Object.freeze([target]),
+            activationTargets: authoritativeContributes.activationTargets,
             targetRegistrations: activatedRegistry.targetRegistrations.filter((entry) => (
                 entry.pluginId === ref.pluginId
                 && entry.registration.family === 'providers'
@@ -7003,15 +7170,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
         }
         const requestAuth = operationAuthority?.requestAuth ?? null;
-        // A contribution can use ordinary Provider credentials as well as
-        // connected subscriptions. Only admitted request-auth purposes select
-        // shared consumer custody; an opt-in or placement alone is not enough.
+        // Subscription Providers still need a bound request-auth purpose.
+        // Keyless Providers opt into the same shared consumer custody.
         const sharingEligible = isSharedProviderAdmission(declaration, purposeBindings, requestAuth?.qualifiedRequestAuthUses ?? []);
         const sharedGateway = sharingEligible ? input.sharedGateway : undefined;
         // A Team Connected Account/Pool source has no Provider Connection.
         // Its admitted broker operation already owns process and request-auth
-        // custody; only connection-backed callers require a shared placement.
-        if (sharingEligible && !sharedGateway && input.operationClaim?.kind !== 'providerBroker') {
+        // custody. A keyless local probe without a saved connection can also
+        // use its own operation custody.
+        if (sharingEligible && !sharedGateway && input.operationClaim?.kind !== 'providerBroker'
+            && (declaration.connectedAccounts.length > 0 || input.operationClaim?.kind === 'sessionDemand')) {
             lifetime.complete();
             await operationAuthority?.cleanup().catch(() => undefined);
             return refuse('shared_gateway_binding');
@@ -7469,6 +7637,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 localId: registration.localId, ...runtime })];
         }),
         invocationServiceOwners,
+        systemToolsForPlugin: resolvePluginSystemTools,
         resolvePlugin(ref) {
             const target = resolveExactActivationTarget(ref.pluginId);
             if (
@@ -7550,8 +7719,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const verifiedBinding = verifyAgentExecutionRunRunnerBindingV1(binding);
             if (verifiedBinding.sourceCustody.kind === 'development') {
                 if (runnerSnapshotIdentity
-                    && isRunnerPinnedDevelopmentAgentSource(verifiedBinding)
-                    && retainedAgentSourceMatchesRunner(runnerSnapshotIdentity, verifiedBinding)) {
+                    && isRunnerPinnedDevelopmentAgentSource(verifiedBinding)) {
                     return await verifyRunnerAgentBindingAgainstGeneration({
                         paths: resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir }),
                         binding: verifiedBinding,
@@ -7754,9 +7922,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 : null;
         };
 
-    resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, signal }) => {
+    resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, withholdAccount, signal }) => {
         const context = await resolveAgentAccountSettingsApplicationContext({
-            mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, signal,
+            mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, withholdAccount, signal,
             registry: { contributes: authoritativeContributes, createPluginSettingsService: createAmbientPluginSettingsService },
             readReleasedAccountSettings: readAmbientReleasedAgentSettings,
         });
@@ -7792,24 +7960,30 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 signal: agentParams.signal })
             : undefined);
         if (nativeOperation && agentParams.auxiliaryNativeOperation) agentParams.auxiliaryNativeOperation.retainCleanup(nativeOperation);
-        const agentIsolation = nativeOperation?.agentIsolation ?? params?.agentIsolation;
-        const agentSystemTools = createDeclaredAgentCliSystemToolService({
-            ...(!agentParams.agentCliLaunch ? { readMemberLaunch: () => readMemberAgentCliLaunchContext(agentIsolation, 'agent_invocation_services') } : {}),
+        const agentIsolation = nativeOperation?.agentIsolation ?? agentParams.sessionControlAgentIsolation ?? params?.agentIsolation;
+        const readMemberLaunch = () => readMemberAgentCliLaunchContext(agentIsolation, 'agent_invocation_services');
+        const binding = declaredAgent.catalogEntry?.agentCliSystemTool;
+        const runtimeSpec = declaredAgent.runtimeSpec;
+        const definitions = projectPluginSystemToolContributions(
+            systemToolDefinitionsByPluginId.get(agentParams.pluginId) ?? Object.freeze([]),
+        );
+        const hostProcessEnv = createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir });
+        const agentSystemTools = await prepareDeclaredAgentCliSystemToolService({
+            readMemberLaunch,
             agentId: agentParams.agentId,
             localAgentId: declaredAgentLocalId,
-            binding: declaredAgent.catalogEntry?.agentCliSystemTool,
-            runtimeSpec: declaredAgent.runtimeSpec,
+            binding,
+            runtimeSpec,
             agentCliLaunch: agentParams.agentCliLaunch,
-            definitions: projectPluginSystemToolContributions(
-                systemToolDefinitionsByPluginId.get(agentParams.pluginId) ?? Object.freeze([]),
-            ),
-            processEnv: createAgentCliHostResolutionEnvironment({
-                ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
-            }),
+            ...(agentParams.presetAgentCliEnvironment ? {
+                preset: { environment: agentParams.presetAgentCliEnvironment, cwd: agentParams.cwd },
+            } : {}),
+            definitions,
+            processEnv: hostProcessEnv,
             delegate: declaredAgent.catalogEntry?.agentCliSystemTool
                 ? systemToolServicesByPluginId.get(agentParams.pluginId)
                 : undefined,
-        });
+        }, agentParams.signal);
         const storePaths = resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir });
         // Callers address an Agent by its host routing id, which is
         // qualified for an installed Agent and differently cased for some
@@ -7898,7 +8072,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ]),
             ...(agentParams.environment ? { environment: agentParams.environment } : {}),
             ...(nativeOperation ? { agentIsolation: nativeOperation.agentIsolation,
-                requesterIdentity: nativeOperation.requesterIdentity, defaultCwd: agentParams.nativeOperation ? agentParams.cwd : nativeOperation.workingDirectory } : {}),
+                requesterIdentity: nativeOperation.requesterIdentity, defaultCwd: agentParams.nativeOperation ? agentParams.cwd : nativeOperation.workingDirectory }
+                : agentParams.sessionControlAgentIsolation ? { agentIsolation: agentParams.sessionControlAgentIsolation,
+                    defaultCwd: agentParams.cwd } : {}),
             ...(agentParams.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: agentParams.prepareAgentNativeLaunch } : {}),
             ...(agentParams.assertLaunchCurrent ? { assertLaunchCurrent: agentParams.assertLaunchCurrent } : {}),
             ...(exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId } : {}),
@@ -7906,6 +8082,44 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(agentParams.selectedHttpPurposeOwner ? { selectedHttpPurposeOwner: agentParams.selectedHttpPurposeOwner } : {}),
             ...(agentSystemTools ? { systemTools: agentSystemTools } : {}),
         } };
+    }
+
+    function bindReviewPlacement(input: Readonly<{
+        exec: ExecService;
+        pluginId: string;
+        agentId: string;
+        localAgentId: string;
+        isolation?: HostAgentIsolationLaunchContext;
+        sourceCustody?: PluginSourceCustody;
+        isCurrent(): boolean;
+        prepare(signal: AbortSignal, cwd: string, launch?: ExecutionRunLaunchInput): Promise<ExecutionRunNativeOperation | undefined>;
+    }>): void {
+        if (!input.isolation) return;
+        bindMemberReviewLaunch(input.exec, (request, signal) => prepareMemberReviewLaunch({
+            request, signal, isolation: input.isolation,
+            prepareNativeOperation: () => input.prepare(signal, request.cwd, request.launch),
+            readRegistration() {
+                const [plugin] = resolvedRuntimeRegistry.readAdmittedBackgroundServicePlugins?.([input.pluginId]) ?? [];
+                if (!plugin || !input.sourceCustody || !pluginSourceCustodyEqual(plugin.sourceCustody, input.sourceCustody)
+                    || !input.isCurrent()) throw new PluginError({ code: 'plugin_generation_stale' });
+                return { plugin, generation: resolvedRuntimeRegistry.generation, agentId: input.agentId, localAgentId: input.localAgentId };
+            },
+            async readManagedTool({ plugin }) {
+                const agent = authoritativeContributes.agents.find(candidate =>
+                    candidate.pluginId === input.pluginId && (candidate.identity?.localId ?? candidate.id) === input.localAgentId);
+                const dependency = agent && resolveAgentRuntimeManagedDependencyId(agent);
+                if (!dependency) return undefined;
+                try {
+                    return await resolveAgentPreflightManagedExecutable({ pluginId: input.pluginId,
+                        executable: { kind: 'managedDependency', id: dependency },
+                        isCurrent: () => input.isCurrent() && isCurrentPluginOccurrence(input.pluginId, plugin.occurrenceId) });
+                } catch (error) {
+                    if (!isPluginError(error) || error.code !== 'plugin_managed_dependency_executable_unavailable') throw error;
+                }
+                throw new PluginError({ code: 'plugin_managed_dependency_executable_unavailable',
+                    message: 'Ask someone with Manage access to install the review tool on this Machine.' });
+            },
+        }));
     }
 
     const resolvedRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
@@ -8103,6 +8317,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const admission = startContext?.machineAdmission;
             // Later observations use the Machine publisher. Only Start can bind an eligible member to it.
             const ownStart = admission && admission.actorAccountId === admission.custodianAccountId;
+            const authorization = startContext?.callerInputAuthorization;
+            const sealedFindingStart = startContext?.serviceDatabaseFinding;
+            const openFindingPublication = admission && !ownStart && !input.restoreDatabaseMembersOnly && authorization
+                && (authorization.binding.accountEncryptionMode === 'plain' || sealedFindingStart)
+                ? getDaemonServiceDatabaseFindingPublisher(input.workspace.serverId)
+                : undefined;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
                 ...(admission && startContext ? {
                     bindAccountKv(pluginId, occurrenceId) {
@@ -8117,6 +8337,26 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     async admitWorktreeDatabaseAutomation(target) {
                         const access = await readMachineLocalDatabaseAgentLevel(target, { ...startContext, authority: 'account_automation' });
                         return access !== undefined && !('ok' in access);
+                    },
+                } : openFindingPublication && authorization ? {
+                    async openWorktreeDatabaseFindingPublication(member, signal) {
+                        const report = await openFindingPublication({ kind: 'open', member,
+                            authorizationToken: authorization.token, requestId: authorization.binding.requestId }, signal);
+                        if (!report) return;
+                        if (authorization.binding.accountEncryptionMode === 'plain' && !sealedFindingStart) {
+                            return async finding => { await report(finding); };
+                        }
+                        if (!sealedFindingStart) return;
+                        const sourceScope = { serverId: input.workspace.serverId, machineId: input.workspace.machineId };
+                        const sourceInstanceId = databaseFindingEventSourceInstanceId({ v: 1, sourceScope,
+                            subject: projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, member) });
+                        const seal = bindServiceDatabaseFindingEvidence({
+                            accountId: authorization.binding.accountId, sourceInstanceId, sourceScope, start: sealedFindingStart, signal: report.signal,
+                        });
+                        return seal && (async (finding, normalizedShape) => {
+                            const sealed = await seal(finding, normalizedShape);
+                            if (sealed) await report(sealed);
+                        });
                     },
                 } : {}) },
             });
@@ -8294,15 +8534,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             );
         },
         addRuntimeDisposable: activatedRegistry.addRuntimeDisposable,
-        projectMcpServerItems(catalog, projectRefusals) {
+        async projectMcpServerItems(catalog, projectRefusals) {
             const declarations = authoritativeContributes.mcpServers ?? [];
             return projectPluginMcpServerItems({ catalog,
                 activePlugins: projectRefusals?.size ? declarations.filter(entry => !entry.pluginId || !projectRefusals.has(entry.pluginId)) : declarations,
-                resolveExecutable: async (ref, pluginId) => {
-                    const executable = await executableResolver(ref, pluginId);
-                    if (executable.release) activatedRegistry.addRuntimeDisposable(pluginId, { dispose: executable.release });
-                    return executable;
-                },
             });
         },
         async materializePluginMcpServers(input) {
@@ -8330,7 +8565,26 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 servers = await resolver.resolveForSession({ ...resolutionInput, directory: input.directory });
             }
             input.signal?.throwIfAborted();
-            return servers;
+            const materialized: ResolvedSessionMcpServer[] = [];
+            for (const server of servers) {
+                const ref = parseMcpPluginItemIdV1(server.id);
+                const entry = ref && authoritativeContributes.mcpServers?.find(candidate =>
+                    candidate.pluginId === ref.pluginId && candidate.definition.id === ref.localId);
+                const transport = entry?.definition.kind === 'static' ? entry.definition.transport : undefined;
+                if (!ref || transport?.kind !== 'stdio') {
+                    materialized.push(server);
+                    continue;
+                }
+                const executable = await executableResolver(transport.executable, ref.pluginId);
+                if (executable.release) input.addDisposable({ dispose: executable.release });
+                input.signal?.throwIfAborted();
+                materialized.push({ ...server, transport: {
+                    kind: 'stdio',
+                    config: { command: executable.command, args: [...(executable.args ?? []), ...(transport.args ?? [])] },
+                    env: executable.env,
+                } });
+            }
+            return materialized;
         },
         createPluginMcpSessionResolver(mcpParams) {
             const target = resolveExactActivationTarget(mcpParams.pluginId);
@@ -8444,7 +8698,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                                 name: tool.name,
                                                 ...(tool.description === undefined ? {} : { description: tool.description }),
                                                 inputSchema: tool.inputSchema,
-                                                ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
                                                 async handler(args: unknown, context: Readonly<{ signal: AbortSignal }>) {
                                                     const result = await client.callTool(
                                                         tool.name,
@@ -8704,15 +8957,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 systemTools: verified.manifest.contributes.systemTools,
                 hostAccess: verified.manifest.hostAccess,
             });
-            const retainedLeaf = await loadRetainedAgentRuntimeLeaf({
+            const retainedLeaf = await loadAttestedRunnerAgentRuntimeLeaf({
                 paths,
-                binding: verified.binding,
-                ...(verified.sourceKind === 'development' ? {
-                    developmentOccurrenceId: verified.cacheIdentity,
-                    ...(isRunnerPinnedDevelopmentAgentSource(verified.binding) ? {
-                        developmentRunnerSnapshotIdentity: input.runnerSnapshotIdentity,
-                    } : {}),
-                } : {}),
+                attested: verified,
+                runnerSnapshotIdentity: input.runnerSnapshotIdentity,
             });
             let acquired = false;
             try {
@@ -9045,21 +9293,31 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 definitions: systemToolDefinitions,
                 registerGrant() {},
             });
-            const systemTools = createDeclaredAgentCliSystemToolService({
-                ...(!agentParams.agentCliLaunch ? { readMemberLaunch: () => readMemberAgentCliLaunchContext(params?.agentIsolation, 'retained_runner_agent_services') } : {}),
+            const toolBinding = declaredAgent.catalog?.agentCliSystemTool;
+            const runtimeSpec = declaredAgent.cli ? projectNativeAgentCliRuntimeDescriptor({
+                agentId: binding.agentId, pluginId: binding.pluginId, title: declaredAgent.title, cli: declaredAgent.cli,
+            }) : undefined;
+            const hostProcessEnv = createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir });
+            const systemTools = await prepareDeclaredAgentCliSystemToolService({
+                readMemberLaunch: requestSignal => agentParams.agentIsolation
+                    ? readInvocationMemberAgentCliLaunch({
+                        agentIsolation: agentParams.agentIsolation,
+                        prepareNativeOperation: agentParams.prepareNativeOperation,
+                    }, requestSignal ? AbortSignal.any([agentParams.signal, requestSignal]) : agentParams.signal,
+                    'retained_runner_agent_services')
+                    : readMemberAgentCliLaunchContext(params?.agentIsolation, 'retained_runner_agent_services'),
                 agentId: binding.agentId,
                 localAgentId: binding.localAgentId,
-                binding: declaredAgent.catalog?.agentCliSystemTool,
-                ...(declaredAgent.cli ? { runtimeSpec: projectNativeAgentCliRuntimeDescriptor({
-                    agentId: binding.agentId, pluginId: binding.pluginId, title: declaredAgent.title, cli: declaredAgent.cli,
-                }) } : {}),
+                binding: toolBinding,
+                runtimeSpec,
                 agentCliLaunch: agentParams.agentCliLaunch,
+                ...(agentParams.presetAgentCliEnvironment ? {
+                    preset: { environment: agentParams.presetAgentCliEnvironment, cwd: agentParams.cwd },
+                } : {}),
                 definitions: systemToolDefinitions,
-                processEnv: createAgentCliHostResolutionEnvironment({
-                    ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
-                }),
+                processEnv: hostProcessEnv,
                 delegate: genericSystemTools,
-            });
+            }, agentParams.signal);
             const retainedManagedDependencies = binding.sourceCustody.kind === 'development'
                 && currentOccurrenceId
                 ? managedDependencies
@@ -9199,6 +9457,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ),
                 },
             );
+            if (agentParams.prepareNativeOperation) bindReviewPlacement({
+                exec: services.exec, pluginId: binding.pluginId, agentId: binding.agentId, localAgentId: binding.localAgentId,
+                isolation: agentParams.agentIsolation, sourceCustody: binding.sourceCustody,
+                isCurrent: agentParams.isOccurrenceCurrent, prepare: agentParams.prepareNativeOperation,
+            });
             const resourceDescriptors = retainedResources && services.availability('resources').status === 'available'
                 ? retainedResources.describe(services.resources) : {};
             const eventSubscriptions = Object.freeze(
@@ -9247,7 +9510,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         async createAgentInvocationServices(agentParams) {
             const prepared = await prepareAgentInvocationServiceOperation(agentParams);
-            return invocationServiceOwners.createOperationServices(prepared.seed, prepared.operation);
+            const services = invocationServiceOwners.createOperationServices(prepared.seed, prepared.operation);
+            if (agentParams.nativeOperation && agentParams.nativeOperation.requesterBeforePlacement?.kind !== 'owner_person') bindReviewPlacement({
+                exec: services.exec, pluginId: agentParams.pluginId, agentId: agentParams.agentId,
+                localAgentId: prepared.seed.contribution.id, isolation: agentParams.nativeOperation.agentIsolation,
+                sourceCustody: prepared.seed.sourceCustody, isCurrent: prepared.seed.isOccurrenceCurrent,
+                prepare: async () => agentParams.nativeOperation,
+            });
+            return services;
         },
         async prepareBackgroundServiceProcessAgentServices(agentParams) {
             const prepared = await prepareAgentInvocationServiceOperation({
@@ -9357,6 +9627,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     pluginId: resourceParams.callerPluginId,
                     resourceId: resourceParams.resourceId,
                     preferDemandedSnapshot: true,
+                    ...(resourceParams.fresh ? { fresh: resourceParams.fresh } : {}),
                     ...(resourceParams.requesterAccountId ? { requesterAccountId: resourceParams.requesterAccountId } : {}),
                     ...(resourceParams.requesterContext ? { requesterContext: resourceParams.requesterContext } : {}),
                     ...(resourceParams.query ? { query: resourceParams.query } : {}),

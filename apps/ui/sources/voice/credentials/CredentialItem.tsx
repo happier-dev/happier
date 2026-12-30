@@ -15,19 +15,17 @@ import { Item } from '@/components/ui/lists/Item';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useSavedSecretCatalog, useSavedSecretCatalogName } from '@/components/secrets/useSavedSecretCatalog';
 import { Modal } from '@/modal';
-import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { storage, useSetting } from '@/sync/domains/state/storage';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { sync } from '@/sync/sync';
-import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
-  bindAccountVoiceCredentialSavedSecret,
   resolveExactAccountVoiceCredentialSecretId,
+  projectVoiceCredentialAccessReviewRequirement,
   resolveAccountVoiceCredential,
   resolveAccountVoiceCredentialSourceSelection,
   resolveAccountVoiceCredentialStatus,
@@ -44,7 +42,6 @@ import {
   type VoiceRuntimeFailureOutcome,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { VoiceRawCredentialAccessReview } from './VoiceRawCredentialAccessReview';
-import { projectVoiceCredentialAccessReviewRequirement } from './credentialReadiness';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
@@ -108,6 +105,8 @@ export type VoiceCredentialItemStatus = Readonly<{
   usable: boolean;
   source: AccountVoiceCredentialSource | null;
   credentialIdentity: string | null;
+  /** Whether a usable key belongs to somebody else, so that only a Machine can use it. */
+  requiresMachine: boolean;
 }>;
 
 /** Trusted account-settings surface for one canonical SavedSecret slot binding. */
@@ -153,13 +152,16 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
     : Object.freeze({ status: 'missing' as const, reference: null });
   const reference = credentialStatus.reference;
   const selectedSecretName = useSavedSecretCatalogName(reference?.secretId ?? null, expectedSettingsScope);
+  const requiresMachine = credentialStatus.status === 'ready'
+    && projectVoiceCredentialAccessReviewRequirement(credentialStatus.savedSecret) !== 'linked';
   const status = React.useMemo(() => ({
     status: credentialStatus.status,
     exists: reference !== null,
     usable: credentialStatus.status === 'ready',
     source: reference?.source ?? null,
     credentialIdentity: reference?.secretId ?? null,
-  }), [credentialStatus.status, reference?.secretId, reference?.source]);
+    requiresMachine,
+  }), [credentialStatus.status, reference?.secretId, reference?.source, requiresMachine]);
 
   React.useEffect(() => props.onStatusChanged?.(status), [props.onStatusChanged, status]);
 
@@ -173,7 +175,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
         : t('settingsVoice.local.voiceCredential.setOnAccount')
       : props.machineId && props.machineLabel
         ? t('settingsVoice.local.voiceCredential.notSetWithFallback', { machine: props.machineLabel })
-        : t('settingsVoice.local.voiceCredential.notSetOnAccount');
+        : t('settingsVoice.local.notSet');
 
   // A readable catalog with usable records can offer Saved Secret selection.
   const offersSavedSecretSelection = Boolean(props.contribution)
@@ -259,39 +261,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
         });
         if (selection.kind === 'dismissed') return;
         const selectedSecretId = selection.secretRef;
-        if (selection.kind === 'connected' && !props.credentialSourcePurpose) {
-          // Adding a dormant slot must preserve the selected Connected Account.
-          // The sheet already created the resource; this writer only links its reference.
-          const expectedSettingsVersion = readCurrentSettings().settingsVersion;
-          if (expectedSettingsVersion === null) throw new Error('account_settings_version_unavailable');
-          const result = await sync.mutateAccountSettingsOnce({
-            expectedSettingsScope,
-            expectedSettingsVersion,
-            mutate: raw => ({
-              settings: bindAccountVoiceCredentialSavedSecret({
-                settings: settingsParse(raw), contribution,
-                credentialSlotId: props.credentialSlotId, machineId: props.machineId,
-                secretId: selectedSecretId, expectedSecretId, expectedSecretUpdatedAt,
-              }).accountSettings,
-              value: undefined,
-            }),
-          });
-          if (result.status === 'outcomeUnknown') {
-            await reportVoiceCredentialMutationOutcomeUnknown(contribution, gesture, 'saved_secret_binding_outcome_unknown');
-            return;
-          }
-          requireOneShotAccountSettingsMutationApplied(result);
-          props.onChanged?.();
-          return;
-        }
-        // Connect owns creation; this handler links its reference.
-        // An explicit selection always writes the state it asserts, including
-        // when the slot already names this record: the row reports the source
-        // that is in effect, and a slot can hold an id whose source is dormant
-        // or whose record is gone. Re-asserting it is idempotent at the owner
-        // and is the only gesture that can repair either state.
-        // Both paths are checked against the same question the row asks:
-        // does this slot now USE the chosen record?
+        // The Settings operation owns whether this reference is active or dormant.
         const usesSelectedSecret = (produced: Settings): boolean => resolveAccountVoiceCredential(
           produced,
           contribution,
@@ -327,7 +297,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
           );
           await Modal.alertAsync(
             t('common.error'),
-            t('settingsVoice.local.voiceCredential.operationFailed'),
+            t('settingsVoice.realtimeProviders.operationFailed'),
           );
           return;
         }
@@ -342,7 +312,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
           'failed',
           readSafeVoiceRuntimeFailureCode(error) ?? 'voice_credential_gesture_failed',
         );
-        await Modal.alertAsync(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+        await Modal.alertAsync(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
       }
     })(), {
       tag: `VoiceCredentialItem.${props.contribution
@@ -357,10 +327,12 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
       id: 'useSavedSecret',
       title: t('secrets.actions.replace'),
     },
-    {
+    // A computer that falls back to the Account's key has no key of its own to remove.
+    ...(props.machineId && reference?.source !== 'machine_override' ? [] : [{
       id: 'remove',
       title: t('common.remove'),
-    },
+      subtitle: t('settingsVoice.local.voiceCredential.deleteAccountBody'),
+    }]),
   ];
 
   const credentialItem = offersSavedSecretSelection && reference
@@ -433,7 +405,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
       selectedForRawReview = false;
     }
   }
-  if (!props.contribution || !selectedForRawReview) {
+  if (!props.contribution || !selectedForRawReview || !reference) {
     return credentialItem;
   }
 
@@ -444,7 +416,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
         <VoiceRawCredentialAccessReview
           key={JSON.stringify(rawGrant)}
           contribution={props.contribution!}
-          grantRequirement={projectVoiceCredentialAccessReviewRequirement(credentialStatus)}
+          grantRequirement={projectVoiceCredentialAccessReviewRequirement(credentialStatus.savedSecret)}
           rawGrant={rawGrant}
           testID={props.testID
             ? `${props.testID}-raw-credential-access${index === 0 ? '' : `-${index}`}`

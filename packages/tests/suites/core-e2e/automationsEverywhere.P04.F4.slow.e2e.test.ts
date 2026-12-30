@@ -33,7 +33,7 @@ describe('AE.P04.F4 Action attachment authoring', () => {
     for (const [id, automation] of [
       ['workflow.run.summaries', { before: false, after: false, workflowStep: true }],
       ['ui.current_context.read', { before: false, after: false, workflowStep: false }],
-      [DEPLOYMENT_DEPLOY_ACTION_ID_V1, { after: false }],
+      [DEPLOYMENT_DEPLOY_ACTION_ID_V1, { before: true, after: true }],
     ] as const) {
       expect(await actor.execute('action.spec.get', { id }, context))
         .toMatchObject({ ok: true, result: { actionSpec: { automation } } });

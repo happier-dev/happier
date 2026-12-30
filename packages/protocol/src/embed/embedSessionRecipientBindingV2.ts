@@ -8,15 +8,14 @@ import { deriveApiTokenPermissionSigningSeedV1 } from '../crypto/keyDerivation.j
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachineInstallationIdentifierSchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { z } from '../zodRuntimePolicy.js';
-import { EmbedSessionRecipientBindingV2StringSchema } from './embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema } from './embedSessionRecipientBindingSchemasV1.js';
 
 /**
- * Version 2 of the owner's binding, for a limited API token or an Embed that starts work.
+ * The owner's signed statement for a limited API token or an Embed.
  *
- * It states everything the owner lets the token do, the token's public keys and the owner's
- * computers. Version 1 is a sealed digest, which only the Account can check. The token's caller
- * needs the computers' keys from here, so this version is readable and signed with a key that
- * only the Account content root yields. A replaced recovery key replaces that key too.
+ * It carries the token's permissions, public keys and the owner's computers. The caller
+ * can read it and verify its signature. Replacing the Account recovery key also replaces
+ * the signing key derived from the Account content root.
  */
 const DOMAIN = 'happier:api-token-permission:v2';
 
@@ -74,7 +73,7 @@ export function signEmbedSessionRecipientBindingV2(input: Readonly<{
 
 /** For Home, which can't check the signature. It only compares the statement with the row it stores. */
 export function readUnverifiedEmbedSessionRecipientBindingV2(binding: unknown): EmbedSessionRecipientBindingV2 | null {
-  const text = EmbedSessionRecipientBindingV2StringSchema.safeParse(binding);
+  const text = EmbedSessionRecipientBindingSchema.safeParse(binding);
   if (!text.success) return null;
   try {
     const parsed = PayloadSchema.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(text.data.split('.')[1]!, 'base64url'))));
@@ -87,7 +86,7 @@ export function verifyEmbedSessionRecipientBindingV2(input: Readonly<{
   binding: unknown;
   expected: Pick<EmbedSessionRecipientBindingV2, 'homeId' | 'accountId' | 'tokenId'>;
 } & ({ contentRoot: Uint8Array } | { permissionPublicKey: string })>): EmbedSessionRecipientBindingV2 | null {
-  const text = EmbedSessionRecipientBindingV2StringSchema.safeParse(input.binding);
+  const text = EmbedSessionRecipientBindingSchema.safeParse(input.binding);
   if (!text.success) return null;
   const [, payload, signature] = text.data.split('.') as [string, string, string];
   const publicKey = decodeBase64('contentRoot' in input

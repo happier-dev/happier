@@ -86,8 +86,11 @@ export async function ensureMachineRegistered(opts: Readonly<{
   caller?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   rePairInstallation?: MachineInstallationIdentityV1;
-  /** A just-approved pairing from the same Account: when the Home asks to pair this Machine again, this is that pairing. */
+  newMachineRecoveryProof?: Parameters<ApiClient['getOrCreateMachine']>[0]['newMachineRecoveryProof'];
+  /** A just-approved pairing from the same Account, eligible to re-pair or register after manual replacement. */
   approvedRePairInstallation?: MachineInstallationIdentityV1;
+  /** The approved sign-in already replaced the stored sign-in on this computer. */
+  approvedSignInStored?: true;
   publishInstallationKeySelfBinding?: true;
   recoveryLogger?: RecoveryLogger;
   isShuttingDown?: () => boolean;
@@ -115,16 +118,17 @@ export async function ensureMachineRegistered(opts: Readonly<{
       publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
       ...(opts.rePairInstallation ? { rePairInstallation: opts.rePairInstallation } : {}),
+      ...(opts.newMachineRecoveryProof ? { newMachineRecoveryProof: opts.newMachineRecoveryProof } : {}),
     });
     return await completed(machine, opts.machineId, false);
   } catch (error) {
     throwIfMachineRegistrationIsQuiescing(opts.isShuttingDown);
     if (opts.rePairInstallation) throw error;
     if (isMachineSignInRePairRequiredError(error)) {
-      if (!opts.approvedRePairInstallation) {
+      if (!opts.approvedRePairInstallation || opts.approvedSignInStored) {
         await markMachineSignInRefusedForActiveServer(opts.machineId, error.code);
-        throw error;
       }
+      if (!opts.approvedRePairInstallation) throw error;
       const machine = await opts.api.getOrCreateMachine({
         machineId: opts.machineId,
         metadata: opts.metadata,
@@ -134,7 +138,10 @@ export async function ensureMachineRegistered(opts: Readonly<{
       return await completed(machine, opts.machineId, false);
     }
 
-    if (isMachineReplacedError(error)) {
+    const manuallyReplaced = isMachineReplacedError(error) && error.manuallyReplaced;
+    if (manuallyReplaced && !opts.approvedRePairInstallation) throw error;
+
+    if (isMachineReplacedError(error) && !manuallyReplaced) {
       const caller = opts.caller ? ` (${opts.caller})` : '';
       const recoveryLogger = opts.recoveryLogger ?? logger;
       recoveryLogger.info(
@@ -159,7 +166,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
       return await completed(machine, replacementMachineId, true);
     }
 
-    if (!isMachineIdConflictError(error) && !isMachineRevokedError(error)) {
+    if (!manuallyReplaced && !isMachineIdConflictError(error) && !isMachineRevokedError(error)) {
       throw error;
     }
 
@@ -171,7 +178,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
     );
 
     const rotated = await rotateMachineIdForActiveServer({ expectedCurrentMachineId: opts.machineId,
-      recordReplacementCandidate: !isMachineRevokedError(error) });
+      recordReplacementCandidate: !manuallyReplaced && !isMachineRevokedError(error) });
 
     throwIfMachineRegistrationIsQuiescing(opts.isShuttingDown);
     const machine = await opts.api.getOrCreateMachine({
@@ -181,6 +188,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
       timeoutMs: opts.timeoutMs,
       publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
+      ...(opts.newMachineRecoveryProof ? { newMachineRecoveryProof: opts.newMachineRecoveryProof } : {}),
     });
 
     recoveryLogger.info(`[MACHINE] [RECOVERED] Machine id rotated${caller}: ${opts.machineId} -> ${rotated}`);

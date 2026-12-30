@@ -37,6 +37,35 @@ it.each([
     } finally { await screen.unmount(); }
 });
 
+const GIB = 1024 ** 3;
+const known = (value: number, missingCount = 0) => ({ state: 'known' as const, value, missingCount });
+// One value on the row (lab r3b `info-states`): what is known, and the Resources tab one press away has the rest.
+it.each([
+    ['measured', known(14), known(3 * GIB), false, '14% CPU · 3 GiB'],
+    ['warming', { state: 'unknown' as const, reason: 'warming' as const }, known(3 * GIB), false, 'Measuring…'],
+    ['partial', known(0, 2), known(420 * 1024 ** 2, 2), false, '420 MiB · Partial'],
+] as const)('says one value for a %s Session', async (_name, cpu, memory, held, value) => {
+    const cpuPercent = cpu.state === 'known' ? { ...cpu, warmingCount: 0 } : cpu;
+    const screen = await renderScreen(<SessionAboutResourcesItem machineName="build-box" onPress={() => {}} resources={{
+        reading: { state: 'live', observedAtMs: 1, total: { state: 'measured', processCount: 3, cpuPercent, memoryBytes: memory } },
+        held, offline: false, failure: undefined, refused: false }} />);
+    try {
+        expect(screen.getTextContent().replace('Resources', '').trim()).toBe(value);
+    } finally { await screen.unmount(); }
+});
+
+it('says when a held figure is from, without a CPU rate', async () => {
+    const screen = await renderScreen(<SessionAboutResourcesItem machineName="build-box" onPress={() => {}} resources={{
+        reading: { state: 'live', observedAtMs: 1, total: { state: 'measured', processCount: 3,
+            cpuPercent: { ...known(14), warmingCount: 0 }, memoryBytes: known(3 * GIB) } },
+        held: true, offline: false, failure: undefined, refused: false }} />);
+    try {
+        const text = screen.getTextContent();
+        expect(text).toContain('3 GiB · As of');
+        expect(text).not.toContain('—');
+    } finally { await screen.unmount(); }
+});
+
 it('says resources don’t apply for a guest, who is never told the Session’s computer', async () => {
     const initial = getStorage().getState();
     const serverId = 'about-resources-home';

@@ -138,8 +138,9 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   const borrowed = params.borrowedAttachment;
   // The client can end while the runner lives on: its release retires the attachment and removes
   // the descriptor. The person's pane stays alive, so only the runner decides a later Stop.
-  const releasedBorrowedPane = !expectedAttachmentId && params.stoppedAt !== undefined
-    && serviceability.retired === true && isInheritedTerminalPane(terminal.mode, metadata.startedBy);
+  // A retired Zellij pane is either given back or closed already; both leave only the runner.
+  const releasedBorrowedPane = !expectedAttachmentId && params.stoppedAt !== undefined && serviceability.retired === true
+    && (isInheritedTerminalPane(terminal.mode, metadata.startedBy) || terminal.mode === 'zellij');
   if (borrowed || releasedBorrowedPane) {
     const readLockPresence = () => classifySessionRunnerLockPresence({ sessionId: params.sessionId });
     if (borrowed && !terminalMetadataMatchesHostHandle(terminal, borrowed.info.handle, attachmentId)) {

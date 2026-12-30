@@ -66,7 +66,7 @@ describe('createFeedDomain retention', () => {
     it('retains equal feed rows on replay, including repeat keys, and applies changed content', () => {
         const api = createHarness();
         const first = { ...feedItem(1), repeatKey: 'relationship-a' };
-        api.get().applyFeedItems([first, feedItem(2), structuredClone(first)]);
+        api.get().applyFeedItems([first, feedItem(2), structuredClone(first)], 'fc2');
         const previous = api.get();
         const notified = vi.fn();
         api.subscribe(notified);
@@ -83,7 +83,7 @@ describe('createFeedDomain retention', () => {
 
         api.get().applyFeedItems([{ ...feedItem(3), repeatKey: 'relationship-a' }]);
         expect(api.get().feedItems.map((item) => item.id)).toEqual(['feed-3', 'feed-2']);
-        expect(api.get().feedHead).toBe('fc3');
+        expect(api.get().feedHead).toBe('fc2');
         expect(api.get().feedTail).toBe('fc2');
     });
 });

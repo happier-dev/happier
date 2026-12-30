@@ -47,6 +47,7 @@ export type DaemonAgentRuntimeTurnContributionsBridge = Readonly<{
     observeConnectedAccountIdentity?(observation: Extract<AgentSessionRuntimeEventV1,
         { kind: 'connected-account-identity-observed' }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
     pluginMcp?: import('@/mcp/runtime/pluginMcpPort').PluginMcpPort;
+    secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').SavedSecretSourceReaderV1;
     mcpRequestAuth?: import('@/mcp/runtime/mcpRequestAuth').McpRequestAuthPort;
     readTeamCredentialFailureEvidence?(params: Readonly<{
         sessionId: string;

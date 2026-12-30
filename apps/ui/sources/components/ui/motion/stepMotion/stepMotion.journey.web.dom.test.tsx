@@ -369,6 +369,47 @@ it('moves focus to a heading that arrives after the step, then to its later foca
     }
 });
 
+it('returns focus to a pressed button that the page draws outside the step', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('CSS', { escape: (id: string) => id });
+    setReducedMotionPreferenceOverride(true);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    // As the desktop Welcome does: the step hands its button to the page's corner once it stands.
+    function Welcome({ place }: { place: (shown: boolean) => void }) {
+        React.useLayoutEffect(() => { place(true); return () => place(false); }, [place]);
+        return <h1>Welcome</h1>;
+    }
+    function Journey() {
+        const [open, setOpen] = React.useState(false);
+        const [corner, setCorner] = React.useState(false);
+        const chrome = React.useRef<HTMLDivElement>(null);
+        const webChrome = React.useCallback(() => chrome.current ? [chrome.current] : [], []);
+        const move = (kind: 'step' | 'back', next: boolean) => runStepMove({ layer: 'workflow', kind, commit: () => setOpen(next) });
+        return <StepMotionStage>
+            <div ref={chrome}>{corner && <button data-testid="own-home" onClick={() => move('step', true)}>Run your own Home</button>}</div>
+            <StepMotionLayer layerKey="workflow" stepKey={open ? 'home' : 'welcome'} webChrome={webChrome}>
+                {open ? <><h1>Where should your Home live?</h1><button data-testid="go-back" onClick={() => move('back', false)}>Back</button></>
+                    : <Welcome place={setCorner} />}
+            </StepMotionLayer>
+        </StepMotionStage>;
+    }
+    const find = (testID: string) => container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+    try {
+        await act(async () => root.render(<Journey />));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        await act(async () => { find('own-home').focus(); pointerDown(find('own-home'), 1); click(find('own-home'), 1); });
+        await act(async () => { find('go-back').focus(); pointerDown(find('go-back'), 1); click(find('go-back'), 1); });
+        expect(document.activeElement).toBe(find('own-home'));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        setReducedMotionPreferenceOverride(null);
+        vi.unstubAllGlobals();
+    }
+});
+
 it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late QR is followed by %s', async (interruption) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('CSS', { escape: (id: string) => id });

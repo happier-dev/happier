@@ -10,9 +10,11 @@ import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
-import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -90,6 +92,7 @@ let directoryMissing = false;
 let signedOut = false;
 let runtimeReloadRequired = false;
 let revoked = false;
+let computerOff = false;
 /** A refusal whose words name the owner's provider, computer, folder and account. */
 const OWNER_REASON = 'Acme Models on studio-mac could not open /srv/private for owner@example.test';
 let namedRefusalAt: 'open' | 'send' | null = null;
@@ -155,7 +158,10 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
         if (actionId === (namedRefusalAt === 'open' ? 'session.open' : namedRefusalAt === 'send' ? 'session.message.send' : null)) {
             return Response.json({ v: 1, actionId, execution: { ok: false, errorCode: namedRefusalCode, error: OWNER_REASON } });
         }
-        if (actionId === 'session.open') return Response.json({ v: 1, actionId, execution: runtimeReloadRequired
+        if (actionId === 'session.open') return Response.json({ v: 1, actionId, execution: computerOff
+            ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }
+            : runtimeReloadRequired
             ? { ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'Private validation detail', details: {
                 errorDetail: { kind: 'launch_error', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', message: 'Private validation detail' },
             } }
@@ -205,6 +211,7 @@ describe('inactive Session in the admitted frame realm', () => {
         signedOut = false;
         runtimeReloadRequired = false;
         revoked = false;
+        computerOff = false;
         namedRefusalAt = null;
         waitsForPerson = null;
         queue.length = 0;
@@ -215,12 +222,12 @@ describe('inactive Session in the admitted frame realm', () => {
         storage.setState({ machines: {}, machineListByServerId: {} });
     });
     afterEach(() => { resetRuntimeFetch(); storage.setState(previous, true); });
-    it.each(['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked', 'named-open', 'named-send', 'own-choice'] as const)(
+    it.each(['allowed', 'refused', 'computer-off', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked', 'named-open', 'named-send', 'own-choice'] as const)(
         'shows the inactive composer under Send and retains the draft on typed refusal (%s)', async controls => {
         expect(isEmbedWindowContext()).toBe(true);
         const encryption = await createEmbedEncryption();
         const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
-        const canSubmit = ['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked', 'named-open', 'named-send', 'own-choice'].includes(controls);
+        const canSubmit = ['allowed', 'refused', 'computer-off', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked', 'named-open', 'named-send', 'own-choice'].includes(controls);
         const parentGrant = buildEmbedParentGrantV1({ send: controls !== 'view-only', approve: false,
             changeModel: false, models: null, permissionModes: null, sites: [], create: null }, {
             v: 1, ui: { attachments: false }, newChat: null,
@@ -234,6 +241,7 @@ describe('inactive Session in the admitted frame realm', () => {
         };
         admittedGrant = grant;
         refuseResume = controls === 'refused';
+        computerOff = controls === 'computer-off';
         reconnectRequired = controls === 'reconnect';
         poolUnavailable = controls === 'pool';
         directoryMissing = controls === 'folder-missing';
@@ -242,7 +250,7 @@ describe('inactive Session in the admitted frame realm', () => {
         namedRefusalAt = controls === 'named-open' ? 'open' : controls === 'named-send' || controls === 'own-choice' ? 'send' : null;
         namedRefusalCode = controls === 'own-choice' ? 'permission_mode_not_granted' : 'spawn_failed';
         const refusalCode = namedRefusalAt ? namedRefusalCode : controls === 'send-only' ? 'credential_scope_denied'
-            : runtimeReloadRequired ? 'SOURCE_RUNTIME_RELOAD_REQUIRED'
+            : computerOff ? 'target_unavailable' : runtimeReloadRequired ? 'SOURCE_RUNTIME_RELOAD_REQUIRED'
             : controls === 'revoked' ? 'invalid_token' : reconnectRequired || poolUnavailable ? 'SPAWN_VALIDATION_FAILED'
             : directoryMissing ? 'SESSION_DIRECTORY_MISSING' : signedOut ? 'agent_signed_out'
                 : refuseResume ? 'vendor_resume_id_missing' : null;
@@ -263,7 +271,7 @@ describe('inactive Session in the admitted frame realm', () => {
                     <AppPaneProvider>{children}</AppPaneProvider>
                 </SessionViewerSourceAccountScopeProvider>
             </InjectedAuthProvider>;
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={navigation}>
                 <SessionView id="s1" routeServerId="https://session-pane.test" presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: Wrapper });
@@ -290,10 +298,10 @@ describe('inactive Session in the admitted frame realm', () => {
             expect(resumeAndSendActions()[0]?.body).toMatchObject({ target: { kind: 'session', sessionId: 's1' }, input: { sessionId: 's1', intent: 'resume' } });
             // The computer that passes it on keeps this, so the visitor's message still reads as their own.
             if (!refusalCode) expect(resumeAndSendActions()[1]?.body).toMatchObject({ input: { messageMeta: { sentFrom: 'web' } } });
-            if (reconnectRequired || poolUnavailable || directoryMissing || signedOut || runtimeReloadRequired) {
+            if (computerOff || reconnectRequired || poolUnavailable || directoryMissing || signedOut || runtimeReloadRequired) {
                 // Only the owner can go on. Home keeps the message; the visitor reads no reason and finds no way into settings.
                 await vi.waitFor(() => expect(queue).toHaveLength(1));
-                expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
+                expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
                     content: { t: 'plain', v: { content: { text: 'Continue this conversation' } } } });
                 await vi.waitFor(() => expect(readComposerText(inputs()[0]!)).toBe(''));
                 expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
@@ -325,6 +333,112 @@ describe('inactive Session in the admitted frame realm', () => {
             sync.disposeEmbedSession();
             encryption.dispose();
         }
+    });
+
+    it('shows the committed Home picture in the admitted embed transcript', async () => {
+        expect(isEmbedWindowContext()).toBe(true);
+        const { AppSessionTranscriptSourceProvider } = await import('../transcript/source/appSessionTranscriptSource');
+        const { useSessionTranscriptSource } = await import('../transcript/source/SessionTranscriptSourceContext');
+        const { MessageView } = await import('../transcript/MessageView');
+        const encryption = await createEmbedEncryption();
+        const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
+        const parentGrant = buildEmbedParentGrantV1({ send: false, approve: false,
+            changeModel: false, models: null, permissionModes: null, sites: [], create: null }, {
+            v: 1, ui: { attachments: false }, newChat: null,
+            organization: { folderId: null, tagIds: [] }, style: null,
+        });
+        const grant: ApiTokenGrantV1 = { ...parentGrant, targets: { sessions: ['s1'], machines: [] } };
+        admittedGrant = grant;
+
+        const messageId = 'committed-message';
+        const uploadId = 'home-picture';
+        const messagePath = '/v1/sessions/s1/messages';
+        const picturePath = `${messagePath}/${messageId}/pictures/${uploadId}`;
+        const transcriptRequests: Array<{ path: string; authorization: string | null }> = [];
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v2/sessions/s1') {
+                return Response.json(createPlainSessionByIdResponseFixture({ ...sourceSession, seq: 1, access: createSessionAccessFixture('view') }));
+            }
+            if (path === messagePath || path === picturePath) {
+                transcriptRequests.push({ path, authorization: new Headers(init?.headers).get('authorization') });
+            }
+            if (path === messagePath) {
+                return Response.json({ messages: [{
+                    id: messageId, seq: 1, localId: 'original-send', createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: {
+                        role: 'user', content: { type: 'text', text: 'Picture caption' },
+                        meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: [uploadId] },
+                    } },
+                }], hasMore: false, nextBeforeSeq: null });
+            }
+            if (path === picturePath) {
+                const picture = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII=');
+                return new Response(new Uint8Array(picture), { headers: { 'Content-Type': 'image/png' } });
+            }
+            return request(input, init);
+        });
+
+        // JSDOM has no object URL registry. Keep the real preview sink and replace its browser boundary.
+        vi.stubGlobal('URL', class extends URL {
+            static createObjectURL = () => 'blob:committed-home-picture';
+            static revokeObjectURL = () => {};
+        });
+
+        function CommittedMessage() {
+            const source = useSessionTranscriptSource();
+            const ids = source.useMessageIdsOldestFirst();
+            const message = source.useMessagesByIds(ids).find(item => item?.realID === messageId);
+            return message ? <MessageView message={message} sessionId="s1" metadata={null} /> : null;
+        }
+
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await sync.create(credentials, encryption.encryption, undefined, {
+                scope: { kind: 'embedSession', sessionId: 's1' }, endpointUrl,
+                accountId: 'account-a', accountMode: 'plain', approvalGranted: false,
+                composerOptionsGrant: grant, isCurrent: () => true,
+            });
+            const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
+            if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
+            const lifetime = binding.lifetime;
+            const Wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
+                <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}>
+                    <AppPaneProvider>{children}</AppPaneProvider>
+                </SessionViewerSourceAccountScopeProvider>
+            </InjectedAuthProvider>;
+            const rendered = screen = await renderScreen(
+                <AppSessionTranscriptSourceProvider sessionId="s1" serverId={endpointUrl} navigation="none" readOnly>
+                    <CommittedMessage />
+                </AppSessionTranscriptSourceProvider>,
+                { wrapper: Wrapper },
+            );
+            await vi.waitFor(() => expect(rendered.getTextContent()).toContain('Picture caption'));
+            await vi.waitFor(() => expect(transcriptRequests).toEqual(expect.arrayContaining([
+                { path: messagePath, authorization: `Bearer ${credentials.token}` },
+                { path: picturePath, authorization: `Bearer ${credentials.token}` },
+            ])));
+            await vi.waitFor(() => expect(rendered.findByTestId(`message-attachments-inline-image-preview:${uploadId}`)).not.toBeNull());
+        } finally {
+            await screen?.unmount();
+            sync.disposeEmbedSession();
+            encryption.dispose();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps from a visitor the permission answer that only the owner may give', async () => {
+        const { listPendingPermissionRequestsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+        const [request] = listPendingPermissionRequestsFromSession(createSessionFixture({ id: 's1', active: true,
+            access: createSessionAccessFixture(),
+            agentState: { requests: { r1: { tool: 'edit', arguments: {}, createdAt: 1, nativeChoices: { requirementId: 'q1', source: 'opencode', choices: [
+                { id: 'once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+                { id: 'session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+                    response: { approved: true, decision: 'approved_for_session', allowedTools: ['edit(*)'] } },
+            ] } } } },
+        }));
+        expect(request?.nativeChoiceAvailability).toEqual([{ choiceId: 'once', allowed: true },
+            { choiceId: 'session', allowed: false, reason: 'owner_required' }]);
     });
 
     it('says only that nobody can answer when sending a queued message now is refused', async () => {
@@ -391,7 +505,7 @@ describe('inactive Session in the admitted frame realm', () => {
             await sync.fetchPendingMessages('s1', undefined, undefined, { accountLifetime: lifetime });
             const rowsWhileHomeIsEmpty = storage.getState().sessionPending.s1?.messages;
             queue.push(waiting);
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
                 <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
@@ -441,7 +555,7 @@ describe('inactive Session in the admitted frame realm', () => {
             const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
             if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
             const lifetime = binding.lifetime;
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
                 <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
@@ -460,15 +574,16 @@ describe('inactive Session in the admitted frame realm', () => {
         }
     });
 
-    it.each(['open', 'send', 'encrypted'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {
+    it.each(['open', 'send', 'encrypted', 'encrypted-interrupt'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {
         const encryption = await createEmbedEncryption();
-        const encrypted = refusedAt === 'encrypted';
+        const interrupt = refusedAt === 'encrypted-interrupt';
+        const encrypted = refusedAt === 'encrypted' || interrupt;
         let sessionKey: string | null = null;
         if (encrypted) {
             const dataKey = new Uint8Array(32).fill(19);
             const owner = await createEmbedEncryption();
             await owner.encryption.initializeSessions(new Map([['s1', dataKey]]));
-            sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
+            sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'other', kem: await loadXWingDraft11(), dataKey,
                 recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: n => new Uint8Array(n).fill(5) }), 'base64');
             encryptedDetail = { id: 's1', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 100, encryptionMode: 'e2ee', dataEncryptionKey: null,
                 metadataLayoutVersion: 1, metadataVersion: 1, metadata: await owner.encryption.getSessionEncryption('s1')!.encryptRaw({ v: 1 }),
@@ -491,7 +606,7 @@ describe('inactive Session in the admitted frame realm', () => {
             const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
             if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
             const lifetime = binding.lifetime;
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
                 <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
@@ -500,15 +615,16 @@ describe('inactive Session in the admitted frame realm', () => {
             await flushHookEffects();
             const input = () => screen!.tree.findByType('AgentInput' as never);
             await act(async () => { input().props.onChangeText('Is anybody there?'); });
-            await act(async () => { input().props.onSend(); });
+            await act(async () => { input().props.onSend(interrupt ? { deliveryIntent: 'interrupt' } : undefined); });
             await vi.waitFor(() => expect(queue).toHaveLength(1));
-            expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' } });
+            expect(queue[0]).toMatchObject(interrupt
+                ? { requestedAction: { v: 1, kind: 'send_now' } }
+                : { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
             if (encrypted) {
                 // Only its owner can resume an encrypted chat, so the frame doesn't ask for it, and Home reads no text.
                 expect(resumeAndSendActions()).toHaveLength(0);
                 expect(JSON.stringify(queue[0])).not.toContain('Is anybody there?');
             } else expect(queue[0]).toMatchObject({ content: { t: 'plain', v: { content: { text: 'Is anybody there?' } } } });
-            expect(queue[0]).not.toHaveProperty('resumeWhenAvailable', false);
             await vi.waitFor(() => expect(readComposerText(input())).toBe(''));
             expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
             await act(async () => { await sync.fetchPendingMessages('s1'); });

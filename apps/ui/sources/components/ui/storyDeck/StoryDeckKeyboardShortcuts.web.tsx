@@ -9,6 +9,9 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
     onAdvance: () => void;
     onBack?: () => void;
     onDismiss?: () => void;
+    allowNavigationRepeat?: boolean;
+    /** What a host's own keys do (`{ f: fix, ArrowRight: fix }`), once per press. Shift stays free: `F` is another key. */
+    keys?: Readonly<Record<string, () => void>>;
 }>;
 
 /**
@@ -16,6 +19,7 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
  *   - Right / Enter -> advance (Enter on a focused control presses that control instead)
  *   - Left          -> back
  *   - Escape        -> dismiss
+ *   - a host's own letters -> its `keys`
  *
  * A deck under another dialog, or on a page that is not in front, leaves the keys alone.
  */
@@ -32,16 +36,24 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
             if (isHappierTextEntryTarget(event.target)) return;
             if (event.metaKey || event.ctrlKey || event.altKey) return;
             if (event.key === 'Enter' && isEnterPressTarget(event.target)) return;
+            // A host's own key comes first, so a deck can answer with the arrows instead of walking with them.
+            const press = props.keys && Object.hasOwn(props.keys, event.key) ? props.keys[event.key] : undefined;
+            if (press) {
+                event.preventDefault();
+                if (!event.repeat) press();
+                return;
+            }
+            const shouldNavigate = props.allowNavigationRepeat !== false || !event.repeat;
             switch (event.key) {
                 case 'ArrowRight':
                 case 'Enter':
                     event.preventDefault();
-                    props.onAdvance();
+                    if (shouldNavigate) props.onAdvance();
                     return;
                 case 'ArrowLeft':
                     if (props.onBack) {
                         event.preventDefault();
-                        props.onBack();
+                        if (shouldNavigate) props.onBack();
                     }
                     return;
                 case 'Escape':
@@ -50,8 +62,6 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
                         props.onDismiss();
                     }
                     return;
-                default:
-                    return;
             }
         };
 
@@ -59,7 +69,7 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
         return () => {
             w.removeEventListener('keydown', handler);
         };
-    }, [props.onAdvance, props.onBack, props.onDismiss, surface]);
+    }, [props.onAdvance, props.onBack, props.onDismiss, props.allowNavigationRepeat, props.keys, surface]);
 
     return null;
 }

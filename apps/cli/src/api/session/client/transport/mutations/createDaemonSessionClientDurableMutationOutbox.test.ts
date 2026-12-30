@@ -12,15 +12,22 @@ import { SessionMetadataOwnerMigrationPatchV1Schema, SessionMetadataTuplePatchSu
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, SessionMetadataTuplePatchV1Schema, TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateItemIds';
 import { readSessionWorkStateV1FromMetadata, type SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
+import { SessionGoalGetResponseV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { openSessionStoredContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { StoredCredentials } from '@/persistence';
+
+import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 
 const { configurationMock } = vi.hoisted(() => ({
     configurationMock: {
         activeServerDir: '',
-        apiServerUrl: 'http://server.example.test', organizationPolicy: { status: 'absent' },
+        apiServerUrl: 'http://server.example.test', readHomeClientCertificateForUrl: () => undefined, organizationPolicy: { status: 'absent' },
     },
 }));
 
@@ -129,6 +136,68 @@ describe('daemon session client durable mutation outbox', () => {
         expect(visibleWorkState).toEqual(workState.op.kind === 'set' ? workState.op.value : null);
     });
 
+    it('replays a Stop Hold staged without a Home row and commits it once', async () => {
+        const accountId = 'stop-owner';
+        const machineId = 'stop-machine';
+        const token = 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.e30';
+        const credentials: StoredCredentials = { token, encryption: null };
+        const tuple = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            credentials, accountEncryptionMode: 'plain', metadata: { machineId }, agentState: null, storedContentMode: 'plain',
+        });
+        const row = createSessionRecordFixture({
+            id: 'caaaaaaaaaaaaaaaaaaaaaaaa', ownerAccountId: accountId, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext, metadataVersion: 1,
+            ownerMetadata: tuple.ownerMetadata, agentState: tuple.agentState, agentStateVersion: 1, share: null,
+        });
+        const hold = { v: 1, cause: 'explicit_stop', requestId: 'offline-stop', requestedAtMs: 100 } as const;
+        const mutation = { sessionId: row.id, accountId, machineId, hold };
+        let homeOnline = false;
+        vi.mocked(axios.get).mockImplementation(async url => {
+            if (!homeOnline) throw Object.assign(new Error('Home disconnected'), { code: 'ECONNREFUSED' });
+            return { status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
+                ? createAccountEncryptionCurrentnessFixture()
+                : { session: row } };
+        });
+        const patchHome = vi.mocked(axios.patch);
+        patchHome.mockClear();
+        patchHome.mockImplementation(async (_url, body) => {
+            const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+            if (!homeOnline || patch.mode !== 'owner') throw new Error('Expected an online owner write');
+            row.metadata = patch.sharedMetadata.ciphertext;
+            row.ownerMetadata = patch.ownerMetadata;
+            row.metadataVersion += 1;
+            return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
+                success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+                agentState: { version: row.agentStateVersion },
+            }) };
+        });
+        const custody = createDaemonSessionMutationCustody({ credentials });
+        try {
+            await custody.stageStopHold(mutation);
+            const { queuePath } = resolveSessionClientDurableMutationJournalPaths({
+                activeServerDir: configurationMock.activeServerDir, custody: 'daemon', sessionId: row.id,
+            });
+            expect(JSON.parse(await readFile(queuePath, 'utf8')).mutations).toContainEqual(
+                expect.objectContaining({ payload: mutation }),
+            );
+            expect(await custody.flushStopHold(row.id)).toBe(false);
+            expect(patchHome).not.toHaveBeenCalled();
+
+            homeOnline = true;
+            expect(await custody.flushStopHold(row.id)).toBe(true);
+            expect(readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
+                credentials, rawSession: row, accountEncryptionMode: 'plain',
+            }))).toEqual(hold);
+
+            await custody.stageStopHold(mutation);
+            expect(await custody.flushStopHold(row.id)).toBe(true);
+            expect(patchHome).toHaveBeenCalledTimes(1);
+        } finally {
+            await custody.close();
+        }
+    });
+
     it('keeps Goal custody pending until the real metadata writer commits', async () => {
         const rawSession = createSessionRecordFixture({ id: 'goal-custody', encryptionMode: 'plain', metadata: '{}' });
         const custody = createDaemonSessionMutationCustody({ credentials: { token: 'token', encryption: null } });
@@ -187,7 +256,7 @@ describe('daemon session client durable mutation outbox', () => {
         const context = mode === 'plain' ? { mode, ctx: null } as const
             : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } };
         const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
-            metadata: {}, agentState: null,
+            metadata: { machineId: 'goal-machine', flavor: 'claude' }, agentState: null,
             ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }) });
         const row = createSessionRecordFixture({ id: 'caaaaaaaaaaaaaaaaaaaaaaaa', encryptionMode: mode,
             metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext, metadataVersion: 1,
@@ -208,6 +277,10 @@ describe('daemon session client durable mutation outbox', () => {
             const patch = SessionMetadataTuplePatchV1Schema.parse(body);
             if (patch.mode !== 'owner') throw new Error('Expected owner tuple patch');
             if (commitMode === 'refused') { refusedObserved = true; return { status: 409, data: { code: 'session_publisher_authority_lost' } }; }
+            if (patch.sharedMetadata.expectedVersion !== row.metadataVersion) {
+                return { status: 409, data: { code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                    sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+            }
             row.metadata = patch.sharedMetadata.ciphertext;
             row.ownerMetadata = patch.ownerMetadata;
             row.metadataVersion += 1;
@@ -239,7 +312,8 @@ describe('daemon session client durable mutation outbox', () => {
                 seq: originals.length, createdAt: 1, updatedAt: 1, content } } };
         });
         const custody = createDaemonSessionMutationCustody({ credentials });
-        const goal: SessionWorkStateV1 = { v: 1, backendId: 'codex', updatedAt: 100, items: [{ id: 'goal', kind: 'goal',
+        const goalId = buildDeterministicSessionWorkStateItemId({ kind: 'goal', sourceFamily: 'happier', stableParts: ['session-goal'] });
+        const goal: SessionWorkStateV1 = { v: 1, backendId: 'codex', updatedAt: 100, items: [{ id: goalId, kind: 'goal',
             origin: 'happier', status: 'active', title: 'Private daemon objective', updatedAt: 100 }] };
         const stage = (value: SessionWorkStateV1 | null, signal?: AbortSignal) => custody.stageWorkState({ rawSession: { ...row }, signal,
             mutation: createRegisteredSessionStateFieldMutation({ sessionId: row.id, fieldId: 'runtime.workState', source: 'daemon',
@@ -253,6 +327,75 @@ describe('daemon session client durable mutation outbox', () => {
             await stage(goal);
             await stage({ ...goal, updatedAt: 101, items: [{ ...goal.items[0]!, progress: 0.5, tokensUsed: 10, updatedAt: 101 }] });
             expect(originals).toHaveLength(1);
+
+            const reopenMetadata = () => tryDecryptSessionOwnerMetadataView({ credentials, rawSession: row,
+                accountEncryptionMode: mode, recipientEnvelopeReadiness: currentness.recipientEnvelopeReadiness });
+            const route = (operation: 'get' | 'set', request?: SessionGoalSetRequestV1,
+                observedRow = { ...row }, observedMetadata = reopenMetadata()) => routeSessionGoalControl({
+                token: credentials.token, credentials, sessionId: row.id,
+                rawSession: { ...observedRow, active: false, machineId: 'goal-machine' },
+                metadata: observedMetadata, currentMachineId: 'goal-machine', operation, request,
+                conditionAnswerAccountId: 'signed-in-actor',
+                resolveAdapter: async () => null,
+                callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
+                stageWorkStateMutation: (mutation, options) => custody.stageWorkState({
+                    mutation, rawSession: { ...row }, signal: options?.signal,
+                }),
+            });
+            const request = { conditions: [{ id: 'check', name: 'Private condition', kind: 'qualitative',
+                words: 'The service returns a successful response.', mustStay: false, proof: 'person' }] } satisfies SessionGoalSetRequestV1;
+            const save = { ...request, objective: goal.items[0]!.title };
+            const loseSaveResponse = async (committed: Promise<unknown>) => {
+                await expect(committed).resolves.toMatchObject({ ok: true });
+                throw new TypeError('The Computer response was lost');
+            };
+            const readGoal = async () => SessionGoalGetResponseV1Schema.parse(await route('get')).workState?.items[0];
+            await expect(loseSaveResponse(route('set', save))).rejects.toThrow('The Computer response was lost');
+            const saved = await readGoal();
+            expect(saved).toMatchObject({ title: save.objective, conditions: save.conditions, revision: expect.any(String) });
+            const savedVersion = row.metadataVersion;
+            await expect(route('set', request)).resolves.toMatchObject({ ok: true });
+            expect(row.metadataVersion).toBe(savedVersion);
+            expect(await readGoal()).toEqual(saved);
+            if (mode === 'e2ee') {
+                expect(row.ownerMetadata?.t).toBe('encrypted');
+                expect(JSON.stringify(row)).not.toContain('Private condition');
+            }
+            const staleRevision = saved?.revision;
+            if (typeof staleRevision !== 'string') throw new Error('Goal without a revision');
+            const answer = { conditionId: 'check', revision: staleRevision, answer: 'no' } as const;
+            await expect(route('set', { conditionAnswer: answer })).resolves.toMatchObject({ ok: true });
+            const person = { accountId: 'signed-in-actor', answeredAt: expect.any(Number), answer: 'no' };
+            expect(await readGoal()).toMatchObject({ conditionAnswers: [{ conditionId: 'check', verdict: 'not_met', person }] });
+            const staleRow = { ...row };
+            const staleMetadata = reopenMetadata();
+            sessionReadAvailable = true;
+            const changed = { conditions: [{ ...request.conditions[0]!, words: 'Both services return a successful response.' }] };
+            await expect(route('set', changed)).resolves.toMatchObject({ ok: true });
+            const edited = await readGoal();
+            expect(edited).toMatchObject({ ...changed, conditionHistory: [
+                { answer: { conditionId: 'check', revision: staleRevision, verdict: 'not_met', person } },
+            ] });
+            await expect(route('set', { conditionAnswer: answer }, staleRow, staleMetadata))
+                .resolves.toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
+            const suppliedReceipt = { expectedRevision: staleRevision, conditionAnswer: {
+                answer: 'yes' as const, conditionId: 'check', revision: staleRevision,
+                invocation: { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' }, verdict: 'met',
+            } };
+            await expect(route('set', suppliedReceipt, staleRow, staleMetadata))
+                .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            expect(await readGoal()).toEqual(edited);
+            // The durable native snapshot was queued from the older row. The initial
+            // CAS conflicts, then the native usage must land beside the newer Goal.
+            await custody.stageWorkState({ rawSession: staleRow,
+                mutation: createRegisteredSessionStateFieldMutation({
+                    sessionId: row.id, fieldId: 'runtime.workState', source: 'daemon', observedAt: Date.now(),
+                    op: { kind: 'set', value: { ...readSessionWorkStateV1FromMetadata(staleMetadata)!,
+                        items: [{ ...saved!, tokensUsed: 20 }] } },
+                }) as DaemonWorkStateFieldMutation });
+            expect(await readGoal()).toMatchObject({
+                revision: edited?.revision, conditions: changed.conditions, tokensUsed: 20,
+            });
             // A competing writer applies the exact requested change before our CAS.
             // The final retry sees an equal Goal and must not publish the attempted transition.
             sessionReadAvailable = true;
@@ -268,6 +411,82 @@ describe('daemon session client durable mutation outbox', () => {
                 content: { type: 'event', id: original.localId, data: { type: 'goal-changed' } } });
             expect(JSON.stringify(originals.map(original => original.content))).not.toContain('objective');
 
+            // The provider control and Home transport are the external boundaries.
+            const needsLiveAgent = async () => ({ status: 'unsupported', ok: false,
+                errorCode: 'inactive_agent_control_unsupported' });
+            const routeNative = (operation: 'get' | 'set' | 'clear', request?: SessionGoalSetRequestV1) => routeSessionGoalControl({
+                token: credentials.token, credentials, sessionId: row.id,
+                rawSession: { ...row, active: false, machineId: 'goal-machine' },
+                metadata: reopenMetadata(), currentMachineId: 'goal-machine', operation, request,
+                resolveAdapter: async () => ({
+                    getGoal: async ({ metadata }) => ({
+                        nativeGoalOwner: true, workState: readSessionWorkStateV1FromMetadata(metadata),
+                    }),
+                    setGoal: needsLiveAgent,
+                    clearGoal: needsLiveAgent,
+                }),
+                resumeInactiveWithInitialGoal: false,
+                callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
+                stageWorkStateMutation: (mutation, options) => custody.stageWorkState({
+                    mutation, rawSession: { ...row }, signal: options?.signal,
+                }),
+            });
+            const latest = 'Private revised native objective';
+            await expect(loseSaveResponse(routeNative('set', save))).rejects.toThrow('The Computer response was lost');
+            const originalPending = SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items[0];
+            expect(originalPending).toMatchObject({ title: save.objective, conditions: save.conditions, goalApplication: { status: 'pending' } });
+            await expect(routeNative('set', { objective: latest })).resolves.toMatchObject({ ok: true, status: 'pending' });
+            expect(SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items).toMatchObject([
+                { title: latest, goalApplication: { status: 'pending' } },
+            ]);
+            if (mode === 'e2ee') expect(JSON.stringify(row)).not.toContain(latest);
+            await expect(routeNative('clear')).resolves.toMatchObject({ ok: true });
+            expect(SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items ?? []).toEqual([]);
+
+            await stage(goal);
+            await expect(route('set', request)).resolves.toMatchObject({ ok: true });
+            const beforeReceipt = await readGoal();
+            if (!beforeReceipt?.revision) throw new Error('Goal without a revision');
+            const receiptRevision = beforeReceipt.revision;
+            const candidateConditions = [{ ...request.conditions[0]!, words: 'Both endpoints return a successful response.' }];
+            const receiptEntered = Promise.withResolvers<void>();
+            const receiptReleased = Promise.withResolvers<void>();
+            const inactive = { ...row, active: false, machineId: 'goal-machine' };
+            const compound = routeSessionGoalControl({
+                token: credentials.token, credentials, sessionId: row.id, rawSession: inactive,
+                metadata: reopenMetadata(), currentMachineId: 'goal-machine', operation: 'set',
+                request: { objective: 'Concurrent native edit', conditions: candidateConditions, expectedRevision: receiptRevision },
+                resolveAdapter: async () => ({ setGoal: async ({ metadata, request: nativeInput }) => {
+                    receiptEntered.resolve();
+                    await receiptReleased.promise;
+                    const committed = mergeSessionWorkStateMetadataV1({ metadata, ownedItemIds: [beforeReceipt.id], nextOwned: {
+                        ...readSessionWorkStateV1FromMetadata(metadata)!,
+                        items: [{ ...beforeReceipt, title: nativeInput?.objective ?? beforeReceipt.title }],
+                    } });
+                    return { ok: true, metadata: committed };
+                } }),
+                callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
+                stageWorkStateMutation: (mutation, options) => custody.stageWorkState({ mutation, rawSession: inactive, signal: options?.signal }),
+            });
+            try {
+                await receiptEntered.promise;
+                await updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: row.id,
+                    rawSession: inactive, updater: current => {
+                        const checked = writeSessionGoalCheckAnswersV1(current, { goalId: beforeReceipt.id, revision: receiptRevision,
+                            answers: [withCheckedCondition({ conditionId: 'check', revision: receiptRevision,
+                                invocation: { runId: 'run-2', invocationRecordId: 'invoke-2', invocationAttempt: '1' },
+                                verdict: 'met' }, request.conditions[0]!)] }, Date.now());
+                        if (!checked.ok) throw new Error(checked.errorCode);
+                        return checked.metadata;
+                    } });
+            } finally { receiptReleased.resolve(); }
+            const result = await compound;
+            expect(result).toMatchObject({ ok: true });
+            const committed = await readGoal();
+            expect(committed).toMatchObject({ title: 'Concurrent native edit', conditions: candidateConditions });
+            expect(result).toMatchObject({ workState: { items: [committed] } });
+            await vi.waitFor(() => expect(originals).toHaveLength(4));
+
             commitMode = 'refused';
             const refused = new AbortController();
             const pending = stage(goal, refused.signal).catch((error: unknown) => error);
@@ -276,7 +495,7 @@ describe('daemon session client durable mutation outbox', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             refused.abort();
             await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
-            expect(originals).toHaveLength(2);
+            expect(originals).toHaveLength(4);
         } finally { await custody.close(); }
     });
 

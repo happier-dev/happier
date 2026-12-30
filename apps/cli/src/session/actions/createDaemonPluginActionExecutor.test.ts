@@ -29,6 +29,35 @@ describe('createDaemonPluginActionExecutor', () => {
       .filter(id => id.startsWith('test.complete/')).sort()).toEqual(remote.map(row => row.id).sort());
   });
 
+  it('ranks both sources before returning compact Action search results', async () => {
+    const local = createActionExecutor(createUnavailableActionTransportDeps());
+    const machine = {
+      ...serializeActionSpec(getActionSpec('action.spec.search'), { includeOutputSchema: false }),
+      id: 'acme.reports/actions/find', title: 'alsoArchiveReports', executionPlacement: 'machine' as const,
+    };
+    const executor = createDaemonPluginActionExecutor({
+      base: local,
+      executeInCurrentProcess: async (actionId, input, context) => ({ matched: true,
+        result: await local.execute(actionId as Parameters<typeof local.execute>[0], input, context) }),
+      requestPluginActionExecution: async request => {
+        const result = await local.execute('action.spec.search', request.input, { surface: request.surface });
+        if (!result.ok) return { matched: true, result };
+        const { actionSpecs } = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result);
+        return { matched: true, result: { ok: true, result: { actionSpecs: [machine, ...actionSpecs] } } };
+      },
+    });
+    const search = async (limit: number) => {
+      const result = await executor.execute('action.spec.search', { query: 'alsoArchiveReports', limit }, { surface: 'mcp' });
+      if (!result.ok) throw new Error(result.error);
+      return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs;
+    };
+    expect(await search(2)).toMatchObject([
+      { id: machine.id, inputHints: null },
+      { id: 'session.archive', inputHints: null },
+    ]);
+    expect((await search(1)).map(row => row.id)).toEqual([machine.id]);
+  });
+
   it('finds what this computer offers beside the Account catalog when the daemon answers itself', async () => {
     const definition = (id: string, title: string, executionPlacement: 'account' | 'machine') => ({
       ...serializeActionSpec(getActionSpec('action.spec.search'), { includeOutputSchema: false }), id, title, executionPlacement });

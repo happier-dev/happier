@@ -1,7 +1,10 @@
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import sodium from '@/encryption/libsodium.lib';
+import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+
+import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { Encryption } from '@/sync/encryption/encryption';
 
@@ -15,25 +18,29 @@ export type EmbedEncryption = Readonly<{
 
 /** Frame-owned, memory-only recipient material. Session AES hydration remains owned by Encryption. */
 export async function createEmbedEncryption(): Promise<EmbedEncryption> {
-    const seed = getRandomBytes(sodium.crypto_box_SEEDBYTES);
+    const kem = await loadXWingDraft11();
+    const seed = getRandomBytes(XWING_DRAFT11_SEED_BYTES);
     const keyPair = (() => {
-        try { return sodium.crypto_box_seed_keypair(seed); }
+        try { return kem.keygen(seed); }
         finally { seed.fill(0); }
     })();
-    const encryption = await Encryption.createFromContentKeyPair({
-        publicKey: keyPair.publicKey, machineKey: keyPair.privateKey,
-    }).catch((error: unknown) => {
-        keyPair.privateKey.fill(0);
-        keyPair.publicKey.fill(0);
-        throw error;
-    });
+    let recipient: XWingDraft11Recipient | null = keyPair;
+    const openSecret = (encoded: string): Uint8Array | null => {
+        if (!recipient) return null;
+        const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(encoded);
+        return envelope ? openEncryptedDataKeyEnvelopeV1({
+            envelope, purpose: 'session', recipient, kem,
+        }) : null;
+    };
+    const encryption = Encryption.createForEmbed(openSecret);
     return {
         embedPublicKey: encodeBase64(keyPair.publicKey, 'base64url'),
         encryption,
-        openSecret: envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope, 'base64'), recipientSecretKeyOrSeed: keyPair.privateKey }),
+        openSecret,
         dispose() {
-            keyPair.privateKey.fill(0);
-            keyPair.publicKey.fill(0);
+            recipient?.secretKey.fill(0);
+            recipient = null;
+            encryption.retireAccountMaterial();
         },
     };
 }

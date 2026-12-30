@@ -5,7 +5,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 
-it("hands a Run's own running command output to its transcript, and leaves a child's out", async () => {
+it("hands a Run's own running command output to its transcript, and keeps a child's in the child's own", async () => {
     let publish: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let turnId: string | undefined;
     let sequence = 0;
@@ -38,7 +38,10 @@ it("hands a Run's own running command output to its transcript, and leaves a chi
         const progress = { toolName: 'Bash', rawInput: { command: 'build' }, content: [{ type: 'text', text: 'step 1' }] };
         publish?.(event({ kind: 'tool-progress', turnId, toolCallId: 'build', progress }));
         publish?.(event({ kind: 'tool-progress', turnId, toolCallId: 'child-build', sidechainId: 'child', progress }));
-        expect(messages.filter(message => message.type === 'tool-progress')).toEqual([{ type: 'tool-progress', callId: 'build', progress }]);
+        expect(messages.filter(message => message.type === 'tool-progress')).toEqual([
+            { type: 'tool-progress', callId: 'build', progress },
+            { type: 'tool-progress', callId: 'child-build', progress, sidechainId: 'child' },
+        ]);
     } finally {
         await host.dispose();
     }

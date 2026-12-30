@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/runElevatedEffect';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol';
+import { resolveMachineRecipeStepInputsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { PLUGIN_MANIFEST as MACHINE_RECIPES_MANIFEST } from '@happier-dev/plugins-machine-recipes/manifest';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';
 import { createNativeCaddyRoutes } from '@/machines/reachability/nativeCaddyRoutes';
@@ -62,6 +64,65 @@ vi.mock('node:http', async importOriginal => {
 const environment: DeploymentEnvironmentContentV1 = { name: 'Staging', retainPreviousDeployments: 1, bindings: [],
     definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } },
     ingress: { kind: 'cloudflareTunnel' } };
+
+it.skipIf(process.platform === 'win32').each([
+    ['new', 'private'], ['new', 'public'], ['previous', 'private'], ['previous', 'public'],
+    ['edited', 'private'], ['edited', 'public'],
+] as const)('handles the %s Software seed when applying a %s Domain', async (source, ingress) => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'software-domain-caddy-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await Promise.all(['etc', 'var/lib', 'run'].map(path => mkdir(join(root, path), { recursive: true })));
+    const daemonGroup = 'happier';
+    const gid = process.getgid!();
+    const backend = machineSetup.createMachineSetupNativeBackend({ platform: 'linux', readNativeInit: async () => 'systemd',
+        run: async command => {
+            if (command.executable !== 'getent') throw new Error('Expected only account lookup');
+            return { code: 0, stdout: command.args.includes('passwd')
+                ? `root:x:${process.getuid!()}:${gid}::/root:/bin/sh\n` : `${command.args.at(-1)}:x:${gid}:\n`, stderr: '' };
+        } });
+    const basis = { kind: 'bootstrap' as const, managedId: 'caddy-fixture', operationId: 'setup', admittedInputDigest: 'a'.repeat(64) };
+    const onHost = (steps: Parameters<typeof machineSetup.checkMachineSetupEffectPlan>[0]['steps']) =>
+        steps.map(step => 'path' in step ? { ...step, path: join(root, step.path) } : step);
+    const recipe = MACHINE_RECIPES_MANIFEST.contributes.machineRecipes?.find(entry => entry.id === 'caddy');
+    const defaultSeed = recipe?.inputHints?.fields.find(field => field.path === 'initialConfig')?.defaultValue;
+    if (!recipe || typeof defaultSeed !== 'string') throw new Error('Expected the published Caddy Software seed');
+    const previousSeed = '# Apps add their sites here when you deploy them.\n';
+    const softwareSteps = onHost(recipe.steps.map(step => resolveMachineRecipeStepInputsV1(step,
+        { initialConfig: source === 'previous' ? previousSeed : defaultSeed }, { 'daemon.primaryGroup': daemonGroup })));
+    const softwarePlan = await machineSetup.checkMachineSetupEffectPlan({ basis, steps: softwareSteps, backend });
+    expect(await machineSetup.applyMachineSetupEffectPlan({ plan: softwarePlan, backend })).toMatchObject({ status: 'applied' });
+
+    const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine',
+        resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+        async acquirePluginRuntimeRegistryLease() { throw new Error('Uses deployed service facts'); } });
+    const request = {
+        domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
+        replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
+        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup, daemonGroupId: gid,
+    };
+    const privateDomain = runtime.prepareDomainCaddy!({ ...request, environment });
+    const domain = ingress === 'private' ? privateDomain : runtime.prepareDomainCaddy!({ ...request, environment: { ...environment, ingress: undefined } });
+    if (privateDomain.status !== 'ready' || domain.status !== 'ready') throw new Error('Expected Domain setup to be ready');
+    const steps = onHost(domain.steps);
+    const seed = steps.find(step => step.id === 'caddy-initial-config');
+    if (seed?.kind !== 'file') throw new Error('Expected the Domain seed file');
+    const installed = await readFile(seed.path, 'utf8');
+    const edited = `${previousSeed}# Local edit\n`;
+    if (source === 'edited') await writeFile(seed.path, edited);
+
+    const plan = await machineSetup.checkMachineSetupEffectPlan({ basis, steps, backend });
+    const outcome = await machineSetup.applyMachineSetupEffectPlan({ plan, backend });
+    if (source === 'edited') {
+        expect(plan.nativeFacts).toContainEqual(expect.objectContaining({ stepId: seed.id, status: 'unavailable', reason: 'foreign_effect_conflict' }));
+        expect(outcome.status).not.toBe('applied');
+        expect(await readFile(seed.path, 'utf8')).toBe(edited);
+    } else {
+        expect(outcome).toMatchObject({ status: 'applied' });
+        expect(installed).toBe(source === 'new' ? privateDomain.input.initialConfig : previousSeed);
+        expect(await readFile(seed.path, 'utf8')).toBe(domain.input.initialConfig);
+    }
+});
 
 it('retains observed public listeners while preparing a Tunnel network reconciliation', () => {
     const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },

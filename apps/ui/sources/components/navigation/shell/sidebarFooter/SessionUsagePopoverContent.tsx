@@ -8,7 +8,7 @@ import type { AccountUsageResetsAction } from '@/components/settings/connectedSe
 import type { ConnectedServiceQuotaAccountPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
-import { isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
+import { describePoolNextMove } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { projectUsageMeterPace } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
@@ -20,7 +20,6 @@ import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/component
 import { t } from '@/text';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AccountProfile } from '@happier-dev/protocol/account/profile';
-import type { ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import {
     SidebarUsagePopoverView,
@@ -32,23 +31,6 @@ import {
 import { usageAccountNameEntries } from './usagePopoverRefresh';
 
 type ConnectedAccountGroupV4 = AccountProfile['connectedAccountGroupsV4'][number];
-
-/**
- * What a pool does when the session's account runs out, from the pool's own policy (lab `csvc` U3). It
- * names the rule, never a predicted member: the daemon's selection owner picks the member at switch time.
- */
-export function describePoolNextMove(params: Readonly<{
-    policy: ConnectedServiceAuthGroupPolicyV2;
-    pool: string;
-    account: string;
-}>): string {
-    const { policy } = params;
-    const switches = isPoolUsageLimitSwitchEnabled(policy);
-    if (!switches) return t('sidebarFooter.usageNextStays', { pool: params.pool, account: params.account });
-    return policy.strategy === 'priority'
-        ? t('sidebarFooter.usageNextInOrder', { account: params.account })
-        : t('sidebarFooter.usageNextMostLeft', { account: params.account });
-}
 
 /**
  * The session's scope for the one Usage popover: which account it signs in with (only from its own
@@ -103,7 +85,7 @@ export function buildUsagePopoverSession(params: Readonly<{
                     : t('sidebarFooter.usageSessionWithAccount', { agent }),
             accountKey,
             ownSignIn: null,
-            nextMove: group ? describePoolNextMove({ policy: group.policy, pool, account: name }) : null,
+            nextMove: group ? describePoolNextMove(group.policy, name) : null,
         };
     }
     if (account.status === 'unknown') {

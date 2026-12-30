@@ -8,7 +8,6 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ReviewStartBranchBase } from '@/components/reviews/start/ReviewStartBranchBase';
@@ -18,7 +17,6 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { ReviewStartBody } from './ReviewStartBody';
-import { readReviewLauncherCostConsents } from './reviewLauncherSelection';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -70,7 +68,7 @@ it('edits the mounted Review controls through semantic commands and the existing
             backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
             reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
-                capabilities: { structuredNarration: true, sessionTranscript: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
+                capabilities: { structuredNarration: true, sessionTranscript: true } }),
         }, {
             backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
@@ -81,7 +79,7 @@ it('edits the mounted Review controls through semantic commands and the existing
                     { id: 'agent:happier.agent.claude/claude', label: 'Claude', onSelect: () => {} },
                     { id: codexKey, label: 'Codex', onSelect: () => {} },
                 ] },
-            }] }} choices={choices} costConsents={readReviewLauncherCostConsents(draft.actionInput, choices)}
+            }] }} choices={choices}
             subject={{ options: ['committed', 'uncommitted'], branch: { head: 'feature', defaultBase: 'main',
                 renderBase: (value, onChange) => <ReviewStartBranchBase head="feature" value={value}
                     onChange={onChange} sessionId={null} serverId={server.id} workspace={{ machineId: 'machine-a', cwd: '/repo' }}
@@ -155,18 +153,13 @@ it('edits the mounted Review controls through semantic commands and the existing
     // The Who list is part of the sheet, which owns its own dismissal: the list offers no Close of its own.
     expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.close'))).toBe(false);
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });
-    expect(screen.tree.findByType(SegmentedChoiceItem).props.value).toBe('fix');
+    expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-then:fix')!.props.accessibilityChecked).toBe(true);
     expect(await invoke('review.start.walkthrough', { value: true })).toMatchObject({ ok: true });
     expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-walkthrough')!
         .findByType(Switch).props.value).toBe(true);
     expect(await invoke('review.start.narrator', { engineId: 'codex' })).toMatchObject({ ok: true });
     expect(draftInput.narrator).toEqual({ engineId: 'codex' });
     expect(await invoke('review.start.narrator', { engineId: 'missing' })).toMatchObject({ ok: false });
-    expect(await invoke('review.start.cost.0:0', { value: true })).toMatchObject({ ok: true });
-    const costConsent = () => screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-cost-consent')!;
-    expect(costConsent().props.accessibilityChecked).toBe(true);
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    expect(costConsent().props.accessibilityChecked).toBe(false);
     await screen.pressByTestIdAsync('review-start-walkthrough');
     expect(draftInput.outputs).toEqual([]);
     expect(draftInput).toMatchObject({ then: 'fix', steps: [

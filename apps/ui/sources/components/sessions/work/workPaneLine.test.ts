@@ -15,6 +15,14 @@ describe('describeWorkPaneLine (lab convo-W1 header sub)', () => {
         ]);
     });
 
+    it('names the helpers\u2019 questions, and counts what else needs the person beside them', () => {
+        expect(describeWorkPaneLine(summary({ outstanding: 5, needsYou: 2, questions: 1, sessions: 5 }))).toEqual([
+            { text: t('sessionWork.needsYou.questions', { count: 1 }), attention: true },
+            { text: t('sessionWork.strip.needsYou', { count: 1 }), attention: true },
+            t('sessionWork.list.reportsWorking', { count: 3 }),
+        ]);
+    });
+
     it('says only what is working while nothing waits on the person', () => {
         expect(describeWorkPaneLine(summary({ outstanding: 2, sessions: 2 }))).toEqual([t('sessionWork.list.reportsWorking', { count: 2 })]);
     });

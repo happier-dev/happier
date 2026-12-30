@@ -24,15 +24,16 @@ const STEP_ORDER = [
     'setup.thisComputer.cliChoice',
     'setup.thisComputer.ensureCli',
     'setup.thisComputer.resolveRelay',
+    'setup.thisComputer.preflight.releaseChannel',
+    'setup.thisComputer.preflight.manualRelayTakeover',
+    'setup.thisComputer.preflight.serviceConflict',
     'setup.thisComputer.checkAuth',
     'setup.thisComputer.configureRelay',
     'setup.thisComputer.auth.request',
     'setup.thisComputer.auth.wait',
-    'setup.thisComputer.preflight.releaseChannel',
-    'setup.thisComputer.preflight.manualRelayTakeover',
-    'setup.thisComputer.preflight.serviceConflict',
     'setup.thisComputer.installService',
     'setup.thisComputer.startService',
+    'setup.thisComputer.restartService',
     'setup.thisComputer.verifyService',
 ] as const;
 
@@ -48,6 +49,7 @@ const OPTIONAL_STEP_IDS = new Set<string>([
     'setup.thisComputer.preflight.serviceConflict',
     'setup.thisComputer.installService',
     'setup.thisComputer.startService',
+    'setup.thisComputer.restartService',
     'setup.thisComputer.verifyService',
 ]);
 
@@ -64,6 +66,7 @@ const STEP_TO_STAGE: Readonly<Record<string, ThisComputerSetupStageId>> = {
     'setup.thisComputer.auth.wait': 'setup.thisComputer.stage.registerComputer',
     'setup.thisComputer.installService': 'setup.thisComputer.stage.backgroundService',
     'setup.thisComputer.startService': 'setup.thisComputer.stage.backgroundService',
+    'setup.thisComputer.restartService': 'setup.thisComputer.stage.backgroundService',
     'setup.thisComputer.verifyService': 'setup.thisComputer.stage.backgroundService',
 };
 

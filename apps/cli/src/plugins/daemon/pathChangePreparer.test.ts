@@ -1,5 +1,5 @@
 import { appendFile, cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -390,6 +390,58 @@ describe('createDaemonPathPluginChangePreparer', () => {
         diagnostics: [{ code: 'plugin_not_uninstallable', message: expect.stringContaining('Disable') }],
       });
       expect((await store.read()).plugins[pluginId]?.state.enabled).toBe(true);
+    } finally { await service.shutdown(); }
+  });
+
+  it.each([
+    { raw: undefined, omitted: 0 },
+    { raw: '{', omitted: 1 },
+    { raw: JSON.stringify({ mcpServers: { tool: { type: 'http', url: 'https://example.com/mcp' } } }), omitted: 0 },
+  ])('shows $omitted omitted vendor MCP entries in the install review', async ({ raw, omitted }) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-vendor-mcp-review-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-vendor-mcp-review-source-'));
+    roots.push(happyHomeDir, pluginRoot);
+    await mkdir(join(pluginRoot, '.claude-plugin'));
+    await writeFile(join(pluginRoot, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'vendor-mcp' }));
+    if (raw !== undefined) await writeFile(join(pluginRoot, '.mcp.json'), raw);
+    const service = createDaemonPluginChangeService({ prepare: createDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+    }) });
+    try {
+      const result = await service.requestPluginChange({ kind: 'installPath', locator: pluginRoot });
+      expect(result.kind).toBe('reviewRequired');
+      if (result.kind !== 'reviewRequired' || !('notImported' in result.review)) {
+        if (omitted === 0 && result.kind === 'reviewRequired') return;
+        throw new Error('Expected installation review to disclose omitted MCP configuration');
+      }
+      expect(result.review.notImported?.mcpServers ?? 0).toBe(omitted);
+    } finally { await service.shutdown(); }
+  });
+
+  it.each(['standalone.json', '.happier-plugin/standalone.json'])('loads managed %s after the original is removed', async (manifestPath) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-standalone-install-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-standalone-install-source-'));
+    roots.push(happyHomeDir, pluginRoot);
+    const pluginId = 'acme.standalone-manifest';
+    const locator = join(pluginRoot, manifestPath);
+    await mkdir(dirname(locator), { recursive: true });
+    await writeFile(locator, JSON.stringify(createPluginManifestV2Fixture({ id: pluginId, entrypoints: {} })));
+    const service = createDaemonPluginChangeService({ prepare: createDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+    }) });
+    try {
+      const review = await service.requestPluginChange({ kind: 'installPath', locator });
+      if (review.kind !== 'reviewRequired') throw new Error(JSON.stringify(review));
+      await expect(service.decidePluginChange({ pendingChangeId: review.pendingChangeId, decision: 'installAndTrust' }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId });
+      await rm(pluginRoot, { recursive: true });
+      const entry = (await readInstalledPluginCatalog({ happyHomeDir })).find(entry => entry.pluginId === pluginId);
+      expect(entry).toMatchObject({ manifest: { id: pluginId }, diagnostics: [] });
+      const loaded = await loadInstalledPlugins({ happyHomeDir, pluginIds: [pluginId] });
+      expect(loaded.loadedPlugins).toEqual([expect.objectContaining({ manifest: expect.objectContaining({ id: pluginId }) })]);
+      expect(loaded.diagnosticsByPluginId[pluginId]).toEqual([]);
     } finally { await service.shutdown(); }
   });
 

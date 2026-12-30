@@ -1,4 +1,7 @@
 import { AgentCliNotFoundError } from './agentCliNotFoundError';
+import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { resolveDeclaredAgentCliLaunch } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
 import { commandExistsOnPath } from '@happier-dev/cli-common/process';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -23,6 +26,8 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   options: Pick<SpawnSessionOptions, 'directory' | 'agentTarget' | 'runtimeDescriptorV1'>;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   suppliedDefinition?: SessionSuppliedAcpDefinition;
+  signal?: AbortSignal;
+  hostProcessEnv?: NodeJS.ProcessEnv;
 }>): Promise<AgentCliLaunchSpec | null> {
   const { resolveAccountConfiguredAcpLaunchForAgent } = await import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp');
   const catalogSnapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot({ agentId });
@@ -32,10 +37,19 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
     agentTarget: opts.options.agentTarget, startupRuntimeDescriptorV1: opts.options.runtimeDescriptorV1,
     savedSecretOperationContext: opts.savedSecretOperationContext, suppliedDefinition: opts.suppliedDefinition }) : null;
   const launchOptions = { ...opts, catalogSnapshot, cwd: opts.options.directory };
-  if (!configured) return declaration?.runtimeSpec ? resolveAgentCliLaunchSpec(agentId, launchOptions) : null;
+  if (!configured) {
+    if (!declaration?.runtimeSpec) return null;
+    const toolId = declaration.catalogEntry?.agentCliSystemTool?.toolId;
+    const tool = identity && toolId ? catalogSnapshot.systemToolsById?.get(buildQualifiedPluginContributionKey(
+      createPluginContributionIdentity({ pluginId: identity.pluginId, localId: toolId }),
+    ))?.definition : undefined;
+    if (!tool) return resolveAgentCliLaunchSpec(agentId, launchOptions);
+    const [definition] = projectPluginSystemToolContributions([tool]);
+    return await resolveDeclaredAgentCliLaunch({ ...launchOptions, runtimeSpec: declaration.runtimeSpec, definition });
+  }
   // One resolution: the daemon keeps the admitted result for the runner it launches.
   return await resolveAdmittedConfiguredAcpLaunchSpec(agentId, configured,
-    await configured.admitLaunch({ cwd: opts.options.directory }), launchOptions);
+    await configured.admitLaunch({ cwd: launchOptions.cwd, processEnv: launchOptions.processEnv }), launchOptions);
 }
 
 type ConfiguredAcpLaunchOwner = NonNullable<Awaited<ReturnType<

@@ -617,9 +617,9 @@ it.each([false, true])('protects staged changes through the host unsaved owner w
   }
 });
 
-it('sends the one-time URI only on Connect and keeps the selected demand through Console and exact Review', async () => {
+it('sends the one-time URI only on Connect and keeps the selected demand through Access, Console and exact Review', async () => {
   const target = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
-  const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };
+  const descriptor = { ...createDatabaseDescriptorV1Fixture(), target, access: { canRead: true, canWrite: true } };
   const credential = { connectionString: 'postgresql://u:CANARY@h/d', placement: descriptor.placement };
   const watched: unknown[] = [];
   const executed: unknown[] = [];
@@ -660,6 +660,7 @@ it('sends the one-time URI only on Connect and keeps the selected demand through
     cataloguePageRows: 20, statementRanges: databaseStatementRangesV1, consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
   try {
     await expect(client.connectOnce(target, () => credential, signal)).resolves.toEqual(descriptor);
+    await expect(client.access(target, signal)).resolves.toMatchObject({ access: descriptor.access });
     await expect(list()).resolves.toMatchObject({ ok: true });
     const subscriptionId = (executed[0] as { subscriptionId: string }).subscriptionId;
     const editor = instance.console(targetKey);

@@ -1,3 +1,4 @@
+import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { AccountLimitsV1, AccountPlanQuotaV1 } from '@happier-dev/protocol';
 import { ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS, readAccountPlanMonthlyQuotaLimit } from '@happier-dev/protocol/plans/accountPlanV1';
 
@@ -55,12 +56,14 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
     const usedByMetric = new Map(buckets.map(row => [row.metric, row.reserved + row.settled]));
     const grantedByMetric = new Map(grants.map(row => [row.meter, row._sum.amount ?? 0]));
     const meters = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
-        const limits = input.personalQuota && isPersonalAccountQuotaMeter(metric) ? input.personalQuota.limits : input.limits;
+        const personalQuota = isPersonalAccountQuotaMeter(metric) ? input.personalQuota : undefined;
+        const limits = personalQuota?.limits ?? input.limits;
+        const ownerKind = personalQuota ? 'account' : input.ownerKind;
         const baseLimit = bucketLimit(limits, metric, input.selfHosted);
         const granted = grantedByMetric.get(metric) ?? 0;
         const limit = baseLimit === null ? null : Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS, baseLimit + granted);
         const used = usedByMetric.get(metric) ?? 0;
-        return { metric, used, baseLimit, granted, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
+        return { metric, ownerKind, used, baseLimit, granted, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
     });
     return { meters, voiceGrantSeconds: grantedByMetric.get('voice_seconds') ?? 0 };
 }
@@ -117,7 +120,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
                 && (vault.measuredMask & measuredVaultBytes) !== 0
                 && vault.vaultBytes <= BigInt(Number.MAX_SAFE_INTEGER)
                 && { backupVaultBytesEstimate: Number(vault.vaultBytes), backupVaultMeasuredDay: vault.dayKey }) },
-        meters: [...meters, { metric: 'voice_seconds', used: voice.monthlyUsedSeconds,
+        meters: [...meters, { metric: 'voice_seconds', ownerKind: 'account', used: voice.monthlyUsedSeconds,
             baseLimit: limit === null ? null : Math.max(0, limit - granted), granted, limit,
             remaining: limit === null ? null : Math.max(0, limit - voice.monthlyUsedSeconds),
             ...(voice.balance.packNextExpiry && { packNextExpiry: voice.balance.packNextExpiry }) }] };
@@ -138,14 +141,22 @@ export async function readTeamQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         limits: entitlement.value.pooledLimits, selfHosted: false, now });
     const attribution = await tx.hostedUsageAttribution.findMany({ where: { ownerKind: 'team', ownerId: input.teamId, period },
         select: { accountId: true, metric: true, reserved: true, settled: true } });
-    // Cloud computers are each member's own hours, not a pool: the ledger already measured them, running ones up to now.
-    const computers = [...await readTeamComputerUsageInTx(tx, input.teamId, now)]
-        .map(([accountId, settled]) => ({ accountId, metric: 'sandbox_credits', reserved: 0, settled }));
-    const members = new Map<string, { accountId: string; meters: Array<{ metric: string; reserved: number; settled: number }> }>();
-    for (const row of [...attribution, ...computers]) {
-        const member = members.get(row.accountId) ?? { accountId: row.accountId, meters: [] };
-        member.meters.push({ metric: row.metric, reserved: row.reserved, settled: row.settled });
-        members.set(row.accountId, member);
+    type MemberUsage = { accountId: string; meters: Array<{ metric: string; reserved: number; settled: number }>;
+        teamProviderStandardHoursThisMonth?: number; teamProviderEstimatedCostUsdThisMonth?: number };
+    const members = new Map<string, MemberUsage>();
+    for (const { accountId, metric, reserved, settled } of attribution) {
+        const member = members.get(accountId) ?? { accountId, meters: [] };
+        member.meters.push({ metric, reserved, settled });
+        members.set(accountId, member);
+    }
+    for (const [accountId, { plan, teamProvider, estimatedCostUsd }] of await readTeamComputerUsageInTx(tx, input.teamId, now)) {
+        const member: MemberUsage = members.get(accountId) ?? { accountId, meters: [] };
+        if (plan > 0) member.meters.push({ metric: 'sandbox_credits', reserved: 0, settled: plan });
+        if (teamProvider > 0) {
+            member.teamProviderStandardHoursThisMonth = teamProvider / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+            if (estimatedCostUsd !== null) member.teamProviderEstimatedCostUsdThisMonth = estimatedCostUsd;
+        }
+        members.set(accountId, member);
     }
     return { quota: { period, expiresAt: utcUsagePeriodExpiresAt(now).toISOString(), meters },
         members: [...members.values()] };

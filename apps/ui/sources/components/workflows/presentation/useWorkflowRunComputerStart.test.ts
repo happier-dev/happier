@@ -14,7 +14,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { t } from '@/text';
 import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
-import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from './useWorkflowRunComputerStart';
+import { readWorkflowRunFailedStartComputer, readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from './useWorkflowRunComputerStart';
 
 installApprovalCommonModuleMocks();
 
@@ -38,6 +38,23 @@ it.each([
     expect(readWorkflowRunOwnComputerHours(computer, 'run-1')).toEqual(hours);
 });
 
+it.each([
+    ['ordered, the answer lost', {}, { ending: false, cancelDeletes: true }],
+    ['ordered for another Run', { workflowRunId: 'run-2' }, null],
+    ['its Delete accepted', { desired: 'delete' }, { ending: true, cancelDeletes: true }],
+    ['its order cancelled, not confirmed', { creationState: 'canceled' }, { ending: true, cancelDeletes: true }],
+    ['confirmed gone', { creationState: 'canceled', allocation: 'confirmed-absent' }, null],
+    ['there, with another ending', { allocation: 'bound', enrolledMachineId: 'guest',
+        creationScopeRetention: { source: { kind: 'run', source: { kind: 'workflow_run', runId: 'run-1' } }, effect: 'stop' } }, { ending: false, cancelDeletes: false }],
+] as const)('names the computer a failed Run left behind: %s', (_case, facts, left) => {
+    const machine = ManagedMachineV1Schema.parse({ id: 'managed-one', homeId: 'srv_left', custodianAccountId: 'owner', workflowRunId: 'run-1',
+        launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Nightly', choices: {} },
+        allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+        ...('enrolledMachineId' in facts ? { resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } } } : {}),
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...facts });
+    expect(readWorkflowRunFailedStartComputer([machine as never], 'run-1')).toEqual(left && { managedId: 'managed-one', name: 'Nightly', ...left });
+});
+
 it('follows the computer made for a waiting Run through each step as the Home pushes it', async () => {
     const homeId = 'srv_run_computer_start';
     const row = (over: Partial<ManagedMachineV1>) => ManagedMachineV1Schema.parse({
@@ -47,7 +64,8 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...over });
     const resource = { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } };
     const preset = { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const };
-    let current = row({});
+    const controller = { machineId: 'external-controller', installationId: 'its-installation' };
+    let current = row({ controller });
     const homes = await serveAccountHomes({
         homes: [{ key: 'a', serverUrl: 'https://run-computer-start.test', serverIdentityId: homeId, accountId: 'owner' }],
         route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [current] })
@@ -67,6 +85,18 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         const other = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, id: 'run-2' }, true));
         const running = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, state: 'running' }, true));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
+        const showController = (active: boolean) => act(async () => {
+            const at = Date.now();
+            getStorage().getState().applyMachines([createMachineFixture({ id: controller.machineId,
+                installationId: controller.installationId, updatedAt: at, active, activeAt: active ? at : at - 3_600_000,
+                metadata: { ...createMachineFixture().metadata!, displayName: 'Manager' } })]);
+        });
+        await showController(false);
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('managedMachines.controller.required', { controller: 'Manager' })));
+        await showController(true);
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
+        await push(row({ controller, submittedNativeEffect: { requestId: waiting.id, intentRevision: 1, intent: 'start', controller } }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(starting));
         await push(row({ allocation: 'bound', resource }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.install'))));
         await push(row({ allocation: 'bound', resource, enrolledMachineId: 'guest', preset,
@@ -80,7 +110,18 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         expect(noRoom.getCurrent()).toBe(t('workflows.run.waitsForPresetRoom'));
         expect(ended.getCurrent()).toBeNull();
         for (const hook of [full, noRoom, ended]) await hook.unmount();
-        await push(row({ creationState: 'canceled', allocation: 'confirmed-absent' }));
+        await push(row({ allocation: 'bound', resource, desired: 'stop', intentRevision: 2,
+            observation: { observedAt: 2, availability: 'present', power: 'suspended' } }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('workflows.run.waitsForMachineOnline', { machine: 'Always on' })));
+        await push(row({ allocation: 'bound', resource, intentRevision: 3 }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.install'))));
+        const asleep = { observedAt: 4, availability: 'present', power: 'suspended' } as const;
+        const enrolled = { allocation: 'bound', resource, enrolledMachineId: 'guest', preset, observation: asleep } as const;
+        await push(row({ ...enrolled, desired: 'stop', intentRevision: 4 }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('workflows.run.waitsForMachineOnline', { machine: 'Always on' })));
+        await push(row({ ...enrolled, intentRevision: 5 }));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('managedWake.starting', { machine: 'Always on' })));
+        await push(row({ creationState: 'canceled', allocation: 'confirmed-absent', intentRevision: 6 }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBeNull());
         expect(other.getCurrent()).toBeNull();
         expect(running.getCurrent()).toBeNull();

@@ -53,6 +53,12 @@ it('excludes dismissed roots with retained acceptance from Apply until deliberat
   expect(accepted(dismissed)).toEqual([]);
   // A resolved finding keeps its acceptance, but its fix has landed: Implement never sends it again.
   expect(accepted({ ...comment, state: 'resolved' })).toEqual([]);
+  // Another reviewer's removed copy of the finding neither reaches the Agent nor holds back the accepted one.
+  const removed = { ...comment, id: 'comment-2', runId: 'run-2', findingId: 'finding-2', body: '', flags: { redacted: true } };
+  const both = buildAcceptedReviewFindingsForVerifyV1([...reviews, { runId: 'run-2', findings: [{ ...finding, id: 'finding-2' }] }],
+    [comment, { ...removed, reviewTriageStatus: undefined }]);
+  expect(both.map(item => item.id)).toEqual([finding.id]);
+  expect(accepted({ ...comment, body: '', flags: { redacted: true } })).toEqual([]);
   const reopen = buildReviewTriageTransitionRequestV1({ comment: dismissed, decision: 'accept', clientMutationId: 'reopen' });
   expect(reopen).toMatchObject({ expectedState: 'dismissed', expectedServerRevision: 5, toState: 'open', reviewTriageStatus: 'accept' });
   expect(accepted({ ...dismissed, state: reopen.toState, reviewTriageStatus: reopen.reviewTriageStatus }).map(item => item.id)).toEqual([finding.id]);

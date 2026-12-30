@@ -6,6 +6,7 @@ export async function admitEmbedCredential(input: Readonly<{
     request: ServerFetch; parentOrigin: string; ancestorOrigins: readonly string[];
 }>): Promise<AccountApiTokenSelfV1> {
     const response = await input.request(ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, { method: 'GET' }, { retry: 'none' });
+    if (response.status === 429 || response.status >= 500) throw new Error('credential_unavailable');
     if (!response.ok) throw new Error('credential_rejected');
     let value: unknown;
     try { value = await response.json(); } catch { throw new Error('credential_rejected'); }

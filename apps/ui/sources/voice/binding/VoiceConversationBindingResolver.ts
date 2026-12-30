@@ -10,7 +10,7 @@ import { readPreferredVoiceConversationBindingMetadata } from './voiceConversati
 import type { VoiceSessionBinding } from './voiceConversationBindingTypes';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import type { VoiceSessionSnapshot } from '@/voice/session/types';
 
@@ -129,3 +129,11 @@ export function createVoiceConversationBindingResolver(params?: Readonly<{
 }
 
 export const voiceConversationBindingResolver = createVoiceConversationBindingResolver();
+
+export function readNativeVoiceRequestAddresses(controlSessionId: string): readonly SessionAddress[] {
+    const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId });
+    if (binding?.transcriptMode !== 'native_session') return [];
+    return [binding.conversationSessionAddress,
+        ...(binding.targetSessionAddress && !areSessionAddressesEqual(binding.conversationSessionAddress, binding.targetSessionAddress)
+            ? [binding.targetSessionAddress] : [])];
+}

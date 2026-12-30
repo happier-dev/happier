@@ -1,11 +1,16 @@
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import { stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { withOwnServerBuildFixture, withOwnServerRemoteReferenceFixture } from './buildReceipt.testkit';
-import type { PrivateServiceExportAdmissionForHost } from './privateServiceReference';
+import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { machineSecretGrantTestIssuer, machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
+import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
+import { resolvePrivateServiceReferenceMaterialForHost, type PrivateServiceExportAdmissionForHost } from './privateServiceReference';
 import { restorePrivateServiceReferencesForHost } from './privateServiceReferenceRecovery';
 import { createRelayDockerFixture } from './privateServiceContainerBridge.testkit';
 
@@ -41,6 +46,129 @@ it('rebinds the recorded native reference address on restart and closes it with 
             expect(server.listening).toBe(false);
         } finally { if (server.listening) await new Promise<void>(resolve => server.close(() => resolve())); await lease.release(); }
     }, { buildReference: true, referenceBindAddress: '127.0.0.1' });
+});
+
+it('replays whole and split database references from the launch receipt on one original listener', async () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec("CREATE TABLE moved_data (value TEXT); INSERT INTO moved_data VALUES ('retained row')");
+    const upstream = createServer(socket => {
+        const row = database.prepare('SELECT value FROM moved_data').get();
+        socket.end(String(row?.value));
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const destination = upstream.address();
+    if (!destination || typeof destination === 'string') throw new Error('Database TCP address required');
+    try {
+        await withOwnServerRemoteReferenceFixture(async ({ host, request, environment, referenceEnvironment, receipt }) => {
+            const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+            if (!lease) throw new Error('Source service owner required');
+            const installationId = 'installation-c';
+            const keys = await machineSecretGrantTestKeys();
+            const source = { kind: 'reference', environmentId: referenceEnvironment.environment.id,
+                export: 'database', via: 'auto' } as const;
+            const subject = { v: 1 as const, kind: 'environmentValues' as const, environmentId: environment.environment.id,
+                machineId: host.machineId, installationId };
+            const phase = 'runtime' as const;
+            const bindings = [
+                createDeploymentVariableBindingV1({ phase, name: 'DATABASE_USERNAME', source: { kind: 'value', value: 'reader' } }),
+                createDeploymentVariableBindingV1({ phase, name: 'DATABASE_URL',
+                    source: { ...source, via: 'privateNetwork', login: { username: 'DATABASE_USERNAME' } } }),
+                createDeploymentVariableBindingV1({ phase, name: 'DATABASE_HOST', source: { ...source, component: 'host' } }),
+                createDeploymentVariableBindingV1({ phase, name: 'DATABASE_PORT', source: { ...source, component: 'port' } }),
+            ];
+            const grants = await Promise.all(bindings.map(async ({ name, source: definition, grantRef }) => {
+                if (!grantRef || definition.kind === 'secret') throw new Error('Reference grant expected');
+                const binding = { purpose: 'variable' as const, phase, grantRef };
+                return sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
+                    subject: { ...subject, binding }, installationXWingPublicKey: keys.xWingPublicKey,
+                    content: { kind: 'environmentValues', binding: { ...binding, name }, definition } });
+            }));
+            const intake = { host, context: request.context, owner: lease.registry.projectManagedServices,
+                actionId: request.actionId, signal: new AbortController().signal, homeServerIdentityId: host.serverId,
+                installationId, privateKey: nacl.sign.keyPair.fromSeed(keys.seed).secretKey,
+                readEnvironment: async ({ environmentId }: { environmentId: string }) =>
+                    environmentId === environment.environment.id ? environment : referenceEnvironment };
+            // Only the carrier boundary is substituted. Both listener lifetimes carry real TCP.
+            const listen = async (target: { host: string; port: number }, port = 0) => {
+                const server = createServer(socket => {
+                    const peer = connect(target);
+                    peer.pipe(socket).pipe(peer);
+                });
+                server.listen(port, '127.0.0.1');
+                await once(server, 'listening');
+                const address = server.address();
+                if (!address || typeof address === 'string') throw new Error('Forward TCP address required');
+                return { host: '127.0.0.1', port: address.port, observedPath: 'direct' as const,
+                    close: () => new Promise<void>(resolve => server.close(() => resolve())) };
+            };
+            const readDatabase = async (address: { host: string; port: number }) => {
+                const socket = connect(address);
+                try {
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of socket) chunks.push(chunk);
+                    return Buffer.concat(chunks).toString();
+                } finally { socket.destroy(); }
+            };
+            try {
+                const forward = await listen({ host: '127.0.0.1', port: destination.port });
+                let splitEndpoint: { host: string; port: number };
+                let wholeUrl: URL;
+                try {
+                    const launch = await prepareEnvironmentSecretBindingsForLaunch({ ...subject, phase, bindings, grants,
+                        installationXWingSeed: keys.xWingSeed, async assertCurrent() {},
+                        resolveNonSecret: source => {
+                            if (source.kind !== 'reference') throw new Error('Reference expected');
+                            return resolvePrivateServiceReferenceMaterialForHost({ ...intake, environment, source,
+                                async acquireForward() { return forward; } });
+                        } });
+                    try {
+                        splitEndpoint = { host: launch.env.DATABASE_HOST!, port: Number(launch.env.DATABASE_PORT) };
+                        wholeUrl = new URL(launch.env.DATABASE_URL!);
+                        expect(wholeUrl.username).toBe('reader');
+                        expect(await readDatabase(splitEndpoint)).toBe('retained row');
+                        expect(await readDatabase({ host: wholeUrl.hostname, port: Number(wholeUrl.port) })).toBe('retained row');
+                        expect(await host.writeTransition({ environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
+                            receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, context: request.context, state: 'succeeded',
+                            content: { ...receipt.content, ownServer: { ...receipt.content.ownServer!,
+                                referenceAddresses: launch.referenceAddresses } } })).toMatchObject({ ok: true });
+                    } finally { launch.dispose(); }
+                } finally { await forward.close(); }
+
+                const stored = await host.readReceipt({ environmentId: environment.environment.id,
+                    deploymentId: receipt.deployment.id, context: request.context });
+                const referenceAddresses = stored.content.ownServer!.referenceAddresses!;
+                let recoveredForwards = 0;
+                const recovered = await restorePrivateServiceReferencesForHost({ ...intake, environmentId: environment.environment.id,
+                    referenceAddresses, host: { ...host, async acquireServiceExportForward({ serviceExport, preferredListenPort }) {
+                        recoveredForwards++;
+                        return listen(serviceExport.destination, preferredListenPort);
+                    } } });
+                try {
+                    expect(recoveredForwards).toBe(1);
+                    expect(await readDatabase(splitEndpoint)).toBe('retained row');
+                    expect(await readDatabase({ host: wholeUrl.hostname, port: Number(wholeUrl.port) })).toBe('retained row');
+                } finally { await recovered.close(); }
+
+                const olderAddresses = referenceAddresses.filter(reference => reference.source.component).map(reference => {
+                    if (reference.route?.kind !== 'iroh') throw new Error('Iroh route expected');
+                    const { listenerUrl: _listenerUrl, ...route } = reference.route;
+                    return { ...reference, route };
+                });
+                await expect(restorePrivateServiceReferencesForHost({ ...intake, environmentId: environment.environment.id,
+                    referenceAddresses: olderAddresses, host: { ...host, async acquireServiceExportForward({ serviceExport, preferredListenPort }) {
+                        recoveredForwards++;
+                        return listen(serviceExport.destination, preferredListenPort);
+                    } } })).rejects.toMatchObject({ errorCode: 'reference_unavailable',
+                    message: 'Retained private service reference is unavailable; retry or redeploy' });
+                expect(recoveredForwards).toBe(1);
+            } finally { await lease.release(); }
+        }, { referenceIroh: true, referenceNetworkObserved: false,
+            referenceBindAddress: '127.0.0.1', referencePublishedPort: destination.port });
+    } finally {
+        await new Promise<void>(resolve => upstream.close(() => resolve()));
+        database.close();
+    }
 });
 
 it.skipIf(process.platform !== 'linux')('restores a recorded Iroh container alias without re-pinning its host forward', async () => {
@@ -147,7 +275,7 @@ it('deduplicates, memoizes environment reads, restores concurrently, and closes 
                         address: 'postgres://127.0.0.1:45431', route: { kind: 'iroh', observedPath: 'direct' } },
                     { machineId: host.machineId, installationId: 'installation-c', phase: 'runtime', name: 'DATABASE_URL_DUP',
                         source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'privateNetwork' },
-                        address: 'postgres://127.0.0.1:45431', route: { kind: 'iroh', observedPath: 'direct' } },
+                        address: 'postgres://reader@127.0.0.1:45431/records', route: { kind: 'iroh', observedPath: 'direct' } },
                     { machineId: host.machineId, installationId: 'installation-c', phase: 'runtime', name: 'DATABASE_RO_URL',
                         source: { kind: 'reference', environmentId: 'source-database', export: 'database_ro', via: 'privateNetwork' },
                         address: 'postgres://127.0.0.1:45432', route: { kind: 'iroh', observedPath: 'direct' } },

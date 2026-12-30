@@ -30,6 +30,48 @@ it('restores an empty Sentence snapshot after an invalid operand without leaving
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-value')).toBeNull();
 });
 
+it('keeps an unfinished condition editable when the inspector reopens', async () => {
+    const { buildTriggerDefinition } = await import('./sessionTriggerForm');
+    const { matchesAutomationSessionLifecycleFilter } = await import('@happier-dev/protocol/automations/automationSessionLifecycle');
+    let current: SessionLifecycleWhen = { kind: 'turnEnds' };
+    let restore: (when: SessionLifecycleWhen) => void = () => {};
+    function Habit({ open }: { open: boolean }) {
+        const [when, setWhen] = React.useState(current);
+        current = when;
+        restore = setWhen;
+        return open ? <SessionLifecycleFilterFields when={when} onChange={setWhen} /> : null;
+    }
+    const screen = await renderScreen(<Habit open />);
+    const build = () => buildTriggerDefinition({ when: current, enabled: true, sessionId: null });
+    const value = () => screen.findByTestId('automation-event-filter-clause-draft-0-value');
+    expect(build()).toMatchObject({ kind: 'sessionLifecycle' });
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    expect(value()?.props.value).toBe('');
+    const unfinished = current;
+    expect(build()).toBeNull();
+
+    await screen.update(<Habit open={false} />);
+    expect(build()).toBeNull();
+    await screen.update(<Habit open />);
+    expect(value()?.props.value).toBe('');
+    await act(async () => value()?.props.onChangeText('review-profile'));
+    const definition = build();
+    if (definition?.kind !== 'sessionLifecycle') throw new Error('Expected a complete lifecycle trigger');
+    expect(matchesAutomationSessionLifecycleFilter(definition.filter, { launchProfileId: 'review-profile' })).toBe(true);
+    expect(matchesAutomationSessionLifecycleFilter(definition.filter, { launchProfileId: 'other-profile' })).toBe(false);
+
+    await act(async () => restore(unfinished));
+    expect(value()?.props.value).toBe('');
+    expect(build()).toBeNull();
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    expect(screen.findByTestId('automation-event-filter-clause-draft-1-value')?.props.value).toBe('');
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-remove');
+    expect(build()).toBeNull();
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-1-remove');
+    expect(build()).toMatchObject({ kind: 'sessionLifecycle' });
+    expect(current.filter).toBeUndefined();
+});
+
 it('asks for the value of a new condition before calling it wrong, and takes plain words', async () => {
     let current: SessionLifecycleWhen = { kind: 'turnEnds' };
     function Habit() {
@@ -192,4 +234,33 @@ it('does not offer a waiting time for a stopped Session, whose event fires once 
     expect(option('/launchProfileId')).not.toBeNull();
     expect(option('/changedFiles')).toBeNull();
     expect(option('/idleMinutes')).toBeNull();
+});
+
+it('answers a yes/no fact with a choice, and reopens a saved No as No', async () => {
+    let current: SessionLifecycleWhen = { kind: 'turnEnds' };
+    function Habit() {
+        const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
+        current = when;
+        return <SessionLifecycleFilterFields when={when} onChange={setWhen} />;
+    }
+    const clause = 'automation-event-filter-clause-draft-0';
+    const chosen = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
+        ['true', 'false'].filter(value => screen.findByTestId(`${id}-value:${value}`)?.props.accessibilityState?.checked);
+    const screen = await renderScreen(<Habit />);
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    await act(async () => screen.findByTestId(`${clause}-value`)?.props.onChangeText('review-profile'));
+    await screen.pressByTestIdAsync(`${clause}-field-picker`);
+    await screen.pressByTestIdAsync(`${clause}-field-option-/changedFiles`);
+    // The words typed for the other field are gone, and there is nothing to type.
+    expect(screen.findByTestId(`${clause}-value`)).toBeNull();
+    expect(chosen(screen, clause)).toEqual(['true']);
+    await screen.pressByTestIdAsync(`${clause}-value:false`);
+    expect(current.filter).toEqual({ v: 1, all: [{ field: '/changedFiles', op: 'eq', value: false }] });
+    await screen.unmount();
+
+    const reopened = await renderScreen(<Habit />);
+    expect(chosen(reopened, 'automation-event-filter-clause-persisted-0')).toEqual(['false']);
+    await reopened.pressByTestIdAsync('automation-event-filter-clause-persisted-0-field-picker');
+    await reopened.pressByTestIdAsync('automation-event-filter-clause-persisted-0-field-option-/launchProfileId');
+    expect(reopened.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('');
 });

@@ -2,6 +2,7 @@ import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecre
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import axios from 'axios';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -35,13 +36,17 @@ import { createDeploymentDataSizeActionForHost } from '../../actions/dataSize';
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
+import * as postgresqlConnection from '@happier-dev/databases/connection/postgresql';
+import * as mysqlConnection from '@happier-dev/databases/connection/mysql';
+import { withDatabaseConnectionUrlOptions } from '@happier-dev/databases/connection';
 import { createNativePostgresqlFixture, nativePostgresqlAvailable } from './nativePostgresql.testkit';
 import { createNativeDatabaseContainerFixture, nativeMysqlImage, nativePostgresqlImage } from './nativeDatabaseContainer.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
-for (const shape of ['acquisition-refusals', 'held-read', 'postgresql', 'postgresql-private', 'mysql', 'stats-preloaded', 'stats-unloaded'] as const) {
-const engine = shape === 'mysql' ? 'mysql' : 'postgresql';
+for (const shape of ['acquisition-refusals', 'held-read', 'postgresql', 'postgresql-private', 'mysql', 'postgresql-login', 'mysql-login', 'stats-preloaded', 'stats-unloaded'] as const) {
+const engine = shape.startsWith('mysql') ? 'mysql' : 'postgresql';
+const parseLogin = shape.endsWith('-login');
 const acquisitionRefusals = shape === 'acquisition-refusals';
 const heldRead = shape === 'held-read';
 const statsSetup = shape === 'stats-preloaded' || shape === 'stats-unloaded';
@@ -49,6 +54,7 @@ const localPostgres = shape === 'postgresql' || statsSetup || heldRead;
 it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nativeMysqlImage : shape === 'postgresql-private' && !nativePostgresqlImage)(
     acquisitionRefusals ? 'recovers the selected cold database service before enforcing native container custody'
         : statsSetup ? `admits only fixed PostgreSQL statistics setup with Machine Manage (${shape})`
+        : parseLogin ? `preserves opaque credentials in ${engine} connection parsing`
         : heldRead ? 'commits a bounded writer while an idle Statements reader stays open'
         : `opens the exact native ${shape} deployment through installed custody and excludes competing effects during operations`, async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-native-database-', env: {
@@ -61,7 +67,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                 canonicalServerUrl: 'https://home.test', endpoints: [{ kind: 'https', url: 'https://home.test' }] },
         } } });
         const pg = localPostgres ? await createNativePostgresqlFixture(join(homeDir, 'postgres'), statsSetup ? shape === 'stats-preloaded' : undefined) : null;
-        const container = localPostgres || acquisitionRefusals ? null : await createNativeDatabaseContainerFixture(engine,
+        const container = localPostgres || acquisitionRefusals || parseLogin ? null : await createNativeDatabaseContainerFixture(engine,
             engine === 'mysql' ? nativeMysqlImage! : nativePostgresqlImage!);
         const database = pg ? 'postgres' : 'native_fixture';
         try {
@@ -127,7 +133,9 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                             }
                             expect(args).toEqual(['context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}']);
                             return { exitCode: 0, stdout: JSON.stringify('unix:///var/run/docker.sock') };
-                        }, ...(container ? { openStream: container.openStream } : {}) }; },
+                        }, ...(container ? { openStream: container.openStream } : parseLogin ? { async openStream(): Promise<never> {
+                            throw new Error('Unexpected dial in login parsing test');
+                        } } : {}) }; },
                     } } } });
                 if (!acquisitionRefusals) await mountService();
                 const receipt = createDeploymentReceiptDetailV1();
@@ -142,9 +150,10 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                 // Production opens with the installed identity's own X-Wing seed; seal to that recipient.
                 const installationXWingPublicKey = Buffer.from(await readInstallationXWingPublicKey(installation,
                     statsSetup ? join(homeDir, 'stats-fixture-identity.json') : undefined), 'base64url');
-                const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: detail.environment.id,
+                const issueReadGrant = (value: string) => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', environmentId: detail.environment.id,
                     machineId: 'machine-a', installationId: installation.installationId, resourceId: 'native-role', resourceRevision: 1 },
-                    installationXWingPublicKey, content: { kind: 'secret', value: 'private-native-password' } });
+                    installationXWingPublicKey, content: { kind: 'secret', value } });
+                let grant = await issueReadGrant('private-native-password');
                 const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
                 if (!action) throw new Error('Expected the canonical database Action identity');
                 const statement = {
@@ -206,7 +215,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                 const signal = actionCancellation.signal;
                 // D26: finite deployment reads use the shared engine without loading
                 // the optional workbench. The admitted runtime above has no plugins.
-                if (!acquisitionRefusals && !statsSetup) {
+                if (!acquisitionRefusals && !statsSetup && !parseLogin) {
                     const internalSize = await createDeploymentDataSizeActionForHost({ serverId: 'home', machineId: 'machine-a',
                         credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
                         async readEnvironment() { return detail; }, async readReceipt() { return receipt; } })(sizeInput,
@@ -332,6 +341,36 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                     return;
                 }
                 const service = createService(signal);
+                if (parseLogin) {
+                    const loadDriver = createRequire(new URL('../../../../../../packages/databases/package.json', import.meta.url));
+                    const reachedDriver = new Error('Checked driver connection parsing');
+                    let loginMatches = false;
+                    let expectedLogin = '';
+                    const checkLogin = (readLogin: () => unknown): never => {
+                        try { loginMatches = readLogin() === expectedLogin; }
+                        catch { loginMatches = false; }
+                        throw reachedDriver;
+                    };
+                    if (engine === 'postgresql') {
+                        const { Client } = loadDriver('pg') as { Client: new (options: { connectionString: string }) => { password: unknown } };
+                        vi.spyOn(postgresqlConnection, 'openPostgresqlConnection').mockImplementation(async url =>
+                            checkLogin(() => new Client({ connectionString: withDatabaseConnectionUrlOptions(url, {}) }).password));
+                    } else {
+                        const { ConnectionConfig } = loadDriver('mysql2') as { ConnectionConfig: new (options: object) => { password: unknown } };
+                        vi.spyOn(mysqlConnection, 'openMysqlConnection').mockImplementation(async url =>
+                            checkLogin(() => new ConnectionConfig(mysqlConnection.mysqlConnectionOptions(url)).password));
+                    }
+                    const percent = String.fromCharCode(37);
+                    for (const [form, login] of [['bare percent', `synthetic${percent}`], ['literal escape', `synthetic${percent}2F`]]) {
+                        expectedLogin = login!;
+                        loginMatches = false;
+                        grant = await issueReadGrant(expectedLogin);
+                        const reached = await service.resolve({ operation: 'describe', target }, 'read')
+                            .then(async opened => { await opened.connection.close(); return false; }, error => error === reachedDriver);
+                        expect.soft({ reached, loginMatches }, form).toEqual({ reached: true, loginMatches: true });
+                    }
+                    return;
+                }
                 const executeAdmin = pg ? (sql: string) => pg.execute(sql) : (sql: string) => container!.execute(sql);
                 if (engine === 'postgresql') {
                     const member = link.members[0]!;

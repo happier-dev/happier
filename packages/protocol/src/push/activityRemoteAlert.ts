@@ -93,7 +93,12 @@ export const ActivityRemoteAlertEventV2Schema = lazyZodSchema(() => z.union([
   // request. It is optional only because a producer without a committed request
   // in hand must still be able to describe the category.
   z.strictObject({ type: z.literal('permission_request'), requestId: z.optional(ActivityRequestIdSchema), turnId: z.optional(TurnIdSchema) }),
-  z.strictObject({ type: z.literal('user_action_request'), requestId: z.optional(ActivityRequestIdSchema), turnId: z.optional(TurnIdSchema) }),
+  z.strictObject({
+    type: z.literal('user_action_request'),
+    requestId: z.optional(ActivityRequestIdSchema),
+    turnId: z.optional(TurnIdSchema),
+    requestCreatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  }),
   z.strictObject({ type: z.literal('assigned') }),
   z.strictObject({ type: z.literal('failed'), turnId: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ type: z.literal('cancelled'), turnId: z.string().check(z.trim(), z.minLength(1)) }),
@@ -233,6 +238,7 @@ export function resolveActivityRemoteAlertEventForPersonalEventV2(
   committedMessage?: ActivityRemoteAlertCommittedMessageV2,
   committedTurnId?: string,
   committedRequestId?: string,
+  committedRequestCreatedAt?: number,
 ): ActivityRemoteAlertEventV2 | null {
   if (kind === 'ready' || kind === 'human_message' || kind === 'message' || kind === 'discussion_mention') {
     const sequenceDomain = committedMessage?.domain;
@@ -256,6 +262,7 @@ export function resolveActivityRemoteAlertEventForPersonalEventV2(
     const parsed = ActivityRemoteAlertEventV2Schema.safeParse({
       type: kind === 'permission_required' ? 'permission_request' : 'user_action_request',
       ...(committedRequestId === undefined ? {} : { requestId: committedRequestId }),
+      ...(kind === 'user_action_required' && committedRequestCreatedAt !== undefined ? { requestCreatedAt: committedRequestCreatedAt } : {}),
       ...(committedTurnId === undefined ? {} : { turnId: committedTurnId }),
     });
     return parsed.success ? parsed.data : null;

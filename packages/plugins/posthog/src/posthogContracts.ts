@@ -68,6 +68,8 @@ export const POSTHOG_ACTION_IDS = {
     setupIssueEvent: TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
     resetIssueEvent: 'automation/reset-issue-transition-v1',
     ...POSTHOG_METRIC_ACTION_IDS,
+    listConnectedReleases: 'posthog/list-connected-releases',
+    setConnectedFlagEnabled: 'posthog/set-connected-flag-enabled',
     listInstances: 'posthog/list-instances',
     listScopeUnits: 'posthog/list-scope-units',
     scan: 'posthog/scan',

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { simpleParser } from 'mailparser';
+import { ConversationAuthenticatedObservationShellV1Schema } from '@happier-dev/channels-protocol/v1';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { SessionSendRequest } from '@happier-dev/plugin-sdk/sessions';
 import { createChannelsJourneyFixture } from '../../channels/src/testkit/channelsJourney.js';
 import { EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
-import { createEmailTransportFixture as fixture, incoming, connection, delivery } from '../testkit/emailTransportFixture.js';
+import { createEmailTransportFixture as fixture, incoming, connection, delivery, thread } from '../testkit/emailTransportFixture.js';
 
 describe('Email parser runtime recovery', () => {
   let f: Awaited<ReturnType<typeof fixture>>;
@@ -39,6 +41,52 @@ describe('Email parser runtime recovery', () => {
       expect(admitted).toHaveLength(1);
     },
   );
+  it('commits a contributed mailbox batch across an unsupported message and replies to the next message', async () => {
+    const supportedId = `<${'a'.repeat(498)}@example.com>`;
+    const unsupportedId = `<${'a'.repeat(499)}@example.com>`;
+    const lastId = '<last@example.com>';
+    const withIdAndBody = (id: string, text: string) => Buffer.from(incoming.toString('utf8')
+      .replace('<incoming@example.com>', id).replace('ANSWER', text));
+    const lastMail = withIdAndBody(lastId, 'Last message');
+    f.addMessage(lastId, lastMail);
+    f.setMessages([
+      ['first', incoming],
+      ['supported', withIdAndBody(supportedId, 'Boundary message')],
+      ['unsupported', withIdAndBody(unsupportedId, 'Unsupported message')],
+      ['last', lastMail],
+    ]);
+
+    await expect(journey.poll()).resolves.toMatchObject({ kind: 'committed' });
+    expect(admitted).toMatchObject([
+      { kind: 'userText', text: expect.stringContaining('ANSWER') },
+      { kind: 'userText', text: expect.stringContaining('Boundary message') },
+      { kind: 'userText', text: expect.stringContaining('Last message') },
+    ]);
+    const rows = [...f.state.rows.values()].map(({ value }) => value);
+    expect(rows.find(row => row['record-kind'] === 'checkpoint'))
+      .toMatchObject({ payload: { opaqueToken: { position: 1 } } });
+    const obligations = rows.filter(row => row['record-kind'] === 'ingress-obligation');
+    expect(obligations).toContainEqual(expect.objectContaining({
+      'binding-id': 'fixture-binding', terminal: true,
+      payload: expect.objectContaining({ nonAdmission: { reason: 'unsupportedContent', senderFeedbackEligible: false } }),
+    }));
+    const last = obligations.flatMap(({ payload }) =>
+      payload && typeof payload === 'object' && 'observationShell' in payload
+        ? [ConversationAuthenticatedObservationShellV1Schema.parse(payload.observationShell)] : [],
+    ).find(shell => shell.message.id === lastId);
+    if (!last) throw new Error('Expected the next message to be retained');
+    await expect(journey.poll()).resolves.toMatchObject({ kind: 'committed' });
+    expect(f.fetchRequests).toEqual(['first', 'supported', 'unsupported', 'last']);
+    expect(admitted).toHaveLength(3);
+
+    await expect(f.invoke(ids.messageDeliver, { ...delivery, endpoint: last.endpoint,
+      replyContext: { replyToMessageId: last.message.id },
+    })).resolves.toMatchObject({ kind: 'delivered' });
+    const submitted = await simpleParser(Buffer.from(f.submissions[0]!.mimeBase64, 'base64'));
+    expect(submitted.inReplyTo).toBe(lastId);
+    expect(submitted.references).toEqual([thread.id, lastId]);
+  });
+
   it('retries the entire poll after a module-load failure without anonymous observations or checkpoint loss', async () => {
     const checkpoint = () => [...f.state.rows.values()].find(row => row.value['record-kind'] === 'checkpoint')!.value;
     const baseline = checkpoint();

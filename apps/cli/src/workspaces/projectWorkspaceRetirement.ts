@@ -3,9 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkspaceRefV1WriteSchema, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { createWorkspaceRefResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { assertProjectAccountSnapshotTransition, resolveProjectAccountWorkspaceRefRemovalV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
+import { readMachineProjectWorkspaceRefs } from './readMachineProjectWorkspaceRefs';
 import { mutateProjectAccountRows, readProjectAccountRows, type ActiveProjectAccountRowsSnapshot, type ProjectAccountRowsInput } from './projectAccountRows';
 
 const OwnerDataSchema = z.strictObject({
@@ -23,6 +25,7 @@ function failure(code: 'changed_since_review' | 'owner_data_invalid' | 'owner_un
 /** Private checkout lifecycle; Account row storage and topology remain owned by projectAccountRows. */
 export function createProjectWorkspaceRetirement(input: Readonly<{
   authority: ProjectAccountRowsInput; serverId: string; machineId: string; assertCurrentAuthority(): Promise<void>;
+  readHomeServerIdentityId?(): string | null;
 }>) {
   const authority = { ...input.authority, serverId: input.serverId, assertCurrentAuthority: async () => {
     await input.authority.assertCurrentAuthority?.();
@@ -34,30 +37,41 @@ export function createProjectWorkspaceRetirement(input: Readonly<{
     await input.assertCurrentAuthority();
     return snapshot;
   }
+  function machineRefs(snapshot: Pick<ActiveProjectAccountRowsSnapshot, 'scopeKey' | 'workspaceRefs'>) {
+    return readMachineProjectWorkspaceRefs(snapshot, { scopeKey: snapshot.scopeKey, serverId: input.serverId,
+      homeServerIdentityId: input.readHomeServerIdentityId?.() ?? null, machineId: input.machineId }) ?? [];
+  }
   function affected(ref: WorkspaceRefV1, data: Pick<OwnerData, 'rootPath' | 'dependentWorktreePaths'>) {
-    if (ref.serverId !== input.serverId || ref.machineId !== input.machineId) return false;
     if (!resolveCanonicalAbsolutePathComparisonIdentity(ref.rootPath)) throw failure('owner_unavailable');
     return isCanonicalAbsolutePathInsideRoot(data.rootPath, ref.rootPath)
       || data.dependentWorktreePaths.some(root => canonicalAbsolutePathsEqual(root, ref.rootPath));
   }
   function currentRefs(snapshot: ActiveProjectAccountRowsSnapshot, data: Pick<OwnerData, 'rootPath' | 'dependentWorktreePaths'>) {
-    return snapshot.workspaceRefs.filter(ref => affected(ref, data)).map(ref => {
+    return machineRefs(snapshot).filter(ref => affected(ref, data)).map(ref => {
       const row = snapshot.rows.find(row => row.key.kind === 'workspace-ref' && row.key.serverId === ref.serverId && row.key.id === ref.id);
       if (!row?.payload) throw failure('owner_unavailable');
       return { revision: row.revision, ref };
-    }).sort((a, b) => a.ref.id < b.ref.id ? -1 : a.ref.id > b.ref.id ? 1 : 0);
+    }).sort((a, b) => a.ref.id < b.ref.id ? -1 : a.ref.id > b.ref.id ? 1 : a.ref.serverId.localeCompare(b.ref.serverId));
   }
   function parse(raw: unknown) {
     const result = StoredOwnerDataSchema.safeParse(raw);
-    if (!result.success || result.data.serverId !== input.serverId || result.data.machineId !== input.machineId
-      || result.data.refs.some(({ ref }) => !affected(ref, result.data))
-      || new Set(result.data.refs.map(({ ref }) => ref.id)).size !== result.data.refs.length) throw failure('owner_data_invalid');
-    return result.data;
+    if (!result.success || result.data.serverId !== input.serverId || result.data.machineId !== input.machineId) throw failure('owner_data_invalid');
+    const data = result.data;
+    const refs = data.refs.map(({ ref }) => ref);
+    const resolveRef = createWorkspaceRefResolverV1(refs);
+    if (machineRefs({ scopeKey: data.scopeKey, workspaceRefs: refs }).length !== refs.length
+      || refs.some(ref => !affected(ref, data) || resolveRef({ serverId: ref.serverId, id: ref.id }).kind !== 'resolved')) {
+      throw failure('owner_data_invalid');
+    }
+    return data;
   }
-  async function prepare(request: Readonly<{ rootPath: string; dependentWorktreePaths?: readonly string[] }>) {
+  async function prepare(
+    request: Readonly<{ rootPath: string; dependentWorktreePaths?: readonly string[] }>,
+    readSnapshot = read,
+  ) {
     const paths = { rootPath: request.rootPath, dependentWorktreePaths: [...(request.dependentWorktreePaths ?? [])].sort() };
     if ([paths.rootPath, ...paths.dependentWorktreePaths].some(path => !resolveCanonicalAbsolutePathComparisonIdentity(path))) throw failure('owner_data_invalid');
-    const snapshot = await read();
+    const snapshot = await readSnapshot();
     const refs = currentRefs(snapshot, paths);
     for (const { ref } of refs) resolveProjectAccountWorkspaceRefRemovalV1(snapshot, { serverId: ref.serverId, workspaceRefId: ref.id });
     const ownerData = projectNativeJsonValueForTransport({ v: 1, scopeKey: snapshot.scopeKey,
@@ -110,7 +124,14 @@ export function createProjectWorkspaceRetirement(input: Readonly<{
     if (result.status === 'conflict') throw failure('changed_since_review');
     if (result.status !== 'updated') throw failure('owner_unavailable');
   }
-  return { prepare, assertCurrent, retire: (raw: JsonValue) => transition(raw, false),
+  return {
+    prepare: (request: Parameters<typeof prepare>[0]) => prepare(request),
+    beginPreparation() {
+      // Share a single topology observation within discovery. Effect boundaries still read their own.
+      let snapshot: ReturnType<typeof read> | undefined;
+      return (request: Parameters<typeof prepare>[0]) => prepare(request, () => snapshot ??= read());
+    },
+    assertCurrent, retire: (raw: JsonValue) => transition(raw, false),
     async reinstate(raw: JsonValue, restorePath: string) {
       if (!canonicalAbsolutePathsEqual(parse(raw).rootPath, restorePath)) throw failure('restore_path_unsupported');
       await transition(raw, true);

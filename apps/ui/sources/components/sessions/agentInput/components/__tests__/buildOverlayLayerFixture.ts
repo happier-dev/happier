@@ -33,7 +33,7 @@ function buildDefaultOverlayLayerFixture(): AgentInputOverlayLayerProps {
         // that care about the agent identity can override via `overrides`.
         agentId: 'codex',
         permissionModeOptions: [],
-        effectivePermissionMode: 'default',
+        permissionModeSelection: 'default',
         effectivePermissionLabel: '',
         effectivePermissionPolicy: {
             effectiveMode: 'default',

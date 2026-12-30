@@ -10,7 +10,7 @@ import {
     type SelectedPetPackageSource,
 } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import { useStorage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useLocalSetting, usePeripheralFeedDemand, useSetting } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 
@@ -49,7 +49,7 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
     const companionDecision = useFeatureDecision('pets.companion');
     const syncDecision = useFeatureDecision('pets.sync');
 
-    return React.useMemo(() => {
+    const selected = React.useMemo(() => {
         const accountPetSources = new Map<string, SelectedPetPackageSource>(
             (accountPet ? [accountPet] : []).map((pet) => [
                 pet.accountPetId,
@@ -65,7 +65,8 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
         );
         const detectedCodexHomeBySourceKey = new Map<string, SelectedPetPackageSource>();
         const happierManagedLocalBySourceKey = new Map<string, SelectedPetPackageSource>();
-        for (const source of localPetSource ? [localPetSource] : []) {
+        if (localPetSource && selectedLocalPetSourceKey) {
+            const source = localPetSource;
             const entry = {
                 kind: source.kind,
                 sourceKey: source.sourceKey,
@@ -75,9 +76,9 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
                 daemonTarget: source.daemonTarget,
             };
             if (source.kind === 'detectedCodexHome') {
-                detectedCodexHomeBySourceKey.set(source.sourceKey, entry);
+                detectedCodexHomeBySourceKey.set(selectedLocalPetSourceKey, entry);
             } else {
-                happierManagedLocalBySourceKey.set(source.sourceKey, entry);
+                happierManagedLocalBySourceKey.set(selectedLocalPetSourceKey, entry);
             }
         }
 
@@ -108,6 +109,10 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
         petsEnabledOverride,
         petsSelectedPetOverride,
         petsSelectedPetRef,
+        selectedLocalPetSourceKey,
         syncDecision,
     ]);
+    usePeripheralFeedDemand('accountPets', selected.source?.kind === 'accountPet'
+        || (selected.fallback?.reason === 'unknown_pet_source' && selected.fallback.originalRef?.kind === 'accountPet'));
+    return selected;
 }

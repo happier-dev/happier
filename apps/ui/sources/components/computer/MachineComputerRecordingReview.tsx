@@ -15,14 +15,16 @@ import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageM
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
-import { openComputerRecording, previewComputerRecording } from '@/sync/domains/computer/computerRecording';
+import { previewComputerRecording } from '@/sync/domains/computer/computerRecording';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { SessionFilePreviewSource } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
+import { readPreviewSourceBytes, type SessionFilePreviewSource } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
+/** The clip Play fetched, held on this device until the review closes. */
+type HeldRecording = Readonly<{ source: SessionFilePreviewSource; name: string }>;
 type Refusal = Readonly<{ ok: false; errorCode: string; error: string }>;
 
 const styles = StyleSheet.create(theme => ({
@@ -60,8 +62,8 @@ export function MachineComputerRecordingReview(props: Readonly<{
     const { accountLifetime, recording, execute } = props;
     const { serverId, accountId } = accountLifetime.scope;
     const lifetime = React.useRef<AbortController | null>(null);
-    const [active, setActive] = React.useState<SessionFilePreviewSource | null>(null);
-    React.useEffect(() => active ? () => releasePreview(active) : undefined, [active]);
+    const [active, setActive] = React.useState<HeldRecording | null>(null);
+    React.useEffect(() => active ? () => releasePreview(active.source) : undefined, [active]);
     React.useEffect(() => {
         const controller = new AbortController();
         lifetime.current = controller;
@@ -91,7 +93,7 @@ export function MachineComputerRecordingReview(props: Readonly<{
             return;
         }
         setDestination(null);
-        setActive(opened.source);
+        setActive({ source: opened.source, name: opened.name });
     }
 
     async function run(operation: (signal: AbortSignal) => Promise<Refusal | void>) {
@@ -109,7 +111,7 @@ export function MachineComputerRecordingReview(props: Readonly<{
 
     return (
         <View style={styles.review} testID="machine-computer-recording-review">
-            {active ? <RecordingPreview source={active} /> : null}
+            {active ? <RecordingPreview source={active.source} /> : null}
             {failure ? <SurfaceStateCard kind="error" title={resolveActionExecutionFailureMessage(failure, t('common.requestFailed')) ?? t('common.requestFailed')} /> : null}
             <View style={styles.controls}>
                 <Text variant="label" testID="machine-computer-recording-name">{joinHappierFacts(t('screenCapture.recording.title'),
@@ -141,14 +143,14 @@ export function MachineComputerRecordingReview(props: Readonly<{
                                 if (destination.address.serverId !== serverId || !accountLifetime.isCurrent()) {
                                     return refuse('action_account_scope_changed');
                                 }
-                                const opened = await openComputerRecording({
-                                    recording: { machineId: recording.machineId, recordingId: recording.recordingId },
-                                    execute, accountLifetime, signal, maxBytes: readAttachmentsUploadConfig().maxFileBytes,
-                                });
-                                if (!opened.ok) return opened;
+                                const { source, name } = active;
+                                if (source.byteLength > readAttachmentsUploadConfig().maxFileBytes) return refuse('attachment_too_large');
+                                const bytes = await readPreviewSourceBytes(source, signal);
                                 signal.throwIfAborted();
                                 const result = await appendToSessionDraft({
-                                    sessionTarget: { ...destination.address, accountId }, items: [{ kind: 'video', source: opened.source }],
+                                    sessionTarget: { ...destination.address, accountId }, items: [{ kind: 'video', source: {
+                                        kind: 'memory', bytes, name, mimeType: source.mimeType,
+                                    } }],
                                 });
                                 if (result.status !== 'applied') {
                                     return refuse(result.status === 'invalidOperation' ? result.reason : result.status);

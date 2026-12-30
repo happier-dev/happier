@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -23,9 +23,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
-import { artifactViewRoute, classifyArtifactViewKind, type ArtifactBrowserArtifact } from './artifactBrowserModel';
+import { artifactRemovalWithdrawsPublicLink, describePublicLinkRemoval } from './confirmSelectedRemoval';
+import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, isArtifactTextDocument, opensInArtifactView, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
-import { homeShareLinkPath } from './homeShareLinkPath';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { usePendingRows } from './useArtifactRowActivity';
@@ -38,23 +38,20 @@ export type ArtifactOperationCapabilities = Readonly<{
     canShare: boolean;
 }>;
 
-export function isManageableArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
-    return artifact !== null && artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact).canManage;
-}
-
-/** An item this device can't open: the same role and kind rules as an open one, read from the kind its Home stores. */
-function canDeleteLockedArtifact(artifact: DecryptedArtifact | null): boolean {
-    return artifact?.isDecrypted === false && typeof artifact.kindHint === 'string'
-        && canDeleteArtifactV1(artifact) && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
-}
-
 export function canRemoveArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
-    return isManageableArtifact(artifact) || canDeleteLockedArtifact(artifact);
+    if (!artifact) return false;
+    const { canDelete } = readArtifactAccessCapabilities(artifact);
+    if (artifact.isDecrypted === false) {
+        return typeof artifact.kindHint === 'string'
+            && canDelete && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
+    }
+    // Older decrypted inventory omitted access for items owned by the Account.
+    return canDelete || (artifact.owner?.kind !== 'team' && artifact.access === undefined);
 }
 
 /** What sharing reads of an item: a listed row has it, and so does a Prompt Document opened in its editor. */
 export type ShareableArtifact = ArtifactBrowserArtifact
-    & Pick<DecryptedArtifact, 'owner' | 'canManageGrants' | 'canDelete' | 'storageMode'>
+    & Pick<DecryptedArtifact, 'owner' | 'canManageGrants' | 'canDelete' | 'storageMode' | 'provenance'>
     & Readonly<{ isDecrypted?: boolean; revision?: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
 
 export function canShareArtifact(artifact: ShareableArtifact | null): boolean {
@@ -69,15 +66,24 @@ export function canShareArtifact(artifact: ShareableArtifact | null): boolean {
         && (sharing.peopleSharingAllowed || sharing.publicLinkAllowed);
 }
 
-/** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
-export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor): void {
+/** A document, a page or a file can go out as a copy of one version; other kinds are shared whole. */
+function sharesOneVersion(artifact: DecryptedArtifact): boolean {
+    return opensInArtifactView(artifact) && (isArtifactTextDocument(artifact) || typeof artifact.body === 'object'
+        || isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header));
+}
+
+/** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. `shown`: the version on screen. */
+export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact): void {
     if (!canShareArtifact(target)) return;
     const header = target.rawHeader ?? target.header ?? {};
     const projectKey = readArtifactAccessCapabilities(target).isOwner ? header.projectKey : undefined;
     showDocumentShareSheet({ artifactId: target.id, kind: typeof header.kind === 'string' ? header.kind : null,
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
-        name: target.title || t('artifacts.untitled'), linkPath: homeShareLinkPath(artifactViewRoute(target.id), scope.serverId), ...(anchor ? { anchor } : {}),
+        name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
+        ...(shown?.bodyVersion !== undefined && shown.body && sharesOneVersion(shown) ? { version: { artifact: shown, body: shown.body,
+            bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion } } : {}),
+        ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),
         ...(typeof projectKey === 'string' ? { projectKey } : {}),
         ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
 }
@@ -106,14 +112,14 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const deletions = usePendingRows();
     const deleting = deletions.pending.size > 0;
     const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
-    const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor) => {
+    const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact) => {
         if (scope) shareArtifactFrom(scope, { ...target, ...(target.bodyVersion !== undefined
-            ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}) }, anchor);
+            ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}) }, anchor, shown);
     };
-    const share = (anchor?: ShareSheetAnchor) => {
-        if (artifact) shareArtifact(artifact, anchor);
+    const share = (anchor?: ShareSheetAnchor, shown?: DecryptedArtifact) => {
+        if (artifact) shareArtifact(artifact, anchor, shown);
     };
-    const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>) => {
+    const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
         const targetCanRead = target.isDecrypted !== false;
         const targetCanEdit = targetCanRead && readArtifactAccessCapabilities(target).canEdit;
         if (targetCanRead && client) showArtifactHistorySheet({
@@ -124,11 +130,12 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             client,
             currentArtifact: target,
             ...(acceptedVersions ? { acceptedVersions } : {}),
+            ...(compareFromBodyVersion === undefined ? {} : { compareFromBodyVersion }),
         });
     };
     /** `acceptedVersions`: the versions accepted suggestions made, when the caller reads the Doc's threads. */
-    const history = (acceptedVersions?: ReadonlySet<number>) => {
-        if (artifact) openHistory(artifact, acceptedVersions);
+    const history = (acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
+        if (artifact) openHistory(artifact, acceptedVersions, compareFromBodyVersion);
     };
     const readRemovalArtifact = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> => {
         if (!scope) return null;
@@ -168,11 +175,14 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 if (mounted.isCurrent()) deletions.end(artifact.id);
             }
         }
+        const hasOpenPublicLink = artifactRemovalWithdrawsPublicLink(artifact);
         const confirmed = dashboard ? confirmation !== undefined || await confirmDashboardDelete(name)
-            : locked ? confirmation === 'bulk' || await Modal.confirm(t('artifacts.browser.locked.deleteTitle'), t('artifacts.browser.locked.deleteBody'), {
+            : locked ? confirmation === 'bulk' || await Modal.confirm(t('artifacts.browser.locked.deleteTitle'),
+                describePublicLinkRemoval(t('artifacts.browser.locked.deleteBody'), hasOpenPublicLink), {
                 confirmText: t('artifacts.delete'), destructive: true,
             })
-            : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
+            : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }),
+                describePublicLinkRemoval(t('approvals.irreversibleNote'), hasOpenPublicLink), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
         if (!confirmed || !mounted.isCurrent() || !deletions.begin(artifact.id)) return null;

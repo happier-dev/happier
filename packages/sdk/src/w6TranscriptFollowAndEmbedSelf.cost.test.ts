@@ -1,3 +1,4 @@
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import { connect } from './index.js';
 
 const TOKEN_ID = '123e4567-e89b-42d3-a456-426614174000';
 const PLAIN_TOKEN = `hap_v1_${TOKEN_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
-const EMBED_PUBLIC_KEY = 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw';
+const EMBED_PUBLIC_KEY = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
 
 const EMBED_CONFIG = {
   v: 1 as const,
@@ -115,12 +116,17 @@ function mintChildResponse(body: Record<string, unknown>) {
 }
 
 describe('SDK transcript follow & embed self-dedup cost contracts (W6-7)', () => {
-  it('eliminates duplicate back-to-back session.status.get calls on empty followTranscript polls (2 -> 1) while preserving finalDrain and lease release', async () => {
+  it.each([
+    { change: undefined, truncated: false },
+    { change: 'session', truncated: false },
+    { change: 'reset', truncated: true },
+  ] as const)('drains and releases after closure with change=$change, truncated=$truncated', async ({ change, truncated }) => {
     const actionTrace: string[] = [];
     const followInputs: Array<Record<string, unknown>> = [];
     const releasedLeaseIds: string[] = [];
     let followCount = 0;
     let sessionActive = true;
+    const finalItem = { id: 't-final', seq: 1, text: 'trailing-after-end' };
 
     const endpoint = await startEndpoint(async (request, response) => {
       const path = new URL(request.url ?? '/', 'http://fixture').pathname;
@@ -156,6 +162,12 @@ describe('SDK transcript follow & embed self-dedup cost contracts (W6-7)', () =>
       if (actionId === 'transcript.follow') {
         followCount += 1;
         followInputs.push(body?.input ?? {});
+        if (!sessionActive && body?.input?.waitForChanges === true) {
+          // A closed Session has no next event to wake this read. Fail the
+          // request explicitly so the regression can fail without a timeout.
+          response.writeHead(500).end(JSON.stringify({ error: 'Unexpected waiting read after Session closure' }));
+          return;
+        }
         if (followCount <= 2) {
           // Empty polls 1 & 2 while session remains active.
           response.end(JSON.stringify({
@@ -167,18 +179,20 @@ describe('SDK transcript follow & embed self-dedup cost contracts (W6-7)', () =>
           return;
         }
         if (followCount === 3) {
-          // Empty poll 3: session finishes right as this poll completes.
+          // The Session closes with either an empty page or the final row.
           sessionActive = false;
           response.end(JSON.stringify({
             v: 1,
             actionId,
             ...requestIdField,
-            execution: { ok: true, result: { items: [], nextCursor: '0', truncated: false } },
+            execution: { ok: true, result: change === undefined
+              ? { items: [], nextCursor: '0', truncated: false }
+              : { items: [finalItem], nextCursor: '1', truncated, changes: [{ kind: change }] } },
           }));
           return;
         }
         if (followCount === 4) {
-          // Final drain delivers one trailing message emitted as the session closed.
+          // A finite read delivers the trailing message if it wasn't in the closing page.
           response.end(JSON.stringify({
             v: 1,
             actionId,
@@ -186,7 +200,7 @@ describe('SDK transcript follow & embed self-dedup cost contracts (W6-7)', () =>
             execution: {
               ok: true,
               result: {
-                items: [{ id: 't-final', seq: 1, text: 'trailing-after-end' }],
+                items: change === undefined ? [finalItem] : [],
                 nextCursor: '1',
                 truncated: false,
               },
@@ -225,11 +239,12 @@ describe('SDK transcript follow & embed self-dedup cost contracts (W6-7)', () =>
         received.push(item);
       }
 
-      expect(received).toEqual([{ id: 't-final', seq: 1, text: 'trailing-after-end' }]);
+      expect(received).toEqual([finalItem]);
       expect(followInputs.map((input) => input.waitForChanges)).toEqual([true, true, true, false, false]);
-      // 1 initial status check + 1 status check per empty poll (3 empty polls) = 4 total (not 6).
+      // Initial status, two empty active polls, and one refresh after closure.
+      // A populated closing page also refreshes status before the next read.
       const statusCalls = actionTrace.filter((actionId) => actionId === 'session.status.get');
-      expect(statusCalls).toHaveLength(4);
+      expect(statusCalls).toHaveLength(change === undefined ? 4 : 5);
       // Zero back-to-back duplicate session.status.get calls without an intervening transcript.follow.
       for (let i = 1; i < actionTrace.length; i += 1) {
         expect(actionTrace[i] === 'session.status.get' && actionTrace[i - 1] === 'session.status.get').toBe(false);

@@ -25,7 +25,7 @@ export function showRelayAccessHelp(isEnabled: FeatureEnabled): void {
             'String config fields also accept --<field> <value>. Credentials use Saved Secret or Connected Account references, never raw values.',
             'The share URL may require completing provider setup on the host before it becomes available.',
             'Share URLs are provider status only. Home routes are admitted through server-published connection descriptors.',
-            'When using --ssh, Happier manages an app-scoped known_hosts file (StrictHostKeyChecking=yes). Use --yes to auto-accept host trust prompts in non-interactive runs.',
+            'SSH checks host keys against the system known_hosts by default. Trust the host there first, or pass --known-hosts-path to let Happier manage a separate trust file. With that file, --yes accepts new host keys. Changed keys are rejected.',
         ],
     }));
 }

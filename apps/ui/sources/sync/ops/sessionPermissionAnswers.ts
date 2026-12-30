@@ -113,7 +113,8 @@ export function resolveSessionPermissionAnswers(input: Readonly<{
 type PermissionAnswerDelivery = Readonly<{
     requestId: string;
     turnId?: string;
-    respondToPermission(params: SessionPermissionResponseParams<'answers'>): Promise<void>;
+    requestCreatedAt?: number;
+    respondToPermission(params: SessionPermissionResponseParams<'answers'>): Promise<void | 'waiting'>;
 }>;
 
 export type AnswerSessionPermissionInput = PermissionAnswerDelivery & (Readonly<{
@@ -125,30 +126,30 @@ export type AnswerSessionPermissionInput = PermissionAnswerDelivery & (Readonly<
     policy: SessionPermissionAnswerPolicy;
 }>);
 
-export async function answerSessionPermission(input: AnswerSessionPermissionInput): Promise<void> {
+export async function answerSessionPermission(input: AnswerSessionPermissionInput): Promise<void | 'waiting'> {
+    const { requestId: id, turnId, requestCreatedAt, respondToPermission } = input;
+    const request = {
+        id,
+        ...(turnId === undefined ? {} : { turnId }),
+        ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
+    };
     if ('nativeChoice' in input) {
-        await input.respondToPermission({ id: input.requestId,
-            ...(input.turnId !== undefined ? { turnId: input.turnId } : {}), nativeChoice: input.nativeChoice });
-        return;
+        return respondToPermission({ ...request, nativeChoice: input.nativeChoice });
     }
     if (input.answer === 'allowForSession' && !supportsSessionPermissionPersistence(input.source)) {
         throw Object.assign(new Error('Permission answer is unavailable for this request'), { code: 'permission_answer_unavailable' });
     }
-    const { requestId: id, turnId, toolName, policy, respondToPermission } = input;
-    const request = { id, ...(turnId !== undefined ? { turnId } : {}) };
+    const { toolName, policy } = input;
     const isDecision = policy.protocol === 'codexDecision';
 
     if (input.answer === 'deny') {
-        await respondToPermission({ ...request, approved: false, decision: 'denied' });
-        return;
+        return respondToPermission({ ...request, approved: false, decision: 'denied' });
     }
     if (input.answer === 'allowOnce') {
-        await respondToPermission({ ...request, approved: true, ...(isDecision ? { decision: 'approved' } : {}) });
-        return;
+        return respondToPermission({ ...request, approved: true, ...(isDecision ? { decision: 'approved' } : {}) });
     }
     if (isDecision) {
-        await respondToPermission({ ...request, approved: true, decision: 'approved_for_session' });
-        return;
+        return respondToPermission({ ...request, approved: true, decision: 'approved_for_session' });
     }
     if (policy.usePermissionUpdates) {
         const parsed = parseParenIdentifier(toolName);
@@ -157,13 +158,12 @@ export async function answerSessionPermission(input: AnswerSessionPermissionInpu
                 ? { toolName: parsed.name, ...(parsed.spec ? { ruleContent: parsed.spec } : {}) }
                 : { toolName },
         ];
-        await respondToPermission({
+        return respondToPermission({
             ...request,
             approved: true,
             allowedTools: [toolName],
             updatedPermissions: [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }],
         });
-        return;
     }
-    await respondToPermission({ ...request, approved: true, allowedTools: [toolName] });
+    return respondToPermission({ ...request, approved: true, allowedTools: [toolName] });
 }

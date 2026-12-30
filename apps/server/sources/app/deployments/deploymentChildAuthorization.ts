@@ -7,7 +7,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { matchesDeploymentBackupSourcePrepareRootV1, matchesDeploymentCreateChildRequestKeyV1, matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { isDeploymentDomainDnsNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
@@ -20,7 +20,7 @@ import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Prisma } from '@prisma/client';
-import { admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, canPromoteToDeploymentEnvironment, projectDeploymentControllerPlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, canPromoteToDeploymentEnvironment, canTeardownDeploymentEnvironment, projectDeploymentControllerPlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, readCreatedDeploymentEnvironmentIdInTx } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentInTx } from './deploymentStoredContent';
@@ -34,11 +34,12 @@ import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx
 import { readTemplateDeploymentEnvironmentIdInTx, readAdmittedCreateDeploymentEnvironmentCustodyInTx,
     readDeploymentPreparationEnvironmentIdInTx, readFailedDeploymentRolloutForRecoveryInTx,
     type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
-import { readDeploymentMembershipAdmissionInTx } from './deploymentMembershipService';
+import { deploymentTeardownMembershipAdmissionSchema, readDeploymentMembershipAdmissionInTx } from './deploymentMembershipService';
 import { readDeploymentTargetAuthorizationInTx, readAdmittedDeploymentReadScopeInTx } from './deploymentReadAuthorization';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { projectManagedMachineReadForActor } from '@/app/machines/managed/managedRead';
+import type { ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 export type DeploymentChildAdmission = Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; routing: DeploymentChildRoutingV1;
@@ -52,7 +53,7 @@ export type DeploymentChildAdmission = Readonly<{
     /** Exact read scope captured by the reviewed role bootstrap admission. */
     dataRoleArtifactContents?: readonly DeploymentContentReference[];
     /** Exact enrolled allocation admitted for this signed pre-restore snapshot child. */
-    snapshotManagedMachine?: ManagedMachineV1;
+    snapshotManagedMachine?: ManagedMachineReadV1;
     /** Exact failed-rollout recovery scope admitted once for this child packet. */
     rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
 }>;
@@ -119,10 +120,29 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
             homeId: binding.serverIdentityId, enrolledMachineId: native.machineId,
             controllerMachineId: routing.machineId, controllerInstallationId: routing.installationId,
             intentRevision: routing.intentRevision } });
-        return row ? { binding, routing, snapshotManagedMachine: projectManagedMachine(row) } : null;
+        return row ? { binding, routing, snapshotManagedMachine: projectManagedMachineReadForActor(row,
+            projectManagedMachine(row), binding.accountId) } : null;
     }
     if (routing.kind === 'domainReview' && !matchesDeploymentDomainReviewRoutingV1(routing, binding)) return null;
     if (routing.kind === 'domainDns' && admittedReadContinuation) return { binding, routing };
+    if (routing.kind === 'serviceCopies') {
+        const { environmentId, service, copies, expectedRevision } = routing.input;
+        if (!sameStrictJsonValue(binding.deploymentNativeAdmission,
+            { kind: 'serviceCopies', actionId: routing.actionId, environmentId, service, copies, expectedRevision })) return null;
+        if (admittedReadContinuation) return { binding, routing };
+        const target = await tx.deploymentTargetLink.findFirst({ where: {
+            id: routing.targetLinkId, environmentId, role: 'runtime', targetKind: 'ownServer', deletedAt: null,
+            detachedAt: null, activeDeploymentId: routing.deploymentId,
+            environment: { deletedAt: null, runtimeTargetLinkId: routing.targetLinkId },
+            machines: { some: { machineId: routing.machineId, installationId: routing.installationId, state: 'active' } },
+        }, select: { id: true } });
+        if (!target) return null;
+        const destination = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
+            machineId: routing.machineId, requiredRole: 'use' });
+        if (destination.kind !== 'admitted' || destination.installationId !== routing.installationId) return null;
+        const { kind: _kind, ...destinationCodecAdmission } = destination;
+        return { binding, routing, destinationCodecAdmission };
+    }
     if (routing.kind === 'dataRole') {
         // The receiver signs the already admitted finite effect. Only content
         // membership is read here; requester permission is not admitted again.
@@ -421,9 +441,16 @@ export async function readAcceptedLaunchCollectorInTx(tx: Tx, admitted: Deployme
     return machine ? { machine, domainPlacement: await readDeploymentDomainCollectorPlacementInTx(tx, machineId) } : null;
 }
 
+function deploymentDomainRevisionConflict(requiredFact: 'expectedRevision' | 'expectedTargetLinkRevision'): ActionExecuteFailure {
+    const reason = requiredFact === 'expectedRevision' ? 'environment_revision_mismatch' : 'target_link_revision_mismatch';
+    warn({ module: 'deployment-domain-child-admission', reason });
+    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict',
+        details: { reason, requiredFact, remedy: 'Refresh the Environment and review the Domain action again' } };
+}
+
 /** ActionSpec selects preparation custody; accepted jobs retain their captured admission. */
 async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
-    binding: ExternalActionExecutionAuthorizationBindingV1, routing: Exclude<DeploymentChildRoutingV1, { kind: 'dataRole' | 'snapshot' }>,
+    binding: ExternalActionExecutionAuthorizationBindingV1, routing: Exclude<DeploymentChildRoutingV1, { kind: 'dataRole' | 'serviceCopies' | 'snapshot' }>,
     authentication: DeploymentAuthentication,
     retainedReview: boolean, recoveryContentArtifactId?: string,
 ): Promise<boolean | ActionExecuteFailure | Awaited<ReturnType<typeof readAcceptedDeploymentReceiptInTx>>> {
@@ -455,8 +482,10 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
             if (!await hasCurrentDeploymentDomainCaptureInTx(tx, { ...routing.input,
                 expectedDomainRevision: routing.expectedDomainRevision, capture: routing.capture })) return false;
         } else {
-            if (!loaded.admission.canManage || loaded.row.revision !== routing.input.expectedRevision
-                || loaded.row.runtimeTargetLinkId !== routing.input.targetLinkId) return false;
+            if (!loaded.admission.canManage || loaded.row.runtimeTargetLinkId !== routing.input.targetLinkId) return false;
+            if (loaded.row.revision !== routing.input.expectedRevision) {
+                return deploymentDomainRevisionConflict('expectedRevision');
+            }
             if (routing.kind === 'domainDiscover' && isDeploymentDomainRemoveActionIdV1(routing.actionId) && !await tx.deploymentDomain.findFirst({ where: {
                 id: routing.input.domainId, environmentId: loaded.row.id, targetLinkId: routing.input.targetLinkId,
                 revision: routing.input.expectedDomainRevision, deletedAt: null,
@@ -480,11 +509,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
                 : !link.machines.length && loaded.row.edgeMachineId !== routing.machineId && !collectorDestination
                     || routing.kind === 'domainDns' && loaded.row.edgeMachineId !== null && loaded.row.edgeMachineId !== routing.machineId)) return false;
             if (link.revision !== routing.input.expectedTargetLinkRevision) {
-                const reason = 'target_link_revision_mismatch';
-                warn({ module: 'deployment-domain-child-admission', reason });
-                return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict',
-                    details: { reason, requiredFact: 'expectedTargetLinkRevision',
-                        remedy: 'Refresh the Environment and review the Domain action again' } };
+                return deploymentDomainRevisionConflict('expectedTargetLinkRevision');
             }
             if ('contentArtifactId' in routing.input && await admitDeploymentStoredContentInTx(tx, binding.accountId,
                 loaded.admission.owner, routing.input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, 'read')) return false;
@@ -496,12 +521,24 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
         ]);
         return placements.ok;
     }
+    if (routing.kind === 'prepare' && routing.actionId === 'deployments.environments.update') {
+        if (!matchesDeploymentBackupSourcePrepareRootV1(binding, routing)) return false;
+        const loaded = await loadDeploymentEnvironmentCustodyInTx(tx, routing.input);
+        if (!loaded.ok || loaded.row.deletedAt || loaded.row.controllerMachineId !== binding.machineId
+            || loaded.row.buildMachineId !== routing.machineId || loaded.row.revision !== routing.input.expectedRevision
+            || loaded.row.contentArtifactId !== routing.input.contentArtifactId
+            || loaded.row.contentHeaderVersion !== routing.input.contentHeaderVersion
+            || loaded.row.contentBodyVersion !== routing.input.contentBodyVersion) return false;
+        return (await admitDeploymentMachinesInTx(tx, loaded.owner, [
+            { machineId: routing.machineId, installationId: routing.installationId, role: 'build' },
+        ])).ok;
+    }
     if (routing.kind !== 'prepare' && routing.kind !== 'review')
         return readAcceptedDeploymentChildInTx(tx, binding, routing, recoveryContentArtifactId);
     if (preparationScope?.environment === 'template'
         && await readTemplateDeploymentEnvironmentIdInTx(tx, binding) !== routing.input.environmentId) return false;
     if (preparationScope?.environment === 'create' && routing.kind === 'review'
-        && routing.input.requestKey !== binding.requestId) return false;
+        && !matchesDeploymentCreateChildRequestKeyV1(binding, routing.input.requestKey)) return false;
     const allocated = preparationScope?.environment === 'create'
         ? await readAdmittedCreateDeploymentEnvironmentCustodyInTx(tx, binding) : null;
     if (preparationScope?.environment === 'create' && allocated?.row.id !== routing.input.environmentId) return false;
@@ -510,19 +547,23 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
     const loaded = allocated ? { ok: true as const, row: allocated.row, owner: allocated.owner }
         : retainedReview ? await loadDeploymentEnvironmentCustodyInTx(tx, routing.input)
             : await loadDeploymentEnvironmentInTx(tx, binding.accountId, routing.input.serverId, routing.input.environmentId, authentication);
-    if (!loaded.ok || loaded.row.deletedAt
+    const preparesTeardown = routing.kind === 'prepare' && routing.actionId === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1;
+    if (!loaded.ok) return false;
+    if (preparesTeardown) {
+        if (!('admission' in loaded) || !canTeardownDeploymentEnvironment(loaded.admission, loaded.row)) return false;
+    } else if (loaded.row.deletedAt
         || 'admission' in loaded && binding.environmentId === undefined && !canDeployDeploymentEnvironment(loaded.admission, loaded.row)
         || loaded.row.runtimeTargetLinkId !== routing.input.targetLinkId) return false;
     const owner = 'admission' in loaded ? loaded.admission.owner : loaded.owner;
     if (loaded.row.controllerMachineId !== binding.machineId) return false;
     const link = await tx.deploymentTargetLink.findFirst({ where: { id: routing.input.targetLinkId,
-        environmentId: loaded.row.id, deletedAt: null, detachedAt: null, role: 'runtime', sourceKind: 'host', targetKind: 'ownServer' },
+        environmentId: loaded.row.id, role: 'runtime', sourceKind: 'host', targetKind: 'ownServer',
+        ...deploymentChildTargetAvailability(preparesTeardown) },
         select: { revision: true, activeDeploymentId: true, machines: { where: { machineId: routing.machineId },
             select: { installationId: true } } } });
     if (!link || link.revision !== (routing.kind === 'prepare' ? routing.expectedTargetLinkRevision : routing.input.expectedTargetLinkRevision)) return false;
     const member = link.machines.some(value => value.installationId === routing.installationId);
     const builder = loaded.row.buildMachineId === routing.machineId;
-    const preparesTeardown = routing.kind === 'prepare' && getActionSpec(routing.actionId).deploymentReadScope?.childReadOnly === true;
     if (routing.kind === 'prepare' ? preparesTeardown ? !member : !builder : !member && !builder) return false;
     // Before a receipt exists the exact signed review uses the admitted
     // placement and revision. Its new operands are admitted by the read owner.
@@ -532,7 +573,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
         { machineId: loaded.row.controllerMachineId, role: 'controller',
             ...(loaded.row.controllerMachineId === binding.machineId ? { installationId: binding.installationId } : {}) },
         { machineId: routing.machineId, installationId: routing.installationId, role: routing.kind === 'prepare' && !preparesTeardown || !member ? 'build' : 'target' },
-    ]);
+    ], undefined, preparesTeardown ? { teardownActorAccountId: binding.accountId } : undefined);
     if (!placements.ok) return false;
     if (routing.kind === 'prepare') return loaded.row.revision === routing.expectedRevision;
     if (routing.promotion) {
@@ -564,9 +605,14 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
         binding.accountId, owner, routing.input, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'read');
 }
 
+function deploymentChildTargetAvailability(teardown: boolean): Prisma.DeploymentTargetLinkWhereInput {
+    return teardown ? { OR: [{ deletedAt: null }, { detachedAt: { not: null } }, { environment: { deletedAt: { not: null } } }] }
+        : { deletedAt: null, detachedAt: null };
+}
+
 /** One relational lookup retains captured placements without reevaluating requester, Team or Source permission. */
 async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
-    routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainTemporary' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'snapshot' }>,
+    routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainTemporary' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'serviceCopies' | 'snapshot' }>,
     recoveryContentArtifactId?: string,
 ): ReturnType<typeof readAcceptedDeploymentReceiptInTx> {
     const member: Prisma.DeploymentTargetLinkWhereInput = { machines: { some: {
@@ -575,10 +621,11 @@ async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionEx
     const builder: Prisma.DeploymentWhereInput = { acceptedBuildMachineId: routing.machineId,
         acceptedBuildInstallationId: routing.installationId };
     const link: Prisma.DeploymentTargetLinkWhereInput = { id: routing.input.targetLinkId,
-        environmentId: routing.input.environmentId, deletedAt: null, detachedAt: null,
-        role: 'runtime', sourceKind: 'host', targetKind: 'ownServer',
-        revision: routing.kind === 'retention' ? routing.settledTargetLinkRevision : routing.input.expectedTargetLinkRevision };
-    const environment: Prisma.DeploymentEnvironmentWhereInput = { deletedAt: null, runtimeTargetLinkId: routing.input.targetLinkId };
+        environmentId: routing.input.environmentId, role: 'runtime', sourceKind: 'host', targetKind: 'ownServer',
+        revision: routing.kind === 'retention' ? routing.settledTargetLinkRevision : routing.input.expectedTargetLinkRevision,
+        ...deploymentChildTargetAvailability(routing.kind === 'teardown') };
+    const environment: Prisma.DeploymentEnvironmentWhereInput = routing.kind === 'teardown'
+        ? {} : { deletedAt: null, runtimeTargetLinkId: routing.input.targetLinkId };
     if (routing.kind === 'member') {
         if (routing.phase === 'cleanup') {
             if (routing.selectedDeploymentId !== routing.deploymentId) return null;
@@ -596,7 +643,7 @@ async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionEx
     }
     const custody: Prisma.DeploymentWhereInput = routing.kind === 'member' || routing.kind === 'teardown' ? { targetLink: member }
         : routing.kind === 'build' ? builder : { OR: [builder, { targetLink: member }] };
-    return readAcceptedDeploymentReceiptInTx(tx, binding, { deploymentId: routing.deploymentId,
+    const receipt = await readAcceptedDeploymentReceiptInTx(tx, binding, { deploymentId: routing.deploymentId,
         environmentId: routing.input.environmentId, actionOperationId: routing.actionOperationId,
         installationId: binding.installationId, ...(recoveryContentArtifactId ? { recoveryContentArtifactId } : {}) }, {
         targetLinkId: routing.input.targetLinkId, requestKey: routing.input.requestKey,
@@ -609,4 +656,10 @@ async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionEx
         ...(routing.kind === 'retention' ? { revision: routing.settledDeploymentRevision } : {}),
         environment, targetLink: link, AND: [custody],
     });
+    if (receipt && routing.kind === 'teardown') {
+        const selection = deploymentTeardownMembershipAdmissionSchema.safeParse(receipt.teardownProof);
+        if (selection.success && !selection.data.admittedMachines.some(member =>
+            member.machineId === routing.machineId && member.installationId === routing.installationId)) return null;
+    }
+    return receipt;
 }

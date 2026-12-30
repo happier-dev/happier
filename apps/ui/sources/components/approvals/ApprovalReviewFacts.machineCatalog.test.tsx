@@ -303,10 +303,10 @@ it.each([
         note: () => ['E2B', `${t('managedMachines.receipt.paidBy')} · ${t('managedMachines.receipt.paidByAccount', { provider: 'E2B' })}`] },
     { name: 'a cloud computer the Home pays for', funding: { kind: 'home', size: 'standard' },
         label: () => t('managedMachines.receipt.newCloudComputer'),
-        note: () => [t('managedMachines.receipt.cores', { count: 4 }), '8 GiB', `${t('managedMachines.receipt.paidBy')} · ${t('common.homeProductName')}`] },
+        note: () => [t('machineSummary.sizeCpu', { count: 4 }), '8 GiB', `${t('managedMachines.receipt.paidBy')} · ${t('common.homeProductName')}`] },
     { name: 'a cloud computer a Team’s hours pay for', funding: { kind: 'home', size: 'standard', teamId: 'team-research' },
         label: () => t('managedMachines.receipt.newCloudComputer'),
-        note: () => [`${t('managedMachines.receipt.paidBy')} · ${t('cloudComputers.teamHours', { team: 'Research' })}`] },
+        note: () => [`${t('managedMachines.receipt.paidBy')} · Research`] },
     { name: 'a machine on a computer of one’s own', pluginId: 'happier.machine.lima', localId: 'lima', choices: {},
         label: () => t('newSession.managedMachine.title'), note: () => ['Lima'], unpaid: true },
 ])('says that agreeing makes $name, from which preset, before Details', async ({ pluginId, localId, choices, funding, label, note, unpaid }) => {

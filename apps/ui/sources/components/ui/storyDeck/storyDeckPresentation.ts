@@ -1,6 +1,10 @@
-import type { StoryDeckMediaSurface } from '@/changelog/releaseNotes/types';
+import type { StoryDeckCard, StoryDeckMediaSurface } from '@/changelog/releaseNotes/types';
 
 export type StoryDeckCardLayout = 'stacked' | 'wide';
+
+export function resolveStoryDeckCardTitleKey(card: StoryDeckCard, layout: StoryDeckCardLayout | undefined) {
+    return layout === 'wide' ? card.wideTitleKey ?? card.titleKey : card.titleKey;
+}
 
 export type StoryDeckPresentation = Readonly<{
     mediaSurface: StoryDeckMediaSurface;

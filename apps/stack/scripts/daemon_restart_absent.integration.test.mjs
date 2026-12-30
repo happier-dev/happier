@@ -15,12 +15,8 @@ import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 for (const [identity, publication, action = 'restart'] of [
   ['default', 'retained'], ['account-b', 'retained'], ['default', 'missing'], ['account-b', 'missing', 'start'],
-  ['account-b', 'current'],
 ]) {
-  const alreadySelected = publication === 'current';
-  test(alreadySelected
-    ? 'automatic participant refresh keeps a daemon already running the selected source'
-    : `source ${action} starts the selected ${identity} daemon after its incumbent exits (${publication} state)`, async t => {
+  test(`source ${action} starts the selected ${identity} daemon after its incumbent exits (${publication} state)`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-restart-absent-', registerCleanup: false });
     const stackName = 'restart-absent';
     const cliHomeDir = fixture.path(identity === 'default' ? 'cli' : 'cli-identities/account-b');
@@ -51,14 +47,9 @@ for (const [identity, publication, action = 'restart'] of [
       HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0' };
     const helperUrl = new URL('./testkit/core/spawn_daemon_like_process.mjs', import.meta.url).href;
     const incumbent = spawnTestProcess(process.execPath, ['--input-type=module', '-e', `
-      import { readFileSync, writeFileSync } from 'node:fs';
       import { startDaemonLikeProcess } from ${JSON.stringify(helperUrl)};
       const statePath = ${JSON.stringify(statePath)};
       await startDaemonLikeProcess({ statePaths: [statePath] });
-      if (${alreadySelected}) {
-        const state = JSON.parse(readFileSync(statePath, 'utf8'));
-        writeFileSync(statePath, JSON.stringify({ ...state, startedWithRuntimeEntrypoint: ${JSON.stringify(entrypoint)} }));
-      }
       process.send('ready');
     `], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const owned = [incumbent];
@@ -71,15 +62,6 @@ for (const [identity, publication, action = 'restart'] of [
       }
       // The start wrapper publishes the exact child it creates for cleanup.
       try { process.kill(Number(await readFile(fixture.path('successor.pid'), 'utf8')), 'SIGTERM'); } catch {}
-      if (alreadySelected) {
-        // The daemon control fixture can replace its own PID through /restart.
-        const state = JSON.parse(await readFile(statePath, 'utf8'));
-        if (state.pid !== incumbent.pid) {
-          try { process.kill(state.pid, 'SIGTERM'); } catch (error) {
-            if (error.code !== 'ESRCH') throw error;
-          }
-        }
-      }
       await fixture.cleanup();
     });
     await once(incumbent, 'message');
@@ -88,11 +70,9 @@ for (const [identity, publication, action = 'restart'] of [
       processes: { daemonPid: incumbent.pid }, sourceRuntimeIdentities: { daemon: defaultIdentity } }, {
       env: { ...env, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../', import.meta.url)) },
     });
-    if (!alreadySelected) {
-      const exited = once(incumbent, 'exit');
-      incumbent.kill('SIGTERM');
-      await exited;
-    }
+    const exited = once(incumbent, 'exit');
+    incumbent.kill('SIGTERM');
+    await exited;
     if (publication === 'missing') await unlink(statePath);
     await writeFile(entrypoint, `
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -111,17 +91,11 @@ if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
     const result = await startLocalDaemonWithAuth({ cliBin: entrypoint, cliEntrypoint: entrypoint,
       cliHomeDir, internalServerUrl: serverUrl, publicServerUrl: serverUrl, runtimeStatePath,
       stackName, cliIdentity: identity, env, forceRestart: action === 'restart', preserveSessionsOnRestart: action === 'restart',
-      refreshSelectedSource: alreadySelected,
       isShuttingDown: () => false,
       sourceRuntimeLaunchUpdate: { launch: { entrypoint, cliDir: fixture.root }, identity: 'successor' } });
     const state = JSON.parse(await readFile(statePath, 'utf8'));
-    if (alreadySelected) {
-      assert.deepEqual(result, { ok: true, started: false, reason: 'already_selected' });
-      assert.equal(state.pid, incumbent.pid);
-    } else {
-      assert.equal(result.started, true);
-      assert.notEqual(state.pid, incumbent.pid);
-    }
+    assert.equal(result.started, true);
+    assert.notEqual(state.pid, incumbent.pid);
     assert.doesNotThrow(() => process.kill(state.pid, 0));
     assert.deepEqual((await readStackRuntimeStateFile(runtimeStatePath)).sourceRuntimeIdentities.daemon,
       identity === 'default' ? { selected: 'successor', loaded: 'successor' } : defaultIdentity);

@@ -1,18 +1,25 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, cloneElement, type ReactElement } from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   createPluginTestkit, createTestResourceInvocationContext,
   type PluginTestServicesFixture, type PluginUiTestkitHostHandlers,
+  createSurfaceContextFixture,
 } from '@happier-dev/plugin-sdk/testing';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginUiResourceStore, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { plugin } from '../manifest.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from '../seoActionIds.js';
+import { keywordLists } from '../keywords.js';
 import { sites, type Site } from '../sites.js';
 import { renderSurface } from './GrowthColumnSurface.js';
-import { SITES } from './fixtures.testSupport.js';
+import { SeoSiteKeywordsSurface } from './KeywordsSurface.js';
+import { renderSurface as renderGrowthPage } from './SeoSurface.js';
+import { AUDIT, REPORT, SITES } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 
@@ -84,15 +91,102 @@ it('opens Sites and Posts using the Site inventory and Social Action results', a
   await mounted.pressByName('docs.fathom.dev, Weekly crawl');
   await mounted.pressByName('Queue, 2 need you');
   await mounted.pressByName('Replies');
-  expect(openSurface.mock.calls.map(([request]) => ({ view: request.view, input: request.input }))).toEqual([
-    { view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[1].id } },
-    { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'queue' } },
-    { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'replies' } },
+  expect(openSurface.mock.calls.map(([request]) => request)).toEqual([
+    expect.objectContaining({ view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[1].id } }),
+    expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, subPath: 'queue' }),
+    expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, subPath: 'replies' }),
   ]);
   expect(socialInputs).toEqual([{ summary: true }]);
 });
 
-it('keeps Site navigation available when the Social Action is unavailable', async () => {
+it('updates the Keywords navigation when the Account library changes', async () => {
+  const { readSitesResource } = await siteInventory([SITES[0]!]);
+  const listeners = new Set<(selection: { kind: string; collectionId: string }) => void>();
+  let terms = ['winter'];
+  mounted = await mountSeoSurface(context => cloneElement(renderSurface(context) as ReactElement<{ dataClient?: unknown }>, {
+    dataClient: { watchAccountData: async (selection: { kind: string; collectionId: string }, callback: () => void) => {
+      const notify = (changed: typeof selection) => {
+        if (selection.kind === changed.kind && selection.collectionId === changed.collectionId) callback();
+      };
+      listeners.add(notify);
+      return { dispose() { listeners.delete(notify); } };
+    } },
+  }), {
+    readSitesResource,
+    executeAction: ({ action }) => typeof action === 'object' && action.localId === SEO_ACTION_IDS.keywordsList
+      ? { items: [{ id: 'list-1', name: 'Winter', terms }], nextCursor: null }
+      : { needYou: 0 },
+  });
+  const button = () => Array.from(document.querySelectorAll('[role=button],button'))
+    .find(element => element.getAttribute('aria-label')?.includes('Winter'));
+  expect(button()?.getAttribute('aria-label')).toMatch(/1 keyword$/u);
+  terms = [...terms, 'launch'];
+  await act(async () => { for (const notify of listeners) notify({ kind: 'collection', collectionId: keywordLists.id }); });
+  expect(button()?.getAttribute('aria-label')).toContain('2 keywords');
+});
+
+it.each(['the Growth column', 'the Keywords tab of a Site'])('reads Keywords again in %s once the Machine is back, without Retry', async (place) => {
+  const { readSitesResource } = await siteInventory([SITES[0]!]);
+  let away = true;
+  const element = () => <SeoSiteKeywordsSurface site={SITES[0]!} searchSyncedAt={null} onInspect={() => {}} onAgent={() => {}} />;
+  mounted = await mountSeoSurface(place === 'the Growth column' ? renderSurface : defineUiSurface(element), {
+    readSitesResource,
+    executeAction: ({ action }) => {
+      if (typeof action !== 'object' || action.localId !== SEO_ACTION_IDS.keywordsList) return { needYou: 0 };
+      if (away) throw new PluginError({ code: 'machine_target_unavailable' });
+      return { items: [{ id: 'list-1', name: 'Winter', terms: [{ keyword: 'winter boots' }] }], nextCursor: null };
+    },
+  }, undefined, undefined, true);
+  const page = mounted;
+  const machine = (machineExecutionReady: boolean) => act(async () =>
+    page.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady })));
+  const shown = () => page.text() + [...document.querySelectorAll('[aria-label]')].map(node => node.getAttribute('aria-label')).join(' ');
+  expect(shown()).not.toContain('Winter');
+  await machine(false);
+  away = false;
+  await machine(true);
+  await vi.waitFor(() => expect(shown()).toContain('Winter'));
+});
+
+async function readmitMachine(page: MountedSeo) {
+  const setReady = (machineExecutionReady: boolean) => act(async () =>
+    page.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady })));
+  await setReady(false);
+  await setReady(true);
+}
+
+it.each([
+  { name: 'shows Social when the catalogue recovers before post history', catalogueFailed: true },
+  { name: 'restores the Queue count when post history recovers', catalogueFailed: false },
+])('$name on the mounted Growth column', async ({ catalogueFailed }) => {
+  const { readSitesResource } = await siteInventory([SITES[0]!]);
+  let recovered = false;
+  let catalogueReads = 0;
+  mounted = await mountSeoSurface(renderSurface, {
+    readSitesResource,
+    executeAction: ({ action }) => {
+      if (action === 'action.spec.get') {
+        catalogueReads++;
+        if (catalogueFailed && !recovered) throw new PluginError({ code: 'internal_error' });
+        return { id: 'happier.social/actions/scheduled-list' };
+      }
+      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.keywordsList) return { items: [], nextCursor: null };
+      expect(action).toEqual({ pluginId: 'happier.social', localId: 'scheduled-list' });
+      if (!recovered || catalogueFailed) throw new PluginError({ code: 'machine_target_unavailable' });
+      return { needYou: 2 };
+    },
+  }, undefined, undefined, true);
+  expect(catalogueReads).toBe(1);
+  if (catalogueFailed) expect(mounted.text()).not.toContain('Social');
+  else await mounted.getByRole('button', { name: 'Queue' });
+
+  recovered = true;
+  await readmitMachine(mounted);
+  await mounted.getByRole('button', { name: catalogueFailed ? 'Queue' : 'Queue, 2 need you' });
+  expect(catalogueReads).toBe(catalogueFailed ? 2 : 1);
+});
+
+it('keeps Site navigation available when the Home does not have Social', async () => {
   const openSurface = vi.fn();
   mounted = await mountSeoSurface(renderSurface, {
     executeAction: ({ action }) => {
@@ -101,7 +195,9 @@ it('keeps Site navigation available when the Social Action is unavailable', asyn
       throw new PluginError({ code: 'plugin_action_unavailable' });
     },
     openSurface,
-  });
+  }, undefined, undefined, true);
+  expect(mounted.text()).not.toContain('Social');
+  await readmitMachine(mounted);
   expect(mounted.text()).not.toContain('Queue');
   expect(mounted.text()).not.toContain('Social');
   await mounted.pressByName('docs.fathom.dev, Weekly crawl');
@@ -120,9 +216,65 @@ it('keeps the Social views reachable when the post history cannot be read', asyn
     openSurface,
   });
   expect(mounted.text()).toContain('Social');
-  await mounted.pressByName('Published');
-  expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { view: 'published' } }));
+  for (const [label, subPath] of [['Published', 'published'], ['Replies', 'replies'], ['Campaigns', 'campaigns'], ['Queue', 'queue']] as const) {
+    await mounted.pressByName(label);
+    expect(openSurface).toHaveBeenLastCalledWith(expect.objectContaining({ subPath }));
+  }
 });
+
+it.each([['column', renderSurface], ['page', renderGrowthPage]] as const)(
+  'offers the host’s machine recovery on the Growth %s when its read needs a machine',
+  async (_, surface) => {
+    const addMachine = vi.fn();
+    const readSitesResource = vi.fn();
+    const presentationHost = {
+      renderIcon: () => null,
+      readMachineResourceRecovery: () => ({
+        description: 'Add or connect a machine to use this here.',
+        action: { label: 'Add a machine', onPress: addMachine },
+      }),
+    } satisfies Pick<PluginUiPresentationHost, 'renderIcon' | 'readMachineResourceRecovery'>;
+    const mountWithRecovery: RenderSurface = context => cloneElement(surface(context) as ReactElement<Record<string, unknown>>, {
+      presentationHost,
+    });
+    mounted = await mountSeoSurface(mountWithRecovery, { readSitesResource, executeAction: () => ({ items: [] }) },
+      {}, undefined, false);
+    await mounted.pressByName('Add a machine');
+    expect(addMachine).toHaveBeenCalledOnce();
+    expect(mounted.text()).not.toContain('Resource execution is unavailable');
+    expect(await mounted.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    expect(readSitesResource).not.toHaveBeenCalled();
+  },
+);
+
+it.each([['column', renderSurface], ['page', renderGrowthPage]] as const)(
+  'reads the Cloud Site inventory on the Growth %s without a machine',
+  async (_, surface) => {
+    const [site] = SITES;
+    const { readSitesResource } = await siteInventory([site]);
+    const declaration = plugin.manifest.contributes.resources.find(resource => resource.id === SEO_SITES_RESOURCE_ID);
+    const store = createPluginUiResourceStore({ client: {
+      readResource: (resource, options) => readSitesResource({ requestId: 'site-inventory', resource,
+        signal: options?.signal ?? new AbortController().signal }),
+    } });
+    const mountWithAccountResource: RenderSurface = context => cloneElement(surface(context) as ReactElement<Record<string, unknown>>, {
+      resourceStore: { ...store, requiresMachine: (resource: unknown) =>
+        resource !== SEO_SITES_RESOURCE || declaration?.execution?.target !== 'account' },
+    });
+    mounted = await mountSeoSurface(mountWithAccountResource, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitePlacement) {
+          return { placement: { revision: 1, placement: { kind: 'cloud' } } };
+        }
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.audit) return AUDIT;
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.gscReport) return REPORT;
+        return { items: [] };
+      },
+    }, {}, undefined, false);
+    await vi.waitFor(() => expect(mounted!.text()).toContain(site.displayName));
+    expect(mounted.text()).not.toContain('Resource execution is unavailable');
+  },
+);
 
 it('retries the site read without fetching Social history again', async () => {
   let siteReads = 0;

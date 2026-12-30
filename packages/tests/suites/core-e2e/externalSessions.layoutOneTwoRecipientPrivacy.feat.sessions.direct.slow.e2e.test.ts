@@ -73,6 +73,7 @@ type LayoutOneScenario = Readonly<{
   dataKey: Uint8Array | null;
   sessionId: string;
   recipientId: string;
+  accountEnvelopeInput: Awaited<ReturnType<typeof sealPreparedSessionGrantRecipientV1>> | undefined;
   publicLookupId: string;
   publicViewerHost: string;
   sentinels: ScenarioPrivacySentinels;
@@ -571,6 +572,7 @@ async function createScenario(params: Readonly<{
     dataKey,
     sessionId,
     recipientId,
+    accountEnvelopeInput,
     publicLookupId,
     publicViewerHost,
     sentinels,
@@ -682,6 +684,7 @@ async function updateShareAccess(params: Readonly<{
   sessionId: string;
   recipientId: string;
   accessLevel: 'edit' | 'admin';
+  accountEnvelopeInput: LayoutOneScenario['accountEnvelopeInput'];
 }>): Promise<void> {
   const response = await fetchJson<{ grant?: unknown }>(
     `${params.baseUrl}/v2/sessions/access-grants/set`,
@@ -697,6 +700,7 @@ async function updateShareAccess(params: Readonly<{
         subject: { kind: 'account', accountId: params.recipientId },
         accessLevel: params.accessLevel,
         canApprovePermissions: false,
+        ...(params.accountEnvelopeInput ? { accountEnvelopeInput: params.accountEnvelopeInput } : {}),
       }),
       timeoutMs: 20_000,
     },
@@ -743,7 +747,7 @@ describe('core e2e: External Sessions layout-1 two-recipient privacy', () => {
       extraEnv: buildPreAttestedExternalSessionLiveEnv({
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: mode === 'plain' ? 'plaintext_only' : 'required_e2ee',
         HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
@@ -909,6 +913,7 @@ describe('core e2e: External Sessions layout-1 two-recipient privacy', () => {
           sessionId: scenario.sessionId,
           recipientId: scenario.recipientId,
           accessLevel,
+          accountEnvelopeInput: scenario.accountEnvelopeInput,
         });
       }
       const recipientDetail = await fetchSessionDetailRaw({

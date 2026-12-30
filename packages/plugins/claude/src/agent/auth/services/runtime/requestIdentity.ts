@@ -32,6 +32,7 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
     credentialRevision: selection.credentialRevision,
   } : null;
   let issued: ClaudeIssuedRequestIdentity | null = null;
+  let issuedAtMs = 0;
   let issuedUsageIdentity: ReturnType<typeof readClaudeNativeUsageIdentity> | undefined;
   let currentNativeSessionId: string | null = null;
   const organizations = new Map<string, ClaudeCredentialOrganizationObservation[]>();
@@ -48,6 +49,7 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
       issuedUsageIdentity = { identity: null, credentialProof: null };
       // Clear before the read: failed reads must never reuse the preceding request's identity.
       issued = unknownIdentity();
+      issuedAtMs = Date.now();
       try {
         if (!input.nativeHome) return;
         const files = await input.nativeHome.readFiles(['.claude.json', '.credentials.json', CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME]);
@@ -115,9 +117,11 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
         return issued && launchCredential ? { ...unknownIdentity(), ...launchCredential } : null;
       }
       if (serviceId !== 'happier.agent.claude/claude-subscription') return null;
+      // Claude reads its credential for each request, so an earlier row can name another account of the Session.
+      const earliestMs = issued?.profileId ? issuedAtMs : 0;
       let evidence: ClaudeCredentialOrganizationObservation | null = null;
       for (const observation of organizations.get(nativeSessionId ?? currentNativeSessionId ?? '') ?? []) {
-        if (observation.observedAtMs <= occurredAtMs && (!evidence || observation.observedAtMs >= evidence.observedAtMs)) evidence = observation;
+        if (observation.observedAtMs >= earliestMs && observation.observedAtMs <= occurredAtMs && (!evidence || observation.observedAtMs >= evidence.observedAtMs)) evidence = observation;
       }
       return { ...(issued ?? unknownIdentity()), providerReportedOrganizationId: evidence?.providerOrganizationId ?? null };
     },

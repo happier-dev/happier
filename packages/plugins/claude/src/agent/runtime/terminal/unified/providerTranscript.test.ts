@@ -1532,6 +1532,28 @@ describe('native shell delivery', () => {
     expect(observations().at(-1)).toMatchObject({ type: 'prompt_submitted', promptText: 'next ordinary prompt' });
   });
 
+  it('publishes the terminal context report and completes its linked local command', async () => {
+    const { ctx, publisher } = await createBoundPublisher();
+    const rows = [
+      { uuid: 'context', parentUuid: 'turn-duration',
+        content: '<command-name>/context</command-name>\n<command-message>context</command-message>\n<command-args></command-args>' },
+      { uuid: 'report', parentUuid: 'context',
+        content: '<local-command-stdout>\u001b[1mContext usage\u001b[22m\n3.1k/1m tokens (0.3%)</local-command-stdout>' },
+    ];
+    for (const fields of rows) {
+      const row = { type: 'system', subtype: 'local_command', sessionId: 'claude-session-1', ...fields };
+      await ctx.fileFollows[0]?.emit(jsonLine(row));
+      await publisher.observeSourceTranscript({ providerSessionId: 'claude-session-1', sourceId: row.uuid, row });
+    }
+    const published = ctx.agentRuntime.sessionHooks.publishProviderTranscript.mock.calls.map(([payload]) => payload);
+    expect(published).toEqual([
+      expect.objectContaining({ kind: 'user_prompt', text: '/context' }),
+      expect.objectContaining({ kind: 'slash_command', text: '/context' }),
+      expect.objectContaining({ kind: 'local_command_output', text: 'Context usage\n3.1k/1m tokens (0.3%)' }),
+      expect.objectContaining({ kind: 'local_command_completed' }),
+    ]);
+  });
+
   it('completes /clear from the system stdout row Claude writes, because it fires no Stop hook', async () => {
     const { mapClaudeUnifiedTranscriptLifecyclePayload } = await import('./lifecycleEvents.js');
     const { ctx, publisher } = await createBoundPublisher();

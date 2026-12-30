@@ -1,7 +1,7 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -41,6 +41,28 @@ describe('voiceSessionStore', () => {
       expect(resolveVoiceIdleTarget({ ...facts, intent: { kind: 'global' } })).toEqual({ kind: 'global' });
       expect(store.getVoiceSessionRestartTarget('other-provider', accountScope)).toBeNull();
       expect(store.getVoiceSessionRestartTarget('local_conversation', { ...accountScope, accountId: 'account-b' })).toBeNull();
+    }
+  });
+  it.each([
+    ['a stopped Session', null, { kind: 'session', sessionAddress: { serverId: 'home-a', sessionId: 'coding-session' } }],
+    ['no archived Session', 1, { kind: 'global' }],
+  ] as const)('starts again on %s it was talking about', async (_name, archivedAt, expected) => {
+    const store = await import('./voiceSessionStore');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const accountScope = { serverId: 'home-a', accountId: 'account-a' };
+    const targetSessionAddress = { serverId: 'home-a', sessionId: 'coding-session' };
+    const sessions = storage.getState().sessions;
+    storage.setState({ sessions: { ...sessions, 'coding-session': createSessionFixture({ id: 'coding-session', serverId: 'home-a',
+      active: false, archivedAt }) } });
+    try {
+      const snapshot = { adapterId: 'local_conversation', sessionId: '__voice_agent__', status: 'connected' as const,
+        mode: 'listening' as const, canStop: true };
+      store.setVoiceSessionSnapshot(snapshot, null, { accountScope, targetSessionAddress, conversationScope: null });
+      store.setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', mode: 'idle', canStop: false,
+        errorCode: 'mic_permission_denied', errorRecoveryAction: 'retry' });
+      expect(store.getVoiceSessionRestartTarget('local_conversation', accountScope)).toEqual(expected);
+    } finally {
+      storage.setState({ sessions });
     }
   });
   it('keeps accepted Voice input scoped to its captured attempt and Account lifetime through End', async () => {
@@ -107,13 +129,13 @@ describe('voiceSessionStore', () => {
     ]);
     try {
       expect(readShareable('own-model')).not.toBeNull();
-      expect(store.canVoiceSeePictures()).toBe(true);
+      expect(await store.readVoiceSharePictureDelivery()).toMatchObject({ seesPictures: true });
       expect(readShareable('run-by-agent')).toBeNull();
       // Words that go to the Session itself reach an Agent without the tools of Voice.
       expect(readShareable('local_conversation')).toBeNull();
       // A Voice agent has them: it reads what is shared, and gets no picture of it.
       expect(readShareable('local_conversation', VOICE_AGENT_GLOBAL_SESSION_ID)).not.toBeNull();
-      expect(store.canVoiceSeePictures()).toBe(false);
+      expect(await store.readVoiceSharePictureDelivery()).toMatchObject({ seesPictures: false });
     } finally {
       resetVoiceAdapterRegistryForTests();
     }

@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { classifyProviderHostnameSyntax } from '../providers/safety/locality.js';
 import { normalizeProviderEndpointUrlSyntax } from '../providers/safety/url.js';
-import { ModelPackKindSchema, ModelPackTaskSchema, modelPackTaskMatchesKind } from './manifest.js';
+import { assertModelPackUrlAllowed, ModelPackKindSchema, ModelPackTaskSchema, modelPackTaskMatchesKind } from './manifest.js';
 import { assertManifestPathsSafe } from './pathSafety.js';
 import {
   BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1,
@@ -79,14 +79,18 @@ const VoiceModelPackVoiceCatalogEntryV1Schema = lazyZodSchema(() => z.strictObje
   sid: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(0x7fff_ffff))),
 }));
 
-function rejectDuplicateVoiceIds(
-  voices: readonly Readonly<{ id: string }>[] | undefined,
+function validateDeclaredVoices(
+  voices: readonly Readonly<{ id: string; sid?: number }>[] | undefined,
+  requireSpeakerId: boolean,
   ctx: z.core.$RefinementCtx,
 ): void {
   const seen = new Set<string>();
   for (const [index, voice] of (voices ?? []).entries()) {
     if (seen.has(voice.id)) {
       ctx.addIssue({ code: 'custom', path: ['voices', index, 'id'], message: 'Voice ids must be unique.' });
+    }
+    if (requireSpeakerId && voice.sid === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['voices', index, 'sid'], message: 'A Kokoro voice must declare its speaker number.' });
     }
     seen.add(voice.id);
   }
@@ -148,7 +152,13 @@ export const VoiceModelPackManifestV1Schema = lazyZodSchema(() => z.strictObject
   defaultVoiceId: z.optional(VoiceModelPackLocalIdV1Schema),
   files: z.array(z.strictObject({
     path: z.string().check(z.minLength(1), z.maxLength(512)),
-    url: secureHttpsUrlSchema('Voice model-pack file URL'),
+    url: z.string().check(z.minLength(1), z.maxLength(2048), z.superRefine((raw, ctx) => {
+      try {
+        assertModelPackUrlAllowed(raw);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'Voice model-pack file URL must be a safe HTTPS URL without credentials.' });
+      }
+    })),
     sha256: Sha256HexSchema,
     sizeBytes: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   })).check(z.minLength(1), z.maxLength(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1)),
@@ -167,7 +177,7 @@ export const VoiceModelPackManifestV1Schema = lazyZodSchema(() => z.strictObject
       message: `Runtime family '${manifest.runtime.family}' requires model-pack kind '${runtimeKind}'.`,
     });
   }
-  rejectDuplicateVoiceIds(manifest.voices, ctx);
+  validateDeclaredVoices(manifest.voices, manifest.runtime.family === 'sherpa_kokoro_offline', ctx);
   if (
     manifest.defaultVoiceId
     && !(manifest.voices ?? []).some((voice) => voice.id === manifest.defaultVoiceId)

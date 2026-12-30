@@ -3,6 +3,7 @@ import { SettingAnchor, SettingSection } from '@/components/settings/shell/Setti
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
 import { CollectionSpacesSettingsSection } from '@/components/settings/session/CollectionSpacesSettingsView';
 import { SessionSectionsSettingsSection } from '@/components/settings/session/SessionSectionsSettingsView';
+import { PrivateSessionTagsSettingRow } from '@/components/settings/session/PrivateSessionTagsSettingRow';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
 import React from 'react';
@@ -210,6 +211,7 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                             showChevron={false}
                         />
                     </SettingAnchor>
+                    <PrivateSessionTagsSettingRow popoverBoundaryRef={popoverBoundaryRef} />
                     {panelsSupported ? <SettingAnchor setting={SESSION_SETTINGS.settings.rightPaneDefaultOpen}>
                         <Item
                             title={t(SESSION_SETTINGS.settings.rightPaneDefaultOpen.titleKey)}

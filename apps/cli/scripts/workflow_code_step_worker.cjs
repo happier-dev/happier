@@ -22,11 +22,17 @@ const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor;
 const pending = new Map();
 let nextId = 1;
 let sentOutcome = false;
+let stdioFramePrefix;
 const abortController = new AbortController();
+
+function encodeStdioMessage(payload) {
+  // A subprocess may leave inherited stdout in the middle of a log line.
+  return '\n' + stdioFramePrefix + JSON.stringify(payload) + '\n';
+}
 
 function sendMessage(payload, cb) {
   if (useStdioIpc) {
-    process.stdout.write(JSON.stringify(payload) + '\n', cb);
+    process.stdout.write(encodeStdioMessage(payload), cb);
     return;
   }
   if (typeof process.send !== 'function' || !process.connected) {
@@ -130,6 +136,7 @@ function handleInboundMessage(msg) {
   }
 
   if (msg.type === 'start') {
+    stdioFramePrefix = msg.stdioFramePrefix;
     (async () => {
       try {
         const fn = new AsyncFunction(
@@ -188,9 +195,9 @@ function handleInboundMessage(msg) {
 if (useStdioIpc) {
   // A workspace holder reports stream close after draining the output pipes.
   process.once('exit', (exitCode) => {
-    if (sentOutcome) return;
+    if (sentOutcome || !stdioFramePrefix) return;
     try {
-      writeSync(process.stdout.fd, JSON.stringify({ type: 'exit', exitCode }) + '\n');
+      writeSync(process.stdout.fd, encodeStdioMessage({ type: 'exit', exitCode }));
     } catch {
       // The parent can still observe process exit if the output pipe already closed.
     }

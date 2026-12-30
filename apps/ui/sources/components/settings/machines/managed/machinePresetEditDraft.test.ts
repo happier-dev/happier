@@ -103,10 +103,10 @@ describe('Preset edit intent', () => {
         const pool = '6be84651-2df7-4125-aac4-0d093217b198';
         const setup = { scripts: [{ body: 'echo setup', affects: 'none' as const }] };
         const content = machinePresetEditDraftContent(machinePresetCopyDraft({ launch, setup, preparation: { enabled: true },
-            controllerPoolId: pool, controller: { machineId: 'host', installationId: 'installation' }, simultaneousLimit: { maximum: 2 } },
+            workflowRunEndEffect: 'stop', controllerPoolId: pool, controller: { machineId: 'host', installationId: 'installation' }, simultaneousLimit: { maximum: 2 } },
             'Frontend preview copy'));
         expect(content).toEqual({ privateContent: { v: 1, name: 'Frontend preview copy', launch, setup, preparation: { enabled: true } },
-            controllerPoolId: pool, simultaneousLimit: { maximum: 2 } });
+            workflowRunEndEffect: 'stop', controllerPoolId: pool, simultaneousLimit: { maximum: 2 } });
         expect(machinePresetEditDraftContent(machinePresetCopyDraft({ setup }, 'Tools copy')))
             .toEqual({ privateContent: { v: 1, name: 'Tools copy', setup } });
     });

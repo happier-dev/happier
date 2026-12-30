@@ -9,6 +9,7 @@ import type {
 import {
     createManifestAgentCatalogEntry,
 } from './agentCliMetadata';
+import { readAgentSessionCapabilities } from './agentContributionDefinition';
 import { projectAgentCliSessionCommandCatalogEntry } from './agentCliSessionCommandCatalogEntry';
 import { projectManifestAgentFields } from './projectManifestAgentFields';
 import type {
@@ -25,9 +26,8 @@ const EMPTY_SYSTEM_TOOLS: readonly PluginSystemToolContributionV1[] = Object.fre
  * installed Agents declare the same public manifest facts and both reach the
  * catalog through these canonical projection owners.
  *
- * `cliSessionCommand` is always present so the Agent's `happy <agent>` session
- * subcommand has exactly one builder. The declared block stays optional, so an
- * Agent that declares nothing keeps the plain session-command behavior.
+ * Session Agents get a generic Session command with optional declared flags.
+ * Execution-only Agents retain their catalogue entries for Run selection.
  *
  * The Agent CLI system-tool binding is projected only when the caller supplied
  * the plugin's own system-tool declarations, because the binding is meaningless
@@ -86,11 +86,11 @@ function projectManifestAgentCatalogEntry(params: Readonly<{
         provenance: params.provenance,
     });
     if (!base) return null;
-    const cliSessionCommand = projectAgentCliSessionCommandCatalogEntry({
+    const cliSessionCommand = readAgentSessionCapabilities(params.definition) ? projectAgentCliSessionCommandCatalogEntry({
         agentId: params.agentId,
         ...(params.sessionRuntimeId ? { cliSessionCommand: { sessionRuntimeId: params.sessionRuntimeId } } : {}),
         ...(params.cli?.commandPolicy?.sessionFlags ? { sessionFlags: params.cli.commandPolicy.sessionFlags } : {}),
-    });
+    }) : {};
     const staticCatalog = projectManifestAgentStaticCatalogEntry({
         definition: params.definition,
         systemTools: params.systemTools,

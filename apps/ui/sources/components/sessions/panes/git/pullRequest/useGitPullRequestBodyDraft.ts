@@ -4,10 +4,14 @@ import { scmDiffSummaryPrerequisiteOf, useOpenExplainChangesSetting, useSummaryM
 import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useSessionScmDiffSummaryBinding';
 import { t } from '@/text';
 import { SCM_DIFF_SUMMARY_GENERIC_FAILURE, type ScmDiffSummaryFailurePresentation } from '@/sync/domains/scm/diffSummary/state';
-import { useSessionScmDraft } from '@/hooks/session/sourceControl/useSessionScmDraft';
+import type { useSessionScmDraft } from '@/hooks/session/sourceControl/useSessionScmDraft';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionScmPullRequestBodyDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 import { resolveGitPullRequestBodyArrival } from './gitPullRequestBodyDraft';
+
+// Before a start returns a receipt, only the App that made the request can deliver it.
+const startsAwaitingReceipt = new Set<string>();
 
 type Report = Readonly<{ failure: ScmDiffSummaryFailurePresentation | null; message: string | null }>;
 
@@ -18,20 +22,23 @@ type Report = Readonly<{ failure: ScmDiffSummaryFailurePresentation | null; mess
  */
 export function useGitPullRequestBodyDraft(params: Readonly<{
     sessionId: string;
+    scmDraft: ReturnType<typeof useSessionScmDraft>;
     serverId?: string;
     head: string | null;
     base: string | null;
     body: string;
     setBody: (body: string) => void;
 }>) {
-    const { head, base } = params;
+    const { head, base, scmDraft } = params;
     const comparison = React.useMemo(() => head && base ? { kind: 'branch' as const, head, base } : null, [head, base]);
     const bound = useSessionScmDiffSummaryBinding({ sessionId: params.sessionId, serverId: params.serverId, comparison, output: 'summary' });
-    const scmDraft = useSessionScmDraft({ sessionId: params.sessionId, serverId: params.serverId });
     const key = bound.machine && comparison ? JSON.stringify([bound.machine.machineId, bound.machine.basePath, head, base]) : null;
     const retained = scmDraft.draft.pullRequest?.bodyDraft;
     const bodyDraft = retained?.key === key ? retained : null;
-    const attempt = bodyDraft?.attempt ?? null;
+    const attemptKey = key && scmDraft.scope ? serverAccountScopedResourceKey(scmDraft.scope, params.sessionId, key) : null;
+    const retainedAttempt = bodyDraft?.attempt ?? null;
+    const attempt = retainedAttempt?.started === null && (!attemptKey || !startsAwaitingReceipt.has(attemptKey))
+        ? null : retainedAttempt;
     const candidate = bodyDraft?.candidate ?? null;
     const setBodyDraft = React.useCallback((update: (previous: SessionScmPullRequestBodyDraft) => SessionScmPullRequestBodyDraft) => {
         if (!key) return;
@@ -93,23 +100,28 @@ export function useGitPullRequestBodyDraft(params: Readonly<{
         setReport(null);
         // Explain changes being off is the same typed refusal the walkthrough gives, with its way to turn it on.
         if (bound.startBlocker) { setReport({ failure: bound.startBlocker, message: null }); return; }
-        if (!canDraft) return;
+        if (!canDraft || !attemptKey) return;
         const next = { bodyAtRequest: bodyRef.current, baselineResultId: viewModel?.resultId ?? null, baselineRevision: viewModel?.revision ?? null };
         let admitted = false;
-        setBodyDraft(previous => {
-            if (previous.attempt) return previous;
-            admitted = true;
-            return { ...previous, candidate: null, attempt: { ...next, started: null } };
-        });
-        if (!admitted) return;
-        const response = await bound.onStart(['summary'], { pullRequestDraft: {} });
-        const resultId = response?.resultId ?? null;
-        const started = Boolean(response?.ok || resultId);
-        // The request belongs to the Session draft even if its originating form unmounted.
-        setBodyDraft(previous => previous.attempt?.started === null
-            && previous.attempt.baselineResultId === next.baselineResultId && previous.attempt.baselineRevision === next.baselineRevision
-            && previous.attempt.bodyAtRequest === next.bodyAtRequest ? { ...previous, attempt: { ...next, started, resultId } } : previous);
-    }, [bound, canDraft, comparison, drafting, viewModel?.resultId, viewModel?.revision, setBodyDraft]);
+        try {
+            setBodyDraft(previous => {
+                if (startsAwaitingReceipt.has(attemptKey) || (previous.attempt && previous.attempt.started !== null)) return previous;
+                startsAwaitingReceipt.add(attemptKey);
+                admitted = true;
+                return { ...previous, candidate: null, attempt: { ...next, started: null } };
+            });
+            if (!admitted) return;
+            const response = await bound.onStart(['summary'], { pullRequestDraft: {} });
+            const resultId = response?.resultId ?? null;
+            const started = Boolean(response?.ok || resultId);
+            // The request belongs to the Session draft even if its originating form unmounted.
+            setBodyDraft(previous => previous.attempt?.started === null
+                && previous.attempt.baselineResultId === next.baselineResultId && previous.attempt.baselineRevision === next.baselineRevision
+                && previous.attempt.bodyAtRequest === next.bodyAtRequest ? { ...previous, attempt: { ...next, started, resultId } } : previous);
+        } finally {
+            if (admitted) startsAwaitingReceipt.delete(attemptKey);
+        }
+    }, [bound, canDraft, comparison, drafting, attemptKey, viewModel?.resultId, viewModel?.revision, setBodyDraft]);
 
     const admitted = Boolean(attempt?.resultId && viewModel?.resultId === attempt.resultId);
     const runId = admitted ? viewModel?.executionRunId ?? null : null;

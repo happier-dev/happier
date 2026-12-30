@@ -1,4 +1,4 @@
-import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionFailureCauseV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 

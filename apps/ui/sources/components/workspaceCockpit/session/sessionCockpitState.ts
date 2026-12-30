@@ -229,9 +229,11 @@ export function resolveSessionCockpitLegacyLeafRedirect(input: Readonly<{
     sessionId: string;
     params: Readonly<Record<string, unknown>>;
     terminalTabAvailable: boolean;
+    terminalDecisionPending?: boolean;
 }>): `/session/${string}` | null {
     const { leaf } = input;
     if (leaf !== 'files' && leaf !== 'git' && leaf !== 'terminal' && leaf !== 'details') return null;
+    if (leaf === 'terminal' && input.terminalDecisionPending) return null;
     if (leaf === 'details' && normalizeRouteQueryValue(input.params.details) !== null) return null;
     const surface = resolveSessionMobileSurfaceIntent({ routeKind: leaf, terminalTabAvailable: input.terminalTabAvailable });
     const { id: _id, serverId, ...query } = input.params;
@@ -307,10 +309,12 @@ export function shouldRouteSessionCockpitSurfacePressThroughUrl(input: Readonly<
     // Tabs presents a page through the phone rail owner, or the existing empty scene when there is no page.
     // Neither presentation changes the Session tab's route, including the navigator's later state-change echo.
     if (input.surface === 'tabs') return false;
-    // A root URL carrying desktop pane intent still needs the phone route
-    // projection, even when the selected tab already matches that intent.
+    // An unhinted root can be the snapshot before a previous selection's projection. A real navigator
+    // transition must publish its surface even if that snapshot already defaults to this surface.
+    // The projection also clears desktop pane intent when the selected tab matches it.
     if (isSessionRootRoutePath(input.pathname, input.sessionId)
-        && (input.paneUrlState?.details || input.paneUrlState?.rightTabId || input.paneUrlState?.bottomTabId)) return true;
+        && (!input.explicitRootSurfaceHint || input.paneUrlState?.details
+            || input.paneUrlState?.rightTabId || input.paneUrlState?.bottomTabId)) return true;
     return currentRoute.surface !== input.surface;
 }
 

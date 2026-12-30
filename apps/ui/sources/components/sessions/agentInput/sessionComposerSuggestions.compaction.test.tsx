@@ -1,10 +1,72 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { formatExecutionRunTranscriptCallId, SIDE_QUESTION_TRANSCRIPT_META_KEY } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { evaluateAgentSessionCompactionCapability } from '@happier-dev/agents';
 
 import { renderHook } from '@/dev/testkit';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { storage } from '@/sync/domains/state/storage';
 import { useSessionComposerSuggestions } from './useSessionComposerSuggestions';
 import { resolveSessionComposerSuggestions } from './sessionComposerSuggestions';
+
+it('offers the Session Home’s saved slash commands and Side Question while another Home is focused', async () => {
+    const specs = [
+        { key: 'addressed', serverUrl: 'https://composer-remote.example.test', accountId: 'remote-account' },
+        { key: 'focused', serverUrl: 'https://composer-focused.example.test', accountId: 'focused-account' },
+    ] as const;
+    const catalogs = new Map<string, ReturnType<typeof createPromptLibraryCatalogBoundary>>(specs.map(spec => [spec.key, createPromptLibraryCatalogBoundary({ records: [{
+        key: 'invocations', value: { v: 1, entries: [{
+            id: spec.key, token: '/saved-qa-check', title: spec.key,
+            target: { kind: 'doc', artifactId: `${spec.key}-prompt` },
+            behavior: 'insert', allowArgs: false, availableIn: 'global',
+        }] },
+    }] })] as const));
+    const homes = await serveAccountHomes({
+        homes: specs,
+        route: async request => await catalogs.get(request.home)?.handle(request.path, { method: request.method }) ?? undefined,
+    });
+    onTestFinished(() => homes.dispose());
+
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const addressedAccount = await captureLazyActionAccountContext(homes.homes.addressed.id);
+    const focusedAccount = await captureLazyActionAccountContext(homes.homes.focused.id);
+    onTestFinished(() => { addressedAccount.dispose(); focusedAccount.dispose(); });
+    const addressed = addressedAccount.accountLifetime;
+    const focused = focusedAccount.accountLifetime;
+    expect(getActiveServerAccountScope()).toEqual(focused.scope);
+
+    const sessionId = 'slash-source-session';
+    storage.getState().applyMessages(sessionId, specs.map((spec, i) => ({
+        id: spec.key, localId: null, seq: i + 1, createdAt: i + 2, role: 'agent' as const,
+        content: [{ type: 'text' as const, text: spec.key, uuid: spec.key, parentUUID: null }],
+        isSidechain: true, sidechainId: formatExecutionRunTranscriptCallId('side_question', spec.key),
+        meta: { [SIDE_QUESTION_TRANSCRIPT_META_KEY]: {
+            runId: spec.key, askerAccountId: spec.accountId, startedAtMs: i + 1, question: spec.key,
+        } },
+    })));
+    const actionController = { listSlashCommands: () => [] };
+    const hook = await renderHook(({ accountLifetime }) => useSessionComposerSuggestions({
+        sessionId, accountLifetime, kinds: ['slashCommand'], compaction: null,
+        composerReferenceHost: null, actionController, skillSource: null,
+    }), { initialProps: { accountLifetime: addressed } });
+    onTestFinished(() => hook.unmount());
+    const query = (value: string) => hook.getCurrent()['/'](value, new AbortController().signal, () => {});
+
+    expect((await query('/saved-qa-check')).flatMap(row => row.promptInvocation ?? [])).toEqual([
+        expect.objectContaining({ invocationId: 'addressed', targetServerId: addressed.scope.serverId }),
+    ]);
+    expect((await query('/btw')).flatMap(row => row.sideQuestionRecall ?? [])).toEqual([
+        { scope: addressed.scope, sessionId },
+    ]);
+    await hook.rerender({ accountLifetime: focused });
+    expect((await query('/saved-qa-check')).flatMap(row => row.promptInvocation ?? [])).toEqual([
+        expect.objectContaining({ invocationId: 'focused', targetServerId: focused.scope.serverId }),
+    ]);
+    expect((await query('/btw')).flatMap(row => row.sideQuestionRecall ?? [])).toEqual([
+        { scope: focused.scope, sessionId },
+    ]);
+});
 
 describe('Session composer manual compaction suggestions', () => {
     afterEach(() => storage.setState({ sessions: {} }));

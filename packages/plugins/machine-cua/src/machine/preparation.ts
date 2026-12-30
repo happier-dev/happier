@@ -1,5 +1,6 @@
 import { projectMachineProvisionerActionFailure, defineMachineProvisionerPreparationSchemas,
     createManagedMachinePresetPreparationBuildInputV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { CUA_PLUGIN_ID, createCuaLocalProvisioner, type CuaLocalProvisionerId } from './localProvisioner.js';
 import { createCuaLocalSandbox, cuaLocalImageMatches } from './localSandbox.js';
@@ -15,6 +16,7 @@ export const CuaPreparationReference = defineProtocolObject({ operationId: CuaLo
 export const CuaPreparationSchemas = defineMachineProvisionerPreparationSchemas({ input: CuaPreparationInput, launch: CuaLocalLaunchV1Schema,
     artifact: CuaPreparationReference, nativeOperation: CuaPreparationReference });
 type Operation = ReturnType<typeof CuaPreparationReference.parse>;
+const activeBuilds = new Set<string>();
 
 export function createCuaPreparation(native: CuaNativeClient, localId: CuaLocalProvisionerId, observedAt: number, signal?: AbortSignal) {
     // Each existing owner preserves its native sizing and exact registration cleanup.
@@ -33,26 +35,33 @@ export function createCuaPreparation(native: CuaNativeClient, localId: CuaLocalP
     async function finishBuild(value: Operation) {
         return (await builder.destroy(resource(value), value.launch.imageId)).kind === 'confirmed' ? ready(value) : unknown(value);
     }
+    const buildKey = (operationId: string) => `${localId}:${operationId}`;
     async function inspect(value: Operation) {
+        const target = resource(value);
         const [checkpoint, observed] = await Promise.all([
             native.preparedCheckpoint(value.operationId, value.launch, signal),
-            leaf.inspect(resource(value), signal),
+            leaf.inspect(target, signal),
         ]);
         if (checkpoint.kind === 'unknown') return unknown(value);
         if (checkpoint.kind === 'present') {
             if (!checkpoint.pinned || observed.existence === 'unknown'
-                || (observed.existence === 'present' && !cuaLocalImageMatches(resource(value).kind, observed.imageId, value.launch.imageId))) return unknown(value);
+                || (observed.existence === 'present' && !cuaLocalImageMatches(target.kind, observed.imageId, value.launch.imageId))) return unknown(value);
             return observed.existence === 'absent' ? ready(value)
                 : { kind: 'pending' as const, nativeOperationRef: reference(value) };
         }
         if (observed.existence === 'absent') return { kind: 'absent' as const };
-        return unknown(value);
+        if (observed.existence !== 'present' || !cuaLocalImageMatches(target.kind, observed.imageId, value.launch.imageId)) return unknown(value);
+        const nativeOperationRef = reference(value);
+        return activeBuilds.has(buildKey(value.operationId)) ? { kind: 'pending' as const, nativeOperationRef }
+            : { kind: 'failed' as const, code: 'cua_cleanup_incomplete', nativeOperationRef };
     }
     return {
         async build(operationId: string, input: ReturnType<typeof CuaPreparationInput.parse>) {
             const parsed = CuaPreparationReference.safeParse({ operationId, launch: input.launch.choices });
             if (!parsed.success) return { kind: 'refused' as const, code: 'invalid_request' };
             const value = parsed.data;
+            const key = buildKey(operationId);
+            activeBuilds.add(key);
             try {
                 const [checkpoint, observed] = await Promise.all([
                     native.preparedCheckpoint(operationId, value.launch, signal),
@@ -68,14 +77,14 @@ export function createCuaPreparation(native: CuaNativeClient, localId: CuaLocalP
                 if (created.kind === 'rejected') return { kind: 'refused' as const, code: created.code };
                 if (created.kind !== 'bound') return unknown(value);
                 const ran = await native.prepareGuest(created.resource.value.sandboxId, input.cli, input.setupScript, signal);
-                if (ran.termination.observed.kind !== 'exit' || ran.termination.observed.exitCode !== 0
-                    || ran.termination.requestedBy.kind !== 'none') return unknown(value);
+                if (ran.termination.observed.kind !== 'exit' || ran.termination.requestedBy.kind !== 'none') return unknown(value);
+                if (ran.termination.observed.exitCode !== 0) throw new PluginError({ code: 'cua_setup_failed' });
                 const names = cuaPreparedNames(operationId);
-                const saved = await native.effect(['--embedded', 'sandbox', 'checkpoint', `local:${names.builder}`, names.checkpoint, '--pin'], signal);
-                if (saved.kind !== 'success') return unknown(value);
+                await native.effect(['--embedded', 'sandbox', 'checkpoint', `local:${names.builder}`, names.checkpoint, '--pin'], signal);
                 const completed = await native.preparedCheckpoint(operationId, value.launch, signal);
                 return completed.kind === 'present' && completed.pinned ? await finishBuild(value) : unknown(value);
             } catch (error) { return projectMachineProvisionerActionFailure(error, () => unknown(value)); }
+            finally { activeBuilds.delete(key); }
         },
         async inspect(value: Operation) {
             try { return await inspect(value); }

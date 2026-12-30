@@ -1,6 +1,8 @@
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { findWorkflowResultPathProducer } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { selectWorkflowLexicalScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowSequenceMemberV1, resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowBlock, WorkflowParallelBranch, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import { resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
 export type WorkflowScopeFrame = WorkflowScopeFrameV1;
@@ -11,6 +13,10 @@ type ProducerStore<T extends ProducerInvocation> = Readonly<{
 }>;
 export type WorkflowProducerBinding<T extends ProducerInvocation = WorkflowCoordinatorInvocation> = Readonly<{
   resolve: (producer: WorkflowAuthoredProducerRef) => Promise<T | undefined>;
+}>;
+/** What a running step can read: the producing invocation and the block it was started from. */
+export type WorkflowStepProducerBinding<T extends ProducerInvocation = WorkflowCoordinatorInvocation> = WorkflowProducerBinding<T> & Readonly<{
+  resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | WorkflowParallelBranch | undefined }>;
 }>;
 
 export type WorkflowInvocationBindingRow = WorkflowInvocationBindingRowV1;
@@ -34,6 +40,56 @@ export async function resolveWorkflowInvocationStructure(params: WorkflowInvocat
     rootConversationOwnerRecordId: resolved.rootConversationOwnerRecordId, inputs: resolved.inputs } : undefined;
 }
 
+type WorkflowSequenceFrame = Omit<WorkflowScopeFrame, 'parent'> &
+  ({ parent: WorkflowSequenceFrame; enclosingOrdinal: number } | { parent?: undefined; enclosingOrdinal?: undefined });
+
+type WorkflowSequenceLocation = WorkflowInvocationPathV1 & Readonly<{
+  parentKey?: string;
+  memberOrdinal: string;
+}>;
+
+/** Visit earlier members in authored order within each visible frame, starting with this piece. */
+export function* workflowStepsBeforeInvocation(
+  invocation: WorkflowSequenceLocation,
+  frame: WorkflowSequenceFrame,
+): IterableIterator<WorkflowSequenceLocation> {
+  let scope = invocation.scope;
+  let before = Number(invocation.memberOrdinal);
+  for (;;) {
+    for (let ordinal = 0; ordinal < before; ordinal++) {
+      const block = readWorkflowSequenceMemberV1(frame.blocks, ordinal)!;
+      yield { blockId: block.id, scope, memberOrdinal: String(ordinal),
+        ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}) };
+    }
+    if (!frame.parent) return;
+    before = frame.enclosingOrdinal;
+    frame = frame.parent;
+    scope = frame.scope;
+  }
+}
+
+export async function readWorkflowProducerAtLocation<T extends ProducerInvocation>(
+  store: ProducerStore<T>,
+  location: WorkflowSequenceLocation & { runId: string },
+): Promise<T | undefined> {
+  return await store.readCurrent(location);
+}
+
+/** Locate a named producer's sequence member and optional exported branch. */
+function findWorkflowProducerSlot(
+  blocks: readonly WorkflowBlock[],
+  blockId: string,
+): { ordinal: number; branchOrdinal?: number } | undefined {
+  const ordinal = blocks.findIndex(block => block.id === blockId);
+  if (ordinal >= 0) return { ordinal };
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind !== 'parallel') continue;
+    const branchOrdinal = block.branches.findIndex(branch => branch.id === blockId);
+    if (branchOrdinal >= 0) return { ordinal: index, branchOrdinal };
+  }
+  return undefined;
+}
+
 /** Read one named structural slot, including a branch's exported body frame. */
 export async function resolveWorkflowProducerInFrame<T extends ProducerInvocation>(params: Readonly<{
   runId: string;
@@ -42,23 +98,14 @@ export async function resolveWorkflowProducerInFrame<T extends ProducerInvocatio
   blockId: string;
 }>): Promise<T | undefined> {
   const { frame, store, runId, blockId } = params;
-  const ordinal = frame.blocks.findIndex((block) => block.id === blockId);
-  if (ordinal >= 0) {
-    return await store.readCurrent({ runId, blockId, scope: frame.scope,
-      ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(ordinal) });
-  }
-  for (let index = 0; index < frame.blocks.length; index += 1) {
-    const block = frame.blocks[index]!;
-    if (block.kind !== 'parallel') continue;
-    const branchOrdinal = block.branches.findIndex((branch) => branch.id === blockId);
-    if (branchOrdinal < 0) continue;
-    const owner = await store.readCurrent({ runId, blockId: block.id, scope: frame.scope,
-      ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(index) });
-    if (!owner) return undefined;
-    return await store.readCurrent({ runId, blockId: block.id, scope: frame.scope,
-      parentKey: owner.key, memberOrdinal: String(branchOrdinal) });
-  }
-  return undefined;
+  const slot = findWorkflowProducerSlot(frame.blocks, blockId);
+  if (!slot) return undefined;
+  const memberId = readWorkflowSequenceMemberV1(frame.blocks, slot.ordinal)!.id;
+  const owner = await readWorkflowProducerAtLocation(store, { runId, blockId: memberId, scope: frame.scope,
+    ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(slot.ordinal) });
+  if (!owner || slot.branchOrdinal === undefined) return owner;
+  return await store.readCurrent({ runId, blockId: memberId, scope: frame.scope,
+    parentKey: owner.key, memberOrdinal: String(slot.branchOrdinal) });
 }
 
 /** Load only the immediately named body slot of the same exact loop occurrence. */
@@ -77,14 +124,35 @@ export async function readWorkflowLoopBodyFrame<T extends ProducerInvocation>(pa
     loop: { ...frame.loop, index } } : undefined;
 }
 
+/** The root frontier at which a result or workspace reference, including its item selection, can be read. */
+export function findWorkflowRootReferenceCompletionIndex(
+  blocks: readonly WorkflowBlock[],
+  reference: WorkflowValueReference | undefined,
+): number {
+  let completionIndex = -1;
+  while (reference?.kind === 'result' || reference?.kind === 'workspace') {
+    const { producer } = reference;
+    const selection = selectWorkflowLexicalScope([{ blocks }], producer.scope);
+    if (selection.kind === 'item' && producer.scope.kind === 'item') {
+      completionIndex = Math.max(completionIndex, blocks.indexOf(selection.loop));
+      reference = producer.scope.index;
+    } else {
+      return Math.max(completionIndex, findWorkflowProducerSlot(blocks, producer.blockId)?.ordinal ?? -1);
+    }
+  }
+  return completionIndex;
+}
+
 export function createWorkflowProducerBinding<T extends ProducerInvocation>(params: Readonly<{
   runId: string;
   store: ProducerStore<T>;
   frame: WorkflowScopeFrame;
   inputs?: WorkflowResolvedInputsV1;
+  /** Test Step can supply an exact loop result even without historical frame rows. */
+  readLoopMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
   resolveIndex?: (reference: WorkflowValueReference) => Promise<unknown>;
-}>): WorkflowProducerBinding<T> {
-  return { resolve: async (producer) => {
+}>): WorkflowStepProducerBinding<T> {
+  const resolve = async <R>(producer: WorkflowAuthoredProducerRef, project: (row: T | undefined, blocks?: readonly WorkflowBlock[]) => R): Promise<R> => {
     const levels: WorkflowScopeFrame[] = [];
     for (let frame: WorkflowScopeFrame | undefined = params.frame; frame; frame = frame.parent) levels.unshift(frame);
     const selection = selectWorkflowLexicalScope(levels, producer.scope);
@@ -92,7 +160,14 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
     const selectedFrame = levels[selection.levelIndex]!;
     let frame: WorkflowScopeFrame | undefined = selectedFrame;
     if (selection.kind === 'previous_iteration') {
-      frame = await readWorkflowLoopBodyFrame({ ...params, frame, index: frame.loop!.index - 1 });
+      const index = selectedFrame.loop!.index - 1;
+      if (index < 0) return project(undefined);
+      const mock = params.readLoopMock?.({
+        blockId: producer.blockId,
+        scope: [...selectedFrame.parent!.scope, { kind: 'iteration', blockId: selection.loopBlockId, index }],
+      });
+      if (mock !== undefined) return project(mock, selectedFrame.blocks);
+      frame = await readWorkflowLoopBodyFrame({ ...params, frame, index });
     }
     if (selection.kind === 'item' && producer.scope.kind === 'item') {
       const missing = () => { throw new WorkflowInputResolutionError('missing_reference'); };
@@ -103,18 +178,29 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
             inputs: params.inputs ?? {}, item: params.frame.item, resolveResult: missing, resolveWorkspace: missing,
           });
       } catch (error) {
-        if (error instanceof WorkflowInputResolutionError) return undefined;
+        if (error instanceof WorkflowInputResolutionError) return project(undefined);
         throw error;
       }
-      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return undefined;
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return project(undefined);
+      const mock = params.readLoopMock?.({
+        blockId: producer.blockId,
+        scope: [...selectedFrame.scope, { kind: 'iteration', blockId: selection.loop.id, index }],
+      });
+      if (mock !== undefined) return project(mock, selection.loop.body);
       const owner = await resolveWorkflowProducerInFrame({ ...params, frame: selectedFrame, blockId: selection.loop.id });
-      if (owner?.lifecycle !== 'completed') return undefined;
+      if (owner?.lifecycle !== 'completed') return project(undefined);
       frame = await readWorkflowLoopBodyFrame({ ...params, index, completed: true, frame: {
         parent: selectedFrame, blocks: selection.loop.body, scope: selectedFrame.scope,
         loop: { kind: 'items', blockId: selection.loop.id, ownerKey: owner.key, index },
       } });
     }
     const row = frame ? await resolveWorkflowProducerInFrame({ ...params, frame, blockId: producer.blockId }) : undefined;
-    return selection.kind !== 'item' || row?.lifecycle === 'completed' ? row : undefined;
-  } };
+    return project(selection.kind !== 'item' || row?.lifecycle === 'completed' ? row : undefined, frame?.blocks);
+  };
+  return {
+    resolve: producer => resolve(producer, row => row),
+    resolveWithBlock: producer => resolve(producer, (row, blocks) => ({
+      row, block: blocks === undefined ? undefined : findWorkflowResultPathProducer(blocks, producer.blockId),
+    })),
+  };
 }

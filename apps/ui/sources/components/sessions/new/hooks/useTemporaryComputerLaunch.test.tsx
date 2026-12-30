@@ -15,6 +15,7 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { encodeBase64 } from '@/encryption/base64';
 
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 import {
     createRunnerActivationClient,
     RunnerActivationClientError,
@@ -124,8 +125,7 @@ const reviewedActivation: NonNullable<RunnerActivationProjectionV1['review']> = 
         homeName: 'Alice’s Home',
         requesterId: 'creator',
         requesterName: 'Alice',
-        teamId: 'team-1',
-        teamName: 'Acme',
+        credentialScope: { kind: 'team' as const, teamId: 'team-1', teamName: 'Acme' },
     },
 };
 
@@ -309,6 +309,36 @@ describe('useTemporaryComputerLaunch', () => {
         await screen.unmount();
     });
 
+    it('accepts a live activation recovery when its retained creator becomes visible again', async () => {
+        let current = projection('pending');
+        const read = vi.fn(async () => current);
+        const input = {
+            serverId: 'server-1',
+            client: { read } as unknown as RunnerActivationClient,
+            draftId: 'draft-live-return',
+            existingPublicRef: { v: 1 as const, activationId: ACTIVATION_ID, createdOnDeviceLabel: 'This device' },
+            prepareActivation: vi.fn(),
+            persistPublicRef: vi.fn(),
+            onMaterialized: vi.fn(),
+        };
+        let status: ReturnType<typeof useTemporaryComputerLaunch>['status'] | undefined;
+        function Probe() {
+            status = useTemporaryComputerLaunch(input).status;
+            return null;
+        }
+        const page = (visible: boolean) => <RetainedActivity visible={visible}><Probe /></RetainedActivity>;
+        const screen = await renderScreen(page(true));
+        try {
+            expect(status).toBe('waiting_for_computer');
+            await screen.update(page(false));
+            current = projection('claimed', { reviewed: true });
+            await screen.update(page(true));
+            expect(status).toBe('waiting_for_approval');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('cancels an in-flight safe projection read when the mounted creator goes away', async () => {
         const observedSignals: (AbortSignal | undefined)[] = [];
         const readByDraft = vi.fn(async (_draftId: string, signal?: AbortSignal) => {
@@ -485,9 +515,17 @@ describe('useTemporaryComputerLaunch', () => {
         expect(projectTemporaryComputerLaunchStatus(projection('closed'))).toBe('failed');
     });
 
-    it('reopens a public draft reference and retains an offline cancellation failure', async () => {
-        const read = vi.fn(async () => projection('pending'));
-        const cancel = vi.fn(async () => { throw new Error('offline'); });
+    it.each([false, true])('retries cancellation of the same activation after a connection loss (already closed: %s)', async (requestReachedHome) => {
+        let current = projection('pending');
+        const read = vi.fn(async () => current);
+        const cancel = vi.fn(async (_id: string) => {
+            current = projection('closed');
+            return current;
+        }).mockImplementationOnce(async () => {
+            if (requestReachedHome) current = projection('closed');
+            throw new Error('offline');
+        });
+        const onClosed = vi.fn(async () => undefined);
         const client = { read, cancel } as unknown as RunnerActivationClient;
         const hook = await renderHook(() => useTemporaryComputerLaunch({
             serverId: 'server-1',
@@ -497,6 +535,7 @@ describe('useTemporaryComputerLaunch', () => {
             prepareActivation: vi.fn(),
             persistPublicRef: vi.fn(),
             onMaterialized: vi.fn(),
+            onClosed,
         }));
         expect(read).toHaveBeenCalledWith(
             '00000000-0000-4000-8000-000000000001',
@@ -505,7 +544,12 @@ describe('useTemporaryComputerLaunch', () => {
         expect(hook.getCurrent().status).toBe('waiting_for_computer');
         await act(async () => { await hook.getCurrent().cancel(); });
         expect(hook.getCurrent().status).toBe('cancel_failed');
-        expect(hook.getCurrent().projection).not.toBeNull();
+        expect(hook.getCurrent().projection?.state).toBe('pending');
+        await act(async () => { await hook.getCurrent().retry(); });
+        expect(hook.getCurrent().projection?.state).toBe('closed');
+        expect(onClosed).toHaveBeenCalledTimes(1);
+        expect(cancel.mock.calls).toEqual([[ACTIVATION_ID], [ACTIVATION_ID]]);
+        await hook.unmount();
     });
 
     it('resumes review preparation after reloading a claimed activation without showing review unavailable', async () => {
@@ -651,111 +695,6 @@ describe('useTemporaryComputerLaunch', () => {
         expect(reviewSignals.some((signal) => !signal.aborted)).toBe(true);
         expect(hook.getCurrent().status).toBe('preparing_encryption');
         await hook.unmount();
-    });
-
-    it('retires creator signing-key custody once for a published creator proof', async () => {
-        const claimed = projection('claimed', { reviewed: true });
-        const onClaimed = vi.fn(async () => undefined);
-        const readByDraft = vi.fn(async () => claimed);
-        const hook = await renderHook(() => useTemporaryComputerLaunch({
-            serverId: 'server-1',
-            client: { readByDraft } as unknown as RunnerActivationClient,
-            draftId: 'draft-claimed-custody',
-            existingPublicRef: null,
-            prepareActivation: vi.fn(),
-            persistPublicRef: vi.fn(),
-            onClaimed,
-            onMaterialized: vi.fn(),
-        }));
-
-        await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledWith(claimed));
-        await act(async () => { await hook.getCurrent().refresh(); });
-        expect(onClaimed).toHaveBeenCalledTimes(1);
-    });
-
-    it('prepares the e2ee review while creator signing custody is still retained, then retires it', async () => {
-        // The e2ee review signs the scoped Machine content key with the
-        // activation signing identity, so a review prepared after retirement
-        // fails closed at `runner_activation_signing_custody_unavailable`.
-        const claimed = projection('claimed');
-        const reviewed = projection('claimed', { reviewed: true });
-        let custodyRetired = false;
-        let reviewPublished = false;
-        const reviewPublication = createDeferred<void>();
-        const onClaimed = vi.fn(async () => { custodyRetired = true; });
-        const prepareReview = vi.fn(async () => {
-            if (custodyRetired) throw new Error('runner_activation_signing_custody_unavailable');
-            await reviewPublication.promise;
-            reviewPublished = true;
-        });
-        // The published review only becomes visible once the creator proof lands.
-        const readByDraft = vi.fn(async () => (reviewPublished ? reviewed : claimed));
-        await renderHook(() => useTemporaryComputerLaunch({
-            serverId: 'server-1',
-            client: { readByDraft } as unknown as RunnerActivationClient,
-            draftId: 'draft-claim-retirement',
-            existingPublicRef: null,
-            prepareActivation: vi.fn(),
-            persistPublicRef: vi.fn(),
-            onClaimed,
-            prepareReview,
-            onMaterialized: vi.fn(),
-        }));
-
-        await vi.waitFor(() => expect(prepareReview).toHaveBeenCalledWith(claimed, expect.any(AbortSignal)));
-        // Still signing: the key the proof needs must not have been retired.
-        expect(onClaimed).not.toHaveBeenCalled();
-        await act(async () => reviewPublication.resolve());
-        await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledWith(reviewed));
-    });
-
-    it('retries a failed custody retirement without losing the published proof', async () => {
-        const reviewed = projection('claimed', { reviewed: true });
-        const retirement = createDeferred<void>();
-        const onClaimed = vi.fn()
-            .mockImplementationOnce(async () => retirement.promise)
-            .mockResolvedValueOnce(undefined);
-        const hook = await renderHook(() => useTemporaryComputerLaunch({
-            serverId: 'server-1',
-            client: { readByDraft: vi.fn(async () => reviewed) } as unknown as RunnerActivationClient,
-            draftId: 'draft-claim-retirement-retry',
-            existingPublicRef: null,
-            prepareActivation: vi.fn(),
-            persistPublicRef: vi.fn(),
-            onClaimed,
-            onMaterialized: vi.fn(),
-        }));
-
-        await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(1));
-        await act(async () => retirement.reject(new Error('secure storage busy')));
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('failed'));
-
-        await act(async () => { await hook.getCurrent().retry(); });
-        await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(2));
-        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('waiting_for_approval'));
-    });
-
-    it('does not materialize until claim custody retirement succeeds', async () => {
-        const consented = projection('consented', { reviewed: true, ready: true });
-        const retirement = createDeferred<void>();
-        const onClaimed = vi.fn(async () => retirement.promise);
-        const materialize = vi.fn(async () => await new Promise<never>(() => undefined));
-        const hook = await renderHook(() => useTemporaryComputerLaunch({
-            serverId: 'server-1',
-            client: { readByDraft: vi.fn(async () => consented) } as unknown as RunnerActivationClient,
-            draftId: 'draft-materialization-custody-retirement',
-            existingPublicRef: null,
-            prepareActivation: vi.fn(),
-            persistPublicRef: vi.fn(),
-            onClaimed,
-            materialize,
-            onMaterialized: vi.fn(),
-        }));
-
-        await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(1));
-        expect(materialize).not.toHaveBeenCalled();
-        await act(async () => retirement.resolve());
-        await vi.waitFor(() => expect(materialize).toHaveBeenCalledWith(consented));
     });
 
     it.each(['no refresh', 'failed refresh', 'stale refresh'])(

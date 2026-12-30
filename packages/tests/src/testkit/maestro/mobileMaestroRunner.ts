@@ -1087,6 +1087,8 @@ export async function runMobileMaestro(
       // probe reads this compiled fact from the bundle it actually executed;
       // it is never sourced from Maestro's runtime environment.
       metroEnv.EXPO_PUBLIC_HAPPIER_MOBILE_BUNDLE_REVISION = ucxRowBundleRevision!;
+      // The probe screen is a /dev route; a no-dev bundle hides those unless this is set.
+      metroEnv.EXPO_PUBLIC_DEBUG = '1';
     }
     metroNoDev = isTruthyEnv(metroEnv.HAPPIER_E2E_EXPO_NO_DEV);
     const shouldPinAndroidRuntime =

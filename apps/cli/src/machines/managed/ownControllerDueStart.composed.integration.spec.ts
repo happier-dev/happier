@@ -24,6 +24,7 @@ import { createPresentUserSessionAccessAuthentication } from '../../../../server
 import { materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
 import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -224,6 +225,13 @@ const definition = {
     execution: { conversation: { kind: 'from_step' as const, producer: { blockId: 'first', scope: { kind: 'current' as const } } },
       permissionMode: 'read-only' as const,
       modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' } } },
+    result: { kind: 'text' as const },
+  }, {
+    kind: 'step' as const,
+    id: 'third',
+    document: { text: 'Third task', references: [], attachments: [] },
+    input: [],
+    execution: { conversation: { kind: 'from_step' as const, producer: { blockId: 'first', scope: { kind: 'current' as const } } } },
     result: { kind: 'text' as const },
   }, {
     kind: 'action' as const,
@@ -751,7 +759,7 @@ describe('own-controller cold Restricted enrollment', () => {
       credentials: { encryption: { type: 'legacy', secret: recoverySecret } }, purpose: 'session',
       dataEncryptionKey: encodeBase64(new Uint8Array((await db.sessionDataKeyEnvelope.findFirstOrThrow({
         where: { sessionId, recipientAccountId: account.id } })).encryptedDataKey)) });
-    const answerTask = async (sessionId: string, text: string) => {
+    const answerTask = async (sessionId: string, outcome: string | { code: 'provider_unavailable' }) => {
       const authentication = createPresentUserSessionAccessAuthentication();
       const { localId, replyProgress, content } = await waitingTask(sessionId);
       const { workflow, actionRequestAttributionV1 } = SessionMessageReplyProgressV1Schema.parse(replyProgress);
@@ -770,15 +778,27 @@ describe('own-controller cold Restricted enrollment', () => {
         observedAt: Date.now(), startingInputId: localId!, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
       expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId, localId: localId!, publisherAuthority,
         acceptedDelivery: { t: 'encrypted', c: 'accepted' }, acceptedTurn: { kind: 'newTurn', turnId: turn.turnId } })).toMatchObject({ ok: true, didResolve: true });
+      const stored = SessionStoredMessageContentSchema.parse(content);
+      const task = JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : ''));
+      if (typeof outcome !== 'string') {
+        const issue = SessionRuntimeIssueV1Schema.parse({
+          v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+          code: outcome.code, occurredAt: Date.now(), agentTurnId: turn.turnId,
+        });
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
+          ...turn, mutationId: `fail-${input.seq}`, action: 'fail', observedAt: issue.occurredAt, issue,
+        } })).toMatchObject({ ok: true, didApply: true });
+        return { task, localId };
+      }
       const { purpose: _purpose, ...invocation } = workflow!;
       const answer = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
-        c: await cipher.seal({ role: 'agent', content: { type: 'text', text }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: invocation } }) } } });
+        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: outcome },
+          meta: { runtimeTurnId: turn.turnId, [WORKFLOW_ANSWER_META_KEY_V1]: invocation } }) } } });
       await db.session.update({ where: { id: sessionId }, data: { seq: answer.seq } });
       expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { ...turn, mutationId: `complete-${input.seq}`, action: 'complete',
         observedAt: Date.now() + 1, transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: answer.seq, finalAssistantMessageSeq: answer.seq } } }))
         .toMatchObject({ ok: true });
-      const stored = SessionStoredMessageContentSchema.parse(content);
-      return { task: JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : '')), localId };
+      return { task, localId };
     };
     const sentTasks: Parameters<typeof machineClient.enqueueSessionPendingByMachine>[] = [];
     // What this computer has installed is the only thing a Run asks it before its first step.
@@ -1095,10 +1115,21 @@ describe('own-controller cold Restricted enrollment', () => {
     expect((await answerTask(stepRow.id, 'First answer')).task).toContain('First task');
     await leaseEnds();
     // The next daemon takes that one answer into the Run and gives the same Session its second task.
-    const [finished, followUp] = await Promise.all([runHere(), answerTask(stepRow.id, 'Second answer')]);
+    const secondDaemonStops = new AbortController();
+    const deliveringSecond = runHere(undefined, secondDaemonStops.signal).catch(() => null);
+    const second = await waitingTask(stepRow.id);
+    expect(second.localId).not.toBe(waiting.localId);
+    secondDaemonStops.abort();
+    await deliveringSecond;
+    const followUp = await answerTask(stepRow.id, 'Second answer');
+    expect(followUp.localId).toBe(second.localId);
     expect(followUp.task).toContain('Second task');
     expect(followUp.task).toContain('"requestedPermissionCeiling":"read-only"');
     expect(followUp.task).toContain('"modelId":"claude-haiku-4-5"');
+    await leaseEnds();
+    const [finished, third] = await Promise.all([runHere(), answerTask(stepRow.id, 'Third answer')]);
+    expect(third.task).toContain('Third task');
+    expect([waiting.localId, second.localId]).not.toContain(third.localId);
     // The command is the control. Git Status has the same saved Project and no explicit cwd.
     expect(commandsRun).toMatchObject([{ success: true, stdout: `${projectDirectory}\n` }]);
     const stepAdmissions = new Map(admittedSteps);
@@ -1119,7 +1150,7 @@ describe('own-controller cold Restricted enrollment', () => {
     // The next daemon asked for the first step's Session again, by the same name, and got the same one.
     expect(new Set(startedSteps).size).toBe(1);
     expect(await db.session.count({ where: { accountId: account.id } })).toBe(1);
-    expect(await db.sessionMessage.count({ where: { sessionId: stepRow.id, messageRole: 'user' } })).toBe(2);
+    expect(await db.sessionMessage.count({ where: { sessionId: stepRow.id, messageRole: 'user' } })).toBe(3);
     expect(await db.sessionPendingMessage.count({ where: { sessionId: stepRow.id } })).toBe(0);
     expect(await runHere()).toBeNull();
     await db.automation.update({ where: { id: scope.automationId }, data: { enabled: true } });
@@ -1133,6 +1164,21 @@ describe('own-controller cold Restricted enrollment', () => {
         leaseExpiresAt: null, workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null,
         workflowCustodyState: 'pending', finishedAt: null, resultEnvelope: null, errorCode: null } });
     };
+    await startOver();
+    const failingSteps = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({
+      ...definition, blocks: definition.blocks.filter(block => block.kind === 'step'),
+    }) };
+    const failingRun = runInstalledRestrictedWorkflowFirstStart({ ...firstStart, coordinate: async (claim, start) => {
+      const changed = { definition: failingSteps };
+      return await coordinateHere({ ...claim, ...(claim.restrictedFirstStart
+        ? { restrictedFirstStart: { ...claim.restrictedFirstStart, ...changed } } : {}) }, { ...start, ...changed });
+    } });
+    const { session: failingSession } = await firstTask(failingRun);
+    expect((await answerTask(failingSession.id, 'First answer')).task).toContain('First task');
+    expect((await answerTask(failingSession.id, { code: 'provider_unavailable' })).task).toContain('Second task');
+    await expect(failingRun).resolves.toMatchObject({ state: 'failed', reason: 'provider_unavailable' });
+    expect(await db.sessionMessage.count({ where: { sessionId: failingSession.id, messageRole: 'user' } })).toBe(2);
+
     const runSavedAction = async (probe: { actionId: string }) => {
       await startOver();
       const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [probe] }) };
@@ -1215,9 +1261,24 @@ describe('own-controller cold Restricted enrollment', () => {
     await personStops();
     const endedByHome = { state: 'cancelled', errorCode: null, workflowCustodyState: 'settled' };
     expect(await readRunRow()).toMatchObject(endedByHome);
-    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
+    const liveWork = cutOff.liveWorkProducer!;
+    expect(await liveWork.read()).toMatchObject({ coverage: 'complete', items: [
+      { category: 'workflow_run', ownerRef: placement.runId, state: 'active' },
+    ] });
+    // The local producer drops the Run after the computer observes the Home's refusal.
+    const inactive = new Promise<void>((resolve, reject) => {
+      const stopObserving = liveWork.subscribe!(() => {
+        void Promise.resolve(liveWork.read()).then(observed => {
+          if (observed.coverage !== 'complete' || observed.items.length !== 0) return;
+          stopObserving();
+          resolve();
+        }, reject);
+      });
+      onTestFinished(stopObserving);
+    });
     await cutOff.catchUp();
-    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
+    await inactive;
+    expect(await liveWork.read()).toEqual({ coverage: 'complete', items: [] });
     expect(cutOffReports).not.toHaveBeenCalled();
     expect(await readRunRow()).toMatchObject(endedByHome);
     await nothingLeftToRun(cutOffSession.id);
@@ -1252,7 +1313,7 @@ describe('own-controller cold Restricted enrollment', () => {
         await coordinateHere(claim, { ...start, launchFacts: { ...start.launchFacts, actionChoices, ...seed } }) });
       expect(ended, `${said}: ${JSON.stringify(ended)}`).toMatchObject({ state: expect.stringMatching(/^(failed|interrupted)$/), reason });
     }
-    const [listSources, , , , runCommand] = definition.blocks;
+    const [listSources, , , , , runCommand] = definition.blocks;
     const runWithActionReview = async () => await runInstalledRestrictedWorkflowFirstStart({ ...firstStart,
       coordinate: async (claim, start) => {
         const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [{

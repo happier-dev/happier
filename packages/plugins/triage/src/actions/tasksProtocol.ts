@@ -1,6 +1,7 @@
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskGraphPreviewV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+export { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
@@ -18,10 +19,8 @@ import { TriageTaskOriginReviewV1Schema } from './taskReviewProtocol.js';
 import { TriageTaskOriginErrorV1Schema } from './taskOriginProtocol.js';
 
 export const TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 = 'tasks/list-v1';
-export const TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 = 'tasks/create-v1';
 export const TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 = 'tasks/edit-v1';
 export const TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 = 'tasks/transition-v1';
-export const TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 = 'tasks/delete-v1';
 export const TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1 = 'tasks/link-v1';
 export const TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1 = 'tasks/open-create-v1';
 export const TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1 = 'tasks/check-write-v1';
@@ -40,12 +39,32 @@ export const TriageTaskDraftOriginV1Schema = defineProtocolObject({
     /** A suggestion only, taken from the Session's accepted checkout. */
     repository: ScmHostingRepositoryIdentityV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
-export const TriageTaskDraftV1Schema = defineProtocolObject({
+const TriageTaskDraftDiscussionOriginV1Schema = defineProtocolObject({
+    serverId: defineProtocolString({ minLength: 1 }),
+    discussionId: defineProtocolString({ minLength: 1 }),
+    title: defineProtocolString().optional(),
+    participantAccountIds: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
+    hasCollectiveGrant: defineProtocolLiteral(true).optional(),
+    quotes: defineProtocolArray(defineProtocolObject({
+        messageId: defineProtocolString({ minLength: 1 }),
+        author: defineProtocolString(),
+        authorAccountId: defineProtocolString({ minLength: 1 }).optional(),
+        text: defineProtocolString(),
+    }, { policy: 'closed' }), { minItems: 1 }),
+}, { policy: 'closed' });
+
+const triageTaskDraftFields = {
     title: defineProtocolString().optional(), body: defineProtocolString().optional(),
     origin: TriageTaskDraftOriginV1Schema.optional(),
+    originDiscussion: TriageTaskDraftDiscussionOriginV1Schema.optional(),
     originError: TriageTaskOriginErrorV1Schema.optional(),
     originReview: TriageTaskOriginReviewV1Schema.optional(),
     linkSession: SessionTargetV1Schema.optional(),
+};
+export const TriageTaskDraftV1Schema = defineProtocolObject(triageTaskDraftFields, { policy: 'closed' });
+export const TriageOpenTaskDraftInputV1Schema = defineProtocolObject({
+    ...triageTaskDraftFields,
+    detailsTarget: defineProtocolUnion([defineProtocolLiteral('app'), defineProtocolLiteral('session')]).optional(),
 }, { policy: 'closed' });
 export type TriageTaskDraftV1 = ReturnType<typeof TriageTaskDraftV1Schema.parse>;
 export const TriageTaskDraftLaunchV1Schema = defineProtocolObject({
@@ -114,6 +133,7 @@ export const TriageDeleteTaskActionInputV1Schema = defineProtocolObject({
     taskId: taskIdentifier,
     ownerAccountId: taskIdentifier.optional(),
     scope: taskActionScope.optional(),
+    expected: InternalTaskGraphPreviewV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageDeleteTaskActionInputV1 = ReturnType<typeof TriageDeleteTaskActionInputV1Schema.parse>;
 

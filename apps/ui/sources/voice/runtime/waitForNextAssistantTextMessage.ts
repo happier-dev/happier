@@ -1,6 +1,8 @@
 import { storage } from '@/sync/domains/state/storage';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readStoredSessionMessages, type Message } from "@happier-dev/session-core/messages";
 import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
+import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 
 export type AssistantTextMessageBaseline = Readonly<{
@@ -87,6 +89,7 @@ export async function waitForNextAssistantTextMessageEntry(
   if (signal?.aborted) return null;
   return await new Promise((resolve) => {
     let settled = false;
+    const rejectionLocalId = submittedUserLocalId ? runtimeFailureDiagnosticLocalId(submittedUserLocalId) : null;
     let unsubscribe: null | (() => void) = null;
     const releaseTranscriptConsumer = registerSessionRealtimeTranscriptConsumer(sessionId);
     const abortListener = signal
@@ -123,7 +126,9 @@ export async function waitForNextAssistantTextMessageEntry(
       try {
         const submittedMessages = submittedUserLocalId ? getSessionMessages(sessionId) : null;
         const submittedUserIndex = submittedMessages?.findIndex((message) =>
-          message.kind === 'user-text' && message.localId === submittedUserLocalId) ?? -1;
+          (message.kind === 'user-text' && message.localId === submittedUserLocalId)
+          || (message.kind === 'agent-text' && message.localId === rejectionLocalId
+            && readRuntimeIssueMessageMeta(message.meta)?.inputRejected === true)) ?? -1;
         // Demand may hydrate older replies after the baseline was captured.
         // An admitted input supplies the canonical transcript boundary even
         // before its turn projection or server sequence has arrived.
@@ -136,7 +141,14 @@ export async function waitForNextAssistantTextMessageEntry(
         // Admission returns the submitted row's localId. Only its committed
         // sequence can bind this wait to a turn; latest-turn status can belong
         // to an older or concurrent input from another client.
-        const userSeq = submittedMessages?.[submittedUserIndex]?.seq;
+        const submittedMessage = submittedMessages?.[submittedUserIndex];
+        if (submittedMessage?.kind === 'agent-text') {
+          // A rejection before acceptance has no committed input or turn. Its typed
+          // diagnostic stays on the Session transcript and is never read as a reply.
+          done(null);
+          return;
+        }
+        const userSeq = submittedMessage?.seq;
         if (typeof userSeq !== 'number') return;
         const turn = storage.getState().sessions[sessionId]?.sessionTurns?.turns.find((candidate) =>
           candidate.transcriptAnchors?.startUserMessageSeq === userSeq

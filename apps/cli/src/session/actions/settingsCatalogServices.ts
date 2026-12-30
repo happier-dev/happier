@@ -6,6 +6,8 @@ import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride, t
     type ScmDiffSummaryCatalogUnavailableTargetV1 } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildScmDiffSummaryModelProfiles } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
+import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import type { SessionLaunchCredentialReadiness } from '@/session/services/sessionLaunchCredentialReadiness';
 import { type StoredCredentials } from '@/persistence';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { isPrimaryAgentContributionDefinition, readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
@@ -103,6 +105,19 @@ export function createCliVoiceSettingsBindingContext(): PortableVoiceSettingsBin
     } };
 }
 
+function buildTeamSummaryModels(backendTarget: Parameters<typeof buildScmDiffSummaryModelProfiles>[0]['backendTarget'], models: readonly TeamCredentialProviderModelCatalogEntryV1[]) {
+    const backendTargetKey = buildBackendTargetKeyV2(backendTarget);
+    return models.flatMap(({ descriptor, selection, application }) => {
+        const { kind: _kind, ...ref } = selection;
+        return buildScmDiffSummaryModelProfiles({ backendTarget, models: [descriptor], endpointProtocol: application.protocol })
+            .map(({ effortValues: _effortValues, ...profile }) => {
+                const modelSelector = { backendTargetKey, modelId: ref.modelId, modelSelection: { source: 'team_resource' as const, ...ref } };
+                return { ...profile, modelSelector: { ...modelSelector, connectedServices: null },
+                    catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };
+            });
+    });
+}
+
 /** Native model evidence comes from the same current Agent catalog and probe as Action inventory. */
 export function createCliSettingsCatalogServices(params: Readonly<{
     credentials?: StoredCredentials;
@@ -127,7 +142,27 @@ export function createCliSettingsCatalogServices(params: Readonly<{
     const probeSummaryModels = (input: Parameters<typeof probeAgentModelsBestEffort>[0]) => runWithServerHttpBaseUrl(
         operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
         () => probeAgentModelsBestEffort({ ...input, ...(operationContext ? { savedSecretOperationContext: operationContext } : {}) }));
-    const readSelectedSummaryCatalog = async (settings: AccountSettings, storedValue: string, capturedAcpCatalog?: AcpCatalogSnapshotV1, bypassCache = false) => {
+    const withSummaryLaunchReadiness = async <T>(agentIds: readonly string[], consume: (
+        readiness: SessionLaunchCredentialReadiness,
+        machine: Readonly<{ serverId: string; serverHttpBaseUrl: string; executionMachineId?: string; credentials?: StoredCredentials }>,
+    ) => Promise<T>): Promise<T> => {
+        const credentials = operationContext?.credentials ?? params.credentials;
+        const serverId = params.serverId ?? configuration.activeServerId;
+        const serverHttpBaseUrl = operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+        const executionMachineId = params.machineId ?? (credentials && !params.authorizeConnectedAccountRequest
+            ? await readRegisteredMachineId(serverId, readAccountIdFromToken(credentials.token)) ?? undefined
+            : undefined);
+        const homeDomainAction = params.homeDomainAction ?? (credentials && executionMachineId && !params.authorizeConnectedAccountRequest
+            ? (await import('@/api/accountServerActionDeps')).createAccountServerActionDeps({
+                token: credentials.token, credentials, machineId: executionMachineId,
+                serverId, serverHttpBaseUrl }).homeDomainAction : undefined);
+        const { withSessionLaunchCredentialReadiness } = await import('@/session/services/sessionLaunchCredentialReadiness');
+        return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => withSessionLaunchCredentialReadiness({
+            credentials, signal: params.signal, operationContext, executionMachineId, homeDomainAction,
+            authorizeRequest: params.authorizeConnectedAccountRequest, agentIds,
+        }, readiness => consume(readiness, { serverId, serverHttpBaseUrl, executionMachineId, credentials })));
+    };
+    const readSelectedSummaryCatalog = async (settings: AccountSettings, storedValue: string, capturedAcpCatalog?: AcpCatalogSnapshotV1, bypassCache = false): ReturnType<NonNullable<CliSettingsCatalogServicesV1['readScmDiffSummaryCatalog']>> => {
         const selector = decodeScmDiffSummaryModelOverride(storedValue);
         if (!selector?.backendTargetKey) return null;
         let executionTarget: ReturnType<typeof parseBackendTargetKeyV2>;
@@ -146,6 +181,18 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             ? await refreshActiveAcpCatalog({ credentials: params.credentials, signal: params.signal, operationContext }) : undefined) : undefined;
         if (configured && acpCatalog?.status !== 'ready') return null;
         const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+        const isCurrent = (current: AccountSettings) => !params.signal?.aborted
+            && readCurrentContributionRegistry() === registry
+            && accountIsCurrent(lifetime)
+            && (!acpCatalog || readAccountSnapshot()?.acpCatalog === acpCatalog)
+            && sameStrictJsonValue(current.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true });
+        const selection = selector.modelSelection;
+        if (selection && 'source' in selection && selection.source === 'team_resource') {
+            return withSummaryLaunchReadiness([], async ({ readTeamModels }) => ({
+                profiles: buildTeamSummaryModels(executionTarget, await readTeamModels(agentId, selection.agentTargetKey)),
+                isCurrent,
+            }));
+        }
         const probe = await probeSummaryModels({ agentId, cwd: sessionWorkingDirectory(), accountSettings: settings,
             catalogEntry: registry.catalogEntriesById[agentId], backendTarget: convertBackendTargetRefV2ToV1(target), bypassCache,
             ...(params.credentials ? { credentials: params.credentials } : {}),
@@ -155,11 +202,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
         const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: probe.availableModels, endpointProtocol: null,
             catalogModels: getAgentStaticModels(agentId, { catalogOnly: true }) });
         return { profiles, ...(probe.spawnFailure ? { probeFailures: [{ backendTargetKey: selector.backendTargetKey, spawnFailure: probe.spawnFailure }] } : {}),
-            isCurrent: (current: AccountSettings) => !params.signal?.aborted
-            && readCurrentContributionRegistry() === registry
-            && accountIsCurrent(lifetime)
-            && (!acpCatalog || readAccountSnapshot()?.acpCatalog === acpCatalog)
-            && sameStrictJsonValue(current.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true }) };
+            isCurrent };
     };
     const services: CliSettingsCatalogServicesV1 = {
         isCurrent: async () => {
@@ -291,11 +334,16 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 const selected = decodeScmDiffSummaryModelOverride(storedValue);
                 if (selected?.backendTargetKey && discoveryTargetKeys.includes(selected.backendTargetKey)) requestedTargets.add(selected.backendTargetKey);
                 if (options.discoveryTargetKey && discoveryTargetKeys.includes(options.discoveryTargetKey)) requestedTargets.add(options.discoveryTargetKey);
-                const selectedCatalogs = await Promise.all([...requestedTargets].map(backendTargetKey => readSelectedSummaryCatalog(settings,
-                    encodeScmDiffSummaryModelOverride({ backendTargetKey, modelId: selected?.backendTargetKey === backendTargetKey ? selected.modelId : 'default' }),
-                    acpCatalog, backendTargetKey === options.discoveryTargetKey)));
-                const profiles = [...new Map([...automatic.profiles, ...explicitProfiles, ...selectedCatalogs.flatMap(catalog => catalog?.profiles ?? [])]
-                    .map(profile => [profile.catalogId, profile])).values()];
+                const selection = selected?.modelSelection;
+                const [selectedCatalogs, selectedTeamCatalog] = await Promise.all([
+                    Promise.all([...requestedTargets].map(backendTargetKey => readSelectedSummaryCatalog(settings,
+                        encodeScmDiffSummaryModelOverride({ backendTargetKey, modelId: selected?.backendTargetKey === backendTargetKey ? selected.modelId : 'default' }),
+                        acpCatalog, backendTargetKey === options.discoveryTargetKey))),
+                    selection && 'source' in selection && selection.source === 'team_resource' && requestedTargets.has(selection.agentTargetKey)
+                        ? readSelectedSummaryCatalog(settings, storedValue, acpCatalog) : null,
+                ]);
+                const profiles = [...new Map([...automatic.profiles, ...explicitProfiles, ...selectedCatalogs.flatMap(catalog => catalog?.profiles ?? []),
+                    ...(selectedTeamCatalog?.profiles ?? [])].map(profile => [profile.catalogId, profile])).values()];
                 const failuresByTarget = new Map((automatic.probeFailures ?? []).map(failure => [failure.backendTargetKey, failure]));
                 [...requestedTargets].forEach((target, index) => {
                     const catalog = selectedCatalogs[index];
@@ -309,7 +357,8 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                     ...(automatic.unavailableTargets?.length ? { unavailableTargets: automatic.unavailableTargets } : {}),
                     isCurrent: current => automatic.isCurrent(current) && readCurrentContributionRegistry() === registry
                         && (!acpCatalog || readAccountSnapshot()?.acpCatalog === acpCatalog)
-                        && selectedCatalogs.every(catalog => !catalog || catalog.isCurrent(current)) };
+                        && selectedCatalogs.every(catalog => !catalog || catalog.isCurrent(current))
+                        && (!selectedTeamCatalog || selectedTeamCatalog.isCurrent(current)) };
             }
             if (!storedValue) {
                 const registry = readCurrentContributionRegistry();
@@ -326,28 +375,15 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 const unavailableTargets: ScmDiffSummaryCatalogUnavailableTargetV1[] = [];
                 const probeFailures: Array<{ backendTargetKey: string; spawnFailure: SpawnFailureV1 }> = [];
                 const routingIds = indexAgentRoutingIdsByContributionIdentity(agents);
-                const credentials = operationContext?.credentials ?? params.credentials;
-                const serverId = params.serverId ?? configuration.activeServerId;
-                const serverHttpBaseUrl = operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-                const executionMachineId = params.machineId ?? (credentials && !params.authorizeConnectedAccountRequest
-                    ? await readRegisteredMachineId(serverId, readAccountIdFromToken(credentials.token)) ?? undefined
-                    : undefined);
-                const callMachineAction: CliMachineActionCall | undefined = params.callMachineAction
-                    ?? (credentials && !params.authorizeConnectedAccountRequest ? async request => {
-                        const { createCliMachineActionTransport } = await import('./cliActionDeps/machineTransport');
-                        return createCliMachineActionTransport({ credentials, serverId, serverHttpBaseUrl }).callMachineAction(request);
-                    } : undefined);
-                const probePersonalModels = createMachineInventoryProbe({ serverId, callMachineAction: callMachineAction
-                    ? request => callMachineAction({ ...request, exactMachine: true }) : undefined });
-                const homeDomainAction = params.homeDomainAction ?? (credentials && executionMachineId && !params.authorizeConnectedAccountRequest
-                    ? (await import('@/api/accountServerActionDeps')).createAccountServerActionDeps({
-                        token: credentials.token, credentials, machineId: executionMachineId,
-                        serverId, serverHttpBaseUrl }).homeDomainAction : undefined);
-                const { withSessionLaunchCredentialReadiness } = await import('@/session/services/sessionLaunchCredentialReadiness');
-                return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => withSessionLaunchCredentialReadiness({
-                    credentials, signal: params.signal, operationContext, executionMachineId, homeDomainAction,
-                    authorizeRequest: params.authorizeConnectedAccountRequest, agentIds: agents.map(entry => entry.id),
-                }, async ({ purposeCatalog, readAgent }) => {
+                return withSummaryLaunchReadiness(agents.map(entry => entry.id), async ({ purposeCatalog, readAgent },
+                    { credentials, serverId, serverHttpBaseUrl, executionMachineId }) => {
+                    const callMachineAction: CliMachineActionCall | undefined = params.callMachineAction
+                        ?? (credentials && !params.authorizeConnectedAccountRequest ? async request => {
+                            const { createCliMachineActionTransport } = await import('./cliActionDeps/machineTransport');
+                            return createCliMachineActionTransport({ credentials, serverId, serverHttpBaseUrl }).callMachineAction(request);
+                        } : undefined);
+                    const probePersonalModels = createMachineInventoryProbe({ serverId, callMachineAction: callMachineAction
+                        ? request => callMachineAction({ ...request, exactMachine: true }) : undefined });
                     const profiles = (await Promise.all(agents.map(async entry => {
                         const targets = entry.identity ? listAgentExecutionTargetsV1(entry.identity)
                             .filter(target => !isBackendTargetDisabledByAccountSettings(settings, target)) : [];
@@ -373,16 +409,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                                 return [];
                             }
                             if (route.kind === 'team') {
-                                return route.models.flatMap(({ descriptor, selection, application }) => {
-                                    const { kind: _kind, ...ref } = selection;
-                                    return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor],
-                                        endpointProtocol: application.protocol })
-                                        .map(({ effortValues: _effortValues, ...profile }) => {
-                                            const modelSelector = { backendTargetKey, modelId: ref.modelId,
-                                                modelSelection: { source: 'team_resource' as const, ...ref }, connectedServices: null };
-                                            return { ...profile, modelSelector, catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };
-                                        });
-                                });
+                                return buildTeamSummaryModels(executionTarget, route.models);
                             }
                             const observation = staticModels.length ? null : route.kind === 'personal'
                                 ? await probePersonalModels({ agentId, backendTarget: target, method: 'probeModels', schema: AgentModelsProbeObservationSchema,
@@ -413,7 +440,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                         && accountIsCurrent(lifetime)
                         && (purposeCatalog?.status !== 'ready' || readAccountSnapshot()?.connectedPurposeCatalog === purposeCatalog)
                         && sameStrictJsonValue(current.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true }) };
-                }));
+                });
             }
             return readSelectedSummaryCatalog(settings, storedValue);
         },

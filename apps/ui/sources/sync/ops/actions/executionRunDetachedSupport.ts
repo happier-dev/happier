@@ -46,7 +46,9 @@ export async function detectDetachedExecutionRunSupport(params: Readonly<{
             detachedScope: true, startAndWait: true, exactInputResults: false,
             runScopedAgentBindings: false, secretReferenceOverlay: false,
         }, params.signal);
-        return support.ok ? 'supported' : support.errorCode === 'execution_run_protocol_unsupported' ? 'unsupported' : 'unknown';
+        if (support.ok) return 'supported';
+        return support.errorCode === 'execution_run_protocol_unsupported' || support.errorCode === 'execution_run_not_allowed'
+            ? 'unsupported' : 'unknown';
     } catch {
         return 'unknown';
     }

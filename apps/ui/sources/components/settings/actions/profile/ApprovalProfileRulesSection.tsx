@@ -53,6 +53,8 @@ export const ApprovalProfileRulesHeading = React.memo(function ApprovalProfileRu
 /** What the profile does with every Action it doesn't name, now and later. */
 export const ApprovalProfileDefaultRow = React.memo(function ApprovalProfileDefaultRow(props: Readonly<{
     profile: ApprovalProfileV1;
+    /** The Actions this device knows that the profile doesn't name. */
+    unlistedCount: number;
     disabled: boolean;
     onChange: (unlistedDefault: 'off' | 'inherit') => void;
 }>) {
@@ -67,7 +69,7 @@ export const ApprovalProfileDefaultRow = React.memo(function ApprovalProfileDefa
                 selectedId={selected}
                 items={[
                     { id: 'off', testID: 'settings-actions:approval-profile-default:off', title: t('approvalProfilePage.defaultOff'),
-                        subtitle: t('approvalProfilePage.defaultOffDescription') },
+                        subtitle: t('approvalProfilePage.defaultOffDescription', { count: props.unlistedCount }) },
                     { id: 'inherit', testID: 'settings-actions:approval-profile-default:inherit', title: t('approvalProfilePage.defaultInherit'),
                         subtitle: t('approvalProfilePage.defaultInheritDescription') },
                 ]}
@@ -77,7 +79,7 @@ export const ApprovalProfileDefaultRow = React.memo(function ApprovalProfileDefa
                 }}
                 itemTrigger={{
                     title: t('approvalProfilePage.defaultTitle'),
-                    subtitle: t(selected === 'off' ? 'approvalProfilePage.defaultOffDescription' : 'approvalProfilePage.defaultInheritDescription'),
+                    subtitle: selected === 'off' ? t('approvalProfilePage.defaultOffDescription', { count: props.unlistedCount }) : t('approvalProfilePage.defaultInheritDescription'),
                     showSelectedSubtitle: false,
                     itemProps: { disabled: props.disabled },
                 }}

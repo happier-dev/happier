@@ -107,6 +107,24 @@ describe('HappierSpinner on native (dot styles)', () => {
     });
   });
 
+  it.each([
+    { indicatorStyle: 'aurora', dotCount: 8 },
+    { indicatorStyle: 'hAurora', dotCount: 7 },
+  ])('moves the solid-ink $indicatorStyle mark through native opacity', ({ indicatorStyle, dotCount }) => {
+    const color = '#6e6e6e';
+    const presentation = resolveHappierSpinnerPresentation({ platform: 'native', indicatorStyle, size: 18, color });
+    if (!presentation) throw new Error('Expected a visible spinner');
+    const root = render(<HappierSpinnerHost presentation={presentation} hostProps={{ size: 18 }} />);
+
+    const drawn = dots(root).map((dot) => flatten(dot.props.style));
+    expect(drawn).toHaveLength(dotCount);
+    for (const style of drawn) {
+      expect(style.backgroundColor).toBe(color);
+      const opacity = style.opacity as RecordedInterpolation;
+      expect(new Set(opacity.config.outputRange).size).toBeGreaterThan(1);
+    }
+  });
+
   it('runs a speed and pause on the shared clock for its played cycle: motion ÷ rate, then the pause', () => {
     const spinner = (indicatorSpeed: string, indicatorPause: string) => {
       const presentation = resolveHappierSpinnerPresentation({ platform: 'native', indicatorSpeed, indicatorPause, size: 16 });

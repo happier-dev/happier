@@ -6,12 +6,15 @@ import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/co
 import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t, type TranslationKey } from '@/text';
 
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import type { SessionListViewContext, SessionListViewFilters } from './search/sessionListViewFilters';
 import {
+    hasSessionListHomeSelectionGap,
     resolveSessionListViewEmptyState,
     sessionListSubjectCopyKey,
     type SessionListViewEmptyStateAction,
@@ -73,7 +76,8 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
     const failed = props.presentation.kind === 'partial' || props.presentation.kind === 'error';
-    const canShowHomeRecovery = !props.source && props.presentation.kind !== 'initial_loading'
+    const homeSelectionGap = hasSessionListHomeSelectionGap(props.presentation);
+    const canShowHomeRecovery = !props.source && !homeSelectionGap && props.presentation.kind !== 'initial_loading'
         && (failed || props.visibleSessionCount === 0);
     const homeUnreachable = useFailureExplainedByUnreachableHome(
         canShowHomeRecovery ? props.selectedHomeServerIds ?? NO_HOMES : NO_HOMES,
@@ -98,6 +102,13 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const action = resolveAction(model.action, props);
     const label = action ? t(action.titleKey) : null;
     const title = props.source?.title ?? ('titleParams' in model ? t(model.titleKey, model.titleParams) : t(model.titleKey));
+    const affectedHomes = !props.source && props.presentation.kind === 'partial'
+        ? props.presentation.unavailableHomes
+            .filter(home => homeSelectionGap ? home.reason === 'not_selected'
+                : model.action === 'retry' && (home.reason === 'offline' || home.reason === 'error'))
+            .map(({ serverId }) => resolveHomeDisplayLabel(getServerProfileById(serverId), serverId))
+        : [];
+    const lineTitle = [...(props.source ? [props.source.label] : affectedHomes), title].join(' · ');
     const description = model.descriptionKey ? t(model.descriptionKey) : undefined;
     const showDescription = props.presentation.kind === 'partial';
 
@@ -111,7 +122,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
             <EmptyState
                 layout="line"
                 titleTestID="session-list-query-empty-title"
-                title={props.source ? `${props.source.label} · ${title}` : title}
+                title={lineTitle}
                 subtitle={showDescription ? description : undefined}
                 primaryAction={action && label ? {
                     label,

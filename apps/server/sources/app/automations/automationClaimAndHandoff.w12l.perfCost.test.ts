@@ -74,6 +74,7 @@ describe('W12-L Automations claim & reply-handoff cost contracts', () => {
             causeKind: 'manual',
             causeTriggerKind: null,
             causeOccurredAt: now,
+            causeScheduleTimezone: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
             causeOccurrenceKey: null,
@@ -231,7 +232,6 @@ describe('W12-L Automations claim & reply-handoff cost contracts', () => {
             accountId,
             machineId,
             leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         });
 
         expect(claimed.run?.id).toBe('run-free-1');

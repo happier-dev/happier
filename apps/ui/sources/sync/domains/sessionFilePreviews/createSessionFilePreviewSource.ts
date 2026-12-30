@@ -4,6 +4,7 @@ import type { ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
@@ -28,6 +29,18 @@ export type SessionFilePreviewSource = (
         byteLength: number;
         mimeType: string;
     }>) & Readonly<{ bytes?: Uint8Array }>;
+
+/** Reads the file this preview already holds on this device; nothing is downloaded. */
+export async function readPreviewSourceBytes(source: SessionFilePreviewSource, signal: AbortSignal): Promise<Uint8Array> {
+    if (source.bytes) return source.bytes;
+    if (source.kind === 'cache-file') {
+        const { File } = await import('expo-file-system');
+        return new File(source.uri).bytes();
+    }
+    const response = await fetch(source.uri, { signal });
+    if (!response.ok) throw new Error('preview_source_read_failed');
+    return new Uint8Array(await response.arrayBuffer());
+}
 
 export type CreateSessionFilePreviewSourceResult =
     | Readonly<{ ok: true; source: SessionFilePreviewSource }>
@@ -123,10 +136,7 @@ export async function createPreviewSource(input: Readonly<{
     let nativeSink: NativeCacheFileSink | null = null;
     const shouldCollectChunks = Platform.OS === 'web' || input.retainBytes === true;
 
-    const cleanupNativeSink = async () => {
-        if (!nativeSink) return;
-        const sink = nativeSink;
-        nativeSink = null;
+    const cleanupNativeSink = async (sink: NativeCacheFileSink) => {
         // The native sink reports cleanup failures separately from the preview result.
         await sink.cleanup().catch(() => {});
     };
@@ -159,7 +169,9 @@ export async function createPreviewSource(input: Readonly<{
         cleanup: async () => {
             byteLength = 0;
             chunks.length = 0;
-            await cleanupNativeSink();
+            const sink = nativeSink;
+            nativeSink = null;
+            if (sink) await cleanupNativeSink(sink);
         },
     };
 
@@ -243,9 +255,7 @@ export async function createPreviewSource(input: Readonly<{
                 byteLength,
                 mimeType,
                 ...(retainedBytes ? { bytes: retainedBytes } : {}),
-                delete: async () => {
-                    await completedSink.cleanup();
-                },
+                delete: () => cleanupNativeSink(completedSink),
             },
         };
     } catch (error) {
@@ -259,6 +269,7 @@ export async function createPreviewSource(input: Readonly<{
 export async function createSessionFilePreviewSource(input: Readonly<{
     scope: WorkspaceScopeBase;
     filePath: string;
+    accountScope?: ServerAccountScope;
     mimeType: string;
     maxBytes: number | null;
     expectedSizeBytes?: number | null;
@@ -284,6 +295,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
                 machineId: target.machineId,
                 serverId: target.serverId,
                 rootPath: target.rootPath,
+                ...(input.accountScope ? { accountScope: input.accountScope, confinedToWorkingDirectory: true } : {}),
                 request: { path: input.filePath, asZip: false },
                 destination,
                 onInit: async (init) => {
@@ -304,6 +316,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
 /** Attachment preview uses issued custody, never the Message's advisory filesystem path. */
 export async function createSessionAttachmentPreviewSource(input: Readonly<{
     handle: SessionAttachmentHandleV1;
+    lifetime?: ServerAccountScopeLifetime;
     fileName: string;
     mimeType: string;
     maxBytes: number | null;
@@ -320,7 +333,9 @@ export async function createSessionAttachmentPreviewSource(input: Readonly<{
         onProgress: input.onProgress ?? null,
         load: async ({ destination, signal, maxBytes, onProgress }) => {
             const { downloadDaemonSessionAttachmentToDestination } = await import('@/sync/domains/transfers/runtime/transferRuntime');
-            const context = (await import('@/sync/sync')).sync.getSessionAttachmentTransferContext(input.handle.sessionId, { purpose: 'attachmentPreview' });
+            if (input.lifetime && !input.lifetime.isCurrent()) return { ok: false, error: 'Session attachment scope is unavailable' };
+            const target = input.lifetime && { ...input.lifetime.scope, sessionId: input.handle.sessionId };
+            const context = (await import('@/sync/sync')).sync.getSessionAttachmentTransferContext(input.handle.sessionId, { purpose: 'attachmentPreview', target });
             if (!context) return { ok: false, error: 'Session attachment scope is unavailable' };
             const download = await downloadDaemonSessionAttachmentToDestination({
                 transferContext: context,
@@ -349,40 +364,18 @@ export async function createComposerStagedMediaPreviewSource(input: Readonly<{
     maxBytes: number | null;
     signal?: AbortSignal | null;
 }>): Promise<CreateSessionFilePreviewSourceResult> {
-    const requestedMaxBytes = input.maxBytes === null ? null : Number.isFinite(input.maxBytes)
-        ? Math.max(0, Math.floor(input.maxBytes))
-        : 0;
-    // `inspectComposerContent` is the canonical protocol-owned upper bound;
-    // the shared preview sink also enforces the caller's image limit and the web buffering budget.
-    const maxBytes = requestedMaxBytes;
     return await createPreviewSource({
         filePath: input.handle.name,
         mimeType: input.handle.mimeType,
-        maxBytes,
+        maxBytes: input.maxBytes,
         expectedSizeBytes: input.handle.sizeBytes,
         signal: input.signal ?? null,
-        load: async ({ destination, signal, maxBytes }) => {
-            const { inspectComposerContent } = await import('@/sync/domains/transfers/runtime/transferRuntime');
-            const inspection = await inspectComposerContent(
-                input.handle,
-                {
-                    offset: 0,
-                    maxBytes: Math.min(maxBytes ?? input.handle.sizeBytes, input.handle.sizeBytes),
-                },
-                { signal },
-            );
-            if (!inspection.success) return previewFailure(inspection.error,
-                'errorCode' in inspection && typeof inspection.errorCode === 'string' ? inspection.errorCode : undefined);
-            if (inspection.result.offset !== 0 || !inspection.result.eof) {
-                return { ok: false, error: 'Composer media inspection returned an incomplete preview' };
-            }
-
-            const { decodeBase64 } = await import('@/encryption/base64');
-            const bytes = decodeBase64(inspection.result.bytesBase64, 'base64');
-            if (bytes.byteLength !== input.handle.sizeBytes) {
-                return { ok: false, error: 'Composer media inspection returned an invalid preview size' };
-            }
-            await destination.writeBytes(bytes);
+        load: async ({ destination, signal }) => {
+            const { readComposerContentRanges } = await import('@/sync/domains/transfers/runtime/transferRuntime');
+            const read = await readComposerContentRanges(input.handle, { offset: 0, length: input.handle.sizeBytes }, {
+                signal, writeBytes: bytes => destination.writeBytes(bytes),
+            });
+            if (!read.success) return previewFailure(read.error, read.errorCode);
             await destination.close();
             return { ok: true };
         },

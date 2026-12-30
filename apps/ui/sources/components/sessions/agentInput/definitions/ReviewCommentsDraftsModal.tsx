@@ -72,7 +72,11 @@ export function ReviewCommentsDraftsModal(props: CustomModalInjectedProps & Read
             signal: controller.signal,
         }).then((resolvedDrafts) => {
             if (!controller.signal.aborted) {
-                setDrafts(resolvedDrafts);
+                const resolutionsById = new Map(resolvedDrafts.map((draft) => [draft.id, draft.anchorResolution]));
+                setDrafts((current) => current.map((draft) => {
+                    const anchorResolution = resolutionsById.get(draft.id);
+                    return anchorResolution ? { ...draft, anchorResolution } : draft;
+                }));
             }
         }, () => { /* Cancelled resolution keeps the draft's last known anchor. */ });
         return () => {

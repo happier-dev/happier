@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
@@ -69,6 +69,7 @@ describe('Project phone head (owner P1 11-15)', () => {
         (item: { title: string }) =>
           item.title === t('settingsAppearance.glassControls.look'),
       );
+      assert(look);
       await React.act(async () => {
         await menu!.props.onSelect(look.id);
       });

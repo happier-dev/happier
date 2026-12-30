@@ -6,6 +6,7 @@ import {
     ExternalSessionTranscriptReadAfterResponseSchema,
 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ExternalSessionTranscriptInvalidationV1Schema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { createExternalSessionViewerLease } from '@happier-dev/sync-client';
 
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
@@ -25,12 +26,19 @@ export function createLinkedNativeTranscriptFollowStore(
     const { machineId, remoteSessionId } = reader.address;
     const home = createServerBackedSessionTranscriptStore({
         ...params, token: params.credentials.token,
-        acceptsOutsideTranscriptInvalidation(value) {
+        readOutsideTranscriptChange(value) {
+            if (readRecord(value).type === 'machine-activity') {
+                const event = EphemeralUpdateSchema.safeParse(value);
+                if (event.success && event.data.type === 'machine-activity' && event.data.id === machineId
+                    && event.data.active && event.data.reconnected === true) return { kind: 'reset' };
+                return undefined;
+            }
             const event = ExternalSessionTranscriptInvalidationV1Schema.safeParse(value);
-            if (!event.success) return false;
+            if (!event.success) return undefined;
             const { binding } = event.data;
-            return binding.sessionId === sessionId && binding.machineId === machineId
-                && binding.link.remoteSessionId === remoteSessionId;
+            if (binding.sessionId === sessionId && binding.machineId === machineId
+                && binding.link.remoteSessionId === remoteSessionId) return { kind: 'append' };
+            return undefined;
         },
     });
     let cursor: string | null = null;
@@ -54,8 +62,8 @@ export function createLinkedNativeTranscriptFollowStore(
             if (!result.ok) throw createActionExecuteFailureError(result);
         },
         onRenewalResult(result) {
-            // The Home socket handles transient disconnects. Its next reset
-            // reattaches the viewer before the source is read again.
+            // A Home reconnect or source Machine reactivation resets the
+            // viewer so the next read reattaches before reconciling its cursor.
             if (result instanceof Error) {
                 if (!isRetryableHomeOperationError(result)) reportObservationFailure?.(result);
             } else if (!result.ok && result.retryable === false) {
@@ -86,13 +94,14 @@ export function createLinkedNativeTranscriptFollowStore(
             const signal = input.signal instanceof AbortSignal
                 ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal;
             const requestedCursor = readOptionalString(input, 'cursor');
+            const byteLimit = typeof input.maxBytes === 'number' ? { maxBytes: input.maxBytes } : {};
             const limits = {
-                ...(typeof input.maxBytes === 'number' ? { maxBytes: input.maxBytes } : {}),
+                ...byteLimit,
                 ...(typeof input.maxItems === 'number' ? { maxItems: input.maxItems } : {}),
             };
             if (!cursor && requestedCursor && requestedCursor !== 'tail') cursor = requestedCursor;
             if (!cursor) {
-                const page = await reader.page({ ...limits, maxItems: 1 }, signal);
+                const page = await reader.page(byteLimit, signal);
                 if (!page.ok) throw createActionExecuteFailureError(page);
                 cursor = page.tailCursor ?? null;
                 if (!cursor) throw createActionExecuteFailureError({

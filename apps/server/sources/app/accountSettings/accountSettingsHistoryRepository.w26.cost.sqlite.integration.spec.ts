@@ -23,7 +23,8 @@ import {
     accountSettingsSnapshotToContent,
     encodeAccountSettingsSnapshotDbValue,
 } from "./accountSettingsHistoryContent";
-import { mutateAccountSettingsHistorySnapshotsBatchInTx } from "./accountSettingsHistoryRepository";
+import { mutateAccountSettingsHistorySnapshotInTx, mutateAccountSettingsHistorySnapshotsBatchInTx } from "./accountSettingsHistoryRepository";
+import { writeAccountSettingsInTx } from "./writeAccountSettingsInTx";
 
 type TelemetrySummary = NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"]>;
 
@@ -388,6 +389,50 @@ describe("W26-4 account settings history rewrite batching (SQLite integration)",
         expect(rows[3]!.settingsDbValue).toBe("non-base64-v4");
         expect(rows[3]!.settingsDbValueBytes).toBeNull();
         expect(accountSettingsSnapshotToContent(rows[3]!)).toEqual({ t: "encrypted", c: "non-base64-v4" });
+    });
+
+    it.each(["single", "batch"] as const)("refuses %s purge of live Settings and keeps purged older versions absent after saving", async (kind) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const save = (expectedVersion: number, preferredLanguage: string) => inTx(tx => writeAccountSettingsInTx({
+            tx,
+            accountId: account.id,
+            expectedVersion,
+            next: { kind: "v2", content: { t: "plain", v: { preferredLanguage } } },
+        }));
+        await expect(save(0, "en")).resolves.toMatchObject({ status: "success", version: 1 });
+        await expect(save(1, "de")).resolves.toMatchObject({ status: "success", version: 2 });
+
+        const mutation: AccountSettingsV2HistoryMutationRequest = {
+            expectedSettingsVersion: 2,
+            expectedProfileTransferRevision: "absent",
+            expectedEncryptionCurrentness: {
+                mode: "plain",
+                signingKeyFingerprint: null,
+                contentKeyFingerprint: null,
+            },
+            operation: { kind: "purge" },
+        };
+        const single = (version: number) => inTx(tx => mutateAccountSettingsHistorySnapshotInTx({
+            tx, accountId: account.id, version, mutation,
+        }));
+        if (kind === "single") {
+            expect.soft(await single(2)).toEqual({ status: "conflict" });
+            expect(await single(1)).toEqual({ status: "applied" });
+        } else {
+            expect.soft(await inTx(tx => mutateAccountSettingsHistorySnapshotsBatchInTx({
+                tx, accountId: account.id, mutations: [2, 1].map(version => ({ version, mutation })),
+            }))).toEqual([
+                { version: 2, status: "conflict" },
+                { version: 1, status: "applied" },
+            ]);
+        }
+
+        await expect(save(2, "fr")).resolves.toMatchObject({ status: "success", version: 3 });
+        expect(await db.accountSettingsSnapshot.findMany({
+            where: { accountId: account.id },
+            select: { version: true },
+            orderBy: { version: "asc" },
+        })).toEqual([{ version: 0 }, { version: 2 }, { version: 3 }]);
     });
 
     it("handles mixed rewrite + purge batches and preserves duplicate-version sequential ordering", async () => {

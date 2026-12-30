@@ -730,11 +730,16 @@ function createFixtureReadLogs(lines: readonly string[]): DeploymentReadLogs {
 const cancelSpecimenDeploy: NonNullable<React.ComponentProps<typeof DeploymentFirstDeployCardView>['cancel']> =
   async () => ({ ok: false, error: 'deployment_cancel_too_late' });
 
+/** A fixture address has no DNS to read: Check again is answered with a refusal, never left waiting. */
+const verifySpecimenDomain: NonNullable<React.ComponentProps<typeof DeploymentFirstDeployCardView>['verifyDomain']> =
+  async () => ({ ok: false, error: 'deployment_unavailable' });
+
 const FOOTER_WORDS = {
   close: () => t('common.close'),
   done: () => t('common.done'),
   openEnvironment: () => t('projects.deployments.openEnvironment'),
   cancelDeploy: () => t('projects.deployments.receipt.cancelAnyway'),
+  retry: () => t('projects.deployments.deployAgain'),
 } as const;
 
 function FirstDeploySceneModal(
@@ -871,6 +876,7 @@ function FirstDeploySceneModal(
           onPhase={setPhase}
           onFramedHead={setRunHead}
           cancel={cancelSpecimenDeploy}
+          verifyDomain={verifySpecimenDomain}
           onAddAddress={onClose}
         />
       </ItemGroup>
@@ -1518,6 +1524,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
       checkPlatformTarget: async () => { throw new Error('specimen_noop'); },
       inspectPlatformTarget: async () => ({ ok: false as const, code: 'specimen_noop' }),
       link: async () => { throw new Error('specimen_noop'); },
+      setBindings: async () => { throw new Error('specimen_noop'); },
     }),
     [],
   );

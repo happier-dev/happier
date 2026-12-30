@@ -38,6 +38,8 @@ export type ScmFileViewedRequest = Readonly<{
     comparison: Pick<ScmComparison, 'source' | 'freshness' | 'endpoints'> | null;
     serverId: string | null;
     host: Readonly<{ sessionId: string; machineId?: never }> | Readonly<{ machineId: string; sessionId?: never }> | null;
+    /** Loaded file demand for a source whose read Action accepts a page limit and continuation. */
+    fileLimit?: number;
     active?: boolean;
     refreshToken?: unknown;
     enabled?: boolean;

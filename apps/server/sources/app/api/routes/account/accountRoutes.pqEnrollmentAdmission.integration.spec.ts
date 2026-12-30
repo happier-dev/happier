@@ -52,7 +52,7 @@ it("rejects Restricted-Machine-bound enrollment without the incumbent signing ke
         const headers = { authorization: `Bearer ${token}` };
         const prepared = await app.inject({ method: "PATCH", url: "/v1/account/encryption", headers,
             payload: { operation: "prepare_pq_enrollment" } });
-        expect(prepared.statusCode, prepared.body).toBe(200);
+        expect(prepared.statusCode).toBe(200);
         const ready = AccountPqEnrollmentMutationResponseV1Schema.parse(prepared.json());
         if (ready.status !== "ready") throw new Error("Expected PQ enrollment preparation");
         const { status, ...facts } = ready;
@@ -68,7 +68,7 @@ it("rejects Restricted-Machine-bound enrollment without the incumbent signing ke
                     createAccountPqPossessionSigningInput(binding), deriveAccountSigningSeedV2(unrelatedSecret), randomBytes,
                 ), "base64url"),
             } });
-        expect(response.statusCode, response.body).toBe(409);
+        expect(response.statusCode).toBe(409);
         expect(response.json()).toEqual({ error: "account_pq_enrollment_conflict" });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: {
             pqSigningPublicKey: true,
@@ -118,32 +118,40 @@ it.each([
         // The app credential is the positive control for exactly the same real routes and storage.
         for (const [index, request] of requests.entries()) {
             const response = await app.inject({ ...request, headers });
-            expect.soft(response.statusCode, `${credential.name} ${request.url} ${index}: ${response.body}`).toBe(200);
+            expect.soft(response.statusCode, `${credential.name} ${request.url} ${index}`).toBe(200);
             if (response.statusCode === 200) {
                 const schema = index === 2 ? AccountScopedResealCompletionResponseSchema : AccountPqEnrollmentMutationResponseV1Schema;
                 schema.parse(response.json());
             }
         }
-        if (credential.kind === "terminal" || credential.machine) {
-            const mode = await app.inject({ method: "PATCH", url: "/v1/account/encryption", headers, payload: { mode: "plain" } });
-            expect(mode.statusCode, mode.body).toBe(403);
-            expect(mode.json()).toEqual({ error: "present_user_required" });
-        }
         const other = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const otherToken = await auth.createToken(other.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const directoryToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account_directory", authority: "present_user" });
+        const otherComputerToken = await auth.createToken(account.id, { otherComputer: { v: 1, machineId: "another-persons-computer" } },
+            { signIn: "new", kind: "terminal", authority: "account_automation" });
         for (const request of requests) {
             const absent = await app.inject(request);
             expect(absent.statusCode).toBe(401);
-            const nonPerson = await app.inject({ ...request, headers: { authorization: `Bearer ${directoryToken}` } });
-            expect(nonPerson.statusCode, nonPerson.body).toBe(403);
-            expect(nonPerson.json()).toEqual({ error: "present_user_required" });
+            const otherComputer = await app.inject({ ...request, headers: { authorization: `Bearer ${otherComputerToken}` } });
+            expect(otherComputer.statusCode, request.url).toBe(403);
+            expect(otherComputer.json()).toEqual({ error: "present_user_required" });
+
+            const directory = await app.inject({ ...request, headers: { authorization: `Bearer ${directoryToken}` } });
+            if (request.method === "PATCH") {
+                expect(directory.statusCode).toBe(200);
+                const result = AccountPqEnrollmentMutationResponseV1Schema.parse(directory.json());
+                expect(result.status).toBe("enrolled");
+                if (result.status === "enrolled") expect(result.enrollment.binding.accountId).toBe(account.id);
+            } else {
+                expect(directory.statusCode).toBe(403);
+                expect(directory.json()).toEqual({ error: "present_user_required" });
+            }
             const foreign = await app.inject({ ...request, headers: { authorization: `Bearer ${otherToken}` } });
             if ("operation" in request.payload && request.payload.operation === "prepare_pq_enrollment") {
-                expect(foreign.statusCode, foreign.body).toBe(200);
+                expect(foreign.statusCode).toBe(200);
                 expect(foreign.json()).toMatchObject({ status: "ready", accountId: other.id });
             } else {
-                expect(foreign.statusCode, foreign.body).toBe(409);
+                expect(foreign.statusCode).toBe(409);
             }
         }
         expect(await db.account.findUniqueOrThrow({ where: { id: other.id }, select: {

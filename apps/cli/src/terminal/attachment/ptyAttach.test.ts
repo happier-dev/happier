@@ -99,6 +99,24 @@ describe('runPtyAttach', () => {
     expect(io.stderr.lines.join('')).toContain('try again');
   });
 
+  it('reports an Agent terminal that ends before displaying anything', async () => {
+    const io = terminal();
+    const code = await runPtyAttach({ sessionId: 's-1' }, {
+      stdin: io.stdin as never, stdout: io.stdout as never, stderr: io.stderr,
+      call: async (op) => {
+        if (op === 'open') return { ok: true, terminalId: 't-1', byteOffset: 0 };
+        if (op === 'read') return {
+          ok: true, terminalId: 't-1', nextByteOffset: 0, availableByteOffset: 0,
+          droppedBeforeByteOffset: 0, done: true, frames: [],
+        };
+        return { ok: true };
+      },
+    });
+
+    expect(code).toBe(1);
+    expect(io.stderr.lines.join('')).toContain('ended before displaying any output');
+  });
+
   it('displays the Agent output without letting a split ConPTY resize command resize the viewer', async () => {
     const io = terminal();
     const chunks = ['\u001b[31mhello\u001b', '[8;29;', '100t\u001b[0m\r\n', '\u001b[2Jdone'];

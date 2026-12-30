@@ -74,6 +74,7 @@ vi.mock('@/configuration', () => ({
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
     currentCliVersion: '0.0.0-test',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));
@@ -266,7 +267,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
         updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
       } : {} };
     });
-    const pending = resolveSessionCreateEncryptionMode({ token: 'token-test', serverBaseUrl: 'https://api.example.com' });
+    const pending = resolveSessionCreateEncryptionMode({ credentials: { token: 'token-test', encryption: null }, serverBaseUrl: 'https://api.example.com' });
     try {
       await vi.waitFor(() => expect(accountRequests).toBe(1));
       expect(featureRequests).toBe(1);
@@ -278,6 +279,91 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       : { status: 'currentness_unavailable' });
     expect(accountRequests).toBe(1);
     expect(featureRequests).toBe(1);
+  });
+
+  describe.each(['api', 'tagged HTTP'] as const)('%s Session mode admission', road => {
+    const activeCredentials = {
+      token: 'birth-mode-token',
+      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
+    };
+    const metadata = { path: '/repo', host: 'test-host' };
+    const create = async (credentials: import('@/persistence').StoredCredentials) => road === 'api'
+      ? (await ApiClient.create(credentials)).getOrCreateSession({ tag: 'session-mode', metadata, state: null })
+      : getOrCreateSessionByTag({ credentials, tag: 'session-mode', metadata, agentState: null });
+
+    function serveMode(storagePolicy: 'optional' | 'plaintext_only', mode: 'plain' | 'e2ee') {
+      vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({
+        encryption: { storagePolicy, allowAccountOptOut: storagePolicy === 'optional', defaultAccountMode: mode },
+      })));
+      if (mode === 'e2ee') mockGet.mockResolvedValue({
+        status: 200,
+        data: { mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: 'fingerprint',
+          updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } },
+      });
+    }
+
+    function serveSession(reply: { mode: 'plain' | 'e2ee'; created: boolean }) {
+      mockPost.mockImplementation(async (_url: string, body: {
+        encryptionMode: 'plain' | 'e2ee'; sharedMetadata: { ciphertext: string }; ownerMetadata: unknown;
+        preparedFinalSessionId?: string; dataEncryptionKey: string | null;
+      }) => ({
+        status: 200,
+        data: { created: reply.created, organizationPlacement: { folderId: null, tagIds: [] }, session: {
+          id: reply.created ? body.preparedFinalSessionId ?? 'session-mode' : 'retained-mode',
+          seq: 1, encryptionMode: reply.mode, metadataLayoutVersion: 1, metadataVersion: 1,
+          metadata: reply.mode === body.encryptionMode ? body.sharedMetadata.ciphertext : '{"v":1}',
+          ownerMetadata: body.ownerMetadata, share: null, agentState: null, agentStateVersion: 0,
+          dataEncryptionKey: reply.mode === 'plain' ? null : body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
+          active: false, activeAt: 1,
+        } },
+      }));
+    }
+
+    it.each([
+      { storagePolicy: 'plaintext_only', mode: 'e2ee' },
+      { storagePolicy: 'optional', mode: 'plain' },
+    ] as const)('refuses plain creation with active keys ($storagePolicy/$mode)', async ({ storagePolicy, mode }) => {
+      serveMode(storagePolicy, mode);
+      serveSession({ mode: 'plain', created: true });
+      await expect(create(activeCredentials)).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('refuses a plain creation receipt for an encrypted request', async () => {
+      serveMode('optional', 'e2ee');
+      serveSession({ mode: 'e2ee', created: true });
+      await expect(create(activeCredentials)).resolves.toBeTruthy();
+
+      serveSession({ mode: 'plain', created: true });
+      await expect(create(activeCredentials)).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      expect(mockPost).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ encryptionMode: 'e2ee' }), expect.anything());
+    });
+
+    it('refuses a plain rejoin receipt for a new encrypted start', async () => {
+      serveMode('optional', 'e2ee');
+      serveSession({ mode: 'plain', created: false });
+      await expect(create(activeCredentials)).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      expect(mockPost).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ encryptionMode: 'e2ee' }), expect.anything());
+    });
+
+    if (road === 'tagged HTTP') {
+      it('rejoins a retained historical plain Session of an encrypted Account', async () => {
+        serveMode('optional', 'e2ee');
+        serveSession({ mode: 'plain', created: false });
+        const result = await getOrCreateSessionByTag({
+          credentials: activeCredentials, tag: 'session-mode', metadata, agentState: null,
+          retainedSessionId: 'retained-mode', retainedSessionE2ee: false,
+        });
+        expect(result.session).toMatchObject({ id: 'retained-mode', encryptionMode: 'plain' });
+      });
+    }
+
+    it('starts on a Personal Home with a keyed sign-in whose keys are historical', async () => {
+      serveMode('plaintext_only', 'plain');
+      serveSession({ mode: 'plain', created: true });
+      await expect(create({ ...activeCredentials, accountE2eeCustody: 'historical' })).resolves.toBeTruthy();
+      expect(mockPost).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ encryptionMode: 'plain' }), expect.anything());
+    });
   });
 
   it('sends plaintext metadata when server policy is plaintext_only', async () => {
@@ -374,9 +460,10 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     });
   });
 
-  it('uses account mode to decide plaintext session creation when policy is optional', async () => {
+  it('uses account mode to decide plaintext session creation when policy is optional and keys are historical', async () => {
     const credential = {
       token: 'token-test',
+      accountE2eeCustody: 'historical' as const,
       encryption: {
         type: 'legacy' as const,
         secret: new Uint8Array(32).fill(7),
@@ -598,6 +685,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
   it('loads a layout-v1 response through the recipient-safe metadata contract', async () => {
     const credential = {
       token: 'token-test',
+      accountE2eeCustody: 'historical' as const,
       encryption: {
         type: 'legacy' as const,
         secret: new Uint8Array(32).fill(7),
@@ -889,6 +977,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     type BirthBody = {
+      preparedFinalSessionId: string;
       dataEncryptionKey: string;
       ownerRecipientContentPublicKeyFingerprint?: string;
       sharedMetadata: { ciphertext: string };
@@ -904,17 +993,18 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
         expect(proof && verifyMachineInstallationProof({ proof: proof.proof, publicKey: keys.publicKey,
           payload: buildManagedSessionBirthProofPayloadV1({ accountId, machineId, installationId, body }) })).toBe(true);
         return { data: { created: true, session: {
-          id: 'managed-session', seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+          id: body.preparedFinalSessionId, seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
           metadataLayoutVersion: 1, metadataVersion: 1, encryptionMode: 'e2ee', agentState: null, agentStateVersion: 0,
           dataEncryptionKey: body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
         } } };
       });
       const created = await api.getOrCreateSession({ tag, metadata, state: null, localBirthMachineId: machineId });
-      expect(created).toMatchObject({ id: 'managed-session', encryptionMode: 'e2ee' });
-      if (created?.encryptionMode !== 'e2ee') throw new Error('Expected the committed encrypted Session');
       const body: BirthBody = mockPost.mock.calls[0]![1];
+      expect(body.preparedFinalSessionId).toBeTruthy();
+      expect(created).toMatchObject({ id: body.preparedFinalSessionId, encryptionMode: 'e2ee' });
+      if (created?.encryptionMode !== 'e2ee') throw new Error('Expected the committed encrypted Session');
       const session = {
-        id: 'managed-session', seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+        id: body.preparedFinalSessionId, seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
         metadataLayoutVersion: 1, metadataVersion: 1, encryptionMode: 'e2ee' as const, agentState: null,
         agentStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
       };

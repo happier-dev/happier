@@ -6,6 +6,9 @@ import { readAccountNoticeArtifactHeader } from '@/sync/domains/artifacts/usageN
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createAccountNoticeInvestigation, failureInvestigationSubjectKey } from './accountNoticeInvestigation';
 import { TriageFailureSubjectV1Schema } from '@happier-dev/triage-protocol/v1';
+import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 
 describe('private notice investigation through the Action front door', () => {
     it('offers the authored restart on a retained service notice in its Home', () => {
@@ -57,6 +60,46 @@ describe('private notice investigation through the Action front door', () => {
             { action: { pluginId: binding.pluginId, localId: binding.action }, input: { kind: 'edit', actionId: 'diagnose' } },
             { action: { pluginId: binding.pluginId, localId: binding.action }, input: { kind: 'readLinkedSession', context: { kind: 'failure', subject } } },
         ]);
+    });
+    it('reads a retained receipt relationship after the Home declares its investigation action', async () => {
+        const scope = { serverId: 'srv-health-home', accountId: 'account-a' };
+        const subject = { kind: 'deploymentReceipt', serverId: scope.serverId, environmentId: 'env', deploymentId: 'receipt' } as const;
+        const pluginId = 'acme.investigation';
+        const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'investigations',
+            rendererId: 'editor', container: 'appPage', target: { kind: 'app' } })!;
+        const placement: PluginUiSurfacePlacementProjection = {
+            id: 'investigations', pluginId, contributionKind: 'surfacePlacement', descriptorId: 'investigations',
+            binding, target: binding.target, renderer: { kind: 'reactNative', contributionId: 'editor' },
+            display: { developerFallback: 'Investigations' }, availability: { state: 'available', reason: 'available', diagnostics: [] },
+            headerActions: [], failureActions: { action: 'failure/handle' },
+        };
+        const pending = publishCommittedAppShellPluginUiProjection(() => null, undefined, undefined, undefined,
+            undefined, undefined, undefined, undefined, () => true);
+        const session = { serverId: scope.serverId, sessionId: 'linked-investigation' };
+        const calls: unknown[] = [];
+        const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
+            invokeContributedAction: async request => {
+                calls.push({ action: request.action, input: request.input });
+                return { ok: true, result: { kind: 'linkedSession', session } };
+            },
+        })));
+        const controller = new AbortController();
+        const owner = createAccountNoticeInvestigation({ scope, isCurrent: () => true, execute });
+        const read = owner.readLinkedSession(subject, { signal: controller.signal });
+        try {
+            expect(calls).toEqual([]);
+            const ready = publishCommittedAppShellPluginUiProjection(() => ({
+                ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { investigations: placement },
+            }));
+            try {
+                await expect(read).resolves.toEqual(session);
+                expect(calls).toEqual([{ action: { pluginId, localId: 'failure/handle' },
+                    input: { kind: 'readLinkedSession', context: { kind: 'failure', subject } } }]);
+            } finally { ready(); }
+        } finally {
+            controller.abort();
+            pending();
+        }
     });
     it('admits persisted provider evidence and refuses unowned, foreign Home and retired presses before transport', async () => {
         const scope = { serverId: 'srv-health-home', accountId: 'account-a' };

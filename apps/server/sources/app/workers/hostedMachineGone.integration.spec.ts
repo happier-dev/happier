@@ -39,6 +39,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 
@@ -516,6 +517,7 @@ it('makes no new computer for a Run after its account was removed, though the pr
 it('keeps a computer it cannot delete without a key, and deletes it once the account is connected again', async () => {
     const used = await createUsedComputer(true);
     try {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
         await loseKey('disconnected', used);
         await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete',
             requestId: randomUUID(), input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now',
@@ -527,9 +529,12 @@ it('keeps a computer it cannot delete without a key, and deletes it once the acc
         expect(used.e2b.sandboxes.size).toBe(1);
         await connectKey(used.account.id, 'provider-key', null);
         await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', cleanup: { reason: 'credential_unavailable' } });
+        vi.setSystemTime(Date.now() + 60 * 60_000);
+        await used.look();
         expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
         expect(used.e2b.sandboxes.size).toBe(0);
-    } finally { await used.worker.stop(); }
+    } finally { vi.useRealTimers(); await used.worker.stop(); }
 }, 120_000);
 
 it.each(['another team, which answers', 'another team, which first gives no answer', 'the same team, for a computer that is gone'] as const)(
@@ -782,6 +787,7 @@ describe('an unused computer the Home cannot end because its account was disconn
     it.each(['the account is connected again', 'somebody uses it again', 'its owner deletes it'] as const)('says that it is still on until %s', async end => {
         const used = await createUsedComputer(true);
         try {
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
             await loseKey('disconnected', used);
             const { intentRevision } = await used.read();
             await used.hearNothing();
@@ -793,6 +799,10 @@ describe('an unused computer the Home cannot end because its account was disconn
 
             if (end === 'the account is connected again') {
                 await connectKey(used.account.id, 'provider-key', null);
+                await used.look();
+                expect(await used.read()).toMatchObject({ observation: { power: 'running' } });
+                expect(await refusal(used)).toBe('credential_unavailable');
+                vi.setSystemTime(Date.now() + 60 * 60_000);
                 await used.look();
                 // It is off now, and nothing refused a Start.
                 expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
@@ -807,12 +817,13 @@ describe('an unused computer the Home cannot end because its account was disconn
                 expect(await used.read()).toMatchObject({ desired: 'delete', cleanup: { reason: 'credential_unavailable' } });
             }
             expect(await refusal(used)).toBeUndefined();
-        } finally { await used.worker.stop(); }
+        } finally { vi.useRealTimers(); await used.worker.stop(); }
     }, 120_000);
 
     it('goes on saying so after its owner pressed Stop, until it is off', async () => {
         const used = await createUsedComputer(true);
         try {
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
             await loseKey('disconnected', used);
             await used.hearNothing();
             await used.setPower('suspend');
@@ -824,9 +835,13 @@ describe('an unused computer the Home cannot end because its account was disconn
             expect({ ...await used.read(), updatedAt: null }).toEqual({ ...told, updatedAt: null });
             await connectKey(used.account.id, 'provider-key', null);
             await used.look();
+            expect(await used.read()).toMatchObject({ observation: { power: 'running' } });
+            expect(await refusal(used)).toBe('credential_unavailable');
+            vi.setSystemTime(Date.now() + 60 * 60_000);
+            await used.look();
             expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
             expect(await refusal(used)).toBeUndefined();
-        } finally { await used.worker.stop(); }
+        } finally { vi.useRealTimers(); await used.worker.stop(); }
     }, 120_000);
 
     it('says that it could not be deleted, once', async () => {
@@ -1064,14 +1079,21 @@ describe('a Run this Home ends before a computer began it', () => {
             await used.stop();
             await used.turnCloudRunsOff();
             await addPhone(used.account.id, { attentionDeliveryPolicyV1: { channels: { expo_push: { enabled: false } } } });
-            expect(await runDueSchedule(used)).toMatchObject({ state: 'failed' });
-            // The Home reads the choice after the Run ended, and then hands the push service nobody to tell.
-            await vi.waitFor(() => expect(sendPush.mock.calls).toEqual([[[]]]));
+            let readAlertPolicy = false;
+            const stopObserving = observeSqliteRequests({ after: request => {
+                if (request.model === 'Account' && request.action === 'findUnique' && selectsField(request, 'remoteAlertPolicy')) {
+                    readAlertPolicy = true;
+                }
+            } });
+            try {
+                expect(await runDueSchedule(used)).toMatchObject({ state: 'failed' });
+                await vi.waitFor(() => expect(readAlertPolicy).toBe(true));
+                expect(sendPush).not.toHaveBeenCalled();
+            } finally { stopObserving(); }
             await db.account.update({ where: { id: used.account.id }, data: { remoteAlertPolicy: { settingsVersion: 2,
                 policy: deriveAccountRemoteAlertPolicyV1({ sessionRemoteAlertsEnabled: true }) } } });
             const run = await runDueSchedule(used);
-            await vi.waitFor(() => expect(sendPush).toHaveBeenCalledTimes(2));
-            // Nothing for the first one, a sound for the second.
+            await vi.waitFor(() => expect(sendPush).toHaveBeenCalledTimes(1));
             expect(pushes()).toEqual([expect.objectContaining({ priority: 'high', sound: expect.anything(), data: expect.objectContaining({ runId: run.id }) })]);
         } finally { await used.worker.stop(); }
     }, 120_000);
@@ -1220,7 +1242,7 @@ it.each(['start', 'stop', 'silence', 'message', 'renewal'] as const)('records a 
     } finally { await used.worker.stop(); }
 }, 120_000);
 
-it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time although its renewal lost the connection in between, and leaves one at work on: %s', async kind => {
+it.each(['idle', 'busy'] as const)('suspends an unused computer without restarting it for renewal and renews a busy computer: %s', async kind => {
     const used = await createUsedComputer();
     try {
         await used.worker.stop();
@@ -1244,7 +1266,9 @@ it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time alt
         };
         const restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: used.e2b.request, onError: used.onError });
         try {
-            await vi.waitFor(() => expect(reconnectedAt).toBeGreaterThan(0), { timeout: 4_000 });
+            if (kind === 'busy') {
+                await vi.waitFor(() => expect(reconnectedAt).toBeGreaterThan(0), { timeout: 4_000 });
+            }
             await restarted.settled();
             const states = () => [...used.e2b.sandboxes.values()].map(sandbox => sandbox.state);
             expect(states()).toEqual(['running']);
@@ -1260,6 +1284,7 @@ it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time alt
                 }, { timeout: 20_000, interval: 50 });
                 expect(Date.now() - since).toBeGreaterThanOrEqual(60_000);
                 expect(Date.now() - since).toBeLessThan(65_000);
+                expect(reconnectedAt).toBe(0);
             }
             expect(used.onError.mock.calls).toEqual([]);
         } finally { await restarted.stop(); }

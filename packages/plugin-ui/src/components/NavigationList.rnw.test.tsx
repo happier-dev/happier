@@ -1,10 +1,10 @@
-import { act, type ReactNode } from 'react';
+import { act, type ComponentProps, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { HappierUiPalette } from '../environment/types.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
-import { COLLECTION_RAIL_MIN_WIDTH_PX, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, resolveHappierCollectionListRowPadding } from '../presentation/collection/CollectionList.js';
+import { COLLECTION_RAIL_MIN_WIDTH_PX, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierListRowOpenContext, resolveHappierCollectionListRowPadding } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
 import { HappierListDetailLayout } from '../presentation/collection/ListDetailLayout.js';
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
@@ -72,7 +72,33 @@ function textWeight(row: HTMLElement, text: string): string {
   return node.style.fontWeight;
 }
 
+const observeScrollView = vi.hoisted(() => vi.fn());
+
+vi.mock('react-native', async importOriginal => {
+  const native = await importOriginal<typeof import('react-native')>();
+  return {
+    ...native,
+    ScrollView: (props: ComponentProps<typeof native.ScrollView>) => {
+      observeScrollView(props.keyboardShouldPersistTaps);
+      return <native.ScrollView {...props} />;
+    },
+  };
+});
+
 describe('NavigationList (public plugin column anatomy)', () => {
+  it('lets the native scroller pass the first handled tap to a static search result', () => {
+    observeScrollView.mockClear();
+    const open = vi.fn();
+    const view = mount(<NavigationList title="Database" search={{ value: 'ord', onChangeText: () => {}, placeholder: 'Search' }}>
+      <NavigationList.Row title="Orders" onPress={open} testID="orders-result" />
+    </NavigationList>);
+    try {
+      expect(observeScrollView).toHaveBeenLastCalledWith('handled');
+      act(() => byTestId(view.container, 'orders-result').click());
+      expect(open).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
+
   it('lets Tab enter the grouped rows once and arrows focus across disclosures without opening rows', async () => {
     const open = vi.fn();
     const disclose = vi.fn();
@@ -231,6 +257,36 @@ describe('NavigationList (public plugin column anatomy)', () => {
     act(() => other.click());
     expect(onOpen).toHaveBeenCalledWith('other');
     view.unmount();
+  });
+
+  it('marks the row whose page is open beside a list whose own selection is for bulk actions', () => {
+    const view = mount(
+      <NavigationList testID="roles" title="Roles">
+        <HappierListRowOpenContext.Provider value>
+          <NavigationList.Row testID="row-open" title="Planner" onPress={() => {}} />
+        </HappierListRowOpenContext.Provider>
+        <NavigationList.Row testID="row-other" title="Builder" onPress={() => {}} />
+      </NavigationList>,
+    );
+    const open = byTestId(view.container, 'row-open');
+    expect(getComputedStyle(open).backgroundColor).toBe(rgb(PALETTE.navigationSelected));
+    expect(Number(textWeight(open, 'Planner')))
+      .toBeGreaterThan(Number(textWeight(byTestId(view.container, 'row-other'), 'Builder')));
+    view.unmount();
+  });
+
+  it('gives a described row its whole first line for the name, with the description under it', () => {
+    const view = mount(
+      <NavigationList title="Database">
+        <NavigationList.Row title="Weekly revenue by region and plan" description="Draft · revision 1" onPress={() => {}} testID="described" />
+      </NavigationList>,
+    );
+    onTestFinished(() => view.unmount());
+    const [title, description] = ['Weekly revenue by region and plan', 'Draft · revision 1'].map(text =>
+      [...byTestId(view.container, 'described').querySelectorAll<HTMLElement>('*')].find(element => element.childElementCount === 0 && element.textContent === text));
+    expect(title).toBeTruthy();
+    // One column holds both, so the description never takes width from the name.
+    expect(description?.parentElement).toBe(title?.parentElement);
   });
 
   it('pushes from a list pane that is the whole page: rows end with the chevron and none stays selected', () => {

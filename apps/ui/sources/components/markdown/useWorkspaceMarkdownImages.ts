@@ -5,7 +5,7 @@ import { allowMarkdownRemoteImages, importMarkdownImageConsent, markdownImageCon
 import { usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
-import { resolveWorkspaceFileReference, resolveWorkspaceMarkdownImage } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
+import { resolveWorkspaceFilePath, resolveWorkspaceMarkdownImage } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
 import type { MarkdownImageResolver } from './markdownImages';
 
 type WorkspaceMarkdownImages = Readonly<{
@@ -20,7 +20,7 @@ export function useWorkspaceMarkdownImages(input: Readonly<{ scope?: WorkspaceSc
     const { serverId, machineId, rootPath = '', workspace } = input.scope ?? {};
     const imageScope = React.useMemo(() => serverId && machineId && rootPath ? { serverId, machineId, rootPath, ...(workspace ? { workspace } : {}) } : null, [serverId, machineId, rootPath, workspace]);
     const workspaceCacheKey = React.useMemo(() => imageScope ? tryBuildWorkspaceCacheKey(imageScope) : null, [imageScope]);
-    const filePath = React.useMemo(() => rootPath ? resolveWorkspaceFileReference({ url: input.filePath, workspacePath: rootPath })?.filePath ?? null : null,
+    const filePath = React.useMemo(() => rootPath ? resolveWorkspaceFilePath({ path: input.filePath, workspacePath: rootPath }) : null,
         [input.filePath, rootPath]);
     const identityPath = React.useMemo(() => filePath
         ? resolvePathRelativeToRoot({ path: `${rootPath.replace(/[\\/]+$/, '')}/${filePath}`, root: rootPath })

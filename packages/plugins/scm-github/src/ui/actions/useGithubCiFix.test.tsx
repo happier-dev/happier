@@ -4,6 +4,7 @@ import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/plugin-sdk/actions';
+import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -32,7 +33,7 @@ const choices = { v: 1, kind: 'choices', actions: [{ label: 'Other action', sele
 const composed = { v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } } as const;
 type HostCall = Readonly<{ action: PluginContributionRef; input: JsonValue; signal: AbortSignal }>;
 
-async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue) {
+async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue, button?: true) {
   let fix: ReturnType<typeof useGithubCiFixV1> | undefined;
   let rerender: React.Dispatch<React.SetStateAction<number>> | undefined;
   let signal: AbortSignal | undefined;
@@ -40,7 +41,9 @@ async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue
   function Body({ signal: lifetime }: { signal: AbortSignal }) {
     const [value, setValue] = React.useState(0);
     rerender = setValue;
-    fix = useGithubCiFixV1({ signal: lifetime });
+    fix = useGithubCiFixV1({ signal: lifetime, button });
+    const onButtonMount = fix.onButtonMount;
+    React.useEffect(() => onButtonMount?.(), [onButtonMount]);
     return <Text value={`Fix fixture ${value}`} />;
   }
   await act(async () => {
@@ -60,6 +63,33 @@ async function mount(respond: (call: HostCall) => Promise<JsonValue> | JsonValue
 }
 
 describe('explicit CI Fix through the public mounted Action transport', () => {
+  it('sends with the agent named by the button and reuses the prepared handoff after an owner refusal', async () => {
+    const targetKey = buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'chosen' } });
+    const selection: TriageSessionHandoffSelectionV1 = { ...offered, sessionChoice: { kind: 'new' },
+      agentChoice: { kind: 'target', targetKey } };
+    const unavailable = { v: 1, handoff: { kind: 'unavailable', reason: 'targetUnavailable',
+      detail: { reason: 'session_start_refused', cause: 'machine_unavailable' } },
+    recovery: { state: { kind: 'handoff', input: { delivery: { text: 'prepared CI input' } } } } } as const;
+    const requests: JsonValue[] = [];
+    const mounted = await mount((call): JsonValue => {
+      if (call.action.localId === 'actions/read-v1') return { ...choices,
+        actions: [{ label: 'Fix', agentLabel: 'Chosen agent', selection }] };
+      if (call.action.localId === GITHUB_CI_ACTION_REFS_V1.readFailureContext.localId) return { kind: 'value', value: summary };
+      if (call.action.localId === 'sessions/run-configured-v1') {
+        requests.push(call.input);
+        return requests.length === 1 ? unavailable : composed;
+      }
+      throw new Error('Unexpected Action ' + call.action.localId);
+    }, true);
+    try {
+      expect(mounted.fix.agentLabel).toBe('Chosen agent');
+      expect(await mounted.fix(target)).toEqual(unavailable);
+      expect(await mounted.fix(target)).toEqual(composed);
+      expect(requests[0]).toMatchObject({ handoff: { ...selection, delivery: 'send' } });
+      expect(requests[1]).toMatchObject({ handoff: { ...selection, delivery: 'send' }, resumeStart: unavailable.recovery });
+    } finally { await mounted.dispose(); }
+  });
+
   it('does no mount or rerender IO and uses the actual offered default for exactly the selected job', async () => {
     const calls: HostCall[] = [];
     const handoffs: TriageSessionHandoffInputV1[] = [];

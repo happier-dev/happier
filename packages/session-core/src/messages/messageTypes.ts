@@ -50,6 +50,8 @@ export type ToolCall = {
         toolCallId?: string;
         /** Exact request custody; never inferred from the Session's latest turn. */
         turnId?: string;
+        /** Authoritative request creation, distinct from the transcript row clock. */
+        requestCreatedAt?: number;
         /** Request-owned response scope, retained when full AgentState unloads. */
         source?: string;
         status: 'pending' | 'approved' | 'denied' | 'canceled';
@@ -61,6 +63,12 @@ export type ToolCall = {
         decisionActor?: SessionPermissionDecisionActorV1;
         /** Answer disposition stamped by the question owner, not the worker's requester. */
         answeredBy?: SessionQuestionHandlerV1;
+        /** Answer content from the completed request, independent of the provider's tool result. */
+        questionAnswer?: Readonly<{
+            answers: unknown;
+            answerDetails?: unknown;
+            secretAnsweredQuestionIds?: readonly string[];
+        }>;
         date?: number;
         /**
          * Provider-suggested permission updates that can be applied by the user when approving.
@@ -116,6 +124,8 @@ export type AgentTextMessage = {
     createdAt: number;
     text: string;
     isThinking?: boolean;
+    /** Latest source timestamp of chunks merged into this thinking row. */
+    thinkingUpdatedAtMs?: number;
     /** Text another agent delivered into this Agent's conversation (teammate, cross-session, subagent hand-back). */
     peer?: TranscriptPeerSenderV1;
     meta?: MessageMeta;

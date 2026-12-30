@@ -193,6 +193,23 @@ describe('appendSessionListSearchOtherMatches', () => {
             .toEqual(['transcript', 'archived']);
     });
 
+    it('keeps the in-view scope above the Sessions section when another result is outside the view', () => {
+        const grouped = appendSessionListSearchOtherMatches({
+            filteredItems: [
+                { ...activeHeader, title: 'Sessions', headerKind: 'sessions' },
+                sessionItem('in-view'),
+            ],
+            outsideMatches: [
+                { sessionKey: key('archived'), serverId: 'server-a', sessionId: 'archived', reasons: ['transcript'] },
+            ],
+            inThisViewTitle: 'In this view',
+            otherMatchesTitle: 'Other matches',
+            resolveSessionRow: (_server, id) => buildSessionListRenderableFromSession(createSessionFixture({ id })),
+        });
+        expect(grouped.map(item => item.type === 'session' ? item.sessionId : item.type === 'header' ? item.title : item.runId))
+            .toEqual(['In this view', 'Sessions', 'in-view', 'Other matches', 'archived']);
+    });
+
     it('omits the in-view label when the current view has no matching rows', () => {
         const grouped = appendSessionListSearchOtherMatches({
             filteredItems: [],

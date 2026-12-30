@@ -6,6 +6,6 @@ export const ACP_USAGE_UPDATE_SOURCE = 'acp-usage-update';
 export function isNativeContextOnlyUsageObservation(
     event: AgentUsageObservedPayloadV1,
 ): event is AgentUsageObservedPayloadV1 & Required<Pick<AgentUsageObservedPayloadV1, 'context'>> {
-    return event.scope === 'session_cumulative' && event.context?.source === 'provider_live'
-        && !event.tokens && !event.cost && !event.accounting && !event.promptCache;
+    return event.scope === 'session_cumulative' && event.context !== undefined
+        && event.context.source !== 'derived_estimate' && !event.tokens && !event.cost && !event.accounting && !event.promptCache;
 }

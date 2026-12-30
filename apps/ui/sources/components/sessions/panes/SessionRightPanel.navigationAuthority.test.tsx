@@ -64,7 +64,7 @@ const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfac
 const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider,
     PluginSurfacePaneLaunchScope, useRegisterPluginSurfaceDestinationNavigationOwner } =
     await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
-const { APP_PANE_SCOPE_ID, useAppScopeRightSidebarDestinationHandler } = await import('@/components/appShell/rightSidebar/appScopeRightSidebarNavigation');
+const { useAppScopeRightSidebarDestinationHandler } = await import('@/components/appShell/rightSidebar/appScopeRightSidebarNavigation');
 const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
 const { normalizePluginUiProjection, isPluginUiDestinationSurfacePlacementProjection } = await import('@/sync/domains/plugins/ui/projection');
 const { readPluginUiProjectionEntryExecutionOrigin, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
@@ -133,15 +133,18 @@ describe('SessionRightPanel standalone navigation authority', () => {
         }
     });
 
-    it('preserves app destination delegation to the real enclosing sidebar owner', async () => {
+    it('delivers successive App launches beside a Session and clears them on manual return', async () => {
         const screen = await renderScreen(<runtime.Wrapper />);
         try {
-            const observed: { state: ReturnType<typeof useAppPaneContext>['state'] | null } = { state: null };
+            const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+            const { useRegisterSessionPaneDriver } = await import('./useRegisterSessionPaneDriver');
+            const scopeId = createSessionPaneScopeId(sessionId, runtime.serverId);
+            let dispatch: ReturnType<typeof useAppPaneContext>['dispatch'] | undefined;
             function PaneStateObserver() {
-                observed.state = useAppPaneContext().state;
+                useRegisterSessionPaneDriver(sessionId, runtime.serverId);
+                dispatch = useAppPaneContext(value => value.dispatch);
                 return null;
             }
-            const scopeId = createSessionPaneScopeId(sessionId, runtime.serverId);
             const lifetime = captureActiveServerAccountScopeLifetime();
             expect(lifetime?.isCurrent()).toBe(true);
             const appDestination = { pluginId, localId: 'app-notes' };
@@ -167,19 +170,35 @@ describe('SessionRightPanel standalone navigation authority', () => {
             await act(async () => runtime.pane.selectRightDestination({ kind: 'plugin', destination }));
             await screen.update(<runtime.Wrapper>
                 <PaneStateObserver />
-                <PluginSurfacePaneLaunchScope accountLifetime={lifetime}>
-                    <PluginSurfaceDestinationNavigationBindingProvider binding={appBinding}>
-                        <AppSidebarOwner binding={appBinding} />
-                        <SessionRightPanel sessionId={sessionId} scopeId={scopeId} presentation="screen" />
-                    </PluginSurfaceDestinationNavigationBindingProvider>
-                </PluginSurfacePaneLaunchScope>
+                <AppShellPluginUiProjectionValueProvider value={{ ...union, pluginBrowserProjection: null,
+                    machineId: 'm1', serverId: runtime.serverId, accountLifetime: lifetime, phase: 'current',
+                    interactionEnabled: true, platform: 'web', clientExecutableActivation: { status: 'ready' },
+                    reloadConnectedAccountProjection() {}, reloadClientExecutables() {} }}>
+                    <PluginSurfacePaneLaunchScope accountLifetime={lifetime}>
+                        <PluginSurfaceDestinationNavigationBindingProvider binding={appBinding}>
+                            <AppSidebarOwner binding={appBinding} />
+                            <PluginSurfacePaneLaunchScope accountLifetime={lifetime}>
+                                <SessionRightPanel sessionId={sessionId} scopeId={scopeId} presentation="screen" />
+                            </PluginSurfacePaneLaunchScope>
+                        </PluginSurfaceDestinationNavigationBindingProvider>
+                    </PluginSurfacePaneLaunchScope>
+                </AppShellPluginUiProjectionValueProvider>
             </runtime.Wrapper>);
             await vi.waitFor(() => expect(screen.findByType(PluginSurfacePlacementHost)?.props.binding?.openSurface).toBeTypeOf('function'));
-            const openSurface = screen.findByType(PluginSurfacePlacementHost).props.binding.openSurface;
-            await act(async () => {
-                expect(await openSurface({ destination: appDestination, input: { addressedTo: 'app-sidebar' } })).toEqual({ ok: true });
-            });
-            expect(observed.state?.scopes[APP_PANE_SCOPE_ID]?.right.selectedDestination).toEqual({ kind: 'plugin', destination: appDestination });
+            await act(async () => dispatch?.({ type: 'activateScope', scopeId }));
+            const caller = screen.findByType(PluginSurfacePlacementHost).props.binding;
+            const appHost = () => screen.tree.findAllByType(PluginSurfacePlacementHost)
+                .find(host => host.props.placement.binding.targetKind === 'app');
+            for (const itemId of ['first', 'second']) {
+                await act(async () => {
+                    await expect(caller.openSurface({ destination: appDestination, input: { itemId } })).resolves.toEqual({ ok: true });
+                });
+                expect(appHost()?.props).toMatchObject({ launchInput: { itemId } });
+            }
+            await screen.pressByTestIdAsync(`session-rightpanel-tab:plugin:${pluginId}:${destination.localId}`);
+            await screen.pressByTestIdAsync(`session-rightpanel-tab:plugin:${pluginId}:${appDestination.localId}`);
+            expect(appHost()?.props.placement.binding.destination).toEqual(appDestination);
+            expect(appHost()?.props.launchInput).toBeUndefined();
         } finally {
             await screen.unmount();
         }

@@ -27,6 +27,28 @@ it('preserves a fragmented Unicode Bind and the following query', async () => {
     }
 }, 30_000);
 
+it('answers a prepared query without waiting for a delayed TCP acknowledgement', async () => {
+    const database = new PGlite();
+    await database.waitReady;
+    const server = new FramedPgliteSocketServer({ db: database, host: '127.0.0.1', port: 0 });
+    await server.start();
+    const client = await createDbMaintenanceClient('pglite', `postgresql://postgres@${server.getServerConn()}/postgres?sslmode=disable&connection_limit=1`);
+    try {
+        let fastest = Infinity;
+        for (let index = 0; index < 20; index++) {
+            const startedAt = performance.now();
+            await client.$queryRaw`SELECT ${index}::int AS value`;
+            fastest = Math.min(fastest, performance.now() - startedAt);
+        }
+        // Every reply consists of several small writes. Held back by TCP, each query takes at least 40 ms.
+        expect(fastest).toBeLessThan(30);
+    } finally {
+        await client.$disconnect().catch(() => undefined);
+        await server.stop();
+        await database.close();
+    }
+}, 30_000);
+
 it('releases completed PostgreSQL row messages across socket queries', async () => {
     const database = new PGlite();
     await database.waitReady;

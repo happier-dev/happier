@@ -8,7 +8,7 @@ import { createSqlReviewCommentStore } from "./store";
 import { readGithubFeedbackConnection } from '../../../../../../packages/plugins/scm-github/src/triage/feedback';
 import { publishGithubPullRequestComment, publishGithubPullRequestReview } from '../../../../../../packages/plugins/scm-github/src/triage/mutations/pullRequest';
 import { createStubGithubTransport, createTestGithubApiClient, readRecordedJsonBody } from '../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
-import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_PULL_REQUEST_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 
 describe("GitHub publication recovery through the real provider adapter and SQL claim owner", () => {
     let harness: LightSqliteHarness;
@@ -59,6 +59,7 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
         const replies: Array<{ id: string; body: string; threadId: string }> = [];
         const transport = createStubGithubTransport({ respond: request => {
             const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path === "/repositories/4210") return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
             if (request.method === "GET" && path === pull) return { status: 200, body: {
                 ...GITHUB_PULL_REQUEST_RESPONSE, state: "open", merged: false,
                 head: { ...(GITHUB_PULL_REQUEST_RESPONSE.head as object), sha: headRevision },
@@ -186,6 +187,7 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
         let permitted = false;
         const transport = createStubGithubTransport({ respond: request => {
             const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path === "/repositories/4210") return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
             if (request.method === "GET" && path === pull) return { status: 200, body: {
                 ...GITHUB_PULL_REQUEST_RESPONSE, state: "open", merged: false,
                 head: { ...(GITHUB_PULL_REQUEST_RESPONSE.head as object), sha: plan.headRevision },
@@ -252,6 +254,7 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
         const reviews: Array<{ id: number; commit_id: string; state: string; body: string }> = [];
         const transport = createStubGithubTransport({ respond: request => {
             const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path === "/repositories/4210") return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
             const pull = `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pulls/1284`;
             if (request.method === "GET" && path === pull) return { status: 200, body: {
                 ...GITHUB_PULL_REQUEST_RESPONSE, state: "open", merged: false,

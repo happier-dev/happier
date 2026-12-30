@@ -1,14 +1,15 @@
 import { createRpcCallError } from '@happier-dev/protocol/rpc/errors';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
-import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { PROJECT_SERVICE_PLACEMENT_UNAVAILABLE, PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE } from '@/workspaces/execution/projectServicePlacement';
+import { normalizeWorkspaceRootPathV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import type { ApiClient } from '@/api/api';
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentialsForServerId, sameStartedSignIn } from '@/persistence';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
-import { readAdmittedRequesterAccountReadRuntime } from "../sessionEncryption/requesterAccountActionProjection";
+import { readAdmittedRequesterAccountReadRuntime, readOriginalRequesterSessionCustodyId } from "../sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
@@ -22,6 +23,9 @@ import { logger } from '@/ui/logger';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
+import { readKeptScopedSession } from '../sessionRegistry';
+import { startProjectMissing } from '../spawn/readRestrictedDaemonSessionEnvironment';
+
 /** Installed composition shared by the daemon and its real ingress harness. */
 export function createInstalledProjectFiniteRuntime(params: Readonly<{
   api: Pick<ApiClient, 'getMachine'>;
@@ -34,6 +38,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
   nativeIo: ReturnType<typeof createProjectNativeIo>;
   agentIsolation?: ProjectFiniteActionRuntime['agentIsolation'];
   plugins?: ProjectFiniteActionRuntime['plugins'];
+  readTestInboxCode?: ProjectFiniteActionRuntime['readTestInboxCode'];
   publishSetupSettlement?: ProjectFiniteActionRuntime['publishSetupSettlement'];
   successHomeDir: string;
   isCurrent(): Promise<boolean>;
@@ -69,6 +74,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       },
     } : {}),
     workerAdmission: admission, isCurrent: runtimeCurrent,
+    readTestInboxCode: params.readTestInboxCode,
     nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
     agentIsolation: params.agentIsolation,
     ...(params.plugins ? { plugins: params.plugins } : {}),
@@ -107,7 +113,37 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       },
     });
   };
-  return async (ports, ingress) => {
+  const sessionServiceProject = (subject: Readonly<{ sessionId: string | null; accountId: string; installationId: string | undefined;
+    homeId: string | undefined; serverHttpBaseUrl: string }>): NonNullable<ProjectFiniteActionRuntime['readSessionServiceProject']> =>
+    async (request, signal) => {
+      const wrongWorkspace = () => createRpcCallError({ errorCode: 'wrong_workspace', error: 'wrong_workspace' });
+      const unavailable = () => createRpcCallError({ errorCode: PROJECT_SERVICE_PLACEMENT_UNAVAILABLE, error: PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE });
+      if (!subject.sessionId) throw unavailable();
+      if ((request.sessionId !== undefined && request.sessionId !== subject.sessionId) || request.workspace?.machineId !== registeredMachineId) {
+        throw wrongWorkspace();
+      }
+      const kept = await readKeptScopedSession(subject.sessionId);
+      const requester = kept?.scopedSessionRequester;
+      const start = requester?.start?.binding;
+      if (!kept || !requester || !start
+        || start.accountId !== subject.accountId || start.custodianAccountId !== externalActionAccountId
+        || start.machineId !== registeredMachineId || start.installationId !== subject.installationId
+        || start.serverIdentityId !== subject.homeId || requester.homeServerIdentityId !== subject.homeId) throw unavailable();
+      const { projectScopedSessionAccountRows, readScopedSessionStartProject } = await import('../spawn/readScopedSessionStartProject');
+      const scoped = await readScopedSessionStartProject({ token: credentials.token, serverId: finiteServerId,
+        serverHttpBaseUrl: subject.serverHttpBaseUrl }, subject.sessionId, requester, signal).catch(error => {
+        signal.throwIfAborted();
+        if (error instanceof Error && 'code' in error && error.code === startProjectMissing.code) throw unavailable();
+        throw error;
+      });
+      // An explicit grant carries the selected checkout. The Project workspace owner validates the request against its rows.
+      if (!scoped.projectWorkspaceRef
+        && normalizeWorkspaceRootPathV1(kept.respawn.directory) !== normalizeWorkspaceRootPathV1(request.workspace.rootPath)) throw wrongWorkspace();
+      return { accountAuthorization: projectScopedSessionAccountRows(scoped),
+        resolveWorkspaceExecutionConfig: async (context, ingress) => createSentWorkspaceExecutionConfigClientV1(scoped.project.rows,
+          () => !ingress.signal.aborted && !context.signal?.aborted) };
+    };
+  const resolve: NonNullable<ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime']> = async (ports, ingress) => {
     const finiteServerHttpBaseUrl = params.finiteServerHttpBaseUrl;
     const refuse = (reason: string): null => {
       logger.debug('[ProjectFinite] Runtime resolution refused', { reason,
@@ -163,6 +199,10 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
           serverHttpBaseUrl: session.serverHttpBaseUrl, isCurrent: runtimeCurrent },
         resolveSecretEnvironment: async (bindings, signal) => bindings
           ? await secretEnvironment(session.savedSecretOperationContext, bindings, signal) : undefined,
+        ...(session.settingsWithheld ? { readSessionServiceProject: sessionServiceProject({
+          sessionId: session.getBoundSessionId(), accountId: session.attribution.accountId, installationId: session.attribution.installationId,
+          homeId: session.homeServerIdentityId, serverHttpBaseUrl: session.serverHttpBaseUrl,
+        }) } : {}),
         // Ordinary Session custody does not grant the custodian's worker/source
         // routing ports. Cold native launch consumes only the installed local IO;
         // execution preferences are the requester's own Account rows.
@@ -225,6 +265,11 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       } : undefined;
     // This computer can't open an encrypted requester's saved places. Their own device sent them with the request.
     const sentRows = requester?.accountAuthorization.requesterAccountProjection?.projectRequestRows?.sent;
+    const binding = requester?.accountAuthorization.binding;
+    // Otherwise a Session's own start uses the Project its person's device sealed into that Session.
+    const sessionId = !sentRows && binding?.sessionActionOrigin?.caller.kind === 'session'
+      && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+      ? readOriginalRequesterSessionCustodyId(binding) : null;
     const { createWorkspaceSyncWorkerPreparation } = await import('@/workspaces/sync/workspaceSyncPreparation');
     return { ...ports, ...accountAccess, ...nativeRuntime(runtimeCurrent, accountAccess.accountId, observationServerIdentityId),
       ...(requester && publishRequesterObservation ? {
@@ -260,6 +305,10 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         credentials: workerCredentials,
         ...(requester ? { authorization: requester.accountAuthorization } : {}),
         prepareBetween: (request, signal, admittedRoute) => params.prepareBetween(request, signal, requester ? ingress : undefined, admittedRoute) }),
+      ...(requester && binding && sessionId ? { readSessionServiceProject: sessionServiceProject({
+        sessionId, accountId: binding.accountId, installationId, homeId: binding.serverIdentityId,
+        serverHttpBaseUrl: requester.serverHttpBaseUrl,
+      }) } : {}),
       resolveWorkspaceExecutionConfig: sentRows ? async () => createSentWorkspaceExecutionConfigClientV1(sentRows, runtimeCurrent) : workspaceExecutionConfig({
         credentials: requesterContext?.credentials ?? currentCredentials,
         serverHttpBaseUrl: accountAccess.serverHttpBaseUrl,
@@ -270,5 +319,14 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       }),
     };
   };
+  return Object.assign(resolve, {
+    async scopedLaunchPorts(ports: Parameters<typeof resolve>[0], signal: AbortSignal) {
+      const current = async () => !signal.aborted && await isCurrent();
+      if (!await current()) return null;
+      return { ...ports, isCurrent: current, serverId: finiteServerId, machineId: registeredMachineId,
+        serverHttpBaseUrl: params.finiteServerHttpBaseUrl, workerAdmission: admission,
+        nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
+        agentIsolation: params.agentIsolation, successHomeDir: params.successHomeDir };
+    },
+  });
 }
-

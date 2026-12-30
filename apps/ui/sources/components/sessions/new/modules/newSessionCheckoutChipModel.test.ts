@@ -95,6 +95,41 @@ describe('resolveNewSessionCheckoutChipModel', () => {
         });
     });
 
+    it.each(['https://dev.azure.com/acme', 'https://acme.visualstudio.com'])(
+        'matches the current and saved Azure checkout under %s',
+        (deployment) => {
+            const repositoryIdentity = { kind: 'azure-devops' as const, deployment, repository: 'acme/Stores/Payments' };
+            const workspace = {
+                id: 'payments', serverId: 'home', machineId: 'machine-2', rootPath: '/repo/payments', createdAtMs: 1,
+                repositoryIdentity,
+            };
+            const current = makeRepoSnapshot({ hostingProvider: {
+                id: 'azure', kind: repositoryIdentity.kind, displayName: 'Azure DevOps', baseUrl: deployment,
+                nameWithOwner: repositoryIdentity.repository, urlSafety: { allowedSchemes: ['https:'] },
+            } });
+            const project = `${deployment}/Stores/_git/Payments`;
+            const request = `${project}/pullrequest/42`;
+            expect(resolvePromptLinkCheckoutHint({ project, pr: request }, current)).toEqual({
+                projectMatches: true, pullRequest: 'checkout', reference: { url: request },
+            });
+            const home = { serverId: 'home', workspaces: [
+                { ...workspace, id: 'other-home', serverId: 'other-home' },
+                { ...workspace, id: 'other-deployment', repositoryIdentity: {
+                    ...repositoryIdentity, deployment: 'https://dev.azure.com/another',
+                } },
+                { ...workspace, id: 'sibling-repo', repositoryIdentity: { ...repositoryIdentity, repository: 'acme/Stores/Billing' } },
+                workspace,
+            ] };
+            expect(resolvePromptLinkCheckoutHint({ project, pr: request }, null, home)).toEqual({
+                projectMatches: true, pullRequest: 'checkout', reference: { url: request }, workspace,
+            });
+            expect(resolvePromptLinkCheckoutHint({ pr: `${deployment}/Other/_git/Payments/pullrequest/42` }, current, home))
+                .toEqual({ projectMatches: false, pullRequest: 'folder' });
+            expect(resolvePromptLinkCheckoutHint({ pr: 'https://dev.azure.com/acme-other/Stores/_git/Payments/pullrequest/42' }, current, home))
+                .toEqual({ projectMatches: false, pullRequest: 'folder' });
+        },
+    );
+
     it('only offers a checkout for a valid reference on the selected forge repository', () => {
         const snapshot = makeRepoSnapshot({
             hostingProvider: {

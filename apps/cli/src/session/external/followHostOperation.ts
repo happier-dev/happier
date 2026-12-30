@@ -5,6 +5,7 @@ import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/erro
 import {
     acquireCanonicalExternalSessionFollowLease,
     drainCanonicalExternalSessionTranscriptReadAfter,
+    isIncompleteExternalSessionFollowPage,
 } from '@/api/session/external/leases/acquireCanonicalExternalSessionFollowLease';
 import type {
     createExternalSessionFollowLeaseManager,
@@ -270,7 +271,7 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                     });
                     replayFailure = undefined;
                     if (!fresh && historicalCutoff === null) historicalCutoff = page.tailCursor;
-                    if (page.truncated) {
+                    if (isIncompleteExternalSessionFollowPage(page)) {
                         throw terminalAdmissionFailure(
                             'plugin_external_follow_resync_required',
                             'External Session initial replay page was incomplete',
@@ -347,7 +348,6 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                 return replayTailCursor;
             };
             let cursor = request.options.cursor?.trim() || null;
-            let startingCursor: string | null = null;
             let scopedLease: Awaited<ReturnType<FollowLeaseManager['attachScoped']>> | null = null;
             let releasePromise: Promise<void> | null = null;
             let terminated = false;
@@ -412,7 +412,9 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
             }
 
             let admissionOpen = true;
-            let pendingAdmissionRefresh = false;
+            // A resumed cursor can already trail the file when observation starts.
+            // Drain that gap and any admission invalidations in the same pass.
+            let pendingAdmissionRefresh = cursor !== null;
             const refreshTranscript = async (
                 isManagerCurrent: () => boolean,
             ): Promise<ExternalSessionFollowRefreshResult | void> => {
@@ -481,6 +483,7 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                         acceptedTailCursor: cursor,
                         resource,
                         ...(loaded.session.rawSession ? { admittedSession: { credentials, rawSession: loaded.session.rawSession } } : {}),
+                        // The manager can reuse this acquisition after the scoped admission ends.
                         acquireFollowLease: async (reacquisitionCursor, admittedForAttach) =>
                             await acquireCanonicalExternalSessionFollowLease({
                                 sessionId: request.sessionId,
@@ -494,10 +497,10 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                                 initialCursor: reacquisitionCursor ?? cursor,
                                 maxBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxSerializedBytes,
                                 maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
-                                ...(request.options.admissionDeadlineAtMs === undefined
+                                ...(!admissionOpen || request.options.admissionDeadlineAtMs === undefined
                                     ? {}
                                     : { deadlineAtMs: request.options.admissionDeadlineAtMs }),
-                                signal: combinedSignal,
+                                ...(admissionOpen ? { signal: combinedSignal } : {}),
                                 observationProjection: params.observationProjection,
                                 credentials,
                             }),
@@ -534,7 +537,6 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                         cursor = await replayInitialTranscript();
                         failurePhase = 'admission';
                     }
-                    startingCursor = cursor;
                     admissionOpen = false;
                     if (pendingAdmissionRefresh) {
                         pendingAdmissionRefresh = false;
@@ -603,7 +605,7 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
             }
             return Object.freeze({
                 status: 'following',
-                startingCursor: startingCursor!,
+                startingCursor: cursor,
                 subscription: Object.freeze({
                     dispose: async () => await terminate('disposed'),
                 }),

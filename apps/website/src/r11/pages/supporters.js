@@ -1,5 +1,5 @@
 // /supporters and /s/<n> share the published wall and the holder’s entry.
-import { boot, $, q, ICON, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
+import { boot, $, q, ICON, mountPlanetStage, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
 import { TINY, chip } from '../engines/badge-art.js';
 import { OPEN_PAGE_PROMISE } from '../engines/publicFinances.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
@@ -44,8 +44,8 @@ function heroCopy(entry) {
   const tone = linked === 'error' || retry ? 'attention' : linked === 'none' ? 'quiet' : 'live';
   const banner = linkedLine ? `<p class="linked" data-tone="${tone}" role="status">${esc(linkedLine)}</p>` : '';
   if (entryN && entry) {
-    return `${banner}<div class="entry"><div class="tilt entry-turn" data-tilt>${passHtml({ edition: 'supporter', number: entry.number, name: entry.name ? esc(entry.name) : 'Supporter', since: entry.since ? String(entry.since) : '—', w: Math.min(300, innerWidth - 56) })}</div>
-      <div class="entry__text"><h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you.</h1><p class="entry__line">${supporterLineHtml(entry)}</p><p class="lede">This number is yours and it stays yours. Your dot on the planet is the one marked here.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See your ${entry.name ? 'name' : 'number'} on the wall</a></div></div></div>`;
+    return `${banner}<div class="entry"><div class="tilt entry-turn" data-tilt><div class="own" data-own-pass></div></div>
+      <div class="entry__text"><h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you.</h1><p class="entry__line">${supporterLineHtml(entry)}</p><p class="lede">This number is yours and it stays yours. Your dot is marked on the planet beside the wall.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See your ${entry.name ? 'name' : 'number'} on the wall</a></div></div></div>`;
   }
   if (entryN) return `${banner}<h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you for supporting Happier.</h1><p class="lede">New names can take a day to appear.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
   return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read ${OPEN_PAGE_PROMISE} on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('Become a supporter')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
@@ -53,7 +53,20 @@ function heroCopy(entry) {
 function paintHero(entry) {
   $('[data-hero-copy]').innerHTML = heroCopy(entry);
   $('.shero').classList.toggle('shero--entry', Boolean(entryN && entry));
+  if (entryN && entry) void paintOwnPass(entry);
 }
+/** The holder's own pass, drawn by the app (scripts/generate-supporter-passes.mjs). Without the file the thank-you stands alone. */
+async function paintOwnPass({ number, name, since }) {
+  try {
+    const response = await fetch('/r11/passes/own.svg'); if (!response.ok) return;
+    const short = [...(name ?? 'Supporter')], shown = esc(short.length > 17 ? `${short.slice(0, 16).join('').trimEnd()}…` : short.join(''));
+    const facts = { number: String(number).padStart(4, '0'), name: shown, since: esc(String(since ?? '—')) }, svg = (await response.text()).replace(/\{(number|name|since)\}/g, (_, key) => facts[key]);
+    $('[data-own-pass]').innerHTML = svg.replace('<svg ', `<svg role="img" aria-label="Happier Supporter pass, number ${number}, ${shown}" `);
+  } catch { /* the words are complete without the picture */ }
+}
+
+/* ── The wallet with the pass (scenes/supporters/wallet.js) ── */
+document.querySelectorAll('[data-wallet]').forEach((host) => { void import('../scenes/supporters/wallet.js').then((m) => m.mount(host)); });
 
 /* ── The wall planet: the shared supporter planet (engines/supporter-planet.js); on /s/<n> the holder's dot is marked. ── */
 const planet = mountSupporterPlanet($('[data-supporter-planet]'));
@@ -95,8 +108,6 @@ $('[data-perks]').innerHTML = [
   ['An optional listing on the supporters wall, in Credits and in the README', 'If you want it. In the app’s credits, on this wall and in the project’s README.', `<span class="perk-readme">happier-dev/happier · README</span>`],
 ].map(([t, d, a]) => `<li><h3>${t}</h3><p>${d}</p><div class="perk-art">${a}</div></li>`).join('');
 $('[data-thanks-actions]').innerHTML = supportBtn();
-const PW = Math.min(270, innerWidth - 110);
-$('[data-passes]').innerHTML = `<div class="tilt">${passHtml({ edition: 'supporter', number: 42, name: 'Your name', since: 'Nov 2026', w: PW })}</div><div class="tilt">${passHtml({ edition: 'plus', number: 128, name: 'Your name', since: 'Nov 2026', w: PW })}</div>`;
 $('[data-close-actions]').innerHTML = `${supportBtn()}<a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${ICON.github}Star on GitHub</a>`;
 $('[data-orbit-list]').innerHTML = ORBIT_ITEMS;
 $('[data-center]').innerHTML = avatar(64);
@@ -110,9 +121,8 @@ fetchPublicStat('supporters.json', parseSupporters).then((file) => {
   renderWall(file, entry);
   planet.show(file, { entry });
 });
-world.onRepaint(() => paintPasses());
 world.onRepaint(() => paintOrbits($('[data-orbits] canvas')));
 mountPlanetStage($('[data-stage]'));
 armTilt();
 world.ready();
-let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { planet.resize(); paintPasses(); paintOrbits($('[data-orbits] canvas')); world.setQuiet(); }, 150); });
+let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { planet.resize(); paintOrbits($('[data-orbits] canvas')); world.setQuiet(); }, 150); });

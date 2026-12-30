@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { t } from '@/text';
+
 import { resolveSessionGuardComposerState } from './resolveSessionGuardComposerState';
 import { resolveSessionViewConnectionStatus } from './resolveSessionViewConnectionStatus';
 
@@ -19,11 +21,11 @@ describe('the composer while the guard stops a session (plan 50 G3)', () => {
         expect(resolveSessionGuardComposerState({ guard: { kind: 'stopping', stopAt: 10_000, rule: 'idle_sessions' }, sessionActive: true, messageStartsSession: true, resuming: false, nowMs: 10_000 })).toBeNull();
     });
 
-    it('says why a session stopped, that a message wakes it in the field only, and that it is waking once one is sent', () => {
+    it('says why a session stopped, how to wake it, and that it is waking once one is sent', () => {
         const stopped = resolveSessionGuardComposerState({ guard: { kind: 'stopped', at: 5, rule: 'idle_sessions', freedBytes: 1 }, sessionActive: false, messageStartsSession: true, resuming: false, nowMs: 9 });
-        expect(stopped).toEqual({ kind: 'stopped', text: 'Stopped to free memory', placeholder: 'Message to wake this session…' });
+        expect(stopped).toEqual({ kind: 'stopped', text: t('machineGuard.activity.because.idle_sessions'), placeholder: 'Message to wake this session…' });
         // The guard's word replaces the generic inactive line.
-        expect(resolveSessionViewConnectionStatus({ ...status, guard: { state: stopped, ...inks } })).toMatchObject({ text: 'Stopped to free memory', dotColor: 'quiet' });
+        expect(resolveSessionViewConnectionStatus({ ...status, guard: { state: stopped, ...inks } })).toMatchObject({ text: t('machineGuard.activity.because.idle_sessions'), dotColor: 'quiet' });
         expect(resolveSessionGuardComposerState({ guard: { kind: 'stopped', at: 5, rule: 'ceiling' }, sessionActive: false, messageStartsSession: true, resuming: false, nowMs: 9 }))
             .toMatchObject({ text: 'Stopped at its memory ceiling' });
         expect(resolveSessionGuardComposerState({ guard: { kind: 'stopped', at: 5, rule: 'memory_guard' }, sessionActive: false, messageStartsSession: true, resuming: true, nowMs: 9 }))

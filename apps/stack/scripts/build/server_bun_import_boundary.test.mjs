@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -81,30 +82,118 @@ test('the server main and migration Bun graphs stay server-safe and their binary
   }
 });
 
-test('the daemon Bun graph does not reach Expo or React Native source', async () => {
-  const outputDir = mkdtempSync(join(tmpdir(), 'happier-daemon-bundle-import-boundary-'));
-  try {
-    // The daemon probe exercises the native source owner, not an npm dist
-    // publication or a stubbed internal workspace preparer.
-    await import(pathToFileURL(join(repoRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href);
-    const componentArtifacts = await import('@happier-dev/cli-common/componentArtifacts');
+test('builds a plugin through the split launcher with esbuild in daemon support', async () => {
+  await import(pathToFileURL(join(repoRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href);
+  const { buildCliBinaryArtifactCodePayload, execOrThrow } = await import('@happier-dev/cli-common/componentArtifacts');
+  const { managedJavaScriptRuntimeBinPath } = await import('@happier-dev/cli-common/agents/managedJavaScriptRuntime');
+  const { resolveInstalledRuntimePackage } = await import('@happier-dev/cli-common/workspaceRuntimeDependencies');
+  const { linkDaemonSupportPayload } = await import('./build_daemon_artifact.mjs');
+  const { artifactPayloadDir, writeArtifactManifest } = await import('../runtime/shared/artifact_manifest.mjs');
+  const { resolveStackComponentArtifactDir } = await import('../runtime/shared/runtime_paths.mjs');
 
-    const daemonPayloadDir = join(outputDir, 'daemon-payload');
-    const daemonTarget = componentArtifacts.resolveCurrentBinaryTarget({
-      availableTargets: componentArtifacts.CLI_BINARY_TARGETS,
+  const root = await mkdtemp(join(tmpdir(), 'split-launcher-plugin-build-'));
+  const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+  try {
+    const artifactFingerprint = 'daemon-code';
+    const supportFingerprint = 'daemon-dependencies';
+    const artifactDir = resolveStackComponentArtifactDir({
+      stackBaseDir: root, component: 'daemon', fingerprint: artifactFingerprint,
     });
-    const daemon = await componentArtifacts.buildCliBinaryArtifactCodePayload({
+    const codePayloadDir = artifactPayloadDir(artifactDir);
+    const supportPayloadDir = artifactPayloadDir(resolveStackComponentArtifactDir({
+      stackBaseDir: root, component: 'daemon-support', fingerprint: supportFingerprint,
+    }));
+
+    // Stage only the support files this command loads, using the installed esbuild
+    // package and its real platform executable at the locations the publisher uses.
+    const resolveFromPackageJsonPath = join(repoRoot, 'apps', 'cli', 'package.json');
+    await mkdir(join(supportPayloadDir, 'tools'), { recursive: true });
+    const esbuild = resolveInstalledRuntimePackage({ packageName: 'esbuild', resolveFromPackageJsonPath });
+    const nativePackage = `@esbuild/${process.platform}-${process.arch}`;
+    const native = resolveInstalledRuntimePackage({
+      packageName: nativePackage, resolveFromPackageJsonPath: esbuild.packageJsonPath,
+    });
+    const supportModules = join(supportPayloadDir, 'node_modules');
+    await mkdir(join(supportModules, '@esbuild'), { recursive: true });
+    await cp(esbuild.packageDir, join(supportModules, 'esbuild'), { recursive: true, dereference: true });
+    await cp(native.packageDir, join(supportModules, nativePackage), { recursive: true, dereference: true });
+    for (const packageName of ['jiti', 'pino', 'thread-stream']) {
+      const installed = resolveInstalledRuntimePackage({ packageName, resolveFromPackageJsonPath });
+      await symlink(installed.packageDir, join(supportModules, packageName), directoryLink);
+    }
+
+    const prepareUi = join(repoRoot, 'apps', 'ui', 'scripts', 'prepareSourcePluginUiArtifacts.mjs');
+    const { entrypoint } = await buildCliBinaryArtifactCodePayload({
       repoRoot,
-      payloadDir: daemonPayloadDir,
-      target: daemonTarget,
-      externals: [],
+      payloadDir: codePayloadDir,
+      async runCommand(command, args, options) {
+        // This subprocess produces unrelated bundled plugin UI assets. The
+        // real CLI graph, native launcher and authored plugin still build.
+        if (args.includes(prepareUi)) return;
+        return await execOrThrow(command, args, options);
+      },
     });
-    assert.ok(
-      statSync(join(daemonPayloadDir, daemon.executableName)).size > 0,
-      'compiled daemon binary must be non-empty',
-    );
+    await linkDaemonSupportPayload({ codePayloadDir, supportPayloadDir });
+    await writeArtifactManifest({
+      artifactDir,
+      manifest: {
+        version: 1, component: 'daemon', artifactFingerprint, sourceFingerprint: artifactFingerprint,
+        daemonSupportArtifactFingerprint: supportFingerprint, payloadDir: 'payload', entrypoint,
+      },
+    });
+
+    const author = join(root, 'author');
+    await mkdir(author);
+    await writeFile(join(author, 'package.json'), JSON.stringify({ name: 'author-fixture', type: 'module', main: './index.ts' }));
+    await writeFile(join(author, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: { module: 'NodeNext', outDir: 'dist', rootDir: '.', types: [] },
+      files: ['index.ts'],
+    }));
+    const pluginManifest = {
+      schemaVersion: 2, id: 'example.author-fixture', version: '1.0.0', displayName: 'Author fixture',
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
+      entrypoints: { daemon: './.happier-plugin-build/daemon.js' }, contributes: {},
+    };
+    await writeFile(join(author, 'index.ts'),
+      `export const manifest = ${JSON.stringify(pluginManifest)}; export function activate() {}\n`);
+    const compiler = resolveInstalledRuntimePackage({
+      packageName: '@typescript/native', resolveFromPackageJsonPath: join(repoRoot, 'package.json'),
+    });
+    for (const [name, path] of [
+      ['@happier-dev/plugin-sdk', join(repoRoot, 'packages', 'plugin-sdk')],
+      ['@typescript/native', compiler.packageDir],
+    ]) {
+      const link = join(author, 'node_modules', name);
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(path, link, directoryLink);
+    }
+
+    const env = {
+      ...process.env,
+      HAPPIER_HOME_DIR: join(root, 'home'),
+      HAPPIER_MANAGED_TOOLS_ROOT: join(root, 'managed-tools'),
+      HAPPIER_CLI_PACKAGE_ROOT: '',
+      HAPPIER_MANAGED_NODE_BIN: '',
+      HAPPIER_NODE_PATH: '',
+      NODE_OPTIONS: '',
+    };
+    const runtime = managedJavaScriptRuntimeBinPath(env);
+    await mkdir(dirname(runtime), { recursive: true });
+    if (process.platform === 'win32') {
+      await writeFile(runtime, `@"${process.execPath}" %*\r\n`);
+    } else {
+      await symlink(process.execPath, runtime);
+    }
+    const result = spawnSync(join(codePayloadDir, entrypoint), ['plugins', 'dev', 'build', author, '--json'], {
+      cwd: author, env: { ...env, HAPPIER_JS_RUNTIME_PATH: runtime }, encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const bundle = await import(pathToFileURL(join(author, pluginManifest.entrypoints.daemon)).href);
+    assert.equal(bundle.manifest.id, pluginManifest.id);
+    assert.equal(typeof bundle.activate, 'function');
   } finally {
-    rmSync(outputDir, { recursive: true, force: true });
+    await rm(root, { force: true, recursive: true });
   }
 });
 

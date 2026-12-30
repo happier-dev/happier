@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { describe, expect, it } from 'vitest';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
+  nameSessionInOwnerMetadataV1,
   SessionOwnerMetadataV1Schema,
   sealSessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol';
@@ -103,19 +104,38 @@ describe('decryptStoredSessionPayload (plaintext)', () => {
   });
 
   it('resolves stored content mode from session.encryptionMode', () => {
-    expect(resolveSessionStoredContentEncryptionMode(undefined)).toBe('e2ee');
-    expect(resolveSessionStoredContentEncryptionMode({})).toBe('e2ee');
-    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'e2ee' })).toBe('e2ee');
-    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain' })).toBe('plain');
-    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'unknown' }))
+    expect(resolveSessionStoredContentEncryptionMode(undefined, false, { noOwnerEvidence: 'session-principal' })).toBe('e2ee');
+    expect(resolveSessionStoredContentEncryptionMode({}, false, { noOwnerEvidence: 'session-principal' })).toBe('e2ee');
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'e2ee' }, false, { noOwnerEvidence: 'session-principal' })).toBe('e2ee');
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain' }, false, { noOwnerEvidence: 'session-principal' })).toBe('plain');
+    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'unknown' }, false, { noOwnerEvidence: 'session-principal' }))
       .toThrow('Session stored content encryption mode mismatch');
   });
 
   it('refuses a Home-reported plain Session row that carries an E2EE data-key envelope', () => {
     // Persisted Session mode never transitions; the envelope proves this Session was created E2EE.
-    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' }))
+    expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' }, false, { noOwnerEvidence: 'session-principal' }))
       .toThrow(expect.objectContaining({ code: 'account_mode_downgrade_unverified', canTryAgain: false }));
-    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: null })).toBe('plain');
+    expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: null }, false, { noOwnerEvidence: 'session-principal' })).toBe('plain');
+  });
+
+  it('uses an authenticated owner record as mode evidence independent of the access projection', () => {
+    const id = 'editor-session';
+    const encryption = { type: 'legacy', secret: new Uint8Array(32).fill(15) } as const;
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: encryption,
+      ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(id, new Uint8Array(32).fill(16)) },
+      randomBytes: length => new Uint8Array(length).fill(17),
+    });
+    const row = { id, encryptionMode: 'plain', metadataLayoutVersion: 1, ownerMetadata,
+      share: { accessLevel: 'edit', canApprovePermissions: false } };
+    expect(() => resolveSessionStoredContentEncryptionMode(row, false, {
+      credentials: { token: 'owner', encryption },
+    })).toThrow(expect.objectContaining({ code: 'account_mode_downgrade_unverified' }));
+    expect(resolveSessionStoredContentEncryptionMode(row, false, {
+      credentials: { token: 'editor', encryption: { ...encryption, secret: new Uint8Array(32).fill(18) } },
+    })).toBe('plain');
   });
 
   it('parses JSON when mode is plain', () => {

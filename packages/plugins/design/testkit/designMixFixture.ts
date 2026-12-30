@@ -1,6 +1,6 @@
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
-import { computeSha256HexDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
@@ -12,6 +12,7 @@ import {
     DESIGN_WORK_ARTIFACT_KIND_V1,
     type ArtifactBodyV1,
 } from '@happier-dev/plugin-sdk/resources';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import type { ActionSessionAddressV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { ACTION_INVOKE_ACTION_ID_V1, ComposerAttachmentResolveResultV1Schema, createActionExecutor, executeCanvasEditDecisionV1, type ActionExecutorDeps } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
@@ -22,7 +23,7 @@ import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../../../protocol/src/actions
 import { activate, activateAccount, manifest } from '../src/manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../src/actions/designActionIds.js';
 import { designProposalActions } from '../src/actions/designProposalActions.js';
-import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageAssetV1 } from '../src/artifacts/designPackageV1.js';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../src/artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../src/artifacts/designWorkV1.js';
 
 type CanvasEditDecisionInputV1 = ReturnType<typeof CanvasEditDecisionInputV1Schema.parse>;
@@ -59,14 +60,18 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], beforeAction, sessionSendRefusal }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, designBuilds, reviewedHandoffInput }: {
     team?: boolean;
+    designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
     /** Pictures a Work can use. A Work that lists one is stored as a Design package. */
     pictures?: readonly DesignPackageAssetV1[];
+    fontFaces?: readonly DesignPackageFontFaceV1[];
     beforeAction?: (id: string) => Promise<void> | void;
+    reviewedHandoffInput?: JsonValue;
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
+    sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
     firstVariant?: ReturnType<typeof pinned>;
 } = {}) {
     const accountScope = { serverId, accountId: 'requester' };
@@ -80,11 +85,14 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     revisions.set(firstVariant.ref.artifactId, firstVariant.revision);
     type RetainedBody = { body: ArtifactBodyV1; bytes?: Uint8Array };
     const retained = new Map<string, Map<number, RetainedBody>>();
+    const received = new WeakMap<ReturnType<typeof work>, Uint8Array>();
     function storedBody(row: ReturnType<typeof work>, packaged = false): RetainedBody {
         const snapshot = JSON.stringify(row);
         const assets = pictures.filter(picture => row.assets.includes(picture.assetId));
-        if (!packaged && !assets.length) return { body: snapshot };
-        const bytes = encodeDesignPackageV1({ snapshot, assets });
+        if (!packaged && !assets.length && !received.has(row)) return { body: snapshot };
+        const bytes = received.get(row) ?? encodeDesignPackageV1({ snapshot, assets,
+            fontFaces: fontFaces.filter(face => assets.some(asset => asset.assetId === face.assetId)),
+        });
         return { bytes, body: { blobId: '813ab162-01b7-4ab1-af93-3d873b2a1b29', mime: DESIGN_PACKAGE_MIME_V1,
             sizeBytes: bytes.byteLength, sha256: computeSha256HexDigest(bytes) } };
     }
@@ -145,10 +153,12 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     const messageWrites: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0][] = [];
     const sessionTargetsV1 = { actionId: ACTION_INVOKE_ACTION_ID_V1, field: 'sessionId', targets: [targetSession], selector: false };
     const signal = new AbortController().signal;
+    const approvalContext = { serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId,
+        sessionTargetsV1, defaultSessionId: 'ambient-session', surface: 'ui', authority: 'account_automation' } as const;
     const { resolveCurrentPluginMaterializationRef } = createPluginActionCallerMaterializationFixture(DESIGN_PLUGIN_ID);
     const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
-        readActionsSettings: () => ({ v: 1, actions: {}, approvalWaivedSurfaces: {
+        readActionsSettings: () => ({ v: 1, actions: {}, approvalWaivedSurfaces: reviewedHandoffInput ? {} : {
             [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'],
             [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['plugin'],
         } }),
@@ -162,7 +172,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             const refusal = sessionSendRefusal?.();
             if (refusal) return refusal;
             messageWrites.push(write);
-            return { status: 'accepted', localId: 'pending' };
+            return sessionSendReceipt ?? { status: 'accepted', localId: 'pending' };
         },
     });
     const handoffActions = createPluginInvocationActionsService({
@@ -171,8 +181,12 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             contribution: { id: DESIGN_ACTION_IDS.mixHandoff, qualifiedId: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.mixHandoff}` },
             surface: 'ui', occurrenceId: 'design-mix', sourceCustody: { kind: 'development', registeredRootId: 'design-fixture' },
             resolveCurrentPluginMaterializationRef, signal, isOccurrenceCurrent: () => true,
-            approvalContext: { serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId, sessionTargetsV1,
-                defaultSessionId: 'ambient-session' },
+            approvalContext,
+            ...(reviewedHandoffInput ? { currentIntentParent: createHostReviewedChildPortV1({
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                input: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.mixHandoff }, input: reviewedHandoffInput },
+                context: approvalContext, reviewAdmitted: true, personDecision: true,
+            }).parent } : {}),
         },
         actionExecutor: executor,
         invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
@@ -231,13 +245,16 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     }
                     const uploaded = 'uploadHandle' in edit ? options?.artifactBinaryTransfer?.consume?.(edit) : undefined;
                     if (!uploaded && !('body' in edit)) throw new Error('Expected the Design write');
-                    advance(edit.artifactId, DesignWorkV1Schema.parse(JSON.parse(uploaded
-                        ? decodeDesignPackageV1(uploaded.bytes).snapshot : (edit as { body: string }).body)));
+                    const next = DesignWorkV1Schema.parse(JSON.parse(uploaded
+                        ? decodeDesignPackageV1(uploaded.bytes).snapshot : (edit as { body: string }).body));
+                    if (uploaded) received.set(next, uploaded.bytes);
+                    advance(edit.artifactId, next);
                     return ArtifactActionOutputSchemasV1[id].parse({ artifactId: edit.artifactId, revision: revisions.get(edit.artifactId) });
                 }
                 case 'discussion.create': {
                     const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(value);
-                    const producerV1 = proposalSessionId ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                    const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(input.firstMessage.content)
+                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
                     proposals.push(input);
                     const suffix = threads.size ? `-${threads.size + 1}` : '';
                     const discussionId = `new-design-discussion${suffix}`;
@@ -269,12 +286,13 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     const thread = threads.get(reply.discussionId);
                     const seq = (thread?.messages.length ?? 1) + 1;
                     const messageId = seq === 2 ? 'proposal-message' : `proposal-message-${seq}`;
-                    const producerV1 = proposalSessionId ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                    const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(reply.content)
+                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
                     const posted = DiscussionPostResultV1Schema.parse({
                         v: 1, serverId, messageSeq: seq,
                         message: { id: messageId, seq, discussionId: reply.discussionId, createdAt: thread ? nextAt() : 2,
                             localId: reply.localId, authorAccountId: accountScope.accountId, accountActor: null,
-                            producerV1, mentionedAccountIds: [], content: reply.content,
+                            producerV1, mentionedAccountIds: [], content: reply.content, replyTarget: reply.replyTarget,
                             messageRef: { kind: 'discussion', discussion: { serverId, discussionId: reply.discussionId }, messageId },
                             ...disposition(reply.content) },
                     });
@@ -287,8 +305,14 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         discussions: state === 'archived' ? [] : [...threads.values()].map(({ discussion, messages }) => {
                             const { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } = messages.at(-1)!;
                             return { ...discussion, messageSeq: seq, firstMessage: messages[0],
+                                newestOpenCanvasProposal: messages.findLast(message => message.docEditProposalDispositionV1?.state === 'open') ?? null,
                                 latestMessage: { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } };
                         }) });
+                }
+                case 'discussion.get': {
+                    const { discussionId } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.get'].parse(value);
+                    const { discussion, messages } = threads.get(discussionId)!;
+                    return { v: 1, serverId, discussion: { ...discussion, messageSeq: messages.length } };
                 }
                 case 'discussion.read': {
                     const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(value);
@@ -307,9 +331,11 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         },
     } as ActionsService;
     const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
-    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage } });
+    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage, ...(designBuilds ? { designBuilds } : {}) } });
     return {
-        invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(action, input, { accountScope, sessionTargetsV1 }),
+        invoke: (action: string, input: Parameters<typeof kit.invokeAction>[1],
+            caller?: Pick<NonNullable<Parameters<typeof kit.invokeAction>[2]>, 'surface' | 'sessionId'>) =>
+            kit.invokeAction(action, input, { accountScope, sessionTargetsV1, ...caller }),
         executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, storedBodyAt, decideProposal, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),
         get sends() {
             return messageWrites.map(write => ({

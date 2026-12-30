@@ -95,15 +95,15 @@ async function readDeviceLocalStorageStringUnserialized(key: string): Promise<st
         const legacyValue = legacyStorage?.getItem(key) ?? null;
         if (legacyValue === null) return null;
 
+        // A concurrent writer may have populated primary custody after the
+        // initial miss. Re-read before migration so legacy bytes can never
+        // overwrite a newer credential.
+        const concurrentPrimary = await readDesktopSecureStorageString(key);
+        if (concurrentPrimary !== null) {
+            legacyStorage?.removeItem(key);
+            return concurrentPrimary;
+        }
         try {
-            // A concurrent writer may have populated primary custody after the
-            // initial miss. Re-read before migration so legacy bytes can never
-            // overwrite a newer credential.
-            const concurrentPrimary = await readDesktopSecureStorageString(key);
-            if (concurrentPrimary !== null) {
-                legacyStorage?.removeItem(key);
-                return concurrentPrimary;
-            }
             await writeDesktopSecureStorageString(key, legacyValue);
             const verifiedValue = await readDesktopSecureStorageString(key);
             if (verifiedValue === legacyValue) {
@@ -128,15 +128,11 @@ async function readDeviceLocalStorageStringUnserialized(key: string): Promise<st
 async function writeDeviceLocalStorageStringUnserialized(key: string, value: string): Promise<void> {
     if (isEmbedWindowContext()) { embedLocalValues.set(key, value); return; }
     if (isDesktopWebRuntime()) {
-        try {
-            await writeDesktopSecureStorageString(key, value);
-            const verifiedValue = await readDesktopSecureStorageString(key);
-            if (verifiedValue !== value) {
-                throw new Error('Desktop secure storage write verification failed');
-            }
-        } catch (error) {
-            await discardUnverifiedDesktopStorageString(key);
-            throw error;
+        // A failure leaves what is there: it can be the only copy of an earlier sign-in or key.
+        await writeDesktopSecureStorageString(key, value);
+        const verifiedValue = await readDesktopSecureStorageString(key);
+        if (verifiedValue !== value) {
+            throw new Error('Desktop secure storage write verification failed');
         }
         resolveWebStorageBackend()?.removeItem(key);
         return;

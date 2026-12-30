@@ -341,6 +341,8 @@ export function resolvePluginMachineExecutionOriginPresentation(
         detail: selection.state.kind === 'unavailable'
             ? selection.state.reasons.map(originReasonDetail).join(' · ')
             : t('settingsPlugins.targetSelection.selectionRequired'),
+        ...(selection.state.kind === 'unavailable' && selection.state.reasons.length > 0
+            && selection.state.reasons.every(reason => reason === 'offline') ? { presence: 'offline' as const } : {}),
         selected: false,
         unavailable: false,
         needsPerson: true,
@@ -453,7 +455,6 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const clearAccessibilityScope = props.groupTitle ?? t('settingsPlugins.executionOriginTitle');
 
     const canChoose = hasCandidates || hasChoice;
-    const canChangeOrigin = hasCandidates && props.selection.state.kind !== 'unavailable';
     const menuMeta = !rail ? '' : [current.titleParts?.name ?? current.title,
         current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : null].filter(Boolean).join(' · ');
     const leading = React.useMemo(() => publishLeading && !current.needsPerson && !props.selection.loading && canChoose
@@ -471,7 +472,8 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const canvasFit = toolbarFit && 'canvas' in toolbarFit ? toolbarFit : undefined;
     const publishCanvas = canvasFit?.publish;
     const chipName = props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
-    const canvasLabel = chipName !== undefined || hasCandidates || Boolean(storedTarget) ? chipName ?? groupTitle : undefined;
+    const canvasLabel = chipName === undefined && !hasCandidates && !storedTarget ? undefined
+        : canvasFit?.fileMenu && chipName !== undefined ? current.title : chipName ?? groupTitle;
     const canvasNote = current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : undefined;
     const openCanvasPicker = React.useCallback(() => setPickerOpen(true), [setPickerOpen]);
     React.useLayoutEffect(() => {
@@ -558,6 +560,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
             onFinished={finishApproval} onScopeChanged={dismissApproval} /> : null}</>;
     }
 
+    const canChangeOrigin = props.selection.candidates.some(isPluginMachineExecutionOriginCandidateSelectable);
     return (
         <>
             {projectionDemands}
@@ -609,7 +612,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
                         selectable: isPluginMachineExecutionOriginCandidateSelectable(machine.candidate),
                     })}
                     getMachineKey={(machine) => exactOriginKey(machine.origin)}
-                    isMachineSelected={(machine) => exactOriginsEqual(selectedOrigin, machine.origin)}
+                    isMachineSelected={isChosenRow}
                     testIdPrefix={props.testIDPrefix}
                 />}
                 </PluginOriginPickerGroups>

@@ -3,12 +3,19 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonState } from '@/api/types';
 import { projectPath } from '@/projectPath';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+
+import type { ProviderAccountUsagePersistenceScheduler } from './connectedServices/accountUsage/persistence';
+import type { RequesterSessionRuntimeContext } from './sessionEncryption/requesterSessionCredentials';
 
 type ShutdownSource = 'happier-app' | 'happier-cli' | 'os-signal' | 'exception';
 type MachineConnectionListener = Parameters<import('@/api/apiMachine').ApiMachineClient['onConnectionStateChange']>[0];
 type BuildHappyCliSubprocessLaunchSpec = typeof import('@/utils/spawnHappyCLI').buildHappyCliSubprocessLaunchSpec;
 let restoreHttpAdapter: (() => void) | null = null;
+const homeFeatures = FeaturesResponseSchema.parse({
+  features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+  capabilities: {},
+});
 
 const harness = vi.hoisted(() => {
   // A real daemon credential is a JWT whose `sub` is the Account. The previous opaque
@@ -313,7 +320,9 @@ vi.mock('@/utils/spawnHappyCLI', () => ({
   buildHappyCliSubprocessInvocation: vi.fn(),
   buildHappyCliSubprocessLaunchSpec: vi.fn<BuildHappyCliSubprocessLaunchSpec>(),
   pruneHappyCliRunnerSnapshots: vi.fn(),
-  spawnHappyCLI: vi.fn(),
+  spawnHappyCLI: vi.fn(() => {
+    throw new Error('No subprocess is available in this startup fixture');
+  }),
 }));
 
 vi.mock('@/session/runtime/catalogHooks', () => ({
@@ -590,11 +599,10 @@ describe('startDaemon automation wiring (integration)', () => {
     // Home identity/authentication use real clients; only HTTP and native-carrier
     // selection are supplied here, so startup cannot silently wait on a live Home.
     vi.stubEnv('HAPPIER_HOME_CARRIER_POLICY', 'standard_only');
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       return url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated'
-        ? Response.json(features)
+        ? Response.json(homeFeatures)
         : new Response(null, { status: 404 });
     }));
     const { default: axios } = await import('axios');
@@ -1132,7 +1140,7 @@ describe('startDaemon automation wiring (integration)', () => {
       await vi.waitFor(() => {
         expect(resolveServerFeaturesSnapshot?.()).toMatchObject({
           status: 'ready',
-          features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
+          features: homeFeatures,
           provenance: 'authenticated',
         });
       });
@@ -1176,6 +1184,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: async () => {},
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1371,6 +1380,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: async () => {},
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1436,6 +1446,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: async () => {},
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1639,6 +1650,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: machineConnectionPublicationsResume,
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1917,6 +1929,101 @@ describe('startDaemon automation wiring (integration)', () => {
       exitSpy.mockRestore();
     }
   });
+
+  it('drains queued provider usage for a tracked requester Session on graceful stop', async () => {
+    const { default: axios } = await import('axios');
+    const { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } = await import('@happier-dev/protocol');
+    const { QualifiedProviderAccountUsageWriteV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+    const { normalizeAcquiredProviderAccountUsageSnapshot } = await import('./connectedServices/accountUsage/acquiredSnapshot');
+    const { createProviderAccountUsagePersistenceScheduler } = await import('./connectedServices/accountUsage/persistence');
+    const { createAccountEncryptionCurrentnessRequestFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { reattachTrackedSessionsFromMarkers } = await import('./sessions/reattachFromMarkers');
+    const { startDaemon } = await import('./startDaemon');
+    const { machineId } = harness.createDaemonAuthResult();
+    const requesterCredentials = { token: 'requester-usage-token', encryption: null };
+    const homeResponse = createDeferred<void>();
+    const drainStarted = createDeferred<void>();
+    const started: string[] = [];
+    const written: Array<{ accountId: string; authorization: unknown }> = [];
+    const otherRequests = axios.getAdapter(axios.defaults.adapter);
+    axios.defaults.adapter = async config => {
+      const path = new URL(config.url ?? '', config.baseURL).pathname;
+      if (config.method === 'post' && path === '/v4/connect/qualified/provider-account-usage') {
+        const accountId = QualifiedProviderAccountUsageWriteV4Schema.parse(JSON.parse(config.data)).source.ref.accountId;
+        started.push(accountId);
+        await homeResponse.promise;
+        if (config.signal?.aborted) throw new axios.CanceledError();
+        written.push({ accountId, authorization: config.headers.get('Authorization') });
+        return { config, headers: {}, statusText: 'fixture', status: 200, data: { success: true, source: { status: 'linked' } } };
+      }
+      return await otherRequests(config);
+    };
+
+    harness.setAutoShutdownAfterAutomationStart(false);
+    let writtenAtExit: typeof written = [];
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      writtenAtExit = [...written];
+    }) as never);
+    const run = startDaemon();
+    let scheduler: ProviderAccountUsagePersistenceScheduler | undefined;
+    try {
+      await vi.waitFor(() => expect(harness.startAutomationWorker).toHaveBeenCalledOnce(), startupWait);
+      scheduler = createProviderAccountUsagePersistenceScheduler({
+        credentials: requesterCredentials, now: Date.now,
+        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(requesterCredentials),
+      });
+      const trackedSessions = vi.mocked(reattachTrackedSessionsFromMarkers).mock.calls[0]?.[0].trackedSessionsByKey;
+      if (!trackedSessions) throw new Error('Daemon did not initialize tracked Session custody');
+      const trackingKey = mintSessionTrackingKey();
+      const sessionId = 'requester-usage-session';
+      const attribution = { v: 1, serverId: 'default', accountId: 'requester-account', machineId, installationId: 'requester-installation' } as const;
+      // The real custody resolver reads an already authenticated requester Session. The fixture
+      // supplies the earlier runner startup and stands in for its Home currentness observation.
+      const requesterContext = {
+        bootstrap: { attribution, getBoundSessionId: () => sessionId, credentials: requesterCredentials },
+        isCurrent: async () => true,
+        providerAccountUsagePersistence: scheduler,
+      } as unknown as RequesterSessionRuntimeContext;
+      trackedSessions.set(trackingKey, { trackingKey, pid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
+        requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: requesterContext });
+
+      const flush = scheduler.flush;
+      vi.spyOn(scheduler, 'flush').mockImplementation(timeoutMs => {
+        if (timeoutMs > 0) drainStarted.resolve();
+        return flush(timeoutMs);
+      });
+      const observedAtMs = Date.now();
+      const recordKey = { providerId: 'codex', accountSubjectId: 'provider-account', subjectKind: 'account', quotaScope: 'account' } as const;
+      const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(ProviderAccountUsageSnapshotV1Schema.parse({
+        v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'codex',
+        accountSubject: { kind: 'providerSubject', id: 'provider-account' }, observedAtMs, fetchedAtMs: observedAtMs,
+        staleAfterMs: 300_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data', meters: [],
+      }), { kind: 'acquired', acquiredAtMs: observedAtMs });
+      const accountIds = ['first', 'second', 'queued'];
+      for (const accountId of accountIds) {
+        await expect(scheduler.recordInBandSnapshot(snapshot, { targets: [{
+          source: { ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId }, bindingKind: 'account' },
+          expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', expectedConfigurationRevision: 'cfg-current',
+        }] })).resolves.toMatchObject({ status: 'enqueued' });
+      }
+      await vi.waitFor(() => expect([...started].sort()).toEqual(['first', 'second']));
+
+      harness.requestShutdown('happier-cli');
+      await Promise.race([drainStarted.promise, run]);
+      homeResponse.resolve();
+      await run;
+
+      expect(exitSpy).toHaveBeenCalledWith(0);
+      expect(writtenAtExit).toHaveLength(accountIds.length);
+      expect(writtenAtExit).toEqual(expect.arrayContaining(accountIds.map(accountId => ({ accountId, authorization: `Bearer ${requesterCredentials.token}` }))));
+    } finally {
+      homeResponse.resolve();
+      harness.requestShutdown('happier-cli');
+      await run.catch(() => undefined);
+      scheduler?.dispose();
+      exitSpy.mockRestore();
+    }
+  }, 30_000);
 
   it('warms authenticated Account Settings without blocking plugin runtime initialization', async () => {
     harness.setAutoShutdownAfterAutomationStart(false);

@@ -1,6 +1,8 @@
 import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1,
   computeProviderAccountUsageDaySummaryBasisDigest, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
   PROVIDER_ACCOUNT_USAGE_DAY_MS, type ProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { deriveProviderAccountUsagePace, resolveProviderAccountUsagePaceWindow, sameProviderAccountUsagePaceWindow,
+  sharesProviderAccountUsageWindowTerms } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { createProviderAccountUsageRecoveryReader, openProviderAccountUsageHistoryPageV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -15,6 +17,37 @@ type SummaryCoverageConflict = Extract<Awaited<ReturnType<typeof writeQualifiedP
 type MaintenanceRead = Readonly<{ recordId: string; range: { startAtMs: number; endAtMs: number } }>;
 type MaintenanceResult = Awaited<ReturnType<typeof readQualifiedProviderAccountUsageDaySummariesV4>>;
 type MaintenanceIndexReader = (query: MaintenanceRead) => Promise<MaintenanceResult>;
+
+function losesPrecedingResetReading(
+  summary: ProviderAccountUsageDaySummaryV1,
+  snapshots: readonly ProviderAccountUsageDaySummaryV1['lastSnapshot'][],
+  previous: ProviderAccountUsageDaySummaryV1 | undefined,
+): boolean {
+  const observations = [...(previous?.windows.map(window => window.lastSnapshot) ?? []), ...snapshots]
+    .sort((left, right) => left.fetchedAtMs - right.fetchedAtMs);
+  const seenMeters = new Set<string>();
+  for (const snapshot of observations) for (const { meterId } of snapshot.meters) {
+    // Only the first observation per meter can be paired with the previous day.
+    if (seenMeters.has(meterId)) continue;
+    seenMeters.add(meterId);
+    const pace = deriveProviderAccountUsagePace({ snapshot, meterId, nowMs: snapshot.observedAtMs });
+    if (pace.status !== 'available' && pace.reason !== 'zero_elapsed') continue;
+    const firstWindow = resolveProviderAccountUsagePaceWindow(snapshot, meterId);
+    if (!firstWindow) continue;
+    // Chart reconstruction uses the saved endpoint of each window, even one that ended earlier that day.
+    const retained = summary.windows.find(window => {
+      if (window.meterId !== meterId || window.firstObservedAtMs > snapshot.fetchedAtMs) return false;
+      const current = window.lastSnapshot;
+      const retainedWindow = resolveProviderAccountUsagePaceWindow(current, meterId);
+      return retainedWindow && sameProviderAccountUsagePaceWindow(firstWindow, retainedWindow)
+        && sharesProviderAccountUsageWindowTerms({ previous: snapshot, current, meterId });
+    })?.lastSnapshot;
+    if (!retained) return true;
+    const retainedPace = deriveProviderAccountUsagePace({ snapshot: retained, meterId, nowMs: retained.observedAtMs });
+    if (retainedPace.status !== 'available' && retainedPace.reason !== 'zero_elapsed') return true;
+  }
+  return false;
+}
 
 function readMaintenanceIndex(input: Readonly<{ token: string; signal?: AbortSignal }>, query: MaintenanceRead) {
   return readQualifiedProviderAccountUsageDaySummariesV4({ ...input, query: { ...query, includeMissingDays: true,
@@ -104,6 +137,8 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
       if (!snapshots.length && !previous) continue; // A simultaneous covered sweep may already have removed this day.
       const summary = rewrite ?? buildProviderAccountUsageDaySummaryV1({ recordId: input.recordId, dayStartAtMs: missing.dayStartAtMs,
         snapshots, previous, precedingSnapshot: preceding?.lastSnapshot, completeDayHistory: true });
+      // Publishing coverage lets Home prune a first reading that the summary cannot replace.
+      if (!rewrite && missing.precedingSummary && !preceding && losesPrecedingResetReading(summary, snapshots, previous)) continue;
       const { material, randomBytes, writePolicy } = input;
       const content = input.accountMode === 'plain'
         ? { t: 'plain' as const, v: packProviderAccountUsageDaySummaryV1(summary) }

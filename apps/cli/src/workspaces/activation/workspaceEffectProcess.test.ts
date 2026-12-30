@@ -72,7 +72,7 @@ it.each(['keep_synced', 'keep_both_in_sync'] as const)('keeps native bootstrap a
       const bootstrap = await native.prepareBootstrapAtTarget({ v: 1, bootstrapOperationId: relationship.relationshipId,
         owner: { kind: 'relationship', relationshipId: relationship.relationshipId }, targetWorkspaceRefId: target.id,
         targetMachineId: controller.machineId, endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-        transientRelationship: relationship, createIfMissing: false, targetBootstrap: 'use_existing' });
+        transientRelationship: relationship, createIfMissing: false, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' });
       expect(bootstrap).toMatchObject({ state: 'ready', created: false });
       expect(await native.readFileHere({ relationshipId: relationship.relationshipId, workspaceRefId: target.id, path: 'kept.txt', maxBytes: 1024 }))
         .toMatchObject({ status: 'text', text: 'guest bytes' });

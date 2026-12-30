@@ -7,7 +7,7 @@ import { act, cloneElement, useMemo, useState, type ReactElement, type ReactNode
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -17,6 +17,8 @@ import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
 import germanTexts from '../i18n/de.json' with { type: 'json' };
 import { socialDrafts } from '../drafts.js';
 import * as social from '../manifest.js';
+import { accountInfoList } from '../posting.js';
+import { postingAccountProfile } from '../providerProtocol.js';
 import { scheduledPosts } from '../postRecords.js';
 import { readDesignSocialDraft } from '../../../design/src/ui/designStudioRoutes.js';
 import { designSocialLaunch } from '../../../design/src/ui/designWorkIntents.js';
@@ -34,7 +36,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { nativeProviders } from '../providerRegistry.js';
+import { instagramConstraints, nativeProviders } from '../providerRegistry.js';
 import {
   ACCOUNTS,
   LINKEDIN_ACCOUNT,
@@ -126,6 +128,8 @@ async function mount(
   element: () => ReactNode,
   platform: 'web' | 'ios' = 'web',
   translations?: Readonly<Record<string, string>>,
+  detailsPane = false,
+  overlays = false,
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -138,7 +142,7 @@ async function mount(
         platform,
         ...(translations === undefined ? {} : { translations }),
       }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays, ...(detailsPane ? { detailsPane: { available: true } } : {}) }),
     });
   });
   mounted.push(fixture);
@@ -151,6 +155,7 @@ async function mountNative(
   launchInput?: JsonValue,
   adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
   surfaceContext = createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+  subPath?: string,
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -159,6 +164,7 @@ async function mountNative(
       authorPlugin: { id: 'happier.social', version: '0.0.0' },
       surface: context => surface({ ...context, activity: { active: true } }),
       ...(launchInput === undefined ? {} : { launchInput }),
+      ...(subPath === undefined ? {} : { subPath }),
       surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(adapterOptions),
       handlers,
@@ -383,7 +389,7 @@ describe('Social native surfaces', () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const saved = { id: 'retained-inventory-failure', account: nativeAccount, scheduledAt: NOW,
       parts: [{ text: 'Retained release after inventory failure' }], automation: null,
-      outcome: { status: 'failed', code: 'rate_limited' } };
+      outcome: { status: 'failed', code: 'provider_rejected' } };
     const inventory = Promise.withResolvers<typeof nativeAccounts>();
     let accountReads = 0;
     let historyReads = 0;
@@ -411,6 +417,11 @@ describe('Social native surfaces', () => {
     expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
     expect(accountReads).toBe(2);
     expect(historyReads).toBe(1);
+    await page.press(await buttonNamed(page, 'Retained release after inventory failure'));
+    const detail = byTestId('social.post.detail.retained-inventory-failure');
+    expect(detail?.textContent).toContain('did not accept this post. Choose Post now to try again, or cancel the post.');
+    expect(detail?.textContent).not.toContain('Open it to see what to do next');
+    expect(await page.getByRole('button', { name: 'Post now' })).toBeDefined();
   });
 
   it('shows an unconfirmed claim without offering a second send', async () => {
@@ -445,6 +456,62 @@ describe('Social native surfaces', () => {
     expect(document.body.textContent).toContain('One post.');
     expect(document.body.textContent).not.toContain('A thread of 2 posts.');
 
+  });
+
+  it('offers the selected connection and profile after publication status needs sign-in', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const profileUrl = 'https://x.com/alice';
+    const connect = vi.fn();
+    const open = vi.fn();
+    const page = await mountNative(surface, {
+      openConnectedAccounts: connect,
+      openExternalLink: open,
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info/list') return null;
+        if (id === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) return {
+          items: [{ id: 'check-release', account: nativeAccount, scheduledAt: NOW,
+            parts: [{ text: 'Release to check' }], automation: null,
+            outcome: { status: 'outcome_unknown', code: 'reconnect_required', profileUrl, posts: [], failedIndex: 0 } }],
+          nextCursor: null,
+        };
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Release to check'));
+    expect(await page.queryByText('Sign in again to check whether this post went out.')).toBeDefined();
+    await page.press(await page.getByRole('button', { name: 'Reconnect' }));
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ request: nativeAccount }));
+    await page.press(await page.getByRole('button', { name: 'Verify on profile' }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: profileUrl }));
+    expect(await page.queryByRole('button', { name: 'Post now' })).toBeUndefined();
+  });
+
+  it('offers the account reconnection when the network refused the saved post for expired sign-in', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const connect = vi.fn();
+    const page = await mountNative(surface, {
+      openConnectedAccounts: connect,
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info/list') return null;
+        if (id === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) return {
+          items: [{ id: 'expired-sign-in', account: nativeAccount, scheduledAt: NOW,
+            parts: [{ text: 'Release after sign-in' }], automation: null,
+            outcome: { status: 'failed', code: 'reconnect_required' } }],
+          nextCursor: null,
+        };
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Release after sign-in'));
+    expect(await page.getByRole('button', { name: 'Post now' })).toBeDefined();
+    await page.press(await page.getByRole('button', { name: 'Reconnect' }));
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ request: nativeAccount }));
   });
 
   it('uses the account profile and lets a person load and answer a published comment', async () => {
@@ -557,6 +624,132 @@ describe('Social native surfaces', () => {
     expect(historyReads - beforeSave, 'Only an applied edit can invalidate history').toBe(extraReads);
   });
 
+  it('publishes from the mounted composer and opens the stored post in Published', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const copy = 'Sent from the open Posts page';
+    const link = 'https://x.com/alice/status/123';
+    const publish = vi.fn(async ({ operationId }: { operationId: string }) => ({
+      operationId, targets: [{ entryDigest: 'alice', reviewedPartsDigest: 'reviewed',
+        outcome: { status: 'published', publishedAt: Date.now(), posts: [{ id: '123', url: link }] } }],
+    }));
+    const actionHost = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => collection } },
+      actions: { async execute(id: string, _input: unknown, options: ActionExecutionOptions) {
+        if (id !== SOCIAL_SCHEDULED_POST_ACTION_V1.list) throw new PluginError({ code: 'action_unavailable' });
+        options.cloudSocialPost?.openedPage?.({ rows: [] });
+        return { items: [] };
+      } },
+    } as never });
+    onTestFinished(() => actionHost.dispose());
+    const publishDefinition = social.actions[SOCIAL_ACTIONS.publish];
+    // The testkit's Account dispatcher exposes only the generic execution service.
+    // Give the real Account handler the same Broker seam as the App dispatcher.
+    const publishAction = vi.fn((input: JsonValue) => publishDefinition.run(publishDefinition.inputSchema.parse(input), {
+      surface: 'ui', requesterAccount: { accountId: 'publisher' }, invokedAtMs: Date.now(), signal: new AbortController().signal,
+      services: {
+        storage: { account: { collection: () => collection } },
+        connectedAccounts: { getBinding: async () => ({ account: nativeAccount, secretLocation: 'broker' }) },
+        actions: { cloudSocialSchedule: { publish } },
+      },
+    } as unknown as PluginAccountActionContext));
+    const page = await mountNative(context => cloneElement(surface(context) as ReactElement<{ dataClient?: unknown }>, {
+      dataClient: { watchAccountData: async (selection: { kind: string }, notify: () => void) => selection.kind === 'collection'
+        ? collection.watch({ kind: 'collection' }, notify) : { dispose() {} } },
+    }), {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'action.spec.get') return {};
+        if (id === SOCIAL_ACTIONS.publish) return publishAction((input ?? {}) as JsonValue);
+        if (id !== SOCIAL_ACTIONS.scheduledList) return null;
+        return actionHost.invokeAction(id, (input ?? {}) as JsonValue, { surface: 'ui', requesterAccount: { accountId: 'publisher' } });
+      },
+    });
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', copy);
+    await page.press(await page.findByRole('button', { name: 'Post to 1 account' }));
+    await vi.waitFor(() => expect(publishAction).toHaveBeenCalledTimes(1));
+    await expect(publishAction.mock.results[0]!.value).resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+    await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, copy));
+    const { rows } = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.value.outcome).toMatchObject({ posts: [{ id: '123', url: link }] });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads the open Queue once for a Collection change and once for a Home change', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const social = await import('../manifest.js');
+    const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const row = { id: 'queued', account: nativeAccount, scheduledAt: Date.now() + 86_400_000,
+      automationId: 'queued-automation', outcome: null, parts: [{ text: 'First queued post' }] };
+    const saved = await collection.put(row, { expectedRevision: 'absent' });
+    const project = { machineId: 'machine-1', directory: '/work/release' };
+    const automation = { automationId: row.automationId, revision: 1, enabled: true, missedSchedules: [], project };
+    let homeRows: { value: JsonValue; revision: number }[] = [];
+    const query = vi.fn(collection.query);
+    const actionHost = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => ({ ...collection, query }) } },
+      actions: { async execute(id: string, _input: unknown, options?: ActionExecutionOptions) {
+        if (id === 'workflow.trigger.list') return { sets: [automation] };
+        if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+          options?.cloudSocialPost?.openedPage?.({ rows: homeRows });
+          return { count: homeRows.length };
+        }
+        throw new PluginError({ code: 'action_unavailable' });
+      } },
+    } as never });
+    onTestFinished(() => actionHost.dispose());
+    let notifyHome: (() => void) | undefined;
+    const collectionDisposed = vi.fn();
+    const page = await mountNative(context => {
+      const entry = surface(context);
+      return cloneElement(entry as ReactElement<{ dataClient?: unknown }>, {
+        dataClient: { watchAccountData: async (
+          selection: { kind: 'kv'; key: string } | { kind: 'collection'; collectionId: string }, notify: () => void,
+        ) => {
+          if (selection.kind === 'collection' && selection.collectionId === scheduledPosts.id) {
+            const watch = collection.watch({ kind: 'collection' }, notify);
+            return { dispose() { watch.dispose(); collectionDisposed(); } };
+          }
+          if (selection.kind === 'kv' && selection.key === scheduledPosts.id) {
+            notifyHome = notify;
+            return { dispose() { notifyHome = undefined; } };
+          }
+          throw new Error('Unexpected Account data selection');
+        } },
+      });
+    }, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        return id === SOCIAL_ACTIONS.scheduledList ? actionHost.invokeAction(id, (input ?? {}) as JsonValue, {
+          surface: 'ui', requesterAccount: { accountId: 'publisher' },
+          chosenMachine: { machineId: project.machineId, installationId: 'installation' },
+        }) : null;
+      },
+    }, { view: 'queue' });
+    await buttonNamed(page, 'First queued post');
+    expect(query).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await collection.put({ ...row, parts: [{ text: 'Machine updated the post' }] }, { expectedRevision: saved.revision });
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+    await buttonNamed(page, 'Machine updated the post');
+
+    homeRows = [{ value: { ...row, id: 'home', parts: [{ text: 'Home added a post' }] }, revision: 1 }];
+    await act(async () => notifyHome?.());
+    expect(query).toHaveBeenCalledTimes(3);
+    await buttonNamed(page, 'Home added a post');
+    await page.dispose();
+    expect(collectionDisposed).toHaveBeenCalledOnce();
+    expect(notifyHome).toBeUndefined();
+  });
+
   it.each(['published', 'partial', 'failed'] as const)('refreshes two open Posts clients after Home settles %s and keeps the unsaved copy', async status => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const outcomePost = { id: 'home-post', url: 'https://x.com/alice/status/home-post' };
@@ -632,7 +825,11 @@ describe('Social native surfaces', () => {
     expect(field?.value).toBe('Keep my unsaved draft');
   });
 
-  it.each(['copy', 'time'] as const)('restores saved %s on Decline and applies the next approved edit once', async mode => {
+  it.each([
+    ['copy', 'approval_rejected'],
+    ['time', 'approval_rejected'],
+    ['copy', 'broker_operation_unavailable'],
+  ] as const)('keeps the existing schedule when saving %s is refused with %s', async (mode, refusalCode) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const suggested = original + 86_400_000;
@@ -640,7 +837,7 @@ describe('Social native surfaces', () => {
       parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true }, outcome: null };
     let approved = false;
     const save = vi.fn((input: JsonValue | undefined) => {
-      if (!approved) throw new PluginError({ code: 'approval_rejected' });
+      if (!approved) throw new PluginError({ code: refusalCode });
       row = { ...row, ...(mode === 'copy' ? { parts: [{ text: 'Updated release' }] } : { scheduledAt: suggested }), revision: 2 };
       return { scheduledPostId: row.id, scheduledAt: row.scheduledAt };
     });
@@ -667,11 +864,14 @@ describe('Social native surfaces', () => {
     await propose();
     expect(field()).not.toBe(savedValue);
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
-    expect.soft(field()).toBe(savedValue);
+    expect.soft(field()).toBe(refusalCode === 'approval_rejected' ? savedValue : 'Updated release');
     expect.soft(document.body.textContent).toContain('Not changed');
+    expect(row).toMatchObject({
+      parts: [{ text: 'Release schedule' }], scheduledAt: original, revision: 1, outcome: null,
+    });
 
     approved = true;
-    await propose();
+    if (refusalCode === 'approval_rejected') await propose();
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(await page.queryByRole('button', { name: 'Save changes' })).toBeUndefined();
     const command = { account: nativeAccount, scheduledPostId: row.id, expectedRevision: 1,
@@ -972,6 +1172,60 @@ describe('Social native surfaces', () => {
     expect(await page.getByText('Social posts could not be loaded')).toBeDefined();
   });
 
+  it.each(['posts', 'settings'] as const)('reads Social %s again by itself once its Machine is back', async view => {
+    const { default: surface } = view === 'posts' ? await import('./SocialPostsSurface.js') : await import('./SocialSettingsSurface.js');
+    const saved = { id: 'after-return', account: nativeAccount, scheduledAt: NOW + 60_000, parts: [{ text: 'Release after the Machine returned' }],
+      automation: { enabled: true }, outcome: null };
+    let machineReturned = false;
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        if (!machineReturned) throw new PluginError({ code: 'unavailable' });
+        if (id === SOCIAL_ACTIONS.scheduledList) {
+          return input && typeof input === 'object' && 'summary' in input ? { needYou: 2 } : { items: [saved], nextCursor: null };
+        }
+        if (id === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        return null;
+      },
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'web', machineExecutionReady: false }));
+    const failed = view === 'posts' ? 'Social posts could not be loaded' : 'Some Social details could not be loaded';
+    const restored = view === 'posts' ? 'Release after the Machine returned' : '2 need you';
+    await vi.waitFor(() => expect(document.body.textContent).toContain(failed));
+
+    machineReturned = true;
+    await act(async () => {
+      await page.updateSurface(createSurfaceContextFixture({ locale: 'en-US', platform: 'web', machineExecutionReady: true }));
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain(restored));
+    expect(document.body.textContent).not.toContain(failed);
+  });
+
+  it('updates open Social Settings after scheduled attention changes', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const listeners = new Set<() => void>();
+    let needYou = 2;
+    const page = await mountNative(context => cloneElement(surface(context) as ReactElement<{ dataClient?: unknown }>, {
+      dataClient: { watchAccountData: async (_selection: unknown, notify: () => void) => {
+        listeners.add(notify);
+        return { dispose() { listeners.delete(notify); } };
+      } },
+    }), {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        return id === SOCIAL_ACTIONS.scheduledList ? { needYou } : [];
+      },
+    });
+    try {
+      expect(document.body.textContent).toContain('2 need you');
+      needYou = 0;
+      await act(async () => { for (const notify of listeners) notify(); });
+      expect(document.body.textContent).not.toContain('2 need you');
+    } finally { await page.dispose(); }
+  });
+
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     const calls: Called = [];
@@ -1091,6 +1345,42 @@ describe('Social native surfaces', () => {
     );
   });
 
+  it('does not save the old scheduled time while looking up the requested slot', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const suggested = original + 86_400_000;
+    const row = { id: 'release-schedule', account: nativeAccount, scheduledAt: original, revision: 1,
+      parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true }, outcome: null };
+    const slot = Promise.withResolvers<{ scheduledAt: number }>();
+    const save = vi.fn((_input: JsonValue | undefined) => ({ scheduledPostId: row.id }));
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.nextSlot) return slot.promise;
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) return save(input);
+        return null;
+      },
+    }, { view: 'calendar' });
+
+    try {
+      await page.press(await buttonNamed(page, 'Release schedule'));
+      await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+      await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+      const saveButton = await page.getByRole('button', { name: 'Save changes' });
+      if (!saveButton.state?.disabled) await page.press(saveButton);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => slot.resolve({ scheduledAt: suggested }));
+    }
+
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      account: nativeAccount, scheduledPostId: row.id, expectedRevision: 1, scheduledAt: suggested,
+    });
+  });
+
   it('keeps the proposed slot editable and presents the typed Save refusal', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
@@ -1130,6 +1420,28 @@ describe('Social native surfaces', () => {
     );
   });
 
+  it('returns to Queue after cancelling the open post on a phone', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const scheduledAt = Date.now() + 86_400_000;
+    const row = { id: 'cancel-me', account: nativeAccount, scheduledAt, parts: [{ text: 'Cancel this publication' }],
+      automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
+    const next = { ...row, id: 'keep-me', parts: [{ text: 'Keep this publication' }] };
+    let cancelled = false;
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: cancelled ? [next] : [row, next], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.scheduledCancel) { cancelled = true; return { cancelled: true }; }
+        return null;
+      },
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
+    await page.press(await buttonNamed(page, 'Cancel this publication'));
+    await page.press(await page.getByRole('button', { name: 'Cancel post' }));
+    await page.press(await buttonNamed(page, 'Keep this publication'));
+    expect(byTestId('social.post.detail.keep-me')).not.toBeNull();
+  });
+
   it.each(['denied', 'scheduled_post_active'] as const)('shows a %s cancellation refusal and retains the queued post', async (code) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
@@ -1153,7 +1465,7 @@ describe('Social native surfaces', () => {
         return null;
       },
       ...(code === 'denied' ? { presentActionFailure } : {}),
-    });
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
     await page.press(await buttonNamed(page, 'Release cancellation'));
     await page.press(await page.getByRole('button', { name: 'Cancel post' }));
     expect(cancel).toHaveBeenCalledWith({ scheduledPostId: row.id });
@@ -1188,7 +1500,7 @@ describe('Social native surfaces', () => {
         }
         return { items: [sent ? { ...saved, outcome } : saved], nextCursor: null };
       },
-    });
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
     const partial = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Original opening'));
     if (!partial) throw new Error('Partial thread is missing');
     await page.press(partial);
@@ -1196,6 +1508,7 @@ describe('Social native surfaces', () => {
     const [postTheRest] = await page.getAllByRole('button', { name: 'Post the rest' });
     await page.press(postTheRest!);
     expect(await page.queryByRole('button', { name: 'Post the rest' })).toBeUndefined();
+    expect(byTestId('social.post.detail.partial')?.textContent).toContain('Remaining post');
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     expect(document.body.textContent).toContain('Original opening');
   });
@@ -1218,6 +1531,9 @@ async function postsPage(
     media?: SocialComposerDraft['media'];
     cloudSites?: readonly { id: string; displayName: string }[];
     extraIntents?: Partial<SocialPostIntents>;
+    /** The App shows an opened post in its pane beside the page, so the next post opens from the same list. */
+    detailsPane?: boolean;
+    overlays?: boolean;
   }> = {},
 ) {
   const calls: Called = [];
@@ -1226,8 +1542,9 @@ async function postsPage(
     // As the real surface answers a success: every account in the draft has its own outcome.
     submit: async (draft: SocialComposerDraft) => {
       calls.push(['submit', draft]);
-      const outcome = draft.scheduledAt === null ? 'published' as const : 'scheduled' as const;
-      return { complete: true, settled: new Map(draft.accounts.map(account => [account.accountId, outcome])) };
+      return { complete: true, settled: new Map(draft.accounts.map(account => [
+        account.accountId, draft.scheduledAt === null ? { status: 'published' as const, account } : 'scheduled' as const,
+      ])) };
     },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
   };
@@ -1254,6 +1571,9 @@ async function postsPage(
       />
     ),
     options.platform,
+    undefined,
+    options.detailsPane,
+    options.overlays,
   );
   return { page, calls };
 }
@@ -1385,6 +1705,57 @@ describe('Growth → Social → Posts', () => {
     ]);
   });
 
+  /** The browser's own measurement: jsdom lays nothing out, and beside its list a post opens only on a wide page. */
+  function widePage() {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(900);
+    onTestFinished(() => { width.mockRestore(); height.mockRestore(); });
+  }
+
+  it('closes the editor of one post when another opens, so its text never reaches the other post', async () => {
+    widePage();
+    const saved = vi.fn(async () => true as const);
+    const launch = queue.find((post) => post.id === 'launch-thread')!;
+    const posts = [
+      { ...launch, revision: 1, parts: [{ text: 'Copy of the first post' }] },
+      { ...launch, id: 'second-post', revision: 1, parts: [{ text: 'Copy of the second post' }] },
+    ];
+    const { page } = await postsPage({ posts, detailsPane: true, extraIntents: { saveScheduled: saved } });
+    const editor = () => document.querySelector<HTMLTextAreaElement>('[aria-label="Text for part 1"]');
+    await page.press(await buttonNamed(page, 'Copy of the first post'));
+    await page.press(await page.findByRole('button', { name: 'Edit post…' }));
+    await enterText('Text for part 1', 'Meant for the first post only');
+
+    await page.press(await buttonNamed(page, 'Copy of the second post'));
+    expect(byTestId('social.post.detail.second-post')).not.toBeNull();
+    expect(editor()).toBeNull();
+    await page.press(await page.findByRole('button', { name: 'Edit post…' }));
+    expect(editor()?.value).toBe('Copy of the second post');
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(saved.mock.calls).toEqual([[posts[1], { expectedRevision: 1, parts: [{ text: 'Copy of the second post' }] }]]);
+  });
+
+  it.each([
+    ['published', 'Copy of the first post', 'Copy of the second post'],
+    ['calendar', 'Copy of the first post', 'Copy of the second post'],
+    ['replies', 'Reply to the first post', 'Reply to the second post'],
+  ] as const)('starts an empty follow-up when another published post opens (%s)', async (tab, first, second) => {
+    widePage();
+    const sent = (name: string, id: string) => ({
+      ...PUBLISHED[0]!, id, recordId: `${id}-record`, publishedAt: NOW - 60_000,
+      parts: [{ text: `Copy of the ${name} post` }],
+      replies: [{ ...PUBLISHED[0]!.replies[0]!, id: `${id}-reply`, postId: id, text: `Reply to the ${name} post` }],
+    });
+    const { page } = await postsPage({ tab, posts: [], published: [sent('first', 'one'), sent('second', 'two')],
+      detailsPane: true, extraIntents: { scheduleAutoPlug: async () => true } });
+    const followUp = () => document.querySelector<HTMLTextAreaElement>('[aria-label="Follow-up reply"]');
+    await page.press(await buttonNamed(page, first));
+    await enterText('Follow-up reply', 'Meant for the first post only');
+    await page.press(await buttonNamed(page, second));
+    expect(byTestId('social.published.detail.two')).not.toBeNull();
+    expect(followUp()?.value).toBe('');
+  });
+
   it('says nothing is queued, and leads to an agent draft', async () => {
     const { page, calls } = await postsPage({ posts: [] });
     expect(document.body.textContent).toContain('Nothing queued');
@@ -1421,18 +1792,61 @@ describe('Growth → Social → Posts', () => {
     expect((calls[0]?.[1] as { id: string }).id).toBe('r1');
   });
 
-  it('says an applied filter once, as a token, and narrows the list to it', async () => {
+  it('narrows published posts by account', async () => {
     await postsPage({
       tab: 'published',
-      conditions: [
-        { fieldId: 'replies', operator: 'is', values: ['unanswered'] },
-      ],
+      conditions: [{ fieldId: 'account', operator: 'is', values: [PUBLISHED[0]!.account.id] }],
     });
-    const tokens = byTestId('social.filter') ?? document.body;
-    expect(tokens.textContent).toContain('Replies');
-    expect(tokens.textContent).toContain('Unanswered');
     expect(byTestId('social.published.pricing-thread')).not.toBeNull();
     expect(byTestId('social.published.pricing-linkedin')).toBeNull();
+  });
+
+  it.each([
+    ['queue', undefined, 'press'], ['published', undefined, 'press'], ['replies', undefined, 'press'],
+    ['queue', 'ios', 'press'], ['published', undefined, 'key'],
+  ] as const)('opens the account filter from the search field in %s (%s, %s)', async (tab, platform, way) => {
+    const { page } = await postsPage({ tab, overlays: true, ...(platform ? { platform } : {}) });
+    const open = await page.getByRole('button', { name: 'Filter' });
+    if (way === 'press') await act(async () => page.press(open));
+    else await act(async () => {
+      document.querySelector('[data-testid="social.published"]')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
+    });
+    expect(document.querySelector('[role="menu"], [role="dialog"]')?.textContent).toContain('Account');
+  });
+
+  it.each([[undefined], ['ios']] as const)('keeps the State filter of the queue with one account (%s)', async platform => {
+    const { page } = await postsPage({ tab: 'queue', overlays: true, accounts: ACCOUNTS.slice(0, 1), ...(platform ? { platform } : {}) });
+    const open = await page.getByRole('button', { name: 'Filter' });
+    await act(async () => page.press(open));
+    const menu = document.querySelector('[role="menu"], [role="dialog"]')?.textContent;
+    expect(menu).toContain('State');
+    expect(menu).not.toContain('Account');
+  });
+
+  it('can still clear an account condition once only one account is left', async () => {
+    const { page } = await postsPage({ tab: 'published', overlays: true, accounts: ACCOUNTS.slice(0, 1),
+      conditions: [{ fieldId: 'account', operator: 'is_not', values: [PUBLISHED[0]!.account.id] }] });
+    expect(byTestId('social.published.pricing-thread')).toBeNull();
+    await page.press(await page.getByRole('button', { name: 'Remove Account' }));
+    expect(byTestId('social.published.pricing-thread')).not.toBeNull();
+  });
+
+  it.each(['published', 'replies'] as const)('offers no filter in %s with one account', async tab => {
+    const { page } = await postsPage({ tab, overlays: true, accounts: ACCOUNTS.slice(0, 1) });
+    expect(await page.queryByRole('button', { name: 'Filter' })).toBeUndefined();
+  });
+
+  it.each(['published', 'replies'] as const)('offers account filters in %s without a reply status option', async tab => {
+    const { page } = await postsPage({
+      tab,
+      overlays: true,
+      conditions: [{ fieldId: 'account', operator: 'is', values: [ACCOUNTS[0]!.id] }],
+    });
+    await act(async () => page.press(await page.getByRole('button', { name: 'Add filter…' })));
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.textContent).toContain('Account');
+    expect(menu?.textContent).not.toContain('Replies');
   });
 });
 
@@ -1612,16 +2026,17 @@ async function buttonNamed(page: PluginUiTestkit, part: string) {
 }
 
 describe('Growth → Social → Calendar', () => {
-  it('previews one slot for the selected post and saves only on confirmation', async () => {
+  it.each(['9:30', '09:30'])('previews a slot at %s and saves only on confirmation', async time => {
     const suggested = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const nextSlot = vi.fn<NonNullable<SocialPostIntents['nextSlot']>>(async () => suggested);
     const saveScheduled = vi.fn(async () => true);
     const { page } = await postsPage({ tab: 'calendar', extraIntents: { nextSlot, saveScheduled } });
     await page.press(await buttonNamed(page, 'Lumen 1.42 is out'));
     await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+    await enterText('Time', time);
     await page.press(await page.getByRole('button', { name: 'Next available slot' }));
     expect(nextSlot).toHaveBeenCalledOnce();
-    expect(nextSlot.mock.calls[0]?.[0]).toMatchObject({ id: 'launch-thread' });
+    expect(nextSlot).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), '09:30');
     expect(saveScheduled).not.toHaveBeenCalled();
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(saveScheduled).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), { scheduledAt: suggested });
@@ -1789,7 +2204,7 @@ describe('Growth → Social → New post', () => {
     expect(calls.filter(([kind]) => kind === 'submit')).toHaveLength(1);
   });
 
-  it('asks the registered slot read once and leaves the post unscheduled until confirmation', async () => {
+  it.each(['9:30', '09:30'])('requests a slot at %s and leaves the post unscheduled until confirmation', async time => {
     const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const slot = vi.fn(() => ({ scheduledAt }));
     const schedule = vi.fn();
@@ -1798,11 +2213,48 @@ describe('Growth → Social → New post', () => {
       [SOCIAL_ACTIONS.schedule]: schedule,
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await enterText('Time', time);
     await page.press(await page.getByRole('button', { name: 'Next available slot' }));
     expect(slot).toHaveBeenCalledOnce();
     expect(slot).toHaveBeenCalledWith({ targets: [{ account: accountFor('x') }],
-      timeZone: expect.any(String), preferredTimes: [expect.stringMatching(/^\d{2}:\d{2}$/)] });
+      timeZone: expect.any(String), preferredTimes: ['09:30'] });
     expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first valid instant of a chosen day when local midnight is skipped', async () => {
+    const previousTimezone = process.env.TZ;
+    process.env.TZ = 'America/Santiago';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-04T12:00:00Z'));
+    try {
+      const firstInstantOfDay = Date.parse('2026-09-06T04:00:00Z');
+      expect(new Date(firstInstantOfDay).getHours()).toBe(1);
+      expect(new Date(firstInstantOfDay - 1).getDate()).toBe(5);
+      const slot = vi.fn((_input: unknown) => ({ scheduledAt: Date.parse('2026-09-06T13:00:00Z') }));
+      const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, { [SOCIAL_ACTIONS.nextSlot]: slot });
+      await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+      await enterText('Date', '2026-09-06');
+      await enterText('Time', '10:00');
+      await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+      expect(slot).toHaveBeenCalledWith(expect.objectContaining({ notBefore: firstInstantOfDay }));
+    } finally {
+      clock.mockRestore();
+      if (previousTimezone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTimezone;
+    }
+  });
+
+  it('looks for a slot from the later day that was chosen, also after a first suggestion', async () => {
+    const chosen = new Date(Date.now() + 9 * 86_400_000);
+    const day = `${chosen.getFullYear()}-${String(chosen.getMonth() + 1).padStart(2, '0')}-${String(chosen.getDate()).padStart(2, '0')}`;
+    const notBefore = new Date(chosen.getFullYear(), chosen.getMonth(), chosen.getDate()).getTime();
+    const slot = vi.fn((_input: unknown) => ({ scheduledAt: notBefore + 34 * 3_600_000 }));
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, { [SOCIAL_ACTIONS.nextSlot]: slot });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await enterText('Date', day);
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    expect(slot.mock.calls.map(([input]) => input)).toEqual([
+      expect.objectContaining({ notBefore }), expect.objectContaining({ notBefore })]);
   });
 
   const accountFor = (network: string) => ({
@@ -1816,9 +2268,10 @@ describe('Growth → Social → New post', () => {
     actions: Readonly<Record<string, (input: unknown) => unknown>> = {},
     adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
     surfaceContext?: Parameters<typeof mountNative>[4],
+    wrapSurface?: (surface: Awaited<typeof import('./SocialPostsSurface.js')>['default']) => ReturnType<typeof defineUiSurface>,
   ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
-    const page = await mountNative(surface, {
+    const page = await mountNative(wrapSurface ? wrapSurface(surface) : surface, {
       ...handlers,
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
@@ -1869,6 +2322,33 @@ describe('Growth → Social → New post', () => {
     await page.dispose();
   });
 
+  it('keeps the Instagram caption limit after reading the provider profile', async () => {
+    const { mixedMediaSupported: _optional, ...olderConstraints } = instagramConstraints;
+    const profile = { provider: 'instagram', handle: 'fixture', displayName: 'Fixture',
+      profileUrl: 'https://www.instagram.com/fixture/', constraints: instagramConstraints };
+    expect(postingAccountProfile.parse({ ...profile, constraints: olderConstraints }).constraints?.maxLength).toBe(2200);
+    const publish = vi.fn(() => ({ status: 'published', posts: [] }));
+    const page = await liveComposer(['instagram'], publish, {}, {
+      [SOCIAL_ACTIONS.accountInfoList]: input => accountInfoList(input as Parameters<typeof accountInfoList>[0], {
+        signal: new AbortController().signal,
+        services: { actions: { execute: async () => profile } },
+      } as unknown as Parameters<typeof accountInfoList>[1]),
+      'scheduled-list': queuedFrom(lumenProject),
+      'media/prepare': () => ({ path: 'launch-card.jpg', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/jpeg' }),
+    });
+    await enterText('File path in the project', 'launch-card.jpg');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    await enterText('Public link for launch-card.jpg', 'https://cdn.lumen.dev/launch-card.jpg');
+    await enterText('Post text', 'a'.repeat(2200));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    await enterText('Post text', 'a'.repeat(2201));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    expect(publish).not.toHaveBeenCalled();
+    await enterText('Post text', 'a'.repeat(2200));
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
   it('counts only the words the person wrote in the preview', async () => {
     const { page } = await postsPage({ compose: true, accounts: [ACCOUNTS[0]] });
     const preview = () => byTestId('social.compose.preview')?.textContent;
@@ -1889,24 +2369,93 @@ describe('Growth → Social → New post', () => {
     expect(sends).toEqual([]);
   });
 
+  it('links the published post whose receipt cannot be saved', async () => {
+    const links = { x: 'https://x.com/fixture/status/1', bluesky: 'https://bsky.app/profile/fixture.test/post/2' };
+    const publish = vi.fn(() => ({
+      targets: [
+        { account: accountFor('x'), outcome: { status: 'published', posts: [{ id: '1', url: links.x }] } },
+        { account: accountFor('bluesky'), outcome: { status: 'published', posts: [{ id: '2', url: links.bluesky }],
+          historyError: { code: 'social_storage_unavailable' } } },
+      ],
+    }));
+    const open = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openExternalLink']>>();
+    const page = await liveComposer(['x', 'bluesky'], () => null, { openExternalLink: open }, { 'post-publish': publish });
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    expect(byTestId('social.compose')).toBeNull();
+    expect(byTestId('social.posted')?.textContent).toContain('Posted to 2 accounts.');
+    expect.soft(byTestId('social.posted')?.textContent).toContain('History could not be saved for bluesky.');
+    expect(await page.queryByRole('button', { name: links.x })).toBeUndefined();
+    await page.press(await page.getByRole('button', { name: links.bluesky }));
+    expect(open.mock.calls.map(([request]) => request.url)).toEqual([links.bluesky]);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('submits an image with an empty caption', async () => {
+    const publish = vi.fn((_account: string, _input: unknown) => ({ status: 'published', posts: [] }));
+    const page = await liveComposer(['x'], publish, {}, {
+      'scheduled-list': queuedFrom(lumenProject),
+      'media/prepare': () => ({ path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png' }),
+    });
+    await enterText('Post text', '');
+    await enterText('File path in the project', 'launch-card.png');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
+    expect(publish).toHaveBeenCalledExactlyOnceWith('x', expect.objectContaining({
+      parts: [{ text: '', media: [expect.objectContaining({ path: 'launch-card.png' })] }],
+    }));
+  });
+
+  it('submits selected overrides with no shared caption and blocks a blank selected account', async () => {
+    const publish = vi.fn((_account: string, _input: unknown) => ({ status: 'published', posts: [] }));
+    const page = await liveComposer(['x', 'bluesky'], publish);
+    await enterText('Post text', ' ');
+    await enterText('Text for X', 'Only on X');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    expect(publish).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('switch', { name: 'Include bluesky' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    await page.press(await buttonNamed(page, 'Post to 1 account'));
+    expect(publish).toHaveBeenCalledExactlyOnceWith('x', expect.objectContaining({ parts: [{ text: 'Only on X' }] }));
+  });
+
   it('submits one publication and retries only a refused target', async () => {
     const sends: string[][] = [];
-    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], () => null, {}, {
+    const retry = Promise.withResolvers<void>();
+    const schedule = vi.fn(() => { throw new PluginError({ code: 'provider_unavailable' }); });
+    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], () => null, {
+      presentActionFailure: () => ({ reason: 'This isn’t available right now.', nextStep: null, technicalDetails: [] }),
+    }, {
+      [SOCIAL_ACTIONS.scheduledList]: queuedFrom(lumenProject),
+      [SOCIAL_ACTIONS.schedule]: schedule,
       'post-publish': input => {
         const targets = (input as { targets?: { account: ReturnType<typeof accountFor> }[] }).targets ?? [];
         sends.push(targets.map(({ account }) => account.accountId));
-        return { targets: targets.map(({ account }) => {
+        const reply = { targets: targets.map(({ account }) => {
           if (account.accountId === 'mastodon') return { account, outcome: { status: 'outcome_unknown', posts: [], failedIndex: 0 } };
           if (account.accountId === 'bluesky' && sends.length === 1) return { account, outcome: { status: 'failed', cause: { code: 'provider_rejected' } } };
           return { account, outcome: { status: 'published', posts: [] } };
         }) };
+        return sends.length === 1 ? reply : retry.promise.then(() => reply);
       },
     });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Schedule 4 posts'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('This isn’t available right now.'));
+    expect(schedule).toHaveBeenCalledOnce();
+    await page.press(await page.getByRole('radio', { name: 'Post now' }));
     await page.press(await buttonNamed(page, 'Post to 4 accounts'));
+    expect.soft(document.body.textContent).not.toContain('This isn’t available right now.');
+    expect.soft(byTestId('social.compose.footer')?.textContent).toContain('1 account’s post was refused. See Networks.');
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
+    expect(byTestId('social.compose.target.bluesky')?.textContent).toContain('Bluesky did not accept this post.');
+    expect(document.body.textContent).not.toContain('provider_rejected');
     await page.press(await buttonNamed(page, 'Retry 1 account'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
+    expect(byTestId('social.compose.target.bluesky')?.textContent).not.toContain('did not accept');
+    await act(async () => { retry.resolve(); });
+    expect(byTestId('social.compose.footer')?.textContent).not.toContain('post was refused');
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
   });
 
@@ -1940,22 +2489,71 @@ describe('Growth → Social → New post', () => {
     expect([...row!.querySelectorAll('[role="button"],button')].map(button => button.textContent)).toEqual(view ? [view] : []);
   });
 
+  it('schedules the first Machine post from the saved Account Project', async () => {
+    const project = { machineId: 'machine-1', directory: '/work/first-post', workspaceRefId: 'checkout' };
+    const workspaceAddress = { serverId: 'home', workspaceId: project.workspaceRefId,
+      machineId: project.machineId, rootPath: project.directory };
+    const item = {
+      ...workspaceAddress, workspaceAddress, projectKey: { serverId: 'home', id: 'checkout' },
+      project: { serverId: 'home', projectKey: 'checkout' }, hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+    };
+    const pending = Promise.withResolvers<{ coverage: 'complete'; truncated: false; items: [typeof item] }>();
+    const list = vi.fn(() => pending.promise);
+    const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
+    const schedule = vi.fn(() => ({ targets: [{ account: accountFor('x'),
+      outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-1' } }] }));
+    const page = await liveComposer(['x'], () => null, { openSideChat }, {
+      'projects.list': list,
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
+      accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
+
+    expect(list).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    expect(list).toHaveBeenCalledExactlyOnceWith({ serverId: 'home' });
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { pending.resolve({ coverage: 'complete', truncated: false, items: [item] }); });
+    expect(byTestId('social.compose.project.select')?.getAttribute('aria-label')).toBe('Send from: /work/first-post');
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      project, scheduledAt: expect.any(Number), targets: [{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }] }],
+    }));
+    expect(openSideChat).not.toHaveBeenCalled();
+    expect(byTestId('social.posted')?.textContent).toContain('Scheduled 1 post.');
+  });
+
   it('hands scheduling to a Session and stays open without claiming the post is scheduled', async () => {
     const sends: string[] = [];
-    const sessions: string[] = [];
+    const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
+    const schedule = vi.fn();
     const page = await liveComposer(['x'], id => { sends.push(id); return { status: 'published' }; }, {
-      openSideChat: ({ request }) => {
-        if (request.kind === 'seed') sessions.push(request.seed.prompt ?? '');
-      },
-    });
+      openSideChat,
+    }, {
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [] }),
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
+      accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
     expect(sends).toEqual([]);
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]).toContain('post-schedule');
+    expect(schedule).not.toHaveBeenCalled();
+    expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      request: { kind: 'seed', seed: {
+        prompt: 'Schedule these posts together from this project at the selected time.',
+        skills: ['social-posting'],
+        currentUiContext: expect.objectContaining({ detail: {
+          action: 'happier.social/post-schedule',
+          input: { scheduledAt: expect.any(Number), targets: [{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }] }] },
+        } }),
+      } },
+    }));
     expect(byTestId('social.compose')).not.toBeNull();
     expect(byTestId('social.compose.handoff')?.textContent).toContain('not scheduled until');
-    expect(sessions[0]).toContain('post-schedule');
   });
 
   const lumenProject = { machineId: 'machine-1', directory: '/work/lumen' };
@@ -1988,6 +2586,83 @@ describe('Growth → Social → New post', () => {
       seed: expect.objectContaining({ prompt: expect.stringContaining('Scheduled post ID: queued.'), skills: ['social-posting'] }),
     })]);
     expect(await page.findByRole('button', { name: 'Edit post…' })).toBeDefined();
+  });
+
+  it.each(['Edit with an agent', 'Review with agent'])('keeps the selected scheduled post when %s is refused', async button => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const chosen = queuedFrom(lumenProject)().items[0]!;
+    const ambient = queuedFrom({ machineId: 'other-machine', directory: '/work/elsewhere' })().items[0]!;
+    const presentActionFailure = vi.fn(() => ({
+      reason: 'Connect the machine that owns this post’s project.', nextStep: null, technicalDetails: [],
+    }));
+    const openSideChat = vi.fn(() => {
+      throw new PluginError({ code: 'route_claim_unavailable', message: 'The saved project is unavailable.' });
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return {
+          items: [{ ...ambient, id: 'ambient', parts: [{ text: 'Other post' }] }, chosen], nextCursor: null,
+        };
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        return null;
+      },
+      openSideChat,
+      presentActionFailure,
+    }, undefined, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'alice' },
+    }));
+    await page.press(await buttonNamed(page, 'Queued post'));
+    if (button === 'Review with agent') {
+      await page.press(await buttonNamed(page, 'Edit post…'));
+      await page.press(await buttonNamed(page, 'Add attachment'));
+      await enterText('Attachment 1 workspace path', 'screens/cover.png');
+    }
+    await page.press(await buttonNamed(page, button));
+    expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ seed: expect.objectContaining({
+        prompt: expect.stringContaining('Scheduled post ID: queued.'),
+        placement: { kind: 'exactTarget', serverId: 'home', ...lumenProject },
+      }) }),
+    }));
+    expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ record: { kind: 'happier.social/scheduled-post', id: 'queued' } }),
+    }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Connect the machine that owns this post’s project.'));
+    expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+      failure: expect.objectContaining({ errorCode: 'route_claim_unavailable', message: 'The saved project is unavailable.' }),
+    }));
+    if (button === 'Review with agent') {
+      expect(document.querySelector<HTMLInputElement>('[aria-label="Attachment 1 workspace path"]')?.value).toBe('screens/cover.png');
+    }
+  });
+
+  it('keeps a missed post\'s conversation with that post while another one is open', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const open = queuedFrom(lumenProject)().items[0]!;
+    const missed = { ...open, id: 'missed', scheduledAt: NOW,
+      parts: [{ text: 'Missed post', media: [{ kind: 'image', path: 'screens/cover.png' }] }],
+      automation: { ...open.automation, automationId: 'a-2', missedSchedules: [{ dueAt: NOW }] } };
+    const requests: unknown[] = [];
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return { items: [missed, open], nextCursor: null };
+        if (action === 'connectedServices.accounts.list') return { accounts: [{
+          account: { ref: accountFor('x'), displayName: 'x', status: 'connected' },
+        }] };
+        return null;
+      },
+      openSideChat: ({ request }) => { requests.push(request); },
+    });
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.findByRole('button', { name: 'Edit with an agent' });
+    const postNow = byTestId('social.post.missed.postNow');
+    expect(postNow).not.toBeNull();
+    await act(async () => { postNow!.click(); });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests).toEqual([expect.objectContaining({
+      record: { kind: 'happier.social/scheduled-post', id: 'missed' },
+      seed: expect.objectContaining({ prompt: expect.stringContaining('Scheduled post ID: missed.') }),
+    })]);
   });
 
   it('names the two queued accounts that will move when their shared scheduled time changes', async () => {
@@ -2322,12 +2997,63 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.cloud')).toBeNull();
   });
 
-  it.each(['existing', 'new', 'encrypted'] as const)('schedules the first Cloud post from an existing Project and discloses Home access (%s)', async credential => {
+  it('opens the Project adder for a Cloud schedule without a Project', async () => {
+    const workspaceAddress = { serverId: 'home', workspaceId: 'checkout', machineId: 'machine-1', rootPath: '/work/lumen' };
+    const project = {
+      ...workspaceAddress, workspaceAddress, projectKey: { serverId: 'home', id: 'checkout' },
+      project: { serverId: 'home', projectKey: 'checkout' }, hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+    };
+    let added = false;
+    const list = vi.fn(() => ({ coverage: 'complete', truncated: false, items: added ? [project] : [] }));
+    const open = vi.fn(() => ({ ok: true }));
+    const schedule = vi.fn(() => ({ targets: [{ account: accountFor('x'),
+      outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }));
+    let setPresented: ((active: boolean) => void) | undefined;
+    const page = await liveComposer(['x'], () => null, {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
+      'secrets.shared.hostedCredentials.list': () => ({ resources: [{ resourceId: 'social-secret', revision: 1, displayName: 'X key', source: 'standalone' }] }),
+      'projects.list': list,
+      'workspace.tabs.open': open,
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, { overlays: true }, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }), surface => defineUiSurface(context => {
+      const [active, setActive] = useState(true);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    }));
+    expect(list).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Scheduled delivery'));
+    await page.press(await page.findByRole('menuitemradio', { name: 'From Home (Cloud)' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await page.press(await page.findByRole('button', { name: 'Add a project' }));
+    expect(list).toHaveBeenCalledExactlyOnceWith({ serverId: 'home' });
+    expect(open).toHaveBeenCalledExactlyOnceWith({ href: '/projects/open?serverId=home' });
+    expect(schedule).not.toHaveBeenCalled();
+
+    await act(async () => { setPresented?.(false); });
+    added = true;
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
+    expect(list).toHaveBeenCalledTimes(2);
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      project: { machineId: 'machine-1', directory: '/work/lumen', workspaceRefId: 'checkout' },
+      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }] })],
+    }));
+  });
+
+  it.each(['existing', 'new', 'encrypted', 'broker'] as const)('schedules the first Cloud post from an existing Project and discloses Home access (%s)', async credential => {
     const scheduled: unknown[] = [];
     const grants: unknown[] = [];
     const pin = { resourceId: 'social-secret', revision: 1 };
     const project = { machineId: 'machine-1', directory: '/work/lumen', workspaceRefId: 'checkout' };
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      ...(credential === 'broker' ? { 'connectedServices.accounts.list': () => ({ accounts: [{
+        account: { ref: accountFor('x'), displayName: 'x', status: 'connected', secretLocation: 'broker' },
+      }] }) } : {}),
       'action.spec.get': () => ({}),
       'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
       'secrets.shared.hostedCredentials.list': () => ({ resources: credential === 'existing'
@@ -2343,7 +3069,7 @@ describe('Growth → Social → New post', () => {
       [SOCIAL_ACTIONS.schedule]: input => { scheduled.push(input); return { targets: [{ account: accountFor('x'),
         outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }; },
     }, { overlays: true }, createSurfaceContextFixture({
-      locale: 'en-US', platform: 'web', accountEncryptionMode: credential === 'encrypted' ? 'e2ee' : 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
+      locale: 'en-US', platform: 'web', accountEncryptionMode: credential === 'encrypted' || credential === 'broker' ? 'e2ee' : 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
     }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
@@ -2356,6 +3082,10 @@ describe('Growth → Social → New post', () => {
       expect(grants).toEqual([]);
       return;
     }
+    if (credential === 'broker') {
+      expect(byTestId('social.compose.cloud')?.textContent).not.toContain('Home can’t use this encrypted login.');
+      expect(byTestId('social.compose.cloud')?.textContent).not.toContain('Allow Home to publish for x');
+    }
     if (credential === 'new') {
       await page.press(await page.findByRole('button', { name: 'Allow Home to publish for x' }));
       expect(grants).toEqual([expect.objectContaining({ storedContent: { t: 'plain', v: expect.objectContaining({
@@ -2366,8 +3096,64 @@ describe('Growth → Social → New post', () => {
     await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
     if (credential === 'existing') expect(byTestId('social.compose.cloud')?.textContent).toContain('X key');
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
-    expect(scheduled).toEqual([expect.objectContaining({ siteId: 'site-1', project,
-      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }], cloudCredential: pin })] })]);
+    const [submission] = scheduled;
+    expect(scheduled).toHaveLength(1);
+    expect(submission).toMatchObject({ siteId: 'site-1', project,
+      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }] })] });
+    const target = (submission as { targets: { cloudCredential?: unknown }[] }).targets[0];
+    if (credential === 'broker') {
+      expect(target).not.toHaveProperty('cloudCredential');
+      expect(grants).toEqual([]);
+    } else {
+      expect(target?.cloudCredential).toEqual(pin);
+    }
+  });
+
+  it('keeps the chosen Home credential fixed during scheduling and unlocks it after a refusal', async () => {
+    const pending = Promise.withResolvers<void>();
+    const credentials = [
+      { resourceId: 'original-key', revision: 1, displayName: 'Original key', source: 'standalone' },
+      { resourceId: 'other-key', revision: 2, displayName: 'Other key', source: 'standalone' },
+    ];
+    const readCredentials = vi.fn(() => ({ resources: credentials }));
+    const schedule = vi.fn(async (_input: unknown) => {
+      await pending.promise;
+      throw new PluginError({ code: 'provider_unavailable' });
+    });
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
+      'secrets.shared.hostedCredentials.list': readCredentials,
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [{
+        serverId: 'home', rootPath: '/work/lumen', machineId: 'machine-1',
+        workspaceAddress: { serverId: 'home', workspaceId: 'checkout', machineId: 'machine-1', rootPath: '/work/lumen' },
+        projectKey: { serverId: 'home', id: 'checkout' },
+        project: { serverId: 'home', projectKey: 'checkout' },
+        hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+      }] }),
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, { overlays: true }, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Scheduled delivery'));
+    await page.press(await page.findByRole('menuitemradio', { name: 'From Home (Cloud)' }));
+    await page.press(await page.findByRole('button', { name: 'Home credential for x' }));
+    await page.press(await page.findByRole('menuitemradio', { name: 'Original key' }));
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    try {
+      expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        targets: [expect.objectContaining({ cloudCredential: { resourceId: 'original-key', revision: 1 } })],
+      }));
+      expect((await page.getByRole('button', { name: 'Home credential for x: Original key' })).state?.disabled).toBe(true);
+    } finally {
+      pending.resolve();
+    }
+    await vi.waitFor(async () => {
+      expect((await page.getByRole('button', { name: 'Home credential for x: Original key' })).state?.disabled).not.toBe(true);
+    });
+    expect(readCredentials).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledOnce();
   });
 
   it('checks the text against each network limit and will not send while one account is over', async () => {
@@ -2562,7 +3348,7 @@ describe('Growth → Social → New post', () => {
     expect(approvalInputs).toEqual([expect.objectContaining({ campaign: 'new-campaign', keywordListIds: [saved.list.id] })]);
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [] });
-    await queue.invokeAction(SOCIAL_ACTIONS.schedule, approvalInputs[0]!, scheduleOptions);
+    await queue.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, approvalInputs[0]!, { ...scheduleOptions, surface: 'plugin' });
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [{ campaign: 'new-campaign', keywordListIds: [saved.list.id] }] });
     await library.invokeAction(SEO_ACTION_IDS.keywordsSave, { listId: saved.list.id, name: 'Updated phrasing', terms: [] }, seoOptions);
@@ -2633,10 +3419,10 @@ describe('Growth → Social → New post', () => {
     mediaHosts.push(actionHost);
     const invokeOptions = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' },
       chosenMachine: { machineId: project.machineId, installationId: 'installation' } };
-    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.schedule, {
+    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
       account: nativeAccount, project, campaign, parts: [{ text }], scheduledAt: Date.now() + 86_400_000,
       ...(onCloud ? { siteId: 'site-1', cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
-    }, invokeOptions) as Promise<{ scheduledPostId: string; automationId: string }>;
+    }, { ...invokeOptions, surface: 'plugin' }) as Promise<{ scheduledPostId: string; automationId: string }>;
     const local = await schedule('Machine continuation copy', 'release');
     const filtered = await schedule('Different campaign copy', 'other');
     const hosted = await schedule('Cloud continuation copy', 'release', true);
@@ -2794,6 +3580,35 @@ describe('Growth → Social → New post', () => {
     expect(await buttonNamed(page, 'Site')).toBeDefined();
   });
 
+  it('keeps the chosen time while a post is being scheduled, and takes another one after a failure', async () => {
+    const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
+    const scheduling = Promise.withResolvers<void>();
+    const slot = Promise.withResolvers<{ scheduledAt: number }>();
+    const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
+        parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
+        nextCursor: null }),
+      [SOCIAL_ACTIONS.nextSlot]: () => slot.promise,
+      [SOCIAL_ACTIONS.schedule]: async () => { await scheduling.promise; throw new PluginError({ code: 'provider_unavailable' }); },
+    });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    const locked = () => [...document.querySelectorAll<HTMLInputElement>('[data-testid^="social.compose.scheduledAt"]')]
+      .flatMap(node => node.matches('input') ? [node] : [...node.querySelectorAll('input')])
+      .map(field => field.disabled || field.readOnly);
+    expect(locked().length).toBeGreaterThan(0);
+    expect(locked()).not.toContain(true);
+    // A time still being looked up is not sent with the old one.
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { slot.resolve({ scheduledAt: Date.now() + 2 * 86_400_000 }); });
+    await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
+    await page.press(await buttonNamed(page, 'Schedule 2 posts'));
+    expect(locked()).not.toContain(false);
+    expect((await page.getByRole('radio', { name: 'Post now' })).state?.disabled).toBe(true);
+    scheduling.resolve();
+    await vi.waitFor(() => expect(locked()).not.toContain(true));
+  });
+
   it.each([
     ['growth_social_plan_required', 'needs a plan that includes Cloud Social posts'],
     ['growth_media_delivery_unavailable', 'isn’t set up to publish images'],
@@ -2810,6 +3625,11 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Schedule 2 posts'));
     await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
     expect(byTestId('social.compose')).not.toBeNull();
+    // The reason stands with the button that failed, once, below the draft instead of above it.
+    const reasons = [...document.querySelectorAll('*')].filter(node => node.children.length === 0 && node.textContent?.includes(reason));
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]!.compareDocumentPosition(byTestId('social.compose.when')!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(reasons[0]!.compareDocumentPosition(byTestId('social.compose.submit')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it.each([
@@ -2865,6 +3685,22 @@ describe('Growth → Social → Published performance', () => {
     expect(plugs).toEqual([]);
   });
 
+  it('offers only later follow-up times once the first time has passed', async () => {
+    const plugs: unknown[] = [];
+    const published = PUBLISHED.map((post, index) => index === 0 ? { ...post, publishedAt: NOW - 45 * 60_000 } : post);
+    const { page } = await postsPage({ tab: 'published', published, extraIntents: {
+      scheduleAutoPlug: async (post, plug) => { plugs.push([post.recordId, plug]); return true; },
+    } });
+    await page.press(await page.findByRole('button', { name: publishedLabel() }));
+    const choices = byTestId('social.autoPlug.delay')?.textContent;
+    expect(choices).toContain('1 h');
+    expect(choices).toContain('3 h');
+    expect(choices).not.toContain('30 min');
+    await enterText('Follow-up reply', 'One more detail');
+    await page.press(await page.getByRole('button', { name: 'Schedule follow-up' }));
+    expect(plugs).toEqual([['pricing-out', { text: 'One more detail', delayMinutes: 60 }]]);
+  });
+
   it('offers the follow-up while it is still ahead, 30 minutes after the post by default', async () => {
     const plugs: unknown[] = [];
     const fresh = PUBLISHED.map((post, index) => index === 0 ? { ...post, publishedAt: NOW - 5 * 60_000 } : post);
@@ -2887,7 +3723,7 @@ describe('Growth: Social live published posts', () => {
 
   async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue,
     openSideChat?: PluginUiTestkitHostHandlers['openSideChat'],
-    recoveryHandlers?: Pick<PluginUiTestkitHostHandlers, 'openConnectedAccounts' | 'openExternalLink'>) {
+    recoveryHandlers?: Pick<PluginUiTestkitHostHandlers, 'openConnectedAccounts' | 'openExternalLink' | 'replacePageLocation'>, subPath?: string) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     return mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -2909,8 +3745,25 @@ describe('Growth: Social live published posts', () => {
       ...recoveryHandlers,
     }, launchInput, undefined, createSurfaceContextFixture({
       locale: 'en-US', platform: 'web', accountScope: { serverId: 'social-test-home', accountId: nativeAccount.accountId },
-    }));
+    }), subPath);
   }
+
+  it('selects the routed tab on mount and follows host location changes in both directions', async () => {
+    const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }): Promise<string> => {
+      await page.updatePageLocation(subPath);
+      return subPath;
+    });
+    const page = await livePublished({}, false, undefined, undefined, { replacePageLocation }, 'published');
+    expect((await page.getByRole('tab', { name: 'Published' })).state?.selected).toBe(true);
+    await page.press(await page.getByRole('tab', { name: 'Campaigns' }));
+    await vi.waitFor(() => expect(replacePageLocation).toHaveBeenLastCalledWith(expect.objectContaining({ subPath: 'campaigns' })));
+    await vi.waitFor(async () => expect((await page.getByRole('tab', { name: 'Campaigns' })).state?.selected).toBe(true));
+    for (const [location, label] of [['published', 'Published'], ['replies', 'Replies'], ['campaigns', 'Campaigns'], ['replies', 'Replies'],
+      ['published', 'Published'], ['replies', 'Replies'], ['', 'Queue']] as const) {
+      await act(async () => page.updatePageLocation(location));
+      expect((await page.getByRole('tab', { name: label })).state?.selected).toBe(true);
+    }
+  });
 
   it.each(['same project', 'mixed projects', 'no project'] as const)(
     'seeds a campaign draft from its own history (%s)', async (scenario) => {
@@ -3186,7 +4039,8 @@ describe('Growth: Social live published posts', () => {
     const page = await livePublished({
       'scheduled-list': history,
       'published-metrics': metrics,
-    }, true, { publicationKey });
+      // A page in a column starts on an empty location.
+    }, true, { publicationKey }, undefined, undefined, '');
     await page.getByRole('tab', { name: 'Published', state: { selected: true } });
     await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
     expect(history).toHaveBeenCalledOnce();
@@ -3598,6 +4452,50 @@ describe('Social surface: drafts', () => {
     expect(account.put).toHaveBeenCalledTimes(writes);
   });
 
+  it('reopens qualified account copy and sends each account the text in its preview', async () => {
+    const company = accountOf('company', 'x');
+    const reusedId = accountOf('alice', 'linkedin');
+    const refs = [alice, company, reusedId];
+    const expected = [
+      { account: alice, parts: [{ text: 'Personal copy' }] },
+      { account: company, parts: [{ text: 'Company copy' }] },
+      { account: reusedId, parts: [{ text: 'LinkedIn default' }] },
+    ];
+    const sent: unknown[] = [];
+    const account = await draftAccount({
+      'connectedServices.accounts.list': () => ({ accounts: refs.map((ref, index) => ({
+        account: { ref, displayName: ['Personal', 'Company', 'LinkedIn'][index], status: 'connected' },
+      })) }),
+      [SOCIAL_ACTIONS.publish]: input => {
+        sent.push(input);
+        return { targets: refs.map(ref => ({ account: ref, outcome: { status: 'published',
+          posts: [{ id: '1', url: 'https://x.com/1' }] } })) };
+      },
+    });
+    const first = await account.open();
+    await first.press(await first.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Shared draft');
+    await enterText('Text for X', 'X default');
+    await enterText('Text for LinkedIn', 'LinkedIn default');
+    await enterText('Text for X · Personal', 'Personal copy');
+    await enterText('Text for X · Company', 'Company copy');
+    await first.press(await first.getByRole('button', { name: 'Back to posts' }));
+    await account.leave(first);
+
+    const second = await account.open();
+    await second.press(await buttonNamed(second, 'Shared draft'));
+    expect(fieldValue('Text for X · Personal')).toBe('Personal copy');
+    expect(fieldValue('Text for X · Company')).toBe('Company copy');
+    for (const [label, target] of ['Personal', 'Company', 'LinkedIn'].map((label, index) => [label, expected[index]!] as const)) {
+      const row = (await second.getAllByRole('button')).find(({ name }) => name?.startsWith(label));
+      if (!row) throw new Error(`Missing account preview for ${label}`);
+      await second.press(row);
+      expect(byTestId('social.compose.preview')?.textContent).toContain(target.parts[0]!.text);
+    }
+    await second.press(await second.getByRole('button', { name: 'Post to 3 accounts' }));
+    expect(sent).toEqual([{ targets: expected }]);
+  });
+
   it('writes once per pause in typing, and nothing for a post that was only opened', async () => {
     const account = await draftAccount();
     const page = await account.open();
@@ -3643,20 +4541,56 @@ describe('Social surface: drafts', () => {
     expect(byTestId('social.drafts')).toBeNull();
   });
 
-  it.each(['approvalRequested', 'unconfirmed', 'failed'] as const)('keeps the text while the post is %s, addressed only to an account that surely has not got it', async outcome => {
+  it('takes no edit of the draft while the post is being sent, and all of them again after a failure', async () => {
+    const sending = Promise.withResolvers<void>();
+    const account = await draftAccount({
+      [SOCIAL_ACTIONS.publish]: async input => {
+        await sending.promise;
+        return { targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({
+          account: ref, outcome: { status: 'failed', cause: { code: 'rate_limited' } } })) };
+      },
+    });
+    await account.put({ id: 'd1', text: 'Going out', campaign: 'launch', media: [LAUNCH_CARD], accounts: [alice, bob] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Going out'));
+    const editable = () => [...byTestId('social.compose')!.querySelectorAll<HTMLInputElement>('textarea,input')]
+      .filter(field => !field.disabled && !field.readOnly).map(field => field.getAttribute('aria-label') ?? '');
+    const before = editable();
+    expect(before).toEqual(expect.arrayContaining(['Post text', 'Alt text for launch-card.png', 'Campaign tag']));
+    expect(before.filter(label => label.startsWith('Text for '))).not.toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    expect(editable()).toEqual([]);
+    sending.resolve();
+    await vi.waitFor(() => expect(editable()).toEqual(before));
+    expect(fieldValue('Post text')).toBe('Going out');
+  });
+
+  it.each(['approvalRequested', 'unconfirmed', 'partial', 'failed'] as const)('keeps the text while the post is %s, addressed only to an account that surely has not got it', async outcome => {
     const account = await draftAccount({ [SOCIAL_ACTIONS.publish]: input => outcome === 'approvalRequested'
       ? { kind: 'approval_request_created', artifactId: 'approval', actionId: 'happier.social/actions/post-publish' }
       : { targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({ account: ref,
           outcome: ref.accountId === 'bob' ? outcome === 'failed' ? { status: 'failed', cause: { code: 'rate_limited' } }
-              : { status: 'outcome_unknown', profileUrl: 'https://x.com/bob' }
+              : outcome === 'partial' ? { status: 'partial', cause: { code: 'rate_limited' } }
+                : { status: 'outcome_unknown', profileUrl: 'https://x.com/bob' }
             : { status: 'published', posts: [{ id: '1', url: 'https://x.com/1' }] } })) } });
     await account.put({ id: 'd1', text: 'Going out', accounts: [alice, bob] }, { expectedRevision: 'absent' });
     const page = await account.open();
     await page.press(await buttonNamed(page, 'Going out'));
     await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    if (outcome === 'partial') {
+      expect(byTestId('social.compose.target.bob')?.textContent).toContain('Open the post in History to continue.');
+      expect(byTestId('social.posted')).toBeNull();
+      expect(byTestId('social.compose.submit')).toBeNull();
+    }
     await account.leave(page);
     await vi.waitFor(async () => expect(await account.saved()).toEqual([
       { id: 'd1', text: 'Going out', accounts: outcome === 'failed' ? [bob] : [] }]));
+    if (outcome === 'partial') {
+      const reopened = await account.open();
+      await reopened.press(await buttonNamed(reopened, 'Going out'));
+      expect(fieldValue('Post text')).toBe('Going out');
+      expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    }
   });
 
   it('does not bring a sent post back for an account that is no longer connected', async () => {

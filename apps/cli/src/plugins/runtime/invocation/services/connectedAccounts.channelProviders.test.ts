@@ -1,4 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import { activate as activateEmail, PLUGIN_MANIFEST as emailManifest } from '@happier-dev/plugins-channel-email';
+
+import {
+    IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+    IMAP_SMTP_CREDENTIAL_PURPOSE,
+    imapSmtpConnectedAccountRuntime,
+} from '../../../../../../../packages/plugins/channel-email/src/transports/imapSmtp/connectedAccount';
 
 import {
     createStablePluginConnectedAccountsHost,
@@ -42,7 +51,7 @@ function connectedAccountScope(provider: ChannelProviderPurpose): PluginConnecte
     });
 }
 
-function createActionSeed(provider: ChannelProviderPurpose): PluginInvocationServicesSeed {
+function createActionSeed(provider: ChannelProviderPurpose, signal = new AbortController().signal): PluginInvocationServicesSeed {
     return Object.freeze({
         plugin: Object.freeze({ id: provider.pluginId, version: '0.0.0' }),
         contribution: Object.freeze({
@@ -52,7 +61,7 @@ function createActionSeed(provider: ChannelProviderPurpose): PluginInvocationSer
         occurrenceId: 'channel-provider-occurrenceId',
         correlationId: `channel-provider:${provider.actionId}`,
         surface: 'plugin',
-        signal: new AbortController().signal,
+        signal,
         isOccurrenceCurrent: () => true,
     });
 }
@@ -60,12 +69,13 @@ function createActionSeed(provider: ChannelProviderPurpose): PluginInvocationSer
 function createConnectedAccountsService(
     provider: ChannelProviderPurpose,
     environment: Readonly<Record<string, string>>,
+    options?: Readonly<{ materialize: StablePluginConnectedAccountsOwner['materialize']; signal: AbortSignal }>,
 ) {
     const scope = connectedAccountScope(provider);
-    const materialize = vi.fn(async () => Object.freeze({
+    const materialize = vi.fn(options?.materialize ?? (async () => Object.freeze({
         kind: 'environment' as const,
         env: Object.freeze({ ...environment }),
-    }));
+    })));
     const owner: StablePluginConnectedAccountsOwner = Object.freeze({
         getBinding: async () => null,
         requestSelection: async () => {
@@ -78,14 +88,68 @@ function createConnectedAccountsService(
         },
         watch: () => Object.freeze({ dispose() {} }),
     });
-    const service = createStablePluginConnectedAccountsHost(owner).bind(
-        createActionSeed(provider),
-        [scope],
-    );
-    return { scope, materialize, service };
+    const host = createStablePluginConnectedAccountsHost(owner);
+    const service = host.bind(createActionSeed(provider, options?.signal), [scope]);
+    return { scope, materialize, service, retire: () => host.retire() };
 }
 
 describe('Channel provider Connected Account purposes', () => {
+    it.each([
+        { status: 401, reason: 'credentialInvalid' },
+        { status: 429, reason: 'network' },
+        { status: 503, reason: 'network' },
+        { status: 'cancelled', reason: null },
+    ] as const)('settles an Email poll when the fresh mailbox grant returns $status', async ({ status, reason }) => {
+        const cancellation = new AbortController();
+        const provider = {
+            pluginId: emailManifest.id,
+            actionId: 'transport/imap-smtp/list-since-v1',
+            serviceId: IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+            purpose: IMAP_SMTP_CREDENTIAL_PURPOSE,
+        };
+        const credentialRef = { service: { pluginId: provider.pluginId, localId: provider.serviceId }, accountId: 'mailbox@example.test' };
+        const grant = vi.fn<HttpService['request']>(async request => {
+            if (status === 'cancelled') {
+                // Yield so the in-flight provider request has a cancellation waiter before it is stopped.
+                await Promise.resolve();
+                cancellation.abort(new Error('Stopped while opening mailbox credentials'));
+            }
+            return { status: status === 'cancelled' ? 503 : status, finalUrl: request.url, headers: {}, body: new Uint8Array() };
+        });
+        const values: Record<string, string> = {
+            authenticationMode: 'microsoft-app-only', tenantId: 'fixture.example',
+            clientId: String(status), clientSecret: 'fixture-secret',
+        };
+        const { service, retire } = createConnectedAccountsService(provider, {}, {
+            signal: cancellation.signal,
+            materialize: ({ request, signal }) => {
+                // Stored configuration, vault values and HTTP are fixture boundaries.
+                const context = {
+                    signal, account: credentialRef,
+                    configuration: { values: { mailbox: credentialRef.accountId, imapHost: 'imap.example.test', smtpHost: 'smtp.example.test' } },
+                    credentials: { get: async (key: string) => values[key] },
+                    services: { http: { request: grant } },
+                } as unknown as Parameters<typeof imapSmtpConnectedAccountRuntime.materialize>[1];
+                return imapSmtpConnectedAccountRuntime.materialize(request, context);
+            },
+        });
+        const kit = await createPluginTestkit({ manifest: emailManifest, module: { activate: activateEmail }, services: { connectedAccounts: service } });
+        try {
+            const result = kit.invokeAction(provider.actionId, { credentialRef, config: {}, checkpoint: null, waitMs: 0, limit: 1 }, {
+                surface: 'plugin', signal: cancellation.signal,
+                caller: { kind: 'plugin', pluginId: provider.pluginId, occurrenceId: 'email-fixture-caller',
+                    contribution: { id: 'channel/observations-poll-v1', qualifiedId: `${provider.pluginId}/actions/channel/observations-poll-v1` },
+                    sourceCustody: { kind: 'development', registeredRootId: 'email-fixture-root' } },
+            });
+            if (reason === null) await expect(result).rejects.toBeDefined();
+            else await expect(result).resolves.toMatchObject({ kind: 'notReady', reason });
+            expect(grant).toHaveBeenCalledTimes(1);
+        } finally {
+            retire();
+            await kit.dispose();
+        }
+    });
+
     it('rejects a descriptor service id before it reaches the Connected Account owner', async () => {
         const { scope, materialize, service } = createConnectedAccountsService(
             TELEGRAM_PROVIDER_PURPOSE,

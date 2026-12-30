@@ -155,6 +155,13 @@ ALTER TABLE "Child" ADD COLUMN "with""public" TEXT;"""
             for service in ("openai-codex", "openai", "anthropic", "claude-subscription", "gemini", "github", "bitbucket", "antigravity"):
                 self.assertIn(f"'{service}'", sql)
 
+    def test_sqlite_leaves_out_the_mention_rewrite_an_older_sqlite_cannot_read(self):
+        step = "20261019120000_discussion_typed_account_mentions"
+        authored = 'UPDATE "DiscussionMessage" SET "content" = (SELECT json_group_array(value ORDER BY key));\n'
+        sqlite, postgres = self.load_generator("sqlite"), self.load_generator("postgres")
+        self.assertNotIn("DiscussionMessage", sqlite.upgraded_step(step, authored))
+        self.assertEqual(postgres.upgraded_step(step, authored), authored)
+
 
 if __name__ == "__main__":
     unittest.main()

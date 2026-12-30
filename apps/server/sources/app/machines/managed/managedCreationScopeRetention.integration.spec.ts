@@ -1,3 +1,7 @@
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { projectManagedMachine, readManagedAdmissionState } from './managedRows';
@@ -5,7 +9,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
-import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { deleteOwnedSession, deleteRetiredAccountSessionsInTx } from '@/app/session/delete/deleteOwnedSession';
 import { bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from './managedCreationBirth';
 import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import tweetnacl from 'tweetnacl';
@@ -20,16 +24,23 @@ import {
     defineMachineProvisionerSchemas,
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import type { ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMetadataControlAdmissionOutputV1Schema, type ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent } from './managedMutations';
+import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { classifyLayout1SessionCreateThrow } from '@/app/session/create/createFreshBoundLayout1Session';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerSessionLeavingRoutes } from '@/app/api/routes/session/registerSessionLeavingRoutes';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
+import { registerManagedMachineRoutes } from './managedRoutes';
+import { storeOpaquePresetLaunch } from './managedMachineProjection';
 
 describe('creation scope retention at the real archive owner', () => {
     let harness: LightSqliteHarness;
     const homeId = 'srv_creation_scope_retention';
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-scope-retention-',
-        env: { HAPPIER_SERVER_IDENTITY_ID: homeId } }); }, 120_000);
+        env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
     it('admits bound local birth only on its controller and reserves the guest until that Session is archived', async () => {
@@ -69,6 +80,70 @@ describe('creation scope retention at the real archive owner', () => {
         await db.session.updateMany({ where: { managedCreationId: row.id }, data: { archivedAt: new Date() } });
         await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: { enrollmentAccountId: owner.id } } });
         expect(await admit()).toBe(false);
+    });
+
+    it.each([
+        ['resource-bound', 'unarchive'],
+        ['resource-bound', 'keep'],
+        ['resource-bound', 'tag rejoin'],
+        ['enrolled', 'unarchive'],
+    ] as const)('restores a %s Session through %s only when its placement permits it', async (placement, entry) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(), metadata: '{}' } });
+        const guest = placement === 'enrolled'
+            ? await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } })
+            : null;
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            enrolledMachineId: guest?.id,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: owner.id,
+                ...(placement === 'resource-bound' ? { acquisitionMode: 'resource-bound' } : {}) },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Kept guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const app = createAuthenticatedTestApp();
+        registerSessionCreateOrLoadRoute(app);
+        registerSessionArchiveRoutes(app);
+        registerSessionLeavingRoutes(app);
+        const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+        const start = (tag: string) => app.inject({ method: 'POST', url: '/v1/sessions', headers,
+            payload: { tag, metadataLayoutVersion: 1, encryptionMode: 'plain',
+                sharedMetadata: { ciphertext: '{"v":1}' }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                managedCreation: { homeId, managedId: row.id,
+                    controller: { machineId: controller.id, installationId: controller.installationId } } } });
+        const archive = async (id: string) => {
+            const response = await app.inject({ method: 'POST', url: `/v2/sessions/${id}/archive`, headers });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        try {
+            const first = await start('first');
+            expect(first.statusCode, first.body).toBe(200);
+            const firstId = first.json().session.id;
+            await archive(firstId);
+            const second = await start('second');
+            expect(second.statusCode, second.body).toBe(200);
+            const secondId = second.json().session.id;
+            const readSession = (id: string) => db.session.findUniqueOrThrow({ where: { id } });
+            expect(await readSession(secondId)).toMatchObject({ archivedAt: null, managedCreationId: row.id });
+            const before = await readSession(firstId);
+            expect(before).toMatchObject({ archivedAt: expect.any(Date), managedCreationId: row.id });
+            const restore = () => entry === 'tag rejoin' ? start('first')
+                : app.inject({ method: 'POST', headers,
+                    url: `/v2/sessions/${firstId}/${entry === 'keep' ? 'retention/keep' : 'unarchive'}` });
+            if (placement === 'resource-bound') {
+                const refused = await restore();
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: SESSION_MANAGED_TARGET_BUSY_CODE });
+                expect(await readSession(firstId)).toEqual(before);
+                await archive(secondId);
+            }
+            const restored = await restore();
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(await readSession(firstId)).toMatchObject({ archivedAt: null, managedCreationId: row.id });
+            if (placement === 'enrolled') expect(await readSession(secondId)).toMatchObject({ archivedAt: null });
+        } finally {
+            await app.close();
+        }
     });
 
     it.each(['archive', 'delete'] as const)('releases a Can-use member\'s binding on Session %s', async end => {
@@ -171,6 +246,59 @@ describe('creation scope retention at the real archive owner', () => {
         expect(await db.automation.count({ where: { accountId: creator.id } })).toBe(0);
     });
 
+    it.each(['session', 'run'] as const)('leaves the Machine on Keep after the %s ends', async kind => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const sourceId = randomUUID();
+        const source = kind === 'session' ? { kind, sessionId: sourceId }
+            : { kind, source: { kind: 'workflow_run', runId: sourceId } };
+        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Kept guest' } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id, name: 'Kept guest', launch } });
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id, enrolledMachineId: guest.id,
+            presetId: preset.id, presetRevision: 1, launch, admittedActionRequestId: randomUUID(),
+            admittedInput: { enrollmentAccountId: owner.id, creationScopeRetention: { effect: 'delete', source } },
+            allocation: 'bound', creationState: 'active', desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        if (kind === 'session') {
+            await db.session.create({ data: { id: sourceId, tag: sourceId, accountId: owner.id, managedCreationId: row.id,
+                encryptionMode: 'plain', metadata: '{}' } });
+        } else {
+            await db.automationRun.create({ data: { id: sourceId, accountId: owner.id, managedCreationId: row.id, originKind: 'direct', causeKind: null,
+                state: 'queued', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: 'unopened retained accepted program', assignments: { create: { machineId: guest.id, priority: 0 } } } });
+        }
+        expect(projectManagedMachine(row).creationScopeRetention).toEqual({ effect: 'delete', source });
+
+        await withAuthenticatedTestApp(app => {
+            registerManagedMachineRoutes(app);
+            registerSessionArchiveRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const cleared = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control', headers,
+                payload: { action: 'machines.managed.retention.update', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                    expectedIntentRevision: row.intentRevision, creationScopeRetention: null } } });
+            expect(cleared.statusCode, cleared.body).toBe(200);
+            const { machine } = ManagedMetadataControlAdmissionOutputV1Schema.parse(cleared.json());
+            expect(machine.intentRevision).toBe(row.intentRevision + 1);
+            expect(machine.creationScopeRetention).toBeUndefined();
+
+            if (kind === 'session') {
+                const archived = await app.inject({ method: 'POST', url: `/v2/sessions/${sourceId}/archive`, headers });
+                expect(archived.statusCode, archived.body).toBe(200);
+                expect((await db.session.findUniqueOrThrow({ where: { id: sourceId } })).archivedAt).not.toBeNull();
+            } else {
+                const result = await cancelWorkflowRun({ accountId: owner.id, runId: sourceId, expectedRevision: 0 });
+                expect(result.run.state).toBe('cancelled');
+                expect((await db.automationRun.findUniqueOrThrow({ where: { id: sourceId } })).finishedAt).not.toBeNull();
+            }
+        });
+
+        const settled = projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+        expect(settled).toMatchObject({ allocation: 'bound', desired: 'stop', retention: { kind: 'until-delete' } });
+        expect(settled.creationScopeRetention).toBeUndefined();
+        expect(settled.submittedNativeEffect).toBeUndefined();
+    });
+
     it.each([0, 12345])('consumes only the admitted shared-controller birth into idle Delete after %s ms', async afterMs => {
         const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -195,6 +323,57 @@ describe('creation scope retention at the real archive owner', () => {
             creationScopeRetention: { ...scope, endedAt: archivedAt.getTime() },
         });
         expect(await db.automation.count({ where: { accountId: creator.id } })).toBe(0);
+    });
+
+    it.each([
+        ['delete', 'direct'],
+        ['stop', 'direct'],
+        ['keep', 'direct'],
+        ['delete', 'archived'],
+        ['delete', 'account erasure'],
+    ] as const)('ends an enrolled Session with %s on deletion (%s)', async (effect, deletion) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const source = { kind: 'session' as const, sessionId: randomUUID() };
+        const scope = effect === 'keep' ? undefined : { effect, source };
+        const row = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: owner.id, enrolledMachineId: guest.id,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: owner.id,
+                ...(scope ? { creationScopeRetention: scope } : {}) },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            allocation: 'bound', creationState: 'active', desired: 'start',
+            resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+        } });
+        const createSession = (id: string) => db.session.create({ data: {
+            id, accountId: owner.id, managedCreationId: row.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+        } });
+        await createSession(source.sessionId);
+        const other = await createSession(randomUUID());
+        const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+        const deleteSession = (sessionId: string) => deleteOwnedSession({ reason: 'user_request', ownerAccountId: owner.id, sessionId });
+
+        expect(await deleteSession(other.id)).toEqual({ ok: true });
+        expect((await readMachine()).intentRevision).toBe(row.intentRevision);
+        const remaining = await createSession(randomUUID());
+        const archivedAt = deletion === 'archived' ? new Date() : null;
+        if (archivedAt) {
+            await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: source.sessionId, wasArchived: false, archivedAt }));
+        }
+        if (deletion === 'account erasure') {
+            await inTx(tx => deleteRetiredAccountSessionsInTx(tx, {
+                accountId: owner.id, sessionIds: [source.sessionId], scopedLifecycleSessionIds: [],
+            }));
+        } else {
+            expect(await deleteSession(source.sessionId)).toEqual({ ok: true });
+        }
+        expect(await db.session.findUnique({ where: { id: source.sessionId } })).toBeNull();
+        expect(await db.session.findUnique({ where: { id: remaining.id }, select: { archivedAt: true } })).toEqual({ archivedAt: null });
+        const ended = scope && deletion !== 'account erasure';
+        const machine = await readMachine();
+        expect(machine.intentRevision).toBe(row.intentRevision + (ended ? 1 : 0));
+        expect(machine.retention).toEqual(ended ? { kind: 'unused', effect, afterMs: 0 } : { kind: 'until-delete' });
+        expect(machine.creationScopeRetention).toEqual(ended ? { ...scope, endedAt: archivedAt?.getTime() ?? expect.any(Number) } : scope);
     });
 
     it.each(['stop', 'delete'] as const)('reopening cancels the source-ended %s policy and preserves submitted native settlement', async effect => {
@@ -241,7 +420,7 @@ describe('creation scope retention at the real archive owner', () => {
         expect(settled.machine.allocation).toBe(effect === 'delete' ? 'confirmed-absent' : 'bound');
     });
 
-    it('D-h: server admits unused retention sweep (signed idle drain & ended bound session) while rejecting until-delete with permission_denied', async () => {
+    it.each(['retention policy', 'marked Workflow completion'] as const)('uses the controller and signed guest idle evidence for %s', async scenario => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controllerKeys = tweetnacl.sign.keyPair();
         const controller = await db.machine.create({
@@ -353,6 +532,7 @@ describe('creation scope retention at the real archive owner', () => {
             guest: { keys: tweetnacl.SignKeyPair; machineId: string; installationId: string },
             managedId: string,
             decision: { kind: 'idle'; since: number; confirmedAt: number },
+            expectedRevision = 0,
         ): ManagedCommittedIdleEvidenceV1 => {
             const context = {
                 actorAccountId: custodian.id,
@@ -362,7 +542,7 @@ describe('creation scope retention at the real archive owner', () => {
                 role: 'manage' as const,
                 encryptionMode: 'plain' as const,
             };
-            const managedTarget = { homeId, managedId, expectedRevision: 0, controller: controllerRef };
+            const managedTarget = { homeId, managedId, expectedRevision, controller: controllerRef };
             const method = `${guest.machineId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`;
             return {
                 context,
@@ -381,6 +561,71 @@ describe('creation scope retention at the real archive owner', () => {
                 }),
             };
         };
+
+        if (scenario === 'marked Workflow completion') {
+            const guest = await makeGuest();
+            const runId = randomUUID();
+            const scope = { effect: 'delete' as const, source: { kind: 'run' as const,
+                source: { kind: 'workflow_run' as const, runId } } };
+            const row = await db.managedMachine.create({ data: {
+                homeId, custodianAccountId: custodian.id, enrolledMachineId: guest.machineId,
+                controllerMachineId: controller.id, controllerInstallationId: controllerRef.installationId,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: { enrollmentAccountId: custodian.id, workflowRunId: runId, creationScopeRetention: scope },
+                launch, resource, allocation: 'bound', creationState: 'active', desired: 'start',
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            const now = new Date();
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: {
+                    version: 1, inputs: [],
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                    blocks: [{ kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] },
+                        input: [], result: { kind: 'text' } }],
+                },
+                context: {
+                    source: { kind: 'inline' }, inputs: {}, machineId: guest.machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId: guest.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+                },
+            });
+            const run = await db.automationRun.create({ data: {
+                id: runId, accountId: custodian.id, originKind: 'direct', causeKind: null, scheduledAt: now, dueAt: now,
+                workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: custodian.id, runId }, acceptedSnapshot,
+                })),
+                claimedAt: now, startedAt: now, claimedByMachineId: guest.machineId, attempt: 1, state: 'running',
+                managedCreationId: row.id, workflowCustodyState: 'pending', assignments: { create: { machineId: guest.machineId } },
+            } });
+            const account = await db.account.findUniqueOrThrow({ where: { id: custodian.id }, select: automationAccountCurrentnessSelect });
+            const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+            if (!accountCurrentness) throw new Error('Expected the current Workflow Account');
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: custodian.id, runId },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '0',
+                    frontier: { nextBlockOrdinal: 0, paused: false } },
+            }));
+            expect(projectManagedMachine(row).retention).toEqual({ kind: 'until-delete' });
+            await expect(transitionWorkflowRun({
+                accountId: custodian.id, runId, machineId: guest.machineId, parentAttempt: run.attempt,
+                expectedRevision: run.revision, state: 'succeeded', custodyState: 'settled', checkpointEnvelope, accountCurrentness,
+            })).resolves.toMatchObject({ state: 'succeeded' });
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+            expect(projectManagedMachine(ended).creationScopeRetention).toEqual({ ...scope, endedAt: expect.any(Number) });
+            const admitted = await admitManagedPolicy({ custodianAccountId: custodian.id, input: {
+                homeId, managedId: row.id, expectedIntentRevision: ended.intentRevision, requestId: randomUUID(),
+                controller: controllerRef, purpose: { kind: 'retention', evidence: signIdleEvidence(guest, row.id,
+                    { kind: 'idle', since: 1_000, confirmedAt: 61_000 }, ended.intentRevision) },
+            } });
+            expect(admitted.machine).toMatchObject({ desired: 'delete', desiredWhen: 'now', allocation: 'bound' });
+            const currentness = { homeId, managedId: row.id, controller: controllerRef, requestId: admitted.requestId,
+                expectedIntentRevision: admitted.machine.intentRevision };
+            await expect(submitManagedIntent(currentness)).resolves.toMatchObject({ submitted: true });
+            await expect(reportManagedIntent({ ...currentness, result: { kind: 'confirmed' }, observation: {
+                availability: 'absent', storage: 'lost', observedAt: Date.now(),
+            } })).resolves.toMatchObject({ machine: { allocation: 'confirmed-absent' } });
+            return;
+        }
 
         // 1) Enrolled guests: unused (afterMs: 60_000, effect: 'stop') vs until-delete on the same controller.
         const unusedGuest = await makeGuest();
@@ -473,6 +718,38 @@ describe('creation scope retention at the real archive owner', () => {
             archivedAt: null,
         });
 
+        // The signed idle handoff uses the enrolled Machine and the revision published after deleting the Session.
+        for (const effect of ['stop', 'delete'] as const) {
+            const guest = await makeGuest();
+            const sessionId = randomUUID();
+            const row = await db.managedMachine.create({ data: {
+                homeId, custodianAccountId: custodian.id, enrolledMachineId: guest.machineId,
+                controllerMachineId: controller.id, controllerInstallationId: controllerRef.installationId,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: { enrollmentAccountId: custodian.id, creationScopeRetention: { effect, source: { kind: 'session', sessionId } } },
+                launch, resource, allocation: 'bound', creationState: 'active', desired: 'start',
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            await db.session.create({ data: { id: sessionId, accountId: custodian.id, tag: sessionId,
+                metadata: '{}', encryptionMode: 'plain', managedCreationId: row.id } });
+            expect(await deleteOwnedSession({ reason: 'user_request', ownerAccountId: custodian.id, sessionId })).toEqual({ ok: true });
+            expect(await db.session.findUnique({ where: { id: sessionId } })).toBeNull();
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+            const decision = { kind: 'idle' as const, since: 1_000, confirmedAt: 61_000 };
+            const input = {
+                homeId, managedId: row.id, expectedIntentRevision: ended.intentRevision, requestId: randomUUID(),
+                controller: controllerRef, purpose: { kind: 'retention' as const,
+                    evidence: signIdleEvidence(guest, row.id, decision, ended.intentRevision) },
+            };
+            await expect(prepareManagedPolicy({ custodianAccountId: custodian.id, input })).resolves.toMatchObject({
+                machine: { id: row.id, desired: effect, desiredWhen: 'now' },
+            });
+            await expect(admitManagedPolicy({ custodianAccountId: custodian.id, input })).resolves.toMatchObject({
+                machine: { id: row.id, desired: effect, desiredWhen: 'now', intentRevision: ended.intentRevision + 1 },
+                replayed: false,
+            });
+        }
+
         // 2) Unenrolled resource-bound rows: ended session with unused(afterMs: 0, delete) admits delete; until-delete refuses permission_denied.
         const scope = { effect: 'delete' as const, source: { kind: 'session' as const, sessionId: randomUUID() } };
         const unusedBoundRow = await db.managedMachine.create({
@@ -534,6 +811,26 @@ describe('creation scope retention at the real archive owner', () => {
             desired: 'delete',
             cleanup: { disposition: 'pending', reason: 'delete_requested' },
         });
+
+        const reopenedId = randomUUID();
+        const reopenedRow = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+            admittedActionRequestId: randomUUID(),
+            admittedInput: { enrollmentAccountId: custodian.id, acquisitionMode: 'resource-bound',
+                creationScopeRetention: { effect: 'delete', source: { kind: 'session', sessionId: reopenedId } } },
+            launch, resource, allocation: 'bound', creationState: 'active', desired: 'start',
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        await db.session.create({ data: { id: reopenedId, accountId: custodian.id, tag: reopenedId,
+            metadata: '{}', encryptionMode: 'plain', managedCreationId: reopenedRow.id } });
+        await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: reopenedId, wasArchived: false, archivedAt: new Date() }));
+        const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: reopenedRow.id } });
+        await admitManagedPolicy({ custodianAccountId: custodian.id, input: { homeId, managedId: reopenedRow.id,
+            expectedIntentRevision: (await read()).intentRevision, requestId: randomUUID(), controller: controllerRef, purpose: { kind: 'retention' } } });
+        const resume = async () => admitManagedPolicy({ custodianAccountId: custodian.id, input: { homeId, managedId: reopenedRow.id,
+            expectedIntentRevision: (await read()).intentRevision, requestId: randomUUID(), controller: controllerRef, purpose: { kind: 'creation-cleanup' } } });
+        await expect(resume()).resolves.toMatchObject({ replayed: true });
+        await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: reopenedId, wasArchived: true, archivedAt: null }));
+        await expect(resume()).rejects.toMatchObject({ code: 'resource_mismatch' });
 
         const untilDeleteBoundInput = {
             homeId,

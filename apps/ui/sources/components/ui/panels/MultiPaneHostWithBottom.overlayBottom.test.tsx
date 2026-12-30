@@ -58,7 +58,7 @@ describe('MultiPaneHostWithBottom (overlayBottom)', () => {
 
         expect(screen.findByTestId('multi-pane-bottom-scrim')).toBeTruthy();
         await screen.pressByTestIdAsync('multi-pane-bottom-scrim');
-        expect(onCloseBottom).toHaveBeenCalledTimes(0);
+        expect(onCloseBottom).toHaveBeenCalledTimes(1);
         await flushHookEffects({ advanceTimersMs: overlayCloseDurationMs });
         expect(onCloseBottom).toHaveBeenCalledTimes(1);
     });
@@ -96,7 +96,7 @@ describe('MultiPaneHostWithBottom (overlayBottom)', () => {
             act(() => {
                 dispatchEscapeKeyDown(fakeWindow);
             });
-            expect(onCloseBottom).toHaveBeenCalledTimes(0);
+            expect(onCloseBottom).toHaveBeenCalledTimes(1);
             expect(onCloseRight).toHaveBeenCalledTimes(0);
             await flushHookEffects({ advanceTimersMs: overlayCloseDurationMs });
             expect(onCloseBottom).toHaveBeenCalledTimes(1);

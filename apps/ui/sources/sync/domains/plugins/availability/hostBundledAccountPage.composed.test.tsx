@@ -1440,8 +1440,12 @@ it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_respons
         <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
     </AppShellPluginUiProjectionProvider></AppPaneProvider>);
     try {
+        const { t } = await import('@/text');
+        const reason = t(code === 'plugin_availability_unavailable'
+            ? 'pluginRuntime.transportUnavailable' : 'pluginRuntime.responseInvalid');
         await waitForHomeGovernance(() => {
             expect(screen.tree.root.findAllByProps({ reasonCode: code }).length).toBeGreaterThan(0);
+            expect(screen.tree.root.findAll(node => node.props.children === reason).length).toBeGreaterThan(0);
             expect(screen.tree.root.findAllByProps({ testID: 'plugin-app-page-unavailable-action' })
                 .some(node => typeof node.props.onPress === 'function')).toBe(true);
         });
@@ -2079,4 +2083,235 @@ it('refreshes the addressed Home census after a plugin change while its Machine 
         expect(firstRefresh.pluginIds).toBeUndefined();
         await waitForHomeGovernance(() => expect(reported()).toEqual(expect.arrayContaining([machineId, pendingMachineId])));
     } finally { await screen.unmount(); }
+});
+
+it('binds a portable Account page press to the chosen installed Machine occurrence', async () => {
+    const { PluginSettingsPageHost } = await import('@/components/plugins/surfaces/PluginSurfaceHost');
+    const { createPluginContributionIdentity } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { createStablePluginDeclarativeModel, projectPluginUiPresentationEntriesV1 } =
+        await import('@happier-dev/protocol/plugins/contributions/ui');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { PluginProjectionV2Schema, DaemonPluginActionSchemasReadResponseSchema,
+        DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginUiTargetedContributionsReadResponseSchema } =
+        await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
+    const { persistMachineAdministrationTargetSelection, pluginRunOnSelectionKey } =
+        await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+    const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+    const pluginId = 'acme.portable-press';
+    const actionId = `${pluginId}/run`;
+    const serverIdentityId = 'srv_portable_press';
+    const chosen = 'portable-chosen';
+    const other = 'portable-other';
+    const missing = 'portable-missing';
+    const offline = 'portable-offline';
+    const readOnly = 'portable-read-only';
+    const archiveDigestSha256 = `sha256:${'d'.repeat(64)}`;
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({
+        schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Portable press',
+        runtime: { apiVersion: 1 }, contributes: {
+            actions: [{ id: 'run', title: 'Run', scopes: ['global'], surfaces: ['ui'],
+                placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' } }],
+            ui: {
+                settingsPages: [{ id: 'page', title: 'Portable press', group: { kind: 'host', id: 'general' }, renderer: 'press-panel' }],
+                renderers: [{ id: 'press-panel', kind: 'declarative', root: { kind: 'stack', children: [
+                    { kind: 'action', action: 'run', label: 'Run on chosen Machine', input: {} },
+                ] } }],
+            },
+        },
+    });
+    const release = {
+        ref: { pluginId, version: manifest.version }, normalizedManifest: manifest, archiveDigestSha256, uiSlots: [],
+        collectionContracts: [], packageAssetArchive: { archiveDigestSha256, resources: [] },
+    };
+    const installed = (machineId: string) => {
+        const occurrenceId = `${machineId}-installed`;
+        const sourceCustody = { kind: 'managed' as const, immutableGenerationId: occurrenceId, installSource: 'archive' as const };
+        const executionOrigin = { serverIdentityId, materializationRef: { machineId, pluginId, materializationId: occurrenceId } };
+        const { renderers, settingsPages } = manifest.contributes.ui;
+        const toContribution = <T extends Readonly<{ id: string }>>(definition: T) => ({
+            pluginId, pluginVersion: manifest.version, definition,
+            identity: createPluginContributionIdentity({ pluginId, localId: definition.id }),
+        });
+        const entries: Record<string, import('@happier-dev/protocol/plugins/contributions/ui').PluginUiProjectedEntryCandidate> = {};
+        projectPluginUiPresentationEntriesV1({
+            registry: { uiRenderersV2: renderers.map(toContribution), uiSettingsPagesV2: settingsPages.map(toContribution) },
+            entriesById: entries,
+            modelsByRendererKey: Object.fromEntries(renderers.map(renderer => [`${pluginId}\0${renderer.id}`, createStablePluginDeclarativeModel({
+                pluginId, occurrenceId, renderer, settings: [], destinations: settingsPages.map(page => toContribution(page).identity),
+                actions: [createPluginContributionIdentity({ pluginId, localId: 'run' })],
+                actionPresentations: [{ identity: createPluginContributionIdentity({ pluginId, localId: 'run' }), title: 'Run' }],
+                availability: { visible: true, enabledActions: { [actionId]: true } },
+            })])),
+        });
+        return {
+            occurrenceId, sourceCustody,
+            materialization: PluginMachineMaterializationV1Schema.parse({
+                pluginId, machineId, serverIdentityId, version: manifest.version, materializationId: occurrenceId,
+                sourceClass: 'versionedArchive', portableRelease: true, archiveDigestSha256,
+                enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [],
+            }),
+            wire: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                installedPackagesById: { [pluginId]: {
+                    id: pluginId, displayName: manifest.displayName, version: manifest.version, enabled: true,
+                    source: { kind: 'archive', locator: machineId }, occurrenceId, sourceCustody, executionOrigin,
+                    declaresContributionPoints: false, declaresDaemonActions: true,
+                } },
+                actionsById: { [actionId]: {
+                    id: 'run', pluginId, occurrenceId, executionOrigin, title: 'Run',
+                    scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+                    execution: { target: 'daemon' }, available: true,
+                } },
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(
+                    Object.entries(entries).map(([id, entry]) =>
+                        [id, { ...entry, occurrenceId, executionOrigin }]),
+                ) } },
+            }),
+        };
+    };
+    const installations = new Map([chosen, other, offline, readOnly].map(id => [id, installed(id)]));
+    const a = installations.get(chosen)!;
+    const materializations = Array.from(installations.values(), entry => entry.materialization);
+    await account.restore({ serverIdentityId, currentAccount: true, features: enabledPluginFeatures,
+        machines: [chosen, other, missing, offline, readOnly].map(id => createMachineFixture({
+            id, active: id !== offline, activeAt: id === offline ? 0 : Date.now(),
+            ...(id === readOnly ? { isShared: true, access: {
+                role: 'use', accessState: 'ready', resourceMode: 'plain',
+                custodian: { accountId: 'other-person', displayName: 'Other person' },
+            } } : {}),
+        })) });
+    const { profileScope, settingsScope } = storage.getState();
+    const snapshot = {
+        availabilityCursor: 1, inventoryComplete: true, releases: [release], materializations,
+        snapshots: materializations.map(materialization => ({
+            machineId: materialization.machineId, serverIdentityId, materializations: [materialization],
+        })),
+        intentReads: [{ pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 1, hostingCapability: { enabled: false }, release,
+            packageAssets: [], uiArtifacts: [],
+            intent: { pluginId, enabled: true, desiredVersion: manifest.version, revision: 'selected',
+                offlineUiHosting: 'disabled', writableCollections: [] },
+        }) }],
+    };
+    clearPluginAccountAvailabilityProjection();
+    replacePluginAccountAvailabilityProjection({ scope: profileScope!, snapshot });
+    account.home.answer(profileScope!.serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+        body: { availabilityCursor: 1, pluginIds: [pluginId], intentReads: snapshot.intentReads, failedPluginIds: [], nextCursor: null },
+    });
+    account.home.answer(profileScope!.serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
+        body: { availabilityCursor: 1, inventoryComplete: true, releases: snapshot.releases, snapshots: snapshot.snapshots },
+    });
+    const choose = (machineId: string) => persistMachineAdministrationTargetSelection({
+        selectionKey: pluginRunOnSelectionKey(pluginId), target: { machineId, serverIdentityId }, expectedSettingsScope: settingsScope!,
+    });
+    expect(choose(chosen)).toBe(true);
+    const invocations: ReturnType<typeof DaemonPluginStructuredMessageActionExecuteRequestSchema.parse>[] = [];
+    packaged.machineRpc.mockImplementation(request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            const projection = installations.get(request.machineId)?.wire ?? PluginProjectionV2Schema.parse({ v: 2, generation: 1 });
+            return { protocolVersion: 1, projection };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
+            const query = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.payload);
+            const source = installations.get(request.machineId);
+            if (query.readMode === 'sourceDeclarations') {
+                return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({
+                    status: 'sourceDeclarations', pluginId, sourceDeclarations: [],
+                });
+            }
+            if (!source) return { status: 'unavailable', code: 'plugin_not_installed' };
+            return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({
+                status: 'current', targetedSurfaceMounts: [],
+                targetedContributions: { target: { pluginId, occurrenceId: source.occurrenceId, sourceCustody: source.sourceCustody }, points: [] },
+            });
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+            return DaemonPluginActionSchemasReadResponseSchema.parse({ ok: true, inputSchema: { type: 'object' } });
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            invocations.push(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload));
+            return { ok: true, result: null };
+        }
+        return undefined;
+    });
+    const placementId = `settingsPage:${pluginId}:page`;
+    const declared = projectPluginPortableUiDeclarationsV1(manifest);
+    const normalized = normalizePluginInstalledUiDeclarations(declared);
+    expect(normalized.settingsPagesById[placementId], JSON.stringify(declared[placementId])).toBeDefined();
+    const reader = readPluginAccountAvailability(profileScope!);
+    expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({ kind: 'available', release: { ref: { pluginId } } });
+    const projection = reader.readAccountUiProjection();
+    const placement = projection?.settingsPagesById[placementId];
+    expect(placement, JSON.stringify({
+        installed: Object.keys(projection?.installedPackagesById ?? {}),
+        settings: Object.keys(projection?.settingsPagesById ?? {}),
+        unknown: Object.keys(projection?.unknownEntriesById ?? {}),
+    })).toMatchObject({ hostAccountOrigin: { sourceCustody: { kind: 'account_release' } },
+        renderer: { kind: 'declarative', model: { root: { children: [{ enabled: false }] } } } });
+    expect(placement?.renderer?.kind === 'declarative' ? placement.renderer.model : null).not.toHaveProperty('occurrenceId');
+    function Page() {
+        const shell = useAppShellPluginUiProjection(value => value);
+        const page = shell.pluginUiProjection?.settingsPagesById[placementId];
+        return page ? <PluginSettingsPageHost page={page} pluginUiProjection={shell.pluginUiProjection}
+            machineId={shell.machineId} serverId={shell.serverId} platform="web"
+            projectionInteractionEnabled={shell.phase === 'current' && shell.interactionEnabled} /> : null;
+    }
+    const screen = await renderWithAppProviders(<AppShellPluginUiProjectionProvider>
+        <PluginSurfaceFocusEligibilityProvider active><Page /></PluginSurfaceFocusEligibilityProvider>
+    </AppShellPluginUiProjectionProvider>);
+    const button = () => screen.tree.root.findAll(node => typeof node.props.onPress === 'function'
+        && String(node.props.testID).startsWith('plugin-declarative-action:'))[0];
+    const recovery = () => screen.tree.root.findAll(node => node.props.testID === 'plugin-surface-machine-required'
+        && typeof node.props.title === 'string')[0]?.props.title;
+    const show = Modal.show.bind(Modal);
+    const approvals = vi.fn();
+    const modal = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        if (config.chrome?.testID !== 'app-shell-transient-interaction-dialog') return show(config);
+        const { onCancel } = config.props as { onCancel: () => void };
+        approvals();
+        // Dismiss at the UI boundary. The presented confirmation and its settlement remain real.
+        queueMicrotask(onCancel);
+        return 'portable-press-confirmation';
+    });
+    try {
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(button()?.props.disabled).toBe(false);
+        });
+        await act(async () => { await button()!.props.onPress(); });
+        expect(invocations).toHaveLength(1);
+        expect(invocations[0]).toMatchObject({ machineId: chosen, expectedContributorOccurrenceId: a.occurrenceId,
+            qualifiedActionId: actionId });
+        expect(packaged.machineRpc.mock.calls.filter(([request]) =>
+            request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)
+            .map(([request]) => ({ machineId: request.machineId, accountId: request.accountId })))
+            .toEqual([{ machineId: chosen, accountId: profileScope!.accountId }]);
+        await act(async () => {
+            storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({
+                v: 1, actions: { [formatQualifiedPluginActionId({ pluginId, localId: 'run' })]: { approvalRequiredSurfaces: ['ui'] } },
+            }) } }));
+        });
+        await act(async () => { await button()!.props.onPress(); });
+        expect(approvals).toHaveBeenCalledOnce();
+        expect(invocations).toHaveLength(1);
+        for (const [target, sentence] of [
+            [missing, t('settingsPlugins.detailMissingTitle')],
+            [offline, expect.any(String)],
+            [readOnly, t('errors.permissionDenied')],
+        ] as const) {
+            await act(async () => { expect(choose(target)).toBe(true); });
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(button()?.props.disabled ?? true, target).toBe(true);
+                expect(recovery(), target).toEqual(sentence);
+            });
+        }
+        expect(invocations).toHaveLength(1);
+    } finally {
+        modal.mockRestore();
+        await screen.unmount();
+    }
 });

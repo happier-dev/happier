@@ -324,19 +324,63 @@ describe('local capture background lifecycle', () => {
  });
 });
 
+it('clears Analytics without allocating absent storage and keeps a populated neighbor', async () => {
+    const { createCaptureBackgroundOwner } = await import('./background.js');
+    const fixture = createCaptureSqliteFixture();
+    let exists = false;
+    let canAllocate = false;
+    const daemon: DaemonDatabaseService = {
+        async databaseExists() { return exists; },
+        async database(_name, options) {
+            if (!exists) {
+                if (!canAllocate) throw new PluginError({ code: 'daemon_database_quota_exceeded' });
+                for (const migration of options.migrations ?? []) await migration.up(fixture.db);
+                exists = true;
+            }
+            return fixture.db;
+        },
+    };
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL', '');
+    try {
+        const owner = createCaptureBackgroundOwner();
+        const context = { signal: new AbortController().signal, services: { storage: { daemon } } };
+        const analytics = () => owner.analyticsStore(context);
+        await expect(analytics().clear('environment:shop')).resolves.toBeUndefined();
+        expect(exists).toBe(false);
+
+        canAllocate = true;
+        await analytics().ingest('environment:shop', [{ id: 'buy', at: 1, name: 'buy' }]);
+        await analytics().ingest('environment:neighbor', [{ id: 'visit', at: 2, name: 'visit' }]);
+        canAllocate = false;
+        await analytics().clear('environment:shop');
+        await expect(analytics().lastSampleAt('environment:shop')).resolves.toBeNull();
+        await expect(analytics().lastSampleAt('environment:neighbor')).resolves.toBe(2);
+    } finally { fixture.close(); vi.unstubAllEnvs(); }
+});
+
 it('selects ClickHouse from runtime configuration and uses SQLite by default', async () => {
     const { createCaptureBackgroundOwner } = await import('./background.js');
-    const fetch = vi.fn<typeof globalThis.fetch>()
-        .mockResolvedValueOnce(new Response())
-        .mockResolvedValueOnce(new Response())
-        .mockResolvedValueOnce(new Response('{"at":123}\n'));
+    let sampleAt: number | null = 123;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+        const statement = typeof init?.body === 'string' ? init.body.trimStart() : '';
+        const partition = new URL(String(input)).searchParams.get('param_partition');
+        if (statement.startsWith('SELECT') && partition === 'p' && sampleAt !== null) {
+            return new Response(`${JSON.stringify({ at: sampleAt })}\n`);
+        }
+        if (statement.startsWith('ALTER TABLE analytics_events DELETE WHERE partition = {partition:String}') && partition === 'p') {
+            sampleAt = null;
+        }
+        return new Response();
+    };
     const database = vi.fn().mockRejectedValue(new Error('SQLite selected'));
-    const context = { signal: new AbortController().signal, services: { storage: { daemon: { database } } } };
+    const context = { signal: new AbortController().signal, services: { storage: { daemon: { database, async databaseExists() { return false; } } } } };
     vi.stubGlobal('fetch', fetch);
     try {
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL', 'http://example.test:8123/');
         const configured = createCaptureBackgroundOwner().analyticsStore(context);
         await expect(configured.lastSampleAt('p')).resolves.toBe(123);
+        await configured.clear('p');
+        await expect(configured.lastSampleAt('p')).resolves.toBeNull();
         expect(database).not.toHaveBeenCalled();
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL', '');
         const defaultStore = createCaptureBackgroundOwner().analyticsStore(context);

@@ -24,7 +24,16 @@ import type { DiffViewerProps } from '../diffViewerTypes';
 
 const fileDiffSpy = vi.fn();
 const virtualizerSpy = vi.fn();
-const realDomRenderer = vi.hoisted(() => ({ enabled: false }));
+const realDomRenderer = vi.hoisted(() => ({ enabled: false, useWebDiffViewer: false }));
+
+vi.mock('../DiffViewer', async (importOriginal) => {
+    const portable = await importOriginal<typeof import('../DiffViewer')>();
+    const web = await import('../DiffViewer.web');
+    return { DiffViewer: function TestPlatformDiffViewer(props: DiffViewerProps) {
+        const [Viewer] = React.useState(() => realDomRenderer.useWebDiffViewer ? web.DiffViewer : portable.DiffViewer);
+        return <Viewer {...props} />;
+    } };
+});
 
 function caretAtCharacter(element: Element, character: number): { offsetNode: Node; offset: number } {
     const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -181,7 +190,7 @@ describe('PierreDiffViewer (web)', () => {
             else Reflect.deleteProperty(document, 'caretPositionFromPoint');
         }
     });
-    it('commits a real shadow-row touch on click before line selection, while gutter and cancelled selection gestures remain owned by Pierre', async () => {
+    it('commits a real shadow-row touch on click before line selection, without losing an ordinary line-number click to range selection', async () => {
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
         const { FileDiff } = await import('@pierre/diffs');
         const patch = '--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before();\n+target();\n';
@@ -225,10 +234,12 @@ describe('PierreDiffViewer (web)', () => {
             // A platform text-selection cancellation must never turn its later release/click into a name tap.
             await renderer.act(async () => { dispatch('pointerdown', token); dispatch('contextmenu', token); dispatch('pointerup', token); dispatch('click', token); });
             expect(activate).not.toHaveBeenCalled();
+            select.mockClear();
             const gutter = shadow.querySelector('[data-column-number="1"][data-line-type="change-addition"]')!;
             await renderer.act(async () => { dispatch('pointerdown', gutter); dispatch('pointerup', gutter); dispatch('click', gutter); });
             expect(activate).not.toHaveBeenCalled();
-            expect(range.mock.calls.some(([lines]) => lines.some((line: { newLine: number | null }) => line.newLine === 1))).toBe(true);
+            expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ newLine: 1 }));
+            expect(range).not.toHaveBeenCalled();
         } finally {
             await screen.unmount(); instance.cleanUp(); detach();
             if (replaceSync) Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync);
@@ -574,6 +585,38 @@ describe('PierreDiffViewer (web)', () => {
         instance.cleanUp();
         virtualizer.cleanUp();
     });
+    it('hands off the visible deletion when Comments replaces the diff scroller', async () => {
+        const { FileDiff } = await import('@pierre/diffs');
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        const patch = '--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n before\n-remove\n+add\n';
+        const deletion = buildCodeLinesFromUnifiedDiff({ unifiedDiff: patch, hideFilePrelude: true }).find(line => line.kind === 'remove')!;
+        const remember = vi.fn();
+        const instance = new FileDiff<React.ReactNode, undefined>();
+        const scroller = document.createElement('div');
+        // Geometry is supplied by the browser and the rendered rows by Pierre's shadow DOM.
+        scroller.style.overflowY = 'auto';
+        Object.defineProperties(scroller, { clientHeight: { value: 40 }, scrollHeight: { value: 120 } });
+        scroller.getBoundingClientRect = () => ({ top: 0, bottom: 40, height: 40 } as DOMRect);
+        const host = document.createElement('div');
+        host.getBoundingClientRect = () => ({ top: -25, bottom: 95, height: 120 } as DOMRect);
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<div data-code><div data-line-type="context" data-line="1">before</div>'
+            + '<div data-line-type="change-deletion" data-line="2">remove</div><div data-line-type="change-addition" data-line="2">add</div></div>';
+        shadow.querySelectorAll<HTMLElement>('[data-line]').forEach((row, index) => {
+            row.getBoundingClientRect = () => ({ top: index * 20 - 25, bottom: index * 20 - 5, height: 20 } as DOMRect);
+        });
+        document.body.append(scroller);
+        scroller.append(host);
+        const screen = await renderScreen(<PierreDiffViewer mode="unified" unifiedDiff={patch} onRememberReadingAnchor={remember} virtualized />);
+        try {
+            await renderer.act(async () => { screen.findAllByType('FileDiff')[0].props.options.onPostRender(host, instance); });
+            await screen.unmount();
+            expect(remember).toHaveBeenCalledWith(deletion.id);
+        } finally {
+            scroller.remove();
+            instance.cleanUp();
+        }
+    });
     it('leaves the reader in control after a landed change is repainted', async () => {
         fileDiffSpy.mockClear();
         const { VirtualizedFileDiff, Virtualizer } = await import('@pierre/diffs');
@@ -647,6 +690,65 @@ describe('PierreDiffViewer (web)', () => {
             await screen.unmount(); host.remove(); instance.cleanUp(); virtualizer.cleanUp();
         }
     });
+    it('stages a number drag once without turning a controlled repaint or the comment gutter into an action', async () => {
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        const patch = '--- a/a.ts\n+++ b/a.ts\n@@ -1 +1,4 @@\n context\n+first\n+second\n+third\n';
+        const additions = buildCodeLinesFromUnifiedDiff({ unifiedDiff: patch, hideFilePrelude: true })
+            .filter(line => line.kind === 'add');
+        const onPressLineRange = vi.fn();
+        const onPressAddComment = vi.fn();
+        const host = document.createElement('div');
+        document.body.append(host);
+        const root = createRoot(host);
+        const replaceSync = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'replaceSync');
+        Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() {} });
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+        realDomRenderer.enabled = true;
+        const render = (selectedLineIds: ReadonlySet<string>) => React.act(async () => root.render(
+            <PierreDiffViewer mode="unified" unifiedDiff={patch} interactionMode="commitSelection" rangeSelectionActive
+                selectedLineIds={selectedLineIds} onPressLineRange={onPressLineRange} onPressAddComment={onPressAddComment} />,
+        ));
+
+        try {
+            await render(new Set(additions.map(line => line.id)));
+            await vi.waitFor(() => expect(host.querySelector('diffs-container')?.shadowRoot
+                ?.querySelector('[data-column-number="4"][data-line-type="change-addition"]')).toBeTruthy());
+            expect.soft(onPressLineRange).not.toHaveBeenCalled();
+            await render(new Set());
+            onPressLineRange.mockClear();
+
+            const diff = host.querySelector('diffs-container')!;
+            const row = (line: number) => diff.shadowRoot!
+                .querySelector(`[data-column-number="${line}"][data-line-type="change-addition"]`)!;
+            const pointer = (type: string, line: number, buttons: number) => {
+                const event = new MouseEvent(type, { bubbles: true, composed: true, buttons });
+                Object.defineProperties(event, {
+                    pointerId: { value: 1 },
+                    pointerType: { value: 'mouse' },
+                });
+                row(line).dispatchEvent(event);
+            };
+            await React.act(async () => pointer('pointermove', 2, 0));
+            expect.soft(diff.shadowRoot!.querySelector('[data-gutter-utility-slot]')).toBeNull();
+
+            await React.act(async () => {
+                pointer('pointerdown', 4, 1);
+                pointer('pointermove', 3, 1);
+                pointer('pointermove', 2, 1);
+                pointer('pointerup', 2, 0);
+            });
+            await render(new Set(additions.map(line => line.id)));
+            expect(onPressLineRange).toHaveBeenCalledExactlyOnceWith(additions);
+            expect(onPressAddComment).not.toHaveBeenCalled();
+        } finally {
+            await React.act(async () => root.unmount());
+            host.remove();
+            realDomRenderer.enabled = false;
+            if (replaceSync) Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync);
+            else Reflect.deleteProperty(CSSStyleSheet.prototype, 'replaceSync');
+        }
+    });
     it('maps a reversed cross-side range through the same row selection as the Happier renderer', async () => {
         fileDiffSpy.mockClear();
         const onPressLineRange = vi.fn();
@@ -656,19 +758,19 @@ describe('PierreDiffViewer (web)', () => {
         const before = lines.find(line => line.kind === 'remove')!;
         const after = lines.find(line => line.kind === 'add')!;
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
-        const screen = await renderScreen(<PierreDiffViewer mode="unified" unifiedDiff={patch} interactionMode="commitSelection"
+        const screen = await renderScreen(<PierreDiffViewer mode="unified" unifiedDiff={patch} interactionMode="commitSelection" rangeSelectionActive
             selectedLineIds={new Set([before.id, after.id])} onPressLineRange={onPressLineRange} onPressLine={onPressLine} />);
         const call = fileDiffSpy.mock.calls.at(-1)?.[0];
         expect(call.options.enableLineSelection).toBe(true);
         expect(call.options.controlledSelection).toBe(true);
         expect(call.selectedLines).toEqual({ start: 5, side: 'deletions', end: 10, endSide: 'additions' });
         await renderer.act(async () => {
-            call.options.onLineSelected({ start: 10, side: 'additions', end: 5, endSide: 'deletions' });
+            call.options.onLineSelectionEnd({ start: 10, side: 'additions', end: 5, endSide: 'deletions' });
         });
         expect(onPressLineRange.mock.calls[0]?.[0]).toEqual(resolveCodeLineRangeSelection({
             lines, startLineId: after.id, endLineId: before.id,
         }));
-        await renderer.act(async () => { call.options.onLineSelected(null); });
+        await renderer.act(async () => { call.options.onLineSelectionEnd(null); });
         expect(onPressLineRange).toHaveBeenCalledTimes(1);
         call.options.onLineClick({ annotationSide: 'additions', lineNumber: 10, lineType: 'change-addition', numberColumn: true });
         expect(onPressLine).not.toHaveBeenCalled();
@@ -727,7 +829,22 @@ describe('PierreDiffViewer (web)', () => {
             error.mockRestore();
         }
     });
-    it.each([undefined, 'src/a file.ts'])('draws a patch without a file header as a diff (path: %s)', async (filePath) => {
+    it.each(['src/a.tsx', 'lib/src/a.ts'])('draws the named file of a plain patch when %s comes first', async (other) => {
+        fileDiffSpy.mockClear();
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        const file = (before: string, after: string, text: string) => `--- ${before}\n+++ ${after}\n@@ -1 +1 @@\n-old\n+${text}\n`;
+        const screen = await renderScreen(<PierreDiffViewer mode="unified" filePath="src/a.ts"
+            unifiedDiff={file(`a/${other}`, `b/${other}`, 'other') + file('a/src/a.ts', 'b/src/a.ts', 'mine')} />);
+        expect(fileDiffSpy.mock.calls.at(-1)?.[0].fileDiff?.additionLines).toEqual(['mine\n']);
+        await screen.update(<PierreDiffViewer mode="unified" filePath="src/new.ts"
+            unifiedDiff={file('a/src/a.ts', 'b/src/a.ts', 'other') + file('/dev/null', 'b/src/new.ts', 'created')} />);
+        expect(fileDiffSpy.mock.calls.at(-1)?.[0].fileDiff?.additionLines).toEqual(['created\n']);
+    });
+    it.each([
+        { filePath: undefined, header: '' },
+        { filePath: 'src/a file.ts', header: '' },
+        { filePath: 'a.ts', header: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n' },
+    ])('draws deleted comment text with a file header of $header', async ({ filePath, header }) => {
         fileDiffSpy.mockClear();
         // Renderer creation reports its SDK deprecation; observe the actual diff update separately.
         const screen = await renderScreen(<React.Fragment />);
@@ -736,7 +853,7 @@ describe('PierreDiffViewer (web)', () => {
             const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
             // The removed line reads like a file header; only the text above the first hunk is one.
             await screen.update(<PierreDiffViewer mode="unified" filePath={filePath}
-                unifiedDiff={'@@ -4,2 +4,2 @@\n--- before\n+after\n same\n'} />);
+                unifiedDiff={header + '@@ -4,2 +4,2 @@\n--- before\n+after\n same\n'} />);
             expect(screen.findAllByProps({ 'data-testid': 'pierre-diff-fallback' })).toHaveLength(0);
             const drawn = fileDiffSpy.mock.calls.at(-1)?.[0].fileDiff;
             expect(drawn?.deletionLines).toEqual(['-- before\n', 'same\n']);
@@ -1778,6 +1895,109 @@ describe('PierreDiffViewer (web)', () => {
         expect(lineArg?.renderCodeText).toBe('one');
     });
 
+    it('closes a split range from an interior gutter on its own side, saving the typed draft', async () => {
+        const { DiffReviewCommentsViewer } = await import('../reviewComments/DiffReviewCommentsViewer');
+        const { TextInput } = await import('react-native');
+        await (await import('./pierreRendererLoader.web')).loadPierreRenderer();
+        const upsert = vi.fn<(draft: import('@/sync/domains/input/reviewComments/reviewCommentTypes').ReviewCommentDraft) => Promise<void>>()
+            .mockRejectedValueOnce(new Error('Disconnected'))
+            .mockResolvedValueOnce(undefined);
+        const onError = vi.fn();
+        storage.setState({ settings: { ...storage.getState().settings, filesDiffRendererMode: 'pierre' } });
+        realDomRenderer.useWebDiffViewer = true;
+        const screen = await renderScreen(<DiffReviewCommentsViewer filePath="a.ts"
+            unifiedDiff={'@@ -1,4 +1,5 @@\n one\n two\n three\n four\n+added\n'}
+            virtualized={false} reviewCommentsEnabled reviewCommentDrafts={[]}
+            onUpsertReviewCommentDraft={upsert} onReviewCommentError={onError} />);
+        realDomRenderer.useWebDiffViewer = false;
+        const body = () => screen.findAllByType('FileDiff')[0]!.props;
+        const gutter = (side: 'deletions' | 'additions') => body().renderGutterUtility(() => ({ lineNumber: 2, side }));
+        try {
+            await renderer.act(async () => {
+                body().options.onLineSelected({ start: 1, end: 3, side: 'deletions' });
+            });
+            expect(body().lineAnnotations).toMatchObject([{ side: 'deletions', lineNumber: 3 }]);
+            expect.soft((await findPierreHoverUtilityButtonProps(gutter('deletions')))['data-active']).toBe('true');
+            expect.soft((await findPierreHoverUtilityButtonProps(gutter('additions')))['data-active']).toBeUndefined();
+            const composer = await renderScreen(body().renderAnnotation(body().lineAnnotations[0]));
+            try {
+                await renderer.act(async () => { composer.findAllByType(TextInput)[0]!.props.onChangeText('Check this range'); });
+                await renderer.act(async () => { clickPierreHoverUtility(gutter('deletions')); });
+                expect(onError).toHaveBeenCalledWith('Disconnected');
+                expect(composer.findAllByType(TextInput)[0]?.props.value).toBe('Check this range');
+                await renderer.act(async () => { clickPierreHoverUtility(gutter('deletions')); });
+                expect(upsert.mock.calls[0]?.[0]).toMatchObject({
+                    anchor: { kind: 'range', side: 'before', startLine: 1, endLine: 3 },
+                    body: 'Check this range',
+                });
+                expect(upsert.mock.calls[1]?.[0]).toEqual(upsert.mock.calls[0]?.[0]);
+                expect(body().lineAnnotations).toHaveLength(0);
+            } finally {
+                await composer.unmount();
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('saves comments from shifted split context text and gutters on the clicked side', async () => {
+        const { FileDiff } = await import('@pierre/diffs');
+        const { DiffReviewCommentsViewer } = await import('../reviewComments/DiffReviewCommentsViewer');
+        await (await import('./pierreRendererLoader.web')).loadPierreRenderer();
+        const { TextInput } = await import('react-native');
+        const upsert = vi.fn<(draft: import('@/sync/domains/input/reviewComments/reviewCommentTypes').ReviewCommentDraft) => void>();
+        storage.setState({ settings: { ...storage.getState().settings, filesDiffRendererMode: 'pierre' } });
+        realDomRenderer.useWebDiffViewer = true;
+        const screen = await renderScreen(<DiffReviewCommentsViewer filePath="a.ts"
+            unifiedDiff={'@@ -1,3 +1,4 @@\n one\n+added\n two\n three\n'}
+            virtualized={false} reviewCommentsEnabled reviewCommentDrafts={[]} onUpsertReviewCommentDraft={upsert} />);
+        realDomRenderer.useWebDiffViewer = false;
+        const body = () => screen.findAllByType('FileDiff')[0]!.props;
+        const instance = new FileDiff<React.ReactNode, undefined>({ ...body().options, theme: 'pierre-light', unsafeCSS: undefined });
+        const replaceSync = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'replaceSync');
+        Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() {} });
+        vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+        const host = document.createElement('diffs-container');
+        const detach = attachPierreClickCapture(screen, host);
+        const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+        try {
+            instance.hydrate({ fileDiff: body().fileDiff, fileContainer: host });
+            await vi.waitFor(() => expect(shadow.querySelector('[data-deletions] [data-line="3"]')).not.toBeNull());
+            for (const attribute of ['data-line', 'data-column-number']) {
+                for (const column of ['deletions', 'additions']) {
+                    const row = shadow.querySelector(`[data-${column}] [${attribute}="3"][data-line-type="context"]`)!;
+                    expect(row).not.toBeNull();
+                    await renderer.act(async () => {
+                        for (const type of ['pointerdown', 'pointerup', 'click']) {
+                            const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true });
+                            Object.defineProperties(event, { pointerType: { value: 'touch' }, pointerId: { value: 1 } });
+                            row.dispatchEvent(event);
+                        }
+                    });
+                    const props = body();
+                    expect(props.lineAnnotations).toHaveLength(1);
+                    const composer = await renderScreen(props.renderAnnotation(props.lineAnnotations[0]));
+                    try {
+                        await renderer.act(async () => { composer.findAllByType(TextInput)[0]!.props.onChangeText('Check this line'); });
+                        await composer.pressByTestIdAsync('review-comment-composer-save');
+                    } finally {
+                        await composer.unmount();
+                    }
+                }
+            }
+            expect(upsert.mock.calls.map(([draft]) => [draft.anchor, draft.snapshot?.selectedLines])).toMatchObject([
+                [{ side: 'before', oldLine: 3, newLine: 4 }, ['three']],
+                [{ side: 'after', oldLine: 2, newLine: 3 }, ['two']],
+                [{ side: 'before', oldLine: 3, newLine: 4 }, ['three']],
+                [{ side: 'after', oldLine: 2, newLine: 3 }, ['two']],
+            ]);
+        } finally {
+            await screen.unmount(); instance.cleanUp(); detach();
+            if (replaceSync) Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync);
+            else Reflect.deleteProperty(CSSStyleSheet.prototype, 'replaceSync');
+        }
+    });
+
     it('maps context clicks to the correct side when old/new line numbers diverge', async () => {
         fileDiffSpy.mockClear();
         const onPressAddComment = vi.fn();
@@ -2259,7 +2479,10 @@ describe('PierreDiffViewer (web)', () => {
         expect(String(fileDiff?.name ?? '')).not.toContain('a.ts');
     });
 
-    it('sanitizes multi-file diffs with non-git diff headers (e.g. diff -r) to a single file patch', async () => {
+    it.each([
+        ['a.ts', 'bar'],
+        ['b.ts', 'qux'],
+    ])('shows only %s of a multi-file diff with non-git diff headers (e.g. diff -r)', async (filePath, added) => {
         fileDiffSpy.mockClear();
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
 
@@ -2282,7 +2505,7 @@ describe('PierreDiffViewer (web)', () => {
         await renderer.act(async () => {
             await renderScreen(<PierreDiffViewer
                     mode="unified"
-                    filePath="a.ts"
+                    filePath={filePath}
                     unifiedDiff={patch}
                     wrapLines={true}
                     showLineNumbers={true}
@@ -2291,8 +2514,8 @@ describe('PierreDiffViewer (web)', () => {
         });
 
         expect(fileDiffSpy).toHaveBeenCalledTimes(1);
-        const options = fileDiffSpy.mock.calls[0]?.[0]?.options;
-        expect(String(options?.patchText ?? '')).not.toContain('diff -r def456 b.ts');
-        expect(String(options?.patchText ?? '')).not.toContain('diff -r abc123 a.ts');
+        const fileDiff = fileDiffSpy.mock.calls[0]?.[0]?.fileDiff;
+        expect(fileDiff?.name).toBe(`b/${filePath}`);
+        expect(fileDiff?.additionLines?.map((line: string) => line.trim())).toEqual([added]);
     });
 });

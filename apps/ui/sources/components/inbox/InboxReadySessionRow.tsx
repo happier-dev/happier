@@ -56,6 +56,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     subtitle?: string;
     timestamp: number;
     narrow: boolean;
+    selected?: boolean;
     /** The Session's own state word and tone, from the shared work-status owner (primitives keep the memo). */
     statusWord?: string;
     statusTone?: WorkStatusTone;
@@ -63,10 +64,11 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     /** Availability and its owning explanation come from the shared Inbox model. */
     readUnavailableReason?: string;
     showDivider?: boolean;
+    rowMenu?: React.ReactNode;
     onOpen: () => void;
     /** The Session page `onOpen` navigates to, offered to the workspace (open in tab/split, drag). */
     href?: string;
-    onMarkRead: () => Promise<void> | void;
+    onMarkRead: () => unknown;
     /** What plugins say about this Session (a watched PR) and their declared controls, under its line. */
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     invokePluginSessionControl?: InboxPluginSessionControlInvoker;
@@ -103,6 +105,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
             facts={[props.subtitle]}
             time={<InboxRelativeTime timestamp={props.timestamp} />}
             narrow={props.narrow}
+            selected={props.selected}
             status={props.statusWord ? { word: props.statusWord, tone: props.statusTone ?? 'neutral' } : null}
             phase="finished"
             accessibilityLabel={t('inbox.readySessionAccessibilityLabel', { session: props.title })}
@@ -128,7 +131,8 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
                     testID={`${testIdPrefix}.identity`}
                 />
             ) : undefined}
-            trailingAccessory={isWeb ? (
+            trailingAccessory={isWeb || props.rowMenu ? <>
+                {isWeb ? (
                 <IconButton
                     testID={`${testIdPrefix}.mark_read`}
                     accessibilityLabel={t('sessionInfo.markSessionRead')}
@@ -144,7 +148,9 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
                         <Icon name="check-circle" size={20} color={theme.colors.text.secondary} />
                     )}
                 />
-            ) : undefined}
+                ) : null}
+                {props.rowMenu}
+            </> : undefined}
         />
     );
 

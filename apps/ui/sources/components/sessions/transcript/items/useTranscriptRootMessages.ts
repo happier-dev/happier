@@ -3,8 +3,11 @@ import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import type { Message } from "@happier-dev/session-core/messages";
 import { storage, useActiveServerAccountScope, useForkedTranscriptSnapshot } from '@/sync/domains/state/storage';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { readReturnedAnswer, readReturnedAnswerWorkflowProvenance } from '@/sync/domains/session/input/returnedAnswer';
 import { refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { buildForkAwareMessageDescriptors } from '@/components/sessions/transcript/forkContext/buildForkAwareMessageDescriptors';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -12,13 +15,23 @@ import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { collapseVoiceContinuationRuns } from '@/voice/transcript/collapseVoiceContinuationRuns';
 import { isMessageRolledBack, readSessionRollbackRangesV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
-export function useTranscriptRootMessages(sessionId: string, options?: Readonly<{ liveText?: boolean }>) {
+import { projectRecoveredUsageLimitTurnIds, projectTranscriptTurnEnds } from '../markers/transcriptMarkers';
+
+export function useTranscriptRootMessages(sessionId: string, options?: Readonly<{
+    liveText?: boolean;
+    turns?: readonly SessionTurnV1[] | null;
+}>) {
+    const storedTurns = options?.turns;
     const source = useSessionTranscriptSource();
     const scope = useActiveServerAccountScope(source.kind === 'app' ? source.serverId ?? undefined : null);
+    const { isLoaded, targetWindow } = source.history.useState();
+    const isTargetWindowActive = targetWindow != null;
     // Fork ancestry is an app-owned cross-session projection, never a snapshot fallback.
-    const fork = source.kind === 'app' ? useForkedTranscriptSnapshot(sessionId, { textUpdates: options?.liveText === true }) : null;
+    const fork = source.kind === 'app' ? useForkedTranscriptSnapshot(sessionId, {
+        textUpdates: options?.liveText === true,
+        childWindowHasMoreOlder: targetWindow?.hasMoreOlder,
+    }) : null;
     const childMessageIdsOldestFirst = source.useMessageIdsOldestFirst();
-    const { isLoaded } = source.history.useState();
     const childMessagesById = source.useMessagesById({ textUpdates: options?.liveText === true });
     const forkedTranscriptEnabled = fork != null;
     const storedRollbackRanges = source.useMetadata()?.sessionRollbackRangesV1;
@@ -48,7 +61,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         // flipping true re-fires this effect against the settled state.
         if (!isLoaded) return;
         fireAndForget(sync.prefetchForkedTranscriptContext(sessionId), { tag: 'ChatList.prefetchForkedTranscriptContext' });
-    }, [forkContextNeedsPrefetch, isLoaded, sessionId]);
+    }, [forkContextNeedsPrefetch, isLoaded, isTargetWindowActive, sessionId]);
 
     const forkAwareMessageDescriptors = React.useMemo(() => {
         if (!forkedTranscriptEnabled || !fork) return null;
@@ -68,7 +81,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     }, [forkAwareMessageDescriptors, childMessagesById]);
     // A run of Voice continuation notes is one event line; a text update that collapses nothing new keeps the list's identity.
     const collapsedIdsRef = React.useRef<readonly string[] | undefined>(undefined);
-    const messageIdsOldestFirst = React.useMemo(() => {
+    const baseMessageIds = React.useMemo(() => {
         const activeIds = rollbackRanges.length === 0 && !fork?.segments.some(segment => segment.rollbackRanges)
             ? sourceMessageIdsOldestFirst
             : sourceMessageIdsOldestFirst.filter(id => {
@@ -82,6 +95,25 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         return collapsed as string[];
     }, [sourceMessageIdsOldestFirst, messagesById, fork, forkAwareMessageDescriptors, rollbackRanges]);
 
+    const forkMetadata = forkAwareMessageDescriptors?.metadataByMessageId;
+    const recoveredTurnIds = React.useMemo(
+        () => projectRecoveredUsageLimitTurnIds(storedTurns, baseMessageIds,
+            id => forkMetadata?.[id]?.isReadOnlyContext ? undefined : messagesById[id]),
+        [storedTurns, baseMessageIds, messagesById, forkMetadata],
+    );
+    const messageIdsOldestFirst = React.useMemo(() => {
+        if (!recoveredTurnIds) return baseMessageIds;
+        const recoveredDiagnostics = new Set([...recoveredTurnIds].map(runtimeFailureDiagnosticLocalId));
+        return baseMessageIds.filter(id => {
+            const localId = messagesById[id]?.localId;
+            return !localId || !recoveredDiagnostics.has(localId) || forkMetadata?.[id]?.isReadOnlyContext;
+        });
+    }, [recoveredTurnIds, baseMessageIds, messagesById, forkMetadata]);
+    const turnEnds = React.useMemo(
+        () => projectTranscriptTurnEnds(storedTurns, recoveredTurnIds),
+        [storedTurns, recoveredTurnIds],
+    );
+
     React.useEffect(() => {
         if (source.kind !== 'app') return;
         if (!scope) return;
@@ -91,7 +123,10 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         for (let index = 0; index < messageIdsOldestFirst.length; index += 1) {
             const message = messagesById[messageIdsOldestFirst[index]!];
             if (!message?.meta) continue;
-            const provenance = readSessionMessageProvenance(message.meta, 'stored');
+            const answer = message.meta.happierInputAuthorityV1 ? readReturnedAnswer(message) : null;
+            const provenance = answer
+                ? readReturnedAnswerWorkflowProvenance(answer)
+                : readSessionMessageProvenance(message.meta, 'stored');
             if (provenance?.kind !== 'workflow_invocation') continue;
             state ??= storage.getState();
             const runKey = workflowRunStoreKey(provenance.runId);
@@ -118,6 +153,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
+        turnEnds,
         messageIdsOldestFirst,
         messagesById,
     };

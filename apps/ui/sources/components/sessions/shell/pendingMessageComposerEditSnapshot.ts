@@ -2,7 +2,7 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import {
@@ -100,6 +100,7 @@ export function hasContentOutsideComposer(messageMeta: unknown): boolean {
 export function hydratePendingMessageComposerAttachmentDrafts(
     metadata: unknown,
     text?: string,
+    options?: Readonly<{ preserveQueuedImages: boolean }>,
 ): PendingMessageComposerAttachmentHydration {
     if (!hasRawStructuredInputSemanticContentV1(metadata)) {
         return { status: 'ready', attachments: [] };
@@ -114,6 +115,8 @@ export function hydratePendingMessageComposerAttachmentDrafts(
 
     for (const [key, value] of Object.entries(rawEnvelope)) {
         if (key === 'v' || key === 'mentions' || key === 'composerAttachments') continue;
+        // The Pending writer retains the row's validated image inputs during an in-place edit.
+        if (key === 'imageInputs' && options?.preserveQueuedImages) continue;
         if (!EMPTY_STRUCTURED_INPUT_FIELDS.has(key) || !Array.isArray(value) || value.length > 0) {
             return { status: 'unavailable' };
         }
@@ -205,64 +208,11 @@ export function derivePendingMessageComposerSuccessorEditState(input: Readonly<{
     };
 }
 
-/**
- * The Pending identity a payload has already been exposed under. A Composer
- * attachment's `prepareForSend` receives the Message local id, and the durable
- * row later carries it into the post-acceptance lifecycle, so once an identity
- * is exposed the payload stored beneath it must never change.
- */
-export type PendingMessageComposerExposedSuccessor = Readonly<{
-    localId: string;
-    /** Canonical admitted-payload fingerprint exposed under that identity. */
-    fingerprint: JsonValue;
-}>;
-
-export type PendingMessageComposerRotationDecision = Readonly<{
-    /** Absent means the incumbent row keeps its identity. */
-    replacementLocalId?: string;
-    exposed: PendingMessageComposerExposedSuccessor | null;
-}>;
-
-/**
- * Decides whether a Pending edit must rotate to a successor identity.
- *
- * Rotation is not "an attachment needed preparing": it is "the plugin-visible
- * identity would otherwise gain a second payload". A changed prepared
- * attachment exposes a fresh identity, and once that successor exists every
- * later differing payload — including a text-only one — has to rotate again.
- * An exact resubmission keeps its successor so a lost response rejoins the
- * existing server-side atomic rotation rather than allocating a second row.
- */
-export function decidePendingMessageComposerRotation(input: Readonly<{
-    pendingId: string;
-    fingerprint: JsonValue;
-    requiresPreparation: boolean;
-    exposed: PendingMessageComposerExposedSuccessor | null;
-    allocateLocalId: () => string;
-}>): PendingMessageComposerRotationDecision {
-    const exposed = input.exposed;
-    if (exposed) {
-        if (sameStrictJsonValue(exposed.fingerprint, input.fingerprint)) {
-            // Exact retry of an already exposed payload. Rejoining the same
-            // successor is what lets a lost response replay the server's
-            // atomic rotation instead of allocating a second row.
-            return exposed.localId === input.pendingId
-                ? { exposed }
-                : { replacementLocalId: exposed.localId, exposed };
-        }
-        // A different payload after ANY exposure must rotate, including while
-        // the mounted edit still names the predecessor: the exposed identity
-        // already carries another payload and must never gain a second one.
-    } else if (!input.requiresPreparation) {
-        // Nothing has been exposed and this payload exposes nothing.
-        return { exposed: null };
-    }
-    const replacementLocalId = input.allocateLocalId();
-    return {
-        replacementLocalId,
-        exposed: { localId: replacementLocalId, fingerprint: input.fingerprint },
-    };
-}
+export {
+    decidePendingMessageComposerRotation,
+    type PendingMessageComposerExposedSuccessor,
+    type PendingMessageComposerRotationDecision,
+} from '@/sync/ops/pendingMessageComposerAdmission';
 
 export type PendingMessageComposerEditStructuredInputBuild =
     | Readonly<{ status: 'ready'; structuredInput: RawIngressStructuredInputV1 }>

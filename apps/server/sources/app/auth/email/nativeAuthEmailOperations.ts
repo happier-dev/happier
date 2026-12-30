@@ -37,6 +37,7 @@ function buildApplicationUrl(
     target: AuthEmailApplicationLinkTarget,
     path: string,
     query: "target" | "serverId" = "target",
+    purpose?: "account_service",
 ): string | null {
     const queryValue = query === "target" ? target.homeTarget : target.serverId;
     if (target.applicationOrigin === null || queryValue === null) return null;
@@ -47,6 +48,7 @@ function buildApplicationUrl(
         const base = `${origin.origin}${origin.pathname.replace(/\/+$/, "")}`;
         const url = new URL(`${base}${path}`);
         url.searchParams.set(query, queryValue);
+        if (purpose) url.searchParams.set("purpose", purpose);
         return url.toString();
     } catch {
         return null;
@@ -58,13 +60,7 @@ export function buildNativeEmailVerifyUrl(
     rawBearer: string,
     purpose?: "account_service",
 ): string | null {
-    const url = buildApplicationUrl(target, `${NATIVE_AUTH_EMAIL_VERIFY_APP_PATH_V1}/${rawBearer}`);
-    if (url === null || purpose === undefined) return url;
-    // A non-secret journey marker: the landing finishes account-service sign-in instead of Home
-    // sign-in. Creation still re-checks every admission and capability on the server.
-    const marked = new URL(url);
-    marked.searchParams.set("purpose", purpose);
-    return marked.toString();
+    return buildApplicationUrl(target, `${NATIVE_AUTH_EMAIL_VERIFY_APP_PATH_V1}/${rawBearer}`, "target", purpose);
 }
 
 /**
@@ -77,8 +73,12 @@ export function isAuthEmailApplicationLinkBuildable(target: AuthEmailApplication
         && buildApplicationUrl(target, "/readiness", "serverId") !== null;
 }
 
-export function buildPlainPasswordResetUrl(target: AuthEmailApplicationLinkTarget, rawBearer: string): string | null {
-    return buildApplicationUrl(target, `${NATIVE_AUTH_PASSWORD_RESET_APP_PATH_V1}/${rawBearer}`);
+export function buildPlainPasswordResetUrl(
+    target: AuthEmailApplicationLinkTarget,
+    rawBearer: string,
+    purpose?: "account_service",
+): string | null {
+    return buildApplicationUrl(target, `${NATIVE_AUTH_PASSWORD_RESET_APP_PATH_V1}/${rawBearer}`, "target", purpose);
 }
 
 export function buildE2eePasswordRecoveryUrl(target: AuthEmailApplicationLinkTarget): string | null {
@@ -152,7 +152,8 @@ export async function requestNativeEmailVerification(
 
     const delivery = await deliverAuthEmail(deps.delivery, {
         kind: "native_email_verification",
-        to: params.recipient,
+        // The operation proves this normalized mailbox, so its link goes nowhere else.
+        to: { address: params.recipient.normalizedEmail, normalizedEmail: params.recipient.normalizedEmail },
         verifyUrl,
         expiresAt: issued.expiresAt,
     });
@@ -173,6 +174,7 @@ export async function requestPlainPasswordReset(
         credentialRevision: number;
         nativeIdentityId: string;
         expectedNativeIdentity: string;
+        linkPurpose?: "account_service";
     }>,
 ): Promise<NativeAuthEmailRequestOutcome> {
     const target = await deps.resolveApplicationLinkTarget();
@@ -185,7 +187,7 @@ export async function requestPlainPasswordReset(
         nativeIdentityId: params.nativeIdentityId,
         expectedNativeIdentity: params.expectedNativeIdentity,
     }));
-    const resetUrl = buildPlainPasswordResetUrl(target, issued.rawBearer);
+    const resetUrl = buildPlainPasswordResetUrl(target, issued.rawBearer, params.linkPurpose);
     if (resetUrl === null) return { status: "unavailable" };
 
     const delivery = await deliverAuthEmail(deps.delivery, {

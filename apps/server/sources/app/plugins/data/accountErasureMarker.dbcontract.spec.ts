@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { eraseRetainedAccountContentInTx } from '@/app/account/erasure/eraseRetainedAccountContent';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { finishPendingAccountErasures } from './accountDataErase';
 import { startAccountErasureTestProcess } from './accountErasureProcess.testkit';
@@ -51,4 +53,39 @@ it('recovers after the erasing process exits after the purge and before outside 
     });
     await finishPendingAccountErasures();
     await expect(db.simpleCache.findUnique({ where: { key: markerKey } })).resolves.toBeNull();
+});
+
+it('clears retained setup and rewrites distinct admissions as JSON on the active database', async () => {
+    const accountId = 'erasure-retained-admissions';
+    await db.account.create({ data: {
+        id: accountId, encryptionMode: 'plain', status: 'disabled', plainBrokerSigningPublicKey: Uint8Array.of(1, 2, 3),
+    } });
+    const admittedInputs = [
+        { v: 1, homeCreation: { errorCode: 'first', agentStart: { prompt: 'private first' } } },
+        { v: 1, homeCreation: { errorCode: 'second', agentStart: { prompt: 'private second' } } },
+        { v: 1 },
+    ];
+    const fixtures = admittedInputs.map((admittedInput, index) => ({
+        id: `retained-admission-${index}`, custodianAccountId: accountId, homeId: 'hosted-erasure-test',
+        admittedActionRequestId: `retained-admission-request-${index}`, admittedInput,
+        launch: {}, machineSetup: { setup: 'private setup' }, retention: { kind: 'until-delete' },
+        wakeOnAcceptedMessage: true, allocation: 'bound' as const,
+    }));
+    await db.managedMachine.createMany({ data: fixtures });
+    await inTx(async tx => {
+        const retained = await tx.managedMachine.findMany({ where: { custodianAccountId: accountId } });
+        await eraseRetainedAccountContentInTx(tx, accountId, retained);
+    });
+    await expect(db.account.findUniqueOrThrow({ where: { id: accountId }, select: { plainBrokerSigningPublicKey: true } }))
+        .resolves.toEqual({ plainBrokerSigningPublicKey: null });
+    const rows = await db.managedMachine.findMany({
+        where: { custodianAccountId: accountId },
+        orderBy: { id: 'asc' },
+        select: { admittedInput: true, machineSetup: true },
+    });
+    expect(rows).toEqual([
+        { admittedInput: { v: 1, homeCreation: { errorCode: 'first' } }, machineSetup: null },
+        { admittedInput: { v: 1, homeCreation: { errorCode: 'second' } }, machineSetup: null },
+        { admittedInput: { v: 1 }, machineSetup: null },
+    ]);
 });

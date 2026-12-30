@@ -373,7 +373,9 @@ function readFirstLineSync(filePath: string): string | null {
 }
 
 async function readFirstCompressedLine(fh: FileHandle, bounds: CodexExternalSessionInvocationBounds): Promise<string | null> {
-    const prefix = await readCodexCompressedRolloutPrefix(fh, CODEX_SESSION_META_PROBE_BYTES, bounds, 0x0a);
+    const prefix = await readCodexCompressedRolloutPrefix(
+        fh.createReadStream({ autoClose: false, signal: bounds.signal }), CODEX_SESSION_META_PROBE_BYTES, bounds, 0x0a,
+    );
     if (prefix.length === CODEX_SESSION_META_PROBE_BYTES && prefix.at(-1) !== 0x0a) return null;
     return prefix.toString('utf8').trim() || null;
 }

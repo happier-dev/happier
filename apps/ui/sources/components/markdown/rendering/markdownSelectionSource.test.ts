@@ -1,4 +1,10 @@
+// @vitest-environment jsdom
+
+import { encodeMarkdownTextQuoteAnchor, locateQuoteRangeInText } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 import { describe, expect, it } from 'vitest';
+
+import { captureMarkdownSelectionAnchor } from '../../../../../server/sources/app/api/routes/share/markdownReviewAnchors';
+import { renderPublicTextHtml } from '../../artifacts/publicTextHtml';
 
 import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange, mapRenderedSelectionToMarkdownSource } from './markdownSelectionSource';
 
@@ -23,6 +29,18 @@ function select(text: string, occurrence = 0) {
 }
 
 describe('mapRenderedSelectionToMarkdownSource', () => {
+  it('round-trips an original continuation through a rendered passage selection', () => {
+    const markdown = '- 😀 Planning\r\n  checkpoint\r\n- checkpoint later';
+    const rendered = '•😀 Planning checkpoint•checkpoint later';
+    const start = rendered.indexOf('checkpoint');
+    const end = start + 'checkpoint'.length;
+    const sourceStart = markdown.indexOf('checkpoint');
+    expect(mapRenderedSelectionToMarkdownSource({ markdown, rendered, start, end }))
+      .toEqual({ start: sourceStart, end: sourceStart + 'checkpoint'.length });
+    expect(mapMarkdownSourceToRenderedRange({ markdown, rendered, start: sourceStart, end: sourceStart + 'checkpoint'.length }))
+      .toEqual({ start, end });
+  });
+
   it('maps a selection by its position, so a repeated phrase resolves to the one selected', () => {
     const second = mapRenderedSelectionToMarkdownSource({
       markdown,
@@ -129,7 +147,7 @@ describe('mapMarkdownSourceToRenderedRange', () => {
 
 describe('locatePublicReviewPinInMarkdown', () => {
     const pin = (exact: string, context: Readonly<{ prefix?: string; suffix?: string }>, x: number) =>
-        ({ frameId: 'text_quote', nodeId: JSON.stringify({ kind: 'text_quote', exact, ...context }), x, y: x });
+        encodeMarkdownTextQuoteAnchor({ kind: 'text_quote', exact, ...context }, { start: x, end: x, totalLength: 1 });
     const markdown = '# Plan\n\n- **Open** every day\n- Closed in May\n\nWe are *open every* day.';
 
     it('finds words marked across list items and emphasis, and the occurrence the guest meant', () => {
@@ -139,6 +157,134 @@ describe('locatePublicReviewPinInMarkdown', () => {
         expect(second.start).toBeGreaterThan(markdown.indexOf('We are'));
         // Told apart by nothing but where they stand.
         expect(locatePublicReviewPinInMarkdown('Same. Same.', pin('Same.', {}, 0.5))).toEqual({ start: 6, end: 11 });
+    });
+
+    it('keeps a quote that ends in bracketed words which are no link', () => {
+        const source = 'Read the [guide][handbook] first [optional].\n\n[handbook]: https://example.test/guide';
+        const captured = pin('guide first [optional].', { prefix: 'Read the ' }, 0.2);
+        expect(locatePublicReviewPinInMarkdown(source, captured)).toEqual({
+            start: source.indexOf('guide'),
+            end: source.indexOf('[optional].') + '[optional].'.length,
+        });
+    });
+
+    it('detaches an edited quote when two words have become one', () => {
+        const quote = { kind: 'text_quote', exact: 'now here', prefix: 'We are ', suffix: '.' } as const;
+        const captured = encodeMarkdownTextQuoteAnchor(quote, { start: 7, end: 15, totalLength: 16 });
+        const edited = 'We are nowhere.';
+        expect(locateQuoteRangeInText(edited, quote, captured.x)).toBeNull();
+        expect(locatePublicReviewPinInMarkdown('We are **now** here.', captured)).toEqual({ start: 9, end: 19 });
+        expect(locatePublicReviewPinInMarkdown(edited, captured)).toBeNull();
+    });
+
+    it('maps a public quote whose adjacent list items contribute no separator to the selected text', () => {
+        const source = '- **Open** every day\n- Closed in May';
+        const captured = pin('every dayClosed', { prefix: 'Open ', suffix: ' in May' }, 0.2);
+        const range = locatePublicReviewPinInMarkdown(source, captured);
+        expect(range && source.slice(range.start, range.end)).toBe('every day\n- Closed');
+    });
+
+    const flatListSource = '- now\n- here\n\nWalk to nowhere.';
+    const nestedListSource = '- Alpha\n  - Beta\n\nGamma.';
+    it.each([
+        {
+            label: 'across adjacent list items',
+            source: flatListSource,
+            from: 'firstItem', start: 0,
+            to: 'secondItem', end: 'here'.length,
+            exact: 'nowhere',
+            sourceQuote: 'now\n- here',
+        },
+        {
+            label: 'within the later paragraph',
+            source: flatListSource,
+            from: 'paragraph', start: 'Walk to '.length,
+            to: 'paragraph', end: 'Walk to nowhere'.length,
+            exact: 'nowhere',
+            sourceQuote: 'nowhere',
+        },
+        {
+            label: 'across adjacent list items and into the following paragraph',
+            source: flatListSource,
+            from: 'firstItem', start: 0,
+            to: 'paragraph', end: 'Walk to nowhere.'.length,
+            exact: 'nowhere\nWalk to nowhere.',
+            sourceQuote: 'now\n- here\n\nWalk to nowhere.',
+        },
+        {
+            label: 'across a list item and its nested item',
+            source: nestedListSource,
+            from: 'firstItem', start: 0,
+            to: 'secondItem', end: 'Beta'.length,
+            exact: 'AlphaBeta',
+            sourceQuote: 'Alpha\n  - Beta',
+        },
+        {
+            label: 'from a nested list item into the following paragraph',
+            source: nestedListSource,
+            from: 'secondItem', start: 0,
+            to: 'paragraph', end: 'Gamma.'.length,
+            exact: 'Beta\nGamma.',
+            sourceQuote: 'Beta\n\nGamma.',
+        },
+        {
+            label: 'across a list item, its nested item, and the following paragraph',
+            source: nestedListSource,
+            from: 'firstItem', start: 0,
+            to: 'paragraph', end: 'Gamma.'.length,
+            exact: 'AlphaBeta\nGamma.',
+            sourceQuote: 'Alpha\n  - Beta\n\nGamma.',
+        },
+    ] as const)('places a public selection $label', ({ source, from, start, to, end, exact, sourceQuote }) => {
+        const container = document.createElement('article');
+        container.innerHTML = renderPublicTextHtml(source);
+        const items = container.querySelectorAll('li');
+        expect(items[0]!.contains(items[1]!)).toBe(source === nestedListSource);
+        const nodes = {
+            firstItem: items[0]!.firstChild!,
+            secondItem: items[1]!.firstChild!,
+            paragraph: container.querySelector('p')!.firstChild!,
+        };
+        const selection = document.getSelection()!;
+        const range = document.createRange();
+        range.setStart(nodes[from], start);
+        range.setEnd(nodes[to], end);
+        document.body.append(container);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try {
+            const captured = captureMarkdownSelectionAnchor(container, selection)!;
+            expect(captured?.quote.exact).toBe(exact);
+            const sourceStart = source.indexOf(sourceQuote);
+            expect(locatePublicReviewPinInMarkdown(source, captured.anchor))
+                .toEqual({ start: sourceStart, end: sourceStart + sourceQuote.length });
+        } finally {
+            selection.removeAllRanges();
+            container.remove();
+        }
+    });
+
+    it('keeps a word selected with the spaces around it at its own place', () => {
+        const source = '**day** other today day\n\n- another an an\n- no nowhere\n- nowhere where\n- a\n\n**today another** here where\n\n**a** now';
+        const container = document.createElement('article');
+        container.innerHTML = renderPublicTextHtml(source);
+        document.body.append(container);
+        const bold = [...container.querySelectorAll('strong')].find(node => node.textContent === 'today another')!;
+        const range = document.createRange();
+        range.setStart(bold.firstChild!, 'today'.length);
+        range.setEnd(bold.nextSibling!, 1);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try {
+            const captured = captureMarkdownSelectionAnchor(container, selection)!;
+            expect(captured.quote.exact).toBe(' another ');
+            const start = source.indexOf('today another') + 'today '.length;
+            expect(locatePublicReviewPinInMarkdown(source, captured.anchor)).toEqual({ start, end: start + 'another'.length });
+        } finally {
+            selection.removeAllRanges();
+            container.remove();
+        }
     });
 
     it('has no place for words that left the text or a pin of another kind', () => {

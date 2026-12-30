@@ -38,6 +38,29 @@ describe('resolveDaemonServiceCliRuntimeFromEnv', () => {
     });
   });
 
+  it('keeps the alpha service off the stock stable home inherited by Windows terminals', async () => {
+    const { resolveDaemonServiceCliRuntimeFromEnv } = await import('./cli.js');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const resolveHome = (home: string) => resolveDaemonServiceCliRuntimeFromEnv({
+        processEnv: {
+          ...process.env,
+          USERPROFILE: 'C:\\Users\\tester',
+          HAPPIER_DAEMON_SERVICE_PLATFORM: 'win32',
+          HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: 'C:\\Users\\tester',
+          HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: '',
+          HAPPIER_DAEMON_SERVICE_CHANNEL: 'alpha',
+          HAPPIER_HOME_DIR: home,
+        },
+      }).happierHomeDir.replaceAll('\\', '/');
+      expect(resolveHome('C:\\Users\\tester\\.happier')).toBe('C:/Users/tester/.happier-alpha');
+      expect(resolveHome('C:\\Users\\tester\\own-folder')).toBe('C:/Users/tester/own-folder');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('defaults the daemon service channel to stable when env and argv do not provide one', async () => {
     await withTempDir('happier-cli-daemon-service-channel-', async (homeDir) => {
       envScope.patch({

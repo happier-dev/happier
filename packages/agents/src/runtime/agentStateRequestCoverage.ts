@@ -167,10 +167,15 @@ function hasTerminalCompletionStatus(completed: AgentStateRequestCoverageRecord)
     return !!status && status !== 'pending';
 }
 
-function haveEquivalentOwners(
+function haveCompatibleRequestIdentity(
     request: AgentStateRequestCoverageRecord,
     completed: AgentStateRequestCoverageRecord,
 ): boolean {
+    // A provider can offer two approvals on the same tool call. Completing one does not retire the other.
+    // Automatic decisions and older records name no offer, so only two named offers can differ.
+    const requestOffer = readString(readRecord(request.nativeChoices)?.requirementId);
+    const completedOffer = readString(readRecord(completed.nativeChoices)?.requirementId);
+    if (requestOffer && completedOffer && requestOffer !== completedOffer) return false;
     const requestOwner = readRecord(request.owner);
     const completedOwner = readRecord(completed.owner);
     return !(requestOwner || completedOwner) || areJsonValuesEquivalent(requestOwner, completedOwner);
@@ -188,10 +193,11 @@ function resolveEquivalentCompletionWindowMs(options: AgentStateRequestCoverageO
         : DEFAULT_AGENT_STATE_EQUIVALENT_REQUEST_COMPLETION_WINDOW_MS;
 }
 
-function areEquivalentCrossIdRequests(params: Readonly<{
+function areDeclaredEquivalentRequests(params: Readonly<{
     request: AgentStateRequestCoverageRecord;
     completed: AgentStateRequestCoverageRecord;
     options: AgentStateRequestCoverageOptions;
+    sameId: boolean;
 }>): boolean {
     const source = readString(params.request.source);
     if (!listIncludes(params.options.equivalentSources, source)) return false;
@@ -213,49 +219,10 @@ function areEquivalentCrossIdRequests(params: Readonly<{
         return false;
     }
 
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
+    if (!haveCompatibleRequestIdentity(params.request, params.completed)) return false;
 
-    return areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
-}
-
-function areEquivalentSameIdRequests(params: Readonly<{
-    request: AgentStateRequestCoverageRecord;
-    completed: AgentStateRequestCoverageRecord;
-    options: AgentStateRequestCoverageOptions;
-}>): boolean {
-    const source = readString(params.request.source);
-    if (!listIncludes(params.options.equivalentSources, source)) return false;
-    if (readString(params.completed.source) !== source) return false;
-    if (!hasEquivalentCompletionMetadata(params.completed, params.options)) return false;
-
-    const tool = readString(params.request.tool);
-    if (!tool || readString(params.completed.tool) !== tool) return false;
-
-    const requestKind = readString(params.request.kind);
-    const completedKind = readString(params.completed.kind);
-    if (requestKind && completedKind && requestKind !== completedKind) return false;
-
-    const requestSource = readString(params.request.source);
-    const completedSource = readString(params.completed.source);
-    if ((requestSource || completedSource) && requestSource !== completedSource) return false;
-
-    const requestCreatedAt = readNumber(params.request.createdAt);
-    const completedAt = readAgentStateRequestCompletedAt(params.completed);
-    if (requestCreatedAt === null || completedAt <= 0) return false;
-    if (Math.abs(requestCreatedAt - completedAt) > resolveEquivalentCompletionWindowMs(params.options)) {
-        return false;
-    }
-
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
-
-    if (
-        hasOwnRecordKey(params.completed, 'arguments')
-        && !areJsonValuesEquivalent(params.request.arguments, params.completed.arguments)
-    ) {
-        return false;
-    }
-
-    return true;
+    return (params.sameId && !hasOwnRecordKey(params.completed, 'arguments'))
+        || areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
 }
 
 function areSameIdTerminalCompletedRequests(params: Readonly<{
@@ -279,7 +246,7 @@ function areSameIdTerminalCompletedRequests(params: Readonly<{
     const completedAt = readAgentStateRequestCompletedAt(params.completed);
     if (requestCreatedAt === null || completedAt <= 0 || completedAt < requestCreatedAt) return false;
 
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
+    if (!haveCompatibleRequestIdentity(params.request, params.completed)) return false;
 
     return areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
 }
@@ -305,7 +272,7 @@ export function isAgentStateRequestCoveredByCompletedRequests(params: Readonly<{
     }
     if (
         sameIdCompletedRecord
-        && areEquivalentSameIdRequests({ request, completed: sameIdCompletedRecord, options })
+        && areDeclaredEquivalentRequests({ request, completed: sameIdCompletedRecord, options, sameId: true })
     ) {
         return true;
     }
@@ -318,7 +285,7 @@ export function isAgentStateRequestCoveredByCompletedRequests(params: Readonly<{
         if (!hasOwnRecordKey(completedRequests, completedId) || completedId === params.requestId) continue;
         const completed = readRecord(completedRequests[completedId]);
         if (!completed) continue;
-        if (areEquivalentCrossIdRequests({ request, completed, options })) {
+        if (areDeclaredEquivalentRequests({ request, completed, options, sameId: false })) {
             return true;
         }
     }

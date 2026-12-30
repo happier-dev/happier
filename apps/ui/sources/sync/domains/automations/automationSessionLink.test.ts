@@ -3,10 +3,7 @@ import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automatio
 
 import { createAutomationDefinitionFromDetail } from './automationDefinitionProjection';
 import type { AutomationDefinition } from './automationTypes';
-import {
-    countEnabledAutomationDefinitionsLinkedToSession,
-    projectAutomationDefinitionSessionLink,
-} from './automationSessionLink';
+import { projectAutomationDefinitionSessionLink } from './automationSessionLink';
 
 const timestamp = 1_786_257_600_000;
 
@@ -59,14 +56,10 @@ describe('automationSessionLink', () => {
         expect(projectAutomationDefinitionSessionLink({ automation: mismatched }).linkedExistingSessionId).toBeNull();
     });
 
-    it('projects exact direct detail and counts only enabled definitions linked to that Session', () => {
+    it('projects the exact Session link from direct detail', () => {
         const linked = projectAutomationDefinitionSessionLink({
             automation: createAutomationDefinitionFromDetail(detail()),
         });
         expect(linked.linkedExistingSessionId).toBe('session-1');
-        const disabled = { ...linked, id: 'disabled', enabled: false } as AutomationDefinition;
-        const other = { ...linked, id: 'other', linkedExistingSessionId: 'session-2' } as AutomationDefinition;
-
-        expect(countEnabledAutomationDefinitionsLinkedToSession([linked, disabled, other], 'session-1')).toBe(1);
     });
 });

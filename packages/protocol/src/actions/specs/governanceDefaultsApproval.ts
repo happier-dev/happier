@@ -1,4 +1,7 @@
 import { readRecord } from '../../inputs/inputRecords.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ProjectSessionDefaultsV1Schema } from '../../projects/projectSessionDefaultsV1.js';
+import { z } from '../../zodRuntimePolicy.js';
 import type { ApprovalActionReference, ApprovalProfileUnsetReading } from '../actionApprovalPresentation.js';
 
 /**
@@ -10,6 +13,20 @@ export function readDefaultsProfileApprovalReference(value: unknown, leftOut: Ap
   return value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined;
 }
 
+/** The private history keeps reviewed references and typed choices from either kind of Project defaults. */
+export const ProjectDefaultsApprovalHistorySchema = lazyZodSchema(() => {
+  const shape = ProjectSessionDefaultsV1Schema.shape;
+  return z.object({
+    defaults: z.nullable(z.object({
+      defaultAgentTarget: shape.defaultAgentTarget,
+      permissionModeByAgentTargetKey: shape.permissionModeByAgentTargetKey,
+      startAsPresetId: shape.startAsPresetId,
+      preferredLocalCheckout: shape.preferredLocalCheckout,
+      approvalProfileId: shape.approvalProfileId,
+    })),
+  });
+});
+
 /** The `[]` of replaced Session defaults: one sentence for everything the request leaves out. A cleared group already says so. */
 export function readReplacedDefaultsApprovalReference(value: unknown, parent: unknown): ApprovalActionReference | undefined {
   return value === undefined && parent !== undefined ? { kind: 'replacedDefaults', id: null } : undefined;
@@ -20,7 +37,7 @@ export function readDefaultsPlacementApprovalReference(
   path: string, value: unknown, parent: unknown,
 ): ApprovalActionReference | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
-  const placement = /^(?:sessionDefaults|managedDefaults\.(?:team|groups\.\[\]\.defaults)|managedGroupDefaults\.defaults)\.placement\.(.+)$/.exec(path)?.[1];
+  const placement = /^(?:sessionDefaults|managedDefaults\.(?:team|groups\.\[\]\.defaults)|managedTeamDefaults|managedGroupDefaults\.defaults)\.placement\.(.+)$/.exec(path)?.[1];
   if (!placement) return undefined;
   const id = value.trim();
   const { kind, homeId, serverId } = readRecord(parent);

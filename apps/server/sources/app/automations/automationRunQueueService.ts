@@ -1,6 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { Prisma } from '@prisma/client';
 
@@ -10,7 +10,7 @@ import {
 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
-import { resolveEffectiveMachineAccessClassesInTx, resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
+import { resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
@@ -25,7 +25,9 @@ import {
     toPreloadedAdmissionTrigger,
 } from "./automationRunAdmissionService";
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
+import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
+import { resolveAutomationScheduleOccurrenceTimezone } from "@happier-dev/protocol/automations/automationSchedule";
 import { computeNextDueAtForAutomation, isCanonicalScheduleKind } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_RELEASED_STATES, isReleasedAutomationRunState, isTerminalAutomationRunState } from "./automationTypes";
@@ -39,6 +41,13 @@ import {
 
 function hasOneOpenScheduleOccurrence(scopeSessionId: string | null): boolean {
     return scopeSessionId === null;
+}
+
+export function holdsScheduleCursorForOpenOccurrence(
+    scopeSessionId: string | null,
+    overlapPolicy: ReturnType<typeof decodeScheduleTriggerPolicyEnvelopeV1>["overlapPolicy"],
+): boolean {
+    return hasOneOpenScheduleOccurrence(scopeSessionId) && overlapPolicy === undefined;
 }
 
 const isEnabledSchedule = (trigger: AutomationListItem["triggers"][number]) =>
@@ -71,21 +80,20 @@ export async function readScheduleComputerHolds(
     if (scheduled.length === 0) return holds;
     const admissions = await resolveMachineAdmissionsInTx(reader, { actorAccountId: accountId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
         machineIds: [...new Set(scheduled.flatMap(({ machineIds }) => machineIds))] });
-    const elsewhere = [...admissions].flatMap(([machineId, admission]) =>
-        (admission.kind === "denied" ? admission.code === "access_denied" : admission.custodianAccountId !== accountId) ? [machineId] : []);
-    if (elsewhere.length === 0) return holds;
-    const accessClasses = await resolveEffectiveMachineAccessClassesInTx(reader, elsewhere, accountId);
+    const needsHold = [...admissions.values()].some(admission => admission.kind === 'denied' ? admission.code === 'access_denied'
+        : admission.effectiveAccessClass === 'restricted' || admission.custodianAccountId !== accountId);
+    if (!needsHold) return holds;
     const signedStarts = new Map((await reader.automation.findMany({ where: { id: { in: scheduled.map(({ automation }) => automation.id) },
         armedWorkflowGrant: { not: prismaRuntime.DbNull } }, select: { id: true, armedWorkflowGrant: true } })).map(row => [row.id, row.armedWorkflowGrant]));
     const readHold = async ({ automation, triggers }: typeof scheduled[number], machineId: string): Promise<ComputerHoldReason | null> => {
         const admission = admissions.get(machineId);
-        const denied = admission?.kind === "denied" && admission.code === "access_denied";
-        if (!denied && (admission?.kind !== "admitted" || await hasKeptScheduleSignIn(reader, { accountId, machineId,
-            custodianAccountId: admission.custodianAccountId,
-            schedule: { updatedAt: automation.updatedAt, armedWorkflowGrant: signedStarts.get(automation.id) ?? null } }))) return null;
-        const accessClass = accessClasses.get(machineId);
-        if (accessClass === "restricted") return "machine_restricted";
-        if (denied || accessClass === undefined) return "machine_access_ended";
+        const signed = signedStarts.get(automation.id) ?? null;
+        const kept = readAutomationKeptStartGrant(signed);
+        if (admission?.kind !== 'admitted') return admission?.code === 'access_denied' ? 'machine_access_ended' : null;
+        if (admission.effectiveAccessClass === 'restricted') return kept && kept.accountId === accountId
+            && kept.automationId === automation.id && matchesAutomationKeptStartPlacement(kept, admission) ? null : 'machine_restricted';
+        if (await hasKeptScheduleSignIn(reader, { accountId, machineId, custodianAccountId: admission.custodianAccountId,
+            schedule: { updatedAt: automation.updatedAt, armedWorkflowGrant: kept ? null : signed } })) return null;
         return await reader.automationTriggerDisposition.findFirst({ where: { triggerId: { in: triggers.map(trigger => trigger.id) },
             sourceMachineId: machineId, reasonCode: MACHINE_RESTRICTED_TRIGGER_REASON_V1, observedAt: { gte: automation.updatedAt } },
             select: { id: true } }) ? "sign_in_ended" : "signed_out";
@@ -113,10 +121,12 @@ export async function loadAutomationScheduleHolds(
     }
     const candidates = new Map<string, string>();
     for (const automation of automations) {
-        if (byAutomation.has(automation.id) || !automation.enabled || !hasOneOpenScheduleOccurrence(automation.scopeSessionId)) continue;
+        if (byAutomation.has(automation.id) || !automation.enabled) continue;
         for (const trigger of automation.triggers) {
-            if (trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null
-                && (trigger.scheduleKind === "cron" || trigger.scheduleKind === "interval") && trigger.nextRunAt !== null) {
+            if (isEnabledSchedule(trigger) && (trigger.scheduleKind === "cron" || trigger.scheduleKind === "interval")
+                && trigger.nextRunAt !== null
+                && holdsScheduleCursorForOpenOccurrence(automation.scopeSessionId,
+                    decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).overlapPolicy)) {
                 candidates.set(trigger.id, automation.id);
             }
         }
@@ -148,8 +158,12 @@ export function resolveScheduledRunDueAt(params: Readonly<{
     nextRunAt: Date | null;
     scheduledAt?: Date | null;
     intervalAnchor?: Date;
+    pausedUntil?: number;
 }>): Date | null {
-    return computeNextDueAtForAutomation(params);
+    const { pausedUntil, now } = params;
+    const after = pausedUntil === undefined ? now : new Date(Math.max(now.getTime(), pausedUntil));
+    const dueAt = computeNextDueAtForAutomation({ ...params, now: after });
+    return pausedUntil !== undefined && dueAt !== null && dueAt.getTime() <= pausedUntil ? null : dueAt;
 }
 
 /**
@@ -172,6 +186,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
                 select: {
                     id: true, revision: true, scheduleKind: true, scheduleExpr: true,
                     everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true, remainingOccurrences: true,
+                    schedulePolicyEnvelope: true,
                 },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             },
@@ -192,6 +207,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
             timezone: trigger.timezone,
             nextRunAt: trigger.nextRunAt,
             scheduledAt: trigger.scheduledAt,
+            pausedUntil: decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).pausedUntil,
         });
         // A one-time instant that passed without an armed cursor is unavailable for new admission.
         if (!dueAt || (trigger.scheduleKind === "once" && dueAt <= params.now)) continue;
@@ -241,6 +257,10 @@ export type DueAutomationScheduleTriggerCandidate = Readonly<{
     expectedNextRunAt: Date;
 }>;
 
+type ScheduleRunAdmissionResult =
+    | Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>
+    | Readonly<{ kind: "ineligible"; reason: "featureDisabled" }>;
+
 /**
  * Admits one exact due cursor through the canonical batch schedule-trigger
  * admission owner.
@@ -251,7 +271,7 @@ export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     expectedRevision: number;
     expectedNextRunAt: Date;
     now: Date;
-}>): Promise<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }> | null> {
+}>): Promise<ScheduleRunAdmissionResult | null> {
     const [result] = await admitDueAutomationScheduleTriggersTx({
         tx: params.tx,
         candidates: [{
@@ -278,7 +298,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     now: Date;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     shouldStop?: () => boolean;
-}>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
+}>): Promise<readonly ScheduleRunAdmissionResult[]> {
     if (params.candidates.length === 0) return [];
 
     const triggerRows = [];
@@ -303,7 +323,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 id: true, automationId: true, revision: true, scheduleKind: true,
                 scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
                 schedulePolicyEnvelope: true,
-                automation: { select: { accountId: true, scopeSessionId: true } },
+                automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
             },
         }));
     }
@@ -330,19 +350,20 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         }
     };
 
-    const matched = params.candidates.flatMap((candidate) => {
+    const dueMatches = params.candidates.flatMap((candidate) => {
         const trigger = triggerById.get(candidate.triggerId);
         if (
             !trigger
             || trigger.revision !== candidate.expectedRevision
-            || trigger.scheduleKind === null
+            || !isCanonicalScheduleKind(trigger.scheduleKind)
             || trigger.nextRunAt === null
             || trigger.nextRunAt.getTime() !== candidate.expectedNextRunAt.getTime()
         ) {
             return [];
         }
-        const { overlapPolicy } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
-        if (trigger.schedulePolicyEnvelope != null && overlapPolicy === undefined) return [];
+        const { overlapPolicy, pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        if (trigger.schedulePolicyEnvelope != null && overlapPolicy === undefined && pausedUntil === undefined) return [];
+        if (pausedUntil !== undefined && trigger.nextRunAt.getTime() <= pausedUntil) return [];
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const scheduledFor = trigger.nextRunAt.getTime();
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({
@@ -353,6 +374,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         return [{
             trigger,
             triggerId,
+            scheduleKind: trigger.scheduleKind,
             scheduledFor,
             occurrenceKey,
             oneOpen,
@@ -360,7 +382,20 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         }];
     });
 
-    const admitted: Array<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>> = [];
+    const matched = [];
+    for (const match of dueMatches) {
+        const { trigger } = match;
+        if (trigger.automation.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
+            // Linearize admission with edits to this waiting cursor before freezing its bound target.
+            const locked = await params.tx.automationTrigger.updateMany({
+                where: { id: trigger.id, revision: trigger.revision, nextRunAt: trigger.nextRunAt, enabled: true },
+                data: { revision: { increment: 0 } },
+            });
+            if (locked.count === 0) continue;
+        }
+        matched.push(match);
+    }
+    const admitted: ScheduleRunAdmissionResult[] = [];
     if (matched.length > 0) {
         const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
 
@@ -400,6 +435,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 automationId: item.trigger.automationId,
                 now: params.now,
                 queuedRunDisposition: item.queuedRunDisposition,
+                scheduleTimezone: resolveAutomationScheduleOccurrenceTimezone(item.scheduleKind, item.trigger.timezone),
                 cause: {
                     kind: "trigger",
                     triggerId: item.triggerId,
@@ -426,15 +462,18 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
 
             for (let index = 0; index < eligible.length; index += 1) {
                 const result = results[index];
-                if (!result || result.kind === "ineligible") continue;
+                if (!result) continue;
+                if (result.kind === "ineligible") {
+                    if (result.reason === "featureDisabled") admitted.push({ kind: "ineligible", reason: result.reason });
+                    continue;
+                }
                 const item = eligible[index]!;
                 // A manual Run can rejoin this schedule only through the same Broker occurrence id.
                 if (result.kind === 'rejoined' && result.run.causeKind === 'manual') {
                     queueTriggerCursorAdvance(item.trigger, result.run);
                 } else if (
                     item.trigger.scheduleKind === "once"
-                    || !item.oneOpen
-                    || item.overlapPolicy !== undefined
+                    || !holdsScheduleCursorForOpenOccurrence(item.trigger.automation.scopeSessionId, item.overlapPolicy)
                     || isReleasedAutomationRunState(result.run.state)
                 ) {
                     if (
@@ -538,7 +577,7 @@ async function readSignedCadenceAutomationIdsInTx(tx: Tx, schedules: readonly Sc
         if (scheduleKind !== "interval") continue;
         if (run.cloudJobKind === null) workflows.add(automationId);
         else if (run.cloudJobKind === "data_view_run" || (run.cloudJobKind === "gsc_sync"
-            && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.secret.issuer === "private_broker")) signed.add(automationId);
+            && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.broker !== undefined)) signed.add(automationId);
     }
     for (const ids of portableQueryChunks({ values: [...workflows], bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.automation.findMany({ where: { id: { in: [...ids] },
@@ -549,13 +588,30 @@ async function readSignedCadenceAutomationIdsInTx(tx: Tx, schedules: readonly Sc
 }
 
 /** The first due time of an interval is the one the person signed for their private Broker, not one counted from this save. */
+export function readBrokerSignedIntervalStart(storedGrant: unknown) {
+    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(storedGrant).data;
+    if (grant?.issuerMode !== "private_provision_broker") return;
+    if (grant.brokerArm?.trigger.schedule.kind === "interval") {
+        return { triggerId: grant.brokerArm.triggerId, triggerRevision: undefined, startsAt: grant.brokerArm.startsAt };
+    }
+    const rental = grant.brokerRental;
+    if (rental?.intervalStartsAt !== undefined) return { triggerId: rental.triggerId, triggerRevision: rental.triggerRevision, startsAt: rental.intervalStartsAt };
+}
+
 export async function startSignedIntervalInTx(tx: Tx, automationId: string, armedWorkflowGrant: unknown): Promise<void> {
-    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(armedWorkflowGrant).data;
-    if (grant?.issuerMode !== "private_provision_broker" || grant.brokerArm.trigger.schedule.kind !== "interval") return;
-    await tx.automationTrigger.updateMany({
-        where: { id: grant.brokerArm.triggerId, automationId, scheduleKind: "interval", enabled: true, deletedAt: null },
-        data: { nextRunAt: new Date(grant.brokerArm.startsAt) },
-    });
+    const interval = readBrokerSignedIntervalStart(armedWorkflowGrant);
+    if (!interval) return;
+    const where = { id: interval.triggerId, ...(interval.triggerRevision === undefined ? {} : { revision: interval.triggerRevision }),
+        automationId, scheduleKind: "interval" as const, enabled: true, deletedAt: null };
+    const trigger = await tx.automationTrigger.findFirst({ where, select: { schedulePolicyEnvelope: true, everyMs: true,
+        scheduleExpr: true, timezone: true, scheduledAt: true } });
+    if (!trigger) return;
+    const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+    const startsAt = new Date(interval.startsAt);
+    const nextRunAt = pausedUntil !== undefined && pausedUntil >= interval.startsAt
+        ? resolveScheduledRunDueAt({ ...trigger, scheduleKind: "interval", now: startsAt, nextRunAt: null, intervalAnchor: startsAt, pausedUntil })
+        : startsAt;
+    await tx.automationTrigger.updateMany({ where, data: { nextRunAt } });
     afterTx(tx, emitAutomationScheduleWake);
 }
 

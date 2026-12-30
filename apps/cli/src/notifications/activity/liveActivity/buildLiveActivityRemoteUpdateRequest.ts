@@ -9,7 +9,7 @@ import type { AttentionDeliveryDecision, HappierFocusLiveActivityAttentionState,
 import { logger } from '@/ui/logger';
 
 import type { ActivityNotificationEvent } from '../activityNotificationEvent';
-import { buildActivityNotificationContent } from '../buildActivityNotificationContent';
+import { buildActivityNotificationContent, redactNotificationText } from '../buildActivityNotificationContent';
 
 type LiveActivityInterruptiveAlert =
   NonNullable<Extract<LiveActivityRemoteUpdateRequestV1, { event: 'update' }>['interruptiveAlert']>;
@@ -79,7 +79,7 @@ function resolvePreviewText(params: Readonly<{
 }>): string | null {
   if (params.previewBehavior !== 'include_preview') return null;
   if (params.event.topic === 'ready') {
-    return normalizeText(params.event.assistantPreviewText);
+    return normalizeText(redactNotificationText(params.event.assistantPreviewText ?? ''));
   }
   return normalizeText(params.toolDetails) ?? normalizeText(params.notificationBody);
 }
@@ -138,7 +138,7 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
   const requestEvent = event.topic === 'permission_request' || event.topic === 'user_action_request' ? event : null;
   const requestFacts = requestEvent?.liveActivityRequest;
   const cleared = requestFacts?.cleared === true;
-  const ask = requestEvent && !cleared && fullPreview ? projectLiveActivityAsk({
+  const rawAsk = requestEvent && !cleared && fullPreview ? projectLiveActivityAsk({
     sessionId: event.sessionId,
     serverId,
     kind: requestEvent.topic === 'permission_request' ? 'permission' : 'question',
@@ -148,6 +148,8 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
     summary: built.toolDetails,
     permissionChoices: requestFacts?.nativeChoices?.choices,
   }) : null;
+  // The ask names the request from its raw input.
+  const ask = rawAsk?.summary ? { ...rawAsk, summary: redactNotificationText(rawAsk.summary) } : rawAsk;
   const attentionState = cleared ? 'thinking' : resolveAttentionState(event);
   const { bucket, tone } = readSessionPresentationStateWorkStatusV1(
     event.topic === 'ready' && params.settledFinished ? 'ready' : attentionState,
@@ -198,6 +200,7 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
       activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME,
     },
     event: 'update',
+    ...(cleared ? { requestCleared: true } : {}),
     snapshotFingerprint: buildSnapshotFingerprint(contentState),
     contentState,
     ...(interruptiveAlert ? { interruptiveAlert } : {}),

@@ -75,6 +75,15 @@ describe('preview template approval scope', () => {
     expect(resolveActionApprovalRouting({ actionId: 'deployments.deploy', spec: getActionSpec('deployments.deploy'),
       input: {}, context: { surface: 'agent' }, settings: stricter, approvalScope: admitted.scope }).required).toBe(true);
   });
+  it('reads the Environment of a Prepare in the Home of its checkout, not under the computer\'s own name for that Home', async () => {
+    // The computer's metadata read is the boundary: it knows its Home only by the portable id.
+    const resolve = createDeploymentApprovalScopeResolverV1(async (_action, input) => (input as { serverId: string }).serverId === 'home'
+      ? { ok: true, environment: environment('production'), targetLinks: [] }
+      : { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' });
+    expect(await resolve({ actionId: 'deployments.prepare', context: { serverId: 'local-profile', serverIdentityId: 'home' }, phase: 'prepare',
+      input: { projectSourceId: 'source', environmentId: 'production', workspace: { kind: 'workspace-ref', serverId: 'home', id: 'checkout' } } }))
+      .toEqual({ scope: { kind: 'environment', environmentId: 'production' } });
+  });
   it('retains the typed Environment validation refusal during Link admission', async () => {
     const refusal = { ok: false as const, error: 'deployment_invalid' as const,
       diagnostic: { step: 'target_link.environment_read' as const, field: 'serverId', rule: 'invalid_type' as const } };

@@ -13,6 +13,8 @@ export async function fetchSessionFollowSourceProjection(input: Readonly<{
   relation?: SessionFollowSourceProjectionRequestV1['relation'];
   attachedAt?: number;
   readMode?: 'incremental';
+  includeGuestSourceKey?: SessionFollowSourceProjectionRequestV1['includeGuestSourceKey'];
+  authorizationHeaders?: Readonly<Record<string, string>>;
   afterTranscriptSeq: number;
   observedTranscriptSeq: number;
   limit: number;
@@ -24,6 +26,7 @@ export async function fetchSessionFollowSourceProjection(input: Readonly<{
     ...(input.localInputId ? { localInputId: input.localInputId } : {}),
     ...(input.relation ? { relation: input.relation, attachedAt: input.attachedAt } : {}),
     ...(input.readMode ? { readMode: input.readMode } : {}),
+    ...(input.includeGuestSourceKey ? { includeGuestSourceKey: input.includeGuestSourceKey } : {}),
     afterTranscriptSeq: input.afterTranscriptSeq,
     observedTranscriptSeq: input.observedTranscriptSeq,
     limit: input.limit,
@@ -32,7 +35,7 @@ export async function fetchSessionFollowSourceProjection(input: Readonly<{
     `${resolveServerHttpBaseUrl()}/v2/sessions/${encodeURIComponent(input.destinationSessionId)}/follows/source-projection`,
     body,
     {
-      headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json', ...input.authorizationHeaders },
       signal: input.signal,
       timeout: 10_000,
       validateStatus: () => true,

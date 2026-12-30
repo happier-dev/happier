@@ -1,7 +1,7 @@
 import { buildTeamCredentialUsageChangedEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { readHomeGovernanceChangeAccountIdsInTx } from "@/app/home/governance/governanceChanges";
-import { resolveTeamMembershipCredentialCapabilities } from "@/app/teams/memberships/capabilities";
-import { AccountStatus, TeamRole } from "@/storage/enums.generated";
+import { resolveTeamMembershipCapabilities, resolveTeamMembershipCredentialCapabilities } from "@/app/teams/memberships/capabilities";
+import { TeamRole } from "@/storage/enums.generated";
 import { afterTx, type Tx } from "@/storage/inTx";
 
 /**
@@ -21,14 +21,12 @@ export function readsWholeTeamCredentialUsage(input: Readonly<{
  * Wakes the mounted readers of one resource's usage after a new immutable usage
  * fact commits (L10/07 L10.07-C step 5).
  *
- * The audience is exactly the viewers whose usage projection that fact changes:
- * the resource's whole-usage readers (current custodian and credential managers)
- * and the acting member, who reads their own use, plus Home administrators who
- * read aggregate usage. Other members and daemons are not woken: a usage write
- * changes no authorization, catalog or Settings fact, so it is not a Team AccountChange.
+ * Personal share usage wakes only the custodian and exact Account grantees.
+ * Team share usage wakes the actor, eligible Team credential managers and
+ * custodians, and Home administrators who read aggregate usage.
  *
  * The wake is an ephemeral to app connections only. It carries only the
- * resource and Team ids, persists nothing and allocates no cursor on the admission
+ * resource id and any Team id, persists nothing and allocates no cursor on the admission
  * path; every reader re-authorizes through the usage query, and a reader that was not
  * mounted reads current usage when it opens.
  */
@@ -41,12 +39,14 @@ export async function publishTeamCredentialUsageChangedInTx(
         select: {
             teamId: true,
             custodianAccountId: true,
-            custodianAccount: { select: { status: true } },
             team: {
                 select: {
                     archivedAt: true,
                     memberships: {
-                        where: { role: { in: [TeamRole.owner, TeamRole.admin] } },
+                        where: { OR: [
+                            { role: { in: [TeamRole.owner, TeamRole.admin] } },
+                            { account: { custodiedTeamCredentialResources: { some: { id: input.resourceId } } } },
+                        ] },
                         select: { accountId: true, role: true, status: true, account: { select: { status: true } } },
                     },
                 },
@@ -54,24 +54,33 @@ export async function publishTeamCredentialUsageChangedInTx(
         },
     });
     if (!resource) return;
-    const audience = new Set<string>([input.actorAccountId]);
-    if (resource.custodianAccount.status === AccountStatus.active) audience.add(resource.custodianAccountId);
-    for (const membership of resource.team.memberships) {
-        const { manageCredentials } = resolveTeamMembershipCredentialCapabilities({
-            role: membership.role,
-            membershipStatus: membership.status,
-            accountStatus: membership.account.status,
-            teamArchivedAt: resource.team.archivedAt,
+    const { team, teamId, custodianAccountId } = resource;
+    const audience = new Set<string>(teamId === null ? [custodianAccountId] : [input.actorAccountId]);
+    if (teamId === null) {
+        const accountGrants = await tx.teamCredentialAccountGrant.findMany({
+            where: { resourceId: input.resourceId },
+            select: { accountId: true },
         });
-        if (membership.account.status === AccountStatus.active && readsWholeTeamCredentialUsage({
-            viewerAccountId: membership.accountId,
-            custodianAccountId: resource.custodianAccountId,
-            manageCredentials,
-        })) {
-            audience.add(membership.accountId);
+        for (const grant of accountGrants) audience.add(grant.accountId);
+    } else if (team) {
+        for (const membership of team.memberships) {
+            const facts = {
+                role: membership.role,
+                membershipStatus: membership.status,
+                accountStatus: membership.account.status,
+                teamArchivedAt: team.archivedAt,
+            };
+            const { manageCredentials } = resolveTeamMembershipCredentialCapabilities(facts);
+            if (resolveTeamMembershipCapabilities(facts).viewTeam && readsWholeTeamCredentialUsage({
+                viewerAccountId: membership.accountId,
+                custodianAccountId,
+                manageCredentials,
+            })) {
+                audience.add(membership.accountId);
+            }
         }
+        for (const accountId of await readHomeGovernanceChangeAccountIdsInTx(tx)) audience.add(accountId);
     }
-    for (const accountId of await readHomeGovernanceChangeAccountIdsInTx(tx)) audience.add(accountId);
     const payload = buildTeamCredentialUsageChangedEphemeral(input.resourceId, resource.teamId);
     afterTx(tx, () => {
         for (const accountId of audience) {

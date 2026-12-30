@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { resolveSessionBusySendBehavior, type SessionBusySendBehavior } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { SessionDraftRecipientValueV1Schema, SessionDraftSessionMessagingValueV1Schema, type SessionDraftRecipientValueV1, type SessionDraftSessionMessagingValueV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -29,7 +29,7 @@ const RUN_SEND_DEFAULT = {
     add_to_turn: { v: 1, kind: 'steer_if_active' },
     wait_for_turn: { v: 1, kind: 'enqueue' },
     interrupt: { v: 1, kind: 'send_now' },
-} as const satisfies Record<SessionBusySendBehavior, PendingRequestedActionV1>;
+} as const satisfies Record<SessionBusySendBehavior, PendingMessageRequestedActionV1>;
 
 type PersistedRoutingSnapshot = Readonly<{
     enabled: boolean;
@@ -37,7 +37,7 @@ type PersistedRoutingSnapshot = Readonly<{
     rawDelivery: unknown;
     rawSessionMessage: unknown;
     parsedRouting: SessionDraftRecipientValueV1 | null;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     parsedSessionMessage: SessionDraftSessionMessagingValueV1 | null;
 }>;
 
@@ -66,11 +66,11 @@ export function useSessionRecipientState(params: Readonly<{
     didManualOverride: boolean;
     setManualRecipient: (next: ParticipantRecipientV1 | null) => void;
     clearPersistedManualRecipient: () => void;
-    executionRunRequestedAction: PendingRequestedActionV1;
-    setExecutionRunRequestedAction: (next: PendingRequestedActionV1) => void;
+    executionRunRequestedAction: PendingMessageRequestedActionV1;
+    setExecutionRunRequestedAction: (next: PendingMessageRequestedActionV1) => void;
     /** A choice counts for the one message it was sent with; a choice made since then stays. */
-    clearSentExecutionRunRequestedAction: (sent: PendingRequestedActionV1) => void;
-    restoreSentExecutionRunRequestedAction: (sent: PendingRequestedActionV1) => void;
+    clearSentExecutionRunRequestedAction: (sent: PendingMessageRequestedActionV1) => void;
+    restoreSentExecutionRunRequestedAction: (sent: PendingMessageRequestedActionV1) => void;
     sessionMessage: SessionDraftSessionMessagingValueV1 | null;
     setSessionMessage: (next: SessionDraftSessionMessagingValueV1 | null) => void;
     clearPersistedSessionMessage: () => void;
@@ -181,7 +181,7 @@ export function useSessionRecipientState(params: Readonly<{
     const messageSendMode = useSetting('sessionMessageSendMode');
     const busySteerSendPolicy = useSetting('sessionBusySteerSendPolicy');
     const busySendBehavior = resolveSessionBusySendBehavior({ messageSendMode, busySteerSendPolicy });
-    const [executionRunRequestedAction, setExecutionRunRequestedAction] = React.useState<PendingRequestedActionV1 | null>(null);
+    const [executionRunRequestedAction, setExecutionRunRequestedAction] = React.useState<PendingMessageRequestedActionV1 | null>(null);
     const applyHydratedRecipient = React.useCallback((
         next: ParticipantRecipientV1 | null,
         nextDidManualOverride: boolean,
@@ -283,7 +283,7 @@ export function useSessionRecipientState(params: Readonly<{
         });
     }, [persistedRouting, persistedSessionId, persistenceEnabled, scope, scopeIsCurrent]);
 
-    const setPersistedExecutionRunRequestedAction = React.useCallback((next: PendingRequestedActionV1) => {
+    const setPersistedExecutionRunRequestedAction = React.useCallback((next: PendingMessageRequestedActionV1) => {
         setExecutionRunRequestedAction(next);
         if (persistenceEnabled && persistedSessionId && scope && scopeIsCurrent()) {
             writeExistingSessionDraft({
@@ -294,11 +294,11 @@ export function useSessionRecipientState(params: Readonly<{
         }
     }, [persistedSessionId, persistenceEnabled, scope, scopeIsCurrent]);
 
-    const clearSentExecutionRunRequestedAction = React.useCallback((sent: PendingRequestedActionV1) => {
+    const clearSentExecutionRunRequestedAction = React.useCallback((sent: PendingMessageRequestedActionV1) => {
         setExecutionRunRequestedAction((current) => current === sent ? null : current);
     }, []);
 
-    const restoreSentExecutionRunRequestedAction = React.useCallback((sent: PendingRequestedActionV1) => {
+    const restoreSentExecutionRunRequestedAction = React.useCallback((sent: PendingMessageRequestedActionV1) => {
         setExecutionRunRequestedAction(current => current ?? sent);
     }, []);
 

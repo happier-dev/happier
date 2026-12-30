@@ -74,8 +74,9 @@ export const MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 = Object.freeze({
 export function readSelectedMachineAdministrationTarget(
     explicit: MachineAdministrationTargetV1 | null,
     observed: MachineAdministrationTargetV1 | null,
+    canAutomaticallySelect?: (target: MachineAdministrationTargetV1) => boolean,
 ): MachineAdministrationTargetV1 | null {
-    return explicit ?? observed;
+    return explicit ?? (observed && (canAutomaticallySelect?.(observed) ?? true) ? observed : null);
 }
 
 function pluginMachineExecutionOriginTarget(

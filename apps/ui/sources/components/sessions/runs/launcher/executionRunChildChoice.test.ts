@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunChildChoice, readExecutionRunFanoutMembers, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 import { selectReviewLauncherRetryReviewers } from './reviewLauncherSelection';
@@ -74,7 +75,9 @@ describe('child choice permission for a fresh launch', () => {
     });
 
     it('keeps a Provider model source responsible for its route after a native choice', () => {
-        const modelSelection = { agentTargetKey: 'agent:claude', providerConnectionId: 'provider_1', modelId: 'sonnet' };
+        const modelSelection = PersonalSessionModelRefSchema.parse({
+            agentTargetKey: 'agent:claude', providerConnectionId: 'provider_1', modelId: 'sonnet',
+        });
         expect(applyExecutionRunChildSelection({ instructions: 'Inspect', connectedServices: null }, modelSelection))
             .toEqual({ instructions: 'Inspect', modelSelection });
     });

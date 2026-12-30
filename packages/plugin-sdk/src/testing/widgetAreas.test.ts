@@ -170,13 +170,14 @@ it('activates a real declared plugin and runs area inputs/layout/refresh through
         };
         expect(await read('files')).toEqual({ directory, filter: 'files', count: 2 });
         expect(await read('folders')).toEqual({ directory, filter: 'folders', count: 1 });
-        let invalidate: () => void = () => {};
-        const invalidated = new Promise<void>(resolve => { invalidate = resolve; });
+        let invalidate: (...received: unknown[]) => void = () => {};
+        const invalidated = new Promise<unknown[]>(resolve => { invalidate = (...received) => resolve(received); });
         const observer = await resource.observe(invalidate, createTestResourceInvocationContext({ context: { kind: 'surface', mountInstanceKey: 'area-test',
             launchInput: { directory, filter: 'files' } }, signal: new AbortController().signal }));
         try {
             await writeFile(join(directory, 'third.txt'), 'third');
-            await invalidated;
+            // The host reads a first argument as the changed scopes, so the native event name stays out.
+            expect(await invalidated).toEqual([]);
         } finally { observer.dispose(); }
         expect(await read('files')).toEqual({ directory, filter: 'files', count: 3 });
         await expect(resource.read(createTestResourceInvocationContext({ context: { kind: 'surface', mountInstanceKey: 'area-test',

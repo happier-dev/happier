@@ -157,6 +157,11 @@ export const SECURITY_VISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         body: 'For end-to-end encrypted content, message rows contain ciphertext alongside readable metadata. The relay can also hold a sealed copy of the Session key.',
     },
     {
+        id: 'credentials',
+        title: 'A sealed copy of your provider credentials',
+        body: 'On an encrypted Account, connected provider credentials are sealed on your device before upload, and the relay stores the sealed copy. If you share one, the people you share it with can use it. If you let your Home use one while your computers are off, your Home can open it.',
+    },
+    {
         id: 'ids',
         title: 'Identifiers and shape',
         body: 'Account, device and session ids, a random tag per session, sequence numbers, timestamps and sizes. This is the part encryption does not cover on any system that syncs, and it is worth being plain about: the relay knows how much you sent and when.',
@@ -205,20 +210,9 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         body: 'In an encrypted account, the project path, your hostname and your home directory are sealed before the session is created. They are fields inside a sealed blob, not columns the server can sort on.',
     },
     {
-        id: 'credentials',
-        title: 'Your provider credentials',
-        body: 'A connected account, the Claude or ChatGPT credential a session runs under, is sealed on the device before it is uploaded, under a key derived for that one purpose from your account secret. The relay stores an envelope and hands it back to your own devices.',
-    },
-    {
         id: 'code',
         title: 'Your repository',
-        // NOT "never sent". Verified false: docs features/git.mdx:213 — "Direct file
-        // preview, file download, folder download, and review/diff loading all use the
-        // same transfer/decryption path for session workspace data." A reader who has
-        // downloaded a folder from the app would catch it, on the page where being
-        // caught costs most. The true claim is narrower and still strong: the repo is
-        // never synced or mirrored, and anything that does move is sealed like the rest.
-        body: 'Your repository is never synced or mirrored. The agent reads and writes files on the computer it runs on, and that computer stays the only full copy. When you ask for a file, a folder or a diff, it travels the same sealed path as everything else, because you asked for it, not because Happier keeps a copy.',
+        body: 'During an ordinary encrypted session, your repository stays on the computer running the agent, where it reads and writes files. When you request a file, folder or diff, it is encrypted for your device so the relay cannot read it. If you choose a handoff that copies or syncs files, the selected workspace files transfer to another computer you choose. A handoff without moving files leaves the workspace files in place.',
     },
 ];
 
@@ -232,19 +226,19 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
  * and that is the trade the whole page describes.
  */
 export const SECURITY_KEYS: ReadonlyArray<string> = [
-    'There is one secret at the root of your account, and it is created on a device, not issued by a server. Everything else is derived from it by a key tree: an HMAC-SHA-512 root, then one HMAC step per labelled path element. The keypair that opens sealed session keys comes out of that tree under the label "content", and so does a separate key for each other kind of stored blob, so no key is doing two jobs.',
+    'There is one secret at the root of your account, and it is created on a device, not issued by a server. Your account keys are derived from it by a key tree: an HMAC-SHA-512 root, then one HMAC step per labelled path element, with a separate key for each purpose. One of them opens your sealed Session keys. Every Session and every Artifact has a key of its own. Most of them are random; a few, such as the key of an approval request, are derived for that one item. Each key is sealed before it is uploaded. If you replace your recovery key, new content uses fresh keys, and your earlier keys are kept sealed so that your history stays readable.',
     'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, from the secret key you kept, or with a password you set.',
     'It also means the loss case is real and worth stating once: if every signed-in device, the secret key and any password you set are gone, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
     'Re-pairing an existing Machine preserves its Machine identity and session history without creating a duplicate. Signing out a device is a separate action that refuses its next request to your Home without deleting what is already on that device. For eligible off-site backups, you can add Backup Vault with customer-held recovery material.',
-    'A computer your Team makes for you starts without your encryption key when your account is encrypted. Ordinary Sessions work there. You can choose Give full access on its page: this computer then gets your encryption key. It is sent through this Home, so choose this only if you trust the people who run it.',
     'If your device cannot independently verify a shared Machine’s key, its identity comes from your Home. A compromised Home could substitute that key.',
+    'A computer your Team makes for you starts without your encryption key when your account is encrypted. Ordinary Sessions work there. You can choose Give full access on its page: this computer then gets your encryption key. It is sent through this Home, so choose this only if you trust the people who run it.',
 ];
 
 /** Pairing: direct QR possession and optional Home-owned approval are distinct. */
 export const SECURITY_PAIRING: ReadonlyArray<string> = [
     'A direct Home QR code and its hidden copyable link are short-lived bearer capabilities. The deliberate scan authorizes the first valid request bound to that QR, the exact Home, the joining device’s temporary public key and the expiry. A signed-in client verifies that binding and completes the request automatically; there is no comparison code or second direct-QR approval. Anyone with the complete live QR or link could race the intended device before it expires, so keep it private and replace an exposed invite after it expires.',
     'A signed-out computer may also display a QR when it already has a verified saved profile for the exact Home. A device enrolled in that Home starts and completes the same bound exchange. This does not discover an unknown Home: a completely fresh device still needs a recovery key, a temporary Home link or another supported discovery path.',
-    'The QR does not carry the final Home credential. After verification, the Home seals typed token-only or data-key material to the joining device’s public key, so changing the target or requester key breaks the binding. Connecting a terminal adds another authenticated binding to the pairing secret carried in its QR, so a relay that swaps the payload cannot produce a matching tag.',
+    'The QR does not carry the final Home credential. After verification, the Home seals the sign-in token, and the approving device separately seals the token-only response or the encryption material. Both are bound to the joining device. Connecting a terminal adds another authenticated binding to the pairing secret carried in its QR, so a relay that swaps the payload cannot produce a matching tag.',
     'Account Service enrollment has a separate optional safeguard. When a Home requires existing-device approval, a device already signed in to that Home makes one explicit Approve or Reject decision. The Account Service can identify the requester and issue a short-lived assertion, but it cannot approve the request or mint the final Home credential.',
 ];
 

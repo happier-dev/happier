@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginProjectedMachineRecipeEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { Item } from '@/components/ui/lists/Item';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -176,8 +180,20 @@ it('retains the matching Store Machine and ignores a foreign Machine while addin
         expect(pick('google-chrome')).toBeUndefined();
         await act(async () => config().onModeChange('all'));
         await waitForHomeGovernance(() => expect(pick('ssh-hardening')).toBeDefined());
-        for (const id of ['ssh-hardening', 'google-chrome', 'status-page']) {
-            await act(async () => { await config().detailFooter(pick(id)).primary.onPress(); });
+        const appRead = createDeferred<void>();
+        homes.answer(serverId, '/apps.json', { select: async () => {
+            await appRead.promise;
+            return { body: { schemaVersion: 1, apps: [{ itemId: 'status-page', app }] } };
+        } });
+        await act(async () => { await config().detailFooter(pick('ssh-hardening')).primary.onPress(); });
+        let addApp: Promise<unknown> | undefined;
+        try {
+            await act(async () => { addApp = config().detailFooter(pick('status-page')).primary.onPress(); });
+            await waitForHomeGovernance(() => expect(homes.requestsFor('/apps.json')).toHaveLength(2));
+            await act(async () => { await config().detailFooter(pick('google-chrome')).primary.onPress(); });
+            expect(changes.at(-1)?.items?.map(item => item.kind)).toEqual(['setupRecipe', 'softwareRecipe']);
+        } finally {
+            await act(async () => { appRead.resolve(); await addApp; });
         }
         expect(changes.at(-1)).toMatchObject({ scripts: [{ body: 'echo retained' }], items: [
             { kind: 'setupRecipe', selection: { ref: { recipeId: 'ssh-hardening' } } },
@@ -244,5 +260,100 @@ it('edits a saved App address for each required template Domain and keeps it on 
         const cleared = changes.at(-1)?.items?.[0];
         expect(cleared?.kind === 'app' && 'domainBindings' in cleared.definition).toBe(false);
         expect(homes.requestsFor(machinePresetActionEndpointPathV1('machines.presets.update'))).toHaveLength(0);
+    } finally { await screen.unmount(); }
+});
+
+
+it('shows and reorders the two recipe kinds in the same order as the machine plan', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const serverId = await homes.addHome({ name: 'Recipe order', serverUrl: 'https://recipe-order.test',
+        serverIdentityId: 'srv_recipe_order', accountId: 'owner', currentAccount: true });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
+    const definitions = [
+        { id: 'editor-tools', title: 'Editor tools', software: true },
+        { id: 'host-settings', title: 'Host settings' },
+    ].map(fields => MachineRecipeV1Schema.parse({ ...fields, revision: '1',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false }, steps: [],
+    }));
+    const manifest = { ...PLUGIN_MANIFEST, contributes: { machineRecipes: definitions } };
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1, hostingCapability: { enabled: false },
+        intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: 'intent-1' },
+        release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+            normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+            packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } }, packageAssets: [], uiArtifacts: [] });
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
+        snapshot: { availabilityCursor: 1, intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] } });
+    const { prepareMachineSetupPlanV1 } = await import('../../../../../../cli/src/machines/setup/prepareMachineSetupPlan');
+    const { MachineSetupContents } = await import('./MachineSetupContents');
+    const { showManagedCreationReview } = await import('./ManagedCreationReview');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const recipes = definitions.map(definition => PluginProjectedMachineRecipeEntryV1Schema.parse({
+        id: `${manifest.id}/${definition.id}`, pluginId: manifest.id, pluginVersion: manifest.version, definition,
+    }));
+    const current = await getMachineSetupDesiredV1({
+        read: async () => ({ status: 'ready', metadataVersion: 0, metadata: {} }),
+        compareAndSwap: async () => { throw new Error('Review must not write setup'); },
+    });
+    let draft: MachineSetupV1 | undefined;
+    function PresetEditor() {
+        const [setup, setSetup] = React.useState<MachineSetupV1>();
+        return <>
+            <MachineSetupSection editable scope={account.accountLifetime.scope} name="Development" setup={setup}
+                onChange={next => { draft = next; setSetup(next); }} testID="preset.setup" />
+            <MachineSetupContents setup={setup} scope={account.accountLifetime.scope} testID="preset.contents" />
+        </>;
+    }
+    const screen = await renderScreen(<ModalProvider><ItemList><PresetEditor /></ItemList></ModalProvider>);
+    try {
+        await screen.pressByTestIdAsync('preset.setup.items.add');
+        const config = () => screen.tree.findByType(CapabilityAddModalBody).props.config;
+        for (const { id } of definitions) {
+            const pick = () => config().catalog.items.find((entry: unknown) => config().catalog.itemKey(entry).includes(id));
+            await waitForHomeGovernance(() => expect(pick()).toBeDefined());
+            await act(async () => { await config().detailFooter(pick()).primary.onPress(); });
+        }
+        await act(async () => config().onClose?.());
+
+        const titles = (prefix: string) => screen.findAllByType(Item)
+            .filter(row => row.props.testID?.startsWith(prefix)).map(row => row.props.title);
+        const expectOrder = async (ids: string[]) => {
+            if (!draft) throw new Error('Expected the edited preset draft');
+            const plan = await prepareMachineSetupPlanV1({ current, readRecipes: async () => recipes,
+                input: { homeId: 'home', machineId: 'guest', sources: [{ kind: 'direct', setup: draft }] },
+                runNative: async () => { throw new Error('These declarations require no process checks'); },
+            });
+            if ('errorCode' in plan) throw new Error(plan.errorCode);
+            expect(plan.recipePlans?.map(entry => 'selection' in entry.plan.basis ? entry.plan.basis.selection?.ref.recipeId : undefined)).toEqual(ids);
+            const expected = ids.map(id => definitions.find(recipe => recipe.id === id)!.title);
+            expect(titles('preset.setup.item.')).toEqual(expected);
+            expect(titles('preset.contents.item.')).toEqual(expected);
+
+            const setup = draft;
+            await act(async () => { showManagedCreationReview({ name: 'Host', server: { title: 'Host', spec: 'Server', mark: null },
+                preset: { name: 'Development', revision: 1 }, scope: account.accountLifetime.scope,
+                projection: { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: Object.fromEntries(recipes.map(recipe => [recipe.id, recipe])) },
+                setup, confirmLabel: 'Create', onConfirm: () => {}, onEditSetup: () => {},
+            }); });
+            await waitForHomeGovernance(() => {
+                const review = screen.findAllByType(ItemList).find(list => list.props.testID === 'managed-config.review');
+                expect(review).toBeDefined();
+                const reviewRows = new Set(review!.findAll(() => true));
+                const recipeTitles = screen.findAllByType(Item)
+                    .filter(row => reviewRows.has(row) && expected.includes(row.props.title)).map(row => row.props.title);
+                expect(recipeTitles).toEqual(expected);
+            });
+            await screen.pressByTestIdAsync('managed-config.review.cancel');
+        };
+
+        await expectOrder(['editor-tools', 'host-settings']);
+        await screen.pressByTestIdAsync('preset.setup.item.1.more');
+        await screen.pressByTestIdAsync('moveUp');
+        await waitForHomeGovernance(() => expect(draft?.items?.[0]?.kind).toBe('setupRecipe'));
+        await expectOrder(['host-settings', 'editor-tools']);
     } finally { await screen.unmount(); }
 });

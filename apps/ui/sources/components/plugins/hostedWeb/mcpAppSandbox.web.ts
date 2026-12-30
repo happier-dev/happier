@@ -6,21 +6,8 @@ const PROXY_READY = SANDBOX_PREFIX + 'proxy-ready';
 const RESOURCE_READY = SANDBOX_PREFIX + 'resource-ready';
 const DOCUMENT_RETIRED = SANDBOX_PREFIX + 'document-retired';
 
-export function resolveMcpAppSandboxUrl(configuredUrl: string | undefined, hostOrigin: string): string | null {
-    if (!configuredUrl || hostOrigin === 'null') return null;
-    try {
-        const url = new URL(configuredUrl);
-        if (url.protocol !== 'https:' || url.username || url.password || url.origin === hostOrigin) return null;
-        url.hash = new URLSearchParams({ hostOrigin }).toString();
-        return url.href;
-    } catch {
-        return null;
-    }
-}
-
 export function connectMcpAppSandbox(input: Readonly<{
     proxy: Pick<Window, 'postMessage'>;
-    proxyOrigin: string;
     html: string;
     csp: McpAppSandboxCsp;
     channel: McpAppDocumentChannel;
@@ -29,7 +16,8 @@ export function connectMcpAppSandbox(input: Readonly<{
     let active = true;
     let detach: (() => void) | null = null;
     const send = (message: unknown) => {
-        if (active) input.proxy.postMessage(message, input.proxyOrigin);
+        // An opaque page has no origin to address; only this exact window receives it.
+        if (active) input.proxy.postMessage(message, '*');
     };
     const dispose = () => {
         active = false;
@@ -37,7 +25,7 @@ export function connectMcpAppSandbox(input: Readonly<{
         detach = null;
     };
     const receive = (event: Readonly<{ source: unknown; origin: string; data: unknown }>) => {
-        if (!active || event.source !== input.proxy || event.origin !== input.proxyOrigin) return;
+        if (!active || event.source !== input.proxy || event.origin !== 'null') return;
         const data = event.data;
         if (!data || typeof data !== 'object' || Reflect.get(data, 'jsonrpc') !== '2.0') return;
         const method = Reflect.get(data, 'method');

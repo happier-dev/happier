@@ -449,7 +449,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                     groupId: group.id,
                     index: originalIndexById.get(tabId)!,
                     ...(fallbackTitle === undefined ? {} : { fallbackTitle }),
-                    ...(remainingTabIds.length === 0 && index === closedInOrder.length - 1 ? { placement } : {}),
+                    ...(placement && prependedClosed.length === 0 ? { placement } : {}),
                 });
             }
             const recentlyClosed = prependedClosed.length === 0

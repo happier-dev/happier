@@ -30,7 +30,6 @@ export function createUiManagedHostedSsh(account: LazyActionAccountContext, sign
     const channel = resolvePreferredPublicReleaseRingLabelForCurrentApp();
     return {
         async preflight(correlation: ManagedControllerCurrentnessV1) {
-            if (channel === 'alpha') throw new ManagedMachineControllerError('unsupported');
             const response = await request({ phase: 'preflight', correlation });
             const body = await response.json().catch(() => null);
             if (body?.status !== 'ready') throw new ManagedMachineControllerError('managed_response_invalid');

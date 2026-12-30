@@ -31,3 +31,19 @@ export function normalizeLocalPetSourceMetadata(
             daemonTarget,
         }));
 }
+
+type LocalPetAddress = Pick<LocalPetSourceMetadata, 'daemonTarget' | 'sourceKey'>;
+
+export function makeLocalPetCatalogKey({ daemonTarget, sourceKey }: LocalPetAddress): string {
+    return JSON.stringify([daemonTarget.serverId, daemonTarget.machineId, sourceKey]);
+}
+
+export function resolveLocalPetCatalogKey(
+    sources: Readonly<Record<string, LocalPetSourceMetadata>>,
+    source: LocalPetAddress,
+): string {
+    const key = makeLocalPetCatalogKey(source);
+    // Keep an installed version's unqualified selection tied to its recorded Machine.
+    const retainedSource = sources[source.sourceKey];
+    return retainedSource && makeLocalPetCatalogKey(retainedSource) === key ? source.sourceKey : key;
+}

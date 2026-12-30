@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveConnectedServicesFeature } from "./connectedServicesFeature";
+import { resolveFeaturesFromEnv } from "./registry";
 import { FeaturesResponseSchema } from "@happier-dev/protocol/features/payload/featuresResponseSchema";
 import { validateHomeSettingsWrite } from "@happier-dev/protocol/serverConfig/homeSettingsWrite";
 import { SERVER_CONFIG_REGISTRY_BASE } from "@happier-dev/protocol/serverConfig/registry";
@@ -49,6 +50,21 @@ describe("resolveConnectedServicesFeature core contract", () => {
         expect(read([])).toBeUndefined();
         expect(read({})).toBeUndefined();
         expect(read(undefined)).toBeUndefined();
+    });
+
+    it("keeps the Vercel client in the Home response when the Google client ID is malformed", () => {
+        const vercel = {
+            service: { pluginId: "happier.machine.vercel", localId: "vercel-account" },
+            clientId: "vercel-public",
+            scopesByMode: { oauth: null },
+        };
+        const read = (clientId: string) => FeaturesResponseSchema.parse(resolveFeaturesFromEnv({
+            HAPPIER_CONNECTED_SERVICES_PUBLIC_OAUTH_CLIENTS: JSON.stringify([vercel]),
+            HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify({ clientId, clientSecret: "home-only-secret" }),
+        })).capabilities.connectedServices.publicOAuthClients;
+
+        expect(read("google-public")).toEqual([vercel, expect.objectContaining({ clientId: "google-public" })]);
+        expect(read("google\npublic")).toEqual([vercel]);
     });
 
     it("defaults to connected services enabled (including quotas)", () => {

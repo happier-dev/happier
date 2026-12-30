@@ -11,11 +11,13 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readPluginEventTriggerApprovalSummary } from './approvalFieldValues';
 import {
   presentActionApproval,
+  readMachineNetworkApprovalWarning,
   readActionApprovalSubject,
   readApprovalPreviewSummary,
   readCarriedApprovalSummary,
   type ActionApprovalPresentationInput,
 } from './actionApprovalPresentation';
+import { isMachineAccessApproval } from './machineAccessApproval';
 import { readPluginActionSubjectName, readPluginInstallSourceName } from './pluginInstallApprovalFacts';
 import {
   describeDeploymentBackupConfigureDecision,
@@ -114,7 +116,9 @@ export function resolveApprovalRequestTitle(
     generated
       ? (presentation.title ?? actionTitle ?? t('inbox.work.rows.approvalUntitled'))
       : firstLine;
-  const detail = repeatsPreview ? null : rest.join('\n').trim();
+  // A sharing request says what it does in its own summary sentence; the stored one names the Machine by its raw id.
+  const detail = [repeatsPreview || isMachineAccessApproval(actionId) ? null : rest.join('\n').trim(), readMachineNetworkApprovalWarning({ ...input, actionId })]
+    .filter(Boolean).join('\n') || null;
   // A generated title already identifies the Action, including its named subject.
   // The Inbox facts and page Action row must not repeat it beside that title.
   const titleNamesAction = Boolean(subjectName && actionTitle) || generated;

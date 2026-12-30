@@ -2,6 +2,8 @@ import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools
 import { createHash, type Hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import { splitAcpCommandContent } from './toolNameResolverInput';
+
 import type {
     AcpToolIdentity,
     AcpToolLifecycleStatus,
@@ -30,6 +32,7 @@ export type MutableAcpToolCallRecord = {
     rawOutput?: unknown;
     hasRawOutput: boolean;
     content?: readonly unknown[];
+    contentReportedWhilePending?: true;
     locations?: readonly unknown[];
     error?: unknown;
     hasError: boolean;
@@ -41,6 +44,7 @@ export type MutableAcpToolCallRecord = {
     errorDigest?: string;
     resultPublished: boolean;
     publishedResultOutputDigest?: string;
+    publishedResultCommandContentDigest?: string;
     publishedResultIsError?: boolean;
     publishedResultToolName?: string;
 };
@@ -280,19 +284,33 @@ export function mergeAcpToolObservation(
         changed = !record.hasRawInput || changed;
         record.hasRawInput = true;
     }
-    if (hasOwn(patch, 'rawOutput') && patch.rawOutput !== undefined) {
+    const hasContentUpdate = hasOwn(patch, 'content') && patch.content !== undefined;
+    const nextContent = patch.content ?? undefined;
+    const emptyContent = nextContent?.length === 0;
+    const hadPendingCommandContent = hasContentUpdate && record.contentReportedWhilePending
+        && (emptyContent || patch.rawOutput === undefined)
+        && splitAcpCommandContent(snapshotAcpToolCall(record)) !== null;
+    // The legacy adapter can forward the empty content array itself as output.
+    const rawOutput = hadPendingCommandContent && emptyContent && patch.rawOutput === nextContent
+        ? undefined : patch.rawOutput;
+    if (hasOwn(patch, 'rawOutput') && rawOutput !== undefined) {
         if (record.payloadCompacted && record.rawOutput === undefined && record.rawOutputDigest !== undefined) {
-            if (fingerprintAcpPayload(patch.rawOutput) !== record.rawOutputDigest) {
-                record.rawOutput = patch.rawOutput;
+            if (fingerprintAcpPayload(rawOutput) !== record.rawOutputDigest) {
+                record.rawOutput = rawOutput;
                 record.rawOutputDigest = undefined;
                 changed = true;
             }
         } else {
-            changed = assignIfChanged(record, 'rawOutput', patch.rawOutput) || changed;
+            changed = assignIfChanged(record, 'rawOutput', rawOutput) || changed;
             record.rawOutputDigest = undefined;
         }
         changed = !record.hasRawOutput || changed;
         record.hasRawOutput = true;
+    } else if (hadPendingCommandContent && record.hasRawOutput && valuesEqual(record.rawOutput, record.content)) {
+        record.hasRawOutput = false;
+        record.rawOutput = undefined;
+        record.rawOutputDigest = undefined;
+        changed = true;
     }
     if (hasOwn(patch, 'error') && patch.error !== undefined) {
         if (record.payloadCompacted && record.error === undefined && record.errorDigest !== undefined) {
@@ -308,8 +326,19 @@ export function mergeAcpToolObservation(
         changed = !record.hasError || changed;
         record.hasError = true;
     }
-    if (hasOwn(patch, 'content') && patch.content !== undefined) {
-        const nextContent = patch.content === null ? undefined : patch.content;
+    const nextStatus = normalizeStatus(patch.status);
+    if (nextStatus !== null) {
+        const currentIsTerminal = isAcpToolTerminalStatus(record.status);
+        const nextIsTerminal = isAcpToolTerminalStatus(nextStatus);
+        if ((currentIsTerminal && nextIsTerminal) || (!currentIsTerminal && STATUS_RANK[nextStatus] >= STATUS_RANK[record.status])) {
+            changed = assignIfChanged(record, 'status', nextStatus) || changed;
+        }
+    }
+
+    if (hasContentUpdate && !(hadPendingCommandContent && emptyContent)) {
+        // An empty command update carries no new context to replace the pending description.
+        changed = assignIfChanged(record, 'contentReportedWhilePending',
+            nextContent !== undefined && record.status === 'pending' ? true : undefined) || changed;
         if (record.payloadCompacted && record.content === undefined && record.contentDigest !== undefined) {
             if (nextContent === undefined) {
                 record.contentDigest = undefined;
@@ -343,15 +372,6 @@ export function mergeAcpToolObservation(
         }
     }
 
-    const nextStatus = normalizeStatus(patch.status);
-    if (nextStatus !== null) {
-        const currentIsTerminal = isAcpToolTerminalStatus(record.status);
-        const nextIsTerminal = isAcpToolTerminalStatus(nextStatus);
-        if ((currentIsTerminal && nextIsTerminal) || (!currentIsTerminal && STATUS_RANK[nextStatus] >= STATUS_RANK[record.status])) {
-            changed = assignIfChanged(record, 'status', nextStatus) || changed;
-        }
-    }
-
     record.revision = observation.revision;
     record.observedAtMs = observation.observedAtMs;
     return changed;
@@ -377,16 +397,22 @@ export function snapshotAcpToolCall(record: MutableAcpToolCallRecord): MergedAcp
         ...(record.kind !== undefined ? { kind: record.kind } : {}),
         status: record.status,
         ...(record.hasRawInput && (!record.payloadCompacted || record.rawInput !== undefined) ? { rawInput: record.rawInput } : {}),
-        ...(record.content !== undefined ? { content: record.content } : {}),
+        ...(record.content !== undefined ? {
+            content: record.content,
+            ...(record.contentReportedWhilePending ? { contentReportedWhilePending: true as const } : {}),
+        } : {}),
         ...(record.locations !== undefined ? { locations: record.locations } : {}),
         observedAtMs: record.observedAtMs,
     });
 }
 
-export function snapshotAcpToolResult(record: MutableAcpToolCallRecord): MergedAcpToolResult | null {
+export function snapshotAcpToolResult(record: MutableAcpToolCallRecord, call: MergedAcpToolCall): MergedAcpToolResult | null {
     if (!isAcpToolTerminalStatus(record.status)) {
         return null;
     }
+    const commandBlocks = splitAcpCommandContent(call);
+    const rawOutputIsPendingContent = commandBlocks !== null && call.contentReportedWhilePending
+        && valuesEqual(record.rawOutput, call.content);
     return Object.freeze({
         sessionId: record.sessionId,
         turnId: record.turnId,
@@ -396,8 +422,10 @@ export function snapshotAcpToolResult(record: MutableAcpToolCallRecord): MergedA
         callLocalId: record.identity.callLocalId,
         toolName: resolveToolName(record),
         status: record.status,
-        ...(record.hasRawOutput && (!record.payloadCompacted || record.rawOutput !== undefined) ? { rawOutput: record.rawOutput } : {}),
+        ...(record.hasRawOutput && !rawOutputIsPendingContent && (!record.payloadCompacted || record.rawOutput !== undefined)
+            ? { rawOutput: record.rawOutput } : {}),
         ...(record.hasError && (!record.payloadCompacted || record.error !== undefined) ? { error: record.error } : {}),
+        ...(commandBlocks?.output.length ? { commandContent: commandBlocks.output } : {}),
         isError: record.status !== 'completed' || record.hasError,
         observedAtMs: record.observedAtMs,
     });
@@ -418,21 +446,30 @@ export function claimAcpToolResultPublication(
         ? `o:${fingerprintAcpPayload(result.rawOutput)}`
         : hasError
             ? `e:${fingerprintAcpPayload(result.error)}`
+            // Compaction also fingerprints an ACP fallback that was excluded from the result.
             : record.payloadCompacted && record.rawOutputDigest !== undefined
-                ? `o:${record.rawOutputDigest}`
+                && record.publishedResultOutputDigest === `o:${record.rawOutputDigest}`
+                ? record.publishedResultOutputDigest
                 : record.payloadCompacted && record.errorDigest !== undefined
                     ? `e:${record.errorDigest}`
                     : 'u:';
+    const commandContentDigest = result.commandContent
+        ? fingerprintAcpPayload(result.commandContent)
+        : record.payloadCompacted && record.content === undefined && record.contentDigest !== undefined
+            ? record.publishedResultCommandContentDigest
+            : undefined;
     if (
         record.resultPublished
         && record.publishedResultIsError === result.isError
         && record.publishedResultToolName === result.toolName
         && record.publishedResultOutputDigest === outputDigest
+        && record.publishedResultCommandContentDigest === commandContentDigest
     ) {
         return false;
     }
     record.resultPublished = true;
     record.publishedResultOutputDigest = outputDigest;
+    record.publishedResultCommandContentDigest = commandContentDigest;
     record.publishedResultIsError = result.isError;
     record.publishedResultToolName = result.toolName;
     return true;

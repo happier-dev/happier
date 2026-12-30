@@ -11,7 +11,7 @@ import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescripto
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { buildWidgetSurfaceArtifactIdV1, createWidgetAreaActionPortV1, createWidgetAreaLayoutArtifactPortV1, createWidgetSurfaceArtifactPortV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { WidgetInstanceActionOutputSchemasV1 } from '../widgets/actionsV1.js';
-import { createHomeHubArtifactPortV1 } from '../home/homeHubArtifactV1.js';
+import { buildHomeHubArtifactIdV1, createHomeHubArtifactPortV1 } from '../home/homeHubArtifactV1.js';
 import { ApprovalRequestSchema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { createPluginWidgetAreaHostPortV1 } from '../plugins/ui/widgetAreaHost.js';
 import { UiSurfaceNetworkRequestV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
@@ -123,6 +123,75 @@ const automationEdits: readonly { action: ActionId; input: (state: Fixture) => u
 ];
 
 describe('contextual widget approval at the Action executor', () => {
+  it.each([false, true])('admits Add with the named Home group inputs (approval=%s)', async requiresApproval => {
+    const boundary = createWorkBoardArtifactBoundary();
+    const surface = { ...account, owner: { kind: 'home' as const } };
+    const homeHubArtifacts = createHomeHubArtifactPortV1(boundary.forAccount(account.accountId), { accountId: account.accountId });
+    const destinationId = buildHomeHubArtifactIdV1(account.accountId);
+    const original = { id: 'original', serverId: account.serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1 };
+    const changed = { ...original, id: 'changed', rootPath: '/other-repo' };
+    const requests: ApprovalRequest[] = [];
+    const validated: unknown[] = [];
+    const widgetInputs = createWidgetActionInputResolverV1({
+      readDescriptor: async ({ instance }) => readBuiltinWidgetDescriptorV1(instance.definition),
+      readContext: async () => ({}), readViewerValues: async () => ({ values: {} }), resolveOptions: async () => [],
+      readGroupBindings: async request => {
+        const group = request.admittedSurfaceRead?.items
+          ?.find(item => item.kind === 'group' && item.children.some(child => child.instance.id === request.ref.instanceId));
+        return group?.kind === 'group' ? group.context : undefined;
+      },
+      validateValue: async (_field, value) => { validated.push(value); return { status: 'valid' }; },
+    });
+    const actionId = 'widgets.item.add';
+    const executor = createActionExecutor({
+      homeHubArtifacts, widgetAccountScope: () => account, widgetInputs,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, ...(requiresApproval
+        ? { actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } : {}) }),
+      approvalsCreate: async ({ request }) => {
+        requests.push(ApprovalRequestSchema.parse(request));
+        return { artifactId: 'approval' };
+      },
+    });
+    await homeHubArtifacts.apply({ kind: 'group_add', group: { kind: 'group', id: 'checkouts', width: 'full', frameStyle: 'plain',
+      dividers: 'none', context: { selected: { kind: 'value', value: original } }, children: [{
+        kind: 'widget', instance: { v: 1, id: 'seed', definition: { kind: 'builtin', id: 'your_home' }, bindings: {} },
+      }] } });
+    const instance = { v: 1, id: 'follows-group', definition: { kind: 'builtin', id: 'project_code' },
+      bindings: { checkout: { kind: 'context', slot: 'selected' } } } as const;
+    const context = requiresApproval
+      ? { surface: 'mcp' as const, authority: 'account_automation' as const, runtimeAccountId: account.accountId,
+        serverId: account.serverId, serverIdentityId: account.serverId, defaultSessionMachineId: 'machine' }
+      : { surface: 'ui' as const, authority: 'present_user' as const, serverId: account.serverId };
+    boundary.reads.length = 0;
+    const writesBefore = boundary.updates.length;
+    expect.soft(await executor.execute(actionId, { surface, instance, groupId: 'missing' },
+      { ...context, actionRequestId: 'missing-group' })).toMatchObject({ ok: false, errorCode: 'widget_group_not_found' });
+    expect.soft(boundary.reads.filter(id => id === destinationId)).toHaveLength(1);
+    expect(boundary.updates).toHaveLength(writesBefore);
+    expect(requests).toHaveLength(0);
+    validated.length = 0;
+    boundary.reads.length = 0;
+    const input = { surface, instance, groupId: 'checkouts' };
+    const result = await executor.execute(actionId, input, { ...context, actionRequestId: 'existing-group' });
+    expect.soft(result, JSON.stringify(result)).toMatchObject(requiresApproval
+      ? { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } }
+      : { ok: true, result: { instance } });
+    expect.soft(validated).toContainEqual(original);
+    expect.soft(boundary.reads.filter(id => id === destinationId)).toHaveLength(requiresApproval ? 1 : 2);
+    if (requiresApproval) {
+      expect(requests).toMatchObject([{ status: 'open', actionArgs: input }]);
+      expect(boundary.updates).toHaveLength(writesBefore);
+      return;
+    }
+    await homeHubArtifacts.apply({ kind: 'group_inputs', instanceId: 'checkouts', bindings: { selected: { kind: 'value', value: changed } } });
+    const reopened = await homeHubArtifacts.read();
+    expect(reopened.items).toContainEqual(expect.objectContaining({ id: 'checkouts', context: { selected: { kind: 'value', value: changed } },
+      children: expect.arrayContaining([expect.objectContaining({ instance })]) }));
+    validated.length = 0;
+    expect(await executor.execute('widgets.item.inputs.validate', { ref: { surface, instanceId: instance.id }, bindings: instance.bindings }, context))
+      .toMatchObject({ ok: true });
+    expect(validated).toContainEqual(changed);
+  });
   it.each(['widgets.item.add', 'widgets.item.remove'] as const)('captures installed widget names before %s and preserves its Action operands', async actionId => {
     const surface: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'pluginArea', pluginId: 'examples.widget-areas', pageId: 'overview', area: 'pinned' } };
     const instance = { v: 1, id: 'directory-copy', definition: { kind: 'installed', surface: { pluginId: 'examples.widget-areas', localId: 'count' } }, bindings: {} } as const;

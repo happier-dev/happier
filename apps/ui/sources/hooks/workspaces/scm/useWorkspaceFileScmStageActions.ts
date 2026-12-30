@@ -13,7 +13,7 @@ import { withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLoc
 import { reportWorkspaceScmOperation, trackBlockedScmOperation } from '@/scm/operations/reporting';
 import { tracking } from '@/track';
 import { alertScmOperationFailure, tryShowDaemonUnavailableAlertForScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
-import { refreshWorkspaceScmSnapshot } from './workspaceScmSnapshot';
+import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { machineScmChangeExclude, machineScmChangeInclude } from '@/sync/ops/scm/machineScm';
 import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
@@ -77,7 +77,6 @@ export function useWorkspaceFileScmStageActions(input: {
             }
 
             storage.getState().markWorkspaceScmCommitSelectionPaths(scope, [filePath]);
-            storage.getState().removeWorkspaceScmCommitSelectionPatch(scope, filePath);
             reportWorkspaceScmOperation({
                 state: storage.getState(),
                 scope,
@@ -168,7 +167,7 @@ export function useWorkspaceFileScmStageActions(input: {
                         tracking,
                     });
 
-                    await refreshWorkspaceScmSnapshot(scope);
+                    await scmStatusSync.invalidateFromMutationAndAwait(scope);
                     if (mountedRef.current) {
                         await refreshAll();
                     }
@@ -320,7 +319,7 @@ export function useWorkspaceFileScmStageActions(input: {
                         setSelectedLineKeys(new Set());
                     }
                     applied = true;
-                    await refreshWorkspaceScmSnapshot(scope);
+                    await scmStatusSync.invalidateFromMutationAndAwait(scope);
                     if (mountedRef.current) {
                         await refreshAll();
                     }

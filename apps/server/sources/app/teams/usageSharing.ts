@@ -59,7 +59,7 @@ export async function readOwnMembershipInTx(tx: Tx, input: TeamUsageActor) {
     const qualified = await qualifyTeamOperationAuthenticationInTx(tx, { context, ...input.authentication });
     if (!qualified.ok) return qualified;
     const row = await tx.teamMembership.findUniqueOrThrow({ where: { id: context.membership.id }, select: { id: true, ...SHARING_SELECT } });
-    return { ok: true as const, id: row.id, sharing: projectSharing(row) };
+    return { ok: true as const, id: row.id, sharing: projectSharing(row), viewRoster: context.capabilities.viewRoster };
 }
 
 export async function readOwnTeamUsageSharingInTx(tx: Tx, input: TeamUsageActor): Promise<Readonly<{ ok: true; sharing: TeamOwnUsageSharingV1 }> | Denied> {
@@ -138,13 +138,12 @@ export async function foldTeamSharedUsage(memberships: readonly Readonly<{ accou
     input: SharedUsageDays, includeAgentWeeks = false): Promise<TeamSharedUsageResponseV1['members']> {
     // Whole UTC days that are over: a finer or shifted period, or today's running total, would show single turns.
     const today = startOfUtcDay(Date.now());
-    const lastDayEnd = Date.parse(input.lastDay) + DAY_MS;
-    const weeks = includeAgentWeeks && lastDayEnd === today ? {
+    const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);
+    const range = { startMs: toFinishedDay(Date.parse(input.firstDay)), endMs: toFinishedDay(Date.parse(input.lastDay) + DAY_MS) };
+    const weeks = includeAgentWeeks && range.endMs === today ? {
         current: { startMs: today - WEEK_MS, endMs: today },
         previous: { startMs: today - 2 * WEEK_MS, endMs: today - WEEK_MS },
     } : undefined;
-    const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);
-    const range = { startMs: toFinishedDay(Date.parse(input.firstDay)), endMs: toFinishedDay(lastDayEnd) };
     const members: TeamSharedUsageResponseV1['members'] = [];
     // One after the other: a large Team must not take the Home's database connections from everybody else.
     for (const membership of memberships) {

@@ -1,6 +1,7 @@
 export * from './controller/createDeploymentReadControllerV1.js';
 export * from './telemetry/export.js';
 export type * from './controller/deploymentReadControllerTypes.js';
+export type * from './projection/deploymentVersionViews.js';
 export * from './controller/deploymentObservationDemand.js';
 export * from './targets/deploymentTargetCatalog.js';
 export * from './configuration/resolveDeploymentCreationDefaultsV1.js';
@@ -12,7 +13,7 @@ export * from './projection/deploymentActivityPage.js';
 export * from './projection/deploymentDomainFacts.js';
 export type { DeploymentActivityV1, DeploymentChipV1 } from './projection/deploymentSurfaceFacts.js';
 export { projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1,
-    projectDeploymentReceiptSourceFactsV1, readOpenedDeploymentHistoryReceiptFactsV1,
+    projectDeploymentReceiptSourceFactsV1, projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1,
     selectDeploymentReceiptRetainedHistoryV1, selectDeploymentRetainedPreviousV1,
     deploymentRevisionLabelV1 } from './projection/deploymentReceiptFacts.js';
 export type { DeploymentReceiptFactsV1, DeploymentReceiptLogFactV1, DeploymentReceiptStepLogFactV1 } from './projection/deploymentReceiptFacts.js';
@@ -48,6 +49,7 @@ export { buildDeploymentFleetWorkflowDefinition, canRemoveDeploymentFleetMemberV
 
 export { resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from './targets/resolvePublishTargetRecommendation.js';
 
+export { projectComposeDatabases, readImageDatabaseEngine, readStoredComposeDatabases } from './projection/deploymentComposeDatabases.js';
 export { readDeploymentDatabaseSizesV1 } from './projection/deploymentDatabaseSize.js';
 export * from './actions/contentRecipients.js';
 export * from './actions/projectSourceTeamMove.js';

@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
@@ -13,7 +12,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { rootCertificates } from 'node:tls';
 import { createServer as createSocketServer } from 'node:net';
-import { resolveQaBrowserUrl, runQaBrowserSignin, runQaBrowserSession as runRealQaBrowserSession, runQaBrowserWorker, stopQaBrowsers, stopStackQaBrowsers } from './qa_browser.mjs';
+import { runQaBrowserWorker } from './qa_browser.mjs';
+import { stopQaBrowsers } from './qa_browser_retirement.mjs';
+import { resolveQaBrowserUrl, runQaBrowserSession as runRealQaBrowserSession, stopStackQaBrowsers } from './qa_browser_session.mjs';
+import { runQaBrowserSignin } from './qa_browser_signin.mjs';
 import { runQaBrowserSigninPage } from './qa_browser_signin_page.mjs';
 import { buildRemoteQaBrowserStopCommand, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 import { runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
@@ -339,7 +341,7 @@ else setTimeout(()=>fs.writeFileSync(${JSON.stringify(closeMarker)},'closed'),25
   const script = `
 import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
-import { runQaBrowserSession as runRealQaBrowserSession } from ${JSON.stringify(new URL('./qa_browser.mjs', import.meta.url).href)};
+import { runQaBrowserSession as runRealQaBrowserSession } from ${JSON.stringify(new URL('./qa_browser_session.mjs', import.meta.url).href)};
 ${AnsweringCdpSocket.toString()}
 ${runQaBrowserSession.toString()}
 import { runCaptureResult, spawnProc, killProcessTree } from ${JSON.stringify(new URL('../proc/proc.mjs', import.meta.url).href)};
@@ -356,7 +358,7 @@ await runQaBrowserSession({
     onReady: value => { ready = value; console.log('CONTROLLER_READY='+JSON.stringify(value)); },
   }, {
     capture: (command, args, options) => command === 'ssh' && args.at(-1).includes(' cancel ')
-      ? runCaptureResult('/bin/bash', ['-c', args.at(-1)], options) : captureReadyRemote(command, args),
+      ? runCaptureResult('/bin/bash', ['-c', args.at(-1)], options) : captureReadyRemote(command, args, options),
     // Replace SSH transport only: remote command/custody, worker and process
     // cleanup remain real, including the executor's group-cancellation grace.
     spawnProcess: (label, _command, args, env, options) => {
@@ -419,13 +421,12 @@ await runQaBrowserSession({
   await assert.rejects(access(ready.profile), { code: 'ENOENT' });
 });
 
-// The SSH/Mutagen capture boundary uses the real sync wire shape. Browser
-// placement, remote custody, forwards and readiness orchestration stay real.
-async function captureReadyRemote(_command, args) {
-  return { ok: true, exitCode: 0, err: '', out: args.includes('list') ? JSON.stringify([{
-    name: 'happier-absent', paused: false, status: 'watching', successfulCycles: 3,
-    alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true },
-  }]) : '' };
+// The SSH capture boundary. Nobody keeps a synchronized copy of the checkout; what the
+// session sends for the browser really arrives where the fixture has a real folder.
+async function captureReadyRemote(_command, args, options = {}) {
+  if (args.includes('list')) return { ok: false, exitCode: 1, out: '', err: 'unable to locate requested sessions: specification did not match any sessions' };
+  if (options.input && !args.at(-1).includes('/fixture/')) return await runCaptureResult('/bin/bash', ['-c', args.at(-1)], options);
+  return { ok: true, exitCode: 0, err: '', out: '' };
 }
 
 for (const phase of ['ready', 'cdp-discovery', 'cdp-attach', 'signaled']) {
@@ -831,9 +832,9 @@ test('same-host QA browser exposes the worker CDP directly without an SSH forwar
     onReady: value => { ready = value; signalSource.emit('SIGINT'); },
   }, {
     signalSource,
-    capture: async (command, args) => args.at(-1)?.includes('HSTACK_SHARED_LOOPBACK')
+    capture: async (command, args, options) => args.at(-1)?.includes('HSTACK_SHARED_LOOPBACK')
       ? { ok: true, exitCode: 0, out: 'HSTACK_SHARED_LOOPBACK\n', err: '' }
-      : captureReadyRemote(command, args),
+      : captureReadyRemote(command, args, options),
     spawnProcess(label, _command, args, _env, options) {
       if (label.startsWith('browser-forward:')) {
         forwards++;

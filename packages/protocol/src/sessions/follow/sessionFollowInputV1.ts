@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { isSessionQuestionManagerHandlerV1 } from '../permissions/questionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
@@ -8,7 +9,7 @@ import { SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema
   type SessionFollowSourceTurnV1 } from './sessionFollowSourceOccurrenceV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeBase64 } from '../../crypto/base64.js';
-import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, readExecutionRunAttentionRequestIds } from '../../execution/runs/runPrimitives.js';
+import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestWitnessSchema, projectExecutionRunPermissionRequestWitness, readExecutionRunAttentionRequestIds } from '../../execution/runs/runPrimitives.js';
 import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 import { ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { ScmDiffSummaryOutputStateSchema } from '../../scm/diffSummary.js';
@@ -25,7 +26,7 @@ const ExecutionRunFollowTerminalOriginalV1Schema = lazyZodSchema(() => z.strictO
 }));
 const ExecutionRunFollowPermissionOriginalV1Schema = lazyZodSchema(() => z.strictObject({
   source: ExecutionRunFollowSourceV1Schema,
-  permissionRequests: z.array(ExecutionRunPermissionRequestIdentitySchema).check(z.minLength(1), z.refine(requests =>
+  permissionRequests: z.array(ExecutionRunPermissionRequestWitnessSchema).check(z.minLength(1), z.refine(requests =>
     requests.every((request, index) => index === 0 || requests[index - 1]!.requestId < request.requestId),
     { message: 'Permission identities must be sorted and unique' })),
 }));
@@ -93,7 +94,7 @@ export const SessionFollowInputV1Schema = lazyZodSchema(() => z.union([
     for (const [index, request] of value.requestEvents.entries()) {
       const original = originals.get(request.requestId);
       if (!originals.delete(request.requestId)) context.addIssue({ code: 'custom', path: ['requestEvents', index], message: 'Each selected original request has exactly one event' });
-      if (original?.currentHandler && (original.currentHandler.kind !== 'session'
+      if (original?.currentHandler && (!isSessionQuestionManagerHandlerV1(original.currentHandler)
         || original.currentHandler.sessionId === value.original.sourceSessionId
         || request.event.type === 'approval' || request.event.handling !== 'manager')) {
         context.addIssue({ code: 'custom', path: ['requestEvents', index], message: 'A handler offer requires its original non-approval question' });
@@ -116,10 +117,20 @@ export const SessionFollowInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionFollowInputV1 = z.infer<typeof SessionFollowInputV1Schema>;
 
-/** A transcript update can join another wake from its source at the next intake. */
-export function readSessionFollowWakeCoalescingSourceV1(delivery: SessionFollowInputV1 | undefined): string | undefined {
-  return delivery?.delivery === 'wake' && 'event' in delivery && delivery.event.kind === 'update_posted'
-    && 'sourceMessage' in delivery.original ? delivery.original.sourceSessionId : undefined;
+/** A wake can take its source's adjacent report or finish. A held quiet row cannot constrain the next claim. */
+export function readSessionFollowWakeCoalescingSourceV1(
+  delivery: SessionFollowInputV1 | undefined,
+  role: 'candidate' | 'held_wake' = 'candidate',
+): string | undefined {
+  if (!delivery || role === 'held_wake' && delivery.delivery !== 'wake') return undefined;
+  if ('event' in delivery && delivery.event.kind === 'update_posted' && 'sourceMessage' in delivery.original) {
+    return delivery.original.sourceSessionId;
+  }
+  // A question wakes on its own: it never joins the turn of something else.
+  if ('sourceTurn' in delivery.original || role === 'held_wake' && 'sourceRequests' in delivery.original) {
+    return delivery.original.sourceSessionId;
+  }
+  return undefined;
 }
 
 /**
@@ -138,7 +149,7 @@ export const SessionFollowReceiptDeliveryV1Schema = lazyZodSchema(() => z.union(
 export function isSessionFollowQuestionHandlerV1(delivery: SessionFollowInputV1, destinationSessionId: string): boolean {
   if (!('sourceRequests' in delivery.original)) return false;
   const handler = delivery.original.sourceRequests.requests[0]?.currentHandler;
-  return handler?.kind === 'session' && handler.sessionId === destinationSessionId;
+  return isSessionQuestionManagerHandlerV1(handler) && handler.sessionId === destinationSessionId;
 }
 export function resolveSessionFollowTurnEventV1(turn: SessionFollowSourceTurnV1): Readonly<{ kind: 'finished' | 'failed_or_stopped' }> {
   return { kind: turn.status === 'completed' ? 'finished' : 'failed_or_stopped' };
@@ -148,17 +159,30 @@ export function isRunFollowOriginalV1(original: SessionFollowInputV1['original']
   return 'source' in original;
 }
 
+type ExecutionRunFollowAttention = Readonly<{
+  kind: z.infer<typeof ExecutionRunAttentionKindSchema>;
+  requestIds: readonly string[];
+  questionRequestIds?: readonly string[];
+  requests?: readonly Readonly<{ requestId: string; createdAt: number }>[];
+}>;
+
+/** Omitting the delivery type captures every open request for a baseline. */
+export function projectExecutionRunFollowRequestWitnesses(
+  attention: ExecutionRunFollowAttention | undefined,
+  deliveryType?: 'approval' | 'decision',
+) {
+  const requestIds = deliveryType ? readExecutionRunAttentionRequestIds(attention, deliveryType) : attention?.requestIds ?? [];
+  return (attention?.requests ?? []).filter(request => requestIds.includes(request.requestId))
+    .map(projectExecutionRunPermissionRequestWitness).sort((left, right) =>
+      left.requestId < right.requestId ? -1 : left.requestId > right.requestId ? 1 : 0);
+}
+
 /** Current request-store identities are originals; clearing never fabricates a terminal occurrence. */
 export function resolveExecutionRunFollowOccurrenceV1(frontier: Readonly<{
   sessionId?: string | null; machineId?: string; source?: z.infer<typeof ExecutionRunFollowSourceV1Schema>;
   runId: string; status: string; terminalEventId: string | null;
   outputs?: readonly z.infer<typeof ExecutionRunFollowOutputV1Schema>[];
-  attention?: Readonly<{
-    kind: z.infer<typeof ExecutionRunAttentionKindSchema>;
-    requestIds: readonly string[];
-    questionRequestIds?: readonly string[];
-    requests?: readonly Readonly<{ requestId: string; createdAt: number }>[];
-  }>;
+  attention?: ExecutionRunFollowAttention;
 }>, outputRef?: ExecutionRunOutputRefV1): z.infer<typeof ExecutionRunFollowOccurrenceV1Schema> | null {
   const source = ExecutionRunFollowSourceV1Schema.parse(frontier.source ?? { kind: 'execution_run', runId: frontier.runId,
     ...(typeof frontier.sessionId === 'string' ? { sessionId: frontier.sessionId } : {}),
@@ -171,9 +195,7 @@ export function resolveExecutionRunFollowOccurrenceV1(frontier: Readonly<{
   }
   if (frontier.status === 'running') {
     const type = frontier.attention?.kind === 'user_action_required' ? 'decision' : 'approval';
-    const requestIds = readExecutionRunAttentionRequestIds(frontier.attention, type);
-    const permissionRequests = (frontier.attention?.requests ?? []).filter(request => requestIds.includes(request.requestId)).sort((left, right) =>
-      left.requestId < right.requestId ? -1 : left.requestId > right.requestId ? 1 : 0);
+    const permissionRequests = projectExecutionRunFollowRequestWitnesses(frontier.attention, type);
     return permissionRequests.length ? { original: { source, permissionRequests }, event: {
       kind: 'needs_you', type,
     } } : null;
@@ -206,7 +228,7 @@ export function deriveSessionFollowOriginalOccurrenceKeyV1(original: SessionFoll
     : 'sourceTurn' in original ? ['turn', original.sourceSessionId, original.sourceTurn.id, original.sourceTurn.status]
     : request
       ? ['request', original.sourceSessionId, request.requestId, request.createdAt, request.turnId ?? null,
-        ...(request.currentHandler?.kind === 'session' ? ['handler', request.currentHandler.sessionId] : [])]
+        ...(isSessionQuestionManagerHandlerV1(request.currentHandler) ? ['handler', request.currentHandler.sessionId] : [])]
       : null;
   // Older development batches may represent several originals; no scalar
   // projection or acceptance proof may be invented for those retained rows.

@@ -57,6 +57,8 @@ export type ConversationCommandPolicyInput = Readonly<{
   allowBotSenders: boolean;
   targetKind: 'session' | 'automation' | 'discussion';
   approvalCommandsEnabled: boolean;
+  /** Approvals are on for this conversation, so this sender saw the question even if only others may decide it. */
+  approvalsOfferedToOthers?: boolean;
   newSessionEnabled: boolean;
   senderFeedback: 'off' | 'eligibleRefusals';
   audience: ConversationEndpointAudienceV1;
@@ -78,7 +80,7 @@ function terminal(
   input: ConversationCommandPolicyInput,
   reason: ConversationNonAdmissionReason,
   commandEligible = true,
-): ConversationCommandPolicyResult {
+): Extract<ConversationCommandPolicyResult, { kind: 'terminal' }> {
   return {
     kind: 'terminal',
     disposition: 'rejected',
@@ -152,9 +154,9 @@ export function decideAdmittedConversationCommandPolicy(input: ConversationComma
     return input.targetKind === 'session' ? command : terminal(input, 'commandNotAuthorized');
   }
   if (command.kind === 'approve') {
-    return input.approvalCommandsEnabled
-      ? command
-      : terminal(input, 'commandNotAuthorized');
+    if (input.approvalCommandsEnabled) return command;
+    return { ...terminal(input, 'commandNotAuthorized'),
+      senderFeedbackEligible: input.approvalsOfferedToOthers === true && input.senderFeedback === 'eligibleRefusals' };
   }
   if (command.kind === 'userActionAnswer') {
     // This authorizes the binding-scoped external mediator only. It does not

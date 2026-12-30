@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
+import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, DeploymentEnvironmentCreateResultV1Schema,
     DeploymentEnvironmentCreateStorageInputV1Schema,
     MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -9,7 +10,16 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import {
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    projectDeploymentPreparationAdmissionV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
+    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, loadDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
@@ -22,8 +32,8 @@ describe('preview Environment relation admission', () => {
     const serverId = `srv_${'b'.repeat(32)}`;
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-preview-environment-', initEncrypt: true,
-            env: { HAPPIER_SERVER_IDENTITY_ID: serverId } });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-preview-environment-', initEncrypt: true, initAuth: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -109,7 +119,9 @@ describe('preview Environment relation admission', () => {
         };
         const parentContent = await artifactFor('deployment-environment.v1', content);
         const installationId = crypto.randomUUID();
+        const keys = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, installationId,
+            installationPublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'Preview runtime', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/preview', happyHomeDir: '/home/preview/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
@@ -144,6 +156,7 @@ describe('preview Environment relation admission', () => {
             pullRequestId: 'opaque-pr-17', pullRequestNumber: 17, author: { id: 'author', login: 'contributor' }, headRepository: repository,
         } });
         const input = { ...placement, ...childContent, purpose: 'preview' as const, requestKey: crypto.randomUUID(),
+            definitionCommitment: 'a'.repeat(43),
             preview: { templateEnvironmentId: parent.environmentId, expectedTemplateRevision: dataLink.revision,
                 pullRequestId: 'opaque-pr-17', runtimeTargetLinkId: link.targetLinkId },
             firstTargetLink: { ...childRuntimeContent, machines: [{ machineId: machine.id, installationId }] },
@@ -179,6 +192,61 @@ describe('preview Environment relation admission', () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const postCreate = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/deployments/environments',
                 headers: { 'x-test-user-id': owner.id, 'content-type': 'application/json' }, payload: JSON.stringify(payload) });
+            const postSignedCreate = async (payload: typeof input, readTemplate = false) => {
+                const actionId = 'deployments.environments.create';
+                const path = '/v1/deployments/environments';
+                const target = { kind: 'machine' as const, machineId: machine.id };
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: { ...placement,
+                    purpose: payload.purpose, requestKey: payload.requestKey, preview: payload.preview, mode: 'apply' } };
+                const authorization = await auth.mintExternalActionExecutionAuthorization({ actionId, serverIdentityId: serverId,
+                    accountId: owner.id, authentication: { kind: 'account', tokenEpoch: owner.tokenEpoch },
+                    machineId: machine.id, target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, envelope.input),
+                }, { input: envelope.input });
+                const signedApp = createAuthenticatedTestApp({ authentication: 'real' });
+                try {
+                    registerDeploymentRoutes(signedApp);
+                    if (readTemplate) {
+                        const method = 'GET';
+                        const path = `/v1/deployments/environments/${parent.environmentId}?serverId=${serverId}`;
+                        const effectActionId = 'deployments.environments.get';
+                        let allocationReads = 0;
+                        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                            if (model === 'DeploymentEnvironment' && action === 'findMany'
+                                && (args as { where?: { previewPullRequestId?: string } }).where?.previewPullRequestId === input.preview.pullRequestId) {
+                                allocationReads++;
+                            }
+                        } });
+                        const response = await signedApp.inject({ method, url: path, headers: {
+                            ...currentAccountStoredContentCompatibilityHeaders,
+                            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                                authorizationToken: authorization.token, effectActionId, target, installationId,
+                                requestId: envelope.requestId, method, path, privateKey: keys.secretKey }),
+                        } }).finally(stop);
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(response.json()).toMatchObject({ ok: true, environment: {
+                            id: parent.environmentId, revision: input.preview.expectedTemplateRevision,
+                        } });
+                        expect(allocationReads).toBe(1);
+                    }
+                    return await signedApp.inject({ method: 'POST', url: path, payload, headers: {
+                            ...currentAccountStoredContentCompatibilityHeaders,
+                            'content-type': 'application/json',
+                            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                                authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                                requestId: envelope.requestId, method: 'POST', path, body: payload, privateKey: keys.secretKey }),
+                    } });
+                } finally {
+                    await signedApp.close();
+                }
+            };
             for (const candidate of [
                 { ...input.previewDataTargetLinks[0], templateDataTargetLinkId: link.targetLinkId },
                 { ...input.previewDataTargetLinks[0], expectedTemplateTargetLinkRevision: dataLink.targetLinkRevision + 1 },
@@ -193,7 +261,7 @@ describe('preview Environment relation admission', () => {
             const stop = observeSqliteRequests({ before: ({ model, action }) => {
                 if (model === 'DeploymentEnvironment' && action === 'updateMany') environmentUpdates++;
             } });
-            const response = await postCreate(input).finally(stop);
+            const response = await postSignedCreate(input, true).finally(stop);
             const after = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
             const publications = Number(after.seq - accountBefore.seq);
             console.info('PREVIEW_CREATE_COST', { environmentUpdates, publications });
@@ -277,6 +345,17 @@ describe('preview Environment relation admission', () => {
             const replay = await postCreate(input);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(DeploymentEnvironmentCreateResultV1Schema.parse(replay.json())).toEqual({ ...created, replayed: true });
+            const retry = { ...input, previewDataTargetLinks: [{
+                ...input.previewDataTargetLinks[0]!, ...await artifactFor('deployment-target-link.v1', {}),
+            }] };
+            const fresh = await postSignedCreate(retry);
+            expect(fresh.statusCode, fresh.body).toBe(200);
+            expect(fresh.json()).toEqual({ ...created, replayed: true });
+            const changed = await postSignedCreate({ ...retry, previewDataTargetLinks: [{
+                ...retry.previewDataTargetLinks[0]!, expectedTemplateTargetLinkRevision: dataLink.targetLinkRevision + 1,
+            }] });
+            expect(changed.statusCode, changed.body).toBe(409);
+            expect(changed.json()).toEqual({ ok: false, error: 'deployment_conflict' });
             const admitted = await inTx(tx => loadDeploymentEnvironmentInTx(tx, owner.id, serverId, created.environmentId));
             if (!admitted.ok) throw new Error(admitted.error);
             expect(projectDeploymentEnvironmentHeader(admitted.row, serverId, admitted.admission)).toMatchObject({

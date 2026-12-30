@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 
@@ -22,10 +21,13 @@ import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 export type RoleCatalogState = Readonly<{
     status: 'loading' | 'ready' | 'failed';
     entries: ReadonlyArray<RoleCatalogEntry>;
+    /** The latest read failed, even when the catalog still has usable entries. */
+    readFailed: boolean;
+    choicesComplete: boolean;
     refresh: () => void;
 }>;
 
-type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; lockedArtifactIds?: readonly string[]; failed: boolean }>;
+type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; lockedArtifactIds?: readonly string[]; choicesComplete?: boolean; failed: boolean }>;
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime }>;
 
 const EMPTY_ENTRIES: ReadonlyArray<RoleCatalogEntry> = Object.freeze([]);
@@ -77,13 +79,9 @@ const loader = createScopedSnapshotLoader<Target>({
             surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, signal,
         }).catch(() => null);
         if (!lifetime.isCurrent() || !isCurrent()) return;
-        const items = result?.ok ? parseRolesListOutput(result.result) : null;
-        cell.stale = items === null;
-        const payload = result?.ok ? result.result as { lockedArtifactIds?: unknown } | null : null;
-        const locked = RoleActionOutputSchemasV1['roles.list'].shape.lockedArtifactIds.safeParse(payload?.lockedArtifactIds);
-        publish(cell, items === null ? { ...cell.snapshot, failed: true } : {
-            items, ...(locked.success && locked.data?.length ? { lockedArtifactIds: locked.data } : {}), failed: false,
-        });
+        const parsed = result?.ok ? parseRolesListOutput(result.result) : null;
+        cell.stale = parsed === null;
+        publish(cell, parsed === null ? { ...cell.snapshot, failed: true } : { ...parsed, failed: false });
     },
 });
 
@@ -172,18 +170,27 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
         status,
         selection,
         refresh,
-    }), [selection, refresh, status]);
+        scopeKey,
+        subscribeCatalog,
+    }), [selection, refresh, status, scopeKey, subscribeCatalog]);
 }
 
 export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime, active = true): RoleCatalogState {
-    const { selection: entries, status, refresh } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
-    return React.useMemo(() => ({ entries, status, refresh }), [entries, status, refresh]);
+    const { selection: entries, status, refresh, scopeKey, subscribeCatalog } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
+    const readOutcome = React.useCallback(() => {
+        const snapshot = lastKnownByScope.get(scopeKey)?.snapshot;
+        if (status === 'failed' || snapshot?.failed) return 'failed';
+        return status === 'ready' && snapshot?.choicesComplete === true ? 'complete' : null;
+    }, [scopeKey, status]);
+    const outcome = React.useSyncExternalStore(subscribeCatalog, readOutcome, readOutcome);
+    return React.useMemo(() => ({ entries, status, refresh, readFailed: outcome === 'failed', choicesComplete: outcome === 'complete' }),
+        [entries, status, refresh, outcome]);
 }
 
 /** Detail reads subscribe to the exact Role; cross-Role consumers use the same projection separately. */
 export function useRoleCatalogEntry(roleId: string | null, serverId?: string | null): Readonly<Pick<RoleCatalogState, 'status' | 'refresh'> & { entry: RoleCatalogEntry | null }> {
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    const { selection: entry, status, refresh } = useRoleCatalogSelection(select, true, serverId);
+    const { selection: entry, status, refresh } = useRoleCatalogSelection(select, true, serverId, roleId !== null);
     return React.useMemo(() => ({ entry, status, refresh }), [entry, status, refresh]);
 }
 
@@ -191,10 +198,11 @@ export function useRoleCatalogEntry(roleId: string | null, serverId?: string | n
  * A role's name as people read it, never its id (`null` only without a role). Built-in and workflow
  * roles name themselves; only an Account Role reads the catalog, and says so while it loads.
  */
-export function useRoleDisplayName(roleId: string | null, workflowRoles?: readonly WorkflowRoleV1[], serverId?: string | null): string | null {
+export function useRoleDisplayName(roleId: string | null, workflowRoles?: readonly WorkflowRoleV1[], serverId?: string | null,
+    addressed?: ServerAccountScopeLifetime): string | null {
     const inlineName = roleId === null ? null : findRoleDisplayName(roleId, workflowRoles);
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    const { selection: entry, status } = useRoleCatalogSelection(select, true, serverId, roleId !== null && inlineName === null);
+    const { selection: entry, status } = useRoleCatalogSelection(select, true, serverId, roleId !== null && inlineName === null, addressed);
     if (roleId === null) return null;
     return inlineName ?? resolveRoleDisplayName(roleId, workflowRoles, { entry, status });
 }
@@ -208,9 +216,10 @@ export function readKnownRoleCatalogEntry(scope: ServerAccountScope, roleId: str
 }
 
 /** Summary readers observe the selected value, not unrelated catalog loading/status changes. */
-export function useRoleCatalogEntryValue(roleId: string | null, serverId?: string | null, refreshOnMount = true): RoleCatalogEntry | null {
+export function useRoleCatalogEntryValue(roleId: string | null, serverId?: string | null, refreshOnMount = true,
+    addressed?: ServerAccountScopeLifetime): RoleCatalogEntry | null {
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    return useRoleCatalogSelectionValue(select, refreshOnMount, serverId).selection;
+    return useRoleCatalogSelectionValue(select, refreshOnMount, serverId, true, addressed).selection;
 }
 
 /** Delegating role previews consume the callable-role list through the canonical renderer. */

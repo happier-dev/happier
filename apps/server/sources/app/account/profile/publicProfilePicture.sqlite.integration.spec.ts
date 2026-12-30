@@ -136,7 +136,7 @@ describe('reviewed public-profile picture custody', () => {
         expect(await db.uploadedFile.count()).toBe(0);
     });
 
-    it('orders Account erasure against pending private IO and removes applied files through private storage', async () => {
+    it('ends a picture upload with its Account and leaves neither its file nor its entry', async () => {
         const owner = await account();
         const fixture = await picture();
         let entered!: () => void;
@@ -151,20 +151,26 @@ describe('reviewed public-profile picture custody', () => {
         });
         const preparing = preparePublicProfilePicture({ accountId: owner.id, atmosphere: fixture.atmosphere });
         await enteredWrite;
+        const { path } = await db.uploadedFile.findFirstOrThrow({ where: { accountId: owner.id } });
         let erasure: Awaited<ReturnType<typeof deleteAccountForErasure>> | undefined;
-        let duringStatus: string | undefined;
-        try {
-            erasure = await deleteAccountForErasure({ accountId: owner.id });
-            duringStatus = (await db.account.findUnique({ where: { id: owner.id }, select: { status: true } }))?.status;
-        } finally { release(); }
+        try { erasure = await deleteAccountForErasure({ accountId: owner.id }); } finally { release(); }
+        expect(erasure).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         const result = await preparing;
-        expect(erasure).toEqual({ status: 'failed', code: 'account_erasure_upload_pending' });
-        expect(duringStatus).toBe('active');
-        if (!result.ok || !result.prepared.uploadId) throw new Error('Expected completed preparation');
-        const row = await db.uploadedFile.findUniqueOrThrow({ where: { id: result.prepared.uploadId } });
+        if (!result.ok) throw new Error('Expected the late write to succeed');
+        await expect(files.readPrivateFile(path)).resolves.toBeInstanceOf(Uint8Array);
+        expect(await inTx(tx => completePublicProfilePictureInTx(tx, result.prepared))).toEqual({ ok: false, reason: 'account_unavailable' });
+        await discardPublicProfilePicture(result.prepared);
+        await expect(files.readPrivateFile(path)).rejects.toThrow();
+        expect(await db.uploadedFile.count({ where: { path } })).toBe(0);
+    });
+
+    it('removes an applied picture with its Account', async () => {
+        const owner = await account();
+        const result = await preparePublicProfilePicture({ accountId: owner.id, atmosphere: (await picture()).atmosphere });
+        if (!result.ok) throw new Error('Expected completed preparation');
         await inTx(tx => completePublicProfilePictureInTx(tx, result.prepared));
+        const { path } = await db.uploadedFile.findFirstOrThrow({ where: { accountId: owner.id } });
         expect(await deleteAccountForErasure({ accountId: owner.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
-        await expect(files.readPrivateFile(row.path)).rejects.toThrow();
-        expect(await db.account.findUnique({ where: { id: owner.id } })).toBeNull();
+        await expect(files.readPrivateFile(path)).rejects.toThrow();
     });
 });

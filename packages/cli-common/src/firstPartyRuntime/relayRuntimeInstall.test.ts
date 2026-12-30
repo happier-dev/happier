@@ -11,6 +11,42 @@ import { createWindowsServiceLauncherPeFixture } from '../../../../scripts/testi
 import { writePersonalHomeServerArtifactCapability } from './personalHome/artifactContract.js';
 
 describe('installOrUpdateRelayRuntimeLocal', () => {
+  it('keeps the existing Home server and database when the rolling candidate is older', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-retain-server-'));
+    try {
+      const currentUrl = 'http://127.0.0.1:43123';
+      const opts = {
+        channel: 'stable', mode: 'user', platform: 'linux', arch: 'arm64', homeDir,
+        purpose: { kind: 'personal-home', canonicalServerUrl: currentUrl },
+        assertPersonalHomeStopped: async () => undefined,
+        env: { PORT: '43123' }, runServiceCommands: false, skipHealthCheck: true,
+      } as const;
+      const defaults = resolveRelayRuntimeDefaults(opts);
+      const makePayload = async (version: string) => {
+        const payloadRoot = join(homeDir, version);
+        await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init'), { recursive: true });
+        await writeFile(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init', 'migration.sql'), '-- init\n');
+        const serverBinaryPath = join(payloadRoot, 'happier-server');
+        await writeFile(serverBinaryPath, `#!/bin/sh\necho ${version}\n`);
+        await writePersonalHomeServerArtifactCapability(payloadRoot);
+        return serverBinaryPath;
+      };
+      await installOrUpdateRelayRuntimeLocal({ ...opts, version: '0.3.8', serverBinaryPath: await makePayload('0.3.8') });
+      const config = await readFileText(join(defaults.configDir, 'server.env'));
+      const database = join(defaults.dataDir, 'pglite', 'fixture');
+      await writeFile(database, 'existing database');
+      const installed = await installOrUpdateRelayRuntimeLocal({
+        ...opts, version: '0.2.9', serverBinaryPath: await makePayload('0.2.9'),
+      });
+      expect(installed).toEqual({ baseUrl: currentUrl, version: '0.3.8', keptInstalledVersion: '0.3.8' });
+      expect(await readFileText(join(defaults.installRoot, 'bin', 'happier-server'))).toContain('0.3.8');
+      expect(await readFileText(join(defaults.configDir, 'server.env'))).toEqual(config);
+      expect(await readFileText(database)).toEqual('existing database');
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a capability-less Personal Home artifact before any durable runtime mutation', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-personal-home-artifact-admission-'));
     try {
@@ -80,6 +116,53 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
       const envText = await readFileText(join(defaults.configDir, 'server.env'));
       expect(envText).toContain('HAPPIER_MANAGED_RELAY_PURPOSE=generic');
     } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['defaults', 'tuned', 'explicit'] as const)('uses the %s SQLite address for both configuration and migration', async (scenario) => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-relay-sqlite-url-'));
+    const options = { platform: 'linux', mode: 'user', channel: 'preview', homeDir } as const;
+    const defaults = resolveRelayRuntimeDefaults(options);
+    const explicit = 'file:custom.sqlite?connection_limit=3&socket_timeout=15';
+    try {
+      for (const prefix of ['HAPPIER', 'HAPPY']) {
+        vi.stubEnv(`${prefix}_SQLITE_BUSY_TIMEOUT_MS`, undefined);
+        vi.stubEnv(`${prefix}_SQLITE_CONNECTION_LIMIT`, undefined);
+      }
+      const payloadRoot = join(homeDir, 'payload');
+      const migration = join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init');
+      await mkdir(migration, { recursive: true });
+      await writeFile(join(migration, 'migration.sql'), '-- init\n', 'utf8');
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
+
+      let migrationUrl: string | undefined;
+      await installOrUpdateRelayRuntimeLocal({
+        ...options,
+        arch: 'arm64',
+        serverBinaryPath,
+        purpose: { kind: 'generic' },
+        env: {
+          ...(scenario === 'defaults' ? {} : {
+            HAPPIER_SQLITE_BUSY_TIMEOUT_MS: '45678',
+            HAPPIER_SQLITE_CONNECTION_LIMIT: '7',
+          }),
+          ...(scenario === 'explicit' ? { DATABASE_URL: explicit } : {}),
+        },
+        runServiceCommands: false,
+        skipHealthCheck: true,
+        runMigrationCommand: async ({ env }) => { migrationUrl = env.DATABASE_URL; },
+      });
+
+      const generated = `file:${join(defaults.dataDir, 'happier-server-light.sqlite')}`;
+      const expected = scenario === 'explicit' ? explicit
+        : `${generated}?${scenario === 'tuned' ? 'socket_timeout=46&connection_limit=7' : 'socket_timeout=30&connection_limit=1'}`;
+      const saved = await readFileText(join(defaults.configDir, 'server.env'));
+      expect(saved.split('\n')).toContain(`DATABASE_URL=${expected}`);
+      expect(migrationUrl).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
       await rm(homeDir, { recursive: true, force: true });
     }
   });

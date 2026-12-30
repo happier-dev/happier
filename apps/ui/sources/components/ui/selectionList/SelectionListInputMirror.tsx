@@ -17,8 +17,8 @@ import { Text } from '@/components/ui/text/Text';
  * Layering contract (owned by the parent):
  *  - The mirror is rendered FIRST so the editable `<TextInput>` sits on top.
  *  - The TextInput is painted with `position: absolute; inset: 0;`,
- *    `color: 'transparent'`, and an explicit `caretColor` so the user sees a
- *    blinking caret while the visible text comes from the mirror.
+ *    and an explicit `caretColor`. When the input paints its own text, the
+ *    mirror's typed span still positions the suffix but does not paint.
  *
  * The mirror itself does NOT manage that overlay — it simply guarantees the
  * font metrics + visual styling match the underlying TextInput. This keeps
@@ -57,6 +57,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         padding: 0,
         margin: 0,
     },
+    hiddenTyped: { opacity: 0 },
     ghost: {
         color: theme.colors.input.text,
         // 0.4 matches the prior `SelectionListInputGhost` opacity so the
@@ -72,6 +73,8 @@ const stylesheet = StyleSheet.create((theme) => ({
 export type SelectionListInputMirrorProps = Readonly<{
     /** The text the user has typed. Rendered in the typed-text style. */
     value: string;
+    /** Keep the typed span for suffix alignment while the editor paints the value. */
+    hideTypedText?: boolean;
     /** The ghost suffix appended after the typed value. Empty hides the mirror. */
     ghostSuffix: string;
     testID?: string;
@@ -97,7 +100,7 @@ export function SelectionListInputMirror(
             <Text style={[styles.line, props.textStyle]} numberOfLines={1} ellipsizeMode="clip">
                 <Text
                     testID={props.testID != null ? `${props.testID}:typed` : undefined}
-                    style={styles.typed}
+                    style={[styles.typed, props.hideTypedText && styles.hiddenTyped]}
                 >
                     {props.value}
                 </Text>

@@ -1,6 +1,21 @@
 // @vitest-environment jsdom
 import { watchDesignAppearance } from './designAppearance.js';
+import { setDesignTranslations } from './designText.js';
 import { act } from 'react';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { createTargetActionExecutor } from '../../../../../apps/cli/src/plugins/runtime/invocation/actionExecutor';
+import { createUnavailablePluginInvocationServiceBinding } from '../../../../../apps/cli/src/plugins/runtime/invocation/services/factory';
+import { createTargetActionCurrentIntentAdapter } from '../../../../../apps/cli/src/session/actions/approvals/targetActionCurrentIntent';
+import { settleTargetActionExecution } from '../../../../../apps/cli/src/session/actions/approvals/targetActionSettlement';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,25 +24,27 @@ import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } f
 import { pluginActionRequiresPresentUserIntent } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '../../../../../apps/ui/sources/components/plugins/surfaces/mountedRenderReceiver.js';
 
-import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1 } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
-import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
+import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
 import { designExportActions } from '../actions/designExportActions.js';
+import { designMediaActions } from '../actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
@@ -38,6 +55,8 @@ import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
+import { readDesignSocialDraft } from './designStudioRoutes.js';
+import { createDesignWaitingEdits } from './editor/designWaitingEdits.js';
 import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
@@ -95,13 +114,18 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list', 'discussion.read']);
     });
 
-    it.each(['first page', 'older root', 'older reply'] as const)('sends a transcript Review change request to its producing Session from the %s', async location => {
+    it.each([
+        ['first page', { status: 'accepted', localId: 'pending' }, 'Delivered to this session'],
+        ['older root', { status: 'held', localId: 'pending', code: 'session_input_target_unavailable' }, 'Waiting in your Session.'],
+        ['older reply', { status: 'failed', localId: 'pending', code: 'resume_failed',
+            admissionResult: { status: 'accepted', localId: 'pending' } }, 'Waiting in your Session; it could not resume.'],
+    ] as const)('reports a transcript Review change request to its producing Session from the %s', async (location, sessionSendReceipt, status) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');
         document.body.append(element);
         const lifetime = new AbortController();
         const targetSession = { serverId: 'home', sessionId: 'producing-side-chat' };
-        const fixture = await createDesignMixFixture({ team: true, targetSession, proposalSessionId: targetSession.sessionId });
+        const fixture = await createDesignMixFixture({ team: true, targetSession, proposalSessionId: targetSession.sessionId, sessionSendReceipt });
         const openSideChat = vi.fn(async () => {});
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
@@ -163,6 +187,12 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => button('Send')!.click());
         expect(fixture.sends).toHaveLength(1);
         expect(fixture.sends[0]).toMatchObject({ session: targetSession, input: { text } });
+        expect(review()?.querySelector('[role="status"]')?.textContent).toBe(status);
+        expect(review()?.querySelector('textarea')).toBeNull();
+        await act(async () => button('Ask for another change')!.click());
+        expect(review()?.querySelector('textarea')?.value).toBe('');
+        expect(button('Send')?.disabled).toBe(true);
+        expect(fixture.sends).toHaveLength(1);
         expect(openSideChat).toHaveBeenCalledExactlyOnceWith(
             {
                 kind: 'existing', ...targetSession,
@@ -279,7 +309,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => (review() as HTMLButtonElement).click());
         expect(element.querySelector('[aria-label="Proposal"]')).not.toBeNull();
 
-        listed = [{ ...receipt.discussion, firstMessage: decided }];
+        listed = [{ ...receipt.discussion, firstMessage: decided, newestOpenCanvasProposal: null }];
         await act(async () => changed());
         expect(element.querySelector('[aria-label="Proposal"]')).toBeNull();
         expect(review()).toBeNull();
@@ -291,14 +321,12 @@ describe('hosted Design editor mounted observation', () => {
             watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
             async executeAction(id) {
                 if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed };
-                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
-                    messages: [next], hasMoreOlder: false, messageSeq: 2, incomplete: false };
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 throw new Error(id);
             },
         }); });
         expect(review()).toBeNull();
-        listed = [{ ...receipt.discussion, messageSeq: 2, firstMessage: decided }];
+        listed = [{ ...receipt.discussion, messageSeq: 2, firstMessage: decided, newestOpenCanvasProposal: next }];
         await act(async () => changed());
         await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
     });
@@ -412,6 +440,159 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
     });
 
+    it('counts the resolved comments as the list opens, with one read and none while it is closed', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const row = (discussionId: string, text: string, archivedAt: number | null, messageSeq = 1) => ({
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
+            capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null, restore: archivedAt !== null,
+                askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: `${discussionId}-1`, seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+            firstMessage: { id: `${discussionId}-1`, seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+                producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` },
+                content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: 'pricing-page',
+                    frameRevision: work.frames['pricing-page']!.frameRevision, nodeId: layerIdByName(work, 'pricing-page', 'Start a Team') },
+                    content: { v: 1, parts: [{ t: 'text', text }] } } },
+        });
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: DiscussionListQueryV1Schema.parse(value).state === 'archived'
+                ? [row('settled', 'Settled.', 20)] : [row('waiting', 'Still open.', null, 3)] };
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
+            throw new Error(id);
+        });
+        const archivedReads = () => executeAction.mock.calls.filter(([id, value]) =>
+            id === 'discussion.list' && DiscussionListQueryV1Schema.parse(value).state === 'archived').length;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, executeAction, onStatus() {} }); });
+        expect(archivedReads()).toBe(0);
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
+        expect([...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent)).toEqual(['Open 1', 'Resolved 1']);
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Still open.');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('2 replies');
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Settled.');
+        expect(archivedReads()).toBe(1);
+        const commentsTab = () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))?.textContent;
+        expect(commentsTab()).toBe('Comments 2');
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Discussion state"] button')]
+            .find(button => button.textContent === 'Resolved 1')!.click());
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Settled.');
+        expect(commentsTab()).toBe('Comments 2');
+        expect([...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent)).toEqual(['Open 1', 'Resolved 1']);
+    });
+
+    it('can reply to, resolve and reopen an unpinned Work-level Design review', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'general-review';
+        const firstMessage = {
+            id: 'review', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+            producerV1: { v: 1, kind: 'workflow', runId: 'panel-run', invocationRecordId: 'summary',
+                invocationAttempt: '1', execution: { kind: 'action', actionId: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelSummary}` }, outcome: 'answer' },
+            mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: ref.serverId, discussionId }, messageId: 'review' },
+            content: { v: 1, parts: [{ t: 'text', text: 'Consider the overall flow.' }] },
+        };
+        const secondMessage = { ...firstMessage, id: 'reply', seq: 2, producerV1: null,
+            content: { v: 1, parts: [{ t: 'text', text: 'I will revise the flow.' }] },
+            messageRef: { ...firstMessage.messageRef, messageId: 'reply' } };
+        const messages: (typeof firstMessage | typeof secondMessage)[] = [firstMessage];
+        const frame = Object.values(work.frames)[0]!;
+        const rootNote = (id: string, text: string) => ({
+            ...firstMessage, discussionId: id,
+            messageRef: { ...firstMessage.messageRef, discussion: { serverId: ref.serverId, discussionId: id } },
+            content: { v: 1 as const, parts: [{ t: 'text' as const, text }] },
+        });
+        // Publication already falls back to a plain canvas root for an unknown layer.
+        const badAnchor = rootNote('unknown-layer', 'Check the information hierarchy.');
+        const anchored = rootNote('layer-review', 'Check the heading.');
+        const pinnedContent = { kind: 'canvas_node_comment', content: anchored.content,
+            node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId, frameRevision: frame.frameRevision, nodeId: frame.layerTree.roots[0] } };
+        let archivedAt: number | null = null;
+        const summary = () => ({
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq: messages.length, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+            recentAuthorAccountIds: [], archivedAt, capabilities: { postMessages: archivedAt === null, rename: true,
+                archive: archivedAt === null, restore: archivedAt !== null, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: messages.at(-1)!.id, seq: messages.length, localId: null, authorAccountId: 'designer',
+                accountActor: null, producerV1: messages.at(-1)!.producerV1, createdAt: 1 },
+        });
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') {
+                const archived = DiscussionListQueryV1Schema.parse(value).state === 'archived';
+                const general = archived === (archivedAt !== null) ? [{ ...summary(), firstMessage }] : [];
+                const other = archived ? [] : [
+                    { ...summary(), id: badAnchor.discussionId, messageSeq: 1, archivedAt: null, firstMessage: badAnchor },
+                    { ...summary(), id: anchored.discussionId, messageSeq: 1, archivedAt: null, firstMessage: { ...anchored, content: pinnedContent } },
+                ];
+                return { ...emptyDiscussions, discussions: [...general, ...other] };
+            }
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages,
+                hasMoreOlder: false, messageSeq: messages.length, incomplete: false };
+            if (id === 'discussion.reply') {
+                expect(DiscussionReplyInputV1Schema.parse(value)).toMatchObject({ discussionId, replyTarget: { kind: 'message', messageId: 'review' },
+                    content: secondMessage.content });
+                messages.push(secondMessage);
+                return { v: 1, serverId: 'home', messageSeq: messages.length, message: secondMessage };
+            }
+            if (id === 'discussion.archive' || id === 'discussion.restore') {
+                archivedAt = id === 'discussion.archive' ? 20 : null;
+                return { v: 1, serverId: 'home', discussion: summary() };
+            }
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, executeAction, onStatus() {} }); });
+        const click = async (label: string) => {
+            const button = [...host.querySelectorAll<HTMLButtonElement>('button')]
+                .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim())?.startsWith(label));
+            expect(button, label).toBeDefined();
+            await act(async () => button!.click());
+        };
+        const row = (text = 'Consider the overall flow.') => [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes(text));
+        await click('Comments');
+        await vi.waitFor(() => expect(row()).toBeDefined());
+        expect(row('Check the information hierarchy.')).toBeDefined();
+        expect(row('Check the heading.')).toBeDefined();
+        expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
+        await act(async () => row()!.click());
+        const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea');
+        expect(composer).not.toBeNull();
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'I will revise the flow.');
+            composer!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await click('Send');
+        await vi.waitFor(() => expect(host.querySelector('.dce-thread')?.textContent).toContain('I will revise the flow.'));
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Resolve"]')?.click());
+        await click('Resolved');
+        await vi.waitFor(() => expect(row()?.textContent).toContain('Consider the overall flow.'));
+        await act(async () => row()!.click());
+        await click('Reopen discussion');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-cms [aria-label="Discussion state"] button:first-child')?.click());
+        await vi.waitFor(() => expect(row()?.textContent).toContain('Consider the overall flow.'));
+        expect(host.querySelectorAll('.dce-pin')).toHaveLength(1);
+    });
+
     it.each([true, false])('retrieves resolved discussions and follows the owner restore capability (%s)', async canRestore => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -432,7 +613,8 @@ describe('hosted Design editor mounted observation', () => {
                 operations: [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }], rationale: 'Restore contrast' } },
             docEditProposalDispositionV1: { state: 'open' } };
         let archivedAt: number | null = 20;
-        let failArchived = true;
+        // The quiet read as the list opens, then the one the person asks for.
+        let failArchived = 2;
         let outcome: 'approval' | 'refused' | 'restored' = 'approval';
         const onStatus = vi.fn();
         const readSummary = () => ({
@@ -446,7 +628,7 @@ describe('hosted Design editor mounted observation', () => {
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') {
                 const archived = DiscussionListQueryV1Schema.parse(value).state === 'archived';
-                if (archived && failArchived) { failArchived = false; throw new Error('Resolved comments unavailable.'); }
+                if (archived && failArchived > 0) { failArchived -= 1; throw new Error('Resolved comments unavailable.'); }
                 const row = readSummary();
                 const { messageRef: originalReference, ...activeMessage } = { ...firstMessage, id: 'active-comment', discussionId: 'active-design-thread',
                     content: { ...firstMessage.content, content: { v: 1, parts: [{ t: 'text', text: 'An active decision.' }] } } };
@@ -483,7 +665,9 @@ describe('hosted Design editor mounted observation', () => {
             .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
         expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toEqual([
             ['discussion.list', { state: 'active', anchorCanvasArtifactId: 'work' }, expect.anything()],
+            ['discussion.list', { state: 'archived', anchorCanvasArtifactId: 'work' }, expect.anything()],
         ]);
+        expect(host.querySelector('.dce-cms [role="alert"]')).toBeNull();
         await click('Resolved');
         const states = () => [...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent);
         // More open comments wait and the resolved ones failed to load, so neither names a number.
@@ -804,6 +988,7 @@ describe('hosted Design editor mounted observation', () => {
         await click('Export / Code');
         expect(host.textContent).toContain('--sc-checkout-ink: blue');
         token = 'green';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
         await click('Refresh checkout');
         expect(drawnToken()).toBe('green');
         expect(host.textContent).toContain('--sc-checkout-ink: green');
@@ -815,6 +1000,9 @@ describe('hosted Design editor mounted observation', () => {
 
     it.each(['with a headline', 'without text', 'with three slides after a managed-render refusal'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        // jsdom disables subresource loading here. Chromium QA verifies the real data: stylesheets.
+        const loadedSheets = vi.spyOn(HTMLLinkElement.prototype, 'sheet', 'get').mockReturnValue({} as CSSStyleSheet);
+        onTestFinished(() => loadedSheets.mockRestore());
         const host = document.createElement('div');
         document.body.append(host);
         const lifetime = new AbortController();
@@ -850,8 +1038,17 @@ describe('hosted Design editor mounted observation', () => {
         });
         const { manifest, plugin } = await import('../../../social/src/manifest.js');
         const { default: surface } = await import('../../../social/src/ui/SocialPostsSurface.js');
+        const { socialDraft, socialDrafts } = await import('../../../social/src/drafts.js');
+        const { collection } = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: manifest.id });
+        const account = { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } };
+        const earlierImage = { path: 'earlier.png', altText: 'Earlier draft image' };
+        if (carousel) {
+            await collection.put({ id: 'draft-1', text: 'Before editing', accounts: [account], media: [earlierImage] },
+                { expectedRevision: 'absent' });
+        }
         const social = await createPluginTestkit({ manifest, module: plugin, services: {
             actions: { execute: artifactGet },
+            storage: { account: { collection: () => collection } },
         } as never });
         let composer: PluginUiTestkit | undefined;
         let latestReport: ReturnType<typeof DesignLintResultV1Schema.parse> | undefined;
@@ -898,33 +1095,71 @@ describe('hosted Design editor mounted observation', () => {
             expect(value).toMatchObject({ ...exact, destination: 'artifact' });
             return runDesignRenderAction(id, value, effects);
         });
-        const openSurface = vi.fn(async (_surface: unknown, launchInput: JsonValue) => {
-            composer = await createPluginUiTestkit({
-                identity: { instanceId: 'social-design-journey', mountNonce: 'compose' },
-                authorPlugin: { id: 'happier.social', version: '0.0.0' },
-                surface, launchInput,
-                surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
-                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-                handlers: {
-                    publishCurrentUiContext: ({ enrichment }) => publishContext(enrichment),
-                    executeAction: ({ action, input }) => {
-                        const id = typeof action === 'string' ? action : action.localId;
-                        if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
-                        if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
-                        if (id === 'scheduled-list') return { items: [], nextCursor: null };
-                        // Social saved the post under this id before Design opened.
-                        if (id === SOCIAL_ACTIONS.draftsList) return { items: [{ revision: 1, draft: { id: 'draft-1', text: 'Pricing is live.',
-                            accounts: [{ accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } }] } }] };
-                        if (id === SOCIAL_ACTIONS.draftsSave) return { id: 'draft-1', revision: 2 };
-                        if (id === 'connectedServices.accounts.list') return { accounts: [{
-                            account: { ref: { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } },
-                                displayName: 'Designer', status: 'connected' },
-                        }] };
-                        return null;
-                    },
+        let designLaunch: JsonValue | undefined;
+        const openSocial = (launchInput?: JsonValue) => createPluginUiTestkit({
+            identity: { instanceId: 'social-design-journey', mountNonce: 'compose' },
+            authorPlugin: { id: 'happier.social', version: '0.0.0' },
+            surface, launchInput,
+            surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+            handlers: {
+                publishCurrentUiContext: ({ enrichment }) => publishContext(enrichment),
+                openSurface: ({ view, input }) => {
+                    expect(view).toEqual({ pluginId: 'happier.design', localId: 'design-home' });
+                    designLaunch = input;
                 },
-            });
+                executeAction: ({ action, input }) => {
+                    const id = typeof action === 'string' ? action : action.localId;
+                    if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
+                    if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
+                    if (id === SOCIAL_ACTIONS.scheduledList) return { items: [], nextCursor: null };
+                    if (id === SOCIAL_ACTIONS.draftsList || id === SOCIAL_ACTIONS.draftsSave) {
+                        return social.invokeAction(id, input ?? {}, { surface: 'ui' });
+                    }
+                    if (id === 'action.spec.get') return {};
+                    if (id === 'connectedServices.accounts.list') return { accounts: [{
+                        account: { ref: account, displayName: 'Designer', status: 'connected' },
+                    }] };
+                    return null;
+                },
+            },
         });
+        const openSurface = vi.fn(async (_surface: unknown, launchInput: JsonValue) => {
+            composer = await openSocial(launchInput);
+        });
+        const postText = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Post text"]')!;
+        const enterPostText = (value: string) => act(async () => {
+            const field = postText();
+            expect(field).not.toBeNull();
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const openDraft = async (label: string) => {
+            const draft = await vi.waitFor(async () => {
+                const buttons = await composer!.getAllByRole('button');
+                const match = buttons.find(button => button.name?.startsWith(label));
+                if (!match) throw new Error(`Draft ${label} is not visible`);
+                return match;
+            });
+            await composer!.press(draft);
+        };
+        const imageDescriptions = () => [...document.querySelectorAll<HTMLInputElement>(
+            'input[data-testid^="social.compose.media."][data-testid$=".altText"]',
+        )].map(field => field.value);
+        const reopenDraft = async () => {
+            const text = postText().value;
+            const descriptions = imageDescriptions();
+            await composer!.press(await composer!.getByRole('button', { name: 'Back to posts' }));
+            await vi.waitFor(async () => {
+                const { rows } = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+                const draft = socialDraft.parse(rows[0]?.value);
+                expect(draft.text).toBe(text);
+                expect(draft.media?.map(image => image.altText ?? '')).toEqual(descriptions);
+            });
+            await composer!.dispose();
+            composer = await openSocial();
+            await openDraft(text);
+        };
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
             await act(async () => detach?.());
@@ -934,10 +1169,21 @@ describe('hosted Design editor mounted observation', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
+        if (carousel) {
+            composer = await openSocial();
+            await openDraft('Before editing');
+            await enterPostText('Pricing is live.');
+            await composer.press(await composer.getByRole('button', { name: 'Design visual' }));
+            await vi.waitFor(() => expect(designLaunch).toMatchObject({
+                socialDraft: { draftId: 'draft-1', text: 'Pricing is live.' },
+            }));
+            await composer.dispose();
+            composer = undefined;
+        }
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, sessionId: 'session', serverId: 'home', chrome: 'studio',
             hostApi: { openSurface, openSideChat: async () => {}, publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
-            socialDraft: { text: 'Pricing is live.', draftId: 'draft-1' }, onStatus() {}, presentFailure,
+            socialDraft: readDesignSocialDraft(designLaunch), onStatus() {}, presentFailure,
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
         }); });
         async function click(label: string) {
@@ -1024,21 +1270,35 @@ describe('hosted Design editor mounted observation', () => {
             expect(launch.compose.media.map(image => image.artifactId)).toEqual([
                 'png-pricing-page', 'png-checkout', 'png-welcome',
             ]);
-            for (const [index, alt] of [altText, 'Checkout slide. Pick a plan.', 'Welcome slide. Meet the team.'].entries()) {
-                const field = document.querySelector<HTMLInputElement>(`[data-testid="social.compose.media.${index}.altText"]`);
-                expect(field?.value).toBe(alt);
-            }
+            const descriptions = [earlierImage.altText, altText, 'Checkout slide. Pick a plan.', 'Welcome slide. Meet the team.'];
+            expect(postText().value).toBe('Pricing is live.');
+            expect(imageDescriptions()).toEqual(descriptions);
+            await reopenDraft();
+            expect(postText().value).toBe('Pricing is live.');
+            expect(imageDescriptions()).toEqual(descriptions);
+            const saved = socialDraft.parse((await collection.get('draft-1'))?.value);
+            expect(saved.media?.map(image => image.artifactId)).toEqual([
+                undefined, 'png-pricing-page', 'png-checkout', 'png-welcome',
+            ]);
+            expect(publishBoundary).not.toHaveBeenCalled();
             expect(effects.persist).toHaveBeenCalledTimes(3);
             expect(artifactGet).toHaveBeenCalledTimes(3);
             expect(open).not.toHaveBeenCalled();
             return;
         }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
-            draftId: 'draft-1', text: 'Pricing is live.', media: [expect.objectContaining({
+            draftId: expect.any(String), media: [expect.objectContaining({
                 artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
                 mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}),
             })],
         } }, { signal: lifetime.signal });
+        if (!hasHeadline) {
+            await enterPostText('A post started in Design');
+            await reopenDraft();
+            expect(postText().value).toBe('A post started in Design');
+            expect(imageDescriptions()).toEqual(['']);
+            expect(publishBoundary).not.toHaveBeenCalled();
+        }
         const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]')!;
         const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
         const hint = document.querySelector('[data-testid="social.compose.hint"]')!;
@@ -1097,7 +1357,7 @@ describe('hosted Design editor mounted observation', () => {
         }
     });
 
-    it.each(['agent layer edit', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
+    it.each(['agent layer edit', 'agent layer edit after revision push', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1106,6 +1366,9 @@ describe('hosted Design editor mounted observation', () => {
         const frameId = 'pricing-page';
         const layerId = layerIdByName(work, frameId, 'Start a Team');
         const fixesAlt = flow === 'preflight alt text edit';
+        const pushFirst = flow === 'agent layer edit after revision push';
+        let savedBy: DesignArtifactEditorOpened['savedBy'] = { kind: 'agent', accountId: 'designer' };
+        let receiveRevision: ((revision: { headerVersion: number; bodyVersion: number }) => void) | undefined;
         const imageId = 'export-image';
         if (fixesAlt) {
             work.frames[frameId]!.layerTree.roots.push(imageId);
@@ -1163,9 +1426,13 @@ describe('hosted Design editor mounted observation', () => {
             vi.unstubAllGlobals();
         });
         const mount = () => mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', chrome: 'studio', canEdit: true, hostApi,
+            serverId: 'home', chrome: 'studio', canEdit: true, hostApi, selfAccountId: 'designer',
             opened: { artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted },
-            reopen: async () => ({ artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted }),
+            reopen: async () => ({ artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted, savedBy }),
+            watchRevision: async (_artifactId, listener) => {
+                receiveRevision = listener;
+                return { dispose() { receiveRevision = undefined; } };
+            },
             editorOptions: { initialSelection: { frameId, layerId } }, onStatus() {},
         });
         await act(async () => { detach = mount(); });
@@ -1194,16 +1461,31 @@ describe('hosted Design editor mounted observation', () => {
             await click('Apply alt text');
             expect(persisted.frames[frameId]!.layerTree.nodes[imageId]).toMatchObject({ attributes: { alt: 'Green cover illustration' } });
         } else {
-            const actionInput = { ...command.command.input, operations, mutationId: 'mounted-duplicate' };
+            const withEarlierStep = !combined;
+            if (withEarlierStep) {
+                const earlier = { ...command.command.input, mutationId: 'earlier-layer-edit',
+                    operations: [{ op: 'set_styles', nodeId: layerId, styles: { opacity: '0.5' } }] };
+                const result = await designActions[DESIGN_ACTION_IDS.edit].run(earlier, actionContext);
+                await act(async () => receive?.({ action: DESIGN_ACTION_IDS.edit, input: earlier, result: JSON.parse(JSON.stringify(result)) }));
+            }
+            const beforeDuplicate = persisted.frames[frameId]!.layerTree;
+            const actionInput = { ...command.command.input, expectedRevision: currentRevision,
+                expectedFrameRevision: persisted.frames[frameId]!.frameRevision, operations, mutationId: 'mounted-duplicate' };
             const result = await executeAction(DESIGN_ACTION_IDS.edit, actionInput);
             expect(result).toMatchObject({ designCheck: { action: DESIGN_ACTION_IDS.lint,
                 input: { ref: actionInput.ref, revision: currentRevision, frameId,
                     frameRevision: persisted.frames[frameId]!.frameRevision } } });
             const event = { action: DESIGN_ACTION_IDS.edit, input: actionInput, result: JSON.parse(JSON.stringify(result)) };
+            if (pushFirst) {
+                expect(receiveRevision).toBeDefined();
+                await act(async () => receiveRevision?.(currentRevision));
+                expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
+            }
             await act(async () => {
                 receive?.(event);
                 receive?.(event);
             });
+            if (!pushFirst) await act(async () => receiveRevision?.(currentRevision));
             if (!combined) {
             // The Side Chat's Undo and Redo are this editor's own Action calls, run by the host as the person.
             const offer = () => publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
@@ -1212,18 +1494,36 @@ describe('hosted Design editor mounted observation', () => {
                 state: 'applied', action: DESIGN_ACTION_IDS.edit });
             const runOffer = async () => {
                 const { action, input } = offer();
+                savedBy = { kind: 'person', accountId: 'designer' };
                 const settled = await designActions[DESIGN_ACTION_IDS.edit].run(input, actionContext);
+                if (pushFirst) await act(async () => receiveRevision?.(currentRevision));
                 await act(async () => receive?.({ action, input, result: JSON.parse(JSON.stringify(settled)) }));
+                if (!pushFirst) await act(async () => receiveRevision?.(currentRevision));
             };
             const canvasButton = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
             await runOffer();
-            expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+            expect(persisted.frames[frameId]!.layerTree).toEqual(beforeDuplicate);
             expect(offer()).toMatchObject({ title: '1 layer changed', state: 'undone' });
-            // One history: the canvas now offers Redo for the change the Side Chat reversed.
-            expect([canvasButton('Undo').disabled, canvasButton('Redo').disabled]).toEqual([true, false]);
+            // Replaying the latest step leaves the previous same-frame edit available.
+            expect([canvasButton('Undo').disabled, canvasButton('Redo').disabled]).toEqual([false, false]);
             await runOffer();
             expect(persisted.frames[frameId]!.layerTree).toEqual(edited);
             expect(offer()).toMatchObject({ state: 'applied' });
+            await runOffer();
+            await act(async () => canvasButton('Undo').click());
+            expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+            await act(async () => canvasButton('Redo').click());
+            expect(persisted.frames[frameId]!.layerTree).toEqual(beforeDuplicate);
+            await act(async () => canvasButton('Redo').click());
+            expect(persisted.frames[frameId]!.layerTree).toEqual(edited);
+            // An intervening save still makes the Side Chat's next command stale.
+            const stale = offer();
+            expect(stale).toMatchObject({ state: 'applied' });
+            await designActions[DESIGN_ACTION_IDS.edit].run({ ...stale.input, mutationId: 'newer-edit', operations }, actionContext);
+            const newer = persisted;
+            await expect(designActions[DESIGN_ACTION_IDS.edit].run(stale.input, actionContext)).rejects.toMatchObject({ code: 'version_mismatch' });
+            expect(persisted).toBe(newer);
+            return;
             }
             if (combined) {
                 expect(persisted.themeModes.find(mode => mode.id === 'light')?.tokens['--sc-agent-button-height']).toBe('56px');
@@ -1251,16 +1551,6 @@ describe('hosted Design editor mounted observation', () => {
         expect(persisted.themeModes).toEqual(work.themeModes);
         expect(undo!.disabled).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toHaveLength(2);
-        if (!fixesAlt && !combined) {
-            // The canvas Undo turned the same offer into Redo. A newer edit to the frame makes that call stale, and the
-            // Action refuses it without touching the newer edit.
-            const stale = publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
-            expect(stale).toMatchObject({ state: 'undone' });
-            await designActions[DESIGN_ACTION_IDS.edit].run({ ...stale.input, mutationId: 'newer-edit', operations }, actionContext);
-            const newer = persisted;
-            await expect(designActions[DESIGN_ACTION_IDS.edit].run(stale.input, actionContext)).rejects.toMatchObject({ code: 'version_mismatch' });
-            expect(persisted).toBe(newer);
-        }
         if (combined) {
             await act(async () => { detach?.(); detach = mount(); });
             expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
@@ -1755,7 +2045,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 
-    it('takes an accepted proposal back with Undo', async () => {
+    it('undoes and redoes an accepted proposal on a Work with a newer frame revision', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1763,8 +2053,10 @@ describe('hosted Design editor mounted observation', () => {
         const work = createPricingWork();
         const frame = work.frames['pricing-page']!;
         const nodeId = layerIdByName(work, frame.frameId, 'Start a Team');
-        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        frame.frameRevision = 7;
+        const revision = { headerVersion: 1, bodyVersion: 1 };
         const saved = { headerVersion: 1, bodyVersion: revision.bodyVersion + 1 };
+        let persisted = { work, revision };
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'proposal-thread';
         const messageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'proposal' };
@@ -1785,8 +2077,20 @@ describe('hosted Design editor mounted observation', () => {
             }] };
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [proposal],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
-            if (id === DESIGN_ACTION_IDS.proposalsDecide) return { proposalRef: messageRef,
-                docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'designer', atMs: 1 }, acceptedRevision: saved } };
+            if (id === DESIGN_ACTION_IDS.proposalsDecide) {
+                persisted = { work: accepted.work, revision: saved };
+                return { proposalRef: messageRef,
+                    docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'designer', atMs: 1 }, acceptedRevision: saved } };
+            }
+            if (id === DESIGN_ACTION_IDS.edit) {
+                const input = _input as { expectedFrameRevision: number; expectedRevision: typeof saved; operations: typeof operations };
+                expect(input.expectedFrameRevision).toBe(persisted.work.frames[frame.frameId]!.frameRevision);
+                expect(input.expectedRevision).toEqual(persisted.revision);
+                const revision = { ...persisted.revision, bodyVersion: persisted.revision.bodyVersion + 1 };
+                const edited = editDesignWorkLayers(persisted.work, frame.frameId, input.operations, revision.bodyVersion);
+                persisted = { work: edited.work, revision };
+                return { revision, frameRevision: edited.work.frames[frame.frameId]!.frameRevision, rebased: false, result: { inverse: edited.inverse } };
+            }
             return new Promise(() => {});
         });
         let detach: (() => void) | undefined;
@@ -1794,17 +2098,21 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
             initialProposalRef: messageRef as never,
-            reopen: async () => ({ artifactId: 'work', revision: saved, title: 'Pricing', work: accepted.work }),
+            reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...persisted }),
             onStatus() {},
         }); });
         const button = (name: string) => [...host.querySelectorAll('button')]
             .find(item => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name);
         expect(button('Undo')?.disabled).toBe(true);
         await act(async () => button('Accept')!.click());
+        const layer = () => persisted.work.frames[frame.frameId]!.layerTree.nodes[nodeId];
+        expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
         expect(button('Undo')?.disabled).toBe(false);
         await act(async () => button('Undo')!.click());
-        expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.edit,
-            expect.objectContaining({ frameId: frame.frameId, operations: accepted.inverse }), expect.anything());
+        expect(layer()).toEqual(frame.layerTree.nodes[nodeId]);
+        expect(button('Redo')?.disabled).toBe(false);
+        await act(async () => button('Redo')!.click());
+        expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
     });
 
     it.each(['capability', 'picture', 'owner view'])('shows the signed-in review with the projected %s', async aspect => {
@@ -1892,7 +2200,7 @@ describe('hosted Design editor mounted observation', () => {
             // A photo that can't load leaves the initials, never a broken picture.
             await act(async () => { pin?.querySelector('img')?.dispatchEvent(new Event('error')); });
             expect(pin?.querySelector('img')).toBeNull();
-            expect(pin?.textContent).toBe('DO');
+            expect(pin?.querySelector('span')?.textContent).toBe('DO');
             expect([...host.querySelectorAll('.dce-thread .dce-av img')].map(img => img.getAttribute('src')))
                 .toEqual([ownerAvatar, reviewerAvatar]);
             expect(host.querySelector('.dce-thread')?.textContent).toContain('Former member');
@@ -2025,6 +2333,174 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });
 
+    it.each(['a later read', 'a local toggle', 'a withdrawal before the save answers', 'a withdrawal that answers after the save'] as const)('keeps the reaction from %s when an older read finishes', async newer => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'design-thread';
+        const comment = (seq: number, text: string): DiscussionOpenedMessageV1 => ({
+            id: `comment-${seq}`, seq, discussionId, createdAt: seq, localId: null, authorAccountId: 'reviewer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [],
+            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `comment-${seq}` },
+            content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
+                content: { v: 1, parts: [{ t: 'text', text }] } },
+        });
+        const thumbs = { kind: 'unicode', emoji: '👍' } as const;
+        const peer = { actorId: 'reviewer', equalityToken: 'A'.repeat(43), reaction: thumbs };
+        const mine = { actorId: 'designer', equalityToken: 'B'.repeat(42) + 'A', reaction: thumbs };
+        const celebration = { ...peer, reaction: { kind: 'unicode', emoji: '🎉' } as const };
+        const rows: DiscussionOpenedMessageV1[] = [
+            { ...comment(1, 'Raise contrast here.'), reactions: [] },
+            { ...comment(2, 'And here.'), reactions: [peer] },
+            { ...comment(3, 'Thanks.'), reactions: [] },
+        ];
+        type MutateReaction = NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['mutateDiscussionReaction']>;
+        const overlappingSave = newer.startsWith('a withdrawal');
+        const save = Promise.withResolvers<void>();
+        let holdSave = overlappingSave;
+        const mutateDiscussionReaction = vi.fn<MutateReaction>(async ({ change }) => {
+            const reactions = change.operation === 'add' ? [peer, mine] : [peer];
+            rows[1] = { ...rows[1]!, reactions };
+            if (holdSave) {
+                holdSave = false;
+                await save.promise;
+            }
+            return { ok: true, reactions };
+        });
+        const olderRead = Promise.withResolvers<void>();
+        let holdNextRead = false;
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{
+                firstMessage: rows[0], id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 3, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                latestMessage: { id: 'comment-3', seq: 3, localId: null, authorAccountId: 'reviewer', accountActor: null, producerV1: null, createdAt: 3 },
+            }] };
+            if (id === 'discussion.read') {
+                const { afterSeq = 0, throughSeq = 3 } = value as { afterSeq?: number; throughSeq?: number };
+                const messages = rows.filter(row => row.seq > afterSeq && row.seq <= throughSeq);
+                if (holdNextRead) {
+                    holdNextRead = false;
+                    await olderRead.promise;
+                }
+                return { v: 1, serverId: 'home', discussionId, messages, hasMoreOlder: false, messageSeq: 3, incomplete: false };
+            }
+            throw new Error(id);
+        });
+        let changed!: (sequences: readonly number[]) => void;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', selfAccountId: 'designer',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            expressionHost: { mutateDiscussionReaction },
+            watchDiscussion: async (_id, listener) => { changed = listener; return { dispose() {} }; },
+            onStatus: message => { host.dataset.status = message; },
+        }); });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const peerThumbs = () => host.querySelector<HTMLButtonElement>('[aria-label="Add reaction 👍, 1"]');
+        const bothThumbs = () => host.querySelector<HTMLButtonElement>('[aria-label="Remove reaction 👍, 2"]');
+        expect(peerThumbs(), host.dataset.status).not.toBeNull();
+
+        if (overlappingSave) {
+            await act(async () => peerThumbs()!.click());
+            expect(mutateDiscussionReaction).toHaveBeenCalledOnce();
+            // The same viewer removed their reaction on another device while the first save was held.
+            rows[1] = { ...rows[1]!, reactions: [peer] };
+        }
+        if (newer === 'a later read') rows[1] = { ...rows[1]!, reactions: [peer, mine] };
+        rows[2] = { ...rows[2]!, reactions: [celebration] };
+        holdNextRead = newer !== 'a withdrawal before the save answers';
+        await act(async () => changed([2, 3]));
+        if (newer === 'a later read') {
+            rows[1] = { ...rows[1]!, reactions: [peer] };
+            await act(async () => changed([2]));
+            expect(peerThumbs()).not.toBeNull();
+        } else if (overlappingSave) {
+            await act(async () => save.resolve());
+        } else {
+            await act(async () => peerThumbs()!.click());
+            expect(bothThumbs()).not.toBeNull();
+        }
+
+        await act(async () => olderRead.resolve());
+        expect(host.querySelector('[aria-label="Add reaction 🎉, 1"]')).not.toBeNull();
+        const current = newer === 'a local toggle' ? bothThumbs() : peerThumbs();
+        expect(current).not.toBeNull();
+        await act(async () => current!.click());
+        expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
+            discussionId, messageId: 'comment-2', change: newer === 'a local toggle'
+                ? { operation: 'remove', equalityToken: mine.equalityToken } : { operation: 'add', reaction: thumbs },
+        }, expect.anything());
+    });
+
+    it('removes remotely resolved pins and retains threads that move onto a later page', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const row = (discussionId: string, text: string, archivedAt: number | null, messageSeq = 1) => ({
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
+            capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null, restore: archivedAt !== null,
+                askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: `${discussionId}-1`, seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+            firstMessage: { id: `${discussionId}-1`, seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+                producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` },
+                content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: 'pricing-page',
+                    frameRevision: work.frames['pricing-page']!.frameRevision, nodeId: layerIdByName(work, 'pricing-page', 'Start a Team') },
+                    content: { v: 1, parts: [{ t: 'text', text }] } } },
+        });
+        const first = row('first', 'First comment', null);
+        const newer = row('newer', 'Newer comment', null);
+        const older = row('older', 'Older comment', null);
+        let pages = [[first], [older]];
+        let listChanged!: () => void;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const executeAction = async (id: string, value: JsonValue) => {
+            if (id !== 'discussion.list') throw new Error(id);
+            const { state, cursor } = DiscussionListQueryV1Schema.parse(value);
+            if (state === 'archived') return emptyDiscussions;
+            const page = cursor ? 1 : 0;
+            return { ...emptyDiscussions, discussions: pages[page] ?? [], nextCursor: pages[page + 1] ? 'next' : null };
+        };
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
+            onStatus() {},
+        }); });
+        const pins = () => [...host.querySelectorAll('.dce-pin')].map(pin => pin.getAttribute('aria-label'));
+        expect(pins()).toHaveLength(1);
+        pages = [[newer], [first, older]];
+        await act(async () => listChanged());
+        expect(pins()).toHaveLength(2);
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === 'Load more comments')!.click());
+        expect(pins()).toHaveLength(3);
+        pages = [[newer], [older]];
+        await act(async () => listChanged());
+        expect(pins()).toHaveLength(2);
+        pages = [[]];
+        await act(async () => listChanged());
+        expect(pins()).toHaveLength(0);
+    });
+
     it('shows a reaction that changed on an older comment while its thread was closed', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -2132,19 +2608,35 @@ describe('hosted Design editor mounted observation', () => {
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
         const otherGuest = { ...guest, id: 'c2', guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
-            publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
+            publicReview: { ...guest.content.publicReview, name: 'Another guest' } },
+            reactions: [{ ...guest.reactions[1], reaction: { kind: 'unicode', emoji: '🔥' } }] };
         let comments: unknown[] = [];
         let reviewDiscussionId = initialDiscussionId;
         let listChanged: (() => void) | undefined;
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
-        let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' = 'refused';
+        let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' | 'directed' = 'refused';
+        let sendSticker = false;
         let acknowledgeReply: (() => void) | undefined;
+        const storedReplies = new Map<string, { id: string }>();
         const presentFailure = vi.fn(async () => 'Please try posting again.');
         const openSideChat = vi.fn(async () => { throw refused; });
+        const savedDrafts = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const value = structuredClone(savedDrafts.get(request.key) ?? null);
+            if (request.operation === 'read') return { status: 'ready' as const, value };
+            if (request.operation !== 'update') throw new Error(request.operation);
+            savedDrafts.set(request.key, { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set });
+            return { status: 'ready' as const, value: null };
+        };
         let pushReviewChange: ((messageSeqs?: readonly number[]) => void) | undefined;
         const reviewReads = new Map<number, Promise<unknown>>();
-        const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
+        const heldReaction = Promise.withResolvers<void>();
+        let holdReaction = false;
+        const mutateDiscussionReaction = vi.fn(async () => {
+            if (holdReaction) await heldReaction.promise;
+            return { ok: true as const, reactions: [] };
+        });
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 2 }, { artifactId: 'older-preview', frozenAt: 1 }] };
@@ -2164,15 +2656,17 @@ describe('hosted Design editor mounted observation', () => {
             if (id === 'artifact.public_link.comments.reply') {
                 if (replyOutcome === 'refused') throw refused;
                 if (replyOutcome === 'approval') return { kind: 'approval_request_created', artifactId: 'pending-reply', actionId: id };
-                if (replyOutcome === 'lost') {
-                    comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
-                        content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
-                    throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
-                }
-                await new Promise<void>(resolve => { acknowledgeReply = resolve; });
-                comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
-                    content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
-                return { comment: { id: 'r1' } };
+                if (replyOutcome === 'directed') return { comment: { id: 'directed-reply' } };
+                const { comment } = input as { comment: { localId: string; replyTo: string; content: { v: JsonValue } } };
+                const stored = storedReplies.get(comment.localId);
+                if (stored) return { comment: stored };
+                if (replyOutcome === 'posted') await new Promise<void>(resolve => { acknowledgeReply = resolve; });
+                const row = { id: `r${storedReplies.size + 1}`, replyTo: comment.replyTo, createdAt: 3 + storedReplies.size,
+                    hidden: false, author: 'owner', content: comment.content.v };
+                storedReplies.set(comment.localId, row);
+                comments = [...comments, row];
+                if (replyOutcome === 'lost') throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
+                return { comment: row };
             }
             if (id === 'artifact.public_link.comments.set_hidden') {
                 comments = comments.map(comment => ({ ...(comment as object), hidden: (input as { hidden: boolean }).hidden }));
@@ -2190,11 +2684,12 @@ describe('hosted Design editor mounted observation', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
-        await act(async () => { detach = mountDesignEditor({
+        const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
-            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction, openExpressionPicker: async () => sticker },
-            presentFailure, hostApi: { openSideChat, publishCurrentUiContext() {} },
+            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction,
+                openExpressionPicker: async () => sendSticker ? { kind: 'compose', delivery: 'send', choice: sticker } : sticker },
+            presentFailure, hostApi: { openSideChat, deviceState, publishCurrentUiContext() {} },
             watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
             watchDiscussion: async (discussionId, listener) => {
                 expect(discussionId).toBe('review');
@@ -2204,6 +2699,7 @@ describe('hosted Design editor mounted observation', () => {
             },
             onStatus: message => { host.dataset.status = message; },
         }); });
+        await mount();
         // Mounting reads only the Work's Discussions; the link review is read when the person opens Comments.
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
         await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
@@ -2262,6 +2758,23 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin).toBeDefined();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
+        await chooseAudience(host, 'agent');
+        const agentDraft = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(agentDraft, 'Ask the agent about the budget.');
+            agentDraft.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        await act(async () => pin!.click());
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!.value).toBe('Ask the agent about the budget.');
+        expect(host.querySelector('.dce-thread [aria-label="Send"]')?.getAttribute('title')).toBe('Send');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        const agentDraftKey = [...savedDrafts.entries()].find(([, draft]) =>
+            (draft as { text?: string })?.text === 'Ask the agent about the budget.')![0];
+        savedDrafts.set(agentDraftKey, { text: 'An older reply for Jules.', expressions: [] });
+        await act(async () => pin!.click());
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!.value).toBe('An older reply for Jules.');
+        expect(host.querySelector('.dce-thread [aria-label="Send"]')?.getAttribute('title')).toBe('Post comment');
         await chooseAudience(host, 'comment');
         const firstComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
@@ -2287,23 +2800,58 @@ describe('hosted Design editor mounted observation', () => {
         expect(guestRoster?.textContent).not.toContain('Another guest');
         expect([...guestRoster!.querySelectorAll('.dce-av')].map(face => face.textContent)).toContain('JR');
         await act(async () => addLinkReaction.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        holdReaction = true;
         await act(async () => removeGuestCommentReaction?.click());
         expect(mutateDiscussionReaction).toHaveBeenCalledWith({ discussionId: 'review', messageId: 'c1', change: {
             operation: 'remove', equalityToken: 'B'.repeat(42) + 'A',
         } }, expect.anything());
-        expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+        // The owner reacted again on another device before the removal receipt arrived.
+        reviewReads.set(1, Promise.resolve([guest]));
+        await act(async () => pushReviewChange?.([1]));
+        holdReaction = false;
+        await act(async () => heldReaction.resolve());
+        expect(host.querySelector('.dce-thread [aria-label="Remove reaction 👍, 2"]')).not.toBeNull();
+        reviewReads.clear();
         await act(async () => pushReviewChange?.([1]));
         expect(executeAction).toHaveBeenLastCalledWith('artifact.public_link.comments.list', {
             artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1,
         }, expect.anything());
         expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+
+        const openPin = async (name: string) => {
+            const button = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+                .find(candidate => candidate.getAttribute('aria-label')?.includes(name));
+            expect(button).toBeDefined();
+            await act(async () => button!.click());
+        };
+        const siblingReaction = () => host.querySelector('.dce-thread [aria-label="Remove reaction 🔥, 1"]');
+        await openPin('Another guest');
+        expect(siblingReaction()).not.toBeNull();
+        await openPin('Jules Roche');
+
+        const secondRead = Promise.withResolvers<unknown[]>();
+        const unavailable = new PluginError({ code: 'network_error', message: 'Could not load the other comment.' });
+        reviewReads.set(1, Promise.resolve([{ ...guest, reactions: [] }]));
+        reviewReads.set(2, secondRead.promise);
+        await act(async () => pushReviewChange?.([1, 2]));
+        await act(async () => secondRead.reject(unavailable));
+        expect(presentFailure).toHaveBeenLastCalledWith(unavailable, lifetime.signal);
+        expect(host.dataset.status).toBe('Please try posting again.');
+        expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).toBeNull();
+        await openPin('Another guest');
+        expect(siblingReaction()).not.toBeNull();
+
+        reviewReads.set(2, Promise.resolve([{ ...otherGuest, reactions: [] }]));
+        await act(async () => pushReviewChange?.([2]));
+        expect(siblingReaction()).toBeNull();
+        reviewReads.clear();
+        await openPin('Jules Roche');
         await chooseAudience(host, 'comment');
         const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
-        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
         const assertDraft = () => {
             expect(composer.value).toBe('Adding a toggle.');
             expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
@@ -2321,7 +2869,8 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         await chooseAudience(host, 'comment');
         assertDraft();
-        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
+        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'seed',
+            record: expect.objectContaining({ kind: 'happier.design/design-work' }), seed: expect.objectContaining({
             prompt: 'Adding a toggle.', currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
                 untrustedLinkReview: expect.objectContaining({ artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1' }),
             }) }),
@@ -2331,36 +2880,66 @@ describe('hosted Design editor mounted observation', () => {
         replyOutcome = 'lost';
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         assertDraft();
-        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1]).toEqual(firstReply);
-        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
-        assertDraft();
-        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(firstReply);
+        const lostReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1];
+        expect(storedReplies.size).toBe(1);
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        expect(host.querySelector('.dce-thread')).toBeNull();
+        const otherThreadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes('Another guest'))!;
+        await act(async () => otherThreadRow.click());
+        await chooseAudience(host, 'comment');
+        const otherComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle. ');
-            composer.dispatchEvent(new Event('input', { bubbles: true }));
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(otherComposer, 'A separate reply.');
+            otherComposer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(otherComposer.value).toBe('A separate reply.');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        await act(async () => detach?.());
+        await mount();
+        await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        const threadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes('Jules Roche'));
+        expect(threadRow).toBeDefined();
+        await act(async () => threadRow!.click());
+        expect(host.querySelector('.dce-thread [aria-label="Send"]')?.getAttribute('title')).toBe('Post comment');
+        const reopened = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        expect(reopened).not.toBe(composer);
+        expect(reopened.value).toBe('Adding a toggle.');
+        expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(storedReplies.size).toBe(1);
+        expect(reopened.value).toBe('');
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(lostReply);
+        expect(openSideChat).toHaveBeenCalledTimes(1);
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reopened, 'Adding a toggle.');
+            reopened.dispatchEvent(new Event('input', { bubbles: true }));
         });
         replyOutcome = 'posted';
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         const changedReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[4]![1];
         // Hosted Action operands are unknown at this transport boundary.
-        const originalReply = firstReply as { comment: { localId: string } };
+        const originalReply = lostReply as { comment: { localId: string } };
         expect(changedReply).not.toMatchObject({ comment: { localId: originalReply.comment.localId } });
-        expect(composer.value).toBe('Adding a toggle. ');
+        expect(reopened.value).toBe('Adding a toggle.');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
-        expect(composer.readOnly).toBe(true);
+        expect(reopened.readOnly).toBe(true);
         const callsBeforeReplySettled = executeAction.mock.calls.length;
         await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
             artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle. ' }, expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })], publicReview: { name: 'Mika Tanaka' } } } },
         }, expect.anything());
-        expect(composer.value).toBe('');
+        expect(reopened.value).toBe('');
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.commentsReply)).toBe(false);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Adding a toggle.');
         expect(executeAction.mock.calls.slice(callsBeforeReplySettled).map(([id]) => id)).toEqual([
             'artifact.public_link.comments.list',
         ]);
+        expect(storedReplies.size).toBe(2);
         const callsBeforeModeration = executeAction.mock.calls.length;
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.set_hidden',
@@ -2389,6 +2968,154 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => listChanged?.());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Another guest');
         expect(pushReviewChange).not.toBe(previousWatch);
+
+        comments = [guest, { ...otherGuest, replyTo: guest.id }];
+        await act(async () => pushReviewChange?.());
+        const sharedPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+            .find(button => button.getAttribute('aria-label')?.includes('Jules Roche'))!;
+        await act(async () => sharedPin.click());
+        await chooseAudience(host, 'comment');
+        const recipient = host.querySelector<HTMLButtonElement>('.dce-thread button[aria-haspopup="menu"]');
+        expect(recipient?.textContent ?? '').toContain('Jules Roche');
+        await act(async () => recipient!.click());
+        const secondGuest = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+            .find(option => option.textContent?.includes('Another guest'));
+        expect(secondGuest).toBeDefined();
+        await act(async () => secondGuest!.click());
+        expect(recipient?.textContent).toContain('Another guest');
+        const directedComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(directedComposer, 'For the second reviewer.');
+            directedComposer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        replyOutcome = 'directed';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply',
+            { artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: otherGuest.id,
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'For the second reviewer.' }], publicReview: { name: 'Mika Tanaka' } } } } },
+            expect.anything());
+
+        // The Home can finish the standalone reply after its editor has closed.
+        sendSticker = true;
+        replyOutcome = 'posted';
+        acknowledgeReply = undefined;
+        const keepForLater = 'Keep this review note for later.';
+        const note = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, keepForLater);
+            note.dispatchEvent(new Event('input', { bubbles: true }));
+            host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click();
+        });
+        const stickerReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply').at(-1)?.[1];
+        expect(stickerReply).toMatchObject({ comment: { content: { v: {
+            parts: [expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })],
+        } } } });
+        expect(acknowledgeReply).toBeDefined();
+        await act(async () => detach?.());
+        await act(async () => acknowledgeReply!());
+        expect(storedReplies.size).toBe(3);
+        await mount();
+        await act(async () => [...host.querySelectorAll('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        const reviewThread = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes('Jules Roche'))!;
+        await act(async () => reviewThread.click());
+        await chooseAudience(host, 'comment');
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe(keepForLater);
+        expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
+    });
+
+    it.each(['addition', 'withdrawal', 'withdrawal beside a failed read'] as const)('refreshes older reactions on an open thread: %s', async change => {
+        const removing = change !== 'addition';
+        const partial = change === 'withdrawal beside a failed read';
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'design-thread';
+        const comment = (seq: number, text: string) => ({
+            id: `comment-${seq}`, seq, discussionId, createdAt: seq, localId: null, authorAccountId: 'reviewer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `comment-${seq}` },
+            content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
+                content: { v: 1, parts: [{ t: 'text', text }] } },
+        });
+        const equalityToken = 'A'.repeat(43);
+        const own = [{ actorId: 'designer', equalityToken, reaction: { kind: 'unicode', emoji: '👍' } }];
+        const fire = [{ actorId: 'designer', equalityToken, reaction: { kind: 'unicode', emoji: '🔥' } }];
+        let rows = [comment(1, 'Raise contrast here.'), { ...comment(2, 'And here.'), reactions: removing ? own : [] },
+            { ...comment(3, 'Thanks.'), reactions: partial ? fire : [] }];
+        const refusal = new PluginError({ code: 'network_error', message: 'Could not load the other reply.' });
+        let failThird = false;
+        const secondRead = Promise.withResolvers<void>();
+        const onStatus = vi.fn();
+        const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
+        const executeAction = vi.fn(async (id: string, input: unknown) => {
+            if (id === 'discussion.list' || id === 'discussion.get') {
+                const summary = {
+                firstMessage: rows[0], id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 3, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                latestMessage: { id: 'comment-3', seq: 3, localId: null, authorAccountId: 'reviewer', accountActor: null, producerV1: null, createdAt: 3 },
+                };
+                return id === 'discussion.get' ? { v: 1, serverId: 'home', discussion: summary }
+                    : { ...emptyDiscussions, discussions: [summary] };
+            }
+            if (id === 'discussion.read') {
+                const { afterSeq = 0, throughSeq } = input as { afterSeq?: number; throughSeq?: number };
+                if (partial && throughSeq === 2) await secondRead.promise;
+                if (failThird && throughSeq === 3) throw refusal;
+                return { v: 1, serverId: 'home', discussionId,
+                    messages: rows.filter(row => row.seq > afterSeq && (throughSeq === undefined || row.seq <= throughSeq)),
+                    hasMoreOlder: false, messageSeq: 3, incomplete: false };
+            }
+            throw new Error(id);
+        });
+        let threadChanged!: (sequences?: readonly number[]) => void;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', selfAccountId: 'designer',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            expressionHost: { mutateDiscussionReaction },
+            watchDiscussion: async (_id, listener) => { threadChanged = listener; return { dispose() {} }; },
+            onStatus,
+        }); });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const mine = () => host.querySelector('[aria-label="Remove reaction 👍, 1"]');
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('And here.');
+        expect(Boolean(mine())).toBe(removing);
+
+        rows = rows.map(row => row.seq === 2 ? { ...row, reactions: removing ? [] : own } : row);
+        if (partial) {
+            rows = rows.map(row => row.seq === 3 ? { ...row, reactions: [] } : row);
+            failThird = true;
+            const sibling = () => host.querySelector('[aria-label="Remove reaction 🔥, 1"]');
+            expect(sibling()).not.toBeNull();
+            await act(async () => threadChanged([2, 3]));
+            await act(async () => secondRead.resolve());
+            expect(onStatus).toHaveBeenLastCalledWith(refusal.message);
+            expect(mine()).toBeNull();
+            expect(sibling()).not.toBeNull();
+
+            failThird = false;
+            await act(async () => threadChanged([3]));
+            expect(sibling()).toBeNull();
+        } else {
+            await act(async () => threadChanged());
+            expect(Boolean(mine())).toBe(!removing);
+        }
     });
 
     it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {
@@ -3010,6 +3737,7 @@ describe('hosted Studio parity', () => {
         let refuseRestore = chrome === 'studio';
         const executeAction = vi.fn(async (id: string) => {
             if (id === 'artifact.revisions.list') return { artifactId: 'work', retentionCount: 10,
+                historyWriters: [{ bodyVersion: 1, displayName: 'Bob' }],
                 revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
             if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
             if (id === DESIGN_ACTION_IDS.restore) {
@@ -3046,35 +3774,37 @@ describe('hosted Studio parity', () => {
             await act(async () => button('Export / Code', menu()).click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
             await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
-            await act(async () => more().click());
-            await act(async () => button('History', menu()).click());
-        } else {
-            await act(async () => button('More', host.querySelector('.dce-band')!).click());
-            await act(async () => button('History', host.querySelector('[role=menu][aria-label=More]')!).click());
         }
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => button('Version history').click());
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
         const history = host.querySelector('[role=dialog][aria-label=History]')!;
-        const version1 = () => [...history.querySelectorAll('button')].find(item => item.textContent?.startsWith('Version 1'))!;
+        // On a desk the versions stand in the Inspector's rail and the open one is handled over the canvas.
+        if (chrome === 'studio') expect(history.closest('.dce-rail.r')).not.toBeNull();
+        const version1 = () => history.querySelector<HTMLButtonElement>('button[data-version="1"]')!;
         expect(version1().querySelector('time')?.dateTime).toBe('2026-12-24T12:05:00.000Z');
-        expect(version1().querySelector('time')?.textContent).toContain('Dec 24, 2026');
+        // The list knows whose Account saved it; only opening it says whether an Agent did.
+        expect(version1().textContent).toContain('Bob');
+        expect(version1().textContent).not.toContain('Saved by');
         await act(async () => version1().click());
-        expect(history.textContent).toContain('Original pricing');
+        expect(version1().textContent).toContain('Saved by Bob');
+        expect(version1().getAttribute('aria-checked')).toBe('true');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
         const canvas = host.querySelector('[aria-label="Design canvas"]')!;
         const retainedCanvas = () => canvas.querySelector('[aria-label="Historical version 1"]');
         expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
         expect(history.querySelector('.dpc-preview')).toBeNull();
-        await act(async () => button('Back to current', history).click());
+        await act(async () => (chrome === 'studio' ? button('Back to current', retainedCanvas()!) : button('Current', history)).click());
         expect(retainedCanvas()).toBeNull();
         expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');
         await act(async () => version1().click());
-        await act(async () => button('Restore version 1', history).click());
+        await act(async () => button('Restore this version', chrome === 'studio' ? retainedCanvas()! : history).click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
             { ref, expectedRevision: revision, bodyVersion: 1 }, expect.anything());
         if (refuseRestore) {
             expect(host.querySelector('[role=dialog][aria-label=History]')).toBe(history);
-            expect(history.querySelector('[role=alert]')?.textContent).toBe('The Work has changed.');
-            expect(history.textContent).toContain('Original pricing');
+            expect(history.querySelector('[role=alert]')?.textContent).toContain('Nothing was overwritten.');
+            expect(retainedCanvas()).not.toBeNull();
             expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.restore)).toHaveLength(1);
             refuseRestore = false;
             await act(async () => button('Retry restore', history).click());
@@ -3083,6 +3813,32 @@ describe('hosted Studio parity', () => {
         }
         expect(reopen).toHaveBeenCalledTimes(chrome === 'studio' ? 2 : 1);
         expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
+    });
+
+    it.each([['Bob', 'Saved by agent session for Bob'], [null, 'Saved by agent session']])(
+        'says an opened version was saved by an Agent, and for whom (%s)', async (displayName, label) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const opened = { artifactId: 'work', revision: { headerVersion: 2, bodyVersion: 3 }, title: 'Pricing', work, canEdit: true };
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', opened, onStatus() {},
+            executeAction: async id => id === 'artifact.revisions.list' ? { artifactId: 'work', retentionCount: 10,
+                historyWriters: [{ bodyVersion: 1, displayName }],
+                revisions: [{ bodyVersion: 1, createdAt: 1, sizeBytes: 100 }] } : emptyDiscussions,
+            reopen: async () => opened,
+            readHistoricalWork: async revision => ({ ...opened, revision, savedBy: { kind: 'agent', accountId: 'writer' } }),
+        }); });
+        const press = (name: string, scope: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>(`${scope} button`)]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)!.click());
+        await press('Pricing: rename or link to a Project', '.dce-band');
+        await press('Version history', '.dce-workmenu');
+        const version = () => host.querySelector<HTMLButtonElement>('[aria-label=History] button[data-version="1"]')!;
+        await act(async () => version().click());
+        expect(version().querySelector('.x > span')?.textContent).toBe(label);
     });
 
     it('opens a private Session draft for anchored feedback outside a Session', async () => {
@@ -3141,8 +3897,12 @@ describe('hosted Studio parity', () => {
         expect(acknowledgement?.className).toBe('tell done');
     });
 
-    it.each(['shared', 'private-plain', 'private-e2ee'] as const)('handles mounted phone feedback (%s)', async flow => {
-        const hasThread = flow === 'shared';
+    it.each(['shared', 'shared-blocked', 'shared-saving', 'shared-deleted', 'private-plain', 'private-e2ee'] as const)('handles mounted phone feedback (%s)', async flow => {
+        const saveBlocked = flow === 'shared-blocked';
+        const layerDeleted = flow === 'shared-deleted';
+        const savePending = flow === 'shared-saving' || layerDeleted;
+        const pending = Promise.withResolvers<void>();
+        const hasThread = flow === 'shared' || saveBlocked || savePending;
         const storageMode = flow === 'private-plain' ? 'plain' : 'e2ee';
         const onStatus = vi.fn();
         const modeMismatch = (phase: 'discussion.create' | 'discussion.reply') => new PluginError({
@@ -3151,6 +3911,8 @@ describe('hosted Studio parity', () => {
             },
         });
         let createAttempt = 0;
+        let delayedStickerReceipt: Promise<void> | undefined;
+        const postedComments = new Map<string, { id: string; input: unknown }>();
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3161,12 +3923,22 @@ describe('hosted Studio parity', () => {
         const frameId = 'pricing-page';
         const nodeId = layerIdByName(work, frameId, 'Start a Team');
         const revision = { headerVersion: 1, bodyVersion: 2 };
+        const nextRevision = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+        let openedRevision = revision;
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'thread';
         const publishCurrentUiContext = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['publishCurrentUiContext']>>();
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         let replyAttempt = 0;
-        const sideChatFailure = new PluginError({ code: 'plugin_operation_aborted', message: 'Side Chat was canceled.' });
+        const replyRefusal = new PluginError({ code: 'forbidden', message: 'You cannot reply to this discussion.' });
+        const deviceDrafts = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const current = deviceDrafts.get(request.key) ?? null;
+            if (request.operation === 'read') return { status: 'ready' as const, value: current };
+            if (request.operation === 'update') deviceDrafts.set(request.key, { ...(current ?? request.initial) as Record<string, JsonValue>, ...request.set });
+            if (request.operation === 'remove') deviceDrafts.delete(request.key);
+            return { status: 'ready' as const, value: null };
+        };
         let handoffAttempts = 0;
         const receivingSession = { serverId: 'home', sessionId: 'design-session' };
         const privateNotes: string[] = [];
@@ -3187,6 +3959,8 @@ describe('hosted Studio parity', () => {
                 restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
             latestMessage: { id: 'root', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
         };
+        const storedReplies = new Map<string, { firstMessage: typeof firstMessage; messageSeq: number; input: unknown }>();
+        let storeReply = false;
         const secondDiscussionId = 'another-design-thread';
         const secondTarget = { ...target, nodeId: layerIdByName(work, frameId, 'Hero') };
         const secondMessage = { ...firstMessage, id: 'another-root', discussionId: secondDiscussionId,
@@ -3201,14 +3975,32 @@ describe('hosted Studio parity', () => {
                     return { ok: true, result: { status: 'accepted', localId: 'feedback-local' } };
                 } }, { resolvedSession: receivingSession });
             }
+            if (id === DESIGN_ACTION_IDS.edit && savePending) {
+                await pending.promise;
+                const edit = DesignLayerEditBatchV1Schema.parse((_input as { operations: unknown }).operations);
+                const applied = editDesignWorkLayers(work, frameId, edit, nextRevision.bodyVersion);
+                return { revision: nextRevision, frameRevision: applied.work.frames[frameId]!.frameRevision,
+                    rebased: false, result: { inverse: applied.inverse } };
+            }
+            if (id === DESIGN_ACTION_IDS.edit && saveBlocked) throw new PluginError({ code: 'network_error', message: 'Home unavailable.' });
             if (id === 'discussion.create') {
-                const { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/discussions/actions');
-                const written = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(_input);
-                expect(written.expectedItemEncryptionMode).toBe(storageMode);
-                if (createAttempt++ === 0) throw modeMismatch(id);
-                sharedComments.push(written.firstMessage.content);
-                return { v: 1, serverId: 'home', discussion: { ...discussion, anchor: written.anchor },
-                    firstMessage: { ...firstMessage, content: written.firstMessage.content } };
+                const attempt = createAttempt++;
+                if (attempt === 0) throw modeMismatch(id);
+                const written = DiscussionCreateInputV1Schema.parse(_input);
+                const localId = written.creationLocalId;
+                if (!localId) throw new Error('Expected the mounted composer to send a retry ID.');
+                const stored = postedComments.get(localId);
+                if (stored) expect(written).toEqual(stored.input);
+                const postedId = stored?.id ?? `posted-${postedComments.size + 1}`;
+                if (!stored) {
+                    postedComments.set(localId, { id: postedId, input: written });
+                    sharedComments.push(written.firstMessage.content);
+                }
+                if (attempt === 1) throw new PluginError({ code: 'action_outcome_unknown', message: 'The stored comment response was lost.' });
+                if (delayedStickerReceipt) await delayedStickerReceipt;
+                return { v: 1, serverId: 'home', discussion: { ...discussion, id: postedId, anchor: written.anchor },
+                    firstMessage: { ...firstMessage, discussionId: postedId, messageRef: { ...parentMessageRef,
+                        discussion: { serverId: 'home', discussionId: postedId } }, content: written.firstMessage.content } };
             }
             if (id === 'discussion.list') return hasThread
                 ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }, { ...discussion, id: secondDiscussionId,
@@ -3218,22 +4010,36 @@ describe('hosted Studio parity', () => {
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
             if (id === 'discussion.reply') {
+                if (storeReply) {
+                    const written = DiscussionReplyInputV1Schema.parse(_input);
+                    if (!written.localId) throw new Error('Expected the mounted composer to send a retry ID.');
+                    const stored = storedReplies.get(written.localId);
+                    if (stored) {
+                        expect(written).toEqual(stored.input);
+                        return { v: 1, serverId: 'home', message: stored.firstMessage, messageSeq: stored.messageSeq };
+                    }
+                    const id = `reply-${storedReplies.size + 1}`;
+                    storedReplies.set(written.localId, { firstMessage: { ...firstMessage, id,
+                        localId: written.localId, seq: 2, messageRef: { ...parentMessageRef, messageId: id } }, messageSeq: 2, input: written });
+                    throw new PluginError({ code: 'action_outcome_unknown', message: 'The stored reply response was lost.' });
+                }
                 replyAttempt++;
                 if (replyAttempt === 1) throw modeMismatch(id);
                 if (replyAttempt === 2) return { kind: 'approval_request_created', artifactId: 'pending-native-reply', actionId: id };
                 if (replyAttempt === 3) throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
-                throw sideChatFailure;
+                throw replyRefusal;
             }
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
-        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey, storageMode },
-            hostApi: { openSideChat, publishCurrentUiContext },
-            expressionHost: { openExpressionPicker: async () => sticker },
+        const mount = () => act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+            serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked || savePending ? { canEdit: true } : {}), opened: { artifactId: 'work', revision: openedRevision, title: 'Pricing', work, projectKey, storageMode },
+            hostApi: { openSideChat, publishCurrentUiContext, deviceState },
+            expressionHost: { openExpressionPicker: async () => delayedStickerReceipt ? { kind: 'compose', delivery: 'send', choice: sticker } : sticker },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus,
         }); });
+        await mount();
         expect(publishCurrentUiContext.mock.lastCall?.[0]?.detail?.projectKey).toBe(projectKey);
         const ask = (parent: Element) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Ask agent')!;
         await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
@@ -3260,6 +4066,7 @@ describe('hosted Studio parity', () => {
             await postComment(thread);
             await postComment(thread);
             await postComment(thread);
+            expect(onStatus).toHaveBeenLastCalledWith('You cannot reply to this discussion.');
             const retries = executeAction.mock.calls.filter(([id]) => id === 'discussion.reply');
             expect(retries).toHaveLength(4);
             const firstPrepared = DiscussionReplyInputV1Schema.parse(retries[0]![1]);
@@ -3287,14 +4094,38 @@ describe('hosted Studio parity', () => {
         };
         const attempts = (id: string) => executeAction.mock.calls.filter(([actionId]) => actionId === id);
         if (hasThread) {
+            if (saveBlocked || savePending) {
+                await act(async () => host.querySelector('.dce')!.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: layerDeleted ? 'Delete' : 'd', ctrlKey: !layerDeleted, bubbles: true, cancelable: true,
+                })));
+                expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.anything(), expect.anything());
+            }
             await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
             expect(field.value).toBe('Raise contrast.');
+            if (savePending) {
+                expect(openSideChat).not.toHaveBeenCalled();
+                await act(async () => pending.resolve());
+            }
+            if (saveBlocked) {
+                expect(openSideChat).not.toHaveBeenCalled();
+                expect(thread.querySelector('.tell[role=alert]')?.textContent).toContain('Your note is kept.');
+                expect(thread.querySelector('.tell[role=status]')).toBeNull();
+                return;
+            }
             expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 kind: 'seed', seed: expect.objectContaining({ prompt: 'Raise contrast.', currentUiContext: expect.objectContaining({
                     entity: expect.objectContaining({ reference: ref }),
-                    detail: expect.objectContaining({ parentMessageRef, projectKey }),
+                    detail: expect.objectContaining({ parentMessageRef, projectKey, ...(savePending ? {
+                        expectedRevision: nextRevision,
+                        ...(!layerDeleted ? { target: expect.objectContaining({ baseRevision: nextRevision, frameId, nodeId }) } : {}),
+                    } : {}) }),
                 }) }),
             }));
+            if (layerDeleted) {
+                expect(openSideChat.mock.calls[0]?.[0]).not.toHaveProperty('seed.currentUiContext.detail.target');
+                expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(0);
+                return;
+            }
             expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(0);
             expect(attempts('discussion.create')).toHaveLength(0);
             expect(attempts('discussion.reply')).toHaveLength(5);
@@ -3319,14 +4150,53 @@ describe('hosted Studio parity', () => {
             await typeFeedback('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(1);
+            expect(DiscussionCreateInputV1Schema.parse(attempts('discussion.create')[0]![1]).expectedItemEncryptionMode).toBe(storageMode);
             expect(onStatus).toHaveBeenLastCalledWith('This item’s encryption changed. Reopen it and start a new comment; your text is kept.');
             expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(2);
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+            await act(async () => detach?.());
+            openedRevision = nextRevision;
+            await mount();
+            await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
+            const reopened = host.querySelector('[aria-label="Comment thread"]')!;
+            expect(reopened.querySelector('textarea')?.value).toBe('This can be shared.');
+            await postComment(reopened);
+            expect(postedComments.size).toBe(1);
+            expect(attempts('discussion.create')).toHaveLength(3);
+            expect(host.querySelector<HTMLTextAreaElement>('[aria-label="Comment thread"] textarea')?.value ?? '').toBe('');
             expect(sharedComments).toEqual([expect.objectContaining({ kind: 'canvas_node_comment', node: expect.objectContaining(target),
                 content: { v: 1, parts: [{ t: 'text', text: 'This can be shared.' }] } })]);
             expect(privateNotes).toEqual([expect.stringContaining('Raise contrast.')]);
             expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(2);
+
+            const openComposer = () => act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
+            await act(async () => detach?.());
+            await mount();
+            await openComposer();
+            const pending = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(pending, 'comment');
+            const pendingNote = pending.querySelector('textarea')!;
+            const noteForLater = 'Keep this layer note for later.';
+            const receipt = Promise.withResolvers<void>();
+            delayedStickerReceipt = receipt.promise;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(pendingNote, noteForLater);
+                pendingNote.dispatchEvent(new Event('input', { bubbles: true }));
+                pending.querySelector<HTMLButtonElement>('[aria-label="Add expression"]')!.click();
+            });
+            expect(sharedComments.at(-1)).toMatchObject({
+                kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'expression', attachment: { value: sticker } }] },
+            });
+            await act(async () => detach?.());
+            await act(async () => receipt.resolve());
+            await mount();
+            await openComposer();
+            const restored = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(restored, 'comment');
+            expect(restored.querySelector('textarea')?.value).toBe(noteForLater);
+            expect(restored.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         }
         if (hasThread) {
             // Retry next on another real layer/thread, so a stale target or parent cannot pass.
@@ -3340,7 +4210,10 @@ describe('hosted Studio parity', () => {
             const current = host.querySelector('[aria-label="Comment thread"]')!;
             await chooseAudience(current, 'comment');
             await typeDraft(current);
+            storeReply = true;
             await postComment(current);
+            storeReply = false;
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
             const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
             const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
@@ -3356,6 +4229,22 @@ describe('hosted Studio parity', () => {
             expect(changed).toMatchObject({ discussionId: secondDiscussionId, replyTarget: { kind: 'message', messageId: secondMessage.id },
                 content: { kind: 'canvas_node_comment', node: { nodeId: secondTarget.nodeId } } });
             expect(changed.localId).not.toBe(previous.localId);
+            await act(async () => next.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+            await act(async () => detach?.());
+            openedRevision = nextRevision;
+            await mount();
+            const firstPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+                .find(button => button.getAttribute('aria-label')?.endsWith(' › Start a Team'))!;
+            await act(async () => firstPin.click());
+            const returned = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(returned, 'comment');
+            expect(returned.querySelector('textarea')?.value).toBe('Raise contrast.');
+            storeReply = true;
+            await postComment(returned);
+            const retried = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
+            expect(retried).toEqual(previous);
+            expect(storedReplies.size).toBe(1);
+            expect(returned.querySelector('textarea')?.value ?? '').toBe('');
         }
 
     });
@@ -3471,7 +4360,9 @@ describe('Studio tools on a brand-new Work', () => {
             const seed = opened.seed;
             const expectedBasis = kind === 'repo' ? { ref, repoSaveBasis }
                 : { ref: { serverId: 'home', artifactId: 'selected-work' }, expectedRevision: revision };
-            expect(seed.currentUiContext?.detail).toMatchObject(expectedBasis);
+            expect(seed.currentUiContext?.detail).toMatchObject({
+                ...expectedBasis, frameId, expectedFrameRevision: work.frames[frameId]!.frameRevision, nodeIds: [selected],
+            });
             expect(seed.currentUiContext?.navigation.title).toContain(kind === 'repo' ? repoSaveBasis.manifestHash : 'version 7');
             expect(seed.currentUiContext?.detail).not.toHaveProperty('selection');
             const attachment = seed.attachments?.[0];
@@ -3559,7 +4450,8 @@ describe('Studio tools on a brand-new Work', () => {
         if (outcome !== 'saved') {
             expect(openSideChat).not.toHaveBeenCalled();
             if (outcome === 'refused') {
-                expect(onStatus).toHaveBeenCalledWith(refusal.message);
+                // The refusal stays on screen with Retry beside it; the handoff doesn't replace it.
+                expect(onStatus).toHaveBeenLastCalledWith(refusal.message, ...(kind === 'artifact' ? [{ label: 'Retry', run: expect.any(Function) }] : []));
                 if (kind === 'repo') expect(presentFailure).toHaveBeenCalledWith(refusal, lifetime.signal);
             }
             return;
@@ -3577,6 +4469,58 @@ describe('Studio tools on a brand-new Work', () => {
         expect(DESIGN_MIX_ATTACHMENT.value.parse(request.seed.attachments![0]!.value.value)).toMatchObject(basis);
     }
 
+    it('reopens the refused checkout reply for the same guest and checkout', async () => {
+        const work = createPricingWork();
+        const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'web', path: '.happier/designs/one/work.json' } as const;
+        const drafts = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const value = drafts.get(request.key) ?? null;
+            if (request.operation === 'read') return { status: 'ready' as const, value };
+            if (request.operation === 'update') drafts.set(request.key, { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set });
+            return { status: 'ready' as const, value: null };
+        };
+        const executeAction = vi.fn(async (id: string, _input: unknown) => {
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 1 }] };
+            if (id === 'artifact.public_link.list') return { unsplashPhotoDelivery: 'embedded', publicShares: [{
+                id: 'public', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 1,
+                commentMode: 'open', isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1',
+            }] };
+            if (id === 'artifact.public_link.comments.list') return { discussionId: 'guests', nextBeforeSeq: null, comments: [
+                ...['A', 'B'].map((name, index) => ({ id: name, createdAt: index + 1, hidden: false, author: 'guest',
+                    content: { v: 1, parts: [{ t: 'text', text: `Guest ${name} suggests a change.` }], publicReview: { name } } })),
+            ] };
+            if (id === 'artifact.public_link.comments.reply') throw new PluginError({ code: 'forbidden', message: 'Not posted.' });
+            if (id === 'account.profile.get') return { id: 'self', name: 'Owner' };
+            throw new Error(id);
+        });
+        const mountCheckout = async (checkout: Omit<typeof ref, 'path'> & { path: string }) => {
+            const studio = await mountBlank({ opened: { ref: checkout, repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} },
+                title: 'Checkout', work, canEdit: true, diagnostics: [], breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] } },
+                selfAccountId: 'self', executeAction, hostApi: { deviceState, openSideChat: async () => {}, publishCurrentUiContext() {} } });
+            await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(button => button.textContent?.includes('Comments'))!.click());
+            const row = [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
+                .find(button => button.textContent?.includes('Guest B suggests a change.'))!;
+            await act(async () => row.click());
+            await chooseAudience(studio.host, 'comment');
+            return studio;
+        };
+        const editor = await mountCheckout(ref);
+        const field = editor.host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Reply for B');
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => editor.host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        const firstReply = executeAction.mock.calls.find(([id]) => id === 'artifact.public_link.comments.reply')?.[1];
+        expect(firstReply).toMatchObject({ comment: { replyTo: 'B' } });
+        const other = await mountCheckout({ ...ref, path: '.happier/designs/two/work.json' });
+        expect(other.host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe('');
+        const reopened = await mountCheckout(ref);
+        expect(reopened.host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe('Reply for B');
+        await act(async () => reopened.host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply').at(-1)?.[1]).toEqual(firstReply);
+    });
+
     it('the Work menu duplicates the Work once and opens the copy', async () => {
         const openWork = vi.fn(async () => undefined);
         const studio = await mountBlank({ openWork });
@@ -3588,11 +4532,12 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());
         await act(async () => studio.button('Copy to').click());
         await studio.settle();
-        expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.duplicate, { ref: { serverId: 'home', artifactId: 'work' }, title: 'Untitled design copy', destination: 'personal' }]]);
+        expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.duplicate, { ref: { serverId: 'home', artifactId: 'work' },
+            revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Untitled design copy', destination: 'personal' }]]);
         expect(openWork).toHaveBeenCalledExactlyOnceWith('copy');
     });
 
-    it('the Work menu adds Dark mode through one modes/update', async () => {
+    it('the Work menu adds Dark mode through one modes/update, which one Undo takes back', async () => {
         const studio = await mountBlank();
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());
         await act(async () => studio.button('Add Dark mode').click());
@@ -3600,6 +4545,11 @@ describe('Studio tools on a brand-new Work', () => {
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.modes, expect.objectContaining({
             ref: { serverId: 'home', artifactId: 'work' }, themeModes: [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: {} }],
         })]]);
+        expect(studio.host.dataset.status).toContain('Added Dark mode');
+        await act(async () => studio.button('Undo').click());
+        await studio.settle();
+        expect(studio.calls.at(-1)).toEqual([DESIGN_ACTION_IDS.restore, expect.objectContaining({
+            expectedRevision: { headerVersion: 1, bodyVersion: 2 }, bodyVersion: 1 })]);
     });
 
     const type = (field: Element | null | undefined, value: string) => {
@@ -3607,6 +4557,69 @@ describe('Studio tools on a brand-new Work', () => {
         Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, value);
         input.dispatchEvent(new Event('input', { bubbles: true }));
     };
+
+    it.each(['slot', 'frame menu'])('saves the next advertised viewport from the %s without saving a personal width', async control => {
+        const work = createPricingWork();
+        const studio = await mountBlank({ opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 },
+            title: 'Pricing', work, canEdit: true, breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [768] } } });
+        if (control === 'frame menu') await act(async () => studio.button('Frame').click());
+        const item = control === 'slot' ? studio.host.querySelector<HTMLButtonElement>('.dce-addvp')
+            : [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-menu .dce-mi')]
+                .find(button => button.textContent?.includes('Add viewport'));
+        expect(item?.textContent).toContain('1024');
+        await act(async () => item!.click());
+        expect(studio.head().work.viewports.map(view => view.width)).toEqual([...work.viewports.map(view => view.width), 1024]);
+    });
+
+
+    it.each(['page', 'viewport'] as const)('draws a checkout picture first seen in a %s receipt', async mutation => {
+        const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+        const work = createPricingWork();
+        const frameId = work.nodes.pricing!.children[0]!;
+        const frame = work.frames[frameId]!;
+        const layerTree = importDesignHtml('<img alt="Checkout replacement">');
+        const imageId = layerTree.roots[0]!;
+        const layer = layerTree.nodes[imageId]!;
+        if (layer.kind !== 'element') throw new Error('Expected the checkout image');
+        layer.assetId = image.assetId;
+        const ref = { kind: 'repo' as const, workspaceId: 'checkout', machineId: 'machine', path: '.happier/designs/pricing/work.json' };
+        const before = { manifestHash: 'a'.repeat(64), files: {} };
+        const after = { manifestHash: 'b'.repeat(64), files: { 'assets/picture.png': 'c'.repeat(64) } };
+        const action = mutation === 'page' ? DESIGN_ACTION_IDS.pages : DESIGN_ACTION_IDS.viewports;
+        let saved: typeof work | undefined;
+        const executeAction: DesignEditorMountInput['executeAction'] = async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === action) {
+                const input = value as { roots: typeof work.roots; nodes: typeof work.nodes; viewports: typeof work.viewports };
+                saved = {
+                    ...work,
+                    ...(mutation === 'page' ? { roots: input.roots, nodes: input.nodes } : { viewports: input.viewports }),
+                    assets: [...work.assets, image.assetId],
+                    frames: { ...work.frames, [frameId]: { ...frame, frameRevision: 2, layerTree } },
+                };
+                return { work: saved, repoSaveBasis: after, frameRevisions: { [frameId]: 2 } };
+            }
+            if (id === DESIGN_ACTION_IDS.read && saved) return {
+                ref, work: saved, repoSaveBasis: after, title: 'Pricing', header: { title: 'Pricing', kind: work.kind },
+                diagnostics: [], breakpoints: [1440, 390], media: encodeDesignRepoActionMedia({ assets: [image], fontFaces: [] }),
+            };
+            throw new Error(id);
+        };
+        const studio = await mountBlank({ opened: { ref, title: 'Pricing', work, repoSaveBasis: before, diagnostics: [],
+            breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] }, canEdit: true }, executeAction });
+        const control = mutation === 'page' ? studio.button('New page') : studio.host.querySelector<HTMLButtonElement>('.dce-addvp')!;
+        await act(async () => control.click());
+        await studio.settle();
+        if (mutation === 'page') {
+            const pricing = [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+                .find(button => button.querySelector('.t')?.textContent === work.nodes.pricing!.title)!;
+            await act(async () => pricing.click());
+            await studio.settle();
+        }
+        const drawn = [...studio.host.querySelectorAll('[data-dce-placement]')].map(placement =>
+            placement.shadowRoot?.querySelector<HTMLImageElement>('[alt="Checkout replacement"]')).find(Boolean);
+        expect(drawn?.src).toBe('data:image/png;base64,iVBORw==');
+    });
 
     it('the Work menu\'s Viewports page turns a social preset on through one viewports/update', async () => {
         const studio = await mountBlank();
@@ -3646,6 +4659,16 @@ describe('Studio tools on a brand-new Work', () => {
         await studio.settle();
         expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.viewports)).toHaveLength(1);
         expect([...studio.host.querySelectorAll('[role=status]')].map(item => item.textContent)).toContain('Keep at least one format.');
+    });
+
+    it.each([['a social format at its own pixel size', socialWork(), '1×', '1080 × 1350'],
+        ['a page at double its size', createPricingWork(), '2×', '2880 × 1800'],
+    ])('Export starts %s', async (_name, work, scale, size) => {
+        const studio = await mountBlank(openedAs(work));
+        await act(async () => studio.button('Export / Code').click());
+        await act(async () => studio.button('Image').click());
+        expect(studio.host.querySelector('[role=radiogroup][aria-label="Image scale"] [aria-checked=true]')?.textContent).toBe(scale);
+        expect(studio.host.querySelector('.dce-xp')?.textContent).toContain(size);
     });
 
     it('keeps the formats bar off a Work without social sizes, and off frames that don\'t follow them', async () => {
@@ -3813,6 +4836,7 @@ describe('Studio tools on a brand-new Work', () => {
         };
         await openWorkMenu();
         if (edit === 'a rename') {
+            await press('Rename');
             const name = studio.host.querySelector<HTMLInputElement>('input[name=title]');
             expect(name, 'Work name field').not.toBeNull();
             await act(async () => {
@@ -3835,33 +4859,113 @@ describe('Studio tools on a brand-new Work', () => {
         expect(sheet.querySelector('[role=alert]')?.textContent).toContain(reason);
     });
 
-    it('the Typography font field adds a Google Fonts family through fonts/add and sets it on the layer', async () => {
+    it.each([
+        { family: 'Playfair Display', outcome: 'adopted', style: '"Playfair Display", serif' },
+        { family: 'Barlow', outcome: 'adopted', style: '"Barlow"' },
+        { family: 'Barlow', outcome: 'refused', style: 'system-ui, sans-serif' },
+        { family: 'Brand Serif', outcome: 'adopted', style: '"Brand Serif"' },
+    ])('submits $family and changes only its original layer if $outcome', async ({ family, outcome, style }) => {
         const pricing = createPricingWork();
-        const layerId = layerIdByName(pricing, 'pricing-page', 'Start a Team');
-        const layer = pricing.frames['pricing-page']!.layerTree.nodes[layerId]!;
-        if (layer.kind !== 'element') throw new Error('Expected element');
-        layer.styles = { ...layer.styles, 'font-family': 'system-ui, sans-serif' };
-        const studio = await mountBlank({ opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
-            title: 'Untitled design', work: pricing, canEdit: true }, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } } });
+        const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
+        pricing.assets = [font.assetId];
+        pricing.frames['pricing-page']!.layerTree = importDesignHtml(
+            '<p data-name="Title" style="font-family: system-ui, sans-serif">Pricing</p><p data-name="Subtitle">Choose a plan</p>',
+        );
+        const layerId = layerIdByName(pricing, 'pricing-page', 'Title');
+        const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(pricing), assets: [font],
+            fontFaces: [{ assetId: font.assetId, family: 'Barlow Condensed' }] }));
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
+            title: 'Untitled design', work: pricing, canEdit: true, media };
+        let head = opened;
+        const held = Promise.withResolvers<void>();
+        const reopen = vi.fn(async () => head);
+        const system = { artifactId: 'brand-kit', revision: { headerVersion: 3, bodyVersion: 9 } };
+        const brand = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 9));
+        const brandBytes = encodeDesignPackageV1({
+            snapshot: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
+                tokenModes: [], provenance: [], specimens: [], assets: [brand.assetId] }),
+            assets: [brand], fontFaces: [{ assetId: brand.assetId, family: 'Brand Serif' }],
+        });
+        const fromSystem = family === 'Brand Serif';
+        const readProjectLibrary = vi.fn(async () => system.artifactId);
+        const studio = await mountBlank({
+            opened, reopen, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
+            ...(fromSystem ? { readProjectLibrary, binary: {
+                withStagedUpload: async () => { throw new Error('Artifact binary upload is owned by the daemon action'); },
+                read: async (target) => {
+                    expect(target).toEqual(system);
+                    return brandBytes;
+                },
+                releaseRead: async () => {},
+            } } : {}),
+        });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
             studio.calls.push([id, input]);
-            return { revision: { headerVersion: 1, bodyVersion: 5 }, rebased: false, frameRevision: 2, result: { inverse: [] } };
+            if (id === 'artifact.get' && input.artifactId === system.artifactId) return { artifact: {
+                ...system, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Brand kit' }, access: 'view',
+                seq: 1, createdAt: 1, updatedAt: 1,
+                body: { blobId: '00000000-0000-4000-8000-000000000001', mime: DESIGN_PACKAGE_MIME_V1,
+                    sizeBytes: brandBytes.byteLength, sha256: 'a'.repeat(64) },
+            } };
+            if (id === DESIGN_ACTION_IDS.fontsAdd) {
+                await held.promise;
+                if (outcome === 'refused') throw new PluginError({ code: 'action_failed' });
+                head = { ...head, revision: { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 } };
+                return { revision: head.revision };
+            }
+            if (id === DESIGN_ACTION_IDS.edit) {
+                const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
+                const edited = editDesignWorkLayers(head.work, 'pricing-page', DesignLayerEditBatchV1Schema.parse(input.operations), revision.bodyVersion);
+                head = { ...head, revision, work: edited.work };
+                return { revision, rebased: false, frameRevision: head.work.frames['pricing-page']!.frameRevision, result: { inverse: edited.inverse } };
+            }
+            throw new Error(id);
         });
         await act(async () => studio.button('Font: system-ui').click());
         const picker = studio.host.querySelector('[role=dialog][aria-label=Font]')!;
-        expect([...picker.querySelectorAll('.h')].map(heading => heading.textContent)).toEqual(['Google Fonts']);
-        await act(async () => type(picker.querySelector('[aria-label="Search fonts"]'), 'playfair'));
-        const rows = [...picker.querySelectorAll<HTMLButtonElement>('[role=option]')];
-        expect(rows.map(row => row.querySelector('.t')?.textContent)).toEqual(['Playfair Display']);
-        expect(rows[0]!.querySelector<HTMLElement>('.t')!.style.fontFamily).toContain('Playfair Display');
-        await act(async () => rows[0]!.click());
+        const search = (value: string) => act(async () => type(picker.querySelector('[aria-label="Search fonts"]'), value));
+        const rows = () => [...picker.querySelectorAll<HTMLButtonElement>('[role=option]')];
+        const names = () => rows().map(row => row.querySelector('.t')?.textContent);
+        if (fromSystem) {
+            expect(readProjectLibrary).toHaveBeenCalled();
+            expect(names().slice(0, 3)).toEqual(['Barlow Condensed', 'Brand Serif', 'Inter']);
+        }
+        await search('  BARLOW CONDENSED  ');
+        expect(names()).toEqual(['Barlow Condensed']);
+        await search('  playfair display  ');
+        expect(names()).toEqual(['Playfair Display']);
+        if (family === 'Barlow') {
+            await search(' Barlow ');
+            expect(names()).toEqual(['Barlow Condensed', 'Barlow']);
+            expect(picker.querySelector('.dce-fontnone')).toBeNull();
+        }
+        if (fromSystem) {
+            await search(' Brand Serif ');
+            expect(names()).toEqual(['Brand Serif']);
+        }
+        const choice = rows().find(row => row.querySelector('.t')?.textContent === family)!;
+        expect(choice.querySelector<HTMLElement>('.t')!.style.fontFamily).toContain(family);
+        await act(async () => choice.click());
         await studio.settle();
-        const calls = studio.calls.filter(([id]) => id !== 'projects.list');
-        expect(calls.find(([id]) => id === DESIGN_ACTION_IDS.edit)?.[1]).toMatchObject({
-            operations: [{ op: 'set_styles', nodeId: layerId, styles: { 'font-family': '"Playfair Display", serif' } }] });
-        expect(calls.find(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)?.[1]).toEqual({ artifactId: 'work',
-            expectedRevision: expect.objectContaining({ headerVersion: 1 }), family: 'Playfair Display' });
+        const layerFamily = () => {
+            const node = head.work.frames['pricing-page']!.layerTree.nodes[layerId];
+            return node?.kind === 'element' ? node.styles['font-family'] : undefined;
+        };
+        expect(layerFamily()).toBe('system-ui, sans-serif');
+        expect(studio.button('Font: system-ui')).toBeDefined();
+        expect(studio.calls.find(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)?.[1]).toEqual({ artifactId: 'work',
+            expectedRevision: opened.revision, family, ...(fromSystem ? { system } : {}) });
+        const otherLayer = layerIdByName(pricing, 'pricing-page', 'Subtitle');
+        const other = [...studio.host.querySelectorAll<HTMLElement>('[role=treeitem]')]
+            .find(row => row.querySelector('.t')?.textContent === 'Subtitle')!;
+        await act(async () => other.click());
+        expect(other.getAttribute('aria-selected')).toBe('true');
+        await act(async () => held.resolve());
+        await studio.settle();
+        expect(reopen).toHaveBeenCalled();
+        expect(layerFamily()).toBe(style);
+        expect(head.work.frames['pricing-page']!.layerTree.nodes[otherLayer]).toEqual(pricing.frames['pricing-page']!.layerTree.nodes[otherLayer]);
     });
 
     it('+ adds a page through pages/update, lists it and opens it', async () => {
@@ -3913,9 +5017,11 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
-        browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
+    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+        mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+        openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
+        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+        fill?: boolean; browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3924,8 +5030,15 @@ describe('Studio editing commands', () => {
         if (cutoutOnSecondPage) work.nodes.pricing!.children = ['checkout', frameId];
         const frame = work.frames[frameId]!;
         if (viewportId) frame.viewportId = viewportId;
+        if (fill) work.parameters = [{ kind: 'text', key: 'label', label: 'Label', required: false, multiline: false }];
         const tree = frame.layerTree;
-        const layerId = image ? 'hero-image' : layerIdByName(work, frameId, 'Start a Team');
+        const layerId = image ? 'hero-image' : layerIdByName(work, frameId, duplicateLock ? 'Tiers' : 'Start a Team');
+        if (duplicateLock) {
+            const id = duplicateLock === 'root' ? layerId : (tree.nodes[layerId] as { children: string[] }).children.find(child => tree.nodes[child]?.kind === 'element')!;
+            const layer = tree.nodes[id]!;
+            if (layer.kind !== 'element') throw new Error('Expected element');
+            layer.attributes['data-design-lock'] = duplicateLock === 'root' ? 'full' : 'content';
+        }
         if (image) {
             tree.nodes[layerId] = {
                 kind: 'element', namespace: 'html', tag: 'img', children: [], assetId: image.assetId,
@@ -3944,14 +5057,28 @@ describe('Studio editing commands', () => {
             const layer = tree.nodes[layerId]!;
             if (layer.kind !== 'element') throw new Error('Expected element');
             layer.styles = { ...layer.styles, translate: '12px 3px', transform: 'rotate(15deg) scale(1.2)' };
+            if (background) layer.styles.background = background;
+            if (orderedPadding === 'layer') layer.styles = { ...layer.styles, 'padding-left': '10px', padding: '30px' };
             if (locked) layer.attributes['data-design-lock'] = 'full';
         }
+        if (orderedPadding === 'frame') frame.styles = { ...frame.styles, 'padding-left': '10px', padding: '30px' };
+        if (sameLayersInCheckout) work.frames.checkout!.layerTree = structuredClone(tree);
         let packageBytes = image ? encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image] }) : undefined;
         const opened: DesignArtifactEditorOpened = {
             artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true,
+            ...(observeSaves ? { storageMode: observeSaves } : {}),
             ...(packageBytes ? { media: decodeDesignPackageV1(packageBytes) } : {}),
+            ...(handoffs ? { storeCopy: handoffs.storeCopy } : {}),
         };
         let head = opened;
+        let savedBy: DesignArtifactEditorOpened['savedBy'];
+        const versions = new Map([[opened.revision.bodyVersion, opened]]);
+        const historical = vi.fn(async (revision: DesignArtifactEditorOpened['revision']) => {
+            const saved = versions.get(revision.bodyVersion);
+            if (!saved) throw new Error('Revision unavailable');
+            return saved;
+        });
+        let revisionListener: Parameters<NonNullable<DesignEditorMountInput['watchRevision']>>[1] | undefined;
         let rejectEdit: Error | undefined;
         const status = vi.fn();
         const confirm = vi.fn(async () => true);
@@ -3961,9 +5088,20 @@ describe('Studio editing commands', () => {
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                 if (id === 'artifact.get') {
-                    if (packageBytes) options?.artifactBinaryTransfer?.opened?.('work', packageBytes);
+                    const request = value as { artifactId: string; revision?: typeof head.revision };
+                    if (template && request.artifactId === 'template') return { artifact: { artifactId: 'template',
+                        header: { kind: template.kind, title: 'Launch kit' }, access: 'owner',
+                        body: JSON.stringify(template), revision: opened.revision } };
+                    const selected = request.revision;
+                    const saved = selected ? versions.get(selected.bodyVersion) : head;
+                    if (!saved) return { artifact: null };
+                    const bytes = selected && saved !== head
+                        ? saved.media && encodeDesignPackageV1({ snapshot: JSON.stringify(saved.work),
+                            assets: [...saved.media.assets.values()], fontFaces: saved.media.fontFaces })
+                        : packageBytes;
+                    if (bytes) options?.artifactBinaryTransfer?.opened?.('work', bytes);
                     return { artifact: { artifactId: 'work', header: { kind: work.kind, title: 'Pricing' }, access: 'owner',
-                        body: packageBytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(head.work), revision: head.revision } };
+                        body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(saved.work), revision: saved.revision } };
                 }
                 if (id !== 'artifact.update') throw new Error(id);
                 const destination = value as { uploadHandle?: string; expectedRevision: typeof head.revision; body: string };
@@ -3973,21 +5111,47 @@ describe('Studio editing commands', () => {
                         uploadHandle: destination.uploadHandle })!.bytes : undefined;
                 const media = packageBytes && decodeDesignPackageV1(packageBytes);
                 const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
-                head = { ...head, work: JSON.parse(media?.snapshot ?? destination.body), media, revision };
+                head = { ...head, work: JSON.parse(media?.snapshot ?? destination.body), media, revision, savedBy };
+                if (observeSaves) versions.set(revision.bodyVersion, head);
                 persist();
                 return { artifactId: 'work', revision };
             } } } } as unknown as PluginAccountActionContext;
-        const executeAction = vi.fn(async (id: string, value: JsonValue, options?: { signal?: AbortSignal }) => {
+        const executeAction = vi.fn(async (id: string, value: JsonValue, options?: Pick<PluginUiActionExecutionOptions, 'signal' | 'externalActionTarget'>) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (template && id === 'artifact.list') return { items: [
+                { artifactId: 'template', header: { kind: template.kind, title: 'Launch kit' } },
+            ], nextCursor: null };
+            if (id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, artifactBoundary);
+            if (id === 'projects.list' && handoffs) return { v: 1, items: [], coverage: 'complete', truncated: false };
             if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && infer) {
                 return designBackgroundRemovalActions[id].run(value, {
                     ...artifactBoundary, signal: options?.signal ?? artifactBoundary.signal,
                     services: { ...artifactBoundary.services, localInference: { run: infer, async status() { throw new Error('Unexpected status request'); } } },
                 } as Parameters<typeof designBackgroundRemovalActions[typeof id]['run']>[1]);
             }
-            if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
+            if (id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.viewports || id === DESIGN_ACTION_IDS.setTokens || id === DESIGN_ACTION_IDS.modes) return designActions[id].run(value, artifactBoundary);
+            if (handoffs) {
+                if (id === DESIGN_ACTION_IDS.duplicate) return { artifactId: 'copy' };
+                if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
+                if (id === 'registries.updates.check') return { checkedAt: 1, results: [{ kind: 'designTemplate', key: 'pricing',
+                    upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } } }] };
+                if (id === 'registries.items.read') {
+                    const { version } = value as { version: string };
+                    return { item: {
+                        summary: { sourceId: 'community', itemId: 'pricing', kind: 'designTemplate', title: 'Pricing', version },
+                        payload: { kind: 'designTemplate', version,
+                            contentBase64: btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(work)))) }, fetchedAt: 1,
+                    } };
+                }
+            }
+            if (rejectEdit && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.update)) throw rejectEdit;
+            if (id === DESIGN_ACTION_IDS.update) {
+                const revision = { ...head.revision, headerVersion: head.revision.headerVersion + 1 };
+                head = { ...head, title: (value as { title: string }).title, revision };
+                return { artifactId: 'work', revision };
+            }
+            if (observeSaves && id === DESIGN_ACTION_IDS.restore) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
-            if (rejectEdit) throw rejectEdit;
             await beforeEdit?.();
             const action = designActions[DESIGN_ACTION_IDS.edit];
             if (pluginActionRequiresPresentUserIntent(action, 'ui', value, 'present_user') && !await confirm()) {
@@ -4002,13 +5166,66 @@ describe('Studio editing commands', () => {
             vi.unstubAllGlobals();
         });
         const reopen = vi.fn(async () => head);
-        await act(async () => { detach = mountDesignEditor({
-            element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
-            opened, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
-            presentFailure: async error => error.code === 'action_failed' ? 'Your Home cannot be reached.' : undefined,
+        // This device's drafts outlive the page, as the App's store does.
+        const stored = new Map<string, JsonValue>();
+        const deviceReads = vi.fn(async () => true);
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const value = structuredClone(stored.get(request.key) ?? null);
+            if (request.operation === 'read' && !await deviceReads()) return { status: 'unavailable' as const, reason: 'storage_unavailable' as const };
+            if (request.operation === 'read') return { status: 'ready' as const, value };
+            if (request.operation === 'remove') stored.delete(request.key);
+            if (request.operation === 'write') stored.set(request.key, structuredClone(request.value));
+            if (request.operation === 'update') {
+                if (request.key.startsWith('designWaitingEdits:') && request.set && refuseWaitingEdit?.()) {
+                    return { status: 'unavailable' as const, reason: 'storage_unavailable' as const };
+                }
+                const next: Record<string, JsonValue> = { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set };
+                for (const field of request.unset ?? []) delete next[field];
+                if (request.append) next[request.append.field] = [...(next[request.append.field] ?? []) as JsonValue[], ...request.append.items];
+                stored.set(request.key, structuredClone(next));
+            }
+            return { status: 'ready' as const, value: null };
+        };
+        let presenceListener: Parameters<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchPresence']>>[1] | undefined;
+        const publishCurrentUiContext = vi.fn<NonNullable<NonNullable<DesignEditorMountInput['hostApi']>['publishCurrentUiContext']>>();
+        let receiveAction: Parameters<NonNullable<NonNullable<DesignEditorMountInput['hostApi']>['watchCurrentUiAction']>>[0] | undefined;
+        let page = new AbortController();
+        const mount = () => act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
+            opened: head, reopen, onStatus: status,
+            ...(template ? { readTemplate: async () => ({ work: template }) } : {}),
+            ...(observeSaves ? {
+                sessionId: 'side-chat', accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
+                watchRevision: async (_artifactId, listener) => { revisionListener = listener; return { dispose() {} }; },
+            } : {}),
+            ...(onImplement ? { onImplement } : {}),
+            ...(handoffs ? { openWorkShare: handoffs.openWorkShare, onStoreReplace() {},
+                appearanceSource: watchDesignAppearance({
+                    signal: page.signal, surface: { colorScheme: 'light', theme: createSurfaceContextFixture().theme },
+                    hostApi: { watchContext: async () => ({ dispose() {} }) },
+                } as unknown as Parameters<typeof watchDesignAppearance>[0]),
+            } : {}),
+            watchPresence: async (_location, listener) => { presenceListener = listener; return { dispose() {} }; },
+            presentFailure: async error => error.code === 'action_failed' ? saveFailureMessage : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
+            ...(device || observeSaves ? { hostApi: { ...(device ? { deviceState } : {}),
+                ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext,
+                watchCurrentUiAction: async (listener: NonNullable<typeof receiveAction>) => {
+                    receiveAction = listener;
+                    return { dispose() {} };
+                } } as unknown as
+                NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
+            ...mountOptions,
+            editorOptions: { initialSelection: { frameId, layerId }, ...mountOptions?.editorOptions },
         }); });
+        await mount();
+        /** Close the page and open the Design again on the same device. */
+        const reload = async () => {
+            await act(async () => { page.abort(); detach?.(); });
+            page = new AbortController();
+            await mount();
+        };
         const key = (key: string, modifiers: KeyboardEventInit = {}, target: EventTarget = host.querySelector('.dce')!) => {
             const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...modifiers });
             target.dispatchEvent(event);
@@ -4023,12 +5240,154 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+        async function saveObservedEdit(operations: DesignLayerEditV1[], author?: DesignArtifactEditorOpened['savedBy'], target: string | string[] = frameId) {
+            const edit = (frameId: string) => ({ frameId, operations });
+            const request = {
+                ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: head.revision, mutationId: 'outside-' + head.revision.bodyVersion,
+                ...(typeof target === 'string'
+                    ? { ...edit(target), expectedFrameRevision: head.work.frames[target]!.frameRevision }
+                    : { edits: target.map(edit) }),
+            };
+            savedBy = author;
+            try {
+                const result = await designActions[DESIGN_ACTION_IDS.edit].run(request,
+                    { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
+                return () => receiveAction?.({ action: DESIGN_ACTION_IDS.edit, input: request, result });
+            } finally {
+                savedBy = undefined;
+            }
+        }
+        async function approveDirectAgentText(nodeId: string, text: string) {
+            const accountId = 'owner';
+            const serverId = 'home';
+            const serverIdentityId = 'srv_home';
+            const machineId = 'machine';
+            const sessionId = 'side-chat';
+            const artifactId = 'design-edit-ask';
+            const id = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.edit };
+            const qualifiedId = formatQualifiedPluginActionId(id);
+            const action = designActions[id.localId];
+            const actionInput = {
+                ref: { serverId, artifactId: 'work' }, frameId, expectedRevision: head.revision,
+                expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'direct-agent-edit',
+                operations: [{ op: 'set_text', nodeId, text }],
+            };
+            // Only the transport and installation ports are in memory. An actual Ask must
+            // be created, approved and settled before the Studio sees the persisted Work.
+            let stored: TargetActionApprovalRequestV1 | null = null;
+            const read = async () => stored;
+            const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+                if (!stored) throw new Error('Missing approval');
+                const transition = admitTargetActionApprovalTransition(stored, request);
+                if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(structuredClone(request));
+                return transition;
+            };
+            const createAsk = createTargetActionCurrentIntentAdapter({
+                async create(request) { stored = request; return { artifactId }; },
+                read, update,
+            });
+            const occurrenceId = 'installed-design';
+            const target = createTargetActionExecutor({
+                resolve: () => ({ ...action, ...id, qualifiedId, occurrenceId, input: actionInput, hostAccess: [], accountId,
+                    sourceCustody: { kind: 'development', registeredRootId: 'design' }, policyFingerprint: 'a'.repeat(64) }),
+                resolveAuthorizationFacts: () => ({ generation: { targetGeneration: occurrenceId,
+                    desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
+                    resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+                resolveHostBinding: async resolved => ({ action: resolved,
+                    serviceBinding: createUnavailablePluginInvocationServiceBinding(occurrenceId, 'direct-design-edit') }),
+                requestCurrentIntent: request => createAsk({ ...request, executionOriginV1: {
+                    v: 1, surface: 'agent', authority: 'account_automation', actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    requestId: 'direct-design-edit', accountId, serverId, serverIdentityId, machineId, sessionId,
+                    caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, requesterSessionMachineId: machineId,
+                    sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'agent-turn', via: 'action' },
+                } }),
+                invoke: async () => { throw new Error('Direct Agent edit ran before approval'); },
+            });
+            const pending = await target.execute({ ...id, input: actionInput, surface: 'agent',
+                invocationAuthority: 'account_automation', requireCurrentIntent: true,
+                replayPlacement: { serverId, machineId, defaultSessionId: sessionId } });
+            expect(pending).toMatchObject({ status: 'deferred', artifactId });
+            expect(await read()).toMatchObject({ status: 'open', qualifiedActionId: qualifiedId });
+            expect(persist).not.toHaveBeenCalled();
+
+            const sent: { sessionId: string; message: string }[] = [];
+            const executor = createActionExecutor({
+                approvalsGet: read,
+                targetActionApprovalReplay: createTargetActionApprovalDecision({
+                    read, update,
+                    executeApproved: async ({ request, persist: persistApproval, nextTimestamp }) => {
+                        expect(parseQualifiedPluginActionId(request.qualifiedActionId)).toEqual(id);
+                        const claim = { ...request, status: 'executing' as const, updatedAtMs: nextTimestamp(request) };
+                        const refusal = await persistApproval(claim);
+                        if (refusal) return refusal;
+                        savedBy = artifactWriteAttributionFromActionContextV1({
+                            surface: 'ui', authority: 'present_user', runtimeAccountId: accountId,
+                            approvedActionReplay: { origin: claim.executionOriginV1 },
+                        }, true).savedBy;
+                        try {
+                            const result = await action.run(StrictJsonValueSchema.parse(claim.input), artifactBoundary);
+                            return await settleTargetActionExecution({ request: claim, result: { ok: true, result },
+                                operationCredentialUses: [], persist: persistApproval, executedAtMs: nextTimestamp(claim) });
+                        } finally {
+                            savedBy = undefined;
+                        }
+                    },
+                }),
+                sessionSendMessage: async message => {
+                    sent.push({ sessionId: message.sessionId, message: message.message });
+                    return { status: 'accepted', localId: message.localId! };
+                },
+            });
+            const decision = await executor.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
+                { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId, serverIdentityId });
+            expect(decision).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
+            expect(await read()).toMatchObject({ status: 'executed', execution: {
+                ok: true, result: { frameRevision: head.work.frames[frameId]!.frameRevision,
+                    result: { inverse: [expect.objectContaining({ op: 'set_text', nodeId })] } },
+            } });
+            expect(head.savedBy).toEqual({ kind: 'agent', accountId, sessionId });
+            expect(sent).toHaveLength(1);
+            expect(sent[0]!.sessionId).toBe(sessionId);
+            expect(JSON.parse(sent[0]!.message)).toMatchObject({ actionId: qualifiedId, status: 'executed' });
+        }
+        return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
+            waitingEdits: createDesignWaitingEdits({ request: deviceState, key: 'designWaitingEdits:["home","work"]' }),
+            publishRevision: () => revisionListener?.(head.revision),
+            saveObservedEdit, approveDirectAgentText, publishCurrentUiContext,
+            saveObservedText: (nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) =>
+                saveObservedEdit([{ op: 'set_text', nodeId, text }], author, targetFrameId),
+            async uploadFromAnotherStudio() {
+                const author = { kind: 'person', accountId: 'collaborator' } as const;
+                savedBy = author;
+                try {
+                    await designMediaActions[DESIGN_ACTION_IDS.assetsAdd].run({
+                        ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: head.revision,
+                        mime: 'image/png', data: btoa(String.fromCharCode(...png)),
+                    }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author.accountId } });
+                } finally {
+                    savedBy = undefined;
+                }
+            },
+            async addFontFromAnotherStudio(bytes: Uint8Array) {
+                const fontUrl = 'https://fonts.gstatic.com/s/instrumentserif/regular.woff2';
+                const http = { async request({ url }: { url: string }) {
+                    return { status: 200, body: url === fontUrl ? bytes : new TextEncoder()
+                        .encode(`@font-face { font-family: 'Instrument Serif'; src: url(${fontUrl}) format('woff2'); }`) };
+                } };
+                await designMediaActions[DESIGN_ACTION_IDS.fontsAdd].run({
+                    artifactId: 'work', expectedRevision: head.revision, family: 'Instrument Serif',
+                }, { ...artifactBoundary, services: { ...artifactBoundary.services, http } } as
+                    Parameters<typeof designMediaActions[typeof DESIGN_ACTION_IDS.fontsAdd]['run']>[1]);
+            },
+            /** What the host pushes when the App loses the Home, and when it is connected again. */
+            connection: (state: 'lost' | 'back') => presenceListener?.(state === 'lost' ? null : { v: 1, artifactId: 'work', state: 'active', viewers: [] }), nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
                 ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
                 expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'other-studio', operations,
             }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: 'collaborator' } }),
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
+            canEdit: (canEdit: boolean) => { head = { ...head, canEdit }; },
+            waitingEditCount: () => Object.keys(stored.get('designWaitingEdits:["home","work"]') ?? {}).length,
             conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
 
@@ -4128,6 +5487,31 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('The Design work changed.');
         await act(async () => { f.key('z', { ctrlKey: true }); });
         expect(f.writes()).toHaveLength(4);
+    });
+
+    it('keeps text and image paste out of Play and saves a paste after stopping', async () => {
+        const f = await studio();
+        const button = (label: string) => [...f.host.querySelectorAll('button')].find(item => item.textContent?.trim() === label)!;
+        const original = Object.keys(f.nodes());
+        await act(async () => button('Play').click());
+        const stop = button('Stop');
+        stop.focus();
+        const text = new Map([['text/plain', 'Pasted layer']]);
+        const image = new File(['<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L10 10"/></svg>'], 'shape.svg', { type: 'image/svg+xml' });
+        const handled: boolean[] = [];
+        await act(async () => { handled.push(f.clipboard('paste', text, [], stop)); });
+        await act(async () => { handled.push(f.clipboard('paste', new Map(), [image], stop)); });
+        expect(handled).toEqual([false, false]);
+        expect(f.writes()).toHaveLength(0);
+        await f.reload();
+        expect(Object.keys(f.nodes())).toEqual(original);
+        await act(async () => button('Play').click());
+        await act(async () => button('Stop').click());
+        await act(async () => { f.clipboard('paste', text); });
+        expect(f.writes()).toHaveLength(1);
+        await f.reload();
+        expect(Object.keys(f.nodes())).toEqual(expect.arrayContaining(original));
+        expect(Object.values(f.nodes()).filter(node => node.kind === 'text' && node.text === 'Pasted layer')).toHaveLength(1);
     });
 
     it('copies and pastes layers, imports HTML/SVG/plain text, and refuses an unsafe fragment', async () => {
@@ -4272,6 +5656,102 @@ describe('Studio editing commands', () => {
         }
     });
 
+    it('keeps a replacement picture when a queued cutout loses its preceding save', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const replacement = createDesignPackageAssetV1('image/png', png);
+        const cutout = createDesignPackageAssetV1('image/png', Uint8Array.of(...png, 0));
+        const first = Promise.withResolvers<void>();
+        const saving = vi.fn();
+        const infer = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } }));
+        const f = await studio({ image: source, infer, beforeEdit: () => { saving(); return first.promise; } });
+        const otherLayerId = layerIdByName(f.scene(), f.frameId, 'Start a Team');
+        const select = (nodeId: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector(`[data-sc-layer="${nodeId}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 }));
+        });
+        const remove = () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === 'Remove background')!;
+
+        try {
+            await select(otherLayerId);
+            await act(async () => { expect(f.key('Delete')).toBe(true); });
+            expect(saving).toHaveBeenCalledOnce();
+            await select(f.layerId);
+            await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+                .find(tab => tab.textContent === 'Style')!.click());
+            expect(remove().disabled).toBe(false);
+            await act(async () => remove().click());
+            expect(infer).not.toHaveBeenCalled();
+
+            await f.uploadFromAnotherStudio();
+            await f.editFromAnotherStudio([{ op: 'set_asset', nodeId: f.layerId, assetId: replacement.assetId }]);
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        } finally {
+            await act(async () => first.resolve());
+        }
+
+        expect(f.reopen).toHaveBeenCalled();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        expect(f.nodes()[otherLayerId]).toBeDefined();
+        expect(infer).not.toHaveBeenCalled();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        await select(f.layerId);
+        await act(async () => remove().click());
+        expect(infer).toHaveBeenCalledOnce();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+        const undo = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => undo.run());
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+    });
+
+    it('keeps the replacement when a collaborator changes the picture during computer choice', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const replacement = createDesignPackageAssetV1('image/png', png);
+        const cutout = createDesignPackageAssetV1('image/png', Uint8Array.of(...png, 0));
+        const selected = {
+            kind: 'machineTarget', target: { serverId: 'home', machineId: 'online-machine' },
+            machineDisplayName: 'Online computer',
+        } as const;
+        const choice = Promise.withResolvers<typeof selected>();
+        const selectActionInput = vi.fn(() => choice.promise);
+        const infer = vi.fn<import('@happier-dev/plugin-sdk').LocalInferenceService['run']>(async () =>
+            ({ image: { mimeType: 'image/png', bytes: cutout.bytes } }));
+        const f = await studio({ image: source, infer, observeSaves: 'plain',
+            mountOptions: { hostApi: { selectActionInput, publishCurrentUiContext: async () => {} } as NonNullable<DesignEditorMountInput['hostApi']> } });
+        const run = f.executeAction.getMockImplementation()!;
+        // The host refuses the original (offline) target before a daemon or model service sees the request.
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && !options?.externalActionTarget) {
+                throw new PluginError({ code: 'machine_offline' });
+            }
+            return run(id, value, options);
+        });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll('button')]
+            .find(button => button.textContent?.trim() === label)!.click());
+        await press('Style');
+        await press('Remove background');
+        await press('Choose Machine');
+        expect(selectActionInput).toHaveBeenCalledOnce();
+
+        await act(async () => {
+            await f.uploadFromAnotherStudio();
+            await f.editFromAnotherStudio([{ op: 'set_asset', nodeId: f.layerId, assetId: replacement.assetId }]);
+            f.publishRevision();
+        });
+        expect(f.reopen).toHaveBeenCalled();
+        await act(async () => choice.resolve(selected));
+
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        expect(infer).not.toHaveBeenCalled();
+        await press('Remove background');
+        expect(infer).toHaveBeenCalledOnce();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+    });
+
     it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
         const first = Promise.withResolvers<void>();
         const started = vi.fn();
@@ -4305,6 +5785,367 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
         expect(f.persist).toHaveBeenCalledTimes(3);
         expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
+    it('does not reopen an older waiting edit after newer text saves on the same layer', async () => {
+        const f = await studio({ device: true, observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const peerText = Object.keys(f.nodes()).find(id => id !== textId && f.nodes()[id]?.kind === 'text')!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: peerText, text: 'Peer first' }]);
+        await type('Older waiting text');
+        expect(f.status.mock.lastCall?.[1]).toMatchObject({ label: 'Retry' });
+        expect(f.waitingEditCount()).toBe(1);
+
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: peerText, text: 'Peer second' }]);
+        await act(async () => f.publishRevision());
+        await type('Newer saved text');
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer saved text' });
+
+        f.status.mockClear();
+        await f.reload();
+        expect(f.waitingEditCount()).toBe(0);
+        expect(f.status.mock.calls.some(([, action]) => action?.label === 'Retry')).toBe(false);
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer saved text' });
+        expect(f.nodes()[peerText]).toMatchObject({ text: 'Peer second' });
+    });
+
+    async function readStudioTestFont() {
+        return new Uint8Array(await readFile(resolve(process.cwd(), '../../../apps/website/public/r11/media/design/fonts/instrument-serif.woff2')));
+    }
+
+    it.each(['insert', 'undo', 'upload', 'rename', 'single writer', 'reopen Retry', 'peer before Retry'] as const)('keeps template history safe during %s', async scenario => {
+        const template = createPricingWork();
+        const f = await studio({ observeSaves: 'plain', template });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const startingFrames = Object.keys(f.scene().frames);
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const reopenAfter = (peerSave: () => Promise<unknown>) => {
+            const read = f.reopen.getMockImplementation()!;
+            f.reopen.mockImplementationOnce(async () => {
+                await peerSave();
+                return read();
+            });
+        };
+        const insertTemplate = async () => {
+            const panel = await openInsertPanel(f.host, 'templates');
+            const insert = () => [...panel.querySelectorAll('button')]
+                .find(button => button.textContent?.trim() === `Insert all ${Object.keys(template.frames).length}`);
+            if (!insert()) {
+                const launch = await vi.waitFor(() => insertChoice(panel, 'Launch kit'));
+                await act(async () => launch.click());
+            }
+            await act(async () => insert()!.click());
+        };
+        const peerText = () => f.saveObservedText(textId, 'Peer text');
+        if (scenario === 'insert') reopenAfter(peerText);
+        if (scenario === 'rename') reopenAfter(() => f.executeAction(DESIGN_ACTION_IDS.update, { title: 'Renamed by peer' }));
+        const retryingReopen = scenario === 'reopen Retry' || scenario === 'peer before Retry';
+        if (retryingReopen) f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+        await insertTemplate();
+        const framesAfterInsert = Object.keys(f.scene().frames);
+        expect(framesAfterInsert).toHaveLength(startingFrames.length + Object.keys(template.frames).length);
+        if (retryingReopen) {
+            expect(f.persist).toHaveBeenCalledOnce();
+            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(retry?.label).toBe('Retry');
+            if (scenario === 'peer before Retry') await peerText();
+            const beforeRetry = f.persist.mock.calls.length;
+            await act(async () => retry!.run());
+            expect(f.persist).toHaveBeenCalledTimes(beforeRetry);
+            expect(Object.keys(f.scene().frames)).toEqual(framesAfterInsert);
+            if (scenario === 'peer before Retry') {
+                expect(band('Undo').disabled).toBe(true);
+                await f.reload();
+                expect(f.nodes()[textId]).toMatchObject({ text: 'Peer text' });
+                expect(Object.keys(f.scene().frames)).toEqual(framesAfterInsert);
+                return;
+            }
+            expect(band('Undo').disabled).toBe(false);
+        }
+        if (scenario === 'upload') {
+            await insertTemplate();
+            expect(Object.keys(f.scene().frames).length).toBeGreaterThan(framesAfterInsert.length);
+            const font = await readStudioTestFont();
+            reopenAfter(async () => {
+                await f.uploadFromAnotherStudio();
+                await f.addFontFromAnotherStudio(font);
+            });
+        }
+        if (scenario === 'undo') reopenAfter(peerText);
+
+        const restores = () => f.called().filter(id => id === DESIGN_ACTION_IDS.restore);
+        const undoOffered = f.status.mock.calls.some(([, action]) => action?.label === 'Undo');
+        await act(async () => band('Undo').click());
+        if (scenario === 'undo') await act(async () => band('Redo').click());
+        if (scenario === 'upload') {
+            expect(f.scene().assets).toHaveLength(2);
+            await act(async () => band('Undo').click());
+            await act(async () => band('Redo').click());
+        }
+
+        await f.reload();
+        if (scenario === 'insert' || scenario === 'undo') expect(f.nodes()[textId]).toMatchObject({ text: 'Peer text' });
+        if (scenario === 'upload') {
+            expect(f.scene().assets).toHaveLength(2);
+            expect(f.media()?.fontFaces.map(face => face.family)).toEqual(['Instrument Serif']);
+        }
+        if (scenario === 'rename') {
+            expect(undoOffered).toBe(true);
+            expect(f.host.textContent).toContain('Renamed by peer');
+        }
+        expect(restores()).toHaveLength(scenario === 'insert' ? 0 : 1);
+        expect(Object.keys(f.scene().frames)).toEqual(scenario === 'insert' || scenario === 'upload' ? framesAfterInsert : startingFrames);
+    });
+
+    it.each(['New frame', 'Add a format'] as const)('reopens the frame saved by %s without replacing a peer edit', async control => {
+        const f = await studio({ observeSaves: 'plain', viewportId: 'mobile', fill: control === 'Add a format' });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.querySelector('b')?.textContent ?? button.textContent?.trim()) === label)!.click());
+        const originals = Object.keys(f.scene().frames);
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+        if (control === 'New frame') {
+            await press('Frame');
+            await press('New frame');
+        } else {
+            await press('Fill');
+            await press('Add a format');
+            await press('Instagram portrait');
+        }
+        expect(f.persist).toHaveBeenCalledOnce();
+        const added = Object.keys(f.scene().frames).find(id => !originals.includes(id))!;
+        expect(added).toBeDefined();
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await f.editFromAnotherStudio([{ op: 'insert_layers', parentId: null, layerTree: {
+            roots: ['peer-text'], nodes: { 'peer-text': { kind: 'text', text: 'Collaborator' } },
+        } }], added);
+        if (control === 'Add a format') {
+            f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+            await act(async () => retry!.run());
+            await act(async () => { f.connection('lost'); f.connection('back'); });
+        } else {
+            await act(async () => retry!.run());
+        }
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.called().filter(id => id === DESIGN_ACTION_IDS.frame)).toHaveLength(1);
+        expect(Object.keys(f.scene().frames)).toEqual([...originals, added]);
+        await f.reload();
+        expect(f.scene().frames[added]?.layerTree.nodes['peer-text']).toMatchObject({ text: 'Collaborator' });
+    });
+
+    it('retries a frame creation that received no acknowledgement', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const run = f.executeAction.getMockImplementation()!;
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.frame) {
+                f.executeAction.mockImplementation(run);
+                throw new PluginError({ code: 'network_error' });
+            }
+            return run(id, value, options);
+        });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.querySelector('b')?.textContent) === label)!.click());
+        const startingFrames = Object.keys(f.scene().frames);
+        await press('Frame');
+        await press('New frame');
+        expect(f.persist).not.toHaveBeenCalled();
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(Object.keys(f.scene().frames)).toHaveLength(startingFrames.length + 1);
+    });
+
+    it('reopens a saved rebased text edit without overwriting newer text', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true, device: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        await f.saveObservedText(textId, 'Other frame', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = 'Local text';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local text' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await f.saveObservedText(textId, 'Newer text');
+        await act(async () => retry!.run());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer text' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Other frame' });
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        expect(f.writes()).toHaveLength(1);
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer text' });
+        expect(layer().textContent).toBe('Newer text');
+    });
+
+    it('reopens a saved rebased Undo and offers its Redo after Retry', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const toolbar = (label: string) => f.host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Local text';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local text' });
+        await f.saveObservedText(textId, 'Other frame', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => toolbar('Undo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Start a Team' });
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(f.writes()).toHaveLength(2);
+        expect(toolbar('Redo').disabled).toBe(false);
+        await act(async () => toolbar('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local text' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Other frame' });
+    });
+
+    it('reopens the page saved by Add Page when the first Work read is refused', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const pageNames = () => [...f.host.querySelectorAll('.dce-pg .t')].map(page => page.textContent);
+        const startingNames = pageNames();
+        const startingRoots = f.scene().roots;
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="New page"]')!.click());
+        expect(f.persist).toHaveBeenCalledOnce();
+        const savedRoots = f.scene().roots;
+        expect(savedRoots).toHaveLength(startingRoots.length + 1);
+        const added = f.scene().nodes[savedRoots.at(-1)!]!;
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(f.scene().roots).toEqual(savedRoots);
+        expect(pageNames()).toEqual([...startingNames, added.title]);
+        await f.reload();
+        expect(pageNames()).toEqual([...startingNames, added.title]);
+    });
+
+    it.each(['edit', 'view then reopen', 'view then watch'] as const)(
+    'preserves a refused edit across revisions with access %s', async access => {
+        const f = await studio({ observeSaves: 'plain', device: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const headline = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const peerText = (f.nodes()[headline] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+
+        await f.saveObservedText(peerText, 'First peer edit');
+        f.conflict(new PluginError({ code: 'version_mismatch', details: { frameRevision: 2 } }));
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = 'Local edit';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.reopen).toHaveBeenCalledTimes(1);
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+
+        const peerMessage = access === 'view then watch' ? 'Third peer edit' : 'Second peer edit';
+        await f.saveObservedText(peerText, 'Second peer edit');
+        if (access !== 'edit') f.canEdit(false);
+        await act(async () => f.publishRevision());
+        expect(f.reopen).toHaveBeenCalledTimes(2);
+        expect(f.writes()).toHaveLength(1);
+        expect(f.waitingEditCount()).toBe(1);
+        f.recover();
+        await act(async () => retry.run());
+
+        if (access !== 'edit') {
+            expect(f.writes()).toHaveLength(1);
+            expect(f.waitingEditCount()).toBe(1);
+            const writeText = vi.fn(async (_text: string) => {});
+            vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+            expect(f.status).toHaveBeenLastCalledWith(expect.stringContaining('Local edit'), { label: 'Copy', run: expect.any(Function) });
+            await act(async () => (f.status.mock.lastCall![1] as typeof retry).run());
+            expect(writeText).toHaveBeenCalledExactlyOnceWith('Local edit');
+            expect(f.waitingEditCount()).toBe(1);
+
+            f.canEdit(true);
+            if (access === 'view then reopen') await f.reload();
+            else {
+                await f.saveObservedText(peerText, peerMessage);
+                await act(async () => f.publishRevision());
+            }
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            await act(async () => (f.status.mock.lastCall![1] as typeof retry).run());
+        }
+
+        expect(f.writes()).toHaveLength(2);
+        const latest = access === 'view then watch' ? 4 : 3;
+        expect(f.writes()[1]?.[1]).toMatchObject({ expectedRevision: { bodyVersion: latest }, expectedFrameRevision: latest });
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.writes()).toHaveLength(2);
+        expect(f.nodes()[peerText]).toMatchObject({ text: peerMessage });
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local edit' });
+        expect(layer().textContent).toBe('Local edit');
+    });
+
+    it.each(['Studio', 'phone host'] as const)('saves both queued edits before %s Back leaves the editor', async surface => {
+        const first = Promise.withResolvers<void>();
+        const second = Promise.withResolvers<void>();
+        const beforeEdit = vi.fn()
+            .mockImplementationOnce(() => first.promise)
+            .mockImplementationOnce(() => second.promise);
+        const back = vi.fn();
+        const theme = createSurfaceContextFixture().theme;
+        const f = await studio({ beforeEdit, mountOptions: {
+            appearanceSource: {
+                current: () => ({ phone: true, mode: 'light', theme, sideChatDocked: false, back: surface === 'phone host' }),
+                subscribe: () => () => {},
+            },
+            ...(surface === 'Studio' ? { editorOptions: { onBack: back } } : {
+                hostApi: { pageBack: async () => { back(); }, publishCurrentUiContext: async () => {} } as NonNullable<DesignEditorMountInput['hostApi']>,
+            }),
+        } });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+
+        try {
+            await type('First edit');
+            expect(beforeEdit).toHaveBeenCalledOnce();
+            await type('Second edit');
+            await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click());
+            expect(back).not.toHaveBeenCalled();
+            await act(async () => first.resolve());
+            expect(f.nodes()[textId]).toMatchObject({ text: 'First edit' });
+            expect(back).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { first.resolve(); second.resolve(); });
+        }
+
+        expect(back).toHaveBeenCalledOnce();
+        await f.reload();
+        expect(layer().textContent).toBe('Second edit');
     });
 
     it.each(['disjoint save', 'later same-frame save'] as const)('settles queued edits after a %s', async scenario => {
@@ -4367,46 +6208,625 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
-    it('keeps the saved canvas and offers queued edits after repeated offline reopen failures', async () => {
-        const first = Promise.withResolvers<void>();
-        const started = vi.fn();
-        const f = await studio({ beforeEdit: async () => { if (started.mock.calls.length === 0) { started(); await first.promise; } } });
+    const offline = () => new PluginError({ code: 'action_failed', message: 'Failed to fetch' });
+
+    /** What the host answers without sending anything once the browser itself says that it is offline. */
+    const browserOffline = () => new PluginError({ code: 'action_failed', message: 'server_unreachable' });
+
+    it.each(['refused', 'rejected'] as const)('reports a %s device read while reopening a waiting Design edit', async failure => {
+        const f = await studio({ device: true });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const saved = layer().textContent;
+        f.conflict(browserOffline());
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Text kept on this device';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(layer().textContent).toBe('Text kept on this device');
+        expect(f.persist).not.toHaveBeenCalled();
+        f.status.mockClear();
+        if (failure === 'refused') f.deviceReads.mockResolvedValue(false);
+        else f.deviceReads.mockRejectedValue(new Error('Device unavailable'));
+        await f.reload();
+        expect(layer().textContent).toBe(saved);
+        expect(f.status).toHaveBeenLastCalledWith('Edits kept on this device couldn’t be read. Reopen this design to try again.');
+        expect(f.persist).not.toHaveBeenCalled();
+        f.deviceReads.mockResolvedValue(true);
+        f.recover();
+        await f.reload();
+        expect(layer().textContent).toBe('Text kept on this device');
+        expect(f.persist).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        [1, 'en', "Can’t reach this Home", 'Keep this page open until your edits are saved.', '. '],
+        [2, 'en', 'Your Home cannot be reached.', 'Keep this page open until your edits are saved.', ' '],
+        [1, 'ja', 'このホームに接続できません', '編集内容が保存されるまで、このページを開いたままにしてください。', '。'],
+        [1, 'zh-Hans', '无法连接到此主页', '请保持此页面打开，直到修改保存完毕。', '。'],
+        [1, 'zh-Hant', '無法連線到此首頁。', '請保持此頁面開啟，直到修改儲存完畢。', ''],
+    ] as const)('warns when this device cannot keep waiting edit %i in %s and saves it on reconnect', async (rejected, locale, reason, instruction, separator) => {
+        setDesignTranslations({ locale, translations: { 'plugins.design.ui.keepOpenUntilEditsSave': instruction } });
+        onTestFinished(() => setDesignTranslations({ locale: 'en', translations: {} }));
+        let backups = 0;
+        const f = await studio({ device: true, saveFailureMessage: reason, refuseWaitingEdit: () => ++backups === rejected });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const original = layer().style.translate;
+        const drag = () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
+        };
+        f.conflict(browserOffline());
+        await act(async () => drag());
+        await act(async () => drag());
+        const draft = layer().style.translate;
+        expect(draft).not.toBe(original);
+        expect(f.persist).not.toHaveBeenCalled();
+        expect(f.status).toHaveBeenLastCalledWith(reason + separator + instruction, { label: 'Retry', run: expect.any(Function) });
+        f.recover();
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.status).toHaveBeenLastCalledWith('');
+        await f.reload();
+        expect(layer().style.translate).toBe(draft);
+    });
+
+    it.each([['Retry', offline], ['online', offline], ['reopen', offline], ['Retry', browserOffline], ['online', browserOffline]] as const)(
+        'keeps two moves and a rename waiting for %s (%o)', async (recovery, offline) => {
+        const f = await studio({ device: true });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const drag = () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
+        };
+        const titleButton = (title: string) => f.host.querySelector<HTMLButtonElement>(`button[aria-label="${title}: rename or link to a Project"]`);
+        const retry = () => {
+            expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached. Edits are saved on this device.', { label: 'Retry', run: expect.any(Function) });
+            return (f.status.mock.lastCall![1] as { run(): Promise<void> }).run;
+        };
+        const original = layer().style.translate;
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockRejectedValue(offline());
+        f.conflict(offline());
+        await act(async () => drag());
+        const first = layer().style.translate;
+        expect(first).not.toBe(original);
+        await act(async () => drag());
+        const second = layer().style.translate;
+        expect(second).not.toBe(first);
+        await act(async () => titleButton('Pricing')!.click());
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Rename"]')!.click());
+        const field = f.host.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]')!;
+        field.value = 'Pricing 2027';
+        await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        expect(titleButton('Pricing 2027')).not.toBeNull();
+        expect(f.persist).not.toHaveBeenCalled();
+        expect(f.writes()).toHaveLength(1);
+        await act(async () => retry()());
+        expect(layer().style.translate).toBe(second);
+        expect(titleButton('Pricing 2027')).not.toBeNull();
+
+        if (recovery === 'reopen') {
+            await f.reload();
+            expect(layer().style.translate).toBe(second);
+            expect(titleButton('Pricing 2027')).not.toBeNull();
+        }
+        f.executeAction.mockClear();
+        f.reopen.mockImplementation(read);
+        f.recover();
+        await act(async () => {
+            if (recovery === 'online') window.dispatchEvent(new Event('online'));
+            else {
+                const run = retry();
+                await Promise.all([run(), run()]);
+            }
+        });
+        expect(f.executeAction.mock.calls.map(([id]) => id)).toEqual([
+            DESIGN_ACTION_IDS.edit, DESIGN_ACTION_IDS.edit, DESIGN_ACTION_IDS.update,
+        ]);
+        const sent = f.writes().map(([, request]) => (request as { operations: { styles: { translate: string } }[] }).operations[0]!.styles.translate);
+        const style = document.createElement('span').style;
+        expect(sent.map(translate => {
+            style.translate = translate;
+            return style.translate;
+        })).toEqual([first, second]);
+        expect(f.nodes()[f.layerId]).toMatchObject({ styles: { translate: sent[1] } });
+        expect(titleButton('Pricing 2027')).not.toBeNull();
+        expect(f.status).toHaveBeenLastCalledWith('');
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.update)).toHaveLength(1);
+    });
+
+    it('asks before replaying a waiting move over a collaborator’s edit when the browser comes online', async () => {
+        const f = await studio({ device: true });
+        const read = f.reopen.getMockImplementation()!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const original = layer().style.translate;
+        f.reopen.mockRejectedValue(offline());
+        f.conflict(offline());
+        await act(async () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
+        });
+        const moved = layer().style.translate;
+        expect(moved).not.toBe(original);
+        await f.editFromAnotherStudio([{ op: 'set_styles', nodeId: f.layerId, styles: { translate: '50px 40px' } }]);
+        f.reopen.mockImplementation(read);
+        f.recover();
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(layer().style.translate).toBe('50px 40px');
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.status).toHaveBeenLastCalledWith(expect.stringContaining('Retry replaces the other version'), {
+            label: 'Retry', run: expect.any(Function),
+        });
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(layer().style.translate).toBe(moved);
+    });
+
+    it('sends a waiting edit once the Home answers, when the browser was online before the App was connected', async () => {
+        const f = await studio({ device: true });
+        f.conflict(browserOffline());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(f.persist).not.toHaveBeenCalled();
+        f.recover();
+        await act(async () => f.connection('lost'));
+        expect(f.persist).not.toHaveBeenCalled();
+        await act(async () => f.connection('back'));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.status).toHaveBeenLastCalledWith('');
+        await act(async () => f.connection('back'));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+    });
+
+    it('undoes and redoes a waiting edit while the Home is offline', async () => {
+        const f = await studio({ device: true });
+        const count = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .reduce((total, placement) => total + (placement.shadowRoot?.querySelectorAll('[data-sc-layer]').length ?? 0), 0);
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockRejectedValue(offline());
+        f.conflict(offline());
+        const original = count();
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        const duplicated = count();
+        expect(duplicated).toBeGreaterThan(original);
+        const band = (name: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${name}"]`)!;
+        await act(async () => band('Undo').click());
+        expect(count()).toBe(original);
+        await act(async () => band('Redo').click());
+        expect(count()).toBe(duplicated);
+        f.reopen.mockImplementation(read);
+        f.recover();
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        expect(count()).toBe(duplicated);
+        await act(async () => band('Undo').click());
+        expect(count()).toBe(original);
+    });
+
+    it('brings changes the Home never answered back after the page was closed', async () => {
+        const f = await studio({ device: true });
+        const before = Object.keys(f.nodes());
+        const otherLayerId = Object.entries(f.nodes()).find(([id, node]) => id !== f.layerId && node.kind === 'element'
+            && !node.children.includes(f.layerId))![0];
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        f.reopen.mockRejectedValue(new Error('Offline'));
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section><p>First</p></section>']]));
+            f.clipboard('paste', new Map([['text/html', '<aside><p>Second</p></aside>']])); });
+        expect(Object.keys(f.nodes())).toEqual(before);
+
+        f.recover();
+        f.reopen.mockImplementation(async () => { throw new Error('Unexpected reopen'); });
+        await f.reload();
+        const tags = () => Object.values(f.nodes()).flatMap(node => node.kind === 'element' ? [node.tag] : []);
+        await vi.waitFor(() => expect(tags()).toEqual(expect.arrayContaining(['section', 'aside'])));
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.status).not.toHaveBeenLastCalledWith(expect.any(String), expect.anything());
+
+        // Answered changes are gone from the device, so another visit saves nothing again.
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: otherLayerId }]);
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(3);
+    });
+
+    it('asks before changes from a closed page replace what somebody else saved meanwhile', async () => {
+        const f = await studio({ device: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
         const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
             .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
-        const startTyping = () => layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Typed offline';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        f.recover();
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
+        await f.reload();
+        await vi.waitFor(() => expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) }));
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator' });
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Typed offline' });
+    });
+
+    it.each(['close', 'retry after deletion', 'retry while present'] as const)(
+        'settles a text conflict when the person chooses to %s', async choice => {
+            const f = await studio({ device: true, observeSaves: 'plain' });
+            const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+            const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+            await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
+            await act(async () => {
+                layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                layer().textContent = 'Text still waiting';
+                layer().dispatchEvent(new FocusEvent('blur'));
+            });
+            const run = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+            const retry = { label: 'Retry', run: expect.any(Function) };
+            const copy = [expect.stringContaining('Text still waiting'), { label: 'Copy', run: expect.any(Function) }] as const;
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), retry);
+            if (choice !== 'retry while present') {
+                await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
+                await act(async () => f.publishRevision());
+            }
+
+            if (choice !== 'close') await run();
+            if (choice === 'retry while present') {
+                expect(f.nodes()[textId]).toMatchObject({ text: 'Text still waiting' });
+                expect(f.waitingEditCount()).toBe(0);
+                return;
+            }
+
+            const writeText = vi.fn(async (_text: string) => {}).mockRejectedValueOnce(new Error('blocked'));
+            vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+            if (choice === 'retry after deletion') {
+                expect(f.status).toHaveBeenLastCalledWith(...copy);
+                await run();
+            }
+            f.status.mockClear();
+            await f.reload();
+            expect(f.status).toHaveBeenLastCalledWith(...copy);
+            if (choice === 'close') await run();
+            expect(f.waitingEditCount()).toBe(1);
+            await run();
+            expect(writeText).toHaveBeenLastCalledWith('Text still waiting');
+            expect(f.waitingEditCount()).toBe(0);
+        },
+    );
+
+    it.each(['deleted', 'locked'] as const)('gives text back when its layer was %s before it was saved', async state => {
+        const f = await studio({ device: true });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        f.conflict(offline());
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Text still waiting';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        f.recover();
+        await f.editFromAnotherStudio(state === 'deleted' ? [{ op: 'delete', nodeId: f.layerId }]
+            : [{ op: 'set_attributes', nodeId: f.layerId, attributes: { 'data-design-lock': 'full' } }]);
+        const offered = [expect.stringContaining('Text still waiting'), { label: 'Copy', run: expect.any(Function) }];
+        const copy = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        writeText.mockRejectedValueOnce(new Error('blocked'));
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            expect(f.status).toHaveBeenLastCalledWith(...offered);
+            await copy();
+        }
+        expect(writeText).toHaveBeenLastCalledWith('Text still waiting');
+        f.status.mockClear();
+        await f.reload();
+        expect(f.status).not.toHaveBeenCalledWith(...offered);
+        expect(f.persist).toHaveBeenCalledOnce();
+    });
+
+    it('gives back every waiting text when copies of one template share a layer', async () => {
+        const f = await studio({ device: true, sameLayersInCheckout: true });
+        const type = (frame: string, text: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll(`[data-dce-placement^="${frame}:"]`)]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer.textContent = text;
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        f.conflict(offline());
+        await type(f.frameId, 'Pricing, first try');
+        await type(f.frameId, 'Pricing, waiting');
+        await type('checkout', 'Checkout, waiting');
+        f.recover();
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }], 'checkout');
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        await f.reload();
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(writeText).toHaveBeenLastCalledWith('Pricing, waiting\n\nCheckout, waiting');
+    });
+
+    it('offers the deleted layer text after a second Retry saves another layer', async () => {
+        const f = await studio({ device: true, sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const type = (frame: string, text: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll(`[data-dce-placement^="${frame}:"]`)]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer.textContent = text;
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        f.conflict(offline());
+        await type(f.frameId, 'Text from the deleted layer');
+        await type('checkout', 'Text saved on Retry');
+        f.recover();
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }], 'checkout');
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        const run = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        const retry = { label: 'Retry', run: expect.any(Function) };
+        await f.reload();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), retry);
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await run();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), retry);
+        f.recover();
+        await run();
+        const copy = [expect.stringContaining('Text from the deleted layer'), { label: 'Copy', run: expect.any(Function) }];
+        expect(f.status).toHaveBeenLastCalledWith(...copy);
+        await run();
+        expect(writeText).toHaveBeenCalledExactlyOnceWith('Text from the deleted layer');
+        f.status.mockClear();
+        await f.reload();
+        expect(f.status).not.toHaveBeenCalledWith(...copy);
+    });
+
+    it('keeps the next change when the device cannot be read while the one before is confirmed', async () => {
+        const first = Promise.withResolvers<void>();
+        const f = await studio({ device: true, beforeEdit: () => first.promise });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
         const type = (text: string) => act(async () => {
-            startTyping();
-            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
             layer().textContent = text;
             layer().dispatchEvent(new FocusEvent('blur'));
         });
-        const original = layer().textContent;
-        const read = f.reopen.getMockImplementation()!;
-        f.reopen.mockRejectedValue(new Error('Offline'));
+        try {
+            await type('First');
+            await type('Second');
+            f.persist.mockImplementationOnce(() => f.conflict(offline()));
+            f.deviceReads.mockResolvedValue(false);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        expect(f.nodes()[textId]).toMatchObject({ text: 'First' });
+        expect(f.persist).toHaveBeenCalledOnce();
+        f.deviceReads.mockResolvedValue(true);
+        f.recover();
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Second' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(2);
+    });
+
+    it('still asks after a refused edit and the one behind it were left without Retry', async () => {
+        const first = Promise.withResolvers<void>();
+        const f = await studio({ device: true, beforeEdit: () => first.promise });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
         try {
             await type('Local A');
-            expect(started).toHaveBeenCalledOnce();
             await type('Local B');
+            await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
         } finally {
-            await act(async () => first.reject(new PluginError({ code: 'action_failed' })));
+            await act(async () => first.resolve());
         }
-        expect(layer().textContent).toBe(original);
-        await act(async () => { startTyping(); });
-        expect(layer().getAttribute('contenteditable')).not.toBe('plaintext-only');
-        expect(f.persist).not.toHaveBeenCalled();
-
-        const retry = () => {
-            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
-            return act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
-        };
-        await retry();
-        expect(f.persist).not.toHaveBeenCalled();
-        f.reopen.mockImplementation(read);
-        await retry();
+        const saves = f.persist.mock.calls.length;
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            await vi.waitFor(() => expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) }));
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator' });
+            expect(f.persist).toHaveBeenCalledTimes(saves);
+        }
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
-        expect(layer().textContent).toBe('Local B');
-        expect(f.status).toHaveBeenLastCalledWith('');
+        const kept = f.persist.mock.calls.length;
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(kept);
+    });
+
+    it.each([
+        ['the same text', 'refused', true], ['the same text', 'offline', true], ['the same deletion', 'offline', true],
+        ['the same text', 'offline', false],
+    ] as const)('after %s was saved elsewhere, %s here, asks before replacing other work: %s', async (same, answer, touched) => {
+        const first = Promise.withResolvers<void>();
+        const f = await studio({ device: true, ...(answer === 'refused' ? { beforeEdit: () => first.promise } : {}) });
+        const texts = Object.entries(f.nodes()).flatMap(([id, node]) => node.kind === 'element' && node.children.length === 1
+            && f.nodes()[node.children[0]!]?.kind === 'text' ? [{ id, textId: node.children[0]! }] : []);
+        const heading = { id: f.layerId, textId: (f.nodes()[f.layerId] as { children: string[] }).children[0]! };
+        const others = texts.filter(({ id }) => id !== heading.id);
+        const [subtitle, footer] = [others[0]!, others.at(-1)!];
+        expect(footer.id).not.toBe(subtitle.id);
+        const layer = (id: string) => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        const type = (id: string, text: string) => act(async () => {
+            layer(id).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer(id).textContent = text;
+            layer(id).dispatchEvent(new FocusEvent('blur'));
+        });
+        if (answer === 'offline') f.conflict(offline());
+        try {
+            if (same === 'the same text') await type(heading.id, 'Same heading');
+            else {
+                await act(async () => {
+                    layer(heading.id).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+                });
+                await act(async () => { f.key('Delete'); });
+                expect(layer(heading.id)).toBeUndefined();
+            }
+            await type(subtitle.id, 'My subtitle');
+            await f.editFromAnotherStudio([
+                same === 'the same text' ? { op: 'set_text', nodeId: heading.textId, text: 'Same heading' } : { op: 'delete', nodeId: heading.id },
+                { op: 'set_text', nodeId: (touched ? subtitle : footer).textId, text: 'Collaborator' },
+            ]);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        f.recover();
+        const saves = f.persist.mock.calls.length;
+        if (!touched) {
+            await f.reload();
+            expect(f.nodes()[subtitle.textId]).toMatchObject({ text: 'My subtitle' });
+            expect(f.nodes()[footer.textId]).toMatchObject({ text: 'Collaborator' });
+            expect(f.persist).toHaveBeenCalledTimes(saves + 1);
+            return;
+        }
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            await vi.waitFor(() => expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) }));
+            expect(f.nodes()[subtitle.textId]).toMatchObject({ text: 'Collaborator' });
+            expect(f.persist).toHaveBeenCalledTimes(saves);
+        }
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.nodes()[subtitle.textId]).toMatchObject({ text: 'My subtitle' });
+        const kept = f.persist.mock.calls.length;
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(kept);
+    });
+
+    it.each(['Edit with an agent', 'Copy to', 'Update available · v2', 'Export / Code', 'Share'] as const)(
+        'uses the saved design for %s after a failed save', async action => {
+            vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+            const openSideChat = vi.fn(async (_input: OpenSideChatRequest) => {});
+            const openWorkShare = vi.fn(async () => {});
+            const f = await studio({ device: true, handoffs: { openSideChat, openWorkShare,
+                storeCopy: { lineage: { source: { sourceId: 'community', itemId: 'pricing', version: '1' },
+                    baseContentHash: 'a'.repeat(64) }, contentHash: 'b'.repeat(64) } } });
+            const button = (label: string) => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+                .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+            const press = async () => {
+                if (action === 'Copy to') await act(async () => button('Pricing: rename or link to a Project').click());
+                const trigger = button(action);
+                trigger.getBoundingClientRect = () => new DOMRect(900, 12, 72, 32);
+                await act(async () => trigger.click());
+                if (action === 'Share') {
+                    const share = [...f.host.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+                        .find(item => item.textContent?.includes('Share design'));
+                    if (share) await act(async () => share.click());
+                }
+            };
+            const calls = (id: string) => f.executeAction.mock.calls.filter(([name]) => name === id);
+            f.conflict(offline());
+            await act(async () => { f.key('d', { ctrlKey: true }); });
+            await press();
+            expect(openSideChat).not.toHaveBeenCalled();
+            expect(openWorkShare).not.toHaveBeenCalled();
+            for (const id of [DESIGN_ACTION_IDS.duplicate, DESIGN_ACTION_IDS.exportCode, 'registries.items.read']) expect(calls(id)).toHaveLength(0);
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            f.recover();
+            if (action === 'Export / Code' && f.host.querySelector('.dce-xp')) await press();
+            await press();
+            expect(f.persist).toHaveBeenCalledOnce();
+            const revision = { headerVersion: 1, bodyVersion: 2 };
+            if (action === 'Edit with an agent') {
+                expect(openSideChat.mock.calls[0]?.[0]).toHaveProperty('seed.currentUiContext.detail.expectedRevision', revision);
+            } else if (action === 'Copy to') {
+                expect(calls(DESIGN_ACTION_IDS.duplicate)[0]?.[1]).toMatchObject({ revision });
+            } else if (action === 'Update available · v2') {
+                expect(calls('registries.items.read')).toHaveLength(2);
+                const compareAt = f.executeAction.mock.calls.findIndex(([id]) => id === 'registries.items.read');
+                expect(f.persist.mock.invocationCallOrder[0]).toBeLessThan(f.executeAction.mock.invocationCallOrder[compareAt]!);
+                expect(f.host.textContent).toContain('Your saved copy');
+            } else if (action === 'Export / Code') {
+                expect(calls(DESIGN_ACTION_IDS.exportCode)[0]?.[1]).toMatchObject({ revision });
+            } else {
+                expect(openWorkShare).toHaveBeenCalledOnce();
+                expect(f.persist.mock.invocationCallOrder[0]).toBeLessThan(openWorkShare.mock.invocationCallOrder[0]!);
+            }
+        },
+    );
+
+    it('saves a waiting edit before Implement, and hands nothing on while the Home is away', async () => {
+        const onImplement = vi.fn(async () => {});
+        const f = await studio({ device: true, onImplement });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
+        const implement = async () => { await press('Export / Code'); await press('Implement'); };
+        f.conflict(offline());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        await implement();
+        expect(onImplement).not.toHaveBeenCalled();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+        f.recover();
+        await implement();
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(onImplement).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ revision: expect.objectContaining({ bodyVersion: 2 }) }), f.frameId);
+    });
+
+    it('saves nothing twice when the page closed before the answer to a saved change arrived', async () => {
+        const answer = Promise.withResolvers<void>();
+        const f = await studio({ device: true });
+        const run = f.executeAction.getMockImplementation()!;
+        f.executeAction.mockImplementation(async (...args) => {
+            const result = await run(...args);
+            if (args[0] === DESIGN_ACTION_IDS.edit) await answer.promise;
+            return result;
+        });
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section><p>Imported</p></section>']])); });
+        const saved = structuredClone(f.nodes());
+        f.executeAction.mockImplementation(run);
+        await f.reload();
+        await act(async () => answer.resolve());
+        expect(f.nodes()).toEqual(saved);
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(f.status).not.toHaveBeenLastCalledWith(expect.any(String), expect.anything());
+    });
+
+    it('keeps a title typed without a connection for the next visit', async () => {
+        const f = await studio({ device: true });
+        const button = (label: string) => [...f.host.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        const rename = async (title: string) => {
+            await act(async () => button('Pricing: rename or link to a Project').click());
+            await act(async () => button('Rename').click());
+            const field = f.host.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]')!;
+            field.value = title;
+            await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        };
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await rename('Pricing 2027');
+        f.recover();
+        await f.reload();
+        await vi.waitFor(() => expect(button('Pricing 2027: rename or link to a Project')).toBeDefined());
+        expect(f.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.update)).toHaveLength(2);
     });
 
     it('says why an edit failed and Retry saves the same edit', async () => {
@@ -4421,6 +6841,49 @@ describe('Studio editing commands', () => {
         await act(async () => retry.run());
         expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ tag: 'section' }));
         expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
+    it.each([3, 2])('finishes a three-file import when file %i fails before saving', async (failedFile) => {
+        let attempts = 0;
+        const f = await studio({ beforeEdit: async () => {
+            if (++attempts === failedFile) throw new PluginError({ code: 'action_failed' });
+        } });
+        const panel = await openInsertPanel(f.host, 'uploads');
+        await act(async () => insertChoice(panel, 'Import assets').click());
+
+        const chooser = f.host.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+        const files = (['circle', 'rect', 'ellipse'] as const).map(tag => {
+            const svg = `<svg viewBox="0 0 10 10"><${tag}/></svg>`;
+            const file = new File([svg], tag + '.svg', { type: 'image/svg+xml' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+            return file;
+        });
+        Object.defineProperty(chooser, 'files', { configurable: true, value: files });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
+        await act(async () => submit.click());
+
+        const names = files.map(file => file.name);
+        const placed = () => Object.values(f.nodes()).flatMap(node => node.kind === 'element' && node.tag === 'img' ? [node.attributes.alt] : []);
+        const attempted = () => f.writes().map(([, payload]) => {
+            const edit = payload as { operations: Array<{ layerTree?: { roots: string[]; nodes: Record<string, { attributes: { alt?: string } }> } }> };
+            const tree = edit.operations[0]?.layerTree;
+            return tree?.nodes[tree.roots[0]!]!.attributes.alt;
+        });
+        expect(attempted()).toEqual(names.slice(0, failedFile));
+        expect(placed()).toEqual(names.slice(0, failedFile - 1));
+        const retry = f.status.mock.lastCall![1] as { label: string; run(): Promise<void> };
+        expect(retry.label).toBe('Retry');
+        await act(async () => retry.run());
+
+        expect(attempted()).toEqual([...names.slice(0, failedFile), ...names.slice(failedFile - 1)]);
+        expect(placed()).toEqual(names);
+        expect(f.host.querySelector('[aria-label="Import preview"]')).toBeNull();
+
+        await f.reload();
+        expect(placed()).toEqual(names);
+        expect(f.media()!.assets.size).toBe(names.length);
     });
 
     it('commits two selected editable SVGs in one Work edit', async () => {
@@ -4489,6 +6952,65 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(0);
     });
 
+    it.each(['stop', 'dial'] as const)('cancels the Fill %s drag without an edit or history entry and writes once on release', async gesture => {
+        const original = 'linear-gradient(90deg, red 20%, gold 60%)';
+        const expected = gesture === 'stop'
+            ? 'linear-gradient(90deg, gold 60%, red 80%)'
+            : 'linear-gradient(180deg, red 20%, gold 60%)';
+        const f = await studio({ background: original });
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        const fill = f.host.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!;
+        await act(async () => fill.click());
+        const bar = f.host.querySelector<HTMLElement>('[data-design-fill-bar]')!;
+        const stop = bar.querySelector<HTMLElement>('[aria-label="Stop 1"]')!;
+        const dial = f.host.querySelector<HTMLElement>('[aria-label="Angle dial"]')!;
+        const angle = f.host.querySelector<HTMLInputElement>('input[aria-label="Angle"]')!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        bar.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+        dial.getBoundingClientRect = () => new DOMRect(0, 0, 40, 40);
+        const canvasBackground = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`))
+            .find(Boolean)!.style.background;
+        const pointer = (type: string, target: EventTarget, x: number, y: number, pointerId = 1) =>
+            target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), { pointerId }));
+        const moveX = gesture === 'stop' ? 80 : 20;
+        const moveY = gesture === 'stop' ? 0 : 40;
+        const drag = () => {
+            if (gesture === 'stop') pointer('pointerdown', stop, 20, 0);
+            else pointer('pointerdown', dial, 40, 20);
+            pointer('pointermove', window, moveX, moveY);
+        };
+
+        const previousBar = bar.style.background;
+        expect(canvasBackground()).toBe(original);
+        await act(async () => drag());
+        expect(canvasBackground()).toBe(expected);
+        await act(async () => pointer('pointercancel', window, moveX, moveY, 2));
+        expect(canvasBackground()).toBe(expected);
+        expect(f.writes()).toHaveLength(0);
+        await act(async () => pointer('pointercancel', window, moveX, moveY));
+        expect(f.writes()).toHaveLength(0);
+        expect(undo().disabled).toBe(true);
+        expect(canvasBackground()).toBe(original);
+        expect(stop.style.left).toBe('20%');
+        expect(bar.style.background).toBe(previousBar);
+        expect(angle.value).toBe('90');
+        expect(dial.style.getPropertyValue('--a')).toBe('90deg');
+        expect(fill.textContent).toContain('Linear · 90°');
+
+        await act(async () => {
+            drag();
+            pointer('pointerup', window, moveX, moveY);
+        });
+        expect(f.writes()).toHaveLength(1);
+        expect(canvasBackground()).toBe(expected);
+        expect(undo().disabled).toBe(false);
+        await act(async () => undo().click());
+        expect(undo().disabled).toBe(true);
+        expect(canvasBackground()).toBe(original);
+    });
+
     it('drives Undo and Redo from the band buttons as acknowledged history allows', async () => {
         const f = await studio();
         const band = (name: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${name}"]`)!;
@@ -4505,6 +7027,724 @@ describe('Studio editing commands', () => {
         await act(async () => band('Redo').click());
         expect(Object.keys(f.nodes()).sort()).toEqual(duplicated.sort());
         expect(f.writes()).toHaveLength(3);
+    });
+
+    it.each(['root', 'descendant'] as const)('undoes a duplicate with a locked %s and restores the copy on Redo', async duplicateLock => {
+        const f = await studio({ duplicateLock });
+        const original = structuredClone(f.nodes());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        const duplicated = structuredClone(f.nodes());
+        const copies = Object.keys(duplicated).filter(id => !Object.hasOwn(original, id));
+        expect(copies.length).toBeGreaterThan(0);
+        expect(copies.map(id => duplicated[id]).filter(node => node?.kind === 'element' && node.attributes['data-design-lock']))
+            .toHaveLength(1);
+        expect(f.confirm).not.toHaveBeenCalled();
+
+        // Ordinary Delete on the selected copy still respects its lock.
+        await act(async () => { f.key('Backspace'); });
+        expect(f.nodes()).toEqual(duplicated);
+        expect(f.confirm).not.toHaveBeenCalled();
+
+        const band = (name: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${name}"]`)!;
+        await act(async () => band('Undo').click());
+        expect(f.nodes()).toEqual(original);
+        await act(async () => band('Redo').click());
+        expect(f.nodes()).toEqual(duplicated);
+        expect(f.confirm).not.toHaveBeenCalled();
+    });
+
+    const ownAgent = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
+
+    it.each(['Undo', 'Redo'] as const)('retires whole-Design %s after reopening with newly imported media', async direction => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Ordinary Agent save' }], ownAgent, [f.frameId, 'checkout']);
+        await act(async () => f.publishRevision());
+        expect(band('Undo').disabled).toBe(false);
+        if (direction === 'Redo') await act(async () => band('Undo').click());
+        expect(band(direction).disabled).toBe(false);
+
+        const font = await readStudioTestFont();
+        await f.uploadFromAnotherStudio();
+        await f.addFontFromAnotherStudio(font);
+        const mediaIds = [...f.scene().assets];
+        expect(mediaIds).toHaveLength(2);
+        // A refused local write takes the ordinary reopen path before any revision notification arrives.
+        const readsBefore = f.reopen.mock.calls.length;
+        f.conflict();
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        expect(f.reopen).toHaveBeenCalledTimes(readsBefore + 1);
+        expect(f.status).toHaveBeenLastCalledWith('The Design work changed.');
+
+        await act(async () => band(direction).click());
+        await f.reload();
+        expect(f.scene().assets).toEqual(mediaIds);
+        expect(f.media()?.fontFaces).toEqual([{ assetId: createDesignPackageAssetV1('font/woff2', font).assetId, family: 'Instrument Serif' }]);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('undoes an ordinary Agent save on a %s Design before the canvas edit it followed', async mode => {
+        const f = await studio({ observeSaves: mode });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const original = textOnCanvas().textContent;
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Typed before';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textOnCanvas().textContent).toBe('Typed before');
+        await f.saveObservedText(textId, 'Ordinary Agent save', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(textOnCanvas().textContent).toBe('Ordinary Agent save');
+        expect(button('Undo').disabled).toBe(false);
+        await act(async () => button('Undo').click());
+        expect(textOnCanvas().textContent).toBe('Typed before');
+        expect(button('Redo').disabled).toBe(false);
+        await act(async () => button('Redo').click());
+        expect(textOnCanvas().textContent).toBe('Ordinary Agent save');
+        await act(async () => button('Undo').click());
+        await act(async () => button('Undo').click());
+        expect(textOnCanvas().textContent).toBe(original);
+        expect(button('Undo').disabled).toBe(true);
+        expect(f.historical).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { author: ownAgent, canUndo: true },
+        { author: undefined, canUndo: false },
+    ])('reconciles two coalesced saves after typing (author: $author)', async ({ author, canUndo }) => {
+        const f = await studio({ observeSaves: 'e2ee' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const original = textOnCanvas().textContent;
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Typed before';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textOnCanvas().textContent).toBe('Typed before');
+        expect(button('Undo').disabled).toBe(false);
+        await f.saveObservedText(textId, 'Agent one', author);
+        await f.saveObservedText(textId, 'Agent two', author);
+        await act(async () => f.publishRevision());
+
+        expect(f.historical).toHaveBeenCalledExactlyOnceWith({ bodyVersion: 3, headerVersion: 1 });
+        expect(textOnCanvas().textContent).toBe('Agent two');
+        expect(button('Redo').disabled).toBe(true);
+        expect(button('Undo').disabled).toBe(!canUndo);
+        if (!canUndo) return;
+
+        for (const text of ['Agent one', 'Typed before', original]) {
+            await act(async () => button('Undo').click());
+            expect(textOnCanvas().textContent).toBe(text);
+        }
+        expect(button('Undo').disabled).toBe(true);
+        for (const text of ['Typed before', 'Agent one', 'Agent two']) {
+            await act(async () => button('Redo').click());
+            expect(textOnCanvas().textContent).toBe(text);
+        }
+        expect(button('Redo').disabled).toBe(true);
+    });
+
+    it.each([
+        { kind: 'person', accountId: 'collaborator' },
+        { kind: 'agent', accountId: 'collaborator', sessionId: 'another-side-chat' },
+        undefined,
+    ] as const)('keeps an outside save by %j out of ordinary Agent Undo and refuses the stale step', async author => {
+        const f = await studio({ observeSaves: 'e2ee' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        await f.saveObservedText(textId, 'Earlier outside edit', author);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(true);
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        expect(undo().disabled).toBe(false);
+        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(false);
+        await f.saveObservedText(textId, 'Later outside edit', author);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(true);
+        await act(async () => undo().click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Later outside edit' });
+        expect(f.persist).toHaveBeenCalledTimes(4);
+    });
+
+    it.each(['same layer', 'another layer', 'another frame'] as const)('keeps safe text Undo and Redo after a colleague edits %s', async scope => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const baseline = textOnCanvas().textContent;
+        const otherTextId = Object.entries(f.nodes()).find(([id, node]) => id !== textId && node.kind === 'text')![0];
+        const targetId = scope === 'another layer' ? otherTextId : textId;
+        const targetFrame = scope === 'another frame' ? 'checkout' : f.frameId;
+        const peerText = () => f.scene().frames[targetFrame]!.layerTree.nodes[targetId];
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Owner text';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textOnCanvas().textContent).toBe('Owner text');
+        expect(button('Undo').disabled).toBe(false);
+
+        await f.saveObservedText(targetId, 'Colleague text', { kind: 'person', accountId: 'collaborator' }, targetFrame);
+        await act(async () => f.publishRevision());
+        expect(peerText()).toMatchObject({ text: 'Colleague text' });
+        if (scope === 'same layer') {
+            expect(button('Undo').disabled).toBe(true);
+        } else {
+            expect(button('Undo').disabled).toBe(false);
+            await act(async () => button('Undo').click());
+            expect(textOnCanvas().textContent).toBe(baseline);
+            expect(peerText()).toMatchObject({ text: 'Colleague text' });
+            expect(button('Redo').disabled).toBe(false);
+            await act(async () => button('Redo').click());
+            expect(textOnCanvas().textContent).toBe('Owner text');
+        }
+        await f.reload();
+        expect(peerText()).toMatchObject({ text: 'Colleague text' });
+        expect(textOnCanvas().textContent).toBe(scope === 'same layer' ? 'Colleague text' : 'Owner text');
+    });
+
+    it.each([
+        ['Undo', 'same layer'], ['Undo', 'another layer'],
+        ['Redo', 'same layer'], ['Redo', 'another layer'],
+    ] as const)('retries only the pressed %s when an unseen peer edits %s', async (direction, scope) => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const otherTextId = Object.entries(f.nodes()).find(([id, node]) => id !== textId && node.kind === 'text')![0];
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const baseline = textOnCanvas().textContent;
+        const originalOther = f.scene().frames.checkout!.layerTree.nodes[textId];
+        const saveOther = async () => {
+            await f.saveObservedText(textId, 'Earlier on Other', ownAgent, 'checkout');
+            await act(async () => f.publishRevision());
+        };
+        if (direction === 'Undo') await saveOther();
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Local on Hero';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        if (direction === 'Redo') {
+            await saveOther();
+            await act(async () => button('Undo').click());
+            await act(async () => button('Undo').click());
+        }
+        expect(button(direction).disabled).toBe(false);
+
+        const peerText = scope === 'same layer' ? textId : otherTextId;
+        await f.saveObservedText(peerText, 'Unseen peer on Hero', { kind: 'person', accountId: 'collaborator' });
+        const persistedBefore = f.persist.mock.calls.length;
+        await act(async () => button(direction).click());
+        expect(f.persist).toHaveBeenCalledTimes(persistedBefore);
+        expect(f.writes().at(-1)?.[1]).toMatchObject({ frameId: f.frameId });
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toEqual(direction === 'Undo'
+            ? { ...originalOther, text: 'Earlier on Other' } : originalOther);
+        expect(f.persist).toHaveBeenCalledTimes(persistedBefore + (scope === 'same layer' ? 0 : 1));
+        if (scope === 'same layer') {
+            expect(f.status).toHaveBeenLastCalledWith('This Design version is unavailable.');
+        } else {
+            expect(f.writes().at(-1)?.[1]).toMatchObject({ frameId: f.frameId });
+        }
+        await f.reload();
+        expect(textOnCanvas().textContent).toBe(scope === 'same layer' ? 'Unseen peer on Hero'
+            : direction === 'Undo' ? baseline : 'Local on Hero');
+        expect(f.nodes()[peerText]).toMatchObject({ text: 'Unseen peer on Hero' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toEqual(direction === 'Undo'
+            ? { ...originalOther, text: 'Earlier on Other' } : originalOther);
+    });
+
+    it('retries the same Undo after an artifact write is temporarily refused', async () => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textLayer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const baseline = textLayer().textContent;
+        const other = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
+        await f.saveObservedText(textId, 'Earlier on Other', other, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => {
+            const layer = textLayer();
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer.textContent = 'Local on Hero';
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textLayer().textContent).toBe('Local on Hero');
+        const persistedBeforeUndo = f.persist.mock.calls.length;
+        const undo = f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        expect(undo.disabled).toBe(false);
+        f.conflict(new PluginError({ code: 'action_failed', message: 'Failed to update artifact: 503' }));
+        await act(async () => undo.click());
+        expect(f.persist).toHaveBeenCalledTimes(persistedBeforeUndo);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        f.recover();
+        await act(async () => retry!.run());
+        expect(f.persist).toHaveBeenCalledTimes(persistedBeforeUndo + 1);
+        await f.reload();
+        expect(textLayer().textContent).toBe(baseline);
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Earlier on Other' });
+    });
+
+    it('refuses the stale Side Chat Undo without touching its earlier edit on Other', async () => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        await f.saveObservedText(textId, 'Earlier on Other', ownAgent, 'checkout');
+        await act(async () => f.publishRevision());
+        const receipt = await f.saveObservedText(textId, 'Agent on Hero', ownAgent);
+        await act(async () => f.publishRevision());
+        await act(async () => receipt());
+        const offer = f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
+        expect(offer).toMatchObject({ state: 'applied', input: { frameId: f.frameId } });
+
+        await f.saveObservedText(textId, 'Unseen peer on Hero', { kind: 'person', accountId: 'collaborator' });
+        await expect(f.executeAction(DESIGN_ACTION_IDS.edit, offer!.input)).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Unseen peer on Hero' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Earlier on Other' });
+    });
+
+    it('offers Undo for a directly approved Agent edit and keeps the collaborator’s other frame', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const shownText = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`))
+            .find(Boolean)?.textContent;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.commands).toEqual(expect.arrayContaining([
+            expect.objectContaining({ command: expect.objectContaining({ action: DESIGN_ACTION_IDS.edit }) }),
+        ]));
+
+        await f.approveDirectAgentText(textId, 'Direct Agent text');
+        await act(async () => f.publishRevision());
+        expect(shownText()).toBe('Direct Agent text');
+        expect.soft(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toMatchObject({ state: 'applied', observedSessionId: ownAgent.sessionId });
+        expect(undo().disabled).toBe(false);
+
+        await f.saveObservedText(textId, 'Collaborator text', { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => undo().click());
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
+        expect(f.nodes()[textId]).toEqual(original);
+    });
+
+    it.each(['before', 'after'] as const)('records one Agent step when the receipt arrives %s the watch', async timing => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const operations = [
+            { op: 'set_styles', nodeId: f.layerId, styles: { translate: '20px 4px' } },
+            { op: 'set_text', nodeId: textId, text: 'Pinned Agent edit' },
+        ] satisfies DesignLayerEditV1[];
+        const receipt = await f.saveObservedEdit(operations, ownAgent);
+        if (timing === 'before') await act(async () => receipt());
+        await act(async () => f.publishRevision());
+        if (timing === 'after') {
+            expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toMatchObject({
+                state: 'applied', observedSessionId: ownAgent.sessionId,
+            });
+            await act(async () => receipt());
+        }
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit?.input).toMatchObject({
+            operations: [expect.objectContaining({ op: 'set_text' }), expect.objectContaining({ op: 'set_styles' })],
+        });
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(button('Undo').disabled).toBe(true);
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Pinned Agent edit' });
+        expect(button('Redo').disabled).toBe(true);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Pinned Agent edit' });
+        expect(button('Undo').disabled).toBe(true);
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toBeUndefined();
+    });
+
+    it('undoes an observed Agent deletion with its original layer IDs and leaves the other frame intact', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const tree = f.scene().frames[f.frameId]!.layerTree;
+        const textId = (tree.nodes[f.layerId] as { children: string[] }).children[0]!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        await f.saveObservedEdit([{ op: 'delete', nodeId: f.layerId }], ownAgent);
+        await act(async () => f.publishRevision());
+        expect(f.nodes()[f.layerId]).toBeUndefined();
+        await f.saveObservedText(textId, 'Peer text', { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => button('Undo').click());
+        expect(f.scene().frames[f.frameId]!.layerTree).toEqual(tree);
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Peer text' });
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[f.layerId]).toBeUndefined();
+    });
+
+    it('keeps whole-version Undo for an observed Agent save to two frames', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.scene().frames;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Two frames' }], ownAgent, [f.frameId, 'checkout']);
+        await act(async () => f.publishRevision());
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toBeUndefined();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Two frames' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Two frames' });
+        await act(async () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
+        expect(f.scene().frames[f.frameId]!.layerTree).toEqual(original[f.frameId]!.layerTree);
+        expect(f.scene().frames.checkout!.layerTree).toEqual(original.checkout!.layerTree);
+    });
+
+    it('finishes Undo without restoring twice when the saved drawing cannot be read', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Two frames' }], ownAgent, [f.frameId, 'checkout']);
+        await act(async () => f.publishRevision());
+        expect(band('Undo').disabled).toBe(false);
+
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+        await act(async () => band('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => retry.run());
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(band('Redo').disabled).toBe(false);
+        await act(async () => band('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Two frames' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Two frames' });
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Two frames' });
+    });
+
+    it('keeps a different Session’s observed Agent edit out of the open Side Chat', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        await f.saveObservedText(textId, 'Other Session', { ...ownAgent, sessionId: 'other' });
+        await act(async () => f.publishRevision());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Other Session' });
+        expect(f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit).toBeUndefined();
+        expect(f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.disabled).toBe(false);
+    });
+
+    it('uses the late Agent receipt to undo its frame after a collaborator saves another frame', async () => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const receipt = await f.saveObservedText(textId, 'Own Agent text', ownAgent);
+        await act(async () => f.publishRevision());
+        await f.saveObservedText(textId, 'Collaborator text', { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => receipt());
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
+        await act(async () => button('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Own Agent text' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator text' });
+    });
+
+    it.each([
+        ['early Undo', true], ['late Undo', true], ['Redo', true], ['late Undo', false],
+    ] as const)('leaves a collaborator’s shared parameter in place after %s (initial declaration: %s)', async (replay, declared) => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const setParameter = (value: string): DesignLayerEditV1[] => [
+            { op: 'set_parameters', parameters: [{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: value }] },
+        ];
+        if (declared) {
+            await f.saveObservedEdit(setParameter('Initial'), { kind: 'person', accountId: 'owner' });
+            await act(async () => f.publishRevision());
+        }
+        const receipt = await f.saveObservedEdit(setParameter('Mine'), ownAgent);
+        await act(async () => f.publishRevision());
+        if (replay !== 'late Undo') {
+            await act(async () => receipt());
+            expect(button('Undo').disabled).toBe(false);
+        }
+        if (replay === 'Redo') {
+            await act(async () => button('Undo').click());
+            expect(f.scene().parameters).toEqual([{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: 'Initial' }]);
+            expect(button('Redo').disabled).toBe(false);
+        }
+
+        await f.saveObservedEdit(setParameter('Peer'), { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        if (replay === 'late Undo') await act(async () => receipt());
+        await act(async () => button(replay === 'Redo' ? 'Redo' : 'Undo').click());
+
+        expect(f.scene().parameters).toEqual([{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: 'Peer' }]);
+        expect(button(replay === 'Redo' ? 'Redo' : 'Undo').disabled).toBe(true);
+    });
+
+    it.each([
+        ['early', 'bind'], ['late', 'bind'], ['early', 'change'], ['late', 'change'],
+    ] as const)('keeps the token a collaborator edits with the %s Agent receipt (%s)', async (timing, peerEdit) => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true, background: '#123456' });
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        const modeId = f.scene().themeModes[0]!.id;
+        const token = '--sc-shared-accent';
+        const operations: DesignLayerEditV1[] = [
+            { op: 'make_token', nodeId: f.layerId, modeId, token, value: '#123456' },
+        ];
+        const receipt = await f.saveObservedEdit(operations, ownAgent);
+        await act(async () => f.publishRevision());
+        if (timing === 'early') await act(async () => receipt());
+
+        const peerOperations: DesignLayerEditV1[] = peerEdit === 'bind' ? operations : [
+            { op: 'restore_token_binding', modeId, token, value: '#0022ff', layers: { [f.layerId]: { background: `var(${token})` } } },
+        ];
+        await f.saveObservedEdit(peerOperations, { kind: 'person', accountId: 'collaborator' }, 'checkout');
+        await act(async () => f.publishRevision());
+        if (timing === 'late') await act(async () => receipt());
+        await act(async () => undo().click());
+
+        expect(f.scene().themeModes[0]!.tokens[token]).toBe(peerEdit === 'bind' ? '#123456' : '#0022ff');
+        expect(f.scene().frames.checkout!.layerTree.nodes[f.layerId]).toMatchObject({ styles: { background: `var(${token})` } });
+        expect(undo().disabled).toBe(true);
+    });
+
+    it.each(['Light', 'Light and Dark'] as const)('a token form saves %s beside the colours a colleague added while it was open', async edited => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true, mountOptions: { editorOptions: { initialSelection: null } } });
+        const mode = (kind: 'light' | 'dark') => f.scene().themeModes.find(candidate => candidate.kind === kind)!;
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === label)!.click());
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+            .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
+        const enter = (label: string, value: string) => act(async () => {
+            const field = f.host.querySelector<HTMLInputElement>(`.dce-tokform input[aria-label="${label} value"]`)!;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await enter('Light', '#112233');
+        if (edited !== 'Light') await enter('Dark', '#445566');
+
+        const colleague = { kind: 'person', accountId: 'collaborator' } as const;
+        const binding = (modeId: string, token: string, value: string): DesignLayerEditV1[] => [
+            { op: 'restore_token_binding', modeId, token, value, layers: { [f.layerId]: { background: `var(${token})` } } },
+        ];
+        await f.saveObservedEdit(binding(mode('light').id, '--sc-team', '#654321'), colleague, 'checkout');
+        await f.saveObservedEdit(binding(mode('dark').id, '--sc-team', '#fedcba'), colleague, 'checkout');
+        if (edited === 'Light') await f.saveObservedEdit(binding(mode('dark').id, '--sc-primary', '#0022ff'), colleague, 'checkout');
+        await act(async () => f.publishRevision());
+        expect(f.host.querySelector<HTMLInputElement>('.dce-tokform input[aria-label="Light value"]')?.value).toBe('#112233');
+        await press('Save token');
+
+        await vi.waitFor(() => expect(mode('light').tokens).toMatchObject({ '--sc-primary': '#112233', '--sc-team': '#654321' }));
+        expect(mode('dark').tokens).toMatchObject({ '--sc-primary': edited === 'Light' ? '#0022ff' : '#445566', '--sc-team': '#fedcba' });
+        await press('Undo');
+        await vi.waitFor(() => expect(mode('light').tokens['--sc-primary']?.toLowerCase()).toBe('#2d4a3e'));
+        expect(mode('light').tokens).toMatchObject({ '--sc-team': '#654321' });
+    });
+
+    it.each(['before', 'after', 'after edit on the same frame'] as const)(
+    'reconciles an Agent receipt %s a collaborator’s picture arrives', async timing => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const receipt = await f.saveObservedText(textId, 'Own Agent text', ownAgent);
+        await act(async () => f.publishRevision());
+        if (timing === 'before') await act(async () => receipt());
+        await f.uploadFromAnotherStudio();
+        if (timing === 'after edit on the same frame') {
+            await f.saveObservedText(textId, 'Collaborator text', { kind: 'person', accountId: 'collaborator' });
+        }
+        await act(async () => f.publishRevision());
+        await act(async () => receipt());
+        const assets = [createDesignPackageAssetV1('image/png', png).assetId];
+        expect(f.scene().assets).toEqual(assets);
+        if (timing === 'after edit on the same frame') {
+            expect(band('Undo').disabled).toBe(true);
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator text' });
+            return;
+        }
+        await act(async () => receipt());
+        expect(band('Undo').disabled).toBe(false);
+        await act(async () => band('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(f.scene().assets).toEqual(assets);
+        expect(band('Undo').disabled).toBe(true);
+        await act(async () => band('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Own Agent text' });
+        expect(f.scene().assets).toEqual(assets);
+    });
+
+    it.each(['separate', 'joined'] as const)('withdraws Agent Undo after a collaborator upload with %s notifications', async notifications => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Agent edit' }], ownAgent, [f.frameId, 'checkout']);
+        if (notifications === 'separate') {
+            await act(async () => f.publishRevision());
+            expect(undo().disabled).toBe(false);
+        }
+        await f.uploadFromAnotherStudio();
+        await act(async () => f.publishRevision());
+        if (notifications === 'joined') {
+            expect(f.historical).toHaveBeenCalledExactlyOnceWith({ bodyVersion: 2, headerVersion: 1 });
+        }
+        const uploads = await openInsertPanel(f.host, 'uploads');
+        expect(insertChoice(uploads, 'Image')).toBeDefined();
+        await act(async () => undo().click());
+        expect(f.scene().assets).toEqual([createDesignPackageAssetV1('image/png', png).assetId]);
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
+        expect(f.called()).not.toContain(DESIGN_ACTION_IDS.restore);
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(undo().disabled).toBe(true);
+    });
+
+    it.each(['restore conflict', 'Retry after a failed read', 'delayed notice after a failed read', 'rebased layer edit'] as const)(
+    'withdraws Agent Undo after a collaborator upload first discovered by %s', async recovery => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Agent edit' }], ownAgent, [f.frameId, 'checkout']);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(false);
+        await f.uploadFromAnotherStudio();
+
+        if (recovery !== 'rebased layer edit') {
+            if (recovery !== 'restore conflict') f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+            await act(async () => undo().click());
+            expect(f.persist).toHaveBeenCalledTimes(2);
+            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(retry?.label).toBe('Retry');
+            if (recovery !== 'delayed notice after a failed read') await act(async () => retry!.run());
+            await act(async () => f.publishRevision());
+        } else {
+            const original = Object.keys(f.nodes());
+            await act(async () => { f.key('d', { ctrlKey: true }); });
+            expect(Object.keys(f.nodes()).length).toBeGreaterThan(original.length);
+            await act(async () => undo().click());
+            expect(Object.keys(f.nodes())).toEqual(original);
+        }
+        await act(async () => undo().click());
+        expect(f.scene().assets).toEqual([createDesignPackageAssetV1('image/png', png).assetId]);
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
+        expect(undo().disabled).toBe(true);
+        if (recovery !== 'rebased layer edit') expect(f.persist).toHaveBeenCalledTimes(2);
+    });
+
+    const reorderPadding = (scope: 'frame' | 'layer', nodeId: string): DesignLayerEditV1[] => {
+        const target = scope === 'frame' ? { op: 'set_frame_styles' } as const : { op: 'set_styles', nodeId } as const;
+        return [null, '10px'].map(value => ({ ...target, styles: { 'padding-left': value } }));
+    };
+
+    function renderedPadding(f: Awaited<ReturnType<typeof studio>>, scope: 'frame' | 'layer') {
+        const selector = scope === 'frame' ? '[data-sc-frame]' : `[data-sc-layer="${f.layerId}"]`;
+        return [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(selector)).find(Boolean)!.style.paddingLeft;
+    }
+
+    it.each(['frame', 'layer'] as const)('preserves a collaborator’s ordered %s styles when undoing an Agent save', async scope => {
+        const f = await studio({ observeSaves: 'plain', orderedPadding: scope });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        expect(renderedPadding(f, scope)).toBe('30px');
+        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(false);
+        await f.editFromAnotherStudio(reorderPadding(scope, f.layerId));
+        await act(async () => f.publishRevision());
+        expect(renderedPadding(f, scope)).toBe('10px');
+
+        await act(async () => undo().click());
+
+        expect(renderedPadding(f, scope)).toBe('10px');
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(undo().disabled).toBe(true);
+    });
+
+    it.each(['frame', 'layer'] as const)('offers Retry for a kept %s declaration reorder after another writer saves', async scope => {
+        const f = await studio({ device: true, orderedPadding: scope });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.scene();
+        const { frameRevision } = original.frames[f.frameId]!;
+        const operations = reorderPadding(scope, f.layerId);
+        const { inverse } = editDesignWorkLayers(original, f.frameId, operations, frameRevision + 1);
+        const kept = f.waitingEdits.keep({ frameId: f.frameId, frameRevision, operations, inverse });
+        expect(await kept?.deviceSaved).toBe(true);
+        await f.saveObservedText(textId, 'Collaborator edit');
+
+        await f.reload();
+
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await f.reload();
+        expect(renderedPadding(f, scope)).toBe('10px');
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator edit' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['same', 'order', 'value'] as const)('reopens a waiting deletion after the peer saved the %s styles', async change => {
+        const f = await studio({ device: true, orderedPadding: 'layer' });
+        const heading = Object.entries(f.nodes()).find(([id, node]) => id !== f.layerId && node.kind === 'element'
+            && node.children.length === 1 && f.nodes()[node.children[0]!]?.kind === 'text')!;
+        const textId = (heading[1] as { children: string[] }).children[0]!;
+        const layer = (id: string) => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        expect(renderedPadding(f, 'layer')).toBe('30px');
+        f.conflict(offline());
+        await act(async () => {
+            layer(heading[0]).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer(heading[0]).textContent = 'Local';
+            layer(heading[0]).dispatchEvent(new FocusEvent('blur'));
+        });
+        await act(async () => layer(f.layerId).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })));
+        await act(async () => { f.key('Delete'); });
+        expect(f.waitingEditCount()).toBe(2);
+
+        const peerEdits = reorderPadding('layer', f.layerId);
+        if (change === 'value') peerEdits[1] = { op: 'set_styles', nodeId: f.layerId, styles: { 'padding-left': '11px' } };
+        await f.editFromAnotherStudio([
+            { op: 'set_text', nodeId: textId, text: 'Local' },
+            ...(change === 'same' ? [] : peerEdits),
+        ]);
+        f.recover();
+
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Local' });
+            if (change === 'same') {
+                expect(f.nodes()[f.layerId]).toBeUndefined();
+                expect(f.persist).toHaveBeenCalledTimes(2);
+                expect(f.waitingEditCount()).toBe(0);
+            } else {
+                expect(f.nodes()[f.layerId]).toBeDefined();
+                expect(renderedPadding(f, 'layer')).toBe(change === 'order' ? '10px' : '11px');
+                expect(f.persist).toHaveBeenCalledTimes(1);
+                expect(f.waitingEditCount()).toBe(1);
+                expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            }
+        }
+        if (change !== 'same') {
+            await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+            expect(f.nodes()[f.layerId]).toBeUndefined();
+            expect(f.waitingEditCount()).toBe(0);
+        }
     });
 
     it('inserts a shape and a chosen image from the Insert panel through the layer edit Action', async () => {
@@ -4526,6 +7766,24 @@ describe('Studio editing commands', () => {
         await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
         expect(Object.values(f.nodes()).some(node => node.kind === 'element' && node.namespace === 'svg' && node.tag === 'rect')).toBe(true);
         expect(f.writes()).toHaveLength(2);
+    });
+
+    it('keeps an offline picture available to Retry before the following layer edit', async () => {
+        const f = await studio({ device: true });
+        f.conflict(offline());
+        const chooser = (await openInsertPanel(f.host, 'uploads')).querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+        Object.defineProperty(chooser, 'files', { configurable: true, value: [imageFile(png)] });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached.', { label: 'Retry', run: expect.any(Function) });
+        expect(f.media()).toBeUndefined();
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section>Next edit</section>']])); });
+
+        f.recover();
+        await act(async () => retry.run());
+        expect([...f.media()!.assets.values()].map(asset => asset.bytes)).toEqual([png]);
+        expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ kind: 'text', text: 'Next edit' }));
+        expect(f.persist).toHaveBeenCalledTimes(2);
     });
 
     it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {
@@ -4828,4 +8086,156 @@ describe('Studio editing commands', () => {
         expect(save).toHaveBeenCalledOnce();
     });
 
+});
+
+describe('Studio Inspector token saves', () => {
+    it.each(['queued colours', 'recovered draft'] as const)('preserves the rest of the mode after %s', async scenario => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const { mkdtemp, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
+        const { OS_USER_FILESYSTEM_ACCESS_POLICY } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy');
+        const { copyDesignWorkToRepo } = await import('../actions/designRepoWork.js');
+        const { DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
+        const { readRepoDesignEditor } = await import('./repoDesignEditor.js');
+        const design = await import('../manifest.js');
+        const directory = await mkdtemp(resolve(tmpdir(), 'happier-design-studio-tokens-'));
+        const host = document.createElement('main');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const releaseFirstSave = Promise.withResolvers<void>();
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            releaseFirstSave.resolve();
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+            await rm(directory, { recursive: true, force: true });
+        });
+
+        const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!disk) throw new Error('Temporary checkout could not be opened.');
+        const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+            return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+        } };
+        const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/pricing/work.json' } as const;
+        const frameId = 'pricing-page';
+        const work = createPricingWork();
+        work.frames[frameId]!.layerTree = importDesignHtml(
+            '<h1 data-node-id="headline">Pricing</h1><p data-node-id="badge" style="color: #654321">Team</p>',
+            { repo: { issue: () => {}, frameStyles: () => {} } },
+        );
+        await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work });
+
+        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+                admitCheckout: async ({ machineId, workspaceId }) =>
+                    machineId === ref.machineId && workspaceId === ref.workspaceId ? checkout : undefined },
+        } });
+        const openAccount = async (accountId: string) => {
+            const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+                actions: { async execute(id: string | { localId: string }, value: JsonValue) {
+                    if (typeof id === 'string') throw new Error(id);
+                    return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId } });
+                } } as PluginAccountActionContext['services']['actions'],
+                storage: { account: { kv: { async get() { return null; } } } } as PluginAccountActionContext['services']['storage'],
+            } });
+            onTestFinished(() => account.dispose());
+            return (id: string, value: JsonValue) => account.invokeAction(
+                id, value, { surface: 'ui', accountScope: { serverId: 'home', accountId } },
+            );
+        };
+        onTestFinished(() => daemon.dispose());
+        const invoke = await openAccount('designer');
+        const read = async (execute = invoke) => DesignRepoWorkReadResultSchema.parse(
+            await execute(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
+        );
+        const tokenWrites: ReturnType<typeof invoke>[] = [];
+        const executeAction = async (id: string, value: JsonValue) => {
+            if (id.startsWith('discussion.')) return emptyDiscussions;
+            const write = invoke(id, value);
+            if (id !== DESIGN_ACTION_IDS.setTokens) return write;
+            tokenWrites.push(write);
+            if (scenario === 'queued colours' && tokenWrites.length === 1) {
+                const result = await write;
+                await releaseFirstSave.promise;
+                return result;
+            }
+            return write;
+        };
+        const opened = await readRepoDesignEditor(executeAction, ref, lifetime.signal);
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', appearance: 'light',
+            opened, onStatus() {}, editorOptions: { initialSelection: null },
+        }); });
+        const layer = (id: string) => host.querySelector(`[data-dce-placement^="${frameId}:"]`)
+            ?.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`);
+        const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(node => (node.getAttribute('aria-label') ?? node.textContent?.trim()) === label);
+        const press = async (label: string) => {
+            const control = button(label);
+            expect(control, label).toBeDefined();
+            await act(async () => control!.click());
+        };
+        const changeColour = async (name: string, value: string) => {
+            const row = [...host.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+                .find(node => node.querySelector('.n')?.textContent === name);
+            expect(row, name).toBeDefined();
+            await act(async () => row!.click());
+            const well = host.querySelector<HTMLInputElement>('input[type="color"][aria-label="Light colour"]');
+            expect(well, name).not.toBeNull();
+            await act(async () => {
+                well!.value = value;
+                well!.dispatchEvent(new Event('input', { bubbles: true }));
+                well!.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+            await press('Save token');
+        };
+        const lightTokens = (current: typeof work) => current.themeModes.find(mode => mode.id === 'light')?.tokens;
+
+        if (scenario === 'queued colours') {
+            await changeColour('--primary', '#112233');
+            await vi.waitFor(() => expect(tokenWrites).toHaveLength(1));
+            await tokenWrites[0];
+            await changeColour('--accent', '#445566');
+            expect(tokenWrites).toHaveLength(1);
+            await act(async () => releaseFirstSave.resolve());
+        } else {
+            const editAsPeer = await openAccount('teammate');
+            const peer = await read(editAsPeer);
+            await editAsPeer(DESIGN_ACTION_IDS.edit, {
+                ref, repoSaveBasis: peer.repoSaveBasis, frameId, expectedFrameRevision: peer.work.frames[frameId]!.frameRevision,
+                mutationId: 'bind-peer-colour',
+                operations: [{ op: 'make_token', nodeId: 'badge', modeId: 'light', token: '--sc-team', value: '#654321' }],
+            });
+            const headline = layer('headline')!;
+            await act(async () => {
+                headline.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                expect(headline.getAttribute('contenteditable')).toBe('plaintext-only');
+                headline.textContent = 'Local draft headline';
+                headline.dispatchEvent(new FocusEvent('blur'));
+            });
+            await vi.waitFor(() => expect(button('Refresh')).toBeDefined());
+            await press('Refresh');
+            await vi.waitFor(() => expect(layer('headline')?.textContent).toBe('Pricing'));
+            await press('Undo');
+            expect(layer('headline')?.textContent).toBe('Local draft headline');
+            await press('Tokens');
+            await changeColour('--primary', '#112233');
+        }
+
+        await act(async () => {
+            await vi.waitFor(() => expect(tokenWrites).toHaveLength(scenario === 'queued colours' ? 2 : 1));
+            await Promise.allSettled(tokenWrites);
+        });
+        const saved = (await read()).work;
+        expect(lightTokens(saved)).toMatchObject(scenario === 'queued colours'
+            ? { '--sc-primary': '#112233', '--sc-accent': '#445566' }
+            : { '--sc-primary': '#112233', '--sc-team': '#654321' });
+        if (scenario === 'recovered draft') {
+            expect(saved.frames[frameId]?.layerTree.nodes.badge).toMatchObject({ styles: { color: 'var(--sc-team)' } });
+            expect(layer('headline')?.textContent).toBe('Local draft headline');
+        }
+    });
 });

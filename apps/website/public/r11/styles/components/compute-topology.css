@@ -1,253 +1,58 @@
-/* Compute topology (src/r11/engines/compute-topology.js). Self-contained: any page that renders the map gets this sheet
-   through the map's own <link>. Material is the site's top-lit glass (sheen from above, brighter top edge), theme tokens only. */
-.ctp {
-  --ctp-gap: clamp(12px, 1.4vw, 18px);
-  position: relative;
-  display: grid;
-  gap: 0;
-  padding: clamp(20px, 2.6vw, 36px);
-  border-radius: var(--r-4);
-  background: var(--sheet);
-  border: 1px solid var(--edge);
-  border-top-color: var(--edge-top);
-  border-bottom-color: var(--edge-bottom);
-  box-shadow: var(--shadow-card);
-}
-.ctp-svg {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-}
-.ctp-svg svg {
-  width: 100%;
-  height: 100%;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
+/* Compute topology (src/r11/engines/compute-topology.js): four computers on the page itself, wired to you, with the agents that work on
+   them. In a drawing a box is a sandbox; nothing else has one. Any page that renders the map gets this sheet through the map's own <link>. */
+.ctp { position: relative; display: grid; }
+.ctp :is(p, ul, h3) { margin: 0; padding: 0; list-style: none; }
+.ctp-svg { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; }
+.ctp-svg svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
 /* You, at the top. */
-.ctp-hub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 10px 14px;
-  position: relative;
-  z-index: 1;
-}
-.ctp-hub__card {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px 10px 12px;
-  border-radius: 999px;
-  background:
-    radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%),
-    var(--card-fill);
-  border: 1px solid var(--line);
-  border-top-color: var(--card-edge-top);
-  border-bottom-color: var(--card-edge-bottom);
-  box-shadow:
-    inset 0 1px 0 var(--sheen),
-    var(--shadow-card);
-}
-.ctp-hub__card b {
-  display: block;
-  font-size: 14.5px;
-  font-weight: 500;
-  color: var(--fg);
-}
-.ctp-hub__card small {
-  display: block;
-  font-size: 12.5px;
-  color: var(--fg-3);
-}
-.ctp-hub__devs {
-  display: inline-flex;
-  gap: 4px;
-  color: var(--fg-2);
-}
-.ctp-hub__devs .ctp-svg {
-  width: 17px;
-  height: 17px;
-}
-.ctp-hub__lock {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--fg-3);
-}
-.ctp-hub__lock .ctp-svg {
-  width: 13px;
-  height: 13px;
-}
+.ctp-hub { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; font-size: 14.5px; color: var(--fg-3); }
+.ctp-hub b { font-size: 16px; font-weight: 500; color: var(--fg); }
+.ctp-hub small { font-size: 14.5px; }
+.ctp-hub__devs { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-2); }
+.ctp-hub__devs .ctp-svg { width: 20px; height: 20px; }
+.ctp-hub__lock { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; }
+.ctp-hub__lock .ctp-svg { width: 14px; height: 14px; }
 
-/* Wires from you to every computer; the picked one carries moving traffic. */
-.ctp-wires {
-  display: block;
-  width: 100%;
-  height: clamp(44px, 5vw, 64px);
-  overflow: visible;
-}
-.ctp-wires path {
-  fill: none;
-  stroke: var(--line-2);
-  stroke-width: 1.2;
-  vector-effect: non-scaling-stroke;
-  stroke-dasharray: 3 5;
-  transition: stroke 0.3s var(--ease-out);
-}
-.ctp[data-pick='laptop'] [data-ctp-wire='laptop'],
-.ctp[data-pick='server'] [data-ctp-wire='server'],
-.ctp[data-pick='cloud'] [data-ctp-wire='cloud'],
-.ctp[data-pick='team'] [data-ctp-wire='team'] {
-  stroke: var(--sun);
-  stroke-width: 1.6;
-  animation: ctp-flow 1.2s linear infinite;
-}
-@keyframes ctp-flow {
-  to {
-    stroke-dashoffset: -16;
-  }
-}
+/* Wires from you to every computer. Something travels on all of them at once; the picked one is brighter. */
+.ctp-wires { display: block; width: 100%; height: clamp(52px, 5.4vw, 84px); margin-top: 12px; overflow: visible; }
+.ctp-wires path { fill: none; stroke: var(--fg-3); stroke-width: 1.4; vector-effect: non-scaling-stroke; stroke-dasharray: 3 7; opacity: .8; transition: stroke .3s, opacity .3s; animation: ctp-flow 1.4s linear infinite; }
+.ctp[data-pick='laptop'] [data-ctp-wire='laptop'], .ctp[data-pick='server'] [data-ctp-wire='server'], .ctp[data-pick='cloud'] [data-ctp-wire='cloud'], .ctp[data-pick='team'] [data-ctp-wire='team'] { stroke: var(--sun); stroke-width: 2; opacity: 1; }
+@keyframes ctp-flow { to { stroke-dashoffset: -20; } }
 
 /* The computers. */
-.ctp-nodes {
-  display: grid;
-  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-  gap: var(--ctp-gap);
-  align-items: stretch;
-}
-.ctp-node {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-  padding: 14px;
-  text-align: left;
-  color: inherit;
-  cursor: pointer;
-  border-radius: var(--r-3);
-  background:
-    radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%),
-    var(--card-fill);
-  border: 1px solid var(--line);
-  border-top-color: var(--card-edge-top);
-  border-bottom-color: var(--card-edge-bottom);
-  box-shadow:
-    inset 0 1px 0 var(--sheen),
-    var(--shadow-card);
-  opacity: 0.72;
-  transition:
-    opacity 0.25s var(--ease-out),
-    box-shadow 0.25s var(--ease-out),
-    border-color 0.25s var(--ease-out),
-    translate 0.25s var(--ease-out);
-}
-.ctp-node:hover {
-  opacity: 0.92;
-}
-.ctp-node[aria-checked='true'] {
-  opacity: 1;
-  border-color: color-mix(in srgb, var(--sun) 40%, var(--line));
-  box-shadow:
-    inset 0 1px 0 var(--sheen),
-    0 0 0 3px color-mix(in srgb, var(--sun) 12%, transparent),
-    var(--shadow-float);
-}
-.ctp-node:focus-visible {
-  outline: 2px solid var(--sun);
-  outline-offset: 2px;
-}
-.ctp-node__kind {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg-3);
-}
-.ctp-node[aria-checked='true'] .ctp-node__kind {
-  color: var(--sun-ink);
-}
+.ctp-nodes { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 12px; }
+.ctp-node { display: grid; justify-items: center; align-content: start; gap: 2px; min-width: 0; padding: 16px 8px 14px; border-radius: 20px; text-align: center; color: var(--fg-3); cursor: pointer; transition: background .25s; }
+.ctp-node:hover { background: var(--fill); }
+.ctp-node[aria-checked='true'] { background: var(--fill-2); }
+.ctp-node:focus-visible { outline: 2px solid var(--sun); outline-offset: 2px; }
+.ctp-node > b { margin-top: 14px; font-size: 17px; font-weight: 500; letter-spacing: -.014em; color: var(--fg); }
+.ctp-node > small { font-size: 14px; line-height: 1.4; text-wrap: balance; }
+.ctp-fig { position: relative; display: block; width: 220px; height: 140px; }
+.ctp-fig svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.ctp-fig .b, .ctp-fig .k { fill: color-mix(in oklab, var(--fg) 20%, var(--bg)); }
+.ctp-fig .k { fill: color-mix(in oklab, var(--fg) 30%, var(--bg)); }
+.ctp-fig .s { fill: var(--bg); }
+.ctp-fig__in { position: absolute; display: grid; align-content: center; justify-items: center; gap: 6px; }
+.ctp-fig[data-fig='laptop'] .ctp-fig__in { inset: 14px 38px 30px; grid-auto-flow: column; align-items: center; justify-content: center; gap: 22px; }
+.ctp-fig[data-fig='server'] .ctp-fig__in { inset: 12px 54px 20px; justify-items: stretch; }
+.ctp-fig[data-fig='cloud'] .ctp-fig__in { inset: 46px 30px 14px; }
+.ctp-fig__g { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.ctp-fig__g.is-box { padding: 4px 9px; border: 1.5px solid color-mix(in oklab, var(--fg) 46%, transparent); border-radius: 9px; }
+.ctp-fig[data-fig='cloud'] .is-box { gap: 14px; padding: 12px 16px; background: var(--bg); }
+.ctp-fig__g > i { font-style: normal; font-size: 13px; font-weight: 500; color: var(--fg-2); }
+.ctp-fig__a { position: relative; display: block; width: 23px; height: 23px; }
+.ctp-logo { display: block; flex: none; width: 17px; height: 17px; color: var(--fg); }
+.ctp-logo svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+.ctp-logo[data-who='claude'] { color: var(--claude, #d9774f); }
+.ctp-fig__a .ctp-logo { width: 100%; height: 100%; }
+.ctp-fig__a::after { content: ''; position: absolute; right: -4px; top: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--live); }
+.ctp-fig__a[data-st='wait']::after { background: var(--sun); animation: ctp-call 1.4s ease-in-out infinite; }
+.ctp-fig__a:is([data-st='boot'], [data-st='sched'])::after { background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--fg-3); }
+.ctp-fig__a:is([data-st='boot'], [data-st='sched']) .ctp-logo { opacity: .45; }
+@keyframes ctp-call { 50% { scale: 1.6; } }
 
-.ctp-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.ctp-head__ico {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  color: var(--fg-2);
-  flex: none;
-}
-.ctp-head__ico canvas {
-  display: block;
-  width: 20px;
-  height: 20px;
-}
-.ctp-head__ico .ctp-svg {
-  width: 20px;
-  height: 20px;
-}
-.ctp-head__who {
-  display: grid;
-  min-width: 0;
-}
-.ctp-head__who b {
-  font-size: 14.5px;
-  font-weight: 500;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ctp-head__who small {
-  font-size: 12px;
-  color: var(--fg-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* What runs on a computer: plain sessions, or sessions inside a sandbox (or inside a member's sandbox). */
-.ctp-scene {
-  display: grid;
-  gap: 8px;
-}
-.ctp-grp {
-  display: grid;
-  gap: 6px;
-}
-.ctp-grp.is-box {
-  padding: 8px;
-  border-radius: 12px;
-  background: var(--fill);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-.ctp-grp__label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 2px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--fg-3);
-}
-.ctp-grp__label .ctp-svg {
-  width: 13px;
-  height: 13px;
-}
-.ctp-grp.is-person .ctp-grp__label {
-  color: var(--fg-2);
-}
+/* A session in a small card, for a page that shows a few of them without the map (Enterprise). */
 .ctp-sess {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -258,9 +63,6 @@
   border-radius: 9px;
   background: var(--card-fill);
   box-shadow: inset 0 0 0 1px var(--line);
-}
-.ctp-grp:not(.is-box) .ctp-sess {
-  background: var(--fill);
 }
 .ctp-sess__mark canvas {
   display: block;
@@ -304,175 +106,39 @@
   box-shadow: inset 0 0 0 1.5px var(--fg-3);
 }
 
-/* The panel under the map: what runs on the picked computer and why you would use it. */
-/* Every computer's panel shares one cell, so the panel keeps the height of its longest computer and picking another never
-   moves the page (engines/reserve.js); the others stay laid out but invisible. */
-.ctp-detail {
-  display: grid;
-  margin-top: clamp(20px, 2.4vw, 28px);
-  padding-top: clamp(20px, 2.4vw, 28px);
-  border-top: 1px solid var(--line);
-}
-.ctp-detail__panel {
-  grid-area: 1 / 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  min-width: 0;
-}
-.ctp-detail__panel[hidden] {
-  visibility: hidden;
-}
-.ctp-detail__panel[data-on] {
-  animation: ctp-in 0.3s var(--ease-out);
-}
-.ctp-detail__scene {
-  display: none;
-}
-.ctp-detail__copy {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-  column-gap: clamp(20px, 3vw, 48px);
-  row-gap: 8px;
-  align-items: start;
-}
-.ctp-detail__kind {
-  grid-column: 1;
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--sun-ink);
-}
-.ctp-detail__copy h3 {
-  grid-column: 1;
-  margin: 0;
-  font-size: clamp(19px, 1.7vw, 22px);
-  font-weight: 500;
-  line-height: 1.25;
-  letter-spacing: -0.016em;
-  color: var(--fg);
-}
-.ctp-detail__copy > p:not(.ctp-detail__kind) {
-  grid-column: 1;
-  margin: 2px 0 0;
-  font-size: 14.5px;
-  line-height: 1.55;
-  color: var(--fg-2);
-  text-wrap: pretty;
-}
-.ctp-detail__copy ul {
-  grid-column: 2;
-  grid-row: 1 / span 3;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 10px;
-  align-self: center;
-}
-.ctp-detail__copy li {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  font-size: 14px;
-  line-height: 1.45;
-  color: var(--fg);
-}
-.ctp-detail__copy li .ctp-svg {
-  margin-top: 2px;
-  color: var(--live);
-}
-.ctp-detail__link {
-  grid-column: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  justify-self: start;
-  margin-top: 6px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--fg);
-  text-decoration: none;
-}
-.ctp-detail__link .ctp-svg {
-  width: 14px;
-  height: 14px;
-  transition: translate 0.2s var(--ease-out);
-}
-.ctp-detail__link:hover .ctp-svg {
-  translate: 3px 0;
-}
-@keyframes ctp-in {
-  from {
-    opacity: 0;
-    translate: 0 4px;
-  }
-}
+/* Under the map, one thing: what runs on the picked computer. Every computer's list shares one cell, so the page never moves. */
+.ctp-detail { display: grid; width: min(640px, 100%); margin: 26px auto 0; }
+.ctp-detail__panel { grid-area: 1 / 1; visibility: hidden; opacity: 0; text-align: center; transition: opacity .25s; }
+.ctp-detail__panel[data-on] { visibility: visible; opacity: 1; }
+.ctp-detail__panel > p { margin-bottom: 18px; font-size: 17px; line-height: 1.5; color: var(--fg-2); text-wrap: balance; }
+.ctp-list { text-align: left; border-bottom: 1px solid var(--line); }
+.ctp-row { display: grid; grid-template-columns: 17px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 15.5px; line-height: 1.35; color: var(--fg); }
+.ctp-row small { margin-left: 10px; font-size: 13.5px; color: var(--fg-3); }
+.ctp-row em { font-style: normal; font-size: 14px; color: var(--fg-3); }
+.ctp-row[data-st='run'] em { color: var(--live); }
+.ctp-row[data-st='wait'] em { color: var(--sun-ink); }
+.ctp-detail__link { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; margin-top: 12px; font-size: 15px; font-weight: 500; color: var(--fg); text-decoration: none; }
+.ctp-detail__link .ctp-svg { width: 14px; height: 14px; transition: translate .2s var(--ease-out); }
+.ctp-detail__link:hover .ctp-svg { translate: 3px 0; }
 
-@media (max-width: 1100px) {
-  .ctp-nodes {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ctp-wires {
-    display: none;
-  }
-  .ctp-hub {
-    margin-bottom: var(--ctp-gap);
-  }
+@media (max-width: 1000px) {
+  .ctp-fig { width: 176px; height: 112px; }
+  .ctp-fig__in { scale: .8; }
 }
-/* Phones: the computers become a short picker; the picked one's sessions show in the panel below it. */
-@media (max-width: 720px) {
-  .ctp {
-    padding: 16px;
-  }
-  .ctp-hub {
-    justify-content: flex-start;
-  }
-  .ctp-nodes {
-    gap: 8px;
-  }
-  .ctp-node {
-    padding: 10px 12px;
-    gap: 6px;
-  }
-  .ctp-node .ctp-scene {
-    display: none;
-  }
-  .ctp-node .ctp-head__who small {
-    display: none;
-  }
-  .ctp-detail__scene {
-    display: grid;
-    gap: 12px;
-    margin-bottom: 18px;
-    padding: 14px;
-    border-radius: var(--r-3);
-    background: var(--fill);
-    box-shadow: inset 0 0 0 1px var(--line);
-  }
-  .ctp-detail__copy {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ctp-detail__copy ul,
-  .ctp-detail__link {
-    grid-column: 1;
-    grid-row: auto;
-    margin-top: 10px;
-  }
+/* Phones: the computers two by two; the wires need the width, so they stay away. */
+@media (max-width: 819px) {
+  .ctp-wires, .ctp-hub__lock { display: none; }
+  .ctp-hub { margin-bottom: 14px; }
+  .ctp-nodes { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .ctp-node { padding: 14px 4px 12px; }
+  .ctp-fig { width: 150px; height: 96px; }
+  .ctp-fig__in { inset: 0 !important; translate: 0 -5px; scale: .66; }
+  .ctp-fig[data-fig='cloud'] .ctp-fig__in { translate: 0 10px; }
+  .ctp-fig[data-fig='server'] .ctp-fig__in { inset: 0 17px !important; }
+  .ctp-node > b { margin-top: 8px; font-size: 15.5px; }
+  .ctp-detail { margin-top: 18px; }
+  .ctp-row small { display: block; margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ctp-wires path {
-    animation: none !important;
-  }
-  .ctp-detail__panel[data-on] {
-    animation: none;
-  }
-}
-
-/* R19 · Phones: one idea, pick a computer and see the sessions running on it, each in its own sandbox. The picked
-   computer shows two of its groups and its one-paragraph why; the checklist, a third group and the hub's device line (its
-   icons already say phone, laptop and browser) return on wider screens. */
-@media (max-width: 720px) {
-  .ctp-detail .ctp-scene > .ctp-grp:nth-child(n+3), .ctp-detail__copy ul, .ctp-hub__card small { display: none; }
-  .ctp-detail { margin-top: 16px; padding-top: 16px; }
+  .ctp-wires path, .ctp-fig__a::after { animation: none !important; }
 }

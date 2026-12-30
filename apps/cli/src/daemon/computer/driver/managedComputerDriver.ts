@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 
 import { z } from 'zod/mini';
 
-import { ComputerAccessibilityNodeV1Schema, ComputerCaptureGeometryV1Schema, computerTargetKeyV1 } from '@happier-dev/protocol/computer/v1';
+import { ComputerAccessibilityNodeV1Schema, ComputerCaptureGeometryV1Schema, ComputerTargetV1Schema, type ComputerInputResultV1Schema, computerTargetKeyV1 } from '@happier-dev/protocol/computer/v1';
 import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import type { ComputerAccessibilityNodeV1, ComputerCaptureGeometryV1, ComputerTargetV1, ComputerInputOperationV1, ComputerTargetsListResponseV1, ComputerProviderIdV1, ComputerUseSettingsV1 } from '@happier-dev/protocol';
 import { createAgentDesktopComputerDriver } from './agentDesktopDriver';
@@ -12,16 +12,24 @@ import { ComputerDriverError, nativeRefusalCode, openNativeComputerTransport, ty
 
 export { ComputerDriverError } from './nativeTransport';
 
-export type ComputerDriverInputResult = Readonly<{ status: 'dispatched' }>
-  | Readonly<{ status: 'verified'; property: string }> | Readonly<{ status: 'failed'; code: string }>
-  | Readonly<{ status: 'interrupted'; completion: 'known' | 'unknown'; code?: string }>;
+export type ComputerDriverInputResult = Readonly<z.infer<typeof ComputerInputResultV1Schema>>;
 type ComputerDriverFrame = Readonly<{ png: Buffer; geometry: ComputerCaptureGeometryV1; nativeGeometry?: ComputerNativeGeometryV1 }>;
 export type ComputerDriverCapture = ComputerDriverFrame & Readonly<{ captureId: string;
   accessibility: Readonly<{ nodes: readonly ComputerAccessibilityNodeV1[]; complete: boolean; degradedReason?: string }> }>;
+// Only grounding facts cross the private member pipe. A prepared picture holds no driver slot.
+export const ComputerDriverCaptureBindingSchema = z.strictObject({
+  captureId: z.string().check(z.minLength(1)), target: ComputerTargetV1Schema, geometry: ComputerCaptureGeometryV1Schema,
+  elementTokens: z.record(z.string(), z.string()), nativeScale: z.optional(z.number().check(z.positive())), focusedRef: z.optional(z.string()),
+});
+type ComputerDriverCaptureBinding = Readonly<z.infer<typeof ComputerDriverCaptureBindingSchema>>;
+type ComputerDriverCaptureOptions = Readonly<{ includeAccessibility?: boolean; signal?: AbortSignal }>;
 export type ManagedComputerDriver = Readonly<{
   listTargets(options?: Readonly<{ includeThumbnails?: boolean }>): Promise<readonly ComputerTargetsListResponseV1['targets'][number][]>;
   checkPermissions(): Promise<Readonly<{ capture: 'granted' | 'denied' | 'unknown'; input: 'granted' | 'denied' | 'unknown' }>>;
-  capture(target: ComputerTargetV1, options?: Readonly<{ includeAccessibility?: boolean; signal?: AbortSignal }>): Promise<ComputerDriverCapture>;
+  capture(target: ComputerTargetV1, options?: ComputerDriverCaptureOptions): Promise<ComputerDriverCapture>;
+  prepareCapture(target: ComputerTargetV1, options?: ComputerDriverCaptureOptions):
+    Promise<Readonly<{ capture: ComputerDriverCapture; binding: ComputerDriverCaptureBinding }>>;
+  bindCapture(binding: ComputerDriverCaptureBinding): void;
   captureFrame(target: ComputerTargetV1, options?: Readonly<{ maxImageDimension: number }>): Promise<ComputerDriverFrame>;
   /** Only host-admitted viewer keys/text omit capture grounding; pointer input always requires it. */
   input(target: ComputerTargetV1, captureId: string | null, operation: ComputerInputOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerDriverInputResult>;
@@ -103,8 +111,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     return operation;
   };
   // Retain only action-binding facts, never duplicate the native PNG store.
-  let captureBinding: Readonly<{ captureId: string; target: ComputerTargetV1; geometry: ComputerCaptureGeometryV1;
-    elementTokens: ReadonlyMap<string, string>; nativeScale?: number }> | undefined;
+  let captureBinding: ComputerDriverCaptureBinding | undefined;
   // Cua 0.86 reads the size without a picture through the desktop state; earlier releases have a tool of its own.
   const readScreenSize = () => native.offers('get_screen_size') ? native.call('get_screen_size', {})
     : native.call('get_desktop_state', { metadata_only: 'display' });
@@ -146,7 +153,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     if (grant !== 'granted') throw new ComputerDriverError(grant === 'denied' ? 'capture_permission_denied' : 'capture_permission_unknown');
     return grants;
   };
-  type NativeCapture = ComputerDriverCapture & Readonly<{ elementTokens: ReadonlyMap<string, string>; nativeScale?: number }>;
+  type NativeCapture = ComputerDriverCapture & Readonly<{ elementTokens: Record<string, string>; nativeScale?: number }>;
   const decodeCapture = (result: NativeToolResult, window: WindowTarget): NativeCapture => {
     if (result.isError) throw new ComputerDriverError(nativeRefusalCode(result));
     const state = nativeStateSchema.safeParse(result.structuredContent);
@@ -161,7 +168,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     const nodes = (state.data.elements ?? []).map(element => ComputerAccessibilityNodeV1Schema.parse({ id: String(element.element_index), role: element.role,
       ...(element.label !== undefined ? { name: element.label } : {}), ...(element.value !== undefined ? { value: element.value } : {}),
       ...(element.frame && element.frame.w > 0 && element.frame.h > 0 ? { bounds: { x: element.frame.x, y: element.frame.y, width: element.frame.w, height: element.frame.h } } : {}) }));
-    const elementTokens = new Map((state.data.elements ?? []).flatMap(element => element.element_token
+    const elementTokens = Object.fromEntries((state.data.elements ?? []).flatMap(element => element.element_token
       ? [[String(element.element_index), element.element_token] as const] : []));
     const scaleFactor = state.data.screenshot_scale;
     return { png, captureId, geometry, elementTokens,
@@ -179,31 +186,38 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       scaleX: state.screen_width / state.screenshot_width, scaleY: state.screen_height / state.screenshot_height,
       crop: { x: 0, y: 0, width: state.screen_width, height: state.screen_height } });
     return { png: capturePng(result, state.screenshot_width, state.screenshot_height), captureId: state.capture_id, geometry,
-      elementTokens: new Map(), nativeScale: state.scale_factor ?? 1,
+      elementTokens: {}, nativeScale: state.scale_factor ?? 1,
       ...(state.scale_factor === undefined ? {} : { nativeGeometry: { kind: 'display' as const,
         bounds: { x: 0, y: 0, width: state.screen_width, height: state.screen_height }, scaleFactor: state.scale_factor } }),
       accessibility: { nodes: [], complete: false, degradedReason: 'desktop_vision_only' } };
   };
-  const capture: ManagedComputerDriver['capture'] = async (target, options) => {
+  const prepareCapture: ManagedComputerDriver['prepareCapture'] = async (target, options) => {
     const signal = options?.signal;
     signal?.throwIfAborted();
     assertTarget(target);
+    const grants = await requireCaptureGrant(target);
+    signal?.throwIfAborted();
+    const result = target.kind === 'display' ? await native.call('get_desktop_state', { max_image_dimension: 0 })
+      : await native.call('get_window_state', { pid: target.pid, window_id: target.windowId,
+        include_screenshot: true, include_accessibility_tree: options?.includeAccessibility !== false && (process.platform !== 'darwin' || grants?.input === 'granted'), max_image_dimension: 0,
+        full_output: true });
+    signal?.throwIfAborted();
+    const { elementTokens, nativeScale, ...capture } = target.kind === 'display' ? decodeDesktopCapture(result) : decodeCapture(result, target);
+    return { capture, binding: { captureId: capture.captureId, target, geometry: capture.geometry, elementTokens,
+      ...(nativeScale !== undefined ? { nativeScale } : {}) } };
+  };
+  const bindCapture: ManagedComputerDriver['bindCapture'] = binding => { captureBinding = binding; };
+  const capture: ManagedComputerDriver['capture'] = async (target, options) => {
+    options?.signal?.throwIfAborted();
+    assertTarget(target);
     const previousBinding = captureBinding;
     try {
-      const grants = await requireCaptureGrant(target);
-      signal?.throwIfAborted();
-      const result = target.kind === 'display' ? await native.call('get_desktop_state', { max_image_dimension: 0 })
-        : await native.call('get_window_state', { pid: target.pid, window_id: target.windowId,
-          include_screenshot: true, include_accessibility_tree: options?.includeAccessibility !== false && (process.platform !== 'darwin' || grants?.input === 'granted'), max_image_dimension: 0,
-          full_output: true });
-      signal?.throwIfAborted();
-      const { elementTokens, nativeScale, ...observation } = target.kind === 'display' ? decodeDesktopCapture(result) : decodeCapture(result, target);
-      captureBinding = { captureId: observation.captureId, target, geometry: observation.geometry, elementTokens,
-        ...(nativeScale !== undefined ? { nativeScale } : {}) };
-      return observation;
+      const prepared = await prepareCapture(target, options);
+      options?.signal?.throwIfAborted();
+      bindCapture(prepared.binding);
+      return prepared.capture;
     } catch (error) {
-      signal?.throwIfAborted();
-      // Invalidate the prior binding on a failed observation, unless another capture replaced it.
+      options?.signal?.throwIfAborted();
       if (captureBinding === previousBinding) captureBinding = undefined;
       throw error;
     }
@@ -213,7 +227,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
   let windowDelivery: 'background' | 'foreground' = 'background';
   const performInput = async (target: ComputerTargetV1, captureId: string | null, operation: ComputerInputOperationV1,
     context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerDriverInputResult> => {
-    if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+    if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
     try { assertTarget(target); } catch (error) { return { status: 'failed', code: error instanceof ComputerDriverError ? error.code : 'driver_unavailable' }; }
     // Cua's window move_cursor routes reveal its overlay rather than delivering app hover.
     if (operation.kind === 'move' && target.kind === 'window') return { status: 'failed', code: 'input_not_supported' };
@@ -225,7 +239,9 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     if (operation.kind === 'press' && operation.modifiers?.includes('fn') && process.platform !== 'darwin') {
       return { status: 'failed', code: 'input_not_supported' };
     }
-    const elementToken = operation.kind === 'element' ? observation?.elementTokens.get(operation.elementId) : undefined;
+    const tokens = observation?.elementTokens;
+    const elementToken = operation.kind === 'element' && tokens && Object.hasOwn(tokens, operation.elementId)
+      ? tokens[operation.elementId] : undefined;
     if (operation.kind === 'element' && !elementToken) return { status: 'failed', code: 'computer_element_stale' };
     if (operation.kind === 'click' && (!observation || !Number.isFinite(operation.x) || !Number.isFinite(operation.y) || operation.x < 0 || operation.y < 0
       || operation.x >= observation.geometry.captureWidth || operation.y >= observation.geometry.captureHeight)) return { status: 'failed', code: 'point_outside_capture' };
@@ -242,12 +258,12 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       if (process.platform === 'darwin' || target.kind === 'display') {
         const grant = (await (process.platform === 'linux' && !wayland
           ? x11InputAdmission ??= checkPermissions() : checkPermissions())).input;
-        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
         if (grant !== 'granted') return { status: 'failed', code: grant === 'denied' ? 'input_permission_denied' : 'input_permission_unknown' };
       }
       if (observation && target.kind === 'display' && operation.kind !== 'element') {
         const current = await readScreenSize();
-        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
         if (current.isError) return { status: 'failed', code: nativeRefusalCode(current) };
         const size = screenSizeSchema.safeParse(current.structuredContent);
         if (!size.success) return { status: 'failed', code: 'driver_result_invalid' };
@@ -258,7 +274,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
         // Display-only reads preserve the original action snapshot and its scale.
         const current = await native.call('get_window_state', { ...nativeTarget, display_only: true,
           include_screenshot: true, include_accessibility_tree: false, full_output: true });
-        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
         if (current.isError) return { status: 'failed', code: nativeRefusalCode(current) };
         const state = nativeStateSchema.safeParse(current.structuredContent);
         if (!state.success) return { status: 'failed', code: 'driver_result_invalid' };
@@ -271,7 +287,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       // Input targets this exact native source. The native route
       // may use accessibility, MPX or paired XSendEvent; no held-input
       // primitive is exposed, and failed native settlement remains unknown.
-      if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+      if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
       if (closing || native.unavailable()) return { status: 'failed', code: 'driver_unavailable' };
       const calls: Array<Readonly<{ name: string; args: Record<string, unknown> }>> = [];
       const frame = { coordinate_frame: target.kind === 'display' ? 'desktop' : 'window' };
@@ -325,9 +341,13 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       };
       let result: NativeToolResult = { structuredContent: { effect: 'unverifiable' } };
       let completedTextPiece = false;
+      let stoppedBeforeNextCall = false;
       for (const call of calls) {
-        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known',
-          ...(completedTextPiece ? { code: 'text_partially_typed' } : {}) };
+        if (context?.signal?.aborted) {
+          if (!admitted) return { status: 'interrupted', completion: 'known', inputResult: null };
+          stoppedBeforeNextCall = true;
+          break;
+        }
         const first = !admitted;
         admitted = true;
         result = await deliver(call);
@@ -336,6 +356,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
           && nativeRefusalCode(result) === 'background_unavailable') {
           admitted = false;
           windowDelivery = 'foreground';
+          if (context?.signal?.aborted) return { status: 'failed', code: 'background_unavailable' };
           let args = call.args;
           if (operation.kind === 'click') {
             // The refused click used up its capture; the same point needs a fresh one of the unmoved window.
@@ -344,7 +365,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
             if (JSON.stringify(fresh.geometry) !== JSON.stringify(observation?.geometry)) return { status: 'failed', code: 'stale_capture' };
             args = { ...args, capture_id: fresh.captureId };
           }
-          if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+          if (context?.signal?.aborted) return { status: 'failed', code: 'background_unavailable' };
           admitted = true;
           result = await deliver({ ...call, args });
         }
@@ -382,12 +403,14 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
         return { status: 'interrupted', completion: 'unknown', code };
       }
       const effect = result.structuredContent?.effect;
-      if (effect === 'confirmed' && calls.length === 1) {
-        const evidence = inputEvidenceSchema.safeParse(result.structuredContent?.evidence);
-        if (evidence.success && evidence.data[0]) return { status: 'verified', property: evidence.data[0].kind };
+      const evidence = effect === 'confirmed' && (calls.length === 1 || stoppedBeforeNextCall)
+        ? inputEvidenceSchema.safeParse(result.structuredContent?.evidence).data?.[0] : undefined;
+      if (evidence || (effect === 'confirmed' && calls.length > 1) || effect === 'unverifiable' || effect === 'suspected_noop') {
+        const settlement = evidence ? { status: 'verified', property: evidence.kind } as const : { status: 'dispatched' } as const;
+        if (stoppedBeforeNextCall) return { status: 'interrupted', completion: 'known', inputResult: settlement,
+          ...(completedTextPiece ? { code: 'text_partially_typed' } : {}) };
+        return settlement;
       }
-      if (effect === 'confirmed' && calls.length > 1) return { status: 'dispatched' };
-      if (effect === 'unverifiable' || effect === 'suspected_noop') return { status: 'dispatched' };
       native.quarantine();
       return { status: 'interrupted', completion: 'unknown' };
     } catch (error) {
@@ -447,6 +470,8 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     },
     checkPermissions,
     capture,
+    prepareCapture,
+    bindCapture,
     captureFrame,
     input(target, captureId, operation, context) {
       return trackInput(performInput(target, captureId, operation, context));

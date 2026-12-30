@@ -9,6 +9,10 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import workflowReadOnlyViewer from './WorkflowReadOnlyViewer';
+import { setIconFamily } from '@/components/ui/icons/iconFamily';
+
+vi.unmock('@/components/ui/icons/iconRegistry.generated');
+vi.unmock('@/components/ui/icons/iconRegistryHuge.generated');
 
 // The public build resolves `@/text` to the words the page ships with.
 vi.mock('@/text', async () => await import('@/components/artifacts/publicViewerText'));
@@ -75,6 +79,19 @@ async function openPublicPage() {
     return { root, headerSlot, button, press, details };
 }
 
+it('draws the If glyph on a cold public share with HugeIcons selected', async () => {
+    setIconFamily('hugeicons');
+    const page = await openPublicPage();
+    await page.press('Next step');
+    const ifHeader = page.root.querySelector('.wfv-eyebrow');
+    expect(ifHeader?.textContent).toContain('If');
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        const glyph = ifHeader?.querySelector<HTMLElement>('.wfv-glyph');
+        expect(decodeURIComponent(glyph?.style.maskImage ?? '')).toContain('viewBox="0 0 256 256"');
+    });
+});
+
 it('lets a visitor read the steps as a map, a list or a sentence with one open step', async () => {
     const page = await openPublicPage();
     expect(['Map', 'List', 'Sentence'].map(name => page.button(name)?.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
@@ -82,8 +99,12 @@ it('lets a visitor read the steps as a map, a list or a sentence with one open s
 
     // Previous and next walk the steps in the order they run, into and out of the branch.
     expect(page.button('Previous step')?.disabled).toBe(true);
-    await page.press('Next step');
-    await page.press('Next step');
+    const next = page.button('Next step')!;
+    next.focus();
+    await act(async () => next.click());
+    expect(document.activeElement).toBe(next);
+    await act(async () => next.click());
+    expect(document.activeElement).toBe(next);
     expect(page.details()).toContain('Approve the notes');
     expect(page.details()).toContain('When this step runs');
     expect(page.details()).toContain('Ship these notes?');
@@ -117,4 +138,34 @@ it('hands the visitor a copy for their own Happier without the author’s enviro
     expect(JSON.parse(handed)).toMatchObject({ kind: 'happier.workflow', version: 1, definition: { blocks: [{ id: 'draft' }, { id: 'gate' }, { id: 'post' }] } });
     expect(handed).not.toContain('super-secret-value');
     expect(page.button('Run')).toBeUndefined();
+});
+
+it.each(['workflow', 'step text'] as const)('reports a refused clipboard write for %s and clears it after a successful copy', async target => {
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+        .mockRejectedValueOnce(new DOMException('Clipboard access denied', 'NotAllowedError'))
+        .mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
+    try {
+        const page = await openPublicPage();
+        const open = page.headerSlot.querySelector<HTMLAnchorElement>('a[href]')!;
+        const href = open.href;
+        const copy = target === 'workflow'
+            ? page.headerSlot.querySelector('button')!
+            : page.button('Copy')!;
+        const group = target === 'workflow' ? page.headerSlot : copy.closest('section')!;
+        const status = () => group.querySelector('[role="status"]');
+
+        await act(async () => copy.click());
+        expect(status()?.textContent).toBe('Failed to copy to clipboard');
+        expect(open.href).toBe(href);
+
+        await act(async () => copy.click());
+        expect(status()?.textContent).not.toContain('Failed to copy to clipboard');
+        expect(copy.textContent).toBe('Copied');
+        expect(open.href).toBe(href);
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(writeText.mock.calls[0]?.[0]).toBe(writeText.mock.calls[1]?.[0]);
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });

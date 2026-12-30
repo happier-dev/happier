@@ -1,7 +1,11 @@
 import type { HappierInstallationInventory, HappierRuntimeWarning, HappierService, HappierServiceInventory } from '../types.js';
-import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
+import { normalizeHappierRuntimePath } from '../runtimePathMatching.js';
+import { resolveHappierServiceRuntimeTarget } from '../resolveServiceRuntimeTarget.js';
+import { isDesktopManagedDaemonPin } from '../services/isDesktopManagedDaemonPin.js';
 import { buildRepairCommandsForHappierRuntimeWarning } from './buildRepairCommandsForHappierRuntimeWarning.js';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+
+type RuntimeWarningWithoutCommands = Omit<HappierRuntimeWarning, 'repairCommands'>;
 
 type DaemonStatusForWarnings = Readonly<{
     daemon: Readonly<{
@@ -23,10 +27,9 @@ function normalizeComparableUrl(value: string | null | undefined): string | null
     }
 }
 
-function buildPathConflictWarnings(installations: HappierInstallationInventory): HappierRuntimeWarning[] {
-    const onPathCliInstallations = installations.installations.filter((entry) => (
-        entry.onPath
-        && entry.components.includes('happier-cli')
+function buildPathConflictWarnings(installations: HappierInstallationInventory): RuntimeWarningWithoutCommands[] {
+    const onPathCliInstallations = installations.pathInstallations.filter((entry) => (
+        entry.components.includes('happier-cli')
         && (entry.shimName === 'happier' || entry.shimName === 'hprev' || entry.shimName === 'hdev')
     ));
     const installsByShim = new Map<string, number>();
@@ -42,14 +45,13 @@ function buildPathConflictWarnings(installations: HappierInstallationInventory):
         code: 'MULTIPLE_HAPPIER_INSTALLATIONS_ON_PATH',
         severity: 'warning',
         message: 'Multiple Happier CLI installations were detected on PATH.',
-        repairCommands: buildRepairCommandsForHappierRuntimeWarning('MULTIPLE_HAPPIER_INSTALLATIONS_ON_PATH'),
     }];
 }
 
 function buildDaemonVersionWarnings(params: Readonly<{
     installations: HappierInstallationInventory;
     daemonStatus?: DaemonStatusForWarnings;
-}>): HappierRuntimeWarning[] {
+}>): RuntimeWarningWithoutCommands[] {
     const startedVersion = params.daemonStatus?.daemon.startedWithCliVersion?.trim();
     const startedReleaseChannel = String(params.daemonStatus?.daemon.startedWithPublicReleaseChannel ?? '').trim();
     const activeVersion = params.installations.activeInvocation?.version?.trim();
@@ -66,7 +68,6 @@ function buildDaemonVersionWarnings(params: Readonly<{
         code: 'DAEMON_STARTED_WITH_DIFFERENT_CLI',
         severity: 'warning',
         message: `${ownerLabel} was started with a different CLI version or release channel than the current invocation.`,
-        repairCommands: buildRepairCommandsForHappierRuntimeWarning('DAEMON_STARTED_WITH_DIFFERENT_CLI'),
     }];
 }
 
@@ -74,7 +75,11 @@ function getVerifiedDaemonServices(services: HappierServiceInventory): HappierSe
     return services.services.filter((entry) => entry.serviceType === 'daemon' && entry.verification === 'verified');
 }
 
-function buildDefaultFollowingDuplicateWarnings(services: HappierServiceInventory): HappierRuntimeWarning[] {
+function isLegacyPinnedService(service: HappierService): boolean {
+    return service.targetMode !== 'default-following' && !isDesktopManagedDaemonPin(service);
+}
+
+function buildDefaultFollowingDuplicateWarnings(services: HappierServiceInventory): RuntimeWarningWithoutCommands[] {
     const defaultFollowingServices = getVerifiedDaemonServices(services)
         .filter((service) => service.targetMode === 'default-following');
     if (defaultFollowingServices.length <= 1) {
@@ -84,11 +89,10 @@ function buildDefaultFollowingDuplicateWarnings(services: HappierServiceInventor
         code: 'DUPLICATE_DEFAULT_FOLLOWING_DAEMON_SERVICE',
         severity: 'warning',
         message: 'Multiple verified default-following Happier background services were detected.',
-        repairCommands: buildRepairCommandsForHappierRuntimeWarning('DUPLICATE_DEFAULT_FOLLOWING_DAEMON_SERVICE'),
     }];
 }
 
-function buildPinnedConflictWarnings(services: HappierServiceInventory): HappierRuntimeWarning[] {
+function buildPinnedConflictWarnings(services: HappierServiceInventory): RuntimeWarningWithoutCommands[] {
     const pinnedServices = getVerifiedDaemonServices(services).filter((service) => service.targetMode !== 'default-following');
     const servicesByServer = new Map<string, HappierService[]>();
     for (const service of pinnedServices) {
@@ -99,30 +103,28 @@ function buildPinnedConflictWarnings(services: HappierServiceInventory): Happier
         servicesByServer.set(serverUrl, [...(servicesByServer.get(serverUrl) ?? []), service]);
     }
 
-    const warnings: HappierRuntimeWarning[] = [];
+    const warnings: RuntimeWarningWithoutCommands[] = [];
     if ([...servicesByServer.values()].some((entries) => entries.length > 1)) {
         warnings.push({
             code: 'CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER',
             severity: 'warning',
             message: 'Multiple verified pinned Happier background services target the same server.',
-            repairCommands: buildRepairCommandsForHappierRuntimeWarning('CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER'),
         });
     }
-    if (pinnedServices.length > 0) {
+    if (pinnedServices.some(isLegacyPinnedService)) {
         warnings.push({
             code: 'LEGACY_PINNED_DAEMON_SERVICE',
             severity: 'warning',
             message: 'Pinned Happier background services were detected and may need migration to the default-following model.',
-            repairCommands: buildRepairCommandsForHappierRuntimeWarning('LEGACY_PINNED_DAEMON_SERVICE'),
         });
     }
     return warnings;
 }
 
-function buildPinnedAndDefaultConflictWarnings(services: HappierServiceInventory): HappierRuntimeWarning[] {
+function buildPinnedAndDefaultConflictWarnings(services: HappierServiceInventory): RuntimeWarningWithoutCommands[] {
     const verifiedDaemons = getVerifiedDaemonServices(services);
     const hasDefaultFollowing = verifiedDaemons.some((service) => service.targetMode === 'default-following');
-    const hasPinned = verifiedDaemons.some((service) => service.targetMode !== 'default-following');
+    const hasPinned = verifiedDaemons.some(isLegacyPinnedService);
     if (!hasDefaultFollowing || !hasPinned) {
         return [];
     }
@@ -130,21 +132,18 @@ function buildPinnedAndDefaultConflictWarnings(services: HappierServiceInventory
         code: 'DEFAULT_AND_PINNED_DAEMON_SERVICE_CONFLICT',
         severity: 'warning',
         message: 'Pinned and default-following Happier background services are both installed.',
-        repairCommands: buildRepairCommandsForHappierRuntimeWarning('DEFAULT_AND_PINNED_DAEMON_SERVICE_CONFLICT'),
     }];
 }
 
 function buildOrphanServiceWarnings(params: Readonly<{
     installations: HappierInstallationInventory;
     services: HappierServiceInventory;
-}>): HappierRuntimeWarning[] {
-    const installationRoots = params.installations.installations
-        .filter((entry) => entry.components.includes('happier-cli') || entry.components.includes('happier-daemon'))
-        .flatMap((entry) => [entry.path, entry.realPath].map(normalizeHappierRuntimePath).filter(Boolean));
+}>): RuntimeWarningWithoutCommands[] {
+    const installations = params.installations.installations
+        .filter((entry) => entry.components.includes('happier-cli') || entry.components.includes('happier-daemon'));
     const hasOrphan = getVerifiedDaemonServices(params.services).some((service) => {
-        const executablePath = normalizeHappierRuntimePath(service.executablePath);
-        if (!executablePath) return false;
-        return !installationRoots.some((root) => isHappierRuntimePathWithinRoot(executablePath, root));
+        if (!normalizeHappierRuntimePath(service.executablePath)) return false;
+        return resolveHappierServiceRuntimeTarget({ service, installations })?.kind !== 'installation';
     });
     if (!hasOrphan) {
         return [];
@@ -153,7 +152,6 @@ function buildOrphanServiceWarnings(params: Readonly<{
         code: 'ORPHAN_DAEMON_SERVICE',
         severity: 'warning',
         message: 'A verified Happier daemon service points to an executable outside the detected Happier installations.',
-        repairCommands: buildRepairCommandsForHappierRuntimeWarning('ORPHAN_DAEMON_SERVICE'),
     }];
 }
 
@@ -161,6 +159,8 @@ export function buildHappierRuntimeWarnings(params: Readonly<{
     installations: HappierInstallationInventory;
     services: HappierServiceInventory;
     daemonStatus?: DaemonStatusForWarnings;
+    /** The command the person has installed (`happier`, `halpha`, …). */
+    cliToolName?: string;
 }>): HappierRuntimeWarning[] {
     return [
         ...buildPathConflictWarnings(params.installations),
@@ -175,5 +175,8 @@ export function buildHappierRuntimeWarnings(params: Readonly<{
             installations: params.installations,
             services: params.services,
         }),
-    ];
+    ].map((warning) => ({
+        ...warning,
+        repairCommands: buildRepairCommandsForHappierRuntimeWarning(warning.code, params.cliToolName),
+    }));
 }

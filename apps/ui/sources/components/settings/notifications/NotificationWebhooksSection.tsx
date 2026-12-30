@@ -12,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useAsyncCommand } from '@/hooks/ui/useAsyncCommand';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
 import { t } from '@/text';
@@ -168,13 +169,14 @@ function AccountNotificationWebhooksSection({
                     onCancel={() => { setAddingWebhook(false); setNewUrlDirty(false); }}
                 />
             ) : null}
+            {readState === 'unavailable' ? (
+                <SurfaceStateCard testID="settings-notifications-webhooks-unavailable" size="line" kind="unavailable"
+                    title={t('common.unavailable')} action={{ label: t('common.retry'), onPress: retryRead }} />
+            ) : null}
             {webhookChannels.length === 0 && readState === 'loading' ? (
                 <SurfaceStateCard testID="settings-notifications-webhooks-loading" size="line" kind="loading"
                     title={t('common.loading')} />
-            ) : webhookChannels.length === 0 && readState === 'unavailable' ? (
-                <SurfaceStateCard testID="settings-notifications-webhooks-unavailable" size="line" kind="unavailable"
-                    title={t('common.unavailable')} action={{ label: t('common.retry'), onPress: retryRead }} />
-            ) : webhookChannels.length === 0 && !addingWebhook ? (
+            ) : webhookChannels.length === 0 && readState === 'ready' && !addingWebhook ? (
                 <EmptyState
                     testID="settings-notifications-webhooks-empty"
                     layout="line"
@@ -417,7 +419,7 @@ function WebhookUrlEditor(props: Readonly<{
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
     }, []);
-    const save = async () => {
+    const [saving, save] = useAsyncCommand(async () => {
         if (props.disabled) return;
         const submittedDraft = draftRef.current;
         const url = submittedDraft.trim();
@@ -432,7 +434,7 @@ function WebhookUrlEditor(props: Readonly<{
         setAcknowledgedChannelId(acknowledged.channelId);
         props.onDirtyChange(draftRef.current.trim() !== url);
         props.onSaved(acknowledged.channelId, draftRef.current === submittedDraft);
-    };
+    });
     return (
         <>
             <Item
@@ -456,7 +458,7 @@ function WebhookUrlEditor(props: Readonly<{
             <SectionContentRow continuesRow>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
                     <RoundButton testID={`${props.testID}-cancel`} size="small" display="secondary" title={t('common.cancel')} onPress={props.onCancel} />
-                    <RoundButton testID={`${props.testID}-save`} size="small" title={props.initialUrl || acknowledgedChannelId ? t('common.save') : t('common.add')} disabled={props.disabled || !draft.trim()} onPress={save} />
+                    <RoundButton testID={`${props.testID}-save`} size="small" title={props.initialUrl || acknowledgedChannelId ? t('common.save') : t('common.add')} disabled={props.disabled || saving || !draft.trim()} onPress={save} />
                 </View>
             </SectionContentRow>
         </>

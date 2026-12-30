@@ -1,8 +1,8 @@
 /** Find the first case-insensitive literal match in original-text coordinates. */
 export function findExternalSessionContentMatchRange(text: string, query: string): Readonly<{ start: number; end: number }> | null {
-  const needle = query.toLowerCase();
+  const needle = query.toLowerCase().replace(/\u03c2/g, 'σ');
   if (!needle) return null;
-  const folded = text.toLowerCase();
+  const folded = text.toLowerCase().replace(/\u03c2/g, 'σ');
   const foldedStart = folded.indexOf(needle);
   if (foldedStart < 0) return null;
   if (folded.length === text.length && needle.length === query.length) {

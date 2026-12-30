@@ -29,6 +29,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     testID: string;
     title: string;
     evidence: string;
+    notice?: string;
     /** Null when the owner did not measure it: the row draws no bar and no size, never a zero. */
     bytes: number | null;
     /** Part of it could not be read: the size is a floor. */
@@ -59,9 +60,15 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
             testID={`${props.testID}-collect`} label={t('machineStorage.pile.collectLabel', { title: props.title })} />
     ) : undefined;
     const label = t('machineStorage.page.itemLabel', { title: props.title, size: sizeText, verdict: props.chip?.label ?? '' });
+    const description = props.notice ? {
+        subtitle: props.notice,
+        subtitleLines: 2,
+        accessibilityHint: props.notice,
+        accessibilityLiveRegion: 'polite' as const,
+    } : { subtitle: props.evidence || undefined, subtitleLines: 1 };
     if (props.compact) {
         return (
-            <Item testID={props.testID} title={props.title} subtitle={props.evidence || undefined} subtitleLines={1} mode="info"
+            <Item testID={props.testID} title={props.title} {...description} mode="info"
                 accessibilityLabel={label} showDivider={props.showDivider}
                 leftElement={box} style={props.dim ? styles.dim : undefined}
                 rightElement={<Text style={styles.size}>{sizeText}</Text>}
@@ -69,7 +76,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
         );
     }
     return (
-        <Item testID={props.testID} title={props.title} subtitle={props.evidence || undefined} subtitleLines={1} mode="info"
+        <Item testID={props.testID} title={props.title} {...description} mode="info"
             accessibilityLabel={label} showDivider={props.showDivider}
             leftElement={box} style={props.dim ? styles.dim : undefined}
             // The meta column is facts that are never cut: the title gives way with an ellipsis instead.

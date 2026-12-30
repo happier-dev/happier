@@ -18,6 +18,7 @@ import {
   type VoiceRealtimeJsonValue as CanonicalVoiceRealtimeJsonValue,
   type VoiceRealtimeToolCallV1,
   type VoiceRealtimeToolResultV1 as CanonicalVoiceRealtimeToolResultV1,
+  type VoiceRealtimeToolDelivery,
   type VoiceRuntimePlatform as CanonicalVoiceRuntimePlatform,
   type VoiceTranscriptCanonicalEventV1,
   type VoiceTranscriptLadderMapper as CanonicalVoiceTranscriptLadderMapper,
@@ -430,8 +431,7 @@ describe('Voice author source contract', () => {
       .toEqualTypeOf<keyof ProjectedToolCall>();
     expectTypeOf<ProjectedToolCall['arguments']>().toEqualTypeOf<VoiceRealtimeJsonValue>();
     type ProjectedToolResult = Parameters<RealtimeVoiceProviderRuntime['encodeToolResults']>[0][number];
-    expectTypeOf<keyof CanonicalVoiceRealtimeToolResultV1>()
-      .toEqualTypeOf<keyof ProjectedToolResult>();
+    expectTypeOf<ProjectedToolResult>().toEqualTypeOf<VoiceRealtimeToolDelivery>();
     expectTypeOf<ProjectedToolResult['status']>()
       .toEqualTypeOf<CanonicalVoiceRealtimeToolResultV1['status']>();
     expectTypeOf<ProjectedToolResult['output']>()
@@ -547,13 +547,17 @@ describe('Voice author source contract', () => {
         }>;
         control: Readonly<{
           label: string;
+          onReceived?(event: VoiceRealtimeJsonValue): void;
+          onSent?(event: VoiceRealtimeJsonValue): void;
           onOpen(input: Readonly<{
             sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
           }>): void | Promise<void>;
         }>;
       }>>();
-    expectTypeOf<Parameters<ConnectionInput['media']['createPcmConnection']>[0]>()
-      .not.toHaveProperty('mic');
+    type PcmInput = Parameters<ConnectionInput['media']['createPcmConnection']>[0];
+    expectTypeOf<PcmInput>().not.toHaveProperty('mic');
+    expectTypeOf<PcmInput['driver']['onReceived']>()
+      .toEqualTypeOf<((event: VoiceRealtimeJsonValue) => void) | undefined>();
     expectTypeOf<ReturnType<ConnectionInput['media']['createPcmConnection']>>()
       .toEqualTypeOf<Readonly<{
         connection: VoiceRealtimeConnection;

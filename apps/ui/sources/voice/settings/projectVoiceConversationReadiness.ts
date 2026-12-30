@@ -127,7 +127,9 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
         localInput: input.localInput, executionMachineId: input.executionMachineId,
         executionMachineSelectionKind: input.executionMachineSelectionKind,
         voiceAgentAvailability: input.voiceAgentAvailability, voiceAvailability: input.voiceAvailability,
-        voiceAgentRuntime: input.agentSelection.configuredAgentTarget?.ok === false ? 'incompatible' : selectedAgentReadiness.runtime,
+        voiceAgentRuntime: selectedAgentReadiness.runtime,
+        agentSelectionErrorCode: input.agentSelection.configuredAgentTarget?.ok === false
+            ? input.agentSelection.configuredAgentTarget.errorCode : undefined,
         selectedAgent: selectedAgentReadiness.selectedAgent,
         rawCredentialAuthorizationByContribution: input.rawCredentialAuthorizationByContribution,
         resolveSavedSecret: input.resolveSavedSecret });
@@ -168,14 +170,14 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
                     : input.executionMachineSelectionKind === 'selected_unreachable' ? 'incompatible' : 'missing'
                     : passiveFacts.executionMachine ?? projectVoiceExecutionMachineReadiness(input.executionMachineSelectionKind,
                         selectedMachineReady ? input.executionMachineId : null),
-            credential: isLocal ? localFacts.credential : passiveCredential ?? passiveFacts.credential ?? credential.credential,
+            credential: isLocal ? localFacts.credential : passiveFacts.credential === 'missing' ? 'missing'
+                : passiveCredential ?? passiveFacts.credential ?? credential.credential,
             endpoint: localFacts.endpoint, runtime: isLocal ? localFacts.runtime : passiveFacts.runtime ?? localFacts.runtime,
             model: localFacts.model,
         } as const;
         // Checked gallery output overlays the settled probe, while semantic Local readiness
         // keeps the Local owner's facts and declared settings requirements.
-        const facts = stage === 'checked' ? { ...readinessFacts, ...passiveFacts,
-            ...(passiveCredential ? { credential: passiveCredential } : {}) }
+        const facts = stage === 'checked' ? { ...readinessFacts, ...passiveFacts, credential: readinessFacts.credential }
             : stage === 'semantic' && isLocal ? localFacts : readinessFacts;
         const base = { registry, role: entry?.roles[0] ?? 'realtime_conversation', providerId, platform,
             modeId: providerModeId, credentialSourceKind,
@@ -184,7 +186,7 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
             : resolveVoicePassiveSetupReadiness({ ...base, passiveSetupUnavailable: passiveRealtimeSetupResult?.status === 'unavailable' });
         const descriptorReadiness = providerId === 'local_conversation'
             ? projectLocalConversationProviderReadiness(localFacts, projected) : projected;
-        const readiness = stage === 'checked' ? descriptorReadiness : projectHostedModeAvailabilityReadiness({
+        const readiness = projectHostedModeAvailabilityReadiness({
             providerId: providerId ?? '', role: projected.role, modeId: providerModeId,
             hostedEnabled: input.availability.happier.enabled,
             unavailableCause: input.hostedVoiceUnavailableCause }) ?? descriptorReadiness;

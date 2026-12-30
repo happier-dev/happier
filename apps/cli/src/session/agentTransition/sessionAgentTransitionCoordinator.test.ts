@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildCausalSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
+import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { resolveSessionMessageModel } from '@/session/services/resolveSessionMessageModel';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
@@ -22,6 +25,7 @@ const {
   buildRawSession,
   buildTransitionRequest,
   createTransitionDepsHarness,
+  overrideOrdinaryTransitionTransport,
   TEST_CREDENTIALS,
   TEST_LOCAL_ID,
   TEST_SESSION_ID,
@@ -105,6 +109,43 @@ describe('runSessionAgentTransition — settings-only cutover', () => {
       localId: TEST_LOCAL_ID, message: 'continue please',
     }));
     expect(harness.calls.indexOf('send')).toBeLessThan(harness.calls.indexOf('resume'));
+  });
+});
+
+describe('runSessionAgentTransition — layout-one cutover', () => {
+  it('clears the departing Agent state in the committed view when the target fails to start', async () => {
+    const sourceState = {
+      controlledByUser: true,
+      requests: { pending: { tool: 'Bash', createdAt: 123 } },
+      completedRequests: { done: { tool: 'Read', createdAt: 100, completedAt: 110, status: 'approved' } },
+    };
+    const shared = projectSessionSharedMetadataV1({ metadata: CLAUDE_SOURCE_METADATA, agentState: sourceState });
+    expect(shared.publicAgentState?.completedRequests).toHaveProperty('done');
+    const harness = createTransitionDepsHarness();
+    overrideOrdinaryTransitionTransport(harness, async (resolve, request) => {
+      const transport = await resolve(request);
+      if (!transport.ok) return transport;
+      return { ...transport, rawSession: { ...transport.rawSession,
+        metadataLayoutVersion: 1,
+        metadata: JSON.stringify(shared),
+        ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/home/u/project', machineId: 'machine-1' } } },
+        agentState: JSON.stringify(sourceState),
+        agentStateVersion: 9,
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+      } };
+    });
+    vi.mocked(harness.deps.requestInactiveSessionResume).mockRejectedValueOnce(new Error('Target failed to start'));
+
+    const result = await runSessionAgentTransition({ credentials: TEST_CREDENTIALS, request: buildTransitionRequest(), deps: harness.deps });
+
+    expect(result).toMatchObject({ type: 'partially_applied', applied: 'current_view_committed', code: 'target_start_failed' });
+    expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledOnce();
+    const currentView = vi.mocked(harness.deps.applySessionAgentTransitionCutover).mock.calls[0]?.[0].currentView;
+    if (currentView?.kind !== 'envelope_tuple_v1') throw new Error('Expected the committed layout-one view');
+    expect.soft(currentView.ownerPatch.agentState).toEqual({ expectedVersion: 9, ciphertext: null });
+    expect.soft(currentView.ownerPatch.usageTimingV1?.agentState).toBeNull();
+    expect(JSON.parse(currentView.ownerPatch.sharedMetadata.ciphertext)).not.toHaveProperty('publicAgentState');
   });
 });
 
@@ -336,6 +377,28 @@ describe('runSessionAgentTransition — pre-stop failures leave the source untou
     });
 
     expect(result).toEqual({ type: 'rejected', code: 'source_not_idle', sourceEffect: 'none' });
+    expect(harness.deps.callSessionProviderInputAdmission).not.toHaveBeenCalled();
+    expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+  });
+
+  it.each(['session_not_found', 'server_unreachable'] as const)('preserves %s before fencing or stopping the source', async code => {
+    const failureCause = { phase: 'session_transport.currentness', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null };
+    const harness = createTransitionDepsHarness({
+      waitForSessionIdle: vi.fn(async () => {
+        if (code === 'session_not_found') return { ok: false as const, code };
+        throw Object.assign(new Error('Session Home is unavailable'), {
+          ok: false, code, errorCode: code, error: 'Session Home is unavailable', failureCause,
+        });
+      }),
+    });
+
+    await expect(runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest(),
+      deps: harness.deps,
+    })).rejects.toMatchObject({
+      ok: false, errorCode: code, ...(code === 'session_not_found' ? { effectAttempted: false } : { failureCause }),
+    });
     expect(harness.deps.callSessionProviderInputAdmission).not.toHaveBeenCalled();
     expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
   });
@@ -684,6 +747,40 @@ describe('runSessionAgentTransition — target model intent', () => {
     // The legacy carrier gets the same fact through its own reset sentinel, so a
     // reader still on `modelOverrideV1` sees the clear rather than an absent key.
     expect((sealed.modelOverrideV1 as { modelId: string }).modelId).toBe('default');
+  });
+
+  it.each([1_000, 1_001])('uses the target default for resume and inactive send after a Team selection stamped %i', async (updatedAt) => {
+    const cutover = createCutoverCapture();
+    const harness = createTransitionDepsHarness({
+      applySessionAgentTransitionCutover: cutover.applySessionAgentTransitionCutover,
+    });
+    const sourceMetadata = {
+      ...CLAUDE_SOURCE_METADATA,
+      modelSelectionIntentV2: { v: 2, updatedAt, ref: {
+        source: 'team_resource', agentTargetKey: 'agent:happier.agent.claude/claude',
+        modelId: 'claude-haiku-4-5', teamId: 'team', resourceId: 'resource',
+        expectedResourceRevision: 3, deliveryMode: 'brokered',
+      } },
+    };
+    harness.setMetadata(sourceMetadata);
+    overrideOrdinaryTransitionTransport(harness, async (resolve, request) => {
+      const source = await resolve(request);
+      if (!source.ok) return source;
+      return { ...source, rawSession: { ...source.rawSession, metadata: JSON.stringify(sourceMetadata) } };
+    });
+    expect(readPersistedProviderResumeState(sourceMetadata).selection).toEqual(sourceMetadata.modelSelectionIntentV2);
+    const result = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest({ input: undefined, selection: { v: 1, agentId: 'codex' } }),
+      actionRequestId: 'settings-switch-default-model',
+      deps: harness.deps,
+    });
+    expect(result).toEqual({ type: 'accepted', localId: 'settings-switch-default-model' });
+    const sealed = readSealedMetadata(cutover.captured.currentView);
+    expect.soft(sealed.modelSelectionIntentV1).toEqual({ v: 1, updatedAt: updatedAt + 1, selection: null });
+    expect.soft(readPersistedProviderResumeState(sealed).selection).toBeNull();
+    await expect.soft(Promise.resolve().then(() => resolveSessionMessageModel({ metadata: sealed, sessionActive: false })))
+      .resolves.toEqual({ modelId: '', selection: null });
   });
 
   it('commits the chosen target model when the armed switch named one', async () => {

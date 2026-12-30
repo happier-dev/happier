@@ -1,0 +1,56 @@
+import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+
+/** One phase of the job as it would stand. A job without phases has one without a title. */
+export type PlanVersionPhase = Readonly<{
+    key: string;
+    title: string;
+    tasks: readonly Readonly<{ id: string; title: string; state: PiecePictureMark['state'] }>[];
+}>;
+
+/** What using the new version would do to the saved job, in titles this person can read. */
+export type PlanVersionChange = Readonly<{
+    added: readonly Readonly<{ id: string; title: string; phase?: string }>[];
+    addedPhases: readonly string[];
+    /** Nobody had begun these. */
+    gone: readonly Readonly<{ id: string; title: string }>[];
+    /** Somebody works on these, and none of them changes. */
+    goesOn: readonly Readonly<{ id: string; title: string }>[];
+    /** Saved Tasks that get another order or phase. */
+    rearranged: number;
+    /** The job's own name, and its phases with the new version laid over them. */
+    job?: string;
+    picture: readonly PlanVersionPhase[];
+    /** Somebody changed the job while this person was reading; what stands here is read again. */
+    readAgain?: Readonly<{
+        /** Work that would have fallen away and began meanwhile, so it goes on. */
+        began: readonly string[];
+        /** How many Tasks would have fallen away before. */
+        goneBefore: number;
+    }>;
+    /** This Task has a discussion, so it stays in the job. */
+    keeps?: readonly Readonly<{ id: string; title: string }>[];
+}>;
+
+/** Where saving a plan's Tasks stands. The Task owner's answers decide it; the card only shows it. */
+export type PlanTaskSaveState =
+    | Readonly<{ kind: 'unsaved' }>
+    | Readonly<{ kind: 'saving' }>
+    /** The reply was lost, so it may have been saved. */
+    | Readonly<{ kind: 'unsure' }>
+    | Readonly<{ kind: 'checking' }>
+    /** A check found nothing saved. */
+    | Readonly<{ kind: 'absent' }>
+    | Readonly<{ kind: 'refused'; reason: string }>
+    /** `count` is what still exists; a Task deleted since then isn't in it. */
+    | Readonly<{ kind: 'saved'; count: number; fromEarlierPlan?: boolean }>
+    /** The saved job came from an earlier version of this plan. */
+    | Readonly<{ kind: 'changed'; look?: 'reading' | 'failed'; change?: PlanVersionChange }>
+    | Readonly<{ kind: 'deleted' }>;
+
+/** Only these let the person, or Start, save the plan. */
+export const canSavePlanTasks = (state: PlanTaskSaveState) =>
+    state.kind === 'unsaved' || state.kind === 'absent' || state.kind === 'refused';
+
+/** The Tasks part first needs an answer from the person, so Start waits. */
+export const planTasksHoldStart = (state: PlanTaskSaveState) =>
+    state.kind === 'unsure' || state.kind === 'checking' || state.kind === 'changed' || state.kind === 'deleted';

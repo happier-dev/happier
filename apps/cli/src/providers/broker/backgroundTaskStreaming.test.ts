@@ -7,6 +7,13 @@ import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/sp
 import { parseProviderCatalogResponse } from '@happier-dev/protocol/providers/catalog/response';
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { formatVoiceToolResultsFollowUp, formatVoiceTurnContext } from '@happier-dev/protocol/voice/toolResultsChannel';
+
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { createBackgroundTaskRuntime } from '@/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime';
+import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration, bindBackgroundTaskStreamingGeneration, bindManagedBackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from './requestPolicyV1';
@@ -30,6 +37,67 @@ const sse = (value: object | '[DONE]') => `data: ${typeof value === 'string' ? v
 const chat = (delta: object, finish_reason: string | null = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
 const claudeDelta = (index: number, delta: object) => ({ type: 'content_block_delta', index, delta });
 const claudeStart = (index: number, content_block: object) => ({ type: 'content_block_start', index, content_block });
+it.each([
+    [402, 'billing_error'],
+    [401, 'provider_endpoint_unauthorized'],
+    [429, 'provider_endpoint_rate_limited'],
+    [503, 'provider_endpoint_unavailable'],
+    [200, 'provider_probe_response_invalid'],
+] as const)('reports an upstream %i in the Local Voice stream and accepts another turn on the same call', async (status, errorCode) => {
+    let credited = false;
+    await withUpstream((_request, response) => {
+        if (credited) {
+            response.writeHead(200, { 'content-type': 'text/event-stream' });
+            response.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
+        } else {
+            response.writeHead(status, { 'content-type': status === 200 ? 'text/event-stream' : 'application/json' });
+            response.end(status === 200 ? 'data: {malformed}\r\n\r\n' : '{}');
+        }
+    }, async endpointUrl => {
+        const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+            route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+            modelId: 'selected-model',
+            request: bindBackgroundTaskBrokerRequest({
+                endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+            }),
+            tools,
+        }));
+        const manager = new VoiceAgentManager({
+            createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                throw new Error('Expected the direct Voice stream');
+            }, direct),
+        });
+        try {
+            const { voiceAgentId } = await manager.start({
+                backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+            });
+            async function turn(userText: string) {
+                const { streamId } = await manager.startTurnStream({ voiceAgentId, userText });
+                const events = [];
+                let cursor = 0;
+                for (;;) {
+                    const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                    events.push(...page.events);
+                    if (page.done) return events;
+                    cursor = page.nextCursor;
+                }
+            }
+            const failure = (await turn('First turn')).find(event => event.t === 'error');
+            expect(failure).toMatchObject({ errorCode, ...(status === 402 && {
+                runtimeIssueV1: { failureCause: { httpStatus: 402, providerErrorCode: 'billing_error' } },
+            }) });
+            credited = true;
+            expect(await turn('Try again')).toContainEqual(expect.objectContaining({
+                t: 'voice_output', output: expect.objectContaining({ kind: 'turn_final', text: 'Ready again.' }),
+            }));
+        } finally {
+            await manager.dispose();
+        }
+    });
+});
+
 const call = { type: 'function_call', id: 'item_1', call_id: 'call_1', name: 'action_execute', arguments: '' };
 const tool = { name: 'action_execute', description: 'Execute a voice tool', inputSchema: { type: 'object' } };
 const picture = { kind: 'image', mimeType: 'image/png', base64: 'AQID' } as const;
@@ -46,6 +114,8 @@ const fixtures = [
             chat({}, 'tool_calls'), '[DONE]',
         ],
         reply: [chat({ content: 'Done.' }, 'stop'), '[DONE]'],
+        silent: [chat({}, 'stop'), '[DONE]'],
+        refused: [chat({ refusal: 'Refused.' }, 'stop'), '[DONE]'],
         toolResult: { messages: expect.arrayContaining([
             { role: 'assistant', content: 'Café is ready. Next.', tool_calls: [{ id: 'call_1', type: 'function',
                 function: { name: tool.name, arguments: '{"value":42}' } }] },
@@ -68,6 +138,8 @@ const fixtures = [
         ],
         reply: [{ type: 'response.output_text.delta', delta: 'Done.' },
             { type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] }] } }],
+        silent: [{ type: 'response.completed', response: { output: [] } }],
+        refused: [{ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'Refused.' }] }] } }],
         toolResult: { store: false, input: expect.arrayContaining([
             { ...call, arguments: '{"value":42}' },
             { type: 'function_call_output', call_id: 'call_1', output: '{"ok":true}' },
@@ -86,6 +158,8 @@ const fixtures = [
             claudeDelta(1, { type: 'input_json_delta', partial_json: '42}' }),
             { type: 'content_block_stop', index: 1 }, { type: 'message_stop' } ],
         reply: [claudeStart(0, { type: 'text', text: 'Done.' }), { type: 'content_block_stop', index: 0 }, { type: 'message_stop' }],
+        silent: [{ type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' }],
+        refused: [{ type: 'message_delta', delta: { stop_reason: 'refusal' } }, { type: 'message_stop' }],
         toolResult: { messages: expect.arrayContaining([
             { role: 'assistant', content: [{ type: 'text', text: 'Café is ready. Next.' },
                 { type: 'tool_use', id: 'call_1', name: tool.name, input: { value: 42 } }] },
@@ -96,6 +170,159 @@ const fixtures = [
 ] as const;
 
 describe('Broker streaming generation', () => {
+    it.each([
+        { name: 'partial JSON', finish: 'length', partial: true },
+        { name: 'complete JSON', finish: 'length', partial: false },
+        { name: 'complete JSON with a normal finish', finish: 'tool_calls', partial: false },
+    ])('admits a Local Voice Action only after a normal tool finish ($name)', async ({ finish, partial }) => {
+        const action = {
+            t: 'media.annotation.apply',
+            args: {
+                target: { kind: 'capture', captureRef: 'capture-1' },
+                operations: [{ kind: 'mark.remove', id: 'earlier-arrow' }],
+            },
+        };
+        const args = JSON.stringify(action);
+        await withUpstream((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end([
+                chat({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: {
+                    name: 'happier_voice_action', arguments: partial ? args.slice(0, -1) : args,
+                } }] }),
+                chat({}, finish),
+                '[DONE]' as const,
+            ].map(sse).join(''));
+        }, async endpointUrl => {
+            const send = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                modelId: 'selected-model',
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                tools,
+            }));
+            const answer = send({ userText: 'Remove the arrow.', prompt: 'Remove the arrow.', signal: new AbortController().signal });
+            if (finish === 'tool_calls') {
+                await expect(answer).resolves.toMatchObject({
+                    actions: [{ t: 'action_execute', args: { actionId: action.t, input: action.args } }],
+                });
+            } else {
+                await expect(answer).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+            }
+        });
+    });
+
+    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair'] as const)(
+        'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
+            const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
+            const list = { t: 'listSessions', args: { limit: 2 } };
+            const malformed = { t: list.t, args: { limit: 'not-a-number' } };
+            const sendCall = { id: 'initial-send', action: send };
+            const invalidCall = { id: 'invalid-list', action: malformed };
+            const calls = scenario === 'invalid alone' ? [invalidCall]
+                : scenario === 'invalid first' ? [invalidCall, sendCall]
+                  : scenario === 'valid batch' ? [sendCall, { id: 'initial-list', action: list }]
+                    : scenario === 'silent after send' ? [sendCall]
+                    : [sendCall, invalidCall];
+            const toolResponse = (batch: ReadonlyArray<{ id: string; action: typeof send | typeof list | typeof malformed }>) => [
+                chat({ tool_calls: batch.map(({ id, action }, index) => ({
+                    index, id, type: 'function', function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) },
+                })) }),
+                chat({}, 'tool_calls'),
+                '[DONE]' as const,
+            ].map(sse).join('');
+            const repairRequested = createDeferred<void>();
+            const releaseRepair = createDeferred<void>();
+            const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
+            await withUpstream(async (req, res) => {
+                const bytes: Buffer[] = [];
+                for await (const chunk of req) bytes.push(chunk);
+                requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                if (requests.length === 1) {
+                    res.end(toolResponse(calls));
+                } else if (requests.length === 2 && scenario === 'silent after send') {
+                    res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
+                } else if (requests.length === 2 && scenario !== 'valid batch') {
+                    repairRequested.resolve();
+                    if (scenario === 'stop during repair') await releaseRepair.promise;
+                    res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
+                } else {
+                    res.end(sse(chat({ content: 'Done.', }, 'stop')) + sse('[DONE]'));
+                }
+            }, async endpointUrl => {
+                const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                    modelId: 'selected-model',
+                    request: bindBackgroundTaskBrokerRequest({
+                        endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+                    }),
+                    tools,
+                }));
+                const manager = new VoiceAgentManager({
+                    createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                        throw new Error('Expected the direct Voice stream');
+                    }, direct),
+                });
+                const readResults = (requestIndex: number) => requests[requestIndex]?.messages
+                    .filter(message => message.role === 'tool').slice(-calls.length)
+                    .map(message => ({ id: message.tool_call_id, output: JSON.parse(message.content) }));
+                const expectRefusal = () => {
+                    expect(readResults(1)).toEqual(calls.map(({ id }) => ({
+                        id,
+                        output: id === invalidCall.id
+                            ? expect.objectContaining({ ok: false, errorCode: 'invalid_parameters',
+                                details: { issues: [expect.objectContaining({ path: ['limit'] })] } })
+                            : expect.objectContaining({ ok: false, error: expect.stringMatching(/another call.*invalid/i) }),
+                    })));
+                };
+                try {
+                    const { voiceAgentId } = await manager.start({
+                        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+                    });
+                    const answer = manager.sendTurn({ voiceAgentId, userText: 'Continue the work.' });
+                    if (scenario === 'stop during repair') {
+                        const first = await Promise.race([
+                            repairRequested.promise.then(() => 'repair requested'),
+                            answer.then(() => 'action emitted'),
+                        ]);
+                        expect(first).toBe('repair requested');
+                        expectRefusal();
+                        const cancelled = expect(answer).rejects.toBeDefined();
+                        await manager.stop({ voiceAgentId });
+                        releaseRepair.resolve();
+                        await cancelled;
+                        return;
+                    }
+
+                    const expected = scenario === 'valid batch' ? [send, list]
+                        : [scenario === 'invalid alone' ? list : send];
+                    const { actions } = await answer;
+                    expect(actions).toEqual(expected);
+                    if (scenario !== 'valid batch' && scenario !== 'silent after send') expectRefusal();
+                    else expect(requests).toHaveLength(1);
+                    const clientResults = expected.map(action => ({ ...action, result: { ok: true, action: action.t } }));
+                    await expect(manager.sendTurn({ voiceAgentId, userText: formatVoiceToolResultsFollowUp({
+                        toolResults: actions?.map((action, index) => ({ ...action, result: clientResults[index].result })) ?? [],
+                    }) })).resolves.toEqual({ assistantText: scenario === 'silent after send' ? '' : 'Done.' });
+                    const lastResults = requests.at(-1)?.messages.filter(message => message.role === 'tool').slice(-expected.length);
+                    const resultIds = scenario === 'valid batch' ? ['initial-send', 'initial-list']
+                        : scenario === 'silent after send' ? ['initial-send'] : ['repaired'];
+                    expect(lastResults?.map(message => [message.tool_call_id, JSON.parse(message.content)]))
+                        .toEqual(clientResults.map(({ result }, index) => [resultIds[index], result]));
+                    if (scenario === 'silent after send') {
+                        await expect(manager.sendTurn({ voiceAgentId, userText: 'What time is it?' }))
+                            .resolves.toEqual({ assistantText: 'Done.' });
+                        expect(requests[2]?.messages).not.toContainEqual({ role: 'assistant', content: null });
+                    }
+                } finally {
+                    releaseRepair.resolve();
+                    await manager.dispose();
+                }
+            });
+        },
+    );
+
     it('sends fresh pictures only for a probed picture model across the attached Runner relay', async () => {
         const bodies: unknown[] = [];
         await withUpstream(async (req, res) => {
@@ -147,6 +374,35 @@ describe('Broker streaming generation', () => {
         expect(bodies[3]).toMatchObject({ model: 'text-model', messages: [{ role: 'user', content: 'First turn' }] });
         expect(JSON.stringify(bodies.slice(1))).not.toContain(picture.base64);
         expect(JSON.stringify(bodies.slice(2))).not.toContain('BAUG');
+    });
+
+    it.each(fixtures)('accepts silence in a finished $protocol tool continuation only', async fixture => {
+        let responseIndex = 0;
+        const responses = [
+            fixture.silent, [...fixture.text, ...fixture.toolCall], fixture.silent.slice(0, -1), fixture.refused, fixture.silent, fixture.reply,
+        ];
+        await withUpstream((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end(responses[responseIndex++]?.map(sse).join(''));
+        }, async endpointUrl => {
+            const signal = new AbortController().signal;
+            const send = bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1(fixture.protocol)!, modelId: 'selected-model', tools: [tool],
+                request: bindBackgroundTaskBrokerRequest({
+                    endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+                }),
+            });
+            const continuation = { toolResults: [{ id: 'call_1', output: '{"ok":true}' }], signal };
+            const invalid = { code: 'provider_probe_response_invalid' };
+            await expect(send({ text: 'First utterance', signal })).rejects.toMatchObject(invalid);
+            await expect(send({ text: 'Run the Action.', signal })).resolves.toMatchObject({
+                toolCalls: [expect.objectContaining({ id: 'call_1' })],
+            });
+            await expect(send(continuation)).rejects.toMatchObject(invalid);
+            await expect(send(continuation)).rejects.toMatchObject(invalid);
+            await expect(send(continuation)).resolves.toEqual({ text: '', toolCalls: [] });
+            await expect(send({ text: 'Next utterance', signal })).resolves.toEqual({ text: 'Done.', toolCalls: [] });
+        });
     });
 
     it.each(fixtures)('streams $protocol and continues with the correlated tool result', async fixture => {
@@ -219,6 +475,202 @@ describe('Broker streaming generation', () => {
         });
     });
 
+    it.each(['before continuation', 'after daemon admission', 'after a failed POST'] as const)(
+        'answers the next Local Voice question with the completed Action %s',
+        async boundary => {
+            const finishPreparation = createDeferred<void>();
+            const preparationStarted = createDeferred<void>();
+            const action = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please run the tests' } };
+            const bodies: Array<{ messages: Array<Record<string, unknown>> }> = [];
+            let holdPreparation = false;
+            await withUpstream(async (req, res) => {
+                const bytes: Buffer[] = [];
+                for await (const chunk of req) bytes.push(chunk);
+                bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+                if (boundary === 'after a failed POST' && bodies.length === 2) {
+                    res.writeHead(503).end();
+                    return;
+                }
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                if (bodies.length === 1) {
+                    res.end([
+                        chat({ tool_calls: [{ index: 0, id: 'call_completed', type: 'function', function: {
+                            name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
+                        } }] }),
+                        chat({}, 'tool_calls'),
+                        '[DONE]' as const,
+                    ].map(sse).join(''));
+                } else {
+                    res.end(sse(chat({ content: 'I sent the test request.' }, 'stop')) + sse('[DONE]'));
+                }
+            }, async endpointUrl => {
+                const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                    modelId: 'selected-model',
+                    request: bindBackgroundTaskBrokerRequest({
+                        endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+                    }),
+                    tools,
+                }));
+                const manager = new VoiceAgentManager({
+                    createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                        throw new Error('Expected the direct Voice stream');
+                    }, direct),
+                    async resolvePromptPreparation() {
+                        if (holdPreparation) {
+                            preparationStarted.resolve();
+                            await finishPreparation.promise;
+                        }
+                        return { systemAppendBlocks: [], disabledActionIds: [], memoryRecallGuidanceEnabled: false };
+                    },
+                });
+                try {
+                    const { voiceAgentId } = await manager.start({
+                        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+                    });
+                    async function readTurn(streamId: string) {
+                        const events = [];
+                        let cursor = 0;
+                        for (;;) {
+                            const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                            events.push(...page.events);
+                            if (page.done) return events;
+                            cursor = page.nextCursor;
+                        }
+                    }
+                    const first = await manager.startTurnStream({ voiceAgentId, userText: 'Ask the Session to run the tests.' });
+                    const effects = (await readTurn(first.streamId)).flatMap(event =>
+                        event.t === 'voice_output' && event.output.kind === 'side_effect' ? [event.output] : []);
+                    expect(effects).toEqual([expect.objectContaining({ action })]);
+                    const result = { ok: true, status: 'accepted', localId: 'pending-tests' };
+                    const toolResults = [{ ...effects[0].action, result }];
+                    if (boundary !== 'before continuation') {
+                        holdPreparation = boundary === 'after daemon admission';
+                        const continuation = await manager.startTurnStream({
+                            voiceAgentId, userText: formatVoiceToolResultsFollowUp({ toolResults }),
+                        });
+                        if (holdPreparation) {
+                            await preparationStarted.promise;
+                            const cancelled = manager.cancelTurnStream({ voiceAgentId, streamId: continuation.streamId });
+                            const events = await readTurn(continuation.streamId);
+                            expect(events).toContainEqual(expect.objectContaining({ t: 'voice_output',
+                                output: expect.objectContaining({ kind: 'turn_cancelled' }) }));
+                            holdPreparation = false;
+                            finishPreparation.resolve();
+                            await cancelled;
+                        } else {
+                            const events = await readTurn(continuation.streamId);
+                            expect(events).toContainEqual(expect.objectContaining({ t: 'error', errorCode: 'provider_endpoint_unavailable' }));
+                        }
+                    }
+                    const recoveryContext = formatVoiceToolResultsFollowUp({ toolResults, interruptedEffectId: effects[0].effectId });
+                    const recovery = await manager.startTurnStream({
+                        voiceAgentId,
+                        userText: formatVoiceTurnContext('What did you do?', [recoveryContext, 'The sharing context has changed.']),
+                    });
+                    const recovered = await readTurn(recovery.streamId);
+                    expect(recovered).toContainEqual(expect.objectContaining({ t: 'voice_output',
+                        output: expect.objectContaining({ kind: 'turn_final', text: 'I sent the test request.' }) }));
+                    expect(recovered).not.toContainEqual(expect.objectContaining({ t: 'voice_output',
+                        output: expect.objectContaining({ kind: 'side_effect' }) }));
+                } finally {
+                    finishPreparation.resolve();
+                    await manager.dispose();
+                }
+            });
+            expect(bodies).toHaveLength(boundary === 'after a failed POST' ? 3 : 2);
+            const next = bodies.at(-1)!.messages;
+            expect(next.filter(message => message.role === 'tool')).toEqual([
+                { role: 'tool', tool_call_id: 'call_completed', content: '{"ok":true,"status":"accepted","localId":"pending-tests"}' },
+            ]);
+            expect(next.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('What did you do?') });
+            expect(next.at(-1)?.content).toContain('The sharing context has changed.');
+            expect(next.at(-1)?.content).not.toContain('VOICE_TOOL_RESULTS_JSON');
+        },
+    );
+
+    it.each(fixtures.flatMap(fixture => [
+        { fixture, stop: 'before dispatch' },
+        { fixture, stop: 'after result' },
+        { fixture, stop: 'during the second continuation' },
+        { fixture, stop: 'after a failed POST' },
+        { fixture, stop: 'after retrying a failed POST' },
+        { fixture, stop: 'after a failed repair POST' },
+    ] as const))('keeps only completed tool pairs $stop ($fixture.protocol)', async ({ fixture, stop }) => {
+        const bodies: Array<{ input?: unknown[]; messages?: unknown[] }> = [];
+        const stopped = new AbortController();
+        const secondRound = stop === 'during the second continuation';
+        const failedPost = stop === 'after a failed POST' || stop === 'after retrying a failed POST' || stop === 'after a failed repair POST';
+        const secondCall = fixture.toolCall.map(frame => frame === '[DONE]' ? frame :
+            JSON.parse(JSON.stringify(frame).replaceAll('call_1', 'call_2').replaceAll('item_1', 'item_2')));
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+            if (failedPost && bodies.length === 2) {
+                res.writeHead(503);
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            if (bodies.length === 1) res.end([...fixture.text, ...fixture.toolCall].map(sse).join(''));
+            else if (secondRound && bodies.length === 2) res.end([...fixture.text, ...secondCall].map(sse).join(''));
+            else res.end(fixture.reply.map(sse).join(''));
+        }, async endpointUrl => {
+            const signal = new AbortController().signal;
+            const send = bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1(fixture.protocol)!, modelId: 'selected-model', tools: [tool],
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+            });
+            const first = await send({ text: 'Do the first action', signal });
+            expect(first.toolCalls.map(({ id }) => id)).toEqual(['call_1']);
+            const result = { id: first.toolCalls[0].id, output: '{"ok":true}' };
+            if (secondRound) {
+                const second = await send({ toolResults: [result], followUpInstruction, signal });
+                expect(second.toolCalls.map(({ id }) => id)).toEqual(['call_2']);
+                await expect(send({
+                    toolResults: [{ id: second.toolCalls[0].id, output: '{"ok":true,"second":true}' }],
+                    signal: stopped.signal,
+                    onTextDelta: () => stopped.abort(),
+                })).rejects.toMatchObject({ name: 'AbortError' });
+            } else if (failedPost) {
+                const continuation = {
+                    toolResults: [stop === 'after a failed repair POST' ? { ...result, output: '{"ok":false,"error":"invalid_parameters"}' } : result],
+                    followUpInstruction,
+                    signal,
+                    ...(stop === 'after a failed repair POST' ? { repair: true as const } : {}),
+                };
+                await expect(send(continuation)).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+                if (stop === 'after retrying a failed POST') {
+                    await expect(send(continuation)).resolves.toEqual({ text: 'Done.', toolCalls: [] });
+                }
+            } else {
+                stopped.abort();
+                const continuation = stop === 'before dispatch'
+                    ? { text: 'An utterance interrupted before it starts' }
+                    : { toolResults: [result], followUpInstruction };
+                await expect(send({ ...continuation, signal: stopped.signal })).rejects.toMatchObject({ name: 'AbortError' });
+            }
+            await expect(send({ text: 'Did you do it?', signal })).resolves.toMatchObject({ text: 'Done.', toolCalls: [] });
+        });
+        expect(bodies).toHaveLength(secondRound || stop === 'after retrying a failed POST' ? 4 : failedPost ? 3 : 2);
+        const followUp = bodies.at(-1)!;
+        const messages = followUp.input ?? followUp.messages;
+        expect(messages?.at(-1)).toEqual({ role: 'user', content: 'Did you do it?' });
+        if (stop === 'before dispatch' || stop === 'after a failed repair POST') {
+            expect(messages).toHaveLength(1);
+        } else {
+            expect(followUp).toMatchObject(fixture.toolResult);
+            expect(JSON.stringify(messages).match(/call_1/g)).toHaveLength(2);
+            if (secondRound) {
+                expect(messages).toEqual([...(bodies[2].input ?? bodies[2].messages)!, messages?.at(-1)]);
+                expect(JSON.stringify(messages).match(/call_2/g)).toHaveLength(2);
+            }
+        }
+    });
+
     it.each([
         { status: 400, message: 'Images are not supported by this model', withPicture: true, retry: true, retryStatus: 200 },
         { status: 400, message: 'Invalid generation setting', withPicture: true, retry: true, retryStatus: 400 },
@@ -259,6 +711,34 @@ describe('Broker streaming generation', () => {
                 messages: [{ role: 'user', content: expect.stringMatching(/picture.*unavailable[\s\S]*First turn/i) }],
             });
         });
+    });
+
+    it('drops the picture address and drawing guidance when a provider retries in text', async () => {
+        const bodies: unknown[] = [];
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+            if (bodies.length === 1) {
+                res.writeHead(415).end();
+            } else {
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                res.end(sse(chat({ content: 'I can answer in text.' }, 'stop')) + sse('[DONE]'));
+            }
+        }, async endpointUrl => {
+            const send = bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1('openai-chat')!, modelId: 'selected-model', tools: [],
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+            });
+            await expect(send({ text: 'Where do I click?', signal: new AbortController().signal,
+                images: [{ ...picture, annotation: { captureId: 'held-id', guidance: 'Draw on the held picture.' } }],
+            })).resolves.toMatchObject({ text: 'I can answer in text.' });
+        });
+        expect(bodies).toHaveLength(2);
+        expect(JSON.stringify(bodies[0])).toContain('Capture ID: held-id');
+        expect(JSON.stringify(bodies[0])).toContain('Draw on the held picture.');
+        expect(JSON.stringify(bodies[1])).toContain('Where do I click?');
+        expect(JSON.stringify(bodies[1])).not.toMatch(/data:image\/|held-id|Draw on the held picture/);
     });
 
     it.each(['direct', 'runner'] as const)('closes the upstream body when barge-in aborts a pending %s SSE read', async placement => {

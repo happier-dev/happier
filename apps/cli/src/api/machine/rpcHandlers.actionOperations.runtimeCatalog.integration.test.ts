@@ -8,6 +8,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/acti
 import type { RpcHandler } from '@/api/rpc/types';
 
 import { registerMachineRpcHandlers } from './rpcHandlers';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 type Handler = (data: unknown) => Promise<unknown>;
 
@@ -53,7 +54,7 @@ describe('machine RPC Action operations', () => {
       handlers: { spawnSession: async () => ({ type: 'error', errorCode: 'unknown', errorMessage: 'unavailable' }) as never,
         stopSession: async () => true, requestShutdown() {} },
       deps: { currentMachineId: 'controller', actionOperations: operations,
-        externalAction: { machineId: 'controller', currentServerId: 'home', resolveAccountId: async () => 'account',
+        externalAction: { receivingCustody: testAccountActionCustody, machineId: 'controller', currentServerId: 'home', resolveAccountId: async () => 'account',
           resolveInstallationId: () => 'installation', verifyExecutionAuthorization: async () => false,
           resolveTarget: async () => null, executor },
       },

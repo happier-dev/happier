@@ -1,7 +1,6 @@
 import type { Tx } from "@/storage/inTx";
-import { resolveTeamInvitationAuthEntryContextInTx } from "./invitationService";
-import { readTeamInvitationByIdInTx, readTeamInvitationByTokenHashInTx } from "./invitationLifecycle";
-import { tryDigestTeamInvitationToken } from "./token";
+import { readActiveTeamInvitationContextInTx } from "./invitationService";
+import { readTeamInvitationByIdInTx, type TeamInvitationRecord } from "./invitationLifecycle";
 import {
     requireAcceptedTeamInvitationInTx,
     acceptTeamInvitationAdmissionReferenceInTx,
@@ -14,6 +13,14 @@ export type TeamInvitationMailboxVerificationAdmission = Readonly<{
     teamId: string;
 }>;
 
+function projectAdmissionReference(record: TeamInvitationRecord): TeamInvitationMailboxVerificationAdmission {
+    return {
+        invitationId: record.id,
+        tokenHash: Buffer.from(record.tokenHash).toString("hex"),
+        teamId: record.teamId,
+    };
+}
+
 /**
  * Converts a currently active invitation bearer into the bounded facts used by
  * server-held authentication continuations. The bearer never needs to leave
@@ -23,17 +30,8 @@ export async function resolveTeamInvitationFreshAccountAdmissionReferenceInTx(
     tx: Tx,
     input: Readonly<{ token: unknown }>,
 ): Promise<TeamInvitationMailboxVerificationAdmission | null> {
-    const context = await resolveTeamInvitationAuthEntryContextInTx(tx, input);
-    if (!context) return null;
-    const tokenHashBytes = tryDigestTeamInvitationToken(input.token);
-    if (!tokenHashBytes) return null;
-    const record = await readTeamInvitationByTokenHashInTx(tx, tokenHashBytes);
-    if (!record || record.teamId !== context.team.teamId) return null;
-    return {
-        invitationId: record.id,
-        tokenHash: Buffer.from(tokenHashBytes).toString("hex"),
-        teamId: record.teamId,
-    };
+    const active = await readActiveTeamInvitationContextInTx(tx, input.token);
+    return active.outcome === "ok" ? projectAdmissionReference(active.context.record) : null;
 }
 
 /**
@@ -45,9 +43,10 @@ export async function resolveTeamInvitationMailboxVerificationAdmissionInTx(
     tx: Tx,
     input: Readonly<{ token: unknown }>,
 ): Promise<TeamInvitationMailboxVerificationAdmission | null> {
-    const context = await resolveTeamInvitationAuthEntryContextInTx(tx, input);
-    if (!context || context.recipientEmailNormalized !== null) return null;
-    return await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, input);
+    const active = await readActiveTeamInvitationContextInTx(tx, input.token);
+    return active.outcome === "ok" && active.context.record.recipientEmailNormalized === null
+        ? projectAdmissionReference(active.context.record)
+        : null;
 }
 
 /**

@@ -5,6 +5,7 @@ const boundary = vi.hoisted(() => ({ findUnique: vi.fn(), transaction: vi.fn(), 
 vi.mock("@/storage/db", () => ({ db: { account: { findUnique: boundary.findUnique }, $transaction: boundary.transaction } }));
 vi.mock("@/utils/logging/log", () => ({ log: boundary.log }));
 
+import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import { deliverTeamInvitationEmail, type DeliverTeamInvitationEmailInput } from "./emailDelivery";
 
 const input = {
@@ -13,6 +14,18 @@ const input = {
     joinUrl: "https://home.example/join/private-bearer", homeName: "Home", teamName: "Team",
     role: "member", historyAccess: "from_membership", expiresAt: new Date("2027-01-01T00:00:00Z"),
 } satisfies DeliverTeamInvitationEmailInput;
+
+describe("invitation email destination", () => {
+    it("mails the link to the exact mailbox its acceptance proves", async () => {
+        vi.resetAllMocks();
+        boundary.findUnique.mockResolvedValue(null);
+        const deliver = vi.fn(async (_message: AuthEmailMessage) => ({ status: "sent" as const }));
+        await deliverTeamInvitationEmail({ delivery: { isReady: async () => true, deliver } }, {
+            ...input, recipient: { address: "mi\u212Ae@example.com", normalizedEmail: "mike@example.com" },
+        });
+        expect(deliver.mock.calls.map(([message]) => message.to.address)).toEqual(["mike@example.com"]);
+    });
+});
 
 describe("invitation email failure diagnostics", () => {
     beforeEach(() => { vi.resetAllMocks(); boundary.findUnique.mockResolvedValue(null); });

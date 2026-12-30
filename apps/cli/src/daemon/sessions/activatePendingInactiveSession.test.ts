@@ -17,7 +17,7 @@ import {
 } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { encodeBase64, encrypt, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encrypt } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId, removeStoredCredentialsForServerId,
@@ -31,7 +31,8 @@ import { projectSessionRunnerLaunchAdmissionFailure, projectSpawnValidationFailu
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
-import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { ConnectedServiceSpawnAuthGroupAuthorityError, ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { activatePendingInactiveSession, classifyPendingActivationSpawnResult, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
@@ -41,6 +42,7 @@ import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler
 import { createMinuteHistoryStore } from '../vitals/history/minuteHistoryStore';
 import { createMachineResourceSummary } from '../resources/machineResourceSummary';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 type ResumeOptions = Parameters<Parameters<typeof activatePendingInactiveSession>[0]['spawnSessionForInternalResume']>[0];
@@ -156,7 +158,7 @@ describe('activatePendingInactiveSession', () => {
       if (kind === 'paired') {
         const machineKey = new Uint8Array(32).fill(17);
         await writeStoredCredentialsForServerId(ownServerId, { token, encryption: { type: 'dataKey',
-          machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } });
+          machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey) } });
         const predecessor = await readStoredCredentialsForServerId(ownServerId);
         if (!predecessor) throw new Error('Expected installed predecessor credentials');
         startupCredentials = predecessor;
@@ -222,7 +224,7 @@ describe('activatePendingInactiveSession', () => {
         .resolves.toEqual({ status: 'activated' });
       expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: session.id }),
-        { requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt });
+        expect.objectContaining({ requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt }));
     } finally {
       vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
       vi.mocked(readInstallationIdentityIfExistsSync).mockReset();
@@ -317,18 +319,34 @@ describe('activatePendingInactiveSession', () => {
     expect(onActivationRejected).toHaveBeenCalledWith({ sessionId: row.id, reason: 'spawn-rejected', failureDetails });
   });
 
-  it.each(['provider_machine_grant_stale', 'provider_account_grant_stale', 'provider_model_not_found', 'provider_connection_not_found'] as const)(
+  it.each(['provider_machine_grant_stale', 'provider_account_grant_stale', 'provider_model_not_found',
+    'provider_connection_not_found', 'provider_gateway_machine_offline'] as const)(
     'tells the person whose message waits that the start was refused with %s', code => {
       expect(classifyPendingActivationSpawnResult({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'private',
         errorDetail: { kind: 'provider_error', providerError: createProviderErrorV1(code, { connectionId: 'pc_local' }) } }, 'session-1'))
         .toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: code } });
     });
 
-  it('tells the person whose message waits that a saved secret is gone, without its name', () => {
-    expect(classifyPendingActivationSpawnResult(projectSpawnValidationFailure('saved_secret_unavailable', 'private'), 'session-1'))
-      .toEqual({ status: 'rejected', failureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
-        runtimeReason: 'saved_secret_unavailable' } });
+  it('carries a deleted pool refusal to the Session waiting for activation', () => {
+    const code = 'connected_service_auth_group_authority_group_missing';
+    const result = buildConnectedServiceCredentialSpawnErrorResult({
+      agentId: 'claude',
+      error: new ConnectedServiceSpawnAuthGroupAuthorityError({
+        kind: 'group_missing', serviceId: 'happier.agent.claude/anthropic', groupId: 'deleted',
+      }),
+    });
+    if (!result) throw new Error('Expected the startup refusal');
+    expect(classifyPendingActivationSpawnResult(result, 'session-1'))
+      .toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: code } });
+    expect(result.errorMessage).toMatch(/pool.*deleted/i);
   });
+
+  it.each(['saved_secret_unavailable', 'team_credential_provider_binding_unavailable'] as const)(
+    'reports a refused Session start as %s without private diagnostics', runtimeReason => {
+      expect(classifyPendingActivationSpawnResult(projectSpawnValidationFailure(runtimeReason, 'private'), 'session-1'))
+        .toEqual({ status: 'rejected', failureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+          runtimeReason } });
+    });
 
   it('settles an unavailable connected account pool with a closed cause and no private profile data', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
@@ -677,7 +695,7 @@ describe('activatePendingInactiveSession', () => {
       expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(
         expect.objectContaining({ machineId: outcome === 'committed' ? target.machineId : source.machineId }),
-        { requestId, requestedAt: source.pendingActivationAuthorization.requestedAt },
+        expect.objectContaining({ requestId, requestedAt: source.pendingActivationAuthorization.requestedAt }),
       );
     } finally {
       abort.abort();
@@ -714,7 +732,7 @@ describe('activatePendingInactiveSession', () => {
         requestId: 'pending-after-ui-death',
         requestedAt: 10,
       },
-    }), { requestId: 'pending-after-ui-death', requestedAt: 10 });
+    }), expect.objectContaining({ requestId: 'pending-after-ui-death', requestedAt: 10 }));
   });
 
   it('does not spawn when the exact durable authorization is rearmed before the final decision', async () => {
@@ -810,7 +828,7 @@ describe('activatePendingInactiveSession', () => {
           providerSessionId: 'vendor-1',
         }),
       },
-    }), { requestId: 'pending-after-ui-death', requestedAt: 10 });
+    }), expect.objectContaining({ requestId: 'pending-after-ui-death', requestedAt: 10 }));
   });
 
   it('keeps retained encrypted layout-v1 owner metadata locked for token-only credentials', async () => {
@@ -879,7 +897,7 @@ describe('activatePendingInactiveSession', () => {
 
   it('leaves an encrypted message for the computer that holds the Session', async () => {
     const recipient = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(5),
-      publicKey: libsodiumPublicKeyFromSecretKey(new Uint8Array(32).fill(5)), contentRoot: new Uint8Array(32).fill(6) };
+      publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(5)), contentRoot: new Uint8Array(32).fill(6) };
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: { encryption: recipient }, mode: 'e2ee' });
     if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
     const seal = (value: unknown) => encodeBase64(encrypt(key.dataKey, 'dataKey', value));

@@ -50,8 +50,8 @@ function getEntry(key: string): Entry {
   }
   return entry;
 }
-function publish(entry: Entry, patch: Partial<MachineAgentSignInSession>, accountLabel = entry.accountLabel) {
-  if (entry.accountLabel === accountLabel && Object.entries(patch).every(([key, value]) =>
+function publish(entry: Entry, patch: Partial<MachineAgentSignInSession>, accountLabel = entry.accountLabel, terminalChanged = false) {
+  if (!terminalChanged && entry.accountLabel === accountLabel && Object.entries(patch).every(([key, value]) =>
     entry.state[key as keyof MachineAgentSignInSession] === value)) return;
   entry.accountLabel = accountLabel;
   entry.state = { ...entry.state, ...patch };
@@ -99,7 +99,7 @@ async function checkAgain(entry: Entry, target: BoundTarget, signal?: AbortSigna
         machineId: target.machineId, accountLifetime: target.lifetime, force: true }), { tag: 'AgentSignIn.refreshInventory' });
     } else if (entry.state.terminalKey && !entry.terminalExited) {
       publish(entry, { phase: 'waiting', failure: null }, accountLabel);
-    } else publish(entry, {}, accountLabel);
+    } else publish(entry, { failure: entry.state.failure === 'agent_login_not_confirmed' ? entry.state.failure : null }, accountLabel);
     return result;
   } catch (error) {
     if (!signal?.aborted && target.lifetime.isCurrent()) {
@@ -108,13 +108,13 @@ async function checkAgain(entry: Entry, target: BoundTarget, signal?: AbortSigna
     return null;
   }
 }
-async function start(entry: Entry, target: StartTarget, signal?: AbortSignal) {
+async function start(entry: Entry, target: StartTarget, signal?: AbortSignal, restartTerminalId?: string) {
   if (entry.opening) return await entry.opening;
   const waiting = entry.state.phase === 'waiting' ? entry.state : null;
   // Asking by name for another login than the one that waits replaces it. The start sequence asks the person first and
   // closes the old one only then. Asking for the same login, or for none by name, joins it.
   const replaces = target.launchId !== undefined && target.launchId !== (waiting?.launchId ?? 'primary');
-  if (waiting?.terminalKey && entry.terminalId && !replaces) return { terminalKey: waiting.terminalKey, terminalId: entry.terminalId };
+  if (waiting?.terminalKey && entry.terminalId && !replaces && restartTerminalId === undefined) return { terminalKey: waiting.terminalKey, terminalId: entry.terminalId };
   if (!target.lifetime.isCurrent()) return;
   const abort = new AbortController(); entry.openAbort = abort;
   // A presenter unmount is non-owning; only an Action's request lifetime aborts its acquisition.
@@ -122,36 +122,47 @@ async function start(entry: Entry, target: StartTarget, signal?: AbortSignal) {
   const abortFromSignal = () => abort.abort();
   signal?.addEventListener('abort', abortFromSignal, { once: true });
   if (signal?.aborted) abort.abort();
-  entry.terminalExited = false;
-  publish(entry, { phase: 'opening', terminalKey: machineAgentSignInTerminalKey(target.machineId, target.agentId, target.definitionId),
-    authUrl: null, startedAtMs: Date.now(), failure: null, launchId: target.launchId }, null);
+  const originalTerminalId = entry.terminalId;
+  const stillHasOriginal = () => originalTerminalId !== null && entry.terminalId === originalTerminalId;
+  const openingState = {
+    terminalKey: machineAgentSignInTerminalKey(target.machineId, target.agentId, target.definitionId),
+    authUrl: null, startedAtMs: Date.now(), failure: null, launchId: target.launchId,
+  };
+  if (originalTerminalId === null) {
+    entry.terminalExited = false;
+    publish(entry, { ...openingState, phase: 'opening' }, null);
+  }
   const opening = (async () => {
     try {
       const result = await startAgentSignInRpc({ ...target, signal: abort.signal }, { agentId: target.agentId, method: 'native',
         ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }),
-        ...(target.launchId ? { launchId: target.launchId } : {}) }, (terminalId) => {
+        ...(target.launchId ? { launchId: target.launchId } : {}),
+        ...(restartTerminalId === undefined ? {} : { terminalId: restartTerminalId }) }, (terminalId) => {
         entry.terminalId = terminalId;
       }, target.reviewNativeSignInLaunch);
       if (abort.signal.aborted) {
+        if (stillHasOriginal()) return result;
         if (entry.terminalId && 'errorCode' in result) throw new Error(result.errorCode);
         if (target.lifetime.isCurrent()) publish(entry, IDLE);
         return result;
       }
       if (!target.lifetime.isCurrent()) return;
       if ('terminalKey' in result) {
-        publish(entry, { phase: 'waiting', terminalKey: result.terminalKey });
+        entry.terminalId = result.terminalId;
+        entry.terminalExited = false;
+        publish(entry, { ...openingState, phase: 'waiting', terminalKey: result.terminalKey }, null, originalTerminalId !== result.terminalId);
         // The daemon reports the OS-user scope. Existing credentials do not settle this new login.
         void readAuthentication(entry, target, abort.signal).catch(() => undefined);
-      } else if ('errorCode' in result && isActionApprovalDeclinedErrorCode(result.errorCode)) {
-        // The person said no before anything launched: nothing failed, and a sign-in that was waiting still is.
-        publish(entry, waiting ?? IDLE);
-      } else publish(entry, { phase: 'failed', failure: 'errorCode' in result ? result.errorCode : 'agent_login_unsupported' });
+      } else if (!stillHasOriginal()) {
+        if ('errorCode' in result && isActionApprovalDeclinedErrorCode(result.errorCode)) publish(entry, IDLE);
+        else publish(entry, { ...openingState, phase: 'failed', failure: 'errorCode' in result ? result.errorCode : 'agent_login_unsupported' }, null);
+      }
       return result;
     } catch (error) {
-      if (abort.signal.aborted && entry.terminalId) throw error;
-      if (!abort.signal.aborted && target.lifetime.isCurrent()) publish(entry, {
-        phase: 'failed', failure: error instanceof Error ? error.message : 'sign_in_unavailable',
-      });
+      if (abort.signal.aborted && entry.terminalId && !stillHasOriginal()) throw error;
+      if (!abort.signal.aborted && target.lifetime.isCurrent() && !stillHasOriginal()) publish(entry, {
+        ...openingState, phase: 'failed', failure: error instanceof Error ? error.message : 'sign_in_unavailable',
+      }, null);
     } finally { retire?.dispose(); signal?.removeEventListener('abort', abortFromSignal); entry.opening = null; if (entry.openAbort === abort) entry.openAbort = null; }
   })();
   entry.opening = opening; return await opening;
@@ -214,11 +225,9 @@ export async function executeAgentSignInLifecycle(
     return result;
   }
   const launchId = target.launchId ?? (operation === 'restart' ? entry.state.launchId : undefined);
-  if (operation !== 'start') {
-    const closed = await cancel(entry, target, terminalId, target.signal);
-    if (!closed.ok || operation === 'cancel') return closed;
-  }
-  return await start(entry, { ...target, launchId }, target.signal) ?? { ok: false, errorCode: 'sign_in_unavailable', error: 'Sign-in did not start.' };
+  if (operation === 'cancel') return await cancel(entry, target, terminalId, target.signal);
+  return await start(entry, { ...target, launchId }, target.signal, operation === 'restart' ? terminalId : undefined)
+    ?? { ok: false, errorCode: 'sign_in_unavailable', error: 'Sign-in did not start.' };
 }
 
 export function useAgentSignIn(target: Readonly<{ serverId?: string | null; machineId: string | null; agentId: string; definitionId?: string }>,
@@ -258,21 +267,29 @@ export function useAgentSignIn(target: Readonly<{ serverId?: string | null; mach
     if ((operation === 'cancel' || operation === 'restart') && !entry.terminalId && entry.opening) await entry.opening;
     const terminalId = entry.terminalId;
     if (operation === 'cancel' && !terminalId) return;
-    const actionOperation = !terminalId && (operation === 'restart' || operation === 'status' && entry.state.phase === 'failed') ? 'start' : operation;
+    const actionOperation = !terminalId && operation === 'restart' ? 'start' : operation;
     if (!boundTarget.lifetime.isCurrent()) return;
     const reviewLaunch = actionOperation === 'start' || actionOperation === 'restart' ? review.current : undefined;
     const selectedLaunchId = operation === 'start' ? launchId : entry.state.launchId;
+    const reportFailure = (failure: string) => {
+      if (!boundTarget.lifetime.isCurrent()) return;
+      if (actionOperation === 'start' && !entry.terminalId) {
+        publish(entry, { phase: 'failed', failure });
+      } else if (actionOperation === 'restart' && entry.state.terminalKey && entry.terminalId === terminalId) {
+        publish(entry, { failure });
+      }
+    };
     const result = await execute(`machines.agents.signIn.${actionOperation}`, {
       machineId: boundTarget.machineId, agentId: boundTarget.agentId,
       ...(boundTarget.definitionId === undefined ? {} : { definitionId: boundTarget.definitionId }),
       ...(actionOperation === 'start' ? { method: 'native' } : {}),
       ...((actionOperation === 'start' || actionOperation === 'restart') && selectedLaunchId ? { launchId: selectedLaunchId } : {}),
       ...((actionOperation === 'cancel' || actionOperation === 'restart') ? { terminalId } : {}),
-    }, reviewLaunch ? { reviewNativeSignInLaunch: reviewLaunch } : undefined);
-    if (!result.ok && actionOperation === 'start' && boundTarget.lifetime.isCurrent() && !entry.terminalId
-      && !isActionApprovalDeclinedErrorCode(result.errorCode)) {
-      publish(entry, { phase: 'failed', failure: result.errorCode });
-    }
+    }, reviewLaunch ? { reviewNativeSignInLaunch: reviewLaunch } : undefined).catch((error: unknown) => {
+      if (operation === 'restart') reportFailure('sign_in_unavailable');
+      throw error;
+    });
+    if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) reportFailure(result.errorCode);
     return result;
   }, [boundTarget, entry, execute]);
   const actions = React.useMemo(() => ({

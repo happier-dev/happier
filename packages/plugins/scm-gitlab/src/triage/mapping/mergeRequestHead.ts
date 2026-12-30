@@ -70,14 +70,27 @@ export function readGitlabMergeRequestReviewRevision(
   return Object.freeze({ baseSha, headSha, nativeRevision });
 }
 
-export type GitlabComparisonEndpoints = Readonly<{
+export function readGitlabComparisonPresentation(record: Readonly<Record<string, unknown>>): Readonly<{
   url?: string;
   title?: string;
+}> {
+  const title = readNonEmptyString(record.title);
+  return {
+    ...(title ? { title } : {}),
+    ...(typeof record.web_url === 'string' && /^https?:\/\//i.test(record.web_url) ? { url: record.web_url } : {}),
+  };
+}
+
+export type GitlabComparisonEndpoints = ReturnType<typeof readGitlabComparisonPresentation> & Readonly<{
   beforeOid: string;
   baseOid: string;
   headOid: string;
   totalFileCount: number | null;
 }>;
+
+export function isGitlabCommitOid(value: string): boolean {
+  return /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
+}
 
 /**
  * Latest provider diff version. GitLab diffs its `base_sha` against the source head, so that is both
@@ -88,14 +101,12 @@ export function readGitlabComparisonEndpoints(row: unknown): GitlabComparisonEnd
   const record = readRecord(row);
   const revision = readGitlabMergeRequestReviewRevision(row);
   if (!record || !revision || revision.nativeRevision !== revision.headSha
-    || ![revision.baseSha, revision.headSha].every(oid => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(oid))) return null;
+    || ![revision.baseSha, revision.headSha].every(isGitlabCommitOid)) return null;
   // GitLab reports capped counts with a '+' and populates new MRs
   // asynchronously. Neither shape is an exact total, including on an empty page.
   const count = typeof record.changes_count === 'string' && /^(0|[1-9][0-9]*)$/.test(record.changes_count)
     ? Number(record.changes_count) : null;
-  const title = readNonEmptyString(record.title);
   return { beforeOid: revision.baseSha, baseOid: revision.baseSha, headOid: revision.headSha,
-    ...(title ? { title } : {}),
-    ...(typeof record.web_url === 'string' && /^https?:\/\//i.test(record.web_url) ? { url: record.web_url } : {}),
+    ...readGitlabComparisonPresentation(record),
     totalFileCount: count !== null && Number.isSafeInteger(count) ? count : null };
 }

@@ -68,6 +68,7 @@ function serviceRow(overrides: Partial<ServiceRow> = {}): ServiceRow {
         id: 'package:web:dev',
         scope: 'suggestion',
         title: 'web:dev',
+        appName: null,
         portLabel: null,
         scheme: null,
         host: null,
@@ -182,6 +183,18 @@ describe('ServiceRowView', () => {
         await act(async () => { settle({ ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }); await pending; });
         expect(screen.findByTestId('row-failure')).toBeNull();
         expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows both package-manager versions and the remedy without offering Retry', async () => {
+        const { row } = declaredStartRow();
+        const code = 'native_tool_version_mismatch';
+        const start = vi.fn(async () => ({ ok: false, errorCode: code, error: code,
+            details: { packageManagerVersion: { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '11.21.3' } } }));
+        const screen = await renderScreen(<ServiceRowView row={row} onStartLauncherTarget={start} testID="row" />);
+        await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
+        expect(screen.getTextContent()).toContain('This project asks for npm 10.9.0. This computer has 11.21.3.');
+        expect(screen.getTextContent()).toContain('Install npm 10.9.0 on this computer, or change packageManager in package.json.');
+        expect(screen.findByTestId('row-failure.action')).toBeNull();
     });
 
     it('reads a refused Start in place on its own row, with the codes behind Details and no dialog', async () => {
@@ -949,17 +962,6 @@ describe('ServiceRowView', () => {
         expect(screen.findByTestId('row-start')).toBeTruthy();
     });
 
-    it('says a not-started service in a checkout with its own ports gets its port when it starts (lab L8)', async () => {
-        const row = projectRow(projectTarget({ commandPreview: 'yarn storybook', declaration: { workspaceRefId: 'accepted',
-            selection: { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'apps/ui/package.json', target: 'storybook' } } } }));
-        const { t } = await import('@/text');
-        const screen = await renderScreen(<ServiceRowView row={row} portsAssignedAtStart onStartLauncherTarget={vi.fn()} machineName="devbox" testID="row" />);
-        const text = screen.getTextContent();
-        expect(text).toContain(t('localServices.row.portWhenStarts'));
-        expect(text).not.toContain('yarn storybook');
-        expect(screen.findByTestId('row-source')).toBeTruthy();
-    });
-
     it('gives a Failed managed service the same Start control a Stopped one has, and it restarts the supervised occurrence', async () => {
         const target = projectTarget({ state: 'available', serviceState: 'failed', actions: ['manage'] });
         const row = projectRow(target);
@@ -968,6 +970,20 @@ describe('ServiceRowView', () => {
         expect(row.status).toBe('failed');
         await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
         expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
+    });
+
+    it.each([
+        { facts: { tool: 'pnpm', requestedVersion: '9.15.0', installedVersion: '10.2.0' },
+            note: 'This project asks for pnpm 9.15.0. Running with 10.2.0.' },
+        { facts: { tool: 'bun', requestedVersion: '1.1.0' },
+            note: "This project asks for bun 1.1.0. Couldn't read which version this computer has." },
+    ])('shows the package-manager note on a running service: $note', async ({ facts, note }) => {
+        const target = LocalServiceLaunchTargetV1Schema.parse(projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            diagnostics: [{ severity: 'info', code: 'package_manager_version_difference',
+                details: { packageManagerVersion: facts },
+            } as NonNullable<LocalServiceLaunchTarget['diagnostics']>[number]] }));
+        const screen = await renderScreen(<ServiceRowView row={projectRow(target)} testID="row" />);
+        expect(screen.getTextContent()).toContain(note);
     });
 
     it('turns the running row\'s capture warning into an unavailable notice with its typed cause and Restart as the one next step', async () => {
@@ -1085,13 +1101,32 @@ describe('ServiceRowView', () => {
         expect(start).toHaveBeenCalledOnce();
     });
 
-    it('shows the exit code on the failed service even after its Start response has gone', async () => {
+    it.each([
+        [{ exitCode: 3 }, 'code 3'],
+        [{ signal: 'SIGTERM' }, 'SIGTERM'],
+    ])('shows why a previously running service stopped from the launcher snapshot alone (%j)', async (termination, reason) => {
+        const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['start', 'manage'],
+            diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error',
+                message: 'foreground service crashed',
+                establishmentFailure: { cause: 'process_exited', afterReady: true, ...termination } }] }));
+        const screen = await renderScreen(<ServiceRowView row={failed} onStartLauncherTarget={vi.fn()} testID="row" />);
+        expect(screen.findByTestId('row-status-failed')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Service stopped');
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.getTextContent()).not.toMatch(/could(?:n’t| not) start|stopped before it was ready/i);
+        await pressTestInstanceAsync(screen.findByTestId('row-output-toggle'), 'row-output-toggle');
+        expect(screen.getTextContent()).toContain('foreground service crashed');
+    });
+
+    it('keeps the startup wording and exit code when a service dies before readiness', async () => {
         const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['start', 'manage'],
             diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error',
                 message: 'foreground service crashed', establishmentFailure: { cause: 'process_exited', exitCode: 3 } }] }));
         const { t } = await import('@/text');
         const screen = await renderScreen(<ServiceRowView row={failed} onStartLauncherTarget={vi.fn()} testID="row" />);
         expect(screen.findByTestId('row-status-failed')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('localServices.actions.failureTitle.start', { service: 'jobs' }));
+        expect(screen.getTextContent()).toContain('stopped before it was ready');
         await pressTestInstanceAsync(screen.findByTestId('row-failure.details'), 'row-failure.details');
         expect(screen.getTextContent()).toContain(t('localServices.actions.failure.exitCode', { code: '3' }));
     });

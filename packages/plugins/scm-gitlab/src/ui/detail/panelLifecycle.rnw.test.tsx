@@ -12,6 +12,13 @@ import {
   GITLAB_PLUGIN_ID,
   GITLAB_TRIAGE_DETAIL_ACTION_IDS,
 } from '../../triage/contribution.js';
+import { listGitlabPipelines } from '../../triage/detailOperations.js';
+import {
+  createStubGitlabTransport,
+  GITLAB_TEST_COLLISION_SCOPE,
+  gitlabNextLinkHeader,
+  gitlabTestConfiguredInstance,
+} from '../../triage/testkit/gitlabTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
 
 /** A Files row names itself by its path (its title is middle-ellipsized, so the path is not one text node). */
@@ -74,12 +81,15 @@ const LAUNCH_INPUT = {
   linkedSessions: [],
 } as unknown as JsonValue;
 
+const CURRENT_HEAD = 'b'.repeat(40);
+
 function overviewResult(description: string): JsonValue {
   return {
     kind: 'overview',
     observedAtMs: 1_760_000_700_100,
     observation: {
       kind: 'present',
+      nativeRevision: CURRENT_HEAD,
       localRef: LOCAL_REF,
       locator: LOCATOR,
       snapshot: SNAPSHOT,
@@ -133,7 +143,7 @@ const HEADER_FACTS = [
 async function mountDetail(
   executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']>,
   panel?: string,
-  withHeader = false,
+  offerStatus?: NonNullable<React.ComponentProps<typeof TriageEvidenceDisclosureProvider>['disclosure']['primaryWrite']>['offerStatus'],
 ): Promise<PluginUiTestkit> {
   let detail!: PluginUiTestkit;
   await act(async () => {
@@ -144,8 +154,8 @@ async function mountDetail(
         const body = <TriagePostMutationCompletionProvider onComplete={async () => {}}>
           {renderSurface(context) as React.ReactNode}
         </TriagePostMutationCompletionProvider>;
-        return withHeader ? <TriageEvidenceDisclosureProvider disclosure={{
-          available: false, async disclose() { return { kind: 'inert' }; }, primaryWrite: { offer() {}, offerStatus() {} },
+        return offerStatus ? <TriageEvidenceDisclosureProvider disclosure={{
+          available: false, async disclose() { return { kind: 'inert' }; }, primaryWrite: { offer() {}, offerStatus },
         }}>{body}</TriageEvidenceDisclosureProvider> : body;
       },
       surfaceContext: createSurfaceContextFixture(),
@@ -175,7 +185,7 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
         observation: { kind: 'present', localRef: LOCAL_REF, locator: LOCATOR,
           snapshot: { ...SNAPSHOT, facts: HEADER_FACTS }, viewer: VIEWER },
       } : unavailableChanges();
-    }, 'overview', true);
+    }, 'overview', () => {});
     await expect(detail.getByText('The requested repair.')).resolves.toBeDefined();
     expect(document.body.textContent).not.toContain('Merge status: Mergeable');
     expect(document.body.textContent).not.toContain('No pipelines');
@@ -214,14 +224,51 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
       }
       return { kind: 'unavailable', failure: { class: 'transient', code: 'fixture-unavailable' } };
     }, 'activity');
-    await expect(detail.getByText('closed')).resolves.toBeDefined();
+    await expect(detail.getByText('Closed')).resolves.toBeDefined();
     const text = document.body.textContent ?? '';
     // One remark, one event: the notes walk and the discussions walk return the same note.
     expect(text.split('Source-only discussion.').length - 1).toBe(1);
-    expect(text.indexOf('Source-only discussion.')).toBeLessThan(text.indexOf('closed'));
+    expect(text.indexOf('Source-only discussion.')).toBeLessThan(text.indexOf('Closed'));
     // Activity is the host tab, not a numbered step inside it.
     await expect(detail.queryByRole('heading', { name: 'Activity' })).resolves.toBeUndefined();
     await expect(detail.queryByRole('tab')).resolves.toBeUndefined();
+  });
+  it('says what happened on GitLab in finished phrases, and never how much was read', async () => {
+    const systemNote = (id: string, body: string, atMs: number) => ({ id, author: 'Mara', body, system: true, atMs, editedAtMs: atMs + 5 });
+    const event = (id: string, source: string, action: string, subject?: string) => ({
+      id, source, action, actor: 'Jonas', atMs: 1_760_000_200_000, ...(subject === undefined ? {} : { subject }) });
+    const events: Readonly<Record<string, readonly JsonValue[]>> = {
+      state: [event('s1', 'state', 'reopened'), event('s2', 'state', 'locked')],
+      label: [event('l1', 'label', 'add', 'bug'), event('l2', 'label', 'remove', 'later'), event('l3', 'label', 'add')],
+      milestone: [event('m1', 'milestone', 'add', '1.4')],
+    };
+    await mountDetail(async ({ action, input }) => {
+      const localId = (action as Readonly<{ localId?: string }>).localId;
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listNotes) return {
+        kind: 'notes', omittedRowCount: 2, projectionTruncated: false, rows: [
+          systemNote('n1', 'changed due date to December 28, 2026', 1_760_000_100_000),
+          systemNote('n2', 'added 1 commit\n\n<ul><li>1a2b3c - Guard the count</li></ul>', 1_760_000_110_000),
+        ],
+      };
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listDiscussions) return {
+        kind: 'discussions', rows: [], omittedRowCount: 0, projectionTruncated: false };
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listActivityEvents) {
+        const source = (input as Readonly<{ eventSource?: string }>).eventSource ?? 'state';
+        return { kind: 'activityEvents', source, rows: events[source] ?? [], omittedRowCount: source === 'label' ? 1 : 0,
+          projectionTruncated: false } as JsonValue;
+      }
+      return unavailableChanges();
+    }, 'activity');
+    const text = document.body.textContent ?? '';
+    for (const sentence of [
+      'Mara · Changed due date to December 28, 2026', 'Mara · Added 1 commit', 'Jonas · Reopened', 'Jonas · Locked',
+      'Jonas · Added the label bug', 'Jonas · Removed the label later', 'Jonas · Added a label', 'Jonas · Added to the milestone 1.4',
+    ]) expect.soft(text).toContain(sentence);
+    expect(text).toContain('Guard the count');
+    // Three entries over two walks: said once.
+    expect(text.split('Entries that couldn’t be shown: 3.').length - 1).toBe(1);
+    expect(text).not.toMatch(/\d+ \S+\(s\) read/u);
+    expect(text).not.toContain('· activity');
   });
   it.each([
     [1, 2, 3, '1 failed', '· 3 passed · 2 running'],
@@ -233,7 +280,7 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
       if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview) return overviewResult('Repair');
       if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) return changesResult('src/story.ts', null);
       if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) return {
-        kind: 'pipelines', rows: [], failingCount, runningCount, passingCount,
+        kind: 'pipelines', rows: [{ id: 'pipeline-1', sha: CURRENT_HEAD, status: 'success' }], failingCount, runningCount, passingCount,
         rollupPipelineId: 'pipeline-1', omittedRowCount: 0, projectionTruncated: false,
       };
       return { kind: 'unavailable', failure: { class: 'transient', code: 'fixture-unavailable' } };
@@ -242,6 +289,96 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
     await expect(detail.getByRole('image', { name: label })).resolves.toBeDefined();
     await expect(detail.getByText(summary)).resolves.toBeDefined();
   });
+  it.each([true, false])('uses a merged result in Overview and the mounted header only for the current head (%s)', async (current) => {
+    const merged = 'c'.repeat(40);
+    const offered: unknown[] = [];
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/merge_requests/412/pipelines')) return { status: 200, body: [{
+        id: 91, sha: merged, ref: 'refs/merge-requests/412/merge', status: 'success',
+      }] };
+      if (path.endsWith(`/repository/commits/${merged}`)) return { status: 200, body: {
+        id: merged, parent_ids: ['d'.repeat(40), current ? CURRENT_HEAD : 'a'.repeat(40)],
+      } };
+      if (path.endsWith('/pipelines/91/jobs')) return { status: 200, body: [{ id: 1, name: 'unit', status: 'success' }] };
+      return undefined;
+    } });
+    const detail = await mountDetail(async ({ action, input }) => {
+      const localId = typeof action === 'string' ? action : action.localId;
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview) return overviewResult('Repair');
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) return changesResult('src/story.ts', null);
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) {
+        return await listGitlabPipelines({
+          ...input as object, instance: gitlabTestConfiguredInstance(),
+          localRef: { ...LOCAL_REF, collisionScope: GITLAB_TEST_COLLISION_SCOPE },
+        }, stub.context) as JsonValue;
+      }
+      return unavailableChanges();
+    }, 'overview', value => { if (value !== null) offered.push(value); });
+    await expect(detail.getByText('src/story.ts')).resolves.toBeDefined();
+    if (current) {
+      expect.soft(offered.at(-1)).toMatchObject({ kind: 'detail', checks: { rollup: { passingCount: 1 } } });
+      await expect(detail.getByRole('image', { name: 'Passed' })).resolves.toBeDefined();
+    } else {
+      expect(offered.at(-1)).toMatchObject({ kind: 'detail', checks: null });
+      await expect(detail.queryByRole('image', { name: 'Passed' })).resolves.toBeUndefined();
+    }
+  });
+
+  it('keeps the newest pipeline job totals when older pipelines are appended', async () => {
+    const pipelines = `/merge_requests/412/pipelines`;
+    const jobs = `/pipelines/91/jobs`;
+    const pipeline = { id: 91, sha: CURRENT_HEAD, ref: 'feature', status: 'success' };
+    const stub = createStubGitlabTransport({ respond: request => {
+      const url = new URL(request.url);
+      const older = url.searchParams.get('page') === '2';
+      const next = new URL(url);
+      next.searchParams.set('page', '2');
+      if (url.pathname.endsWith(pipelines)) return older
+        ? { status: 200, body: [{ ...pipeline, id: 90, sha: 'b'.repeat(40) }] }
+        : { status: 200, body: [pipeline], headers: gitlabNextLinkHeader(next.href) };
+      if (url.pathname.endsWith(jobs)) return older
+        ? { status: 200, body: [{ id: 2, name: 'lint', status: 'success' }] }
+        : { status: 200, body: [{ id: 1, name: 'unit', status: 'success' }], headers: gitlabNextLinkHeader(next.href) };
+      return undefined;
+    } });
+    const detail = await mountDetail(async ({ action, input }) => {
+      if (typeof action === 'string' || action.localId !== GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) return unavailableChanges();
+      return await listGitlabPipelines({
+        ...input as object, instance: gitlabTestConfiguredInstance(),
+        localRef: { ...LOCAL_REF, collisionScope: GITLAB_TEST_COLLISION_SCOPE },
+      }, stub.context) as JsonValue;
+    });
+    await openTab(detail, 'Pipelines');
+
+    await expect(detail.getByText('Newest pipeline jobs')).resolves.toBeDefined();
+    const beforeAppend = stub.requests.length;
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith(jobs))).toHaveLength(2);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Show older pipelines' })));
+    await expect(detail.getByText('#90 · success')).resolves.toBeDefined();
+    await expect(detail.getByText('Newest pipeline jobs')).resolves.toBeDefined();
+    expect(stub.requests.slice(beforeAppend).map(request => new URL(request.url).pathname))
+      .toEqual([expect.stringContaining(pipelines)]);
+  });
+
+  it('keeps a previous head’s passing pipeline out of Overview and the hosting header', async () => {
+    const offered: unknown[] = [];
+    const detail = await mountDetail(async ({ action }) => {
+      const localId = typeof action === 'string' ? action : action.localId;
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview) return overviewResult('Repair');
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) return changesResult('src/story.ts', null);
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) return {
+        kind: 'pipelines', rows: [{ id: 'pipeline-1', sha: 'a'.repeat(40), status: 'success' }],
+        failingCount: 0, runningCount: 0, passingCount: 3, rollupPipelineId: 'pipeline-1',
+        omittedRowCount: 0, projectionTruncated: false,
+      };
+      return unavailableChanges();
+    }, 'overview', value => { if (value !== null) offered.push(value); });
+    await expect(detail.getByText('src/story.ts')).resolves.toBeDefined();
+    await expect(detail.queryByRole('image', { name: 'Passed' })).resolves.toBeUndefined();
+    expect(offered.at(-1)).toMatchObject({ kind: 'detail', checks: null });
+  });
+
   it('does not turn an unavailable job breakdown into a passing story state', async () => {
     const detail = await mountDetail(async ({ action }) => {
       const localId = (action as Readonly<{ localId?: string }>).localId;

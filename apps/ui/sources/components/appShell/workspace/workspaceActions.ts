@@ -274,7 +274,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
         listTabs: () => readonly WorkspaceListTab[];
         activateTab: (address: PaneTabAddress) => void;
         closeTab: (address: PaneTabAddress) => Promise<boolean>;
-        moveTab: (address: PaneTabAddress, targetGroupId: string) => Promise<boolean>;
+        moveTab: (address: PaneTabAddress, targetGroupId: string, beforeTabId?: string | null) => Promise<boolean>;
     }>;
     appWindows?: WorkspaceAppWindowActions;
 }>) {
@@ -324,7 +324,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
                 if (request.actionId === 'workspace.tabs.activate') { panes.activateTab(explicit); return { ok: true }; }
                 if (request.actionId === 'workspace.tabs.close') return await panes.closeTab(explicit)
                     ? { ok: true } : workspaceActionFailure('workspace_navigation_cancelled');
-                return await panes.moveTab(explicit, request.data.targetGroupId)
+                return await panes.moveTab(explicit, request.data.targetGroupId, request.data.beforeTabId)
                     ? { ok: true } : workspaceActionFailure('workspace_group_not_found');
             })();
         }
@@ -358,8 +358,9 @@ export function createWorkspaceActionAdapter(input: Readonly<{
         const placed = windows.readPresentations().some(candidate => candidate.tabId === tabId
             && candidate.serverId === address.serverId && candidate.accountId === address.accountId
             && candidate.layoutId === address.layoutId);
-        if (local && !tab?.presentation && !shown?.presentation && !placed) return null;
-        if (!explicit && !tab?.presentation && !shown?.presentation && !placed) return null;
+        // The window list names a full window's own layout too; a tab in this layout is elsewhere only once moved out.
+        const elsewhere = placed || (tab ? tab.presentation : shown?.presentation) !== undefined;
+        if ((local || !explicit) && !elsewhere) return null;
         if (request.actionId === 'workspace.tabs.move' && local && !state.groups[request.data.targetGroupId]) {
             return Promise.resolve(workspaceActionFailure('workspace_group_not_found'));
         }
@@ -483,7 +484,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
                             { query: data.find.query, options: data.find.options ?? { matchCase: false, regex: false },
                                 target: { kind: 'file', path: findTarget.path, ...(findTarget.anchor ? { anchor: findTarget.anchor } : {}) } }, authority);
                         }
-                        if (!authority.isCurrent()) { cancelFind(); return workspaceActionFailure('workspace_find_unavailable'); }
+                        if (!authority.isCurrent()) { cancelFind?.(); return workspaceActionFailure('workspace_find_unavailable'); }
                     }
                     try {
                         if (data.present === false) {

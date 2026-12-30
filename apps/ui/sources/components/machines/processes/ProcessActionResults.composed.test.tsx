@@ -225,7 +225,8 @@ describe.each(['stop', 'kill-tree'] as const)('Processes %s result from the daem
         });
         if (state === 'refused') {
             expect(readPresentationNotice()?.message).toContain('verify which terminal belongs');
-            if (action === 'stop') expect(screen.getTextContent()).toContain('verify which terminal belongs');
+            // Said once, in the notice; the row itself stays.
+            expect(screen.getTextContent()).not.toContain('verify which terminal belongs');
         }
         if (state === 'ended') {
             expect(readPresentationNotice()?.message).toContain('Ended');

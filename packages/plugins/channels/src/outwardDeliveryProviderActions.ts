@@ -3,16 +3,14 @@ import type {
   ConversationDeliveryReconcileInputV1,
   ConversationDeliveryReplyContextV1,
   ConversationDeliveryResultV1,
-  ConversationResolvedEndpointV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
   ConversationBindingTargetV1Schema,
   ConversationDeliveryInputV1Schema,
   ConversationDeliveryReconcileInputV1Schema,
   ConversationDeliveryResultV1Schema,
-  countConversationTextUnits,
+  deliverConversationTextChunksV1,
 } from '@happier-dev/channels-protocol/v1';
-import { sha256 } from '@noble/hashes/sha2.js';
 import { isPluginError, type TargetedContributionsService } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -22,8 +20,8 @@ import {
   type PluginMachineExecutionRoutingV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { isConversationDeliveryAutomaticTerminal } from './deliveryCustody.js';
+import { resolveConversationReplyEndpoint } from './bindingEndpoints.js';
 import { classifySupervisorFailure, type SupervisorFailureClassification } from './supervisorFailure.js';
-import { encodeUnpaddedBase64Url } from './privateRowIdentity.js';
 import { ConversationProviderContributionNotCurrentError, readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
 import { getConversationConnectionExecutionRouting } from './connectionLifecycle.js';
 import type {
@@ -43,7 +41,6 @@ import {
   readBindingFacts,
   checkConversationOutwardDeliveryRouteCurrentness,
   normalizeConversationOutwardDeliveryCurrentnessResult,
-  normalizeConversationStartedThreadResult,
   isConversationOutwardDeliveryPreEffectSuppression,
   redriveConversationOutwardDelivery,
   deliverConversationOutwardDelivery,
@@ -102,6 +99,12 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
   });
   if (currentness.kind !== 'current') return normalizeConversationOutwardDeliveryCurrentnessResult(currentness);
   const provider = currentness.connection.providerAction;
+  // A sent copy can list every intended recipient, including refused ones.
+  // A lookup cannot settle a multi-recipient start from a direct endpoint.
+  if (input.operation === 'reconcile' && input.record.obligation.endpoint.kind === 'direct'
+    && (input.record.obligation.newThread?.recipients.length ?? 0) > 1) {
+    return { kind: 'suppressed', reason: 'currentnessUnavailable' };
+  }
   const contribution = await readCurrentProviderContributionForPersistedSelection({
     context: {
       targetedContributions: input.targetedContributions,
@@ -161,78 +164,6 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
   };
 }
 
-/**
- * One splitter for fresh delivery and redrive; providers never split again.
- * The native-limit formatting contract preserves unit counts, so this measure
- * includes the eventual provider rendering and mention suppression as well.
- */
-function splitConversationOutboundText(text: string, limit: ConversationOutboundTextLimit): readonly string[] | null {
-  type Fence = { start: number; bodyStart: number; closeStart: number; end: number; opener: string; marker: string; fits: boolean; closed: boolean };
-  const fences: Fence[] = [];
-  let open: Omit<Fence, 'closeStart' | 'end' | 'fits' | 'closed'> | undefined;
-  for (const line of text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm)) {
-    const marker = line[1]!;
-    const info = line[2]!;
-    if (open) {
-      if (marker[0] !== open.marker[0] || marker.length < open.marker.length || info.trim()) continue;
-      // The newline following a closing fence is prose separation, not part
-      // of the block. A block exactly at the native ceiling still fits whole.
-      const end = line.index + line[0].replace(/\r?\n$/, '').length;
-      fences.push({ ...open, closeStart: line.index, end, closed: true,
-        fits: countConversationTextUnits(text.slice(open.start, end), limit.unit) <= limit.maximum });
-      open = undefined;
-    } else if (marker[0] !== '`' || !info.includes('`')) {
-      open = { start: line.index, bodyStart: line.index + line[0].length,
-        opener: line[0].replace(/\r?\n$/, '') + '\n', marker };
-    }
-  }
-  if (open) fences.push({ ...open, closeStart: text.length, end: text.length, fits: false, closed: false });
-
-  // Keep original whitespace. These ranks are preferences, never truncation.
-  const ranks = new Map<number, number>();
-  for (const boundary of text.matchAll(/((?:\r?\n[\t ]*){2,})|(\r?\n)|([^\S\r\n]+)/g)) {
-    ranks.set(boundary.index + boundary[0].length, boundary[1] ? 3 : boundary[2] ? 2 : 1);
-  }
-  let fenceIndex = 0;
-  const points = Array.from(new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text), ({ segment, index }) => {
-    const end = index + segment.length;
-    while (fences[fenceIndex] && (fences[fenceIndex]!.end < end
-      || (fences[fenceIndex]!.end === end && fences[fenceIndex]!.closed))) fenceIndex++;
-    const fence = fences[fenceIndex];
-    return { end, segment, units: countConversationTextUnits(segment, limit.unit),
-      fence: fence && fence.start < end ? fence : undefined };
-  });
-  const chunks: string[] = [];
-  let start = 0;
-  let first = 0;
-  let prefix = '';
-  while (first < points.length) {
-    let units = countConversationTextUnits(prefix, limit.unit);
-    let selected: { index: number; suffix: string; fence: Fence | undefined; rank: number } | undefined;
-    for (let index = first; index < points.length; index++) {
-      const point = points[index]!;
-      units += point.units;
-      if (units > limit.maximum) break;
-      const fence = point.fence;
-      // A fitting block is atomic. Even a long block's opening/closing lines
-      // remain atomic; only its body may be continued in another message.
-      if (fence && (fence.fits || point.end <= fence.bodyStart
-        || (fence.closed && point.end >= fence.closeStart))) continue;
-      const suffix = fence ? `${point.segment.endsWith('\n') ? '' : '\n'}${fence.marker}` : '';
-      if (units + countConversationTextUnits(suffix, limit.unit) > limit.maximum) continue;
-      const rank = point.end === text.length ? 4 : ranks.get(point.end) ?? 0;
-      if (selected === undefined || rank >= selected.rank) selected = { index, suffix, fence, rank };
-    }
-    if (selected === undefined) return null;
-    const end = points[selected.index]!.end;
-    chunks.push(prefix + text.slice(start, end) + selected.suffix);
-    prefix = selected.fence?.opener ?? '';
-    start = end;
-    first = selected.index + 1;
-  }
-  return chunks;
-}
-
 function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly<{
   stateCollection: ChannelStateCollection;
   targetedContributions: TargetedContributionsService;
@@ -242,13 +173,11 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
   admittedBindingRow?: StoredCollectionRow | null;
 }>): ConversationOutwardDeliveryProviderActionBoundary {
   let invocation: ConversationOutwardDeliveryProviderActionInvocation | undefined;
-  let record: ConversationOutwardDeliveryRecord | undefined;
   let consumedAdmittedRows = false;
   return {
     authority: {
       async checkCurrentness(check) {
         invocation = undefined;
-        record = check.record;
         const useAdmittedRows = !consumedAdmittedRows;
         consumedAdmittedRows = true;
         const prepared = await prepareConversationOutwardDeliveryProviderActionInvocation({
@@ -269,8 +198,7 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
     },
     async invoke(signal) {
       const current = invocation;
-      const currentRecord = record;
-      if (current === undefined || currentRecord === undefined) return { kind: 'outcomeUnknown' };
+      if (current === undefined) return { kind: 'outcomeUnknown' };
       const invoke = async (
         target: ConversationOutwardDeliveryProviderActionInvocation,
         actionInput: typeof target.input,
@@ -291,70 +219,19 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
           return { ...result, failureCause: classifySupervisorFailure(error) };
         }
       };
-      const limit = current.outboundTextLimit;
-      if (!('content' in current.input) || limit === undefined
-        || countConversationTextUnits(current.input.content.text, limit.unit) <= limit.maximum) {
-        return await invoke(current, current.input);
-      }
-      const content = current.input.content;
-      const chunks = splitConversationOutboundText(content.text, limit);
-      if (chunks === null) return { kind: 'notDelivered', retry: 'never' };
-      const providerMessageIds: string[] = [];
-      const startsThread = current.input.newThread !== undefined;
-      let createdEndpoint: ConversationResolvedEndpointV1 | undefined;
+      if (!('content' in current.input)) return await invoke(current, current.input);
       let failureCause: SupervisorFailureClassification | undefined;
-      // Partial starts already created an external conversation. Preserve that
-      // endpoint in the existing resolve flow, without recreating it on retry.
-      const incomplete = (failedChunk: number): ConversationDeliveryResultV1 & Readonly<{ failureCause?: SupervisorFailureClassification }> => ({
-        ...(startsThread ? { kind: 'outcomeUnknown', providerMessageIds,
-          ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }) } as const
-          : { kind: 'partial', providerMessageIds, failedChunk } as const),
-        ...(failureCause === undefined ? {} : { failureCause }),
+      const result = await deliverConversationTextChunksV1({
+        delivery: current.input,
+        ...(current.outboundTextLimit === undefined ? {} : { limit: current.outboundTextLimit }),
+        signal,
+        async deliver(chunk) {
+          const result = await invoke(current, chunk);
+          failureCause = result.failureCause;
+          return result;
+        },
       });
-      for (const [index, text] of chunks.entries()) {
-        if (signal.aborted) return index === 0
-          ? { kind: 'suppressedBeforeProviderEffect', reason: 'cancelled' }
-          : incomplete(index);
-        // Owner settings are checked at the send claim. Every native chunk
-        // still crosses host Action admission and respects cancellation.
-        // Provider idempotency (such as Discord nonces) must distinguish chunks.
-        // Hash the complete custody key so every allowed key remains bounded.
-        const deliveryKey = `channels:chunk:v1:${encodeUnpaddedBase64Url(sha256(new TextEncoder().encode(
-          JSON.stringify([current.input.deliveryKey, index]),
-        )))}`;
-        if (!('content' in current.input)) return incomplete(index);
-        const { newThread, ...continuation } = current.input;
-        const invocation = await invoke(current, {
-          ...continuation, ...(index === 0 && newThread !== undefined ? { newThread } : {}),
-          ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }),
-          content: { ...content, text }, deliveryKey, chunkIndex: index,
-        });
-        failureCause = invocation.failureCause;
-        const result = { ...normalizeConversationStartedThreadResult(currentRecord.obligation, invocation),
-          ...(failureCause === undefined ? {} : { failureCause }) };
-        if (result.kind === 'delivered') {
-          providerMessageIds.push(...result.providerMessageIds);
-          if (startsThread && index === 0) {
-            createdEndpoint = result.endpoint;
-            // Without the returned child, another chunk could create another
-            // thread or disclose text in the parent. Stop with known receipts.
-            if (createdEndpoint === undefined) return incomplete(index);
-          }
-          continue;
-        }
-        if (result.kind === 'outcomeUnknown') return { ...result,
-          providerMessageIds: [...providerMessageIds, ...(result.providerMessageIds ?? [])],
-          ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }),
-        };
-        if (result.kind === 'partial') {
-          providerMessageIds.push(...result.providerMessageIds);
-          return startsThread ? incomplete(index) : { ...result, providerMessageIds, failedChunk: index };
-        }
-        return index === 0 ? result
-          : incomplete(index);
-      }
-      return { kind: 'delivered', providerMessageIds,
-        ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }) };
+      return failureCause === undefined ? result : { ...result, failureCause };
     },
   };
 }
@@ -543,9 +420,7 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
     bindingId: input.binding.bindingId,
     routeAuthority: { bindingAuthorityEpoch: binding.authorityEpoch },
     source: input.source,
-    endpoint: input.replyContext !== undefined && 'threadId' in input.replyContext && binding.endpoint.kind !== 'thread'
-      ? { kind: 'thread', audience: binding.endpoint.audience, id: input.replyContext.threadId, parentId: binding.endpoint.id }
-      : binding.endpoint,
+    endpoint: resolveConversationReplyEndpoint(binding.endpoint, input.replyContext),
     content: { text: input.content },
     ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
     // The persistent identity deliberately excludes this derived public key.

@@ -1,13 +1,6 @@
 import { createSimulatorPreviewSetQualityEventV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
+import { SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1, type SimulatorQualityScalarRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SimulatorPreviewActionV1 } from '@happier-dev/protocol';
-
-/**
- * The two encoder-reconfiguration runtime actions whose public input is a bare positive SCALAR
- * (`{ simulatorId, streamId, sourceId, value }`) rather than a full `simulator.quality.set` event.
- */
-export type SimulatorQualityScalarRuntimeActionId =
-    | 'devices.simulator.stream.fps.set'
-    | 'devices.simulator.stream.scale.set';
 
 export type SimulatorQualityScalarInput = Readonly<{
     simulatorId: string;
@@ -15,17 +8,6 @@ export type SimulatorQualityScalarInput = Readonly<{
     sourceId: string;
     value: number;
 }>;
-
-const QUALITY_SCALAR_RUNTIME_ACTION_IDS: ReadonlySet<string> = new Set<SimulatorQualityScalarRuntimeActionId>([
-    'devices.simulator.stream.fps.set',
-    'devices.simulator.stream.scale.set',
-]);
-
-export function isSimulatorQualityScalarRuntimeActionId(
-    actionId: string,
-): actionId is SimulatorQualityScalarRuntimeActionId {
-    return QUALITY_SCALAR_RUNTIME_ACTION_IDS.has(actionId);
-}
 
 /**
  * Fold an `fps.set` / `scale.set` stream-control SCALAR into the single `set_quality` sideband the
@@ -45,7 +27,7 @@ export function isSimulatorQualityScalarRuntimeActionId(
  * The control schema requires positive integers, so the scalar is rounded and clamped to `>= 1`.
  */
 export function translateSimulatorQualityScalarRuntimeAction(input: Readonly<{
-    actionId: SimulatorQualityScalarRuntimeActionId;
+    actionId: SimulatorQualityScalarRuntimeActionIdV1;
     scalar: SimulatorQualityScalarInput;
     createEventId: (kind: string) => string;
 }>): Extract<SimulatorPreviewActionV1, { type: 'simulator.quality.set' }> {
@@ -53,7 +35,7 @@ export function translateSimulatorQualityScalarRuntimeAction(input: Readonly<{
     const eventId = input.createEventId('quality');
     const magnitude = Math.max(1, Math.round(value));
 
-    const control = input.actionId === 'devices.simulator.stream.fps.set'
+    const control = input.actionId === SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps
         ? {
             v: 1 as const,
             streamId,

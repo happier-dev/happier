@@ -16,6 +16,10 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 installApprovalCommonModuleMocks({ text: () => vi.importActual('@/text') });
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
+const { preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text/i18n');
+await preloadTranslations('en');
+setPreferredLanguageFromSettings('en');
+
 // The card asks for its Session's row through Sync, as in the App.
 await loadSyncSingletonForTests();
 
@@ -38,15 +42,20 @@ afterEach(async () => {
   if (serverId) await removeServerProfile(serverId);
 });
 
-it('keeps its answer pills out of the row they sit in: a finger reaches them only sideways', async () => {
+it.each([
+  { actionId: 'account.name.set', actionArgs: { name: 'Avery' }, lead: (): string => 'Avery' },
+  { actionId: 'account.username.set', actionArgs: { username: 'avery' }, lead: (): string => 'avery' },
+  { actionId: 'account.name.set', actionArgs: { name: null }, lead: (): string => 'Clears Name' },
+] as const)('shows the proposed profile change beside reachable decision pills ($actionId, $actionArgs)', async ({ actionId, actionArgs, lead }) => {
   const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
   const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
-    createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+    createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId, actionArgs,
     summary: 'Change name', executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli',
-      caller: { kind: 'host' }, serverId, actionId: 'account.name.set', requestId: 'request-a' } });
+      caller: { kind: 'host' }, serverId, actionId, requestId: 'request-a' } });
   const simple = { id: 'artifact-1', title: 'Approval', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
     header: { ...buildApprovalRequestArtifactHeaderV1(request), sessionId: 'session-1' }, body: JSON.stringify(request) } satisfies DecryptedArtifact;
   const screen = await renderScreen(<ApprovalInboxCard artifact={simple} decideBelow narrow onPress={() => {}} />);
+  expect(screen.getTextContent()).toContain(lead());
   for (const id of ['allow_once', 'deny']) {
     const testID = `inbox.approval.${simple.id}.${id}`;
     const pill = screen.findHostByTestId(testID)!;

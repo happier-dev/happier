@@ -15,6 +15,10 @@ import { useBrowserDiagnosticsDaemonSnapshot } from '@/sync/domains/browser/diag
 import type { BrowserDiagnosticsSnapshotClientInput, BrowserDiagnosticsSnapshotClientResult } from '@/sync/domains/browser/diagnostics/machineRpc';
 
 import { useBrowserDiagnosticsRuntime as useRuntime, type UseBrowserDiagnosticsRuntimeInput } from './useBrowserDiagnosticsRuntime';
+import { createBrowserDiagnosticsDaemonStore } from '../../../../../cli/src/daemon/browser/diagnostics/store';
+import { createBrowserDiagnosticsRoutes } from '../../../../../cli/src/daemon/browser/diagnostics/routes';
+import { createBrowserDiagnosticsActionRoutes } from '../../../../../cli/src/daemon/browser/diagnostics/actionRoutes';
+import { DaemonBrowserDiagnosticsSnapshotResponseV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { countTransportRequests, createActionExecutorBoundaryFixture } from '@/dev/testkit';
@@ -31,9 +35,12 @@ import { uiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/browser
 // actual drawer's open/closed acquisition wiring. Admission, snapshot and collector logic stay real.
 const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: createDefaultRuntimeActionExecutor() }));
 const noDaemonSnapshot = { view: null, enabled: false, onEvents: () => {} };
+const pageScope = { serverId: 'home_1', accountId: 'page_owner' };
+const pageOwner = { serverId: pageScope.serverId, runtimeAccountId: pageScope.accountId };
+const pageLifetime = { scope: pageScope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 function useBrowserDiagnosticsRuntime(input: UseBrowserDiagnosticsRuntimeInput) {
     const runtime = useRuntime({ ...input, actionExecute: input.actionExecute ?? executor.execute,
-        actionContext: { surface: 'ui', authority: 'present_user', bypassApprovals: true, ...input.actionContext } });
+        actionContext: { surface: 'ui', authority: 'present_user', bypassApprovals: true, ...pageOwner, ...input.actionContext } });
     useBrowserDiagnosticsDaemonSnapshot(runtime?.daemonSnapshot ?? noDaemonSnapshot);
     const current = React.useRef(input.view);
     current.current = input.view;
@@ -42,7 +49,7 @@ function useBrowserDiagnosticsRuntime(input: UseBrowserDiagnosticsRuntimeInput) 
         if (!view) return;
         return registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId,
             control: { readState: () => ({ ...createBrowserControlState(), viewsById: current.current ? { [current.current.viewId]: current.current } : {} }),
-                applyDispatchResult: () => {} },
+                applyDispatchResult: () => {}, accountLifetime: pageLifetime },
             ...(runtime?.runtimeAdapter ? { diagnostics: runtime.runtimeAdapter } : {}),
         });
     }, [input.view?.browserSessionId, runtime?.runtimeAdapter]);
@@ -126,7 +133,7 @@ it.each(['console', 'signal'] as const)('cancels an incoming eval Action from it
             browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: 0,
             tier: 'injectedPage', expression: 'new Promise(() => {})', objectGroupId: 'incoming_group',
             diagnosticsInteractionEnabled: true },
-        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, signal: controller.signal });
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, ...pageOwner, signal: controller.signal });
     });
     await flushHookEffects({ cycles: 2, turns: 2 });
     expect(hook.getCurrent()?.bridge?.evalRequest).toMatchObject({ evalRequestId: 'incoming_eval' });
@@ -153,7 +160,7 @@ it.each(['webIframe', 'desktopWebView'] as const)('settles a %s element-at-point
     let refusalCode: string | null = null;
     await act(async () => {
         result = executor.execute('browser.diagnostics.elementPicker.start', request,
-            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true });
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, ...pageOwner });
         void result.then(value => { if (!value.ok) refusalCode = value.errorCode; });
     });
     await flushHookEffects({ cycles: 2, turns: 2 });
@@ -370,12 +377,11 @@ describe('useBrowserDiagnosticsRuntime', () => {
         const hook = await renderHook(({ currentView }: { currentView: BrowserControlViewState }) =>
             useBrowserDiagnosticsRuntime({ view: currentView, enabled: true }), { initialProps: { currentView: view } });
         await act(async () => hook.getCurrent()?.interaction?.onEnableInteraction?.());
-        await act(async () => {
-            hook.getCurrent()?.requestEval({ expression: 'first()' });
-            hook.getCurrent()?.requestEval({ expression: 'second()' });
-        });
+        await act(async () => { hook.getCurrent()?.requestEval({ expression: 'first()' }); });
         const firstBridge = hook.getCurrent()!.bridge!;
         expect(firstBridge.evalRequest?.expression).toBe('first()');
+        await act(async () => { hook.getCurrent()?.requestEval({ expression: 'second()' }); });
+        expect(hook.getCurrent()?.bridge?.evalRequest).toBe(firstBridge.evalRequest);
         const result = BrowserDiagnosticsEvalResultV1Schema.parse({ v: 1, evalRequestId: firstBridge.evalRequest!.evalRequestId,
             viewId: view.viewId, navigationGeneration: view.navigationGeneration, tier: 'injectedPage', audited: true,
             status: 'completed', result: { type: 'number', value: 1 } });
@@ -400,7 +406,7 @@ describe('useBrowserDiagnosticsRuntime', () => {
         { initialProps: { currentView: view } });
         const other = await renderHook(() => useBrowserDiagnosticsRuntime({ view: otherView, enabled: true, ...collector }));
         expect(mounted.getCurrent()?.interaction?.state).toBe('disabled');
-        const boundView = { browserSessionId: view.browserSessionId, viewId: view.viewId, sessionId: 'invoking_session' };
+        const boundView = { browserSessionId: view.browserSessionId, viewId: view.viewId, sessionId: 'invoking_session', accountScope: pageScope };
         const answeringViews = new Map([
             [uiBrowserAutomationDispatchMethod(view), boundView],
             [uiBrowserAutomationDispatchMethod(otherView), { ...boundView, viewId: otherView.viewId }],
@@ -512,6 +518,18 @@ describe('useBrowserDiagnosticsRuntime', () => {
         await act(async () => hook.getCurrent()?.interaction?.onStartElementPicker?.());
         expect(admitted).toEqual(['browser.diagnostics.eval', 'browser.diagnostics.elementPicker.start']);
         expect(hook.getCurrent()?.bridge?.elementPickerRequest).toMatchObject({ action: 'start', viewId: 'view_1' });
+
+        await act(async () => hook.getCurrent()?.interaction?.onDisableInteraction?.());
+        expect(hook.getCurrent()?.interaction?.state).toBe('disabled');
+        const cancel = hook.getCurrent()?.bridge?.elementPickerRequest;
+        expect(cancel).toMatchObject({ action: 'cancel', viewId: 'view_1' });
+        if (!cancel) throw new Error('Missing engine picker cancellation');
+        await act(async () => hook.getCurrent()?.bridge?.onElementPickerResult?.({
+            v: 1, pickerRequestId: cancel.pickerRequestId, viewId: cancel.viewId,
+            navigationGeneration: cancel.navigationGeneration, tier: 'injectedPage', audited: true, status: 'cancelled',
+        }));
+        expect(hook.getCurrent()?.bridge?.elementPickerRequest).toBeUndefined();
+        expect(hook.getCurrent()?.interaction?.state).toBe('disabled');
     });
     it('collects event updates without re-rendering the producer host after availability is established', async () => {
         stubCryptoRandomUuid();
@@ -931,6 +949,44 @@ describe('useBrowserDiagnosticsRuntime', () => {
         expect(projection.events).toEqual([
             expect.objectContaining({ eventId: 'evt_local_console_1' }),
         ]);
+    });
+
+    it.each([false, true])('clears only the watched drawer with immediate new activity: %s', async immediate => {
+        stubCryptoRandomUuid();
+        const view = createLocalPreviewView();
+        const neighbor = { ...view, viewId: 'neighbor' };
+        const store = createBrowserDiagnosticsDaemonStore({ machineId: 'machine' });
+        const routes = createBrowserDiagnosticsRoutes({ store });
+        const actions = createBrowserDiagnosticsActionRoutes({ store });
+        const old = createDaemonConsoleEvent();
+        const fresh = { ...old, eventId: 'fresh' };
+        store.publishEvent(old);
+        store.publishEvent({ ...old, viewId: neighbor.viewId });
+        const snapshotClient = async (input: BrowserDiagnosticsSnapshotClientInput): Promise<BrowserDiagnosticsSnapshotClientResult> => {
+            const response = await routes.readViewSnapshot({ ...input.view!, sinceRevision: input.sinceRevision, signal: input.signal });
+            return { ok: true, ...DaemonBrowserDiagnosticsSnapshotResponseV1Schema.parse({ protocolVersion: 1, ...response }) };
+        };
+        const hook = await renderHook(() => ({
+            current: useBrowserDiagnosticsRuntime({ view, enabled: true, daemonSnapshotClient: snapshotClient }),
+            neighbor: useBrowserDiagnosticsRuntime({ view: neighbor, enabled: true, daemonSnapshotClient: snapshotClient }),
+        }));
+        const events = (name: 'current' | 'neighbor') => selectBrowserDiagnosticsForView(
+            hook.getCurrent()![name]!.state, name === 'current' ? view : neighbor,
+        ).events.map(event => event.eventId);
+        expect(events('current')).toEqual([old.eventId]);
+        expect(events('neighbor')).toEqual([old.eventId]);
+        await act(async () => {
+            if (immediate) {
+                const unsubscribe = store.subscribeView(view, () => {
+                    unsubscribe();
+                    store.publishEvent(fresh);
+                });
+            }
+            expect(await actions.dispatch('browser.diagnostics.clear', { browserSessionId: view.browserSessionId, viewId: view.viewId })).toEqual({ ok: true });
+        });
+        expect(events('current')).toEqual(immediate ? [fresh.eventId] : []);
+        expect(events('neighbor')).toEqual([old.eventId]);
+        await hook.unmount();
     });
 
     it('keeps one daemon snapshot acquisition across same-document view updates', async () => {

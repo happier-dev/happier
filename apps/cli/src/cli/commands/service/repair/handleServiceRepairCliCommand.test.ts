@@ -134,6 +134,7 @@ const {
       },
     },
     installations: {
+      pathInstallations: [],
       activeInvocation: null,
       installations: [],
     },
@@ -176,7 +177,8 @@ const {
 	  resolveDaemonServiceListEntriesMock: vi.fn<(_runtime: unknown, _options?: unknown) => Promise<DaemonServiceListEntry[]>>(async (_runtime: unknown, _options?: unknown) => []),
 	}));
 
-vi.mock('@/daemon/service/cli', () => ({
+vi.mock('@/daemon/service/cli', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/service/cli')>(),
 	  resolveDaemonServiceCliRuntimeFromEnv: (params?: unknown) => resolveDaemonServiceCliRuntimeFromEnvMock(params),
 	  resolveDaemonServiceInventoryEntries: (params?: unknown) => resolveDaemonServiceInventoryEntriesMock(params),
 	  resolveDaemonServiceListEntries: (runtime: unknown, options?: unknown) => resolveDaemonServiceListEntriesMock(runtime, options),
@@ -524,7 +526,7 @@ describe('handleServiceRepairCliCommand', () => {
     }
   });
 
-  it('names every service repair --yes removes and keeps pinned services of other servers', async () => {
+  it('names every service an approved migration removes and keeps pinned services of other servers', async () => {
     resolveDaemonServiceCliRuntimeFromEnvMock.mockImplementation(() => ({
       platform: 'linux',
       channel: 'stable',
@@ -567,7 +569,7 @@ describe('handleServiceRepairCliCommand', () => {
     const output = captureConsoleText();
     try {
       await handleServiceRepairCliCommand({
-        argv: ['repair', '--yes'],
+        argv: ['repair', '--migrate', '--yes'],
         commandPath: 'happier doctor',
       });
     } finally {
@@ -719,7 +721,7 @@ describe('handleServiceRepairCliCommand', () => {
     const { handleServiceRepairCliCommand } = await import('./handleServiceRepairCliCommand');
 
     await expect(handleServiceRepairCliCommand({
-      argv: ['repair', '--yes', '--json'],
+      argv: ['repair', '--migrate', '--yes', '--json'],
       commandPath: 'happier service',
     })).rejects.toThrow('Root privileges are required to apply system mode automatic startup repair actions');
 
@@ -847,7 +849,7 @@ describe('handleServiceRepairCliCommand', () => {
     const { handleServiceRepairCliCommand } = await import('./handleServiceRepairCliCommand');
 
     await expect(handleServiceRepairCliCommand({
-      argv: ['repair', '--mode', 'system', '--yes', '--json'],
+      argv: ['repair', '--mode', 'system', '--migrate', '--yes', '--json'],
       commandPath: 'happier service',
     })).rejects.toThrow('System mode automatic startup repair requires --system-user (or SUDO_USER / HAPPIER_DAEMON_SERVICE_SYSTEM_USER)');
 

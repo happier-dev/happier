@@ -14,10 +14,12 @@ type SidecarContextBaseInput = Readonly<{
     navigationGeneration: number;
 }>;
 
-export type SidecarScreenshotContextInput = SidecarContextBaseInput & Readonly<{
+export type BrowserScreenshotCaptureGeometry = Pick<Extract<BrowserContextItemV1, { kind: 'browserScreenshot' }>,
+    'viewport' | 'scroll' | 'seen' | 'wholePage'>;
+
+export type SidecarScreenshotContextInput = SidecarContextBaseInput & BrowserScreenshotCaptureGeometry & Readonly<{
     media: BrowserScreenshotMediaReferenceV1;
     designStyles?: BrowserScreenshotDesignStylesV1;
-    viewport?: Readonly<{ width: number; height: number }>;
 }>;
 
 export function buildSidecarScreenshotContextItem(input: SidecarScreenshotContextInput): BrowserContextItemV1 {
@@ -35,6 +37,9 @@ export function buildSidecarScreenshotContextItem(input: SidecarScreenshotContex
         media: input.media,
         ...(input.designStyles ? { designStyles: input.designStyles } : {}),
         ...(input.viewport ? { viewport: input.viewport } : {}),
+        ...(input.scroll ? { scroll: input.scroll } : {}),
+        ...(input.seen ? { seen: input.seen } : {}),
+        ...(input.wholePage === undefined ? {} : { wholePage: input.wholePage }),
     });
 }
 

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Modal } from '@/modal';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,7 @@ import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actio
 import { browserControlActionId } from '@/sync/domains/browser/actions/controlActionId';
 import { SessionViewerBodyPresentation, useOptionalSessionViewerController, type SessionViewerPresenceStore } from '@/components/sessions/viewer/SessionViewerController';
 import { SessionViewerControllerProvider } from '@/components/sessions/viewer/SessionViewerControllerProvider';
+import { SessionViewerPresenceFooter } from '@/components/sessions/viewer/SessionViewerPresenceFooter';
 
 import { BrowserPresenceCapsule } from './BrowserPresenceCapsule';
 import { BrowserShellPresence } from './BrowserShellPresence';
@@ -64,24 +66,47 @@ function Surface({ currentView, enabled = true, viewer }: Readonly<{ currentView
 describe('BrowserShellPresence daemon takeover', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
-    it('offers fresh observation after unknown completion and refuses it without Action dispatch', async () => {
+    it.each(['pane', 'viewer'] as const)('reports refused observation and can check again in the %s', async presentation => {
         rpc.mockReset();
         const original = view('human', 5);
         const currentView = { ...original, automationController: { ...original.automationController!, uncertain: true } };
-        const screen = await renderScreen(<Surface currentView={currentView} enabled={false} />);
-        await screen.pressByTestIdAsync('p-check-again');
-        expect(rpc).not.toHaveBeenCalled();
-        expect(screen.getTextContent()).toContain('browserPresence.lastActionMayHaveLanded');
-        rpc.mockResolvedValue({ v: 1, automationRequestId: 'fresh', status: 'failed', durationMs: 0,
-            adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: true, navigationGenerationBefore: 0,
-            navigationGenerationAfter: 0, controlEpochBefore: 5, controlEpochAfter: 5, errorCode: 'runtime_unavailable' });
-        await screen.update(<Surface currentView={currentView} />);
-        await screen.pressByTestIdAsync('p-check-again');
-        expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'browser.automation.snapshot',
-            context: expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'machine_1' } }),
-            input: expect.objectContaining({ browserSessionId: 'browser_1', viewId: 'view_1',
-                navigationGeneration: currentView.navigationGeneration, actionKind: 'snapshot' }) }));
-        expect(screen.getTextContent()).toContain('browserPresence.lastActionMayHaveLanded');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const tree = (enabled: boolean) => <SessionViewerControllerProvider sessionId="session_1" serverId="server_1"
+            phone={false} canPresentSource={() => true} openDocked={() => {}}>
+            <SessionViewerBodyPresentation presentation={presentation}>
+                <Surface currentView={currentView} enabled={enabled} />
+            </SessionViewerBodyPresentation>
+            {presentation === 'viewer' ? <SessionViewerPresenceFooter sessionId="session_1" serverId="server_1" source="browser" /> : null}
+        </SessionViewerControllerProvider>;
+        const screen = await renderScreen(tree(false));
+        const checkAgain = () => screen.pressByTestIdAsync(presentation === 'viewer' ? 'session-viewer-presence-check-again' : 'p-check-again');
+        try {
+            await checkAgain();
+            expect(rpc).not.toHaveBeenCalled();
+            expect(alert).toHaveBeenCalledOnce();
+            expect(screen.getTextContent()).toContain('browserPresence.lastActionMayHaveLanded');
+
+            const vendorResult = { v: 1, automationRequestId: 'fresh', durationMs: 0,
+                adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: true, navigationGenerationBefore: 0,
+                navigationGenerationAfter: 0, controlEpochBefore: 5, controlEpochAfter: 5 };
+            rpc.mockResolvedValueOnce({ ...vendorResult, status: 'failed', errorCode: 'runtime_unavailable' });
+            await screen.update(tree(true));
+            await checkAgain();
+            expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'browser.automation.snapshot',
+                context: expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'machine_1' } }),
+                input: expect.objectContaining({ browserSessionId: 'browser_1', viewId: 'view_1',
+                    navigationGeneration: currentView.navigationGeneration, actionKind: 'snapshot' }) }));
+            expect(alert).toHaveBeenCalledTimes(2);
+            expect(screen.getTextContent()).toContain('browserPresence.lastActionMayHaveLanded');
+
+            rpc.mockResolvedValueOnce({ ...vendorResult, status: 'succeeded' });
+            await checkAgain();
+            expect(rpc).toHaveBeenCalledTimes(2);
+            expect(alert).toHaveBeenCalledTimes(2);
+        } finally {
+            await screen.unmount();
+            alert.mockRestore();
+        }
     });
     it('publishes the same observation recovery across viewer and pane presentations without claiming standalone surfaces', async () => {
         rpc.mockReset();
@@ -133,6 +158,20 @@ describe('BrowserShellPresence daemon takeover', () => {
         await screen.update(<Tree pageSize={null} />);
         expect(controller!.facts.browser?.aspectRatio ?? null).toBeNull();
     });
+    it('draws the agent\'s hand only on a page that is shown, never over a connecting or unreachable one', async () => {
+        const base = view('agent', 1);
+        const currentView: BrowserControlViewState = { ...base, automationController: { ...base.automationController!,
+            activeAutomationRequestId: 'click_1', activeActionKind: 'click', activeTarget: { x: 0.5, y: 0.6, width: 0.4, height: 0.05 } } };
+        const tree = (pageRect: React.ComponentProps<typeof BrowserShellPresence>['pageRect']) => (
+            <BrowserShellPresence view={currentView} controlService={null} agent={null} testID="p" pageRect={pageRect} />
+        );
+        const screen = await renderScreen(tree(null));
+        await act(async () => screen.findHostByTestId('p-cursor')?.props.onLayout({ nativeEvent: { layout: { width: 420, height: 700 } } }));
+        expect(screen.findByTestId('p-cursor-pointer')).toBeNull();
+        expect(screen.findByTestId('p-agent')).toBeTruthy();
+        await screen.update(tree({ x: 0, y: 0, width: 356, height: 225, pageSize: { width: 780, height: 493 } }));
+        expect(screen.findByTestId('p-cursor-pointer')).toBeTruthy();
+    });
     it('reserves its own footer below the page instead of floating over the streamed input controls', async () => {
         const screen = await renderScreen(<Surface currentView={view('human', 5)} />);
         // A dock over the page covers the stream's control bar (Escape, keyboard) along the page's
@@ -183,6 +222,34 @@ describe('BrowserShellPresence daemon takeover', () => {
         await screen.update(<Surface currentView={view('human', 5)} viewer={{ viewerControlling: true }} />);
         expect(screen.getTextContent()).toContain('browserPresence.youHaveControl');
         expect(screen.findHostByTestId('p-hand-back')).toBeTruthy();
+    });
+
+    it('says that a hand back did not work, and hands back when the person tries again', async () => {
+        rpc.mockReset();
+        const answer = (result: object) => ({ protocolVersion: 1, result: { v: 1, commandId: 'back', adapterKind: 'chromiumSidecar', ...result } });
+        rpc.mockResolvedValueOnce(answer({ status: 'failed', error: { code: 'adapter_unavailable', message: 'Browser input is still settling.' } }));
+        const screen = await renderScreen(<Surface currentView={view('human', 5)} />);
+        await screen.pressByTestIdAsync('p-hand-back');
+        expect(screen.getTextContent().split('browserPresence.handBackFailed')).toHaveLength(2);
+        rpc.mockResolvedValue(answer({ status: 'dispatched', events: [] }));
+        await screen.pressByTestIdAsync('p-hand-back');
+        expect(rpc).toHaveBeenCalledTimes(2);
+        expect(screen.getTextContent()).not.toContain('browserPresence.handBackFailed');
+    });
+
+    it('discards the prior hand back refusal when control moves to another viewer and returns', async () => {
+        rpc.mockReset();
+        rpc.mockResolvedValueOnce({ protocolVersion: 1, result: { v: 1, commandId: 'back', adapterKind: 'chromiumSidecar',
+            status: 'failed', error: { code: 'adapter_unavailable', message: 'Browser input is still settling.' } } });
+        const renderViewer = (viewerControlling: boolean) => <Surface currentView={view('human', 5)} viewer={{ viewerControlling }} />;
+        const screen = await renderScreen(renderViewer(true));
+        await screen.pressByTestIdAsync('p-hand-back');
+        expect(screen.getTextContent()).toContain('browserPresence.handBackFailed');
+        await screen.update(renderViewer(false));
+        expect(screen.getTextContent()).toContain('browserPresence.interaction.otherViewerTitle');
+        await screen.update(renderViewer(true));
+        expect(screen.getTextContent()).toContain('browserPresence.youHaveControl');
+        expect(screen.getTextContent()).not.toContain('browserPresence.handBackFailed');
     });
 
     it('does not take control or hand back when the existing Action policy refuses UI admission', async () => {

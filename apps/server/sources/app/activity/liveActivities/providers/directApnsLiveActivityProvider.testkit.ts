@@ -89,12 +89,12 @@ export function createUrgentRemoteUpdateRequest(sessionId: string): LiveActivity
 
 export function createRemoteUpdateRequestNearContentStateBudget(sessionId: string): LiveActivityRemoteUpdateRequestV1 {
     const base = createRemoteUpdateRequest(sessionId);
-    for (let statusTextLength = 4_096; statusTextLength >= 1; statusTextLength -= 1) {
+    for (let routeLength = 4_096; routeLength >= 1; routeLength -= 1) {
         const candidate = {
             ...base,
             contentState: {
                 ...base.contentState,
-                statusText: "x".repeat(statusTextLength),
+                defaultTarget: `open-session:${"x".repeat(routeLength)}`,
             },
         };
         const parsed = LiveActivityRemoteUpdateRequestV1Schema.safeParse(candidate);

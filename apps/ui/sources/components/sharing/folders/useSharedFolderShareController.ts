@@ -1,7 +1,14 @@
 import * as React from 'react';
-import type { ArtifactSharedFolderGrantsV1, ArtifactSharedFolderPersonV1, ArtifactSharedFolderPlacementPreviewV1Schema } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import {
+  ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1,
+  presentArtifactSharedFolderGrantLevelV1,
+  type ArtifactSharedFolderGrantsV1,
+  type ArtifactSharedFolderV1,
+  type ArtifactSharedFolderPersonV1,
+  type ArtifactSharedFolderPlacementPreviewV1Schema,
+} from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { ResourceContributedAccessLevelV1Schema, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { ResourceAccessLevelV1, ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import type { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -32,7 +39,28 @@ import type {
 const NO_TEAMS: readonly [] = [];
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const EMPTY_OPERATIONS: Readonly<Record<string, ShareOperationModel>> = {};
-const EDITABLE_LEVELS = ResourceContributedAccessLevelV1Schema.options;
+
+/** Use readable ancestors to distinguish destinations with the same leaf name. */
+export function presentSharedFolderDestinations(
+  destinations: readonly ArtifactSharedFolderV1[],
+  folders: readonly ArtifactSharedFolderV1[],
+) {
+  const foldersById = new Map(folders.map(folder => [folder.id, folder]));
+  const nameCounts = new Map<string, number>();
+  for (const folder of destinations) nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
+  return destinations.map(folder => {
+    if (nameCounts.get(folder.name) === 1) return { folder, label: folder.name };
+    const names = [folder.name];
+    const visited = new Set([folder.id]);
+    let parent = folder.parentId === null ? undefined : foldersById.get(folder.parentId);
+    while (parent && !visited.has(parent.id)) {
+      names.push(parent.name);
+      visited.add(parent.id);
+      parent = parent.parentId === null ? undefined : foldersById.get(parent.parentId);
+    }
+    return { folder, label: names.reverse().join(' / ') };
+  });
+}
 
 /** One sentence per typed folder refusal; the API owner keeps the codes. */
 export function presentSharedFolderFailure(
@@ -50,6 +78,12 @@ export function presentSharedFolderFailure(
       return {
         code,
         message: t('shareSheet.folders.errors.forbidden'),
+        retryable: false,
+      };
+    case 'artifact_folder_item_sharing_restricted':
+      return {
+        code,
+        message: t('shareSheet.folders.errors.itemSharingRestricted'),
         retryable: false,
       };
     case 'artifact_folder_not_found':
@@ -88,16 +122,19 @@ export function presentSharedFolderFailure(
   }
 }
 
+const nameSharedFolderPerson = (person: ArtifactSharedFolderPersonV1) => person.displayName?.trim() || person.accountId;
 export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
-  people.map(person => person.displayName?.trim() || person.accountId).join(', ');
+  people.map(nameSharedFolderPerson).join(', ');
+/** One row per person in the question before a move. */
+const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
+  people.map(person => ({ id: person.accountId, name: nameSharedFolderPerson(person) }));
 /** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
 export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
 
-function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
+function accessLevelLabel(access: ResourceAccessLevelV1): string {
   switch (access) {
     case 'view': return t('shareSheet.levels.canView');
-    case 'comment': return t('shareSheet.folders.levels.canComment');
     case 'edit': return t('shareSheet.folders.levels.canEdit');
     case 'admin': return t('shareSheet.folders.levels.admin');
   }
@@ -105,24 +142,29 @@ function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
 
 export function confirmSharedFolderAccessChange(
   previousName: string | undefined,
-  preview: z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema> & { losesAccess?: boolean },
+  preview: Omit<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>, 'currentFolderId'>,
 ): Promise<boolean> {
   const losses = [
-    ...preview.accessLost.map(person => listSharedFolderPeople([person])),
-    ...(preview.accessDowngraded ?? []).map(person =>
-      `${listSharedFolderPeople([person])} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`),
+    ...showSharedFolderPeople(preview.accessLost),
+    ...(preview.accessDowngraded ?? []).flatMap(person => {
+      const from = presentArtifactSharedFolderGrantLevelV1(person.fromAccess);
+      const to = presentArtifactSharedFolderGrantLevelV1(person.toAccess);
+      return from === to ? [] : [
+        { id: person.accountId, name: nameSharedFolderPerson(person), detail: `${accessLevelLabel(from)} → ${accessLevelLabel(to)}` },
+      ];
+    }),
   ];
   if (!preview.losesAccess && losses.length === 0) return Promise.resolve(true);
   return Modal.confirm(
-    previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('common.confirm'),
+    previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('shareSheet.folders.moveOut.titleHidden'),
     [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.accessWaiting)].join(' '),
     {
       destructive: true,
       confirmText: t('shareSheet.folders.moveOut.confirm'),
-      facts: [
-        ...(losses.length ? [{ label: t('shareSheet.folders.moveOut.loses'), value: losses.join(', ') }] : []),
-        ...(preview.accessGained?.length ? [{ label: t('shareSheet.folders.moveOut.gains'), value: listSharedFolderPeople(preview.accessGained) }] : []),
-        ...(preview.accessRetained?.length ? [{ label: t('shareSheet.folders.moveOut.retains'), value: listSharedFolderPeople(preview.accessRetained) }] : []),
+      people: [
+        ...(losses.length ? [{ label: t('shareSheet.folders.moveOut.loses'), people: losses }] : []),
+        ...(preview.accessGained?.length ? [{ label: t('shareSheet.folders.moveOut.gains'), people: showSharedFolderPeople(preview.accessGained) }] : []),
+        ...(preview.accessRetained?.length ? [{ label: t('shareSheet.folders.moveOut.retains'), people: showSharedFolderPeople(preview.accessRetained) }] : []),
       ],
     },
   );
@@ -160,9 +202,11 @@ type PendingKeyPreparation = Readonly<{
   retrying?: true;
 }>;
 
+type KeyPreparationNotice = PendingKeyPreparation | { reason: ShareUiReason };
+
 /** A failed delivery can be tried again. An item that waits needs its owner, so nothing here can finish it. */
 function readPendingKeyPreparation(outcome: SharedFolderKeyPreparationOutcome | undefined, onRetried: (() => void) | undefined, waiting: readonly string[]):
-  PendingKeyPreparation | { reason: ShareUiReason } | undefined {
+  KeyPreparationNotice | undefined {
   if (outcome?.failedArtifactIds.length) return { outcome, onRetried, waiting };
   const message = waiting[0] ?? (outcome?.waitingArtifactIds?.length ? t('shareSheet.folders.errors.keysWaiting') : undefined);
   return message ? { reason: { code: 'artifact_folder_keys_waiting', message } } : undefined;
@@ -170,14 +214,28 @@ function readPendingKeyPreparation(outcome: SharedFolderKeyPreparationOutcome | 
 
 /** Present delivery recovery for a folder mutation that already committed. */
 export function useSharedFolderKeyPreparationNotice() {
-  const [pending, setPending] = React.useState<PendingKeyPreparation | { reason: ShareUiReason }>();
-  const explain = React.useCallback((reason: ShareUiReason) => setPending({ reason }), []);
+  // Placements use the unkeyed notice. Grant deliveries belong to the principal whose write produced them.
+  const [pendingByPrincipal, setPendingByPrincipal] = React.useState<ReadonlyMap<string | undefined, KeyPreparationNotice>>(() => new Map());
+  const explain = React.useCallback((reason: ShareUiReason) => {
+    setPendingByPrincipal(current => new Map(current).set(undefined, { reason }));
+  }, []);
   const showKeyPreparation = React.useCallback((outcome?: SharedFolderKeyPreparationOutcome, onRetried?: () => void,
-    waiting?: readonly ArtifactSharedFolderPersonV1[]) => {
-    setPending(readPendingKeyPreparation(outcome, onRetried, explainWaitingPeople(waiting)));
+    waiting?: readonly ArtifactSharedFolderPersonV1[], grant?: Readonly<{ key: string; removed: boolean }>) => {
+    const pending = readPendingKeyPreparation(outcome, onRetried, explainWaitingPeople(waiting));
+    const key = grant?.key;
+    setPendingByPrincipal(current => {
+      const next = new Map(current);
+      next.delete(undefined);
+      if (pending || grant?.removed) next.delete(key);
+      if (pending) next.set(key, pending);
+      return next;
+    });
   }, []);
   const notice = React.useMemo<ShareUiReason | undefined>(() => {
-    if (!pending) return undefined;
+    const entries = [...pendingByPrincipal].reverse();
+    const active = entries.find(([key, pending]) => key === undefined || !('reason' in pending)) ?? entries[0];
+    if (!active) return undefined;
+    const [key, pending] = active;
     if ('reason' in pending) return pending.reason;
     if (pending.retrying) return undefined;
     const retry = pending.outcome.retry;
@@ -188,17 +246,21 @@ export function useSharedFolderKeyPreparationNotice() {
         label: t('common.retry'),
         onPress: async () => {
           const retrying = { ...pending, retrying: true } as const;
-          setPending(retrying);
+          setPendingByPrincipal(current => new Map(current).set(key, retrying));
           const outcome = await retry();
           pending.onRetried?.();
-          setPending(current => {
-            if (current !== retrying) return current;
-            return readPendingKeyPreparation(outcome, pending.onRetried, pending.waiting);
+          setPendingByPrincipal(current => {
+            if (current.get(key) !== retrying) return current;
+            const next = new Map(current);
+            const remaining = readPendingKeyPreparation(outcome, pending.onRetried, pending.waiting);
+            if (remaining) next.set(key, remaining);
+            else next.delete(key);
+            return next;
           });
         },
       } } : {}),
     };
-  }, [pending]);
+  }, [pendingByPrincipal]);
   return { notice, showKeyPreparation, explain };
 }
 
@@ -217,9 +279,9 @@ type Load = Readonly<
  * seals changed-pair keys for the items the server named. The server decides who may manage the folder.
  */
 export function useSharedFolderShareController(
-  input: Readonly<{ scope: ServerAccountScope; folderId: string }>,
+  input: Readonly<{ scope: ServerAccountScope; folderId: string; onFolderChanged?: () => void }>,
 ) {
-  const { scope, folderId } = input;
+  const { scope, folderId, onFolderChanged } = input;
   const viewerProfile = useShareViewerProfile(scope);
   const [load, setLoad] = React.useState<Load>({ phase: 'loading' });
   const [reloads, setReloads] = React.useState(0);
@@ -297,6 +359,7 @@ export function useSharedFolderShareController(
         : await removeArtifactSharedFolderGrant(scope, folderId, {
             principal: intent.principal,
           });
+      if (result.ok) onFolderChanged?.();
       if (!mounted.current) return;
       clearKeyProgress(key);
       if (!result.ok) {
@@ -321,9 +384,9 @@ export function useSharedFolderShareController(
       // Access is granted; a key the device could not seal yet stays visible with its retry.
       showKeyPreparation(result.value.keyPreparation, () => {
         if (mounted.current) clearKeyProgress(key);
-      });
+      }, undefined, { key, removed: intent.level === null });
     },
-    [clearKeyProgress, folderId, scope, showKeyPreparation],
+    [clearKeyProgress, folderId, onFolderChanged, scope, showKeyPreparation],
   );
 
   const grants = React.useMemo<readonly ShareGrantRowModel[]>(() => {
@@ -354,8 +417,8 @@ export function useSharedFolderShareController(
           principal,
           level: {
             kind: 'editable',
-            value: grant.accessLevel,
-            options: EDITABLE_LEVELS,
+            value: presentArtifactSharedFolderGrantLevelV1(grant.accessLevel),
+            options: ARTIFACT_SHARED_FOLDER_GRANT_CHOICES_V1,
           },
           removal:
             principal.key === confirmingRemoval

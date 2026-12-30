@@ -11,6 +11,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
+import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 
 
 export type RawSettingsMutationOptions = Readonly<{
@@ -18,9 +19,13 @@ export type RawSettingsMutationOptions = Readonly<{
     expectedProfileTransferRevision?: number | 'absent';
     expectedSettingsVersion?: number;
     rebaseOnConflict?: boolean;
+    repairRemoteAlertPolicy?: Readonly<{ observedStaleVersion: number }>;
     observeOutcome?: boolean;
+    /** For pure, idempotent intents that need only confirm the current preference. */
+    confirmOnReadback?: boolean;
     /** Existing Action invocation identity, used in local diagnostics. */
     actionRequestId?: string;
+    analyticsSource?: SettingsAnalyticsSource;
     capture?: (transition: AccountSettingsMutationCapture) => unknown;
 }>;
 
@@ -87,6 +92,9 @@ export function createAccountSettingsMutation(params: Readonly<{
                 pendingSettings: {}, clearPendingSettings: () => {},
                 oneShotServerSettingsMutation: { expectedSettingsVersion: options?.expectedSettingsVersion ?? baseline.version,
                     rebaseOnConflict: options?.rebaseOnConflict ?? true,
+                    ...(options?.confirmOnReadback ? { readbackIntent: mutate } : {}),
+                    analyticsSource: options?.analyticsSource,
+                    repairRemoteAlertPolicy: options?.repairRemoteAlertPolicy,
                     ...(actionRequestId ? { capture: (transition: AccountSettingsMutationCapture) => {
                         preparation = { beforeVersion: transition.beforeVersion, capturedAtMs: Date.now() };
                         return options?.capture?.(transition);

@@ -12,9 +12,11 @@ import { readDaemonState, replaceTestDaemonWithoutStoppingSessions, startTestDae
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import { inspectOwnedProcess } from '../../src/testkit/process/processOwnershipLease';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { runLoggedCommandWithOutcome } from '../../src/testkit/process/spawnProcess';
 import { waitFor } from '../../src/testkit/timing';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { enqueueSessionPromptForScenario, waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -22,13 +24,6 @@ const run = createRunDirs({ runLabel: 'core' });
 type FakeClaudeLogEntry = {
     type?: unknown;
     mode?: unknown;
-};
-
-type ReadClaudeSessionIdParams = {
-    baseUrl: string;
-    token: string;
-    sessionId: string;
-    secret: Uint8Array;
 };
 
 function parseJsonl(raw: string): FakeClaudeLogEntry[] {
@@ -48,12 +43,6 @@ function parseJsonl(raw: string): FakeClaudeLogEntry[] {
 async function readSdkInvocationCount(logPath: string): Promise<number> {
     const raw = await readFile(logPath, 'utf8').catch(() => '');
     return parseJsonl(raw).filter((entry: FakeClaudeLogEntry) => entry.type === 'invocation' && entry.mode === 'sdk').length;
-}
-
-async function readClaudeSessionId(params: ReadClaudeSessionIdParams): Promise<string | null> {
-    const snap = await fetchSessionV2(params.baseUrl, params.token, params.sessionId);
-    const metadata = decryptLegacyBase64(snap.metadata, params.secret) as { claudeSessionId?: unknown } | null;
-    return typeof metadata?.claudeSessionId === 'string' ? metadata.claudeSessionId : null;
 }
 
 function expectPidAlive(pid: number): void {
@@ -135,7 +124,6 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         await mkdir(daemonHomeDir, { recursive: true });
         await mkdir(workspaceDir, { recursive: true });
 
-        const secret = auth.accountSigningSeed;
         const { machineId } = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: daemonServerUrl, auth, mode: 'legacy' });
 
         const fakeClaudePath = fakeClaudeFixturePath();
@@ -143,6 +131,8 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         const daemonEnv = {
             ...process.env,
             CI: '1',
+            HOME: daemonHomeDir,
+            HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: '',
             HAPPIER_VARIANT: 'dev',
             HAPPIER_DISABLE_CAFFEINATE: '1',
             HAPPIER_HOME_DIR: daemonHomeDir,
@@ -153,10 +143,12 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
         };
 
+        const launch = await resolveCliTestLaunchSpec({ testDir, env: daemonEnv }, { preferSourceEntrypoint: true });
         daemon = await startTestDaemon({
             testDir,
             happyHomeDir: daemonHomeDir,
             env: daemonEnv,
+            cliLaunchSpec: launch,
             cleanupDescendantsOnExit: false,
         });
         const originalDaemonPid = daemon.state.pid;
@@ -180,12 +172,26 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             throw new Error('Missing sessionId from daemon spawn-session');
         }
 
+        const serverBaseUrl = server.baseUrl;
+        const readSession = () => readDecryptedSessionMetadataV2({
+            baseUrl: serverBaseUrl,
+            token: auth.token,
+            sessionId,
+            credentials: {
+                token: auth.token,
+                encryption: { type: 'legacy', secret: auth.accountSigningSeed },
+            },
+        });
+        const { selectedSecret: secret, selectedUsesDataKeyVariant } = await readSession();
+        if (!secret || !selectedUsesDataKeyVariant) throw new Error('Expected the committed Session content key');
+
         const firstPrompt = `DAEMON_CONTINUITY_FIRST_${randomUUID()}`;
         await enqueueSessionPromptForScenario({
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
             secret,
+            encryptionVariant: 'dataKey',
             text: firstPrompt,
         });
 
@@ -195,16 +201,12 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             token: auth.token,
             sessionId,
             secret,
+            encryptionVariant: 'dataKey',
             requiredSubstring: 'FAKE_CLAUDE_OK_1',
             timeoutMs: 120_000,
         });
 
-        const claudeSessionIdBefore = await readClaudeSessionId({
-            baseUrl: server.baseUrl,
-            token: auth.token,
-            sessionId,
-            secret,
-        });
+        const claudeSessionIdBefore = (await readSession()).metadata.claudeSessionId;
         expect(typeof claudeSessionIdBefore).toBe('string');
         expect(claudeSessionIdBefore).toBeTruthy();
         expect(await readSdkInvocationCount(fakeLogPath)).toBe(1);
@@ -231,11 +233,31 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         }
         expect(originalTrackedPid).toBeGreaterThan(0);
 
+        const host = inspectOwnedProcess(originalTrackedPid);
+        expect(host.ok && host.command).toContain('session-host');
+        if (!host.ok) throw new Error('Expected the original shared Session host process');
+        console.info('Session host before restart', { pid: originalTrackedPid, startedAt: host.startTime });
+        const secondSession = await daemonControlPostJson({
+            port: daemon.state.httpPort,
+            path: '/spawn-session',
+            controlToken: daemon.state.controlToken,
+            body: {
+                directory: workspaceDir,
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                terminal: { mode: 'plain' },
+                environmentVariables: daemonEnv,
+            },
+        });
+        expect(secondSession.status).toBe(200);
+        expect(secondSession.data).toMatchObject({ success: true, sessionId: expect.any(String) });
+        expect(secondSession.data.sessionId).not.toBe(sessionId);
+
         blockedRecoveryPath = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(machineId)}`;
         const restartedDaemonState = await replaceTestDaemonWithoutStoppingSessions({
             testDir,
             happyHomeDir: daemonHomeDir,
             env: daemonEnv,
+            cliLaunchSpec: launch,
             originalDaemon: daemon,
         });
         retiredDaemon = daemon;
@@ -271,6 +293,7 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
                         startedBy: 'daemon',
                         pid: originalTrackedPid,
                     }),
+                    expect.objectContaining({ happySessionId: secondSession.data.sessionId, pid: originalTrackedPid }),
                 ]),
             );
             return true;
@@ -283,6 +306,7 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             token: auth.token,
             sessionId,
             secret,
+            encryptionVariant: 'dataKey',
             text: secondPrompt,
         });
 
@@ -291,25 +315,33 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             token: auth.token,
             sessionId,
             secret,
+            encryptionVariant: 'dataKey',
             requiredSubstring: 'FAKE_CLAUDE_OK_2',
             timeoutMs: 120_000,
         });
 
         await waitFor(async () => {
             expect(await readSdkInvocationCount(fakeLogPath)).toBe(1);
-            const activeServer = server;
-            if (!activeServer) {
-                throw new Error('Expected server to be running for final daemon continuity assertion');
-            }
-            expect(
-                await readClaudeSessionId({
-                    baseUrl: activeServer.baseUrl,
-                    token: auth.token,
-                    sessionId,
-                    secret,
-                }),
-            ).toBe(claudeSessionIdBefore);
+            expect((await readSession()).metadata.claudeSessionId).toBe(claudeSessionIdBefore);
             return true;
         }, { timeoutMs: 30_000 });
+
+        const stdoutPath = join(testDir, 'stop-kill-sessions.stdout.log');
+        const stderrPath = join(testDir, 'stop-kill-sessions.stderr.log');
+        const outcome = await runLoggedCommandWithOutcome({
+            command: launch.command, args: [...launch.args, 'daemon', 'stop', '--kill-sessions'],
+            cwd: launch.cwd ?? workspaceDir, env: { ...daemonEnv, ...launch.env }, stdoutPath, stderrPath,
+        });
+        console.info('Daemon stop after restart', {
+            originalDaemonPid, replacementDaemonPid: restartedDaemonState.state.pid, hostPid: originalTrackedPid,
+            stdout: await readFile(stdoutPath, 'utf8'), stderr: await readFile(stderrPath, 'utf8'),
+        });
+        expect(outcome).toMatchObject({ exitCode: 0 });
+        await waitFor(async () => {
+            expect(inspectOwnedProcess(originalTrackedPid)).toEqual({ ok: false, reason: 'not_found' });
+            expect(inspectOwnedProcess(restartedDaemonState.state.pid)).toEqual({ ok: false, reason: 'not_found' });
+            expect(inspectOwnedProcess(firstSdkPid)).toEqual({ ok: false, reason: 'not_found' });
+            return true;
+        }, { timeoutMs: 30_000, context: 'shared host, daemon and provider exit after daemon stop --kill-sessions' });
     }, 240_000);
 });

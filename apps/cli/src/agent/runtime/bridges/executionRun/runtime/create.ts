@@ -1,9 +1,12 @@
+import type { ConnectedServiceRunTeamPoolSelection } from '@/daemon/connectedServices/runs/materializeContract';
+
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import type { RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
+import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/connectedServices/runs/materializeContract';
 
 import type { AgentId } from '@happier-dev/agents';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -34,13 +37,18 @@ import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throw
 import { logger } from '@/ui/logger';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { buildRecoveryIntentFromUsageLimitIssue, shouldAutomaticallyWaitForUsageLimit } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
+import { connectedServiceRecoveryScopeKey } from '@/daemon/connectedServices/runtimeRegistry/target';
+import { continueConnectedServiceRecoveryForScope } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceTemporaryThrottleRetryIntent } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { readContinuationCustomResumePrompt, resolveContinuationResumePromptMode } from '@/daemon/connectedServices/continuation/switchRecovery';
 import { configuration } from '@/configuration';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
-import { checkExecutionRunConnectedServicesGenerationCurrent, readExecutionRunBroughtAgents } from '@/daemon/controlClient';
+import { readExecutionRunBroughtAgents } from '@/daemon/controlClient';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { readStoredCredentials } from '@/persistence';
@@ -50,13 +58,8 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { picksAgentSignIn, prepareAgentLaunchEnvironment, resolveNativeAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import {
-    LaunchSecretReferenceOverlayError,
-    attachLaunchSecretReferenceOverlayProviderError,
-    resolveSecretReferenceOverlayEnvironment,
-} from '@/settings/secrets/secretReferenceOverlay';
+import { readLaunchSecretReferenceOverlayEnvironment } from '@/settings/secrets/secretReferenceOverlay';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
@@ -64,7 +67,7 @@ import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/run
 import type { DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { traceRunPreparationPhase } from '@/providers/diagnostics';
-import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 
 import { withExecutionRunHostRuntimeCleanup } from '../hostRuntime/cleanup';
 import { createLazyExecutionRunHostRuntime } from '../hostRuntime/lazy';
@@ -89,10 +92,12 @@ import { readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunP
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
 import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
+import { omitNativeSignInStandIns, resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
 
 /**
  * The Run's resolved connected-services selection, reported to its Run owner
@@ -132,7 +137,11 @@ function resolveExecutionRunCompatBackendTarget(
     };
 }
 
-async function isSignedInOnAnotherPersonsComputer(): Promise<boolean> {
+async function isSignedInOnAnotherPersonsComputer(account?: SavedSecretOperationContextV1): Promise<boolean> {
+    if (account?.machineAdmission) return !isCustodianMachineAdmission(account.machineAdmission);
+    if (account?.credentials.requesterSessionCredentialScope?.requesterSession) {
+        return isSignedInOnAnotherAccountsMachine(account.credentials);
+    }
     const signIn = await readStoredCredentials();
     // Unreadable private custody does not say whose computer this is, so nothing of its owner is used.
     return signIn ? isSignedInOnAnotherAccountsMachine(signIn)
@@ -167,6 +176,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
     onProjectSetupQuestion?: CreateCliExecutionRunBackendParams['onProjectSetupQuestion'];
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+    readOwnTurnWorkAuthority?: CreateCliExecutionRunBackendParams['readOwnTurnWorkAuthority'];
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     agentTarget?: AgentExecutionTargetV1;
@@ -182,6 +192,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
+    recordTeamPoolSelection?: (selection: TeamCredentialProviderModelSelectionV1, model: PersonalSessionModelRef,
+        replacedModelId?: string) => void;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -193,6 +205,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     presetId?: string;
     presetInherited?: boolean;
     broughtPreset?: RestrictedStartLaunchProfileV1;
+    runtimeAccountId?: string;
+    actionRequestAttributionV1?: CreateCliExecutionRunBackendParams['actionRequestAttributionV1'];
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -200,6 +214,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
     accountSettings?: AccountSettings | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     connectedServicesDefaultServiceIds?: readonly string[];
     start?: ExecutionRunBackendStartContext | null;
     happyHomeDir?: string | null;
@@ -222,6 +237,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
 }>): LazyExecutionRunRuntimeShellConfig {
+    const admittedOptions = opts;
     let resolvedBackendPromise: Promise<ExecutionRunHostRuntime> | null = null;
     let activeConnectedServicesEnv: Awaited<ReturnType<typeof resolveExecutionRunConnectedServicesEnv>> = null;
     // Retain the incumbent per-attempt launch scopes before preparation can
@@ -232,17 +248,20 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
         signal.throwIfAborted();
         if (resolvedBackendPromise) return await resolvedBackendPromise;
         resolvedBackendPromise = (async () => {
+            let opts = admittedOptions;
             if (opts.resolvePoolTeamAccount) opts = { ...opts, ...await opts.resolvePoolTeamAccount(signal) };
             assertExecutionRunProviderLaunchPlacement({ scope: opts.scope,
                 selection: opts.modelSelection, teamCredentialModel: opts.teamCredentialModel,
                 providerLaunch: opts.providerLaunch });
             const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
                 traceRunPreparationPhase(opts.runId, phase, signal, work);
-            // Another person's own Agent comes from their Account. The same id in the computer owner's list is a different program.
-            const forAnotherPerson = opts.scope === 'detached' && opts.launchAuthority === 'requester';
-            // The daemon keeps the one sent for a Run in a guest's Session. Without one the Session's own sign-in decides.
-            const ownAgentId = (opts.runnerAgentTarget ?? opts.agentTarget)?.definitionId;
-            const sent = ownAgentId && opts.runId && opts.scope === 'session_owned' && await isSignedInOnAnotherPersonsComputer()
+            const detachedRequester = opts.scope === 'detached' && opts.launchAuthority === 'requester';
+            const ownAgentId = opts.runnerAgentTarget?.definitionId ?? opts.agentTarget?.definitionId;
+            const admittedAccount = ownAgentId ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
+            const guestSession = ownAgentId && opts.scope === 'session_owned'
+                && await isSignedInOnAnotherPersonsComputer(admittedAccount);
+            // The daemon retains the Agent a guest sent for this Run. Otherwise use the admitted Account's catalog.
+            const sent = guestSession && ownAgentId && opts.runId
                 ? await readExecutionRunBroughtAgents({ runId: opts.runId, runnerPid: process.pid, definitionId: ownAgentId,
                     ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }, signal) : null;
             if (sent && !('brought' in sent)) {
@@ -250,14 +269,15 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 throw new ExecutionRunConnectedServicesError(sent.errorMessage ?? sent.error ?? 'The own Agent sent for this Run could not be read',
                     sent.errorCode, sent.uxDiagnostic, sent.failureCause);
             }
-            const broughtAgents = forAnotherPerson ? opts.broughtAgents : sent?.brought;
+            const broughtAgents = detachedRequester ? opts.broughtAgents : sent?.brought;
+            const requesterCatalog = detachedRequester || guestSession;
             const readBroughtAgent = (agentTarget: AgentExecutionTargetV1 | undefined) =>
                 selectRunOwnAgentV1(broughtAgents?.agents, agentTarget);
             const resolveEngine = (backendId: string, agentTarget?: AgentExecutionTargetV1) => {
                 const brought = readBroughtAgent(agentTarget);
                 const suppliedAcpDefinition = brought && broughtAgents ? { definition: brought.definition, accountId: broughtAgents.accountId } : undefined;
-                const definitionAccount = forAnotherPerson ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
-                if (forAnotherPerson && agentTarget?.definitionId && !definitionAccount && !suppliedAcpDefinition) {
+                const definitionAccount = requesterCatalog && agentTarget?.definitionId ? admittedAccount : undefined;
+                if (requesterCatalog && agentTarget?.definitionId && !definitionAccount && !suppliedAcpDefinition) {
                     throw new AcpCatalogUnavailableError('encryption-material-unavailable');
                 }
                 if (!opts.engineRegistry) return resolveBackendEngineAdapterResolution(backendId, {
@@ -294,7 +314,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             if (opts.modelSelection && !effectiveBackendTarget) {
                 throw new Error('Execution-run model selection requires an exact backend target');
             }
-            const buildBoundedOpenInputs = (providerModelOptions?: readonly Readonly<{ id: string }>[]) => effectiveBackendTarget
+            const buildBoundedOpenInputs = (providerModelOptions?: Parameters<typeof buildExecutionRunConfiguration>[0]['providerModelOptions']) => effectiveBackendTarget
                 ? buildExecutionRunConfiguration({
                     backendTarget: effectiveBackendTarget,
                     runnerAgentTarget: opts.runnerAgentTarget,
@@ -359,16 +379,15 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         && await isSignedInOnAnotherPersonsComputer()) return null;
                     throw error;
                 });
-            const prepareRunTeamCredentialProviderBinding = opts.teamCredentialModel
-                ? opts.prepareRunTeamCredentialProviderBinding
-                    ?? opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
-                : opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding;
-            let providerLaunch: PreparedExecutionRunProviderLaunch | null = null;
-            if (effectiveBackendTarget && (
-                opts.modelSelection || opts.teamCredentialModel || opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
-                || (connectedServicesSelection && hasConnectedExecutionRunBinding(connectedServicesSelection.bindings))
-            )) {
-                providerLaunch = await prepareExecutionRunRuntimeProviderLaunch({
+            const prepareProviderLaunch = async (
+                backendTarget: NonNullable<typeof effectiveBackendTarget>,
+                teamCredentialModel: TeamCredentialProviderModelSelectionV1 | undefined,
+                connectedServices: ConnectedServiceBindingsV2 | null,
+            ) => {
+                const prepareRunTeamCredentialProviderBinding = teamCredentialModel
+                    ? opts.prepareRunTeamCredentialProviderBinding ?? opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
+                    : opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding;
+                return await prepareExecutionRunRuntimeProviderLaunch({
                     signal,
                     ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
                     scope: opts.scope,
@@ -376,15 +395,14 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     controllerOccurrenceId: opts.controllerOccurrenceId,
                     ...(opts.modelSelection ? { selection: opts.modelSelection } : {}),
                     sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides,
-                    ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
-                    backendTarget: effectiveBackendTarget,
+                    ...(teamCredentialModel ? { teamCredentialModel } : {}),
+                    backendTarget,
                     runnerAgentTarget: opts.runnerAgentTarget,
                     machineId: opts.machineId,
                     agentId: engineResolution.agentId,
                     runId: String(opts.runId ?? '').trim(),
-                    connectedServices: usesProviderAccount
-                        ? opts.connectedServices ?? null
-                        : connectedServicesSelection?.bindings ?? null,
+                    connectedServices,
+                    ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),
                     happyHomeDir:
                         opts.happyHomeDir ?? configuration.happyHomeDir,
                     resolveProvidersFeatureEnabled: opts.resolveProvidersFeatureEnabled,
@@ -401,8 +419,30 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         ? { prepareTeamCredentialProviderBinding: prepareRunTeamCredentialProviderBinding }
                         : {}),
                 });
+            };
+            let providerLaunch: PreparedExecutionRunProviderLaunch | null = null;
+            if (effectiveBackendTarget && (
+                opts.modelSelection || opts.teamCredentialModel || opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
+                || (connectedServicesSelection && hasConnectedExecutionRunBinding(connectedServicesSelection.bindings))
+            )) {
+                providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, opts.teamCredentialModel,
+                    (usesProviderAccount ? opts.connectedServices : connectedServicesSelection?.bindings) ?? null);
             }
-            if (opts.backgroundTaskDirect && providerLaunch?.generateBackgroundTaskText) {
+            const reportConnectedServicesSelection = (nativeBindings?: ConnectedServiceBindingsV2) => {
+                const retainedBindings = providerLaunch?.retainedConnectedServices;
+                const connectedServicesBindings = retainedBindings && nativeBindings ? {
+                    v: 2 as const,
+                    bindingsByServiceId: { ...retainedBindings.bindingsByServiceId, ...nativeBindings.bindingsByServiceId },
+                } : retainedBindings ?? nativeBindings;
+                if (connectedServicesBindings) {
+                    return opts.onConnectedServicesSelection?.({
+                        connectedServicesBindings,
+                        agentContribution: nativeBindings ? credentialResolution.agent.identity ?? null : null,
+                    });
+                }
+            };
+            const prepareDirectBackgroundTask = async () => {
+                if (!opts.backgroundTaskDirect || !providerLaunch?.generateBackgroundTaskText) return null;
                 if (!opts.runId) {
                     throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_endpoint_unavailable'));
                 }
@@ -414,13 +454,14 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return createBackgroundTaskRuntime(opts.runId, generate, bindDirectVoiceTurn(generate.createStreaming, generate.imageDestination));
                 }
                 return createBackgroundTaskRuntime(opts.runId, generate);
+            };
+            const directBackgroundTask = await prepareDirectBackgroundTask();
+            if (directBackgroundTask) {
+                await reportConnectedServicesSelection();
+                return directBackgroundTask;
             }
-            const boundedOpenInputs = buildBoundedOpenInputs(
-                providerLaunch?.providerBinding?.model.modelOptions,
-            );
-            if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
-                throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
-            }
+            const providerModel = providerLaunch?.providerBinding?.model;
+            let boundedOpenInputs = buildBoundedOpenInputs(providerModel ? providerModel.modelOptions ?? null : undefined);
             let materializedConnectedServicesSelection:
                 ResolvedExecutionRunConnectedServicesSelection | null =
                 providerLaunch?.providerBinding
@@ -449,6 +490,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let connectedServicesEnv: Awaited<
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
+            let memberAccountMaterial: AgentLaunchMaterialization | undefined;
+            let nativeOperation: ExecutionRunNativeOperation | undefined;
             let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
             let usesHostHome = false;
             let secretReferenceRedaction: ReturnType<typeof createProviderRedactionLease> | null = null;
@@ -482,12 +525,21 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 // The Run owner learns its exact selection before the daemon
                 // materializes it: direct Team material is opened inside that
                 // materialization, and the Home asks the Run owner to attest it.
-                if (materializedConnectedServicesSelection && opts.onConnectedServicesSelection) {
-                    await opts.onConnectedServicesSelection({
-                        connectedServicesBindings: materializedConnectedServicesSelection.bindings,
-                        agentContribution: credentialResolution.agent.identity ?? null,
-                    });
+                await reportConnectedServicesSelection(materializedConnectedServicesSelection?.bindings);
+                if (opts.scope === 'detached' && (materializedConnectedServicesSelection || providerLaunch?.providerBinding)) {
+                    nativeOperation = await opts.projectLaunchContext?.prepareNativeOperation?.(opts.cwd, signal, connectedServicesRunKey);
                 }
+                const memberTarget = nativeOperation?.memberIdentity ? nativeOperation.materialTarget : undefined;
+                const materializeForMember = opts.projectLaunchContext?.materializeMemberRunConnectedServices;
+                if (memberTarget && materializedConnectedServicesSelection && !materializeForMember) {
+                    throw new ExecutionRunConnectedServicesError('Selected Connected Account material is unavailable for the member’s native target',
+                        CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable);
+                }
+                let teamPoolSelection: ConnectedServiceRunTeamPoolSelection | undefined;
+                const recordTeamPoolSelection = opts.recordTeamPoolSelection;
+                const preferTeamPoolModel = !opts.start?.reopeningRetainedRun && opts.modelSelectionSource === 'inherited';
+                const modelId = opts.teamCredentialModel?.modelId
+                    ?? boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId;
                 connectedServicesEnv = await trace('connected_services_materialization', () => resolveExecutionRunConnectedServicesEnv({
                     signal,
                     runId: connectedServicesRunKey,
@@ -508,19 +560,48 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         : {}),
                     launchAuthority: opts.launchAuthority,
                     resolvedSelection: materializedConnectedServicesSelection,
+                    ...(recordTeamPoolSelection && effectiveBackendTarget ? {
+                        onTeamPoolSelection: selection => { teamPoolSelection = selection; },
+                        ...(preferTeamPoolModel && modelId ? { preferTeamPoolModel: true } : {}),
+                    } : {}),
                     cwd: opts.cwd,
-                    modelId: boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId,
+                    modelId,
+                    ...(memberTarget && materializeForMember ? { requestMaterialization: (request, options) =>
+                        materializeForMember(request, { signal: options?.signal, target: memberTarget,
+                            receive(material) { memberAccountMaterial = material; } }) } : {}),
                 }));
                 activeConnectedServicesEnv = connectedServicesEnv;
                 signal.throwIfAborted();
+                if (teamPoolSelection && recordTeamPoolSelection && effectiveBackendTarget) {
+                    const { teamCredentialModel, connectedServices } = teamPoolSelection;
+                    const modelSelection = { providerConnectionId: null, agentTargetKey: teamCredentialModel.agentTargetKey,
+                        modelId: teamCredentialModel.modelId };
+                    recordTeamPoolSelection(teamCredentialModel, modelSelection,
+                        preferTeamPoolModel && modelId !== modelSelection.modelId ? modelId : undefined);
+                    opts = { ...opts, teamCredentialModel, connectedServices, modelSelection, modelId: modelSelection.modelId };
+                    providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, teamCredentialModel, connectedServices);
+                    const teamModel = providerLaunch.providerBinding?.model;
+                    boundedOpenInputs = buildBoundedOpenInputs(teamModel ? teamModel.modelOptions ?? null : undefined);
+                }
                 if (connectedServicesEnv && opts.onConnectedServicesRegistration) {
                     await opts.onConnectedServicesRegistration(connectedServicesEnv.registration);
                 }
+                if (teamPoolSelection) {
+                    const direct = await prepareDirectBackgroundTask();
+                    if (direct) {
+                        // A direct background task has no native consumer for the admitted sibling material.
+                        const sibling = connectedServicesEnv;
+                        return sibling ? withExecutionRunHostRuntimeCleanup(direct, () => sibling.cleanup()) : direct;
+                    }
+                }
+                if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
+                    throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
+                }
                 // A guest's own Session is signed in as the guest and holds only their values, so its Run is their own.
                 // The Agent's ordinary home there is still the computer owner's.
-                usesHostHome = opts.launchAuthority === 'installed_account' && !await isSignedInOnAnotherPersonsComputer();
+                usesHostHome = !memberTarget && opts.launchAuthority === 'installed_account' && !await isSignedInOnAnotherPersonsComputer();
                 // An account selected for this person already comes with their own home.
-                if (!usesHostHome && opts.launchAuthority !== 'unattributed' && !connectedServicesEnv) {
+                if (!memberTarget && !usesHostHome && opts.launchAuthority !== 'unattributed' && !connectedServicesEnv) {
                     requesterHome = await trace('requester_home', () => resolveExecutionRunRequesterHome({ signal,
                         runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
                         ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
@@ -528,33 +609,32 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             } catch (error) {
                 return await failStartup(error);
             }
+            const selectMemberLaunchMaterial = () => {
+                if (!nativeOperation?.memberIdentity) return;
+                const select = nativeOperation.selectMemberLaunchMaterial;
+                if (!select) throw new ExecutionRunConnectedServicesError('Member launch material is unavailable',
+                    'connected_service_run_materialization_unavailable');
+                const provider = providerLaunch?.providerBinding ? {
+                    environment: providerLaunch.environment,
+                    unsetEnvKeys: providerLaunch.unsetEnvKeys,
+                    memberNativeConfig: providerLaunch.memberNativeConfig,
+                    descriptor: providerLaunch.memberNativeHome?.descriptor,
+                    environmentKeys: AgentProviderRequirementsV1Schema.safeParse(
+                        credentialResolution.agent.definition?.providerRequirements).data?.authIsolation.ownedEnvKeys,
+                } : undefined;
+                select({ connectedAccount: memberAccountMaterial, provider });
+            };
             let secretReferenceEnvironment: Readonly<Record<string, string>> =
                 opts.secretReferenceEnvironment ?? {};
-            if (opts.secretReferenceOverlay && !opts.secretReferenceEnvironment) {
+            const overlay = opts.secretReferenceOverlay;
+            if (overlay && !opts.secretReferenceEnvironment) {
                 try {
-                    const snapshot = await trace('secret_reference_snapshot', () => opts.resolveAccountSettingsSnapshot?.({
-                        secretReferenceOverlay: opts.secretReferenceOverlay,
-                    })) ?? null;
-                    if (!snapshot) {
-                        throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
-                    }
-                    const operationContext = opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
-                    secretReferenceEnvironment = resolveSecretReferenceOverlayEnvironment({
-                        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext }),
-                        accountSettings: snapshot.settings,
-                        settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
-                        ...(snapshot.savedSecretResources
-                            ? { savedSecretResources: snapshot.savedSecretResources }
-                            : {}),
-                        secretReferenceOverlay: opts.secretReferenceOverlay,
-                    });
+                    secretReferenceEnvironment = await trace('secret_reference_snapshot', () => readLaunchSecretReferenceOverlayEnvironment({
+                        resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
+                        secretReferenceOverlay: overlay,
+                        signal,
+                    }));
                 } catch (error) {
-                    if (
-                        error instanceof LaunchSecretReferenceOverlayError
-                        || error instanceof SavedSecretOperationAdmissionError
-                    ) {
-                        return await failStartup(attachLaunchSecretReferenceOverlayProviderError(error));
-                    }
                     return await failStartup(error);
                 }
             }
@@ -575,8 +655,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return await failStartup(error);
                 }
             }
-            const diagnosticValues = [...Object.values(secretReferenceEnvironment), ...presetEnvironment.secretValues];
-            // The admitted overlay values and the Preset's own secret values are this Run's secrets: kept out of its process output and,
+            const diagnosticValues = [...Object.values(secretReferenceEnvironment), ...presetEnvironment.secretValues,
+                ...(providerLaunch?.additionalRedactionValues ?? [])];
+            // The admitted overlay values, the Preset's own secret values and the picked Provider's key are this Run's secrets: kept out of its process output and,
             // in the Run's own transcript scope, out of what its Agent writes.
             if (diagnosticValues.length > 0) {
                 secretReferenceRedaction = createProviderRedactionLease({
@@ -607,7 +688,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ? await resolveAgentNativeHomeLaunchEnvironment({
                         agent: credentialResolution.agent.catalogEntry,
                         settings: opts.accountSettings ?? {},
-                        environment: stripUnsetEnvironmentVariables({ ...processEnv, ...values }, unset),
+                        environment: buildScopedProcessEnv({ baseEnv: processEnv, explicitEnv: values, unsetEnvKeys: unset }),
                         directory: opts.cwd,
                         signal,
                     }) : {};
@@ -619,10 +700,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let isolationUnsetEnvKeys: ReturnType<typeof normalizeUnsetEnvKeys>;
             const prepareRunnerAccount = credentialResolution.agent.catalogEntry?.prepareConnectedAccountLaunchEnvironment;
             const prepareRunnerLaunch = () => {
-                // A Run on a connected account takes its Agent's preparation, as a Session does; one on a model source takes that source's
-                // address and key. A review engine also needs the purposes.
-                if (!opts.runnerAgentTarget && (!connectedServicesEnv || !prepareRunnerAccount || providerLaunch?.providerBinding)) return undefined;
+                // Native Agent runtimes also consume daemon-applied purposes without a catalog preparation hook.
+                if (!opts.runnerAgentTarget && (!connectedServicesEnv || providerLaunch?.providerBinding)) return undefined;
                 if (connectedServicesEnv && connectedServicesEnv.producedConnectedAccountPurposes === undefined) {
+                    if (!opts.runnerAgentTarget && !prepareRunnerAccount) return undefined;
                     throw new ExecutionRunConnectedServicesError('Execution-run Connected Account purpose materialization is unavailable. Restart the daemon.', 'connected_service_run_materialization_unavailable');
                 }
                 const purposes = connectedServicesEnv?.producedConnectedAccountPurposes ?? [];
@@ -634,21 +715,47 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 }
                 return { purposes: prepared?.purposes ?? purposes, materialization: prepared?.materialization };
             };
+            const prepareFinalRunnerLaunch = async () => {
+                const account = prepareRunnerLaunch();
+                const material = providerLaunch?.providerBinding?.materialization;
+                if (usesHostHome && providerLaunch?.ordinaryNativeHome && material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length) {
+                    const descriptor = await credentialResolution.agent.catalogEntry?.getConnectedServiceStateSharingDescriptor?.();
+                    const launch = omitNativeSignInStandIns({ values: isolationEnv, unset: isolationUnsetEnvKeys }, {
+                        nativeHome: descriptor?.nativeHome, ordinaryNativeHome: providerLaunch.ordinaryNativeHome,
+                        standInEnvKeys: material.nativeSignInStandInEnvKeys,
+                    });
+                    isolationEnv = { ...launch.values };
+                    isolationUnsetEnvKeys = [...launch.unset];
+                }
+                return account;
+            };
             let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
             try {
                 ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(connectedServicesEnv));
-                runnerAccount = prepareRunnerLaunch();
+                runnerAccount = await prepareFinalRunnerLaunch();
             }
             catch (error) {
                 return await failStartup(error);
             }
-            const canRetryNativeCapacity = usesHostHome && !providerLaunch?.providerBinding;
+            const canRecoverOwnSignIn = usesHostHome && !providerLaunch?.providerBinding;
             let nativeRetryScheduler: ConnectedServiceTemporaryThrottleRetryScheduler | undefined;
             const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async input => {
                 const incumbent = connectedServicesEnv;
                 if (!incumbent) {
                     const classification = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
-                    if (!canRetryNativeCapacity || classification?.kind !== 'capacity') return { status: 'failed' };
+                    if (!canRecoverOwnSignIn) return { status: 'failed' };
+                    const recoveryKind = classification?.kind === 'capacity' ? 'capacity' : 'usage_limit';
+                    const scope = { kind: 'run' as const, runId: connectedServicesRunKey };
+                    const prepareResume = async () => ({ values: isolationEnv, unset: isolationUnsetEnvKeys });
+                    const agentId = credentialResolution.agentId;
+                    const issue = recoveryKind === 'usage_limit'
+                        ? classifyPrimarySessionRuntimeIssue({ provider: agentId, cause: 'session_error', error: input.diagnostic })
+                        : null;
+                    const wait = issue && shouldAutomaticallyWaitForUsageLimit(issue, opts.accountSettings?.usageLimitRecoverySettingsV1)
+                        ? buildRecoveryIntentFromUsageLimitIssue({ issue, providerId: agentId }) : null;
+                    if (recoveryKind === 'usage_limit' && (!wait || wait.selectedAuth.kind !== 'native' || wait.nextCheckAtMs === null)) {
+                        return { status: 'failed' };
+                    }
                     if (!nativeRetryScheduler) {
                         const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
                             nowMs: Date.now,
@@ -660,21 +767,37 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             finally { scheduler.dispose(); }
                         });
                     }
+                    const scheduler = nativeRetryScheduler;
+                    const continuation: NonNullable<ConnectedServiceTemporaryThrottleRetryIntent['continuation']> = {
+                        interruptedOriginId: input.interruptedOriginId, recoveryKind,
+                        resumePromptMode: await resolveContinuationResumePromptMode({ readAccountSettings: () => opts.accountSettings }),
+                        customResumePrompt: readContinuationCustomResumePrompt(opts.accountSettings),
+                    };
+                    if (wait?.nextCheckAtMs != null) {
+                        const resetAtMs = wait.nextCheckAtMs;
+                        const previous = scheduler.read(connectedServiceRecoveryScopeKey(scope));
+                        // One release for this reset, even if the continuation reports it again.
+                        if (previous?.status === 'awaiting_outcome' && previous.continuation?.recoveryKind === 'usage_limit'
+                            && previous.resetAtMs === resetAtMs) return { status: 'failed' };
+                        const result = await continueConnectedServiceRecoveryForScope({
+                            ...continuation, scope, interruption: 'provider_failed_turn', afterUsageLimitReset: true,
+                            prepare: async ({ continuationEnabled }) => continuationEnabled && (await scheduler.waitForRecovery({
+                                scope, serviceId: '', profileId: null, groupId: null,
+                                issueFingerprint: wait.issueFingerprint, resetAtMs, continuation,
+                            }, input.signal, input.onRecoveryWaiting)).status === 'resumed',
+                            deliver: async ({ prompt }) => ({ status: 'continue' as const, input: prompt, prepareResume }),
+                        });
+                        return result.status === 'delivered' ? result.value : { status: 'failed' };
+                    }
+                    if (classification?.kind !== 'capacity') return { status: 'failed' };
                     const result = await recoverConnectedServiceRuntimeFailure({
-                        scope: { kind: 'run', runId: connectedServicesRunKey },
-                        classification, selection: null, switchCoordinator: null,
-                        temporaryThrottleScheduler: nativeRetryScheduler,
-                        continuation: {
-                            interruptedOriginId: input.interruptedOriginId, recoveryKind: 'capacity',
-                            resumePromptMode: await resolveContinuationResumePromptMode({ readAccountSettings: () => opts.accountSettings }),
-                            customResumePrompt: readContinuationCustomResumePrompt(opts.accountSettings),
-                        },
+                        scope, classification, selection: null, switchCoordinator: null,
+                        temporaryThrottleScheduler: scheduler, continuation,
                         signal: input.signal, isCurrent: () => !signal.aborted,
                         nowMs: Date.now, onRecoveryWaiting: input.onRecoveryWaiting,
                     });
                     if (result.status !== 'continue') return { status: 'failed' };
-                    return { status: 'continue', input: result.input,
-                        prepareResume: async () => ({ values: isolationEnv, unset: isolationUnsetEnvKeys }) };
+                    return { status: 'continue', input: result.input, prepareResume };
                 }
                 const progress: { wait?: SessionUsageLimitRecoveryV1 } = {};
                 let result = await incumbent.recoverRuntimeFailure({ ...input, onRecoveryWaiting(wait) {
@@ -701,11 +824,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         }, input.signal);
                         input.signal.throwIfAborted();
                         if (due.status === 'resumed') {
-                            // Let the current daemon reattest the surviving Run through its existing entry point.
-                            await checkExecutionRunConnectedServicesGenerationCurrent({
-                                runId: connectedServicesRunKey, runnerPid: process.pid, registration: incumbent.registration,
-                            }, { signal: input.signal });
-                            input.signal.throwIfAborted();
                             result = await incumbent.recoverRuntimeFailure(input);
                         }
                     } finally {
@@ -750,8 +868,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             const next = await incumbent.rematerializeForRecovery(input.providerSessionId);
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
+                            selectMemberLaunchMaterial();
                             ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(next));
-                            runnerAccount = prepareRunnerLaunch();
+                            runnerAccount = await prepareFinalRunnerLaunch();
                             await opts.onConnectedServicesRegistration?.(next.registration);
                         }
                         return { values: isolationEnv, unset: isolationUnsetEnvKeys };
@@ -759,6 +878,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 };
             };
             const runtimeOpts = {
+                ...(usesHostHome && Object.keys(presetEnvironment.values).length > 0
+                    ? { presetAgentCliEnvironment: presetEnvironment.values } : {}),
+                admittedSecretEnvironmentNames: Object.keys(secretReferenceEnvironment),
                 ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
                 ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
                 ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
@@ -767,6 +889,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 cwd: opts.cwd,
                 scope: opts.scope,
                 nativeProcessOwner: opts.nativeProcessOwner,
+                readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
+                runtimeAccountId: opts.runtimeAccountId,
+                ...(opts.actionRequestAttributionV1 ? { actionRequestAttributionV1: opts.actionRequestAttributionV1 } : {}),
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,
                 ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
@@ -821,7 +946,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(providerLaunch?.providerBinding
                     ? { providerBinding: providerLaunch.providerBinding }
                     : {}),
-                ...(providerLaunch?.explainFailure ? { explainProviderFailure: providerLaunch.explainFailure } : {}),
                 ...(providerLaunch || secretReferenceRedaction
                     ? {
                         ...(providerLaunch
@@ -851,7 +975,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(connectedServicesEnv ? {
                     connectedServiceRuntimeAuthRefresh: (...args: Parameters<NonNullable<CreateCliExecutionRunBackendParams['connectedServiceRuntimeAuthRefresh']>>) => connectedServicesEnv!.refreshRuntimeAuth(...args),
                 } : {}),
-                ...(connectedServicesEnv || canRetryNativeCapacity ? {
+                ...(connectedServicesEnv || canRecoverOwnSignIn ? {
                     prepareRuntimeFailureRecovery,
                     connectedServiceRuntimeTurnCompleted: async () => {
                         if (connectedServicesEnv) await connectedServicesEnv.completeRuntimeTurn();
@@ -868,6 +992,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (providerCurrent && !providerCurrent.ok) {
                     throw createExecutionRunProviderRefusal(providerCurrent.error);
                 }
+                selectMemberLaunchMaterial();
                 const selectedModelSupportsStructuredOutput = opts.start?.intent === 'review' || opts.start?.intent === 'scm_diff_summary'
                     ? providerLaunch?.providerBinding && effectiveBackendTarget
                         ? await readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget: convertBackendTargetRefV2ToV1(credentialBackendTarget ?? effectiveBackendTarget),
@@ -932,9 +1057,11 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             await providerResources.retire();
         },
         async recoverRejectedStart(error) {
-            const retry = await activeConnectedServicesEnv?.recoverRejectedStart(error.classification) ?? false;
-            if (retry) resolvedBackendPromise = null;
-            return retry;
+            return await activeConnectedServicesEnv?.recoverRejectedStart(error.classification) ?? false;
+        },
+        resetResolvedRuntime() {
+            resolvedBackendPromise = null;
+            activeConnectedServicesEnv = null;
         },
     };
 }
@@ -960,6 +1087,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     sidechainId?: string;
     scope: ExecutionRunRetainedInteractionScope;
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+    readOwnTurnWorkAuthority?: CreateCliExecutionRunBackendParams['readOwnTurnWorkAuthority'];
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     runnerAgentTarget?: AgentExecutionTargetV1;
@@ -973,6 +1101,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
+    recordTeamPoolSelection?: (selection: TeamCredentialProviderModelSelectionV1, model: PersonalSessionModelRef,
+        replacedModelId?: string) => void;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -983,12 +1113,15 @@ export function createExecutionRunRuntime(opts: Readonly<{
     presetId?: string;
     presetInherited?: boolean;
     broughtPreset?: RestrictedStartLaunchProfileV1;
+    runtimeAccountId?: string;
+    actionRequestAttributionV1?: CreateCliExecutionRunBackendParams['actionRequestAttributionV1'];
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    providerConnectedServices?: ConnectedServiceBindingsV2;
     connectedServicesDefaultServiceIds?: readonly string[];
     start?: ExecutionRunBackendStartContext | null;
     happyHomeDir?: string | null;
@@ -1044,6 +1177,9 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,
+            readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
+            runtimeAccountId: opts.runtimeAccountId,
+            ...(opts.actionRequestAttributionV1 ? { actionRequestAttributionV1: opts.actionRequestAttributionV1 } : {}),
             ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
                 ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
             ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),
@@ -1082,6 +1218,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 ? { teamCredentialModel: opts.teamCredentialModel }
                 : {}),
             ...(opts.resolvePoolTeamAccount ? { resolvePoolTeamAccount: opts.resolvePoolTeamAccount } : {}),
+            ...(opts.recordTeamPoolSelection ? { recordTeamPoolSelection: opts.recordTeamPoolSelection } : {}),
             ...(opts.sessionConfigOptionOverrides
                 ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }
                 : {}),
@@ -1102,6 +1239,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             workspaceWrites: opts.workspaceWrites,
             accountSettings,
             ...(opts.connectedServices !== undefined ? { connectedServices: opts.connectedServices } : {}),
+            ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),
             ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
                 ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
                 : {}),

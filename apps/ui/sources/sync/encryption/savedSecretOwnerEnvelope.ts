@@ -1,6 +1,7 @@
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
 import { HappyError } from '@/utils/errors/errors';
@@ -14,7 +15,7 @@ import type { Encryption } from '@/sync/encryption/encryption';
  * other recipient is prepared afterwards by the census repair.
  */
 type OwnerEnvelopeContext = Pick<ProfileAccountContext, 'accountId' | 'assertCurrent'>
-    & Partial<Pick<ProfileAccountContext, 'request' | 'serverIdentityId'>>;
+    & Partial<Pick<ProfileAccountContext, 'request' | 'serverId' | 'serverIdentityId' | 'accountLifetime' | 'invocationSignal'>>;
 type OwnerEnvelopeEncryption = Pick<Encryption, 'contentDataKey' | 'readOwnAccountXWingPublicKey'>;
 
 export async function sealOwnerSavedSecretResourceEnvelope(
@@ -32,6 +33,9 @@ export async function captureOwnerSavedSecretResourceSealer(
 ) {
     const homeId = context.serverIdentityId;
     if (!context.request || !homeId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    context.assertCurrent();
+    await waitForAccountPqSelfEnrollment({ serverId: context.serverId ?? homeId, accountId: context.accountId },
+        { signal: context.invocationSignal, accountLifetime: context.accountLifetime });
     context.assertCurrent();
     const response = await context.request(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },

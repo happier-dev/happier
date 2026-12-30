@@ -88,34 +88,61 @@ describe('modelPacks installer (native)', () => {
     expect(files.get(`${root}/shared-install/model.bin`)).toEqual(bytes);
   });
 
-  it('checks remaining model bytes against free space before downloading and accepts a fitting resumed install', async () => {
+  it('checks peak native transfer space before downloading and credits a retained prefix', async () => {
     const { fs, files, root } = createMemFs();
     const bytes = new Uint8Array([1, 2, 3]);
     const { createHash } = await import('node:crypto');
     const manifest = { packId: 'disk-check', kind: 'tts_sherpa' as const, model: 'kokoro', version: 'v1',
       files: [{ path: 'model.bin', url: 'https://example.com/model.bin', sizeBytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex') }] };
-    const artifactRequests: string[] = [];
+    const artifactRanges: Array<string | null> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       if (String(input).includes('manifest.json')) return Response.json(manifest);
-      artifactRequests.push(String(input));
-      const ranged = new Headers(init?.headers).get('Range') === 'bytes=2-';
+      const range = new Headers(init?.headers).get('Range');
+      artifactRanges.push(range);
+      const ranged = range === 'bytes=2-';
       return new Response(ranged ? bytes.slice(2) : bytes, { status: ranged ? 206 : 200 });
     };
     const request = { packId: manifest.packId, mode: 'download_if_missing' as const,
       manifestUrl: 'https://example.com/manifest.json', timeoutMs: null, signal: new AbortController().signal };
     const overrides = { fs, fetch: fetchImpl, download: createMemNativeDownload(fs, fetchImpl), invalidatePackRuntime: async () => {} };
-    fs.Paths.availableDiskSpace = 2;
-    await expect(ensureModelPackInstalled(request, overrides)).rejects.toThrow('model_pack_insufficient_disk_space');
-    expect(artifactRequests).toEqual([]);
+    fs.Paths.availableDiskSpace = 4;
+    await expect(ensureModelPackInstalled(request, overrides)).rejects.toMatchObject({ requiredBytes: 6, availableBytes: 4 });
+    expect(artifactRanges).toEqual([]);
     files.set(`${root}/.disk-check.scratch/.resume-plan.json`, new TextEncoder().encode(JSON.stringify({
       schemaVersion: 1, ...deriveModelPackStagingPlan(manifest),
     })));
     files.set(`${root}/.disk-check.scratch/model.bin`, bytes.slice(0, 2));
-    fs.Paths.availableDiskSpace = 1;
     await ensureModelPackInstalled(request, overrides);
     expect(files.get(`${root}/disk-check/model.bin`)).toEqual(bytes);
-    expect(artifactRequests).toEqual(['https://example.com/model.bin']);
+    expect(artifactRanges).toEqual(['bytes=2-']);
+  });
+
+  it('reserves temporary space for concurrent native downloads and accepts the fitting peak', async () => {
+    const { fs, files, root } = createMemFs();
+    const bytes = new Uint8Array([1, 2, 3]);
+    const { createHash } = await import('node:crypto');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const manifest = { packId: 'concurrent-disk-check', kind: 'tts_sherpa' as const, model: 'kokoro', version: 'v1',
+      files: ['model.bin', 'speakers.bin'].map(path => ({ path, url: `https://example.com/${path}`, sizeBytes: bytes.length, sha256 })) };
+    const artifactRequests: string[] = [];
+    const fetchImpl: typeof fetch = async input => {
+      const url = String(input);
+      if (new URL(url).pathname.endsWith('/manifest.json')) return Response.json(manifest);
+      artifactRequests.push(url);
+      return new Response(bytes);
+    };
+    const request = { packId: manifest.packId, mode: 'download_if_missing' as const,
+      manifestUrl: 'https://example.com/manifest.json', timeoutMs: null, signal: new AbortController().signal };
+    const overrides = { fs, fetch: fetchImpl, download: createMemNativeDownload(fs, fetchImpl), invalidatePackRuntime: async () => {} };
+    fs.Paths.availableDiskSpace = 11;
+    await expect(ensureModelPackInstalled(request, overrides)).rejects.toMatchObject({ requiredBytes: 12, availableBytes: 11 });
+    expect(artifactRequests).toEqual([]);
+
+    fs.Paths.availableDiskSpace = 12;
+    await ensureModelPackInstalled(request, overrides);
+    expect(artifactRequests).toHaveLength(2);
+    for (const { path } of manifest.files) expect(files.get(`${root}/${manifest.packId}/${path}`)).toEqual(bytes);
   });
 
   it('excludes native staging, transfer and recreated installed directories from backup', async () => {

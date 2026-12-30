@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { WorkflowDraftBlockSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { Icon } from '@/components/ui/icons/Icon';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
@@ -19,7 +20,10 @@ import { WorkflowFlowView } from './WorkflowFlowView';
 import { projectWorkflowFlow } from './workflowFlowProjection';
 
 vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Platform: { get OS() { return nativeCanvas.active ? 'android' : 'web'; } },
+    useWindowDimensions: () => ({ width: 1200, height: 1000, scale: 1, fontScale: 1 }),
+  }),
 );
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -48,6 +52,8 @@ const definition = createWorkflowDefinitionFixture({
 
 const dragScope = { serverId: 'home-a', accountId: 'account-a' } as const;
 
+const nativeCanvas = vi.hoisted(() => ({ active: false }));
+
 async function renderCanvas(
   selectedBlockId: string | null,
   inspectedRun?: NonNullable<React.ComponentProps<typeof WorkflowEditorCanvas>['runId']>,
@@ -55,6 +61,8 @@ async function renderCanvas(
   runTitle?: string,
   authoredDefinition = definition,
   projectionOptions?: Parameters<typeof projectWorkflowFlow>[3],
+  touchViewport = false,
+  runShown?: React.ComponentProps<typeof WorkflowEditorCanvas>['runShown'],
 ) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
     buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition: authoredDefinition }),
@@ -72,6 +80,8 @@ async function renderCanvas(
   const onOpenSettings = vi.fn();
   const screen = await renderScreen(
     <WorkflowEditorCanvas
+      touchViewport={touchViewport}
+      editable={nativeCanvas.active && inspectedRun !== undefined ? false : undefined}
       highlightedBlockIds={highlightedBlockIds}
       draftStore={store}
       projection={projectWorkflowFlow(draftDefinition, {}, {}, projectionOptions)}
@@ -90,6 +100,7 @@ async function renderCanvas(
       result={null}
       runId={inspectedRun ?? null}
       {...(runTitle === undefined ? {} : { runTitle })}
+      {...(runShown === undefined ? {} : { runShown })}
       runDefinition={inspectedRun ? definition : null}
       runScope={dragScope}
       dragScope={dragScope}
@@ -118,6 +129,125 @@ async function renderCanvas(
 }
 
 describe('workflow canvas authoring', () => {
+  const renderTouchCanvas = () => renderCanvas(null, undefined, undefined, undefined, definition, { editableLists: true }, true);
+
+  it('opens a phone card immediately even when the pointer reports a click count', async () => {
+    const canvas = await renderTouchCanvas();
+    const flow = canvas.screen.root.findByType(WorkflowFlowView);
+    const { onSelectNode } = flow.props;
+    if (!onSelectNode) throw new Error('Expected the workflow node selection handler');
+    await act(async () => onSelectNode('fetch', 1));
+    expect(canvas.onEditStep).toHaveBeenCalledExactlyOnceWith({ kind: 'prompt', blockId: 'fetch' });
+    expect(canvas.changes).toHaveLength(0);
+    expect(canvas.screen.findByTestId('canvas-grip-fetch')).toBeNull();
+    await canvas.screen.unmount();
+  });
+
+  it.each([false, true])('cancels the native card responder as soon as the second finger lands (editable: %s)', async (editable) => {
+    nativeCanvas.active = true;
+    try {
+      const canvas = await renderCanvas(null, editable ? undefined : 'run-1', undefined, undefined,
+        definition, { editableLists: editable }, true);
+      type TouchHandler = (event: { numberOfTouches: number; state: number },
+        manager: { activate: () => void; end: () => void; fail: () => void }) => void;
+      type GestureFixture = { gestures?: GestureFixture[]; __config?: { testId?: string };
+        __handlers?: Record<string, TouchHandler> };
+      const find = (gesture: GestureFixture): GestureFixture | undefined =>
+        gesture.__config?.testId === 'media-native-multitouch' ? gesture
+          : gesture.gestures?.map(find).find(Boolean);
+      const recognizer = canvas.screen.root.findAll(node => typeof node.props.gesture === 'object')
+        .map(node => find(node.props.gesture)).find(Boolean);
+      expect(recognizer?.__config).toMatchObject({ cancelsTouchesInView: true });
+      const { State } = await import('react-native-gesture-handler');
+      const manager = { activate: vi.fn(), end: vi.fn(), fail: vi.fn() };
+      const callbacks = recognizer!.__handlers!;
+      callbacks.onTouchesDown({ numberOfTouches: 1, state: State.BEGAN }, manager);
+      expect(manager.activate).not.toHaveBeenCalled();
+      callbacks.onTouchesDown({ numberOfTouches: 2, state: State.BEGAN }, manager);
+      expect(manager.activate).toHaveBeenCalledOnce();
+      callbacks.onTouchesUp({ numberOfTouches: 1, state: State.ACTIVE }, manager);
+      expect(manager.end).not.toHaveBeenCalled();
+      callbacks.onTouchesUp({ numberOfTouches: 0, state: State.ACTIVE }, manager);
+      expect(manager.end).toHaveBeenCalledOnce();
+      callbacks.onTouchesDown({ numberOfTouches: 1, state: State.BEGAN }, manager);
+      callbacks.onTouchesUp({ numberOfTouches: 0, state: State.BEGAN }, manager);
+      expect(manager.activate).toHaveBeenCalledOnce();
+      expect(manager.fail).toHaveBeenCalledOnce();
+      expect(canvas.changes).toHaveLength(0);
+      expect(canvas.onEditStep).not.toHaveBeenCalled();
+      await canvas.press('canvas-node-fetch');
+      expect(canvas.onEditStep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ blockId: 'fetch' }));
+      await canvas.screen.unmount();
+    } finally {
+      nativeCanvas.active = false;
+    }
+  });
+
+  it('moves an authored step by choosing a connection without dragging', async () => {
+    const canvas = await renderTouchCanvas();
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const move = async () => {
+      await canvas.screen.pressByTestIdAsync('canvas-node-fetch-actions');
+      const menu = canvas.screen.root.findAllByType(DropdownMenu)
+        .find(node => node.props.items.some((item: { id: string }) => item.id === 'move'));
+      expect(menu).toBeDefined();
+      await act(async () => menu!.props.onSelect('move'));
+    };
+    await move();
+    expect(canvas.screen.findByTestId('canvas-slot-root-0')).toBeNull();
+    await canvas.screen.pressByTestIdAsync('canvas-move-cancel');
+    expect(canvas.changes).toHaveLength(0);
+    await move();
+    await canvas.screen.pressByTestIdAsync('canvas-slot-root-3');
+    expect(canvas.ids()).toEqual(['group', 'post', 'fetch']);
+    expect(canvas.changes.map(change => change.label)).toEqual(['workflows.editor.history.moveStep']);
+    expect(canvas.changes[0]?.draft.blocks[0]).toMatchObject({ id: 'group', body: [{ id: 'draft' }] });
+    expect(canvas.onEditStep).not.toHaveBeenCalled();
+    expect(canvas.screen.findByTestId('canvas-move-cancel')).toBeNull();
+    await canvas.screen.unmount();
+  });
+
+  it('shows the whole of a tall map with Fit, and leads back to the reading size', async () => {
+    const { screen, press } = await renderCanvas(null);
+    const map = screen.root.findAll((node) => typeof node.props.onLayout === 'function'
+      && node.props.children?.type === WorkflowFlowView)[0]!;
+    const frame = screen.root.findAll((node) => typeof node.props.onLayout === 'function'
+      && node.props.children?.props?.children?.type === WorkflowFlowView)[0]!;
+    const viewport = screen.findByTestId('canvas-viewport')!;
+    const layout = (width: number, height: number) => ({ nativeEvent: { layout: { width, height, x: 0, y: 0 } } });
+    await act(async () => {
+      viewport.props.onLayout?.(layout(800, 900));
+      frame.props.onLayout(layout(800, 1300));
+      map.props.onLayout(layout(800, 1300));
+    });
+    const readZoom = () => screen.findByTestId('canvas-zoom')?.props.accessibilityLabel.split(',')[0];
+    const readPercent = () => Number(/"percent":(\d+)/.exec(readZoom())?.[1]);
+    expect(readPercent()).toBe(100);
+    await press('canvas-zoom-fit');
+    const fitted = readZoom();
+    expect(readPercent()).toBeLessThan(100);
+    expect(1300 * readPercent() / 100).toBeLessThanOrEqual(900);
+    // As large as the whole map allows: one more percent wouldn't fit between the page's 40 above and the zoom's 80 below.
+    expect(1300 * (readPercent() + 1) / 100).toBeGreaterThan(900 - 40 - 80);
+    await press('canvas-zoom-fit');
+    expect(readZoom()).toEqual(fitted);
+    await press('canvas-zoom-in');
+    await press('canvas-zoom-fit');
+    expect(readZoom()).toEqual(fitted);
+    await act(async () => map.props.onLayout(layout(800, 2100)));
+    await press('canvas-zoom-fit');
+    expect(readPercent()).toBeLessThan(50);
+    expect(2100 * readPercent() / 100).toBeLessThanOrEqual(900);
+    expect(screen.findByTestId('canvas-zoom-out')?.props.disabled).toBe(true);
+    await press('canvas-zoom-in');
+    expect(readPercent()).toBe(50);
+    await press('canvas-zoom-fit');
+    expect(readPercent()).toBeLessThan(50);
+    await press('canvas-zoom');
+    expect(readPercent()).toBe(100);
+    await screen.unmount();
+  });
+
   it('shows the configured Agent mark on the authored Canvas step', async () => {
     const configured = { ...definition, defaults: { agentTarget: {
       kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
@@ -156,6 +286,7 @@ describe('workflow canvas authoring', () => {
     expect(changed).not.toBeNull();
     expect(screen.findHostByTestId('canvas-node-post')).not.toBeNull();
     expect(changed!.findAll((node) => node.props.testID === 'workflow-agent-change:fetch').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain('sideChat.agentEdit.changed');
     expect(screen.findHostByTestId('workflow-agent-change:post')).toBeNull();
   });
 
@@ -202,6 +333,33 @@ describe('workflow canvas authoring', () => {
       expect(kindMarks).toHaveLength(1);
       expect(screen.findHostByTestId('canvas-run-provenance')?.props.children ?? '').toContain('Run 2 in history');
       expect(screen.findHostByTestId('canvas-node-fetch-engine')).not.toBeNull();
+    } finally {
+      await act(async () => storage.setState(previous));
+    }
+  });
+
+  it('says on the debugged Run\'s cards what failed, on which attempt, and what was never reached', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const previous = storage.getState();
+    const runId = 'canvas-debugged-run';
+    try {
+      previous.applyWorkflowRunInvocationPage({
+        runId, scope: dragScope, parentRevision: 1, mode: 'replace', nextCursor: null,
+        invocations: [
+          createWorkflowInvocationIndexFixture({ runId, id: 'root', lifecycle: 'failed' }),
+          createWorkflowInvocationIndexFixture({ runId, id: 'fetch-result', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'failed', attempt: '1' }),
+        ],
+        invocationDetails: [],
+      });
+      const shown = await renderCanvas(null, runId, undefined, undefined, definition, undefined, false, { unreachedLabel: 'Not reached' });
+      expect(shown.screen.findHostByTestId('canvas-node-fetch-attempt')).not.toBeNull();
+      expect(shown.screen.findHostByTestId('canvas-node-fetch-state')).not.toBeNull();
+      expect(shown.screen.findHostByTestId('canvas-node-fetch-not-started')).toBeNull();
+      expect(shown.screen.findHostByTestId('canvas-node-post-not-started')?.props.children).toBe('Not reached');
+      await shown.screen.unmount();
+      // The last Run behind ordinary editing takes nothing away from the steps it never reached.
+      const { screen } = await renderCanvas(null, runId);
+      expect(screen.findHostByTestId('canvas-node-post-not-started')).toBeNull();
     } finally {
       await act(async () => storage.setState(previous));
     }
@@ -358,6 +516,31 @@ describe('workflow canvas authoring', () => {
     expect(slot('gate#then-0')).not.toBeNull();
     expect(slot('gate#then-1')).toBeNull();
     expect(slot('gate#otherwise-1')).not.toBeNull();
+  });
+
+  it.each([false, true])('offers insertion before Always and the evaluator, and inside Always (populated: %s)', async (populated) => {
+    const body = populated ? [wait('review')] : [];
+    const authored = { version: 1 as const, inputs: [], defaults: {}, blocks: [
+      { kind: 'group', id: 'group', body },
+      {
+        kind: 'loop', id: 'loop', body: populated ? [wait('prepare')] : [],
+        repetition: {
+          kind: 'evaluate', maxIterations: 3, history: 'latest',
+          evaluator: {
+            kind: 'step', id: 'judge', document: { text: 'Is the draft ready?', references: [], attachments: [] },
+            input: [], result: { kind: 'decision', decisions: ['continue', 'stop'] },
+          },
+        },
+      },
+    ].map(block => WorkflowDraftBlockSchema.parse(block)) };
+    const { screen } = await renderCanvas(null, undefined, undefined, undefined, authored, { editableLists: true });
+    const slot = (id: string) => screen.findByTestId(`canvas-slot-${id}`);
+    expect(slot(`group-${body.length}`)).not.toBeNull();
+    expect(slot(`loop-${body.length}`)).not.toBeNull();
+    expect(slot('group#always-0')).not.toBeNull();
+    expect.soft(slot(`group-${body.length + 1}`) !== null, 'after Always').toBe(false);
+    expect.soft(slot(`loop-${body.length + 1}`) !== null, 'after the evaluator').toBe(false);
+    await screen.unmount();
   });
 
   it('says a configured retry apart from any observed attempt', async () => {

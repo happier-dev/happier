@@ -7,8 +7,15 @@ import { useSyncExternalStore } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
-    (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
+const browserWrite = vi.hoisted(() => ({ beforeUpdate: undefined as (() => Promise<void>) | undefined }));
+vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
+    const storage = (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock();
+    const updateBrowserRecords: typeof storage.updateBrowserRecords = async (...args) => {
+        await browserWrite.beforeUpdate?.();
+        return storage.updateBrowserRecords(...args);
+    };
+    return { ...storage, updateBrowserRecords };
+});
 
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -18,7 +25,7 @@ import { address as home, client, listResult, message, readResult, scope, summar
 import { openOtherDraftTab } from '@/sync/ops/sessionDrafts/sessionDraftOtherTab.testkit';
 import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { configureSessionDraftRepository, createSessionDraftRepository, flushSessionDraft, flushSessionDraftLocally,
-    getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeExistingSessionDraft, type SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+    getSessionDraftSnapshot, reloadSessionDraftFromLocalPersistence, resetSessionDraftRepositoryForTests, writeExistingSessionDraft, type SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildDiscussionContent } from './discussionComposerDocument';
 import { useDiscussionDraft } from './useDiscussionDraft';
 import { useDiscussionPost } from './useDiscussionPost';
@@ -29,10 +36,130 @@ const interrupted = { kind: 'failed', errorCode: 'outcome_unknown',
     failureCause: { phase: 'discussion.home_request', errorClass: 'TypeError', errorCode: null, httpStatus: null } } as const;
 
 afterEach(async () => {
+    browserWrite.beforeUpdate = undefined;
     await discardSessionDraftPersistenceWrites();
     configureSessionDraftRepository({ syncEnabled: false });
     resetSessionDraftRepositoryForTests();
     await records.clearBrowserRecords();
+});
+
+it('reopens a refused reviewed post and sends its original content and ID after fresh review', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const writes: Array<{ localId: string; content: unknown; reviewedAudience?: string }> = [];
+    const retained = summary(discussionId, null, 0);
+    const makeRepository = () => createDiscussionRepository({ scope, address: home, client: client({
+        get: async () => ({ kind: 'succeeded', value: { v: 1, serverId: home.serverId, discussion: retained } }),
+        post: async input => {
+            writes.push({ localId: input.localId, content: input.content, reviewedAudience: input.reviewedAudience });
+            if (input.reviewedAudience === 'before-invite') return { kind: 'failed', errorCode: 'discussion_audience_changed' };
+            const accepted = { ...message(1, input.localId), content: input.content };
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: 1 } };
+        },
+    }) });
+    const mount = (repository: ReturnType<typeof makeRepository>) => renderHook(() => {
+        const snapshot = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+        const draft = useDiscussionDraft({ scope, address: draftAddress });
+        const post = useDiscussionPost({ scope, discussionId, repository, mutations: snapshot.mutations,
+            messages: snapshot.threads[discussionId]?.messages ?? [], draft, draftAddress, canPost: true,
+            recipientSelection: { prepareContent: content => content } });
+        return { draft, post };
+    });
+
+    const first = makeRepository();
+    const firstHook = await mount(first);
+    const content = buildDiscussionContent('Selected material', []);
+    try {
+        await act(async () => { firstHook.getCurrent().draft.setText('Selected material'); });
+        await act(async () => { await firstHook.getCurrent().post.send(content, undefined, { reviewedAudience: 'before-invite' }); });
+        expect(firstHook.getCurrent().post.mutation).toMatchObject({ status: 'failed', errorCode: 'discussion_audience_changed' });
+        expect(firstHook.getCurrent().draft.text).toBe('Selected material');
+        await flushSessionDraftLocally({ scope });
+    } finally {
+        await firstHook.unmount();
+        first.clear();
+    }
+    resetSessionDraftRepositoryForTests();
+
+    const reopened = makeRepository();
+    const reopenedHook = await mount(reopened);
+    try {
+        await vi.waitFor(() => expect(reopenedHook.getCurrent().post.mutation)
+            .toMatchObject({ localId: writes[0]?.localId, status: 'failed', errorCode: 'discussion_audience_changed' }));
+        expect(reopenedHook.getCurrent().draft.text).toBe('Selected material');
+        await act(async () => { await reopenedHook.getCurrent().post.send(content); });
+        expect(writes).toHaveLength(1);
+        await act(async () => { await reopenedHook.getCurrent().post.retryReviewedAudience('after-invite'); });
+        expect(writes).toEqual([writes[0], { ...writes[0], reviewedAudience: 'after-invite' }]);
+        await vi.waitFor(() => expect(reopenedHook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+        expect(reopenedHook.getCurrent().draft.text).toBe('');
+    } finally {
+        await reopenedHook.unmount();
+        reopened.clear();
+    }
+});
+
+it('queues the first reply from an existing Discussion opened offline and commits it once', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    let online = false;
+    const committed: ReturnType<typeof message>[] = [];
+    const response = createDeferred<void>();
+    const retained = summary(discussionId, null, 0);
+    const repository = createDiscussionRepository({ scope, address: home, client: client({
+        get: async () => online ? { kind: 'succeeded', value: { v: 1, serverId: home.serverId, discussion: retained } }
+            : { kind: 'failed', errorCode: 'offline' },
+        read: async () => online ? { kind: 'succeeded', value: readResult(committed, false, committed.length) }
+            : { kind: 'failed', errorCode: 'offline' },
+        post: async input => {
+            if (!online) return interrupted;
+            const accepted = { ...message(committed.length + 1, input.localId), content: input.content };
+            committed.push(accepted);
+            await response.promise;
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq,
+                defaultResponderUnavailable: true } };
+        },
+    }) });
+    const leave = repository.mount({ discussionId });
+    await repository.refreshDiscussion(discussionId, undefined, { initialSummary: retained });
+    const hook = await renderHook(() => {
+        const snapshot = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+        const thread = snapshot.threads[discussionId];
+        const draft = useDiscussionDraft({ scope, address: draftAddress });
+        const post = useDiscussionPost({ scope, discussionId, repository, mutations: snapshot.mutations,
+            threadStatus: thread?.status, messages: thread?.messages ?? [], draft, draftAddress,
+            canPost: thread?.summary?.capabilities.postMessages === true,
+            recipientSelection: { prepareContent: content => content } });
+        return { thread, draft, post };
+    });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().thread).toMatchObject({ status: 'offline', summary: retained }));
+        expect(hook.getCurrent().post.composerDisabled).toBe(false);
+        await act(async () => { hook.getCurrent().draft.setText('Written while offline'); });
+        expect(hook.getCurrent().post.sendDisabled).toBe(false);
+        const content = buildDiscussionContent('Written while offline', []);
+        await act(async () => { await hook.getCurrent().post.send(content); });
+        expect(hook.getCurrent().post.mutation).toMatchObject({ status: 'outcome_unknown', content });
+        expect(committed).toEqual([]);
+
+        online = true;
+        await act(async () => { publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true }); });
+        await vi.waitFor(() => expect(committed).toHaveLength(1));
+        await act(async () => { await repository.refreshMessages(discussionId); });
+        expect(hook.getCurrent().thread?.messages).toEqual(committed);
+        expect(hook.getCurrent().post.defaultResponderUnavailable).toBe(false);
+        await vi.waitFor(() => expect(hook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+        expect(hook.getCurrent().post.sendDisabled).toBe(false);
+        response.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().thread?.messages).toEqual(committed));
+        expect(committed).toEqual([expect.objectContaining({ content })]);
+        await vi.waitFor(() => expect(hook.getCurrent().post.defaultResponderUnavailable).toBe(true));
+        await act(async () => { hook.getCurrent().post.dismissDefaultResponderNotice(); });
+        expect(hook.getCurrent().post.defaultResponderUnavailable).toBe(false);
+    } finally {
+        response.resolve();
+        await hook.unmount();
+        leave();
+        repository.clear();
+    }
 });
 
 it('restores a waiting reply beside the next draft and sends the original once on reconnect', async () => {
@@ -60,7 +187,7 @@ it('restores a waiting reply beside the next draft and sends the original once o
     const original = buildDiscussionContent('First message', []);
     try {
         await act(async () => { firstHook.getCurrent().draft.setText('First message'); });
-        await act(async () => { await firstHook.getCurrent().post.send(original); });
+        await act(async () => { await firstHook.getCurrent().post.send(original, undefined, { askNobody: true }); });
         expect(firstHook.getCurrent().draft.text).toBe('');
         expect(firstHook.getCurrent().post.mutation?.content).toEqual(original);
         await act(async () => { firstHook.getCurrent().draft.setText('Next message'); });
@@ -87,6 +214,7 @@ it('restores a waiting reply beside the next draft and sends the original once o
         await vi.waitFor(() => expect(reopenedHook.getCurrent().draft.pendingMutationAttempt).toBeNull());
         expect(reopenedHook.getCurrent().draft.text).toBe('Next message');
         expect(writes).toEqual([writes[0], writes[0]]);
+        expect(writes[0]?.localId).toMatch(/^discussion-nobody:/u);
         expect(writes[0]?.content).toEqual(original);
     } finally {
         await reopenedHook.unmount();
@@ -180,7 +308,7 @@ it.each([
             set: (key, value) => { storage.set(key, value); }, delete: key => { storage.delete(key); } } });
     let online = false;
     const repository = createDiscussionRepository({ scope, address: home, client: client({
-        list: async () => online ? { kind: 'succeeded', value: listResult([]) } : interrupted,
+        list: async () => online ? { kind: 'succeeded', value: listResult([], null) } : interrupted,
         read: async () => online ? { kind: 'succeeded', value: readResult([], false, 0) } : interrupted,
         post: async input => online ? { kind: 'succeeded', value: { v: 1, serverId: home.serverId,
             message: { ...message(1, input.localId), content: input.content }, messageSeq: 1 } } : interrupted,
@@ -303,4 +431,246 @@ it('keeps a created Discussion findable while the next question still waits in t
     expect(kept?.document).toMatchObject({ composer: { text: { value: 'Next question' } } });
     expect(kept?.localSupplement.discussionMutationAttempt).toMatchObject({ creationLocalId: 'slow-create' });
     repository.clear();
+});
+
+function mountPost(repository: ReturnType<typeof createDiscussionRepository>, onObservedSuccess: () => void) {
+    return renderHook(() => {
+        const snapshot = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+        const draft = useDiscussionDraft({ scope, address: draftAddress });
+        const post = useDiscussionPost({ scope, discussionId, repository, mutations: snapshot.mutations,
+            messages: snapshot.threads[discussionId]?.messages ?? [], draft, draftAddress, canPost: true,
+            onObservedSuccess, recipientSelection: { prepareContent: draft.prepareContent } });
+        return { draft, post };
+    });
+}
+
+function postDraft({ draft, post }: ReturnType<Awaited<ReturnType<typeof mountPost>>['getCurrent']>) {
+    return post.send(buildDiscussionContent(draft.text, draft.mentions));
+}
+
+it('releases the composer and notifies the host once while the accepted draft clear waits for storage', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const postStarted = createDeferred<void>();
+    const homeReply = createDeferred<void>();
+    const clearStarted = createDeferred<void>();
+    const saved = createDeferred<void>();
+    const observed = vi.fn();
+    const committed: ReturnType<typeof message>[] = [];
+    const repository = createDiscussionRepository({ scope, address: home, client: client({
+        post: async input => {
+            const accepted = { ...message(committed.length + 1, input.localId), content: input.content };
+            committed.push(accepted);
+            if (committed.length === 1) {
+                postStarted.resolve();
+                await homeReply.promise;
+            }
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq } };
+        },
+    }) });
+    const hook = await mountPost(repository, observed);
+    let sending: Promise<void> | undefined;
+    try {
+        await act(async () => { hook.getCurrent().draft.setText('Already accepted'); });
+        await flushSessionDraftLocally({ scope });
+        await act(async () => { sending = postDraft(hook.getCurrent()); await postStarted.promise; });
+        await act(async () => { hook.getCurrent().draft.setText('Typed while sending'); });
+        browserWrite.beforeUpdate = () => { clearStarted.resolve(); return saved.promise; };
+        await act(async () => { homeReply.resolve(); await sending; await clearStarted.promise; });
+        expect(hook.getCurrent().draft.text).toBe('Typed while sending');
+        expect(hook.getCurrent().post.composerBlocked).toBe(false);
+        expect(observed).toHaveBeenCalledOnce();
+        browserWrite.beforeUpdate = undefined;
+        saved.reject(new Error('Transient browser storage failure'));
+        await vi.waitFor(() => expect(hook.getCurrent().draft.status).toBe('clean'));
+        expect(observed).toHaveBeenCalledOnce();
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(committed.map(item => item.content)).toEqual([
+            buildDiscussionContent('Already accepted', []), buildDiscussionContent('Typed while sending', []),
+        ]);
+        expect(observed).toHaveBeenCalledTimes(2);
+    } finally {
+        homeReply.resolve();
+        saved.resolve();
+        await sending;
+        await hook.unmount();
+        repository.clear();
+    }
+});
+
+it('keeps a normally refused post separate from the next reply', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const postStarted = createDeferred<void>();
+    const homeReply = createDeferred<void>();
+    const deliveries: Array<{ content: unknown; replyTarget: unknown }> = [];
+    const repository = createDiscussionRepository({ scope, address: home, client: client({
+        post: async input => {
+            deliveries.push({ content: input.content, replyTarget: input.replyTarget });
+            if (deliveries.length === 1) {
+                postStarted.resolve();
+                await homeReply.promise;
+                return { kind: 'failed', errorCode: 'discussion_archived' };
+            }
+            const accepted = { ...message(1, input.localId), content: input.content };
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: 1 } };
+        },
+    }) });
+    const hook = await mountPost(repository, vi.fn());
+    const firstTarget = { kind: 'message', messageId: 'original-quote' } as const;
+    const secondTarget = { kind: 'message', messageId: 'next-quote' } as const;
+    const firstContent = buildDiscussionContent('Refused reply', []);
+    const secondContent = buildDiscussionContent('New reply', []);
+    let sending: Promise<void> | undefined;
+    try {
+        await act(async () => {
+            hook.getCurrent().draft.setText('Refused reply');
+            hook.getCurrent().draft.setReplyTarget(firstTarget);
+        });
+        await act(async () => { sending = postDraft(hook.getCurrent()); await postStarted.promise; });
+        expect(hook.getCurrent().draft).toMatchObject({ text: '', replyTarget: null });
+        await act(async () => {
+            hook.getCurrent().draft.setText('New reply');
+            hook.getCurrent().draft.setReplyTarget(secondTarget);
+        });
+        await act(async () => { homeReply.resolve(); await sending; });
+        expect(hook.getCurrent().post.mutation).toMatchObject({ status: 'failed', content: firstContent });
+        expect(hook.getCurrent().draft).toMatchObject({ text: 'New reply', replyTarget: secondTarget });
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(deliveries).toEqual([{ content: firstContent, replyTarget: firstTarget }]);
+        await act(async () => hook.getCurrent().post.dismissRefusal());
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(deliveries).toEqual([
+            { content: firstContent, replyTarget: firstTarget },
+            { content: secondContent, replyTarget: secondTarget },
+        ]);
+    } finally {
+        homeReply.resolve();
+        await sending;
+        await hook.unmount();
+        repository.clear();
+    }
+});
+
+it('does not restore accepted text when an older absent read returns before the first autosave acknowledgment', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const draftRead = createDeferred<void>();
+    const answerRead = createDeferred<void>();
+    const autosaveStarted = createDeferred<void>();
+    const answerAutosave = createDeferred<void>();
+    const deletion = createDeferred<void>();
+    let record: SessionDraftRecordV2 | undefined;
+    const committed: ReturnType<typeof message>[] = [];
+    const transport: SessionDraftRepositoryTransport = {
+        read: async () => { draftRead.resolve(); await answerRead.promise; return { status: 'absent' }; },
+        mutate: async ({ address, content }) => {
+            const updated = { address, content, createdAt: 1, updatedAt: 1, revision: (record?.revision ?? 0) + 1 };
+            record = updated;
+            if (updated.revision === 1) {
+                autosaveStarted.resolve();
+                await answerAutosave.promise;
+            }
+            if (content === null) deletion.resolve();
+            return { status: 'updated', record: updated };
+        },
+        list: async () => { throw new Error('The exact draft does not need the draft list'); },
+    };
+    const cipher = createSessionDraftCipher({
+        accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
+        getSessionContext: () => null, randomBytes: length => new Uint8Array(length),
+    });
+    configureSessionDraftRepository({ scope, transport, syncEnabled: true, cipher });
+    const repository = createDiscussionRepository({ scope, address: home, client: client({
+        post: async input => {
+            const accepted = { ...message(committed.length + 1, input.localId), content: input.content };
+            committed.push(accepted);
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq } };
+        },
+    }) });
+    const hook = await mountPost(repository, vi.fn());
+    let autosave: ReturnType<typeof flushSessionDraft> | undefined;
+    try {
+        await draftRead.promise;
+        await act(async () => { hook.getCurrent().draft.setText('Saved by the first autosave'); });
+        autosave = flushSessionDraft({ scope, address: draftAddress });
+        await autosaveStarted.promise;
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(hook.getCurrent().draft.text).toBe('');
+        await act(async () => { answerRead.resolve(); });
+        await act(async () => { answerAutosave.resolve(); await autosave; });
+        expect(hook.getCurrent().draft.text).toBe('');
+        await deletion.promise;
+        expect(record?.content).toBeNull();
+        await act(async () => { hook.getCurrent().draft.setText(hook.getCurrent().draft.text + 'Second message'); });
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(committed.map(item => item.content)).toEqual([
+            buildDiscussionContent('Saved by the first autosave', []), buildDiscussionContent('Second message', []),
+        ]);
+    } finally {
+        answerRead.resolve();
+        answerAutosave.resolve();
+        await autosave;
+        await hook.unmount();
+        repository.clear();
+    }
+});
+
+it('observes an accepted reply after closing before the answer and never posts its text again', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const postStarted = createDeferred<void>();
+    const lostReply = createDeferred<void>();
+    const savingAttempt = createDeferred<void>();
+    const saveAttempt = createDeferred<void>();
+    const committed: ReturnType<typeof message>[] = [];
+    const makeRepository = () => createDiscussionRepository({ scope, address: home, client: client({
+        read: async (_id, query) => ({ kind: 'succeeded',
+            value: readResult(committed.filter(row => row.localId === query?.localId), false, committed.length) }),
+        post: async input => {
+            const accepted = { ...message(committed.length + 1, input.localId), content: input.content };
+            committed.push(accepted);
+            if (committed.length === 1) {
+                postStarted.resolve();
+                await lostReply.promise;
+                return interrupted;
+            }
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq } };
+        },
+    }) });
+    const first = makeRepository();
+    const closing = await mountPost(first, vi.fn());
+    let sending: Promise<void> | undefined;
+    try {
+        await act(async () => { closing.getCurrent().draft.setText('Five: closi'); });
+        await flushSessionDraftLocally({ scope });
+        browserWrite.beforeUpdate = () => { savingAttempt.resolve(); return saveAttempt.promise; };
+        await act(async () => { closing.getCurrent().draft.setText('Five: closing now'); });
+        await act(async () => { sending = postDraft(closing.getCurrent()); await savingAttempt.promise; });
+        expect(closing.getCurrent().draft.text).toBe('');
+        expect(committed).toEqual([]);
+        await act(async () => { saveAttempt.resolve(); await postStarted.promise; });
+    } finally {
+        saveAttempt.resolve();
+        browserWrite.beforeUpdate = undefined;
+        await closing.unmount();
+        first.clear();
+        lostReply.resolve();
+        await sending;
+    }
+
+    await discardSessionDraftPersistenceWrites();
+    resetSessionDraftRepositoryForTests();
+    await reloadSessionDraftFromLocalPersistence({ scope, address: draftAddress });
+    const reopened = makeRepository();
+    const observed = vi.fn();
+    const hook = await mountPost(reopened, observed);
+    try {
+        await vi.waitFor(() => expect(observed).toHaveBeenCalledOnce());
+        expect(hook.getCurrent().draft.text).toBe('');
+        await act(async () => { hook.getCurrent().draft.setText(hook.getCurrent().draft.text + 'Only the next reply'); });
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(committed.map(item => item.content)).toEqual([
+            buildDiscussionContent('Five: closing now', []), buildDiscussionContent('Only the next reply', []),
+        ]);
+    } finally {
+        await hook.unmount();
+        reopened.clear();
+    }
 });

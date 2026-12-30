@@ -6,7 +6,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome, createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -84,7 +84,7 @@ describe('Machine detail navigation and terminal entry', () => {
     let disposeLoader: (() => void) | undefined;
     beforeEach(async () => {
         await standardCleanup();
-        await loadSyncSingletonForTests();
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
         await home.reset();
         boundary.params = { id: 'machine-1' };
         boundary.push.mockReset();
@@ -186,6 +186,7 @@ describe('Machine detail navigation and terminal entry', () => {
         const route = boundary.push.mock.calls.at(-1)?.[0] as { pathname: string; params: { draftId: string } };
         expect(route).toEqual({ pathname: '/new', params: {
             draftId: expect.any(String), draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            machineId: 'machine-1', spawnServerId: serverId,
         } });
         expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId })).toMatchObject({
             selectedMachineId: 'machine-1', targetServerId: serverId,

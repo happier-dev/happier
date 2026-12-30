@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Profil określa, co mogą robić sesje, które go używają.",
     offDescription: "Można uruchamiać tylko działania z tej listy. Wszystko inne jest wyłączone.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} działa jak ustawienia konta, dopóki nie dodasz działań.",
     defaultTitle: "Domyślnie dla innych działań",
     defaultOff: "Wyłączone (tylko to, co dodam)",
-    defaultOffDescription: "Wszystko spoza listy jest wyłączone, także działania dodane później.",
+    defaultOffDescription: fillCount('pl', { other: "Wszystko spoza listy ({count}) jest wyłączone, także działania dodane później." }),
     defaultInherit: "Dziedzicz ustawienia mojego konta",
     defaultInheritDescription: "Wszystko spoza listy działa według ustawień konta.",
     remove: "Usuń z tego profilu",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Ten profil zmieniono gdzie indziej",
     conflictBody: "Twoich zmian nie można na nim zapisać. Anuluj je, aby zobaczyć aktualny profil, i wprowadź je ponownie.",
     widenTitle: "Zezwolić na więcej?",
+    widenTitleCount: fillCount('pl', { one: "Zezwolić na {count} działanie więcej?", few: "Zezwolić na {count} działania więcej?", many: "Zezwolić na {count} działań więcej?", other: "Zezwolić na {count} działania więcej?" }),
+    widenConnectionsNamed: "Tego profilu używają: {names}. Nadal obowiązują je ustawienia konta i limity każdego klucza.",
     widenBody: "{names}: będzie można więcej wszędzie, gdzie używany jest {profile}, nawet tam, gdzie ustawienia konta najpierw pytają.",
     widenNamesMore: "{names} i jeszcze {count}",
     widenDefault: "Działania spoza listy będą zgodne z ustawieniami konta zamiast wyłączone.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Kopiuj z",
     affects: "połączenia, których to dotyczy: {count}",
     stopsEmbeds: "Klucze osadzania utworzone z {names} przestaną działać po zapisaniu ({count}). Utwórz potem nowe w sekcji Osadzenia. Same połączenia pozostają.",
+    stopsEmbedsTitle: fillCount('pl', { one: "Zapisanie wyłączy {count} klucz osadzania utworzony z {names}.", few: "Zapisanie wyłączy {count} klucze osadzania utworzone z {names}.", other: "Zapisanie wyłączy {count} kluczy osadzania utworzonych z {names}." }),
+    stopsEmbedsAfter: "Utwórz potem nowe w sekcji Osadzenia.",
+    staysConnected: fillCount('pl', { other: "Połączenia pozostają: {names}." }),
     stopsEmbedsUnknown: "Nie udało się odczytać połączeń. Klucze osadzania z połączeń używających tego profilu przestaną działać po zapisaniu; utwórz potem nowe w sekcji Osadzenia.",
     widenConnections: "Dla połączeń nadal obowiązują ustawienia konta i limity każdego klucza.",
     saveAsTitle: "Zapisz jako profil",

@@ -7,6 +7,7 @@ import {
     teamCredentialResourcesQueryKeyV1,
     teamGroupsQueryKeyV1,
     type TeamCredentialResourceListFilterV1,
+    type TeamCredentialResourcePageV1,
     type TeamMembersListFilterV1,
     type TeamsListInputV1,
     type TeamCredentialResourceCatalogEntryV1,
@@ -14,7 +15,8 @@ import {
 import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { readConnectedServicesAccountChangeV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { teamCredentialProviderApplicationKeyV1, type TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
 import { runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
@@ -29,12 +31,13 @@ import {
     serverAccountScopedTeamKey,
     type TeamAddress,
 } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialCatalogAddress } from '@/sync/domains/teams/teamCredentialCatalogAddress';
 import {
     createScopedSnapshotLoader,
     type ScopedLoadTarget,
     type ScopedSnapshotLoad,
 } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { loadTeamPageRange } from '@/sync/engine/teams/loadTeamPageRange';
+import { loadTeamPageRange, type TeamPageOutcome } from '@/sync/engine/teams/loadTeamPageRange';
 import { readTeamSharedResourcesSummary } from '@/sync/ops/teams/teamSharedResources';
 import { listTeamMembers } from '@/sync/ops/teams/teamMemberReadOperations';
 import { isHomeAdministrationAccountChange, isTeamHomeAccountChange, subscribeHomeCredentialChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -93,6 +96,7 @@ import {
     invalidateTeamSnapshot,
     invalidateTeamsDirectorySnapshot,
     retireTeamsDirectorySnapshot,
+    subscribeTeamsSnapshots,
     invalidateTeamsSnapshotsForServer,
 } from '@/sync/store/teams/teamsSnapshots';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
@@ -365,12 +369,61 @@ export async function refreshTeamSharedResourcesSummary(target: Readonly<{
  * page twice — and is not a second freshness policy.
  */
 const paginating = new Set<string>();
+const directoryContinuations = new Map<string, Promise<void>>();
 
 export function observeTeamsDirectory(
     scope: ServerAccountScope,
     input: TeamsListInputV1,
+    options?: Readonly<{ requireComplete: boolean }>,
 ): () => void {
-    return loader.observe(targetFor(scope, input));
+    const target = targetFor(scope, input);
+    const release = loader.observe(target);
+    if (!options?.requireComplete) return release;
+
+    let released = false;
+    let advancing = false;
+    const advance = () => {
+        if (advancing) return;
+        advancing = true;
+        void loadRemainingTeamsDirectory(target, () => released).finally(() => { advancing = false; });
+    };
+    const unsubscribe = subscribeTeamsSnapshots(advance, { scopes: [scope], slices: ['directory'] });
+    advance();
+    return () => {
+        released = true;
+        unsubscribe();
+        release();
+    };
+}
+
+/** A finite catalog read shares the same membership sequence as mounted consumers. */
+export async function loadCompleteTeamsDirectory(
+    scope: ServerAccountScope,
+    input: TeamsListInputV1,
+    signal?: AbortSignal,
+) {
+    signal?.throwIfAborted();
+    const target = targetFor(scope, input);
+    const release = loader.observe(target);
+    try {
+        await loader.readIfNeeded(target, signal);
+        const snapshot = await loadRemainingTeamsDirectory(target, () => signal?.aborted === true);
+        signal?.throwIfAborted();
+        return snapshot;
+    } finally {
+        release();
+    }
+}
+
+async function loadRemainingTeamsDirectory(target: TeamsDirectoryTarget, cancelled: () => boolean) {
+    let snapshot = getTeamsDirectorySnapshot(target.scope, target.queryKey);
+    while (!cancelled() && snapshot?.status === 'ready' && !snapshot.stale && snapshot.nextCursor !== null) {
+        const cursor = snapshot.nextCursor;
+        await readTeamsDirectoryContinuation(target, cursor);
+        snapshot = getTeamsDirectorySnapshot(target.scope, target.queryKey);
+        if (snapshot?.nextCursor === cursor) break;
+    }
+    return snapshot;
 }
 
 export async function refreshTeamsDirectory(
@@ -402,8 +455,7 @@ export async function invalidateTeam(scope: ServerAccountScope, address: TeamAdd
 }
 
 /**
- * Continues the sequence. It is a no-op when the Home reported no further page
- * or when a continuation is already in flight.
+ * Continues the sequence once, joining an in-flight read of the same sequence.
  */
 export async function loadMoreTeamsDirectory(
     scope: ServerAccountScope,
@@ -412,37 +464,45 @@ export async function loadMoreTeamsDirectory(
     const target = targetFor(scope, input);
     const current = getTeamsDirectorySnapshot(scope, target.queryKey);
     const cursor = current?.nextCursor ?? null;
-    if (!cursor || paginating.has(target.key)) return;
+    if (cursor) await readTeamsDirectoryContinuation(target, cursor);
+}
 
-    paginating.add(target.key);
-    try {
-        await loader.readContinuation(target, async signal => {
-            const result = await runTeamAction({ scope, actionId: 'teams.list', input: { ...input, cursor },
-                parse: value => TeamsPageV1Schema.parse(value), signal });
-            if (signal.aborted) return;
-            // A refresh may have replaced this sequence, even when its cursor repeats.
-            if ((getTeamsDirectorySnapshot(scope, target.queryKey)?.nextCursor ?? null) !== cursor) return;
+function readTeamsDirectoryContinuation(
+    target: TeamsDirectoryTarget,
+    cursor: string,
+): Promise<void> {
+    const pending = directoryContinuations.get(target.key);
+    if (pending) return pending;
 
-            if (result.kind === 'succeeded') {
-                applyTeamsDirectoryPage({
-                    scope,
-                    queryKey: target.queryKey,
-                    items: result.value.items,
-                    nextCursor: result.value.nextCursor,
-                    observedAt: Date.now(),
-                    append: true,
-                });
-                return;
-            }
-            applyTeamsDirectoryFailure({
+    const { scope, input, queryKey } = target;
+    const forget = () => { if (directoryContinuations.get(target.key) === read) directoryContinuations.delete(target.key); };
+    const read = loader.readContinuation(target, async signal => {
+        signal.addEventListener('abort', forget, { once: true });
+        const result = await runTeamAction({ scope, actionId: 'teams.list', input: { ...input, cursor },
+            parse: value => TeamsPageV1Schema.parse(value), signal });
+        if (signal.aborted) return;
+        // A refresh may have replaced this sequence.
+        if ((getTeamsDirectorySnapshot(scope, queryKey)?.nextCursor ?? null) !== cursor) return;
+
+        if (result.kind === 'succeeded') {
+            applyTeamsDirectoryPage({
                 scope,
-                queryKey: target.queryKey,
-                error: toSnapshotError(result.failure),
+                queryKey,
+                items: result.value.items,
+                nextCursor: result.value.nextCursor,
+                observedAt: Date.now(),
+                append: true,
             });
+            return;
+        }
+        applyTeamsDirectoryFailure({
+            scope,
+            queryKey,
+            error: toSnapshotError(result.failure),
         });
-    } finally {
-        paginating.delete(target.key);
-    }
+    }).finally(forget);
+    directoryContinuations.set(target.key, read);
+    return read;
 }
 
 /**
@@ -702,23 +762,34 @@ function teamCredentialResourcesMatchWake({ entityIds }: { entityIds?: readonly 
 
 function teamCredentialResourcesPrepareWake(
     event: HomeAccountChangeEvent,
-    target: Readonly<{ address: TeamAddress }>,
+    target: Readonly<{ address: TeamCredentialCatalogAddress }>,
 ): boolean {
     return event.entityIds === undefined
         || event.entityIds.some(entityId =>
             entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1
             || readConnectedServicesAccountChangeV1({ kind: 'account', entityId })?.sharedSource === true)
-        || isTeamHomeAccountChange(event, target.address.teamId);
+        || (target.address.teamId !== null && isTeamHomeAccountChange(event, target.address.teamId));
 }
 
 const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResourcesTarget>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     onCredentialMutation: () => false,
     load: async ({ scope, address, filter, queryKey }, loadContext) => {
+        const loadedRowCount = getTeamCredentialResourcesSnapshot(scope, address, queryKey)?.data?.length ?? 0;
         beginTeamCredentialResourcesLoad(scope, address, queryKey);
-        let outcome: Awaited<ReturnType<typeof listTeamCredentialResources>>;
+        let viewer: TeamCredentialResourcePageV1['viewer'] | undefined;
+        let outcome: TeamPageOutcome<TeamCredentialResourcePageV1['resources'][number]> | null;
         try {
-            outcome = await listTeamCredentialResources({ scope, address, filter, signal: loadContext.signal });
+            outcome = await loadTeamPageRange({
+                loadedRowCount,
+                loadPage: async cursor => {
+                    const page = await listTeamCredentialResources({ scope, address, filter, cursor, signal: loadContext.signal });
+                    if (page.kind !== 'succeeded') return page;
+                    viewer = page.value.viewer;
+                    return { kind: 'succeeded', value: { items: page.value.resources, nextCursor: page.value.nextCursor } };
+                },
+                isCancelled: () => !loadContext.isCurrent(),
+            });
         } catch {
             // Ask-first reads settle through the Action owner. A thrown fault
             // is not a Home answer and must not revive an abandoned observer.
@@ -731,15 +802,16 @@ const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResou
             });
             return;
         }
-        if (!loadContext.isCurrent()) return;
+        if (!outcome || !loadContext.isCurrent()) return;
         if (outcome.kind === 'succeeded') {
+            if (!viewer) return;
             applyTeamCredentialResourcesPage({
                 scope,
                 address,
                 queryKey,
-                resources: outcome.value.resources,
+                resources: outcome.value.items,
                 nextCursor: outcome.value.nextCursor,
-                viewer: outcome.value.viewer,
+                viewer,
                 observedAt: Date.now(),
                 current: loadContext.isCurrent(),
             });
@@ -799,7 +871,7 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
         beginTeamCredentialResourceLoad(scope, address, resourceId);
         let outcome: Awaited<ReturnType<typeof getTeamCredentialResource>>;
         try {
-            outcome = await getTeamCredentialResource({ scope, resourceId, signal: loadContext.signal });
+            outcome = await getTeamCredentialResource({ scope, resourceId, includeAutomationScopes: true, signal: loadContext.signal });
         } catch {
             if (!loadContext.isCurrent()) return;
             applyTeamCredentialResourceFailure({
@@ -857,28 +929,31 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
 
 type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
+    address: TeamCredentialCatalogAddress;
+    application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     resourceId?: string;
+    plannedSession?: PlannedSessionTeamCredentialContextV1;
 }>;
 
 function credentialResourceCatalogTargetFor(
     scope: ServerAccountScope,
-    address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    address: TeamCredentialCatalogAddress,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
+    plannedSession?: PlannedSessionTeamCredentialContextV1,
 ): TeamCredentialResourceCatalogTarget | null {
     if (scope.serverId !== address.serverId) return null;
     return {
-        key: `credential-catalog:${teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId)}`,
+        key: `credential-catalog:${teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession)}`,
         serverId: scope.serverId,
         scope,
         address,
         ...(application ? { application } : {}),
         ...(executionMachineId ? { executionMachineId } : {}),
         ...(resourceId ? { resourceId } : {}),
+        ...(plannedSession ? { plannedSession } : {}),
     };
 }
 
@@ -889,24 +964,26 @@ async function loadCredentialCatalogWave(
     executionMachineId: string | undefined,
     signal: AbortSignal,
 ): Promise<void> {
-    const projections = new Map<string, {
-        application: ProviderBrokerApplicationBindingV1 | undefined;
+    const projections = new Map<string | null, {
+        application: TeamCredentialProviderApplicationQueryV1 | undefined;
         loads: CredentialCatalogLoad[];
-        resourcesByTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>;
+        resourcesByTeam: Map<string | null, TeamCredentialResourceCatalogEntryV1[]>;
     }>();
     for (const load of group) {
         const application = load.target.application;
-        const key = JSON.stringify(application ?? null);
+        const key = application ? teamCredentialProviderApplicationKeyV1(application) : null;
         const projection = projections.get(key);
         if (projection) projection.loads.push(load);
         else projections.set(key, { application, loads: [load], resourcesByTeam: new Map() });
     }
     const applicationProjections = [...projections.values()].flatMap(projection =>
         projection.application ? [{ ...projection, application: projection.application }] : []);
-    const generic = projections.get('null');
+    const generic = projections.get(null);
     const batch = projections.size > 1;
-    const teamIds = [...new Set(group.map(load => load.target.address.teamId))];
-    const scope = group[0]!.target.scope;
+    const audience = new Set(group.map(load => load.target.address.teamId));
+    const teamIds = [...audience].filter(teamId => teamId !== null);
+    let includeAccountShares: true | undefined = audience.has(null) ? true : undefined;
+    const { scope, plannedSession } = group[0]!.target;
     const failures = new Map<string, HomeDomainFailure>();
     const shouldContinue = () => group.some(load => load.context.isCurrent());
     let failure: HomeDomainFailure | undefined;
@@ -916,8 +993,9 @@ async function loadCredentialCatalogWave(
             if (!shouldContinue()) return;
             const application = applicationProjections[0]?.application;
             const outcome = await discoverEntitledTeamCredentialResources({
-                scope, teamIds, signal, shouldContinue,
+                scope, teamIds, includeAccountShares, signal, shouldContinue,
                 ...(executionMachineId ? { executionMachineId } : {}),
+                ...(plannedSession ? { plannedSession } : {}),
                 ...(batch ? { applications: applicationProjections.map(projection => projection.application) }
                     : application ? { application } : {}),
                 ...(cursor ? { cursor } : {}),
@@ -931,6 +1009,7 @@ async function loadCredentialCatalogWave(
                 failure = outcome.failure;
                 break;
             }
+            includeAccountShares = outcome.includeAccountShares;
             const { applicationPages, resources, failures: refusals, nextCursor } = outcome.value;
             if (batch && (applicationPages?.length !== applicationProjections.length
                 || applicationPages.some(page => page.nextCursor !== nextCursor))) {
@@ -938,6 +1017,8 @@ async function loadCredentialCatalogWave(
                 break;
             }
             for (const refusal of refusals) {
+                // An Account-share refusal is scoped to one resource, so it cannot fail this catalog.
+                if (refusal.teamId === null) continue;
                 failures.set(refusal.teamId, homeDomainFailureFromActionFailure({ errorCode: refusal.error },
                     'teams.credentials.entitled.list'));
             }
@@ -954,7 +1035,7 @@ async function loadCredentialCatalogWave(
     applyTeamCredentialResourceCatalogWave([...projections.values()].flatMap(({ loads, resourcesByTeam }) =>
         loads.filter(load => load.context.isCurrent()).map(({ target }) => {
             const teamId = target.address.teamId;
-            const refused = failures.get(teamId) ?? failure;
+            const refused = teamId === null ? failure : failures.get(teamId) ?? failure;
             return refused
                 ? { ...target, kind: 'failure' as const, error: toSnapshotError(refused) }
                 : { ...target, kind: 'success' as const, resources: resourcesByTeam.get(teamId) ?? [], observedAt };
@@ -962,7 +1043,7 @@ async function loadCredentialCatalogWave(
 }
 
 function appendCredentialCatalogRows(
-    byTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>,
+    byTeam: Map<string | null, TeamCredentialResourceCatalogEntryV1[]>,
     rows: readonly TeamCredentialResourceCatalogEntryV1[],
 ): void {
     for (const row of rows) {
@@ -976,7 +1057,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     // Same retention as the directory: a catalog changes only through its Teams/credential wake.
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     loadGroupKey: (target) => target.resourceId !== undefined ? target.key
-        : serverAccountScopeKeySuffix(target.scope),
+        : `${serverAccountScopeKeySuffix(target.scope)}${target.plannedSession ? JSON.stringify(target.plannedSession) : ''}`,
     loadMany: async (loads, signal) => {
         const group = loads.filter(load => !load.context.signal.aborted);
         if (group.length === 0) return;
@@ -1038,7 +1119,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
             if (wave) wave.loads.push(...loads);
             else waves.set(key, { teamSet, machine: executionMachineId, loads: [...loads] });
         }
-        // Only equal Team sets share an application projection. Generic rows
+        // Only equal audience sets share an application projection. Generic rows
         // have no placement demand and may share any one matching wave.
         if (generic) {
             const { teamSet, loads } = generic;
@@ -1050,8 +1131,8 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
         await Promise.all([...waves.values()].map(({ machine, loads }) =>
             loadCredentialCatalogWave(loads, machine, signal)));
     },
-    shouldLoadOnObserve: ({ scope, address, application, executionMachineId, resourceId }) => {
-        const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId);
+    shouldLoadOnObserve: ({ scope, address, application, executionMachineId, resourceId, plannedSession }) => {
+        const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId, plannedSession);
         if (!current) return true;
         if (current.stale) return true;
         return current.data === null && current.status !== 'loading';
@@ -1059,8 +1140,8 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     invalidateServer: (serverId) => {
         invalidateTeamsSnapshotsForServer(serverId);
     },
-    invalidateTarget: ({ scope, address, application, executionMachineId, resourceId }, reason) => {
-        invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId);
+    invalidateTarget: ({ scope, address, application, executionMachineId, resourceId, plannedSession }, reason) => {
+        invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId, plannedSession);
     },
     prepareWake: teamCredentialResourcesPrepareWake,
     matchesWake: teamCredentialResourcesMatchWake,
@@ -1097,27 +1178,29 @@ export async function refreshTeamCredentialResource(
     await credentialResourceLoader.refresh(target);
 }
 
-/** Observes a filter-independent recipient catalog for an exact Team/application. */
+/** Observes the recipient catalog for one Account or Team audience and application. */
 export function observeTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
-    address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    address: TeamCredentialCatalogAddress,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
+    plannedSession?: PlannedSessionTeamCredentialContextV1,
 ): () => void {
-    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId);
+    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId, plannedSession);
     return target ? credentialResourceCatalogLoader.observe(target) : () => {};
 }
 
 /** Explicitly retries only the recipient catalog, without taking list ownership. */
 export async function refreshTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
-    address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1,
+    address: TeamCredentialCatalogAddress,
+    application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
+    plannedSession?: PlannedSessionTeamCredentialContextV1,
 ): Promise<void> {
-    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId);
+    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId, plannedSession);
     if (!target) return;
     await credentialResourceCatalogLoader.refresh(target);
 }
@@ -1169,6 +1252,7 @@ export async function loadMoreTeamCredentialResources(
                 address,
                 queryKey: target.queryKey,
                 error: toSnapshotError(outcome.failure),
+                append: true,
             });
         });
     } finally {
@@ -1191,10 +1275,11 @@ export async function refreshTeamGroups(
     scope: ServerAccountScope,
     address: TeamAddress,
     archived: 'active' | 'archived',
+    signal?: AbortSignal,
 ): Promise<void> {
     const target = groupsTargetFor(scope, address, archived);
     if (!target) return;
-    await groupsLoader.refresh(target);
+    await groupsLoader.refresh(target, signal);
 }
 
 /** Observes one exact Group under the Home, Account and Team that own it. */
@@ -1277,4 +1362,5 @@ export function resetTeamsDirectoryEngineForTests(): void {
     credentialResourceLoader.resetForTests();
     credentialResourceCatalogLoader.resetForTests();
     paginating.clear();
+    directoryContinuations.clear();
 }

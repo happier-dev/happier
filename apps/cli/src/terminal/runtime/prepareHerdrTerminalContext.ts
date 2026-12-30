@@ -21,10 +21,10 @@ export async function resolveHerdrTerminalContext(params: Readonly<{
     return { sessionName: params.sessionName, ...(params.socketPath ? { socketPath: params.socketPath } : {}) };
 }
 
-/** Capture the terminal owner's endpoint before provider authentication changes child environment. */
+/** Capture the terminal owner's executable and endpoint before provider authentication changes child environment. */
 export async function prepareHerdrTerminalContext(params: Parameters<typeof resolveHerdrTerminalContext>[0] & Readonly<{
     processEnv: NodeJS.ProcessEnv;
-}>): Promise<Readonly<{ sessionName: string; socketPath: string }>> {
+}>): Promise<Readonly<{ sessionName: string; socketPath: string; binary: string }>> {
     const context = await resolveHerdrTerminalContext(params);
     if (!context) throw new TerminalHostCreationError([], 'Retained Herdr endpoint cannot be verified', {
         creationDisposition: 'not_created', cleanupIncomplete: false,
@@ -37,5 +37,5 @@ export async function prepareHerdrTerminalContext(params: Parameters<typeof reso
     });
     const socketPath = await admitHerdrServer(createHerdrClient({ binary, ...context, processEnv: params.processEnv,
         actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS, startupTimeoutMs: HERDR_STARTUP_TIMEOUT_MS }));
-    return { sessionName: context.sessionName, socketPath };
+    return { sessionName: context.sessionName, socketPath, binary };
 }

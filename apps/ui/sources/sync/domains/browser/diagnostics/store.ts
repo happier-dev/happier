@@ -518,12 +518,16 @@ export function createBrowserDiagnosticsUiStore(): BrowserDiagnosticsUiStore {
     };
 }
 
-export function applyBrowserDiagnosticsSnapshotState(state: BrowserDiagnosticsUiStore, snapshotState: BrowserDiagnosticsSnapshotState): BrowserDiagnosticsUiStore {
+export function applyBrowserDiagnosticsSnapshotState(
+    state: BrowserDiagnosticsUiStore,
+    snapshotState: BrowserDiagnosticsSnapshotState,
+    reset = false,
+): BrowserDiagnosticsUiStore {
     const key = browserViewKey(snapshotState);
     const view = state.viewsByKey[key];
     if (view && view.navigationGeneration > snapshotState.navigationGeneration) return state;
-    if (view?.snapshotState && acceptedDiagnosticValuesEqual(view.snapshotState, snapshotState)) return state;
-    const current = view?.navigationGeneration === snapshotState.navigationGeneration ? view : undefined;
+    if (!reset && view?.snapshotState && acceptedDiagnosticValuesEqual(view.snapshotState, snapshotState)) return state;
+    const current = !reset && view?.navigationGeneration === snapshotState.navigationGeneration ? view : undefined;
     return { viewsByKey: { ...state.viewsByKey, [key]: {
         browserSessionId: snapshotState.browserSessionId, viewId: snapshotState.viewId,
         navigationGeneration: snapshotState.navigationGeneration, events: current?.events ?? [],
@@ -792,6 +796,7 @@ export function selectBrowserDiagnosticRequests(
         const kind = events[0]!.kind;
         return {
             key, requestId: last(event => diagnosticString(event, 'requestId')),
+            detailRequestId: last(event => event.fidelity === 'cdp' ? diagnosticString(event, 'requestId') : null),
             kind: kind.startsWith('network.websocket') || kind.startsWith('network.eventSource') ? 'socket'
                 : kind === 'network.sendBeacon' ? 'beacon' : 'http',
             events, start: phase('network.requestStarted'), response: phase('network.response'),

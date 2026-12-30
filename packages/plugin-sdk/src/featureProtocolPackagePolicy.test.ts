@@ -114,6 +114,8 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ScmHostingProjectReadinessSourceFactV1ProtocolSchema: 'feature-protocol',
     FileDownloadDestinationV1ProtocolSchema: 'feature-protocol',
     FileDownloadResultV1ProtocolSchema: 'feature-protocol',
+    DiscussionAddressV1ProtocolSchema: 'feature-protocol',
+    TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1: 'feature-protocol',
     TriageSourceInstanceIdV1Schema: 'feature-protocol',
     TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1: 'feature-protocol',
     TriageSourceInstanceIdV1: 'feature-protocol',
@@ -272,6 +274,8 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'SessionPullRequestLatestUpdateV1Schema',
     'SessionPullRequestLinkV1Schema',
     'SessionPullRequestUpdateEventKindV1Schema',
+    'SessionPullRequestVisitorTextV1',
+    'SessionPullRequestVisitorTextV1Schema',
     'SessionPullRequestWatchBindingReadV1Schema',
     'SessionPullRequestWatchBindingV1Schema',
     'SessionPullRequestWatchModeV1',
@@ -303,8 +307,9 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES',
     'MAX_CONVERSATION_PROVIDER_DIAGNOSTIC_UTF8_BYTES',
     'MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES',
-    // Triage composes the public Review, launch preference, and entry reference facts.
+    // Triage composes the public Review, Task, launch preference, and entry reference facts.
     'INTERNAL_TASK_SOURCE_V1',
+    'TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1',
     'ProtocolLaunchProfileCheckoutPreferenceV1Schema',
     'ProtocolLaunchProfilePlacementPreferenceV1Schema',
     'ReviewAttentionV1ProtocolSchema',
@@ -382,6 +387,10 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'ProtocolDeploymentReceiptOperationV1Schema',
     'ProtocolDeploymentSourceIntentV1Schema',
     'ProtocolDeploymentControllerAvailabilityV1Schema',
+    'deploymentSettledReceiptStateV1',
+    'HAPPIER_CLOUD_TERMS_VERSION',
+    'HostedDataViewDeliveryBindingV1ProtocolSchema',
+    'HostedDataViewPublishInputV1ProtocolSchema',
 ]);
 const FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST = new Set(
     Object.entries(FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE)
@@ -401,15 +410,66 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
     [SDK_PROTOCOL_SUBPATH]: FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST,
     [SDK_CONTRIBUTIONS_SUBPATH]: FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST,
     [`${SDK_PACKAGE_NAME}/deployment-targets`]: new Set([
+        'DeploymentTargetCreateInputV1',
         'DeploymentTargetOwnedVariableV1',
         'DeploymentTargetVariableMetadataV1',
         'DeploymentTargetVariablesSyncInputV1',
         'DeploymentTargetVariablesSyncResultV1',
     ]),
     [`${SDK_PACKAGE_NAME}/database`]: new Set([
+        'AnalyticsBreakdownDimensionV1',
+        'AnalyticsEventV1',
+        'AnalyticsFilterV1',
+        'AnalyticsFunnelDefinitionV1',
+        'AnalyticsFunnelStepV1',
         'DATABASE_PROVIDER_READ_RECOVERY_REASON_V1',
+        'DatabaseConnectionRefV1Schema',
+        'DatabaseConnectionTargetV1Schema',
+        'DatabaseContinuationV1Schema',
+        'DatabaseEngineIdV1Schema',
+        'DatabaseFindingObservationV1',
+        'DatabaseFindingSourceScopeV1ProtocolSchema',
+        'DatabaseManagedDeploymentTargetV1Schema',
+        'DatabaseStatementAdmissionPricingV1ProtocolSchema',
+        'DatabaseStatementCostV1ProtocolSchema',
+        'DatabaseStatementReadSavedQueryInputV1',
+        'DatabaseStatementReadSavedQueryInputV1Schema',
+        'DatabaseStatementResultV1Schema',
+        'DatabaseStatementV1',
+        'DatabaseStatementV1Schema',
+        'DatabaseValueV1',
+        'DatabaseValueV1Schema',
+        'SavedDatabaseQueryReadResultV1',
+        'SavedDatabaseQueryReadResultV1Schema',
+        'SavedDatabaseQueryRefV1',
+        'SavedDatabaseQueryRefV1Schema',
+        'SavedDatabaseQueryStatementOperandV1',
+        'SavedDatabaseQueryStatementOperandV1Schema',
+        'SavedDatabaseQueryTrustStatusV1',
+        'SavedDatabaseQueryTrustStatusV1Schema',
+        'SavedDatabaseQueryV1',
+        'SavedDatabaseQueryV1Schema',
+        'TELEMETRY_ANALYTICS_SCHEMAS_V1',
+        'TELEMETRY_ANALYTICS_VISIT_MEASURES_V1',
+        'TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_LIVE_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1',
+        'TELEMETRY_EVENTS_TREND_ACTION_ID_V1',
+        'TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1',
+        'TELEMETRY_FUNNEL_READ_ACTION_ID_V1',
+        'TELEMETRY_FUNNEL_SET_ACTION_ID_V1',
+        'TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1',
+        'VersionComparisonInputV1',
+        'VersionComparisonResultV1',
         'databaseActionLocalIdV1',
         'isDatabaseActionIdV1',
+        'isTelemetryCollectorDestructiveActionV1',
         'readDatabaseProviderReadRecoveryDetailsV1',
         'DatabaseAccessSummaryV1Schema',
         'DatabaseAgentAccessV1Schema',
@@ -590,7 +650,25 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'UI_DATABASE_OPEN_ACTION_ID_V1',
         'readProductionCaptureFindingGroupKeyV1',
     ]),
-    [`${SDK_PACKAGE_NAME}/reviews`]: new Set(['ReviewFindingSeverityProtocolSchema']),
+    [`${SDK_PACKAGE_NAME}/events`]: new Set([
+        'AutomationDatabaseFindingSubjectV1',
+        'AutomationDatabaseFindingSubjectV1ProtocolSchema',
+    ]),
+    [`${SDK_PACKAGE_NAME}/resources`]: new Set([
+        'ANALYTICS_VIEWS_PLUGIN_ID',
+        'ANALYTICS_VIEW_ARTIFACT_KIND_V1',
+        'ArtifactDocumentV1Schema',
+        'ArtifactRevisionV1',
+    ]),
+    [`${SDK_PACKAGE_NAME}/managed-services`]: new Set([
+        'HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1',
+        'ManagedServiceNativeInstanceV1',
+    ]),
+    [`${SDK_PACKAGE_NAME}/actions/external-action-limits`]: new Set([
+        'EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES',
+        'measureExternalActionResultResponseEnvelopeUtf8BytesV1',
+    ]),
+    [`${SDK_PACKAGE_NAME}/reviews`]: new Set(['ReviewFindingSeverityProtocolSchema', 'ReviewCommentPublicationVerdictV1']),
     // Canonical portable target identity only; Agent operations remain outside
     // reusable feature protocols. Triage's Session handoff consumes this parser.
     [`${SDK_PACKAGE_NAME}/agents`]: new Set(['AgentTargetKeyV2Schema']),
@@ -681,6 +759,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'SessionSpawnNewInputV2Schema',
     ]),
     [`${SDK_PACKAGE_NAME}/automations`]: new Set([
+        'AutomationConversationTargetNotVerifiedV1Schema',
         'AutomationIdV1',
         'AutomationIdV1Schema',
         'AutomationConversationAdmitInputV1',
@@ -1253,6 +1332,8 @@ function assertFeatureProtocolSourceBoundary(
 
     for (const reference of readStaticModuleReferences(sourcePath, source)) {
         if (reference.kind === 'dynamic' || reference.kind === 'require' || reference.kind === 'import-equals') {
+            // A cost test measures a cold start by loading its own package late; it is never emitted.
+            if (reference.kind === 'dynamic' && !isProductionSource && reference.specifier.startsWith('.')) continue;
             throw new Error(`${packageName} uses forbidden dynamic module loading from ${sourcePath}`);
         }
         if (reference.specifier === '<computed module specifier>') {
@@ -1601,6 +1682,7 @@ describe('feature-protocol package policy', () => {
                 './ci/v1': { types: './dist/ci/v1.d.ts', default: './dist/ci/v1.js' },
                 './ci/testing/v1': { types: './dist/ci/testing/v1.d.ts', default: './dist/ci/testing/v1.js' },
                 './releases/v1': { types: './dist/releases/v1.d.ts', default: './dist/releases/v1.js' },
+                './v1/releaseTitle': { types: './dist/v1/releaseTitle.d.ts', default: './dist/v1/releaseTitle.js' },
                 './releases/testing/v1': { types: './dist/releases/testing/v1.d.ts', default: './dist/releases/testing/v1.js' },
             },
         };
@@ -1609,7 +1691,8 @@ describe('feature-protocol package policy', () => {
             Object.keys(packageJson.exports).sort((left, right) => left.localeCompare(right))
                 .map((key) => key === '.' ? packageJson.name : packageJson.name + '/' + key.slice(2)),
         );
-        for (const forbidden of ['./ci', './host/v1', './runtime/v1', './private/v1', './ci/private/v1']) {
+        for (const forbidden of ['./ci', './host/v1', './runtime/v1', './private/v1', './ci/private/v1',
+            './v1/runtime', './v1/internal', './v1/testing', './v1/releases/title']) {
             expect(isPublicFeatureProtocolPackageManifest({
                 ...packageJson,
                 exports: { ...packageJson.exports, [forbidden]: {} },

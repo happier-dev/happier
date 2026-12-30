@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useActiveGatedExternalStore } from '@/utils/react/activeGatedExternalStore';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionAttentionStandingPolicy } from '@/sync/domains/session/organization/attentionStanding';
@@ -38,7 +39,7 @@ export type SessionListRowFacts = Readonly<{
     reachableSessionDisplayByKey: ReadonlyMap<string, SessionReachableDisplay>;
     projectHeaderViewModelState: SessionListProjectHeaderViewModelState;
     /**
-     * The open Session. Opening another one is a change to two rows (and the row above each, which drops
+     * The row representing the open Session. Moving the selection changes two rows (and the row above each, which drops
      * its separator), so it reaches rows here rather than through `extraData`, which redrew every cell.
      */
     selection: SessionListRowSelection;
@@ -55,6 +56,8 @@ export type SessionListRowFacts = Readonly<{
 export type SessionListRowSelection = Readonly<{
     sessionId: string | null;
     serverId: string | null;
+    /** The nearest visible Run that contains the open Session. */
+    workflowRunNodeId?: string;
     /** An unscoped selection (no Home in the route) marks a row only when its id is unique in the list. */
     unscopedSelectionIsUnique: boolean;
 }>;
@@ -62,9 +65,10 @@ export type SessionListRowSelection = Readonly<{
 type SessionListRowSessionAddress = Readonly<{ sessionId: string; serverId?: string | null }>;
 const SESSION_EXTENSION_FACTS = new Map([['branch', (branch: string) => branch]]);
 
-function isSelectedSessionRow(selection: SessionListRowSelection, row: SessionListRowSessionAddress): boolean {
+export function isSelectedSessionRow(selection: SessionListRowSelection, row: SessionListRowSessionAddress): boolean {
     return selection.sessionId !== null && selection.sessionId === row.sessionId
-        && (selection.serverId === null || selection.serverId === (row.serverId ?? null));
+        && (selection.serverId === null ? selection.unscopedSelectionIsUnique
+            : areServerProfileIdentifiersEquivalent(selection.serverId, row.serverId));
 }
 
 type SessionListRowFactsWithExtensions = SessionListRowFacts & Readonly<{
@@ -123,6 +127,14 @@ function useSessionListRowFactsSelection<T>(select: (facts: SessionListRowFactsW
     return useActiveGatedExternalStore(gate, source.subscribe, getSnapshot);
 }
 
+export function useSessionListWorkflowRunSelected(nodeId: string): boolean {
+    return useSessionListRowFactsSelection(
+        React.useCallback((facts: SessionListRowFacts) => facts.selection.workflowRunNodeId === nodeId, [nodeId]),
+        Object.is,
+    );
+}
+
+
 function areShallowEqual<T extends Readonly<Record<string, unknown>>>(left: T, right: T): boolean {
     if (left === right) return true;
     const keys = Object.keys(left);
@@ -152,7 +164,7 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
     const selected = useSessionListRowFactsSelection(React.useCallback((facts: SessionListRowFactsWithExtensions) => {
         const { projectDisplayByKey, groupProjectByGroupKey } = facts.projectHeaderViewModelState;
         // Only the selected row sees the selection: the other rows' inputs stay equal when it moves.
-        const own = facts.selection.sessionId === item.sessionId;
+        const own = isSelectedSessionRow(facts.selection, item);
         return {
             agentSwitchingEnabled: item.serverId ? facts.agentSwitchingByServerId[item.serverId.trim()] === true : false,
             nativeContextMenuOpen: facts.nativeContextMenuRowId === treeRowId,
@@ -160,7 +172,7 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
             isDragActive: facts.webPointerDragActive,
             pluginDetails: facts.pluginDetails,
             selectedSessionId: own ? facts.selection.sessionId : null,
-            selectedSessionServerId: own ? facts.selection.serverId : null,
+            selectedSessionServerId: own && facts.selection.serverId !== null ? serverId : null,
             serverName: item.serverId ? facts.serverNameByRowHomeId?.get(item.serverId) : undefined,
             unscopedSelectionIsUnique: own && facts.selection.unscopedSelectionIsUnique,
             ...selectSessionListRowOrganizationFacts(facts, sessionKey),

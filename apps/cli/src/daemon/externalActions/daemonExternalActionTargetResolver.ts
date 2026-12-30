@@ -21,11 +21,13 @@ import type {
   SessionAgentSpawnPolicyV1,
 } from '@happier-dev/protocol';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isHomeMcpRequesterMachineSessionActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DISCUSSION_CREATE_ACTION_ID_V1, isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
+import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -49,7 +51,12 @@ import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWork
   projectWorkflowApprovalReplayAdmission, withWorkflowCanvasDiscussionReplay,
   type WorkflowApprovalReplayAdmission, type WorkflowCanvasDiscussionAdmission,
   type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { hasBrowserPreparation, readBrowserPreparationTarget, readExecutedBrowserPreparation, requiresBrowserPreparation } from '../workflows/workflowBrowserPreparation';
 import { readWorkflowStepSecretsFact } from '../workflows/workflowStepSecrets';
+import { readAutomaticDeploymentOwnersForWorkflowAction } from '../workflows/workflowAutomaticDeploymentOwner';
 import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
@@ -81,32 +88,46 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   onWorkflowStepSecrets?: (fact: ReturnType<typeof readWorkflowStepSecretsFact>) => void;
   onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   onVerifiedDaemonReplayHome?: (homeId: string) => void;
+  onVerifiedPreparedBrowserReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedPreparedBrowserReplay'];
+  onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
 }>) => Promise<boolean>;
 
+/** The mode a request was asked under. A Session without a chosen mode is admitted under default, up to its signed ceiling. */
+function readApprovedPermissionMode(origin: ApprovalExecutionOriginV1) {
+  return origin.caller.kind === 'session' && origin.causalPermissionAuthority && origin.callerPermissionMode === null
+    ? 'default' : origin.callerPermissionMode;
+}
+
 function doesCurrentPermissionModeAdmitApprovedMode(origin: ApprovalExecutionOriginV1, currentMode: string | null): boolean {
-  if (origin.causalPermissionAuthority && !origin.callerPermissionMode) return false;
-  if (origin.callerPermissionMode === undefined) return true;
-  if (!origin.callerPermissionMode || !currentMode) return false;
+  const approvedMode = readApprovedPermissionMode(origin);
+  if (origin.causalPermissionAuthority && !approvedMode) return false;
+  if (approvedMode === undefined) return true;
+  if (!approvedMode || !currentMode) return false;
   if (origin.causalPermissionAuthority) {
     const admittedPermissionCeiling = origin.causalPermissionAuthority.admittedPermissionCeiling;
-    const approved = resolveEffectivePermissionMode({ currentMode: origin.callerPermissionMode, admittedPermissionCeiling });
+    const approved = resolveEffectivePermissionMode({ currentMode: approvedMode, admittedPermissionCeiling });
     const current = resolveEffectivePermissionMode({ currentMode, admittedPermissionCeiling });
     return approved.ok && current.ok && assertNonEscalatingPermissionMode({
       requestedMode: approved.effectiveMode, callerMode: current.effectiveMode }).ok;
   }
-  return assertNonEscalatingPermissionMode({ requestedMode: origin.callerPermissionMode, callerMode: currentMode }).ok;
+  return assertNonEscalatingPermissionMode({ requestedMode: approvedMode, callerMode: currentMode }).ok;
 }
 
 /** Reviewed publication retains its original input, not a fresh Agent turn. */
 function readRetainedDiscussionPublicationSource(origin: ApprovalExecutionOriginV1,
   request: Parameters<DaemonApprovalExecutionOriginCurrentness>[0]['request']): SessionInputSourceSessionV1 | null {
-  return origin.caller.kind === 'session'
-    && request?.v === 2 && request.actionId === origin.actionId
-    && (request.actionId === 'discussion.post' || request.actionId === 'discussion.reply')
-    && (request.status === 'approved' || request.status === 'executing')
-    && request.decision?.kind === 'approve' && request.decision.authority === 'present_user'
-    && request.execution === undefined
-    && origin.sessionInputSource?.sourceSessionId === origin.caller.sessionId
+  if (origin.caller.kind !== 'session' || request?.v !== 2 || request.actionId !== origin.actionId
+    || (request.status !== 'approved' && request.status !== 'executing')
+    || request.decision?.kind !== 'approve' || request.decision.authority !== 'present_user'
+    || request.execution !== undefined || origin.sessionInputSource?.sourceSessionId !== origin.caller.sessionId) return null;
+
+  // Home owns the retained-source proof for signed Discussion roots. A local
+  // document Action can append through the same publisher after its turn ends.
+  const actionId = !origin.externalActionExecutionAuthorization && origin.serverId
+    && (request.actionId === 'doc.comment.reply' || request.actionId === 'doc.edit.propose')
+    ? prepareDocDiscussionMutationV1(request.actionId, request.actionArgs, origin.serverId).actionId
+    : request.actionId;
+  return isDiscussionAgentPublicationActionIdV1(actionId) && actionId !== DISCUSSION_CREATE_ACTION_ID_V1
     ? origin.sessionInputSource : null;
 }
 
@@ -169,7 +190,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay, onVerifiedWorkflowDeploymentOwners, onVerifiedPreparedBrowserReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -178,12 +199,21 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       else reportStale?.(reason);
       return false;
     };
-    // A step's message to a retained Run or an existing Session is found through its record; any other step's request id names the step itself.
+    // A generated Agent start or message finds its Workflow step by the bound invocation record.
     const stepRecordId = origin.workflowInvocationRecordId;
-    const retainedInvocationRecordId = origin.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
+    const reopensRoleReferences = origin.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && stepRecordId !== undefined;
+    if (reopensRoleReferences && (origin.caller.kind !== 'workflowRun'
+      || origin.requestId !== `${deriveWorkflowSessionInputLocalIdV2({
+        purpose: 'invocation', runId: origin.caller.runId, invocationRecordId: stepRecordId,
+      })}:execution-run-start`)) return stale('workflow_authorization_changed');
+    const retainedInvocationRecordId = reopensRoleReferences || origin.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
       || origin.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && stepRecordId !== undefined && origin.caller.kind === 'workflowRun'
         && origin.requestId === deriveWorkflowSessionInputAskRequestIdV1({ purpose: 'invocation', runId: origin.caller.runId, invocationRecordId: stepRecordId })
       ? stepRecordId : undefined;
+    const workflowOrigin = origin.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+    const browserSessionId = onVerifiedPreparedBrowserReplay && (origin.caller.kind === 'workflowRun'
+      || (workflowOrigin && !workflowOrigin.sessionLeaf && !workflowOrigin.sessionAuthority))
+      ? readBrowserPreparationTarget(origin.actionId, request?.v === 2 ? request.actionArgs : actionInput) : undefined;
     const readApprovedWorkflowInvocation = async (runId: string, context: ActionExecutorContext, actionId: string) => {
       const invocationRecordId = retainedInvocationRecordId;
       if (invocationRecordId && !replayArtifactId) return null;
@@ -206,7 +236,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const matchesApprovedEffect = !recordsAnotherAsk
         && (recordedAsk?.success === true || sameStrictJsonValue(effect.input, approved.input));
       const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission) : null;
-      return { admission, execution, path: invocation.progress.invocationPath, effect: approved, requester, matchesApprovedEffect, recordsAnotherAsk };
+      return { admission, invocation, execution, path: invocation.progress.invocationPath, effect: approved, requester, matchesApprovedEffect, recordsAnotherAsk };
     };
     const bindCanvasDiscussionReplay = (resolved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
       const creation = resolved.execution.canvasDiscussionCreation;
@@ -227,19 +257,49 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     };
     // Any admitted Run principal replays with its Run's requester custody, as
     // its live steps do, whether or not its Start was signed. False refuses the replay.
-    const admitApprovedWorkflow = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
-      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>): boolean => {
+    const admitApprovedWorkflow = async (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
+      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>): Promise<boolean> => {
       if (approved.recordsAnotherAsk || !bindCanvasDiscussionReplay(approved)) return false;
-      if (!approved.matchesApprovedEffect) return true;
+      if (!approved.matchesApprovedEffect) return !reopensRoleReferences && !browserSessionId;
+      const { accepted, browserPreparationRows } = approved.admission;
+      if (browserSessionId && hasBrowserPreparation(accepted)) {
+        if (!browserPreparationRows) return false;
+        const preparation = await readExecutedBrowserPreparation(browserPreparationRows, accepted,
+          approved.invocation.index.parentRecordId ?? undefined, browserSessionId);
+        if (requiresBrowserPreparation(preparation)) onVerifiedPreparedBrowserReplay?.(preparation.rules);
+      }
+      let workflowRoleReferences: ActionExecutorContext['workflowRoleReferences'];
+      const needsDeploymentOwners = onVerifiedWorkflowDeploymentOwners && accepted.materializedLeaves.some(leaf =>
+        (leaf.automaticDeploymentOwner || leaf.automaticDeploymentSourceOwner) && leaf.actionId === origin.actionId);
+      if (reopensRoleReferences || needsDeploymentOwners) {
+        const structure = await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
+          frozenChildren: accepted.frozenChildren, inputs: accepted.inputs, invocation: approved.invocation,
+          readInvocation: approved.admission.readInvocation, keyOfInvocation: row => row.index.id });
+        if (!structure) return false;
+        const frozen = accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id);
+        if (reopensRoleReferences) {
+          if (!runCaller || !approved.requester || structure.leaf.kind !== 'step') return false;
+          const role = frozen && resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs).role;
+          workflowRoleReferences = role && projectRoleInstructionStackV1(role.instructions);
+          if (!workflowRoleReferences?.length) return false;
+        }
+        if (frozen?.automaticDeploymentOwner || frozen?.automaticDeploymentSourceOwner) {
+          const owners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, approved.effect.actionId, approved.effect.input);
+          if (!owners) return false;
+          onVerifiedWorkflowDeploymentOwners?.(owners);
+        }
+      }
       carryApprovedAutomation(approved);
-      const { accepted } = approved.admission;
       onWorkflowStepSecrets?.(readWorkflowStepSecretsFact({ source: accepted.source, authoredDefinition: accepted.authoredDefinition,
-        path: approved.path, ...approved.effect }));
+        path: approved.path, ...approved.effect,
+        readInputSchema: () => accepted.materializedLeaves.find(leaf => leaf.kind === 'action'
+          && leaf.sourceKey === '$root' && leaf.blockId === approved.path.blockId)?.actionContract?.inputSchema }));
       if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
         onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
           accountId: origin.accountId, machineId: origin.machineId, runId: runCaller.runId, requestId: origin.requestId,
-          principal: runCaller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
+          principal: runCaller.authorization.principal.kind === 'host' ? 'host' : 'requester',
+          ...(workflowRoleReferences ? { workflowRoleReferences } : {}) });
       }
       return true;
     };
@@ -380,7 +440,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         // naturally ending the old turn is not itself a revocation.
         // The signed caller freezes the accepted leaf permission. Home just
         // verified that the original Run is still live on its admitted Account.
-        if (switchedForeignWorkflow) return current();
+        if (switchedForeignWorkflow && !reopensRoleReferences && !browserSessionId) return current();
         if (!acceptedSession) {
           const workflow = binding.workflowActionOrigin;
           const retainedCaller = retainedWorkflow && origin.caller.kind === 'workflowRun' ? origin.caller : undefined;
@@ -400,7 +460,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             // only its accepted ceiling, never fresh authority over its operands.
             if (origin.callerPermissionMode === undefined || !doesCurrentPermissionModeAdmitApprovedMode(origin,
               approved.admission.accepted.authorization.admittedPermissionCeiling)) return stale('permission_changed');
-            if (!admitApprovedWorkflow(approved, retainedCaller)) return stale('workflow_authorization_changed');
+            if (!await admitApprovedWorkflow(approved, retainedCaller)) return stale('workflow_authorization_changed');
           }
           return current();
         }
@@ -431,7 +491,11 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           : origin.machineId
             ? { kind: 'machine' as const, machineId: origin.machineId }
             : undefined);
-      if (target) {
+      const admittedStop = hasHomeVerifiedSessionSource ? externalAuthorization?.binding.sessionStopAdmission : undefined;
+      const hasVerifiedStopTarget = target?.kind === 'session' && admittedStop?.sessionId === target.sessionId
+        && admittedStop.accountId === input.accountId && admittedStop.homeId === currentMachineOrigin.serverIdentityId
+        && admittedStop.machineId === input.machineId && admittedStop.installationId === externalAuthorization?.binding.installationId;
+      if (target && !hasVerifiedStopTarget) {
         const signedRootActionId = SignedRootActionIdSchema.safeParse(origin.actionId);
         if (!signedRootActionId.success) return stale('origin_action_changed');
         const currentTarget = await input.resolveTarget({
@@ -510,12 +574,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       }
       if (origin.caller.kind === 'workflowRun' && !externalAuthorization && origin.accountId && origin.machineId
         && origin.serverIdentityId && request?.v === 2
-        && (onWorkflowRequesterAdmitted || onWorkflowStepAdmission
+        && (browserSessionId || onWorkflowRequesterAdmitted || onWorkflowStepAdmission || onVerifiedWorkflowDeploymentOwners
           || onVerifiedCanvasDiscussionReplay && request.actionId === DISCUSSION_CREATE_ACTION_ID_V1)) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           serverIdentityId: origin.serverIdentityId, actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved ? !admitApprovedWorkflow(approved, origin.caller) : retainedInvocationRecordId !== undefined) {
+        if (approved ? !await admitApprovedWorkflow(approved, origin.caller) : browserSessionId !== undefined || retainedInvocationRecordId !== undefined) {
           return stale('workflow_authorization_changed');
         }
       }
@@ -671,7 +735,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       const transport = await readCurrentSession(origin, signal);
       if (!transport) return null;
       // The person who sets the mode has just allowed this exact request, so it stands as they asked for it.
-      if (transport === 'sealed') return answeredAsk && origin.callerPermissionMode || null;
+      if (transport === 'sealed') return answeredAsk && readApprovedPermissionMode(origin) || null;
       const metadata = tryDecryptSessionOwnerMetadataView({
         credentials: input.credentials,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
@@ -707,7 +771,7 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
   /** Whether this Machine keeps the person's own sign-in for that Session. A sealed Account's Session names its Machine only to its person. */
   keepsRequesterSession?: (sessionId: string) => Promise<boolean>;
 }>): ResolveExternalActionTarget {
-  return async ({ actionId, actionInput, target, currentMachineId, context, onAdmittedSessionMachine, onSharedSession, signal }) => {
+  return async ({ actionId, actionInput, target, currentMachineId, context, admittedHandoff, onAdmittedSessionMachine, onSharedSession, signal }) => {
     if (!target) {
       return { kind: 'machine', machineId: currentMachineId };
     }
@@ -742,14 +806,25 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
       return target;
     }
     if (!transport.ok || transport.sessionId !== target.sessionId || transport.rawSession.id !== target.sessionId) return null;
+    const isSharedSession = onSharedSession && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient';
     const localityRecord = readSessionOwnerLocality({
       metadata: tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }),
       rawSession: transport.rawSession,
     });
     if (!localityRecord?.machineId) {
-      if (readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') onSharedSession?.();
+      if (isSharedSession) onSharedSession();
       return null;
+    }
+
+    if (admittedHandoff?.controllerMachineId) {
+      if (actionId !== 'session.handoff' || !admittedHandoff.recap
+        || readExternalActionHandoffControllerV1(admittedHandoff).machineId !== currentMachineId
+        || admittedHandoff.sessionId !== target.sessionId || admittedHandoff.sourceMachineId !== localityRecord.machineId) {
+        return null;
+      }
+      onAdmittedSessionMachine?.(localityRecord.machineId);
+      return target;
     }
 
     const locality = await resolveMachineControlLocalityProof({
@@ -763,7 +838,10 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
         : {}),
       credentials: { token: input.credentials.token },
     });
-    if (!locality) return null;
+    if (!locality) {
+      if (isSharedSession && isHomeMcpRequesterMachineSessionActionIdV1(actionId)) onSharedSession();
+      return null;
+    }
     onAdmittedSessionMachine?.(localityRecord.machineId);
     return target;
   };

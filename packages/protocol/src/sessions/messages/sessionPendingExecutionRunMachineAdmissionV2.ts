@@ -1,12 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../messages/structured/participantMessageV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema, SidechainIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
-import { PendingRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema, PendingRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
 import { PendingProviderActionSchema } from '../pending/pendingProviderAction.js';
 import { AcceptedPendingSettlementResponseV1Schema } from '../pending/acceptedPendingSettlementV1.js';
 import { SessionPendingEnqueueByMachineFieldsV1, refineSessionPendingMachineEqualityEvidenceV1 } from './sessionPendingMachineAdmissionV1.js';
@@ -23,11 +23,12 @@ export const SessionExecutionRunPendingEnqueueRequestV1Schema = lazyZodSchema(()
   ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
   v: z.literal(1),
   localId: PendingLocalIdSchema,
-  targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+  // Without an explicit target, Home admits input on the Session's committed computer.
+  targetMachineId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   content: StrictSessionStoredMessageContentEnvelopeSchema,
-  usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+  usageTimingV1: UsageWriteTimingBoundsV1Schema,
   messageRole: z.optional(z.unknown()),
-  requestedAction: z.optional(PendingRequestedActionV1Schema),
+  requestedAction: z.optional(PendingMessageRequestedActionV1Schema),
   reply: z.optional(SessionMessageReplyAdmissionV1Schema),
 }));
 export type SessionExecutionRunPendingEnqueueRequestV1 = z.infer<typeof SessionExecutionRunPendingEnqueueRequestV1Schema>;
@@ -64,6 +65,9 @@ export const SessionPendingExecutionRunMaterializeNextRequestV2Schema = lazyZodS
   ...executionRunTargetFields,
   deliveryTiming: z.enum(['after_foreground_ready', 'after_runtime_idle']),
   foregroundState: z.enum(['ready', 'active_steerable', 'active_unsteerable']),
+  /** Run publisher carries the waiting inputs Home observed before it started this turn. */
+  waitingSendNowLocalIds: z.optional(z.array(PendingLocalIdSchema)),
+  togetherWithLocalId: z.optional(PendingLocalIdSchema),
 }));
 export type SessionPendingExecutionRunMaterializeNextRequestV2 = z.infer<typeof SessionPendingExecutionRunMaterializeNextRequestV2Schema>;
 
@@ -72,7 +76,7 @@ export const SessionPendingExecutionRunAcceptedRequestV2Schema = lazyZodSchema((
   localId: PendingLocalIdSchema,
   acceptedDelivery: z.optional(SessionMessageAcceptedDeliveryContentV1Schema),
   /** Added delivery component only; settlement merges with retained whole-message timing. */
-  usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+  usageTimingV1: UsageWriteTimingBoundsV1Schema,
   acceptedTurn: z.optional(SessionMessageAcceptedTurnV1Schema),
 }));
 export type SessionPendingExecutionRunAcceptedRequestV2 = z.infer<typeof SessionPendingExecutionRunAcceptedRequestV2Schema>;
@@ -107,6 +111,7 @@ export const SessionPendingExecutionRunMaterializeNextResponseV2Schema = lazyZod
     ok: z.literal(true), didMaterialize: z.literal(true), didWrite: z.boolean(),
     authorAccountId: z.nullable(z.string().check(z.minLength(1))),
     message: materializedMessage,
+    waitingSendNowLocalIds: z.optional(z.array(PendingLocalIdSchema)),
     deliveryState: providerDeliveryState,
   }),
   z.strictObject({
@@ -147,9 +152,12 @@ export const SessionPendingExecutionRunBlockRequestV2Schema = lazyZodSchema(() =
   sessionId: asProtocolZod(SessionIdSchema),
   recipient: ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
   localId: PendingLocalIdSchema,
-  reason: PendingDeliveryBlockedReasonSchema,
+  reason: z.union([PendingDeliveryBlockedReasonSchema, z.literal('preparation_pending')]),
+  claimUpdatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
-}));
+}).check(z.refine(request => request.reason === 'preparation_pending'
+  ? request.claimUpdatedAt !== undefined && request.runtimeIssueV1 === undefined
+  : request.claimUpdatedAt === undefined)));
 export type SessionPendingExecutionRunBlockRequestV2 = z.infer<typeof SessionPendingExecutionRunBlockRequestV2Schema>;
 export const SessionPendingExecutionRunBlockResponseV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),

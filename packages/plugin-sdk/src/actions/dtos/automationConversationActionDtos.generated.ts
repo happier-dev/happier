@@ -73,7 +73,7 @@ export type AutomationConversationActionResultById = {
     };
     readonly "automation.conversation.target.verify": {
         kind: 'notVerified';
-        reason: 'notFound' | 'resultDeliveryUnsupported' | 'scopedTriggerIdentityMismatch';
+        reason: 'encryptedKeptStartUnsupported' | 'notFound' | 'resultDeliveryUnsupported' | 'scopedTriggerIdentityMismatch';
     } | {
         kind: 'verified';
     };
@@ -83,7 +83,7 @@ export type AutomationConversationActionResultById = {
         checkpointSafe: false;
     } | {
         kind: 'refused';
-        reason: 'bot_paused' | 'repositoryWriteAccessDenied' | 'repositoryWriteAccessUnknown' | 'scopedTriggerIdentityMismatch' | 'watchCompleted';
+        reason: 'bot_paused' | 'repositoryWriteAccessDenied' | 'repositoryWriteAccessUnknown' | 'scopedTriggerIdentityMismatch' | 'targetUnavailable' | 'watchCompleted';
         checkpointSafe: true;
     } | ActionDtoShape_39c4227db2b73075;
 };

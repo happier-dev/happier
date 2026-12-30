@@ -31,7 +31,6 @@ type McpRegistrationFamily = 'mcp.servers' | 'mcp.discoverySources';
 type McpResultProjector<T> = (result: T, redact: (value: string) => string) => T;
 
 export type StablePluginMcpServerRegistration = Readonly<{
-    occurrenceId: string;
     qualifiedId: string;
     isCurrent(): boolean;
     listTools(
@@ -85,7 +84,6 @@ export type StablePluginMcpServerRegistration = Readonly<{
 }>;
 
 export type StablePluginMcpDiscoveryRegistration = Readonly<{
-    occurrenceId: string;
     qualifiedId: string;
     isCurrent(): boolean;
     discover(
@@ -299,11 +297,10 @@ function validateActive(seed: PluginInvocationServicesSeed, hostDisposed: boolea
 }
 
 function assertRegistrationCurrent(
-    registration: Readonly<{ occurrenceId: string; qualifiedId: string; isCurrent(): boolean }>,
-    occurrenceId: string,
+    registration: Readonly<{ qualifiedId: string; isCurrent(): boolean }>,
     ref: PluginMcpServerRef,
 ): void {
-    if (registration.occurrenceId !== occurrenceId || registration.qualifiedId !== qualifiedId(ref) || !registration.isCurrent()) {
+    if (registration.qualifiedId !== qualifiedId(ref) || !registration.isCurrent()) {
         fail('plugin_mcp_registration_stale', 'MCP registration is no longer current');
     }
 }
@@ -468,7 +465,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     const registration = params.readServer(ref);
                     if (registration !== null) {
                         try {
-                            assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                            assertRegistrationCurrent(registration, ref);
                             state = 'available';
                         } catch {
                             code = 'plugin_mcp_registration_stale';
@@ -528,7 +525,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                 );
                 registration = params.readServer(ref);
                 if (registration === null) fail('plugin_mcp_server_unavailable', 'MCP server did not register after activation');
-                assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                assertRegistrationCurrent(registration, ref);
             }
 
             async function invokeResult<T>(
@@ -574,7 +571,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                 async listTools(request: Readonly<{ cursor?: string; limit?: number; signal?: AbortSignal }> = {}) {
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const peerCursor = request.cursor === undefined ? undefined : toolCursors.read(request.cursor);
                     validateLimit(request.limit);
                     const result = await withCancellation(async () => {
@@ -589,7 +586,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             transport => transport.listTools(peerRequest));
                     }, [seed.signal, request.signal]);
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const validated = result;
                     return Object.freeze({
                         items: validated.items,
@@ -599,7 +596,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                 async callTool(name: string, input: JsonValue, callOptions: Readonly<{ signal?: AbortSignal }> = {}) {
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     if (typeof name !== 'string' || name.length === 0) {
                         fail('plugin_mcp_tool_name_invalid', 'MCP tool name is invalid');
                     }
@@ -614,14 +611,14 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                         [seed.signal, callOptions.signal],
                     );
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     return result;
                 },
                 async listResources(request: Readonly<{ cursor?: string; signal?: AbortSignal }> = {}) {
                     const { publicMcpResourcePageSchema } = await import('./mcpPublicDtoSchemas');
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const peerCursor = request.cursor === undefined ? undefined : resourceCursors.read(request.cursor);
                     const result = await withCancellation(async () => {
                         await revalidateFinalPolicy(Object.freeze({ seed, operation: 'listTools', ref: frozenRef }));
@@ -634,7 +631,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             transport => transport.listResources(peerRequest));
                     }, [seed.signal, request.signal]);
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const validated = result;
                     return Object.freeze({
                         items: validated.items,
@@ -646,7 +643,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     const { publicMcpResourceTemplatePageSchema } = await import('./mcpPublicDtoSchemas');
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const peerCursor = request.cursor === undefined ? undefined : resourceTemplateCursors.read(request.cursor);
                     const result = await withCancellation(async () => {
                         await revalidateFinalPolicy(Object.freeze({ seed, operation: 'listTools', ref: frozenRef }));
@@ -659,7 +656,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             transport => transport.listResourceTemplates(peerRequest));
                     }, [seed.signal, request.signal]);
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const validated = result;
                     return Object.freeze({
                         items: validated.items,
@@ -672,7 +669,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateNonEmptyText(uri, 'MCP resource URI');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const result = await withCancellation(async () => {
                         await revalidateFinalPolicy(Object.freeze({ seed, operation: 'listTools', ref: frozenRef }));
                         return invokeResult(result => validateReadResourceResult(result, publicMcpReadResourceResultSchema),
@@ -680,7 +677,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             transport => transport.readResource(uri, readOptions));
                     }, [seed.signal, readOptions.signal]);
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const validated = result;
                     return Object.freeze({
                         contents: validated.contents,
@@ -696,7 +693,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     validateNonEmptyText(uri, 'MCP resource URI');
                     if (typeof listener !== 'function') fail('plugin_mcp_input_invalid', 'MCP resource listener is invalid');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     let disposeStaleSubscription: (() => Promise<void>) | null = null;
                     let retiredBeforeSubscriptionAvailable = false;
                     let retirementError: unknown;
@@ -710,7 +707,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             try {
                                 validateActive(seed, disposed);
                                 if (registration !== null) {
-                                    assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                                    assertRegistrationCurrent(registration, ref);
                                 }
                                 await withCancellation(async () => {
                                     await revalidateFinalPolicy(Object.freeze({
@@ -781,7 +778,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     }
                     try {
                         validateActive(seed, disposed);
-                        if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                        if (registration !== null) assertRegistrationCurrent(registration, ref);
                     } catch (error) {
                         await subscription.dispose();
                         throw error;
@@ -792,7 +789,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     const { publicMcpPromptPageSchema } = await import('./mcpPublicDtoSchemas');
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const peerCursor = request.cursor === undefined ? undefined : promptCursors.read(request.cursor);
                     const result = await withCancellation(async () => {
                         await revalidateFinalPolicy(Object.freeze({ seed, operation: 'listTools', ref: frozenRef }));
@@ -805,7 +802,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             transport => transport.listPrompts(peerRequest));
                     }, [seed.signal, request.signal]);
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const validated = result;
                     return Object.freeze({
                         items: validated.items,
@@ -822,7 +819,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                     if (clientDisposed) fail('plugin_mcp_client_disposed', 'MCP client has been disposed');
                     validateNonEmptyText(name, 'MCP prompt name');
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const boundedArgs = args === undefined
                         ? undefined
                         : clonePlainJson(args, 'plugin_mcp_input_invalid') as Readonly<Record<string, string>>;
@@ -841,7 +838,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                             transport => transport.getPrompt(name, boundedArgs, promptOptions));
                     }, [seed.signal, promptOptions.signal]);
                     validateActive(seed, disposed);
-                    if (registration !== null) assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+                    if (registration !== null) assertRegistrationCurrent(registration, ref);
                     const validated = result;
                     return Object.freeze({
                         messages: validated.messages,
@@ -905,7 +902,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
             }, [seed.signal, options.signal]);
             const registration = params.readDiscoverySource(ref);
             if (registration === null) fail('plugin_mcp_discovery_source_unavailable', 'MCP discovery source did not register after activation');
-            assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+            assertRegistrationCurrent(registration, ref);
             const result = await withCancellation(async () => {
                 await revalidateFinalPolicy(Object.freeze({ seed, operation: 'discover', ref }));
                 return invokePeer(() => registration.discover({
@@ -914,7 +911,7 @@ export function createStablePluginMcpHost(params: StablePluginMcpHostParams): St
                 ...(query.limit === undefined ? {} : { limit: query.limit }),
                 }, seed, options));
             }, [seed.signal, options.signal]);
-            assertRegistrationCurrent(registration, seed.occurrenceId, ref);
+            assertRegistrationCurrent(registration, ref);
             const clonedResult = clonePlainJson(result, 'plugin_mcp_result_invalid');
             if (typeof clonedResult !== 'object' || clonedResult === null || Array.isArray(clonedResult)) {
                 fail('plugin_mcp_result_invalid', 'MCP discovery result must be an object');

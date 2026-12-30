@@ -1,7 +1,8 @@
-import { mkdir } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { mkdir, rename } from 'node:fs/promises';
+import { basename, delimiter, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { CURSOR_PLUGIN } from '@happier-dev/plugins-cursor';
 import { DROID_PLUGIN } from '@happier-dev/plugins-droid';
@@ -18,15 +19,23 @@ it.each([
   const activation = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate } });
   try {
     const preflight = activation.registration('agents', agentId)?.preflightSessionControls;
-    const definition = plugin.manifest.contributes.agents.find((entry) => entry.id === agentId);
-    const cli = definition?.cli;
-    if (!preflight || !definition || !cli) throw new Error('Expected the bundled ACP preflight declaration');
+    const definition = PluginAgentContributionV2Schema.parse(plugin.manifest.contributes.agents?.find(entry => entry.id === agentId));
+    const cli = definition.cli;
+    if (!preflight || !cli) throw new Error('Expected the bundled ACP preflight declaration');
     await withEngine(async (engine) => {
       const executable = engine.writePreflightExecutable(executableName);
+      const cursorBinDir = join(engine.cwd, process.platform === 'win32' ? 'cursor-agent' : '.local/bin');
+      if (agentId === 'cursor') {
+        await mkdir(cursorBinDir, { recursive: true });
+        await rename(executable, join(cursorBinDir, basename(executable)));
+      }
       const env = { ...process.env, ...engine.env, HAPPIER_HOME_DIR: engine.cwd,
-        PATH: [engine.cwd, process.env.PATH].filter(Boolean).join(delimiter) };
+        ...(agentId === 'cursor' ? {
+          HOME: engine.cwd, USERPROFILE: engine.cwd, LOCALAPPDATA: engine.cwd, HAPPIER_CURSOR_PATH: '',
+        } : {}),
+        PATH: agentId === 'cursor' ? engine.cwd : [engine.cwd, process.env.PATH].filter(Boolean).join(delimiter) };
       const pluginSettings = agentId === 'cursor' ? {
-        daemon: { cursorBinaryPath: executable, cursorAgentFallbackEnabled: false },
+        daemon: { cursorAgentFallbackEnabled: false },
       } : undefined;
       const projected = projectAgentPreflightSessionControlsCatalogEntry({
         agentId, preflightSessionControls: preflight,
@@ -34,8 +43,7 @@ it.each([
           agentId, pluginId: plugin.manifest.id, title: definition.title, cli,
         }),
         agentCliSystemTool: { toolId },
-        systemTools: (agentId === 'cursor' ? [toolId, 'cursor-agent-no-fallback'] : [toolId])
-          .map(id => ({ id, title: id, executableNames: [executableName] })),
+        systemTools: PluginManifestV2Schema.parse(plugin.manifest).contributes.systemTools,
         retirementSignal: new AbortController().signal, isCurrent: () => true,
       });
       const params = {

@@ -20,7 +20,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
-installSessionFilesViewBoundaries({ platformOS: 'web' });
+const viewport = { width: 900, height: 600, scale: 1, fontScale: 1 };
+installSessionFilesViewBoundaries({ platformOS: 'web', reactNativeOverrides: { Dimensions: { get: () => viewport } } });
 await prepareSessionFilesViewTestkit();
 const [
     { ReviewChangesHost: RetainedReviewChangesHost },
@@ -206,7 +207,29 @@ it('keeps sealed finding excerpts readable without a capture or Machine read', a
         view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
     expect(screen.findHostByTestId('review-changes-sealed-excerpts')).not.toBeNull();
     expect(screen.getTextContent()).toContain('sealed text remains readable');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.noComparisonAvailable'));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.noMachineReason'));
     expect(fixture.requests).toEqual([]);
+    await screen.unmount();
+});
+
+it.each([
+    ['lines of the file', 'workingTree', undefined, true],
+    ['a finding the computer read from one side of the changes', 'diffSide', { title: 'Finding', summary: 'Why', severity: 'low', category: 'correctness' }, true],
+    ['added and deleted lines a person picked together', 'diffSide', undefined, false],
+] as const)('numbers a saved excerpt only when it knows its lines: %s', async (_name, source, finding, numbered) => {
+    fixture = await createSessionFilesViewFixture({ machine: null });
+    const { ReviewChangesHost } = await import('./ReviewChangesHost');
+    const comment = buildReviewCommentFixture({ id: 'excerpt', anchor: { kind: 'line', filePath: 'src/a.ts', line: 417 },
+        ...(finding ? { finding: { id: 'excerpt', ...finding } } : {}),
+        snapshot: { kind: 'text', selectedLinesHash: 'sealed-lines', contextWindowHash: 'sealed-context', capturedAt: 1, fileLength: 900, source,
+            isUncommitted: false, isUntracked: false, beforeContext: [], selectedLines: ['picked line'], afterContext: ['line after it'],
+            truncated: false, hasBidiControls: false, likelyMinified: false } });
+    const screen = await fixture.render(<ReviewChangesHost reviewId="shared-review" roundOrdinal={2}
+        scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} capture={null} comments={[comment]}
+        view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
+    expect(screen.getTextContent()).toContain('line after it');
+    expect(screen.getTextContent().includes('418')).toBe(numbered);
     await screen.unmount();
 });
 
@@ -240,7 +263,7 @@ it('retries the same capture after a transient failure on a computer with unknow
     const machineId = 'teammates-computer';
     const row = createPlainMachineRowFixture({ id: machineId, accountId: 'alice' });
     fixture = await createSessionFilesViewFixture({ machine: null, rootPath: '/repo', request: async (url, init) => {
-        const path = new URL(url).pathname;
+        const path = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).pathname;
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId ? row : null);
         if (path === `/v1/machines/${machineId}`) return Response.json({ machine: row });
         return null;
@@ -336,7 +359,7 @@ it('reads and updates saved Walkthrough marks under the captured repository root
             sessionId: fixture.session.id } } satisfies
             ReviewRoundComparisonCaptureV1 } as const;
     const stop = { id: 'saved', title: 'The changed sum', explanationMarkdown: 'The total changed.', changeRefs: ['total-change'] };
-    loadSavedScmDiffSummaryResult({ sessionId: fixture.session.id, scope, result: {
+    loadSavedScmDiffSummaryResult({ cwd: '/repo', sessionId: fixture.session.id, scope, result: {
         resultId: 'saved-reviewed-comparison', revision: 1, canUndo: false, output: {
             success: true, sourceKey: comparison.id, metadata: { source, sourceKey: comparison.id }, comparison,
             requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'complete',
@@ -405,7 +428,7 @@ it('keeps the viewed marks for one retained comparison across Files and Walkthro
         capture: { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId: comparison.id, source } } satisfies
             ReviewRoundComparisonCaptureV1 } as const;
     const stop = { id: 'saved', title: 'The changed sum', explanationMarkdown: 'The total changed.', changeRefs: ['total-change'] };
-    loadSavedScmDiffSummaryResult({ machineId: 'm1', scope, result: {
+    loadSavedScmDiffSummaryResult({ cwd: '/repo', machineId: 'm1', scope, result: {
         resultId: 'saved-reviewed-comparison', revision: 1, canUndo: false, output: {
             success: true, sourceKey: comparison.id, metadata: { source, sourceKey: comparison.id }, comparison,
             requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'complete',

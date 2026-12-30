@@ -16,6 +16,7 @@ export type DaemonOwnershipEnvironmentVariables = DaemonOwnershipEnvironment;
 export type HappyProcessInfo = {
   pid: number;
   command: string;
+  argv?: readonly string[];
   type: string;
   daemonOwnershipEnvironmentVariables?: DaemonOwnershipEnvironmentVariables;
 };
@@ -159,7 +160,9 @@ export async function findAllHappyProcesses(): Promise<HappyProcessInfo[]> {
   if (snapshot.status !== 'ok') return [];
   return snapshot.rows.flatMap(row => {
     const classified = classifyHappyProcess(projectDoctorProcessInfo(row));
-    return classified ? [classified] : [];
+    return classified
+      ? [{ ...classified, ...(process.platform === 'win32' && row.argv ? { argv: row.argv } : {}) }]
+      : [];
   });
 }
 

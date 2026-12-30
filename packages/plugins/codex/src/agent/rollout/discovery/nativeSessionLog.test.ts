@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -135,6 +136,26 @@ describe('resolveCodexNativeSessionLogPath', () => {
     await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBeNull();
     await writeMeta(VENDOR_RESUME_ID, cwd);
     await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBe(rolloutPath);
+  });
+
+  it('verifies a compressed rollout folder and prefers the plain sibling when present', async () => {
+    const cwd = join(root, 'workspace');
+    const otherCwd = join(root, 'other-workspace');
+    const metadata = (directory: string) => JSON.stringify({
+      type: 'session_meta', payload: { id: VENDOR_RESUME_ID, cwd: directory },
+    }) + '\n';
+    await rm(rolloutPath);
+    await writeFile(`${rolloutPath}.zst`, zstdCompressSync(metadata(cwd)));
+    const input = {
+      vendorResumeId: VENDOR_RESUME_ID, env: { CODEX_HOME: codexHome }, expectedWorkingDirectory: cwd,
+    };
+
+    await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBe(`${rolloutPath}.zst`);
+    await expect(resolveCodexNativeSessionLogPath({ ...input, expectedWorkingDirectory: otherCwd })).resolves.toBeNull();
+
+    await writeFile(rolloutPath, metadata(otherCwd));
+    await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBeNull();
+    await expect(resolveCodexNativeSessionLogPath({ ...input, expectedWorkingDirectory: otherCwd })).resolves.toBe(rolloutPath);
   });
 
   it('finds an archived rollout with the same exact vendor-resume suffix', async () => {

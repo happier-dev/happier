@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
@@ -10,6 +11,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
+import type { SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
@@ -24,6 +26,7 @@ import { decodeStoredCredentials, type StoredCredentials } from '../../../../../
 import { createCliActionExecutorFromCredentials } from '../../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { observeSessionSocketEvents } from '../../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
 import { collectReviewedApproval } from '../sessionMcpAgent';
+import { joinSessionStart } from '../joinSessionStart';
 import { acquireRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness } from '../../../../../apps/cli/src/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '../../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext } from '../../../../../apps/cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -72,6 +75,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
   /** Real TLS ingress; a guest network may name its actual controller-side interface. */
   guestReachableHome?: boolean | Readonly<{ host: string }>;
   serverEnv?: EnvOverrides;
+  serverStartupTimeoutMs?: number;
   dbProvider?: TestDbProvider;
   serverPreloadModules?: readonly string[];
   requestObservation?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
@@ -98,7 +102,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
     const host = typeof params.guestReachableHome === 'object' ? params.guestReachableHome.host
       : Object.values(networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address;
     if (!host) throw new Error('Guest Home fixture requires a non-loopback IPv4 interface');
-    tls = await createEphemeralTlsServerFixture({ additionalIpAddresses: [host] });
+    tls = await createEphemeralTlsServerFixture(isIP(host)
+      ? { additionalIpAddresses: [host] } : { additionalDnsNames: [host] });
     try {
       ingress = await startHttpRequestRecordingProxy({ ...params.requestObservation,
         targetBaseUrl: homeTarget, listenHost: host,
@@ -129,8 +134,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
   const loadPersonActions = async () => params.personActionClient ?? await import('@happier-tests/ui-action-client');
   const personActions = params.personActionSurface === 'coreAction' ? loadPersonActions() : undefined;
   void personActions?.catch(() => {}); // The person client reports the rejection.
-  const server = await startServerLight({ testDir: join(params.testDir, 'server'), port,
-    dbProvider: params.dbProvider ?? 'postgres', extraEnv: serverEnv }).catch(async error => {
+  const startHome = (dataDirMode: 'fresh' | 'reuse-existing') => startServerLight({ testDir: join(params.testDir, 'server'), port,
+    dbProvider: params.dbProvider ?? 'postgres', extraEnv: serverEnv, startupTimeoutMs: params.serverStartupTimeoutMs, dataDirMode });
+  let server = await startHome('fresh').catch(async error => {
       try { await (ingress ?? requestProxy)?.stop(); } finally {
         if (previousCertificates) setDefaultCACertificates(previousCertificates);
         await tls?.cleanup();
@@ -156,6 +162,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
     const advertisedServerId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
     if (!advertisedServerId) throw new Error('Fixture Home identity unavailable');
     const serverId = advertisedServerId;
+    const actionHome = { serverId, serverApiUrl: actionServerApiUrl };
     async function createPlainAccount() {
       const auth = await createTestAccountRecoveryAuth(server.baseUrl, await createTestAuth(server.baseUrl));
       // The Home decides the mode of a new Account; an existing one switches only through a client migration.
@@ -205,25 +212,24 @@ export async function startProjectDaemonFixture(params: Readonly<{
             serverUrl: actionServerApiUrl, scope: 'user' }, { onConnected: resolve, onError: reject });
           disposals.push(() => automationObserver.dispose());
         });
-        const openInvocationContext = async (cliCredentials: StoredCredentials) => {
+        const openInvocationContext = (cliCredentials: StoredCredentials) => runWithServerHttpBaseUrl(actionHome, async () => {
           const observation = acquireRequesterAccountEncryptionCurrentness({ accountId,
             token: cliCredentials.token, serverBaseUrl: actionServerApiUrl });
           disposals.push(() => observation.dispose());
           const currentness = await observation.readWitness();
-          const snapshot = await runWithServerHttpBaseUrl(actionServerApiUrl, () => bootstrapAccountSettingsContext({
+          const snapshot = await bootstrapAccountSettingsContext({
             credentials: cliCredentials, mode: 'blocking', publication: 'invocation', allowCacheFallback: false,
             expectedAccountEncryptionMode: currentness.mode, minSettingsVersion: currentness.settingsVersion,
             honorAccountSettingsModeEnv: false,
-          }));
+          });
           const isCurrent = async (signal?: AbortSignal) => {
             if (!live || signal?.aborted) return false;
             if (observation.isCurrent(currentness)) return true;
             const observed = await observation.read(signal);
             return live && !signal?.aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
           };
-          const savedSecretOperationContext = runWithServerHttpBaseUrl(actionServerApiUrl,
-            () => createInvocationSavedSecretOperationContextV1({ credentials: cliCredentials, snapshot,
-              serverHttpBaseUrl: actionServerApiUrl, isCurrent }));
+          const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: cliCredentials, snapshot,
+            serverHttpBaseUrl: actionServerApiUrl, isCurrent });
           disposals.push(async () => { savedSecretOperationContext.withdrawCatalog(); await savedSecretOperationContext.isCurrent(); });
           const settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness,
             operationContext: savedSecretOperationContext });
@@ -237,16 +243,16 @@ export async function startProjectDaemonFixture(params: Readonly<{
             if (!current) throw new Error('Project Account settings lifetime retired');
             return current;
           }, savedSecretOperationContext);
-          const ensureSettingsCurrent = async (signal?: AbortSignal) => {
+          const ensureSettingsCurrent = (signal?: AbortSignal) => runWithServerHttpBaseUrl(actionHome, async () => {
             if (!await settingsPublication.ensureCurrent(signal)) throw new Error('Project Account settings unavailable');
             if (!await approvalProfiles.ensureCurrent(signal)) throw new Error('Project Account approval profiles unavailable');
-          };
+          });
           const executorOptions = { credentials: cliCredentials, readCredentials: async () => cliCredentials,
-            serverId, serverIdentityId: serverId, serverApiUrl: actionServerApiUrl,
+            ...actionHome, serverIdentityId: serverId,
             actionsSettingsProvider, savedSecretOperationContext };
           return { isCurrent, ensureSettingsCurrent, executorOptions,
             executor: createCliActionExecutorFromCredentials(executorOptions) };
-        };
+        });
         const createCliActions = async (cliCredentials: StoredCredentials) => {
           let invocation = await openInvocationContext(cliCredentials);
           // The product admits each request at the Account's present encryption identity. A predecessor
@@ -332,6 +338,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
           return readDecryptedSessionMetadataV2({ ...request, credentials });
         };
         const account = { name, auth, terminal, credentials,
+          serverHttpBaseUrl: actionServerApiUrl, accountEncryptionMode: plain ? 'plain' as const : 'e2ee' as const,
           ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: cliAuthMode }), cliAuthMode,
           /** Only post-quantum enrollment switches an Account's sign-in proof. */
@@ -385,7 +392,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             compose: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['submitSessionMessage'],
             openSession: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['openSession']) => Promise<T>,
             options: Readonly<{ presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>;
-              surface?: 'coreAction'; confirmation?: 'presented' | 'direct' }> = {}): Promise<T> {
+              surface?: 'coreAction' | 'appShell'; confirmation?: 'presented' | 'direct' }> = {}): Promise<T> {
             const { connectUiPersonActionClient, connectUiSignedInActionClient } = await (personActions ?? loadPersonActions());
             const signIn = personSignIn;
             const { presentation } = options;
@@ -456,7 +463,12 @@ export async function startProjectDaemonFixture(params: Readonly<{
       return (actionId, input, context) => account.withPersonActionClient(
         execute => execute(actionId, input, context), { surface: 'coreAction' });
     }
-    return { server, serverId, sourceOptions, actionServerApiUrl, personActionConnection, requestProxy, createAccount,
+    return { get server() { return server; }, serverId, sourceOptions, actionServerApiUrl, personActionConnection, requestProxy, createAccount,
+      async restartHome(whileOff?: () => Promise<void>) {
+        await server.stop();
+        await whileOff?.();
+        server = await startHome('reuse-existing');
+      },
       resolveSessionControlExecute,
       // Public fixture CA only; native guests install it through ordinary OS trust.
       guestHomeCaCertificatePath: tls?.caCertificatePath,
@@ -472,6 +484,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
       options: Readonly<{
         agentTarget?: AgentExecutionTargetV1;
         permissionMode?: SessionPermissionMode;
+        connectedServices?: SessionSpawnNewActionInputV2['connectedServices'];
         useApprovalProfileDefaults?: boolean;
         surface?: 'person';
       }> = {}) {
@@ -480,7 +493,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
       const execute: Awaited<ReturnType<typeof resolveSessionControlExecute>> = options.surface === 'person'
         ? (actionId, input, context) => account.withPersonActionClient(run => run(actionId, input, context), { surface: 'coreAction' })
         : await resolveSessionControlExecute(account, machine);
-      const result = await execute('session.spawn_new', {
+      const started = await execute('session.spawn_new', {
         executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -488,8 +501,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
         ...(options.useApprovalProfileDefaults ? {} : { approvalProfileId: null }),
         configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
           permissionIntent: { value: permissionMode, updatedAtMs }, options: {} },
-        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+        connectedServices: options.connectedServices ?? { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
       });
+      const result = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, started);
       if (!result.ok) {
         const failedRequests = requestProxy?.entries().filter(request => request.statusCode !== null && request.statusCode >= 400)
           .map(({ method, path, statusCode }) => ({ method, path: new URL(path, server.baseUrl).pathname, statusCode }));
@@ -536,7 +550,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const claudeConfigDir = join(homeDir, '.claude');
         await Promise.all([mkdir(workspaceDir, { recursive: true }), mkdir(claudeConfigDir, { recursive: true })]);
         const enrollment = await (async () => {
-          if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
+          if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId,
+            cliServerId: options.pairedHome.serverId, accountToken: account.auth.token });
           if (params.daemonAuthentication === 'unconfirmed-terminal'
             || (params.daemonAuthentication && account.terminalProofSuite !== 'ml-dsa-65')) {
             const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth, account.terminalProofSuite);
@@ -575,11 +590,11 @@ export async function startProjectDaemonFixture(params: Readonly<{
         return { get daemon() { return daemon; }, homeDir, workspaceDir,
           /** What a command typed on this computer runs with. */
           cliEnv: env, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
-          /** With `whileOff` the daemon is killed, not stopped, and starts again once that has settled. */
-          async restart(whileOff?: () => Promise<void>) {
+          /** A callback runs while the daemon is down after a crash. A graceful restart keeps running Agents. */
+          async restart(whileOff?: (() => Promise<void>) | 'graceful') {
             if (options.preserveRuntimeOnRestart || whileOff) {
               daemon = await replaceTestDaemonWithoutStoppingSessions({ ...daemonOptions, originalDaemon: daemon,
-                ...(whileOff ? { afterOriginalDaemonExit: whileOff } : {}) });
+                ...(whileOff === 'graceful' ? { shutdown: whileOff } : whileOff ? { afterOriginalDaemonExit: whileOff } : {}) });
             } else {
               await daemon.stop();
               daemon = await launch();
@@ -594,6 +609,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
         return claimTestHomeOwner({ server, accountId,
           dbProvider: params.dbProvider ?? 'postgres', env: serverEnv });
       },
+      /** Stops every computer enrolled so far. The Home and its Accounts stay. */
+      stopDaemons: () => closeAll(takeDaemonClosers(), 'Project daemon cleanup failed'),
       stop,
     };
   } catch (error) {
@@ -601,19 +618,27 @@ export async function startProjectDaemonFixture(params: Readonly<{
     throw error;
   }
 
-  async function stop() {
+  function takeDaemonClosers() {
+    return daemons.splice(0).reverse().map(daemon => () => daemon.stop());
+  }
+
+  async function closeAll(closers: readonly (() => unknown)[], failure: string) {
     const errors: unknown[] = [];
-    for (const close of [...accountObservers].reverse().map(observer => () => observer.dispose())
-      .concat([...daemons].reverse().map(daemon => () => daemon.stop()))
+    for (const close of closers) {
+      try { await close(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, failure);
+  }
+
+  async function stop() {
+    await closeAll([...accountObservers].reverse().map(observer => () => observer.dispose())
+      .concat(takeDaemonClosers())
       .concat([...temporaryWorkspaceDirs].reverse().map(dir => () => rm(dir, { recursive: true, force: true })))
       .concat(async () => { await requestProxy?.stop(); }, () => server.stop(),
         async () => { await ingress?.stop(); }, async () => {
           if (previousCertificates) setDefaultCACertificates(previousCertificates);
           await tls?.cleanup();
-        })) {
-      try { await close(); } catch (error) { errors.push(error); }
-    }
-    if (errors.length) throw new AggregateError(errors, 'Project daemon fixture cleanup failed');
+        }), 'Project daemon fixture cleanup failed');
   }
 }
 

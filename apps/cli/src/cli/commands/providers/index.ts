@@ -106,17 +106,19 @@ function describeAuthoringCandidates(
   ].join('\n');
 }
 
-async function resolveTarget(args: readonly string[], deps: ProviderCliDependencies, facts: 'selected' | 'machine' | 'account' = 'selected') {
+type ProviderCliTargetDependencies = Pick<ProviderCliDependencies, 'connections'> & Partial<Pick<ProviderCliDependencies, 'loadSnapshot'>>;
+
+async function resolveTarget(args: readonly string[], deps: ProviderCliTargetDependencies, facts: 'selected' | 'machine' | 'account' = 'selected') {
   assertPositionalArity(args, 1);
-  const snapshot = await deps.loadSnapshot();
   const identity = positionalArgs(args)[0];
   const selectedMachineId = readFlag(args, '--machine');
-  // A selected Machine is reached through the canonical Action executor, which owns its access decision.
-  const machineId = selectedMachineId ?? snapshot.machineId;
+  // Explicit enable uses only the target's Action. Other commands can prepare a local credential.
+  const snapshot = facts === 'machine' && selectedMachineId ? undefined : await deps.loadSnapshot?.();
+  const machineId = requireValue(selectedMachineId ?? snapshot?.machineId, 'machine id');
   const described = await deps.connections.describe(facts === 'machine' || (facts === 'selected' && selectedMachineId) ? { machineId } : {});
   if (described.status === 'error') throwServiceError(described);
   const connection = resolveConnectionIdentity(requireValue(identity, 'connection id'), described.connections);
-  return { snapshot, connection, machineId, selectedMachineId };
+  return { connection, machineId, selectedMachineId };
 }
 
 async function readCustomProviderTemplate(path: string, deps: ProviderCliDependencies) {
@@ -193,6 +195,40 @@ function requiredScope(args: readonly string[]): 'account' | 'machine' {
     throw new ProviderCliError('invalid_arguments', '--scope must be account or machine');
   }
   return scope;
+}
+
+export async function executeProviderCliSetEnabled(
+  args: readonly string[], subcommand: 'enable' | 'disable', deps: ProviderCliTargetDependencies,
+): Promise<ProviderCliResult> {
+  assertNoRawSecretArguments(args);
+  assertOnlyAllowedFlags(args.slice(1), MACHINE_FLAGS);
+  // Turning off needs only the saved connection, so it also works for a computer that is offline.
+  const enable = subcommand === 'enable';
+  const { connection, machineId, selectedMachineId } = await resolveTarget(args.slice(1), deps, enable ? 'machine' : 'account');
+  const scope = selectedMachineId ? 'machine' as const : enable ? connection.scope ?? 'account' : 'connection' as const;
+  const name = `The Provider connection ${JSON.stringify(connection.connectionId)} (${connection.displayName})`;
+  const answer = (message: string, at = scope): ProviderCliResult => ({ ok: true, kind: `providers_${subcommand}`, data: {
+    connectionId: connection.connectionId, contributionKey: connection.contributionKey,
+    ...(at === 'machine' ? { machineId } : {}), scope: at, message,
+  } });
+  if (enable && selectedMachineId && connection.scope === 'account' && connection.authorized && !connection.authorizationError) {
+    return answer(`${name} is already enabled for your Account. Nothing was changed.`, 'account');
+  }
+  const result = await deps.connections.setEnabled({
+    action: 'setEnabled', machineId, connectionId: connection.connectionId, enabled: enable, scope,
+  });
+  if (result.status === 'error') throwServiceError(result);
+  if (scope !== 'machine') return answer(enable ? `${name} is now enabled for your Account.` : `${name} is now off for all computers.`);
+  if (!enable && result.grants.accountEnabled && connection.grants.enabledMachineIds.includes(machineId)) {
+    // The Account cannot see where the address leads or whose computer this is, so the answer names both conditions.
+    return answer(`The separate access of the computer ${JSON.stringify(machineId)} to ${name.replace(/^The/u, 'the')} was removed. `
+      + 'The connection is on for all computers, so that computer can still use it if the address is public there and the computer is not shared with you by another person. '
+      + `To turn it off everywhere, use Settings > Providers or "happier providers disable ${connection.connectionId}".`);
+  }
+  if (!enable && !connection.grants.enabledMachineIds.includes(machineId)) {
+    return answer(`${name} was already off on the computer ${JSON.stringify(machineId)}. Nothing was changed.`);
+  }
+  return answer(`${name} is now ${enable ? 'on for' : 'off on'} the computer ${JSON.stringify(machineId)}. Other computers stay as they were.`);
 }
 
 export async function executeProvidersCommand(
@@ -306,36 +342,7 @@ export async function executeProvidersCommand(
       contributionKey: resolved.contributionKey,
     } };
   }
-  if (subcommand === 'enable' || subcommand === 'disable') {
-    assertOnlyAllowedFlags(args.slice(1), MACHINE_FLAGS);
-    // Turning off needs only the saved connection, so it also works for a computer that is offline.
-    const enable = subcommand === 'enable';
-    const { connection, machineId, selectedMachineId } = await resolveTarget(args.slice(1), deps, enable ? 'machine' : 'account');
-    const scope = selectedMachineId ? 'machine' as const : enable ? connection.scope ?? 'account' : 'connection' as const;
-    const name = `The Provider connection ${JSON.stringify(connection.connectionId)} (${connection.displayName})`;
-    const answer = (message: string, at = scope): ProviderCliResult => ({ ok: true, kind: `providers_${subcommand}`, data: {
-      connectionId: connection.connectionId, contributionKey: connection.contributionKey,
-      ...(at === 'machine' ? { machineId } : {}), scope: at, message,
-    } });
-    if (enable && selectedMachineId && connection.scope === 'account' && connection.authorized && !connection.authorizationError) {
-      return answer(`${name} is already on for all computers, so also on the computer ${JSON.stringify(machineId)}. Nothing was changed.`, 'account');
-    }
-    const result = await deps.connections.setEnabled({
-      action: 'setEnabled', machineId, connectionId: connection.connectionId, enabled: enable, scope,
-    });
-    if (result.status === 'error') throwServiceError(result);
-    if (scope !== 'machine') return answer(`${name} is now ${enable ? 'on' : 'off'} for all computers.`);
-    if (!enable && result.grants.accountEnabled && connection.grants.enabledMachineIds.includes(machineId)) {
-      // The Account cannot see where the address leads or whose computer this is, so the answer names both conditions.
-      return answer(`The separate access of the computer ${JSON.stringify(machineId)} to ${name.replace(/^The/u, 'the')} was removed. `
-        + 'The connection is on for all computers, so that computer can still use it if the address is public there and the computer is not shared with you by another person. '
-        + `To turn it off everywhere, use Settings > Providers or "happier providers disable ${connection.connectionId}".`);
-    }
-    if (!enable && !connection.grants.enabledMachineIds.includes(machineId)) {
-      return answer(`${name} was already off on the computer ${JSON.stringify(machineId)}. Nothing was changed.`);
-    }
-    return answer(`${name} is now ${enable ? 'on for' : 'off on'} the computer ${JSON.stringify(machineId)}. Other computers stay as they were.`);
-  }
+  if (subcommand === 'enable' || subcommand === 'disable') return executeProviderCliSetEnabled(args, subcommand, deps);
   if (subcommand === 'edit') {
     assertOnlyAllowedFlags(args.slice(1), EDIT_FLAGS);
     const advancedPath = readFlag(args, '--advanced-json');

@@ -7,7 +7,7 @@ beforeAll(loadSyncSingletonForTests);
 import { IDBDatabase, IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { Platform } from 'react-native';
 import { pendingDeliveryStatusV1ToPersistedFields, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
@@ -56,6 +56,25 @@ describe('pendingQueueV2 requested-action replay', () => {
   const outboxScope = { serverId: 'server-1', accountId: 'account-1' } as const;
 
   beforeEach(async () => await resetPendingQueueState(outboxScope));
+
+  it('refuses a new Run message while the person holds the Session stopped', async () => {
+    const sessionId = 'held-run-message';
+    const localId = 'input-for-held-run';
+    const session = buildSession({ sessionId, overrides: {
+      active: false, serverId: outboxScope.serverId, encryptionMode: 'plain',
+      metadata: { path: '/repo', host: 'computer',
+        sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 } },
+    } });
+    const request = vi.fn(async () => currentPendingAck('enqueue', { localId }));
+
+    await expect(enqueuePendingMessageV2({
+      sessionId, session, localId, recipient: { kind: 'execution_run', runId: 'held-run' },
+      targetMachineId: 'computer', text: 'held input', encryption: null, outboxScope,
+      serverWireMode: 'pending_input_v5', request,
+    })).rejects.toMatchObject({ code: 'held_by_person' });
+    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
 
   it('only presents a pending send as queued once Home acknowledges it', async () => {
     const sessionId = 'pending-visible-acknowledgement';
@@ -873,6 +892,33 @@ describe('pendingQueueV2 requested-action replay', () => {
     ]);
   });
 
+  it('rehydrates an uncertain Review input without scheduling it, while rearming ordinary Pending input', async () => {
+    const sessionId = 's_explicit_review_retry';
+    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+    const reviewLocalId = 'review-delivery-awaiting-person';
+    const ordinaryLocalId = 'ordinary-pending-delivery';
+    const text = 'Retry only when asked';
+    const request = vi.fn(async () => currentPendingAck('enqueue', { localId: reviewLocalId }));
+    await expect(enqueuePendingMessageV2({
+      sessionId, localId: reviewLocalId, text, request, outboxScope, serverWireMode: 'pending_input_v1',
+      encryption: await createPendingQueueEncryption({ sessionId }), retainForRetry: true,
+      reviewApplyRetrySelection: '["review",["finding"]]',
+    })).resolves.toMatchObject({ localId: reviewLocalId, accepted: false });
+    const rawRecord = { role: 'user' as const, content: { type: 'text' as const, text: 'Ordinary input' }, meta: {} };
+    await savePendingOutboxMessage({
+      sessionId, localId: ordinaryLocalId, createdAt: 1, text: rawRecord.content.text, rawRecord,
+      request: { v: 1, body: JSON.stringify({ localId: ordinaryLocalId, content: { t: 'plain', v: rawRecord }, messageRole: 'user' }) },
+    }, outboxScope);
+
+    storage.getState().removePendingMessage(sessionId, reviewLocalId);
+    expect(await replayPersistedPendingOutboxForSession(sessionId, outboxScope)).toEqual([ordinaryLocalId]);
+    expect(storage.getState().sessionPending[sessionId]?.messages).toContainEqual(expect.objectContaining({
+      localId: reviewLocalId, source: 'local_outbound', pendingOutboxScope: outboxScope,
+    }));
+    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toContainEqual(expect.objectContaining({ localId: reviewLocalId }));
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('does not auto-rearm failed same-scope custody on replay but permits explicit retry', async () => {
     const sessionId = 's_outbox_failed_replay';
     const localId = 'failed-replay-1';
@@ -1299,9 +1345,14 @@ describe('pendingQueueV2 requested-action replay', () => {
     ]);
   });
 
-  it.each(['direct rejoin', 'retry'] as const)(
-    'keeps explicit unsupported persisted requested action in custody and never transports it during %s',
-    async (operation) => {
+  it.each([
+    { operation: 'direct rejoin', requestedAction: { v: 999, kind: 'future_action' } },
+    { operation: 'retry', requestedAction: { v: 999, kind: 'future_action' } },
+    { operation: 'direct rejoin', requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION },
+    { operation: 'retry', requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION },
+  ])(
+    'keeps stored $requestedAction.kind out of ordinary Pending transport during $operation',
+    async ({ operation, requestedAction }) => {
       const sessionId = `s_unsupported_action_${operation.replace(' ', '_')}`;
       const localId = `unsupported-${operation.replace(' ', '-')}`;
       const rawRecord = { role: 'user' as const, content: { type: 'text' as const, text: 'unsupported' }, meta: {} };
@@ -1310,7 +1361,7 @@ describe('pendingQueueV2 requested-action replay', () => {
         sessionId, localId, createdAt: 1, text: 'unsupported', rawRecord,
         request: { v: 1, body: JSON.stringify({
           localId, content: { t: 'plain', v: rawRecord }, messageRole: 'user',
-          requestedAction: { v: 999, kind: 'future_action' },
+          requestedAction,
         }) },
       }, outboxScope));
       storage.getState().upsertPendingMessage(sessionId, {

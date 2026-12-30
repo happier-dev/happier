@@ -1,6 +1,7 @@
 import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 const DESTINATION_STORAGE_KEY = 'happierDefaultCaptureDestination';
+const SAVE_FAILURE_MESSAGE = 'Could not save that.';
 function normalizeLabel(value, fallback = 'session') {
   if (typeof value === 'string' && value.trim()) {
     return value.trim();
@@ -44,6 +45,7 @@ export function presentTabGroups(groups, now = Date.now()) {
     return {
       key: group.browserSessionId,
       sessionId: group.sessionId ?? null,
+      ...(group.sessionServerId ? { sessionServerId: group.sessionServerId } : {}),
       label: normalizeLabel(group.title?.replace(/^happier · /, '')),
       count: group.tabCount,
       color: group.color ?? 'grey',
@@ -57,25 +59,33 @@ export function presentTabGroups(groups, now = Date.now()) {
 /** What needs the person, most urgent first: a paused group to hand back, then a tab the agent had to skip. */
 function presentNotices(status, groups) {
   const notices = [];
-  const paused = groups.find((group) => group.status === 'paused');
-  if (paused) {
+  for (const paused of groups) {
+    if (paused.status !== 'paused') continue;
     notices.push({
       tone: 'amber',
       title: 'You took back control',
       body: `The agent paused in ${paused.label} and waits for you.`,
       actionLabel: 'Hand back',
+      actionAriaLabel: `Hand back ${paused.label}`,
       groupKey: paused.key,
     });
   }
-  const skipped = (status.groups ?? []).flatMap((group) => group.skippedTabs ?? [])[0];
-  if (skipped) {
+  for (const { skipped, alone } of (status.groups ?? []).flatMap((group) => (
+    (group.skippedTabs ?? []).map((tab) => ({ skipped: tab, alone: group.tabCount === 1 }))
+  ))) {
     const ownPage = skipped.reason === 'browser_page';
+    const unavailable = skipped.reason === 'daemon_unavailable';
     notices.push({
       tone: 'error',
       title: ownPage ? `Can’t control the ${skipped.title} tab` : `Happier left the ${skipped.title} tab alone`,
       body: ownPage
-        ? 'Chrome keeps its own pages off-limits to extensions. The agent skipped it.'
-        : 'This session isn’t allowed to control your tabs. The agent skipped it.',
+        ? 'Your browser keeps its own pages off-limits to extensions. The agent skipped it.'
+        : unavailable
+          // A group ends with its last tab, so a lone one has no group left to be dragged back into.
+          ? alone
+            ? 'To share this tab, open another page in its group first. Then drag this tab out of the group and back in.'
+            : 'To share this tab, drag it out of the group and back in while connected.'
+          : 'This session isn’t allowed to control your tabs. The agent skipped it.',
       actionLabel: 'Show tab',
       tabId: skipped.tabId,
     });
@@ -120,6 +130,10 @@ export function derivePopupViewModel(status, ui = {}) {
     } else {
       connectionText = machineLabel ? `Connected · ${machineLabel}` : 'Connected';
     }
+  } else if (status?.errorCode) {
+    connectionText = status.errorCode === 'daemon_unavailable'
+      ? 'Happier daemon is unavailable.'
+      : 'Could not connect to Happier.';
   }
 
   let privacyText = 'Happier sees grouped tabs and what you send.';
@@ -128,7 +142,7 @@ export function derivePopupViewModel(status, ui = {}) {
       ? 'Your tab groups stay in Chrome while it’s disconnected.'
       : 'Happier sees nothing until you connect and send it.';
   } else if (!supportsCdpAutomation) {
-    privacyText = 'Capture only · Happier sees only what you send.';
+    privacyText = 'Capture only · Happier sees only what you send. Use a Chromium browser to let agents control tabs.';
   }
 
   const notices = connected ? presentNotices(status, groups) : [];
@@ -140,14 +154,14 @@ export function derivePopupViewModel(status, ui = {}) {
   return {
     mode,
     connected,
+    connecting: status?.connecting === true,
     supportsCdpAutomation,
     connectionText,
     captureDisabled: !connected,
     privacyText,
     notices,
     groups,
-    // A group that is only paused or holds skipped tabs can still be withdrawn.
-    canDetachAll: supportsCdpAutomation && (status?.groups?.length ?? 0) > 0,
+    canDetachAll: supportsCdpAutomation && (status?.pendingAttachment === true || (status?.groups?.length ?? 0) > 0),
     consoleErrorCount,
     agentPointerVisible: status?.agentPointerVisible !== false,
     destination,
@@ -173,7 +187,9 @@ function buildGroupRow(group) {
   // The row opens its Session in Happier. A group no Session owns has nowhere to go and is only a fact.
   const row = document.createElement(group.sessionId ? 'a' : 'div');
   if (group.sessionId) {
-    row.href = `happier:///session/${encodeURIComponent(group.sessionId)}`;
+    const href = new URL(`happier:///session/${encodeURIComponent(group.sessionId)}`);
+    if (group.sessionServerId) href.searchParams.set('serverId', group.sessionServerId);
+    row.href = href.href;
     row.target = '_blank';
     row.rel = 'noopener';
   }
@@ -254,6 +270,7 @@ function buildNoticeStrip(notice, onAction) {
     btn.type = 'button';
     btn.className = 'btn secondary sm';
     btn.textContent = notice.actionLabel;
+    if (notice.actionAriaLabel) btn.setAttribute('aria-label', notice.actionAriaLabel);
     btn.addEventListener('click', () => onAction(notice));
     acts.appendChild(btn);
     strip.appendChild(acts);
@@ -281,6 +298,7 @@ async function initPopup() {
   const groupsEmpty = document.getElementById('groupsEmpty');
   const newGroupBtn = document.getElementById('newGroupBtn');
   const copySetupBtn = document.getElementById('copySetupBtn');
+  const connectBtn = document.getElementById('connectBtn');
   const setupHint = document.getElementById('setupHint');
 
   const captureSection = document.getElementById('captureSection');
@@ -327,7 +345,14 @@ async function initPopup() {
     moreMenuBtn.setAttribute('aria-expanded', String(open));
   }
 
-  function setFeedback(text, isError = false) {
+  let feedbackCause;
+  function setFeedback(text, isError = false, cause) {
+    // Once connected, a failed Send stays failed, but Happier being unavailable is no longer the reason to show.
+    if (cause === 'daemon_unavailable' && uiState.lastStatus?.connected) {
+      text = 'Could not send to Happier.';
+      cause = undefined;
+    }
+    feedbackCause = cause;
     if (!text) {
       feedbackText.textContent = '';
       feedbackText.hidden = true;
@@ -358,9 +383,11 @@ async function initPopup() {
       destinationTargetSelect.appendChild(el);
     }
 
-    const matched = uiState.selectedSessionId
-      ? options.find((option) => option.sessionId === uiState.selectedSessionId)
-      : options.find((option) => option.value === uiState.selectedGroupKey) ?? options[0];
+    const selected = options.find((option) => option.value === uiState.selectedGroupKey);
+    const sameSession = !selected && uiState.selectedSessionId
+      ? options.filter((option) => option.sessionId === uiState.selectedSessionId)
+      : [];
+    const matched = selected ?? (sameSession.length === 1 ? sameSession[0] : undefined);
     if (!matched) {
       destinationTargetSelect.selectedIndex = -1;
       destinationTargetLabel.textContent = 'Choose Session';
@@ -380,15 +407,18 @@ async function initPopup() {
   function render(status) {
     uiState.lastStatus = status;
     const vm = derivePopupViewModel(status, uiState);
+    if (vm.connected && feedbackCause === 'daemon_unavailable') setFeedback(feedbackText.textContent, true, feedbackCause);
 
     statusDot.classList.toggle('off', !vm.connected);
     statusText.textContent = vm.connectionText;
 
     detachAllBtn.hidden = !vm.canDetachAll;
-    disconnectBtn.hidden = !vm.connected;
+    disconnectBtn.hidden = !vm.connected && feedbackCause !== 'disconnect_save_failed';
     agentPointerBtn.hidden = !vm.supportsCdpAutomation;
     groupLogsNote.hidden = !vm.supportsCdpAutomation;
     agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
+    connectBtn.disabled = vm.connecting;
+    connectBtn.textContent = vm.connecting ? 'Connecting…' : 'Connect';
     refreshStatusBtn.textContent = vm.connected ? 'Refresh status' : 'Reconnect';
 
     if (vm.mode === 'offline') {
@@ -407,7 +437,8 @@ async function initPopup() {
           buildNoticeStrip(notice, async (n) => {
             if (typeof n.tabId === 'number' && chrome.tabs?.update) {
               try {
-                await chrome.tabs.update(n.tabId, { active: true });
+                const tab = await chrome.tabs.update(n.tabId, { active: true });
+                await chrome.windows.update(tab.windowId, { focused: true });
                 setFeedback('Switched to tab.');
               } catch {
                 setFeedback('Could not focus that tab.', true);
@@ -416,7 +447,8 @@ async function initPopup() {
               try {
                 const outcome = await chrome.runtime.sendMessage({ kind: 'popup_handback', groupKey: n.groupKey });
                 setFeedback(
-                  outcome?.ok ? 'Handed back to Happier.' : outcome?.error || 'Could not hand back control.',
+                  outcome?.ok ? 'Handed back to Happier.'
+                    : (outcome?.errorCode !== 'runtime_action_disabled' && outcome?.error) || 'Could not hand back control.',
                   !outcome?.ok,
                 );
                 await refreshStatus();
@@ -450,9 +482,10 @@ async function initPopup() {
     destSideChatBtn.disabled = vm.captureDisabled;
     destinationTargetSelect.disabled = vm.captureDisabled;
     const hasDestination = syncDestinationControls(vm);
-    captureTabBtn.disabled = vm.captureDisabled || !hasDestination;
-    pickElementBtn.disabled = vm.captureDisabled || !hasDestination;
-    captureConsoleBtn.disabled = vm.captureDisabled || !hasDestination;
+    const captureDisabled = vm.captureDisabled || !hasDestination || uiState.busyMode !== null;
+    captureTabBtn.disabled = captureDisabled;
+    pickElementBtn.disabled = captureDisabled;
+    captureConsoleBtn.disabled = captureDisabled;
 
     if (vm.consoleErrorCount > 0) {
       consoleErrorBadge.textContent = String(vm.consoleErrorCount);
@@ -469,27 +502,24 @@ async function initPopup() {
   }
 
   async function refreshStatus() {
-    try {
-      const status = await chrome.runtime.sendMessage({ kind: 'popup_status' });
-      render(status || { connected: false, supportsCdpAutomation: true });
-    } catch {
-      render({ connected: false, supportsCdpAutomation: true });
-    }
+    const status = await chrome.runtime.sendMessage({ kind: 'popup_status' }).catch(() => null);
+    render(status ?? { connected: false, supportsCdpAutomation: Boolean(chrome.debugger?.attach) });
   }
 
-  function setDestination(next) {
+  async function setDestination(next) {
     if (next !== 'active_session' && next !== 'side_chat') return;
     uiState.destination = next;
-    if (chrome.storage?.local) {
-      void chrome.storage.local.set({ [DESTINATION_STORAGE_KEY]: next });
-    }
-    if (uiState.lastStatus) {
-      render(uiState.lastStatus);
+    if (feedbackCause === 'destination_save_failed') setFeedback('');
+    if (uiState.lastStatus) render(uiState.lastStatus);
+    try {
+      await chrome.storage?.local?.set({ [DESTINATION_STORAGE_KEY]: next });
+    } catch {
+      if (uiState.destination === next) setFeedback(SAVE_FAILURE_MESSAGE, true, 'destination_save_failed');
     }
   }
 
   async function runCapture(mode) {
-    if (!uiState.lastStatus?.connected || destinationTargetSelect.selectedIndex < 0) return;
+    if (uiState.busyMode !== null || !uiState.lastStatus?.connected || destinationTargetSelect.selectedIndex < 0) return;
     uiState.busyMode = mode;
     render(uiState.lastStatus);
     setFeedback(mode === 'element' ? 'Click an element on the page…' : 'Capturing…');
@@ -510,17 +540,21 @@ async function initPopup() {
       } else if (res?.cancelled) {
         setFeedback('Cancelled.');
       } else {
-        setFeedback(res?.error || 'Could not capture active tab.', true);
+        setFeedback(
+          (res?.errorCode !== 'runtime_action_disabled' && res?.error) || 'Could not capture active tab.',
+          true,
+          res?.errorCode,
+        );
       }
     } catch {
       uiState.busyMode = null;
       if (uiState.lastStatus) render(uiState.lastStatus);
-      setFeedback('Happier daemon is unavailable.', true);
+      setFeedback('Happier daemon is unavailable.', true, 'daemon_unavailable');
     }
   }
 
-  destSessionBtn?.addEventListener('click', () => setDestination('active_session'));
-  destSideChatBtn?.addEventListener('click', () => setDestination('side_chat'));
+  destSessionBtn?.addEventListener('click', () => void setDestination('active_session'));
+  destSideChatBtn?.addEventListener('click', () => void setDestination('side_chat'));
   destinationTargetSelect?.addEventListener('change', () => {
     uiState.selectedGroupKey = destinationTargetSelect.value;
     uiState.selectedSessionId = '';
@@ -561,7 +595,7 @@ async function initPopup() {
     const visible = agentPointerBtn.getAttribute('aria-checked') !== 'true';
     setMenuOpen(false);
     const outcome = await chrome.runtime.sendMessage({ kind: 'popup_set_agent_pointer', visible }).catch(() => null);
-    if (!outcome?.ok) setFeedback(outcome?.error || 'Could not save that.', true);
+    if (!outcome?.ok) setFeedback(outcome?.error || SAVE_FAILURE_MESSAGE, true);
     await refreshStatus();
   });
 
@@ -584,26 +618,26 @@ async function initPopup() {
   disconnectBtn?.addEventListener('click', async () => {
     setMenuOpen(false);
     try {
-      await chrome.runtime.sendMessage({ kind: 'popup_disconnect' });
-      setFeedback('');
+      const outcome = await chrome.runtime.sendMessage({ kind: 'popup_disconnect' });
+      if (outcome?.ok) setFeedback('');
+      else if (outcome?.ok === false && !outcome.errorCode) setFeedback(SAVE_FAILURE_MESSAGE, true, 'disconnect_save_failed');
+      else setFeedback(outcome?.error || 'Could not disconnect.', true);
       await refreshStatus();
     } catch {
       setFeedback('Could not disconnect.', true);
     }
   });
 
-  refreshStatusBtn?.addEventListener('click', async () => {
+  const connectOrRefresh = async () => {
     setMenuOpen(false);
     if (!uiState.lastStatus?.connected) {
-      try {
-        const outcome = await chrome.runtime.sendMessage({ kind: 'popup_connect' });
-        if (!outcome?.ok) setFeedback(outcome?.error || 'Could not connect to Happier.', true);
-      } catch {
-        setFeedback('Could not connect to Happier.', true);
-      }
+      setFeedback('');
+      await chrome.runtime.sendMessage({ kind: 'popup_connect' }).catch(() => null);
     }
     await refreshStatus();
-  });
+  };
+  refreshStatusBtn?.addEventListener('click', connectOrRefresh);
+  connectBtn?.addEventListener('click', connectOrRefresh);
 
   document.addEventListener('click', (e) => {
     if (uiState.menuOpen && !moreMenu.contains(e.target) && e.target !== moreMenuBtn) {

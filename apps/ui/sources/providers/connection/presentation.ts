@@ -1,3 +1,4 @@
+import type { ProviderConnectionDisplaySnapshotV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
@@ -61,6 +62,11 @@ export function presentProviderConnectionIdentity(connection: Pick<DaemonProvide
     // A name that already says its provider ("Work Vercel AI Gateway") identifies the source alone.
     const nameSaysProvider = title.trim().toLocaleLowerCase().includes(connection.providerName.trim().toLocaleLowerCase());
     return { title, subtitle, sourceLabel: !subtitle ? connection.providerName : nameSaysProvider ? title.trim() : `${subtitle} · ${title.trim()}` };
+}
+
+export function presentProviderConnectionSnapshotSourceLabel(snapshot: ProviderConnectionDisplaySnapshotV1): string {
+    return presentProviderConnectionIdentity({ providerName: snapshot.providerName, displayName: snapshot.connectionName,
+        role: snapshot.connectionRole, displayNameMode: snapshot.connectionDisplayNameMode }).sourceLabel;
 }
 
 export function presentProviderConnection(connection: DaemonProviderConnectionViewV1): Readonly<{
@@ -134,10 +140,8 @@ export function presentProviderConnectionDetail(connection: DaemonProviderConnec
         : null;
     return {
         ...presentation,
-        // Endpoint diagnostics describe the canonical failed observation; an
-        // Action refusal is independent of endpoint health and remains visible.
-        probeError: reflectedProbeError || probeError?.failureCause?.phase.startsWith('providers.probe.')
-            ? null : probeError,
+        // The last check already carries the matching failure. A separate Test error stays visible.
+        probeError: reflectedProbeError ? null : probeError,
         lastCheck,
     };
 }

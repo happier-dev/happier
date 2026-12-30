@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +7,61 @@ import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1 } from '@happier-dev/deployments/t
 import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
+import { createAttachmentRuntimeCarrierForHost } from '@/deployments/secrets/deploymentRuntimeCarrier';
+
+const nativeDocker = process.env.HAPPIER_TEST_NATIVE_COMPOSE_DOCKER;
+it.runIf(!!nativeDocker)('discovers and renders required app bindings for Docker controls without changing the admitted endpoint', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-compose-control-bindings-'));
+    const redaction = createProviderRedactionLease({ values: [] });
+    const source = { environmentId: 'env', environmentInstanceId: 'instance', deploymentId: 'deploy',
+        machineId: 'machine', installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest',
+        async assertCurrent() {}, async commit() {}, async abort() {} };
+    const home = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+    const endpoint = 'tcp://127.0.0.1:1';
+    const host = { command: nativeDocker!, prefix: [], args: [], cwd: root,
+        env: { PATH: process.env.PATH ?? '', DOCKER_HOST: endpoint, [home]: root } };
+    const run: ProjectNativeToolchainIo['run'] = async request => {
+        const result = spawnSync(request.command, [...request.args], {
+            cwd: request.cwd, env: request.env, input: request.stdin, encoding: 'utf8',
+        });
+        if (result.error) throw result.error;
+        if (result.status === null) throw new Error('Compose process did not return an exit status');
+        return { exitCode: result.status, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+    };
+    const project = async (required: string) => {
+        const carrier = createAttachmentRuntimeCarrierForHost({ source, redaction, assertCurrent: source.assertCurrent,
+            environment: { DOCKER_HOST: 'app-endpoint', [home]: 'app-home' } });
+        try {
+            const projection = createNativeRuntimeProjectionForHost({ kind: 'configuration', source, bindRuntimeEnvironment: true,
+                composeArguments: ['compose', '--project-name', 'control-bindings'], services: ['web'],
+                assertCurrent: source.assertCurrent, io: { run, resolveTool: async () => null },
+                model: { services: { web: { image: 'nginx:1', environment: {
+                    REQUIRED: required, ORDINARY: '${DOCKER_HOST}', APP_HOME: '${' + home + ':?required}',
+                } } } } });
+            const native = await carrier.project(projection, host, async request => ({ command: host.command,
+                cwd: root, env: request.env, stdin: request.stdin,
+                args: [...(request.nativePrefix ?? host.prefix), ...request.prefixArguments ?? [], ...request.args], release() {} }));
+            const prefix = [...(native.nativePrefix ?? host.prefix), ...native.prefixArguments ?? []];
+            expect(prefix).toEqual(expect.arrayContaining(['--host', endpoint]));
+            const rendered = await run({ command: host.command, cwd: root, args: [...prefix, ...native.args], env: native.env });
+            expect(rendered.exitCode, rendered.stderr).toBe(0);
+            return JSON.parse(rendered.stdout).services.web.environment;
+        } finally {
+            await carrier.dispose();
+        }
+    };
+    try {
+        await expect(project('${DOCKER_HOST:?required}')).resolves.toEqual({
+            REQUIRED: 'app-endpoint', ORDINARY: 'app-endpoint', APP_HOME: 'app-home',
+        });
+        await expect(project('${ABSENT_BINDING:?required}')).rejects.toMatchObject({
+            code: 'secret_missing', data: { details: { missingRequiredSecretNames: ['ABSENT_BINDING'] } },
+        });
+    } finally {
+        redaction.close();
+        await rm(root, { recursive: true, force: true });
+    }
+});
 
 describe('createNativeRuntimeProjectionForHost own-collector sampler preservation', () => {
     it.each(['record', 'array'] as const)(

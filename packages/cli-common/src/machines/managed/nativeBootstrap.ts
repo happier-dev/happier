@@ -1,5 +1,5 @@
 import type { JsonValue } from '@happier-dev/protocol';
-import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import type { ManagedNativeInvocation } from './reconcile.js';
 import { ManagedMachineControllerError } from './controllerErrors.js';
@@ -14,7 +14,7 @@ import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/m
 import { safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
 import { buildInstalledHappierInvocationCommand, buildRemoteHappierInvocationCommand } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
-import { normalizeRemoteReleaseArch, normalizeRemoteReleaseOs } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
+import { normalizeRemoteFirstPartyHomeDir, normalizeRemoteReleaseArch, normalizeRemoteReleaseOs, resolveRemoteInstalledFirstPartyBinaryPath } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 
 type NativeCarrier = Extract<ManagedBootstrapCarrierV1, { kind: 'native' }>;
 type NativeGuestHome = NonNullable<NativeCarrier['guestHome']>;
@@ -48,11 +48,18 @@ export async function startManagedNativeGuestDaemon(input: Readonly<{
     native: ManagedNativeBootstrapIO;
     /** Setup just placed this one. Without it, the guest's installed Happier starts. */
     installed?: Readonly<{ binaryPath: string; channel: PublicReleaseRingLabel }>;
+    channel?: PublicReleaseRingId;
     guestHome?: NativeGuestHome; signal?: AbortSignal; timeoutMs?: number;
 }>): Promise<void> {
     input.signal?.throwIfAborted();
-    const daemonCommand = (args: readonly string[]) => input.installed ? buildManagedNativeGuestDaemonCommand({ ...input.installed, args })
-        : buildInstalledHappierInvocationCommand({ args, envAssignments: [`${MANAGED_GUEST_PROCESS_ENV}=1`] });
+    const channel = input.channel === 'alpha' ? input.channel : undefined;
+    const installed = input.installed ?? (channel && input.guestHome ? {
+        channel: resolvePublicReleaseRingLabelForId(channel),
+        binaryPath: resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel,
+            remoteHomeDir: input.guestHome.happyHomeDir }),
+    } : undefined);
+    const daemonCommand = (args: readonly string[]) => installed ? buildManagedNativeGuestDaemonCommand({ ...installed, args })
+        : buildInstalledHappierInvocationCommand({ args, channel, envAssignments: [`${MANAGED_GUEST_PROCESS_ENV}=1`] });
     const detachedCommand = daemonCommand(['daemon', 'start', '--json']);
     const configured = await input.native.exec({
         command: buildManagedNativeGuestCommand(input.guestHome
@@ -70,7 +77,7 @@ export async function startManagedNativeGuestDaemon(input: Readonly<{
         // The guest CLI identified its installed owner. Start that service without changing its definition.
         const args = ['daemon', 'service', 'start', '--json'];
         const service = await input.native.exec({
-            command: input.installed ? buildRemoteHappierInvocationCommand({ ...input.installed, args }) : buildInstalledHappierInvocationCommand({ args }),
+            command: installed ? buildRemoteHappierInvocationCommand({ ...installed, args }) : buildInstalledHappierInvocationCommand({ args, channel }),
             signal: input.signal, timeoutMs: input.timeoutMs ?? null,
         });
         input.signal?.throwIfAborted();
@@ -98,7 +105,8 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
         }, request));
         if ('kind' in result) {
             if (!request.processConfig) throw new SystemTaskExecutionError('provider_unavailable',
-                'Native guest command failed (process configured without completion).');
+                'Native guest command failed (process configured without completion).',
+                { cause: new ManagedMachineControllerError('native_boot_unconfirmed') });
             return { status: 0, stdout: '', stderr: '' };
         }
         if (request.processConfig) throw new ManagedMachineControllerError('native_boot_unconfirmed');
@@ -113,7 +121,8 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
                 const code = readUnexpectedActionErrorDiagnosticV1({ code: observed.diagnostic.code }).errorCode;
                 if (code !== null) facts.push(`code ${code}`);
             }
-            throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`);
+            throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`,
+                { cause: new ManagedMachineControllerError('native_boot_unconfirmed') });
         }
         return { status: result.termination.observed.exitCode,
             stdout: utf8Decoder.decode(decodeBase64(result.stdoutBase64)),
@@ -136,20 +145,29 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
                 resource: correlation.resource.value, guestPath: request.path, bytesBase64: encodeBase64(request.bytes),
             }, request));
             if (result.kind !== 'confirmed') throw new ManagedMachineControllerError(result.code ?? 'provider_unavailable', undefined,
-                result.nativeCause ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined);
+                result.nativeCause ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined,
+                undefined, result.kind === 'unknown' ? new ManagedMachineControllerError('native_boot_unconfirmed') : undefined);
         },
     };
 }
 
 export type ManagedGuestPlatform = Readonly<ManagedGuestPlatformV1>;
 
-export async function resolveManagedNativeGuestStartup(carrier: NativeCarrier, exec: ManagedNativeBootstrapIO['exec'], signal?: AbortSignal):
-    Promise<Readonly<{ home?: NativeGuestHome; platform?: ManagedGuestPlatform }>> {
-    if (carrier.guestHome) return { home: carrier.guestHome };
+export async function resolveManagedNativeGuestStartup(
+    carrier: NativeCarrier,
+    exec: ManagedNativeBootstrapIO['exec'],
+    signal?: AbortSignal,
+    channel?: PublicReleaseRingId,
+): Promise<Readonly<{ home?: NativeGuestHome; platform?: ManagedGuestPlatform }>> {
+    const defaultHome = (homeDir: string) => normalizeRemoteFirstPartyHomeDir(undefined, channel)
+        .replace(/^\$HOME/u, () => homeDir.replace(/\/$/u, ''));
+    if (carrier.guestHome) {
+        const { homeDir } = carrier.guestHome;
+        return { home: channel === 'alpha' ? { ...carrier.guestHome, happyHomeDir: defaultHome(homeDir) } : carrier.guestHome };
+    }
     if (carrier.daemonStartup !== 'native-process') return {};
     const platform = await probeManagedNativeGuestPlatform(exec, signal);
-    return { platform, home: { homeDir: platform.home, happyHomeDir: platform.home.replace(/\/$/u, '') + '/.happier',
-        daemonStartup: carrier.daemonStartup } };
+    return { platform, home: { homeDir: platform.home, happyHomeDir: defaultHome(platform.home), daemonStartup: carrier.daemonStartup } };
 }
 
 export const MANAGED_NATIVE_GUEST_PLATFORM_COMMAND = 'uname -s; uname -m; printf "%s\\n" "$HOME"';

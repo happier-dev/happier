@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createNpmRegistryProfileService } from './service';
 import { createNpmRegistryCredentialStore } from './credentials';
 import { NpmRegistryHttpError } from '../httpsClient';
-import { createPluginSecretStore } from '@/plugins/runtime/context/secrets';
-import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
 describe('npm registry profile service', () => {
   const roots: string[] = [];
@@ -120,44 +118,13 @@ describe('npm registry profile service', () => {
     await expect(credentials.has('credential-orphaned-before-profile-commit')).resolves.toBe(false);
   });
 
-  it('keeps npm credentials under the purpose-derived distribution key, never the retired plugin key', async () => {
+  it('reads a registry credential after reopening its store', async () => {
     const { happyHomeDir } = await makeService();
     const credentials = createNpmRegistryCredentialStore({ happyHomeDir });
-
     await credentials.set('npm-purpose-key', 'Bearer distribution-secret');
 
-    expect(await credentials.get('npm-purpose-key')).toBe('Bearer distribution-secret');
-    await expect(access(join(
-      happyHomeDir,
-      'plugins',
-      'plugins',
-      'secrets',
-      'plugin-secrets-key.v1',
-    ))).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('reseals the bounded legacy NPM namespace under the purpose-derived key and removes its retired key file', async () => {
-    const { happyHomeDir } = await makeService();
-    const paths = resolvePluginStorePaths({ happyHomeDir });
-    const legacyKey = new Uint8Array(32).fill(7);
-    const legacyKeyPath = join(paths.secretsDir, 'plugin-secrets-key.v1');
-    await mkdir(paths.secretsDir, { recursive: true });
-    await writeFile(legacyKeyPath, JSON.stringify({
-      t: 'happier_plugin_secret_key_v1',
-      key: Buffer.from(legacyKey).toString('base64'),
-    }), 'utf8');
-    await chmod(legacyKeyPath, 0o600);
-    const legacy = createPluginSecretStore({
-      pluginId: 'happier.npm.registry.credentials',
-      paths,
-      secretKey: legacyKey,
-    });
-    await legacy.set('legacy-npm-credential', 'Bearer reseal-me');
-
-    const credentials = createNpmRegistryCredentialStore({ happyHomeDir });
-
-    await expect(credentials.get('legacy-npm-credential')).resolves.toBe('Bearer reseal-me');
-    await expect(access(legacyKeyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const reopened = createNpmRegistryCredentialStore({ happyHomeDir });
+    await expect(reopened.get('npm-purpose-key')).resolves.toBe('Bearer distribution-secret');
   });
 
   it('rejects ambiguous origins, scopes, defaults, and stale revisions without partial changes', async () => {
@@ -394,6 +361,36 @@ describe('npm registry profile service', () => {
     });
     await expect(service.withAuthorization('registry_acme', async ({ authorizationHeader }) => authorizationHeader))
       .resolves.toBeUndefined();
+  });
+
+  it('routes public and private installs with a large saved registry profile', async () => {
+    const { service } = await makeService();
+    const profileId = `registry-${'x'.repeat(256)}`;
+    const added = await service.mutate({
+      ...addRequest,
+      profileId,
+      profile: {
+        ...addRequest.profile,
+        displayName: 'Private registry '.repeat(33).trim(),
+        scopes: [...addRequest.profile.scopes, ...Array.from({ length: 64 }, (_, index) => `@team-${index}`)],
+      },
+    });
+    expect(added).toMatchObject({ status: 'success' });
+
+    const publicSelection = await service.runArtifactRequest({ packageName: 'public-plugin' }, async ({ request }) => request.selection);
+    expect(publicSelection).toEqual({
+      packageName: 'public-plugin', origin: 'https://registry.npmjs.org', reason: 'publicDefault',
+    });
+
+    for (const explicitProfileId of [undefined, profileId]) {
+      await expect(service.runArtifactRequest(
+        { packageName: '@acme/plugin', explicitProfileId },
+        async ({ request }) => request.selection,
+      )).resolves.toMatchObject({
+        origin: addRequest.profile.origin, profileId,
+        reason: explicitProfileId ? 'explicitProfile' : 'scopeMapping',
+      });
+    }
   });
 
   it('materializes authorization only inside the selected outbound operation and retries once after credential rotation', async () => {

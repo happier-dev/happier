@@ -56,9 +56,10 @@ it('lists only configured paid plans and does not advertise unconfigured add-ons
 it('publishes the configured managed price and the canonical monitor pack when the Home can sell it', async () => {
     harness.resetEnv();
     const { config } = HAPPIER_CLOUD_PLANS_CATALOG_V1;
-    const configure = (amountMinor: number) => {
+    const configure = (amountMinor: number, currency = 'usd') => {
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
             ...config,
+            plans: config.plans.map(plan => ({ ...plan, prices: plan.prices.map(price => ({ ...price, currency })) })),
             alwaysOn: {
                 planId: 'pro',
                 managedServers: { polarProductId: '00000000-0000-4000-8000-000000000001', amountMinor: 417 },
@@ -79,6 +80,10 @@ it('publishes the configured managed price and the canonical monitor pack when t
             .toEqual({ amountMinor: 417, interval: 'month', currency: 'usd', unitsPerPack: 1 });
         expect((await getPlans()).addOns.extraServerMonitors)
             .toEqual({ amountMinor: 500, interval: 'month', currency: 'usd', unitsPerPack: 25 });
+        configure(500, 'eur');
+        expect((await getPlans()).addOns).toMatchObject({
+            extraManagedServer: { amountMinor: 417, currency: 'eur' }, extraServerMonitors: { amountMinor: 500, currency: 'eur' },
+        });
         configure(450);
         expect((await getPlans()).addOns.extraServerMonitors).toBeNull();
         configure(500);

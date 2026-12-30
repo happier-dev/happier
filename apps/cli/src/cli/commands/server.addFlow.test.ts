@@ -588,7 +588,37 @@ describe('happier server add guided flow', () => {
     }
   });
 
-  it('adopts canonical URL from server capabilities without persisting remote http as localServerUrl', async () => {
+  it.each([
+    ['a plain address', 'https://home.local', 'http://10.200.94.10:3005'],
+    ['another address than the tailnet one entered', 'https://home.office.ts.net', 'https://public.example.test'],
+  ])('keeps the entered HTTPS address when the Home announces %s', async (_case, entered, announced) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-server-add-keep-https-'));
+    const prevHome = process.env.HAPPIER_HOME_DIR;
+    const restoreTty = setTtyMode(false, false);
+    fetchServerFeaturesSnapshotMock.mockResolvedValueOnce({
+      status: 'ready',
+      features: FeaturesResponseSchema.parse({
+        features: {},
+        capabilities: { server: { canonicalServerUrl: announced } },
+      }),
+    });
+    try {
+      process.env.HAPPIER_HOME_DIR = home;
+      reloadConfiguration();
+      await handleServerCommand(['add', '--name', 'Secure', '--server-url', entered, '--use', '--yes']);
+      const raw = JSON.parse(await readFile(join(home, 'settings.json'), 'utf-8'));
+      expect(raw.servers.Secure).toMatchObject({ serverUrl: entered });
+    } finally {
+      restoreTty();
+      if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+      else process.env.HAPPIER_HOME_DIR = prevHome;
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+      fetchServerFeaturesSnapshotMock.mockReset();
+    }
+  });
+
+  it('adopts an HTTPS address while keeping the entered private network route', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-server-add-adopt-canonical-safe-'));
     const prevHome = process.env.HAPPIER_HOME_DIR;
     const restoreTty = setTtyMode(false, false);
@@ -614,13 +644,13 @@ describe('happier server add guided flow', () => {
         '--name',
         'Selfhost',
         '--server-url',
-        'http://public.example.test',
+        'http://10.200.94.10:3005',
         '--use',
       ]);
 
       const raw = JSON.parse(await readFile(join(home, 'settings.json'), 'utf-8'));
       expect(raw?.servers?.Selfhost?.serverUrl).toBe('https://public.example.test');
-      expect(raw?.servers?.Selfhost?.localServerUrl).toBeUndefined();
+      expect(raw?.servers?.Selfhost?.localServerUrl).toBe('http://10.200.94.10:3005');
     } finally {
       restoreTty();
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;

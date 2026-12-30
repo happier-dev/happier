@@ -23,8 +23,8 @@ export function callerInputSchema(spec: ActionSpec, ctx: ActionExecutorContext) 
     // It checks marks the same way, then binds the Account scope of the shared picture.
     if (ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
       && (ACTION_ID_FAMILIES_V1.media_annotation as readonly string[]).includes(spec.id)) return spec.inputSchema;
-    // Only a call of the Voice model names its transport. Without one, the App sends the person's own spoken or typed
-    // words, with what its Composer attaches; the narrower Voice form is for what the model may fill in.
+    // The narrower Voice form is for what the model may fill in. Without a transport the App sends: the person's own
+    // words with what its Composer attaches, or a model's call it has already checked and bound to one Session.
     if (ctx.surface === 'voice' && !ctx.voiceActionTransport && spec.id === 'session.message.send') return spec.inputSchema;
     return spec.surfaceBindings?.[ctx.surface]?.inputSchema ?? spec.inputSchema;
   }
@@ -91,6 +91,7 @@ export async function bindCallerInput(
       ...(ctx.externalActionTarget !== undefined
         ? { externalActionTarget: ctx.externalActionTarget }
         : {}),
+      ...(toolSurface === 'voice' && ctx.voiceCallAttemptId ? { voiceCallAttemptId: ctx.voiceCallAttemptId } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
     return { ok: true, input: bound };

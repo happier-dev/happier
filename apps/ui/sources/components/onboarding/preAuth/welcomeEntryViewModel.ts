@@ -2,14 +2,16 @@ import { describeHomeCertificateFailure } from '@/components/homes/add/homeClien
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import type { OrganizationPolicyField } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getAuthProvider } from '@/auth/providers/registry';
-import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal, homeSignInMethodTitle, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal, describeOAuthProvider, homeSignInMethodTitle, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { describeUnreachableHome } from '@/components/homes/add/homeConnectPresentation';
 import type { RelayRetentionDisclosureModel } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import type { OrganizationPolicyManagedDisplay } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import type { WelcomeAuthenticationMethod, WelcomeEntryModel } from './composeWelcomeEntryModel';
 import { joinWelcomeHeadlinePhrase, readWelcomeHeadlineVisitOrder, translateWelcomeHeadline, type WelcomeHeadline } from './welcomeHeadlineModel';
@@ -39,7 +41,7 @@ type Way = Readonly<{
 }>;
 
 type Notice = Readonly<{
-    slot: 'signup' | 'home' | 'service' | 'home_change';
+    slot: 'signup' | 'home' | 'service' | 'home_change' | 'home_transport';
     testID: string;
     kind: 'loading' | 'unavailable' | 'warning';
     title: string;
@@ -51,7 +53,7 @@ type Notice = Readonly<{
 /** Display-only payload shared by live Welcome and the opening window. */
 /** The facts about the Home a welcome is for: the focused Home's entry options, or one exact Home's catalog. */
 export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'homeName' | 'serverAvailability' | 'showAuthActions'
-    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure' | 'verifiedServerFeatures'>;
+    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure' | 'verifiedServerFeatures' | 'homeAddress'>;
 
 export type WelcomeEntryViewModel = Readonly<{
     /** The one quiet line naming the Home this welcome belongs to, above its heading (a Home reached by address). */
@@ -70,6 +72,11 @@ export type WelcomeEntryViewModel = Readonly<{
      * directly from a link, the address the link claims.
      */
     trust?: string;
+    /**
+     * Under the doors, in the place of the product's line: the providers here whose new Accounts are not end-to-end
+     * encrypted, said before anyone leaves for them.
+     */
+    plainSignUp?: string;
     retention?: RelayRetentionDisclosureModel;
     policy?: Readonly<{ kind: 'managed'; field: OrganizationPolicyField; display: OrganizationPolicyManagedDisplay }>
         | Readonly<{ kind: 'invalid' }>;
@@ -98,6 +105,9 @@ export type WelcomeEntryViewModel = Readonly<{
     /** The Home door: the Home's address, or "Run your own Home"; it names the Home and opens the Home choice. */
     selfHosting?: Readonly<{ display: Action }>;
 }>;
+
+/** The way to a Home of one's own among the doors. The corner offers it only while it isn't one of them. */
+const RUN_OWN_HOME_DOOR = { testID: 'welcome-run-own-home', iconName: 'hard-drives' } as const;
 
 function lastTimeSubtitle(execution: WelcomeAuthenticationMethod['execution'], provider: string): string {
     if (execution.kind === 'email_password') return t('welcome.lastTimeEmail');
@@ -141,6 +151,8 @@ function describeAction(
         case 'open_organization_team':
             return { ...frame, testID: 'welcome-organization-team', title: t('organizationPolicy.teamDoorTitle', { organization: action.organization }),
                 subtitle: t('organizationPolicy.teamDoorSubtitle'), iconName: 'users' };
+        case 'run_own_home':
+            return { ...frame, ...RUN_OWN_HOME_DOOR, title: t('welcome.welcomeRunYourOwnHome'), subtitle: t('welcome.runYourOwnHomeSubtitle') };
         case 'create_personal_home':
             return { ...frame, testID: 'welcome-create-personal-home', title: t('setupOnboarding.setupNewRelayAction'),
                 subtitle: t('setupOnboarding.personalHomeOfferSubtitle'), iconName: 'laptop' };
@@ -150,7 +162,9 @@ function describeAction(
             const kind = request.execution.kind;
             const serviceMethod = request.authority.purpose === 'account_service';
             const certificate = serviceMethod ? null : homeCertificate;
-            const presentation = describeHomeAuthenticationAction({ execution: request.execution, providerName: provider, certificate });
+            const presentation = describeHomeAuthenticationAction({
+                execution: request.execution, providerName: provider, providerPresentation: request.method.presentation, certificate,
+            });
             const browserChoice = presentation.browserChoice;
             const certificateSource = kind === 'mtls' && certificate ? 'device' as const : undefined;
             const newHere = action.labelRole === 'new_here';
@@ -199,7 +213,10 @@ function describeWay(row: WelcomeEntryModel['actions'][number], index: number, h
     const { execution, method } = action.request;
     const provider = method.presentation?.displayName ?? getAuthProvider(method.id)?.displayName ?? method.id;
     const presentation = describeHomeAuthenticationAction({
-        execution, providerName: provider, certificate: action.request.authority.purpose === 'home' ? homeCertificate : null,
+        execution,
+        providerName: provider,
+        providerPresentation: method.presentation,
+        certificate: action.request.authority.purpose === 'home' ? homeCertificate : null,
     });
     const tag = action.labelRole === 'login' && action.lastUsed ? t('addFlows.signInLastUsed') : undefined;
     const way = (display: Omit<Way['display'], 'testID'>, submit: string, note: string, slug = presentation.slug): Way => ({
@@ -244,6 +261,8 @@ export function projectWelcomeEntryViewModel(
         /** This welcome is one exact Home's own (reached by address), not the focused Home's greeting. */
         place?: WelcomeEntryViewModel['context'];
         hasHome: boolean;
+        /** The focused Home is Happier Cloud, where sign-up opens later and nobody is asked for an invitation. */
+        isHappierCloud?: boolean;
         serviceName: string | null;
         serviceRefusal?: HomeAuthEntryRefusal;
         canRetryService: boolean;
@@ -258,6 +277,8 @@ export function projectWelcomeEntryViewModel(
         retrying?: boolean;
         homeCertificate?: HomeAuthenticationCertificate | null;
         homeCertificateProblem?: Readonly<{ title: string; body: string }> | null;
+        /** The page around these ways already says that this Home's address is not encrypted. */
+        plainHttpSaid?: boolean;
     }>,
 ): WelcomeEntryViewModel {
     const { options } = input;
@@ -275,18 +296,24 @@ export function projectWelcomeEntryViewModel(
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
     const notices: Notice[] = [];
+    if (input.hasHome && !input.plainHttpSaid && options.homeAddress && isPrivateHttpHomeApplicationUrl(options.homeAddress)) {
+        notices.push({ slot: 'home_transport', testID: 'welcome-home-plain-http', kind: 'warning',
+            title: t('errors.privateHomeHttpNotice') });
+    }
     let homeBlocked: WelcomeEntryViewModel['homeBlocked'];
     const signupClosed = (status === 'ready' || status === 'legacy') && options.showAuthActions
         && options.authenticationActions && !options.authenticationActions.some(({ action }) => action.id === 'provision');
     if (signupClosed) {
         notices.push({ slot: 'signup', testID: 'welcome-signup-disabled', kind: 'unavailable',
-            title: t(options.isPersonalHome ? 'personalHome.auth.signupClosed' : 'errors.signupDisabled') });
+            title: t(options.isPersonalHome ? 'personalHome.auth.signupClosed'
+                : input.isHappierCloud ? 'errors.signupNotOpenYet' : 'errors.signupDisabled') });
     }
     // On one Home's own welcome another Home is chosen on the step before, not locked here.
     if (model.homeChangeLocked && !input.place && input.policy?.kind !== 'invalid'
         && !(input.policy?.kind === 'managed' && input.policy.field === 'home')) {
         notices.push({ slot: 'home_change', testID: 'welcome-home-change-unavailable', kind: 'unavailable',
-            title: t('welcome.useDifferentHome'), reason: t('common.unavailable') });
+            title: t(input.hasHome ? 'welcome.useDifferentHome' : 'connect.addPhoneChooseHomeTitle'),
+            reason: t('organizationPolicy.lockedExplanation') });
     }
     if (status === 'loading') {
         notices.push({
@@ -311,7 +338,8 @@ export function projectWelcomeEntryViewModel(
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
                 othersLead: t('welcome.startDifferently'),
                 // Every other way in keeps the order it had as a door, now under the Home.
-                others: [...doors, ...quietWays].sort((a, b) => a.index - b.index),
+                others: [...doors, ...quietWays].filter(({ display }) => display.testID !== RUN_OWN_HOME_DOOR.testID)
+                    .sort((a, b) => a.index - b.index),
             };
             doors.length = 0;
             quietWays.length = 0;
@@ -358,6 +386,10 @@ export function projectWelcomeEntryViewModel(
                     : undefined,
         });
     }
+    const plainSignUp = !homeBlocked && model.plainSignUpMethods
+        ? t('welcome.plainSignUpNote', {
+            providers: joinList(model.plainSignUpMethods.map(({ id, presentation }) => describeOAuthProvider(id, presentation).providerName)),
+        }) : undefined;
     return {
         ...(input.place ? { context: input.place } : {}),
         heading: !input.showGreeting ? undefined : input.place
@@ -369,7 +401,8 @@ export function projectWelcomeEntryViewModel(
                 // what starting here does ("Your key lives here" only where the key is made on this device).
                 : firstWelcomeHeading(),
         trust: input.claimedHomeAddress ? t('terminal.linkAddressUnchecked', { address: input.claimedHomeAddress })
-            : input.showGreeting && !input.terminalWaiting ? welcomeTrustLine(input.options) : undefined,
+            : input.showGreeting && !input.terminalWaiting && !plainSignUp ? welcomeTrustLine(input.options) : undefined,
+        ...(plainSignUp ? { plainSignUp } : {}),
         retention: retention?.kind === 'summary' ? { kind: 'summary', summary: retention.summary }
             : retention ? { kind: 'unreadable' } : undefined,
         policy: input.policy,
@@ -380,12 +413,14 @@ export function projectWelcomeEntryViewModel(
         ...(ways ? { ways } : {}),
         notices,
         ...(homeBlocked ? { homeBlocked } : {}),
-        selfHosting: model.homeCorner ? {
+        // The corner of a selected Home names the address people sign in at, so it stays beside that door.
+        selfHosting: model.homeCorner && (model.homeCorner.kind === 'selected'
+            || !doors.some(({ display }) => display.testID === RUN_OWN_HOME_DOOR.testID)) ? {
             display: {
                 testID: 'welcome-self-hosting',
+                iconName: 'hard-drives',
                 title: model.homeCorner.kind === 'selected' ? model.homeCorner.address : t('welcome.welcomeRunYourOwnHome'),
                 presentation: 'pill',
-                iconName: 'hard-drives',
             },
         } : undefined,
     };

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { View, ViewProps } from 'react-native';
 
 export type ShakeInstance = {
@@ -9,6 +10,7 @@ export const Shaker = React.memo(React.forwardRef<ShakeInstance, ViewProps>((pro
     const baseRef = React.useRef<View>(null);
     React.useImperativeHandle(ref, () => ({
         shake: () => {
+            if (readReducedMotionPreference()) return;
             const shakeElement = baseRef.current as any as HTMLDivElement
             let offsets = shakeKeyframes();
             const duration = 300;

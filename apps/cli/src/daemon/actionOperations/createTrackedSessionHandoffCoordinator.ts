@@ -5,7 +5,6 @@ import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sess
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
-import { resolveWorkspaceSyncEndpoint } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ActionExecuteResult, SessionHandoffPrepareTargetResponse, SessionHandoffStorageMode } from '@happier-dev/protocol';
 import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -15,12 +14,13 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { SessionHandoffWorkspaceCaptureResultV3Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRpcRequestOutcomeUnknown, readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
 
 import type { StoredCredentials } from '@/persistence';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { readExternalActionHandoffWorkspaceTargetAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffControllerV1, readExternalActionHandoffWorkspaceTargetAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionHandoffContinuationAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
@@ -37,15 +37,16 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readInstalledHandoffReplacementChoice } from '@/workspaces/sync/workspaceSyncTypes';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { resolveWorkspaceTransferRootWithScmWorkspace } from '@/scm/workspace';
-import { getPathRemainderWithinBase, resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
+import { resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 
 import type { ActionOperationOwnerUpdate } from './actionOperationTypes';
 import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { resolveSessionHandoffWorkspaceContext } from './sessionHandoffWorkspaceContext';
 import { buildTrackedSessionHandoffMachineCall } from './trackedSessionHandoffMachineCall';
-import { moveExternalSessionLink } from '@/session/handoff/moveExternalSessionLink';
+import { settleExternalSessionHandoffLink } from '@/session/handoff/settleExternalSessionHandoffLink';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
@@ -271,6 +272,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     }
     const source = await resolveSource(credentials, sessionId, hostInput.signal);
+    hostInput.signal.throwIfAborted();
     if (!source.ok) return source;
     if (requester && (source.sourceMachineId !== requester.attribution.machineId || !await requester.isCurrent())) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -315,6 +317,18 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     if (workspaceAction?.kind === 'copy_once' && !managedTarget && !targetPath) {
       return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
     }
+    const root = hostInput.context?.externalActionExecutionAuthorization;
+    const admittedRecap = root?.binding.handoffAdmission;
+    const continueRecap = hostInput.context?.continueHandoffRecap;
+    const returnController = admittedRecap?.controllerMachineId ? readExternalActionHandoffControllerV1(admittedRecap) : undefined;
+    if (returnController) {
+      const installation = deps.handoffAuthorization?.readSourceInstallation();
+      if (!admittedRecap?.recap || workspaceAction?.kind !== 'relationship'
+        || returnController.machineId !== installation?.machineId || returnController.installationId !== installation.installationId
+        || root?.binding.accountId !== root?.binding.custodianAccountId) {
+        return { ok: false, errorCode: 'credential_scope_denied', error: 'The return requires the admitted controller and existing two-way link', effectAttempted: false };
+      }
+    }
     if (workspaceAction) Object.assign(privateStartInput, { workspaceAction });
     const parsedTargetReplacementApproval = rawInput.handoffTargetReplacementApproval === undefined
       ? null
@@ -325,19 +339,21 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     const targetReplacementApproval = parsedTargetReplacementApproval?.data;
     const targetReplacementApprovalReceiptId = readNonEmptyString(rawInput.handoffTargetReplacementApprovalReceiptId) ?? undefined;
     const targetReplacementApprovalActionInput = rawInput.handoffTargetReplacementApprovalActionInput;
-    // The person's installed copy carries the reviewed input directly. A retained
-    // approval or a handoff with requester custody still uses its saved receipt.
-    const installedPersonCopy = workspaceAction?.kind === 'copy_once' && hostInput.context?.authority === 'present_user'
+    // The person's installed Handoff carries their reviewed choice directly.
+    // Retained approvals and requester Handoffs keep their existing receipt path.
+    const installedReplacementChoice = readInstalledHandoffReplacementChoice(workspaceAction);
+    const installedPersonHandoff = installedReplacementChoice !== undefined && hostInput.context?.authority === 'present_user'
       && !requester && !hostInput.context.externalActionExecutionAuthorization
-      && (!admission || admission.actorAccountId === admission.custodianAccountId);
+      && (!admission || admission.actorAccountId === admission.custodianAccountId)
+      && (installedReplacementChoice === 'copy_once' || !hostInput.context.sessionActionOrigin && !hostInput.context.callerInputAuthorization);
     if ((targetReplacementApproval !== undefined) !== (targetReplacementApprovalActionInput !== undefined)
       || (targetReplacementApprovalReceiptId !== undefined && !targetReplacementApproval)
-      || (targetReplacementApproval && !targetReplacementApprovalReceiptId && !installedPersonCopy)) {
+      || (targetReplacementApproval && !targetReplacementApprovalReceiptId && !installedPersonHandoff)) {
       return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
     }
     // The target reviewed the App's Action ID. Home gives each forwarded RPC
     // its own request ID, which still owns the transport lifetime.
-    const operationId = installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
+    const operationId = installedPersonHandoff && targetReplacementApproval && !targetReplacementApprovalReceiptId
       ? readNonEmptyString(rawInput.actionRequestId) ?? hostOperationId
       : hostOperationId;
     const daemonMaterializesEndpoints = !managedTarget
@@ -394,7 +410,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               : authorization ? { authorization, effectActionId: authorization.binding.actionId }
                 : { credentials, publication: 'installed' as const }),
             serverId: workspaceAccountServerId, signal: hostInput.signal,
-            selection: { kinds: ['workspace-ref', 'relationship-graph'] },
+            selection: { kinds: ['workspace-ref', 'relationship-graph'], serverId: workspaceAccountServerId },
           }),
           readWorkspaceSyncChildMachineFacts({
             serverId: workspaceAccountServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials,
@@ -405,24 +421,6 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         if (childMachinesRead.status === 'rejected') throw childMachinesRead.reason;
         const projectSnapshot = projectRead.value;
         const childMachines = childMachinesRead.value;
-        const selectedRelationship = workspaceAction.kind === 'relationship'
-          ? projectSnapshot.relationships.find((relationship) => relationship.relationshipId === workspaceAction.relationshipId)
-          : undefined;
-        const sourceCandidates = projectSnapshot.workspaceRefs.filter((ref) => (
-          ref.serverId.trim() === workspaceAccountServerId
-          && ref.machineId === source.sourceMachineId
-          && getPathRemainderWithinBase(sessionCwd, ref.rootPath) !== null
-        )).filter((ref) => {
-          const endpoint = resolveWorkspaceSyncEndpoint({ workspace: ref, workspaceRefs: projectSnapshot.workspaceRefs, childMachines });
-          if (!endpoint.ok) throw Object.assign(new Error('Child workspace Sync endpoint is unavailable'), { code: endpoint.code });
-          return workspaceAction.kind !== 'relationship' || !selectedRelationship
-            || endpoint.endpoint.id === selectedRelationship.alphaWorkspaceRefId || endpoint.endpoint.id === selectedRelationship.betaWorkspaceRefId;
-        });
-        if (sourceCandidates.length !== 1) {
-          throw Object.assign(new Error('Source workspace is not uniquely identified'), { code: 'relationship_source_mismatch' });
-        }
-        sourceWorkspaceRootPath = sourceCandidates[0]!.rootPath;
-        sessionRelativeCwd = getPathRemainderWithinBase(sessionCwd, sourceWorkspaceRootPath)!;
         workspaceContext = resolveSessionHandoffWorkspaceContext({
           serverId: workspaceAccountServerId,
           action: workspaceAction,
@@ -430,12 +428,15 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           relationships: projectSnapshot.relationships,
           childMachines,
           sourceMachineId: source.sourceMachineId,
-          sourceRootPath: sourceWorkspaceRootPath,
+          sourceSessionPath: sessionCwd,
           targetMachineId,
           ...(targetPath ? { targetRootPath: targetPath } : {}),
+          ...(returnController ? { returnControllerMachineId: returnController.machineId } : {}),
         });
+        sourceWorkspaceRootPath = workspaceContext.sourceRootPath;
+        sessionRelativeCwd = workspaceContext.sessionRelativeCwd;
         const sourceHasGitLink = workspaceContext.contentSelection === 'git_worktree';
-        if (sourceHasGitLink) {
+        if (sourceHasGitLink && !returnController) {
           const transferRoot = await resolveWorkspaceTransferRoot({ sessionCwd });
           if (!transferRoot || transferRoot.repositoryRoot !== sourceWorkspaceRootPath) {
             throw Object.assign(new Error('Git worktree selection is unavailable for the source'), { code: 'git_selection_unavailable' });
@@ -473,6 +474,12 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       }
     }
 
+    if (admittedRecap?.recap && (!continueRecap || !targetSessionPath || !workspaceAction || workspaceAction.kind === 'none'
+      || admittedRecap.sessionId !== sessionId || admittedRecap.sourceMachineId !== source.sourceMachineId
+      || admittedRecap.targetMachineId !== targetMachineId)) {
+      return { ok: false, errorCode: 'credential_scope_denied', error: 'The file move requires its issuing App', effectAttempted: false };
+    }
+
     let signedTargetFolder = false;
     // Source Start admits existing state. For transfer, give
     // the receiving daemon the same chance to refuse before workspace or source effects.
@@ -505,7 +512,9 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     let memberCapture: Readonly<{ sourceWorkspaceRefId: string; targetWorkspaceRefId: string; targetRootPath: string }> | undefined;
     // The TARGET preflight that authorized the actual capture; the native leaf's continuation presents it.
     let targetCapturePreflight: ExternalActionExecutionAuthorizationV1 | undefined;
-    if (daemonMaterializesEndpoints && workspaceAction && targetPath && sourceWorkspaceRootPath) {
+    // A signed recap already admits the requested folder on a Full Manage TARGET.
+    // The requester custody carrier is only for the native handoff's capture.
+    if (!admittedRecap?.recap && daemonMaterializesEndpoints && workspaceAction && targetPath && sourceWorkspaceRootPath) {
       let captureAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
       const captured = SessionHandoffWorkspaceCaptureResultV3Schema.safeParse(await preflightMachineRpc({ credentials,
         machineId: targetMachineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3,
@@ -524,10 +533,13 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     }
     // Another person's folder on another computer, which this person may manage: the original request names it to Home and
     // to the TARGET. As for a direct Sync link, that needs Manage on the SOURCE as well.
-    const foreignFolderRequest = targetCapturePreflight && !memberCapture && source.sourceMachineId !== targetMachineId
-      && admission?.role !== 'use'
-      && readExternalActionHandoffWorkspaceTargetAdmissionV1(targetCapturePreflight.binding)?.ownership === 'foreign'
-      ? hostInput.context?.originalActionEnvelope : undefined;
+    const usesAdmittedForeignFolder = admittedRecap?.recap && !returnController
+      || targetCapturePreflight && !memberCapture && source.sourceMachineId !== targetMachineId && admission?.role !== 'use'
+        && readExternalActionHandoffWorkspaceTargetAdmissionV1(targetCapturePreflight.binding)?.ownership === 'foreign';
+    const foreignFolderRequest = usesAdmittedForeignFolder ? hostInput.context?.originalActionEnvelope : undefined;
+    if (admittedRecap?.recap && !hostInput.context?.originalActionEnvelope) {
+      return { ok: false, errorCode: 'credential_scope_denied', error: 'The file move requires its admitted folder', effectAttempted: false };
+    }
     // A TARGET that can't take the folder from the request still takes another computer's one-time copy where its owner lists the folder.
     const originalActionEnvelope = signedTargetFolder ? foreignFolderRequest : undefined;
     if (foreignFolderRequest && !signedTargetFolder && !(requester && workspaceAction?.kind === 'copy_once')) {
@@ -549,8 +561,17 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
 
     let spawnResult: unknown;
     let spawnNonce: string | null = null;
-    let movedLink: Pick<Parameters<typeof moveExternalSessionLink>[0], 'target' | 'movedAtMs'> | undefined;
-    const root = hostInput.context?.externalActionExecutionAuthorization;
+    let linkRelocation: Parameters<typeof settleExternalSessionHandoffLink>[0]['relocation'] | undefined;
+    const recap = admittedRecap?.recap && continueRecap && targetSessionPath ? {
+      leave: async () => {
+        const reply = await continueRecap({ phase: 'leave' });
+        return reply.ok ? null : { ...reply, error: reply.errorCode };
+      },
+      start: async () => {
+        const reply = await continueRecap({ phase: 'start', handoffId: operationId, targetPath: targetSessionPath });
+        return reply.ok ? { ok: true as const, result: null } : { ...reply, error: reply.errorCode };
+      },
+    } : undefined;
     let admittedContinuation: Readonly<{
       handoffId: string;
       authorization: NonNullable<typeof root>;
@@ -673,6 +694,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     }
     const acceptance = hostInput.context?.operationAcceptance;
     return await coordinateTrackedSessionHandoff({
+      ...(recap ? { recap } : {}),
       ...(rawInput.observeAdmission === true && acceptance?.actionId === SESSION_HANDOFF_ACTION_ID_V1 ? {
         acceptWorkspaceCopy: () => acceptance.accept({ status: 'accepted', machineId: source.sourceMachineId,
           operationId: acceptance.operationId }),
@@ -757,17 +779,27 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           prepared: prepared as PreparedHandoffTarget,
           ...(stateTransfer ? { stateTransfer } : {}),
         });
-        if (source.sessionStorageMode === 'direct' && prepared.remoteSessionId && prepared.directSource) {
-          movedLink = { movedAtMs: Date.now(), target: { machineId: targetMachineId,
-            remoteSessionId: prepared.remoteSessionId, source: prepared.directSource,
-            ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}) } };
+        if (source.sessionStorageMode === 'direct') {
+          if (prepared.resume?.transcriptStorage === 'persisted') {
+            linkRelocation = null;
+          } else if (prepared.remoteSessionId && prepared.directSource) {
+            linkRelocation = { movedAtMs: Date.now(), target: { machineId: targetMachineId,
+              remoteSessionId: prepared.remoteSessionId, source: prepared.directSource,
+              ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}) } };
+          }
         }
-        spawnResult = await rpc(
-          targetMachineId,
-          RPC_METHODS.SPAWN_HAPPY_SESSION,
-          buildMachineResumeRequest(options, resumeSessionId, spawnNonce),
-          signal,
-        );
+        try {
+          spawnResult = await rpc(
+            targetMachineId,
+            RPC_METHODS.SPAWN_HAPPY_SESSION,
+            buildMachineResumeRequest(options, resumeSessionId, spawnNonce),
+            signal,
+          );
+        } catch (error) {
+          if (readRpcRequestDisposition(error) === 'notSent' || !isRpcRequestOutcomeUnknown(error)) throw error;
+          // The existing nonce confirmation resolves whether the destination started.
+          spawnResult = { type: 'success', sessionIdStatus: 'pending' };
+        }
         return spawnResult && typeof spawnResult === 'object' && Reflect.get(spawnResult, 'type') === 'success'
           ? { ok: true }
           : projectTargetResumeRefusal(spawnResult, 'session_handoff_resume_failed');
@@ -791,9 +823,9 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         if (settled.type !== 'success' || settled.sessionId !== expectedSessionId) {
           return projectTargetResumeRefusal(settled, 'session_handoff_target_unconfirmed');
         }
-        if (movedLink) {
+        if (linkRelocation !== undefined) {
           try {
-            await moveExternalSessionLink({ credentials, sessionId: expectedSessionId, ...movedLink });
+            await settleExternalSessionHandoffLink({ credentials, sessionId: expectedSessionId, relocation: linkRelocation });
           } catch (error) {
             return { ok: false, ...normalizeActionExecutorThrownError(error, 'session.handoff.link') };
           }
@@ -852,7 +884,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       })() } : root?.binding.actionId === 'session.handoff' && !root.binding.handoffContinuation
         && !root.binding.handoffPreflight
         && root.binding.accountId === root.binding.custodianAccountId
-        && root.binding.machineId === source.sourceMachineId
+        && root.binding.machineId === (returnController?.machineId ?? source.sourceMachineId)
         && root.binding.handoffAdmission?.sourceMachineId === source.sourceMachineId
         && root.binding.handoffAdmission?.targetMachineId === targetMachineId
         && root.binding.serverIdentityId === workspaceAccountServerId
@@ -860,7 +892,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
             signal: hostInput.signal,
             localActionContext: { externalActionExecutionAuthorization: root, ...(originalActionEnvelope ? { originalActionEnvelope } : {}) },
             // Somebody else's folder is written with the person's own signed request, as from a third computer.
-            ...(originalActionEnvelope ? {
+            ...(returnController || originalActionEnvelope ? {
               ...(admission ? { machineAdmission: admission } : {}),
               ...(hostInput.context?.authority ? { callerAuthority: hostInput.context.authority } : {}),
               ...(hostInput.context?.sessionActionOrigin ? { sessionActionOrigin: hostInput.context.sessionActionOrigin } : {}),
@@ -868,7 +900,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               ...(hostInput.context?.verifyMachineAdmissionCurrent
                 ? { verifyMachineAdmissionCurrent: hostInput.context.verifyMachineAdmissionCurrent } : {}),
             } : {}),
-          } } : installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
+          } } : installedPersonHandoff && targetReplacementApproval && !targetReplacementApprovalReceiptId
             && admission && targetMachineId === source.sourceMachineId
             ? { workspaceSyncContext: {
                 signal: hostInput.signal,
@@ -883,6 +915,13 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       await releaseMemberCapture();
     }
     };
-    return requester ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, coordinate) : await coordinate();
+    try {
+      return requester ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, coordinate) : await coordinate();
+    } catch (error) {
+      if (hostInput.signal.aborted && error === hostInput.signal.reason) {
+        return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+      }
+      throw error;
+    }
   };
 }

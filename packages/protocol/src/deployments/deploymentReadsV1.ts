@@ -17,13 +17,23 @@ const logTarget = { environmentId: id, deploymentId: id, targetLinkId: z.optiona
 const service = { service: MachineDeploymentServiceIdentityV1Schema };
 const referenceBinding = () => ({ name: EnvironmentVariableBindingV1Schema.shape.name,
   phase: EnvironmentVariableBindingV1Schema.shape.phase, source: DeploymentReferenceSourceV1Schema });
+const localReferenceRoute = z.strictObject({ kind: z.literal('local'), containerNetworkId: z.optional(id) });
+const irohReferenceRoute = z.strictObject({ kind: z.literal('iroh'), observedPath: z.enum(['direct', 'relay', 'unknown']),
+  containerNetworkId: z.optional(id) });
+const privateNetworkReferenceRoute = z.strictObject({ kind: z.literal('privateNetwork'), networkIdentity: id });
+export const DeploymentReferenceRouteV1Schema = z.discriminatedUnion('kind', [
+  localReferenceRoute, irohReferenceRoute, privateNetworkReferenceRoute,
+]);
+export type DeploymentReferenceRouteV1 = z.infer<typeof DeploymentReferenceRouteV1Schema>;
+
 /** Nonsecret address resolved for the exact installed build/runtime phase. */
 export const DeploymentReferenceAddressV1Schema = lazyZodSchema(() => z.strictObject({
   ...referenceBinding(), machineId: id, installationId: id, address: z.string(),
   route: z.optional(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('local'), containerNetworkId: z.optional(id) }),
-    z.strictObject({ kind: z.literal('iroh'), observedPath: z.enum(['direct', 'relay', 'unknown']), containerNetworkId: z.optional(id) }),
-    z.strictObject({ kind: z.literal('privateNetwork'), networkIdentity: id }),
+    localReferenceRoute,
+    // Split bindings each store a scalar address. Retain the applied consumer URL for restart.
+    z.extend(irohReferenceRoute, { listenerUrl: z.optional(z.url()) }),
+    privateNetworkReferenceRoute,
   ])),
 }));
 export type DeploymentReferenceAddressV1 = z.infer<typeof DeploymentReferenceAddressV1Schema>;

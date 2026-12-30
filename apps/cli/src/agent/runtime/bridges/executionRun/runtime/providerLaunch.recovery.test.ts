@@ -56,7 +56,42 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 
 import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
 
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+    createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
+} from '../../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+
 const runtimeAccountId = 'account';
+
+async function readRecordedClaudeCreditRefusal(cwd: string, sessionId: string, typed: boolean) {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+        ctx, directory: cwd, launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+    }), { kind: 'create', sessionId, cwd }, {
+        services: { exec: exec.service, logger: ctx.logger },
+        session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
+            models: { bind: () => ({ dispose() {} }) } } },
+    } as unknown as AgentSessionRuntimeContext);
+    const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
+    native.watch(event => { if (event.kind === 'turn-failed') failures.push(event); });
+    try {
+        await native.send({ inputIds: ['credit-refusal'], input: { text: 'Send with the original key' },
+            delivery: { kind: 'newTurn', turnId: 'credit-refusal' } });
+        const text = 'API Error: 402 Insufficient credits';
+        const refusal = { api_error_status: 402, ...(typed ? { api_error_type: 'billing_error' } : {}),
+            session_id: 'custom-provider-thread' };
+        await exec.emit({ ...refusal, type: 'assistant', error: 'unknown', is_api_error_message: true,
+            parent_tool_use_id: null, api_error_params: { server_message: 'Insufficient credits' },
+            message: { id: 'refusal', role: 'assistant', type: 'message', model: '<synthetic>',
+                content: [{ type: 'text', text }] } });
+        await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, terminal_reason: 'api_error', result: text });
+        await vi.waitFor(() => expect(failures).toHaveLength(1));
+        return failures[0]!.diagnostic;
+    } finally { await native.dispose(); }
+}
 
 async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     externalBaseUrl?: string;
@@ -66,6 +101,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     nativeText?: string;
     appCredential?: boolean;
     providerRefusalStatus?: number | null;
+    keyRefusal?: 'before_effect' | 'also_refuses_replacement' | 'after_turn_start';
+    claudeCreditRefusal?: 'typed' | 'untyped';
     detachedRun?: boolean;
     cwd?: string;
     useGit?: boolean;
@@ -80,6 +117,9 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const credentials = { token: 'provider-recovery-test-account', encryption: null };
     const scopeKey = options.appCredential ? resolveAccountSettingsScopeKeyForToken(credentials.token) : 'recovery-account';
     const nativeTurnCredentials: boolean[] = [];
+    const nativeInputs: string[][] = [];
+    const acceptedNativeInputs: string[][] = [];
+    let corrected = false;
     const open = async (request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest): Promise<AgentSessionRuntime> => {
         nativeRequests.push(request);
         const sessionId = 'sessionId' in request ? request.sessionId : request.runId;
@@ -94,23 +134,39 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             },
             async send(input) {
                 const turnId = input.delivery.turnId;
-                emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery,
-                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
-                emit?.({ kind: 'turn-start', turnId, startedBy: 'host',
-                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 const correctedCredential = request.launchEnvironment?.values.FIXTURE_PROVIDER_KEY === 'fixture-corrected';
                 if (options.appCredential) nativeTurnCredentials.push(correctedCredential);
-                if (options.appCredential && !correctedCredential) {
+                nativeInputs.push(input.inputIds);
+                const refusesKey = options.appCredential
+                    && (!correctedCredential || options.keyRefusal === 'also_refuses_replacement');
+                const refusesBeforeEffect = refusesKey && options.keyRefusal && options.keyRefusal !== 'after_turn_start';
+                if (!refusesBeforeEffect) {
+                    acceptedNativeInputs.push(input.inputIds);
+                    emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery,
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    emit?.({ kind: 'turn-start', turnId, startedBy: 'host',
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                }
+                if (refusesKey) {
                     const status = options.providerRefusalStatus === undefined ? 401 : options.providerRefusalStatus;
                     const error = status === null
                         ? { name: 'ProviderAuthError', data: { message: 'Incorrect API key provided.' } }
                         : { name: 'APIError', data: { statusCode: status, isRetryable: false, message:
                             status === 402 ? 'Insufficient credits' : status === 403 ? 'Key limit reached' : 'Incorrect API key provided.' } };
-                    const diagnostic = projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
-                        code: 'opencode_provider_session_error', error, occurredAt: sequence,
-                    }));
-                    emit?.({ kind: 'turn-failed', turnId, diagnostic,
-                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    const diagnostic = options.claudeCreditRefusal
+                        ? await readRecordedClaudeCreditRefusal(request.cwd, sessionId, options.claudeCreditRefusal === 'typed')
+                        : projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
+                            code: 'opencode_provider_session_error', error, occurredAt: sequence,
+                        }));
+                    // The replacement becomes visible after dispatch with the old key and before the refusal reaches the host.
+                    if (options.keyRefusal) corrected = true;
+                    if (refusesBeforeEffect) {
+                        emit?.({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false,
+                            sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    } else {
+                        emit?.({ kind: 'turn-failed', turnId, diagnostic,
+                            sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    }
                 } else if (!options.appCredential && request.kind === 'create' && !publishCatalog) {
                     emit?.({ kind: 'turn-failed', turnId, diagnostic: { code: 'fixture_provider_failed', severity: 'error' },
                         sessionId, sequence: ++sequence, emittedAtMs: sequence });
@@ -212,7 +268,6 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
         v: 1, connectionId: 'pc_recovery', machineId: 'machine', connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
         endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 1,
     }] });
-    let corrected = false;
     if (options.appCredential) {
         const featureReads = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(
             FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} }),
@@ -302,6 +357,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                     readDurableProviderInputAcceptanceV1: async (localId) => accepted.has(localId) ? 'accepted' : 'unknown',
                     readHomeConnection: () => 1,
                     waitForHomeConnection: async () => {},
+                    runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
                     releaseUndeliveredInput(localId) {
                         const input = claimed.get(localId);
                         if (!input) return;
@@ -326,7 +382,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             ...(hasPinnedService ? { providerLaunch } : {}) }) });
     const input = { selection, backendTarget, agentId, runId: 'exact-recovery-run', machineId: 'machine',
         featureEnabled: true, happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: snapshot };
-    return { fixture, bridge, input, nativeRequests, nativeTurnCredentials, requests, services, engineRegistry, admitStart, enqueueInput,
+    return { fixture, bridge, input, nativeRequests, nativeTurnCredentials, nativeInputs, acceptedNativeInputs,
+        requests, services, engineRegistry, admitStart, enqueueInput,
         correctSavedKey() { corrected = true; },
         removePinnedService() { hasPinnedService = false; },
         async cleanup() { await bridge.dispose(); await resources.release(); await fixture.dispose(); } };
@@ -346,27 +403,46 @@ describe('admitted background Task transport', () => {
         } satisfies ActionExecutorContext;
     }
 
-    it.each(['rpc', 'cli', 'agent'] as const)('returns the scoped Git commit draft through the SCM Action and Broker (%s)', async surface => {
+    it.each([
+        { surface: 'rpc', protocol: 'openai-responses', outcome: 'complete' },
+        { surface: 'cli', protocol: 'openai-responses', outcome: 'complete' },
+        { surface: 'agent', protocol: 'openai-responses', outcome: 'complete' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'omitted' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'length' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'content_filter' },
+        { surface: 'cli', protocol: 'openai-chat', outcome: 'message_refusal' },
+        { surface: 'cli', protocol: 'anthropic', outcome: 'omitted' },
+        { surface: 'cli', protocol: 'anthropic', outcome: 'max_tokens' },
+        { surface: 'cli', protocol: 'anthropic', outcome: 'refusal' },
+    ] as const)('publishes the scoped Git commit draft only on a complete $protocol result ($surface, $outcome)', async ({ surface, protocol, outcome }) => {
         const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'broker-commit-draft-' });
         onTestFinished(() => rm(git.rootPath, { recursive: true, force: true }));
         await writeFile(join(git.rootPath, git.trackedPath), 'broker commit draft evidence\n');
         const draft = { title: 'Update the tracked file', body: 'Describe the change.',
             message: 'Update the tracked file\n\nDescribe the change.' };
+        const mayPublish = outcome === 'complete' || outcome === 'omitted';
         const requests: { path: string | undefined; body: Record<string, unknown> }[] = [];
         const provider = createServer(async (request, response) => {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(Buffer.from(chunk));
             requests.push({ path: request.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
             response.writeHead(200, { 'content-type': 'application/json' });
-            response.end(JSON.stringify({ status: 'completed', output: [
+            const output = protocol === 'openai-responses' ? { status: 'completed', output: [
                 { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(draft) }] },
-            ] }));
+            ] } : protocol === 'openai-chat' ? { choices: [{
+                ...(outcome === 'length' || outcome === 'content_filter' ? { finish_reason: outcome } : {}),
+                message: { content: draft.message, ...(outcome === 'message_refusal' ? { refusal: 'Unable to continue.' } : {}) },
+            }] } : {
+                ...(mayPublish ? {} : { stop_reason: outcome }),
+                content: [{ type: 'text', text: draft.message }],
+            };
+            response.end(JSON.stringify(output));
         });
         onTestFinished(() => new Promise<void>(resolve => provider.close(() => resolve())));
         await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
         const address = provider.address();
         if (!address || typeof address === 'string') throw new Error('Expected TCP Provider fixture');
-        const test = await createRecoveryFixture(true, { cwd: git.rootPath, useGit: true,
+        const test = await createRecoveryFixture(true, { cwd: git.rootPath, useGit: true, protocol,
             externalBaseUrl: `http://127.0.0.1:${address.port}/v1` });
         try {
             const executor = createExecutionRunRpcActionExecutor({ manager: test.bridge,
@@ -386,13 +462,23 @@ describe('admitted background Task transport', () => {
             const started = ExecutionRunStartResponseSchema.parse(response.result);
             await test.bridge.waitForTerminal(started.runId);
             const result = test.bridge.getPublic(started.runId);
-            expect(result, JSON.stringify(result?.error)).toMatchObject({ intent: 'scm_commit_message', status: 'succeeded', permissionMode: 'no_tools' });
-            expect(test.bridge.getLatestToolResult(started.runId)).toEqual(draft);
-            expect(requests).toEqual([{ path: '/v1/responses', body: expect.objectContaining({
-                input: expect.stringContaining('broker commit draft evidence'),
-            }) }]);
-            expect(requests[0]?.body.input).toContain('Prefer an imperative title.');
+            const path = protocol === 'openai-responses' ? '/v1/responses'
+                : protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/messages';
+            expect(requests).toEqual([{ path, body: expect.objectContaining({ model: 'gpt-5', stream: false }) }]);
+            const prompt = protocol === 'openai-responses' ? requests[0]?.body.input : requests[0]?.body.messages;
+            expect(JSON.stringify(prompt)).toContain('broker commit draft evidence');
+            expect(JSON.stringify(prompt)).toContain('Prefer an imperative title.');
             expect(test.nativeRequests).toHaveLength(0);
+            expect(result, JSON.stringify(result?.error)).toMatchObject({
+                intent: 'scm_commit_message', status: mayPublish ? 'succeeded' : 'failed', permissionMode: 'no_tools',
+            });
+            const toolResult = test.bridge.getLatestToolResult(started.runId);
+            if (mayPublish) {
+                expect(toolResult).toEqual(draft);
+            } else {
+                expect(toolResult).toMatchObject({ status: 'failed', error: { code: 'provider_probe_response_invalid' } });
+                expect(toolResult).not.toHaveProperty('message');
+            }
         } finally { await test.cleanup(); }
     });
 
@@ -828,8 +914,14 @@ describe('real custom Provider Run recovery', () => {
         } finally { await test.cleanup(); }
     });
 
-    it.each([401, 402, 403, null])('continues an idle Session Run with the saved replacement key after a %s refusal', async status => {
-        const test = await createRecoveryFixture(false, { appCredential: true, providerRefusalStatus: status });
+    it.each([
+        { status: 401 }, { status: 403 }, { status: null },
+        { status: 402, claudeCreditRefusal: 'typed' },
+        { status: 402, claudeCreditRefusal: 'untyped' },
+    ] as const)('continues an idle Session Run with the saved replacement key after a $status refusal ($claudeCreditRefusal)', async row => {
+        const { status } = row;
+        const claudeCreditRefusal = 'claudeCreditRefusal' in row ? row.claudeCreditRefusal : undefined;
+        const test = await createRecoveryFixture(false, { appCredential: true, providerRefusalStatus: status, claudeCreditRefusal });
         try {
             const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
                 modelSelection: test.input.selection, instructions: 'Try the initial key.', localInputId: 'initial-key-input',
@@ -841,6 +933,8 @@ describe('real custom Provider Run recovery', () => {
                         failureCause: status === null ? { failureReason: 'authentication_required' } : { httpStatus: status },
                     } },
                 });
+                if (claudeCreditRefusal) expect(run?.inputTurns?.last?.error?.runtimeIssueV1?.sanitizedPreview)
+                    .toMatch(/credit/i);
             });
             expect(test.nativeTurnCredentials).toEqual([false]);
             expect(test.nativeRequests).toHaveLength(1);
@@ -860,6 +954,53 @@ describe('real custom Provider Run recovery', () => {
             expect(test.nativeTurnCredentials).toEqual([false, true, true]);
             expect(test.nativeRequests).toHaveLength(2);
             expect(test.requests).toHaveLength(preparationsAfterRecovery);
+        } finally { await test.cleanup(); }
+    });
+
+    it.each([
+        { keyRefusal: 'before_effect', opens: ['create', 'resume'], keys: [false, true], accepted: [['key-input']] },
+        { keyRefusal: 'also_refuses_replacement', opens: ['create', 'resume'], keys: [false, true], accepted: [] },
+        { keyRefusal: 'after_turn_start', opens: ['create'], keys: [false], accepted: [['key-input']] },
+    ] as const)('settles the same kept Run input when the Provider refuses its key ($keyRefusal)', async row => {
+        const test = await createRecoveryFixture(false, { appCredential: true, keyRefusal: row.keyRefusal });
+        try {
+            const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
+                modelSelection: test.input.selection, instructions: 'Answer this message.', localInputId: 'key-input',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+            const refusal = { runtimeIssueV1: { code: 'provider_endpoint_unauthorized', failureCause: { httpStatus: 401 } } };
+            if (row.keyRefusal === 'also_refuses_replacement') {
+                await test.bridge.waitForTerminal(started.runId);
+                expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'failed', error: refusal });
+            } else {
+                await vi.waitFor(() => {
+                    const run = test.bridge.getPublic(started.runId);
+                    expect(run?.inputTurns?.last, JSON.stringify({
+                        status: run?.status, error: run?.error, opens: test.nativeRequests.map(request => request.kind),
+                        sent: test.nativeInputs, accepted: test.acceptedNativeInputs,
+                    })).toMatchObject({
+                        inputIds: ['key-input'],
+                        ...(row.keyRefusal === 'before_effect' ? {
+                            state: 'completed', result: { kind: 'text', value: 'Recovered with the selected Provider.' },
+                        } : { state: 'failed', error: refusal }),
+                    });
+                }, { timeout: 15_000 });
+            }
+            expect(test.nativeRequests.map(request => request.kind)).toEqual(row.opens);
+            if (row.keyRefusal !== 'after_turn_start') {
+                expect(test.nativeRequests.at(-1)).toMatchObject({ kind: 'resume', providerSessionId: 'custom-provider-thread' });
+            }
+            expect(test.nativeTurnCredentials).toEqual(row.keys);
+            expect(test.nativeInputs).toEqual(row.keys.map(() => ['key-input']));
+            expect(test.acceptedNativeInputs).toEqual(row.accepted);
+
+            if (row.keyRefusal === 'after_turn_start') {
+                test.enqueueInput('Answer the next message.', 'next-input');
+                await vi.waitFor(() => expect(test.bridge.getPublic(started.runId)?.inputTurns?.last).toMatchObject({
+                    inputIds: ['next-input'], state: 'completed',
+                }), { timeout: 15_000 });
+                expect(test.nativeInputs).toEqual([['key-input'], ['next-input']]);
+                expect(test.nativeTurnCredentials).toEqual([false, true]);
+            }
         } finally { await test.cleanup(); }
     });
 

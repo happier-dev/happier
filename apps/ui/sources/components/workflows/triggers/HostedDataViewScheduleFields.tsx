@@ -2,10 +2,10 @@ import * as React from 'react';
 import { HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import {
-    WorkflowHostedSeriesConditionV1Schema,
-    type WorkflowHostedSeriesCondition,
+    WorkflowSeriesConditionV1Schema,
+    type WorkflowSeriesCondition,
 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { HappierField, HappierFieldRow, HappierRadioChoiceList, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierFieldRow, HappierRadioChoiceList, happierPageTextMetrics, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -21,12 +21,13 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { HOSTED_DATA_VIEW_TELEGRAM_CONSENT, type HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { readHostedDataViewBacktestInput } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { t } from '@/text';
 
 import { WorkflowBacktestPreview } from '../editor/WorkflowAnomalyBacktest';
-import { workflowPercentChangeDirectionLabels } from '../presentation/workflowConditionPresentation';
+import { workflowPercentChangeDirectionLabels, workflowSeriesConditionKinds, workflowSeriesConditionLabels, workflowThresholdDirectionLabels } from '../presentation/workflowConditionPresentation';
 import { metricSeriesSeasonalityLabels } from '../presentation/workflowValuePresentation';
 import { FieldSelect } from './TriggerPopover';
 
@@ -36,29 +37,41 @@ const resultLabels = {
     alert: 'workflows.bi.scheduledAlert',
     digest: 'workflows.bi.scheduledDigest',
 } as const;
-const conditionLabels = {
-    threshold: 'workflows.bi.scheduledThreshold',
-    percent_change: 'workflows.condition.percentChangeAdd',
-    anomaly: 'workflows.condition.anomalyAdd',
-} as const;
-const conditionKinds = ['threshold', 'percent_change', 'anomaly'] as const satisfies readonly WorkflowHostedSeriesCondition['kind'][];
-const thresholdLabels = { above: 'workflows.bi.scheduledAbove', below: 'workflows.bi.scheduledBelow' } as const;
-const TELEGRAM_DELIVERY_CONSENT = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
 
 export type HostedScheduleDeliveryDraft = Readonly<{
     outcome: keyof typeof resultLabels;
     destination: ConversationNotificationDestinationV1 | null;
     credential: HostedWorkerSecretPinV1 | null;
-    condition: WorkflowHostedSeriesCondition | null;
+    condition: WorkflowSeriesCondition | null;
 }>;
 
 export const initialHostedScheduleDelivery = { outcome: 'read', destination: null, credential: null, condition: null } as const;
 
-export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onChange }: Readonly<{
+export function readHostedScheduleDelivery(draft: HostedScheduleDeliveryDraft): HostedDataViewAutomationDelivery | undefined {
+    const { destination, credential, condition, outcome } = draft;
+    if (outcome === 'alert' && condition && !destination) return { kind: 'alert', condition };
+    if (!destination || !credential) return;
+    if (outcome === 'alert' && condition) return { kind: 'alert', condition, destination, credential };
+    if (outcome === 'digest') return { kind: 'digest', destination, credential };
+}
+
+/** What a saved schedule sends: fixed once it is saved, so a fact rather than a choice. */
+export function HostedScheduleResultRow({ outcome }: Readonly<{ outcome: HostedScheduleDeliveryDraft['outcome'] }>) {
+    return <Item testID={`${fieldId}-saved-result`} mode="info" title={t('workflows.bi.scheduledResult')} detail={t(resultLabels[outcome])}
+        subtitle={outcome === 'digest' ? t('workflows.bi.scheduledDigestDisclosure') : undefined} showChevron={false} />;
+}
+
+/** "Send an alert · Growth team", so two saved schedules with one cadence read apart. */
+export function describeHostedScheduleDelivery(delivery: HostedDataViewAutomationDelivery): string {
+    return joinHappierFacts(t(resultLabels[delivery.kind]), delivery.destination?.endpoint.label);
+}
+
+export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onChange, editing }: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     artifactId: string;
     draft: HostedScheduleDeliveryDraft;
     onChange: (draft: HostedScheduleDeliveryDraft) => void;
+    editing?: true;
 }>) {
     const [selecting, setSelecting] = React.useState(false);
     const [destinationUnavailable, setDestinationUnavailable] = React.useState<'machine' | 'connection' | null>(null);
@@ -89,15 +102,15 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
         }
     };
     return <>
-        <FieldSelect testID={`${fieldId}-result`} title={t('workflows.bi.scheduledResult')}
+        {editing ? <HostedScheduleResultRow outcome={outcome} /> : <FieldSelect testID={`${fieldId}-result`} title={t('workflows.bi.scheduledResult')}
             subtitle={outcome === 'digest'
                 ? `${t('workflows.bi.scheduledDigestDisclosure')} ${t('workflows.bi.scheduledMeter')}`
                 : t('workflows.bi.scheduledMeter')}
             items={Object.entries(resultLabels).map(([id, label]) => ({ id, title: t(label) }))}
             selectedId={outcome} onSelect={id => {
                 if (id === 'read' || id === 'alert' || id === 'digest') onChange({ ...draft, outcome: id, condition: null });
-            }} />
-        {outcome === 'alert' ? <HostedConditionFields
+            }} />}
+        {outcome === 'alert' ? <HostedConditionFields initial={condition}
             onChange={condition => onChange({ ...draft, condition })} /> : null}
         {outcome === 'alert' && condition ? <WorkflowBacktestPreview
             key={JSON.stringify([artifactId, condition])} conditionKind={condition.kind}
@@ -117,26 +130,37 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
 }
 
 /** The three rules as choice rows, the chosen one opening its own numbers in place (lab data-views v6). */
-function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: WorkflowHostedSeriesCondition | null) => void }>) {
+function HostedConditionFields({ initial, onChange }: Readonly<{
+    initial: WorkflowSeriesCondition | null;
+    onChange: (condition: WorkflowSeriesCondition | null) => void;
+}>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    const [kind, setKind] = React.useState<WorkflowHostedSeriesCondition['kind']>('threshold');
-    const [parameters, setParameters] = React.useState<Record<string, string>>({});
-    const [direction, setDirection] = React.useState<string>('above');
-    const [seasonality, setSeasonality] = React.useState<string>('none');
+    const [kind, setKind] = React.useState<WorkflowSeriesCondition['kind']>(initial?.kind ?? 'threshold');
+    const [parameters, setParameters] = React.useState((): Record<string, string> => {
+        if (!initial) return {};
+        const cooldown = String(initial.cooldownMs / 60_000);
+        if (initial.kind === 'threshold') return { value: String(initial.threshold), cooldown };
+        return {
+            value: String(initial.kind === 'percent_change' ? initial.percentThreshold : initial.robustScoreThreshold),
+            cooldown, minAbsoluteChange: String(initial.minAbsoluteChange), minPercentChange: String(initial.minPercentChange),
+        };
+    });
+    const [direction, setDirection] = React.useState<string>(initial && initial.kind !== 'anomaly' ? initial.direction : 'above');
+    const [seasonality, setSeasonality] = React.useState<string>(initial?.seasonality ?? 'none');
     const change = (next: typeof parameters, nextDirection = direction, nextSeasonality = seasonality) => {
         const score = next.value?.trim() ? Number(next.value) : Number.NaN;
         const baseline = { minAbsoluteChange: Number(next.minAbsoluteChange ?? 0), minPercentChange: Number(next.minPercentChange ?? 0), seasonality: nextSeasonality };
         const policy = kind === 'threshold' ? { direction: nextDirection, threshold: score, seasonality: 'none' }
             : kind === 'percent_change' ? { ...baseline, direction: nextDirection, percentThreshold: score }
             : { ...baseline, robustScoreThreshold: score };
-        const parsed = WorkflowHostedSeriesConditionV1Schema.safeParse({
+        const parsed = WorkflowSeriesConditionV1Schema.safeParse({
             ...policy, kind, cooldownMs: Number(next.cooldown ?? 0) * 60_000,
             series: { kind: 'result', producer: { blockId: 'data-view' }, path: [] },
         });
         onChange(parsed.success ? parsed.data : null);
     };
-    const choose = (id: WorkflowHostedSeriesCondition['kind']) => {
+    const choose = (id: WorkflowSeriesCondition['kind']) => {
         setKind(id);
         setDirection(id === 'threshold' ? 'above' : 'increase');
         setParameters({});
@@ -156,7 +180,7 @@ function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: Wo
     const setNextDirection = (id: string) => { setDirection(id); change(parameters, id); };
     const detail = kind === 'threshold' ? <>
         <View style={styles.direction}>
-            <SegmentedTabBar tabs={labelled(thresholdLabels)} activeTabId={direction} onSelectTab={setNextDirection}
+            <SegmentedTabBar tabs={labelled(workflowThresholdDirectionLabels)} activeTabId={direction} onSelectTab={setNextDirection}
                 role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.bi.scheduledThreshold')}
                 testIDPrefix={`${fieldId}-condition-direction`} />
         </View>
@@ -180,7 +204,7 @@ function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: Wo
             <Text style={styles.conditionTitle}>{t('workflows.bi.scheduledCondition')}</Text>
             <HappierRadioChoiceList presentation="rows" theme={pluginTheme} value={kind} onChange={choose}
                 accessibilityLabel={t('workflows.bi.scheduledCondition')} testIDPrefix={`${fieldId}-condition`}
-                options={conditionKinds.map(id => ({ id, title: t(conditionLabels[id]), detail: id === kind ? detail : undefined }))} />
+                options={workflowSeriesConditionKinds.map(id => ({ id, title: t(workflowSeriesConditionLabels[id]), detail: id === kind ? detail : undefined }))} />
             {field('cooldown', t('workflows.condition.anomalyCooldownMinutes'), t('workflows.condition.anomalyCooldownNote'))}
         </View>
     </CorePluginUiPresentationScope>;
@@ -199,7 +223,7 @@ function HostedDeliveryCredential({ lifetime, value, onChange }: Readonly<{
     onChange: (pin: HostedWorkerSecretPinV1) => void;
 }>) {
     const { read, retry, choose } = useHostedWorkerSecretChoice({
-        lifetime, value, onChange, consent: TELEGRAM_DELIVERY_CONSENT,
+        lifetime, value, onChange, consent: HOSTED_DATA_VIEW_TELEGRAM_CONSENT,
     });
     if (read.status === 'failed') return <SurfaceStateCard size="line" kind="unavailable"
         title={t('projects.deployments.platformLink.homeTokensFailed')} diagnosticCode={read.code}

@@ -104,6 +104,8 @@ const styles = StyleSheet.create((theme) => ({
 
 export type ExpandableItemProps = Omit<HappierDisclosureProps, 'motion' | 'reducedMotion' | 'separatorStyle'> & Readonly<{
     reducedMotion?: boolean;
+    /** The header's leading width with its gap, when its picture is wider than the section's column: the hairline starts at its text. */
+    leadingSpanPx?: number;
 }>;
 
 /** An accordion row: the `peek` disclosure with Happier core's motion. */
@@ -125,7 +127,8 @@ export const ExpandableItem = React.memo(function ExpandableItem(props: Expandab
     // inset on a flat sheet. Elsewhere the disclosure keeps its own faint line.
     const pageSheet = useHappierPageSection();
     const reservesLeadingColumn = useSectionLeadingColumn(false);
-    const leadingSpanPx = usePageRowLeadingSpanPx();
+    const sectionLeadingSpanPx = usePageRowLeadingSpanPx();
+    const leadingSpanPx = props.leadingSpanPx ?? sectionLeadingSpanPx;
     const pageSeparatorStyle = React.useMemo(() => {
         if (!pageSheet) return null;
         const inset = happierPageRowDividerInset({

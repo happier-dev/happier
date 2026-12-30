@@ -189,10 +189,11 @@ async function openOnPool(kind: 'create' | 'resume') {
     let state: Readonly<{ status: string; status_detail?: string }> = { status: 'running' };
     const accepted: string[] = [];
     const sleeps: string[] = [];
-    let sleepAnswer = { status: 200 };
+    let sleepAnswer: { status: number; body?: unknown } = { status: 200 };
     const history: Array<Record<string, string | number>> = [];
     let deferPrompt = false;
     let paginated = false;
+    let pageSize: number | undefined;
     const addMessage = (source: 'devin' | 'user', message: string, origin?: string) => {
         history.push({ event_id: `event-${history.length}`, source, message, created_at: Math.floor(Date.now() / 1000), ...(origin ? { origin } : {}) });
     };
@@ -202,7 +203,7 @@ async function openOnPool(kind: 'create' | 'resume') {
         if (refusal?.key === key) return reply(refusal.status, {});
         if (input.method === 'POST' && input.url.endsWith('/sessions/devin-retained/sleep')) {
             sleeps.push(key);
-            if (sleepAnswer.status !== 200) return reply(sleepAnswer.status, {});
+            if (sleepAnswer.status !== 200) return reply(sleepAnswer.status, sleepAnswer.body ?? {});
         } else if (input.method === 'POST') {
             accepted.push(key);
             if (!deferPrompt) addMessage('user', 'Go on', 'api');
@@ -210,7 +211,8 @@ async function openOnPool(kind: 'create' | 'resume') {
         if (input.method === 'GET' && input.url.includes('/messages')) {
             const after = new URL(input.url).searchParams.get('after');
             const offset = after ? Number(after.slice('cursor-'.length)) : 0;
-            return reply(200, { items: history.slice(offset), has_next_page: false, end_cursor: paginated ? `cursor-${history.length}` : null });
+            const end = pageSize === undefined ? history.length : Math.min(offset + pageSize, history.length);
+            return reply(200, { items: history.slice(offset, end), has_next_page: end < history.length, end_cursor: paginated ? `cursor-${end}` : null });
         }
         return reply(200, {
             session_id: 'devin-retained', org_id: 'org', url: 'https://app.devin.ai/sessions/devin-retained', acus_consumed: 0, pull_requests: [], ...state,
@@ -248,12 +250,12 @@ async function openOnPool(kind: 'create' | 'resume') {
         });
         return { read: () => reader.observe(), projected, terminal };
     }
-    return { session, accepted, sleeps, answerSleep: (status: number) => { sleepAnswer = { status }; }, reopen: () => open('resume'), observeWithCore,
+    return { session, accepted, sleeps, answerSleep: (status: number, body?: unknown) => { sleepAnswer = { status, body }; }, reopen: () => open('resume'), observeWithCore,
         say: (message: string) => addMessage('devin', message),
         askInDevin: () => addMessage('user', 'Asked in Devin', 'webapp'),
         delayPrompt: () => { deferPrompt = true; },
         publishPrompt: () => addMessage('user', 'Go on', 'api'),
-        useCursors: () => { paginated = true; },
+        useCursors: (size?: number) => { paginated = true; pageSize = size; },
         refreshRuntimeAuth, setState: (next: typeof state) => { state = next; },
         refuse: (key: string, status: number) => { refusal = { key, status }; },
         send: (id: string) => session.send({ inputIds: [id], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: id } }),
@@ -465,6 +467,33 @@ it('ends an answered turn as complete when Devin fell asleep before anybody read
     } finally { await session.dispose(); }
 });
 
+it('moves the pool when Devin refuses the key during Stop', async () => {
+    const { session, send, answerSleep, sleeps, refreshRuntimeAuth } = await openOnPool('create');
+    try {
+        await expect(send('turn-one')).resolves.toEqual({ status: 'admitted' });
+        answerSleep(401);
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
+        expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+            classification: expect.objectContaining({ kind: 'auth_expired', profileId: 'first-key' }),
+        }), expect.anything());
+        answerSleep(200);
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toMatchObject({ providerStopAccepted: true });
+        expect(sleeps).toEqual(['first-key', 'second-key']);
+    } finally { await session.dispose(); }
+});
+
+it('offers a new Session when Devin has deleted the retained task', async () => {
+    const { session, send, refuse } = await openOnPool('resume');
+    try {
+        refuse('first-key', 404);
+        await expect(send('turn-one')).resolves.toMatchObject({
+            status: 'rejected', retryable: false, diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+        });
+    } finally { await session.dispose(); }
+});
+
 it('stops the turn at Devin and ends it once Devin has paused', async () => {
     const { session, sleeps, say, send, read, setState } = await openOnPool('create');
     try {
@@ -474,7 +503,8 @@ it('stops the turn at Devin and ends it once Devin has paused', async () => {
         await expect(session.cancel!({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
         await expect(session.cancel!({ turnId: 'turn-one', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
         expect(sleeps).toEqual([]);
-        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
         expect(sleeps).toEqual(['first-key']);
         await expect(read()).resolves.not.toHaveProperty('terminalTurn');
         setState({ status: 'suspended', status_detail: 'user_request' });
@@ -492,21 +522,103 @@ it('ends a follow-up at once when Devin answers the Stop as paused', async () =>
     try {
         setState({ status: 'suspended', status_detail: 'inactivity' });
         await send('turn-one');
-        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toEqual({ status: 'requested', turnId: 'turn-one', providerStopAccepted: true });
         expect(events.filter(event => event.kind === 'turn-cancelled')).toMatchObject([{ turnId: 'turn-one', cause: 'user' }]);
     } finally { await session.dispose(); }
 });
 
-it.each([403, 503])('says that Devin may still work when it does not confirm the Stop (%i)', async status => {
+it.each([403, 503])('returns Devin’s refusal without ending the turn (%i)', async status => {
     const { session, answerSleep, send } = await openOnPool('create');
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => events.push(event));
     try {
         await send('turn-one');
-        answerSleep(status);
-        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
-        expect(events.at(-1)).toMatchObject({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringContaining('did not confirm the Stop') });
+        const reason = 'Only admins can stop this session.';
+        answerSleep(status, { detail: reason });
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toMatchObject({
+            status: 'unavailable', diagnostic: {
+                code: status === 403 ? 'permission_denied' : 'devin_rest_request_rejected',
+                ...(status === 403 ? { message: reason } : {}),
+                details: { status },
+            },
+        });
+        expect(events.map(event => event.kind)).not.toContain('transcript-message-committed');
         expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
+    } finally { await session.dispose(); }
+});
+
+it.each(['same page', 'next page'])('completes on its own reply when a later exchange is on the %s', async page => {
+    const { session, say, askInDevin, send, read, setState, useCursors } = await openOnPool('create');
+    try {
+        useCursors();
+        await send('first');
+        say('Answer in Happier');
+        let cursor: string | null = null;
+        if (page === 'next page') {
+            const first = await read();
+            if (first.status !== 'replay') throw new Error('Expected transcript replay');
+            expect(first).not.toHaveProperty('terminalTurn');
+            expect(first.events).toContainEqual(expect.objectContaining({ text: 'Answer in Happier', turnId: 'first' }));
+            expect(first.nextCursor).toEqual(expect.any(String));
+            cursor = first.nextCursor;
+        }
+        askInDevin();
+        say('Answer in Devin');
+        setState({ status: 'running', status_detail: 'waiting_for_user' });
+        const replay = await read(cursor);
+        if (replay.status !== 'replay') throw new Error('Expected transcript replay');
+        expect(replay.terminalTurn).toMatchObject({ kind: 'turn-complete', turnId: 'first' });
+        const laterReply = replay.events.find(event => 'text' in event && event.text === 'Answer in Devin');
+        expect(laterReply).toMatchObject({ role: 'assistant' });
+        expect(laterReply).not.toHaveProperty('turnId');
+        if (page === 'same page') {
+            expect(replay.events).toContainEqual(expect.objectContaining({ text: 'Answer in Happier', turnId: 'first' }));
+        }
+    } finally { await session.dispose(); }
+});
+
+it('ends an unanswered turn after a later exchange in the same transcript page', async () => {
+    const { session, say, askInDevin, send, read, setState } = await openOnPool('create');
+    try {
+        await send('first');
+        askInDevin();
+        say('Answer in Devin');
+        setState({ status: 'running', status_detail: 'waiting_for_user' });
+        const replay = await read();
+        expect(replay).toMatchObject({
+            terminalTurn: { kind: 'turn-failed', turnId: 'first', diagnostic: { code: 'devin_cloud_turn_without_answer' } },
+        });
+        expect(replay).toHaveProperty('events', expect.arrayContaining([expect.objectContaining({ text: 'Answer in Devin' })]));
+    } finally { await session.dispose(); }
+});
+
+it('keeps scanning a later exchange across pages and ends the unanswered turn when Devin becomes idle', async () => {
+    const { session, say, askInDevin, send, read, setState, useCursors } = await openOnPool('create');
+    try {
+        useCursors(1);
+        await send('first');
+        askInDevin();
+        setState({ status: 'suspended', status_detail: 'inactivity' });
+        const question = await read();
+        if (question.status !== 'replay') throw new Error('Expected transcript replay');
+        expect(question).not.toHaveProperty('terminalTurn');
+        expect(question.events).toContainEqual(expect.objectContaining({ role: 'user', text: 'Asked in Devin' }));
+        expect(question.nextCursor).toEqual(expect.any(String));
+
+        say('Answer in Devin');
+        setState({ status: 'running' });
+        const working = await read(question.nextCursor);
+        if (working.status !== 'replay') throw new Error('Expected transcript replay');
+        expect(working).not.toHaveProperty('terminalTurn');
+        const reply = working.events.find(event => 'text' in event && event.text === 'Answer in Devin');
+        expect(reply).toMatchObject({ role: 'assistant' });
+        expect(reply).not.toHaveProperty('turnId');
+
+        setState({ status: 'suspended', status_detail: 'inactivity' });
+        expect(await read(working.nextCursor)).toMatchObject({
+            terminalTurn: { kind: 'turn-failed', turnId: 'first', diagnostic: { code: 'devin_cloud_turn_without_answer' } },
+        });
     } finally { await session.dispose(); }
 });
 
@@ -550,7 +662,8 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
             const body = JSON.parse(new TextDecoder().decode(input.body));
             posts.push(body.prompt ?? body.message);
             say('user', posts.at(-1)!, 'api');
-            return json(input.url, state);
+            // POST receipts omit the detail returned by the session read.
+            return json(input.url, { ...state, status_detail: undefined });
         }
         if (!url.pathname.endsWith('/messages')) return json(input.url, state);
         // Seen live: a later read repeats the earlier messages of the Session.
@@ -581,7 +694,7 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
             if (replay.status !== 'replay') throw new Error(JSON.stringify(replay));
             cursor = replay.nextCursor;
             const text = replay.events.map(event => 'text' in event ? event.text : '').join('\n');
-            return { ended: replay.terminalTurn && 'turnId' in replay.terminalTurn ? replay.terminalTurn.turnId : null, text };
+            return { ended: replay.terminalTurn && 'turnId' in replay.terminalTurn ? replay.terminalTurn.turnId : null, terminal: replay.terminalTurn, text };
         };
         await send('first', 'Which branch?');
         expect((await read()).ended).toBeNull();
@@ -594,7 +707,9 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         // The previous wait is still reported until Devin picks the next message up.
         await send('second', 'And the tag?');
         expect(posts).toEqual(['Which branch?', 'And the tag?']);
-        expect((await read()).ended).toBeNull();
+        const pending = await read();
+        expect(pending.ended).toBeNull();
+        expect(pending.text).not.toContain('Open Devin to respond');
         say('devin', 'v1');
         const next = await read();
         expect(next.ended).toBe('second');
@@ -615,13 +730,26 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         await session.dispose();
         session = await runtime.sessions!.open({ ...opening, kind: 'resume', providerSessionId: 'devin-retained' }, context);
         cursor = null;
-        detail = 'working';
-        await send('fourth', 'And now?');
-        say('user', 'Typed in Devin', 'webapp');
-        say('devin', 'Done');
+        const events: AgentSessionRuntimeEvent[] = [];
+        session.watch(event => events.push(event));
         detail = 'waiting_for_user';
+        await send('fourth', 'And now?');
+        const start = events.find(event => event.kind === 'turn-start');
+        expect(start?.agentTurnId).toBeTruthy();
+        expect((await read()).ended).toBeNull();
+        say('user', 'Typed in Devin', 'webapp');
+        expect((await read()).ended).toBeNull();
+        await session.dispose();
+        session = await runtime.sessions!.open({ ...opening, kind: 'resume', providerSessionId: 'devin-retained' }, context);
+        session.takeUpCloudTurn!({ turnId: 'fourth', agentTurnId: start!.agentTurnId! });
+        expect((await read()).ended).toBeNull();
+
+        say('devin', 'Done');
         const reopened = await read();
-        expect(reopened.ended).toBe('fourth');
+        expect(reopened.terminal).toMatchObject({
+            kind: 'turn-failed', turnId: 'fourth', diagnostic: { code: 'devin_cloud_turn_without_answer' },
+        });
+        expect(reopened.text).toContain('Done');
         expect(reopened.text).toContain('Typed while closed');
         expect(reopened.text).toContain('Typed in Devin');
         for (const prompt of ['Which branch?', 'And the tag?', 'Push it', 'And now?']) expect(reopened.text).not.toContain(prompt);

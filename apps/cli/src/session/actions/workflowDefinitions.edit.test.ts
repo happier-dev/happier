@@ -18,6 +18,8 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/w
 import { applyWorkflowDefinitionEditsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createWorkflowDefinitionActions } from './workflowDefinitions';
 import { createWorkflowActionExecutor } from './workflowActionExecutor';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
@@ -118,6 +120,96 @@ const actionDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults
 describe('workflow.definition.edit through the real Action and Artifact owners', () => {
   beforeEach(() => { http.get.mockReset(); http.post.mockReset(); http.delete.mockReset(); });
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+
+  it.each(['plain', 'e2ee'] as const)('preserves newer Workflow fields through an older editor save in %s', async mode => {
+    const credentials = { token: 'test-token', encryption: mode === 'plain' ? null : {
+      type: 'legacy' as const, secret: new Uint8Array(32).fill(37),
+    } };
+    const resource = await createResourceDataKey({ credentials, mode, suite: 'legacy', purpose: 'artifact' });
+    const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
+      : encodeBase64(encryptWithDataKey(value, resource.dataKey));
+    const starterOrigin = 'builtin:improve-through-experiments';
+    const savedDefinition = {
+      ...definition, starterOrigin, defaults: { ...definition.defaults, newerDefault: true },
+      inputs: [
+        { name: 'removeInput', valueType: 'string', required: false, newerInputField: 'removed' },
+        { name: 'readerProbe', valueType: 'string', required: false, default: 'before', description: 'Remove this description', newerInputField: true },
+      ],
+      blocks: [
+        { ...definition.blocks[0], runWhen: 'success' },
+        { ...definition.blocks[1], newerBlockField: 'removed' },
+        { kind: 'parallel', id: 'parallel', failurePolicy: 'fail_stop', branches: [{
+          id: 'branch', blocks: [{ ...definition.blocks[2], name: 'Remove this label', newerBlockField: true }],
+        }] },
+      ],
+    };
+    let stored = {
+      id: definitionId, dataEncryptionKey: resource.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+      ...expectedRevision, seq: 1, createdAt: 1, updatedAt: 1,
+      header: encode({ kind: 'workflow-definition.v1', definitionId, revision: expectedRevision,
+        newerHeader: 'card extension', metadata: { ...metadata, newerMetadata: 'private extension' } }),
+      body: encode({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: savedDefinition, newerBody: true }) }),
+    };
+    http.get.mockImplementation(async (url: string) => ({ status: 200,
+      data: new URL(url).pathname.endsWith('/recipients') ? { artifactId: definitionId, ownerAccountId: 'owner',
+        access: 'owner', encryptionMode: mode, dataEncryptionKey: stored.dataEncryptionKey,
+        callerDataEncryptionKey: stored.dataEncryptionKey, recipients: [] } : stored,
+    }));
+    http.post.mockImplementation(async (_url: string, payload: Record<string, unknown>) => {
+      if (payload.expectedHeaderVersion !== stored.headerVersion || payload.expectedBodyVersion !== stored.bodyVersion) {
+        return { status: 200, data: { success: false, error: 'version-mismatch' } };
+      }
+      const revision = { headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 };
+      stored = { ...stored, ...revision, header: String(payload.header), body: String(payload.body) };
+      return { status: 200, data: { success: true, ...revision } };
+    });
+    const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    const definitions = createWorkflowDefinitionActions({ artifactStore, readPluginWorkflows: () => [] });
+    await definitions.edit({ definitionId, expectedRevision, ops: [{ kind: 'rename', name: 'Renamed' }] }, undefined, human);
+
+    const opened = await definitions.get({ definitionId });
+    expect(opened.metadata).toEqual({ ...metadata, title: 'Renamed' });
+    expect(opened.definition.blocks[0]).not.toHaveProperty('runWhen');
+    const { starterOrigin: _originUnavailableToOlderEditor, ...olderEditorDefinition } = opened.definition;
+    const input = opened.definition.inputs.find(value => value.name === 'readerProbe');
+    const parallel = opened.definition.blocks.find(block => block.id === 'parallel');
+    const step = parallel?.kind === 'parallel' ? parallel.branches[0]?.blocks[0] : undefined;
+    if (!input || parallel?.kind !== 'parallel' || step?.kind !== 'step') throw new Error('expected retained Workflow rows');
+    expect(input).not.toHaveProperty('newerInputField');
+    expect(step).not.toHaveProperty('newerBlockField');
+    const { description: _removedDescription, ...editedInput } = input;
+    const { name: _removedLabel, ...editedStep } = step;
+    await definitions.update({
+      definitionId, expectedRevision: opened.revision, metadata: { title: opened.metadata.title },
+      definition: {
+        ...olderEditorDefinition,
+        inputs: [{ ...editedInput, default: 'after' }],
+        blocks: [
+          { ...parallel, branches: [{ ...parallel.branches[0]!, blocks: [
+            { ...editedStep, document: { ...editedStep.document, text: 'Changed' } },
+          ] }] },
+          opened.definition.blocks[0]!,
+        ],
+      },
+    }, undefined, human);
+
+    const retained = await artifactStore.read(definitionId);
+    expect(retained?.header).toMatchObject({ newerHeader: 'card extension',
+      metadata: { title: 'Renamed', newerMetadata: 'private extension' } });
+    expect(retained?.header.metadata).not.toHaveProperty('description');
+    expect(typeof retained?.body).toBe('string');
+    const body = JSON.parse(String(retained?.body));
+    expect(body).toMatchObject({ newerBody: true, definition: { starterOrigin, defaults: { newerDefault: true } } });
+    expect(body.definition.inputs.map((row: { name: string }) => row.name)).toEqual(['readerProbe']);
+    expect(body.definition.inputs[0]).not.toHaveProperty('description');
+    expect(body.definition.inputs[0]).toMatchObject({ default: 'after', newerInputField: true });
+    expect(body.definition.blocks.map((row: { id: string }) => row.id)).toEqual(['parallel', 'b1']);
+    expect(body.definition.blocks[1]).not.toHaveProperty('runWhen');
+    const retainedStep = body.definition.blocks[0].branches[0].blocks[0];
+    expect(retainedStep).not.toHaveProperty('name');
+    expect(retainedStep).toMatchObject({ id: 'b3', document: { text: 'Changed' }, newerBlockField: true });
+  });
 
   it('uses native Session selection to admit an owner label edit while refusing an authority raise', async () => {
     const { workflowAction, definitions, saved } = harness({ definition: actionDefinition });

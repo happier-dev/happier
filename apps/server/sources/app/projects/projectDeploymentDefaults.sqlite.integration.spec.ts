@@ -4,6 +4,9 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, createActionExecutor,
     bindHomeDomainActionHttpRequestV1, ProjectDeploymentDefaultsSetInputV1Schema,
     ProjectDeploymentDefaultsOutputV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
@@ -11,6 +14,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createProjectSourceInTx } from './sources/projectSourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
@@ -20,11 +25,84 @@ describe('shared Project deployment defaults real storage', () => {
     const serverId = `srv_${'a'.repeat(32)}`;
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-project-defaults-', initEncrypt: true,
-        env: { HAPPIER_SERVER_IDENTITY_ID: serverId } }); }, 180_000);
+        env: {
+            HAPPIER_SERVER_IDENTITY_ID: serverId,
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+        } }); }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
     it.each(['plain', 'e2ee'] as const)('admits the same %s defaults through real Team, Artifact mode and recipient keys', async mode => {
         await exerciseProjectDefaultsStorage(mode, serverId);
+    });
+
+    it.each(['team', 'account'] as const)('opens defaults and their Artifact through the %s Source share', async share => {
+        const [owner, member] = await Promise.all(Array.from({ length: 2 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain', publicKey: createSignedAccountContentBinding().publicKey } })));
+        await db.accountIdentity.create({ data: {
+            accountId: member.id, provider: 'email', providerUserId: `${randomUUID()}@example.test`, profile: {},
+        } });
+        await db.accountPasswordCredential.create({ data: {
+            accountId: member.id,
+            credential: {
+                v: 1,
+                kind: 'password_verifier',
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' },
+                authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode('test password material')) },
+            },
+        } });
+        const team = await db.team.create({ data: { name: 'Restricted defaults readers', authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        } } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        if (share === 'account') await makeShareEligibleForTest(owner.id, member.id);
+        const principal = share === 'team' ? { kind: 'team', teamId: team.id } : { kind: 'account', accountId: member.id };
+        const headers = (id: string, methodId: string) => ({
+            'x-test-user-id': id,
+            'x-test-authentication-evidence': JSON.stringify([{ kind: 'home_method', methodId }]),
+        });
+
+        await withAuthenticatedTestApp(app => { projectSourceRoutes(app); artifactsRoutes(app); }, async app => {
+            const ownerHeaders = headers(owner.id, 'key_challenge');
+            const created = await app.inject({ method: 'POST', url: '/v1/projects/sources', headers: ownerHeaders,
+                payload: { serverId, requestKey: randomUUID(), name: 'Shared defaults', audience: [{ principal, level: 'view' }] } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { source } = created.json<{ source: { id: string; revision: number } }>();
+            const opened = { projectSourceId: source.id, deploymentDefaults: { retainPreviousDeployments: 0 } };
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'project-deployment-defaults.v1', title: 'Project defaults' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(opened) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            const content = { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const defaultsUrl = `/v1/projects/${source.id}/deployment-defaults`;
+            const saved = await app.inject({ method: 'PUT', url: defaultsUrl, headers: ownerHeaders, payload: {
+                serverId, projectSourceId: source.id, expectedSourceRevision: source.revision, expectedRevision: 0, content,
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(ProjectDeploymentDefaultsOutputV1Schema.parse(saved.json())).toMatchObject({ ok: true, revision: 1, content });
+            expect(await db.artifactGrant.count({ where: { artifactId: content.contentArtifactId } })).toBe(0);
+
+            for (const methodId of ['email_password', 'key_challenge']) {
+                const memberHeaders = headers(member.id, methodId);
+                const allowed = share === 'account' || methodId === 'key_challenge';
+                const sourceRead = await app.inject({ method: 'GET', url: `/v1/projects/sources/${source.id}?serverId=${serverId}`, headers: memberHeaders });
+                expect(sourceRead.statusCode, sourceRead.body).toBe(allowed ? 200 : 404);
+                const defaults = await app.inject({ method: 'GET', url: `${defaultsUrl}?serverId=${serverId}`, headers: memberHeaders });
+                const artifactRead = await app.inject({ method: 'GET', url: `/v1/artifacts/${content.contentArtifactId}`, headers: memberHeaders });
+                expect({ defaults: [defaults.statusCode, defaults.json()], artifact: [artifactRead.statusCode, artifactRead.json()] })
+                    .toMatchObject(allowed
+                        ? { defaults: [200, { ok: true, content }], artifact: [200, { id: content.contentArtifactId }] }
+                        : { defaults: [404, { ok: false, error: 'project_defaults_unavailable' }], artifact: [404, { error: 'Artifact not found' }] });
+                if (allowed) {
+                    ProjectDeploymentDefaultsOutputV1Schema.parse(defaults.json());
+                    expect(ArtifactHttpReadV1Schema.parse(artifactRead.json()).body).toBeTruthy();
+                }
+            }
+        });
     });
 
     it('shares one Source-admitted leaf under content CAS without rewriting configured Environments', async () => {

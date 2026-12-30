@@ -60,11 +60,13 @@ export function composeUsageRecap(args: Readonly<{
   const nightShift = snapshot.howYouWork?.nightShift;
   if (selected.has('night') && nightShift && (!intervals || sameIntervalPeriod)) facts.night = nightShift;
   const workSummary = snapshot.workSummary;
-  const work = workSummary?.pullRequestsRead === true || (workSummary?.allocatedContributionCount ?? 0) > 0
+  const { contributionCount, allocatedContributionCount } = workSummary ?? {};
+  const work = workSummary?.pullRequestsRead === true || (allocatedContributionCount ?? 0) > 0
     ? snapshot.work : undefined;
-  if (selected.has('work') && work) facts.work = { linkedOutcomes: work.outcomes.length,
-    allocatedContributions: work.allocations.filter(row => row.outcome !== null).length,
-    unallocatedContributions: work.allocations.filter(row => row.outcome === null).length };
+  if (selected.has('work') && work && contributionCount !== undefined && allocatedContributionCount !== undefined) {
+    facts.work = { linkedOutcomes: work.outcomes.length, allocatedContributions: allocatedContributionCount,
+      unallocatedContributions: contributionCount - allocatedContributionCount };
+  }
   const coach = snapshot.coach;
   const coachFindings = selected.has('coach') && coach?.queryKey === key
     && coach.period.startMs === startMs && coach.period.endMs === endMs

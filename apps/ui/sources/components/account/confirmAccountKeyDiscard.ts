@@ -1,29 +1,63 @@
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { Modal } from '@/modal';
+import type { IModal } from '@/modal/types';
 import { t } from '@/text';
-import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { usesPhoneUnlock, withLocalHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
+import { readHomeCredentialsBeforeAdoption } from '@/sync/domains/server/adoptHomeProfile';
 import { parseToken } from '@/utils/auth/parseToken';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { SecretKeyBackupModal } from './SecretKeyBackupModal';
+
+type LocalRecoveryKey = Pick<LegacyAuthCredentials, 'secret' | 'recoveryLocator'>;
+
+function saveLocalRecoveryKey(key: LocalRecoveryKey, isCurrent: () => boolean, signal: AbortSignal) {
+    return withLocalHomeRecoveryKey(key, secret => new Promise<void>((resolve) => {
+        Modal.show({
+            component: SecretKeyBackupModal,
+            props: { secret, onSaved: resolve, onDefer: resolve },
+            onRequestClose: resolve,
+            onHostUnmount: resolve,
+        });
+    }), isCurrent, signal);
+}
+
+/** Offer the backup in the removal question when this device holds a recovery key the person can save. */
+export function confirmAccountKeyRemoval(params: Readonly<{
+    credentials: AuthCredentials | null;
+    title: string;
+    message: string;
+    options?: Parameters<IModal['confirm']>[2];
+    isCurrent?: () => boolean;
+}>): Promise<boolean> {
+    const { credentials, title, message, options, isCurrent = () => true } = params;
+    if (!credentials || !isLegacyAuthCredentials(credentials)) return Modal.confirm(title, message, options);
+    const parsed = parseRecoveryKey(credentials.secret);
+    if (!parsed.ok) return Modal.confirm(title, message, options);
+    parsed.bytes.fill(0);
+    const lifetime = new AbortController();
+    const signal = options?.signal ?? lifetime.signal;
+    return Modal.confirm(title, message, {
+        ...options,
+        messageParagraphs: [{ text: message, link: {
+            label: t('settingsOverview.saveRecoveryKeyTitle'),
+            onPress: () => fireAndForget(saveLocalRecoveryKey(credentials,
+                () => !lifetime.signal.aborted && isCurrent(), signal), { tag: 'confirmAccountKeyRemoval.save' }),
+        } }],
+    }).finally(() => lifetime.abort());
+}
 
 /**
  * Offer the key itself first, when this device holds one a person can keep. Whoever answers may not own that key, so it
  * opens only behind the same check as in Settings. Without it no key is shown. Then ask with what is at stake.
  */
 export async function confirmAccountKeyDiscard(params: Readonly<{
-    recoveryKey: Pick<LegacyAuthCredentials, 'secret' | 'recoveryLocator'> | undefined;
+    recoveryKey: LocalRecoveryKey | undefined;
     title: string;
     message: string;
     confirmText: string;
 }>): Promise<boolean> {
-    const { recoveryKey } = params;
-    if (recoveryKey) await withLocalHomeRecoveryKey(recoveryKey, secret => new Promise<void>((resolve) => {
-        Modal.show({
-            component: SecretKeyBackupModal,
-            props: { secret, onSaved: resolve, onDefer: resolve },
-            onRequestClose: () => resolve(),
-            onHostUnmount: () => resolve(),
-        });
-    }), () => true, new AbortController().signal);
+    if (params.recoveryKey) await saveLocalRecoveryKey(params.recoveryKey, () => true, new AbortController().signal);
     return await Modal.confirm(params.title, params.message,
         { cancelText: t('common.cancel'), confirmText: params.confirmText, destructive: true });
 }
@@ -45,8 +79,15 @@ export async function confirmAccountKeyReplacement(
     target: Readonly<{ serverUrl: string; serverId?: string }>,
     next: AuthCredentials,
 ): Promise<boolean> {
-    const previous = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
-    const removal = previous && findSavedKeyRemoval(previous, next);
+    return await confirmSavedAccountKeyReplacement(await readHomeCredentialsBeforeAdoption(target), next);
+}
+
+export async function confirmSavedAccountKeyReplacement(
+    previous: AuthCredentials | null,
+    next: AuthCredentials,
+): Promise<boolean> {
+    if (!previous) return true;
+    const removal = findSavedKeyRemoval(previous, next);
     if (!removal) return true;
     const recoveryKey = isLegacyAuthCredentials(previous) ? previous : undefined;
     // Someone else may be signing in. Without a device lock to check, their own Account must not open this one's key.
@@ -60,9 +101,9 @@ export async function confirmAccountKeyReplacement(
     });
 }
 
-/** The Home reports a key's Account as unencrypted. Only the person can accept that. Held keys get the Home card's own words. */
-export async function confirmUnencryptedAccountSignIn({ deviceHoldsKeys }: Readonly<{ deviceHoldsKeys: boolean }>): Promise<boolean> {
+/** The person decides whether to continue signing in with a key on a Plain Account. */
+export async function confirmUnencryptedAccountSignIn(): Promise<boolean> {
     return await Modal.confirm(t('server.homes.accountModeDowngradeUnverifiedTitle'),
-        t(deviceHoldsKeys ? 'server.homes.accountModeDowngradeUnverifiedDescription' : 'server.homes.unencryptedAccountSignInDescription'),
-        { cancelText: t('common.cancel'), confirmText: t(deviceHoldsKeys ? 'settingsAccount.keepEncryptionKeyAction' : 'common.continue') });
+        t('server.homes.accountModeDowngradeUnverifiedDescription'),
+        { cancelText: t('common.cancel'), confirmText: t('settingsAccount.keepEncryptionKeyAction') });
 }

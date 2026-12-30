@@ -1,3 +1,4 @@
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
@@ -55,7 +56,7 @@ function discardWorker(transport: WebCryptoWorkerTransport, discarded: Worker, e
 
 function getWorkerStartup(transport: WebCryptoWorkerTransport): Promise<Worker> {
     if (transport.ready) return transport.ready;
-    const created = new Worker('/happier-crypto-worker.js');
+    const created = new Worker(`${resolveWebDeploymentBaseUrl()}/happier-crypto-worker.js`);
     transport.worker = created;
     const fail = (error: unknown) => {
         if (transport.worker !== created) return;
@@ -236,16 +237,28 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
                                 if (cleanup(false)) resolve({ status: 'ok', source: 'native', items });
                             }
                         };
-                        const items = request.items.map(item => cryptoWorkerBase64ToBytes(item.envelopeBase64)?.slice() ?? null);
+                        const transfer: ArrayBuffer[] = [];
+                        let itemSelfWrappingKeys: Array<Uint8Array<ArrayBuffer> | null | undefined> | undefined;
+                        const items = request.items.map((item, index) => {
+                            const envelope = cryptoWorkerBase64ToBytes(item.envelopeBase64)?.slice() ?? null;
+                            if (envelope) transfer.push(envelope.buffer);
+                            if (!request.other && item.selfWrappingKeyBase64 !== undefined) {
+                                const key = cryptoWorkerBase64ToBytes(item.selfWrappingKeyBase64)?.slice() ?? null;
+                                (itemSelfWrappingKeys ??= [])[index] = key;
+                                if (key) transfer.push(key.buffer);
+                            }
+                            return envelope;
+                        });
                         const encodedLegacyKey = request.material.recipientSecretKeyOrSeedBase64;
                         const recipient = encodedLegacyKey ? cryptoWorkerBase64ToBytes(encodedLegacyKey)?.slice() : undefined;
                         const encodedSelfKey = request.material.selfWrappingKeyBase64;
                         const selfWrappingKey = encodedSelfKey ? cryptoWorkerBase64ToBytes(encodedSelfKey)?.slice() : undefined;
                         const otherSeed = request.other ? cryptoWorkerBase64ToBytes(request.other.recipientSeedBase64)?.slice() : undefined;
                         const payload: WebCryptoWorkerPayload = { items, recipientSecretKeyOrSeed: recipient, selfWrappingKey,
+                            ...(itemSelfWrappingKeys ? { itemSelfWrappingKeys } : {}),
                             ...(otherSeed && request.other ? { other: { recipientSeed: otherSeed, purpose: request.other.purpose } } : {}) };
                         dispatchedWorker.postMessage(payload, [
-                            ...items.flatMap(item => item ? [item.buffer] : []),
+                            ...transfer,
                             ...(recipient ? [recipient.buffer] : []),
                             ...(selfWrappingKey ? [selfWrappingKey.buffer] : []),
                             ...(otherSeed ? [otherSeed.buffer] : []),

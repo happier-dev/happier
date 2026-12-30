@@ -41,6 +41,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
     cwd?: string | null;
     probeContext?: NewSessionCapabilityProbeContext | null;
     enabled?: boolean;
+    canProbeWhenOpened?: boolean;
 }>): Readonly<{
     preflightModes: PreflightSessionModeList | null;
     modeOptions: readonly SessionModeOption[];
@@ -53,6 +54,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
         requestDisposition?: ProbedResourceFailure['requestDisposition'];
         failureCause?: ProbedResourceFailure['failureCause'];
         onRefresh?: () => void;
+        onOpen?: () => void;
     }>;
 }> {
     const [preflightModes, setPreflightModes] = React.useState<PreflightSessionModeList | null>(null);
@@ -63,11 +65,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
     const lastHandledRefreshNonceRef = React.useRef(0);
     const preflightModesRef = React.useRef<PreflightSessionModeList | null>(null);
     const refreshedAtRef = React.useRef<number | null>(null);
-    const lastScopeKeyRef = React.useRef<string | null>(null);
-
-    const onRefresh = React.useCallback(() => {
-        setRefreshNonce((n) => n + 1);
-    }, []);
+    const lastProbeIdentityRef = React.useRef<{ scopeKey: string | null; cacheKey: string | null } | null>(null);
 
     const backendTarget = params.backendTarget;
 
@@ -108,6 +106,10 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
             extraKeySuffixParts: probeContextCacheKeySuffixParts,
         });
     }, [backendTargetKey, params.capabilityServerId, params.cwd, params.selectedMachineId, probeContextCacheKeySuffixParts]);
+
+    const onRefresh = React.useCallback(() => {
+        if (preflightModesKey) setRefreshNonce((n) => n + 1);
+    }, [preflightModesKey]);
 
     const probeScopeKey = React.useMemo(() => {
         const machineId = String(params.selectedMachineId ?? '').trim();
@@ -178,27 +180,16 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
     }, [preflightModes, refreshedAt]);
 
     React.useEffect(() => {
-        if (params.enabled === false || !agentType || !supportsPreflightModeProbe) {
+        if (!agentType || !supportsPreflightModeProbe || !preflightModesKey) {
             setFailure({});
             setPreflightModes(null);
             preflightModesRef.current = null;
             setProbePhase('idle');
             setRefreshedAt(null);
             refreshedAtRef.current = null;
-            lastScopeKeyRef.current = probeScopeKey;
+            lastProbeIdentityRef.current = { scopeKey: probeScopeKey, cacheKey: preflightModesKey };
             return;
         }
-        if (!preflightModesKey) {
-            setFailure({});
-            setPreflightModes(null);
-            preflightModesRef.current = null;
-            setProbePhase('idle');
-            setRefreshedAt(null);
-            refreshedAtRef.current = null;
-            lastScopeKeyRef.current = probeScopeKey;
-            return;
-        }
-
         let retryTimeout: ReturnType<typeof setTimeout> | null = null;
         const shouldForceProbe = refreshNonce !== 0 && refreshNonce !== lastHandledRefreshNonceRef.current;
         if (shouldForceProbe) {
@@ -208,19 +199,26 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
         const cacheEntry = readDynamicSessionModeProbeCache(preflightModesKey);
         setFailure({ reason: cacheEntry?.reason, errorCode: cacheEntry?.errorCode, retryable: cacheEntry?.retryable,
             requestDisposition: cacheEntry?.requestDisposition, failureCause: cacheEntry?.failureCause });
-        const cached = cacheEntry?.kind === 'success' ? cacheEntry.value : null;
-        const scopeStable = lastScopeKeyRef.current !== null && probeScopeKey !== null && lastScopeKeyRef.current === probeScopeKey;
-        lastScopeKeyRef.current = probeScopeKey;
+        const cached = cacheEntry?.value ?? null;
+        const cachedUpdatedAt = cacheEntry?.kind === 'error' ? cacheEntry.valueUpdatedAt : cacheEntry?.updatedAt;
+        const scopeStable = probeScopeKey !== null && lastProbeIdentityRef.current?.scopeKey === probeScopeKey;
+        const retainedCacheKey = scopeStable && params.enabled !== false ? lastProbeIdentityRef.current?.cacheKey ?? null : null;
+        lastProbeIdentityRef.current = { scopeKey: probeScopeKey, cacheKey: cached ? preflightModesKey : retainedCacheKey };
         if (cached) {
             setPreflightModes(cached);
             preflightModesRef.current = cached;
-            setRefreshedAt(cacheEntry?.updatedAt ?? null);
-            refreshedAtRef.current = cacheEntry?.updatedAt ?? null;
-        } else if (!scopeStable) {
+            setRefreshedAt(cachedUpdatedAt ?? null);
+            refreshedAtRef.current = cachedUpdatedAt ?? null;
+        } else if (!scopeStable || params.enabled === false) {
             setPreflightModes(null);
             preflightModesRef.current = null;
             setRefreshedAt(null);
             refreshedAtRef.current = null;
+        }
+
+        if (params.enabled === false && !(params.canProbeWhenOpened && shouldForceProbe)) {
+            setProbePhase('idle');
+            return;
         }
 
         const nowMs = Date.now();
@@ -258,6 +256,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
                             timeoutMs: NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS,
                             ...(probeContextCapabilityParams ? probeContextCapabilityParams : {}),
                             ...(cwd ? { cwd } : {}),
+                            ...(shouldForceProbe ? { bypassCache: true } : {}),
                     },
                 }, 'probeModes');
 
@@ -305,6 +304,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
                 return;
             }
             const list = attempt?.list ?? null;
+            if (list) lastProbeIdentityRef.current = { scopeKey: probeScopeKey, cacheKey: preflightModesKey };
             if (list && attempt?.cacheable !== false) {
                 writeDynamicSessionModeProbeCacheSuccess(preflightModesKey, list, commitNowMs);
                 setPreflightModes(list);
@@ -317,7 +317,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
                 setPreflightModes(list);
                 setRefreshedAt(commitNowMs);
                 setProbePhase('idle');
-                retryTimeout = scheduleProbedResourceRetryAfterDelay(DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS, () => {
+                if (params.enabled !== false) retryTimeout = scheduleProbedResourceRetryAfterDelay(DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS, () => {
                     setRefreshNonce((n) => n + 1);
                 });
                 return;
@@ -358,7 +358,7 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
 
             writeDynamicSessionModeProbeCacheError(preflightModesKey, commitNowMs, probeFailure);
             setProbePhase('idle');
-            retryTimeout = setTimeout(() => {
+            if (params.enabled !== false) retryTimeout = setTimeout(() => {
                 setRefreshNonce((n) => n + 1);
             }, DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS);
         };
@@ -371,29 +371,40 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
             controller.abort();
             if (retryTimeout) clearTimeout(retryTimeout);
         };
-    }, [agentType, backendTargetForProbe, preflightModesKey, params.enabled, params.selectedMachineId, params.capabilityServerId, params.cwd, probeContextKey, probeContextCapabilityParams, probeScopeKey, refreshNonce, supportsPreflightModeProbe]);
+    }, [agentType, backendTargetForProbe, preflightModesKey, params.enabled, params.canProbeWhenOpened, params.selectedMachineId, params.capabilityServerId, params.cwd, probeContextKey, probeContextCapabilityParams, probeScopeKey, refreshNonce, supportsPreflightModeProbe]);
 
+    const canProbe = supportsPreflightModeProbe && preflightModesKey !== null;
+    const scopeMatches = lastProbeIdentityRef.current?.scopeKey === probeScopeKey
+        && (params.enabled !== false || lastProbeIdentityRef.current?.cacheKey === preflightModesKey);
+    const cachedEntry = canProbe && !scopeMatches ? readDynamicSessionModeProbeCache(preflightModesKey) : null;
+    const currentModes = canProbe ? (scopeMatches ? preflightModes : cachedEntry?.value ?? null) : null;
+    const canOpenToDiscover = params.canProbeWhenOpened === true && canProbe && currentModes === null;
     const modeOptions = React.useMemo(() => {
         if (staticModeOptions.length > 0) return staticModeOptions;
-        if (preflightModes) {
-            return getSessionModeOptionsForPreflightModeList(preflightModes);
+        if (currentModes) {
+            return getSessionModeOptionsForPreflightModeList(currentModes);
         }
-        if (params.enabled !== false && supportsPreflightModeProbe && params.selectedMachineId) {
+        if ((params.enabled !== false && canProbe) || canOpenToDiscover) {
             // Provide a stable placeholder so the UI can show loading/refreshing states.
             return [{ id: 'default', name: 'Default' }];
         }
         return [];
-    }, [params.enabled, params.selectedMachineId, preflightModes, staticModeOptions, supportsPreflightModeProbe]);
+    }, [canOpenToDiscover, canProbe, currentModes, params.enabled, staticModeOptions]);
+
+    const onOpen = React.useCallback(() => {
+        if (params.enabled === false) onRefresh();
+    }, [onRefresh, params.enabled]);
 
     const probe = React.useMemo(() => ({
         phase: probePhase,
         refreshedAt,
         ...failure,
-        ...(supportsPreflightModeProbe ? { onRefresh } : {}),
-    }), [failure, onRefresh, probePhase, refreshedAt, supportsPreflightModeProbe]);
+        ...(canProbe && (params.enabled !== false || params.canProbeWhenOpened) ? { onRefresh } : {}),
+        ...(canOpenToDiscover ? { onOpen } : {}),
+    }), [canOpenToDiscover, canProbe, failure, onOpen, onRefresh, params.canProbeWhenOpened, params.enabled, probePhase, refreshedAt]);
 
     return {
-        preflightModes,
+        preflightModes: currentModes,
         modeOptions,
         probe,
     };

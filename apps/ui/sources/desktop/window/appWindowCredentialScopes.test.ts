@@ -21,8 +21,12 @@ vi.mock('@/utils/platform/desktopHost', () => ({
 }));
 
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { adoptHomeProfileWithCredentials } = await import('@/sync/domains/server/adoptHomeProfile');
-const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+const {
+    adoptHomeProfileWithCredentials,
+    finalizeRetainedHomeProfileAdoption,
+    HomeProfileAdoptionPartialCommitError,
+} = await import('@/sync/domains/server/adoptHomeProfile');
+const { adoptHomeProfile, getServerProfileById, subscribeServerProfiles } = await import('@/sync/domains/server/serverProfiles');
 const { registerDesktopAppWindowWorkspace } = await import('./appWindowRuntime');
 const token = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
 const homes = [homeProfileForTests('home-a', 'https://a.example.test'), homeProfileForTests('home-b', 'https://b.example.test')];
@@ -189,6 +193,92 @@ it.each([false, true])('credentialed adoption fails closed on its writer predece
     expect(host.windows).toHaveBeenCalledWith('desktop_app_windows_teardown', { scopes: [{ serverId: home.id, accountId: 'old' }] });
     expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home.id })).toEqual(input.credentials);
 });
+
+const replacementCommands = ['desktop_app_windows_teardown', 'desktop_app_windows_auth_changed'] as const;
+
+it.each([
+    ...replacementCommands.flatMap(command => (['move', 'replace', 'finalize'] as const).map(path => ({ command, path }))),
+    { command: 'both', path: 'replace' } as const,
+])(
+    'returns a committed Home on $command failure during $path',
+    async ({ command, path }) => {
+        const identity = 'srv_home_a';
+        const oldUrl = homes[0].serverUrl;
+        const descriptor = (url: string, revision: number) => ({
+            v: 1 as const, homeServerIdentityId: identity, canonicalServerUrl: url, revision,
+            endpoints: [{ kind: 'https' as const, url }],
+        });
+        await adoptHomeProfile({ source: 'qr', descriptor: descriptor(oldUrl, 1) });
+        const previous = { token: token('previous') };
+        expect(await TokenStorage.setCredentialsForServerUrl(oldUrl, { serverId: identity }, previous)).toBe(true);
+        const destination = path === 'move' ? 'https://a-moved.example.test' : oldUrl;
+        const credentials = { token: token('destination') };
+        const input = { source: 'qr' as const, credentials, descriptor: descriptor(destination, 2) };
+        let finalize: (() => ReturnType<typeof finalizeRetainedHomeProfileAdoption>) | undefined;
+
+        if (path === 'finalize') {
+            const invoke = host.invoke.getMockImplementation()!;
+            host.invoke.mockImplementation(async (name, args) => {
+                if (name === 'desktop_secure_storage_write' && args.value === JSON.stringify(previous)) {
+                    throw new Error('Secure storage could not restore the previous sign-in');
+                }
+                return await invoke(name, args);
+            });
+            const interrupted = await adoptHomeProfileWithCredentials({
+                ...input,
+                shouldCancel: () => [...host.secure.values()].includes(JSON.stringify(credentials)),
+            }).catch((error: unknown) => error);
+            if (!(interrupted instanceof HomeProfileAdoptionPartialCommitError) || !interrupted.canRetry) {
+                throw new Error('Expected the credential to be retained for finalization');
+            }
+            expect(getServerProfileById(identity)?.homeConnectionDescriptor?.revision).toBe(1);
+            finalize = () => finalizeRetainedHomeProfileAdoption(input, interrupted);
+        }
+
+        const teardownError = new Error('Desktop teardown failed');
+        const notificationError = new Error('Desktop notification failed');
+        const report = vi.spyOn(console, 'info');
+        const changed = vi.fn();
+        const unsubscribe = subscribeServerProfiles(changed);
+        const invoke = host.invoke.getMockImplementation()!;
+        host.invoke.mockImplementation(async (name, args) => {
+            if (name === 'desktop_app_windows_teardown' && (command === name || command === 'both')) throw teardownError;
+            if (name === 'desktop_app_windows_auth_changed'
+                && args.mutations.some((mutation: { kind: string }) => mutation.kind === 'credentials_set')
+                && (command === name || command === 'both')) throw notificationError;
+            return await invoke(name, args);
+        });
+        host.invoke.mockClear();
+        try {
+            const result = await (finalize ? finalize() : adoptHomeProfileWithCredentials(input));
+            expect(result).toMatchObject({
+                canonicalServerUrl: destination, homeConnectionDescriptor: { revision: 2 },
+            });
+            expect(result).toEqual(getServerProfileById(identity));
+            expect(changed).toHaveBeenCalledOnce();
+            const reports = report.mock.calls.filter(([tag]) => tag === '[fireAndForget] adoptHomeProfile.completeCredentialWrite');
+            expect(reports).toHaveLength(1);
+            const cause: unknown = reports[0]?.[1];
+            if (command === 'both') {
+                expect(cause).toBeInstanceOf(AggregateError);
+                expect((cause as AggregateError).errors).toEqual([teardownError, notificationError]);
+            } else {
+                expect(cause).toBe(command === 'desktop_app_windows_teardown' ? teardownError : notificationError);
+            }
+        } finally {
+            unsubscribe();
+            report.mockRestore();
+        }
+        expect(host.invoke.mock.calls.filter(([name, args]) =>
+            name === 'desktop_app_windows_auth_changed' && args.mutations.some((mutation: { kind: string }) => mutation.kind === 'credentials_set'),
+        )).toHaveLength(1);
+        if (path === 'move') {
+            expect(host.invoke.mock.calls.map(([name]) => name)).toContain('desktop_secure_storage_remove');
+            await expect(TokenStorage.getCredentialsForServerUrl(oldUrl)).resolves.toBeNull();
+        }
+        await expect(TokenStorage.getCredentialsForServerUrl(destination, { serverId: identity })).resolves.toEqual(credentials);
+    },
+);
 
 it.each(['srv_home_a', 'legacy-home-a'])('moving a Home canonical URL retains its valid Account windows and saved layouts (profile id: %s)', async profileId => {
     const identity = 'srv_home_a';

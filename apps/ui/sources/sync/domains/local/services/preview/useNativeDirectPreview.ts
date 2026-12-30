@@ -79,6 +79,8 @@ function resolveViewerUrl(input: NativeDirectPreviewInput, lease: NativeDirectPr
 export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonly<{
     url: string | null;
     localOrigin: string | null;
+    /** The origin the Home serves this preview from; a page on another one is not the preview. */
+    serverOrigin: string | null;
     acquiring: boolean;
     reasonCode: BrowserPreviewRefusalReasonCode | null;
     port?: number;
@@ -105,6 +107,7 @@ export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonl
     const [state, setState] = useState<LeaseState | null>(null);
     const [fallbackState, setFallbackState] = useState<FallbackState | null>(null);
     const previous = useRef<PreviousOrigin | null>(null);
+    const admittedServerOrigin = useRef<Readonly<{ key: string; origin: string }> | null>(null);
     const scope = useRef<Readonly<{ key: string; value: ServerAccountScope }> | null>(null);
 
     useEffect(() => {
@@ -150,10 +153,12 @@ export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonl
     const current = allowed && state?.key === key ? state : null;
     const lease = current?.lease ?? null;
     const prior = previous.current?.key === key ? previous.current : null;
-    const requested = readUrl(input.requestedUrl, lease?.localOrigin ?? readUrl(input.fallbackUrl)?.origin);
+    const serverOrigin = admittedServerOrigin.current?.key === key ? admittedServerOrigin.current.origin : undefined;
+    const registrationOrigin = readUrl(input.fallbackUrl)?.origin;
+    const requested = readUrl(input.requestedUrl, lease?.localOrigin ?? serverOrigin ?? registrationOrigin);
     const externalNavigation = Boolean(requested && !isLoopbackHostname(requested.hostname)
         && !isLocalServicePreviewAddress(requested.toString(), input.serviceAddressLabel)
-        && requested.origin !== readUrl(input.fallbackUrl)?.origin
+        && requested.origin !== serverOrigin && requested.origin !== registrationOrigin
         && requested.origin !== lease?.localOrigin && requested.origin !== prior?.origin);
     const nativePending = allowed && !current?.settled;
     const needsFallback = active && !lease && !nativePending && !externalNavigation;
@@ -171,7 +176,12 @@ export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonl
             scope: scope.current?.key === key ? scope.current.value : undefined,
             onScopeCaptured: (value) => { if (!cancelled) scope.current = { key, value }; },
         }).then((result) => {
-            if (!cancelled) setFallbackState({ key: fallbackKey, result });
+            if (cancelled) return;
+            // The frame reports this origin after navigation. Keep it through reload so the
+            // viewer can reacquire admission even when the status row carries no URL.
+            const origin = result.ok ? readUrl(result.url)?.origin : undefined;
+            if (origin) admittedServerOrigin.current = { key, origin };
+            setFallbackState({ key: fallbackKey, result });
         });
         return () => { cancelled = true; controller.abort(); };
     }, [needsFallback, key, fallbackKey, previewId, machineId, serverId]);
@@ -184,6 +194,7 @@ export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonl
             ? serverAccess?.ok ? resolveViewerUrl({ ...input, fallbackUrl: serverAccess.url }, null, prior) : null
             : resolveViewerUrl(input, lease, prior),
         localOrigin: lease?.localOrigin ?? null,
+        serverOrigin: serverOrigin ?? registrationOrigin ?? null,
         acquiring: nativePending || fallbackPending,
         reasonCode: serverAccess && !serverAccess.ok ? serverAccess.reasonCode : null,
         ...(serverAccess && !serverAccess.ok && serverAccess.port !== undefined ? { port: serverAccess.port } : {}),

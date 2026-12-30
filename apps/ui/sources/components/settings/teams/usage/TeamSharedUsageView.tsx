@@ -32,6 +32,7 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import type { TeamSharedUsageRead } from '@/sync/ops/teams/teamUsageSharingOperations';
@@ -176,7 +177,7 @@ export function TeamSharedUsageAgentMix(props: TeamUsagePeople & Readonly<{
         // An Agent whose amount is unknown is named beside the bar, which would otherwise look complete.
         const missing = unknown.length > 0 ? `${unknown.map((agent) => usageAgentTitle(agent.agentId, agent.label)).join(', ')}: ${t('common.unavailable')}` : null;
         const note = missing ?? (total > 0 ? null : figure.value === null ? t('common.unavailable')
-          : usage.totals.eventCount === 0 && figure.bound === 'exact' ? t('teams.usage.shared.nothingUsed') : memberAmount(usage, metric));
+          : usage.totals.eventCount === 0 && figure.value === 0 && figure.bound === 'exact' ? t('teams.usage.shared.nothingUsed') : memberAmount(usage, metric));
         const spoken = parts.map((part) => `${usageAgentTitle(part.agentId, part.label)} ${formatTeamSharedUsageAmount(part.value, metric, figure.currency)}`);
         return (
           <View key={accountId} style={styles.mixRow} accessible accessibilityLabel={[people.name(accountId), ...spoken, ...(note ? [note] : [])].join(', ')}>
@@ -225,10 +226,11 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
   const leads = React.useMemo(() => Object.fromEntries(series.filter((entry) => !entry.foldedMembers)
     .map((entry): [string, React.ReactNode] => [entry.id, people.avatar(entry.id, LEGEND_AVATAR)])), [series, people]);
   const days = series[0]?.points ?? [];
+  const hasDailyValues = series.length > 0;
   const title = metric === 'cost' ? t('teams.usage.shared.costByMember') : t('teams.usage.shared.tokensByMember');
   const shape = useUsageDailyChartShape();
   const motion = useUsageSeriesMotion(days.length, 'bucket');
-  const details = useUsageChartDetails(title, days.length > 0);
+  const details = useUsageChartDetails(title, hasDailyValues);
   const gapLabel = usageSeriesGapLabel(metric);
   const gapBucketIds = React.useMemo(() => metric === 'cost' ? teamSharedUsageUnpricedBuckets(members, range) : undefined, [members, range, metric]);
   const lens = useUsageSeriesLens({ gapLabel, gapBucketIds, series, format, accentColor: theme.colors.text.primary, testID: 'team-shared-usage-days.lens' });
@@ -262,7 +264,7 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
         />
       </SectionContentRow>
       <SectionContentRow>
-        <UsageDailyChart theme={pluginTheme} gap={theme.space.s10} testID="team-shared-usage-days" chart={{
+        {hasDailyValues ? <UsageDailyChart theme={pluginTheme} gap={theme.space.s10} testID="team-shared-usage-days" chart={{
           ...details,
           ...motion,
           ...lens,
@@ -287,7 +289,11 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
           valuesCollapseLabel: t('usage.showLess'),
           valueFormatter: format,
           formattedReadings,
-        }} />
+        }} /> : <SurfaceStateCard
+          testID="team-shared-usage-days.empty"
+          kind="empty" size="line" layout="inline"
+          title={t(metric === 'cost' ? 'usage.board.page.noDailyCost' : 'usage.board.page.noDailyTokens')}
+        />}
       </SectionContentRow>
     </>
   );

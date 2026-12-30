@@ -22,7 +22,7 @@ export function createOwnServerNativeRuntime(input: Readonly<{
     const tools = createPluginExecSystemToolResolver({ baseEnv,
         definitions: [{ toolId: 'docker', displayName: 'Docker', lookupNames: ['docker'] }], registerGrant() {} });
     const exec = createStablePluginExecService({
-        environment: baseEnv, signal: input.signal,
+        environment: baseEnv, get signal() { return input.signal; },
         isOccurrenceCurrent: input.isCurrent, systemTools: tools,
         async resolveExecutable() { throw new PluginError({ code: 'plugin_exec_executable_denied', message: 'A resolved Docker tool is required' }); },
         async resolvePath(path) {

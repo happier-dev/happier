@@ -25,7 +25,7 @@ const featureGateState = vi.hoisted(() => ({
     enabled: (_featureId: string): boolean => true,
 }));
 const settingsState = vi.hoisted(() => ({
-    tauriDesktop: false,
+    hostKind: null as null | 'tauri' | 'electron',
 }));
 const appShellPluginProjectionState = vi.hoisted(() => ({
     projection: null as PluginUiProjectionModel | null,
@@ -74,7 +74,8 @@ vi.mock('@expo/vector-icons', () => ({
 
 vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
-    isDesktopHost: () => settingsState.tauriDesktop,
+    isDesktopHost: () => settingsState.hostKind !== null,
+    desktopHostKind: () => settingsState.hostKind,
 }));
 
 // Enter through the real runtime consumer before its declarations reach the app-context cycle.
@@ -206,7 +207,7 @@ describe('useResolvedSettingsPageCatalog', () => {
         pathnameState.value = '/settings';
         routeParamsState.value = {};
         featureGateState.enabled = () => true;
-        settingsState.tauriDesktop = false;
+        settingsState.hostKind = null;
         appShellPluginProjectionState.projection = null;
     });
 
@@ -651,6 +652,26 @@ describe('useResolvedSettingsPageCatalog', () => {
         await hook.unmount();
     });
 
+    it('indexes Pool settings only when their catalog subpage is available', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const { MULTI_PROVIDER_POOL_SETTINGS } = await import('@/components/settings/connectedServices/multiProviderPoolSettings');
+        for (const available of [false, true]) {
+            featureGateState.enabled = (id) => id !== 'connectedServices.accountGroups' || available;
+            const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+            try {
+                await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));
+                for (const setting of Object.values(MULTI_PROVIDER_POOL_SETTINGS.settings)) {
+                    const result = hook.getCurrent().search(setting.titleKey)
+                        .find(result => result.setting?.anchor === setting.anchor);
+                    expect(result?.route).toBe(available ? `/settings/connected-services/pools?setting=${setting.anchor}` : undefined);
+                }
+                expect(hook.getCurrent().search('profiles.tmuxSession')).toContainEqual(expect.objectContaining({
+                    route: '/settings/session/runtime?setting=session.runtime.sessionName',
+                }));
+            } finally { await hook.unmount(); }
+        }
+    });
+
     it('uses the canonical providers feature decision for navigation and search', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
 
@@ -683,6 +704,27 @@ describe('useResolvedSettingsPageCatalog', () => {
             }
             expect(hook.getCurrent().search('settingsAppearance.showLineNumbersInDiffs')
                 .some(result => result.setting?.anchor === 'sourceControl.showLineNumbersInDiffs')).toBe(false);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('finds the Review preferences on Reviews, under the anchors they always had', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            for (const [query, anchor] of [
+                ['walkthroughSettings.enabled', 'sourceControl.explainChanges'],
+                ['walkthroughSettings.model', 'sourceControl.summaryModel'],
+                ['walkthroughSettings.outputLanguage', 'sourceControl.outputLanguage'],
+                ['walkthroughSettings.investigateSurroundingFiles', 'sourceControl.investigateSurroundingFiles'],
+                ['walkthroughSettings.prefetch', 'sourceControl.prepareAfterTurn'],
+                ['walkthroughSettings.saved', 'sourceControl.savedWalkthroughs'],
+                ['walkthroughSettings.qualityScoreTitle', 'sourceControl.reviewQualityAggregation'],
+            ]) {
+                const found = hook.getCurrent().search(query!).filter(result => result.setting?.anchor === anchor);
+                expect(found, anchor).toEqual([expect.objectContaining({ id: 'reviews', route: `/settings/reviews?setting=${anchor}` })]);
+            }
         } finally {
             await hook.unmount();
         }
@@ -1042,13 +1084,19 @@ describe('useResolvedSettingsPageCatalog', () => {
         searchWordsState.overrides['settings.remoteHostsTitle'] = 'Remote hosts';
 
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
-        settingsState.tauriDesktop = false;
+        settingsState.hostKind = null;
         const nonDesktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(nonDesktopHook.getCurrent().tree)).not.toContain('remoteHosts');
         expect(nonDesktopHook.getCurrent().search('remote host').some((result: any) => result.id === 'remoteHosts')).toBe(false);
         await nonDesktopHook.unmount();
 
-        settingsState.tauriDesktop = true;
+        settingsState.hostKind = 'electron';
+        const electronHook = await renderHook(() => useResolvedSettingsPageCatalog());
+        expect(flattenIds(electronHook.getCurrent().tree)).not.toContain('remoteHosts');
+        expect(electronHook.getCurrent().search('remote host').some((result: any) => result.id === 'remoteHosts')).toBe(false);
+        await electronHook.unmount();
+
+        settingsState.hostKind = 'tauri';
         const desktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(desktopHook.getCurrent().tree)).toContain('remoteHosts');
         expect(desktopHook.getCurrent().search('remote host').some((result: any) => result.id === 'remoteHosts')).toBe(true);
@@ -1061,16 +1109,16 @@ describe('useResolvedSettingsPageCatalog', () => {
         searchWordsState.overrides = {};
     });
 
-    it('includes the Desktop app page only on Tauri desktop builds', async () => {
+    it.each(['tauri', 'electron'] as const)('includes the Desktop app page on %s and hides it in the browser', async (hostKind) => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
 
-        settingsState.tauriDesktop = true;
+        settingsState.hostKind = hostKind;
         const desktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(desktopHook.getCurrent().tree)).toContain('desktop');
         expect(desktopHook.getCurrent().search('desktop').some((result: any) => result.id === 'desktop')).toBe(true);
         await desktopHook.unmount();
 
-        settingsState.tauriDesktop = false;
+        settingsState.hostKind = null;
         const nonDesktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(nonDesktopHook.getCurrent().tree)).not.toContain('desktop');
         expect(nonDesktopHook.getCurrent().search('desktop').some((result: any) => result.id === 'desktop')).toBe(false);
@@ -1210,7 +1258,7 @@ describe('useResolvedSettingsPageCatalog', () => {
         { server: 'one offering only the Supporter pack', off: ['plans', 'plans.paid'], title: 'planSurface.titleSupport', subtitle: 'planSurface.rowSubtitleSupport',
             found: ['/settings/plan', '/settings/credits'] },
         { server: 'one enforcing base limits only', off: ['plans.paid', 'supporter'], title: 'planSurface.titlePlans', subtitle: 'artifacts.browser.storageView.settingsSubtitle',
-            found: ['/settings/plan', '/settings/plan/funded'] },
+            found: ['/settings/plan'] },
         { server: 'one offering neither', off: ['plans', 'plans.paid', 'supporter'], title: undefined, subtitle: undefined, found: [] },
     ])('finds Plans, Support Happier, Credits and Funding only where the server has them: $server', async ({ off, title, subtitle, found }) => {
         featureGateState.enabled = (featureId) => !off.includes(featureId);

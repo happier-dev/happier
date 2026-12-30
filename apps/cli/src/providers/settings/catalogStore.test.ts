@@ -4,6 +4,9 @@ import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1,
   verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { LookupAddress, LookupAllOptions } from 'node:dns';
+import * as dnsPromises from 'node:dns/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -22,6 +25,7 @@ import { createCliProviderActionExecuteV1, prepareCliProviderActionInput } from 
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { CustomProviderTemplateV1Schema } from '@happier-dev/protocol/providers/connections/customTemplateV1';
+import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { createCliAccountProviderActionExecuteV1 } from '@/providers/connections/accountActions';
 import * as persistence from '@/persistence';
@@ -39,8 +43,16 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openrouter/src/provider/contribution';
+import { PLUGIN_MANIFEST as VERCEL_GATEWAY_MANIFEST } from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
+import { VERCEL_GATEWAY_ACCOUNT_PURPOSE, VERCEL_GATEWAY_PROVIDER_IDENTITY } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+
+vi.mock('node:dns/promises', async importOriginal => {
+  const real = await importOriginal<typeof dnsPromises>();
+  return { ...real, lookup: vi.fn(real.lookup) };
+});
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -1209,30 +1221,105 @@ it('retains the admitted write rule on an encrypted Provider source snapshot', a
     .resolves.toMatchObject({ mode: 'e2ee', writePolicy });
 });
 
-it('uses the admitted Provider catalog mode for opening an absent row source while retaining its guarded activation', async () => {
+it.each(['acknowledged', 'committed-without-response', 'still-absent'] as const)('settles first Provider catalog setup from Home authority: %s', async outcome => {
   const accountId = 'provider-migration-source';
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   const reads: string[] = [];
+  let committed: { revision: number; content: ReturnType<typeof ProviderConnectionsRowMutationV1Schema.parse>['content'] } | undefined;
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;
     reads.push(path);
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: { status: 'absent' } };
+    if (path === '/v1/account/entity-rows/provider-connections') return {
+      status: 200, data: committed ? { status: 'present', ...committed } : { status: 'absent' },
+    };
     if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
     return emptyAccountSettingsHistoryCaptureResponse(path) ?? { status: 404, data: {} };
   });
   const writes = vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
     expect(new URL(String(input)).pathname).toBe('/v1/account/entity-rows/provider-connections');
-    expect(ProviderConnectionsRowMutationV1Schema.parse(body)).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+    const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+    expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+    if (outcome !== 'still-absent') committed = { revision: 1, content: mutation.content };
+    if (outcome !== 'acknowledged') throw new AxiosError('Catalog write response lost', 'ECONNRESET');
     return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
   });
 
-  expect(await createCliProviderConnectionsStore({ credentials }).readCatalog()).toMatchObject({ status: 'ready', revision: 1 });
+  const result = await createCliProviderConnectionsStore({ credentials }).readCatalog();
   expect(writes).toHaveBeenCalledTimes(1);
-  expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
+  expect(reads.filter(path => path === '/v1/account/entity-rows/provider-connections'))
+    .toHaveLength(outcome === 'acknowledged' ? 1 : 2);
+  expect(result).toMatchObject(outcome === 'still-absent'
+    ? { status: 'unavailable', reason: 'authority-not-confirmed' }
+    : { status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 });
+  if (outcome === 'acknowledged') {
+    expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
+  }
+});
+
+it.each(['caller-cancelled', 'scope-retired'] as const)('settles a shared Provider read on %s', async (outcome) => {
+  const credentials = { token: 'provider-shared-read-owner', encryption: null };
+  const scopeKey = resolveAccountSettingsScopeKey(credentials);
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+  setActiveAccountSettingsSnapshot(snapshot);
+  let releaseRow!: () => void;
+  const rowHeld = new Promise<void>(resolve => { releaseRow = resolve; });
+  let enteredRow!: () => void;
+  const rowStarted = new Promise<void>(resolve => { enteredRow = resolve; });
+  let rowReads = 0;
+  let rowSignal: AbortSignal | undefined;
+  vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/provider-connections') {
+      rowReads++;
+      if (config?.signal instanceof AbortSignal) rowSignal = config.signal;
+      enteredRow();
+      const signal = rowSignal;
+      let cancel!: () => void;
+      const aborted = new Promise<never>((_, reject) => { cancel = () => reject(new CanceledError()); });
+      signal?.addEventListener('abort', cancel, { once: true });
+      try { await Promise.race([rowHeld, aborted]); }
+      finally { signal?.removeEventListener('abort', cancel); }
+      return { status: 200, data: { status: 'present', revision: 7,
+        content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+    }
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 4, content: { t: 'plain', v: {} } } };
+    const historyResponse = emptyAccountSettingsHistoryCaptureResponse(path);
+    if (historyResponse) return historyResponse;
+    throw new Error(`Unexpected Provider HTTP boundary: ${path}`);
+  });
+  const caller = new AbortController();
+  const initiator = refreshProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey, credentials, signal: caller.signal });
+  await rowStarted;
+  const survivor = refreshProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey, credentials });
+  let settled: Awaited<typeof initiator> | undefined;
+  void initiator.then(result => { settled = result; });
+  try {
+    if (outcome === 'caller-cancelled') {
+      caller.abort();
+      await vi.waitFor(() => expect(settled).toEqual({ status: 'unavailable', reason: 'cancelled' }));
+      expect(rowSignal?.aborted).toBe(false);
+      releaseRow();
+      await expect(survivor).resolves.toMatchObject({ status: 'ready', revision: 7 });
+      expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({ status: 'ready', revision: 7 });
+    } else {
+      setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: 'replacement', settingsVersion: 1 });
+      expect(rowSignal?.aborted).toBe(true);
+      await expect(survivor).resolves.toEqual({ status: 'unavailable', reason: 'scope-retired' });
+      await expect(initiator).resolves.toEqual({ status: 'unavailable', reason: 'scope-retired' });
+      expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toBeUndefined();
+    }
+    expect(rowReads).toBe(1);
+  } finally {
+    releaseRow();
+    await Promise.allSettled([initiator, survivor]);
+  }
 });
 
 it('opens keyless Plain Provider rows and refuses a late row from a retired Account lifetime', async () => {
@@ -1355,4 +1442,184 @@ it('reopens an in-flight catalog read after a source visibility mutation before 
   expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({
     status: 'ready', revision: 8, catalog: { modelPickerVisibilityByConnectionId: { pc_a: false } },
   });
+});
+
+it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest-connected-account', 'openrouter', 'openrouter-management-key'] as const)(
+  'adheres to Account Provider usage custody (%s)', async scenario => {
+  const { createAccountProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/connections/accountProviderActionV1');
+  const { homeSavedSecretFixture } = await import('@/settings/secrets/savedSecretCatalog.testkit');
+  const pinnedHttp = await import('@/network/pinnedHttp');
+  const withManagementKey = scenario === 'openrouter-management-key';
+  const openRouter = scenario === 'openrouter' || withManagementKey;
+  const key = 'fixture-provider-key-unshared';
+  const secret = homeSavedSecretFixture({ resourceId: 'balance-key', value: key, ownerAccountId: 'requester' });
+  const managementKey = 'fixture-provider-management-key-unshared';
+  const managementSecret = homeSavedSecretFixture({ resourceId: 'management-key', value: managementKey, ownerAccountId: 'requester' });
+  const serverId = 'balance-home';
+  const serverHttpBaseUrl = 'https://balance-home.invalid';
+  const sessionId = 'balance-session';
+  const guest = scenario === 'guest-saved-key' || scenario === 'guest-connected-account';
+  const onMachine = guest || scenario === 'own-machine';
+  const credentials: persistence.StoredCredentials = {
+    token: `fixture.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+    encryption: null,
+    ...(onMachine ? { requesterSessionCredentialScope: { serverId, serverHttpBaseUrl, requesterSession: {
+      sessionId, attribution: { accountId: 'requester', serverId, machineId: 'balance-machine', installationId: 'balance-installation' },
+      machineAdmission: { custodianAccountId: guest ? 'other-person' : 'requester', role: 'use' },
+    } } } : {}),
+  };
+  const account = { service: VERCEL_GATEWAY_ACCOUNT_PURPOSE.service, accountId: 'vercel-balance' };
+  const connectedAccountSource = {
+    account, purpose: { consumer: VERCEL_GATEWAY_PROVIDER_IDENTITY, purpose: VERCEL_GATEWAY_ACCOUNT_PURPOSE.purpose },
+    endpointTemplateId: 'vercel-chat', usageSourceId: 'credits',
+  };
+  const connected = scenario === 'guest-connected-account';
+  const connectedKey = 'fixture-vercel-guest-key';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true });
+  const contributionKey = openRouter ? 'happier.provider.openrouter/openrouter' : 'happier.provider.deepseek/deepseek';
+  const readDefinitions = async () => [
+    { contributionKey, definition: openRouter ? OPENROUTER_PROVIDER_CONTRIBUTION : DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' as const },
+    { contributionKey: buildQualifiedPluginContributionKey(VERCEL_GATEWAY_PROVIDER_IDENTITY),
+      definition: ProviderContributionV1Schema.parse(VERCEL_GATEWAY_MANIFEST.contributes.providers?.[0]), provenance: 'first_party' as const },
+  ];
+  let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  const seed = createAccountProviderActionExecuteV1({
+    readDefinitions, assertCurrent() {}, readAgentProviderRequirements: async () => null, readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+    writeCatalog: async value => { catalog = value.catalog; return { status: 'updated' }; }, now: Date.now,
+  });
+  await expect(seed(parseProviderActionRequestV1('providers.connections.create_contribution', { action: 'createContribution',
+    connectionId: 'pc_balance', contributionKey, displayName: null, savedSecretId: secret.ref, enable: true,
+  }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toMatchObject({ ok: true });
+  if (scenario === 'missing-grant') catalog = { ...catalog, accountGrants: [] };
+  if (withManagementKey) {
+    await expect(seed(parseProviderActionRequestV1('providers.connections.secrets.bind', {
+      scope: 'account', action: 'bindSecret', connectionId: 'pc_balance', credentialSlotId: 'managementKey', savedSecretId: managementSecret.ref,
+    }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toMatchObject({ ok: true });
+  }
+
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'unrelated-custodian', encryption: null });
+  const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+  const configurationRevision = 'cscr_balance_team';
+  const version = { revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision, authenticationModeId: 'oauth' };
+  const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const endpoint = new URL(String(url));
+    expect(endpoint.origin).toBe(serverHttpBaseUrl);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    if (endpoint.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (endpoint.pathname === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+      status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+    if (endpoint.pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: withManagementKey
+      ? { resources: [...secret.materials.resources, ...managementSecret.materials.resources] } : secret.materials };
+    if (endpoint.pathname === '/v4/connect/qualified/credential') return { status: 200, data: {
+      ...version, ref: account,
+      content: { t: 'plain', v: { v: 1, values: { token: connectedKey } } },
+      metadata: { kind: 'oauth', scopes: [] },
+    } };
+    if (endpoint.pathname === '/v4/connect/qualified/configuration') return { status: 200, data: {
+      ...version, target: { kind: 'account', ref: account },
+      configurationContent: { t: 'plain', v: { values: { teamId: 'team_balance' }, secretRefs: {} } },
+    } };
+    throw new Error(`Unexpected Home read: ${endpoint.pathname}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const reply = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+    if (!reply) throw new Error('Unexpected Home write');
+    return reply;
+  });
+  const lookupAll: (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]> = dnsPromises.lookup;
+  const address = [{ address: '93.184.216.34', family: 4 }];
+  vi.mocked(lookupAll).mockResolvedValueOnce(address);
+  if (withManagementKey) vi.mocked(lookupAll).mockResolvedValueOnce(address);
+  const vendor = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
+    const readsCredits = withManagementKey && request.url === 'https://openrouter.ai/api/v1/credits';
+    const response = readsCredits
+      ? { url: 'https://openrouter.ai/api/v1/credits', body: { data: { total_credits: 10, total_usage: 12 } } }
+      : openRouter
+      ? { url: 'https://openrouter.ai/api/v1/key', body: { data: { usage_daily: 1, usage_weekly: 2, usage_monthly: 3, usage: 4, limit: null, limit_remaining: null } } }
+      : connected
+        ? { url: 'https://ai-gateway.vercel.sh/v1/credits?teamId=team_balance', body: { balance: '42.50', total_used: '1.75' } }
+        : { url: 'https://api.deepseek.com/user/balance', body: { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '42.50' }] } };
+    expect(request.url).toBe(response.url);
+    expect(request.method).toBe('GET');
+    expect(request.headers).toMatchObject({ authorization: `Bearer ${readsCredits ? managementKey : connected ? connectedKey : key}` });
+    let body: Buffer | null = Buffer.from(JSON.stringify(response.body));
+    return { status: 200, headers: { 'content-type': 'application/json' },
+      async read() { const current = body; body = null; return current; }, contentLength: null, cancel() {} };
+  });
+  const logs = [vi.spyOn(logger, 'debug'), vi.spyOn(logger, 'debugLargeJson')];
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl, operationContext,
+    ...(openRouter ? {} : { readDefinitions }) });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  const result = await executor.execute('providers.usage.refresh',
+    connected ? { scope: 'account', connectedAccountSource } : { scope: 'account', connectionId: 'pc_balance' },
+    onMachine ? { surface: 'agent', authority: 'account_automation', actionRequestId: 'balance-request',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }
+      : { surface: scenario === 'mcp' ? 'mcp' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+  if (guest) {
+    expect.soft(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
+      { sourceId: connected ? 'credits' : 'balance', status: 'error', error: { code: 'provider_not_enabled_on_machine' } },
+    ] } });
+    const keyReads = home.mock.calls.filter(([url]) => [
+      '/v1/account/saved-secrets/resources/materials', '/v4/connect/qualified/credential',
+    ].includes(new URL(String(url)).pathname));
+    expect.soft(keyReads.length, 'Home key reads').toBe(0);
+    expect.soft(vendor.mock.calls.length, 'vendor reads').toBe(0);
+  } else if (scenario === 'missing-grant') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'provider_connection_disabled' });
+    expect(vendor).not.toHaveBeenCalled();
+    expect(home.mock.calls.some(([url]) => String(url).includes('/resources/materials'))).toBe(false);
+  } else if (openRouter) {
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
+      { sourceId: 'key-usage', status: 'ok', snapshot: { meters: expect.arrayContaining([
+        expect.objectContaining({ meterId: 'key-spend-lifetime', used: 4 }),
+        expect.objectContaining({ meterId: 'key-allowance', remaining: null }),
+      ]) } },
+      withManagementKey
+        ? { sourceId: 'account-credits', status: 'ok', snapshot: { meters: [{ meterId: 'account-credits', remaining: -2 }] } }
+        : { sourceId: 'account-credits', status: 'not_configured' },
+    ] } });
+    expect(vendor).toHaveBeenCalledTimes(withManagementKey ? 2 : 1);
+  } else {
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
+      { sourceId: 'balance', status: 'ok', snapshot: { meters: [{ meterId: 'balance-USD', remaining: 42.5 }] } },
+    ] } });
+    expect(vendor).toHaveBeenCalledTimes(1);
+  }
+  const publicOutput = JSON.stringify([result, logs.flatMap(log => log.mock.calls)]);
+  expect(publicOutput).not.toContain(key);
+  expect(publicOutput).not.toContain(connectedKey);
+  expect(publicOutput).not.toContain(managementKey);
+});
+
+it.each([
+  { pluginId: 'happier.provider.deepseek', localId: 'deepseek', format: 'deepseek-balance' },
+  { pluginId: 'happier.provider.ollama', localId: 'ollama-cloud', format: 'ollama-cloud-balance' },
+  { pluginId: 'happier.provider.zai', localId: 'zai', format: 'zai-coding-plan-quota' },
+  { pluginId: 'happier.provider.openrouter', localId: 'openrouter', format: 'openrouter-key-usage' },
+])('acquires the bundled Account usage parser for $localId', async ({ pluginId, localId, format }) => {
+  const { resolveAccountExecutionRuntime } = await import('@/plugins/runtime/accountExecutionRuntime');
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const response = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+    if (!response) throw new Error('Unexpected Home write');
+    return response;
+  });
+  const { registry } = await resolveAccountExecutionRuntime({
+    pluginIds: [pluginId],
+    accountExecution: {
+      credentials: { token: 'fixture.parser-account.signature', encryption: null },
+      serverId: 'parser-home',
+      serverUrl: 'https://parser-home.invalid',
+      isCurrent: () => true,
+      isCredentialCurrent: async () => true,
+    },
+  });
+  try {
+    const parsers = await registry.acquireProviderUsageParsers?.({ pluginId, localId });
+    expect(parsers?.parsersByFormat[format], JSON.stringify(registry.pluginDiagnosticsByPluginId[pluginId])).toBeTypeOf('function');
+  } finally {
+    await registry.dispose();
+  }
 });

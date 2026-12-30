@@ -1,3 +1,5 @@
+import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
+import type { LocalRelayAccessConfig } from '@happier-dev/cli-common/relayAccess';
 import { createBuiltinRelayAccessSelection as relaySelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -150,6 +152,47 @@ async function openRelay(actionsSettingsV1: unknown, identity?: Readonly<{ accou
     return { relay, host, serverId, issued };
 }
 
+it('keeps the status read active after Relay configuration finishes', async () => {
+    const { relay } = await openRelay({ v: 1, approvalWaivedSurfaces: { 'relay.access.configure': ['ui'] } }, undefined, true);
+    const statusTaskIds = () => bridge.taskIds.filter((_, index) => bridge.specs[index]?.kind === 'relay.access.status.v1');
+    const statusTaskId = await waitForHomeGovernance(() => {
+        const [id] = statusTaskIds();
+        if (!id || !bridge.listeners.has(id)) throw new Error('Expected initial status read');
+        return id;
+    });
+    await act(async () => {
+        bridge.listeners.get(statusTaskId)?.onResult({ protocolVersion: 1, taskId: statusTaskId, ok: true,
+            data: { configured: false, providerId: null, selection: null, status: { state: 'disabled', shareUrl: null, details: null } } });
+    });
+    const url = 'https://relay.example.test';
+    const selection = relaySelection('lan', { url });
+    const configured = { configured: true, providerId: 'lan', selection,
+        status: { state: 'enabled', shareUrl: url, details: null } };
+    const action: { taskId?: string | null } = {};
+    await act(async () => { action.taskId = await relay.getCurrent().configure({ config: selection }); });
+    if (!action.taskId) throw new Error('Expected configuration task');
+    const actionId = action.taskId;
+    await waitForHomeGovernance(() => expect(bridge.listeners.has(actionId)).toBe(true));
+    await act(async () => {
+        bridge.listeners.get(actionId)?.onResult({ protocolVersion: 1, taskId: actionId, ok: true, data: configured });
+    });
+
+    const refreshTaskId = await waitForHomeGovernance(() => {
+        const [, id] = statusTaskIds();
+        if (!id || !bridge.listeners.has(id)) throw new Error('Expected status read after configuration');
+        return id;
+    });
+    expect(relay.getCurrent().activeTaskSnapshot).toMatchObject({ taskId: refreshTaskId, result: null });
+    expect(relay.getCurrent().isBusy).toBe(true);
+
+    await act(async () => {
+        bridge.listeners.get(refreshTaskId)?.onResult({ protocolVersion: 1, taskId: refreshTaskId, ok: true, data: configured });
+    });
+    expect(relay.getCurrent().activeTaskSnapshot).toBeNull();
+    expect(relay.getCurrent().isBusy).toBe(false);
+    expect(relay.getCurrent().snapshot).toMatchObject({ status: { shareUrl: url } });
+});
+
 it('signed-in local Reach and Runtime controls obey disabled Actions before native launch', async () => {
     const { relay, serverId } = await openRelay({ v: 1, actions: {
         'relay.access.status': { enabled: false }, 'relay.access.configure': { enabled: false },
@@ -289,6 +332,34 @@ it.each(['reject', 'retire'] as const)('keeps native Relay input private and uni
     expect(home.artifacts(serverId).list()).toEqual([]);
 });
 
+it.each(['ui', 'mcp'] as const)('names the required Upstream URL to the %s caller before starting a task', async surface => {
+    const { serverId } = await openRelay({ v: 1, approvalWaivedSurfaces: { 'relay.access.configure': ['mcp'] } }, undefined, true);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    const startCount = bridge.specs.length;
+    const outcome = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
+        'relay.access.configure', { config: relaySelection('tailscaleServe') }, { surface,
+            ...(surface === 'ui' ? { authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } : {}),
+            serverId, expectedAccountId: 'account' });
+    expect(bridge.specs.slice(startCount)).toEqual([]);
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_access_provider_selection', effectAttempted: false });
+    expect(outcome).toMatchObject({ error: 'Enter an Upstream URL to continue.' });
+    expect(resolveActionExecutionFailureMessage(outcome, 'Fallback')).toBe('Enter an Upstream URL to continue.');
+});
+
+it('starts LAN relay configuration without an Upstream URL', async () => {
+    const { serverId } = await openRelay({ v: 1 }, undefined, true);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const config = relaySelection('lan', { url: 'https://relay.test' });
+    const startCount = bridge.specs.length;
+    const outcome = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
+        'relay.access.configure', { config }, { surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'account' });
+    const started = bridge.specs.slice(startCount);
+    expect(outcome).toMatchObject({ ok: true, result: { status: 'task_started' } });
+    expect(started).toMatchObject([{ kind: 'relay.access.configure.v1', params: { config } }]);
+});
+
 it('native task cancellation is scoped to the admitted Account and requests cancellation without claiming termination', async () => {
     const { serverId } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.access.status': { enabled: false } } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -308,6 +379,45 @@ it('native task cancellation is scoped to the admitted Account and requests canc
     expect(getSystemTasksRunner().getSnapshot(taskId)).toMatchObject({ status: 'canceling', result: null });
     expect(await execute('relay.runtime.task.cancel', { taskId: 'unowned-task' }, context))
         .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'system_task_not_found' } });
+});
+
+it('cancels a move from its source page through the Account that admitted the SSH host', async () => {
+    const { serverId, host } = await openRelay({ v: 1 });
+    const sourceUrl = 'https://source-task.test';
+    const sourceIdentity = 'srv_source_task';
+    await home.addHome({ name: 'Source Home', serverUrl: sourceUrl, accountId: 'source', serverIdentityId: sourceIdentity });
+    const { adoptPersonalHomeProfileAndComplete, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const profile = await adoptPersonalHomeProfileAndComplete({
+        descriptor: { v: 1, homeServerIdentityId: sourceIdentity, canonicalServerUrl: sourceUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: sourceUrl }] },
+        source: 'desktop-personal-home', descriptorAuthority: 'current_connection_observation',
+    });
+    const sourceScope = { serverId: resolveServerProfileScopeId(profile), accountId: 'source' };
+    const { createUiHomeRuntimeActionClient } = await import('@/sync/ops/actions/homeRuntimeActionClient');
+    const { useLocalRelayRuntimeControl } = await import('../localControl/useLocalRelayRuntimeControl');
+    const runner = getSystemTasksRunner();
+    const runtimeAction = createUiHomeRuntimeActionClient(runner);
+    const admitted = await runtimeAction('relay.runtime.personal_home.relocate', {
+        hostId: host.id, expectedRevision: 4, sourceServerId: sourceScope.serverId,
+        operationId: 'move-home', sourceDescriptorRevision: 1,
+    }, { serverId, expectedAccountId: 'account', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(admitted).toMatchObject({ status: 'task_started', taskId: expect.any(String) });
+    if (!('status' in admitted) || admitted.status !== 'task_started') throw new Error('Expected the move to start');
+
+    try {
+        await act(async () => { await setActiveServerId(profile.id, { scope: 'device' }); });
+        expect(getActiveServerSnapshot().serverUrl).toBe(sourceUrl);
+        const page = await renderHook(() => useLocalRelayRuntimeControl({ runner, actionScope: sourceScope }));
+        await waitForHomeGovernance(() => expect(page.getCurrent().actionServerId).toBe(sourceScope.serverId));
+        await act(async () => { await page.getCurrent().cancelTask(admitted.taskId); });
+        expect(bridge.cancelled).toEqual([admitted.taskId]);
+        expect(runner.getSnapshot(admitted.taskId)).toMatchObject({ status: 'canceling', result: null });
+    } finally {
+        await act(async () => {
+            bridge.listeners.get(admitted.taskId)?.onResult({ protocolVersion: 1, taskId: admitted.taskId,
+                ok: false, error: { code: 'cancelled' } });
+        });
+    }
 });
 
 it('ending an Action observer leaves its admitted native task running until explicit task cancellation', async () => {
@@ -486,6 +596,8 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await waitForHomeGovernance(() => expect(getRemoteHostCatalogSnapshot({ serverId, accountId: 'account' })?.catalog).toMatchObject({ status: 'ready' }));
     const management = await renderHook(() => useFeatureDecision('remoteHosts.management'));
     expect(management.getCurrent()).toMatchObject({ state: 'enabled' });
+    // Only the desktop app offers a Home on another computer.
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
     const controller: { current: ReturnType<typeof useOnboardingWizardController> | null } = { current: null };
     function WizardBody() {
         controller.current = useOnboardingWizardController({ layout: 'portrait', isDesktopShell: true, initialStepId: 'relay_select',
@@ -497,7 +609,9 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await screen.pressByTestIdAsync('onboarding-wizard-relay:remoteComputer');
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(controller.current?.stepId).toBe('host_relay_remote');
+    // The fixture uses the native task transport, which can still use a saved host.
     await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-remote-host-picker')).not.toBeNull());
+    expect(bridge.specs.some(spec => spec.kind === 'local.ssh.discoverConfiguredHosts.v1')).toBe(false);
     await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'onboarding-wizard-server-home.ssh-remote-host-picker')!.props.onSelect(host.id); });
     expect(controller.current?.primaryDisabled).toBe(false);
     await act(async () => { await controller.current?.onPrimary?.(); });
@@ -510,9 +624,8 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     const setupTaskId = bridge.taskIds[setupIndex];
     await waitForHomeGovernance(() => expect(bridge.listeners.has(setupTaskId)).toBe(true));
     await act(async () => { bridge.listeners.get(setupTaskId)?.onResult({ protocolVersion: 1, taskId: setupTaskId, ok: true,
-        data: { machineId: 'completed-machine', relayRuntime: { relayUrl: issued.serverUrl } } }); });
+        data: { machineId: 'completed-machine', personalHome: { descriptor: createdSshHomeDescriptor } } }); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-complete-checklist')).not.toBeNull());
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(issued.serverUrl));
     await act(async () => { controller.current?.goToStep('relay_access'); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('settings.server.relayAccess.choice:lan')).not.toBeNull());
     await screen.pressByTestIdAsync('settings.server.relayAccess.choice:lan');
@@ -740,7 +853,11 @@ it('a terminal relay status Action observation consumes the real credential-free
     // native task producer, UI runner and Action result validation all remain real.
     bridge.statusRunner = createSystemTasksRunner({ kinds: {
         'relay.access.status.v1': createRelayAccessStatusTaskKind({
-            readConfig: async () => (relaySelection('lan', { url: 'https://user:password@relay.example.test:8443/relay?token=relay-query-secret#relay-fragment-secret' })),
+            readConfig: async () => ({
+                selection: relaySelection('lan', {
+                    url: 'https://user:password@relay.example.test:8443/relay?token=relay-query-secret#relay-fragment-secret',
+                }),
+            }),
             getProvider: getRelayAccessProvider,
             createExecutionContext: () => ({ env: { NODE_ENV: 'test' }, upstreamUrl: null }),
         }),
@@ -770,7 +887,9 @@ it('preserves native operator refusal in a terminal Action and presents its loca
         import('@happier-dev/cli-common/relayAccess'), import('@happier-dev/cli-common/tailscale'), import('@/text'),
     ]);
     let nativeCommands = 0;
-    let persistedConfig: unknown = relaySelection('tailscaleServe');
+    const savedConfig = { selection: relaySelection('tailscaleServe') };
+    let persistedConfig: LocalRelayAccessConfig | null = savedConfig;
+    const readConfig = async () => persistedConfig;
     const createExecutionContext = () => ({ env: {}, upstreamUrl: null,
         resolveCommandOnPath: () => '/fixture/tailscale',
         runCommand: async ({ command, args }: import('@happier-dev/cli-common/relayAccess').RelayAccessCommandRequest) => {
@@ -783,13 +902,13 @@ it('preserves native operator refusal in a terminal Action and presents its loca
     // command classifier, provider, task runner, Action and UI presenter are real.
     bridge.statusRunner = createSystemTasksRunner({ kinds: {
         'relay.access.status.v1': createRelayAccessStatusTaskKind({
-            readConfig: async () => (relaySelection('tailscaleServe')),
+            readConfig,
             getProvider: getRelayAccessProvider,
             createExecutionContext,
         }),
         'relay.access.disable.v1': createRelayAccessDisableTaskKind({
-            readConfig: async () => (relaySelection('tailscaleServe')),
-            writeConfig: async ({ config }) => { persistedConfig = config; },
+            readConfig,
+            writeConfig: async ({ config }) => { persistedConfig = config ? { selection: config } : null; },
             getProvider: getRelayAccessProvider,
             createExecutionContext,
         }),
@@ -811,7 +930,7 @@ it('preserves native operator refusal in a terminal Action and presents its loca
     expect(disabled).toMatchObject({ ok: true, result: { status: 'completed', result: { ok: false,
         error: { code: 'tailscale_operator_authorization_refused' },
     } } });
-    expect(persistedConfig).toEqual(relaySelection('tailscaleServe'));
+    expect(persistedConfig).toEqual(savedConfig);
     expect(JSON.stringify(disabled)).not.toContain('/private/operator/path');
     expect(JSON.stringify(disabled)).not.toContain('private-token');
     expect(nativeCommands).toBe(3);

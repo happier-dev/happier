@@ -1,4 +1,7 @@
 import { RegistryAppMappingV1Schema } from '../registries/registryAppMappingV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -63,8 +66,10 @@ export function readDeploymentTemplateDeployIntentV1(input: unknown): z.infer<ty
 }
 
 /** Omission keeps generated credentials private to their creator; explicit grants are reviewed. */
-export const DeploymentTemplateGeneratedSecretAudienceV1Schema = lazyZodSchema(() => z.pick(SharedSavedSecretCreateInputV1Schema,
-  { accountGrants: true, teamGrants: true, groupGrants: true }));
+export const DeploymentTemplateGeneratedSecretAudienceV1Schema = lazyZodSchema(() => {
+  const { accountGrants, teamGrants, groupGrants } = SharedSavedSecretCreateInputV1Schema.shape;
+  return z.strictObject({ accountGrants, teamGrants, groupGrants });
+});
 
 /** A repository definition is changed only through its reviewed source pull request. */
 export const DeploymentTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -123,9 +128,11 @@ export function selectDeploymentTemplateVariableBindingsV1(
   retained: readonly EnvironmentVariableBindingInputV1[] = [],
 ) {
   const generated = new Map(buildCatalogAppTemplateBindings(template).bindings.map(binding => [binding.name, binding]));
-  return template.variables.map(variable => {
-    let binding = bindings.find(binding => binding.name === variable.key)
-      ?? retained.find(binding => binding.purpose === 'variable' && binding.name === variable.key);
+  return template.variables.flatMap(variable => {
+    const select = (phase: 'build' | 'runtime') => bindings.find(binding => binding.phase === phase && binding.name === variable.key)
+      ?? retained.find(binding => binding.purpose === 'variable' && binding.phase === phase && binding.name === variable.key);
+    const build = select('build');
+    let binding = select('runtime');
     if (variable.valueFrom) {
       const domain = template.domains.find(domain => domain.key === variable.valueFrom?.domainKey);
       const hostname = domainBindings.find(binding => binding.templateDomainId === domain?.key)?.hostname;
@@ -138,8 +145,8 @@ export function selectDeploymentTemplateVariableBindingsV1(
       binding = { purpose: 'variable', phase: 'runtime', name: variable.key, source: { kind: 'value', value: variable.default } };
     }
     binding ??= generated.get(variable.key);
-    return { variable, binding, missing: variable.required && (!binding
-      || binding.source.kind === 'value' && binding.source.value.trim() === '') };
+    return [...(build ? [build] : []), ...(binding || !build ? [binding] : [])].map(binding => ({ variable, binding,
+      missing: variable.required && (!binding || binding.source.kind === 'value' && binding.source.value.trim() === '') }));
   });
 }
 
@@ -213,11 +220,30 @@ export function areDeploymentTemplateReviewFactsEqualV1(left: unknown, right: un
 }
 const savedSecrets = lazyZodSchema(() => z.array(z.strictObject({ name: id, phase: z.enum(['build', 'runtime']),
   source: DeploymentSecretBindingSourceV1Schema })));
+/** The provider accepted creation and will expose the new service for the person to adopt. */
+export const DeploymentManagedDataAdoptionReceiptV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('adoption_required'),
+  workflowId: z.string().check(z.minLength(1)),
+  providerAccountId: z.string().check(z.minLength(1)),
+  railwayEnvironmentId: z.string().check(z.minLength(1)),
+  workspaceId: z.string().check(z.minLength(1)),
+  projectName: z.optional(z.string().check(z.minLength(1))),
+  environmentName: z.optional(z.string().check(z.minLength(1))),
+}));
+
+export const DeploymentManagedDataAdoptionV1Schema = lazyZodSchema(() => z.strictObject({
+  contribution: asProtocolZod(PluginContributionIdentityV1Schema),
+  credentialRef: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  receipt: DeploymentManagedDataAdoptionReceiptV1Schema,
+}));
+export type DeploymentManagedDataAdoptionV1 = z.infer<typeof DeploymentManagedDataAdoptionV1Schema>;
+
 export const DeploymentTemplateInstantiationPartialV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('partial'), environmentId: z.optional(id), revision: z.optional(revision),
   projectSourceId: z.optional(id),
   targetLinkId: z.optional(id), definition: z.optional(storedPin), savedSecrets,
   unattemptedRestores: z.optional(z.array(id)),
+  dataAdoption: z.optional(DeploymentManagedDataAdoptionV1Schema),
   phase: z.enum(['generation', 'repository', 'environment', 'target', 'bindings', 'metadata', 'domains', 'deploy']), errorCode: id,
   repositoryChange: z.optional(ScmRepositoryFilesPullRequestResultV1Schema),
   requiredFact: z.optional(z.string()), remedy: z.optional(z.string()),
@@ -273,6 +299,8 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
 }), {
   /** Preview derives its name; the normalized omission must survive review parsing. */
   name: z._default(z.union([DeploymentTextV1Schema, z.literal('')]), ''),
+  /** The owner shown to the requester when selecting an existing Project. */
+  expectedOwner: z.optional(ArtifactOwnerV1Schema),
   /** Authored PR intent; the controller reads the selected template and protects child content. */
   preview: z.optional(z.extend(DeploymentPreviewReferenceV1Schema, {
     provenance: DeploymentPreviewProvenanceV1Schema, headSha: ScmCommitOidSchema,
@@ -293,7 +321,10 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   generatedSecretAudience: DeploymentTemplateInstantiateInputV1Schema.shape.generatedSecretAudience,
   domainBindings: DeploymentTemplateInstantiateInputV1Schema.shape.domainBindings,
   firstTargetLink: z.optional(z.strictObject({ machines: DeploymentOwnServerTargetMachinesV1Schema })),
+  healthObserverMachineId: z.optional(id),
 }).check(z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject), actionInputRefinementMessage('Select an existing or reviewed new Project.')),
+  z.refine(input => input.expectedOwner === undefined || input.projectSourceId !== undefined,
+    actionInputRefinementMessage('An expected owner applies to an existing Project.')),
   z.refine(input => input.purpose === 'preview' || input.previewCompanionOfEnvironmentId !== undefined
     ? (input.purpose !== 'preview' || input.previewCompanionOfEnvironmentId === undefined)
     && input.preview !== undefined && input.projectSourceId !== undefined

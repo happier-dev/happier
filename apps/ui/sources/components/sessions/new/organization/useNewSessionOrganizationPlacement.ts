@@ -8,7 +8,7 @@ import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1 } from '@
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerAccountScope, useSessionOrganizationProjection } from '@/sync/domains/state/storage';
-import { useAddressedProjectCheckoutCensus } from '@/components/projects/detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';

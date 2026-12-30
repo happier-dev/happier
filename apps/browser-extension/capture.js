@@ -27,6 +27,15 @@ export function runActiveTabCapture(mode, requestId) {
   /** Page adapter shared by serialized active-tab capture and the native presence probe. */
   function isSensitiveElement(element         )          {
       if (!(element instanceof Element)) return false;
+      let marked = false;
+      for (let ancestor                 = element; ancestor;
+          ancestor = ancestor.parentElement ?? (ancestor.getRootNode?.()                                   )?.host ?? null) {
+          const target = ancestor;
+          if (browserSensitiveFieldMarkers.some(marker => target.hasAttribute(marker))) {
+              marked = true;
+              break;
+          }
+      }
       if (isBrowserSensitiveField({
           tag: element.tagName.toLowerCase(),
           type: element.getAttribute('type') ?? undefined,
@@ -35,7 +44,7 @@ export function runActiveTabCapture(mode, requestId) {
           id: element.getAttribute('id') ?? undefined,
           label: element.getAttribute('aria-label') ?? undefined,
           editable: (element instanceof HTMLElement && element.isContentEditable) || element.getAttribute('role') === 'textbox',
-          marked: browserSensitiveFieldMarkers.some(marker => element.hasAttribute(marker)),
+          marked,
       })) return true;
 
       try {
@@ -49,11 +58,11 @@ export function runActiveTabCapture(mode, requestId) {
   }
 
   /** Parents are visited before their descendants, including the children of open shadow roots. */
-  function* browserCaptureElements(document          )                                                {
+  function* browserCaptureElements(document          , documentElements                    )                                                {
       const roots                               = [document];
       while (roots.length > 0) {
           const root = roots.pop() ;
-          for (const element of root.querySelectorAll('*')) {
+          for (const element of (root === document && documentElements ? documentElements : root.querySelectorAll('*'))) {
               if (element.shadowRoot) roots.push(element.shadowRoot);
               const parent = element.parentElement ?? ('host' in root ? root.host : null);
               yield [element, parent];
@@ -61,8 +70,6 @@ export function runActiveTabCapture(mode, requestId) {
       }
   }
 
-  const SOFT_CHARS_RE = /[\u200b\u00ad]/gu;
-  const WHITESPACE_RE = /\s+/gu;
   const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/gu;
   // Keep each compiled RegExp alternation well under V8 Irregexp bytecode limits.
   const MAX_REGEX_BATCH_CHARS = 16_384;
@@ -74,7 +81,7 @@ export function runActiveTabCapture(mode, requestId) {
       values.add(text);
       values.add(trimmed);
       // Browser text projections can strip soft characters and collapse whitespace.
-      const normalized = trimmed.replace(SOFT_CHARS_RE, '').replace(WHITESPACE_RE, ' ').trim();
+      const normalized = trimmed.replace(/[\u200b\u00ad]/gu, '').replace(/\s+/gu, ' ').trim();
       if (normalized.length > 0) values.add(normalized);
   }
 
@@ -199,6 +206,34 @@ export function runActiveTabCapture(mode, requestId) {
           return result + text.slice(cursor);
       };
   }
+
+  /** Extract the live and markup values protected by the browser field rule. */
+  function collectBrowserSensitiveFieldValues(
+      elements                                              ,
+      isSensitive                               ,
+      addTextForms                                     ,
+      values             ,
+  )       {
+      const sensitiveElements = new WeakSet         ();
+      for (const [element, parent] of elements) {
+          const parentSensitive = parent !== null && sensitiveElements.has(parent);
+          if (!parentSensitive && !isSensitive(element)) continue;
+          sensitiveElements.add(element);
+          const tag = element.tagName.toLowerCase();
+          if ('value' in element && (tag === 'input' || tag === 'textarea' || tag === 'select') && typeof element.value === 'string') {
+              addTextForms(values, element.value);
+          }
+          if (!parentSensitive || tag === 'option') {
+              addTextForms(values, element.textContent);
+          } else {
+              for (const child of element.childNodes) {
+                  if (child.nodeType === 3) addTextForms(values, child.nodeValue);
+              }
+          }
+          if (tag === 'option') addTextForms(values, element.getAttribute('label'));
+          addTextForms(values, element.getAttribute('value'));
+      }
+  }
   // END GENERATED browser capture masking
   const URL_ATTR_NAMES = ['href', 'src', 'action', 'formaction', 'poster', 'data', 'cite'];
 
@@ -232,29 +267,10 @@ export function runActiveTabCapture(mode, requestId) {
 
   function collectSensitiveFieldValues() {
     const values = new Set();
-    const addValue = value => addBrowserSensitiveTextForms(values, value);
-    const sensitiveElements = new WeakSet();
     try {
-      for (const [el, parent] of browserCaptureElements(document)) {
-        const parentSensitive = parent != null && sensitiveElements.has(parent);
-        if (!parentSensitive && !isSensitiveElement(el)) continue;
-        sensitiveElements.add(el);
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-          addValue(el.value);
-        }
-        if (!parentSensitive || tag === 'option') {
-          addValue(el.textContent);
-        } else {
-          for (const child of el.childNodes) {
-            if (child.nodeType === 3) addValue(child.nodeValue);
-          }
-        }
-        if (tag === 'option') addValue(el.getAttribute('label'));
-        addValue(el.getAttribute('value'));
-      }
+      collectBrowserSensitiveFieldValues(browserCaptureElements(document), isSensitiveElement, addBrowserSensitiveTextForms, values);
     } catch {
-      // Non-fatal census fallback.
+      // A detached DOM subtree can interrupt the walk. Retain the values already collected.
     }
     return [...values];
   }
@@ -378,7 +394,8 @@ export function runActiveTabCapture(mode, requestId) {
   function captureConsoleErrors() {
     const sensitiveValues = collectSensitiveFieldValues();
     const maskText = createBrowserTextMasker(sensitiveValues, '[REDACTED]');
-    const entries = collectResourceFailures().slice(-50).map((entry) => {
+    const failures = collectResourceFailures();
+    const entries = failures.slice(-50).map((entry) => {
       if (!entry || typeof entry !== 'object') return entry;
       return {
         ...entry,
@@ -393,6 +410,7 @@ export function runActiveTabCapture(mode, requestId) {
       url: maskText(redactUrlAttrValue(location.href)),
       title: redactTextBeforeTruncate(document.title || '', maskText),
       errors: entries,
+      errorsTruncated: entries.length < failures.length,
       sensitiveValues,
       capturedAt: Date.now(),
     };
@@ -400,7 +418,7 @@ export function runActiveTabCapture(mode, requestId) {
 
   function startElementPicker() {
     return new Promise((resolve) => {
-      // A pick the person left open for another destination ends here, or one click would answer both.
+      // Replace the previous picker or its feedback before intercepting page clicks.
       globalThis.__happierCancelElementPick?.();
       const host = document.createElement('div');
       host.setAttribute('data-happier-element-picker', '1');
@@ -442,11 +460,12 @@ export function runActiveTabCapture(mode, requestId) {
           font: 450 13px/20px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           box-shadow: 0 8px 24px rgba(0,0,0,.12); overflow-wrap: anywhere;
         }
-        .result button {
+        .hint button, .result button {
           flex-shrink: 0; min-height: 32px; border: 0; border-radius: 6px; padding: 4px 8px;
           background: transparent; color: inherit; font: inherit; cursor: pointer;
         }
-        .result button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+        .hint button { pointer-events: auto; text-decoration: underline; }
+        button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
         @media (prefers-reduced-motion: reduce) { .box { transition: none; } }
       `);
       shadow.adoptedStyleSheets = [sheet];
@@ -454,7 +473,15 @@ export function runActiveTabCapture(mode, requestId) {
       box.className = 'box';
       const hint = document.createElement('div');
       hint.className = 'hint';
-      hint.textContent = 'Click an element to send to Happier · Press Esc to cancel';
+      const cancelButton = document.createElement('button');
+      cancelButton.type = 'button';
+      cancelButton.textContent = 'Cancel (Esc)';
+      cancelButton.addEventListener('click', event => {
+        event.stopPropagation();
+        cancel();
+      });
+      hint.textContent = 'Click an element to send to Happier · ';
+      hint.appendChild(cancelButton);
       shadow.appendChild(box);
       shadow.appendChild(hint);
       (document.documentElement || document.body).appendChild(host);
@@ -467,11 +494,11 @@ export function runActiveTabCapture(mode, requestId) {
         const status = document.createElement('span');
         status.setAttribute('role', message.result?.ok === true ? 'status' : 'alert');
         status.textContent = message.result?.ok === true ? 'Sent to Happier.'
-          : message.result?.error || 'Could not send to Happier.';
+          : (message.result?.errorCode !== 'runtime_action_disabled' && message.result?.error) || 'Could not send to Happier.';
         const dismiss = document.createElement('button');
         dismiss.type = 'button';
         dismiss.textContent = 'Dismiss';
-        dismiss.addEventListener('click', () => host.remove());
+        dismiss.addEventListener('click', () => cleanup());
         result.append(status, dismiss);
         shadow.replaceChildren(result);
         return false;
@@ -483,19 +510,22 @@ export function runActiveTabCapture(mode, requestId) {
       }
 
       function cleanup(removeHost = true) {
-        delete globalThis.__happierCancelElementPick;
         document.removeEventListener('mousemove', onMove, true);
+        document.removeEventListener('mouseover', onMove, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKeyDown, true);
         if (removeHost) {
+          if (globalThis.__happierCancelElementPick === cancel) delete globalThis.__happierCancelElementPick;
           host.remove();
           if (requestId) globalThis.chrome.runtime.onMessage.removeListener(onResult);
         }
       }
 
+      let outlined = null;
       function onMove(event) {
         const target = event.target;
         if (!(target instanceof Element) || target === host) return;
+        outlined = target;
         const rect = target.getBoundingClientRect();
         box.style.left = `${rect.left}px`;
         box.style.top = `${rect.top}px`;
@@ -504,9 +534,15 @@ export function runActiveTabCapture(mode, requestId) {
       }
 
       function onClick(event) {
+        if (event.target === host) return;
         event.preventDefault();
         event.stopPropagation();
         const target = event.target instanceof Element ? event.target : null;
+        // Outline any new target before sending, including the first one.
+        if (target && target !== outlined) {
+          onMove(event);
+          return;
+        }
         cleanup(!target || !requestId);
         if (!target) {
           resolve({ kind: 'element', cancelled: true });
@@ -523,7 +559,8 @@ export function runActiveTabCapture(mode, requestId) {
           ? createBrowserTextMasker(expandHtmlEscapedSensitiveValues(sensitiveValues), '[REDACTED]')
           : null;
         const sanitizedClone = createSanitizedClone(target, maskHtml);
-        const rawHtml = (sanitizedClone ?? target).outerHTML || '';
+        const html = redactTextBeforeTruncate((sanitizedClone ?? target).outerHTML, maskHtml ?? maskText);
+        const maxDomLength = 8000;
         const rawElementText = ((sanitizedClone ? sanitizedClone.textContent : target.textContent) || '').trim();
         resolve({
           kind: 'element',
@@ -533,7 +570,8 @@ export function runActiveTabCapture(mode, requestId) {
           id: target.id || undefined,
           className: typeof target.className === 'string' ? target.className : undefined,
           text: redactTextBeforeTruncate(rawElementText, maskText, 4000),
-          outerHTML: redactTextBeforeTruncate(rawHtml, maskHtml ?? maskText, 8000),
+          outerHTML: html.slice(0, maxDomLength),
+          outerHtmlTruncated: html.length > maxDomLength,
           sensitiveValues,
           capturedAt: Date.now(),
         });
@@ -548,6 +586,8 @@ export function runActiveTabCapture(mode, requestId) {
 
       globalThis.__happierCancelElementPick = cancel;
       document.addEventListener('mousemove', onMove, true);
+      // Moves the outline when the page changes under a pointer that stays still.
+      document.addEventListener('mouseover', onMove, true);
       document.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKeyDown, true);
       if (requestId) {

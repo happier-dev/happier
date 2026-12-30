@@ -460,8 +460,7 @@ const WEBSITE_PRIMARY_FEATURES: ReadonlyArray<Omit<Feature, 'availability' | 'ti
         // agent to declare the `same_connected_group` transition, and only Claude
         // and Codex do (packages/agents/src/manifest.ts:25,78) — so "Claude Code
         // and Codex" is a limit, not a name-drop, and must not be dropped for
-        // rhythm. The per-turn ceiling is
-        // ConnectedServiceAuthGroupPolicyV1Schema's `maxSwitchesPerTurn` default.
+        // rhythm.
         visual: 'mobile',
         accent: 'rose',
         image: {

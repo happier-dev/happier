@@ -3,6 +3,7 @@ import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachme
 import { Image } from 'react-native';
 import { isEmptyEdit, type ImageMarksDocumentV1, type ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { MediaAnnotationApplyResultV1Schema } from '@happier-dev/protocol/actions/mediaAnnotationAction';
+import { randomUUID } from '@/platform/randomUUID';
 import { encodeBase64 } from '@/encryption/base64';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/annotatorStore';
@@ -23,7 +24,8 @@ export function replaceComposerPicture(occurrence: ComposerPictureOccurrence, re
   const drafts = occurrence.getDraftsSnapshot();
   if (!drafts.some(draft => draft.id === occurrence.attachmentId)) return false;
   occurrence.replaceDrafts(drafts.map(draft => draft.id === occurrence.attachmentId
-    ? { id: draft.id, source: replacement.source, status: 'pending', ...(replacement.edit ? { edit: replacement.edit } : {}),
+    ? { id: draft.id, source: replacement.source,
+      sourceRevision: replacement.source === draft.source ? draft.sourceRevision : randomUUID(), status: 'pending', ...(replacement.edit ? { edit: replacement.edit } : {}),
       ...(draft.browserAnnotation ? { browserAnnotation: draft.browserAnnotation } : {}) }
     : draft));
   return true;
@@ -84,6 +86,7 @@ export async function commitComposerPicture(occurrence: ComposerPictureOccurrenc
     ? { ok: true, status: 'replaced' } : { ok: false, reason: 'annotation.targetUnavailable' };
 }
 
+/** With `readAddress` the edit goes through the picture Action; a tray no Action can address (a Discussion's) edits its own picture. */
 export function composerPictureStageEdit(occurrence: ComposerPictureOccurrence, readAddress?: () => Readonly<{ scope: ServerAccountScope; ref: ComposerRefV1 }> | null): StagePictureEdit {
   const draft = readComposerPicture(occurrence);
   const execute = async (document?: ImageMarksDocumentV1): Promise<StagePictureCommitResult> => {
@@ -107,7 +110,12 @@ export function composerPictureStageEdit(occurrence: ComposerPictureOccurrence, 
   return {
     document: draft?.edit?.document,
     original: () => readComposerPictureSource(occurrence),
-    commit: ({ document }) => execute(document),
-    revert: () => execute(),
+    commit: ({ source, document }) => readAddress ? execute(document) : commitComposerPicture(occurrence, document, source),
+    revert: async () => {
+      if (readAddress) return execute();
+      const current = readComposerPicture(occurrence);
+      return current && replaceComposerPicture(occurrence, { source: current.edit?.original ?? current.source })
+        ? { ok: true, status: 'reverted' } : { ok: false, reason: 'annotation.targetUnavailable' };
+    },
   };
 }

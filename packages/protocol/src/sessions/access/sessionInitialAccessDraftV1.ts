@@ -33,6 +33,12 @@ export const SessionInitialAccessMaterializedV1Schema = lazyZodSchema(() => z.st
 }).check(z.superRefine(enforceUniqueSubjects)));
 export type SessionInitialAccessMaterializedV1 = z.infer<typeof SessionInitialAccessMaterializedV1Schema>;
 
+/** Whole Teams granted access in the proposed audience. */
+export function readSessionInitialAccessVisibilityTeamIdsV1(draft?: SessionInitialAccessDraftV1 | null): string[] {
+  return [...new Set((draft?.grants ?? []).flatMap(({ subject }) =>
+    subject.kind === 'team' ? [subject.teamId] : []))];
+}
+
 /** Any explicit grants or Team context need the initial audience delivery path. */
 export function hasSessionInitialAccessAudienceV1(input: Readonly<{
   initialAccess?: SessionInitialAccessDraftV1;

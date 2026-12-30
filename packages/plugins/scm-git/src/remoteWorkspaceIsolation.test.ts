@@ -15,6 +15,14 @@ import { getGitWorktreesEnrichment } from './repository.js';
 import { readWorktreeStatusEnrichmentForPaths } from './worktreeStatusEnricher.js';
 import { gitBlameFile } from './operations/readOperations.js';
 import type { ScmBackendContext } from './types.js';
+import { resolveGitWorkspaceTransferSelection } from './operations/resolveGitWorkspaceTransferEntries.js';
+
+vi.mock('node:path', async (importOriginal) => {
+    const path = await importOriginal<typeof import('node:path')>();
+    return { ...path, join: (...parts: string[]) => parts[0] === '/remote-transfer/repo'
+        ? path.win32.join(...parts)
+        : path.join(...parts) };
+});
 
 const PLUGINS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const PACKAGES_ROOT = resolve(PLUGINS_ROOT, '..');
@@ -254,6 +262,33 @@ describe('SCM remote workspace zero-local-fallback isolation', () => {
         });
         expect(readFileSpy).toHaveBeenCalledWith(`${remoteRoot}/.git/locked`);
         expect(statSpy).toHaveBeenCalledWith(`${remoteRoot}/.git/HEAD`);
+    });
+
+    it('uses Linux repository paths for baseline files and exclusions on a Windows controller', async () => {
+        const root = '/remote-transfer/repo';
+        const fileStats = await lstat(fileURLToPath(import.meta.url));
+        const result = await runWithBackendRuntimeServices({
+            repositoryFileSystem: makeVirtualFileSystem({
+                commandPaths: { toCommandPath: path => path, fromCommandPath: path => path },
+                lstat: async path => {
+                    if (path === `${root}/dir/ignored.env`) return fileStats;
+                    throw makeEnoent(path);
+                },
+            }),
+            async runCommand({ args }) {
+                expect(args).toContain('ls-files');
+                return { success: true, stdout: args.includes('-i') ? 'dir/ignored.env\0' : '? dir/tracked.txt\0',
+                    stderr: '', exitCode: 0 };
+            },
+        }, () => resolveGitWorkspaceTransferSelection({
+            context: { cwd: root, projectKey: `remote:${root}`,
+                detection: { isRepo: true, rootPath: root, mode: '.git' } },
+            workspaceTransfer: { strategy: 'transfer_snapshot', includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
+        }));
+        expect(result).toMatchObject({
+            entries: [{ relativePath: 'dir/tracked.txt', sourcePath: `${root}/dir/tracked.txt` }],
+            excludedPaths: ['dir/ignored.env'],
+        });
     });
 
     it('getGitWorktreesEnrichment canonicalizes worktree paths via repositoryFileSystem.realpath', async () => {

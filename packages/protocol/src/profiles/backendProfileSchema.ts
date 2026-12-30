@@ -9,6 +9,7 @@ import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermission
 import {
   EnvironmentVariableSchema,
   EnvVarRequirementSchema,
+  ProfileActionEnvironmentVariableV1Schema,
 } from './environmentVariables.js';
 
 export {
@@ -25,7 +26,9 @@ const ProfileCompatibilitySchema = lazyZodSchema(() => z._default(z.record(z.str
 const ProfileCompatibilityByTargetKeySchema = lazyZodSchema(() => z._default(z.record(z.union([BackendTargetKeyV2InputSchema, z.literal('agent:custom-acp'), z.literal('agent:customAcp')]), z.boolean()), {}));
 const SessionTranscriptStorageModeSchema = lazyZodSchema(() => z.enum(['persisted', 'direct']));
 
-export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
+export const buildBackendProfileSchema = <Variable extends typeof EnvironmentVariableSchema | typeof ProfileActionEnvironmentVariableV1Schema>(
+  variable: Variable,
+) => z.object({
   // Accept both UUIDs (user profiles) and simple strings (built-in profiles like 'anthropic').
   // The isBuiltIn field distinguishes profile types.
   id: z.string().check(z.minLength(1)),
@@ -35,7 +38,7 @@ export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
   checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
 
   // Environment variables (validated).
-  environmentVariables: z._default(z.array(EnvironmentVariableSchema), []),
+  environmentVariables: z._default(z.array(variable), []),
 
   // Legacy default permission mode for this profile (kept for backwards compatibility).
   defaultPermissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
@@ -102,7 +105,10 @@ export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
   }, {
     path: ['requiresMachineLogin'],
     message: 'requiresMachineLogin may only be set when authMode=machineLogin',
-  })));
+  }));
+
+export const AIBackendProfileSchema = lazyZodSchema(() => buildBackendProfileSchema(EnvironmentVariableSchema));
+export const AIBackendProfileActionSchema = lazyZodSchema(() => buildBackendProfileSchema(ProfileActionEnvironmentVariableV1Schema));
 
 export type AIBackendProfile = z.infer<typeof AIBackendProfileSchema>;
 

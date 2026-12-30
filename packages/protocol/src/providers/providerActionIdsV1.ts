@@ -36,7 +36,7 @@ export const PROVIDER_ACTION_IDS_V1 = [
   'providers.models.visibility.set', 'providers.models.visibility.reset', 'providers.models.visibility.bulk',
   'providers.models.source_visibility.set',
   ...Object.values(PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1), 'providers.models.unload',
-  'providers.probe', 'providers.usage.refresh', 'providers.binding.status', 'providers.legacy.prepare', 'providers.defaults.set',
+  'providers.probe', 'providers.usage.refresh', 'providers.binding.status', 'providers.defaults.set',
 ] as const;
 export type ProviderActionIdV1 = typeof PROVIDER_ACTION_IDS_V1[number];
 export const PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 = 'providers.connections.describe' as const satisfies ProviderActionIdV1;
@@ -70,7 +70,6 @@ export function resolveProviderActionRpcRouteV1(actionId: ProviderActionIdV1): P
     case 'providers.probe': return { method: RPC_METHODS.DAEMON_PROVIDERS_PROBE, mutation: false };
     case 'providers.usage.refresh': return { method: RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH, mutation: false };
     case 'providers.binding.status': return { method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, mutation: false };
-    case 'providers.legacy.prepare': return { method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE, mutation: true };
     case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load:
     case 'providers.models.unload':
     case PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel: return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD, mutation: true };

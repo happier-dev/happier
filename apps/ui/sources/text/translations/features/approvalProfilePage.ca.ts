@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Un perfil decideix què poden fer les sessions que el fan servir.",
     offDescription: "Només es poden executar les accions d’aquesta llista. Tota la resta està desactivada.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} funciona com la configuració del teu compte fins que afegeixis accions.",
     defaultTitle: "Valor per a les altres accions",
     defaultOff: "Desactivades (només el que afegeixi)",
-    defaultOffDescription: "Tot el que no és a la llista està desactivat, també les accions que s’afegeixin després.",
+    defaultOffDescription: fillCount('ca', { other: "Tot el que no és a la llista ({count}) està desactivat, també les accions que s’afegeixin després." }),
     defaultInherit: "Hereta la configuració del meu compte",
     defaultInheritDescription: "Tot el que no és a la llista funciona segons la configuració del teu compte.",
     remove: "Treu d’aquest perfil",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Aquest perfil ha canviat en un altre lloc",
     conflictBody: "Els teus canvis no s’hi poden desar a sobre. Cancel·la’ls per veure el perfil actual i torna’ls a fer.",
     widenTitle: "Vols permetre més?",
+    widenTitleCount: fillCount('ca', { one: "Vols permetre {count} acció més?", other: "Vols permetre {count} accions més?" }),
+    widenConnectionsNamed: "Fan servir aquest perfil: {names}. Per a aquestes connexions encara valen la configuració del teu compte i els límits de cada clau.",
     widenBody: "{names}: podrà fer més allà on es faci servir {profile}, fins i tot on la configuració del teu compte et pregunta abans.",
     widenNamesMore: "{names} i {count} més",
     widenDefault: "Les accions que no són a la llista seguiran la configuració del teu compte en lloc d’estar desactivades.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Copia de",
     affects: "connexions afectades: {count}",
     stopsEmbeds: "Les claus d’incrustació creades a partir de {names} deixen de funcionar quan desis ({count}). Crea’n de noves després a Incrustacions. Les connexions es mantenen.",
+    stopsEmbedsTitle: fillCount('ca', { one: "En desar deixa de funcionar {count} clau d’incrustació creada a partir de {names}.", other: "En desar deixen de funcionar {count} claus d’incrustació creades a partir de {names}." }),
+    stopsEmbedsAfter: "Crea’n de noves després a Incrustacions.",
+    staysConnected: fillCount('ca', { one: "{names} continua connectat.", other: "{names} continuen connectats." }),
     stopsEmbedsUnknown: "No s’han pogut llegir les teves connexions. Les claus d’incrustació de les que fan servir aquest perfil deixen de funcionar quan desis; crea’n de noves després a Incrustacions.",
     widenConnections: "Per a les connexions encara valen la configuració del teu compte i els límits de cada clau.",
     saveAsTitle: "Desa com a perfil",

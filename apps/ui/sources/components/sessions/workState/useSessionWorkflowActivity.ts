@@ -36,6 +36,10 @@ export type SessionWorkflowActivityState = Readonly<{
     loadedRunsById: ReadonlyMap<string, SessionWorkflowRunSnapshotV1>;
 }>;
 
+export type WorkflowRunHeadlineLookup = Readonly<{
+    resolve(toolUseId: string | null | undefined): SessionWorkflowRunHeadlineV1 | null;
+}>;
+
 type WorkflowRunDetailEntry = Readonly<{
     fetchKey: string;
     ownerKey: string;
@@ -46,14 +50,32 @@ function runFetchKey(run: SessionWorkflowRunHeadlineV1): string {
     return `${run.runId}::${run.recordRevision}::${run.recordUpdatedAt}`;
 }
 
-export function resolveWorkflowRunHeadlineForToolUseId(metadata: unknown, toolUseId: string | null | undefined): SessionWorkflowRunHeadlineV1 | null {
-    const id = toolUseId?.trim();
+const EMPTY_WORKFLOW_RUN_HEADLINE_LOOKUP: WorkflowRunHeadlineLookup = {
+    resolve: () => null,
+};
+
+function createWorkflowRunHeadlineLookup(metadata: unknown): WorkflowRunHeadlineLookup {
     const headline = readSessionWorkflowActivityHeadlineFromMetadata(metadata);
-    if (!id || !headline) return null;
-    const allRuns = [...headline.activeRuns, ...(headline.recentRuns ?? [])];
-    return allRuns.find((run) => run.workflowToolUseId === id)
-        ?? allRuns.find((run) => run.runId === id)
-        ?? null;
+    if (!headline) return EMPTY_WORKFLOW_RUN_HEADLINE_LOOKUP;
+    const byToolUseId = new Map<string, SessionWorkflowRunHeadlineV1>();
+    const byRunId = new Map<string, SessionWorkflowRunHeadlineV1>();
+    for (const run of [...headline.activeRuns, ...(headline.recentRuns ?? [])]) {
+        if (run.workflowToolUseId && !byToolUseId.has(run.workflowToolUseId)) byToolUseId.set(run.workflowToolUseId, run);
+        if (!byRunId.has(run.runId)) byRunId.set(run.runId, run);
+    }
+    return {
+        resolve: (toolUseId) => {
+            const id = toolUseId?.trim();
+            return id ? byToolUseId.get(id) ?? byRunId.get(id) ?? null : null;
+        },
+    };
+}
+
+export function useWorkflowRunHeadlineLookup(metadata: unknown, enabled = true): WorkflowRunHeadlineLookup {
+    return React.useMemo(
+        () => enabled ? createWorkflowRunHeadlineLookup(metadata) : EMPTY_WORKFLOW_RUN_HEADLINE_LOOKUP,
+        [enabled, metadata],
+    );
 }
 
 export function useSessionWorkflowActivity(params: Readonly<{
@@ -167,16 +189,13 @@ export function useSessionWorkflowActivity(params: Readonly<{
 }
 
 /**
- * Single-run variant used by the transcript card, which joins by its OWN tool-use id. Resolves the
- * run headline whose `workflowToolUseId` (preferred) or `runId` (fallback) matches the tool-use id —
- * across BOTH active and recent runs so a completed workflow card still renders — then fetches and
- * exposes that run's loading/loaded/missing detail state. Does not default to the headline
- * `primaryRunId` when the tool id maps to a different run.
+ * Transcript cards and Find join by the tool call's id. The headline provides the addressed
+ * fast path for active and recent runs; older ones resolve through stored Workflow records.
  */
 export function useWorkflowRunForToolUseId(params: Readonly<{
     sessionId: string;
     serverId?: string;
-    metadata: unknown;
+    headlineLookup: WorkflowRunHeadlineLookup;
     toolUseId: string | null | undefined;
 }>): Readonly<{
     runHeadline: SessionWorkflowRunHeadlineV1 | null;
@@ -186,35 +205,40 @@ export function useWorkflowRunForToolUseId(params: Readonly<{
     const serverId = params.serverId;
     const ownerKey = JSON.stringify([accountScope?.serverId, accountScope?.accountId, serverId, params.sessionId]);
     const runHeadline = React.useMemo(
-        () => resolveWorkflowRunHeadlineForToolUseId(params.metadata, params.toolUseId),
-        [params.metadata, params.toolUseId],
+        () => params.headlineLookup.resolve(params.toolUseId),
+        [params.headlineLookup, params.toolUseId],
     );
 
     // Narrow fetch key: run id + record revision/updatedAt. Refetches only when the matched run's
     // durable record advances, not on unrelated headline churn.
     const fetchKey = runHeadline ? runFetchKey(runHeadline) : null;
-    const runId = runHeadline?.runId ?? null;
-    const [detailState, setDetailState] = React.useState<Readonly<{ ownerKey: string; detail: WorkflowRunDetailState }> | null>(null);
-    const detail = detailState?.ownerKey === ownerKey ? detailState.detail : null;
+    const runId = runHeadline?.runId;
+    const toolUseId = params.toolUseId?.trim();
+    const observationKey = JSON.stringify([ownerKey, toolUseId]);
+    const [detailState, setDetailState] = React.useState<Readonly<{ observationKey: string; detail: WorkflowRunDetailState }> | null>(null);
+    const detail = detailState?.observationKey === observationKey ? detailState.detail : null;
 
     React.useEffect(() => {
-        if (!runId || !fetchKey) {
-            setDetailState(null);
-            return;
-        }
+        if (!toolUseId) return;
+        const detailId = runId ?? toolUseId;
         const session = normalizeSessionAddress(serverId, params.sessionId);
         if (!session) {
-            setDetailState({ ownerKey, detail: { state: 'missing', runId, reason: 'offline' } });
+            setDetailState({ observationKey, detail: { state: 'missing', runId: detailId, reason: 'offline' } });
             return;
         }
         const capturedAccountScope = accountScope;
-        setDetailState((prev) => (prev?.ownerKey === ownerKey && prev.detail.runId === runId ? prev : { ownerKey, detail: { state: 'loading', runId } }));
-        return observeWorkflowRunSnapshot({ session, runId, onChange: (result) => {
+        const selector = runId ? { runId } : { toolUseId };
+        setDetailState((prev) => prev?.observationKey === observationKey ? prev : { observationKey, detail: { state: 'loading', runId: detailId } });
+        return observeWorkflowRunSnapshot({ session, ...selector, onChange: (result) => {
             if (!areServerAccountScopesEqual(storage.getState().profileScope, capturedAccountScope)) return;
-            setDetailState((prev) => ({ ownerKey, detail: projectWorkflowRunDetail(runId, result, prev?.ownerKey === ownerKey ? prev.detail : null) }));
+            setDetailState((prev) => {
+                const prior = prev?.observationKey === observationKey ? prev.detail : null;
+                const resolvedId = result.status === 'ready' ? result.value.runId : prior?.runId ?? detailId;
+                return { observationKey, detail: projectWorkflowRunDetail(resolvedId, result, prior) };
+            });
         } });
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchKey is the narrow key
-    }, [fetchKey, ownerKey]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchKey and observationKey carry the revision and owner
+    }, [fetchKey, observationKey]);
 
     return { runHeadline, detail };
 }

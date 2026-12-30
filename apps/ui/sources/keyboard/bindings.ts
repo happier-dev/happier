@@ -106,6 +106,10 @@ const labelByCode: Readonly<Record<string, string>> = {
     Slash: '/',
     Backquote: '`',
     Backslash: '\\',
+    // Its shifted character is the separator of a binding, so the key itself is written.
+    Equal: '=',
+    NumpadAdd: 'NumpadAdd',
+    NumpadSubtract: 'NumpadSubtract',
 };
 
 export function resolveModModifier(platform: KeyboardPlatform): 'meta' | 'ctrl' {
@@ -149,7 +153,10 @@ export function getKeybindingMatchFailure(
     // AltGr text entry can expose Ctrl+Alt; it is not an application chord.
     if (event.altGraphKey === true || !modifierMatches(rule, event, options.platform)) return 'modifiers';
     if (rule.code) {
-        const matches = event.code === rule.code || (semanticKeyFallbacks.has(rule.code)
+        // Native Enter consumption uses the semantic key for both Return locations.
+        const nativeKeypadEnter = options.surface === 'native' && rule.code === 'Enter'
+            && event.key === 'Enter' && event.code === 'NumpadEnter';
+        const matches = event.code === rule.code || nativeKeypadEnter || (semanticKeyFallbacks.has(rule.code)
             && event.code.length === 0
             && event.key.toLowerCase() === String(rule.key ?? rule.code).toLowerCase());
         if (!matches) return 'key';

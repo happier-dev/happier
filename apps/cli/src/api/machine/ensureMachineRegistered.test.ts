@@ -68,7 +68,7 @@ describe('ensureMachineRegistered', () => {
             id: options.machineId,
             encryptionKey: new Uint8Array(),
             encryptionVariant: 'legacy',
-            metadata: options.metadata,
+            metadata: options.metadata ?? null,
             metadataVersion: 0,
             daemonState: options.daemonState ?? null,
             daemonStateVersion: 0,

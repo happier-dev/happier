@@ -1,4 +1,5 @@
 import { resolveEffectiveTeamGroupIdsForAccountInTx } from '@/app/teams/groups/effectiveGroupMembership';
+import type { TeamCredentialUsageLimitMetricV1 } from '@happier-dev/protocol/teams';
 import type { Tx } from '@/storage/inTx';
 import {
     evaluateResourcesFromDatabaseInTx, loadTeamCredentialUsageAdmissionRequestsInTx, parseUsageLimitRows,
@@ -36,15 +37,16 @@ export type TeamCredentialUsageAdmissionLimitEvaluation =
 /** The live request owner reads period counters; first use reconstructs retained usage once. */
 export async function evaluateTeamCredentialUsageAdmissionLimitsInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string; actorAccountId: string; now?: Date }>,
+    input: Readonly<{ resourceId: string; actorAccountId: string; now?: Date; metric?: TeamCredentialUsageLimitMetricV1 }>,
 ): Promise<TeamCredentialUsageAdmissionLimitEvaluation> {
     const { requests, budgetGroupIdsByResourceId } = await loadTeamCredentialUsageAdmissionRequestsInTx(tx, {
         resourceIds: [input.resourceId], actorAccountId: input.actorAccountId,
     });
     const request = requests[0];
     if (!request) return { ok: true, applied: [], budgetGroupIds: [] };
+    const limits = input.metric === undefined ? request.limits : request.limits.filter(limit => limit.metric === input.metric);
     return {
-        ...await evaluateTeamCredentialUsageCountersInTx(tx, { ...request, now: input.now ?? new Date() }),
+        ...await evaluateTeamCredentialUsageCountersInTx(tx, { ...request, limits, now: input.now ?? new Date() }),
         budgetGroupIds: budgetGroupIdsByResourceId.get(input.resourceId) ?? [],
     };
 }
@@ -112,7 +114,7 @@ async function evaluateFromDatabaseInTx(
     const resource = needsActorGroupLookup
         ? await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { teamId: true } })
         : null;
-    const currentGroupIds = input.currentGroupIds ?? (resource
+    const currentGroupIds = input.currentGroupIds ?? (resource?.teamId != null
         ? await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
             teamId: resource.teamId,
             accountId: input.actorAccountId,

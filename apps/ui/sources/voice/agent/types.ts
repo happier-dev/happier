@@ -7,8 +7,7 @@ import type {
   ExecutionRunVoiceAgentIntentInputV1} from '@happier-dev/protocol/execution/runs/startRequest';
 import type {
   AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
-import type {
-  ProviderBoundModelRef} from '@happier-dev/protocol/providers/selection/v1';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type {
   ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type {
@@ -22,6 +21,8 @@ import type {
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type VoiceAgentAgentSource = 'session' | 'agent';
@@ -34,8 +35,10 @@ export type VoiceAgentAcceptedOutputV1 = Readonly<{
 }>;
 
 export type VoiceAgentSpokenPicture = Readonly<{
-  images: readonly import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart[];
-  source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean }>;
+  images: readonly (import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart & Readonly<{
+    annotation?: NonNullable<import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunVoiceTurnImage['annotation']>;
+  }>)[];
+  source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean; didSendImage?(): void }>;
 }>;
 
 export type VoiceAgentSendTurnOptions = Readonly<{
@@ -47,6 +50,7 @@ export type VoiceAgentSendTurnOptions = Readonly<{
   playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
   /** Host-authored facts for this turn, excluded from the person's transcript. */
   context?: string;
+  onNativeActionResult?: (actionId: ActionId, input: unknown, result: ActionExecuteResult) => void;
   onOutputEvent?: (output: VoiceAgentAcceptedOutputV1) => void | Promise<void>;
   /** Called after the daemon has accepted the user transcript, before response streaming. */
   onUserTranscriptAccepted?: () => void | Promise<void>;
@@ -67,8 +71,8 @@ export type VoiceAgentStartParams = Readonly<{
   /** Omitted attached choices are resolved from the applied Session by the host. */
   chatModelId?: string;
   commitModelId?: string;
-  chatModelSelection?: ProviderBoundModelRef;
-  commitModelSelection?: ProviderBoundModelRef;
+  chatModelSelection?: PersonalSessionModelRef;
+  commitModelSelection?: PersonalSessionModelRef;
   chatTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   commitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
@@ -181,7 +185,7 @@ export type VoiceAgentHandle = Readonly<{
   signal?: AbortSignal;
   actionInvocation?: ExternalActionRequesterInvocationBaseV1;
   /** Current provider send on this existing Run; native and MCP tools share its origin. */
-  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'personTurnSeq' | 'playHostText'>> };
+  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'personTurnSeq' | 'playHostText' | 'onNativeActionResult'>> };
   voicePolicy?: ExecutionRunVoiceAgentIntentInputV1['voicePolicy'];
   voiceImageDestination?: string;
   accountLifetime: ServerAccountScopeLifetime;

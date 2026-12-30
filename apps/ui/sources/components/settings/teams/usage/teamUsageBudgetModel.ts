@@ -1,4 +1,3 @@
-import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, isOverTeamUsageBudgetV1, readTeamUsageBudgetCostV1, readTeamUsageBudgetUsdV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import type { TeamUsageBudgetChangeV1, TeamUsageBudgetSubjectV1, TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import type { TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
@@ -45,27 +44,19 @@ export function teamUsageProjectName(names: TeamSharedUsageNames | null, { accou
   return typeof list === 'object' ? list[key] : undefined;
 }
 
-/** The facts that make two keys one line in the Projects list: one member's own Project, or the same repository. */
-function sameProject(names: TeamSharedUsageNames | null, left: ProjectKey, right: ProjectKey): boolean {
-  if (left.accountId === right.accountId && left.key === right.key) return true;
-  const [one, other] = [teamUsageProjectName(names, left), teamUsageProjectName(names, right)];
-  return (left.accountId === right.accountId && one !== undefined && one.anchor === other?.anchor)
-    || sameScmHostingRepositoryIdentity(one?.repository, other?.repository);
+function sameProjectKey(left: ProjectKey, right: ProjectKey): boolean {
+  return left.accountId === right.accountId && left.key === right.key;
 }
 
-function readFigure(subject: TeamUsageBudgetSubjectV1, members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames | null): TeamSharedUsageFigure | null {
+function readFigure(subject: TeamUsageBudgetSubjectV1, members: readonly TeamSharedUsageMemberV1[]): TeamSharedUsageFigure | null {
   if (subject.kind !== 'project') return readTeamUsageBudgetCostV1(subject, members);
-  const { keys } = subject;
-  if (!members.some((member) => sharesProjectNames(member) && keys.some((key) => key.accountId === member.accountId))) return null;
   const contributions = members.flatMap((member) => {
     const { accountId, usage } = member;
     if (!usage || !sharesProjectNames(member)) return [];
-    const matches = (projectKey: string) => keys.some((key) => sameProject(names, key, { accountId, key: projectKey }));
-    const amounts = (usage.projects ?? []).filter((entry) => matches(entry.key));
-    const named = names?.[accountId]?.projects;
-    const knownContributor = keys.some((key) => key.accountId === accountId)
-      || (typeof named === 'object' && Object.keys(named).some(matches));
-    return amounts.length > 0 || knownContributor ? [{ usage, amounts }] : [];
+    const keys = subject.keys.filter((key) => key.accountId === accountId);
+    if (keys.length === 0) return [];
+    const amounts = (usage.projects ?? []).filter((entry) => keys.some(({ key }) => key === entry.key));
+    return [{ usage, amounts }];
   });
   if (contributions.length === 0) return null;
   return applyTeamSharedUsageCoverageV1(contributions.map(({ usage }) => usage), 'cost',
@@ -74,9 +65,9 @@ function readFigure(subject: TeamUsageBudgetSubjectV1, members: readonly TeamSha
 
 /** What this month used of one amount, and whether it will last at the pace of the days that are over. */
 export function readTeamUsageBudgetUse(
-  { subject, monthlyUsd }: TeamUsageBudgetV1, members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames | null, month: TeamUsageBudgetMonth,
+  { subject, monthlyUsd }: TeamUsageBudgetV1, members: readonly TeamSharedUsageMemberV1[], month: TeamUsageBudgetMonth,
 ): TeamUsageBudgetUse {
-  const figure = readFigure(subject, members, names);
+  const figure = readFigure(subject, members);
   if (!figure) return { kind: 'not_shared' };
   if (month.finishedDays === 0) return { kind: 'not_started' };
   const value = readTeamUsageBudgetUsdV1(figure);
@@ -103,21 +94,26 @@ export type TeamUsageBudgetEditLine = Readonly<{
   cents: number | null;
 }>;
 
-/** The Team, each member, the Projects that have an amount, then the other named ones, largest first. */
+/** The Team, each member, the Projects that have an amount, then the others with a name or a repository, largest first. */
 export function teamUsageBudgetEditLines(
   budgets: readonly TeamUsageBudgetV1[], members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames | null,
 ): readonly TeamUsageBudgetEditLine[] {
   const centsOf = (budget: TeamUsageBudgetV1 | undefined) => budget ? Math.round(budget.monthlyUsd * 100) : null;
   const people: readonly TeamUsageBudgetSubjectV1[] = [{ kind: 'team' }, ...members.map(({ accountId }) => ({ kind: 'member' as const, accountId }))];
-  const others = names ? teamSharedUsageProjectRows(members, names, 'cost').filter((row) => row.kind === 'named' && row.name !== null) : [];
+  const projectRows = names ? teamSharedUsageProjectRows(members, names, 'cost', true).filter((row) => row.kind === 'named') : [];
+  const matched = new Set<typeof projectRows[number]>();
+  const held = budgets.flatMap(({ subject }) => subject.kind === 'project' ? subject.keys : []);
   const saved = budgets.flatMap((budget): readonly TeamUsageBudgetEditLine[] => {
     const { subject } = budget;
     if (subject.kind !== 'project') return [];
-    const row = others.find((other) => other.keys.some((key) => subject.keys.some((own) => sameProject(names, own, key))));
-    if (row) others.splice(others.indexOf(row), 1);
-    // The keys that were saved stay, so the amount is found again whoever still shares the Project.
-    const added = row?.keys.filter((key) => !subject.keys.some((own) => own.accountId === key.accountId && own.key === key.key)) ?? [];
-    const known = subject.keys.map((key) => teamUsageProjectName(names, key)).find((entry) => entry?.name);
+    const row = projectRows.find((candidate) => candidate.keys.some((key) => sameProjectKey(subject.keys[0]!, key)))
+      ?? projectRows.find((candidate) => candidate.keys.some((key) => subject.keys.some((own) => sameProjectKey(own, key))));
+    // The keys that were saved stay, so the amount is found again whoever still shares the Project. The row's other keys
+    // join the first amount that finds it, never one another amount holds: saving this one would remove that one.
+    const added = row && !matched.has(row) ? row.keys.filter((key) => !held.some((own) => sameProjectKey(own, key))) : [];
+    if (row) matched.add(row);
+    const entries = subject.keys.map((key) => teamUsageProjectName(names, key));
+    const known = entries.find((entry) => entry?.name) ?? entries.find((entry) => entry);
     const repository = (row ?? known)?.repository?.repository;
     return [{ id: teamUsageBudgetSubjectId(subject), subject: { kind: 'project', keys: [...subject.keys, ...added] }, name: row?.name ?? known?.name ?? null,
       ...(repository ? { repository } : {}), cents: centsOf(budget) }];
@@ -126,7 +122,7 @@ export function teamUsageBudgetEditLines(
     ...people.map((subject): TeamUsageBudgetEditLine => ({ id: teamUsageBudgetSubjectId(subject), subject, name: null,
       cents: centsOf(budgets.find((budget) => teamUsageBudgetSubjectId(budget.subject) === teamUsageBudgetSubjectId(subject))) })),
     ...saved,
-    ...others.map((row): TeamUsageBudgetEditLine => {
+    ...projectRows.filter((row) => !matched.has(row) && row.amounts.length > 0 && (row.name !== null || row.repository)).map((row): TeamUsageBudgetEditLine => {
       const subject: TeamUsageBudgetSubjectV1 = { kind: 'project', keys: [...row.keys] };
       return { id: teamUsageBudgetSubjectId(subject), subject, name: row.name, ...(row.repository ? { repository: row.repository.repository } : {}), cents: null };
     }),

@@ -25,7 +25,7 @@ const { useDiscussionListRows } = await import('@/sync/ops/discussions/useDiscus
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
-it('finds Needs-you beyond retained unread Updates with a notice-only lookup and one open-approvals page', async () => {
+it('finds Needs-you beyond retained unread Updates without paging the combined inventory', async () => {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;
     const updates = Array.from({ length: 500 }, (_, index) => createAccountNoticeArtifactFixture({
@@ -59,13 +59,60 @@ it('finds Needs-you beyond retained unread Updates with a notice-only lookup and
     const screen = await renderScreen(<InboxArtifactSourceBoundary><Count /></InboxArtifactSourceBoundary>);
     try {
         await vi.waitFor(() => expect(needsYou).toBe(1));
-        const approvalPages = inventoryRequests.filter(url => url.searchParams.has('approvalStates'));
-        expect(approvalPages.map(url => [url.searchParams.get('limit'), url.searchParams.has('cursor')])).toEqual([['100', false]]);
+        const combinedPages = inventoryRequests.filter(url => url.searchParams.has('approvalStates')
+            && url.searchParams.get('kinds')?.includes('account_notice.v1'));
+        expect(combinedPages.map(url => [url.searchParams.get('limit'), url.searchParams.has('cursor')])).toEqual([['100', false]]);
         const noticePages = inventoryRequests.filter(url => !url.searchParams.has('approvalStates'));
         expect(noticePages.length).toBeGreaterThan(0);
         expect(noticePages.every(url => url.searchParams.get('kinds') === '["account_notice.v1","usage_notice.v1"]')).toBe(true);
     }
     finally { await screen.unmount(); }
+});
+
+it('reclassifies a header-only outage during a restart without reading the notice body', async () => {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const notice = createServiceHealthNoticeArtifactFixture(scope.serverId, {
+        ownerAccountId: scope.accountId, header: { type: 'blocked' },
+    });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow(createPlainArtifactHttpFixture(notice, scope.accountId));
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact inventory boundary');
+        return { body: await response.json() };
+    } });
+    const readBody = vi.fn(async (input: unknown) => {
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    });
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: readBody });
+    await act(async () => storage.setState({ isDataReady: true, profileScope: scope }));
+    let counts = { count: -1, needsYou: -1 };
+    function Badge() {
+        counts = { count: useInboxArtifactOpenCount(), needsYou: useInboxArtifactNeedsYouCount() };
+        return null;
+    }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(counts).toEqual({ count: 1, needsYou: 1 }));
+        expect(storage.getState().artifacts[notice.id]?.body).toBeUndefined();
+        const operation = { version: 1, operationId: 'restart', revision: 1, actionId: 'machines.reboot',
+            state: 'running', scope: { accountId: scope.accountId, machineId: 'machine' }, title: 'Restart',
+            createdAt: Date.now(), cancellation: 'unsupported', domainRef: { kind: 'machineReboot', serverId: scope.serverId,
+                machineId: 'machine', installationId: 'installation-a', task: { id: 'task', taskKind: 'machine.reboot.v1' },
+                basis: { dispatchStarted: true, bootedAt: 1, expectedRunningServiceIds: ['instance/web'], expectedRunningServicesKnown: true } }
+        } as const;
+        await act(async () => { actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [operation] }); });
+        expect(counts).toEqual({ count: 1, needsYou: 0 });
+        await act(async () => { actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{ ...operation, state: 'cancelled', revision: 2 }] }); });
+        expect(counts).toEqual({ count: 1, needsYou: 1 });
+        expect(readBody).not.toHaveBeenCalled();
+        expect(storage.getState().artifacts[notice.id]?.body).toBeUndefined();
+    } finally { await screen.unmount(); actionOperationStore.reset(); }
 });
 
 it('wakes the mounted badge once when a recipient reminder becomes due from header facts', async () => {
@@ -109,6 +156,64 @@ it('wakes the mounted badge once when a recipient reminder becomes due from head
         expect(publications).toBe(settled + 1);
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
         expect(publications).toBe(settled + 1);
+    } finally { await screen.unmount(); vi.useRealTimers(); }
+});
+
+it.each(['device', 'desktop'] as const)('reprojects a mounted %s decision at its reminder without an Artifact read', async surface => {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const { REVIEW_TRIAGE_SOURCE_V1 } = await import('@happier-dev/triage-protocol');
+    const { useActivityOverviewWithItems } = await import('@/activity/source/useActivityOverview');
+    const { useDesktopActivityOverlaySource } = await import('@/activity/adapters/desktop/runtime/useDesktopActivityOverlaySource');
+    const { buildDesktopActivityOverlayOverviewFromSource } = await import('@/activity/adapters/desktop/presentation/snapshot/buildDesktopActivityOverlayOverviewFromSource');
+    const now = Date.now();
+    const notice = createAccountNoticeArtifactFixture({
+        id: 'decision', ownerAccountId: scope.accountId, sourceServerId: scope.serverId,
+        header: {
+            type: 'decision', remindAt: now + 5_000,
+            source: { kind: 'plugin', pluginId: REVIEW_TRIAGE_SOURCE_V1.pluginId, itemId: 'decision-item' },
+            ...(surface === 'device' && { reviewAttention: { subjectKind: 'comparison', requestedVerdict: true } }),
+        },
+    });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow(createPlainArtifactHttpFixture(notice, scope.accountId));
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact inventory boundary');
+        return { body: await response.json() };
+    } });
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: async input => {
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    } });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(now);
+    let item: ReturnType<typeof useActivityOverviewWithItems>['overview']['items'] | undefined;
+    function Device() {
+        item = useActivityOverviewWithItems({}, true).overview.items;
+        return null;
+    }
+    function Desktop() {
+        const source = useDesktopActivityOverlaySource();
+        item = React.useMemo(() => buildDesktopActivityOverlayOverviewFromSource({ source, nowMs: Date.now() }).items, [source]);
+        return null;
+    }
+    const Activity = surface === 'device' ? Device : Desktop;
+    await act(async () => {
+        storage.setState({ isDataReady: true, profileScope: scope });
+        storage.getState().applyArtifacts([notice]);
+    });
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Activity /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(item).toMatchObject([{ hasAttention: false, template: 'status' }]));
+        const order = storage.getState().artifactInboxOrder;
+        const requestCount = account.home.requests.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(now + 5_000 - Date.now()); });
+        expect(storage.getState().artifactInboxOrder).toBe(order);
+        expect(account.home.requests).toHaveLength(requestCount);
+        expect(item).toMatchObject([{ hasAttention: true, template: 'needs_you' }]);
     } finally { await screen.unmount(); vi.useRealTimers(); }
 });
 
@@ -498,7 +603,7 @@ it.each([2000, 10_500])('applies an inventory page without re-sorting %i retaine
 });
 
 // P03-INBOX-BODIES: a cold shell summary reads header facts; approval bodies follow a presenting consumer.
-async function seedColdInbox(approvalCount: number) {
+async function seedColdInbox(approvalCount: number, leadingUpdates = 0) {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
@@ -513,12 +618,17 @@ async function seedColdInbox(approvalCount: number) {
     });
     const notice = createAccountNoticeArtifactFixture({ id: 'cold-notice', ownerAccountId: scope.accountId, access: 'owner',
         publicAudience: 'none', header: { type: 'blocked' } });
-    for (const row of [...approvals, notice]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
+    const notices = leadingUpdates === 0 ? [notice] : Array.from({ length: leadingUpdates }, (_, index) =>
+        createAccountNoticeArtifactFixture({ id: `cold-update-${index}`, ownerAccountId: scope.accountId,
+            sourceServerId: scope.serverId, updatedAt: 1_000 + index, header: { type: 'update' } }));
+    for (const row of [...approvals, ...notices]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
+    const lists: URL[] = [];
     // Body bytes are the bytes of full (non-`headers` projection) reads.
     const reads = { approvalBodies: 0, noticeBodies: 0, bodyBytes: 0, headerReads: 0 };
     // The cold census lists the same stored rows; an empty census would retire the seeded notice.
     account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
         const url = new URL(request.url);
+        lists.push(url);
         const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
         if (!response) throw new Error('Expected Artifact list boundary');
         return { body: await response.json() };
@@ -537,8 +647,9 @@ async function seedColdInbox(approvalCount: number) {
     } });
     // The inventory page carries headers only, as the Home's kinds list does.
     await act(async () => { storage.setState({ isDataReady: true, profileScope: scope });
-        storage.getState().applyArtifacts([...approvals, notice].map(row => ({ ...row, body: undefined }))); });
-    return { reads, approvals, boundary };
+        if (leadingUpdates === 0) storage.getState().applyArtifacts([...approvals, notice].map(row => ({ ...row, body: undefined })));
+    });
+    return { reads, approvals, boundary, lists };
 }
 
 it('counts a cold shell Inbox from headers without reading approval or notice bodies', async () => {
@@ -557,6 +668,23 @@ it('counts a cold shell Inbox from headers without reading approval or notice bo
     expect(reads.approvalBodies).toBe(0);
     expect(reads.noticeBodies).toBe(0);
     await act(async () => { screen.unmount(); });
+});
+
+it('finds an older open approval after informational updates fill the shell badge', async () => {
+    const { reads, lists } = await seedColdInbox(1, 100);
+    let needsYou = -1;
+    function Badge() { needsYou = useInboxArtifactNeedsYouCount(); return null; }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(needsYou).toBe(1));
+        expect(lists[0]?.searchParams.get('limit')).toBe('100');
+        const approvalPages = lists.filter(url => url.searchParams.has('approvalStates')
+            && !url.searchParams.get('kinds')?.includes('account_notice.v1'));
+        expect(approvalPages).toHaveLength(1);
+        expect(approvalPages[0]?.searchParams.get('approvalStates')).toBe('["open"]');
+        expect(lists.every(url => !url.searchParams.has('cursor'))).toBe(true);
+        expect(reads.bodyBytes).toBe(0);
+    } finally { await screen.unmount(); }
 });
 
 it('reads approval bodies only while a presenting consumer is mounted, then keeps the count from headers', async () => {

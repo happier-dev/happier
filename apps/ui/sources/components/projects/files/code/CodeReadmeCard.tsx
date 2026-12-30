@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
 
 import { WorkspaceMarkdownView } from '@/components/markdown/WorkspaceMarkdownView';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -15,12 +16,6 @@ import { t } from '@/text';
 
 import { useCodeTextFile } from './useCodeTextFile';
 
-/** A folder's README, the one GitHub and every forge render below the listing. */
-export function findCodeReadmePath(entries: ReadonlyArray<Readonly<{ name: string; path: string; type: string }>>): string | null {
-    const readme = entries.find((entry) => entry.type === 'file' && /^readme(\.(md|markdown|mdx|txt))?$/i.test(entry.name));
-    return readme?.path ?? null;
-}
-
 /**
  * The README under a Code folder's table (lab p-code BROWSE): its name, a way to edit it, and the
  * rendered text. A folder without one shows nothing — the page ends after the files. It is the last
@@ -30,6 +25,7 @@ export function findCodeReadmePath(entries: ReadonlyArray<Readonly<{ name: strin
 export const CodeReadmeCard = React.memo(function CodeReadmeCard(props: Readonly<{
     testID?: string;
     scope: WorkspaceScopeBase;
+    fileLinkTarget?: WorkspaceFileTarget | null;
     path: string;
     onEdit?: ((path: string) => void) | null;
     /** The checkout's directory revision: the page's Refresh (and any listing change) reads the README again. */
@@ -40,7 +36,8 @@ export const CodeReadmeCard = React.memo(function CodeReadmeCard(props: Readonly
     const testID = props.testID ?? 'code-readme';
     // Retry reads the same file again; the last text stays on screen while it does.
     const [retry, setRetry] = React.useState(0);
-    const file = useCodeTextFile(props.scope, props.path, `${props.reloadToken ?? 0}:${retry}`);
+    const reloadToken = `${props.reloadToken ?? 0}:${retry}`;
+    const file = useCodeTextFile(props.scope, props.path, reloadToken);
     const name = props.path.split('/').pop() ?? props.path;
     return (
         <View testID={testID} style={styles.section}>
@@ -62,7 +59,7 @@ export const CodeReadmeCard = React.memo(function CodeReadmeCard(props: Readonly
             </View>
             <View style={styles.body}>
                 {file.kind === 'ready' ? (
-                    <WorkspaceMarkdownView scope={props.scope} filePath={props.path} testID={`${testID}-markdown`} markdown={file.text} renderCacheKey={props.path} />
+                    <WorkspaceMarkdownView scope={props.scope} fileLinkTarget={props.fileLinkTarget} filePath={props.path} testID={`${testID}-markdown`} markdown={file.text} renderCacheKey={props.path} imageReloadToken={reloadToken} />
                 ) : file.kind === 'error' ? (
                     // The same one-line state and Retry as the Overview README widget.
                     <SurfaceStateCard testID={`${testID}-error`} size="line" kind="error" title={t('projects.code.readUnavailable')}

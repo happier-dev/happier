@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent, ScrollView } from 'react-native';
 
-import { isMachinePageTabRoot, type MachinePageTabParams } from './machinePageTabQuery';
+import { isMachinePageTabRoot, machinePageTabKey, type MachinePageTabParams } from './machinePageTabQuery';
 
 /**
  * Which page of the machine page the params name, for its scroll: a tab's root, or a page it pushes (a kind, one
@@ -11,7 +11,7 @@ export function machinePageScrollKey(params: MachinePageTabParams): string {
     const page = 'page' in params ? params.page ?? '' : '';
     const subject = params.id === 'storage' ? params.categoryId ?? ''
         : params.id === 'processes' ? params.owner ?? params.process ?? params.app ?? '' : '';
-    return `${params.id}|${page}|${subject}`;
+    return `${machinePageTabKey(params)}|${page}|${subject}`;
 }
 
 /**

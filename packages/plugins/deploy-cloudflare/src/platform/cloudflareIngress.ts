@@ -84,7 +84,7 @@ export function prepareOwnedCloudflareIngress(input: Readonly<{
       if (desiredChecks.some(route => {
         const comesFirst = route.targetIndex < 0 || ruleIndex < route.targetIndex;
         return comesFirst && (ruleHostname === undefined || wildcardMatches(ruleHostname, route.hostname)
-          || ruleHostnameLower === route.hostnameLower && rule.path === undefined);
+          || ruleHostnameLower === route.hostnameLower && (rule.path === undefined || rule.path === '.*'));
       })) return conflict;
       next.push(rule);
     }

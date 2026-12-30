@@ -12,7 +12,7 @@ type AdmissionMachine = Readonly<{ id: string; kind: MachineKind; revokedAt: Dat
 export function readPoolMemberIneligibility(machine: Omit<AdmissionMachine, 'id'>) {
     const lifecycle = classifyMachineAvailabilityState(machine);
     if (lifecycle === 'revoked' || lifecycle === 'replaced') return lifecycle;
-    if (!isPersistentMachine(machine)) return 'temporary';
+    if (!isPersistentMachine(machine)) return 'temporary' as const;
 }
 
 async function readMemberEligibility(client: Tx | typeof db, accountId: string, machineIds: readonly string[]): Promise<readonly MachinePoolMemberEligibilityV1[]> {

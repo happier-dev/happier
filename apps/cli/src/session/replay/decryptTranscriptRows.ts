@@ -1,7 +1,10 @@
+import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { isRecord } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 
 import type { SessionStoredContentCryptoContext } from '../transport/encryption/sessionEncryptionContext';
 import { openSessionStoredContent } from '../transport/encryption/sessionEncryptionContext';
+import { openDetachedSessionToolOutput } from '../transport/encryption/openDetachedSessionToolOutput';
 
 export type DecryptedTranscriptRow = Readonly<{
   seq: number;
@@ -18,7 +21,8 @@ type EncryptedRowLike = Readonly<{
   createdAt?: unknown;
   content?: unknown;
   accountActor?: unknown;
-}>;
+  localId?: unknown;
+}> & Pick<SessionMessageV1, 'toolOutputAvailability' | 'toolOutputPart'>;
 
 /**
  * Opens transcript rows under the Session's established content mode.
@@ -34,6 +38,8 @@ export function decryptTranscriptRows(params: Readonly<{
   rows: ReadonlyArray<EncryptedRowLike>;
   /** Called for each row this reader can't open, for a caller that has to say its history is incomplete. */
   onUnreadableRow?: () => void;
+  /** Set only for a consumer that requested detached tool output for this Session. */
+  toolOutputSessionId?: string;
 }>): DecryptedTranscriptRow[] {
   const out: DecryptedTranscriptRow[] = [];
 
@@ -48,12 +54,13 @@ export function decryptTranscriptRows(params: Readonly<{
     }
 
     try {
-      const decrypted = openSessionStoredContent({ ...params.crypto, content: content.data }) as any;
+      const shell = openSessionStoredContent({ ...params.crypto, content: content.data });
+      const decrypted = params.toolOutputSessionId
+        ? openDetachedSessionToolOutput({ sessionId: params.toolOutputSessionId, row, shell, crypto: params.crypto })
+        : shell;
 
-      const role = decrypted?.role;
-      if (role !== 'user' && role !== 'agent') continue;
-      const body = decrypted?.content;
-      const meta = decrypted?.meta;
+      if (!isRecord(decrypted) || (decrypted.role !== 'user' && decrypted.role !== 'agent')) continue;
+      const { role, content: body, meta } = decrypted;
       out.push({
         seq,
         createdAtMs,

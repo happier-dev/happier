@@ -425,7 +425,7 @@ async function main() {
 
     const candidateEnv = { ...easCommandEnv, EXPO_TOKEN: '' };
     run(opts, 'pnpm', ['exec', 'tsx', 'sources/scripts/parseChangelog.ts'], { cwd: uiDir, env: candidateEnv });
-    run(opts, 'pnpm', ['exec', 'tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: uiDir, env: candidateEnv });
+    run(opts, 'pnpm', ['exec', 'tsx', '--conditions=happier-source', 'sources/scripts/parseReleaseNotes.ts'], { cwd: uiDir, env: candidateEnv });
     if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
       run(opts, 'pnpm', ['run', 'typecheck'], { cwd: uiDir, env: candidateEnv });
     }

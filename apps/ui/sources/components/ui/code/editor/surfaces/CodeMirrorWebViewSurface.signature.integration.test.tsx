@@ -46,6 +46,15 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+vi.mock('react-native-keyboard-controller', async () => {
+  const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+  return {
+    ...await createKeyboardControllerModuleMock(),
+    useKeyboardState: (select: (state: { height: number; isVisible: boolean }) => unknown) =>
+      select({ height: 290, isVisible: true }),
+  };
+});
+vi.mock('@/hooks/ui/useKeyboardHeight', () => import('@/hooks/ui/useKeyboardHeight.native'));
 // The native WebView is the OS boundary. Both sides of its actual bridge and the installed editor remain real.
 vi.mock('react-native-webview', () => ({
   WebView: React.forwardRef(

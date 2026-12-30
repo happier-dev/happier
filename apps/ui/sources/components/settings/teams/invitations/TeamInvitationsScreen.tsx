@@ -134,7 +134,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
      * the one moment the manager can copy it. It is never persisted, never
      * written to a snapshot, and never read back from a listed row.
      */
-    const [freshJoinUrl, setFreshJoinUrl] = React.useState<string | null>(null);
+    const [freshJoinDelivery, setFreshJoinDelivery] = React.useState<Readonly<{ invitationId: string; url: string }> | null>(null);
     const reissueRequestIdentity = React.useRef<Readonly<{
         intent: string;
         requestKey: string;
@@ -183,7 +183,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
     /** Presents the replacement this exact live invocation answered with. */
     const settleReissue = React.useCallback((value: TeamInvitationReissueResultV1) => {
         reissueRequestIdentity.current = null;
-        setFreshJoinUrl(value.joinUrl);
+        setFreshJoinDelivery(value.joinUrl === null ? null : { invitationId: value.replacement.id, url: value.joinUrl });
         if (value.joinUrl !== null) {
             announceAccessibilityMessage(t('teams.invitations.reissueNotice'));
         } else if (value.replacement.recipientEmailMask === null) {
@@ -209,7 +209,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
             .map((row) => row.expiresAt)
             .sort((left, right) => left - right)[0];
         if (nextExpiry === undefined) return;
-        const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, nextExpiry - now + 1));
+        const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, nextExpiry - Date.now() + 1));
         const timer = setTimeout(() => setNow(Date.now()), delay);
         // Node's test/runtime timer exposes `unref`; using it keeps this
         // best-effort UI wake from holding a process open while preserving the
@@ -241,6 +241,9 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
     }, [invitations.rows, now]);
 
     const settleRevoke = React.useCallback((row: TeamInvitationRowV1) => {
+        if (row.state !== 'active') {
+            setFreshJoinDelivery((delivery) => delivery?.invitationId === row.id ? null : delivery);
+        }
         announceAccessibilityMessage(resolveTeamInvitationPresentation(row, Date.now()).stateLabel);
         void invitations.reload();
     }, [invitations.reload]);
@@ -259,7 +262,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                 await Modal.alertAsync(
                     target.title,
                     canReissue
-                        ? [t('teams.invitations.revokeBody'), t('teams.invitations.reissueNotice')].join('\n\n')
+                        ? t('teams.invitations.replaceOrRevokeBody')
                         : t('teams.invitations.revokeBody'),
                     [
                         ...(canReissue ? [{
@@ -392,11 +395,22 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
 
     const language = usePreferredLanguage();
     const firstSegmentKey = invitationSegments[0]?.key ?? null;
+    const rowRenderData = React.useMemo(() => ({
+        firstSegmentKey, notice, now, language, busy, act, invitePeople,
+        viewerAccountId: context.scope.accountId,
+        canMutate: context.canMutate,
+        emailDelivery: invitations.emailDelivery,
+        linkDelivery: invitations.linkDelivery,
+    }), [
+        firstSegmentKey, notice, now, language, busy, act, invitePeople,
+        context.scope.accountId, context.canMutate, invitations.emailDelivery, invitations.linkDelivery,
+    ]);
 
     return (
         <VirtualizedItemList
             testID="team-invitations-virtualized-list"
             data={canManage ? invitationSegments : []}
+            extraData={rowRenderData}
             keyExtractor={invitationSegmentKey}
             ListHeaderComponent={(
                 <>
@@ -430,9 +444,9 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                         one is. Offering only Copy here would mean the same secret is
                         deliverable by QR on one screen and not on the other, for no
                         reason a manager could discover. */}
-                    {canManage && freshJoinUrl ? (
+                    {canManage && freshJoinDelivery ? (
                         <TeamLinkDelivery
-                            url={freshJoinUrl}
+                            url={freshJoinDelivery.url}
                             testIDPrefix="team-invitations-fresh"
                             title={t('teams.invitations.linkRow')}
                             copyLabel={t('teams.invitations.copyLink')}

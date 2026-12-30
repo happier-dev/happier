@@ -25,13 +25,15 @@ function asStringArray(value: unknown): string[] | null {
  *
  * This is best-effort: we only apply `addRules` updates with `behavior: 'allow'`.
  */
-export function applyUpdatedPermissionsToAllowlist(allowedIdentifiers: Set<string>, updatedPermissions: unknown): void {
+export function applyUpdatedPermissionsToAllowlist(allowedIdentifiers: { add(identifier: string): void }, updatedPermissions: unknown): void {
   if (!Array.isArray(updatedPermissions) || updatedPermissions.length === 0) return;
 
   for (const update of updatedPermissions) {
     const rec = asRecord(update);
     if (!rec) continue;
     if (rec.type !== 'addRules' || rec.behavior !== 'allow') continue;
+    // Claude owns rules written to its settings and can change or revoke them there.
+    if (rec.destination !== undefined && rec.destination !== 'session') continue;
 
     const rules = asStringArray(rec.rules) ?? (Array.isArray(rec.rules) ? (rec.rules as unknown[]) : null);
     if (!rules || rules.length === 0) continue;
@@ -60,7 +62,7 @@ export function applyUpdatedPermissionsToAllowlist(allowedIdentifiers: Set<strin
   }
 }
 
-export function applyAllowedToolsToAllowlist(allowedIdentifiers: Set<string>, allowedTools: unknown): void {
+export function applyAllowedToolsToAllowlist(allowedIdentifiers: { add(identifier: string): void }, allowedTools: unknown): void {
   const list = asStringArray(allowedTools);
   if (!list || list.length === 0) return;
   for (const item of list) {
@@ -70,7 +72,7 @@ export function applyAllowedToolsToAllowlist(allowedIdentifiers: Set<string>, al
 }
 
 /** Remember what a person's yes allows from now on; a single yes adds nothing. */
-export function recordApprovedPermissionAnswer(allowedIdentifiers: Set<string>, answer: Readonly<{
+export function recordApprovedPermissionAnswer(allowedIdentifiers: { add(identifier: string): void }, answer: Readonly<{
   toolName: string;
   input: unknown;
   decision: string;
@@ -86,16 +88,17 @@ export function recordApprovedPermissionAnswer(allowedIdentifiers: Set<string>, 
 }
 
 /** Restore a completed request after the handler has validated its approval authority. */
-export function applyCompletedRequestApprovalsToAllowlist(allowedIdentifiers: Set<string>, entry: UnknownRecord): void {
+export function applyCompletedRequestApprovalsToAllowlist(allowedIdentifiers: { add(identifier: string): void }, entry: UnknownRecord): void {
   // Older providers could save a whole-tool approval when the request omitted its command.
   const commandlessShell = typeof entry.tool === 'string'
     && isSessionPermissionShellToolName(entry.tool)
     && extractShellCommand(entry.arguments) === null;
-  const restored = commandlessShell ? new Set<string>() : allowedIdentifiers;
+  const unfiltered = commandlessShell ? new Set<string>() : null;
+  const restored = unfiltered ?? allowedIdentifiers;
   applyUpdatedPermissionsToAllowlist(restored, entry.updatedPermissions);
   applyAllowedToolsToAllowlist(restored, entry.allowedTools ?? entry.allowTools);
-  if (commandlessShell) {
-    for (const identifier of restored) {
+  if (unfiltered) {
+    for (const identifier of unfiltered) {
       if (!isSessionPermissionShellToolName(identifier)) allowedIdentifiers.add(identifier);
     }
   }

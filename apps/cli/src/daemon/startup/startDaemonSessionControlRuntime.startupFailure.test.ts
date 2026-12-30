@@ -7,7 +7,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -55,7 +55,7 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-message-waits'] as
         } } : {}),
     };
     const waitingMessage = { requestId: 'waiting-message', requestedAt: 1050 };
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const messageAccountId = account === 'guest-message-waits' ? 'guest-account' : 'custodian-account';
     if (account === 'guest-message-waits') {
         // Another person's Session without their sign-in here: this Machine holds only the start their Home signed.

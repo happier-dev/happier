@@ -43,10 +43,9 @@ const sudoBinary = '/usr/bin/sudo';
 describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEGRATION !== '1')('real Linux member preflight → RunAs → MCP', () => {
     beforeAll(async () => {
         expect(process.getuid?.()).toBeGreaterThan(0);
-        // Vitest's isolated PATH deliberately excludes privileged host tools.
+        // The isolated PATH includes setfacl. Use sudo by its absolute path.
         await execute(sudoBinary, ['-n', 'true']);
-        await execute('/usr/bin/setfacl', ['--version']);
-        await symlink('/usr/bin/setfacl', join(process.env.HAPPIER_TEST_HOME_ROOT!, 'bin', 'setfacl'));
+        await execute('setfacl', ['--version']);
     });
 
     it.each([
@@ -55,6 +54,11 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
     ])('$name', async ({ privateCwd }) => {
         await withTempDir('realuid-', async directory => {
             await chmod(directory, 0o755);
+            // The runner's Node may live below a private directory. Give the
+            // fixture UIDs an executable inside the fixture's public tree.
+            const nodeExecutable = join(directory, 'node');
+            await copyFile(process.execPath, nodeExecutable);
+            await chmod(nodeExecutable, 0o755);
             // Preserve the runtime asset owner's package layout. RunAs members
             // cannot load its process-tree owner from the private source tree.
             await mkdir(join(directory, 'dist'), { mode: 0o755 });
@@ -72,7 +76,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                 external: ['*.node', 'qrcode-terminal'], banner: { js: "import { createRequire as realUidCreateRequire } from 'node:module'; const require = realUidCreateRequire(import.meta.url);" },
                 conditions: ['happier-source'], tsconfig: resolve('tsconfig.json'), logLevel: 'silent' });
             const binary = join(directory, 'happier');
-            await writeFile(binary, `#!/bin/sh\nexec /usr/bin/node '${child}' "$@"\n`, { mode: 0o755 });
+            await writeFile(binary, `#!/bin/sh\nexec '${nodeExecutable}' '${child}' "$@"\n`, { mode: 0o755 });
             const daemonHome = join(directory, 'daemon-home');
             await mkdir(daemonHome, { mode: 0o700 });
             const daemonPrivate = join(daemonHome, 'control');
@@ -117,6 +121,11 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                 }
                 const identities = await Promise.all(members.map(member => observeAgentIsolationMemberNativeIdentity(member, {})));
                 expect(new Set([process.getuid!(), ...identities.map(identity => identity.agentUid)]).size).toBe(3);
+                for (const [index, member] of members.entries()) {
+                    const { stdout } = await execute(sudoBinary, ['-n', '-u', member.username, '--',
+                        nodeExecutable, '-p', 'process.getuid()']);
+                    expect(Number(stdout.trim())).toBe(identities[index]!.agentUid);
+                }
                 expect((await stat(daemonHome)).mode & 0o777).toBe(0o700);
                 for (const identity of identities) {
                     expect((await stat(identity.home)).mode & 0o777).toBe(0o700);
@@ -163,7 +172,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                     });
                     const authorize = (cwd: string) => authorizeResolvedProjectExecLaunchForHost({
                         agentIsolation, agentLaunchKind: 'workspaceExec', signal, assertCurrent() {},
-                        launch: { command: '/usr/bin/node', args: ['-e', 'console.log(JSON.stringify({ uid: process.getuid(), cwd: process.cwd() }))'],
+                        launch: { command: nodeExecutable, args: ['-e', 'console.log(JSON.stringify({ uid: process.getuid(), cwd: process.cwd() }))'],
                             cwd, env: {} },
                     });
                     const launch = await authorize(repo);
@@ -228,7 +237,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                             || typeof delivered.locator !== 'string') throw new Error('Expected a file locator');
                         const { locator } = delivered;
                         expect(dirname(dirname(locator))).toBe(stateRoot);
-                        const read = ['/usr/bin/node', '-e', `const { readFileSync, statSync } = require('node:fs');
+                        const read = [nodeExecutable, '-e', `const { readFileSync, statSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 try { const path = process.argv[1]; const bytes = readFileSync(path); console.log(JSON.stringify({ reader: process.getuid(),
 owner: statSync(path).uid, mode: statSync(path).mode & 0o777, digest: createHash('sha256').update(bytes).digest('hex') })); }
@@ -279,13 +288,13 @@ catch (error) { console.log(JSON.stringify({ code: error.code })); }`, locator];
                 const sharedNode = join(dirname(runtimeWrapper), '..', 'runtime', 'bin', 'node');
                 await mkdir(dirname(runtimeWrapper), { recursive: true });
                 await mkdir(dirname(sharedNode), { recursive: true });
-                await symlink('/usr/bin/node', sharedNode);
-                await writeFile(runtimeWrapper, '#!/bin/sh\nexec /usr/bin/node "$@"\n', { mode: 0o755 });
+                await symlink(nodeExecutable, sharedNode);
+                await writeFile(runtimeWrapper, `#!/bin/sh\nexec '${nodeExecutable}' "$@"\n`, { mode: 0o755 });
                 const native = join(directory, 'codex.cjs');
                 const observationsPath = join(directory, 'native-uids');
                 await writeFile(observationsPath, '');
                 await chmod(observationsPath, 0o666);
-                await writeFile(native, `#!/usr/bin/node
+                await writeFile(native, `#!${nodeExecutable}
 const fs = require('node:fs');
 fs.appendFileSync(process.env.FIXTURE_UID_OBSERVATIONS, JSON.stringify({uid:process.getuid(), args:process.argv.slice(2)})+'\\n');
 if (process.argv.includes('--version')) { console.log('codex-cli 0.162.1'); process.exit(0); }
@@ -301,13 +310,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
                 const memberCodex = join(owner.home, '.local/bin/codex');
                 await sudo(['install', '-m', '0755', '-o', owner.username, '-g', owner.primaryGroup, native, memberCodex]);
                 vi.stubEnv('HAPPIER_CODEX_PATH', native);
-                vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', '/usr/bin/node');
+                vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', nodeExecutable);
                 vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', sharedTools);
                 const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
                 try {
                     const material = { materializationKey: randomUUID(), environment: {
                         PATH: '/usr/bin:/bin', OWN_PRIVATE: join(owner.home, 'private'),
-                        HAPPIER_CODEX_PATH: native, HAPPIER_JS_RUNTIME_PATH: '/usr/bin/node',
+                        HAPPIER_CODEX_PATH: native, HAPPIER_JS_RUNTIME_PATH: nodeExecutable,
                         HAPPIER_MANAGED_TOOLS_ROOT: sharedTools,
                         FIXTURE_UID_OBSERVATIONS: observationsPath,
                         DAEMON_PRIVATE: daemonPrivate, OTHER_PRIVATE: join(other.home, 'private'),
@@ -376,7 +385,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
                     await transport.listen(server);
                     for (const identity of [owner, other]) {
                         const launch = createUnixAgentIdentityLaunch({ managedHappierBinaryPath: binary,
-                            memberIdentity: identity, executable: '/usr/bin/node', args: [child, 'mcp-probe'],
+                            memberIdentity: identity, executable: nodeExecutable, args: [child, 'mcp-probe'],
                             cwd: identity.home, runtimeHome: join(identity.home, 'runtime', 'session'),
                             environment: { PATH: '/usr/bin:/bin', FIXTURE_DAEMON_PRIVATE: daemonPrivate,
                                 FIXTURE_OTHER_PRIVATE: join(identity === owner ? other.home : owner.home, 'private') },

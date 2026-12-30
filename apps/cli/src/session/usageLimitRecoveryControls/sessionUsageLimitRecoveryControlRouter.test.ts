@@ -1,9 +1,15 @@
+import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { createInactiveUsageLimitRecoveryCheckOwner } from '@/daemon/connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
+import { applyDaemonUsageLimitRecoveryMutation } from '@/daemon/connectedServices/usageLimitRecovery/applyDaemonUsageLimitRecoveryMutation';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
+import { createSessionUsageLimitRecoveryRuntime } from './createSessionUsageLimitRecoveryRuntime';
+import type { Metadata } from '@/api/types';
 
 import type { Credentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import type { SessionUsageLimitRecoveryControlAdapterParams } from './sessionUsageLimitRecoveryControlTypes';
@@ -13,10 +19,15 @@ const stageUsageLimitRecoveryMutation = vi.fn(async () => undefined);
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
+  callExactMachineRpc: vi.fn(),
 }));
 
 vi.mock('@/api/machine/fetchAccountMachineReplacements', () => ({
   fetchAccountMachineReplacements: mocks.fetchAccountMachineReplacements,
+}));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callExactMachineRpc: mocks.callExactMachineRpc,
 }));
 
 import {
@@ -102,6 +113,61 @@ function createTemporaryThrottleIssue() {
 }
 
 describe('sessionUsageLimitRecoveryControlRouter', () => {
+  it.each([
+    { delay: 5_000, concurrent: null },
+    { delay: null, concurrent: null },
+    { delay: null, concurrent: 'cancelled' },
+    { delay: null, concurrent: 'rearmed' },
+    { delay: 120_000, concurrent: 'annotated' },
+  ] as const)('keeps fresh Check now timing only for its predecessor (%j)', async ({ delay, concurrent }) => {
+    const now = 1_700_000_100_000;
+    const issue = createUsageLimitIssue({ resetAtMs: now + 60_000 });
+    const armed = buildRecoveryIntentFromUsageLimitIssue({ issue, resumePromptMode: 'off' });
+    if (!armed) throw new Error('Expected a recoverable failure');
+    const before = { ...armed, status: 'waiting' as const };
+    const sessionId = 'sess_local_timing';
+    const metadata = createMetadata({ sessionUsageLimitRecoveryV1: before });
+    let stored = metadata;
+    let previousFingerprint: string | undefined;
+    const owner = createInactiveUsageLimitRecoveryCheckOwner();
+    const scheduler = owner.createScheduler({ nowMs: () => now });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      scheduler.load({ sessionId, intent: before });
+      const result = await routeSessionUsageLimitRecoveryCheckNow({
+        token: 'token', credentials: createCredentials(), sessionId,
+        rawSession: createRawSession({ id: sessionId, latestTurnStatus: 'failed', lastRuntimeIssue: issue }),
+        metadata, currentMachineId: 'machine-local', ctx: null, mode: 'plain',
+        stageUsageLimitRecoveryMutation: async mutation => {
+          if (concurrent) {
+            const replacement = concurrent === 'cancelled'
+              ? { ...before, status: 'cancelled' as const, nextCheckAtMs: null }
+              : concurrent === 'annotated' ? { ...before, maxAttempts: before.maxAttempts + 3 }
+                : { ...before, armedAtMs: before.armedAtMs + 1 };
+            stored = { ...stored, sessionUsageLimitRecoveryV1: replacement };
+            scheduler.load({ sessionId, intent: replacement });
+          }
+          stored = applyDaemonUsageLimitRecoveryMutation(stored, mutation);
+          if (mutation.op.kind === 'set') previousFingerprint = mutation.op.previousFingerprint;
+        },
+        request: { sessionId },
+        callLiveSessionRpc: async () => undefined,
+        resolveAdapter: async () => ({
+          checkNow: async () => ({ ok: true, status: 'waiting', ...(delay === null ? {} : { retryAfterMs: delay }) }),
+        }),
+      });
+      const revised = delay === null ? null : now + delay;
+      expect(result).toMatchObject({ ok: true, status: 'waiting', metadata: { sessionUsageLimitRecoveryV1: { nextCheckAtMs: revised } } });
+      const recovery = SessionUsageLimitRecoveryV1Schema.parse((result as { metadata: typeof metadata }).metadata.sessionUsageLimitRecoveryV1);
+      await owner.schedule({ sessionId, recovery, previousFingerprint, runCheckNow: async () => result, scheduler });
+      const expected = concurrent === 'cancelled' ? { status: 'cancelled', nextCheckAtMs: null }
+        : concurrent === 'rearmed' ? { status: 'waiting', armedAtMs: before.armedAtMs + 1, nextCheckAtMs: before.nextCheckAtMs }
+          : { status: 'waiting', resetAtMs: revised, nextCheckAtMs: revised };
+      expect.soft(stored.sessionUsageLimitRecoveryV1, 'durable write').toMatchObject(expected);
+      expect(scheduler.read(sessionId), 'scheduled intent').toMatchObject(expected);
+    } finally { scheduler.dispose(); clock.mockRestore(); }
+  });
+
   it('probes a due inactive wait and clears old timing when the blocking reset is now unknown', async () => {
     const issue = createUsageLimitIssue();
     const providerProbe = vi.fn(async () => ({ status: 'waiting' as const }));
@@ -252,6 +318,47 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     });
     expect(callLiveSessionRpc).not.toHaveBeenCalled();
     expect(stageUsageLimitRecoveryMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { active: true, profileId: 'last-member' },
+    { active: false, profileId: 'last-member' },
+    { active: false, profileId: null },
+  ])('does not arm a generic wait before the pool report is linked (%j)', async ({ active, profileId }) => {
+    const base = createUsageLimitIssue();
+    const issue = {
+      ...base,
+      usageLimit: {
+        ...base.usageLimit, recoverability: 'switch_account' as const,
+        connectedService: { serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId },
+      },
+    };
+    const credentials = createCredentials();
+    const rawSession = createRawSession({ active, latestTurnStatus: 'failed', lastRuntimeIssue: issue });
+    let metadata = createMetadata();
+    const runtime = createSessionUsageLimitRecoveryRuntime({
+      sessionId: rawSession.id,
+      currentMachineId: 'machine-local',
+      getMetadata: () => metadata as Metadata,
+      updateMetadata: async update => { metadata = update(metadata as Metadata); },
+      readContext: async () => ({ credentials, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(),
+      getAccountSettings: () => null,
+      nowMs: () => issue.occurredAt,
+    });
+    try {
+      const request = { sessionId: rawSession.id };
+      const result = await routeSessionUsageLimitRecoveryWaitResumeEnable({
+        token: credentials.token, credentials, sessionId: rawSession.id, rawSession, metadata,
+        currentMachineId: 'machine-local', mode: 'plain', ctx: null, request,
+        stageUsageLimitRecoveryMutation: async mutation => { metadata = applyDaemonUsageLimitRecoveryMutation(metadata, mutation); },
+        callLiveSessionRpc: async () => runtime.controls.enableUsageLimitWaitResume(request),
+      });
+      expect.soft(metadata.sessionUsageLimitRecoveryV1).toBeUndefined();
+      expect(result).toMatchObject({ ok: false, errorCode: active
+        ? 'usage_limit_issue_unavailable'
+        : 'session_usage_limit_recovery_control_inactive' });
+    } finally { runtime.dispose(); }
   });
 
   it('arms inactive local wait-resume from the latest usage-limit issue without live session RPC', async () => {
@@ -606,52 +713,6 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       metadata: { sessionUsageLimitRecoveryV1: { resumePromptMode: 'off' } },
     });
     expect(loadGroupPolicy).toHaveBeenCalledTimes(1);
-  });
-
-  it('preserves group-scoped recovery identity even when the latest issue omits profileId', async () => {
-    const result = await routeSessionUsageLimitRecoveryWaitResumeEnable({
-      token: 'token',
-      credentials: createCredentials(),
-      sessionId: 'sess_1',
-      rawSession: createRawSession({
-        latestTurnStatus: 'failed',
-        lastRuntimeIssue: {
-          ...createUsageLimitIssue(),
-          usageLimit: {
-            ...createUsageLimitIssue().usageLimit,
-            connectedService: {
-              serviceId: 'openai-codex',
-              groupId: 'codex-main',
-              profileId: null,
-            },
-          },
-        },
-      }),
-      metadata: createMetadata(),
-      currentMachineId: 'machine-local',
-      ctx: null,
-      mode: 'plain',
-      stageUsageLimitRecoveryMutation,
-      request: { sessionId: 'sess_1' },
-      callLiveSessionRpc: vi.fn(),
-      resolveAdapter: vi.fn(),
-    });
-
-    expect(result).toMatchObject({
-      ok: true,
-      status: 'waiting',
-      sessionId: 'sess_1',
-    });
-    expect((result as Record<string, unknown>).metadata).toMatchObject({
-      sessionUsageLimitRecoveryV1: {
-        selectedAuth: {
-          kind: 'group',
-          serviceId: 'happier.agent.codex/openai-codex',
-          groupId: 'codex-main',
-          profileId: null,
-        },
-      },
-    });
   });
 
   it('terminally cancels inactive local wait-resume metadata with the exact attempt identity', async () => {
@@ -1357,6 +1418,50 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     })).resolves.toEqual({ ok: true, status: 'ready', sessionId: 'sess_replaced' });
 
     expect(checkNow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, 1_900_000_060_000])('uses the successor for an unknown Team quota reset (%s)', async knownReset => {
+    const now = 1_900_000_000_000;
+    const resetAtMs = 1_900_000_060_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    mocks.fetchAccountMachineReplacements.mockResolvedValue([
+      { id: 'machine-old', replacedByMachineId: 'machine-new' },
+      { id: 'machine-new' },
+    ]);
+    mocks.callExactMachineRpc.mockReset().mockImplementation(async ({ machineId }) => machineId === 'machine-new'
+      ? { ok: true, windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000,
+        remainingPct: 0, resetsAt: resetAtMs }] }
+      : { ok: false, reasonCode: 'quota_unavailable' });
+    const issue = createUsageLimitIssue({ resetAtMs: knownReset });
+    try {
+      await expect(routeSessionUsageLimitRecoveryCheckNow({
+        token: 'token', credentials: createCredentials(), sessionId: 'sess_1',
+        rawSession: createRawSession({ machineId: 'machine-old', latestTurnStatus: 'failed', lastRuntimeIssue: issue }),
+        metadata: createMetadata({
+          machineId: 'machine-old',
+          modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', teamId: 'team-1',
+            resourceId: 'shared-pool', modelId: 'gpt-5', deliveryMode: 'brokered', expectedResourceRevision: 1,
+          } },
+          sessionUsageLimitRecoveryV1: buildRecoveryIntentFromUsageLimitIssue({ issue }),
+        }),
+        currentMachineId: 'machine-new', ctx: null, mode: 'plain',
+        stageUsageLimitRecoveryMutation,
+        request: { sessionId: 'sess_1' },
+        callLiveSessionRpc: vi.fn(),
+      })).resolves.toMatchObject({
+        ok: true, status: 'waiting',
+        metadata: { machineId: 'machine-old', sessionUsageLimitRecoveryV1: { nextCheckAtMs: resetAtMs } },
+      });
+      if (knownReset === null) {
+        expect(mocks.callExactMachineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          machineId: 'machine-new', method: RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ,
+          request: { resourceId: 'shared-pool', sessionId: 'sess_1' },
+        }));
+      } else {
+        expect(mocks.callExactMachineRpc).not.toHaveBeenCalled();
+      }
+    } finally { clock.mockRestore(); }
   });
 
   it('still refuses inactive check-now when the replacement chain is unreadable', async () => {

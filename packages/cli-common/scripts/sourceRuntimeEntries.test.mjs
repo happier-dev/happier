@@ -723,9 +723,13 @@ console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, 
       }));
       await writeFile(join(pluginDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugins-test-indexed',
-        exports: { '.': { 'happier-source': './src/index.ts', default: './dist/index.js' } },
+        exports: {
+          '.': { 'happier-source': './src/index.ts', default: './dist/index.js' },
+          './daemon': { 'happier-source': './src/daemon.ts', default: './dist/daemon.js' },
+        },
       }));
-      await writeFile(join(pluginDir, 'src/index.ts'), 'export const activate = () => {};');
+      await writeFile(join(pluginDir, 'src/index.ts'), 'export const manifest = {};');
+      await writeFile(join(pluginDir, 'src/daemon.ts'), 'export const activate = () => {};');
       await writeFile(join(locatorDir, 'generatedBundledPluginManifests.ts'),
         `export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = ${JSON.stringify([{
           daemonEntryPath: daemon,
@@ -733,7 +737,9 @@ console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, 
           manifestRelativePath: 'assets/bundled-plugin-manifests/test-indexed.json',
         }])};`);
       const { entries, pluginMetadata } = await readCliSourceEntries({ repoDir, projectionRoot, manifest: {}, transform });
-      expect(entries['packages/plugins/test-indexed/.happier-plugin/daemon']).toBe(join(pluginDir, 'src/index.ts'));
+      expect(entries['packages/plugins/test-indexed/dist/index']).toBe(join(pluginDir, 'src/index.ts'));
+      expect(entries['packages/plugins/test-indexed/.happier-plugin/daemon']).toBe(join(pluginDir, 'src/daemon.ts'));
+      expect(entries['packages/plugins/test-indexed/dist/daemon']).toBe(join(pluginDir, 'src/daemon.ts'));
       expect(pluginMetadata[0].manifest.contributes.actions[0].inputSchema).toEqual(inputSchema);
     } finally {
       await rm(repoDir, { recursive: true, force: true });

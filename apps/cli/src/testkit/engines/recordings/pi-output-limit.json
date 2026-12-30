@@ -1,18 +1,43 @@
-[
-  {
-    "type": "agent_start"
-  },
-  {
-    "type": "turn_start"
-  },
-  {
-    "type": "message_start",
-    "message": {
-      "role": "assistant",
-      "content": [],
-      "api": "anthropic-messages",
-      "provider": "fixture",
-      "model": "fixture",
+{
+  "cli": "1.8.0",
+  "frames": [
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_start",
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "fixture",
+        "model": "fixture",
+        "usage": {
+          "input": 100,
+          "output": 10,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 110,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          },
+          "cacheWrite1h": 0
+        },
+        "stopReason": "pending",
+        "timestamp": 1798357217668,
+        "responseId": "local-1"
+      }
+    },
+    {
+      "type": "message_update",
       "usage": {
         "input": 100,
         "output": 10,
@@ -29,95 +54,13 @@
         },
         "cacheWrite1h": 0
       },
-      "stopReason": "pending",
-      "timestamp": 1798357217668,
-      "responseId": "local-1"
-    }
-  },
-  {
-    "type": "message_update",
-    "usage": {
-      "input": 100,
-      "output": 10,
-      "cacheRead": 0,
-      "cacheWrite": 0,
-      "totalTokens": 110,
-      "cost": {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "total": 0,
-        "totalFromProvider": false
-      },
-      "cacheWrite1h": 0
+      "assistantMessageEvent": {
+        "type": "text_start",
+        "contentIndex": 0
+      }
     },
-    "assistantMessageEvent": {
-      "type": "text_start",
-      "contentIndex": 0
-    }
-  },
-  {
-    "type": "message_update",
-    "usage": {
-      "input": 100,
-      "output": 10,
-      "cacheRead": 0,
-      "cacheWrite": 0,
-      "totalTokens": 110,
-      "cost": {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "total": 0,
-        "totalFromProvider": false
-      },
-      "cacheWrite1h": 0
-    },
-    "assistantMessageEvent": {
-      "type": "text_delta",
-      "contentIndex": 0,
-      "delta": "Half an answ"
-    }
-  },
-  {
-    "type": "message_update",
-    "usage": {
-      "input": 100,
-      "output": 10,
-      "cacheRead": 0,
-      "cacheWrite": 0,
-      "totalTokens": 110,
-      "cost": {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "total": 0,
-        "totalFromProvider": false
-      },
-      "cacheWrite1h": 0
-    },
-    "assistantMessageEvent": {
-      "type": "text_end",
-      "contentIndex": 0,
-      "content": "Half an answ"
-    }
-  },
-  {
-    "type": "message_end",
-    "message": {
-      "role": "assistant",
-      "content": [
-        {
-          "type": "text",
-          "text": "Half an answ"
-        }
-      ],
-      "api": "anthropic-messages",
-      "provider": "fixture",
-      "model": "fixture",
+    {
+      "type": "message_update",
       "usage": {
         "input": 100,
         "output": 10,
@@ -134,27 +77,14 @@
         },
         "cacheWrite1h": 0
       },
-      "stopReason": "length",
-      "timestamp": 1798357217668,
-      "responseId": "local-1",
-      "rawStopReason": "max_tokens",
-      "durationMs": 68,
-      "thinkingLevel": "off"
-    }
-  },
-  {
-    "type": "turn_end",
-    "message": {
-      "role": "assistant",
-      "content": [
-        {
-          "type": "text",
-          "text": "Half an answ"
-        }
-      ],
-      "api": "anthropic-messages",
-      "provider": "fixture",
-      "model": "fixture",
+      "assistantMessageEvent": {
+        "type": "text_delta",
+        "contentIndex": 0,
+        "delta": "Half an answ"
+      }
+    },
+    {
+      "type": "message_update",
       "usage": {
         "input": 100,
         "output": 10,
@@ -171,19 +101,15 @@
         },
         "cacheWrite1h": 0
       },
-      "stopReason": "length",
-      "timestamp": 1798357217668,
-      "responseId": "local-1",
-      "rawStopReason": "max_tokens",
-      "durationMs": 68,
-      "thinkingLevel": "off"
+      "assistantMessageEvent": {
+        "type": "text_end",
+        "contentIndex": 0,
+        "content": "Half an answ"
+      }
     },
-    "toolResults": []
-  },
-  {
-    "type": "agent_end",
-    "messages": [
-      {
+    {
+      "type": "message_end",
+      "message": {
         "role": "assistant",
         "content": [
           {
@@ -217,11 +143,88 @@
         "durationMs": 68,
         "thinkingLevel": "off"
       }
-    ],
-    "willRetry": false
-  },
-  {
-    "type": "agent_settled",
-    "aborted": false
-  }
-]
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Half an answ"
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "fixture",
+        "model": "fixture",
+        "usage": {
+          "input": 100,
+          "output": 10,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 110,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          },
+          "cacheWrite1h": 0
+        },
+        "stopReason": "length",
+        "timestamp": 1798357217668,
+        "responseId": "local-1",
+        "rawStopReason": "max_tokens",
+        "durationMs": 68,
+        "thinkingLevel": "off"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Half an answ"
+            }
+          ],
+          "api": "anthropic-messages",
+          "provider": "fixture",
+          "model": "fixture",
+          "usage": {
+            "input": 100,
+            "output": 10,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 110,
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "total": 0,
+              "totalFromProvider": false
+            },
+            "cacheWrite1h": 0
+          },
+          "stopReason": "length",
+          "timestamp": 1798357217668,
+          "responseId": "local-1",
+          "rawStopReason": "max_tokens",
+          "durationMs": 68,
+          "thinkingLevel": "off"
+        }
+      ],
+      "willRetry": false
+    },
+    {
+      "type": "agent_settled",
+      "aborted": false
+    }
+  ]
+}

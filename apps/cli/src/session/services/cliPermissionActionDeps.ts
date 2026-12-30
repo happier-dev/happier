@@ -1,4 +1,7 @@
 import type { CliActionDepsParams, PendingAgentRequestKind } from '../actions/cliActionDeps/types';
+import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import { readOwnEmbedComposerCredentials, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +11,7 @@ import {
   buildSessionPermissionRespondRpcParamsV1,
   buildSessionUserActionAnswerMap,
   buildSessionUserActionAnswerDetails,
-  SessionUserActionPassUpRpcParamsV1Schema,
+  buildSessionUserActionDispositionRpcParamsV1,
   type SessionPermissionAutomationAttributionV1,
 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
@@ -239,9 +242,16 @@ export function createCliPermissionActionDeps(
         if (args.signal?.aborted) {
           return rejectUnavailable('canceled');
         }
-        return bindingIsStillCurrent()
-          ? result
-          : rejectUnavailable('ownerMachineUnavailable');
+        if (!bindingIsStillCurrent()) return rejectUnavailable('ownerMachineUnavailable');
+        const readStartingInput = binding.readTurnStartingInputId;
+        if (readStartingInput === undefined) return result;
+        return {
+          ...result,
+          requests: result.requests.map(request => {
+            const startingInputId = readStartingInput(request.turnId);
+            return startingInputId === null ? request : { ...request, startingInputId };
+          }),
+        };
       }
 
       if (args.actionId === 'session.permission.remote.respond') {
@@ -366,6 +376,7 @@ export function createCliPermissionActionDeps(
       nativeChoice,
       requestId,
       turnId,
+      requestCreatedAt,
       mode,
       reason,
       allowedTools,
@@ -401,6 +412,7 @@ export function createCliPermissionActionDeps(
             idOrPrefix: sessionId,
             serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
             resolveAuthorizationHeaders,
+            exactSessionMaterial: readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId),
             ...(signal ? { signal } : {}),
           })
         : await resolveTransportForSession(sessionId, signal);
@@ -434,6 +446,7 @@ export function createCliPermissionActionDeps(
             id: reqId,
             ...(nativeChoice === undefined ? {} : { nativeChoice }),
             ...(typeof turnId === 'string' && turnId.trim().length > 0 ? { turnId: turnId.trim() } : {}),
+            ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
             decision,
             ...(mode === undefined ? {} : { mode }),
             ...(reason === undefined ? {} : { reason }),
@@ -458,7 +471,9 @@ export function createCliPermissionActionDeps(
     },
 
     sessionPermissionModeSet: async ({ context, callerInputConstraints, sessionId, permissionMode }) => {
-      const credentials = params.credentials;
+      const authorization = context?.externalActionExecutionAuthorization;
+      const embedCredentials = readOwnEmbedComposerCredentials(authorization, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, sessionId, params.credentials);
+      const credentials = embedCredentials ?? params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -479,6 +494,7 @@ export function createCliPermissionActionDeps(
         credentials,
         idOrPrefix: sessionId,
         permissionMode: parsed as PermissionIntent,
+        ...(embedCredentials ? { expectedSessionId: sessionId } : {}),
         updatedAt,
         ...(callerInputConstraints ? { callerInputConstraints } : {}),
         ...(externalRequest ? { resolveAuthorizationHeaders } : {}),
@@ -495,7 +511,7 @@ export function createCliPermissionActionDeps(
       }
       if (!externalRequest && context?.authority === 'present_user') {
         const { tellSessionElsewhere } = await import('@/session/services/tellSessionsElsewhere');
-        const tell = () => tellSessionElsewhere({ credentials }, res.sessionId);
+        const tell = () => tellSessionElsewhere({ credentials }, res.sessionId, 'permissionMode');
         void (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, tell) : tell());
       }
       return { ok: true, sessionId: res.sessionId, permissionMode: parsed, updatedAt };
@@ -519,10 +535,13 @@ export function createCliPermissionActionDeps(
     sessionUserActionAnswer: async ({
       sessionId,
       context,
+      reviewedAnswer,
       requestId,
       turnId,
       requestCreatedAt,
       disposition,
+      handover,
+      handoverLocalId,
       answers,
       decision,
       reason,
@@ -557,6 +576,7 @@ export function createCliPermissionActionDeps(
             idOrPrefix: sessionId,
             serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
             resolveAuthorizationHeaders,
+            exactSessionMaterial: readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId),
             ...(signal ? { signal } : {}),
           })
         : await resolveTransportForSession(sessionId, signal);
@@ -578,7 +598,7 @@ export function createCliPermissionActionDeps(
       }
       const normalizedAnswers = buildSessionUserActionAnswerMap(answers);
       const answerDetails = buildSessionUserActionAnswerDetails(answers);
-      if (disposition !== 'pass_up' && !decision && Object.keys(normalizedAnswers).length === 0) {
+      if (!disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId: transport.sessionId };
       }
 
@@ -590,17 +610,13 @@ export function createCliPermissionActionDeps(
             : 'approved';
       try {
         const automationAttribution = readAutomationPermissionAttribution(context);
-        const request = disposition === 'pass_up'
-          ? SessionUserActionPassUpRpcParamsV1Schema.parse({ id: reqId, disposition,
-              ...(reason ? { reason } : {}),
-              ...(decision ? { decision } : {}),
-              ...(Object.keys(normalizedAnswers).length ? { answers: normalizedAnswers } : {}),
-              ...(updatedPermissions === undefined ? {} : { updatedPermissions }),
-            })
+        const request = disposition
+          ? buildSessionUserActionDispositionRpcParamsV1({ id: reqId, disposition, reason, turnId, requestCreatedAt, handover, handoverLocalId })
           : { ...buildSessionPermissionRespondRpcParamsV1({
               id: reqId,
               decision: legacyDecision,
               ...(turnId ? { turnId } : {}),
+              ...(handoverLocalId ? { handoverLocalId } : {}),
               ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
               ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
               ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
@@ -614,6 +630,11 @@ export function createCliPermissionActionDeps(
         });
         if (!resumed.ok) return { ok: false, errorCode: resumed.code, errorMessage: resumed.message, sessionId: transport.sessionId };
         const automationRpcContext = buildAutomationSessionRpcContext(context, externalRequest);
+        const localActionContext = automationRpcContext.localActionContext;
+        // Project the reviewed Action onto the exact RPC the Session will consume.
+        const reviewedQuestionAnswerDigest = reviewedAnswer && transport.sessionId === sessionId && localActionContext
+          ? computeActionInputApprovalDigestV1(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId, response: request })
+          : undefined;
         const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
         const result = (context?.actionCaller?.kind === 'session' || context?.readSessionActionRpcOrigin)
           && context.authority !== 'present_user' && !externalRequest
@@ -625,6 +646,9 @@ export function createCliPermissionActionDeps(
           method: `${transport.sessionId}:session.user_action.answer`,
           timeoutMs: null,
           ...automationRpcContext,
+          ...(reviewedQuestionAnswerDigest && localActionContext ? { localActionContext: {
+            ...localActionContext, reviewedQuestionAnswerDigest,
+          } } : {}),
           ...(externalRequest && context && params.externalActionMachineRequestPrivateKey
             && params.externalActionMachineInstallationId ? { externalAction: {
               context, effectActionId: 'session.user_action.answer',

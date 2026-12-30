@@ -25,7 +25,8 @@ import {
   CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME,
   parseClaudeCodeNativeAuthProvenance,
 } from '../native/provenance.js';
-import { mapClaudeProviderFailureToUsageDetails } from './usage.js';
+import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
+import { mapClaudeProviderFailureToUsageDetails, readClaudeUsageCreditsRequirement } from './usage.js';
 import type { ClaudeSessionRuntimeIssue } from '../../../runtime/issues/runtimeIssues.js';
 import {
   CLAUDE_OAUTH_ORGANIZATION_REFUSAL_CODE,
@@ -200,13 +201,47 @@ function readClaudeNativeErrorText(record: Record<string, unknown>): readonly un
     return [record.result, ...(Array.isArray(record.errors) ? record.errors : [])];
   }
   if ((record.hook_event_name ?? record.hookEventName) === 'StopFailure') {
-    return [record.message, record.error, record.error_details, record.errorDetails, record.detail];
+    return [...readClaudeStopFailureMessages(record), record.error];
   }
   return [];
 }
 
-type ClaudeSignInFailure = Pick<ClaudeSessionRuntimeIssue, 'code' | 'source' | 'sanitizedPreview'>
+function readClaudeStopFailureMessages(record: Record<string, unknown>): readonly unknown[] {
+  return [record.last_assistant_message, record.lastAssistantMessage, record.message,
+    record.error_details, record.errorDetails, record.detail];
+}
+
+export function readClaudeTerminalRefusalMessage(value: unknown): string | undefined {
+  const record = readRecord(value);
+  if (!record) return undefined;
+  const lines = (record.hook_event_name ?? record.hookEventName) === 'StopFailure'
+    ? readClaudeStopFailureMessages(record) : readClaudeNativeErrorText(record);
+  const text = lines.map(readString).find(line => line !== null);
+  return text === undefined ? undefined : projectPluginFailureText(new Error(text));
+}
+
+/** Claude prefixes the provider's 400 request-error sentence in both the SDK and terminal. */
+export function unwrapClaudeProviderErrorMessage(message: string): string {
+  return message.replace(/^API Error: 400 (?=\S)/u, '');
+}
+
+type ClaudeNativeFailure = Pick<ClaudeSessionRuntimeIssue, 'code' | 'source' | 'sanitizedPreview'>
   & Readonly<{ failureCause: NonNullable<ClaudeSessionRuntimeIssue['failureCause']> }>;
+
+export function readClaudeUsageCreditsFailure(value: unknown): ClaudeNativeFailure | undefined {
+  const record = readRecord(value);
+  const providerErrorCode = readClaudeUsageCreditsRequirement(record);
+  if (!record || !providerErrorCode) return undefined;
+  const text = readClaudeNativeErrorText(record).map(readString).find(line => line !== null);
+  const message = text ? projectPluginFailureText(new Error(text)) : undefined;
+  return {
+    code: normalizeClaudeProviderErrorCode(providerErrorCode),
+    source: 'agent_session_error',
+    ...(message ? { sanitizedPreview: message } : {}),
+    failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode,
+      ...(message ? { providerErrorMessage: message } : {}) },
+  };
+}
 
 const CLAUDE_OAUTH_REVOCATION = /^(?:(?:Please run \/login \u00b7 )?API Error: 401 )?OAuth(?: access)? token (?:has been (?:revoked|expired)|has expired)\.?(?: Re-authenticate to continue\.)?$/u;
 const CLAUDE_SIGN_IN_SENTENCE = /^(?:Not logged in|Please run \/login|Invalid API key)\.?(?:$| \u00b7 )/u;
@@ -217,7 +252,7 @@ export function readClaudeSignInFailure(
   value: unknown,
   usesConfiguredProvider = false,
   definitiveRevocationOnly = false,
-): ClaudeSignInFailure | undefined {
+): ClaudeNativeFailure | undefined {
   const record = readRecord(value);
   if (!record) return undefined;
   const nativeError = record.type === 'error' ? readRecord(record.error) : null;

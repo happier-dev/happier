@@ -1268,8 +1268,8 @@ describe('plugin UI projection family', () => {
         const model = {
             identity: {
                 pluginId: 'acme.preview',
-                localId: 'session-info-overview',
-                qualifiedId: 'acme.preview/session-info-overview',
+                localId: 'overview',
+                qualifiedId: 'acme.preview/overview',
                 occurrenceId: '9',
             },
             visible: true,
@@ -1288,7 +1288,7 @@ describe('plugin UI projection family', () => {
             registry,
             generation: 9,
             pluginUiHostRuntime: {
-                declarative: { modelsByRendererKey: { ['acme.preview\0session-info-overview']: model } },
+                declarative: { modelsByRendererKey: { ['acme.preview\0overview']: model } },
             },
         } as Parameters<typeof buildPluginProjectionV2>[0]).familiesById.pluginUi?.entriesById ?? {};
 
@@ -1305,7 +1305,7 @@ describe('plugin UI projection family', () => {
             },
             renderer: {
                 kind: 'declarative',
-                contributionId: 'session-info-overview',
+                contributionId: 'overview',
                 model,
                 documentSource: { kind: 'resource', resourceId: 'session-overview' },
             },
@@ -1399,7 +1399,7 @@ describe('plugin UI projection family', () => {
             ],
             digest: `sha256:${'4'.repeat(64)}`,
             builtWith: { staging: 'staticDirectory' as const },
-            hostUiApiRange: '^1.0.0',
+            hostUiApiRange: '1.0.0',
         };
         const stableDeclarativeModel = {
             identity: {

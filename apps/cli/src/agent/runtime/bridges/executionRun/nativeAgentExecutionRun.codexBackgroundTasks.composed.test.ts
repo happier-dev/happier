@@ -1,5 +1,5 @@
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support.js';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine.js';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -8,12 +8,6 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { createNativeAgentExecutionRunContextLeaseFactory, createNativeAgentExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
-
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
 
 type NativeFixture = Parameters<Parameters<typeof withCodexNativeAttachFixture>[0]>[0];
 

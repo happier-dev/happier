@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod/mini';
 
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -6,7 +6,9 @@ import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protoc
 
 import type { HomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
 
-const install = `
+import { admitBrokerAccount, brokerAccountClosureSchema, inBrokerTransaction } from './privateBrokerAccountStore';
+
+const install = `${brokerAccountClosureSchema}
     CREATE TABLE IF NOT EXISTS broker_computer_form (
         broker_id text NOT NULL,
         arm_id text NOT NULL,
@@ -100,57 +102,44 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
     const now = input.now ?? (() => Date.now());
     const readRow = async (operationId: string): Promise<OperationRow | undefined> =>
         (await pool.query<OperationRow>('SELECT * FROM broker_computer_operation WHERE operation_id = $1', [operationId])).rows[0];
-    const readForm = async (brokerId: string, armId: string) => {
-        const { rows: [row] } = await pool.query<FormRow>(
+    const readForm = async (brokerId: string, armId: string, database: Pick<Pool, 'query'> = pool) => {
+        const { rows: [row] } = await database.query<FormRow>(
             'SELECT * FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2', [brokerId, armId]);
         return row && { form: formFromRow(row), withdrawn: row.withdrawn, withdrawalReceipt: row.withdrawal_receipt };
     };
-    const inTransaction = async <T>(run: (query: (text: string, values: unknown[]) => Promise<{ rowCount: number | null }>) => Promise<T>): Promise<T> => {
-        const client = await pool.connect();
-        try {
-            await client.query('BEGIN');
-            const done = await run((text, values) => client.query(text, values));
-            await client.query('COMMIT');
-            return done;
-        } catch (error) {
-            await client.query('ROLLBACK').catch(() => undefined);
-            throw error;
-        } finally {
-            client.release();
-        }
-    };
     return {
         readForm,
-        /** False when another form has this name, or when this one was turned off. */
+        /** False when the Account is closed, another form has this name, or this one was turned off. */
         async pinForm(form: PrivateProvisionForm): Promise<boolean> {
-            const inserted = await pool.query(`INSERT INTO broker_computer_form (broker_id, arm_id, home_id, account_id, serialized_arm)
-                VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
-            [form.brokerId, form.armId, form.homeId, form.accountId, form.serializedArm]);
-            if (inserted.rowCount === 1) return true;
-            const current = await readForm(form.brokerId, form.armId);
-            return current !== undefined && !current.withdrawn && current.form.serializedArm === form.serializedArm;
+            const pinned = await admitBrokerAccount(pool, form, async client => {
+                const inserted = await client.query(`INSERT INTO broker_computer_form (broker_id, arm_id, home_id, account_id, serialized_arm)
+                    VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
+                [form.brokerId, form.armId, form.homeId, form.accountId, form.serializedArm]);
+                if (inserted.rowCount === 1) return true;
+                const current = await readForm(form.brokerId, form.armId, client);
+                return current !== undefined && !current.withdrawn && current.form.serializedArm === form.serializedArm;
+            });
+            return pinned === true;
         },
         /**
          * From here on no due time of this form is admitted. Its receipt is kept in place of the form, which stays only while
          * a computer needs it, or while there is no receipt (null) because the Broker no longer has the key to sign one.
          */
         async withdrawForm(brokerId: string, armId: string, receipt: unknown): Promise<void> {
-            await inTransaction(async query => {
-                await query('SELECT 1 FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2 FOR UPDATE', [brokerId, armId]);
-                await query('UPDATE broker_computer_form SET withdrawn = true, withdrawal_receipt = $3::jsonb WHERE broker_id = $1 AND arm_id = $2',
+            await inBrokerTransaction(pool, async client => {
+                await client.query('SELECT 1 FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2 FOR UPDATE', [brokerId, armId]);
+                await client.query('UPDATE broker_computer_form SET withdrawn = true, withdrawal_receipt = $3::jsonb WHERE broker_id = $1 AND arm_id = $2',
                     [brokerId, armId, receipt === null ? null : json(receipt)]);
-                await query(eraseUnneededForm, [brokerId, armId, false]);
+                await client.query(eraseUnneededForm, [brokerId, armId, false]);
             });
         },
         /**
          * Account erasure clears the forms no computer needs. It takes the lock an operation takes before its first
          * request to a provider; one whose computer may exist keeps the form for its exact cleanup.
          */
-        async closeAccountForms(homeId: string, accountId: string): Promise<void> {
-            await inTransaction(async query => {
-                await query('SELECT 1 FROM broker_computer_form WHERE home_id = $1 AND account_id = $2 FOR UPDATE', [homeId, accountId]);
-                await query(`${eraseForm} WHERE form.home_id = $1 AND form.account_id = $2`, [homeId, accountId]);
-            });
+        async eraseAccountForms(client: PoolClient, homeId: string, accountId: string): Promise<void> {
+            await client.query('SELECT 1 FROM broker_computer_form WHERE home_id = $1 AND account_id = $2 FOR UPDATE', [homeId, accountId]);
+            await client.query(`${eraseForm} WHERE form.home_id = $1 AND form.account_id = $2`, [homeId, accountId]);
         },
         async readOperation(operationId: string): Promise<PrivateProvisionOperation | undefined> {
             return operationFromRow(await readRow(operationId));
@@ -163,7 +152,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             brokerId: string; armId: string; operationId: string; scheduledFor: number; leaseExpiresAt: number; maxLeaseSeconds: number;
             occurrenceExpiresAt?: number;
             /** The provider entry the Home named, and what the Broker's own list makes with it; null when it makes nothing new there. */
-            provider: string; launch: HomeComputerLaunch | null;
+            provider: string; launch: HomeComputerLaunch | null; refusalCode?: 'home_compute_policy_excluded' | 'provider_unavailable';
         }>): Promise<Readonly<{ kind: 'admitted'; operation: PrivateProvisionOperation; nativeResult?: AcquireResultV1 }>
             | Readonly<{ kind: 'refused'; code: string }> | Readonly<{ kind: 'replay'; result: unknown }> | null> {
             const { brokerId, armId, operationId, scheduledFor, leaseExpiresAt, provider, launch } = input;
@@ -171,7 +160,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const expiresAt = Math.min(leaseExpiresAt, admittedAt + input.maxLeaseSeconds * 1_000, input.occurrenceExpiresAt ?? Infinity);
             if (expiresAt > admittedAt) {
                 // Only the fresh admission can record that an unavailable entry never reached a provider.
-                const refusal = launch === null ? { kind: 'rejected', code: 'provider_unavailable' } satisfies AcquireResultV1 : null;
+                const refusal = launch === null ? { kind: 'rejected', code: input.refusalCode ?? 'provider_unavailable' } satisfies AcquireResultV1 : null;
                 const { rows } = await pool.query<OperationRow>(`WITH active AS (${activeForm})
                     INSERT INTO broker_computer_operation
                         (operation_id, broker_id, arm_id, scheduled_for, provider_id, launch, lease_expires_at, expires_at, result)
@@ -215,14 +204,14 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
          * same row: either that one came first and there may be a computer (false), or none can follow.
          */
         async closeUnmade(input: Readonly<{ brokerId: string; armId: string; operationId: string; scheduledFor: number; erasure: boolean }>): Promise<boolean> {
-            return await inTransaction(async query => {
-                const closed = await query(`INSERT INTO broker_computer_operation (operation_id, broker_id, arm_id, scheduled_for, result)
+            return await inBrokerTransaction(pool, async client => {
+                const closed = await client.query(`INSERT INTO broker_computer_operation (operation_id, broker_id, arm_id, scheduled_for, result)
                     VALUES ($1, $2, $3, $4, '{"state":"cleaned"}'::jsonb)
                     ON CONFLICT (operation_id) DO UPDATE SET result = excluded.result
                         WHERE broker_computer_operation.result ->> 'kind' = 'rejected'`,
                 [input.operationId, input.brokerId, input.armId, input.scheduledFor]);
                 if (closed.rowCount !== 1) return false;
-                await query(eraseUnneededForm, [input.brokerId, input.armId, input.erasure]);
+                await client.query(eraseUnneededForm, [input.brokerId, input.armId, input.erasure]);
                 return true;
             });
         },
@@ -236,12 +225,12 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             brokerId: string; armId: string; operationId: string; outcome: PrivateProvisionCleaned; erasure: boolean;
         }>): Promise<void> {
             const form = [input.brokerId, input.armId];
-            await inTransaction(async query => {
-                await query('SELECT 1 FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2 FOR UPDATE', form);
-                const recorded = await query('UPDATE broker_computer_operation SET result = $2::jsonb WHERE operation_id = $1',
+            await inBrokerTransaction(pool, async client => {
+                await client.query('SELECT 1 FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2 FOR UPDATE', form);
+                const recorded = await client.query('UPDATE broker_computer_operation SET result = $2::jsonb WHERE operation_id = $1',
                     [input.operationId, json(input.erasure ? { state: 'cleaned' } : input.outcome)]);
                 if (recorded.rowCount !== 1) throw new Error('Private provision operation is not recorded');
-                await query(eraseUnneededForm, [...form, input.erasure]);
+                await client.query(eraseUnneededForm, [...form, input.erasure]);
             });
         },
         async recordNativeProvisionResult(operationId: string, provider: string, result: AcquireResultV1): Promise<void> {

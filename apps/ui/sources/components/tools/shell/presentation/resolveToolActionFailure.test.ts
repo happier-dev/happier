@@ -21,6 +21,13 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
+    it('explains a Home Workflow switch refusal in the Agent’s tool row', () => {
+        const tool = actionCall('workflow.run.start', { ok: false, errorCode: 'feature_disabled',
+            error: 'Workflows are off on this Home', details: { featureId: 'workflows' } });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code: 'feature_disabled',
+            summary: t('automationPages.gate.serverTitle') });
+    });
+
     it.each([{ message: ' Check requires review. ', stderr: 'PRIVATE' }, { message: false, stderr: 'PRIVATE' }, null])('presents intercepted Actions as refused using only their safe reason (%j)', details => {
         const tool = actionCall('session.stop', { ok: false, errorCode: 'action_interception_rejected', error: 'PRIVATE', details });
         const failure = resolveToolActionFailure(tool);
@@ -49,6 +56,15 @@ describe('resolveToolActionFailure', () => {
         expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused',
             code: 'credential_scope_denied', cause: 'access_removed',
             summary: t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) });
+    });
+
+    // Seen live 12-30: a start refused while the plan waited told the person to choose a lower permission mode.
+    it('says quietly that an Agent went beyond what it may do now', () => {
+        const failure = resolveToolActionFailure(actionCall('session.spawn_new', { errorCode: 'permission_exceeds_ceiling',
+            error: 'permission_exceeds_ceiling: This Action is unavailable in plan mode.' }));
+        expect(failure?.outcome).toBe('refused');
+        expect(failure?.summary).toBeTruthy();
+        expect(failure?.summary).not.toBe(t('organizationPolicy.permissionModeChangeRefused'));
     });
 
     it('explains the Machine admission owner Manage refusal', () => {

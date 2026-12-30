@@ -11,6 +11,11 @@ import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { derivePluginAccountContributionRegistrationRights } from '../../../../protocol/src/plugins/contributions/catalog.js';
 import { createPluginRegistrationScope } from '../../../../plugin-sdk/src/registration/scope.js';
 import { invokeConnectedAccountAuthenticationRuntime } from '../../../../cli-common/src/connectedAccounts/authenticationRuntimeDispatcher.js';
+import { formatSharedSavedSecretRefV1 } from '../../../../protocol/src/account/settings/savedSecretReferenceV1.js';
+import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '../../../../protocol/src/connect/executeConfigurationActionV1.js';
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '../../../../protocol/src/connect/legacyConnectedServiceCompatibility.js';
+import { openQualifiedConnectedAccountContentEnvelope, resolveQualifiedConnectedAccountCredentialValuesV1, sealQualifiedConnectedAccountContentEnvelope } from '../../../../protocol/src/connect/qualifiedConnectedAccountContentEnvelope.js';
+import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '../../../../protocol/src/connect/qualifiedConnectedAccountsV4.js';
 
 function credentialStore(values = new Map<string, string>()) {
   return {
@@ -91,6 +96,89 @@ describe('Gemini Connected Account modes', () => {
       'service-account': { kind: 'manual' },
     });
     expect(modes).not.toHaveProperty('legacy-oauth-unsupported');
+  });
+
+  it('refuses blank pasted keys on first setup and replacement and delivers the retained key for launch', async () => {
+    const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors![0]!;
+    const mode = descriptor.authentication.modes.find(mode => mode.id === 'api-key')!;
+    const account = { service: { pluginId: PLUGIN_MANIFEST.id, localId: descriptor.id }, accountId: 'incumbent' };
+    const newAccount = { ...account, accountId: 'new-account' };
+    const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const accounts = new Map<string, ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse>>();
+    const secrets = new Map<string, string>();
+    let resourceCount = 0;
+    const open = (envelope: Parameters<NonNullable<ConnectedServiceConfigurationActionHostV1['openAccountCredential']>>[0]) =>
+      openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope });
+    const host: ConnectedServiceConfigurationActionHostV1 = {
+      assertCurrent() {},
+      async mutatePurposeBindings() { throw new Error('Unexpected purpose write'); },
+      async resolveAgent() { throw new Error('Unexpected Agent lookup'); },
+      async resetQuota() { throw new Error('Unexpected quota reset'); },
+      configurationCatalog: {
+        async resolveMode() { return mode; },
+        async read() { throw new Error('Unexpected catalog read'); },
+        async hasSecret() { throw new Error('Unexpected secret lookup'); },
+        createRevision() { throw new Error('Unexpected catalog revision'); },
+        async write() { throw new Error('Unexpected catalog write'); },
+      },
+      async sealAccountCredential(payload) {
+        return sealQualifiedConnectedAccountContentEnvelope({
+          kind: 'credential', accountMode: 'plain', payload, randomBytes: length => new Uint8Array(length),
+        });
+      },
+      async openAccountCredential(content) { return open(content); },
+      async readAccountCredential(ref) { return accounts.get(ref.accountId) ?? null; },
+      createSavedSecretResourceId: () => `gemini-fixture-${++resourceCount}`,
+      async promoteAccountCredentialSecrets({ credential, secrets: created }) {
+        for (const secret of created) secrets.set(formatSharedSavedSecretRefV1(secret.resourceId), secret.value);
+        accounts.set(credential.ref.accountId, QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+          ref: credential.ref, authenticationModeId: credential.authenticationModeId, content: credential.content,
+          metadata: credential.metadata, revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null,
+        }));
+        return 'applied';
+      },
+      async prepareAccountCredentialSecretRotations({ secrets: rotations }) {
+        return { status: 'prepared', updates: rotations.map(({ resourceId, value }) => ({
+          resourceId, expectedRevision: 1, displayName: 'Gemini key', kind: 'apiKey',
+          storedContent: { t: 'plain', v: { v: 1, name: 'Gemini key', kind: 'apiKey', value } },
+        })) };
+      },
+      async request({ body }) {
+        const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(body);
+        for (const { resourceId, storedContent } of mutation.savedSecretResourceUpdates ?? []) {
+          if (storedContent.t !== 'plain' || storedContent.v.v !== 1) throw new Error('Expected a plain Saved Secret update');
+          secrets.set(formatSharedSavedSecretRefV1(resourceId), storedContent.v.value);
+        }
+        return { success: true, credentialRevision: revision, configurationRevision: null };
+      },
+    };
+    const save = (target: typeof account, token: string, expectedCredentialRevision?: string) =>
+      executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.credentials.save', {
+        account: target, modeId: mode.id, fields: { token }, expectedCredentialRevision,
+      });
+    const invalid = { ok: false, errorCode: 'connected_account_manual_fields_invalid' };
+
+    expect(await save(account, ' fixture-key ')).toEqual({ applied: true, account });
+    expect.soft(await save(newAccount, '   ')).toMatchObject(invalid);
+    expect.soft(await save(account, '   ', revision)).toMatchObject(invalid);
+    expect.soft([...accounts.keys()]).toEqual([account.accountId]);
+    expect.soft([...secrets.values()]).toEqual([' fixture-key ']);
+
+    const held = accounts.get(account.accountId)!;
+    const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+      ref: held.ref, authenticationModeId: held.authenticationModeId, plaintext: open(held.content), metadata: held.metadata,
+    });
+    const { values } = await resolveQualifiedConnectedAccountCredentialValuesV1(payload, async ref => secrets.get(ref) ?? null);
+    const runtime = await activateConnectedAccountRuntime();
+    await expect(runtime.materialize({ kind: 'environment', keys: ['GEMINI_API_KEY'] }, {
+      account, configuration: {
+        target: { kind: 'account', account, modeId: mode.id }, revision: '1', values: {}, async getSecret() { return null; },
+      },
+      credentials: { async get(key) { return values[key] ?? null; } },
+      services: {}, signal: new AbortController().signal,
+    } as Parameters<typeof runtime.materialize>[1])).resolves.toEqual({
+      kind: 'environment', env: { GEMINI_API_KEY: 'fixture-key' },
+    });
   });
 
   it('materializes API keys to requested Gemini environment keys', async () => {

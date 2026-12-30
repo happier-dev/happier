@@ -8,8 +8,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
-import { SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
-import { SessionAutoFollowPreferencesV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { SESSION_FOLLOW_HTTP_PATHS_V1, SetSessionAutoFollowPreferencesRequestSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -399,6 +398,8 @@ describe('Follow exact Home Action transport', () => {
             .toMatchObject({ kind: 'ok', value: { rules: [{ ruleId: 'rule', definition }], coverage: 'partial', continuation: 'next-source-page' } });
         expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver, limit: 1, cursor: 'next-source-page' }, serverId: env.target.id }))
             .toEqual({ kind: 'ok', value: { follows: [], sources: [], rules: [], coverage: 'complete' } });
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver, limit: 1, source: { kind: 'session', sessionId: 'source' } }, serverId: env.target.id }))
+            .toMatchObject({ kind: 'ok', value: { rules: [] } });
     });
     it('reads source followers on the captured Home without opening private rule census', async () => {
         const env = await setup();
@@ -691,7 +692,7 @@ describe('Follow exact Home Action transport', () => {
         const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: env.target.id };
         const unused = async () => { throw new Error('unexpected unrelated transport or preference write'); };
         const settingsDeclarationAction = createSettingsDeclarationAction({
-            host: { os: 'ios', desktop: false }, tauriDesktop: false, readPageGate: () => undefined,
+            host: { os: 'ios', desktop: false }, readPageGate: () => undefined,
             isFeatureEnabled: async () => true, isCurrent: () => current,
             readAccountSettings: async () => settingsDefaults, readLocalSettings: () => localSettingsDefaults,
             writeAccountSettings: unused, mutateAccountSettings: unused, writeLocalSettings: () => { throw new Error('unexpected local preference write'); },
@@ -708,7 +709,7 @@ describe('Follow exact Home Action transport', () => {
             sessionFork: unused, sessionRollback: unused, sessionSpawnNew: unused, pathsListRecent: unused,
             machinesList: unused, serversList: unused, reviewEnginesList: unused, agentsBackendsList: unused,
             agentsModelsList: unused, sessionSendMessage: unused, sessionModeSet: unused, sessionModesList: unused,
-            sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+            sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
             daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
         });
         let preferences = { assigned: false, direct: true, team: false, group: true };
@@ -717,7 +718,10 @@ describe('Follow exact Home Action transport', () => {
             expect(new URL(url).pathname).toBe('/v2/account/session-follow-preferences');
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${env.token('target-account')}`);
             // The real Home admits both wire forms before persisting its four Account columns.
-            if (init?.method === 'PUT') preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            if (init?.method === 'PUT') {
+                const patch = SetSessionAutoFollowPreferencesRequestSchema.parse(JSON.parse(String(init.body)));
+                preferences = { ...preferences, ...patch };
+            }
             return Response.json(preferences);
         });
         const listing = await executor.execute('settings.list', { pageId: 'coordination' }, context);

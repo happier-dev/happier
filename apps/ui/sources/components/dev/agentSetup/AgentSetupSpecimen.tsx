@@ -42,7 +42,7 @@ export function AgentSetupSpecimen(props: Readonly<{ frame: string | null }>) {
     const frame = props.frame ?? 'M1';
     return (
         <View style={styles.page} testID={`agent-setup-specimen-${frame}`}>
-            <SpecimenFrame frame={frame} />
+            <SpecimenFrame key={frame} frame={frame} />
         </View>
     );
 }
@@ -130,6 +130,7 @@ function FakeTerminal(props: Readonly<{ done: boolean }>) {
 }
 
 function SpecimenFrame(props: Readonly<{ frame: string }>) {
+    const [firstAgent, setFirstAgent] = React.useState<MachineAgent | null>(null);
     switch (props.frame) {
         case 'M2':
             return (
@@ -234,6 +235,9 @@ function SpecimenFrame(props: Readonly<{ frame: string }>) {
                             testID="agent-setup-specimen.first"
                             machineName="MacBook Pro"
                             agents={fresh}
+                            chosen={firstAgent}
+                            onChoose={setFirstAgent}
+                            onBack={() => setFirstAgent(null)}
                             phone={props.frame === 'H1p'}
                             renderMark={(agent) => mark(agent, 22)}
                             renderForm={(agent) => (

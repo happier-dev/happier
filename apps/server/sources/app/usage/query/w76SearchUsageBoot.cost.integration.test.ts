@@ -6,8 +6,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { registerSessionEvidenceRoute } from "./registerSessionEvidenceRoute";
-import { projectUsageAnalyticsBatch } from "./readUsageAnalyticsBatch";
-import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryRequest } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
+import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from "./readUsageAnalyticsBatch";
+import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryRequest } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { normalizeUsageQuery } from "@happier-dev/protocol/inputs/usageQuery";
 import { USAGE_SESSION_EVIDENCE_PATH } from "@happier-dev/protocol/usage/usageSessionEvidence";
 
@@ -91,19 +91,10 @@ describe("W76 J5e Server Usage SQL & Batch CPU cost contracts", () => {
             UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1698000000000, endMs: 1700604800000 }, granularity: "week", includeSeries: true }),
             UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1698000000000, endMs: 1700604800000 }, granularity: "day" }),
         ];
-        const snapshots = new Map<string, any>();
-        for (const q of queries) {
-            snapshots.set(getUsageAnalyticsQueryRequestKey(q), {
-                rows: [], legacyReports: [], priceCatalog: { models: [], fetchedAtMs: 0 }, messageCountsBySession: undefined,
-            });
-        }
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const snapshot = await captureUsageAnalyticsBatch(owner.id, queries);
         const stringifySpy = vi.spyOn(JSON, "stringify");
-        const res = await projectUsageAnalyticsBatch(
-            { snapshots, priceCatalog: { models: [], fetchedAtMs: 0 } as any },
-            queries,
-            false,
-            false,
-        );
+        const res = await projectUsageAnalyticsBatch(snapshot, queries, false, false);
         expect(res.results).toHaveLength(10);
         expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(45);
     });

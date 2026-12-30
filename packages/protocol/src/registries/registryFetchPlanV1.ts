@@ -1,22 +1,25 @@
-import type { RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import type { RegistryKindV1, RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
 import type { RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
-import { readGitHubRepositoryV1 } from './formats/github.js';
+import { readRegistryGitHubRepositoryV1 } from './formats/github.js';
 
 export function isUserGitHubRegistrySourceV1(source: RegistrySourceDescriptorV1): boolean {
-  return source.origin.kind === 'user' && 'url' in source && readGitHubRepositoryV1(source.url) !== null;
+  return source.origin.kind === 'user' && 'url' in source && readRegistryGitHubRepositoryV1(source) !== null;
 }
 
 /** D13/R4's single placement decision; the host only executes this ordered plan. */
 export function resolveRegistryFetchPlanV1(input: Readonly<{ host: 'web' | 'native' | 'node';
-  adapter: RegistryFormatAdapterV1; source: RegistrySourceDescriptorV1; op?: 'list' | 'read' | 'files'; themeContent?: true }>): readonly ('direct' | 'daemon')[] {
+  adapter: RegistryFormatAdapterV1; source: RegistrySourceDescriptorV1; op?: 'list' | 'read' | 'files'; kind?: RegistryKindV1; themeContent?: true;
+  hasLocalPackageContent?: boolean }>): readonly ('direct' | 'daemon')[] {
   if (input.host === 'node') return ['direct'];
-  if ('packageContent' in input.source) return ['daemon'];
-  if (input.source.token && readGitHubRepositoryV1(input.source.url)) {
+  if ('packageContent' in input.source) return [input.hasLocalPackageContent ? 'direct' : 'daemon'];
+  if (input.source.token && readRegistryGitHubRepositoryV1(input.source)) {
     return input.host === 'native' ? ['direct'] : ['daemon'];
   }
   // IR-99: platform HTTP cannot read non-GitHub repositories, including
   // retained 0.2 SSH/git/local sources. Their SCM reader lives on the daemon.
   if (input.source.format === 'git' && !input.adapter.browserFetchable(input.source)) return ['daemon'];
+  // A marketplace can be readable in the App while a child needs the Machine's Git reader.
+  if (input.source.format === 'claude-marketplace' && input.kind === 'skill') return ['direct', 'daemon'];
   if (isUserGitHubRegistrySourceV1(input.source)) return ['direct', 'daemon'];
   if (input.host === 'native') {
     if (input.source.format === 'open-vsx' && input.themeContent) return ['daemon'];

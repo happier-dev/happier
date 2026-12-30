@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
-import { StyleSheet, View } from 'react-native';
+import { Animated, StyleSheet, View } from 'react-native';
 import { MultiPaneHost } from './MultiPaneHost';
 import { PaneMainTopAnchor } from './paneMainComposerAnchor';
 import { renderScreen } from '@/dev/testkit';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { registerMountedTabUnsavedChangesGuard, runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
+import type { UnsavedChangesDecision } from '@/utils/ui/promptUnsavedChangesAlert';
 import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 
@@ -35,12 +38,65 @@ describe('MultiPaneHost (overlayDetails)', () => {
         expect(readZIndex(overlayWrapper?.props?.style)).toBeGreaterThan(0);
 
         await screen.pressByTestIdAsync('multi-pane-details-scrim');
-        expect(onCloseDetails).toHaveBeenCalledTimes(0);
+        expect(onCloseDetails).toHaveBeenCalledTimes(1);
         await act(async () => {
             await vi.runAllTimersAsync();
         });
         expect(onCloseDetails).toHaveBeenCalledTimes(1);
     });
+});
+
+it('asks before moving a dirty Details pane and animates the exit only after Discard', async () => {
+    vi.useFakeTimers();
+    setReducedMotionPreferenceOverride(false);
+    // Control the native motion driver while the real presence owner settles from its existing timer.
+    const timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({
+        start: () => undefined, stop: () => undefined, reset: () => undefined,
+    }));
+    let answer: ((decision: UnsavedChangesDecision) => void) | undefined;
+    const requestDecision = vi.fn(() => new Promise<UnsavedChangesDecision>(resolve => { answer = resolve; }));
+    const release = registerMountedTabUnsavedChangesGuard('details-draft', {
+        tag: 'details-draft', isDirtyRef: { current: true }, requestDecision,
+    });
+    function DraftDetailsHost() {
+        const [open, setOpen] = React.useState(true);
+        return <MultiPaneHost main={<Main />} rightPane={null} detailsPane={open ? <View testID="details-draft" /> : null}
+            layout={{ main: 'docked', kind: open ? 'twoPane' : 'single', right: 'hidden', details: open ? 'overlay' : 'hidden' }}
+            rightDockWidthPx={360} detailsDockWidthPx={open ? 520 : 0}
+            onCloseRight={() => undefined}
+            onCloseDetails={() => { void runGuardedTabNavigation(['details-draft'], () => setOpen(false)); }}
+            onCommitRightDockWidthPx={() => undefined} onCommitDetailsDockWidthPx={() => undefined}
+        />;
+    }
+    try {
+        const screen = await renderScreen(<DraftDetailsHost />);
+        await act(async () => { await vi.runAllTimersAsync(); });
+        const exitMotions = () => timing.mock.calls.filter(([, options]) => options.toValue === 0);
+        await screen.pressByTestIdAsync('multi-pane-details-scrim');
+        expect(requestDecision).toHaveBeenCalledTimes(1);
+        expect(exitMotions()).toHaveLength(0);
+
+        await act(async () => { answer?.('keepEditing'); await vi.runAllTimersAsync(); });
+        expect(screen.findByTestId('details-draft')).toBeTruthy();
+        expect(exitMotions()).toHaveLength(0);
+
+        await screen.pressByTestIdAsync('multi-pane-details-scrim');
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(exitMotions()).toHaveLength(0);
+        await act(async () => { answer?.('discard'); });
+        expect(exitMotions()).toHaveLength(1);
+        expect(exitMotions()[0]?.[1].duration).toBeGreaterThan(0);
+        expect(Boolean(screen.findByTestId('multi-pane-details-parked'))).toBe(false);
+        expect(screen.findByTestId('multi-pane-details-overlay')).toBeTruthy();
+        expect(screen.findByTestId('details-draft')).toBeTruthy();
+        await act(async () => { await vi.runAllTimersAsync(); });
+        expect(screen.findByTestId('details-draft')).toBeNull();
+    } finally {
+        release();
+        timing.mockRestore();
+        setReducedMotionPreferenceOverride(null);
+        vi.useRealTimers();
+    }
 });
 
 describe('MultiPaneHost (presentation under an overlay)', () => {

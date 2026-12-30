@@ -183,6 +183,7 @@ async function mount(
   overrides: Partial<Machine> = {},
   summary: HappierStorageSummaryV1 = SUMMARY,
   policyRefused: () => boolean = () => false,
+  worktrees: readonly StorageItemV1[] = WORKTREES,
 ) {
   const serverId = await home.addHome({
     name: 'Widget Home',
@@ -199,28 +200,34 @@ async function mount(
   });
   await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(overrides)]);
   let pile: Array<Record<string, unknown>> = [];
+  let pileRevision = 2;
   const pileResult = () => ({
-    revision: 2,
+    revision: pileRevision,
     items: pile,
     summary: { count: pile.length, freesBytes: 0, droppedSinceLastView: [] },
   });
   const calls: Rpc[] = [];
   transport.rpc.mockImplementation(async (rpc: Rpc) => {
     calls.push(rpc);
-    if (policyRefused()) throw new RpcError('Storage policy is unavailable', 'policy_unavailable');
+    if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET && policyRefused()) {
+      throw new RpcError('Storage policy is unavailable', 'policy_unavailable');
+    }
     const input = rpc.payload ?? {};
     switch (rpc.method) {
       case RPC_METHODS.DAEMON_STORAGE_WATCH:
         return new Promise(() => {});
       case RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST:
-        return { revision: 1, items: WORKTREES };
+        return { revision: 1, items: worktrees };
       case RPC_METHODS.DAEMON_STORAGE_PILE_GET:
         return pileResult();
       case RPC_METHODS.DAEMON_STORAGE_PILE_SET: {
         const remove = (input.remove as string[] | undefined) ?? [];
+        pileRevision += 1;
         pile = [
           ...pile.filter((entry) => !remove.includes(entry.itemId as string)),
-          ...((input.add as Array<Record<string, unknown>> | undefined) ?? []),
+          ...((input.add as Array<Record<string, unknown>> | undefined) ?? []).map((ref) => ({
+            ...ref, identity: { dev: '1', ino: '1', kind: 'directory' }, collectedAt: 1, collectedBy: { kind: 'person', accountId: 'owner' },
+          })),
         ];
         return pileResult();
       }
@@ -323,7 +330,8 @@ describe('Machine storage widgets', () => {
   });
 
   it('Worktrees: Review collects only the ones that can go into the pile, then opens the Worktrees page', async () => {
-    const { screen, pileSets } = await mount('worktrees', 'medium');
+    const caution = worktree('wt-caution', 'needs-a-look', 'caution', 'not_rebuildable');
+    const { screen, pileSets } = await mount('worktrees', 'medium', {}, {}, SUMMARY, () => false, [...WORKTREES, caution]);
     await act(async () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('widget.review')).not.toBeNull(),
@@ -331,6 +339,7 @@ describe('Machine storage widgets', () => {
     });
     const text = screen.getTextContent();
     expect(text).toContain('can be deleted');
+    expect(text).toContain("Review preselects 2 safe worktrees.");
     expect(text).toContain('glass-v2');
     expect(text).not.toContain('materialized');
     expect(text).not.toContain('scm_registered_worktree');
@@ -348,6 +357,17 @@ describe('Machine storage widgets', () => {
     const href = String(routerPush.mock.calls.at(-1)?.[0]);
     expect(href).toContain('/machine');
     expect(href).toContain('page=worktrees');
+  });
+
+  it('Worktrees: a Caution-only Review opens the page without adding anything', async () => {
+    const caution = worktree('wt-caution', 'needs-a-look', 'caution', 'not_rebuildable');
+    const { screen, pileSets } = await mount('worktrees', 'medium', {}, {}, SUMMARY, () => false, [caution]);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(caution.title);
+    expect(screen.getTextContent()).toContain("Choose worktrees in Review.");
+    await screen.pressByTestIdAsync('widget.review');
+    expect(pileSets()).toHaveLength(0);
+    expect(String(routerPush.mock.calls.at(-1)?.[0])).toContain('page=worktrees');
   });
 
   it('Storage: Review collects the verified Safe suggestions (never a Caution one) and opens Storage on that volume', async () => {
@@ -390,7 +410,11 @@ describe('Machine storage widgets', () => {
     expect(work.screen.getTextContent()).toContain('7.5 GB');
     expect(work.screen.getTextContent()).not.toContain('39.5');
     await act(async () => { work.screen.pressByTestId('widget.review'); });
-    expect(String(routerPush.mock.calls.at(-1)?.[0])).toContain('volumeId=work');
+    const { resolveMachinePageTab } = await import('../page/machinePageTabs');
+    const href = String(routerPush.mock.calls.at(-1)?.[0]);
+    const query = new URL(href, 'https://app.test').searchParams;
+    expect(resolveMachinePageTab(Object.fromEntries(query)).params).toEqual({ id: 'storage', volumeId: 'work' });
+    expect(work.pileSets()).toHaveLength(0);
     standardCleanup();
 
     const unknown = await mount('storage', 'medium', { volume: 'scratch' }, {}, multi);
@@ -462,6 +486,43 @@ describe('Machine storage widgets', () => {
     expect(sized.screen.findByTestId('widget.review')).toBeNull();
     expect(sized.screen.getTextContent()).toContain('412 GB free');
     expect(sized.screen.getTextContent()).not.toContain(t('machineStorage.breakdown.canGo'));
+  });
+
+  it.each(['worktrees', 'storage', 'suggestion'] as const)('%s: a second Review leaves what is already collected in the pile', async (kind) => {
+    const { screen, pileSets } = await mount(kind, 'medium');
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull()); });
+    await act(async () => { screen.pressByTestId('widget.review'); });
+    await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
+    await act(async () => { await flushHookEffects({ cycles: 20 }); });
+    const opened = routerPush.mock.calls.length;
+    await act(async () => { screen.pressByTestId('widget.review'); });
+    await vi.waitFor(() => expect(routerPush.mock.calls.length).toBeGreaterThan(opened));
+    // A removal would be sent after the page opens.
+    await act(async () => { await flushHookEffects({ cycles: 20 }); });
+    expect(pileSets().flatMap((call) => call.payload?.remove ?? [])).toEqual([]);
+  });
+
+  it.each([false, true])('Suggestion waits for resources policy and restores Review (cached: %s)', async cached => {
+    let refused = !cached;
+    const { screen, serverId, pileSets } = await mount('suggestion', 'medium', {}, {}, SUMMARY, () => refused);
+    const resolution = await resolveServerCredentialAccountScope(serverId);
+    if (resolution.kind !== 'bound') throw new Error('Widget Home must be bound');
+    const read = () => act(async () => {
+      await machineStorageStore.read({ serverId: resolution.scope.serverId, machineId: 'machine', expectedAccountId: resolution.scope.accountId });
+    });
+    if (cached) {
+      await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull());
+      refused = true;
+      await read();
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('widget.policy.unavailable')).not.toBeNull());
+    expect(screen.findByTestId('widget.review')).toBeNull();
+    expect(pileSets()).toHaveLength(0);
+    refused = false;
+    await read();
+    await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull());
+    await act(async () => { screen.pressByTestId('widget.review'); });
+    await vi.waitFor(() => expect(pileSets()).toHaveLength(1));
   });
 
   it('Storage Large: a suggestion row recomposes to the width the widget gives it, so a phone card never clips the size or the verdict', async () => {

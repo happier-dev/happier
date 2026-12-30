@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { randomUUID } from 'node:crypto';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
@@ -23,7 +24,7 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
-import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { admitSessionCreateReceiptMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
 import { createSessionContentRootUpgradePendingError, readOlderSessionFormatRefusal, resolveSessionBirthEncryption, resolveSessionLaunchInstallation, type OlderSessionFormatRefusal } from '@/api/session/rotatedSessionBirth';
@@ -106,6 +107,10 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     if (status === 409 && readServerRefusalCode(data) === SESSION_RECORD_ASSOCIATION_CONFLICT) {
       throw new SessionCreationCorrespondenceConflictError();
     }
+    if (status === 409) {
+      const updateRequired = readSessionTeamCredentialBindingUpdateRequiredError(data);
+      if (updateRequired) throw updateRequired;
+    }
     if (hasTeamCredentialBindings) {
       const rejection = readSessionTeamCredentialBindingRejectedError(data, status);
       if (rejection) throw rejection;
@@ -181,6 +186,8 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   shouldCommit?: () => boolean;
   /** The caller already proved this Session's tag and is restoring the retained row. */
   retainedSessionId?: string;
+  /** Whether the authenticated row named by retainedSessionId was E2EE. */
+  retainedSessionE2ee?: boolean;
   initialAccess?: SessionInitialAccessDraftV1;
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
   preparedFinalSessionId?: string;
@@ -202,7 +209,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const serverUrl = resolveServerHttpBaseUrl();
 
   const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
-    token: params.credentials.token,
+    credentials: params.credentials,
     serverBaseUrl: serverUrl,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.accountEncryptionCurrentness
@@ -336,7 +343,9 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     : readSessionInitialAccessServerError(response.data, response.status);
   if (initialAccessServerError) throw initialAccessServerError;
   if (isAuthenticationStatus(response.status)) {
-    throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data);
+    throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data, {
+      preserveUnauthorizedRefusal: params.prepareCreationAuthorizationProof !== undefined,
+    });
   }
   if (response.status === 426) {
     const upgradeRequired = readCliClientUpgradeRequired(response.data);
@@ -356,12 +365,10 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     }
   }
   if (response.status !== 200) {
-    const teamCredentialUpdateRequired = readSessionTeamCredentialBindingUpdateRequiredError(response.data);
-    if (teamCredentialUpdateRequired) throw teamCredentialUpdateRequired;
     throw new Error(`Unexpected status from /v1/sessions: ${response.status}`);
   }
 
-  const admission = V2SessionByIdResponseSchema.safeParse(response.data);
+  const admission = answerReader(V2SessionByIdResponseSchema).safeParse(response.data);
   if (!admission.success) throw new Error('Unexpected /v1/sessions response shape');
   const parsed = admission.data;
   if (!parsed || !parsed.session || typeof parsed.session !== 'object') {
@@ -370,7 +377,11 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   if (params.retainedSessionId !== undefined && parsed.session.id !== params.retainedSessionId) {
     throw new SessionCreationCorrespondenceConflictError();
   }
-  const returnedMode = resolveSessionStoredContentEncryptionMode(parsed.session);
+  const rejoining = parsed.created === false || (parsed.created === undefined && params.retainedSessionId !== undefined);
+  const returnedMode = admitSessionCreateReceiptMode(
+    parsed.session, desiredSessionEncryptionMode, rejoining,
+    params.retainedSessionId === undefined ? undefined : params.retainedSessionE2ee,
+  );
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(returnedMode);
   await prepareSessionInitialAccessDataKeyEnvelopes({
     fields: initialAccessFields,

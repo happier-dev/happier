@@ -92,17 +92,20 @@ export function useSessionViewExternalControlFooter(
     externalSessionRuntime,
   });
   const requestNativeImport = useEventCallback(async (target: ExternalSessionNativeImportTarget) => {
-    const receipt: { refusal?: NativeImportMissingCliPresentation } = {};
+    const receipt: { refusal?: NativeImportMissingCliPresentation; convertedSessionId?: string } = {};
     await externalSessionMaterialize.requestMaterialize({
       targetAgent: target.agent,
       targetAgentLabel: target.title,
       sourceMachineLabel: params.takeoverSourceIdentity?.machineLabel ?? undefined,
       onAgentCliMissing: refusal => { receipt.refusal = refusal; },
-      openSession: convertedSessionId => params.router.push(buildScopedSessionRouteHref({
-        sessionId: convertedSessionId, serverId: externalSessionRuntime.sessionServerId ?? sessionRouteServerId ?? null,
-      }) as never),
+      onConverted: convertedSessionId => { receipt.convertedSessionId = convertedSessionId; },
     });
-    return receipt.refusal ?? null;
+    return receipt.convertedSessionId ? { sessionId: receipt.convertedSessionId } : receipt.refusal ?? null;
+  });
+  const openNativeImport = useEventCallback((convertedSessionId: string) => {
+    params.router.push(buildScopedSessionRouteHref({
+      sessionId: convertedSessionId, serverId: externalSessionRuntime.sessionServerId ?? sessionRouteServerId ?? null,
+    }) as never);
   });
   const requestExternalSessionMaterialize = useEventCallback(() =>
     externalSessionMaterialize.requestMaterialize(),
@@ -112,7 +115,7 @@ export function useSessionViewExternalControlFooter(
     externalSessionTakeover.requestTakeoverPreflight(importOnlyOffered
       ? {
         importOnly: requestExternalSessionMaterialize,
-        ...(nativeImportTargets.length ? { nativeImport: { targets: nativeImportTargets, execute: requestNativeImport } } : {}),
+        ...(nativeImportTargets.length ? { nativeImport: { targets: nativeImportTargets, execute: requestNativeImport, openSession: openNativeImport } } : {}),
       } : undefined),
   );
   const requestExternalSessionImport = useEventCallback(async () => {
@@ -120,7 +123,7 @@ export function useSessionViewExternalControlFooter(
     await externalSessionTakeover.requestTakeoverPreflight({
       importOnly: requestExternalSessionMaterialize,
       initialChoice: 'import',
-      nativeImport: { targets: nativeImportTargets, execute: requestNativeImport },
+      nativeImport: { targets: nativeImportTargets, execute: requestNativeImport, openSession: openNativeImport },
     });
     return null;
   });

@@ -1,7 +1,11 @@
 import * as React from 'react';
 import { canonicalSessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import {
+  DEFAULT_DOC_PASSAGE_DISCUSSION_TITLE_V1,
+  deriveDocCommentDiscussionCreationLocalIdV1,
+} from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { defaultDiscussionTaskTitleV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import {
   readDiscussionMentionedParticipantIdsV1,
   readDiscussionMessagePartsV1,
@@ -9,7 +13,11 @@ import {
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
+import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { Modal } from '@/modal';
@@ -34,11 +42,19 @@ import type {
   DiscussionDetailsTarget,
   DiscussionHomeAddress,
 } from './discussionDetailsTarget';
-import {
-  useDiscussionAttachmentSettlement,
-  type DiscussionAttachmentSendSubmission,
-} from './useDiscussionAttachmentDrafts';
+import type { DiscussionAttachmentSendSubmission } from './useDiscussionAttachmentDrafts';
 import { useDiscussionDraft } from './useDiscussionDraft';
+
+function initialParticipantsForAnchor(
+  anchor: DiscussionAnchorV1 | undefined,
+  participants: readonly DiscussionInitialParticipantV1[] = [],
+) {
+  // A native Task supplies Account access. The comment can still mention those Accounts.
+  const allowed = anchor?.kind === 'task' && isInternalTaskReferenceV1(anchor.entry)
+    ? participants.filter(participant => participant.kind !== 'account')
+    : participants;
+  return allowed.length > 0 ? { participants: allowed } : {};
+}
 
 /** The Home's Discussion repository for this Account, mounted on one Discussion or on the list. */
 export function useDiscussionRepository(
@@ -110,6 +126,11 @@ export function useNewDiscussionCreate(
     address: draftAddress,
     composer: false,
   });
+  const anchor = params.anchor;
+  const anchoredTitle = draft.passage ? DEFAULT_DOC_PASSAGE_DISCUSSION_TITLE_V1
+    : anchor?.kind === 'task' ? defaultDiscussionTaskTitleV1(anchor.entry) : null;
+  const expressionMediaDelivery: ExpressionAttachmentDelivery =
+    anchoredTitle || resolveDiscussionCreationTitle({ title: draft.title, text: '' }) ? 'send' : 'draft';
   const resolveAccountMode = React.useCallback(async (signal: AbortSignal) => {
     const context = await captureLazyActionAccountContext(params.scope.serverId, signal, undefined, params.scope);
     try {
@@ -243,19 +264,8 @@ export function useNewDiscussionCreate(
       ? (snapshot.threads[mutation.discussionId]?.summary ?? null)
       : null;
   React.useEffect(() => {
-    const found =
-      createdSummary ??
-      [...snapshot.lists.active.items, ...snapshot.lists.archived.items].find(
-        (item) => item.creationLocalId === activeCreationLocalId,
-      );
-    if (found) void finish(found);
-  }, [
-    activeCreationLocalId,
-    createdSummary,
-    finish,
-    snapshot.lists.active.items,
-    snapshot.lists.archived.items,
-  ]);
+    if (createdSummary) void finish(createdSummary);
+  }, [createdSummary, finish]);
   React.useEffect(() => {
     if (!restoredAttempt || snapshot.mutations[restoredAttempt.creationLocalId])
       return;
@@ -273,9 +283,7 @@ export function useNewDiscussionCreate(
       content,
       ...readDiscussionMentionedParticipantIdsV1(content),
       ...(restoredAttempt.anchor ? { anchor: restoredAttempt.anchor } : {}),
-      ...(restoredAttempt.participants
-        ? { participants: restoredAttempt.participants }
-        : {}),
+      ...initialParticipantsForAnchor(restoredAttempt.anchor, restoredAttempt.participants),
       ...(restoredAttempt.replyTarget
         ? { replyTarget: restoredAttempt.replyTarget }
         : {}),
@@ -304,10 +312,6 @@ export function useNewDiscussionCreate(
       messageLocalId: randomUUID(),
     };
   }, [draft, mutation, repository]);
-  const trackAttachments = useDiscussionAttachmentSettlement(
-    snapshot.mutations,
-  );
-  const anchor = params.anchor;
   const serverId = params.scope.serverId;
   const submit = React.useCallback(
     async (
@@ -324,7 +328,7 @@ export function useNewDiscussionCreate(
         text: readDiscussionMessagePartsV1(content)
           .map((part) => (part.t === 'text' ? part.text : ''))
           .join(''),
-      });
+      }) ?? anchoredTitle;
       if (!title) {
         setTitleRequired(true);
         attachments?.settle('failed', 'canceled');
@@ -341,9 +345,7 @@ export function useNewDiscussionCreate(
           }),
         };
       // Who the person chose to invite goes with this one create, and its retry reuses them.
-      const participants = draft.participants.length
-        ? { participants: draft.participants }
-        : {};
+      const participants = initialParticipantsForAnchor(anchor, draft.participants);
       const itemMode = draft.passage && draft.itemEncryptionMode ? { expectedItemEncryptionMode: draft.itemEncryptionMode } : {};
       const draftSubmission = draft.captureSubmittedCurrentness(
         {
@@ -356,7 +358,7 @@ export function useNewDiscussionCreate(
         { content, composed: textContent, title },
       );
       capture.current = draftSubmission;
-      const created = repository.create({
+      await repository.create({
         ...ids.current,
         title,
         content,
@@ -365,21 +367,18 @@ export function useNewDiscussionCreate(
         ...participants,
         ...itemMode,
         draftSubmission,
-        ...(attachments ? { attachmentSources: attachments.sources } : {}),
+        ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}),
       });
-      await (attachments
-        ? trackAttachments(ids.current.creationLocalId, attachments, created)
-        : created);
     },
     [
       anchor,
+      anchoredTitle,
       composerBlocked,
       dismissRefusal,
       draft,
       mutation,
       repository,
       serverId,
-      trackAttachments,
     ],
   );
   const retry = React.useCallback(
@@ -396,6 +395,7 @@ export function useNewDiscussionCreate(
     composerDisabled,
     createUnavailableLabel,
     commentStorageNotice,
+    expressionMediaDelivery,
     titleRequired,
     setTitleRequired,
     dismissRefusal,

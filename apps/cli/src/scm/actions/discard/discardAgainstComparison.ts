@@ -6,7 +6,7 @@ import { buildReviewUnits, buildScmChangeKeys, buildScmFileReviewUnits, locateCo
 import { revertHunks, type Hunk, type InverseEdit } from '@happier-dev/protocol/diff/hunks';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import type { GuardedFileReplaceResult, GuardedFileAbsenceResult } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
-import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { readCapturedScmComparisonFile } from '@/scm/comparisons/captureScmComparison';
 import type { ScmBackend, ScmBackendContext } from '@/scm/types';
 
 type Params = Readonly<{ entry: ScmComparisonDiscardEntry; context: ScmBackendContext; backend: ScmBackend;
@@ -80,7 +80,7 @@ export async function prepareDiscardAgainstComparison(params: Params): Promise<P
   if (entry.expectedHash !== undefined && entry.expectedHash !== hashBefore) return refused(entry.path, 'FILE_CHANGED', 'File content changed since it was displayed', hashBefore);
   try {
     if (entry.against.comparisonId) {
-      const captured = await readCapturedScmComparison({ cwd: root, comparisonId: entry.against.comparisonId,
+      const captured = await readCapturedScmComparisonFile({ cwd: root, path: entry.path, comparisonId: entry.against.comparisonId,
         source: entry.against.source, ...(params.sessionId ? { sessionId: params.sessionId } : {}) });
       file = captured.comparison.inventory.files.find(candidate => candidate.path === entry.path);
       if (!file || file.evidence.state !== 'available') return refused(entry.path, 'COMPARISON_UNAVAILABLE', 'Comparison file evidence is unavailable', hashBefore);

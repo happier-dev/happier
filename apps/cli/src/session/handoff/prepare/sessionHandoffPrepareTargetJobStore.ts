@@ -4,14 +4,14 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { lazyDefinition, lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { SessionHandoffPrepareTargetRequestSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE, SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 
 import {
   releaseSessionHandoffPrepareTargetJobLease,
@@ -274,6 +274,7 @@ export type SessionHandoffPrepareTargetJobStore = Readonly<{
     observedStatus: SessionHandoffPrepareTargetJobRecord['status'];
     signal: AbortSignal;
   }>) => Promise<void>;
+  waitForCancellation: (input: Readonly<{ jobId: string; signal: AbortSignal }>) => Promise<void>;
   findByHandoffId: (handoffId: string) => Promise<SessionHandoffPrepareTargetJobRecord | null>;
   list: (input?: Readonly<{ handoffId?: string }>) => Promise<readonly SessionHandoffPrepareTargetJobRecord[]>;
   update: (
@@ -621,9 +622,7 @@ async function readPrepareTargetJobFileUnlocked(filePath: string, quarantineInva
       if (quarantineInvalid) await quarantineInvalidPrepareTargetJobFile(filePath);
       return null;
     }
-    const value = normalizePredecessorV2RecoveryActions(decoded);
-    const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema).safeParse(value);
-    return parsed.success ? parsed.data : null;
+    return parseStoredPrepareTargetJob(decoded);
   } catch (error) {
     const nodeError = error as NodeJS.ErrnoException;
     if (nodeError?.code === 'ENOENT') {
@@ -631,6 +630,14 @@ async function readPrepareTargetJobFileUnlocked(filePath: string, quarantineInva
     }
     throw error;
   }
+}
+
+export function buildPrepareJobId(handoffId: string): string {
+  return `prepare_${handoffId}`;
+}
+
+export function buildSourceExportOnlyPrepareJobId(handoffId: string): string {
+  return `source_${handoffId}`;
 }
 
 function selectHandoffJob(records: readonly SessionHandoffPrepareTargetJobRecord[], handoffId: string): SessionHandoffPrepareTargetJobRecord | null {
@@ -683,9 +690,7 @@ async function readPrepareTargetJobFile(filePath: string): Promise<SessionHandof
         async () => await readPrepareTargetJobFileUnlocked(filePath),
       );
     }
-    const value = normalizePredecessorV2RecoveryActions(decoded);
-    const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema).safeParse(value);
-    return parsed.success ? parsed.data : null;
+    return parseStoredPrepareTargetJob(decoded);
   } catch (error) {
     const nodeError = error as NodeJS.ErrnoException;
     if (nodeError?.code === 'ENOENT') {
@@ -693,6 +698,40 @@ async function readPrepareTargetJobFile(filePath: string): Promise<SessionHandof
     }
     throw error;
   }
+}
+
+function parseStoredPrepareTargetJob(value: unknown): SessionHandoffPrepareTargetJobRecord | null {
+  const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema)
+    .safeParse(normalizePredecessorV2RecoveryActions(value));
+  if (!parsed.success) return null;
+  const job = parsed.data;
+  if (job.schemaVersion !== SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1
+    || !job.jobId.startsWith('prepare_') || job.prepareTargetResult || job.cancelRequestedAtMs !== undefined
+    || (job.status.status !== 'pending' && job.status.status !== 'in_progress'
+      && job.status.status !== 'awaiting_user_resume' && job.status.status !== 'awaiting_recovery')) {
+    return job;
+  }
+
+  // The admitted request already validated the publication and normalized its spelling.
+  // Only the stored predecessor field can identify a transfer created by the old writer.
+  const stored = value as { prepareTargetRequest?: { handoffMetadataV2?: Record<string, unknown> } };
+  const publications = stored.prepareTargetRequest?.handoffMetadataV2;
+  if (!publications?.providerBundleTransferPublication || publications.agentBundleTransferPublication) return job;
+
+  const code = SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE;
+  const message = 'This transfer was started before the update. Start it again from the original Session.';
+  return {
+    ...job,
+    lastErrorCode: code,
+    lastErrorMessage: message,
+    status: {
+      ...job.status,
+      status: 'failed',
+      recoveryActions: [],
+      failure: { code, message },
+      ...(job.status.progress ? { progress: { ...job.status.progress, resumable: false } } : {}),
+    },
+  };
 }
 
 /**
@@ -737,51 +776,63 @@ function normalizePredecessorV2RecoveryActions(value: unknown): unknown {
       : {}),
   };
 }
+const waitingForWrites = new Map<string, Set<(record: SessionHandoffPrepareTargetJobRecord) => void>>();
+
 export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
   activeServerDir: string;
 }>): SessionHandoffPrepareTargetJobStore {
   const jobsDirectory = join(input.activeServerDir, 'session-handoff', 'prepare-target-jobs');
-  const waitingForWrites = new Map<string, Set<(record: SessionHandoffPrepareTargetJobRecord) => void>>();
 
   const publishRecord = async (jobPath: string, record: SessionHandoffPrepareTargetJobRecord): Promise<void> => {
     await writeJsonAtomic(jobPath, record);
-    for (const notify of waitingForWrites.get(record.jobId) ?? []) notify(record);
+    for (const notify of waitingForWrites.get(jobPath) ?? []) notify(record);
   };
 
   function resolveJobPath(jobId: string): string {
-    return resolvePrepareTargetJobPath(input.activeServerDir, jobId);
+    return resolve(resolvePrepareTargetJobPath(input.activeServerDir, jobId));
+  }
+
+  async function waitForRecord(
+    jobId: string,
+    signal: AbortSignal,
+    matches: (record: SessionHandoffPrepareTargetJobRecord) => boolean,
+  ): Promise<void> {
+    signal.throwIfAborted();
+    const jobPath = resolveJobPath(jobId);
+    return await new Promise<void>((resolve, reject) => {
+      const waiters = waitingForWrites.get(jobPath) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
+      let settled = false;
+      const finish = (error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        waiters.delete(onWrite);
+        if (waiters.size === 0) waitingForWrites.delete(jobPath);
+        signal.removeEventListener('abort', onAbort);
+        if (error === undefined) resolve();
+        else reject(error);
+      };
+      const onWrite = (record: SessionHandoffPrepareTargetJobRecord) => {
+        if (matches(record)) finish();
+      };
+      const onAbort = () => finish(signal.reason);
+      waiters.add(onWrite);
+      waitingForWrites.set(jobPath, waiters);
+      signal.addEventListener('abort', onAbort, { once: true });
+      // Subscribe before this observational read: an atomic write between the
+      // caller's snapshot and subscription must settle the same wait.
+      void readPrepareTargetJobFileUnlocked(jobPath, false).then(record => {
+        if (record) onWrite(record);
+        else finish();
+      }, finish);
+    });
   }
 
   return {
-    async waitForChange({ jobId, observedStatus, signal }) {
-      signal.throwIfAborted();
-      const jobPath = resolveJobPath(jobId);
-      return await new Promise<void>((resolve, reject) => {
-        const waiters = waitingForWrites.get(jobId) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
-        let settled = false;
-        const finish = (error?: unknown) => {
-          if (settled) return;
-          settled = true;
-          waiters.delete(onWrite);
-          if (waiters.size === 0) waitingForWrites.delete(jobId);
-          signal.removeEventListener('abort', onAbort);
-          if (error === undefined) resolve();
-          else reject(error);
-        };
-        const onWrite = (record: SessionHandoffPrepareTargetJobRecord) => {
-          if (!isDeepStrictEqual(record.status, observedStatus)) finish();
-        };
-        const onAbort = () => finish(signal.reason);
-        waiters.add(onWrite);
-        waitingForWrites.set(jobId, waiters);
-        signal.addEventListener('abort', onAbort, { once: true });
-        // Subscribe before this observational read: an atomic write between the
-        // caller's snapshot and subscription must settle the same wait.
-        void readPrepareTargetJobFileUnlocked(jobPath, false).then(record => {
-          if (record) onWrite(record);
-          else finish();
-        }, finish);
-      });
+    waitForChange({ jobId, observedStatus, signal }) {
+      return waitForRecord(jobId, signal, record => !isDeepStrictEqual(record.status, observedStatus));
+    },
+    waitForCancellation({ jobId, signal }) {
+      return waitForRecord(jobId, signal, record => record.cancelRequestedAtMs !== undefined);
     },
     async write(record, operation) {
       const jobPath = resolveJobPath(record.jobId);
@@ -838,6 +889,12 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
     async findByHandoffId(handoffId) {
       await mkdir(jobsDirectory, { recursive: true });
       const entries = (await readdir(jobsDirectory)).filter(entry => entry.endsWith('.json'));
+      for (const jobId of [buildPrepareJobId(handoffId), buildSourceExportOnlyPrepareJobId(handoffId)]) {
+        const fileName = `${jobId}.json`;
+        if (!entries.includes(fileName)) continue;
+        const record = await readPrepareTargetJobFile(join(jobsDirectory, fileName));
+        if (record?.handoffId === handoffId && record.jobId === jobId) return record;
+      }
       const records = (await Promise.all(entries.map(entry => readPrepareTargetJobFile(join(jobsDirectory, entry)))))
         .filter((record): record is SessionHandoffPrepareTargetJobRecord => record !== null);
       return selectHandoffJob(records, handoffId);

@@ -1102,7 +1102,7 @@ describe('CurrentSessionPresentationRuntime', () => {
                 screen.findByTestId('current-session-presentation-notice-undo')?.props.onBlur?.();
             });
             await act(async () => {
-                await vi.advanceTimersByTimeAsync(5_000);
+                await vi.advanceTimersByTimeAsync(9_000);
             });
             expect(readPresentationNotice()).toBeNull();
         } finally {

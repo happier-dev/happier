@@ -23,7 +23,7 @@ import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPat
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { SignInProvidersRestartBanner } from '../SignInProvidersRestartBanner';
 import { homeCertificateForwardedFormatTitle, homeCertificateIdentityFormatWarning, homeCertificateSectionValue, readHomeCertificateForwardedFormat } from './homeCertificatePresentation';
-import { draftedIssuers, draftedTrustedProxies, draftedValue, type HomeCertificateEntries, type HomeCertificateSectionId } from './homeCertificateSettings';
+import { draftedIssuers, draftedTrustedProxies, draftedValue, stageUnrecordedCertificateChoices, type HomeCertificateEntries, type HomeCertificateSectionId } from './homeCertificateSettings';
 import { HomeCertificateSetupBody, type HomeCertificateSetupStep } from './HomeCertificateSections';
 import { HomeCertificateTest } from './HomeCertificateTest';
 import { useHomeCertificateEditor, type HomeCertificateEditor } from './useHomeCertificateEditor';
@@ -112,14 +112,16 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
     const [step, setStep] = React.useState<SheetStep>('ready');
     const entries = editor.entries;
     const index = STEPS.indexOf(step);
-    const restart = editor.state?.kind === 'restart_needed';
+    const restart = editor.restartPending;
     const { title, subtitle } = heading(step, restart);
 
-    const { save, writing, editable } = editor;
+    const { replaceValues, save, store, writing, editable } = editor;
     const saveControl = React.useRef<HappierFocusable | null>(null);
     const saveAndContinue = React.useCallback(async () => {
+        // The setup asked how to recognise people, so its answer is recorded, the untouched default too.
+        if (entries) replaceValues(stageUnrecordedCertificateChoices(entries, store.getState().values));
         if (await save(saveControl)) setStep('saved');
-    }, [save]);
+    }, [entries, replaceValues, save, store]);
     const openPolicies = React.useCallback(() => {
         onClose();
         router.push(buildSettingHref(homeAdministrationPoliciesPath(context.scope.serverId), HOME_AUTHENTICATION_SETTINGS.settings.enabledMethodIds) as never);
@@ -198,14 +200,14 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
             {step === 'saved' ? (
                 <>
                     <SavedSummary editor={editor} entries={entries} context={context} />
-                    {restart ? <SignInProvidersRestartBanner context={context} home={home} /> : null}
-                    <HomeCertificateTest
-                        context={context}
-                        entries={entries}
-                        restartPending={restart}
-                        onOpenSection={openSection}
-                        testID={`${TESTID}.test`}
-                    />
+                    {restart ? <SignInProvidersRestartBanner context={context} home={home} /> : (
+                        <HomeCertificateTest
+                            context={context}
+                            entries={entries}
+                            onOpenSection={openSection}
+                            testID={`${TESTID}.test`}
+                        />
+                    )}
                 </>
             ) : (
                 <>

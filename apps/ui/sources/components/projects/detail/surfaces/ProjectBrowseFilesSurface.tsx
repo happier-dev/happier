@@ -2,6 +2,7 @@ import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneSco
 import * as React from 'react';
 
 import { resolveOpenDetailsFilePath } from '@/components/workspaces/files/resolveOpenDetailsFilePath';
+import { useRepositoryTreeWorkingTreeNavigation } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 
 import { WorkspaceCodeBrowserView, type WorkspaceCodeLocation } from '@/components/projects/files/code/WorkspaceCodeBrowserView';
@@ -47,6 +48,7 @@ function ProjectFilesPaneContent(props: ProjectFilesPaneSurfaceProps) {
     const chrome = useRepositoryTreePaneChrome({ rootPath: props.scope.rootPath, machineName: machine.sentenceName ?? null,
         scmSnapshot: scm.snapshot, changesReadable: !checkoutReachability.unreachable });
     const fileLinkTarget = useProjectFileLinkTarget(props.workspaceRef, props.scope);
+    const repositoryFileNavigation = useRepositoryTreeWorkingTreeNavigation(fileLinkTarget);
     const fileHref = React.useCallback((path: string) => buildWorkspaceFileLink({ target: fileLinkTarget, path }), [fileLinkTarget]);
     const files = pane.scopeState.files as { revealRequest?: Readonly<{ path: string }> } | undefined;
     return (
@@ -55,6 +57,7 @@ function ProjectFilesPaneContent(props: ProjectFilesPaneSurfaceProps) {
             onOpenFile={props.onOpenFile}
             onOpenFilePinned={props.onOpenFilePinned}
             fileHref={fileHref}
+            repositoryFileNavigation={repositoryFileNavigation}
             fileLinkTarget={fileLinkTarget}
             revealRequest={files?.revealRequest}
             selectedPath={pane.scopeState.selectedPath}

@@ -55,6 +55,15 @@ export function PetsLocalLibrarySection(props: PetsLocalLibrarySectionProps): Re
                             </SettingAnchor>
                         </ItemGroup>
                     </View>
+                    {props.codexDetectionState === 'partial' ? (
+                        <ItemGroup>
+                            <Item
+                                testID="settings-pets-detected-codex-pets-partial"
+                                title={t('settingsPets.detectedCodexPetsPartialTitle')}
+                                mode="info"
+                            />
+                        </ItemGroup>
+                    ) : null}
                     <PetsDetectedCodexState
                         codexDetectionState={props.codexDetectionState}
                         companionSizeScale={props.companionSizeScale}

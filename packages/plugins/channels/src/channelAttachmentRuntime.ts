@@ -78,17 +78,25 @@ async function inlineText(bytes: Uint8Array, mediaType: string): Promise<string 
     if (!normalizedCharset || normalizedCharset === 'utf-8' || normalizedCharset === 'utf8') {
       return UTF8_DECODER.decode(bytes);
     }
-    return new TextDecoder(charset).decode(bytes);
+    let decoder: TextDecoder;
+    try {
+      decoder = new TextDecoder(charset);
+    } catch (error) {
+      if (error instanceof RangeError) return undefined;
+      throw error;
+    }
+    return decoder.decode(bytes);
   }
   if (mime === 'application/pdf') {
-    const { extractText, getDocumentProxy } = await import('unpdf');
-    // PDF.js can transfer its input buffer; preserve the bytes the transfer
-    // owner returned. No page, byte, or text ceiling is imposed here.
-    const pdf = await getDocumentProxy(new Uint8Array(bytes), { verbosity: 0 });
+    const { extractText, getResolvedPDFJS } = await import('unpdf');
+    // PDF.js can transfer its input buffer; keep the original file bytes.
+    // unpdf releases the document it opens for this extraction.
     try {
-      return (await extractText(pdf, { mergePages: true })).text;
-    } finally {
-      await pdf.loadingTask.destroy();
+      return (await extractText({ data: new Uint8Array(bytes), verbosity: 0 }, { mergePages: true })).text;
+    } catch (error) {
+      const { InvalidPDFException, PasswordException } = await getResolvedPDFJS();
+      if (error instanceof InvalidPDFException || error instanceof PasswordException) return undefined;
+      throw error;
     }
   }
   return undefined;

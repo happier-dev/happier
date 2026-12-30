@@ -126,15 +126,15 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
             </View> : null}
         </View> : null}
         {review ? <FactRows facts={describeReviewedForm(review.form)} testID={`${TESTID}-facts`} /> : null}
-        {phase === 'review' && review ? <ApprovalDecisionBar
+        {phase === 'review' && review && hold !== 'taken' ? <ApprovalDecisionBar
             testID={`${TESTID}-review`}
             size="small"
             note={t(review.spoken && canApproveBySpeech ? 'voicePresence.needsYouHint.spoken' : 'voicePresence.needsYouHint.tap')}
-            approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap')) }}
+            approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap', review.form)) }}
             reject={{ label: t('common.edit'), testID: `${TESTID}-edit`, onPress: takeOver }}
             dismiss={{ label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop }}
         /> : null}
-        {phase !== 'review' ? <View style={styles.actions}>
+        {phase !== 'review' || hold === 'taken' ? <View style={styles.actions}>
             {hold === 'taken' && phase !== 'sending'
                 ? <RoundButton size="small" testID={`${TESTID}-hand-back`} title={t('browserPresence.handBack')} onPress={() => run(work.resume())} />
                 : null}
@@ -151,7 +151,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
             {!hold && (phase === 'refused' || phase === 'unconfirmed')
                 ? <RoundButton size="small" display="secondary" testID={`${TESTID}-edit`}
                     title={t(phase === 'refused' ? 'common.edit' : 'browserPresence.takeControl')} onPress={takeOver} /> : null}
-            {phase === 'refused'
+            {phase === 'refused' || (phase === 'review' && !stopBeside)
                 ? <RoundButton size="small" display="inverted" testID={`${TESTID}-cancel`} title={t('common.cancel')} onPress={onStop} /> : null}
         </View> : null}
     </View>;

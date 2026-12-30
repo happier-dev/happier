@@ -92,6 +92,7 @@ type InstalledPluginEntry = Readonly<{
         diagnostics: readonly InstalledPluginDiagnostic[];
     }>;
     diagnostics: readonly InstalledPluginDiagnostic[];
+    organizationPolicy?: InstalledPluginCapabilityEntryV1['organizationPolicy'];
 }>;
 
 type MachineCapabilitiesResponse = Readonly<{
@@ -1871,6 +1872,38 @@ describe('PluginSettingsHomeScreen', () => {
         await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
         expect(readContentProjectionRevision()).toBeGreaterThan(initialContentProjectionRevision);
         expect(projectionDescribeRpc).toHaveBeenCalledTimes(2);
+    });
+
+    it('says in full why a required plugin is missing on this machine, and offers no version of it', async () => {
+        // The record the machine lists for a required plugin it could not get.
+        const pluginId = 'acme.required';
+        const reason = { code: 'plugin_runtime_capability_missing', message: 'Your organization has not configured a plugin catalog on this computer.' };
+        const required = createInstalledPlugin({
+            pluginId, title: pluginId, description: null, version: '', enabled: false,
+            organizationPolicy: { rule: 'required', organization: 'Example' },
+            source: { kind: 'marketplace', locator: pluginId, trustPolicy: 'prompt', installPolicy: 'managed_install', resolvedPath: '' },
+            install: { mode: 'managed_install', manifestVersion: 'unknown', installedPath: null },
+            compatibility: { status: 'load_error', diagnostics: [reason] },
+            diagnostics: [reason],
+        });
+        const versionRow = 'settingsPlugins.accountReleaseSelection.entryTitle';
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([required]));
+        const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, { pluginId }));
+        await waitForHomeGovernance(() => expect(screen.findRowByTitle('settingsPlugins.enablement.machine')).toBeTruthy());
+        const machineRow = screen.findRowByTitle('settingsPlugins.enablement.machine')!;
+        const lines = machineRow.findAll(node => node.props.children === reason.message);
+        expect.soft(lines.length).toBeGreaterThan(0);
+        expect(lines.every(line => line.props.numberOfLines === undefined)).toBe(true);
+        expect(screen.getTextContent()).toContain('organizationPolicy.managedBy');
+        expect.soft(screen.findRowByTitle(versionRow)).toBeFalsy();
+
+        await refreshPresentedMachineTruth(() => {
+            machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([{
+                ...required, version: '1.0.0', enabled: true, compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [],
+            }]));
+        });
+        await waitForHomeGovernance(() => expect(screen.findRowByTitle(versionRow)).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain(reason.message);
     });
 
     it.each([

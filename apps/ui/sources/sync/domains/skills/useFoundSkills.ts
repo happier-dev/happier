@@ -78,7 +78,7 @@ export function useFoundSkills(machineIds: readonly string[]) {
     async (
       machineId: string,
       items: readonly Readonly<{ name: string; path: string }>[],
-    ): Promise<FoundAdoptOutcome | null> => {
+    ): Promise<FoundAdoptOutcome> => {
       const response = await execute('skills.found.adopt', {
         machineId,
         items: items.map(({ name, path }) => ({ name, path })),

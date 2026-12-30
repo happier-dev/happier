@@ -182,6 +182,8 @@ export type HappierSelectionTilesTextRenderer = (input: Readonly<{
   numberOfLines: number;
   /** One line that gives up its middle where the platform draws a middle ellipsis (native); the web draws two runs. */
   ellipsizeMode?: 'middle';
+  /** Centred under the tile's picture (`contentAlign="center"` with a leading preview). */
+  centered?: boolean;
 }>) => ReactNode;
 
 /**
@@ -269,6 +271,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    * (a listing's pictures in a narrow pane stay large).
    */
   minimumTileWidth?: number;
+  /** Card variant. `words`: one row whose tiles are as wide as their words and share what is left, for a few short answers on a phone. */
+  tileWidths?: 'equal' | 'words';
   /**
    * Card variant: how many lines a description may take before it ellipsizes (default 4). The tile
    * is always announced with its whole description.
@@ -291,6 +295,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    * Compact card variant. `center`: the options are short values (an amount, a size), centred in tiles of one fixed
    * height with a description tucked under its value, so describing one tile never changes the group. The outline
    * alone marks the choice. Pair it with `minimumTileWidth` and `minimumColumns` for how many share a row.
+   * A regular card that leads with its preview (`descriptionPlacement="below"`) stands its words centred under the
+   * picture, and the picture on the card itself without a ground of its own.
    */
   contentAlign?: 'start' | 'center';
   renderOptionFooter?: HappierSelectionTileFooterRenderer<T, I>;
@@ -592,7 +598,7 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
           >
             {/* The ring sits on an outer frame with a gap so it reads as a selection, not a border. */}
             <View style={[styles.visualRing, selected ? styles.visualRingSelected : null]}>
-              <View style={[styles.visualPreview, fill && !measuredPreview ? styles.visualPreviewFill : null, previewAspect, option.previewEdge === 'dashed' || option.action !== undefined ? styles.visualPreviewDashed : null]} pointerEvents="none">
+              <View style={[styles.visualPreview, fill && !measuredPreview ? styles.visualPreviewFill : null, previewAspect, option.previewEdge === 'dashed' || option.action !== undefined ? styles.visualPreviewDashed : null]} {...PREVIEW_IS_A_PICTURE}>
                 {option.preview ?? null}
                 {option.previewBadge ? (
                   <View style={styles.visualPreviewBadge}>
@@ -1054,6 +1060,7 @@ const CARD_GAP_PX = 10;
 const CARD_GAP_TIGHT_PX = 8;
 /** A card line not measured yet (the page window's estimate only): a regular and a compact card's minimum height. */
 const CARD_LINE_ESTIMATE_PX = { regular: 92, compact: 48 } as const;
+const WORDS_TILE_FRAME: ViewStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 };
 const FILL_TILE_FRAME: ViewStyle = { width: '100%', maxWidth: '100%', minWidth: 0 };
 
 /** A card's outline and its mark settle on the colour step of the motion scale; nothing in the card moves. */
@@ -1196,12 +1203,14 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   }, [compact, fallbackViewportWidth, gap, minimumColumns, props.options.length, requestedTileWidth, width]);
 
   const minimumTileWidth = requestedTileWidth;
+  const byWords = props.tileWidths === 'words';
   const fittedColumns = useMemo(() => {
+    if (byWords) return Math.max(1, props.options.length);
     let next = Math.min(columns, Math.max(1, props.maximumColumns ?? columns));
     if (!minimumTileWidth || width <= 0) return next;
     while (next > 1 && (width - gap * (next - 1)) / next < minimumTileWidth) next -= 1;
     return next;
-  }, [columns, gap, minimumTileWidth, props.maximumColumns, width]);
+  }, [byWords, columns, gap, minimumTileWidth, props.maximumColumns, props.options.length, width]);
   const tileWidth = useMemo(() => {
     if (width <= 0) return undefined;
     const totalGap = gap * (fittedColumns - 1);
@@ -1239,15 +1248,20 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const hasPreview = compact && option.preview != null;
         // A regular card whose body sits below leads with its preview at the card's width (an option you try on).
         const leadingPreview = !compact && below && option.preview != null;
+        const centered = leadingPreview && props.contentAlign === 'center' ? { centered: true } : {};
+        // Picture cards side by side on a phone: the lines under the title take the smaller step, so the row stays low.
+        const narrowPicture = centered.centered === true && props.tileGap === 'tight';
         const footer = props.renderOptionFooter?.({ option, selected, disabled });
         // Full rows follow the container even while the most recent layout measurement is stale.
         const fillsRow = fittedColumns <= 1 || (option.span === 'row' && !sheet);
-        const ownWidthStyle = fillsRow ? FILL_TILE_FRAME : tileWidth ? { width: tileWidth } : fallbackTileWidthStyle;
+        const ownWidthStyle = fillsRow ? FILL_TILE_FRAME : byWords ? WORDS_TILE_FRAME : tileWidth ? { width: tileWidth } : fallbackTileWidthStyle;
         const tileTestID = option.testID ?? (props.testIdPrefix ? `${props.testIdPrefix}:${option.id}` : undefined);
         // A trailing footer shares the tile's line with the choice, which takes the room the footer leaves.
         const trailing = props.footerPlacement === 'trailing' && !trailingBelow && !sheet && footer != null && footer !== false;
         // A choice's mark keeps the tile's top end beside a trailing footer (option F): the footer stands under it, so
         // an operation ("…") never pushes the check off the corner.
+        // Without a mark the outline says it alone, so it is as strong on a card as on a compact tile.
+        const ringed = compact || props.selectionMark === 'outline';
         const markBeside = trailing && props.selectionMark !== 'outline';
         const selectionMark = action !== undefined ? null : sheet && !(selected && props.selectionMode === 'multiple')
           ? <HappierRadioMarkShape selected={selected} ink={props.colors.selection} quiet={props.colors.glyph} />
@@ -1258,7 +1272,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           : selected ? props.renderGlyph({ glyph: { kind: 'check' }, size: 16, color: props.colors.selection }) : null;
         const subtitleText = (role: 'cardSubtitle') => option.subtitleTruncation === 'middle'
           ? renderMiddleTruncatedTileText(props.renderText, { role, text: option.subtitle!, selected, compact })
-          : props.renderText({ role, text: option.subtitle!, selected, compact, numberOfLines: props.subtitleLines ?? 4 });
+          : props.renderText({ role, text: option.subtitle!, selected, compact: compact || narrowPicture, numberOfLines: props.subtitleLines ?? 4, ...centered });
         const previewSize = hasPreview && props.previewWidth !== undefined
           ? { width: props.previewWidth, height: props.previewWidth / (props.previewAspectRatio ?? props.previewWidth / VISUAL_PREVIEW_HEIGHT_PX) }
           : null;
@@ -1281,9 +1295,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const accessoryOnTitleLine = selectionAccessory !== null && !markBeside && !centeredHeader;
 
         const titleLine = (
-          <View style={[styles.titleLine, accessoryOnTitleLine ? styles.titleLineBesideAccessory : null]}>
+          <View style={[styles.titleLine, accessoryOnTitleLine ? styles.titleLineBesideAccessory : null, centered.centered ? styles.titleLineCentered : null]}>
             <View style={styles.titleText}>
-              {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 0 })}
+              {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 0, ...centered })}
             </View>
             {option.badge ? (
               <View style={styles.badgeInline}>
@@ -1319,10 +1333,10 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
             ]}
           >
             {(hover) => (<>
-            {compact && selected && !sheet ? <View
+            {ringed && selected && !sheet ? <View
               testID={tileTestID ? `${tileTestID}:selection-ring` : undefined}
               pointerEvents="none" aria-hidden
-              style={[styles.selectionRing, { borderColor }]} /> : null}
+              style={[styles.selectionRing, compact ? null : styles.selectionRingCard, { borderColor }]} /> : null}
             <SelectionTilePressable
               {...tileKeyboardProps(index, setFocusedKey)}
               {...hover}
@@ -1354,11 +1368,13 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 compact && !subtitleLine ? styles.tileCompactWithoutSubtitle : null,
                 below ? styles.tilePressableBelow : null,
                 below && compact ? styles.tilePressableBelowCompact : null,
+                narrowPicture ? styles.tilePressableNarrowPicture : null,
                 sheet ? styles.sheetCellPressable : null,
                 valueTiles ? styles.valueTile : null,
+                byWords ? styles.wordsTile : null,
                 // The frame above owns the column's share before measurement; the press target fills it
                 // (a second percentage here would take a share of the share).
-                trailing ? styles.tilePressableTrailing : fillsRow || !tileWidth ? FILL_TILE_FRAME : { width: tileWidth },
+                trailing ? styles.tilePressableTrailing : byWords && !fillsRow ? null : fillsRow || !tileWidth ? FILL_TILE_FRAME : { width: tileWidth },
                 { opacity: pressOpacity(disabled, pressed) },
               ]}
             >
@@ -1367,11 +1383,11 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 {hasSubtitle ? props.renderText({ role: 'cardSubtitle', text: option.subtitle!, selected, compact, numberOfLines: 1 }) : null}
               </> : <>
               {leadingPreview ? (
-                <View style={[styles.cardLeadingPreview, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
-                  pointerEvents="none" aria-hidden>{option.preview}</View>
+                <View style={[styles.cardLeadingPreview, centered.centered ? styles.cardLeadingPreviewBare : null, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
+                  {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View>
               ) : null}
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
-                {hasPreview ? <View style={[styles.cardPreview, previewSize]} pointerEvents="none" aria-hidden>{option.preview}</View> : null}
+                {hasPreview ? <View style={[styles.cardPreview, previewSize]} {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View> : null}
                 <View style={[styles.titleRow, sheet ? styles.titleRowCentered : null, compact ? styles.titleRowCompact : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
                     {option.mark ? (
@@ -1404,7 +1420,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 {markBeside || accessoryOnTitleLine ? null : selectionAccessory}
               </View>
               {below && (hasSubtitle || option.status) ? (
-                <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={[styles.bodyBelow, compact ? styles.bodyBelowCompact : null]}>
+                <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={[styles.bodyBelow, compact ? styles.bodyBelowCompact : null, centered.centered ? styles.bodyBelowPicture : null]}>
                   {hasSubtitle ? subtitleText('cardSubtitle') : null}
                   {option.status ? <View aria-hidden style={compact ? styles.stateBelowCompact : null}>{props.renderText({ role: 'badge', text: option.status, selected, compact, numberOfLines: 1 })}</View> : null}
                 </View>
@@ -1434,7 +1450,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           </CardTileFrame>
         );
   };
-  const gridStyle: ViewStyle[] = [styles.grid, { flexDirection: 'row', flexWrap: 'wrap', gap }];
+  const gridStyle: ViewStyle[] = [styles.grid, { flexDirection: 'row', flexWrap: byWords ? 'nowrap' : 'wrap', gap }];
   const onGridLayout = (event: { nativeEvent: { layout: { width: number } } }) => setWidth(event.nativeEvent.layout.width);
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   if (props.scroll === 'page' && pageTracker !== null) {
@@ -1450,6 +1466,12 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
     </View>
   );
 }
+
+/**
+ * A preview may be the product's own component: no part of it takes the press or keyboard focus. On the web
+ * `pointerEvents` alone isn't enough, since a disabled control inside opens its content to the pointer again.
+ */
+const PREVIEW_IS_A_PICTURE = { pointerEvents: 'none' as const, ...(Platform.OS === 'web' ? { inert: true } : {}) };
 
 const VISUAL_TILE_WIDTH_PX = 112;
 const VISUAL_TILE_MIN_WIDTH_PX = 84;
@@ -1671,6 +1693,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       overflow: 'hidden',
       backgroundColor: colors.previewBackground,
     },
+    cardLeadingPreviewBare: {
+      backgroundColor: 'transparent',
+    },
     cardPreview: {
       width: VISUAL_TILE_WIDTH_PX,
       height: VISUAL_PREVIEW_HEIGHT_PX,
@@ -1713,6 +1738,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       borderRadius: HAPPIER_FIELD_BOX_METRICS.radiusPx - HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
       borderWidth: HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
     },
+    selectionRingCard: {
+      borderRadius: 11,
+    },
     // Tiles of one row share its height; the press target takes the slack so a footer (readiness) sits
     // on the same line in every tile of the row however long the descriptions above it run.
     // One 12 inset on every side (lab deploy-target-step-1129 dt11/dt12); no height floor: a card is as tall as what it
@@ -1745,6 +1773,8 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       paddingBottom: 6,
       justifyContent: 'center',
     },
+    // Answers that share one phone row give their words the room.
+    wordsTile: { paddingHorizontal: 10 },
     // A short value and, inside the same height, the word that qualifies it ("Suggested").
     valueTile: {
       height: VALUE_TILE_HEIGHT_PX,
@@ -1794,6 +1824,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       minWidth: 0,
       marginTop: 6,
     },
+    bodyBelowPicture: { marginTop: 0 },
     bodyBelowCompact: {
       marginTop: HAPPIER_SPACE_STEPS.s4,
       flexGrow: 1,
@@ -1808,6 +1839,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       minHeight: 0,
       flexGrow: 0,
     },
+    tilePressableNarrowPicture: { paddingHorizontal: 5, paddingVertical: 10 },
     tilePressableBelowCompact: {
       flexGrow: 1,
     },
@@ -1912,6 +1944,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       alignItems: 'center',
       columnGap: 8,
       rowGap: 2,
+    },
+    titleLineCentered: {
+      justifyContent: 'center',
     },
     titleText: {
       flexShrink: 1,

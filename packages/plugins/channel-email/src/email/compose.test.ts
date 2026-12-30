@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { simpleParser } from 'mailparser';
 import { describe, expect, it } from 'vitest';
 
-import { composeEmail, emailDeliveryMessageId } from './compose.js';
+import { composeEmail, emailDeliveryMessageId, isEmailDeliveryMessageId } from './compose.js';
 
 const mailbox = 'wilson@batiplus.ch';
 const deliveryKey = 'channel-delivery:brief-session:turn-1';
@@ -17,7 +17,23 @@ describe('emailDeliveryMessageId', () => {
   });
 });
 
+describe('isEmailDeliveryMessageId', () => {
+  it('knows the mails this mailbox sent from the mails of other people', () => {
+    expect(isEmailDeliveryMessageId(emailDeliveryMessageId(deliveryKey, mailbox), mailbox)).toBe(true);
+    expect(isEmailDeliveryMessageId('<colleague-1@batiplus.ch>', mailbox)).toBe(false);
+    expect(isEmailDeliveryMessageId(emailDeliveryMessageId(deliveryKey, 'other@example.com'), mailbox)).toBe(false);
+    expect(isEmailDeliveryMessageId(null, mailbox)).toBe(false);
+  });
+});
+
 describe('composeEmail', () => {
+  it('shows tags and comments of a command as text in the HTML part', async () => {
+    const composed = await composeEmail({ mailbox, recipients: ['owner@batiplus.ch'], deliveryKey, subject: 'Permission',
+      content: { text: 'Run cat <config> now\n\n<!-- rm -rf build -->' } });
+    const mail = await simpleParser(Buffer.from(composed.mime));
+    expect(mail.html).toContain('cat &lt;config&gt; now');
+    expect(mail.html).toContain('&lt;!-- rm -rf build --&gt;');
+  });
   it('embeds a chart as a CID image in the HTML MIME message', async () => {
     const bytes = Uint8Array.from([137, 80, 78, 71]);
     const composed = await composeEmail({

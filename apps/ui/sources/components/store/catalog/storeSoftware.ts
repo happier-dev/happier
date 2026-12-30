@@ -12,6 +12,8 @@ import { useInputFieldOptions } from '@/components/sessions/actions/useInputFiel
 import { EMPTY_INPUT_OPTIONS, type InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope, useEndpointLastConnectedAt } from '@/sync/store/hooks';
 import type { StoreDemand, StoreInstalledInput, StoreItemSummary, StoreListInput } from './storeKinds';
 import { useInstalledScope, type InstalledScopeAdmission } from './storeAccountAdmission';
 
@@ -40,7 +42,13 @@ export function useMachineSetupListingOption(target: StoreSoftwareTarget, demand
 export function useMachineSetupRecipeOptions(target: StoreSoftwareTarget | null | undefined, demand: StoreDemand) {
     const declarationTarget = React.useMemo(() => target ? { scope: target.scope, machine: null } : null, [target?.scope]);
     const admission = useInstalledScope({ scope: declarationTarget?.scope ?? null, machine: null });
-    return useAdmittedMachineSetupRecipeOptions(declarationTarget, demand, admission);
+    const result = useAdmittedMachineSetupRecipeOptions(declarationTarget, demand, admission);
+    // Only the active Account's declarations are on their way; another Account's names may never arrive.
+    const active = useActiveServerAccountScope();
+    const arriving = result.state.status === 'loading' && !!active && !!admission.scope && areServerAccountScopesEqual(active, admission.scope);
+    /** What the rows are named from: the offers, `loading` while they are on their way, `null` when they can't be known. */
+    const offers = result.state.status === 'ready' ? result.state.options : arriving ? 'loading' as const : null;
+    return { ...result, offers };
 }
 
 /** Inert catalog choices use the captured Account's declarations, without Machine probes or installation. */
@@ -97,11 +105,15 @@ function useAdmittedMachineSetupOptions(field: typeof SOFTWARE_FIELD | typeof RE
     const accountDeclarations = usePluginAccountAvailabilityReader(inert ? scope : null, undefined, { enabled: inert && demand.presented });
     const declarations = React.useMemo(() => accountDeclarations?.readInstalledPlugins() ?? null, [accountDeclarations]);
     const awaitingDeclarations = inert && declarations?.kind === 'unavailable' && declarations.code === 'account_availability_not_loaded';
+    // Reading what they offer also loads code the Home serves: a Home that came back is asked again, so a read
+    // that failed while it was away does not stay until a reload.
+    const homeConnectedAt = useEndpointLastConnectedAt();
+    const offeringsKey = inert ? JSON.stringify([refreshKey, homeConnectedAt]) : refreshKey;
     const available = demand.presented && admitted && (inert ? !awaitingDeclarations : presence.reachability === 'reachable');
     const request = { field, draftInput: inert ? {} : { homeId: machine?.serverIdentityId, machineId: machine?.machineId },
         ...(values === undefined ? {} : { values }) };
     const options = useInputFieldOptions({ requests: [request], enabled: available, serverId: scope?.serverId,
-        accountLifetime: admitted ? binding : null, refreshKey });
+        accountLifetime: admitted ? binding : null, refreshKey: offeringsKey });
     const reason = !admitted ? 'missing_option_dependency' : inert ? null : presence.reachability === 'unreachable' ? 'offline'
         : presence.reachability === 'unknown' ? 'unknown' : null;
     const state: InputFieldOptionsState = !demand.presented ? { status: 'ready', options: EMPTY_INPUT_OPTIONS }

@@ -50,6 +50,8 @@ export function resolveExternalSessionBrowseLockedSource(params: Readonly<{
     profile: Pick<AccountProfile, 'connectedServicesV2'> | null | undefined;
     labelsByKey: ExternalSessionBrowseLabels;
     agentSettings?: Readonly<Record<string, unknown>>;
+    /** Scope captured by callers that read settings for a Home independently of focus. */
+    agentSettingsAccountScope?: ServerAccountScope | null;
     projection: PluginProjectionV2 | null | undefined;
     /** See `canBrowseExternalSessions`. */
     interaction?: 'openSession' | 'pickRemoteSessionId';
@@ -59,6 +61,9 @@ export function resolveExternalSessionBrowseLockedSource(params: Readonly<{
     const targetServerId = params.serverId ?? params.accountScope?.serverId ?? null;
     const accountScope = selectActiveServerAccountScopeForServer(params.accountScope, targetServerId);
     const accountInputsAvailable = accountScope !== null;
+    const settingsScope = params.agentSettingsAccountScope === undefined
+        ? accountScope
+        : selectActiveServerAccountScopeForServer(params.agentSettingsAccountScope, targetServerId);
     const profile = accountInputsAvailable ? params.profile : null;
     const sourceOptions = resolveExternalSessionBrowseSourceOptions({
         accountScope,
@@ -66,7 +71,7 @@ export function resolveExternalSessionBrowseLockedSource(params: Readonly<{
         machineId: params.machineId,
         profile,
         labelsByKey: accountInputsAvailable ? params.labelsByKey : {},
-        agentSettings: accountInputsAvailable ? params.agentSettings : undefined,
+        agentSettings: settingsScope ? params.agentSettings : undefined,
         projection: params.projection,
         interaction: params.interaction,
     });

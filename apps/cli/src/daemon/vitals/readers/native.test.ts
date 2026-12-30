@@ -220,6 +220,20 @@ describe('native vitals reader contract', () => {
         const unknown = await read(120_000);
         if (unknown.state === 'reporting') expect(unknown.sample.power).toBeUndefined();
     });
+    it('keeps an explicit Darwin unplug observation in the next sample without an extra probe', async () => {
+        let power = "Now drawing from 'AC Power'\n";
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async command => ({
+            stdout: command === '/helper' ? output(0) : command === '/usr/bin/pmset' ? power : '', stderr: '',
+        }));
+        const reader = createDarwinMachineVitalsReader({ executablePath: '/helper', execFile });
+        const read = (t: number) => reader.read({ sampledAt: t, monotonicMs: t, intervalMs: 2_000, power: true, overviewExtras: false });
+        expect(await read(0)).toMatchObject({ state: 'reporting', sample: { power: { onAC: true } } });
+        power = "Now drawing from 'Battery Power'\n -InternalBattery-0 80%; discharging; 2:00 remaining\n";
+        expect(await reader.readOnAC()).toBe(false);
+        expect(await read(2_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false } } });
+        expect(execFile.mock.calls.filter(([command, args]) => command === '/usr/bin/pmset' && args[1] === 'batt')).toHaveLength(2);
+    });
+
     it.each([2_000, 15_000, 60_000])('shares the minute power observation at a %s ms base cadence', async (intervalMs) => {
         let power = "Now drawing from 'AC Power'\n";
         const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async (command) => ({

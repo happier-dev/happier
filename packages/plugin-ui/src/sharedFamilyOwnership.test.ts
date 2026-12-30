@@ -46,7 +46,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   'Markdown', 'CodeBlock', 'ContentPreview', 'SceneArt', 'CodeEditor',
   'ShareConnectedPeoplePrompt', 'ShareGrantRow', 'ShareHelp', 'ShareLevelControl',
   'SharePrincipalVisual', 'ShareRowAction', 'ShareSheet',
-  'Spinner', 'Status', 'ReviewSeverity', 'HappierReviewFinding', 'HappierReviewFindingBody', 'HappierReviewSummaryHost', 'ReviewPublicationSummaryPreview', 'ReviewPublicationSheet', 'ReviewPublicationEntry', 'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser',
+  'Spinner', 'Status', 'ReviewSeverity', 'HappierReviewFinding', 'HappierReviewFindingBody', 'HappierReviewSummaryHost', 'ReviewPublicationSummaryPreview', 'ReviewPublicationSheet', 'ReviewPublicationEntry', 'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser', 'SessionQuestion',
   'ApprovalPrompt', 'ApprovalFields', 'ApprovalPendingNotice', 'Timeline', 'LogLine',
   'State', 'LoadingState', 'EmptyState', 'ErrorState',
   'Button', 'IconButton',
@@ -138,7 +138,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   // Providers parity S3 (1115): a secret value's masked/revealed text and its reveal/copy controls, host-rendered.
   'SecretValueText', 'SecretValueControls',
   // Providers parity S3a (owner 2026-11-15): the host's saved-secret choice list; the host loads the catalog.
-  'SavedSecretChoiceList',
+  'SavedSecretChoiceList', 'HostedConnectedAccountCredential',
   // Automations everywhere D13: public requests to the one resource controller and subject picker.
   'AutomationsSection', 'AutomationSubjectPicker',
   // C6/C5 (N3 FR1-10): the controlled Memory duplicate choice and the Doc suggested-edit card.
@@ -162,6 +162,8 @@ const APPROVED_CATALOG_VOCABULARY = [
 
 // These author-barrel values build or describe presentation models without mounting UI.
 const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
+  // How wide the buttons inside it are drawn: no UI is mounted.
+  'PinnedLeadAction',
   // The one filter's words in the host's locale (polish lab filters:menu): no UI is mounted.
   'buildCollectionConditionEditorLabels',
   'SELECTION_LIST_STATUS_VARIANTS',
@@ -169,6 +171,8 @@ const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
   'SHARE_DIRECTORY_KINDS',
   'buildDirectorySelectionSection',
   'buildShareSheetSelectionStep',
+  // The name of the control a test step points at, for the App and the QA page: no UI is mounted.
+  'describeWorkflowLocator',
   'fitWidgetBodyRows',
   'formatHappierReviewFindingLocation',
   'formatHappierReviewRange',
@@ -2778,6 +2782,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
   ...[
     { publicName: 'ReviewRunnerPicker', module: 'components/ReviewRunnerPicker.tsx', sharedModule: 'components/ReviewRunnerPicker.tsx', sharedSymbol: 'ReviewRunnerPicker' },
     { publicName: 'ConnectedAccountPurposeTargetChooser', module: 'components/ConnectedAccountPurposeTargetChooser.tsx', sharedModule: 'components/ConnectedAccountPurposeTargetChooser.tsx', sharedSymbol: 'ConnectedAccountPurposeTargetChooser' },
+    { publicName: 'SessionQuestion', module: 'components/SessionQuestion.tsx', sharedModule: 'components/SessionQuestion.tsx', sharedSymbol: 'SessionQuestion' },
     { publicName: 'DetailPage', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailPage' },
     { publicName: 'DetailsPane', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailsPane' },
     { publicName: 'DetailsPaneFooter', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailsPaneFooter' },
@@ -3511,6 +3516,22 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     },
   },
   {
+    publicName: 'HostedConnectedAccountCredential',
+    propTypeName: 'ComponentProps<typeof HostedConnectedAccountCredential>',
+    family: 'Hosted connected-account credential choice',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/HostedConnectedAccountCredential.tsx',
+    sharedSymbol: 'HostedConnectedAccountCredential',
+    pluginOwner: { module: 'components/HostedConnectedAccountCredential.tsx', symbol: 'HostedConnectedAccountCredential' },
+    coreConsumers: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/seo/src/ui/SiteForm.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no hosted credential choice node; the mounted component invokes the credential Actions.' },
+  },
+  {
     publicName: 'SavedSecretChoiceList',
     propTypeName: 'SavedSecretChoiceListProps',
     family: 'Host-mediated saved secret choice',
@@ -3875,7 +3896,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     pluginOwner: { module: 'components/PassiveDocument.tsx', symbol: 'PassiveDocument' },
     coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
     corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderPassiveDocument' },
-    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/document-previews/src/ui/DocumentPreview.tsx' },
+    // document-previews draws it as the default of its `DocumentPage` prop, which this catalog can't read as a tag.
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no document node; the Files host owns the passive frame.' },
   },
@@ -4055,10 +4076,37 @@ function sourceForDeclarativeNodeRenderer(source: string, node: string): string 
   const renderer = ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression)
     && initializer.expression.text === 'declarativeNode' ? initializer.arguments[1] : initializer;
   if (!renderer) return null;
-  if (!ts.isIdentifier(renderer)) return renderer.getText(file);
-  const declaration = declarations.find((candidate) => ts.isIdentifier(candidate.name) && candidate.name.text === renderer.text);
-  const functionDeclaration = file.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === renderer.text);
-  return declaration?.initializer?.getText(file) ?? functionDeclaration?.getText(file) ?? null;
+  const resolveLocal = (name: string) => declarations.find((candidate) =>
+    ts.isIdentifier(candidate.name) && candidate.name.text === name)?.initializer
+    ?? file.statements.find((statement): statement is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(statement) && statement.name?.text === name);
+  const root = ts.isIdentifier(renderer) ? resolveLocal(renderer.text) : renderer;
+  if (!root) return null;
+
+  // A registered adapter can return a local renderer, including on one side of a conditional.
+  // Follow returned calls only, so another node's renderer or a side-effect call earns no credit.
+  const reached = new Set<ts.Node>();
+  const collect = (implementation: ts.Node): void => {
+    if (reached.has(implementation)) return;
+    reached.add(implementation);
+    const followResult = (expression: ts.Expression): void => {
+      if (ts.isConditionalExpression(expression)) {
+        followResult(expression.whenTrue);
+        followResult(expression.whenFalse);
+      } else if (ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) {
+        const target = resolveLocal(expression.expression.text);
+        if (target) collect(target);
+      }
+    };
+    const visitReturn = (node: ts.Node): void => {
+      if (ts.isReturnStatement(node) && node.expression) followResult(node.expression);
+      else if (!ts.isFunctionLike(node)) ts.forEachChild(node, visitReturn);
+    };
+    if (ts.isArrowFunction(implementation) && !ts.isBlock(implementation.body)) followResult(implementation.body);
+    else ts.forEachChild(implementation, visitReturn);
+  };
+  collect(root);
+  return [...reached].map((implementation) => implementation.getText(file)).join('\n');
 }
 
 function groupByFamily(entries: readonly GraduatedFamily[]): Map<string, readonly GraduatedFamily[]> {
@@ -4480,8 +4528,9 @@ describe('graduated shared presentation families (§8.2)', () => {
   });
   it('follows a named declarativeNode renderer without crediting unrelated source', () => {
     const source = [
-      'const renderContainer = () => <HappierStack />;',
+      'function renderStack() { return <HappierStack />; }',
       'const unrelated = () => <HappierList />;',
+      'const renderContainer = () => { unrelated(); return ready ? renderStack() : null; };',
       'const DECLARATIVE_NODE_RENDERERS = Object.freeze({',
       '    stack: declarativeNode(noDisplayText, renderContainer, true),',
       '    list: declarativeNode(noDisplayText, () => <HappierList />),',
@@ -4490,6 +4539,8 @@ describe('graduated shared presentation families (§8.2)', () => {
     const renderer = sourceForDeclarativeNodeRenderer(source, 'stack');
     expect(renderer).toContain('HappierStack');
     expect(renderer).not.toContain('HappierList');
+    expect(sourceForDeclarativeNodeRenderer(source.replace('ready ? renderStack() : null', 'null'), 'stack'))
+      .not.toContain('HappierStack');
     expect(sourceForDeclarativeNodeRenderer(source.replace('renderContainer, true', 'missingRenderer, true'), 'stack'))
       .toBeNull();
   });
@@ -4792,13 +4843,13 @@ describe('graduated shared presentation families (§8.2)', () => {
       'NavigationList.Group',
       'NavigationList.Row',
       'DragSource', 'DropTarget',
-      'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser',
+      'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser', 'SessionQuestion',
       'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
       'DetailsPaneOpenAsPageButton',
       'SetupSteps', 'LocalDateTimeField', 'WidgetGlanceRow', 'DiffStat', 'InlineCode', 'ComposerStatusBadge', 'ThreadMessage', 'ReplyQuote',
       'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
       'CollectionSavedViewsStrip', 'CollectionRowNeedsYouHighlight', 'AccountByline', 'ReturnedAnswerQuote', 'MemoryDuplicateChoice', 'CapabilityAddDetailAction', 'CapabilityListingSections', 'capabilityCollectionAnatomy', 'DocEditProposal', 'ExecutableParticipantPicker',
-      'SecretValueText', 'SecretValueControls', 'SavedSecretChoiceList', 'AutomationsSection', 'AutomationSubjectPicker',
+      'SecretValueText', 'SecretValueControls', 'HostedConnectedAccountCredential', 'SavedSecretChoiceList', 'AutomationsSection', 'AutomationSubjectPicker',
       'AvatarStack', 'CollectionConditionTokens', 'CollectionSpaceIcon', 'CollectionTitleButton',
       'EntityFlatReorderList', 'HorizontalScrollEdgeMask', 'ModalCardFooterActions', 'PageLoadingRows',
       'PlanChecklistCard', 'RegistryShelf', 'RegistryShelfAddControl', 'RegistrySourcesUnavailable',

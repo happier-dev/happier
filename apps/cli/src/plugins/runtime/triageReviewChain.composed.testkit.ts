@@ -69,6 +69,7 @@ import { CHANNEL_STATE_COLLECTION } from '../../../../../packages/plugins/channe
 import {
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
+  githubRepositoryApiPath,
 } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
 import {
@@ -386,12 +387,12 @@ export async function createTriageGithubChainSource(
         });
       if (
         url.pathname ===
-        `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/issues/comments`
+        `${githubRepositoryApiPath(GITHUB_FIXTURE_REPOSITORY_ID)}/issues/comments`
       )
         return http.Response.json([]);
       if (
         url.pathname ===
-        `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/issues/${pullRequest.number}`
+        `${githubRepositoryApiPath(GITHUB_FIXTURE_REPOSITORY_ID)}/issues/${pullRequest.number}`
       )
         return http.Response.json({ ...pullRequest, pull_request: {} });
       if (

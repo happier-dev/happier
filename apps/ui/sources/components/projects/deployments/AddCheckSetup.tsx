@@ -5,7 +5,7 @@ import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNE
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { createHealthCheckSourceInstanceIdV1, EnvironmentHealthCheckSubjectV1Schema } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
-import { preferWorkflowTriggerHealthSourceV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { preferWorkflowTriggerHealthSourceV1, readWorkflowTriggerSourceWatcherConflictV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
@@ -22,10 +22,10 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { addWorkflowTrigger, listWorkflowTriggerPage, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { useMachineListForServer, useMachineListStatusForServer, useServerScopedMachine } from '@/sync/store/hooks';
-import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { isOwnedCheckMachine, useOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
 import { sync } from '@/sync/sync';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
@@ -64,10 +64,11 @@ export function showHealthCheckSetup(lifetime: ServerAccountScopeLifetime, seed:
   });
 }
 
-type SavedSource = Pick<WorkflowTriggerHealthSourceV1, 'automationId' | 'triggerId'> & { templateVersion: number };
+type SavedSourceAddress = Pick<WorkflowTriggerHealthSourceV1, 'automationId' | 'triggerId'>;
+type SavedSource = SavedSourceAddress & Pick<WorkflowTriggerHealthSourceV1, 'observer'> & { templateVersion: number };
 type SavedSourceRead =
   | { kind: 'loading' }
-  | { kind: 'ready'; source: SavedSource | null; sources: readonly Pick<WorkflowTriggerHealthSourceV1, 'automationId' | 'triggerId'>[] }
+  | { kind: 'ready'; source: SavedSource | null; sources: readonly SavedSourceAddress[] }
   | { kind: 'failed'; failure: PluginUiActionFailureV1 };
 
 function workflowActionFailure(error: unknown): PluginUiActionFailureV1 {
@@ -84,8 +85,7 @@ function canOfferHomeForNewCheck(seed: PluginUiOpenAutomationEventRequestV1 | un
     && Object.keys(seed.setupInput).every(key => key === 'v' || key === 'subject' || key === 'environmentName'));
 }
 
-const NO_CHECK_MACHINE_CANDIDATES: readonly string[] = [];
-const readMachineOwnership = (machine: Machine | null) => machine ? !machine.isShared : null;
+const readMachineOwnership = (machine: Machine | null) => machine ? isOwnedCheckMachine(machine) : null;
 
 /** The write owner's typed failure as this host says it: its reason sentence and whether the outcome is known. */
 function presentAddCheckWriteFailure(failure: PluginUiActionFailureV1) {
@@ -142,7 +142,7 @@ export function AddCheckSetup(
         setSourceRead({ kind: 'failed', failure: { ok: false, errorCode: 'source_unavailable' } });
       } else {
         setSourceRead({ kind: 'ready', source: source?.templateVersion === undefined ? null
-          : { automationId: source.automationId, triggerId: source.triggerId, templateVersion: source.templateVersion },
+          : { automationId: source.automationId, triggerId: source.triggerId, observer: source.observer, templateVersion: source.templateVersion },
           sources: healthSources.map(({ automationId, triggerId }) => ({ automationId, triggerId })) });
       }
     }, error => {
@@ -155,6 +155,15 @@ export function AddCheckSetup(
   const [unsettledWrite, setUnsettledWrite] = React.useState<PluginUiActionFailureV1 | null>(null);
   const pin = useSavedHealthWatcherPin();
   const save = useEventCallback(async (settlement: Configured): Promise<PluginEventAutomationSetupSurfaceRefusal | undefined> => {
+    const refuse = (failure: PluginUiActionFailureV1, reason: string, remedyTarget?: SavedSourceAddress) => ({
+      failure, reason, ...(remedyTarget ? { remedy: {
+        label: t('projects.deployments.services.openSavedCheck'),
+        onPress: () => {
+          props.onClose();
+          router.push(buildServiceCheckHref({ ...remedyTarget, serverId: lifetime.scope.serverId }) as never);
+        },
+      } } : {}),
+    });
     let source;
     try {
       if (sourceRead.kind !== 'ready') throw new WorkflowActionError({
@@ -162,6 +171,13 @@ export function AddCheckSetup(
       });
       const saved = sourceRead.source;
       if (saved) {
+        const transport = settlement.trigger.observationTransport;
+        const issue = readWorkflowTriggerSourceWatcherConflictV1(saved.observer,
+          transport.kind === 'durablePush' ? null : transport.watcherMaterializationRef);
+        if (issue) {
+          const failure = { ok: false, errorCode: issue.code, details: { issues: [issue] } } as const;
+          return refuse(failure, presentAddCheckWriteFailure(failure).reason, saved);
+        }
         // Validate the whole native draft against the saved revision from when this sheet opened.
         const { enabled: _enabled, ...trigger } = settlement.trigger;
         const receipt = await updateWorkflowTrigger({ automationId: saved.automationId, triggerId: saved.triggerId,
@@ -186,13 +202,7 @@ export function AddCheckSetup(
       // "Edit the saved source to change its Machine" leads to that saved source (R15).
       const remedyTarget = sourceRead.kind === 'ready'
         ? readAddCheckRefusalRemedyTarget(failure, sourceRead.sources, sourceRead.source) : undefined;
-      return { failure, reason: presented.reason, ...(remedyTarget ? { remedy: {
-        label: t('projects.deployments.services.openSavedCheck'),
-        onPress: () => {
-          props.onClose();
-          router.push(buildServiceCheckHref(remedyTarget) as never);
-        },
-      } } : {}) };
+      return refuse(failure, presented.reason, remedyTarget);
     }
     fireAndForget(sync.refreshAutomations());
     await pin.publish({ lifetime, source, onPublished: props.onClose });
@@ -209,28 +219,22 @@ export function AddCheckSetup(
   const collectorId = props.collectorPlacement ? props.seed?.monitoringMachineId : undefined;
   const serverId = props.lifetime.scope.serverId;
   const ownedCollector = useServerScopedMachine(serverId, collectorId, readMachineOwnership);
-  const inventoryStatus = useMachineListStatusForServer(serverId);
   const needsOwnedMachine = Boolean(collectorId) && ownedCollector !== true;
   const offer = useActiveHomeAlwaysOnOffer(serverId, { enabled: canOfferHomeForNewCheck(props.seed) });
   const homeOffered = offer.kind !== 'unavailable';
-  const inventory = useMachineListForServer(serverId, needsOwnedMachine || homeOffered, true, 'launch');
-  const ownedMachineIds = React.useMemo(() => inventory
-    ? inventory.filter(machine => !machine.isShared).map(machine => machine.id)
-    : NO_CHECK_MACHINE_CANDIDATES, [inventory]);
-  const presence = useMachinePresenceSummaries(serverId, ownedMachineIds, props.lifetime);
-  const fallbackMachineId = ownedMachineIds[presence.findIndex(machine => machine.reachability === 'reachable')];
+  const { machineId: fallbackMachineId, pending: ownedPresencePending, inventoryStatus } = useOwnedCheckMachine(
+    serverId, needsOwnedMachine || homeOffered, props.lifetime);
   const needsFallback = needsOwnedMachine && !fallbackMachineId;
-  const awaitingOwnedPresence = needsFallback && (inventory === null || presence.some(machine => machine.reachability === 'unknown'));
+  const awaitingOwnedPresence = needsFallback && ownedPresencePending;
   const waitingForCollector = needsFallback
     && (inventoryStatus === 'loading' || (inventoryStatus === 'idle' && awaitingOwnedPresence));
   const collectorRefused = needsFallback && inventoryStatus === 'idle' && !awaitingOwnedPresence;
   const seed = React.useMemo(() => {
     if (!seedSourceInstanceId || !props.seed) return undefined;
-    return fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
-  }, [props.seed, fallbackMachineId, seedSourceInstanceId]);
-  const online = presence.some(machine => machine.reachability === 'reachable');
-  const presenceRead = online || (inventoryStatus !== 'loading' && inventory !== null
-    && !presence.some(machine => machine.reachability === 'unknown'));
+    return needsOwnedMachine && fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
+  }, [props.seed, needsOwnedMachine, fallbackMachineId, seedSourceInstanceId]);
+  const online = Boolean(fallbackMachineId);
+  const presenceRead = online || (inventoryStatus !== 'loading' && !ownedPresencePending);
   const [origin, setOrigin] = React.useState<{ from: 'home' | 'machine'; draft?: unknown } | null>(null);
   // Decided once, as the sheet opens: a computer that comes or goes later never moves an open form.
   const opensFrom = origin?.from ?? (!homeOffered ? 'machine' : !presenceRead ? null : online ? 'machine' : 'home');
@@ -319,7 +323,7 @@ export function AddCheckSetup(
                 ok: false, errorCode: failure.reason, requestId: failure.requestId,
                 message: failure.message, details: failure.details, effectAttempted: failure.effectAttempted,
                 failureCause: failure.failureCause, remediation: failure.remediation,
-              }, resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: failure.code }).body);
+              }, resolvePluginEventSourceFailureCopy(failure) ?? t('workflows.problem.targetUnavailable'));
               return <SurfaceStateCard
                 testID={`${props.testID}.unavailable`}
                 size="line"

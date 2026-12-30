@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildSessionRunnerUnavailableRefusal, createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 const boundary = vi.hoisted(() => ({ session: vi.fn(), machine: vi.fn() }));
@@ -59,8 +60,8 @@ describe('session goal controls', () => {
         await expect(sessionGoalGet('session-1', options)).resolves.toEqual({ workState: null });
         await expect(sessionGoalClear('session-1', options)).resolves.toEqual({ ok: true });
         expect(boundary.machine.mock.calls.map(call => call[0])).toEqual([
-            { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2,
-                payload: { sessionId: 'session-1', objective: 'Finish the task', resumeInactiveWithInitialGoal: true } },
+            { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_SET,
+                payload: { sessionId: 'session-1', objective: 'Finish the task' } },
             { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_GET, payload: { sessionId: 'session-1' } },
             { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR, payload: { sessionId: 'session-1' } },
         ]);
@@ -81,7 +82,7 @@ describe('session goal controls', () => {
 
     it('sends inactive wake intent and budget to the exact daemon instead of starting another UI resume path', async () => {
         boundary.machine.mockResolvedValue({ workState: null });
-        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', tokenBudget: null }, { serverId: 'goal-home' }))
+        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', tokenBudget: null, resumeInactiveWithInitialGoal: true }, { serverId: 'goal-home' }))
             .resolves.toEqual({ ok: true });
         expect(boundary.machine).toHaveBeenCalledWith({ machineId: 'goal-machine', serverId: 'goal-home', operationTimeoutMs: null,
             method: 'daemon.sessionGoal.set.v2', payload: { sessionId: 'session-1', objective: 'Finish the task',
@@ -106,9 +107,66 @@ describe('session goal controls', () => {
 
     it('refuses an older daemon wake operation without falling back to a no-wake success', async () => {
         boundary.machine.mockRejectedValue(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }));
-        await expect(sessionGoalSet('session-1', { objective: 'Finish the task' })).resolves.toMatchObject({ ok: false });
+        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', resumeInactiveWithInitialGoal: true })).resolves.toMatchObject({ ok: false });
         expect(boundary.machine).toHaveBeenCalledTimes(1);
         expect(boundary.session).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('requires a conditions acknowledgement and retains old sentence updates (active: %s)', async active => {
+        installSession(active);
+        const transport = active ? boundary.session : boundary.machine;
+        const objective = 'Finish the task';
+        const conditions = [{ kind: 'qualitative' as const, id: 'review', name: 'Checkout review',
+            words: 'Checkout was reviewed.', mustStay: false, proof: 'self' as const }];
+        const legacyGoal = { id: 'goal-1', kind: 'goal', status: 'active', origin: 'vendor', title: objective, updatedAt: 1 };
+        // cli-v0.2.28's legacy Set returns workState with provider Goal facts and no condition revision.
+        const legacySuccess = { workState: { v: 1, backendId: 'codex', updatedAt: 1, items: [legacyGoal] } };
+        const currentSuccess = { workState: { ...legacySuccess.workState, items: [{ ...legacyGoal, revision: 'r1', conditions }] } };
+        const sentence = { objective, resumeInactiveWithInitialGoal: false };
+        const conditionEdit = { ...sentence, conditions };
+        transport.mockResolvedValueOnce(currentSuccess).mockResolvedValueOnce(legacySuccess)
+            .mockRejectedValueOnce(Object.assign(new Error(RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE), {
+                rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+            })).mockResolvedValueOnce(legacySuccess);
+
+        await expect(sessionGoalSet('session-1', conditionEdit)).resolves.toEqual({ ok: true });
+        await expect(sessionGoalSet('session-1', conditionEdit)).resolves.toMatchObject({
+            ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+        await expect(sessionGoalSet('session-1', conditionEdit)).resolves.toMatchObject({
+            ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+        await expect(sessionGoalSet('session-1', sentence)).resolves.toEqual({ ok: true });
+        const conditionMethod = active ? SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS : RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS;
+        const legacyMethod = active ? SESSION_RPC_METHODS.SESSION_GOAL_SET : RPC_METHODS.DAEMON_SESSION_GOAL_SET;
+        expect(transport.mock.calls.map(call => call[0].method)).toEqual([
+            conditionMethod, conditionMethod, conditionMethod, legacyMethod,
+        ]);
+    });
+
+    it('shows a live compound Goal accepted for the end of the turn without requiring its saved conditions yet', async () => {
+        installSession(true);
+        boundary.session.mockResolvedValueOnce({ workState: null, appliesAfterTurn: true });
+        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', conditions: [] })).resolves.toEqual({ ok: true });
+    });
+
+    it('keeps a saved Finish and tells that the Agent was not told', async () => {
+        installSession(true);
+        boundary.session.mockResolvedValueOnce({ workState: null, agentGoalFailure: 'codex_goal_thread_unavailable' });
+        await expect(sessionGoalSet('session-1', { status: 'complete' })).resolves.toEqual({ ok: true, agentGoalFailure: 'codex_goal_thread_unavailable' });
+    });
+
+    it('preserves the retiring runner refusal on a conditions edit', async () => {
+        installSession(true);
+        const refusal = buildSessionRunnerUnavailableRefusal();
+        boundary.session.mockResolvedValueOnce(refusal).mockRejectedValueOnce(createRpcCallError(refusal));
+
+        await expect(sessionGoalSet('session-1', { conditions: [] })).resolves.toMatchObject({
+            ok: false, errorCode: refusal.errorCode, failureCause: refusal.failureCause,
+        });
+        await expect(sessionGoalSet('session-1', { conditions: [] })).resolves.toMatchObject({
+            ok: false, errorCode: refusal.errorCode, failureCause: refusal.failureCause,
+        });
     });
 
     it('uses the opened runtime controls and returns malformed or transient failures truthfully', async () => {

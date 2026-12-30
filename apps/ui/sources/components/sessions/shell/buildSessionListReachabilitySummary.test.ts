@@ -83,6 +83,30 @@ describe('buildSessionListReachabilitySummary', () => {
         }
     });
 
+    it('refreshes the original label when a distinct Machine takes the same name', () => {
+        const original = createMachineFixture({ id: 'one', metadata: { ...createMachineFixture().metadata!, displayName: 'Build box', host: 'runner-a' } });
+        const unrelated = createMachineFixture({ id: 'two', metadata: { ...createMachineFixture().metadata!, displayName: 'Office', host: 'office' } });
+        const duplicate = createMachineFixture({ id: 'three', metadata: { ...createMachineFixture().metadata!, displayName: 'Build box', host: 'runner-b' } });
+        const serverId = 'display-home';
+        const rows = [original, unrelated].map(machine => buildSessionListRenderableFromSession(createSessionFixture({
+            id: 'session-' + machine.id, serverId,
+            metadata: { ...createSessionFixture().metadata!, machineId: machine.id, host: machine.metadata!.host },
+        })));
+        const input = {
+            cache: createSessionListReachabilitySummaryCache(),
+            listItems: rows.map(row => ({ type: 'session' as const, serverId, sessionId: row.id })),
+            machinesById: new Map([original, unrelated].map(machine => [machine.id, machine])),
+            workspaceRefs: [],
+            resolveSessionRenderable: (item: { sessionId: string }) => rows.find(row => row.id === item.sessionId) ?? null,
+        };
+        const first = buildSessionListReachabilitySummary(input);
+        expect(first.displayById.get('session-one')?.machineLabel).toBe('Build box');
+        input.machinesById.set(duplicate.id, duplicate);
+        const second = buildSessionListReachabilitySummary(input);
+        expect(second.displayById.get('session-one')?.machineLabel).toBe('Build box · runner-a');
+        expect(second.displayById.get('session-two')).toBe(first.displayById.get('session-two'));
+    });
+
     it('derives only the dependent Session rows for one changed Machine', () => {
         const machines = Array.from({ length: 10 }, (_, i) => createMachineFixture({ id: `keyed-${i}` }));
         const rows = Array.from({ length: 50 }, (_, i) => buildSessionListRenderableFromSession(createSessionFixture({

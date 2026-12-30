@@ -162,11 +162,11 @@ describe('collecting a row into the pile (the pile is the one authority, ruling 
       item('f', '/r/f', 'forbidden'),
       item('c', '/r/c', 'check'),
     ];
-    expect(describeStorageGroupCollect(rows, [])).toBe('unchecked');
-    expect(describeStorageGroupCollect(rows, [ref('a', '/r/a')])).toBe('mixed');
+    expect(describeStorageGroupCollect(rows, [])).toEqual({ state: 'unchecked', availableCount: 2 });
+    expect(describeStorageGroupCollect(rows, [ref('a', '/r/a')])).toEqual({ state: 'mixed', availableCount: 1 });
     expect(
       describeStorageGroupCollect(rows, [ref('a', '/r/a'), ref('b', '/r/b')]),
-    ).toBe('checked');
+    ).toEqual({ state: 'checked', availableCount: 0 });
     expect(
       describeStorageGroupCollect([item('k', '/r/k', 'keep')], []),
     ).toBeNull();
@@ -271,7 +271,7 @@ describe('the pile bar states (lab rs PM)', () => {
         receipt: { kind: 'emptied', count: 2, freedBytes: 300 },
         checking: null,
       }),
-    ).toEqual({ kind: 'freed', count: 2, freedBytes: 300 });
+    ).toEqual({ kind: 'ready', count: 2, freesBytes: 9 });
   });
 
   it('after a partial Empty says what is left and why, and never repeats the original Trash total', () => {

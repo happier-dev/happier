@@ -1,13 +1,13 @@
 import type { LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
 
-import type { LiveActivityRemoteUpdateSender } from './sendLiveActivityRemoteUpdate';
+import type { LiveActivityRemoteUpdateOptions, LiveActivityRemoteUpdateSender, LiveActivityRemoteUpdateSettlement } from './sendLiveActivityRemoteUpdate';
 
 export type LiveActivityRemoteSenderCandidate = Readonly<{
   serverId?: string | null;
   sendLiveActivityRemoteUpdateAsync?: (
     request: LiveActivityRemoteUpdateRequestV1,
-    options?: Readonly<{ encryptedContentOnly?: boolean }>,
-  ) => Promise<unknown>;
+    options?: LiveActivityRemoteUpdateOptions,
+  ) => Promise<LiveActivityRemoteUpdateSettlement>;
 }>;
 
 export function resolveLiveActivityRemoteSender(

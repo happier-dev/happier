@@ -2,27 +2,38 @@ import { createExternalOAuthFinalizeContinuationV1, type ExternalOAuthFinalizeAu
 import { KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite, type KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChallenge';
 
 import { encodeBase64 } from '@/encryption/base64';
-import type { ServerFetch } from '@/sync/http/client';
+import { bufferResponse } from '@/sync/http/bufferResponse';
+import type { ServerFetch, ServerResponseRequest } from '@/sync/http/client';
+import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { authChallengeProofV3, readReportedHomeAddress } from './challenge';
 import { discoverAccountProofSuite } from './discoverAccountProofSuite';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
+import { signInWithUnansweredKey, type UnansweredKeySignInEndpoint } from './signInWithUnansweredKey';
 
 export async function finalizeKeyedExternalOAuth(input: Readonly<{
     providerId: string;
-    pending: Pick<ExternalOAuthFinalizeAuthRequest, 'pending' | 'proof' | 'username' | 'reset' | 'contentPublicKey' | 'contentPublicKeySig' | 'termsAcceptance'>;
+    pending: Pick<ExternalOAuthFinalizeAuthRequest, 'pending' | 'proof' | 'username' | 'reset' | 'resetConfirmation' | 'contentPublicKey' | 'contentPublicKeySig' | 'termsAcceptance'>;
     secret: Uint8Array;
     expectedAudience: Required<KeyChallengeV2Audience>;
     credentialKind: 'account' | 'account_directory';
     bootstrapping: boolean;
     request: ServerFetch;
+    /** Provisioning can commit after the screen closes, so read its answer on a request independent of that screen. */
+    provisioningFinalize?: Readonly<{
+        request: ServerResponseRequest;
+        endpoint: UnansweredKeySignInEndpoint;
+        onIssued?: () => void;
+        onUnconfirmed: (secret: Uint8Array) => Promise<void>;
+    }>;
     ownsCustody: () => Promise<boolean>;
     signal?: AbortSignal;
 }>): Promise<Response> {
     const operation = createExternalOAuthFinalizeContinuationV1({ providerId: input.providerId, ...input.pending });
-    const post = (path: string, body: object) => input.request(path, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: input.signal,
-    }, { includeAuth: false, retry: 'none' });
+    const postInit = (body: object): RequestInit => ({
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const post = (path: string, body: object) =>
+        input.request(path, { ...postInit(body), signal: input.signal }, { includeAuth: false, retry: 'none' });
     const requireCustody = async () => {
         input.signal?.throwIfAborted();
         if (!await input.ownsCustody()) throw new DOMException('Authentication cancelled', 'AbortError');
@@ -50,7 +61,43 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
             ...input.pending, challengeId: challenge.challengeId, proofSuite,
             publicKey: encodeBase64(proof.publicKey), signature: encodeBase64(proof.signature),
         };
-        return await post(`/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize`, payload);
+        const path = `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize`;
+        const provisioning = input.provisioningFinalize;
+        if (!provisioning) return await post(path, payload);
+
+        let issued = false;
+        let refused = false;
+        /** What the person gets when the Home has no Account for this key. */
+        let withoutAccount: () => Response;
+        try {
+            const answer = await provisioning.request(path, postInit(payload), {
+                includeAuth: false, retry: 'none',
+                onIssued: () => {
+                    input.signal?.throwIfAborted();
+                    issued = true;
+                    provisioning.onIssued?.();
+                },
+            }, async (response) => {
+                refused = !response.ok;
+                return await bufferResponse(response);
+            });
+            // This sign-in works once: used up, it can mean the browser sent the request twice and the first one made the Account.
+            const refusal: unknown = answer.status === 400 ? await answer.clone().json().catch(() => null) : null;
+            const used = typeof refusal === 'object' && refusal !== null && 'error' in refusal
+                && (refusal.error === 'invalid-pending' || refusal.error === 'invalid-signature');
+            if (!used) return answer;
+            withoutAccount = () => answer;
+        } catch (error) {
+            if (!issued || refused || !isTransientConnectivityError(error)) throw error;
+            withoutAccount = () => { throw error; };
+        }
+        const token = await signInWithUnansweredKey({
+            ...provisioning.endpoint, confirmAlternateAddress: false,
+        }, input.secret).catch(async () => {
+            await provisioning.onUnconfirmed(input.secret).catch(() => {});
+            return null;
+        });
+        return token ? Response.json({ success: true, accountCreated: true, token }) : withoutAccount();
     };
     if (input.bootstrapping) return await redeem('ed25519');
     const { result } = await discoverAccountProofSuite({

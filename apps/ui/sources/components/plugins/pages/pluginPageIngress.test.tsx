@@ -17,6 +17,8 @@ import type { UnsavedChangesDecision } from '@/utils/ui/promptUnsavedChangesAler
 import { withInternalRouteQueryParams } from '@/utils/path/routeUtils';
 import { createPluginPageOpenSurfaceHandler, PluginPageLaunchInputScope, usePluginPageExplicitNavigation, usePluginPageLaunch, usePluginPageLaunchInputStaging } from './pluginPageNavigation';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { buildHomeQrInviteDeepLink, consumeHomeQrInviteRestoreHandoff } from '@/auth/pairing/pairingUrl';
 import { redirectNativeSystemPath } from '@/utils/url/nativeAppLink';
 import { encodeBase64 } from '@/encryption/base64';
@@ -108,6 +110,32 @@ it('opens a temporary page as an ordinary one when its opener has no Workspace t
     });
     expect(await open({ destination: binding.destination, presentation: 'temporary', subPath })).toEqual({ ok: true });
     expect(pushed).toEqual([route]);
+});
+
+it('opens an admitted cold Session after the native workspace restores', async () => {
+    native.platform = 'android';
+    native.pathname = '/';
+    const href = '/session/cold-notification?serverId=server-1';
+    let openSession: (() => void) | undefined;
+    function NotificationIngress() {
+        const navigate = usePluginPageExplicitNavigation();
+        openSession = () => navigate(href);
+        return null;
+    }
+    const value: WorkspaceNavigationContextValue = {
+        active: false, inputPending: true,
+        state: createWorkspaceState({ id: 'home', target: { kind: 'home', params: {} }, pinned: false, preview: false }),
+        canGoBack: false, canGoForward: false, openHref: () => false,
+        activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+        navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+        registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+    };
+    const screen = await renderScreen(<WorkspaceNavigationProvider value={value}><NotificationIngress /></WorkspaceNavigationProvider>);
+    await act(async () => { openSession!(); });
+    expect(native.pushes).toEqual([]);
+
+    await screen.update(<WorkspaceNavigationProvider value={{ ...value, inputPending: false }}><NotificationIngress /></WorkspaceNavigationProvider>);
+    expect(native.pushes).toEqual([href]);
 });
 
 async function mountIngress(options: Readonly<{ cold?: boolean; restoreLayout?: boolean; retained?: boolean; initialSubPath?: string }> = {}) {

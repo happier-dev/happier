@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -17,7 +19,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { AccountApiTokenBearerV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 
 const analysis = { leadId: 'northstar', score: 84, summary: 'Strong fit', nextStep: 'Call Maya' };
-const publicKey = Buffer.alloc(32, 1).toString('base64url');
+const publicKey = Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES, 1).toString('base64url');
 const spawnTokenId = '11111111-1111-4111-8111-111111111111';
 const sessionTokenId = '22222222-2222-4222-8222-222222222222';
 const expiredTokenId = '33333333-3333-4333-8333-333333333333';
@@ -176,7 +178,7 @@ test('the live page reuses the embed credential issuer and returns only its chil
   assert.deepEqual({ ...calls[0].input, embedPublicKey: '<ephemeral>' }, {
     sessionId: 'verdant-session', reason: 'open', embedPublicKey: '<ephemeral>',
   });
-  assert.match(calls[0].input.embedPublicKey, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(Buffer.from(calls[0].input.embedPublicKey, 'base64url').byteLength, XWING_DRAFT11_PUBLIC_KEY_BYTES);
   assert.doesNotMatch(JSON.stringify(bootstrap), /tokenId/);
 
   await assert.rejects(createLivePageBootstrap({

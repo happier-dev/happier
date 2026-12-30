@@ -9,7 +9,8 @@ import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { DOCUMENT_TAB_BAR_METRICS as B } from '@/components/ui/navigation/DocumentTabStrip';
 import { t } from '@/text';
-import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
+import { selectWorkspaceVisibleGroup } from '../workspaceState';
 import { executeWorkspaceUiAction } from '../workspaceActionRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { WorkspaceGroupTabs } from './WorkspaceGroupTabs';
@@ -91,7 +92,7 @@ function WorkspaceTitleBarSegments(props: Readonly<{
                             catalog={props.catalog}
                             focused={workspace.state.focusedGroupId === segment.group.id}
                             placement="bar"
-                            trailing={segment.last ? <WorkspaceSplitButton workspace={workspace} /> : undefined}
+                            trailing={segment.last ? <WorkspaceSplitButton workspace={workspace} geometry={props.geometry} /> : undefined}
                         />
                     </View>
                 </React.Fragment>
@@ -101,15 +102,22 @@ function WorkspaceTitleBarSegments(props: Readonly<{
 }
 
 /** Split right for the focused pane, admitted by its measured width like every other split. */
-function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationContextValue }>) {
-    const { workspace } = props;
-    const split = React.useCallback(() => {
-        const groupId = workspace.state.focusedGroupId;
-        fireAndForget(executeWorkspaceUiAction({ actionId: 'workspace.split', input: { groupId, direction: 'right' } }, href => {
-            const navigation = workspace.navigationForTab(workspace.state.groups[groupId].activeTabId);
+function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationContextValue; geometry: WorkspaceBarGeometry }>) {
+    const { state, desktopPresentation, navigationForTab } = props.workspace;
+    const presentation = useWorkspacePresentationVisibility(desktopPresentation);
+    const groupId = state.focusedGroupId;
+    const group = state.groups[groupId];
+    const tabId = group ? selectWorkspaceVisibleGroup(state, group, presentation).activeTabId : '';
+    const { subscribe, getFocusedSplitRight } = props.geometry;
+    const measured = React.useSyncExternalStore(subscribe, getFocusedSplitRight, getFocusedSplitRight);
+    if (!tabId) return null;
+    const available = measured.groupId === groupId ? measured.available : null;
+    const split = () => {
+        fireAndForget(executeWorkspaceUiAction({ actionId: 'workspace.split', input: { groupId, tabId, direction: 'right' } }, href => {
+            const navigation = navigationForTab(tabId);
             (navigation.pushRetainingCurrent ?? navigation.push)(href);
         }), { tag: 'Workspace.split' });
-    }, [workspace]);
+    };
     return (
         <IconButton
             testID="workspace-split-right"
@@ -123,6 +131,8 @@ function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationCo
             tooltip={t('workspaceBar.splitRight')}
             shortcutCommandId="workspace.splitRight"
             tooltipPlacement="bottom"
+            disabled={available !== true}
+            disabledReason={available === false ? t('entityDragDrop.pane.tooNarrow') : undefined}
             onPress={split}
         />
     );

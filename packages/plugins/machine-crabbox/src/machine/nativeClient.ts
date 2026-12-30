@@ -227,7 +227,6 @@ export class CrabboxCoordinatorClient {
             }, signal, checkpointID ? '/from-checkpoint' : '');
             if (!lease) return { status: 'unknown', resource, code: 'native_transport_unknown' };
             if (checkpointID && lease.checkpointID !== checkpointID) throw new CrabboxNativeError('native_identity_mismatch');
-            if (lease.state === 'released') return { status: 'refused', resource, code: 'native_lease_ended', nativeCause: { localCause: 'native_lease_ended' } };
             if (lease.keep !== true) return { status: 'unknown', resource, code: 'native_retention_unconfirmed' };
             const observation = observe(resource, lease);
             return { status: 'allocated', resource: observation.resource, observation };

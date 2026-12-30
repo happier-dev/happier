@@ -13,6 +13,8 @@ import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } f
 
 export { ExternalActionRequestIdV1Schema };
 
+export const EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE = 'The request could not be authorized. Check access before retrying.';
+
 const ExternalActionHttpErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_action',
   'invalid_envelope',

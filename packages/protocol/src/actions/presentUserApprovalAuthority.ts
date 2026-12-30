@@ -1,4 +1,5 @@
 import { isPreparedHostedDeploymentActionV1 } from '../deployments/deploymentDeployIntentV1.js';
+import { hasManagedInventoryDeleteTargetV1, MANAGED_DELETE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DECISION_ACTION_IDS } from './actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
@@ -40,8 +41,9 @@ export function isPublicLinkCreationActionV1(actionId: string): boolean {
  */
 export function hasWorkflowTriggerArmingInputV1(actionId: string, input: unknown): boolean {
   if (actionId !== WORKFLOW_TRIGGER_ADD_ACTION_ID && actionId !== WORKFLOW_TRIGGER_UPDATE_ACTION_ID) return false;
-  const { armingCustody, termsAcceptance } = readRecord(input);
-  return armingCustody !== undefined || termsAcceptance !== undefined;
+  const { armingCustody, termsAcceptance, observationOnly, patch } = readRecord(input);
+  return armingCustody !== undefined || termsAcceptance !== undefined
+    || readRecord(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? observationOnly : patch).brokerDelivery !== undefined;
 }
 
 export function isPrivateSearchConsoleEnrollmentInputV1(actionId: string, input: unknown): boolean {
@@ -50,7 +52,7 @@ export function isPrivateSearchConsoleEnrollmentInputV1(actionId: string, input:
     : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(request.patch).cloudGrowth
     : undefined;
   const growth = readRecord(target);
-  return growth.jobKind === 'gsc_sync' && readRecord(growth.secret).issuer === 'private_broker';
+  return growth.jobKind === 'gsc_sync' && growth.secret === undefined;
 }
 
 type InputClause = (spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>, input: unknown) => boolean;
@@ -60,6 +62,7 @@ type InputClause = (spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>, input: u
  * have no input read its keys, so a clause added here is both enforced and said ("some uses must be done in Happier").
  */
 const PRESENT_USER_INPUT_CLAUSES: Readonly<Record<string, InputClause>> = {
+  [MANAGED_DELETE_ACTION_ID_V1]: (_spec, input) => hasManagedInventoryDeleteTargetV1(input),
   [DEPLOYMENT_DEPLOY_ACTION_ID_V1]: (spec, input) => isPreparedHostedDeploymentActionV1(spec.id, input),
   [DEPLOYMENT_ROLLBACK_ACTION_ID_V1]: (spec, input) => isPreparedHostedDeploymentActionV1(spec.id, input),
   'projects.prepare': (spec, input) => isProjectSetupTrustRequestV1(spec.id, input),

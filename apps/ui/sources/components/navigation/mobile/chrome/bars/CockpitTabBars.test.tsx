@@ -6,7 +6,7 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { MetadataSchema } from '@happier-dev/session-core/state';
 
 import { renderScreen as renderRealScreen } from '@/dev/testkit/render/renderScreen';
-import { createMachineFixture, createSessionFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, createSessionViewerFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import type { ScmStatus } from '@/sync/domains/state/storageTypes';
 import { getUiListsModalMockRef, installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
@@ -19,10 +19,10 @@ import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlain
 const settingWrites = vi.hoisted(() => ({ calls: [] as Array<{ address: unknown; value: unknown }> }));
 vi.mock('@/components/settings/catalog/useSettingActionWriter', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/components/settings/catalog/useSettingActionWriter')>(),
-    useSettingActionWriter: () => async (address: unknown, value: unknown) => {
+    useSettingActionWriter: () => Object.assign(async (address: unknown, value: unknown) => {
         settingWrites.calls.push({ address, value });
         return { ok: true, result: {} };
-    },
+    }, { isCurrent: () => true, isAccountCurrent: () => true }),
 }));
 
 let translationPrefix = 'en';
@@ -49,6 +49,7 @@ const surfacePlacementsState: { value: NonNullable<LocalSettings['navigationSurf
 // The bar's width decides what fits; 800 is wide enough for everything, 390 is an iPhone.
 const windowState = vi.hoisted(() => ({ width: 800 }));
 const swipeSettingsState = vi.hoisted(() => ({ always: false, swipe: true }));
+const labelSettingsState = vi.hoisted(() => ({ show: true }));
 const reachableMachineState = vi.hoisted(() => ({
     target: null as { machineId: string; basePath: string } | null,
 }));
@@ -107,7 +108,7 @@ async function seedCockpitState(element: React.ReactNode) {
     const route = readSessionRoute(element);
     storage.setState({ settings: { ...storage.getState().settings,
         tabBarGitBadgeMode: badgeSettingsState.gitBadgeMode, tabBarOpenTabsBadgeEnabled: badgeSettingsState.openTabs,
-        tabBarShowLabels: true, tabBarSize: 'regular',
+        tabBarShowLabels: labelSettingsState.show, tabBarSize: 'regular',
         sessionCockpitSwipeAlwaysSessionsEnabled: swipeSettingsState.always,
         sessionCockpitSwipeNavigationEnabled: swipeSettingsState.swipe,
     }, isDataReady: true });
@@ -133,7 +134,8 @@ async function seedCockpitState(element: React.ReactNode) {
                     ...sessionMetadataState.ownerMetadataView,
                 })
                 : undefined;
-        const session = createSessionFixture({ id: route.sessionId, serverId,
+        // A running Session: the bar reads its computer's state only while a Session is inactive.
+        const session = createSessionFixture({ id: route.sessionId, serverId, active: true,
             metadata, metadataLayoutVersion: sessionMetadataState.metadataLayoutVersion, ownerMetadataView,
             ...(sessionMetadataState.accessLevel ? { accessLevel: sessionMetadataState.accessLevel } : {}),
         });
@@ -220,6 +222,7 @@ describe('cockpit tab bars', () => {
         windowState.width = 800;
         swipeSettingsState.always = false;
         swipeSettingsState.swipe = true;
+        labelSettingsState.show = true;
         reachableMachineState.target = null;
         fixtureSessionServerId = undefined;
         collaborationAdmissionState.state = 'unavailable';
@@ -293,11 +296,16 @@ describe('cockpit tab bars', () => {
             // Open files kept on the bar is a page, so Top draws a strip (Chat alone keeps its bottom slot).
             navigationSurfacePlacementsV1: { pageTabs: { session: 'top' }, sessionTabBar: { orderedIds: [], placements: { tabs: 'pinned' } } },
         } }));
-        const screen = await renderRealScreen(<InjectedAuthProvider credentials={null}>
-            <SystemMobileBottomChrome model={{ kind: 'sessionCockpit', props }} hidden={false} />
-        </InjectedAuthProvider>);
+        const content = (activeSurface: 'chat' | 'browse') => <InjectedAuthProvider credentials={null}>
+            <SessionPhonePageStrip {...props} activeSurface={activeSurface} />
+            <SystemMobileBottomChrome model={{ kind: 'sessionCockpit', props: { ...props, activeSurface } }} hidden={false} />
+        </InjectedAuthProvider>;
+        const screen = await renderRealScreen(content('chat'));
         const native = screen.findByType(SystemTabBar);
-        expect(native.props.items.map((item: { id: string }) => item.id)).toEqual(['browse', 'git', 'companion', 'terminal', 'more']);
+        expect(native.props.items.map((item: { id: string }) => item.id)).toEqual(['companion', 'browse', 'git', 'more']);
+        expect(native.props.selectedId).toBe('more');
+        const chatSelected = () => screen.findHostByTestId('session-phone-page-strip:chat')?.props.accessibilityState?.selected;
+        expect(chatSelected()).toBe(true);
         await act(async () => native.props.onPress('more'));
         expect(screen.findByType(DropdownMenu).props.open).toBe(true);
         // Open files is on the top strip, so the one bottom More does not repeat it.
@@ -305,6 +313,12 @@ describe('cockpit tab bars', () => {
         expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'customize' })]));
         await act(async () => native.props.onPress('browse'));
         expect(onSurfacePress).toHaveBeenCalledWith('browse');
+        await screen.update(content('browse'));
+        expect(screen.findByType(SystemTabBar).props.selectedId).toBe('browse');
+        expect(chatSelected()).toBe(false);
+        await screen.update(content('chat'));
+        expect(screen.findByType(SystemTabBar).props.selectedId).toBe('more');
+        expect(chatSelected()).toBe(true);
     });
 
     it('publishes no Session chrome commit for an unrelated Session arrival', async () => {
@@ -373,7 +387,7 @@ describe('cockpit tab bars', () => {
         try {
             const preview = await renderRealScreen(renderPreview({ orderedIds: [], placements: {} }));
             expect(preview.findHostByTestId('session-cockpit-preview-tab-git')).not.toBeNull();
-            await preview.update(renderPreview({ orderedIds: ['terminal', 'browse'], placements: { git: 'hidden', tabs: 'overflow' } }));
+            await preview.update(renderPreview({ orderedIds: ['terminal', 'browse'], placements: { terminal: 'pinned', git: 'hidden', tabs: 'overflow' } }));
             expect(preview.findHostByTestId('session-cockpit-preview-tab-git')).toBeNull();
             expect(preview.findHostByTestId('session-cockpit-preview-tab-terminal')).not.toBeNull();
             expect(preview.findHostByTestId('session-cockpit-preview-tab-tabs')).toBeNull();
@@ -927,7 +941,39 @@ describe('cockpit tab bars', () => {
         expect(pressed).toEqual(['browser']);
     });
 
+    it('updates the companion request badge live and on reopen from the Home count', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { resolveSessionViewerProjectionUpdate } = await import('@/sync/domains/session/readState/sessionViewer');
+        const element = <MountedSessionCockpitTabBar sessionId="sess_1" serverId="srv_1" activeSurface="chat"
+            terminalTabAvailable={false} openDetailsTabCount={0} onSurfacePress={() => {}} />;
+        await seedCockpitState(element);
+        async function publishCount(userAction: number, version: number) {
+            const session = storage.getState().sessions.sess_1!;
+            const viewer = resolveSessionViewerProjectionUpdate({
+                ...createSessionViewerFixture(),
+                remainingNativeRequestCountsV1: { permission: 0, userAction, sharedActionConfirmation: 0,
+                    agentStateVersion: 1, pendingVersion: version },
+            }, session.viewer);
+            await act(async () => storage.getState().applySessions([{ ...session, viewer, pendingVersion: version }]));
+        }
+        await publishCount(2, 1);
+        let screen = await renderRealScreen(element);
+        const label = () => screen.findHostByTestId('session-cockpit-tab-companion')?.props.accessibilityLabel;
+        expect.soft(label()).toContain('sessionCompanion.needsYouA11y');
+        await publishCount(1, 2);
+        expect.soft(label()).toContain('sessionCompanion.needsYouA11y');
+        await publishCount(0, 3);
+        expect(label()).not.toContain('sessionCompanion.needsYouA11y');
+        await screen.unmount();
+        screen = await renderRealScreen(element);
+        expect(label()).not.toContain('sessionCompanion.needsYouA11y');
+        await publishCount(1, 4);
+        expect(label()).toContain('sessionCompanion.needsYouA11y');
+    });
+
     it('puts Chat and the default tools on the bar and lists the rest, pinnable, in the shared More', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        labelSettingsState.show = false;
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         windowState.width = 390;
 
@@ -941,7 +987,7 @@ describe('cockpit tab bars', () => {
             />,
         );
 
-        for (const id of ['chat', 'browse', 'git', 'companion', 'terminal']) {
+        for (const id of ['chat', 'companion', 'browse', 'git']) {
             expect(screen.findHostByTestId(`session-cockpit-tab-${id}`)).toBeTruthy();
         }
         expect(screen.findHostByTestId('session-cockpit-tab-tabs')).toBeNull();
@@ -949,7 +995,7 @@ describe('cockpit tab bars', () => {
         const items = (await openMore(screen, 'session')).props.items as readonly Record<string, unknown>[];
         // One More presentation for every detail kind (orchestrator ruling 11-04): what is behind More,
         // pages before companions, never a second copy of the bar, then Customize.
-        expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['tabs', 'navigation', 'browser', 'services', 'customize']));
+        expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['tabs', 'terminal', 'navigation', 'browser', 'services', 'customize']));
         const behind = items.filter((item) => item.category !== 'pinned').map((item) => item.id);
         expect(behind).not.toContain('git');
         expect(behind).not.toContain('browse');
@@ -963,7 +1009,7 @@ describe('cockpit tab bars', () => {
     it('renders shared placement ordering and omits hidden tools from the bar and More', async () => {
         surfacePlacementsState.value = { sessionTabBar: {
             orderedIds: ['terminal', 'browse', 'git'],
-            placements: { git: 'hidden', companion: 'overflow', tabs: 'hidden' },
+            placements: { terminal: 'pinned', git: 'hidden', companion: 'overflow', tabs: 'hidden' },
         } };
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         const screen = await renderScreen(<MountedSessionCockpitTabBar sessionId="sess_1" activeSurface="chat"
@@ -981,6 +1027,8 @@ describe('cockpit tab bars', () => {
     });
 
     it('scrolls a bar of more tools than fit, and hands the horizontal axis to it', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        labelSettingsState.show = false;
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         const { useCockpitBarScrolls } = await import('./cockpitBarScrollState');
         const observed: boolean[] = [];
@@ -1020,6 +1068,8 @@ describe('cockpit tab bars', () => {
 
     // Owner 11-10: More is never replaced; the tool opened from it rides the bar just before More while open.
     it('makes room for the waiting pill: a bar the pill would overfill scrolls while it shows, and rests again after', async () => {
+        // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+        labelSettingsState.show = false;
         windowState.width = 390;
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         // Chat, five tools and More fill a 390 px bar exactly.
@@ -1074,7 +1124,7 @@ describe('cockpit tab bars', () => {
         const menu = await openMore(screen, 'session');
         const items = menu.props.items as readonly Record<string, unknown>[];
         const pinnedRows = items.filter((item) => item.category === 'pinned').map((item) => item.id);
-        expect(pinnedRows).toEqual(expect.arrayContaining(['browse', 'git', 'companion', 'terminal']));
+        expect(pinnedRows).toEqual(['companion', 'browse', 'git']);
         expect(menu.props.categoryTitles).toEqual({ pinned: 'en:phoneNav.bar.pinnedSection' });
         const ids = items.map((item) => item.id);
         expect(ids.indexOf('git')).toBeGreaterThan(ids.indexOf('services'));
@@ -1361,6 +1411,8 @@ it('projects addressed Discussion phone choices without reading shared desktop c
 // One bar rule (owner 11-06): Bar items that do not fit scroll; nothing moves to More on its own, and
 // items placed in More stay there. Every detail bar takes it from the shared presentation.
 it('scrolls a Project bar whose pinned pages do not fit, and keeps More to what was placed there', async () => {
+    // Icon bar: with names on, only the measured names say what fits (phoneBarLabels.webLayout.real).
+    labelSettingsState.show = false;
     const { ProjectCockpitTabBar } = await import('./ProjectCockpitTabBar');
     const { useCockpitBarScrolls } = await import('./cockpitBarScrollState');
     const observed: boolean[] = [];
@@ -1417,6 +1469,17 @@ it('folds a phone bar to one More that lists every item, showing the selected on
     expect(screen.findHostByTestId('project-cockpit-tab-more')?.props.accessibilityLabel).toContain('code');
     const items = (await openMore(screen, 'project')).props.items.map((item: { id: string }) => item.id);
     expect(items).toEqual(expect.arrayContaining(['overview', 'code', 'changes', 'scripts', 'services', 'context', 'customize']));
+    await screen.unmount();
+});
+it('leaves the open page to the tabs on top, so the folded More does not repeat it', async () => {
+    const { ProjectCockpitTabBar } = await import('./ProjectCockpitTabBar');
+    const { CockpitBarFoldedContext } = await import('../pageBarChromeFold');
+    surfacePlacementsState.value = { pageTabs: { project: 'top' } };
+    const screen = await renderScreen(<CockpitBarFoldedContext.Provider value={true}>
+        <ProjectCockpitTabBar pages={await projectPages()} workspaceRefId="workspace-a"
+            activeSurface="code" terminalTabAvailable={true} onSurfacePress={() => {}} />
+    </CockpitBarFoldedContext.Provider>);
+    expect(screen.findHostByTestId('project-cockpit-tab-more')?.props.accessibilityLabel).not.toContain('code');
     await screen.unmount();
 });
 it('keeps every pinned Discussion entry on a narrow bar, scrolling, beside one permanent More', async () => {

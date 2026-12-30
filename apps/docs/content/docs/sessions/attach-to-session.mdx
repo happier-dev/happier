@@ -106,6 +106,12 @@ Some providers can attach through their own native session model.
 
 For example, **Codex App Server** sessions on macOS and Linux can open the Codex TUI against the same running thread, and **OpenCode** can reopen a supported existing provider session. Neither flow requires a terminal host. If a host is selected for new sessions, Happier can open that TUI there immediately instead of waiting for a manual attach. You still attach from the machine that owns the running session.
 
+In 0.3 development builds, `happier attach <session-id>` can also return a
+supported foreground provider session to its original terminal after the App
+takes over. Keep the original window open and run the command from another
+terminal on the same machine. For Pi, enable [Use Pi’s native terminal](/agents/pi#use-pis-native-terminal)
+before starting the session with `happier pi`.
+
 ## Choose how app-started sessions should launch
 
 ### Choose a terminal host
@@ -225,6 +231,12 @@ Check that:
 - the session was started on this same machine,
 - you are authenticated against the same Happier server/account,
 - for Codex attachment, the session uses App Server with Codex CLI 0.131.0 or newer on macOS or Linux.
+
+In the 0.3 Developer Preview, if your Home is unreachable, use the full
+Session ID from `happier session list` in your own terminal on the computer
+running the Session. Attach requires that the terminal is still running. If the
+daemon restarts during the outage, it can recover the Session on a computer
+that has already connected to your Home.
 
 ### The session starts in the app but cannot be attached later
 

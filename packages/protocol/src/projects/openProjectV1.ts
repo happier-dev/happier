@@ -188,7 +188,7 @@ export function readProjectOpenRefusalGuidanceV1(code: string): string | undefin
 export function projectOpenProjectRefusalV1(result: z.infer<typeof OpenProjectRefusalV1Schema>):
   ActionExecuteFailure & Readonly<{ details: z.infer<typeof OpenProjectRefusalV1Schema> }> {
   return { ok: false, errorCode: result.code,
-    error: result.remediation?.label ?? readProjectOpenRefusalGuidanceV1(result.code) ?? result.code, details: result,
+    error: result.message ?? result.remediation?.label ?? readProjectOpenRefusalGuidanceV1(result.code) ?? result.code, details: result,
     ...(result.effectAttempted !== undefined ? { effectAttempted: result.effectAttempted } : {}),
     ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
 }
@@ -199,7 +199,7 @@ export const ProjectOpenSyncMaterializationResultV1Schema = lazyZodSchema(() => 
     copyOnceExcludedPaths: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
     copyCleanupFailure: z.optional(ActionFailureCauseV1Schema) }),
   // The SOURCE owner's typed cause travels to the opening Machine unchanged.
-  z.strictObject({ kind: z.literal('refused'), code: IdSchema, failureCause: z.optional(ActionFailureCauseV1Schema) }),
+  z.strictObject({ kind: z.literal('refused'), code: IdSchema, message: z.optional(z.string()), failureCause: z.optional(ActionFailureCauseV1Schema) }),
   z.strictObject({ kind: z.literal('outcomeUnknown'), failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type ProjectOpenSyncMaterializationResultV1 = z.infer<typeof ProjectOpenSyncMaterializationResultV1Schema>;

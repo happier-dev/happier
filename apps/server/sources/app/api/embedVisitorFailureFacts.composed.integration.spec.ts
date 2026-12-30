@@ -1,13 +1,22 @@
+import { getGeneratedSessionEventNoticePrefix } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildSessionStopTranscriptEventV1, readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { buildMessageUpdatedUpdate } from '@/app/events/eventRouter';
+import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import { io as ioClient } from "socket.io-client";
-import tweetnacl from "tweetnacl";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
 import { SESSION_OWNER_DISPLAY_PURPOSE_V1, SESSION_SHARED_DISPLAY_PURPOSE_V1 } from "@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1";
 import type { SessionRuntimeIssueV1 } from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
+import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams/credentials/sessionBindingIntentV1";
 import { readSharedMetadataActionConfirmationState } from "@happier-dev/session-core/pending";
 
 import { auth } from "@/app/auth/auth";
@@ -85,6 +94,12 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                     ownerMetadata, displayProjectionV1, agentState, dataEncryptionKey: null } });
             expect(written.statusCode, written.body).toBe(200);
             const sessionId = written.json().session.id as string;
+            for (const id of ["MARK-TEAMFIRST", "MARK-TEAMSECOND"]) {
+                await db.team.create({ data: { id, name: id, memberships: { create: { accountId: owner.id, role: "member" } } } });
+                await db.sessionGrant.create({ data: { principalKind: "team", sessionId, teamId: id, accessLevel: "view", effectiveAt: new Date() } });
+            }
+            await db.team.create({ data: { id: "MARK-TEAMPRIMARY", name: "Primary", memberships: { create: { accountId: owner.id, role: "member" } } } });
+            await db.session.update({ where: { id: sessionId }, data: { primaryTeamId: "MARK-TEAMPRIMARY" } });
 
             const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
                 organization: { folderId: null, tagIds: [] }, style: null });
@@ -95,7 +110,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                         permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig) });
                 const sdk = connect({ endpoint, token: parent.token });
                 return sdk.embed.createCredential({ sessionId: targetSessionId, expiresInSeconds: 600,
-                    embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString("base64url") }).finally(() => sdk.close());
+                    embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString("base64url") }).finally(() => sdk.close());
             };
             const visitor = await createVisitor(true, false);
             const approver = await createVisitor(false, true);
@@ -124,6 +139,97 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                     content: { type: "acp", provider: "codex", data: { type: "message", message: text } },
                     meta: { source: "runtime", runtimeIssueCode: issue.code, runtimeIssueSource: issue.source, runtimeIssueV1: issue, runtimeIssueProvider: "codex", runtimeIssueProviderTurnId: "MARK-TURN" } }) } });
             expect(row.statusCode, row.body).toBe(200);
+            const hidden = { type: "message", message: "sample-workstation" };
+            const wait = { type: "agent-quota-wait", serviceId: "happier.agent.codex/openai-codex",
+                profileId: "sample-profile", resetAtMs: 1_800_000_000_000, reason: "usage_limit" };
+            const wake = { type: "message", message: SESSION_FOLLOW_WAKE_EVENT_MESSAGE };
+            const unfamiliarPayload = { role: "agent", content: { type: "sample-notice", detail: "sample-unfamiliar" } };
+            const insertNotice = async (localId: string, value: object) => {
+                const result = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/messages`, headers: asOwner,
+                    payload: { localId, messageRole: "event", content: content(value) } });
+                expect(result.statusCode, result.body).toBe(200);
+                return db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+            };
+            const createEvent = (suffix: string, data: Readonly<{ type: string }>) => {
+                const localId = getGeneratedSessionEventNoticePrefix(data) + suffix;
+                return insertNotice(localId, { role: "agent", content: { type: "event", id: localId, data } });
+            };
+            const hiddenRow = await createEvent("sample-event", hidden);
+            const unfamiliarRow = await insertNotice(getGeneratedSessionEventNoticePrefix(hidden) + "next-event", unfamiliarPayload);
+            await createEvent("wait-event", wait);
+            const wakeRow = await createEvent("wake-event", wake);
+            const stop = await createEvent("sample-stop", buildSessionStopTranscriptEventV1({
+                v: 1, rule: "idle_sessions", status: "requested", at: 123, idleMs: 456,
+            }));
+            const page = async (query: string, token = visitor.token) => {
+                const result = await app.inject({ method: "GET", url: `/v1/sessions/${sessionId}/messages?${query}`, headers: headers(token) });
+                expect(result.statusCode, result.body).toBe(200);
+                return result.json();
+            };
+            const first = await page(`afterSeq=${hiddenRow.seq - 1}&limit=2`);
+            expect(first).toMatchObject({ hasMore: true, nextAfterSeq: hiddenRow.seq + 1 });
+            const next = await page(`afterSeq=${first.nextAfterSeq}&limit=2`);
+            expect(next.messages.map((entry: { seq: number }) => entry.seq)).toEqual([wakeRow.seq - 1, wakeRow.seq]);
+            expect(next.messages[1].content.v.content.data).toEqual(wake);
+            const before = await page(`beforeSeq=${wakeRow.seq - 1}&limit=2`);
+            expect(before.messages.map((entry: { seq: number }) => entry.seq).sort()).toEqual([hiddenRow.seq, hiddenRow.seq + 1]);
+            expect.soft(JSON.stringify(before)).not.toContain(hidden.message);
+            const stopPage = await page(`messageSeq=${stop.seq}`);
+            expect(readSessionStopTranscriptRecordV1(stopPage.messages[0].content.v.content.data))
+                .toEqual({ v: 1, rule: "idle_sessions", status: "requested", at: 123 });
+            const ownerPage = await page(`afterSeq=${hiddenRow.seq - 1}`, signed);
+            expect(ownerPage.messages[0].content.v.content.data).toEqual(hidden);
+
+            const liveMessage = (updates: unknown[], id: string, type = "new-message") => updates.map(update =>
+                (update as { body?: { t?: string; message?: { id: string } } }).body)
+                .find(body => body?.t === type && body.message?.id === id)?.message;
+            await vi.waitFor(() => {
+                expect(liveMessage(visitorUpdates, wakeRow.id)).toMatchObject({ seq: wakeRow.seq });
+                expect(liveMessage(ownerUpdates, hiddenRow.id)).toMatchObject({ content: { v: { content: { data: hidden } } } });
+            });
+            expect.soft(JSON.stringify(first)).not.toContain(hidden.message);
+            expect.soft(JSON.stringify(first)).not.toContain(unfamiliarPayload.content.detail);
+            expect.soft(liveMessage(visitorUpdates, unfamiliarRow.id)).toMatchObject({
+                seq: unfamiliarRow.seq, content: { t: "plain", v: { content: { data: { type: "message", message: "" } } } },
+            });
+            expect.soft(JSON.stringify(next.messages[0])).not.toContain(wait.profileId);
+            expect.soft(JSON.stringify(liveMessage(visitorUpdates, hiddenRow.id))).not.toContain(hidden.message);
+            expect.soft(JSON.stringify(await page(`messageSeq=${hiddenRow.seq}`))).not.toContain(hidden.message);
+            const byLocal = await app.inject({ method: "GET", url: `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(hiddenRow.localId!)}`, headers: headers(visitor.token) });
+            expect(byLocal.statusCode, byLocal.body).toBe(200);
+            expect.soft(byLocal.body).not.toContain(hidden.message);
+
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
+                metadata: encodePlainMachineStoredContent({ host: "fixture", platform: "linux", happyCliVersion: "test",
+                    homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: Buffer.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+            } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId, data: "fixture-access" } });
+            await listen({ token: signed, clientType: "session-scoped", sessionId, machineId: machine.id });
+            const publisher = sockets.at(-1)!;
+            const method = `${sessionId}:${RPC_METHODS.TRANSCRIPT_READ_AFTER}`;
+            const pageFromComputer = { projection: "openedMessagesV1" as const, items: ownerPage.messages, nextCursor: String(hiddenRow.seq), truncated: false };
+            publisher.on(SOCKET_RPC_EVENTS.REQUEST, (_request, respond) => respond(pageFromComputer));
+            await new Promise<void>(resolve => {
+                publisher.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                publisher.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+            });
+            const rpcPage = await sockets[0]!.emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: { maxItems: 2, projection: "openedMessagesV1" } });
+            expect(rpcPage).toMatchObject({ ok: true, result: { nextCursor: pageFromComputer.nextCursor } });
+            expect.soft(JSON.stringify(rpcPage)).not.toContain(hidden.message);
+            expect.soft(JSON.stringify(rpcPage)).not.toContain(unfamiliarPayload.content.detail);
+
+            const revisedContent = content(unfamiliarPayload);
+            await eventRouter.emitUpdate({ userId: owner.id,
+                payload: buildMessageUpdatedUpdate({ ...wakeRow, content: revisedContent }, sessionId, 20, randomUUID(), {
+                    append: { content: revisedContent, base: { updatedAt: wakeRow.updatedAt.getTime(), length: 0 } },
+                }),
+                recipientFilter: { type: "all-interested-in-session", sessionId },
+            });
+            await vi.waitFor(() => expect(liveMessage(visitorUpdates, wakeRow.id, "message-updated")).toMatchObject({
+                seq: wakeRow.seq, content: { t: "plain", v: { content: { data: { type: "message", message: "" } } } },
+            }));
             const pending = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`, headers: headers(visitor.token), payload: {
                 localId: "visitor-input", messageRole: "user", content: content({ role: "user", content: { type: "text", text: "hello" } }) } });
             expect(pending.statusCode, pending.body).toBe(200);
@@ -158,6 +264,10 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                     requestedConfiguration: { modelId: "MARK-RUNMODEL" }, sideQuestionEffectiveModelId: "MARK-RUNMODEL", usageLimitRecovery: { planType: "pro" }, error: { code: issue.code, runtimeIssueV1: issue } } as never } });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"run-1"'); });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"latestTurnStatus":"failed"'); });
+            const shared = await db.teamCredentialResource.create({ data: { id: "MARK-SHAREDMODEL", teamId: "MARK-TEAMPRIMARY", custodianAccountId: owner.id,
+                displayName: "Shared model", disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", sourceBindingJson: "{}" } });
+            await db.sessionTeamCredentialBinding.create({ data: { sessionId, slotKind: "provider_model:brokered",
+                slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: "provider_model" })), resourceId: shared.id, resourceRevision: shared.revision } });
             const read = async (url: string, token = visitor.token, known?: string) => {
                 const response = await app.inject({ method: "GET", url, headers: { ...headers(token), ...(known ? { "if-none-match": known } : {}) } });
                 return { status: response.statusCode, body: response.body, tag: response.headers.etag as string | undefined };
@@ -182,7 +292,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             for (const found of Object.values(owned)) expect(found).toContain("MARK-PROVIDERCODE");
             expect(owned.live).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE", "MARK-RUNMODEL", "MARK-RUNPROFILE"]));
             expect(owned.session).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE",
-                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));
+                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH", "MARK-TEAMFIRST", "MARK-TEAMSECOND", "MARK-TEAMPRIMARY", "MARK-SHAREDMODEL"]));
             const list = await read("/v2/sessions", signed);
             expect(list.status).toBe(200);
             expect(facts(list.body)).toEqual(expect.arrayContaining(["MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));
@@ -279,6 +389,10 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 expect(update).toContain("permission");
                 expect(facts(update)).toEqual([]);
             });
+            await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
+            const visitorWakeRead = await read(`${urls.session}&peerWake=1`);
+            expect(visitorWakeRead.status, visitorWakeRead.body).toBe(200);
+            expect(JSON.parse(visitorWakeRead.body).session).not.toHaveProperty('peerWake');
         } finally {
             for (const socket of sockets) socket.close();
             await io.close();

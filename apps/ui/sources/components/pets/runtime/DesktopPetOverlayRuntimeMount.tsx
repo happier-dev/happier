@@ -12,7 +12,7 @@ import {
 import { DesktopPetOverlayRuntime } from '@/components/pets/desktop/runtime/DesktopPetOverlayRuntime';
 import { isDesktopPetOverlayWindowContext } from '@/components/pets/desktop/runtime/isDesktopPetOverlayWindowContext';
 import { resolveDesktopPetOverlayPolicy } from '@/components/pets/desktop/policy/resolveDesktopPetOverlayPolicy';
-import { usePetCompanionActivityModel } from '@/components/pets/activity';
+import { usePetCompanionActivityModel, usePetCompanionTrayDismissals } from '@/components/pets/activity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
@@ -121,7 +121,8 @@ function TauriDesktopPetOverlayRuntime({
     policy: ReturnType<typeof resolveDesktopPetOverlayPolicy>;
     companionSizeScale: number;
 }>): React.ReactElement {
-    const activity = usePetCompanionActivityModel();
+    const { dismissedTrayItemKeys } = usePetCompanionTrayDismissals();
+    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
     useDesktopPetOverlayMainWindowRequests();
     const visible = policy.enabled;
     const expanded = activity.trayItems.length > 0;

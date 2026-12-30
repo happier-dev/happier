@@ -912,7 +912,8 @@ describe('Project setup through ordinary authoring', () => {
         expect(storage.getState().sessions).toBe(sessionsBefore);
         expect(navigation.push).toHaveBeenCalledTimes(1);
         expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: { draftId: acknowledgement.draftId,
-            draftServerId: 'srv_project_authoring', draftAccountId: scope.accountId } });
+            draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            spawnServerId: workspace.serverId, machineId: workspace.machineId } });
     });
     it('refuses a replaced checkout without writing another draft or navigating', async () => {
         const scope = { serverId, accountId: 'account-a' };

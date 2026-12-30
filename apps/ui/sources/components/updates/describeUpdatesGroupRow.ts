@@ -1,8 +1,7 @@
 import { t } from '@/text';
 import { partitionMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 import { isStoreUpdateActionable } from '@/components/store/updates/storeUpdatesModel';
-import { planUpdateAll } from '@/updates/items/buildUpdatesSummary';
-import { isNewerVersion, type UpdateItem } from '@/updates/items/updateItem';
+import { isManualUpdateItemAvailable, isUpdateItemActionable, type UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
 import { formatLastSeen as formatLastSeenDefault } from '@/utils/sessions/sessionUtils';
 
@@ -36,7 +35,7 @@ function namedItemStatus(item: UpdateItem): string {
     return `${item.title} · ${describeUpdateItem(item).subtitle}`;
 }
 
-function runnableAction(item: UpdateItem): UpdatesGroupRowAction | null {
+function runnableAction(item: UpdateItem): Extract<UpdatesGroupRowAction, { kind: 'item' }> | null {
     const label = describeUpdateItem(item).actionLabel;
     return label && item.action.kind === 'run' ? { kind: 'item', item, label } : null;
 }
@@ -44,7 +43,7 @@ function runnableAction(item: UpdateItem): UpdatesGroupRowAction | null {
 /**
  * The Updates popover's one row per machine (and one for this app): its name, one status line and
  * at most one action. Every fact is the updates owner's (`UpdatesGroup`, `describeUpdateItem`,
- * `planUpdateAll`); this only chooses what one line says. Precedence follows what the person can do
+ * `isUpdateItemActionable`); this only chooses what one line says. Precedence follows what the person can do
  * next: offline (nothing), in flight (wait), failed (retry), waiting updates (update), ready
  * (restart), then quiet states.
  */
@@ -94,11 +93,10 @@ export function describeUpdatesGroupRow(
         };
     }
 
-    const plan = planUpdateAll(group.items);
+    const waiting = group.items.filter(isUpdateItemActionable);
     // Store items on this Machine wait too; each opens its owner's review, so they count here but Update all never runs them.
     const storeWaiting = group.storeItems?.filter(isStoreUpdateActionable).length ?? 0;
-    if (plan.total > 0 || storeWaiting > 0) {
-        const waiting = group.items.filter((item) => plan.appItemId === item.id || plan.machines.some((machine) => machine.itemIds.includes(item.id)));
+    if (waiting.length > 0 || storeWaiting > 0) {
         const required = waiting.some((item) => item.state === 'required');
         if (waiting.length === 0) {
             return { title, status: t('updates.summary.available', { count: storeWaiting }), tone: 'info', action: null };
@@ -117,13 +115,24 @@ export function describeUpdatesGroupRow(
     const ready = group.items.find((item) => item.state === 'ready');
     if (ready) return { title, status: withSessionNote(namedItemStatus(ready), [ready]), tone: 'info', action: runnableAction(ready) };
 
+    const manual = group.items.filter((item) => !item.skipped && isManualUpdateItemAvailable(item));
+    if (manual.length > 0) {
+        const status = manual.length === 1 ? namedItemStatus(manual[0]!)
+            : t('updates.summary.available', { count: manual.length });
+        return { title, status, tone: 'info', action: null };
+    }
+
     if (group.items.some((item) => item.state === 'checking')) {
         return { title, status: t('updates.row.checking'), tone: 'pending', action: null };
     }
     const unknown = group.items.filter((item) => item.state === 'unknown');
     if (unknown.length > 0) {
         const item = unknown.length === 1 ? unknown[0] : null;
-        return { title, status: item?.cachedRelease ? namedItemStatus(item) : t('updates.settingsSubtitle.unknown'), tone: 'neutral', action: null };
+        const actionable = unknown.filter((candidate) => candidate.action.kind === 'run');
+        const action = actionable.length === 1 ? runnableAction(actionable[0]!) : null;
+        const described = action?.item ?? item;
+        return { title, status: described && (described.cachedRelease || described.failure || action)
+            ? namedItemStatus(described) : t('updates.settingsSubtitle.unknown'), tone: 'neutral', action };
     }
     if (group.items.some((item) => item.state === 'unchecked')) {
         return { title, status: t('updates.summary.notCheckedYet'), tone: 'neutral', action: null };
@@ -138,11 +147,7 @@ function isQuietMachineGroup(group: UpdatesGroup): boolean {
         if (item.state === 'running' || item.state === 'failed' || item.state === 'ready' || item.state === 'checking') return false;
         if ((item.state === 'unknown' || item.state === 'unchecked')
             && (item.action.kind === 'manual' || item.subject.kind === 'happier-cli')) return false;
-        if ((item.state === 'available' || item.state === 'required') && !item.skipped) {
-            // An update Happier runs, or a newer version the person installs themselves, is something to do.
-            if (item.action.kind === 'run') return false;
-            if (item.action.kind === 'manual' && isNewerVersion(item.currentVersion, item.latestVersion)) return false;
-        }
+        if (isUpdateItemActionable(item) || (!item.skipped && isManualUpdateItemAvailable(item))) return false;
         return true;
     });
 }

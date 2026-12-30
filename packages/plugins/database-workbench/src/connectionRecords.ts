@@ -1,5 +1,5 @@
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { computeSha256HexDigest, createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
 import { DatabaseConnectionSavedSecretReadResultV1Schema } from '@happier-dev/database-protocol';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
@@ -7,15 +7,15 @@ import { defineAccountCollection, type PluginAccountCollectionForDefinition } fr
 import {
     databaseAccessRefusalMessageV1, DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
     type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseManagedDeploymentTargetV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
-    type DatabaseTargetV1,
+    type DatabaseTargetV1, type DatabaseTargetsListResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage, type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { AccountDataContext } from './accountDataContext.js';
-import { databaseEngineCapabilities } from './capabilities.js';
+import { databaseEngineCapabilities, databaseEngineMayWrite } from './capabilities.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
-import { isOneTimeConnectionTarget } from './targetIdentity.js';
+import { isOneTimeConnectionTarget, ONE_TIME_CONNECTION_AGENT_ACCESS } from './targetIdentity.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
@@ -75,6 +75,11 @@ export function listDatabaseConnectionPage(
 export type ConnectionOrigin = NonNullable<DatabaseConnectionV1['originScope']>;
 
 type OriginMachine = NonNullable<DatabaseConnectionV1['originMachine']>;
+
+/** A caller may know its Home by a local name; a saved connection carries the Home's own identity. */
+export function connectionScopeForSave(scope: ConnectionOrigin, serverIdentityId: string | undefined): ConnectionOrigin {
+    return scope.kind === 'machine' && serverIdentityId ? { ...scope, serverId: serverIdentityId } : scope;
+}
 
 /** Where a connection runs: its checkout's Machine, or the Machine it was made on. */
 export function originPlacement(scope: ConnectionOrigin | undefined, originMachine: OriginMachine | undefined): Omit<DatabaseDescriptorV1['placement'], 'accountId'> | undefined {
@@ -143,8 +148,12 @@ function connectionCollection(storage?: PluginAccountStorageScope): ConnectionCo
     return storage.collection(databaseConnections);
 }
 
-function connectionAccess(record: DatabaseConnectionV1, requester: DatabaseRequesterKindV1, mayWrite: boolean) {
-    return { person: { mayWrite, editingOff: false }, agentAccess: record.agentAccess, requester };
+function connectionAccess(record: DatabaseConnectionV1, requester: DatabaseRequesterKindV1, mayWrite: boolean, context: ConnectionResolution) {
+    const capabilities = databaseEngineCapabilities(record.engine, context.databaseEngines);
+    // An Account catalogue cannot read Machine declarations. The Machine supplies them when the target is opened.
+    const hasDeclaration = context.databaseEngines !== undefined || capabilities.some(capability => capability.available);
+    return { capabilities, hasDeclaration, facts: { person: { mayWrite: mayWrite && (!hasDeclaration || databaseEngineMayWrite(capabilities)),
+        editingOff: false }, agentAccess: record.agentAccess, requester } };
 }
 
 export function projectConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 {
@@ -164,45 +173,78 @@ function readConnectionDescriptor(record: DatabaseConnectionV1, context: Connect
     const requester = resolveDatabaseRequesterKindV1(context);
     const placement = connectionPlacement(record, context);
     if (!requester || !placement) return undefined;
+    const { capabilities, hasDeclaration, facts } = connectionAccess(record, requester, mayWrite, context);
     return {
         target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
         label: record.label, engine: record.engine, origin: { label: 'Saved connection' },
         ...(record.providerEndpoint?.trust === 'encrypted_unverified' ? { endpointTrust: record.providerEndpoint.trust } : {}),
-        capabilities: [...databaseEngineCapabilities(record.engine, context.databaseEngines)],
+        capabilities: [...capabilities],
         placement: { accountId: record.ownerAccountId, ...placement },
-        access: summarizeDatabaseAccessV1(connectionAccess(record, requester, mayWrite)),
+        ...(hasDeclaration ? { access: summarizeDatabaseAccessV1(facts) } : {}),
     };
 }
 
 export async function listDatabaseConnectionDescriptors(
-    { accountId, teamId, projectKey, cursor }: Readonly<{ accountId: string; teamId?: string; projectKey?: string; cursor?: string }>,
+    { accountId, teamId, projectKey, cursor, origin }: Readonly<{
+        accountId: string; teamId?: string; projectKey?: string; cursor?: string; origin?: string;
+    }>,
     context: AccountDataContext,
 ) {
     const audience: ConnectionAudience = teamId ? { kind: 'team', teamId } : { kind: 'account', ownerAccountId: accountId };
     const page = await listDatabaseConnectionPage(requireDatabaseConnectionCollection(context), { audience, projectKey, cursor }, context.signal);
     const connectionContext = connectionActionContext(context);
+    const reportUnavailable = ({ ownerAccountId, rowId }: { ownerAccountId: string; rowId: string }) =>
+        context.services.logger?.diagnostic({
+            severity: 'warning', code: 'database_target_unavailable', details: { ownerAccountId, rowId },
+        });
+    const unavailable = 'identities' in page ? page.identities ?? [] : [];
+    unavailable.forEach(reportUnavailable);
     const targets = page.rows.flatMap(row => {
         const ownerAccountId = 'ownerAccountId' in row ? row.ownerAccountId : accountId;
         const value = row.value;
+        if (origin && (!value.originScope || createCanonicalJsonSigningInput(value.originScope) !== origin)) return [];
         const descriptor = value.ownerAccountId === ownerAccountId && value.connectionId === row.rowId
             ? readConnectionDescriptor({ ...value, ownerAccountId, connectionId: row.rowId }, connectionContext, !teamId)
             : undefined;
         if (descriptor) return [descriptor];
-        context.services.logger?.diagnostic({
-            severity: 'warning', code: 'database_target_unavailable',
-            details: { ownerAccountId, rowId: row.rowId },
-        });
+        reportUnavailable({ ownerAccountId, rowId: row.rowId });
         return [];
     });
     return {
         targets,
-        completeness: page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
+        completeness: unavailable.length > 0 ? { complete: false as const, reason: 'transport_unproven' as const }
+            : page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
 }
 
-/** A one-time connection is the person's own: no row, no grant, no agent. Agents use saved connections. */
-export const ONE_TIME_CONNECTION_AGENT_ACCESS: DatabaseAgentAccessV1 = 'none';
+type CheckoutConnectionReadFailure = 'requester_account_material_unavailable' | 'plugin_account_storage_unavailable' | 'transport_unproven';
+
+/** A checkout list has no continuation: visit the indexed project pages to find every exact origin. */
+export async function listCheckoutDatabaseConnections(
+    scope: Extract<ConnectionOrigin, { kind: 'worktree' }>, context: AccountDataContext,
+): Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'> & { unavailableReason?: CheckoutConnectionReadFailure }> {
+    if (!context.services.storage.account) return { targets: [], completeness: { complete: false, reason: 'transport_unproven' },
+        unavailableReason: 'plugin_account_storage_unavailable' };
+    const origin = createCanonicalJsonSigningInput(scope);
+    const targets: DatabaseDescriptorV1[] = [];
+    let cursor: string | undefined;
+    let unavailableReason: CheckoutConnectionReadFailure | undefined;
+    try {
+        do {
+            const page = await listDatabaseConnectionDescriptors({ accountId: scope.accountId, projectKey: scope.projectKey, origin, cursor }, context);
+            targets.push(...page.targets);
+            if (!page.completeness.complete && page.completeness.reason !== 'page') unavailableReason = 'transport_unproven';
+            cursor = page.nextCursor;
+        } while (cursor);
+    } catch (error) {
+        if (!isPluginError(error) || (error.code !== 'requester_account_material_unavailable'
+            && error.code !== 'plugin_account_storage_unavailable')) throw error;
+        unavailableReason = error.code;
+    }
+    return unavailableReason ? { targets, completeness: { complete: false, reason: 'transport_unproven' }, unavailableReason }
+        : { targets, completeness: { complete: true } };
+}
 
 export async function admitConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {
     const accountId = context.requesterAccount?.accountId;
@@ -222,7 +264,7 @@ export async function admitConnection(target: DatabaseTargetV1, access: Database
     if (!row || row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
     const level = 'access' in row ? row.access : 'owner';
     const mayWrite = level === 'owner' || level === 'edit' || level === 'admin';
-    const facts = connectionAccess(row.value, requester, mayWrite);
+    const { facts } = connectionAccess(row.value, requester, mayWrite, context);
     const decision = decideDatabaseAccessV1({ ...facts, operation: access });
     if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
     // Team members read through the shared read-only login whenever the owner shared one.

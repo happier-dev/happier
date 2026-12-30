@@ -193,7 +193,7 @@ describe.skipIf(!executablePath || !fixturePath || process.platform !== 'linux')
         agentsBackendsList: unused, agentsModelsList: unused, sessionSendMessage: unused,
         sessionPermissionRespond: unused, sessionUserActionAnswer: unused, sessionModeSet: unused, sessionModesList: unused,
         sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused, sessionList: unused, sessionActivityGet: unused,
-        sessionRecentMessagesGet: unused, resetGlobalVoiceAgent() {}, runtimeActionExecute,
+        resetGlobalVoiceAgent() {}, runtimeActionExecute,
         daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
         // The Artifact transport/present human are genuine external boundaries; approval policy and replay remain real.
         approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: `approval-${approvals.length}` }; },

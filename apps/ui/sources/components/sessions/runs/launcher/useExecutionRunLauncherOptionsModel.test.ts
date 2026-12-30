@@ -40,6 +40,21 @@ it('exposes the applied inherited draft tuple without stamping it into child lau
     const parentTarget = hook.getCurrent().model.backendChoices.find((choice) => choice.backendId === 'codex')?.targetKey;
     expect(parentTarget).toBeTypeOf('string');
     await act(async () => hook.getCurrent().model.onSelectBackend(parentTarget!));
+    const nativeModel = { ...applied, providerConnectionId: null };
+    await act(async () => hook.getCurrent().model.onPatch(applyExecutionRunChildSelection({}, nativeModel)));
+    await act(async () => hook.getCurrent().model.onSelectBackend(parentTarget!));
+    expect(hook.getCurrent().actionInput).toMatchObject({ modelSelection: nativeModel, connectedServices: null });
+    await act(async () => hook.getCurrent().model.onSelectBackend(otherTarget!));
+    await act(async () => hook.getCurrent().model.onSelectBackend(parentTarget!));
+    expect(hook.getCurrent().actionInput).not.toHaveProperty('modelSelection');
+    expect(hook.getCurrent().actionInput).not.toHaveProperty('connectedServices');
+    expect(hook.getCurrent().model.inheritedDraftSelection).toEqual(applied);
+
+    await act(async () => hook.getCurrent().model.onPatch({ connectedServices: null }));
+    await act(async () => hook.getCurrent().model.onSelectBackend(otherTarget!));
+    expect(hook.getCurrent().actionInput).not.toHaveProperty('connectedServices');
+
+    await act(async () => hook.getCurrent().model.onSelectBackend(parentTarget!));
     await act(async () => hook.getCurrent().model.onPatch({ modelSelection: null }));
     expect(hook.getCurrent().model.inheritedDraftSelection).toBeNull();
     expect(hook.getCurrent().actionInput).toHaveProperty('modelSelection', null);

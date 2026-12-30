@@ -6,6 +6,8 @@ import {
   DiscussionCreateRequestV1Schema,
   DiscussionPostRequestV1Schema,
 } from '@happier-dev/protocol/discussions/api';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import {
   deriveDiscussionMutationEqualityTagV1,
@@ -58,7 +60,7 @@ const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
  * themselves through the ordinary Discussion writer. The grant comes from the link-join producer and
  * the Doc owner's key from initial Discussion grants in the same commit as the root.
  */
-describe('Doc comments by a signed-in link grantee (SQLite composition)', () => {
+describe('Artifact comments by a signed-in link grantee (SQLite composition)', () => {
   let harness: LightSqliteHarness;
   beforeAll(async () => {
     harness = await createLightSqliteHarness({
@@ -132,7 +134,8 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     };
   }
 
-  it('lets the Doc owner read an E2EE comment written by a signed-in link grantee, and refuses outsiders and grantee edit proposals', async () => {
+  it.each(['markdown', DESIGN_SYSTEM_ARTIFACT_KIND_V1])('lets the owner of %s read an E2EE comment from a signed-in link grantee and refuses outsiders', async kind => {
+    const isSystem = kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1;
     const owner = await createRotatedE2eeAccount();
     const grantee = await createRotatedE2eeAccount();
     const outsider = await createRotatedE2eeAccount();
@@ -141,8 +144,11 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     const createdDoc = await createArtifact({
       actorUserId: owner.accountId,
       artifactId: randomUUID(),
-      header: encrypt(docKey, 'dataKey', { title: 'Source', kind: 'markdown' }),
-      body: encrypt(docKey, 'dataKey', { body: 'again / again!' }),
+      ...(isSystem ? { kind: deriveArtifactStoredKindV1({ kind }) } : {}),
+      header: encrypt(docKey, 'dataKey', { title: 'Source', kind }),
+      body: encrypt(docKey, 'dataKey', { body: isSystem ? JSON.stringify({
+        v: 1, kind, designMarkdown: '# Studio kit', tokenModes: [], provenance: [], assets: [], specimens: [],
+      }) : 'again / again!' }),
       dataEncryptionKey: privacyKit.decodeBase64(
         ownerArtifactKey.encryptedDataKey,
       ),
@@ -193,14 +199,22 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
       prefix: 'again / ',
       suffix: '!',
     };
-    const content = DiscussionMessageContentV1StoredSchema.parse({
+    const canvas = isSystem ? prepareCanvasDiscussionMutationV1({
+      target: { v: 1, ref: { artifactId, serverId: doc.ref.serverId }, baseRevision: doc.revision },
+      content: text('Clarify this'),
+    }, doc.ref.serverId) : undefined;
+    if (canvas && (canvas.actionId !== 'discussion.create' || !canvas.input.anchor || !canvas.input.firstMessage?.replyTarget)) {
+      throw new Error('Expected a new comment on the saved System');
+    }
+    const content = canvas?.input.firstMessage?.content ?? DiscussionMessageContentV1StoredSchema.parse({
       kind: 'doc_passage_comment',
       passage,
       content: text('Clarify this'),
     });
-    const title = { v: 1 as const, title: 'Document comments' };
-    const replyTarget = { kind: 'doc_passage' as const, doc };
-    const anchor = { kind: 'doc' as const, doc };
+    const title = { v: 1 as const, title: canvas?.input.title ?? 'Document comments' };
+    const replyTarget = canvas?.input.firstMessage?.replyTarget ?? { kind: 'doc_passage' as const, doc };
+    const anchor = canvas?.input.anchor ?? { kind: 'doc' as const, doc };
+    const sourceFilter = isSystem ? { anchorCanvasArtifactId: artifactId } : { anchorDocArtifactId: artifactId };
     const discussionKey = tweetnacl.randomBytes(32);
     const crypto = {
       mode: 'e2ee' as const,
@@ -303,7 +317,7 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     const ownerList = await listDiscussions({
       authentication,
       actorAccountId: owner.accountId,
-      anchorDocArtifactId: artifactId,
+      ...sourceFilter,
     });
     if (!ownerList.ok) throw new Error(ownerList.error);
     const row = ownerList.value.discussions.find(
@@ -349,7 +363,7 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     const viewer = { authentication, actorAccountId: later.accountId };
     expect(await getDiscussion({ ...viewer, discussionId })).toMatchObject({ ok: false, error: 'discussion_not_found' });
     expect((await joinAs(later, lookupId, secret)).joined).toMatchObject({ ok: true });
-    const laterList = await listDiscussions({ ...viewer, anchorDocArtifactId: artifactId });
+    const laterList = await listDiscussions({ ...viewer, ...sourceFilter });
     const laterGet = await getDiscussion({ ...viewer, discussionId });
     const laterRead = await readDiscussionMessages({ ...viewer, discussionId, includeKeyContext: true });
     if (!laterList.ok || !laterGet.ok || !laterRead.ok) throw new Error('Expected the joined reader to read the comments');
@@ -365,7 +379,9 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     }
     expect(await db.discussionKeyEnvelope.count({ where: { discussionId } })).toBe(1);
 
-    // A view grant comments but does not propose edits.
+    if (isSystem) return;
+
+    // A view grant on a Doc comments but does not propose edits.
     const proposal = DiscussionMessageContentV1StoredSchema.parse({
       kind: 'doc_edit_proposal',
       proposal: {

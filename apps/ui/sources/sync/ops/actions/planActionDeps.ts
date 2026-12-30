@@ -10,7 +10,7 @@ import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/h
 import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanCancel, postBillingPlanChange, postBillingRefresh, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
-import { getAccountPlanEntry, loadAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, loadAccountPlan, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { getCachedReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import {
@@ -180,26 +180,33 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             }),
         [BILLING_PLAN_CHANGE_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             try {
-                return await postBillingPlanChange(input, account.request, signal);
+                const result = await postBillingPlanChange(input, account.request, signal);
+                if (input.intervalChange === 'keep' && !signal?.aborted) {
+                    await refreshAccountPlan({ serverId: account.serverId });
+                }
+                return result;
             } catch (error) {
-                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
-                throw error;
+                if (!(error instanceof PlanSurfaceRequestError) || !error.code) throw error;
+                if (!signal?.aborted && (error.code === 'plan_ending' || error.code === 'plan_changed' || error.code === 'plan_change_unconfirmed'
+                    || (input.intervalChange === 'keep' && error.code === 'plan_change_unavailable'))) {
+                    await refreshAccountPlan({ serverId: account.serverId });
+                }
+                return refusal(error.code);
             }
         }),
-        [BILLING_PLAN_CANCEL_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+        [BILLING_PLAN_CANCEL_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             try {
-                return await postBillingPlanCancel(account.request, signal);
+                return await postBillingPlanCancel(input, account.request, signal);
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
             }
         }),
-        [BILLING_MANAGE_OPEN_ACTION_ID_V1]: async () => {
+        [BILLING_MANAGE_OPEN_ACTION_ID_V1]: async ({ input }) => {
             const plan = await readFocusedPlan();
             if (!plan) return refusal('plans_unavailable');
-            const result = await openBillingManage(plan.offers?.portalUrl ?? null, {
-                accountId: account.accountId, source: readAccountPlanManageSource(plan),
-            });
+            const source = readAccountPlanManageSource(plan, input.target);
+            const result = await openBillingManage(plan.offers?.portalUrl ?? null, { accountId: account.accountId, source });
             if (result === 'opened') return opened;
             return refusal(result === 'customer_not_found' ? 'billing_portal_customer_not_found' : 'billing_manage_open_failed');
         },
@@ -218,9 +225,13 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (input.teamId) {
                 try {
-                    const checkoutReceipt = await postBillingRefresh(account.request, signal, { teamId: input.teamId, checkoutId: input.checkoutId });
+                    const result = await postBillingRefresh(account.request, signal, { teamId: input.teamId, checkoutId: input.checkoutId });
                     account.assertCurrent();
-                    return { ok: true as const, ...(checkoutReceipt ? { checkoutReceipt } : {}) };
+                    // A Machine validates Action output with its own closed schema. Keep the extra detail on the App surface.
+                    if (result?.checkoutRefunded && context.surface !== 'ui') {
+                        return { ok: result.ok, checkoutReceipt: result.checkoutReceipt };
+                    }
+                    return result ?? { ok: true as const };
                 } catch (error) {
                     if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                     throw error;

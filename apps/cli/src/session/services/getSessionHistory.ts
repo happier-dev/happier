@@ -20,7 +20,6 @@ export async function readRawSessionHistoryRows(params: Readonly<{
   token: string;
   sessionId: string;
   limit: number;
-  includeMeta?: boolean;
   includeStructuredPayload?: boolean;
 }> & SessionStoredContentCryptoContext): Promise<readonly RawHistoryRow[]> {
   const page = await fetchTranscriptSemanticPage({
@@ -53,7 +52,6 @@ export async function getSessionHistory(params: Readonly<{
   idOrPrefix: string;
   limit: number;
   format: 'compact' | 'raw';
-  includeMeta: boolean;
   includeStructuredPayload: boolean;
 }>): Promise<GetSessionHistoryResult> {
   if (params.format === 'raw') {
@@ -62,7 +60,6 @@ export async function getSessionHistory(params: Readonly<{
       idOrPrefix: params.idOrPrefix,
       limit: params.limit,
       includeRaw: true,
-      includeMeta: params.includeMeta,
       includeStructuredPayload: params.includeStructuredPayload,
     });
     if (!events.ok) {
@@ -98,7 +95,6 @@ export async function getSessionHistory(params: Readonly<{
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     limit: params.limit,
-    includeMeta: params.includeMeta,
     includeStructuredPayload: params.includeStructuredPayload,
   });
   if (!events.ok) {

@@ -62,7 +62,14 @@ it.each(['interrupt', undefined] as const)('refuses an exact bounded interventio
       nativeChoice: { requirementId: offer.requirementId, choiceId: deny.id },
     }, target)).toMatchObject({ ok: true, result: { ok: true } });
     expect(await execute('execution.run.wait', { ...address, timeoutSeconds: 30 }, target))
-      .toMatchObject({ ok: true, result: { ok: true, status: 'succeeded' } });
+      .toMatchObject({
+        ok: true,
+        result: {
+          ok: true,
+          status: 'failed',
+          result: { run: { error: { code: 'execution_run_tool_refused', refusedTool: { name: 'Write' } } } },
+        },
+      });
     expect(await readNativeInputs()).toEqual(before);
   } finally {
     await fixture.stop();

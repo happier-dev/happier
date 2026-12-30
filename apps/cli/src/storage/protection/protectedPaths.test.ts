@@ -58,7 +58,7 @@ describe('storage physical path protection', () => {
       inUsePaths: [child, other, parent], inUseCwds: [parent],
       inUseSessions: [{ path: child, sessionId: 'first' }, { path: other, sessionId: 'second' },
         { path: parent, sessionId: 'third' }, { path: parent, sessionId: 'cwd', tree: false }],
-      cwdExemptWorktreePaths: [directory] };
+      cwdExemptPaths: [directory] };
     const candidate = platform === 'linux' ? directory : path('/WORK/CAFE\u0301');
     const result = classifyPhysicalPath(candidate, facts);
     expect(result).toEqual({ tier: 'keep', inUse: true,
@@ -114,7 +114,7 @@ describe('storage physical path protection', () => {
     const path = (value: string) => platform === 'win32' ? `C:${value.replaceAll('/', '\\')}` : value;
     const cwd = path('/workspace/parent');
     const child = path('/workspace/parent/.dev/worktree/unused');
-    const facts = { platform, homeDir: path('/people/alice'), inUseCwds: [cwd], cwdExemptWorktreePaths: [child] };
+    const facts = { platform, homeDir: path('/people/alice'), inUseCwds: [cwd], cwdExemptPaths: [child] };
     for (const candidate of [cwd, path('/workspace'), path('/workspace/parent/ordinary'),
       path('/workspace/parent/.dev/worktree'), `${child}-sibling`, path('/workspace/parent/.dev/worktree/unused/ordinary')]) {
       expect(classifyPhysicalPath(candidate, facts), candidate).toMatchObject({ tier: 'keep' });
@@ -172,7 +172,8 @@ describe('storage physical path protection', () => {
     expect((await classifyPath(`${deploymentRoot}-ordinary`, facts)).tier).toBeNull();
     expect((await classifyPath(join(root, 'ordinary'), facts)).tier).toBeNull();
   });
-  it('preserves the physical process hold when a dependency parent cannot be traversed', async () => {
+  it.each(['inUsePaths', 'inUseCwds'] as const)(
+    'preserves a %s hold when a dependency parent cannot be traversed', async heldAs => {
     const { root, home } = await fixture();
     const actualRoot = join(root, 'actual');
     const aliasRoot = join(root, 'alias');
@@ -181,8 +182,10 @@ describe('storage physical path protection', () => {
     const deniedAliasParent = join(aliasRoot, 'restricted', 'private');
     const heldPath = join(deniedAliasParent, 'dependency');
     const unrelated = join(actualRoot, 'unrelated');
+    const managedChild = join(protectedBranch, 'managed');
     await mkdir(deniedActualParent, { recursive: true });
     await mkdir(unrelated);
+    await mkdir(managedChild);
     await symlink(actualRoot, aliasRoot, 'junction');
 
     // Only the native filesystem boundary refuses resolution. Keep the
@@ -194,10 +197,11 @@ describe('storage physical path protection', () => {
       if (args[0] === deniedAliasParent || args[0] === deniedActualParent) return Promise.reject(permissionDenied);
       return resolveActual(...args);
     });
-    const facts = { homeDir: home, inUsePaths: [heldPath] };
+    const facts = { homeDir: home, [heldAs]: [heldPath], cwdExemptPaths: [managedChild] };
     try {
-      await expect(classifyPaths([{ path: unrelated }, { path: protectedBranch }], facts)).resolves.toEqual([
+      await expect(classifyPaths([{ path: unrelated }, { path: protectedBranch }, { path: managedChild }], facts)).resolves.toEqual([
         { tier: null },
+        { tier: 'forbidden', inUse: true, reason: { code: 'in_use', detail: { path: protectedBranch } } },
         { tier: 'forbidden', inUse: true, reason: { code: 'in_use', detail: { path: protectedBranch } } },
       ]);
       await expect(classifyPath(join(deniedActualParent, 'dependency'), facts)).rejects.toMatchObject({ code: 'EACCES' });

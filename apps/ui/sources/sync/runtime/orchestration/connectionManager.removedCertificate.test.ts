@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Socket } from 'socket.io-client';
 
+import { HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1, HostedAnalyticsWatchV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createAccountTokenForTests, createRenewableSignIn } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
@@ -12,10 +17,12 @@ const device = vi.hoisted(() => ({
     certificate: true,
     expired: false,
     unchanged: false,
+    rotate: false,
+    rotated: false,
     async prepareBinding(_origin: string, attempt: string | null) {
-        if (attempt) return { status: 'ready', bindingId: device.unchanged ? 'trial' : 'approved' };
+        if (attempt) return { status: 'ready', bindingId: device.unchanged || device.rotate ? 'trial' : 'approved' };
         if (device.expired) return { status: 'failed', code: 'client_certificate_expired' };
-        return device.certificate ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+        return device.certificate ? { status: 'ready', bindingId: device.rotated ? 'trial' : 'approved' } : { status: 'unbound' };
     },
     async startEndpoint(_origin: string, bindingId: string) {
         return bindingId === 'trial'
@@ -27,7 +34,8 @@ const device = vi.hoisted(() => ({
     async commitTrial() {
         if (device.unchanged) return { status: 'unchanged' };
         device.certificate = true;
-        return { status: 'committed', previousBindingId: null,
+        device.rotated = device.rotate;
+        return { status: 'committed', previousBindingId: device.rotate ? 'approved' : null,
             binding: { label: 'Approved', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false } };
     },
     async removeBinding() {
@@ -48,7 +56,7 @@ const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/home
 const homes = createHomeGovernanceHarness();
 const connection = await import('./connectionManager');
 const runtime = await import('@/sync/domains/server/serverRuntime');
-const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { homeClientCertificateEndpointActivity, removeHomeClientCertificate } = await import('@/sync/runtime/homeClientCertificates/runtime');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -58,6 +66,8 @@ beforeEach(async () => {
     device.certificate = true;
     device.expired = false;
     device.unchanged = false;
+    device.rotate = false;
+    device.rotated = false;
     await homes.reset();
 });
 afterEach(async () => {
@@ -170,13 +180,15 @@ it('keeps the active Iroh socket and draft when the Home gains an HTTPS certific
     }
 });
 
-async function openProtectedHome({ iroh, onHeldRead, onPing }: {
+async function openProtectedHome({ iroh, onHeldRead, onPing, allowWithoutCertificate, credentials }: {
     iroh: boolean;
     onHeldRead?: (signal: AbortSignal | null | undefined) => Promise<Response>;
     onPing?: () => Response | undefined;
+    allowWithoutCertificate?: boolean;
+    credentials?: AuthCredentials;
 }) {
     const serverUrl = 'https://gateway.example.test';
-    const serverId = await homes.addHome({ name: 'gateway', serverUrl, accountId: 'account-gateway', active: false });
+    const serverId = await homes.addHome({ name: 'gateway', serverUrl, accountId: 'account-gateway', active: false, credentials });
     const homeServerIdentityId = 'srv_gateway';
     // A Home that also offers Iroh proves itself again over HTTPS before it is used.
     await adoptHomeProfile({ source: 'url', descriptor: {
@@ -198,7 +210,7 @@ async function openProtectedHome({ iroh, onHeldRead, onPing }: {
             }
             return await homes.request(`${serverUrl}${url.pathname}${url.search}`, init);
         }
-        if (url.origin !== serverUrl) return await homes.request(input, init);
+        if (url.origin !== serverUrl || allowWithoutCertificate) return await homes.request(input, init);
         return new Response('<html><body><h1>400 Bad Request</h1>No required SSL certificate was sent</body></html>',
             { status: 400, headers: { 'Content-Type': 'text/html' } });
     });
@@ -326,6 +338,17 @@ it.each([
         let gatewayRefuses = false;
         const serverUrl = await openProtectedHome({ iroh: false, onPing: () =>
             gatewayRefuses ? new Response(body, { status: 400, headers: { 'Content-Type': 'text/html' } }) : undefined });
+        const nativeTarget = runtime.captureActiveServerRuntimeTarget();
+        const shareUrl = 'https://share.example.test';
+        const profile = getServerProfileById(nativeTarget.serverId);
+        if (!profile) throw new Error('Missing saved Home profile');
+        await runtime.setServerProfileShareableUrl(profile.id, shareUrl, { validatedAgainstServerUrl: serverUrl });
+        const selection = runtime.getActiveServerSnapshot();
+        expect(selection.activeShareableServerUrl).toBe(shareUrl);
+        expect(runtime.captureActiveServerRuntimeTarget()).toEqual(nativeTarget);
+        expect(selection.generation).not.toBe(nativeTarget.generation);
+        await connection.switchConnectionToActiveServer();
+        expect(connection.getAppliedActiveServerSnapshot().generation).toBe(selection.generation);
         const endpoint = runtime.getActiveServerCertificateEndpoint();
         expect(endpoint).not.toBeNull();
         const { readHomeCredentialObservation } = await import('./homeAccountChange');
@@ -344,11 +367,138 @@ it.each([
         device.unchanged = true;
         const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
         const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
-        await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
-        await vi.waitFor(() => expect(state()?.phase).toBe('online'));
-        const { serverFetch } = await import('@/sync/http/client');
-        await expect(serverFetch('/v1/auth/ping', undefined, { retry: 'none' })).resolves.toHaveProperty('ok', true);
+        const availability: boolean[] = [];
+        const unsubscribe = connection.subscribeAppliedActiveServerRuntimeAvailability(value => availability.push(value));
+        try {
+            await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
+            await vi.waitFor(() => expect(state()?.phase).toBe('online'));
+            const { serverFetch } = await import('@/sync/http/client');
+            await expect(serverFetch('/v1/auth/ping', undefined, { retry: 'none' })).resolves.toHaveProperty('ok', true);
+            expect(availability).toContain(false);
+        } finally {
+            unsubscribe();
+        }
     } finally {
+        installDisconnectedServerSocketBoundary();
+    }
+});
+
+it.each([
+    'certificate replacement', 'ordinary reconnect', 'certificate replacement after renewal',
+] as const)('keeps borrowed Hosted Analytics updates after %s', async (recovery) => {
+    const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { observeHostedAnalyticsChanges } = await import('@/sync/api/deployments/observeHostedAnalyticsChanges');
+    const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
+    const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+    const sockets: Socket[] = [];
+    const watches = new Map<Socket, string[]>();
+    installDisconnectedServerSocketBoundary((socket) => {
+        sockets.push(socket);
+        socket.id = `analytics-socket-${sockets.length}`;
+        configureConnectedServerSocketBoundary(socket);
+        socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload) => {
+            if (event === HOSTED_ANALYTICS_WATCH_EVENT_V1) {
+                const watch = HostedAnalyticsWatchV1Schema.parse(payload);
+                if (watch.active) watches.set(socket, [...(watches.get(socket) ?? []), watch.subscriptionId]);
+                return { ok: true };
+            }
+            return null;
+        });
+    });
+    let stop: (() => void) | undefined;
+    try {
+        const allowWithoutCertificate = recovery === 'ordinary reconnect';
+        const signInId = 'analytics-sign-in';
+        const credentials = recovery === 'certificate replacement after renewal'
+            ? createRenewableSignIn('account-gateway', signInId)
+            : undefined;
+        device.certificate = !allowWithoutCertificate;
+        const serverUrl = await openProtectedHome({ iroh: false, allowWithoutCertificate, credentials });
+        const firstCertificate = runtime.getActiveServerCertificateEndpoint();
+        expect(Boolean(firstCertificate)).toBe(!allowWithoutCertificate);
+        await vi.waitFor(() => expect(sockets.filter(socket => socket.connected)).toHaveLength(1));
+        const first = sockets.find(socket => socket.connected)!;
+        const initialSocketCount = sockets.length;
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the applied Home account');
+        const invalidated = vi.fn();
+        stop = observeHostedAnalyticsChanges({ lifetime, serverId: 'analytics-source', environmentId: 'environment' }, invalidated);
+        await vi.waitFor(() => {
+            expect(watches.get(first)).toHaveLength(1);
+            expect(invalidated).toHaveBeenCalledTimes(1);
+        });
+        expect(sockets).toHaveLength(initialSocketCount);
+        const [firstSubscription] = watches.get(first)!;
+        for (const listener of first.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) listener({ v: 1, subscriptionId: firstSubscription });
+        expect(invalidated).toHaveBeenCalledTimes(2);
+
+        let renewedToken: string | undefined;
+        if (credentials) {
+            const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+            renewedToken = createAccountTokenForTests('account-gateway', {
+                currentAccount: true, signInId, expiresAtSeconds: 4_000_000_000,
+            });
+            const renewal = { token: renewedToken, refreshCredential: `hpr1.${signInId}.${'b'.repeat(43)}` };
+            const home = homes.findByServerUrl(serverUrl);
+            if (!home) throw new Error('Expected the Home at the renewal boundary');
+            const request = vi.fn(async () => {
+                home.token = renewal.token;
+                return Response.json(renewal);
+            });
+            const refreshed = await refreshStoredCredentialsForServer({
+                serverUrl, serverId: lifetime.scope.serverId, credentials, force: true, request,
+            });
+            expect(refreshed?.token === renewal.token).toBe(true);
+            expect(request).toHaveBeenCalledTimes(1);
+            expect(lifetime.isCurrent()).toBe(true);
+            expect(first.connected).toBe(true);
+            expect(sockets).toHaveLength(initialSocketCount);
+        }
+        if (allowWithoutCertificate) {
+            first.connected = false;
+            for (const listener of first.listeners('disconnect')) listener('transport close');
+        } else {
+            device.rotate = true;
+            await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
+        }
+        await vi.waitFor(() => {
+            expect(first.connected).toBe(false);
+            expect(sockets.filter(socket => socket.connected)).toHaveLength(1);
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+        });
+        const next = sockets.find(socket => socket.connected)!;
+        if (!allowWithoutCertificate) {
+            const nextCertificate = runtime.getActiveServerCertificateEndpoint();
+            expect(nextCertificate).toBeDefined();
+            expect(nextCertificate?.endpoint.leaseId).not.toBe(firstCertificate?.endpoint.leaseId);
+        }
+        if (renewedToken) {
+            expect(typeof next.auth === 'object' && next.auth.token === renewedToken).toBe(true);
+        }
+        await vi.waitFor(() => {
+            expect(watches.get(next)).toHaveLength(1);
+            expect(invalidated).toHaveBeenCalledTimes(3);
+        });
+        expect(lifetime.isCurrent()).toBe(true);
+        expect(sockets).toHaveLength(initialSocketCount + 1);
+        for (const listener of first.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) {
+            listener({ v: 1, subscriptionId: firstSubscription });
+        }
+        expect(invalidated).toHaveBeenCalledTimes(3);
+        const [nextSubscription] = watches.get(next)!;
+        for (const listener of next.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) {
+            listener({ v: 1, subscriptionId: nextSubscription });
+        }
+        expect(invalidated).toHaveBeenCalledTimes(4);
+        stop();
+        for (const listener of next.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) {
+            listener({ v: 1, subscriptionId: nextSubscription });
+        }
+        expect(invalidated).toHaveBeenCalledTimes(4);
+        expect(next.connected).toBe(true);
+    } finally {
+        stop?.();
         installDisconnectedServerSocketBoundary();
     }
 });

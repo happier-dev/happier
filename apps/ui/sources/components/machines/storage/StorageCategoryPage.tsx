@@ -8,6 +8,7 @@ import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPr
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useStoragePageCursors } from '@/sync/domains/machines/storage/useStoragePageCursors';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { useMachineStorageCategory } from '@/sync/domains/machines/storage/useMachineStorageCategory';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
@@ -25,6 +26,8 @@ import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFact
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useStorageCollect, type StorageCollectController } from './StorageCollectToggle';
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
+import { StoragePageMore } from './StoragePageMore';
+import { StorageTrashEmptyButton } from './StorageTrashEmptyButton';
 import { StoragePageHead } from './StoragePageHead';
 import { StorageRestoreRecovery, useTrackedRestoreRefusals } from './StorageRestoreRecovery';
 import { StoragePileDock } from './StoragePileDock';
@@ -58,9 +61,8 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
     const policy = useMachineResourcesPolicy({ serverId: props.serverId, machineId: props.machineId }).policy?.storage ?? null;
     const trashEmptiesAt = summary.summary?.trash.emptiesNextAt ?? null;
     const title = storageCategoryTitle(props.categoryId);
-    // Later pages are their own reads (one cursor each), appended as the person asks for more.
-    const [cursors, setCursors] = React.useState<readonly string[]>([]);
-    React.useEffect(() => setCursors([]), [props.categoryId]);
+    const { cursors, append } = useStoragePageCursors(JSON.stringify([props.serverId, props.machineId, props.categoryId]));
+    const next = first.page?.nextCursor;
     const largest = React.useMemo(() => readPageLargest(first.page), [first.page]);
 
     return (
@@ -82,11 +84,8 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
                                 <TextLinkButton testID="machine-storage-trash-undo" label={t('machineStorage.pile.undoLastMove')}
                                     onPress={() => cleanup.undo()} />
                             ) : null}
-                            <TextLinkButton testID="machine-storage-trash-empty-all" label={t('machineStorage.pile.emptyNow')} tone="strong"
-                                onPress={async () => {
-                                const entries = first.page?.trashEntries ?? [];
-                                await cleanup.empty({ entryIds: entries.map(entry => entry.entryId) });
-                            }} />
+                            <StorageTrashEmptyButton testID="machine-storage-trash-empty-all"
+                                onEmpty={() => cleanup.empty({ entryIds: first.page?.trashEntries?.map(entry => entry.entryId) ?? [] })} />
                         </View>
                         : undefined}>
                     {props.categoryId === 'trash' && refusals.ids.length > 0 ? (
@@ -97,10 +96,10 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
                     {cursors.map((cursor, index) => (
                         <CategoryPageChunk key={cursor} serverId={props.serverId} machineId={props.machineId} categoryId={props.categoryId}
                             cursor={cursor} largest={largest} homeDir={homeDir} compact={layout.compact} last={index === cursors.length - 1} actions={rowActions}
-                            onMore={next => setCursors(current => current.includes(next) ? current : [...current, next])} />
+                            onMore={append} />
                     ))}
-                    {cursors.length === 0 && first.page.nextCursor ? (
-                        <MoreRow onPress={() => setCursors([first.page!.nextCursor!])} />
+                    {cursors.length === 0 && next ? (
+                        <StoragePageMore onPress={() => append(next)} />
                     ) : null}
                     {first.page.items.length === 0 && (first.page.trashEntries?.length ?? 0) === 0 ? (
                         <SurfaceStateCard testID="machine-storage-page-empty" kind="empty" size="line" title={t('machineStorage.page.empty')} />
@@ -292,16 +291,8 @@ function CategoryPageChunk(props: Readonly<{
     return (
         <>
             <CategoryPageRows page={chunk.page} largest={props.largest} homeDir={props.homeDir} compact={props.compact} last={props.last} actions={props.actions} />
-            {props.last && next ? <MoreRow onPress={() => props.onMore(next)} /> : null}
+            {props.last && next ? <StoragePageMore onPress={() => props.onMore(next)} /> : null}
         </>
-    );
-}
-
-function MoreRow(props: Readonly<{ onPress: () => void }>) {
-    return (
-        <View style={styles.more}>
-            <TextLinkButton testID="machine-storage-page-more" label={t('machineStorage.page.more')} onPress={props.onPress} tone="strong" />
-        </View>
     );
 }
 
@@ -327,10 +318,6 @@ const styles = StyleSheet.create(() => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 16,
-    },
-    more: {
-        paddingHorizontal: 16,
-        paddingVertical: 12,
     },
     skeletonRow: {
         gap: 8,

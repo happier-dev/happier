@@ -8,6 +8,7 @@ import { findServerProfileIdentityConflicts } from '@/server/serverProfiles';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type DoctorWarning = NonNullable<DoctorSnapshot['warnings']>[number];
 
@@ -32,7 +33,7 @@ async function readMissingIrohAddonWarning(
     message: process.platform === 'linux'
       ? 'The Iroh native addon is missing. The background service can use much more memory and direct connections are unavailable. A restart downloads it.'
       : 'The Iroh native addon is missing. Direct connections are unavailable. A restart downloads it.',
-    repairCommands: [serviceManaged ? 'happier service restart' : 'happier daemon restart'],
+    repairCommands: [serviceManaged ? `${readCliToolName()} service restart` : `${readCliToolName()} daemon restart`],
   };
 }
 
@@ -43,7 +44,7 @@ function buildRepairRecommendedWarning(actionCount: number): DoctorWarning {
     message: actionCount === 1
       ? 'Automatic startup repair is recommended for this installation.'
       : `Automatic startup repair is recommended (${actionCount} actions).`,
-    repairCommands: ['happier doctor repair --yes'],
+    repairCommands: [`${readCliToolName()} doctor repair --yes`],
   };
 }
 
@@ -52,7 +53,7 @@ function buildManualRepairWarning(message: string): DoctorWarning {
     code: 'backgroundServiceRepairManual',
     severity: 'warning',
     message,
-    repairCommands: ['happier doctor repair'],
+    repairCommands: [`${readCliToolName()} doctor repair`],
   };
 }
 
@@ -73,9 +74,9 @@ function buildRunningDaemonMismatchWarning(params: Readonly<{
   }
 
   const repairCommands = daemon.serviceManaged === true
-    ? ['happier doctor repair']
+    ? [`${readCliToolName()} doctor repair`]
     : daemon.serviceManaged === false
-      ? ['happier daemon restart']
+      ? [`${readCliToolName()} daemon restart`]
       : [];
 
   return {
@@ -89,7 +90,7 @@ function buildRunningDaemonMismatchWarning(params: Readonly<{
 export async function readDoctorWarnings(params: Readonly<{
   daemonStatus?: DaemonStatusSnapshot;
   runtimeProvenance?: AuthoritativePackagedRuntimeProjectRoot['provenance'] | undefined;
-}>): Promise<readonly DoctorWarning[]> {
+}>) {
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({
     mode: 'user',
   });
@@ -106,7 +107,7 @@ export async function readDoctorWarnings(params: Readonly<{
       code: 'homeIdentityProfileConflict',
       severity: 'warning',
       message: `Home identity ${conflict.homeServerIdentityId} is claimed by multiple profiles: ${conflict.profileIds.join(', ')}. Credentials were not moved.`,
-      repairCommands: ['happier server list'],
+      repairCommands: [`${readCliToolName()} server list`],
     });
   }
   if (repairState.plan.actions.length > 0) {
@@ -127,5 +128,5 @@ export async function readDoctorWarnings(params: Readonly<{
   const irohWarning = await readMissingIrohAddonWarning(params.runtimeProvenance, params.daemonStatus);
   if (irohWarning) warnings.push(irohWarning);
 
-  return warnings;
+  return { warnings, repairServices: repairState.services };
 }

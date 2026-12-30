@@ -72,7 +72,7 @@ describe('standalone Local Voice policy from UI admission to provider input', ()
     const prompts: string[] = [];
     const welcomeRequests: unknown[] = [];
     let retainedReadsUnavailable = false;
-    let ensuredWithoutPolicyRead: string | undefined;
+    const startsDuringReadOutage: unknown[] = [];
     let runtimeIndex = 0;
     let refuseWelcome = mode === 'immediate';
     const createRuntime = () => {
@@ -135,9 +135,9 @@ describe('standalone Local Voice policy from UI admission to provider input', ()
     const activeManager = manager;
     const dispatch = async (method: string, input: unknown) => {
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START) {
+        if (retainedReadsUnavailable) startsDuringReadOutage.push(input);
         const envelope = input as { start: unknown; runId?: string; resume?: boolean };
         if (envelope.runId) {
-          if (retainedReadsUnavailable) ensuredWithoutPolicyRead = envelope.runId;
           const ensured = await ensureExecutionRun({ runId: envelope.runId, params: { resume: envelope.resume }, runs, controllers,
             budgetRegistry: null, voiceAgentManager: activeManager, createRuntime,
             sendAcp: async () => {}, parentProvider: 'claude', streamedTranscriptSession: null,
@@ -181,7 +181,7 @@ describe('standalone Local Voice policy from UI admission to provider input', ()
     const handle = ui.handle;
     // The admitted policy now retains the bound conversation's localized
     // literal, rather than resolving another greeting after settings change.
-    const welcomeText = 'Bonjour, tu parles à voice — que souhaites-tu faire ?';
+    const welcomeText = 'Bonjour, je t’écoute — que souhaites-tu faire ?';
     expect(handle.voicePolicy).toEqual({ assistantLanguage: 'fr-FR', welcome: {
       enabled: mode !== 'off', mode: mode === 'on_first_turn' ? mode : 'immediate',
       ...(mode !== 'off' ? { text: welcomeText } : {}),
@@ -226,11 +226,17 @@ describe('standalone Local Voice policy from UI admission to provider input', ()
     expect(reseeded).not.toContain('On your first reply to the user');
     if (mode === 'immediate') {
       retainedReadsUnavailable = true;
-      await expect(ui.hydrateAfterSettingsChange()).rejects.toMatchObject({ code: 'VOICE_AGENT_POLICY_UNAVAILABLE' });
-      expect(ensuredWithoutPolicyRead).toBe(handle.voiceAgentId);
-      // Refusing an unproved UI policy must leave the retained daemon Run usable.
+      const refusal = await ui.hydrateAfterSettingsChange().catch((error: unknown) => error);
+      expect(readRpcErrorCode(refusal)).toBe('action_failed');
+      expect(refusal).toMatchObject({ message: 'Home run-list transport unavailable' });
+      expect(startsDuringReadOutage).toEqual([]);
+      // Refusing a start during the read outage leaves the retained daemon Run usable.
       await expect(activeManager.sendTurn({ voiceAgentId: handle.voiceAgentId, userText: 'Continue.' }))
         .resolves.toMatchObject({ assistantText: 'Bonjour.' });
+      retainedReadsUnavailable = false;
+      await expect(ui.hydrateAfterSettingsChange()).resolves.toMatchObject({
+        voiceAgentId: handle.voiceAgentId, voicePolicy: handle.voicePolicy,
+      });
     }
   });
 });

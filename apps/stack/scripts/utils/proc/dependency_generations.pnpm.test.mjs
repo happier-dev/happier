@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
@@ -42,6 +41,8 @@ async function setup(t) {
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_DEV_TARGET_EXECUTION: '',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
   delete env.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
+  // pnpm groups filtered script output on GitHub Actions. This fixture reads bare stdout.
+  delete env.GITHUB_ACTIONS;
   const installDir = fixture.path('repo');
   const write = async (path, text) => { await mkdir(join(installDir, path, '..'), { recursive: true }); await writeFile(join(installDir, path), text); };
   for (const version of [1, 2, 3]) {

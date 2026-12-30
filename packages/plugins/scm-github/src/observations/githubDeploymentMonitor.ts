@@ -30,19 +30,17 @@ function deploymentCensusDemand(previous: GithubDeploymentMonitorCursorV1 | null
   const unchanged = pluginJsonValuesEqual(priorPages, pages);
   const waitingPages = unchanged ? priorPages : pages;
   const runIds = new Set<string>();
-  if (previous !== null && unchanged) return { waitingPages, runIds, unchanged: true };
-  const priorRuns = new Map(priorPages.flatMap(page => page.runs.map(run => [run.runId, run] as const)));
+  if (previous !== null && unchanged && previous.pending.length === 0) return { waitingPages, runIds, unchanged: true };
+  const priorRuns = unchanged ? null : new Map(priorPages.flatMap(page => page.runs.map(run => [run.runId, run] as const)));
   const candidateIds = new Set<string>();
   for (const page of pages) for (const run of page.runs) {
     candidateIds.add(run.runId);
-    const prior = priorRuns.get(run.runId);
-    if (!prior || !pluginJsonValuesEqual(prior, run)) runIds.add(run.runId);
+    if (priorRuns && !pluginJsonValuesEqual(priorRuns.get(run.runId), run)) runIds.add(run.runId);
   }
-  const candidatesChanged = runIds.size > 0 || [...priorRuns.keys()].some(runId => !candidateIds.has(runId));
   for (const pending of previous?.pending ?? []) {
-    if (!candidateIds.has(pending.runId) && (priorPages.length === 0 || candidatesChanged)) runIds.add(pending.runId);
+    if (!candidateIds.has(pending.runId)) runIds.add(pending.runId);
   }
-  return { waitingPages, runIds, unchanged: false };
+  return { waitingPages, runIds, unchanged: previous !== null && unchanged && runIds.size === 0 };
 }
 
 /** Reads one complete census and the union of each subscriber's exact demand. */

@@ -6,6 +6,8 @@ import {
     resolveLastViewedSessionSeq,
     type LastViewedSessionSeqInput,
 } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
+import { hasUnreadActivityForSessionViewer } from '@/sync/domains/session/readState/sessionViewer';
+import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { resolveSessionListReadableSeq } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -27,6 +29,7 @@ type SessionReadStateInput = LastViewedSessionSeqInput & Readonly<{
     latestTurnStatus?: PrimaryTurnStatusV1 | null;
     latestReadyEventSeq?: number | null;
     hasUnreadMessages?: unknown;
+    viewer?: Readonly<Pick<SessionViewerProjectionV1, 'readState'> & Partial<Pick<SessionViewerProjectionV1, 'attention'>>>;
 }>;
 
 function resolveLegacyPendingActivityAt(metadata: unknown): number | undefined {
@@ -80,7 +83,7 @@ function readRenderableHasUnreadMessages(session: SessionReadStateInput): boolea
     return null;
 }
 
-export function deriveSessionReadState(session: SessionReadStateInput): SessionReadState {
+export function deriveSessionReadState(session: SessionReadStateInput, compactOwnerMetadata?: Metadata | null): SessionReadState {
     if (session.viewer?.readState.state === 'not_started') {
         return session.seq > 0 ? 'read' : 'empty';
     }
@@ -89,13 +92,16 @@ export function deriveSessionReadState(session: SessionReadStateInput): SessionR
         metadata: session.metadata as Metadata | null | undefined,
         ownerMetadataView: session.ownerMetadataView,
     });
-    if (readExternalSessionLink(metadata)) {
-        const externalSessionHasUnread = deriveExternalSessionAttentionHasUnread(metadata);
+    const attentionMetadata = compactOwnerMetadata === undefined ? metadata : compactOwnerMetadata;
+    if (readExternalSessionLink(attentionMetadata)) {
+        const externalSessionHasUnread = deriveExternalSessionAttentionHasUnread(attentionMetadata);
         if (externalSessionHasUnread === true) return 'unread';
         if (externalSessionHasUnread === false) return 'read';
     }
 
-    if (session.viewer === undefined && readRenderableHasUnreadMessages(session) === true) {
+    const viewer = session.viewer;
+    if ((viewer?.attention && hasUnreadActivityForSessionViewer({ readState: viewer.readState, attention: viewer.attention }))
+        || (viewer === undefined && readRenderableHasUnreadMessages(session) === true)) {
         return 'unread';
     }
 
@@ -122,8 +128,8 @@ export function deriveSessionReadState(session: SessionReadStateInput): SessionR
  * consults personal tracking — an untracked reader reads as `read` and is
  * offered `mark-unread`.
  */
-export function resolveSessionReadStateAction(session: SessionReadStateInput): SessionReadStateAction {
-    const readState = deriveSessionReadState(session);
+export function resolveSessionReadStateAction(session: SessionReadStateInput, compactOwnerMetadata?: Metadata | null): SessionReadStateAction {
+    const readState = deriveSessionReadState(session, compactOwnerMetadata);
     if (readState === 'empty') {
         return { kind: 'none', visible: false };
     }

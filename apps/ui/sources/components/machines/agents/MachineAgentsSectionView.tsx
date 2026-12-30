@@ -9,12 +9,12 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
-import { resolveMachineAgentStatus, splitMachineAgents, type MachineAgentRowAction } from './machineAgentPresentation';
-import { formatMachineAgentStatus } from './machineAgentCopy';
+import { resolveMachineAgentInventoryPresentation, type MachineAgentRowAction } from './machineAgentPresentation';
+import { MachineAgentInventoryLine } from './MachineAgentInventoryLine';
 import { MachineAgentRow } from './MachineAgentRow';
+import { useMachineAgentRowOrder } from './useMachineAgentRowOrder';
 
 /** The "Add an agent" list shows this many before "Show all" (lab M1: five, then 14 more). */
 const ADD_LIST_PREVIEW = 5;
@@ -63,13 +63,16 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
     }));
     if (openSetupKeys.size !== setupKeys.size || [...openSetupKeys].some((key) => !setupKeys.has(key))) setSetupKeys(openSetupKeys);
     const isInOpenSetup = (agent: MachineAgent) => openSetupKeys.has(buildMachineAgentInventoryKey(agent));
-    const { installed: allInstalled, available: listed, anyInstalled } = splitMachineAgents(props.agents, isInOpenSetup);
+    const { installed: allInstalled, available: listed, installedCount, line } = resolveMachineAgentInventoryPresentation(props, isInOpenSetup);
+    const anyInstalled = installedCount !== null && installedCount > 0;
     const query = props.query?.trim().toLocaleLowerCase() ?? '';
-    const installed = allInstalled.filter((agent) => matchesQuery(agent, query));
+    const installedOrder = useMachineAgentRowOrder(props.testID, allInstalled, buildMachineAgentInventoryKey);
+    const installed = [...installedOrder.primary, ...installedOrder.trailing].filter((agent) => matchesQuery(agent, query));
     // Only a finished check makes an agent one "to add"; a row still checking (or unreadable) may turn out installed
     // and would jump groups when its answer lands. An open setup never disappears.
     const addable = listed.filter((agent) => isInOpenSetup(agent) || (agent.state !== 'checking' && agent.state !== 'unknown'));
-    const available = addable.filter((agent) => matchesQuery(agent, query));
+    const availableOrder = useMachineAgentRowOrder(props.testID, addable, buildMachineAgentInventoryKey);
+    const available = [...availableOrder.primary, ...availableOrder.trailing].filter((agent) => matchesQuery(agent, query));
     const [showAll, setShowAll] = React.useState(false);
     // "Add an agent" is the section's head action; what could be added opens beneath the agents (lab b4).
     const [addOpen, setAddOpen] = React.useState(false);
@@ -92,22 +95,9 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
             inventoryStatus={props.status}
         />
     );
-    // "No agent here" is a claim about a finished check. Descriptor-only rows (still checking, or the machine could not
-    // answer) say nothing about installation, so they keep the section on its checking / unavailable lines.
-    const unresolved = !anyInstalled && (
-        (props.status === 'offline' && props.lastCheckedAt === null)
-        || props.agents.some((agent) => agent.state === 'checking' || agent.state === 'unknown')
-    );
-    const checking = (props.status === 'loading' && props.agents.length === 0) || (unresolved && props.status === 'loading');
-    // A check that is not running and has no answer (an error, or a machine that never answered) is said with its retry.
-    const unreadable = !anyInstalled && (props.status === 'error' || (unresolved && (props.status === 'ready' || props.status === 'idle')));
-    // An offline machine that never reported its agents has nothing retained: it says so with its Check again,
-    // never a "this is what it last reported" line over an empty body.
-    const offlineCold = props.status === 'offline' && unresolved;
-    const installedCount = unresolved || checking || unreadable || offlineCold ? null : allInstalled.length;
     const { onInstalledCountChange } = props;
     React.useEffect(() => { onInstalledCountChange?.(installedCount); }, [onInstalledCountChange, installedCount]);
-    const canAdd = addable.length > 0 && props.status !== 'offline';
+    const canAdd = addable.length > 0;
     // Rows that are being checked already say "Checking…" each; a spinner in the section head would say it a second time
     // (and, on a phone, drop onto its own line under the description). The head's Check again returns once they settle.
     const rowsSayChecking = props.status === 'loading' && installed.some((agent) => agent.state === 'checking');
@@ -133,7 +123,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                         title={t('machineAgents.addTitle')}
                         onPress={() => setAddOpen((open) => !open)}
                     />
-                ) : unreadable || checking || offlineCold || rowsSayChecking ? undefined : (
+                ) : (line !== null && line !== 'empty') || rowsSayChecking ? undefined : (
                     <RoundButton
                         testID={`${props.testID}.checkAgain`}
                         size="small"
@@ -144,33 +134,16 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                     />
                 )}
             >
-                {offlineCold ? (
-                    <SurfaceStateCard
-                        testID={`${props.testID}.offline`}
-                        size="line"
-                        kind="unavailable"
-                        title={t('machineAgents.offlineUnknown')}
-                        action={{ label: t('machineAgents.checkAgain'), onPress: props.onCheckAgain }}
-                    />
-                ) : props.status === 'offline' ? (
+                {props.status === 'offline' && line !== 'offline' ? (
                     <SurfaceFreshnessLine
                         testID={`${props.testID}.offline`}
                         asOf={props.lastCheckedAt}
                         reason={t('machineAgents.offlineNote', { machine: props.machineName })}
                     />
                 ) : null}
-                {checking ? (
-                    <SurfaceStateCard testID={`${props.testID}.loading`} size="line" kind="loading" title={t('machineAgents.checking')} />
-                ) : unreadable ? (
-                    <SurfaceStateCard
-                        testID={`${props.testID}.error`}
-                        size="line"
-                        kind={props.status === 'error' ? 'error' : 'unavailable'}
-                        title={formatMachineAgentStatus(resolveMachineAgentStatus(null, undefined, props.status, props.failure))}
-                        action={{ label: t('machineAgents.checkAgain'), onPress: props.onCheckAgain }}
-                    />
-                ) : unresolved ? null : !anyInstalled ? (
-                    <SurfaceStateCard testID={`${props.testID}.empty`} size="line" kind="empty" title={t('machineAgents.emptyInstalled')} />
+                {line ? (
+                    <MachineAgentInventoryLine line={line} status={props.status} failure={props.failure}
+                        onCheckAgain={props.onCheckAgain} testID={props.testID} />
                 ) : installed.map(row)}
             </ItemGroup>
             {addShown ? (

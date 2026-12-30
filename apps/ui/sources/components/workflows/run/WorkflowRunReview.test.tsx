@@ -1,4 +1,6 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -69,6 +71,11 @@ const review = {
 };
 let serverId = '';
 let listRequests: unknown[] = [];
+const storeReviewArtifact = (id: string, title: string) => homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+  id, title, isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: id, title },
+  body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'], runs: [] }] }),
+  ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+}, 'alice'));
 
 beforeEach(async () => {
   await homes.reset();
@@ -81,12 +88,7 @@ beforeEach(async () => {
   });
   publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://hunts-run.test', generation: 1 });
   storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
-  homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
-    id: reviewId, title: 'Security sweep', isDecrypted: true,
-    header: { kind: 'review.v1', v: 1, reviewId, title: 'Security sweep' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'], runs: [] }] }),
-    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-  }, 'alice'));
+  storeReviewArtifact(reviewId, 'Security sweep');
   homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
     select: (input) => (input as { operation?: string }).operation === 'invocations.list'
       ? { body: { parentRevision: 1, invocations: [] } }
@@ -216,6 +218,37 @@ it('shows the Review its run produced, with findings so far and how many earlier
     expect(effects.push).toHaveBeenCalledWith(
       expect.stringContaining(reviewId),
     );
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('keeps an open finding that this Hunt did not report again, leading to the earlier Review that decides it', async () => {
+  const current = { findingIdentity: identity, priorReviewCount: 0, priorRunCount: 0, firstObservedAt: 1, inCurrentReview: true,
+    inPreviousReview: false, currentAppearances: [], previousAppearances: [], newSincePrevious: true, openReviewCount: 0 };
+  const earlier = { ...current, inCurrentReview: false, inPreviousReview: true, newSincePrevious: false, priorReviewCount: 1, priorRunCount: 1 };
+  homes.answer(serverId, 'POST /v1/reviews/history/list', { body: { previousReviewId: 'review-earlier', items: [current,
+    { ...earlier, findingIdentity: 'b'.repeat(64), openReviewCount: 1, latestOpen: { reviewId: 'review-earlier', commentId: 'left-open', createdAt: 1 } },
+    // Decided in its own Review: nothing to do, so nothing to show.
+    { ...earlier, findingIdentity: 'decided' }] } });
+  storeReviewArtifact('review-earlier', 'Security sweep of 3 June');
+  homes.answer(serverId, 'GET /v1/reviews/comments', { select: (_body, request) => {
+    const asked = new URL(request.url).searchParams.get('reviewId');
+    return { body: { cursor: null, items: asked !== 'review-earlier' ? [] : [storePlainReviewCommentFixture(buildReviewCommentFixture({
+      id: 'left-open', reviewId: 'review-earlier', accountId: 'alice', findingIdentity: 'b'.repeat(64), findingId: 'left-open',
+      finding: { id: 'left-open', title: 'Upload path is not checked', summary: 'Any path is written.', severity: 'high', category: 'security' } }))] } };
+  } });
+  const page = (settled: boolean) => <WorkflowRunReview runId="hunt-run" scope={{ serverId, accountId: 'alice' }} enabled showEarlierOpen={settled} />;
+  const screen = await renderScreen(page(true));
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Upload path is not checked'));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.earlierOpenNote'));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingUnreadable'));
+    await screen.pressByTestIdAsync('review-earlier-open:left-open');
+    expect(effects.push).toHaveBeenCalledWith(expect.stringMatching(/review-earlier.*left-open/));
+    // A Hunt still at work may yet report it again.
+    await act(async () => { screen.update(page(false)); });
+    expect(screen.getTextContent()).not.toContain('Upload path is not checked');
   } finally {
     await screen.unmount();
   }
@@ -459,6 +492,50 @@ it.each(['running', 'failed'] as const)(
   } finally { await screen.unmount(); }
 });
 
+it('shows a Stop reviewing refusal on the transcript card and allows another attempt', async () => {
+  const runId = 'hunt-run';
+  publishRunningReviewAndConverge(runId);
+  let stopAttempt = 0;
+  homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
+    select: (input) => {
+      const request = input as { operation?: string; runId?: string };
+      if (request.operation === 'invocations.list') return { body: { parentRevision: 1, invocations: [] } };
+      if (request.operation !== 'cancel') return { status: 404, body: { error: 'not_found' } };
+      expect(request.runId).toBe(runId);
+      stopAttempt += 1;
+      if (stopAttempt === 1) return { status: 409, body: { error: 'currentness_conflict' } };
+      const run = createWorkflowRunSummaryFixture({ id: runId, origin: { kind: 'direct' }, revision: 2 });
+      return { body: { run, intent: 'cancel_requested' } };
+    },
+  });
+  const source = { ...createTestSessionTranscriptSource({ serverId, navigate: vi.fn() }), kind: 'app' as const };
+  const screen = await renderWithSessionTranscriptSource(
+    <WorkflowRunFold turnId="review-turn" run={{ runId, turnCount: 0 }} serverId={serverId}>{null}</WorkflowRunFold>, source);
+  const stop = `workflow-review-round:${runId}-stop`;
+  const error = `${stop}-control-error`;
+  try {
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(stop)).not.toBeNull());
+    await screen.pressByTestIdAsync(stop);
+    await waitForHomeGovernance(() => expect(stopAttempt).toBe(1));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(error)).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('workflows.problem.runMovedOn'));
+
+    await homes.requireUiApproval(serverId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1);
+    const confirmation = holdNativeConfirmation();
+    await screen.pressByTestIdAsync(stop);
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    await act(async () => { confirmation.settle(false); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId(stop)?.props.disabled).toBe(false));
+    expect(screen.findHostByTestId(error)).toBeNull();
+    expect(stopAttempt).toBe(1);
+
+    await homes.setActionPolicy(serverId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'ui', 'allowed');
+    await screen.pressByTestIdAsync(stop);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(stop)).toBeNull());
+    expect(stopAttempt).toBe(2);
+  } finally { await screen.unmount(); }
+});
+
 it.each([true, false])('changes shape once as the cold round map read settles (success: %s)', async (succeeds) => {
   const runId = succeeds ? 'cold-review-ready' : 'cold-review-unavailable';
   const held = createDeferred<void>();
@@ -495,19 +572,24 @@ it.each([
   { ending: 'goal with unreadable opinion', result: { kind: 'stop_condition', arm: 0 }, selected: null, says: t('workflows.runState.succeeded') },
   { ending: 'goal with agreement', result: { kind: 'stop_condition', arm: 0 }, selected: 'otherwise', says: t('workflows.triggerRunFold.goalReached') },
   { ending: 'goal with disagreement', result: { kind: 'stop_condition', arm: 0 }, selected: 'then', says: t('workflows.triggerRunFold.secondOpinionDisagreed') },
+  { ending: 'goal that changed before it was complete', result: { kind: 'stop_condition', arm: 0 }, selected: 'otherwise', completion: 'failed', says: t('goalControl.standing.stillOpen') },
   { ending: 'budget', result: { kind: 'stop_condition', arm: 1 }, selected: undefined, says: t('workflows.triggerRunFold.outOfBudget') },
   { ending: 'no progress', result: { kind: 'stop_condition', arm: 2 }, selected: undefined, says: t('workflows.triggerRunFold.noProgress', { count: 3 }) },
   { ending: 'round limit', result: { kind: 'exhausted', rounds: 2 }, selected: undefined, says: t('workflows.triggerRunFold.stoppedAfterRounds', { count: 2 }) },
-] as const)('shows the Keep going ending and reads second-opinion history only for a finished goal ($ending)', async ({ ending, result, selected, says }) => {
+] as const)('shows the Keep going ending and reads second-opinion history only for a finished goal ($ending)', async ({ ending, result, selected, says, ...rest }) => {
   const runId = `kept-goal-${ending.replaceAll(' ', '-')}`;
   const definition = getBuiltinWorkflowCatalogV1().find((entry) => entry.id === 'builtin:keep-going')!.definition;
   // The rows a finished Run lists: each names its parent and place; the branch an "if" took stays in its content.
   const row = (id: string, parent: string | null, memberOrdinal: string, sequence: string) => createWorkflowInvocationIndexFixture({
     id: `${runId}-${id}`, runId, sequence, memberOrdinal, lifecycle: 'completed', parentRecordId: parent && `${runId}-${parent}` });
-  const decision = row('decision', 'goal-met', '1', '5');
-  const invocations = [row('root', null, '0', '1'), row('turns', 'root', '0', '2'), row('goal-met', 'root', '1', '3'),
-    row('opinion', 'goal-met', '0', '4'), decision, row('branch', 'decision', '0', '6'),
-    ...(selected === 'otherwise' ? [row('detach', 'decision', '1', '7')] : [])];
+  // The opinion belongs to the round that asked for it: an earlier round's disagreement isn't the ending.
+  const round = (index: number, sequence: number) => [row(`round-${index}`, 'turns', String(index), String(sequence)),
+    row(`goal-met-${index}`, `round-${index}`, '2', String(sequence + 1)), row(`opinion-${index}`, `goal-met-${index}`, '0', String(sequence + 2))];
+  const decision = row('decision', 'goal-met-1', '1', '13');
+  const invocations = [row('root', null, '0', '1'), row('turns', 'root', '0', '2'), ...round(0, 3), row('earlier', 'goal-met-0', '1', '6'),
+    row('told', 'earlier', '0', '7'), ...round(1, 10), decision,
+    { ...row('branch', 'decision', '0', '14'), ...('completion' in rest ? { lifecycle: rest.completion } : {}) },
+    ...(selected === 'otherwise' && !('completion' in rest) ? [row('detach', 'decision', '1', '15')] : [])];
   const history = createDeferred<void>();
   homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
     select: (input) => {
@@ -543,7 +625,7 @@ it.each([
   const screen = await renderWithSessionTranscriptSource(
     <WorkflowRunFold turnId="goal-turn" run={{ runId, turnCount: 2 }} serverId={serverId}>{null}</WorkflowRunFold>, source);
   const outcomes = ['workflows.runState.succeeded', 'workflows.triggerRunFold.goalReached',
-    'workflows.triggerRunFold.secondOpinionDisagreed'] as const;
+    'workflows.triggerRunFold.secondOpinionDisagreed', 'goalControl.standing.stillOpen'] as const;
   const said = () => outcomes.map((key) => t(key)).filter((label) => screen.getTextContent().includes(label));
   const historyReads = () => homes.requestsFor('/v3/automations/runs/workflow-storage')
     .filter(({ input }) => (input as { operation?: string }).operation === 'invocations.list');

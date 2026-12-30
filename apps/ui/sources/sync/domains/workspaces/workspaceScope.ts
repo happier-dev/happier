@@ -53,7 +53,9 @@ export function tryBuildWorkspaceCacheKey(scope: WorkspaceScopeBase): WorkspaceC
     const workspace = normalized.workspace;
     if (workspace) return JSON.stringify(['managed', normalized.serverId, workspace.workspaceId, workspace.managedId,
         workspace.controller.machineId, workspace.controller.installationId, workspace.rootPath]);
-    return `${normalized.serverId}:${normalized.machineId}:${normalized.rootPath}`;
+    // 0.2 stored workspace review drafts under drive-root keys without the separator.
+    const rootKey = /^[a-z]:\/$/.test(normalized.rootPath) ? normalized.rootPath.slice(0, -1) : normalized.rootPath;
+    return `${normalized.serverId}:${normalized.machineId}:${rootKey}`;
 }
 
 export function buildWorkspaceCacheKey(scope: WorkspaceScopeBase): WorkspaceCacheKey {

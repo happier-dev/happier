@@ -188,7 +188,8 @@ export function buildGrokHostQuestions(
       type: question.multiSelect === true ? 'multipleChoice' : 'singleChoice',
       required: true,
       choices,
-      allowCustom: true,
+      // Grok uses "Other" for write-ins, so a multi-select with that literal choice cannot offer both.
+      allowCustom: question.multiSelect !== true || !choices.some(({ id }) => id === GROK_FREEFORM_OPTION_LABEL),
     });
   });
   return questions as [InteractionTransientAuthorQuestionV1, ...InteractionTransientAuthorQuestionV1[]];

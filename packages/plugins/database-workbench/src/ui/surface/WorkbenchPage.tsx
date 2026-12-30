@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { WorktreeScope } from './oneTimeConnection.js';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import type { DatabaseDescriptorV1, DatabaseTargetV1, DatabaseTargetsListResultV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Button,
@@ -25,8 +25,10 @@ import {
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
+import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 import {
   useHostDatabaseWorkbench,
+  usePluginHostReadiness,
   usePluginSurfaceActivity,
 } from '@happier-dev/plugin-ui/hostApi';
 import {
@@ -48,12 +50,12 @@ import { RelationStructure } from './RelationStructure.js';
 import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
 import { OverviewAccess, OverviewSource } from './OverviewSections.js';
-import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { CatalogueReadFailure, isSameCatalogueReadFailure } from './CatalogueReadFailure.js';
 import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './MachineOfflineState.js';
 import { ConnectDatabaseSheet, DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
-import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
+import { AccessWord, type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
 import { createHostTargetCatalogueClient, replaceWorkbenchPageLocation } from './hostClient.js';
 import {
   databaseTargetKey,
@@ -65,25 +67,28 @@ import {
   WORKBENCH_DISPLAY_PAGE_ROWS,
 } from './mount.js';
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent, type WorkbenchTargetDisplay } from './subPath.js';
-import { OpenSavedQueryIntent, savedQueryBadgeWord, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
-import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
+import { OpenSavedQueryIntent, openSavedQueryWorkbenchPage, savedQueryRevisionLabel, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
+import { savedQueryRowKey, type SavedQuery } from '../savedQueries.js';
 import { SavedQueryViewChartPage } from './SavedQueryViewForm.js';
-import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
-import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
+import { openWorkbenchDescriptorPage } from './openWorkbenchPage.js';
+import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
 /** Where its owner shares or removes a database connected by hand, last and quiet; the Action's review confirms it. */
-function ConnectionSection({ target, onForgot }: Readonly<{ target: DatabaseTargetV1; onForgot: () => void }>) {
+function ConnectionSection({ target, machineId, onForgot, inline }: Readonly<{
+  target: DatabaseTargetV1; machineId: string; onForgot: () => void; inline?: boolean;
+}>) {
   const t = usePluginTranslation();
   const viewer = useSurfaceContext().accountScope?.accountId;
   // A one-time connection has nothing saved to share or remove; closing the page forgets it.
   // A teammate it was shared with can do neither.
-  if (target.kind !== 'connection' || isOneTimeConnectionTarget(target)
+  if (!isSavedConnectionTarget(target)
     || (viewer !== undefined && viewer !== target.ownerAccountId)) return null;
-  return (
+  const controls = <><SaveDatabaseForTeam target={target} machineId={machineId} /><DatabaseForget target={target} onForgot={onForgot} /></>;
+  return inline ? controls : (
     <ItemGroup surface="none" title={t('plugins.database.connect.section', 'Connection')}
-      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier.')}>
-      <Row align="flex-start"><SaveDatabaseForTeam target={target} /><DatabaseForget target={target} onForgot={onForgot} /></Row>
+      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team or remove it from Happier.')}>
+      <Row align="flex-start">{controls}</Row>
     </ItemGroup>
   );
 }
@@ -123,7 +128,7 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
         <AutomationsSection subject={descriptor.automationSubject.subject} subjectName={descriptor.label}
           testID="database-automations" />
       ) : null}
-      {props.onForgot ? <ConnectionSection target={descriptor.target} onForgot={props.onForgot} /> : null}
+      {props.onForgot ? <ConnectionSection target={descriptor.target} machineId={descriptor.placement.machineId} onForgot={props.onForgot} /> : null}
     </Stack>
   );
 }
@@ -131,7 +136,9 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
 export function WorkbenchMain(props: Readonly<{
   targetKey: string;
   root?: boolean;
-  /** The page's own Overview offers Forget database; a rail's details never do. */
+  oneTimeOrigin?: WorktreeScope;
+  queryOnly?: boolean;
+  /** The database page offers Forget database; a rail's details never do. */
   onForgot?: () => void;
 }>) {
   const { mode, relation } = useWorkbenchPlace();
@@ -149,13 +156,22 @@ export function WorkbenchMain(props: Readonly<{
     restoreFocusToReceipt.current = false;
     receiptFocus.focus();
   }, [receiptFocus, reviewing]);
-  const label = useWorkbenchInstance().target(props.targetKey).label;
+  const descriptor = useWorkbenchInstance().target(props.targetKey);
+  const label = descriptor.label;
   // The root on a phone presents only the rail. The explicit Overview route and
   // the wide split still own the Size tile and its stats read. The page still names the
   // database: the navigation bar shows its header's title, and the rail leaves the name to it.
   if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
-  if (mode === 'console')
-    return <DatabaseConsole targetKey={props.targetKey} />;
+  if (mode === 'console') {
+    const databaseActions = props.queryOnly && props.onForgot ? (
+      <ConnectionSection target={descriptor.target} machineId={descriptor.placement.machineId}
+        onForgot={props.onForgot} inline />
+    ) : undefined;
+    return (
+      <DatabaseConsole targetKey={props.targetKey} oneTimeOrigin={props.oneTimeOrigin} databaseActions={databaseActions}
+        accessStatus={props.queryOnly && layout?.mode === 'stacked' ? <AccessWord descriptor={descriptor} queryOnly /> : undefined} />
+    );
+  }
   if (mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;
   // The pane clips what it holds. A place made of blocks down the page (Overview, Structure) scrolls here; one with its
@@ -186,7 +202,7 @@ export function WorkbenchMain(props: Readonly<{
       ) : (
         // Data's toolbar is the rows' own header, so a pushed row (a phone) takes the page whole.
         <Stack grow>
-          {/* One relation's rows, open row and paging: another relation starts fresh rather than keeping a row that is not its own. */}
+          {/* Reset the open row when browsing a different relation. */}
           <RelationData key={`${relation.database ?? ''}/${relation.schema}/${relation.name}`} relation={relation} />
         </Stack>
       )}
@@ -207,6 +223,22 @@ function WorkbenchPage(context: RenderContext) {
     : <MountedWorkbenchPage context={context} launch={launch ?? null} place={place} root={root} />;
 }
 
+function useTeamCatalogueRefresh(teamId: string | undefined, collectionId: string, refresh: () => void) {
+  const { active } = usePluginSurfaceActivity();
+  const dataClient = usePluginUiDataClientOrNull();
+  React.useEffect(() => {
+    if (!active || teamId === undefined || !dataClient) return;
+    const controller = new AbortController();
+    // The mounted Account client registers synchronously and releases on abort.
+    // Its only setup refusal is a retired Account or surface.
+    void dataClient.watchAccountData({ kind: 'collection', collectionId },
+      refresh, { signal: controller.signal }).catch(() => undefined);
+    // Catch up on changes that arrived while the surface was hidden.
+    refresh();
+    return () => controller.abort();
+  }, [active, collectionId, dataClient, refresh, teamId]);
+}
+
 function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostApi'> & Pick<RenderContext['surface'], 'accountScope'>) {
   const t = usePluginTranslation();
   const { active } = usePluginSurfaceActivity();
@@ -215,24 +247,49 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   const [teamId, setTeamId] = React.useState<string>();
   const { resource, readPage } = React.useMemo(() => {
     let cursor: string | undefined;
-    const resource = createResource(signal => client.targets({ scope: { kind: 'catalog', teamId, cursor } }, signal));
+    const resource = createResource<DatabaseTargetsListResultV1>(
+      async (signal): Promise<DatabaseTargetsListResultV1> => {
+        const after = cursor;
+        const previous = after === undefined ? undefined : resource.get().data;
+        const page = await client.targets({ scope: { kind: 'catalog', teamId, cursor: after } }, signal);
+        if (!previous) return page;
+        const targets = new Map([...previous.targets, ...page.targets]
+          .map(descriptor => [workbenchTargetKey(descriptor.target), descriptor]));
+        // A saved-connection continuation cannot resolve incomplete linked Environment discovery.
+        const completeness = !previous.completeness.complete && previous.completeness.reason === 'transport_unproven'
+          ? previous.completeness : page.completeness;
+        return { ...page, targets: [...targets.values()], completeness };
+      },
+      undefined,
+      // Grant changes can shift the Team's page boundaries.
+      () => { cursor = undefined; },
+    );
     return { resource, readPage(next: string) {
       if (next === cursor) return;
       cursor = next;
       resource.invalidate();
     } };
   }, [client, teamId]);
-  const { data: page, error: readError } = useResource(resource);
+  useTeamCatalogueRefresh(teamId, DATABASE_CONNECTION_COLLECTION_ID_V1, resource.refresh);
+  const { pending, revision } = usePluginHostReadiness();
+  const { data: page, error: readError } = useResource(resource, { demand: !pending, readmissionRevision: revision });
   const nextCursor = page?.nextCursor;
+  const discoveryUnavailable = page?.completeness.complete === false && page.completeness.reason === 'transport_unproven';
   const [openError, setOpenError] = React.useState<unknown>();
   const [connecting, setConnecting] = React.useState(false);
   const canConnect = accountScope !== undefined && teamId === undefined;
   const connectTitle = t('plugins.database.connect.open', 'Connect a database');
-  const error = openError ?? readError;
+  const error = openError ?? (pending ? undefined : readError);
+  const queries = useSavedQueryList(teamId);
+  useTeamCatalogueRefresh(teamId, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, queries.retry);
+  // One cause (no computer to ask) stops both reads: say it once, and try both again.
+  const queriesShareFailure = Boolean(error) && queries.status === 'unavailable'
+    && isSameCatalogueReadFailure(error, queries.error, t);
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
     setOpenError(undefined);
-    resource.invalidate();
+    resource.refresh();
+    if (queriesShareFailure) queries.retry();
   };
   const changeTeam = (nextTeamId: string | undefined) => {
     if (nextTeamId === teamId) return;
@@ -260,8 +317,11 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       action={canConnect ? <Button testID="database.catalogue.connect" variant="plain"
         icon={<Icon name="add" tone="secondary" />} title={connectTitle} onPress={() => setConnecting(true)} /> : undefined}>
       {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
+      {!error && discoveryUnavailable ? <ErrorState kind="unavailable" layout="line"
+        title={t('plugins.database.catalogue.discoveryUnavailable', 'Some database connections could not be read.')}
+        onRetry={retry} retryLabel={t('plugins.database.retry', 'Try again')} /> : null}
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
-      {page?.targets.length === 0 ? <EmptyState layout="line"
+      {!discoveryUnavailable && page?.targets.length === 0 ? <EmptyState layout="line"
         title={t('plugins.database.catalogue.empty', 'No saved connections')}
         description={teamId ? undefined : filter
           ? t('plugins.database.catalogue.emptyDetailTeams', 'Connect one, or choose a Team above to see what it shares with you.')
@@ -272,19 +332,20 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>
-    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} connections={page?.targets} teamId={teamId} />
+    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} list={queries}
+      connections={page?.targets} teamId={teamId} suppressReadFailure={queriesShareFailure} />
   </Stack>;
 }
 
 /** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
-function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<{
+function SavedQueryCatalogue({ hostApi, list, connections, teamId, suppressReadFailure }: Readonly<{
   hostApi: RenderContext['hostApi'];
-  client: ReturnType<typeof createHostTargetCatalogueClient>;
+  list: ReturnType<typeof useSavedQueryList>;
   connections?: readonly DatabaseDescriptorV1[];
   teamId?: string;
+  suppressReadFailure: boolean;
 }>) {
   const t = usePluginTranslation();
-  const list = useSavedQueryList(teamId);
   const [failedOpen, setFailedOpen] = React.useState<{ query: SavedQuery; error: unknown }>();
   const connectionFor = (query: SavedQuery) => connections?.find(descriptor => descriptor.target.kind === 'connection'
     && descriptor.target.ownerAccountId === query.connectionRef.ownerAccountId
@@ -292,10 +353,7 @@ function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<
   const open = async (query: SavedQuery) => {
     setFailedOpen(undefined);
     try {
-      const descriptor = connectionFor(query)
-        ?? (await client.targets({ scope: { kind: 'connection', ...query.connectionRef } })).targets[0];
-      if (!descriptor) throw new PluginError({ code: 'database_target_unavailable' });
-      await openWorkbenchPage(hostApi, descriptor, { mode: 'console' }, undefined, savedQueryRef(query));
+      await openSavedQueryWorkbenchPage(hostApi, query, { descriptor: connectionFor(query) });
     } catch (error) {
       setFailedOpen({ query, error });
     }
@@ -304,15 +362,18 @@ function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<
     description={teamId ? t('plugins.database.catalogue.teamQueries', 'Shared with this Team for viewing. They run with your own database access.')
       : t('plugins.database.catalogue.queriesDetail', 'Save a query from a database’s Console.')}>
     {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
-    {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
+    {list.status === 'unavailable' && !suppressReadFailure ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
     {failedOpen ? <CatalogueReadFailure error={failedOpen.error} refresh={() => open(failedOpen.query)} /> : null}
-    {list.status === 'ready' && list.queries.length === 0 && !list.nextCursor ? <EmptyState layout="line"
+    {list.status === 'ready' && list.unavailable ? <ErrorState kind="unavailable" layout="line"
+      title={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
+      onRetry={list.retry} retryLabel={t('plugins.database.retry', 'Try again')} /> : null}
+    {list.status === 'ready' && !list.unavailable && list.queries.length === 0 && !list.nextCursor ? <EmptyState layout="line"
       title={teamId ? t('plugins.database.catalogue.noTeamQueries', 'Nothing shared with this Team yet')
         : t('plugins.database.catalogue.noQueries', 'No saved queries yet')} /> : null}
     {list.status === 'ready' ? list.queries.map(query => {
       const descriptor = connectionFor(query);
-      const badge = savedQueryBadgeWord(t, query.status);
-      return <Item key={`${query.ownerAccountId}/${query.queryId}`} title={query.label} icon={<Icon name="file" tone="secondary" />}
+      const badge = savedQueryRevisionLabel(t, query);
+      return <Item key={savedQueryRowKey(query)} title={query.label} icon={<Icon name="file" tone="secondary" />}
         subtitle={descriptor?.label} detail={badge} showChevron onPress={() => { void open(query); }} />;
     }) : null}
     {list.status === 'ready' && (list.continuation?.status === 'unavailable'
@@ -335,15 +396,15 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   filePreview?: boolean;
 }>) {
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
+  const pageMachineId = useHostDatabaseWorkbench()?.pageMachineId;
   const t = usePluginTranslation();
   const [forgotten, setForgotten] = React.useState<string>();
   const machine = target.kind === 'worktree' ? worktreeMachine(target) : undefined;
   const machineOffline = useDatabaseMachineOffline(machine?.serverId, machine?.machineId);
   const error = linked.status === 'loading' ? undefined : linked.error;
   const refusal = linked.status === 'ready' ? linked.refusal : undefined;
-  const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), () => {
-    if (linked.status !== 'loading') linked.retry();
-  });
+  const retry = linked.status === 'loading' ? undefined : linked.retry;
+  const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), retry);
   const name = workbenchTargetName(target, display) ?? t('plugins.database.rail.unnamed', 'This database');
   if (forgotten === workbenchTargetKey(target)) return <ForgottenConnection name={name} />;
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
@@ -352,9 +413,9 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
     readState = <LoadingState layout="line" rows={1} />;
   } else if (linked.status === 'unavailable' || refusal || error !== undefined) {
     // An offline Machine settles before anything the database could answer, so it is the page's one state (lab dbFind/offline).
-    if (machineOffline && target.kind === 'worktree') {
+    if (machineOffline && target.kind === 'worktree' && retry) {
       const offline = (railNamesIt: boolean) => <MachineOfflineState hostApi={context.hostApi} target={target}
-        name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={linked.retry} />;
+        name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={retry} />;
       readState = filePreview ? offline(true)
         : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={offline} />;
     } else {
@@ -366,11 +427,12 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
       readState = recovery.fullPage ? recovery.render({ display })
         : beside(railNamesIt => {
           const state = recovery.render({ display, railNamesIt })
-            ?? <CatalogueReadFailure error={refusal ?? error} refresh={linked.retry} />;
+            ?? <CatalogueReadFailure error={refusal ?? error} refresh={retry}
+              title={retry ? undefined : t('plugins.database.oneTimeForgotten.title', 'Connect this database again')} />;
           // The owner can still stop sharing or remove a connection the database refuses.
           return target.kind === 'connection' && !filePreview && (root || place.mode === 'overview')
             ? <ScrollArea><Stack gap="xlarge">{state}
-                <ConnectionSection target={target} onForgot={() => setForgotten(workbenchTargetKey(target))} /></Stack></ScrollArea>
+                <ConnectionSection target={target} machineId={pageMachineId ?? ''} onForgot={() => setForgotten(workbenchTargetKey(target))} /></Stack></ScrollArea>
             : state;
         });
     }
@@ -380,10 +442,12 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   // says nothing about it.
   return <MountedWorkbenchPage context={context} place={place} root={root} filePreview={filePreview}
     launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} savedQuery={savedQuery}
-    readState={readState} openedAttempt={linked.openedAttempt} />;
+    readState={readState} openedAttempt={linked.openedAttempt} oneTimeOrigin={linked.originScope} />;
 }
 
-function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery, readState, openedAttempt }: Readonly<{
+const CONSOLE_PLACE = { mode: 'console' } as const;
+
+function MountedWorkbenchPage({ context, launch, place: addressPlace, root, client, filePreview = false, savedQuery, readState, openedAttempt, oneTimeOrigin }: Readonly<{
   context: RenderContext;
   savedQuery?: WorkbenchSavedQueryIntent;
   launch: WorkbenchLaunchInput | null;
@@ -394,9 +458,13 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   filePreview?: boolean;
   readState?: React.ReactNode;
   openedAttempt?: number;
+  oneTimeOrigin?: WorktreeScope;
 }>) {
   const translate = usePluginTranslation();
   const descriptor = launch?.descriptor;
+  const queryOnly = descriptor?.capabilities.some(({ operation, available }) => operation === 'statement.run' && available) === true
+    && descriptor.capabilities.every(({ operation, available }) => operation === 'statement.run' || !available);
+  const place = queryOnly ? CONSOLE_PLACE : addressPlace;
   const targetKey = descriptor ? databaseTargetKey(descriptor) : null;
   const initial = React.useMemo<WorkbenchLocation | null>(
     () =>
@@ -450,7 +518,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
       {savedQuery ? <OpenSavedQueryIntent targetKey={targetKey} savedQuery={savedQuery} /> : null}
       {filePreview
         ? <FileWorkbenchLayout targetKey={targetKey} />
-        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} />}
+        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} oneTimeOrigin={oneTimeOrigin} queryOnly={queryOnly} />}
     </WorkbenchProvider>
   );
 }
@@ -549,7 +617,9 @@ function WorkbenchPageHistory({ root, place, targetKey }: Readonly<{ root: boole
   return null;
 }
 
-function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace }>) {
+function WorkbenchLayout(props: Readonly<{
+  targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace; oneTimeOrigin?: WorktreeScope; queryOnly?: boolean;
+}>) {
   const translate = usePluginTranslation();
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
@@ -561,16 +631,17 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
     <ListDetailLayout
       {...WORKBENCH_SPLIT}
       // A phone opens on the rail (lab tablesp) and pushes the page it picks; the host's Back returns to the rail.
-      stackedPane={props.root ? 'list' : 'detail'}
-      list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} />}
+      stackedPane={props.root && !props.queryOnly ? 'list' : 'detail'}
+      list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} queryOnly={props.queryOnly} />}
       detail={props.filePreview
         ? <Stack grow gap="small">
             {!props.root ? <Row><FileWorkbenchBack /></Row> : null}
             <WorkbenchMain targetKey={props.targetKey} root={props.root} />
           </Stack>
         : <>
-            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} targetKey={props.targetKey} /> : null}
-            <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} />
+            {props.place ? <WorkbenchPageHistory root={props.root || props.queryOnly === true} place={props.place} targetKey={props.targetKey} /> : null}
+            <WorkbenchMain targetKey={props.targetKey} root={props.root && !props.queryOnly} onForgot={forget}
+              oneTimeOrigin={props.oneTimeOrigin} queryOnly={props.queryOnly} />
           </>}
     />
   );

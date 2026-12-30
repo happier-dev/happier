@@ -8,8 +8,8 @@ import { command, composeProjectLabel, createDockerLogs, docker, dockerFailure, 
 
 const adapter = { pluginId: 'happier.machine.services', localId: 'compose' } as const;
 type Selection = Readonly<{ engineId: string; project: string; service?: string }>;
-type Container = Readonly<{ id: string; project: string; service: string; state: string; health?: string;
-    workingDirectory?: string; configFiles?: string }>;
+type Container = Readonly<{ id: string; project: string; service: string; state: string; tty: boolean; health?: string;
+    workingDirectory?: string; configFiles?: string; socketIds?: readonly string[] }>;
 
 /** Same native tuple used by deployment/workspace observation custody. */
 function selection(instance: ManagedServiceNativeInstanceV1): Selection | null {
@@ -27,18 +27,19 @@ function failure(error: unknown, options?: PluginCancellationOptions): PluginPro
 }
 
 async function inspectContainers(ids: readonly string[], context: PluginInvocationContext,
-    options?: PluginCancellationOptions, project?: string): Promise<readonly Container[] | null> {
-    const inspected = await inspectDockerContainers(ids, context, options);
+    options?: PluginCancellationOptions, project?: string, discovery = false): Promise<readonly Container[] | null> {
+    const inspected = await inspectDockerContainers(ids, context, options, discovery);
     if (!inspected) return null;
     const rows: Container[] = [];
-    for (const { id, labels, state, health } of inspected) {
+    for (const { id, labels, state, tty, health, socketIds } of inspected) {
         const containerProject = labels[composeProjectLabel];
         const service = labels['com.docker.compose.service'];
         if (typeof containerProject !== 'string' || !containerProject || project !== undefined && containerProject !== project
             || typeof service !== 'string' || !service) return null;
         const workingDirectory = labels['com.docker.compose.project.working_dir'];
         const configFiles = labels['com.docker.compose.project.config_files'];
-        rows.push({ id, project: containerProject, service, state,
+        rows.push({ id, project: containerProject, service, state, tty,
+            ...(socketIds ? { socketIds } : {}),
             ...(health === undefined ? {} : { health }),
             ...(typeof workingDirectory === 'string' ? { workingDirectory } : {}),
             ...(typeof configFiles === 'string' ? { configFiles } : {}) });
@@ -47,13 +48,13 @@ async function inspectContainers(ids: readonly string[], context: PluginInvocati
 }
 
 async function containers(context: PluginInvocationContext, options?: PluginCancellationOptions,
-    project?: string): Promise<readonly Container[] | null> {
+    project?: string, discovery = false): Promise<readonly Container[] | null> {
     const listed = await command(['ps', '--all', '--no-trunc', '--filter',
         `label=${composeProjectLabel}${project === undefined ? '' : `=${project}`}`,
         '--filter', 'label=com.docker.compose.oneoff=False', '--format', '{{.ID}}'], context, options);
     if (!listed.complete) return null;
     const ids = listed.stdout.trim() ? listed.stdout.trim().split(/\r?\n/u) : [];
-    return inspectContainers(ids, context, options, project);
+    return inspectContainers(ids, context, options, project, discovery);
 }
 
 function composeServices(rows: readonly Container[]): string[] {
@@ -121,7 +122,7 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
     async discover(_machine, options, context) {
         if (!context) return { kind: 'unavailable', code: 'native_adapter_invocation_unavailable' };
         try {
-            const [engineId, rows] = await Promise.all([engine(context, options), containers(context, options)]);
+            const [engineId, rows] = await Promise.all([engine(context, options), containers(context, options, undefined, true)]);
             if (!engineId) return { kind: 'unavailable', code: 'compose_engine_unavailable' };
             if (!rows) return { kind: 'unavailable', code: 'compose_discovery_unavailable' };
             const projects = new Map<string, Container[]>();
@@ -132,6 +133,7 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
             return { kind: 'ready', candidates: [...projects].map(([project, members]) => ({
                 instance: { adapter, nativeResourceId: JSON.stringify([engineId, project]) },
                 name: project, observation: observation(members),
+                listenerEvidence: { socketIds: members.flatMap(member => member.socketIds ?? []) },
             })), failures: [] };
         } catch (error) {
             const result = failure(error, options);

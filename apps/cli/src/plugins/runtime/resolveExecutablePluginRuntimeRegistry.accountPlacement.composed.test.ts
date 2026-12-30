@@ -27,6 +27,7 @@ import { registerAuthoredAccountActionRelease } from './accountPluginActions.tes
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { executeAppliedDaemonPluginActionWithController } from '@/plugins/daemon/controlRoutes';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -123,7 +124,7 @@ it.each([
         try {
             const executor = createCliActionExecutor({ token, credentials,
                 happyHomeDir: fixture.happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null,
-                serverId: serverIdentityId, serverHttpBaseUrl: origin });
+                serverId: configuration.activeServerId, serverIdentityId, serverHttpBaseUrl: origin });
             const invoke = () => executor.execute('action.invoke', {
                 action: { pluginId: authored.pluginId, localId: action }, input: { key: 'issue56', machineId },
             }, { surface: 'cli' });
@@ -141,7 +142,7 @@ it.each([
                 source: { kind: 'automation', automationId: 'history-automation' },
                 automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'history-schedule',
                     triggerRevision: 1, occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 } }),
-            }), runtimeAccountId: accountId, serverId: serverIdentityId, serverIdentityId,
+            }), runtimeAccountId: accountId, serverId: configuration.activeServerId, serverIdentityId,
             workflowActionMachineTransport: { machineId, workflowRunId, invoke: async (method, request, options) => {
                 childContexts.push(options?.localActionContext);
                 return await runWithServerHttpBaseUrl(origin, async () => await handlers.get(method)!(request, {
@@ -424,9 +425,8 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
         const requesterCredentials = scenario === 'workflow requester'
             ? { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.signature`, encryption: null }
             : credentials;
-        if (scenario === 'workflow requester') {
-            await runWithServerHttpBaseUrl(origin, () => ensureCliActionPolicySettings(requesterCredentials, origin));
-        }
+        const localHome = { serverId: configuration.activeServerId, serverApiUrl: origin };
+        await runWithServerHttpBaseUrl(localHome, () => ensureCliActionPolicySettings(requesterCredentials, origin));
         const watchAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'watch-root', binding: {
             serverIdentityId: 'placement-home', accountId: requesterAccountId, custodianAccountId: accountId,
             authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
@@ -437,13 +437,14 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
         const isCurrent = async () => true;
         const projected = await projectRequesterAccountActionAuthorization({ authorization: watchAuthorization,
             serverIdentityId: 'placement-home', bootstrap: { credentials: requesterCredentials, serverHttpBaseUrl: origin, isCurrent,
-                attribution: { serverId: 'placement-home', accountId: requesterAccountId, machineId: 'session-machine', installationId: 'installation' } },
+                attribution: { serverId: localHome.serverId, accountId: requesterAccountId, machineId: 'session-machine', installationId: 'installation' } },
         });
-        const snapshot = getActiveAccountSettingsSnapshot();
+        const snapshot = runWithServerHttpBaseUrl(localHome, getActiveAccountSettingsSnapshot);
         if (!projected || !snapshot) throw new Error('Expected admitted Watch Account custody');
         const requesterAuthorization = rebindRequesterAccountActionContext(projected, projected, {
             authorization: projected, credentials: requesterCredentials, serverHttpBaseUrl: origin, isCurrent,
-            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot, serverHttpBaseUrl: origin, isCurrent }),
+            savedSecretOperationContext: runWithServerHttpBaseUrl(localHome, () =>
+                createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot, serverHttpBaseUrl: origin, isCurrent })),
             accountSettingsContext: { ...snapshot, whenRefreshed: null },
             accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
             resolveEncryption: async () => null, refreshAccountSettings: isCurrent,

@@ -25,7 +25,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { MainScreenHeader, type MainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -39,7 +39,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
 import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { useArtifactInventoryRead } from './useArtifactInventoryRead';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
@@ -65,7 +65,7 @@ import {
     type ArtifactBrowserRow,
     type ArtifactBrowserSort,
 } from './artifactBrowserModel';
-import { ArtifactCardPreview } from './ArtifactCardPreview';
+import { ArtifactCardPreview, ArtifactPicturePreview } from './ArtifactCardPreview';
 import { ArtifactFolderTree, useArtifactFolderCommands, type ArtifactFolderTreeHandle } from './ArtifactFolderTree';
 import { ARTIFACT_KIND_ICONS, artifactKindFact, artifactKindFilterLabel } from './artifactKindPresentation';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
@@ -144,12 +144,12 @@ function countSavedTodayRows(rows: readonly ArtifactBrowserRow[], nowMs: number)
 export function ArtifactsBrowserScreen(): React.ReactElement {
     const artifacts = useArtifacts('browserListed');
     const loaded = useArtifactsLoaded('browserListed');
-    const { inventory, status, failure, retry: retryStorage } = useStorageInventoryRead({ kinds: [] });
+    const { inventory, failure, retry: retryStorage } = useStorageInventoryRead({ kinds: [] });
     const { value: folders } = usePromptLibraryCatalogValue('folders');
     // The browser opening is the intent to read the list; the sync owner keeps it fresh after that.
     const { failed: loadFailed, retry } = useArtifactInventoryRead(true, 'browserListed', { includeProvenance: true });
     return <ArtifactsBrowser artifacts={artifacts} folders={folders} loaded={loaded} loadFailed={loadFailed} onRetry={retry}
-        usage={inventory} storageStatus={status} storageFailure={failure} onStorageRetry={retryStorage} />;
+        usage={inventory} storageFailure={failure} onStorageRetry={retryStorage} />;
 }
 
 /** The browser itself, over the artifacts and budget it is given (the screen binds the store; `/dev/artifacts` binds fixtures). */
@@ -160,7 +160,6 @@ export function ArtifactsBrowser(props: Readonly<{
     loadFailed: boolean;
     onRetry: () => void;
     usage: StorageInventoryV1 | null;
-    storageStatus?: StorageInventoryRead['status'];
     storageFailure?: StorageInventoryRead['failure'];
     onStorageRetry?: StorageInventoryRead['retry'];
     /** Opens this artifact beside the grid on arrival (the specimen's selected state). */
@@ -173,7 +172,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const deviceType = useDeviceType();
     const phoneLayout = deviceType === 'phone';
     const inheritedBack = useNavigationBackControl();
-    const phoneBack = usePhoneDestinationBack('artifacts:back');
+    const phoneBack = usePhonePushedPageBack('artifacts:back');
     const { artifacts, loaded, loadFailed, usage } = props;
     const [query, setQuery] = React.useState('');
     const kind = usePersistentUiStateValue(browserKindChoice, BROWSER_KIND_CHOICE_KEY) ?? 'home';
@@ -239,16 +238,16 @@ export function ArtifactsBrowser(props: Readonly<{
     }), [newDocument]);
     // A main screen's search waits behind its magnifier (nothing to search in an empty library).
     const searchPlaceholder = t('artifacts.browser.searchPlaceholder');
-    const firstVisitForSearch = loaded && total === 0 && !loadFailed;
-    const search = React.useMemo<MainScreenSearch | null>(() => firstVisitForSearch ? null
+    const hasFolders = Boolean(props.folders?.folders.length);
+    const firstVisit = loaded && total === 0 && !hasFolders && !loadFailed;
+    const search = React.useMemo<MainScreenSearch | null>(() => firstVisit ? null
         : { value: query, onChangeText: setQuery, placeholder: searchPlaceholder, testID: 'artifacts:search' },
-    [firstVisitForSearch, query, searchPlaceholder]);
+    [firstVisit, query, searchPlaceholder]);
 
     const viewSwitch = React.useMemo(
         () => <CollectionViewSwitch artifactPresentation={presentation} onChange={setPresentation} testIDPrefix="artifacts:view" />,
         [presentation, setPresentation],
     );
-    const firstVisit = loaded && total === 0 && !loadFailed;
     // Rows another surface already admitted (Context's Prompt kinds) are a part of the library, not all of it.
     const partial = !loaded && !loadFailed && total > 0;
     const header = (
@@ -261,7 +260,6 @@ export function ArtifactsBrowser(props: Readonly<{
                 wholeLibrary={!query.trim() && (kind === 'home' || kind === 'all')}
                 savedToday={savedToday}
                 usage={usage}
-                storageStatus={props.storageStatus}
                 storageFailure={props.storageFailure}
                 onStorageRetry={props.onStorageRetry}
                 // A count is a fact about a list that has been read: never "0 artifacts" over the skeleton. The
@@ -286,7 +284,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 )}
             />
             {/* On the grid's edges, like the quota notice above: the column's padding is not the page's edge. */}
-            {loadFailed && total > 0 ? <View style={stylesheet.freshness}><SurfaceFreshnessLine
+            {loadFailed && (total > 0 || (presentation === 'folders' && hasFolders)) ? <View style={stylesheet.freshness}><SurfaceFreshnessLine
                 testID="artifacts:stale"
                 tone="warning"
                 reason={t('artifacts.browser.retainedBody')}
@@ -342,8 +340,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
     const collectionSelection = React.useMemo(() => ({ multiple: selection }), [selection]);
     const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
-    // An empty or unread library keeps the Collection's own first-visit, failure and loading states.
-    const main = presentation === 'folders' && total > 0 ? (
+    const main = presentation === 'folders' && (total > 0 || hasFolders) ? (
         <CoreCollectionScope>
             <ItemList pageColumn="wide">
                 <PageContentColumn>
@@ -502,14 +499,15 @@ function renderBrowserPageScroller(children: React.ReactNode): React.ReactNode {
  * A phone row's second line: "Prompt", or "Document · Shared with you" — only facts the artifact carries. The fact the
  * list is not sorted by joins after the kind ("Image · 2d", "Document · 3.48 MB"); the sorted-by fact trails the title.
  */
-function ArtifactListFacts(props: Readonly<{ row: ArtifactBrowserRow; fact: string | null }>) {
+function ArtifactListFacts(props: Readonly<{ row: ArtifactBrowserRow; fact: string | null; serverId?: string }>) {
     const { row } = props;
     const kindLabel = row.artifact.isDecrypted === false ? null : rowKindFact(row).label;
     const kind = kindLabel === null ? props.fact : props.fact === null ? kindLabel : `${kindLabel} · ${props.fact}`;
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
     const source = provenance === null && fallback === null ? null : (
-        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line" testID={`artifacts:row:${row.key}:provenance`} />
+        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
+            serverId={row.artifact.sourceServerId ?? props.serverId} testID={`artifacts:row:${row.key}:provenance`} />
     );
     return (
         <View style={stylesheet.listFacts} testID={`artifacts:row:${row.key}:facts`}>
@@ -529,7 +527,6 @@ function BrowserHeader(props: Readonly<{
     wholeLibrary: boolean;
     savedToday: number;
     usage: StorageInventoryV1 | null;
-    storageStatus?: StorageInventoryRead['status'];
     storageFailure?: StorageInventoryRead['failure'];
     onStorageRetry?: StorageInventoryRead['retry'];
     showPresent: boolean;
@@ -562,15 +559,16 @@ function BrowserHeader(props: Readonly<{
     const openStorage = useOpenArtifactStorage(shownUsage !== null || overQuota, t('artifacts.browser.storageView.openStorage'));
     const usageAction = { label: t('artifacts.browser.storageView.seeUsage'), onPress: openStorage };
     const hasPendingStorageSlot = props.usage === null && (props.showPresent || props.reservePresent);
-    const storageFailure = hasPendingStorageSlot && props.storageStatus === 'failed' ? props.storageFailure : null;
-    const retryStorage = storageFailure ? props.onStorageRetry : null;
+    const storageFailure = shownUsage !== null || hasPendingStorageSlot ? props.storageFailure : null;
+    const storageRecovery = storageFailure && props.onStorageRetry ?
+        <StorageReadRetryLine testID="artifacts:storageRead" presentation="inline"
+            reason={t(shownUsage ? 'surfaceState.couldNotUpdate' : 'artifacts.browser.storageView.say.failed')}
+            failure={storageFailure} onRetry={props.onStorageRetry} /> : null;
     const meter = shownUsage !== null
         ? limit !== null
             ? <StorageMeter usedBytes={limit.usedBytes} limitBytes={limit.limitBytes} state={limit.state} usageAction={usageAction} />
             : <StorageTotal inventory={shownUsage} onOpenStorage={openStorage} />
-        : storageFailure && retryStorage ? <StorageReadRetryLine testID="artifacts:storageRead" presentation="inline"
-            reason={t('artifacts.browser.storageView.say.failed')} failure={storageFailure} onRetry={retryStorage} />
-            : hasPendingStorageSlot ? <StorageLinePending /> : null;
+        : !storageRecovery && hasPendingStorageSlot ? <StorageLinePending /> : null;
     return (
         // The main-screen head (owner 11-11): the title row ends with the magnifier and the "+" (the bar's "+" runs the
         // same action); the kind and order chips sit right under it on every width (owner O5), the count line last.
@@ -580,7 +578,7 @@ function BrowserHeader(props: Readonly<{
             alwaysShowTitle
             description={phone && (props.showPresent || props.reservePresent) ? undefined : t('artifacts.browser.description')}
             // The total (or the meter) stands under the title on every width, above the chips (lab scene 4, 390 too).
-            details={meter ?? undefined}
+            details={storageRecovery ? <>{meter}{storageRecovery}</> : meter ?? undefined}
             {...(count === undefined ? {} : { count })}
             countPending={!props.showPresent && props.reservePresent}
             search={props.search}
@@ -589,7 +587,7 @@ function BrowserHeader(props: Readonly<{
                 {props.toolbar}
                 {/* Under the toolbar, on the grid's edges (lab A8): it blocks saving, not finding. */}
                 {overQuota ? (
-                    <ArtifactQuotaNotice testID="artifacts:quota" placement="inline" quota={{ budget: 'account', usedBytes: limit.usedBytes, limitBytes: limit.limitBytes }}
+                    <ArtifactQuotaNotice testID="artifacts:quota" placement="inline" standing="full" quota={{ budget: 'account', usedBytes: limit.usedBytes, limitBytes: limit.limitBytes }}
                         usageAction={usageAction} />
                 ) : null}
             </> : undefined}
@@ -797,17 +795,18 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
     const phoneList = phone && presentation === 'list';
     // The table leads with the column's own glyph; a card and a phone row have room for the standard one.
     const glyphPx = presentation === 'list' && !phone ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph : ICON_SIZE.md;
+    const serverId = useActiveServerAccountScope()?.serverId;
     return React.useMemo((): CollectionAnatomy<ArtifactBrowserRow> => ({
         glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={glyphPx} color={theme.colors.text.secondary} />,
         title: (row) => (row.artifact.isDecrypted === false ? presentLockedArtifact(row.artifact).title : rowTitle(row)),
         // A phone's one list line says what the row is: its kind, then where it came from (owner 11-11).
-        where: phoneList ? (row) => <ArtifactListFacts row={row}
+        where: phoneList ? (row) => <ArtifactListFacts row={row} serverId={serverId}
             fact={bySize ? formatShortRelativeTime(row.artifact.updatedAt) : formatStoredSize(row)} /> : (row) => {
             const provenance = readArtifactProvenance(row.artifact);
             const fallback = readArtifactProvenanceFallback(row.artifact);
             if (provenance === null && fallback === null) return undefined;
             return <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
-                testID={`artifacts:row:${row.key}:provenance`} />;
+                serverId={row.artifact.sourceServerId ?? serverId} testID={`artifacts:row:${row.key}:provenance`} />;
         },
         // Shared card anatomy composes the held kind, age and provenance as quiet facts; a card's foot adds the size. A phone
         // card's foot stays one line: the kind, then the sorted-by fact (the age is the Collection's own, under date sorts).
@@ -829,7 +828,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         ...(phone && bySize ? {} : { age: (row: ArtifactBrowserRow) => formatShortRelativeTime(row.artifact.updatedAt) }),
         ...(presentation === 'grid' ? {
             preview: (row: ArtifactBrowserRow) => (
-                <ArtifactCardPreview artifact={row.artifact} kind={classifyArtifactViewKind(row.artifact)} testID={`artifacts:row:${row.key}:previewBody`} />
+                <CardPreview artifact={row.artifact} serverId={serverId} testID={`artifacts:row:${row.key}:previewBody`} />
             ),
         } : {}),
         accessibilityLabel: (row) => `${rowTitle(row)}, ${rowKindFact(row).label}`,
@@ -841,7 +840,15 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
             age: t('artifacts.browser.folders.columnEdited'),
             titleMeta: t('artifacts.browser.storage.column'),
         },
-    }), [bySize, glyphPx, largest, phone, phoneList, presentation, theme.colors.text.secondary]);
+    }), [bySize, glyphPx, largest, phone, phoneList, presentation, serverId, theme.colors.text.secondary]);
+}
+
+/** A card shows its newest version: the page or picture itself, else what the row already holds of it. */
+function CardPreview({ artifact, serverId, testID }: Readonly<{ artifact: ArtifactBrowserRow['artifact']; serverId: string | undefined; testID: string }>) {
+    const plain = <ArtifactCardPreview artifact={artifact} kind={classifyArtifactViewKind(artifact)} testID={testID} />;
+    return serverId && artifact.isDecrypted
+        ? <ArtifactPicturePreview key={artifact.bodyVersion} entry={{ serverId, artifactId: artifact.id, bodyVersion: artifact.bodyVersion }} held={artifact} fallback={plain} testID={testID} />
+        : plain;
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

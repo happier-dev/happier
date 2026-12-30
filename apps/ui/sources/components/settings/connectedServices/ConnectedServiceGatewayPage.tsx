@@ -40,7 +40,7 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
     if (rawConnectionId) return connectionId.success ? <ProviderConnectionDetailScreen
         key={connectionId.data} connectionId={connectionId.data}
         onDeleted={() => router.replace('/(app)/settings/connected-services')}
-        onDuplicated={id => router.replace(buildConnectedServicesGatewayRoute({ connectionId: id }) as never)}
+        onDuplicated={(id, serverId) => router.replace(buildConnectedServicesGatewayRoute({ connectionId: id, serverId: serverId ?? undefined }) as never)}
     /> : <SurfaceStateCard replacesContent testID="connected-service-gateway-unavailable" kind="unavailable" title={t('common.unavailable')} />;
     const contributionKey = props.contributionKey ?? first('contributionKey');
     const contributionIdentity = parseQualifiedPluginContributionKey(contributionKey);
@@ -53,11 +53,15 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
         contributionKey={contributionKey}
         displayName={props.displayName ?? t('settingsProvidersCollection.gateway.mainGatewayName')}
         managedDeployment={{ kind: 'managedLocal', purposeBindingDefaults: slot ? { [slot.purpose]: slot.target } : {} }}
-        onCreated={props.onCreated ?? (id => router.replace(buildConnectedServicesGatewayRoute({ connectionId: id }) as never))}
+        onCreated={(id, serverId) => {
+            if (props.onCreated) props.onCreated(id);
+            else router.replace(buildConnectedServicesGatewayRoute({ connectionId: id, serverId: serverId ?? undefined }) as never);
+        }}
         onDiscard={props.onDiscard ?? (() => router.replace(slot
             ? buildConnectedAccountSettingsRoute(slot.target.service, { kind: 'group', groupId: slot.target.groupId }) ?? '/(app)/settings/connected-services'
             : '/(app)/settings/connected-services'))}
-        renderManagedDeployment={({ scope, deployment, families, modelRoles, machines, onChange, onPreselect, disabled }) => <ProviderGatewaySections
+        renderManagedDeployment={({ binding, deployment, families, modelRoles, machines, onChange, onPreselect, disabled }) => <ProviderGatewaySections
+            accountBinding={binding}
             localizedTextPluginId={contributionIdentity.pluginId}
             declarations={families} slots={deployment.purposeBindingDefaults}
             familyFacts={presentProviderGatewayFamilyFacts({ contributionKey, purposes: families, localize })}
@@ -71,7 +75,7 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
             }}
             onConnectService={(serviceKey) => {
                 const service = parseQualifiedPluginContributionKey(serviceKey) ?? undefined;
-                fireAndForget(presentConnectSheet({ scope, service, intent: 'link' }), { tag: 'ConnectedServiceGatewayPage.connect' });
+                fireAndForget(presentConnectSheet({ scope: binding?.scope ?? null, service, intent: 'link' }), { tag: 'ConnectedServiceGatewayPage.connect' });
             }}
             placement={deployment.gatewayPlacement ?? undefined}
             machines={machines.map(row => ({ machineId: row.target.machineId, displayName: row.displayName, online: row.online }))}

@@ -1,16 +1,10 @@
-import {
-    readHomeDomainActionErrorV1,
-    type HomeDomainActionErrorCodeV1,
-} from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
 import { withVerifiedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { createServerFetchAtEndpoint, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -18,10 +12,35 @@ import { isLegacyHomeAccountToken, readCredentialAuthorityKind } from '@/auth/co
 import {
     TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchResultV1Schema,
 } from '@happier-dev/protocol/teams/projections';
-import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
+import {
+    TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1,
+    TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1,
+    TEAM_GROUPS_LIST_BATCH_PATH_V1,
+    TeamGroupsListBatchResultV1Schema,
+    teamErrorHttpStatusV1,
+    type TeamGroupsListBatchItemInputV1,
+    type TeamGroupsListInputV1,
+} from '@happier-dev/protocol/teams';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { isAbortError } from '@/sync/http/abortError';
+
+import {
+    classifyHomeDomainHttpFailure,
+    homeDomainFailure,
+    type HomeDomainErrorCode,
+    type HomeDomainResult,
+    type StrictDomainSchema,
+} from './homeDomainHttpFailure';
+
+export {
+    classifyHomeDomainHttpFailure,
+    homeDomainFailureKindForHttpStatus,
+    type HomeDomainErrorCode,
+    type HomeDomainFailure,
+    type HomeDomainFailureKind,
+    type HomeDomainResult,
+} from './homeDomainHttpFailure';
 
 /**
  * The Home family's client transport.
@@ -37,151 +56,13 @@ import { isAbortError } from '@/sync/http/abortError';
  * never retarget an in-flight request or publish its result under another Home.
  */
 
-export type HomeDomainFailureKind =
-    /** No answer was obtained: unresolved authority, carrier or network. */
-    | 'unreachable'
-    /** The Home rejected the credential. */
-    | 'unauthorized'
-    /** The Home answered that this actor may not do it. */
-    | 'forbidden'
-    /** This Home has no such operation — an older or feature-disabled Home. */
-    | 'unsupported'
-    /** The request or the answer did not satisfy the strict domain contract. */
-    | 'invalid'
-    /** The Home's state moved under the request; reload and resubmit. */
-    | 'conflict'
-    /** A mutation was dispatched, but its committed outcome could not be read. */
-    | 'outcome_unknown'
-    | 'unknown';
-
-/** The exact codes accepted by the canonical Home domain and HTTP rollback readers. */
-export type HomeDomainErrorCode = HomeDomainActionErrorCodeV1
-    | 'credential_scope_denied'
-    | NonNullable<ReturnType<typeof readHomeDomainConfirmedRollbackV1>>['code'];
-
-export type HomeDomainFailure<TCode extends string = HomeDomainErrorCode> = Readonly<{
-    kind: HomeDomainFailureKind;
-    /** Whether repeating the same request unchanged could plausibly succeed. */
-    retryable: boolean;
-    /** The boundary's exact refusal; Action classifiers also retain pre-dispatch refusals, never inferred. */
-    code: TCode | null;
-    /** The strict, secret-free domain error envelope when the Home supplied one. */
-    details?: unknown;
-    /** The actual HTTP answer, when one was obtained; never inferred from a code. */
-    httpStatus?: number;
-} & Pick<ActionExecuteFailure, 'requestId' | 'effectAttempted' | 'failureCause'>>;
-
-export type HomeDomainResult<TValue, TCode extends string = HomeDomainErrorCode> =
-    | Readonly<{ ok: true; value: TValue }>
-    | Readonly<{ ok: false; failure: HomeDomainFailure<TCode> }>;
-
-/**
- * The strict domain codec. Any protocol schema satisfies it; keeping the
- * transport structural avoids binding it to one domain's schema module.
- */
-type StrictDomainSchema<TValue> = Readonly<{
-    safeParse: (value: unknown) => { success: true; data: TValue } | { success: false };
-}>;
-
-function failure<TCode extends string = HomeDomainErrorCode>(
-    kind: HomeDomainFailureKind,
-    retryable: boolean,
-    code: TCode | null = null,
-    details?: unknown,
-    httpStatus?: number,
-    metadata?: Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'>,
-): HomeDomainResult<never, TCode> {
-    return Object.freeze({
-        ok: false as const,
-        failure: Object.freeze({
-            kind,
-            retryable,
-            code,
-            ...(details === undefined ? {} : { details }),
-            ...(httpStatus === undefined ? {} : { httpStatus }),
-            ...(metadata?.requestId === undefined ? {} : { requestId: metadata.requestId }),
-            ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
-            ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
-        }),
-    });
-}
-
-/** Reads a bounded code for a non-family adapter. Canonical family errors use the shared parser above. */
-function readAdditionalTypedErrorCode<TCode extends string>(
-    body: unknown,
-    schema?: StrictDomainSchema<TCode>,
-): TCode | null {
-    if (typeof body !== 'object' || body === null) return null;
-    const raw = (body as { error?: unknown }).error;
-    const domain = schema?.safeParse(raw);
-    return domain?.success ? domain.data : null;
-}
-
-async function readJsonBody(response: Response): Promise<unknown> {
+async function readJsonBody(response: Response, requireCompleteBody = false): Promise<unknown> {
+    const text = requireCompleteBody && response.ok ? await response.text() : await response.text().catch(() => '');
     try {
-        const text = await response.text();
         return text.length > 0 ? JSON.parse(text) : null;
     } catch {
-        // An unreadable or non-JSON body is not itself the outcome; the status
-        // already classified the answer and the typed code stays absent.
         return null;
     }
-}
-
-export function homeDomainFailureKindForHttpStatus(status: number, domainCode?: string | null): HomeDomainFailureKind {
-    if (status === 400) return 'invalid';
-    if (status === 401) return 'unauthorized';
-    if (status === 403) return 'forbidden';
-    // Typed resource refusals deliberately conceal existence from unauthorized
-    // viewers. They prove the route answered, not that the Home needs an update.
-    // teams_unavailable explicitly means the feature-gated route is absent.
-    if (status === 404) return domainCode && domainCode !== 'teams_unavailable' ? 'forbidden' : 'unsupported';
-    if (status === 409) return 'conflict';
-    return 'unknown';
-}
-
-export { classifyAnswer as classifyHomeDomainHttpFailure };
-
-function classifyAnswer<TCode extends string>(
-    status: number,
-    body: unknown,
-    schema?: StrictDomainSchema<TCode>,
-): HomeDomainResult<never, TCode | HomeDomainErrorCode> {
-    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, body);
-    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, scopeDenial);
-    const confirmedRollback = readHomeDomainConfirmedRollbackV1(status, body);
-    if (confirmedRollback) {
-        return failure(
-            homeDomainFailureKindForHttpStatus(status, confirmedRollback.code),
-            true,
-            confirmedRollback.code,
-            confirmedRollback.details,
-            status,
-        );
-    }
-    const domain = readHomeDomainActionErrorV1(body);
-    if (domain) {
-        // The shared Protocol parser is the sole authority for publishable
-        // recovery details. Provider refusals additionally carry their own
-        // validated retryability (not every retryable response is a 5xx).
-        const retryable = domain.code === 'account_erasure_transition_cleanup_pending'
-            || domain.code === 'account_erasure_upload_pending'
-            || domain.code === 'account_erasure_deployment_cleanup_required' || status >= 500 || (
-            typeof domain.details === 'object'
-            && domain.details !== null
-            && 'retryable' in domain.details
-            && domain.details.retryable === true
-        );
-        return failure(
-            homeDomainFailureKindForHttpStatus(status, domain.code),
-            retryable,
-            domain.code,
-            domain.details,
-            status,
-        );
-    }
-    const code = readAdditionalTypedErrorCode(body, schema);
-    return failure(homeDomainFailureKindForHttpStatus(status, code), status >= 500 || status === 408 || status === 429, code, undefined, status);
 }
 
 type TeamBatchAnswer = Readonly<{ status: number; body: unknown }>;
@@ -194,7 +75,8 @@ function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId
         for (let start = 0; start < ids.length; start += TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1) {
             const teamIds = ids.slice(start, start + TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1);
             const chunk = await readTransport.read(TEAM_SUMMARIES_READ_BATCH_PATH_V1, {
-                method: 'POST', headers: { 'content-type': 'application/json' },
+                method: 'POST',
+                headers: { 'content-type': 'application/json', Accept: TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 },
                 body: JSON.stringify({ v: 1, teamIds }), signal: sharedSignal,
             }, undefined, async response => {
                 const body = await readJsonBody(response);
@@ -216,6 +98,53 @@ function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId
         }
         return results;
     }, { scope: [readTransport.scope ?? readTransport.key, readTransport.key], signal });
+}
+
+type BatchableTeamRead =
+    | Readonly<{ kind: 'summary'; teamId: string }>
+    | Readonly<{ kind: 'groups'; query: TeamGroupsListInputV1 }>;
+
+async function readTeamGroupsBatch(
+    readTransport: CapturedServerReadTransport,
+    query: TeamGroupsListInputV1,
+    signal?: AbortSignal,
+): Promise<TeamBatchAnswer | undefined> {
+    const { teamId, archived, limit, cursor } = query;
+    const id = JSON.stringify({ teamId, limit, cursor: cursor ?? undefined } satisfies TeamGroupsListBatchItemInputV1);
+    const answers = await teamBatchReads.run('team-groups-v1:' + archived, [id], async (ids, sharedSignal, publish) => {
+        const results = new Map<string, TeamBatchAnswer | undefined>();
+        if (ids.length === 1) return new Map([[ids[0]!, undefined]]);
+        for (let start = 0; start < ids.length; start += TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1) {
+            const keys = ids.slice(start, start + TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1);
+            // The local keys are serialized from admitted queries. The batch echoes Team ids in request order.
+            const items = keys.map(key => JSON.parse(key) as TeamGroupsListBatchItemInputV1);
+            const chunk = await readTransport.read(TEAM_GROUPS_LIST_BATCH_PATH_V1, {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ v: 1, archived, items }), signal: sharedSignal,
+            }, undefined, async response => {
+                const forAll = (answer: TeamBatchAnswer | undefined) => new Map(keys.map(key => [key, answer]));
+                if (response.status === 404) return forAll(undefined);
+                const body = await readJsonBody(response);
+                if (!response.ok) return forAll({ status: response.status, body });
+                const batch = TeamGroupsListBatchResultV1Schema.safeParse(body);
+                if (!batch.success) return forAll({ status: 200, body: null });
+                const rows = batch.data.results;
+                if (rows.length !== items.length || rows.some((row, index) => row.teamId !== items[index]?.teamId)) {
+                    return forAll(undefined);
+                }
+                return new Map(keys.map((key, index): [string, TeamBatchAnswer] => {
+                    const row = rows[index]!;
+                    return [key, row.ok
+                        ? { status: 200, body: { items: row.items, nextCursor: row.nextCursor } }
+                        : { status: teamErrorHttpStatusV1(row.error), body: { error: row.error } }];
+                }));
+            });
+            for (const [key, answer] of chunk) results.set(key, answer);
+            publish(chunk);
+        }
+        return results;
+    }, { scope: [readTransport.scope ?? readTransport.key, readTransport.key], signal });
+    return answers.get(id);
 }
 
 export type HomeDomainRequestAuthority = Readonly<{
@@ -249,19 +178,28 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     preference?: Readonly<{ headerName: string; headerValue: string }>;
     /** The operator's TLS connection supplies the evidence for this read. */
     certificateEvidence?: true;
-    /** An admitted UI teams.get read eligible for a negotiated physical batch. */
-    batchableTeamId?: string;
+    /** An admitted UI Team read eligible for a negotiated physical batch. */
+    batchableTeamRead?: BatchableTeamRead;
     signal?: AbortSignal;
     /** An Agent, plugin or caller-authored document's invocation: the Home must not treat it as the person. */
     authorityCeiling?: 'account_automation';
     /** Borrows an already admitted Account lifetime; never captures another authority. */
     requestAuthority?: HomeDomainRequestAuthority;
+    projectCurrentAccountResult?: (result: HomeDomainResult<TValue, TCode | HomeDomainErrorCode>) => void;
 }>): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> {
     let issued = false;
     const requestAuthority = params.requestAuthority;
     const connectionRequired = (): HomeDomainResult<TValue, HomeDomainErrorCode> => {
         const answer = params.schema.safeParse({ status: 'unavailable', reason: 'connection_required' });
-        return answer.success ? { ok: true, value: answer.data } : failure('invalid', false);
+        return answer.success ? { ok: true, value: answer.data } : homeDomainFailure('invalid', false);
+    };
+    const projectResult = (result: HomeDomainResult<TValue, TCode | HomeDomainErrorCode>) => {
+        try {
+            params.projectCurrentAccountResult?.(result);
+        } catch {
+            console.warn('Failed to apply a settled Home Action result to local state');
+        }
+        return result;
     };
     try {
         if (params.certificateEvidence && !requestAuthority) return connectionRequired();
@@ -269,15 +207,17 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
             & Partial<Pick<ServerAccountRequestAuthority, 'context' | 'readTransport'>>) => {
             params.requestAuthority?.assertCurrent();
             const credentials = params.requestAuthority?.credentials ?? authority.context?.credentials;
-            if (params.batchableTeamId && authority.readTransport && credentials
+            const teamRead = params.batchableTeamRead;
+            if (teamRead && authority.readTransport && credentials
                 && readCredentialAuthorityKind(credentials.token) === 'account' && !isLegacyHomeAccountToken(credentials.token)) {
-                const batch = await readTeamSummaryBatch(authority.readTransport, params.batchableTeamId, params.signal);
+                const answer = teamRead.kind === 'groups'
+                    ? await readTeamGroupsBatch(authority.readTransport, teamRead.query, params.signal)
+                    : (await readTeamSummaryBatch(authority.readTransport, teamRead.teamId, params.signal)).get(teamRead.teamId);
                 params.requestAuthority?.assertCurrent();
-                const answer = batch.get(params.batchableTeamId);
                 if (answer) {
-                    if (answer.status !== 200) return classifyAnswer<TCode>(answer.status, answer.body, params.errorSchema);
+                    if (answer.status !== 200) return classifyHomeDomainHttpFailure<TCode>(answer.status, answer.body, params.errorSchema);
                     const parsed = params.schema.safeParse(answer.body);
-                    return parsed.success ? { ok: true as const, value: parsed.data } : failure('invalid', false);
+                    return parsed.success ? { ok: true as const, value: parsed.data } : homeDomainFailure('invalid', false);
                 }
             }
             const optionalHeaders = params.authorityCeiling || params.preference ? {
@@ -297,16 +237,18 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 if (params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
             } };
             const consume = async (response: Response): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> => {
-                const body = await readJsonBody(response);
+                const body = await readJsonBody(response, params.effect === 'write');
                 // An Action's write acknowledgement settles to the original
                 // invoker. Reads still require custody through body completion.
                 if (!params.requestAuthority?.requestWithResponse || params.effect === 'read') {
                     params.requestAuthority?.assertCurrent();
                 }
-                if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
+                if (!response.ok) {
+                    return classifyHomeDomainHttpFailure<TCode>(response.status, body, params.errorSchema, response.headers.get('x-request-id'));
+                }
                 const parsed = params.schema.safeParse(body);
                 return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
-                    : failure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
+                    : homeDomainFailure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
             };
             if (params.certificateEvidence) {
                 if (!requestAuthority?.credentials) return connectionRequired();
@@ -329,14 +271,18 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     return await request(params.path, { ...prepared, redirect: 'error' }, { ...options, retry: 'none' }, consume);
                 });
                 if ('ok' in result) return result;
-                return result.reason === 'connection' ? failure<HomeDomainErrorCode>('unreachable', true) : connectionRequired();
+                if (result.reason === 'connection') return homeDomainFailure<HomeDomainErrorCode>('unreachable', true);
+                return result.gatewayUrl ? homeDomainFailure<HomeDomainErrorCode>('unreachable', false, null, { gatewayUrl: result.gatewayUrl }) : connectionRequired();
             }
             return params.requestAuthority?.requestWithResponse
                 ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)
                 : await consume(await authority.request(params.path, init, options));
         };
-        if (params.requestAuthority) return await carry(params.requestAuthority);
-        return await runWithServerRequestAuthorityForServerAccountScope({
+        if (requestAuthority) {
+            const result = await carry(requestAuthority);
+            return requestAuthority.isAccountCurrent?.() === true ? projectResult(result) : result;
+        }
+        const requestScoped = () => runWithServerRequestAuthorityForServerAccountScope({
             scope: params.scope,
             // A Home-family intent is always explicitly addressed. Falling back
             // to the focused Home would silently retarget it.
@@ -344,6 +290,11 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 throw new Error('Home domain requests require an explicit Home target');
             },
         }, carry);
+        if (!params.projectCurrentAccountResult) return await requestScoped();
+        return await runWithHomeCredentialRequestSignal(params.scope.serverId, async (credentialSignal) => {
+            const result = await requestScoped();
+            return credentialSignal.aborted ? result : projectResult(result);
+        });
     } catch (error) {
         // Cancellation is the caller's own supersession, not a Home failure.
         if (params.signal?.aborted || isAbortError(error)) throw error;
@@ -352,8 +303,8 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         // response was lost; reads remain safe to repeat. The account-match
         // decision itself stays with the request-authority owner.
         return params.effect === 'write' && classifyHttpMutationRequestFailure({ error, issued, signal: params.signal }) === 'outcome_unknown'
-            ? failure('outcome_unknown', false)
-            : failure('unreachable', true);
+            ? homeDomainFailure('outcome_unknown', false)
+            : homeDomainFailure('unreachable', true);
     } finally {
         // A read begun during an issued write cannot serve later demand, even
         // when its acknowledgement was lost. This asserts no committed event.

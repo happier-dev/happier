@@ -25,9 +25,9 @@ export type PluginUiPolicyEvaluationContext = Readonly<{
     /** Active browser/profile storage metadata preserved by context composition. */
     profileMode?: PluginUiPolicyProfileModeV1 | null;
     /**
-     * Supplies canonical `host.feature` facts. Fail-closed when omitted.
+     * Supplies canonical `host.feature` facts. An undefined answer means the fact is unavailable.
      */
-    isFeatureEnabled?: (featureId: string) => boolean;
+    isFeatureEnabled?: (featureId: string) => boolean | undefined;
     /**
      * Host permission resolver preserved by context composition.
      */
@@ -113,18 +113,20 @@ function resolveContributionPolicyFacts(
             // Feature ids are expression values, not fact names. Populate the
             // array from the leaves so Protocol can own `enabled` semantics.
             const featureIds: string[] = [];
+            let factsAvailable = true;
             const visit = (value: unknown): void => {
                 const record = asRecord(value);
                 if (!record) return;
                 if (Array.isArray(record.all)) record.all.forEach(visit);
                 if (Array.isArray(record.any)) record.any.forEach(visit);
                 if (record.not !== undefined) visit(record.not);
-                if (record.fact === fact && typeof record.value === 'string' && ctx.isFeatureEnabled?.(record.value)) {
-                    featureIds.push(record.value);
-                }
+                if (record.fact !== fact || typeof record.value !== 'string') return;
+                const enabled = ctx.isFeatureEnabled?.(record.value);
+                if (enabled === undefined) factsAvailable = false;
+                else if (enabled) featureIds.push(record.value);
             };
             visit(expression);
-            facts[fact] = ctx.isFeatureEnabled ? featureIds : undefined;
+            facts[fact] = ctx.isFeatureEnabled && factsAvailable ? featureIds : undefined;
             continue;
         }
         if (fact === 'session.capability') {

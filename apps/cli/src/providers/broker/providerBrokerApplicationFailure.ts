@@ -14,7 +14,10 @@ import {
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 /** Host-private recorder captured before a fresh request can outlive its turn. */
-export type SessionBrokerApplicationOutcomeRecorder = (denial: SessionRuntimeTeamCredentialDenialDetailsV1 | null) => void;
+export type SessionBrokerApplicationOutcomeRecorder = (
+    denial: SessionRuntimeTeamCredentialDenialDetailsV1 | null,
+    successfulResourceId?: string,
+) => void;
 
 export type ProviderBrokerApplicationFailure = Extract<Awaited<ReturnType<ProviderBrokerRequestHandler>>, { ok: false }>;
 

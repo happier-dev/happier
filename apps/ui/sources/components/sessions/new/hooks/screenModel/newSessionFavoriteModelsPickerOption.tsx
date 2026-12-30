@@ -52,6 +52,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
     favoriteModelSelections: readonly FavoriteModelSelectionV1[];
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
     compatibleBackendTargetKeys: ReadonlySet<string>;
+    unavailableBackendReasonByKey?: NewSessionFavoriteModelsDetailProps['unavailableBackendReasonByKey'];
     selectedBackendTargetKey: string;
     selectedModelId: string;
     selectedModelSelection?: NewSessionFavoriteModelsDetailProps['selectedModelSelection'];
@@ -63,11 +64,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
     projectionCurrent: boolean;
     selectedPath: string | null;
     refreshProbe?: OptionPickerProbeState | null;
-    onSelectFavoriteModel: (
-        entry: ResolvedBackendCatalogEntry,
-        modelSelection: SessionModelSelectionV1,
-        configOverrides?: Readonly<Record<string, string>>,
-    ) => void;
+    onSelectFavoriteModel: NewSessionFavoriteModelsDetailProps['onSelectFavoriteModel'];
     onSelectFavoriteModelOptionValue?: (
         entry: ResolvedBackendCatalogEntry,
         modelSelection: SessionModelSelectionV1,
@@ -117,6 +114,7 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
             <NewSessionFavoriteModelsPickerDetail
                 favoriteModelSelections={params.favoriteModelSelections}
                 resolvedBackendEntries={compatibleResolvedBackendEntries}
+                unavailableBackendReasonByKey={params.unavailableBackendReasonByKey}
                 selectedBackendTargetKey={params.selectedBackendTargetKey}
                 selectedModelId={params.selectedModelId}
                 selectedModelSelection={params.selectedModelSelection}
@@ -132,9 +130,10 @@ export function buildNewSessionFavoriteModelsPickerOption(params: Readonly<{
                 projectionCurrent={params.projectionCurrent}
                 cwd={params.selectedPath}
                 refreshProbe={params.refreshProbe ?? null}
-                onSelectFavoriteModel={(entry, modelSelection, configOverrides) => {
-                    params.onSelectFavoriteModel(entry, modelSelection, configOverrides);
-                    deferAgentInputPopoverClose(onRequestClose);
+                onSelectFavoriteModel={async (...args) => {
+                    const result = await params.onSelectFavoriteModel(...args);
+                    if (result !== false) deferAgentInputPopoverClose(onRequestClose);
+                    return result;
                 }}
                 onSelectFavoriteModelOptionValue={params.onSelectFavoriteModelOptionValue}
                 onUpdateFavoriteModelReasoningEffort={params.onUpdateFavoriteModelReasoningEffort}

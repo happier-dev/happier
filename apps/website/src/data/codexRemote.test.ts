@@ -108,9 +108,10 @@ describe('the page does not claim Happier fixes what Happier also suffers', () =
         expect(asleep!.happier).toMatch(/does not solve this/i);
     });
 
-    it('does not claim a cloud capability Happier has no equivalent of', () => {
+    it('says which release starts Codex Cloud sessions and which does not', () => {
         const cloud = CODEX_COMPARISON_ROWS.find((row) => row.id === 'cloud');
-        expect(cloud!.happier).toMatch(/not offered/i);
+        expect(cloud!.happier).toMatch(/0\.3 starts sessions in Codex Cloud/);
+        expect(cloud!.happier).toMatch(/0\.2 starts Codex sessions on your own machines/);
     });
 });
 

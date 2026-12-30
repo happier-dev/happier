@@ -8,7 +8,15 @@ export type DeploymentRecoveryCopy = Readonly<{
     /** What "{subject}" says in the image sentences, with and without the image's own name. */
     imageNamed: string;
     imageUnnamed: string;
+    registrySignIn: string;
+    registrySecretFormat: string;
     folderFilesOnlyOn: string;
+    /** The key refusal on somebody else's computer, where only its owner can restart Happier. */
+    installationKeyUnboundGuest: string;
+    /** Who that is when the owner has no display name. */
+    installationKeyUnboundOwner: string;
+    backupBusy: string;
+    backupBusyUnnamed: string;
     remedy: Readonly<Record<Id, string>>;
     action: Readonly<Record<Id, string>>;
 }>;
@@ -21,7 +29,13 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
     const { remedy } = copy;
     return {
         deploymentRecovery: {
+            registrySignIn: fillTranslation<{ host: string }>(copy.registrySignIn),
+            registrySecretFormat: copy.registrySecretFormat,
             folderFilesOnlyOn: fillTranslation<{ machine: string }>(copy.folderFilesOnlyOn),
+            installationKeyUnboundGuest: ({ owner }: { owner: string | null }) =>
+                fillTranslation<{ owner: string }>(copy.installationKeyUnboundGuest)({ owner: owner ?? copy.installationKeyUnboundOwner }),
+            backupBusy: fillTranslation<{ operation: string }>(copy.backupBusy),
+            backupBusyUnnamed: copy.backupBusyUnnamed,
             remedy: {
                 ...remedy,
                 docker_socket_access_denied_at: fillTranslation<{ endpoint: string }>(remedy.docker_socket_access_denied_at),
@@ -34,6 +48,7 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
                 image_command_failed: image(remedy.image_command_failed),
                 service_exited: fillTranslation<{ service: string; exitStatus: number }>(remedy.service_exited),
                 backup_service_not_running: fillTranslation<{ service: string }>(remedy.backup_service_not_running),
+                service_not_stopped_named: fillTranslation<{ service: string }>(remedy.service_not_stopped_named),
                 service_exited_variable_missing: fillTranslation<{ service: string; exitStatus: number; variable: string }>(remedy.service_exited_variable_missing),
                 folder_source_on_machine: fillTranslation<{ machine: string }>(remedy.folder_source_on_machine),
                 installation_key_unbound_on: fillTranslation<{ machine: string }>(remedy.installation_key_unbound_on),

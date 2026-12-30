@@ -72,6 +72,7 @@ vi.mock('axios', async (importOriginal) => {
   return {
     ...axios,
     default: Object.assign(axios.default.create(), {
+      isAxiosError: axios.default.isAxiosError,
       get: (...args: unknown[]) => axiosGet(...args),
       post: (url: string, body: unknown, config?: Readonly<{ headers?: unknown }>) => answerOtherComputerSignIn(url, body, config) ?? axiosPost(url, body, config),
       request: (...args: unknown[]) => axiosRequest(...args),
@@ -87,6 +88,7 @@ vi.mock('@/configuration', async (importOriginal) => {
     activeServerId: 'home', activeServerDir: join(tmpdir(), 'happier-machine-rpc-test'),
     happyHomeDir: join(tmpdir(), 'happier-machine-rpc-test'),
     serversDir: configuration.serversDir, settingsFile: configuration.settingsFile,
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   } };
 });
@@ -119,6 +121,9 @@ import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition }
 import { prepareSessionFollowSourceKey } from '@/agent/runtime/session/follow/prepareSessionFollowSourceKey';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { buildTrackedSessionHandoffMachineCall } from '@/daemon/actionOperations/trackedSessionHandoffMachineCall';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -619,6 +624,61 @@ describe('callMachineRpc', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['target webhook timeout', 'socket disconnect'] as const)(
+    'settles a tracked handoff resume on %s after time spent reaching the target',
+    async outcome => {
+      vi.useFakeTimers();
+      vi.stubEnv('HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS', '100');
+      const controller = new AbortController();
+      axiosGet.mockResolvedValueOnce({ data: { machine: { id: 'machine-plain', storageMode: 'plain',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+      socket.emit.mockImplementationOnce(async (_event, _packet, ack) => {
+        // Time spent sending and setting up the launch precedes the target's webhook wait.
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const pid = 42;
+        const result = await waitForSessionWebhook({
+          trackingKey: legacyPidSessionTrackingKey(pid),
+          pid,
+          spawnAwaiterByKey: new Map(),
+          spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(),
+          timeoutErrorMessage: 'Target webhook did not arrive',
+        });
+        ack({ ok: true, result });
+      });
+      const pending = callMachineRpc(buildTrackedSessionHandoffMachineCall({
+        credentials: { token: 'plain-token', encryption: null },
+        machineId: 'machine-plain',
+        method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+        request: { type: 'resume-session', sessionId: 'session-1', directory: '/target', resume: 'native-original' },
+        signal: controller.signal,
+      })).then(value => ({ value }), (error: unknown) => ({ error }));
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.CALL, expect.objectContaining({
+          method: 'machine-plain:spawn-happy-session',
+        }), expect.any(Function));
+        if (outcome === 'socket disconnect') {
+          socketHandlers.get('disconnect')?.();
+          const result = await pending;
+          expect(result).toMatchObject({ error: { message: 'Machine RPC socket disconnected before acknowledgement' } });
+          expect('error' in result && readMachineRpcRequestDisposition(result.error)).toBe('outcomeUnknown');
+        } else {
+          await vi.advanceTimersByTimeAsync(60);
+          expect(await pending).toMatchObject({
+            value: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT },
+          });
+        }
+      } finally {
+        controller.abort();
+        await pending;
+        await vi.advanceTimersByTimeAsync(60);
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it.each(['unavailable', 'denied', 'unsupported'] as const)('preserves V3 handoff preflight failure meaning through real machine RPC (%s)', async failure => {
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
@@ -2572,6 +2632,36 @@ describe('callMachineRpc', () => {
     expect(readMachineRpcRequestDisposition(afterEmission)).toBe('outcomeUnknown');
   });
 
+  it.each(['before', 'after'] as const)('classifies spawn cancellation %s emission', async (when) => {
+    const controller = new AbortController();
+    const spawnNonce = 'cancelled-start';
+    const machineId = 'machine-plain';
+    axiosGet.mockResolvedValueOnce({ data: { machine: { id: machineId, storageMode: 'plain',
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+    if (when === 'before') controller.abort();
+    socket.emit.mockImplementation((event) => {
+      if (event === SOCKET_RPC_EVENTS.CALL) queueMicrotask(() => controller.abort());
+    });
+
+    const error = await callExactMachineRpc({
+      credentials: { token: 'plain-token', encryption: null },
+      machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+      request: { type: 'new-session', directory: '/target', spawnNonce },
+      requestId: spawnNonce, timeoutMs: 1000, signal: controller.signal,
+    }).catch((failure: unknown) => failure);
+
+    const sent = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
+    if (when === 'after') {
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.[1]).toMatchObject({ method: `${machineId}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`, requestId: spawnNonce });
+      expect(error).toMatchObject({ code: 'SOCKET_RPC_ABORTED' });
+    } else {
+      expect(sent).toHaveLength(0);
+      expect(error).toMatchObject({ name: 'AbortError' });
+    }
+    expect(readMachineRpcRequestDisposition(error)).toBe(when === 'after' ? 'outcomeUnknown' : 'notSent');
+  });
+
   it('spends one machine RPC budget across the Machine read and acknowledgement', async () => {
     vi.useFakeTimers();
     try {
@@ -3044,7 +3134,10 @@ describe('callMachineRpc', () => {
       } finally { vi.unstubAllGlobals(); }
     });
 
-    it('reaches the successor when the addressed machine was replaced', async () => {
+    it.each([
+      { home: 'legacy', historicalSession: undefined },
+      { home: 'legacy with Session detail omitting replacementContinuation', historicalSession: {} },
+    ])('reaches the recorded successor for a $home Home', async ({ historicalSession }) => {
       mockServerReads([
         { storageMode: 'plain', id: 'machine-old', replacedByMachineId: 'machine-mid' },
         { id: 'machine-mid', replacedByMachineId: 'machine-new' },
@@ -3064,6 +3157,7 @@ describe('callMachineRpc', () => {
         method: 'status',
         request: { ping: true },
         timeoutMs: 100,
+        historicalSession,
       })).resolves.toEqual({ status: 'running' });
 
       // Exactly one retry, addressed to the end of the replacement chain, and
@@ -3077,6 +3171,28 @@ describe('callMachineRpc', () => {
         expect.stringMatching(/\/v1\/machines\/machine-new$/),
       ]);
     });
+
+    it.each(['possible effect', 'unknown effect', 'daemon refusal'] as const)(
+      'does not follow a replacement on a %s', async refusal => {
+        mockServerReads([{ id: 'machine-old', replacedByMachineId: 'machine-new' }, { id: 'machine-new' }]);
+        const failure = { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+          failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: null },
+          machineAvailabilityDiagnostic: { reason: 'machine_replaced', requiredFact: 'current_machine', remedy: 'select_current_machine' },
+          ...(refusal === 'unknown effect' ? {} : { effectAttempted: refusal === 'possible effect' }),
+        };
+        socket.emit.mockImplementation((_event, _payload, ack) => ack(
+          refusal === 'daemon refusal' ? { ok: true, result: failure } : failure,
+        ));
+        const result = callMachineRpc({ credentials, machineId: 'machine-old', method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+          request: {}, timeoutMs: 100, historicalSession: {
+            replacement: { status: 'resume', predecessorMachineId: 'machine-old', machineId: 'machine-new', installationId: 'installation-new' },
+          },
+        });
+        if (refusal === 'daemon refusal') await expect(result).resolves.toMatchObject({ ok: false });
+        else await expect(result).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(socket.emit.mock.calls.map(([, payload]) => payload.method)).toEqual([`machine-old:${RPC_METHODS.SPAWN_HAPPY_SESSION}`]);
+      },
+    );
 
     /**
      * Delivering source key material is addressed to ONE verified machine. A

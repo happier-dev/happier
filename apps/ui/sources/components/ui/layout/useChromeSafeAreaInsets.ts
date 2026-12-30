@@ -165,17 +165,17 @@ function resolveNativeSafeAreaInsets(
     fallback: EdgeInsets,
     viewportKey: string,
 ): EdgeInsets {
-    const merged = mergeSafeAreaInsets(primary, fallback);
-    if (hasAnyPositiveInset(merged)) {
-        cachedNativeSafeAreaInsets = { insets: merged, viewportKey };
-        return merged;
+    if (hasAnyPositiveInset(primary)) {
+        cachedNativeSafeAreaInsets = { insets: primary, viewportKey };
+        return primary;
     }
-
-    if (cachedNativeSafeAreaInsets?.viewportKey === viewportKey) {
-        return mergeSafeAreaInsets(merged, cachedNativeSafeAreaInsets.insets);
+    if (cachedNativeSafeAreaInsets) {
+        return cachedNativeSafeAreaInsets.viewportKey === viewportKey ? cachedNativeSafeAreaInsets.insets : primary;
     }
-
-    return merged;
+    if (hasAnyPositiveInset(fallback)) {
+        cachedNativeSafeAreaInsets = { insets: fallback, viewportKey };
+    }
+    return fallback;
 }
 
 function useWebChromeSafeAreaInsets(): EdgeInsets {
@@ -185,10 +185,7 @@ function useWebChromeSafeAreaInsets(): EdgeInsets {
         getWebSafeAreaSnapshot,
         getZeroInsets,
     );
-    const top = Math.max(insets.top, webFallback.top);
-    const bottom = Math.max(insets.bottom, webFallback.bottom);
-    const left = Math.max(insets.left, webFallback.left);
-    const right = Math.max(insets.right, webFallback.right);
+    const { top, bottom, left, right } = mergeSafeAreaInsets(insets, webFallback);
     return React.useMemo<EdgeInsets>(
         () => (top === 0 && bottom === 0 && left === 0 && right === 0 ? ZERO_INSETS : { top, bottom, left, right }),
         [top, bottom, left, right],

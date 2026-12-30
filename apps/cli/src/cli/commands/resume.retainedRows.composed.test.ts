@@ -1,10 +1,15 @@
 import { hostname } from 'node:os';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as persistence from '@/persistence';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { persistTerminalEnrollmentCredential } from '@/auth/persistTerminalEnrollmentCredential';
@@ -20,6 +25,7 @@ import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startR
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
 
 const selector = vi.hoisted(() => ({ rows: [] as SessionActionSelectorRow[], selection: null as string | null }));
@@ -35,6 +41,7 @@ vi.mock('@/ui/ink/runSessionActionSelector', () => ({
 
 import { handleAttachCommand } from './attach';
 import { handleResumeCommand, type ResumeCommandDeps } from './resume';
+import { handleSessionCommand } from './session';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); env.restore(); reloadConfiguration(); selector.rows = []; selector.selection = null; });
@@ -50,9 +57,9 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'paired',
  * A terminal signed in again after two recovery-key replacements, against its Home over HTTP. Every Session row is
  * written by the real writers: `retained` rows with the original Account key, `current` rows with current custody.
  */
-async function signedInTerminal(dir: string) {
+async function signedInTerminal(dir: string, configure?: Parameters<typeof startReplacedRecoveryHome>[0]['configure']) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
-  const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+  const home = await startReplacedRecoveryHome({ homeId, accountId, account, configure });
   onTestFinished(async () => { await home.close(); });
   env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
     HAPPIER_SERVER_URL: home.origin });
@@ -69,24 +76,28 @@ async function signedInTerminal(dir: string) {
   const dataKeys = new Map<string, Uint8Array>();
   /** Stores a Session as `writer` created it; `layout0` is the pre-envelope shape, `sharedIn` a row another Account shares. */
   const store = async (input: Readonly<{ id: string; writer: typeof original | typeof credentials; title: string; layout0?: boolean;
-    sharedIn?: boolean; active?: boolean; terminal?: TerminalAttachmentInfo['terminal']; sharedProvider?: boolean }>) => {
+    sharedIn?: boolean; active?: boolean; terminal?: TerminalAttachmentInfo['terminal']; sharedProvider?: boolean;
+    metadata?: Record<string, unknown>; tag?: string }>) => {
     const key = await createResourceDataKey({ credentials: input.writer, mode: 'e2ee', suite: 'self', purpose: 'session' });
     if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session producer');
     dataKeys.set(input.id, key.dataKey);
-    const storedMetadata = { ...metadata(input.id, input.title), ...(input.terminal ? { terminal: input.terminal } : {}),
+    const storedMetadata = { ...(input.metadata ?? metadata(input.id, input.title)), ...(input.terminal ? { terminal: input.terminal } : {}),
       ...(input.sharedProvider ? { flavor: 'opencode', startedBy: 'daemon', agentRuntimeCapabilitiesV1: {
         localControl: { supported: true, topology: 'shared', attachStrategy: 'provider_attach', remoteWritable: true },
       } } : {}) };
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: input.writer, accountEncryptionMode: 'e2ee',
-      storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy,
-      metadata: storedMetadata, agentState: null });
+    const storedFields = input.layout0
+      ? { metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', storedMetadata)) }
+      : (() => {
+        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: input.writer, accountEncryptionMode: 'e2ee',
+          storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy,
+          metadata: storedMetadata, agentState: null });
+        return { metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+          ownerMetadata: fields.ownerMetadata };
+      })();
     const row = createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(input.id), encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
-      agentState: null, active: input.active ?? false,
-      ...(input.layout0
-        ? { metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', storedMetadata)) }
-        : { metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
-          ownerMetadata: fields.ownerMetadata }),
+      agentState: null, active: input.active ?? false, ...(input.tag ? { tag: input.tag } : {}),
+      ...storedFields,
     });
     // The Home serves a recipient their grant and never the owner's private envelope.
     const { ownerMetadata: _withheld, ...recipientRow } = row;
@@ -146,6 +157,46 @@ async function signedInTerminal(dir: string) {
 }
 
 describe('Sessions written before two recovery-key replacements, listed, picked and resumed through the CLI', () => {
+  it('uses one exact read per selector and opens a prefix match once', async () => {
+    await withTempDir('resume-selectors-', async dir => {
+      const t = await signedInTerminal(dir);
+      const shortId = 'short';
+      const tag = 'saved-project-session';
+      const prefix = 'project-session-id';
+      const fullId = `${prefix}-1`;
+      const missing = 'missing-session-id';
+      await t.store({ id: shortId, writer: t.credentials, title: 'Short ID' });
+      await t.store({ id: fullId, writer: t.credentials, title: 'Tagged Session', tag });
+
+      const cases = [
+        { input: shortId, id: shortId, exactReads: [shortId], listReads: 0 },
+        { input: fullId, id: fullId, exactReads: [fullId], listReads: 0 },
+        { input: tag, id: fullId, exactReads: [tag, fullId], listReads: 0 },
+        { input: prefix, id: fullId, exactReads: [prefix, fullId], listReads: 2 },
+      ];
+      for (const { input, id, exactReads, listReads } of cases) {
+        const beforeExact = t.home.state.exactSessionReads.length;
+        const beforeList = t.home.state.sessionListReads;
+        expect(await t.resume(input)).toMatchObject({
+          value: [{ args: expect.arrayContaining(['--existing-session', id]) }],
+        });
+        expect.soft(t.home.state.exactSessionReads.slice(beforeExact), input).toEqual(exactReads);
+        expect(t.home.state.sessionListReads - beforeList, input).toBe(listReads);
+      }
+
+      const beforeMissing = t.home.state.exactSessionReads.length;
+      expect(await t.resume(missing)).toHaveProperty('error');
+      expect.soft(t.home.state.exactSessionReads.slice(beforeMissing)).toEqual([missing]);
+
+      selector.selection = shortId;
+      const beforePicker = t.home.state.exactSessionReads.length;
+      expect(await t.resume('')).toMatchObject({
+        value: [{ args: expect.arrayContaining(['--existing-session', shortId]) }],
+      });
+      expect(t.home.state.exactSessionReads.slice(beforePicker)).toEqual([shortId]);
+    });
+  });
+
   it('continues earlier conversations by ID and from the picker', async () => {
     await withTempDir('rotated-resume-', async dir => {
       const t = await signedInTerminal(dir);
@@ -243,7 +294,10 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
       const { id, recoveryHolder } = await t.readReleasedLegacyRow();
       expect.soft(await t.list(false, recoveryHolder)).toEqual({ value: [[id, 'Released legacy Session']], historyReads: 1 });
       expect(await t.list(true, recoveryHolder)).toEqual({ value: [], historyReads: 1 });
-      expect(await t.resume(id, recoveryHolder)).toEqual({ error: new Error('Session encryption material is unavailable.'), historyReads: 1 });
+      expect(await t.resume(id, recoveryHolder)).toMatchObject({
+        error: { message: expect.stringContaining('Start a new Session') },
+        historyReads: 1,
+      });
       expect(t.launches).toEqual([]);
     });
   });
@@ -291,5 +345,101 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
       expect(resumed.historyReads).toBe(0);
       expect('error' in resumed).toBe(true);
     });
+  });
+});
+
+it('agrees on configured ACP resume in the CLI picker, list, and direct launch', async () => {
+  await withTempDir('configured-acp-resume-', async dir => {
+    const cases = [
+      { id: 'can-load', supportsLoadSession: true, vendorResumeId: 'native-conversation' },
+      { id: 'load-disabled', supportsLoadSession: false, vendorResumeId: 'cannot-reopen' },
+      { id: 'no-native-id', supportsLoadSession: true, vendorResumeId: null },
+    ];
+    const gooseDefinitionId = readBuiltInAcpRegistryDefinitionIdV1('goose');
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [
+      ...cases, { id: gooseDefinitionId, supportsLoadSession: true },
+    ].map(({ id, supportsLoadSession }) => ({
+      id, title: id, name: id, createdAt: 1, updatedAt: 1, env: {},
+      launch: { kind: 'command', command: process.execPath, args: [] },
+      capabilities: { supportsLoadSession },
+    })) });
+    let content: ReturnType<typeof sealAcpCatalogContentV1>;
+    let catalogReads = 0;
+    const { home, credentials, store } = await signedInTerminal(dir, app => {
+      app.get(ACP_CATALOG_ROWS_ROUTE_V1, async request => {
+        expect(request.headers.authorization).toBe(`Bearer ${token}`);
+        catalogReads += 1;
+        return { status: 'present', revision: 1, content };
+      });
+    });
+    const { mode, material, admittedWritePolicy } = await resolveCliAccountContentStorageContext({
+      credentials, serverBaseUrl: home.origin,
+    });
+    content = sealAcpCatalogContentV1({ mode, material, writePolicy: admittedWritePolicy, record: catalog });
+    const storeConfigured = async ({ id, vendorResumeId }: typeof cases[number], terminal?: TerminalAttachmentInfo['terminal']) => {
+      const { flavor, runtimeDescriptorV1 } = buildConfiguredAcpAgentSelectionV1(id);
+      const metadata = { path: dir, host: hostname(), machineId, flavor, runtimeDescriptorV1,
+        summary: { text: id, updatedAt: 5 },
+        ...buildConfiguredAcpBackendSessionMetadata({ backendId: id, title: id }),
+        ...(vendorResumeId ? { nativeResumeIdentityV1: { v: 1, vendorResumeId } } : {}) };
+      await store({ id, writer: credentials, title: id, metadata, ...(terminal ? { active: true, terminal } : {}) });
+    };
+    for (const entry of cases) {
+      await storeConfigured(entry);
+    }
+    await store({ id: 'released-goose', writer: credentials, title: 'Released Goose', layout0: true,
+      metadata: { path: dir, host: hostname(), machineId, flavor: 'goose',
+        acpTransportV1: { v: 1, provider: 'goose' }, gooseSessionId: 'native-goose-conversation' } });
+
+    const launches: string[][] = [];
+    const handler: CommandHandler = async ({ args }) => { launches.push([...args]); };
+    const resume = (args: string[], terminalRuntime?: ResumeCommandDeps['terminalRuntime']) => handleResumeCommand(args, {
+      readCredentialsFn: async () => credentials,
+      readAccountSettingsFn: async () => accountSettingsParse({}),
+      resolveConfiguredAcpCatalogHandlerFn: async () => handler,
+      terminalRuntime,
+      chdirFn() {},
+    });
+    const output = captureConsoleJsonOutput<{ ok: boolean; data: { sessions: { id: string }[] } }>();
+    try {
+      await handleSessionCommand(['list', '--resumable', '--json'], { readCredentialsFn: async () => credentials });
+      const listed = output.json();
+      expect.soft(listed.ok).toBe(true);
+      expect.soft(listed.data.sessions.map(({ id }) => id).sort()).toEqual(['can-load', 'released-goose']);
+    } finally {
+      output.restore();
+    }
+    expect.soft(catalogReads).toBe(1);
+
+    await resume([]);
+    expect.soft(catalogReads).toBe(2);
+    expect.soft(Object.fromEntries(selector.rows.map(row => [row.sessionId, row.disabled]))).toEqual({
+      'can-load': false, 'load-disabled': true, 'no-native-id': true, 'released-goose': false,
+    });
+
+    await expect.soft(resume(['can-load'])).resolves.toBeUndefined();
+    await expect.soft(resume(['released-goose'])).resolves.toBeUndefined();
+    await expect.soft(resume(['load-disabled'])).rejects.toThrow('agent_unsupported');
+    await expect.soft(resume(['no-native-id'])).rejects.toThrow('vendor_resume_id_missing');
+    const expectedResumeArgs = [
+      '--backend', 'can-load', '--existing-session', 'can-load', '--resume', 'native-conversation',
+    ];
+    const expectedGooseArgs = ['--backend', gooseDefinitionId, '--existing-session', 'released-goose', '--resume', 'native-goose-conversation'];
+    expect(launches).toEqual([expect.arrayContaining(expectedResumeArgs), expect.arrayContaining(expectedGooseArgs)]);
+
+    // The pane is restored, but the relay still shows the previous runner as active.
+    const herdr = { sessionName: 'work', socketPath: '/fixture/herdr.sock', terminalId: 'term_restored', paneId: 'restored' };
+    await storeConfigured(cases[0]!, { mode: 'herdr', herdr });
+    await expect(resume(['can-load'], {
+      mode: 'herdr', herdrSessionName: herdr.sessionName, herdrSocketPath: herdr.socketPath, herdrPaneId: herdr.paneId,
+    })).resolves.toBeUndefined();
+    expect(launches).toEqual([expect.arrayContaining(expectedResumeArgs), expect.arrayContaining(expectedGooseArgs),
+      expect.arrayContaining(expectedResumeArgs)]);
+
+    // Deleting the Account definition preserves history, and the next open refuses to launch it.
+    content = sealAcpCatalogContentV1({ mode, material, writePolicy: admittedWritePolicy,
+      record: { v: 1, definitions: catalog.definitions.filter(({ id }) => id !== gooseDefinitionId) } });
+    await expect(resume(['released-goose'])).rejects.toThrow('agent_unsupported');
+    expect(launches).toHaveLength(3);
   });
 });

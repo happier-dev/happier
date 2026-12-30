@@ -1,6 +1,7 @@
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { resolveMachineAgentState } from '@/agents/machineAgents/resolveMachineAgentState';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -21,6 +22,8 @@ type BaseSelectionParams = Readonly<{
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
     /** The chosen computer sleeps and wakes for this start: what it last reported counts, as it can't be asked now. */
     machineStartsOnSend?: boolean;
+    /** A Preset's program is chosen at launch. Ordinary installation cannot satisfy that choice. */
+    usesPresetProgram?: boolean;
 }>;
 
 /** Launch admission is separate from picker eligibility and retains unresolved draft intent. */
@@ -33,7 +36,8 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     selectedCredentialMachineAgent: MachineAgent | null | undefined;
     machineAgentsStatus: MachineAgentsSnapshot['status'];
     machineAgentsFailure?: MachineAgentsSnapshot['failure'];
-    agentStartBlock: Readonly<{ text: string }> | null;
+    /** The chosen Machine's decision. Undefined when there is no chosen Machine to present. */
+    agentStartBlock: Readonly<{ text: string }> | null | undefined;
     startInstallsAgent?: boolean;
     requiresLocalAgent?: boolean;
     /** Exact Agent target successfully resolved by an injected creation host. */
@@ -55,8 +59,8 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     return params.selectedBackendEntry.capabilities?.session?.supported === false ? `${params.agentLabel} · ${t('common.unavailable')}`
         : params.requiresLocalAgent === false || params.selectedBackendEntry.kind === 'configuredBackend'
             ? null
-        : params.agentStartBlock ? params.agentStartBlock.text
-        : resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null, params.startInstallsAgent) === null ? null
+        : params.agentStartBlock !== undefined ? params.agentStartBlock?.text ?? null
+        : resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null, params) === null ? null
         : `${params.agentLabel} · ${formatMachineAgentStatus(resolveMachineAgentStatus(
             params.selectedCredentialMachineAgent ?? null, undefined, params.machineAgentsStatus, params.machineAgentsFailure,
         ))}`;
@@ -84,11 +88,11 @@ function resolveAgentUnavailabilityReasonForNewSession(
 ): Exclude<NewSessionProfileAvailabilityReason, 'no-supported-cli' | 'cli-not-detected:any' | 'agent-not-ready:any' | 'logged-out:any'> | null {
     const agent = params.machineAgentsById[params.agentId];
     if (params.machineAgentsStatus === 'offline') {
-        if (params.machineStartsOnSend && agent?.installed) return null;
+        if (params.machineStartsOnSend && (params.usesPresetProgram || agent?.installed)) return null;
         return params.machineStartsOnSend && agent?.state === 'notInstalled'
             ? `cli-not-detected:${params.agentId}` : `agent-not-ready:${params.agentId}`;
     }
-    if (isAgentExecutableSelectable(agent)) return null;
+    if (params.usesPresetProgram || isAgentExecutableSelectable(agent)) return null;
     if (!agent || agent.stale) return `agent-not-ready:${params.agentId}`;
     if (agent.state === 'needsSignIn') return `logged-out:${params.agentId}`;
     return agent.state === 'notInstalled' && !agent.installed
@@ -136,12 +140,22 @@ export function getSelectableBackendEntriesForNewSession(
 }
 
 export function resolveProfileAvailabilityForNewSession(
-    params: BaseSelectionParams & Readonly<{ candidateBackendEntries: ReadonlyArray<NewSessionSelectableBackendEntry> }>,
+    params: BaseSelectionParams & Readonly<{
+        candidateBackendEntries: ReadonlyArray<NewSessionSelectableBackendEntry>;
+        machineReachability?: SessionMachineReachability;
+        usesPresetProgramForEntry?: (entry: NewSessionSelectableBackendEntry) => boolean;
+    }>,
 ): { available: boolean; reason?: NewSessionProfileAvailabilityReason } {
     if (params.candidateBackendEntries.length === 0) return { available: false, reason: 'no-supported-cli' };
 
+    // Inventory can report offline while hydrating or waiting for the Machine's first presence answer.
+    const machineAgentsStatus = params.machineAgentsStatus === 'offline'
+        && params.machineReachability !== undefined && params.machineReachability !== 'unreachable'
+        ? undefined : params.machineAgentsStatus;
     const unavailabilityReasons = params.candidateBackendEntries.map((entry) =>
-        resolveBackendEntryUnavailabilityReasonForNewSession({ ...params, entry }),
+        resolveBackendEntryUnavailabilityReasonForNewSession({
+            ...params, entry, machineAgentsStatus, usesPresetProgram: params.usesPresetProgramForEntry?.(entry),
+        }),
     );
     if (unavailabilityReasons.some((reason) => reason === null)) return { available: true };
     if (unavailabilityReasons.length === 1) {

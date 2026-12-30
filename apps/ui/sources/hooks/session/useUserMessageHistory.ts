@@ -33,8 +33,8 @@ function mergeHistoryEntries(params: Readonly<{
     // Remote rows arrive newest-first from `fetchUserMessageHistoryPage` and pages accumulate
     // strictly older, so appending them in array order keeps ArrowUp walking backwards in time.
     for (const row of params.remoteRows) {
-        // Composer history replays prompts; agent rows share the page but never the input.
-        if (row.role !== 'user') continue;
+        // Composer history replays prompts; agent rows and the host's own lines share the page but never the input.
+        if (row.role !== 'user' || row.hostWritten) continue;
         push(row.text);
         if (out.length >= params.maxEntries) return out;
     }
@@ -84,7 +84,7 @@ export function useUserMessageHistory(opts: {
 
     const localEntries = React.useMemo(() => {
         const messagesBySessionId = Object.fromEntries(Object.entries(history)
-            .map(([id, rows]) => [id, Object.values(rows).sort(compareTranscriptMessagesOldestFirst)]));
+            .map(([id, rows]) => [id, Object.values(rows).filter(row => !row.hostWritten).sort(compareTranscriptMessagesOldestFirst)]));
 
         return collectUserMessageHistoryEntries({
             scope: opts.scope,

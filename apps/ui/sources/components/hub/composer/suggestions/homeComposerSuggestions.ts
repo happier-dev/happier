@@ -4,8 +4,8 @@ import {
     resolveSessionProjectGroupingKeyParts,
     sessionProjectGroupingIdentityKey,
 } from '@/sync/domains/session/listing/sessionListProjectGroupingKeys';
+import { HOME_STARTERS, type HomeStarterIntent } from '@/components/sessions/new/starters/composerStarters';
 import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
-import { WEEKLY_STORAGE_REVIEW_PROMPT } from '@/components/automations/storage/weeklyStorageReviewTemplate';
 import {
     deriveMachineResourceSuggestions,
     type MachineResourceComposerSuggestion,
@@ -52,16 +52,16 @@ export type HomeComposerSuggestion = Readonly<{
 }> | Readonly<{
     id: string;
     source: 'starter';
-    intent: 'explain' | 'fixTest' | 'automation';
+    intent: HomeStarterIntent;
     fill: Readonly<{ placement: null; text?: string }>;
 }> | MachineResourceComposerSuggestion;
 
 const STARTER_SUGGESTIONS: readonly HomeComposerSuggestion[] = Object.freeze([
-    { id: 'starter:explain', source: 'starter', intent: 'explain', fill: { placement: null } },
-    { id: 'starter:fixTest', source: 'starter', intent: 'fixTest', fill: { placement: null } },
+    { id: 'starter:explain', source: 'starter', intent: HOME_STARTERS.explain.intent, fill: { placement: null } },
+    { id: 'starter:fixTest', source: 'starter', intent: HOME_STARTERS.fixTest.intent, fill: { placement: null } },
 ]);
 const AUTOMATION_STARTER: HomeComposerSuggestion = {
-    id: 'starter:automation', source: 'starter', intent: 'automation', fill: { placement: null, text: WEEKLY_STORAGE_REVIEW_PROMPT },
+    id: 'starter:automation', source: 'starter', intent: 'automation', fill: { placement: null, text: HOME_STARTERS.automation.text },
 };
 
 /** "This week": today and the six days before it, whole days, so a weekday name is unambiguous. */

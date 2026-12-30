@@ -33,7 +33,7 @@ type ArmedState = Readonly<{
     platform: SessionOpenPlatform;
     sessionId: string;
     shouldFollowBottom: boolean;
-    webOpenPhaseDeadlineAtMs: number | null;
+    webOpenPhaseDeadlineDelayMs: number | null;
 }>;
 
 export type SessionOpenLatch = Readonly<{
@@ -64,6 +64,7 @@ export function createSessionOpenLatch(): SessionOpenLatch {
     let nativeInitialViewportAppliedSession: Readonly<{ sessionId: string; applied: boolean }> | null = null;
     let nativeFirstPaintFallbackReleased = false;
     let requestedInitialFill = false;
+    let webOpenPhaseDeadlineAtMs: number | null = null;
 
     const decision = (effects: readonly SessionOpenLatchEffect[] = []): SessionOpenLatchDecision => ({
         effects,
@@ -87,6 +88,7 @@ export function createSessionOpenLatch(): SessionOpenLatch {
         autoExpandedToolCallsGroupsSessionId = null;
         nativeFirstPaintFallbackReleased = false;
         requestedInitialFill = false;
+        webOpenPhaseDeadlineAtMs = null;
     };
 
     const isSameArmRequest = (input: SessionOpenLatchArmInput): boolean => (
@@ -114,8 +116,8 @@ export function createSessionOpenLatch(): SessionOpenLatch {
                 platform: input.platform,
                 sessionId: input.sessionId,
                 shouldFollowBottom: input.shouldFollowBottom,
-                webOpenPhaseDeadlineAtMs: input.platform === 'web'
-                    ? input.nowMs + Math.max(0, Math.trunc(input.webOpenPhaseDeadlineDelayMs))
+                webOpenPhaseDeadlineDelayMs: input.platform === 'web'
+                    ? Math.max(0, Math.trunc(input.webOpenPhaseDeadlineDelayMs))
                     : null,
             };
             disarmedReason = input.entryKind === 'jump' ? 'jump-entry' : null;
@@ -176,15 +178,13 @@ export function createSessionOpenLatch(): SessionOpenLatch {
         onHostFacts(facts) {
             if (!armed || armed.sessionId !== facts.sessionId) return decision();
             if (phase === 'disarmed' || phase === 'done') return decision();
-            // Bound a started fill, not the preceding data load. Expiring an idle
-            // fill fabricated readiness and prevented a delayed page from starting
-            // its fill at all. A started fill still cannot retain open authority
-            // indefinitely if its settlement never arrives.
+            // The fill can start before there is a measured page. Once a page
+            // arrives, the open phase still has a bounded positioning window.
             if (
                 facts.isLoaded &&
                 initialFillStatus !== 'idle' &&
-                armed.webOpenPhaseDeadlineAtMs !== null &&
-                facts.nowMs >= armed.webOpenPhaseDeadlineAtMs
+                webOpenPhaseDeadlineAtMs !== null &&
+                facts.nowMs >= webOpenPhaseDeadlineAtMs
             ) {
                 initialFillStatus = 'done';
                 phase = 'done';
@@ -197,6 +197,9 @@ export function createSessionOpenLatch(): SessionOpenLatch {
             if (facts.layoutHeight <= 0 || (facts.contentHeight <= 0 && facts.itemCount > 0)) {
                 phase = 'awaiting-layout';
                 return decision();
+            }
+            if (webOpenPhaseDeadlineAtMs === null && armed.webOpenPhaseDeadlineDelayMs !== null && facts.itemCount > 0) {
+                webOpenPhaseDeadlineAtMs = facts.nowMs + armed.webOpenPhaseDeadlineDelayMs;
             }
             phase = phase === 'idle' || phase === 'awaiting-data' || phase === 'awaiting-layout'
                 ? 'positioning'

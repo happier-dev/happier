@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { backgroundTextRefusalResult, native, captureResult, png } from './driver/nativeComputerBoundary.testkit';
 import './desktopX11Boundary.testkit';
 import { runMemberComputerRuntimeInternal } from './memberRuntimeInternal';
 import { createMemberComputerRuntimeChannel } from './memberRuntimeProtocol';
+import { createComputerCaptureSource } from './source';
 
 const spawned: Array<{ executable: string; environment: NodeJS.ProcessEnv; child: ChildProcess }> = [];
 // Desktop subprocesses are the OS boundary. Desktop files and driver logic remain real.
@@ -46,6 +48,7 @@ describe('member Computer private child', () => {
     let inputStarted = () => {};
     const inputReady = new Promise<void>(resolve => { inputStarted = resolve; });
     let inputPaused = false;
+    let screenshotScale: number | undefined;
     native.call.mockImplementation(async ({ name, arguments: args }) => {
       if (name === 'get_window_state') {
         if (args.display_only === true && !inputPaused) {
@@ -53,7 +56,8 @@ describe('member Computer private child', () => {
           inputStarted();
           await new Promise<void>(resolve => { releaseInput = resolve; });
         }
-        return captureResult();
+        const capture = captureResult();
+        return { ...capture, structuredContent: { ...capture.structuredContent, screenshot_scale: screenshotScale } };
       }
       if (name === 'list_windows') return { structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Member editor' }] } };
       return { structuredContent: { x11: true, xsend_event: true } };
@@ -93,22 +97,79 @@ describe('member Computer private child', () => {
       expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_accessibility_tree === true)).toHaveLength(0);
       expect(await driver.capture(target)).toMatchObject({ png: Buffer.from(png, 'base64'), captureId: 'capture-1' });
       expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_accessibility_tree === true)).toHaveLength(1);
+      expect(await driver.captureFrame(target)).not.toHaveProperty('nativeGeometry');
       const controller = new AbortController();
+      screenshotScale = 2;
+      const nativeGeometry = { kind: 'window', bounds: { x: -20, y: 30, width: 400, height: 300 }, scaleFactor: 2 };
+      expect(await driver.capture(target, { signal: controller.signal }))
+        .toMatchObject({ png: Buffer.from(png, 'base64'), nativeGeometry });
       const effect = driver.input(target, 'capture-1', { kind: 'type', text: 'member text' }, { signal: controller.signal });
       await inputReady;
-      expect(await driver.captureFrame(target)).toMatchObject({ png: Buffer.from(png, 'base64') });
+      expect(await driver.captureFrame(target))
+        .toMatchObject({ png: Buffer.from(png, 'base64'), nativeGeometry });
       controller.abort();
       // A subsequent request traverses the same ordered pipe after cancellation.
       await driver.checkPermissions();
       releaseInput();
-      expect(await effect).toMatchObject({ status: 'interrupted', completion: 'known' });
+      expect(await effect).toMatchObject({ status: 'interrupted', completion: 'known', inputResult: null });
       expect(native.tools.some(tool => tool.name === 'type_text')).toBe(false);
-      native.call.mockResolvedValue(backgroundTextRefusalResult());
-      expect(await driver.input(target, null, { kind: 'type', text: 'a' }))
-        .toEqual({ status: 'interrupted', completion: 'unknown', code: 'background_unavailable' });
-      expect(await driver.input(target, null, { kind: 'press', key: 'Return' }))
-        .toEqual({ status: 'failed', code: 'driver_unavailable' });
-      expect(native.tools.some(tool => tool.name === 'press_key')).toBe(false);
+      const viewerPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      const capture = captureResult();
+      native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? {
+        content: [{ type: 'image', mimeType: 'image/png', data: viewerPng }],
+        structuredContent: { ...capture.structuredContent, screenshot_width: 1, screenshot_height: 1, screenshot_scale: screenshotScale },
+      } : { structuredContent: { x11: true, xsend_event: true } });
+      const viewerSource = createComputerCaptureSource({ sessionId: 'private-viewer', target, createDriver: async () => driver });
+      try {
+        const images: Buffer[] = [];
+        const viewer = await viewerSource.adapter.start({ streamId: 'viewer', streamFamily: 'screen',
+          sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+          startRequest: { v: 1, streamId: 'viewer', streamFamily: 'screen', sourceId: viewerSource.sourceId, codecId: 'image.frame.v1',
+            routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+          startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+          offerFrame(frame) {
+            if (frame.payloadKind === 'image_keyframe') images.push(Buffer.from(frame.payloadBase64, 'base64'));
+            return { ok: true };
+          }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+        if (!viewer.ok) throw new Error(viewer.reasonCode);
+        try { expect(images.map(readComputerPngNativeGeometry)).toEqual([nativeGeometry]); }
+        finally { await viewer.session.stop(); }
+
+        const oldEntered = Promise.withResolvers<void>();
+        const releaseOld = Promise.withResolvers<void>();
+        let captures = 0;
+        native.call.mockImplementation(async ({ name, arguments: args }) => {
+          if (name !== 'get_window_state') return { structuredContent: { effect: 'unverifiable' } };
+          const capture = captureResult();
+          if (args.display_only !== true && captures++ === 0) {
+            oldEntered.resolve();
+            await releaseOld.promise;
+            return { ...capture, structuredContent: { ...capture.structuredContent, capture_id: 'before-hand-back' } };
+          }
+          return { ...capture, structuredContent: { ...capture.structuredContent, capture_id: 'after-hand-back' } };
+        });
+        try {
+          const late = viewerSource.observe().catch((error: unknown) => error);
+          await oldEntered.promise;
+          await viewerSource.interrupt();
+          expect(viewerSource.handBack()).toBe(true);
+          const fresh = await viewerSource.observe();
+          releaseOld.resolve();
+          expect.soft(await late).toMatchObject({ code: 'stale_capture' });
+          expect(await driver.input({ ...target, windowId: target.windowId + 1 }, fresh.captureId, { kind: 'press', key: 'Tab' }))
+            .toMatchObject({ status: 'failed', code: 'stale_capture' });
+          expect(await viewerSource.input(fresh.captureId, { kind: 'press', key: 'Tab' }, 'agent'))
+            .toMatchObject({ status: 'dispatched' });
+          expect(native.tools.filter(tool => tool.name === 'press_key')).toMatchObject([{ arguments: { key: 'Tab' } }]);
+        } finally { releaseOld.resolve(); }
+
+        native.call.mockResolvedValue(backgroundTextRefusalResult());
+        expect(await driver.input(target, null, { kind: 'type', text: 'a' }))
+          .toEqual({ status: 'interrupted', completion: 'unknown', code: 'background_unavailable' });
+        expect(await driver.input(target, null, { kind: 'press', key: 'Return' }))
+          .toEqual({ status: 'failed', code: 'driver_unavailable' });
+        expect(native.tools.filter(tool => tool.name === 'press_key')).toHaveLength(1);
+      } finally { await viewerSource.close(); }
     } finally { releaseInput(); await channel.dispose(); }
     expect(native.instances.every(instance => instance.close.mock.calls.length > 0)).toBe(true);
     expect(spawned.every(entry => entry.child.exitCode !== null || entry.child.signalCode !== null)).toBe(true);

@@ -5,7 +5,7 @@ import type {
   GithubSkippedRequirementV1, GithubPullRequestMergeResultV1, GithubPullRequestNativeMergeResultV1,
   GithubPullRequestStateResultV1, GithubPullRequestMarkReadyResultV1,
   GithubPullRequestUpdateBranchResultV1, GithubPullRequestReviewersResultV1, GithubIssueDeltaResultV1,
-  GithubPullRequestThreadResolutionResultV1, GithubCommentEditResultV1, GithubCommentCreateResultV1,
+  GithubPullRequestThreadResolutionResultV1, GithubCommentEditResultV1, GithubCommentDeleteResultV1, GithubCommentCreateResultV1,
   GithubPullRequestMergeActionResultV1, GithubPullRequestNativeMergeActionResultV1, GithubPullRequestMarkReadyActionResultV1,
   GithubPullRequestReviewMutationResultV1,
   GithubEntryAdministrationResultV1,
@@ -81,6 +81,7 @@ export type GithubMutationResultV1 =
   | GithubIssueDeltaResultV1
   | GithubPullRequestThreadResolutionResultV1
   | GithubCommentEditResultV1
+  | GithubCommentDeleteResultV1
   | GithubCommentCreateResultV1;
 
 export type GithubMutationRefusalReasonV1 =

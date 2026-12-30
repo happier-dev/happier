@@ -61,6 +61,7 @@ describe('presentTranscriptLoadIssue', () => {
       { kind: 'read_failed', errorCode: 'agent_format_unsupported' },
       { ...context, agentName: 'Cursor' },
     );
+    expect(presented.title).toContain(context.machineName);
     expect(presented.body).toContain('Cursor');
     expect(presented.body).toContain('Update Happier');
     expect(presented.retryable).toBe(false);

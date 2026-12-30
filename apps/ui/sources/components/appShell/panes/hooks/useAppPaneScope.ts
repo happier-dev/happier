@@ -21,7 +21,7 @@ import type {
     DetailsWorkspaceOverlayState,
     DetailsWorkspacePlacement,
 } from '../details/workspace/detailsWorkspaceTypes';
-import type { PaneScopeState } from '../model/appPaneReducer';
+import type { PaneScopeState, RightPaneSelection } from '../model/appPaneReducer';
 import type { SelectedPaneDestinationV1 } from '../model/selectedPaneDestination';
 import type {
     PluginUiDestinationReferenceV1,
@@ -91,13 +91,16 @@ export type AppPaneScopeApi = {
     /** Command-time focus for the Editor-first folded main drawer. */
     mainOverlayFocusReturnRef?: FocusReturnMutableRef;
     /** URL hydration updates retained state without requesting navigation. */
-    openRight: (options?: Readonly<{ tabId?: string; present?: boolean }>) => void;
-    closeRight: () => void;
+    openRight: (options?: Readonly<
+        | { tabId?: string; present?: boolean; selection?: never }
+        | { tabId?: never; present: false; selection: RightPaneSelection }
+    >) => void;
+    closeRight: (options?: Readonly<{ present?: boolean }>) => void;
     setRightTab: (tabId: string) => void;
     selectRightDestination: (destination: SelectedPaneDestinationV1) => void;
     setRightTabState: (tabId: string, nextState: unknown) => void;
-    openBottom: (options?: Readonly<{ tabId?: string }>) => void;
-    closeBottom: () => void;
+    openBottom: (options?: Readonly<{ tabId?: string; present?: boolean }>) => void;
+    closeBottom: AppPaneScopeApi['closeRight'];
     setBottomTab: (tabId: string) => void;
     selectBottomDestination: (destination: SelectedPaneDestinationV1) => void;
     setBottomTabState: (tabId: string, nextState: unknown) => void;
@@ -200,11 +203,12 @@ export function useOptionalDetailsTabOpener(scopeId: string): AppPaneScopeApi['o
 function usePaneSelection(scopeId: string) {
     const subscription = React.useContext(AppPaneContext);
     const openPaneWindow = useOpenPaneDestinationWindow();
-    return React.useCallback((slot: 'right' | 'bottom', destination: SelectedPaneDestinationV1, commit: () => void): void => {
+    return React.useCallback((slot: 'right' | 'bottom', destination: SelectedPaneDestinationV1 | null, commit: () => void, present = true): void => {
         const current = subscription?.getSnapshot().getReadState().scopes[scopeId]?.[slot];
-        if (current?.presentation) {
+        if (current?.presentation && !present) return;
+        if (current?.presentation && destination) {
             fireAndForget(openPaneWindow(scopeId, selectedPaneDestinationTabKey(slot), commit), { tag: 'Pane.selectPlacedDestination' });
-        } else if (areSelectedPaneDestinationsEqual(current?.selectedDestination ?? null, destination)) {
+        } else if (destination && areSelectedPaneDestinationsEqual(current?.selectedDestination ?? null, destination)) {
             commit();
         } else {
             void runGuardedTabNavigation([detailsTabNavigationKey(scopeId, selectedPaneDestinationTabKey(slot))], commit);
@@ -218,13 +222,15 @@ function useRightPaneOpener(scopeId: string, selectPane: ReturnType<typeof usePa
     const openRight = React.useCallback<AppPaneScopeApi['openRight']>((options) => {
         const context = subscription?.getSnapshot();
         if (!context) return;
-        const destination = options?.tabId ? createBuiltinPaneDestination(options.tabId)
+        const selection = options?.selection;
+        const destination = selection ? selection.selectedDestination
+            : options?.tabId ? createBuiltinPaneDestination(options.tabId)
             : context.getReadState().scopes[scopeId]?.right.selectedDestination ?? null;
         const commit = () => {
-            context.dispatch({ type: 'openRight', scopeId, tabId: options?.tabId });
+            context.dispatch({ type: 'openRight', scopeId, tabId: options?.tabId, selection });
             if (options?.present !== false) presentPane?.({ scopeId, pane: 'right', destination });
         };
-        if (options?.tabId && destination) selectPane('right', destination, commit);
+        if ((options?.tabId && destination) || options?.present === false) selectPane('right', destination, commit, options?.present);
         else commit();
     }, [presentPane, scopeId, selectPane, subscription]);
     return subscription ? openRight : null;
@@ -329,9 +335,9 @@ export function useAppPaneScope<T>(scopeId: string, selector?: (scope: PaneScope
     const selectPane = usePaneSelection(scopeId);
     const openRight = useRightPaneOpener(scopeId, selectPane)!;
 
-    const closeRight = React.useCallback(() => {
-        void runGuardedTabNavigation([detailsTabNavigationKey(scopeId, selectedPaneDestinationTabKey('right'))], () => dispatch({ type: 'closeRight', scopeId }));
-    }, [dispatch, scopeId]);
+    const closeRight = React.useCallback<AppPaneScopeApi['closeRight']>((options) => {
+        selectPane('right', null, () => dispatch({ type: 'closeRight', scopeId }), options?.present);
+    }, [dispatch, scopeId, selectPane]);
 
     const setMainTab = React.useCallback((tabId: string | null) => {
         dispatch({ type: 'setMainTab', scopeId, tabId });
@@ -356,15 +362,16 @@ export function useAppPaneScope<T>(scopeId: string, selector?: (scope: PaneScope
         dispatch({ type: 'setRightTabState', scopeId, tabId, nextState });
     }, [dispatch, scopeId]);
 
-    const openBottom = React.useCallback((options?: Readonly<{ tabId?: string }>) => {
+    const openBottom = React.useCallback<AppPaneScopeApi['openBottom']>((options) => {
         const commit = () => dispatch({ type: 'openBottom', scopeId, tabId: options?.tabId });
-        if (options?.tabId) selectPane('bottom', createBuiltinPaneDestination(options.tabId), commit);
+        const destination = options?.tabId ? createBuiltinPaneDestination(options.tabId) : null;
+        if (destination || options?.present === false) selectPane('bottom', destination, commit, options?.present);
         else commit();
     }, [dispatch, scopeId, selectPane]);
 
-    const closeBottom = React.useCallback(() => {
-        void runGuardedTabNavigation([detailsTabNavigationKey(scopeId, selectedPaneDestinationTabKey('bottom'))], () => dispatch({ type: 'closeBottom', scopeId }));
-    }, [dispatch, scopeId]);
+    const closeBottom = React.useCallback<AppPaneScopeApi['closeBottom']>((options) => {
+        selectPane('bottom', null, () => dispatch({ type: 'closeBottom', scopeId }), options?.present);
+    }, [dispatch, scopeId, selectPane]);
 
     const setBottomTab = React.useCallback((tabId: string) => {
         selectPane('bottom', createBuiltinPaneDestination(tabId), () => dispatch({ type: 'setBottomTab', scopeId, tabId }));

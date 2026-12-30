@@ -6,10 +6,11 @@ import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 vi.mock('@/text', () => createTextModuleMock());
 
 import { resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from './sessionPermissionChoices';
+import { t } from '@/text';
 import { resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
 import { answerSessionPermission, resolveSessionPermissionBehavior } from './sessionPermissionAnswers';
 import { createClaudePermissionEngine, type ClaudePermissionContext } from '../../../../../packages/plugins/claude/src/agent/permissions/createClaudePermissionEngine';
-import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
+import { buildClaudePermissionChoices, readClaudePermissionSuggestions } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 import { createMcpPermissionChoices } from '../../../../cli/src/mcp/runtime/mcpPermissionChoices';
 import { buildCodexPermissionChoices } from '../../../../../packages/plugins/codex/src/agent/runtime/core/permissionChoices';
 import { buildOpenCodePermissionApprovalRequest } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/permissionBridge';
@@ -292,9 +293,31 @@ describe('Session permission offered choices', () => {
             permissionBehavior: undefined, canWriteCatalog: true });
         expect(choices).toEqual(nativeChoices.choices.map(choice => ({
             id: choice.id, label: choice.label, decision: choice.decision, scope: choice.scope,
+            ...(choice.id === 'grant-workspace:opaque' ? { changesSessionMode: true } : {}),
             ...(choice.rulePreview ? { rulePreview: choice.rulePreview } : {}),
             response: { nativeChoice: { requirementId: 'requirement-child-2', choiceId: choice.id } },
         })));
+    });
+
+    it('says in words what a remembered answer covers, for the rules Claude\'s plugin writes', () => {
+        const covers = (nativeRules?: ReturnType<typeof readClaudePermissionSuggestions>['rules']) => Object.fromEntries(resolveSessionPermissionChoices({
+            toolName: 'Bash', permissionBehavior: undefined, nativeChoices: buildClaudePermissionChoices({
+                requestId: 'r1', toolName: 'Bash', toolInput: { command: 'git push origin main' }, nativeRules }),
+        }).filter(choice => choice.rulePreview).map(choice => [choice.rulePreview, choice.coverage]));
+        const inSession = (what: string) => t('capabilities.session.offered.coversInSession', { what });
+        const push = t('capabilities.session.offered.coversSubcommand', { name: 'git push' });
+        expect(covers()).toEqual({
+            Bash: inSession(t('capabilities.session.offered.coversTool', { name: 'Bash' })),
+            'Bash(git push:*)': inSession(push),
+            'Bash(git:*)': inSession(t('capabilities.session.offered.coversCommand', { name: 'git' })),
+        });
+        const suggested = (destination: string, ...rules: string[]) => covers(readClaudePermissionSuggestions('Bash', [{ type: 'addRules',
+            behavior: 'allow', destination, rules: rules.map(ruleContent => ({ toolName: 'Bash', ruleContent })) }]).rules);
+        expect(suggested('localSettings', 'git push:*'))
+            .toEqual({ 'Bash(git push:*)': `${push} · ${t('capabilities.session.toolAsk.savedForLater')}` });
+        // One exact command, or several rules at once, keep Claude's own words: the App would say more than they allow.
+        expect(suggested('session', 'git push origin main')).toEqual({ 'Bash(git push origin main)': undefined });
+        expect(suggested('session', 'git push:*', 'git add:*')).toEqual({ 'Bash(git push:*), Bash(git add:*)': undefined });
     });
 
     it('preserves the frozen stored-request reader when no offered choices were recorded', () => {

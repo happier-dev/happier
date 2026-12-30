@@ -163,14 +163,20 @@ export function hasPrivateAutomationDefinitionDisplayCarrierV1(
       && typeof trigger.triggerDefinitionEnvelope === 'string');
 }
 
+export type AutomationDefinitionDisplayRowV1<T> = T & Readonly<{
+  displayUnavailable?: Exclude<AutomationDefinitionDisplayReadResultV1, { kind: 'available' }>['kind'];
+}>;
+
 /** Share authenticated, read-only predecessor material for one definition page. */
 export async function materializeAutomationDefinitionDisplaysV1<T extends AutomationDefinitionDisplayCarrierV1>(
   definitions: readonly T[],
   encryption: AvailableAutomationAccountEncryptionV1,
-): Promise<T[]> {
-  const history = createRecoverySelectedResealHistoryReader(encryption.readPredecessorHistory);
+  readBorrowedHistory?: () => Promise<RecoverySelectedResealHistory | null>,
+): Promise<AutomationDefinitionDisplayRowV1<T>[]> {
+  const history = readBorrowedHistory ? undefined
+    : createRecoverySelectedResealHistoryReader(encryption.readPredecessorHistory);
   try {
-    const displays: T[] = [];
+    const displays: AutomationDefinitionDisplayRowV1<T>[] = [];
     for (const definition of definitions) {
       if (!hasPrivateAutomationDefinitionDisplayCarrierV1(definition)) {
         displays.push(definition);
@@ -179,16 +185,15 @@ export async function materializeAutomationDefinitionDisplaysV1<T extends Automa
       const input = { definition, encryption };
       let opened = readAutomationDefinitionDisplayV1(input);
       if (opened.kind === 'contentInvalid' && isAvailableE2eeAutomationAccountEncryptionV1(encryption)) {
-        const predecessorHistory = await history.read();
+        const predecessorHistory = await (readBorrowedHistory?.() ?? history?.read());
         if (predecessorHistory) opened = readAutomationDefinitionDisplayV1({ ...input, predecessorHistory });
       }
-      if (opened.kind !== 'available') {
-        throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
-      }
-      displays.push({ ...definition, name: opened.display.name, description: opened.display.description });
+      displays.push(opened.kind === 'available'
+        ? { ...definition, name: opened.display.name, description: opened.display.description }
+        : { ...definition, displayUnavailable: opened.kind });
     }
     return displays;
   } finally {
-    history.dispose();
+    history?.dispose();
   }
 }

@@ -19,8 +19,8 @@ export type ClientFilesActionInputById = {
             reference: {
                 kind: 'build';
                 serverId: string;
-                deploymentId: string;
                 environmentId: string;
+                deploymentId: string;
                 ref?: string | undefined;
                 machineId?: string | undefined;
                 installationId?: string | undefined;

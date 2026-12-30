@@ -178,6 +178,11 @@ final class GhosttySurfaceView: ExpoView, UITextInput, UITextInputTraits {
     return ensureBridge().write(bytes: bytes, byteOffset: byteOffset, fontSize: fontSize)
   }
 
+  func writeDisplayBytes(_ bytes: Data) -> Bool {
+    guard diagnostic.isAvailable, !surfaceId.isEmpty, !bytes.isEmpty else { return false }
+    return ensureBridge().writeDisplayBytes(bytes, fontSize: fontSize)
+  }
+
   func resize(cols: Int, rows: Int) {
     guard cols > 0, rows > 0, !surfaceId.isEmpty else { return }
     eventEmitter?("resize", [
@@ -198,6 +203,11 @@ final class GhosttySurfaceView: ExpoView, UITextInput, UITextInputTraits {
     let bridge = ensureBridge()
     guard bridge.ensureSurface(fontSize: fontSize) else { return }
     bridge.clear()
+  }
+
+  func sendArrow(_ direction: String, ctrl: Bool, alt: Bool) -> Bool {
+    guard diagnostic.isAvailable, !surfaceId.isEmpty else { return false }
+    return ensureBridge().sendArrow(direction, ctrl: ctrl, alt: alt)
   }
 
   func copySelection() -> [String: Any] {

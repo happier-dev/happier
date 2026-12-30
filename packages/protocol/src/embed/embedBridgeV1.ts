@@ -5,9 +5,11 @@ import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenSummaryV1Schema, SESSION_EMBED_KEY_PENDING_ERROR } from '../auth/accountApiTokens.js';
 import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import {
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+  XWING_DRAFT11_PUBLIC_KEY_BYTES,
+} from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SessionIdSchema as CanonicalSessionIdSchema } from '../sessions/idsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import {
@@ -24,14 +26,21 @@ function isCanonicalBase64Url(value: string, acceptsLength: (length: number) => 
   return acceptsLength(bytes.length) && encodeBase64(bytes, 'base64url') === value;
 }
 
-export const EmbedPublicKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => isCanonicalBase64Url(value, (length) => length === BOX_BUNDLE_PUBLIC_KEY_BYTES), 'Expected canonical base64url of a 32-byte public key')));
-export const EmbedSessionKeyV1Schema = lazyZodSchema(() => SessionDataKeyEnvelopeBytesV1Schema.check(zMini.refine((value) => decodeBase64(value)[0] === ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE, 'Unsupported session data-key envelope version')));
+export const EmbedPublicKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine(
+  (value) => isCanonicalBase64Url(value, (length) => length === XWING_DRAFT11_PUBLIC_KEY_BYTES),
+  'Expected a canonical base64url X-Wing public key',
+)));
+export const EmbedSessionKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine(
+  (value) => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_OTHER_TAG,
+  'Expected an X-Wing Session data-key envelope',
+)));
 const SessionIdSchema = asProtocolZod(CanonicalSessionIdSchema);
 
 export const EmbedErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'origin_not_allowed', 'credential_unavailable', 'credential_rejected',
   'session_not_found', 'session_key_unavailable', 'session_key_invalid',
-  'session_key_not_transferable', SESSION_EMBED_KEY_PENDING_ERROR, 'unsupported_bridge_version', 'create_not_granted',
+  'session_key_not_transferable', SESSION_EMBED_KEY_PENDING_ERROR, 'unsupported_bridge_version', 'create_not_granted', 'new_chat_disabled',
+  'client_required', 'target_unavailable',
 ]));
 export type EmbedErrorCodeV1 = z.infer<typeof EmbedErrorCodeV1Schema>;
 

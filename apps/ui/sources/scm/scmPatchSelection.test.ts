@@ -1,4 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { assert, describe, expect, it } from 'vitest';
+import { isScmPatchBoundToPath } from '@happier-dev/protocol/scm';
+
+import { gitChangeExclude, gitChangeInclude } from '../../../../packages/plugins/scm-git/src/operations/changeApply';
+import { gitCommitCreate } from '../../../../packages/plugins/scm-git/src/operations/commitOperations';
+import { gitDiffFile } from '../../../../packages/plugins/scm-git/src/operations/readOperations';
+import { runWithRealGitScmRuntime } from '../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import type { ScmBackendContext } from '../../../../packages/plugins/scm-git/src/types';
 
 import { buildPatchFromSelectedDiffLines, extractSelectedDiffLineKeysFromPatch } from './scmPatchSelection';
 
@@ -106,6 +118,13 @@ describe('extractSelectedDiffLineKeysFromPatch', () => {
         const patch = buildPatchFromSelectedDiffLines(diff, new Set(['deletions:1', 'additions:1']));
         expect(patch).toContain('\n---old\n+++new\n');
     });
+    it.each([['removed', ['deletions:1']], ['added', ['additions:1']], ['replaced', ['deletions:1', 'additions:1']]])(
+        'keeps the patch of a %s SQL comment bound to its one file', (_change, keys) => {
+            const diff = 'diff --git a/query.sql b/query.sql\n--- a/query.sql\n+++ b/query.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+++ note\n select 1;\n';
+            const patch = buildPatchFromSelectedDiffLines(diff, new Set(keys));
+            expect(isScmPatchBoundToPath('query.sql', patch ?? '')).toBe(true);
+            expect(isScmPatchBoundToPath('query.sql', `${patch}${diff.replaceAll('query.sql', 'other.sql')}`)).toBe(false);
+        });
     it('recovers selected addition and deletion keys from a generated patch', () => {
         const patch = buildPatchFromSelectedDiffLines(sampleDiff, new Set(['deletions:2', 'additions:2']));
         expect(patch).toBeTruthy();
@@ -113,5 +132,97 @@ describe('extractSelectedDiffLineKeysFromPatch', () => {
         const keys = extractSelectedDiffLineKeysFromPatch(patch ?? '');
 
         expect(keys).toEqual(new Set(['deletions:2', 'additions:2']));
+    });
+});
+
+function createSelectionRepository(before: string | null) {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'scm-line-selection-')));
+    const path = 'selected file.txt';
+    const file = join(cwd, path);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Happier Test');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'core.filemode', 'true');
+    git('config', 'commit.gpgsign', 'false');
+    if (before !== null) {
+        writeFileSync(file, before);
+        git('add', '--', path);
+    }
+    git('commit', '-qm', 'base', '--allow-empty');
+    const context: ScmBackendContext = { cwd, projectKey: 'test', detection: { isRepo: true, rootPath: cwd, mode: '.git' } };
+    return { cwd, path, file, git, context };
+}
+
+describe.each(['index', 'atomic commit'] as const)('selected Git lines through %s', (strategy) => {
+    const cases = [
+        { name: 'unterminated context', before: 'old\ntail', after: 'new\ntail',
+            keys: ['deletions:1', 'additions:1'], expected: 'new\ntail' },
+        { name: 'omitted unterminated addition', before: 'head\nold\n', after: 'head\nnew',
+            keys: ['deletions:2'], expected: 'head\n' },
+        { name: 'executable bit change', before: 'old\nkeep\n', after: 'new\nkeep\n',
+            keys: ['deletions:1', 'additions:1'], expected: 'new\nkeep\n', executable: true },
+        { name: 'partial file deletion', before: 'drop\nkeep\n', after: null,
+            keys: ['deletions:1'], expected: 'keep\n' },
+        { name: 'partial file creation', before: null, after: 'skip\nkeep\n',
+            keys: ['additions:2'], expected: 'keep\n' },
+        { name: 'full file deletion', before: 'drop\n', after: null,
+            keys: ['deletions:1'], expected: null },
+    ];
+    const supportedCases = cases.filter(({ executable }) => !executable || process.platform !== 'win32');
+    it.each(supportedCases)('applies only the selected lines with $name', async ({ before, after, keys, expected, executable }) => {
+        const { cwd, path, file, git, context } = createSelectionRepository(before);
+        try {
+            if (after === null) {
+                rmSync(file);
+            } else {
+                writeFileSync(file, after);
+                if (executable) chmodSync(file, 0o755);
+            }
+
+            const diff = await runWithRealGitScmRuntime(() => gitDiffFile({ context, request: { path } }));
+            expect(diff.success, diff.error).toBe(true);
+            const patch = buildPatchFromSelectedDiffLines(diff.diff ?? '', new Set(keys));
+            assert(patch);
+            const result = await runWithRealGitScmRuntime(() => strategy === 'index'
+                ? gitChangeInclude({ context, request: { patch } })
+                : gitCommitCreate({ context, request: { message: 'selected', patches: [{ path, patch }] } }));
+            expect(result.success, JSON.stringify(result)).toBe(true);
+            const entry = strategy === 'index' ? git('ls-files', '--stage', '--', path) : git('ls-tree', 'HEAD', '--', path);
+            if (expected === null) {
+                expect(entry).toBe('');
+            } else {
+                expect(git('show', strategy === 'index' ? `:${path}` : `HEAD:${path}`)).toBe(expected);
+                expect(entry.split(' ')[0]).toBe('100644');
+            }
+            if (executable) expect(git('diff', '--summary', '--', path)).toContain('100644 => 100755');
+        } finally {
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('reverse selected Git lines', () => {
+    it.each([
+        { name: 'unterminated context', before: 'old\ntail', staged: 'new\ntail',
+            keys: ['deletions:1', 'additions:1'], expected: 'old\ntail' },
+        { name: 'a staged new file', before: null, staged: 'keep\ndrop\n',
+            keys: ['additions:2'], expected: 'keep\n' },
+    ])('unstages selected lines with $name', async ({ before, staged, keys, expected }) => {
+        const { cwd, path, file, git, context } = createSelectionRepository(before);
+        try {
+            writeFileSync(file, staged);
+            git('add', '--', path);
+            const diff = await runWithRealGitScmRuntime(() => gitDiffFile({ context, request: { path, area: 'included' } }));
+            expect(diff.success, diff.error).toBe(true);
+            const patch = buildPatchFromSelectedDiffLines(diff.diff ?? '', new Set(keys), { mode: 'unstage' });
+            assert(patch);
+            const result = await runWithRealGitScmRuntime(() => gitChangeExclude({ context, request: { patch } }));
+            expect(result.success, result.error).toBe(true);
+            expect(git('show', `:${path}`)).toBe(expected);
+        } finally {
+            rmSync(cwd, { recursive: true, force: true });
+        }
     });
 });

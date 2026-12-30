@@ -1,0 +1,23 @@
+/* Home, the team: a meadow in the evening and one big cloth that everybody holds. */
+.sc--team { --sky: #1d3a63; --hill: #20503f; --grass: #1a4335; --leaf: #2a6650; --trunk: #4a3527; color: #f4f6fb; background: var(--sky); }
+:root[data-theme="light"] .sc--team { --sky: #bfe4f2; --hill: #a5d58f; --grass: #8cc777; --leaf: #63a862; --trunk: #7d5b3f; color: #10283a; }
+.scenes .sc--team :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--team .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: 10px; overflow-x: clip; }
+.sc--team .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); }
+.sc--team .pch__c { position: absolute; left: 0; top: calc(-190 * var(--u)); width: 100%; height: calc(100% + 190 * var(--u)); cursor: grab; touch-action: pan-y; }
+.sc--team .pch ol { list-style: none; margin: 0; padding: 0; }
+.sc--team .pch__b { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -50% -100%; width: max-content; max-width: 304px; padding: 10px 15px 11px; border-radius: 16px; background: #fffaf0; color: #1c1a17; font-size: 16px; line-height: 1.35; pointer-events: none; opacity: 0; transform: translateY(8px) scale(.94); transform-origin: 50% 100%; transition: opacity .18s, transform .3s cubic-bezier(.3, 1.6, .5, 1); }
+.sc--team .pch__b.is-on { opacity: 1; transform: none; }
+.sc--team .pch__b > b:first-child { display: block; font-size: 13px; font-weight: 600; color: #6a5f50; }
+.sc--team .pch__b b { font-weight: 600; }
+.sc--team .pch__b::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); width: 20px; height: calc(var(--tail) * var(--u)); margin-left: -10px; background: inherit; clip-path: polygon(0 0, 100% 0, 58% 100%, 50% 100%); }
+.sc--team .pch__do { position: absolute; z-index: 3; left: 0; right: 0; bottom: 26px; margin: 0; text-align: center; pointer-events: none; }
+.sc--team .pch__do button { pointer-events: auto; min-width: 132px; height: 46px; padding: 0 24px; border-radius: 23px; background: #17202e; color: #fff; font-size: 16px; font-weight: 600; transition: transform .12s; }
+.sc--team .pch__do button:active { transform: translateY(3px) scale(.97); }
+@media (max-width: 819px) {
+  .sc--team .crw { --u: .6px; height: 440px; margin-top: 70px; }
+  .sc--team .crw__d { height: calc(var(--h) * var(--u)); }
+  .sc--team .pch__b { left: 50%; width: min(350px, 100vw - 24px); max-width: none; }
+  .sc--team .pch__b::after { left: clamp(22px, 50% + var(--x) * var(--u), 100% - 22px); }
+}
+.scenes .sc--team .sc__more a + a { margin-left: 26px; }

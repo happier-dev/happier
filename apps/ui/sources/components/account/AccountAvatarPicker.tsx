@@ -50,7 +50,7 @@ export const AccountAvatarPicker = React.memo(function AccountAvatarPicker(props
     currentAvatarThumbhash?: string | null;
     disabled: boolean;
     onUpload: (source: AccountAvatarSourceV1) => Promise<void>;
-    onRemove: () => Promise<void>;
+    onRemove?: () => Promise<void>;
 }>) {
     const { theme } = useUnistyles();
     const [candidate, setCandidate] = React.useState<AccountAvatarSourceV1 | null>(null);
@@ -101,7 +101,7 @@ export const AccountAvatarPicker = React.memo(function AccountAvatarPicker(props
     }, [busy, candidate, props]);
 
     const confirmRemove = React.useCallback(async () => {
-        if (props.disabled || busy !== null) return;
+        if (props.disabled || busy !== null || !props.onRemove) return;
         setBusy('remove');
         setError(null);
         try {
@@ -151,7 +151,7 @@ export const AccountAvatarPicker = React.memo(function AccountAvatarPicker(props
     ) : (
         <SectionButtonRow>
             {preview}
-            {props.currentAvatarUrl ? (
+            {props.onRemove ? (
                 <RoundButton
                     testID="settings-account-avatar-remove"
                     size="small"

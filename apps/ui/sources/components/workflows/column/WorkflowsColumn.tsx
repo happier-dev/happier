@@ -12,6 +12,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow, CollectionRowOrder, CollectionRows, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -25,10 +26,10 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
+import { AddressedAccountTriggers } from '@/components/workflows/triggers/AddressedAccountTriggers';
 import { useAccountWorkflowEditor } from '@/components/workflows/triggers/useAccountWorkflowEditor';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
-    type AccountWorkflowLibraryRow } from '@/components/workflows/library/AccountWorkflowRowAnchor';
+import { AccountWorkflowRowAnchor, type AccountWorkflowLibraryRow } from '@/components/workflows/library/AccountWorkflowRowAnchor';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useWorkflowLibraryView, type WorkflowLibraryViewController } from '@/components/workflows/library/useWorkflowLibraryView';
@@ -44,7 +45,7 @@ import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/C
 import { useCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { resolveWorkflowRowDetails, workflowRowDetailChoices, workflowRunRowDetailChoices } from '../library/workflowLibraryCells';
 import { useWorkflowLibraryRowExtensions } from '../library/useWorkflowListExtensions';
-import { WorkflowRunsViewMenu, WorkflowsViewLines, WorkflowsViewNewSection, WorkflowsViewRowDetails } from '../library/WorkflowsViewMenu';
+import { WorkflowRunsViewMenu, WorkflowsViewLines, WorkflowsViewNewSection, WorkflowsViewRowDetails, WorkflowsViewRunSettings } from '../library/WorkflowsViewMenu';
 
 import { WorkflowRunsColumnNavigation, WorkflowRunsColumnRows } from './WorkflowRunsColumnRows';
 import { useWorkflowRunCollection, useWorkflowRunCollectionHeader } from '../library/useWorkflowRunCollection';
@@ -64,11 +65,8 @@ import { useSettingRevealRequested } from '@/components/settings/shell/SettingRo
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { readOpenWorkflowDefinition } from './workflowsColumnModel';
 import { WorkflowLibraryFreshness } from '../library/WorkflowLibraryFreshness';
-import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
+import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
 
-const LazyAccountTriggersSection = retryableLazy(() =>
-    import('@/components/workflows/triggers/AccountTriggersSection').then((m) => ({ default: m.AccountTriggersSection })),
-);
 const LazyWorkflowsColumnEventsPanel = retryableLazy(() =>
     import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsColumnEventsPanel })),
 );
@@ -103,7 +101,8 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
         target => { creationRef.current = target; }, []);
     const pathname = usePathname();
     const router = useRouter();
-    const params = useGlobalSearchParams<{ trigger?: string }>();
+    const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
+    const addressedFrame = React.useRef<View>(null);
     const [view, setView] = React.useState<WorkflowsColumnView>(() => props.initialView ?? readPathView(pathname));
     const selectView = useEventCallback((next: WorkflowsColumnView) => {
         setView(next);
@@ -127,11 +126,16 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
     React.useEffect(() => {
         if (filtersRequested) setView('definitions');
     }, [filtersRequested]);
+    const previousPathname = React.useRef(pathname);
     React.useEffect(() => {
+        const previous = previousPathname.current;
+        previousPathname.current = pathname;
+        // The library address keeps the view a page opened with; coming back to it from Runs or Events shows Definitions.
+        const returned = pathname === WORKFLOWS_LIBRARY_ROUTE && (isRunPath(previous) || isWorkflowEventsPath(previous));
         if (params.trigger) setView('definitions');
         else if (isRunPath(pathname)) setView('runs');
         else if (isWorkflowEventsPath(pathname)) setView('events');
-        else if (readOpenWorkflowDefinition(pathname)) setView('definitions');
+        else if (returned || readOpenWorkflowDefinition(pathname)) setView('definitions');
     }, [pathname, params.trigger]);
     // As the page the switch is a row of its own on the sheets' edge; in the column it is the compact icon
     // switch in the band under the title (WorkflowsColumnList), never in the title row.
@@ -160,19 +164,21 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
         </View>;
     // Without a shell column, Definitions is the full home, not a second compact navigation list.
     // The same view owner still reaches Runs; the home carries its own page identity, actions and spaces.
+    const renderPageHead = (actions?: React.ReactNode, below?: React.ReactNode) => (
+        // The page's name, then the switch, on the library's own wide column, in both views (FIN-DESIGN-REVIEW L6).
+        <ListPresentationProvider value="page">
+            <PageFrame column="wide" content="column" style={styles.pageHead}>
+                <View testID="workflows-column:header" style={{ paddingTop: safeAreaTop }}>
+                    <PageHeader title={t('workflows.title')} description={t('workflows.destination.description')} actions={actions} />
+                </View>
+                {below}
+            </PageFrame>
+        </ListPresentationProvider>
+    );
     if (props.definitionsContent !== undefined && access.kind === 'workflows') {
-        const pageHeader = !pageChrome ? null : headsPage ? (
-                // The page's name, then the switch, on the library's own wide column, in both views (FIN-DESIGN-REVIEW L6).
-                <ListPresentationProvider value="page">
-                    <PageFrame column="wide" content="column" style={styles.pageHead}>
-                        <View testID="workflows-column:header" style={{ paddingTop: safeAreaTop }}>
-                            <PageHeader title={t('workflows.title')} description={t('workflows.destination.description')}
-                                actions={<WorkflowsLibraryHeaderActions secondary={!ownsCreation} controlRef={setCreationRef} />} />
-                        </View>
-                        {viewTabs}
-                    </PageFrame>
-                </ListPresentationProvider>
-            ) : viewTabs;
+        const pageHeader = !pageChrome ? null : headsPage
+            ? renderPageHead(<WorkflowsLibraryHeaderActions secondary={!ownsCreation} controlRef={setCreationRef} />, viewTabs)
+            : viewTabs;
         return <WorkflowsColumnCreationRefContext.Provider value={creationRef}>
             <WorkflowsColumnOwnsCreationContext.Provider value={ownsCreation}>
                 <WorkflowsColumnHeadsPageContext.Provider value={headsPage}>
@@ -190,6 +196,17 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
         return <View testID="workflows-column" style={styles.column}>
             {rowExtensions}
             <WorkflowsColumnList surface={props.surface ?? 'plane'} view={view} onSelectView={selectViewFromControl} headerAction={headerAction} pathname={pathname} />
+        </View>;
+    }
+    // This Home has no library to hold the addressed Home's triggers, so they stand in the page's own column.
+    if (props.definitionsContent !== undefined && access.kind !== 'resolving' && readSessionRouteServerId(params)) {
+        return <View ref={addressedFrame} testID="workflows-column" collapsable={false} style={styles.column}>
+            {headsPage ? renderPageHead() : null}
+            <ItemList pageColumn="wide">
+                <PageContentColumn style={{ paddingTop: HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx + (headsPage || titleChrome ? 0 : safeAreaTop) }}>
+                    <AddressedAccountTriggers first triggerLinkAnchor={addressedFrame} />
+                </PageContentColumn>
+            </ItemList>
         </View>;
     }
     return <View testID="workflows-column" style={styles.column}>
@@ -232,24 +249,21 @@ const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefin
         placeholder: t('workflows.destination.searchPlaceholder'), testID: 'workflows-column:search',
         trailing: header.filterButton, held: header.searchHeld,
     }), [header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
-    const router = useRouter();
     const { theme } = useUnistyles();
     const openFilters = header.openFilters;
     // One view-options popover (owner 2026-12-10): Filter…, the display choices, then what the "⋯" held.
     const viewMenu = React.useMemo(() => (
         <CollectionColumnsMenuTrigger testID="workflows-column:view-menu" iconName="sliders-horizontal" label={t('workflows.destination.columns.view')}>
-            <ActionListSection actions={[{ id: 'filter', testID: 'workflows-column:view-menu:filter', label: t('sessionsList.spacesFilter'),
+            {closeMenu => <><ActionListSection actions={[{ id: 'filter', testID: 'workflows-column:view-menu:filter', label: t('sessionsList.spacesFilter'),
                 icon: <Icon name="funnel-simple" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onPress: openFilters }]} />
             <WorkflowsViewLines lines={display.lines} onChange={display.setLines} testIDPrefix="workflows-column:view-menu:lines" />
             <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, extensions.details)} onChange={display.setDetail}
                 testIDPrefix="workflows-column:view-menu:detail" />
             <WorkflowsViewNewSection onPress={libraryView.workflowSections.create} testID="workflows-column:view-menu:new-section" />
-            <ActionListSection actions={[{ id: 'settings', testID: 'workflows-column:more:settings', label: t('workflows.destination.runSettings'),
-                icon: <Icon name="gear" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-                onPress: () => router.push(WORKFLOWS_RUN_SETTINGS_ROUTE as never) }]} />
+            <WorkflowsViewRunSettings testID="workflows-column:more:settings" closeMenu={closeMenu} /></>}
         </CollectionColumnsMenuTrigger>
     ), [display.details, display.lines, display.setDetail, display.setLines, extensions.details, libraryView.workflowSections.create,
-        openFilters, router, theme.colors.text.secondary]);
+        openFilters, theme.colors.text.secondary]);
     const chrome = React.useMemo<WorkflowsColumnTabChrome>(() => ({
         titleControl: header.titleControl,
         search,
@@ -413,7 +427,6 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
 }>) {
     const router = useRouter();
     const pathname = usePathname();
-    const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
     const selectedDefinitionId = readOpenWorkflowDefinition(pathname);
     const homeUnavailable = useActiveHomeUnavailable();
     const { library, isVisible, accountWorkflows, workflowSections, ownerGroups } = props.libraryView;
@@ -527,7 +540,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                     </ColumnRowWindow>
                 </CollectionRowOrder>)}
             </React.Fragment>)}
-            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={props.libraryView.sourceSummaries} retryContinuation />
+            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={props.libraryView.sourceSummaries} retryContinuation hasHomeStatus />
             {accountFailed ? <View style={styles.stale}>
                 <SurfaceFreshnessLine testID="workflows-column:library:account-failed" tone="warning"
                     reason={t('workflows.triggers.section.accountLoadFailed')}
@@ -554,7 +567,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                 <ColumnAccountWorkflowEntry row={row} editor={accountEditor} />
             )}
         </ColumnRowWindow></CollectionRowOrder>)}
-        <WorkflowLibraryFreshness library={library} hasRows={!empty} sourceSummaries={props.libraryView.sourceSummaries} retryContinuation />
+        <WorkflowLibraryFreshness library={library} hasRows={!empty} sourceSummaries={props.libraryView.sourceSummaries} retryContinuation hasHomeStatus />
         {accountFailed ? <View style={styles.stale}>
             <SurfaceFreshnessLine testID="workflows-column:library:account-failed" tone="warning"
                 reason={t('workflows.triggers.section.accountLoadFailed')}
@@ -562,11 +575,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         </View> : null}
         {accountEditor.popover}
         {/* A retained link to another Home's trigger keeps that Home's own list and editor. */}
-        {readSessionRouteServerId(params) ? (
-            <React.Suspense fallback={null}>
-                <LazyAccountTriggersSection />
-            </React.Suspense>
-        ) : null}
+        <AddressedAccountTriggers />
         {sharedGroups.map(group => <React.Fragment key={group.key}>
             <CollectionListGroupLabel testID={`workflows-column:group:${group.key === 'shared' ? 'sharedWithYou' : group.key}`} title={group.title}
                 count={group.items.length} />
@@ -656,7 +665,7 @@ const ColumnAccountWorkflowEntry = React.memo(function ColumnAccountWorkflowEntr
     const { row } = props;
     const renderRow = React.useCallback((open: () => void) => <WorkflowColumnRow row={row} title={row.name}
         testID={`workflows-column:library:${row.key}`} selected={false}
-        dimmed={isAccountWorkflowOff(row) && !isAccountWorkflowReviewRequired(row)} onPress={open} />, [row]);
+        dimmed={row.triggerSetOff && !row.reviewRequired} onPress={open} />, [row]);
     return <AccountWorkflowRowAnchor row={row} editor={props.editor}>{renderRow}</AccountWorkflowRowAnchor>;
 });
 

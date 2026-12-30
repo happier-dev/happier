@@ -6,7 +6,7 @@ import {
     type DeploymentReceiptDetailV1,
     type DeploymentReceiptHeaderV1,
 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentRevisionLabelV1, isDeploymentBackupInSavedPlaceV1, projectDeploymentReceiptSourceFactsV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { deploymentRevisionLabelV1, canOpenRecordedDeploymentBackupV1, projectOpenedDeploymentHistoryEntryV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/accountNoticeRecoveryV1';
@@ -28,12 +28,15 @@ export function createDeploymentNoticeRollbackHistoryStop(
     activeDeploymentId: string | undefined,
 ): Readonly<{
     needsHistory: boolean;
+    isLatestReceipt(): boolean;
     skip(header: DeploymentReceiptHeaderV1): boolean;
     stopAfter(header: DeploymentReceiptHeaderV1): boolean;
     stopAfterDetail(detail: DeploymentReceiptDetailV1): boolean;
 }> {
     const retainPrevious = environment.content?.retainPreviousDeployments ?? 0;
-    const needsHistory = activeDeploymentId !== undefined && retainPrevious > 0;
+    // The recorded active release can be a recovery target even with no older releases retained.
+    const needsHistory = activeDeploymentId !== undefined && (retainPrevious > 0
+        || receipt.content.ownServer?.rollbackTarget?.deploymentId === activeDeploymentId);
     const makeTracker = () => {
         let seenActive = false;
         let seenPredecessor = false;
@@ -58,9 +61,14 @@ export function createDeploymentNoticeRollbackHistoryStop(
     };
     const headerTracker = makeTracker();
     const detailTracker = makeTracker();
+    let latestDeploymentId: string | undefined;
     return {
         needsHistory,
-        skip: header => !headerTracker.visit(header).keep,
+        isLatestReceipt: () => latestDeploymentId === receipt.deployment.id,
+        skip: header => {
+            latestDeploymentId ??= header.id;
+            return !headerTracker.visit(header).keep;
+        },
         stopAfter: () => headerTracker.isDone(),
         stopAfterDetail: detail => detailTracker.visit(detail.deployment).done,
     };
@@ -91,15 +99,16 @@ export async function readDeploymentNoticeHistory(
 /** The retained-history owner decides eligibility, including already-serving revisions. */
 export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmentDetailV1,
     receipt: DeploymentReceiptDetailV1 | undefined, history: readonly DeploymentReceiptDetailV1[]): AccountNoticeRecoveryChoiceV1 | null {
+    const { content } = environment;
     const link = environment.targetLinks.find(value => value.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
-    if (!receipt || !link || !environment.content) return null;
+    if (!receipt || !link || !content) return null;
     const { retainedRollbackTarget: target } = projectDeploymentReceiptFactsV1(receipt, { receipt: receipt.deployment,
-        items: history.map(row => ({ ...row.deployment, source: projectDeploymentReceiptSourceFactsV1(row.content).source })),
+        items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, content.name)),
         complete: true, runtime: link, targetLinks: environment.targetLinks.map(value => value.targetLink),
-        retainPreviousDeployments: environment.content.retainPreviousDeployments });
+        retainPreviousDeployments: content.retainPreviousDeployments });
     if (!target) return null;
     const input = deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
-    return input && { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target.revision)}`, input };
+    return input && { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target)}`, input };
 }
 
 function deploymentNoticeRollbackInput(
@@ -124,7 +133,7 @@ export function deploymentNoticeMigrationRecoveryChoices(environment: Deployment
     const rollback = target && deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
     if (rollback) {
         const copy = receipt.content.ownServer?.preMigrationBackup;
-        const restoreBackupId = copy && isDeploymentBackupInSavedPlaceV1(copy.configuration, environment.content?.backup)
+        const restoreBackupId = copy && canOpenRecordedDeploymentBackupV1(copy.configuration, environment.content?.backup)
             ? copy.source.snapshot.snapshotId : undefined;
         if (restoreBackupId) choices.push({ actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
             label: 'Restore backup and roll back code',

@@ -86,7 +86,7 @@ it('keeps deletion and plugin authoring on the declared static Agent Ask default
   for (const actionId of THEME_ACTION_ID_LIST) {
     expect(isAgentInitiatedApprovalRequiredByDefault(actionId), actionId)
       .toBe(actionId === THEME_ACTION_IDS.delete || actionId === THEME_ACTION_IDS.uninstall
-        || actionId === THEME_ACTION_IDS.sharePlugin || actionId === THEME_ACTION_IDS.setCustomCss);
+        || actionId === THEME_ACTION_IDS.sharePlugin);
   }
 });
 
@@ -100,6 +100,20 @@ it('asks before an Agent or MCP caller writes or enables the personal stylesheet
       expect(routing.required).toBe(surface !== 'ui' && actionId === THEME_ACTION_IDS.setCustomCss);
       expect(routing.uiConfirmationRequired ?? false).toBe(false);
     }
+  }
+});
+
+it.each([
+  { input: { enabled: false }, ask: false },
+  { input: { enabled: true }, ask: true },
+  { input: { css: 'body { display: none }' }, ask: true },
+  { input: { enabled: false, css: 'body { display: none }' }, ask: true },
+])('lets an Agent switch personal CSS off without a question ($input)', ({ input, ask }) => {
+  const actionId = THEME_ACTION_IDS.setCustomCss;
+  const spec = getActionSpec(actionId);
+  for (const surface of ['agent', 'mcp'] as const) {
+    expect(resolveActionApprovalRouting({ actionId, spec, input: spec.inputSchema.parse(input),
+      context: { surface, authority: 'account_automation' } }).required, surface).toBe(ask);
   }
 });
 
@@ -189,7 +203,7 @@ it('admits selected Store acquisition and face retry inputs while uninstall keep
   }
 });
 
-it('retains the selected Store package version through Action admission while mutations keep latest-item keys', () => {
+it('keeps the selected Store version for reading and installing and uninstalls by item', () => {
   const listing = { sourceId: 'open-vsx', itemId: 'publisher.paper', version: '1.2.3' };
   const read = getActionSpec(THEME_ACTION_IDS.storeGet).inputSchema;
   expect(read.parse({ listing })).toEqual({ listing });
@@ -197,9 +211,11 @@ it('retains the selected Store package version through Action admission while mu
     .toEqual({ listing: { sourceId: listing.sourceId, itemId: listing.itemId } });
   expect(read.safeParse({ listing: { ...listing, version: '' } }).success).toBe(false);
   expect(read.safeParse({ listing: { ...listing, url: 'https://unselected.example.test/theme' } }).success).toBe(false);
-  for (const actionId of [THEME_ACTION_IDS.install, THEME_ACTION_IDS.uninstall]) {
-    expect(getActionSpec(actionId).inputSchema.safeParse({ listing }).success, actionId).toBe(false);
-  }
+  expect(getActionSpec(THEME_ACTION_IDS.install).inputSchema.parse({ listing })).toEqual({ listing });
+  const uninstall = getActionSpec(THEME_ACTION_IDS.uninstall).inputSchema;
+  const item = { sourceId: listing.sourceId, itemId: listing.itemId };
+  expect(uninstall.parse({ listing: item })).toEqual({ listing: item });
+  expect(uninstall.safeParse({ listing }).success).toBe(false);
 });
 
 it('publishes selected Store CSS coverage by face without changing preview documents', () => {

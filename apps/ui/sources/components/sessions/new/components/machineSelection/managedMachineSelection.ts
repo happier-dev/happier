@@ -1,15 +1,19 @@
 import type { ReactNode } from 'react';
 import type { ManagedCreationSelectionV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
-import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { isDeferredManagedMachineAuthorPresetDraft, managedMachinePresetOrigin, readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { resolveMachineDestinationPurposeEligibility } from './buildMachineDestinationModel';
-import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { resolveHomeMadeMachineRetentionV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import { describeScheduledPresetRule } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import type { ManagedConfiguratorDraft } from '@/components/settings/machines/managed/managedConfiguratorModel';
 
 export {
@@ -20,8 +24,8 @@ export {
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 
 /**
- * Where a "New machine" review starts. A Project may hand off its exact controller/config selectors; a failed one-off's
- * Edit settings hands back everything its receipt reviewed (owner ruling 2026-12-05). Ordinary pickers supply none.
+ * Where a "New machine" review starts. A Project may hand off its exact controller/config selectors.
+ * Reopening a one-off can resume everything its receipt reviewed.
  */
 export type ManagedMachineConfigurationContinuation = ManagedProvisionerSelection & Readonly<{
     optionsSelectors?: Readonly<Record<string, unknown>>;
@@ -46,6 +50,46 @@ export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraf
         ...(launch.credentials?.length ? { credentials: launch.credentials } : {}),
         ...(draft.enrollmentIdentity ? { enrollmentIdentity: draft.enrollmentIdentity } : {}),
         archiveEffect: draft.archiveEffect };
+}
+
+function presetReviewContent({ name: _name, controllerDisplayName: _label, enrollmentIdentity: _identity,
+    launch, ...content }: ManagedMachinePresetContentV1) {
+    if (!launch) return content;
+    const { name: _launchName, ...launchReview } = launch;
+    return { ...content, launch: launchReview };
+}
+
+/** Revise the staged choice only when the displayed preset still describes the same work. */
+export async function reviseManagedMachinePresetSelection(draft: ManagedMachineSelectionDraft,
+    preset: OpenedManagedMachinePresetV1, scope: ServerAccountScope): Promise<ManagedMachineSelectionDraft | null> {
+    if (draft.selection.kind !== 'preset' || !draft.presetContentOverride || !draft.presetOrigin || preset.archivedAt !== undefined) return null;
+    const { revision: _previousRevision, name: _previousName, recipientEnvelope, ...previousOrigin } = draft.presetOrigin;
+    const hadPressedFunding = previousOrigin.homeFunding !== undefined;
+    const presetOrigin = managedMachinePresetOrigin(preset, hadPressedFunding, hadPressedFunding);
+    const { revision: _revision, recipientEnvelope: _currentEnvelope, ...currentOrigin } = presetOrigin;
+    if (!sameStrictJsonValue(previousOrigin, currentOrigin, { omitUndefinedObjectMembers: true })) return null;
+
+    const client = createMachinePresetCollectionClient(scope, preset.homeId);
+    const [previous, current] = await client.readAcquireContents(preset, draft.presetContentOverride, recipientEnvelope);
+    if (!previous || !current || !sameStrictJsonValue(presetReviewContent(previous), presetReviewContent(current))) return null;
+
+    const selection = { ...draft.selection, revision: preset.revision };
+    // A selected custom instance name is independent of the reusable preset's title.
+    const launchName = previous.launch?.name === previous.name ? current.launch?.name : previous.launch?.name;
+    if (isDeferredManagedMachineAuthorPresetDraft(draft)) {
+        const prepared = current.launch && launchName && launchName !== current.launch.name
+            ? await client.prepareAcquireOverride(preset, { launchName }) : null;
+        if (prepared?.kind === 'failed') return null;
+        return { ...draft, selection, presetContentOverride: prepared?.override ?? { content: preset.recipientProjection.content },
+            presetOrigin: { ...presetOrigin, name: launchName ?? preset.name } };
+    }
+
+    const enrollmentIdentity = draft.enrollmentIdentity ?? previous.enrollmentIdentity;
+    const prepared = enrollmentIdentity || launchName && launchName !== current.launch?.name
+        ? await client.prepareAcquireOverride(preset, { enrollmentIdentity, launchName }) : null;
+    if (prepared?.kind === 'failed') return null;
+    return { ...draft, selection, presetOrigin, presetContentOverride: prepared?.override ?? { content: preset.recipientProjection.content },
+        receipt: { ...draft.receipt, launch: { ...draft.receipt.launch, name: launchName ?? draft.receipt.launch.name } } };
 }
 
 /** A reviewed receipt may continue through the composer's ordinary creation owner. */
@@ -84,6 +128,14 @@ export type ManagedMachineSelectionOffer = Readonly<{
     unavailableText?: string;
     /** Its group's read: still running (one held row), or failed (one row whose `onSelect` reads again). */
     read?: 'pending' | 'failed';
+    /** The Stop entry: the computers that hold its source's hours. It opens them in place instead of being chosen itself. */
+    stopRunning?: Readonly<{
+        computers: readonly Readonly<{ managedId: string; name: string }>[];
+        /** Reads the Home's local Session list when the person opens the Stop entry. Null means no local basis. */
+        readComputers: () => readonly Readonly<{ managedId: string; sessionIds: readonly string[] | null }>[];
+        /** Opens one computer's page, where Stop is. */
+        onOpen: (managedId: string) => void;
+    }>;
     /** Opens shared configuration for an offer which has not yet been reviewed. */
     onSelect?: (options?: Readonly<{ poolId?: string }>) => void;
 }>;
@@ -132,6 +184,16 @@ export function resolveManagedMachineArchiveChoiceAvailability(input: Readonly<{
         ...(!eligibility.eligible ? { reason: eligibility.reason } : {}),
         nativeUnsupportedEffects: (['stop', 'delete'] as const).filter(effect => !nativeEffects.includes(effect)),
     };
+}
+
+/** The rule a schedule on this preset follows, where the review had chosen another one that only a direct start uses. */
+export function readScheduledPresetRule(draft: ManagedMachineSelectionDraft | null | undefined,
+    preset: Pick<OpenedManagedMachinePresetV1, 'retention' | 'stopWhenQuiet'> | null | undefined): string | null {
+    const receipt = readManagedMachineSelectionReceipt(draft);
+    if (!draft || !receipt || !preset || draft.selection.kind !== 'preset' || receipt.retentionCapabilities.finiteOnly) return null;
+    const followed = resolveHomeMadeMachineRetentionV1(preset.retention ?? undefined, preset.stopWhenQuiet);
+    return draft.archiveEffect === 'keep' && sameStrictJsonValue(receipt.retention, followed) ? null
+        : describeScheduledPresetRule(preset, receipt.retentionCapabilities.supportedIntents);
 }
 
 export function managedMachineSelectionOptionId(selection: ManagedCreationSelectionV1): string {

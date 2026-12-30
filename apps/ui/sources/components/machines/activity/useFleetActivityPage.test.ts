@@ -300,3 +300,24 @@ it('opens Activity with one daemon read for one online Machine among ten and ref
   expect(machineRpc).toHaveBeenCalledTimes(0);
   expect(hook.getCurrent().state.items).toHaveLength(2);
 });
+
+it('reads every current Machine and leaves removed ones out of an all-Machine read', async () => {
+  const serverId = await homes.addHome({ name: 'Activity removed', serverUrl: 'https://activity-removed.test',
+    accountId: 'account-owner', accountEncryptionMode: 'plain' });
+  const scope = { serverId, accountId: 'account-owner' };
+  const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  await publishMachineInventoryForTest(scope, [
+    createMachineFixture({ id: 'current', active: true, activeAt: Date.now() }),
+    // A removed Machine keeps its row for the Sessions that ran on it; no daemon can answer for it again.
+    createMachineFixture({ id: 'removed', active: false, activeAt: 1, revokedAt: 2 }),
+  ]);
+  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+  machineRpc.mockReset();
+  machineRpc.mockResolvedValue({ items: [], nextCursor: null });
+  const hook = await renderHook(() => useFleetActivityPage(lifetime, true));
+  await vi.waitFor(() => expect(hook.getCurrent().state.status).toBe('ready'));
+  expect(machineRpc.mock.calls.map(([input]) => input.machineId)).toEqual(['current']);
+  expect(hook.getCurrent().state).toMatchObject({ coverage: 'complete', unavailableSources: [] });
+});

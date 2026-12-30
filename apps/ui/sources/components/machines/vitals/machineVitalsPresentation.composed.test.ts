@@ -457,6 +457,19 @@ describe('a service\'s usage history (service page)', () => {
     expect(timeline?.points.every((entry) => entry.rxBps === null && entry.txBps === null)).toBe(true);
   });
 
+  it('uses the service bucket coordinates for the hour even when the last half has no measurements', () => {
+    const start = Date.UTC(2026, 0, 1, 12);
+    const minute = 60_000;
+    const serviceId = 'svc-1';
+    const timeline = buildMachineServiceTimeline({ range: '1h', serviceId, history: {
+      ...history({ serviceId, points: Array.from({ length: 60 }, (_, i) =>
+        i < 30 ? point(start + i * minute, 12, 200) : null) }),
+      range: '1h', bucketMs: minute,
+    } });
+    expect(timeline).toMatchObject({ start, end: start + 59 * minute });
+    expect(timeline?.points.at(-1)).toMatchObject({ t: start + 59 * minute, cpu: null, usedBytes: null });
+  });
+
   it('scales CPU to one core (0–100 %) unless the service used more, then to the next round step', () => {
     const timeline = (cpu: number) => buildMachineServiceTimeline({ range: '24h', serviceId: 'svc-1', history: history({ serviceId: 'svc-1',
       points: [{ ...point(1_000_000, cpu, 200), cpuMaxPercent: cpu }] }) })!;

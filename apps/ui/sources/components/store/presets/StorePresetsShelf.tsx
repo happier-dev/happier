@@ -47,35 +47,36 @@ export function StorePresetsShelf(
   const query = props.query.trim().toLocaleLowerCase();
   const rows = React.useMemo(
     () =>
-      [...presets.rows, ...(serverId ? bundled.map(preset => ({ serverId, preset })) : [])]
+      [...presets.rows, ...(serverId ? bundled.map(preset => ({ serverId, preset, title: preset.name, unavailableReason: null })) : [])]
         .filter(
           (row) =>
-            !query || row.preset.name.toLocaleLowerCase().includes(query),
+            !query || row.title.toLocaleLowerCase().includes(query),
         )
-        .sort((a, b) => a.preset.name.localeCompare(b.preset.name))
-        .map((row): DirectoryRow => ({
-          key: `preset:${row.serverId}:${row.preset.id}`,
-          title: row.preset.name,
-          description: ('kind' in row.preset ? row.preset.description : describeStorePreset(row.preset)) || null,
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map(({ preset, ...row }): DirectoryRow => ({
+          key: `preset:${row.serverId}:${preset.id}`,
+          title: row.title,
+          description: row.unavailableReason ?? (('kind' in preset ? preset.kind === 'bundledPreset' && preset.description : describeStorePreset(preset)) || null),
           group: 'presets',
           mark: (
             <ManagedPresetMark
               serverId={row.serverId}
-              preset={'kind' in row.preset ? {} : row.preset}
+              preset={'kind' in preset ? {} : preset}
               size={ROW_MARK_PX}
             />
           ),
           // Saved rows open their page; bundled rows use the same native review as Software.
           addable: false,
+          disabled: row.unavailableReason !== null,
           open: () => {
-            if ('kind' in row.preset) {
-              if (scope) showStoreSoftwarePresetReview({ name: row.preset.name, preset: row.preset, scope });
+            if ('kind' in preset) {
+              if (scope && preset.kind === 'bundledPreset') showStoreSoftwarePresetReview({ name: preset.name, preset, scope });
               return;
             }
             router.push(
               machinePresetCollectionHref({
                 serverId: row.serverId,
-                presetId: row.preset.id,
+                presetId: preset.id,
               }) as never,
             );
           },
@@ -83,9 +84,9 @@ export function StorePresetsShelf(
     [presets.rows, bundled, serverId, scope, query, router],
   );
   if (!serverId) return null;
-  // A search that matched no preset leaves the shelf out rather than saying "no presets" under matching software.
-  if (query && rows.length === 0) return null;
   const awaiting = !state || (state.loading && state.value == null);
+  // Only a settled read can establish that the search matched no preset.
+  if (query && rows.length === 0 && !awaiting && !state?.error) return null;
   const add =
     !awaiting && !state?.error ? (
       <IconButton

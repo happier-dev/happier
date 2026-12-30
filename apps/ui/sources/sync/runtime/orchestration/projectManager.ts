@@ -44,6 +44,11 @@ export type ProjectKey = WorkspaceScopeBase;
 /** A native workspace change can alter file bytes while Git status and line counts stay equal. */
 export type ScmSnapshotPublicationOptions = Readonly<{ contentChanged?: boolean; recovered?: boolean }>;
 
+export type ScmRefreshPublication = Readonly<{ error?: ProjectScmSnapshotError | null; onlyIfMissing?: boolean }> & (
+    | Readonly<{ snapshot: ScmWorkingSnapshot; status: ScmStatus | null; options?: ScmSnapshotPublicationOptions }>
+    | Readonly<{ snapshot?: never; status?: never; options?: never }>
+);
+
 export function resolveProjectMachineScopeId(metadata: { machineId?: string | null; host?: string | null; externalSessionV1?: unknown }): string {
     const machineId = resolveSessionMachineId(metadata);
     if (machineId) return machineId;
@@ -197,7 +202,8 @@ class ProjectManager {
         return () => { this.scmSnapshotListeners.delete(subscription); };
     }
 
-    private publishScmSnapshotChange(key: ProjectKey): void {
+    /** Publish a checkout snapshot or a change in its SCM observation. */
+    publishScmSnapshotChange(key: ProjectKey): void {
         const scopeKey = this.getProjectKeyString(key);
         for (const subscription of [...this.scmSnapshotListeners]) {
             if (subscription.scopeKeys.has(scopeKey)) subscription.listener(scopeKey);
@@ -555,7 +561,30 @@ class ProjectManager {
         const project = this.getOrCreateProjectForWorkspace(scope);
         if (!project) return false;
         const changed = this.setProjectScmSnapshotError(project, error);
+        if (changed) this.publishScmSnapshotChange(project.key);
         return changed || previous === null;
+    }
+
+    /** Settle a workspace's refresh facts before waking its subscribers. */
+    publishWorkspaceScmRefresh(scope: WorkspaceScopeBase, publication: ScmRefreshPublication, fromSession: boolean): boolean {
+        const project = this.getOrCreateProjectForWorkspace(scope);
+        if (!project) return false;
+        let changed = this.setProjectScmSnapshotError(project, publication.error ?? null);
+        if (publication.snapshot !== undefined && (!publication.onlyIfMissing || !project.scmSnapshot)) {
+            const { snapshot, status, options } = publication;
+            if (this.setProjectScmSnapshot(project, snapshot, options)) changed = true;
+            if (this.setProjectScmStatus(project, status)) changed = true;
+            // Summary reads cannot prune. Explicit workspace reads need the complete list.
+            if (!snapshot.detail && (fromSession || !snapshot.entriesPage || snapshot.entriesPage.nextCursor === null)) {
+                const paths = new Set(snapshot.entries.map((entry) => entry.path));
+                if (pruneWorkspaceScmCommitSelectionPaths(project, paths)) changed = true;
+                if (pruneWorkspaceScmCommitSelectionPatches(project, paths)) changed = true;
+            }
+            if (changed) this.publishScmSnapshotChange(project.key);
+            return true;
+        }
+        if (changed) this.publishScmSnapshotChange(project.key);
+        return false;
     }
 
     private setProjectScmSnapshotError(project: Project, error: ProjectScmSnapshotError | null): boolean {
@@ -569,7 +598,6 @@ class ProjectManager {
             && (previous.failure?.failureCause === error.failure?.failureCause || sameStrictJsonValue(previous.failure?.failureCause, error.failure?.failureCause, { omitUndefinedObjectMembers: true }))) return false;
         project.scmSnapshotError = error;
         project.updatedAt = Date.now();
-        this.publishScmSnapshotChange(project.key);
         return true;
     }
 
@@ -752,12 +780,17 @@ class ProjectManager {
      */
     updateProjectScmStatusById(projectId: string, scmStatus: ScmStatus | null): boolean {
         const project = this.projects.get(projectId);
-        if (!project || shallow(project.scmStatus ?? null, scmStatus)) return false;
+        if (!project || !this.setProjectScmStatus(project, scmStatus)) return false;
+        this.publishScmSnapshotChange(project.key);
+        return true;
+    }
+
+    private setProjectScmStatus(project: Project, scmStatus: ScmStatus | null): boolean {
+        if (shallow(project.scmStatus ?? null, scmStatus)) return false;
 
         project.scmStatus = scmStatus;
         project.lastScmStatusUpdate = Date.now();
         project.updatedAt = Date.now();
-        this.publishScmSnapshotChange(project.key);
         return true;
     }
 
@@ -766,14 +799,19 @@ class ProjectManager {
      */
     updateProjectScmSnapshotById(projectId: string, scmSnapshot: ScmWorkingSnapshot | null, options?: ScmSnapshotPublicationOptions): boolean {
         const project = this.projects.get(projectId);
-        if (!project || !options?.recovered && (project.scmSnapshot === scmSnapshot
+        if (!project || !this.setProjectScmSnapshot(project, scmSnapshot, options)) return false;
+        this.publishScmSnapshotChange(project.key);
+        return true;
+    }
+
+    private setProjectScmSnapshot(project: Project, scmSnapshot: ScmWorkingSnapshot | null, options?: ScmSnapshotPublicationOptions): boolean {
+        if (!options?.recovered && (project.scmSnapshot === scmSnapshot
             || !options?.contentChanged && areScmWorkingSnapshotsEquivalentIgnoringFetchedAt(project.scmSnapshot ?? null, scmSnapshot))) return false;
 
         if (options?.recovered) project.scmRecoveryRevision = (project.scmRecoveryRevision ?? 0) + 1;
         project.scmSnapshot = scmSnapshot;
         project.lastScmStatusUpdate = Date.now();
         project.updatedAt = Date.now();
-        this.publishScmSnapshotChange(project.key);
         return true;
     }
 
@@ -864,7 +902,9 @@ class ProjectManager {
         error: ProjectScmSnapshotError | null
     ): boolean {
         const project = this.getProjectForSession(sessionId);
-        return project ? this.setProjectScmSnapshotError(project, error) : false;
+        if (!project || !this.setProjectScmSnapshotError(project, error)) return false;
+        this.publishScmSnapshotChange(project.key);
+        return true;
     }
 
     /**

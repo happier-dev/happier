@@ -157,6 +157,30 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
+    it("returns the label refusal on rename and keeps the stored label", async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const signIn = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } },
+            kind: 'account', authority: 'present_user' });
+        const tokenId = randomUUID();
+        const oldLabel = await preparePlainAccountApiTokenLabel(account.id, 'Original');
+        const app = createTestApp();
+        try {
+            const created = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(signIn), payload: { tokenId, label: oldLabel } });
+            expect(created.statusCode).toBe(200);
+            const where = { id: tokenId };
+            const original = await db.accountApiToken.findUniqueOrThrow({ where, select: { label: true } });
+            await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+            const renamed = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+                headers: bearer(signIn), payload: { tokenId, label: plainPrivateLabel('Stale rename') } });
+            expect.soft(renamed.statusCode).toBe(400);
+            expect.soft(renamed.json()).toEqual({ error: 'api_token_label_mode_mismatch' });
+            await expect(db.accountApiToken.findUniqueOrThrow({ where, select: { label: true } })).resolves.toEqual(original);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("admits unbound and own Full terminals to the mint owner while refusing Restricted custody", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "e2ee" } });
         const issueTerminal = async (binding?: "restricted") => {

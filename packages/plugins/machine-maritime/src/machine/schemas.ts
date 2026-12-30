@@ -14,7 +14,7 @@ export const MaritimeOptionsSchema = defineProtocolObject({ memMb: memory.option
   alwaysOn: boolean.optional(), templateId: text.optional() }, closed);
 export const MaritimeResourceSchema = defineProtocolObject({ machineId: text, managedId: text, kind,
   alwaysOn: boolean.optional() }, closed);
-export const MaritimeOperationSchema = defineProtocolObject({ kind: defineProtocolLiteral('acquire'), managedId: text, launch: MaritimeLaunchSchema }, closed);
+export const MaritimeOperationSchema = defineProtocolObject({ kind: defineProtocolLiteral('acquire'), managedId: text, launch: MaritimeLaunchSchema, machineId: text.optional() }, closed);
 export type MaritimeLaunch = ProtocolSchemaOutput<typeof MaritimeLaunchSchema>;
 export type MaritimeResource = ProtocolSchemaOutput<typeof MaritimeResourceSchema>;
 export type MaritimeOperation = ProtocolSchemaOutput<typeof MaritimeOperationSchema>;

@@ -1,29 +1,28 @@
-import { randomUUID } from 'node:crypto';
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
+import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupRunInputV1, DeploymentRestoreDatabaseDestinationV1, DeploymentRestoreDestinationV1 } from '@happier-dev/deployments';
-import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, readSQLiteRuntimeAvailabilityV1 } from '@happier-dev/deployments';
+import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, readSQLiteRuntimeAvailabilityV1,
+    selectDeploymentBackupConfigureMachineV1, selectDeploymentLocalBackupMachineV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { readStoragePathCapacity } from '@/storage/pathCapacity';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createDeploymentBackupEnvironmentForHost, prepareDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { StoragePathCapacityV1Schema, type StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
-import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { DeploymentBackupConfigurationNativeHost } from './backupConfigurationNative';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { assertDeploymentSecretInvocationCurrent } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindings } from '@/deployments/secrets/environmentSecretBindingService';
@@ -31,6 +30,7 @@ import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/con
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readBackupVaultAccessForHost } from '@/deployments/backups/vaultAccess';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { verifyVaultRecoveryRepository } from '@/deployments/backups/vaultRecoveryRepository';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration } from '@/configuration';
 
@@ -42,7 +42,8 @@ export type OwnServerDatabaseUsernameForHost = Readonly<{ username: string; secr
 export function createOwnServerDatabaseUsernameReaderForHost(input: Readonly<{
     data: NonNullable<DeploymentEnvironmentContentV1['template']>['data'];
     preparation: Pick<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0],
-        'environmentId' | 'machineId' | 'installationId' | 'installationXWingSeed' | 'bindings' | 'grants' | 'assertCurrent' | 'resolveNonSecret'>;
+        'environmentId' | 'machineId' | 'installationId' | 'installationXWingSeed' | 'bindings' | 'grants' | 'requiredGrantAnchor'
+        | 'assertCurrent' | 'resolveNonSecret' | 'useRecordedRuntimeVariables'>;
 }>): (service: string) => Promise<OwnServerDatabaseUsernameForHost | undefined> {
     return async service => {
         const logical = input.data?.find(data => data.service === service)?.logicalBackup;
@@ -51,9 +52,11 @@ export function createOwnServerDatabaseUsernameReaderForHost(input: Readonly<{
             && binding.phase === 'runtime' && binding.name === logical.username);
         if (!binding || binding.purpose !== 'variable') throw new PluginError({
             code: 'secret_missing', message: 'The configured database username binding is unavailable' });
-        const { environmentId, machineId, installationId, installationXWingSeed, grants, assertCurrent, resolveNonSecret } = input.preparation;
+        const { environmentId, machineId, installationId, installationXWingSeed, grants, requiredGrantAnchor, assertCurrent,
+            resolveNonSecret, useRecordedRuntimeVariables } = input.preparation;
         const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId, machineId, installationId,
-            installationXWingSeed, grants, assertCurrent, resolveNonSecret, phase: 'runtime', bindings: [binding] });
+            installationXWingSeed, grants, requiredGrantAnchor, assertCurrent, resolveNonSecret, useRecordedRuntimeVariables,
+            phase: 'runtime', bindings: [binding] });
         try { return { username: prepared.env[binding.name]!, secretValues: [...prepared.secretValues] }; }
         finally { prepared.dispose(); }
     };
@@ -75,7 +78,7 @@ function vaultRequester(input: Readonly<{ context: ActionExecutorContext; vaultH
     return { accountId, token: credentials.token, serverHttpBaseUrl: admitted?.serverHttpBaseUrl ?? input.vaultHost.serverHttpBaseUrl };
 }
 
-const refuse = (code: 'backup_required' | 'stale_input' | 'unsupported_action', phase?: string): never => {
+const refuse = (code: 'backup_required' | 'stale_input' | 'target_mismatch' | 'unsupported_action', phase?: string): never => {
     throw new PluginError({ code, message: 'The configured backup destination is unavailable',
         ...(phase ? { failureCause: readActionFailureCauseV1({ phase: phase, errorClass: 'Error', errorCode: code, httpStatus: null }) } : {}) });
 };
@@ -89,6 +92,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     signal: AbortSignal;
     vaultHost?: VaultHost;
     vaultOperation?: 'read' | 'backup' | 'prune';
+    vaultInitializes?: boolean;
     materializeVaultPassword?: boolean;
     termsAcceptance?: BackupVaultTermsAcceptance;
 }>): Promise<BackupDestinationOpenV1 & Readonly<{ backupVaultCredentials?: Readonly<{
@@ -104,14 +108,22 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
         ? vaultRequester({ context: input.context, vaultHost: input.vaultHost }) : undefined;
     const custody = requester ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
         keyFile: cliConfiguration.deviceLocalSecretKeyFile }) : undefined;
-    const openVault = requester ? (requestedBytes: number, operation?: 'prune') =>
+    const openVault = requester ? (requestedBytes: number, operation?: 'prune' | 'recover') =>
         readBackupVaultAccessForHost({ ...requester, requestedBytes, operation,
             termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined;
     const vaultOperation = input.vaultOperation ?? 'read';
     const admittedPassword = requester && custody && openVault && vaultOperation === 'backup'
-        ? await custody.readForRepository(requester.accountId, async () => (await openVault(0)).usageBytes > 0)
+        ? await custody.readForRepository(requester.accountId, async () => (await openVault(0, 'recover')).repositoryPrefix !== null,
+            input.vaultInitializes ? password => verifyVaultRecoveryRepository({ ...requester, password,
+                termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined)
         : requester && custody && vaultOperation === 'prune' ? await custody.read(requester.accountId) : undefined;
-    const vaultAccess = await openVault?.(vaultOperation === 'backup' ? 1 : 0, vaultOperation === 'prune' ? 'prune' : undefined);
+    const vaultAccess = await openVault?.(vaultOperation === 'backup' ? 1 : 0, vaultOperation === 'prune' ? 'prune' : undefined)
+        .catch(error => {
+            if (vaultOperation === 'read' && isPluginError(error) && error.code === 'vault_entitlement_required') {
+                throw new PluginError({ code: 'vault_read_entitlement_required' });
+            }
+            throw error;
+        });
     if (isBackupVaultDestinationRefV1(ref) && !vaultAccess) return refuse('backup_required');
     const action = descriptor.definition.actions.open;
     await registry.activateContributionsOnDemand([{ ...action, family: 'actions' }]);
@@ -187,6 +199,7 @@ type BackupDestinationPreparation = Readonly<{
     isCurrent(): boolean;
     vaultHost?: VaultHost;
     vaultOperation?: 'read' | 'backup' | 'prune';
+    vaultInitializes?: boolean;
     termsAcceptance?: BackupVaultTermsAcceptance;
 }>;
 
@@ -221,7 +234,7 @@ export async function prepareOwnServerBackupRepositoryOperandsForHost(input: Bac
 }
 
 /** Invocation-only author custody for an unsaved destination. The binding owner
- * selects and seals its exact uses; these controller seals are never persisted. */
+ * selects and seals its exact uses; these draft seals are never persisted. */
 export function createPrepareDeploymentBackupConfigurationDestinationForHost(host: Readonly<{
     credentials: StoredCredentials;
     serverId: string;
@@ -242,13 +255,21 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             authorization: input.context.externalActionExecutionAuthorization,
             credentials: host.credentials, operationContext: host.savedSecretOperationContext,
         });
-        if (input.environment.environment.controllerMachineId !== host.machineId) throw new PluginError({
-            code: 'target_mismatch', message: 'Backup configuration belongs to its Environment controller' });
+        const { environment, targetLinks } = input.environment;
+        const detail = { environment, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1({
+            environment, targetLinks: targetLinks.map(targetLink => ({ targetLink })),
+        }) };
+        const selection = selectDeploymentBackupConfigureMachineV1(detail, {
+            intent: input.intent, managedTargetLinkId: readDeploymentBackupManagedTargetLinkIdV1(input.configuration.sources),
+        });
         await assertDeploymentSecretInvocationCurrent(input.context, input.signal);
         const identity = readInstallationIdentityIfExistsSync();
-        if (!identity) throw new PluginError({ code: 'secret_missing', message: 'The controller installation is unavailable' });
+        if (!identity) throw new PluginError({ code: 'secret_missing', message: 'The backup installation is unavailable' });
+        if (selection?.machineId !== host.machineId || selection.installationId && selection.installationId !== identity.installationId) {
+            return refuse('target_mismatch');
+        }
         const privateSeed = await readOrCreateInstallationXWingSeed(identity);
-        // The controller seals its own backup credentials to its `machine-secret-grant` recipient.
+        // The executing installation seals draft backup credentials to its `machine-secret-grant` recipient.
         const recipient = await createXWingDraft11Recipient(privateSeed);
         recipient.secretKey.fill(0);
         const controller = new AbortController();
@@ -270,86 +291,20 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             if (!registry) return refuse('backup_required');
             const captured = await captureBackupDestination({ registry, configuration: input.configuration,
                 vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
-                termsAcceptance: input.termsAcceptance,
+                termsAcceptance: input.termsAcceptance, vaultInitializes: input.intent === 'initializeAndSave',
                 context: input.context, signal, isCurrent: () => !signal.aborted,
                 preparation: { environmentId: input.environment.environment.id, machineId: host.machineId,
                     installationId: identity.installationId, installationXWingSeed: privateSeed,
                     bindings: input.environment.content.bindings, grants: [], assertCurrent } });
-            // Configure executes on the controller; local repository capacity
-            // belongs to the linked runtime Machine's Storage owner.
             const authorization = input.context.externalActionExecutionAuthorization;
             let capacity: StoragePathCapacityV1 | undefined;
             if (captured.opened.local) {
-                const { selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1 } = await import('@happier-dev/deployments');
-                const runtimeMachine = selectDeploymentSingleDataMachineV1(selectDeploymentRuntimeTargetLinkV1({
-                    environment: input.environment.environment,
-                    targetLinks: input.environment.targetLinks.map(targetLink => ({ targetLink })),
-                }));
-                if (!runtimeMachine) {
+                const repositoryMachine = selectDeploymentLocalBackupMachineV1(detail, captured.configuration.sources);
+                if (!repositoryMachine) {
                     capacity = { status: 'unknown', path: captured.opened.local.path,
-                        reason: input.environment.environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
-                } else if (runtimeMachine.machineId === host.machineId) {
-                    capacity = runtimeMachine.installationId === identity.installationId
-                        ? await readStoragePathCapacity(captured.opened.local.path, { readVolumes: () => [], allowMissingPath: true })
-                        : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
+                        reason: environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
                 } else {
-                    const requester = authorization ? readRequesterAccountActionTransportContext(authorization) : null;
-                    if (authorization && !requester) {
-                        capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
-                    } else {
-                        const fullRequester = authorization ? readRequesterAccountActionContext(authorization) : null;
-                        const authority = authorization
-                            ? readExternalActionBindingAuthority(authorization.binding, input.context.authority)
-                            : (input.context.authority ?? 'account_automation');
-                        const baseInvocation = authorization
-                            ? projectChildExternalActionRequesterInvocation({
-                                retainedInvocation: fullRequester?.invocation,
-                                fallbackContext: input.context,
-                                authority,
-                            })
-                            : undefined;
-                        const invocation = {
-                            ...(baseInvocation ?? { caller: { kind: 'host' as const }, surface: 'cli' as const, authority }),
-                            refuseOnApprovalRequired: true as const,
-                        };
-                        const targetServerId = authorization?.binding.serverIdentityId ?? host.serverId;
-                        try {
-                            const dispatched = await dispatchOriginalAccountAction({
-                                actionId: 'machines.storage.path.capacity.get',
-                                input: {
-                                    serverId: targetServerId,
-                                    machineId: runtimeMachine.machineId,
-                                    path: captured.opened.local.path,
-                                },
-                                target: { kind: 'machine', machineId: runtimeMachine.machineId },
-                                requestId: randomUUID(),
-                                credentials: requester?.credentials ?? credentials,
-                                serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,
-                                serverIdentityId: targetServerId,
-                                authority,
-                                invocation,
-                                ...(requester?.isCurrent ? { isCurrent: requester.isCurrent } : {}),
-                                signal,
-                            });
-                            signal.throwIfAborted();
-                            if (dispatched.ok) {
-                                if (ActionApprovalRequestCreatedResultSchema.safeParse(dispatched.result).success) {
-                                    capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'approval_required' };
-                                } else {
-                                    const parsed = StoragePathCapacityV1Schema.safeParse(dispatched.result);
-                                    capacity = parsed.success
-                                        ? parsed.data
-                                        : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
-                                }
-                            } else {
-                                capacity = { status: 'unknown', path: captured.opened.local.path,
-                                    reason: dispatched.errorCode || 'runtime_capacity_unavailable' };
-                            }
-                        } catch (error) {
-                            if (signal.aborted) throw error;
-                            capacity = { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
-                        }
-                    }
+                    capacity = await readStoragePathCapacity(captured.opened.local.path, { readVolumes: () => [], allowMissingPath: true });
                 }
             }
             const accountId = authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);

@@ -4,6 +4,7 @@ import { installErrorUtilityCommonModuleMocks } from '@/utils/errors/errorUtilit
 
 installErrorUtilityCommonModuleMocks();
 const { resolveToolErrorSummary } = await import('./resolveToolErrorSummary');
+const { resolveToolInlineErrorDisplay } = await import('./resolveToolInlineErrorDisplay');
 
 describe('resolveToolErrorSummary', () => {
     it.each([
@@ -18,6 +19,17 @@ describe('resolveToolErrorSummary', () => {
             result,
         } satisfies ToolCall;
         expect(resolveToolErrorSummary(tool)).toBe('settingsAccount.encryptionFactUnread');
+    });
+    it.each(['failed', 'cancelled'])('says in the App language that a %s turn ended before the tool answered', (status) => {
+        const tool = {
+            name: 'Read', state: 'error', input: {}, createdAt: 1, startedAt: 1, completedAt: 2, description: null,
+            result: { status, error: 'The turn ended before a tool result was received. The operation may have taken effect.' },
+        } satisfies ToolCall;
+        expect(resolveToolErrorSummary(tool)).toBe('toolView.turnEndedWithoutResult');
+        if (status === 'cancelled') return;
+        // The open body of a failure says the same sentence, not the stored object.
+        expect(resolveToolInlineErrorDisplay({ tool, normalizedToolName: 'Read', metadata: null }))
+            .toEqual({ override: null, append: 'toolView.turnEndedWithoutResult', reasonOnly: true });
     });
     const content = '{"errorCode":"change_title_failed","error":"target_unavailable"}';
     it.each([

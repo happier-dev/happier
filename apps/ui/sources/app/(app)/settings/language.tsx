@@ -1,6 +1,6 @@
 import React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { getLocales } from 'expo-localization';
+import { resolveLanguageFromDeviceLocales } from '@/text/preferredLanguage';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -11,7 +11,6 @@ import {
     t,
     getLanguageEnglishName,
     getLanguageNativeName,
-    SUPPORTED_LANGUAGES,
     SUPPORTED_LANGUAGE_CODES,
     type SupportedLanguage,
 } from '@/text';
@@ -22,6 +21,7 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { LANGUAGE_SETTINGS } from '@/components/settings/language/languageSettings';
 import { preloadTranslationsForSettings } from '@/text/i18n';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 
 type LanguageOption = 'auto' | SupportedLanguage;
 
@@ -36,12 +36,9 @@ export function LanguageSettingsScreen() {
     const preferredLanguage = useSetting('preferredLanguage');
     const writeSetting = useSettingActionWriter();
     const { reloadApp } = useUpdates();
+    const pendingChoice = React.useRef<{ language: LanguageOption; controller: AbortController } | null>(null);
 
-    const deviceLocale = getLocales()?.[0]?.languageTag ?? 'en-US';
-    const deviceLanguage = deviceLocale.split('-')[0].toLowerCase();
-    const detectedLanguageName = deviceLanguage in SUPPORTED_LANGUAGES
-        ? getLanguageNativeName(deviceLanguage as SupportedLanguage)
-        : getLanguageNativeName('en');
+    const detectedLanguageName = getLanguageNativeName(resolveLanguageFromDeviceLocales());
 
     const currentSelection: LanguageOption = preferredLanguage === null
         ? 'auto'
@@ -69,20 +66,33 @@ export function LanguageSettingsScreen() {
     ];
 
     const handleLanguageChange = async (newLanguage: LanguageOption) => {
-        if (newLanguage === currentSelection) return;
+        const pending = pendingChoice.current;
+        if (pending ? pending.language === newLanguage : newLanguage === currentSelection) return;
 
+        pending?.controller.abort();
+        const choice = { language: newLanguage, controller: new AbortController() };
+        pendingChoice.current = choice;
+        const { signal } = choice.controller;
+        const setting = LANGUAGE_SETTINGS.settings.appLanguage;
         const selected = newLanguage === 'auto' ? null : newLanguage;
-        // The new language's copy must load before the choice is saved, so a file that cannot be fetched leaves the
-        // current language and the saved choice as they were.
         try {
-            await preloadTranslationsForSettings(selected);
-        } catch {
-            Modal.alert(t('common.error'), t('settingsLanguage.loadFailed'));
-            return;
+            // Load the copy before saving so a failed load keeps the current language.
+            try {
+                await preloadTranslationsForSettings(selected);
+            } catch {
+                if (!signal.aborted && writeSetting.isCurrent(setting)) {
+                    Modal.alert(t('common.error'), t('settingsLanguage.loadFailed'));
+                }
+                return;
+            }
+            if (signal.aborted) return;
+            const result = await writeSetting(setting, selected, { signal });
+            if (signal.aborted || !writeSetting.isCurrent(setting)) return;
+            if (result.ok) await reloadApp();
+            else presentSettingWriteFailure(result);
+        } finally {
+            if (pendingChoice.current === choice) pendingChoice.current = null;
         }
-        const result = await writeSetting(LANGUAGE_SETTINGS.settings.appLanguage, selected);
-        if (!result.ok) return;
-        if (writeSetting.isCurrent()) await reloadApp();
     };
 
     return (

@@ -1179,7 +1179,26 @@ it.each([false, true])('renders the Project Home’s My tasks with another Home 
 
 const TRIAGE_ACCOUNT_DISPATCH_SCENARIOS = ['client mounted E2EE', 'Account GitHub detail plain', 'Account GitHub detail E2EE', 'Account GitHub Session plain', 'Account GitHub Session E2EE', 'mixed sources', 'personal CRUD', 'personal detail', 'personal search', 'Home search', 'unavailable optional Machine', 'available Machine sources', 'available Machine linked Resource'] as const;
 
-async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls' | 'Home widget inputs' | 'browser GitHub comment') {
+async function prepareTriageAccountDispatchScenario(
+    scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls' | 'Home widget inputs' | 'browser GitHub comment',
+    taskReadFault?: 'reject' | 'unanswered' | 'offline' | 'slow' | 'failed-reconnect',
+) {
+    type HomeSocket = Parameters<NonNullable<NonNullable<Parameters<typeof account.restore>[0]>['captureSocket']>>[0];
+    const sockets: HomeSocket[] = [];
+    const homeSocket = () => {
+        const socket = sockets.findLast(candidate => candidate.auth && 'clientPurpose' in candidate.auth
+            && candidate.auth.clientPurpose === 'sync' && candidate.listeners('connect').length > 0);
+        if (!socket) throw new Error('Expected the mounted Account socket');
+        return socket;
+    };
+    const disconnectHome = () => {
+        const socket = homeSocket();
+        socket.connected = false;
+        for (const listener of socket.listeners('disconnect')) listener('transport close');
+    };
+    let faultEnabled = taskReadFault !== undefined;
+    let faultedReads = 0;
+    const unansweredRead = Promise.withResolvers<void>();
     const browserComment = scenario === 'browser GitHub comment';
     const homeWidgets = scenario === 'Home widget inputs';
     if (homeWidgets) await bridgePackagedHostModules([
@@ -1200,6 +1219,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     const machineId = 'optional-unavailable-machine';
     const machineOccurrenceId = 'github-current';
     await account.restore({ e2eeSecret, currentAccount: availableMachine,
+        ...(taskReadFault ? { captureSocket: socket => sockets.push(socket) } : {}),
         // Home asks for a computer in the widget's place until there is one, even a sleeping one.
         machines: withMachine || homeWidgets ? [createMachineFixture({ id: machineId, active: availableMachine || sessionGithub, activeAt: availableMachine || sessionGithub ? Date.now() : 0 })] : [], serverIdentityId: 'srv_triage_account_dispatch',
         features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
@@ -1569,7 +1589,18 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         });
         if (key !== 'todo.index') account.home.answer(account.serverId,
             `GET /v1/tasks/${encodeURIComponent(lifetime.scope.accountId)}/${encodeURIComponent(key.slice(5))}`, {
-                select: () => todoRows.has(key) ? { body: taskResource(key) } : { status: 404, body: { error: 'task_not_found' } },
+                select: () => {
+                    const answer = todoRows.has(key) ? { body: taskResource(key) }
+                        : { status: 404, body: { error: 'task_not_found' } };
+                    if (key !== 'todo.personal-task') return answer;
+                    if (!faultEnabled) {
+                        if (taskReadFault === 'failed-reconnect') return { dispatchThenFail: true };
+                        return answer;
+                    }
+                    faultedReads += 1;
+                    return taskReadFault === 'reject' || taskReadFault === 'offline' ? { dispatchThenFail: true }
+                        : { ...answer, respondAfter: unansweredRead.promise };
+                },
             });
     };
     account.home.answer(account.serverId, 'GET /v1/tasks', { select: () => ({ body: TaskResourcesListResponseV1Schema.parse({
@@ -1813,11 +1844,59 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             } finally { secondClient.dispose(); }
         } };
     }
+    if (taskReadFault) await waitForHomeGovernance(() => expect(homeSocket().connected).toBe(true));
+    if (taskReadFault === 'offline') await act(async () => disconnectHome());
     const screen = personalDetail || browserComment || scenario === 'client mounted E2EE'
         ? await renderMountedCurrentUiContext(browserComment ? <TestModalProvider><PhysicalPageScene /></TestModalProvider> : <PhysicalPageScene />,
             { withAppShellActions: hostControls || browserComment })
         : await renderWithAppProviders(<AppShellPluginUiProjectionProvider><></></AppShellPluginUiProjectionProvider>);
     try {
+        if (taskReadFault) return {
+            dispose: async () => {
+                await screen.unmount();
+                unansweredRead.resolve();
+            },
+            run: async () => {
+                const detailFailure = 'These details could not be read';
+                const retry = () => screen.getTextContent().includes(detailFailure)
+                    ? screen.tree.root.findAll(node => node.props.titleKey === 'plugins.triage.surface.actions.retry'
+                        && node.props.title === 'Retry' && node.props.variant === 'secondary'
+                        && typeof node.props.onPress === 'function').at(-1)
+                    : undefined;
+                await waitForHomeGovernance(() => expect(faultedReads, screen.getTextContent()).toBeGreaterThan(0));
+                if (taskReadFault !== 'reject' && taskReadFault !== 'offline') {
+                    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Reading this task from Happier tasks'));
+                } else {
+                    await waitForHomeGovernance(() => expect(retry(), screen.getTextContent()).toBeDefined());
+                }
+                const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const homeConnected = vi.fn();
+                const unsubscribe = subscribeHomeAccountChange(event => {
+                    if (event.source === 'connected') homeConnected();
+                }, { serverIds: [account.serverId], reconnect: { readNotCurrent: () => true } });
+                try {
+                    await act(async () => {
+                        if (homeSocket().connected) disconnectHome();
+                        faultEnabled = false;
+                        if (!homeSocket().connected) homeSocket().connect();
+                    });
+                    await waitForHomeGovernance(() => expect(homeConnected).toHaveBeenCalled());
+                } finally { unsubscribe(); }
+                if (taskReadFault === 'slow') {
+                    expect(screen.getTextContent()).not.toContain(detailFailure);
+                    await act(async () => unansweredRead.resolve());
+                }
+                if (taskReadFault === 'failed-reconnect') {
+                    await waitForHomeGovernance(() => expect(retry(), screen.getTextContent()).toBeDefined());
+                    return;
+                }
+                await waitForHomeGovernance(() => {
+                    expect(screen.getTextContent()).toContain('Native task notes from Account');
+                    expect(screen.getTextContent()).not.toContain(detailFailure);
+                    expect(screen.getTextContent()).not.toContain('Reading this task from Happier tasks');
+                });
+            },
+        };
         if (personalDetail && !hostControls) {
             const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
             await waitForHomeGovernance(async () => {
@@ -2393,6 +2472,11 @@ describe.each(TRIAGE_ACCOUNT_DISPATCH_SCENARIOS)('runs actual Triage through the
         fixture ??= await prepareTriageAccountDispatchScenario(scenario);
         await fixture.run();
     });
+});
+
+it.each(['slow', 'reject', 'unanswered', 'offline', 'failed-reconnect'] as const)('S159 settles a mounted Task read after Home recovers (%s)', async fault => {
+    const fixture = await prepareTriageAccountDispatchScenario('personal detail', fault);
+    try { await fixture.run(); } finally { await fixture.dispose(); }
 });
 
 it('opens the existing Session picker from actual native Task Send without a Machine', async () => {

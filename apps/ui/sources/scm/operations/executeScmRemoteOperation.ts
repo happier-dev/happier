@@ -58,6 +58,7 @@ export async function executeScmRemoteOperation(input: Readonly<{
     scmWriteEnabled: boolean;
     scmCommitStrategy: ScmCommitStrategy;
     scmPushRejectPolicy: ScmPushRejectPolicy;
+    useConfiguredPushTarget?: boolean;
     surface: ScmOperationSurface;
     tracking?: ScmOperationTracker | null;
     setScmOperationBusy: (busy: boolean) => void;
@@ -161,10 +162,14 @@ export async function executeScmRemoteOperation(input: Readonly<{
             }
             const outcome = normalizeScmOperationOutcome(response);
             if (outcome.kind !== 'succeeded') {
+                const remote = input.kind === 'push' && input.useConfiguredPushTarget
+                    ? undefined
+                    : input.scmSnapshot?.repo.remotes?.find((entry) => entry.name === remoteTarget.remote);
                 const message = getScmUserFacingError({
                     ...response,
                     errorCode: response.errorCode,
                     error: response.error,
+                    remoteUrl: (input.kind === 'push' ? remote?.pushUrl ?? remote?.fetchUrl : remote?.fetchUrl) ?? null,
                     fallback: response.error || `Failed to ${input.kind}`,
                 });
                 if (

@@ -136,7 +136,7 @@ function createSubagentActionSpecs() {
         {
           path: 'backendTargetKeys',
           title: 'Agents',
-          description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
+          description: 'The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.',
           widget: 'multiselect',
           required: true,
           optionsSourceId: 'execution.backends.enabled',
@@ -163,6 +163,12 @@ function createSubagentActionSpecs() {
           description: 'Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Mutually exclusive with modelSelection.',
           widget: 'json',
           optionsSourceId: 'teams.credential_models.available',
+        },
+        {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
         },
         {
           path: 'secretReferenceOverlay',
@@ -217,6 +223,7 @@ function createSubagentActionSpecs() {
     requesterAccountContentDemandForInput: (input, context) =>
       Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
     title: 'Hand off a task',
+    description: 'Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each.',
     sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
@@ -224,13 +231,19 @@ function createSubagentActionSpecs() {
     bindings: { voiceClientToolName: 'startDelegate', mcpToolName: 'subagents_delegate_start' },
     inputHints: {
       title: 'Hand off a task',
-      description: 'Start Happier-managed delegation from a Crew row or selected Agent backend targets.',
+      description: 'Start one helper with a task of its own.',
       fields: [
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         {
+          path: 'launchProfileId',
+          title: 'Launch profile id',
+          widget: 'select',
+          optionsSourceId: 'sessions.spawn.profiles.available',
+        },
+        {
           path: 'backendTargetKeys',
           title: 'Agents',
-          description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
+          description: 'The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.',
           widget: 'multiselect',
           optionsSourceId: 'execution.backends.enabled',
           maxSelections: 1,
@@ -238,7 +251,7 @@ function createSubagentActionSpecs() {
         {
           path: 'instructions',
           title: 'Instructions',
-          description: 'What you want the delegate(s) to do.',
+          description: 'The task, with everything the helper needs to know.',
           widget: 'textarea',
           required: true,
         },
@@ -262,6 +275,12 @@ function createSubagentActionSpecs() {
           description: 'Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.',
           widget: 'json',
           optionsSourceId: 'teams.credential_models.available',
+        },
+        {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
         },
         {
           path: 'secretReferenceOverlay',
@@ -293,6 +312,7 @@ function createSubagentActionSpecs() {
       ],
     },
     examples: {
+      mcp: { argsExample: '{"backendTargetKeys":["agent:codex"],"instructions":"Summarize recent changes."}' },
       voice: { argsExample: '{"backendTargetKeys":["agent:codex"],"instructions":"Delegate the task."}' },
     },
 	    surfaces: {
@@ -337,6 +357,12 @@ function createSubagentActionSpecs() {
           description: 'Initial instructions for the voice agent run.',
           widget: 'textarea',
           required: true,
+        },
+        {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
         },
         {
           path: 'connectedServices',

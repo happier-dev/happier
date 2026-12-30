@@ -15,7 +15,9 @@ enum HappierCryptoWorkerDataKeyEnvelope {
 
   private static let selfEnvelopeBytes = envelopeVersionBytes + nonceBytes + macBytes + dataKeyBytes
 
-  static func decryptDataKeyEnvelopeV1Batch(_ envelopes: [String], material: [String: String]) -> [String?] {
+  static func decryptDataKeyEnvelopeV1Batch(
+    _ envelopes: [String], material: [String: String], itemSelfWrappingKeys: [String?]? = nil
+  ) -> [String?] {
     guard !envelopes.isEmpty else { return [] }
     guard sodium_init() >= 0 else { return Array(repeating: nil, count: envelopes.count) }
     var legacyKey = material["recipientSecretKeyOrSeedBase64"].flatMap(HappierCryptoWorkerBase64.decode).map { [UInt8]($0) }
@@ -36,9 +38,15 @@ enum HappierCryptoWorkerDataKeyEnvelope {
         cachedHashedLegacyKey = nil
       }
     }
-    return envelopes.map { encoded in
+    return envelopes.enumerated().map { index, encoded in
       guard let envelope = HappierCryptoWorkerBase64.decode(encoded) else { return nil }
-      if envelope.first == selfTag, envelope.count == selfEnvelopeBytes, let selfKey {
+      if envelope.first == selfTag, envelope.count == selfEnvelopeBytes {
+        if let encodedOverride = itemSelfWrappingKeys?[index] {
+          guard var itemKey = HappierCryptoWorkerBase64.decode(encodedOverride) else { return nil }
+          defer { itemKey.resetBytes(in: 0..<itemKey.count) }
+          return HappierCryptoWorkerSecretbox.openSecretbox(ciphertext: envelope.dropFirst(), key: itemKey)?.base64EncodedString()
+        }
+        guard let selfKey else { return nil }
         return HappierCryptoWorkerSecretbox.openSecretbox(ciphertext: envelope.dropFirst(), key: selfKey)?.base64EncodedString()
       }
       guard envelope.first == legacyTag, envelope.count == legacyEnvelopeBytes,

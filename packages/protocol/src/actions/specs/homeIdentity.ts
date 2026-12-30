@@ -32,7 +32,7 @@ export const HOME_IDENTITY_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
   'home.identity.connections.enable': home.HomeIdentityConnectionRefInputV1Schema,
   'home.identity.connections.disable': home.HomeIdentityConnectionRefInputV1Schema,
   'home.identity.connections.remove.preview': home.HomeIdentityConnectionRefInputV1Schema,
-  'home.identity.connections.remove': home.HomeIdentityConnectionRefInputV1Schema,
+  'home.identity.connections.remove': home.HomeIdentityConnectionRemoveInputV1Schema,
   'home.identity.connections.test.start': home.HomeIdentityConnectionTestStartInputV1Schema,
   'home.identity.connections.test.consume': home.HomeIdentityConnectionTestConsumeInputV1Schema,
   'home.identity.workos.adminPortalLink.create': home.HomeIdentityWorkosAdminPortalLinkCreateInputV1Schema,

@@ -11,6 +11,7 @@ import {
   memberDefaultsConflicts,
   memberDefaultsSummary,
   readMemberDefaults,
+  withApprovalProfile,
   withPermissionMode,
   withPlacement,
 } from './memberDefaults';
@@ -51,20 +52,15 @@ describe('member defaults', () => {
       .toMatchObject({ approvalProfile: false });
   });
 
-  it('saves a Team edit as a whole Team replacement that keeps every Group default', () => {
+  it('saves a Team edit as one layer and repairs an unreadable document explicitly', () => {
     const current = stored();
     const next = withPlacement(
       readMemberDefaults(current, { kind: 'team' }),
       machineA,
     );
-    expect(buildMemberDefaultsPatch(current, { kind: 'team' }, next)).toEqual({
-      managedDefaults: {
-        team: {
-          permissionModeByAgentTargetKey: { [CLAUDE]: 'read-only' },
-          placement: machineA,
-        },
-        groups: current.groups,
-      },
+    expect(buildMemberDefaultsPatch({ kind: 'team' }, next)).toEqual({ managedTeamDefaults: next });
+    expect(buildMemberDefaultsPatch({ kind: 'team' }, next, true)).toEqual({
+      managedDefaults: { team: next, groups: {} },
     });
   });
 
@@ -76,7 +72,7 @@ describe('member defaults', () => {
       CLAUDE,
       'plan',
     );
-    expect(buildMemberDefaultsPatch(current, scope, changed)).toEqual({
+    expect(buildMemberDefaultsPatch(scope, changed)).toEqual({
       managedGroupDefaults: {
         teamGroupId: 'design',
         defaults: {
@@ -89,7 +85,7 @@ describe('member defaults', () => {
       readMemberDefaults(current, scope),
       undefined,
     );
-    expect(buildMemberDefaultsPatch(current, scope, cleared)).toEqual({
+    expect(buildMemberDefaultsPatch(scope, cleared)).toEqual({
       managedGroupDefaults: { teamGroupId: 'design', defaults: null },
     });
   });
@@ -199,8 +195,18 @@ describe('member defaults', () => {
 });
 
 describe('memberDefaultsSummary', () => {
+  it('distinguishes a named approval profile, explicit None, and inheritance', () => {
+    const named = withApprovalProfile({}, 'team-profile');
+    const none = withApprovalProfile(named, null);
+    expect(memberDefaultsSummary(named).approvalProfile).toBe('set');
+    expect(memberDefaultsSummary(none).approvalProfile).toBe('none');
+    expect(memberDefaultsSummary(withApprovalProfile(none, undefined)).approvalProfile).toBe('unset');
+  });
+
   it('says nothing is set for an empty layer', () => {
-    expect(memberDefaultsSummary({})).toEqual({ machine: false, agents: 0 });
+    expect(memberDefaultsSummary({})).toEqual({ machine: false, agents: 0, approvalProfile: 'unset', work: false });
+    expect(memberDefaultsSummary({ settings: {} }).work).toBe(false);
+    expect(memberDefaultsSummary({ settings: { coordinationHelperQuietReport: { afterMinutes: null } } }).work).toBe(true);
   });
 
   it('counts each Agent once whatever it sets, and the Machine apart', () => {
@@ -209,6 +215,6 @@ describe('memberDefaultsSummary', () => {
       permissionModeByAgentTargetKey: { [CLAUDE]: 'read-only', codex: 'read-only' },
       modelByAgentTargetKey: { [CLAUDE]: {} as never, cursor: {} as never },
       connectedServicesByAgentTargetKey: { gemini: [], opencode: [{ purpose: 'git' } as never] },
-    } as ManagedSessionDefaultsV1)).toEqual({ machine: true, agents: 4 });
+    } as ManagedSessionDefaultsV1)).toEqual({ machine: true, agents: 4, approvalProfile: 'unset', work: false });
   });
 });

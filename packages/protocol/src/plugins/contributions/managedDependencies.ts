@@ -4,6 +4,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import {
   GitHubReleaseArchiveInstallableSourceSchema,
   GitHubReleaseBinaryInstallableSourceSchema,
+  ManagedNpmDependencyPinsSchema,
+  ManagedNpmExactVersionSchema,
+  ManagedNpmPackageNameSchema,
   ManagedPypiWheelAssetInstallableSourceSchema,
   PinnedArchiveInstallableSourceSchema,
 } from '../../installables/sourceKind.js';
@@ -40,11 +43,9 @@ const PluginManagedDependencySourceV2Schema = lazyZodSchema(() => z.discriminate
   z.strictObject({
     kind: z.literal('managedJavaScriptPackage'),
     installId: z.string().check(z.regex(/^dep\.[A-Za-z0-9._-]+$/)),
-    packageName: z.string().check(z.regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/)),
-    version: z.union([
-      z.literal('latest'),
-      z.string().check(z.regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/)),
-    ]),
+    packageName: ManagedNpmPackageNameSchema,
+    version: z.union([z.literal('latest'), ManagedNpmExactVersionSchema]),
+    dependencyPins: z.optional(ManagedNpmDependencyPinsSchema),
   }),
   z.strictObject({ kind: z.literal('system'), executableNames: z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)),
     versionArguments: z.optional(z.array(z.string())),
@@ -89,3 +90,10 @@ export const PluginManagedDependencyContributionV2Schema = lazyZodSchema(() => z
   }
 })));
 export type PluginManagedDependencyContributionV2 = z.infer<typeof PluginManagedDependencyContributionV2Schema>;
+
+export function supportsManagedDependencyArchitectureV2(
+  architectures: readonly string[] | undefined,
+  architecture: string,
+): boolean {
+  return architectures?.includes(architecture) ?? true;
+}

@@ -1,5 +1,5 @@
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import type { ScmComparison, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
+import type { ScmComparison, ScmStatusSnapshotResponse, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
 import {
     TriageConfiguredSourceInstanceV1Schema,
     TriageSourceInstanceDraftV1Schema,
@@ -82,6 +82,7 @@ type TestkitRelationOwnerInput = Readonly<{
     collections: Pick<CorpusCollectionsV1, 'sourceInstances' | 'sessionLinks'>;
     contributions?: readonly unknown[];
     signal?: AbortSignal;
+    executeAction?: (id: string, input: unknown) => Promise<unknown>;
 }>;
 export function createTestkitSourceSessionRelations(input: TestkitRelationOwnerInput): ReturnType<typeof createTriageSourceSessionRelations>;
 export function createTestkitSourceSessionRelations(collections: TestkitRelationOwnerInput['collections'], snapshot?: unknown): ReturnType<typeof createTriageSourceSessionRelations>;
@@ -96,7 +97,8 @@ export function createTestkitSourceSessionRelations(
             readCurrent: async () => snapshot ?? { contributions: options.contributions ?? testkitReadOnlySourceSnapshot().contributions },
             dispose() {},
         }) },
-        actions: { executeAdmittedTargetedOperation: async () => { throw new Error('No source relation role was scripted'); } },
+        actions: { execute: options.executeAction,
+            executeAdmittedTargetedOperation: async () => { throw new Error('No source relation role was scripted'); } },
     } } as unknown as Parameters<typeof createTriageSourceSessionRelations>[0];
     return createTriageSourceSessionRelations(context, options.collections);
 }
@@ -416,12 +418,15 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         prepare: (input: TriagePrepareReviewWorkspaceInputV1) => Promise<TriagePrepareReviewWorkspaceResultV1>;
     }>;
     /** SCM's own answer to the comparison read, in place of the current revision's capture. */
-    captureComparison?: () => unknown;
+    captureComparison?: (input: unknown) => unknown;
     rejectPreparation?: () => TriagePrepareReviewWorkspaceResultV1 | undefined;
     observationFailure?: TriageSourceFailureV1;
     repositoryConnected?: () => boolean;
     resolveManualResourceNumber?: (resource: Readonly<{ kind: string; url: string }>) => string | undefined;
-    manualCheckout?: Readonly<{ repository?: string; localHome?: boolean; prState?: 'closed' | 'merged'; remotes?: ScmWorkingSnapshot['repo']['remotes'] }>;
+    manualCheckout?: Readonly<{ repository?: string; localHome?: boolean; prState?: 'closed' | 'merged';
+        factsFailure?: ScmStatusSnapshotResponse; isRepo?: false;
+        /** A forge whose comparison names the repository by its web address. */
+        gitlab?: Readonly<{ deployment: string; comparisonRepository: string }>; remotes?: ScmWorkingSnapshot['repo']['remotes'] }>;
     /** The host-stamped caller, as a workflow run's Action invocation carries it. */
     caller?: Readonly<{ kind: 'automationRun'; runId: string; automationId: string; cause: unknown }>;
 }> = {}) {
@@ -439,7 +444,9 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     let currentEntryRef = request.entryRef;
     let currentPullRequestNumber = 17;
     const currentLocator = () => options.manualCheckout
-        ? testkitLocator({ webUrl: `https://github.com/example/repository/pull/${currentPullRequestNumber}` })
+        ? testkitLocator({ webUrl: options.manualCheckout.gitlab
+            ? `${options.manualCheckout.gitlab.deployment}/example/repository/-/merge_requests/${currentPullRequestNumber}`
+            : `https://github.com/example/repository/pull/${currentPullRequestNumber}` })
         : request.lastKnownLocator;
     const events: string[] = [];
     const prepareInputs: unknown[] = [];
@@ -518,8 +525,10 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                             ...(options.manualCheckout?.prState ? { state: { presentation: 'closed' as const,
                                 nativeLabel: options.manualCheckout.prState } } : {}) }), viewer: testkitViewer(),
                         ...(options.manualCheckout ? {
-                            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' },
+                            repository: { kind: options.manualCheckout.gitlab ? 'gitlab' : 'github',
+                                deployment: options.manualCheckout.gitlab?.deployment ?? 'https://github.com', repository: 'example/repository' },
                             comparisonSource: { ...comparisonSource, locator: { ...comparisonSource.locator,
+                                ...(options.manualCheckout.gitlab ? { providerId: 'gitlab', repository: options.manualCheckout.gitlab.comparisonRepository } : {}),
                                 number: currentPullRequestNumber, baseOid: currentRevision.baseSha, headOid: currentRevision.headSha } },
                         } : {}) };
                 }
@@ -560,19 +569,23 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                         return await registeredTriageActionHandler(action)(input as JsonValue, context);
                 }
                 if (action === 'scm.status.snapshot' && options.manualCheckout) {
-                    return { success: true, snapshot: { repo: { isRepo: true, rootPath: TESTKIT_SELECTED_WORKSPACE.rootPath,
+                    if (options.manualCheckout.factsFailure) return options.manualCheckout.factsFailure;
+                    const isRepo = options.manualCheckout.isRepo ?? true;
+                    return { success: true, snapshot: { repo: { isRepo, rootPath: isRepo ? TESTKIT_SELECTED_WORKSPACE.rootPath : null,
                         remotes: options.manualCheckout.remotes ?? [] }, ...(options.manualCheckout.repository === undefined ? {} : {
-                            hostingProvider: { id: 'github', kind: 'github', baseUrl: 'https://github.com',
+                            hostingProvider: { id: options.manualCheckout.gitlab ? 'gitlab' : 'github', kind: options.manualCheckout.gitlab ? 'gitlab' : 'github',
+                                baseUrl: options.manualCheckout.gitlab?.deployment ?? 'https://github.com',
                                 nameWithOwner: options.manualCheckout.repository },
                         }) } };
                 }
                 if (actionId === 'scm.diffSummary.capture') {
                     events.push('scm.diffSummary.capture'); captureInputs.push(input);
-                    if (options.captureComparison) return options.captureComparison();
+                    if (options.captureComparison) return options.captureComparison(input);
                     // SCM transport fixture. A retained comparison is read by its id alone.
                     const { source, comparisonId } = input as { source?: typeof comparisonSource; comparisonId?: string };
                     if (source === undefined) return capturedComparison && capturedComparison.id === comparisonId
-                        ? { success: true, comparison: capturedComparison } : { success: false };
+                        ? { success: true, comparison: capturedComparison, metadata: { source: capturedComparison.source, sourceKey: capturedComparison.id } }
+                        : { success: false };
                     const { baseOid, headOid } = source.locator;
                     const revision = headOid === undefined ? undefined : providerRevisions.get(headOid);
                     if (revision === undefined || revision.baseSha !== baseOid || source.locator.number !== currentPullRequestNumber) {
@@ -582,7 +595,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                         repository: { rootPath: preparedWorkspace.repositoryPath },
                         endpoints: { before: 'c'.repeat(40), after: revision.headSha },
                         pullRequest: { baseOid: revision.baseSha }, inventory: TESTKIT_PULL_REQUEST_INVENTORY };
-                    return { success: true, comparison: capturedComparison };
+                    return { success: true, comparison: capturedComparison, metadata: { source, sourceKey: capturedComparison.id } };
                 }
                 if (actionId === 'scm.file.read') {
                     rulesReads.push(input);

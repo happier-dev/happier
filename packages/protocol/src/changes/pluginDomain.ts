@@ -117,13 +117,14 @@ export function buildPluginDomainAccountChangeEntityId(input: unknown): string {
 export function readPluginDomainAccountChangeIdentity(entityId: string): Readonly<{
   pluginId: string;
   domain: PluginDomainChangeHint['pluginDomain'];
+  collectionId?: string;
 }> | null | undefined {
   if (!entityId.startsWith(`${pluginDomainChangeEntityPrefix}/`)) return undefined;
   const [, pluginId, segment, collection, extra] = entityId.split('/');
   if (!pluginId || !segment || !PluginIdSchema.safeParse(pluginId).success || extra !== undefined) return null;
   const domain = pluginDomainsBySegment.get(segment);
   if (!domain || (domain === 'dataCollection' ? !collection : collection !== undefined)) return null;
-  return { pluginId, domain };
+  return { pluginId, domain, ...(collection !== undefined ? { collectionId: collection } : {}) };
 }
 
 export const PluginDomainChangeEntrySchema = lazyZodSchema(() => z.strictObject({

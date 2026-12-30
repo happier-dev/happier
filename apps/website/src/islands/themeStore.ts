@@ -72,7 +72,7 @@ const listeners = new Set<() => void>();
  */
 let snapshot: ThemeName | null = null;
 
-function getSnapshot(): ThemeName {
+export function getTheme(): ThemeName {
     /*
      * SSR-safe here rather than relying on the third argument to
      * useSyncExternalStore. React calls `getServerSnapshot` while rendering on
@@ -111,7 +111,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function setTheme(next: ThemeName): void {
-    if (getSnapshot() === next) return;
+    if (getTheme() === next) return;
     snapshot = next;
 
     const root = document.documentElement;
@@ -129,7 +129,7 @@ export function setTheme(next: ThemeName): void {
 }
 
 export function toggleTheme(): void {
-    setTheme(getSnapshot() === 'dark' ? 'light' : 'dark');
+    setTheme(getTheme() === 'dark' ? 'light' : 'dark');
 }
 
 export type ThemeStoreValue = {
@@ -149,7 +149,7 @@ export type ThemeStoreValue = {
  * the nav and nothing else. A module store has one value by construction.
  */
 export function useTheme(): ThemeStoreValue {
-    const theme = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+    const theme = useSyncExternalStore(subscribe, getTheme, getServerSnapshot);
     const toggle = useCallback(() => toggleTheme(), []);
     return { theme, setTheme, toggle };
 }

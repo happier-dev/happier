@@ -2,6 +2,7 @@ import type { TeamSeatsRequiredDetailsV1 } from "@happier-dev/protocol/teams/err
 import { paidTeamGuestCapacity } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPolarConfig } from "@/app/billing/polarClient";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { qualifyHostedTeamProduct } from "@/app/plans/teamSeatPrice";
@@ -100,4 +101,17 @@ export async function assertTeamCanGrowInTx(
         }
     }
     return null;
+}
+
+/** A returning member occupies active capacity without adding a retained row. */
+export async function assertTeamCanReactivateMemberInTx(
+    tx: Tx,
+    input: Pick<Parameters<typeof assertTeamCanGrowInTx>[1], "teamId" | "role" | "now" | "teamPlan">,
+): Promise<TeamGrowthRefusal | null> {
+    return assertTeamCanGrowInTx(tx, {
+        ...input,
+        env: await readHomeEffectiveEnv({ tx }),
+        countPending: false,
+        checkRetainedLimit: false,
+    });
 }

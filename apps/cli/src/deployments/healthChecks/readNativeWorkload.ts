@@ -9,6 +9,7 @@ import type { CurrentDomainEdgeObservation } from './currentDomainEdgeObservatio
 type NativeWorkloadInput = Readonly<{
     environment: DeploymentEnvironmentDetailV1;
     receipts: AsyncIterable<DeploymentReceiptDetailV1>;
+    readReceipt(deploymentId: string): Promise<DeploymentReceiptDetailV1>;
     signal: AbortSignal;
     observedAtMs: number;
     edge?: Pick<CurrentDomainEdgeObservation, 'readAggregateObservations' | 'subscribe'>;
@@ -46,8 +47,18 @@ export async function observeNativeWorkload(input: NativeWorkloadInput): Promise
         if (projection.addReceipt(receipt)) break;
     }
     const versions = projection.getVersions();
+    const activeMembers = targetLink.members.filter(member => member.state === 'active');
+    // A restore can resolve a member to a serving receipt before history reaches it.
+    const servingIds = new Set(activeMembers.flatMap(member => {
+        const version = versions[member.machineId];
+        return version?.deploymentId && !version.uncertain ? [version.deploymentId] : [];
+    }));
+    await Promise.all([...servingIds].filter(id => !receipts.has(id)).map(async id => {
+        receipts.set(id, await input.readReceipt(id));
+    }));
+    input.signal.throwIfAborted();
     const retained: Array<Readonly<{ handle: EnvironmentProjectManagedServiceHandle; memberIndex: number; serviceIndex: number }>> = [];
-    let observations = targetLink.members.filter(member => member.state === 'active').map((member, memberIndex): DeploymentHealthServicesObservationV1 => {
+    let observations = activeMembers.map((member, memberIndex): DeploymentHealthServicesObservationV1 => {
         const scope = { environmentId: environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
             machineId: member.machineId, installationId: member.installationId, role: 'runtime' as const,
             source: { kind: 'native' as const }, observedAtMs: input.observedAtMs };

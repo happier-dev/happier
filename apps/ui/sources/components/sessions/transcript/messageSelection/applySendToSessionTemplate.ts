@@ -15,11 +15,9 @@ export function applySendToSessionTemplate(input: {
         '{{SOURCE_SESSION_NAME}}': input.sourceSessionName ?? '',
     };
 
-    let rendered = template;
-    for (const [placeholder, value] of Object.entries(replacements)) {
-        rendered = rendered.split(placeholder).join(value);
-    }
+    const rendered = template.replace(/\{\{(?:MESSAGES|SELECTED_COUNT|SOURCE_SESSION_NAME)\}\}/g,
+        (placeholder) => replacements[placeholder] ?? placeholder);
 
     if (template.includes(MESSAGES_PLACEHOLDER)) return rendered;
-    return `${template.trimEnd()}\n\n${input.formattedMessages}`;
+    return `${rendered.trimEnd()}\n\n${input.formattedMessages}`;
 }

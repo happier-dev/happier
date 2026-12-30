@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import fileSystem from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { sessionFileNameMatchesSessionId } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { GROK_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/grok/src/agent/connectedAccount';
@@ -13,11 +14,12 @@ import { verifyResumeReachableClaude } from '../../../../../../packages/plugins/
 import { antigravityConnectedAccountLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/connectedServices/continuity';
 import { DROID_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/droid/src/agent/runtime/connectedAccount';
 import { verifyResumeReachableOhMyPi } from '../../../../../../packages/plugins/ohmypi/src/agent/connectedServices/reachability';
+import { createDevinNativeFixture } from '../../../../../../packages/plugins/devin/src/agent/externalSessions/__fixtures__/nativeSession.test-support';
 import { createDevinConnectedAccountLaunch } from '../../../../../../packages/plugins/devin/src/agent/connectedAccount';
 import { FX_STATE_SHARING, verifyFxResumeReachable } from '../../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 
 import { verifyDeclaredResumeFileReachability } from './verifyDeclaredResumeFileReachability';
-import { importConnectedServiceSessionFiles } from './importConnectedServiceSessionFiles';
+import { importConnectedServiceSessionFiles, withPreparedConnectedServiceSessionImports } from './importConnectedServiceSessionFiles';
 
 // Keep the OS read boundary observable even when a plugin loads the SDK first.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -176,12 +178,12 @@ describe('verifyDeclaredResumeFileReachability', () => {
       const opens = vi.spyOn(fileSystem, 'open');
       syncBuiltinESMExports();
       try {
-        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, requiredPaths: [
+        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, sqliteSnapshotPaths: [candidate], requiredPaths: [
           candidate, join(conversations, `${id}.meta`), join(root, 'antigravity-acp', 'brain', id),
         ] });
         expect(opens.mock.calls).toEqual([]);
         await rm(join(conversations, `${id}.meta`));
-        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, requiredPaths: [candidate] });
+        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, sqliteSnapshotPaths: [candidate], requiredPaths: [candidate] });
         await rm(candidate);
         await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found', proof: 'conversation_gone' });
       } finally { opens.mockRestore(); syncBuiltinESMExports(); }
@@ -203,6 +205,43 @@ describe('verifyDeclaredResumeFileReachability', () => {
       await symlink(database, database);
       await expect(verify()).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('keeps the committed Devin reply in both the live and detached databases', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-resume-devin-detach-')));
+    const sourceRoot = join(root, 'shared');
+    const destinationRoot = join(root, 'isolated');
+    const fixture = createDevinNativeFixture(join(sourceRoot, 'devin', 'cli'));
+    try {
+      fixture.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      const checkpointed = await readFile(fixture.path);
+      const reply = 'Assistant reply committed in the WAL';
+      const nodeId = fixture.append(reply, 'assistant');
+      expect(await readFile(fixture.path)).toEqual(checkpointed);
+
+      const launch = createDevinConnectedAccountLaunch('linux');
+      const proof = await verifyDeclaredResumeFileReachability({
+        targetMaterializedRoot: sourceRoot,
+        stateSharingDescriptor: { ...descriptor, ...launch.stateSharingDescriptor },
+        vendorResumeId: fixture.sessionId,
+        verifyResumeReachable: launch.continuity!.verifyResumeReachable!,
+      });
+      if (!proof.ok || !proof.resolvedPath) throw new Error('Devin session is not reachable');
+      const homeRelative = (path: string) => relative(sourceRoot, path).split(sep).join('/');
+      const sessionFile = homeRelative(proof.resolvedPath);
+      await withPreparedConnectedServiceSessionImports([{
+        sourceRoot, destinationRoot, includePaths: [sessionFile],
+        sqliteSnapshotPaths: new Set(proof.sqliteSnapshotPaths?.map(homeRelative)),
+      }], async roots => importConnectedServiceSessionFiles({ roots: roots! }));
+
+      const detached = openSqliteDatabaseSync(join(destinationRoot, sessionFile), { readOnly: true });
+      try {
+        const query = "SELECT json_extract(chat_message, '$.content') AS content FROM message_nodes WHERE session_id=? AND node_id=?";
+        expect(fixture.db.prepare(query).get(fixture.sessionId, nodeId)).toEqual({ content: reply });
+        expect(detached.prepare(query).get(fixture.sessionId, nodeId)).toEqual({ content: reply });
+        expect(await readFile(fixture.path)).toEqual(checkpointed);
+      } finally { detached.close(); }
+    } finally { fixture.close(); await rm(root, { recursive: true, force: true }); }
   });
 
   it('resolves FX exact native state without correlating another session fixed filename', async () => {

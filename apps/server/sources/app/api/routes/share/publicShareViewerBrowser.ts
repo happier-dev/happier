@@ -8,7 +8,7 @@ import { renderPublicTextHtml } from '../../../../../../ui/sources/components/ar
 const root = document.getElementById("public-share-viewer");
 if (root) {
     let storage: Storage | null = null;
-    try { storage = globalThis.localStorage; } catch { /* Blocked storage: each visit is a new guest. */ }
+    try { storage = globalThis.localStorage ?? null; } catch { /* Blocked storage: use a page-local guest secret. */ }
     const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
     // Only the trusted shell's origin owner can admit native inline PDF. Missing
     // or malformed delivery metadata keeps active files download-only.
@@ -20,9 +20,18 @@ if (root) {
         review: {
             fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes,
             homeCommunitySourceId: root.getAttribute('data-home-community-source') ?? undefined,
+            buildCatalogServiceUrl: root.getAttribute('data-build-catalog-service') ?? undefined,
         },
     };
-    const guestSecret = (lookupId: string) => readPublicShareGuestSecret(storage, lookupId, randomBytes);
+    // A guest without working storage keeps its secret across retries of this link.
+    let fallbackGuest: { lookupId: string; secret: string } | undefined;
+    const guestSecret = (lookupId: string): string => {
+        if (fallbackGuest?.lookupId === lookupId) return fallbackGuest.secret;
+        fallbackGuest = undefined;
+        return readPublicShareGuestSecret(storage, lookupId, randomBytes, secret => {
+            fallbackGuest = { lookupId, secret };
+        });
+    };
     let consent = false;
     let text = "";
     let messages: readonly PublicSessionOpenedMessage[] = [];
@@ -41,11 +50,11 @@ if (root) {
         control.append(button, status);
         return control;
     };
-    const paint = (result: NonNullable<typeof current>, updatedMessageIds?: ReadonlySet<string>) => {
+    const paint = (result: NonNullable<typeof current>) => {
         const beforeSeq = result.nextBeforeSeq;
         if (result.messages && token) newerMessagesControl ??= createNewerMessagesControl();
         renderPublicShareViewer(root, result, beforeSeq === null ? undefined : () => { void load(beforeSeq); }, {
-            ...renderOptions, newerMessagesControl, updatedMessageIds,
+            ...renderOptions, newerMessagesControl,
         });
     };
     const load = async (beforeSeq?: number): Promise<void> => {
@@ -98,7 +107,7 @@ if (root) {
         const fragment = location.hash;
         const newestSeq = messages.at(-1)?.seq ?? 0;
         const byId = new Map(messages.map(message => [message.id, message]));
-        const updatedMessageIds = new Set<string>();
+        let changed = false;
         let beforeSeq: number | undefined;
         try {
             do {
@@ -118,21 +127,21 @@ if (root) {
                     const shown = byId.get(message.id);
                     // The decoded rows are JSON data apart from the visual loader.
                     if (shown && JSON.stringify(shown) === JSON.stringify(message)) continue;
-                    if (shown) updatedMessageIds.add(message.id);
+                    changed = true;
                     byId.set(message.id, message);
                 }
                 // Commit only once all pages above the visible high-water mark have arrived.
                 beforeSeq = result.nextBeforeSeq !== null && result.nextBeforeSeq > newestSeq ? result.nextBeforeSeq : undefined;
                 token = result.messagesAccessToken ?? token;
             } while (beforeSeq !== undefined);
-            if (byId.size === messages.length && updatedMessageIds.size === 0) {
+            if (!changed) {
                 newerStatus.textContent = "No newer messages.";
                 return;
             }
             const { scrollX, scrollY } = globalThis;
             messages = [...byId.values()].sort((left, right) => left.seq - right.seq);
             current = { ...current, messages };
-            paint(current, updatedMessageIds);
+            paint(current);
             if (globalThis.scrollX !== scrollX || globalThis.scrollY !== scrollY) globalThis.scrollTo(scrollX, scrollY);
         } finally {
             if (location.hash === fragment) {

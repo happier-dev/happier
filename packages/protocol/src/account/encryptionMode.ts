@@ -118,9 +118,3 @@ export const AccountEncryptionCurrentnessErrorResponseSchema = lazyZodSchema(() 
 export type AccountEncryptionCurrentnessErrorResponse = z.infer<
   typeof AccountEncryptionCurrentnessErrorResponseSchema
 >;
-
-export const AccountEncryptionModeUpdateRequestSchema = lazyZodSchema(() => z.strictObject({
-  mode: AccountEncryptionModeSchema,
-}));
-
-export type AccountEncryptionModeUpdateRequest = z.infer<typeof AccountEncryptionModeUpdateRequestSchema>;

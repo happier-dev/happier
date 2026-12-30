@@ -2,8 +2,10 @@ import * as React from 'react';
 import { storeColumnAdapter, storeRowFacts } from '@/components/store/catalog/storeColumnAdapter';
 import { storeKinds } from '@/components/store/catalog/storeKinds';
 import { useStoreFilterFieldsForSources } from '@/components/store/catalog/useStoreFilterFields';
+import { StoreIncludedPluginsSection } from '@/components/store/StoreFromHappierSection';
+import { useIncludedPluginRows } from '@/components/store/storeFromHappierRows';
 import { StoreProjectScopeChip } from '@/components/store/StoreProjectScopeChip';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -29,10 +31,9 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSettingMutable } from '@/sync/store/hooks';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
@@ -59,6 +60,7 @@ import { listPluginsDeveloperLinks, type PluginsDeveloperRoute } from './model/p
 import { resolvePluginMachineCoverageLabels } from './machines/pluginMachineCoverage';
 import { usePluginMachineMatrix } from './machines/usePluginMachineMatrix';
 import { PluginListingPane } from './listing/PluginListingScreen';
+import { pluginMarketplaceListingPointer } from './readPluginMarketplaceCatalog';
 import { PLUGIN_CARD_MIN_WIDTH_PX } from './collection/PluginsPageCollection';
 import {
     createPluginSettingsViews,
@@ -122,9 +124,8 @@ const PLUGINS_PAGE_MIN_WIDTH_PX = PLUGIN_CARD_MIN_WIDTH_PX * 2 + 16 * 2 + 12;
  */
 export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeScreen() {
     const isFocused = useIsFocused();
-    const layoutPresented = useLayoutPresentationActive();
+    const presented = useIsPresented();
     const router = useRouter();
-    const addMachine = useAddMachineAction(router);
     // Settings or the app page: a listing or a plugin's page opens within the host this page is shown in.
     const host = usePluginsSurfaceHost();
     const appShellColumn = useAppShellColumn();
@@ -139,7 +140,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const addressedItem = readPluginsOpenItem(routeParams);
     const activeDetailItem = openItem ?? addressedItem;
     const routeMachine = usePluginsRouteMachine();
-    const state = usePluginSettingsScreenState({ focused: isFocused && !legacyDiscoveryHandoff, routeMachine,
+    const state = usePluginSettingsScreenState({ enabled: !legacyDiscoveryHandoff, routeMachine,
         ...(legacyDiscoveryHandoff ? { management: false } : activeDetailItem ? { management: true }
             : requestedView === 'browse' ? { management: false } : {}),
         ...(requestedView === 'browse' ? { initialView: 'discover' } : {}),
@@ -246,7 +247,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
             ...('scope' in account ? { gitAccount: account } : {}) });
     };
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
-    const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';
+    const installedPresented = presented && !legacyDiscoveryHandoff && activeView === 'installed';
     const machineMatrix = usePluginMachineMatrix({ enabled: installedPresented });
     const machineCoverageByPluginId = React.useMemo(
         () => resolvePluginMachineCoverageLabels(machineMatrix),
@@ -272,21 +273,20 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         }
         router.push(buildPluginDetailRoute(host, pluginId, readStoreProjectRoute(routeParams), undefined, routedMachine));
     }, [besidePage, host, router, setOpenItem, routeParams.project, routedMachine]);
-    const openListing = React.useCallback((entry: Readonly<{ id: string; sourceId: string; itemId?: string; version?: string | null }>) => {
-        const listing = { sourceId: entry.sourceId, pluginId: entry.id,
-            ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) };
+    const openListing = React.useCallback((entry: Parameters<typeof pluginMarketplaceListingPointer>[0]) => {
+        const listing = pluginMarketplaceListingPointer(entry);
         if (besidePage) {
             setOpenItem({ kind: 'listing', ...listing });
             return;
         }
-        router.push(buildPluginListingRoute(host, listing, readStoreProjectRoute(routeParams)));
-    }, [besidePage, host, router, setOpenItem, routeParams.project]);
+        router.push(buildPluginListingRoute(host, listing, readStoreProjectRoute(routeParams), routedMachine));
+    }, [besidePage, host, router, setOpenItem, routeParams.project, routedMachine]);
     const openPluginSources = React.useCallback(() => router.push(SETTINGS_ROUTES.pluginSources), [router]);
     const openSelectionAsPage = React.useCallback(() => {
         if (!openItem) return;
         router.push(openItem.kind === 'installed'
             ? buildPluginDetailRoute(host, openItem.pluginId, readStoreProjectRoute(routeParams), undefined, routedMachine)
-            : buildPluginListingRoute(host, openItem, readStoreProjectRoute(routeParams)));
+            : buildPluginListingRoute(host, openItem, readStoreProjectRoute(routeParams), routedMachine));
     }, [host, router, openItem, routeParams.project, routedMachine]);
     // A listing belongs to Browse: switching to Installed closes it. An installed plugin stays open
     // in either view (Browse marks it too).
@@ -323,12 +323,15 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         fields: discoverFields, facts: discoverFacts,
         search: { value: state.discoverSearchText, set: state.setDiscoverSearchText },
         corpusCoverage: state.discoverError && !state.discoverEntries.length ? 'unavailable'
-            : state.loadingDiscover || state.discoverStale || state.discoverNextCursor !== null
+            : state.loadingDiscover || state.discoverStale || state.discoverHasNextPage
                 || state.discoverSourceStatuses.some(source => source.freshness !== 'fresh') ? 'partial' : 'complete',
     });
     const visibleDiscoverEntries = React.useMemo(() => !storePluginsKind || !discoverFilter.active ? state.discoverEntries
         : discoverRows.filter(row => discoverFilter.matches(row.key)).map(row => row.summary.ref),
     [storePluginsKind, discoverFilter.active, discoverFilter.matches, discoverRows, state.discoverEntries]);
+    // What is already part of the App leads the Store's Plugins page; naming a source or a condition asks for listings.
+    const includedPlugins = useIncludedPluginRows(state.discoverSearchText,
+        storePluginsKind && state.selectedDiscoverSourceId === null && Object.keys(discoverFilter.filters).length === 0, openPlugin);
     const discoverResultQuery = state.discoverResultsSearchText === null ? null
         : [state.discoverResultsSearchText, discoverFilter.conditionWords].filter(Boolean).join(', ');
     const clearDiscoverFilters = React.useCallback(() => {
@@ -347,8 +350,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 <>
                 {host === 'app' ? <StoreProjectScopeChip /> : null}
                 {needsMachine ? (
-                    <RoundButton testID="settings.plugins.addMachine" title={addMachine.label} display="secondary"
-                        leading={<AddGlyph />} onPress={addMachine.onPress} />
+                    <RoundButton testID="settings.plugins.addMachine" title={t('settings.addMachine')} display="secondary"
+                        leading={<AddGlyph button="secondary" />} onPress={() => router.push(MACHINES_ADD_ROUTE)} />
                 ) : (
                     <MachineAdministrationTargetSelector
                         presentation="chip"
@@ -538,6 +541,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         header={(
                             <>
                                 {pageHeader}
+                                <StoreIncludedPluginsSection rows={includedPlugins} query={state.discoverSearchText}
+                                    description={t('capabilities.store.startHere.fromHappier.plugin')} />
                                 {/*
                                   * One status region for the whole pane. Results, source
                                   * health, index diagnostics and listings this machine
@@ -550,7 +555,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     failureStatus={state.discoverFailureStatus}
                                     sources={state.discoverSources}
                                     stale={state.discoverStale}
-                                    entryCount={visibleDiscoverEntries.length}
+                                    entryCount={visibleDiscoverEntries.length + includedPlugins.length}
                                     sourceStatuses={state.discoverSourceStatuses}
                                     diagnostics={state.discoverDiagnostics}
                                     nonInstallable={state.discoverNonInstallable}
@@ -558,6 +563,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     // Use the settled query plus the conditions currently applied to its results.
                                     searchText={storePluginsKind ? discoverResultQuery : state.discoverResultsSearchText}
                                     onClearSearch={storePluginsKind ? clearDiscoverFilters : state.clearDiscoverSearch}
+                                    resolveSourceRetry={state.resolveDiscoverRetry}
                                     onRetry={state.canRefreshDiscover ? state.refreshDiscover : undefined}
                                     onOpenSources={openPluginSources}
                                 />
@@ -575,7 +581,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         selectedListing={openItem?.kind === 'listing' && paneOpen ? openItem : null}
                         loading={state.loadingDiscover}
                         loadingMore={state.loadingMoreDiscover}
-                        canLoadMore={state.discoverNextCursor !== null}
+                        canLoadMore={state.discoverHasNextPage}
                         installedPluginById={state.installedPluginById}
                         projectionByPluginId={state.pluginProjectionById}
                         machineId={state.executionMachineId}
@@ -761,10 +767,10 @@ function PluginsToolbar(props: Readonly<{
     );
 }
 
-/** The header Add's plus, in the primary button's tint. */
-function AddGlyph() {
+/** A header button's plus, in the tint of the button it sits in. */
+function AddGlyph(props: Readonly<{ button?: 'primary' | 'secondary' }>) {
     const { theme } = useUnistyles();
-    return <Icon name="plus" size={16} color={theme.colors.button.primary.tint} />;
+    return <Icon name="plus" size={16} color={theme.colors.button[props.button ?? 'primary'].tint} />;
 }
 
 /**

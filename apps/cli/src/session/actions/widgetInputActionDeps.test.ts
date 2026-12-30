@@ -184,6 +184,7 @@ describe('Widget Action input transport authority', () => {
             inputs: native.inputs!, inputSchema: native.inputSchema!, sessionInputPath: native.sessionInputPath,
             provenance: { source: { kind: 'authored' } } };
         const artifacts = createWidgetDefinitionArtifactPortV1({
+            readHeader: async artifactId => ({ artifactId, ownerAccountId: 'viewer', header: buildWidgetDefinitionArtifactHeaderV1(definition) }),
             read: async artifactId => ({ artifactId, ownerAccountId: 'viewer', header: buildWidgetDefinitionArtifactHeaderV1(definition),
                 body: JSON.stringify(definition), revision: { headerVersion: 1, bodyVersion: 1 } }),
             list: async () => ({ items: [] }),
@@ -414,5 +415,36 @@ describe('Widget Action input transport authority', () => {
         expect(await deps.widgetInputs!.resolve({ ...request, instance: { ...request.instance,
             bindings: { ...request.instance.bindings, count: { kind: 'value', value: 3 } } } }))
             .toEqual({ status: 'ready', input: { session: { serverId: 'home', sessionId: 'B' }, count: 3 } });
+    });
+    it('reads a saved widget from the Session it names while the computer that holds the Board is off', async () => {
+        const surface = { pluginId: 'com.acme.widgets', localId: 'checks' };
+        const resource = { pluginId: surface.pluginId, localId: 'state' };
+        const sizeDeclaration = { sizes: ['medium' as const, 'full' as const], defaultSize: 'medium' as const };
+        const session = { type: 'object' as const, required: ['serverId', 'sessionId'], additionalProperties: false,
+            properties: { serverId: { type: 'string' as const }, sessionId: { type: 'string' as const } } };
+        const inputSchema = { type: 'object' as const, required: ['session'], additionalProperties: false, properties: { session } };
+        const inputs = { fields: [{ path: 'session', title: 'Session', widget: 'json' as const, required: true }] };
+        const saved = { v: 1 as const, id: 'saved', name: 'Saved checks', sizeDeclaration, inputs, inputSchema, sessionInputPath: 'session',
+            provenance: { source: { kind: 'authored' as const } } };
+        let candidates = [{ surface, availability: 'available' as const, sizeDeclaration, inputs, inputSchema, sessionInputPath: 'session' }];
+        const onlyB = (sessionId: string | undefined) => { if (sessionId !== 'B') throw new Error('computer A is off'); };
+        const deps = createCliWidgetInputActionDepsV1({ serverId: 'home', accountId: 'viewer',
+            getDeps: () => ({ ...createUnavailableActionTransportDeps(), widgetAccountScope: () => ({ serverId: 'home', accountId: 'viewer' }) }),
+            validateSession: async () => true,
+            readCandidates: async (_signal, target) => { onlyB(target?.sessionId); return candidates; },
+            readResources: async (_signal, target) => { onlyB(target?.sessionId); return { resources: [], connectedAccountDescriptors: [] }; },
+        });
+        const request = (body: WidgetDefinitionV1['body']) => ({
+            ref: { surface: { serverId: 'home', accountId: 'viewer', owner: { kind: 'sessionBoard' as const, sessionId: 'A' } }, instanceId: 'copy' },
+            instance: { v: 1 as const, id: 'copy', definition: { kind: 'inline' as const, definition: { ...saved, body } },
+                bindings: { session: { kind: 'value' as const, value: { serverId: 'home', sessionId: 'B' } } } },
+            context: { surface: 'cli' as const, authority: 'present_user' as const } });
+        const installed = request({ kind: 'installed', surface });
+        expect(await deps.widgetInputs!.readSizeDeclaration(installed)).toEqual(sizeDeclaration);
+        expect(await deps.widgetInputs!.readSizeDeclaration(request({ kind: 'declarative', document: { version: 1, root: { kind: 'metric', label: 'Checks',
+            data: { kind: 'resource', resource, inputSchema, outputSchema: { type: 'number' } }, value: { path: [], type: 'number' } } } })))
+            .toEqual(sizeDeclaration);
+        candidates = [];
+        expect(await deps.widgetInputs!.readSizeDeclaration({ ...installed })).toBeNull();
     });
 });

@@ -33,6 +33,7 @@ export function applyDaemonUsageLimitRecoveryMutation(
 
   return mergeUsageLimitRecoveryFieldIntoMetadata({
     latestMetadata: metadata,
+    previousFingerprint: mutation.op.previousFingerprint,
     candidateMetadata: {
       [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: mutation.op.value,
     },

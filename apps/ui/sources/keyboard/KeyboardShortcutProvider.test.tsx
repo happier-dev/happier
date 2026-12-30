@@ -755,6 +755,48 @@ describe('KeyboardShortcutProvider', () => {
         expect(ask).toHaveBeenCalledOnce();
         expect(event.stopImmediatePropagation).toHaveBeenCalledOnce();
     });
+    it('delivers both open commands from a focused selected Session before the web row handles Enter', async () => {
+        const dom = new JSDOM(`
+            <button id="a" aria-pressed="true" data-session-list-selection-row="true">A</button>
+            <button id="b" aria-pressed="true" data-session-list-selection-row="true">B</button>
+            <button id="c">C</button>
+        `, { url: 'https://happier.test/' });
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const document: Document = dom.window.document;
+        const first = document.querySelector<HTMLButtonElement>('#a')!;
+        const focused = document.querySelector<HTMLButtonElement>('#b')!;
+        const ordinary = document.querySelector<HTMLButtonElement>('#c')!;
+        const opened: string[] = [];
+        for (const row of [first, focused, ordinary]) {
+            // Model the Pressable/staged-move boundary that stops Enter before it bubbles to window.
+            row.addEventListener('keydown', event => {
+                if (event.key !== 'Enter') return;
+                event.stopPropagation();
+                opened.push(`row:${row.id}`);
+            });
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{
+            'sessions.triage.open': () => { opened.push('main:b'); },
+            'sessions.triage.openInSideChat': () => { opened.push('side:b'); },
+        }}><Child /></KeyboardShortcutProvider>);
+        const press = async (target: HTMLButtonElement, altKey = false) => {
+            target.focus();
+            await act(async () => { target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                key: 'Enter', code: 'Enter', altKey, bubbles: true, cancelable: true,
+            })); });
+        };
+        try {
+            await press(focused);
+            await press(focused, true);
+            await press(ordinary);
+            expect(opened).toEqual(['main:b', 'side:b', 'row:c']);
+        } finally {
+            await screen.unmount();
+            dom.window.close();
+        }
+    });
+
     it('focuses the browser address before a pointed streamed page consumes its keys, preserving rebinding and guest typing', async () => {
         const dom = new JSDOM('<input id="address"><div id="page" tabindex="0"></div>', { url: 'https://happier.test/' });
         vi.stubGlobal('window', dom.window);
@@ -1261,6 +1303,27 @@ describe('KeyboardShortcutProvider', () => {
         expect(openCommandPalette).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a rebound Sessions letter available only outside editable focus on Android', async () => {
+        testState.platformOS = 'android';
+        const openSessions = vi.fn();
+        storage.setState({ settings: { ...storage.getState().settings,
+            keyboardShortcutOverridesV1: { 'app.destination:sessions': [{ binding: 'J' }] },
+        } });
+        await renderScreen(
+            <KeyboardShortcutProvider handlers={{ 'app.destination:sessions': openSessions }}><Child /></KeyboardShortcutProvider>,
+        );
+
+        const signature = 'j|shift=false|ctrl=false|meta=false|alt=false';
+        expect(nativeKeyboardState.consumableSignatures).toContain(`outsideEditable:${signature}`);
+        expect(nativeKeyboardState.consumableSignatures).not.toContain(signature);
+        const event = { key: 'j', code: 'KeyJ', repeat: false, target: 'activity',
+            modifiers: { shift: false, ctrl: false, meta: false, alt: false } };
+        await act(async () => emitNativeKeyboardEvent({ ...event, isEditableTarget: true }));
+        expect(openSessions).not.toHaveBeenCalled();
+        await act(async () => emitNativeKeyboardEvent({ ...event, isEditableTarget: false }));
+        expect(openSessions).toHaveBeenCalledOnce();
+    });
+
     it('routes native Cmd+G and Shift+Cmd+G from the focused Find field using the registered commands', async () => {
         testState.platformOS = 'ios';
         const steps: number[] = [];
@@ -1336,8 +1399,8 @@ describe('KeyboardShortcutProvider', () => {
         );
 
         const signatures = [
-            'F6|shift=false|ctrl=false|meta=false|alt=false',
-            'F6|shift=true|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=false|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=true|ctrl=false|meta=false|alt=false',
             'Escape|shift=true|ctrl=false|meta=false|alt=false',
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
             'k|shift=false|ctrl=false|meta=true|alt=false',
@@ -1360,8 +1423,8 @@ describe('KeyboardShortcutProvider', () => {
         expect(nativeKeyboardState.enabled).toBe(true);
         expect(nativeKeyboardState.listeners.size).toBe(1);
         expect(nativeKeyboardState.consumableSignatures).toEqual([
-            'F6|shift=false|ctrl=false|meta=false|alt=false',
-            'F6|shift=true|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=false|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=true|ctrl=false|meta=false|alt=false',
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
         ]);
         await screen.unmount();

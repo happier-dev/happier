@@ -170,14 +170,14 @@ export const PRODUCT_STORY_WEBSITE_COPY_ENGLISH: Readonly<Partial<Record<Product
     },
     accounts: {
         title: 'Pool your accounts. Keep the session going.',
-        body: 'Link multiple accounts per provider into a pool and watch usage and quota resets for every one of them in the app. Nothing switches until you build a pool — once you have, Claude Code and Codex sessions can change account without stopping, moving to whichever member has the most quota left, at most once a turn and never past a reset time the provider has published.',
+        body: 'Link multiple accounts per provider into a pool and watch usage and quota resets for every one of them in the app. Nothing switches until you build a pool — once you have, Claude Code and Codex sessions can change account without stopping. By default, Happier prefers the usable account whose long quota window resets first or whose non-renewing subscription ends first. It waits until any provider-specified reset time before using an exhausted account again.',
     },
     customization: {
         title: 'Configure (almost) everything.',
         body: 'Modes, models, and permissions per session. Tool-timeline detail levels. Notification routing. Custom themes you can build, import, and share. Tune Happier to exactly how you work.',
     },
     privacy: {
-        title: 'Open-source. End-to-end encrypted.',
-        body: 'Your code, prompts, and session content are encrypted on your device before they ever reach a server. Private by design. Open by default. Self-host in one command.',
+        title: 'Open source. Private by design.',
+        body: 'On encrypted accounts, Happier encrypts supported session content end to end. A Home in plaintext mode can read the content it stores.',
     },
 };

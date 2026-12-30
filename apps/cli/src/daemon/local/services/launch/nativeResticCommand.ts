@@ -1,5 +1,6 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { combineDeploymentBackupAttachmentsForHost } from '@/deployments/secrets/deploymentExecEnvPort';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { posix, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { access, mkdir, realpath, stat } from 'node:fs/promises';
@@ -22,7 +23,7 @@ import { readNativeComposeEngine } from './nativeComposeEngine';
 import { readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
 import type { NativeComposeProjectRender } from './nativeComposeLifecycle';
 import { nativeSqliteCommand, type NativeSqliteOperation } from './nativeSqliteCommand';
-import { refuseNativeResticHostNetwork } from './nativeResticFailure';
+import { refuseLocalResticDestinationNotDirectory, refuseNativeResticHostNetwork } from './nativeResticFailure';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { findPhysicalAncestor } from '@/utils/path/physicalAncestorPath';
 
@@ -133,13 +134,21 @@ export async function admitNativeResticCommand(input: NativeResticCommandInput, 
         const noNetwork = !request || repositoryMount !== undefined;
         let repositoryPath: string | undefined;
         if (repositoryMount) {
-            if (repositoryMount.initialize) {
-                // The helper runs as root. Keep the full local directory chain
-                // accessible to the daemon's later mount and volume admission.
-                await mkdir(repositoryMount.repositoryHostPath ?? repositoryMount.hostPath, { recursive: true, mode: 0o700 });
+            let directory: Awaited<ReturnType<typeof findPhysicalAncestor>>;
+            try {
+                if (repositoryMount.initialize) {
+                    // The helper runs as root. Keep the full local directory chain
+                    // accessible to the daemon's later mount and volume admission.
+                    await mkdir(repositoryMount.repositoryHostPath ?? repositoryMount.hostPath, { recursive: true, mode: 0o700 });
+                }
+                directory = await findPhysicalAncestor(repositoryMount.hostPath);
+                if (directory && !(await stat(directory.physicalAncestor)).isDirectory()) refuseLocalResticDestinationNotDirectory();
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException | null)?.code;
+                if (code === 'ENOTDIR' || code === 'EEXIST') refuseLocalResticDestinationNotDirectory();
+                throw error;
             }
-            const directory = await findPhysicalAncestor(repositoryMount.hostPath);
-            if (!directory || !(await stat(directory.physicalAncestor)).isDirectory()) return refuse();
+            if (!directory) return refuse();
             // The admitted root helper owns repository IO and can repair an
             // existing root-owned directory that this daemon cannot open yet.
             repositoryPath = `${directory.physicalAncestor}${directory.absentSuffix}`;
@@ -349,7 +358,9 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
             input.prepareDestination(signal),
         ]);
         if (runtimeImageOutcome.status === 'rejected') {
-            if (destinationOutcome.status === 'fulfilled') await destinationOutcome.value.release?.();
+            if (destinationOutcome.status === 'fulfilled') {
+                await settleDeploymentCleanup('repository_destination', () => destinationOutcome.value.release?.());
+            }
             throw runtimeImageOutcome.reason;
         }
         if (destinationOutcome.status === 'rejected') throw destinationOutcome.reason;
@@ -388,14 +399,11 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
                     executeAdmittedServiceCommand(await admitRestic(request))),
             });
         } finally {
-            try { await input.runtime.settleNative(); }
-            finally {
-                try { attachment?.dispose(); } finally {
-                    try { successorAttachment?.dispose(); } finally {
-                        try { await successor?.release?.(); } finally { await destination.release?.(); }
-                    }
-                }
-            }
+            await settleDeploymentCleanup('repository_native_processes', () => input.runtime.settleNative());
+            await settleDeploymentCleanup('repository_attachment', () => attachment?.dispose());
+            await settleDeploymentCleanup('repository_successor_attachment', () => successorAttachment?.dispose());
+            await settleDeploymentCleanup('repository_successor_destination', () => successor?.release?.());
+            await settleDeploymentCleanup('repository_destination', () => destination.release?.());
         }
     });
 }

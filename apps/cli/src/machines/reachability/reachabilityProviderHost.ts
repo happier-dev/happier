@@ -29,7 +29,7 @@ const unavailable = (errorCode: string) => ({ ok: false as const, errorCode, err
 /** One selected descriptor and declared input contract serve preparation and invocation. */
 function prepareRole(capture: Capture, machineId: string, selection: AccessProviderSelectionV1,
   role: AccessProviderRoleV1, options: RoleOptions = {}) {
-  const selected = resolveAccessProviderSelectionForHost({ registry: capture.runtimeRegistry.contributes, selection, target: options.target ?? 'machine' });
+  const selected = resolveAccessProviderSelectionForHost({ registry: capture.runtimeRegistry.contributes, selection, role, target: options.target ?? 'machine' });
   if (!selected.ok) return selected;
   // Built-ins use the host inspect/configure Actions and their nested P20 plan,
   // not synthetic contributed child Actions for join/leave.

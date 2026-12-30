@@ -94,7 +94,7 @@ describe('GitLab shared pull request status', () => {
       if (path.endsWith('/merge_requests/7')) return ok(mergeRequest);
       if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
       if (path.endsWith('/approvals')) return { status: 403 };
-      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'success' }]);
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, sha: 'a'.repeat(40), status: 'success' }]);
       if (path.endsWith('/pipelines/91/jobs')) {
         if (new URL(request.url).searchParams.get('page') === '2') return { status: 503 };
         const next = new URL(request.url);
@@ -128,7 +128,7 @@ describe('GitLab shared pull request status', () => {
       if (path.endsWith('/merge_requests/7')) return ok(mergeRequest);
       if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
       if (path.endsWith('/approvals')) return { status: 403 };
-      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'running' }]);
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, sha: 'a'.repeat(40), status: 'running' }]);
       if (path.endsWith('/pipelines/91/jobs')) return response;
       return undefined;
     } });
@@ -178,7 +178,7 @@ describe('GitLab shared pull request status', () => {
       if (path.endsWith('/merge_requests/7')) return ok({ ...mergeRequest, web_url: available ? sourceUrl : undefined });
       if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
       if (path.endsWith('/approvals')) return { status: 403 };
-      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'failed' }]);
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, sha: 'a'.repeat(40), status: 'failed' }]);
       if (path.endsWith('/pipelines/91/jobs')) return ok([{ id: 1, name: 'unit', status: 'failed',
         web_url: available ? detailsUrl : '/relative/jobs/1' }]);
       return undefined;
@@ -206,6 +206,117 @@ describe('GitLab shared pull request status', () => {
     detailed_merge_status: 'not_approved',
     reviewers: [{ username: 'approved-reviewer' }, { username: 'pending-reviewer' }],
   };
+
+  it('lets historical jobs stay in Pipelines when a push changes the Session head', async () => {
+    let head = 'a'.repeat(40);
+    let pipelines: unknown[] = [{ id: 91, sha: head, status: 'success' }];
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok({ ...mergeRequest, sha: head });
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok(pipelines);
+      if (/\/pipelines\/(91|92)\/jobs$/u.test(path)) return ok([{ id: 1, name: 'unit', status: 'success' }]);
+      return undefined;
+    } });
+    const status = () => readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, stub.context);
+    expect(await status()).toMatchObject({ kind: 'status', branch: { headRevision: head },
+      checks: { state: 'complete', passed: 1 } });
+
+    head = 'b'.repeat(40);
+    const start = stub.requests.length;
+    expect.soft(await status()).toMatchObject({ kind: 'status', branch: { headRevision: head },
+      checks: { state: 'unknown', rows: [], passed: null } });
+    expect.soft(stub.requests.slice(start).some(request => pathOf(request).endsWith('/jobs'))).toBe(false);
+    expect(await listGitlabPipelines(planeInput(), stub.context)).toMatchObject({
+      kind: 'pipelines', rows: [{ id: '91' }], passingCount: 1,
+    });
+
+    pipelines = [{ id: 92, status: 'success' }];
+    expect.soft(await status()).toMatchObject({ kind: 'status', checks: { state: 'unknown', passed: null } });
+    const matching = { id: 92, status: 'success', sha: head };
+    pipelines = [{ status: 'success' }, matching];
+    expect.soft(await status()).toMatchObject({ kind: 'status', checks: { state: 'unknown', passed: null } });
+    pipelines = [matching];
+    expect(await status()).toMatchObject({ kind: 'status', checks: { state: 'complete', passed: 1 } });
+    pipelines = [];
+    expect(await status()).toMatchObject({ kind: 'status', checks: { state: 'none', total: 0 } });
+  });
+
+  it.each(['merge', 'train'])('uses the %s pipeline source parent for current Session and opening checks', async (ref) => {
+    const sourceHead = 'a'.repeat(40);
+    const targetHead = 'b'.repeat(40);
+    const mergeSha = 'c'.repeat(40);
+    const commitPath = `/repository/commits/${mergeSha}`;
+    let head = sourceHead;
+    let commit: StubGitlabResponse = ok({ id: mergeSha, parent_ids: [targetHead, sourceHead] });
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok({ ...mergeRequest, sha: head });
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{
+        id: 91, sha: mergeSha, ref: `refs/merge-requests/7/${ref}`, status: 'success',
+      }]);
+      if (path.endsWith(commitPath)) return commit;
+      if (path.endsWith('/pipelines/91/jobs')) return ok([{ id: 1, name: 'unit', status: 'success' }]);
+      return undefined;
+    } });
+    const status = () => readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, stub.context);
+    const unknown = { kind: 'status', checks: { state: 'unknown', rows: [], passed: null } };
+    expect.soft(await status()).toMatchObject({ kind: 'status', checks: { state: 'complete', passed: 1 } });
+    expect.soft(stub.requests.filter(request => pathOf(request).endsWith(commitPath))).toHaveLength(1);
+    expect.soft(await readGitlabOverview(itemInput(), stub.context)).toMatchObject({
+      kind: 'overview',
+      observation: { snapshot: { facts: expect.arrayContaining([
+        { id: 'gitlab/checks', importance: 'primary', value: { kind: 'status', value: 'All passing', tone: 'success' } },
+      ]) } },
+    });
+
+    const start = stub.requests.length;
+    head = targetHead;
+    expect.soft(await status()).toMatchObject(unknown);
+    expect(stub.requests.slice(start).some(request => pathOf(request).endsWith('/jobs'))).toBe(false);
+
+    head = sourceHead;
+    commit = ok({ id: mergeSha, parent_ids: [targetHead, 'd'.repeat(40)] });
+    expect(await status()).toMatchObject(unknown);
+    commit = { status: 404 };
+    expect(await status()).toMatchObject(unknown);
+  });
+
+  it.each([
+    ['feature/status', true],
+    ['refs/merge-requests/7/head', true],
+    ['refs/merge-requests/7/merge', true],
+    ['refs/merge-requests/8/merge', false],
+  ])('does not request a commit for %s when there is no candidate merge result', async (ref, matches) => {
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok(mergeRequest);
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{
+        id: 91, sha: matches ? mergeRequest.sha : 'c'.repeat(40), ref, status: 'success',
+      }]);
+      if (path.endsWith('/pipelines/91/jobs')) return ok([{ id: 1, name: 'unit', status: 'success' }]);
+      return undefined;
+    } });
+    expect(await readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, stub.context)).toMatchObject({
+      kind: 'status',
+      checks: { state: matches ? 'complete' : 'unknown', passed: matches ? 1 : null },
+    });
+    expect(stub.requests.filter(request => pathOf(request).includes('/repository/commits/'))).toHaveLength(0);
+  });
 
   it('projects branch and merge facts from the same identity-checked overview read', async () => {
     const stub = createStubGitlabTransport({ respond: (request) => {
@@ -265,7 +376,7 @@ describe('GitLab shared pull request status', () => {
       if (path.endsWith('/approvals')) return ok({ approvals_required: 2, approvals_left: 1,
         approved_by: [{ user: { username: 'approved-reviewer' } }] });
       if (path.endsWith('/approval_rules')) return { status: 403 };
-      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'success' }]);
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, sha: 'a'.repeat(40), status: 'success' }]);
       if (path.endsWith('/pipelines/91/jobs')) {
         if (new URL(request.url).searchParams.get('page') === '2') {
           return ok([{ id: 3, name: 'deploy', status: 'scheduled' }, { id: 4, name: 'optional', status: 'skipped' }]);
@@ -310,7 +421,7 @@ describe('GitLab shared pull request status', () => {
       if (path.endsWith('/merge_requests/7')) return ok({ ...mergeRequest, detailed_merge_status: 'checking' });
       if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
       if (path.endsWith('/approvals')) return { status: 403 };
-      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'success' }]);
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, sha: 'a'.repeat(40), status: 'success' }]);
       if (path.endsWith('/pipelines/91/jobs')) return { status: 403 };
       return undefined;
     } });
@@ -332,7 +443,7 @@ describe('GitLab shared pull request status', () => {
   it('retains observed jobs without publishing totals when a later jobs page is unreadable', async () => {
     const stub = createStubGitlabTransport({ respond: (request) => {
       const path = pathOf(request);
-      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'failed' }]);
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, sha: 'a'.repeat(40), status: 'failed' }]);
       if (path.endsWith('/pipelines/91/jobs')) {
         if (new URL(request.url).searchParams.get('page') === '2') return { status: 403 };
         return ok([{ id: 1, name: 'unit', status: 'success' }],
@@ -548,12 +659,18 @@ describe('GitLab pipelines plane', () => {
     expect(result).not.toHaveProperty('rollupPipelineId');
   });
 
-  it('aggregates every provider-linked jobs page before publishing the rollup', async () => {
+  it('aggregates all current jobs pages and reads only statuses for older pipelines', async () => {
+    const olderPipeline = { ...PIPELINE, id: 90, status: 'success' };
+    const pipelinesNext = `${GITLAB_TEST_ORIGIN}/api/v4/projects/3/merge_requests/7/pipelines?page=2&per_page=20`;
     const jobsNext = `${GITLAB_TEST_ORIGIN}/api/v4/projects/3/pipelines/91/jobs?page=2&per_page=20`;
     const stub = createStubGitlabTransport({
       respond: (request) => {
         const requestUrl = new URL(request.url);
-        if (requestUrl.pathname.endsWith('/merge_requests/7/pipelines')) return ok([PIPELINE]);
+        if (requestUrl.pathname.endsWith('/merge_requests/7/pipelines')) {
+          return requestUrl.searchParams.get('page') === '2'
+            ? ok([olderPipeline])
+            : ok([PIPELINE], gitlabNextLinkHeader(pipelinesNext));
+        }
         if (!requestUrl.pathname.endsWith('/pipelines/91/jobs')) return undefined;
         return requestUrl.searchParams.get('page') === '2'
           ? ok([
@@ -573,6 +690,13 @@ describe('GitLab pipelines plane', () => {
     expect(result.runningCount).toBe(1);
     expect(result.passingCount).toBe(1);
     expect(result.rollupPipelineId).toBe('91');
+    expect(result.continuation).toBeDefined();
+
+    const beforeAppend = stub.requests.length;
+    const older = await listGitlabPipelines(planeInput({ continuation: result.continuation }), stub.context);
+    expect(older).toMatchObject({ kind: 'pipelines', rows: [{ id: '90', status: 'success' }] });
+    expect(older).not.toHaveProperty('passingCount');
+    expect(stub.requests.slice(beforeAppend).map(pathOf)).toEqual([new URL(pipelinesNext).pathname]);
   });
 
   it('does not publish a rollup when the jobs Link walk cycles', async () => {

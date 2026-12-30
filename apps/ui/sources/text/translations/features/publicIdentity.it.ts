@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `Condivido ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} è nascosto nella tua pagina pubblica.`,
         shared: ({ item }: { item: string }) => `${item} è condiviso nella tua pagina pubblica.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `La condivisione di ${item} è attiva. Aggiungi contenuti in Dettagli e applica le modifiche per renderli visibili.`,
         failedHide: ({ item }: { item: string }) => `Impossibile nascondere ${item}. La tua pagina pubblica non è cambiata.`,
         failedShare: ({ item }: { item: string }) => `Impossibile condividere ${item}. La tua pagina pubblica non è cambiata.`,
         uncertain: ({ item }: { item: string }) => `Non è certo che la modifica a ${item} sia stata salvata. Controlla la pagina prima di riprovare.`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Rimuovi ${name}`,
       addRepository: "Aggiungi repository",
       repositoryPlaceholder: "proprietario/repository o il suo indirizzo",
-      repositoryPrivate: "Questo repository non è pubblico, quindi non può stare sulla tua pagina.",
       add: "Aggiungi",
       pageTitle: "La tua pagina",
       periodDescription: "Tutti i numeri, il calendario, i badge e la scheda coprono gli stessi giorni.",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Non è cambiato nulla. Riprova tra un momento.',
       retry: 'Riprova',
       actionFailed: 'Non è andata a buon fine. Non è cambiato nulla.',
-      actionUncertain: 'Il servizio non ha risposto. La tua pagina qui sotto è ciò che mostra ora.',
+      actionUncertain: 'Impossibile confermare la modifica. Controlla il tuo profilo prima di riprovare.',
       reasons: {
         feature_disabled: 'I profili pubblici sono disattivati su questo servizio.',
         username_required: 'Scegli prima un nome utente.',
         report_contact_unconfigured:
-          'Questo servizio non ha ancora impostato un contatto per le segnalazioni, quindi le pagine non possono essere pubblicate. Chiedi al suo operatore.',
+          'Questo servizio non ha ancora impostato un contatto per le segnalazioni, quindi le pagine non possono essere pubblicate. Un proprietario può aggiungerlo nelle Impostazioni dell’Home: cerca “report”.',
         public_ingress_unconfigured:
           'Questo servizio non ha ancora impostato un indirizzo pubblico, quindi le pagine non possono essere pubblicate. Chiedi al suo operatore.',
         not_published: 'La tua pagina non è pubblicata.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Non è stato possibile preparare il tuo uso per la condivisione. Riprova.',
         usage_query_result_invalid: 'Il tuo uso è arrivato incompleto. Riprova.',
         project_visibility_unavailable:
-          'Impossibile confermare che un progetto sia pubblico. Resta fuori dalla tua pagina.',
+          'Impossibile confermare che un progetto sia pubblico. Lo verifica una delle tue macchine: collegane una con l’accesso al servizio Git del progetto (ad esempio GitHub) e riprova, oppure disattiva Progetti in Dati pubblici.',
         preparation_unavailable: 'Questo dispositivo non può preparare la tua pagina in questo momento.',
       },
     },

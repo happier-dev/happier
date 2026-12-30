@@ -1,6 +1,6 @@
 import { createBotTemplateActionExecuteV1, readBotTemplateAuthorDraftV1, listSharedBotTemplateSummariesV1, type BotTemplateOperationPortV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2, readBotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateArtifactHeaderV1StoredSchema, readBotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiAccountPets';
 import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
@@ -13,7 +13,7 @@ import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artif
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readUiPreparedBirthTarget } from './preparedSessionBirth';
-import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -53,20 +53,17 @@ export async function readUiBotTemplatePet(serverId: string, accountPetId: strin
     } finally { account.dispose(); }
 }
 
-/** Follow offers need only the addressed released header, through the existing Account codec. */
-export async function readUiBotTemplateReleaseHeader(input: Readonly<{
-    serverId: string; artifactId: string; expectedAccountId: string;
+/** Template controls need only the addressed header, through the existing Account codec. */
+export async function readUiBotTemplateHeader(input: Readonly<{
+    serverId: string; artifactId: string; expectedAccountId: string; fresh?: boolean;
 }>, signal?: AbortSignal) {
     const account = await captureLazyActionAccountContext(input.serverId, signal);
     try {
         if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
-        const row = await account.readArtifactHeader(input.artifactId, { signal });
-        const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(row?.rawHeader ?? row?.header);
-        // Whose template it is travels with the row, never inside the template's own header.
-        if (!header.success || header.data.state !== 'released') return null;
-        const source = resolveBotTemplateArtifactReleaseSourceV2({ serverId: input.serverId, artifactId: input.artifactId, header: header.data });
-        return { title: header.data.title, version: header.data.version, author: row?.ownerDisplayName ?? null,
-            registrySource: source.kind === 'registry' ? source : null };
+        const row = await account.readArtifactHeader(input.artifactId, { signal, fresh: input.fresh });
+        if (row === null) return null;
+        const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(row.rawHeader ?? row.header);
+        return header.success ? { header: header.data, author: row.ownerDisplayName ?? null } : undefined;
     } finally { account.dispose(); }
 }
 
@@ -94,26 +91,32 @@ export async function readUiBotTemplateAuthorDraft(input: Readonly<{
 }>, signal?: AbortSignal): Promise<Readonly<{ draft: BotTemplateDraftV1; revision: BotTemplateDraftResultV1['revision'];
     team?: BotTemplateDraftTeamPresentation }>> {
     const account = await captureLazyActionAccountContext(input.serverId, signal);
+    // The Bot lives in the Home its draft was read from; the stored id can be another computer's name for it.
+    const inHome = (draft: BotTemplateDraftV1): BotTemplateDraftV1 => ({ ...draft,
+        sourceSessionRef: { ...draft.sourceSessionRef, serverId: input.serverId } });
     try {
         if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
         const resource: HomeHubArtifactV1 | null = await account.homeHubArtifactTransport.read(input.artifactId, { signal });
         account.assertCurrent(); signal?.throwIfAborted();
         if (input.allowTeamView && resource?.owner?.kind === 'team') {
-            const draft = readBotTemplateArtifactV1(resource);
-            if (draft?.state !== 'draft') return unavailable('invalid_request');
+            const stored = readBotTemplateArtifactV1(resource);
+            if (stored?.state !== 'draft') return unavailable('invalid_request');
+            const draft = inHome(stored);
             let canEdit = false;
             if (resource.canManageGrants === true) {
                 try {
                     await readUiOwnedSessionForAction(account, draft.sourceSessionRef, signal ? { signal } : {});
                     canEdit = true;
                 } catch (error) {
-                    if (!(error instanceof Error) || Reflect.get(error, 'code') !== 'session_target_unavailable') throw error;
+                    const sourceMissing = error instanceof SessionSnapshotReadError && error.errorCode === 'not_found';
+                    const sourceUnavailable = error instanceof Error && Reflect.get(error, 'code') === 'session_target_unavailable';
+                    if (!sourceMissing && !sourceUnavailable) throw error;
                 }
             }
             return { draft, revision: resource.revision, team: { name: resource.ownerDisplayName,
                 canEdit, canDelete: canEdit && resource.canDelete === true } };
         }
-        const draft = readBotTemplateAuthorDraftV1(resource);
+        const draft = inHome(readBotTemplateAuthorDraftV1(resource));
         return { draft, revision: resource!.revision };
     } finally { account.dispose(); }
 }
@@ -138,19 +141,57 @@ export async function readUiOwnedSessionForAction(account: LazyActionAccountCont
         ...(typeof metadata.machineId === 'string' && agentId ? { executionTarget: { machineId: metadata.machineId, agentId } } : {}) };
 }
 
+/** The one writer of the Bot's address of its private draft; `expected` keeps another client's newer address. */
+async function writeSessionTemplateDraftRef(account: LazyActionAccountContext, source: BotTemplateDraftV1['sourceSessionRef'],
+    ref: Readonly<{ serverId: string; artifactId: string }> | null, expected: Readonly<{ serverId: string; artifactId: string }> | null,
+    metadataReason: string, signal?: AbortSignal) {
+    const result = await writeUiSessionStateField({
+        sessionId: source.sessionId, fieldId: 'intent.templateDraftRef', value: ref,
+        expectedValue: expected,
+        metadataReason,
+        updateSessionMetadataWithRetry: async (sessionId, updater) => {
+            let version: number | undefined;
+            await sync.patchSessionMetadataWithRetry(sessionId, (metadata, revision) => {
+                signal?.throwIfAborted(); return updater(metadata, revision);
+            }, { serverId: source.serverId, accountLifetime: account.accountLifetime,
+                ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
+                onMetadataCommitted: revision => { version = revision; } });
+            if (version === undefined) return unavailable('session_metadata_unavailable');
+            return { version };
+        },
+    });
+    if (!result.ok) unavailable(result.reason);
+}
+
+/** A deleted draft leaves its Bot without an address; a Bot that already names another draft keeps it. */
+export async function clearUiSessionTemplateDraftRef(input: Readonly<{
+    serverId: string; sessionId: string; artifactId: string; expectedAccountId: string;
+}>) {
+    const account = await captureLazyActionAccountContext(input.serverId);
+    try {
+        if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
+        const { metadata } = await readUiOwnedSessionForAction(account, input, {});
+        const stored = readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef');
+        if (stored?.artifactId === input.artifactId) await writeSessionTemplateDraftRef(account, input, null, stored, 'template.delete');
+    } finally { account.dispose(); }
+}
+
 export function createUiBotTemplateAction(account: LazyActionAccountContext, open: (input: BotTemplateOpenInputV1) => void | Promise<void>,
     registryPort?: PromptLibraryStackActionPortV1,
     getContent?: () => Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>,
     delivery?: Readonly<{ onPublicLinkIssued?: (link: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactPublicLinkIssuedV1) => void | Promise<void> }>) {
     const writeInstance = async (ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
-        expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext) => {
+        expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext,
+        settings?: import('@happier-dev/protocol/teams/leveledSettingChoicesV1').LeveledSettingChoicesV1) => {
+        const { seedSessionBotSettingsV1 } = await import('@happier-dev/protocol/sessions/identity/sessionBotV1');
         const result = await writeUiSessionStateField({ sessionId: ref.sessionId,
             fieldId: 'intent.templateInstance', value: instance, expectedValue: expectedInstance,
             metadataReason: expectedInstance ? 'template.updates.apply' : 'template.instantiate',
             updateSessionMetadataWithRetry: async (sessionId, updater) => {
                 let version: number | undefined;
                 await sync.patchSessionMetadataWithRetry(sessionId, (metadata, revision) => {
-                    context.signal?.throwIfAborted(); return updater(metadata, revision);
+                    context.signal?.throwIfAborted();
+                    return seedSessionBotSettingsV1(updater(metadata, revision), settings);
                 }, { serverId: ref.serverId, accountLifetime: account.accountLifetime,
                     ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
                     onMetadataCommitted: revision => { version = revision; } });
@@ -181,6 +222,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
                 : registry.readStoreBotTemplate(source.registryItem);
         },
         recipient: {
+            allocateLibraryArtifactId: (context, source) => account.allocateLibraryArtifactId(source, context.signal),
             content: {
                 get skillActionExecute() { return getContent?.().skillActionExecute; },
                 get skillsRead() { return getContent?.().skillsRead; },
@@ -192,7 +234,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             requireStartTarget: async ({ machineId }, context) => {
                 if (!await readUiPreparedBirthTarget(account, machineId, context.signal)) unavailable('target_unavailable');
             },
-            writeInstance: (ref, instance, context) => writeInstance(ref, instance, null, context),
+            writeInstance: (ref, instance, context, settings) => writeInstance(ref, instance, null, context, settings),
             updateInstance: writeInstance,
         },
         open,
@@ -200,24 +242,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             const { metadata } = await readUiOwnedSessionForAction(account, ref, context);
             return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
         },
-        writeSourceDraftRef: async (source, ref, context) => {
-            const result = await writeUiSessionStateField({
-                sessionId: source.sessionId, fieldId: 'intent.templateDraftRef', value: ref,
-                expectedValue: null,
-                metadataReason: 'template.draft',
-                updateSessionMetadataWithRetry: async (sessionId, updater) => {
-                    let version: number | undefined;
-                    await sync.patchSessionMetadataWithRetry(sessionId, (metadata, revision) => {
-                        context.signal?.throwIfAborted(); return updater(metadata, revision);
-                    }, { serverId: source.serverId, accountLifetime: account.accountLifetime,
-                        ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
-                        onMetadataCommitted: revision => { version = revision; } });
-                    if (version === undefined) return unavailable('session_metadata_unavailable');
-                    return { version };
-                },
-            });
-            if (!result.ok) unavailable(result.reason);
-        },
+        writeSourceDraftRef: (source, ref, context) => writeSessionTemplateDraftRef(account, source, ref, null, 'template.draft', context.signal),
         // Release already admitted this owner-held Artifact and these exact named operands.
         // The incumbent transport owns Account-mode admission and recipient-key preparation.
         grant: async (input, context) => {

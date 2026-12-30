@@ -153,7 +153,9 @@ describe('managed read-access setup', () => {
 
     it('creates the login in one request when no reviewed statements are given', async () => {
         const { access, connection, ports } = fixture();
-        await expect(access.create({ mode: 'apply' })).resolves.toEqual({ ok: true, status: 'configured' });
+        const withOmission = { ok: true as const, password: 'fixture-generated', omittedSchemas: ['vendor'] };
+        connection.setupReadRole.mockResolvedValueOnce(withOmission);
+        await expect(access.create({ mode: 'apply' })).resolves.toEqual({ ok: true, status: 'configured', omittedSchemas: ['vendor'] });
         expect(connection.prepareReadRole).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^happier_ro_/u), ports.signal);
         expect(connection.setupReadRole).toHaveBeenCalledExactlyOnceWith(plan, ports.signal);
         expect(ports.saveSecret).toHaveBeenCalledExactlyOnceWith(

@@ -26,7 +26,7 @@ describe('projectCaptureShortcutRows', () => {
         expect(projectCaptureShortcutRows({ status: 'ready', value: snapshot({ backend: 'portal', configureSupported: true }) }, 'linux').voiceShortcut)
             .toMatchObject({ label: null, note: 'screenCapture.settings.voiceShortcutToggle', editable: true });
         expect(projectCaptureShortcutRows({ status: 'ready', value: snapshot({ backend: 'portal' }) }, 'linux').voiceShortcut)
-            .toMatchObject({ label: null, note: 'screenCapture.settings.voiceShortcutSystemSettings', editable: false });
+            .toMatchObject({ label: null, note: null, editable: false });
     });
 
     it('shows a Voice conflict beside the binding that still works', () => {

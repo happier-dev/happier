@@ -1,8 +1,9 @@
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
+import { createWorkosDirectoryBrokerReadContext } from "@/app/integrations/workos/workosDirectoryBrokerClient";
 import { resolveWorkosPlatformRequestPolicy } from "@/app/integrations/workos/workosPlatform";
 import { inTx } from "@/storage/inTx";
 import type { DirectoryProjectionScanFailureCode } from "./directoryReconciler";
-import { parseTeamDirectoryBindingConfigV1 } from "./directorySourceBinding";
+import { parseTeamDirectoryBindingConfigV1, workosDirectoryBindingMatchesPlatform } from "./directorySourceBinding";
 import type { ActiveWorkosDirectorySource, ClaimedDirectorySource } from "./directorySourceService";
 import type { ExpectedDirectorySourceCurrentness } from "./directorySourcePolicy";
 import type { WorkosDirectoryReadContext } from "./workosDirectoryReader";
@@ -30,6 +31,7 @@ export async function beginWorkosDirectoryRead(params: Readonly<{
         return { ok: false, code: "directory_source_identity_mismatch" };
     }
 
+    const env = params.env ?? process.env;
     const resolved = await inTx(async (tx) => {
         const row = await tx.teamDirectorySource.findFirst({
             where: {
@@ -58,7 +60,7 @@ export async function beginWorkosDirectoryRead(params: Readonly<{
         const directoryId = binding.workosDirectoryId;
 
         const runtime = await resolveTeamWorkosConnectionRuntimeInTx(tx, {
-            env: params.env ?? process.env,
+            env,
             teamId: params.source.teamId,
             connectionId: row.teamIdentityConnectionId,
             purpose: "directory",
@@ -66,9 +68,13 @@ export async function beginWorkosDirectoryRead(params: Readonly<{
                 params.signal ? { signal: params.signal } : {},
             ),
         });
-        return runtime.status === "ready"
-            ? { status: "ready" as const, runtime, directoryId }
-            : runtime;
+        if (runtime.status !== "ready") return runtime;
+        const organizationId = runtime.connection.externalReference.organizationId;
+        if (!workosDirectoryBindingMatchesPlatform(binding, runtime.platform.mode, organizationId, runtime.directoryBroker?.binding.permit)) {
+            return { status: "source_mismatch" as const };
+        }
+
+        return { status: "ready" as const, runtime, directoryId, brokerBinding: binding.broker };
     });
 
     if (resolved.status !== "ready") {
@@ -86,7 +92,22 @@ export async function beginWorkosDirectoryRead(params: Readonly<{
         }
     }
 
-    const { client } = resolved.runtime.platform;
+    const { platform } = resolved.runtime;
+    const organizationId = resolved.runtime.connection.externalReference.organizationId;
+    let context: WorkosDirectoryReadContext;
+    if (resolved.brokerBinding) {
+        context = createWorkosDirectoryBrokerReadContext(resolved.brokerBinding, env, params.signal);
+    } else {
+        if (platform.mode === "broker") return { ok: false, code: "directory_source_identity_mismatch" };
+        const { client } = platform;
+        context = {
+            organizationId,
+            directoryId: resolved.directoryId,
+            listUsers: async (options) => await client.directorySync.listUsers(options),
+            listGroups: async (options) => await client.directorySync.listGroups(options),
+            listEvents: async (options) => await client.events.listEvents(options),
+        };
+    }
     return {
         ok: true,
         expectedCurrentness: {
@@ -94,15 +115,9 @@ export async function beginWorkosDirectoryRead(params: Readonly<{
             directorySourceId: params.source.id,
             teamIdentityConnectionId: resolved.runtime.connection.id,
             workosDirectoryId: resolved.directoryId,
-            organizationId: resolved.runtime.connection.externalReference.organizationId,
+            organizationId,
             runtimeFingerprint: resolved.runtime.runtimeFingerprint,
         },
-        context: {
-            organizationId: resolved.runtime.connection.externalReference.organizationId,
-            directoryId: resolved.directoryId,
-            listUsers: async (options) => await client.directorySync.listUsers(options),
-            listGroups: async (options) => await client.directorySync.listGroups(options),
-            listEvents: async (options) => await client.events.listEvents(options),
-        },
+        context,
     };
 }

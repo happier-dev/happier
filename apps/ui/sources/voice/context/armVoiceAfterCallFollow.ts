@@ -97,9 +97,10 @@ export async function armVoiceAfterCallFollow(input: AfterCallFollow): Promise<{
     if (warning) return { notification: warning };
     const receiver = { kind: 'account' as const };
     const source = runId ? { kind: 'execution_run' as const, sessionId, runId } : { kind: 'session' as const, sessionId };
-    const current = await execute('follow.get', { receiver, source }, context);
-    if (!current.ok) return current;
     if (runId) {
+        // A Run's wishes are written as one list, so the other one is read and kept. The Home merges a Session's itself.
+        const current = await execute('follow.get', { receiver, source }, context);
+        if (!current.ok) return current;
         const read = GetOtherAccountFollowResponseV1Schema.safeParse(current.result);
         if (!read.success) return unavailable('follow_get_result_invalid');
         const intent: PersonalRunFollowOnceV1 = { kind: event === 'finished' ? 'run_settled' : 'first_needs_you' };

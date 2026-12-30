@@ -14,6 +14,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { withRemoteHostSshConfig } from '@/sync/ops/remoteHosts/remoteHostOperations';
 import { startAdmittedRemoteHostSystemTask } from '@/components/settings/remoteHosts/remoteHostTaskOperations';
+import { createSshSystemTaskPromptContinuation } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import { buildRemoteSshBootstrapFormStateFromSshConfig, resolveRemoteSshBootstrapFormState } from '@/components/onboarding/checklists/remoteSsh/resolveRemoteSshBootstrapFormState';
 import { persistRemoteHostAfterRemoteSshCompletion } from '@/components/onboarding/checklists/remoteSsh/persistRemoteHostAfterRemoteSshCompletion';
 import { readRemoteHostCatalogForOperationInContext } from '@/sync/api/account/apiRemoteHostCatalog';
@@ -27,7 +28,7 @@ import { resolveRemoteSshBootstrapPrompt, type RemoteSshBootstrapFormState } fro
 import { startRemoteSshBootstrapTask, continueRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 import { readMachineAddFlowDraft, updateMachineAddFlowDraft, type MachineAddTaskHandle, type MachineAddSshDraft } from './machineAddFlowStore';
 import { beginMachineAddWatch, startMachineAddTask } from './machineAddTaskLifetime';
-import { getMachineAddSshSupportedAuthModes } from './machineAddSshTask';
+import { getMachineAddSshSupportedAuthModes, readMachineAddSshResultMachineId } from './machineAddSshTask';
 import { answerManagedCreationEstablish } from '@/components/settings/machines/managed/managedCreationPrompt';
 
 const ResolutionSchema = z.object({
@@ -56,6 +57,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
             const relay = resolveRemoteHostBootstrapRelayUrls(active);
             const descriptor = buildHomeConnectionDescriptorForProfile(profile);
             return { runner, relayUrl: relay?.relayUrl ?? profile.serverUrl,
+                ...(runner.mode === 'tauri' ? { expectedAccountId: scope.accountId } : {}),
                 webappUrl: relay?.webappUrl ?? resolveWebappUrlFromServerUrl(profile.serverUrl), publicRelayUrl: relay?.publicRelayUrl ?? undefined,
                 ...(descriptor ? { homeTarget: resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile',
                     profile: { id: profile.id, serverUrl: profile.serverUrl, webappUrl: resolveWebappUrlFromServerUrl(profile.serverUrl) } }) } : {}) };
@@ -129,37 +131,54 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                 let settled = false;
                 let unsubscribe: (() => void) | undefined;
                 let retirement: Readonly<{ dispose(): void }> | undefined;
-                const release = () => { unsubscribe?.(); retirement?.dispose(); };
+                const release = () => {
+                    settled = true;
+                    unsubscribe?.();
+                    retirement?.dispose();
+                };
                 let passwordAnswered = false;
                 const finish = () => {
                     const snapshot = runner.getSnapshot(taskId);
-                    if (!submitted.savedHostId && submitted.password.trim() && !passwordAnswered
+                    if (!submitted.savedHostId && submitted.password && !passwordAnswered
                         && resolveRemoteSshBootstrapPrompt(snapshot)?.kind === 'ssh.password' && lifetime?.isCurrent()
                         && areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) {
                         passwordAnswered = true;
-                        void runner.respond(taskId, { password: submitted.password.trim() }).catch(() => { passwordAnswered = false; });
+                        void runner.respond(taskId, { password: submitted.password }).catch(() => { passwordAnswered = false; });
                     }
                     const result = snapshot?.result;
                     if (!result || settled) return;
-                    settled = true;
                     release();
-                    if (!result.ok || !lifetime?.isCurrent() || expectedRevision === null
+                    if (!result.ok || !lifetime?.isCurrent()
                         || !areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) return;
-                    const data: unknown = result.data;
-                    const machineId = data && typeof data === 'object' && !Array.isArray(data) && 'machineId' in data && typeof data.machineId === 'string' ? data.machineId : null;
+                    const machineId = readMachineAddSshResultMachineId(result);
                     void persistRemoteHostAfterRemoteSshCompletion({ managementEnabled, secretMaterialEnabled,
                         scope, expectedRevision, host: submittedHost,
                         assertCurrent: () => { assertCurrent(); if (!lifetime.isCurrent()) throw new Error('action_account_scope_changed'); },
                         selectedSavedRemoteHostId: submitted.savedHostId ?? '__new__', newHostSentinelId: '__new__',
                         runContext: { selectedSavedRemoteHostId: submitted.savedHostId ?? '__new__', saveHost: true, saveSecretMaterial: false },
                         draft: submitted, privateKeyMaterialDraft: submitted.privateKeyMaterial ?? '', completion: { machineId, relayRuntimeUrl: null },
-                    }).catch(() => {});
+                    }).then(saved => {
+                        if (saved.ok || saved.reason === 'not_requested' || !lifetime.isCurrent()) return;
+                        updateMachineAddFlowDraft(draft => {
+                            const sshTask = draft.sshTask;
+                            if (sshTask?.taskId !== taskId || sshTask.sshSubmission !== submission) return draft;
+                            return { ...draft, sshTask: { ...sshTask, remoteHostSaveFailure: saved } };
+                        });
+                    });
                 };
                 unsubscribe = runner.subscribe(taskId, finish);
                 retirement = lifetime?.onRetire(() => {
                     release();
                     void runner.cancel(taskId).catch(() => {});
                 });
+                if (runner.mode === 'native' && runner.registerPromptContinuation) {
+                    const answer = createSshSystemTaskPromptContinuation(runner, taskId,
+                        () => !settled && lifetime?.isCurrent() === true);
+                    runner.registerPromptContinuation(taskId, prompt =>
+                        prompt.kind === 'ssh.privateKeyPassphrase' || prompt.kind === 'ssh.keyboardInteractive'
+                            ? answer(prompt)
+                            : Promise.resolve(undefined));
+                }
                 finish();
                 if (settled) release();
                 return release;
@@ -183,7 +202,8 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                     if (host) updateMachineAddFlowDraft(draft => ({ ...draft, sshDraft: { ...buildSshCredentialsDraftFromRemoteHostConfig({
                         sshTarget: host.ssh.target, sshPort: host.ssh.port ?? null, sshAuth: host.ssh.authMode,
                         identityFilePath: form.identityFilePath, identityPrivateKey: '', password: submitted.password, sshConfigFilePath: '',
-                    }), savedHostId: host.id, enrollmentIdentity: submission.draft.enrollmentIdentity } }));
+                    }), savedHostId: host.id, savedHostExpectedRevision: submission.savedHostRevision ?? undefined,
+                    enrollmentIdentity: submission.draft.enrollmentIdentity } }));
                     beginMachineAddWatch(serverId, 'ssh');
                     return startRemoteSshBootstrapTask({ ...target(), startSpec, enrollmentIdentity: submission.draft.enrollmentIdentity }, form);
                 });
@@ -213,8 +233,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
         const prompt = resolveRemoteSshBootstrapPrompt(snapshot);
         if (actionId === 'machines.add.ssh.status') {
             const result = snapshot.result;
-            const data = result?.ok ? result.data : null;
-            const machineId = data && typeof data === 'object' && !Array.isArray(data) && 'machineId' in data && typeof data.machineId === 'string' ? data.machineId : null;
+            const machineId = readMachineAddSshResultMachineId(result);
             return { taskId, status: snapshot.status, currentStepId: snapshot.currentStepId, awaitingInput: prompt !== null && !snapshot.cancelRequested,
                 prompt: snapshot.cancelRequested || !prompt ? null : {
                     kind: prompt.kind, message: prompt.message,
@@ -257,7 +276,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
         }
         if (answer.kind === 'ssh.password') {
             return runWithForm(handle.sshSubmission, async form => {
-                const password = form.sshPassword.trim();
+                const password = form.sshPassword;
                 if (!password) return fail('ssh_password_required');
                 assertCurrent();
                 try { await handle.runner.respond(taskId, { password }); }

@@ -76,6 +76,9 @@ or Off for four default rules:
 | **Sessions shared through Teams** | Off |
 | **Sessions shared through Groups** | Off |
 
+While a rule is on, the sessions it selects also stand in **My work**. A Follow
+choice you make on a session yourself, including not following it, comes first.
+
 The defaults are deliberate. Being handed a session personally is a request for
 your attention; being inside the audience of a Team share usually is not — a Team
 of forty would otherwise generate forty subscriptions every time anybody shared
@@ -104,9 +107,10 @@ Three related things, each answering something different:
   expected to act. Your default Follow rule can select its later activity without
   creating an individual subscription.
 
-Receiving Team or Group access on its own creates none of these. It does not
-produce unread state, Inbox pressure, a badge, or a notification. Open the session
-and follow it when you want it in your flow.
+With the Team or Group default set to **Off**, receiving access by itself stays
+quiet. Set the applicable default to **Important** and open the session to start
+tracking it. Later matching activity can appear in the session list and Inbox
+without creating an individual Follow entry.
 
 ## Notify me once
 
@@ -163,10 +167,26 @@ a complete list of matches.
 
 Follows stay within one Home and require existing source access. Encrypted source
 material must be readable by the authorized device or machine doing the work.
-Following grants no access or keys. For a session receiver, quiet delivery waits
-for its next turn; a wake still respects busy work, an explicit Stop, archive,
+
+In 0.3 development, open an encrypted Session you own and use
+**Follow in another Session…** to select your guest Session on someone else’s
+computer in the same Home. The computer’s owner can read the Follow context
+delivered there. See [what the guest computer receives](/accounts/session-sharing#session-to-session-follow-context-03-development).
+
+Once the key is prepared, updates can resume after the guest daemon restarts on
+the same installation, even with the app closed. If the guest computer is offline,
+delivery waits for it to reconnect. With an older app or guest daemon, update it
+before retrying a waiting Follow. If Happier is still waiting for the key, or if
+you move the guest Session to a different installation, use **Retry** from a
+device that can unlock the source Session. Encrypted guest Follow requires a
+source Session with its own data key.
+
+For a session receiver, quiet delivery waits for its next turn; a wake still respects busy work, an explicit Stop, archive,
 machine availability and the autonomous check-in. Updates can wait while its
-machine is offline. A follow never steers a running turn.
+machine is offline. A follow never steers a running turn. If a colleague's message
+or a report from work they requested wakes your coordinator, that turn uses at
+most **Default** permission mode. A wake from your own equivalent activity
+keeps the coordinator's selected mode.
 
 ## Related
 

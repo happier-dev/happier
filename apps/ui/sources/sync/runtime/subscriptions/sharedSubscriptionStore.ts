@@ -4,6 +4,7 @@ export type SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient = never
     snapshotClient?: TSnapshotClient;
     watchClient?: TWatchClient;
     nowMs?: () => number;
+    resumeFromSnapshot?: boolean;
 }>;
 
 export type SharedSubscriptionReadAcquisition = Readonly<{ readOnce(): Promise<void>; dispose(): void }>;
@@ -84,6 +85,7 @@ export type SharedSubscriptionStoreConfig<
     shouldWatch?: (state: TState) => boolean;
     /** Seed the watch cursor from the immediate read before parking. */
     watchAfterRefresh?: boolean;
+    canResumeFromSnapshot?: (state: TState) => boolean;
     beginRefresh?: (state: TState, input: TInput, nowMs: () => number) => TState;
     /** State-dependent reconciliation runs synchronously against current state at commit. */
     refresh: (params: SharedSubscriptionRefreshParams<TInput, TState, TSnapshotClient>) => Promise<TState | SharedSubscriptionStateUpdate<TState>>;
@@ -146,7 +148,8 @@ export type SharedSubscriptionStore<
         listener: () => void,
         options?: SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient>,
     ): () => void;
-    invalidate(input: TInput): void;
+    /** Resolves after the requested refresh for a demanded entry, including a queued refresh. */
+    invalidate(input: TInput): Promise<void> | undefined;
     /** Re-arm the existing watch after a consumer changes its requested fields. */
     renewWatch(input: TInput): void;
     /** Change a demanded facet at the same resource key, retiring its old transport but keeping content. */
@@ -584,16 +587,20 @@ export function createSharedSubscriptionStore<
                         else runWatchLoop(entry);
                     }
                 }) ?? null;
-                // New demand refreshes the snapshot and renews a previously retired watch.
+                // Renew a previously retired watch. A complete snapshot can supply its cursor.
                 entry.watchRetired = false;
-                const previousWasAborted = entry.abortController?.signal.aborted;
-                const refresh = runRefresh(entry);
-                if (config.watchAfterRefresh || previousWasAborted) {
-                    void refresh.then(async () => {
-                        if (entry.refCount <= 0) return;
-                        if (previousWasAborted) await runRefresh(entry);
-                        if (config.watchAfterRefresh) runWatchLoop(entry);
-                    });
+                if (options?.resumeFromSnapshot && config.canResumeFromSnapshot?.(entry.state)) {
+                    void runWatchLoop(entry);
+                } else {
+                    const previousWasAborted = entry.abortController?.signal.aborted;
+                    const refresh = runRefresh(entry);
+                    if (config.watchAfterRefresh || previousWasAborted) {
+                        void refresh.then(async () => {
+                            if (entry.refCount <= 0) return;
+                            if (previousWasAborted) await runRefresh(entry);
+                            if (config.watchAfterRefresh) runWatchLoop(entry);
+                        });
+                    }
                 }
             }
             if (!config.watchAfterRefresh) runWatchLoop(entry);
@@ -658,13 +665,15 @@ export function createSharedSubscriptionStore<
             // An explicit invalidation also permits a new one-shot read of a retained entry.
             if (entry) entry.readStarted = false;
             if (entry && entry.refCount > 0) {
-                if (entry.inFlight) entry.refreshRequested = true;
+                const inFlight = entry.inFlight;
+                if (inFlight) entry.refreshRequested = true;
                 const refresh = runRefresh(entry);
                 // A user-initiated refresh is also the recovery path for a retired watch.
                 if (entry.watching) entry.watchRecoveryRequested = true;
                 entry.watchRetired = false;
                 if (config.watchAfterRefresh) void refresh.then(() => runWatchLoop(entry));
                 else runWatchLoop(entry);
+                return inFlight ? inFlight.then(() => entry.inFlight ?? undefined) : refresh;
             }
         },
         publish(input, snapshot, options) {

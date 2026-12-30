@@ -11,7 +11,7 @@ const { get, post, request } = vi.hoisted(() => ({
 }));
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: Object.assign(actual.default.create(), { get, post, request }) };
+  return { ...actual, default: Object.assign(actual.default.create(), { isAxiosError: actual.default.isAxiosError, get, post, request }) };
 });
 vi.mock('@/session/transport/http/serverHttpBaseUrl', () => ({
   resolveServerHttpBaseUrl: () => 'https://api.example.test',

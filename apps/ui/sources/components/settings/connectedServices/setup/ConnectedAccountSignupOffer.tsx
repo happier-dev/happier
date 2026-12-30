@@ -36,11 +36,13 @@ export const ConnectedAccountSignupOffer = React.memo(
     const { theme } = useUnistyles();
     const { paidPlans } = usePlanSurfaceVisibility();
     const { signupUrl } = props;
-    const offers = useProviderOffers(paidPlans && signupUrl !== null);
     const showReferralLinks = useSetting('showReferralLinks');
+    // On iOS no benefit is shown, so with referral links off no offer can change the sheet's plain link.
+    const needsOffer = props.placement === 'settings' || showReferralLinks || readProviderOfferPlatformMode() !== 'ios';
+    const offers = useProviderOffers(paidPlans && signupUrl !== null && needsOffer);
     if (!paidPlans || signupUrl === null) return null;
     // The block waits for the first answer instead of switching from the plain link to a referral one.
-    if (offers.status === 'loading') return null;
+    if (needsOffer && offers.status === 'loading') return null;
     const offer = findServiceOffer(offers.offers, props.service);
     if (props.placement === 'settings' && !offer) return null;
     const link = resolveSignupLink({

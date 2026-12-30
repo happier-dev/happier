@@ -65,19 +65,19 @@ function readRemoteForgeHostId(identity: ScmTransportIdentityV1): string {
 }
 
 /**
- * The configured deployments this detection may recognize, admitted through the source's own
- * configured-base normalizer so routing and reads agree on what a deployment is. The public
- * SaaS origin is excluded here: it is recognized by its own product-owned hostname, and letting
- * a configured base widen it would blur the two grants.
+ * Use the same deployment normalization for configured routing and publishing.
+ * Remote routing recognizes the public SaaS origin through its product-owned hostname.
+ * Publishing includes that origin when it has a Connected Account.
  */
 function readConfiguredDeployments(
   connectedAccountBases: readonly string[] | undefined,
+  includePublic = false,
 ): readonly GitlabConfiguredOrigin[] {
   if (!connectedAccountBases?.length) return [];
   const deployments: GitlabConfiguredOrigin[] = [];
   for (const base of connectedAccountBases) {
     const normalized = normalizeGitlabConfiguredBaseUrl(base);
-    if (!normalized || normalized.normalized === GITLAB_PUBLIC_ORIGIN) continue;
+    if (!normalized || (!includePublic && normalized.normalized === GITLAB_PUBLIC_ORIGIN)) continue;
     if (deployments.some((candidate) => candidate.normalized === normalized.normalized)) continue;
     deployments.push(normalized);
   }
@@ -131,16 +131,18 @@ function isSafeNameWithOwner(value: string): boolean {
 function buildProviderRef(input: Readonly<{
   baseUrl: string;
   origin: string;
-  nameWithOwner: string;
-  remoteName: string | null;
+  nameWithOwner?: string;
+  remoteName?: string | null;
 }>): ScmHostingProviderRef {
   return {
     id: GITLAB_SCM_HOSTING_PROVIDER_ID,
     kind: 'gitlab' as const,
     displayName: 'GitLab',
     baseUrl: input.baseUrl,
-    nameWithOwner: input.nameWithOwner,
-    repositoryWebUrl: `${input.baseUrl}/${input.nameWithOwner}`,
+    ...(input.nameWithOwner ? {
+      nameWithOwner: input.nameWithOwner,
+      repositoryWebUrl: `${input.baseUrl}/${input.nameWithOwner}`,
+    } : {}),
     remoteName: input.remoteName ?? undefined,
     urlSafety: {
       allowedSchemes: ['https:'],
@@ -180,6 +182,12 @@ export function createGitlabScmHostingProviderAdapter(
     ?? createExactHostMatcher(options?.exactHosts ?? GITLAB_REMOTE_HOST_MATCHERS.exactHosts);
 
   return Object.freeze({
+    listDeployments({ connectedAccountBases }) {
+      return readConfiguredDeployments(connectedAccountBases, true).map(deployment => buildProviderRef({
+        baseUrl: deployment.normalized,
+        origin: deployment.origin,
+      }));
+    },
     detectRemote(input: ScmHostingProviderRemoteDetectionInput) {
       const parsed = parseScmRemoteUrl(input.remoteUrl);
       if (!parsed) return null;
@@ -226,7 +234,7 @@ export function createGitlabScmHostingProviderAdapter(
       if (!baseUrl) return null;
       return `${stripTrailingSlash(baseUrl)}/${provider.nameWithOwner}/-/compare/${encodeCompareRef(input.base)}...${encodeCompareRef(input.head)}`;
     },
-  });
+  } satisfies GitlabScmHostingProviderAdapter);
 }
 
 export const gitlabHostingProviderAdapter = createGitlabScmHostingProviderAdapter();

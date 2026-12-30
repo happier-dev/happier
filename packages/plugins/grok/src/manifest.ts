@@ -1,6 +1,6 @@
 import { GROK_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { XAI_DEVICE_SCOPES, xaiConnectedAccountRuntime } from './connectedAccounts/runtime.js';
@@ -18,8 +18,14 @@ import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIR
 const XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
   accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['issuer', 'clientId'] } as const;
 
+const XAI_API_KEY_DIRECT_EXPORT = { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } as const;
 
 const installScript = 'curl -fsSL https://x.ai/cli/unified/install.sh | GROK_CHANNEL=stable bash';
+
+const GROK_MODEL_SOURCE_ACCOUNTS = [
+  { purpose: 'primary', service: GROK_CONNECTED_ACCOUNT_SERVICE, required: false,
+    materializationKinds: ['files' as const, 'environment' as const], credentialKinds: ['oauth' as const, 'token' as const] },
+];
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: GROK_CONNECTED_ACCOUNT_SERVICE.pluginId,
@@ -62,6 +68,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         title: 'Grok / xAI',
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         ui: { iconResourceId: 'agent-mark' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
@@ -74,12 +81,13 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
             id: 'api-key', kind: 'manual', apiKey: true, title: { key: 'plugins.grok.text.xaiApiKey', fallback: 'xAI API key' },
-            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            directExport: XAI_API_KEY_DIRECT_EXPORT,
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
             fields: [{ id: 'apiKey', title: { key: 'bundledPlugins.shared.xaiApiKey', fallback: 'xAI API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'native-import', kind: 'manual', title: { key: 'plugins.grok.text.importGrokLogin', fallback: 'Import Grok login' },
-            // Only the access projection, whatever kind was recorded: an imported login may carry a refresh token.
+            // The recorded kind selects the static key or the subscription's access projection.
+            directExport: XAI_API_KEY_DIRECT_EXPORT,
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
@@ -97,8 +105,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           key: 'profiles.aiBackend.grokSubtitleExperimental',
           fallback: 'Grok Build CLI (experimental)',
         },
-        connectedAccounts: [{ purpose: 'primary', service: GROK_CONNECTED_ACCOUNT_SERVICE.localId, required: false,
-          materializationKinds: ['files', 'environment'], credentialKinds: ['oauth', 'token'] }],
+        connectedAccounts: GROK_MODEL_SOURCE_ACCOUNTS,
         runtime: { kind: 'custom' },
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
@@ -108,7 +115,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             // Grok sends a model's key as a bearer only, so an Anthropic connection that wants it in x-api-key is not offered.
             OPENAI_RESPONSES_BEARER_TRANSPORT_V1, ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1.authToken,
           ] },
-          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...GROK_PROVIDER_OWNED_ENV_KEYS] },
+          authIsolation: {
+            suppressConnectedServiceIds: GROK_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+            ownedEnvKeys: [...GROK_PROVIDER_OWNED_ENV_KEYS],
+          },
           materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,

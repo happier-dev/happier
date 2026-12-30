@@ -40,10 +40,15 @@ Server.prototype.emit = function (event, ...args) {
   const method = request.method === 'POST' && request.headers[bodyHeader] === readBodyMarker ? 'GET' : request.method;
   const route = routeOf(method, request.url ?? '');
   const statements = [];
-  response.once('finish', () => {
-    if (!route && !statements.some(statement => statement.relations.includes('ProjectSource'))) return;
-    appendFileSync(path, `${JSON.stringify({ route: route ?? 'source-related', status: response.statusCode, signed, probe, statements })}\n`);
-  });
+  // Written before the answer leaves, so a caller who has it also finds its line here.
+  const end = response.end;
+  response.end = function (...chunks) {
+    response.end = end;
+    if (route || statements.some(statement => statement.relations.includes('ProjectSource'))) {
+      appendFileSync(path, `${JSON.stringify({ route: route ?? 'source-related', status: response.statusCode, signed, probe, statements })}\n`);
+    }
+    return end.apply(this, chunks);
+  };
   return requestStatements.run(statements, () => emit.call(this, event, ...args));
 };
 
@@ -57,11 +62,15 @@ Client.prototype.query = function (...args) {
   const relations = ['ProjectSource', 'Artifact', 'UserKVStore', 'Machine'].filter(relation => text.includes(`"${relation}"`));
   const statement = { operation, relations };
   statements.push(statement);
-  // The Prisma PostgreSQL adapter uses the driver's Promise API.
+  const record = value => { if (typeof value?.rowCount === 'number') statement.rows = value.rowCount; };
+  // The Server hands its own query objects to the driver, which answers them through their callback.
+  const submitted = args[0];
+  if (typeof submitted === 'object' && typeof submitted.callback === 'function') {
+    const answer = submitted.callback;
+    submitted.callback = (error, value) => { record(value); answer(error, value); };
+    return query.apply(this, args);
+  }
   const result = query.apply(this, args);
   if (!result || typeof result.then !== 'function') return result;
-  return result.then(value => {
-    if (typeof value.rowCount === 'number') statement.rows = value.rowCount;
-    return value;
-  });
+  return result.then(value => { record(value); return value; });
 };

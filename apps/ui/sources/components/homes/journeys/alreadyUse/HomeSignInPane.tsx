@@ -1,3 +1,5 @@
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import * as React from 'react';
@@ -7,11 +9,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
+import { homeSignInMethodTitle } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
+import { StepFieldHelp } from '@/components/onboarding/unauthShell/StepFormParts';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
-import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
+import { composeWelcomeEntryModel, type WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { projectWelcomeEntryViewModel } from '@/components/onboarding/preAuth/welcomeEntryViewModel';
@@ -51,13 +56,18 @@ export function HomeSignInPane(props: Readonly<{
     const catalog = useExactSavedHomeAuthenticationCatalog(profile);
     const label = resolveHomeDisplayLabel(profile, profile.id);
     const address = resolveHomeDisplayAddress(profile);
+    const transportNotice = isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(profile))
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
     const paneBack = props.backControl !== 'host';
     // In the Add a Home sheet the head says "Sign in" for this Home; the view draws no greeting of its own.
     const inSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';
     const compact = useViewportClass() === 'compact';
     const returning = useHasCompletedAuthOnce();
     const lastSignInMethodId = useLastSignInMethod();
-    const [chosen, setChosen] = React.useState<(HomeAuthenticationAction & Readonly<{ certificateSource?: HomeCertificateSignInSource }>) | null>(null);
+    const [chosen, setChosen] = React.useState<(HomeAuthenticationAction & Readonly<{
+        certificateSource?: HomeCertificateSignInSource;
+        emailProvision?: WelcomeAuthenticationMethod;
+    }>) | null>(null);
     // "I already use Happier" opens the same Home's ways in (the welcome's restore context), not a second list.
     const [showWays, setShowWays] = React.useState(false);
     const target = React.useMemo(() => ({ kind: 'saved_profile' as const, profileRef: profile.id }), [profile.id]);
@@ -89,7 +99,7 @@ export function HomeSignInPane(props: Readonly<{
     });
     const homeCertificate = useHomeAuthenticationCertificate(target, chosen === null && model.actions.some(({ action }) => (
         action.kind === 'authenticate' && action.request.execution.kind === 'mtls'
-    )));
+    )), catalog);
     const homeCertificateProblem = useHomeEntryCertificateProblem(profile, catalog.certificateFailure, catalog.retry);
     const viewModel = projectWelcomeEntryViewModel(model, {
         options: {
@@ -109,6 +119,7 @@ export function HomeSignInPane(props: Readonly<{
         terminalWaiting: false,
         returningGreeting: NO_RETURNING_GREETING,
         hasHome: true,
+        isHappierCloud: isHappierCloudHomeOrigin(profile.serverUrl),
         serviceName: null,
         homeCertificate,
         homeCertificateProblem,
@@ -133,12 +144,13 @@ export function HomeSignInPane(props: Readonly<{
         onHostBackChange?.(innerBack);
         return () => onHostBackChange?.(null);
     }, [innerBack, onHostBackChange]);
-    const catalogActionAt = (index: number) => {
+    const catalogActionAt = (index: number): NonNullable<typeof chosen> | undefined => {
         const action = model.actions[index]?.action;
         if (action?.kind !== 'authenticate') return undefined;
         const request = action.request;
-        return catalog.actions.find((candidate) => candidate.method.id === request.method.id
+        const match = catalog.actions.find((candidate) => candidate.method.id === request.method.id
             && candidate.action.id === request.action.id && candidate.action.mode === request.action.mode);
+        return match && (action.emailProvision ? { ...match, emailProvision: action.emailProvision } : match);
     };
     const choose = (index: number, certificateSource?: HomeCertificateSignInSource) => {
         const action = model.actions[index]?.action;
@@ -186,6 +198,7 @@ export function HomeSignInPane(props: Readonly<{
                 key={way.id}
                 target={target}
                 actions={[wayAction]}
+                emailProvision={wayAction.emailProvision}
                 openChosenAction
                 certificate={homeCertificate}
                 transport={catalog.transport ?? undefined}
@@ -201,6 +214,7 @@ export function HomeSignInPane(props: Readonly<{
         ) : null;
         return (
             <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
+                {transportNotice}
                 <WelcomeEntryView model={viewModel} compact={compact}
                     chosenWay={way ? { id: way.id, detail: wayHasDetail ? wayFlow : undefined } : undefined}
                     interaction={{
@@ -219,6 +233,7 @@ export function HomeSignInPane(props: Readonly<{
 
     return (
         <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
+            {transportNotice}
             {paneBack ? (
                 <HappierPressable testID="already-use-happier.another-way" accessibilityRole="button"
                     onPress={leave} style={styles.back}>
@@ -236,6 +251,7 @@ export function HomeSignInPane(props: Readonly<{
                 <HomeAuthenticationFlow
                     target={target}
                     actions={[chosen]}
+                    emailProvision={chosen.emailProvision}
                     openChosenAction
                     chosenCertificateSource={chosen.certificateSource}
                     transport={catalog.transport ?? undefined}
@@ -248,7 +264,7 @@ export function HomeSignInPane(props: Readonly<{
                 />
             ) : (
                 <WelcomeEntryView model={viewModel} compact={compact} waysLeading={showWays && keyAction ? [{
-                    testID: 'welcome-home-key', iconName: 'key', title: t('welcome.continueWithKey'),
+                    testID: 'welcome-home-key', iconName: 'key', title: homeSignInMethodTitle('key_challenge'),
                     disabled: pendingActionId !== null, onPress: () => setChosen(keyAction),
                 }] : undefined} interaction={{
                     admission,

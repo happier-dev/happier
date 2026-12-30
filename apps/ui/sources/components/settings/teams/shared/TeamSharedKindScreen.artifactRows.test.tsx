@@ -40,6 +40,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 const push = vi.hoisted(() => vi.fn());
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  text: () => vi.importActual('@/text'),
   router: async () => ({
     useRouter: () => ({ push, back: vi.fn(), replace: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
@@ -158,7 +159,7 @@ afterEach(async () => {
 });
 
 describe('Team shared Artifact rows', () => {
-  it('only presents known Skill bundles as Skills', async () => {
+  it('keeps Shared Skills open for a later page when the first only has generic bundles', async () => {
     const serverId = await addHome();
     const items = (['skills.skill_md_v1', 'bundle.generic_v1'] as const).map((bundleSchemaId, index) => {
       const title = index === 0 ? 'Release Skill' : 'General bundle';
@@ -169,12 +170,24 @@ describe('Team shared Artifact rows', () => {
       }, 'account-ada');
     });
     harness.answer(serverId, '/v1/artifacts', {
-      body: { items, hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } },
+      select: (_input, request) => {
+        const query = new URL(request.url).searchParams;
+        const cursor = query.get('cursor');
+        return { body: {
+          items: cursor ? [items[0]] : Array.from({ length: Number(query.get('limit')) }, (_, index) => ({
+            ...items[1], id: `bundle.generic_v1:${index}`,
+          })),
+          hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
+        } };
+      },
     });
     const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="skills" />);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('team-shared-kind-more')).toBeTruthy());
+    expect(screen.findHostByTestId('team-shared-kind-empty')).toBeFalsy();
+    await screen.pressByTestIdAsync('team-shared-kind-more');
     await waitForHomeGovernance(() => {
       expect(screen.findHostByTestId('team-shared-kind-row:skills.skill_md_v1')).toBeTruthy();
-      expect(screen.findHostByTestId('team-shared-kind-row:bundle.generic_v1')).toBeFalsy();
+      expect(screen.findHostByTestId('team-shared-kind-row:bundle.generic_v1:0')).toBeFalsy();
     });
   });
 
@@ -456,9 +469,17 @@ describe('Team shared Artifact rows', () => {
     const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="roles" />);
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(says.title)));
     expect(screen.getTextContent()).toContain(t(says.hint));
+    if (mode === 'e2ee') expect(screen.getTextContent()).toMatch(/can only unlock.*can still open it/i);
     expect(screen.getTextContent()).not.toContain(t('teams.overview.shared.untitled'));
     const files = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="otherArtifacts" />);
     await waitForHomeGovernance(() => expect(files.findHostByTestId('team-shared-kind-empty')).toBeTruthy());
+  });
+
+  it('names a shared Role', async () => {
+    const serverId = await addHome();
+    answerArtifacts(serverId, { kind: 'role.v1', name: 'Release reviewer' }, 'role-1');
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="roles" />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Release reviewer'));
   });
 
   it('names a shared workflow by its authored title', async () => {

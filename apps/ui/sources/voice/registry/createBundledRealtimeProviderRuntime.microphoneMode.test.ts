@@ -257,6 +257,7 @@ async function withGeneratedElevenLabs(
     lifecycle: ReturnType<typeof createVoiceSessionLifecycleController>;
     adapter: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>['adapters'][number];
     assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>;
+    conversationSessionId: string;
     getUserMedia: MockInstance<MediaDevices['getUserMedia']>;
     allocateCapture: ReturnType<typeof installVoiceWebRtcBrowserBoundary>['allocateCapture'];
   }>) => Promise<void>,
@@ -336,7 +337,7 @@ async function withGeneratedElevenLabs(
   setVoiceSessionLifecycleController(lifecycle);
   lifecycle.setConfiguredProviderId(entry.providerId);
   try {
-    await run({ lifecycle, adapter, assembly, getUserMedia, allocateCapture: browser.allocateCapture });
+    await run({ lifecycle, adapter, assembly, conversationSessionId: environment.historySessionId, getUserMedia, allocateCapture: browser.allocateCapture });
   } finally {
     await lifecycle.dispose();
     setVoiceSessionLifecycleController(previousLifecycle);
@@ -359,6 +360,7 @@ function createVendorConversation(id = 'mode-conversation') {
   const setMicMuted = vi.fn((value: boolean) => { muted = value; });
   return {
     endSession: vi.fn(async (): Promise<void> => {}),
+    type: 'voice' as const,
     setMicMuted,
     setVolume: vi.fn(),
     sendUserMessage: vi.fn(),
@@ -369,6 +371,59 @@ function createVendorConversation(id = 'mode-conversation') {
 }
 
 describe('generated ElevenLabs provider microphone authority', () => {
+  it('mutes the vendor microphone once on private entry and keeps it muted after close', async () => {
+    const conversation = createVendorConversation();
+    vendor.startSession.mockReset().mockResolvedValue(conversation);
+    await withGeneratedElevenLabs(async ({ lifecycle, getUserMedia }) => {
+      const { usePrivateEntry } = await import('@/components/ui/forms/privateEntry');
+      function PrivateEntry() {
+        usePrivateEntry(true);
+        return null;
+      }
+
+      await lifecycle.toggle(null);
+      expect(conversation.isMuted()).toBe(false);
+      conversation.setMicMuted.mockClear();
+      const form = await renderScreen(createElement(PrivateEntry));
+      try {
+        expect(conversation.isMuted()).toBe(true);
+      } finally {
+        await form.unmount();
+      }
+      expect(conversation.setMicMuted.mock.calls).toEqual([[true]]);
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+      await lifecycle.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, false);
+      expect(conversation.isMuted()).toBe(false);
+      expect(getUserMedia).not.toHaveBeenCalled();
+    });
+  });
+  it('sends the first typed turn once without writing audio settings to the text conversation', async () => {
+    const { TextConversation } = await vi.importActual<typeof import('@elevenlabs/client/web')>('@elevenlabs/client/web');
+    const conversation = {
+      ...createVendorConversation(),
+      type: 'text' as const,
+      setMicMuted: vi.fn(TextConversation.prototype.setMicMuted),
+      setVolume: vi.fn(TextConversation.prototype.setVolume),
+    };
+    vendor.startSession.mockReset().mockImplementation(config => {
+      expect(config).toMatchObject({ textOnly: true });
+      return Promise.resolve(conversation);
+    });
+    await withGeneratedElevenLabs(async ({ adapter, conversationSessionId }) => {
+      const onAccepted = vi.fn(async () => {});
+      await adapter.prepareTextTurn!({
+        controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        conversationSessionId,
+        text: 'What changed today?',
+      })({ localId: 'first-typed-turn', deliveryCommand: 'interrupt_and_send', onAccepted });
+
+      expect(conversation.sendUserMessage.mock.calls).toEqual([['What changed today?']]);
+      expect(onAccepted).toHaveBeenCalledOnce();
+      expect(conversation.setMicMuted).not.toHaveBeenCalled();
+      expect(conversation.setVolume).not.toHaveBeenCalled();
+    });
+  });
+
   it('explains unavailable WebRTC from the provider SDK and opens the service chooser', async () => {
     const { Conversation } = await vi.importActual<typeof import('@elevenlabs/client/web')>('@elevenlabs/client/web');
     vendor.startSession.mockReset().mockImplementation(config => Conversation.startSession(config));

@@ -58,6 +58,7 @@ describe('createOpenSshHappierJsonExecutor', () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-ssh-service-lifetime-'));
     const binary = join(directory, '.happier/cli/current/happier');
     const observed: string[][] = [];
+    const connectionLimits: unknown[] = [];
     try {
       await mkdir(join(directory, '.happier/cli/current'), { recursive: true });
       await writeFile(binary, '#!/bin/sh\nprintf "%s\\n" "$@"\n');
@@ -65,7 +66,8 @@ describe('createOpenSshHappierJsonExecutor', () => {
       const executor = createEnrollMachineFlowExecutorFromRemoteCommandRunner({
         parsed: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://home.example.test' }, channel: 'stable' },
         auth: { mode: 'agent' }, knownHostsMode: 'system', serviceMode: 'user',
-        runRemoteCommand: async ({ label, data }) => {
+        runRemoteCommand: async ({ label, data, timeoutMs }) => {
+          connectionLimits.push(timeoutMs);
           const remoteCommand = buildRemoteBootstrapCommand({ label, data, serverUrl: 'https://home.example.test' });
           const result = await promisify(execFile)('/bin/sh', ['-c', remoteCommand], { env: { ...process.env, HOME: directory } });
           observed.push(result.stdout.trim().split('\n'));
@@ -74,10 +76,14 @@ describe('createOpenSshHappierJsonExecutor', () => {
       });
       await executor.installDaemonService!({ timeoutMs: 420_000 });
       await executor.startDaemonService!({ timeoutMs: 275_000 });
+      await executor.restartDaemonService!({ timeoutMs: 56_000 });
       expect(observed).toEqual([
         ['service', 'install', '--mode=user', '--wait-timeout-ms', '420000', '--json'],
         ['service', 'start', '--mode=user', '--wait-timeout-ms', '275000', '--json'],
+        ['service', 'restart', '--mode=user', '--wait-timeout-ms', '56000', '--json'],
       ]);
+      // The command ends itself at that limit; the connection must not end it earlier.
+      expect(connectionLimits).toEqual([null, null, null]);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
   it('preserves the selected release ring through a transport-neutral guest invocation', async () => {

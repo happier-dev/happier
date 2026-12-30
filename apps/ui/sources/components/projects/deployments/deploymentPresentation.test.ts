@@ -19,6 +19,15 @@ it('presents the recorded interruption reason on the receipt and its history row
     });
 });
 
+it.each([
+    ['domain', 'errors.domainAuthorshipRequired'],
+    ['environment', 'errors.environmentAuthorshipRequired'],
+] as const)('shows which saved content stopped the automatic Deploy in History (%s)', (savedContentKind, copy) => {
+    const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
+    const failure = { code: 'saved_content_authorship_required', phase: 'activate' as const, savedContentKind };
+    expect(deploymentHistoryLead(receipt, failure)).toEqual({ tone: 'danger', text: t(copy) });
+});
+
 it('says that the migration failed, not that the new version did', () => {
     const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
     const failure = { code: 'deployment_migration_failed', phase: 'activate' as const };
@@ -185,11 +194,28 @@ describe('receipt titles name the operation the receipt records', () => {
         expect(title('deployment_health_check_failed')).not.toBe(title('deployment_failed'));
     });
 
+    it.each(['deploy', 'rollback', 'promote'] as const)('a %s that started and then failed its health check never says it didn’t start', (operation) => {
+        const title = (code: string, phase: 'activate' | 'observe', errorCode?: string) => deploymentFailureTitle({ code, phase,
+            ...(errorCode ? { failureCause: { phase: 'deployment.child', errorClass: 'Error', errorCode, httpStatus: null } } : {}) }, operation);
+        const unhealthy = title('deployment_health_check_failed', 'observe');
+        expect(title('deployment_health_check_failed', 'activate')).toBe(unhealthy);
+        expect(title('deployment_health_failed', 'activate')).toBe(unhealthy);
+        expect(title('native_failed', 'activate', 'deployment_health_check_failed')).toBe(unhealthy);
+        expect(title('native_failed', 'activate')).not.toBe(unhealthy);
+    });
+
     it.each(['running', 'succeeded', 'failed', 'cancelled'] as const)('%s: running the serving release again reads as a deploy, not a roll back', (state) => {
         const again = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'serving', predecessorDeploymentId: 'serving' });
         const older = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'older', predecessorDeploymentId: 'serving' });
         expect(deploymentReceiptTitle(again, label)).toBe(headline('deploy', state));
         expect(deploymentReceiptTitle(older, label)).toBe(headline('rollback', state));
+    });
+
+    it('labels a succeeded same-release database restore as a rollback', () => {
+        const again = createDeploymentReceiptHeaderV1({ operation: 'rollback', state: 'succeeded',
+            rollbackOfDeploymentId: 'serving', predecessorDeploymentId: 'serving' });
+        expect(deploymentReceiptTitle(again, label)).toBe(headline('deploy', 'succeeded'));
+        expect(deploymentReceiptTitle({ ...again, restoreBackupId: 'backup' }, label)).toBe(headline('rollback', 'succeeded'));
     });
 
     it('a succeeded teardown never reads as deployed', () => {
@@ -375,6 +401,15 @@ it('a catch-all deployment failure says the step it failed at, not the generic r
     const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
     expect(deploymentHistoryLead(receipt, { code: 'deployment_failed', phase: 'build' })).toEqual({
         tone: 'danger', text: t('projects.deployments.failureBuild'),
+    });
+});
+
+it('explains that the computer is busy when a deployment is refused during its build step', () => {
+    const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
+    const recovery = readDeploymentRefusalRecovery('effect_in_progress');
+    expect(recovery?.nextAction.destination).toBe('review');
+    expect(deploymentHistoryLead(receipt, { code: 'effect_in_progress', phase: 'build' })).toEqual({
+        tone: 'danger', text: recovery?.remedy,
     });
 });
 

@@ -8,6 +8,7 @@ import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import {
   SESSION_HELP_LINES,
+  SESSION_HISTORY_VALUE_FLAGS,
   SESSION_NESTED_SUBCOMMAND_HELP_LINES,
   SESSION_SUBCOMMAND_HELP_LINES,
   SESSION_TOP_LEVEL_HELP_LINES,
@@ -113,7 +114,7 @@ export async function handleSessionCommand(
         // local and guarantees they cannot reach credential or runtime setup.
         const historyPositionals = readCommandPositionals(argv, {
           startIndex: 1,
-          valueFlags: ['--tail', '--limit', '--format', '--machine-id'],
+          valueFlags: SESSION_HISTORY_VALUE_FLAGS,
         });
         if (!historyPositionals[0]) {
           throw Object.assign(new Error(`Usage: ${SESSION_HELP_LINES.history}`), {

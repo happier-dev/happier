@@ -12,13 +12,16 @@ import {
     ExternalActionExecutionAuthorizationV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, getActionSpec,
+    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
     buildDeploymentBackupActionInputV1,
     DeploymentBackupRestoreConfirmInputV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { auth } from '@/app/auth/auth';
+import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -69,7 +72,7 @@ describe('P45 installed backup outcome Home mint authorization boundary', () => 
                 installationPublicKey: new Uint8Array(keys.publicKey),
             },
         });
-        return { ...row, installationId: row.installationId! };
+        return { ...row, installationId: row.installationId!, keys };
     }
 
     async function createStoredContent(ownerAccountId: string, kind: string, teamId?: string) {
@@ -218,6 +221,73 @@ describe('P45 installed backup outcome Home mint authorization boundary', () => 
         }, { authentication: 'real' });
         return response;
     }
+
+    it('admits Environment history for a Team owner, a second manager, a deployer and a reader, then refuses revoked membership', async () => {
+        const { owner, requester, stranger, team, member, environment, link, receipt } = await createBackupFixture('team');
+        if (!team) throw new Error('Expected a Team');
+        const addMember = async (mayDeploy: boolean) => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await makeShareEligibleForTest(account.id, owner.id);
+            const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+            if (mayDeploy) await db.deploymentEnvironmentDeployer.create({ data: { environmentId: environment.id,
+                purpose: 'deploy', principalKind: 'account', principalId: account.id, createdByAccountId: owner.id } });
+            return membership;
+        };
+        await db.machineGrant.deleteMany({ where: { machineId: member.id } });
+        const deployer = await addMember(true);
+        const reader = await addMember(false);
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { deployerMode: 'chosen' } });
+        const target = { serverId, environmentId: environment.id, targetLinkId: link.id, deploymentId: receipt.id,
+            machineId: member.id, installationId: member.installationId, expectedRevision: environment.revision, configRevision: 1 };
+        const action = 'deployments.backups.history';
+        const input = buildDeploymentBackupActionInputV1(action, target);
+        for (const [accountId, audience] of [[owner.id, 'operator'], [requester.id, 'operator'],
+            [deployer.accountId, 'operator'], [reader.accountId, 'reader']] as const) {
+            const response = await mintOverHttp(action, accountId, member.id, input);
+            expect(response.statusCode, response.body).toBe(200);
+            const { token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            expect(await auth.verifyExternalActionExecutionAuthorization(token)).toMatchObject({ accountId,
+                environmentId: environment.id, deploymentBackupHistoryAudience: audience });
+            if (audience === 'reader') {
+                const signedTarget = { kind: 'machine' as const, machineId: member.id };
+                const verify = (effectActionId: string, path: string, routeInput: unknown) =>
+                    verifyExternalActionDomainExecutionRequest({ authorizationToken: token, effectActionId,
+                        encodedTarget: encodeExternalActionResolvedTargetV1(signedTarget), method: 'GET', path, body: undefined, routeInput,
+                        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: token, effectActionId, target: signedTarget,
+                            installationId: member.installationId, requestId: binding.requestId, method: 'GET', path, privateKey: member.keys.secretKey }),
+                    });
+                const get = 'deployments.environments.get';
+                const spec = getActionSpec(get);
+                if (!spec.serverTransport) throw new Error('Expected the Environment metadata transport');
+                const readEnvironment = (environmentId: string) => {
+                    const routeInput = { serverId, environmentId };
+                    return verify(get, bindHomeDomainHttpRequestV1({ transport: spec.serverTransport!, inputSchema: spec.inputSchema, input: routeInput }).path, routeInput);
+                };
+                expect(await readEnvironment(environment.id)).toMatchObject({
+                    acceptedDeploymentReceipt: { read: { environmentId: environment.id, contentCustody: true } },
+                });
+                expect(await readEnvironment('other-environment')).toBeNull();
+                const readArtifact = (id: string) => verify(action, `/v1/artifacts/${id}`, { id });
+                expect(await readArtifact(environment.contentArtifactId!)).toBeNull();
+                expect(await readArtifact(receipt.contentArtifactId!)).toBeNull();
+            }
+        }
+        const inventory = 'deployments.backups.inventory';
+        const inventoryDenied = await mintOverHttp(inventory, reader.accountId, member.id, buildDeploymentBackupActionInputV1(inventory, target));
+        expect([403, 409]).toContain(inventoryDenied.statusCode);
+        const foreignEnvironment = await mintOverHttp(action, reader.accountId, member.id, { ...input, environmentId: 'other-environment' });
+        expect([403, 409]).toContain(foreignEnvironment.statusCode);
+        expect(foreignEnvironment.json()).not.toHaveProperty('token');
+        const absentMachine = crypto.randomUUID();
+        const absentCarrier = await mintOverHttp(action, stranger.id, absentMachine, { ...input, machineId: absentMachine });
+        await db.teamMembership.update({ where: { id: reader.id }, data: { status: 'suspended' } });
+        for (const accountId of [stranger.id, reader.accountId]) {
+            const response = await mintOverHttp(action, accountId, member.id, input);
+            expect(response.statusCode).toBe(absentCarrier.statusCode);
+            expect(response.json()).toMatchObject({ error: absentCarrier.json().error });
+            expect(response.json()).not.toHaveProperty('token');
+        }
+    });
 
     it('stamps admitted Environment owning Account for a distinct admitted requester across all four backup actions, refuses caller-supplied owner, omits for Team, and refuses foreign requester', async () => {
         const accountOwned = await createBackupFixture('account');

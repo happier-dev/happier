@@ -232,6 +232,7 @@ export type UpdateEvent = {
     type: 'new-machine';
     managedMachineRef: ManagedMachineRefV1 | null;
     managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
+    rentalWakeOwnerAccountId?: string | null;
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     keyBasis?: MachineKeyBasisV1;
     kind?: MachineKind;
@@ -259,6 +260,7 @@ export type UpdateEvent = {
     type: 'update-machine';
     managedMachineRef?: ManagedMachineRefV1 | null;
     managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
+    rentalWakeOwnerAccountId?: string | null;
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     keyBasis?: MachineKeyBasisV1;
     machineId: string;
@@ -374,7 +376,7 @@ export type UpdateEvent = {
 
 // === EPHEMERAL EVENT TYPES (Transient) ===
 
-export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionFollowReceiverWakeV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
+export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' | 'hosted-voice-conversation-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionFollowReceiverWakeV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
     type: 'activity';
     id: string;
     active: boolean;

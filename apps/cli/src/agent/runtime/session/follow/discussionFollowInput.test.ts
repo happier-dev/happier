@@ -1,3 +1,4 @@
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -480,9 +481,9 @@ it.each([false, true])('projects Discussion Session participants through compose
 });
 
 it.each([false, true])('admits a human-addressed original into existing Machine Pending without inventing a causal Session or steering a busy turn (reference: %s)', async withReference => {
-  const reference = { kind: 'happier.composerReference', ref: 'composerReference:issue-42', label: 'Issue 42',
-    token: '[Issue 42](happier-ref:composerReference:issue-42)',
-    composerReference: { pluginId: 'acme.issues', localId: 'issues' }, composerReferenceTrigger: '@' };
+  const payload = buildComposerReferenceMentionPayloadV1({ reference: { pluginId: 'acme.issues', localId: 'issues' },
+    candidate: { id: 'issue-42', label: 'Issue 42' }, trigger: '@' });
+  const reference = { ...payload, token: `[Issue 42](happier-ref:${payload.ref})` };
   const entry = { source: { pluginId: 'happier.triage', localId: 'internal' },
     kindId: 'task', collisionScope: 'account:requester', entryId: 'task-42' };
   if (withReference) {
@@ -697,7 +698,7 @@ it.each(['typed', 'text'] as const)('refuses a non-Session Workflow producer wit
   expect(http.request.mock.calls.some(([request]) => new URL(request.url).pathname.endsWith('/participants'))).toBe(false);
 });
 
-it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s Session as next-Turn information even under Everything', async mode => {
+it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s Session as next-Turn information when its parent is unavailable', async mode => {
   const reviewerId = 'c223456789012345678901234';
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
   const machineKey = new Uint8Array(32).fill(41);
@@ -719,14 +720,18 @@ it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s
   const resourceTransport = http.request.getMockImplementation()!;
   http.request.mockImplementation(async (request: { url: string }) => {
     const response = await resourceTransport(request);
-    return new URL(request.url).pathname.endsWith('/messages') ? { ...response, data: { ...response.data, messages: [
+    const url = new URL(request.url);
+    if (!url.pathname.endsWith('/messages')) return response;
+    const messageId = url.searchParams.get('messageId');
+    return { ...response, data: { ...response.data, messages: messageId === message.id ? [
       { ...message, authorAccountId: 'foreign-owner', accountActor: { ...actor, accountId: 'foreign-owner' },
+        replyTarget: { kind: 'message', messageId: 'unavailable-parent' } satisfies DiscussionReplyTargetV1,
         content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Use the smaller change.' }] } },
         addressingV1: { ...message.addressingV1, watcherSessionIds: [sessionId] },
         producerV1: { v: 1, kind: 'agent', sessionId: reviewerId,
           sourceSession: { sourceSessionId: reviewerId, sourceTurnId: 'review-turn', sourceInputId: 'review-input', via: 'action' },
           replyReturn: { serverId: 'home', requestLocalId: 'review-input', acceptedTurnId: 'review-turn', outcome: 'answer' } } },
-    ] } } : response;
+    ] : [] } };
   });
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
@@ -750,6 +755,9 @@ it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s
   expect(readSessionInputRequest(body.meta)).toMatchObject({ discussionAddressing: addressing, returnedAnswer: {
     requestSessionId: reviewerId, requestLocalId: 'review-input', outcome: 'answer', delivery: 'next_turn', senderSessionId: reviewerId } });
   expect(spawnSession).not.toHaveBeenCalled();
+  const discussionMessageReads = http.request.mock.calls.map(([request]) => new URL(request.url))
+    .filter(url => url.pathname === '/v1/discussions/discussion/messages');
+  expect(discussionMessageReads.map(url => url.searchParams.get('messageId'))).toEqual([message.id]);
 });
 
 it.each(['private', 'unavailable', 'shared_bot'] as const)('labels a foreign sender from authorized presentation while leaving private input authority to held custody (%s)', async state => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
 import type { ProjectAccountSnapshotV1 } from '../projects/projectAccountSnapshotV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/workspaceSyncSchemas.js';
+import { buildWorkspaceSyncDestinationOpenInputV1, buildWorkspaceSyncMaterializationOpenInputV1 } from './workspaceSyncAdmissionV1.js';
 import { prepareWorkspaceSyncRequestV1, WorkspaceSyncRequestRowsV1Schema } from './workspaceSyncRequestRowsV1.js';
 import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity.js';
 
@@ -20,8 +21,12 @@ const refused: ActionExecuteResult = { ok: false, errorCode: 'permission_denied'
 const unknown: ActionExecuteResult = { ok: false, errorCode: 'indeterminate', error: 'indeterminate' };
 const created = (requestId: string): ActionExecuteResult => ({ ok: true,
   result: { v: 1, relationshipId: deriveWorkspaceSyncRelationshipId(requestId), created: true } });
+const opened = ({ serverId, workspaceId, machineId, rootPath }: {
+  serverId: string; workspaceId: string; machineId: string; rootPath: string;
+}) => ({ ok: true, result: { kind: 'opened', setup: 'notRequired',
+  workspace: { serverId, workspaceId, machineId, rootPath }, directory: rootPath } } as const);
 
-function account(initial: ProjectAccountSnapshotV1) {
+function account(initial: ProjectAccountSnapshotV1, createId = () => 'new-folder') {
   let snapshot = initial;
   let now = 10;
   let connected = true;
@@ -30,7 +35,7 @@ function account(initial: ProjectAccountSnapshotV1) {
       if (!connected) throw new Error('offline');
       snapshot = change(snapshot);
     },
-      createId: () => 'new-folder', nowMs: () => ++now } });
+      createId, nowMs: () => ++now } });
   return { prepare, read: () => snapshot, loseConnection: () => { connected = false; }, reconnect: () => { connected = true; },
     create: (requestId: string) => prepare('workspace.sync.relationship.create', createInput, requestId) };
 }
@@ -58,7 +63,7 @@ describe("an encrypted person's device in a Sync Action on another person's comp
     expect(device.read()).toEqual(before);
   });
 
-  it('stages Add Machine before Open and withdraws a rejected destination', async () => {
+  it.each([false, true])('stages Add Machine before Open and withdraws a rejected destination (effects attempted: %s)', async effectAttempted => {
     const before = { workspaceRefs: [source, elsewhere], relationships: [link('private', elsewhere.id)] };
     const device = account(before);
     const input = {
@@ -71,20 +76,63 @@ describe("an encrypted person's device in a Sync Action on another person's comp
       } },
     };
     const prepared = await device.prepare('projects.open', input, 'add-computer');
-    expect(prepared.rows.workspaceRefs.map(ref => ref.id)).toEqual([source.id, target.id]);
+    expect(prepared.rows.workspaceRefs).toMatchObject([source,
+      { id: 'new-folder', machineId: target.machineId, rootPath: target.rootPath }]);
     expect(prepared.rows.relationship).toBeUndefined();
     expect(device.read().relationships).toHaveLength(2);
-    const refusal = { ok: true, result: { kind: 'refused', code: 'permission_denied', effectAttempted: false } } as const;
+    const refusal = { ok: true, result: { kind: 'refused', code: 'permission_denied', effectAttempted } } as const;
     expect(await prepared.settle(refusal)).toEqual(refusal);
     expect(device.read()).toEqual(before);
 
     const retry = await device.prepare('projects.open', input, 'add-computer');
-    const opened = { ok: true, result: { kind: 'opened', setup: 'notRequired', workspace: { serverId: target.serverId, workspaceId: target.id,
-      machineId: target.machineId, rootPath: target.rootPath }, directory: target.rootPath } } as const;
-    expect(await retry.settle(opened)).toEqual(opened);
+    const result = opened({ ...target, workspaceId: 'new-folder' });
+    expect(await retry.settle(result)).toEqual(result);
     expect(device.read().relationships).toEqual([before.relationships[0], expect.objectContaining({
       relationshipId: deriveWorkspaceSyncRelationshipId('add-computer'), enabled: true,
     })]);
+  });
+
+  it('settles Add Machine for two computers whose chosen folder is app', async () => {
+    let id = 0;
+    const device = account({ workspaceRefs: [source], relationships: [] }, () => `allocated-${++id}`);
+    const checkout = { serverId: source.serverId, workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath };
+    const destinations = [target, elsewhere].map(ref => ({ ...ref, rootPath: `/work/${ref.machineId}/app` }));
+    const refs = [];
+    for (const destination of destinations) {
+      const requestId = `add-${destination.machineId}`;
+      const request = await device.prepare('projects.open', buildWorkspaceSyncDestinationOpenInputV1({
+        serverId: source.serverId, source: checkout,
+        link: { ...createInput, targetMachineId: destination.machineId, targetPath: destination.rootPath },
+      }), requestId);
+      const ref = request.rows.workspaceRefs.find(ref => ref.machineId === destination.machineId);
+      if (!ref) throw new Error('Add Machine did not stage the chosen checkout');
+      refs.push(ref);
+      await request.settle(opened({ ...ref, workspaceId: ref.id }));
+    }
+
+    expect(device.read().workspaceRefs).toEqual([source, ...destinations.map((destination, index) => expect.objectContaining({
+      id: `allocated-${index + 1}`, machineId: destination.machineId, rootPath: destination.rootPath,
+    }))]);
+    expect(device.read().relationships).toEqual(refs.map(ref => expect.objectContaining({
+      alphaWorkspaceRefId: source.id, betaWorkspaceRefId: ref.id, enabled: true,
+    })));
+  });
+
+  it('stages Copy once when the source ID is app and leaves no link', async () => {
+    const app = { ...source, id: 'app' };
+    const device = account({ workspaceRefs: [app], relationships: [] });
+    const targetPath = '/work/other/app';
+    const request = await device.prepare('projects.open', buildWorkspaceSyncMaterializationOpenInputV1({
+      serverId: app.serverId,
+      source: { serverId: app.serverId, workspaceId: app.id, machineId: app.machineId, rootPath: app.rootPath },
+      targetMachineId: target.machineId, targetPath, workspaceAction: { kind: 'copy_once', contentPolicy },
+    }), 'copy');
+
+    const ref = request.rows.workspaceRefs.find(ref => ref.machineId === target.machineId);
+    expect(ref).toMatchObject({ id: 'new-folder', rootPath: targetPath });
+    if (!ref) throw new Error('Copy once did not stage the chosen checkout');
+    await request.settle(opened({ ...ref, workspaceId: ref.id }));
+    expect(device.read().relationships).toEqual([]);
   });
 
   it('settles an unknown outcome with the next press, never with a second link', async () => {

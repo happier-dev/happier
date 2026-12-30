@@ -66,7 +66,7 @@ describe('Team credential source at existing Action admission', () => {
     const reads: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0][] = [];
     const deps: ActionExecutorDeps = { privateLabelOpen: async request => openPrivateLabelV1(request), homeDomainAction: async request => {
       reads.push(request);
-      if (request.actionId === 'teams.get') return team;
+      if (request.actionId === 'teams.get') return getActionSpec('teams.get').inputSchema?.safeParse(request.input).success ? team : null;
       if (request.actionId === 'teams.credentials.entitled.list') return TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [resource] });
       throw new Error(`Unexpected effect: ${request.actionId}`);
     } };
@@ -75,7 +75,7 @@ describe('Team credential source at existing Action admission', () => {
       resourceId: resource.id, teamName: team.name, accountName: 'Work account' }],
       summary: expect.stringContaining('Build Team’s shared Work account') } });
     expect(reads.map(read => ({ actionId: read.actionId, input: read.input }))).toEqual([
-      { actionId: 'teams.get', input: { teamId: team.id } },
+      { actionId: 'teams.get', input: { v: 1, teamId: team.id } },
       { actionId: 'teams.credentials.entitled.list', input: { teamId: team.id, resourceId: resource.id } },
     ]);
     expect(prepared).toMatchObject({ actionArgs: input });
@@ -86,7 +86,7 @@ describe('Team credential source at existing Action admission', () => {
     const projectedTeam = { ...team, viewerRole };
     const deps: ActionExecutorDeps = { privateLabelOpen: async request => openPrivateLabelV1(request), homeDomainAction: async request => {
       reads.push({ actionId: request.actionId, input: request.input });
-      if (request.actionId === 'teams.get') return projectedTeam;
+      if (request.actionId === 'teams.get') return getActionSpec('teams.get').inputSchema?.safeParse(request.input).success ? projectedTeam : null;
       if (request.actionId === 'teams.list') return { items: viewerRole ? [projectedTeam] : [], nextCursor: null };
       if (request.actionId === 'teams.credentials.entitled.list') {
         return request.input && typeof request.input === 'object' && 'teamIds' in request.input
@@ -99,7 +99,7 @@ describe('Team credential source at existing Action admission', () => {
       .toEqual(viewerRole ? [{ teamId: team.id, resourceId: resource.id, teamName: team.name, accountName: 'Work account' }] : []);
     expect(reads).toEqual([
       { actionId: 'teams.credentials.entitled.list', input: { teamIds: [], resourceIds: [resource.id] } },
-      { actionId: 'teams.get', input: { teamId: team.id } },
+      { actionId: 'teams.get', input: { v: 1, teamId: team.id } },
     ]);
   });
 

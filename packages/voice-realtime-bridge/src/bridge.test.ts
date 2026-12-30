@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
-import { voiceHeartbeatGraceMs, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { emptyHostedVoiceProviderUsage, voiceHeartbeatGraceMs, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import * as bridgeModule from './index.js';
 
 type Wire = { type: string; [key: string]: any }; // Deliberately loose external wire fixture.
@@ -83,18 +83,21 @@ it('keeps a live socket through a 44-second Home restart that starts just before
 });
 
 // Keeps one lease by the rules of the Home's claim, heartbeat and close routes, the 30 seconds to come back included.
-async function lostNetworkFixture() {
+async function lostNetworkFixture(limits?: Partial<bridgeModule.VoiceBridgeLimits>) {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
   cleanup.push(() => vi.useRealTimers());
   const exp = (Date.now() + 600_000) / 1000;
-  const home = { socket: null as string | null, endedAt: null as number | null, seconds: 0, claims: 0, closes: [] as number[],
+  const home = { socket: null as string | null, endedAt: null as number | null, seconds: 0, claims: 0, claimAttempts: 0, closes: [] as number[],
     answersCloses: Promise.resolve() };
   // Another bridge process of the same Home.
   const another = async () => {
     const bridge = bridgeModule.createVoiceRealtimeBridge({
+      limits,
       verifyLease: token => token === 'lease-token' ? { leaseId: 'lease', exp }
+        : token === 'other-token' ? { leaseId: 'other-lease', exp }
         : token === 'expired-token' ? { leaseId: 'lease', exp: Date.now() / 1000 - 1 } : null,
       async claimLease({ sessionId }) {
+        home.claimAttempts++;
         if (home.socket !== null && home.endedAt === null) return { ok: false, reason: 'already_claimed' };
         if (home.endedAt !== null && home.endedAt + 30_000 <= Date.now()) return { ok: false, reason: 'not_found' };
         Object.assign(home, { socket: sessionId, endedAt: null, claims: home.claims + 1 });
@@ -131,8 +134,8 @@ async function lostNetworkFixture() {
 const realTurns = async () => { for (let turn = 0; turn < 40; turn++) await new Promise(resolve => setImmediate(resolve)); };
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await realTurns(); };
 
-it('lets the App back into its call at once when its network was lost without a close', async () => {
-  const { home, dial, open } = await lostNetworkFixture();
+it('lets the App back into its call at capacity when its network was lost without a close', async () => {
+  const { home, dial, open } = await lostNetworkFixture({ maxConcurrentSessions: 1 });
   const lost = await open();
   await pass(4_000);
   lost.send('{"type":"input_audio_buffer.clear"}');
@@ -140,16 +143,26 @@ it('lets the App back into its call at once when its network was lost without a 
   lost.pause(); // Reads and answers nothing from here on, and says no goodbye.
   await pass(3_000);
 
+  await expect(once(dial('other-token'), 'open')).rejects.toThrow('503');
   await open();
   expect(home.closes).toEqual([7]);
   await pass(5_000);
-  await open();
+  const current = await open();
   expect(home).toMatchObject({ claims: 3, endedAt: null, seconds: 12 });
 
-  // Both ask at once: one gets the call, the other one is refused and the call goes on.
+  let settlePrevious!: () => void;
+  home.answersCloses = new Promise<void>(resolve => { settlePrevious = resolve; });
+  const closed = once(current, 'close');
   const both = [dial(), dial()].map(socket => once(socket, 'message').then(() => 'in', () => 'refused'));
+  try {
+    expect(await closed).toEqual([4001, Buffer.from('voice_lease_expired')]);
+    await expect(once(dial('other-token'), 'open')).rejects.toThrow('503');
+    expect(home.claimAttempts).toBe(3);
+  } finally {
+    settlePrevious();
+  }
   expect((await Promise.all(both)).sort()).toEqual(['in', 'refused']);
-  expect(home).toMatchObject({ claims: 4, endedAt: null });
+  expect(home).toMatchObject({ claims: 4, claimAttempts: 4, endedAt: null, closes: [7, 12, 12] });
 });
 
 it('tells a replaced App that is still there with the final close, so that it does not come back in turn', async () => {
@@ -257,9 +270,10 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   options: { measurePrompt?: boolean; allowReconnect?: boolean; llmFailureStatus?: number; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
-    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
+    textTail?: string; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
-    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string> } = {}) {
+    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
+    mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -278,8 +292,13 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         return;
       }
       res.writeHead(200, { 'content-type': 'audio/pcm' });
+      if (options.toolAnswer === 'empty' && body.input !== 'control') {
+        res.end();
+        return;
+      }
       res.write(Buffer.alloc(4800));
       if ((mode === 'interrupt' && body.input.startsWith('Second')) ||
+          (options.toolAnswer === 'interrupted' && body.input === 'Next sentence.') ||
           (options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1)) {
         res.on('close', () => { closed.tts = true; });
       } else res.end();
@@ -324,6 +343,12 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         delta({ content: 'I can check. Starting now' });
         releaseText = finishTools;
       } else finishTools();
+    } else if (options.toolAnswer && requests.length === 2) {
+      delta({ content: "I've started a new Codex session." });
+      releaseText = () => {
+        if (options.toolAnswer === 'interrupted') delta({ content: ' Next sentence.' });
+        end();
+      };
     } else if (mode === 'interrupt' && requests.length === 1) {
       delta({ content: 'First sentence. Second sentence includes ' + 'several words '.repeat(24) + 'and an ending. Unheard tail' });
       res.on('close', () => { closed.llm = true; });
@@ -331,8 +356,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       delta({ content: alternateSpeech ? 'First clause, N' : 'First sentence. N' });
       releaseText = () => {
         delta({ content: options.textTail ?? 'ext sentence.' });
-        if (options.partialTool) {
-          delta({ tool_calls: [{ index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } }] });
+        if (options.cutoffToolArguments !== undefined) {
+          delta({ tool_calls: [{ index: 0, id: 'a', function: { name: 'lookup', arguments: options.cutoffToolArguments } }] });
         }
         if (options.textFinishReason) {
           res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: options.textFinishReason }] }) + '\n\n');
@@ -453,9 +478,11 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       if (claimed.has(leaseId)) return { ok: false, reason: 'already_claimed' };
       claimed.add(leaseId);
       const previous = closedLeases.findLast(lease => lease.leaseId === leaseId);
-      const providerUsage = previous?.providerUsage ?? initialUsage;
+      const providerUsage = previous?.providerUsage ?? initialUsage
+        ?? { ...emptyHostedVoiceProviderUsage, modelRequestCount: 0 };
       return {
         ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000),
+        ...(options.mediaModel ? { supportsImageInput: true } : {}),
         ...(previous ? { attestedDurationSeconds: previous.durationSeconds } : {}),
         ...(providerUsage ? { providerUsage } : {}),
       };
@@ -470,7 +497,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     stt: (alternateSpeech ? bridgeModule.createAssemblyAiStt : bridgeModule.createDeepgramStt)({
       apiKey: 'fake', url: url.replace('http', 'ws'),
     }),
-    llm: bridgeModule.createOpenAiCompatibleLlm({ url: url + '/chat', model: 'fake' }),
+    ...(options.mediaModel ? { nativeGemini: { pricedMedia: true } } : {}),
+    llm: options.mediaModel ?? bridgeModule.createOpenAiCompatibleLlm({ url: url + '/chat', model: 'fake' }),
     ttsForPersona: () => alternateSpeech
       ? bridgeModule.createCartesiaTts({ url: url.replace('http', 'ws') + '/cartesia', apiKey: 'fake', voiceId: 'fake-voice' })
       : { synthesize: bridgeModule.createOpenAiTts({ url: url + '/speech', apiKey: 'fake', voice: 'alloy' }) },
@@ -770,6 +798,54 @@ it('preserves the Home claim refusal when it denies reclaim after disconnect', a
   ]));
 });
 
+it('answers only fresh Hold speech after replaying a completed exchange on a replacement socket', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { allowReconnect: true });
+  const first = f.connect('lease-token', true);
+  const { session: originalSession } = await first.event('session.created');
+  first.send(user);
+  first.send(create);
+  await first.event('response.output_audio.delta');
+  f.release();
+  const answer = await first.event('response.output_audio_transcript.done');
+  expect((await first.event('response.done')).response.status).toBe('completed');
+  first.ws.terminate();
+  expect(await first.closed).toBe(1006);
+  await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
+
+  const resumed = f.connect('lease-token', true);
+  const { session: replacementSession } = await resumed.event('session.created');
+  expect(replacementSession.id).not.toBe(originalSession.id);
+  resumed.send({ type: 'session.update', session: { turn_detection: null } });
+  resumed.send(user);
+  resumed.send({ type: 'conversation.item.create', item: {
+    type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer.transcript }],
+  } });
+  resumed.send({ type: 'input_audio_buffer.clear' });
+  resumed.send(commit);
+  resumed.send(create);
+  // A later control acknowledges that the bridge has already processed the empty Hold.
+  resumed.send({ type: 'output_audio_buffer.clear' });
+  await resumed.event('output_audio_buffer.cleared');
+  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(0);
+
+  resumed.send({ type: 'input_audio_buffer.clear' });
+  resumed.send(append);
+  resumed.send(commit);
+  resumed.send(create);
+  await resumed.event('response.output_audio.delta');
+  f.release();
+  expect((await resumed.event('response.done')).response.status).toBe('completed');
+  expect(f.requests.map(request => request.messages)).toEqual([
+    [{ role: 'user', content: user.item.content[0]!.text }],
+    [
+      { role: 'user', content: user.item.content[0]!.text },
+      { role: 'assistant', content: answer.transcript },
+      { role: 'user', content: 'check vitest' },
+    ],
+  ]);
+  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(1);
+});
+
 it('reserves an interrupted reply on WebSocket loss and counts it on same-token reconnect', async () => {
   const maxLlmOutputTokens = 128;
   const maxTokens = 220;
@@ -1037,10 +1113,10 @@ it('keeps both tool results together when the user speaks before the tools finis
 });
 
 it.each([
-  { trigger: 'speech onset', budget: { maxTokens: 4096 } },
-  { trigger: 'response.cancel', budget: { maxTokens: 4096 } },
-  { trigger: 'response.cancel', budget: undefined },
-])('aborts both upstream transports on $trigger with budget $budget and keeps only heard audio', async ({ trigger, budget }) => {
+  { heardMs: 200, trigger: 'speech onset', budget: { maxTokens: 4096 } },
+  { heardMs: 100, trigger: 'response.cancel', budget: { maxTokens: 4096 } },
+  { heardMs: 100, trigger: 'response.cancel', budget: undefined },
+])('aborts both upstream transports on $trigger with budget $budget and keeps only complete speech in $heardMs ms of heard audio', async ({ trigger, budget, heardMs }) => {
   const maxLlmOutputTokens = 1024;
   const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, budget);
   f.mode('interrupt');
@@ -1060,8 +1136,8 @@ it.each([
   expect(client.ws.readyState).toBe(WebSocket.OPEN);
   expect(client.events.filter(event => event.type === 'error')).toEqual([]);
   client.send({ type: 'response.cancel', response_id: audio.response_id });
-  client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: 100 });
-  await client.event('conversation.item.truncated');
+  client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: heardMs });
+  expect(await client.event('conversation.item.truncated')).toMatchObject({ transcript: 'First sentence.' });
   f.mode('text');
   if (trigger === 'speech onset') client.send(commit);
   else client.send(user);
@@ -1283,9 +1359,12 @@ it('keeps an explicit speech budget and reports when it cuts off a reply', async
   });
 });
 
-it('preserves the spoken prefix and discards a partial tool when the model reaches its output limit', async () => {
+it.each([
+  { name: 'partial JSON', cutoffToolArguments: '{"id":' },
+  { name: 'complete JSON', cutoffToolArguments: '{"id":1}' },
+])('preserves the spoken prefix and discards a tool at the Hosted model output limit ($name)', async ({ cutoffToolArguments }) => {
   const f = await fixture(10_000, false, {}, false, { maxTokens: 50_000 }, undefined, false, {
-    textFinishReason: 'length', partialTool: true,
+    textFinishReason: 'length', cutoffToolArguments,
   });
   const client = f.connect();
   await client.event('session.created');
@@ -1356,7 +1435,9 @@ it('asks the model once more when a reply has neither words nor a tool call', as
   expect(f.requests).toHaveLength(2);
   expect(f.requests[1]?.messages).toEqual(f.requests[0]?.messages);
   client.ws.close();
-  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 20, outputTokens: 10 }));
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 20, outputTokens: 10, modelRequestCount: f.requests.length,
+  }));
 });
 
 it.each([[1, 1], [1.5, 2]])('accounts empty and retried text replies toward the $%s budget', async (maxDollars, attempts) => {
@@ -1378,6 +1459,121 @@ it.each([[1, 1], [1.5, 2]])('accounts empty and retried text replies toward the 
   await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
     inputTokens: 10 * attempts, outputTokens: 5 * attempts, llmUsageIncomplete: false,
   }));
+});
+
+const picture = { type: 'input_image', image_url: 'data:image/png;base64,AA==' };
+const mediaPrices = { inputPerMillionTokens: 1_000, cachedInputPerMillionTokens: 1_000,
+  outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
+const createText = { type: 'response.create', response: { output_modalities: ['text'] } };
+
+it('checks the remaining budget before repeating a media request', async () => {
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, {}, false, { maxDollars: 2, prices: mediaPrices }, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      yield { usage: { input: 1_200, output: 0, cached: 0, imageInputTokens: 1_120 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'Context '.repeat(35) }, picture] } });
+  client.send(createText);
+  expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+  expect(await client.closed).toBe(1008);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toEqual([expect.objectContaining({ parts: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) })]);
+  await vi.waitFor(() => expect(f.closedLeases).toEqual([expect.objectContaining({
+    leaseId: 'lease-token',
+    providerUsage: expect.objectContaining({ inputTokens: 1_200, imageInputTokens: 1_120, outputTokens: 0, llmUsageIncomplete: false }),
+  })]));
+  expect(f.closedLeases[0]?.providerUsage?.interruptedInputTokens ?? 0).toBe(0);
+  expect(f.closedLeases[0]?.providerUsage?.interruptedOutputTokens ?? 0).toBe(0);
+});
+
+it.each([25, 26])('budgets %i exact speech characters while a picture belongs to a running tool', async length => {
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, {}, false, {
+    maxDollars: 2, prices: { ...mediaPrices, ttsPerMillionCharacters: 31_000 },
+  }, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      yield { usage: { input: 1_200, output: 5, cached: 0, imageInputTokens: 1_120 } };
+      yield { calls: [{ id: 'check', type: 'function', function: { name: 'lookup', arguments: '{}' } }] };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: [{ type: 'function', name: 'lookup' }] } });
+  client.send({ ...user, item: { ...user.item, content: [...user.item.content, picture] } });
+  client.send(createText);
+  const first = await client.event('response.done');
+  expect(first.response.output).toMatchObject([{ type: 'function_call', name: 'lookup' }]);
+  expect(requests[0]?.at(-1)?.parts).toContainEqual(expect.objectContaining({ type: 'image' }));
+  const text = 'a'.repeat(length);
+  client.send({ type: 'conversation.item.create', item: {
+    id: 'exact-budget', type: 'force_message', content: [{ type: 'output_text', text }],
+  } });
+  if (length === 25) {
+    const outcome = await Promise.race([
+      client.event('response.done', event => event.response.id !== first.response.id), client.event('error'),
+    ]);
+    expect(outcome).toMatchObject({ type: 'response.done', response: {
+      status: 'completed', output: [{ id: 'exact-budget', content: [{ transcript: text }] }],
+    } });
+    expect(f.synthesis).toEqual([text]);
+    client.ws.close();
+  } else {
+    expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+    expect(await client.closed).toBe(1008);
+    expect(f.synthesis).toEqual([]);
+  }
+  expect(requests).toHaveLength(1);
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 1_200, outputTokens: 5, ttsCharacters: length === 25 ? length : 0,
+  }));
+});
+
+it.each([1.18, 1.26])('estimates the complete media request within the $%s budget', async maxDollars => {
+  const requests: bridgeModule.Message[][] = [];
+  const detail = 'é'.repeat(200);
+  const f = await fixture(10_000, false, {}, false, { maxDollars, prices: mediaPrices }, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      yield { text: 'Ready.' };
+      yield { usage: requests.length === 1
+        ? { input: 1_230, output: 2, cached: 0, imageInputTokens: 1_120 }
+        : { input: 24, output: 2, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ ...user, item: { ...user.item, content: [...user.item.content, picture, { type: 'input_text', text: detail }] } });
+  client.send(createText);
+  if (maxDollars === 1.18) {
+    expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+    expect(await client.closed).toBe(1008);
+    expect(requests).toHaveLength(0);
+    await vi.waitFor(() => expect(f.closedLeases).toEqual([expect.objectContaining({
+      leaseId: 'lease-token',
+      providerUsage: expect.objectContaining({ inputTokens: 0, outputTokens: 0, llmUsageIncomplete: false }),
+    })]));
+  } else {
+    const first = await client.event('response.done');
+    expect(first.response.status).toBe('completed');
+    expect(requests[0]?.[0]).toMatchObject({ parts: [
+      { type: 'text', text: user.item.content[0]!.text }, { type: 'image' }, { type: 'text', text: detail },
+    ] });
+    client.send(user);
+    client.send(createText);
+    expect((await client.event('response.done', event => event.response.id !== first.response.id)).response.status).toBe('completed');
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.[0]).toEqual({ role: 'user', content: user.item.content[0]!.text });
+    client.ws.close();
+    await vi.waitFor(() => expect(f.closedLeases).toEqual([expect.objectContaining({
+      leaseId: 'lease-token',
+      providerUsage: expect.objectContaining({ inputTokens: 1_254, imageInputTokens: 1_120, outputTokens: 4, llmUsageIncomplete: false }),
+    })]));
+  }
 });
 
 it.each([
@@ -1408,6 +1604,104 @@ it.each([
   expect(f.closedLeases[0]?.providerUsage.interruptedInputTokens ?? 0).toBe(0);
 });
 
+it('completes a silent continuation of a Session reply wait without retrying', async () => {
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (messages.at(-1)?.role === 'tool') {
+        yield { finish: 'stop STOP' };
+      } else {
+        yield { calls: [{ id: 'send', function: { name: 'sendSessionMessage', arguments: '{}' } }] };
+      }
+      yield { usage: { input: 20, output: 0, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: [{ type: 'function', name: 'sendSessionMessage' }] } });
+  client.send(user);
+  client.send(create);
+  const first = await client.event('response.done');
+  client.send({ type: 'conversation.item.create', item: {
+    type: 'function_call_output', call_id: 'send', output: JSON.stringify({ status: 'awaiting_reply' }),
+  } });
+  client.send(create);
+  const pending = await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(pending.response).toMatchObject({ status: 'completed', output: [] });
+  expect(requests).toHaveLength(2);
+  expect(f.synthesis).toEqual([]);
+  client.ws.close();
+});
+
+it.each([
+  { ok: true, output: '{"ok":true,"status":"accepted"}', readout: 'The message was queued.' },
+  { ok: false, output: '{"ok":false,"errorCode":"session_not_found"}', readout: 'The message could not be sent.' },
+])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ output, readout }) => {
+  const requests: bridgeModule.Message[][] = [];
+  const call = {
+    id: 'send', providerId: 'provider-send', type: 'function' as const,
+    function: { name: 'sendSessionMessage', arguments: '{"reply":"none"}' },
+  };
+  const providerParts = [{ functionCall: { id: call.providerId, name: call.function.name, args: { reply: 'none' } } }];
+  const send = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'Send the message.' }] } };
+  const question = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is the weather like?' }] } };
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 1) yield { calls: [call], providerParts };
+      else yield { text: 'It is sunny.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  try {
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: [{ type: 'function', name: call.function.name }] } });
+    client.send(send);
+    client.send(create);
+    const sent = await client.event('response.done');
+    expect(sent.response.output).toEqual([expect.objectContaining({ type: 'function_call', call_id: call.id })]);
+
+    client.send(question);
+    client.send(create);
+    const weather = await client.event('response.done', event => event.response.id !== sent.response.id);
+    expect(weather.response.output[0]?.content?.[0]?.transcript).toBe('It is sunny.');
+    expect(f.synthesis).toEqual(['It is sunny.']);
+    const toolResult = { role: 'tool', tool_call_id: call.id, name: call.function.name, providerId: call.providerId };
+    expect(requests[1]?.slice(-4)).toEqual([
+      { role: 'user', content: 'Send the message.' },
+      { role: 'assistant', content: '', tool_calls: [call], providerParts },
+      { ...toolResult, content: 'Still running.' },
+      { role: 'user', content: 'What is the weather like?' },
+    ]);
+
+    client.send({ type: 'conversation.item.create', item: {
+      type: 'function_call_output', call_id: call.id, output,
+    } });
+    client.send({ type: 'conversation.item.create', item: {
+      id: 'receipt', type: 'force_message', role: 'assistant',
+      content: [{ type: 'output_text', text: readout }],
+    } });
+    const receipt = await client.event('response.done', event => ![sent.response.id, weather.response.id].includes(event.response.id));
+    expect(receipt.response.output[0]?.content?.[0]?.transcript).toBe(readout);
+    expect(f.synthesis).toEqual(['It is sunny.', readout]);
+    expect(requests).toHaveLength(2);
+
+    client.send(user);
+    client.send(create);
+    await client.event('response.done', event => ![sent.response.id, weather.response.id, receipt.response.id].includes(event.response.id));
+    expect(requests[2]?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
+    expect(requests[2]?.slice(0, 4)).toEqual([
+      ...requests[1]!.slice(0, 2),
+      { ...toolResult, content: output },
+      { role: 'user', content: 'What is the weather like?' },
+    ]);
+  } finally {
+    client.ws.close();
+  }
+});
+
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {
   const f = await fixture();
   f.mode('tools');
@@ -1433,6 +1727,56 @@ it('creates exactly one response for each user turn and complete tool-result bat
   expect(f.requests[0]?.messages).toEqual([{ role: 'user', content: 'Run checks' }]);
   expect(f.requests[1]?.messages.filter(message => (message as { role: string }).role === 'tool')).toHaveLength(2);
 });
+
+it.each(['complete', 'interrupted', 'empty'] as const)(
+  'retains only the played Voice answer after tool results and interleaved context (%s)', async toolAnswer => {
+    const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { toolAnswer });
+    f.mode('tools');
+    const client = f.connect();
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
+    client.send(user);
+    client.send(create);
+    const first = await client.event('response.done');
+    for (const call_id of ['a', 'b']) client.send({
+      type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+    });
+    client.send(create);
+    const answer = await client.event('response.created', event => event.response.id !== first.response.id);
+    const context = '[Context update]\nCURRENT UI CONTEXT';
+    client.send({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'system', content: [{ type: 'input_text', text: context }],
+    } });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.release();
+    if (toolAnswer === 'interrupted') {
+      const audio = await client.event('response.output_audio.delta', event => event.response_id === answer.response.id);
+      await vi.waitFor(() => expect(client.events.filter(event => event.type === 'response.output_audio.delta'
+        && event.response_id === answer.response.id)).toHaveLength(2));
+      client.send({ type: 'response.cancel', response_id: answer.response.id });
+      client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: 100 });
+      await client.event('conversation.item.truncated');
+    }
+    const done = await client.event('response.done', event => event.response.id === answer.response.id);
+    if (toolAnswer === 'empty') {
+      expect(done.response).toMatchObject({
+        status: 'failed', output: [], status_details: { error: { code: 'voice_upstream_failed' } },
+      });
+    } else {
+      expect(done.response.status).toBe(toolAnswer === 'interrupted' ? 'cancelled' : 'completed');
+    }
+    client.send(user);
+    client.send(create);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(3));
+    expect(f.requests[2]?.messages).toEqual([
+      ...f.requests[1]!.messages,
+      ...(toolAnswer === 'empty' ? [] : [{ role: 'assistant', content: "I've started a new Codex session." }]),
+      { role: 'system', content: context },
+      { role: 'user', content: 'Run checks' },
+    ]);
+    f.release();
+  },
+);
 
 it('says exact words after the tool results without asking the model, and the model knows them in the next turn', async () => {
   const f = await fixture();
@@ -1555,17 +1899,55 @@ it('retains complete earlier turns until the context or lease budget requires tr
   expect(f.closedLeases[0]!.providerUsage!.inputTokens + f.closedLeases[0]!.providerUsage!.outputTokens).toBeLessThan(maxTokens);
 });
 
-it('bounds messages queued without a response request', async () => {
-  const f = await fixture(10_000, false, { maxContextBytes: 200 });
+it('trims complete replayed exchanges and still limits ordinary control messages', async () => {
+  const now = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(now);
+  cleanup.push(() => clock.mockRestore());
+  const f = await fixture(10_000, false, { maxContextBytes: 220, maxMessagesPerSecond: 2 });
   const client = f.connect();
   await client.event('session.created');
-  for (const role of ['system', 'user']) client.send({ type: 'conversation.item.create', item: {
-    type: 'message', role, content: [{ type: 'input_text', text: 'a'.repeat(101) }],
-  } });
-  await vi.waitFor(() => expect(client.events).toContainEqual(expect.objectContaining({
-    type: 'error', error: { code: 'voice_context_limit' },
-  })));
+  const latest = [
+    { role: 'user', content: 'Keep my latest question with every word intact.' },
+    { role: 'assistant', content: 'This is the newest complete answer to that question.' },
+  ];
+  for (const exchange of [
+    [{ role: 'user', content: 'This earlier question should fall out of the model window.' },
+      { role: 'assistant', content: 'Its paired answer should leave with the question.' }],
+    [{ role: 'user', content: 'This middle question should also fall out of the model window.' },
+      { role: 'assistant', content: 'Its paired answer should also leave with the question.' }],
+    latest,
+  ]) {
+    for (const { role, content } of exchange) {
+      client.send({ type: 'conversation.item.create', item: {
+        type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text: content }],
+      } });
+    }
+  }
+  client.send(create);
+  await vi.waitFor(() => {
+    expect(client.events.find(event => event.type === 'error')).toBeUndefined();
+    expect(f.requests[0]?.messages).toEqual(latest);
+  });
+  const clear = { type: 'output_audio_buffer.clear' };
+  for (let i = 0; i < 3; i++) client.send(clear);
+  await vi.waitFor(() => expect(client.events.filter(event => event.type === 'output_audio_buffer.cleared')).toHaveLength(3));
+  client.send(clear);
+  expect((await client.event('error')).error.code).toBe('voice_message_rate_limit');
   expect(await client.closed).toBe(1008);
+});
+
+it.each([
+  { limits: { maxContextBytes: 200 }, closeCode: 1008, errorCode: 'voice_context_limit' },
+  { limits: { maxPayloadBytes: 200 }, closeCode: 1009, errorCode: undefined },
+])('bounds a single queued text item ($closeCode)', async ({ limits, closeCode, errorCode }) => {
+  const f = await fixture(10_000, false, limits);
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'conversation.item.create', item: {
+    type: 'message', role: 'user', content: [{ type: 'input_text', text: 'a'.repeat(201) }],
+  } });
+  if (errorCode) expect((await client.event('error')).error.code).toBe(errorCode);
+  expect(await client.closed).toBe(closeCode);
   expect(f.requests).toHaveLength(0);
 });
 

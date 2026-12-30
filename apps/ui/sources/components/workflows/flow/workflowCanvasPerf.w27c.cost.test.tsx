@@ -376,8 +376,8 @@ describe('W27-C workflow visual canvas & authoring V2 cost contracts', () => {
 
       expect(counters.stepContextTranslations).toBe(0);
       expect(counters.addMenuRenders).toBe(0);
-      expect(screen.root.findByType(WorkflowFlowView).props.runStates.get('step-10')?.[0]?.lifecycle).toBe('completed');
-      expect(screen.root.findByType(WorkflowFlowView).props.runStates.get('step-11')?.[0]?.lifecycle).toBe('running');
+      expect(screen.root.findByType(WorkflowFlowView).props.runStates?.get('step-10')?.[0]?.lifecycle).toBe('completed');
+      expect(screen.root.findByType(WorkflowFlowView).props.runStates?.get('step-11')?.[0]?.lifecycle).toBe('running');
 
       await screen.unmount();
     } finally {

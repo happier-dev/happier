@@ -12,7 +12,7 @@ function parsePort(raw: string): number {
 }
 
 export function parseDevFullArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): DevFullArgs {
-    let port: number | null = env.PORT ? parsePort(env.PORT) : null;
+    let port: number | null = null;
     let killPort = false;
 
     for (let i = 0; i < argv.length; i++) {
@@ -40,7 +40,7 @@ export function parseDevFullArgs(argv: string[], env: NodeJS.ProcessEnv = proces
     }
 
     return {
-        port: port ?? 3005,
+        port: port ?? (env.PORT ? parsePort(env.PORT) : 3005),
         killPort,
     };
 }

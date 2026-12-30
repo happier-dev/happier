@@ -1,4 +1,5 @@
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   connectedAccountCatalogCipherKindV1, openConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -13,7 +14,7 @@ export async function fetchAccountEncryptionConnectedAccountCatalogMigrationCand
   const read = async (key: ConnectedAccountCatalogKeyV1) => {
     const response = await params.request(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`, { method: 'GET' });
     params.assertCurrent?.();
-    if (!response.ok) throw new Error('Connected catalog migration census is unavailable');
+    if (!response.ok) throw await homeDomainReadResponseError(response, 'Connected catalog migration census is unavailable');
     const row = ConnectedAccountCatalogRowReadResponseV1Schema.parse(await response.json());
     params.assertCurrent?.();
     if (row.status === 'absent') return undefined;

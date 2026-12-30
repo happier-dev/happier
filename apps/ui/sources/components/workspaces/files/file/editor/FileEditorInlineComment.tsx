@@ -34,7 +34,11 @@ export function useFileEditorInlineComment(
   onCommentSelection: ((selection: AskSelection) => void) | undefined;
   comment: FileEditorInlineComment | null;
 }> {
-  const [open, setOpen] = React.useState<AskSelection | null>(null);
+  const [open, setOpen] = React.useState<Readonly<{
+    selection: AskSelection;
+    text: string | undefined;
+    savedText: string;
+  }> | null>(null);
   const [body, setBody] = React.useState('');
   const latest = React.useRef(input);
   latest.current = input;
@@ -45,7 +49,9 @@ export function useFileEditorInlineComment(
   // A different file, or the editor leaving, drops the unsaved composer with it.
   React.useEffect(close, [close, input.filePath, input.handle, input.enabled]);
   const onCommentSelection = React.useCallback((selection: AskSelection) => {
-    setOpen(selection);
+    const params = latest.current;
+    const text = params.handle?.getValue();
+    setOpen({ selection, text, savedText: params.savedText ?? text ?? '' });
     setBody('');
   }, []);
   const save = React.useCallback(async () => {
@@ -56,20 +62,19 @@ export function useFileEditorInlineComment(
       params.onError(t('files.reviewComments.errors.empty'));
       return;
     }
-    const live = params.handle?.getValue();
     const result = await askAboutRanges({
       workspaceScope: params.scope,
       filePath: params.filePath,
       ranges: [
         {
-          startLine: open.startLine,
-          endLine: open.endLine,
-          text: open.text,
+          startLine: open.selection.startLine,
+          endLine: open.selection.endLine,
+          text: open.selection.text,
           body: text,
         },
       ],
-      savedText: params.savedText ?? live ?? '',
-      text: live,
+      savedText: open.savedText,
+      text: open.text,
       source: 'file',
       sessionTarget: null,
       includeInPrompt: false,
@@ -81,8 +86,8 @@ export function useFileEditorInlineComment(
     () =>
       open
         ? {
-            startLine: open.startLine,
-            endLine: open.endLine,
+            startLine: open.selection.startLine,
+            endLine: open.selection.endLine,
             close,
             content: (
               <ReviewCommentInlineComposer

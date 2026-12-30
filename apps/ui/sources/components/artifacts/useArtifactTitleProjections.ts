@@ -5,7 +5,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { sync } from '@/sync/sync';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type ArtifactTitleState = Pick<ReturnType<typeof storage.getState>, 'artifacts' | 'profileScope'>;
@@ -25,21 +25,63 @@ const EMPTY_ARTIFACT_PROJECTIONS: readonly never[] = Object.freeze([]);
 const EMPTY_ARTIFACT_TITLES_SCOPE = Object.freeze({ artifacts: Object.freeze([]) });
 
 /** Exact Doc labels consume the canonical opened header, never an independently retained title. */
-export function useArtifactTitleProjections(scope: ServerAccountScope | null, artifactIds: readonly string[], active = true, openedArtifactId?: string | null): readonly (string | null | undefined)[] {
+export function useArtifactTitleProjections(
+    scope: ServerAccountScope | null,
+    artifactIds: readonly string[],
+    active = true,
+    openedArtifactId?: string | null,
+    lifetime?: ServerAccountScopeLifetime,
+): readonly (string | null | undefined)[] {
     const titles = useOpenedArtifactHeaderProjections(scope, artifactIds, artifact => artifact.title ?? null);
     const presentedSignal = useLayoutPresentationSignal();
     const current = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope));
     const artifactIdsKey = artifactIds.join('\u0000');
     const artifactIdsRef = React.useRef(artifactIds);
     artifactIdsRef.current = artifactIds;
+    const addressedLifetime = !current && lifetime && areServerAccountScopesEqual(scope, lifetime.scope) ? lifetime : undefined;
+    const [addressedRead, setAddressedRead] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        key: string;
+        titles: readonly (string | null | undefined)[];
+    }> | null>(null);
+    const readKey = `${scope?.serverId}\u0000${scope?.accountId}\u0000${artifactIdsKey}`;
+    const [absentReadKey, setAbsentReadKey] = React.useState<string | null>(null);
     React.useEffect(() => {
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
         const start = (presented: boolean): (() => void) | void => {
-            if (!active || !presented || !scope || !current) return;
+            if (!active || !presented || !scope) return;
+            if (addressedLifetime) {
+                const ids = artifactIdsRef.current.filter(id => id !== openedArtifactId);
+                if (ids.length === 0) return;
+                const controller = new AbortController();
+                const { signal } = controller;
+                const retired = addressedLifetime.onRetire(() => {
+                    controller.abort();
+                    setAddressedRead(read => read?.lifetime === addressedLifetime ? null : read);
+                });
+                fireAndForget((async () => {
+                    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                    signal.throwIfAborted();
+                    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                    try {
+                        const opened = await account.readArtifactTitles(ids, signal);
+                        if (!signal.aborted) setAddressedRead({
+                            lifetime: addressedLifetime,
+                            key: readKey,
+                            titles: artifactIdsRef.current.map(id => id === openedArtifactId ? undefined : opened.get(id) ?? null),
+                        });
+                    } finally { account.dispose(); }
+                })(), { tag: 'artifacts.hydrateAddressedTitles' });
+                return () => { controller.abort(); retired.dispose(); };
+            }
+            if (!current) return;
             const missingIds = artifactIdsRef.current.filter(id => id !== openedArtifactId && !storage.getState().artifacts[id]?.isDecrypted);
             if (missingIds.length === 0) return;
             const controller = new AbortController();
-            fireAndForget(sync.refreshArtifactsByIds(missingIds, { signal: controller.signal }), { tag: 'artifacts.hydrateTitles' });
+            fireAndForget(sync.refreshArtifactsByIds(missingIds, { signal: controller.signal }).finally(() => {
+                // The read is over: an Artifact it didn't bring has no title on its way.
+                if (!controller.signal.aborted && missingIds.some(id => !storage.getState().artifacts[id])) setAbsentReadKey(readKey);
+            }), { tag: 'artifacts.hydrateTitles' });
             return () => controller.abort();
         };
         let presented = presentedSignal.get();
@@ -51,8 +93,14 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
             stop = start(presented);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [active, scope?.serverId, scope?.accountId, current, artifactIdsKey, openedArtifactId, presentedSignal]);
-    return titles;
+    }, [active, scope?.serverId, scope?.accountId, current, addressedLifetime, artifactIdsKey, openedArtifactId, presentedSignal]);
+    return React.useMemo(() => {
+        if (addressedRead?.lifetime === addressedLifetime && addressedRead?.key === readKey) return addressedRead.titles;
+        // The opened item loads itself, so this read says nothing about it.
+        return absentReadKey === readKey
+            ? titles.map((title, index) => artifactIdsRef.current[index] === openedArtifactId ? title : title ?? null)
+            : titles;
+    }, [absentReadKey, addressedLifetime, addressedRead, openedArtifactId, readKey, titles]);
 }
 
 /** Reads a projection of already hydrated headers without starting another fetch. */

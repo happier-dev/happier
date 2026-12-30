@@ -33,6 +33,12 @@ export function missingParticipantsLabel(accountIds: readonly string[], resolveA
         names: joinList(accountIds.map(id => resolveAccountLabel(id) ?? t('session.collaboration.unnamed'))) });
 }
 
+/** Who can't open what an encrypted Account would post, so it went to nobody. */
+export function readersWithoutKeyLabel(names: readonly (string | null)[]): string {
+    return t('session.collaboration.discussion.reviewedAudience.withoutKey', { count: names.length,
+        names: joinList(names.map(name => name ?? t('session.collaboration.unnamed'))) });
+}
+
 /**
  * One presenter for the typed refusal vocabulary the repository already
  * classifies: the reason a person can act on, not a generic "Failed".
@@ -47,6 +53,9 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'attachment_source_unavailable':
         case 'attachment_source_changed':
         case 'discussion_content_unavailable': return t('common.unavailable');
+        case 'endpoint_offline':
+        case 'server_unreachable':
+        case 'transport_unavailable':
         case 'offline': return t('session.collaboration.discussion.offline');
         case 'locked': return t('session.access.preparing');
         case 'discussion_post_denied': return inSession ? t('session.collaboration.discussion.postDenied') : t('errors.permissionDenied');
@@ -54,11 +63,15 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_access_forbidden':
         case 'discussion_manage_denied': return t('errors.permissionDenied');
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
+        case 'discussion_participant_start_requires_inviter': return t('session.collaboration.discussion.controls.crewInviterFirst');
+        case 'discussion_participant_reads_only': return t('session.collaboration.discussion.controls.crewReadsAlong');
         case 'discussion_invalid_content': return t('session.collaboration.discussion.invalidContent');
         case 'public_share_unavailable': return t('session.collaboration.discussion.guestReplyClosed');
+        case 'discussion_audience_changed': return t('session.collaboration.discussion.reviewedAudience.changed');
         case 'discussion_archived': return t('session.collaboration.discussion.archivedNotice');
         case 'discussion_encryption_mode_mismatch': return t('session.collaboration.discussion.locked');
         case 'discussion_idempotency_conflict': return t('session.collaboration.discussion.idempotencyConflict');
+        case 'discussion_not_found':
         case 'discussions_unavailable': return t('session.collaboration.discussion.unavailable');
         case 'doc_passage_mismatch':
         case 'server_target_mismatch':

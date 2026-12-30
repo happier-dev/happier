@@ -1,0 +1,8 @@
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Red or blue?
+  ↑ 3. [ ] Type something else
+  ❯    Submit
+  +2 more options
+  ↑/↓ to navigate · enter to confirm · esc to cancel

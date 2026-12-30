@@ -112,6 +112,8 @@ type SettingsParentRouteParams = Readonly<{
     edit?: string | string[];
     path?: string | string[];
     machine?: string | string[];
+    presetOnly?: string | string[];
+    presetId?: string | string[];
 }>;
 
 type SettingsParentRoutePresentation = Readonly<{ machineAddPushesWays: boolean }>;
@@ -150,6 +152,13 @@ export function resolveSettingsRouteParentHref(
     // A phone pushes the chosen way to add a machine as Add a machine's query state: Back returns to the ways first.
     if (presentation?.machineAddPushesWays && normalizedPathname === '/settings/machines/add'
         && readMachineAddRoutePath(params?.path)) return normalizedPathname;
+
+    // The page that configures a machine also makes a preset and edits a saved one: Back leads to New preset or to that preset.
+    if (first(params?.presetOnly) === 'true' && /^\/settings\/machines\/add\/[^/]+$/.test(normalizedPathname)) {
+        const presetId = first(params?.presetId);
+        const serverId = first(params?.serverId);
+        return `/settings/machines/presets/${presetId ? encodeURIComponent(presetId) : 'new'}${serverId ? `?serverId=${encodeURIComponent(serverId)}` : ''}`;
+    }
 
     // A phone pushes an open plugin source as the Sources page's query state: Back closes it to the list first.
     if (normalizedPathname === '/settings/plugins/sources' && params?.source !== undefined) return normalizedPathname;
@@ -233,13 +242,14 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
     const structuralParentHref = pluginPageInHub ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
         presentation ?? { machineAddPushesWays: phoneSettings });
     // A nested page opened from search returns to the search, but it is still nested, so it keeps its Back.
-    const topLevel = structuralParentHref?.split('?')[0] === '/settings';
+    const returnViaHistory = (returnToOrigin || pickerContinuation) && router.canGoBack();
+    const topLevel = !returnViaHistory && structuralParentHref?.split('?')[0] === '/settings';
     const parentHref = searchOrigin === '1' ? '/settings' : structuralParentHref;
     const parentPathname = parentHref?.split('?')[0] ?? null;
     const goToParent = React.useCallback(() => {
         if (!parentHref) return;
         const result = runGuardedNavigation(() => {
-            if ((returnToOrigin || pickerContinuation) && router.canGoBack()) {
+            if (returnViaHistory) {
                 router.back();
             } else {
                 router.dismissTo(parentHref as never);
@@ -248,7 +258,7 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
         if (result !== true) {
             fireAndForget(result, { tag });
         }
-    }, [parentHref, returnToOrigin, pickerContinuation, router, tag]);
+    }, [parentHref, returnViaHistory, router, tag]);
     return { parentPathname, topLevel, goToParent };
 }
 

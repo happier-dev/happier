@@ -1,20 +1,27 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { getJiraEntry } from '../../../../jira/src/source/operations.js';
+import { transitionJiraIssue } from '../../../../jira/src/source/writes.js';
+import { host as jiraHost, instance as jiraInstance, issue as jiraIssue, ref as jiraRef } from '../../../../jira/src/source/jiraHttp.test-support.js';
 import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
-import type { PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiDataClient, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
-  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TriageSourceDescriptorV1Schema,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TriageDetailSurfaceInputV1Schema, TriageSourceDescriptorV1Schema,
   type TriageTaskCapabilitiesV1, type TriageTaskFieldV1, type TriageTaskFieldsV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { testkitEntryRef, testkitObservation } from '../../corpus/testkit/observations.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
-import { TriageCreateTaskActionInputV1Schema, TriageEditTaskActionInputV1Schema } from '../../actions/tasksProtocol.js';
+import { TriageCreateTaskActionInputV1Schema, TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../actions/tasksProtocol.js';
 import { TriageListEntriesInputV1Schema } from '../../actions/listEntriesProtocol.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
@@ -26,9 +33,16 @@ import { TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1, TRIAGE_TASK_DRAFT_TITLE_TEST_
 import { TriageDetailStory } from '@happier-dev/triage-sources/ui';
 import { TriageEntryActionControls } from '../header/entryActionControls.js';
 import { TriageTaskStory } from './taskStory.js';
+import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
+import { internalTaskRef } from '../../internalTasks/source.js';
+import { InternalTaskDetail } from '../../internalTasks/detail.js';
+import { withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
+import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
+import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { checkTriageTaskWrite } from './taskWrite.js';
+import { useTriageJob } from './job/useTriageJob.js';
 import { useTriagePostMutationRow } from './useTriagePostMutationRow.js';
 import { toTriageWireObservation } from '../../projection/listWindowWire.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
@@ -66,6 +80,171 @@ function targetedTaskSource(source: TriageEntryRefV1['source'], kindId: string, 
     }] }] }],
   };
 }
+
+it('hands a selected Crew member to the Task only after Create succeeds', async () => {
+  const { configuredInstance: configured, getResult: observation } = createTriageSourceV1Fixture();
+  const choice = { kind: 'crew', crewId: 'incident-crew', crewRowId: 'backend', label: 'Backend' } as const;
+  const onCreated = vi.fn();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-create-who', mountNonce: 'crew-member' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+      configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'Engineering',
+    }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Investigate the outage' }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={onCreated} />),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(configured.instance.source, 'issue', 'create'),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: {
+      selectActionInput: () => ({ kind: 'taskParticipant', choice }),
+      executeAction: ({ input }) => {
+        expect(TriageCreateTaskActionInputV1Schema.parse(input).fields).toEqual({ title: 'Investigate the outage' });
+        return { kind: 'applied', observation };
+      },
+    },
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Who does it' })); });
+  expect(onCreated).not.toHaveBeenCalled();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create and start' })); });
+  expect(onCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ start: { participant: choice },
+    entryRef: { source: configured.instance.source, ...observation.localRef }, sourceInstanceId: configured.instance.sourceInstanceId }));
+});
+
+it.each([
+  { name: 'shares with Edit before assigning one saved Task', person: 'editor-account', share: 'applied', asked: true, retry: false },
+  { name: 'leaves a refused grant to the Home’s assignment policy', person: 'editor-account', share: 'refused', asked: false, retry: false },
+  { name: 'uses the promoted encrypted Task version and retries only the assignment', person: 'editor-account', share: 'applied', asked: true, retry: true },
+  { name: 'retries both the grant and the assignment on the saved Task', person: 'editor-account', share: 'refused', asked: true, retry: true },
+  { name: 'asks on retry after a lost response saved plain Responsible', person: 'editor-account', share: 'refused', asked: true, retry: 'lost' },
+  { name: 'warns when the grant applied but the edit saved no ask', person: 'editor-account', share: 'applied', asked: false, retry: false },
+  { name: 'shows no warning when the grant answer was lost but the edit saved an ask', person: 'editor-account', share: 'lost', asked: true, retry: false },
+  { name: 'creates for oneself without granting or assigning afterward', person: 'viewer-account', share: null, asked: false, retry: false },
+])('$name', async ({ person, share, asked, retry }) => {
+  const configured = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const scope = { serverId: 'fixture-home', accountId: 'viewer-account' };
+  const { getResult } = createTriageSourceV1Fixture();
+  const onCreated = vi.fn();
+  const actions: string[] = [];
+  let grants = 0;
+  let edits = 0;
+  let version = 1;
+  let owner: string | undefined;
+  const localRef = { kindId: 'task', collisionScope: 'personal', entryId: 'guide-task' };
+  const createdRef = { source: configured.instance.source, ...localRef };
+  const createdObservation = { ...getResult, localRef, snapshot: { ...getResult.snapshot, version: 1 } };
+  const createdRow = foldTriageListWindow({ observations: [{ entryRef: createdRef,
+    sourceInstanceId: configured.instance.sourceInstanceId, observedAtMs: 1_000, outcome: createdObservation }],
+    lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [configured.instance.sourceInstanceId],
+    lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_000 }).rows[0]!;
+  const shareRefusal = 'This account cannot share the Task with Sam.';
+  const lostAnswer = 'The grant answer was lost.';
+  const savedNotAsked = 'The task is saved, but Sam couldn’t be given access, so they weren’t asked.';
+  const presentActionFailure = vi.fn(({ failure }: { failure: { errorCode: string } }) => ({
+    reason: failure.errorCode === 'task_access_forbidden' ? shareRefusal
+      : failure.errorCode === 'accountDataUnavailable' ? lostAnswer : null,
+    nextStep: null, technicalDetails: [],
+  }));
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-create-who', mountNonce: 'person' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => {
+      const [opened, setOpened] = React.useState(false);
+      return opened ? <TriageEditTaskScope row={createdRow} instance={configured} disabled={false} onApplied={async () => undefined}>
+        {placement => <>{placement.controls}</>}
+      </TriageEditTaskScope> : <TriageCreateTaskFields sources={[{
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'Happier tasks',
+      }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+        onApplied={async () => undefined} onClose={() => undefined} onCreated={value => {
+          onCreated(value);
+          if (share !== null) setOpened(true);
+        }} />;
+    }),
+    surfaceContext: createSurfaceContextFixture({ accountScope: scope,
+      targetedContributions: targetedTaskSource(configured.instance.source, 'task', 'create', false, ['title', 'assigneeIds']),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: {
+      presentActionFailure,
+      selectActionInput: ({ request }) => {
+        expect(request).toMatchObject({ includeAccountPeople: true });
+        return { kind: 'taskParticipant', choice: { kind: 'person', id: person, label: 'Sam' } };
+      },
+      executeAction: ({ action, input }) => {
+        actions.push(action);
+        const address = { taskId: 'guide-task', ownerAccountId: scope.accountId };
+        const todo = { id: address.taskId, title: 'Update the guide', done: false, createdAt: 1, updatedAt: 1, version,
+          ...(owner === undefined ? {} : { owner }) };
+        if (action === 'tasks/create-v1') {
+          expect(TriageCreateTaskActionInputV1Schema.parse(input).fields).toEqual({ title: 'Update the guide',
+            ...(share === null ? { assigneeIds: [person] } : {}) });
+          return { kind: 'applied', observation: createdObservation };
+        }
+        if (action === 'tasks.internal.share') {
+          expect(input).toEqual({ scope, ...address, principal: { kind: 'account', accountId: person }, accessLevel: 'edit' });
+          grants++;
+          if (share === 'lost') return { status: 'uncertain', reason: 'server_unreachable' };
+          if (share === 'refused' && grants === 1) return { status: 'refused', reason: 'task_access_forbidden' };
+          return { status: 'applied', scope, todo: { ...todo, version: ++version } };
+        }
+        if (action === 'tasks.internal.read') {
+          expect(input).toEqual(address);
+          expect(owner).toBe(person);
+          return { status: 'applied', scope, todo };
+        }
+        expect(action).toBe('tasks.internal.edit');
+        const edit = InternalTaskEditInputSchema.parse(input);
+        edits++;
+        if (retry !== 'lost' || edits === 1) {
+          expect(input).toEqual({ ...address, expectedVersion: version, fields: { owner: person } });
+        } else {
+          expect(edit).toMatchObject({ ...address, expectedVersion: version });
+        }
+        if (edits === 1 && retry === true) return { status: 'refused', reason: 'task_access_forbidden' };
+        const previousOwner = owner;
+        owner = edit.fields?.owner ?? owner;
+        version++;
+        if (edits === 1 && retry === 'lost') return { status: 'uncertain', reason: 'server_unreachable' };
+        // The Home only opens an implicit Ask on a change of Responsible.
+        const canAsk = asked && (share !== 'refused' || grants > 1);
+        const askTo = !canAsk ? undefined : typeof edit.ask === 'object' ? edit.ask.ask
+          : owner !== previousOwner ? owner : undefined;
+        return { status: 'applied', scope, todo: { ...todo, owner, version,
+          ...(askTo === undefined ? {} : { ask: { to: askTo, by: scope.accountId, at: 2 } }) } };
+      },
+    },
+  });
+  mounted.push(fixture);
+  const place = await fixture.queryByRole('button', { name: 'Issue' });
+  if (place != null) await act(async () => { await fixture.press(place); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Who does it' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: share === null ? 'Create task' : 'Create and ask' })); });
+  if (retry) {
+    expect(onCreated).not.toHaveBeenCalled();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
+  }
+  expect(actions).toEqual(['tasks/create-v1', ...(share === null ? [] : ['tasks.internal.share', 'tasks.internal.edit']),
+    ...(retry ? [...(share === 'refused' ? ['tasks.internal.share'] : []),
+      ...(retry === 'lost' ? ['tasks.internal.read'] : []), 'tasks.internal.edit'] : [])]);
+  if (share === 'lost') expect(presentActionFailure).not.toHaveBeenCalled();
+  if (share !== null) {
+    await vi.waitFor(() => {
+      const shown = document.body.textContent ?? '';
+      expect(shown.split(savedNotAsked)).toHaveLength(asked ? 1 : 2);
+      expect(shown.split(shareRefusal)).toHaveLength(!asked && share === 'refused' ? 2 : 1);
+      expect(shown).not.toContain(lostAnswer);
+      if (!asked) expect(shown).not.toContain('Saved at the source');
+    });
+  }
+  expect(onCreated).toHaveBeenCalledExactlyOnceWith({
+    entryRef: { source: configured.instance.source, kindId: 'task', collisionScope: 'personal', entryId: 'guide-task' },
+    sourceInstanceId: configured.instance.sourceInstanceId,
+  });
+});
 
 it('creates once from an error and repairs only its failed origin link before opening the task', async () => {
   const source = createTriageSourceV1Fixture();
@@ -155,6 +334,40 @@ it('creates once from selected Review findings and repairs only the relationship
   expect(await fixture.getByText('triage_tasks_review_forbidden')).toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Repair Review link' })); });
   expect(actions).toEqual(['tasks/create-v1', 'tasks/set-origin-review-v1', 'tasks/set-origin-review-v1']);
+  expect(created).toEqual([{ source: source.configuredInstance.instance.source, ...source.getResult.localRef }]);
+});
+
+it('keeps the mounted create draft after the Home connection fails and applies it once after reconnecting', async () => {
+  const source = createTriageSourceV1Fixture();
+  const inputs: unknown[] = [];
+  const created: TriageEntryRefV1[] = [];
+  let online = false;
+  const fixture = await createPluginUiTestkit({ identity: { instanceId: 'offline-create-draft', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{ configured: source.configuredInstance,
+      sourceInstanceId: source.configuredInstance.instance.sourceInstanceId, displayLabel: 'Engineering' }]}
+      sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Keep my draft' }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={value => created.push(value.entryRef)} />),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create'),
+    }), adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ action, input }) => {
+      expect(action).toBe('tasks/create-v1');
+      inputs.push(TriageCreateTaskActionInputV1Schema.parse(input));
+      if (!online) throw new PluginError({ code: 'server_unreachable' });
+      return { kind: 'applied', observation: source.getResult };
+    } },
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(created).toEqual([]);
+  expect(document.querySelector<HTMLInputElement>('[data-testid="triage-task-draft-title"]')?.value).toBe('Keep my draft');
+  online = true;
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]).toEqual(inputs[0]);
   expect(created).toEqual([{ source: source.configuredInstance.instance.source, ...source.getResult.localRef }]);
 });
 
@@ -405,6 +618,58 @@ function withCreationPlaces(targeted: PluginUiTargetedContributionsV1): PluginUi
     { ...create, role: 'listCreationPlaces', action: { ...create.action, localId: 'list-creation-places' } }] }] }] }] };
 }
 
+it('retries and continues a provider directory from the open destination menu without losing the draft', async () => {
+  const internal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const external = createTriageSourceV1Fixture().configuredInstance;
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create');
+  const other = withCreationPlaces(targetedTaskSource(external.instance.source, 'issue', 'create'));
+  const protocol = own.points[0]!.protocols[0]!;
+  const targetedContributions = { ...own, points: [{ ...own.points[0]!, protocols: [{ ...protocol,
+    contributions: [...other.points[0]!.protocols[0]!.contributions, ...protocol.contributions] }] }] };
+  let reads = 0;
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-place-retry', mountNonce: 'places' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageCreateTaskFields sources={[internal, external].map(configured => ({
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: configured.locator?.displayLabel ?? 'Issues',
+      }))} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+        onApplied={async () => undefined} onClose={() => undefined} />),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+        overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      handlers: { executeAction: ({ action, input }) => {
+        expect(action).toMatchObject({ localId: 'list-creation-places' });
+        if (++reads === 1) throw new Error('Directory unavailable');
+        if (reads === 2) return { kind: 'page', status: 'partial',
+          places: [{ id: 'docs', label: 'Docs', kindId: 'issue', fields: {} }], nextCursor: { v: 1, token: 'repos-next' } };
+        expect(input).toMatchObject({ cursor: { v: 1, token: 'repos-next' } });
+        expect((input as { query?: string }).query ?? '').toBe('');
+        return { kind: 'page', status: 'complete', places: [{ id: 'mobile', label: 'Mobile', kindId: 'issue', fields: {} }] };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  expect(reads).toBe(1);
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  const retry = document.querySelector<HTMLElement>('[role="menuitem"][aria-label^="Retry"]');
+  expect(retry).not.toBeNull();
+  await act(async () => { retry!.click(); });
+  expect(reads).toBe(2);
+  expect(document.body.textContent).toContain('Docs');
+  expect(document.querySelector('[role="menuitemradio"][aria-label^="Docs"]')).not.toBeNull();
+  const more = document.querySelector<HTMLElement>('[role="menuitem"][aria-label^="Show more places"]');
+  expect(more).not.toBeNull();
+  await act(async () => { more!.click(); });
+  expect(reads).toBe(3);
+  const mobile = document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label^="Mobile"]');
+  expect(mobile).not.toBeNull();
+  await act(async () => { mobile!.click(); });
+  expect(document.querySelector('[aria-label^="Where: "]')?.textContent).toContain('Mobile');
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Title"]')?.value).toBe('Update the guide');
+});
+
 it('creates at the place the source names, narrowed by its own places, with the source’s operands and no typed ids', async () => {
   const source = createTriageSourceV1Fixture();
   const placeReads: (string | null)[] = [];
@@ -566,12 +831,12 @@ it('holds Create until there is a title and keeps a rarer property behind the pi
 
 // Delta check 29 (e): a pushed (phone) New task keeps the pushed-page pattern. Its band names the page ("New task"),
 // the destination is a chip in the body with no crumb arrow, and nothing is published to the pane band's crumb.
-it.each([false, true])('places the New task destination in the band beside the list and in the body when pushed (pushed: %s)', async (pushed) => {
+it.each([[false, false], [true, false], [true, true]])('places the New task destination in the head, and in the body only when pushed from a list (pushed: %s, own page: %s)', async (pushed, ownPage) => {
   const source = createTriageSourceV1Fixture();
-  const slot = createTriageTaskDraftCrumbSlotV1();
+  const slot = createTriageTaskDraftCrumbSlotV1(ownPage);
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
   await act(async () => {
-    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-create-crumb', mountNonce: `crumb-${pushed}` },
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-create-crumb', mountNonce: `crumb-${pushed}-${ownPage}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <TriageTaskDraftCrumbSlotContext.Provider value={slot}>
         <TriageCreateTaskFields pushed={pushed} sources={[{ sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
@@ -587,7 +852,7 @@ it.each([false, true])('places the New task destination in the band beside the l
   mounted.push(fixture);
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
   const inBody = document.querySelector(`[data-testid="${TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}"]`) !== null;
-  expect({ published: slot.read() !== null, inBody }).toEqual(pushed ? { published: false, inBody: true } : { published: true, inBody: false });
+  expect({ published: slot.read() !== null, inBody }).toEqual(pushed && !ownPage ? { published: false, inBody: true } : { published: true, inBody: false });
 });
 
 async function mountAssigneeDraft(options: Readonly<{ internal: boolean;
@@ -614,7 +879,7 @@ async function mountAssigneeDraft(options: Readonly<{ internal: boolean;
   return { fixture, saved };
 }
 
-it('picks a Happier task’s assignees from the host people directory, read only once the picker opens', async () => {
+it('keeps the last Happier task owner picked from the host people directory', async () => {
   const requests: HostPeopleDirectoryRequest[] = [];
   const { fixture, saved } = await mountAssigneeDraft({ internal: true, directory: (request) => {
     requests.push(request);
@@ -623,17 +888,272 @@ it('picks a Happier task’s assignees from the host people directory, read only
     ] : [] };
   } });
   expect(requests.every(request => !request.enabled), 'nothing is read before the picker opens').toBe(true);
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
   expect(requests.at(-1)).toEqual({ scope: { serverId: 'fixture-home', accountId: 'viewer-account' }, enabled: true });
   expect(document.querySelector('[placeholder="Separate names with commas"]'), 'a person is picked, never typed').toBeNull();
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace Hopper \u00b7 @grace' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Grace Hopper \u00b7 @grace' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Lee \u00b7 You' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['viewer-account'] }]);
+});
+
+// Present the nested Parent choices from PropertyList through the same menu callback used by the app host.
+function ParentMenuHost({ children }: React.PropsWithChildren) {
+  const host = useOptionalPluginUiPresentationHost()!;
+  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderPopover: popover => {
+    const menu = popover.menu;
+    const parent = popover.open ? menu?.items?.find(item => item.id === 'parent')?.submenu : undefined;
+    if (parent === undefined) return host.renderPopover(popover);
+    return parent.readChoices?.().map(choice => <Button key={choice.id} title={choice.label}
+      onPress={() => menu?.onSelect?.(choice.id, { anchorRef: popover.anchorRef })} />);
+  } }}>{children}</PluginUiPresentationHostProviderInternal>;
+}
+
+it.each([false, true])('keeps task notes and clears source-bound selections on changing destinations (refinement: %s)', async (refine) => {
+  const personal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const external = createTriageSourceV1Fixture().configuredInstance;
+  const parentRow = otherTaskRow('42', 'Release checklist');
+  const personalParent = otherTaskRow('43', 'Personal checklist', undefined,
+    testkitEntryRef({ entryId: '43', source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' }));
+  const sharedFields = ['title', 'body', 'assigneeIds', 'parent'] as const;
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create', false, sharedFields);
+  const remote = withCreationPlaces(targetedTaskSource(external.instance.source, 'issue', 'create', false, [...sharedFields, 'scopeId']));
+  const protocol = remote.points[0]!.protocols[0]!;
+  const targetedContributions = { ...remote, points: [{ ...remote.points[0]!, protocols: [{ ...protocol,
+    contributions: [...protocol.contributions, ...own.points[0]!.protocols[0]!.contributions] }] }] };
+  const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-change-destination', mountNonce: 'places' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <ParentMenuHost><TriageCreateTaskFields sources={[personal, external].map(configured => ({
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: configured.locator?.displayLabel ?? 'Issues',
+      }))} sourcesLoaded sourcesUnavailableReason={null} suggestionRows={[personalParent, parentRow]}
+        draft={{ title: 'Check the release', body: 'Keep these notes' }} onApplied={async () => undefined} onClose={() => undefined} /></ParentMenuHost>),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions, accountScope: { serverId: 'fixture-home', accountId: 'viewer-account' } }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+        overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
+        peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [{ accountId: 'grace-account', name: 'Grace' }] }) }),
+      handlers: { executeAction: ({ action, input }) => {
+        if (action === 'tasks/create-v1') {
+          saved.push(TriageCreateTaskActionInputV1Schema.parse(input));
+          return { kind: 'refused', reason: 'unavailable' };
+        }
+        const { scopeId } = input as { scopeId?: string };
+        return { kind: 'page', status: 'complete', places: scopeId === 'team-a'
+          ? [{ id: 'team-a/issue', label: 'Work item', kindId: 'issue', fields: { scopeId: 'team-a' } }]
+          : [{ id: 'team-a', label: 'Engineering', kindId: 'issue', fields: { scopeId: 'team-a' },
+            ...(refine ? { childScopeId: 'team-a', refusal: { reason: 'example/typeRequired' } } : {}) },
+            { id: 'team-b', label: 'Operations', kindId: 'issue', fields: { scopeId: 'team-b' } }] };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  const pressButton = async (name: string) => act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  const clickRow = async (selector: string, name: string) => act(async () => {
+    const row = [...document.querySelectorAll<HTMLElement>(selector)].find(item => item.getAttribute('aria-label')?.startsWith(name));
+    expect(row, document.body.textContent ?? '').toBeDefined();
+    row!.click();
+  });
+  const menuRows = '[role="menuitemradio"], [role="menuitem"], [role="menuitemcheckbox"]';
+  const pickParent = async (name: string) => {
+    await pressButton('More properties');
+    await pressButton(name);
+  };
+  await clickRow('[role="button"]', 'Issue');
+  await pressButton('Assignees, Unassigned');
+  await clickRow(menuRows, 'Grace');
+  await pressButton('Assignees, Grace');
+  await pickParent('Personal checklist');
+  await pressButton('Create task');
+  expect(saved[0]?.fields).toMatchObject({ assigneeIds: ['grace-account'], parent: personalParent.entryRef });
+  await clickRow('[role="button"]', 'Where: ');
+  await clickRow(menuRows, 'Engineering');
+  if (refine) await pressButton('Work item');
+  await pressButton('Create task');
+  expect(saved[1]?.fields).toEqual({ title: 'Check the release', body: 'Keep these notes', scopeId: 'team-a' });
+  await pickParent('Release checklist');
+  await clickRow('[role="button"]', 'Where: ');
+  await clickRow(menuRows, 'Operations');
+  await pressButton('Create task');
+  expect(saved[2]?.fields).toEqual({ title: 'Check the release', body: 'Keep these notes', scopeId: 'team-b', parent: parentRow.entryRef });
+});
+
+async function typeAssigneeQuery(query: string) {
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search"]')!;
+  await act(async () => {
+    search.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, query);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('keeps an assignee from a continued people page when the picker is reopened', async () => {
+  const { fixture, saved } = await mountAssigneeDraft({ internal: true, directory: (request) => {
+    const [continued, setContinued] = React.useState(false);
+    return {
+      status: request.enabled ? 'ready' : 'idle',
+      retry: () => undefined,
+      searchable: true,
+      people: !request.enabled ? [] : request.query === 'engineering' && continued
+        ? [{ accountId: 'grace-account', name: 'Grace Hopper', handle: '@grace' }]
+        : [{ accountId: 'viewer-account', name: 'Lee', handle: 'You' }],
+      ...(request.query !== 'engineering' || continued ? {}
+        : { continuation: { label: 'Load more', loading: false, load: () => setContinued(true) } }),
+    };
+  } });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  await typeAssigneeQuery('engineering');
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Load more' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Grace Hopper \u00b7 @grace' })); });
+  const picker = { name: 'Assignees, Grace Hopper' };
+  const grace = { name: 'Grace Hopper \u00b7 @grace' };
+  await act(async () => { await fixture.press(await fixture.getByRole('button', picker)); });
+  await expect(fixture.queryByRole('menuitemradio', grace)).resolves.toBeUndefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', picker)); });
+  await expect(fixture.getByRole('menuitemradio', { ...grace, state: { checked: true } })).resolves.toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['grace-account'] }]);
 });
 
+it('keeps a picked assignee named when the draft searches for someone else', async () => {
+  const { fixture, saved } = await mountAssigneeDraft({ internal: true, directory: (request) => ({
+    status: request.enabled ? 'ready' : 'idle',
+    retry: () => undefined,
+    searchable: true,
+    people: !request.enabled ? [] : request.query === 'ann'
+      ? [{ accountId: 'ann-account', name: 'Ann Lee' }]
+      : [{ accountId: 'bob-account', name: 'Bob Jones' }],
+  }) });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Bob Jones' })); });
+  await typeAssigneeQuery('ann');
+  await expect(fixture.getByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['bob-account'] }]);
+});
+
+it('loads repository assignees on open and sends the selected ones with create after switching repositories', async () => {
+  const configured = createTriageSourceV1Fixture().configuredInstance;
+  const targetedContributions = withCreationPlaces(targetedTaskSource(configured.instance.source, 'issue', 'create',
+    false, ['title', 'assigneeIds', 'scopeId'], [], undefined, true));
+  const reads: string[] = [];
+  const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'repository-assignees', mountNonce: 'draft' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'GitHub',
+      }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+        onApplied={async () => undefined} onClose={() => undefined} />),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+        overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      handlers: { executeAction: ({ action, input }) => {
+        if (typeof action === 'object' && action.localId === 'list-creation-places') {
+          const request = input as { scopeId?: string; includeAssignees?: boolean };
+          const places = ['Docs', 'Mobile'].map(id => ({
+            id, label: id, kindId: 'issue', fields: { scopeId: id }, assigneeDirectoryScopeId: id,
+          }));
+          if (request.scopeId === undefined) return { kind: 'page', status: 'complete', places };
+          if (request.includeAssignees === true) reads.push(request.scopeId);
+          const login = request.scopeId === 'Docs' ? 'ada' : 'grace';
+          return { kind: 'page', status: 'complete', places: places.filter(p => p.id === request.scopeId)
+            .map(p => ({ ...p, ...(request.includeAssignees ? { taskFieldChoices: { assigneeIds: [{ id: login, label: login }] } } : {}) })) };
+        }
+        saved.push(TriageCreateTaskActionInputV1Schema.parse(input));
+        return { kind: 'refused', reason: 'unavailable' };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  const press = async (role: 'button' | 'menuitemcheckbox' | 'menuitemradio', name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  };
+  await press('button', 'Docs');
+  expect(reads).toEqual([]);
+  await press('button', 'Assignees, Unassigned');
+  expect(reads).toEqual(['Docs']);
+  await press('menuitemcheckbox', 'ada');
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await press('menuitemradio', 'Mobile');
+  expect(reads).toEqual(['Docs']);
+  await press('button', 'Assignees, Unassigned');
+  expect(reads).toEqual(['Docs', 'Mobile']);
+  await press('menuitemcheckbox', 'grace');
+  await press('button', 'Create task');
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Update the guide', scopeId: 'Mobile', assigneeIds: ['grace'] }]);
+});
+
+it('drops a GitHub person when the draft moves to Happier tasks', async () => {
+  const personal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const { configuredInstance: github, getResult } = createTriageSourceV1Fixture();
+  const fields = ['title', 'assigneeIds'] as const;
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create', false, fields);
+  const remote = withCreationPlaces(targetedTaskSource(github.instance.source, 'issue', 'create',
+    false, [...fields, 'scopeId'], [], undefined, true));
+  const protocol = remote.points[0]!.protocols[0]!;
+  const targetedContributions = { ...remote, points: [{ ...remote.points[0]!, protocols: [{ ...protocol,
+    contributions: [...protocol.contributions, ...own.points[0]!.protocols[0]!.contributions] }] }] };
+  const writes: string[] = [];
+  const onCreated = vi.fn();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'repository-assignees', mountNonce: 'changed-source' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[
+      { configured: personal, sourceInstanceId: personal.instance.sourceInstanceId, displayLabel: 'Happier tasks' },
+      { configured: github, sourceInstanceId: github.instance.sourceInstanceId, displayLabel: 'GitHub' },
+    ]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={onCreated} />),
+    surfaceContext: createSurfaceContextFixture({ targetedContributions, accountScope: { serverId: 'fixture-home', accountId: 'viewer-account' } }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: {
+      selectActionInput: ({ request }) => {
+        expect(request).toMatchObject({ people: [{ id: 'ada', label: 'Ada' }] });
+        return { kind: 'taskParticipant', choice: { kind: 'person', id: 'ada', label: 'Ada' } };
+      },
+      executeAction: ({ action, input }) => {
+        if (typeof action === 'object' && action.localId === 'list-creation-places') return {
+          kind: 'page', status: 'complete', places: [{ id: 'docs', label: 'Docs', kindId: 'issue',
+            fields: { scopeId: 'docs' }, assigneeDirectoryScopeId: 'docs',
+            taskFieldChoices: { assigneeIds: [{ id: 'ada', label: 'Ada' }] } }],
+        };
+        writes.push(String(action));
+        expect(action).toBe('tasks/create-v1');
+        expect(TriageCreateTaskActionInputV1Schema.parse(input)).toMatchObject({ kindId: 'task' });
+        expect(TriageCreateTaskActionInputV1Schema.parse(input).fields).toEqual({ title: 'Update the guide' });
+        return { kind: 'applied', observation: { ...getResult, localRef: { kindId: 'task', collisionScope: 'personal', entryId: 'guide-task' } } };
+      },
+    },
+  });
+  mounted.push(fixture);
+  const press = async (role: 'button' | 'menuitemradio', name: string) => {
+    const target = await fixture.queryByRole(role, { name });
+    expect(target, `Looking for ${name} in ${document.body.textContent}`).toBeDefined();
+    await act(async () => { await fixture.press(target!); });
+  };
+  await press('button', 'Docs, GitHub');
+  await press('button', 'Who does it');
+  expect(document.body.textContent).toContain('Ada');
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await act(async () => {
+    const personalPlace = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find(row => row.getAttribute('aria-label')?.includes('Happier tasks') || row.getAttribute('aria-label') === 'Issue');
+    expect(personalPlace, document.body.textContent ?? '').toBeDefined();
+    personalPlace!.click();
+  });
+  await press('button', 'Create task');
+  expect(writes).toEqual(['tasks/create-v1']);
+  expect(onCreated).toHaveBeenCalledOnce();
+});
+
 it('never offers a typed assignee field where the source has no people directory for a draft', async () => {
   const { fixture } = await mountAssigneeDraft({ internal: false });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
   expect(document.querySelector('[placeholder="Separate names with commas"]')).toBeNull();
   await expect(fixture.getByRole('menuitem', { name: 'Assign people once the task is created' })).resolves.toBeDefined();
 });
@@ -758,15 +1278,147 @@ it('keeps message context and an optional Session link through create, and shows
   expect(saved).toHaveLength(1);
 });
 
+it('lets a person leave out and put back Discussion quotes before saving them with their own notes', async () => {
+  const source = createTriageSourceV1Fixture();
+  const originDiscussion = { serverId: 'home-a', discussionId: 'discussion-a', title: 'Release checklist', quotes: [
+    { messageId: 'one', author: 'Alice', authorAccountId: 'my-account', text: 'First line\n> **quoted Markdown**' },
+    { messageId: 'three', author: 'Bob', text: 'Second quote' },
+  ] };
+  const writes: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'discussion-create', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+      configured: source.configuredInstance, sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
+      displayLabel: 'Engineering',
+    }]} sourcesLoaded sourcesUnavailableReason={null}
+      draft={TriageTaskDraftV1Schema.parse({ title: 'Editable title', body: 'Own notes', originDiscussion })}
+      onApplied={async () => undefined} onClose={() => undefined} />),
+    surfaceContext: createSurfaceContextFixture({
+      accountScope: { serverId: 'home-a', accountId: 'my-account' },
+      targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create', false,
+        ['title', 'body', 'discussion']),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ input }) => {
+      writes.push(TriageCreateTaskActionInputV1Schema.parse(input));
+      return { kind: 'applied', observation: source.getResult };
+    } },
+  });
+  mounted.push(fixture);
+  expect(document.body.textContent).toContain('You');
+  expect(document.body.textContent).not.toContain('Alice');
+  expect(document.body.textContent).toContain('Second quote');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });
+  expect(document.body.textContent).not.toContain('Second quote');
+  expect(document.body.textContent).toContain('1 message left out');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Put back' })); });
+  expect(document.body.textContent).toContain('Second quote');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  // A tracker's own readers get the kept words with the task.
+  expect(document.body.textContent).toContain('Visible to everyone who can read');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(writes.map(write => write.fields)).toEqual([{
+    title: 'Editable title', body: '> **Alice**\n>\n> First line\n> > **quoted Markdown**\n\nOwn notes',
+    discussion: { serverId: 'home-a', discussionId: 'discussion-a' },
+  }]);
+});
+
+it.each(['readable', 'ambiguous', 'denied'] as const)('shows saved quote faces using the same linked Discussion read (%s)', async (access) => {
+  const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const entryRef = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal' });
+  const observation = testkitObservation({ sourceInstanceId: instance.instance.sourceInstanceId });
+  const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
+    configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
+    lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_000 }).rows[0]!;
+  const discussion = { serverId: 'home-a', discussionId: 'thread-1' };
+  const notes = '> **Alice**\n>\n> One\n\n> **Bob**\n>\n> Two\n\n> **bob**\n>\n> Three';
+  const exact = createTriageSourceV1Fixture().detailInput;
+  const launchInput = TriageDetailSurfaceInputV1Schema.parse({ ...exact, instance,
+    observation: { ...exact.observation, entryRef }, detailData: { state: 'unstarted', notes } });
+  const actions: string[] = [];
+  function Faces({ children }: { children: React.ReactNode }) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host,
+      renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} />,
+    }}>{children}</PluginUiPresentationHostProviderInternal>;
+  }
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'saved-discussion-quotes', mountNonce: access },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(context => <Faces>
+      <TriageEditTaskScope row={row} instance={instance} disabled={false}
+        taskFields={{ discussion }} onApplied={async () => undefined}>
+        {({ linkedDiscussion }) => <>
+          {linkedDiscussion && <TriageTaskDiscussionLink discussion={linkedDiscussion} />}
+          <InternalTaskDetail {...context}
+            launchInput={withInternalTaskDiscussionQuoteAuthors(launchInput, linkedDiscussion?.read?.quoteAuthorAccounts)} />
+        </>}
+      </TriageEditTaskScope>
+    </Faces>),
+    surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: discussion.serverId, accountId: 'alice-id' },
+      targetedContributions: targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'edit', false, ['discussion']) }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ action }) => {
+      if (typeof action === 'string') actions.push(action);
+      if (action === 'discussion.get') {
+        if (access === 'denied') throw new Error('Discussion unavailable to this viewer');
+        return { discussion: { title: 'Release checklist', capabilities: { postMessages: true }, participantAccounts: [
+          { v: 1, accountId: 'alice-id', profile: { name: 'Alice' } },
+          { v: 1, accountId: 'bob-id', profile: { name: 'Bob' } },
+          ...(access === 'ambiguous' ? [{ v: 1, accountId: 'other-alice', profile: { name: 'Alice' } }] : []),
+        ] } };
+      }
+      throw new Error(`Unexpected action ${action}`);
+    } },
+  });
+  mounted.push(fixture);
+  await fixture.findByRole('link', { name: access === 'denied' ? 'A Discussion' : 'Release checklist' });
+  await expect(fixture.getByText(access === 'readable' ? 'You' : 'Alice')).resolves.toBeDefined();
+  await expect(fixture.getByText(access === 'readable' ? 'Face: alice-id' : 'Face: Alice')).resolves.toBeDefined();
+  await expect(fixture.getByText(access === 'denied' ? 'Face: Bob' : 'Face: bob-id')).resolves.toBeDefined();
+  await expect(fixture.getByText('Face: bob')).resolves.toBeDefined();
+  expect(actions).toEqual(['discussion.get']);
+});
+
+type NativeTaskTest = Readonly<{
+  entryRef: TriageEntryRefV1;
+  instance: typeof jiraInstance;
+  opening: Extract<Awaited<ReturnType<typeof getJiraEntry>>, { kind: 'present' }>;
+  read: () => ReturnType<typeof getJiraEntry>;
+  transition: (input: unknown) => ReturnType<typeof transitionJiraIssue>;
+}>;
+
+function withTaskEditorData(dataClient: PluginUiDataClient | undefined, surface: ReturnType<typeof defineUiSurface>): typeof surface {
+  if (dataClient === undefined) return surface;
+  return context => React.cloneElement(surface(context) as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
+}
+
 async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: boolean; truncated?: boolean; readFailed?: boolean;
   fields?: readonly TriageTaskFieldV1[]; values?: TriageTaskFieldsV1; transitions?: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
   nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
   relationRowsLoading?: boolean;
-  refuse?: boolean; viewerAccountId?: string; assigneeLabel?: string | null;
+  refuse?: boolean | string; viewerAccountId?: string; assigneeLabel?: string | null;
+  peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
+  internal?: true;
+  entryRef?: TriageEntryRefV1;
+  dataClient?: PluginUiDataClient;
+  jobStory?: true;
+  childrenRelations?: Readonly<{ total: number; entries: readonly TriageEntryRefV1[] }>;
+  readRelations?: (input: unknown) => Promise<PluginActionResultById['tasks.internal.list']>;
+  openRelation?: (selection: TriageEntryRefV1 | null) => void;
+  native?: NativeTaskTest;
   labelOutcome?: 'refused' | 'uncertain';
+  transitionOffline?: true;
+  setUnsavedChanges?: (isDirty: boolean) => void;
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
+  holdNotesReread?: Promise<void>;
   recoveryValues?: TriageTaskFieldsV1;
+  writeTask?: (edit: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>) => Promise<Readonly<{ values: TriageTaskFieldsV1; version: number }>>;
   version?: number;
   snapshotCapabilities?: TriageTaskCapabilitiesV1;
   /** Mount the detail as the PRs & Issues page does: a tabbed source's report story and the action row's ⋯. */
@@ -777,17 +1429,27 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   notTask?: true;
   labelColors?: readonly Readonly<{ name: string; colorToken: string }>[] }> = {}) {
   const sourceFixture = createTriageSourceV1Fixture();
-  const source = { ...sourceFixture, configuredInstance: { ...sourceFixture.configuredInstance,
-    binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding } };
-  const entryRef = testkitEntryRef();
-  const base = testkitObservation();
+  const configuredInstance = options.native?.instance ?? (options.internal ? INTERNAL_TASK_SOURCE_RECORD_V1.value.configured : {
+    ...sourceFixture.configuredInstance,
+    binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding,
+  });
+  const entryRef = options.native?.entryRef ?? options.entryRef ?? testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal' } : {});
+  const base = testkitObservation({ sourceInstanceId: configuredInstance.instance.sourceInstanceId });
+  const opening = options.native?.opening;
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
-  const observation = { ...base, outcome: { ...base.outcome, snapshot: { ...base.outcome.snapshot,
+  const observation = { ...base, outcome: { ...base.outcome, ...(opening ? {
+    locator: opening.locator, viewer: opening.viewer,
+  } : {}), snapshot: { ...(opening?.snapshot ?? base.outcome.snapshot),
     ...(options.version === undefined ? {} : { version: options.version }),
     ...(options.truncated ? { projectionTruncated: true as const } : {}),
     ...(options.assigneeLabel === undefined ? {} : { assigneeLabel: options.assigneeLabel }),
     ...(options.snapshotCapabilities === undefined ? {} : { taskCapabilities: options.snapshotCapabilities }),
     ...(options.labelColors === undefined ? {} : { labelColors: options.labelColors }),
+    ...(options.readRelations === undefined ? {} : { relations: {
+      blockedBy: options.values?.blockedBy ?? [],
+      ...(options.values?.parent == null ? {} : { parent: options.values.parent }),
+      ...(options.childrenRelations === undefined ? {} : { children: options.childrenRelations }),
+    } }),
     ...(options.nativeLabel === undefined ? {} : { state: { presentation: 'active' as const, nativeLabel: options.nativeLabel } }) } } };
   const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
     configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
@@ -809,24 +1471,34 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   let sourceValues = initialValues;
   let sourceVersion = options.version;
   let refresh!: () => Promise<void>;
+  let setEditorVisible!: React.Dispatch<React.SetStateAction<boolean>>;
   await act(async () => {
     fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-edit', mountNonce: `edit-${mounted.length}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-      surface: defineUiSurface(() => {
-        const detail = useTriagePostMutationRow(row, lanes);
+      surface: withTaskEditorData(options.dataClient, defineUiSurface(() => {
+        const [editorVisible, setVisible] = React.useState(true);
+        setEditorVisible = setVisible;
+        const detail = useTriagePostMutationRow(row, lanes, undefined, undefined, undefined,
+          { observeTaskInventory: options.readRelations !== undefined });
+        const jobRead = useTriageJob({ entryRef: options.jobStory ? entryRef : null, inventory: detail.taskInventory });
         refresh = detail.completePostMutation;
         const [relationWindow, setWindow] = React.useState<Readonly<{ rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][]; loading: boolean }>>({
           rows: [row, ...(options.relationRows ?? [])],
           loading: options.relationRowsLoading === true,
         });
         setRelationWindow = setWindow;
-        const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={source.configuredInstance} disabled={false}
+        if (!editorVisible) return options.native === undefined ? null : <TriageTaskRowStatusControl
+          address={{ entryRef, sourceInstanceId: observation.sourceInstanceId, lastKnownLocator: observation.outcome.locator }}
+          task={{ category: 'started', statusLabel: 'In progress', relations: null,
+            transitions: options.transitions ?? [] }} sourceName="Jira" onApplied={async () => undefined} />;
+        const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={configuredInstance} disabled={false}
           {...(options.reading ? { reading: true } : {})}
-          taskFields={detail.exactRead?.taskFields} taskVersion={detail.exactRead?.taskVersion} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async () => {
+          taskFields={detail.exactRead?.taskFields} taskVersion={detail.exactRead?.taskVersion} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async (refreshOptions) => {
             rereads++;
             if (options.rereadFails) throw new Error('Refresh unavailable');
-            await detail.completePostMutation();
+            await detail.completePostMutation(refreshOptions);
           }}
+          taskInventory={options.readRelations === undefined ? undefined : detail.taskInventory}
           relationRows={relationWindow.rows}
           {...(relationWindow.loading ? { relationRowsLoading: true } : {})}>
           {(task) => options.storyPlacement ? <>
@@ -836,26 +1508,41 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
               reviewPreparation="unsupported" leading={(verbs) => task.lead?.(verbs) ?? verbs} onAction={() => undefined} />
             {options.reading ? null : <TriageDetailStory kind="report"><Text value="The checkout stays disabled." /></TriageDetailStory>}
           </> : <>{task.lead?.()}{task.controls}<TriageTaskStory task={task}
+            {...(options.jobStory ? { entryRef, sourceInstanceId: observation.sourceInstanceId, jobRead } : {})}
             notes={typeof detail.exactRead?.taskFields?.body === 'string' ? <Text value={detail.exactRead.taskFields.body} /> : null}
             renderAgentStep={() => null} /></>}
         </TriageEditTaskScope>;
         return options.storyPlacement
           ? <TriageTaskControlsPlacementContext.Provider value="story">{scoped}</TriageTaskControlsPlacementContext.Provider>
           : scoped;
-      }),
+      })),
       surfaceContext: createSurfaceContextFixture({ targetedContributions: targeted,
         ...(options.viewerAccountId === undefined ? {} : { accountScope: { serverId: 'fixture-home', accountId: options.viewerAccountId } }) }),
-      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope,
+        ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }) }),
       // Host Action transport is the genuine boundary; field drafts and capability decisions stay real.
-      handlers: { openExternalLink: async ({ url }) => { opened.push(url); },
-        notify: async ({ message }) => { notifications.push(message); }, executeAction: ({ action, input }) => {
+      handlers: { openExternalLink: async ({ url }) => { opened.push(url); }, presentActionFailure: presentTestHomeFailure,
+        openSurface: ({ subPath }) => { options.openRelation?.(parseTriageRouteSubPathV1(subPath).selection ?? null); },
+        ...(options.setUnsavedChanges === undefined ? {} : {
+          setUnsavedChanges: ({ isDirty }) => options.setUnsavedChanges?.(isDirty),
+        }),
+        notify: async ({ message }) => { notifications.push(message); }, executeAction: async ({ action, input }) => {
         if (typeof action === 'string') {
+          if (action === 'tasks.internal.list' && options.readRelations) return options.readRelations(input);
           if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
             new AbortController().signal).then(resolved => ({ status: resolved ? 'applied' : 'unavailable' }));
           if (action === 'entries/reobserve-v1') {
             reads++;
+            if (reads > 1 && options.holdNotesReread !== undefined) await options.holdNotesReread;
             if (options.readFailed) throw new Error('Source unavailable');
             const { entryRef: _entryRef, ...projected } = observation;
+            if (options.native) {
+              const current = await options.native.read();
+              if (current.kind !== 'present') return { kind: 'unavailable' };
+              return { kind: 'observed', entryRef, observation: toTriageWireObservation({ ...projected,
+                outcome: { ...projected.outcome, snapshot: current.snapshot, locator: current.locator, viewer: current.viewer } }),
+                taskFields: current.taskFields };
+            }
             return { kind: 'observed', entryRef, observation: toTriageWireObservation({ ...projected,
               outcome: { ...projected.outcome, snapshot: { ...projected.outcome.snapshot,
                 ...(sourceVersion === undefined ? {} : { version: sourceVersion }) } } }),
@@ -868,7 +1555,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (options.labelOutcome) return { status: options.labelOutcome, reason: 'task_conflict' };
             return { status: 'applied', scope: (input as { scope: unknown }).scope, labelCatalog: [] };
           }
-          if (action === 'tasks/transition-v1') transitioned.push(input);
+          if (action === 'tasks/transition-v1') {
+            transitioned.push(input);
+            if (options.native) return options.native.transition(input);
+            if (options.transitionOffline) return FAILED_HOME_TRANSITION;
+          }
           else {
             expect(action).toBe('tasks/edit-v1');
             const edit = TriageEditTaskActionInputV1Schema.parse(input);
@@ -876,14 +1567,19 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (edit.expectedVersion !== undefined && edit.expectedVersion !== sourceVersion) {
               return { kind: 'refused', reason: 'task_version_conflict' };
             }
-            if (sourceVersion !== undefined) {
+            if (options.writeTask) {
+              const updated = await options.writeTask(edit);
+              sourceValues = updated.values;
+              sourceVersion = updated.version;
+            } else if (sourceVersion !== undefined) {
               sourceValues = { ...sourceValues, ...edit.fields };
               sourceVersion++;
             }
           }
-          if (options.refuse) return { kind: 'refused', reason: 'unsupportedField' };
+          if (options.refuse) return { kind: 'refused',
+            reason: typeof options.refuse === 'string' ? options.refuse : 'unsupportedField' };
           return options.uncertain ? { kind: 'uncertain' } : { kind: 'applied', observation: {
-            ...source.getResult, kind: 'present', localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId: entryRef.entryId },
+            ...sourceFixture.getResult, kind: 'present', localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId: entryRef.entryId },
             locator: row.content!.outcome.locator, snapshot: row.content!.outcome.snapshot,
             viewer: { involvement: [] },
           } };
@@ -898,6 +1594,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   };
   return { fixture, saved, transitioned, colored, opened, notifications, sourceUrl: observation.outcome.locator.webUrl,
     rereads: () => rereads, reads: () => reads, entryRef, settleRelationRows, sourceValues: () => sourceValues,
+    showRow: () => act(async () => { setEditorVisible(false); }),
+    async reopen() {
+      await act(async () => { setEditorVisible(false); });
+      await act(async () => { setEditorVisible(true); });
+    },
     async changeNotesOnOtherDevice(body: string, refreshDetail = true) {
       sourceValues = { ...sourceValues, body };
       sourceVersion = (sourceVersion ?? 0) + 1;
@@ -916,6 +1617,156 @@ it('keeps a tabbed story\'s properties on its action row while the detail still 
   // On the row with the verbs (they end the pills' first line), not above the story.
   const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
   expect(verbs !== null && properties()[0]!.contains(verbs)).toBe(true);
+});
+
+it('replaces a Happier task owner in one edit and clears the replacement', async () => {
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: ['grace-account'] }, version: 1,
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace' }, { accountId: 'lee-account', name: 'Lee' },
+    ] }),
+  });
+  const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
+    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  await press('button', 'Assignees, Grace');
+  await press('menuitemradio', 'Lee');
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }]);
+  await press('menuitem', 'Unassigned');
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }, { assigneeIds: [] }]);
+});
+
+it('says in the picker who can’t open the Task, and asks for this Task at every opening', async () => {
+  const asked: HostPeopleDirectoryRequest['task'][] = [];
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+    peopleDirectory: ({ enabled, task }) => {
+      asked.push(task);
+      return { status: enabled ? 'ready' : 'idle', retry: () => undefined, people: enabled ? [
+        { accountId: 'grace-account', name: 'Grace', handle: '@grace' },
+        { accountId: 'mira-account', name: 'Mira', handle: '@mira', note: 'Can’t open it' }] : [] };
+    } });
+  const task = { taskId: '17', ownerAccountId: 'viewer-account' };
+  expect(asked.at(-1)).toEqual({ ...task, opened: 0 });
+  const picker = async () => act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  await picker();
+  expect(asked.at(-1)).toEqual({ ...task, opened: 1 });
+  await expect(fixture.getByRole('menuitemradio', { name: 'Grace \u00b7 @grace' })).resolves.toBeDefined();
+  await picker();
+  await picker();
+  expect(asked.at(-1)).toEqual({ ...task, opened: 2 });
+  // Said, never blocked: the Task can still be given.
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Mira \u00b7 @mira \u00b7 Can’t open it' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['mira-account'] }]);
+});
+
+it.each([
+  { name: 'new access', note: 'Gets the Task, with “Can edit”', gainsAccess: true },
+  { name: 'viewer upgrade', note: 'Gets “Can edit”', gainsAccess: true },
+  { name: 'editor cannot share', note: 'Can’t open this Task yet' },
+  { name: 'share refused', note: 'Gets “Can edit”', gainsAccess: true, warning: 'Only the owner can share this Task.' },
+] as const)('follows the access line shown at the picker press: $name', async scenario => {
+  const calls: string[] = [];
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+    writeTask: async edit => {
+      calls.push('edit');
+      return { values: edit.fields, version: (edit.expectedVersion ?? 1) + 1 };
+    },
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace', note: scenario.note, ...('gainsAccess' in scenario ? { gainsAccess: true } : {}) },
+    ], async giveTask(accountId) {
+      calls.push(accountId);
+      return 'warning' in scenario ? scenario.warning : null;
+    } }),
+  });
+  const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
+    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  await press('button', 'Assignees, Unassigned');
+  const label = `Grace · ${scenario.note}`;
+  expect(calls).toEqual([]);
+  await press('menuitemradio', label);
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  expect(calls).toEqual('gainsAccess' in scenario ? ['edit', 'grace-account'] : ['edit']);
+  const warnings = () => document.querySelectorAll('[data-testid="triage-task-access-refused"]');
+  if ('warning' in scenario) {
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]?.textContent).toBe(scenario.warning);
+    await press('menuitem', 'Unassigned');
+  }
+  expect(warnings()).toHaveLength(0);
+});
+
+it.each([
+  { name: 'access offered', offer: true, warning: null },
+  { name: 'access refused', offer: true, warning: 'Only the owner can share this Task.' },
+  { name: 'no access offer', offer: false, warning: null },
+])('presses the current Responsible in the picker: $name', async ({ offer, warning }) => {
+  const given: string[] = [];
+  const note = 'Gets the Task, with “Can edit”';
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: ['sam-account'] }, version: 1,
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'sam-account', name: 'Sam', ...(offer ? { gainsAccess: true as const, note } : {}) },
+    ], async giveTask(accountId) { given.push(accountId); return warning; } }),
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Sam' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: offer ? `Sam · ${note}` : 'Sam' })); });
+  expect(saved).toEqual([]);
+  expect(given).toEqual(offer ? ['sam-account'] : []);
+  const banners = [...document.querySelectorAll('[data-testid="triage-task-access-refused"]')];
+  expect(banners.map(banner => banner.textContent)).toEqual(warning === null ? [] : [warning]);
+});
+
+it('gives access only for the assignee edit that applied when another row is pressed before settlement', async () => {
+  const started = Promise.withResolvers<void>();
+  const firstEdit = Promise.withResolvers<void>();
+  const share = Promise.withResolvers<string | null>();
+  const given: string[] = [];
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+    writeTask: async edit => {
+      started.resolve();
+      await firstEdit.promise;
+      return { values: edit.fields, version: 2 };
+    },
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace', gainsAccess: true },
+      { accountId: 'lee-account', name: 'Lee', gainsAccess: true },
+    ], async giveTask(accountId) { given.push(accountId); return await share.promise; } }),
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  const grace = await fixture.getByRole('menuitemradio', { name: 'Grace' });
+  const lee = await fixture.getByRole('menuitemradio', { name: 'Lee' });
+  await act(async () => {
+    await fixture.press(grace);
+    await started.promise;
+    await expect(fixture.press(lee)).rejects.toMatchObject({ code: 'stale_surface' });
+    expect(given).toEqual([]);
+    firstEdit.resolve();
+  });
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  try {
+    expect(given).toEqual(['grace-account']);
+    const picker = await fixture.queryByRole('button', { name: 'Assignees, Unassigned' });
+    expect(picker?.state?.disabled ?? picker === undefined).toBe(true);
+  } finally {
+    await act(async () => { share.resolve(null); });
+  }
+});
+
+it('treats a source assignee with an Account-shaped id as an external assignee', async () => {
+  const given: string[] = [];
+  const { fixture, saved } = await mountEditor({ fields: ['assigneeIds'], values: { assigneeIds: [] },
+    snapshotCapabilities: { editFields: ['assigneeIds'], fieldChoices: true },
+    taskFieldChoices: { assigneeIds: [{ id: 'grace-account', label: 'Grace' }] },
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined,
+      people: [{ accountId: 'grace-account', name: 'Grace', gainsAccess: true }],
+      async giveTask(accountId) { given.push(accountId); return null; } }),
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  expect(given).toEqual([]);
 });
 
 it('picks assignees from the source directory once the source declares one, committing the chosen set', async () => {
@@ -950,6 +1801,37 @@ it('names the viewing Account in Assignees through the Account display owner and
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: [accountId] }]);
 });
 
+it('keeps names of multiple existing assignees visible while a new search loads', async () => {
+  const requests: HostPeopleDirectoryRequest[] = [];
+  let finishSearch!: React.Dispatch<React.SetStateAction<boolean>>;
+  const { fixture } = await mountEditor({
+    internal: true, viewerAccountId: 'viewer-account', fields: ['assigneeIds'],
+    values: { assigneeIds: ['bob-account', 'grace-account'] },
+    peopleDirectory: (request) => {
+      requests.push(request);
+      const [settled, setSettled] = React.useState(false);
+      finishSearch = setSettled;
+      return {
+        status: !request.enabled ? 'idle' : request.query && !settled ? 'loading' : 'ready',
+        retry: () => undefined,
+        searchable: true,
+        people: !request.enabled ? [] : request.query
+          ? (settled ? [{ accountId: 'ann-account', name: 'Ann Lee' }] : [])
+          : [{ accountId: 'bob-account', name: 'Bob Jones' }, { accountId: 'grace-account', name: 'Grace Hopper' }],
+      };
+    },
+  });
+  const unopened = await fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' });
+  expect(requests.at(-1)).toMatchObject({ enabled: true });
+  await act(async () => { await fixture.press(unopened); });
+  await typeAssigneeQuery('ann');
+  await expect(fixture.queryByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeUndefined();
+  await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
+  await act(async () => { finishSearch(true); });
+  await expect(fixture.getByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeDefined();
+  await expect(fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
+});
+
 it.each(['Mara', null])('uses the shared task assignee display without exposing its Account id (name: %s)', async assigneeLabel => {
   const ownerId = '5e3a0581-0000-4000-8000-000000000001';
   const { reads } = await mountEditor({ accountData: true, viewerAccountId: 'recipient', assigneeLabel,
@@ -971,6 +1853,36 @@ it('shows the projected owner to a view-only recipient without an editor or an a
   expect(property?.querySelector('button, [role="button"], input')).toBeNull();
   expect(reads()).toBe(1);
   expect(saved).toEqual([]);
+});
+
+it('protects unsaved task title and notes until Cancel', async () => {
+  let shouldWarn = false;
+  const { fixture, saved } = await mountEditor({ internal: true, fields: ['title', 'body'],
+    values: { title: 'SAVE29 Part 2 Task', body: '' },
+    setUnsavedChanges: (isDirty) => { shouldWarn = isDirty; } });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  await press('Edit title and notes');
+  expect(shouldWarn).toBe(false);
+  const title = document.querySelector<HTMLInputElement>('input[aria-label="Title"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'task-online-reload-title');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(shouldWarn).toBe(true);
+
+  const notes = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'SAVE29 Part 2 Task');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(notes, 'task-online-reload-notes');
+    notes.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(shouldWarn).toBe(true);
+  expect(saved).toEqual([]);
+  await press('Cancel');
+  expect(shouldWarn).toBe(false);
 });
 
 it('keeps typing local, commits one edit, and does not replay an uncertain edit', async () => {
@@ -1002,8 +1914,7 @@ it('names the source and attempted move target in recovery and opens only its kn
   expect(transitioned).toHaveLength(1);
   expect(document.body.textContent).toContain('Review queue');
   const sourceName = createTriageSourceV1Fixture().descriptor.displayName;
-  expect(notifications).toEqual([expect.stringContaining(sourceName)]);
-  expect(notifications[0]).toContain('Review queue');
+  expect(notifications).toEqual([]);
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: `Open in ${sourceName}` })); });
   expect(opened).toEqual([sourceUrl]);
 });
@@ -1151,6 +2062,57 @@ it('edits the full body independently of truncated display facts and sends only 
   expect(saved[0]).not.toHaveProperty('expectedVersion');
 });
 
+it('retires old Notes while the confirmed edit is being reread', async () => {
+  const reread = Promise.withResolvers<void>();
+  const { fixture, saved, reads } = await mountEditor({
+    version: 1, values: { title: 'Current title', body: 'Original notes' }, holdNotesReread: reread.promise,
+  });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  expect(document.body.textContent).toContain('Original notes');
+  await press('Edit title and notes');
+  const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Saved notes');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  try {
+    await press('Save changes');
+    expect(saved).toMatchObject([{ fields: { body: 'Saved notes' } }]);
+    expect(reads()).toBe(2);
+    expect(document.body.textContent).not.toContain('Original notes');
+  } finally {
+    await act(async () => { reread.resolve(); });
+  }
+  expect(document.body.textContent).toContain('Saved notes');
+  expect(document.body.textContent).not.toContain('Original notes');
+});
+
+it('keeps Notes readable while the exact issue exposes only title editing', async () => {
+  const { fixture } = await mountEditor({ values: { title: 'Current title', body: 'Runbook' },
+    snapshotCapabilities: { editFields: ['title'] } });
+  expect(document.body.textContent).toContain('Runbook');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit title' })); });
+  expect(document.querySelector('input[aria-label="Title"]')).not.toBeNull();
+  expect(document.querySelector('textarea[aria-label="Notes"]')).toBeNull();
+});
+
+it('keeps a refused Notes draft open and directs the person to edit in Jira', async () => {
+  const { fixture, saved } = await mountEditor({ refuse: 'jira/descriptionRequiresJira', version: 5 });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit title and notes' })); });
+  const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'My Notes draft');
+    input!.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save changes' })); });
+  expect(saved).toMatchObject([{ expectedVersion: 5, fields: { body: 'My Notes draft' } }]);
+  expect(document.body.textContent).toContain('Edit these Notes in Jira');
+  expect(input?.isConnected).toBe(true);
+  expect(input?.value).toBe('My Notes draft');
+});
+
 it('does not open an edit form with fabricated values when the full read fails', async () => {
   const { fixture, saved } = await mountEditor({ readFailed: true });
   await expect(fixture.queryByRole('button', { name: 'Edit title and notes' })).resolves.toBeUndefined();
@@ -1160,7 +2122,7 @@ it('does not open an edit form with fabricated values when the full read fails',
 
 it('supports body-only sources and does not offer a field whose current value is unavailable', async () => {
   const { fixture, saved } = await mountEditor({ fields: ['body', 'labelIds'], values: { body: 'Current notes' } });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit title and notes' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit notes' })); });
   expect(document.querySelector('input[aria-label="Title"]')).toBeNull();
   expect(document.querySelector('textarea[aria-label="Labels"]')).toBeNull();
   expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')?.value).toBe('Current notes');
@@ -1168,10 +2130,9 @@ it('supports body-only sources and does not offer a field whose current value is
   expect(saved).toEqual([]);
 });
 
-function otherTaskRow(entryId: string, title: string, sourceUpdatedAtMs?: number) {
+function otherTaskRow(entryId: string, title: string, sourceUpdatedAtMs?: number, entryRef = testkitEntryRef({ entryId })) {
   const base = testkitObservation();
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
-  const entryRef = testkitEntryRef({ entryId });
   return foldTriageListWindow({ observations: [{ ...base, entryRef, outcome: { ...base.outcome, sourceUpdatedAtMs,
     localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId },
     snapshot: { ...base.outcome.snapshot, title, designation: `#${entryId}` } } }], lanes: [], configuredSourcesStatus: 'complete',
@@ -1185,6 +2146,7 @@ async function typePropertyValue(fixture: PluginUiTestkit, control: string, valu
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  return input;
 }
 
 async function typeAndSave(fixture: PluginUiTestkit, control: string, value: string) {
@@ -1214,8 +2176,16 @@ it('shows each declared field as its own typed property and commits only that fi
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Cancel' })); });
 
   // A typed number: one write carrying only the estimate, then the authoritative values are read again.
-  await typeAndSave(fixture, 'Estimate, 2', '5');
-  expect(saved.map(input => input.fields)).toEqual([{ estimate: 5 }]);
+  const estimate = await typePropertyValue(fixture, 'Estimate, 2', '');
+  for (const key of '1.05') {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(estimate, estimate.value + key);
+      estimate.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  expect(estimate.value).toBe('1.05');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save' })); });
+  expect(saved.map(input => input.fields)).toEqual([{ estimate: 1.05 }]);
   expect(reads()).toBe(2);
   // A malformed day never reaches the source.
   await typeAndSave(fixture, 'Due date, None', '2026-13-01');
@@ -1244,6 +2214,146 @@ it('shows each declared field as its own typed property and commits only that fi
   expect(saved.every(input => Object.keys(input.fields).length === 1)).toBe(true);
   expect(fixture.rawTaskWrites).toEqual([]);
 });
+
+it('says a refused blocker once, in its own words, where it was added', async () => {
+  const { fixture } = await mountEditor({ fields: ['blockedBy'], values: { blockedBy: [] },
+    refuse: 'task_blocker_added_after_start', relationRows: [otherTaskRow('41', 'Add the webhook replay tool')] });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Add a blocker' })); });
+  const choice = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find(node => node.textContent?.includes('Add the webhook replay tool'));
+  await act(async () => { choice!.click(); });
+  const shown = document.body.textContent ?? '';
+  const sentence = 'Work on it has begun, and it goes on.';
+  expect(shown.split(sentence)).toHaveLength(2);
+  expect(shown.indexOf(sentence)).toBeGreaterThan(shown.indexOf('Add a blocker'));
+  expect(shown).not.toContain('Change not applied');
+  expect(shown).not.toContain('Request failed.');
+  expect(await fixture.queryByRole('button', { name: 'Details' })).toBeDefined();
+});
+
+it.each(['finished', 'unreadable', 'mixed', 'failed'] as const)(
+  'settles a %s off-list blocker read on the Task page',
+  async kind => {
+    const scope = { serverId: 'fixture-home', accountId: 'reader' };
+    const finished = internalTaskRef('finished', scope.accountId, scope.accountId);
+    const hidden = internalTaskRef('hidden', 'another-account', scope.accountId);
+    const blockedBy = kind === 'mixed' ? [finished, hidden] : [kind === 'unreadable' ? hidden : finished];
+    const answer = Promise.withResolvers<PluginActionResultById['tasks.internal.list']>();
+    const readRelations = vi.fn((_input: unknown) => answer.promise);
+    const child = internalTaskRef('child', scope.accountId, scope.accountId);
+    const parent = internalTaskRef('parent', scope.accountId, scope.accountId);
+    let watchTasks: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+    const dataClient: PluginUiDataClient = {
+      accountKv: createTestkitAccountKv().kv,
+      collection() { throw new Error('Unexpected collection'); },
+      async openCollectionQuery() { throw new Error('Unexpected collection query'); },
+      async watchAccountData(selection, listener) {
+        expect(selection).toEqual({ kind: 'internalTasks' });
+        watchTasks = listener;
+        return { dispose() { watchTasks = undefined; } };
+      },
+    };
+    const openRelation = vi.fn();
+    const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: scope.accountId, version: 1,
+      entryRef: internalTaskRef('dependent', scope.accountId, scope.accountId),
+      readRelations, openRelation, dataClient,
+      ...(kind === 'finished'
+        ? { fields: ['blockedBy', 'parent'], values: { blockedBy, parent }, childrenRelations: { entries: [child], total: 1 } }
+        : { fields: ['blockedBy'], values: { blockedBy } }) });
+    const story = () => document.querySelector('[data-testid="triage-task-story"]')?.textContent ?? '';
+    expect(story()).toContain('Blocked by');
+    expect(story()).not.toContain('open');
+    expect(story()).not.toContain('blocker you can’t see here');
+    const selected = {};
+    expect(readRelations.mock.calls).toEqual([[selected]]);
+    const todo = { id: finished.entryId, title: 'Shipped webhook replay', done: true, state: 'completed' as const,
+      createdAt: 1, updatedAt: 2 };
+    const childTodo = { ...todo, id: child.entryId, title: 'Follow-up email' };
+    const parentTodo = { ...todo, id: parent.entryId, title: 'Customer follow-up' };
+    const ok = { status: 'ok' as const, scope, todos: kind === 'unreadable' ? [] : kind === 'finished' ? [todo, childTodo, parentTodo] : [todo],
+      undoneOrder: [], completedOrder: [] };
+    await act(async () => { answer.resolve(kind === 'failed' ? { status: 'failed', reason: 'task_storage_unavailable' } : ok); });
+    if (kind === 'failed') {
+      expect(story()).toContain('This task could not be read');
+      expect(story()).not.toContain('blocker you can’t see here');
+      expect(story()).not.toContain('open');
+      readRelations.mockResolvedValueOnce(ok);
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Retry' })); });
+      expect(story()).toContain(todo.title);
+      expect(readRelations.mock.calls).toEqual([[selected], [selected]]);
+      return;
+    }
+    if (kind === 'finished' || kind === 'mixed') {
+      expect(story()).toContain(kind === 'mixed' ? '1 open' : '0 open');
+      const blocker = await fixture.getByRole('button', { name: todo.title });
+      await act(async () => { await fixture.press(blocker); });
+      expect(openRelation).toHaveBeenCalledWith(finished);
+    }
+    if (kind === 'unreadable' || kind === 'mixed') {
+      expect(story()).toContain('1 open');
+      expect(story()).toContain('1 blocker you can’t see here');
+      await expect(fixture.queryByRole('button', { name: '1 blocker you can’t see here' })).resolves.toBeUndefined();
+    } else {
+      expect(story()).not.toContain('blocker you can’t see here');
+    }
+    if (kind === 'finished') {
+      expect(story()).toContain(childTodo.title);
+      expect(document.body.textContent).toContain(parentTodo.title);
+      const event = (taskId: string) => watchTasks?.({ kind: 'internalTasks', accountId: scope.accountId,
+        tasks: [{ taskId, ownerAccountId: scope.accountId }] });
+      const refreshing = Promise.withResolvers<PluginActionResultById['tasks.internal.list']>();
+      readRelations.mockReturnValueOnce(refreshing.promise);
+      await act(async () => event(finished.entryId));
+      expect(readRelations.mock.calls).toEqual([[selected], [selected]]);
+      expect(story()).toContain(todo.title);
+      expect(story()).toContain('0 open');
+      await act(async () => { refreshing.resolve({ status: 'failed', reason: 'task_storage_unavailable' }); });
+      expect(story()).toContain(todo.title);
+      await vi.waitFor(() => expect(story()).toContain('This task could not be read'));
+      readRelations.mockResolvedValueOnce({ ...ok, todos: [
+        { ...todo, title: 'Reopened webhook replay', done: false, state: 'unstarted' }, childTodo, parentTodo,
+      ] });
+      await act(async () => event(finished.entryId));
+      expect(story()).toContain('1 open');
+      expect(story()).toContain('Reopened webhook replay');
+      expect(story()).not.toContain(todo.title);
+      expect(story()).not.toContain('This task could not be read');
+      expect(readRelations.mock.calls).toEqual([[selected], [selected], [selected]]);
+    }
+    if (kind === 'mixed') {
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: `Remove, ${todo.title}` })); });
+      expect(saved.map(edit => edit.fields)).toEqual([{ blockedBy: [hidden] }]);
+    }
+  },
+);
+
+it.each([{ name: 'job', size: 140 }, { name: 'phase', size: 48 }])(
+  'reads the $name inventory once without an exact read of its $size children',
+  async ({ name, size }) => {
+    const scope = { serverId: 'fixture-home', accountId: 'reader' };
+    const ref = (id: string) => internalTaskRef(id, scope.accountId, scope.accountId);
+    const entryRef = ref(name);
+    const parent = name === 'phase' ? ref('outer-job') : undefined;
+    const children = Array.from({ length: size }, (_, i) => ref(`piece-${i}`));
+    const todo = (id: string, title: string) => ({ id, title, done: false, state: 'unstarted' as const, createdAt: 1, updatedAt: 2 });
+    const answer = Promise.withResolvers<PluginActionResultById['tasks.internal.list']>();
+    const readRelations = vi.fn((_input: unknown) => answer.promise);
+    await mountEditor({ internal: true, jobStory: true, viewerAccountId: scope.accountId, entryRef, version: 1,
+      fields: ['blockedBy'], values: { blockedBy: [], ...(parent === undefined ? {} : { parent }) },
+      readRelations, childrenRelations: { entries: children, total: size } });
+    const top = { ...todo(entryRef.entryId, 'Delivery scope'), group: true };
+    await act(async () => { answer.resolve({
+      status: 'ok', scope, undoneOrder: [], completedOrder: [],
+      todos: [
+        ...(parent === undefined ? [] : [{ ...todo(parent.entryId, 'Release'), group: true }]),
+        { ...top, ...(parent === undefined ? {} : { parentId: parent.entryId }) },
+        ...children.map((child, i) => ({ ...todo(child.entryId, `Delivery piece ${i}`), parentId: entryRef.entryId })),
+      ],
+    }); });
+    expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).toContain('Delivery piece 0');
+    expect(readRelations.mock.calls).toEqual([[{}]]);
+  },
+);
 
 // Delta check 35: when a task detail is ready before the list window finishes loading other tasks,
 // pressing "Add a blocker" immediately opens with Loading… and fills in place once rows arrive.
@@ -1298,13 +2408,63 @@ it('tells a task as calm sections, Notes then Blocked by, with no counted wizard
   expect(story!.textContent).not.toMatch(/\dBlocked by/);
 });
 
+it('keeps a personal label containing a comma when adding and reopening task labels', async () => {
+  const scope = { serverId: 'fixture-home', accountId: 'account-me' };
+  const rows = new Map<string, { value: unknown; version: number }>();
+  const port: AccountJsonKvCollectionPort = {
+    read: async key => rows.get(key) ?? { value: null, version: -1 },
+    list: async prefix => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, row]) => ({ key, ...row })),
+    mutate: async mutations => {
+      const current = await Promise.all(mutations.map(async ({ key, version }) => ({ key, version, row: await port.read(key) })));
+      const errors = current.filter(({ version, row }) => row.version !== version).map(({ key, row }) => ({ key, ...row }));
+      if (errors.length > 0) return { success: false, errors };
+      return { success: true, results: mutations.map(({ key, value, version }) => {
+        rows.set(key, { value, version: version + 1 });
+        return { key, version: version + 1 };
+      }) };
+    },
+  };
+  const run = (actionId: 'tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.read', input: unknown) =>
+    executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => '17' });
+  const created = await run('tasks.internal.create', { fields: { title: 'Update the guide', labels: ['release, blocker'] } });
+  if (created.status !== 'applied' || !('todo' in created)) throw new Error('Expected the task to be created');
+  const { fixture, sourceValues } = await mountEditor({
+    internal: true, fields: ['labelIds'],
+    values: { labelIds: created.todo.labels ?? [] }, version: created.todo.version,
+    writeTask: async edit => {
+      const taskId = edit.entryRef.entryId;
+      const result = await run('tasks.internal.edit', { taskId, expectedVersion: edit.expectedVersion, fields: { labels: edit.fields.labelIds } });
+      if (result.status !== 'applied') throw new Error('Expected the labels to be saved');
+      const read = await run('tasks.internal.read', { taskId });
+      if (read.status !== 'applied' || !('todo' in read)) throw new Error('Expected to read the saved task');
+      return { values: { labelIds: read.todo.labels ?? [] }, version: read.todo.version };
+    },
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, release, blocker' })); });
+  const input = [...document.querySelectorAll<HTMLInputElement>('input')].at(-1)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, [input.value, 'docs'].filter(Boolean).join(', '));
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save' })); });
+  expect(sourceValues().labelIds).toEqual(['release, blocker', 'docs']);
+
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, release, blocker, docs' })); });
+  await expect(fixture.getByRole('button', { name: 'Remove, docs' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Remove, release, blocker' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save' })); });
+  expect(sourceValues().labelIds).toEqual(['docs']);
+});
+
 it.each(['refused', 'uncertain'] as const)('shows a %s label colour outcome without reporting it applied', async labelOutcome => {
-  const { fixture, colored, rereads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
+  const { fixture, colored, notifications, rereads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
     labelColors: [], viewerAccountId: 'account-me', labelOutcome });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, bug' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Colour of bug, No colour' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Green' })); });
-  expect(document.body.textContent).toContain(labelOutcome === 'refused' ? 'not applied' : 'not confirmed');
+  const message = labelOutcome === 'refused' ? 'Change not applied' : 'Change not confirmed';
+  expect(notifications).toEqual([expect.stringContaining(message)]);
+  expect(document.body.textContent).not.toContain(message);
   expect(colored).toHaveLength(1);
   expect(rereads()).toBe(0);
 });
@@ -1365,11 +2525,27 @@ it('draws Blue and Purple labels in the theme\'s own hues, not its accent or inf
     .toContain(paint(theme.colors.purple!));
 });
 
+it('keeps labels read-only when the source omits the edit and writes directory IDs when offered', async () => {
+  const values = { labelIds: ['label-0'] };
+  const withoutDirectory = await mountEditor({ fields: ['labelIds'], values, snapshotCapabilities: { editFields: [] } });
+  await expect(withoutDirectory.fixture.queryByRole('button', { name: 'Labels, label-0' })).resolves.toBeUndefined();
+  expect(document.querySelector('[data-testid="triage-task-properties.labelIds.value"]')?.textContent).toContain('label-0');
+  expect(withoutDirectory.saved).toEqual([]);
+
+  const withDirectory = await mountEditor({ fields: ['labelIds'], values,
+    snapshotCapabilities: { editFields: ['labelIds'], fieldChoices: true },
+    taskFieldChoices: { labelIds: [{ id: 'label-0', label: 'Docs' }, { id: 'label-1', label: 'Fix' }] } });
+  const { fixture, saved } = withDirectory;
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, label-0' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Fix' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ labelIds: ['label-0', 'label-1'] }]);
+});
+
 it.each(['refused', 'uncertain'] as const)('says a %s typed field change and leaves the read values in place', async outcome => {
   const { fixture, saved, reads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
     refuse: outcome === 'refused', uncertain: outcome === 'uncertain' });
-  await typeAndSave(fixture, 'Labels, bug', 'bug, ui');
-  expect(saved.map(input => input.fields)).toEqual([{ labelIds: ['bug', 'ui'] }]);
+  await typeAndSave(fixture, 'Labels, bug', 'ui, docs');
+  expect(saved.map(input => input.fields)).toEqual([{ labelIds: ['bug', 'ui', 'docs'] }]);
   expect(document.body.textContent).toContain(outcome === 'refused' ? 'This change is not available for this task.'
     : `${createTriageSourceV1Fixture().descriptor.displayName} may have saved`);
   expect(reads()).toBe(outcome === 'uncertain' ? 2 : 1);
@@ -1465,8 +2641,8 @@ it('leads a pull request\'s action row with its state, assignee and labels from 
   });
   const words = properties.textContent ?? '';
   expect(words.indexOf('Open')).toBeGreaterThanOrEqual(0);
-  expect(words.indexOf('Nobody')).toBeGreaterThan(words.indexOf('Open'));
-  expect(words.indexOf('bug')).toBeGreaterThan(words.indexOf('Nobody'));
+  expect(words.indexOf('Unassigned')).toBeGreaterThan(words.indexOf('Open'));
+  expect(words.indexOf('bug')).toBeGreaterThan(words.indexOf('Unassigned'));
   // The state leads with the entry's own lifecycle glyph, from the one glyph owner the row and header marks use
   // (an open pull request: change-open), inside the state pill (delta check 31).
   const statePill = properties.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}.state.value"]`);
@@ -1562,6 +2738,63 @@ it('gathers a native transition’s required input before one write, and Cancel 
   expect(fixture.rawTaskWrites).toEqual([]);
 });
 
+it('reopens Jira status controls after observing the move with unresolved required input', async () => {
+  const posts: unknown[] = [];
+  let moved = false;
+  const h = jiraHost((url, body) => {
+    if (url.pathname.endsWith('/myself')) return { body: { accountId: 'person-1' } };
+    if (url.pathname.endsWith('/editmeta')) return { body: { fields: {} } };
+    if (url.pathname.endsWith('/transitions')) {
+      if (body !== undefined) { posts.push(body); return { status: 503, body: null }; }
+      return { body: { transitions: moved
+        ? [{ id: '32', name: 'Reopen issue', to: jiraIssue.fields.status }]
+        : [{ id: '31', name: 'Complete issue', to: { id: '5', name: 'Done', statusCategory: { key: 'done' } },
+          fields: { resolution: { name: 'Resolution', required: true, operations: ['set'],
+            schema: { type: 'resolution' }, allowedValues: [{ id: '1', name: 'Fixed' }] } } }] } };
+    }
+    return { body: { ...jiraIssue, fields: { ...jiraIssue.fields, ...(moved
+      ? { status: { id: '5', name: 'Done', statusCategory: { key: 'done' } } } : {}) } } };
+  });
+  const entryRef = { source: jiraInstance.instance.source, ...jiraRef };
+  const read = () => getJiraEntry({ v: 1, instance: jiraInstance, localRef: jiraRef }, h.context);
+  const opening = await read();
+  if (opening.kind !== 'present') throw new Error(JSON.stringify(opening));
+  const { fixture, reopen, showRow } = await mountEditor({ transitions: opening.snapshot.taskCapabilities?.transitions,
+    native: { entryRef, instance: jiraInstance, opening, read,
+      transition: (input) => {
+        const { transitionId, fieldValues } = TriageTransitionTaskActionInputV1Schema.parse(input);
+        return transitionJiraIssue({ v: 1, instance: jiraInstance, localRef: jiraRef, transitionId, fieldValues }, h.context);
+      } } });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  await press('Change status, In progress');
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+    .find(node => node.textContent === 'Complete issue')!.click(); });
+  const resolution = document.querySelector<HTMLElement>('[aria-label^="Resolution"]');
+  expect(resolution, (document.body.textContent ?? '')).not.toBeNull();
+  await act(async () => { resolution!.click(); });
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="radio"]')]
+    .find(node => node.textContent === 'Fixed')!.click(); });
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="form"] button')]
+    .find(node => node.textContent === 'Complete issue')!.click(); });
+  expect(posts).toEqual([{ transition: { id: '31' }, fields: { resolution: { id: '1' } } }]);
+
+  await reopen();
+  await press('Check again');
+  expect((await fixture.getByRole('button', { name: 'Change status, In progress' })).state?.disabled).toBe(true);
+  moved = true;
+  await press('Check again');
+  expect((await fixture.getByRole('button', { name: 'Change status, Done' })).state?.disabled).toBeFalsy();
+  expect(document.body.textContent).toContain('The status is confirmed. The submitted fields are unconfirmed.');
+  await press('Change status, Done');
+  expect(document.querySelector('[role="menuitemradio"]')?.textContent).toBe('Reopen issue');
+  await showRow();
+  await press('Change status, Done. The status is confirmed. The submitted fields are unconfirmed.');
+  expect(document.querySelector('[role="menuitemradio"]')?.textContent).toBe('Reopen issue');
+  expect(posts).toHaveLength(1);
+});
+
 it('does not report an unsettled commit when its authoritative reread fails', async () => {
   let write: ReturnType<typeof useTriageTaskCommit> | undefined;
   let calls = 0;
@@ -1588,8 +2821,16 @@ it('does not report an unsettled commit when its authoritative reread fails', as
   expect(calls).toBe(1);
 });
 
-async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowStatusControl>['task'], transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>) {
-  const entryRef = testkitEntryRef();
+const HOME_UNREACHABLE = 'Can’t reach this Home';
+const FAILED_HOME_TRANSITION = { kind: 'failed', failure: { class: 'transient', code: 'server_unreachable' } } as const;
+
+async function presentTestHomeFailure({ failure }: { failure: { errorCode: string } }) {
+  return { reason: failure.errorCode === 'server_unreachable' ? HOME_UNREACHABLE : null, nextStep: null, technicalDetails: [] };
+}
+
+async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowStatusControl>['task'], transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>, offline = false) {
+  const entryRef = testkitEntryRef(offline ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
+  const notifications: string[] = [];
   const observation = testkitObservation();
   const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
     configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
@@ -1606,11 +2847,12 @@ async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowSta
       surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedTaskSource(entryRef.source, entryRef.kindId, 'edit', false, ['title'], transitions) }),
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
       // Host Action transport is the genuine boundary.
-      handlers: { executeAction: ({ input }) => { transitioned.push(input); return { kind: 'refused', reason: 'unavailable' }; } },
+      handlers: { presentActionFailure: presentTestHomeFailure, notify: ({ message }) => { notifications.push(message); },
+        executeAction: ({ input }) => { transitioned.push(input); return offline ? FAILED_HOME_TRANSITION : { kind: 'refused', reason: 'unavailable' }; } },
     });
   });
   mounted.push(fixture);
-  return { fixture, transitioned, entryRef, rereads: () => rereads };
+  return { fixture, transitioned, entryRef, notifications, rereads: () => rereads };
 }
 
 const ROW_TRANSITIONS = [
@@ -1641,8 +2883,46 @@ it('opens the source workflow from the row glyph when no single completing trans
   expect(transitioned[0]).toMatchObject({ transitionId: 'done' });
 });
 
-async function mountPlaceGapDraft(mode: 'search' | 'type') {
+it('keeps the row glyph and says the Home failure once after a failed status choice', async () => {
+  const { fixture, transitioned, notifications } = await mountRowStatus({ category: 'started', statusLabel: 'In Review', relations: null,
+    transitions: [{ id: 'start', label: 'In Progress', category: 'started' }, { id: 'done', label: 'Done', category: 'completed' }] }, ROW_TRANSITIONS, true);
+  const triggerSelector = '[aria-label="Change status, In Review"]';
+  const trigger = document.querySelector<HTMLElement>(triggerSelector)!;
+  const glyph = trigger.querySelector('svg');
+  expect(glyph).not.toBeNull();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Change status, In Review' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Done' })); });
+  expect(transitioned).toHaveLength(1);
+  expect.soft(notifications).toEqual([HOME_UNREACHABLE]);
+  expect.soft(document.body.textContent).not.toContain('Change not applied');
+  expect(document.querySelector(triggerSelector)?.querySelector('svg')).toBe(glyph);
+});
+
+it('says the failed status choice in the page banner alone and clears it after reading the Task', async () => {
+  const { fixture, transitioned, notifications, reads, changeNotesOnOtherDevice } = await mountEditor({
+    internal: true, transitionOffline: true, nativeLabel: 'Open', transitions: ROW_TRANSITIONS,
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Change status, Open' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Done' })); });
+  expect(transitioned).toHaveLength(1);
+  expect.soft(notifications).toEqual([]);
+  expect.soft(document.body.textContent).not.toContain('Change not applied');
+  expect(document.body.textContent).toContain(HOME_UNREACHABLE);
+  const before = reads();
+  await changeNotesOnOtherDevice('The Home is back');
+  expect(reads()).toBe(before + 1);
+  expect(document.body.textContent).toContain('The Home is back');
+  expect(document.body.textContent).not.toContain(HOME_UNREACHABLE);
+});
+
+async function mountPlaceGapDraft(mode: 'search' | 'type', match = 'Engineering') {
   const source = createTriageSourceV1Fixture();
+  const internal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const external = withCreationPlaces(targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create', false, ['title', 'scopeId']));
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create');
+  const protocol = external.points[0]!.protocols[0]!;
+  const targetedContributions = mode === 'type' ? external : { ...external, points: [{ ...external.points[0]!, protocols: [{ ...protocol,
+    contributions: [...protocol.contributions, ...own.points[0]!.protocols[0]!.contributions] }] }] };
   const requests: unknown[] = [];
   const saved: unknown[] = [];
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
@@ -1650,10 +2930,10 @@ async function mountPlaceGapDraft(mode: 'search' | 'type') {
     fixture = await createPluginUiTestkit({ identity: { instanceId: `place-gap-${mode}`, mountNonce: 'one' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{ configured: source.configuredInstance,
-        sourceInstanceId: source.configuredInstance.instance.sourceInstanceId, displayLabel: 'Engineering' }]}
+        sourceInstanceId: source.configuredInstance.instance.sourceInstanceId, displayLabel: 'Engineering' },
+        ...(mode === 'search' ? [{ configured: internal, sourceInstanceId: internal.instance.sourceInstanceId, displayLabel: 'Personal' }] : [])]}
         sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Fix it' }} onApplied={async () => undefined} onClose={() => undefined} />),
-      surfaceContext: createSurfaceContextFixture({ targetedContributions: withCreationPlaces(targetedTaskSource(source.configuredInstance.instance.source,
-        'issue', 'create', false, ['title'])) }),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions }),
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true,
         ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
       handlers: { executeAction: ({ action, input }) => {
@@ -1664,7 +2944,7 @@ async function mountPlaceGapDraft(mode: 'search' | 'type') {
           places: [{ id: 'elsewhere', label: 'Other project', kindId: 'issue', fields: {} }], nextCursor: { v: 1, token: 'search-next' } };
         const places = request.scopeId !== undefined
           ? [{ id: '100/bug', placeId: '100/bug', label: 'Bug', kindId: 'issue', fields: {} }, { id: '100/story', placeId: '100/story', label: 'Story', kindId: 'issue', fields: {} }]
-          : [{ id: '100', label: request.query ? 'Remote match' : 'Checkout', kindId: 'issue', fields: {},
+          : [{ id: request.query ? 'match' : '100', label: request.query ? match : 'Checkout', kindId: 'issue', fields: mode === 'search' ? { scopeId: request.query ? 'match' : '100' } : {},
             ...(mode === 'type' ? { childScopeId: '100', placeId: '100/bug' } : {}) }];
         return { kind: 'page', status: 'complete', places };
       } },
@@ -1673,17 +2953,32 @@ async function mountPlaceGapDraft(mode: 'search' | 'type') {
   mounted.push(fixture);
   return { fixture, requests, saved };
 }
-it('searches the source directory beyond places already loaded', async () => {
-  const { fixture, requests } = await mountPlaceGapDraft('search');
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search places"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Remote match');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  expect(requests).toHaveLength(3);
-  expect(requests[2]).toMatchObject({ query: 'Remote match', cursor: { token: 'search-next' } });
-  expect(requests[1]).toMatchObject({ query: 'Remote match' });
-  await expect(fixture.getByRole('button', { name: 'Remote match' })).resolves.toBeDefined();
+it.each([
+  ['PLAT', 'Engineering'],
+  ['docs in:name', 'example/docs'],
+])('keeps provider matches for %s in both destination views', async (query, label) => {
+  const { fixture, requests, saved } = await mountPlaceGapDraft('search', label);
+  const search = async (accessibleName: string) => {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${accessibleName}"]`)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, query);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  await search('Search places');
+  expect(requests[2]).toMatchObject({ query, cursor: { token: 'search-next' } });
+  expect(document.querySelector('[aria-label="Issue"]')).toBeNull();
+  const place = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(row => row.getAttribute('aria-label')?.startsWith(label));
+  expect(place?.textContent, document.body.textContent ?? '').toContain(label);
+  await act(async () => { place!.click(); });
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await act(async () => { document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label^="Checkout"]')!.click(); });
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  await search('Search');
+  expect(document.querySelector('[role="menuitemradio"][aria-label="Issue"]')).toBeNull();
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(row => row.getAttribute('aria-label')?.startsWith(label))!.click(); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved).toEqual([expect.objectContaining({ fields: { title: 'Fix it', scopeId: 'match' } })]);
 });
 it('starts with the configured issue type and permits switching it before create', async () => {
   const { fixture, saved } = await mountPlaceGapDraft('type');
@@ -1693,4 +2988,22 @@ it('starts with the configured issue type and permits switching it before create
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Story' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(saved).toEqual([expect.objectContaining({ placeId: '100/story', fields: { title: 'Fix it' } })]);
+});
+
+it('withholds Parent choices when only a partial window is available', async () => {
+  const scope = { serverId: 'fixture-home', accountId: 'reader' };
+  const entry = (id: string) => internalTaskRef(id, scope.accountId, scope.accountId);
+  const oldParent = otherTaskRow('40', 'Old parent', 1, entry('40'));
+  const child = otherTaskRow('41', 'Sort the photos', 2, entry('41'));
+  const grandchild = otherTaskRow('42', 'Take the photos', 3, entry('42'));
+  const { fixture } = await mountEditor({
+    internal: true, viewerAccountId: scope.accountId, version: 1, entryRef: entry('phase'),
+    readRelations: async () => ({ status: 'failed', reason: 'task_storage_unavailable' }),
+    fields: ['parent'], values: { parent: oldParent.entryRef }, childrenRelations: { entries: [child.entryRef], total: 1 },
+    relationRows: [oldParent, child, grandchild],
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Parent, #40 Old parent' })); });
+  const menu = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')].map(node => node.textContent);
+  expect(menu).toEqual(expect.arrayContaining([expect.stringContaining('Clear')]));
+  expect(menu.join(' ')).not.toMatch(/Sort the photos|Take the photos/);
 });

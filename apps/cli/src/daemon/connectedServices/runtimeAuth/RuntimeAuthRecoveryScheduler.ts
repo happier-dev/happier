@@ -1,15 +1,20 @@
+import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
+import { waitForChange } from '@/utils/async/waitForChange';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork';
 import type {
   DaemonServerWorkErrorClassification,
   DaemonServerWorkErrorKind,
 } from '@/daemon/serverWork/types';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
-import { readUsageLimitIssueFailureIdentity, sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readUsageLimitIssueFailureAtMs as readRuntimeAuthUsageLimitFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import {
@@ -25,7 +30,16 @@ import {
   readRuntimeAuthRecoverySwitchResult,
   resolveRuntimeAuthRecoveryProof,
 } from './resolveRuntimeAuthRecoveryOutcome';
-import { DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS, resolveEarliestFutureWaitCandidateMs, resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
+import {
+  DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+  isRuntimeAuthRecoveryResetWaitReason,
+  readRuntimeAuthRecoveryDeferredRestartReason,
+  resolveEarliestFutureWaitCandidateMs,
+  resolveRuntimeAuthRecoveryProviderFloorMs,
+  resolveRuntimeAuthRecoveryResultDisposition,
+} from './resolveRuntimeAuthRecoveryResultDisposition';
+import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
+import type { ConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -47,9 +61,7 @@ type RuntimeAuthRecoveryStatus = 'waiting' | 'checking' | 'resumed_awaiting_proo
 type RuntimeAuthRecoveryPhase = 'handler' | 'apply';
 export type RuntimeAuthRecoveryTransition = 'working' | 'scheduled' | 'terminal' | 'recovered';
 
-export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string | undefined {
-  return reportId ? `runtime-auth-attempt:${reportId.replace(/^runtime-auth-report:/, '')}` : undefined;
-}
+export { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 
 export type RuntimeAuthRecoveryPendingVisibleEvent = Readonly<{
   attemptId: string;
@@ -64,11 +76,42 @@ export type RuntimeAuthRecoveryVisibleEventDelivery = RuntimeAuthRecoveryPending
 
 const RUNTIME_AUTH_RECOVERY_UNPROVEN_PROVIDER_OUTCOME_ERROR = 'recovery_unproven_awaiting_provider_outcome';
 
+type InputContinuation = Readonly<{ inputKey: string; localId?: string; endedReason?: string }>;
+
+type InputFailureAddress = Readonly<{ inputLocalId: string; failureOccurredAt?: number }>;
+type InputContinuationQuery = InputFailureAddress & Readonly<{
+  sessionId: string;
+  signal: AbortSignal;
+  waitingKnown?: true;
+  issue?: SessionRuntimeIssueV1;
+}>;
+type ReadInputReportSource = (sessionId: string, issue?: SessionRuntimeIssueV1) => object | null;
+type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string }> & (
+  Readonly<{ attemptId: string }> | (InputFailureAddress & Readonly<{ failureOccurredAt: number }>)
+);
+type SubscribeInputSessionEnd = (
+  sessionId: string,
+  listener: (reason: 'session_archived' | 'session_deleted') => void,
+) => () => void;
+type InputContinuationUpdate = Readonly<{ key?: string; result: RuntimeAuthInputContinuation }>;
+type InputFailureReport = { result: RuntimeAuthInputContinuation | null };
+
+function inputFailureKey(input: InputFailureAddress): string {
+  return JSON.stringify([input.inputLocalId, input.failureOccurredAt]);
+}
+
+export type RuntimeAuthInputContinuation =
+  | Readonly<{ kind: 'none' }>
+  | Readonly<{ kind: 'continued'; localId: string }>
+  | Readonly<{ kind: 'waiting' }>
+  | Readonly<{ kind: 'ended'; reason: string }>;
+
 export type RuntimeAuthRecoveryIntent = Readonly<{
   v: 1;
   attemptId?: string;
   lastSettledTransition?: RuntimeAuthRecoveryTransition;
   pendingVisibleEvents?: ReadonlyArray<RuntimeAuthRecoveryPendingVisibleEvent>;
+  inputContinuations?: ReadonlyArray<InputContinuation>;
   sessionId: string;
   serviceId: string;
   profileId: string | null;
@@ -159,7 +202,15 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
     resumePromptMode?: 'standard' | 'off' | 'custom';
     deferToScheduler?: boolean;
     usageLimitContinuation?: boolean;
+    inputLocalId?: string;
   }>): Promise<RuntimeAuthRecoveryScheduleResult>;
+  readAdmittedQuotaReport?: (input: InputFailureAddress & Readonly<{
+    sessionId: string;
+    reportId: string;
+  }>) => (RuntimeAuthRecoveryIntent & Readonly<{ attemptId: string }>) | undefined;
+  readInputContinuation?: (input: InputContinuationQuery) => Promise<RuntimeAuthInputContinuation>;
+  trackInputFailureReport?: (input: InputFailureAddress & Readonly<{ sessionId: string }>) =>
+    (result: RuntimeAuthInputContinuation) => void;
   enqueueHandlerFailure(input: Readonly<{
     reportId?: string;
     expectedAttemptId?: string;
@@ -175,16 +226,16 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
     switchesThisTurn?: number;
     classification: ConnectedServiceRuntimeFailureClassification;
     result: unknown;
-  }>): Promise<RuntimeAuthRecoveryScheduleResult>;
+  }>): Promise<RuntimeAuthRecoveryScheduleResult | null>;
   read(sessionId: string): RuntimeAuthRecoveryIntent | null;
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent>;
   classifyDirectSignInRefusal?: (
     sessionId: string,
     classification: ConnectedServiceRuntimeFailureClassification,
   ) => ConnectedServiceRuntimeFailureClassification;
-  wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<Readonly<{ status: string }>>;
-  cancel(input: Readonly<{ sessionId: string }>): Promise<RuntimeAuthRecoveryIntent | null>;
-  cancelExact(input: Readonly<{ sessionId: string; attemptId: string }>): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>>;
+  wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual' | 'resume'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom'; waitAgain?: boolean }>): Promise<Readonly<{ status: string }>>;
+  cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' | 'provider_access_withdrawn' }>): Promise<RuntimeAuthRecoveryIntent | null>;
+  cancelExact(input: RuntimeAuthRecoveryStopAddress): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>>;
   cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null>;
   markSucceededByKey(
     input: RuntimeAuthRecoveryKeyParts & Readonly<{ expectedAttemptId?: string }>,
@@ -218,10 +269,10 @@ export type RuntimeAuthRecoveryProofByIdentityInput = Readonly<{
   groupId: string | null;
   groupGeneration?: number | null;
   credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+  borrowedPool?: true;
   observedAtMs?: number;
 }>;
 
-const DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS = 1_000;
 const DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_BACKOFF_MS = 60_000;
 const DEFAULT_RUNTIME_AUTH_RECOVERY_DEGRADED_BACKOFF_MS = 60_000;
 
@@ -292,9 +343,20 @@ export function normalizeRuntimeAuthRecoveryIntent(value: unknown): RuntimeAuthR
         }];
       })
     : [];
+  const inputContinuations = Array.isArray(record.inputContinuations)
+    ? record.inputContinuations.flatMap((entry): InputContinuation[] => {
+        const link = asRecord(entry);
+        const inputKey = readString(link?.inputKey);
+        const localId = readString(link?.localId);
+        const endedReason = readString(link?.endedReason);
+        if (!inputKey) return [];
+        return [{ inputKey, ...(localId ? { localId } : {}), ...(endedReason ? { endedReason } : {}) }];
+      })
+    : [];
   const pool = MultiProviderPoolRecoveryV1Schema.safeParse(record.multiProviderPoolRecoveryV1);
   return {
     ...(record as unknown as RuntimeAuthRecoveryIntent),
+    inputContinuations: inputContinuations.length > 0 ? inputContinuations : undefined,
     multiProviderPoolRecoveryV1: pool.success ? pool.data : undefined,
     ...(readString(record.attemptId) ? { attemptId: readString(record.attemptId) as string } : {}),
     ...(record.lastSettledTransition === 'working' || record.lastSettledTransition === 'scheduled' || record.lastSettledTransition === 'terminal' || record.lastSettledTransition === 'recovered'
@@ -378,6 +440,10 @@ function readSwitchAttemptResultStatus(result: unknown): string | null {
   return readString(inner?.status) ?? readString(outer?.status);
 }
 
+function isSingleAccountUsageLimit(classification: ConnectedServiceRuntimeFailureClassification): boolean {
+  return classification.kind === 'usage_limit' && classification.groupId === null && classification.quotaScope === 'account';
+}
+
 function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
   result: unknown;
   intent: RuntimeAuthRecoveryIntent;
@@ -386,8 +452,10 @@ function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
   return resolveRuntimeAuthRecoveryResultDisposition({
     result: input.result,
     classificationFailureKind: input.intent.classification.kind,
+    singleAccountUsageLimit: isSingleAccountUsageLimit(input.intent.classification),
+    classificationProviderLimitId: input.intent.classification.providerLimitId,
     classificationProfileId: input.intent.classification.profileId,
-    classificationResetsAtMs: input.intent.classification.resetsAtMs ?? null,
+    ...readRuntimeAuthRecoveryTiming(input.intent),
     additionalWaitCandidatesMs: [input.intent.nextRetryAtMs],
     preservePoolWait: input.intent.classification.kind === 'usage_limit' && input.intent.groupId !== null,
     nowMs: input.nowMs,
@@ -514,25 +582,6 @@ function buildDegradedRecoveryOutcome(input: Readonly<{
   };
 }
 
-function readApplyFailureDiagnostics(result: unknown): Readonly<{
-  errorCode: string | null;
-  diagnostics: Record<string, unknown> | null;
-}> {
-  const outer = asRecord(result);
-  const inner = asRecord(outer?.result);
-  if (inner?.status === 'generation_apply_failed') {
-    return {
-      errorCode: readString(inner.errorCode),
-      diagnostics: asRecord(inner.diagnostics),
-    };
-  }
-  const applyResult = asRecord(inner?.applyResult);
-  return {
-    errorCode: readString(applyResult?.errorCode),
-    diagnostics: asRecord(applyResult?.diagnostics),
-  };
-}
-
 function readVerificationReason(diagnostics: Record<string, unknown> | null): string | null {
   return readString(asRecord(diagnostics?.verification)?.reason);
 }
@@ -545,15 +594,17 @@ function isDurableContinuityReconstructionExhausted(diagnostics: Record<string, 
     || durableContinuity?.reconstructionExhausted === true;
 }
 
-function classifyApplyFailure(result: unknown): Readonly<{
+type RuntimeAuthRecoveryFailureDetails = Readonly<{
   classification: DaemonServerWorkErrorClassification | null;
   lastError: string;
   failureReason?: string;
   terminalReason?: string | null;
-}> | null {
-  const failure = readApplyFailureDiagnostics(result);
-  if (!failure.errorCode) return null;
+}>;
 
+function classifyApplyFailure(failure: Readonly<{
+  errorCode: string;
+  diagnostics: Record<string, unknown> | null;
+}>): RuntimeAuthRecoveryFailureDetails {
   if (isRetryableConnectedServiceCredentialApplyFailure(failure.errorCode)) {
     return { classification: { kind: 'protocol_error', retryable: true }, lastError: failure.errorCode };
   }
@@ -629,6 +680,7 @@ function classifyApplyFailure(result: unknown): Readonly<{
     return {
       classification: { kind: 'protocol_error', retryable: false } satisfies DaemonServerWorkErrorClassification,
       lastError: failure.errorCode,
+      ...(failure.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? { terminalReason: failure.errorCode } : {}),
     };
   }
 
@@ -658,6 +710,35 @@ function classifyApplyFailure(result: unknown): Readonly<{
   };
 }
 
+function classifyRecoveryFailureResult(result: unknown): (RuntimeAuthRecoveryFailureDetails & Readonly<{
+  failurePhase: 'handler' | 'apply';
+  failureReason: string;
+}>) | null {
+  const outer = asRecord(result);
+  if (
+    outer?.status === 'recovery_handler_failed'
+    && outer.errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable
+    && asRecord(outer.uxDiagnostic)?.retryable === true
+  ) {
+    return {
+      classification: { kind: 'dependency_unavailable', retryable: true },
+      lastError: outer.errorCode,
+      failurePhase: 'handler',
+      failureReason: outer.errorCode,
+    };
+  }
+  if (outer?.status !== 'switch_attempted') return null;
+  const inner = asRecord(outer.result);
+  if (inner && readRuntimeAuthRecoveryDeferredRestartReason(inner)) return null;
+  const applyFailure = inner?.status === 'generation_apply_failed'
+    ? inner
+    : inner?.status === 'apply_failed' ? asRecord(inner.applyResult) : null;
+  if (!applyFailure) return null;
+  const errorCode = readString(applyFailure.errorCode) ?? 'non_retryable_apply_failure';
+  const details = classifyApplyFailure({ errorCode, diagnostics: asRecord(applyFailure.diagnostics) });
+  return { ...details, failurePhase: 'apply', failureReason: details.failureReason ?? errorCode };
+}
+
 function classifyHandlerError(error: unknown): Readonly<{
   classification: DaemonServerWorkErrorClassification;
   degradedReason: string | null;
@@ -683,21 +764,8 @@ function classifyThrownApplyFailure(error: unknown): Readonly<{
 }> | null {
   const failure = readConnectedServiceAuthGenerationApplyFailure(error);
   if (!failure) return null;
-  const result = {
-    status: 'switch_attempted',
-    result: {
-      status: 'generation_apply_failed',
-      errorCode: failure.errorCode,
-      ...(failure.diagnostics === undefined ? {} : { diagnostics: failure.diagnostics }),
-    },
-  };
-  const classified = classifyApplyFailure(result);
-  return {
-    classification: classified?.classification ?? ({ kind: 'protocol_error', retryable: false } satisfies DaemonServerWorkErrorClassification),
-    lastError: classified?.lastError ?? failure.errorCode,
-    failureReason: classified?.failureReason ?? failure.errorCode,
-    terminalReason: classified?.terminalReason ?? null,
-  };
+  const classified = classifyApplyFailure({ errorCode: failure.errorCode, diagnostics: asRecord(failure.diagnostics) });
+  return { ...classified, failureReason: classified.failureReason ?? failure.errorCode };
 }
 
 function resolveInitialRetryAtMs(input: Readonly<{
@@ -734,12 +802,22 @@ function matchesRuntimeAuthRecoveryIdentity(
     profileId: string | null;
     groupGeneration?: number | null;
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    borrowedPool?: true;
   }>,
 ): boolean {
   if (intent.serviceId !== identity.serviceId) return false;
   const pendingTargetProfileId = intent.pendingTargetProfileId ?? null;
   const pendingTargetGeneration = intent.pendingTargetGeneration ?? null;
   const pendingTargetCredentialRevision = intent.pendingTargetCredentialRevision ?? null;
+  if (identity.borrowedPool) {
+    // The broker proves the loan and pool generation. It does not expose a native credential revision.
+    return intent.status === 'resumed_awaiting_proof' && intent.classification.kind === 'usage_limit'
+      && intent.groupId !== null && intent.groupId === identity.groupId
+      && pendingTargetProfileId !== null && pendingTargetProfileId === intent.profileId
+      && pendingTargetProfileId === identity.profileId
+      && pendingTargetGeneration !== null && pendingTargetGeneration === identity.groupGeneration
+      && pendingTargetCredentialRevision === null;
+  }
   const hasPendingTarget = pendingTargetProfileId !== null
     || pendingTargetGeneration !== null
     || pendingTargetCredentialRevision !== null;
@@ -795,7 +873,8 @@ function isApplicableRuntimeAuthRecoveryProof(
   intent: RuntimeAuthRecoveryIntent,
   proof: RuntimeAuthRecoveryProofByIdentityInput,
 ): boolean {
-  return matchesRuntimeAuthRecoveryIdentity(intent, proof)
+  return isRecoveredProviderOutcomeProof(proof.proofKind, intent.resumePromptMode)
+    && matchesRuntimeAuthRecoveryIdentity(intent, proof)
     && typeof proof.observedAtMs === 'number'
     && Number.isFinite(proof.observedAtMs)
     && proof.observedAtMs >= intent.armedAtMs
@@ -806,13 +885,20 @@ function isApplicableRuntimeAuthRecoveryProof(
     );
 }
 
-/** The issue clock names the refusal; the arm clock can belong to an earlier turn in the same recovery. */
-export function readRuntimeAuthUsageLimitFailureAtMs(fingerprint: string | null | undefined): number | undefined {
-  if (!fingerprint) return undefined;
-  const failureIdentity = readUsageLimitIssueFailureIdentity(fingerprint);
-  if (failureIdentity === fingerprint) return undefined;
-  const occurredAtMs = Number(failureIdentity.slice(failureIdentity.lastIndexOf(':') + 1));
-  return Number.isSafeInteger(occurredAtMs) ? occurredAtMs : undefined;
+export { readRuntimeAuthUsageLimitFailureAtMs };
+
+function readRuntimeAuthRecoveryTiming(
+  intent: RuntimeAuthRecoveryIntent,
+  resetsAtMs = intent.classification.resetsAtMs ?? null,
+) {
+  const { kind, rejectedInput, runtimeIssueFingerprint, retryAfterMs } = intent.classification;
+  return {
+    classificationResetsAtMs: resetsAtMs,
+    classificationRetryAfterMs: retryAfterMs,
+    classificationObservedAtMs: (kind === 'usage_limit'
+      ? rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint)
+      : undefined) ?? intent.armedAtMs,
+  };
 }
 
 function isPendingRuntimeAuthRecoveryStatus(status: RuntimeAuthRecoveryStatus): boolean {
@@ -955,6 +1041,8 @@ function mergeRuntimeAuthRecoveryIntent(
     readRuntimeAuthFailureReportSourceIdentity({ ...previous.classification, runtimeIssueFingerprint: undefined }),
     readRuntimeAuthFailureReportSourceIdentity({ ...next.classification, runtimeIssueFingerprint: undefined }),
   )) return next;
+  // A released input can be refused again without ever having a provider turn fingerprint.
+  if (next.classification.rejectedInput && !isDeepStrictEqual(previous.classification.rejectedInput, next.classification.rejectedInput)) return next;
   if (next.classification.runtimeIssueFingerprint
     && (!previous.classification.runtimeIssueFingerprint || !sameUsageLimitIssueFingerprint(
       previous.classification.runtimeIssueFingerprint, next.classification.runtimeIssueFingerprint,
@@ -972,6 +1060,7 @@ function mergeRuntimeAuthRecoveryIntent(
   }
   return {
     ...next,
+    inputContinuations: previous.inputContinuations ?? next.inputContinuations,
     classification,
     attemptId: previous.attemptId ?? next.attemptId,
     lastSettledTransition: previous.lastSettledTransition ?? next.lastSettledTransition,
@@ -1038,6 +1127,14 @@ type SupersededPendingProofIntent = Readonly<{
   intent: RuntimeAuthRecoveryIntent;
 }>;
 
+function isHandlingRuntimeAuthRefusal(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.status === 'checking'
+    || (intent.status === 'waiting' && intent.nextRetryAtMs === null
+      && (intent.lastSettledTransition === 'working'
+        || (intent.lastSettledTransition === undefined && intent.attemptCount === 0
+          && intent.failureReason === 'classified_failure_reported')));
+}
+
 export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedulerLike {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
@@ -1046,18 +1143,24 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   readonly #scheduler: DurableBackoffRecoveryScheduler<RuntimeAuthRecoveryIntent>;
   readonly #onUsageLimitResumeAdmitted: ((sessionId: string) => void) | undefined;
   readonly #recordDiagnostic: ((event: RuntimeAuthRecoveryDiagnostic) => void) | null;
+  readonly #readInputReportSource: ReadInputReportSource | undefined;
+  readonly #subscribeInputSessionEnd: SubscribeInputSessionEnd | undefined;
+  readonly #subscribeInputReportSource: ((sessionId: string, listener: () => void) => () => void) | undefined;
+  readonly #inputReports = new WeakMap<object, Map<string, InputFailureReport>>();
+  readonly #inputContinuationListeners = new Map<string, Set<(update?: InputContinuationUpdate) => void>>();
   readonly #recoveryKeysBySessionId = new Map<string, Set<string>>();
   readonly #requestedResumePromptModeByKey = new Map<string, 'standard' | 'off' | 'custom'>();
   #pendingVisibleEventDrainTimer: ReturnType<typeof setTimeout> | null = null;
   #pendingVisibleEventDrainInFlight = false;
   readonly #pendingVisibleEventDrainRequested = new Set<string>();
-  #pendingVisibleEventDrainDisposed = false;
+  readonly #lifetime = new AbortController();
   #pendingVisibleEventDeliver: ((delivery: RuntimeAuthRecoveryVisibleEventDelivery) => Promise<void>) | null = null;
   #pendingVisibleEventRetryDelayMs = 2_000;
   #pendingVisibleEventDrainError: ((error: unknown) => void) | null = null;
 
   constructor(deps: Readonly<{
     nowMs: () => number;
+    switchCore?: ConnectedServiceSessionAuthSwitchCore;
     baseBackoffMs?: number;
     maxBackoffMs?: number;
     jitterMs?: () => number;
@@ -1067,6 +1170,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       switchesThisTurn?: number;
       classification: ConnectedServiceRuntimeFailureClassification;
       resumePromptMode: 'standard' | 'off' | 'custom';
+      explicitResumePromptMode?: 'standard' | 'off' | 'custom';
       recoveryInvocationSource: 'scheduler_retry';
       quotaObserved?: true;
       signal: AbortSignal;
@@ -1074,13 +1178,20 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     }>) => Promise<unknown>;
     continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: {
       probeRequired: boolean;
+      signal: AbortSignal;
       /** The choice given with the Check now that runs this attempt. */
       requestedResumePromptMode?: 'standard' | 'off' | 'custom';
     }) => Promise<unknown>;
     onUsageLimitResumeAdmitted?: (sessionId: string) => void;
     recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
+    readInputReportSource?: ReadInputReportSource;
+    subscribeInputSessionEnd?: SubscribeInputSessionEnd;
+    subscribeInputReportSource?: (sessionId: string, listener: () => void) => () => void;
   }>) {
+    this.#readInputReportSource = deps.readInputReportSource;
+    this.#subscribeInputSessionEnd = deps.subscribeInputSessionEnd;
+    this.#subscribeInputReportSource = deps.subscribeInputReportSource;
     this.#nowMs = deps.nowMs;
     this.#baseBackoffMs = clampPositiveInteger(deps.baseBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS);
     const maxBackoffMs = clampPositiveInteger(deps.maxBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_BACKOFF_MS);
@@ -1095,6 +1206,11 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       return intent?.status === 'waiting' && intent.lastSettledTransition === 'working'
         && intent.nextRetryAtMs === null && intent.attemptId ? [intent.attemptId] : [];
     }));
+    this.#readNextRetryAtMs = intent => intent.nextRetryAtMs ?? (
+      intent.status === 'waiting' && intent.lastSettledTransition === 'working'
+        && intent.attemptId && restoredInitialAttemptIds.has(intent.attemptId)
+        ? deps.nowMs() : null
+    );
     this.#scheduler = new DurableBackoffRecoveryScheduler<RuntimeAuthRecoveryIntent>({
       nowMs: deps.nowMs,
       baseBackoffMs: this.#baseBackoffMs,
@@ -1107,11 +1223,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         : intent.status === 'recovered'
           ? 'cancelled'
           : intent.status,
-      getNextRetryAtMs: (intent) => intent.nextRetryAtMs ?? (
-        intent.status === 'waiting' && intent.lastSettledTransition === 'working'
-          && intent.attemptId && restoredInitialAttemptIds.has(intent.attemptId)
-          ? deps.nowMs() : null
-      ),
+      getNextRetryAtMs: this.#readNextRetryAtMs,
       getAttemptCount: (intent) => intent.attemptCount,
       getMaxAttempts: () => 0,
       markChecking: (intent, attemptCount) => ({
@@ -1154,50 +1266,67 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         });
         // One account's wait asks that account whenever it is checked. The failure's own handler
         // compares the exact credential revision, which every token refresh changes.
-        const continueAfterReset = intent.classification.kind === 'usage_limit'
-          && intent.classification.groupId === null
-          && intent.classification.quotaScope === 'account' ? deps.continueAfterUsageLimitReset : undefined;
-        const resetAtMs = intent.classification.resetsAtMs ?? null;
-        const probeRequired = Boolean(continueAfterReset) && !(resetAtMs !== null && resetAtMs <= this.#nowMs());
-        const keepAccountWait = () => ({
-          status: 'wait' as const, lastError: intent.lastError,
-          nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([intent.nextRetryAtMs, resetAtMs], this.#nowMs())
-            ?? this.#nowMs() + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
-          intent: { ...intent, status: 'waiting' as const, attemptCount: Math.max(0, intent.attemptCount - 1) },
-        });
+        const continueAfterReset = isSingleAccountUsageLimit(intent.classification) ? deps.continueAfterUsageLimitReset : undefined;
+        const timing = readRuntimeAuthRecoveryTiming(intent);
+        const providerFloorMs = resolveRuntimeAuthRecoveryProviderFloorMs(timing);
+        const explicitRetry = Boolean(continueAfterReset) && context.reason === 'resume_unproven';
+        const keepAccountWait = () => {
+          const nowMs = this.#nowMs();
+          const waiting = { ...intent, status: 'waiting' as const, attemptCount: Math.max(0, intent.attemptCount - 1) };
+          if (providerFloorMs === null && intent.nextRetryAtMs === null && !intent.classification.providerLimitId) {
+            return { status: 'pending' as const, wakeResult: { status: 'waiting' }, intent: waiting };
+          }
+          return {
+            status: 'wait' as const, lastError: intent.lastError,
+            nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([providerFloorMs], nowMs)
+              ?? resolveEarliestFutureWaitCandidateMs([intent.nextRetryAtMs], nowMs)
+              ?? (timing.classificationResetsAtMs === null ? nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS
+                : resolvePostResetQuotaCheckAtMs(timing.classificationResetsAtMs, nowMs)),
+            intent: waiting,
+          };
+        };
         try {
+          const requestedResumePromptMode = this.#requestedResumePromptModeByKey.get(this.#keyForIntent(intent));
           const continuingAfterReset = Boolean(continueAfterReset);
           const alreadyAwaitingContinuationProof = continuingAfterReset
             && intent.lastError === 'usage_limit_continuation_awaiting_provider_outcome';
-          const result = continueAfterReset
-            ? alreadyAwaitingContinuationProof
-              ? { status: 'continuation_enqueued' }
-              : await continueAfterReset(intent, { probeRequired,
-                requestedResumePromptMode: this.#requestedResumePromptModeByKey.get(this.#keyForIntent(intent)) })
-            : await deps.recover({
-                sessionId: intent.sessionId,
-                classification: {
-                  ...intent.classification,
-                  replayedFailureObservedAtMs: (intent.classification.kind === 'usage_limit'
-                    ? readRuntimeAuthUsageLimitFailureAtMs(intent.classification.runtimeIssueFingerprint) : undefined) ?? intent.armedAtMs,
-                  ...(intent.classification.kind === 'usage_limit' && intent.groupId !== null ? {
-                    usageLimitRecoveryStartedAtMs: intent.armedAtMs,
-                    ...(context.reason === 'resume_pool' ? { allowUnprovenUsageLimitRetry: true } : {}),
-                  } : {}),
-                },
-                resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
-                  ? intent.resumePromptMode
-                  : 'standard',
-                recoveryInvocationSource: 'scheduler_retry',
-                ...(context.reason === 'quota_observed' ? { quotaObserved: true } : {}),
-                signal: context.signal,
-                interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
-              });
+          const execute = async () => {
+            // A switch or Stop can retire the exact attempt while it is queued.
+            context.signal.throwIfAborted();
+            return continueAfterReset
+              ? alreadyAwaitingContinuationProof
+                ? { status: 'continuation_enqueued' }
+                : await continueAfterReset(intent, { probeRequired: !explicitRetry, requestedResumePromptMode, signal: context.signal })
+              : await deps.recover({
+                  sessionId: intent.sessionId,
+                  classification: {
+                    ...intent.classification,
+                    replayedFailureObservedAtMs: timing.classificationObservedAtMs,
+                    ...(intent.classification.kind === 'usage_limit' && intent.groupId !== null ? {
+                      usageLimitRecoveryStartedAtMs: intent.armedAtMs,
+                      ...(context.reason === 'resume_unproven' ? { allowUnprovenUsageLimitRetry: true } : {}),
+                    } : {}),
+                  },
+                  resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
+                    ? intent.resumePromptMode
+                    : 'standard',
+                  ...(requestedResumePromptMode !== undefined ? { explicitResumePromptMode: requestedResumePromptMode } : {}),
+                  recoveryInvocationSource: 'scheduler_retry',
+                  ...(context.reason === 'quota_observed' ? { quotaObserved: true } : {}),
+                  signal: context.signal,
+                  interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
+                });
+          };
+          // Read the binding inside the same transition as a manual switch. The
+          // staged account would otherwise retire the wait before its turn is admitted.
+          const result = deps.switchCore && intent.classification.kind === 'usage_limit'
+            ? await deps.switchCore.run({ sessionId: intent.sessionId, reason: 'automatic_runtime_failure', execute })
+            : await execute();
           intent = context.currentIntent();
-          if (probeRequired && asRecord(result)?.status === 'not_ready') {
+          if (continuingAfterReset && asRecord(result)?.status === 'not_ready') {
             return keepAccountWait();
           }
-          if (probeRequired && asRecord(result)?.status === 'reconnect_required') {
+          if (continuingAfterReset && asRecord(result)?.status === 'reconnect_required') {
             const errorCode = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
             return { status: 'terminal' as const, lastError: errorCode, intent: { ...intent, terminalReason: errorCode },
               wakeResult: { status: 'terminal', errorCode, uxDiagnostic: buildReconnectRequiredUxDiagnostic(intent.classification) } };
@@ -1222,9 +1351,13 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             return { status: 'superseded' as const, reason: disposition.status };
           }
           if (disposition?.kind === 'retired') {
+            const continuationLocalId = readString(asRecord(result)?.continuationLocalId);
             return { status: 'superseded' as const, reason: disposition.reason,
-              ...(disposition.multiProviderPoolRecoveryV1 ? { wakeResult: { status: disposition.reason,
-                multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1 } } : {}),
+              ...(disposition.multiProviderPoolRecoveryV1 || continuationLocalId ? { wakeResult: { status: disposition.reason,
+                ...(disposition.multiProviderPoolRecoveryV1
+                  ? { multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1 } : {}),
+                ...(continuationLocalId ? { continuationLocalId } : {}),
+              } } : {}),
             };
           }
           if (disposition?.kind === 'durable_wait') {
@@ -1336,7 +1469,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               degradedBackoffMs: this.#degradedBackoffMs,
             });
           }
-          const applyFailure = classifyApplyFailure(result);
+          const applyFailure = classifyRecoveryFailureResult(result);
           if (applyFailure?.classification) {
             if (!applyFailure.classification.retryable) {
               const terminalReason = applyFailure.terminalReason ?? applyFailure.lastError;
@@ -1355,8 +1488,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               lastError: applyFailure.lastError,
               intent: {
                 ...intent,
-                failurePhase: 'apply',
-                failureReason: readApplyFailureDiagnostics(result).errorCode ?? intent.failureReason,
+                failurePhase: applyFailure.failurePhase,
+                failureReason: applyFailure.failureReason,
                 lastErrorClassification: applyFailure.classification,
               },
             };
@@ -1386,7 +1519,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           if (!errorClassification.retryable) {
             return { status: 'terminal' as const, lastError: errorClassification.kind };
           }
-          if (probeRequired) return keepAccountWait();
+          if (continueAfterReset) return keepAccountWait();
           // S2: a connection-level endpoint outage thrown during the recovery fetch
           // (ECONNREFUSED / socket hang up / reset = `network`) is a degraded local condition, not a
           // provider failure. Group lease contention likewise waits for local coordination without
@@ -1434,9 +1567,13 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           ...(recoveredEvent ? { transcriptEvent: recoveredEvent.transcriptEvent } : {}),
         });
       },
-      onSettled: ({ intent }) => this.wakePendingVisibleEventDrain(intent.sessionId),
-      onSuperseded: ({ intent, reason }) => {
+      onSettled: ({ intent }) => {
+        this.#notifyInputContinuation(intent.sessionId);
+        this.wakePendingVisibleEventDrain(intent.sessionId);
+      },
+      onSuperseded: ({ intent, reason, wakeResult }) => {
         this.#forgetIntent(intent.sessionId, this.#keyForIntent(intent));
+        this.#settleRetiredInputContinuation(intent, reason ?? 'recovery_superseded', wakeResult);
         this.#emit({
           event: 'runtime_auth_recovery_superseded',
           sessionId: intent.sessionId,
@@ -1510,6 +1647,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     resumePromptMode?: 'standard' | 'off' | 'custom';
     deferToScheduler?: boolean;
     usageLimitContinuation?: boolean;
+    inputLocalId?: string;
   }>): Promise<RuntimeAuthRecoveryScheduleResult> {
     // The old member's reset does not govern a retry on its proven adopted successor.
     const retryAfterMs = input.deferToScheduler ? undefined : resolveClassifiedFailureRetryAfterMs({
@@ -1533,6 +1671,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       transition: input.deferToScheduler ? 'scheduled' : 'working',
       projectVisibleEvent: input.deferToScheduler === true,
       usageLimitContinuation: input.usageLimitContinuation,
+      inputLocalId: input.inputLocalId,
     });
   }
 
@@ -1586,25 +1725,176 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     switchesThisTurn?: number;
     classification: ConnectedServiceRuntimeFailureClassification;
     result: unknown;
-  }>): Promise<RuntimeAuthRecoveryScheduleResult> {
-    const applyFailure = classifyApplyFailure(input.result);
+  }>): Promise<RuntimeAuthRecoveryScheduleResult | null> {
+    const failure = classifyRecoveryFailureResult(input.result);
+    if (!failure) return null;
     return await this.#enqueue({
       sessionId: input.sessionId,
       classification: input.classification,
-      failurePhase: 'apply',
-      failureReason: applyFailure?.failureReason
-        ?? readApplyFailureDiagnostics(input.result).errorCode
-        ?? 'non_retryable_apply_failure',
-      lastError: applyFailure?.lastError ?? 'non_retryable_apply_failure',
-      errorClassification: applyFailure?.classification ?? null,
-      terminalReason: applyFailure?.classification?.retryable === true
+      failurePhase: failure.failurePhase,
+      failureReason: failure.failureReason,
+      lastError: failure.lastError,
+      errorClassification: failure.classification,
+      terminalReason: failure.classification?.retryable === true
         ? null
-        : applyFailure?.terminalReason ?? 'non_retryable_apply_failure',
+        : failure.terminalReason ?? 'non_retryable_apply_failure',
       reportId: input.reportId,
       expectedAttemptId: input.expectedAttemptId,
       transition: 'scheduled',
       projectVisibleEvent: true,
     });
+  }
+
+  trackInputFailureReport(input: InputFailureAddress & Readonly<{ sessionId: string }>): (result: RuntimeAuthInputContinuation) => void {
+    const source = this.#readInputReportSource?.(input.sessionId);
+    if (!source) return () => {};
+    const reports = this.#inputReports.get(source) ?? new Map<string, InputFailureReport>();
+    this.#inputReports.set(source, reports);
+    const report: InputFailureReport = { result: null };
+    const key = inputFailureKey(input);
+    reports.set(key, report);
+    return result => {
+      if (reports.get(key) === report) {
+        if (this.#readInputContinuationIntent(input.sessionId, key)) reports.delete(key);
+        else report.result = result;
+      }
+      this.#notifyInputContinuation(input.sessionId);
+    };
+  }
+
+  readonly #readNextRetryAtMs: (intent: RuntimeAuthRecoveryIntent) => number | null;
+
+  #notifyInputContinuation(sessionId: string, update?: InputContinuationUpdate): void {
+    for (const notify of this.#inputContinuationListeners.get(sessionId) ?? []) notify(update);
+  }
+
+  #settleRetiredInputContinuation(intent: RuntimeAuthRecoveryIntent, reason: string, result: unknown): void {
+    if (!intent.inputContinuations) return;
+    const source = this.#readInputReportSource?.(intent.sessionId);
+    const reports = source ? this.#inputReports.get(source) ?? new Map<string, InputFailureReport>() : undefined;
+    if (source && reports) this.#inputReports.set(source, reports);
+    const sentLocalId = readString(asRecord(result)?.continuationLocalId);
+    const last = intent.inputContinuations.at(-1);
+    for (const link of intent.inputContinuations) {
+      const outcome: RuntimeAuthInputContinuation = link.localId && (link !== last || link.localId === sentLocalId)
+        ? { kind: 'continued', localId: link.localId } : { kind: 'ended', reason: link.endedReason ?? reason };
+      if (link === last || reports?.has(link.inputKey)) reports?.set(link.inputKey, { result: outcome });
+      this.#notifyInputContinuation(intent.sessionId, { key: link.inputKey, result: outcome });
+    }
+  }
+
+  #readInputContinuationIntent(sessionId: string, inputKey: string): RuntimeAuthRecoveryIntent | undefined {
+    return this.#readSessionSnapshot([sessionId])(sessionId)
+      .filter(intent => intent.inputContinuations?.some(entry => entry.inputKey === inputKey))
+      .reduce<RuntimeAuthRecoveryIntent | undefined>((latest, intent) =>
+        (intent.inputContinuations?.length ?? 0) > (latest?.inputContinuations?.length ?? 0) ? intent : latest, undefined);
+  }
+
+  readAdmittedQuotaReport(input: InputFailureAddress & Readonly<{ sessionId: string; reportId: string }>):
+    (RuntimeAuthRecoveryIntent & Readonly<{ attemptId: string }>) | undefined {
+    const attemptId = buildRuntimeAuthRecoveryAttemptId(input.reportId);
+    if (!attemptId) return undefined;
+    const inputKey = inputFailureKey(input);
+    const intent = this.#readSessionSnapshot([input.sessionId])(input.sessionId).find(candidate =>
+      candidate.attemptId === attemptId
+      && candidate.classification.kind === 'usage_limit' && candidate.classification.quotaScope === 'account'
+      && candidate.groupId === null
+      && candidate.lastSettledTransition !== undefined && candidate.lastSettledTransition !== 'working'
+      && candidate.inputContinuations?.some(entry => entry.inputKey === inputKey),
+    );
+    return intent && { ...intent, attemptId };
+  }
+
+  async readInputContinuation({ sessionId, inputLocalId, failureOccurredAt, signal: callerSignal, waitingKnown, issue }: InputContinuationQuery): Promise<RuntimeAuthInputContinuation> {
+    const signal = AbortSignal.any([callerSignal, this.#lifetime.signal]);
+    signal.throwIfAborted();
+    const source = this.#readInputReportSource?.(sessionId, issue);
+    const exactKey = inputFailureKey({ inputLocalId, failureOccurredAt });
+    const read = (): RuntimeAuthInputContinuation | undefined => {
+      const intent = this.#readInputContinuationIntent(sessionId, exactKey);
+      const entry = intent?.inputContinuations?.find(link => link.inputKey === exactKey);
+      const reports = source ? this.#inputReports.get(source) : undefined;
+      const reported = reports?.get(exactKey)?.result;
+      // An admitted successor or the existing local-completion transition proves the
+      // reserved identity reached Pending, including when the daemon restores the attempt.
+      if (entry?.localId && (entry !== intent?.inputContinuations?.at(-1)
+        || intent?.status === 'resumed_awaiting_proof' || intent?.status === 'recovered')) {
+        return { kind: 'continued', localId: entry.localId };
+      }
+      if (entry?.endedReason) return { kind: 'ended', reason: entry.endedReason };
+      if (intent?.status === 'cancelled' || intent?.status === 'exhausted') {
+        return { kind: 'ended', reason: intent.terminalReason ?? 'usage_limit_recovery_cancelled' };
+      }
+      if (intent?.terminalReason) return { kind: 'ended', reason: intent.terminalReason };
+      if (intent?.status === 'waiting' && isRuntimeAuthRecoveryResetWaitReason(intent.lastError)) return waitingKnown ? undefined : { kind: 'waiting' };
+      if (intent?.status === 'resumed_awaiting_proof' || intent?.status === 'recovered') {
+        return { kind: 'ended', reason: 'continuation_not_enqueued' };
+      }
+      const sameProcess = source && this.#readInputReportSource?.(sessionId, issue) === source;
+      if (intent) {
+        if (intent.status === 'checking' || reported === null || this.#readNextRetryAtMs(intent) !== null) return undefined;
+        if (reported?.kind === 'ended') return reported;
+        if (!sameProcess) return { kind: 'ended', reason: 'session_stopped' };
+        return reported ? { kind: 'ended', reason: 'continuation_not_enqueued' } : undefined;
+      }
+      if (reported) return reported;
+      if (reported === null || sameProcess) return undefined;
+      return { kind: 'none' };
+    };
+    let answer = read();
+    if (answer) return answer;
+    await waitForChange({
+      signal,
+      subscribe: wake => {
+        const listeners = this.#inputContinuationListeners.get(sessionId) ?? new Set();
+        this.#inputContinuationListeners.set(sessionId, listeners);
+        const notify = (update?: InputContinuationUpdate) => {
+          if (answer) return;
+          answer = update && update.key === exactKey
+            ? update.result : read() ?? (update?.key === undefined ? update?.result : undefined);
+          if (answer) wake();
+        };
+        listeners.add(notify);
+        const unsubscribe = this.#subscribeInputReportSource?.(sessionId, notify);
+        const unsubscribeSessionEnd = this.#subscribeInputSessionEnd?.(sessionId, reason => {
+          if (answer) return;
+          answer = { kind: 'ended', reason };
+          wake();
+        });
+        return () => {
+          unsubscribe?.();
+          unsubscribeSessionEnd?.();
+          listeners.delete(notify);
+          if (!listeners.size) this.#inputContinuationListeners.delete(sessionId);
+        };
+      },
+      hasChanged: () => (answer = read()) !== undefined,
+    });
+    return answer ?? { kind: 'none' };
+  }
+
+  async recordInputContinuation(input: Readonly<{ sessionId: string; attemptId: string; localId: string; endedReason?: string }>): Promise<boolean> {
+    const intent = this.#readForSession(input.sessionId, key => this.#scheduler.read(key, { schedule: false }))
+      .find(candidate => candidate.attemptId === input.attemptId);
+    if (!intent?.inputContinuations) return true;
+    const saved = await this.#scheduler.transact<boolean>({
+      sessionId: this.#keyForIntent(intent),
+      updateRunningAttempt: true,
+      transaction: current => {
+        const links = current?.inputContinuations;
+        const last = links?.at(-1);
+        if (!current || current.attemptId !== input.attemptId || !links || !last
+          || !isPendingRuntimeAuthRecoveryStatus(current.status)) return { intent: current, result: false };
+        if (input.endedReason && last.localId && last.localId !== input.localId) return { intent: current, result: true };
+        const entry = {
+          inputKey: last.inputKey,
+          ...(input.endedReason ? { endedReason: input.endedReason } : { localId: input.localId }),
+        };
+        return { intent: { ...current, inputContinuations: [...links.slice(0, -1), entry] }, result: true };
+      },
+    });
+    if (saved && input.endedReason) this.#notifyInputContinuation(input.sessionId);
+    return saved;
   }
 
   #buildKey(input: RuntimeAuthRecoveryKeyParts): string {
@@ -1663,7 +1953,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
    * custody remain stored; dispose never fires recovery work during teardown.
    */
   dispose(): void {
-    this.#pendingVisibleEventDrainDisposed = true;
+    this.#lifetime.abort();
     if (this.#pendingVisibleEventDrainTimer) clearTimeout(this.#pendingVisibleEventDrainTimer);
     this.#pendingVisibleEventDrainTimer = null;
     this.#scheduler.dispose();
@@ -1708,7 +1998,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     retryDelayMs?: number;
     onError?: (error: unknown) => void;
   }>): void {
-    if (this.#pendingVisibleEventDrainDisposed) return;
+    if (this.#lifetime.signal.aborted) return;
     this.#pendingVisibleEventDeliver = input.deliver;
     this.#pendingVisibleEventRetryDelayMs = typeof input.retryDelayMs === 'number' && Number.isFinite(input.retryDelayMs)
       ? Math.min(60_000, Math.max(0, Math.trunc(input.retryDelayMs)))
@@ -1748,7 +2038,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     this.#pendingVisibleEventDrainRequested.clear();
     try {
       for (const sessionId of sessionIds) {
-        if (this.#pendingVisibleEventDrainDisposed) break;
+        if (this.#lifetime.signal.aborted) break;
         try {
           await this.drainPendingVisibleEvents(deliver, sessionId);
         } catch (error) {
@@ -1756,7 +2046,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           // and lost ACKs retain their existing outbox/retry ownership.
           const sessionUnavailable = typeof error === 'object' && error !== null
             && 'code' in error && error.code === 'session_unavailable';
-          if (!this.#pendingVisibleEventDrainDisposed && !sessionUnavailable) {
+          if (!this.#lifetime.signal.aborted && !sessionUnavailable) {
             this.#pendingVisibleEventDrainRequested.add(sessionId);
           }
           this.#pendingVisibleEventDrainError?.(error);
@@ -1765,7 +2055,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     } finally {
       this.#pendingVisibleEventDrainInFlight = false;
     }
-    if (!this.#pendingVisibleEventDrainDisposed && this.#pendingVisibleEventDrainRequested.size > 0) {
+    if (!this.#lifetime.signal.aborted && this.#pendingVisibleEventDrainRequested.size > 0) {
       // Keep the queued scope: a failed receiver must not poll other parked Sessions.
       const sessionId = this.#pendingVisibleEventDrainRequested.values().next().value;
       this.schedulePendingVisibleEventDrain({ deliver, sessionId, delayMs: this.#pendingVisibleEventRetryDelayMs });
@@ -1808,6 +2098,17 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent> {
     return this.#readForSession(sessionId);
+  }
+
+  isHandlingRefusalFor(input: Readonly<{
+    sessionId: string;
+    serviceId: RuntimeAuthRecoveryIntent['serviceId'];
+    groupId: string;
+    activeProfileId: string;
+  }>): boolean {
+    return this.#readSessionSnapshot([input.sessionId])(input.sessionId).some(intent =>
+      intent.serviceId === input.serviceId && intent.groupId === input.groupId
+      && intent.profileId === input.activeProfileId && isHandlingRuntimeAuthRefusal(intent));
   }
 
   classifyDirectSignInRefusal(
@@ -1879,8 +2180,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }
 
   /**
-   * The Session now runs on another account of its pool, for example because the user switched it.
-   * The wait for the failed account is over, so its recovery decides again now.
+   * The Session applied a pool generation. Recheck the settled wait against that generation.
    */
   async wakeAfterPoolSwitch(input: Readonly<{
     sessionId: string;
@@ -1890,7 +2190,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       sessionIds: [input.sessionId],
       reason: 'pool_switched',
       eligible: intent => intent.serviceId === input.target.serviceId
-        && intent.groupId === input.target.groupId && intent.profileId !== input.target.profileId,
+        && intent.groupId === input.target.groupId,
     });
   }
 
@@ -1956,40 +2256,51 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       ? intents.find((candidate) => candidate.attemptId === input.attemptId && isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? null
       : intents.find((candidate) => isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? intents[0] ?? null;
     if (input.attemptId !== undefined && !intent) return { status: 'inactive' };
-    const retryPool = input.reason === 'resume' && !input.waitAgain
-      && intent?.classification.kind === 'usage_limit' && intent.groupId !== null;
+    const retryPool = input.reason === 'resume' && intent?.classification.kind === 'usage_limit'
+      && intent.groupId !== null && (!input.waitAgain || intent.classification.resetsAtMs === null);
+    const retryUnproven = retryPool || (input.reason === 'resume' && intent !== null
+      && isSingleAccountUsageLimit(intent.classification) && intent.nextRetryAtMs === null
+      && resolveRuntimeAuthRecoveryProviderFloorMs(readRuntimeAuthRecoveryTiming(intent)) === null);
+    let requestedResumePromptMode: RuntimeAuthRecoveryIntent['resumePromptMode'];
     if (intent && (retryPool || input.resumePromptMode !== undefined)) {
       const expectedAttemptId = intent.attemptId;
-      intent = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
+      const admission = await this.#scheduler.transact<Readonly<{
+        intent: RuntimeAuthRecoveryIntent;
+        requestedResumePromptMode?: RuntimeAuthRecoveryIntent['resumePromptMode'];
+      }> | null>({
         sessionId: this.#keyForIntent(intent), schedule: false,
         transaction: (value, context) => {
           const current = normalizeRuntimeAuthRecoveryIntent(value);
           if (!current || current.attemptId !== expectedAttemptId || !isPendingRuntimeAuthRecoveryStatus(current.status)) {
             return { intent: value, result: null };
           }
-          if (current.status !== 'waiting' || !context.unclaimed) return { intent: value, result: current };
+          if (current.status !== 'waiting' || !context.unclaimed) {
+            return { intent: value, result: { intent: current } };
+          }
           const updated = {
             ...current,
             ...(input.resumePromptMode !== undefined ? { resumePromptMode: input.resumePromptMode } : {}),
             ...(retryPool ? { armedAtMs: this.#nowMs() } : {}),
           };
-          return { intent: updated, result: updated };
+          return { intent: updated, result: { intent: updated, requestedResumePromptMode: input.resumePromptMode } };
         },
       });
-      if (!intent) return { status: 'inactive' };
+      if (!admission) return { status: 'inactive' };
+      intent = admission.intent;
+      requestedResumePromptMode = admission.requestedResumePromptMode;
     }
     if (input.reason === 'resume' && intent?.classification.kind === 'usage_limit') {
       this.#onUsageLimitResumeAdmitted?.(intent.sessionId);
     }
     const key = intent ? this.#keyForIntent(intent) : input.sessionId;
-    if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, input.resumePromptMode);
+    if (requestedResumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, requestedResumePromptMode);
     const result = await this.#scheduler.wake({
       sessionId: key,
-      reason: retryPool ? 'resume_pool' : input.reason === 'resume' ? 'manual' : input.reason,
+      reason: retryUnproven ? 'resume_unproven' : input.reason === 'resume' ? 'manual' : input.reason,
       ...(input.attemptId !== undefined ? {
         expectedCurrent: (current: RuntimeAuthRecoveryIntent) => current.attemptId === input.attemptId,
       } : {}),
-    }).finally(() => { if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.delete(key); });
+    }).finally(() => { if (requestedResumePromptMode !== undefined) this.#requestedResumePromptModeByKey.delete(key); });
     if (result.status === 'terminal') {
       const terminal = this.#readForSession(input.sessionId)[0] ?? null;
       this.#emit({
@@ -2006,48 +2317,56 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return result;
   }
 
-  async cancel(input: Readonly<{ sessionId: string }>): Promise<RuntimeAuthRecoveryIntent | null> {
-    const intents = this.#readForSession(input.sessionId);
+  async cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' | 'provider_access_withdrawn' }>): Promise<RuntimeAuthRecoveryIntent | null> {
+    const cancelKey = (sessionId: string) => this.#scheduler.cancel({
+      sessionId,
+      selectIntent: current => current && input.reason ? { ...current, terminalReason: input.reason } : current,
+    });
     let firstCancelled: RuntimeAuthRecoveryIntent | null = null;
-    for (const intent of intents) {
-      const cancelled = await this.#scheduler.cancel({ sessionId: this.#keyForIntent(intent) });
+    for (const intent of this.#readForSession(input.sessionId)) {
+      const cancelled = await cancelKey(this.#keyForIntent(intent));
       firstCancelled ??= cancelled;
     }
-    if (firstCancelled) return firstCancelled;
-    return await this.#scheduler.cancel(input);
+    const cancelled = firstCancelled ?? await cancelKey(input.sessionId);
+    this.#notifyInputContinuation(input.sessionId,
+      input.reason ? { result: { kind: 'ended', reason: input.reason } } : undefined);
+    return cancelled;
   }
 
-  async cancelExact(input: Readonly<{ sessionId: string; attemptId: string }>): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
-    const matches = this.#readForSession(input.sessionId).filter((intent) => intent.attemptId === input.attemptId);
+  async cancelExact(input: RuntimeAuthRecoveryStopAddress): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
+    const inputKey = 'inputLocalId' in input ? inputFailureKey(input) : undefined;
+    const failedInput = inputKey === undefined ? undefined : this.#readInputContinuationIntent(input.sessionId, inputKey);
+    const attemptId = 'attemptId' in input ? input.attemptId : failedInput?.attemptId;
+    if (!attemptId) return [];
+    const matches = failedInput ? [failedInput] : this.#readSessionSnapshot([input.sessionId])(input.sessionId)
+      .filter(intent => intent.attemptId === attemptId);
     const cancelled: RuntimeAuthRecoveryIntent[] = [];
     for (const intent of matches) {
-      const result = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
+      const result = await this.#scheduler.cancel({
         sessionId: this.#keyForIntent(intent),
-        transaction: (currentValue) => {
-          const current = normalizeRuntimeAuthRecoveryIntent(currentValue);
-          if (
-            !current
-            || current.attemptId !== input.attemptId
-          ) return { intent: current, result: null };
-          const terminalReason = 'usage_limit_recovery_cancelled';
-          const terminal = settleVisibleTransition({
-            ...current,
-            status: 'cancelled',
-            nextRetryAtMs: null,
-            terminalAtMs: this.#nowMs(),
-            terminalReason,
-          }, 'terminal', terminalReason);
-          return { intent: terminal, result: terminal };
+        matches: current => {
+          if (current.attemptId !== attemptId) return false;
+          if (inputKey === undefined) return true;
+          // Stop the current refused turn, never a successor or a later refusal of the same input.
+          const latest = current.inputContinuations?.at(-1);
+          return latest?.inputKey === inputKey && !latest.endedReason
+            && (current.status === 'waiting' || current.status === 'checking');
         },
+        selectIntent: current => current && { ...current, terminalReason: 'usage_limit_recovery_cancelled' },
       });
       if (result) cancelled.push(result);
     }
-    if (cancelled.length > 0) this.wakePendingVisibleEventDrain(input.sessionId);
+    if (cancelled.length > 0) {
+      this.#notifyInputContinuation(input.sessionId);
+      this.wakePendingVisibleEventDrain(input.sessionId);
+    }
     return cancelled;
   }
 
   async cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null> {
-    return await this.#scheduler.cancel({ sessionId: this.#buildKey(input) });
+    const cancelled = await this.#scheduler.cancel({ sessionId: this.#buildKey(input) });
+    this.#notifyInputContinuation(input.sessionId);
+    return cancelled;
   }
 
   async markSucceededByKey(
@@ -2152,6 +2471,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     });
     if (awaiting) {
       this.#rememberIntent(awaiting);
+      this.#notifyInputContinuation(awaiting.sessionId);
       this.wakePendingVisibleEventDrain(awaiting.sessionId);
     }
     return awaiting;
@@ -2167,7 +2487,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     }>,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const key = this.#buildKey(input);
-    const settled = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | 'retired' | null>({
+    const settled = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | { retired: RuntimeAuthRecoveryIntent; reason: string } | null>({
       sessionId: key,
       transaction: (currentValue) => {
         const current = normalizeRuntimeAuthRecoveryIntent(currentValue);
@@ -2181,13 +2501,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         const disposition = resolveRuntimeAuthRecoveryResultDisposition({
           result: input.result,
           classificationFailureKind: input.classificationFailureKind,
+          singleAccountUsageLimit: isSingleAccountUsageLimit(current.classification),
+          classificationProviderLimitId: current.classification.providerLimitId,
           classificationProfileId: current.classification.profileId,
-          classificationResetsAtMs: input.classificationResetsAtMs,
+          ...readRuntimeAuthRecoveryTiming(current, input.classificationResetsAtMs),
           preservePoolWait: input.preservePoolWait,
           nowMs: this.#nowMs(),
         });
         if (!disposition) return { intent: current, result: null };
-        if (disposition.kind === 'retired') return { intent: null, result: 'retired' };
+        if (disposition.kind === 'retired') return { intent: null, result: { retired: current, reason: disposition.reason } };
         if (disposition.kind === 'durable_wait') {
           const waiting = withRuntimeAuthWaitPresentation({
             ...current,
@@ -2214,8 +2536,9 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         return { intent: terminal, result: terminal };
       },
     });
-    if (settled === 'retired') {
+    if (settled && 'retired' in settled) {
       this.#forgetIntent(input.sessionId, key);
+      this.#settleRetiredInputContinuation(settled.retired, settled.reason, input.result);
       return null;
     }
     if (settled) {
@@ -2252,7 +2575,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   async markProviderOutcomeProofByIdentity(
     input: RuntimeAuthRecoveryProofByIdentityInput,
   ): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
-    if (!isRecoveredProviderOutcomeProof(input.proofKind)) return [];
     const matches = this.#readForSession(input.sessionId).filter((intent) => (
       (isPendingRuntimeAuthRecoveryStatus(intent.status) || intent.status === 'exhausted')
       && isApplicableRuntimeAuthRecoveryProof(intent, input)
@@ -2421,6 +2743,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     projectVisibleEvent: boolean;
     expectedAttemptId?: string;
     usageLimitContinuation?: boolean;
+    inputLocalId?: string;
   }>): Promise<RuntimeAuthRecoveryScheduleResult> {
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
     if (!classification) {
@@ -2469,6 +2792,10 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             return { intent: terminal, result: true };
           },
         });
+        if (accepted) {
+          this.#notifyInputContinuation(input.sessionId);
+          this.wakePendingVisibleEventDrain(input.sessionId);
+        }
       }
       if (accepted) this.#emit({
         event: 'runtime_auth_recovery_terminal',
@@ -2508,6 +2835,17 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       recoveryKey,
     });
     const poolUsageLimit = classification.kind === 'usage_limit' && groupId !== null;
+    const canContinueUsageLimitInput = poolUsageLimit || (classification.kind === 'usage_limit' && classification.quotaScope === 'account');
+    const inputLocalId = canContinueUsageLimitInput ? classification.rejectedInput?.localId ?? input.inputLocalId : undefined;
+    const inputKey = inputLocalId ? inputFailureKey({
+      inputLocalId,
+      failureOccurredAt: classification.rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),
+    }) : undefined;
+    const predecessor = inputKey ? this.#readSessionSnapshot([input.sessionId])(input.sessionId)
+      .find(intent => {
+        const last = intent.inputContinuations?.at(-1);
+        return last?.localId === inputLocalId && last?.inputKey !== inputKey;
+      }) : undefined;
     const precedingRecovery = poolUsageLimit && input.usageLimitContinuation
       ? this.#readForSession(input.sessionId).find(intent =>
           intent.serviceId === classification.serviceId && intent.groupId === groupId
@@ -2547,6 +2885,9 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         attemptId,
         lastSettledTransition: input.transition,
       } : {}),
+      ...(inputKey ? { inputContinuations: [
+        ...(predecessor?.inputContinuations?.filter(link => link.inputKey !== inputKey) ?? []), { inputKey },
+      ] } : {}),
       ...(attemptId && transcriptEvent ? {
         pendingVisibleEvents: [{ attemptId, transition: input.transition, transcriptEvent }],
       } : {}),
@@ -2619,6 +2960,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       };
     }
     this.#rememberIntent(persistedIntent);
+    this.#notifyInputContinuation(input.sessionId);
     if (persistedIntent.status === 'recovered' || persistedIntent.status === 'cancelled' || persistedIntent.status === 'exhausted') {
       return {
         status: 'terminal_non_retry',
@@ -2662,6 +3004,9 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }
 
   #emit(event: RuntimeAuthRecoveryDiagnostic): void {
+    if (event.event !== 'runtime_auth_recovery_enqueue' && event.event !== 'runtime_auth_recovery_superseded') {
+      this.#notifyInputContinuation(event.sessionId);
+    }
     this.#recordDiagnostic?.(event);
   }
 }

@@ -1,13 +1,14 @@
 import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
-import type { TeamCredentialResourceTestApplicationRequestV1, TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialRequestPolicyV1, TeamCredentialResourceTestApplicationRequestV1, TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
 import type { DaemonProviderTeamCredentialBrokerEligibilityResponseV1, TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { isTeamCredentialShareProjectionRefusalV1, TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 } from '@happier-dev/protocol/rpc/teamCredentialSourceModels';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderSourceModelCatalog, ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { evaluateTeamCredentialRequestPolicyV1 } from './requestPolicyV1';
 import {
   createTeamCredentialModelCatalogResolver,
   type TeamCredentialModelCatalogResolver,
@@ -53,7 +54,7 @@ export function isTeamCredentialSourceModelProjectionFailureV1(
  * local model projector as catalog and resource Test. */
 export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   machineId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;
@@ -93,7 +94,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
  * projection or a scan of the broker Machine's registered Agents. */
 export async function resolveTeamCredentialResourceSourceCatalogs(input: Readonly<{
   machineId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;
@@ -148,7 +149,7 @@ export async function resolveTeamCredentialBrokerSourceCatalogObservation(
 
 function buildRequest(input: Readonly<{
   requestId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   candidate: Candidate;
 }>): TeamCredentialResourceTestApplicationRequestV1 {
@@ -200,10 +201,11 @@ function buildRequest(input: Readonly<{
  */
 export async function resolveTeamCredentialResourceTestCandidate(input: Readonly<{
   machineId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;
+  requestPolicy?: TeamCredentialRequestPolicyV1;
   refreshPolicy?: 'current_only';
   pickPoolAccount?: ProviderSourceModelCatalogRequest['pickPoolAccount'];
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
@@ -212,12 +214,25 @@ export async function resolveTeamCredentialResourceTestCandidate(input: Readonly
 }>): Promise<Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
   request: TeamCredentialResourceTestApplicationRequestV1;
+  policyDenied?: true;
 }> | null> {
   const catalogs = await resolveTeamCredentialResourceSourceCatalogs(input);
   const candidates = catalogs.flatMap(catalog => catalog.rows.map(row => ({ application: catalog.application,
-    modelId: row.descriptor.id })));
-  const candidate = candidates.sort(compareCandidates)[0];
-  return candidate ? Object.freeze({ application: candidate.application, request: buildRequest({
-    requestId: input.createRequestId(), teamId: input.teamId, resourceId: input.resourceId, candidate,
-  }) }) : null;
+    modelId: row.descriptor.id, resolveModel: catalog.resolveModel }))).sort(compareCandidates);
+  if (candidates.length === 0) return null;
+  const requestId = input.createRequestId();
+  let firstProbe: { application: ProviderBrokerSourceApplicationBindingV1; request: TeamCredentialResourceTestApplicationRequestV1 } | undefined;
+  for (const candidate of candidates) {
+    const request = buildRequest({ requestId, teamId: input.teamId, resourceId: input.resourceId, candidate });
+    const probe = Object.freeze({ application: candidate.application, request });
+    firstProbe ??= probe;
+    if (!input.requestPolicy || evaluateTeamCredentialRequestPolicyV1({
+      policy: input.requestPolicy,
+      request: { method: request.method, pathAndQuery: request.pathAndQuery, headers: request.headers,
+        body: Buffer.from(request.bodyBase64, 'base64') },
+      resolveModel: candidate.resolveModel,
+    }).ok) return probe;
+  }
+  // Dispatch produces the existing typed policy refusal when every probe fails.
+  return firstProbe ? Object.freeze({ ...firstProbe, policyDenied: true }) : null;
 }

@@ -84,6 +84,111 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
     if (!loaded) expect(getStorage().getState().sessions[sessionId]).toBeUndefined();
 });
 
+it('keeps a concurrent role and pause when saving a private Bot choice', async () => {
+    const credentials = { token: createAccountTokenForTests('bot-owner', { currentAccount: true }) };
+    const serverUrl = 'https://bot-settings.test';
+    const serverId = await homes.addHome({ name: 'Bot Settings Home', serverUrl,
+        accountId: 'bot-owner', currentAccount: true, accountEncryptionMode: 'plain', credentials });
+    const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+    });
+    const sessionId = 'c123456789012345678901234';
+    const bot = { kind: 'bot' } as const;
+    const neighbouringSettings = { 'plugin.future.setting': { enabled: true } };
+    const concurrentRole = { overrides: {}, sessionRoles: {}, notes: 'Concurrent role edit' };
+    let row = createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, metadata: { path: '/repo', host: 'host', bot }, metadataVersion: 4,
+    });
+    const path = `/v2/sessions/${sessionId}`;
+    for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET ${path}${suffix}`, {
+        select: () => ({ body: { session: row } }),
+    });
+    let concurrentEdit = true;
+    homes.answer(serverId, `PATCH ${path}`, { select: input => {
+        const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
+        if (concurrentEdit) {
+            concurrentEdit = false;
+            if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected plain Bot owner metadata');
+            const owner = row.ownerMetadata.v;
+            row = { ...row, metadataVersion: row.metadataVersion + 1, botPausedAt: 1234,
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ ...owner,
+                    work: { ...owner.work, sessionRolesV1: concurrentRole, settings: neighbouringSettings },
+                }) };
+            return { status: 409, body: SessionMetadataVersionConflictV1Schema.parse({
+                code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion },
+            }) };
+        }
+        expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+        expect(patch.expectedOwnerMetadata).toEqual(row.ownerMetadata);
+        row = { ...row, metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
+            ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
+            ...(patch.botPausedAt !== undefined ? { botPausedAt: patch.botPausedAt } : {}) };
+        return { body: { success: true, metadataLayoutVersion: 1,
+            sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+    } });
+    connection = await restoreServerAccountForTest({ serverUrl, accountId: 'bot-owner', credentials, request: homes.request });
+    getStorage().getState().activateProfileScope({ serverId, accountId: 'bot-owner' });
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', authority: 'present_user', serverId } as const;
+    const target = { sessionId, bot, expectedBot: bot };
+    const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+    expect(await executor.execute('session.bot.set', { ...target, settings }, context)).toMatchObject({ ok: true });
+    expect(row.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
+        settings: { ...neighbouringSettings, ...settings }, sessionRolesV1: concurrentRole,
+    } } });
+    expect(JSON.parse(row.metadata)).not.toHaveProperty('work.settings');
+    expect(row.botPausedAt).toBe(1234);
+    expect(await executor.execute('session.bot.set', {
+        ...target, settings: { coordinationHelperQuietReport: null },
+    }, context)).toMatchObject({ ok: true });
+    expect(row.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
+        settings: neighbouringSettings, sessionRolesV1: concurrentRole,
+    } } });
+    expect(row.ownerMetadata).not.toHaveProperty('v.work.settings.coordinationHelperQuietReport');
+    expect(row.botPausedAt).toBe(1234);
+});
+
+it('pauses an existing Bot after feature withdrawal and refuses promotion', async () => {
+    const credentials = { token: createAccountTokenForTests('bot-owner', { currentAccount: true }) };
+    const serverId = await homes.addHome({ name: 'Existing Bot Home', serverUrl: 'https://existing-bot.test',
+        accountId: 'bot-owner', currentAccount: true, accountEncryptionMode: 'plain', credentials });
+    const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: false } } });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+    });
+    const sessionId = 'c123456789012345678901234';
+    const bot = { kind: 'bot' } as const;
+    const metadata = { path: '/repo', host: 'host', bot };
+    let row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata, metadataVersion: 4 });
+    const path = `/v2/sessions/${sessionId}`;
+    for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET ${path}${suffix}`, {
+        select: () => ({ body: { session: row } }),
+    });
+    homes.answer(serverId, `PATCH ${path}`, { select: input => {
+        const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
+        row = { ...row, metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
+            ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext, botPausedAt: patch.botPausedAt };
+        return { body: { success: true, metadataLayoutVersion: 1,
+            sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+    } });
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://existing-bot.test', accountId: 'bot-owner', credentials, request: homes.request });
+    getStorage().getState().activateProfileScope({ serverId, accountId: 'bot-owner' });
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', authority: 'present_user', serverId } as const;
+    const pausedAt = 1234;
+    for (const request of [{ bot }, { bot, expectedBot: null, pausedAt }, { bot, pausedAt }]) {
+        expect(await executor.execute('session.bot.set', { sessionId, ...request }, context))
+            .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    }
+    expect(await executor.execute('session.bot.set', { sessionId, bot, expectedBot: bot, pausedAt }, context)).toMatchObject({ ok: true });
+    expect(row.botPausedAt).toBe(pausedAt);
+    expect(row.metadataVersion).toBe(5);
+});
+
 it.each([
     ['plain', 0, true, 1, false], ['plain', 1, true, 1, false], ['e2ee', 0, true, 1, false], ['e2ee', 1, true, 1, false],
     ['plain', 0, false, 1, false], ['plain', 1, false, 1, false], ['e2ee', 0, false, 1, false], ['e2ee', 1, false, 1, false],

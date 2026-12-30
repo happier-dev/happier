@@ -5,6 +5,8 @@ import * as ReactNative from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, pressTestInstanceAsync, renderHook, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { stubBrowserHTMLElementForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -74,10 +76,10 @@ afterEach(async () => {
 });
 
 function MeterBrowser() {
-    const { inventory, status, failure, retry } = useStorageInventoryRead({ kinds: [] });
+    const { inventory, failure, retry } = useStorageInventoryRead({ kinds: [] });
     const artifacts = getStorage()((state) => state.artifacts);
     return <ArtifactsBrowser artifacts={Object.values(artifacts)} loaded loadFailed={false} onRetry={() => {}}
-        usage={inventory} storageStatus={status} storageFailure={failure} onStorageRetry={retry} />;
+        usage={inventory} storageFailure={failure} onStorageRetry={retry} />;
 }
 
 function RecoveryBrowser({ loadFailed, onRetry, artifacts = [] }: Readonly<{
@@ -695,7 +697,8 @@ describe('Artifacts browser recovery', () => {
                 await flushHookEffects();
                 expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull();
                 expect(screen.findHostByTestId('artifacts:storageOpen')).not.toBeNull();
-                expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
+                expect(screen.findByTestId('artifacts:storageRead:retry')).not.toBeNull();
+                expect(screen.findHostByTestId('artifacts:storageRead-text')?.props.accessibilityLabel).toBe('surfaceState.couldNotUpdate');
                 expect(inventoryReads).toBe(3);
             } finally { await screen.unmount(); }
         } finally { await disconnect(); }
@@ -947,6 +950,38 @@ describe('Artifacts browser recovery', () => {
         expect(screen.findByTestId('artifacts:row:from-session:provenance')).not.toBeNull();
     });
 
+    it.each([390, 1200])('keeps row provenance on the Artifact Home at width %s', async width => {
+        const viewport = { width, height: 844, scale: 1, fontScale: 1 };
+        vi.spyOn(ReactNative, 'useWindowDimensions').mockReturnValue(viewport);
+        vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue(viewport);
+        const served = await serveActionHomes({
+            homes: [{ key: 'active', serverUrl: 'https://artifact-provenance.test', accountId: 'account-b' }],
+            route: () => undefined,
+        });
+        disposeHome = served.dispose;
+        const scope = { serverId: served.homes.active!.id, accountId: 'account-b' };
+        getStorage().getState().applySessions([createSessionFixture({ id: 'maker', serverId: scope.serverId,
+            metadata: { name: 'Other Home Session', path: '/repo', host: 'host' } })]);
+        getStorage().getState().applyMachines([createMachineFixture({ id: 'computer',
+            metadata: createMachineMetadataFixture({ displayName: 'Own computer' }) })], true,
+        { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+        const file = { machineId: 'computer', rootPath: '/repo', path: 'report.md', sha: 'a'.repeat(64) };
+        const savedBy = { kind: 'person' as const, accountId: 'owner' };
+        const screen = await renderRows([
+            artifactFixture('foreign', { sourceServerId: 'home-a', provenance: { savedBy, source: { ...file, sessionId: 'maker' } } }),
+            artifactFixture('own-file', { sourceServerId: scope.serverId, provenance: { savedBy, source: file } }),
+        ]);
+        const read = (node: ReactTestInstance | string): string => typeof node === 'string' ? node : node.children.map(read).join('');
+        const foreign = screen.findHostByTestId('artifacts:row:foreign:provenance');
+        const own = screen.findHostByTestId('artifacts:row:own-file:provenance');
+        expect(foreign).not.toBeNull();
+        expect(own).not.toBeNull();
+        expect(read(foreign!)).not.toContain('Other Home Session');
+        expect(read(foreign!)).not.toContain('Own computer');
+        expect(read(own!)).toContain('Own computer');
+        await screen.unmount();
+    });
+
     it('shows an encrypted item without a key as waiting, offers only Open and never guesses its kind', async () => {
         const screen = await renderRows([{ id: 'keyless', title: null, header: null, isDecrypted: false, storageMode: 'e2ee', access: 'edit',
             owner: { kind: 'team', teamId: 'team' }, kind: 'prompt', kindHint: 'prompt_doc.v2', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -1144,11 +1179,14 @@ describe('Artifacts browser recovery', () => {
         expect(screen.findHostByTestId('artifacts:row:retained')).not.toBeNull();
     });
 
-    it('clears the full-budget banner after quota refusal then deletion without remounting', async () => {
+    it('keeps the full meter after a failed refresh and recovers it on Retry after deletion', async () => {
         let usedBytes = 1000;
+        let failUsage = false;
         const served = await serveActionHomes({
             homes: [{ key: 'owner', serverUrl: 'https://artifact-browser-quota.test', accountId: 'owner' }],
             route: (request) => {
+                if (request.path === '/v1/artifacts/storage/usage' && failUsage)
+                    return Response.json({ error: 'unavailable' }, { status: 503 });
                 if (request.path === '/v1/artifacts/storage/usage')
                     return Response.json({ totalBytes: usedBytes + 2000, artifactLimitBytes: 1000, artifactBilledBytes: usedBytes, unmeasuredKinds: [],
                         byKind: { artifacts: usedBytes + 2000, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0 } });
@@ -1156,6 +1194,7 @@ describe('Artifacts browser recovery', () => {
                     return Response.json({ error: 'quota_exceeded', budget: 'account', limitBytes: 1000, usedBytes }, { status: 413 });
                 if (request.path === '/v1/artifacts/document' && request.method === 'DELETE') {
                     usedBytes = 100;
+                    failUsage = true;
                     publishHomeAccountChange(served.homes.owner!.id, ['document'], { feedPageConsumed: true, changeKinds: ['artifact'] });
                     return Response.json({ success: true });
                 }
@@ -1180,26 +1219,37 @@ describe('Artifacts browser recovery', () => {
             await act(async () => { expect(await account.workflowArtifacts.delete(artifact.id, undefined)).toEqual({ ok: true }); });
             await flushHookEffects();
             expect(getStorage().getState().artifacts[artifact.id]).toBeUndefined();
-            expect(screen.findHostByTestId('artifacts:quota')).toBeNull();
-            expect(screen.findHostByTestId('artifacts:storageMeter')?.props.accessibilityValue.now).toBe(10);
+            expect(screen.findHostByTestId('artifacts:quota')).not.toBeNull();
+            expect(screen.findHostByTestId('artifacts:storageMeter')?.props.accessibilityValue.now).toBe(100);
+            await vi.waitFor(() => expect(screen.findByTestId('artifacts:storageRead:retry')).not.toBeNull());
+            failUsage = false;
+            await screen.pressByTestIdAsync('artifacts:storageRead:retry');
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId('artifacts:quota')).toBeNull();
+                expect(screen.findHostByTestId('artifacts:storageMeter')?.props.accessibilityValue.now).toBe(10);
+                expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
+            });
         } finally { account.dispose(); }
     });
 });
 
 describe('Artifacts browser phone Back', () => {
     it.each([
-        { pathname: '/artifacts', focused: true, drawn: 1 },
-        { pathname: '/artifacts/new', focused: true, drawn: 1 },
-        { pathname: '/artifacts/new', focused: false, drawn: 0 },
+        { pathname: '/artifacts', focused: true, drawn: ['main-screen:back'] },
+        { pathname: '/artifacts/new', focused: true, drawn: ['artifacts:back'] },
+        { pathname: '/artifacts/new', focused: false, drawn: [] },
     ])('draws the phone Back for the temporary destination and its pages only while in front ($pathname, focused: $focused)', async ({ pathname, focused, drawn }) => {
         vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        await import('@/components/navigation/shell/PhoneMainTabLine');
         const screen = await renderScreen(
             <DestinationInstanceContext.Provider value={{ tabId: 'artifacts', ref: { kind: 'home', params: {} }, pathname, visible: true, focused, isFocused: () => focused,
                 navigation: { push: vi.fn(), replace: vi.fn(), back: vi.fn() } }}>
                 <RecoveryBrowser loadFailed={false} onRetry={() => {}} />
             </DestinationInstanceContext.Provider>,
         );
-        expect(screen.root.findAll(node => typeof node.type === 'string' && node.props.testID === 'artifacts:back')).toHaveLength(drawn);
+        await flushHookEffects();
+        expect(screen.root.findAll(node => typeof node.type === 'string' && ['artifacts:back', 'main-screen:back'].includes(node.props.testID))
+            .map(node => node.props.testID)).toEqual(drawn);
         await screen.unmount();
     });
 });

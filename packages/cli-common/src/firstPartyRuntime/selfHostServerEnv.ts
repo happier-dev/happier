@@ -122,6 +122,7 @@ export function renderSelfHostServerEnvText(params: Readonly<{
     uiDeploymentId?: string;
     serverBinDir?: string;
     platform?: NodeJS.Platform;
+    env?: Readonly<Record<string, unknown>>;
 }>): string {
     const normalizedDataDir = String(params.dataDir ?? '').replace(/\/+$/, '') || String(params.dataDir ?? '');
     const platform = String(params.platform ?? '').trim() || process.platform;
@@ -139,7 +140,7 @@ export function renderSelfHostServerEnvText(params: Readonly<{
     const databaseUrl = renderPrismaCompatibleSqliteDatabaseUrl({
         dbPath,
         platform,
-        sqlite: resolveServerLightSqliteDatabaseUrlOptionsFromEnv(process.env),
+        sqlite: resolveServerLightSqliteDatabaseUrlOptionsFromEnv(params.env ?? process.env),
     });
 
     const nodeModulesPath = serverBinDir ? join(serverBinDir, 'node_modules') : '';

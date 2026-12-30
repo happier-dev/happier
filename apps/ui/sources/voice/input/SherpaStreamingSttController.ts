@@ -21,6 +21,7 @@ import {
 import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { resolveVoicePcmCaptureAudioSession } from '@/voice/runtime/nativePcmAudioSession';
 import { VOICE_RUNTIME_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
+import { readNativeSherpaSttPackRefusal } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 
 import { resolveLocalNeuralSttCaptureSettings } from './resolveLocalNeuralSttCaptureSettings';
 import type { SttController, SttStartParams, SttStopResult } from './sttController';
@@ -36,7 +37,6 @@ type SherpaSttHandle = {
   jobId: string;
   capture: VoicePcmCapture;
   captureLease: Promise<VoicePcmCaptureLease> | null;
-  transcript: string;
   abortController: AbortController;
   audioStarted: boolean;
   abortCleanup: () => void;
@@ -189,15 +189,22 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
       abortCleanup = () => signal.removeEventListener('abort', abortFromExternalSignal);
     }
 
-    await micSession.ensureActive();
-    if (abortController.signal.aborted) {
-      await releaseStartupResources();
-      return;
-    }
     const { packId, language } = resolveLocalNeuralSttCaptureSettings(deps.getSettings(), capturePurpose);
     if (!packId) {
       await releaseStartupResources();
       sink.onError(createVoiceMachineError({ kind: 'provider_error', reason: 'local_neural_pack_missing' }));
+      return;
+    }
+    const refusal = readNativeSherpaSttPackRefusal(packId, language);
+    if (refusal) {
+      await releaseStartupResources();
+      sink.onError(createVoiceMachineError({ kind: 'provider_error', reason: refusal }));
+      return;
+    }
+
+    await micSession.ensureActive();
+    if (abortController.signal.aborted) {
+      await releaseStartupResources();
       return;
     }
 
@@ -250,7 +257,6 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
         jobId,
         capture,
         captureLease: null,
-        transcript: '',
         abortController,
         audioStarted: false,
         abortCleanup,
@@ -280,17 +286,14 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
         const after = handle;
         if (!after || after.sessionId !== normalizedSessionId || after.jobId !== jobId || after.abortController.signal.aborted) return;
         const text = typeof result.text === 'string' ? result.text.trim() : '';
-        if (text) {
-          after.transcript = text;
-          sink.onPartial(text);
-        }
-        if (result.isEndpoint) {
-          sink.onFinal(after.transcript);
+        if (text) sink.onPartial(text);
+        if (result.isEndpoint && text) {
+          sink.onFinal(text);
           sink.onEndpoint('vad');
           endpointController.signalEndpointDetected({
             sessionId: normalizedSessionId,
             source: 'native_stream',
-            transcript: after.transcript,
+            transcript: text,
           });
         }
       };
@@ -348,15 +351,10 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
         const final = await sherpa.finishStreaming({ jobId: current.jobId });
         if (final.status !== 'finalized') {
           // Native could not finalize this job: it was cancelled, or its model
-          // pack was invalidated while the tail decode was claimed. The retained
-          // transcript is the last revisable interim partial, never a final one,
-          // so this fails typed rather than submitting unfinalized text.
+          // pack was invalidated while the tail decode was claimed.
           throw new Error(`local_neural_stt_not_finalized:${final.status}`);
         }
-        const text = typeof final.text === 'string' ? final.text.trim() : '';
-        if (text) current.transcript = text;
-        // A finalized empty transcript is silence, which is a successful result.
-        return { finalText: current.transcript.trim() };
+        return { finalText: final.text.trim() };
       } catch {
         await releaseCapture(current).catch(() => {});
         await cancelRecognizer(current);

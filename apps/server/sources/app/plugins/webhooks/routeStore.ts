@@ -1,3 +1,4 @@
+import type { BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { buildSep3415EventSourceIdentityV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -7,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 
-import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
+import { createInitialPluginWebhookCredentialTxV1, reconcilePluginWebhookCredentialTxV1 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import {
@@ -17,7 +18,7 @@ import {
     isPluginWebhookRoutingPolicyCompatibleV1,
     type PluginWebhookRoutingKindV1,
 } from "./routingKind";
-import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { StoredPrivateWebhookBindingV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { isPluginWebhookRouteVerifierKindV1, isPluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 
 export type ActivePluginWebhookRouteV1 = Readonly<{
@@ -27,7 +28,9 @@ export type ActivePluginWebhookRouteV1 = Readonly<{
     policyVersion: 1;
     capabilityDelivery?: "handler" | "recordReceiptOnly";
     /** Null denotes withdrawn or an unreadable registration. Omission denotes ordinary Home custody. */
-    privateCredential?: PrivateWebhookBrokerReferenceV1 | null;
+    privateCredential?: StoredPrivateWebhookReferenceV1 | null;
+    eventPermissions?: readonly BrokerPermissionRefV1[];
+    hasHomeVerifier?: true;
 }>;
 
 export type ActivePluginWebhookEndpointV1 = Readonly<{
@@ -75,7 +78,10 @@ const ENDPOINT_ROUTE_SELECT_V1 = {
     account: { select: { encryptionMode: true } },
 } as const;
 
-const activeEndpointV1 = { enabled: true, revokedAt: null, releasedAt: null } as const;
+const activeRouteV1 = { enabled: true, revokedAt: null } as const;
+const activeEndpointV1 = { ...activeRouteV1, releasedAt: null } as const;
+
+export const activePluginWebhookEndpointWithRouteWhereV1 = { ...activeEndpointV1, route: activeRouteV1 } as const;
 
 export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Promise<ActivePluginWebhookRouteV1 | null> {
     const route = await db.pluginWebhookRoute.findUnique({
@@ -87,14 +93,16 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
             policyVersion: true,
             enabled: true,
             revokedAt: true,
-            accountEndpoint: { select: { handlerActionId: true } },
+            accountEndpoint: { select: { id: true, revision: true, enabled: true, revokedAt: true, releasedAt: true, handlerActionId: true } },
             privateBrokerCredential: true,
+            currentCredentialId: true,
+            previousCredentialId: true,
         },
     });
     if (
         !route
-        || !route.enabled
-        || route.revokedAt !== null
+        || route.enabled !== activeRouteV1.enabled
+        || route.revokedAt !== activeRouteV1.revokedAt
         || (!isPluginWebhookSignedVerifierKindV1(route.verifierKind) && route.verifierKind !== "capabilityUrl_v1")
         || !isPluginWebhookRoutingKindV1(route.routingKind)
         || route.policyVersion !== 1
@@ -103,9 +111,19 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
     }
     const stored = route.privateBrokerCredential === null ? null
         : StoredPrivateWebhookBindingV1Schema.safeParse(route.privateBrokerCredential);
+    const active = stored?.data?.active ? stored.data : undefined;
+    const endpoint = route.accountEndpoint;
+    const eventPermissions = active && 'endpoint' in active.reference && endpoint
+        && endpoint.enabled && !endpoint.revokedAt && !endpoint.releasedAt
+        && endpoint.id === active.reference.endpoint.endpointId
+        ? active.eventPermissions : undefined;
     return {
+        ...(eventPermissions?.length ? { eventPermissions: eventPermissions.map(({ permissionId, permissionDigest }) =>
+            ({ permissionId, permissionDigest })) } : {}),
         routeId: route.id,
         verifierKind: route.verifierKind,
+        ...(route.verifierKind === 'slack_events_hmac_v1' && (route.currentCredentialId || route.previousCredentialId)
+            ? { hasHomeVerifier: true as const } : {}),
         ...(stored === null ? {} : { privateCredential: stored.success && stored.data.active ? stored.data.reference : null }),
         routingKind: route.routingKind,
         policyVersion: 1,
@@ -120,6 +138,8 @@ export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Reado
     contribution: Readonly<{ pluginId: string; localId: string }>;
     verifierKind: "github_hmac_sha256_v1" | "slack_events_hmac_v1";
     initialSecret?: string;
+    configuredSecret?: string;
+    privateVerification?: true;
 }>): Promise<Readonly<{ id: string }> | null> {
     const operator = { operatorPluginId: input.contribution.pluginId, operatorWebhookContributionId: input.contribution.localId };
     const select = {
@@ -128,7 +148,7 @@ export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Reado
     } as const;
     const where = { operatorPluginId_operatorWebhookContributionId: operator };
     let route = await tx.pluginWebhookRoute.findUnique({ where, select });
-    if (!route && input.initialSecret !== undefined) {
+    if (!route && (input.initialSecret !== undefined || input.privateVerification)) {
         route = await tx.pluginWebhookRoute.upsert({
             where, select, update: {},
             create: { ...operator, opaqueRouteId: input.opaqueRouteId, routingKind: "providerInstallation", verifierKind: input.verifierKind },
@@ -136,10 +156,21 @@ export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Reado
     }
     if (!route || route.opaqueRouteId !== input.opaqueRouteId || route.routingKind !== "providerInstallation"
         || route.verifierKind !== input.verifierKind || route.policyVersion !== 1 || !route.enabled || route.revokedAt !== null) return null;
+    if (input.privateVerification) {
+        await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null, previousCredentialId: null } });
+        await tx.pluginWebhookCredential.deleteMany({ where: { routeId: route.id } });
+        return { id: route.id };
+    }
     if (route.currentCredentialId === null) {
-        if (input.initialSecret === undefined) return null;
+        const secret = input.configuredSecret ?? input.initialSecret;
+        if (secret === undefined) return null;
         const { credentialVersionId } = createGeneratedPluginWebhookCredentialMaterialV1();
-        await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, credentialVersionId, secret: input.initialSecret });
+        await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, credentialVersionId, secret });
+    } else if (input.configuredSecret !== undefined) {
+        await reconcilePluginWebhookCredentialTxV1(tx, {
+            routeId: route.id, verifierKind: input.verifierKind, currentCredentialId: route.currentCredentialId,
+            secret: input.configuredSecret,
+        });
     }
     return { id: route.id };
 }
@@ -173,8 +204,7 @@ export async function readDiscordGatewayRouteWithActiveBindingV1(contribution: R
             operatorPluginId: contribution.pluginId,
             operatorWebhookContributionId: contribution.localId,
             ...discordGatewayRouteV1,
-            enabled: true,
-            revokedAt: null,
+            ...activeRouteV1,
             policyVersion: 1,
             endpoints: { some: { ...activeEndpointV1, routingKind: discordGatewayRouteV1.routingKind,
                 setupKind: DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1, accountId: { not: null }, providerInstallationId: { not: null } } },

@@ -6,6 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 it.each(['names a receiver', 'names no receiver'] as const)(
   'retains the original envelope for a Backup configure root only when its review %s', async scenario => {
@@ -34,7 +35,7 @@ it.each(['names a receiver', 'names no receiver'] as const)(
       if (context) contexts.push(context);
       return { ok: false as const, errorCode: 'fixture_stop', error: 'fixture_stop' };
     } };
-    await executeExternalAction({ actionId, envelope, principal: account,
+    await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, principal: account,
       currentMachineId: target.machineId, currentAccountId: account.accountId, currentInstallationId: 'installation',
       currentServerId: 'srv_home', executionAuthorization: authorization, executor,
       verifyExecutionAuthorization: async () => true,

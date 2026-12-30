@@ -30,8 +30,7 @@ export function scheduleDebouncedPendingSettingsFlush({
 
     markDirty();
 
-    // Debounce disk write + network sync to keep UI interactions snappy.
-    // IMPORTANT: JSON.stringify + MMKV.set are synchronous and can stall taps on iOS if run too often.
+    // Several changes right after each other go to the Home together. They are stored on this device at once.
     setTimer(
         setTimeout(() => {
             if (!consumeDirty()) {

@@ -4,10 +4,7 @@ import type { WorkBoardIntentV1, WorkBoardV1 } from '@happier-dev/protocol/board
 
 import { buildSessionListFilterEditorLabels } from '@/components/sessions/shell/search/SessionListFilterControl';
 import { SessionListFilterEditor } from '@/components/sessions/shell/search/SessionListFilterEditor';
-import {
-    removeUnavailableSessionListFilterSelections,
-    type SessionListViewFilters,
-} from '@/components/sessions/shell/search/sessionListViewFilters';
+import type { SessionListViewFilters } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { usePreferredLanguage } from '@/text';
 import { useSessionListFilterEditorOptions } from '@/components/sessions/shell/search/useSessionListFilterEditorOptions';
 
@@ -33,15 +30,14 @@ export const BoardSessionFilterControl = React.memo(function BoardSessionFilterC
     const selected = filters.homeServerIds;
     const options = useSessionListFilterEditorOptions(mounted, selected);
 
-    const save = React.useCallback((next: SessionListViewFilters) => dispatch({
+    const saveStored = React.useCallback((filter: SessionListFilterV1) => dispatch({
         kind: 'update',
         boardId: board.id,
-        patch: {
-            source: {
-                filter: toStoredSessionListFilter(next),
-            },
-        },
+        patch: { source: { filter } },
     }), [board.id, dispatch]);
+    const save = React.useCallback((next: SessionListViewFilters) => {
+        saveStored(toStoredSessionListFilter(next, { stored: props.filter, displayed: filters }));
+    }, [filters, props.filter, saveStored]);
     const latestFilters = React.useRef(filters);
     latestFilters.current = filters;
 
@@ -57,13 +53,9 @@ export const BoardSessionFilterControl = React.memo(function BoardSessionFilterC
             inactiveVisibilityAvailable={false}
             labels={labels}
             updateFilters={save}
-            removeAuthoritativelyDeletedSelections={(deleted) => {
-                const next = removeUnavailableSessionListFilterSelections(latestFilters.current, deleted);
-                if (next !== latestFilters.current) save(next);
-            }}
             setIncludeInactive={NO_OP}
             setSource={(source) => save({ ...latestFilters.current, source })}
-            resetFilters={() => save(fromStoredSessionListFilter(normalizeSessionListFilterV1(), mounted))}
+            resetFilters={() => saveStored(normalizeSessionListFilterV1())}
         />
     );
 });

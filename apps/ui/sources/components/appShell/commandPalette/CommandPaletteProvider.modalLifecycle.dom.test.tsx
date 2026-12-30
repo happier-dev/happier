@@ -380,6 +380,79 @@ it('opens a user-bound destination through Workspace while its rail placement is
     }
 });
 
+it.each([true, false])('returns from a Session opened by global Search to the Board (phone: %s)', async (phone) => {
+    const restoreLocks = installBrowserStorageLockBoundary();
+    const { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const sessionId = 'release-session';
+    const fixture = createSessionFixture({ id: sessionId });
+    const metadata = { ...fixture.metadata!, name: 'Release notes' };
+    const wire = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata });
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://board-search.test',
+        serverIdentityId: 'srv_board_search', accountId: 'alice', currentAccount: true }], route: request => {
+        if (request.path === '/v2/sessions') return Response.json({ sessions: [wire], hasNext: false, nextCursor: null });
+        if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session: wire });
+        return undefined;
+    } });
+    const initial = storage.getState();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let disconnect: (() => Promise<unknown>) | undefined;
+    try {
+        disconnect = await homes.restoreActiveConnection();
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const scope = storage.getState().profileScope!;
+        const session = { ...fixture, serverId: scope.serverId, metadata };
+        storage.setState({ isDataReady: true, sessions: { [session.id]: session },
+            sessionListRowsByServerId: { [scope.serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } } });
+        route.pathname = '/boards'; route.params = {};
+        window.history.replaceState(null, '', route.pathname);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false } });
+        let owner!: WorkspaceNavigationContextValue;
+        function SearchFromBoard() {
+            const runtime = useUniversalSearchRuntime();
+            return <button onClick={() => runtime.open(undefined, {
+                serverId: scope.serverId, accountId: scope.accountId, sessionId: null, machineId: null, rootPath: null,
+            })}>Search</button>;
+        }
+        await act(async () => root.render(<InjectedAuthProvider credentials={null}>
+            <ModalProvider><AppPaneProvider>
+                <WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>{workspace => {
+                    owner = workspace;
+                    return <CommandPaletteProvider><SearchFromBoard /></CommandPaletteProvider>;
+                }}</WorkspaceProvider>
+            </AppPaneProvider></ModalProvider>
+        </InjectedAuthProvider>));
+        const boardHref = '/boards/release';
+        await act(async () => { expect(owner.openHref(boardHref)).toBe(true); });
+        await vi.waitFor(() => expect(window.location.pathname).toBe(boardHref));
+        await act(async () => container.querySelector('button')!.click());
+        const host = () => document.querySelector('[data-testid="universal-search-host"]');
+        await vi.waitFor(() => expect(host()?.querySelector('input')).toBeTruthy());
+        await act(async () => {
+            const input = host()!.querySelector('input')!;
+            input.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Release notes');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const result = () => host()?.querySelector<HTMLElement>('[data-testid^="universal-search:option:sessions:"]');
+        await vi.waitFor(() => expect(result()?.textContent).toContain('Release notes'));
+        await act(async () => result()!.click());
+        await vi.waitFor(() => expect(window.location.pathname).toBe('/session/release-session'));
+        const group = owner.state.groups[owner.state.focusedGroupId];
+        await act(async () => owner.navigationForTab(group.activeTabId).back());
+        await vi.waitFor(() => expect(window.location.pathname).toBe(boardHref));
+    } finally {
+        await act(async () => root.unmount());
+        route.pathname = '/'; route.params = {};
+        window.history.replaceState(null, '', '/');
+        container.remove();
+        try { await disconnect?.(); }
+        finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
+    }
+});
+
 it('keeps the canonical file opener when Search renders in the global modal outside Workspace context', async () => {
     const restoreLocks = installBrowserStorageLockBoundary();
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-search-portal.test',
@@ -626,31 +699,75 @@ it.each(['rail', 'railItem'] as const)('moves focus into the Search input when A
 });
 
 
-it('runs a configured plugin shortcut through the globally mounted palette catalog', async () => {
-    const { registerCommandPaletteActionCatalog } = await import('./commandPaletteActionRuntime');
+it('demands and opens the global plugin Action for a saved shortcut while Search is closed', async () => {
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { createAppShellPluginUiProjectionPublication } = await import('@/components/appShell/plugins/appShellPluginUiProjectionPublication');
+    const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+    const { createPluginUiProjectionUnionPublication } = await import('@/sync/domains/plugins/ui/projectionUnion');
+    const publication = createAppShellPluginUiProjectionPublication();
+    const demand = vi.spyOn(publication, 'acquireExecutionOriginDemand');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit');
+    const { isPaletteActionShortcutAvailable } = await import('./commandPaletteActionRuntime');
+    const restoreLocks = installBrowserStorageLockBoundary();
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://plugin-shortcut.test',
+        serverIdentityId: 'srv_global_shortcut', accountId: 'shortcut-account', currentAccount: true, settings: {} }], route: () => undefined });
+    const sourceCustody = { kind: 'development' as const, registeredRootId: 'global-shortcut' };
+    const executionOrigin = { serverIdentityId: 'srv_global_shortcut', sourceRef: { machineId: 'shortcut-machine', pluginId: 'acme.tools', sourceCustody } };
+    const projection = normalizePluginUiProjection({
+        v: 2, generation: 1,
+        installedPackagesById: { 'acme.tools': { id: 'acme.tools', displayName: 'Acme Tools', enabled: true, version: '1.0.0',
+            source: { kind: 'localPath', locator: 'global-shortcut' }, occurrenceId: 'global-shortcut', sourceCustody, executionOrigin } },
+        actionsById: { 'acme.tools/run': { id: 'run', pluginId: 'acme.tools', occurrenceId: 'global-shortcut', executionOrigin,
+            title: 'Run the global Action', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+            execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+            inputHints: { fields: [{ path: 'message', title: 'Run message', widget: 'text', required: true }] } } },
+        agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
+    });
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    const before = storage.getState().settings;
-    let invoked = false;
-    let release: (() => void) | undefined;
-    storage.setState({ settings: { ...settingsDefaults, keyboardShortcutOverridesV1: { 'action:acme.tools/actions/run': [{ binding: 'Ctrl+Shift+F12' }] } } });
+    const initial = storage.getState();
+    let disconnect: (() => Promise<unknown>) | undefined;
     try {
+        disconnect = await homes.restoreActiveConnection();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Shortcut Home must be current');
+        const { serverId, accountId } = accountLifetime.scope;
+        const machineId = executionOrigin.sourceRef.machineId;
+        const { pluginUiProjection } = createPluginUiProjectionUnionPublication().publish([{
+            machineId, serverId, serverIdentityId: executionOrigin.serverIdentityId, phase: 'current', interactionEnabled: true, projection,
+        }], new Map([['acme.tools', executionOrigin]]));
+        storage.setState({
+            settings: { ...settingsDefaults, keyboardShortcutOverridesV1: {} },
+            machineListByServerId: { [serverId]: [createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { isShared: false } })] },
+        });
         await act(async () => root.render(<InjectedAuthProvider credentials={null}>
-            <ModalProvider><CommandPaletteProvider><button>Session</button></CommandPaletteProvider></ModalProvider>
+            <AppShellPluginUiProjectionValueProvider publication={publication} value={{
+                pluginUiProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                machineId: null, serverId: accountLifetime.scope.serverId, platform: 'web', accountLifetime,
+                clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
+            }}>
+                <ModalProvider><CommandPaletteProvider><button>Home</button></CommandPaletteProvider></ModalProvider>
+            </AppShellPluginUiProjectionValueProvider>
         </InjectedAuthProvider>));
-        // A committed plugin projection is an input to the existing mounted catalog;
-        // the real global provider, keyboard dispatcher and identity bridge remain active.
-        release = registerCommandPaletteActionCatalog(() => [{ id: 'plugin-action:acme.tools/run',
-            actionSpecId: 'acme.tools/run', title: 'Run', action: () => { invoked = true; } }]);
-        await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', {
+        expect(demand).toHaveBeenCalledTimes(0);
+        await act(async () => storage.setState({ settings: {
+            ...settingsDefaults, keyboardShortcutOverridesV1: { 'action:acme.tools/actions/run': [{ binding: 'Ctrl+Shift+F12' }] },
+        } }));
+        expect(demand.mock.calls).toEqual([['acme.tools']]);
+        expect(isPaletteActionShortcutAvailable('action:acme.tools/actions/run')).toBe(true);
+        const keydown = new KeyboardEvent('keydown', {
             key: 'F12', code: 'F12', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
-        })));
-        expect(invoked).toBe(true);
+        });
+        await act(async () => document.dispatchEvent(keydown));
+        expect(keydown.defaultPrevented).toBe(true);
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Run message'));
     } finally {
-        release?.();
+        demand.mockRestore();
         await act(async () => root.unmount());
-        storage.setState({ settings: before });
         container.remove();
+        try { await disconnect?.(); }
+        finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
     }
 });

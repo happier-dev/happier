@@ -2,14 +2,14 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
 import { createTriageListPublicationV1 } from '../list/publication.js';
-import { assignTriageTaskStatusGroups } from '../list/taskGroupMembership.js';
+import { triageTaskStatusGroups } from '../list/taskGroupMembership.js';
 import { useTriageTaskGroupDisclosure } from './taskGroupDisclosure.js';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { planTriageListPreviewDemand, TriageListPreviewBadges } from '../list/previewBadges.js';
 import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { CurrentUiCommandDeclarationV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import type { TriageSourceWorkflowSubjectV1, TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageActionEditorLaunchInputV1, formatTriageTimestampV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageActionEditorLaunchInputV1 } from '@happier-dev/triage-protocol/v1';
 import { openTriageActionEditorV1 } from '../actions/openActionEditor.js';
 import {
@@ -26,6 +26,7 @@ import {
   ItemGroup,
   LoadingState,
   Menu,
+  PageHeader,
   Row,
   RowStatusLine,
   Screen,
@@ -55,7 +56,10 @@ import { TriageFailureLineAction, readTriageSourceAttention } from './sourceFail
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
-import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
+import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
+import { readTriageActionIntentV1 } from '../header/entryActionControls.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import { parseCorpusSmartPolicy, type CorpusSmartPolicyV1 } from '../../corpus/query/smartPolicy.js';
@@ -74,7 +78,7 @@ import type {
 import { projectTriageCurrentUiContextV1 } from '../currentContext.js';
 import { useTriageCurrentUiContextPublication } from '../currentContextPublication.js';
 import { bindTriageMountedUiActions, executeTriageMountedUiAction } from '../mountedActions.js';
-import { stageTriageTaskDraft } from '../taskDraftHandoff.js';
+import { stageTriageCreatedTaskStart, stageTriageTaskDraft, takeTriageCreatedTaskStart } from '../taskDraftHandoff.js';
 import { useTriageSourcePanelActionsV1 } from '../useSourcePanelActions.js';
 import { triageSourcePanelActionIdV1 } from '@happier-dev/triage-sources/ui';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../../actions/mountedUiProtocol.js';
@@ -111,6 +115,7 @@ import {
   type TriageListGroupIdV1,
   type TriageListItemV1,
 } from '../list/sections.js';
+import { isTriageTakeOverV1 } from '../list/bulkSessionOutcome.js';
 import { TriageBulkActionBar, TriageBulkActionPicker, planTriageBulkOfferedActionsV1 } from '../list/BulkActionBar.js';
 import { useTriageRetainedComposerOriginV1 } from './retainedComposerOrigin.js';
 import {
@@ -121,6 +126,8 @@ import { readTriageBulkSelectionScopeKeyV1 } from '../list/bulkSelectionScope.js
 import type { TriageBulkSessionDestinationV1 } from '../list/bulkSessionPlan.js';
 import {
   readTriageBulkDestinationUnavailableReasonV1,
+  readTriageBulkWorkflowSubjectsV1,
+  runTriageConfiguredBulkStartV1,
   useTriageBulkEntrySessions,
   isTriageBulkSessionsPhaseRunningV1,
   canRetryTriageBulkSessionsForSelectionV1,
@@ -155,6 +162,7 @@ import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraft
 import { useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import {
+  admitTriagePageSubPathV1,
   applyTriageSettledSubPathV1,
   canonicalTriageSubPathV1,
   useTriageSettledLocation,
@@ -262,8 +270,8 @@ function TriageMachineUnreachableReadAgeStatus(props: Readonly<{
   const value = useTriageReadAgeLabel(props.readAgeAtMs, props.active, props.locale, props.text);
   return <Status tone="warning" label={props.label} value={value} />;
 }
-const readTriageListItemGroup = (item: TriageListItemV1): string => item.group;
-const readTriageListItemStatusGroup = (item: TriageListItemV1): string => item.statusGroup;
+const readTriageListItemGroup = (item: TriageListItemV1) => item.group;
+const readTriageListItemStatusGroup = (item: TriageListItemV1) => item.statusGroup;
 const EMPTY_BULK_KEYS: readonly string[] = Object.freeze([]);
 
 /**
@@ -354,10 +362,15 @@ const TRIAGE_FILL_STYLE_V1 = Object.freeze({
   minHeight: 0,
   overflow: 'hidden' as const,
 });
+/** With the surface's own 8, the page's text column: where the band above and every pushed page start. */
+const DRAFT_PAGE_STYLE = Object.freeze({ flex: 1, minHeight: 0, paddingHorizontal: 12 });
 const TRIAGE_LIST_STYLE_V1 = Object.freeze({ flex: 1, minHeight: 0 });
 export type TriageListShellProps = Readonly<{
   tasksPage?: boolean;
+  launchNotice?: React.ReactElement;
   createDraft?: import('../../actions/tasksProtocol.js').TriageTaskDraftV1;
+  /** The draft is the whole surface (a details tab beside a conversation): one head line, no list and no way back to one. */
+  draftPage?: true;
   createDraftId?: string;
   onCreateDraftClose?: () => void;
   /** A one-shot draft placement opens its result before closing; pages select it in place. */
@@ -515,6 +528,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const sharedScope = usePluginUiEphemeralSharedScope();
   const surfaceContext = useSurfaceContext();
   const surfaceActivity = usePluginSurfaceActivity();
+  const takeCreatedTaskStart = React.useCallback((entryRef: TriageEntryRefV1, sourceInstanceId: TriageSourceInstanceIdV1) =>
+    takeTriageCreatedTaskStart(sharedScope, entryRef, sourceInstanceId), [sharedScope]);
   const text = usePluginTranslation();
   // One word for one action: the host's retry (its offline band says Retry), from the shared copy, not Triage's own.
   const retryLabel = text('happier.plugin-ui.state.retry', 'Retry');
@@ -523,7 +538,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const hostSpeaksForOutage = readTriageHostOutageV1(surfaceContext).speaks;
   const listPublication = React.useMemo(createTriageListPublicationV1, []);
   // A New task's destination crumb, published by the open draft into the pane band it leads (polish-1130 §4).
-  const draftCrumbSlot = React.useMemo(createTriageTaskDraftCrumbSlotV1, []);
+  const draftCrumbSlot = React.useMemo(() => createTriageTaskDraftCrumbSlotV1(props.draftPage), [props.draftPage]);
   const window = useTriageListWindow(listPublication);
   const marks = useTriagePinnedEntries();
   const savedViews = useTriageSavedViews();
@@ -548,7 +563,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const opened = props.actionEditor;
     if (opened !== undefined) setEditingActions(opened.actionId === undefined ? {} : { actionId: opened.actionId });
   }, [props.actionEditor]);
-  const pageLocation = props.subPath;
+  const viewerAccountId = surfaceContext.accountScope?.accountId;
+  const pageLocation = React.useMemo(() => admitTriagePageSubPathV1(props.subPath, viewerAccountId),
+    [props.subPath, viewerAccountId]);
   const launchActionEditor = React.useCallback((actionId?: string) => {
     return openTriageActionEditorV1(hostApi, { ...(actionId === undefined ? {} : { actionId }), subPath: pageLocation ?? '' });
   }, [hostApi, pageLocation]);
@@ -578,7 +595,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     reduceTriageSurfaceV1(state, action, props.tasksPage ? 'mine' : undefined), [props.tasksPage]);
   const [surface, dispatch] = React.useReducer(
     reduceSurface,
-    props.subPath,
+    pageLocation,
     (subPath) => {
       const state = seedFromLocation(subPath);
       return reduceSurface(state, { kind: 'settledRouteApplied', state });
@@ -591,6 +608,24 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * this window did not cause. Rebuilding that identity every pass is the exact
    * wrong fix `core/SURFACE.md` §4.3 names.
    */
+  const storedViews = savedViews.saved?.value.views ?? NO_SAVED_VIEWS;
+  const selectedStoredView = React.useMemo(
+    () => storedViews.find((view) => view.viewId === surface.selectedViewId) ?? null,
+    [storedViews, surface.selectedViewId],
+  );
+  /**
+   * The view the lens presents through, remembered per saved view (PLAN.md r0.41): List rests as the full-width
+   * table, Board as one column per group. Choosing one is a lens change like a filter: it holds for the view the
+   * reader chose it on, and only an explicit save or update writes it to the saved view.
+   */
+  const [viewChoice, setViewChoice] = React.useState<Readonly<{
+    viewId: string | null;
+    view: TriageSavedViewPresentationV1;
+  }> | null>(null);
+  const collectionView: TriageSavedViewPresentationV1 = viewChoice !== null && viewChoice.viewId === surface.selectedViewId
+    ? viewChoice.view
+    : selectedStoredView?.view ?? 'list';
+  const groupOf = collectionView === 'board' ? readTriageListItemStatusGroup : readTriageListItemGroup;
   const durableStateReachable = marks.unavailableReason === null;
   const readSourceDescriptor = React.useMemo(() => projectTriageSourceDescriptorsV1(surfaceContext.targetedContributions, text),
     [surfaceContext.targetedContributions, text]);
@@ -620,12 +655,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     intent: TriageSettledRouteV1;
   } | null>(null);
   if (routeRef.current === null) {
-    const initial = { subPath: canonicalTriageSubPathV1(props.subPath), state: surface };
-    routeRef.current = { observed: props.subPath, settled: initial, intent: initial };
+    const initial = { subPath: canonicalTriageSubPathV1(pageLocation), state: surface };
+    routeRef.current = { observed: pageLocation, settled: initial, intent: initial };
   }
   const route = routeRef.current;
   // The location owns which detail is visible before the read owns its connection.
-  const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
+  const detailSubPath = route.observed === pageLocation ? route.intent.subPath : pageLocation;
   const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
   const openEntry = surface.selection?.entryRef ?? routedEntry;
   const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
@@ -658,21 +693,25 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // does not compete against 60 list rows; already-loaded links stay displayed.
     pauseLinkReads: openEntry !== null,
     withSessionTitle: surface.filters.tasks === 'agents',
-    // Keep exact terminal events observed within this page when switching to a readiness filter.
     observeClaimRelease: true,
   });
   const taskAudience = surface.filters.tasks;
+  const taskOrderSorted = taskAudience !== undefined && surface.sort !== undefined;
   const personalTaskOrder = usePersonalTaskOrder(taskAudience !== undefined, window.snapshot.taskProjection, refresh);
   const { doneOpen, collapsedGroups, chooseDoneExpanded } = useTriageTaskGroupDisclosure(taskAudience !== undefined);
-  const releasedClaimVersions = React.useMemo(() => sessionActivity.releasedClaims.size === 0 ? undefined
-    : Object.fromEntries(Array.from(sessionActivity.releasedClaims, ([key, claim]) => [key, claim.version])), [sessionActivity.releasedClaims]);
-  const windowLens = readTriageWindowLensV1(surface, undefined, releasedClaimVersions);
+  const settledSortSources = window.snapshot.configuredSourcesReady ? window.snapshot.configuredSources : undefined;
+  const windowLens = React.useMemo(
+    () => readTriageWindowLensV1(surface, undefined, settledSortSources),
+    [surface, settledSortSources],
+  );
   useTriageWindowLensBinding(window.setLens, windowLens);
   const completedSinceMs = windowLens.tasks?.completedSinceMs;
   // Agents membership needs relationship truth even when no live Session has answered.
   const sessionActivityUnavailable = sessionActivity.unavailable
     || (taskAudience === 'agents' && sessionActivity.linksStatus === 'unavailable');
-  const pageTitle = taskAudience === undefined ? TRIAGE_DISPLAY_NAME : text('plugins.triage.tasks.title', 'Tasks');
+  // A draft opened beside a Discussion has no list behind it: its way back is the Discussion.
+  const pageTitle = props.createDraft?.originDiscussion?.title
+    ?? (taskAudience === undefined ? TRIAGE_DISPLAY_NAME : text('plugins.triage.tasks.title', 'Tasks'));
   // Seeded with the location at mount; later host moves reach the queue as adoptions.
   const routeQueue = React.useMemo(() => createTriageRouteWriteQueueV1(hostApi, route.settled.subPath), [hostApi, route]);
   React.useEffect(() => {
@@ -777,6 +816,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   ], [exactPinReads, marks.pins, window.readOwner]);
   const workflowSubjectOf = React.useCallback((entryRef: TriageEntryRefV1) =>
     projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entryRef.source), entryRef.kindId), [readSourceDescriptor]);
+  const taskProjectionEntries = window.snapshot.taskProjection?.entries;
+  const groupTaskKeys = React.useMemo(() => new Set(taskProjectionEntries
+    ?.flatMap(entry => entry.groupTask === true ? [triageEntryRowKey(entry.entryRef)] : [])), [taskProjectionEntries]);
   const planItems = React.useCallback((rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[] = NO_LIST_ITEMS, incremental = false) =>
     planTriageListItemsV1({
           rows,
@@ -786,14 +828,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           }) : marks.pins,
           readRows: incremental ? [] : readPinnedRows(),
           lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
+          groupOf,
           locale: surfaceContext.locale,
           workflowSubjectOf,
           agentStatesOf: (key) => sessionActivity.agentStates.get(key) ?? [],
+          readStartedTaskGroup: sessionActivity.readStartedTaskGroup,
           // One freshness owner, stated per row. `text` is the reader's own catalog for the words this plugin
           // authors; the window's `stale` claim is the same one the page's freshness line reads.
           display: { text, stale: listedStale, ...(staleCompletedAtMs === undefined ? {} : { completedAtMs: staleCompletedAtMs }) },
           ...(taskAudience === undefined ? {} : { tasks: {
             audience: taskAudience,
+            isGroupTask: key => groupTaskKeys.has(key),
             completedSinceMs,
             ...(incremental || personalTaskOrder.value === null ? {} : { personalOrder: personalTaskOrder.value.undoneOrder,
               personalAccountId: personalTaskOrder.value.scope.accountId }),
@@ -803,7 +848,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, groupTaskKeys, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;
@@ -833,17 +878,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const groupAxis = React.useMemo(() => ({
     axis: taskAudience !== undefined ? [
       { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
-      ...assignTriageTaskStatusGroups([
-        { key: 'started', title: text('plugins.triage.tasks.started', 'In progress') },
-        { key: 'unstarted', title: text('plugins.triage.tasks.unstarted', 'To do') },
-        { key: 'backlog', title: text('plugins.triage.tasks.backlog', 'Backlog') },
-        { key: 'completed', title: text('plugins.triage.tasks.completed', 'Done'),
-          description: text('plugins.triage.tasks.thisWeek', 'This week') },
-        { key: 'canceled', title: text('plugins.triage.tasks.canceled', 'Canceled') },
-      ], taskGroupItems, {
-        verb: text('plugins.triage.tasks.changeStatus', 'Change task status'),
-        unavailableReason: text('plugins.triage.tasks.statusDropUnavailable', 'This status needs a choice or is unavailable. Use the task’s status menu.'),
-      }),
+      ...triageTaskStatusGroups(taskGroupItems, text, text('plugins.triage.tasks.thisWeek', 'This week')),
       { key: 'everythingElse', title: text('plugins.triage.tasks.unclassified', 'Other states') },
     ] : triageReviewGroupAxis(text).map(group => {
       switch (group.key) {
@@ -854,8 +889,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         case 'everythingElse': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')) };
       }
     }),
-    groupOf: readTriageListItemGroup,
-  }), [groupDescription, taskGroupItems, taskAudience, text]);
+    groupOf,
+  }), [groupDescription, groupOf, taskGroupItems, taskAudience, text]);
 
   /**
    * Every listed entry by its key and the group it is filed under (the reducer's section identity), in the
@@ -894,6 +929,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     query: surface.search.query,
   });
 
+  const [searchDraft, setSearchDraft] = React.useState<Readonly<{ value: string }> | null>(null);
   /**
    * The one submission and settlement path for an optimistic press, a mounted
    * command that awaits the host, or a saved-view rollback.
@@ -928,6 +964,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           if (!superseded) {
             route.intent = answer;
             if (answer !== intent) {
+              if (answer.state.search.query !== intent.state.search.query) setSearchDraft(null);
               dispatch({ kind: 'settledRouteApplied', state: answer.state });
             } else if (applyOnSettle !== null) {
               dispatch(applyOnSettle);
@@ -959,7 +996,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const unchanged = (next === surface && !(action.kind === 'detailDismissed' && located !== null)) || (action.kind === 'savedViewApplied'
       && surface.selectedViewId === next.selectedViewId && surface.search.composing === next.search.composing
       && sameTriageSavedViewLensV1(readTriageRouteLensV1(surface), lens));
-    if (unchanged && route.intent === route.settled) return Promise.resolve(route.settled);
+    if (unchanged && route.intent === route.settled) {
+      if (action.kind === 'savedViewApplied') setSearchDraft(null);
+      return Promise.resolve(route.settled);
+    }
 
     const preflight = preflightTriageRouteLensV1(lens);
     if (preflight.kind === 'refused') {
@@ -974,13 +1014,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     }
     if (optimistic && !unchanged) {
       if (action.kind !== 'searchChanged') {
-        window.setLens(readTriageWindowLensV1(next, undefined, releasedClaimVersions));
+        window.setLens(readTriageWindowLensV1(next, undefined, settledSortSources));
       }
       dispatch(action);
     }
-    return submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
+    const settled = submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
       lens, optimistic || unchanged ? null : action, routeOptions);
-  }, [reduceSurface, releasedClaimVersions, route, routeRefused, submitRoute, surface, window.setLens]);
+    if (action.kind === 'savedViewApplied') void settled.then(accepted => {
+      if (accepted !== null) setSearchDraft(current => current === searchDraft ? null : current);
+    });
+    return settled;
+  }, [reduceSurface, route, routeRefused, searchDraft, settledSortSources, submitRoute, surface, window.setLens]);
 
   const applyLensEdit = React.useCallback((
     action: TriageSurfaceActionV1,
@@ -992,8 +1036,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
 
   const settleLensEditBeforeDurable = React.useCallback(async (
     action: TriageSurfaceActionV1,
+    refusal: 'selection' | 'lens' = 'lens',
   ): Promise<TriageSettledLensEditV1 | null> => {
-    const accepted = await requestLensEdit(action, 'lens', false);
+    const accepted = await requestLensEdit(action, refusal, false);
     return accepted === null || route.intent !== accepted ? null : { previous: surface, accepted };
   }, [requestLensEdit, route, surface]);
 
@@ -1029,6 +1074,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     route.settled = answer;
     route.intent = answer;
     if (routeWriteFailure !== null) setRouteWriteFailure(null);
+    if (state.search.query !== previous.state.search.query) setSearchDraft(null);
     if (pendingOpen) return subPath;
     dispatch({ kind: 'settledRouteApplied', state });
     return undefined;
@@ -1171,19 +1217,18 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const changeSmartPolicy = React.useCallback((smartPolicy: CorpusSmartPolicyV1) => {
     applyLensEdit({ kind: 'smartPolicyChanged', smartPolicy }, 'lens');
   }, [applyLensEdit]);
-  const surfaceSearchQueryRef = React.useRef(surface.search.query);
-  surfaceSearchQueryRef.current = surface.search.query;
-  const [searchDraft, setSearchDraft] = React.useState<Readonly<{ value: string; base: string }> | null>(null);
-  const searchInputValue = searchDraft !== null && searchDraft.base === surface.search.query
-    ? searchDraft.value
-    : surface.search.query;
+  const searchInputValue = searchDraft?.value ?? surface.search.query;
   /** The settled query follows the same preflighted path as every routed lens edit. */
   const changeSearch = React.useCallback((query: string) => {
-    setSearchDraft({ value: query, base: surfaceSearchQueryRef.current });
+    const draft = { value: query };
+    setSearchDraft(draft);
     React.startTransition(() => {
-      applyLensEdit({ kind: 'searchChanged', query }, 'lens');
+      // A refused search keeps the typed text beside its notice.
+      void requestLensEdit({ kind: 'searchChanged', query }, 'lens', true)?.then(accepted => {
+        if (accepted !== null) setSearchDraft(current => current === draft ? null : current);
+      });
     });
-  }, [applyLensEdit]);
+  }, [requestLensEdit]);
   /**
    * IME draft text is visible in the shared field but reaches neither the
    * corpus window nor the route. Composition end is followed by the shared
@@ -1193,21 +1238,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (text !== null) dispatch({ kind: 'searchComposing', text });
   }, []);
 
-  /**
-   * The sources currently configured, as the read-side saved-view resolver
-   * names them. A view is applied exactly as stored even when it names a source
-   * the reader has since removed, and this is what lets the surface say so
-   * rather than quietly widening the lens (`settings/effectiveView.ts`).
-   */
-  const configuredSourceIdentities = React.useMemo(
-    () => window.snapshot.configuredSources.map((summary) => summary.source),
-    [window.snapshot.configuredSources],
-  );
-  const storedViews = savedViews.saved?.value.views ?? NO_SAVED_VIEWS;
-  const selectedStoredView = React.useMemo(
-    () => storedViews.find((view) => view.viewId === surface.selectedViewId) ?? null,
-    [storedViews, surface.selectedViewId],
-  );
+  const configuredViewSources = window.snapshot.configuredSources;
   /**
    * The stored view the REDUCER names, resolved through the one read-side
    * owner. The reducer's id comes from the device's page location; Account KV
@@ -1219,21 +1250,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return resolveTriageEffectiveView({
       saved,
       selectedViewId: surface.selectedViewId,
-      configuredSources: configuredSourceIdentities,
+      configuredSources: configuredViewSources,
     });
-  }, [configuredSourceIdentities, savedViews.saved, surface.selectedViewId]);
-  /**
-   * The view the lens presents through, remembered per saved view (PLAN.md r0.41): List rests as the full-width
-   * table, Board as one column per group. Choosing one is a lens change like a filter: it holds for the view the
-   * reader chose it on, and only an explicit save or update writes it to the saved view.
-   */
-  const [viewChoice, setViewChoice] = React.useState<Readonly<{
-    viewId: string | null;
-    view: TriageSavedViewPresentationV1;
-  }> | null>(null);
-  const collectionView: TriageSavedViewPresentationV1 = viewChoice !== null && viewChoice.viewId === surface.selectedViewId
-    ? viewChoice.view
-    : selectedStoredView?.view ?? 'list';
+  }, [configuredViewSources, savedViews.saved, surface.selectedViewId]);
   const selectedViewId = surface.selectedViewId;
   const chooseCollectionView = React.useCallback((view: TriageSavedViewPresentationV1) => {
     setViewChoice({ viewId: selectedViewId, view });
@@ -1253,7 +1272,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const effective = resolveTriageEffectiveView({
       saved: projection,
       selectedViewId: viewId,
-      configuredSources: configuredSourceIdentities,
+      configuredSources: configuredViewSources,
     });
     if (effective.viewId === null) return null;
     return {
@@ -1265,7 +1284,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ...(effective.sort === undefined ? {} : { sort: effective.sort }),
       smartPolicy: effective.smartPolicy,
     };
-  }, [configuredSourceIdentities]);
+  }, [configuredViewSources]);
 
   const selectView = React.useCallback(async (viewId: string | null, signal: AbortSignal): Promise<TriageMountedUiResultV1> => {
     // A published Action may name a view created or changed by another mount.
@@ -1408,14 +1427,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     );
     return summary ?? null;
   }, [effectiveConfiguredSources, surface.selection]);
+  const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
-  const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead } = useTriagePostMutationRow(
+  const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
     selectedWindowRow,
     state.kind === 'window' ? state.window.lanes : [],
     surface.selection,
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
+    { observeTaskInventory: true, onTaskReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
   );
   // On direct detail open (before get-entry settles into selectedRow), overlap
   // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
@@ -1431,10 +1452,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       : null,
     [selectedRow, selectedSourceSummary?.configurationRowId, surface.selection],
   );
-  useTriageEntryDetailPrefetch(detailPrefetchSelection);
+  useTriageEntryDetailPrefetch(detailPrefetchSelection, detailRefreshGeneration);
   // The page's one refresh (lab: "Updated · ⟳"): a press re-reads the list and, once, the open entry through its
   // existing exact read; the generation tells the mounted detail's Activity to re-read its source as well.
-  const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
   const refreshPage = React.useCallback(() => {
     refresh();
     if (surface.selection === null) return;
@@ -1647,70 +1667,63 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * offers with this and the press refuses per entry with the same fact, so a
    * control that is offered is a control at least one selected entry can run.
    */
-  const selectedBulkWorkflowSubjects = React.useCallback((
-    keys: readonly string[],
-  ): readonly TriageSourceWorkflowSubjectV1[] => {
-    const subjects: TriageSourceWorkflowSubjectV1[] = [];
-    for (const entry of readSelectedBulkEntries(keys).entries) {
-      const subject = projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId);
-      if (subject !== null && !subjects.includes(subject)) subjects.push(subject);
-    }
-    return subjects;
+  const readBulkEntriesWithSubjects = React.useCallback((keys: readonly string[]) => {
+    const selected = readSelectedBulkEntries(keys);
+    return {
+      ...selected,
+      entries: selected.entries.map((entry) => ({
+        ...entry,
+        workflowSubject: projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId),
+      })),
+    };
   }, [readSelectedBulkEntries, readSourceDescriptor]);
 
+  const selectedBulkWorkflowSubjects = React.useCallback((keys: readonly string[]) =>
+    readTriageBulkWorkflowSubjectsV1(readBulkEntriesWithSubjects(keys).entries), [readBulkEntriesWithSubjects]);
+
+  /** The Ready row whose Take is the running, or the last, bulk press. */
+  const takePress = React.useRef<string | null>(null);
   const runBulkAction = React.useCallback((input: Readonly<{
     action: TriageActionV1;
     destination: TriageBulkSessionDestinationV1;
     keys: readonly string[];
+    take?: TriageTakeTaskV1;
   }>) => {
-    void (async () => {
-      const executable = await configuredActions.resolveForExecution(
-        input.action.actionId,
-        selectedBulkWorkflowSubjects(input.keys),
-      );
-      if (executable.status !== 'resolved') return;
-      const selected = readSelectedBulkEntries(input.keys);
-      bulkSessions.run({
-        action: executable.action,
-        destination: input.destination,
-        entries: selected.entries.map((entry) => {
-          const configured = configuredSources.sources.find(
-            (candidate) => candidate.sourceInstanceId === entry.sourceInstance.sourceInstanceId,
-          )?.configured;
-          const operation = resolveTriageSourcePrepareReviewWorkspaceOperationV1(
-            surfaceContext.targetedContributions,
-            entry.entryRef.source,
-          );
-          return {
-            ...entry,
-            workflowSubject: projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId),
-            ...(configured === undefined
-              || operation === undefined
-              || entry.reviewWorkspacePreparation === undefined
-              ? {}
-              : {
-                  reviewWorkspace: {
+    const takeKey = input.take === undefined ? null : input.keys[0] ?? null;
+    takePress.current = takeKey;
+    void runTriageConfiguredBulkStartV1({
+      configuredActions,
+      bulk: bulkSessions,
+      action: input.action,
+      destination: input.destination,
+      subjects: selectedBulkWorkflowSubjects(input.keys),
+      readSelection: () => {
+        const selected = readBulkEntriesWithSubjects(input.keys);
+        return {
+          ...selected,
+          entries: selected.entries.map((entry) => {
+            const configured = configuredSources.sources.find(
+              (candidate) => candidate.sourceInstanceId === entry.sourceInstance.sourceInstanceId,
+            )?.configured;
+            const operation = resolveTriageSourcePrepareReviewWorkspaceOperationV1(
+              surfaceContext.targetedContributions,
+              entry.entryRef.source,
+            );
+            return {
+              ...entry,
+              ...(input.take !== undefined && entry.key === takeKey ? { take: input.take } : {}),
+              ...(configured === undefined || operation === undefined || entry.reviewWorkspacePreparation === undefined
+                ? {}
+                : { reviewWorkspace: {
                     operation,
-                    preparation: {
-                      ...entry.reviewWorkspacePreparation,
-                      instance: configured,
-                    },
-                  },
-                }),
-          };
-        }),
-        unavailableKeys: selected.unavailableKeys,
-      });
-    })();
-  }, [
-    bulkSessions,
-    configuredActions,
-    configuredSources.sources,
-    readSelectedBulkEntries,
-    readSourceDescriptor,
-    selectedBulkWorkflowSubjects,
-    surfaceContext.targetedContributions,
-  ]);
+                    preparation: { ...entry.reviewWorkspacePreparation, instance: configured },
+                  } }),
+            };
+          }),
+        };
+      },
+    });
+  }, [bulkSessions, configuredActions, configuredSources.sources, readBulkEntriesWithSubjects, selectedBulkWorkflowSubjects, surfaceContext.targetedContributions]);
 
   const readBulkDestinationUnavailableReason = React.useCallback((input: Readonly<{
     action: TriageActionV1;
@@ -1719,16 +1732,42 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }>) => readTriageBulkDestinationUnavailableReasonV1({
     action: input.action,
     destination: input.destination,
-    entries: readSelectedBulkEntries(input.keys).entries.map((entry) => ({
-      ...entry,
-      workflowSubject: projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId),
-    })),
-  }), [readSelectedBulkEntries, readSourceDescriptor]);
+    entries: readBulkEntriesWithSubjects(input.keys).entries,
+  }), [readBulkEntriesWithSubjects]);
 
   const dismissBulkSelection = React.useCallback(() => {
     bulkSessions.reset();
     bulkSelection.exit();
   }, [bulkSelection, bulkSessions]);
+
+  // Take on a Ready row is the bulk start for that one Task: the same configured Fix, the same bar with its progress,
+  // Stop and result. Only the claim is added, decided by the Task's owner.
+  const takeAction = taskAudience === undefined || surface.filters.ready !== true ? undefined
+    : planTriageBulkOfferedActionsV1(configuredActions.actions, INTERNAL_TASK_DESCRIPTOR_V1.kinds.filter(kind => kind.task).map(kind => kind.workflowSubject))
+      .find(action => readTriageActionIntentV1(action) === 'fix');
+  const isSelecting = React.useSyncExternalStore(bulkSelection.subscribe,
+    () => bulkSelection.getSnapshot().isSelectionMode, () => bulkSelection.getSnapshot().isSelectionMode);
+  const { releasedClaims } = sessionActivity;
+  const takeTask = React.useCallback((key: string) => {
+    const row = window.readOwner === null
+      ? windowRowsRef.current.find(candidate => triageEntryRowKey(candidate.entryRef) === key) : window.readOwner.getRow(key);
+    const selected = row == null ? null : readTriageSelectedObservationV1(row);
+    const expectedVersion = selected?.observation.snapshot.version;
+    if (takeAction === undefined || expectedVersion === undefined) return;
+    const released = releasedClaims.get(key);
+    bulkSelection.setSelectedKeys([key]);
+    runBulkAction({ action: takeAction, destination: 'oneSessionPerEntry', keys: [key], take: { expectedVersion,
+      ...(released === undefined ? {} : { replaceAttempt: released.attemptBinding }) } });
+  }, [bulkSelection, releasedClaims, runBulkAction, takeAction, window.readOwner]);
+  React.useEffect(() => {
+    if (takePress.current === null || bulkSessions.phase.kind !== 'settled') return;
+    // The row leaves Ready, or shows who has it.
+    refresh();
+    // Started, or taken by somebody else: the row is let go so the others can be taken, and the bar keeps the result.
+    if (isTriageTakeOverV1(bulkSessions.phase)) bulkSelection.exit();
+  // Once per settled press: the callbacks change with the list this read replaces.
+  }, [bulkSessions.phase]);
+  const takenKey = takePress.current;
 
   /**
    * The Collection model over the rows (COLLECTION.md §2): the one grouping axis, the window's honesty, the peek
@@ -1750,7 +1789,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }) : {
     ...groupAxis,
     axis: groupAxis.axis.filter((group) => group.key !== 'pinned'),
-    groupOf: readTriageListItemStatusGroup,
     retainEmpty: true,
   }, [collectionView, groupAxis, quietNeedsYou, quietNeedsYouStatement]);
   const mount = surfaceContext.mount;
@@ -1988,7 +2026,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           closeTaskDraft();
           break;
         }
-        if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }) === null) return { status: 'rejected' };
+        if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }, 'selection') === null) return { status: 'rejected' };
         setDetailTab(null);
         break;
       case 'attachEntry':
@@ -2105,7 +2143,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * the agent's commands apply the same mounted operation, so a view chosen either way settles the same location.
    */
   const pageViewOperations = React.useMemo<Record<'tasks' | 'prs', Extract<TriageMountedUiOperationV1, { kind: 'setLens' }>>>(() => {
-    const { tasks: _tasks, ...prsFilters } = surface.filters;
+    // Ready asks about Tasks only; no entry of the other view answers it.
+    const { tasks: _tasks, ready: _ready, ...prsFilters } = surface.filters;
     return {
       tasks: { kind: 'setLens', query: surface.search.query, filters: { ...surface.filters, tasks: taskAudience ?? 'mine' },
         order: surface.order, ...(surface.sort === undefined ? {} : { sort: surface.sort }),
@@ -2202,8 +2241,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     selectedViewId: surface.selectedViewId,
     search: { query: surface.search.query },
   }), [surface.selection, surface.order, surface.sort, surface.smartPolicy, surface.filters, surface.selectedViewId, surface.search.query]);
-  const projectCurrentContext = React.useCallback((visibleRows: readonly TriageListRowV1[]) => projectTriageCurrentUiContextV1({
+  const openTaskRef = openEntry !== null && isInternalTaskReferenceV1(openEntry) ? openEntry : null;
+  const taskDetailRow = openTaskRef === null || readFailed ? null : selectedRow;
+  const projectCurrentContext = React.useCallback((
+    visibleRows: readonly TriageListRowV1[], currentSelectedRow?: TriageListRowV1,
+  ) => projectTriageCurrentUiContextV1({
     surface: currentContextSurface, visibleRows, mountedCommands,
+    ...(openTaskRef !== null ? { openTask: {
+      entryRef: openTaskRef,
+      row: taskDetailRow === null ? null : currentSelectedRow ?? taskDetailRow,
+      fallbackLabel: text('plugins.triage.text.task', 'Task'),
+    } } : {}),
     mountedAction: { action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, mountId },
     ...(detailSessions?.key !== selectedKey ? {} : { linkedSessions: {
       ids: detailSessions.sessions.map((session) => session.sessionId),
@@ -2211,7 +2259,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         ?? detailSessions.sessions[0]?.sessionId ?? null,
     } }),
     formatOpenEntryTitle: (title) => text('plugins.triage.currentContext.openEntry', 'Open {title}', { title }),
-  }), [detailSessions, detailTab, selectedKey, mountId, mountedCommands, currentContextSurface, text]);
+  }), [detailSessions, detailTab, selectedKey, mountId, mountedCommands, currentContextSurface, openTaskRef, taskDetailRow, text]);
   const currentUiContext = React.useMemo(() => {
     if (window.readOwner !== null) return null;
     return projectCurrentContext(state.kind === 'window'
@@ -2234,7 +2282,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       windowRowsRef.current = rows;
       const selected = selectedKey === null ? null : window.readOwner!.getRow(selectedKey);
       heldRow.current = retainTriageLastKnownRowV1(heldRow.current, currentContextSurface.selection, selected);
-      return projectCurrentContext(rows.filter(row => index.has(triageEntryRowKey(row.entryRef))));
+      return projectCurrentContext(rows.filter(row => index.has(triageEntryRowKey(row.entryRef))), selected ?? undefined);
     },
   }, [window.readOwner, state, rowsByKey, listPublication, currentContextSurface.selection, selectedKey, projectCurrentContext]);
   useTriageCurrentUiContextPublication(hostApi, currentUiContext, contextPublication);
@@ -2248,10 +2296,22 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (key === null) dismissDetail();
     else activateRow(key);
   };
+  const taskDeletedRef = React.useRef<(key: string) => Promise<void> | void>(() => undefined);
+  taskDeletedRef.current = key => {
+    const selection = route.intent.state.selection;
+    if (selection !== null && key === triageEntryRowKey(selection.entryRef)) dismissDetail();
+    return refresh();
+  };
+  // Stable: the open Task changes with every letter of a search, and the rows must not be drawn again for it.
+  const onTaskDeleted = React.useCallback((key: string) => taskDeletedRef.current(key), []);
   /** The shared row facts the Collection's rows read: Pin/Unpin, and the one open path (the peek's Open). */
   const rowEnvironment = React.useMemo(
-    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange }),
-    [onCollectionOpenChange, rowPinHandlers],
+    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, onTaskApplied: refresh, onTaskDeleted,
+      ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
+        // A Task shared for viewing offers no transitions, so nothing to take.
+        canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
+          && (item.task?.readiness?.ready === true || releasedClaims.has(item.key)) } }) }),
+    [isSelecting, onCollectionOpenChange, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
@@ -2261,10 +2321,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     tasks: taskAudience !== undefined,
     taskAudience,
     taskItems: taskAudience !== undefined ? items : undefined,
-    taskGroupOf: collectionView === 'board' ? collectionGroups.groupOf : undefined,
+    taskGroupOf: groupOf,
     readBlockerName: listPublication.getBlockerName,
     personalTaskOrder: personalTaskOrder.available ? personalTaskOrder.value : null,
     onTaskOrderOutcome: personalTaskOrder.onDropOutcome,
+    sorted: taskOrderSorted,
     onTaskApplied: refresh,
     pinMarks: collectionView === 'board',
   });
@@ -2295,7 +2356,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   });
   useTriageSettledLocation({
     observeRoute,
-    subPath: props.subPath,
+    subPath: pageLocation,
     launch: props.launch,
     pageLaunch: props.pageLaunch,
     configuredSources: effectiveConfiguredSources,
@@ -2622,7 +2683,14 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       more={{
         label: viewLabel,
         items: [
-          ...(!organizing ? [{ id: 'organize-list', label: text('plugins.triage.surface.organizeList', 'Organize list') }] : []),
+          ...(!organizing || taskOrderSorted ? [{
+            id: 'organize-list',
+            label: text('plugins.triage.surface.organizeList', 'Organize list'),
+            ...(taskOrderSorted ? {
+              disabled: true,
+              subtitle: text('plugins.triage.tasks.order.sorted', 'Choose Newest, Oldest or Smart to arrange your tasks by hand.'),
+            } : {}),
+          }] : []),
           { id: 'configure-actions', label: text('plugins.triage.surface.actions.configure', 'Configure actions') },
           { id: 'manage-sources', label: text('plugins.triage.surface.sources.manage', 'Manage sources') },
         ],
@@ -2652,7 +2720,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * and §6.2's reachability state 5, where the reader's pins are the only rows
    * and there is no window to make a freshness claim about.
    */
-  const empty = readTriageListEmptyState(state, rowCount, { narrowing, text, locale: surfaceContext.locale });
+  const empty = readTriageListEmptyState(state, rowCount, { narrowing, readKinds: source => readSourceDescriptor(source)?.kinds, text, locale: surfaceContext.locale });
   // Pins stay listed under a narrowing (applying the filter to them is a separate product call, left as is), so a
   // narrowing that removed every other row says so below them instead of ending in a blank canvas.
   const pinnedCount = items.reduce((count, item) => item.group === 'pinned' ? count + 1 : count, 0);
@@ -2804,7 +2872,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     detailRow !== null ? (
       <TriagePublishedDetail
         publication={entryPublication}
+        takeCreatedTaskStart={takeCreatedTaskStart}
         exactRead={exactRead}
+        taskInventory={taskInventory}
         manageSources={manageSourcesFromDetail}
         sourceBinding={selectedSourceSummary ?? undefined}
         admittedInstance={selectedConfiguredInstance}
@@ -2821,6 +2891,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         row={detailRow}
         lastKnown={selectedRow === null}
         completePostMutation={completePostMutation}
+        onTaskGraphChanged={refresh}
         refreshGeneration={detailRefreshGeneration}
         lanes={listWindow?.window.lanes ?? []}
         rows={windowRows}
@@ -2892,15 +2963,22 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       {...(props.createDraft === undefined ? {} : { draft: props.createDraft })}
       onApplied={refresh} onClose={closeTaskDraft}
       onCreated={(created) => {
+        const discardStart = stageTriageCreatedTaskStart(sharedScope, created);
         if (props.onCreateDraftCreated) {
           void props.onCreateDraftCreated(created).then(outcome => {
             if (outcome.kind === 'opened') closeTaskDraft();
-            else if (outcome.kind === 'refused') setRouteWriteFailure('rejected');
+            else {
+              discardStart?.();
+              if (outcome.kind === 'refused') setRouteWriteFailure('rejected');
+            }
           });
           return;
         }
         closeTaskDraft();
-        applyLensEdit({ kind: 'rowActivated', sectionId: null, entryRef: created.entryRef, sourceInstanceId: created.sourceInstanceId }, 'selection');
+        const opened = requestLensEdit({ kind: 'rowActivated', sectionId: null, entryRef: created.entryRef,
+          sourceInstanceId: created.sourceInstanceId }, 'selection', discardStart === undefined);
+        if (opened === null) discardStart?.();
+        else void opened.then(outcome => { if (outcome === null) discardStart?.(); });
       }} />
     : detailContent(headerHosted, pushed);
   const selectedHeader = selectedRow === null ? lastKnownHeader : projectTriageDetailHeaderV1({
@@ -2910,6 +2988,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     sourceDescriptor: readSourceDescriptor(selectedRow.entryRef.source),
     linkedSessions: [],
     linkedSessionsHasMore: false,
+    taskList: taskInventory.list,
     text,
   });
   const detailHeader = React.useCallback((key: string) => {
@@ -2930,11 +3009,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       lanes: window.readOwner?.getSnapshot().window?.lanes ?? listWindow?.window.lanes ?? [],
       connectionLabel: selectedConnectionLabel,
       sourceDescriptor: readSourceDescriptor(detail.entryRef.source),
-      linkedSessions: [], linkedSessionsHasMore: false, text,
+      linkedSessions: [], linkedSessionsHasMore: false, taskList: taskInventory.list, text,
     });
     return renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(),
       pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
-  }, [detailHeader, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, text, window.readOwner]);
+  }, [detailHeader, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
   /** The window-honesty line (COLLECTION.md §2): how many rows are loaded and which connections have more. */
   const windowStatement = readTriageWindowStatementV1({
     loadedCount: rowCount,
@@ -3014,6 +3093,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   return (
     <Screen safeArea style={TRIAGE_FILL_STYLE_V1}>
       <Stack gap="small" style={TRIAGE_FILL_STYLE_V1}>
+      {props.launchNotice}
       {entryOpenFailure === null || entryOpenFailure.routed ? null : <>
         <Banner tone="warning"
           title={text('plugins.triage.surface.detail.noConnection.title', 'No connection to open this through')}
@@ -3041,10 +3121,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               )}
         />
       )}
+      {props.draftPage === true ? <Stack gap="none" style={DRAFT_PAGE_STYLE}>
+        <PageHeader title={text('plugins.triage.tasks.new', 'New task')} titlePresentation="crumb"
+          leading={<TriageTaskDraftCrumb slot={draftCrumbSlot} />} />
+        {renderDetail(TRIAGE_TASK_DRAFT_KEY_V1, { pushed: true, headerHosted: true })}
+      </Stack> :
       <TriageEntryPublicationContext.Provider value={entryPublication}>
       <TriageHeaderPublicationContext.Provider value={readPublishedHeader}>
       <TriageListRowEnvironmentContext.Provider value={rowEnvironment}>
-      <TriageListPreviewBadges demand={previewDemand} visibleItems={items} serverId={taskAudience === undefined ? surfaceContext.accountScope?.serverId ?? null : null}>
+      <TriageListPreviewBadges demand={previewDemand} serverId={taskAudience === undefined ? surfaceContext.accountScope?.serverId ?? null : null}>
         <Collection<TriageListItemV1>
           resizeKey="triage"
           model={collection}
@@ -3068,6 +3153,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           minCardWidth={TRIAGE_BOARD_CARD_MIN_WIDTH_V1}
           useRowItem={useTriagePublishedListItem}
           useRowActions={useTriageListRowActions}
+          // Every Ready row ends in its Take, so the table keeps that slot after its last title.
+          {...(takeAction === undefined ? {} : { rowActionsAtRest: true })}
           // Done sits collapsed as its band ("Done 6 · This week"): the week's finished tasks, one press away.
           {...(taskAudience === undefined ? {} : {
             collapsedGroups,
@@ -3376,6 +3463,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               onRun={runBulkAction}
               retryable={bulkSessions.retryable}
               onRetry={bulkSessions.retry}
+              {...(takenKey === null || takeAction === undefined ? {} : { takeAgain: { key: takenKey, onPress: () => takeTask(takenKey) } })}
               onCancel={bulkSessions.cancel}
               onDismiss={dismissBulkSelection}
               pins={{ busy: marks.busyKey !== null, unavailableReason: marks.unavailableReason, onRun: pinBulkSelection }}
@@ -3434,7 +3522,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       </TriageListPreviewBadges>
       </TriageListRowEnvironmentContext.Provider>
       </TriageHeaderPublicationContext.Provider>
-      </TriageEntryPublicationContext.Provider>
+      </TriageEntryPublicationContext.Provider>}
       </Stack>
     </Screen>
   );
@@ -3495,16 +3583,15 @@ function useTriageWindowLensBinding(
   setLens: (lens: TriageListLensV1) => void,
   lens: TriageListLensV1,
 ): void {
-  const { filters, limit, order, query, sort, smartPolicy, releasedClaimVersions } = lens;
+  const { filters, limit, order, query, sort, smartPolicy } = lens;
   const completedSinceMs = lens.tasks?.completedSinceMs;
 
   // Called before the page-view demand and after the window subscription.
   // Binding a cold window is not itself a materialization producer.
   React.useEffect(() => {
     setLens({ filters, limit, order, query, smartPolicy, ...(sort === undefined ? {} : { sort }),
-      ...(releasedClaimVersions === undefined ? {} : { releasedClaimVersions }),
       ...(completedSinceMs === undefined ? {} : { tasks: { completedSinceMs } }) });
-  }, [completedSinceMs, filters, limit, order, query, releasedClaimVersions, setLens, sort, smartPolicy]);
+  }, [completedSinceMs, filters, limit, order, query, setLens, sort, smartPolicy]);
 }
 
 /** A connection that could not be read while others still list rows: its name and why, and the fix beside them. */

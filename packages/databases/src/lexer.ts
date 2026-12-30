@@ -21,9 +21,8 @@ export type MysqlLexicalOptions = Readonly<{ noBackslashEscapes?: boolean; ansiQ
 const storedPrograms: ReadonlySet<string> = new Set(['TRIGGER', 'PROCEDURE', 'FUNCTION', 'EVENT']);
 const createdObjects: ReadonlySet<string> = new Set([...storedPrograms, 'TABLE', 'VIEW', 'INDEX', 'DATABASE', 'SCHEMA', 'USER', 'ROLE']);
 
-/** Shared lexical mechanics for the two SQL dialects without psql's streaming
- * dump grammar. Each dialect chooses its own quoting/comment rules here. */
-export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', options: MysqlLexicalOptions = {}): Readonly<{
+/** Shared lexical mechanics for dialects without psql's streaming dump grammar. */
+export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'bigquery', options: MysqlLexicalOptions = {}): Readonly<{
     tokens: readonly DatabaseLexicalToken[];
     ranges: readonly DatabaseStatementRange[];
     hasExecutableComments: boolean;
@@ -32,26 +31,26 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     const tokens: DatabaseLexicalToken[] = [];
     const ranges: DatabaseStatementRange[] = [];
     const sqliteParameter = /(?:\?[0-9]*|[:@$](?:::)*[\w$\u0080-\uFFFF]+(?:::[\w$\u0080-\uFFFF]*)*(?:\([^)\t\n\v\f\r ]*\))?)/y;
+    const bigQueryName = /[a-zA-Z_][a-zA-Z_0-9]*/y;
     const numeric = /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/y;
     let index = 0;
     let statementStart: number | undefined;
     let statementEnd = 0;
     let executableComment = false;
     let hasExecutableComments = false;
-    // A trigger, procedure, function or event keeps the semicolons between its BEGIN and END.
     let created: string | undefined;
     let programDepth = 0;
     let lastWord = '';
     const trackProgram = (word: string, qualified: boolean) => {
         if (created === undefined) created = word === 'CREATE' ? '' : 'OTHER';
         else if (created === '' && createdObjects.has(word)) created = word;
-        else if (storedPrograms.has(created) && !qualified) {
+        else if (engine === 'mysql' && storedPrograms.has(created) && !qualified) {
             // END IF, END LOOP, END WHILE and END REPEAT close a word that opened no depth here.
             if (lastWord === 'END' && ['IF', 'LOOP', 'WHILE', 'REPEAT'].includes(word)) programDepth++;
             else if (word === 'BEGIN' || (word === 'CASE' && lastWord !== 'END')) programDepth++;
             else if (word === 'END') programDepth--;
         }
-        lastWord = word;
+        lastWord = engine === 'sqlite' ? (lastWord === ';' && word === 'END' ? 'END' : '') : word;
     };
     const emit = (kind: DatabaseLexicalToken['kind'], start: number) => {
         if (kind === 'word') trackProgram(sql.slice(start, index).toUpperCase(), sql[start - 1] === '.');
@@ -64,6 +63,20 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
         statementStart = undefined;
         created = undefined; programDepth = 0; lastWord = '';
     };
+    const skipQuoted = (opening: string, identifier: boolean) => {
+        const closing = opening === '[' ? ']' : opening;
+        index += opening.length;
+        while (index < sql.length) {
+            if (sql[index] === '\\' && (engine === 'bigquery'
+                || (!identifier && engine === 'mysql' && options.noBackslashEscapes !== true))) { index += 2; continue; }
+            if (sql.startsWith(closing, index)) {
+                index += closing.length;
+                if (engine === 'bigquery' || closing === ']' || sql[index] !== closing) return;
+            }
+            index++;
+        }
+        throw new DatabaseStatementError('incomplete_sql_input');
+    };
     while (index < sql.length) {
         const char = sql[index]!;
         const next = sql[index + 1];
@@ -71,14 +84,14 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
         if (executableComment && char === '*' && next === '/') {
             index += 2; executableComment = false; statementEnd = index; continue;
         }
-        if ((char === '-' && next === '-' && (engine === 'sqlite' || /\s/.test(sql[index + 2] ?? ' ')))
-            || (engine === 'mysql' && char === '#')) {
+        if ((char === '-' && next === '-' && (engine !== 'mysql' || /\s/.test(sql[index + 2] ?? ' ')))
+            || (engine !== 'sqlite' && char === '#')) {
             while (index < sql.length && sql[index] !== '\n') index++;
             continue;
         }
         if (char === '/' && next === '*') {
-            const executableMarker = sql[index + 2] === '!' ? 1
-                : options.dialect === 'mariadb' && sql.startsWith('M!', index + 2) ? 2 : 0;
+            const executableMarker = engine !== 'bigquery' && sql[index + 2] === '!' ? 1
+                : engine === 'mysql' && options.dialect === 'mariadb' && sql.startsWith('M!', index + 2) ? 2 : 0;
             if (engine === 'mysql' && executableMarker) {
                 statementStart ??= index;
                 executableComment = true; hasExecutableComments = true; index += 2 + executableMarker;
@@ -91,7 +104,10 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
             continue;
         }
         if (char === ';') {
-            if (programDepth > 0) lastWord = '';
+            // SQLite closes a trigger at a body-statement boundary: ; END ;
+            // BEGIN and END can also be identifiers, and CASE owns its own END.
+            if (engine === 'sqlite' && created === 'TRIGGER' && lastWord !== 'END') lastWord = ';';
+            else if (programDepth > 0) lastWord = '';
             else finish(index);
             index++; continue;
         }
@@ -100,19 +116,20 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
         const quotedIdentifier = char === '`' || (engine === 'sqlite' && (char === '"' || char === '['))
             || (engine === 'mysql' && char === '"' && options.ansiQuotes === true);
         if (char === "'" || char === '"' || quotedIdentifier) {
-            const closing = char === '[' ? ']' : char;
-            index++;
-            let closed = false;
-            while (index < sql.length) {
-                if (!quotedIdentifier && engine === 'mysql' && options.noBackslashEscapes !== true && sql[index] === '\\') { index += 2; continue; }
-                if (sql[index] === closing) {
-                    if (closing !== ']' && sql[index + 1] === closing) { index += 2; continue; }
-                    index++; closed = true; break;
-                }
-                index++;
-            }
-            if (!closed) throw new DatabaseStatementError('incomplete_sql_input');
+            const triple = engine === 'bigquery' && !quotedIdentifier && sql.startsWith(char.repeat(3), index);
+            skipQuoted(triple ? char.repeat(3) : char, quotedIdentifier);
             emit(quotedIdentifier ? 'identifier' : 'literal', start);
+        } else if (engine === 'bigquery' && char === '@') {
+            index++;
+            if (next === '@') {
+                index++;
+                emit('symbol', start);
+                continue;
+            }
+            bigQueryName.lastIndex = index;
+            if (next === '`') skipQuoted(next, true);
+            else if (bigQueryName.test(sql)) index = bigQueryName.lastIndex;
+            emit(index > start + 1 ? 'parameter' : 'symbol', start);
         } else if (char === '?' || (engine === 'sqlite' && /[:@$]/.test(char))) {
             sqliteParameter.lastIndex = index;
             const parameter = engine === 'sqlite' ? sqliteParameter.exec(sql)?.[0] : '?';
@@ -131,31 +148,33 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     }
     if (executableComment) throw new DatabaseStatementError('incomplete_sql_input');
     finish(statementEnd);
-    if (!ranges.length) throw new DatabaseStatementError('incomplete_sql_input');
+    if (!ranges.length && engine !== 'bigquery') throw new DatabaseStatementError('incomplete_sql_input');
     return { tokens, ranges, hasExecutableComments };
 }
 
 /** Resolve one statement's parameter tokens using native bind order. SQLite
  * assigns a new name or bare '?' after the largest index seen so far. */
 export function projectDatabaseParameterSlots(
-    sql: string, engine: 'postgresql' | 'mysql' | 'sqlite', tokens: readonly DatabaseLexicalToken[],
+    sql: string, engine: 'postgresql' | 'mysql' | 'sqlite' | 'bigquery', tokens: readonly DatabaseLexicalToken[],
     start = 0, end = tokens.length,
 ): DatabaseStatementParameterSlotV1[] {
     const slots = new Map<number, DatabaseStatementParameterSlotV1>();
-    const sqliteNames = new Map<string, number>();
+    const namedIndices = new Map<string, number>();
     let highest = 0;
     for (let cursor = start; cursor < end; cursor++) {
         const token = tokens[cursor]!;
         if (token.kind !== 'parameter') continue;
-        const placeholder = sql.slice(token.start, token.end);
+        const raw = sql.slice(token.start, token.end);
+        const placeholder = engine === 'bigquery' && raw.startsWith('@`')
+            ? '@' + raw.slice(2, -1).replace(/\\([`\\])/g, '$1') : raw;
         let index: number;
         if (engine === 'postgresql' || (placeholder.startsWith('?') && placeholder.length > 1)) {
             index = Number(placeholder.slice(1));
         } else if (placeholder === '?') {
             index = highest + 1;
         } else {
-            index = sqliteNames.get(placeholder) ?? highest + 1;
-            sqliteNames.set(placeholder, index);
+            index = namedIndices.get(placeholder) ?? highest + 1;
+            namedIndices.set(placeholder, index);
         }
         if (!Number.isSafeInteger(index) || index < 1) continue;
         highest = Math.max(highest, index);

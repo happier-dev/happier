@@ -25,6 +25,8 @@ import { buildMachineWorkingCounts, machineWorkingKey } from '@/components/machi
 import { readActivitySessionRulePolicies } from './readActivitySessionRulePolicies';
 import { projectSessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { projectViewerReadStateV1 } from '@happier-dev/protocol/sessions/personal/readState';
+import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/follow/sessionFollowSourcePresentation';
@@ -63,11 +65,11 @@ it('uses the sole observed running Workflow step name for the activity preview',
             completed: 1,
             total: 2,
             destinations: [{
-                sourceKey: 'source-a', blockId: 'step-a', name: 'Compile', sessionIds: [],
+                sourceKey: '$root', blockId: 'step-a', ordinal: 1, name: 'Compile', sessionIds: [],
                 observation: { recordId: '018f9427-ce27-4182-8f02-941f590b88ef', sequence: '1',
                     attempt: '1', contentRevision: '1', lifecycle: 'completed' },
             }, {
-                sourceKey: 'source-a', blockId: 'step-b', name: 'Run checks', sessionIds: [],
+                sourceKey: '$root', blockId: 'step-b', ordinal: 2, name: 'Run checks', sessionIds: [],
                 observation: { recordId: '018f9427-ce27-4182-8f02-941f590b88ff', sequence: '2',
                     attempt: '1', contentRevision: '1', lifecycle: 'running' },
             }],
@@ -111,6 +113,37 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
         },
     };
 }
+
+it('clears the Inbox approval when the current Session request settles ahead of viewer attention', () => {
+    const shell = { tool: 'Bash', kind: 'permission', arguments: { command: 'printf ran' }, createdAt: 850 };
+    const edit = { tool: 'Edit', kind: 'permission', arguments: { path: '/workspace/large.txt' }, createdAt: 950 };
+    const completedShell = { ...shell, status: 'approved', completedAt: 875 } as const;
+    const waiting = createSessionFixture({
+        id: 'shell-then-edit', serverId: 'server-a', active: true, updatedAt: 950,
+        metadata: { name: 'ACP_STUB_SHELL=run', path: '/workspace', host: 'qa' },
+        pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 950,
+        agentState: { requests: { edit }, completedRequests: { shell: completedShell } },
+        viewer: createSessionViewerFixture({
+            relevance: { relevant: true, reasons: ['owned_by_me'] },
+            attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
+        }),
+    });
+    const waitingSource = createSource({ sessions: [waiting] });
+    const readInbox = (source: ActivityAttentionSource) =>
+        buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source, nowMs: 1_100 }) });
+    expect(readInbox(waitingSource).sessionsNeedingAttention[0]?.pendingPermissions.map(request => request.id)).toEqual(['edit']);
+    expect(buildActivityOverviewSummaryFromSource({ source: waitingSource, nowMs: 1_100 }).needsYouCount).toBe(1);
+
+    // The Session update publishes settlement and counts before the separate viewer projection catches up.
+    const settled = createSessionFixture({
+        ...waiting, agentStateVersion: waiting.agentStateVersion + 1, updatedAt: 1_050, latestTurnStatus: 'completed',
+        pendingPermissionRequestCount: 0, pendingRequestObservedAt: null,
+        agentState: { requests: {}, completedRequests: { shell: completedShell, edit: { ...edit, status: 'approved', completedAt: 1_040 } } },
+    });
+    const settledSource = createSource({ sessions: [settled] });
+    expect(readInbox(settledSource).sessionsNeedingAttention).toEqual([]);
+    expect(buildActivityOverviewSummaryFromSource({ source: settledSource, nowMs: 1_100 }).needsYouCount).toBe(0);
+});
 
 it('counts manually kept Sessions in the Inbox Needs you summary', () => {
     const session = createSessionFixture({ id: 'manual', serverId: 'server-a',
@@ -456,6 +489,45 @@ describe('buildActivityOverviewFromSource', () => {
         expect(buildActivityOverviewSummaryFromSource({ source, nowMs: 1_000 }).inboxContentCount).toBe(0);
     });
 
+    it('follows a Session by the Teams its Home names on the row', () => {
+        const team = (teamId: string) => ({ serverId: 'server-a', kind: 'team' as const, teamId });
+        const outside = { serverId: 'server-a', kind: 'outside_teams' as const };
+        const follows = (audienceContext: unknown, include: readonly (ReturnType<typeof team> | typeof outside)[],
+            exclude: readonly (ReturnType<typeof team> | typeof outside)[] = []) => {
+            const access = normalizeSessionAccessProjection({ effectiveAccess: { v: 1, level: 'view',
+                sources: [{ kind: 'direct', shareId: 'share' }], audienceContext,
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } });
+            expect(access).not.toBeNull();
+            const session = createSessionFixture({ id: 'shared', serverId: 'server-a', ownerAccountId: 'bob', seq: 2, updatedAt: 950,
+                lastTurnCompletedAt: 950, latestTurnStatus: 'completed', latestReadyEventSeq: 2, access,
+                viewer: createSessionViewerFixture({ ruleReadStates: [{ ruleId: 'team-rule', ruleVersion: 1,
+                    readState: projectViewerReadStateV1({ tracked: true, row: { lastViewedSessionSeq: 1, unreadSince: 950 }, visibleSessionSeq: 2 }) }] }) });
+            const source = { ...createSource({ sessions: [session] }), personalFollowRulesByServerId: {
+                'server-a': { status: 'ready' as const, accountId: 'alice', rules: [{
+                    ruleId: 'team-rule', receiver: { kind: 'account' as const }, version: 1,
+                    definition: { v: 1 as const, enabled: true, policy: { preset: 'everything' as const },
+                        filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
+                            startedBy: ['you', 'other_account', 'triggers', 'agents'], audiences: { include: [...include], exclude: [...exclude] } }) },
+                }] },
+            } };
+            return buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source, nowMs: 1_000 }) }).readySessions.length === 1;
+        };
+        const shared = { kind: 'group', teamId: 'team-a', groupId: 'group-a', others: [{ kind: 'team', teamId: 'team-b' }] };
+        expect(follows({ kind: 'team', teamId: 'team-a' }, [team('team-a')])).toBe(true);
+        expect(follows(shared, [team('team-a')])).toBe(true);
+        expect(follows(shared, [team('team-b')])).toBe(true);
+        expect(follows(shared, [team('team-c')])).toBe(false);
+        expect(follows(shared, [outside])).toBe(false);
+        expect(follows(shared, [], [team('team-b')])).toBe(false);
+        expect(follows(shared, [], [team('team-c')])).toBe(true);
+        expect(follows(null, [outside])).toBe(true);
+        expect(follows(null, [team('team-a')])).toBe(false);
+        // A Home that doesn't answer proves neither side.
+        for (const [include, exclude] of [[[team('team-a')], []], [[outside], []], [[], [team('team-a')]]]) {
+            expect(follows(undefined, include, exclude)).toBe(false);
+        }
+    });
+
     it('matches only explicit loaded tag assignments and refreshes after a tag-only edit', () => {
         const session = createSessionFixture({ id: 'tagged', serverId: 'server-a', active: true, activeAt: 950, updatedAt: 950,
             access: createSessionAccessFixture('edit'), viewer: createSessionViewerFixture(), agentState: pendingAgentState('user_action') });
@@ -576,7 +648,7 @@ describe('buildActivityOverviewFromSource', () => {
     });
     it.each([
         { name: 'Studio', expected: 'Studio' },
-        { name: 'peer.example.test', expected: 'https://peer.example.test' },
+        { name: 'peer.example.test', expected: 'peer.example.test' },
     ])('keeps a non-active Home distinct from the source Home ($name)', ({ name, expected }) => {
         const source = createSource({ sessions: [createSessionFixture({ id: 'peer-permission', serverId: 'server-b',
             agentState: pendingAgentState('permission') })] });

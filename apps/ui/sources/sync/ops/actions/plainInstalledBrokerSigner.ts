@@ -5,6 +5,7 @@ import { readDeviceLocalStorageString, writeDeviceLocalStorageString } from '@/a
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { digest } from '@/platform/digest';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 const plainSignerEnrollment = createScopedResolutionSingleFlight<string>();
@@ -15,18 +16,24 @@ export async function plainInstalledBrokerSignerKey(homeId: string, accountId: s
     return `private-data-view-signer-v1.${encodeBase64(scope, 'base64url')}`;
 }
 
+function signerUnavailable(): WorkflowActionError {
+    return new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' });
+}
+
 function decodeSeed(encoded: string): Uint8Array {
     const seed = decodeCanonicalBase64UrlFixedLength(encoded, 32);
-    if (!seed) throw new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' });
+    if (!seed) throw signerUnavailable();
     return seed;
 }
 
 export async function readPlainInstalledBrokerSigningSeed(storageKey: string): Promise<Uint8Array | null> {
+    if (readInstalledBrokerClient() === null) return null;
     const encoded = await readDeviceLocalStorageString(storageKey);
     return encoded === null ? null : decodeSeed(encoded);
 }
 
 export async function enrollPlainInstalledBrokerSigningSeed(storageKey: string, signal?: AbortSignal): Promise<Uint8Array> {
+    if (readInstalledBrokerClient() === null) throw signerUnavailable();
     const encoded = await plainSignerEnrollment.run(storageKey, async pending => {
         const existing = await readDeviceLocalStorageString(storageKey);
         if (existing !== null) return existing;

@@ -3,6 +3,7 @@ import { View, type TextInput } from 'react-native';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useMediaStageZoomKeyboard } from '../stage/useMediaStageKeyboard';
 import { FindBar } from '@/components/ui/find/FindBar';
 import {
   FindBarPlacement,
@@ -140,11 +141,6 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
       ...readPdfViewport(node),
     });
   }, []);
-  const applyScale = React.useCallback((next: number) => {
-    element()?.style.setProperty('--total-scale-factor', String(next));
-    setScale(next);
-  }, []);
-
   React.useEffect(() => {
     if (preview.status !== 'loaded') return;
     const uri = preview.uri;
@@ -182,8 +178,10 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
       positionRef.current = null;
       viewerRef.current?.dispose();
       viewerRef.current = null;
-      setDocument(next);
-      if (!next) return;
+      if (!next) {
+        setDocument(null);
+        return;
+      }
       clearChallenge();
       void next
         .getPage(1)
@@ -196,7 +194,7 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
             height: viewport.height,
           };
           const initialScale = scaleFor();
-          applyScale(initialScale);
+          setScale(initialScale);
           position = createPdfViewPosition({
             initial: latest.current.position ?? null,
             restore: (value) => viewerRef.current?.restorePosition(value),
@@ -227,13 +225,14 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
             onPagesLoaded: (count) => position?.pagesLoaded(count),
             fitScale: () => scaleFor('fit-width'),
             onScaleChange: (value, zoom) => {
-              applyScale(value);
+              setScale(value);
               latest.current.onZoomChange(zoom);
             },
           });
           viewerRef.current = viewer;
           void viewer.ready.then(() => {
             if (signal?.aborted) return;
+            setDocument(next);
             setPageInfo({ page: 1, total: next.numPages });
             // The pill says the page count and zoom once on opening, then fades until the reader moves.
             setPillTick((value) => value + 1);
@@ -284,7 +283,7 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
       clearChallenge();
       void loader?.dispose();
     };
-  }, [applyScale, clearChallenge, preview.status, preview.uri, scaleFor, showChallenge]);
+  }, [clearChallenge, preview.status, preview.uri, scaleFor, showChallenge]);
 
   // The header's zoom menu sets the absolute scale.
   React.useEffect(() => {
@@ -292,8 +291,8 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
     if (!viewer || state.status !== 'ready') return;
     const next = scaleFor();
     viewer.setScale(next);
-    applyScale(next);
-  }, [applyScale, props.zoom, scaleFor, state.status]);
+    setScale(next);
+  }, [props.zoom, scaleFor, state.status]);
   // A fit mode follows the column: the pane or window narrowing or widening re-fits the pages. A chosen
   // percentage stays as chosen (the column scrolls). The column resizes without the window on web (panes).
   React.useEffect(() => {
@@ -307,11 +306,11 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
       if (box && isUnrenderedLayoutBox(node, box.width, box.height)) return;
       const next = scaleFor();
       viewer.setScale(next);
-      applyScale(next);
+      setScale(next);
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [applyScale, scaleFor, state.status]);
+  }, [scaleFor, state.status]);
 
   const { onPageInfo } = props;
   React.useEffect(() => {
@@ -337,12 +336,19 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
     reveal: (match) => viewerRef.current?.revealMatch(match),
     focusInput: () => input.current?.focus(),
   });
-  React.useEffect(() => {
-    viewerRef.current?.setFindMatches(
-      find.snapshot.matches,
-      find.snapshot.current,
-    );
-  }, [find.snapshot.current, find.snapshot.matches]);
+  const { controller: findController } = find;
+  React.useLayoutEffect(() => findController.subscribe(() => {
+    // Find publishes the selected mark before asking the renderer to reveal it.
+    const { matches, current } = findController.getSnapshot();
+    viewerRef.current?.setFindMatches(matches, current);
+  }), [findController]);
+  useMediaStageZoomKeyboard(props.presentation === 'stage' && props.isActive && state.status === 'ready' ? {
+    zoomIn: () => viewerRef.current?.stepZoom(1),
+    zoomOut: () => viewerRef.current?.stepZoom(-1),
+    fit: () => props.onZoomChange('fit-page'),
+    actualSize: () => props.onZoomChange(1),
+  } : null);
+
   const shown = find.snapshot.open && props.isActive;
   const presence = useFindBarPresence(shown);
   const { onFindOpenChange } = props;

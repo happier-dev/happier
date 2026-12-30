@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { matchFindText, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+
+import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 
 import type { CodeEditorDocumentChange, EditorDocumentHistory, TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { usePublishCodeEditorHandle } from '@/components/ui/code/editor/usePublishCodeEditorHandle';
@@ -12,6 +14,11 @@ import {
     extractFrontMatter,
     reattachFrontMatter,
 } from '@/components/ui/markdown/editor/core/eligibility/markdownFrontmatter';
+import {
+    evaluateMarkdownRichEligibility,
+    RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+    RICH_MARKDOWN_MAX_BYTES,
+} from '@/components/ui/markdown/editor/core/eligibility/markdownRichEligibility';
 import { useMarkdownLinkBubble } from '@/components/ui/markdown/editor/linkBubble/useMarkdownLinkBubble';
 import { useMarkdownSelectionBubble } from '@/components/ui/markdown/editor/selectionBubble/useMarkdownSelectionBubble';
 import type {
@@ -20,7 +27,7 @@ import type {
     MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
 import { isMutatingMarkdownEditorCommand } from '@/components/ui/markdown/editor/markdownEditorTypes';
-import { resolveMarkdownRichProseLayout } from '@/components/ui/markdown/editor/markdownEditorTheme';
+import { resolveMarkdownRichProseLayout, type MarkdownEditorPresentation } from '@/components/ui/markdown/editor/markdownEditorTheme';
 import { useMarkdownSlashMenu } from '@/components/ui/markdown/editor/slash/useMarkdownSlashMenu';
 import { MarkdownEditorToolbar } from '@/components/ui/markdown/editorChrome/MarkdownEditorToolbar';
 import { MarkdownSelectionBubble } from '@/components/ui/markdown/editorChrome/MarkdownSelectionBubble';
@@ -67,10 +74,13 @@ import { t } from '@/text';
  * (the app's standard theme hook) rather than taking a `theme` prop — keeping
  * the public surface free of an untyped `theme: any` escape hatch.
  */
-const FRAMED_PANEL_STYLE = panelStyle('framed');
-const CANVAS_PANEL_STYLE = panelStyle('canvas');
+const PANEL_STYLES = {
+    framed: panelStyle('framed'),
+    field: panelStyle('field'),
+    canvas: panelStyle('canvas'),
+} satisfies Record<MarkdownEditorPresentation, ReturnType<typeof panelStyle>>;
 
-function panelStyle(presentation: 'framed' | 'canvas') {
+function panelStyle(presentation: MarkdownEditorPresentation) {
     const { panel } = resolveMarkdownRichProseLayout(presentation);
     return { flex: 1, paddingHorizontal: panel.horizontal, paddingVertical: panel.vertical } as const;
 }
@@ -83,7 +93,8 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     accessibilityLabel?: string;
     onChange: (next: string, change?: CodeEditorDocumentChange) => void;
     history?: EditorDocumentHistory;
-    onUnavailable?: (latestMarkdown: string) => void;
+    onAcceptSeed?: () => void;
+    onUnavailable?: (latestMarkdown: string, change?: CodeEditorDocumentChange) => void;
     onReady?: () => void;
     readOnly?: boolean;
     changeDebounceMs?: number;
@@ -103,7 +114,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
      */
     onControllerChange?: (controller: MarkdownEditorController | null) => void;
     /** `canvas`: the document is the page — no frame and no inset of its own. Default framed. */
-    presentation?: 'framed' | 'canvas';
+    presentation?: MarkdownEditorPresentation;
     /**
      * Formatting rides a bubble over the selected text instead of a toolbar (a document editor, polish lab
      * §4). Shown where the surface reports its selection (web); never while read-only.
@@ -122,18 +133,29 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     const { frontmatter: seedFrontmatter, body } = React.useMemo(() => extractFrontMatter(props.value), [props.value]);
     const [frontmatter, setFrontmatter] = React.useState(seedFrontmatter);
 
-    // Hosts may keep a stable seed while live text belongs to an external store.
-    // Adopt a new seed only when it changes; Undo can update frontmatter in between.
     const frontmatterRef = React.useRef<string | null>(frontmatter);
-    const frontmatterSeedRef = React.useRef({ value: props.value, resetKey: props.resetKey });
-    if (frontmatterSeedRef.current.value !== props.value || frontmatterSeedRef.current.resetKey !== props.resetKey) {
-        frontmatterSeedRef.current = { value: props.value, resetKey: props.resetKey };
+    const frontmatterResetKeyRef = React.useRef(props.resetKey);
+    if (frontmatterResetKeyRef.current !== props.resetKey) {
+        frontmatterResetKeyRef.current = props.resetKey;
         frontmatterRef.current = seedFrontmatter;
         setFrontmatter(seedFrontmatter);
     }
     const updateFrontmatter = React.useCallback((next: string | null) => {
         frontmatterRef.current = next;
         setFrontmatter(next);
+    }, []);
+    const { onAcceptSeed } = props;
+    const acceptSeed = React.useCallback(() => {
+        updateFrontmatter(seedFrontmatter);
+        onAcceptSeed?.();
+    }, [onAcceptSeed, seedFrontmatter, updateFrontmatter]);
+    const isExternalValueEligible = React.useCallback((next: string, htmlRoundTrip?: (body: string) => string | null) => {
+        return evaluateMarkdownRichEligibility(reattachFrontMatter(frontmatterRef.current, next), {
+            language: 'markdown',
+            maxBytes: RICH_MARKDOWN_MAX_BYTES,
+            htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+            htmlRoundTrip,
+        }).eligible;
     }, []);
     const bodyHistory = React.useMemo<EditorDocumentHistory | undefined>(() => props.history ? {
         getSnapshot: () => props.history!.getSnapshot(),
@@ -183,7 +205,38 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 } : effect;
             },
             focus: () => instance.focus?.(),
-            find: instance.find,
+            find: instance.find && {
+                ...instance.find,
+                seed: (query, options, target) => {
+                    const find = instance.find!;
+                    const frontmatter = frontmatterRef.current;
+                    const firstBodyLine = frontmatter ? frontmatter.split('\n').length : 1;
+                    if (!target || target.line < firstBodyLine) {
+                        find.seed(query, options);
+                        return;
+                    }
+
+                    const markdown = instance.getValue();
+                    let lineStart = 0;
+                    for (let line = firstBodyLine; line < target.line; line += 1) {
+                        const newline = markdown.indexOf('\n', lineStart);
+                        lineStart = newline === -1 ? markdown.length : newline + 1;
+                    }
+                    const sourceStart = lineStart + (target.column ?? 1) - 1;
+                    const display = projectMarkdownFindText(markdown);
+                    const result = matchFindText(display.text, query, options);
+                    if ('ranges' in result) {
+                        const current = result.ranges.findIndex(([from, to]) => (
+                            (display.sourceEnds[Math.max(from, to - 1)] ?? -1) > sourceStart
+                        )) + 1;
+                        if (current > 0) {
+                            find.seedMatch(query, options, { current, total: result.ranges.length });
+                            return;
+                        }
+                    }
+                    find.seed(query, options);
+                },
+            },
             runCommand: command => {
                 if (typeof command === 'object' && 'replaceDocument' in command) {
                     const next = extractFrontMatter(command.replaceDocument);
@@ -201,10 +254,10 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         else props.onChange(reattachFrontMatter(frontmatterRef.current, next));
     }, [props.onChange]);
 
-    // Native fallback: the surface hands its freshest body-only markdown; reattach
-    // so the raw editor is seeded with the FULL doc, not body-only (S1 / R-A17).
-    const handleSurfaceUnavailable = React.useCallback((latest: string) => {
-        props.onUnavailable?.(reattachFrontMatter(frontmatterRef.current, latest));
+    const handleSurfaceUnavailable = React.useCallback((latest: string, change?: CodeEditorDocumentChange) => {
+        const document = reattachFrontMatter(frontmatterRef.current, latest);
+        if (change) props.onUnavailable?.(document, change);
+        else props.onUnavailable?.(document);
     }, [props.onUnavailable]);
 
     // Stable controller for the toolbar that always reads through the live ref,
@@ -230,6 +283,9 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         },
         subscribeMenuTrigger: (callback) => {
             return surfaceRef.current?.subscribeMenuTrigger?.(callback) ?? (() => {});
+        },
+        setActionableMenuTriggerKey: (triggerKey) => {
+            surfaceRef.current?.setActionableMenuTriggerKey?.(triggerKey);
         },
         subscribeMenuKeyDown: (callback) => {
             return surfaceRef.current?.subscribeMenuKeyDown?.(callback) ?? (() => {});
@@ -269,7 +325,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     const panelRef = React.useRef<View>(null);
 
     return (
-        <View ref={panelRef} style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
+        <View ref={panelRef} style={PANEL_STYLES[props.presentation ?? 'framed']}>
             {frontmatter !== null ? (
                 <View
                     testID="file-details-rich-editor-frontmatter"
@@ -313,6 +369,8 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                     accessibilityLabel={props.accessibilityLabel}
                     onChange={handleSurfaceChange}
                     history={bodyHistory}
+                    isExternalValueEligible={props.onUnavailable ? isExternalValueEligible : undefined}
+                    onAcceptSeed={acceptSeed}
                     onUnavailable={handleSurfaceUnavailable}
                     onReady={props.onReady}
                     readOnly={props.readOnly}

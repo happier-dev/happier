@@ -1,7 +1,6 @@
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     compareSessionMessageContentAndRole,
     resolveSurvivingSessionMessageAuthorAccountIdInTx,
@@ -21,7 +20,7 @@ import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscript
 import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed, TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH } from '../sessionTranscriptMessageInsert';
 import { isDeepStrictEqual } from "node:util";
-import { isSameSessionInputAdmission } from '@/app/session/messages/sessionInputAdmission';
+import { isSameSessionInputAdmission, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { UsageTimingBoundsV1Schema, mergeUsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { getActivePrismaRuntime } from '@/storage/db';
@@ -39,12 +38,13 @@ import {
  */
 async function carryPendingCustodyFactsInTx(tx: Tx, sessionId: string, localId: string, messageId: string): Promise<void> {
     const pending = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } },
-        select: { replyProgress: true, replyTargetMachineId: true, turnStartWitnessId: true } });
+        select: { replyProgress: true, replyTargetMachineId: true, replySourceSessionId: true,
+            replySourceTurnId: true, turnStartWitnessId: true } });
     if (pending?.replyProgress != null) {
         const progress = SessionMessageReplyProgressV1Schema.parse(pending.replyProgress);
         await tx.sessionMessage.update({ where: { id: messageId }, data: { replyProgress: progress,
             replyDisposition: progress.disposition, replyTargetMachineId: pending.replyTargetMachineId,
-            replySourceSessionId: progress.sourceSession?.sourceSessionId ?? null, replySourceTurnId: progress.sourceSession?.sourceTurnId ?? null }, select: { id: true } });
+            replySourceSessionId: pending.replySourceSessionId, replySourceTurnId: pending.replySourceTurnId }, select: { id: true } });
     }
     if (pending?.turnStartWitnessId) {
         await tx.sessionMessage.updateMany({ where: { id: messageId, turnStartWitnessId: null },
@@ -70,8 +70,6 @@ export type PendingTranscriptMessage = {
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null;
     authorAccountId: string | null;
 };
-
-const STORED_INPUT_ADMISSION_RECEIPT_SCHEMA = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
 
 export async function createSessionMessageFromPending(tx: Tx, params: {
     sessionId: string;
@@ -253,7 +251,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         // this localId and stays a conflict.
         const existingInputAdmissionReceipt = existing.inputAdmissionReceipt == null
             ? null
-            : STORED_INPUT_ADMISSION_RECEIPT_SCHEMA.safeParse(existing.inputAdmissionReceipt);
+            : readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
         // Historical Home recovery with no retained Pending equality can only
         // reuse the matching durable receipt; it cannot backfill a missing
         // transcript receipt as new custody.
@@ -267,8 +265,8 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             inputAdmissionReceipt !== undefined
             && existingInputAdmissionReceipt !== null
             && (
-                !existingInputAdmissionReceipt.success
-                || !isSameSessionInputAdmission(existingInputAdmissionReceipt.data, inputAdmissionReceipt.data)
+                !existingInputAdmissionReceipt
+                || !isSameSessionInputAdmission(existingInputAdmissionReceipt, inputAdmissionReceipt.data)
             )
         ) {
             return { ok: false, error: "transcript-conflict", conflict: "input-admission" };
@@ -334,7 +332,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             ? existing.inputAdmissionReceipt
             : inputAdmissionReceipt?.data;
         const committedInputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null = existingInputAdmissionReceipt !== null
-            ? (existingInputAdmissionReceipt.success ? existingInputAdmissionReceipt.data : null)
+            ? (existingInputAdmissionReceipt ?? null)
             : (inputAdmissionReceipt?.data ?? null);
         const committedDeliveryResolution = needsDeliveryResolutionUpdate
             ? (params.deliveryResolution ?? null)

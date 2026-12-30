@@ -41,7 +41,7 @@ import type {
   ForgeCiSelectionV1,
 } from '@happier-dev/triage-protocol/ci/v1';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
-import { readForgeCiSelectionRunV1 } from '../../runtime/identity.js';
+import { forgeCiRunKeyV1, readForgeCiSelectionRunV1 } from '../../runtime/identity.js';
 import { ForgeCiRunDetail } from '../ForgeCiRunDetail.js';
 import { readForgeOperationStateV1 } from '../operationState.js';
 import {
@@ -50,6 +50,7 @@ import {
 } from '../useForgeCiReads.js';
 import { useForgeCiPagedQueryV1 } from '../useForgeCiPagedQuery.js';
 import type { ForgeCiBindingV1 } from './binding.js';
+import { ForgeCiFixButton } from './ForgeCiFixButton.js';
 import { presentForgeCiStatusV1 } from './ciStatus.js';
 import { useForgeCiNowMsV1 } from './clock.js';
 import {
@@ -364,6 +365,7 @@ function ArtifactsSection({
     runId: run.runId,
   });
   const page = useForgeCiQueryValueV1(query);
+  const status = useForgeCiQueryStatusV1(query);
   const downloads = useForgeCiDownloadV1();
   const ref = ci.actionRefs.downloadArtifact;
   const busy = downloads.state.pending;
@@ -373,7 +375,7 @@ function ArtifactsSection({
       action: ref, input: { repository: run.repository, runId: run.runId, artifactId: artifact.id },
     } as Parameters<typeof downloads.download>[2]);
   };
-  if (!page || page.rows.length === 0) return null;
+  if (!page || (page.rows.length === 0 && !page.continuation)) return null;
   const size = (bytes: number | undefined) => formatForgeCiArtifactSizeV1(bytes, locale);
   return (
     <Stack gap="small">
@@ -425,6 +427,10 @@ function ArtifactsSection({
         );
       })}
     </ItemGroup>
+    {query && page.continuation ? (
+      <Button variant="secondary" title={t('forgeCi.artifacts.more', 'Load more artifacts')}
+        busy={status.snapshot?.pending === true} onPress={() => query.loadMore()} />
+    ) : null}
     <ForgeCiDownloadNotice ci={ci} state={downloads.state} />
     </Stack>
   );
@@ -439,6 +445,7 @@ function RunControls({
   compact,
   onCheckStatus,
   cancelRequested,
+  displayedAttempt,
   mutation,
 }: Readonly<{
   ci: ForgeCiBindingV1;
@@ -448,6 +455,7 @@ function RunControls({
   compact: boolean;
   onCheckStatus: () => void;
   cancelRequested: boolean;
+  displayedAttempt: string | undefined;
   mutation: RunMutation;
 }>): ReactElement {
   const t = usePluginTranslation();
@@ -470,7 +478,9 @@ function RunControls({
   const canWrite = ci.adapter !== null;
   const size = compact ? ('small' as const) : ('normal' as const);
   const pending = mutation.state.pending;
-  const cancelControl = mutation.control('cancelRun', target);
+  const cancelControl = mutation.control('cancelRun', {
+    ...target, ...(displayedAttempt === undefined ? {} : { attempt: displayedAttempt }),
+  });
   const rerunControl = mutation.control(anyFailed ? 'rerunFailed' : 'rerunAll', target);
 
   const menu: MenuItem[] = [
@@ -517,13 +527,8 @@ function RunControls({
     <Stack gap="small" grow>
       <Row gap="small" align="center" wrap>
         {anyFailed && !running && ci.fix ? (
-          <Button
-            title={t('forgeCi.run.fix', 'Fix in a session')}
-            icon={<Icon name="send" size="small" />}
-            variant="primary"
-            size={size}
-            onPress={() => ci.fix?.({ selection })}
-          />
+          <ForgeCiFixButton fix={ci.fix} target={{ selection }} agentLabel={ci.fixAgentLabel}
+            variant="primary" size={size} />
         ) : null}
         {running && canWrite && cancelControl ? (
           <Action.Control
@@ -585,8 +590,8 @@ function RunControls({
  * A run still going after the forge accepted Cancel (lab a4): says how long, why it may be (a long step finishing),
  * and offers the separate Force-cancel, whose one host confirmation explains the skipped cleanup. Never automatic.
  */
-function ForceCancelNotice({ ci, run, selection, acceptedAtMs, mutation }: Readonly<{
-  ci: ForgeCiBindingV1; run: ForgeCiRunV1; selection: ForgeCiSelectionV1; acceptedAtMs: number;
+function ForceCancelNotice({ ci, run, attempt, acceptedAtMs, mutation }: Readonly<{
+  ci: ForgeCiBindingV1; run: ForgeCiRunV1; attempt: string | undefined; acceptedAtMs: number;
   mutation: RunMutation;
 }>): ReactElement | null {
   const t = usePluginTranslation();
@@ -595,7 +600,7 @@ function ForceCancelNotice({ ci, run, selection, acceptedAtMs, mutation }: Reado
   const nowMs = useForgeCiNowMsV1(true);
   const forceControl = mutation.control('forceCancelRun', {
     repository: run.ref.repository, runId: run.ref.runId,
-    ...(selection.kind === 'attempt' ? { attempt: selection.attempt.attemptId } : {}),
+    ...(attempt === undefined ? {} : { attempt }),
   });
   if (ci.adapter === null || forceControl === null) return null;
   const since = formatForgeCiDurationV1(Math.max(0, nowMs - acceptedAtMs), locale);
@@ -702,10 +707,12 @@ function JobsSection({
   jobs,
   onOpenJob,
   running,
+  continuation,
 }: Readonly<{
   jobs: readonly ForgeCiJobV1[];
   onOpenJob: (job: ForgeCiJobRefV1) => void;
   running: boolean;
+  continuation: ReactNode;
 }>): ReactElement {
   const t = usePluginTranslation();
   return (
@@ -731,6 +738,7 @@ function JobsSection({
           onPress={() => onOpenJob(job.ref)}
         />
       ))}
+      {continuation}
     </ItemGroup>
   );
 }
@@ -788,10 +796,16 @@ function RunDetailBody(
   const tab = shown?.tab ?? 'summary';
   const setTab = (next: 'summary' | 'jobs') => setShown((current) => current && { ...current, tab: next });
   // When the forge accepted a normal Cancel: the run may keep going while a long step finishes (lab a4 cancelling).
-  const [cancelAcceptedAt, setCancelAcceptedAt] = useState<number | null>(null);
+  const [acceptedCancel, setAcceptedCancel] = useState<Readonly<{ runKey: string; attempt: string | undefined; atMs: number }> | null>(null);
   // Every run control reports through the existing notice in RunControls.
-  const mutation = useForgeCiMutationV1(ci, (result, operation) => {
-    if (operation === 'cancelRun' && (result.kind === 'accepted' || result.kind === 'confirmed')) setCancelAcceptedAt(Date.now());
+  const mutation = useForgeCiMutationV1(ci, (result, operation, input) => {
+    if (operation !== 'cancelRun' || (result.kind !== 'accepted' && result.kind !== 'confirmed')) return;
+    const affected = result.affected.selection;
+    const run = affected ? readForgeCiSelectionRunV1(affected)
+      : result.affected.run ?? ('runId' in input ? { v: 1 as const, repository: input.repository, runId: input.runId } : null);
+    if (!run) return;
+    const attempt = affected?.kind === 'attempt' ? affected.attempt.attemptId : 'attempt' in input ? input.attempt : undefined;
+    setAcceptedCancel({ runKey: forgeCiRunKeyV1(run), attempt, atMs: Date.now() });
   });
   const refresh = useCallback(() => {
     void runStatus.refresh();
@@ -829,6 +843,8 @@ function RunDetailBody(
     selection.kind === 'attempt'
       ? selection.attempt.attemptId
       : run.currentAttempt?.attemptId;
+  const cancelAcceptedAt = acceptedCancel?.runKey === forgeCiRunKeyV1(run.ref) && acceptedCancel.attempt === attempt
+    ? acceptedCancel.atMs : null;
   const meta = [
     ...runMetaOf(run, props.workflowName),
     ...(attempt && (run.attemptCount ?? 1) > 1 && !props.onSelectAttempt
@@ -872,6 +888,7 @@ function RunDetailBody(
             compact={compact}
             onCheckStatus={refresh}
             cancelRequested={cancelAcceptedAt !== null}
+            displayedAttempt={attempt}
             mutation={mutation}
           />
           {attempt && (run.attemptCount ?? 1) > 1 && props.onSelectAttempt ? (
@@ -905,6 +922,7 @@ function RunDetailBody(
               compact={compact}
               onCheckStatus={refresh}
               cancelRequested={cancelAcceptedAt !== null}
+              displayedAttempt={attempt}
               mutation={mutation}
             />
             {props.chrome}
@@ -925,7 +943,7 @@ function RunDetailBody(
         />
       ) : null}
       {live && cancelAcceptedAt !== null ? (
-        <ForceCancelNotice ci={ci} run={run} selection={selection} acceptedAtMs={cancelAcceptedAt} mutation={mutation} />
+        <ForceCancelNotice ci={ci} run={run} attempt={attempt} acceptedAtMs={cancelAcceptedAt} mutation={mutation} />
       ) : null}
       <RunFacts facts={facts} />
       {presentation === 'page' ? <Divider /> : null}
@@ -938,6 +956,11 @@ function RunDetailBody(
     </Stack>
   );
 
+  const jobsQuery = model.jobsQuery;
+  const moreJobs = jobsQuery && model.jobs?.continuation ? (
+    <Button variant="secondary" title={t('forgeCi.jobs.more', 'Load more jobs')}
+      busy={jobsStatus.snapshot?.pending === true} onPress={() => jobsQuery.loadMore()} />
+  ) : null;
   const summary = (
     <Stack gap="large">
       {run && run.state.phase === 'waiting' && props.deploymentReview ? props.deploymentReview(run) : null}
@@ -955,6 +978,7 @@ function RunDetailBody(
             jobs={jobs}
             onOpenJob={props.onOpenJob}
             running={live}
+            continuation={moreJobs}
           />
         ) : (
           <LoadingState
@@ -1009,6 +1033,7 @@ function RunDetailBody(
                 jobs={jobs}
                 onOpenJob={props.onOpenJob}
                 running={live}
+                continuation={moreJobs}
               />
             ) : (
               <LoadingState
@@ -1062,6 +1087,7 @@ function RunDetailBody(
             />
           );
         })}
+        {moreJobs}
       </NavigationList.Group>
     </NavigationList>
   );
@@ -1088,7 +1114,7 @@ function RunDetailBody(
             <ListDetailLayout list={nav} detail={jobPanel} detailActive
               minListWidth={220} minDetailWidth={480} preferredListRatio={0.24} />
           ) : jobs ? (
-            <JobsSection jobs={jobs} onOpenJob={props.onOpenJob} running={live} />
+            <JobsSection jobs={jobs} onOpenJob={props.onOpenJob} running={live} continuation={moreJobs} />
           ) : (
             <LoadingState title={t('forgeCi.jobs.loading', 'Reading the jobs')} rows={4} layout="line" />
           )}

@@ -4,7 +4,7 @@ import { ScmDiffSummaryResultSchema, ScmDiffSummaryResultClearResponseSchema } f
 import { buildScmReviewedMarksKey, createScmReviewedMarksRecordPort } from './reviewedMarks.js';
 import { buildScmReviewScopeId } from './comparisonOccurrences.js';
 
-function fixture(sharedWith?: 'refused' | 'unselected', differentCapture = false) {
+function fixture(sharedWith?: 'refused' | 'unselected', differentCapture = false, cwd = '/repo') {
   const results = new Map(['deleted', 'refused', 'unselected'].map((resultId, index) => {
     const comparisonId = String(index + 1).repeat(64);
     const source = index === 0 ? { kind: 'workingTree' as const }
@@ -47,12 +47,13 @@ function fixture(sharedWith?: 'refused' | 'unselected', differentCapture = false
       },
     } });
   };
-  const input = { results: ['deleted', 'refused'].map(resultId => ({ cwd: '/repo', resultId,
+  const input = { results: ['deleted', 'refused'].map(resultId => ({ cwd, resultId,
     expectedRevision: 1, comparisonId: results.get(resultId)!.output.comparison!.id })) };
   const execute = (selected = input) => executeScmDiffSummaryClear({ input: selected,
     list: async () => { inventoryReads++; return inventoryUnavailable
       ? { success: false, errorCode: 'result_unavailable', error: 'Machine inventory unavailable' }
-      : { success: true, results: [...results.values()].map(result => ({ cwd: '/repo', resultId: result.resultId,
+      : { success: true, results: [...results.values()].map(result => ({ cwd, resultId: result.resultId,
+      reviewScopeId: buildScmReviewScopeId({ repositoryRootPath: '/repo', source: result.output.comparison!.source }),
       revision: result.revision, comparisonId: result.output.comparison!.id, source: result.output.comparison!.source,
       bytes: 1, updatedAtMs: 1 })), count: results.size, bytes: results.size }; },
     assertCurrent: () => { if (cancelled) throw new Error('Cancelled'); },
@@ -114,6 +115,12 @@ describe('canonical saved-result Clear and personal marks', () => {
     expect([...f.rows.values()][0]!.value.reviewedChangeKeys).toHaveLength(1);
     expect(f.counts()).toEqual({ reads: 0, writes: 0, deletions: 1 });
     expect(f.inventoryReads()).toBe(1);
+  });
+  it.each(['refused', 'unselected'] as const)('preserves marks while a %s result saved from a subdirectory survives', async survivor => {
+    const f = fixture(survivor, true, '/repo/packages/app');
+    expect(await f.execute()).toMatchObject({ success: true, deleted: [{ resultId: 'deleted' }] });
+    expect([...f.rows.values()][0]!.value.reviewedChangeKeys).toHaveLength(1);
+    expect(f.counts()).toEqual({ reads: 0, writes: 0, deletions: 1 });
   });
   it('does not delete results or touch Account marks when the owning Machine inventory cannot be read', async () => {
     const f = fixture(); f.failInventory();

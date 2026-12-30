@@ -153,8 +153,9 @@ export function resolvePlanLimitState(
   limit: number | null,
   atCap: 'full' | 'near',
 ): PlanLimitState {
-  if (limit === null || limit <= 0) return 'ok';
+  if (limit === null || limit < 0) return 'ok';
   if (used > limit) return 'over';
+  if (limit === 0) return 'ok';
   if (used === limit) return atCap;
   return (1 - used / limit) * 100 <= QUOTA_REMAINING_WARNING_THRESHOLD_PCT
     ? 'near'
@@ -353,6 +354,24 @@ function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string | unde
     fillPct: 0,
     state: 'ok',
   }];
+}
+
+/** The Vault's own sheet: the same measured size against the size bought; null where the Home hasn't measured it. */
+export function buildBackupVaultUsageRow(
+  live: AccountPlanQuotaV1['live'],
+  storageBytes: number,
+  locale: string | undefined = undefined,
+): PlanLimitRowModel | null {
+  const [row] = backupVaultRows(live, locale);
+  const used = live?.backupVaultBytesEstimate;
+  if (!row || used === undefined) return null;
+  return {
+    ...row,
+    label: t('planSurface.vaultSheet.used'),
+    tail: ` ${t('planSurface.quota.of', { limit: formatStorageBytes(storageBytes, locale) })}`,
+    fillPct: share(used, storageBytes),
+    state: resolvePlanLimitState(used, storageBytes, 'near'),
+  };
 }
 
 /**

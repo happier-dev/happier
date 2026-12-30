@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { TeamUsageResponseV1Schema } from '@happier-dev/protocol';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { enableMonitoring } from '@/app/api/utils/enableMonitoring';
 import { readPrepaidBalanceInTx } from '@/app/plans/creditLedgerFacade';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
@@ -32,11 +33,13 @@ const rates = { personal: 2, amber: 3, violet: 4 };
 const teamEnv = computeEnv(rates, 'cloud');
 let harness: LightSqliteHarness | undefined;
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-team-hours-', initEncrypt: true, env: teamEnv });
+    harness = await createLightSqliteHarness({
+        tempDirPrefix: 'home-compute-team-hours-', initEncrypt: true, env: { ...teamEnv, HAPPIER_SQL_TELEMETRY: '1' },
+    });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-async function start(input: Pick<Parameters<typeof reserveHostedSandboxLeaseInTx>[1], 'accountId' | 'teamId' | 'provider' | 'now' | 'env'>) {
+async function start(input: Pick<Parameters<typeof reserveHostedSandboxLeaseInTx>[1], 'accountId' | 'teamId' | 'provider' | 'now' | 'env' | 'suppliedByTeam'>) {
     return await inTx(async tx => {
         const lease = await reserveHostedSandboxLeaseInTx(tx, {
             ...input, managedMachineId: randomUUID(), resourceTier: 'large_4vcpu_8gb',
@@ -179,6 +182,76 @@ it('keeps three sources and each UTC month separate when a member leaves a Team 
             for (const lease of [personal, overnight, other, running, private_]) expect(response.body).not.toContain(lease.managedMachineId);
             expect(response.body).not.toContain((team === amber ? violet : amber).teamId);
         }
+    } finally {
+        vi.useRealTimers();
+        await app.close();
+    }
+});
+
+it('shows Team admins cost estimates only for priced Team provider hours, with constant SQL count', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const { id: teamId } = await db.team.create({ data: { name: 'Team provider costs', paidSeats: 50, memberships: {
+        create: [{ accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }],
+    } } });
+    const [first, second, unpriced] = [randomUUID(), randomUUID(), randomUUID()] as const;
+    await db.teamComputeProvider.createMany({ data: [
+        { id: first, standardHourUsd: 3 }, { id: second, standardHourUsd: 6 }, { id: unpriced },
+    ].map(({ id, standardHourUsd }, position) => ({
+        id, teamId, position, revision: 1, encryptedSecrets: new Uint8Array(),
+        entry: { id, standardHourUsd, state: 'active', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } },
+    })) });
+
+    const started = new Date('2029-06-02T10:00:00Z');
+    const now = new Date('2029-06-02T10:30:00Z');
+    const ownProvider = (accountId: string, provider: string) => start({ accountId, teamId, provider, now: started, suppliedByTeam: true });
+    const included = await start({ accountId: member.id, teamId, provider: 'personal', now: started });
+    await settle(included, now);
+    const priced = await ownProvider(member.id, first);
+    await settle(priced, now);
+    const running = await ownProvider(member.id, second);
+
+    const app = createAuthenticatedTestApp();
+    enableMonitoring(app);
+    registerTeamRoutes(app, teamEnv);
+    const usage = (actor: string) => app.inject({
+        method: 'POST', url: '/v1/teams/usage', headers: { 'x-test-user-id': actor }, payload: { v: 1, teamId },
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    async function read() {
+        const result = await usage(owner.id);
+        expect(result.statusCode, result.body).toBe(200);
+        const stats = result.headers['x-happier-sql-stats'];
+        const sql = /^orm=\d+;sql=(\d+);tx=\d+$/u.exec(String(stats));
+        if (!sql) throw new Error(`Missing or malformed SQL telemetry: ${String(stats)}`);
+        return { body: TeamUsageResponseV1Schema.parse(result.json()), sqlCount: Number(sql[1]), text: result.body };
+    }
+    try {
+        expect((await usage(member.id)).statusCode).toBe(403);
+        const small = await read();
+        expect.soft(small.body.members).toEqual([{
+            accountId: member.id,
+            meters: [{ metric: 'sandbox_credits', reserved: 0, settled: 500 }],
+            teamProviderStandardHoursThisMonth: 1,
+            teamProviderEstimatedCostUsdThisMonth: 4.5,
+        }]);
+        for (const lease of [included, priced, running]) expect(small.text).not.toContain(lease.managedMachineId);
+
+        const others = Array.from({ length: 48 }, () => ({ id: randomUUID(), encryptionMode: 'plain' }));
+        await db.account.createMany({ data: others });
+        await db.teamMembership.createMany({ data: others.map(({ id: accountId }) => ({ teamId, accountId, role: 'member' })) });
+        for (const { id } of others) {
+            await ownProvider(id, first);
+            await ownProvider(id, unpriced);
+        }
+        const large = await read();
+        expect(large.body.members).toHaveLength(49);
+        expect(large.body.members.find(row => row.accountId === others[0]!.id)).toEqual({
+            accountId: others[0]!.id, meters: [], teamProviderStandardHoursThisMonth: 1,
+        });
+        expect(small.sqlCount).toBeGreaterThan(0);
+        expect(large.sqlCount).toBe(small.sqlCount);
     } finally {
         vi.useRealTimers();
         await app.close();

@@ -20,10 +20,7 @@ import {
   formatHomeBillingDay,
   homeBillingPlanName,
 } from '../../billing/homeBillingPresentation';
-import {
-  homeBillingCurrency,
-  homeBillingPlanChoices,
-} from './homeBillingPresentation';
+import { homeBillingPlanChoices } from './homeBillingPresentation';
 import {
   HomeBillingNoteField,
   HomeBillingPlanChanges,
@@ -70,14 +67,18 @@ function refundReason(reason: RefusedReason): string {
  */
 function refundLine(
   refund: Refund,
-  currency: string,
   locale: string,
 ): string | null {
   switch (refund.status) {
     case 'not_requested':
       return null;
     case 'submitted': {
-      const amount = formatMinorAmount(refund.amountCents, currency, locale, {
+      if (!refund.currency) {
+        return refund.providerStatus === 'succeeded'
+          ? t('homeGovernance.billing.sheets.refundSucceededWithoutAmount')
+          : t('homeGovernance.billing.sheets.refundSubmittedWithoutAmount');
+      }
+      const amount = formatMinorAmount(refund.amountCents, refund.currency, locale, {
         exact: true,
       });
       return refund.providerStatus === 'succeeded'
@@ -158,6 +159,7 @@ export function HomeBillingCancelSheet(
         accountId: subject.accountId,
         target,
         timing,
+        ...(target === 'grant' && grant?.grantId ? { grantId: grant.grantId } : {}),
         ...(target === 'polar' && !retryRefundForSubscriptionId && person.polarSubscriptionId
           ? { subscriptionId: person.polarSubscriptionId } : {}),
         ...(refunds ? { refundLastOrder: true } : {}),
@@ -169,16 +171,13 @@ export function HomeBillingCancelSheet(
       setDone({
         refund:
           value.kind === 'polar'
-            ? refundLine(
-                value.refund,
-                homeBillingCurrency(subject.plans),
-                locale,
-              )
+            ? refundLine(value.refund, locale)
             : null,
         recovery: value.providerRecoveryNeeded,
       });
     }
   }, [
+    grant?.grantId,
     locale,
     note,
     person.polarSubscriptionId,

@@ -22,6 +22,7 @@ function sqlBindCount(statement: string) {
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row narrow read costs (PostgreSQL)', () => {
     let client: PrismaClientType;
     let originalTransaction: typeof db.$transaction;
+    let originalQueryRaw: typeof db.$queryRaw;
     const statements: Prisma.QueryEvent[] = [];
     let loadedRows = 0;
     beforeAll(async () => {
@@ -35,7 +36,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
         onDbClientQuery(client, event => statements.push(event));
         await client.$connect();
         originalTransaction = db.$transaction;
-        // Instrument the genuine SQL boundary without substituting queries or admission.
+        originalQueryRaw = db.$queryRaw;
+        // Trace both SQL paths: the singleton read uses the root client.
+        db.$queryRaw = client.$queryRaw.bind(client);
         db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== 'function') return Reflect.apply(client.$transaction, client, args);
@@ -58,6 +61,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
     });
     afterAll(async () => {
         if (originalTransaction) db.$transaction = originalTransaction;
+        if (originalQueryRaw) db.$queryRaw = originalQueryRaw;
         await client?.$disconnect();
         await db.$disconnect();
     });

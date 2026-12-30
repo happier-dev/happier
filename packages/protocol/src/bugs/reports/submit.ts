@@ -82,19 +82,18 @@ export async function submitBugReportToService(input: BugReportServiceSubmitInpu
       headers.set('content-type', artifact.contentType);
     }
 
-    const uploadResponse = await withAbortTimeout(input.timeoutMs, async (signal) =>
-      await fetch(target.uploadUrl, {
+    await withAbortTimeout(input.timeoutMs, async (signal) => {
+      const uploadResponse = await fetch(target.uploadUrl, {
         method: 'PUT',
         headers,
         body: artifact.content,
         signal,
-      }),
-    );
-
-    if (!uploadResponse.ok) {
-      const uploadError = await readSafeBugReportErrorText(uploadResponse);
-      throw new Error(`Artifact upload failed (${uploadResponse.status}): ${uploadError || artifact.filename}`);
-    }
+      });
+      if (!uploadResponse.ok) {
+        const uploadError = await readSafeBugReportErrorText(uploadResponse);
+        throw new Error(`Artifact upload failed (${uploadResponse.status}): ${uploadError || artifact.filename}`);
+      }
+    });
 
     uploadedArtifacts.push({
       artifactId: target.artifactId,

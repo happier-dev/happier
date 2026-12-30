@@ -11,7 +11,6 @@ import { readSessionAwarenessWorkStatusV1, SESSION_STATUS_LABEL_KEYS_V1, type Se
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionBotV1, readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import * as React from 'react';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -21,6 +20,7 @@ import { Message } from "@happier-dev/session-core/messages";
 import { storage, useSession, useSessionStatusPendingFacts } from '@/sync/domains/state/storage';
 import { formatMachineDisplayNameParts, formatMachinePhraseName, getMachineDisplayNameParts, getSettledMachineDisplayName, isMachineDisplayNamePending } from './machineDisplayNames';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { readConfiguredSessionAgentTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
@@ -74,12 +74,13 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     statusText: string;
     statusLabelKey?: SessionStatusLabelKeyV1;
     detailText?: string;
+    nextRetryAtMs?: number;
     /** The canonical owner's judgement that this state needs no badge (idle online, archived). */
     quiet: boolean;
 }>;
 
 type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts
-    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner' | 'unreachedAgentId'>
+    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner' | 'turnRetryServiceLabel'>
     & Readonly<{ viewer?: Readonly<{ attention: Pick<SessionPersonalAttentionProjectionV1, 'primary'> }> }>;
 
 export function presentSessionGoalLabelV1(title: string): string {
@@ -108,12 +109,13 @@ export interface SessionStatus {
     statusText: string;
     statusLabelKey?: SessionStatusLabelKeyV1;
     detailText?: string;
+    nextRetryAtMs?: number;
     shouldShowStatus: boolean;
     statusColor: string;
     statusDotColor: string;
     isPulsing?: boolean;
     /** The host-published retry of the working turn (unreachable Provider, rate limit…); Stop cancels it. */
-    turnRetry?: Readonly<Pick<SessionTurnProgressV1, 'attempt' | 'reason'>>;
+    turnRetry?: SessionAwarenessProjectionV1['turnRetry'];
 }
 export const OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS = SESSION_OPTIMISTIC_PENDING_THINKING_MS;
 export { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS };
@@ -335,11 +337,12 @@ export function readSessionStatusNextRefreshAtMs(session: SessionStatusSource, n
 export function shouldShowAbortButtonForSessionState(
     state: SessionAwarenessPresentationStateV1,
     actionRequiredReason?: SessionStatus['actionRequiredReason'],
+    operationalReasons?: UiSessionAwareness['operational']['reasons'],
 ): boolean {
     // Abort should only be available when there's an in-flight operation or a permission gate.
-    // Idle online sessions are represented as `waiting` today. Blocked queued input is action
-    // required with nothing running, so there is nothing to stop.
-    if (state === 'action_required') return actionRequiredReason !== 'blocked_input';
+    // Idle online sessions are represented as `waiting` today. Blocked queued input alone has
+    // nothing to stop, but an answer can run beside it.
+    if (state === 'action_required') return actionRequiredReason !== 'blocked_input' || operationalReasons?.includes('working') === true;
     return state === 'thinking' || state === 'permission_required';
 }
 
@@ -368,8 +371,9 @@ export function presentSessionAwarenessV1(
         workingLabel?: string;
         /** Observation uncertainty changes the wording without settling reported work. */
         freshness?: UiSessionAwareness['freshness'];
+        toolServersStarting?: UiSessionAwareness['toolServersStarting'];
         turnRetry?: UiSessionAwareness['turnRetry'];
-        unreachedAgentId?: UiSessionAwareness['unreachedAgentId'];
+        turnRetryServiceLabel?: UiSessionAwareness['turnRetryServiceLabel'];
         quietManualStanding?: true;
         staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
         othersMessageWaiting?: boolean;
@@ -380,8 +384,9 @@ export function presentSessionAwarenessV1(
 ): SessionAwarenessPresentationV1 {
     const status = readUiSessionAwarenessWorkStatus({ awareness });
     const presented = presentSessionAwarenessStateV1(status.state, {
-        ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry, unreachedAgentId: awareness.unreachedAgentId,
+        ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry, turnRetryServiceLabel: awareness.turnRetryServiceLabel,
         contentReadFailure: awareness.contentReadFailure,
+        toolServersStarting: awareness.toolServersStarting,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
@@ -454,9 +459,16 @@ export function presentSessionAwarenessStateV1(
             if (state === 'unread' && options?.reminderDue) return { state, statusText: t('sessionsList.reminders.due'), quiet: false };
             return presentSessionStatusLabel(state, labels[state]);
         case 'thinking':
-            if (options?.turnRetry) return { state, statusText: options.unreachedAgentId
-                ? t('status.cantReachAgent', { agent: resolveAgentCatalogProjection(options.unreachedAgentId, { enabledAgentIds: [] }).title })
+            if (options?.turnRetry?.reason === 'authentication_required') {
+                const agent = options.turnRetryServiceLabel;
+                return { state, statusText: agent
+                    ? t('session.agentAuthRequired.title', { agent })
+                    : t('connectionStatus.summary.signInAgain'), quiet: false };
+            }
+            if (options?.turnRetry) return { state, statusText: options.turnRetryServiceLabel
+                ? t('status.cantReachAgent', { agent: options.turnRetryServiceLabel })
                 : t('status.tryingAgain'),
+                nextRetryAtMs: options.turnRetry.nextRetryAtMs,
                 ...(options.turnRetry.attempt === undefined ? {} : { detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }) }),
                 quiet: false };
             return options?.workingLabel !== undefined
@@ -466,6 +478,9 @@ export function presentSessionAwarenessStateV1(
         case 'background_active': return { state, quiet: false,
             statusText: options?.freshness === 'stale' ? formatStaleSessionStatus(options.staleSinceObservationAtMs) : t('status.backgroundActive') };
         case 'waiting':
+            if (options?.toolServersStarting?.length) return {
+                state, statusText: t('status.waitingForMcpServers', { names: options.toolServersStarting.join(', ') }), quiet: false,
+            };
             // An idle, reachable Session is not news: the canonical presenter has always kept
             // this one quiet rather than labelling it.
             return options?.quietManualStanding
@@ -490,7 +505,6 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         ...resolvedOptions,
         hasPendingPermissionRequests: pending.hasPendingPermissionRequests,
         hasPendingUserActionRequests: pending.hasPendingUserActionRequests,
-        pendingRequestObservedAt: pending.pendingRequestObservedAt,
     });
     const connected = awareness.runtime !== 'offline' && awareness.runtime !== 'unknown';
     const archiving = resolvedOptions.archiving ?? (('archiving' in session && session.archiving === true)
@@ -508,8 +522,9 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const presented = presentSessionAwarenessStateV1(status.state, {
         waitsForOwner,
         freshness: awareness.freshness,
-        turnRetry: awareness.turnRetry, unreachedAgentId: awareness.unreachedAgentId,
+        turnRetry: awareness.turnRetry, turnRetryServiceLabel: awareness.turnRetryServiceLabel,
         contentReadFailure: awareness.contentReadFailure,
+        toolServersStarting: awareness.toolServersStarting,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
@@ -535,6 +550,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
             : presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
         ...(presented.detailText ? { detailText: presented.detailText } : {}),
         ...(turnRetry ? { turnRetry } : {}),
+        ...(!setupWait && presented.nextRetryAtMs !== undefined ? { nextRetryAtMs: presented.nextRetryAtMs } : {}),
         ...(awareness.statusReason ? { statusReason: awareness.statusReason } : {}),
         isConnected: status.bucket === 'offline' ? false : connected,
         shouldShowStatus: !presented.quiet,
@@ -668,19 +684,21 @@ export function readSessionGivenTitle(session: SessionDisplayNameSource): string
 export function getSessionName(
     session: SessionDisplayNameSource,
     serverId?: string | null,
-    options?: Readonly<{ snapshotOnly?: boolean; fallbackToWorkspace?: boolean }>,
+    options?: Readonly<{ snapshotOnly?: boolean; fallbackToWorkspace?: boolean; fallbackTitle?: string | null }>,
 ): string {
     const ownTitle = readSessionOwnTitle(session);
     if (ownTitle) return ownTitle;
     const ownerMetadata = readDisplayOwnerMetadata(session);
     // The held row already owns the transcript projection. Full Sessions (headers and notices)
     // reuse its Home-qualified title instead of scanning the transcript or deriving another name.
-    if (!options?.snapshotOnly && session.metadata != null && ('agentState' in session || 'ownerMetadataView' in session)) {
+    let fallbackTitle = options?.fallbackTitle;
+    if (!options?.snapshotOnly && fallbackTitle == null && session.metadata != null && ('agentState' in session || 'ownerMetadataView' in session)) {
         const home = serverId?.trim() || session.serverId?.trim() || getActiveServerId();
         const row = readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, home, session.id);
-        const title = readSessionDisplayTitleField(session, {
-            fallbackTitle: readSessionDisplayTitleField(row).value,
-        }).value;
+        fallbackTitle = readSessionDisplayTitleField(row).value;
+    }
+    if (fallbackTitle) {
+        const title = readSessionDisplayTitleField(session, { fallbackTitle }).value;
         if (title) return title;
     }
     if (isVoiceConversationCustodySessionMetadata(ownerMetadata)) {
@@ -782,7 +800,8 @@ export function getSessionWorkContextParts(session: SessionDisplayNameSource, se
             ? session.metadata
             : readSessionListRenderableSharedMetadata(session),
     });
-    const agent = agentId ? resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title : null;
+    const agent = readConfiguredSessionAgentTitle(ownerMetadata)
+        ?? (agentId ? resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title : null);
     const workspace = !machineName && ownerMetadata && readSessionDirectoryKind(ownerMetadata) !== 'managed'
         ? resolveSessionWorkspaceDisplayPresentation({ serverId: home, metadata: ownerMetadata,
             machineTarget: target, workspaceRefs: readProjectWorkspaceRefs(state), workspacePathDisplayModeV1: 'name' }).displayTitle

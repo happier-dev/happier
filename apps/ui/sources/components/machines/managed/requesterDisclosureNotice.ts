@@ -1,7 +1,8 @@
-import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { keepHyphenatedNameTogether, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -22,18 +23,17 @@ export type RequesterDisclosureModel = Readonly<{
   /** The Machine this is about, where the first-use notice may be about it too. */
   machineKey?: RequesterMachineKey;
   /** From `readRequesterSignIn`. */
-  signIn: 'scoped' | 'full' | 'none';
+  signIn: 'scoped' | 'full' | 'keptSchedule' | 'none';
   retention?: 'run' | 'trigger';
   /** Safe names from the resolved launch purpose projection, never credentials or Account ids. */
   signInPurposes?: readonly string[];
 }>;
 
 /**
- * What another person's Machine gets of this person's sign-in, from the access the Home gives them there. A Restricted
- * one gets a sign-in for that Session only and takes no Workflow at all. An unknown access reads as Full.
+ * What another person's Machine receives for the selected work, from the access the Home gives them there.
  */
-export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'workflow'): RequesterDisclosureModel['signIn'] {
-  return accessClass !== 'restricted' ? 'full' : work === 'session' ? 'scoped' : 'none';
+export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'run' | 'trigger' | 'keptSchedule'): RequesterDisclosureModel['signIn'] {
+  return accessClass !== 'restricted' ? 'full' : work === 'trigger' ? 'none' : work === 'keptSchedule' ? 'keptSchedule' : 'scoped';
 }
 
 /** "Runs on Alice's devbox", or "someone else's devbox" when the owner has no display name: the badge, card and notice. */
@@ -59,7 +59,10 @@ export function formatRequesterDisclosureCopy(
   if (model.signIn === 'none') return { title, description: t('errors.restrictedMachineOperationUnsupported') };
   const signIn =
     model.signIn === 'scoped'
-      ? t('machineRequester.scopedSignIn', { machine: model.machine })
+      ? t(model.retention === 'run' ? 'machineRequester.scopedRunSignIn' : 'machineRequester.scopedSignIn', {
+          machine: model.machine,
+        })
+      : model.signIn === 'keptSchedule' ? t('machineRequester.keptScheduleSignIn', { machine: model.machine })
       : t('machineRequester.fullSignIn', {
           machine: model.machine,
           ...(model.retention ? { retention: model.retention } : {}),
@@ -68,7 +71,8 @@ export function formatRequesterDisclosureCopy(
     ? t('machineRequester.osVisibility', { owner: model.owner, machine: model.machine })
     : t('machineRequester.osVisibilityUnnamed', { machine: model.machine });
   const purposes = model.signInPurposes?.length
-    ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', ') })}`
+    ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', '),
+        ...(model.retention === 'run' ? { retention: 'run' as const } : {}) })}`
     : '';
   return {
     title,
@@ -95,17 +99,48 @@ export function holdRequesterMachineNotice(machine: RequesterMachineKey): () => 
   };
 }
 
-/** Present the Account's claimed first-use notice. */
-export function presentRequesterMachineNotice(
-  params: Readonly<{
-    serverId: string;
-    serverIdentityId: string;
-    machineId: string;
-    sendsSignIn?: boolean;
-  }>,
-): void {
+type RequesterMachineNotice = RequesterMachineKey & Readonly<{
+  serverId: string;
+  sendsSignIn?: boolean;
+  /** The person's AI accounts that go there for the Agents that help, by the names they gave them. */
+  accountNames?: readonly string[];
+}>;
+
+/** Whether the notice tells of a stored sign-in: only while the person has Full access there. Restricting it ends the sign-in. */
+export function requesterMachineNoticeTellsSignIn(params: Readonly<{ serverId: string; machineId: string; sendsSignIn?: boolean }>): boolean {
+  return params.sendsSignIn !== false && readRequesterSignIn(
+    resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId)?.accessClass, 'session') === 'full';
+}
+
+let stopFollowingAccess: (() => void) | undefined;
+
+/** Present the Account's claimed first-use notice, and keep it true while it is up: the access they have, the Machine's name. */
+export function presentRequesterMachineNotice(params: RequesterMachineNotice): void {
   const key = requesterMachineNoticeId(params);
-  if (disclosedOnPage.has(key)) return;
+  if (!params.accountNames?.length && disclosedOnPage.has(key)) return;
+  stopFollowingAccess?.();
+  let said = readRequesterMachineNoticeText(params);
+  const publish = () => publishPresentationNotice({ key, severity: 'info', sticky: true, ...said });
+  publish();
+  const readMachine = () => resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
+  let known = readMachine() !== null;
+  const stopAccess = subscribeServerScopedMachineTargets(() => storage.getState(), [params], () => {
+    const shared = readMachine() !== null;
+    // No longer shared with them: there is nothing left to tell.
+    if (known && !shared) { retirePresentationNotice(key); return; }
+    known = shared;
+    const says = readRequesterMachineNoticeText(params);
+    if (says.message === said.message) return;
+    said = says;
+    publish();
+  });
+  const stopNotices = subscribePresentationNotices(() => {
+    if (!readPresentationNotices().some(notice => notice.key === key)) stopFollowingAccess?.();
+  });
+  stopFollowingAccess = () => { stopFollowingAccess = undefined; stopAccess(); stopNotices(); };
+}
+
+function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonly<{ emphasis: string; message: string }> {
   // A host name like "NLDW3-5-36-33" wraps around the name, never inside it.
   const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
   const machine = readMachineNameBesideOwner(record) ?? keepHyphenatedNameTogether(params.machineId);
@@ -114,14 +149,13 @@ export function presentRequesterMachineNotice(
   const visibility = owner
     ? t('machineRequester.osVisibility', { owner, machine })
     : t('machineRequester.osVisibilityUnnamed', { machine });
-  publishPresentationNotice({
-    key,
-    severity: 'info',
-    sticky: true,
+  const accounts = params.accountNames?.length
+    ? `${t('machineRequester.accountsGoAlong', { accounts: joinList(params.accountNames), count: params.accountNames.length })} ` : '';
+  return {
     emphasis: title,
     // No action beside it: the text keeps the notice's full width; the Runs-on badge links the help page.
-    message: `${title}\n${params.sendsSignIn === false
-      ? `${visibility} ${t('machines.sharing.accessClass.scopedStartNoSignIn')}`
-      : t('machineRequester.toldOnce')}`,
-  });
+    message: `${title}\n${accounts}${requesterMachineNoticeTellsSignIn(params)
+      ? t('machineRequester.toldOnce')
+      : `${visibility} ${t('machines.sharing.accessClass.scopedStartNoSignIn')}`}`,
+  };
 }

@@ -27,6 +27,7 @@ import { useStorage, usePeripheralFeedDemand, useSetting } from '@/sync/domains/
 import { t } from '@/text';
 
 import { BotFace } from './face/BotFace';
+import { PortablePetFace, useHeldPortablePetId, type PortablePet } from './face/PortablePetFace';
 import { SessionBotFacePet } from './face/SessionBotFace';
 import {
   BOT_FACE_BODY_IDS,
@@ -67,6 +68,9 @@ const PICKER_MAX_HEIGHT_PX = 640;
 
 /** Where a deliberate face change is being saved: nothing, in flight, or refused (the choice reverted). */
 export type BotFacePickerStatus = 'idle' | 'saving' | 'failed';
+
+/** One deliberate choice. `travellingPet` is present when the face still wears the pet its template carries. */
+export type BotFaceChangeHandler = (next: SessionBotFaceV1 | null, travellingPet?: PortablePet) => void;
 
 /**
  * A fresh Surprise me shape: drawn once per press from a locally minted seed, so the preview and the saved face are
@@ -137,7 +141,9 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
     /** The seed the face shown is drawn from (the saved Another-face seed, or the Bot's own). */
     seed: string;
     face: SessionBotFaceV1 | null;
-    onChange: (next: SessionBotFaceV1 | null) => void;
+    onChange: BotFaceChangeHandler;
+    /** The pet a Bot template carries, worn over `face` (PET-SHARE). */
+    travellingPet?: PortablePet;
     status?: BotFacePickerStatus;
     /** Where the chooser sits: the floating panel (default) or a phone sheet, which is narrower. */
     layout?: 'panel' | 'sheet';
@@ -154,12 +160,26 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
   const router = useRouter();
   const layout = props.layout ?? 'panel';
   const defaultStyle = useSetting('botFaceStyle');
-  const { face, seed, onChange, onRequestClose, onAskForShape } = props;
+  const { face, seed, onChange, onRequestClose, onAskForShape, travellingPet } = props;
   const pets = usePetChoices();
   const wornLookup = usePetReferencePackage(pets.enabled ? face?.pet : null);
   // A pet the face can't show (deleted, unreadable) is not worn: the chooser shows the face the Bot actually shows.
-  const worn = pets.enabled && face?.pet && wornLookup.status !== 'unavailable' ? face.pet : null;
-  const wornChoice = worn ? pets.choices.find(choice => choice.id === petChoiceId(worn)) : undefined;
+  const wornRef = pets.enabled && face?.pet && wornLookup.status !== 'unavailable' ? face.pet : null;
+  // The travelling pet the chooser opened with stays on offer until it closes: it may be nobody's here, so trying
+  // another face must not lose it. The person's own copy, when they hold one, already stands for it.
+  const [offered] = React.useState(travellingPet);
+  const held = useHeldPortablePetId(offered?.source ?? null);
+  const choices = React.useMemo<readonly PetChoice[]>(
+    () => offered && !held ? [{ id: TRAVELLING_PET, travelling: offered, name: offered.name }, ...pets.choices] : pets.choices,
+    [offered, held, pets.choices],
+  );
+  const heldOther = useHeldPortablePetId(travellingPet && travellingPet !== offered ? travellingPet.source : null);
+  const wornNow = travellingPet === offered ? held : heldOther;
+  const wornId = !pets.enabled ? null
+    : travellingPet ? (wornNow ? petChoiceId({ kind: 'accountPet', accountPetId: wornNow }) : TRAVELLING_PET)
+      : wornRef ? petChoiceId(wornRef) : null;
+  const worn = wornId !== null;
+  const wornChoice = worn ? choices.find(choice => choice.id === wornId) : undefined;
   const identity = React.useMemo(
     () => resolveBotFaceIdentity(seed, face),
     [seed, face?.body, face?.palette, face?.shape],
@@ -167,10 +187,18 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
   const style = face?.style ?? defaultStyle;
   const apply = React.useCallback(
     (gesture: BotFacePickerGesture) => {
-      onChange(applyBotFacePickerGesture(face, seed, gesture));
+      const next = applyBotFacePickerGesture(face, seed, gesture);
+      // With pets off nobody sees the travelling pet here, so changing the face under it leaves it travelling.
+      if (travellingPet && !pets.enabled) onChange(next, travellingPet);
+      else onChange(next);
     },
-    [face, onChange, seed],
+    [face, onChange, pets.enabled, seed, travellingPet],
   );
+  const wear = React.useCallback((choice: PetChoice) => {
+    if (choice.ref) return apply({ kind: 'pet', pet: choice.ref });
+    const { pet: _worn, ...own }: SessionBotFaceV1 = face ?? {};
+    onChange(face && own, choice.travelling);
+  }, [apply, face, onChange]);
   const surprise = React.useCallback(() => apply({ kind: 'surprise', shape: surpriseBotFaceShape() }), [apply]);
   const shapeOrigin = face?.shape ? (face.shape.origin ?? 'custom') : null;
   const bodyValue: BodyTileId = shapeOrigin ?? identity.body;
@@ -180,6 +208,10 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
     [shapeOrigin, face?.shape, seed],
   );
   const customShape = shapeOrigin === 'custom' ? face!.shape! : null;
+  // Pet puts the template's own pet back on, or Blink, the default built-in.
+  const styleTilePet = offered
+    ? choices.find(choice => choice.id === (held ? petChoiceId({ kind: 'accountPet', accountPetId: held }) : TRAVELLING_PET)) ?? DEFAULT_PET_CHOICE
+    : DEFAULT_PET_CHOICE;
   const styleLabel = (id: BotFaceStyle) => t(`bots.face.styles.${id}`);
   const styleOptions = React.useMemo(
     () =>
@@ -207,10 +239,10 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
       })), ...(pets.enabled ? [{
         id: 'pet' as const,
         title: t('bots.face.pet'),
-        // The pet worn, or Blink, the default built-in.
-        preview: <View style={styles.cell}><PetTileFace pet={worn ?? DEFAULT_PET} size={STYLE_TILE_FACE_PX} /></View>,
+        // The pet worn, or the one this tile puts on.
+        preview: <View style={styles.cell}><PetTileFace choice={wornChoice ?? (wornRef ? { ref: wornRef } : styleTilePet)} size={STYLE_TILE_FACE_PX} /></View>,
       }] : [])],
-    [identity, defaultStyle, pets.enabled, worn],
+    [identity, defaultStyle, pets.enabled, styleTilePet, wornChoice, wornRef],
   );
   const createPet = useCreatePetSession();
   // Find a pet and Create… end the grid (R12 §13): both leave the chooser, which closes behind them.
@@ -224,10 +256,10 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
   }, [createPet, onRequestClose]);
   const petOptions = React.useMemo(
     () => [
-      ...pets.choices.map((choice) => ({
+      ...choices.map((choice) => ({
         id: choice.id,
         title: choice.name,
-        preview: <View style={styles.cell}><PetTileFace pet={choice.ref} size={BODY_TILE_FACE_PX} /></View>,
+        preview: <View style={styles.cell}><PetTileFace choice={choice} size={BODY_TILE_FACE_PX} /></View>,
       })),
       {
         id: FIND_PET,
@@ -240,7 +272,7 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
         preview: <ShapeTile icon="sparkle" colour={theme.colors.text.secondary}>{null}</ShapeTile>,
       },
     ],
-    [pets.choices, theme.colors.text.secondary],
+    [choices, theme.colors.text.secondary],
   );
   const { theme: { colors } } = useUnistyles();
   const bodyOptions = React.useMemo(
@@ -312,7 +344,7 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
           value={worn ? 'pet' : face?.style ?? 'account-default'}
           onChange={(next) => {
             if (next === 'pet') {
-              if (!worn) apply({ kind: 'pet', pet: DEFAULT_PET });
+              if (!worn) wear(styleTilePet);
             } else if (next === 'account-default') {
               if (face?.style || worn) apply({ kind: 'inheritStyle' });
             } else if (next && (next !== face?.style || worn)) apply({ kind: 'style', style: next });
@@ -334,8 +366,8 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
               if (next === FIND_PET) findPet();
               else if (next === CREATE_PET) startCreatePet();
               else if (next && next !== wornChoice?.id) {
-                const choice = pets.choices.find(candidate => candidate.id === next);
-                if (choice) apply({ kind: 'pet', pet: choice.ref });
+                const choice = choices.find(candidate => candidate.id === next);
+                if (choice) wear(choice);
               }
             }}
             options={petOptions}
@@ -397,7 +429,8 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
           {props.status === 'failed'
             ? t('bots.face.failed')
             : worn
-              ? worn.kind === 'accountPet'
+              // A template takes the pet along, so nobody who gets it is left without it.
+              ? travellingPet ? '' : wornRef?.kind === 'accountPet'
                 ? wornChoice?.portable
                   ? t('petShare.chooserRegistryNote', { name: wornChoice.name })
                   : t('bots.face.petAccountNote', { name: wornChoice?.name ?? '' })
@@ -412,7 +445,7 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
           testID="bot-face-use-default"
           label={t('bots.face.useDefault')}
           size="meta"
-          disabled={face === null}
+          disabled={face === null && !worn}
           onPress={() => apply({ kind: 'default' })}
         />
       </View>
@@ -422,14 +455,17 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
 
 const FIND_PET = 'find-pet';
 const CREATE_PET = 'create-pet';
-const DEFAULT_PET: PetAccountReferenceV1 = { kind: 'builtIn', petId: DEFAULT_BUILT_IN_PET_ID };
+const TRAVELLING_PET = 'travelling';
 const petChoiceId = (ref: PetAccountReferenceV1) => (ref.kind === 'builtIn' ? `builtIn:${ref.petId}` : `accountPet:${ref.accountPetId}`);
-type PetChoice = Readonly<{ id: string; ref: PetAccountReferenceV1; name: string; portable?: boolean }>;
+/** A pet this Account can name by reference, or the one a template carries itself. */
+type PetSource = Readonly<{ ref: PetAccountReferenceV1; travelling?: never } | { ref?: never; travelling: PortablePet }>;
+type PetChoice = PetSource & Readonly<{ id: string; name: string; portable?: boolean }>;
 const BUILT_IN_PET_CHOICES: readonly PetChoice[] = BUILT_IN_PET_IDS.map((petId) => ({
   id: petChoiceId({ kind: 'builtIn', petId }),
   ref: { kind: 'builtIn', petId },
   name: resolveBuiltInPetPackage(petId).manifest.displayName,
 }));
+const DEFAULT_PET_CHOICE = BUILT_IN_PET_CHOICES.find(choice => choice.id === petChoiceId({ kind: 'builtIn', petId: DEFAULT_BUILT_IN_PET_ID }))!;
 
 /**
  * The pets a face can wear (R11): the built-ins, then the Account's own pets while Pet sync is on. Device-only pets are
@@ -457,9 +493,11 @@ function usePetChoices(): Readonly<{ enabled: boolean; choices: readonly PetChoi
 }
 
 /** A pet tile's face, resting: the pet a face would wear, through the face's own pet path (an empty box until it loads). */
-function PetTileFace(props: Readonly<{ pet: PetAccountReferenceV1; size: number }>) {
+function PetTileFace(props: Readonly<{ choice: PetSource; size: number }>) {
+  const { ref, travelling } = props.choice;
+  if (travelling) return <PortablePetFace pet={travelling} seed={travelling.name} face={null} size={props.size} motion={false} />;
   const empty = <View style={{ width: props.size, height: props.size }} />;
-  return <SessionBotFacePet petRef={props.pet} ownFace={empty} size={props.size} mood="quiet" seed={0} motionMode="still" />;
+  return <SessionBotFacePet petRef={ref} ownFace={empty} size={props.size} mood="quiet" seed={0} motionMode="still" />;
 }
 
 /**
@@ -525,7 +563,9 @@ export function BotFacePicker(
     onRequestClose: () => void;
     seed: string;
     face: SessionBotFaceV1 | null;
-    onChange: (next: SessionBotFaceV1 | null) => void;
+    onChange: BotFaceChangeHandler;
+    /** See `BotFacePickerPanel`: only a Bot template carries one. */
+    travellingPet?: PortablePet;
     status?: BotFacePickerStatus;
     /** See `BotFacePickerPanel`: present only for a Bot that exists. */
     onAskForShape?: () => void;
@@ -537,6 +577,7 @@ export function BotFacePicker(
       seed={props.seed}
       face={props.face}
       onChange={props.onChange}
+      travellingPet={props.travellingPet}
       status={props.status}
       layout={layout}
       onRequestClose={props.onRequestClose}

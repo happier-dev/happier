@@ -200,7 +200,7 @@ describe('production workspace opener -> native machine/1 -> Lane 08 ingress', (
           extraIgnorePatterns: [],
           extraIncludePatterns: [],
         }),
-        createIfMissing: true,
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       });
 
       sourceRuntime = await createDaemonMachineIrohRuntime({

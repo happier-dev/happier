@@ -434,6 +434,38 @@ describe('checkpointed observer ownership', () => {
         expect(f.runCount()).toBe(0);
     });
 
+    it.each([
+        { reason: 'temporarilyUnavailable', code: 'temporarilyUnavailable' },
+        { reason: 'capacity', code: 'capacityBlocked' },
+    ])('replays a parked observation after a $reason Home refusal without a source wake', async ({ reason, code }) => {
+        const f = fixture();
+        f.setAdmissionResult({ results: [{ kind: 'blocked', reason, checkpointSafe: false }] });
+        f.observe.mockResolvedValue({ ...f.observation(), nextEligibleAt: null });
+        let now = 1000;
+        const sleep = vi.fn(async (delay: number) => {
+            if (f.save.mock.calls.length > 0) f.controller.abort();
+            now += delay;
+            f.setAdmissionResult(undefined);
+        });
+        const running = runCheckpointedPluginEventObserverV1({
+            context: f.context, source: f.source, now: () => now, sleep,
+        });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(f.execute.mock.calls.filter(([id]) => id === 'automation.event.admit').map(([, input]) => input.occurrenceId))
+                .toEqual(['event-1', 'event-1']);
+            const statuses = f.execute.mock.calls.filter(([id, input]) => id === 'automation.event.source.status.report' && input.kind === 'source')
+                .map(([, input]) => input);
+            expect(statuses).toContainEqual(expect.objectContaining({ state: 'backingOff', code, nextRetryAt: 2000 }));
+            expect(f.runCount()).toBe(1);
+            expect(f.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ checkpoint: 'cursor-1' }));
+            expect(sleep).toHaveBeenCalledExactlyOnceWith(1000, expect.any(AbortSignal));
+        } finally {
+            f.controller.abort();
+            await running;
+        }
+    });
+
     it('keeps malformed admission unavailable when the provider reports observing without a retry deadline', async () => {
         const f = fixture();
         f.setAdmissionResult({ results: 'invalid' });

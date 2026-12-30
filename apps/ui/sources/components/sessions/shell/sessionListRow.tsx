@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import React from 'react';
 import { View, Platform, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -40,7 +41,7 @@ export type SessionListRowProps = Readonly<
         onDragUpdate?: (event: UseSessionInlineDragDropResultEvent) => void;
         onDragCancel?: (event: UseSessionInlineDragCancelEvent) => void;
         onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
-        onSetTagsSessionKey: ((sessionKey: string, newTags: string[]) => void) | null;
+        onSetTagsSessionKey: ((sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
         onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
         isDragActive: boolean;
         isBeingDragged: boolean;
@@ -100,9 +101,9 @@ export const SessionListRow = React.memo(function SessionListRow(props: SessionL
         onTogglePinnedSessionKey(sessionKey);
     }, [onTogglePinnedSessionKey, sessionKey]);
 
-    const handleSetTags = React.useCallback((newTags: string[]) => {
+    const handleSetTags = React.useCallback((tags: readonly string[], mode: SessionTagLabelMode) => {
         if (!sessionKey || !onSetTagsSessionKey) return;
-        onSetTagsSessionKey(sessionKey, newTags);
+        onSetTagsSessionKey(sessionKey, tags, mode);
     }, [onSetTagsSessionKey, sessionKey]);
 
     const handleInlineDragStart = React.useCallback((nextSessionKey: string) => {

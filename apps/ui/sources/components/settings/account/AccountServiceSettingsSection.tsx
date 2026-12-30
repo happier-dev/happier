@@ -8,16 +8,20 @@ const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
     second: '2-digit',
 });
 import * as React from 'react';
+import { findAccountServiceDirectoryAdoptionFailure } from '@happier-dev/cli-common/accountService';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { moveAccountCredentialJourneyToMain } from '@/auth/flows/accountCredentialJourney';
 import { View } from 'react-native';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { bufferResponse } from '@/sync/http/bufferResponse';
+import { withAccountServiceContactTransport } from '@/auth/accountDirectory/accountServiceContactTransport';
 import { AccountServiceContinuation } from '@/components/account/auth/AccountServiceContinuation';
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { describeAccountDirectoryMutationFailure, describeAccountHomeUnlinkFailure, describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import {
+    launchAccountServiceCertificateAuthentication,
     launchAccountServiceOAuthAuthentication,
-    projectAccountServiceMethodStrip,
+    type AccountServiceBrowserHandoff,
     describeAccountServiceAuthenticationAction,
 } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
@@ -58,7 +62,7 @@ import { AccountServicePasswordForm, type AccountServicePasswordFormView } from 
 import { AccountServiceMethodStrip } from './AccountServiceMethodStrip';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -168,8 +172,12 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const router = useRouter();
     const { theme } = useUnistyles();
     const activeServer = useActiveServerSnapshot();
-    const continuationAbortRef = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => continuationAbortRef.current?.abort(), []);
+    const homeContinuations = React.useRef(new Map<string, AbortController>());
+    const abortHomeContinuations = React.useCallback(() => {
+        for (const controller of homeContinuations.current.values()) controller.abort();
+        homeContinuations.current.clear();
+    }, []);
+    React.useEffect(() => abortHomeContinuations, [abortHomeContinuations]);
     const [continuationResults, setContinuationResults] = React.useState<Readonly<Record<string, { input: AccountPostAuthInput; result: AccountPostAuthResult }>>>({});
     const [homeAuthentication, setHomeAuthentication] = React.useState<Readonly<{
         input: AccountPostAuthInput; previous: AccountPostAuthResult; homeServerIdentityId: string;
@@ -297,17 +305,18 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     }, [isServiceInvalidated]);
 
     const invalidateAttempts = React.useCallback(() => {
-        continuationAbortRef.current?.abort();
+        abortHomeContinuations();
         activeAttemptRef.current = null;
         attemptSequenceRef.current += 1;
         serviceInvalidationRevisionRef.current += 1;
         return cancelPendingDirectoryHomeEnrollment();
-    }, []);
+    }, [abortHomeContinuations]);
 
     React.useEffect(() => {
         const previousServiceKey = previousServiceKeyRef.current;
         previousServiceKeyRef.current = serviceKey;
         if (previousServiceKey !== null && previousServiceKey !== serviceKey) {
+            automaticallyHydratedServiceKeyRef.current = null;
             void invalidateAttempts();
             setChangingService(false);
         }
@@ -407,7 +416,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     }, [beginAttempt, connected, directoryRefreshing, directorySessionBinding, discovery, endpoint.url, serviceKey]);
 
     React.useEffect(() => {
-        // The Homes are read once per service, as soon as the service is known to be usable.
+        // The Homes are read once per service selection, as soon as the service is known to be usable.
         if (!connected || !discovery || directoryRefreshing) return;
         if (automaticallyHydratedServiceKeyRef.current === serviceKey) return;
         automaticallyHydratedServiceKeyRef.current = serviceKey;
@@ -468,27 +477,28 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             setPasswordForm({ serviceKey, view: execution.action === 'provision' ? 'create' : 'sign_in' });
             return;
         }
-        if (execution.kind !== 'oauth') {
+        if (execution.kind !== 'oauth' && execution.kind !== 'mtls') {
             await startAccountJourney();
             return;
         }
         const slug = describeAccountServiceAuthenticationAction(method, serviceName).slug;
         setPendingMethod(slug);
         try {
-            const outcome = await launchAccountServiceOAuthAuthentication({
+            const launchInput = {
                 authority: createVerifiedAccountServiceAuthority(discovery),
-                execution,
-                presentation: method.method.presentation,
-                intent: { kind: 'refresh' },
+                intent: { kind: 'refresh' as const },
                 returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
                 accountEntryReturnTo: '/settings/account',
                 transport: entry.transport,
                 isCurrent: () => serviceKeyRef.current === serviceKey,
-                onBrowserHandoff: (handoff) => setBrowserWait({ serviceKey, wait: {
+                onBrowserHandoff: (handoff: AccountServiceBrowserHandoff) => setBrowserWait({ serviceKey, wait: {
                     ...handoff,
                     destination: { kind: 'find_homes' },
                 } }),
-            });
+            };
+            const outcome = execution.kind === 'mtls'
+                ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution })
+                : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution, presentation: method.method.presentation });
             if (outcome.kind === 'failed') {
                 await Modal.alertAsync(outcome.presentation.title, outcome.presentation.body);
             }
@@ -614,25 +624,30 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             if (result) setContinuationResults((current) => ({ ...current, [homeServerIdentityId]: { input: pendingEnrollment.input, result } }));
             return;
         }
-        // The continuation is bound to the exact Account credential it was started
-        // under, so a credential replaced mid-flow cannot adopt it. Without a stored
-        // credential there is nothing to continue: the section says so instead.
-        const storedCredentials = await TokenStorage.accountDirectoryAuthCredentials
-            .get({ endpoint: directorySessionBinding.service.endpointUrl,
-                serverIdentityId: directorySessionBinding.service.serverIdentityId })
-            .catch(() => null);
-        if (!storedCredentials) {
-            setCredentialView({ kind: 'credential_expired', serviceKey });
-            return;
-        }
-        const credentialTokenDigest = await digestAccountDirectoryCredentialToken(storedCredentials.token);
-        continuationAbortRef.current?.abort();
+        homeContinuations.current.get(homeServerIdentityId)?.abort();
         const controller = new AbortController();
-        continuationAbortRef.current = controller;
-        const input = { service: directorySessionBinding.service, session: directorySessionBinding.session,
-            credentialTokenDigest, intent: { kind, homeServerIdentityId }, signal: controller.signal } as const;
+        homeContinuations.current.set(homeServerIdentityId, controller);
         setPendingRowActions((current) => ({ ...current, [homeServerIdentityId]: kind }));
         try {
+            // Bind the continuation to the Account credential and service it was opened with.
+            const storedCredentials = await TokenStorage.accountDirectoryAuthCredentials
+                .get({ endpoint: directorySessionBinding.service.endpointUrl,
+                    serverIdentityId: directorySessionBinding.service.serverIdentityId })
+                .catch(() => null);
+            if (controller.signal.aborted) return;
+            if (!storedCredentials) {
+                setCredentialView({ kind: 'credential_expired', serviceKey });
+                return;
+            }
+            const credentialTokenDigest = await digestAccountDirectoryCredentialToken(storedCredentials.token);
+            if (controller.signal.aborted) return;
+            const input = {
+                service: directorySessionBinding.service,
+                session: directorySessionBinding.session,
+                credentialTokenDigest,
+                intent: { kind, homeServerIdentityId },
+                signal: controller.signal,
+            } as const;
             const previous = continuationResults[homeServerIdentityId]?.result;
             let result = pendingEnrollment?.homeServerIdentityId === homeServerIdentityId
                 ? await resumePendingDirectoryHomeEnrollment(pendingEnrollment)
@@ -658,11 +673,14 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 return next;
             });
         } finally {
-            setPendingRowActions((current) => {
-                const next = { ...current };
-                delete next[homeServerIdentityId];
-                return next;
-            });
+            const currentController = homeContinuations.current.get(homeServerIdentityId);
+            if (!currentController || currentController === controller) {
+                setPendingRowActions((current) => {
+                    const next = { ...current };
+                    delete next[homeServerIdentityId];
+                    return next;
+                });
+            }
         }
     }, [continuationResults, directorySessionBinding, pendingEnrollment, pendingRowActions, serviceKey, verifiedAccountServiceName]);
 
@@ -699,7 +717,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     ));
 
     // Linking a local Home goes through this service; it is offered only where it can succeed.
-    const serviceUsable = connected || connectionKind === 'disconnected' || connectionKind === 'credential_expired';
+    const canSignIn = connectionKind === 'disconnected' || connectionKind === 'credential_expired';
+    const serviceUsable = connected || canSignIn;
     const homeDirectoryCapability = discovery ? discovery.capability.homeDirectory : null;
     const homeEnrollmentCapability = discovery ? discovery.capability.homeEnrollment : null;
     const diagnosticDetail = entry.status === 'loading' || directorySnapshot?.status === 'loading'
@@ -784,8 +803,6 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     // A notice that carries "Change service" itself hides the header's, so there is one way in.
     const noticeCarriesChange = connectionKind === 'unsupported' || (connectionKind === 'unreachable' && !unusedServiceAway) || connectionKind === 'methodless';
     const signInMethods = discovery?.authenticationActions ?? null;
-    const primaryMethod = signInMethods ? projectAccountServiceMethodStrip(signInMethods).primary : null;
-    const primaryMethodPresentation = primaryMethod ? describeAccountServiceAuthenticationAction(primaryMethod, serviceName) : null;
     // A service fixed by organization policy (or an unreadable policy) shows the managed value with
     // the shared "Managed by" line; every way to change it is left out rather than offered dead.
     const canChangeService = !policy.disabled;
@@ -833,8 +850,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const emailLogin = signInMethods?.find(({ execution }) => (
         execution.kind === 'email_password' && execution.action === 'login'
     ))?.execution;
-    const passwordFormElement = passwordForm?.serviceKey === serviceKey && discovery
-        && (connectionKind === 'disconnected' || connectionKind === 'credential_expired') ? (
+    const passwordFormElement = passwordForm?.serviceKey === serviceKey && discovery && canSignIn ? (
             <SectionContentRow testID="settings-account-service-password">
                 <AccountServicePasswordForm
                     service={createVerifiedAccountServiceAuthority(discovery)}
@@ -855,6 +871,16 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 />
             </SectionContentRow>
         ) : null;
+    const signInBand = passwordFormElement ?? (
+        <SectionContentRow testID="settings-account-service-methods">
+            <AccountServiceMethodStrip
+                actions={canSignIn ? signInMethods : null}
+                serviceName={serviceName}
+                pendingSlug={pendingMethod ?? (busy ? '' : null)}
+                onSelect={(method) => { void startSignIn(method); }}
+            />
+        </SectionContentRow>
+    );
     // The band under the invitation: how to sign in, or what is wrong and what to do next.
     const invitationFooter = connectionKind === 'unsupported'
         ? noticeRow('settings-account-service-notice',
@@ -873,22 +899,14 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                     t('welcome.signInServiceMethodlessTitle'),
                     t('welcome.signInServiceMethodlessBody'),
                     <>{retryButton}{changeServiceButton('settings-account-service-notice-change', 'inverted')}</>)
-                : passwordFormElement ?? (
-                    <SectionContentRow testID="settings-account-service-methods">
-                        <AccountServiceMethodStrip
-                            actions={connectionKind === 'disconnected' ? signInMethods : null}
-                            serviceName={serviceName}
-                            pendingSlug={pendingMethod ?? (busy ? '' : null)}
-                            onSelect={(method) => { void startSignIn(method); }}
-                        />
-                    </SectionContentRow>
-                );
+                : signInBand;
     // In a trouble state the section is the intro plus one notice row; the benefits would restate the intro.
     const invitationIsNotice = connectionKind === 'unsupported' || connectionKind === 'unreachable' || connectionKind === 'methodless';
     const refreshedAt = directorySnapshot?.refreshedAtMs
         ? t('settingsAccount.accountServiceRefreshedAt', { time: formatRelativeTimeShort(directorySnapshot.refreshedAtMs, Date.now()) })
         : null;
     const account = directorySnapshot?.account ?? null;
+    const preferredDirectoryHome = directorySnapshot?.homes.find((home) => home.homeServerIdentityId === directorySnapshot.preferredHomeServerIdentityId);
     const linkedMethod = account?.linkedAuthenticationMethods[0] ?? null;
     const signedInWith = linkedMethod ? t('settingsAccount.accountServiceSignedInWith', {
         provider: getAuthProvider(linkedMethod.providerId)?.displayName ?? linkedMethod.providerId,
@@ -965,20 +983,6 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             subtitleLines={0}
             mode="info"
             showChevron={false}
-            accessoryLayout="adaptive"
-            rightElementOutsidePressable
-            rightElement={primaryMethod && primaryMethodPresentation ? (
-                <RoundButton
-                    testID="settings-account-service-login"
-                    size="small"
-                    display="secondary"
-                    title={primaryMethodPresentation.title}
-                    leading={<Icon name={primaryMethodPresentation.iconName} size={14} color={theme.colors.text.primary} />}
-                    loading={pendingMethod !== null || busy}
-                    disabled={pendingMethod !== null || busy}
-                    onPress={() => { void startSignIn(primaryMethod); }}
-                />
-            ) : undefined}
         />
     ) : connectionKind === 'custody_unavailable' ? (
         <Item
@@ -1060,7 +1064,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         </SectionContentRow>
                     )}
                 </SettingAnchor>
-                {primaryRows && connectionKind === 'credential_expired' ? passwordFormElement : null}
+                {connectionKind === 'credential_expired' ? signInBand : null}
                 {connected && recoveryKeyReminder === serviceKey && serviceIdentity ? (
                     <Item
                         testID="settings-account-service-recovery-key"
@@ -1107,13 +1111,16 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         scopeKey={`${serviceKey}|${account.accountId}`}
                         source={{
                             kind: 'account_service',
-                            request: createServerFetchAtEndpoint({
+                            request: (path, init, options) => withAccountServiceContactTransport(discovery.endpointUrl, {
+                                runtimeOrigin: entry.transport?.runtimeOrigin,
+                                homeCarrier: entry.transport?.homeCarrier,
+                                signal: init?.signal ?? undefined,
+                            }, transport => createServerFetchAtEndpoint({
                                 endpointUrl: discovery.endpointUrl,
                                 serverId: discovery.serverIdentityId,
                                 credentials: null,
-                                ...(entry.transport?.runtimeOrigin ? { runtimeOrigin: entry.transport.runtimeOrigin } : {}),
-                                ...(entry.transport?.homeCarrier ? { homeCarrier: entry.transport.homeCarrier } : {}),
-                            }),
+                                ...transport,
+                            })(path, init, options, bufferResponse)),
                             address: entry.transport?.homeCarrier ? null : {
                                 serverUrl: discovery.endpointUrl,
                                 runtimeOrigin: entry.transport?.runtimeOrigin || discovery.endpointUrl,
@@ -1210,14 +1217,13 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         <Item
                             testID="settings-account-service-technical-preferred"
                             title={t('settingsAccount.accountServicePreferredHome')}
-                            detail={directorySnapshot.homes.find((home) => (
-                                home.homeServerIdentityId === directorySnapshot.preferredHomeServerIdentityId
-                            ))?.label ?? directorySnapshot.preferredHomeServerIdentityId}
+                            detail={preferredDirectoryHome ? resolveDirectoryHomeDisplayLabel(preferredDirectoryHome) : directorySnapshot.preferredHomeServerIdentityId}
                             mode="info"
                             showChevron={false}
                         />
                     ) : null}
                     {directorySnapshot?.homes.map((home) => {
+                        const label = resolveDirectoryHomeDisplayLabel(home);
                         const endpointDetails = formatHomeEndpointDetails(home);
                         const technicalDetails = endpointDetails === home.canonicalServerUrl
                             ? home.canonicalServerUrl
@@ -1226,7 +1232,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                             <Item
                                 key={`technical-${home.homeServerIdentityId}`}
                                 testID={`settings-account-service-technical-home-${home.homeServerIdentityId}`}
-                                title={home.label}
+                                title={label}
                                 subtitle={technicalDetails}
                                 subtitleLines={2}
                                 subtitleEllipsizeMode="middle"
@@ -1257,6 +1263,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 >
                     {directoryNotice}
                     {directorySnapshot?.homes.map((home) => {
+                        const label = resolveDirectoryHomeDisplayLabel(home);
                         const preferred = directorySnapshot.preferredHomeServerIdentityId === home.homeServerIdentityId;
                         const testID = `settings-account-service-home-${home.homeServerIdentityId}`;
                         const pendingAction = pendingRowActions[home.homeServerIdentityId];
@@ -1268,12 +1275,9 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                             ? authStatusByProfileId[resolveServerProfileScopeId(profile)] === 'signedIn'
                             : false;
                         const reconciliation = directorySnapshot.reconciliation;
-                        const adoptionFailed = (
-                            reconciliation?.kind === 'completed'
-                            || reconciliation?.kind === 'cancelled'
-                        ) && reconciliation.failures.some((failure) => (
-                            failure.homeServerIdentityId === home.homeServerIdentityId
-                        ));
+                        const adoptionFailed = reconciliation.kind !== 'not_run'
+                            && reconciliation.kind !== 'snapshot_unavailable'
+                            && findAccountServiceDirectoryAdoptionFailure(reconciliation, home.homeServerIdentityId) !== null;
                         const pendingForHome = pendingEnrollment?.homeServerIdentityId === home.homeServerIdentityId
                             ? pendingEnrollment
                             : null;
@@ -1315,7 +1319,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                     : 'link-break' as const,
                                 disabled: Boolean(pendingAction) || busy,
                                 destructive: true,
-                                onPress: () => { void unlinkHome(home.homeServerIdentityId, home.label); },
+                                onPress: () => { void unlinkHome(home.homeServerIdentityId, label); },
                             }] : []),
                             ...(!preferred ? [{
                                 id: `${testID}-set-preferred`,
@@ -1346,7 +1350,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                     : 'trash' as const,
                                 disabled: Boolean(pendingAction),
                                 destructive: true,
-                                onPress: () => { void removeHome(home.homeServerIdentityId, home.label); },
+                                onPress: () => { void removeHome(home.homeServerIdentityId, label); },
                             },
                         ];
                         const commonActionId = !durablyEnrolled || enrollmentCanRestart
@@ -1382,10 +1386,10 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                 key={home.homeServerIdentityId}
                                 testID={testID}
                                 icon={<Icon name="house" size={20} color={theme.colors.text.secondary} />}
-                                title={home.label}
+                                title={label}
                                 subtitle={[preferred ? preferredLabel : null, failureLabel].filter(Boolean).join(' · ') || undefined}
                                 subtitleTestID={preferred ? `${testID}-preferred` : undefined}
-                                accessibilityLabel={statusLabel ? `${home.label}, ${statusLabel}` : home.label}
+                                accessibilityLabel={statusLabel ? `${label}, ${statusLabel}` : label}
                                 mode="info"
                                 rightElement={(
                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
@@ -1398,7 +1402,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                             />
                                         ) : null}
                                         <ItemRowActions
-                                            title={home.label}
+                                            title={label}
                                             actions={actions}
                                             compactThreshold={Number.MAX_SAFE_INTEGER}
                                             compactActionIds={commonActionId ? [commonActionId] : []}

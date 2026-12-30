@@ -1,5 +1,6 @@
 import type { CurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { buildDaemonTakeoverHint } from '@/daemon/ownership/resolveDaemonTakeoverDecision';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type DaemonOwnerConflictIntent =
   | 'session-autostart'
@@ -52,9 +53,9 @@ export function renderDaemonOwnerConflict(params: Readonly<{
             ? 'Happier will continue without starting another relay runtime.'
             : 'Happier will continue without changing the current relay owner.',
         owner.serviceManaged
-          ? 'Use `happier service restart` if you want to switch the background service to this installation.'
+          ? `Use \`${readCliToolName()} service restart\` if you want to switch the background service to this installation.`
           : owner.serviceManaged === false
-            ? 'Use `happier daemon restart` if you want to replace the current manual relay runtime.'
+            ? `Use \`${readCliToolName()} daemon restart\` if you want to replace the current manual relay runtime.`
             : 'Restart the current relay owner before trying to switch this invocation.',
       ],
     };
@@ -70,9 +71,9 @@ export function renderDaemonOwnerConflict(params: Readonly<{
       lines: [
         ...details,
         owner.serviceManaged
-          ? 'Use `happier service restart` if you want to switch the background service to this installation.'
+          ? `Use \`${readCliToolName()} service restart\` if you want to switch the background service to this installation.`
           : owner.serviceManaged === false
-            ? buildDaemonTakeoverHint({ commandPath: 'happier daemon', action: 'start' })
+            ? buildDaemonTakeoverHint({ commandPath: `${readCliToolName()} daemon`, action: 'start' })
             : 'Stop the current relay owner before starting another one.',
       ],
     };
@@ -88,9 +89,9 @@ export function renderDaemonOwnerConflict(params: Readonly<{
       lines: [
         ...details,
         owner.serviceManaged
-          ? 'Use `happier service restart` if you want to switch the background service to this installation.'
+          ? `Use \`${readCliToolName()} service restart\` if you want to switch the background service to this installation.`
           : owner.serviceManaged === false
-            ? buildDaemonTakeoverHint({ commandPath: 'happier daemon', action: 'start-sync' })
+            ? buildDaemonTakeoverHint({ commandPath: `${readCliToolName()} daemon`, action: 'start-sync' })
             : 'Stop the current relay owner before starting another one.',
       ],
     };
@@ -104,8 +105,8 @@ export function renderDaemonOwnerConflict(params: Readonly<{
       lines: [
         ...details,
         owner.serviceManaged === true
-          ? 'Use `happier service stop` instead of `happier daemon stop`.'
-          : 'Use `happier service stop` only if you know the current owner came from the background service.',
+          ? `Use \`${readCliToolName()} service stop\` instead of \`${readCliToolName()} daemon stop\`.`
+          : `Use \`${readCliToolName()} service stop\` only if you know the current owner came from the background service.`,
       ],
     };
   }
@@ -115,7 +116,7 @@ export function renderDaemonOwnerConflict(params: Readonly<{
       title: 'The current relay owner is managed by a background service.',
       lines: [
         ...details,
-        'Use `happier service restart` instead of `happier daemon restart`.',
+        `Use \`${readCliToolName()} service restart\` instead of \`${readCliToolName()} daemon restart\`.`,
       ],
     };
   }
@@ -125,7 +126,7 @@ export function renderDaemonOwnerConflict(params: Readonly<{
       title: 'Another relay runtime already owns this relay.',
       lines: [
         ...details,
-        buildDaemonTakeoverHint({ commandPath: 'happier daemon', action: 'restart' }),
+        buildDaemonTakeoverHint({ commandPath: `${readCliToolName()} daemon`, action: 'restart' }),
       ],
     };
   }
@@ -134,7 +135,7 @@ export function renderDaemonOwnerConflict(params: Readonly<{
     title: 'The current relay owner source could not be determined safely.',
     lines: [
       ...details,
-      'Use `happier service restart` only if you know the current owner came from the background service.',
+      `Use \`${readCliToolName()} service restart\` only if you know the current owner came from the background service.`,
     ],
   };
 }

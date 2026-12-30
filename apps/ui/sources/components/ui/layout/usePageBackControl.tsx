@@ -4,24 +4,33 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { Href } from 'expo-router';
 
-import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { BACK_GLYPH_INK_INSET_PX, DefaultBackButton } from '@/components/navigation/Header';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { resolveAppDestinationRoot } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { useCompactAppDestinations, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
+import { useCompactAppDestinations, useIsAppDestinationRootPath, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { NavigationBackControl } from './NavigationBackChrome';
 import { useChromeSafeAreaInsets } from './useChromeSafeAreaInsets';
 
-function PageBackControl(props: Readonly<{ style: React.ComponentProps<NavigationBackControl>['style']; testID: string; onBackRef: React.RefObject<() => void> }>) {
+const styles = StyleSheet.create(() => ({
+    // The small arrow stands on the title's edge itself; it has no wide glyph box to pull back.
+    quiet: { marginLeft: 0 },
+    // Long words shorten with the line they stand on.
+    words: { flexShrink: 1, minWidth: 0 },
+}));
+
+function PageBackControl(props: Readonly<{ style: React.ComponentProps<NavigationBackControl>['style']; testID: string; words: string | undefined; onBackRef: React.RefObject<() => void> }>) {
     const { theme } = useUnistyles();
     // A retained destination that is not in front must not draw (or publish) a Back of its own.
     const focused = useDestinationFocus();
+    const phone = useDeviceType() === 'phone';
     return focused ? (
-        <View style={props.style}>
-            <DefaultBackButton testID={props.testID} tintColor={theme.colors.text.primary} onPress={() => props.onBackRef.current()} />
+        <View style={[props.style, props.words ? styles.words : null, props.words && !phone ? styles.quiet : null]}>
+            <DefaultBackButton testID={props.testID} tintColor={theme.colors.text.primary} onPress={() => props.onBackRef.current()}
+                {...(props.words ? { label: props.words, labelRole: phone ? 'title' : 'quiet', accessibilityLabel: props.words } : {})} />
         </View>
     ) : null;
 }
@@ -30,14 +39,15 @@ function PageBackControl(props: Readonly<{ style: React.ComponentProps<Navigatio
  * The Back a hosted page hands to `NavigationBackChromeProvider`. A web workspace body has no native
  * header, so the page header draws this on the title line (and the phone's retained bar takes it when
  * it shows the title). The control keeps its identity across renders; `onBack` is read when pressed.
+ * `words` name the place the press leads to, seen and spoken; without them Back is the bare arrow.
  */
-export function usePageBackControl(testID: string, onBack: () => void): NavigationBackControl {
+export function usePageBackControl(testID: string, onBack: () => void, words?: string): NavigationBackControl {
     const onBackRef = React.useRef(onBack);
     onBackRef.current = onBack;
-    return React.useCallback(
-        ({ style }) => <PageBackControl style={style} testID={testID} onBackRef={onBackRef} />,
-        [testID],
-    );
+    return React.useMemo(() => Object.assign(
+        ({ style }: React.ComponentProps<NavigationBackControl>) => <PageBackControl style={style} testID={testID} words={words} onBackRef={onBackRef} />,
+        words ? { words } : {},
+    ), [testID, words]);
 }
 
 /**
@@ -48,19 +58,37 @@ export function usePageBackControl(testID: string, onBack: () => void): Navigati
  * Null on wider hosts, which keep whatever Back they inherit.
  */
 export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'): NavigationBackControl | null {
+    return usePhoneDestinationBackActions(testID, fallbackHref)?.control ?? null;
+}
+
+export function usePhoneDestinationBackActions(testID: string, fallbackHref: Href = '/') {
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
+    const hosted = useDestinationInstanceKey() !== null;
     const pathname = usePathname();
     const catalog = useCompactAppDestinations();
     const mainScreen = phone && pathname ? resolveAppDestinationRoot(catalog, pathname) : null;
     const pinned = usePhoneLauncherDestinationPinned(mainScreen);
     const canReturnToRetained = useOptionalWorkspaceNavigation(workspace =>
         Boolean(workspace && mainScreen && router.canReturnToRetained?.()));
-    const control = usePageBackControl(testID, () => {
+    const onBack = () => {
         if (canReturnToRetained) router.returnToRetained?.();
         else safeRouterBack({ router, fallbackHref });
-    });
-    return phone && (!pinned || canReturnToRetained) ? control : null;
+    };
+    const control = usePageBackControl(testID, onBack);
+    // Wider hosted pages inherit their header, but their body actions still use the tab's router.
+    if (!phone) return hosted ? { control: null, onBack } : null;
+    return !pinned || canReturnToRetained ? { control, onBack } : null;
+}
+
+/**
+ * The Back of a page that heads with the main-screen head: that head carries its own on a main screen
+ * (`PhoneMainTabLine`), so this one is only for a page pushed under it.
+ */
+export function usePhonePushedPageBack(testID: string, fallbackHref?: Href): NavigationBackControl | null {
+    const mainScreen = useIsAppDestinationRootPath(usePathname());
+    const back = usePhoneDestinationBack(testID, fallbackHref);
+    return mainScreen ? null : back;
 }
 
 const backLineStyles = StyleSheet.create(() => ({
@@ -82,8 +110,8 @@ export function PhoneDestinationBackLine(props: Readonly<{ control: NavigationBa
 /**
  * The head line of a whole phone page with no native bar above it (Discussions, Boards): it stands under the
  * status bar, in every state the page shows (its list, or a whole-page state in the list's place). A page it pushes
- * carries its Back there. A pinned main screen has no Back, so it keeps no empty line (owner 11-11: the title sits right
- * under the status bar); only the safe area stays. `page` false (a column beside a page) draws nothing.
+ * carries its Back there. A main screen's Back is its head's (`PhoneMainTabLine`), so it keeps no empty line (owner 11-11:
+ * the title sits right under the status bar); only the safe area stays. `page` false (a column beside a page) draws nothing.
  */
 export function PhonePageBackLine(props: Readonly<{ control: NavigationBackControl | null; page?: boolean }>) {
     const topInset = useChromeSafeAreaInsets().top;

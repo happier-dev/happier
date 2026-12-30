@@ -1,7 +1,10 @@
 import { Modal } from '@/modal';
+import { describeSessionManagedEnds, needsSessionManagedArchiveConfirmation, readSessionManagedEnds } from '@/components/sessions/actions/sessionManagedEndPresentation';
+import { readSessionFolderSubtreeMemberIds } from '@/sync/domains/session/organization/viewState';
 import { t } from '@/text';
 import { resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
+import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutcome';
 
@@ -22,9 +25,11 @@ export function describeSessionFolderWriteFailure(error: unknown, kind: 'section
 }
 
 export function presentSessionFolderWriteFailure(error: unknown): void {
+  // The organization writers already say a full pin list or an unavailable Home in the App's words; a bare code is not a sentence.
+  const said = error instanceof HappyError && error.message !== error.code ? error.message : null;
   Modal.alert(
     readActionApprovalRequestCreatedError(error) ? t('toolView.approvalRequested.title') : t('common.error'),
-    describeSessionFolderWriteFailure(error, 'section', t('errors.unknownError')),
+    describeSessionFolderWriteFailure(error, 'section', said ?? t('errors.unknownError')),
   );
 }
 
@@ -67,9 +72,17 @@ function alertSessionFolderMemberCountUnavailable(): false {
   return false;
 }
 
-export async function confirmSessionFolderArchive(_title: string, count: number | undefined): Promise<boolean> {
+export async function confirmSessionFolderArchive(
+  count: number | undefined,
+  { address, viewState }: Readonly<{
+    address: Parameters<typeof readSessionFolderSubtreeMemberIds>[1];
+    viewState: Parameters<typeof readSessionFolderSubtreeMemberIds>[0];
+  }>,
+): Promise<boolean> {
   if (count === undefined) return alertSessionFolderMemberCountUnavailable();
-  return Modal.confirm(t('sessionsList.sectionArchiveAll'), t('sessionsList.folderArchiveConfirm', { count }),
+  const ends = await readSessionManagedEnds(address.serverId, readSessionFolderSubtreeMemberIds(viewState, address));
+  const consequences = needsSessionManagedArchiveConfirmation(ends) ? describeSessionManagedEnds(ends) : [];
+  return Modal.confirm(t('sessionsList.sectionArchiveAll'), [t('sessionsList.folderArchiveConfirm', { count }), ...consequences].join('\n\n'),
     { confirmText: t('sessionInfo.archive'), cancelText: t('common.cancel') });
 }
 

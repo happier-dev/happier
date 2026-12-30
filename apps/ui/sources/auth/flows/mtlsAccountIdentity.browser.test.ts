@@ -17,12 +17,14 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const app = 'https://app.example.test';
 const gateway = 'https://certificate-home.example.test:8443/happier';
 const callback = `${app}/mtls?accountIdentity=1`;
-const browserStart = `${gateway}/v1/auth/mtls/start?handoffReference=syntheticReference`;
+const preparedPath = '/v1/auth/mtls/start?handoffReference=syntheticReference';
+const browserStart = `${gateway}${preparedPath}`;
 const pending = 'pendingBoundBrowserCode';
 const verifiedName = 'Home-verified certificate name';
 const accountId = 'account-browser-review';
 
 afterEach(() => {
+    vi.mocked(openAuthSessionAsync).mockReset();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -41,6 +43,7 @@ describe('cross-origin certificate Account review', () => {
             const purpose = `account_identity_${intent}`;
             const calls: string[] = [];
             let proofHash: string | undefined;
+            let startUrl = `https://unrelated.example.test:8443/happier${preparedPath}`;
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=mtls-required` });
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'dismiss' as never });
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=invalid-code` });
@@ -63,7 +66,7 @@ describe('cross-origin certificate Account review', () => {
                     expect(body).toEqual({ purpose, proofHash: expect.stringMatching(/^[0-9a-f]{64}$/), returnTo: callback });
                     proofHash = body.proofHash;
                     calls.push('prepare browser');
-                    return Response.json({ startUrl: browserStart });
+                    return Response.json({ startUrl });
                 }
                 expect(body).toEqual({ purpose, code: pending, proof: expect.any(String) });
                 expect(createHash('sha256').update(body.proof).digest('hex')).toBe(proofHash);
@@ -90,6 +93,11 @@ describe('cross-origin certificate Account review', () => {
                 assertCurrent() {},
                 intent,
             };
+            await expect(beginMtlsIdentityConnection(input)).resolves.toEqual({ kind: 'failed', reason: 'destination_unavailable' });
+            expect(openAuthSessionAsync).not.toHaveBeenCalled();
+            expect(calls.splice(0)).toEqual(['prepare browser']);
+            startUrl = intent === 'connect' ? preparedPath : browserStart;
+
             // The browser came back without a certificate: the person hears that, and nothing was read or claimed.
             await expect(beginMtlsIdentityConnection(input)).resolves.toEqual({ kind: 'failed', reason: 'certificate_required' });
             expect(calls.splice(0)).toEqual(['prepare browser']);

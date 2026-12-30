@@ -352,6 +352,7 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
         let listActionCalls = 0;
         const rawFindings = Array.from({ length: findingCount }, (_, i) => ({
             recordKey: `stmt-${i}`,
+            normalizedShape: `SELECT "fixture_${i}"`,
             reason: 'slow',
             dismissalKey: `${String(i).padStart(4, '0')}${'A'.repeat(39)}`,
             summary: { records: 1, calls: String(i + 10), totalTimeMs: 50, rows: '10' },
@@ -367,7 +368,7 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             summary: { records: findingCount, calls: '300', totalTimeMs: 1500, rows: '300' },
         };
         const findingsResponse = projectNativeJsonValueForTransport(
-            DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: rawFindings }),
+            DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: rawFindings, completeness: { complete: true } }),
         );
         const detailResponse = (recordKey: string) => projectNativeJsonValueForTransport({
             ok: true as const,
@@ -462,7 +463,7 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             expect(settledReads).toBeGreaterThanOrEqual(1);
             expect(settledReads).toBeLessThanOrEqual(3);
 
-            const names = (await mounted.getAllByRole('button')).map(el => el.name ?? '').filter(name => name.includes('calls'));
+            const names = (await mounted.getAllByRole('button')).map(el => el.name ?? '').filter(name => name.startsWith('SELECT'));
             expect(names.length).toBeGreaterThanOrEqual(6);
             for (const name of names.slice(0, 6)) {
                 // A finding opens over its list at this width; its Back names the list.

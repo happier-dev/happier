@@ -21,9 +21,9 @@ afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); 
 
 const found = SkillFoundListResultV1Schema.parse({ scannedAt: 1_700_000_000_000, roots: [], items: [
   { name: 'held', description: null, path: '/skills/held', digest: 'a', agents: ['claude'], scope: 'user',
-    inLibrary: 'held', masksLibrary: false, happierInstalled: true, pluginOwned: null },
+    inLibrary: 'held', masksLibrary: false, happierInstalled: true, managedSkillId: 'held', pluginOwned: null },
   { name: 'native', description: 'A native skill.', path: '/skills/native', digest: 'b', agents: ['claude', 'codex'], scope: 'user',
-    inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
+    inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
 ] });
 
 async function openHome() {

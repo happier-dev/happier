@@ -8,6 +8,7 @@ import {
     PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1,
     type PluginSettingsContributionV2,
 } from '@happier-dev/protocol';
+import * as schemaValidation from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -63,6 +64,7 @@ describe('retired Settings fields are never pruned', () => {
         await storage.daemon.set(PLUGIN_SETTINGS_STORAGE_KEY, { t: 'happier_plugin_settings_record_v1', revision: 3,
             retired: true, values: { config: { name: 'retained', retired: true, metadata: { nested: { retained: true } } }, oldField: { opaque: true } },
         });
+        const storedAdapters = vi.spyOn(schemaValidation, 'createPluginJsonSchemaZodValueAdapter');
         const model = createStablePluginSettingsModel({ pluginId: 'acme.plugin', contribution: {
             id: 'preferences', version: 1, title: 'Preferences', target: { kind: 'plugin' }, scope: 'daemon',
             fields: [
@@ -74,7 +76,13 @@ describe('retired Settings fields are never pruned', () => {
             broker: createStablePluginEventsBroker(),
         });
         const service = owner.bind({ model, seed: seed(() => true) });
-        await expect(service.get('config')).resolves.toEqual({ name: 'retained', metadata: { nested: { retained: true } } });
+        try {
+            expect(storedAdapters).not.toHaveBeenCalled();
+            await expect(service.get('config')).resolves.toEqual({ name: 'retained', metadata: { nested: { retained: true } } });
+            expect(storedAdapters).toHaveBeenCalledTimes(1);
+        } finally {
+            storedAdapters.mockRestore();
+        }
         await expect(service.set('config', { name: 'new', retired: true })).rejects.toMatchObject({ code: 'plugin_settings_validation_failed' });
         await service.set('enabled', true);
         expect(await storage.daemon.get(PLUGIN_SETTINGS_STORAGE_KEY)).toEqual({ t: 'happier_plugin_settings_record_v1', revision: 4,

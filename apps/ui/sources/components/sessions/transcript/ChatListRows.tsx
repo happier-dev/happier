@@ -150,7 +150,7 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     signature: TranscriptItemHeightValiditySignature;
     /** Drawn inside the measured content: the space a run row leaves before its neighbour (`transcriptRowRhythm.ts`). */
     contentStyle?: StyleProp<ViewStyle>;
-    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyHeaders`). */
     foldBody?: boolean;
     /** The message in the row below this one: when it is selected, this row draws the top of its tint (`MessageSelectionTintLead`). */
     selectionLeadMessageId?: string;

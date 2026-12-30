@@ -5,7 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
@@ -25,7 +25,7 @@ afterEach(() => {
     // duplicates its large schema/module graph and exhausts the worker heap.
 });
 
-async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; homeId?: string; contentRoot?: Uint8Array }>) {
+async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; homeId?: string; contentRoot?: Uint8Array; sessionDataKey?: Uint8Array }>) {
     vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `follow-${crypto.randomUUID()}`);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const { upsertServerProfile, setServerProfileIdentityForUrl, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
@@ -78,7 +78,9 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; 
     const ownerMetadata = options?.accountEncryption === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
-        ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
+        // A current Session names the key its owner's device made for it.
+        ownerMetadata: { ...currentSession.ownerMetadata.v, ...(options.sessionDataKey
+            ? { sessionKeyDigest: computeSessionKeyDigestV1('same', options.sessionDataKey) } : {}) }, randomBytes: tweetnacl.randomBytes,
     }) : currentSession.ownerMetadata;
     const [encryptedShared] = options?.accountEncryption === 'e2ee'
         ? await new AES256Encryption(new Uint8Array(32).fill(11)).encrypt([{ v: 1 }]) : [];
@@ -90,7 +92,7 @@ describe('Session access exact Account transport', () => {
     it('opens an exact transferable Session key on the interactive worker for sharing', async () => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { createFakeCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker');
-        const { readTransferableSessionDataKey } = await import('@/sync/encryption/readTransferableSessionDataKey');
+        const { readTransferableSessionKey } = await import('@/sync/encryption/readTransferableSessionDataKey');
         const { encodeBase64 } = await import('@/encryption/base64');
         const encryption = await Encryption.create(new Uint8Array(32).fill(87));
         const expected = new Uint8Array(32).fill(88);
@@ -105,7 +107,8 @@ describe('Session access exact Account transport', () => {
                 return worker.decryptDataKeyEnvelopeV1(request);
             },
         }, routing: { mode: 'auto', minPayloadBytes: 0 } });
-        await expect(readTransferableSessionDataKey({ encryption, session })).resolves.toEqual(expected);
+        const opened = await readTransferableSessionKey({ encryption, session });
+        expect(opened?.dataKey).toEqual(expected);
         expect(openings).toEqual([{ workClass: 'interactive', count: 1 }]);
     });
     it.each([true, false])('presents only a confirmed rollback without replaying the physical mutation (strict=%s)', async (strict) => {
@@ -304,7 +307,9 @@ describe('Session access exact Account transport', () => {
         recordRevision = 'ssr1.AAAACHN5c3JlY18xAAAAAg';
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'ready', visualCount: 1, networkVisualCount: 1 });
         recordRevision = 'ssr1.AAAACHN5c3JlY18yAAAAAg';
-        await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({
+            status: 'ready', visualCount: 0, networkVisualCount: 0, policies: [],
+        });
         // Removed and published again under the same ID: a new record, shown only at its own place.
         repeated = true;
         recordRevision = repeatedRevision = 'ssr1.AAAACHN5c3JlY18yAAAAAg';
@@ -330,6 +335,43 @@ describe('Session access exact Account transport', () => {
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
         expect(item.source.requestedCapabilities).toEqual({ network: 'open', networkOrigins: [] });
     });
+    it('reviews an online encrypted Session with no published visual references without opening unreferenced content', async () => {
+        const sessionDataKey = new Uint8Array(32).fill(11);
+        const env = await setup({ accountEncryption: 'e2ee', sessionDataKey });
+        const { createSessionAccessClient } = await import('./sessionAccessApi');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const dataEncryptionKey = sealLegacySessionDataKeyEnvelopeFixtureV1(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
+        let hasMore = true;
+        let olderReference: null | undefined = null;
+        env.request.mockImplementation(async url => {
+            const address = new URL(url);
+            if (address.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (address.pathname === '/v2/sessions/same') return Response.json({
+                session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: 'same' }),
+                    encryptionMode: 'e2ee', dataEncryptionKey, ownerMetadata: env.ownerMetadata, metadata: env.sharedMetadata, active: true },
+            });
+            if (address.pathname.endsWith('/messages')) {
+                const older = address.searchParams.has('beforeSeq');
+                return Response.json({ messages: [{ id: older ? 'older' : 'newer', seq: older ? 1 : 2, createdAt: 1,
+                    content: { t: 'encrypted', c: 'AQID' },
+                    surfaceItemReference: older ? olderReference : null }],
+                    hasMore: !older && hasMore, nextBeforeSeq: !older && hasMore ? 2 : null });
+            }
+            throw new Error(`Unexpected public consequence request ${address.pathname}`);
+        });
+        const client = createSessionAccessClient({
+            scope: { serverId: env.target.id, accountId: 'target-account' }, sessionId: 'same', availability: 'available',
+        });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({
+            status: 'ready', visualCount: 0, networkVisualCount: 0, policies: [],
+        });
+        olderReference = undefined;
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({ status: 'unavailable' });
+        hasMore = false;
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'ready', visualCount: 0 });
+    });
+
     it('uses the descriptor transport for explicit Team context changes', async () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
@@ -424,7 +466,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const [{ openEncryptedDataKeyEnvelopeV1}, { signAccountContentKeyBindingV1}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/crypto/accountContentKeyBindingV1')]);
         const sessionDataKey = new Uint8Array(32).fill(11);
         const callerEnvelope = encryptDataKeyForRecipientV0(
@@ -508,7 +550,8 @@ describe('Session access exact Account transport', () => {
         const homeId = `srv_${crypto.randomUUID()}`;
         const contentRoot = new Uint8Array(32).fill(13);
         await import('@/sync/syncEngine');
-        const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot });
+        const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot,
+            ...(proof === 'rotated recipient and legacy owner' ? {} : { sessionDataKey: new Uint8Array(32).fill(11) }) });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -660,7 +703,7 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         // A Saved Secret, Workflow or Machine key this Account can open, named as the Session's.
         const foreignResourceKey = new Uint8Array(32).fill(0x5a);
@@ -721,7 +764,7 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11);
         const callerEnvelope = encryptDataKeyForRecipientV0(
@@ -771,6 +814,59 @@ describe('Session access exact Account transport', () => {
     });
 
     it.each([
+        { level: 'view', refusal: { code: 'session_access_forbidden' } },
+        { level: 'edit', refusal: { code: 'session_access_forbidden' } },
+        { level: null, refusal: { errorCode: 'not_found', httpStatus: 404 } },
+    ] as const)('reports the grant refusal for a caller with Session access $level', async ({ level, refusal }) => {
+        await import('@/sync/syncEngine');
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { projectLegacySessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
+        const key = new Uint8Array(32).fill(11);
+        const callerEnvelope = sealLegacySessionDataKeyEnvelopeFixtureV1(key, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
+        const writes: string[] = [];
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            const method = init?.method ?? 'GET';
+            if (method === 'PATCH' || method === 'POST' && path === '/v2/sessions/access-grants/set') {
+                writes.push(path);
+            }
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v2/sessions/same' && method === 'PATCH') {
+                if (level === 'view') return Response.json({ error: 'Forbidden' }, { status: 403 });
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
+            }
+            if (path === '/v2/sessions/same') {
+                if (level === null) return Response.json({ error: 'Session not found' }, { status: 404 });
+                return Response.json({ session: {
+                    id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
+                    encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
+                    metadataLayoutVersion: 1, metadataVersion: 1, metadata: env.sharedMetadata,
+                    agentStateVersion: 1, agentState: null, share: { accessLevel: level, canApprovePermissions: false },
+                    effectiveAccess: {
+                        v: 1, level, sources: [{ kind: 'direct', shareId: 'share-1' }],
+                        capabilities: projectLegacySessionAccessCapabilitiesV1({ level, canApprovePermissions: false }),
+                    },
+                } });
+            }
+            if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
+            if (path === '/v2/sessions/access-grants/set') {
+                return Response.json({ error: 'session_access_forbidden' }, { status: 403 });
+            }
+            throw new Error(`Unexpected ${method} ${path}`);
+        });
+
+        await expect(executeSessionAccessHttpAction({
+            scope: { serverId: env.target.id, accountId: 'target-account' },
+            availability: 'available', actionId: 'session.access.grant.set',
+            input: { sessionId: 'same', subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false },
+        })).rejects.toMatchObject(refusal);
+        expect(writes).toEqual([]);
+    });
+
+    it.each([
         ['session.access.grant.set', { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false },
             { changed: true, grant: { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false } }],
         ['session.access.context.set', { primaryTeamId: 'team-1' }, { changed: true, primaryTeamId: 'team-1' }],
@@ -782,7 +878,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const sessionDataKey = new Uint8Array(32).fill(14);
         const cipher = new AES256Encryption(sessionDataKey);
         const metadata = encodeBase64((await cipher.encrypt([{ v: 1 }]))[0]!, 'base64');
@@ -848,7 +944,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const sessionDataKey = new Uint8Array(32).fill(15);
         const cipher = new AES256Encryption(sessionDataKey);
         const metadata = encodeBase64((await cipher.encrypt([{ v: 1,
@@ -886,12 +982,31 @@ describe('Session access exact Account transport', () => {
             .toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['other'] } });
     }, 180_000);
 
+    it('sends the Stop condition and keeps the encrypted audience after a guarded no-op', async () => {
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const subject = { kind: 'account', accountId: 'recipient' } as const;
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            expect(path).toBe('/v2/sessions/access-grants/remove');
+            expect(JSON.parse(String(init?.body))).toEqual({ sessionId: 'same', subject, onlyUnapprovedView: true });
+            return Response.json({ changed: false, subject });
+        });
+        await expect(executeSessionAccessHttpAction({
+            scope: { serverId: env.target.id, accountId: 'target-account' }, availability: 'available',
+            actionId: 'session.access.grant.remove', input: { sessionId: 'same', subject, onlyUnapprovedView: true },
+        })).resolves.toEqual({ changed: false, subject });
+        const requests = env.request.mock.calls.map(([url]) => new URL(url).pathname);
+        expect(requests.filter(path => path.startsWith('/v2/sessions/'))).toEqual(['/v2/sessions/access-grants/remove']);
+    });
+
     it.each([null, 'team-1'])('seals the share statement before the next delivery after the last Team route ends (main Team %s)', async (primaryTeam) => {
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { shareStatementAdmitsAudienceAccountV1 } = await import('@happier-dev/protocol/teams/shareStatementV1');
         const { SessionSharedMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const sessionDataKey = new Uint8Array(32).fill(16);
@@ -972,7 +1087,7 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(14);
         const callerEnvelope = encryptDataKeyForRecipientV0(
@@ -1036,11 +1151,11 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { Encryption } = await import('@/sync/encryption/encryption');
         const secureRandom = await import('@/platform/cryptoRandom');
-        const directShare = await import('@/sync/encryption/directShareEncryption');
+        const directShare = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11); // opens the fixture's shared metadata
-        const callerEnvelope = directShare.encryptDataKeyForRecipientV0(
+        const callerEnvelope = directShare.sealLegacySessionDataKeyEnvelopeFixtureV1(
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
@@ -1203,7 +1318,7 @@ describe('Session access exact Account transport', () => {
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const callerEnvelope = encryptDataKeyForRecipientV0(
             new Uint8Array(32).fill(11),
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
@@ -1348,7 +1463,8 @@ describe('Session access exact Account transport', () => {
             if (path.includes('/account/encryption')) return new Response(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
             if (path === '/v2/sessions/same') return new Response(JSON.stringify({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 0, active: true, activeAt: 2,
-                encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1, metadata: '{}',
+                encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1, metadataLayoutVersion: 1,
+                metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata,
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
@@ -1411,7 +1527,7 @@ describe('Session access exact Account transport', () => {
         const { Modal } = await import('@/modal');
         vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
         const env = await setup({ accountEncryption: mode });
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { encodeBase64 } = await import('@/encryption/base64');
         const callerEnvelope = encryptDataKeyForRecipientV0(new Uint8Array(32).fill(11),
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
@@ -1428,7 +1544,7 @@ describe('Session access exact Account transport', () => {
                     encryptionMode: mode, metadataVersion: 1,
                     ...(mode === 'e2ee'
                         ? { dataEncryptionKey: callerEnvelope, metadataLayoutVersion: 1, metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata }
-                        : { dataEncryptionKey: null, metadata: '{}' }),
+                        : { dataEncryptionKey: null, metadataLayoutVersion: 1, metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata }),
                     agentStateVersion: 1, agentState: null, share: null,
                 } }));
             }

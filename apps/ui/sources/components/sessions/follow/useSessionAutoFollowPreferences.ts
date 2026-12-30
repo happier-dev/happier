@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, type SessionAutoFollowPreferencesPatchV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
@@ -27,17 +27,18 @@ import {
  * save that settles after a refresh) then applies that change to the current confirmed value instead
  * of resurrecting the rest of a stale object.
  */
-export type SessionAutoFollowPreferencesIntent = Readonly<{ patch: Partial<SessionAutoFollowPreferencesV1> }>;
+export type SessionAutoFollowPreferencesIntent = Readonly<{ patch: SessionAutoFollowPreferencesPatchV1 }>;
+type PreferencesFailure = Extract<Awaited<ReturnType<typeof sessionAutoFollowPreferencesSet>>, { kind: 'failed' }>;
 export type SessionAutoFollowPreferencesSaveOutcome =
     | Readonly<{ kind: 'saved'; previous: SessionAutoFollowPreferencesIntent; value: SessionAutoFollowPreferencesV1 }>
-    | Readonly<{ kind: 'failed'; cause: Extract<Awaited<ReturnType<typeof sessionAutoFollowPreferencesSet>>, { kind: 'failed' }>
+    | Readonly<{ kind: 'failed'; cause: PreferencesFailure
         | Readonly<{ kind: 'exception'; cause: unknown }> }>
     | Readonly<{ kind: 'unchanged' }>;
 
 function reduceAutoFollowMutation(
-    state: SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent>,
-    event: SessionFollowMutationIntentEvent<SessionAutoFollowPreferencesIntent>,
-): SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent> {
+    state: SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']>,
+    event: SessionFollowMutationIntentEvent<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']>,
+): SessionFollowMutationIntentState<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']> {
     return reduceSessionFollowMutationIntent(state, event);
 }
 
@@ -54,7 +55,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
     // and leave an error row with nothing to retry.
     const [mutation, dispatchMutation] = React.useReducer(
         reduceAutoFollowMutation,
-        createIdleSessionFollowMutationIntent<SessionAutoFollowPreferencesIntent>(),
+        createIdleSessionFollowMutationIntent<SessionAutoFollowPreferencesIntent, PreferencesFailure['error']>(),
     );
     const preferencesRef = React.useRef(preferences);
     preferencesRef.current = preferences;
@@ -85,7 +86,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
             setPreferences(result.value);
             dispatchMutation({ kind: 'refreshed' });
         } else {
-            dispatchMutation({ kind: 'failed', error: true });
+            dispatchMutation({ kind: 'failed', error: result.error });
         }
     }, [enabled, serverId]);
 
@@ -152,8 +153,14 @@ export function useSessionAutoFollowPreferences(serverId: string) {
         }
         const changedFields = (Object.keys(combinedIntent.patch) as (keyof SessionAutoFollowPreferencesV1)[])
             .filter(field => !sameStrictJsonValue(base[field], combinedIntent.patch[field]));
-        if (changedFields.length === 0) return Promise.resolve({ kind: 'unchanged' });
         const noticeKey = `follow-preferences:${serverId}`;
+        if (changedFields.length === 0) {
+            if (mutationRef.current.failed) {
+                dispatchMutation({ kind: 'succeeded' });
+                retirePresentationNotice(noticeKey);
+            }
+            return Promise.resolve({ kind: 'unchanged' });
+        }
         retirePresentationNotice(noticeKey);
         const operation = {};
         currentOperation.current = operation;
@@ -161,24 +168,32 @@ export function useSessionAutoFollowPreferences(serverId: string) {
         desiredRef.current = combinedIntent;
         setSaving(true);
         // A second section edit keeps the exact failed fields until a write applies them.
-        // The confirmed Home baseline still supplies every neighbouring field at retry time.
+        // The Home applies these fields to the latest saved preferences.
         dispatchMutation({ kind: 'started', intent: combinedIntent });
         const pending = (async (): Promise<SessionAutoFollowPreferencesSaveOutcome> => {
             try {
                 let confirmed = base;
-                const previousPatch: Partial<SessionAutoFollowPreferencesV1> = {};
+                const previousPatch: SessionAutoFollowPreferencesPatchV1 = {};
                 while (true) {
                     const desired = desiredRef.current!;
                     const fields = (Object.keys(desired.patch) as (keyof SessionAutoFollowPreferencesV1)[])
                         .filter(field => !sameStrictJsonValue(confirmed[field], desired.patch[field]));
-                    for (const field of fields) {
-                        if (!Object.hasOwn(previousPatch, field)) Object.assign(previousPatch, { [field]: confirmed[field] });
-                    }
                     if (fields.length === 0) break;
-                    const result = await sessionAutoFollowPreferencesSet(serverId, { ...confirmed, ...desired.patch });
+                    const patch: SessionAutoFollowPreferencesPatchV1 = {};
+                    for (const field of fields) {
+                        Object.assign(patch, { [field]: desired.patch[field] });
+                        if (!Object.hasOwn(previousPatch, field)) {
+                            const previous = confirmed[field]
+                                ?? (field in DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1
+                                    ? DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1[field as keyof typeof DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1]
+                                    : undefined);
+                            Object.assign(previousPatch, { [field]: previous });
+                        }
+                    }
+                    const result = await sessionAutoFollowPreferencesSet(serverId, patch);
                     if (currentOperation.current !== operation) return { kind: 'unchanged' };
                     if (result.kind !== 'ok') {
-                        dispatchMutation({ kind: 'failed', error: true });
+                        dispatchMutation({ kind: 'failed', error: result.error });
                         return { kind: 'failed', cause: result };
                     }
                     confirmed = result.value;
@@ -200,7 +215,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
                     } } });
                 return { kind: 'saved', previous, value: confirmed };
             } catch (cause) {
-                if (currentOperation.current === operation) dispatchMutation({ kind: 'failed', error: true });
+                if (currentOperation.current === operation) dispatchMutation({ kind: 'failed', error: 'unavailable' });
                 return { kind: 'failed', cause: { kind: 'exception', cause } };
             } finally {
                 if (currentOperation.current === operation) {
@@ -224,7 +239,7 @@ export function useSessionAutoFollowPreferences(serverId: string) {
         enabled,
         online,
         saving,
-        error: mutation.error !== null,
+        error: mutation.error,
         confirmed: preferences,
         failed: mutation.failed,
         // A failed intent stays with Retry; the control returns to the confirmed Home value.

@@ -168,14 +168,14 @@ describe("W31-L Prometheus hot-path pre-bound label handle & scrape cost contrac
         const lookupSpy = vi.spyOn(rpcTargetLookupDurationHistogram, "observe");
 
         for (let i = 0; i < 30; i += 1) {
-            observeRpcCall({ method: "sess_123:ping", durationMs: 4, result: "ok" });
-            observeRpcTargetLookup({ method: "mach_1:exec", durationMs: 1, result: "resolved" });
+            observeRpcCall({ scope: "session", durationMs: 4, result: "ok" });
+            observeRpcTargetLookup({ scope: "machine", durationMs: 1, result: "resolved" });
         }
-        recordRpcRegistration("userMethod");
-        recordRpcUnregistration("userMethod");
-        recordRpcCallFailure("sess_123:ping", "forbidden");
-        recordRpcMethodNotAvailable("mach_1:exec");
-        recordRpcSelfCallRejection("userMethod");
+        recordRpcRegistration("user");
+        recordRpcUnregistration("user");
+        recordRpcCallFailure("session", "forbidden");
+        recordRpcMethodNotAvailable("machine");
+        recordRpcSelfCallRejection("user");
         recordSocketClusterFetchSockets({ durationMs: 2, result: "ok" });
 
         expect(callsSpy).toHaveBeenCalledTimes(0);

@@ -47,7 +47,7 @@ import {
     decodeStoredSessionMessage,
     encodeSessionMessageContentForStorage,
 } from "@/storage/sessionMessageContent";
-import { LRUSet, LRUTtlMap } from "@/utils/collections/lru";
+import { LRUTtlMap } from "@/utils/collections/lru";
 
 async function readPromValue(name: string, labels: Record<string, string>, metricName?: string): Promise<number> {
     const metrics = await register.getMetricsAsJSON();
@@ -406,7 +406,7 @@ describe("W76-SERVER-A22-FLAMES cost contracts & parity", () => {
         expect(displayResult === undefined || !("owner" in displayResult)).toBe(true);
     });
 
-    it("Flame #10 & #1b: LRUTtlMap, LRUSet, and orderAsDeclared preserve exact ordering, TTL, and key-order contracts", () => {
+    it("Flame #10 & #1b: LRUTtlMap and orderAsDeclared preserve exact ordering, TTL, and key-order contracts", () => {
         const lru = new LRUTtlMap<string, number>({ maxSize: 3, ttlMs: 60_000 });
         lru.set("a", 1);
         lru.set("b", 2);
@@ -416,14 +416,6 @@ describe("W76-SERVER-A22-FLAMES cost contracts & parity", () => {
         lru.set("d", 4);
         expect(lru.get("b")).toBeUndefined();
         expect(Array.from(lru.entries())).toEqual([["c", 3], ["a", 1], ["d", 4]]);
-
-        const set = new LRUSet<string>(2);
-        set.add("x");
-        set.add("y");
-        expect(set.has("y")).toBe(true);
-        set.add("z");
-        expect(set.has("x")).toBe(false);
-        expect(set.toArray()).toEqual(["z", "y"]);
 
         const schema = z.looseObject({
             a: z.string(),

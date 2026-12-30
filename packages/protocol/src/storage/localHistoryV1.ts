@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { StorageItemRefV1Schema, StorageItemV1Schema } from './storageV1.js';
+import { PileApplyResultV1Schema, StorageItemRefV1Schema, StorageItemV1Schema } from './storageV1.js';
 import { ExternalSessionsSourceSchema } from '../sessions/external/sourceCatalog.js';
 
 export const LOCAL_HISTORY_NOTICE_DAYS = 7;
@@ -38,8 +38,14 @@ export const LocalHistorySessionRowV1Schema = lazyZodSchema(() => z.strictObject
 export type LocalHistorySessionRowV1 = z.infer<typeof LocalHistorySessionRowV1Schema>;
 
 const retentionChange = () => ({ source: LocalHistorySourceV1Schema, days: period() });
+export const LocalHistoryManagementCapabilityV1Schema = lazyZodSchema(() => z.discriminatedUnion('allowed', [
+    z.strictObject({ allowed: z.literal(true) }),
+    z.strictObject({ allowed: z.literal(false), reason: z.enum(['codex_retained_by_rule', 'database_store', 'agent_retention']) }),
+]));
+export type LocalHistoryManagementCapabilityV1 = z.infer<typeof LocalHistoryManagementCapabilityV1Schema>;
 export const LocalHistoryStatusInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...target(), includeTotals: z.optional(z.boolean()),
+    includeCleanupCapabilities: z.optional(z.literal(true)),
     retentionPreview: z.optional(z.strictObject(retentionChange())),
 }));
 export type LocalHistoryStatusInputV1 = z.infer<typeof LocalHistoryStatusInputV1Schema>;
@@ -49,6 +55,8 @@ export const LocalHistoryStatusResultV1Schema = lazyZodSchema(() => z.strictObje
         canKeep: z.boolean(), retention: z.nullable(AgentLocalHistoryRetentionV1Schema),
         /** Why the Agent's cleanup period could not be read; `retention` is then null. */
         unavailableCode: z.optional(text()),
+        bulkRemove: z.optional(LocalHistoryManagementCapabilityV1Schema),
+        cleanup: z.optional(LocalHistoryManagementCapabilityV1Schema),
         olderThanDays: z.nullable(days()), count: z.nullable(count()), sizeBytes: z.nullable(count()),
     })),
     keptDueAtMs: z.nullable(count()), retentionPreviewCount: z.optional(count()),
@@ -86,6 +94,24 @@ export const LocalHistoryRetentionSetInputV1Schema = lazyZodSchema(() => z.stric
 export type LocalHistoryRetentionSetInputV1 = z.infer<typeof LocalHistoryRetentionSetInputV1Schema>;
 export const LocalHistoryRetentionSetResultV1Schema = lazyZodSchema(() => z.strictObject({
     currentDays: z.nullable(days()), never: z.boolean(),
+}));
+export const LocalHistoryCleanupPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...target(), agentId: text(), olderThanDays: days(),
+}));
+export type LocalHistoryCleanupPreviewInputV1 = z.infer<typeof LocalHistoryCleanupPreviewInputV1Schema>;
+export const LocalHistoryCleanupPreviewResultV1Schema = lazyZodSchema(() => z.strictObject({
+    count: count(), bytes: count(), reviewedBatch: z.optional(text()), annotationsIncomplete: z.optional(z.boolean()),
+}));
+export const LocalHistoryCleanupSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...target(), agentId: text(), olderThanDays: z.nullable(days()), expectedCurrentDays: z.optional(z.nullable(days())),
+    /** The Action fills this from the same pile expectations shown in its review. */
+    reviewedBatch: z.optional(text()),
+}));
+export type LocalHistoryCleanupSetInputV1 = z.infer<typeof LocalHistoryCleanupSetInputV1Schema>;
+export const LocalHistoryCleanupSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+    olderThanDays: z.nullable(days()), applied: z.nullable(PileApplyResultV1Schema),
+    /** The period was saved, but the reviewed immediate move did not return a result. */
+    applicationFailure: z.optional(z.strictObject({ errorCode: text() })),
 }));
 
 /** A shorter policy admits sessions that were previously kept. */

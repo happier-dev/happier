@@ -11,15 +11,25 @@ export function markWorkspaceScmCommitSelectionPaths(
     paths: string[],
     selectedAt: number = Date.now(),
 ): boolean {
+    const patches = workspace.scmCommitSelectionPatches;
+    let removedPatch = false;
     let changed = false;
     for (const path of paths) {
-        if (!path || workspace.scmCommitSelection?.[path] === selectedAt) continue;
+        if (!path) continue;
+        if (patches && Object.hasOwn(patches, path)) {
+            delete patches[path];
+            removedPatch = true;
+        }
+        if (workspace.scmCommitSelection?.[path] === selectedAt) continue;
         workspace.scmCommitSelection ??= {};
         workspace.scmCommitSelection[path] = selectedAt;
         changed = true;
     }
-    if (changed) workspace.updatedAt = Date.now();
-    return changed;
+    if (removedPatch && patches && Object.keys(patches).length === 0) {
+        delete workspace.scmCommitSelectionPatches;
+    }
+    if (changed || removedPatch) workspace.updatedAt = Date.now();
+    return changed || removedPatch;
 }
 
 export function unmarkWorkspaceScmCommitSelectionPaths(

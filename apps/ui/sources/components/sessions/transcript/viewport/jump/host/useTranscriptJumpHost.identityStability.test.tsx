@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { readSessionRouteJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 import { createSessionMessagesFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import type { Message } from '@happier-dev/session-core/messages';
 import { buildMessageRouteId } from '@happier-dev/session-core/messages';
@@ -14,6 +15,10 @@ import type { restoreTranscriptJumpEnvironment } from './transcriptJumpHostTestH
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { buildTranscriptTurnsCached } = await import('../../../turnGrouping/buildTranscriptTurns');
+const { buildTranscriptTurnUnits } = await import('../../../turnGrouping/buildTranscriptTurnUnits');
+const { expandTranscriptToolCallGroupsForMessage } = await import('../../../rowHost/useTranscriptToolCallsExpansionState');
+const { projectTranscriptPlanSteps } = await import('../../../planSteps/transcriptPlanSteps');
 const { createTranscriptFindModel } = await import('../../../find/useTranscriptFind');
 const { revealTranscriptFindMatch } = await import('../../../find/revealTranscriptFindMatch');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -30,7 +35,7 @@ function deferred<T>() {
     const promise = new Promise<T>(done => { resolve = done; });
     return { promise, resolve };
 }
-const row = (seq: number, id = 'row-' + seq): ChatTranscriptListItem => ({
+const row = (seq: number, id = 'row-' + seq): Extract<ChatTranscriptListItem, { kind: 'message' }> => ({
     kind: 'message', id, messageId: 'message-' + seq, seq, createdAt: seq,
 });
 let environment: Awaited<ReturnType<typeof restoreTranscriptJumpEnvironment>>;
@@ -298,11 +303,14 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
         read = () => { throw new TypeError('Failed to fetch'); };
         const harness = createTranscriptJumpHostTestHarness();
         const hook = await harness.render({ jumpToSeq: 50 });
-        await vi.waitFor(() => expect(initialReads).toHaveLength(1));
-        await flushHookEffects();
-        await hook.rerender(harness.props({ jumpToSeq: 50, committedMessagesCount: 2, listContentHeight: 1100 }));
+        // Both HTTP attempts belong to the initial route read.
         await vi.waitFor(() => expect(initialReads).toHaveLength(2));
+        await flushHookEffects();
         expect(harness.settledRoutes).toEqual([]);
+        read = () => { harness.rows.current = [row(50)]; return Response.json(transcriptJumpPage(50)); };
+        await hook.rerender(harness.props({ jumpToSeq: 50, committedMessagesCount: 2, listContentHeight: 1100 }));
+        await vi.waitFor(() => expect(harness.settledRoutes).toEqual(['s1']));
+        expect(initialReads).toHaveLength(3);
         await hook.unmount();
     });
 
@@ -557,6 +565,289 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
         expect(replacement.native.activeOperation).toBeNull();
         expect(replacement.native.releases).toEqual(replacement.native.acquisitions);
         await hook.unmount();
+    });
+
+    it.each([true, false])('opens the parent sequence on its own segment (already rendered: %s)', async (loaded) => {
+        const ancestor = { ...row(500, 'ancestor'), messageId: 'message-ancestor' };
+        const parent = row(500, 'parent');
+        read = () => Response.json(transcriptJumpPage(500));
+        const harness = createTranscriptJumpHostTestHarness({ rows: loaded ? [ancestor, parent] : [ancestor] });
+        const fork = { forkMessageMetadataById: {
+            'message-ancestor': { originSessionId: 'ancestor', isReadOnlyContext: true },
+        } };
+        const route = { ...fork, forkedTranscriptEnabled: true, jumpToSeq: 500 };
+        const hook = await harness.render(route);
+        try {
+            if (!loaded) {
+                await vi.waitFor(() => expect(initialReads).toHaveLength(1));
+                expect(harness.native.indexWrites).toEqual([]);
+                harness.rows.current = [ancestor, parent];
+                await hook.rerender(harness.props(route));
+            }
+            await vi.waitFor(() => expect(harness.settledRoutes).toEqual(['s1']));
+            const landing = harness.native.indexWrites.at(-1);
+            expect(landing && harness.renderedRows.current[landing.index]?.id).toBe('parent');
+            expect(initialReads).toHaveLength(loaded ? 0 : 1);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([
+        { loaded: true, hidden: false, folded: false },
+        { loaded: false, hidden: true, folded: false },
+        { loaded: true, hidden: false, folded: true },
+    ])('reveals a pinned message and releases the renderer ($loaded loaded, $hidden hidden, $folded folded)', async ({ loaded, hidden, folded }) => {
+        const ids = folded ? ['answer', 'other-answer'] : ['tool-500', 'tool-501'];
+        const history = ids.map((id, index) => {
+            const seq = 500 + index;
+            const content = folded
+                ? { type: 'text', text: id }
+                : { type: 'tool_use', id: 'call-' + seq, name: 'Bash', input: { command: 'echo ready' } };
+            return {
+                id, seq, localId: null, sidechainId: null, createdAt: seq, updatedAt: seq,
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
+                    type: 'assistant', message: { content: [content] },
+                } } } },
+            };
+        });
+        const steps = folded ? projectTranscriptPlanSteps({
+            v: 1, backendId: 'claude', updatedAt: 1,
+            items: ids.map((id, index) => ({ id, kind: 'todo', origin: 'vendor', status: 'complete',
+                title: id, updatedAt: 1, startedSeq: 499 + index, completedSeq: 500 + index })),
+        }) : null;
+        read = () => Response.json(SessionMessagesPageV1Schema.parse({
+            messages: history, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        }));
+        if (loaded) {
+            await sync.loadOlderMessagesFromCursor('s1', 502);
+            initialReads.length = 0;
+        }
+        const harness = createTranscriptJumpHostTestHarness({ rows: [row(100)] });
+        const getTranscriptDisclosureItems = () => {
+            const stored = getStorage().getState().sessionMessages.s1!;
+            const { turns } = buildTranscriptTurnsCached({
+                cache: null, messageIdsOldestFirst: stored.messageIdsOldestFirst, messagesById: stored.messagesById,
+                groupToolCalls: true, toolCallsGroupStrategy: steps ? 'by_plan_step' : 'consecutive_tools', planSteps: steps,
+            });
+            return turns.map(turn => ({ kind: 'turn' as const, id: turn.id, turn }));
+        };
+        const expandedTools = new Set<string>();
+        const shownTurns = new Set<string>();
+        const openedSteps = new Set<string>();
+        const mutations: string[] = [];
+        const commitRows = (items: ReturnType<typeof getTranscriptDisclosureItems>) => {
+            const stored = getStorage().getState().sessionMessages.s1!;
+            harness.messages.current = stored.messagesById;
+            harness.rows.current = buildTranscriptTurnUnits({
+                items, getMessageById: id => stored.messagesById[id] ?? null, collapsedPreviewCount: 1,
+                isGroupExpanded: ids => ids.some(id => expandedTools.has(id)),
+                toolCalls: hidden ? 'hidden' : undefined, shownToolStepsTurnIds: shownTurns,
+                planSteps: steps ? { steps, runningTurnId: null, resolveDisclosure: ({ step }) => ({
+                    foldable: true, expanded: openedSteps.has(step.id),
+                }) } : null,
+            });
+        };
+        if (loaded) commitRows(getTranscriptDisclosureItems());
+        if (folded) {
+            expect(harness.rows.current.filter(item => item.kind === 'transcript-plan-step'))
+                .toEqual(ids.map(() => expect.objectContaining({ expanded: false })));
+        }
+        const disclosure = {
+            getTranscriptDisclosureItems,
+            revealTranscriptMessage(id: string) {
+                const items = getTranscriptDisclosureItems();
+                const showSteps = [hidden ? (turnId: string) => { shownTurns.add(turnId); } : undefined] as const;
+                expandTranscriptToolCallGroupsForMessage(id, items, request => {
+                    mutations.push(request.toolCallsGroupId);
+                    request.toolMessageIds.forEach(toolId => expandedTools.add(toolId));
+                }, (stepId, expanded) => { if (expanded) openedSteps.add(stepId); }, ...showSteps);
+                commitRows(items);
+            },
+        };
+        const hook = await harness.render({ ...disclosure });
+        try {
+            const result = hook.getCurrent().handleTranscriptNavigationPaneEntryPress({
+                id: 'pin', sessionId: 's1', seq: 500, routeMessageId: 'server:' + ids[0],
+                transcriptBlockIndex: null, kind: folded ? 'pinned-assistant' : 'pinned-tool',
+                role: folded ? 'assistant' : 'tool', label: ids[0]!,
+                promptPreview: null, responsePreview: null, createdAtMs: 500,
+                pinned: true, pinnedAtMs: 1, loaded,
+            });
+            await vi.waitFor(() => {
+                if (folded) expect([...openedSteps]).toEqual([ids[0]]);
+                else expect(mutations).toHaveLength(1);
+            });
+            await hook.rerender(harness.props({ ...disclosure }));
+            await expect(result).resolves.toMatchObject({ status: 'window-rendered' });
+            const landing = harness.native.indexWrites.at(-1);
+            const landedRow = landing ? harness.renderedRows.current[landing.index] : null;
+            expect(landedRow).toMatchObject({ kind: folded ? 'message' : 'tool-group-tool', seq: 500 });
+            expect(harness.scheduler.current.explicitJumpActive).toBe(false);
+            expect(initialReads).toHaveLength(1);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([true, false])('jumps to the plan header with top clearance (expanded: %s)', async (expanded) => {
+        const messages = {
+            prompt: { kind: 'user-text', id: 'prompt', localId: null, seq: 1, createdAt: 1, text: 'Start' },
+            member: { kind: 'agent-text', id: 'member', localId: null, seq: 3, createdAt: 3, text: 'Worked' },
+            later: { kind: 'agent-text', id: 'later', localId: null, seq: 5, createdAt: 5, text: 'Finished' },
+        } satisfies Record<string, Message>;
+        const steps = projectTranscriptPlanSteps({
+            v: 1, backendId: 'claude', updatedAt: 1,
+            items: [{ id: 'work', kind: 'todo', origin: 'vendor', status: 'complete',
+                title: 'Work', updatedAt: 1, startedSeq: 2, completedSeq: 4 }],
+        })!;
+        const turns = buildTranscriptTurnsCached({
+            cache: null, messagesById: messages, messageIdsOldestFirst: Object.keys(messages),
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps: steps,
+        }).turns;
+        const rows = buildTranscriptTurnUnits({
+            items: turns.map(turn => ({ kind: 'turn', id: turn.id, turn })),
+            getMessageById: id => messages[id as keyof typeof messages] ?? null,
+            isGroupExpanded: () => false, collapsedPreviewCount: 0,
+            planSteps: { steps, runningTurnId: null, resolveDisclosure: () => ({ expanded, foldable: true }) },
+        });
+        const header = rows.find(item => item.kind === 'transcript-plan-step');
+        expect(header).toMatchObject({ expanded, seq: 3 });
+        if (header?.kind !== 'transcript-plan-step' || header.seq === null) throw new Error('Missing plan step');
+        const harness = createTranscriptJumpHostTestHarness({ messages, rows });
+        const hook = await harness.render();
+        const target = { kind: 'seq' as const, seq: header.seq, itemId: header.id };
+        try {
+            await expect(hook.getCurrent().jumpToTranscriptTarget(target, {
+                align: { kind: 'top-with-item-offset', itemOffsetPx: 32 }, landingCue: false,
+            })).resolves.toMatchObject({ status: 'scrolled' });
+            expect(harness.native.indexWrites).toEqual([
+                expect.objectContaining({ index: rows.indexOf(header), viewOffset: 32 }),
+            ]);
+            expect(initialReads).toEqual([]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each(['settled', 'exit'] as const)('preserves the history anchor at a clamped %s landing', async (phase) => {
+        const harness = createTranscriptJumpHostTestHarness({
+            rows: [row(42)],
+            messages: { 'message-42': { kind: 'user-text', id: 'message-42', localId: null,
+                createdAt: 42, seq: 42, text: 'Older question' } },
+        });
+        const published: TranscriptViewportChangeState[] = [];
+        const metrics = createTranscriptJumpWebMetrics({ scrollTop: 1500, rows: [{ id: 'row-42', top: 0 }] });
+        harness.metrics.current = metrics;
+        harness.base.pendingJumpSeqViewportPromotionRef.current = {
+            seq: 42, sessionId: 's1', emitViewportChange: state => { published.push(state); },
+        };
+        const hook = await harness.render({ platformOS: 'web', targetWindowHasNewerBeyondRenderedWindow: true });
+        try {
+            if (phase === 'exit') {
+                expect(hook.getCurrent().flushPendingJumpSeqViewportPromotionForExit()?.viewport).toMatchObject({
+                    anchor: { itemId: 'row-42', seq: 42 }, isPinned: false, shouldRestoreViewport: true,
+                });
+                await Promise.resolve();
+            } else {
+                await act(async () => {
+                    expect(hook.getCurrent().promotePendingJumpSeqViewportSnapshot({
+                        metrics, distanceFromBottom: 0, scrollOffsetPx: metrics.scrollTop,
+                        phase: 'settled', requireRestorableAnchor: true,
+                    })).toBe(true);
+                });
+            }
+            expect(published).toEqual([
+                expect.objectContaining({ anchor: expect.objectContaining({ itemId: 'row-42', seq: 42 }),
+                    isPinned: false, shouldRestoreViewport: true }),
+            ]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([
+        { start: 0, loaded: true, last: false, fork: false },
+        { start: 1500, loaded: true, last: true, fork: false },
+        { start: 0, loaded: false, last: false, fork: false },
+        { start: 1500, loaded: false, last: false, fork: true },
+    ])('lands a cutoff link from scroll offset $start ($loaded loaded, $last last, $fork forked)', async ({
+        start, loaded, last, fork,
+    }) => {
+        const previous = row(7);
+        const next = row(9);
+        const ancestor = { ...row(8, 'ancestor'), messageId: 'ancestor-8' };
+        const initial = fork ? [ancestor, row(40)] : [row(40)];
+        const visible = last ? [previous] : [previous, next];
+        const cutoff = {
+            ...transcriptJumpPage(8).messages[0]!,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: { type: 'task_complete' } } } },
+        };
+        read = () => Response.json({
+            ...emptyTranscriptJumpPage(),
+            messages: [transcriptJumpPage(7).messages[0], cutoff],
+        });
+        if (loaded) {
+            const page = [transcriptJumpPage(7).messages[0], cutoff];
+            if (!last) page.push(transcriptJumpPage(9).messages[0]);
+            read = () => Response.json({ ...emptyTranscriptJumpPage(), messages: page });
+            await sync.loadOlderMessagesFromCursor('s1', 10);
+            expect(getStorage().getState().sessionMessages.s1?.latestNonRenderableMessageSeq).toBe(8);
+            initialReads.length = 0;
+        }
+        const stored = getStorage().getState().sessionMessages.s1;
+        const harness = createTranscriptJumpHostTestHarness({
+            rows: loaded ? visible : initial,
+            messages: stored?.messagesById,
+        });
+        const metrics = createTranscriptJumpWebMetrics({
+            rows: [...initial, ...visible].map(item => ({ id: item.id, top: 0 })),
+            scrollTop: start,
+        });
+        for (const [id, position] of [['row-7', 600], ['row-9', 900], ['ancestor', 300], ['row-40', 1700]] as const) {
+            const element = metrics.element.querySelector(`[data-testid="transcript-item-${id}"]`);
+            if (!element) continue;
+            const Rect = element.getBoundingClientRect().constructor as typeof DOMRect;
+            element.getBoundingClientRect = () => new Rect(0, position - metrics.element.scrollTop, 800, 100);
+        }
+        harness.metrics.current = metrics;
+        const landed: TranscriptJumpResult[] = [];
+        const cutoffJump = readSessionRouteJumpSeq('at-or-before:8');
+        if (!cutoffJump) throw new Error('Invalid cutoff route');
+        const route = {
+            platformOS: 'web' as const,
+            jumpToSeq: cutoffJump.seq,
+            jumpToSeqAtOrBefore: cutoffJump.atOrBefore,
+            ...(fork ? { forkedTranscriptEnabled: true, forkMessageMetadataById: {
+                'ancestor-8': { originSessionId: 'root', isReadOnlyContext: true },
+            } } : {}),
+            onJumpLanded: (result: TranscriptJumpResult) => { landed.push(result); },
+        };
+        const hook = await harness.render(route);
+        try {
+            if (!loaded) {
+                await vi.waitFor(() => expect(sync.getSessionTargetWindowState('s1')).toMatchObject({
+                    isWindowMode: true, targetSeq: 8,
+                }));
+                const storedWindow = getStorage().getState().sessionMessages.s1!;
+                const visibleMessages = storedWindow.messageIdsOldestFirst.map(id => storedWindow.messagesById[id]);
+                const previousMessage = visibleMessages.find(message => message?.seq === 7);
+                if (!previousMessage) throw new Error('Window did not load the preceding row');
+                expect(visibleMessages.some(message => message?.seq === 8)).toBe(false);
+                harness.messages.current = storedWindow.messagesById;
+                harness.rows.current = [...(fork ? [ancestor] : []), { ...previous, messageId: previousMessage.id }, row(40)];
+                await hook.rerender(harness.props(route));
+            }
+            await flushHookEffects();
+            await vi.waitFor(() => expect(metrics.element.scrollTop).toBe(400));
+            await vi.waitFor(() => expect(harness.settledRoutes).toEqual(['s1']));
+            expect(landed).toEqual([
+                expect.objectContaining({ target: { kind: 'seq', seq: 7, itemId: 'row-7' } }),
+            ]);
+            expect(initialReads).toHaveLength(loaded ? 0 : 1);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('attests and scrolls the exact route row instead of a neighbor sharing its seq', async () => {

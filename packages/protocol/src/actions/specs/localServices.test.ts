@@ -23,6 +23,18 @@ const LOCAL_SERVICE_ACTION_BINDINGS = [
 ] as const;
 
 describe('local-services runtime Action specs', () => {
+  it('advertises the explicit Session programs projection to Agent and MCP callers', () => {
+    const selection = { machineId: 'machine_1', sessionId: 'session_1', projection: 'session_programs' };
+    for (const surface of ['agent', 'mcp'] as const) {
+      const definition = getActionDefinitionForCatalogSurface({ id: 'localServices.inventory.list', surface });
+      expect(definition).not.toBeNull();
+      const validate = compileActionInputJsonSchema(definition!.inputSchema);
+      expect(validate(selection)).toBe(true);
+      expect(validate({ ...selection, sessionId: undefined })).toBe(false);
+      expect(validate({ machineId: selection.machineId, projection: 'count' })).toBe(true);
+    }
+  });
+
   it('exposes finite Restart to agents and MCP with its dangerous default approval', () => {
     for (const surface of ['agent', 'mcp'] as const) {
       expect(getActionDefinitionForCatalogSurface({ id: 'localServices.actions.restartManaged', surface })).not.toBeNull();
@@ -70,6 +82,15 @@ describe('local-services runtime Action specs', () => {
       .toMatchObject({ success: true, data: { machineId: 'machine_1', sessionId: 'session_1', inventoryEntryId: 'inventory_1' } });
   });
 
+  it('keeps the private Start review out of the launcher snapshot operand', () => {
+    const id = 'localServices.launcher.snapshot';
+    const start = { machineId: 'machine_1', targetId: 'target_1' };
+    expect(parseLocalServiceDomainActionRpcRequest(id, { machineId: 'machine_1', scope: 'machine' }))
+      .toMatchObject({ success: true, data: { machineId: 'machine_1', scope: 'machine' } });
+    expect(parseLocalServiceDomainActionRpcRequest(id, { machineId: 'machine_1', startReview: { request: start, surface: 'cli' } }))
+      .toMatchObject({ success: false });
+  });
+
   it('advertises canonical public-preview operands to agents and MCP without losing service bindings or consent', () => {
     const serviceTarget = {
       kind: 'managed_service', managedServiceId: 'managed_1', machineId: 'machine_1', cwd: '/workspace/app',
@@ -104,6 +125,32 @@ describe('local-services runtime Action specs', () => {
           expect(validate({ ...request, confirmation: { acknowledged: false } })).toBe(false);
         }
       }
+    }
+  });
+
+  it('records preview results without their address or expiry', () => {
+    const row = {
+      previewId: 'preview_1',
+      resource: {
+        previewId: 'preview_1', machineId: 'machine_1', owner: { kind: 'user', id: 'account_1' },
+        target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
+        display: { title: 'Web', addressLabel: 'localhost:5173' }, originMode: 'host',
+      },
+      accessUrl: 'https://preview.example.test/?previewToken=current', expiresAt: 61_000, diagnostics: [],
+    };
+    const snapshot = { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle', resources: [row.resource], previews: [row], diagnostics: [] };
+    const { accessUrl: _accessUrl, expiresAt: _expiresAt, ...recordedRow } = row;
+    const recordedSnapshot = { ...snapshot, previews: [recordedRow] };
+    const opened = { protocolVersion: 1, status: 'created', preview: row, snapshot };
+    const recordedOpened = { ...opened, preview: recordedRow, snapshot: recordedSnapshot };
+    const revoked = { protocolVersion: 1, previewId: 'preview_1', revoked: true, snapshot };
+    for (const [actionId, live, recorded] of [
+      ['localServices.preview.openOrCreate', opened, recordedOpened],
+      ['localServices.actions.openPreview', opened, recordedOpened],
+      ['localServices.preview.status', snapshot, recordedSnapshot],
+      ['localServices.preview.revoke', revoked, { ...revoked, snapshot: recordedSnapshot }],
+    ] as const) {
+      expect(getActionSpec(actionId).projectObservationOutput?.(live), actionId).toEqual(recorded);
     }
   });
 

@@ -1,0 +1,92 @@
+import * as React from 'react';
+
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { newHostedDataViewAutomationDraft, readHostedDataViewScheduleEdit, renewHostedDataViewAutomation, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+
+import { buildHomeCheckWrite, isCheckOn, openHomeCheck, type ViewCheckRecord } from './viewCheck';
+
+type HomeRecord = Extract<ViewCheckRecord, { looker: 'home' }>;
+type HomeWrite = Extract<ReturnType<typeof buildHomeCheckWrite>, { ready: true }>;
+
+/** Opens the check an encrypted Account's list keeps closed. Null while it is read; one that can't be opened here is `other`. */
+export function useOpenedHomeCheck(record: ViewCheckRecord | null, artifactId: string, lifetime: ServerAccountScopeLifetime | null): ViewCheckRecord | null {
+    const [opened, setOpened] = React.useState<ViewCheckRecord | null>(null);
+    const sealed = record?.kind === 'sealed' ? record : null;
+    const latest = React.useRef(sealed);
+    latest.current = sealed;
+    const automationId = sealed?.set.automationId;
+    const revision = sealed?.set.revision;
+    React.useEffect(() => {
+        const current = latest.current;
+        if (!current || !lifetime?.isCurrent()) return;
+        const { set, triggerId } = current;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        const settle = (next: ViewCheckRecord) => { if (!controller.signal.aborted) setOpened(next); };
+        const other = { kind: 'other', set, triggerId } as const;
+        void readHostedDataViewScheduleEdit({ automationId: set.automationId, triggerId, artifactId }, { accountLifetime: lifetime, signal: controller.signal })
+            .then(saved => settle((saved.kind === 'ready' ? openHomeCheck(set, saved.delivery) : null) ?? other), () => settle(other));
+        return () => { retirement.dispose(); controller.abort(); };
+    }, [automationId, revision, artifactId, lifetime]);
+    if (!sealed) return record;
+    return opened?.set.automationId === automationId && opened?.set.revision === revision ? opened : null;
+}
+
+/** What saving would change about a check the Home already makes: nothing, only whether it runs, or its rule. */
+export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enabled: boolean) {
+    const saved = buildHomeCheckWrite(record.value);
+    const rule = !saved.ready || !sameStrictJsonValue([saved.delivery, saved.trigger], [write.delivery, write.trigger], { omitUndefinedObjectMembers: true });
+    const on = isCheckOn(record.set);
+    return { rule, on, needsApproval: rule || (enabled && !on) };
+}
+
+/**
+ * Saves a check the Home makes. The Home only does what the person approved, so a new one, a changed rule and switching it on
+ * again each go through the review its schedules already have. False when the person says no to it.
+ */
+export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScopeLifetime | null) {
+    // One approval belongs to one save: trying the same one again continues it and can't make a second check.
+    const attempt = React.useRef<Readonly<{ write: HomeWrite; draft: ReturnType<typeof newHostedDataViewAutomationDraft> }> | null>(null);
+    return React.useMemo(() => {
+        const draftFor = (write: HomeWrite) => {
+            const same = attempt.current && sameStrictJsonValue(attempt.current.write, write, { omitUndefinedObjectMembers: true });
+            if (!same) attempt.current = { write, draft: newHostedDataViewAutomationDraft(artifactId, write.delivery) };
+            return attempt.current!.draft;
+        };
+        const pause = (automationId: string, triggerId: HomeRecord['triggerId']) => updateWorkflowTrigger({ automationId, triggerId, patch: { enabled: false } }, { accountLifetime: lifetime });
+        return {
+            async add(write: HomeWrite, name: string, enabled = true): Promise<boolean> {
+                if (!lifetime) return false;
+                const draft = draftFor(write);
+                if (!await saveHostedDataViewAutomation(draft, write.trigger, lifetime, name)) return false;
+                if (!enabled) {
+                    const made = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
+                    await pause(made.automationId, made.triggerId as HomeRecord['triggerId']);
+                }
+                return true;
+            },
+            async change(record: HomeRecord, write: HomeWrite, enabled: boolean): Promise<boolean> {
+                if (!lifetime) return false;
+                const { automationId, revision } = record.set;
+                const { rule, on, needsApproval } = readHomeCheckChange(record, write, enabled);
+                if (needsApproval) {
+                    const controller = new AbortController();
+                    const retirement = lifetime.onRetire(() => controller.abort());
+                    try {
+                        const done = await renewHostedDataViewAutomation({ automationId, triggerId: record.triggerId, artifactId }, draftFor(write),
+                            { accountLifetime: lifetime, signal: controller.signal }, !on,
+                            rule ? { expectedRevision: revision, schedule: write.trigger.schedule, overlapPolicy: write.trigger.overlapPolicy } : undefined);
+                        if (!done) return false;
+                    } finally {
+                        retirement.dispose();
+                    }
+                }
+                if (!enabled && (on || needsApproval)) await pause(automationId, record.triggerId);
+                return true;
+            },
+        };
+    }, [artifactId, lifetime]);
+}

@@ -23,6 +23,8 @@ const daemonProjectionState = vi.hoisted(() => ({
     lastParams: null as Readonly<Record<string, unknown>> | null,
 }));
 const routerBackSpy = vi.hoisted(() => vi.fn());
+const routerReplaceSpy = vi.hoisted(() => vi.fn());
+const canGoBack = vi.hoisted(() => vi.fn<() => boolean>());
 
 const browseScreenPropsRef = {
     current: null as Readonly<Record<string, unknown>> | null,
@@ -80,7 +82,8 @@ const projection = {
 
 vi.mock('expo-router', () => createExpoRouterMock({
     params: () => routeParamsState.value,
-    router: { back: routerBackSpy },
+    router: { back: routerBackSpy, replace: routerReplaceSpy, canGoBack },
+    navigation: { canGoBack, goBack: routerBackSpy },
 }).module);
 
 vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit/mocks/storage')).createStorageModuleStub({
@@ -142,6 +145,8 @@ describe('ExternalSessionsBrowseRoute locked Agent scope', () => {
         daemonProjectionState.retainInputs = false;
         daemonProjectionState.lastParams = null;
         routerBackSpy.mockReset();
+        routerReplaceSpy.mockReset();
+        canGoBack.mockReturnValue(false);
         browseScreenPropsRef.current = null;
     });
 
@@ -165,8 +170,9 @@ describe('ExternalSessionsBrowseRoute locked Agent scope', () => {
         });
     });
 
-    it('shows a closable loading surface while the locked Agent projection resolves', async () => {
+    it.each([false, true])('closes the loading surface while the locked Agent resolves (has predecessor: %s)', async (hasPredecessor) => {
         daemonProjectionState.phase = 'loading';
+        canGoBack.mockReturnValue(hasPredecessor);
         const Route = (await import('@/app/(app)/external/browse')).default;
 
         const screen = await renderScreen(<Route />);
@@ -176,7 +182,13 @@ describe('ExternalSessionsBrowseRoute locked Agent scope', () => {
         expect(state?.props.accessibilitySemantics).toBe('status');
         expect(state?.props.secondaryAction?.label).toBe('Close');
         state?.props.secondaryAction?.onPress();
-        expect(routerBackSpy).toHaveBeenCalledOnce();
+        if (hasPredecessor) {
+            expect(routerBackSpy).toHaveBeenCalledOnce();
+            expect(routerReplaceSpy).not.toHaveBeenCalled();
+        } else {
+            expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith('/');
+            expect(routerBackSpy).not.toHaveBeenCalled();
+        }
         expect(browseScreenPropsRef.current).toBeNull();
     });
 
@@ -194,7 +206,8 @@ describe('ExternalSessionsBrowseRoute locked Agent scope', () => {
         expect(state?.props.accessibilitySemantics).toBe('alert');
         expect(state?.props.action?.label).toBe('Close');
         state?.props.action?.onPress();
-        expect(routerBackSpy).toHaveBeenCalledOnce();
+        expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith('/');
+        expect(routerBackSpy).not.toHaveBeenCalled();
         expect(browseScreenPropsRef.current).toBeNull();
     });
 
@@ -214,7 +227,8 @@ describe('ExternalSessionsBrowseRoute locked Agent scope', () => {
         expect(state?.props.diagnosticCode).toBe('transport-error');
         expect(state?.props.secondaryAction?.label).toBe('Close');
         state?.props.secondaryAction?.onPress();
-        expect(routerBackSpy).toHaveBeenCalledOnce();
+        expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith('/');
+        expect(routerBackSpy).not.toHaveBeenCalled();
         // Retry re-keys the one projection read, rather than starting a second fetch path.
         expect(state?.props.action?.label).toBe('Retry');
         const keyBefore = daemonProjectionState.lastParams?.refreshKey;

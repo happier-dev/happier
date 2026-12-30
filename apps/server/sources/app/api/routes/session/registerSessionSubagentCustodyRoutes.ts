@@ -8,42 +8,12 @@ import {
 } from '@/app/session/subagents/sessionSubagentCustodyService';
 import { readCurrentSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
-import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
+import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { Fastify } from '../../types';
 import { SessionSubagentCustodyContentPageV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
-function createSessionSubagentCustodyEntityTagOnSend(namespace: string) {
-    return createScopedHttpEntityTagOnSend({
-        varyHeaders: ['Authorization'],
-        resolveScopeKey: (request) => {
-            const authRequest = request as {
-                url?: string;
-                userId?: string;
-                authTokenKind?: string;
-                authAuthority?: string;
-                authMachineId?: string | null;
-                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
-                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
-            };
-            if (!authRequest.userId) return null;
-            return JSON.stringify([
-                namespace,
-                authRequest.url ?? null,
-                authRequest.userId,
-                authRequest.authTokenKind ?? null,
-                authRequest.authAuthority ?? null,
-                authRequest.authMachineId ?? null,
-                authRequest.apiTokenPrincipal?.principalId ?? null,
-                authRequest.apiTokenPrincipal?.credentialId ?? null,
-                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
-                authRequest.sessionRuntimePrincipal?.machineId ?? null,
-            ]);
-        },
-    });
-}
-
-const custodyCapabilityEntityTagOnSend = createSessionSubagentCustodyEntityTagOnSend('session-subagent-custody-capability:v2');
-const custodyListEntityTagOnSend = createSessionSubagentCustodyEntityTagOnSend('session-subagent-custody:v2');
+const custodyCapabilityEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('session-subagent-custody-capability:v2');
+const custodyListEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('session-subagent-custody:v2');
 
 const ParamsSchema = z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)) });
 const ErrorSchema = z.strictObject({ error: z.string(), code: z.optional(z.string()) });
@@ -91,12 +61,10 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
             response: { 200: z.union([SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyContentPageV1Schema]), 304: z.undefined(), 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
         },
     }, async (request, reply) => {
-        const parsed = SessionSubagentCustodyListQueryV1Schema.safeParse(request.query);
-        if (!parsed.success) return reply.code(400).send({ error: 'Invalid parameters' });
         const result = await listSessionSubagentCustody({
             actorUserId: request.userId,
             sessionId: request.params.sessionId,
-            query: parsed.data,
+            query: request.query,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) {
@@ -114,12 +82,10 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
             response: { 200: SessionSubagentCustodyMutationResponseV1Schema, 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
         },
     }, async (request, reply) => {
-        const parsed = SessionSubagentCustodyMutationRequestV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: 'Invalid parameters' });
         const result = await mutateSessionSubagentCustody({
             actorUserId: request.userId,
             sessionId: request.params.sessionId,
-            request: parsed.data,
+            request: request.body,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) {
@@ -135,11 +101,9 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
             response: { 200: SessionSubagentCustodyRetirementResponseV1Schema, 400: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
         },
     }, async (request, reply) => {
-        const parsed = SessionSubagentCustodyRetirementRequestV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: 'Invalid parameters' });
         const result = await retireSessionSubagentCustodySource({
             actorUserId: request.userId,
-            request: parsed.data,
+            request: request.body,
         });
         if (!result.ok) {
             const status = result.error === 'invalid-params' ? 400 : 500;

@@ -2,6 +2,9 @@ import { createWriteStream } from 'node:fs';
 import { mkdir, readdir, stat, lstat } from 'fs/promises';
 import { basename, dirname, join } from 'path';
 
+/** The folder is larger than one archive may be. */
+export class ZipArchiveLimitError extends Error {}
+
 function toZipEntryPath(parts: string[]): string {
   return parts.filter(Boolean).join('/').replace(/\\/g, '/');
 }
@@ -20,8 +23,9 @@ export async function buildZipArchive(input: Readonly<{
   const archive = new ZipArchive({ zlib: { level: 9 } });
   const output = createWriteStream(input.zipPath);
 
+  const outputClosed = new Promise<void>((resolve) => output.once('close', resolve));
   const closePromise = new Promise<void>((resolvePromise, rejectPromise) => {
-    output.on('close', () => resolvePromise());
+    void outputClosed.then(resolvePromise);
     output.on('error', rejectPromise);
     archive.on('warning', (err: unknown) => {
       if ((err as { code?: string } | null)?.code === 'ENOENT') return;
@@ -29,30 +33,41 @@ export async function buildZipArchive(input: Readonly<{
     });
     archive.on('error', rejectPromise);
   });
+  // Stream errors can arrive while the input tree is still being traversed.
+  void closePromise.catch(() => {});
 
   archive.pipe(output);
 
   let entryCount = 0;
   let totalBytes = 0;
 
-  const rootStats = await stat(input.sourcePath);
   const rootName = basename(input.sourcePath);
+
+  const addEntry = (): void => {
+    entryCount += 1;
+    if (entryCount > input.maxEntryCount) {
+      throw new ZipArchiveLimitError('Zip exceeds entry count limit');
+    }
+  };
 
   const addFile = async (filePath: string, entryPath: string, knownSizeBytes?: number): Promise<void> => {
     const fileSize = knownSizeBytes ?? (await stat(filePath)).size;
     totalBytes += fileSize;
     if (totalBytes > input.maxTotalBytes) {
-      throw new Error('Zip exceeds total input size limit');
+      throw new ZipArchiveLimitError('Zip exceeds total input size limit');
     }
-    entryCount += 1;
-    if (entryCount > input.maxEntryCount) {
-      throw new Error('Zip exceeds entry count limit');
-    }
+    addEntry();
     archive.file(filePath, { name: entryPath });
+  };
+
+  const addDirectory = (entryPath: string): void => {
+    addEntry();
+    archive.append('', { name: `${entryPath}/`, type: 'directory' });
   };
 
   const walkDir = async (dirPath: string, relPrefix: string): Promise<void> => {
     const entries = await readdir(dirPath, { withFileTypes: true });
+    const entriesBeforeWalk = entryCount;
     for (const entry of entries) {
       const name = entry.name;
       if (!name) continue;
@@ -84,21 +99,31 @@ export async function buildZipArchive(input: Readonly<{
         await addFile(fullPath, entryPath, linkStats.size);
       }
     }
+    if (entryCount === entriesBeforeWalk && (rootName || relPrefix)) {
+      addDirectory(toZipEntryPath([rootName, relPrefix]));
+    }
   };
 
-  if (rootStats.isFile()) {
-    await addFile(input.sourcePath, toZipEntryPath([rootName]), rootStats.size);
-  } else if (rootStats.isDirectory()) {
-    await walkDir(input.sourcePath, '');
-  } else {
-    throw new Error('Unsupported path type for zip');
-  }
+  try {
+    const rootStats = await stat(input.sourcePath);
+    if (rootStats.isFile()) {
+      await addFile(input.sourcePath, toZipEntryPath([rootName]), rootStats.size);
+    } else if (rootStats.isDirectory()) {
+      await walkDir(input.sourcePath, '');
+    } else {
+      throw new Error('Unsupported path type for zip');
+    }
 
-  await archive.finalize();
-  await closePromise;
+    await Promise.all([archive.finalize(), closePromise]);
+  } catch (error) {
+    archive.abort();
+    output.destroy();
+    await outputClosed;
+    throw error;
+  }
 
   const zipStats = await stat(input.zipPath);
   if (zipStats.size > input.maxOutputBytes) {
-    throw new Error('Zip exceeds output size limit');
+    throw new ZipArchiveLimitError('Zip exceeds output size limit');
   }
 }

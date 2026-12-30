@@ -36,6 +36,23 @@ it.each([{}, { mime: 'text/plain' }, { mime: 'application/octet-stream' }, { mim
   expect(result).not.toHaveProperty('body');
 });
 
+it('publishes pictures with their original file MIME even when the display title changes', () => {
+  const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+  const publish = (name: string, input: { title?: string; mime?: string }) => prepareArtifactWorkspaceFileV1({
+    caller: { machineId: 'machine', rootPath: '/repo' },
+    file: { bytes, name, path: name, sha: 'a'.repeat(64) }, input,
+  });
+  const image = (title: string) => ({ header: { title, mime: 'image/png' }, binary: { bytes, mime: 'image/png' } });
+  expect(publish('Picture.PNG', { title: 'Preview' })).toMatchObject(image('Preview'));
+  expect(publish('Picture.PNG', {})).toMatchObject(image('Picture.PNG'));
+  expect(publish('Picture.bin', { title: 'Preview' })).toMatchObject({
+    header: { title: 'Preview', mime: 'application/octet-stream' }, binary: { bytes, mime: 'application/octet-stream' },
+  });
+  expect(publish('Picture.PNG', { title: 'Preview', mime: 'application/octet-stream' })).toMatchObject({
+    header: { mime: 'application/octet-stream' }, binary: { bytes, mime: 'application/octet-stream' },
+  });
+});
+
 it.each(['text/plain', 'application/json'])('keeps valid UTF-8 %s content as text', mime => {
   const body = '{"message":"A report about %PDF- files"}';
   const result = prepareArtifactWorkspaceFileV1({ caller: { machineId: 'machine', rootPath: '/repo' },

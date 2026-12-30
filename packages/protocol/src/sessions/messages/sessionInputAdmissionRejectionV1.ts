@@ -2,6 +2,12 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { SessionAccessErrorCodeV1 } from '../access/sessionAccessOperationsV1.js';
 
+export const SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE =
+  'You can’t send messages here. Ask the session owner for Can steer.';
+
+export const SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE =
+  'Your message was not sent. Its session could not be started: the computer it runs on can’t be reached, or you no longer have access to it.';
+
 // A refinement of attachment_unavailable in the existing runtime issue cause.
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_CODE = 'model_image_input_unsupported';
 
@@ -14,6 +20,7 @@ const PRE_DISPATCH_INPUT_REJECTION_CODES = [
   SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE,
   SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE,
   'attachment_unavailable',
+  'session_input_target_unavailable',
   'team_credential_binding_not_current',
   'session_team_credential_binding_rejected',
 ] as const;
@@ -34,7 +41,6 @@ export const SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 = [
   'session_input_archived',
   'session_input_unauthorized',
   'session_access_forbidden' satisfies SessionAccessErrorCodeV1,
-  'session_input_target_unavailable',
   'session_input_machine_binding_unavailable',
   'session_input_muted',
   'session_input_recovery_stale',

@@ -26,6 +26,7 @@ const commitEntry = {
     body: 'Resizing the window remounted SettingsModal because its key included the width.',
 };
 const diffResponse = vi.fn();
+const logResponse = vi.fn();
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
 let screen: Awaited<ReturnType<typeof fixture.render>>;
@@ -42,15 +43,17 @@ function commitDiff(count = 1): string {
 await prepareSessionFilesViewTestkit();
 beforeEach(async () => {
     browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+    vi.stubGlobal('Worker', class Worker {});
     diffResponse.mockReset().mockResolvedValue({ success: true, diff: commitDiff() });
+    logResponse.mockReset().mockReturnValue({ success: true, queryApplied: true, entries: [commitEntry] });
     fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
         if (request.method === RPC_METHODS.SCM_DIFF_COMMIT) return diffResponse(request);
-        if (request.method === RPC_METHODS.SCM_LOG_LIST) return { success: true, queryApplied: true, entries: [commitEntry] };
+        if (request.method === RPC_METHODS.SCM_LOG_LIST) return logResponse(request.payload);
         return undefined;
     } });
     fixture.setSnapshot(fileViewSnapshot({ rootPath: '/repo' }));
     fixture.storage.getState().applySettingsLocal({
-        wrapLinesInDiffs: true, showLineNumbers: true,
+        wrapLinesInDiffs: true, showLineNumbers: true, filesDiffRendererMode: 'pierre',
     });
     fixture.storage.setState({ isDataReady: true });
 });
@@ -64,9 +67,9 @@ function diffRequests() {
     return fixture.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_COMMIT);
 }
 
-async function renderCommitDetailsView() {
+async function renderCommitDetailsView(onOpenFile?: (path: string) => void) {
     const { SessionCommitDetailsView } = await import('./SessionCommitDetailsView');
-    screen = await fixture.render(<SessionCommitDetailsView serverId={fixture.scope.serverId} sessionId={fixture.session.id} sha={commitSha} />);
+    screen = await fixture.render(<SessionCommitDetailsView serverId={fixture.scope.serverId} sessionId={fixture.session.id} sha={commitSha} onOpenFile={onOpenFile} />);
     await vi.waitFor(() => expect(screen.findHostByTestId('scm-commit-details-loading')).toBeNull());
     return screen;
 }
@@ -114,6 +117,67 @@ describe('SessionCommitDetailsView', () => {
             targetId: fixture.scope.machineId, method: RPC_METHODS.SCM_LOG_LIST,
             payload: expect.objectContaining({ cwd: '/repo', query: commitSha }),
         })]));
+        // Found in the checkout's own history: nothing more is read.
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_LOG_LIST)).toHaveLength(1);
+    });
+
+    it('names a commit that only the upstream has', async () => {
+        logResponse.mockImplementation((payload: { range?: string }) => payload.range === 'incoming'
+            ? { success: true, rangeApplied: true, entries: [commitEntry] }
+            : { success: true, queryApplied: true, entries: [] });
+        await renderCommitDetailsView();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(commitEntry.subject));
+        expect(screen.getTextContent()).toContain(commitEntry.authorName);
+        expect(screen.getTextContent()).toContain('remounted SettingsModal');
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_LOG_LIST)).toHaveLength(2);
+    });
+
+    it('leaves nothing behind when it closes while the upstream is read', async () => {
+        let answer!: (value: unknown) => void;
+        logResponse.mockImplementation((payload: { range?: string }) => payload.range === 'incoming'
+            ? new Promise(resolve => { answer = resolve; })
+            : { success: true, queryApplied: true, entries: [] });
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        try {
+            await renderCommitDetailsView();
+            await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+            await act(async () => screen.tree.unmount());
+            answer({ unreadable: true });
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(unhandled).not.toHaveBeenCalled();
+        } finally { process.off('unhandledRejection', unhandled); }
+    });
+
+    it('does not take an older computer\'s own history for incoming commits', async () => {
+        logResponse.mockImplementation((payload: { range?: string }) => payload.range === 'incoming'
+            ? { success: true, entries: [commitEntry] }
+            : { success: true, queryApplied: true, entries: [] });
+        await renderCommitDetailsView();
+        await vi.waitFor(() => expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_LOG_LIST)).toHaveLength(2));
+        await flushHookEffects();
+        expect(screen.getTextContent()).not.toContain(commitEntry.subject);
+    });
+
+    it('labels and opens complete paths from raw commit headers', async () => {
+        diffResponse.mockResolvedValueOnce({ success: true, diff: [
+            'diff --git a/docs/release notes.md b/docs/release notes.md',
+            '--- a/docs/release notes.md',
+            '+++ b/docs/release notes.md',
+            '@@ -1 +1 @@', '-old', '+new',
+            'diff --git a/docs/removed notes.md b/docs/removed notes.md',
+            'deleted file mode 100644',
+            '--- a/docs/removed notes.md',
+            '+++ /dev/null',
+            '@@ -1 +0,0 @@', '-old', '',
+        ].join('\n') });
+        const onOpenFile = vi.fn();
+        await renderCommitDetailsView(onOpenFile);
+        expect(screen.getTextContent()).toContain('release notes.md');
+        expect(screen.getTextContent()).toContain('removed notes.md');
+        await screen.pressByTestIdAsync('diff-files-open:docs/release notes.md::0');
+        await screen.pressByTestIdAsync('diff-files-open:docs/removed notes.md::1');
+        expect(onOpenFile.mock.calls).toEqual([['docs/release notes.md'], ['docs/removed notes.md']]);
     });
 
     it('renders the diff file list using virtualization', async () => {

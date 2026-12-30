@@ -5,7 +5,9 @@ import { McpRulesSetInputV1Schema } from '@happier-dev/protocol/actions/specs/ca
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { useReachRulesState, type ExecuteReachRules, type ReachRulesSource } from './useReachRulesState';
+import { applyReachRulesChangeV1, reachRulesToDraftsV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
+import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
+import { createReachRulesController, useReachRulesState, type ExecuteReachRules, type ReachRulesSource } from './useReachRulesState';
 
 afterEach(standardCleanup);
 const initial = { id: 'everywhere', target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 };
@@ -46,8 +48,36 @@ describe('reach rule optimistic state', () => {
         expect(hook.getCurrent().rules).toEqual([off]);
         await act(async () => { expect(await hook.getCurrent().undoLast()).toEqual({ ok: true }); });
         expect(execute.mock.calls.at(-1)).toEqual(['skills.rules.set', { items: [{ skillId: 'lint' }],
-            change: { kind: 'replace', rules: [{ target: initial.target, enabled: true }] } }]);
+            change: { kind: 'write', write: { place: initial.target, state: 'on' } } }]);
         expect(hook.getCurrent().rules).toEqual([initial]);
+    });
+    it.each([
+        { name: 'no rule', before: [] },
+        { name: 'an off rule', before: [{ target: { t: 'project' as const, projectKey: 'a' }, enabled: false }] },
+    ])('Undo returns only its own place to $name and keeps a rule added later elsewhere', async ({ before }) => {
+        // The catalog is the boundary; it applies each change to its current rules, as the rules Action does.
+        let nowMs = 1;
+        let revision = 1;
+        const apply = (rules: ReachRulesV1, change: Parameters<typeof applyReachRulesChangeV1>[1]) =>
+            applyReachRulesChangeV1(rules, change, { nowMs: ++nowMs, newId: () => `rule-${nowMs}` });
+        let catalog: ReachRulesV1 = apply([initial], { kind: 'replace',
+            rules: [{ target: initial.target, enabled: true }, ...before] });
+        const execute: ExecuteReachRules = async (_actionId, input) => {
+            const previous = catalog;
+            catalog = apply(catalog, input.change);
+            return { ok: true, result: { ok: true, revision: ++revision, items: [{ serverId: 'server', rules: catalog, previous }] } };
+        };
+        const open = (undo?: ReturnType<ReturnType<typeof createReachRulesController>['getUndoChange']>) =>
+            createReachRulesController({ ...source, rules: catalog, revision }, execute, undefined, undo);
+        const first = open();
+        expect(await first.change({ kind: 'write', write: { place: { t: 'project', projectKey: 'a' }, state: 'on' } })).toEqual({ ok: true });
+        catalog = apply(catalog, { kind: 'write', write: { place: { t: 'project', projectKey: 'b' }, state: 'on' } });
+        revision += 1;
+        const reopened = open(first.getUndoChange());
+        expect(await reopened.undoLast()).toEqual({ ok: true });
+        expect(reachRulesToDraftsV1(catalog)).toHaveLength(2 + before.length);
+        expect(reachRulesToDraftsV1(catalog)).toEqual(expect.arrayContaining([{ target: initial.target, enabled: true }, ...before,
+            { target: { t: 'project', projectKey: 'b' }, enabled: true }]));
     });
     it('shows a replace immediately and rolls back with a typed refusal', async () => {
         const pending = createDeferred<ActionExecuteResult>();
@@ -83,7 +113,7 @@ describe('reach rule optimistic state', () => {
             items: [{ serverId: 'server', rules: [off], previous: [off, machine] }] } });
         await act(async () => { await hook.getCurrent().undoLast(); });
         expect(execute.mock.calls.at(-1)).toEqual(['mcp.rules.set', { items: [{ serverId: 'server' }],
-            change: { kind: 'replace', rules: [{ target: initial.target, enabled: false }] } }]);
+            change: { kind: 'write', write: { place: machine.target, state: 'inherit' } } }]);
         expect(McpRulesSetInputV1Schema.safeParse(execute.mock.calls.at(-1)?.[1]).success).toBe(true);
         expect(hook.getCurrent().rules).toEqual([off]);
     });

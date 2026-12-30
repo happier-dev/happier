@@ -1013,11 +1013,11 @@ describe('plugin app page host route (EU-5b)', () => {
         let visible = true;
         const navigation = { push() {}, replace() {}, back() {} };
         const ref = { kind: `plugin:${NOTES_PLUGIN_ID}:notes`, params: {} };
-        let refreshOnReturn: (() => void) | undefined;
+        let notifiedVisible = false;
         const ReturnProbe = () => {
             const visibility = useDestinationVisibilitySignal();
             React.useEffect(() => visibility.subscribe(() => {
-                if (visibility.get()) refreshOnReturn?.();
+                if (visibility.get()) notifiedVisible = true;
             }), [visibility]);
             return null;
         };
@@ -1046,14 +1046,17 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(originalContext.signal.aborted).toBe(false);
         let refresh: Promise<unknown> | undefined;
         if (!coldActions) {
-            await expect(originalContext.hostApi.readResource('connection', { input: { operation: 'describe' } })).rejects.toThrow();
+            let settled = false;
+            refresh = originalContext.hostApi.readResource('connection', { input: { operation: 'describe' } })
+                .catch(error => error)
+                .finally(() => { settled = true; });
+            await screen.update(render(model));
+            expect(settled).toBe(false);
             expect(resourceMachines).toEqual([addressed.id]);
-            refreshOnReturn = () => {
-                refresh = originalContext.hostApi.readResource('connection', { input: { operation: 'describe' } }).catch(error => error);
-            };
         }
         visible = true;
         await screen.update(render(model));
+        expect(notifiedVisible).toBe(true);
         await vi.waitFor(() => expect(readRenderContext().surface.machineExecutionReady).toBe(true));
         expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(originalRenderer);
         expect(readRenderContext().hostApi).toBe(originalContext.hostApi);
@@ -1200,7 +1203,7 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.update(render(offlineModel));
         const surface = reactNativeSurfaceProps.at(-1) as { surfaceId: string };
         await vi.waitFor(() => expect(screen.findByTestId(`plugin-surface-machine-unavailable:${surface.surfaceId}`)).toBeTruthy());
-        // The only computer is the one that is off: Retry stands alone until there is another to choose.
+        // The only computer is the one that is off: there is no other to choose until one is on.
         expect(screen.getTextContent()).not.toContain('settingsPlugins.targetSelection.chooseAnother');
         await showMachines([offline, { ...machine, id: 'machine-2' }]);
         expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.chooseAnother');
@@ -1209,19 +1212,19 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.unmount();
     }, pagePopoverWebGlobals()));
 
-    it('offers Retry, never another Machine, on a page with nothing cached while every Machine of the Home is off', async () => {
+    it('leads to the Machines page, where one starts or is added, while every Machine of the Home is off', async () => {
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [
             { ...storage.getState().machines['machine-1']!, active: false, activeAt: 1 },
         ]);
         const screen = await renderPage({ machineId: null, serverId: null });
         await vi.waitFor(() => expect(screen.findByTestId('plugin-react-native-surface-proxy')?.props.offeredAction)
-            .toBe('common.retry'));
+            .toBe('connectedServicesSettings.emptyAction'));
         // A page whose own Resource failed for the same reason asks here instead (live 2026-12-24: Channels named the computer, no way on).
         const mounted = reactNativeSurfaceProps.at(-1) as {
             privateHostBindings?: { presentationHost?: Pick<PluginUiPresentationHost, 'readMachineResourceRecovery'> };
         };
-        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('common.retry');
+        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('connectedServicesSettings.emptyAction');
         await screen.unmount();
     });
 
@@ -1343,7 +1346,7 @@ describe('plugin app page host route (EU-5b)', () => {
                 <AuthProvider initialCredentials={pageConnection!.credentials}>
                 <DestinationInstanceHost tabId="phone-triage" ref={{ kind: 'plugin:happier.triage:triage', params: { pluginId, localId } }}
                     pathname={path} phone focused visible
-                    navigation={{ push() {}, replace: value => { routerReplacements.push(value); }, back() {} }}>
+                    navigation={{ push() {}, replace: value => { routerReplacements.push(value); }, back() {}, canGoBack: () => false }}>
                     {children}
                 </DestinationInstanceHost>
                 </AuthProvider>
@@ -1351,7 +1354,19 @@ describe('plugin app page host route (EU-5b)', () => {
             const list = await renderPage({ pluginId, localId, projection, wrap: wrap(root) });
             // The Home line is code-split; it arrives once its chunk resolves.
             await vi.waitFor(() => expect(list.findByTestId('main-tab-nav-row')).toBeTruthy());
+            // Opened from More and not kept on the bar, the page's own head leads back, as on every such screen.
+            await list.pressByTestIdAsync('main-screen:back');
+            expect(routerReplacements.at(-1)).toBe('/');
             await list.unmount();
+
+            // A page without a toolbar keeps its name in the bar, and the same Back beside it.
+            const plain = await renderPage({ pluginId, localId, wrap: wrap(root),
+                projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' } }) });
+            routerReplacements.length = 0;
+            expect(plain.findByTestId('workspace-destination-header')!.findAllByType(DefaultBackButton)).toHaveLength(1);
+            await plain.pressByTestIdAsync('plugin-app-page:back');
+            expect(routerReplacements).toEqual(['/']);
+            await plain.unmount();
 
             const detail = await renderPage({ pluginId, localId, subPath, projection, wrap: wrap(pathname) });
             expect(detail.findByTestId('plugin-app-page-host')).toBeTruthy();
@@ -1680,6 +1695,8 @@ describe('plugin app page host route (EU-5b)', () => {
         const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
         const { MultiPaneHostWithBottom } = await import('@/components/ui/panels/MultiPaneHostWithBottom');
         const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
+        const { act } = await import('react-test-renderer');
+        const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
         const detailsPaneWidthPx = 610;
         const previousWidth = readPaneGeometry('detailsPaneWidthPx');
         const previousSettings = storage.getState().localSettings;
@@ -1710,6 +1727,10 @@ describe('plugin app page host route (EU-5b)', () => {
             const pane = screen.findByType<typeof MultiPaneHostWithBottom>(MultiPaneHostWithBottom);
             expect(pane.props.layout.details).toBe('docked');
             expect(pane.props.detailsDockWidthPx).toBe(detailsPaneWidthPx);
+            expect(reactNativeSurfaceProps).toHaveLength(0);
+            const replacementsBeforeEscape = routerReplacements.length;
+            await act(async () => { expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(true); });
+            expect(routerReplacements.slice(replacementsBeforeEscape)).toEqual(['/plugins/happier.triage/triage/sv%2Cassigned']);
             expect(reactNativeSurfaceProps).toHaveLength(0);
             await screen.unmount();
         } finally {
@@ -2139,6 +2160,95 @@ describe('plugin app page host route (EU-5b)', () => {
         await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
         await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
         expect(readRenderContext().surface.page?.headerEndInsetPx).toBeUndefined();
+    });
+
+    it.each([false, true])('returns from a phone Tasks widget link to the same Board (plugin provides Back: %s)', async (publishesBack) => {
+        const { Dimensions } = await import('react-native');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { hrefForDestinationRef, resolveCompactAppDestinations, readWorkspacePluginAppPageAddress } = await import('../destinations/compactAppDestinationCatalog');
+        const { WorkspaceProvider } = await import('../workspace/WorkspaceProvider');
+        const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
+        const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        const boardHref = '/boards/release';
+        const destination = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        const subPath = 'tasks,mine/' + buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'ship',
+        });
+        const taskHref = buildPluginAppPageRoutePath({ ...destination, subPath });
+        const tasksHref = buildPluginAppPageRoutePath({ ...destination, subPath: 'tasks,mine' });
+        const { usePluginPageBar } = await import('@/components/plugins/surfaces/pluginPageBar');
+        const { useDestinationRouter } = await import('../workspace/DestinationInstanceHost');
+        function TaskDetailBack() {
+            const { publishBack } = usePluginPageBar();
+            const router = useDestinationRouter();
+            React.useEffect(() => {
+                if (!publishBack) return;
+                publishBack(() => router.replace(tasksHref as Parameters<typeof router.replace>[0]), 'Tasks');
+                return () => publishBack(null);
+            }, [publishBack, router]);
+            return null;
+        }
+        const { usePluginSurfaceDestinationNavigationBinding } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+        function BoardWidget({ active }: Readonly<{ active: boolean }>) {
+            const binding = usePluginSurfaceDestinationNavigationBinding();
+            const [mount] = React.useState(() => ({}));
+            return React.createElement('BoardWidget', { active, mount, openTask: () => binding?.openSurface({ destination, subPath }) });
+        }
+        const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/boards' });
+        await restorePageAccount();
+        const model = pageModel({ primaryPage: { ...destination, label: 'Tasks' } });
+        const pages = resolvePluginPages({ target: { kind: 'app' },
+            placements: selectPluginPagePlacements(model, { container: 'appPage', targetKind: 'app' }),
+        });
+        routerLocation.pathname = '/boards';
+        const catalog = resolveCompactAppDestinations({ pages, builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={pageConnection!.credentials}>
+            <AppPaneProvider><AppTargetNavigationScope model={model}><WorkspaceProvider enabled={false} phone catalog={catalog}>{workspace => {
+                const tab = workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId];
+                const page = readWorkspacePluginAppPageAddress(tab.target);
+                return <>
+                    {React.createElement('WorkspaceLink', { open: workspace.openHref })}
+                    {Object.values(workspace.state.tabs).map(candidate =>
+                        hrefForDestinationRef(catalog, candidate.target) === boardHref
+                            ? <BoardWidget key={candidate.id} active={candidate.id === tab.id} /> : null)}
+                    {page ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={taskHref} focused visible phone
+                        navigation={workspace.navigationForTab(tab.id)}>
+                        {publishesBack ? <TaskDetailBack /> : null}
+                        <PluginAppPageScreen {...page} subPath={page.subPath ?? null} />
+                    </DestinationInstanceHost> : null}
+                </>;
+            }}</WorkspaceProvider></AppTargetNavigationScope></AppPaneProvider>
+        </InjectedAuthProvider>);
+        try {
+            const open = async (href: string) => {
+                await act(async () => { expect(screen.root.findByType('WorkspaceLink').props.open(href)).toBe(true); });
+                await vi.waitFor(() => expect(browser.window.location.pathname).toBe(href));
+            };
+            await open(boardHref);
+            const widget = () => screen.root.findByType('BoardWidget');
+            await vi.waitFor(() => expect(widget().props.active).toBe(true));
+            const boardMount = widget().props.mount;
+            await act(async () => { expect(await widget().props.openTask()).toEqual({ ok: true }); });
+            await vi.waitFor(() => expect(browser.window.location.pathname).toBe(taskHref));
+            expect(widget().props.active).toBe(false);
+            expect(widget().props.mount).toBe(boardMount);
+            await vi.waitFor(() => expect(screen.findByType(DefaultBackButton)).toBeTruthy());
+            await act(async () => { screen.findByType(DefaultBackButton).props.onPress(); });
+            await vi.waitFor(() => expect(browser.window.location.pathname).toBe(boardHref));
+            expect(widget().props.active).toBe(true);
+            expect(widget().props.mount).toBe(boardMount);
+        } finally {
+            await screen.unmount();
+            browser.restore();
+            viewport.mockRestore();
+        }
     });
 
     it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {

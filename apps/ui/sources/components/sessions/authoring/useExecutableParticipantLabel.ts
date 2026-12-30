@@ -18,9 +18,9 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
 
 export function resolveModelParticipantDisplay(
-  { agentIdentity, modelId }: DiscussionModelParticipantDisplayV1,
+  { agentIdentity, modelId, name: publicName }: DiscussionModelParticipantDisplayV1,
   machineLabel: string | null = null,
-  name: string | null = null,
+  name: string | null = publicName ?? null,
 ) {
   const agentId = resolveBundledAgentIdFromContributionIdentity(agentIdentity);
   const agentLabel = resolveAgentCatalogTitle(agentId ?? agentIdentity.localId);

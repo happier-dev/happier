@@ -102,13 +102,16 @@ vi.mock('@/components/projects/deployments/useDeploymentReads', () => ({
 vi.mock('@/updates/useInstalledUpdates', () => ({
     useInstalledUpdates: () => ({
         view: {
+            count: null,
             sections: [],
             freshness: { checked: 3, checkedAt: uiMockState.storeUpdatesCheckedAt },
         },
         check: { checking: false, results: [] },
         checkNow: vi.fn(),
         execution: { execute: vi.fn(), getSignal: () => undefined, ready: true },
-        app: { coverage: 'complete', rows: [] },
+        app: { coverage: 'available', rows: [], navigation: {
+            hasNextPage: false, hasPreviousPage: false, nextPage: vi.fn(), previousPage: vi.fn(), refresh: vi.fn(),
+        } },
         mcpServer: { coverage: 'complete', rows: [] },
         skill: { coverage: 'complete', rows: [] },
         agent: { coverage: 'complete', rows: [] },
@@ -153,7 +156,7 @@ const { StoreMyListingsScreen } = await import('@/components/store/community/Sto
 const { StoreUpdatesScreen } = await import('@/components/store/updates/StoreUpdatesScreen');
 const { readWorkflowOriginRunMembership } = await import('@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns');
 const { buildMachineDestinationModel } = await import('@/components/sessions/new/components/machineSelection/buildMachineDestinationModel');
-const { formatSessionAttentionReminderDateTime } = await import('@/components/sessions/shell/row/actionMenu/sessionAttentionReminderAction');
+const { formatSessionAttentionReminderDateTime } = await import('@/components/reminders/laterMenu/sessionAttentionReminderAction');
 const { storage } = await import('@/sync/domains/state/storage');
 
 afterEach(async () => {
@@ -379,7 +382,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             locales?: Intl.LocalesArgument,
             options?: Intl.DateTimeFormatOptions,
         ) {
-            if (options?.hour === '2-digit' && options?.minute === '2-digit' && locales === getAppFormattingLocale()) {
+            if (options?.hour === 'numeric' && options?.minute === '2-digit' && locales === getAppFormattingLocale()) {
                 timeConstructions += 1;
             }
             return new RealDateTimeFormat(locales, options);

@@ -158,12 +158,18 @@ vi.mock('@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar', () =>
 vi.mock('@/components/workspaces/files/intelligence/codeIntelligencePaneStore', () => ({
     useCodeIntelligencePaneProducer: () => null,
 }));
-vi.mock('@/sync/domains/state/storage', () => ({
-    useWorkspaceRefs: () => [],
-    useProjectAccountRows: () => null,
-    useActiveServerAccountScope: () => null,
-    useWorkspaceScmSnapshotError: () => null,
-}));
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleMock({
+        importOriginal,
+        overrides: {
+            useWorkspaceRefs: () => [],
+            useProjectAccountRows: () => null,
+            useActiveServerAccountScope: () => null,
+            useWorkspaceScmSnapshotError: () => null,
+        },
+    });
+});
 vi.mock('@/sync/domains/workspaces/projectAccountRows', () => ({
     useProjectAccountWorkspaceRef: () => null,
 }));

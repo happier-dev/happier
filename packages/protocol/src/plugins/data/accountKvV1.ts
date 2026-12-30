@@ -227,11 +227,13 @@ export type PluginAccountStorageReadResponseV1 = z.infer<
   typeof PluginAccountStorageReadResponseV1Schema
 >;
 
+const PluginAccountStorageExpectedRevisionV1Schema = lazyZodSchema(() => z.union([
+  PluginAccountStorageRevisionV1Schema,
+  z.literal('absent'),
+]));
+
 export const PluginAccountStorageMutationRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  expectedRevision: z.union([
-    PluginAccountStorageRevisionV1Schema,
-    z.literal('absent'),
-  ]),
+  expectedRevision: PluginAccountStorageExpectedRevisionV1Schema,
   content: z.nullable(PluginAccountStorageEnvelopeV1Schema),
 }));
 export type PluginAccountStorageMutationRequestV1 = z.infer<
@@ -245,7 +247,7 @@ export const PluginAccountStorageMutationResponseV1Schema = lazyZodSchema(() => 
   }),
   z.strictObject({
     status: z.literal('conflict'),
-    revision: PluginAccountStorageRevisionV1Schema,
+    revision: PluginAccountStorageExpectedRevisionV1Schema,
   }),
 ]));
 export type PluginAccountStorageMutationResponseV1 = z.infer<

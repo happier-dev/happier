@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -22,10 +22,22 @@ import type { ScmBackendContext } from '../types.js';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { defaultPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { createGitHostingRepositoryPublishOperation } from './hostingRepositoryPublishOperations.js';
+import {
+    cloneWithRealGitRuntime,
+    createBareRemoteRepository,
+    getRepositoryCloneOperation,
+    makeCloneTargetDescription,
+    makeContext,
+    makeProviderRegistry,
+    makeRequest,
+} from './repositoryCloneOperations.test-support.js';
 import { createGithubRepositoryRestAdapter } from '../../../scm-github/src/repositoryProvisioning/githubRepositoryRestAdapter.js';
-import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
+import { createGithubRepositoryProvisioningAdapter, githubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
 import { createGithubScmHostingProviderAdapter, githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../scm-github/src/adapter.js';
-import { PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
+import { GITHUB_PLUGIN, PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
+import { createStubGithubTransport } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectContributedActionFailure } from '../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createScmHostingProviderRegistry } from '../../../../../apps/cli/src/scm/hostingProviders/registry';
 import { createPluginTestkit, type PluginTestkitOptions, type PluginTestkitRegistrationByFamily } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -435,7 +447,7 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
                 const body = url.endsWith('/user/orgs') ? []
                     : url.endsWith('/user') ? { login: 'happier-dev' }
                     : { full_name: 'happier-dev/project', html_url: 'https://github.com/happier-dev/project',
-                        clone_url: 'https://github.com/happier-dev/project.git', private: true };
+                        clone_url: 'https://github.com/happier-dev/project.git', private: true, visibility: 'private' };
                 return {
                     ok: true, status: 200, statusText: 'OK',
                     json: async () => body,
@@ -486,6 +498,67 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             .toMatchObject({ success: false, errorCode: 'REMOTE_AUTH_REQUIRED' });
         expect(requests.every((url) => url.startsWith('https://api.github.com/'))).toBe(true);
     });
+    it('carries GitHub reconnect guidance from a routed lookup into the publish result', async () => {
+        const transport = createStubGithubTransport({
+            nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
+            respond: () => undefined,
+        });
+        const plugin = await createPluginTestkit({
+            manifest: GITHUB_PLUGIN_MANIFEST, module: GITHUB_PLUGIN,
+            services: { connectedAccounts: transport.context.services.connectedAccounts },
+        });
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-auth-'));
+        const requests: string[] = [];
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            requests.push(`${init?.method ?? 'GET'} ${path}`);
+            if (path === '/user') return Response.json({ login: 'happier-dev' });
+            if (path === '/user/orgs') return Response.json([]);
+            return Response.json({ message: 'Bad credentials' }, { status: 401 });
+        });
+        try {
+            const declaration = GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders?.[0];
+            if (!declaration) throw new Error('GitHub declaration missing');
+            const { title, ...definition } = declaration;
+            const registry = createScmHostingProviderRegistry({
+                providers: [{ ...definition, pluginId: GITHUB_PLUGIN_MANIFEST.id, displayName: typeof title === 'string' ? title : title.fallback }],
+                runtimeRegistrations: [{ pluginId: GITHUB_PLUGIN_MANIFEST.id, occurrenceId: 'fixture',
+                    registration: { id: declaration.id, adapter: { routing: githubHostingProviderAdapter, repositoryPublishing: githubRepositoryProvisioningAdapter } } }],
+                prepareHostingProviderOperation: async ({ action, input }) => {
+                    if (!action) throw new Error('Hosting Action missing');
+                    return async () => {
+                        try {
+                            return { ok: true, result: await plugin.invokeAction(action.localId, input) };
+                        } catch (error) {
+                            const failure = readPluginActionError(error);
+                            if (!failure) throw error;
+                            return projectContributedActionFailure({
+                                error: failure.message, errorCode: failure.code, retryable: failure.retryable, data: failure.data,
+                            });
+                        }
+                    };
+                },
+            });
+            git(workspace, ['init', '-b', 'main']);
+            const actualContext = { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } };
+            const operation = createGitHostingRepositoryPublishOperation({ registry, runtimeServices: {} });
+            await expect(runWithRealGitScmRuntime(() => operation.describePublishTargets({
+                context: actualContext, request: { providerId: GITHUB_SCM_HOSTING_PROVIDER_ID },
+            }))).resolves.toMatchObject({ success: true, targets: [{ owner: 'happier-dev' }] });
+            const result = await publishWithRealGitRuntime(operation, {
+                context: actualContext, request: publishRequest({ pushCurrentBranch: false }),
+            });
+            expect(requests).toContain('GET /repos/happier-dev/project');
+            expect(result).toMatchObject({
+                success: false, errorCode: 'REMOTE_AUTH_REQUIRED', failureCause: { httpStatus: 401 },
+                remediation: { kind: 'auth_required', action: 'connect_github' },
+            });
+        } finally {
+            fetchMock.mockRestore();
+            await plugin.dispose();
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
     it('retains forge throttle details through publishing and target discovery before Git effects', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-throttle-'));
         // The HTTP reset header has second precision; pin the genuine clock
@@ -526,7 +599,7 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
         expect(source).not.toContain('createScmHostingProviderRuntimeServices');
     });
 
-    it('creates a hosting repository, adds the selected remote, and pushes the current branch through real Git primitives', async () => {
+    it('returns the published repository and remote without scanning status after a successful push', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-op-'));
         const bareRemote = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-remote-'));
         git(bareRemote, ['init', '--bare']);
@@ -548,7 +621,14 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             }),
         });
 
-        const result = await publishWithRealGitRuntime(operation, {
+        let pushes = 0;
+        const real = createRealGitScmBackendRuntimeServices();
+        const result = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async command => {
+            if (command.args[0] === 'status' && pushes > 0) throw new Error('Checkout is no longer readable');
+            const result = await real.runCommand(command);
+            if (command.args[0] === 'push' && result.success) pushes += 1;
+            return result;
+        }, () => operation.publish({
             context: {
                 cwd: workspace,
                 projectKey: `test:${workspace}`,
@@ -567,7 +647,9 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
                 remoteName: 'origin',
                 pushCurrentBranch: true,
             },
-        });
+        })));
+
+        expect(pushes).toBe(1);
 
         expect(result).toMatchObject({
             success: true,
@@ -863,56 +945,76 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
                 cwd: '/workspace',
                 name: 'origin',
                 fetchUrl: repository.cloneUrl,
+                pushUrl: null,
             },
         });
         expect(remoteAdd).not.toHaveBeenCalled();
         expect(remotePublish).not.toHaveBeenCalled();
     });
 
-    it('sets an existing remote URL through real Git only when explicitly requested', async () => {
-        const workspace = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-set-url-'));
-        const oldRemote = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-old-remote-'));
-        const newRemote = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-new-remote-'));
-        git(oldRemote, ['init', '--bare']);
-        git(newRemote, ['init', '--bare']);
-        git(workspace, ['init', '-b', 'main']);
-        git(workspace, ['remote', 'add', 'origin', oldRemote]);
+    it.each([
+        { scenario: 'one old push URL', oldPushRepositories: ['old.git'] },
+        { scenario: 'several old push URLs', oldPushRepositories: ['old.git', 'other.git'] },
+        { scenario: 'a pushInsteadOf rule', oldPushRepositories: ['old.git'], rewrite: true },
+        { scenario: 'no old push URL', oldPushRepositories: [] },
+    ])('publishes after replacing a remote with $scenario', async ({ oldPushRepositories, rewrite }) => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-destination-'));
+        const workspace = join(root, 'workspace');
+        const oldRemote = join(root, 'old.git');
+        const otherRemote = join(root, 'other.git');
+        const newRemote = join(root, 'selected.git');
+        const fetchUrl = rewrite ? join(root, 'fetch-only.git') : newRemote;
+        try {
+            for (const remote of new Set([oldRemote, otherRemote, newRemote, fetchUrl])) {
+                git(root, ['init', '--bare', remote]);
+            }
+            git(root, ['init', '-b', 'main', workspace]);
+            git(workspace, ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial commit']);
+            git(workspace, ['remote', 'add', 'origin', oldRemote]);
+            for (const oldPushRepository of oldPushRepositories) {
+                git(workspace, ['config', '--add', 'remote.origin.pushurl', join(root, oldPushRepository)]);
+            }
+            const pushUrl = rewrite ? pathToFileURL(newRemote).href : newRemote;
+            if (rewrite) {
+                git(workspace, ['config', `url.${pushUrl}.pushInsteadOf`, fetchUrl]);
+            }
+            git(workspace, ['remote', 'add', 'other', oldRemote]);
+            git(workspace, ['config', 'remote.other.pushurl', otherRemote]);
+            const oldRefs = git(oldRemote, ['for-each-ref']);
+            const otherRefs = git(otherRemote, ['for-each-ref']);
 
-        const repositoryWithLocalRemote: ScmHostingRepositorySummary = {
-            ...repository,
-            cloneUrl: newRemote,
-        };
-        const operation = createGitHostingRepositoryPublishOperation({
-            registry: createRegistry({
-                createRepository: vi.fn(async () => repositoryWithLocalRemote),
-            }),
-        });
+            const operation = createGitHostingRepositoryPublishOperation({
+                registry: createRegistry({
+                    createRepository: async () => ({ ...repository, cloneUrl: fetchUrl }),
+                }),
+            });
+            const result = await publishWithRealGitRuntime(operation, {
+                context: makeContext(workspace),
+                request: publishRequest({
+                    cwd: '.',
+                    pushCurrentBranch: true,
+                    remoteConflictStrategy: 'set-url',
+                }),
+            });
 
-        const result = await publishWithRealGitRuntime(operation, {
-            context: {
-                cwd: workspace,
-                projectKey: `test:${workspace}`,
-                detection: {
-                    isRepo: true,
-                    rootPath: workspace,
-                    mode: '.git',
-                },
-            },
-            request: publishRequest({
-                cwd: '.',
-                remoteConflictStrategy: 'set-url',
-            }),
-        });
-
-        expect(result).toMatchObject({
-            success: true,
-            remote: {
-                name: 'origin',
-                fetchUrl: newRemote,
-            },
-            pushed: false,
-        });
-        expect(git(workspace, ['remote', 'get-url', 'origin'])).toBe(newRemote);
+            expect(git(oldRemote, ['for-each-ref'])).toBe(oldRefs);
+            expect(git(otherRemote, ['for-each-ref'])).toBe(otherRefs);
+            expect(result).toMatchObject({
+                success: true,
+                repository: { cloneUrl: fetchUrl },
+                remote: { name: 'origin', fetchUrl, pushUrl },
+                pushed: true,
+            });
+            expect(git(newRemote, ['rev-parse', 'refs/heads/main'])).toBe(git(workspace, ['rev-parse', 'HEAD']));
+            if (rewrite) {
+                expect(git(fetchUrl, ['for-each-ref'])).toBe('');
+            }
+            expect(git(workspace, ['remote', 'get-url', '--push', '--all', 'origin'])).toBe(pushUrl);
+            expect(gitExitStatus(workspace, ['config', '--get-all', 'remote.origin.pushurl'])).toBe(1);
+            expect(git(workspace, ['config', '--get', 'remote.other.pushurl'])).toBe(otherRemote);
+        } finally {
+            rmSync(root, { force: true, recursive: true });
+        }
     });
 
     it('fails a real Git existing remote conflict by default without rewriting the remote', async () => {
@@ -1045,6 +1147,49 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
         });
         expect(createRepository).not.toHaveBeenCalled();
         expect(remoteAdd).not.toHaveBeenCalled();
+    });
+
+    it('publishes the stable starter on new main even after the source main advances', async () => {
+        const upstream = createBareRemoteRepository();
+        const root = dirname(upstream);
+        const source = join(root, 'source');
+        const stable = git(source, ['rev-parse', 'main']);
+        const destination = join(root, 'published.git');
+        const cloneUrl = repository.cloneUrl!;
+        try {
+            git(source, ['tag', '-a', 'v1.0.0', '-m', 'Stable release']);
+            git(source, ['commit', '--allow-empty', '-m', 'Advance main after stable']);
+            git(source, ['push', upstream, 'main', '--tags']);
+            const advanced = git(upstream, ['rev-parse', 'main']);
+            expect(advanced).not.toBe(stable);
+            git(root, ['init', '--bare', '-b', 'main', destination]);
+
+            const description = { ...makeCloneTargetDescription(upstream), initialCheckoutRef: 'refs/tags/v1.0.0' };
+            const clone = await cloneWithRealGitRuntime(
+                getRepositoryCloneOperation({ registry: makeProviderRegistry(description) }),
+                { context: makeContext(root), request: { ...makeRequest(root, upstream), initialCheckout: { branch: 'main', revision: 'latest-stable' } } },
+            );
+            expect(clone).toMatchObject({ success: true, snapshot: { branch: { head: 'main', headOid: stable } } });
+            if (!clone.success) throw new Error(clone.error);
+            const cwd = clone.destinationPath;
+            // Route the fixture forge's HTTPS Git transport to a real local bare repository.
+            git(cwd, ['config', `url.${pathToFileURL(destination).href}.insteadOf`, cloneUrl]);
+            const forge = createGithubForgeHttpFixture({ nameWithOwner: repository.nameWithOwner, cloneUrl, repositoryExists: false });
+            const operation = createGitHostingRepositoryPublishOperation({ registry: forge.hosting, runtimeServices: {} });
+            const published = await publishWithRealGitRuntime(operation, {
+                context: { ...context, cwd, detection: { isRepo: true, rootPath: cwd, mode: '.git' } },
+                request: publishRequest({ cwd, pushCurrentBranch: true, remoteConflictStrategy: 'set-url', requireNewRepository: true }),
+            });
+            expect(published, JSON.stringify(published)).toMatchObject({ success: true, pushed: true });
+            expect(forge.repositoryCreated()).toBe(true);
+            expect(git(destination, ['rev-parse', 'main'])).toBe(stable);
+            expect(git(cwd, ['rev-parse', 'main'])).toBe(stable);
+            expect(git(cwd, ['rev-parse', '--abbrev-ref', 'main@{upstream}'])).toBe('origin/main');
+            expect(git(cwd, ['config', '--get', 'remote.origin.url'])).toBe(cloneUrl);
+            expect(git(upstream, ['rev-parse', 'main'])).toBe(advanced);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it('rejects branches behind upstream before repository or remote mutation when push is requested', async () => {

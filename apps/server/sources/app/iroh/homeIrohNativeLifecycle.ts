@@ -20,6 +20,7 @@ import {
 
 export type HomeIrohNativeCreateEndpointRequest = Readonly<{
     keyPath: string;
+    preferredUdpPort?: number;
     relayPolicy: IrohRelayPolicy;
     relayUrls: readonly string[];
     capProfile: 'homeInteractive';

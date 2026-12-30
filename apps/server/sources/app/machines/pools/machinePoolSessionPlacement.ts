@@ -1,9 +1,11 @@
-import type { MachinePoolResolveResultV1, MachinePoolRoutingV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { MachinePoolPressPurposeV1, MachinePoolResolveResultV1, MachinePoolRoutingV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { machinePoolMembersByTier, selectMachinePoolCandidate, type MachinePoolSelectableMemberV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import type { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { hasManagedWakeAuthority, readManagedWakeTargetBindingsInTx, readWakeableProjectPoolMachineIdsInTx } from '@/app/machines/managed/managedWakeBinding';
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
@@ -11,6 +13,12 @@ import type { MachinePoolActor } from './machinePoolAccess';
 import { resolveMachinePoolPresetStartInTx } from './machinePoolPresetMembers';
 
 type PoolPreset = Readonly<{ presetId: string; priorityTier: number; sessionsPerMachine: number; maximumMachines: number }>;
+
+const pressActionIds = {
+    workflow: WORKFLOW_RUN_START_ACTION_ID_V1,
+    run: EXECUTION_RUN_START_ACTION_ID_V1,
+    review: REVIEW_START_ACTION_ID_V1,
+} satisfies Record<MachinePoolPressPurposeV1, string>;
 
 /** The person's running Sessions per Machine, from the placement each Session already carries. */
 async function readActiveSessionCountsInTx(tx: Tx, accountId: string): Promise<ReadonlyMap<string, number>> {
@@ -34,6 +42,15 @@ async function readWakeableMachineIdsInTx(tx: Tx, machineIds: readonly string[])
             && resolveManagedMachineWakeStateV1(projectManagedMachine(row), row.enrolledMachineId) ? [row.enrolledMachineId] : []));
 }
 
+async function readWakeablePressMachineIdsInTx(tx: Tx, actorAccountId: string, machineIds: readonly string[],
+    purpose: MachinePoolPressPurposeV1): Promise<ReadonlySet<string>> {
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, machineIds.map(machineId => ({ machineId, actorAccountId })),
+        { requireWakeAvailability: true });
+    return new Set(bindings.flatMap(binding => binding?.wakeState
+        && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'finite-command', pressActionIds[purpose])
+        ? [binding.binding.enrolledMachineId] : []));
+}
+
 /**
  * Where a Session goes, tier by tier: an own Machine, a started computer with room, a stopped one with room,
  * then a new one while both maximums allow it. When everything is full, the least busy started computer.
@@ -45,12 +62,15 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     computers: readonly MachinePoolSelectableMemberV1[];
     availableMachineIds: ReadonlySet<string>;
     presets: readonly PoolPreset[];
+    homeCompute?: Parameters<typeof resolveMachinePoolPresetStartInTx>[2]['homeCompute'];
     repositoryPresentMachineIds?: ReadonlySet<string>;
     busyMachineIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
     existingOnly?: boolean;
+    sleepingProjectWorkers?: boolean;
+    pressPurpose?: MachinePoolPressPurposeV1;
 }>): Promise<MachinePoolResolveResultV1> {
-    const { poolId, presets } = params;
+    const { poolId, presets, pressPurpose } = params;
     const sessionCounts = await readActiveSessionCountsInTx(tx, params.accountId);
     const sessionLimit = new Map(presets.map(preset => [preset.presetId, preset.sessionsPerMachine]));
     const hasRoom = ({ machineId, presetId }: MachinePoolSelectableMemberV1) => presetId === undefined
@@ -60,7 +80,8 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         requestKey: params.requestKey, repositoryPresentMachineIds: params.repositoryPresentMachineIds, sessionCounts, routing: params.routing, overfull,
     });
     const running = params.computers.filter(member => params.availableMachineIds.has(member.machineId));
-    const stoppedIds = params.computers.filter(member => member.presetId !== undefined && !params.availableMachineIds.has(member.machineId))
+    const stoppedIds = params.computers.filter(member => (pressPurpose !== undefined || member.presetId !== undefined)
+        && !params.availableMachineIds.has(member.machineId))
         .map(member => member.machineId);
     const tiers = [...new Set(machinePoolMembersByTier([...params.computers, ...presets.map(preset => ({ ...preset, machineId: '', enabled: true }))])
         .map(([first]) => first!.priorityTier))];
@@ -68,8 +89,12 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     const selectExisting = async (tier: number, avoid?: ReadonlySet<string>) => {
         const eligible = (member: MachinePoolSelectableMemberV1) => member.priorityTier === tier && hasRoom(member) && !avoid?.has(member.machineId);
         const ready = select(running.filter(eligible));
-        if (ready || !presets.some(preset => preset.priorityTier === tier)) return ready;
-        wakeable ??= await readWakeableMachineIdsInTx(tx, stoppedIds);
+        if (ready || (pressPurpose === undefined && !presets.some(preset => preset.priorityTier === tier))) return ready;
+        if (wakeable === undefined) {
+            if (pressPurpose) wakeable = await readWakeablePressMachineIdsInTx(tx, params.accountId, stoppedIds, pressPurpose);
+            else if (params.sleepingProjectWorkers) wakeable = await readWakeableProjectPoolMachineIdsInTx(tx, params.accountId, stoppedIds);
+            else wakeable = await readWakeableMachineIdsInTx(tx, stoppedIds);
+        }
         return select(params.computers.filter(member => eligible(member) && wakeable!.has(member.machineId)));
     };
     let maximumReached = false;
@@ -88,7 +113,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         }
         if (params.existingOnly) continue;
         for (const { presetId, maximumMachines } of presets.filter(preset => preset.priorityTier === priorityTier)) {
-            const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines });
+            const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines, homeCompute: params.homeCompute });
             if (start === 'maximum_reached') maximumReached = true;
             else if (typeof start === 'string') refusal ??= start;
             else {

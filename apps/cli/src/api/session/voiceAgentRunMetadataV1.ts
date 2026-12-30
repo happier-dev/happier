@@ -45,6 +45,7 @@ export function mergeVoiceAgentRunMetadataFromExecutionRun(params: Readonly<{
     backendTarget: params.run.backendTarget,
     resumeHandle: params.run.resumeHandle ?? null,
     updatedAtMs: readNonNegativeInt(params.nowMs) ?? Date.now(),
+    transcriptEpoch: params.run.transcript?.epoch,
     ...(typeof welcomedEpoch === 'number' ? { welcomedEpoch } : {}),
     previous: existing,
   });

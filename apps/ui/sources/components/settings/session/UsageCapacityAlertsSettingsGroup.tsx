@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingSection, SettingRow } from '@/components/settings/shell/SettingRow';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -60,94 +60,96 @@ export const UsageCapacityAlertsSettingsGroup = React.memo(function UsageCapacit
         id, label: id === 'off' ? t('usage.board.plans.alertOff') : t('usage.board.plans.alertDaysBefore', { count: formatDays(Number(id)) }),
     }));
     return (
-        <ItemGroup title={t('usage.board.plans.alertsTitle')} description={t('usage.board.plans.alertsDescription')}>
-            <SettingAnchor setting={settings.personalPaceTarget}>
-                <SegmentedChoiceItem<string>
-                    testID="settings-usage-pace-target"
-                    testIDPrefix="settings-usage-pace-target"
-                    title={t(settings.personalPaceTarget.titleKey)}
-                    subtitle={t('usage.board.plans.targetSubtitle')}
-                    subtitleLines={0}
-                    options={targetOptions(personalTarget)}
-                    value={toChoice(personalTarget)}
-                    onChange={(choice) => { void setSetting(settings.personalPaceTarget, fromChoice(choice)); }}
-                />
-            </SettingAnchor>
-            {groups.length > 0 ? (
-                <SettingAnchor setting={settings.poolPaceTarget}>
-                    <>
-                        {groups.map(pool => {
-                            const group = pool.ref;
-                            const target = { kind: 'group' as const, ...group };
-                            const key = connectedEntitySubjectKeyV1(target);
-                            const fraction = poolTargets.get(key)?.utilizationFraction ?? null;
-                            const { accessibilityLabel } = presentQualifiedConnectedAccountTarget({
-                                target, groups: [pool], accounts: [], labelsByKey,
-                                serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, group.service, t, localizePluginText),
-                            });
-                            return (
-                                <SegmentedChoiceItem<string>
-                                    key={key}
-                                    testIDPrefix={`settings-usage-pool-pace-target-${key}`}
-                                    title={`${t(settings.poolPaceTarget.titleKey)} · ${accessibilityLabel}`}
-                                    options={targetOptions(fraction)}
-                                    value={toChoice(fraction)}
-                                    onChange={(choice) => {
-                                        void setSetting(settings.poolPaceTarget, {
-                                            group,
-                                            utilizationFraction: fromChoice(choice),
-                                        });
-                                    }}
-                                />
-                            );
-                        })}
-                    </>
+        <SettingSection section={SESSION_PROVIDER_LIMITS_SETTINGS.sectionRefs.capacityAlerts}>
+            <ItemGroup title={t('usage.board.plans.alertsTitle')} description={t('usage.board.plans.alertsDescription')}>
+                <SettingAnchor setting={settings.personalPaceTarget}>
+                    <SegmentedChoiceItem<string>
+                        testID="settings-usage-pace-target"
+                        testIDPrefix="settings-usage-pace-target"
+                        title={t(settings.personalPaceTarget.titleKey)}
+                        subtitle={t('usage.board.plans.targetSubtitle')}
+                        subtitleLines={0}
+                        options={targetOptions(personalTarget)}
+                        value={toChoice(personalTarget)}
+                        onChange={(choice) => { void setSetting(settings.personalPaceTarget, fromChoice(choice)); }}
+                    />
                 </SettingAnchor>
-            ) : null}
-            {toggles.map((toggle) => (
-                <SettingRow
-                    key={toggle.key}
-                    setting={toggle.setting}
-                    testID={`settings-usage-alerts-${toggle.key}`}
-                    subtitle={toggle.subtitle}
-                    rightElement={<Switch testID={`settings-usage-alerts-${toggle.key}-toggle`} value={alerts[toggle.key]}
-                        onValueChange={(value) => { void setSetting(toggle.setting, value); }} />}
-                    showChevron={false}
-                    onPress={() => { void setSetting(toggle.setting, !alerts[toggle.key]); }}
-                />
-            ))}
-            <SettingAnchor setting={settings.alertAlmostOut}>
-                <SegmentedChoiceItem<string>
-                    testID="settings-usage-alerts-almostOut"
-                    testIDPrefix="settings-usage-alerts-almostOut"
-                    title={t(settings.alertAlmostOut.titleKey)}
-                    options={withStored(REMAINING_CHOICES, toChoice(alerts.almostOutRemainingFraction)).map((id) => ({
-                        id, label: id === 'off' ? t('usage.board.plans.alertOff') : t('usage.board.plans.alertPercentLeft', { percent: formatPercent(Number(id)) }),
-                    }))}
-                    value={toChoice(alerts.almostOutRemainingFraction)}
-                    onChange={(choice) => { void setSetting(settings.alertAlmostOut, fromChoice(choice)); }}
-                />
-            </SettingAnchor>
-            <SettingAnchor setting={settings.alertEnding}>
-                <SegmentedChoiceItem<string>
-                    testID="settings-usage-alerts-ending"
-                    testIDPrefix="settings-usage-alerts-ending"
-                    title={t(settings.alertEnding.titleKey)}
-                    options={leadOptions(alerts.endingBeforeMs)}
-                    value={toChoice(alerts.endingBeforeMs)}
-                    onChange={(lead) => { void setSetting(settings.alertEnding, fromChoice(lead)); }}
-                />
-            </SettingAnchor>
-            <SettingAnchor setting={settings.alertCreditExpiry}>
-                <SegmentedChoiceItem<string>
-                    testID="settings-usage-alerts-creditExpiry"
-                    testIDPrefix="settings-usage-alerts-creditExpiry"
-                    title={t(settings.alertCreditExpiry.titleKey)}
-                    options={leadOptions(alerts.creditExpiryBeforeMs)}
-                    value={toChoice(alerts.creditExpiryBeforeMs)}
-                    onChange={(lead) => { void setSetting(settings.alertCreditExpiry, fromChoice(lead)); }}
-                />
-            </SettingAnchor>
-        </ItemGroup>
+                {groups.length > 0 ? (
+                    <SettingAnchor setting={settings.poolPaceTarget}>
+                        <>
+                            {groups.map(pool => {
+                                const group = pool.ref;
+                                const target = { kind: 'group' as const, ...group };
+                                const key = connectedEntitySubjectKeyV1(target);
+                                const fraction = poolTargets.get(key)?.utilizationFraction ?? null;
+                                const { accessibilityLabel } = presentQualifiedConnectedAccountTarget({
+                                    target, groups: [pool], accounts: [], labelsByKey,
+                                    serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, group.service, t, localizePluginText),
+                                });
+                                return (
+                                    <SegmentedChoiceItem<string>
+                                        key={key}
+                                        testIDPrefix={`settings-usage-pool-pace-target-${key}`}
+                                        title={`${t(settings.poolPaceTarget.titleKey)} · ${accessibilityLabel}`}
+                                        options={targetOptions(fraction)}
+                                        value={toChoice(fraction)}
+                                        onChange={(choice) => {
+                                            void setSetting(settings.poolPaceTarget, {
+                                                group,
+                                                utilizationFraction: fromChoice(choice),
+                                            });
+                                        }}
+                                    />
+                                );
+                            })}
+                        </>
+                    </SettingAnchor>
+                ) : null}
+                {toggles.map((toggle) => (
+                    <SettingRow
+                        key={toggle.key}
+                        setting={toggle.setting}
+                        testID={`settings-usage-alerts-${toggle.key}`}
+                        subtitle={toggle.subtitle}
+                        rightElement={<Switch testID={`settings-usage-alerts-${toggle.key}-toggle`} value={alerts[toggle.key]}
+                            onValueChange={(value) => { void setSetting(toggle.setting, value); }} />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(toggle.setting, !alerts[toggle.key]); }}
+                    />
+                ))}
+                <SettingAnchor setting={settings.alertAlmostOut}>
+                    <SegmentedChoiceItem<string>
+                        testID="settings-usage-alerts-almostOut"
+                        testIDPrefix="settings-usage-alerts-almostOut"
+                        title={t(settings.alertAlmostOut.titleKey)}
+                        options={withStored(REMAINING_CHOICES, toChoice(alerts.almostOutRemainingFraction)).map((id) => ({
+                            id, label: id === 'off' ? t('usage.board.plans.alertOff') : t('usage.board.plans.alertPercentLeft', { percent: formatPercent(Number(id)) }),
+                        }))}
+                        value={toChoice(alerts.almostOutRemainingFraction)}
+                        onChange={(choice) => { void setSetting(settings.alertAlmostOut, fromChoice(choice)); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={settings.alertEnding}>
+                    <SegmentedChoiceItem<string>
+                        testID="settings-usage-alerts-ending"
+                        testIDPrefix="settings-usage-alerts-ending"
+                        title={t(settings.alertEnding.titleKey)}
+                        options={leadOptions(alerts.endingBeforeMs)}
+                        value={toChoice(alerts.endingBeforeMs)}
+                        onChange={(lead) => { void setSetting(settings.alertEnding, fromChoice(lead)); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={settings.alertCreditExpiry}>
+                    <SegmentedChoiceItem<string>
+                        testID="settings-usage-alerts-creditExpiry"
+                        testIDPrefix="settings-usage-alerts-creditExpiry"
+                        title={t(settings.alertCreditExpiry.titleKey)}
+                        options={leadOptions(alerts.creditExpiryBeforeMs)}
+                        value={toChoice(alerts.creditExpiryBeforeMs)}
+                        onChange={(lead) => { void setSetting(settings.alertCreditExpiry, fromChoice(lead)); }}
+                    />
+                </SettingAnchor>
+            </ItemGroup>
+        </SettingSection>
     );
 });

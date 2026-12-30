@@ -790,7 +790,8 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist', async (
         ...actual,
         useNewSessionDraftAutoPersist: (params: Parameters<typeof actual.useNewSessionDraftAutoPersist>[0]) => {
             persistDraftNowRef.current = params.persistDraftNow;
-            if (useRealDraftAutoPersist.value) actual.useNewSessionDraftAutoPersist(params);
+            return useRealDraftAutoPersist.value ? actual.useNewSessionDraftAutoPersist(params)
+                : { armDebouncedPersist: () => {}, flushPendingDraft: () => {} };
         },
     };
 });
@@ -1467,6 +1468,59 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
     });
 
+    it('puts a way of working\u2019s request under what is typed, and keeps both in the draft', async () => {
+        settingsState.useEnhancedSessionWizard = true;
+        let model: any = null;
+        await renderNewSessionScreenModel((nextModel) => { model = nextModel; });
+        saveNewSessionDraftMock.mockClear();
+        await act(async () => { model.wizardProps.profiles.onUseRequest('Fix a bug.'); });
+        expect(model.wizardProps.footer.promptStore.getPrompt()).toBe('hello\n\nFix a bug.');
+        await act(async () => { persistDraftNowRef.current?.(); });
+        expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({ input: 'hello\n\nFix a bug.' }));
+    });
+
+    it('reopens the explicitly cleared computer without clearing the default from a fresh draft', async () => {
+        useRealDraftRepository.value = true;
+        useRealDraftAutoPersist.value = true;
+        settingsState.useEnhancedSessionWizard = true;
+        const scope = activeServerAccountScopeState.value;
+        if (!scope) throw new Error('Expected the signed-in Account');
+        const adapter = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = '9b5772fc-90dc-4797-a719-a9ebbbbc4c55';
+        const opened = await renderNewSessionScreenModel(() => {}, { draftId });
+        await settleNewSessionScreenModel();
+        const wizard = opened.getCurrent();
+        if (wizard.variant !== 'wizard') throw new Error('Expected New Session');
+        const defaultMachine = wizard.wizardProps.machine.selectedMachine?.id;
+        expect(defaultMachine).toBeTruthy();
+        await act(async () => {
+            wizard.wizardProps.footer.promptStore.setPrompt('Review the deployment');
+            const setSelectedMachineId = wizard.wizardProps.machine.setSelectedMachineId as React.Dispatch<React.SetStateAction<string | null>>;
+            setSelectedMachineId(null);
+        });
+        await act(async () => { persistDraftNowRef.current?.(); });
+        await waitForModelAssertion(() => {
+            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                placementExplicit: true,
+                executionTarget: null,
+            });
+        });
+        await opened.unmount();
+
+        const reopened = await renderNewSessionScreenModel(() => {}, { draftId });
+        await settleNewSessionScreenModel();
+        const restored = reopened.getCurrent();
+        if (restored.variant !== 'wizard') throw new Error('Expected the reopened New Session');
+        expect(restored.wizardProps.machine.selectedMachine).toBeNull();
+        await reopened.unmount();
+
+        const fresh = await renderNewSessionScreenModel(() => {}, { draftId: '4e98663a-c5e9-4aea-9f2d-c0bb3e4c037f' });
+        await settleNewSessionScreenModel();
+        const untouched = fresh.getCurrent();
+        if (untouched.variant !== 'wizard') throw new Error('Expected a fresh New Session');
+        expect(untouched.wizardProps.machine.selectedMachine?.id).toBe(defaultMachine);
+    });
+
     it('autosaves a schedule-only Composer edit and restores Create when the draft reopens', async () => {
         useRealDraftRepository.value = true;
         useRealDraftAutoPersist.value = true;
@@ -1514,6 +1568,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(composer().promptStore?.getPrompt()).toBe(savedPrompt);
             expect(composer().automationSubmit).toBeUndefined();
 
+            const monday = { ...thursday, clientId: 'monday-1417' };
+            await act(async () => { controls().replaceTriggers([monday, thursday]); });
+            await settleAutosave();
             await act(async () => { controls().replaceTriggers([thursday]); });
             expect(composer().automationSubmit).toBeDefined();
             await settleAutosave();
@@ -1523,7 +1580,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(composer().promptStore?.getPrompt()).toBe(savedPrompt);
             expect(controls().triggers).toEqual([thursday]);
             expect(composer().automationSubmit).toBeDefined();
-            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(thursday.clientId);
+            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })?.automationDraft?.pendingAutomationId).toBe(monday.clientId);
 
             await settleAutosave();
             await act(async () => { controls().replaceTriggers([]); });
@@ -1651,8 +1708,11 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                         const content = typeof renderContent === 'function'
                             ? renderContent({ maxHeight: 420, requestClose: () => {} })
                             : renderContent;
-                        if (!React.isValidElement<{ onSubmitSelectedPath: (path: string) => void }>(content)) throw new Error('Expected the real folder picker');
-                        await act(async () => content.props.onSubmitSelectedPath(chosenPath));
+                        if (!React.isValidElement<{ onChangeSelectedPath: (path: string) => void; onSubmitSelectedPath: (path: string) => void }>(content)) throw new Error('Expected the real folder picker');
+                        await act(async () => {
+                            content.props.onChangeSelectedPath(chosenPath);
+                            content.props.onSubmitSelectedPath(chosenPath);
+                        });
                     } else {
                         const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
                         setNewSessionPickerReturnParams({
@@ -1823,16 +1883,50 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         const controls = React.isValidElement<{ newSessionAutomation?: NewSessionAutomationControls }>(popover)
             ? popover.props.newSessionAutomation : null;
         if (!controls?.replaceTriggers) throw new Error('Expected the active Automations controls');
-        await act(async () => controls.replaceTriggers?.([{
+        await act(async () => { controls.replaceTriggers!([{
             clientId: 'weekdays-1042',
             definition: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'cron', scheduleExpr: '42 10 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } },
-        }]));
+        }]); });
         expect(composer().automationSubmit?.disabled).toBe(true);
         expect(composer().automationStatus?.status).toEqual({ kind: 'needs', missing: 'placement_required' });
         await act(async () => composer().automationStatus?.onChoosePlacement?.('machine'));
         expect(composer().composerPickerRequest?.kind).toBe('machine');
         await screen.unmount();
+    });
+
+    it('requires text in a Task composer and follows the selected Agent', async () => {
+        useRealDraftRepository.value = true;
+        const scope = activeServerAccountScopeState.value;
+        if (!scope) throw new Error('Expected the signed-in Account');
+        const adapter = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = 'c03a2d21-7d7e-473f-b1d5-35acc447aef9';
+        adapter.writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: '', taskComposer: true, selectedMachineId: persistedDraft.selectedMachineId,
+            selectedPath: persistedDraft.selectedPath, selectedProfileId: null, selectedSecretId: null,
+            agentType: 'claude', agentTarget: agentTarget('claude'), permissionMode: 'yolo',
+            acpSessionModeId: null, updatedAt: persistedDraft.updatedAt,
+        } });
+        const mounted = await renderNewSessionScreenModel(() => {}, { draftId });
+        await settleNewSessionScreenModel();
+        const composer = () => {
+            const model = mounted.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the Task composer');
+            return model.simpleProps;
+        };
+        expect(composer().canCreate).toBe(false);
+        expect(composer().agentLabel).toBe('Claude');
+        expect(mounted.getCurrent().taskInputPlaceholder).toBe('newSession.taskInputPlaceholder(agent=Claude)');
+        await act(async () => { composer().setSessionPrompt('Read the logs.'); });
+        expect(composer().canCreate).toBe(true);
+        await act(async () => { composer().setSessionPrompt('   '); });
+        expect(composer().canCreate).toBe(false);
+
+        await act(async () => { composer().onAgentPickerSelect?.('agent:happier.agent.codex/codex'); });
+        await settleNewSessionScreenModel();
+        expect(composer().agentLabel).toBe('Codex');
+        expect(mounted.getCurrent().taskInputPlaceholder).toBe('newSession.taskInputPlaceholder(agent=Codex)');
+        expect(composer().canCreate).toBe(false);
     });
 
     it('keeps real repository keystrokes in the composer leaf and reads live launch text', async () => {
@@ -1910,6 +2004,44 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({
             composerAttachments: [composerAttachment],
         }));
+    });
+
+    it.each([undefined, 'persisted'] as const)('reopens a typed draft with %s transcript storage before choosing a Direct Preset', async (storageChoice) => {
+        loadNewSessionDraftMock.mockImplementation(() => ({ ...persistedDraft, transcriptStorage: storageChoice }));
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const claudeTarget = 'agent:happier.agent.claude/claude';
+        settingsState.profiles = [{ v: SESSION_PRESET_BODY_VERSION, id: 'direct-review', name: 'Direct review',
+            preferredAgentTargetKey: claudeTarget, defaultPersistenceModeByTargetKey: { [claudeTarget]: 'direct' }, createdAt: 1, updatedAt: 1 }];
+        const first = await renderNewSessionScreenModel(() => {});
+        const model = first.getCurrent();
+        if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+        await act(async () => {
+            model.simpleProps.promptStore?.setPrompt('Check backups');
+            persistDraftNowRef.current?.();
+        });
+        expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({ input: 'Check backups' }));
+        const saved = saveNewSessionDraftMock.mock.lastCall?.[0];
+        expect(saved?.transcriptStorage).toBe(storageChoice);
+        await first.unmount();
+
+        settingsState.useEnhancedSessionWizard = true;
+        featureFlags.externalSessionsEnabled = true;
+        loadNewSessionDraftMock.mockReturnValue(saved);
+        const reopened = await renderNewSessionScreenModel(() => {});
+        try {
+            const readProfiles = () => {
+                const current = reopened.getCurrent();
+                if (current.variant !== 'wizard') throw new Error('Expected the New Session wizard');
+                return current.wizardProps.profiles;
+            };
+            await waitForModelAssertion(() => expect(readProfiles().profiles.some(row => row.id === 'direct-review')).toBe(true));
+            const preset = readProfiles().profiles.find(row => row.id === 'direct-review')!;
+            await act(async () => { readProfiles().onPressProfile(preset); });
+            expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
+                transcriptStorage: storageChoice ?? 'direct',
+            });
+        } finally { await reopened.unmount(); }
     });
 
     it('keeps a saved Direct choice in the draft although the Session starts as an ordinary one', async () => {
@@ -3977,6 +4109,18 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             };
             expect(readProfiles().selectedProfileId).toBeNull();
             expect(readProfiles().startAsLabel).toBe('Code');
+            // The composer's own permission and folder, for the details of a choice that sets neither.
+            expect(readProfiles().startAsPermissionLabel).toEqual(expect.any(String));
+            expect(readProfiles().startAsFolder).toEqual({ path: expect.any(String), homeDir: expect.any(String), machineId: expect.any(String) });
+            // Nobody chose this permission, so nothing claims it.
+            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'none' } });
+            // What the details say before Send is what the start submits.
+            expect(readProfiles().readStartSetup?.()?.provenance).toMatchObject(hook.getCurrent().sessionStartComposerSources ?? { missing: true });
+            await act(async () => {
+                const model = hook.getCurrent();
+                if (model.variant === 'wizard') model.wizardProps.agent.handlePermissionModeChange('read-only');
+            });
+            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'composer' } });
 
             authoringMemoryState.lastUsedProfile = 'profile_new';
             await hook.rerender();
@@ -3984,6 +4128,47 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(readProfiles().selectedProfileId).toBeNull();
             expect(readProfiles().startAsLabel).toBe('Code');
         } finally { await hook.unmount(); }
+    });
+
+    it('skips a recent Computer with Sessions off on a fresh New Session', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => {
+            loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft)));
+            authoringMemoryState.recentMachinePaths = authoringMemoryDefaults.recentMachinePaths;
+        });
+        const [recent, available] = activeMachinesState.value;
+        activeMachinesState.value = [
+            { ...recent, metadata: { ...recent.metadata, rolesV1: { active: [] } } },
+            available,
+        ];
+        authoringMemoryState.recentMachinePaths = [
+            { machineId: recent.id, path: '/previous' },
+            { machineId: available.id, path: '/available' },
+        ];
+
+        const automatic = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = automatic.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(useCreateNewSessionArgsRef.current?.selectedMachineId).toBe(available.id);
+            expect(model.simpleProps.machineName).toContain('Machine Two');
+        } finally {
+            await automatic.unmount();
+        }
+
+        searchParamsState.value = { machineId: recent.id, path: '/explicit' };
+        const explicit = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = explicit.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(useCreateNewSessionArgsRef.current?.selectedMachineId).toBe(recent.id);
+            expect(model.simpleProps.selectedPath).toBe('/explicit');
+            expect(model.simpleProps.machineName).toContain('Machine One');
+            expect(model.simpleProps.connectionStatus?.text).toContain('machineDetailPage.startUnavailable.sessionsOff');
+            expect(model.simpleProps.canCreate).toBe(false);
+        } finally {
+            await explicit.unmount();
+        }
     });
 
     it('shows the Code start choice in the simple composer', async () => {

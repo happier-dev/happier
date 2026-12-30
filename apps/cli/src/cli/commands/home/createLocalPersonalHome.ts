@@ -19,7 +19,7 @@ import { encodeBase64, getRandomBytes } from '@/api/encryption';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   readStoredCredentialCustodyForServerId,
   removeStoredCredentialsForServerId,
@@ -104,7 +104,7 @@ async function requestToken(endpoint: string, secret: Uint8Array, home: {
 }
 
 async function probeEndpoint(endpoint: string, token?: string) {
-  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: endpoint, ...(token ? { token } : {}) });
+  const snapshot = await observeServerFeaturesSnapshot({ serverUrl: endpoint, ...(token ? { token } : {}) });
   if (snapshot.status !== 'ready') return { status: snapshot.status === 'error' ? 'unreachable' as const : 'unsupported' as const };
   const serverIdentityId = String(snapshot.features.capabilities.serverIdentity.serverIdentityId ?? '').trim();
   if (!serverIdentityId) return { status: 'unsupported' as const };
@@ -143,7 +143,9 @@ export async function createLocalPersonalHome(
       `${getFirstPartyComponentCatalogEntry('happier-server').binaryRelativePath}${process.platform === 'win32' ? '.exe' : ''}`,
     );
     const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
-    const runner = getLiveSystemTasksRunnerAdapter({ personalHomeRuntime: runtime });
+    const runner = getLiveSystemTasksRunnerAdapter({
+      personalHomeRuntime: { ...runtime, preparedServer: { binaryPath: executable, versionId: prepared.versionId } },
+    });
     let completedDescriptor: HomeConnectionDescriptorV1 | undefined;
     let observedServerIdentityId = '';
     let proofTarget: Parameters<typeof requestToken>[2] | undefined;
@@ -160,12 +162,19 @@ export async function createLocalPersonalHome(
     };
     const result = await runPersonalHomeBootstrapFromSystemTasks({
       deps: {
-        runRelayTask: async (kind, taskOptions) => await runSystemTaskToCompletion({
+        runRelayTask: async (kind, { anonymousSignupEnabled, ...taskOptions }) => await runSystemTaskToCompletion({
           runner: runner as never,
           spec: {
             protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
             kind,
-            params: { target: { kind: 'local' }, ...runtime, ...taskOptions, selfHostRelayBinaryOverride: executable },
+            params: {
+              target: { kind: 'local' },
+              ...runtime,
+              ...taskOptions,
+              ...(anonymousSignupEnabled === undefined ? {} : {
+                env: { AUTH_ANONYMOUS_SIGNUP_ENABLED: anonymousSignupEnabled ? '1' : '0' },
+              }),
+            },
           } as SystemTaskSpec,
           signal: options.signal,
         }),
@@ -276,7 +285,11 @@ export async function createLocalPersonalHome(
       descriptor: completedDescriptor,
     };
   } finally {
-    await prepared.cleanup();
+    try {
+      await prepared.cleanup();
+    } catch (error) {
+      console.warn('Could not remove the Personal Home setup files.', error);
+    }
   }
 }
 

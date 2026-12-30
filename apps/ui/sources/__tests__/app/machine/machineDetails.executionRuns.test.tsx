@@ -27,7 +27,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
     params: () => route.params, router: { push: routerPush, navigate: routerNavigate },
 }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@sentry/react-native', () => ({ addBreadcrumb: breadcrumb }));
+vi.mock('@sentry/react-native', () => ({ addBreadcrumb: breadcrumb, close: async () => true }));
 
 const { JSDOM } = await import('jsdom');
 const browser = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://machine-runs.test' });
@@ -57,13 +57,14 @@ const rpcRequests = installSessionActionRpcBoundary((request, { serverUrl }) => 
     // Let their real owners classify the protocol's unsupported-method result.
     throw Object.assign(new Error('Fixture daemon method is unavailable'), { code: 'RPC_METHOD_NOT_AVAILABLE' });
 });
-const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-await loadSyncSingletonForTests();
+const { loadPreparedSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 const { MachinePageScreen } = await import('@/components/machines/page/MachinePageScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal');
 const { Item } = await import('@/components/ui/lists/Item');
+const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
 const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -88,7 +89,9 @@ function renderScreen(element: React.ReactElement) {
         }) });
 }
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
-function runRows(screen: Screen, runId: string) { return screen.findAll(row => row.props.run?.runId === runId); }
+function runRows(screen: Screen, runId: string) {
+    return screen.findAllByType(ExecutionRunRow).filter(row => row.props.run.runId === runId);
+}
 function runGroups(screen: Screen) { return screen.findAllByType(ItemGroup).filter(group => group.props.title === 'runs.title'); }
 function finishedFilters(screen: Screen) { return screen.findAllByType(Item).filter(item => item.props.title === 'runs.showFinished'); }
 function listRequests() { return rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST || request.method.endsWith(`:${RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST}`)); }

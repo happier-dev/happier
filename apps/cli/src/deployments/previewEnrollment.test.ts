@@ -13,6 +13,7 @@ import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/acti
 import { bindWorkflowApprovedOperationSteps, WorkflowApprovedOperationStepV1Schema } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { materializeWorkflowTriggerActionDefinition } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readTriggerApprovedOperationForRun } from '@/daemon/workflows/workflowApprovedOperation';
+import { evaluateWorkflowCondition, WorkflowInputResolutionError } from '@/daemon/workflows/input';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -39,6 +40,9 @@ import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../../packages/plugi
 import { createPreviewEnrollmentForHost } from './previewEnrollment';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readPreviewDomainForHost } from './previewDomainForHost';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -49,7 +53,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -188,7 +192,10 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             expect(input).toEqual({ serverId, previewTemplateEnvironmentId: environment.environment.id });
             return { ok: true, items: openPreviews, nextCursor: null, coverage: 'complete' };
         },
-        listActionFormConnectedAccountOptions: async () => connectedOptions,
+        listActionFormConnectedAccountOptions: async ({ selectOption }) => connectedOptions.flatMap(option => {
+            const eligible = selectOption(option);
+            return eligible === null ? [] : [eligible];
+        }),
         acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes,
             resolveConnectedAccountPurposeBindingOwner: () => selected.owner },
             resolveCurrentPluginMaterializationRef: pluginId => ({ pluginId, machineId: 'controller', materializationId: 'installed' }),
@@ -508,12 +515,12 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     type Detail = typeof f.environment;
     /** Content as the Account itself saved it, or as unprotected content the Home could answer with. */
     const storeContent = (contentArtifactId: string, header: Readonly<{ kind: string; title: string; environmentId: string }>,
-        content: unknown, protectedContent = true) => {
-        const encode = (value: unknown) => contentKey.mode === 'plain' || !protectedContent ? encodePlainArtifactStoredContent(value)
-            : encodeBase64(encryptWithDataKey(value, contentKey.dataKey));
+        content: unknown, protectedContent = true, key = contentKey) => {
+        const encode = (value: unknown) => key.mode === 'plain' || !protectedContent ? encodePlainArtifactStoredContent(value)
+            : encodeBase64(encryptWithDataKey(value, key.dataKey));
         artifacts.rows.set(contentArtifactId, { id: contentArtifactId, ownerAccountId: 'owner',
             access: 'owner', publicAudience: 'none', encryptionMode: protectedContent ? mode : 'plain',
-            dataEncryptionKey: contentKey.mode === 'plain' || !protectedContent ? ARTIFACT_PLAIN_DATA_KEY_MARKER : contentKey.dataEncryptionKey,
+            dataEncryptionKey: key.mode === 'plain' || !protectedContent ? ARTIFACT_PLAIN_DATA_KEY_MARKER : key.dataEncryptionKey,
             header: encode(header), body: encode({ body: JSON.stringify(content) }),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
     };
@@ -525,6 +532,17 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     template.content.definition = { kind: 'repository', ref: 'main' };
     template.content.previewTemplate!.runtimeTargetLinkId = environment.runtimeTargetLinkId!;
     store(template);
+    const domainSelection = { domainId: 'template-domain', templateSlug: 'app', hostnamePattern: 'pr-{number}-{template-slug}' } as const;
+    const domain = { v: 1, id: domainSelection.domainId, environmentId: environment.id, targetLinkId: environment.runtimeTargetLinkId,
+        revision: 1, state: 'active', contentArtifactId: 'template-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+        createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 } as const;
+    const saveTemplateDomain = async (suite: 'legacy' | 'self') => {
+        const key = await createResourceDataKey({ suite, purpose: 'artifact', credentials, mode });
+        storeContent(domain.contentArtifactId, { kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title: 'Preview', environmentId: environment.id },
+            { hostname: '*.preview.test', target: { service: 'app', containerPort: 8080 } }, true, key);
+        template.content.previewTemplate!.domain = domainSelection;
+        store(template);
+    };
     /** What the Home lists as this pull request's previews. */
     const children: Detail[] = [];
     const serving: unknown[] = [];
@@ -557,6 +575,9 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
             ...(serving.length ? { servingDeployments: serving } : {}) } };
         if (pathname.endsWith('/deployments')) return { status: 200, data: { ok: true, nextCursor: null,
             items: receipts.filter(receipt => pathname.includes(`/environments/${receipt.environmentId}/`)) } };
+        if (pathname.endsWith(`/environments/${environment.id}/domains/${domain.id}`) && template.content.previewTemplate?.domain) {
+            return { status: 200, data: { ok: true, environmentId: environment.id, revision: 1, domain } };
+        }
         const { projectSourceId } = template.environment;
         if (pathname.endsWith(`/sources/${projectSourceId}`)) return { status: 200, data: { ok: true, canManage: true,
             source: { id: projectSourceId, revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'owner' }, audience: [],
@@ -589,11 +610,27 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
             headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository, headRepository: repository,
             author: { id: '19', login: 'alice', kind: 'human' }, authorAssociation: 'internal' } } };
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
-    const claim = async (definitionEnvelope = savedEnvelope, action: 'opened' | 'closed' = 'opened') => {
-        const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home',
+    const createExecutor = () => createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home',
             serverIdentityId: 'home', serverHttpBaseUrl: 'https://preview.test',
             resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-                features: { automations: { enabled: true }, workflows: { enabled: true } } }) }) }, createUnavailableActionTransportDeps());
+                features: { automations: { enabled: true }, workflows: { enabled: true } } }) }) }, createUnavailableActionTransportDeps()).executor;
+    const readPressedPreviewDomain = async () => {
+        const executor = createExecutor();
+        const context = { surface: 'cli', authority: 'present_user' } as const;
+        const store = createCredentialedAccountArtifactStore(credentials);
+        return readPreviewDomainForHost({ serverId: 'home', templateEnvironmentId: environment.id,
+            selection: domainSelection, pullRequestNumber: 17 }, {
+            readMetadata: async request => {
+                const result = await executor.execute('deployments.domains.get', request, context);
+                return result.ok ? result.result : result;
+            },
+            open: artifactId => runWithServerHttpBaseUrl('https://preview.test', () => store.read(artifactId, {
+                prepareRecipients: false, includeSharedAudience: false,
+            })),
+        }, context);
+    };
+    const claim = async (definitionEnvelope = savedEnvelope, action: 'opened' | 'closed' = 'opened') => {
+        const executor = createExecutor();
         const programs: WorkflowBlock[] = [];
         const accepted: WorkflowBlock[] = [];
         const coordinate = createProductionWorkflowRunCoordinator({ token, accountId: 'owner', machineId: 'controller',
@@ -643,8 +680,37 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
                 installationId: 'installation', role: 'manage', encryptionMode: mode }, verifyMachineAdmissionCurrent: async () => true };
         return { input, deps, context, result: await deps.prepareDeploymentEnvironmentCreate({ input, context }) };
     };
-    return { readSavedTrigger, listAsPreviews, created, rows: artifacts.rows, children, serving, receipts, storeContent, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
+    return { readSavedTrigger, saveTemplateDomain, readPressedPreviewDomain, listAsPreviews, created, rows: artifacts.rows, children, serving, receipts, storeContent, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
 }
+
+it('uses the saved template Domain for automatic, pressed and closing previews', async () => {
+    const f = await savedPreviewClaim('e2ee');
+    await f.saveTemplateDomain('legacy');
+
+    const refused = await f.claim();
+    expect(refused.outcome).toMatchObject({ state: 'failed', reason: 'saved_content_authorship_required', admission: 'refused',
+        stage: 'preview_source', message: "Happier can't confirm that you saved this Domain. Add it again from Domains." });
+    expect(refused.accepted).toEqual([]);
+
+    await expect(f.readPressedPreviewDomain()).resolves.toMatchObject({ url: 'https://pr-17-app.preview.test/' });
+
+    f.addChild('existing-preview', f.provenance);
+    const closed = await f.claim(f.savedEnvelope, 'closed');
+    expect(closed.accepted).toEqual([
+        expect.objectContaining({ actionId: 'deployments.teardown' }),
+        expect.objectContaining({ actionId: 'deployments.environments.delete' }),
+    ]);
+    f.children.pop();
+
+    await f.saveTemplateDomain('self');
+    const opened = await f.claim();
+    expect(opened.accepted).toEqual(expect.arrayContaining([
+        expect.objectContaining({ actionId: 'deployments.environments.create' }),
+        expect.objectContaining({ body: [expect.objectContaining({ actionId: 'deployments.domains.add',
+            input: expect.objectContaining({ content: { kind: 'literal', value: expect.objectContaining({ hostname: 'pr-17-app.preview.test' }) } }),
+        })] }),
+    ]));
+});
 
 it.each(['plain', 'e2ee'] as const)('starts the preview an enrollment was saved for (%s)', async mode => {
     const f = await savedPreviewClaim(mode);
@@ -797,23 +863,40 @@ it.each(['plain', 'e2ee'] as const)('removes only the preview whose content name
 it('stops watching pull requests when the last preview closes after previews were turned off', async () => {
     const f = await savedPreviewClaim('plain');
     f.addChild('genuine', f.provenance);
+    f.addChild('sibling', f.provenance);
     f.listAsPreviews();
     const savedTrigger = f.readSavedTrigger();
     const close = async () => {
         const { accepted, outcome } = await f.claim(f.savedEnvelope, 'closed');
         const last = accepted.at(-1);
         if (last?.kind !== 'action') throw new Error(JSON.stringify(outcome));
-        return last;
+        return { last, accepted };
     };
     const deletes = { actionId: 'deployments.environments.delete' };
-    expect(await close(), 'previews are still on').toMatchObject(deletes);
+    expect((await close()).last, 'previews are still on').toMatchObject(deletes);
     f.template.content.previewTemplate!.enabled = false;
     f.store(f.template);
-    const last = await close();
-    expect(last).toMatchObject({ actionId: 'workflow.trigger.update',
-        onlyWhen: { conditions: [{ kind: 'exists', value: { producer: { blockId: 'delete-close-1' } } }] }, input: {
+    const { last, accepted } = await close();
+    expect(last).toMatchObject({ actionId: 'workflow.trigger.update', input: {
         automationId: { kind: 'literal', value: savedTrigger.id }, triggerId: { kind: 'literal', value: savedTrigger.triggers[0]!.id },
         expectedRevision: { kind: 'literal', value: savedTrigger.templateVersion }, patch: { kind: 'literal', value: { enabled: false } } } });
+    if (!last.onlyWhen) throw new Error('Expected the watch to depend on closing the previews');
+    const condition = last.onlyWhen;
+    const teardown = accepted.filter(block => block.kind === 'action' && block.actionId === 'deployments.teardown');
+    const deletion = accepted.filter(block => block.kind === 'action' && block.actionId === deletes.actionId);
+    expect(teardown).toHaveLength(2);
+    expect(deletion).toHaveLength(2);
+    const removed = { revision: 2, nothingDeployed: true, environmentRemoved: true };
+    const deleted = { environmentId: 'fixture' };
+    const evaluate = (results: Record<string, typeof removed | typeof deleted | { revision: number; nothingDeployed: true }>) =>
+        evaluateWorkflowCondition(condition, { inputs: {}, async resolveResult({ blockId }) {
+            const result = results[blockId];
+            if (result === undefined) throw new WorkflowInputResolutionError('referenced_step_did_not_run');
+            return result;
+        }, async resolveWorkspace() { throw new Error('Unexpected workspace reference'); } });
+    await expect(evaluate({ [deletion[0]!.id]: deleted, [deletion[1]!.id]: deleted })).resolves.toBe(true);
+    await expect(evaluate({ [teardown[0]!.id]: removed, [teardown[1]!.id]: { revision: 2, nothingDeployed: true } })).resolves.toBe(false);
+    await expect(evaluate({ [teardown[0]!.id]: removed, [deletion[1]!.id]: deleted })).resolves.toBe(true);
     // The Home write is the boundary: the trigger owner accepts exactly what the last step carries.
     const reconcile = vi.fn(async (_id: string, _request: AutomationDefinitionReconcileRequest) => savedTrigger);
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation storage operation'); };
@@ -1056,16 +1139,18 @@ it.each([
     const f = await fixture(false, true);
     const transport = previewStatusTransport(options);
     const execute = transport.context.services.actions.execute;
-    const { credentials, rows } = createPlainAccountArtifactHttpBoundary();
+    const previewOwnerAccountId = 'preview-owner';
+    const { credentials, rows } = createPlainAccountArtifactHttpBoundary(previewOwnerAccountId);
     for (const [id, defaults] of [
         ['preview-child-content', createDeploymentEnvironmentDetailV1().content],
+        ['preview-template-content', f.environment.content],
         ['preview-teardown-content', createDeploymentReceiptDetailV1().content],
         ['preview-domain-content', {}],
     ] as const) {
         const response = readRecord(await execute('artifact.get', { artifactId: id }));
         const artifact = readRecord(response.artifact);
-        const content = { ...defaults, ...readRecord(JSON.parse(String(artifact.body))) };
-        rows.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        const content = id === 'preview-template-content' ? defaults : { ...defaults, ...readRecord(JSON.parse(String(artifact.body))) };
+        rows.set(id, { id, ownerAccountId: artifact.ownerAccountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(artifact.header),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
@@ -1074,7 +1159,7 @@ it.each([
     vi.mocked(axios.get).mockImplementation(async url => {
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
             data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: previewOwnerAccountId } };
         return artifactGet(url);
     });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -1084,12 +1169,14 @@ it.each([
             data: await execute('deployments.receipts.get', { serverId, deploymentId: 'preview-teardown', environmentId: 'preview-child' }) };
         if (path === '/v1/deployments/environments/preview-child') return { status: 200,
             data: await execute('deployments.environments.get', { serverId, environmentId: 'preview-child' }) };
+        if (path === '/v1/deployments/environments/preview-template') return { status: 200,
+            data: await execute('deployments.environments.get', { serverId, environmentId: 'preview-template' }) };
         if (path === '/v1/deployments/environments/preview-child/domains') return { status: 200,
             data: await execute('deployments.domains.list', { serverId, environmentId: 'preview-child' }) };
         throw new Error(`Unexpected native Deployment read: ${path}`);
     });
     const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'srv_preview',
-        resolveHostIdentity: async () => ({ machineId: 'preview-controller', installationId: 'installation', custodianAccountId: 'owner' }) });
+        resolveHostIdentity: async () => ({ machineId: 'preview-controller', installationId: 'installation', custodianAccountId: previewOwnerAccountId }) });
     const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'srv_preview', serverHttpBaseUrl: 'https://preview.test',
         machineId: 'preview-controller', resolveRequesterIdentity: async context => {
             const requester = await identity.resolveActionRequester!(context);
@@ -1103,7 +1190,7 @@ it.each([
     const pluginContext: ActionExecutorContext = { surface: 'plugin', serverId: 'srv_preview', serverIdentityId: 'srv_preview',
         authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: PLUGIN_MANIFEST.id },
         verifyMachineAdmissionCurrent: async () => true, machineAdmission: {
-            actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'preview-controller',
+            actorAccountId: previewOwnerAccountId, custodianAccountId: previewOwnerAccountId, machineId: 'preview-controller',
             installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
     const guardedExecute = (async (actionId: Parameters<typeof artifactExecutor.execute>[0] | Parameters<typeof execute>[0], input: unknown, options?: unknown) => {
         if (actionId !== 'artifact.get' &&

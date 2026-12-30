@@ -242,8 +242,13 @@ export function advanceSelectionListBodyRendererLatch(
             virtualizedSectionIds: new Set(eligibleNow),
         };
     }
-    const escalated = BODY_RENDERER_RANK[resolved] > BODY_RENDERER_RANK[previous.renderer]
-        ? resolved
+    // A formerly virtualized section can disappear while sibling sections return.
+    // The per-section renderer has no outer scroller to carry those siblings.
+    const effectiveRenderer = previous.renderer === 'sectionVirtualized' && args.plan.length > 1
+        ? 'flatVirtualized'
+        : resolved;
+    const escalated = BODY_RENDERER_RANK[effectiveRenderer] > BODY_RENDERER_RANK[previous.renderer]
+        ? effectiveRenderer
         : previous.renderer;
     const added = eligibleNow.filter((id) => !previous.virtualizedSectionIds.has(id));
     if (escalated === previous.renderer && added.length === 0) return previous;

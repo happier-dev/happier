@@ -15,6 +15,7 @@ import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -44,8 +45,12 @@ export type SessionSelectionListMode =
     | Readonly<{ kind: 'single' }>
     | Readonly<{ kind: 'multiple'; selectedIds: ReadonlySet<string>; onToggle: (address: SessionAddress) => void }>;
 
-function RowMeta({ row, testID }: Readonly<{ row: SessionSelectionRow; testID: string }>) {
+const NO_ADDRESSES: readonly SessionAddress[] = [];
+
+function RowMeta({ row, testID, live }: Readonly<{ row: SessionSelectionRow; testID: string; live: boolean }>) {
     const { theme } = useUnistyles();
+    // Only a row on screen is mounted, so a Session further down the list stays unopened.
+    useSessionContentDemand(live ? [row.address] : NO_ADDRESSES, { tag: 'sessionSelection.readTitle', hydrate: 'unsettled', contentDemand: 'list-display' });
     const color = row.statusTone === 'danger' ? theme.colors.status.error
         : row.statusTone === 'attention' ? theme.colors.status.actionRequired : theme.colors.status.default;
     return <View testID={`${testID}-meta-${row.address.sessionId}`} style={styles.sessionMeta}>
@@ -60,9 +65,14 @@ function readRowStatusLine(row: SessionSelectionRow): string {
     return row.working || row.statusTone !== 'neutral' ? row.statusText : row.activityLabel;
 }
 
+function readRowContext(row: SessionSelectionRow): string {
+    return [row.homeLabel, row.place].filter(Boolean).join(' · ');
+}
+
 function RowStatusLine({ row }: Readonly<{ row: SessionSelectionRow }>) {
     const { theme } = useUnistyles();
     const status = readRowStatusLine(row);
+    const context = readRowContext(row);
     const quiet = Boolean(row.disabledReason) || row.statusTone === 'neutral';
     const color = row.statusTone === 'danger' ? theme.colors.status.error : theme.colors.status.actionRequired;
     return (
@@ -71,7 +81,7 @@ function RowStatusLine({ row }: Readonly<{ row: SessionSelectionRow }>) {
                 ? <ActivitySpinner size={12} color={theme.colors.text.secondary} />
                 : row.statusTone === 'attention' ? <View style={styles.attentionDot} /> : null}
             <Text variant="meta" numberOfLines={1} style={styles.statusLine}>
-                {quiet ? [status, row.place].filter(Boolean).join(' · ') : <><Text variant="meta" style={{ color }}>{status}</Text>{row.place ? ` · ${row.place}` : null}</>}
+                {quiet ? [status, context].filter(Boolean).join(' · ') : <><Text variant="meta" style={{ color }}>{status}</Text>{context ? ` · ${context}` : null}</>}
             </Text>
         </View>
     );
@@ -81,8 +91,9 @@ const LiveSessionRowDetails = React.memo(function LiveSessionRowDetails({ row }:
     const gate = useLayoutPresentationSignal();
     const item = React.useMemo(() => ({ type: 'session' as const, ...row.address }), [row.address]);
     const { session } = useSessionListRowViewModelInput(item, gate);
-    const live = React.useMemo(() => session ? projectSessionSelectionRows([{ ...session, serverId: row.address.serverId }])[0] ?? row : row,
-        [row, session]);
+    const live = React.useMemo(() => session
+        ? projectSessionSelectionRows([{ ...session, serverId: row.address.serverId }], { includeServerName: row.homeLabel !== undefined })[0] ?? row
+        : row, [row, session]);
     return <View>
         <Text variant="label" numberOfLines={1}>{live.label}</Text>
         <RowStatusLine row={live} />
@@ -114,7 +125,10 @@ export type SessionSelectionListProps = (
     selectedOptionId?: string;
     /** `inline`: one line carries status and place, for a popover too narrow for a meta column (lab `sc`). */
     rowPresentation?: 'meta' | 'inline';
-    /** In-process picker rows can repaint from their exact bodyless list projection. */
+    /**
+     * In-process picker rows. `inline` rows repaint from their exact bodyless list projection; `meta` rows
+     * ask for their Session's title while they are on screen, and the caller's labels follow it.
+     */
     liveRowDetails?: true;
     /** Titles the `focused` and `recent` row groups; without it the rows stand in one section. */
     groupTitles?: Readonly<{ focused: string; recent: string }>;
@@ -164,9 +178,10 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
     const toOption = React.useCallback((row: SessionSelectionDisplayRow): SelectionListOption => {
         const key = searchActive && buildSessionListServerScopedRowKey(row.address.serverId, row.address.sessionId);
         const searchRow = key ? searchRenderables.get(key) : undefined;
+        const label = searchRow ? getSessionName(searchRow) : row.label;
         return {
             id: row.id, testID: `${props.testID}-option-${row.address.sessionId}`,
-            label: searchRow ? getSessionName(searchRow) : row.label,
+            label,
             ...(live ? { labelContent: <LiveSessionRowDetails row={row} />, searchText: row.place } : {}),
             disabled: Boolean(row.disabledReason) || props.disabled === true || props.pendingOptionId != null,
             ...(props.pendingOptionId === row.id ? { loading: true } : {}),
@@ -179,16 +194,19 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 : <SessionAgentCatalogIdentityIcon agentId={row.agentId} machineId={row.machineId}
                     serverId={row.address.serverId} size={20} color={theme.colors.text.secondary}
                     testID={`${props.testID}-agent-logo-${row.address.sessionId}`} />,
+            ...(inline && row.homeLabel ? {
+                accessibilityLabel: [label, readRowStatusLine(row), readRowContext(row)].filter(Boolean).join(' · '),
+            } : {}),
             ...(live ? {} : inline ? {
-                subtitle: [readRowStatusLine(row), row.place].filter(Boolean).join(' · '),
+                subtitle: [readRowStatusLine(row), readRowContext(row)].filter(Boolean).join(' · '),
                 subtitleContent: <RowStatusLine row={row} />,
                 subtitleLines: 1,
             } : {
                 subtitle: row.disabledReason ?? (row.subtitle || undefined),
-                rightAccessory: <RowMeta row={row} testID={props.testID} />,
+                rightAccessory: <RowMeta row={row} testID={props.testID} live={props.liveRowDetails === true} />,
             }),
         };
-    }, [inline, live, multipleSelectedIds, onToggle, props.disabled, props.pendingOptionId, props.testID,
+    }, [inline, live, multipleSelectedIds, onToggle, props.disabled, props.liveRowDetails, props.pendingOptionId, props.testID,
         searchActive, searchRenderables, theme.colors.text.secondary]);
     const sections = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
         const { groupTitles } = props;
@@ -232,6 +250,10 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 detail={t('common.retry')} disabled={queryStatus.retryDisabled} onPress={queryStatus.onRetry}
                 accessibilityLiveRegion="polite" /> : queryStatus ? <Text
                 testID={queryStatus.testID} accessibilityLiveRegion="polite">{queryStatus.label}</Text> : null}
+            {/* Above the rows: a long list would push it out of the window. */}
+            {error ? <View style={styles.inset}>
+                <SurfaceStateCard testID={error.testID} kind="error" size="line" title={error.label} accessibilitySemantics="alert" />
+            </View> : null}
             <SelectionList testID={`${props.testID}-list`} rootStep={rootStep}
                 listAccessibilityLabel={props.listAccessibilityLabel}
                 {...(selection ? { selection, selectionMark: 'none' as const } : { selectedOptionId: props.selectedOptionId })}
@@ -265,9 +287,6 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 fillAvailableSpace={props.layout === 'fill'}
                 heightBehavior={heightBehavior}
                 showsVerticalScrollIndicator />
-            {error ? <View style={styles.inset}>
-                <SurfaceStateCard testID={error.testID} kind="error" size="line" title={error.label} accessibilitySemantics="alert" />
-            </View> : null}
         </>
     );
 });

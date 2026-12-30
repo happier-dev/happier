@@ -1,3 +1,5 @@
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
@@ -40,6 +42,35 @@ describe('connected-service home retention on an Account whose recovery key was 
 
       // Both buckets share the read's one lease.
       await expect(read()).resolves.toEqual({ keys: ['archived-home', 'current-home', 'retained-home'], historyReads: 1 });
+      expect(machine.home.state.unexpected).toEqual([]);
+    });
+  });
+
+  it('retains the owner home on a page hydrated with a direct share', async () => {
+    await withTempDir('rotated-retention-', async dir => {
+      const { machine, metadata, read } = await retentionOnReplacedAccount(dir);
+      await machine.store({ id: 'current', writer: 'current', metadata: metadata('current-home') });
+      await machine.store({ id: 'shared', writer: 'current', metadata: metadata('other-home') });
+      const shared = machine.home.state.sessions.get('shared');
+      if (!shared) throw new Error('Expected the shared Session fixture');
+      const { ownerMetadata: _ownerMetadata, ...recipient } = shared;
+      const response = V2SessionByIdResponseSchema.parse({ session: {
+        ...recipient,
+        share: { accessLevel: 'edit', canApprovePermissions: false },
+        agentState: null,
+        effectiveAccess: {
+          v: 1,
+          level: 'edit',
+          sources: [{ kind: 'direct', shareId: 'share-1' }],
+          capabilities: projectSessionAccessCapabilitiesV1({
+            owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }],
+          }),
+        },
+      } });
+      machine.home.state.sessions.set('shared', response.session);
+
+      // The Home serves compact rows first. The reader opens the owner row from read-batch on the same page.
+      await expect(read()).resolves.toEqual({ keys: ['current-home'], historyReads: 0 });
       expect(machine.home.state.unexpected).toEqual([]);
     });
   });

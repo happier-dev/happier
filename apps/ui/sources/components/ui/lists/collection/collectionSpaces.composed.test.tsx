@@ -147,17 +147,51 @@ describe('saved My work views edited on two devices', () => {
                 spaces: view.spaces, selectedSpace: view.activeSpace, currentFilter: view.filters,
                 suggestion: { name: base.name, icon: base.icon }, summary: [], anchorRef, everywhereChoice: true,
             });
-            return editing.formOverlay;
+            return <><Text testID="peer-space-current">{view.activeSpace?.name}</Text>{editing.formOverlay}</>;
         }
         const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}><Host /></HappierUiPlatformProvider>);
         await act(async () => { selectCollectionSpace(account.scope, 'sessionWork', original.id); });
         await act(() => editing.openEdit());
         expect(screen.findByTestId('peer-space-name')?.props.value).toBe(original.name);
-        return { account, screen,
+        return { account, screen, edit: () => act(() => editing.openEdit()),
             peerWrite: (spaces: CollectionSpaceV1<'sessionWork'>[]) => act(async () => account.replaceSettings(settingsParse({
                 ...account.persistedSettings, collectionSpacesV1: { v: 1, spaces },
             }))) };
     }
+
+    it('updates and deletes the mounted view after the Home answers', async () => {
+        const { account, screen, edit } = await openView(saved, 'plain');
+        try {
+            await act(async () => screen.changeTextByTestId('peer-space-name', 'Renamed'));
+            await screen.pressByTestIdAsync('peer-space-submit');
+            await vi.waitFor(() => expect(screen.findByTestId('peer-space-current')?.props.children).toBe('Renamed'));
+            expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([{ ...saved, name: 'Renamed' }]);
+            expect(screen.findByTestId('peer-space-form')).toBeNull();
+            await edit();
+            await screen.pressByTestIdAsync('peer-space-delete');
+            await vi.waitFor(() => expect(screen.findByTestId('peer-space-current')?.props.children).toBe(base.name));
+            expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([]);
+            expect(screen.findByTestId('peer-space-form')).toBeNull();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('returns to My work after a second delete when the Home already removed the view', async () => {
+        const { account, screen } = await openView(saved, 'plain');
+        try {
+            const previousVersion = storage.getState().settingsVersion;
+            if (previousVersion === null) throw new Error('The saved view has no Home settings version');
+            const writesBefore = account.settingsWrites.slice();
+            account.replaceSettings(settingsParse({ ...account.persistedSettings, collectionSpacesV1: { v: 1, spaces: [] } }),
+                { version: previousVersion + 1, publish: false });
+            expect(screen.findByTestId('peer-space-current')?.props.children).toBe(saved.name);
+            await screen.pressByTestIdAsync('peer-space-delete');
+            await vi.waitFor(() => expect(screen.findByTestId('peer-space-current')?.props.children).toBe(base.name));
+            expect(screen.findByTestId('peer-space-form')).toBeNull();
+            expect(account.persistedSettings.collectionSpacesV1.spaces).toEqual([]);
+            expect(account.settingsWrites).toEqual(writesBefore);
+            expect(screen.getTextContent()).not.toContain(t('settings.writeContextChanged'));
+        } finally { standardCleanup(); await account.dispose(); }
+    });
 
     it('saves the edited name and preserves a peer’s filter, membership, icon and switch', async () => {
         const { account, screen, peerWrite } = await openView(saved, 'e2ee');
@@ -211,6 +245,38 @@ describe('saved My work views edited on two devices', () => {
 });
 
 describe('shared entity Space presentation through real settings Actions and HTTP persistence', () => {
+    it('preserves Reviews search through the first settings read and clears it when selecting another Space', async () => {
+        const saved = { ...createDefaultCollectionSpaceV1('review'), id: 'release', name: 'Release' };
+        const settings = settingsParse({
+            collectionSpacesEnabled: true,
+            collectionSpacesV1: { v: 1, spaces: [saved] },
+        });
+        const account = await createSecretSettingsTestHarness({ settings });
+        try {
+            // Hold the real settings read at the storage ingress while the Review draft already accepts search.
+            storage.setState({ settingsVersion: null });
+            const hook = await renderHook(() => useCollectionSpaceFilter('review', {
+                lifetime: useActiveServerAccountScopeLifetime(),
+                defaultName: 'All',
+                defaultFilter: DEFAULT_REVIEW_LIST_FILTER_V1,
+            }));
+            expect(hook.getCurrent().spacesReady).toBe(false);
+            await act(async () => { hook.getCurrent().setSearchQuery('typed before settings'); });
+            expect(hook.getCurrent().searchQuery).toBe('typed before settings');
+            const selection = hook.getCurrent().selectedSpaceId;
+            await act(async () => { account.replaceSettings(settings, { version: 2 }); });
+            expect(hook.getCurrent().spacesReady).toBe(true);
+            expect(hook.getCurrent().selectedSpaceId).toBe(selection);
+            expect(hook.getCurrent().searchQuery).toBe('typed before settings');
+            await act(async () => { selectCollectionSpace(account.scope, 'review', saved.id); });
+            expect(hook.getCurrent().selectedSpaceId).toBe(saved.id);
+            expect(hook.getCurrent().searchQuery).toBe('');
+        } finally {
+            standardCleanup();
+            await account.dispose();
+        }
+    });
+
     it('persists a filtered Review space across remount and updates its membership mode', async () => {
         const mounted = await mountEntity({ kind: 'review', defaultFilter: DEFAULT_REVIEW_LIST_FILTER_V1,
             narrowed: { state: 'failed' }, registry: reviewListFilterFieldsV1,

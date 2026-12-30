@@ -4,6 +4,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
 
 import { VoiceLocalDirectSchema } from '../localDirect.js';
+import { VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS } from '../handsFree.js';
 import {
   normalizeLegacyLocalConversationInput,
   stripLegacyLocalConversationOwnership,
@@ -43,6 +44,16 @@ export type ReleasedVoiceSettingsCompatibility = Readonly<{
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function migrateReleasedHandsFreeDefaults(config: unknown): unknown {
+  if (!isRecord(config) || !isRecord(config.handsFree) || !isRecord(config.handsFree.endpointing)) return config;
+  const { handsFree } = config;
+  const endpointing = config.handsFree.endpointing;
+  const silenceMs = endpointing.silenceMs === 450 ? VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs : endpointing.silenceMs;
+  const minSpeechMs = endpointing.minSpeechMs === 120 ? VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs : endpointing.minSpeechMs;
+  if (silenceMs === endpointing.silenceMs && minSpeechMs === endpointing.minSpeechMs) return config;
+  return { ...config, handsFree: { ...handsFree, endpointing: { ...endpointing, silenceMs, minSpeechMs } } };
 }
 
 function withoutKeys(value: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -124,7 +135,7 @@ function mergeLegacyLocalSpeechSettings(currentConfig: unknown, migratedConfig: 
 const localDirectCompatibility: ReleasedVoiceSettingsCompatibility = Object.freeze({
   defaultLegacyConfig: VoiceLocalDirectSchema.parse({}),
   migrateLegacy(config) {
-    const parsed = createStoredReadSchema(VoiceLocalDirectSchema).safeParse(config);
+    const parsed = createStoredReadSchema(VoiceLocalDirectSchema).safeParse(migrateReleasedHandsFreeDefaults(config));
     return parsed.success ? Object.freeze({ config: parsed.data, root: Object.freeze({}) }) : null;
   },
   projectLegacy(config, context) {
@@ -136,7 +147,7 @@ const localDirectCompatibility: ReleasedVoiceSettingsCompatibility = Object.free
 const localConversationCompatibility: ReleasedVoiceSettingsCompatibility = Object.freeze({
   defaultLegacyConfig: VoiceLocalConversationSchema.parse({ agent: { permissionIntent: 'read-only' } }),
   migrateLegacy(config) {
-    const normalized = normalizeLegacyLocalConversationInput(config);
+    const normalized = normalizeLegacyLocalConversationInput(migrateReleasedHandsFreeDefaults(config));
     if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return null;
     const agent: unknown = Reflect.get(normalized, 'agent');
     const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse({

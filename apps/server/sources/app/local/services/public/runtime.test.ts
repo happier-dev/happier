@@ -674,7 +674,7 @@ describe("local service public exposure runtime", () => {
         })).toEqual({ ok: false, reasonCode: "audit_sink_unavailable" });
     });
 
-    it("revokes retained access and records failure when the durable audit sink rejects the revoke audit write", async () => {
+    it("returns the revoked exposure when the durable audit sink rejects the revoke audit write", async () => {
         const mod = await loadPublicRuntimeModule();
         expect(mod?.createLocalServicePublicRuntime).toBeTypeOf("function");
         if (!mod?.createLocalServicePublicRuntime) return;
@@ -717,9 +717,9 @@ describe("local service public exposure runtime", () => {
 
         let closed = false;
         runtime.retainConnection("public_preview_1", () => { closed = true; });
-        expect(runtime.revokeExposure("public_preview_1", { actorId: "user_1" })).toEqual({
-            ok: false,
-            reasonCode: "audit_sink_unavailable",
+        expect(runtime.revokeExposure("public_preview_1", { actorId: "user_1" })).toMatchObject({
+            ok: true,
+            exposure: { exposureId: "public_preview_1", state: "revoked" },
         });
         expect(runtime.resolveExposure("public_preview_1")).toBeNull();
         expect(closed).toBe(true);

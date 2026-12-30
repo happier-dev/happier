@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+
+import { WorkflowGoalConditionV1Schema } from './workflowGoalConditionsV1.js';
+import { WorkflowAddressedReadingV1Schema } from './workflowReadingV1.js';
+import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from './workflowExperimentV1.js';
+
+const invocation = { runId: 'run', invocationRecordId: 'sample', invocationAttempt: '1' };
+const observation = { kind: 'value', measure: 'latency', subject: 'home', unit: 's',
+  value: 1.8, coverage: 'complete', period: { from: 0, to: 10 } } as const;
+
+describe('Experiment measurement admission', () => {
+  it('accepts a measured sample with a revision and refuses a catalog sample without one', async () => {
+    const report = { reading: observation, source: { invocation, revision: 'abc', environment: 'local', runner: 'machine' } };
+    const catalog = { reading: observation, source: { kind: 'catalog', invocation,
+      action: { pluginId: 'com.acme.metrics', localId: 'latency' } } };
+    const admitted = WorkflowExperimentInputV1Schema.parse({ phase: 'sample', reading1: report });
+    await expect(executeWorkflowExperimentV1(admitted, async () => undefined, async () => undefined)).resolves.toEqual(report);
+    expect(WorkflowAddressedReadingV1Schema.safeParse(catalog).success).toBe(true);
+    expect(WorkflowExperimentInputV1Schema.safeParse({ phase: 'sample', reading1: catalog }).success).toBe(false);
+  });
+
+  it('explains why a command reading without a revision cannot establish a baseline', async () => {
+    const report = { reading: observation, source: { invocation, environment: 'local', runner: 'machine' } };
+    const input = WorkflowExperimentInputV1Schema.parse({
+      phase: 'read_baseline', baseline: [{ results: { 'baseline-evidence': report } }],
+    });
+    await expect(executeWorkflowExperimentV1(input, async () => undefined, async () => undefined)).resolves.toEqual({
+      hasValue: false, reason: 'revision_unavailable',
+    });
+  });
+
+  it('requires the names of the criteria measured by the Experiment command', async () => {
+    const criterion = { kind: 'measure', id: 'speed', name: 'Page speed', mustStay: false, proof: 'self',
+      unit: 's', comparator: 'lt', target: '2', precision: 1 };
+    const input = {
+      phase: 'rule', objective: 'Speed up the home page', goodEnough: null, aimFor: '',
+      measurement: 'measure.sh', confirmation: '', confirmationReset: '', repeats: 2,
+      misses: 0, strikes: 1, boldness: 'careful',
+    };
+    const named = WorkflowExperimentInputV1Schema.parse({
+      ...input, conditions: [{ ...criterion, measure: 'latency', subject: 'home' }],
+    });
+    await expect(executeWorkflowExperimentV1(named, async () => undefined, async () => undefined)).resolves.toMatchObject({
+      samples: [{ measure: 'latency', subject: 'home', unit: 's' }, { measure: 'latency', subject: 'home', unit: 's' }],
+    });
+    const withSource = { ...criterion, source: { kind: 'command',
+      input: { command: 'measurement.sh' }, report: { kind: 'reading' } } };
+    expect(WorkflowGoalConditionV1Schema.safeParse(withSource).success).toBe(true);
+    expect(WorkflowExperimentInputV1Schema.safeParse({ ...input, conditions: [withSource] }).success).toBe(false);
+  });
+});
+
+const speed = { kind: 'measure', id: 'speed', name: 'Page speed', mustStay: false, proof: 'self',
+  measure: 'latency', subject: 'home', unit: 's', comparator: 'lt', target: '2', precision: 1 } as const;
+
+const comparisonVersion = (index: number, value: number, suffix = '') => {
+  const reading = {
+    reading: { ...observation, value },
+    source: { invocation: { ...invocation, invocationRecordId: `sample-${index}${suffix}` },
+      revision: String(index + 1).repeat(40), environment: 'local', runner: 'machine' },
+  };
+  return { index, revision: reading.source.revision, readings: [reading], checks: [] };
+};
+
+function experiment(input: unknown) {
+  return executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
+    async () => undefined, async () => undefined);
+}
+
+describe('Experiment choice', () => {
+  it('reports an improvement short of the target without selecting it for confirmation', async () => {
+    const versions = [comparisonVersion(0, 3.4), comparisonVersion(1, 2.4)];
+    const compared = await experiment({ phase: 'evaluate_compared', conditions: [speed], repeats: 1,
+      versions, keepVersion: '' });
+    expect(compared).toMatchObject({ comparison: { candidates: [{
+      comparison: 'better', absolute: { status: 'not_met' },
+    }] } });
+    expect(compared).not.toHaveProperty('selectedIndex');
+    expect(compared).not.toHaveProperty('best');
+  });
+
+  async function select(chosen: ReturnType<typeof comparisonVersion>, confirmation = '') {
+    const baseline = comparisonVersion(0, 3.4);
+    const compared = await experiment({ phase: 'evaluate_compared', conditions: [speed], repeats: 1,
+      versions: [baseline, chosen], keepVersion: chosen.revision });
+    const selection = await experiment({ phase: 'select', compared, compareRule: {
+      conditions: [speed], repeats: 1, measurement: './measure', confirmation, confirmationReset: '',
+    } });
+    if (!selection || !('selection' in selection)) throw new Error('Expected the explicitly chosen version to be admitted');
+    return selection.selection;
+  }
+
+  it('reopens the explicitly selected revision with the unmet condition after a fresh reading', async () => {
+    const chosen = comparisonVersion(1, 2.4);
+    const selection = await select(chosen);
+    const fresh = comparisonVersion(1, 2.5, '-confirmation');
+    const confirmed = await experiment({ phase: 'confirm', selection, measurements: [
+      { results: { 'confirm-measure-evidence': fresh.readings[0] } },
+    ] });
+    expect(confirmed).toMatchObject({ status: 'did_not_hold', keptVersion: { status: 'kept', revision: chosen.revision,
+      invocation: chosen.readings[0]!.source.invocation },
+      comparison: { candidates: [{ absolute: { conditions: [{ conditionId: 'speed', status: 'not_met' }] } }] },
+    });
+    const retained = JSON.parse(JSON.stringify(confirmed));
+    await expect(experiment({ phase: 'finish', mode: 'compare',
+      keptVersion: retained.keptVersion })).resolves.toMatchObject({ keptVersion: retained.keptVersion });
+  });
+
+  it('does not attach another revision’s condition verdict to the chosen revision', async () => {
+    const chosen = comparisonVersion(1, 2.4);
+    const selection = await select(chosen);
+    const other = comparisonVersion(2, 1.4);
+    await expect(experiment({ phase: 'confirm', selection, measurements: [
+      { results: { 'confirm-measure-evidence': other.readings[0] } },
+    ] })).resolves.toMatchObject({ status: 'not_known',
+      keptVersion: { status: 'kept', revision: chosen.revision },
+      readings: other.readings, comparison: { candidates: [] },
+    });
+  });
+
+  it('uses the separately agreed command for confirmation', async () => {
+    const chosen = comparisonVersion(1, 1.8);
+    const selection = await select(chosen, './agreed-confirmation');
+    const fresh = comparisonVersion(1, 1.5, '-confirmation');
+    await expect(experiment({ phase: 'confirm', selection, measurements: [
+      { results: { 'confirm-measure-evidence': fresh.readings[0] } },
+    ] })).resolves.toMatchObject({ status: 'held', measurementSource: 'independent',
+      keptVersion: { status: 'kept', revision: chosen.revision },
+      comparison: { candidates: [{ absolute: { status: 'met' } }] },
+    });
+  });
+});

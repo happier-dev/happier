@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, measureExternalActionResultResponseEnvelopeUtf8BytesV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
@@ -14,19 +14,24 @@ import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handl
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
 import { configuration } from '../../../../../apps/cli/src/configuration';
-import { isExternalActionRequestWithinLimit } from '../../../../protocol/src/actions/externalActionApi';
+import { isExternalActionRequestWithinLimit, prepareExternalActionResponseEnvelopeV1 } from '../../../../protocol/src/actions/externalActionApi';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { designBlockParameterKey } from '../artifacts/designBlocks.js';
+import { applyDesignParameters } from '../artifacts/designParameters.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
-import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { editLinkedDesignLayers, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
+import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
-import { copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
+import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
+import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoAssetChunkResultSchema, DesignRepoFrameEditResultSchema, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia } from './designRepoContracts.js';
+import { designHistoryOverlaps } from '../ui/editor/designLayerHistory.js';
+import { copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
 const folder = '.happier/designs/launch/';
@@ -204,6 +209,137 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
     }
 });
 
+it.each(['html', 'css'] as const)('returns a current checkout basis after adding a page beside an external %s edit', async member => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const file = member === 'html' ? manifest.frames.Frame!.file : manifest.frames.Frame!.stylesheetFile!;
+    const path = join(root, folder, file);
+    await writeFile(path, (await readFile(path, 'utf8')).replace(
+        member === 'html' ? 'Launch' : '48px', member === 'html' ? 'External' : '72px'));
+    const external = await readFile(path);
+
+    const admissions = vi.fn(async (_input: { access: 'read' | 'write' }) => io.admit());
+    const storage = { account: { kv: { async get() { return null; } } } } as unknown as StorageService;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { storage, worktreeEnvironment: { ...io.transfers, admitCheckout: admissions,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input, options) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            expect(options?.machineId).toBe(ref.machineId);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const invoke = (id: typeof DESIGN_ACTION_IDS.pages | typeof DESIGN_ACTION_IDS.edit, input: JsonValue) =>
+        account.invokeAction(id, input, { surface: 'ui', accountScope });
+
+    const { Frame: _removed, ...remainingNodes } = opened.work.nodes;
+    await expect(invoke(DESIGN_ACTION_IDS.pages, { ref, repoSaveBasis: opened.repoSaveBasis,
+        roots: opened.work.roots.filter(id => id !== 'Frame'), nodes: remainingNodes }))
+        .rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(path)).toEqual(external);
+    const refusedAdmissions = admissions.mock.calls.map(([input]) => input.access);
+    admissions.mockClear();
+
+    const added = await invoke(DESIGN_ACTION_IDS.pages, { ref, repoSaveBasis: opened.repoSaveBasis,
+        roots: [...opened.work.roots, 'new-page'],
+        nodes: { ...opened.work.nodes, 'new-page': { kind: 'screen', title: 'New Page', children: [] } } });
+    expect(added).toMatchObject({ work: { roots: [...opened.work.roots, 'new-page'] },
+        repoSaveBasis: { files: { [file]: computeSha256HexDigest(external) } } });
+    const receipt = added as { work: DesignWorkV1; repoSaveBasis: typeof opened.repoSaveBasis };
+    expect(admissions.mock.calls.map(([input]) => input.access)).toEqual(['write']);
+    expect(refusedAdmissions).toEqual(['write']);
+    await expect(invoke(DESIGN_ACTION_IDS.edit, { ref, repoSaveBasis: receipt.repoSaveBasis, frameId: 'Frame',
+        expectedFrameRevision: receipt.work.frames.Frame!.frameRevision, mutationId: 'edit-after-page',
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] }))
+        .resolves.toMatchObject({ verdict: 'committed' });
+    const saved = await openDesignRepoWork(io.port, ref);
+    expect(saved.work.frames.Frame?.layerTree.nodes.title).toEqual({ kind: 'text', text: 'Ready to publish' });
+    if (member === 'css') expect(await readFile(path)).toEqual(external);
+    const removed = await invoke(DESIGN_ACTION_IDS.pages, { ref, repoSaveBasis: saved.repoSaveBasis,
+        roots: saved.work.roots.filter(id => id !== 'Frame'), nodes: { ...remainingNodes, 'new-page': saved.work.nodes['new-page']! } }) as typeof receipt;
+    expect(removed.work.frames).not.toHaveProperty('Frame');
+    expect(removed.repoSaveBasis.files).not.toHaveProperty([manifest.frames.Frame!.file]);
+    expect(removed.repoSaveBasis.files).not.toHaveProperty([manifest.frames.Frame!.stylesheetFile!]);
+    await expect(openDesignRepoWork(io.port, ref, { repoSaveBasis: removed.repoSaveBasis })).resolves.toMatchObject({ work: removed.work });
+});
+
+it.each(['viewport', 'draft'] as const)('can edit the current frame returned after saving a checkout %s', async mutation => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const file = manifest.frames.CON!.file;
+    const path = join(root, folder, file);
+    await writeFile(path, (await readFile(path, 'utf8')).replace('Launch', 'External edit'));
+    const external = await readFile(path);
+    const fresh = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const context = { surface: 'ui', accountScope } as const;
+    const basis = { ref, repoSaveBasis: opened.repoSaveBasis };
+    const saved = await (mutation === 'viewport'
+        ? account.invokeAction(DESIGN_ACTION_IDS.viewports, {
+            ...basis, viewports: [...opened.work.viewports, { id: 'poster', name: 'Poster', width: 550, height: 700 }],
+        }, context)
+        : account.invokeAction(DESIGN_ACTION_IDS.restore, { ...basis, draft: edit(fresh.work, 'Recovered local draft') }, context));
+    const receipt = saved as { work: DesignWorkV1; repoSaveBasis: typeof opened.repoSaveBasis };
+    expect(receipt.work.frames.CON!.layerTree.nodes.title).toEqual({ kind: 'text', text: 'External edit' });
+    expect.soft(receipt.repoSaveBasis.files[file]).toBe(computeSha256HexDigest(external));
+    await expect(account.invokeAction(DESIGN_ACTION_IDS.edit, { ref, repoSaveBasis: receipt.repoSaveBasis, frameId: 'CON',
+        expectedFrameRevision: receipt.work.frames.CON!.frameRevision, mutationId: 'edit-returned-frame',
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Update external text' }],
+    }, context)).resolves.toMatchObject({ verdict: 'committed' });
+    expect(await readFile(path, 'utf8')).toContain('Update external text');
+});
+
+it('preserves the sibling checkout hash after a frame edit and refuses a stale draft restore', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const siblingFile = manifest.frames.CON!.file;
+    const sibling = join(root, folder, siblingFile);
+    await writeFile(sibling, (await readFile(sibling, 'utf8')).replace('Launch', 'External edit'));
+    const external = await readFile(sibling);
+
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const context = { surface: 'ui', accountScope } as const;
+
+    const receipt = await account.invokeAction(DESIGN_ACTION_IDS.edit, { ref, repoSaveBasis: opened.repoSaveBasis,
+        frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision, mutationId: 'edit-beside-peer',
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] }, context);
+    expect(receipt).toMatchObject({ verdict: 'committed' });
+    const { repoSaveBasis } = receipt as { repoSaveBasis: typeof opened.repoSaveBasis };
+    expect.soft(repoSaveBasis.files[siblingFile]).toBe(opened.repoSaveBasis.files[siblingFile]);
+    await expect(account.invokeAction(DESIGN_ACTION_IDS.restore, { ref, repoSaveBasis, draft: opened.work }, context))
+        .rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(sibling)).toEqual(external);
+});
+
 it('reopens text moved into a container and refuses a move inside a repository picture', async () => {
     const io = await checkout();
     const frame = work.frames.Frame!;
@@ -272,6 +408,8 @@ it.each([
     ['also edited', '<p>AAA</p><p>BBB</p>', '<p>XXX</p><p>AAA, changed</p><p>BBB</p>'],
     ['swapped with its neighbour', '<p>AAA</p><p>BBB</p>', '<p>BBB</p><p>AAA</p>'],
     ['inside a container', '<div><p>AAA</p></div>', '<div><p>XXX</p><p>AAA</p></div>'],
+    ['whose paragraph was replaced', '<p data-node-id="one">AAA</p><p data-node-id="two">BBB</p>', '<p data-node-id="new">XXX</p><p data-node-id="two">BBB</p>'],
+    ['whose paragraph was replaced by one with the same words', '<p data-node-id="one">AAA</p>', '<p data-node-id="new">AAA</p>'],
 ] as const)('refuses a recovered draft once a hand-written layer has moved on (%s)', async (_name, source, external) => {
     const { port } = await checkout();
     const framePath = join(root, folder, (await seed(port)).frames.Frame!.file);
@@ -335,6 +473,332 @@ it('opens hand-authored HTML without node IDs, saves an edit, and reopens withou
     expect(reopened.work.frames.Frame).toEqual({ ...edited.frames.Frame, frameRevision: saved.frameRevisions.Frame });
     expect(await readFile(siblingPath)).toEqual(siblingBytes);
     expect(reopened.work.frames.frame).toEqual(opened.work.frames.frame);
+});
+
+it.each([
+    ['LF', '\n', 2], ['LF', '\n', 3], ['CRLF', '\r\n', 2], ['CRLF', '\r\n', 3],
+] as const)('opens ordinary nested layout without whitespace layers (%s %j, depth %i)', async (_, eol, depth) => {
+    const { port } = await checkout();
+    const manifest = await seed(port);
+    const framePath = join(root, folder + manifest.frames.Frame!.file);
+    const siblingPath = join(root, folder + manifest.frames.frame!.file);
+    const siblingBytes = await readFile(siblingPath);
+    const section = [
+        '<section>',
+        '  <h1>Title</h1>',
+        '  <p>Text</p>',
+        '  <div><p>One</p>',
+        '  </div>',
+        '</section>',
+    ];
+    const nested = depth === 2 ? section : ['<article>', ...section.map(line => '  ' + line), '</article>'];
+    const source = ['<div data-design-repo-frame="">', ...nested.map(line => '  ' + line),
+        '  <p><!--design-text:"title"-->hello</p>', '</div>', ''].join(eol);
+    await writeFile(framePath, source);
+
+    const opened = await openDesignRepoWork(port, ref);
+    const contents = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
+        const { roots, nodes } = work.frames.Frame!.layerTree;
+        const describe = (id: string): unknown => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? node.text : [node.tag, ...node.children.map(describe)];
+        };
+        return roots.map(describe);
+    };
+    const expected = ['section', ['h1', 'Title'], ['p', 'Text'], ['div', ['p', 'One']]];
+    const content = depth === 2 ? expected : ['article', expected];
+    expect(opened.diagnostics).toEqual([]);
+    expect(contents(opened)).toEqual([content, ['p', 'hello']]);
+    await expect(readFile(framePath, 'utf8')).resolves.toBe(source);
+
+    await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+        frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Changed only the title' }],
+    } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(reopened.diagnostics).toEqual([]);
+    expect(contents(reopened)).toEqual([content, ['p', 'Changed only the title']]);
+    await expect(readFile(siblingPath)).resolves.toEqual(siblingBytes);
+});
+
+it.each([
+    { tag: 'pre', attributes: '', gap: '&#10;  ', expected: '\n  ' },
+    { tag: 'pre', attributes: '', gap: '<!--design-text:"gap"-->&#10;  ', expected: '\n  ' },
+    { tag: 'pre', attributes: '', gap: '\r\n  ', expected: '\r\n  ' },
+    { tag: 'div', attributes: ' style="white-space:pre"', gap: '\r\n  ', expected: '\r\n  ', literal: true },
+    { tag: 'div', attributes: ' style="white-space:pre"', gap: '<!--design-text:"gap"-->\n  ', expected: '\n  ', literal: true },
+    { tag: 'p', attributes: '', gap: '\n\t ', expected: '\n\t ', literal: true },
+])('keeps an authored gap $gap in <$tag> after an unrelated edit', async ({ tag, attributes, gap, expected, literal }) => {
+    const { port } = await checkout();
+    const manifest = await seed(port);
+    const framePath = join(root, folder + manifest.frames.Frame!.file);
+    await writeFile(framePath, `<div data-design-repo-frame="">\r\n  <${tag}${attributes} data-node-id="code"><span>A</span>`
+        + gap + `<span>B</span></${tag}>\r\n  <p><!--design-text:"title"-->hello</p>\r\n</div>\r\n`);
+
+    const readCode = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
+        const { nodes } = work.frames.Frame!.layerTree;
+        const text = (id: string): string => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? node.text : node.children.map(text).join('');
+        };
+        return text('code');
+    };
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    expect.soft(readCode(opened)).toBe('A' + expected + 'B');
+    await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+        frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Changed only the title' }],
+    } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const saved = await readFile(framePath, 'utf8');
+    expect(saved).toContain('Changed only the title');
+    if (literal) expect.soft(saved).toMatch(new RegExp(`</span><!--design-text:"[^"]+"-->${expected}<span\\b`, 'u'));
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(readCode(reopened)).toBe('A' + expected + 'B');
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.work.frames.Frame?.layerTree.roots).toEqual(['code', opened.work.frames.Frame!.layerTree.roots[1]]);
+    expect(Object.keys(reopened.work.frames.Frame!.layerTree.nodes)).toHaveLength(8);
+});
+
+it.each(['pre', 'pre-wrap'])('opens a fresh checkout copy with frame white-space:%s without adding a root', async whiteSpace => {
+    const { port } = await checkout();
+    const frame = work.frames.Frame!;
+    const layerTree = { roots: ['title'], nodes: { title: frame.layerTree.nodes.title! } };
+    await seed(port, { ...work, frames: { ...work.frames, Frame: {
+        ...frame, layerTree, styles: { 'white-space': whiteSpace },
+    } } });
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    expect(opened.work.frames.Frame?.layerTree).toEqual(layerTree);
+});
+
+it.each([
+    { mode: 'pre', style: ' style="white-space:pre"', after: '<!--design-text:"B"-->B', gap: '' },
+    { mode: 'pre-wrap', style: ' style="white-space:pre-wrap"', after: '<span data-node-id="second"><!--design-text:"B"-->B</span>', gap: '' },
+    { mode: 'stylesheet pre', className: ' class="code"', stylesheet: '.code { white-space: pre; }', after: '<!--design-text:"B"-->B', gap: '<!--design-text:"gap"-->' },
+    { mode: 'stylesheet pre-wrap', className: ' class="code"', stylesheet: '.code { white-space: pre-wrap; }', after: '<span data-node-id="second"><!--design-text:"B"-->B</span>', gap: '<!--design-text:"gap"-->' },
+])('keeps compact $mode text and layer identities across three unrelated checkout saves', async ({ className, style, stylesheet, after, gap }) => {
+    const { port } = await checkout();
+    const { file, stylesheetFile } = (await seed(port)).frames.Frame!;
+    if (stylesheet) await writeFile(join(root, folder, stylesheetFile!), stylesheet);
+    const framePath = join(root, folder, file);
+    const code = `<div${className ?? ''} data-node-id="code"${style ?? ''}><span data-node-id="first"><!--design-text:"A"-->A</span>`;
+    const end = `\n${after}</div><p data-node-id="body"><!--design-text:"title"-->`;
+    const markup = (title: string, marker: string) => `<div data-design-repo-frame="">${code}${marker}${end}${title}</p></div>\n`;
+    await writeFile(framePath, markup('hello', gap));
+
+    let opened = await openDesignRepoWork(port, ref);
+    const original = opened.work.frames.Frame!.layerTree;
+    const nodes = original.nodes;
+    const codeLayer = nodes.code!;
+    if (codeLayer.kind !== 'element') throw new Error('Expected the code layer');
+    const gapId = codeLayer.children[1]!;
+    expect(nodes[gapId]).toEqual({ kind: 'text', text: '\n' });
+    expect(opened.diagnostics).toEqual([]);
+    for (const title of ['First change', 'Second change', 'Third change']) {
+        await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        opened = await openDesignRepoWork(port, ref);
+        expect.soft(opened.diagnostics).toEqual([]);
+        expect.soft(opened.work.frames.Frame!.layerTree).toEqual({
+            ...original, nodes: { ...nodes, title: { kind: 'text', text: title } },
+        });
+        expect.soft(await readFile(framePath, 'utf8')).toBe(markup(title, `<!--design-text:"${gapId.replaceAll('-', '\\u002d')}"-->`));
+    }
+});
+
+it.each([
+    {
+        example: 'leading literal in pre-wrap', attributes: ' style="white-space:pre-wrap"',
+        content: '\n<span>A</span>', expected: '\nA',
+    },
+    {
+        example: 'trailing LF after an indented text marker in pre', attributes: ' style="white-space:pre"',
+        content: '<span>A</span>\n  <!--design-text:"B"-->B\n', expected: 'A\n  B\n',
+    },
+    {
+        example: 'literal breaks around a span in stylesheet pre', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'literal gap between divs in stylesheet pre', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', content: '<div>A</div>\n  <div>B</div>', expected: 'A\n  B',
+    },
+    {
+        example: 'separator between stylesheet inline divs', attributes: '',
+        stylesheet: '.item { display: inline; }', content: '<div class="item">A</div>\n<div class="item">B</div>', expected: 'A\nB',
+    },
+    {
+        example: 'literal indentation with explicit IDs inside a compact frame', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', compact: true, explicitChildren: true,
+        content: '\n    <span data-node-id="a">A</span>\n    <span data-node-id="b">B</span>\n  ',
+        expected: '\n    A\n    B\n  ',
+    },
+    {
+        example: 'literal breaks after switching to an equivalent media rule', attributes: ' class="code"',
+        initialStylesheet: '.code { white-space: pre; }',
+        stylesheet: '@media all { .code { white-space: pre; } }', compact: true,
+        content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'literal breaks after switching to an equivalent CSS variable fallback', attributes: ' class="code"',
+        initialStylesheet: '.code { white-space: pre; }',
+        stylesheet: '.code { white-space: var(--sc-space, pre); }', compact: true,
+        content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'separator between conditionally inline divs', attributes: '',
+        stylesheet: '@media (min-width: 1px) { .item { display: inline; } }', compact: true,
+        content: '<div class="item">A</div>\n<div class="item">B</div>', expected: 'A\nB',
+    },
+    {
+        example: 'literal indentation with explicit IDs inside a mixed-layout frame', attributes: ' class="code"',
+        stylesheet: '.code { white-space: pre; }', mixedLayout: true, explicitChildren: true,
+        content: '\n    <span data-node-id="a">A</span>\n    <span data-node-id="b">B</span>\n  ',
+        expected: '\n    A\n    B\n  ',
+    },
+    {
+        example: 'literal breaks with a comment before the white-space colon', attributes: ' class="code"',
+        stylesheet: '.code { white-space /* preserve lines */ : pre; }', compact: true,
+        content: '\n<span>A</span>\n', expected: '\nA\n',
+    },
+    {
+        example: 'separator with a comment before the display colon', attributes: '',
+        stylesheet: '.item{display/* inline */:inline;}', compact: true,
+        content: '<div class="item">A</div>\n<div class="item">B</div>', expected: 'A\nB',
+    },
+])('keeps $example at first open and after two unrelated checkout edits', async ({
+    attributes, stylesheet, initialStylesheet, content, expected, compact, mixedLayout, explicitChildren,
+}) => {
+    const { port, writes } = await checkout();
+    const { file, stylesheetFile } = (await seed(port)).frames.Frame!;
+    const path = join(root, folder, file);
+    const cssPath = join(root, folder, stylesheetFile!);
+    const firstStylesheet = initialStylesheet ?? stylesheet;
+    if (firstStylesheet) await writeFile(cssPath, firstStylesheet);
+    const source = (title: string) => compact || mixedLayout
+        ? `<div data-design-repo-frame="">${mixedLayout ? '\n  ' : ''}<div${attributes} data-node-id="code">${content}</div><p data-node-id="body"><!--design-text:"title"-->${title}</p></div>\n`
+        : `<div data-design-repo-frame="">\n  <div data-node-id="code"${attributes}>${content}</div>\n  <h1><!--design-text:"title"-->${title}</h1>\n</div>\n`;
+    const withoutLayerIdentity = (html: string) => html.replace(/<!--design-text:"(?:\\.|[^"\\])*"-->| data-node-id="[^"]*"/gu, '');
+    await writeFile(path, source('hello'));
+    writes.length = 0;
+
+    const codeText = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
+        const { nodes } = work.frames.Frame!.layerTree;
+        const text = (id: string): string => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? node.text : node.children.map(text).join('');
+        };
+        return text('code');
+    };
+    const saveTitle = (basis: Awaited<ReturnType<typeof openDesignRepoWork>>, title: string) =>
+        editDesignRepoFrame(port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: basis.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+
+    let opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    if (initialStylesheet && stylesheet) {
+        expect(codeText(opened)).toBe(expected);
+        await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_stylesheet', stylesheet }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        expect(writes).toEqual([folder + stylesheetFile]);
+        expect(await readFile(path, 'utf8')).toBe(source('hello'));
+        writes.length = 0;
+        await expect(saveTitle(opened, 'Stale change')).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(writes).toEqual([]);
+        opened = await openDesignRepoWork(port, ref);
+        expect(opened.diagnostics).toEqual([]);
+    }
+    expect.soft(codeText(opened)).toBe(expected);
+    const original = opened.work.frames.Frame!.layerTree;
+    if (explicitChildren) {
+        expect.soft(original.nodes.code).toMatchObject({
+            children: [expect.any(String), 'a', expect.any(String), 'b', expect.any(String)],
+        });
+    }
+    let previousHtml: string | undefined;
+    for (const title of ['First change', 'Second change']) {
+        const receipt = await saveTitle(opened, title);
+        opened = await openDesignRepoWork(port, ref);
+        expect(opened.diagnostics).toEqual([]);
+        expect(opened.work.frames.Frame!.frameRevision).toBe(receipt.frameRevisions.Frame);
+        expect.soft(codeText(opened)).toBe(expected);
+        const savedHtml = await readFile(path, 'utf8');
+        if (compact) {
+            expect.soft(opened.work.frames.Frame!.layerTree).toEqual({
+                ...original, nodes: { ...original.nodes, title: { kind: 'text', text: title } },
+            });
+            expect.soft(withoutLayerIdentity(savedHtml)).toBe(withoutLayerIdentity(source(title)));
+            if (previousHtml) expect.soft(savedHtml).toBe(previousHtml.replace('First change', title));
+            previousHtml = savedHtml;
+        } else {
+            if (mixedLayout) expect.soft(withoutLayerIdentity(savedHtml)).toContain(withoutLayerIdentity(content));
+            expect(savedHtml).toContain(title);
+        }
+    }
+    expect(writes).toEqual([folder + file, folder + file]);
+    if (stylesheet) await expect(readFile(cssPath, 'utf8')).resolves.toBe(stylesheet);
+});
+
+it('keeps generated frame indentation out of the layer tree after a CSS-only change to pre', async () => {
+    const { port, writes } = await checkout();
+    const frame = work.frames.Frame!;
+    const layerTree = {
+        roots: ['code', 'title'], nodes: {
+            code: { kind: 'element', namespace: 'html', tag: 'div', attributes: { class: 'code' }, styles: {}, children: ['a', 'b'] },
+            a: { kind: 'text', text: 'A' },
+            b: { kind: 'text', text: 'B' },
+            title: frame.layerTree.nodes.title!,
+        },
+    } satisfies typeof frame.layerTree;
+    const { file, stylesheetFile } = (await seed(port, {
+        ...work, frames: { ...work.frames, Frame: { ...frame, layerTree } },
+    })).frames.Frame!;
+    const path = join(root, folder, file);
+    const cssPath = join(root, folder, stylesheetFile!);
+    const html = await readFile(path, 'utf8');
+    expect(html).toContain('\n    <!--design-text:"a"-->A\n    <!--design-text:"b"-->B\n  </div>');
+    expect((await openDesignRepoWork(port, ref)).work.frames.Frame!.layerTree).toEqual(layerTree);
+
+    const stylesheet = '.code { white-space: pre; }\n';
+    writes.length = 0;
+    await writeFile(cssPath, stylesheet);
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    expect(opened.work.frames.Frame).toMatchObject({ stylesheet, layerTree });
+    expect(writes).toEqual([]);
+    await expect(readFile(path, 'utf8')).resolves.toBe(html);
+});
+
+it.each([false, true])('reports disagreeing picture bindings before replacing the file (src first: %s)', async srcFirst => {
+    const { port } = await checkout();
+    const second = createDesignPackageAssetV1('image/png', Uint8Array.of(42));
+    await copyDesignWorkToRepo(port, { ref, title: 'Launch', work: { ...work, assets: [image.assetId, second.assetId] },
+        media: { assets: [image, second] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    const file = manifest.frames.Frame!.file;
+    const framePath = join(root, folder + file);
+    const explicit = `data-design-asset-id="${image.assetId}"`;
+    const src = `src="${second.assetId}"`;
+    const markup = (await readFile(framePath, 'utf8')).replace(explicit, srcFirst ? `${src} ${explicit}` : `${explicit} ${src}`);
+    await writeFile(framePath, markup);
+
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([expect.objectContaining({ code: 'unsupported_markup', file, frameId: 'Frame' })]);
+    expect(opened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: image.assetId });
+    const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: edit(opened.work, 'New title') };
+    await expect(saveDesignRepoWork(port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+    expect(await readFile(framePath, 'utf8')).toBe(markup);
+    await saveDesignRepoWork(port, { ...input, confirmUnsupportedMarkup: [file] });
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: image.assetId });
 });
 
 it('reads one demanded batch for Studio-authored files and one exact follow-up batch for an external asset reference', async () => {
@@ -617,19 +1081,22 @@ it('rebinds a retained image from the selected bytes when the scene read omitted
     expect(Array.from(reopened.media?.assets.get(retained.assetId)?.bytes ?? [])).toEqual(Array.from(retained.bytes));
 });
 
-it('round-trips Design projected Light and Dark token selectors from repo tokens.css', async () => {
+it('round-trips projected Light, Dark and custom token selectors from repo tokens.css', async () => {
     const io = await checkout();
     await writeFile(join(root, 'DESIGN.md'), '# Design System\n');
-    await writeFile(join(root, 'tokens.css'), projectDesignTokensCss([
+    const modes = [
         { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
         { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
-    ]));
+        { id: 'print dark', name: 'Print', kind: 'custom', tokens: { '--sc-ink': '#a1b2c3' } },
+    ] as const;
+    const tokensCss = projectDesignTokensCss(modes);
+    const values = modes.map(({ id, kind, tokens }) => ({ id, kind, tokens }));
+    const evidence = extractDesignEvidence({ source: 'repo', locator: 'tokens.css', revision: 'head', tokensCss });
+    expect.soft(evidence.aspects.colors?.modes.map(({ id, kind, tokens }) => ({ id, kind, tokens }))).toEqual(values);
+    await writeFile(join(root, 'tokens.css'), tokensCss);
     await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work, media: { assets: [image] } });
     const opened = await openDesignRepoWork(io.port, ref);
-    expect(opened.repoTokenModes).toEqual([
-        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
-        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
-    ]);
+    expect(opened.repoTokenModes?.map(({ id, kind, tokens }) => ({ id, kind, tokens }))).toEqual(values);
 });
 
 it('publishes Make Token and Undo together with their HTML and leaves the previous scene open across interruption and conflict', async () => {
@@ -681,6 +1148,212 @@ it('publishes Make Token and Undo together with their HTML and leaves the previo
     expect(undone.work.themeModes[0]?.tokens).toEqual({});
     expect(undone.work.frames.Frame?.layerTree.nodes.label).toMatchObject({ styles: { width: '48px' } });
     expect(undone.work.frames.Frame?.stylesheet).toBe(externalCss);
+});
+
+it.each(['before replay', 'during publication', 'with a refreshed basis'] as const)(
+    'preserves a sibling binding when Undo removes a shared token (%s)', async timing => {
+    const io = await checkout();
+    const token = '--sc-shared-width';
+    const initial = {
+        ...work,
+        themeModes: [{ id: 'light', name: 'Light', kind: 'light' as const, tokens: {} }],
+    };
+    await seed(io.port, initial);
+    const apply = (basis: Awaited<ReturnType<typeof openDesignRepoWork>>, frameId: string,
+        operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignRepoFrame(io.port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId, expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const first = await openDesignRepoWork(io.port, ref);
+    const make = await apply(first, 'Frame', [
+        { op: 'set_styles', nodeId: 'image', styles: { width: '48px' } },
+        { op: 'make_token', nodeId: 'image', modeId: 'light', token, value: '48px' },
+    ]);
+    const afterMake = await openDesignRepoWork(io.port, ref);
+    expect(afterMake.work.themeModes[0]!.tokens[token]).toBe('48px');
+    const bindOnSibling = () => apply(afterMake, 'frame', [
+        { op: 'set_styles', nodeId: 'image', styles: { width: `var(${token})` } },
+    ]);
+    if (timing === 'during publication') {
+        io.beforeWrite(async path => {
+            if (path === ref.path) await bindOnSibling();
+        });
+    } else await bindOnSibling();
+
+    const refreshed = timing === 'with a refreshed basis';
+    const basis = refreshed ? await openDesignRepoWork(io.port, ref) : afterMake;
+    if (refreshed) {
+        expect.soft(designHistoryOverlaps({ frameId: 'Frame', inverse: make.result.inverse }, afterMake.work, basis.work)).toBe(true);
+        expect(designHistoryOverlaps({
+            frameId: 'CON', inverse: [{ op: 'set_text', nodeId: 'title', text: 'Previous edit' }],
+        }, afterMake.work, basis.work)).toBe(false);
+    }
+    await expect.soft(apply(basis, 'Frame', make.result.inverse)).rejects.toMatchObject({
+        code: refreshed ? 'design_invalid_edit' : 'version_mismatch',
+    });
+    io.beforeWrite(undefined);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect.soft(reopened.repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+    expect.soft(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { width: `var(${token})` } });
+    expect(reopened.work.themeModes[0]!.tokens[token]).toBe('48px');
+
+    // Ordinary edits keep using their own frame basis despite a peer changing a sibling.
+    await apply(afterMake, 'CON', [{ op: 'set_text', nodeId: 'title', text: 'Independent edit' }]);
+    expect((await openDesignRepoWork(io.port, ref)).work.frames.CON!.layerTree.nodes.title)
+        .toMatchObject({ text: 'Independent edit' });
+    const unbindBasis = await openDesignRepoWork(io.port, ref);
+    await apply(unbindBasis, 'frame', [{ op: 'set_styles', nodeId: 'image', styles: { width: null } }]);
+    await apply(await openDesignRepoWork(io.port, ref), 'Frame', make.result.inverse);
+    expect((await openDesignRepoWork(io.port, ref)).work.themeModes[0]!.tokens[token]).toBeUndefined();
+});
+
+const headingParameters = [{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: 'Mine' }] as const;
+const declareHeading = [
+    { op: 'set_parameters', parameters: [...headingParameters] },
+    { op: 'set_attributes', nodeId: 'label', attributes: { 'data-design-param': 'heading' } },
+] satisfies Parameters<typeof editDesignWorkLayers>[2];
+
+function workWithHeadings() {
+    return DesignWorkV1Schema.parse({ ...work, frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) => [
+        id, { ...frame, layerTree: { roots: ['label', 'image'], nodes: {
+            ...frame.layerTree.nodes,
+            label: { kind: 'element', namespace: 'html', tag: 'h1', attributes: {}, styles: {}, children: ['title'] },
+        } } },
+    ])) });
+}
+
+function expectSiblingHeadingFills(opened: Awaited<ReturnType<typeof openDesignRepoWork>>) {
+    const [generated] = applyDesignParameters(opened.work, undefined, { rows: [{ values: { heading: 'Next heading' } }], frameIds: ['frame'] });
+    const [frame] = Object.values(generated!.work.frames);
+    expect(Object.values(frame!.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Next heading' });
+}
+
+it.each(['before refresh', 'after refresh', 'during publication', 'draft save'] as const)(
+    'preserves a sibling parameter binding when Undo removes its declaration (%s)', async timing => {
+    const io = await checkout();
+    const manifest = await seed(io.port, workWithHeadings());
+    const apply = (basis: Awaited<ReturnType<typeof openDesignRepoWork>>, frameId: string,
+        operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignRepoFrame(io.port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId, expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+
+    const initial = await openDesignRepoWork(io.port, ref);
+    const made = await apply(initial, 'Frame', declareHeading);
+    const afterMake = await openDesignRepoWork(io.port, ref);
+    const siblingPath = join(root, folder + manifest.frames.frame!.file);
+    const boundByPeer = async () => {
+        await apply(afterMake, 'frame', declareHeading);
+        expect((await openDesignRepoWork(io.port, ref)).repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+        return readFile(siblingPath);
+    };
+    let peerBytes: Buffer | undefined;
+    if (timing === 'during publication') {
+        io.beforeWrite(async path => {
+            if (path === ref.path && !peerBytes) peerBytes = await boundByPeer();
+        });
+    } else {
+        peerBytes = await boundByPeer();
+        expectSiblingHeadingFills(await openDesignRepoWork(io.port, ref));
+    }
+
+    const fresh = timing === 'after refresh' || timing === 'draft save';
+    const basis = fresh ? await openDesignRepoWork(io.port, ref) : afterMake;
+    if (timing === 'draft save') {
+        const undone = editDesignWorkLayers(afterMake.work, 'Frame', made.result.inverse, afterMake.work.frames.Frame!.frameRevision);
+        await expect.soft(saveDesignRepoWork(io.port, { ref, repoSaveBasis: basis.repoSaveBasis, before: basis.work,
+            work: mergeCheckoutDraft(afterMake.work, undone.work, basis.work) })).rejects.toMatchObject({ code: 'design_invalid_edit' });
+    } else {
+        await expect.soft(apply(basis, 'Frame', made.result.inverse)).rejects.toMatchObject({
+            code: fresh ? 'design_invalid_edit' : 'version_mismatch',
+        });
+    }
+    io.beforeWrite(undefined);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect.soft(await readFile(siblingPath)).toEqual(peerBytes);
+    expect.soft(reopened.repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+    expect.soft(reopened.work.parameters).toEqual(headingParameters);
+    expectSiblingHeadingFills(reopened);
+    if (timing !== 'after refresh') return;
+
+    await expect(apply(reopened, 'Frame', made.result.inverse)).rejects.toMatchObject({ code: 'design_invalid_edit' });
+    const changed = await apply(afterMake, 'CON', [{ op: 'set_text', nodeId: 'title', text: 'Independent' }]);
+    await apply(await openDesignRepoWork(io.port, ref), 'CON', changed.result.inverse);
+    expect((await openDesignRepoWork(io.port, ref)).work.frames.CON!.layerTree.nodes.title).toMatchObject({ text: 'Launch' });
+
+    await apply(await openDesignRepoWork(io.port, ref), 'frame',
+        [{ op: 'set_attributes', nodeId: 'label', attributes: { 'data-design-param': null } }]);
+    await apply(await openDesignRepoWork(io.port, ref), 'Frame', made.result.inverse);
+    const undone = await openDesignRepoWork(io.port, ref);
+    expect(undone.work.parameters ?? []).toEqual([]);
+    expect(designBlockParameterKey(undone.work.frames.frame!.layerTree.nodes.label!)).toBeUndefined();
+});
+
+it.each(['literal edit', 'surviving binding'] as const)(
+    'saves a recovered checkout draft only when token removal preserves the peer’s %s', async peerChange => {
+    const io = await checkout();
+    const token = '--sc-brand';
+    const originalColor = '#bb2244';
+    const peerColor = peerChange === 'surviving binding' ? `var(${token})` : '#dd3377';
+    const initial = editDesignWorkLayers({
+        ...work, themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }],
+    }, 'Frame', [{ op: 'set_styles', nodeId: 'image', styles: { color: originalColor } }], 42).work;
+    await seed(io.port, initial);
+
+    let online = true;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: async () => online ? io.admit() : undefined,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const requesterAccount = { accountId: 'designer' };
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { storage, actions: {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error(`Unexpected Action ${id}`);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount });
+        },
+    } } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input,
+        { surface: 'ui', accountScope: { serverId: 'home', ...requesterAccount } });
+    const openStudio = () => readRepoDesignEditor(invoke, ref, new AbortController().signal);
+    const apply = (basis: Awaited<ReturnType<typeof openStudio>>, frameId: string, mutationId: string,
+        operations: Parameters<typeof editDesignWorkLayers>[2]) => invoke(DESIGN_ACTION_IDS.edit, {
+        ref, repoSaveBasis: basis.repoSaveBasis, frameId, mutationId,
+        expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
+    });
+
+    const first = await openStudio();
+    const made = DesignRepoFrameEditResultSchema.pick({ result: true }).loose().parse(await apply(first, 'Frame', 'make-brand', [
+        { op: 'make_token', nodeId: 'image', modeId: 'light', token, value: originalColor },
+    ]));
+    const afterMake = await openStudio();
+    expect(afterMake.work.themeModes[0]!.tokens[token]).toBe(originalColor);
+
+    online = false;
+    await expect(openStudio()).rejects.toMatchObject({ code: 'source_unavailable' });
+    const undone = editLinkedDesignLayers(afterMake.work, afterMake.repoTokenModes, 'Frame', made.result.inverse,
+        afterMake.work.frames.Frame!.frameRevision).work;
+
+    online = true;
+    await apply(afterMake, 'frame', 'peer-color', [{ op: 'set_styles', nodeId: 'image', styles: { color: peerColor } }]);
+    const refreshed = await openStudio();
+    expect(refreshed.repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+    const draft = mergeCheckoutDraft(afterMake.work, undone, refreshed.work);
+    const restore = invoke(DESIGN_ACTION_IDS.restore, { ref, repoSaveBasis: refreshed.repoSaveBasis, draft });
+
+    if (peerChange === 'surviving binding') {
+        await expect.soft(restore).rejects.toMatchObject({ code: 'design_invalid_edit' });
+        const reopened = await openStudio();
+        expect.soft(reopened.repoSaveBasis).toEqual(refreshed.repoSaveBasis);
+        expect.soft(reopened.work.themeModes[0]!.tokens[token]).toBe(originalColor);
+        expect(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { color: peerColor } });
+    } else {
+        await expect(restore).resolves.toMatchObject({ work: { themeModes: [{ tokens: {} }] } });
+        const reopened = await openStudio();
+        expect(reopened.work.themeModes[0]!.tokens[token]).toBeUndefined();
+        expect(reopened.work.frames.Frame!.layerTree.nodes.image).toMatchObject({ styles: { color: originalColor } });
+        expect(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { color: peerColor } });
+    }
 });
 
 it('reads mutation demand without fetching unrelated assets and classifies deleted observed files as conflicts', async () => {
@@ -791,6 +1464,17 @@ it.each(['image default', 'font face'] as const)('guards the existing media newl
     expect(await readFile(join(root, ref.path))).not.toEqual(original);
 });
 
+it('keeps named checkout layers when a hand-written comment precedes the frame', async () => {
+    const { port } = await checkout();
+    const file = (await seed(port)).frames.Frame!.file;
+    const path = join(root, folder, file);
+    await writeFile(path, '<!-- work in progress -->\n' + await readFile(path, 'utf8'));
+
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.work.frames.Frame?.layerTree).toEqual(work.frames.Frame!.layerTree);
+    expect(opened.diagnostics).toContainEqual(expect.objectContaining({ code: 'unsupported_markup', file, line: 1 }));
+});
+
 it('preserves unconfirmed repo operands while saving clean edits and the explicitly confirmed frame', async () => {
     const io = await checkout();
     const manifest = await seed(io.port);
@@ -826,6 +1510,50 @@ it('preserves unconfirmed repo operands while saving clean edits and the explici
     expect(await readFile(otherPath)).toEqual(otherDirty);
 });
 
+it.each([
+    ['<p class="a" class="b">Hand</p>\n<p>Change me</p>', 1],
+    ['<p>Hand</p>\n<p>Change me</p>\n<widget', 3],
+    ['<div data-design-repo-frame="">\n<p class="a" class="b">Hand</p>\n<p>Change me</p>\n</div>', 2],
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n</aside>\n<h1>Change me</h1>\n</div>', 3],
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1>Change me</h1>\n</div>', 4, 'Missing closing tag </section>.'],
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1 data-node-id="body">Change me</h1>\n', 4, 'Missing closing tag </section>.'],
+    ['<h1>Change me</h1>\n<div><span>Hand\n', 3, 'Missing closing tag </span>.'],
+] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line, message?) => {
+    const { port } = await checkout();
+    const file = (await seed(port)).frames.Frame!.file;
+    const path = join(root, folder, file);
+    await writeFile(path, markup);
+    const opened = await openDesignRepoWork(port, ref);
+    const { frameRevision, layerTree } = opened.work.frames.Frame!;
+    const nodeId = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'Change me')![0];
+    const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: editDesignWorkLayers(opened.work, 'Frame', [{ op: 'set_text', nodeId, text: 'Changed' }], frameRevision).work };
+    expect(opened.diagnostics).toContainEqual(expect.objectContaining({
+        code: 'unsupported_markup', file, line, ...(message === undefined ? {} : { message }),
+    }));
+    await expect(saveDesignRepoWork(port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+    await expect(readFile(path, 'utf8')).resolves.toBe(markup);
+    await saveDesignRepoWork(port, { ...input, confirmUnsupportedMarkup: [file] });
+    await expect(readFile(path, 'utf8')).resolves.toContain('Changed');
+});
+
+it.each([
+    '<div data-design-repo-frame=""><section><p>Hand</p></section><h1>Change me</h1><br><hr /></div>',
+    '<p>Hand<p>Change me<br><hr>',
+    '<p>Hand</p><p>Change me'
+])('opens and saves supported checkout markup without confirmation: %s', async markup => {
+    const { port } = await checkout();
+    const path = join(root, folder, (await seed(port)).frames.Frame!.file);
+    await writeFile(path, markup);
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    const { frameRevision, layerTree } = opened.work.frames.Frame!;
+    const nodeId = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'Change me')![0];
+    await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: editDesignWorkLayers(opened.work, 'Frame', [{ op: 'set_text', nodeId, text: 'Changed' }], frameRevision).work });
+    await expect(readFile(path, 'utf8')).resolves.toContain('Changed');
+});
+
 it.each(['<div style="$">hello</div>', '<div data-design-repo-frame="" style="$">hello</div>'])(
     'keeps an inline style that wins, and asks before it drops one: %s', async markup => {
     const { port } = await checkout();
@@ -842,13 +1570,18 @@ it.each(['<div style="$">hello</div>', '<div data-design-repo-frame="" style="$"
         expect(saved).toContain('bye');
         return saved;
     };
-    expect(await save('color: red !important; color: blue')).toContain('style="color:red !important"');
-    expect(await save('color: blue; color: red !important; font-family: \'Inter\'')).toContain('color:red !important');
+    expect(await save('color: red !important; color: red')).toContain('style="color:red !important"');
+    expect(await save('color: red; color: red !important; font-family: \'Inter\'')).toContain('color:red !important');
     expect(await save('color: red; color: red')).toContain('style="color:red"');
-    for (const style of ['display: block; display: flex', 'color: red; /* brand note */',
+    for (const style of ['display: block; display: flex', 'color: red; /* brand note */', 'color: /* brand */red',
+        'color:red; color:brand-new-value !important', 'display:flex;display:-ms-flexbox!important',
+        'color:brand-new-value !important; color:red', 'display:-ms-flexbox!important;display:flex',
+        'color:red !important; color:blue; font-family: \'Inter\'',
+        'color:blue; color:red !important; font-family: \'Inter\'',
+        'color /* brand */: red', 'color: red ! /* brand */important',
         'margin-top: 4px; margin: 0; margin-top: 8px', 'font-family: serif; font-family: \'Inter\'']) {
-        await expect(save(style)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
-        expect(decode.decode(await readFile(framePath))).toBe(markup.replace('$', style));
+        await expect.soft(save(style), style).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+        expect.soft(decode.decode(await readFile(framePath)), style).toBe(markup.replace('$', style));
     }
     expect(await save('margin-top: 4px; margin: 0; margin-top: 8px', true)).toContain('style="margin:0;margin-top:8px"');
 });
@@ -956,6 +1689,36 @@ it('saves a person\'s own edit in a checkout without asking about each one', () 
         expect(design.manifest.contributes?.actions?.find(action => action.id === id)).toMatchObject({ dangerLevel: 'writesLocal', confirmationWhen: { presentUserUi: false } });
     }
 });
+
+it.each([[undefined, [360, 1280]], [[390, 1024], [390, 1024]]] as const)(
+    'copies the source Home base widths into the checkout when Work widths are %j', async (breakpoints, expected) => {
+        const io = await checkout();
+        const source = { serverId: 'source-home', artifactId: 'home-work' };
+        const { breakpoints: _breakpoints, ...base } = work;
+        const portable = DesignWorkV1Schema.parse({ ...base, roots: [], frames: {}, nodes: {}, assets: [], breakpoints });
+        const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+                ...io.transfers, admitCheckout: async () => io.admit() },
+            storage: { account: { kv: { async get() { return { value: { breakpoints: [700] } }; } } } } as StorageService,
+            actions: { async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+                if (id === 'artifact.get') {
+                    expect(options?.artifactBinaryTransfer?.expectedHomeServerId).toBe(source.serverId);
+                    return { artifact: { artifactId: source.artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+                        header: { kind: portable.kind, title: 'Source', projectSourceId: 'source-project' }, body: JSON.stringify(portable) } };
+                }
+                expect(id).toBe('projects.sources.read');
+                expect(value).toEqual({ serverId: source.serverId, sourceId: 'source-project' });
+                return { ok: true, source: { id: 'source-project', designBreakpoints: [360, 1280] } };
+            } } as ActionsService,
+        } });
+        const context = { surface: 'plugin', requesterAccount: { accountId: 'requester' } } as const;
+        try {
+            await kit.invokeAction(DESIGN_ACTION_IDS.repoCreate, { ref, source: { kind: 'artifact', ...source } }, context);
+            const opened = DesignRepoReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoRead, { ref }, context));
+            expect(opened.work.breakpoints).toEqual(expected);
+        } finally { await kit.dispose(); }
+    },
+);
 
 it('returns a checkout acknowledgement for the file that published a Work, with no receipt for a no-op', async () => {
     const io = await checkout();
@@ -1072,6 +1835,29 @@ it('lists valid and unreadable repository Works together through the public Acti
     }
 });
 
+it.each(['frame', 'layer'] as const)('saves an order-only %s style edit', async target => {
+    const { port, writes } = await checkout();
+    const file = (await seed(port)).frames.Frame!.file;
+    await writeFile(join(root, folder, file), target === 'frame'
+        ? '<div data-design-repo-frame="" style="margin:0;margin-top:8px">Hello</div>'
+        : '<div data-node-id="box" style="margin:0;margin-top:8px">Hello</div>');
+    const before = await openDesignRepoWork(port, ref);
+    const apply = (basis: typeof before, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignRepoFrame(port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: basis.work.frames.Frame!.frameRevision, operations,
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const style = (margin: string | null) => target === 'frame'
+        ? { op: 'set_frame_styles' as const, styles: { margin } }
+        : { op: 'set_styles' as const, nodeId: 'box', styles: { margin } };
+    writes.length = 0;
+    await apply(before, [style('0')]);
+    expect(writes).toEqual([]);
+    const changed = await apply(before, [style(null), style('0')]);
+    expect(writes).toEqual([folder + file]);
+    expect(changed.frameRevision).not.toBe(before.work.frames.Frame!.frameRevision);
+    expect(await readFile(join(root, folder, file), 'utf8')).toContain('style="margin-top:8px;margin:0"');
+});
+
 it.each([
     { label: '20 MiB', size: 20 * 1024 * 1024, title: 'Large media', personalBreakpoints: [] },
     { label: 'metadata-heavy', size: 512 * 1024, personalBreakpoints: [],
@@ -1182,6 +1968,58 @@ it.each([
     }
 });
 
+it('keeps the public response within its limit when transfer paths displace inline images', async () => {
+    const io = await checkout();
+    const prefix = createDesignPackageAssetV1('image/png', new Uint8Array(17 * 1024 * 1024).fill(31));
+    const middle = Array.from({ length: 96 }, (_, index) =>
+        createDesignPackageAssetV1('image/png', new Uint8Array(512).fill(index)));
+    const tiny = createDesignPackageAssetV1('image/png', Uint8Array.of(42));
+    const large = createDesignPackageAssetV1('image/png', new Uint8Array(2 * 1024 * 1024).fill(65));
+    const assets = [prefix, ...middle, tiny, large];
+    const seededWork = DesignWorkV1Schema.parse({ ...work, roots: [], nodes: {}, frames: {},
+        assets: assets.map(asset => asset.assetId) });
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: seededWork, media: { assets } });
+    const manifestFile = join(root, ref.path);
+    const manifest = decodeDesignRepoManifest(await readFile(manifestFile)).value;
+    const { media, mediaTransferPaths, designSystemRef, ...base } = await openDesignRepoWork(io.port, ref, { includeAssets: true });
+    const initialMedia = encodeDesignRepoActionMedia({ assets: assets.slice(0, -1), fontFaces: media?.fontFaces });
+    // Leave room for one deferred row with the inline prefix nearly full. Opening the transfer
+    // adds a path per asset and forces the final fit to recalculate the remaining choices.
+    const padding = EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
+        - measureExternalActionResultResponseEnvelopeUtf8BytesV1({ ...base, media: initialMedia }) - 512;
+    expect(padding).toBeGreaterThan(0);
+    await writeFile(manifestFile, encodeDesignRepoManifest({ ...manifest, title: manifest.title + 'x'.repeat(padding) }));
+
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { ...io.transfers, admitCheckout: async () => io.admit(),
+            readDotenv: async () => undefined, listDotenv: async () => undefined },
+    } });
+    try {
+        const invoke = async (input: JsonValue) => {
+            const result = await daemon.invokeAction(DESIGN_ACTION_IDS.repoRead, input, { surface: 'plugin' });
+            const prepared = prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: DESIGN_ACTION_IDS.repoRead,
+                requestId: 'repository-media', execution: { ok: true, result } });
+            const { execution } = prepared.response;
+            if (!execution.ok) throw new Error(execution.errorCode);
+            expect(prepared.byteLength).toBeLessThanOrEqual(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+            return execution.result;
+        };
+        const { media: transported } = DesignRepoReadResultSchema.parse(await invoke({ ref, includeAssets: true }));
+        expect(transported?.assets.find(asset => asset.assetId === large.assetId)).toHaveProperty('transfer');
+        expect(transported?.assets.find(asset => asset.assetId === tiny.assetId)).toHaveProperty('base64');
+        expect(transported?.assets.some(asset => 'transfer' in asset && asset.assetId !== large.assetId)).toBe(true);
+        const resolved = await resolveDesignRepoActionMedia(transported!,
+            async assetChunk => DesignRepoAssetChunkResultSchema.parse(await invoke({ ref, assetChunk })),
+            async assetTransferClose => { await invoke({ ref, assetTransferClose }); });
+        expect(resolved.assets.size).toBe(assets.length);
+        for (const asset of assets) {
+            const recovered = resolved.assets.get(asset.assetId);
+            expect(recovered?.mime).toBe(asset.mime);
+            expect(computeSha256HexDigest(recovered!.bytes)).toBe(computeSha256HexDigest(asset.bytes));
+        }
+    } finally { await daemon.dispose(); }
+});
+
 it('fills a repository template with an existing large image while its bytes stay in the checkout', async () => {
     const io = await checkout();
     const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);
@@ -1237,6 +2075,111 @@ it('fills a repository template with an existing large image while its bytes sta
         expect(filledFrame?.layerTree.nodes.image).toMatchObject({ assetId: largeImage.assetId, attributes: { alt: 'Launch' } });
         expect(computeSha256HexDigest(await readFile(join(root, largePath)))).toBe(computeSha256HexDigest(bytes));
         await expect(fill()).rejects.toMatchObject({ code: 'version_mismatch' });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('fills a repository Work with a required inherited mode and keeps its tokens linked on reopen', async () => {
+    const io = await checkout();
+    const tokensPath = join(root, 'tokens.css');
+    const linkedCss = (ink: string) => projectDesignTokensCss([
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': ink } },
+    ]);
+    await writeFile(join(root, 'DESIGN.md'), '# Tokens\n');
+    await writeFile(tokensPath, linkedCss('#ddeeff'));
+    const manifest = await seed(io.port, { ...work,
+        parameters: [{ key: 'appearance', kind: 'mode', label: 'Appearance', required: true }] });
+    await writeFile(join(root, ref.path), encodeDesignRepoManifest({
+        ...manifest, designSystemRef: { kind: 'repo', designMdPath: 'DESIGN.md', tokensCssPath: 'tokens.css' },
+    }));
+
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object' || (id.localId !== DESIGN_ACTION_IDS.repoRead && id.localId !== DESIGN_ACTION_IDS.repoSave)) {
+                throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+            }
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', accountScope });
+        },
+    };
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input, { surface: 'ui', accountScope });
+    try {
+        const opened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }));
+        expect(opened.work.themeModes).toEqual([]);
+        expect(opened.repoTokenModes?.map(mode => mode.id)).toEqual(['light', 'dark']);
+        const fill = { ref, repoSaveBasis: opened.repoSaveBasis, title: 'Filled', frameIds: ['Frame'],
+            rows: [{ values: { appearance: 'dark' } }] };
+        await expect(invoke(DESIGN_ACTION_IDS.templateApply, fill)).resolves.toMatchObject({
+            works: [{ ref, frames: [{ sourceFrameId: 'Frame', modeId: 'dark' }] }],
+        });
+        expect(decodeDesignRepoManifest(await readFile(join(root, ref.path))).value.themeModes).toEqual([
+            { id: 'light', name: 'Light', kind: 'light', tokens: {} },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} },
+        ]);
+
+        await writeFile(tokensPath, linkedCss('#abcdef'));
+        const reopened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
+        const [filled] = Object.values(reopened.work.frames);
+        expect(filled).toMatchObject({ modeId: 'dark' });
+        expect(reopened.work.parameters).toMatchObject([{ key: 'appearance', defaultModeId: 'dark' }]);
+        expect(resolveDesignRenderScene(reopened.work, filled!, reopened.breakpointProjection, reopened.repoTokenModes))
+            .toMatchObject({ ok: true, modeId: 'dark', tokens: { '--sc-ink': '#abcdef' } });
+        await expect(invoke(DESIGN_ACTION_IDS.templateApply, fill)).rejects.toMatchObject({ code: 'version_mismatch' });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('passes the public repository Work read target directly to Screenshot and Checks', async () => {
+    const io = await checkout();
+    await seed(io.port);
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object' || id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error('Expected the checkout read Action');
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', accountScope });
+        },
+    };
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const opened = await account.invokeAction(DESIGN_ACTION_IDS.read, { ref, renderTarget: { frameId: 'Frame' } }, { surface: 'ui', accountScope });
+        expect(opened).toMatchObject({ renderTarget: { ref, frameId: 'Frame', frameRevision: expect.any(Number),
+            viewportId: expect.any(String), modeId: expect.any(String), repoSaveBasis: { files: expect.any(Object) } } });
+        expect(opened).not.toHaveProperty('media');
+        const { renderTarget } = opened as { renderTarget: JsonValue };
+        const effects: DesignRenderEffects = {
+            requesterAccountId: 'designer', signal: new AbortController().signal,
+            async reverse() { throw new Error('Repository scenes use the daemon renderer'); },
+            async open() { throw new Error('Repository scenes use the checkout'); },
+            openRepo: (repoRef, repoSaveBasis) => openDesignRepoWork(io.port, repoRef, {
+                repoSaveBasis, includeAssets: 'scene', requireSceneBasis: true,
+            }),
+            async render([scene]) {
+                if (scene && 'rasterExpression' in scene) {
+                    expect(scene.rasterExpression).toContain('Launch');
+                    return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+                }
+                expect(scene?.html).toContain('Launch');
+                return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+            },
+            async persist() {
+                return { artifactRef: { serverId: 'home', artifactId: 'captured', revision: { headerVersion: 1, bodyVersion: 1 } },
+                    digest: 'a'.repeat(64), byteSize: 67, mime: 'image/png' };
+            },
+        };
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon', frameId: 'Frame' });
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon', issues: expect.any(Array) });
     } finally {
         await account.dispose();
         await daemon.dispose();

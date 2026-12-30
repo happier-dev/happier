@@ -5,12 +5,14 @@ import { ScmFileAtRevisionRequestSchema, type ScmFileAtRevisionRequest, type Scm
 import { toRepoRootLiteralPathspec } from '../literalPathspec.js';
 import { runScmCommand } from '../runtime.js';
 import type { ScmBackendContext } from '../types.js';
+import { ensureGitWorkspaceCommit } from './materializeGitWorkspaceCheckout.js';
 import { isHeadReadFailure, probeUnbornGitHead } from './unbornHead.js';
 
 /** Resolve mutable index/HEAD selections to one immutable object before reading its bytes. */
 export async function gitFileAtRevision(input: {
     context: ScmBackendContext;
     request: ScmFileAtRevisionRequest;
+    fetchMissingCommit?: true;
     signal?: AbortSignal;
 }): Promise<ScmFileAtRevisionResponse> {
     const parsed = ScmFileAtRevisionRequestSchema.safeParse(input.request);
@@ -29,6 +31,9 @@ export async function gitFileAtRevision(input: {
         blobId = request.selector.blobId;
     } else {
         const commit = 'commit' in request.selector ? request.selector.commit : undefined;
+        if (commit && input.fetchMissingCommit) {
+            if (!await ensureGitWorkspaceCommit(cwd, commit, input.signal)) return unavailable();
+        }
         const pending = 'area' in request.selector && request.selector.area === 'pending';
         const listing = await command(pending
             ? ['ls-files', '--stage', '-z', '--', toRepoRootLiteralPathspec(path)]

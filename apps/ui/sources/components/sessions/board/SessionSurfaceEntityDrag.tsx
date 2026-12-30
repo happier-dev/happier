@@ -33,6 +33,7 @@ export type SessionSurfaceEntityBinding = Readonly<{
     /** The carried card's mark before its title, in the source's own icon. */
     renderMark?: (size: number) => React.ReactNode;
     admitWidgetMovement?: (effect: import('@happier-dev/protocol/plugins/ui').EntityDropEffectV1) => import('@happier-dev/protocol/plugins/ui').EntityDropAdmissionV1;
+    waitForWidgetAdmission?: () => Promise<void> | undefined;
     widgetMovement?: WidgetEntityMovementPort;
     target?: Omit<EntityDropTarget, 'id' | 'scope' | 'scopeMode' | 'getBounds' | 'isCurrent'>;
     /**
@@ -46,6 +47,7 @@ export type SessionSurfaceEntityBinding = Readonly<{
     getBoardTarget?: () => NonNullable<Parameters<typeof resolveSessionSurfaceIndicatorEdge>[0]['boardTarget']>;
     getWidgetAreaTarget?: () => NonNullable<Parameters<typeof resolveSessionSurfaceIndicatorEdge>[0]['widgetAreaTarget']>;
     pointerDestination?: (bounds: WindowBounds, pointer: Readonly<{ x: number; y: number }>) => import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1;
+    keyboardViewTargetId?: string;
     keyboardDestination?: (intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null, destinations: readonly EntityDropDestination[]) => EntityDropDestination | null;
 }>;
 
@@ -141,6 +143,8 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
                     ? latest.current?.admitWidgetMovement?.(admission.effect) ?? { status: 'refused', reason: { code: 'widget_admission_unavailable', message: t('entityDragDrop.surface.widgetMoveUnavailable') } }
                     : admission;
             },
+            waitForAdmission: admission => admission.status === 'refused' && admission.reason.code === WIDGET_MOVE_PENDING_CODE
+                ? latest.current?.waitForWidgetAdmission?.() : undefined,
             get getDestinationKey() { return latest.current?.target?.getDestinationKey; },
             execute: (effect, context) => effect.actionId === 'widgets.item.move' ? (latest.current?.widgetMovement?.execute ?? executeWidgetEntityMovement)(effect, scope)
                 : latest.current?.target?.execute(effect, context) ?? Promise.resolve({ status: 'refused', reason: { code: 'target-gone', message: t('entityDragDrop.reasons.gone') } }),
@@ -168,14 +172,14 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
     const onLayout = React.useCallback((_event?: LayoutChangeEvent) => refresh(), [refresh]);
     const keyboardDestination = React.useCallback((intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null) => {
         return resolveSessionSurfaceKeyboardRoute({ intent, selected, destinations: runtime.getDestinations(sourceId), sourceTargetId: targetId,
-            resolveLocal: latest.current?.keyboardDestination });
+            viewTargetId: latest.current?.keyboardViewTargetId, resolveLocal: latest.current?.keyboardDestination });
     }, [runtime, sourceId, targetId]);
     const getCompanionTarget = React.useCallback(() => latest.current?.getCompanionTarget?.(), []);
     const getBoardTarget = React.useCallback(() => latest.current?.getBoardTarget?.(), []);
     const getWidgetAreaTarget = React.useCallback(() => latest.current?.getWidgetAreaTarget?.(), []);
     return React.useMemo(
-        () => ({ runtime, sourceId, targetId, node, ref, gesture, onLayout, refresh, getBounds: bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget }),
-        [runtime, sourceId, targetId, ref, gesture, onLayout, refresh, bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget],
+        () => ({ runtime, sourceId, targetId, node, ref, gesture, domCarry, onLayout, refresh, getBounds: bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget }),
+        [runtime, sourceId, targetId, ref, gesture, domCarry, onLayout, refresh, bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget],
     );
 }
 
@@ -226,7 +230,7 @@ export function resolveSurfaceChooserSections(destinations: readonly EntityDropD
     // Admission belongs to each destination. An unanswered area cannot hide
     // already admitted places; option ids still index the original destination list.
     const options = destinations.flatMap((destination, index) => isPending(destination) ? [] : [{
-        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group, detail: destination.place,
         refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
     }]);
     const sections = options.length || !admissionPending ? resolveHappierDropChooserSections({ options,
@@ -270,7 +274,7 @@ export function SessionSurfaceEntityDragHandle(props: Readonly<{ drag: SessionSu
         <EntityDragGripChooser open={open} onOpenChange={onOpenChange} closeOnSelect={false} sections={sections}
             onSelect={id => chooser.select(destinations[Number(id)])}
             trigger={({ toggle }) => {
-                const grip = <GestureDetector gesture={props.drag.gesture}><EntityDragGripTrigger testID={props.testID}
+                const grip = <GestureDetector gesture={props.drag.gesture}><EntityDragGripTrigger testID={props.testID} pointerGesture={!props.drag.domCarry}
                     accessibilityLabel={t('entityDragDrop.organize.grip', { item: props.title })}
                     accessibilityHint={t('entityDragDrop.keyboard.hintsA11y')}
                     onPress={toggle} onKeyDown={onKeyDown} active={state.active} expanded={open} /></GestureDetector>;

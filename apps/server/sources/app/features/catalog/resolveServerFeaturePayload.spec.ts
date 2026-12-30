@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
+import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
+
 import { resolveMachineTransferFeature } from "../machineTransferFeature";
 import { resolvePeerMediationFeature } from "../peerMediationFeature";
 import { resolveLocalServicesFeature } from "../localServicesFeature";
@@ -12,6 +14,7 @@ import { resolveTerminalFeature } from "../terminalFeature";
 import { resolveServerFeatureDecisions, resolveServerFeatureGate, resolveServerFeaturePayload } from "./resolveServerFeaturePayload";
 import { resolveServerFeatureBuildPolicy } from "./serverFeatureBuildPolicy";
 import { serverFeatureRegistry, type ServerFeatureResolver } from "./serverFeatureRegistry";
+import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import type { FeaturesPayloadDelta } from "../types";
 import { evaluateFeatureBuildPolicy, readServerEnabledBit } from "@happier-dev/protocol";
 import { FeatureGatesSchema } from "@happier-dev/protocol/features/payload/featureGatesSchema";
@@ -68,6 +71,30 @@ async function loadSessionFoldersFeatureModule(): Promise<Record<string, any> | 
 describe("resolveServerFeaturePayload", () => {
     beforeEach(() => {
         resetSessionSystemRecordsProtocolV1ActivationForTests();
+    });
+
+    it.each([
+        { HAPPIER_BUILD_FEATURES_DENY: "plugins.webhooks" },
+        { HAPPIER_BUILD_FEATURES_DENY: "plugins" },
+        { HAPPIER_FEATURE_PLUGINS__ENABLED: "0" },
+    ])("offers Home apps and public webhook URLs only with effective webhook support (%j)", (disabled) => {
+        const env = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID: "github-registration",
+            HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: "github-route",
+        };
+        const configured = resolveServerFeaturePayload(env, serverFeatureRegistry);
+        expect(configured.features.plugins.webhooks.enabled).toBe(true);
+        expect(configured.capabilities.plugins).toMatchObject({
+            publicWebhooks: true, homeChannelApps: [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github],
+        });
+
+        const denied = resolveServerFeaturePayload({ ...env, ...disabled }, serverFeatureRegistry);
+        expect(denied.features.plugins.webhooks.enabled).toBe(false);
+        expect(denied.capabilities.plugins?.publicWebhooks).toBeUndefined();
+        expect(denied.capabilities.plugins?.homeChannelApps).toBeUndefined();
     });
 
     it("advertises turn projection without operator activation", () => {
@@ -411,6 +438,36 @@ describe("resolveServerFeaturePayload", () => {
         expect(payload.features.voice.enabled).toBe(true);
         expect(payload.features.voice.happierVoice.enabled).toBe(false);
         expect(payload.capabilities.voice.disabledByBuildPolicy).toBe(true);
+    });
+
+    it.each([
+        {
+            child: 'terminal.transport.byteStream',
+            parent: 'terminal.embeddedPty',
+            ready: { HAPPIER_FEATURE_TERMINAL_TRANSPORT_BYTE_STREAM__ENABLED: '1' },
+            disabled: { HAPPIER_FEATURE_TERMINAL_EMBEDDED_PTY__ENABLED: '0' },
+        },
+        {
+            child: 'workflows.hostedEscrow',
+            parent: 'workflows',
+            ready: { HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify({ active: { id: 'fixture', secret: 'test-storage-secret' } }) },
+            disabled: { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' },
+        },
+        {
+            child: 'voice.happierVoice',
+            parent: 'voice',
+            ready: hostedVoiceBridgeTestEnv,
+            disabled: { HAPPIER_FEATURE_VOICE__ENABLED: '0' },
+        },
+    ] as const)('reports the disabled parent for $child while keeping both gates closed', ({ child, parent, ready, disabled }) => {
+        expect(readServerEnabledBit(resolveServerFeaturePayload(ready, serverFeatureRegistry), child)).toBe(true);
+        expect(resolveServerFeatureGate(ready, serverFeatureRegistry, child)).toBe(true);
+
+        const env = { ...ready, ...disabled };
+        expect(readServerEnabledBit(resolveServerFeaturePayload(env, serverFeatureRegistry), child)).toBe(false);
+        expect(resolveServerFeatureGate(env, serverFeatureRegistry, child)).toBe(false);
+        expect(resolveServerFeatureDecisions(env, serverFeatureRegistry).find(decision => decision.featureId === child))
+            .toMatchObject({ state: 'disabled', blockedBy: 'dependency', blockingDependencyId: parent });
     });
 
     it("enables terminal embedded PTY by default so the UI toggle can appear", () => {
@@ -763,18 +820,19 @@ describe("resolveServerFeaturePayload", () => {
     it("advertises server-routed live stream by default without requiring optional operator caps", () => {
         const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, [resolveMachineLiveStreamFeature]);
 
-        expect(payload.features.machines.liveStream.directPeer.enabled).toBe(true);
+        expect(payload.features.machines.liveStream.directPeer).toEqual({ enabled: false });
         expect(payload.features.machines.liveStream.serverRouted.enabled).toBe(true);
         expect(payload.capabilities.machines.liveStream.serverRouted.caps).not.toBeNull();
         expect(payload.capabilities.machines.liveStream.serverRouted.disabledReason).toBeNull();
     });
 
-    it("keeps server-routed live stream disabled when explicitly denied even while direct live stream is server-allowed", () => {
+    it("keeps relay explicitly disabled and ignores the retired direct live stream switch", () => {
         const payload = resolveServerFeaturePayload({
             HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__ENABLED: "false",
+            HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: "true",
         }, [resolveMachineLiveStreamFeature]);
 
-        expect(payload.features.machines.liveStream.directPeer.enabled).toBe(true);
+        expect(payload.features.machines.liveStream.directPeer).toEqual({ enabled: false });
         expect(payload.features.machines.liveStream.serverRouted.enabled).toBe(false);
         expect(payload.capabilities.machines.liveStream.serverRouted.caps).toBeNull();
         expect(payload.capabilities.machines.liveStream.serverRouted.disabledReason).toBe("relay_not_enabled");

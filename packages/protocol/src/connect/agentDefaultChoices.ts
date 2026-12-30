@@ -1,5 +1,11 @@
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
-import { resolveAgentConnectedAccountPurposeDefaults, writeAgentConnectedServiceDefault, type AgentConnectedAccountPurposeDeclaration } from '../account/settings/connectedServicesSettings.js';
+import {
+    DEFAULT_CONNECTED_ACCOUNT_PURPOSE_BINDINGS_V1,
+    resolveAgentConnectedAccountPurposeDefaults,
+    writeAgentConnectedServiceDefault,
+    writeConnectedAccountPurposeDefault,
+    type AgentConnectedAccountPurposeDeclaration,
+} from '../account/settings/connectedServicesSettings.js';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountPurposeBindingsV1 } from './connectedAccountPurposeBindings.js';
 
 /** An agent as the agent catalog projects it: what it is called and the services its purposes sign in with. */
@@ -59,8 +65,8 @@ export function buildAgentDefaultChoices(input: Readonly<{
 }
 
 /**
- * Makes the target an agent's default for its service, or returns that agent to its own login there,
- * through the purpose catalog. Returns null when the Agent does not use the service.
+ * Sets the target for the Agent's purposes on its service, or clears the purposes using that exact target.
+ * Returns null when the Agent does not use the service.
  */
 export function writeAgentDefaultChoice(input: Readonly<{
     agents: readonly AgentDefaultChoiceAgent[];
@@ -72,15 +78,26 @@ export function writeAgentDefaultChoice(input: Readonly<{
     const agent = input.agents.find((candidate) => candidate.agentId === input.agentId);
     if (!agent?.identity) return null;
     const target = input.target;
+    const service = serviceOf(target);
+    if (!input.makeDefault) {
+        const declarations = agent.connectedAccounts.filter((declaration) => sameService(declaration.service, service));
+        if (declarations.length === 0) return null;
+        let purposeBindings = input.purposeBindings ?? DEFAULT_CONNECTED_ACCOUNT_PURPOSE_BINDINGS_V1;
+        const defaults = resolveAgentConnectedAccountPurposeDefaults({ purposeBindings, consumer: agent.identity, declarations });
+        for (const { purpose, target: current } of defaults) {
+            if (!current || !sameTarget(current, target)) continue;
+            const written = writeConnectedAccountPurposeDefault({ purposeBindings, purpose, target: null });
+            purposeBindings = written.connectedAccountPurposeBindingsV1;
+        }
+        return { connectedAccountPurposeBindingsV1: purposeBindings };
+    }
     return writeAgentConnectedServiceDefault({
         purposeBindings: input.purposeBindings,
         consumer: agent.identity,
         declarations: agent.connectedAccounts,
-        serviceKey: buildQualifiedPluginContributionKey(serviceOf(target)),
-        selection: !input.makeDefault
-            ? { source: 'native' }
-            : target.kind === 'group'
-                ? { source: 'connected', selection: 'group', groupId: target.groupId }
-                : { source: 'connected', selection: 'profile', profileId: target.account.accountId },
+        serviceKey: buildQualifiedPluginContributionKey(service),
+        selection: target.kind === 'group'
+            ? { source: 'connected', selection: 'group', groupId: target.groupId }
+            : { source: 'connected', selection: 'profile', profileId: target.account.accountId },
     });
 }

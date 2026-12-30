@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { V2SessionRecordSchema } from '../sessions/control/contract.js';
 import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '../sessions/organization/batch.js';
 import { SessionOrganizationPinSchema } from '../sessions/organization/pins.js';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '../sessions/spawnSession.js';
 
 export const SESSION_RETENTION_LEAVING_KEEP_PATH_V1 = '/v2/sessions/:sessionId/retention/keep';
 
@@ -22,3 +23,7 @@ export const SessionLeavingKeepPinRefusalV1Schema = z.strictObject({
   error: z.literal(SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1),
   details: z.strictObject({ limit: z.int() }),
 });
+export const SessionLeavingKeepRefusalV1Schema = z.union([
+  SessionLeavingKeepPinRefusalV1Schema,
+  z.strictObject({ error: z.literal(SESSION_MANAGED_TARGET_BUSY_CODE) }),
+]);

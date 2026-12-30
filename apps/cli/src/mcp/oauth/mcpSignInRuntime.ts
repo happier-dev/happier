@@ -148,10 +148,12 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
         let revocationAuthMethods: string[] | undefined;
         const request = async (url: Parameters<FetchLike>[0], init: Parameters<FetchLike>[1], readMetadata: boolean) => {
             signal.throwIfAborted();
-            requireHttpsEndpoint(url);
             // Prevent a 307/308 from forwarding authorization codes, verifiers,
-            // refresh tokens or DCR secrets to another endpoint.
-            const response = await fetchWithCredentialRedirectRefusal(url, { ...init, signal });
+            // refresh tokens or DCR secrets to another endpoint. Every address on the way needs HTTPS.
+            const response = await fetchWithCredentialRedirectRefusal(url, { ...init, signal }, (hop, hopInit) => {
+                requireHttpsEndpoint(hop instanceof Request ? hop.url : hop);
+                return globalThis.fetch(hop, hopInit);
+            });
             lastStatus = response.status;
             if (readMetadata && response.ok && (!init?.method || init.method === 'GET')) {
                 const raw: unknown = await response.clone().json().catch(() => null);

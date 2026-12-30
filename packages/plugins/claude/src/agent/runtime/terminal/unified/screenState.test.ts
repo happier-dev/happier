@@ -16,6 +16,44 @@ import {
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
 
+describe('recorded Claude mode line', () => {
+  const capture = readFileSync(join(fixturesDir, 'healthy-92862-idle.ansi'), 'utf8');
+  const rows = capture.split('\n');
+  const prompt = rows.findIndex(row => row.includes('❯'));
+  const mode = rows.findIndex(row => row.includes('accept edits on'));
+  const assistantLines = ['⏵⏵ bypass permissions on (shift+tab to cycle)', '⏸ plan mode on'];
+
+  it.each([
+    { label: 'complete', lines: [rows[mode]!], expected: 'acceptEdits' },
+    { label: 'cut off', lines: ['  ⏵⏵ accept edits o'], expected: null },
+    { label: 'absent', lines: [], expected: null },
+  ])('reads the $label mode line after assistant output', ({ lines, expected }) => {
+    const screen = parseClaudeScreenState([
+      ...rows.slice(0, prompt - 1), ...assistantLines,
+      ...rows.slice(prompt - 1, mode), ...lines, ...rows.slice(mode + 1),
+    ].join('\n'));
+    expect(isClaudeScreenReadyForInput(screen)).toBe(true);
+    expect(screen.completeModeMarker).toBe(expected);
+  });
+
+  it.each([
+    ['  ⏸ manual mode on', 'Bypass permissions on', 'default'],
+    ['  ⏸ manual mode on', 'Auto mode on', 'default'],
+    ['  ⏸ plan mode on', 'Accept edits on', 'plan'],
+    ['  ? for shortcuts', 'Accept edits on', 'default'],
+    ['  Custom status line', 'Auto mode on', null],
+    ['  Opus 5.6\n  \u23f8 manual mode on', 'Auto mode on', 'default'],
+    ['  Opus 5.6\n  \u23f8 plan mode on', 'Accept edits on', 'plan'],
+  ])('reads only the mode line (%s)', (line, title, expected) => {
+    const screen = parseClaudeScreenState([
+      ...rows.slice(0, mode), line, `  ◯ general-purpose  ${title}`, ...rows.slice(mode + 1),
+    ].join('\n'));
+    expect(isClaudeScreenReadyForInput(screen)).toBe(true);
+    expect.soft(screen.completeModeMarker).toBe(expected);
+    expect(screen.modeMarker).toBe(expected);
+  });
+});
+
 describe('parseClaudeScreenState — scrolled composer draft', () => {
 
   it('preserves the visible rows and footer mode of a scrolled CJK draft', () => {
@@ -23,6 +61,7 @@ describe('parseClaudeScreenState — scrolled composer draft', () => {
     expect(state.composerContent).toBe(scrolledCjkVisibleRows.join('\n'));
     expect(state.userDraftPresent).toBe(true);
     expect(state.modeMarker).toBe('bypassPermissions');
+    expect(state.completeModeMarker).toBe('bypassPermissions');
   });
   const clipped = [
     '❯ An earlier submitted prompt',
@@ -421,6 +460,23 @@ describe('parseClaudeScreenState readiness', () => {
     expect(ready('Bash command…\nDo you want to proceed?\n❯ 1. Yes')).toBe(false);
   });
 
+  it('reads the typed command above the focused slash picker row', () => {
+    const screen = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      '❯ /compact',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '  ❯ /compact                    Free up context by summarizing the',
+      '                                conversation so far',
+      '    /autocompact                Set how full the context gets before',
+      '                                auto-summarizing',
+    ].join('\n');
+
+    const state = parseClaudeScreenState(screen);
+    expect(state.composerContent).toBe('/compact');
+    expect(state.slashPickerOpen).toBe(true);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
   it('stays not-ready while the slash command picker is open', () => {
     const screen = [
       '│ > /mod │',
@@ -531,7 +587,9 @@ describe('parseClaudeScreenState readiness', () => {
     ].join('\n'));
 
     expect(state.composerContent).toBeNull();
-    expect(state.inputBoxInteractive).toBe(true);
+    expect(state.inputBoxInteractive).toBe(false);
+    expect(state.modeMarker).toBeNull();
+    expect(state.completeModeMarker).toBeNull();
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
     expect(isSafeWindowForSlashControl(state)).toBe(false);
     expect(isSafeWindowForModeCycle(state)).toBe(false);

@@ -192,7 +192,7 @@ describe('resolveProcessOwnership', () => {
     });
     it('keeps equally deep distinct-owner cwd and shared-group hints unknown regardless of root order', () => {
         const first = root({ workspacePath: '/work/nested/' });
-        const second = root({ owner: { kind: 'session', sessionId: 'second' }, pid: 11, start: { startTimeMs: 1100 }, workspacePath: '/work\\nested//' });
+        const second = root({ owner: { kind: 'session', sessionId: 'second' }, pid: 11, start: { startTimeMs: 1100 }, workspacePath: '/work//nested//' });
         for (const roots of [[first, second], [second, first]]) {
             expect(resolve([row(20, { cwd: '/work/nested/app' })], roots, { listeners: [{ pid: 20, port: 5173 }] })[0])
                 .toMatchObject({ owner: null, level: 'unknown' });

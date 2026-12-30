@@ -121,6 +121,21 @@ it('bounds rail rows to the viewport with 55k changed files and keeps a fresh vi
     expect(requestedPaths.has(entries.at(-1)!.fullPath)).toBe(false);
 });
 
+it('refreshes a mounted web tree badge after a second snapshot', async () => {
+    getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'tree' } });
+    const [file] = files(1).map((entry) => ({ ...entry, filePath: '', fullPath: entry.fileName }));
+    const view = (linesAdded: number) => <ChangedFilesReviewIndex files={[{ ...file!, linesAdded }]} activePath={null}
+        commentCountByPath={NO_COMMENTS} onFocusPath={noop} placement="rail" rootPath="/repo" />;
+    const settleBadges = () => act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+    const screen = await renderScreen(view(6), { createNodeMock: listHost });
+    await settleBadges();
+    expect(screen.getTextContent()).toContain('+6');
+    await screen.update(view(17));
+    await settleBadges();
+    expect(screen.getTextContent()).toContain('+17');
+    expect(screen.getTextContent()).not.toContain('+6');
+});
+
 it('a small stream index lists every file and a row focuses its file', async () => {
     getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'list' } });
     const entries = files(5);
@@ -190,7 +205,7 @@ const listHost = (element: Readonly<{ props?: Record<string, unknown> }>) => {
         children: [],
         getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 320, bottom: height, width: 320, height }),
         measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 320, height),
-        addEventListener: () => {}, removeEventListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, closest: () => null,
         scrollTo: (options: Readonly<{ top?: number }> | number, y?: number) => {
             host.scrollTop = typeof options === 'number' ? (y ?? 0) : options.top ?? host.scrollTop;
         },
@@ -325,12 +340,59 @@ it('highlights the file being read in the phone tree picker without a separate r
     const entries = files(2).map((file) => ({ ...file, filePath: '', fullPath: file.fileName }));
     const selected: string[] = [];
     const screen = await renderScreen(<ChangedFilesReviewPhoneFileControl fileIndex={buildChangedFilesReviewFileIndex(entries)} activePath={entries[1]!.fullPath}
-        rootPath="/repo" commentCountByPath={new Map()} onFocusPath={(path) => selected.push(path)} />, { createNodeMock: measuredHost });
+        rootPath="/repo" commentCountByPath={new Map()} onFocusPath={(path) => selected.push(path)} />, { createNodeMock: listHost });
     await settleMenuPress(screen, 'scm-comparison-file-trigger');
     expect(screen.findAll((node) => node.type === FilesystemBrowserRow && node.props.selected)
         .map((node) => node.props.node.path)).toEqual([entries[1]!.fullPath]);
     await settleMenuPress(screen, `repository-tree-row-${entries[0]!.fullPath}`);
     expect(selected).toEqual([entries[0]!.fullPath]);
+});
+
+it.each([2, 20, 200])('keeps the phone tree in a scrolling viewport with %i files', async (count) => {
+    getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'tree' } });
+    const entries = files(count).map((file) => ({ ...file, filePath: '', fullPath: file.fileName }));
+    const selected: string[] = [];
+    const screen = await renderScreen(<ChangedFilesReviewPhoneFileControl fileIndex={buildChangedFilesReviewFileIndex(entries)}
+        activePath={entries[0]!.fullPath} rootPath="/repo" commentCountByPath={NO_COMMENTS}
+        onFocusPath={(path) => selected.push(path)} />, { createNodeMock: listHost });
+    const mountedRows = () => screen.findAll((node) => node.type === FilesystemBrowserRow).length;
+    await settleMenuPress(screen, 'scm-comparison-file-trigger');
+    const firstOpen = mountedRows();
+    await settleMenuPress(screen, `repository-tree-row-${entries[0]!.fullPath}`);
+    expect(selected).toEqual([entries[0]!.fullPath]);
+    expect(mountedRows()).toBe(0);
+    await settleMenuPress(screen, 'scm-comparison-file-trigger');
+    const reopened = mountedRows();
+    expect(firstOpen).toBeGreaterThan(0);
+    expect(reopened).toBeLessThanOrEqual(ROW_BUDGET);
+    expect(firstOpen).toBeLessThanOrEqual(ROW_BUDGET);
+});
+
+it('fits two phone tree rows and caps the viewport for 200', async () => {
+    getStorage().setState({ settings: { ...initialSettings, scmChangedFilesLayout: 'tree' } });
+    const readHeight = async (count: number) => {
+        const entries = files(count).map((file) => ({ ...file, filePath: '', fullPath: file.fileName }));
+        const screen = await renderScreen(<ChangedFilesReviewPhoneFileControl fileIndex={buildChangedFilesReviewFileIndex(entries)}
+            activePath={entries[0]!.fullPath} rootPath="/repo" commentCountByPath={NO_COMMENTS}
+            onFocusPath={() => {}} />, { createNodeMock: listHost });
+        try {
+            await settleMenuPress(screen, 'scm-comparison-file-trigger');
+            const { FilesystemBrowser } = await import('@/components/ui/filesystemBrowser/FilesystemBrowser');
+            const browser = screen.tree.findByType(FilesystemBrowser);
+            for (let parent = browser.parent; parent; parent = parent.parent) {
+                if (typeof parent.props.style?.height === 'number') return parent.props.style.height;
+            }
+            throw new Error('Expected the tree to have a bounded viewport');
+        } finally {
+            await screen.unmount();
+        }
+    };
+    const rowHeight = HAPPIER_TREE_ROW_METRICS.minHeightPx.precise;
+    const short = await readHeight(2);
+    const long = await readHeight(200);
+    expect(short).toBe(2 * rowHeight);
+    expect(long).toBeGreaterThan(short);
+    expect(long).toBeLessThan(200 * rowHeight);
 });
 
 it('says the phone position once, against the comparison total: "1 of 6004", not "1 of 10" beside "10 / 6004" (U8 R7 CF1b)', async () => {

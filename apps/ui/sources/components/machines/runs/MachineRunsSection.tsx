@@ -5,7 +5,7 @@ import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/execu
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
+import { WindowedExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { formatDaemonRunProcessFacts } from '@/components/sessions/runs/runListPresentation';
@@ -25,7 +25,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isExecutionRunMutationCancelled } from '@/sync/ops/sessionExecutionRuns';
+import { isExecutionRunMutationCancelled, isExecutionRunMutationForbidden } from '@/sync/ops/sessionExecutionRuns';
 import { t } from '@/text';
 import { showDaemonUnavailableAlert, tryShowDaemonUnavailableAlertForRpcFailure } from '@/utils/errors/daemonUnavailableAlert';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -114,6 +114,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                         return left.localeCompare(right);
                     });
 
+                    let runIndex = 0;
                     return orderedSessionIds.flatMap((sessionId) => {
                         const runs = grouped.get(sessionId) ?? [];
                         runs.sort((a, b) => (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0));
@@ -131,7 +132,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                             />
                         );
 
-                        const rows = runs.slice(0, 20).map((run) => {
+                        const rows = runs.map((run) => {
                             const canStop = run.status === 'running';
                             const onStop = async () => {
                                 if (!machineId) return;
@@ -142,7 +143,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                 const stopSessionProcess = async () => {
                                     if (!sessionId) return;
                                     if (!stopExecution.isCurrent()) return;
-                                    const stopResult = await stopExecution.execute('session.stop', { sessionId, stopIntent: 'lifecycle_control' });
+                                    const stopResult = await stopExecution.execute('session.stop', { sessionId });
                                     if (!stopExecution.isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
                                     const response = stopResult.ok ? readSessionStopActionResponse(stopResult.result) : null;
                                     if (response && (response.success || isAcceptedPendingSessionStop(response))) return;
@@ -170,10 +171,10 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                             : resolveActionExecutionErrorMessage(stopResult, t('runs.stop.failedToStopSession')));
                                     }
                                 };
-                                const showStopFailure = async (error: string) => {
+                                const showStopFailure = async (failure: unknown) => {
                                     if (!stopExecution.isCurrent()) return;
-                                    if (!issued || sessionId === null) {
-                                        Modal.alert(t('common.error'), error);
+                                    if (!issued || sessionId === null || isExecutionRunMutationForbidden(failure)) {
+                                        Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('runs.stop.failedToStopRun')));
                                         return;
                                     }
                                     let stopSessionRequested = false;
@@ -194,12 +195,12 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                             onTransportIssued: () => { issued = true; } });
                                     refreshRuns = res.ok || issued;
                                     if (!res.ok && !isExecutionRunMutationCancelled(res)) {
-                                        await showStopFailure(resolveActionExecutionErrorMessage(res, t('runs.stop.failedToStopRun')));
+                                        await showStopFailure(res);
                                     }
                                 } catch (error) {
                                     refreshRuns = issued;
                                     if (!isExecutionRunMutationCancelled(error)) {
-                                        await showStopFailure(resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')));
+                                        await showStopFailure(error);
                                     }
                                 } finally {
                                     setStoppingRunId(null);
@@ -210,9 +211,12 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                             };
 
                             return (
-                                <ExecutionRunRow
+                                <WindowedExecutionRunRow
                                     key={run.runId}
+                                    index={runIndex++}
+                                    addressKey={run.runId}
                                     run={run}
+                                    sessionId={sessionId}
                                     serverId={machineServerId}
                                     machineId={machineId}
                                     subtitle={formatDaemonRunProcessFacts(run)}

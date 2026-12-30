@@ -31,6 +31,8 @@ export const FileMentionSuggestion = React.memo(({ fileName, filePath, fileType 
             <View style={styles.leadingIcon}>{icon}</View>
             <View style={styles.textColumn}>
                 <InlineRepoPathLabel
+                    align="start"
+                    preferNameOverPath
                     fileName={fileName}
                     filePath={filePath}
                     nameSuffix={fileType === 'folder' ? '/' : undefined}

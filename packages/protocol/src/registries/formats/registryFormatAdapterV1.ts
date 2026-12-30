@@ -4,10 +4,15 @@ import type { RegistryItemV1, RegistrySkillItemV1, RegistryContentRefV1, Registr
 import type { RegistryFetchErrorV1, RegistryListPageV1, RegistrySourceStatusV1, RegistryContributionFamilyV1 } from '../registryListV1.js';
 export type RegistryHttpResultV1<T> = Readonly<{ ok: true; value: T; fetchedAt: number }>
   | Readonly<{ ok: false; status: Exclude<RegistrySourceStatusV1, {state:'ok'}>; routeMissing?: true }>;
+export type RegistryHttpReadOptionsV1 = Readonly<{
+  source?: RegistrySourceV1;
+  /** An independently addressed repository may require access of its own. */
+  marketplaceChild?: true;
+}>;
 export type RegistryHttpV1 = Readonly<{
-  getJson(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<unknown>>;
-  getText(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<string>>;
-  getBytes(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<Uint8Array>>;
+  getJson(url: string, opts?: RegistryHttpReadOptionsV1): Promise<RegistryHttpResultV1<unknown>>;
+  getText(url: string, opts?: RegistryHttpReadOptionsV1): Promise<RegistryHttpResultV1<string>>;
+  getBytes(url: string, opts?: RegistryHttpReadOptionsV1): Promise<RegistryHttpResultV1<Uint8Array>>;
   /** Form-encoded POST for upstream RPCs; preserves GET result/error/freshness semantics. */
   postForm?: (url: string, body: string, opts?: { source?: RegistrySourceV1 }) => Promise<RegistryHttpResultV1<string>>;
   postJson?: (url: string, body: object, opts?: { source?: RegistrySourceV1 }) => Promise<RegistryHttpResultV1<unknown>>;
@@ -45,8 +50,10 @@ export type RegistryFormatAdapterV1 = Readonly<{
   /** Complete-page adapters apply the same query projection to fresh and retained summaries. */
   projectListQuery?: (page: RegistryListPageV1, query: string) => RegistryListPageV1;
   supportsContributionFamily?: boolean;
+  supportsCategory?: true;
   detect?: (ctx: RegistryFetchContextV1, url: string) => Promise<RegistryDetectedSourceV1 | null>;
-  list: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; contributionFamily?: RegistryContributionFamilyV1; query?: string; cursor?: string | null }) => Promise<RegistryListPageV1>;
+  list: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; categoryId?: string; contributionFamily?: RegistryContributionFamilyV1; query?: string; cursor?: string | null }) => Promise<RegistryListPageV1>;
   read: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; itemId: string; version?: string; appMappingCorrection?: RegistryAppMappingV1; themeContent?: true; creatorProfile?: true; listingDetails?: true }) => Promise<RegistryItemV1>;
-  latest: (ctx: RegistryFetchContextV1, items: readonly RegistryRemoteProvenanceV1[], options?: Readonly<{ source: RegistrySourceV1 }>) => Promise<ReadonlyMap<string, RegistryLatestRefV1>>;
+  /** A catalog may publish one id in several kinds; `kind` selects the installed one. */
+  latest: (ctx: RegistryFetchContextV1, items: readonly RegistryRemoteProvenanceV1[], options?: Readonly<{ source: RegistrySourceV1; kind?: RegistryKindV1 }>) => Promise<ReadonlyMap<string, RegistryLatestRefV1>>;
 }>;

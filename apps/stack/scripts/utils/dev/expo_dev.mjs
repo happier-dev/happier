@@ -907,15 +907,12 @@ async function startDevExpoServer({
       const metroGenerationRoot = resolveExpoMetroGenerationRoot({ installDir });
       if (metroGenerationRoot) env.HAPPIER_UI_METRO_GENERATION_ROOT = metroGenerationRoot;
       else delete env.HAPPIER_UI_METRO_GENERATION_ROOT;
-      const metroCacheRoot = resolveExpoMetroCacheRoot({
-        tmpDir,
-        currentFingerprint: metroConfigInspection?.currentFingerprint,
-      });
+      const currentFingerprint = metroConfigInspection?.currentFingerprint;
+      const metroCacheRoot = resolveExpoMetroCacheRoot({ tmpDir, currentFingerprint });
       if (metroCacheRoot) {
         env.HAPPIER_UI_METRO_CACHE_ROOT = metroCacheRoot;
-        env.HAPPIER_UI_METRO_CACHE_IDENTITY = metroConfigInspection.currentFingerprint;
+        env.HAPPIER_UI_METRO_CACHE_IDENTITY = currentFingerprint;
         await mkdir(metroCacheRoot, { recursive: true });
-        await reapExpoMetroCacheGenerations({ tmpDir, currentFingerprint: metroConfigInspection.currentFingerprint });
       }
       const outputTracker = createExpoCrashOutputTracker();
       let supervisedProc = null;
@@ -1032,6 +1029,11 @@ async function startDevExpoServer({
             expo: { status: readiness.ok ? 'ready' : 'unavailable' },
           });
           if (readiness.ok && stackMode) await completeSourceRestart({ stackBaseDir: autostart.baseDir, runnerPid: process.pid });
+          if (readiness.ok && metroCacheRoot) {
+            // The host process census is maintenance. Keep it out of startup and placement transitions.
+            void reapExpoMetroCacheGenerations({ tmpDir, currentFingerprint })
+              .catch(error => writeSupervisorLine(`Metro cache cleanup deferred: ${error.message}`));
+          }
           if (readiness.ok && env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY) await pluginUiRetirement.request();
           else writeSupervisorLine('Plugin UI retirement deferred: Metro readiness unavailable.');
         }).catch(() => writeSupervisorLine('Plugin UI retirement deferred: cleanup unavailable.'));

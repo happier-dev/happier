@@ -1,27 +1,29 @@
-// Round 11 · Files & Editor v1. Copy: the locked Neon Copy Sheet r11/copy/files.md, verbatim.
-// Accuracy: r11/briefs/files-complete-inventory.md. Separates GA (tree, basic preview/editor, transfers, read-only Git),
-// EXP off-by-default toggles (Source control operations, Rich markdown editor, Review comments), and 0.3 preview / DEV
-// (Monaco 0.57.0 + CodeMirror 6, conflict Compare/Undo, Editor first/Hide session, on-demand Machine LSP, opt-in AI Ghost
-// Text & Next-Edit, Replace in files, Blame, Walkthroughs, Commit Proposals, Media Stage + PDF, Remote Workspaces, Docs).
-// Antigravity everywhere (zero Gemini CLI), zero DAP debugger claims, zero auto-save-on-reconnect claims, zero leeroy.
+// Files & Editor: the files of every computer, close at hand. A live scene opens each chapter (../scenes/files); the diagram, the real
+// screenshots and the facts follow it. Copy grounded in apps/docs/content/docs: code/files-and-editor, code/git, code/diffs.
 import R10_FILES from '../engines/diagram/files.data.js';
+import { facts } from '../scenes/markup.js';
+import * as barber from '../scenes/files/barber.js';
+import * as castles from '../scenes/files/castles.js';
+import * as laser from '../scenes/files/laser.js';
+import * as library from '../scenes/files/library.js';
+import * as outfit from '../scenes/files/outfit.js';
+import * as socks from '../scenes/files/socks.js';
+import * as strongman from '../scenes/files/strongman.js';
+import * as viewer from '../scenes/files/viewer.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
 const FILES_TREE = { lab: 'files/files-tree', size: [2880, 1880] };
 const EDITOR = { lab: 'files/editor', size: [2880, 1880] };
 const CONFLICT = { lab: 'files/conflict', size: [2880, 1880] };
 const GIT = 'git-panel';
-const REMOTE_TREE = { lab: 'remote-workspaces/browse-tree', size: [2880, 1880] };
+const REMOTE_TREE = { lab: 'remote-workspaces/browse-tree-ok', size: [2880, 1880] };
 
 // Round 11's own 2x WebP exports in r11/media/files/
 const EDITOR_FIRST = { r11: 'files/editor-first', size: [2880, 1880] };
-const PHONE_EDITOR = { r11: 'files/phone-editor', size: [780, 1688] };
 const HIDE_SESSION = { r11: 'files/hide-session', size: [2880, 1880] };
 const LSP_DIAGNOSTICS = { r11: 'files/lsp-diagnostics', size: [2880, 1880] };
-const INLINE_REVIEW = { r11: 'files/inline-review', size: [2880, 1880] };
-const WALKTHROUGH = { r11: 'files/walkthrough', size: [2880, 1880] };
+const WALKTHROUGH = { r11: 'files/walkthrough-ok', size: [2880, 1880] };
 const REPLACE_FILES = { r11: 'files/replace-files', size: [2880, 1880] };
-const MEDIA_STAGE = { r11: 'files/media-stage', size: [2880, 1880] };
 const SAVE_ARTIFACT = { r11: 'files/save-artifact', size: [2880, 2026] };
 
 
@@ -102,25 +104,235 @@ const FILES_MODEL = {
 };
 
 export default {
+  look: 'scenes',
+  styles: ['scenes'],
   docs: 'https://docs.happier.dev/code/files-and-editor',
 
   hero: {
     layout: 'center',
-    title: 'Read, edit, and ship code right beside your agents',
-    lede: 'Open the real workspace on your machine, at your desk or on your phone. Edit in Monaco on desktop or CodeMirror on mobile, resolve concurrent agent edits without losing a line, run code intelligence on your machine and opt-in AI suggestions, review every hunk inline, and commit without leaving Happier.',
-    desk: {
-      ...EDITOR_FIRST,
-      alt: 'Editor-first layout in Happier 0.3 with live workspace tree, conflict-safe editor tabs, and the coding Session docked beside it.',
-    },
-    narrow: {
-      ...PHONE_EDITOR,
-      alt: 'CodeMirror 6 phone editor with the dedicated editing accessory bar and pinned Save.',
-    },
-    cap: 'Your files, the diff and the agent session side by side.',
-    disc: '0.5,0.12,1.15',
+    title: 'Every file you have.<br>Close at hand.',
+    lede: 'Open the real workspace on any of your machines, at your desk or on your phone. Look, edit, search, compare and commit, right beside the agent that is working on it.',
+    scene: library.html,
+    mount: library.mount,
   },
 
   sections: [
+    {
+      type: 'custom',
+      id: 'follow',
+      title: 'Where it writes,<br>you are already there.',
+      lede: 'Turn on Track, and one tab goes along with your agent: to the file it is editing, to the lines it just changed, and on to the next.',
+      html: `${laser.html}${facts([
+        ['It steps aside for you', 'Scroll, select or type, and it pauses at once. Resume takes you to where the agent is by then.'],
+        ['Your draft stays put', 'It uses a preview tab of its own and never replaces a file you haven’t saved.'],
+        ['For each device', 'Follow on the big screen, and keep your phone calm. It is off until you turn it on.'],
+      ])}`,
+      mount: laser.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'conflict-safe',
+      title: 'You both edited it.<br>Nothing is lost.',
+      lede: 'Fix it yourself while the agent is still typing. If you both change the same file, nothing is overwritten: you compare and choose.',
+      html: `${barber.html}${facts([
+        ['An Undo that never expires', 'Compare, Use mine or Use the agent’s: every choice can be taken back.'],
+        ['Keep typing offline', 'Your draft stays on your device if the machine drops off, and nothing saves behind your back.'],
+        ['Made for thumbs, too', 'On your phone a keyboard row has indents, symbols and Save, and drafts survive a reload.'],
+        ['Big files too', 'Choose Edit to load the full text when View shows only a preview.'],
+      ])}`,
+      mount: barber.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'diagram',
+      id: 'multiplayer-loop',
+      title: 'From its edit<br>to your commit.',
+      lede: 'Five steps: open any file straight from the transcript, edit concurrently without losing work, review hunks, and ship.',
+      model: FILES_MODEL,
+    },
+
+    {
+      type: 'custom',
+      id: 'machine-lsp',
+      title: 'Your computer does<br>the heavy lifting.',
+      lede: 'Real code intelligence runs on the machine that has your project, and stops when you close the last file. Your phone never downloads your dependencies.',
+      html: `${strongman.html}${facts([
+        ['Navigate like an IDE', 'Hover, go to definition, find references, rename, quick fixes and format.'],
+        ['Five languages from the start', 'TypeScript, Markdown, JSON, CSS and HTML work out of the box, and plugins add more.'],
+        ['Completions, if you want them', 'Off until you turn it on. Connect your own provider or a local Ollama model for completions as you type.'],
+        ['Next edit', 'The first Tab jumps to the next edit and previews it, the second applies it as one undo step. Secret and environment files are left out, and Happier never switches your model without telling you.'],
+      ])}`,
+      mount: strongman.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'editor-and-shell',
+      label: 'Editor-first layout',
+      items: [
+        {
+          id: 'editor-layout',
+          wide: true,
+          title: 'Chat first, or code&nbsp;first.',
+          text: 'Press ⌥⌘E to switch the whole window between session first and editor first, without reloading anything. Hide the session to give code the full screen; a small chip still tells you when an agent needs you.',
+          points: [
+            '<b>Tabs and windows.</b> Pin files and diffs side by side, or open one in its own window on a second screen.',
+            '<b>Resize anything.</b> Drag the sidebars; double-click to reset.',
+            '<b>Back where you were.</b> Reopen a project and your tabs, drafts and worktree are as you left them.',
+          ],
+          pic: {
+            ...HIDE_SESSION,
+            crop: [760, 70, 2110, 1264],
+            mcrop: [760, 70, 1000, 800],
+            alt: 'Editor-first layout: SettingsModal.tsx with its changes in full width, and a Needs you chip for the hidden session at the top.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'ai-review-tabs',
+      title: 'Keep what suits&nbsp;you.',
+      lede: 'Go through an agent’s edits change by change. Keep one, discard one, ask about any line, and fix what is left yourself.',
+      html: `${outfit.html}${facts([
+        ['This turn, or since the last commit', 'Look at what changed this turn, this session or since you last committed.'],
+        ['Kept stays kept', 'A change you keep stays kept even when lines move. Discard has Undo.'],
+        ['Back before a turn', 'Put a file back to how it was before a turn, or <a href="#follow">follow the agent’s edits live</a>.'],
+        ['Ask about a line', 'Select lines and ask about them, right there in the diff.'],
+      ])}`,
+      mount: outfit.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'read-and-replace',
+      label: 'Walkthroughs, and replace in files',
+      items: [
+        {
+          title: 'Big diffs, read as a&nbsp;story.',
+          text: 'Ask for a walkthrough of a turn, a session, a branch or a pull request: the changes come in the order that makes sense, with lettered notes pinned to the exact lines. Refine it, discuss a step, or undo. The same walkthrough powers pull request reviews.',
+          pic: {
+            ...WALKTHROUGH,
+            crop: [1222, 842, 1580, 668],
+            mcrop: [1222, 842, 1240, 668],
+            alt: 'A walkthrough of the changes inside Files, with lettered notes A, B and C pinned to the lines they explain.',
+          },
+        },
+        {
+          flip: true,
+          title: 'Change it everywhere, except there.',
+          text: 'Search the whole project (⌘⇧F), replace across files (⌘⇧H) with a tick per match, a diff preview and Undo, and turn on blame to see the commit and the exact session turn behind every line.',
+          pic: {
+            ...REPLACE_FILES,
+            crop: [440, 166, 1122, 836],
+            mcrop: [440, 166, 1100, 1010],
+            alt: 'Replace in files (⌘⇧H) with per-match checkboxes, unified diff preview, and a safe Undo.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'git-ship',
+      title: 'One messy pile.<br>Three clean commits.',
+      lede: 'See changes, status and history right away, split messy work into a few clean commits, and open the pull request without a terminal.',
+      html: `<article id="media-and-git">${socks.html}</article>${facts([
+        ['Your switch', 'Turn on Source control operations to stage whole files or single lines, and write commit messages with AI.'],
+        ['Safe on a phone', 'Nothing in the app rewrites history (no reset, rebase or cherry-pick), so a wrong tap never loses a commit.'],
+        ['Parallel worktrees', 'Run one per task, each with its own dev server ports, switch branches without losing what you were doing, and clear a stuck Git lock in one tap. <a href="/features/projects#ports">How each copy gets its own port</a>'],
+        ['GitHub, GitLab, Bitbucket, Azure DevOps', 'Open pull requests on all four. Sapling repositories have status, diffs, history, commit, back out and discard.'],
+      ])}`,
+      mount: socks.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'media-stage',
+      title: 'Any file.<br>One&nbsp;click.',
+      lede: 'Code, Markdown, SVG, HTML previews, PDFs, video, audio and images all open right beside the chat.',
+      html: `${viewer.html}${facts([
+        ['Mark up images', 'Tap an image to see it full screen, swipe through the others, zoom in, draw on it and attach it to your next message.'],
+        ['PDFs you can read', 'Zoom into a spec or an invoice and search it beside your agent. Enter a protected PDF’s password in the viewer.'],
+        ['Word, Excel and PowerPoint', 'They open here, and they change here: point at a cell, a sentence or a slide and say what you want. <a href="/features/office-files">Office files</a>'],
+        ['Safe previews', 'HTML previews run in a sandbox with no network, and an optional rich Markdown editor for prose falls back to plain text when a page has tables, math or diagrams.'],
+      ])}`,
+      mount: viewer.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'uploads-transfers',
+      title: 'From here to there.<br>In one throw.',
+      lede: 'Drop files in, take folders out, or send a file to another online device. Transfers go device to device, encrypted.',
+      html: `${castles.html}${facts([
+        ['Drag them in', 'Files, and whole folders on the web. When a name exists, choose Skip, Replace or Keep both.'],
+        ['Snap it into the project', 'Take a photo with your phone, and it is straight in the project.'],
+        ['Take a folder out', 'Download any folder as a .zip.'],
+        ['When there is no direct way', 'A relay carries it, still end-to-end encrypted. Up to 2 GB by default.'],
+      ])}`,
+      mount: castles.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'remote-docs-tabs',
+      label: 'Remote folders and documents',
+      items: [
+        {
+          title: 'A folder on a server, open like your own.',
+          text: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts. No persistent Happier daemon is required. Browse, search, use Git, open a terminal, or work on a local copy and bring the changes back.',
+          pic: {
+            ...REMOTE_TREE,
+            crop: [802, 162, 1276, 1150],
+            alt: 'The file tree of a remote folder on an SSH server, browsed from Happier.',
+          },
+        },
+        {
+          flip: true,
+          title: 'Turn a file into a document.',
+          text: 'Save any file as a document in your account: it keeps versions, people comment on passages, agents suggest edits you accept, and you can restore an earlier version or share a public link.',
+          pic: {
+            ...SAVE_ARTIFACT,
+            crop: [1462, 137, 1360, 1000],
+            alt: 'A Payments team runbook document at revision 14 with one suggestion, three comments, a highlighted passage and a suggested edit.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'capabilities',
+      title: 'Everything in Files & Editor.',
+      lede: 'Edit on any device, never clash with your agent, and commit without a terminal.',
+      items: [
+        { icon: 'folder', href: '#multiplayer-loop', title: 'Your real project tree', text: 'See which files the agent is writing right now, what changed, and by how many lines.' },
+        { icon: 'file', href: '#conflict-safe', title: 'A real editor on every device', text: 'A full code editor on desktop, a thumb-friendly one on your phone, and drafts that survive a reload.' },
+        { icon: 'lock', href: '#conflict-safe', title: 'Agent-safe conflict resolution', text: "Every save checks for changes first; an amber bar offers Compare, Use mine, or Use the agent's, with Undo." },
+        { icon: 'devices', href: '#editor-layout', title: 'Editor-first layout', text: 'Switch between a chat-first and an editor-first layout in one keystroke, and still see when an agent needs you.' },
+        { icon: 'search', href: '#machine-lsp', title: 'Code intelligence', text: 'Hover, go to definition, rename and problems for TypeScript, Markdown, JSON, CSS and HTML, running on your machine.' },
+        { icon: 'agent', href: '#machine-lsp', title: 'AI suggestions when you want them', text: 'Tab completions and next-edit jumps from your own provider or a local model; secret files are never sent.' },
+        { icon: 'review', href: '#ai-review-tabs', title: 'Review changes inline', text: 'Keep or discard each change from this turn or this session, or ask the agent about a line.' },
+        { icon: 'plan', href: '#read-and-replace', title: 'Walkthroughs and commit suggestions', text: 'Read a big diff in the order it makes sense, and split it into clean commits.' },
+        { icon: 'markdown', href: '#read-and-replace', title: 'Search, replace and blame', text: 'Search every file, replace match by match with Undo, and see which commit or agent turn changed a line.' },
+        { icon: 'image', href: '#media-stage', title: 'Open any file', text: 'Code, Markdown with diagrams, SVG, HTML previews, PDFs, video, audio, and images you can mark up.' },
+        { icon: 'branch', href: '#git-ship', title: 'Git without a terminal', text: 'Stage lines, manage worktrees, and open pull requests on GitHub, GitLab, Bitbucket or Azure DevOps.' },
+        { icon: 'cloud', href: '#remote-docs-tabs', title: 'Remote folders', text: 'Open supported Linux SSH folders and Coder workspaces as Projects using a temporary helper, with no persistent daemon.' },
+        { icon: 'apps', href: '#uploads-transfers', title: 'Uploads and downloads', text: 'Drag files in, download whole folders as a zip, or send a file to another online device privately.' },
+        { icon: 'bookmark', href: '#remote-docs-tabs', title: 'Docs your team can comment on', text: 'Save a file as a shared doc with versions, comments, suggested edits and a public link.' },
+      ],
+    },
+
     {
       type: 'ecosystem',
       id: 'ecosystem',
@@ -171,256 +383,11 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'Everything in Files & Editor',
-      title: 'Edit on any device, never clash with your agent, and commit without a terminal',
-      lede: 'Click any capability to jump straight to how it works.',
-      items: [
-        { icon: 'folder', href: '#multiplayer-loop', title: 'Your real project tree', text: 'See which files the agent is writing right now, what changed, and by how many lines.' },
-        { icon: 'file', href: '#conflict-safe', title: 'A real editor on every device', text: 'A full code editor on desktop, a thumb-friendly one on your phone, and drafts that survive a reload.' },
-        { icon: 'lock', href: '#conflict-safe', title: 'Agent-safe conflict resolution', text: "Every save checks for changes first; an amber bar offers Compare, Use mine, or Use the agent's, with Undo." },
-        { icon: 'devices', href: '#editor-layout', title: 'Editor-first layout', text: 'Switch between a chat-first and an editor-first layout in one keystroke, and still see when an agent needs you.' },
-        { icon: 'search', href: '#machine-lsp', title: 'Code intelligence', text: 'Hover, go to definition, rename and problems for TypeScript, Markdown, JSON, CSS and HTML, running on your machine.' },
-        { icon: 'agent', href: '#ai-review-tabs', title: 'AI suggestions when you want them', text: 'Tab completions and next-edit jumps from your own provider or a local model; secret files are never sent.' },
-        { icon: 'review', href: '#ai-review-tabs', title: 'Review changes inline', text: 'Keep or discard each change from this turn or this session, or ask the agent about a line.' },
-        { icon: 'plan', href: '#ai-review-tabs', title: 'Walkthroughs and commit suggestions', text: 'Read a big diff in the order it makes sense, and split it into clean commits.' },
-        { icon: 'markdown', href: '#ai-review-tabs', title: 'Search, replace and blame', text: 'Search every file, replace match by match with Undo, and see which commit or agent turn changed a line.' },
-        { icon: 'image', href: '#media-stage', title: 'Open any file', text: 'Code, Markdown with diagrams, SVG, HTML previews, PDFs, video, audio, and images you can mark up.' },
-        { icon: 'branch', href: '#git-ship', title: 'Git without a terminal', text: 'Stage lines, manage worktrees, and open pull requests on GitHub, GitLab, Bitbucket or Azure DevOps.' },
-        { icon: 'cloud', href: '#remote-docs-tabs', title: 'Remote folders', text: 'Open supported Linux SSH folders and Coder workspaces as Projects using a temporary helper, with no persistent daemon.' },
-        { icon: 'apps', href: '#remote-docs-tabs', title: 'Uploads and downloads', text: 'Drag files in, download whole folders as a zip, or send a file to another online device privately.' },
-        { icon: 'bookmark', href: '#remote-docs-tabs', title: 'Docs your team can comment on', text: 'Save a file as a shared doc with versions, comments, suggested edits and a public link.' },
-      ],
-    },
-
-    {
-      type: 'diagram',
-      id: 'multiplayer-loop',
-      eyebrow: 'Edit together',
-      title: "From the agent's edit to your clean commit in five steps",
-      lede: 'Open any file straight from the transcript, edit concurrently without losing work, review hunks, and ship.',
-      model: FILES_MODEL,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'editor-and-shell',
-      label: 'Safe editing, editor-first layout and code intelligence',
-      items: [
-        {
-          id: 'conflict-safe',
-          flip: false,
-          eyebrow: 'Editor',
-          title: 'Fix it yourself while the agent is still typing',
-          text: "Edit the real files on your machine, on desktop or on your phone with a keyboard row for indents, symbols and Save. If the agent changes the same file, nothing is overwritten: you compare and choose.",
-          points: [
-            "<b>Compare and merge with Undo.</b> When a file changes beneath your draft, pick Compare, Use mine, or Use the agent's, all backed by an Undo that never expires.",
-            '<b>Keep typing offline.</b> Your draft stays on your device if the machine drops off, and nothing saves behind your back.',
-            '<b>Big files too.</b> Choose Edit to load the full text when View shows only a preview.',
-          ],
-          pic: {
-            ...CONFLICT,
-            crop: [1580, 100, 1300, 900],
-            alt: "Claude changed this file while you edited it: the bar offers Compare, Use mine or Use Claude's, and keeps your draft.",
-          },
-        },
-        {
-          id: 'editor-layout',
-          flip: true,
-          eyebrow: 'Layout',
-          title: 'Switch to an editor-first layout when you need the full width',
-          text: 'Press ⌥⌘E to switch the whole window between session first and editor first, without reloading anything. Hide the session to give code the full screen; a small chip still tells you when an agent needs you.',
-          points: [
-            '<b>Tabs and windows.</b> Pin files and diffs side by side, or open one in its own window on a second screen.',
-            '<b>Resize anything.</b> Drag the sidebars; double-click to reset.',
-            '<b>Back where you were.</b> Reopen a project and your tabs, drafts and worktree are as you left them.',
-          ],
-          pic: {
-            ...HIDE_SESSION,
-            crop: [760, 70, 2110, 1300],
-            alt: 'Editor-first layout: SettingsModal.tsx with its changes in full width, and a Needs you chip for the hidden session at the top.',
-          },
-        },
-        {
-          id: 'machine-lsp',
-          flip: false,
-          eyebrow: 'Language support',
-          title: 'Real code intelligence that runs on your machine, not your phone',
-          text: 'Code intelligence runs on the machine that has your project and stops when you close the last file, so your phone never downloads your dependencies. TypeScript, Markdown, JSON, CSS and HTML work out of the box, and plugins add more languages.',
-          points: [
-            '<b>Navigate like an IDE.</b> Hover, go to definition, find references, rename, quick fixes and format.',
-            '<b>Ask to fix.</b> See every problem in the project and hand any of them to your agent.',
-            '<b>On your phone too.</b> Tap a name to see its type, jump to it or list where it is used.',
-          ],
-          pic: {
-            ...LSP_DIAGNOSTICS,
-            crop: [0, 60, 1900, 1240],
-            alt: 'The Problems panel listing two TypeScript errors, with a hover on the error offering Ask Claude to fix and Go to definition.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'tabs',
-      id: 'ai-review-tabs',
-      eyebrow: 'Review what the agent changed',
-      title: 'Keep or discard each change, read big diffs as a story, and get AI help when you type',
-      lede: 'Go through an agent’s edits change by change, ask about any line, and fix what is left yourself.',
-      railLabel: 'AI-assisted editing and review',
-      items: [
-        {
-          id: 'ghost-text',
-          label: 'AI completions & next edit',
-          icon: 'agent',
-          title: 'Optional AI completions and next-edit jumps',
-          text: 'Off until you turn it on. Connect your own provider or a local Ollama model for completions as you type and next-edit suggestions: the first Tab jumps to the next edit and previews it, the second applies it as one undo step. Secret and environment files are left out, and Happier never switches your model without telling you.',
-          pic: {
-            ...EDITOR,
-            crop: [1580, 60, 1300, 1100],
-            // Phones drop the window's side rail so the code is the whole figure.
-            mcrop: [1580, 60, 1195, 820],
-            alt: 'SettingsModal.tsx open for editing in Happier, where optional AI completions and next-edit suggestions appear.',
-          },
-        },
-        {
-          id: 'inline-review',
-          label: 'Inline hunk review',
-          icon: 'review',
-          title: 'Keep, discard, or ask about any change inline',
-          text: 'Look at what changed this turn, this session or since the last commit. Keep a change (it stays kept even when lines move), discard one with Undo, put a file back to how it was before a turn, follow the agent’s edits live, or select lines and ask about them.',
-          pic: {
-            ...INLINE_REVIEW,
-            crop: [600, 60, 1480, 1300],
-            mcrop: [765, 100, 1220, 1260],
-            alt: 'Inline code selection and Ask composer targeting exact lines beside the live coding Session.',
-          },
-        },
-        {
-          id: 'walkthrough',
-          label: 'Diff walkthroughs',
-          icon: 'plan',
-          title: 'Read large diffs as a guided walkthrough',
-          text: 'Ask for a walkthrough of a turn, a session, a branch or a pull request: the changes come in the order that makes sense, with lettered notes pinned to the exact lines. Refine it, discuss a step, or undo. The same walkthrough powers pull request reviews.',
-          pic: {
-            ...WALKTHROUGH,
-            crop: [620, 60, 2260, 1500],
-            // Phones show the first walkthrough step: its note and the lines it explains.
-            mcrop: [1230, 760, 1560, 750],
-            alt: 'A walkthrough of the changes inside Files, with lettered notes A, B and C pinned to the lines they explain.',
-          },
-        },
-        {
-          id: 'replace-blame',
-          label: 'Replace in files & blame',
-          icon: 'search',
-          title: 'Search, replace across files, and check blame',
-          text: 'Search the whole project (⌘⇧F), replace across files (⌘⇧H) with a tick per match, a diff preview and Undo, and turn on blame to see the commit and the exact session turn behind every line.',
-          pic: {
-            ...REPLACE_FILES,
-            crop: [420, 150, 2040, 1260],
-            // Phones show the query, the replacement and the ticked matches.
-            mcrop: [420, 150, 1100, 1080],
-            alt: 'Replace in files (⌘⇧H) with per-match checkboxes, unified diff preview, and a safe Undo.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'media-and-git',
-      label: 'File viewers and Git',
-      items: [
-        {
-          id: 'media-stage',
-          flip: false,
-          eyebrow: 'File viewers',
-          title: 'Open any file type in one place, with images and PDFs full screen',
-          text: 'Code, Markdown with a preview and Mermaid diagrams, SVG, HTML previews, PDFs with pinch zoom and search, video, audio and images all open right beside the chat. Tap an image to see it full screen, swipe through the others, zoom in and mark it up.',
-          points: [
-            '<b>Safe previews.</b> HTML previews run in a sandbox with no network, and an optional rich Markdown editor for prose falls back to plain text when a page has tables, math or diagrams.',
-            '<b>PDFs you can read.</b> Zoom into a spec or an invoice and search it beside your agent. Enter a protected PDF’s password in the viewer.',
-            '<b>Mark up images.</b> Draw on a screenshot or any image in the project and attach it to your next message.',
-          ],
-          pic: {
-            ...MEDIA_STAGE,
-            alt: 'An image from the project open full screen, with the gallery strip of other images below it.',
-          },
-        },
-        {
-          id: 'git-ship',
-          flip: true,
-          eyebrow: 'Git and pull requests',
-          title: 'Stage, commit, and open pull requests without a terminal',
-          text: 'See changes, status and history right away. Turn on Source control operations to stage whole files or single lines, write commit messages with AI, split messy work into a few clean commits, switch branches without losing what you were doing, work in parallel worktrees, and open pull requests on GitHub, GitLab, Bitbucket and Azure DevOps.',
-          points: [
-            '<b>Safe on a phone.</b> Nothing in the app rewrites history (no reset, rebase or cherry-pick), so a wrong tap never loses a commit.',
-            '<b>Parallel worktrees.</b> Run one per task, each with its own dev server ports, and clear a stuck Git lock in one tap.',
-            '<b>Sapling too.</b> Status, diffs, history, commit, back out and discard work in Sapling repositories.',
-          ],
-          pic: {
-            real: GIT,
-            crop: [464, 336, 920, 933],
-            alt: 'Git on branch v0.3 with three webhook files selected for staging, other changed files below, and Push 2.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'tabs',
-      id: 'remote-docs-tabs',
-      eyebrow: 'Beyond a single laptop',
-      title: 'Work in remote folders, move files around, and turn a file into a shareable document',
-      lede: 'Your files reach past one laptop: SSH servers, Coder workspaces, uploads from your phone and documents your team can comment on.',
-      railLabel: 'Remote workspaces, transfers, and Docs',
-      items: [
-        {
-          id: 'remote-workspaces',
-          label: 'Remote folders',
-          icon: 'cloud',
-          title: 'Open a folder on any SSH server or Coder workspace',
-          text: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts. No persistent Happier daemon is required. Browse, search, use Git, open a terminal, or work on a local copy and bring the changes back.',
-          pic: {
-            ...REMOTE_TREE,
-            crop: [740, 120, 1400, 1260],
-            alt: 'The file tree of a remote folder on an SSH server, browsed from Happier.',
-          },
-        },
-        {
-          id: 'uploads-transfers',
-          label: 'Uploads and downloads',
-          icon: 'apps',
-          title: 'Drop files in, take folders out',
-          text: 'Drag files in (whole folders on the web) and choose Skip, Replace or Keep both when a name exists, download any folder as a .zip, snap a photo from your phone straight into the project, or send a file to another online device. Transfers go device to device, encrypted.',
-          pic: {
-            ...FILES_TREE,
-            alt: 'Workspace file tree supporting drag-and-drop uploads, folder .zip downloads, and encrypted peer-to-peer transfers.',
-          },
-        },
-        {
-          id: 'docs-artifacts',
-          label: 'Documents',
-          icon: 'bookmark',
-          title: 'Turn a file into a document your team can comment on',
-          text: 'Save any file as a document in your account: it keeps versions, people comment on passages, agents suggest edits you accept, and you can restore an earlier version or share a public link.',
-          pic: {
-            ...SAVE_ARTIFACT,
-            crop: [1462, 137, 1360, 1000],
-            alt: 'A Payments team runbook document at revision 14 with one suggestion, three comments, a highlighted passage and a suggested edit.',
-          },
-        },
-      ],
-    },
-
-    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Files & Editor',
-      title: 'Small details for coding across all your devices',
+      title: 'Small details,<br>on all your devices.',
       items: [
+        { icon: 'pointer', href: '#follow', title: 'Track the agent’s edits', text: 'One tab goes along, from file to file, and pauses when you look elsewhere.' },
         { icon: 'search', href: '/features/search', title: 'Quick Open (⌘P) with live preview', text: 'Jump to Recent or Changed files, search paths, or open path:line with a side preview.' },
         { icon: 'markdown', href: '/features/search', title: '@ Symbols &amp; Markdown outline', text: 'Jump to functions, classes, and Markdown headings inside the active file.' },
         { icon: 'clock', title: 'Latest commit per file', text: 'See the latest commit touching every visible file and folder in Project Code.' },
@@ -442,8 +409,8 @@ export default {
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'How your edits stay safe, fast, and private',
+      title: 'Safe, fast<br>and private.',
+      lede: 'How your edits stay that way, under the hood.',
       rows: [
         {
           title: 'Saves that never overwrite someone else’s change',
@@ -470,7 +437,7 @@ export default {
             ['Included', 'TypeScript, Markdown, JSON, CSS and HTML'],
             ['More languages', 'Plugins add language servers and file viewers'],
             ['AI suggestions', 'Off until you turn them on; your own provider or a local model; secret files are never sent'],
-            ['Not yet', 'Step-through debugging'],
+            ['Not included', 'Step-through debugging'],
           ],
           pic: {
             ...LSP_DIAGNOSTICS,

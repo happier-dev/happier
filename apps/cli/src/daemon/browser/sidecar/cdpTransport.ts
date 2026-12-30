@@ -1,3 +1,5 @@
+import { attachPreparedBrowserRequests } from './preparedRequestsCdp';
+import type { PreparedBrowserRequests } from './preparedRequests';
 import type { Readable, Writable } from 'node:stream';
 
 import { createPendingCdpRequests } from '../pendingCdpRequests';
@@ -5,6 +7,7 @@ import type {
     BrowserSidecarCdpCommandScope,
     BrowserSidecarCdpControlTransport,
     BrowserSidecarCdpEventSubscriber,
+    BrowserSidecarCdpOpenedPage, BrowserSidecarCdpOpenPageInput,
     BrowserSidecarCdpPageHandle,
 } from './controlAdapter';
 /** Parent ends of Chromium's inherited descriptors: child reads fd 3 and writes fd 4. */
@@ -56,6 +59,7 @@ export function isBrowserSidecarCdpCommandNotDispatched(error: unknown): boolean
 }
 
 export type BrowserSidecarCdpTransport = BrowserSidecarCdpControlTransport & Readonly<{
+    installPreparedRequests(policy: PreparedBrowserRequests, scope: BrowserSidecarCdpCommandScope): Promise<void>;
     closed: Promise<BrowserSidecarCdpTransportError>;
     /**
      * Subscribe to raw CDP protocol notifications (messages without an `id`). Used by the offline
@@ -245,14 +249,26 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         });
     }
 
-    async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpPageHandle> {
+    let prepared: Awaited<ReturnType<typeof attachPreparedBrowserRequests>> | undefined;
+    async function attachPage(targetId: string, scope: BrowserSidecarCdpCommandScope = {}): Promise<BrowserSidecarCdpPageHandle> {
+        if (prepared) return await prepared.attachedPage(targetId, scope);
+        const attached = await sendCommand({ ...scope, method: 'Target.attachToTarget', params: { targetId, flatten: true } });
+        const sessionId = readStringField(attached, 'sessionId');
+        if (!sessionId) throw privateError('cdp_malformed_response');
+        return { targetId, sessionId };
+    }
+
+    async function openPage(pageInput: BrowserSidecarCdpOpenPageInput): Promise<BrowserSidecarCdpOpenedPage> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
         if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
+        const navigateAfterAttach = prepared !== undefined || pageInput.beforeNavigate !== undefined;
         // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
         const createTargetResult = await sendCommand({
             deadlineMs: scope.deadlineMs,
             method: 'Target.createTarget',
-            params: { url: pageInput.url, ...(!pageInput.focus ? { background: true } : {}) },
+            params: { url: navigateAfterAttach ? 'about:blank' : pageInput.url,
+                ...(pageInput.browserContextId ? { browserContextId: pageInput.browserContextId } : {}),
+                ...(!pageInput.focus ? { background: true } : {}) },
         });
         const targetId = readStringField(createTargetResult, 'targetId');
         if (!targetId) {
@@ -260,15 +276,11 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         }
 
         try {
-            const attachResult = await sendCommand({
-                ...scope,
-                method: 'Target.attachToTarget',
-                params: { targetId, flatten: true },
-            });
-            const sessionId = readStringField(attachResult, 'sessionId');
-            if (!sessionId) {
-                throw privateError('cdp_malformed_response');
-            }
+            const { sessionId } = await attachPage(targetId, scope);
+            await pageInput.beforeNavigate?.({ targetId, sessionId }, scope);
+            const navigation = navigateAfterAttach ? recordValue(await sendCommand({
+                ...scope, sessionId, method: 'Page.navigate', params: { url: pageInput.url },
+            })) : undefined;
 
             if (pageInput.focus) {
                 await sendCommand({
@@ -278,7 +290,9 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
                 });
             }
             if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('unknown');
-            return { targetId, sessionId };
+            // With pre-navigation setup, Page.navigate can finish before the view starts observing CDP events.
+            const initialNavigationAborted = navigation?.isDownload === true || navigation?.errorText === 'net::ERR_ABORTED';
+            return { targetId, sessionId, ...(initialNavigationAborted ? { initialNavigationAborted: true } : {}) };
         } catch (error) {
             try {
                 await sendCommand({ method: 'Target.closeTarget', params: { targetId } });
@@ -292,6 +306,13 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
     return {
         closed,
         openPage,
+        attachPage,
+        async installPreparedRequests(policy, scope) {
+            prepared = await attachPreparedBrowserRequests({ policy, scope, send: sendCommand, closed, subscribe: listener => {
+                eventListeners.add(listener);
+                return () => { eventListeners.delete(listener); };
+            } });
+        },
         async dispatchPageCommand(command) {
             return await sendCommand({
                 method: command.method,

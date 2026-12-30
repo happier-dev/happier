@@ -28,10 +28,7 @@ import {
 } from './transcriptRewindOutcome';
 
 type ChoiceId = RewindScopeChoice['id'];
-type Unsettled = Extract<
-  TranscriptRewindOutcome,
-  { kind: 'refused' | 'failed' | 'partial' }
->;
+type SheetOutcome = Exclude<TranscriptRewindOutcome, { kind: 'approval' }>;
 
 export type TranscriptRewindSheetProps = Readonly<{
   choices: readonly RewindScopeChoice[];
@@ -79,7 +76,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
   );
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-  const [unsettled, setUnsettled] = React.useState<Unsettled | null>(null);
+  const [outcome, setOutcome] = React.useState<SheetOutcome | null>(null);
 
   const visibleChoices = props.choices.filter(
     (choice) => choice.primary || showAdvanced,
@@ -90,19 +87,23 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
     ) ?? null;
   const hasHiddenAdvanced =
     !showAdvanced && props.choices.some((choice) => !choice.primary);
+  const unsettled = outcome?.kind === 'done' ? null : outcome;
   const partial = unsettled?.kind === 'partial';
-  const primaryDisabled = !partial && !selected;
+  const backupCheckpointRef = outcome && 'backupCheckpointRef' in outcome
+    ? outcome.backupCheckpointRef : undefined;
+  const finished = partial || !!backupCheckpointRef;
+  const primaryDisabled = !finished && !selected;
 
   const { onFinish, run } = props;
   const press = useEventCallback(async () => {
-    if (partial) return onFinish();
+    if (finished) return onFinish();
     if (!selected || busy) return;
     setBusy(true);
-    setUnsettled(null);
-    const outcome = await run(selected.selection);
+    setOutcome(null);
+    const result = await run(selected.selection);
     setBusy(false);
-    if (outcome.kind === 'done' || outcome.kind === 'approval') onFinish();
-    else setUnsettled(outcome);
+    if (result.kind === 'approval' || (result.kind === 'done' && !result.backupCheckpointRef)) onFinish();
+    else setOutcome(result);
   });
   const onPrimary = useEventCallback(() => {
     void press();
@@ -127,7 +128,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
           ? 'session.rollback.rewind.subtitleLatestTurn'
           : 'session.rollback.rewind.subtitleBeforeMessage',
       );
-  const primaryTitle = partial
+  const primaryTitle = finished
     ? t('common.done')
     : filesOnly
       ? t('session.rollback.rewind.filesOnlyPrimary')
@@ -137,7 +138,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
     () => (
       <ModalCardFooterActions
         cancel={
-          partial
+          finished
             ? undefined
             : {
                 onPress: onFinish,
@@ -155,7 +156,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
         />
       </ModalCardFooterActions>
     ),
-    [busy, onFinish, onPrimary, partial, primaryDisabled, primaryTitle],
+    [busy, onFinish, onPrimary, finished, primaryDisabled, primaryTitle],
   );
   const chrome = React.useMemo(
     () => ({
@@ -180,7 +181,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
         id: choice.id,
         title: copy.title,
         description: copy.description,
-        disabled: !choice.enabled || busy || partial,
+        disabled: !choice.enabled || busy || finished,
         testID: `rewind-scope-choice:${choice.id}`,
       };
     },
@@ -203,7 +204,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
             options={options}
           />
         )}
-        {hasHiddenAdvanced ? (
+        {hasHiddenAdvanced && !finished ? (
           <View style={{ alignSelf: 'flex-start' }}>
             <TextLinkButton
               testID="rewind-scope-show-advanced"
@@ -229,6 +230,17 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
             {...(notice.code ? { diagnosticCode: notice.code } : {})}
           />
         ))}
+        {backupCheckpointRef ? (
+          <SurfaceStateCard
+            testID="rewind-scope-backup-outcome"
+            accessibilitySemantics="status"
+            size="line"
+            kind="warning"
+            title={t('session.rollback.rewind.backupKept')}
+            diagnosticCode={backupCheckpointRef}
+            diagnosticDetail={`git show ${backupCheckpointRef}:path/to/file`}
+          />
+        ) : null}
         {/* Without card chrome (an embedding host), the footer ends the body. */}
         {props.setChrome ? null : footer}
       </View>
@@ -247,6 +259,15 @@ export function showTranscriptRewindSheet(
   return new Promise((resolve) => {
     let finished = false;
     let modalId = '';
+    let pending: Promise<TranscriptRewindOutcome> | undefined;
+    const run = async (selection: RewindScopeSelection) => {
+      pending = params.run(selection);
+      try {
+        return await pending;
+      } finally {
+        pending = undefined;
+      }
+    };
     const finish = () => {
       if (finished) return;
       finished = true;
@@ -263,7 +284,8 @@ export function showTranscriptRewindSheet(
         dimensions: { size: 'md' },
         testID: 'transcript-rewind-sheet',
       },
-      props: { ...params, onFinish: finish },
+      props: { ...params, run, onFinish: finish },
+      onDismissRequest: () => !pending,
       onRequestClose: finish,
     });
   });

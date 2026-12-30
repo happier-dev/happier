@@ -104,11 +104,10 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
     [navigateToSession],
   );
   const openDiscussion = React.useCallback((target: DiscussionMessageRefV1) => {
-    const result = runGuardedNavigation(() => router.push(buildDiscussionRouteHref({
+    router.push(buildDiscussionRouteHref({
       target: { kind: 'discussion', address: target.discussion,
         discussionId: target.discussion.discussionId, messageId: target.messageId },
-    }) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MemoryDocumentScreen.discussionSource' });
+    }) as never);
   }, [router]);
   const [composing, setComposing] = React.useState(false);
   const view = source.view;
@@ -198,11 +197,13 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
         ...(editFactId ? { editFactId } : {}),
       });
       if (!href) return;
-      const result = runGuardedNavigation(() =>
-        replace ? router.replace(href as never) : router.push(href as never),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'MemoryDocumentScreen.openFact' });
+      if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true)
+          fireAndForget(result, { tag: 'MemoryDocumentScreen.openFact' });
+      } else {
+        router.push(href as never);
+      }
     },
     [hrefFor, router],
   );
@@ -225,17 +226,19 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
     />
   ) : undefined;
   // Sharing is the document's own share sheet, offered to whoever may change who sees it.
-  const canShare = !props.topic && (documentAccess === 'owner' || documentAccess === 'admin');
+  const documentCustody = source.draftCustody;
+  const canShare = !props.topic && documentCustody !== null && (documentAccess === 'owner' || documentAccess === 'admin');
   const share = React.useCallback((event?: unknown) => {
-    if (!view) return;
+    if (!view || !documentCustody?.isCurrent()) return;
     showDocumentShareSheet({
       anchor: resolvePressTriggerAnchor(event),
       artifactId: props.artifactId,
+      scope: documentCustody.scope,
       kind: null,
       name: view.title,
       ...(project ? { subtitle: t('memoryContext.memory.projectScope', { project: project.name }) } : {}),
     });
-  }, [project, props.artifactId, view]);
+  }, [documentCustody, project, props.artifactId, view]);
   const headerActions = props.topic ? undefined : (canShare || rememberButton) ? (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
       {canShare ? (
@@ -360,6 +363,7 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
                     source.target?.accountId ?? scope?.accountId ?? null
                   }
                   archived={archive}
+                  topic={props.topic}
                   onOpenSession={openSession}
                   onOpenDiscussion={openDiscussion}
                   // Beside the list the form opens in place; a phone's fact page returns to the list to edit.

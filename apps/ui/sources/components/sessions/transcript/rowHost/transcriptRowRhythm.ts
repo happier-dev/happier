@@ -1,5 +1,7 @@
 import type { Message } from '@happier-dev/session-core/messages';
 
+import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
+import type { TranscriptPlanStepUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
 import {
     resolveTranscriptRunRowTrailingGapPx,
@@ -8,7 +10,7 @@ import {
 } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 
 const EMPTY_RUN_ROW_TRAILING_GAPS: ReadonlyMap<string, number> = new Map<string, number>();
-const EMPTY_FOLD_BODY_ROW_IDS: ReadonlySet<string> = new Set<string>();
+const EMPTY_FOLD_BODIES: ReadonlyMap<string, TranscriptPlanStepUnitItem> = new Map();
 
 /** Any transcript list's row: the main list's and the chain list's rows share these kinds. */
 type RhythmItem = Readonly<{ id: string; kind: string; messageId?: string; expanded?: boolean }>;
@@ -115,43 +117,34 @@ export function buildTranscriptRunRowTrailingGaps(params: RhythmInputs & Readonl
     return gaps ?? EMPTY_RUN_ROW_TRAILING_GAPS;
 }
 
-/** A list row as the fold-body rule reads it: an open fold's members, or a row naming the messages it draws. */
-type FoldBodyItem = Readonly<{
-    id: string;
-    kind: string;
-    expanded?: boolean;
-    memberMessageIds?: readonly string[];
-    messageId?: string;
-    toolMessageId?: string;
-    toolMessageIds?: readonly string[];
-}>;
-
 /**
- * The rows that sit in an open plan step's body (`by_plan_step`): every row drawing a message the step holds. The
- * row host draws them indented to the step's title beside the fold's gutter line (`TranscriptFoldBody`), one rule
- * for every kind of row; a folded step's rows are not in the list at all.
+ * The open plan step header that owns each of its rendered body rows. Indentation and replacement of a
+ * disappearing viewport anchor both follow this grouping.
  */
-export function buildTranscriptFoldBodyRowIds(items: readonly FoldBodyItem[]): ReadonlySet<string> {
-    let members: Set<string> | null = null;
-    for (let i = 0; i < items.length; i += 1) {
-        const item = items[i]!;
-        if (item.kind === 'transcript-plan-step' && item.expanded === true && item.memberMessageIds?.length) {
-            const set = members ?? (members = new Set<string>());
-            for (let j = 0; j < item.memberMessageIds.length; j += 1) {
-                set.add(item.memberMessageIds[j]!);
+export function buildTranscriptFoldBodyHeaders(items: readonly ChatTranscriptListItem[]): ReadonlyMap<string, TranscriptPlanStepUnitItem> {
+    let byMessageId: Map<string, TranscriptPlanStepUnitItem> | null = null;
+    for (const item of items) {
+        if (item.kind !== 'transcript-plan-step' || !item.expanded || item.memberMessageIds.length === 0) continue;
+        const headers = byMessageId ?? (byMessageId = new Map());
+        for (const messageId of item.memberMessageIds) headers.set(messageId, item);
+    }
+    if (!byMessageId) return EMPTY_FOLD_BODIES;
+
+    const byRowId = new Map<string, TranscriptPlanStepUnitItem>();
+    for (const item of items) {
+        if (item.kind === 'message') {
+            const header = byMessageId.get(item.messageId);
+            if (header) byRowId.set(item.id, header);
+        } else if ('toolMessageIds' in item && item.kind !== 'transcript-plan-step') {
+            for (const messageId of item.toolMessageIds) {
+                const header = byMessageId.get(messageId);
+                if (!header) continue;
+                byRowId.set(item.id, header);
+                break;
             }
         }
     }
-    if (members === null) return EMPTY_FOLD_BODY_ROW_IDS;
-    let rowIds: Set<string> | null = null;
-    for (let i = 0; i < items.length; i += 1) {
-        const item = items[i]!;
-        if (item.kind === 'transcript-plan-step') continue;
-        const messageIds = item.toolMessageIds ?? (item.toolMessageId ?? item.messageId) ?? null;
-        const held = typeof messageIds === 'string' ? members.has(messageIds) : messageIds?.some((id) => members!.has(id)) === true;
-        if (held) (rowIds ??= new Set<string>()).add(item.id);
-    }
-    return rowIds ?? EMPTY_FOLD_BODY_ROW_IDS;
+    return byRowId;
 }
 
 /**

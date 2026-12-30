@@ -2,20 +2,21 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type {
   WorkflowConversationSelection,
   WorkflowProgressEnvelopeV1,
+  WorkflowScopeFrameV1,
   WorkflowStepExecutionSelection,
 } from '@happier-dev/protocol/workflows';
-import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowReasonDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionLaunchRetiredV1 } from '@happier-dev/protocol/spawnSession';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { logger } from '@/ui/logger';
 export { workflowBodyOwnsConversation } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 
 export class WorkflowSessionCompositionError extends Error {
-  constructor(readonly code: string, message = code, readonly details?: WorkflowConversationUnavailableDetailsV1,
+  constructor(readonly code: string, message = code, readonly details?: WorkflowReasonDetailsV1,
     readonly launchFailure?: SessionLaunchRetiredV1, readonly runtimeIssueV1?: SessionRuntimeIssueV1,
     readonly failureCause?: ActionFailureCauseV1) {
     super(message);
-    if (details) logger.infoFile(JSON.stringify({ event: 'workflow_conversation_refused', errorCode: code, ...details }));
+    if (details?.code === 'workflow_conversation_unavailable') logger.infoFile(JSON.stringify({ event: 'workflow_conversation_refused', errorCode: code, ...details }));
   }
 }
 
@@ -32,8 +33,16 @@ export function resolveWorkflowConversationBinding(params: Readonly<{
   inheritedOwnerKey: string;
   rootOwnerKey: string;
   targetClass: WorkflowConversationTargetClass;
+  frame?: Pick<WorkflowScopeFrameV1, 'loop' | 'parent'>;
 }>): WorkflowConversationBinding {
   const choice = params.execution.conversation;
+  if (choice?.kind === 'from_step' && choice.producer.scope.kind === 'previous_iteration') {
+    const { loopBlockId } = choice.producer.scope;
+    let frame = params.frame;
+    while (frame && frame.loop?.blockId !== loopBlockId) frame = frame.parent;
+    // The first round has no earlier one to continue.
+    if (frame?.loop?.index === 0) return { kind: 'fresh' };
+  }
   if (choice && choice.kind !== 'shared_run') return choice;
   return {
     kind: 'shared',
@@ -87,7 +96,7 @@ export type WorkflowConversationSelectionResolution =
 
 /** Rejoin is exact-input observation; recovery intent precedes authored continuity. */
 export function resolveWorkflowConversationSelection(params: Readonly<{
-  invocation: WorkflowProgressEnvelopeV1;
+  invocation: Pick<WorkflowProgressEnvelopeV1, 'execution' | 'recovery'>;
   recoveryPreviousExecution?: WorkflowProgressEnvelopeV1['execution'];
   execution: WorkflowStepExecutionSelection;
   conversationBinding?: WorkflowConversationBinding;

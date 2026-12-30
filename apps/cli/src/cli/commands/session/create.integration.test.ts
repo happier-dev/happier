@@ -44,6 +44,7 @@ describe('happier session create (integration)', () => {
   let machineKeySeed: Uint8Array;
   let observedHttpRequests: string[];
   let observedSpawnBody: ReturnType<typeof SessionSpawnNewMachineActionInputV2Schema.parse> | null;
+  let observedSpawnRequestId: string | null;
   let observedTarget: unknown;
   let fixtureFailure: unknown;
   let mintAnswer: 'compatible' | 'unknown-field' | 'auth-unavailable';
@@ -67,6 +68,7 @@ describe('happier session create (integration)', () => {
     const installationKey = installationKeys.publicKey;
     observedHttpRequests = [];
     observedSpawnBody = null;
+    observedSpawnRequestId = null;
     observedTarget = null;
     fixtureFailure = null;
     mintAnswer = 'compatible';
@@ -180,17 +182,25 @@ describe('happier session create (integration)', () => {
           const opened = openExternalActionRequestV2({ envelope, binding, material,
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
           if (!opened) throw new Error('Unable to open admitted Session create');
-          observedSpawnBody = SessionSpawnNewMachineActionInputV2Schema.parse(opened.input);
+          const spawnBody = SessionSpawnNewMachineActionInputV2Schema.parse(opened.input);
+          const previousSpawn = observedSpawnRequestId === envelope.requestId ? observedSpawnBody : null;
+          observedSpawnBody = spawnBody;
+          observedSpawnRequestId = envelope.requestId;
           observedTarget = envelope.target;
+          // The remote target rejoins a previously admitted attempt only if its launch modes match.
+          const creationConflict = previousSpawn && (previousSpawn.agentModeId !== spawnBody.agentModeId
+            || previousSpawn.permissionMode !== spawnBody.permissionMode);
           res.end(JSON.stringify(prepareExternalActionResponseV2({ request: envelope, binding, material,
-            executedMachineId: machineId, randomBytes: tweetnacl.randomBytes, execution: { ok: true, result: {
-              type: 'success', sessionId, disposition: 'created',
-              executionTarget: { serverId: configuration.activeServerId, machineId },
-              organizationPlacement: { sectionId: null, tagIds: [] },
-              initialInput: observedSpawnBody.initialInput
-                ? { status: 'accepted', localId: 'fixture-first-input' }
-                : { status: 'notRequested' },
-            } },
+            executedMachineId: machineId, randomBytes: tweetnacl.randomBytes, execution: { ok: true, result: creationConflict
+              ? { type: 'error', code: 'creation_conflict', retryable: false }
+              : {
+                type: 'success', sessionId, disposition: previousSpawn ? 'rejoined' : 'created',
+                executionTarget: { serverId: configuration.activeServerId, machineId },
+                organizationPlacement: { sectionId: null, tagIds: [] },
+                initialInput: spawnBody.initialInput
+                  ? { status: 'accepted', localId: 'fixture-first-input' }
+                  : { status: 'notRequested' },
+              } },
           }).response));
         } catch (error) {
           fixtureFailure = error;
@@ -420,6 +430,45 @@ describe('happier session create (integration)', () => {
     } finally {
       output.restore();
     }
+  });
+
+  it.each([
+    { modeArgs: [], expectedMode: 'plan', expectedPermission: undefined },
+    { modeArgs: ['--mode', 'build'], expectedMode: 'build', expectedPermission: 'plan' },
+  ])('creates and rejoins the same owner Session in $expectedMode', async ({ modeArgs, expectedMode, expectedPermission }) => {
+    const { handleSessionCommand } = await import('./index');
+    const command = ['create', '--machine-id', machineId, '--agent', 'claude',
+      '--permission-mode', 'plan', ...modeArgs, '--spawn-attempt-id', 'owner-plan-attempt', '--json'];
+    const run = async (args: string[]) => {
+      const output = captureConsoleJsonOutput();
+      try {
+        await handleSessionCommand(args, {
+          readCredentialsFn: async () => ({
+            token,
+            credentialProvenance: 'stored_session',
+            encryption: {
+              type: 'dataKey',
+              publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
+              machineKey: machineKeySeed,
+            },
+          }),
+        });
+        return output.json();
+      } finally {
+        output.restore();
+      }
+    };
+
+    const created = await run(command);
+    expect(created.ok, JSON.stringify({ created, observedHttpRequests, fixtureFailure: String(fixtureFailure) })).toBe(true);
+    expect(created.data).toMatchObject({ created: true, session: { id: sessionId } });
+    expect(observedSpawnBody?.agentModeId).toBe(expectedMode);
+    expect(observedSpawnBody?.permissionMode).toBe(expectedPermission);
+
+    const retry = await run([...command, '--resume-spawn-attempt']);
+    expect(retry, JSON.stringify({ retry, observedSpawnBody, fixtureFailure: String(fixtureFailure) })).toMatchObject({ ok: true, data: { created: false, session: created.data.session } });
+    expect(observedSpawnBody?.agentModeId).toBe(expectedMode);
+    expect(observedSpawnBody?.permissionMode).toBe(expectedPermission);
   });
 
   it('rejects the obsolete --no-load-existing flag before spawning', async () => {

@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
@@ -28,6 +28,8 @@ import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { inTx } from "@/storage/inTx";
 import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks";
 import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
+import { readOperatorEconomicsAnalysis } from "@/app/economics/operatorEconomicsAnalysis";
+import { buildOperatorEconomicsGroupCsv } from "@/app/economics/operatorEconomicsCsv";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, BILLING_PLAN_CANCEL_PATH_V1, BillingPlanCancelResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
@@ -45,6 +47,7 @@ import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
 import { clearProviderPlanCandidatesInTx, readDueAccountBillingIds, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { billingRoutes } from "./registerBillingRoutes";
+import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { createRevenueCatClient } from "./revenueCatClient";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
@@ -167,6 +170,264 @@ describe("Polar billing end to end on a real database", () => {
         return app;
     }
 
+    it.each(["year", "month"] as const)("keeps %s only while the other billing period is pending", async interval => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const polar = createFakePolar();
+        const other = interval === "year" ? "month" : "year";
+        const products = { month: randomUUID(), year: randomUUID(), pro: randomUUID() };
+        const amounts = { month: 699, year: 6900 };
+        const prices = (["month", "year"] as const).map(period => ({
+            interval: period, amountMinor: amounts[period], currency: "usd", polarProductId: products[period],
+        }));
+        const sub = subscription(account.id, "plus", {
+            product_id: products[interval], recurring_interval: interval, recurring_interval_count: 1,
+            amount: amounts[interval], currency: "usd", current_period_end: new Date(Date.now() + DAY_MS).toISOString(),
+            pending_update: { product_id: products[other] },
+        });
+        polar.state.subscriptions.push(sub);
+        const writes: unknown[] = [];
+        const providerRequests: string[] = [];
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, teams: null, supporter: null,
+            plans: [{ ...PLUS, prices }, { ...PLUS, id: "pro", name: "Pro",
+                prices: [{ interval: "month", amountMinor: 1900, currency: "usd", polarProductId: products.pro }] }],
+        }) }, async (input, init) => {
+            providerRequests.push(`${init?.method ?? "GET"} ${new URL(String(input)).pathname}`);
+            if (new URL(String(input)).pathname === '/v1/subscriptions/' + sub.id && init?.method === "PATCH") {
+                const change = JSON.parse(String(init.body));
+                writes.push(change);
+                if (change.pending_update === null) sub.pending_update = null;
+                return Response.json(sub);
+            }
+            return polar.fetchImpl(input, init);
+        });
+        const headers = { "x-test-user-id": account.id };
+        const change = (intervalChange?: "keep" | "reviewed", reviewedSource?: object) => app.inject({
+            method: "POST", url: "/v1/billing/plan-switch", headers,
+            payload: { offerId: "plus", interval, intervalChange, reviewedSource },
+        });
+        const read = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
+        try {
+            // An older App can still clear a pending interval change without the reviewed payer.
+            expect((await change()).json()).toEqual({ status: "changed" });
+            expect(writes.splice(0)).toEqual([{ pending_update: null }]);
+
+            sub.pending_update = { product_id: products[other] };
+            expect((await app.inject({ method: "POST", url: "/v1/billing/refresh", headers })).statusCode).toBe(200);
+            const originalPlan = (await read()).plan;
+            expect(originalPlan).toMatchObject({ subscriptionId: sub.id, nextInterval: other });
+            const originalSource = { subscriptionId: originalPlan?.subscriptionId, planId: originalPlan?.id,
+                interval, endsAt: originalPlan?.endsAt, renews: originalPlan?.renews };
+            sub.id = randomUUID();
+            const staleKeep = await change("keep", originalSource);
+            expect(staleKeep.statusCode, staleKeep.body).toBe(409);
+            expect(staleKeep.json()).toEqual({ error: "plan_changed" });
+            expect(writes).toEqual([]);
+            const replacementPlan = (await read()).plan;
+            expect(replacementPlan).toMatchObject({ subscriptionId: sub.id, nextInterval: other });
+            const freshSource = { ...originalSource, subscriptionId: replacementPlan?.subscriptionId };
+            expect((await change("keep", freshSource)).json()).toEqual({ status: "changed" });
+            expect(writes.splice(0)).toEqual([{ pending_update: null }]);
+            expect((await read()).plan?.nextInterval).toBeUndefined();
+
+            Object.assign(sub, {
+                product_id: products[other], recurring_interval: other, amount: amounts[other], pending_update: null,
+            });
+            expect((await change()).json()).toEqual({ error: "plan_change_unavailable" });
+            expect((await change("keep")).json()).toEqual({ status: "unchanged" });
+            expect((await change("keep", freshSource)).json()).toEqual({ status: "unchanged" });
+            expect(writes).toEqual([]);
+            const plan = (await read()).plan;
+            expect(plan).toMatchObject({ id: "plus", source: "polar" });
+            expect(plan?.interval ?? "month").toBe(other);
+            const reviewedSource = { subscriptionId: plan?.subscriptionId, planId: plan?.id,
+                interval: other, endsAt: plan?.endsAt, renews: plan?.renews };
+            const original = { ...sub };
+            const expectChangedSource = async (source?: object) => {
+                providerRequests.length = 0;
+                const refused = await change("reviewed", source);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: "plan_changed" });
+                expect(providerRequests).toEqual([
+                    "GET /v1/subscriptions/", // One decision read.
+                    "GET /v1/subscriptions/", "GET /v1/orders/", // Fresh projection after the decision.
+                ]);
+            };
+            Object.assign(sub, { product_id: products.pro, recurring_interval: "month", amount: 1900,
+                product: { metadata: { happier_kind: "pro" } } });
+            await expectChangedSource();
+            // The refusal also catches up on the missed notice, so the next review shows the real plan.
+            expect((await read()).plan?.id).toBe("pro");
+            await expectChangedSource(reviewedSource);
+            Object.assign(sub, original, { current_period_end: new Date(Date.now() + 2 * DAY_MS).toISOString() });
+            await expectChangedSource(reviewedSource);
+            Object.assign(sub, original, { id: randomUUID() });
+            await expectChangedSource(reviewedSource);
+            Object.assign(sub, original);
+            expect((await change("reviewed", reviewedSource)).json()).toEqual({ status: "changed" });
+            expect(writes.splice(0)).toEqual([{ product_id: products[interval], proration_behavior: interval === "year" ? "invoice" : "next_period" }]);
+
+            Object.assign(sub, {
+                product_id: products[interval], recurring_interval: interval, amount: amounts[interval],
+                pending_update: { product_id: products[other] }, cancel_at_period_end: true,
+            });
+            expect((await change("keep")).json()).toEqual({ status: "changed" });
+            expect((await change("keep")).json()).toEqual({ status: "unchanged" });
+            expect(writes).toEqual([{ pending_update: null }]);
+            expect(sub.cancel_at_period_end).toBe(true);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["keep", "renew", "cancel", "lookup failed", "payment declined"] as const)(
+        "publishes the Account plan after %s only when the write is unconfirmed", async (operation) => {
+            const account = await db.account.create({ data: { publicKey: randomUUID() } });
+            const polar = createFakePolar();
+            const monthlyProduct = randomUUID();
+            const yearlyProduct = randomUUID();
+            const sub = subscription(account.id, "plus", {
+                product_id: monthlyProduct, recurring_interval_count: 1, amount: 699, currency: "usd",
+                pending_update: operation === "keep" ? { product_id: yearlyProduct } : null,
+                cancel_at_period_end: operation === "renew",
+            });
+            polar.state.subscriptions.push(sub);
+            let failLookup = false;
+            const providerRequests: unknown[] = [];
+            const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, teams: null, supporter: null, plans: [{ ...PLUS, prices: [
+                    { ...PLUS.prices[0], polarProductId: monthlyProduct },
+                    { interval: "year", amountMinor: 6900, currency: "usd", polarProductId: yearlyProduct },
+                ] }],
+            }) }, async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === "/v1/subscriptions/") {
+                    providerRequests.push("subscriptions");
+                    if (failLookup) return Response.json({}, { status: 503 });
+                }
+                if (path === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
+                    const change = JSON.parse(String(init.body));
+                    providerRequests.push(change);
+                    if (operation === "payment declined") return Response.json({}, { status: 402 });
+                    Object.assign(sub, change);
+                    throw new DOMException("Test response timed out", "TimeoutError");
+                }
+                return polar.fetchImpl(input, init);
+            });
+            const headers = { "x-test-user-id": account.id };
+            const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+            const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json()).plan;
+            try {
+                expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+                const shown = await readPlan();
+                expect(shown).toMatchObject({ id: "plus", subscriptionId: sub.id, renews: operation !== "renew" });
+                if (operation === "keep") expect(shown?.nextInterval).toBe("year");
+                const change = () => operation === "cancel"
+                    ? post("/v1/billing/plan-cancel", { subscriptionId: shown?.subscriptionId })
+                    : post("/v1/billing/plan-switch", { offerId: "plus", renewalShown: true,
+                        ...(operation === "keep" ? { intervalChange: "keep" } : {}),
+                        ...(operation === "payment declined" ? { interval: "year", intervalChange: "reviewed" } : {}),
+                        reviewedSource: { subscriptionId: shown?.subscriptionId, planId: shown?.id,
+                            interval: shown?.interval ?? "month", endsAt: shown?.endsAt, renews: shown?.renews },
+                    });
+                failLookup = operation === "lookup failed";
+                providerRequests.length = 0;
+                const result = await change();
+                if (operation === "lookup failed" || operation === "payment declined") {
+                    const declined = operation === "payment declined";
+                    expect(result.statusCode, result.body).toBe(declined ? 402 : 503);
+                    expect(result.json()).toEqual({ error: declined ? "payment_failed" : "provider_unavailable" });
+                    expect(providerRequests).toEqual(declined
+                        ? ["subscriptions", { product_id: yearlyProduct, proration_behavior: "invoice" }] : ["subscriptions"]);
+                    expect(await readPlan()).toEqual(shown);
+                    return;
+                }
+                expect(result.statusCode, result.body).toBe(503);
+                expect.soft(result.json()).toEqual({ error: operation === "cancel" ? "provider_unavailable" : "plan_change_unconfirmed" });
+                const write = operation === "keep" ? { pending_update: null } : { cancel_at_period_end: operation === "cancel" };
+                expect.soft(providerRequests).toEqual(["subscriptions", write, "subscriptions"]);
+                const readback = await readPlan();
+                expect.soft(readback).toMatchObject({ id: "plus", renews: operation !== "cancel" });
+                expect.soft(readback?.nextInterval).toBeUndefined();
+                const replay = await change();
+                expect(replay.statusCode, replay.body).toBe(operation === "renew" ? 409 : 200);
+                expect(replay.json()).toEqual(operation === "renew" ? { error: "plan_changed" }
+                    : { status: operation === "cancel" ? "scheduled" : "unchanged" });
+                expect(providerRequests.filter((request) => typeof request === "object")).toEqual([write]);
+            } finally {
+                await app.close();
+                // This paid plan earns a number in the suite-wide Supporter table.
+                await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
+            }
+        },
+    );
+
+    it.each(["applied before readback", "never applied", "applied after readback"] as const)("shows a paid Account plan change that was %s", async (whenApplied) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const polar = createFakePolar();
+        const entryProduct = randomUUID();
+        const plusProduct = randomUUID();
+        const sub = subscription(account.id, "entry", { product_id: entryProduct, recurring_interval_count: 1 });
+        polar.state.subscriptions.push(sub);
+        const writes: unknown[] = [];
+        let subscriptionReads = 0;
+        const applyChange = () => Object.assign(sub, { product_id: plusProduct, product: { metadata: { happier_kind: "plus" } } });
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, teams: null, supporter: null, plans: [
+                { ...ENTRY, prices: [{ ...ENTRY.prices[0], polarProductId: entryProduct }] },
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: plusProduct }] },
+            ],
+        }) }, async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/") subscriptionReads += 1;
+            if (path === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
+                const change = JSON.parse(String(init.body));
+                writes.push(change);
+                if (whenApplied === "applied before readback") applyChange();
+                throw new DOMException("Test response timed out", "TimeoutError");
+            }
+            return polar.fetchImpl(input, init);
+        });
+        const headers = { "x-test-user-id": account.id };
+        const read = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
+        try {
+            expect((await app.inject({ method: "POST", url: "/v1/billing/refresh", headers })).statusCode).toBe(200);
+            const { plan } = await read();
+            expect(plan).toMatchObject({ id: "entry", subscriptionId: sub.id, renews: true });
+            const change = () => app.inject({
+                method: "POST", url: "/v1/billing/plan-switch", headers,
+                payload: { offerId: "plus", reviewedSource: {
+                    subscriptionId: plan?.subscriptionId, planId: plan?.id, interval: plan?.interval ?? "month", endsAt: plan?.endsAt, renews: plan?.renews,
+                } },
+            });
+            subscriptionReads = 0;
+            const unconfirmed = await change();
+            expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
+            expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
+            expect.soft(subscriptionReads).toBe(2);
+            expect.soft((await read()).plan).toMatchObject({
+                id: whenApplied === "applied before readback" ? "plus" : "entry", subscriptionId: sub.id, renews: true,
+            });
+            if (whenApplied === "never applied") {
+                expect(writes).toEqual([{ product_id: plusProduct, proration_behavior: "invoice" }]);
+                return;
+            }
+            if (whenApplied === "applied after readback") {
+                applyChange();
+                const payload = JSON.stringify({ type: "subscription.updated", data: sub });
+                expect((await app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(payload), payload })).statusCode).toBe(200);
+                expect((await read()).plan?.id).toBe("plus");
+            }
+            const repeated = await change();
+            expect(repeated.statusCode, repeated.body).toBe(409);
+            expect(repeated.json()).toEqual({ error: "plan_changed" });
+            expect(writes).toEqual([{ product_id: plusProduct, proration_behavior: "invoice" }]);
+        } finally {
+            await app.close();
+            await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
+        }
+    });
+
     it("buys yearly Plus, resets allowances monthly, switches in both directions and keeps the paid term with the offer removed", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const fake = createFakePolar();
@@ -190,6 +451,7 @@ describe("Polar billing end to end on a real database", () => {
         let checkoutStatus = "open";
         const changes: Record<string, unknown>[] = [];
         let failedChange: 402 | 504 | null = null;
+        let loseResumeReply = false;
         let failedRestore: "refused" | "timeout" | "applied" | "unreadable" | null = null;
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
             const { pathname } = new URL(String(input));
@@ -207,6 +469,11 @@ describe("Polar billing end to end on a real database", () => {
                 if (change.cancel_at_period_end === true && failedRestore) {
                     if (failedRestore === "refused") return Response.json({}, { status: 403 });
                     if (failedRestore === "applied") sub.cancel_at_period_end = true;
+                    throw new DOMException("Test response timed out", "TimeoutError");
+                }
+                if (change.cancel_at_period_end === false && loseResumeReply) {
+                    loseResumeReply = false;
+                    sub.cancel_at_period_end = false;
                     throw new DOMException("Test response timed out", "TimeoutError");
                 }
                 if (typeof change.cancel_at_period_end === "boolean") sub.cancel_at_period_end = change.cancel_at_period_end;
@@ -241,7 +508,12 @@ describe("Polar billing end to end on a real database", () => {
             product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan",
         });
         const check = () => post("/v1/billing/refresh", { checkoutId });
-        const switchTo = (interval: "month" | "year") => post("/v1/billing/plan-switch", { offerId: "plus", interval });
+        const switchTo = (interval: "month" | "year", yes: object = {}) => post("/v1/billing/plan-switch", {
+            offerId: "plus", interval, intervalChange: "reviewed",
+            reviewedSource: { subscriptionId: sub.id, planId: "plus", interval: sub.recurring_interval,
+                endsAt: Date.parse(String(sub.current_period_end)), renews: sub.cancel_at_period_end !== true },
+            ...yes,
+        });
         const estimate = (interval: "month" | "year") => app.inject({
             method: "GET", url: `/v1/billing/plan-switch/estimate?product=plan:plus:${interval}`, headers,
         });
@@ -285,9 +557,11 @@ describe("Polar billing end to end on a real database", () => {
             expect(await changeSeq()).toBe(seqBeforeMonthly + 1);
             expect(changes.at(-1)).toEqual({ product_id: monthlyId, proration_behavior: "next_period" });
             expect((await read()).plan).toMatchObject({ ...annual, nextInterval: "month" });
-            // Asking for the waiting change again, after its answer was lost, keeps the plan going.
+            // Asking for the waiting change again restarts a cancelled renewal only after a yes that showed it.
             sub.cancel_at_period_end = true;
-            expect((await switchTo("month")).statusCode).toBe(200);
+            expect((await switchTo("month")).statusCode).toBe(409);
+            expect(sub.cancel_at_period_end).toBe(true);
+            expect((await switchTo("month", { renewalShown: true })).statusCode).toBe(200);
             expect(sub).toMatchObject({ cancel_at_period_end: false, pending_update: { product_id: monthlyId } });
             expect((await switchTo("year")).statusCode).toBe(200);
             expect(changes.at(-1)).toEqual({ pending_update: null });
@@ -305,7 +579,7 @@ describe("Polar billing end to end on a real database", () => {
             // A declined card changes nothing: the ending plan still ends.
             sub.cancel_at_period_end = true;
             failedChange = 402;
-            const declined = await switchTo("year");
+            const declined = await switchTo("year", { renewalShown: true });
             expect(declined.statusCode, declined.body).toBe(402);
             expect(declined.json()).toEqual({ error: "payment_failed" });
             expect(sub.cancel_at_period_end).toBe(true);
@@ -314,7 +588,7 @@ describe("Polar billing end to end on a real database", () => {
                 expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
                 changes.length = 0;
                 failedRestore = restore;
-                const result = await switchTo("year");
+                const result = await switchTo("year", { renewalShown: true });
                 failedRestore = null;
                 expect(changes).toEqual([
                     { cancel_at_period_end: false },
@@ -330,21 +604,38 @@ describe("Polar billing end to end on a real database", () => {
             }
             // Polar gave no clear answer: the change may have been made and charged, so it is neither refused nor unavailable.
             failedChange = 504;
-            const unconfirmed = await switchTo("year");
+            const unconfirmed = await switchTo("year", { renewalShown: true });
             expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
             expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
             sub.cancel_at_period_end = true;
-            // Choosing a plan while the current one is ending keeps it going, and the difference is charged now.
+            // Polar can apply Keep but lose its reply before the plan change is sent.
             failedChange = null;
+            expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+            expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
+            changes.length = 0;
+            loseResumeReply = true;
+            failedRestore = "applied";
+            const interrupted = await switchTo("year", { renewalShown: true });
+            failedRestore = null;
+            expect(interrupted.statusCode, interrupted.body).toBe(503);
+            expect(interrupted.json()).toEqual({ error: "provider_unavailable" });
+            expect.soft(sub).toMatchObject({ product_id: monthlyId, cancel_at_period_end: true });
+            expect.soft(changes).toEqual([{ cancel_at_period_end: false }, { cancel_at_period_end: true }]);
+            expect.soft((await read()).plan).toMatchObject({ id: "plus", renews: false });
+            expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+            expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
+
+            // Retrying the authorized change keeps the plan going and charges the difference now.
             changes.length = 0;
             const seqBeforeYearly = await changeSeq();
-            expect((await switchTo("year")).statusCode).toBe(200);
+            expect((await switchTo("year", { renewalShown: true })).statusCode).toBe(200);
             expect(await changeSeq()).toBe(seqBeforeYearly + 1);
             expect(changes).toEqual([{ cancel_at_period_end: false }, { product_id: yearlyId, proration_behavior: "invoice" }]);
+            expect(sub).toMatchObject({ product_id: yearlyId, cancel_at_period_end: false });
             expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });
             // Choosing the plan already held keeps it going too, as after a change whose answer was lost.
             sub.cancel_at_period_end = true;
-            expect((await switchTo("year")).statusCode).toBe(200);
+            expect((await switchTo("year", { renewalShown: true })).statusCode).toBe(200);
             expect(sub.cancel_at_period_end).toBe(false);
             sub.cancel_at_period_end = true;
             process.env.HAPPIER_PLANS__CONFIG = config(false);
@@ -741,7 +1032,8 @@ describe("Polar billing end to end on a real database", () => {
         let holdRevocation: (() => Promise<void>) | undefined;
         let loseNextPatch = false;
         let loseNextRevoke = false;
-        let refuseNextPatch = false;
+        let refuseNextPatch: 402 | 422 | undefined;
+        let loseResponseAfterNextPatch = false;
         let finishLostPatch: (() => Promise<Response>) | undefined;
         const env = { ...CLOUD_ENV, HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_PLANS__CONFIG: JSON.stringify({
             v: 1, graceDays: 0, supporter: null, teams: null,
@@ -775,8 +1067,16 @@ describe("Polar billing end to end on a real database", () => {
                 throw new Error("Polar connection closed before the response reached the Home");
             }
             if (init?.method === "PATCH" && refuseNextPatch) {
-                refuseNextPatch = false;
-                return Response.json({ detail: "invalid request" }, { status: 422 });
+                const status = refuseNextPatch;
+                refuseNextPatch = undefined;
+                const body = status === 402 ? { error: "PaymentFailed", detail: "Payment failed" } : { detail: "invalid request" };
+                return Response.json(body, { status });
+            }
+            if (init?.method === "PATCH" && loseResponseAfterNextPatch) {
+                loseResponseAfterNextPatch = false;
+                const committed = await polar.fetchImpl(input, init);
+                expect(committed.ok).toBe(true);
+                throw new Error("Polar connection closed after applying the quantity change");
             }
             return await polar.fetchImpl(input, init);
         };
@@ -1000,9 +1300,39 @@ describe("Polar billing end to end on a real database", () => {
 
             expect((await resize("managedServers", 2)).statusCode).toBe(200);
             expect((await update(true)).statusCode).toBe(200);
-            refuseNextPatch = true;
+            refuseNextPatch = 422;
             expect((await resize("managedServers", 1)).json()).toEqual({ ok: false, error: "provider_unavailable" });
             expect((await enroll(4)).statusCode).toBe(200);
+
+            refuseNextPatch = 402;
+            const writesBeforeDecline = polar.state.unitMutations.length;
+            const declined = await resize("managedServers", 3);
+            expect({ status: declined.statusCode, body: declined.json() }).toEqual({
+                status: 402, body: { error: "payment_failed" },
+            });
+            expect(replacement.units).toBe(2);
+            expect(polar.state.unitMutations).toHaveLength(writesBeforeDecline);
+            expect(await db.alwaysOnAddOnChange.count({ where: { accountId, productId: managedSku } })).toBe(0);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(2);
+
+            const retried = await resize("managedServers", 3);
+            expect(retried.statusCode, retried.body).toBe(200);
+            expect(retried.json()).toEqual({ ok: true, kind: "updated", units: 3 });
+            expect(replacement.units).toBe(3);
+            expect(polar.state.unitMutations.slice(writesBeforeDecline)).toEqual([
+                { method: "PATCH", id: replacement.id, body: { units: 3 } },
+            ]);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(3);
+
+            loseResponseAfterNextPatch = true;
+            expect((await resize("managedServers", 2)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect(replacement.units).toBe(2);
+            expect(await db.alwaysOnAddOnChange.count({ where: { accountId, productId: managedSku } })).toBe(1);
+            const writesAfterLostResponse = polar.state.unitMutations.length;
+            expect((await update(true)).statusCode).toBe(200);
+            expect(await db.alwaysOnAddOnChange.count({ where: { accountId, productId: managedSku } })).toBe(0);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(2);
+            expect(polar.state.unitMutations).toHaveLength(writesAfterLostResponse);
 
             const polarConfig = readPolarConfig(env);
             if (!polarConfig) throw new Error("Expected test Polar configuration");
@@ -1135,7 +1465,7 @@ describe("Polar billing end to end on a real database", () => {
             expect(await db.accountChange.count({ where: { accountId } })).toBe(afterIncrease);
             expect(polar.state.unitMutations).toHaveLength(mutationsBefore + 1);
 
-            refuseNextPatch = true;
+            refuseNextPatch = 422;
             expect((await resize("serverMonitors", 3)).json()).toEqual({ ok: false, error: "provider_unavailable" });
             expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(2);
             loseNextPatch = true;
@@ -1362,7 +1692,7 @@ describe("Polar billing end to end on a real database", () => {
             expect(response.statusCode).toBe(200);
             expect(AccountPlanResponseV1Schema.parse(response.json())).toMatchObject({
                 plan: { id: "pro", via: "team", source: "team" },
-                personalStorePlans: expect.arrayContaining([{ id: "plus", source: "play", endsAt: plusEnd.getTime() }]),
+                personalSubscriptions: expect.arrayContaining([expect.objectContaining({ id: "plus", source: "play", endsAt: plusEnd.getTime() })]),
             });
         } finally { await app.close(); }
     });
@@ -1493,26 +1823,48 @@ describe("Polar billing end to end on a real database", () => {
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
         vi.useFakeTimers({ toFake: ["Date"] });
+        const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+            url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
+        })).json());
         /** Polar tells the Home twice that something about this Account's subscription changed. */
         const deliverAt = async (now: string) => {
             vi.setSystemTime(new Date(now));
             const body = JSON.stringify({ type: "subscription.updated", timestamp: now, data: { id: "sub", metadata: { reference_id: accountId } } });
+            const calls = polar.state.calls;
             for (let delivery = 0; delivery < 2; delivery++) {
                 const response = await app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
                 expect(response.statusCode, response.body).toBe(200);
             }
+            // Each delivery reads one subscriptions page and one orders page.
+            expect(polar.state.calls - calls).toBe(4);
             return (await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId }, orderBy: { recordedMonth: "asc" } }))
                 .map(({ planId, startedMonth, startedByChange, endedMonth, endedByChange }) =>
                     `${planId} ${startedMonth}${startedByChange ? " changed" : ""} to ${endedMonth}${endedByChange ? " changed" : ""}`);
         };
         try {
-            const trial = subscription(accountId, "plus", { status: "trialing", started_at: "2027-01-10T08:00:00Z" });
+            const trialStart = "2027-01-24T08:00:00Z";
+            const trialEnd = "2027-02-01T08:00:00Z";
+            const trial = subscription(accountId, "plus", {
+                status: "trialing", started_at: trialStart, trial_start: trialStart, trial_end: trialEnd,
+                current_period_start: trialStart, current_period_end: trialEnd,
+            });
             polar.state.subscriptions.push(trial);
-            expect(await deliverAt("2027-01-10T08:00:01Z")).toEqual([]);
+            polar.state.orders.push({ ...order(accountId, "plus", "paid"),
+                subscription_id: trial.id, billing_reason: "subscription_create", net_amount: 0, created_at: trialStart,
+            });
+            expect(await deliverAt("2027-01-24T08:00:01Z")).toEqual([]);
+            expect(await readPlan()).toMatchObject({ plan: { id: "plus" }, supporter: { active: false, since: null, recurringSince: null } });
 
-            Object.assign(trial, { status: "active" });
-            const running = ["plus 2027-01 to null"];
-            expect(await deliverAt("2027-01-24T08:00:00Z")).toEqual(running);
+            Object.assign(trial, { status: "active", current_period_start: trialEnd, current_period_end: "2027-03-01T08:00:00Z" });
+            polar.state.orders.push({ ...order(accountId, "plus", "paid"),
+                subscription_id: trial.id, billing_reason: "subscription_cycle", net_amount: 699, created_at: trialEnd,
+            });
+            const running = ["plus 2027-02 to null"];
+            expect(await deliverAt("2027-02-01T08:00:01Z")).toEqual(running);
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "plus" },
+                supporter: { active: true, since: Date.parse(trialEnd), recurringSince: Date.parse(trialEnd) },
+            });
             // The provider still retries a refused payment.
             Object.assign(trial, { status: "past_due" });
             expect(await deliverAt("2027-02-10T08:00:00Z")).toEqual(running);
@@ -1523,7 +1875,7 @@ describe("Polar billing end to end on a real database", () => {
 
             // The end happens in February; the Home hears of it in March.
             Object.assign(trial, { status: "canceled", ended_at: "2027-02-28T23:00:00Z" });
-            const first = "plus 2027-01 to 2027-02";
+            const first = "plus 2027-02 to 2027-02";
             expect(await deliverAt("2027-03-01T01:00:00Z")).toEqual([first]);
 
             const again = subscription(accountId, "entry", { started_at: "2027-04-02T08:00:00Z" });
@@ -1570,6 +1922,135 @@ describe("Polar billing end to end on a real database", () => {
         Object.assign(paid, { status: "canceled", ended_at: "2999-01-01T00:00:00Z" });
         await reconcile();
         expect(await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId } })).toMatchObject([{ endedMonth: month }]);
+    });
+
+    it("keeps personal Polar billing visible when a stronger Team supplies the plan", async () => {
+        const polar = createFakePolar();
+        const { accountId } = await createAccountWithSessions(0);
+        const entryProduct = randomUUID();
+        const proProduct = randomUUID();
+        const endsAt = new Date(Date.now() + 30 * DAY_MS);
+        const plusStoreProduct = PLUS.prices[0].storeProductId;
+        let hasStore = false;
+        const app = await buildApp({
+            ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, supporter: null, teams: { freeSeats: 2, limitsFromPlanId: "plus", seatPrices: [] },
+                plans: [{ ...ENTRY, prices: [{ ...ENTRY.prices[0], polarProductId: entryProduct }] }, PLUS, {
+                    ...PLUS, id: "pro", name: "Happier Pro", prices: [{ interval: "month", currency: "usd", amountMinor: 1900, polarProductId: proProduct }],
+                }],
+            }),
+        }, (input, init) => new URL(String(input)).hostname === "api.revenuecat.com"
+            ? Promise.resolve(Response.json({ subscriber: {
+                entitlements: hasStore ? { plus: { product_identifier: plusStoreProduct } } : {},
+                subscriptions: hasStore ? { [plusStoreProduct]: {
+                    purchase_date: new Date(Date.now() - DAY_MS).toISOString(),
+                    expires_date: endsAt.toISOString(), store: "app_store", is_sandbox: false,
+                } } : {},
+                non_subscriptions: {},
+            } }))
+            : polar.fetchImpl(input, init));
+        const headers = { "x-test-user-id": accountId };
+        const readPlan = async () => {
+            const providerCalls = polar.state.calls;
+            const response = await app.inject({ url: "/v1/account/plan", headers });
+            expect(response.statusCode).toBe(200);
+            expect(polar.state.calls).toBe(providerCalls);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        const refresh = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers });
+            expect(response.statusCode).toBe(200);
+        };
+        const paid = subscription(accountId, ENTRY.id, { product_id: entryProduct, current_period_end: endsAt.toISOString() });
+        try {
+            polar.state.customers.push({ externalId: accountId });
+            polar.state.subscriptions.push(paid);
+
+            const lateEnd = Date.now() - DAY_MS;
+            Object.assign(paid, {
+                status: "past_due", current_period_end: new Date(lateEnd).toISOString(), cancel_at_period_end: true,
+            });
+            await refresh();
+            const late = await readPlan();
+            expect(late.plan).toBeNull();
+            expect.soft(late.personalSubscriptions).toEqual([
+                { id: "entry", name: ENTRY.name, source: "polar", endsAt: lateEnd, renews: false, overdue: true, subscriptionId: paid.id },
+            ]);
+            Object.assign(paid, {
+                status: "active", current_period_end: endsAt.toISOString(), cancel_at_period_end: false,
+            });
+            await refresh();
+            const ownOnly = await readPlan();
+            expect(ownOnly.plan).toMatchObject({ id: "entry", via: "account", source: "polar", renews: true });
+            expect.soft(ownOnly.personalSubscriptions ?? []).toEqual([]);
+
+            hasStore = true;
+            paid.status = "past_due";
+            paid.current_period_end = null;
+            await refresh();
+            expect.soft(await readPlan()).toMatchObject({
+                plan: { id: "plus", via: "account", source: "app_store" },
+                personalSubscriptions: expect.arrayContaining([expect.objectContaining({
+                    id: "entry", source: "polar", overdue: true, endsAt: null, renews: true,
+                })]),
+            });
+            hasStore = false;
+            paid.current_period_end = endsAt.toISOString();
+            await db.planGrant.create({ data: { accountId, planId: "entry", startsAt: new Date(), source: "manual" } });
+            await refresh();
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "entry", via: "account", source: "manual" },
+                personalSubscriptions: [expect.objectContaining({ id: "entry", source: "polar", overdue: true })],
+            });
+            paid.status = "active";
+            await refresh();
+
+            const team = await db.team.create({ data: { name: "Fixture Team", paidSeats: 1, planEndsAt: endsAt } });
+            await db.teamMembership.create({ data: { accountId, teamId: team.id, role: "member", status: "active" } });
+            const portal = await app.inject({ method: "POST", url: "/v1/billing/portal", headers });
+            expect(portal.statusCode).toBe(200);
+            expect(portal.json()).toEqual({ url: `https://polar.sh/portal/${accountId}` });
+
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "plus", via: "team", source: "team" },
+                personalSubscriptions: [{ id: "entry", name: ENTRY.name, source: "polar", endsAt: endsAt.getTime(), renews: true }],
+            });
+            const secondCheckout = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:pro:month", returnUrl: "https://app.happier.dev/settings/plan" },
+            });
+            expect(secondCheckout.statusCode, secondCheckout.body).toBe(409);
+            expect(secondCheckout.json()).toEqual({ error: "polar_subscription_active" });
+
+            paid.cancel_at_period_end = true;
+            await refresh();
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "plus", via: "team" },
+                personalSubscriptions: [{ id: "entry", name: ENTRY.name, source: "polar", endsAt: endsAt.getTime(), renews: false }],
+            });
+
+            const pro = subscription(accountId, "pro", { product_id: proProduct });
+            const secondEntry = subscription(accountId, ENTRY.id, { product_id: entryProduct });
+            polar.state.subscriptions.push(pro, secondEntry);
+            await refresh();
+            const ownPro = await readPlan();
+            expect(ownPro.plan).toMatchObject({ id: "pro", via: "account", source: "polar" });
+            expect.soft(ownPro.personalSubscriptions?.map(({ id }) => id)).toEqual(["entry", "entry"]);
+
+            const ended = new Date(Date.now() - DAY_MS).toISOString();
+            for (const contract of [paid, pro, secondEntry]) {
+                Object.assign(contract, { status: "canceled", ended_at: ended, current_period_end: ended });
+            }
+            await refresh();
+            const teamOnly = await readPlan();
+            expect(teamOnly.plan).toMatchObject({ id: "plus", via: "team" });
+            expect(teamOnly.personalSubscriptions ?? []).toEqual([]);
+
+            await db.planGrant.create({ data: { accountId, planId: "pro", startsAt: new Date(), source: "manual" } });
+            await refresh();
+            expect(await readPlan()).toMatchObject({ plan: { id: "pro", source: "manual" }, personalSubscriptions: [] });
+        } finally { await app.close(); }
     });
 
     it("checks a new hosted checkout back into the paid plan and keeps access until the canceled period ends", async () => {
@@ -1645,6 +2126,9 @@ describe("Polar billing end to end on a real database", () => {
         const erasedAccountId = `erased-${randomUUID()}`;
         const fake = createFakePolar();
         const productId = randomUUID();
+        const teamEndsAt = new Date(Date.now() + 30 * DAY_MS);
+        const team = await db.team.create({ data: { name: "Paid fixture Team", paidSeats: 1, planEndsAt: teamEndsAt } });
+        await db.teamMembership.create({ data: { accountId: second.id, teamId: team.id, role: "member", status: "active" } });
         // The first Account to pay kept the email's customer; the second paid with the same email later.
         const shared = { product_id: productId, customer_id: "cus_shared", customer: { external_id: first.id } };
         const firstPlan = subscription(first.id, PLUS.id, shared);
@@ -1657,15 +2141,15 @@ describe("Polar billing end to end on a real database", () => {
         fake.state.customers.push({ externalId: first.id }, { externalId: erasedAccountId });
         const app = await buildApp({
             ...CLOUD_ENV,
-            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
-                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: { freeSeats: 2, limitsFromPlanId: "pro", seatPrices: [] }, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] }, { ...PLUS, id: "pro", name: "Pro" },
             ] }),
         }, fake.fetchImpl);
         const post = (accountId: string, url: string, payload: object = {}) =>
             app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId }, payload });
         const readPlan = async (accountId: string) => AccountPlanResponseV1Schema.parse((await app.inject({
             method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
-        })).json()).plan;
+        })).json());
         try {
             for (const { id } of [first, second, returning]) {
                 const refresh = await post(id, "/v1/billing/refresh");
@@ -1676,32 +2160,113 @@ describe("Polar billing end to end on a real database", () => {
             expect(portal.statusCode).toBe(404);
             expect(portal.json()).toEqual({ error: "customer_not_found" });
 
-            // No input can name another Account's subscription or Account.
-            for (const payload of [{ subscriptionId: firstPlan.id }, { accountId: first.id }]) {
+            // Naming another Account's subscription finds nothing, and no request can name an Account or leave the subscription open.
+            const foreign = await post(second.id, BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: firstPlan.id });
+            expect([foreign.statusCode, foreign.json()]).toEqual([404, { error: "plan_cancel_unavailable" }]);
+            for (const payload of [{}, { subscriptionId: secondPlan.id, accountId: first.id }]) {
                 expect((await post(second.id, BILLING_PLAN_CANCEL_PATH_V1, payload)).statusCode).toBe(400);
             }
             expect(fake.state.unitMutations).toEqual([]);
 
-            const cancel = await post(second.id, BILLING_PLAN_CANCEL_PATH_V1);
+            const shown = (await readPlan(second.id)).personalSubscriptions?.[0]?.subscriptionId;
+            expect(shown).toBe(secondPlan.id);
+            const cancel = await post(second.id, BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: shown });
             expect(cancel.statusCode, cancel.body).toBe(200);
             expect(BillingPlanCancelResultV1Schema.parse(cancel.json())).toEqual({ status: "scheduled" });
             expect(fake.state.unitMutations).toEqual([{ method: "PATCH", id: secondPlan.id, body: { cancel_at_period_end: true } }]);
             expect(secondPlan).toMatchObject({ status: "active", cancel_at_period_end: true });
             expect(firstPlan).toMatchObject({ status: "active", cancel_at_period_end: false });
-            expect(await readPlan(second.id)).toMatchObject({ id: PLUS.id, source: "polar", renews: false });
-            expect(await readPlan(first.id)).toMatchObject({ id: PLUS.id, source: "polar", renews: true });
+            expect(await readPlan(second.id)).toMatchObject({
+                plan: { id: "pro", via: "team", source: "team" },
+                personalSubscriptions: [expect.objectContaining({ id: PLUS.id, source: "polar", renews: false })],
+            });
+            expect((await readPlan(first.id)).plan).toMatchObject({ id: PLUS.id, source: "polar", renews: true });
 
             expect((await post(returning.id, "/v1/billing/portal")).statusCode).toBe(404);
-            const returned = await post(returning.id, BILLING_PLAN_CANCEL_PATH_V1);
+            const returned = await post(returning.id, BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: (await readPlan(returning.id)).plan?.subscriptionId });
             expect(returned.statusCode, returned.body).toBe(200);
             expect(returnedPlan).toMatchObject({ status: "active", cancel_at_period_end: true });
-            expect(await readPlan(returning.id)).toMatchObject({ id: PLUS.id, renews: false });
+            expect((await readPlan(returning.id)).plan).toMatchObject({ id: PLUS.id, renews: false });
 
-            const none = await post(stranger.id, BILLING_PLAN_CANCEL_PATH_V1);
+            const none = await post(stranger.id, BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: firstPlan.id });
             expect(none.statusCode).toBe(404);
             expect(none.json()).toEqual({ error: "plan_cancel_unavailable" });
             expect(fake.state.unitMutations.map(({ id }) => id)).toEqual([secondPlan.id, returnedPlan.id]);
             expect(firstPlan.cancel_at_period_end).toBe(false);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("leaves a newer plan alone when the one shown has ended, until that newer one is confirmed", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        const productId = randomUUID();
+        const shown = subscription(account.id, PLUS.id, { product_id: productId });
+        fake.state.subscriptions.push(shown);
+        const app = await buildApp({
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            ] }),
+        }, fake.fetchImpl);
+        const post = (url: string, payload: object = {}) => app.inject({ method: "POST", url, headers: { "x-test-user-id": account.id }, payload });
+        const readShown = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+            method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": account.id },
+        })).json()).plan?.subscriptionId;
+        try {
+            expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
+            const stale = await readShown();
+            expect(stale).toBe(shown.id);
+
+            // While the question is open the shown plan ends and another one starts.
+            Object.assign(shown, { status: "canceled", ended_at: new Date().toISOString() });
+            const running = subscription(account.id, PLUS.id, { product_id: productId });
+            fake.state.subscriptions.push(running);
+
+            const refused = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: stale });
+            expect([refused.statusCode, refused.json()]).toEqual([404, { error: "plan_cancel_unavailable" }]);
+            expect(fake.state.unitMutations).toEqual([]);
+
+            const current = await readShown();
+            expect(current).toBe(running.id);
+            expect((await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: current })).statusCode).toBe(200);
+            expect(fake.state.unitMutations).toEqual([{ method: "PATCH", id: running.id, body: { cancel_at_period_end: true } }]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("tells the person's other devices when a plan under a stronger granted one stops renewing, falls overdue or ends", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        const productId = randomUUID();
+        const own = subscription(account.id, ENTRY.id, { product_id: productId });
+        fake.state.subscriptions.push(own);
+        fake.state.customers.push({ externalId: account.id });
+        await db.planGrant.create({ data: { accountId: account.id, planId: PLUS.id, startsAt: new Date(), source: "manual" } });
+        const app = await buildApp({
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                { ...ENTRY, prices: [{ ...ENTRY.prices[0], polarProductId: productId }] }, PLUS,
+            ] }),
+        }, fake.fetchImpl);
+        const refresh = async () => {
+            const cursor = (await db.accountChange.findFirst({ where: { accountId: account.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } }))?.cursor ?? 0;
+            expect((await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": account.id } })).statusCode).toBe(200);
+            const after = (await db.accountChange.findFirst({ where: { accountId: account.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } }))?.cursor ?? 0;
+            return after > cursor;
+        };
+        try {
+            await refresh();
+            expect(await refresh()).toBe(false);
+            own.cancel_at_period_end = true;
+            expect(await refresh()).toBe(true);
+            Object.assign(own, { cancel_at_period_end: false, status: "past_due" });
+            expect(await refresh()).toBe(true);
+            Object.assign(own, { status: "canceled", ended_at: new Date().toISOString(), current_period_end: new Date().toISOString() });
+            expect(await refresh()).toBe(true);
+            expect(await refresh()).toBe(false);
         } finally {
             await app.close();
         }
@@ -1719,7 +2284,7 @@ describe("Polar billing end to end on a real database", () => {
                 { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
             ] }),
         }, fake.fetchImpl);
-        const post = (url: string) => app.inject({ method: "POST", url, headers: { "x-test-user-id": account.id }, payload: {} });
+        const post = (url: string, payload: object = {}) => app.inject({ method: "POST", url, headers: { "x-test-user-id": account.id }, payload });
         const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
             method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": account.id },
         })).json()).plan;
@@ -1727,7 +2292,7 @@ describe("Polar billing end to end on a real database", () => {
             expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
 
             fake.state.failAfterCancel = true;
-            const accepted = await post(BILLING_PLAN_CANCEL_PATH_V1);
+            const accepted = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ status: "scheduled" });
             expect(paid.cancel_at_period_end).toBe(true);
@@ -1735,7 +2300,7 @@ describe("Polar billing end to end on a real database", () => {
 
             fake.state.failAfterCancel = false;
             fake.state.failing = false;
-            const repeated = await post(BILLING_PLAN_CANCEL_PATH_V1);
+            const repeated = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json()).toEqual({ status: "scheduled" });
             expect(fake.state.unitMutations).toEqual([{ method: "PATCH", id: paid.id, body: { cancel_at_period_end: true } }]);
@@ -1794,12 +2359,61 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
+    it.each(["charged-period items", "legacy items"] as const)(
+        "revokes a Polar subscription's Supporter grant when its earning period is refunded using %s",
+        async (itemShape) => {
+            const polar = createFakePolar();
+            const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
+            const { accountId } = await createAccountWithSessions(0);
+            const september = "2025-09-01T10:00:00Z";
+            const october = "2025-10-01T10:00:00Z";
+            const november = "2025-11-01T10:00:00Z";
+            const supporter = subscription(accountId, "supporter", { started_at: september, current_period_start: september });
+            polar.state.subscriptions.push(supporter);
+            const deliver = async (type: string, data: FakeItem) => {
+                const payload = JSON.stringify({ type, data });
+                const response = await app.inject({ method: "POST", url: "/v1/billing/polar",
+                    headers: signedWebhookHeaders(payload), payload });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId },
+                select: { number: true, kind: true, grantedAt: true, revokedAt: true } });
+            const refund = async (reason: string, createdAt: string, periodStart: string, periodEnd: string) => {
+                const refunded = { ...order(accountId, "supporter", "refunded"),
+                    subscription_id: supporter.id, billing_reason: reason, created_at: createdAt,
+                    items: [{
+                        amount: 699,
+                        start_timestamp: itemShape === "legacy items" ? null : periodStart,
+                        end_timestamp: itemShape === "legacy items" ? null : periodEnd,
+                    }],
+                };
+                polar.state.orders.push(refunded);
+                await deliver("order.refunded", refunded);
+            };
+            try {
+                await deliver("subscription.updated", supporter);
+                const earned = await record();
+                expect(earned).toEqual({ number: expect.any(Number), kind: "supporter_monthly", grantedAt: new Date(september), revokedAt: null });
+
+                Object.assign(supporter, { status: "canceled", current_period_start: october, current_period_end: november });
+                await refund("subscription_cycle", "2025-10-02T10:00:00Z", october, november);
+                expect(await record()).toEqual(earned);
+
+                await refund("subscription_create", "2025-09-02T10:00:00Z", september, october);
+                expect(await record()).toEqual({ ...earned, revokedAt: expect.any(Date) });
+            } finally {
+                await app.close();
+                await db.supporterRecord.deleteMany({ where: { accountId } });
+            }
+        },
+    );
+
     it.each([false, true])("a refund revokes financial Supporter and preserves an independent Contributor opt-in (%s)", async (contributor) => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
         const sub = subscription(accountId, "plus");
-        const paid = order(accountId, "plus", "paid");
+        const paid = { ...order(accountId, "plus", "paid"), created_at: "2025-05-01T10:00:00.000Z" };
         polar.state.subscriptions.push(sub);
         polar.state.orders.push(paid);
         const refresh = async () => (await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId } })).statusCode;
@@ -1842,11 +2456,135 @@ describe("Polar billing end to end on a real database", () => {
         expect(await refresh()).toBe(200);
         expect((await readPlan()).supporter).toEqual(refunded.supporter);
 
-        polar.state.orders.push(order(accountId, "supporter", "paid"));
+        const repurchasedAt = new Date("2025-06-01T10:00:00.000Z");
+        const repurchase = { ...order(accountId, "supporter", "paid"), created_at: repurchasedAt.toISOString() };
+        polar.state.orders.push(paid, repurchase);
         expect(await refresh()).toBe(200);
-        expect((await readPlan()).supporter).toMatchObject({ active: true, number });
+        expect((await readPlan()).supporter).toMatchObject({ active: true, number, since: repurchasedAt.getTime() });
+
+        polar.state.orders.reverse();
+        expect(await refresh()).toBe(200);
+        expect((await readPlan()).supporter).toMatchObject({ active: true, number, since: repurchasedAt.getTime() });
         await app.close();
     });
+
+    it("dates a restored Supporter number to the new Store purchase when the refunded one stays listed", async () => {
+        const { accountId } = await createAccountWithSessions(0);
+        const product = "supporter-once";
+        const original = { id: "original", purchase_date: "2025-05-01T10:00:00.000Z", store: "app_store", is_sandbox: false };
+        const refunded = { ...original, refunded_at: "2025-05-02T10:00:00.000Z" };
+        const repurchase = { ...original, id: "repurchase", purchase_date: "2025-06-01T10:00:00.000Z" };
+        let purchases: Array<typeof original & { refunded_at?: string }> = [original];
+        const polar = createFakePolar();
+        const app = await buildApp({ ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture" }, (input, init) => {
+            if (new URL(String(input)).hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+            return Promise.resolve(Response.json({ subscriber: {
+                entitlements: { supporter: { product_identifier: product } },
+                subscriptions: {},
+                non_subscriptions: { [product]: purchases },
+            } }));
+        });
+        const headers = { "x-test-user-id": accountId };
+        const refresh = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers });
+            expect(response.statusCode).toBe(200);
+            return AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json()).supporter;
+        };
+        try {
+            const originalSupporter = await refresh();
+            expect(originalSupporter).toMatchObject({ active: true, since: Date.parse(original.purchase_date) });
+            expect(originalSupporter.number).toEqual(expect.any(Number));
+
+            purchases = [refunded];
+            expect(await refresh()).toMatchObject({ active: false, number: null, since: null });
+
+            purchases = [refunded, repurchase];
+            expect(await refresh()).toMatchObject({
+                active: true, number: originalSupporter.number, since: Date.parse(repurchase.purchase_date),
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["listed", "omitted", "omitted before source readback", "independent purchase"] as const)(
+        "keeps the original Supporter number when Restore follows a refund (%s)", async readback => {
+            const independent = readback === "independent purchase";
+            const from = await db.account.create({ data: { publicKey: randomUUID() } });
+            const to = await db.account.create({ data: { publicKey: randomUUID() } });
+            const product = "supporter-once";
+            const first = { id: randomUUID(), store_transaction_id: randomUUID(), purchase_date: "2025-05-01T10:00:00Z",
+                store: "app_store", is_sandbox: false };
+            const next = { ...first, id: randomUUID(), store_transaction_id: randomUUID(), purchase_date: "2025-06-01T10:00:00Z" };
+            const snapshot = (purchases: Array<typeof first & { refunded_at?: string }>) => ({
+                entitlements: purchases.length ? { supporter: { product_identifier: product } } : {},
+                subscriptions: {}, non_subscriptions: purchases.length ? { [product]: purchases } : {},
+            });
+            const state = new Map([[from.id, snapshot([first])]]);
+            const polar = createFakePolar();
+            const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
+            const app = await buildApp(env, async (input, init) => {
+                const url = new URL(String(input));
+                if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+                const subscriber = state.get(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+                return subscriber ? Response.json({ subscriber }) : new Response(null, { status: 404 });
+            });
+            const webhook = async (event: Record<string, unknown>) => {
+                const response = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                    headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event: { environment: "PRODUCTION", ...event } } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const event = (purchase: typeof first) => ({
+                id: randomUUID(), app_user_id: from.id, store: "APP_STORE", product_id: product,
+                transaction_id: purchase.store_transaction_id, purchased_at_ms: Date.parse(purchase.purchase_date),
+                price_in_purchased_currency: 10, currency: "USD",
+                event_timestamp_ms: Date.now(), entitlement_ids: ["supporter"], expiration_at_ms: null,
+            });
+            const record = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
+            try {
+                await webhook({ ...event(first), type: "NON_RENEWING_PURCHASE" });
+                const original = await record(from.id);
+                expect(original).toMatchObject({ number: expect.any(Number), revokedAt: null, grantedAt: new Date(first.purchase_date) });
+                state.set(independent ? to.id : from.id, snapshot(independent ? [next] : [first, next]));
+                await webhook({ ...event(next), app_user_id: independent ? to.id : from.id, type: "NON_RENEWING_PURCHASE" });
+                const refund = { ...event(first), price_in_purchased_currency: -10, type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT" };
+                if (readback === "omitted") {
+                    state.set(from.id, snapshot([next]));
+                    await webhook(refund);
+                    expect(await record(from.id)).toMatchObject({ number: original!.number, grantedAt: new Date(next.purchase_date) });
+                }
+
+                state.set(from.id, snapshot([]));
+                state.set(to.id, snapshot(readback === "listed" || independent
+                    ? [{ ...first, refunded_at: "2025-06-02T10:00:00Z" }, next] : [next]));
+                const headers = { "x-test-user-id": to.id };
+                const restore = async () => {
+                    const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json()).supporter;
+                };
+                const provisional = await restore();
+                expect(provisional).toMatchObject({ active: true, since: Date.parse(next.purchase_date) });
+                expect(provisional.number).toBeGreaterThan(original!.number!);
+                if (readback === "omitted before source readback") await webhook(refund);
+                const transfer = { type: "TRANSFER", transferred_from: [from.id], transferred_to: [to.id] };
+                for (const delivery of [transfer, transfer]) {
+                    await webhook(delivery);
+                    expect(await restore()).toMatchObject({ active: true,
+                        number: independent ? provisional.number : original!.number, since: Date.parse(next.purchase_date) });
+                    if (independent) {
+                        expect(await record(from.id)).toMatchObject({ number: original!.number, revokedAt: expect.any(Date) });
+                    } else {
+                        expect(await record(from.id)).toBeNull();
+                        expect(await db.supporterRecord.findUnique({ where: { number: provisional.number! } }))
+                            .toMatchObject({ accountId: null, revokedAt: expect.any(Date) });
+                    }
+                }
+            } finally {
+                await app.close();
+            }
+        },
+    );
 
     it("the highest live plan wins, and an unbacked manual column expires when no source is live", async () => {
         const polar = createFakePolar();
@@ -1899,32 +2637,80 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
-    it("revokes a detached Supporter purchase from its refund webhook, like its order webhook granted it", async () => {
+    it("books a detached Supporter sale and refund in Economics without attributing the payment to an Account", async () => {
         const previous = await db.account.create({ data: { encryptionMode: "plain" } });
+        const buyer = await db.account.create({ data: { encryptionMode: "plain" } });
         const polar = createFakePolar();
         const code = "abcdefabcdefabcdefabcdefabcdef03";
-        const purchase: FakeItem = { ...order(code, "supporter", "paid"), paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
-            customer: { external_id: previous.id } };
+        const purchase: FakeItem = {
+            ...order(code, "supporter", "paid"),
+            paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
+            created_at: "2025-09-11T12:00:00.000Z",
+            customer: { external_id: previous.id },
+        };
         polar.state.orders.push(purchase);
         const app = await buildApp(CLOUD_ENV, async (input, init) =>
             new URL(String(input)).pathname === `/v1/orders/${purchase.id}` ? Response.json(purchase) : polar.fetchImpl(input, init));
-        const deliver = (type: string, data: object) => {
+        const selfHosted = createAuthenticatedTestApp();
+        const delivery = (type: string, data: object) => {
             const body = JSON.stringify({ type, data });
-            return app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
+            const headers = signedWebhookHeaders(body);
+            return () => app.inject({ method: "POST", url: "/v1/billing/polar", headers, payload: body });
         };
-        const lookup = async () => (await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } })).json();
+        const lookup = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        const expectEconomics = async (grossCents: number) => {
+            const analysis = await readOperatorEconomicsAnalysis({
+                view: "byPlan", fromDay: "2025-09-11", toDay: "2025-09-13",
+            }, CLOUD_ENV);
+            expect.soft(analysis.groups.find(group => group.key === "supporter")).toMatchObject({
+                attribution: "addOn", observedAccounts: 0, accountsWithPositiveRevenue: 0,
+                revenue: [{ currency: "usd", grossCents, netCents: grossCents }],
+            });
+        };
         try {
-            expect((await deliver("order.paid", { metadata: purchase.metadata })).statusCode).toBe(200);
-            expect(await lookup()).toMatchObject({ kind: "supporter_once", revokedAt: null });
+            const deliverPaid = delivery("order.paid", { metadata: purchase.metadata });
+            expect((await deliverPaid()).statusCode).toBe(200);
+            const facts = await lookup();
+            expect(facts).toMatchObject({ kind: "supporter_once", revokedAt: null });
+            await expectEconomics(1000);
+
+            expect((await deliverPaid()).statusCode).toBe(200);
+            await expectEconomics(1000);
+
+            registerSupporterRoutes(selfHosted, { billingConfigured: false, fetchImpl: polar.fetchImpl });
+            const binding = await selfHosted.inject({
+                method: "PUT", url: "/v1/account/supporter", headers: { "x-test-user-id": buyer.id }, payload: { code, facts },
+            });
+            expect(binding.statusCode).toBe(200);
+            expect(AccountSupporterResponseV1Schema.parse(binding.json()).record).toMatchObject({ code, number: facts.number });
+            expect((await deliverPaid()).statusCode).toBe(200);
+            await expectEconomics(1000);
+
             Object.assign(purchase, { status: "refunded", refunded_amount: 1000 });
-            const refund = { id: randomUUID(), order_id: purchase.id, status: "succeeded", amount: 1000, currency: "usd",
-                created_at: new Date().toISOString() };
-            expect.soft((await deliver("refund.created", refund)).statusCode).toBe(200);
-            expect.soft((await lookup()).revokedAt).toEqual(expect.any(Number));
-            // A Supporter code is not an Account, and the stale external ID never becomes the payer.
-            await expect.soft(db.billingRevenueEntry.findUnique({ where: { id: `polar:refund:${refund.id}` }, select: { accountId: true, grossCents: true } }))
-                .resolves.toEqual({ accountId: null, grossCents: -1000 });
+            const refund = {
+                id: randomUUID(), order_id: purchase.id, status: "succeeded", amount: 1000, currency: "usd",
+                created_at: "2025-09-12T12:00:00.000Z",
+            };
+            const deliverRefund = delivery("refund.created", refund);
+            expect((await deliverRefund()).statusCode).toBe(200);
+            expect(await lookup()).toMatchObject({ number: facts.number, revokedAt: expect.any(Number) });
+            expect((await deliverRefund()).statusCode).toBe(200);
+            await expectEconomics(0);
+            // The code holder and the historical Polar customer ID are not evidence of the payer.
+            await expect(db.billingRevenueEntry.findMany({
+                where: { provider: "polar", externalId: { in: [String(purchase.id), refund.id] } },
+                orderBy: { grossCents: "asc" },
+                select: { accountId: true, grossCents: true },
+            })).resolves.toEqual([
+                { accountId: null, grossCents: -1000 },
+                { accountId: null, grossCents: 1000 },
+            ]);
         } finally {
+            await selfHosted.close();
             await app.close();
         }
     });
@@ -2349,9 +3135,188 @@ describe("RevenueCat billing on SQLite", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("settles a detached store purchase and preserves its number when restore transfers it to another code", async () => {
-        const from = randomUUID().replaceAll("-", "");
-        const to = randomUUID().replaceAll("-", "");
+    it.each([
+        { store: "APP_STORE", readback: "omitted", keep: false },
+        { store: "PLAY_STORE", readback: "omitted", keep: false },
+        { store: "APP_STORE", readback: "independent", keep: true },
+        { store: "PLAY_STORE", readback: "independent", keep: true },
+        { store: "APP_STORE", readback: "still listed", keep: false },
+        { store: "PLAY_STORE", readback: "both listed", keep: true },
+        { store: "PLAY_STORE", readback: "both listed at the same second", keep: true },
+    ])("settles a one-time $store refund with $readback purchases", async ({ store, readback, keep }) => {
+        const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = "supporter-once";
+        const transactionId = randomUUID();
+        const nextTransactionId = randomUUID();
+        const purchasedAt = new Date(Math.floor((Date.now() - DAY_MS) / 1000) * 1000 + 123);
+        const hasStoreIds = readback === "both listed";
+        const sameSecond = readback === "both listed at the same second";
+        const bothListed = hasStoreIds || sameSecond;
+        const first = {
+            id: "first-purchase",
+            store_transaction_id: hasStoreIds ? transactionId : undefined,
+            purchase_date: readback === "still listed" || sameSecond ? purchasedAt.toISOString().replace(".123Z", "Z") : purchasedAt.toISOString(),
+            store: store.toLowerCase(),
+            is_sandbox: false,
+        };
+        const second = {
+            ...first,
+            id: "second-purchase",
+            store_transaction_id: hasStoreIds ? nextTransactionId : undefined,
+            purchase_date: bothListed ? first.purchase_date : new Date(purchasedAt.getTime() + 10_000).toISOString(),
+        };
+        const subscriber = (purchases: readonly typeof first[]) => ({
+            entitlements: purchases.length ? { supporter: { product_identifier: product } } : {},
+            subscriptions: {},
+            non_subscriptions: purchases.length ? { [product]: purchases } : {},
+        });
+        let snapshot = subscriber([first]);
+        let subscriberReads = 0;
+        const env = { ...BASE_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl: async (input) => {
+            expect(new URL(String(input)).pathname).toBe(`/v1/subscribers/${accountId}`);
+            subscriberReads += 1;
+            return Response.json({ subscriber: snapshot });
+        } });
+        const notice = {
+            app_user_id: accountId, environment: "PRODUCTION", entitlement_ids: ["supporter"], expiration_at_ms: null,
+            product_id: product, transaction_id: transactionId, store, purchased_at_ms: purchasedAt.getTime(),
+            event_timestamp_ms: Date.now(), currency: "USD", price_in_purchased_currency: 10,
+        };
+        const webhook = async (event: Record<string, unknown>, authorization = env.REVENUECAT_WEBHOOK_AUTH, status = 200) =>
+            expect((await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                headers: { authorization }, payload: { event } })).statusCode).toBe(status);
+        const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId },
+            select: { number: true, revokedAt: true } });
+        try {
+            await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE" });
+            const { number } = await record();
+            expect(number).toEqual(expect.any(Number));
+
+            if (readback === "independent" || bothListed) {
+                snapshot = subscriber([second]);
+                await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE",
+                    transaction_id: nextTransactionId, purchased_at_ms: Date.parse(second.purchase_date) });
+            }
+            snapshot = subscriber(readback === "independent" ? [second] : bothListed ? [first, second]
+                : readback === "still listed" ? [first] : []);
+            const refund = { ...notice, id: randomUUID(), type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT",
+                price_in_purchased_currency: -10 };
+            await webhook(refund, "invalid", 403);
+            await webhook({ ...refund, cancel_reason: "UNSUBSCRIBE" });
+            await webhook({ ...refund, entitlement_ids: null });
+            await webhook({ ...refund, expiration_at_ms: Date.now() + DAY_MS });
+            await webhook({ ...refund, environment: "SANDBOX" });
+            expect(await record()).toEqual({ number, revokedAt: null });
+
+            const before = subscriberReads;
+            await webhook(refund);
+            expect(subscriberReads - before).toBe(1);
+            const settled = await record();
+            expect(settled).toEqual({ number, revokedAt: keep ? null : expect.any(Date) });
+            await webhook(refund);
+            expect(await record()).toEqual(settled);
+            if (!keep) {
+                if (readback === "still listed") {
+                    const reads = subscriberReads;
+                    await webhook({ ...notice, id: randomUUID(), type: "PRODUCT_CHANGE" });
+                    await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE" });
+                    expect(subscriberReads - reads).toBe(2);
+                    expect(await record()).toEqual(settled);
+                }
+                snapshot = subscriber([]);
+                await webhook({ ...notice, type: "PRODUCT_CHANGE" });
+                expect(await record()).toEqual(settled);
+                if (store === "APP_STORE") {
+                    snapshot = subscriber([first]);
+                    await webhook({ ...notice, id: randomUUID(), type: "REFUND_REVERSED", event_timestamp_ms: notice.event_timestamp_ms + 1 });
+                    expect(await record()).toEqual({ number, revokedAt: null });
+                    await webhook(refund);
+                    expect(await record()).toEqual({ number, revokedAt: null });
+                }
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["Polar purchase", "sponsorship", "store subscription", "sandbox exception"] as const)(
+        "combines a one-time refund with a %s", async (independent) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+            const product = "supporter-once";
+            const purchasedAt = new Date(Date.now() - DAY_MS);
+            const sandbox = independent === "sandbox exception";
+            const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test",
+                HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS: sandbox ? accountId : "" };
+            const polar = createFakePolar();
+            let purchased = true;
+            const app = createAuthenticatedTestApp();
+            billingRoutes(app, { env, fetchImpl: async (input, init) => {
+                if (new URL(String(input)).hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+                const subscriptionProduct = PLUS.prices[0].storeProductId;
+                const subscription = !purchased && independent === "store subscription";
+                return Response.json({ subscriber: {
+                    entitlements: purchased ? { supporter: { product_identifier: product } }
+                        : subscription ? { plus: { product_identifier: subscriptionProduct } } : {},
+                    subscriptions: subscription ? { [subscriptionProduct]: { purchase_date: purchasedAt.toISOString(),
+                        store: "app_store", is_sandbox: false, expires_date: new Date(Date.now() + DAY_MS).toISOString() } } : {},
+                    non_subscriptions: purchased ? { [product]: [{ id: "one-time-purchase", purchase_date: purchasedAt.toISOString(),
+                        store: "app_store", is_sandbox: sandbox }] } : {},
+                } });
+            } });
+            const notice = {
+                app_user_id: accountId, environment: sandbox ? "SANDBOX" : "PRODUCTION", entitlement_ids: ["supporter"],
+                expiration_at_ms: null, product_id: product, store: "APP_STORE", transaction_id: randomUUID(),
+                purchased_at_ms: purchasedAt.getTime(), event_timestamp_ms: Date.now(), currency: "USD",
+            };
+            const webhook = (event: Record<string, unknown>) => app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event } });
+            const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId },
+                select: { number: true, revokedAt: true } });
+            try {
+                expect((await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE",
+                    price_in_purchased_currency: 10 })).statusCode).toBe(200);
+                const { number } = await record();
+                expect(number).toEqual(expect.any(Number));
+                if (independent === "Polar purchase") polar.state.orders.push(order(accountId, "supporter", "paid"));
+                if (independent === "sponsorship") {
+                    await db.supporterRecord.update({ where: { accountId }, data: { kind: "github_sponsor" } });
+                }
+                purchased = false;
+                expect((await webhook({ ...notice, id: randomUUID(), type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT",
+                    price_in_purchased_currency: -10 })).statusCode).toBe(200);
+                expect(await record()).toEqual({ number, revokedAt: sandbox ? expect.any(Date) : null });
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
+    it.each([
+        { destination: "code", scenario: "reuses the former number after an early purchase notice and on return" },
+        { destination: "Account", scenario: "reuses the former number after an early refresh and on return" },
+        { destination: "Account", scenario: "preserves the former number when another purchase remains", sourceRetains: true },
+        { destination: "Account", scenario: "preserves a different purchase at the destination", independentTarget: true },
+        { destination: "Account", scenario: "revokes both grants after the store removes the refunded purchase before transfer",
+            refundedBeforeTransfer: true, storeRemovesPurchase: true },
+        { destination: "Account", scenario: "revokes both grants when the refund precedes transfer", refundedBeforeTransfer: true },
+        { destination: "Account", scenario: "revokes both grants when only the Store's purchase list shows the refund",
+            refundedBeforeTransfer: true, listedRefund: true },
+        { destination: "Account", scenario: "preserves the former Supporter's independent purchase after a transferred refund",
+            refundedBeforeTransfer: true, sourceRetains: true },
+        { destination: "Account", scenario: "preserves the new Supporter's independent purchase after a transferred refund",
+            refundedBeforeTransfer: true, independentTarget: true },
+    ])("$scenario", async ({ destination, sourceRetains, independentTarget, refundedBeforeTransfer, listedRefund, storeRemovesPurchase }) => {
+        const from = destination === "code"
+            ? randomUUID().replaceAll("-", "")
+            : (await db.account.create({ data: { publicKey: randomUUID() } })).id;
+        const to = destination === "code"
+            ? randomUUID().replaceAll("-", "")
+            : (await db.account.create({ data: { publicKey: randomUUID() } })).id;
+        const formerRef = destination === "code" ? { code: from } : { accountId: from };
+        const currentRef = destination === "code" ? { code: to } : { accountId: to };
+        const record = (where: typeof formerRef) => db.supporterRecord.findUnique({ where, select: { number: true, revokedAt: true } });
         const product = "supporter-once-10";
         const purchaseDate = new Date(Date.now() - DAY_MS).toISOString();
         const subscriber = {
@@ -2359,37 +3324,114 @@ describe("RevenueCat billing on SQLite", () => {
             subscriptions: {},
             non_subscriptions: { [product]: [{ id: "store-purchase", purchase_date: purchaseDate, store: "play_store", is_sandbox: false }] },
         };
+        const otherPurchaseDate = new Date(Date.parse(purchaseDate) - DAY_MS).toISOString();
+        const independent = {
+            ...subscriber,
+            non_subscriptions: { [product]: [{ id: "another-purchase", purchase_date: otherPurchaseDate, store: "play_store", is_sandbox: false }] },
+        };
+        const refundedSubscriber = { ...subscriber, non_subscriptions: { [product]: subscriber.non_subscriptions[product]!
+            .map(purchase => ({ ...purchase, refunded_at: new Date().toISOString() })) } };
         let currentStoreIdentity = from;
+        let purchaseListed = true;
+        let storeListsRefund = false;
+        let independentIdentity = independentTarget ? to : "";
         const polar = createFakePolar();
         const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl: async (input, init) => {
             const url = new URL(String(input));
             if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
-            return decodeURIComponent(url.pathname.split("/").at(-1) ?? "") === currentStoreIdentity
-                ? Response.json({ subscriber }) : new Response(null, { status: 404 });
+            const identity = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
+            if (identity === independentIdentity) return Response.json({ subscriber: independent });
+            if (identity === currentStoreIdentity && !purchaseListed) {
+                return Response.json({ subscriber: { entitlements: {}, subscriptions: {}, non_subscriptions: {} } });
+            }
+            if (identity === currentStoreIdentity) return Response.json({ subscriber:
+                identity === to && refundedBeforeTransfer && independentTarget
+                    ? { ...subscriber, non_subscriptions: { [product]: [
+                        ...subscriber.non_subscriptions[product]!, ...independent.non_subscriptions[product]!,
+                    ] } }
+                    : storeListsRefund ? refundedSubscriber : subscriber,
+            });
+            return new Response(null, { status: 404 });
         } });
         try {
             const webhook = (event: Record<string, unknown>) => app.inject({
                 method: "POST", url: "/v1/billing/revenuecat",
                 headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event },
             });
-            const lookup = (code: string) => app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
             const initial = await webhook({ type: "NON_RENEWING_PURCHASE", app_user_id: from, environment: "PRODUCTION" });
             expect(initial.statusCode, initial.body).toBe(200);
-            const original = await lookup(from);
-            expect(original.statusCode, original.body).toBe(200);
-            expect(original.json()).toMatchObject({ number: expect.any(Number), kind: "supporter_once", revokedAt: null });
-            expect((await lookup(to)).statusCode).toBe(404);
+            const original = await record(formerRef);
+            expect(original).toEqual({ number: expect.any(Number), revokedAt: null });
+            expect(await record(currentRef)).toBeNull();
 
+            const observePurchase = (ref: string) => destination === "Account"
+                ? app.inject({
+                    method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": ref }, payload: {},
+                })
+                : webhook({ type: "NON_RENEWING_PURCHASE", app_user_id: ref, environment: "PRODUCTION" });
+            let independentNumber: number | null | undefined;
+            if (independentTarget) {
+                const separateRead = await observePurchase(to);
+                expect(separateRead.statusCode, separateRead.body).toBe(200);
+                independentNumber = (await record(currentRef))?.number;
+                independentIdentity = "";
+            }
+            if (sourceRetains) independentIdentity = from;
             currentStoreIdentity = to;
+            const earlyRead = await observePurchase(to);
+            expect(earlyRead.statusCode, earlyRead.body).toBe(200);
+            const early = await record(currentRef);
+            expect(early).toEqual({ number: expect.any(Number), revokedAt: null });
+            expect(early?.number).not.toBe(original?.number);
+            const refund = { type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT", entitlement_ids: ["supporter"],
+                expiration_at_ms: null, environment: "PRODUCTION", store: "PLAY_STORE", product_id: product,
+                transaction_id: randomUUID(), purchased_at_ms: Date.parse(purchaseDate) };
+            storeListsRefund = listedRefund === true;
+            if (refundedBeforeTransfer && !listedRefund) {
+                if (storeRemovesPurchase) purchaseListed = false;
+                expect((await webhook({ ...refund, app_user_id: to })).statusCode).toBe(200);
+                expect(await record(currentRef)).toEqual(independentTarget
+                    ? { number: independentNumber, revokedAt: null }
+                    : { number: early?.number, revokedAt: expect.any(Date) });
+            }
             const transfer = { type: "TRANSFER", transferred_from: [from], transferred_to: [to], environment: "PRODUCTION" };
-            expect((await webhook(transfer)).statusCode).toBe(200);
-            expect((await webhook(transfer)).statusCode).toBe(200);
-            expect((await lookup(from)).statusCode).toBe(404);
-            const restored = await lookup(to);
-            expect(restored.statusCode, restored.body).toBe(200);
-            expect(restored.json()).toEqual(original.json());
+            for (let replay = 0; replay < 2; replay++) {
+                expect((await webhook(transfer)).statusCode).toBe(200);
+                if (refundedBeforeTransfer) {
+                    expect.soft(await record(formerRef)).toEqual(sourceRetains ? original
+                        : { number: original?.number, revokedAt: expect.any(Date) });
+                    expect.soft(await record(currentRef)).toEqual(independentTarget
+                        ? { number: independentNumber, revokedAt: null }
+                        : { number: early?.number, revokedAt: expect.any(Date) });
+                }
+            }
+            if (refundedBeforeTransfer) return;
+            if (sourceRetains || independentTarget) {
+                expect(await record(formerRef)).toEqual(original);
+                expect(await record(currentRef)).toEqual(early);
+                return;
+            }
+            expect(await record(formerRef)).toBeNull();
+            expect(await record(currentRef)).toEqual(original);
+
+            currentStoreIdentity = from;
+            const returningRead = await observePurchase(from);
+            expect(returningRead.statusCode, returningRead.body).toBe(200);
+            const returnTransfer = { ...transfer, transferred_from: [to], transferred_to: [from] };
+            expect((await webhook(returnTransfer)).statusCode).toBe(200);
+            expect((await webhook(returnTransfer)).statusCode).toBe(200);
+            expect(await record(currentRef)).toBeNull();
+            expect(await record(formerRef)).toEqual(original);
+
+            expect((await webhook({ ...refund, app_user_id: to })).statusCode).toBe(200);
+            expect(await record(currentRef)).toBeNull();
+            expect(await record(formerRef)).toEqual(original);
+
+            currentStoreIdentity = "";
+            expect((await webhook({ ...refund, app_user_id: from })).statusCode).toBe(200);
+            expect(await record(formerRef)).toEqual({ number: original?.number, revokedAt: expect.any(Date) });
         } finally {
             await app.close();
         }
@@ -2482,12 +3524,359 @@ describe("RevenueCat billing on SQLite", () => {
         }
     });
 
-    it("settles production, transfers the number, revokes a refund, and gives sandbox no lasting grant", async () => {
+    it.each([false, true])("dates a refunded Supporter grant from a surviving Store receipt (earlier payment refunded: %s)", async (earlierRefunded) => {
+        const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = PLUS.prices[0].storeProductId;
+        const firstStorePayment = Date.now() - 100 * DAY_MS;
+        const firstSupporterPayment = firstStorePayment - DAY_MS;
+        const transactions = [randomUUID(), randomUUID()];
+        const period = (month: number, refunded = false) => {
+            const purchaseDate = new Date(firstStorePayment + month * 30 * DAY_MS).toISOString();
+            const expiresDate = new Date(firstStorePayment + (month + 1) * 30 * DAY_MS).toISOString();
+            return {
+                entitlements: { plus: { product_identifier: product, expires_date: expiresDate, purchase_date: purchaseDate } },
+                subscriptions: { [product]: { purchase_date: purchaseDate, expires_date: expiresDate,
+                    original_purchase_date: new Date(firstStorePayment).toISOString(),
+                    store: "app_store", is_sandbox: false, refunded_at: refunded ? purchaseDate : null } },
+                non_subscriptions: {},
+            };
+        };
+        const purchase = order(accountId, "supporter", "paid");
+        purchase.created_at = new Date(firstSupporterPayment).toISOString();
+        const polar = createFakePolar();
+        polar.state.orders.push(purchase);
+        let subscriber: ReturnType<typeof period> | undefined;
+        const auth = "Bearer webhook-test";
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        billingRoutes(app, {
+            env: { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: auth },
+            fetchImpl: (input, init) => new URL(String(input)).hostname === "api.revenuecat.com"
+                ? Promise.resolve(subscriber ? Response.json({ subscriber }) : new Response(null, { status: 404 }))
+                : polar.fetchImpl(input, init),
+        });
+        const polarNotice = async (type: "order.paid" | "order.refunded") => {
+            const payload = JSON.stringify({ type, data: purchase });
+            const result = await app.inject({ method: "POST", url: "/v1/billing/polar",
+                headers: signedWebhookHeaders(payload), payload });
+            expect(result.statusCode, result.body).toBe(200);
+        };
+        const storeNotice = async (type: "INITIAL_PURCHASE" | "RENEWAL" | "CANCELLATION" | "REFUND_REVERSED", month: 0 | 1) => {
+            const purchasedAt = firstStorePayment + month * 30 * DAY_MS;
+            const refund = type === "CANCELLATION";
+            const reversal = type === "REFUND_REVERSED";
+            const result = await app.inject({ method: "POST", url: "/v1/billing/revenuecat", headers: { authorization: auth },
+                payload: { event: {
+                    id: `${transactions[month]}:${type}`, type, environment: "PRODUCTION", app_user_id: accountId,
+                    store: "APP_STORE", product_id: product, transaction_id: transactions[month], original_transaction_id: transactions[0],
+                    purchased_at_ms: purchasedAt, expiration_at_ms: purchasedAt + 30 * DAY_MS,
+                    event_timestamp_ms: refund || reversal ? firstStorePayment + (reversal ? 73 : 72) * DAY_MS : purchasedAt,
+                    currency: "USD", price_in_purchased_currency: refund ? -6.99 : 6.99,
+                    is_family_share: false, entitlement_ids: ["plus"], ...(refund ? { cancel_reason: "CUSTOMER_SUPPORT" } : {}),
+                } } });
+            expect(result.statusCode, result.body).toBe(200);
+        };
+        const lookup = async (code: string) => {
+            const result = await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
+            expect(result.statusCode, result.body).toBe(200);
+            return result.json();
+        };
+
+        try {
+            await polarNotice("order.paid");
+            const { code, number } = await db.supporterRecord.findUniqueOrThrow({ where: { accountId } });
+            expect(await lookup(code)).toMatchObject({ number: expect.any(Number), kind: "supporter_once",
+                grantedAt: firstSupporterPayment, revokedAt: null });
+
+            subscriber = period(0);
+            await storeNotice("INITIAL_PURCHASE", 0);
+            if (earlierRefunded) {
+                subscriber = period(0, true);
+                await storeNotice("CANCELLATION", 0);
+            }
+            subscriber = period(1);
+            await storeNotice("RENEWAL", 1);
+            expect(await lookup(code)).toMatchObject({ number, grantedAt: firstSupporterPayment, revokedAt: null });
+
+            purchase.status = "refunded";
+            const grantedAt = firstStorePayment + (earlierRefunded ? 30 * DAY_MS : 0);
+            const earned = { number, kind: "plan", grantedAt, revokedAt: null };
+            for (let delivery = 0; delivery < 2; delivery++) {
+                await polarNotice("order.refunded");
+                expect.soft(await lookup(code)).toMatchObject(earned);
+            }
+
+            subscriber = period(1, true);
+            await storeNotice("CANCELLATION", 1);
+            const afterRenewalRefund = await lookup(code);
+            expect.soft(afterRenewalRefund).toMatchObject({ ...earned, recurringActive: false,
+                revokedAt: earlierRefunded ? expect.any(Number) : null });
+            await storeNotice("CANCELLATION", 1);
+            expect(await lookup(code)).toEqual(afterRenewalRefund);
+
+            if (!earlierRefunded) {
+                // The subscriber response still names the refunded renewal. Only the signed notice names month zero.
+                await storeNotice("CANCELLATION", 0);
+                const revoked = await lookup(code);
+                expect.soft(revoked).toMatchObject({ ...earned, revokedAt: expect.any(Number) });
+                await storeNotice("CANCELLATION", 0);
+                expect(await lookup(code)).toEqual(revoked);
+
+                await storeNotice("REFUND_REVERSED", 0);
+                expect(await lookup(code)).toMatchObject(earned);
+                // A stale redelivery cannot undo the later reversal.
+                await storeNotice("CANCELLATION", 0);
+                expect(await lookup(code)).toMatchObject(earned);
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([
+        { restored: false, oldRefund: false },
+        { restored: true, oldRefund: false },
+        { restored: false, oldRefund: true },
+        { restored: true, oldRefund: true },
+    ])("keeps the Supporter status an earlier paid month earned when a renewal is refunded (restored: $restored, old Polar refund: $oldRefund)", async ({ restored, oldRefund }) => {
+        const payer = await db.account.create({ data: { publicKey: randomUUID() } });
+        const other = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = "dev.happier.app.plus.monthly";
+        const proProduct = "dev.happier.app.pro.monthly";
+        const start = Date.now() - 100 * DAY_MS;
+        const period = (month: number, refunded = false) => {
+            const purchase_date = new Date(start + month * 30 * DAY_MS).toISOString();
+            const expires_date = new Date(start + (month + 1) * 30 * DAY_MS).toISOString();
+            return {
+                entitlements: { plus: { product_identifier: product, expires_date, purchase_date } },
+                subscriptions: { [product]: { purchase_date, original_purchase_date: new Date(start).toISOString(), expires_date,
+                    store: "app_store", is_sandbox: false, refunded_at: refunded ? purchase_date : null } },
+                non_subscriptions: {},
+            };
+        };
+        const state = new Map<string, unknown>();
+        const polar = createFakePolar();
+        const oldOrder = order(payer.id, "supporter", "paid");
+        oldOrder.created_at = new Date(start - DAY_MS).toISOString();
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+            const value = state.get(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+            return value ? Response.json({ subscriber: value }) : new Response(null, { status: 404 });
+        };
+        const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, teams: null, supporter: null,
+                plans: [PLUS, { ...ENTRY, id: "pro", name: "Pro", prices: [{ ...ENTRY.prices[0], storeProductId: proProduct }] }] }) };
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        billingRoutes(app, { env, fetchImpl });
+        try {
+            const webhook = async (event: Record<string, unknown>) => {
+                const result = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                    headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event: { environment: "PRODUCTION", ...event } } });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            const recordOf = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
+            if (oldRefund) {
+                polar.state.orders.push(oldOrder);
+                for (const status of ["paid", "refunded"] as const) {
+                    oldOrder.status = status;
+                    const payload = JSON.stringify({ type: status === "paid" ? "order.paid" : "order.refunded", data: oldOrder });
+                    const response = await app.inject({ method: "POST", url: "/v1/billing/polar",
+                        headers: signedWebhookHeaders(payload), payload });
+                    expect(response.statusCode, response.body).toBe(200);
+                }
+                expect(await recordOf(payer.id)).toMatchObject({ kind: "supporter_once", revokedAt: expect.any(Date) });
+            }
+            state.set(payer.id, period(0));
+            await webhook({ type: "INITIAL_PURCHASE", app_user_id: payer.id });
+            const first = await recordOf(payer.id);
+            const earned = { number: expect.any(Number), kind: "plan", grantedAt: new Date(start), revokedAt: null };
+            expect(first).toMatchObject(earned);
+            const holder = restored ? other : payer;
+            state.set(payer.id, period(1));
+            await webhook({ type: "RENEWAL", app_user_id: payer.id });
+            if (restored) {
+                if (oldRefund) {
+                    state.set(payer.id, period(1, true));
+                    await webhook({ type: "CANCELLATION", app_user_id: payer.id });
+                    expect(await recordOf(payer.id)).toMatchObject({ ...earned, number: first!.number });
+                }
+                state.delete(payer.id);
+                state.set(other.id, period(1, oldRefund));
+                await webhook({ type: "TRANSFER", transferred_from: [payer.id], transferred_to: [other.id] });
+            }
+            state.set(holder.id, period(1, true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ ...earned, number: first!.number, recurringActive: false });
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null });
+
+            // Nothing stays paid when the month that earned the status is refunded, and a later refund takes a later grant.
+            state.set(holder.id, period(0, true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: expect.any(Date) });
+            state.set(holder.id, period(2));
+            await webhook({ type: "RENEWAL", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null });
+            state.set(holder.id, period(2, true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: expect.any(Date) });
+
+            // Another product earns it again while the refunded one is still listed; the grant dates from the new payment.
+            const refundedPlus = period(0, true);
+            const pro = (refunded = false, month = 2) => {
+                const { subscriptions } = period(month, refunded);
+                const subscription = subscriptions[product]!;
+                return { entitlements: { pro: { product_identifier: proProduct, expires_date: subscription.expires_date,
+                    purchase_date: subscription.purchase_date } }, subscriptions: { [proProduct]: subscription }, non_subscriptions: {} };
+            };
+            for (const readBetween of [true, false]) {
+                state.set(holder.id, period(0));
+                await webhook({ type: "RENEWAL", app_user_id: holder.id });
+                expect(await recordOf(holder.id)).toMatchObject({ revokedAt: null });
+                if (readBetween) {
+                    state.set(holder.id, refundedPlus);
+                    await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+                    expect(await recordOf(holder.id)).toMatchObject({ revokedAt: expect.any(Date) });
+                }
+                state.set(holder.id, { entitlements: { ...refundedPlus.entitlements, ...pro().entitlements },
+                    subscriptions: { ...refundedPlus.subscriptions, ...pro().subscriptions }, non_subscriptions: {} });
+                await webhook({ type: "INITIAL_PURCHASE", app_user_id: holder.id });
+                expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null,
+                    grantedAt: new Date(pro().entitlements.pro.purchase_date) });
+                // Its renewal is refunded: its first month stays paid, also while the older refund is still listed.
+                const refundedProRenewal = pro(true, 3);
+                for (const stillListed of [refundedPlus, { entitlements: {}, subscriptions: {} }]) {
+                    state.set(holder.id, { entitlements: { ...stillListed.entitlements, ...refundedProRenewal.entitlements },
+                        subscriptions: { ...stillListed.subscriptions, ...refundedProRenewal.subscriptions }, non_subscriptions: {} });
+                    await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+                    expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null,
+                        grantedAt: new Date(pro().entitlements.pro.purchase_date) });
+                }
+                state.set(holder.id, pro(true));
+                await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+                expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: expect.any(Date) });
+            }
+
+            // A renewal refunded beside another plan leaves the month that earned the status.
+            state.set(holder.id, period(0));
+            await webhook({ type: "RENEWAL", app_user_id: holder.id });
+            const refundedRenewal = period(1, true);
+            state.set(holder.id, { entitlements: { ...refundedRenewal.entitlements, ...pro().entitlements },
+                subscriptions: { ...refundedRenewal.subscriptions, ...pro().subscriptions }, non_subscriptions: {} });
+            await webhook({ type: "INITIAL_PURCHASE", app_user_id: holder.id });
+            state.set(holder.id, pro(true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null, grantedAt: new Date(start) });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["listed dated refund", "dated notice for omitted purchase", "undated notice for omitted purchase", "dated Polar sibling refund"] as const)(
+        "keeps the September Supporter grant after the October renewal refund and applies a November %s",
+        async (novemberRefund) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+            const planProduct = PLUS.prices[0].storeProductId;
+            const supporterProduct = "supporter-once";
+            const september = "2025-09-01T10:00:00Z";
+            const october = "2025-10-01T10:00:00Z";
+            const november = "2025-11-01T10:00:00Z";
+            const novemberRefundedAt = "2025-11-02T10:00:00Z";
+            const period = (purchaseDate: string, refunded: boolean) => ({
+                purchase_date: purchaseDate, original_purchase_date: september, expires_date: "2025-11-01T10:00:00Z",
+                store: "app_store", is_sandbox: false, refunded_at: refunded ? purchaseDate : null,
+            });
+            let planSubscription = period(september, false);
+            let storeOwner = accountId;
+            let listsNovemberRefund = false;
+            const polar = createFakePolar();
+            const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
+            const app = createAuthenticatedTestApp({ authentication: "real" });
+            billingRoutes(app, { env, fetchImpl: async (input, init) => {
+                const url = new URL(String(input));
+                if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+                if (url.pathname !== `/v1/subscribers/${storeOwner}`) return new Response(null, { status: 404 });
+                const refundedPurchase = { purchase_date: november, store: "app_store", is_sandbox: false,
+                    refunded_at: novemberRefundedAt };
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: planProduct },
+                        ...(listsNovemberRefund ? { supporter: { product_identifier: supporterProduct } } : {}) },
+                    subscriptions: { [planProduct]: planSubscription },
+                    non_subscriptions: listsNovemberRefund ? { [supporterProduct]: [refundedPurchase] } : {},
+                } });
+            } });
+            const webhook = async (event: Record<string, unknown>) => {
+                const response = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                    headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH },
+                    payload: { event: { environment: "PRODUCTION", app_user_id: storeOwner, ...event } } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const record = (owner = accountId) => db.supporterRecord.findUnique({ where: { accountId: owner },
+                select: { number: true, kind: true, grantedAt: true, revokedAt: true } });
+            try {
+                await webhook({ type: "INITIAL_PURCHASE" });
+                const earned = await record();
+                expect(earned).toEqual({ number: expect.any(Number), kind: "plan", grantedAt: new Date(september), revokedAt: null });
+
+                planSubscription = period(october, true);
+                await webhook({ type: "CANCELLATION" });
+                expect(await record()).toEqual(earned);
+
+                listsNovemberRefund = novemberRefund === "listed dated refund";
+                const polarSibling = subscription(accountId, "supporter", {
+                    status: "canceled", started_at: november, current_period_start: november,
+                });
+                const polarRefund = { ...order(accountId, "supporter", "refunded"), created_at: november,
+                    subscription_id: polarSibling.id, billing_reason: "subscription_cycle" };
+                const polarPayload = JSON.stringify({ type: "order.refunded", data: polarRefund });
+                if (novemberRefund === "dated Polar sibling refund") {
+                    polar.state.subscriptions.push(polarSibling);
+                    polar.state.orders.push(polarRefund);
+                }
+                const notice = { type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT",
+                    entitlement_ids: ["supporter"], expiration_at_ms: null, product_id: supporterProduct,
+                    store: "APP_STORE", transaction_id: randomUUID(),
+                    ...(novemberRefund === "dated notice for omitted purchase" ? { purchased_at_ms: Date.parse(november) } : {}),
+                };
+                for (let delivery = 0; delivery < 2; delivery++) {
+                    if (novemberRefund === "dated Polar sibling refund") {
+                        const response = await app.inject({ method: "POST", url: "/v1/billing/polar",
+                            headers: signedWebhookHeaders(polarPayload), payload: polarPayload });
+                        expect(response.statusCode, response.body).toBe(200);
+                    } else {
+                        await webhook(listsNovemberRefund ? { type: "CANCELLATION" } : notice);
+                    }
+                    expect(await record()).toEqual(novemberRefund === "undated notice for omitted purchase"
+                        ? { ...earned, revokedAt: expect.any(Date) } : earned);
+                }
+                if (novemberRefund === "undated notice for omitted purchase") return;
+
+                if (listsNovemberRefund) {
+                    const { id: receiver } = await db.account.create({ data: { publicKey: randomUUID() } });
+                    storeOwner = receiver;
+                    for (let delivery = 0; delivery < 2; delivery++) {
+                        await webhook({ type: "TRANSFER", transferred_from: [accountId], transferred_to: [receiver] });
+                        expect(await record(accountId)).toBeNull();
+                        expect(await record(receiver)).toEqual(earned);
+                    }
+                }
+                planSubscription = period(september, true);
+                await webhook({ type: "CANCELLATION" });
+                expect(await record(storeOwner)).toEqual({ ...earned, revokedAt: expect.any(Date) });
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
+    it.each(["webhook first", "restore first", "independent Supporter", "refund first"])("settles the Store transfer and refund with %s", async orderOfDelivery => {
         const from = await db.account.create({ data: { publicKey: randomUUID() } });
         const to = await db.account.create({ data: { publicKey: randomUUID() } });
         const sandbox = await db.account.create({ data: { publicKey: randomUUID() } });
-        const purchaseDate = new Date(Date.now() - DAY_MS).toISOString();
-        const expiresDate = new Date(Date.now() + DAY_MS).toISOString();
+        const observedInFebruary = new Date("2026-02-15T00:00:00Z");
+        const observedInMarch = new Date("2026-03-01T00:00:00Z");
+        const purchaseDate = new Date(observedInFebruary.getTime() - DAY_MS).toISOString();
+        const expiresDate = new Date(observedInMarch.getTime() + DAY_MS).toISOString();
         const product = "dev.happier.app.plus.monthly";
         const subscriber = (isSandbox = false, refunded = false, expires = expiresDate) => ({
             entitlements: { plus: { product_identifier: product, expires_date: expires, purchase_date: purchaseDate } },
@@ -2511,11 +3900,30 @@ describe("RevenueCat billing on SQLite", () => {
         const app = createAuthenticatedTestApp({ authentication: "real" });
         billingRoutes(app, { env, fetchImpl });
         registerAccountPlanRoute(app);
+        const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+        vi.stubEnv("GOOGLE_WALLET_ISSUER_ID", "123456");
+        vi.stubEnv("GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL", "wallet@happier.example");
+        vi.stubEnv("GOOGLE_WALLET_PRIVATE_KEY_PEM", privateKey.export({ type: "pkcs8", format: "pem" }).toString());
         try {
             const webhook = (event: Record<string, unknown>, authorization = env.REVENUECAT_WEBHOOK_AUTH) => app.inject({
                 method: "POST", url: "/v1/billing/revenuecat", headers: { authorization }, payload: { event },
             });
-            const initial = { type: "INITIAL_PURCHASE", app_user_id: from.id, environment: "PRODUCTION" };
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const analysis = async () => {
+                const result = await readOperatorEconomicsAnalysis({ view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
+                if (result.view !== "byPlan") throw new Error("Expected the analysis by plan");
+                return result;
+            };
+            const plusPayers = (result: Awaited<ReturnType<typeof analysis>>, month: string) =>
+                result.subscriptions?.months.find(row => row.month === month)?.plans
+                    .find(row => row.subject === "account" && row.planId === "plus")?.paying ?? 0;
+            vi.setSystemTime(observedInMarch);
+            const baseline = await analysis();
+            vi.setSystemTime(observedInFebruary);
+            const purchaseId = randomUUID();
+            const initial = { type: "INITIAL_PURCHASE", id: purchaseId, app_user_id: from.id, environment: "PRODUCTION",
+                store: "APP_STORE", product_id: product, transaction_id: purchaseId, original_transaction_id: purchaseId,
+                purchased_at_ms: Date.parse(purchaseDate), event_timestamp_ms: Date.now(), price_in_purchased_currency: 4, currency: "USD" };
             expect((await webhook(initial, "wrong")).statusCode).toBe(403);
             expect((await webhook(initial)).statusCode).toBe(200);
             const recordFor = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
@@ -2540,31 +3948,115 @@ describe("RevenueCat billing on SQLite", () => {
                 where: { accountId: from.id },
                 data: { publicName: "Previous owner", publicLink: "https://example.com", githubLogin: "previous-owner" },
             });
+            const beforeTransfer = await analysis();
+            const februaryPayers = beforeTransfer.subscriptions?.months.find(row => row.month === "2026-02");
+            expect(plusPayers(beforeTransfer, "2026-02")).toBe(plusPayers(baseline, "2026-02") + 1);
+            const cash = () => db.billingRevenueEntry.findMany({ where: { accountId: { in: [from.id, to.id] } } });
+            const recordedCash = await cash();
+            expect(recordedCash).toMatchObject([{ accountId: from.id, grossCents: 400 }]);
+            const independent = orderOfDelivery === "independent Supporter" ? order(to.id, "supporter", "paid") : null;
+            if (independent) {
+                polar.state.orders.push(independent);
+                expect((await webhook({ type: "RENEWAL", app_user_id: to.id })).statusCode).toBe(200);
+                expect((await recordFor(to.id))?.number).toBeGreaterThan(original!.number!);
+            }
+            const independentRecord = independent ? await recordFor(to.id) : null;
+            const cashBeforeTransfer = await cash();
+            vi.setSystemTime(observedInMarch);
             state.delete(from.id);
             state.set(to.id, subscriber());
+            const toToken = await createAccountTokenForTests(to.id, { kind: "account", authority: "present_user" });
+            const restore = async () => {
+                const result = await app.inject({
+                    method: "POST", url: "/v1/billing/refresh", headers: { authorization: "Bearer " + toToken }, payload: {},
+                });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            const walletCode = async (token: string) => {
+                const pass = await app.inject({ method: "POST", url: "/v1/supporter/wallet/google",
+                    headers: { authorization: `Bearer ${token}` }, payload: { card: "supporter" } });
+                expect(pass.statusCode, pass.body).toBe(200);
+                const [, encoded] = new URL(pass.json<{ saveUrl: string }>().saveUrl).pathname.split(".");
+                return JSON.parse(Buffer.from(encoded!, "base64url").toString()).payload.genericObjects[0].barcode.value;
+            };
+            const qr = (number: number) => `https://happier.dev/s/${String(number).padStart(4, "0")}`;
+            if (orderOfDelivery !== "webhook first") await restore();
+            const provisionalNumber = orderOfDelivery === "restore first" ? (await recordFor(to.id))?.number : null;
+            const issuedQr = provisionalNumber == null ? null : await walletCode(toToken);
+            if (provisionalNumber != null) {
+                const wall = await app.inject("/v1/supporters/public");
+                expect(wall.statusCode, wall.body).toBe(200);
+                expect(wall.json().entries).toContainEqual(expect.objectContaining({ number: provisionalNumber }));
+            }
+            if (orderOfDelivery === "restore first") {
+                expect(provisionalNumber).toBeGreaterThan(original!.number!);
+                expect(issuedQr).toBe(qr(provisionalNumber!));
+            }
+            if (orderOfDelivery === "refund first") {
+                state.set(to.id, subscriber(false, true));
+                expect((await webhook({ type: "CANCELLATION", app_user_id: to.id, environment: "PRODUCTION" })).statusCode).toBe(200);
+            }
             const transfer = { type: "TRANSFER", transferred_from: ["$RCAnonymousID:old", from.id], transferred_to: [to.id], environment: "PRODUCTION" };
             expect((await webhook(transfer)).statusCode).toBe(200);
             expect((await webhook(transfer)).statusCode).toBe(200);
-            expect(await recordFor(from.id)).toBeNull();
-            expect(await recordFor(to.id)).toMatchObject({
-                id: original?.id, number: original?.number,
-                publicName: null, publicLink: null, githubLogin: null,
-            });
-            expect((await recordFor(to.id))?.code).not.toBe(original?.code);
+            if (orderOfDelivery === "webhook first") await restore();
+            const settledNumber = independentRecord?.number ?? original?.number;
+            if (independentRecord) {
+                expect(await recordFor(from.id)).toMatchObject({ number: original?.number });
+                expect(await recordFor(to.id)).toMatchObject({ id: independentRecord.id, number: settledNumber });
+            } else {
+                expect(Boolean(await recordFor(from.id))).toBe(false);
+                expect(await db.supporterRecord.findUnique({
+                    where: { accountId: to.id }, select: { id: true, number: true, publicName: true, publicLink: true, githubLogin: true },
+                })).toMatchObject({
+                    id: original?.id, number: settledNumber,
+                    publicName: null, publicLink: null, githubLogin: null,
+                });
+                expect((await recordFor(to.id))?.code === original?.code).toBe(false);
+            }
 
             await db.account.update({ where: { id: to.id }, data: { supporterRing: true } });
-            expect(await periodsOf(to.id)).toMatchObject([{ planId: "plus", endedMonth: null }]);
+            const transferMonth = "2026-03";
+            expect(await periodsOf(from.id)).toMatchObject([{ planId: "plus", startedMonth: "2026-01", endedMonth: transferMonth }]);
+            expect(await periodsOf(to.id)).toMatchObject([{
+                planId: "plus", startedMonth: transferMonth, endedMonth: orderOfDelivery === "refund first" ? transferMonth : null,
+            }]);
+            const transferred = await analysis();
+            expect(transferred.subscriptions?.months.find(row => row.month === "2026-02")).toEqual(februaryPayers);
+            expect(plusPayers(transferred, transferMonth)).toBe(plusPayers(baseline, transferMonth) + (orderOfDelivery === "refund first" ? 0 : 1));
+            const februaryPlus = februaryPayers?.plans.find(row => row.subject === "account" && row.planId === "plus");
+            expect(buildOperatorEconomicsGroupCsv(transferred)).toContain(
+                ["2026-02", "account", februaryPlus?.started, februaryPlus?.ended, februaryPlus?.paying].join(","),
+            );
+            expect(await cash()).toEqual(cashBeforeTransfer);
             state.set(to.id, subscriber(false, true));
-            const polarPayment = order(to.id, "supporter", "paid");
-            polar.state.orders.push(polarPayment);
+            const polarPayment = independent ?? order(to.id, "supporter", "paid");
+            if (!independent) polar.state.orders.push(polarPayment);
             expect((await webhook({ type: "CANCELLATION", app_user_id: to.id })).statusCode).toBe(200);
-            expect(await recordFor(to.id)).toMatchObject({ number: original?.number, revokedAt: null });
+            expect(await recordFor(to.id)).toMatchObject({ number: settledNumber, revokedAt: null });
             expect((await periodsOf(to.id)).map(({ endedMonth }) => endedMonth)).toEqual([expect.any(String)]);
 
             polarPayment.status = "refunded";
             expect((await webhook({ type: "CANCELLATION", app_user_id: to.id, environment: "PRODUCTION" })).statusCode).toBe(200);
-            expect((await recordFor(to.id))?.revokedAt).toBeInstanceOf(Date);
+            expect((await webhook(transfer)).statusCode).toBe(200);
+            expect(await recordFor(to.id)).toMatchObject({ number: settledNumber, revokedAt: expect.any(Date) });
+            expect((await analysis()).subscriptions?.months.find(row => row.month === "2026-02")).toEqual(februaryPayers);
             expect(await db.account.findUnique({ where: { id: to.id } })).toMatchObject({ supporterRing: false });
+
+            if (orderOfDelivery === "webhook first" || orderOfDelivery === "restore first") {
+                const next = await db.account.create({ data: { publicKey: randomUUID() } });
+                polar.state.orders.push(order(next.id, "supporter", "paid"));
+                expect((await webhook({ type: "RENEWAL", app_user_id: next.id })).statusCode).toBe(200);
+                const nextToken = await createAccountTokenForTests(next.id, { kind: "account", authority: "present_user" });
+                const nextNumber = (await recordFor(next.id))?.number;
+                expect.soft(nextNumber).toBeGreaterThan(provisionalNumber ?? original!.number!);
+                expect.soft(await walletCode(nextToken)).not.toBe(issuedQr ?? qr(original!.number!));
+                if (provisionalNumber != null) {
+                    const wall = await app.inject("/v1/supporters/public");
+                    expect(wall.statusCode, wall.body).toBe(200);
+                    expect.soft(wall.json().entries).not.toContainEqual(expect.objectContaining({ number: provisionalNumber }));
+                }
+            }
 
             const sandboxToken = await createAccountTokenForTests(sandbox.id, { kind: "account", authority: "present_user" });
             const sandboxPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
@@ -2594,6 +4086,8 @@ describe("RevenueCat billing on SQLite", () => {
             await db.account.update({ where: { id: sandbox.id }, data: { planEndsAt: new Date(Date.now() - DAY_MS) } });
             expect((await sandboxPlan()).plan).toBeNull();
         } finally {
+            vi.unstubAllEnvs();
+            vi.useRealTimers();
             await app.close();
         }
     });

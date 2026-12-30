@@ -1,3 +1,37 @@
+import { io as connect } from 'socket.io-client';
+import { startSocket } from '@/app/api/socket';
+import type { Fastify as AppFastify } from '@/app/api/types';
+import { createMachineSocketToken } from '@/app/api/testkit/machineSocketCredential.testkit';
+import { currentAccountStoredContentCompatibilitySocketAuth } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '../../../../../cli/src/api/machine/machineRpcAuthorization';
+import { sendSessionMessage } from '../../../../../cli/src/session/services/sendSessionMessage';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
+import type { RawSessionRecord } from '../../../../../cli/src/session/transport/http/sessionsHttp';
+import { openServedSessionDataEncryptionKey } from '../../../../../cli/src/api/client/openSessionDataEncryptionKey';
+import { sealOwnResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
+import { encrypt } from '../../../../../cli/src/api/encryption';
+import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
+import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { openSessionReadEncryptionContext, tryDecryptSessionOwnerMetadataView } from '../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { publishSessionPublisherReachability } from '@/app/presence/publishSessionPublisherReachability';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
+import { auth } from '@/app/auth/auth';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
+import { createExternalActionAuthorizedRequestHeaders } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { ensureSessionMachineAccessKeyBinding } from '../../../../../cli/src/api/session/ensureSessionMachineAccessKeyBinding';
+import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { resolveMachineControlLocalityProof } from '../../../../../cli/src/session/machineControlLocality';
 import { createDeferred } from '@/testkit/createDeferred';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -7,13 +41,15 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { decodeBase64 } from 'privacy-kit';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionSharedMetadataV1, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { inTx } from "@/storage/inTx";
 import { requireCurrentManagedMachineInTx, readMachineDevcontainerChildInTx, readMachineDevcontainerChildrenInTx, readManagedAcquisitionIdentity, storeOpaquePresetLaunch } from "./managedRows";
 import { qualifyManagedAcquisitionPolicy } from "./managedAcquire";
 import { admitManagedAcquire } from "./managedAcquire";
 import { buildManagedConfigurationFactsV1, ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createActionExecutor, ManagedAcquireInputV1Schema, PluginManifestV2Schema, signMachineInstallationProof, createManagedPolicyCensusProofV1, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, ManagedWakeTargetV1Schema, type ActionExecutorDeps, type ManagedCommittedIdleEvidenceV1 } from "@happier-dev/protocol";
 import tweetnacl from 'tweetnacl';
@@ -48,15 +84,16 @@ import { createManagedPresetHydrator, openManagedPresetCarrier } from '../../../
 import type { Socket } from 'socket.io';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
-import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { captureAccountStoredContentCompatibilityForHttpRequest, evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import * as managedMachineProjection from './managedMachineProjection';
 
 describe("managed acquisition durable authority", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-managed-acquire-", initAuth: false, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${"a".repeat(32)}` } });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-managed-acquire-", initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${"a".repeat(32)}` } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
@@ -858,15 +895,32 @@ describe("managed acquisition durable authority", () => {
         } finally { await app.close(); }
     });
 
-    it.each([['retained', 'new-policy'], ['fresh', 'new-policy'], ['retained', 'same-rebuild'], ['fresh', 'requester-account'], ['fresh', 'compute']] as const)(
-        "requires fresh managed proof after reviewed rebuild before %s installation reconnects under %s admission", async (installation, settlementAdmission) => {
+    it.each([
+        ['retained', 'new-policy', 'before Send'], ['fresh', 'new-policy', 'before Send'],
+        ['fresh', 'plain-new-policy', 'before Send'], ['retained', 'same-rebuild', 'before Send'],
+        ['fresh', 'requester-account', 'before Send'], ['fresh', 'compute', 'before Send'],
+        ['fresh', 'new-policy', 'after readiness'], ['fresh', 'plain-new-policy', 'after readiness'],
+        ['fresh', 'plain-new-policy', 'unpublished'],
+    ] as const)(
+        "requires fresh managed proof after reviewed rebuild before %s installation reconnects under %s admission with publication %s", async (installation, settlementAdmission, publication) => {
         const compute = settlementAdmission === 'compute';
-        const fixtureSuffix = `${installation}-${settlementAdmission}`;
+        const fixtureSuffix = `${installation}-${settlementAdmission}-${publication.replaceAll(' ', '-')}`;
         const sameRebuildAdmission = settlementAdmission === 'same-rebuild';
         const homeId = `srv_${"a".repeat(32)}`;
         // Disposable fixture keys cross the real Account-currentness boundary;
         // an arbitrary public-key label cannot authorize E2EE registration.
-        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const plain = settlementAdmission === 'plain-new-policy';
+        if (plain) {
+            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+            onTestFinished(() => harness.restoreEnv());
+        }
+        const encryptionMode = plain ? 'plain' as const : 'e2ee' as const;
+        const machineMetadata = plain ? encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux',
+            happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }) : 'ciphertext';
+        const machineDataKey = plain ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) : undefined;
+        const account = await db.account.create({
+            data: plain ? { encryptionMode } : { ...createSignedAccountContentBinding(), encryptionMode },
+        });
         const enrollmentAccount = settlementAdmission === 'requester-account'
             ? await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } }) : account;
         const creationRequestId = `rebuild-creation-${fixtureSuffix}`;
@@ -923,7 +977,7 @@ describe("managed acquisition durable authority", () => {
         await submitManagedAcquire(original);
         await reportManagedAcquire({ ...original, result: { kind: "bound", resource }, bootstrapInstalled: true });
         const oldGuestKeys = tweetnacl.sign.keyPair();
-        const oldGuest = await db.machine.create({ data: { id: `managed-rebuild-old-guest-${fixtureSuffix}`, accountId: enrollmentAccount.id, metadata: "ciphertext",
+        const oldGuest = await db.machine.create({ data: { id: `managed-rebuild-old-guest-${fixtureSuffix}`, accountId: enrollmentAccount.id, metadata: machineMetadata, dataEncryptionKey: machineDataKey,
             installationId: `old-installation-${fixtureSuffix}`, installationPublicKey: Buffer.from(oldGuestKeys.publicKey) } });
         await inTx(tx => linkManagedEnrollmentInTx(tx, { ...original, resource }, enrollmentAccount.id, oldGuest.id));
         const registrationApp = fastify().withTypeProvider<ZodTypeProvider>();
@@ -934,18 +988,35 @@ describe("managed acquisition durable authority", () => {
         registrationApp.decorate('authenticate', async (request: FastifyRequest) => {
             Object.assign(request, createAuthenticatedRouteRequest({ userId: enrollmentAccount.id }),
                 { headers: request.headers, params: request.params, query: request.query });
+            captureAccountStoredContentCompatibilityForHttpRequest(request);
         });
         machinesRoutes(registrationApp);
         onTestFinished(() => registrationApp.close());
         const retainedRegistration = {
             id: oldGuest.id, metadata: oldGuest.metadata,
+            ...(machineDataKey ? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : {}),
             installationId: oldGuest.installationId!, installationPublicKey: Buffer.from(oldGuestKeys.publicKey).toString('base64url'),
             installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: oldGuest.id,
                 installationId: oldGuest.installationId!, accountId: enrollmentAccount.id }, privateKey: oldGuestKeys.secretKey }),
         };
-        const originalReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', payload: retainedRegistration });
+        const originalReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(), payload: retainedRegistration });
         expect(originalReconnect.statusCode, originalReconnect.body).toBe(200);
-        const session = await db.session.create({ data: { accountId: enrollmentAccount.id, tag: "managed-rebuild-retained-session", metadata: "history-and-draft" } });
+        const encryption = plain ? null : { type: 'legacy' as const, secret: tweetnacl.randomBytes(32) };
+        const historicalDataKey = encryption ? tweetnacl.randomBytes(32) : null;
+        const historicalMetadata = (machineId: string) => {
+            const metadata = { machineId, path: '/work/replacement-probe',
+                runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'fixture-provider-session' };
+            return historicalDataKey ? encodeBase64(encrypt(historicalDataKey, 'dataKey', metadata)) : JSON.stringify(metadata);
+        };
+        const historicalKeyEnvelope = encryption && historicalDataKey
+            ? decodeBase64(sealOwnResourceDataKey(encryption, 'session', historicalDataKey)) : null;
+        const sessionMetadata = historicalMetadata(oldGuest.id);
+        const session = await db.session.create({ data: { accountId: enrollmentAccount.id, tag: "managed-rebuild-retained-session",
+            metadata: sessionMetadata, encryptionMode,
+        } });
+        if (historicalKeyEnvelope) await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id,
+            recipientAccountId: enrollmentAccount.id, encryptedDataKey: historicalKeyEnvelope,
+        } });
         await db.accessKey.create({ data: { accountId: enrollmentAccount.id, machineId: oldGuest.id, sessionId: session.id, data: "retained-key" } });
         const control = { actorAccountId: account.id, custodianAccountId: account.id, input: { action: "machines.managed.rebuild", requestId: "reviewed-rebuild", input: {
             homeId, managedMachineId: created.machine.id, kind: "rebuild", expectedRevision: 0, reviewedEffectDigest: "reviewed-host-child-effects",
@@ -1014,11 +1085,11 @@ describe("managed acquisition durable authority", () => {
         })).toEqual(expect.arrayContaining([expect.objectContaining({
             t: 'update-machine', machineId: oldGuest.id, devcontainerChild: null,
         })]));
-        expect((await db.machine.findUniqueOrThrow({ where: { id: oldGuest.id } })).metadata).toBe('ciphertext');
+        expect((await db.machine.findUniqueOrThrow({ where: { id: oldGuest.id } })).metadata).toBe(machineMetadata);
         // A replacement's reviewed startup hook may run a retained-Home daemon
         // before protected fresh enrollment. Ordinary registration must not
         // turn that pending replacement into an unrelated ordinary Machine.
-        const unprovedReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', payload: retainedRegistration });
+        const unprovedReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(), payload: retainedRegistration });
         expect(unprovedReconnect.statusCode, unprovedReconnect.body).toBe(409);
         expect(unprovedReconnect.json()).toMatchObject({ error: 'invalid-params', reason: 'enrollment_retired' });
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({ enrolledMachineId: null });
@@ -1029,7 +1100,7 @@ describe("managed acquisition durable authority", () => {
             requestId: `rebuild-decoy-${fixtureSuffix}`, controller: decoyController };
         await submitManagedAcquire(decoyCorrelation);
         await reportManagedAcquire({ ...decoyCorrelation, result: { kind: 'bound', resource: decoyResource } });
-        const unrelatedProof = await registrationApp.inject({ method: 'POST', url: '/v1/machines', payload: {
+        const unrelatedProof = await registrationApp.inject({ method: 'POST', url: '/v1/machines', headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(), payload: {
             ...retainedRegistration, managedEnrollment: { ...decoyCorrelation, resource: decoyResource },
         } });
         expect(unrelatedProof.statusCode, unrelatedProof.body).toBe(409);
@@ -1039,7 +1110,7 @@ describe("managed acquisition durable authority", () => {
         if (!sameRebuildAdmission) await expect(inTx(tx => requireManagedEnrollmentInTx(tx, { ...current, resource: replacement }, account.id))).rejects.toMatchObject({ code: "request_conflict" });
         const newGuestKeys = installation === 'retained' ? oldGuestKeys : tweetnacl.sign.keyPair();
         const enrolledGuest = installation === 'retained' ? oldGuest : {
-            id: `managed-rebuild-new-guest-${fixtureSuffix}`, accountId: enrollmentAccount.id, metadata: 'ciphertext',
+            id: `managed-rebuild-new-guest-${fixtureSuffix}`, accountId: enrollmentAccount.id, metadata: machineMetadata,
             installationId: `new-installation-${fixtureSuffix}`, installationPublicKey: Buffer.from(newGuestKeys.publicKey),
         };
         let racedCreate = false;
@@ -1051,7 +1122,8 @@ describe("managed acquisition durable authority", () => {
             // unique failure, enrollment transaction and identity update are real.
             const interleavedRead = ((args: Parameters<typeof readMachine>[0]) => readMachine(args).then(async currentMachine => {
                 if (!currentMachine && args?.where?.id === enrolledGuest.id && !racedCreate) {
-                    await db.machine.create({ data: { id: enrolledGuest.id, accountId: enrollmentAccount.id, metadata: enrolledGuest.metadata } });
+                    await db.machine.create({ data: { id: enrolledGuest.id, accountId: enrollmentAccount.id,
+                        metadata: enrolledGuest.metadata, dataEncryptionKey: machineDataKey } });
                     racedCreate = true;
                 }
                 return currentMachine;
@@ -1064,12 +1136,13 @@ describe("managed acquisition durable authority", () => {
         }
         const protectedRegistration = {
             id: enrolledGuest.id, metadata: enrolledGuest.metadata,
+            ...(machineDataKey ? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : {}),
             installationId: enrolledGuest.installationId!, installationPublicKey: Buffer.from(newGuestKeys.publicKey).toString('base64url'),
             installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: enrolledGuest.id,
                 installationId: enrolledGuest.installationId!, accountId: enrollmentAccount.id }, privateKey: newGuestKeys.secretKey }),
             managedEnrollment: { ...current, expectedIntentRevision: enrollmentRevision, requestId: enrollmentRequestId, resource: replacement },
         };
-        const protectedReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', payload: protectedRegistration });
+        const protectedReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(), payload: protectedRegistration });
         expect(protectedReconnect.statusCode, protectedReconnect.body).toBe(200);
         expect(protectedReconnect.json()).toMatchObject({ machine: { id: enrolledGuest.id,
             installationId: enrolledGuest.installationId,
@@ -1083,16 +1156,356 @@ describe("managed acquisition durable authority", () => {
         expect(Buffer.from(adoptedGuest.installationPublicKey)).toEqual(Buffer.from(newGuestKeys.publicKey));
         expect((await getManagedMachine({ actorAccountId: account.id, input: { homeId, managedId: created.machine.id } })).enrolledMachineId).toBe(enrolledGuest.id);
         expect(await db.managedMachine.count({ where: { id: created.machine.id } })).toBe(1);
-        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ metadata: "history-and-draft" });
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ metadata: sessionMetadata });
         expect(await db.accessKey.findFirst({ where: { sessionId: session.id } })).toMatchObject({ machineId: oldGuest.id });
         expect(await db.machine.findUniqueOrThrow({ where: { id: oldGuest.id } })).toMatchObject({
             revokedAt: null, replacedByMachineId: installation === 'retained' ? null : enrolledGuest.id,
             ...(installation === 'fresh' ? { active: false, replacementSource: 'automatic' } : {}),
         });
-        const admittedReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', payload: {
+        const admittedReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(), payload: {
             ...protectedRegistration, managedEnrollment: undefined,
         } });
         expect(admittedReconnect.statusCode, admittedReconnect.body).toBe(200);
+        if (installation === 'fresh' && (settlementAdmission === 'new-policy' || plain)) {
+            const ordinaryOld = await db.machine.create({ data: {
+                accountId: account.id, metadata: machineMetadata, dataEncryptionKey: machineDataKey, active: false, accessClass: 'full',
+                id: `ordinary-predecessor-${fixtureSuffix}`, installationId: `ordinary-predecessor-${fixtureSuffix}`, installationPublicKey: oldGuestKeys.publicKey,
+            } });
+            const ordinarySuccessorKeys = tweetnacl.sign.keyPair();
+            const ordinarySuccessor = await db.machine.create({ data: {
+                accountId: account.id, metadata: machineMetadata, dataEncryptionKey: machineDataKey, active: true, accessClass: 'full',
+                id: `ordinary-successor-${fixtureSuffix}`, installationId: `ordinary-successor-${fixtureSuffix}`, installationPublicKey: ordinarySuccessorKeys.publicKey,
+            } });
+            const ordinarySession = await db.session.create({ data: {
+                accountId: account.id, tag: 'ordinary-session', metadata: historicalMetadata(ordinaryOld.id), encryptionMode,
+            } });
+            if (historicalKeyEnvelope) await db.sessionDataKeyEnvelope.create({ data: { sessionId: ordinarySession.id,
+                recipientAccountId: account.id, encryptedDataKey: historicalKeyEnvelope,
+            } });
+            await db.accessKey.create({ data: {
+                accountId: account.id, sessionId: ordinarySession.id, machineId: ordinaryOld.id, data: 'historical-binding',
+            } });
+            const home = fastify();
+            let observeStoppedRead: ((url: string) => void) | undefined;
+            home.addHook('onResponse', async request => observeStoppedRead?.(request.url));
+            enableSchemaValidation(home);
+            enableAuthentication(home);
+            const closeHomeSocket = startSocket(home as unknown as AppFastify);
+            machinesRoutes(home);
+            accessKeysRoutes(home);
+            sessionPendingRoutes(home);
+            registerSessionListingRoutes(home);
+            registerSessionPatchRoute(home);
+            registerExternalActionRoutes(home);
+            registerAccountEncryptionRoutes(home);
+            onTestFinished(() => Promise.all([home.close(), closeHomeSocket()]));
+            const serverUrl = await home.listen({ host: '127.0.0.1', port: 0 });
+            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const terminalToken = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+            const method = RPC_METHODS.SPAWN_HAPPY_SESSION;
+            const publisher = createSessionPublisherPresence();
+            const attachOnSpawn = new Set<string>();
+            const launchWithUnconfirmedOutcome = new Set<string>();
+            const launches = new Map<string, number>();
+            const registerRunner = async (machineId: string, sessionId: string) => {
+                await ensureSessionMachineAccessKeyBinding({ serverUrl, token: terminalToken, sessionId, machineId });
+                const result = await publisher.registerPublisher({ socket: {}, binding: { accountId: account.id, machineId, sessionId },
+                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+                if (result.status !== 'registered') throw new Error(`Publisher registration ${result.status}`);
+                await publishSessionPublisherReachability({ sessionId, publisherAccountId: account.id, result });
+            };
+            const connectResumeReceiver = async (
+                machine: typeof ordinarySuccessor, keys: typeof ordinarySuccessorKeys, retainedSessionId: string,
+            ) => {
+                const installationId = machine.installationId!;
+                const daemonToken = await createMachineSocketToken(machine.id);
+                const receiver = connect(serverUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
+                    reconnection: false, auth: { token: daemonToken, clientType: 'machine-scoped',
+                        machineId: machine.id, runtimeId: 'replacement-probe', startupSource: 'manual', serviceManaged: false,
+                        installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                        installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
+                            installationId, accountId: account.id }, privateKey: keys.secretKey }),
+                        ...currentAccountStoredContentCompatibilitySocketAuth,
+                    } });
+                onTestFinished(() => { receiver.disconnect(); });
+                const manager = new RpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id,
+                    ...(encryption ? { encryptionMode: 'e2ee' as const, encryptionVariant: 'legacy' as const,
+                        encryptionKey: encryption.secret } : { encryptionMode: 'plain' as const }),
+                    logger() {},
+                    authorizeRequest: request => authorizeMachineRpcRequest(request, {
+                        machineId: machine.id, resolveInstallationId: () => installationId,
+                        resolveCustodianAccountId: async () => account.id,
+                        resolveHomeServerIdentityId: getOrCreateServerIdentityId,
+                        readAgentIsolation: () => ({ enabled: false }),
+                        verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
+                            privateKey: keys.secretKey, daemonToken, serverHttpBaseUrl: serverUrl }),
+                    }),
+                });
+                // Stop at the native spawn boundary. The receiver proves what request reached its codec and handler.
+                manager.registerHandler(method, async options => {
+                    launches.set(retainedSessionId, (launches.get(retainedSessionId) ?? 0) + 1);
+                    if (launchWithUnconfirmedOutcome.has(retainedSessionId)) {
+                        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+                            errorMessage: 'The runner did not report readiness' };
+                    }
+                    if (attachOnSpawn.has(retainedSessionId)) await registerRunner(machine.id, retainedSessionId);
+                    return { type: 'success', machineId: machine.id, options, sessionId: retainedSessionId };
+                });
+                receiver.on(SOCKET_RPC_EVENTS.REQUEST, async (request: SocketRpcRequestPayload, respond: (value: unknown) => void) => {
+                    respond(await manager.handleRequest(request));
+                });
+                await new Promise<void>((resolve, reject) => {
+                    receiver.once('connect', resolve); receiver.once('connect_error', reject); receiver.connect();
+                });
+                await new Promise<void>((resolve, reject) => {
+                    const qualified = `${machine.id}:${method}`;
+                    receiver.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                    receiver.once(SOCKET_RPC_EVENTS.ERROR, reject);
+                    receiver.emit(SOCKET_RPC_EVENTS.REGISTER, { method: qualified });
+                });
+            };
+            await connectResumeReceiver(ordinarySuccessor, ordinarySuccessorKeys, ordinarySession.id);
+            await connectResumeReceiver(adoptedGuest, newGuestKeys, session.id);
+            const replaced = await home.inject({
+                method: 'POST', url: `/v1/machines/${ordinaryOld.id}/replacement`,
+                headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${token}` },
+                payload: { replacementMachineId: ordinarySuccessor.id },
+            });
+            expect(replaced.statusCode, replaced.body).toBe(200);
+            expect(replaced.json()).toMatchObject({ machine: { id: ordinaryOld.id, replacedByMachineId: ordinarySuccessor.id } });
+            for (const [label, predecessor, successor, keys, retained] of [
+                ['ordinary', ordinaryOld, ordinarySuccessor, ordinarySuccessorKeys, ordinarySession],
+                ['rebuild', oldGuest, adoptedGuest, newGuestKeys, session],
+            ] as const) {
+                expect(successor.accessClass, label).toBe('full');
+                const locality = (machineId: string) => runWithServerHttpBaseUrl(serverUrl, () => resolveMachineControlLocalityProof({
+                    sessionMachineId: predecessor.id, currentMachineId: machineId, credentials: { token },
+                }));
+                expect(await locality(successor.id), label).toBe('canonical_replacement');
+                const unrelated = label === 'ordinary' ? adoptedGuest : ordinarySuccessor;
+                const unrelatedKeys = label === 'ordinary' ? newGuestKeys : ordinarySuccessorKeys;
+                expect(await locality(unrelated.id), label).toBeNull();
+
+                const credentials = { token: terminalToken, encryption, credentialProvenance: 'stored_session' as const };
+                await db.machine.update({ where: { id: successor.id }, data: {
+                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+                    operationProtocolCapabilitiesRevision: 1,
+                } });
+                const exercisesNamedModel = plain && publication === 'before Send' && label === 'ordinary';
+                const model = (modelId: string) => ({
+                    agentTargetKey: 'agent:happier.agent.claude/claude' as const, providerConnectionId: null, modelId,
+                });
+                let ownerMetadata: string | undefined;
+                let sharedMetadata = retained.metadata;
+                if (exercisesNamedModel) {
+                    const historical = JSON.parse(retained.metadata!);
+                    sharedMetadata = JSON.stringify(projectSessionSharedMetadataV1({ metadata: historical }));
+                    const converted = createSessionOwnerMetadataV1({ metadata: {
+                        ...historical,
+                        modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: model('saved') },
+                    } });
+                    if (!converted.ok) throw new Error('Invalid owner metadata fixture');
+                    ownerMetadata = JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(converted.ownerMetadata));
+                }
+                const readSavedModel = async () => {
+                    const row = await db.session.findUniqueOrThrow({ where: { id: retained.id } });
+                    const envelope = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(row.ownerMetadata!));
+                    return envelope.t === 'plain' ? envelope.v.runtime?.modelSelectionIntentV1?.selection : undefined;
+                };
+                await db.session.update({ where: { id: retained.id }, data: { active: false,
+                    ...(ownerMetadata ? { metadataLayoutVersion: 1, metadata: sharedMetadata, ownerMetadata } : {}),
+                    runtimeMachineTarget: {
+                    homeId, accountId: account.id, sessionId: retained.id, machineId: predecessor.id,
+                    installationId: predecessor.installationId!,
+                } } });
+                const readDetail = () => home.inject({
+                    method: 'GET', url: `/v2/sessions/${retained.id}`,
+                    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${token}` },
+                });
+                const detail = await readDetail();
+                expect(detail.statusCode, label + ' historical Session detail').toBe(200);
+                const { session: rawSession } = detail.json<{ session: RawSessionRecord }>();
+                const ctx = await openSessionReadEncryptionContext(credentials, rawSession);
+                const metadata = tryDecryptSessionOwnerMetadataView({ credentials: credentials, accountEncryptionMode: encryptionMode,
+                    rawSession, ...(ctx ? { ctx } : {}),
+                });
+                expect(metadata, label + ' historical metadata').toMatchObject({ machineId: predecessor.id, path: '/work/replacement-probe' });
+                if (!metadata) throw new Error('Expected owner metadata');
+                const resumeFromCli = () => runWithServerHttpBaseUrl(serverUrl, () =>
+                    createCliActionDeps({ credentials, token: credentials.token, sessionId: '', serverId: 'home',
+                        serverHttpBaseUrl: serverUrl, mode: encryptionMode, ctx: null,
+                    }).sessionOpen!({ sessionId: retained.id, serverId: 'home', actionRequestId: crypto.randomUUID() },
+                        { surface: 'cli', authority: 'present_user' }));
+                const sendFromCli = (localId: string, targetMachineId?: string, waitsAtHome?: true) =>
+                    runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
+                        credentials, idOrPrefix: retained.id, message: 'Continue from CLI', localId,
+                        ...(targetMachineId ? { targetMachineId } : {}),
+                        ...(waitsAtHome ? { waitsAtHome } : {}),
+                        ...(exercisesNamedModel && (!targetMachineId || waitsAtHome) ? { modelSelectionInput: model('named') } : {}),
+                        explicitMessageSend: true, executionAuthority: 'present_user', wait: false, timeoutMs: 3000,
+                        inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'),
+                        serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+                            capabilities: { serverIdentity: { serverIdentityId: homeId } } }) },
+                    }));
+                const unrelatedInput = crypto.randomUUID();
+                expect(await sendFromCli(unrelatedInput, unrelated.id)).toMatchObject({
+                    ok: false, admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' },
+                });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId: unrelatedInput } })).toBe(0);
+                const checkNamedSendRefusal = async (
+                    reason: string, rejection: { code: string; failureCause?: { errorCode: string } }, pinnedTarget?: string,
+                ) => {
+                    if (!exercisesNamedModel) return;
+                    const localId = crypto.randomUUID();
+                    expect(await sendFromCli(localId, pinnedTarget, pinnedTarget ? true : undefined), reason).toMatchObject({
+                        ok: false, admissionResult: { status: 'rejected', ...rejection },
+                    });
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } }), reason).toBe(0);
+                    const saved = await readSavedModel();
+                    expect.soft(saved, reason).toEqual(model('saved'));
+                    // Give each refusal and the accepted send its own starting model even when collecting RED evidence.
+                    await db.session.update({ where: { id: retained.id }, data: { ownerMetadata } });
+                };
+                if (label === 'ordinary') {
+                    const outsider = await db.account.create({ data: { encryptionMode } });
+                    const otherAccountsMachine = await db.machine.create({ data: {
+                        id: crypto.randomUUID(), accountId: outsider.id, installationId: crypto.randomUUID(), active: true, metadata: successor.metadata,
+                    } });
+                    for (const invalidSuccessor of [crypto.randomUUID(), otherAccountsMachine.id]) {
+                        await db.machine.update({ where: { id: predecessor.id }, data: { replacedByMachineId: invalidSuccessor } });
+                        expect(await resumeFromCli())
+                            .toMatchObject({ ok: false, errorCode: 'authority_unavailable', effectAttempted: false });
+                        await checkNamedSendRefusal('Unavailable replacement', { code: 'session_input_machine_binding_unavailable' });
+                    }
+                    await db.machine.update({ where: { id: predecessor.id }, data: { replacedByMachineId: successor.id } });
+                    await db.machine.update({ where: { id: successor.id }, data: { accessClass: 'restricted' } });
+                    expect(await resumeFromCli())
+                        .toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable', effectAttempted: false });
+                    await checkNamedSendRefusal('Restricted replacement', { code: 'session_input_target_unavailable',
+                        failureCause: { errorCode: 'requester_account_material_unavailable' } });
+                    await db.machine.update({ where: { id: successor.id }, data: { accessClass: 'full' } });
+                    await checkNamedSendRefusal('Unrelated pinned target', { code: 'session_input_machine_binding_unavailable' }, unrelated.id);
+                    expect(launches.get(retained.id) ?? 0).toBe(0);
+                }
+                const resume = await resumeFromCli();
+                expect.soft(resume, label + ' CLI Resume').toMatchObject({ ok: true });
+                expect.soft(launches.get(retained.id), label + ' historical Resume reached the successor once').toBe(1);
+
+                const draft = { role: 'user', content: { type: 'text', text: 'Continue' } };
+                const opened = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession });
+                expect(opened ? Buffer.from(opened.key).equals(historicalDataKey!) : historicalDataKey === null, label).toBe(true);
+                if (encryption) expect(await openServedSessionDataEncryptionKey({
+                    credential: { token, encryption: null }, session: rawSession,
+                }), label).toBeNull();
+                const message = opened
+                    ? { ciphertext: encodeBase64(encrypt(opened.key, 'dataKey', draft)) }
+                    : { content: { t: 'plain', v: draft } };
+                const pending = (machineId: string, localId = crypto.randomUUID()) => home.inject({
+                    method: 'POST', url: `/v2/sessions/${retained.id}/pending`,
+                    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${token}` },
+                    payload: { localId, targetMachineId: machineId, requestedAction: { v: 1, kind: 'enqueue' },
+                        ...message,
+                    },
+                });
+                const checkPendingRefusal = async (machineId: string) => {
+                    const response = await pending(machineId);
+                    expect(response.statusCode, label + ' pending: ' + response.body).toBe(403);
+                    expect(response.json()).toMatchObject({ code: 'session_input_machine_binding_unavailable' });
+                };
+                await checkPendingRefusal(predecessor.id);
+                await checkPendingRefusal(successor.id);
+                const target = { kind: 'machine' as const, machineId: successor.id };
+                const sessionTarget = { kind: 'session' as const, sessionId: retained.id };
+                const actionId = 'session.message.send' as const;
+                const requestId = crypto.randomUUID();
+                const mint = (root: typeof target) => auth.mintExternalActionExecutionAuthorization({
+                    serverIdentityId: homeId, accountId: account.id,
+                    authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, machineId: root.machineId,
+                    actionId, requestId, target: root,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target: root, input: { sessionId: retained.id, message: 'Continue' } }),
+                });
+                const authorization = await mint(target);
+                const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+                const verify = (resolved: typeof target | typeof sessionTarget, privateKey = keys.secretKey,
+                    signed = authorization, installationId = successor.installationId!) => {
+                    const verifyBody = { v: 1 as const, binding: signed.binding };
+                    return home.inject({
+                        method: 'POST', url: path, payload: verifyBody, headers: createExternalActionAuthorizedRequestHeaders({
+                            authorization: signed, effectActionId: actionId, target: resolved, installationId,
+                            method: 'POST', path, body: verifyBody, privateKey,
+                        }),
+                    });
+                };
+                expect((await verify(target)).statusCode, label + ' Machine root').toBe(200);
+                expect((await verify(sessionTarget)).statusCode, label + ' before runner binds').toBe(401);
+                await runWithServerHttpBaseUrl(serverUrl, () => ensureSessionMachineAccessKeyBinding({
+                    serverUrl, token, sessionId: retained.id, machineId: successor.id,
+                }));
+                const sent = await verify(sessionTarget);
+                expect(sent.statusCode, label + ' after runner binds: ' + sent.body).toBe(200);
+                expect((await verify(sessionTarget, oldGuestKeys.secretKey)).statusCode, label + ' predecessor signer').toBe(401);
+                const unrelatedGrant = await mint({ kind: 'machine', machineId: unrelated.id });
+                const denied = await verify(sessionTarget, unrelatedKeys.secretKey, unrelatedGrant, unrelated.installationId!);
+                expect(denied.statusCode, label + ' unrelated signer').toBe(401);
+                await checkPendingRefusal(successor.id);
+                if (exercisesNamedModel) {
+                    const localId = crypto.randomUUID();
+                    const beforeTimeout = launches.get(retained.id) ?? 0;
+                    launchWithUnconfirmedOutcome.add(retained.id);
+                    const timedOut = await sendFromCli(localId);
+                    launchWithUnconfirmedOutcome.delete(retained.id);
+                    expect(launches.get(retained.id)).toBe(beforeTimeout + 1);
+                    expect(timedOut).toMatchObject({
+                        ok: false, admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' },
+                    });
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } })).toBe(0);
+                    expect(await readSavedModel()).toEqual(model('named'));
+                    await db.session.update({ where: { id: retained.id }, data: { ownerMetadata } });
+                }
+                const beforeSend = launches.get(retained.id) ?? 0;
+                const localId = crypto.randomUUID();
+                if (publication !== 'before Send') {
+                    const readAfterReady = new Promise<'waiting'>(resolve => {
+                        observeStoppedRead = url => {
+                            if (url.split('?')[0] === `/v2/sessions/${retained.id}` && launches.get(retained.id) === beforeSend + 1) {
+                                resolve('waiting');
+                            }
+                        };
+                    });
+                    const originalSend = sendFromCli(localId);
+                    expect.soft(await Promise.race([readAfterReady, originalSend]), label + ' Send waits after readiness').toBe('waiting');
+                    observeStoppedRead = undefined;
+                    expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } }),
+                        label + ' no input before publisher registration').toBe(0);
+                    if (publication === 'unpublished') {
+                        expect.soft(await originalSend, label + ' existing start deadline').toMatchObject({
+                            ok: false, admissionResult: { status: 'rejected', code: 'session_input_target_unavailable',
+                                failureCause: { errorCode: 'target_unavailable' } },
+                        });
+                        expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } }),
+                            label + ' no input after the wait ends').toBe(0);
+                        continue;
+                    }
+                    await registerRunner(successor.id, retained.id);
+                    expect.soft(await originalSend, label + ' original CLI Send').toMatchObject({
+                        ok: true, admissionResult: { status: 'accepted', localId },
+                    });
+                } else {
+                    attachOnSpawn.add(retained.id);
+                    expect.soft(await sendFromCli(localId), label + ' CLI Send').toMatchObject({
+                        ok: true, admissionResult: { status: 'accepted', localId },
+                    });
+                }
+                expect.soft(launches.get(retained.id), label + ' Send awaited one ready reply').toBe(beforeSend + 1);
+                expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } }), label + ' single durable input').toBe(1);
+                expect.soft((await pending(predecessor.id)).statusCode, label + ' former publisher').toBe(404);
+                expect(await db.accessKey.count({ where: { sessionId: retained.id, accountId: account.id } }), label).toBe(2);
+                expect(await db.session.findUniqueOrThrow({ where: { id: retained.id } })).toMatchObject({
+                    metadata: sharedMetadata,
+                });
+                if (exercisesNamedModel) expect(await readSavedModel()).toEqual(model('named'));
+            }
+        }
         if (sameRebuildAdmission) {
             // Public retry keeps the original reviewed request, but successful
             // replacement+fresh proof is not permission to destroy it again.
@@ -1139,7 +1552,7 @@ describe("managed acquisition durable authority", () => {
                 admittedInput: { replacementEnrollment: { machineId: enrolledGuest.id } },
                 cleanup: { disposition: 'unavailable', reason: 'manual_responsibility' },
             });
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ metadata: 'history-and-draft' });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ metadata: sessionMetadata });
         }
     });
 
@@ -2048,7 +2461,21 @@ describe("managed acquisition durable authority", () => {
         expect(await reportManagedIntent({ ...destroyCorrelation, result: { kind: 'unknown' }, observation: {
             observedAt: 50, availability: 'present', power: 'stopped',
         } })).toMatchObject({ machine: { nativeOperationRef, submittedNativeEffect: { requestId: 'destroy-custody-delete' } } });
-        const settled = await reportManagedIntent({ ...destroyCorrelation, result: { kind: 'confirmed' }, observation: {
+        const refused = await reportManagedIntent({ ...destroyCorrelation, result: { kind: 'refused', code: 'native_action_failed' } });
+        expect(refused.machine).toMatchObject({ allocation: 'bound', resource: retainedResource,
+            cleanup: { disposition: 'unavailable', reason: 'native_action_failed' } });
+        expect(refused.machine.submittedNativeEffect).toBeUndefined();
+        expect(refused.machine.nativeOperationRef).toBeUndefined();
+
+        const retry = { ...destroyCorrelation, expectedIntentRevision: 2, requestId: 'destroy-custody-retry' };
+        const submittedRetry = await submitManagedIntent(retry);
+        expect(submittedRetry).toMatchObject({ submitted: true, machine: { resource: retainedResource } });
+        expect(submittedRetry.machine.nativeOperationRef).toBeUndefined();
+        const ambiguousRetry = await reportManagedIntent({ ...retry, result: { kind: 'unknown' } });
+        expect(ambiguousRetry.machine.submittedNativeEffect).toMatchObject({ requestId: 'destroy-custody-retry' });
+        expect(ambiguousRetry.machine.nativeOperationRef).toBeUndefined();
+
+        const settled = await reportManagedIntent({ ...retry, result: { kind: 'confirmed' }, observation: {
             observedAt: 100, availability: 'absent',
         } });
         expect(settled).toMatchObject({ machine: { allocation: 'confirmed-absent' } });
@@ -2142,6 +2569,113 @@ describe("managed acquisition durable authority", () => {
         expect(lateReport.json()).toMatchObject({ machine: { id: created.machine.id, intentRevision: 2, controller: destination, resource } });
     });
 
+    it.each([
+        { incumbent: 'offline', deleting: true },
+        { incumbent: 'removed', deleting: true },
+        { incumbent: 'reinstalled', deleting: true },
+        { incumbent: 'revoked', deleting: true },
+        { incumbent: 'removed', deleting: false },
+        { incumbent: 'reinstalled', deleting: false },
+    ])('moves a bound computer from a $incumbent controller (waiting Delete: $deleting)', async ({ incumbent, deleting }) => {
+        const suffix = `move-${incumbent}-${deleting}`;
+        const { homeId, account, controller, controllerKeys, manifest, declaration, request } =
+            await createManagedComputeFixture(suffix, { location: 'cloud', stoppedBilling: 'billed' });
+        const created = await admitManagedAcquire(request);
+        const managedId = created.machine.id;
+        const acquisition = { homeId, managedId, controller, expectedIntentRevision: 0, requestId: request.input.requestId };
+        const resource = { contributionRef: request.input.input.selection.launch.provider, schemaVersion: 1, value: { id: `${suffix}-exact-id` } };
+        await submitManagedAcquire(acquisition);
+        await reportManagedAcquire({ ...acquisition, result: { kind: 'bound', resource } });
+        const old = { ...acquisition, expectedIntentRevision: 1, requestId: `${suffix}-delete` };
+        if (deleting) {
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: 'machines.managed.delete', requestId: old.requestId, input: { homeId, managedId,
+                    expectedRevision: 0, when: 'now', intent: 'delete', reviewedDependencies: true },
+            } });
+        }
+        const oldMachine = await db.machine.findUniqueOrThrow({ where: { id: controller.machineId } });
+        if (incumbent === 'removed') await db.machine.delete({ where: { id: controller.machineId } });
+        else await db.machine.update({ where: { id: controller.machineId }, data: { active: false,
+            ...(incumbent === 'reinstalled' ? { installationId: `${suffix}-new-installation` } : {}),
+            ...(incumbent === 'revoked' ? { revokedAt: new Date() } : {}),
+        } });
+
+        const destination = { machineId: `${suffix}-destination`, installationId: `${suffix}-destination-installation` };
+        const destinationKeys = tweetnacl.sign.keyPair();
+        await db.machine.create({ data: { id: destination.machineId, accountId: account.id, metadata: 'ciphertext', active: true,
+            installationId: destination.installationId, installationPublicKey: destinationKeys.publicKey, pluginMaterializationRevision: BigInt(1) } });
+        await db.pluginMachineMaterialization.create({ data: { accountId: account.id, serverIdentityId: homeId,
+            machineId: destination.machineId, materializationId: destination.installationId, pluginId: manifest.id,
+            version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
+            archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+
+        const move = { action: 'machines.managed.controller.update' as const, requestId: `${suffix}-move`, input: {
+            homeId, managedId, expectedIntentRevision: deleting ? 1 : 0, controller: destination, reviewedPendingEffects: true as const,
+        } };
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            const installed = incoming.url.endsWith('/admit-control') ? { externalActionExecutionAuthorized: true,
+                externalActionExecutionMachineId: destination.machineId, externalActionEffectActionId: move.action,
+                externalActionExecutionRequestId: move.requestId, externalActionExecutionCustodianAccountId: account.id } : {};
+            Object.assign(incoming, createAuthenticatedRouteRequest({ userId: account.id, ...installed }), { headers: incoming.headers });
+        });
+        registerManagedMachineRoutes(app);
+        onTestFinished(() => app.close());
+        const moved = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control', payload: move });
+        expect(moved.statusCode, moved.body).toBe(200);
+        const revision = move.input.expectedIntentRevision + 1;
+        expect(moved.json()).toMatchObject({ machine: { id: managedId, controller: destination, intentRevision: revision, resource } });
+        if (!deleting) return;
+
+        const purpose = { kind: 'creation-cleanup' } as const;
+        const post = (route: 'admit-policy' | 'submit-intent' | 'report-intent', correlation: typeof old,
+            privateKey: Uint8Array, fields: Record<string, unknown> = {}) => {
+            const path = `/v1/machines/managed/controller/${route}`;
+            const body = { ...correlation, ...fields };
+            const proof = createManagedPolicyProofV1({ correlation, purpose, resource, path, body,
+                custodianAccountId: account.id, privateKey });
+            return app.inject({ method: 'POST', url: path, payload: body,
+                headers: { [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(proof) } });
+        };
+        if (incumbent === 'offline') {
+            await db.machine.update({ where: { id: oldMachine.id }, data: { active: true } });
+            const returned = await post('submit-intent', old, controllerKeys.secretKey);
+            expect(returned.statusCode, returned.body).toBe(403);
+            expect(returned.json()).toMatchObject({ code: 'permission_denied' });
+        }
+        const next = { ...old, controller: destination, expectedIntentRevision: revision };
+        const admitted = await post('admit-policy', { ...next, requestId: `${suffix}-resume` }, destinationKeys.secretKey, { purpose });
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        const { requestId } = admitted.json<{ requestId: string }>();
+        const current = { ...next, requestId };
+        const submit = () => post('submit-intent', current, destinationKeys.secretKey);
+        const submitted = await submit();
+        expect(submitted.statusCode, submitted.body).toBe(200);
+        const submission = ManagedControllerSubmitOutputV1Schema.parse(submitted.json());
+        expect(submission.submitted).toBe(true);
+        const duplicate = await submit();
+        expect(duplicate.statusCode, duplicate.body).toBe(200);
+        expect(duplicate.json()).toMatchObject({ submitted: false });
+        const destroys: unknown[] = [];
+        let exists = incumbent !== 'removed';
+        const deletion = await executeManagedMachineDeleteIntent({ machine: ManagedMachineFullV1Schema.parse(submission.machine),
+            async invoke(role, body) {
+                expect(body).toEqual({ resource: resource.value });
+                if (role === 'inspect') return { observedAt: Date.now(), availability: exists ? 'present' : 'absent' };
+                expect(role).toBe('destroy');
+                destroys.push(body);
+                if (!exists) return { kind: 'unknown' };
+                exists = false;
+                return { kind: 'confirmed' };
+            } });
+        const settled = await post('report-intent', current, destinationKeys.secretKey, deletion);
+        expect(settled.statusCode, settled.body).toBe(200);
+        expect(settled.json()).toMatchObject({ machine: { allocation: 'confirmed-absent', resource,
+            observation: { availability: 'absent' }, controller: destination } });
+        expect(destroys).toEqual([{ resource: resource.value }]);
+    });
+
     it('clears acquisition custody on bind without losing a later accepted Delete handle', async () => {
         const { homeId, account, controller, manifest, request, launch, native } = await createManagedComputeFixture('bound-acquisition-custody');
         const nativeOperation = defineProtocolObject({ request: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' });
@@ -2213,6 +2747,58 @@ describe("managed acquisition durable authority", () => {
         expect(await reportManagedAcquire({ ...originalCleanup, result: { kind: 'bound', resource } }))
             .toMatchObject({ machine: { allocation: 'bound', resource, nativeOperationRef: deleteHandle,
                 submittedNativeEffect: { intent: 'delete' } } });
+    });
+
+    it('replays an admitted retention Delete through signed cleanup and submits it once', async () => {
+        const { homeId, account, controller, controllerKeys, input, request } = await createManagedComputeFixture('resume-retention-delete');
+        const created = await admitManagedAcquire({ ...request, input: { ...request.input, input: { ...input,
+            selection: { ...input.selection, retention: { kind: 'deadline', at: 1, effect: 'delete' } } } } });
+        const original = { homeId, controller, managedId: created.machine.id, expectedIntentRevision: 0, requestId: request.input.requestId };
+        const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'retained-resource' } };
+        await submitManagedAcquire(original);
+        await reportManagedAcquire({ ...original, result: { kind: 'bound', resource } });
+
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            Object.assign(incoming, createAuthenticatedRouteRequest({ userId: account.id }), { headers: incoming.headers });
+        });
+        registerManagedMachineRoutes(app);
+        onTestFinished(() => app.close());
+        const post = (route: string, correlation: typeof original, purpose: { kind: 'retention' | 'creation-cleanup' },
+            result?: { kind: 'refused'; code: 'cancelled' }) => {
+            const path = `/v1/machines/managed/controller/${route}`;
+            const body = { ...correlation, ...(route === 'admit-policy' ? { purpose } : {}), ...(result ? { result } : {}) };
+            return app.inject({ method: 'POST', url: path, payload: body, headers: { [MANAGED_POLICY_PROOF_HEADER]:
+                encodeManagedPolicyProofV1(createManagedPolicyProofV1({ correlation, purpose, resource,
+                    custodianAccountId: account.id, path, body, privateKey: controllerKeys.secretKey })) } });
+        };
+        const admittedRequestId = 'admitted-retention-delete';
+        const admitted = await post('admit-policy', { ...original, requestId: admittedRequestId }, { kind: 'retention' });
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(admitted.json()).toMatchObject({ requestId: admittedRequestId, machine: { intentRevision: 1, desired: 'delete' } });
+
+        const current = { ...original, expectedIntentRevision: 1, requestId: admittedRequestId };
+        const cleanup = { kind: 'creation-cleanup' } as const;
+        for (const requestId of ['first-recovery', 'second-recovery']) {
+            const replay = await post('admit-policy', { ...current, requestId }, cleanup);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ requestId: admittedRequestId, replayed: true, machine: { intentRevision: 1 } });
+        }
+        for (const submitted of [true, false]) {
+            const response = await post('submit-intent', current, cleanup);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ submitted, machine: {
+                submittedNativeEffect: { requestId: admittedRequestId, intent: 'delete', intentRevision: 1 },
+            } });
+        }
+
+        const stopped = await post('report-intent', current, cleanup, { kind: 'refused', code: 'cancelled' });
+        expect(stopped.statusCode, stopped.body).toBe(200);
+        expect(stopped.json()).toMatchObject({ machine: { allocation: 'bound', cleanup: { disposition: 'unavailable', reason: 'cancelled' } } });
+        expect(stopped.json().machine.submittedNativeEffect).toBeUndefined();
+        const afterStop = await post('admit-policy', { ...current, requestId: 'after-stop' }, cleanup);
+        expect(afterStop.statusCode, afterStop.body).toBe(409);
     });
 
     it('authenticates policy follow-ups after guest retirement without accepting a user Action request', async () => {
@@ -2482,7 +3068,8 @@ describe("managed acquisition durable authority", () => {
         });
     });
 
-    it("creates one durable reviewed allocation through the real current provisioner declaration", async () => {
+    it("creates one durable reviewed allocation and projects a zero idle delay", async () => {
+        const idleDelay = 0;
         const { homeId, account, controller, controllerKeys, manifest, declaration, input, request, launch, native } = await createManagedComputeFixture('first', { location: 'cloud', stoppedBilling: 'billed' });
         const created = await admitManagedAcquire(request);
         expect(created).toMatchObject({ replayed: false, machine: { allocation: "unsubmitted", custodianAccountId: account.id } });
@@ -2518,12 +3105,12 @@ describe("managed acquisition durable authority", () => {
             retention: { kind: 'unused' as const, afterMs: 17, effect: 'delete' as const }, wakeOnAcceptedMessage: true,
         } };
         await expect(admitManagedControl({ ...control, input: policyEdit })).rejects.toMatchObject({ code: 'provider_unavailable' });
-        const stopped = await admitManagedControl({ ...control, input: { action: 'machines.managed.power.set', requestId: 'stop-request', input: { homeId, managedId: created.machine.id, when: 'after-idle', intent: 'stop', afterMs: 17.5 } } });
-        expect(stopped.machine).toMatchObject({ id: created.machine.id, intentRevision: 1, desired: 'stop', desiredWhen: 'after-idle', desiredAfterMs: 17.5, resource });
+        const stopped = await admitManagedControl({ ...control, input: { action: 'machines.managed.power.set', requestId: 'stop-request', input: { homeId, managedId: created.machine.id, when: 'after-idle', intent: 'stop', afterMs: idleDelay } } });
+        expect(stopped.machine).toMatchObject({ id: created.machine.id, intentRevision: 1, desired: 'stop', desiredWhen: 'after-idle', desiredAfterMs: idleDelay, resource });
         expect(stopped.machine.observation?.power).not.toBe('stopped');
         const stoppedCorrelation = { ...correlation, expectedIntentRevision: 1, requestId: 'stop-request' };
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({
-            desiredAfterMs: 17.5,
+            desiredAfterMs: idleDelay,
             admittedActionRequestId: request.input.requestId,
             admittedInput: { computeInput: input, continuation: { requestEnvelopeDigest: request.requestEnvelopeDigest },
                 currentAdmission: { kind: 'control', request: { action: 'machines.managed.power.set', requestId: 'stop-request' } } },
@@ -3293,12 +3880,15 @@ describe("managed acquisition durable authority", () => {
             const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
             const listed = await executor.execute('machines.managed.list', { homeId }, context);
             expect(listed).toMatchObject({ ok: true, result: { machines: [{ id: row.id,
-                allocation: 'unsubmitted', creationState: 'active', desired: 'start', intentRevision: 0 }] } });
+                allocation: 'unsubmitted', creationState: 'active', desired: 'start', intentRevision: 0,
+                retention: { kind: 'until-delete' } }] } });
             expect(JSON.stringify(listed)).not.toContain('futureStoredMember');
             expect(await executor.execute('machines.managed.cancel', cancel, context)).toMatchObject({ ok: true,
                 result: { machine: { id: row.id, creationState: 'canceled', allocation: 'confirmed-absent', intentRevision: 1 } } });
         } finally { restoreHttp(); await app.close(); }
-        expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedActionRequestId).toBe("reader-request");
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+            admittedActionRequestId: "reader-request", retention: { kind: "until-delete", futureStoredMember: true },
+        });
         await expect(cancelManagedCreation({ actorAccountId: manager.id, input: cancel })).rejects.toMatchObject({ code: "intent_changed" });
         expect((await db.account.findUniqueOrThrow({ where: { id: viewer.id } })).seq).toBe(0);
         expect((await db.account.findUniqueOrThrow({ where: { id: manager.id } })).seq).toBeGreaterThan(0);

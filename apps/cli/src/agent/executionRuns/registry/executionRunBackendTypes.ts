@@ -1,4 +1,10 @@
 export type ExecutionRunBackendStartContext = Readonly<{
+  publishDetachedRunTranscript?: import('@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher').ExecutionRunTranscriptPublisher;
+  /** The Run was previously admitted. A fresh Run with a provider session handle does not set this. */
+  reopeningRetainedRun?: true;
+  /** Requester material opened by the admitted installation and held by this runtime. */
+  broughtContent?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').RestrictedRunStartContentV1;
+  broughtMcpOperation?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   cwd?: string;
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   allowedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['allowedTools'];
@@ -6,8 +12,11 @@ export type ExecutionRunBackendStartContext = Readonly<{
   intentInput?: unknown;
   /** The Run's admitted instructions: its Role's text with the person's own words. */
   instructions?: string;
+  /** Existing Account admission projected to a finite Review plugin. */
+  admittedRequesterAccountId?: string;
   /** Host-only private custody for native finite Review work files. */
   openReviewWork?: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest, { kind: 'create' }>['openReviewWork'];
+  prepareMemberReviewWork?: (member: import('@/daemon/agentIsolation/agentIsolationNativeIdentity').AgentIsolationMemberNativeIdentity) => Promise<import('@/daemon/executionRunRegistry').OpenedMemberFiniteReviewWork>;
   /** Host-admitted parent source for the first bounded side-question open. */
   sideQuestionNativeFork?: Readonly<{
     source: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest, { kind: 'fork' }>['source'];

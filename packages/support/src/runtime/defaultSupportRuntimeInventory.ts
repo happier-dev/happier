@@ -1,4 +1,5 @@
 import * as cliHappierRuntime from '@happier-dev/cli-common/happierRuntime';
+import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports/sanitize';
 import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -129,8 +130,8 @@ function mapService(
         ring: entry.ring,
         status: entry.running ? 'running' : entry.installed ? 'installed' : 'missing',
         scope: entry.scope,
-        serverUrl: entry.serverUrl ?? null,
-        publicServerUrl: entry.publicServerUrl ?? null,
+        serverUrl: sanitizeBugReportUrl(entry.serverUrl) ?? null,
+        publicServerUrl: sanitizeBugReportUrl(entry.publicServerUrl) ?? null,
     };
 }
 

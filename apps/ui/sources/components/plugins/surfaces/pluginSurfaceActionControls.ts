@@ -17,13 +17,16 @@ import { getActionSpec, PluginInvocableActionIdSchema } from '@happier-dev/proto
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
-import { projectDeploymentReadAdmissionV1, readDeploymentTelemetryEnvironmentAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { readDeploymentTelemetryEnvironmentAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
+import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizePluginUiMountedContributedActionReferenceV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from './createPluginSurfaceHostApi';
 import type { PluginSurfaceContributedActionDescriptorResolver, PluginSurfaceHostActionBinding } from './pluginSurfaceActionDispatch';
 import { randomUUID } from '@/platform/randomUUID';
@@ -33,7 +36,20 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
-import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
+
+async function readMountedDaemonActionReview(input: unknown, declaration: PluginUiActionProjection | null | undefined) {
+    const [{ readContributedActionReview }, { projectTargetActionApprovalInput }, { projectedActionToDefinition }] = await Promise.all([
+        import('@happier-dev/protocol/actions/executor/approvalPreparation'),
+        import('@happier-dev/protocol/actions/actionApprovalPresentation'),
+        import('@/components/appShell/currentUiContext/contributedActionDefinition'),
+    ]);
+    const definition = declaration ? projectedActionToDefinition(declaration, null) : undefined;
+    const review = readContributedActionReview({ listContributedActionDefinitions: () => definition ? [definition] : [] }, input);
+    if (!review) return undefined;
+    const projected = projectTargetActionApprovalInput(input, [...review.secretInputPaths,
+        ...(declaration?.secretInputPaths ?? []).map(path => `input.${path}`)]);
+    return projected ? { input: projected.input, preview: { actionArgs: projected.input, contributedAction: review.presentation } } : undefined;
+}
 
 export type MountedPluginActionControl = Readonly<{
     id: string;
@@ -83,7 +99,7 @@ function resolveMountedControlAction(pluginId: string, action: PluginUiMountedAc
         callerPluginId: pluginId, action,
     });
     const environmentDatabaseCandidate = contributed !== null && isDatabaseActionIdV1(formatQualifiedPluginActionId(contributed));
-    return { hostId, contributed, environmentDatabaseCandidate };
+    return { reference: action, hostId, contributed, environmentDatabaseCandidate };
 }
 
 type Binding = {
@@ -130,6 +146,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     hostAction: PluginSurfaceHostActionBinding;
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     readMountedActionMachineId?(occurrenceId?: string): string | undefined;
+    resolveMountedActionMachine?(action: PluginContributionIdentityV1, signal: AbortSignal):
+        Promise<Readonly<{ machineId: string }> | Readonly<{ error: string; errorCode: string }> | undefined>;
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     projectionScope?: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
@@ -140,6 +158,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     /** Set while another person's computer supplies the page's code, which then reaches only that computer. */
     readForeignPage?(): ActionExecutorContext['foreignPage'];
     canManageActions?(): boolean;
+    /** The mount's own decision for a person who can use the Machine but not manage it. */
+    isActionAdmittedWithoutManage?(action: PluginUiMountedActionReferenceV1): boolean;
     captureCurrentBinding(): () => boolean;
 }>): PluginSurfaceActionControls {
     const controls = new Map<string, Binding>();
@@ -147,19 +167,27 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     const inline = new Map<string, number>();
     let snapshot: readonly MountedPluginActionControl[] = Object.freeze([]);
     let slotSnapshot: readonly MountedPluginActionControl[] = snapshot;
-    let environmentSnapshot = snapshot;
-    let environmentSlotSnapshot = snapshot;
-    const readVisible = (all: typeof snapshot, environment: typeof snapshot) =>
-        all.length === environment.length || input.canManageActions?.() !== false ? all : environment;
-    const canPresent = (action: Binding['action']) => action.environmentDatabaseCandidate || input.canManageActions?.() !== false;
+    const canPresentWithoutManage = (action: Binding['action']) => action.environmentDatabaseCandidate
+        || input.isActionAdmittedWithoutManage?.(action.reference) === true;
+    const canPresent = (action: Binding['action']) => input.canManageActions?.() !== false || canPresentWithoutManage(action);
+    /** Keeps the same list while the same controls are visible. */
+    const createVisibleReader = () => {
+        let visible = snapshot;
+        return (all: typeof snapshot) => {
+            if (all.length === 0 || input.canManageActions?.() !== false) return all;
+            const next = all.filter(view => canPresentWithoutManage(controls.get(view.id)!.action));
+            if (next.length === all.length) return all;
+            if (next.length !== visible.length || next.some((view, index) => view !== visible[index])) visible = Object.freeze(next);
+            return visible;
+        };
+    };
+    const readVisible = createVisibleReader();
+    const readVisibleSlot = createVisibleReader();
     let disposed = false;
     const current = () => !disposed && !input.signal.aborted && input.isCurrent();
     const publish = () => {
         snapshot = Object.freeze([...controls.values()].map(binding => binding.view));
         slotSnapshot = inline.size === 0 ? snapshot : Object.freeze(snapshot.filter(view => !inline.has(view.id)));
-        environmentSnapshot = Object.freeze(snapshot.filter(view => controls.get(view.id)!.action.environmentDatabaseCandidate));
-        environmentSlotSnapshot = inline.size === 0 ? environmentSnapshot
-            : Object.freeze(environmentSnapshot.filter(view => !inline.has(view.id)));
         for (const listener of listeners) listener();
     };
     const placeInline = (id: string) => {
@@ -238,7 +266,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     };
 
     // The one person-admission path, shared by slot buttons and host inline editors.
-    const execute = async ({ hostId, contributed }: Binding['action'], preparation: PluginUiActionControlPreparationV1,
+    const execute = async ({ hostId, contributed, environmentDatabaseCandidate }: Binding['action'], preparation: PluginUiActionControlPreparationV1,
         signal: AbortSignal, requestId: string, reviewedInput?: PluginUiJsonValueV1): Promise<PluginUiActionControlExecutionV1> => {
         let execution: PluginUiActionControlExecutionV1;
         if (!hostId?.success && !contributed) execution = { ok: false, errorCode: 'invalid_action', error: 'invalid_action' };
@@ -252,20 +280,16 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             // Account declaration and Administration selection can find its Machine.
             // The Action front door still admits the exact contributor and occurrence.
             let machineId: string | undefined;
+            let actionOperands = preparation.input;
             const carrierTarget = contributed && !foreignContribution
                 ? resolveEnvironmentDatabaseSurfaceActionTarget(input.environmentDatabaseTarget, contributed, preparation.input, 'pressedControl')
-                : undefined;
-            const telemetryCarrier = contributed && !foreignContribution && input.accountLifetime
-                ? readEnvironmentTelemetryActionCarrier(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
-                    { action: contributed, input: preparation.input }), preparation.input)
                 : undefined;
             // The Action's explicit Environment also owns placement when another
             // plugin presents its control, such as a source write in Triage.
             const issueTransition = contributed
                 && formatQualifiedPluginActionId(contributed) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
                 ? readDeploymentTelemetryEnvironmentAddressV1(preparation.input) : undefined;
-            const issueEnvironment = issueTransition?.success ? issueTransition.data
-                : telemetryCarrier?.kind === 'issueOccurrences' ? telemetryCarrier : undefined;
+            const issueEnvironment = issueTransition?.success ? issueTransition.data : undefined;
             if (carrierTarget) {
                 machineId = carrierTarget.machineId;
                 occurrenceId = undefined;
@@ -279,10 +303,12 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                     return { ok: false, errorCode: code, error: code, effectAttempted: false,
                         ...(requestId ? { requestId } : {}), ...(failureCause ? { failureCause } : {}) };
                 }
-                machineId = read.value.items[0]?.telemetryMachineId ?? undefined;
-                if (!machineId) return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable', effectAttempted: false };
-                // The selected Collector supplies the exact current write declaration.
-                if (issueTransition?.success) occurrenceId = undefined;
+                const environment = read.value.items[0];
+                if (!environment?.telemetryMachineId) return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable', effectAttempted: false };
+                machineId = environment.telemetryMachineId;
+                occurrenceId = undefined;
+                // The admitted Environment supplies the portable Home address used by the Collector.
+                actionOperands = projectNativeJsonValueForTransport({ ...readRecord(preparation.input), serverId: environment.serverId });
             } else if (foreignContribution) {
                 const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
                 if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;
@@ -293,6 +319,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 }
             } else if (contributed && (!declaration || occurrenceId)) {
                 machineId = input.readMountedActionMachineId?.(occurrenceId);
+                if (!machineId && occurrenceId === undefined && input.resolveMountedActionMachine) {
+                    const resolved = await input.resolveMountedActionMachine(contributed, signal);
+                    if (resolved && 'error' in resolved) {
+                        return { ok: false, errorCode: resolved.errorCode, error: resolved.error, effectAttempted: false };
+                    }
+                    machineId = resolved?.machineId;
+                }
             }
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
             // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.
@@ -323,7 +356,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             const actionId = hostId?.success ? hostId.data : ACTION_INVOKE_ACTION_ID_V1;
             const actionInput = hostId?.success ? preparation.input : { action: contributed!,
                 ...(machineId && occurrenceId ? { expectedContributorOccurrenceId: occurrenceId } : {}),
-                ...(preparation.input === undefined ? {} : { input: preparation.input }) };
+                ...(actionOperands === undefined ? {} : { input: actionOperands }) };
             const foreignPage = input.readForeignPage?.();
             const foreignPageRefusal = foreignPage && readForeignPageRefusalV1(actionId, actionInput, { foreignPage,
                 expectedContributedActionOccurrenceId: machineId === foreignPage.machineId ? occurrenceId : undefined });
@@ -331,9 +364,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 effectAttempted: false, error: t('pluginRuntime.pageFromOtherComputer') };
             // The page wrote this button's words and chose what it does. On another person's computer the
             // press is not a yes to that, so the App shows the real Action first.
-            const asksFirst = !isReview && !input.isPageFromOwnComputer()
-                && (hostId?.success ? getActionSpec(hostId.data).safety : behavior?.dangerLevel) !== 'safe';
-            const dispatch = isReview || asksFirst ? input.hostAction.execute.confirmed : input.hostAction.execute;
+            const ownComputer = input.isPageFromOwnComputer();
+            const daemonAction = contributed && (declaration ? declaration.execution.target === 'daemon' : Boolean(behavior));
+            const daemonRead = daemonAction && behavior && pluginActionDeclarationIsReadOnlyForInput(behavior, actionOperands);
+            const asksFirst = !ownComputer && !daemonRead && (isReview ? daemonAction
+                : (hostId?.success ? getActionSpec(hostId.data).safety : behavior?.dangerLevel) !== 'safe');
+            // A reviewed Account Action asks at its receiving executor.
+            const dispatch = (isReview && ownComputer) || asksFirst ? input.hostAction.execute.confirmed : input.hostAction.execute;
             const accountScope = input.accountLifetime?.scope;
             if (!dispatch || asksFirst && !accountScope) {
                 return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
@@ -343,7 +380,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                     import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/actionConfirmationPresenter')]);
                 const account = await captureLazyActionAccountContext(accountScope.serverId, signal, undefined, accountScope);
                 try {
-                    if (!await createActionConfirmationPresenter(account)({ actionId, input: actionInput, context: { ...context, signal } })) {
+                    const review = daemonAction ? await readMountedDaemonActionReview(actionInput, declaration) : undefined;
+                    if (daemonAction && (isReview || environmentDatabaseCandidate) && !review) {
+                        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false };
+                    }
+                    if (!await createActionConfirmationPresenter(account)({
+                        actionId, input: review?.input ?? actionInput, preview: review?.preview, context: { ...context, signal },
+                    })) {
                         return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
                     }
                 } finally { account.dispose(); }
@@ -460,8 +503,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     };
     input.signal.addEventListener('abort', dispose, { once: true });
     return Object.freeze({ projectionScope: input.projectionScope,
-        getSnapshot: () => readVisible(snapshot, environmentSnapshot),
-        getSlotSnapshot: () => readVisible(slotSnapshot, environmentSlotSnapshot), placeInline, subscribe: (listener: () => void) => {
+        getSnapshot: () => readVisible(snapshot),
+        getSlotSnapshot: () => readVisibleSlot(slotSnapshot), placeInline, subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => { listeners.delete(listener); };
     }, handleRequest, press, commit, invalidatePreparations: () => {

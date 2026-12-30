@@ -3,9 +3,22 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { workStatusGlyphColor } from '@/components/work/status/workStatusTreatment';
+import type { TranslationKey } from '@/text/i18n';
 import type { ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
 
 const DOT_SIZE = 8;
+
+/** The words beside the dot, shared by every place that lists a service. */
+export const SERVICE_STATUS_LABEL_KEYS: Readonly<Record<ServiceRowStatus, TranslationKey>> = {
+    loading: 'common.loading',
+    running: 'localServices.rowStatus.running',
+    starting: 'localServices.rowStatus.starting',
+    stopping: 'localServices.rowStatus.stopping',
+    stale: 'localServices.rowStatus.stale',
+    stopped: 'localServices.rowStatus.stopped',
+    failed: 'localServices.rowStatus.failed',
+    unavailable: 'localServices.rowStatus.unavailable',
+};
 
 /**
  * How a service's status reads as a dot.

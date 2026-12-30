@@ -155,7 +155,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   );
   // The PR qualifier is said once for the band: rows carry PR facts only when some project has one.
   const anyLinked = summary.projects.some((row) => row.outcomes.length > 0);
-  const allocationRead = props.slice.workSummary?.pullRequestsRead === true;
+  const allocationRead = linksNotice.state === 'observed';
   const noneLinked = !anyLinked && summary.allocated === 0 && summary.total !== null && summary.total > 0;
   const showAllocationParts = allocationRead && !noneLinked;
   // The Usage page owns progress for its shared Work reads. The ledger still owns off-page progress and the settled result.
@@ -220,7 +220,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   const branchHead = (row: UsageWorkBranchRow) =>
     `${t('usage.board.work.commit')} ${usageWorkShortCommit(row.branch.branch.headSha)}`;
   const branchPullRequests = (row: UsageWorkBranchRow) => row.linkedPullRequests.map(usageWorkPullRequestTitle).join(' · ')
-    || t('usage.board.work.noOutcome');
+    || (allocationRead ? t('usage.board.work.noOutcome') : '');
   // A narrow card keeps a branch row's session count and diff; where it ran, its cost per session, commit and PRs open with
   // the row (its detail lists the commits), so the meta never wraps onto two cut lines (USAGE-DESIGN-PASS-57 #9).
   const branchCells = (row: UsageWorkBranchRow, withProject: boolean) => {
@@ -415,7 +415,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           { label: t('usage.board.work.projectColumn') },
           { label: t('usage.board.work.agentsUsedColumn'), marks: true },
           { label: t('usage.board.work.funnelSessions') },
-          ...(linkedColumns || projects.some((row) => row.outcomes.length > 0) ? [{ label: t('usage.board.work.linkedPrs') }] : []),
+          ...(anyLinked ? [{ label: t('usage.board.work.linkedPrs') }] : []),
           ...(linkedColumns ? [{ label: t('usage.board.work.notLinked'), priority: 'secondary' as const }] : []),
           { label: metricLabel, proportion: true },
         ]}
@@ -434,7 +434,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           projectWhere(row.projectKey),
           identityNames(row),
           row.sessionIds.length,
-          ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0) ? [row.outcomes.length] : []),
+          ...(anyLinked ? [allocationRead || row.outcomes.length > 0 ? row.outcomes.length : '—'] : []),
           ...(linkedColumns ? [notLinkedCell(row)] : []),
           cell(row.amount, row.moneyBasis),
         ])}
@@ -443,7 +443,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           allocationStatus && !stateSaidAbove ? `${t('usage.board.work.allProjects')} · ${allocationStatus}` : t('usage.board.work.allProjects'),
           '',
           new Set(summary.projects.flatMap((row) => row.sessionIds)).size,
-          ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0)
+          ...(anyLinked
             ? [new Set(summary.projects.flatMap((row) => row.outcomes.map((outcome) => outcome.key))).size] : []),
           // The unlinked part reads as the rows' own figure under its header.
           ...(linkedColumns ? [format(summary.unallocated, summary.unallocatedBasis)] : []),

@@ -6,6 +6,7 @@ import { readStoredCredentialsForServerId } from '@/persistence';
 import { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { SessionLifecycleActionHandler, SessionLifecycleMachineDeps, SessionLifecycleMachineHandlers } from './sessionLifecycleTypes';
+import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
 
 export async function isRequesterSessionLifecycleCurrent(sessionId: string,
@@ -41,6 +42,26 @@ export async function startSessionWithOwnRequester<T>(params: Readonly<{
     } catch (error) { await prepared.cleanupOnFailure(); throw error; }
 }
 
+export function createRequesterReplaySummaryExecution(
+    sessionId: string,
+    requester: AdmittedRequesterSessionBootstrap | undefined,
+    startsOnInstalledSignIn: boolean,
+    signal?: AbortSignal,
+): NonNullable<Parameters<typeof buildReplaySeededSpawnRecipe>[0]['summaryExecution']> {
+    return {
+        ...(signal ? { signal } : {}),
+        ...(requester && !startsOnInstalledSignIn ? {
+            sessionId,
+            credentials: requester.credentials,
+            requester: {
+                machineId: requester.attribution.machineId,
+                home: { serverId: requester.attribution.serverId, serverApiUrl: requester.serverHttpBaseUrl },
+                savedSecretOperationContext: requester.savedSecretOperationContext,
+            },
+        } : {}),
+    };
+}
+
 /** The existing custody owner admits a fresh child; parent custody is never rebound. */
 export async function runRequesterSessionLifecycle<T>(params: Readonly<{
     sessionId: string;
@@ -51,6 +72,7 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
     refused(): T;
     run(input: Readonly<{
         requester: NonNullable<Parameters<SessionLifecycleActionHandler>[1]>['requesterSessionBootstrap'];
+        startsOnInstalledSignIn: boolean;
         spawnSession: SessionLifecycleMachineHandlers['spawnSession'];
         isCurrent(): Promise<boolean>;
     }>): Promise<T>;
@@ -62,10 +84,12 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
     const foreign = params.context?.machineAdmission
         && params.context.machineAdmission.actorAccountId !== params.context.machineAdmission.custodianAccountId;
     if (!requester) return foreign ? params.refused() : await params.run({ requester: undefined,
+        startsOnInstalledSignIn: true,
         spawnSession: startupSpawnSession, isCurrent: async () => !params.context?.signal?.aborted });
     const isCurrent = () => isRequesterSessionLifecycleCurrent(params.sessionId, params.context);
     if (!await isCurrent()) return params.refused();
-    const ordinary = await startsOnInstalledSignIn(await readStoredCredentialsForServerId(requester.attribution.serverId), requester);
+    const ordinary = !foreign && requester.allowNativeAccountCredentials
+        && await startsOnInstalledSignIn(await readStoredCredentialsForServerId(requester.attribution.serverId), requester);
     const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = options => ordinary
         ? startupSpawnSession({ ...options, requesterWorkAttributionV1: requester.attribution })
         : startSessionWithOwnRequester<SpawnSessionResult>({ parent: requester, context: params.context, isCurrent,
@@ -73,5 +97,5 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
                 errorMessage: 'Requester Session authority is unavailable' }),
             start: own => startupSpawnSession({ ...options, requesterSessionBootstrap: own, requesterWorkAttributionV1: own.attribution }) });
     return await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
-        () => params.run({ requester, spawnSession, isCurrent }));
+        () => params.run({ requester, startsOnInstalledSignIn: ordinary, spawnSession, isCurrent }));
 }

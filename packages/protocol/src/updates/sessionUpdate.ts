@@ -2,7 +2,7 @@ import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js
 import { HomeSessionLifecycleReasonSchema } from '../sessions/metadata/sessionDisplaySchemasV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SessionViewerProjectionV1Schema } from '../sessions/personal/viewer.js';
+import { RemainingNativeRequestCountsV1Schema, SessionViewerProjectionV1Schema } from '../sessions/personal/viewer.js';
 import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { TurnIdSchema } from '../sessions/idsV1.js';
 import { SessionTurnAuthorityInputV1Schema } from '../sessions/turns/sessionTurnV1.js';
@@ -29,10 +29,12 @@ export const SessionUpdateBodySchema = lazyZodSchema(() => {
     lastViewedSessionSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
     unreadSince: z.optional(z.nullable(timestamp())),
     viewer: z.optional(SessionViewerProjectionV1Schema),
+    remainingNativeRequestCountsV1: z.optional(RemainingNativeRequestCountsV1Schema),
     pendingPermissionRequestCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingUserActionRequestCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingRequestObservedAt: z.optional(z.nullable(timestamp())),
     newAgentRequests: z.optional(z.array(SessionNewAgentRequestV1Schema)),
+    newAgentRequestCreatedAtById: z.optional(z.record(z.string(), timestamp())),
     latestReadyEventSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     latestReadyEventAt: z.optional(z.nullable(timestamp())),
     latestReadyEventLocalId: z.optional(z.string().check(z.minLength(1))),

@@ -1255,15 +1255,32 @@ describe('Oh My Pi public External Sessions contribution', () => {
       ]));
 
       await appendFile(sessionFilePath, appendBytes);
-      const after = await reader.readAfterTranscript({ ...linked, cursor: before.value.tailCursor });
-      if (!after.ok || after.value.outcome !== 'advanced') throw new Error('Expected the native resume to advance');
-      expect.soft(after.value.items).toHaveLength(2);
-      expect.soft(after.value.items[1]).toMatchObject({
-        raw: { role: 'agent', content: { data: { type: 'message', message: 'EXTERNAL_READER_REPLY_SECOND' } } },
+      const bookkeeping = {
+        items: [],
+        diagnostics: [{ code: 'non_transcript_record_skipped', severity: 'benign', count: 1 }],
+      };
+      const expectedPages = [
+        { ...bookkeeping, hasMore: true },
+        { items: [{ raw: { role: 'user' } }], hasMore: true },
+        { items: [{
+          raw: { role: 'agent', content: { data: { type: 'message', message: 'EXTERNAL_READER_REPLY_SECOND' } } },
+        }], hasMore: true },
+        { ...bookkeeping, hasMore: false },
+      ];
+      let cursor = before.value.tailCursor;
+      for (const expected of expectedPages) {
+        const after = await reader.readAfterTranscript({ ...linked, cursor, maxItems: 1 });
+        if (!after.ok || after.value.outcome !== 'advanced') throw new Error('Expected the native resume to advance');
+        expect(after.value).toMatchObject(expected);
+        expect(after.value.nextCursor).not.toBe(cursor);
+        expect(after.value.diagnostics ?? []).not.toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: 'external_sessions_transcript_unsupported_record' }),
+        ]));
+        cursor = after.value.nextCursor;
+      }
+      await expect(reader.readAfterTranscript({ ...linked, cursor, maxItems: 1 })).resolves.toEqual({
+        ok: true, value: { outcome: 'already_current' },
       });
-      expect.soft(after.value.diagnostics ?? []).not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ code: 'external_sessions_transcript_unsupported_record' }),
-      ]));
     } finally { await kit.dispose(); }
   });
 
@@ -1292,6 +1309,34 @@ describe('Oh My Pi public External Sessions contribution', () => {
     await appendFile(transcriptPath, jsonlLine({ type: 'message', id: 'next', parentId: 'model',
       message: { role: 'user', content: 'after' } }));
     expect(await contribution.readAfterTranscript({ ...request, cursor: after.value.nextCursor })).toMatchObject({
+      ok: true, value: { outcome: 'advanced', items: [{ raw: { role: 'user', content: { text: 'after' } } }] },
+    });
+  });
+
+  it.each([
+    { type: 'message', message: { role: 'assistant', content: [], stopReason: 'aborted' } },
+    { type: 'branch_summary', fromId: 'root', summary: 'selected branch' },
+  ])('advances past a complete zero-row $type and follows its child', async entry => {
+    const agentDir = await createAgentDir();
+    const remoteSessionId = 'skip-complete-entry';
+    const transcriptPath = await writeTranscript({ agentDir, remoteSessionId, records: [
+      { type: 'session', id: remoteSessionId },
+      { type: 'message', id: 'root', parentId: null, message: { role: 'user', content: 'before' } },
+    ] });
+    const contribution = createOhMyPiExternalSessionsContribution({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    const request = { ...invocation(), source: { kind: 'ohMyPiAgentDir' as const, agentDir, sessionFilePath: transcriptPath },
+      remoteSessionId, direction: 'older' as const, maxItems: 10 };
+    const initial = await contribution.pageTranscript(request);
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Missing initial tail');
+    await appendFile(transcriptPath, jsonlLine({ ...entry, id: 'skipped', parentId: 'root' }));
+    const skip = await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    expect(skip).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [], diagnostics: [{
+      code: 'non_transcript_record_skipped', severity: 'benign', count: 1,
+    }] } });
+    if (!skip.ok || skip.value.outcome !== 'advanced') throw new Error('Missing skip continuation');
+    await appendFile(transcriptPath, jsonlLine({ type: 'message', id: 'next', parentId: 'skipped',
+      message: { role: 'user', content: 'after' } }));
+    expect(await contribution.readAfterTranscript({ ...request, cursor: skip.value.nextCursor })).toMatchObject({
       ok: true, value: { outcome: 'advanced', items: [{ raw: { role: 'user', content: { text: 'after' } } }] },
     });
   });

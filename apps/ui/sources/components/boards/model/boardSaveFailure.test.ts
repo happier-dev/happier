@@ -11,14 +11,15 @@ const rename = (boardId: string): WorkBoardIntentV1 => ({ kind: 'update', boardI
 describe('resolveBoardSaveFailure', () => {
     it('shows a refused save on the board it was for, and nowhere else', () => {
         const failure = { intent: rename('b1'), reason: 'unavailable' as const };
-        expect(resolveBoardSaveFailure({ pending: [], failure }, 'b1')).toBe(failure);
-        expect(resolveBoardSaveFailure({ pending: [], failure }, 'b2')).toBeNull();
-        expect(resolveBoardSaveFailure({ pending: [], failure: null }, 'b1')).toBeNull();
+        expect(resolveBoardSaveFailure({ pending: [], failures: [failure] }, 'b1')).toBe(failure);
+        expect(resolveBoardSaveFailure({ pending: [], failures: [failure] }, 'b2')).toBeNull();
+        expect(resolveBoardSaveFailure({ pending: [], failures: [] }, 'b1')).toBeNull();
     });
 
     it('finds a refused create by the board it would have made, so its page can say why it is not there', () => {
         const failure = { intent: { kind: 'create', board: { id: 'b9', name: 'Release week' } } as const, reason: 'unavailable' as const };
-        expect(resolveBoardSaveFailure({ pending: [], failure }, 'b9')).toBe(failure);
+        const laterRename = { intent: rename('b9'), reason: 'unavailable' as const };
+        expect(resolveBoardSaveFailure({ pending: [], failures: [failure, laterRename] }, 'b9', 'create')).toBe(failure);
     });
 });
 

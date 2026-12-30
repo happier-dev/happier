@@ -90,8 +90,8 @@ export function bindPluginSurfaceResourceInput(context: PluginResourceContextV1 
 }
 
 /** Hold static demand until admitted bytes are available or the read settles. */
-export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, signal?: AbortSignal, refresh = false,
-    awaitIdle = false): Promise<PluginUiResourceSnapshot> {
+export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, signal?: AbortSignal, refresh: boolean | 'fresh' = false,
+    awaitCurrent = false): Promise<PluginUiResourceSnapshot> {
     const retained = entry.getSnapshot();
     const reacquire = refresh || (retained.pending === 'idle' && retained.error?.code === 'expired_resource');
     return new Promise((resolve, reject) => {
@@ -102,7 +102,7 @@ export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, si
             if (settled) return;
             if (!error && !refreshSettled) return;
             const snapshot = entry.getSnapshot();
-            if (!error && snapshot.pending !== 'idle' && (awaitIdle || snapshot.value === undefined)) return;
+            if (!error && snapshot.pending !== 'idle' && (snapshot.value === undefined || (awaitCurrent && snapshot.freshness !== 'fresh'))) return;
             settled = true;
             release();
             signal?.removeEventListener('abort', abort);
@@ -112,7 +112,7 @@ export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, si
         // A natural read after settled expiry is a fresh acquisition through
         // the same loader. Join a pending replacement without queuing a reread.
         // Start before static demand, which otherwise starts a duplicate read.
-        const refreshed = reacquire ? entry.refresh() : null;
+        const refreshed = reacquire ? entry.refresh(refresh === 'fresh' ? { fresh: true } : undefined) : null;
         release = entry.subscribe(() => finish(), false);
         if (refreshed) void refreshed.then(() => {
             refreshSettled = true;
@@ -255,6 +255,7 @@ export function createPluginContextualResourceReadClient(input: Readonly<{
             if (input.resource.machineId === null) return resourceClientFailure('plugin_resource_transport_unavailable', 'Resource requires a Machine');
             const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId, options?.input) ?? input.resource.context, options?.input);
             const outcome = await read(input.resource.machineId, {
+                ...(options?.fresh ? { fresh: options.fresh } : {}),
                 serverId: input.resource.serverId ?? null,
                 ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
                 expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
@@ -326,6 +327,7 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         options?: PluginSurfaceHostApiRequestOptions,
     ): Promise<PluginUiJsonValueV1> => {
         const payload = readJsonRecord(request.payload);
+        if (payload?.fresh !== undefined && payload.fresh !== true) return errorPayload('invalid_payload', 'plugin_resource_request_invalid');
         const hostReference = PluginUiHostReadReferenceV1Schema.safeParse(payload?.resource);
         if (hostReference.success && payload?.input !== undefined) return errorPayload('invalid_payload', 'plugin_resource_request_invalid');
         if (hostReference.success && input.hostResourceStore) {
@@ -333,10 +335,13 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
             try {
                 if (merged.signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
                 const entry = input.hostResourceStore.getEntry(hostReference.data);
-                await readPluginResourceStoreSnapshot(entry, merged.signal);
+                // Leaving while a refresh runs would cancel it, and every reopening would show the same old version.
+                // A value just read is current, even while the rest of the same read is still on its way.
+                const snapshot = await readPluginResourceStoreSnapshot(entry, merged.signal, payload?.fresh ? 'fresh' : false, true);
                 if (merged.signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                const snapshot = entry.getSnapshot();
-                if (!snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);
+                if (!snapshot.value || (payload?.fresh && snapshot.freshness !== 'fresh')) {
+                    return createPluginSurfaceResourceSnapshotError(snapshot.error);
+                }
                 return { contentType: snapshot.value.contentType, digest: snapshot.value.digest,
                     bytesBase64: encodeBase64(snapshot.value.bytes, 'base64') };
             } catch (error) {
@@ -371,7 +376,8 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
                 const entry = input.resource.store
                     ? input.resource.store.getEntry(reference, payload?.input)
                     : store.getEntry(reference);
-                await readPluginResourceStoreSnapshot(entry, signal, input.resource.refreshOnRead === true || payload?.input !== undefined);
+                await readPluginResourceStoreSnapshot(entry, signal,
+                    payload?.fresh ? 'fresh' : input.resource.refreshOnRead === true || payload?.input !== undefined);
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
                 const snapshot = entry.getSnapshot();
                 if (snapshot.error || !snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);
@@ -389,6 +395,7 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         try {
             const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId, payload?.input) ?? input.resource.context, payload?.input);
             outcome = await read(input.resource.machineId, {
+                ...(payload?.fresh ? { fresh: payload.fresh } : {}),
                 serverId: input.resource.serverId ?? null,
                 ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
                 expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
@@ -410,7 +417,7 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
                 { layer: 'transport', phase: 'invocation', retryable: failure.retryable });
         }
         if (!outcome.result.ok) {
-            return errorPayload('unavailable', outcome.result.code);
+            return createPluginSurfaceHostApiError(outcome.result.code, [outcome.result.code]);
         }
         // Admission belongs to the request boundary. The mount/caller signal
         // still drops a late reply when its physical consumer has gone away.

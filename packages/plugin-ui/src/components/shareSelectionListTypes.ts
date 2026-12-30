@@ -313,7 +313,8 @@ export type SelectionListSectionAction = Readonly<{
     label: string;
     /** Localized action label when pressing a fully selected section clears its selection. */
     clearSelectionLabel?: string;
-    onPress: () => void;
+    /** Receives the press, so what it opens can hang from this control. */
+    onPress: (event?: unknown) => void;
     testID?: string;
     /**
      * For the action that selects the whole section ("Select all"): how much of the section is selected. The heading
@@ -439,6 +440,8 @@ export type SelectionListDynamicSection<TInvocation = unknown, TContext = unknow
      * (e.g. `resolverKey: machineId ?? 'no-machine'`).
      */
     resolverKey?: string;
+    /** Re-resolve the current seed while its settled rows stay active. */
+    refreshKey?: string;
     /**
      * Returns the section's options for the given seed. Library calls this
      * debounced; passes an `AbortSignal` aborted on the next input change.

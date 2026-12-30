@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
+import { PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS } from '@/activity/notifications/permission/pushNotificationAccess';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -34,6 +35,11 @@ async function admitPersonalizeAccount() {
 }
 
 const boundary = vi.hoisted(() => ({ width: 1440, height: 940, notificationGranted: false, notificationQueryFails: false, requestNotificationPermission: vi.fn(), setTheme: vi.fn() }));
+const requestNativeNotificationPermission = vi.hoisted(() => vi.fn());
+vi.mock('expo-notifications', () => ({
+    getPermissionsAsync: async () => ({ status: 'undetermined', granted: false, canAskAgain: true }),
+    requestPermissionsAsync: requestNativeNotificationPermission,
+}));
 // OS notification permission is an external boundary; the diagnostics hook and step remain real.
 vi.mock('@tauri-apps/plugin-notification', () => ({
     isPermissionGranted: async () => {
@@ -263,8 +269,9 @@ describe('Personalize responsive route', () => {
             settingsScope: { serverId: 'home-a', accountId: 'alice' } });
         const screen = await renderScreen(route(false));
         const flow = (): PersonalizeFlow => screen.root.findAllByType(PersonalizeStepBody).at(-1)!.props.flow;
-        await act(async () => { flow().update({ toolChrome: 'cards' }); flow().setStyle('detail'); flow().open('summary'); });
+        await act(async () => { flow().setStyle('detail'); flow().open('summary'); });
         await act(async () => { flow().open('tools'); });
+        await act(async () => { flow().update({ toolChrome: 'cards' }); });
         for (const width of [390, 1440, 390]) {
             boundary.width = width;
             await act(async () => { screen.update(route(width === 390)); });
@@ -390,6 +397,41 @@ describe('Personalize responsive route', () => {
         await screen.pressByTestIdAsync('personalize-flow-allow');
         await vi.waitFor(() => expect(boundary.notificationGranted).toBe(true));
         expect(screen.getTextContent()).toContain('personalize.notificationsAllowed');
+    });
+
+    it('shows Granted after a delayed native permission choice in Personalize', async () => {
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const platform = Platform.OS;
+        Platform.OS = 'ios';
+        try {
+            const scope = await admitPersonalizeAccount();
+            storage.setState({ settings: settingsDefaults, localSettings: localSettingsDefaults,
+                settingsScope: scope, profileScope: scope });
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            setReducedMotionPreferenceOverride(true);
+
+            const screen = await renderScreen(route(false));
+            try {
+                await act(async () => { screen.root.findByType(PersonalizeStepBody).props.flow.open('notifications'); });
+                await vi.waitFor(() => expect(screen.findByTestId('personalize-flow-allow')).not.toBeNull());
+                const answerDelay = PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS + 1_000;
+                requestNativeNotificationPermission.mockImplementationOnce(() => new Promise(resolve => {
+                    setTimeout(() => resolve({ status: 'granted', granted: true, canAskAgain: true }), answerDelay);
+                }));
+                vi.useFakeTimers();
+                await screen.pressByTestIdAsync('personalize-flow-allow');
+                await vi.waitFor(() => expect(requestNativeNotificationPermission).toHaveBeenCalledOnce());
+                await act(async () => { await vi.advanceTimersByTimeAsync(answerDelay); });
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('personalize.notificationsAllowed'));
+                expect(screen.findByTestId('personalize-flow-allow')).toBeNull();
+            } finally {
+                vi.useRealTimers();
+                await screen.unmount();
+            }
+        } finally {
+            Platform.OS = platform;
+            requestNativeNotificationPermission.mockReset();
+        }
     });
 
     it('settles the review to one step and keeps its footnote outside the transition body', async () => {

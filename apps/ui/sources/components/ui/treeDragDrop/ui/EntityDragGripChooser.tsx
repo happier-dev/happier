@@ -19,9 +19,11 @@ export function EntityDragGripChooser(
     trigger: React.ComponentProps<typeof DropdownMenu>['trigger'];
   }>,
 ): React.ReactElement {
+  const hasOptions = props.sections.some(section => section.options.length > 0);
+
   return (
     <DropdownMenu
-      open={props.open}
+      open={props.open && hasOptions}
       onOpenChange={props.onOpenChange}
       selectedId={null}
       {...(props.closeOnSelect === undefined

@@ -4,7 +4,7 @@ import { decodeBase64 } from '@/api/encryption';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
+import { admitCliDiscussionForMutation, openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
 import type { ResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import type { StoredCredentials } from '@/persistence';
@@ -52,6 +52,7 @@ export async function uploadDiscussionAgentAttachments(input: Readonly<{
     if (response.status !== 200) return denied();
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
     if (summary.id !== publication.discussionId || !summary.keyReadiness) return denied();
+    await admitCliDiscussionForMutation({ ...input, row: summary });
     key = await openCliDiscussionKey(input.credentials, summary);
   }
   const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ content: stored,

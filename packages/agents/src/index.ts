@@ -251,18 +251,13 @@ export {
   getAgentSessionModesKind,
   resolveSessionAgentModeId,
   resolveSessionModeKind,
+  type SessionModeKind,
   type AgentSessionModeDescriptor,
   type AgentSessionModeSemantics,
   type AgentSessionModeSource,
   type AgentSessionModesKind,
 } from './sessionModes.js';
 export * as legacyCustomAcpCompat from './compat/customAcp.js';
-
-export {
-  getAgentAdvancedModeCapabilities,
-  type AgentAdvancedModeCapabilities,
-  type AgentRuntimeModeSwitchKind,
-} from './advancedModes.js';
 
 export {
     getAgentRuntimeKindsManifest,
@@ -294,7 +289,6 @@ export {
 export {
   clearSessionStateFieldFromMetadata,
   computeMonotonicUpdatedAt,
-  createFingerprintPublicationState,
   createSessionStateFacetFromHandlers,
   createSessionStateSyncEngine,
   emitSessionStateTelemetry,
@@ -322,9 +316,7 @@ export {
   SESSION_CONFIG_OPTION_OVERRIDES_KEY,
   SESSION_MODE_OVERRIDE_KEY,
   isSessionStateDirectionSupported,
-  resolveFingerprintPublication,
   resolveTimestampedFieldUpdate,
-  rollbackFingerprintPublication,
   sanitizeSessionStateErrorCode,
   SESSION_STATE_FIELD_REGISTRY,
   reduceExternalAgentObservationEvidenceV1,
@@ -338,8 +330,6 @@ export {
   resolveMetadataStringOverrideV1,
   resolvePermissionIntentFromSessionMetadata,
   type AmbientProviderConnectionForModelIntent,
-  type FingerprintPublicationDecision,
-  type FingerprintPublicationState,
   type InferredPermissionModeIntent,
   type MetadataUpdatePort,
   type MonotonicUpdatedAtPolicy,
@@ -462,11 +452,6 @@ export {
 export {
   VENDOR_HANDOFF_UNSUPPORTED,
   readDeclaredVendorHandoffRefusal,
-  resolveVendorHandoffIdFromSessionMetadata,
-  evaluateVendorHandoffEligibility,
-  type VendorHandoffEligibility,
-  type VendorHandoffEligibilityReasonCode,
-  type VendorHandoffStorageMode,
 } from './session/controls/vendorHandoffPolicy.js';
 
 export {
@@ -502,16 +487,12 @@ export {
   type AgentCliSourcePreference,
 } from './cli/runtime.js';
 
-// Namespaced provider-specific helpers/knobs.
-export * as providers from './providerNamespace/index.js';
-
 export * from './cli/providerCliInstallGuidance.js';
 
 export type {
   BackendCatalogDefinition,
   AgentCatalogDefinition,
 } from './definitions/types.js';
-export type { EngineSpec, RuntimeKindSpec } from './runtime/engine/contracts.js';
 export type {
   EngineAdapter,
   MaybePromise,
@@ -649,8 +630,5 @@ export type {
   ProviderMessageMetaEnricher,
   RuntimePreferencesAdapter,
 } from './runtime/adjunctAdapters/types.js';
-export {
-  getProviderConnectedServicesAdapter,
-  getProviderRuntimePreferencesAdapter,
-} from './runtime/adjunctAdapters/index.js';
+export { getProviderConnectedServicesAdapter } from './runtime/adjunctAdapters/index.js';
 export * from './voice/index.js';

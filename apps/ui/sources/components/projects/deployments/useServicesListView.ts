@@ -20,7 +20,7 @@ import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { COLLECTION_SPACE_KIND_PRESENTATION } from '@/components/settings/session/collectionSpaceKindPresentation';
-import { deploymentEnvironmentRowState } from './deploymentPresentation';
+import { deploymentEnvironmentRowState, deploymentEnvironmentRunsVersion } from './deploymentPresentation';
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 
@@ -41,7 +41,7 @@ export function deploymentEnvironmentListFilterFacts(
         ? 'needsYou'
         : latest
           ? 'deploying'
-          : 'deployed',
+          : deploymentEnvironmentRunsVersion(item) ? 'deployed' : 'notDeployed',
     machineId: item.environment.controllerMachineId,
   };
 }
@@ -77,13 +77,27 @@ export function useServicesListView(
     () => compileDeploymentEnvironmentListFilterV1(filters),
     [filters],
   );
-  const { visible, filterResult } = React.useMemo(() => {
+  const hasStateFilter = filters.states !== undefined;
+  const { visible, healthCandidates, filterResult } = React.useMemo(() => {
     const visible = new Set<string>();
+    const healthCandidates = new Set<string>();
     let unavailable = !binding.spacesReady || !binding.bound;
     for (const item of binding.bound ? held : NO_ITEMS) {
-      const result = match(deploymentEnvironmentListFilterFacts(item));
+      const facts = deploymentEnvironmentListFilterFacts(item);
+      const result = match(facts);
       if (result === 'match') visible.add(item.environment.id);
       else if (result === 'unavailable') unavailable = true;
+
+      // A settled, serving app can move between Deployed and Needs you on a health push.
+      // Keep that watch only if the change can affect membership in this exact view.
+      if (!hasStateFilter || !item.runtimeTargetLink?.activeDeploymentId) continue;
+      const settled = facts.state === 'deployed' || (facts.state === 'needsYou'
+        && deploymentEnvironmentListFilterFacts({ ...item, healthAggregate: undefined }).state === 'deployed');
+      if (!settled) continue;
+      const alternate = facts.state === 'deployed' ? 'needsYou' : 'deployed';
+      if ((result === 'match') !== (match({ ...facts, state: alternate }) === 'match')) {
+        healthCandidates.add(item.environment.id);
+      }
     }
     const coverage: EntityListFilterResultV1['coverage'] = unavailable
       ? visible.size
@@ -92,12 +106,13 @@ export function useServicesListView(
       : 'complete';
     return {
       visible,
+      healthCandidates,
       filterResult: {
         matchedCount: visible.size,
         coverage,
       } satisfies EntityListFilterResultV1,
     };
-  }, [binding.bound, binding.spacesReady, held, match]);
+  }, [binding.bound, binding.spacesReady, held, match, hasStateFilter]);
   // Until the space binds, nothing narrows: the rows stand as read rather than flashing empty.
   const narrowing = binding.bound && Object.keys(filters).length > 0;
   const isVisible = React.useCallback(
@@ -112,6 +127,7 @@ export function useServicesListView(
     // The header's whole next filter from this registry: it replaces the draft, so a removed condition is gone.
     setFilters,
     isVisible,
+    healthCandidates,
     narrowing,
     filterResult,
     spaces,
@@ -121,7 +137,7 @@ export function useServicesListView(
     spacesEnabled,
     spacesReady,
     spaceSettingsScope,
-  }), [focused, held, filters, setFilters, isVisible, narrowing, filterResult, spaces, selectedSpaceId,
+  }), [focused, held, filters, setFilters, isVisible, healthCandidates, narrowing, filterResult, spaces, selectedSpaceId,
     selectedSpace, activeSpace, spacesEnabled, spacesReady, spaceSettingsScope]);
 }
 

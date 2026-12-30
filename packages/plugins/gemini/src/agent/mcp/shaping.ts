@@ -192,7 +192,7 @@ function prepareCopiedProviderAuthentication(params: {
   writeFileSync(userPath, JSON.stringify({ ...userSettings.value, security: { ...security,
     auth: { ...auth, selectedType: params.type },
   } }), 'utf8');
-  return paths;
+  return { paths, systemSettings };
 }
 
 /** Keep launch configuration private while using the selected Session home's native journal. */
@@ -216,15 +216,13 @@ export async function prepareGeminiNativeMcpShaping(
   const noTools = configuration?.unlistedTools === 'deny' && configuration.allowedTools?.length === 0;
   const nativeSandbox = configuration?.nativeSandbox;
   const toolSettingsPath = join(cliHomeDir, 'no-tools-settings.json');
-  let providerDefaultsPath: string | undefined;
+  let systemDefaultsPath: string | undefined;
 
   try {
     copyKnownGeminiConfigFiles({ sourceEnv, targetEnv: baseEnv, copyUserSettings: !providerAuth });
-    if (providerAuth) {
-      const nativePaths = prepareCopiedProviderAuthentication({ sourceEnv, targetEnv: baseEnv,
-        ...providerAuth, noTools });
-      if (noTools) providerDefaultsPath = nativePaths.systemDefaultsPath;
-    }
+    const providerPolicy = providerAuth
+      ? prepareCopiedProviderAuthentication({ sourceEnv, targetEnv: baseEnv, ...providerAuth, noTools })
+      : undefined;
     scrubCopiedGeminiSettingsMcpServers(baseEnv);
     if (journal) {
       const state = resolveGeminiConfigPaths({ GEMINI_CLI_HOME: journal.home }).geminiDir;
@@ -258,10 +256,11 @@ export async function prepareGeminiNativeMcpShaping(
       }
     }
     if (noTools || nativeSandbox !== undefined) {
-      const nativeSettings: ReturnType<typeof readJsonObjectWithComments> = nativeSandbox === undefined ? { ok: true, value: {} }
-        : readJsonObjectWithComments(resolveGeminiNativePolicyPaths(sourceEnv).systemSettingsPath);
+      const paths = providerPolicy?.paths ?? resolveGeminiNativePolicyPaths(sourceEnv);
+      const nativeSettings = providerPolicy?.systemSettings ?? readJsonObjectWithComments(paths.systemSettingsPath);
       if (!nativeSettings.ok) throw new PluginError({ code: 'gemini_provider_native_policy_unsupported', retryable: false,
-        message: 'Gemini native sandbox selection cannot preserve unreadable System settings.' });
+        message: 'Gemini cannot preserve unreadable System settings while applying launch controls.' });
+      systemDefaultsPath = paths.systemDefaultsPath;
       const settings = nativeSettings.value;
       const tools = isRecord(settings.tools) ? settings.tools : {};
       const security = isRecord(settings.security) ? settings.security : {};
@@ -324,7 +323,7 @@ export async function prepareGeminiNativeMcpShaping(
   return {
     env: { ...baseEnv, ...(noTools || nativeSandbox !== undefined ? { GEMINI_CLI_SYSTEM_SETTINGS_PATH: toolSettingsPath } : {}),
       ...(nativeSandbox === undefined ? {} : { GEMINI_SANDBOX: nativeSandbox === 'on' ? 'true' : 'false' }),
-      ...(providerDefaultsPath ? { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: providerDefaultsPath } : {}) },
+      ...(systemDefaultsPath ? { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: systemDefaultsPath } : {}) },
     async cleanup() {
       if (cleaned) return;
       cleaned = true;

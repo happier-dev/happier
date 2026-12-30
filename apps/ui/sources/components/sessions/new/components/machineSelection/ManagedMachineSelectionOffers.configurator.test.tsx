@@ -95,6 +95,33 @@ describe('useManagedMachineConfigurator', () => {
     expect(host.shown[0]?.props.preset).toBeNull();
   });
 
+  it('opens a save-only configurator for fresh Workflow offers and selects saved presets directly', async () => {
+    const host = recordModalHost();
+    const { useManagedMachineConfigurator } = await import('./ManagedMachineSelectionOffers');
+    const onChoosePreset = vi.fn();
+    const hook = await renderHook(() => useManagedMachineConfigurator({
+      serverId: 'server-a', binding: binding(), onChoosePreset, workflowName: 'Review changes',
+    }));
+    const saved = createPlainManagedMachinePresetFixture({
+      id: 'existing', homeId: 'home-a', revision: 1, name: 'Existing setup',
+      owner: { kind: 'account', accountId: 'account-a' },
+      launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
+    }).opened;
+    if (!hasOpenedManagedMachinePresetCreationV1(saved)) throw new Error('fixture preset must be startable');
+    hook.getCurrent()(saved);
+    expect(onChoosePreset).toHaveBeenCalledWith(saved);
+    expect(host.shown).toHaveLength(0);
+
+    const funding = { kind: 'home', size: 'small' } as const;
+    hook.getCurrent()(null);
+    hook.getCurrent()(null, { funding });
+    expect(host.shown.map(({ props }) => props.workflowPreset)).toEqual([
+      { name: 'Review changes', onSaved: expect.any(Function) },
+      { name: 'Review changes', funding, onSaved: expect.any(Function) },
+    ]);
+    await hook.unmount();
+  });
+
   it('keeps the configurator identity across fresh host handlers and opens with the newest one', async () => {
     const host = recordModalHost();
     const { useManagedMachineConfigurator } =

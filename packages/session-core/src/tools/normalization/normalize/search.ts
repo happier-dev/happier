@@ -173,6 +173,21 @@ export function normalizeGrepResultForRendering(result: unknown): Record<string,
         return { matches: (result as string[]).map((s) => ({ excerpt: s })) };
     }
 
+    if (record && Array.isArray(record.file_matches)) {
+        const matches: SearchMatch[] = [];
+        for (const entry of record.file_matches) {
+            const file = asRecord(entry);
+            if (typeof file?.path !== 'string' || !Array.isArray(file.matches)) continue;
+            for (const entry of file.matches) {
+                const hit = asRecord(entry);
+                if (typeof hit?.content !== 'string') continue;
+                const match = normalizeMatchObject({ path: file.path, line_number: hit.line_number, text: hit.content });
+                if (match) matches.push(match);
+            }
+        }
+        if (matches.length > 0) return { ...record, matches };
+    }
+
     if (record && typeof (record as any).stdout === 'string') {
         return normalizeGrepResultForRendering((record as any).stdout);
     }

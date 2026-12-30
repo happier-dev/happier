@@ -44,7 +44,7 @@ it.each(['settlement', 'replacement', 'unbind'] as const)('commits group hot app
         registry.unregisterPid(501);
         registry.registerTarget(targetInput);
     } else if (change === 'unbind') {
-        registry.updateTarget({ pid: 501, sessionId: 'unbound' });
+        registry.updateTarget({ pid: targetInput.pid, sessionId: targetInput.sessionId, connectedServicesBindingsRaw: null });
     }
     const beforeCommit = registry.getByPid(501);
     const commit = commitConnectedServiceHotApplyRuntimeTarget({
@@ -162,17 +162,20 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
         ))).toBe(true));
         expect(accountReads).toHaveBeenCalledTimes(1);
         accountReads.mockClear();
+        const emptyProjection = {
+            connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [], connectedAccountGroupsV4: [],
+        };
         const unrelatedChange = await runtime.reconcileConnectedServicesProjection({
+            ...emptyProjection,
             source: 'changes', executionAuthority: 'passive_projection', signal: new AbortController().signal,
             connectedServiceRefs: [{ pluginId: 'happier.channel.email', localId: 'email-imap-smtp' }],
-            connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
         }).catch(error => error);
         expect(accountReads, 'an email-only Account change must not reconcile a coding-agent Session').not.toHaveBeenCalled();
         expect(unrelatedChange).toBeUndefined();
         const matchingChange = await runtime.reconcileConnectedServicesProjection({
+            ...emptyProjection,
             source: 'changes', executionAuthority: 'passive_projection', signal: new AbortController().signal,
             connectedServiceRefs: [{ pluginId: 'happier.agent.claude', localId: 'claude-subscription' }],
-            connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
         }).catch(error => error);
         expect(accountReads.mock.calls.some(([url]) =>
             new URL(String(url)).searchParams.get('projection') === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),

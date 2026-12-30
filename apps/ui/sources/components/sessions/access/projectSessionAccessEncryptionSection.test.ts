@@ -110,7 +110,7 @@ describe('projectSessionAccessEncryptionSection', () => {
         const failure = { code: 'session_access_failed', message: 'boom', retryable: true };
         const failed = project({ kind: 'failed', origin: 'discovery', error: failure });
         expect(failed?.summaryLabel).toBe("Couldn't check encrypted access.");
-        expect(failed?.actionLabel).toBe('Try again');
+        expect(failed?.retryReadLabel).toBe('Try again');
         expect(failed?.error).toBe(failure);
     });
 

@@ -57,6 +57,27 @@ describe('Team credential source hint', () => {
         expect(findTeamCredentialResourceOfferingHint(rows, hint('machine-a', current))).toBe('resource-existing');
     });
 
+    it('finds an offer already held as Gateway for an ordinary Account hint', () => {
+        const account = {
+            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+            accountId: 'vercel-team-one',
+        };
+        const candidate = teamCredentialSourceCandidateFixture({
+            source: {
+                v: 1, kind: 'connected_account', credentialIncarnation: 'vercel-account-incarnation',
+                target: { kind: 'account', account },
+                providerPurpose: {
+                    consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' },
+                    purpose: 'model-inference',
+                },
+            },
+            offeredByResourceId: 'resource-gateway',
+        });
+        const rows = [{ selectionId: 'gateway', candidate, providerSourceOffer: null }];
+        expect(findTeamCredentialResourceOfferingHint(rows, { kind: 'connected_account', serverId: SERVER_ID, account }))
+            .toBe('resource-gateway');
+    });
+
     it('matches a Pool by its service and group', () => {
         const row: TeamCredentialSourceCandidatePresentationV1 = {
             selectionId: 'pool', candidate: teamCredentialSourceCandidateFixture(), providerSourceOffer: null,

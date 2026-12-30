@@ -16,15 +16,16 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
+import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_LAYER_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import {
   DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionChanged, designMediaCreditParts, readDesignUnsplashPhoto,
 } from '../artifacts/designUnsplashPhoto.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
-import { projectDesignFrameReferences } from '../artifacts/designCode.js';
+import { projectDesignFrameReferences, serializeDesignInlineStyles } from '../artifacts/designCode.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
+export { DESIGN_LAYER_ATTRIBUTE } from '../artifacts/designMarkup.js';
 
 /** One offline font face of the Work: WOFF2 bytes from the Work's package, or an already-resolved blob URL. */
 export type DesignFontFace = Readonly<{
@@ -44,6 +45,8 @@ export type DesignRenderInput = Readonly<{
   /** The active mode's tokens (`--sc-*` → value). */
   tokens?: Readonly<Record<string, string>>;
   fonts?: readonly DesignFontFace[];
+  /** A mounted media snapshot can replace bytes while keeping the same layer and asset IDs. */
+  assets?: ReadonlyMap<string, DesignPackageAssetV1>;
 }>;
 
 export type DesignRenderOptions = Readonly<{
@@ -84,7 +87,7 @@ export type DesignFrameRenderer = Readonly<{
 }>;
 
 /** A media condition made only of width/height features, optionally after `screen` or `all`. */
-const SIZE_MEDIA = /@media\s+(?:(?:only\s+)?(?:screen|all)\s+and\s+)?((?:\(\s*(?:min-|max-)?(?:width|height)\s*[:<>=][^()]*\)\s*(?:and\s*)?)+)\{/giu;
+const SIZE_MEDIA = /@media\s+(?:(?:only\s+)?(?:screen|all)\s+and\s+)?((?:\(\s*(?:(?:min-|max-)?(?:width|height)\s*[:<>=][^()]*|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[a-z]+|%)?\s*[<>]=?\s*(?:width|height)(?:\s*[<>]=?[^()]*)?)\s*\)\s*(?:and\s*)?)+)\{/giu;
 
 /**
  * A frame's width queries mean the frame's width. The frame is drawn inside a page (the canvas, a card, the render
@@ -131,6 +134,19 @@ function patchRecord(
     if (Object.hasOwn(after, key) && before[key] !== after[key]) set(key, after[key]!);
 }
 
+function patchInlineStyles(node: HTMLElement | SVGElement, before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>) {
+  if (before === after) return;
+  const keys = Object.keys(after);
+  const previous = Object.keys(before);
+  if (previous.length === keys.length
+    && previous.every((key, index) => keys[index] === key && before[key] === after[key])) return;
+  // Replay the declaration list in authored order so a shorthand cannot overwrite a later longhand.
+  // Written through cssText: the hosted page's policy refuses a style attribute set from a string.
+  if (keys.length) node.style.cssText = serializeDesignInlineStyles(after);
+  else node.removeAttribute('style');
+}
+
 const fontDigests = new WeakMap<Uint8Array, string>();
 
 function fontKey(face: DesignFontFace): string {
@@ -153,6 +169,59 @@ type RegisteredDesignFont = { face: FontFace; users: number };
 // FontFaceSet is document-scoped. The same font can serve several viewport renderers.
 const registeredFonts = new WeakMap<DesignFontRegistry['set'], Map<string, RegisteredDesignFont>>();
 
+/** Each consumer holds a reference to its faces for as long as it displays them. */
+export function createDesignFontRegistration(doc: Document, fontRegistry: DesignFontRegistry | null =
+  typeof FontFace === 'function' && doc.fonts ? { set: doc.fonts, FontFace } : null,
+) {
+  let fontKeys = new Set<string>();
+  function updateFonts(faces: readonly DesignFontFace[] = []) {
+    if (!fontRegistry) return;
+    let registry = registeredFonts.get(fontRegistry.set);
+    if (!registry) {
+      if (faces.length === 0) return;
+      registeredFonts.set(fontRegistry.set, registry = new Map());
+    }
+    const next = new Set<string>();
+    for (const face of faces) {
+      if (!face.bytes && !face.url) continue;
+      const key = fontKey(face);
+      if (next.has(key)) continue;
+      next.add(key);
+      if (fontKeys.has(key)) continue;
+      const registered = registry.get(key);
+      if (registered) {
+        registered.users++;
+        fontKeys.add(key);
+        continue;
+      }
+      const source = face.bytes ? face.bytes.slice().buffer : `url(${JSON.stringify(face.url)})`;
+      const descriptors: FontFaceDescriptors = {};
+      if (face.weight) descriptors.weight = face.weight;
+      if (face.style) descriptors.style = face.style;
+      if (face.unicodeRange) descriptors.unicodeRange = face.unicodeRange;
+      const fontFace = new fontRegistry.FontFace(
+        face.family,
+        source,
+        descriptors,
+      );
+      fontRegistry.set.add(fontFace);
+      registry.set(key, { face: fontFace, users: 1 });
+      fontKeys.add(key);
+      void fontFace.load().catch(() => undefined);
+    }
+    for (const key of fontKeys) {
+      if (next.has(key)) continue;
+      const registered = registry.get(key)!;
+      if (--registered.users === 0) {
+        fontRegistry.set.delete(registered.face);
+        registry.delete(key);
+      }
+    }
+    fontKeys = next;
+  }
+  return updateFonts;
+}
+
 /** The paper every frame is drawn on, in either appearance: a design's own tokens decide the rest. */
 export const DESIGN_FRAME_PAPER = '#fff';
 
@@ -162,12 +231,7 @@ export function attachDesignFrameRenderer(
 ): DesignFrameRenderer {
   const doc = host.ownerDocument;
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
-  const fontRegistry: DesignFontRegistry | null =
-    options.fonts !== undefined
-      ? options.fonts
-      : typeof FontFace === 'function' && doc.fonts
-        ? { set: doc.fonts, FontFace }
-        : null;
+  const updateFonts = createDesignFontRegistration(doc, options.fonts);
   const resolveAsset = options.resolveAsset ?? (() => null);
 
   const isolation = doc.createElement('link');
@@ -183,7 +247,6 @@ export function attachDesignFrameRenderer(
   shadow.replaceChildren(isolation, frameCss, root);
 
   const drawn = new Map<string, Drawn>();
-  let fontKeys = new Set<string>();
   let previous: DesignRenderInput | null = null;
   let drawnTree: DesignFrameV1['layerTree'] | null = null;
   let rootStyles: Readonly<Record<string, string>> = {};
@@ -237,8 +300,7 @@ export function attachDesignFrameRenderer(
       if (name !== DESIGN_BLOCK_BASE_ATTRIBUTE && name !== DESIGN_UNSPLASH_PHOTO_ATTRIBUTE) node.setAttribute(name, value);
     }
     node.setAttribute(DESIGN_LAYER_ATTRIBUTE, id);
-    for (const [property, value] of Object.entries(layer.styles))
-      node.style.setProperty(property, value);
+    if (Object.keys(layer.styles).length) node.style.cssText = serializeDesignInlineStyles(layer.styles);
     const photo = readDesignUnsplashPhoto(layer);
     let figure: HTMLElement | undefined;
     // Keep editable SVG layers inside their SVG tree. The surrounding HTML can caption an entire image or SVG.
@@ -268,12 +330,12 @@ export function attachDesignFrameRenderer(
     return entry;
   }
 
-  function forget(id: string) {
+  function forget(id: string, parent?: Node) {
     const entry = drawn.get(id);
-    if (!entry) return;
+    if (!entry || (parent && entry.parent !== parent)) return;
     drawn.delete(id);
     if (entry.kind === 'element')
-      for (const child of entry.layer.children) forget(child);
+      for (const child of entry.layer.children) forget(child, entry.node);
   }
 
   /** Patch one drawn layer to `next`; returns false when the node cannot be reused (another kind, tag or namespace). */
@@ -300,12 +362,7 @@ export function attachDesignFrameRenderer(
       (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.removeAttribute(name); },
       (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value); },
     );
-    patchRecord(
-      before.styles,
-      next.styles,
-      (property) => node.style.removeProperty(property),
-      (property, value) => node.style.setProperty(property, value),
-    );
+    patchInlineStyles(node, before.styles, next.styles);
     if (before.assetId !== next.assetId) setAssetSource(node, next.assetId);
     entry.layer = next;
     return true;
@@ -337,7 +394,7 @@ export function attachDesignFrameRenderer(
         entry = undefined;
       } else if (entry?.kind === 'element' && id === skippedLast) {
         // The inline edit ended: the browser rewrote this element's content, so its children are drawn again.
-        for (const child of entry.layer.children) forget(child);
+        for (const child of entry.layer.children) forget(child, entry.node);
         entry.node.replaceChildren();
       }
       if (!entry) entry = create(id, next, parent);
@@ -363,51 +420,7 @@ export function attachDesignFrameRenderer(
       if (!Object.hasOwn(after, id)) forget(id);
   }
 
-  function updateFonts(faces: readonly DesignFontFace[] = []) {
-    if (!fontRegistry) return;
-    let registry = registeredFonts.get(fontRegistry.set);
-    if (!registry) {
-      if (faces.length === 0) return;
-      registeredFonts.set(fontRegistry.set, registry = new Map());
-    }
-    const next = new Set<string>();
-    for (const face of faces) {
-      if (!face.bytes && !face.url) continue;
-      const key = fontKey(face);
-      if (next.has(key)) continue;
-      next.add(key);
-      if (fontKeys.has(key)) continue;
-      const registered = registry.get(key);
-      if (registered) {
-        registered.users++;
-        fontKeys.add(key);
-        continue;
-      }
-      const source = face.bytes ? face.bytes.slice().buffer : `url(${JSON.stringify(face.url)})`;
-      const descriptors: FontFaceDescriptors = {};
-      if (face.weight) descriptors.weight = face.weight;
-      if (face.style) descriptors.style = face.style;
-      if (face.unicodeRange) descriptors.unicodeRange = face.unicodeRange;
-      const fontFace = new fontRegistry.FontFace(
-        face.family,
-        source,
-        descriptors,
-      );
-      fontRegistry.set.add(fontFace);
-      registry.set(key, { face: fontFace, users: 1 });
-      fontKeys.add(key);
-      void fontFace.load().catch(() => undefined);
-    }
-    for (const key of fontKeys) {
-      if (next.has(key)) continue;
-      const registered = registry.get(key)!;
-      if (--registered.users === 0) {
-        fontRegistry.set.delete(registered.face);
-        registry.delete(key);
-      }
-    }
-    fontKeys = next;
-  }
+
 
   return {
     render(input, renderOptions = {}) {
@@ -416,7 +429,7 @@ export function attachDesignFrameRenderer(
       if (before?.width !== input.width || before.height !== input.height
         || before.tokens !== input.tokens || before.frame.styles !== input.frame.styles) {
         const next = designFrameRootStyles(input);
-        patchRecord(rootStyles, next, name => root.style.removeProperty(name), (name, value) => root.style.setProperty(name, value));
+        patchInlineStyles(root, rootStyles, next);
         rootStyles = next;
       }
       if (before?.fonts !== input.fonts) updateFonts(input.fonts);
@@ -431,6 +444,15 @@ export function attachDesignFrameRenderer(
         reconcile(root, drawnTree.roots, drawnTree.nodes);
       } else if (drawnTree && skippedLast !== skip) {
         reconcile(root, drawnTree.roots, drawnTree.nodes);
+      }
+      if (before && before.assets !== input.assets) {
+        for (const entry of drawn.values()) {
+          if (entry.kind !== 'element' || entry.layer.assetId === undefined) continue;
+          const { assetId } = entry.layer;
+          if (before.assets?.get(assetId) === input.assets?.get(assetId)) continue;
+          const imageUrl = options.useLinkedPhotoHotlinks ? readDesignUnsplashPhoto(entry.layer)?.imageUrl : undefined;
+          setAssetSource(entry.node, assetId, imageUrl);
+        }
       }
       skippedLast = skip;
       previous = input;

@@ -23,7 +23,7 @@ describe('auth native entry dispatch', () => {
   it('keeps plain browser login off the native controller', async () => {
     const { handleAuthCommand } = await import('./auth');
     await handleAuthCommand(['login', '--no-open']);
-    expect(handleBrowserLogin).toHaveBeenCalledWith(['--no-open'], undefined);
+    expect(handleBrowserLogin).toHaveBeenCalledWith(['--no-open'], undefined, undefined);
     expect(handleNative).not.toHaveBeenCalled();
   });
 });

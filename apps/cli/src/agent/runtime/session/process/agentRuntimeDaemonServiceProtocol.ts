@@ -5,26 +5,33 @@ import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
 import { AccountRoleOverridesReadV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { z } from 'zod/mini';
 import { ConfiguredAcpLaunchMaterialV1Schema } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
-import { SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { SessionGoalConditionsWriteResultSchema, SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { DeferredNativeGoalHandoffSchema } from '@/session/goalControls/deferredNativeGoal';
 import { CapabilitySelectionOwnerMetadataSchema } from '@/agent/runtime/capabilitySelectionApply';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS, RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS } from './executionRunSnapshotProtocol';
 import { FiniteCommandFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { SessionWorkCapacityAdmissionV1Schema } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+  SessionFollowSourceProjectionRequestV1Schema,
+  SessionFollowSourceProjectionResponseV1Schema,
+} from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionPendingEnqueueByMachineRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ProviderBrokerRuntimeConsumerV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionExecuteResultSchema as CanonicalActionExecuteResultSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -36,7 +43,8 @@ import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPa
   ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
-import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { RetainedCrewRunStartsV1Schema } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { McpRequestAuthOpenV1Schema, McpRequestAuthCloseV1Schema, McpRequestAuthResultV1Schema, McpRequestAuthClosedV1Schema } from '@/mcp/runtime/mcpRequestAuth';
@@ -103,7 +111,7 @@ const OpaqueIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(51
 // Host-private projection: never transport the requester's Account document.
 const AgentStartPolicyV1Schema = z.strictObject({
   machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
-  workDepthLimit: z.int().check(z.gte(0)),
+  workDepthLimit: asHostProtocolZod(WorkDepthLimitV1Schema),
   sessionAgentStartAllowListsV1: asHostProtocolZod(SessionAgentStartAllowListsV1StrictSchema),
   sessionAgentSpawnPolicyV1: asHostProtocolZod(SessionAgentSpawnPolicyV1StrictSchema),
 });
@@ -206,6 +214,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
     capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
     projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
     skills: z.boolean(),
+    reopeningRetainedRun: z.optional(z.literal(true)),
   }).check(z.refine(demand => demand.skills || demand.executionRunOccurrenceId !== undefined,
     { message: 'Attached Run demand requires MCP or Skills' })),
   SelectedSkillReadDemandSchema,
@@ -222,9 +231,10 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
   z.strictObject({ kind: z.literal('execution_run_settings') }),
   /** The tracked Session's capability selection and its apply and restart markers. */
-  z.strictObject({ kind: z.literal('capability_selection') }),
+  z.strictObject({ kind: z.literal('capability_selection'), includePendingGoal: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('widget_references'),
     references: z.array(z.strictObject({ ref: OpaqueIdSchema, opaque: OpaqueIdSchema })) }),
+  z.strictObject({ kind: z.literal('crew_starts') }),
   z.strictObject({ kind: z.literal('role_sources'), roleIds: z.optional(z.array(OpaqueIdSchema)) }),
   z.strictObject({ kind: z.literal('role_overrides') }),
   /** Account, Profile and Session attachments, which the runner can't read without its owner's key. */
@@ -233,6 +243,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch') }),
   /** The sign-in this computer has now; a guest's Session connects with the computer's. */
   z.strictObject({ kind: z.literal('machine_sign_in') }),
+  z.strictObject({ kind: z.literal('guest_session_follow_source'), projection: SessionFollowSourceProjectionRequestV1Schema }),
   z.strictObject({ kind: z.literal('session_voice_prompt') }),
 ]);
 const SessionProjectPromptShape = { blocks: z.array(z.string()), designPrompt: z.nullable(z.string()) };
@@ -269,11 +280,16 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
     destinationLabel: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
   z.strictObject({ kind: z.literal('execution_run_settings'), settings: ProtectedSessionRunSettingsSchema }),
-  z.strictObject({ kind: z.literal('capability_selection'), metadata: CapabilitySelectionOwnerMetadataSchema }),
+  z.strictObject({
+    kind: z.literal('capability_selection'),
+    metadata: CapabilitySelectionOwnerMetadataSchema,
+    pendingGoal: z.optional(DeferredNativeGoalHandoffSchema),
+  }),
   z.strictObject({ kind: z.literal('widget_references'), references: z.array(z.strictObject({
     ref: OpaqueIdSchema, available: z.boolean(), label: z.optional(z.string()),
     readAction: z.optional(z.string()), unavailableCode: z.optional(z.string()),
   })) }),
+  z.strictObject({ kind: z.literal('crew_starts'), starts: z.optional(asHostProtocolZod(RetainedCrewRunStartsV1Schema)) }),
   z.strictObject({ kind: z.literal('role_sources'), inventory: z.strictObject({
     status: z.enum(['ready', 'partial']), entries: z.array(asHostProtocolZod(RoleActionEntryV1Schema)),
     diagnostics: z.array(asHostProtocolZod(RoleSourceDiagnosticV1Schema)),
@@ -286,6 +302,11 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
     material: ConfiguredAcpLaunchMaterialV1Schema }),
   z.strictObject({ kind: z.literal('machine_sign_in'), token: z.string().check(z.minLength(1)) }),
+  z.strictObject({
+    kind: z.literal('guest_session_follow_source'),
+    projection: SessionFollowSourceProjectionResponseV1Schema,
+    dataKey: z.optional(z.base64()),
+  }),
   z.strictObject({ kind: z.literal('session_voice_prompt'), preparation: z.strictObject({
     systemAppendBlocks: z.readonly(z.array(z.string())),
     memoryRecallGuidanceEnabled: z.boolean(),
@@ -314,13 +335,16 @@ const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('native_realtime.input.retire'), admission: NativeRealtimeInputAdmissionV1Schema }),
   z.strictObject({ kind: z.literal('agent_start.policy.read') }),
   z.strictObject({ kind: z.literal('own_conversation.page'), request: asHostProtocolZod(ExternalSessionTranscriptPageRequestSchema),
-    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)) }),
+    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)),
+    deadlineAtMs: z.optional(z.int().check(z.positive())) }),
   z.strictObject({ kind: z.literal('own_conversation.read_after'), request: asHostProtocolZod(ExternalSessionTranscriptReadAfterRequestSchema),
-    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)) }),
+    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)),
+    deadlineAtMs: z.optional(z.int().check(z.positive())) }),
 ] as const;
 
 const ActionExecuteOperationSchema = z.strictObject({
   kind: z.literal('action.execute'),
+  workCapacityV1: z.optional(asHostProtocolZod(SessionWorkCapacityAdmissionV1Schema)),
   surface: z.optional(z.enum(['agent', 'mcp'])),
   reviewCommentPrincipal: z.optional(asHostProtocolZod(ReviewCommentPrincipalHeaderV1Schema)),
   executionRun: z.optional(z.strictObject({ runId: OpaqueIdSchema, occurrenceId: OpaqueIdSchema })),
@@ -358,7 +382,8 @@ const SessionOpenAttestOperationSchema = z.strictObject({
 ), {
   path: ['awaitProviderSessionIdPersistence'],
   message: 'Provider Session identity persistence requires a committed open with a new provider Session ID',
-}), z.refine((operation) => !operation.nativeExternalTranscriptSource || operation.awaitProviderSessionIdPersistence === true, {
+}), z.refine((operation) => !operation.nativeExternalTranscriptSource || (operation.phase === 'commit'
+  && operation.providerSessionId !== null && !operation.failure && !operation.ownerRuntimeFacts), {
   path: ['nativeExternalTranscriptSource'],
   message: 'A native conversation address requires its provider Session ID',
 }), z.refine((operation) => !operation.ownerRuntimeFacts || (
@@ -378,6 +403,14 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   sealedGitIdentityV1: z.optional(z.string()),
   /** Nobody sent a message for this turn now, so the Session's own process keeps the turn's Git name. */
   keepsGitName: z.optional(z.literal(true)),
+  /** The native claim verified the present owner (true) or a present editor with current steering access. */
+  fromPendingInput: z.optional(z.union([z.literal(true), z.literal('editor')])),
+});
+
+/** Whether access to a Run's own directly shared model was withdrawn, asked before its next message. */
+const ExecutionRunModelWithdrawalReadOperationSchema = z.strictObject({
+  kind: z.literal('execution_run.model_withdrawal.read_v1'),
+  model: z.strictObject({ resourceId: OpaqueIdSchema, teamId: z.nullable(OpaqueIdSchema) }),
 });
 
 const TurnContributionsResolveOperationSchema = z.strictObject({
@@ -404,22 +437,32 @@ const ModelTransitionAuthorizeOperationSchema = z.strictObject({
     AgentRuntimeDaemonProviderConnectionModelRefV1Schema,
 });
 
+const ModelTransitionRefreshOperationSchema = z.strictObject({
+  kind: z.literal('model_transition.refresh'),
+  selection: asHostProtocolZod(PersonalSessionModelRefSchema),
+  connectedAccountBinding: z.optional(asHostProtocolZod(QualifiedConnectedAccountPurposeBindingV1Schema)),
+});
+
 type SessionTurnOperationSchemas = readonly [
   typeof ActionExecuteOperationSchema,
   typeof SessionOpenAttestOperationSchema,
   typeof TurnAdmissionAuthorizeOperationSchema,
+  typeof ExecutionRunModelWithdrawalReadOperationSchema,
   typeof TurnContributionsResolveOperationSchema,
   typeof SessionInputAdmitOperationSchema,
   typeof ModelTransitionAuthorizeOperationSchema,
+  typeof ModelTransitionRefreshOperationSchema,
 ];
 
 const SESSION_TURN_OPERATIONS: SessionTurnOperationSchemas = [
   ActionExecuteOperationSchema,
   SessionOpenAttestOperationSchema,
   TurnAdmissionAuthorizeOperationSchema,
+  ExecutionRunModelWithdrawalReadOperationSchema,
   TurnContributionsResolveOperationSchema,
   SessionInputAdmitOperationSchema,
   ModelTransitionAuthorizeOperationSchema,
+  ModelTransitionRefreshOperationSchema,
 ];
 
 const PROVIDER_BINDING_OPERATIONS = [
@@ -456,13 +499,10 @@ const PROVIDER_BINDING_OPERATIONS = [
     modelId: OpaqueIdSchema,
     consumer: z.optional(asHostProtocolZod(ProviderBrokerRuntimeConsumerV1Schema)),
     /**
-     * An Execution Run's own accepted selection (`PLAN.md` §2.3): its Team
-     * and route travel with it, because a Run selected from the Home-wide
-     * catalog need not share its parent Session's binding. Only an
-     * `execution_run` consumer may carry them, and only together; a Session,
-     * or a Run that selected nothing, is bound by its tracked Session.
+     * A Run's own selection carries its scope (null for a personal share)
+     * and route. Omission leaves the Session's accepted binding in effect.
      */
-    teamId: z.optional(OpaqueIdSchema),
+    teamId: z.optional(z.nullable(OpaqueIdSchema)),
     deliveryMode: z.optional(TeamCredentialRouteV1Schema),
     /**
      * The Agent an `execution_run` consumer runs, which need not be its
@@ -560,6 +600,7 @@ export type AgentRuntimeDaemonServiceRequestV1 = {
 /** What a Session asks before its input reaches the Agent: it waits while the daemon is being replaced. */
 export function isTurnPreparationOperation(operation: AgentRuntimeDaemonServiceOperationV1): boolean {
   return operation.kind === 'turn.admission.authorize'
+    || operation.kind === 'execution_run.model_withdrawal.read_v1'
     || (operation.kind === 'turn_contributions.resolve'
       && operation.request.kind !== 'lifecycleHook'
       && operation.request.kind !== 'composerAttachmentAccepted'
@@ -633,6 +674,7 @@ function createSessionTurnResultSchemas() {
     z.strictObject({
       kind: z.literal('session.open.attestation'),
       status: z.enum(['accepted', 'recorded']),
+      goalConditions: z.optional(SessionGoalConditionsWriteResultSchema),
       /** Only for a published model intent: whether the owner's compare-and-set took it, and its order. */
       modelIntent: z.optional(z.strictObject({
         accepted: z.boolean(),
@@ -661,6 +703,10 @@ function createSessionTurnResultSchemas() {
       status: z.literal('authorized'),
       authorization:
         AgentRuntimeDaemonModelTransitionAuthorizationResultV1Schema,
+    }),
+    z.strictObject({
+      kind: z.literal('model_transition.refresh'),
+      status: z.enum(['accepted', 'unchanged']),
     }),
   ] as const;
 }
@@ -695,6 +741,7 @@ function createProviderBindingResultSchemas() {
     }),
     z.strictObject({
       kind: z.literal('provider_broker.refusal'),
+      requestAuthUsageLimit: z.optional(asHostProtocolZod(SessionRuntimeUsageLimitDetailsV1Schema)),
       denial: z.nullable(asHostProtocolZod(SessionRuntimeTeamCredentialDenialDetailsV1Schema)),
       carrierFailure: z.optional(asHostProtocolZod(SessionRuntimeCarrierFailureV1Schema)),
     }),
@@ -702,6 +749,11 @@ function createProviderBindingResultSchemas() {
       kind: z.literal('turn.admission'),
       status: z.literal('denied'),
       reason: OpaqueIdSchema,
+      credentialScope: z.optional(z.enum(['team', 'personal'])),
+    }),
+    z.strictObject({
+      kind: z.literal('execution_run.model_withdrawal'),
+      credentialScope: z.nullable(z.enum(['team', 'personal'])),
     }),
   ] as const;
 }

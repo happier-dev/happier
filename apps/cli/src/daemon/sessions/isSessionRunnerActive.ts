@@ -10,7 +10,7 @@ import {
   type SessionRunnerProcessPresence,
 } from '../sessionRunnerLock';
 
-import { readProcessIdentityByPid } from '../processIdentity';
+import { processGenerationProvesReuse, readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand } from '../sessionRegistry';
 
 function normalizeSessionId(raw: unknown): string {
@@ -66,12 +66,16 @@ export async function classifySessionRunnerLockPresence(params: Readonly<{
   readProcessIdentityByPid?: typeof readProcessIdentityByPid;
   readProcessInstanceFingerprint?: SessionRunnerProcessInstanceFingerprintReader;
   readSessionRunnerLockStatus?: (args: { sessionId: string }) => Promise<SessionRunnerLockStatus>;
+  expectedStoppedHolder?: Readonly<{ pid: number; processStartTimeMs?: number }>;
 }>): Promise<SessionRunnerProcessPresence> {
   const status = await (params.readSessionRunnerLockStatus ?? readSessionRunnerLockStatus)({ sessionId: params.sessionId }).catch(() => null);
   if (!status) return 'unknown';
   if (!status.ok) return status.reason === 'not_found' ? 'absent' : 'unknown';
 
   const pid = status.lock.pid;
+  const stoppedHolder = params.expectedStoppedHolder;
+  if (stoppedHolder && (stoppedHolder.pid !== pid
+    || processGenerationProvesReuse(stoppedHolder.processStartTimeMs, status.lock.processStartTimeMs))) return 'unknown';
   return await classifyStoredProcessPresence({
     readProcessRunState: params.readProcessRunState ?? readProcessRunStateDefault,
     storedProcessStartTimeMs: status.lock.processStartTimeMs,
@@ -213,6 +217,7 @@ export async function probeSessionRunnerPresence(params: SessionRunnerPresencePr
   const readProcessInstanceFingerprint = params.readProcessInstanceFingerprint
     ?? ((pid, expectedFingerprint) => readProcessInstanceFingerprintSync(pid, { expectedFingerprint }));
 
+  let stoppedHolder: { pid: number; processStartTimeMs?: number } | undefined;
   for (const tracked of trackedSessions) {
     if (!trackedSessionMatchesSessionId(tracked, sessionId)) continue;
     const presence = await classifyTrackedSessionPresence({
@@ -225,7 +230,12 @@ export async function probeSessionRunnerPresence(params: SessionRunnerPresencePr
     if (presence === 'present') {
       return { state: 'runner_present' };
     }
-    if (presence !== 'absent') {
+    if (presence === 'recoverable_stopped' && !stoppedHolder) {
+      stoppedHolder = {
+        pid: tracked.runnerProcessIdentity?.pid ?? tracked.childProcess?.pid ?? tracked.pid,
+        processStartTimeMs: tracked.runnerProcessIdentity?.processStartTimeMs ?? tracked.processStartTimeMs,
+      };
+    } else if (presence !== 'absent') {
       return { state: 'runner_unknown', reason: 'runner_presence_unproven' };
     }
   }
@@ -236,11 +246,12 @@ export async function probeSessionRunnerPresence(params: SessionRunnerPresencePr
     readProcessIdentityByPid: readProcessIdentity,
     readProcessInstanceFingerprint,
     readSessionRunnerLockStatus: readLockStatus,
+    expectedStoppedHolder: stoppedHolder,
   });
   if (lockPresence === 'present') {
     return { state: 'runner_present' };
   }
-  if (lockPresence === 'absent' || lockPresence === 'recoverable_stopped') {
+  if (lockPresence === 'recoverable_stopped' || (!stoppedHolder && lockPresence === 'absent')) {
     return { state: 'runner_absent' };
   }
   return { state: 'runner_unknown', reason: 'runner_presence_unproven' };

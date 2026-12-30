@@ -66,13 +66,13 @@ function resolvePaintRoles(address: SurfaceAddress, resolved: ResolvedThemeProfi
             // header/body wrappers also contain caller-supplied code and controls.
             return address.part === 'root' ? fixedRoles('background', 'border') : fixedRoles('background');
         case 'switch': {
-            if (address.part === 'root') return fixedRoles('background');
+            // Disabled wins the emitted state, so the address cannot identify the switch's value.
+            if (address.part === 'root' || address.state === 'disabled') return fixedRoles('background');
             const control = resolveAppSwitchPaint(theme);
-            if (address.part === 'thumb') return roles({ background: control.thumb });
-            // Disabled wins the emitted state even for a checked switch, so that
-            // address cannot identify which value selected the track paint.
-            return address.state === 'disabled' ? fixedRoles('background')
-                : roles({ background: address.state === 'checked' ? control.trackOn : control.trackOff });
+            const checked = address.state === 'checked';
+            return roles({ background: address.part === 'thumb'
+                ? (checked ? control.thumb : control.thumbOff)
+                : (checked ? control.trackOn : control.trackOff) });
         }
         case 'tooltip':
             // FloatingOverlay owns the material fill and suppresses the tooltip

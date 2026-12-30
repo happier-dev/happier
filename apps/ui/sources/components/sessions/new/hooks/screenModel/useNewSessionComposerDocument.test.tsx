@@ -33,10 +33,19 @@ import {
 import type { NewSessionComposerAttachmentSeedV1 } from '@/sync/domains/state/persistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
+    configureSessionDraftRepository,
+    ensureSessionDraftRepositoryHydrated,
+    flushSessionDraft,
     getSessionComposerDraftSnapshot,
     resetSessionDraftRepositoryForTests,
     writeNewSessionDraft,
+    type SessionDraftRepositoryTransport,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { canonicalSessionDraftAddressV2, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { clearPersistence } from '@/sync/domains/state/persistenceLifecycle';
+import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
+import { createPluginOpenSideChatHostApiHandler } from '@/components/plugins/surfaces/pluginOpenNewSessionHostApi';
 
 import { createNewSessionPromptStore } from './newSessionPromptStore';
 import { useNewSessionComposerDocument } from './useNewSessionComposerDocument';
@@ -234,6 +243,83 @@ describe('useNewSessionComposerDocument', () => {
         expect(readHappierStructuredInputV1FromMeta(buildComposerSnapshotStructuredInputMetaOverrides(removed))?.composerAttachments ?? []).toEqual([]);
         expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.composerAttachments ?? []).toEqual([]);
         await hook.unmount();
+    });
+    it.each(['kept', 'removed'] as const)('brings an unsent page chip back as it was left once the device storage is gone, with no Machine chosen (%s)', async (left) => {
+        const draftScope = { serverId: 'chip-home', accountId: `chip-account-${left}` };
+        const records = new Map<string, SessionDraftRecordV2>();
+        const transport: SessionDraftRepositoryTransport = {
+            read: async (address) => {
+                const record = records.get(canonicalSessionDraftAddressV2(address));
+                return record ? { status: 'present', record } : { status: 'absent' };
+            },
+            list: async () => ({ items: [...records.values()], nextAfter: undefined }),
+            mutate: async ({ address, content }) => {
+                const key = canonicalSessionDraftAddressV2(address);
+                const record = { address, content, revision: (records.get(key)?.revision ?? 0) + 1, createdAt: 1, updatedAt: 1 };
+                records.set(key, record);
+                return { status: 'updated', record };
+            },
+        };
+        const signIn = () => configureSessionDraftRepository({ scope: draftScope, transport, syncEnabled: true,
+            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
+                getSessionContext: () => null, randomBytes: length => new Uint8Array(length) }) });
+        signIn();
+        const currentUiContext = { navigation: { area: 'design', screen: 'work', title: 'Untitled design · version 1' }, commands: [] };
+        // Edit with an agent: the same request each time, for the same record.
+        const press = async () => {
+            let draftId: unknown;
+            const openSideChat = createPluginOpenSideChatHostApiHandler({
+                pluginId: 'happier.design', contributionLocalId: 'design-studio', isCurrent: () => true,
+                accountLifetime: { scope: draftScope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) },
+                readRecordRef: () => undefined,
+                sideChat: { serverId: draftScope.serverId, open: async () => { throw new Error('Unexpected Session'); }, toggleSwitcher: () => {},
+                    openDraft: (_scope, input) => { draftId = input.params.draftId; return true; } },
+            });
+            expect(await openSideChat({ version: 1, requestId: 'edit-with-an-agent', method: 'openSideChat',
+                payload: { kind: 'seed', record: { kind: 'design-work', id: 'work-1' },
+                    seed: { prompt: 'Help me edit this Design work.', currentUiContext } },
+                surface: { pluginId: 'happier.design', contributionId: 'design-studio', surfaceId: 'design-studio',
+                    placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+            })).toBeNull();
+            if (typeof draftId !== 'string') throw new Error('Expected an opened draft');
+            return draftId;
+        };
+        const mount = async (draftId: string) => {
+            const draft = readNewSessionDraftFromRepository({ scope: draftScope, draftId });
+            if (!draft) throw new Error('Expected the draft');
+            expect(draft.input).toBe('Help me edit this Design work.');
+            const hook = await renderHook(() => useNewSessionComposerDocument({
+                draftId, draftScope, promptStore: createNewSessionPromptStore(draft.input),
+                persistedAttachments: draft.composerAttachments ?? [], persistedAttachmentSeeds: draft.composerAttachmentSeeds,
+                composerAttachmentEntriesById: {}, scopeKey: `${draftScope.serverId}/${draftScope.accountId}`,
+                canSubmitRef: { current: true }, isSubmitting: false,
+            }));
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            return hook;
+        };
+
+        const draftId = await press();
+        const opened = await mount(draftId);
+        expect(opened.getCurrent().attachmentRowItems).toMatchObject([{ kind: 'badge', label: 'Untitled design · version 1' }]);
+        if (left === 'removed') await act(async () => { opened.getCurrent().attachmentRowItems[0]?.onRemove?.(); });
+        await opened.unmount();
+        await flushSessionDraft({ scope: draftScope, address: { kind: 'newSession', draftId } });
+
+        // The App starts with empty device storage: only what the Home stored is left. (Kept storage keeps the chip anyway.)
+        await clearPersistence();
+        resetSessionDraftRepositoryForTests();
+        signIn();
+        expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId })).toBeNull();
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.input).toBe('Help me edit this Design work.');
+
+        expect(await press()).toBe(draftId);
+        const reopened = await mount(draftId);
+        expect(reopened.getCurrent().attachmentRowItems).toMatchObject(left === 'kept'
+            ? [{ kind: 'badge', label: 'Untitled design · version 1' }] : []);
+        expect(reopened.getCurrent().captureSubmissionSnapshot()?.attachments).toMatchObject(left === 'kept'
+            ? [{ value: currentUiContext }] : []);
+        await reopened.unmount();
     });
     it('flushes pending mounted-input edits before a handoff and releases the retired input', async () => {
         const promptStore = createNewSessionPromptStore('Submitted');

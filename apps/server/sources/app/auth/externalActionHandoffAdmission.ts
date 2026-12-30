@@ -1,5 +1,5 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 // The installation identity schema accepts only canonical unpadded base64url, as the recipient projection writes it.
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -13,10 +13,15 @@ import type { Tx } from '@/storage/inTx';
 /** Only a Home-verified signed binding may reach these retained-admission readers. */
 export function hasAdmittedExternalActionHandoffScope(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
     const handoff = binding.handoffAdmission;
-    if (!handoff || !ActionIdSchema.safeParse(binding.actionId).success
-        || !(binding.actionId === 'session.handoff' || binding.actionId.startsWith('session.handoff.')
+    if (!handoff) return false;
+    const sessionTargetedRoot = binding.homeMcp && binding.actionId === SESSION_HANDOFF_ACTION_ID_V1
+        && !('authentication' in binding) && binding.grant.oauth && !binding.handoffPreflight && !binding.handoffContinuation
+        && binding.target.kind === 'session' && binding.target.sessionId === handoff.sessionId
+        && binding.machineId === handoff.sourceMachineId;
+    if (!ActionIdSchema.safeParse(binding.actionId).success
+        || !(binding.actionId === SESSION_HANDOFF_ACTION_ID_V1 || binding.actionId.startsWith('session.handoff.')
             || binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
-        || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+        || !sessionTargetedRoot && (binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId)
         || ![handoff.sourceMachineId, handoff.targetMachineId].includes(binding.machineId)
         || binding.installationId !== (binding.machineId === handoff.sourceMachineId
             ? handoff.sourceInstallationId : handoff.targetInstallationId)
@@ -81,10 +86,14 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
     const handoff = binding.handoffAdmission!;
     const isTarget = machineId === handoff.targetMachineId;
+    if (!isTarget && handoff.sourceCustodianAccountId !== undefined
+        && machine?.accountId !== handoff.sourceCustodianAccountId) return null;
+    if (isTarget && handoff.targetCustodianAccountId !== undefined
+        && machine?.accountId !== handoff.targetCustodianAccountId) return null;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
         : isTarget ? handoff.targetInstallationId : null;
     const admission = installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,
-        isTarget ? handoff.targetMachineRole : undefined) : null;
+        isTarget ? handoff.targetMachineRole : handoff.controllerMachineId ? 'manage' : undefined) : null;
     const admittedTeamIds = isTarget ? handoff.targetMachineTeamIds
         : machineId === binding.machineId ? binding.admittedMachineTeamIds : undefined;
     return admission && admittedTeamIds ? { ...admission, admittedTeamIds } : admission;

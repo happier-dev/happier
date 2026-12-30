@@ -23,13 +23,16 @@ type AgentLaunchCredentialRoute =
     | Readonly<{ kind: 'team'; models: readonly TeamCredentialProviderModelCatalogEntryV1[] }>
     | Readonly<{ kind: 'unavailable'; reason: ScmDiffSummaryCatalogUnavailableTargetV1['reason'] }>;
 
+export type SessionLaunchCredentialReadiness = Readonly<{
+    purposeCatalog: Awaited<ReturnType<typeof readAgentConnectedDefaultRoutes>>['purposeCatalog'];
+    readTeamModels(agentId: string, agentTargetKey: string): Promise<readonly TeamCredentialProviderModelCatalogEntryV1[]>;
+    readAgent(agentId: string, agentTargetKey: string): Promise<AgentLaunchCredentialRoute>;
+}>;
+
 /** Value-free launch eligibility. Effect-time credential acquisition stays with Session and Run admission. */
 export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<typeof readAgentConnectedDefaultRoutes>[0]
     & Readonly<{ executionMachineId?: string; homeDomainAction?: ActionExecutorDeps['homeDomainAction'] }>,
-    consume: (readiness: Readonly<{
-        purposeCatalog: Awaited<ReturnType<typeof readAgentConnectedDefaultRoutes>>['purposeCatalog'];
-        readAgent(agentId: string, agentTargetKey: string): Promise<AgentLaunchCredentialRoute>;
-    }>) => Promise<T>,
+    consume: (readiness: SessionLaunchCredentialReadiness) => Promise<T>,
 ): Promise<T> {
     const { purposeCatalog, dispositions } = await readAgentConnectedDefaultRoutes(input);
     const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
@@ -64,9 +67,10 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
         }
         return null;
     };
-    const readTeam = async (agentId: string, agentTargetKey: string) => {
+    const readTeamModels = async (agentId: string, agentTargetKey: string) => {
         if (!lease || !homeDomainAction || !executionMachineId) return [];
-        const applications = readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey });
+        const applications = readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey })
+            .filter(application => 'implementationIdentity' in application);
         if (!applications.length) return [];
         memberTeams ??= readSessionMemberTeamIds({ homeDomainAction, signal });
         const resources = await readQualifiedSessionTeamCredentialResources({ lease, agentId, homeDomainAction, applications,
@@ -78,7 +82,7 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
             }));
     };
     try {
-        return await consume({ purposeCatalog, async readAgent(agentId, agentTargetKey) {
+        return await consume({ purposeCatalog, readTeamModels, async readAgent(agentId, agentTargetKey) {
             const defaults = dispositions.get(agentId);
             if (defaults?.kind === 'connected') return { kind: 'inherited' };
             if (defaults?.kind === 'unavailable' && defaults.reason === 'connected_account_purpose_catalog_unavailable') {
@@ -99,7 +103,7 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
                 metadataUnavailable = true;
             }
             try {
-                const models = await readTeam(agentId, agentTargetKey);
+                const models = await readTeamModels(agentId, agentTargetKey);
                 if (models.length) return { kind: 'team', models };
             } catch {
                 signal?.throwIfAborted();

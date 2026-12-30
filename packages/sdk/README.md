@@ -19,7 +19,7 @@ Happier exposes one Action contract through several clients:
 | --- | --- |
 | Human CLI | Interactive terminal work with compact output |
 | CLI JSON/JSONL | Shell and agent automation |
-| Fluent SDK | Session creation, messaging, history, live observation, and stream lifecycles |
+| Fluent SDK | Session creation, messaging, history, live observation, and Execution Runs |
 | Raw SDK | Typed or dynamic access to the complete public Action catalog |
 | HTTP | Non-Node.js clients and infrastructure tools |
 
@@ -32,8 +32,8 @@ Machine—including one behind NAT—after the caller selects it through
 
 ### Daemon-local onboarding
 
-For a daemon-local endpoint, use the root client. Its Action requests omit a
-target, so the daemon executes on its current Machine.
+For a daemon-local endpoint, use the current daemon's port. Creating a
+Session with an encryption-enabled token requires its exact Machine ID.
 
 ```ts
 import {
@@ -48,10 +48,9 @@ if (!apiToken) throw new Error('Set HAPPIER_TOKEN to an API Token.');
 const endpoint = process.env.HAPPIER_API_ENDPOINT;
 if (!endpoint) throw new Error('Set HAPPIER_API_ENDPOINT.');
 
-const happier = connect({
-  endpoint,
-  token: apiToken,
-});
+const account = connect({ endpoint, token: apiToken });
+const machineId = process.env.HAPPIER_MACHINE_ID?.trim();
+const happier = machineId ? account.machine(machineId) : account;
 
 try {
   let session: HappierSession;
@@ -77,16 +76,18 @@ try {
     await session.stop();
   }
 } finally {
-  await happier.close();
+  await account.close();
 }
 ```
 
-For daemon-local use, obtain the current port from the daemon status contract;
-the port is not fixed:
+Read the current port and Machine ID from daemon status.
 
 ```sh
-DAEMON_PORT="$(happier daemon status --json | jq -er '.daemon.httpPort')"
+DAEMON_STATUS="$(happier daemon status --json)"
+DAEMON_PORT="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.daemon.httpPort')"
 export HAPPIER_API_ENDPOINT="http://127.0.0.1:$DAEMON_PORT"
+HAPPIER_MACHINE_ID="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.auth.machineId')"
+export HAPPIER_MACHINE_ID
 ```
 
 ### Account-server onboarding
@@ -107,12 +108,10 @@ is parsed directly and admitted by the daemon's canonical spawn owner. This
 lets an embed's create-only grant spawn its bound Agent without also granting
 catalog discovery. The daemon still checks whether that Agent is available.
 
-At a daemon-local endpoint, root `happier.sessions.spawn()` deliberately omits
-the routing target, so the daemon uses its current Machine. It does not perform
-Machine discovery or choose a server-side default. At a server endpoint, that
-same unbound call rejects with `HappierActionError` whose `code` is
-`target_required`. Discover and select an exact server target before creating a
-Session:
+An unbound `happier.sessions.spawn()` at a daemon-local endpoint uses the
+daemon's current Machine when the token does not require client-side encryption.
+At a server endpoint the same unbound call rejects with `target_required`.
+Discover and select an exact server target before creating a Session.
 
 ```ts
 const serverAccount = connect({ endpoint, token: apiToken });
@@ -236,6 +235,10 @@ Home Session notifications and returns rows and revision hints. It opens no SDK
 viewer socket and makes no idle interval reads. Socket reconnect uses the changes
 feed; Action observation reconnect reloads authoritative history.
 
+Opening `live()` for a stopped Session whose transcript is kept on its computer
+rejects with a `HappierTransportError` with code
+`session_transcript_stored_content_unavailable`.
+
 `respondToPermission()`, `answerUserAction()`, `abort()`, `loadOlder()` and `send()`
 accept per-call cancellation. In 0.3 development, the Action adapter cancels the current
 turn through `session.turn.cancel`, without stopping the Session process. Rich permission
@@ -262,6 +265,16 @@ const page = await happier.sessions.list({
 
 Folder ids match exact membership, not descendants. Each folder/tag selector
 matches any supplied id; supplying both selectors combines them with AND.
+
+On an encrypted Account, a token that grants named Sessions and no computers
+gets one lookup per granted Session. If some lookups fail, `unavailableSources`
+lists the affected Session IDs and their typed errors. Deleted Sessions and
+Sessions excluded by the query are omitted. If every remaining lookup fails,
+the call throws the first refusal.
+
+For this joined result, `hasNext: true` means more matching Sessions exist.
+Run the same query with a larger `limit`, or omit `limit` to return all rows
+the lookups produced. The joined result returns `nextCursor: null`.
 
 `HappierActionError` means the Action API admitted the request but could not
 produce its typed Action result, either because the Action failed or because
@@ -382,6 +395,8 @@ When connected to the Account server, `machines.list()` reads its existing
 authenticated `/v1/machines` bootstrap and returns the target-selection fields
 plus each machine's `kind` (`persistent`, or `ephemeral_session_runner` for a
 Temporary computer). Use the selected id with `machine(id).sessions.spawn(...)`.
+A token limited to chosen computers lists only those; a token limited to Sessions
+gets an empty list and can still use its Sessions.
 This bootstrap is separate from the `actions.machines.list(...)` operation and
 does not select a default machine for a server Action request.
 
@@ -408,9 +423,9 @@ The client accepts an API Token, including the development-only encryption-capab
 persists credentials, accepts an Account recovery/signing secret, retries a
 mutation, or fails a mutation over to another endpoint. Abort individual calls
 with `AbortSignal`; `await close()` aborts outstanding calls. During shutdown it
-gives active transcript and execution-run cleanup requests up to one second to
-settle before destroying its transport. Ordinary bearer-only server-mediated
-requests are readable by that server. The public endpoint is
+gives transcript cleanup requests up to one second to settle before destroying
+its transport. Ordinary bearer-only server-mediated requests are readable by
+that server. The public endpoint is
 `POST /v1/actions/:actionId`: use either a daemon-local
 `http://127.0.0.1:<daemon-port>` endpoint or a configured server origin. The
 server origin relays to the exact selected machine, so it works with a
@@ -479,24 +494,11 @@ store implicitly.
 
 `session.followTranscript()` is a finite, demand-driven async iterator: it does
 not keep fetching while its consumer is not awaiting the next item, and an
-early loop exit or `await close()` releases its `transcript.unfollow` lease. Use
-`runs.startStream({ runId, ... })` for a genuine execution-run stream. Its
-handle exposes `runId`, `streamId`, `cancel()`, and an async iterator; normal
-completion, early iterator return, an abort signal, and `await close()` all cancel
-the canonical stream. A machine-bound client's stream start, reads, and cancel
-stay on that same target. On a root client, a run input with `sessionId`
-automatically binds start, reads, and cancel to that Session; a detached run still
-needs an explicit machine target at a server endpoint. Snapshot Actions remain
-ordinary methods.
+early loop exit or `await close()` releases its `transcript.unfollow` lease.
 
-In development source, execution-run iterators wait on producer events through
-the existing `execution.run.stream.read` Action (`waitForEvents: true`), including
-detached runs and daemon-local endpoints. Idle reads stay pending until the stream
-owner appends events, finishes, or the caller cancels; no interval runs. A finite-only
-older producer returns `execution_run_stream_update_required` instead of starting
-an idle polling loop.
-Terminal reads retain the handle until its existing cancel operation releases it;
-the SDK does this automatically without cancelling an already-completed turn.
+For a Run in a Session, use `session.runs.get(runId)`. Use `run.sendAndWait()`
+to send a message and get that turn's reply, `run.wait()` to wait for the Run to
+end, and `run.history()` to read the Run's saved messages.
 
 ## Embed backend helpers (development)
 

@@ -75,6 +75,7 @@ export type AutomaticStartupEntry = Readonly<{
   serverId: string;
   /** Canonical name — never "Default background service". */
   name: string;
+  serviceOwnerLabels?: readonly string[];
   releaseChannel: PublicReleaseRingLabel;
   ringId: PublicReleaseRingId;
   mode: DaemonServiceMode;
@@ -109,6 +110,7 @@ export type RunningDaemonEntry = Readonly<{
   pid: number;
   httpPort: number | null;
   startedBy: 'automatic-startup' | 'manual' | 'unknown';
+  serviceLabel?: string | null;
   startedWithReleaseChannel: PublicReleaseRingLabel | null;
   startedWithCliVersion: string | null;
   matchesCurrentCli: boolean | null;
@@ -255,7 +257,11 @@ export type AutomaticStartupForeignHome = RepairFindingBase & Readonly<{
   messages: readonly string[];
 }>;
 
-export type RunningDaemonCliMismatch = RepairFindingBase & Readonly<{
+export type RunningDaemonRecovery =
+  | Readonly<{ recoveryStrategy: 'service-restart'; serviceManagerName: string; serviceManager: AutomaticStartupEntry }>
+  | Readonly<{ recoveryStrategy: 'daemon-takeover' | 'daemon-stop'; serviceManagerName: null }>;
+
+export type RunningDaemonCliMismatch = RepairFindingBase & RunningDaemonRecovery & Readonly<{
   kind: 'running_daemon_cli_mismatch';
   daemon: RunningDaemonEntry;
   currentCliReleaseChannel: PublicReleaseRingLabel;
@@ -268,20 +274,6 @@ export type RunningDaemonCliMismatch = RepairFindingBase & Readonly<{
    *   decide whether to start a current-CLI daemon afterwards.
    */
   driftKind: 'version-only' | 'cross-channel';
-  /**
-   * How this daemon should be restarted / stopped to align with the current CLI:
-   *  - `service-restart`: an auto-starting background service owns the same
-   *    relay profile on the current CLI's channel. Restart the service.
-   *  - `daemon-takeover`: same channel, older version; `daemon restart --takeover`
-   *    picks up the fix.
-   *  - `daemon-stop`: cross-channel orphan — stop the daemon; don't restart.
-   */
-  recoveryStrategy: 'service-restart' | 'daemon-takeover' | 'daemon-stop';
-  /**
-   * When `recoveryStrategy === 'service-restart'`, which auto-starting service
-   * will handle the restart (for prompt copy context).
-   */
-  serviceManagerName: string | null;
 }>;
 
 export type RunningDaemonDuplicateProfile = RepairFindingBase & Readonly<{

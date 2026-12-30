@@ -20,6 +20,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { executeCliManagedAccountInspect } from './accountInspect';
 import { executeCliManagedAccountDelete } from './accountDelete';
 import { executeCliManagedAccountResize } from './accountResize';
+import { prepareCliManagedProvisionerAdmission } from './provisionerAdmission';
 
 const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
 const serverUrl = 'http://opaque-account.test';
@@ -28,22 +29,41 @@ const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
 describe('Account opaque preset lifecycle entries', () => {
-    it('checks a terminal migrated preset without requiring an installed provider', async () => {
+    it.each([
+        ['confirmed-absent', false, true],
+        ['confirmed-absent', true, false],
+        ['bound', false, false],
+    ] as const)('checks a %s preset with guest diagnostics %s (allowed %s)', async (allocation, includeGuestDiagnostics, allowed) => {
         const machine = ManagedOpaquePresetMachineV1Schema.parse({ id: 'terminal', homeId: 'home', custodianAccountId: 'owner',
-            preset: { id: 'old-preset', revision: 1, contentEncryptionMode: 'plain' }, allocation: 'confirmed-absent',
+            preset: { id: 'old-preset', revision: 1, contentEncryptionMode: 'plain' }, allocation,
             creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 2,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const provider = { pluginId: 'missing.provider', localId: 'vm' };
         const content = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'old-preset',
-            launch: { provider: { pluginId: 'missing.provider', localId: 'vm' }, schemaVersion: 1, name: 'old-machine', choices: {} } }) };
+            launch: { provider, schemaVersion: 1, name: 'old-machine', choices: {} },
+            ...(allocation === 'bound' ? { nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: {} } } } : {}) }) };
         const app = fastify();
         cleanup.push(() => app.close());
         await app.ready();
         cleanup.push(installAxiosFastifyAdapter({ app, origin: serverUrl }));
-        await expect(executeCliManagedAccountInspect({ machine, context: {}, credentials: { token, encryption: null }, serverUrl,
-            post: async (path, _body, schema) => {
-                expect(path).toBe('context');
-                return schema.parse({ machine, presetContent: { content, recipients: [] }, requestId });
-            } })).resolves.toEqual({ machine });
+        const credentials = { token, encryption: null };
+        const executor = createActionExecutor({
+            prepareHostReviewedChildren: request => prepareCliManagedProvisionerAdmission(request, {
+                credentials, serverUrl, managedMachineAction: async () => ({ machine, presetContent: { content, recipientEnvelope: null } }),
+            }),
+            managedMachineAction: async ({ context }) => executeCliManagedAccountInspect({ machine, context, credentials, serverUrl,
+                post: async (path, _body, schema) => {
+                    expect(path).toBe('context');
+                    return schema.parse({ machine, presetContent: { content, recipients: [] }, requestId });
+                } }),
+        });
+        const result = await executor.execute('machines.managed.inspect', { homeId: 'home', managedId: machine.id,
+            ...(includeGuestDiagnostics ? { includeGuestDiagnostics } : {}) }, {
+            surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner',
+            actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId: 'account-host' },
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        });
+        expect(result).toMatchObject(allowed ? { ok: true, result: { machine } } : { ok: false, errorCode: 'provider_unavailable' });
     });
     it.each([
         ['inspect', true, 'opaque'], ['inspect', false, 'opaque'], ['delete', true, 'opaque'], ['delete', false, 'opaque'],

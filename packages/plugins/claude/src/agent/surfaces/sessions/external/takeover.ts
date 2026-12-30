@@ -10,7 +10,7 @@ import { canonicalizeClaudeConfigDir } from './source.js';
 type ClaudeExternalSessionTakeoverIdentity =
     Pick<
         AgentExternalSessionTakeoverResolveLaunchRequest,
-        'source' | 'remoteSessionId' | 'linkData' | 'linkedDirectory'
+        'source' | 'remoteSessionId' | 'linkData'
     >;
 
 function readNonEmptyString(value: unknown): string | null {
@@ -56,9 +56,6 @@ export const claudeExternalSessionTakeoverContribution:
             }
             if (Date.now() >= request.deadlineAtMs) {
                 return { ok: false, code: 'timeout', retryable: true };
-            }
-            if (!readNonEmptyString(request.linkedDirectory)) {
-                return { ok: false, code: 'unavailable' };
             }
             const plan = resolveClaudeExternalSessionTakeoverPlan(request);
             return plan

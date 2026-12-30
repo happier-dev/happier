@@ -176,6 +176,24 @@ describe('Provider connection usage presentation', () => {
     }
   });
 
+  it('shows overdrawn Account credit ahead of a key with positive headroom', () => {
+    const key = snapshot([keyMeters[2]]);
+    for (const [remaining, meterId] of [[-2, 'account-credits'], [2, 'allowance-capped']] as const) {
+      const credit = snapshot([{ ...creditMeters[0], remaining }]);
+      const presentation = presentProviderConnectionUsage({
+        sources: [keySource, creditSource],
+        isBillingSlotBound: () => true,
+        view: view({ status: 'success', sources: [
+          { sourceId: keySource.id, status: 'ok', snapshot: key },
+          { sourceId: creditSource.id, status: 'ok', snapshot: credit },
+        ] }, { [keySource.id]: key, [creditSource.id]: credit }),
+      });
+      const meter = selectProviderConnectionUsageSummaryMeter(presentation);
+      expect(meter?.meterId).toBe(meterId);
+      if (remaining < 0) expect(meter).toMatchObject({ amount: { kind: 'remaining', remaining }, tone: 'danger' });
+    }
+  });
+
   it('carries explicit denomination without treating a non-USD balance as USD', () => {
     const credits = snapshot([{ ...usd, meterId: 'balance-CNY', label: 'Balance (CNY)',
       currency: 'CNY', unit: 'unknown', used: null, remaining: -0.0123, limit: null, limitScope: 'account' }]);

@@ -4,6 +4,7 @@ import { DaemonLspApplyResponseSchema, DaemonLspQueryResponseSchema, DaemonLspRe
 import { DaemonWorkspaceFileExecResultSchema, DaemonWorkspaceFileSearchResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/specs/workspaceFiles';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { resolveFilesystemTransferCustodyFailure } from '../filesystemTransferCustody';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -67,28 +68,34 @@ export function createCliFilesystemActionDeps(
     },
     workspaceFilesReplacePreview: async ({ machineId, ...request }, context) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-      const invoke = async () => DaemonWorkspaceFileReplacePreviewResponseSchema.parse(await callMachineAction({
-        machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW,
-        request, context, authority: context.authority, effectActionId: 'workspace.files.replace.preview',
-        ...(context.signal ? { signal: context.signal } : {}),
-      }));
+      const invoke = async () => {
+        const result = await callMachineAction({
+          machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW,
+          request, context, authority: context.authority, effectActionId: 'workspace.files.replace.preview',
+          ...(context.signal ? { signal: context.signal } : {}),
+        });
+        return isActionExecuteFailure(result) ? result : DaemonWorkspaceFileReplacePreviewResponseSchema.parse(result);
+      };
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, invoke) : invoke());
     },
     workspaceFilesReplace: async ({ machineId, ...request }, context) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-      const invoke = async () => WorkspaceFilesReplaceActionOutputSchema.parse(await callMachineAction({
-        machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY,
-        request: { machineId, ...request }, context, authority: context.authority, effectActionId: 'workspace.files.replace',
-        waitForResultOnCancel: true,
-        ...(context.signal ? { signal: context.signal } : {}),
-      }));
+      const invoke = async () => {
+        const result = await callMachineAction({
+          machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY,
+          request: { machineId, ...request }, context, authority: context.authority, effectActionId: 'workspace.files.replace',
+          waitForResultOnCancel: true,
+          ...(context.signal ? { signal: context.signal } : {}),
+        });
+        return isActionExecuteFailure(result) ? result : WorkspaceFilesReplaceActionOutputSchema.parse(result);
+      };
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, invoke) : invoke());
     },
-    languageIntelligenceQuery: async ({ machineId, request }, context) => {
+    languageIntelligenceQuery: async ({ machineId, actionId, request }, context) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       try {
         const invoke = async () => DaemonLspQueryResponseSchema.safeParse(await callMachineAction({
-          machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_LSP_QUERY, request, timeoutMs: null, context,
+          machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_LSP_QUERY, request, timeoutMs: null, context, effectActionId: actionId,
           authority: context.authority,
           ...(context.signal ? { signal: context.signal } : {}),
         }));

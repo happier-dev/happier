@@ -5,8 +5,8 @@ import { completeLegacyDisclosureImportBeforeRemoval } from './settingsPersisten
 
 // Preserve the existing device-wide Setup choices and qualified group ids exactly.
 // Each interaction writes one record and never publishes a Settings snapshot.
-export const collapsedGroupsState = createPersistentUiState('collapsed-groups-v1', value => z.boolean().parse(value));
-export const sessionInfoDisclosuresState = createPersistentUiState('session-info-disclosures-v1', value => z.boolean().parse(value));
+export const collapsedGroupsState = createPersistentUiState('collapsed-groups-v1', value => z.boolean().parse(value), { syncWebKeys: true });
+export const sessionInfoDisclosuresState = createPersistentUiState('session-info-disclosures-v1', value => z.boolean().parse(value), { syncWebKeys: 'subscribed' });
 const DisclosureRecordSchema = z.record(z.string(), z.boolean());
 
 export function useCollapsedGroupKeys(selection: string | readonly string[]): Readonly<Record<string, boolean>> {
@@ -41,7 +41,7 @@ export function migrateDisclosureUiStateFromSettings(settings: unknown): unknown
     const parsed = DisclosureRecordSchema.safeParse(record.collapsedGroupKeysV1);
     if (!parsed.success) return settings;
     for (const [key, value] of Object.entries(parsed.data)) {
-        if (collapsedGroupsState.readStrict(key) === undefined) collapsedGroupsState.set(key, value);
+        if (collapsedGroupsState.readStrict(key) === undefined) collapsedGroupsState.setStrict(key, value);
     }
     const { collapsedGroupKeysV1: _legacy, ...retained } = record;
     return retained;

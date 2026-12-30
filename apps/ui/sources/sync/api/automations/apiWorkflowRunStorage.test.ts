@@ -88,6 +88,19 @@ it('reads the original invocation cursor on an older Home and propagates access 
         .toEqual([projected, operation, projected]);
 });
 
+it('reads the original Run snapshot if an older Home rejects retained history projection', async () => {
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const request = vi.fn<ServerFetch>(async (_path, init) => {
+        const sent = JSON.parse(String(init?.body));
+        return sent.retainedHistory || sent.includeUsage
+            ? Response.json({ error: 'invalid-params' }, { status: 400 }) : Response.json({ run: { id: runId } });
+    });
+    const storage = createWorkflowRunAccountStorage({ credentials: { token: 'token' },
+        serverId: 'captured-home', request, assertCurrent: () => {} });
+    await expect(storage.execute({ operation: 'get', runId, includeUsage: true, retainedHistory: true }))
+        .resolves.toEqual({ run: { id: runId } });
+});
+
 it('retries exact get without includeUsage on an older Home rejecting includeUsage with 400 invalid-params', async () => {
     const runId = '11111111-1111-4111-8111-111111111111';
     const legacy = { operation: 'get', runId };

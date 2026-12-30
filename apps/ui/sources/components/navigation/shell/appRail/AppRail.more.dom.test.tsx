@@ -28,7 +28,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { getStorage } from '@/sync/domains/state/storage';
-import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
+import { navigationPlacementPatch, StoredNavigationSurfacePlacementsV1Schema } from '@/sync/domains/settings/navigationPlacement';
 import { clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
@@ -143,7 +143,7 @@ describe('AppRail More activation through DropdownMenu', () => {
         document.body.appendChild(container);
         const root = createRoot(container);
         const onOpen = vi.fn();
-        const entries = buildAppRailEntries(resolveCompactAppDestinations({ builtins: { inbox: true }, pages: [] }));
+        const entries = buildAppRailEntries(resolveCompactAppDestinations({ builtins: { inbox: true, externalSessions: false, workflows: false, friends: false }, pages: [] }));
         try {
             await act(async () => root.render(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
                 <AppRailSurface entries={entries} activeId="inbox" onOpen={onOpen}
@@ -157,6 +157,30 @@ describe('AppRail More activation through DropdownMenu', () => {
             });
             await vi.waitFor(() => expect(onOpen).toHaveBeenCalledOnce());
             expect(onOpen.mock.calls[0]?.[0].id).toBe('inbox');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+    it('marks More current when the active Machines destination is in its footer entries', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const entries = buildAppRailEntries(resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [],
+        }));
+        const render = (activeId: string) => <InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <AppRailSurface entries={entries} activeId={activeId} onOpen={() => {}}
+                preferences={{ orderedIds: [], placements: { 'app-rail-machines': 'overflow' } }}
+                renderFooter={() => null} />
+        </InboxSummaryProvider></InjectedAuthProvider>;
+        try {
+            await act(async () => root.render(render('machines')));
+            const more = () => container.querySelector<HTMLElement>('[data-testid="app-rail-more.trigger"]');
+            expect(more()?.getAttribute('aria-pressed')).toBe('true');
+            expect(more()?.tabIndex).toBe(0);
+            await act(async () => root.render(render('projects')));
+            expect(more()?.getAttribute('aria-pressed')).toBe('false');
         } finally {
             await act(async () => root.unmount());
             container.remove();
@@ -276,10 +300,10 @@ describe('AppRail More activation through DropdownMenu', () => {
         const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 100, 36, 36));
         const initialState = getStorage().getState();
         getStorage().getState().applyLocalSettings({
-            navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', {
+            navigationSurfacePlacementsV1: StoredNavigationSurfacePlacementsV1Schema.parse(navigationPlacementPatch('appRail', {
                 orderedIds: ['app-rail-machines', 'app-rail-usage'],
                 placements: { 'app-rail-machines': 'overflow', 'app-rail-usage': 'overflow' },
-            }),
+            })),
         }, { source: 'ui' });
         const router = useRouter();
         vi.mocked(router.navigate).mockClear();

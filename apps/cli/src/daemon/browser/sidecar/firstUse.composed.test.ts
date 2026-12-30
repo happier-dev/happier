@@ -18,7 +18,8 @@ vi.mock('@/configuration', async importOriginal => ({ ...await importOriginal<ty
     ...(await importOriginal<typeof import('@/configuration')>()).configuration,
     get happyHomeDir() { return boundary.home; },
     set happyHomeDir(value: string) { boundary.home = value; },
-    get logsDir() { return join(boundary.home, 'logs'); },
+    // Read while modules still load, before the path import is ready.
+    get logsDir() { return `${boundary.home}/logs`; },
 } }));
 // The daemon listener is an OS boundary; installed ingress and Action execution stay real.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
@@ -72,6 +73,7 @@ import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { bindPresentUserActionConfirmation } from '../../../../../ui/sources/sync/ops/actions/presentUserConfirmation';
 import { executeMachineActionAtDaemon } from '../../../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // A tiny valid ZIP with an executable and companion file; no real Chromium is fetched.
 const archive = Buffer.from('UEsDBBQAAAAAAKCqIl2/ze6ZDgAAAA4AAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyc2VydmVyLWZpeHR1cmVQSwMEFAAAAAAAoKoiXeOBVF8PAAAADwAAABUAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWxoYXJuZXNzLWZpeHR1cmVQSwECFAMUAAAAAACgqiJdv83umQ4AAAAOAAAAEgAAAAAAAAAAAAAA7YEAAAAAYWd5X2FjcF9zZXJ2ZXIucGFyUEsBAhQDFAAAAAAAoKoiXeOBVF8PAAAADwAAABUAAAAAAAAAAAAAAO2BPgAAAGxvY2FsaGFybmVzc19leHRlcm5hbFBLBQYAAAAAAgACAIMAAACAAAAAAAA=', 'base64');
@@ -124,13 +126,25 @@ async function setup(pageOpenFailure?: Error, publishControlBeforeInstall = fals
             // Match the publication owner's idempotent reuse of an existing adapter.
             if (routes.browserAutomation) return;
             // CDP is the other external boundary; real adapter/broker own view state.
+            const targets = new Map<string, string>();
             const transport = { openPage: async ({ url }: { url: string }) => {
                     if (pageOpenFailure) throw pageOpenFailure;
-                    opened.push(url); return { targetId: 'target', sessionId: 'cdp' };
+                    opened.push(url);
+                    const targetId = String(opened.length);
+                    targets.set(targetId, url);
+                    return { targetId, sessionId: targetId };
                 },
-                dispatchPageCommand: async (command: { method: string; params?: Record<string, unknown> }) => snapshotReadBoundaryFixture(command)
-                    ?? (command.method === 'Runtime.evaluate' ? { result: { type: 'string', value: 'Provisioned page' } } : {}),
-                dispatchBrowserCommand: async () => ({}) };
+                dispatchPageCommand: async (request: { targetId: string; method: string; params?: Record<string, unknown> }) => {
+                    if (request.method === 'Page.getFrameTree') {
+                        return { frameTree: { frame: { id: 'main', loaderId: `document-${request.targetId}`, url: targets.get(request.targetId) } } };
+                    }
+                    if (request.method === 'Runtime.evaluate' && request.params?.expression === 'document.readyState') {
+                        return { result: { value: 'complete' } };
+                    }
+                    return snapshotReadBoundaryFixture(request)
+                        ?? (request.method === 'Runtime.evaluate' ? { result: { type: 'string', value: 'Provisioned page' } } : {});
+                },
+                dispatchBrowserCommand: async () => ({}), subscribeCdpEvents: () => () => undefined };
             const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'session', sidecarId: 'sidecar', transport });
             broker.registerAdapter(adapter);
             const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
@@ -313,7 +327,7 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
                         callerAuthority: 'present_user', callerInputAuthorization: prepared.authorization } });
             } finally { await prepared.dispose(); }
         }
-        const outcome = await executeExternalAction({ actionId, envelope, surface,
+        const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, surface,
             principal: (surface === 'ui' ? ExternalActionAccountServerPrincipalV1Schema : ExternalActionTerminalServerPrincipalV1Schema)
                 .parse({ accountId: requesterAccountId, authentication, authority }),
             currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint,
@@ -404,7 +418,7 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(actionOperationStore.getSnapshot().operationsByKey.size).toBe(0);
         } finally { abort.abort(); await fixture.close(); }
     });
-    it.each(['alice', 'bob'])('executes the Home-admitted person %s open and extension install without the agent approval floor', async accountId => {
+    it.each(['alice', 'bob'])('executes the Home-admitted person %s open without the agent approval floor and installs an extension only for the owner', async accountId => {
         const fixture = await setupInstalledRequester(accountId, 'decision', false, 'ui');
         try {
             // Real installed ingress restores Home's private present-user invocation;
@@ -418,8 +432,9 @@ describe('managed Browser provisioning through the approved first open', () => {
             const extension = await fixture.invoke('browser.extensions.install', { machineId: 'machine', profileId: 'personal',
                 source: { kind: 'unpacked', directory },
                 reviewedPermissions: { version: '1.0', permissions: ['storage'], hostPermissions: [] } }, 'present-user-extension');
-            expect(extension, JSON.stringify(extension)).toMatchObject({ ok: true, result: { status: 'updated', entry: {
-                    extension: { name: 'Present user extension', enabled: true } } } });
+            // Bob may use this Machine; changing its browser extensions takes Manage.
+            expect(extension, JSON.stringify(extension)).toMatchObject(accountId === 'bob' ? { ok: false, errorCode: 'access_denied' }
+                : { ok: true, result: { status: 'updated', entry: { extension: { name: 'Present user extension', enabled: true } } } });
             fixture.release.resolve();
             if (opened.ok && opened.result && typeof opened.result === 'object' && 'operationId' in opened.result) {
                 expect(await fixture.read(String(opened.result.operationId), true)).toMatchObject({ kind: 'found',
@@ -537,7 +552,7 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(fixture.opened).toHaveLength(2);
             if (terminal.kind === 'found' && accountId !== 'alice') {
                 const published: unknown[] = [];
-                await createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'alice', serverBaseUrl: 'https://browser-first-use.test',
+                await createActionOperationSnapshotPublisher({ readAccountId: () => 'alice', serverBaseUrl: 'https://browser-first-use.test',
                     readCredentials: async () => fixture.credentials, publishContent: content => published.push(content) })(terminal.operation);
                 expect(published).toEqual([]);
             }
@@ -597,8 +612,16 @@ describe('managed Browser provisioning through the approved first open', () => {
         const fixture = await setup();
         try {
             fixture.clearRoutes();
-            expect(await fixture.execute()).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
+            const unavailable = await fixture.execute({ ...command, engineOverride: 'managed',
+                target: { ...command.target, url: 'http://localhost:5173/' } });
+            expect(unavailable).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
                 details: { cause: 'browser_control_route_unavailable', phase: 'browser.control.route_resolution', retryable: false } });
+            const { resolveActionExecutionFailureMessage } = await import(
+                '../../../../../ui/sources/sync/ops/actions/resolveActionExecutionFailureMessage'
+            );
+            const { t } = await import('../../../../../ui/sources/text');
+            expect(resolveActionExecutionFailureMessage(unavailable, t('common.requestFailed')))
+                .toBe(t('browserShell.unavailable.sidecarRuntimeUnavailable'));
             fixture.disableSidecar();
             expect(await fixture.execute({ ...command, commandId: 'disabled-open' })).toMatchObject({ ok: false,
                 errorCode: 'runtime_action_disabled',
@@ -707,6 +730,19 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(await fixture.operations.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'first-open-operation'))
                 .toMatchObject({ state: 'failed', error: { errorCode: 'browser_runtime_provisioning_failed' } });
             expect(fixture.errors).toEqual([failure]);
+            expect(fixture.opened).toEqual([]);
+        } finally { fixture.release.resolve(); }
+    });
+    it('preserves the original error in the provisioning diagnostic when archive installation fails', async () => {
+        const fixture = await setup();
+        const failure = new Error('fixture archive download failed');
+        boundary.download.mockRejectedValue(failure);
+        try {
+            expect(await fixture.execute()).toMatchObject({ status: 'in_progress' });
+            expect(await fixture.operations.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'first-open-operation'))
+                .toMatchObject({ state: 'failed', error: { errorCode: 'browser_runtime_provisioning_failed' } });
+            expect(fixture.errors).toHaveLength(1);
+            expect((fixture.errors[0] as Error).cause).toBe(failure);
             expect(fixture.opened).toEqual([]);
         } finally { fixture.release.resolve(); }
     });

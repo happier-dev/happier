@@ -87,9 +87,10 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
                 const endpoint = resolveDirectImportCarrierRequest({ endpointUrl: session.baseUrls[0]!, carrier: cleanupCarrier });
                 preparedSession = { baseUrls: [endpoint.url], request: endpoint.request, carrierKind: endpoint.carrierKind };
             }
-            await abortOwnedDirectImportSession({ machineId: input.destination.machineId,
+            const failure = await abortOwnedDirectImportSession({ machineId: input.destination.machineId,
                 serverId: input.destination.serverId, accountId: params.destinationAccount?.accountId, uploadId: session.uploadId,
                 preparedSession, filesystemRootPath: input.destination.rootPath });
+            if (failure) console.warn('[filesystem-copy] Failed to clean up the destination import');
         } finally { await cleanupCarrier?.release(); }
     };
     const sendBufferedChunk = async () => {
@@ -107,6 +108,8 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
             serverId: input.source.serverId, accountId: params.sourceAccount?.accountId, request: { t: 'workspace_file_download_v1', workingDirectory: input.source.rootPath,
                 path: input.source.path, asZip: false }, signal: params.signal, acquirePreparedCarrier: params.acquireSourceCarrier,
             acquireCleanupCarrier: params.acquireSourceCleanupCarrier,
+            retryEndpointCandidates: false,
+            cleanupOnFailure: false,
             onInit: async ({ sizeBytes, manifestHash }) => {
                 if (!manifestHash || (input.kind === 'prepared_transfer' && (sizeBytes !== input.source.sizeBytes
                     || manifestHash.toLowerCase() !== `sha256:${input.source.sha256.toLowerCase()}`))) {
@@ -152,7 +155,6 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
                     retainImport = finalized.success || isDirectImportTerminalFinalizeErrorCode(finalized.errorCode);
                     if (!finalized.success) throw new Error(finalized.error);
                 },
-                cleanup: abort,
             },
         });
         if (!copied.ok) return { success: false, status: retainImport ? 'unknown' : params.signal?.aborted ? 'cancelled' : 'failed',
@@ -164,7 +166,13 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
         return { success: false, status: retainImport ? 'unknown' : params.signal?.aborted ? 'cancelled' : 'failed',
             error: error instanceof Error ? error.message : 'Copy failed', ...(retainImport ? { errorCode: 'indeterminate' } : {}) };
     } finally {
-        try { await abort(); } finally { await session?.releaseCarrier?.(); }
+        await abort().catch(() => console.warn('[filesystem-copy] Failed to clean up the destination import'));
+        try {
+            await session?.releaseCarrier?.();
+        } catch {
+            // The carrier owner retains a failed lease stop for disposal.
+            console.warn('[filesystem-copy] Failed to release the destination carrier');
+        }
     }
 }
 
@@ -230,6 +238,8 @@ async function copyPreparedFilesystemEntry(params: OwnedCopyParams): Promise<Fil
                 const streamed = await downloadBulkPayloadViaDirectExportToDestination({ machineId: input.source.machineId, serverId: input.source.serverId,
                     accountId: params.sourceAccount?.accountId, preparedExport, request: { t: 'workspace_file_download_v1', workingDirectory: input.source.rootPath, path: input.source.path, asZip: false },
                     signal: params.signal, acquirePreparedCarrier: params.acquireSourceCarrier,
+                    retryEndpointCandidates: false,
+                    cleanupOnFailure: false,
                     destination: { writeBytes: async bytes => {
                         received += bytes.byteLength;
                         if (received > descriptor.sizeBytes) throw new Error('Entry payload exceeds admitted size');

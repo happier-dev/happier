@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { UsageAnalyticsQueryBatchRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -11,8 +11,8 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { installDisconnectedServerSocketBoundary, installSocketIoClientFactoryBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { configureConnectedServerSocketBoundaryWithoutInitialCurrentness, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import type { Socket } from 'socket.io-client';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createMachineGuardViewFixture } from './guard/guardViewFixtures';
@@ -179,19 +179,41 @@ it('shares one baseline and one parked daemon.guard.watch across sibling consume
 
 
 async function connectResourcesHome(serverId: string, serverUrl: string) {
-    const socket = createSocketIoBoundaryStub({ autoConnect: false });
-    const factory = installSocketIoClientFactoryBoundary(() => socket.socket);
+    const token = createAccountTokenForTests('owner');
+    let socket: Socket | undefined;
+    let acceptConnection = true;
+    let pendingConnect: (() => Socket) | undefined;
+    const boundary = installDisconnectedServerSocketBoundary(next => {
+        socket = next;
+        configureConnectedServerSocketBoundaryWithoutInitialCurrentness(next);
+        const connect = next.connect.bind(next);
+        next.connect = vi.fn(() => {
+            if (acceptConnection) return connect();
+            pendingConnect = connect;
+            return next;
+        });
+    }, { serverUrl, token });
     // The full Sync initializer binds this same publication when starting the app.
     const stopPublishingSocketStatus = apiSocket.onStatusChange(status => storage.getState().setSocketStatus(status));
-    apiSocket.initialize({ endpoint: serverUrl, serverId, token: createAccountTokenForTests('owner'),
+    apiSocket.initialize({ endpoint: serverUrl, serverId, token,
         request: async () => Response.json({ cursor: 0, changesFloor: 0 }),
     }, null);
-    await vi.waitFor(() => expect(socket.socket.connect).toHaveBeenCalled());
-    socket.trigger('connect');
-    return { socket, disconnect() {
+    await vi.waitFor(() => expect(socket?.connected).toBe(true));
+    const connect = () => {
+        acceptConnection = true;
+        pendingConnect?.();
+        pendingConnect = undefined;
+    };
+    const closeTransport = () => {
+        assert(socket);
+        acceptConnection = false;
+        socket.connected = false;
+        for (const listener of socket.listeners('disconnect')) listener('transport close');
+    };
+    return { connect, closeTransport, disconnect() {
         apiSocket.disconnect();
         stopPublishingSocketStatus();
-        factory.dispose();
+        boundary.dispose();
     } };
 }
 
@@ -207,7 +229,7 @@ async function exerciseScopedResourcesConnection(errorCode?: typeof RPC_ERROR_CO
     storage.setState({ profileScope: { serverId, accountId: 'owner' } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
 
-    const { socket, disconnect } = await connectResourcesHome(serverId, serverUrl);
+    const { connect, closeTransport, disconnect } = await connectResourcesHome(serverId, serverUrl);
 
     const second = createDeferred<unknown>();
     const parks: Array<ReturnType<typeof createDeferred<unknown>>> = [];
@@ -266,13 +288,13 @@ async function exerciseScopedResourcesConnection(errorCode?: typeof RPC_ERROR_CO
         await act(async () => storage.setState(state => ({ isDataReady: !state.isDataReady })));
         expect.soft(socketSelectorRuns() - beforeUnrelatedWrite).toBe(0);
         const beforeDisconnect = socketSelectorRuns();
-        await act(async () => socket.trigger('disconnect', 'transport close'));
+        await act(async () => closeTransport());
         expect(socketSelectorRuns()).toBeGreaterThan(beforeDisconnect);
         expect(viewed.summaryHeld).toBe(true);
         expect.soft(viewed.value).toMatchObject({ connection: 'reconnecting', answer: { observedAtMs: 3000 } });
         await act(async () => recordMachineRequestFailed({ serverId, accountId: 'owner', machineId: machine.id }));
         expect.soft(viewed.value).toMatchObject({ connection: 'reconnecting', answer: { observedAtMs: 3000 } });
-        await act(async () => socket.trigger('connect'));
+        await act(async () => connect());
         await vi.waitFor(() => expect(viewed.value?.answer).toMatchObject({ observedAtMs: 4000 }));
         expect.soft(viewed.value).toMatchObject({ connection: 'live' });
     } finally {

@@ -16,6 +16,7 @@ import type {
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
 import type { ScmBackendContext } from '../types.js';
+import { createGitBackend } from '../backend.js';
 import { createGitRunStackedPullRequestAction } from './runStackedPullRequestAction.js';
 import { createGithubRestAdapter } from '../../../scm-github/src/pullRequests/restAdapter.js';
 import { githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../../scm-github/src/adapter.js';
@@ -66,6 +67,160 @@ function createSnapshot(input?: Partial<ScmWorkingSnapshot['branch']>): ScmWorki
 }
 
 describe('run stacked pull request action', () => {
+    it.each(['pushAndOpenOrReuse', 'commitPushAndOpenOrReuse', 'commit', 'push'] as const)(
+        'handles an omitted base for %s before changing refs',
+        async (action) => {
+            const cwd = mkdtempSync(join(tmpdir(), 'happier-stacked-base-'));
+            const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+            try {
+                git('init', '-q', '-b', 'topic');
+                git('config', 'user.name', 'Test');
+                git('config', 'user.email', 'test@example.com');
+                git('commit', '--allow-empty', '-qm', 'base');
+                git('init', '-q', '--bare', 'remote.git');
+                git('remote', 'add', 'origin', './remote.git');
+                git('push', '-q', '-u', 'origin', 'topic');
+                const remoteTip = git('rev-parse', 'HEAD');
+                git('commit', '--allow-empty', '-qm', 'local change');
+                const localTip = git('rev-parse', 'HEAD');
+                writeFileSync(join(cwd, 'selected.txt'), 'staged edit');
+                git('add', 'selected.txt');
+
+                const backend = createGitBackend();
+                const result = await runWithRealGitScmRuntime(() => backend.pullRequestRunStacked!({
+                    context: { ...context, cwd, detection: { ...context.detection, rootPath: cwd } },
+                    request: { action, commitMessage: 'Commit selected edit' },
+                }));
+                const pushedTip = git('--git-dir=remote.git', 'rev-parse', 'refs/heads/topic');
+
+                if (action === 'commit') {
+                    expect(result.success).toBe(true);
+                    expect(git('show', 'HEAD:selected.txt')).toBe('staged edit');
+                    expect(pushedTip).toBe(remoteTip);
+                } else if (action === 'push') {
+                    expect(result.success).toBe(true);
+                    expect(pushedTip).toBe(localTip);
+                    expect(git('diff', '--cached', '--name-only')).toBe('selected.txt');
+                } else {
+                    expect(git('rev-parse', 'HEAD')).toBe(localTip);
+                    expect(pushedTip).toBe(remoteTip);
+                    expect(git('diff', '--cached', '--name-only')).toBe('selected.txt');
+                    expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
+                    expect(result.events.map(event => event.kind)).toEqual(['action_started', 'action_failed']);
+                }
+            } finally {
+                rmSync(cwd, { force: true, recursive: true });
+            }
+        },
+    );
+
+    it.each([
+        { checkout: 'main', action: 'commitPushAndOpenOrReuse', base: 'main', head: 'feature', featureBranch: undefined, allowed: false },
+        { checkout: 'main', action: 'commitAndPush', base: undefined, head: 'feature', featureBranch: undefined, allowed: false },
+        { checkout: 'feature', action: 'commitPushAndOpenOrReuse', base: 'main', head: 'feature', featureBranch: undefined, allowed: true },
+        { checkout: 'review/feature', action: 'commitAndPush', base: undefined, head: 'feature', featureBranch: undefined, allowed: true },
+        { checkout: 'main', action: 'commitAndPush', base: 'main', head: 'generated', featureBranch: 'generated', allowed: true },
+    ] as const)('uses the requested commit destination for $action from $checkout to $head', async ({
+        checkout, action, base, head, featureBranch, allowed,
+    }) => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-stacked-branch-'));
+        const cwd = join(root, 'checkout');
+        const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        try {
+            mkdirSync(cwd);
+            git('init', '-q', '-b', 'main');
+            git('init', '--bare', '-q', '../origin.git');
+            git('config', 'protocol.allow', 'never');
+            git('config', 'protocol.file.allow', 'always');
+            git('config', 'user.name', 'PR test');
+            git('config', 'user.email', 'pr@example.com');
+            git('commit', '--allow-empty', '-qm', 'base');
+            const main = git('rev-parse', 'main');
+            git('remote', 'add', 'origin', '../origin.git');
+            git('push', '-q', '-u', 'origin', 'main');
+            git('checkout', '-qb', 'feature');
+            git('commit', '--allow-empty', '-qm', 'existing feature change');
+            const feature = git('rev-parse', 'feature');
+            git('push', '-q', '-u', 'origin', 'feature');
+            git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+            if (checkout === 'review/feature') git('checkout', '-qb', checkout, '--track', 'origin/feature');
+            else git('checkout', '-q', checkout);
+            writeFileSync(join(cwd, 'selected.txt'), 'staged edit\n');
+            git('add', 'selected.txt');
+
+            const opensPullRequest = action === 'commitPushAndOpenOrReuse';
+            const forgeUrl = 'https://github.com/team/project';
+            const adapter = createGithubRestAdapter({
+                resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
+                fetcher: async (_url, init) => {
+                    if (init?.method !== 'POST') return Response.json([]);
+                    const { base, head, title } = JSON.parse(String(init.body));
+                    return Response.json({
+                        title,
+                        number: 42,
+                        state: 'open',
+                        html_url: 'https://github.com/team/project/pull/42',
+                        base: { ref: base },
+                        head: {
+                            ref: head,
+                            sha: git('--git-dir=../origin.git', 'rev-parse', `refs/heads/${head}`),
+                            repo: { full_name: 'team/project' },
+                        },
+                    }, { status: 201 });
+                },
+            });
+            const registry = createScmHostingProviderRegistry({
+                providers: [{ id: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID, pluginId: GITHUB_PLUGIN_ID,
+                    kind: 'github', displayName: 'GitHub', capabilities: [] }],
+                runtimeRegistrations: [{ pluginId: GITHUB_PLUGIN_ID, occurrenceId: 'fixture', registration: {
+                    id: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID,
+                    adapter: {
+                        routing: {
+                            ...githubHostingProviderAdapter,
+                            detectRemote: input => githubHostingProviderAdapter.detectRemote({ ...input, remoteUrl: forgeUrl }),
+                        },
+                        pullRequests: adapter,
+                    },
+                } }],
+            });
+            const backend = createGitBackend();
+            const result = await runWithRealGitScmRuntime(() => backend.pullRequestRunStacked!({
+                context: { ...context, cwd, detection: { ...context.detection, rootPath: cwd } },
+                request: {
+                    action,
+                    head,
+                    ...(base ? { base } : {}),
+                    ...(featureBranch ? { featureBranch, defaultBranchPushPolicy: 'requires-feature-branch' } : {}),
+                    commitMessage: 'Commit selected edit',
+                    ...(opensPullRequest ? { body: '' } : {}),
+                },
+            }), { hostingProviderRuntimeServices: { resolveScmHostingProviderRegistry: async () => registry } });
+
+            expect(git('rev-parse', 'main')).toBe(main);
+            expect(git('--git-dir=../origin.git', 'rev-parse', 'main')).toBe(main);
+            if (!allowed) {
+                expect(git('rev-parse', 'feature')).toBe(feature);
+                expect(git('--git-dir=../origin.git', 'rev-parse', 'feature')).toBe(feature);
+                expect(git('symbolic-ref', '--short', 'HEAD')).toBe('main');
+                expect(git('diff', '--cached', '--name-only')).toBe('selected.txt');
+                expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
+                expect(result.events.map(event => event.kind)).toEqual(['action_started', 'action_failed']);
+                return;
+            }
+
+            const landed = git('rev-parse', 'HEAD');
+            expect(git('symbolic-ref', '--short', 'HEAD')).toBe(featureBranch ?? checkout);
+            expect(git('show', 'HEAD:selected.txt')).toBe('staged edit');
+            expect(git('--git-dir=../origin.git', 'rev-parse', head)).toBe(landed);
+            expect(result.success, result.success ? undefined : result.error).toBe(true);
+            expect(result).toMatchObject({ branch: head, commitSha: landed });
+            if (opensPullRequest) {
+                expect(result.pullRequest).toMatchObject({ baseBranch: base, headBranch: head, headSha: landed });
+            }
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
     it.each([false, true])('retains canonical retry metadata from the real PR owner in a stacked action after commit=$0', async (commitFirst) => {
         const adapter = createGithubRestAdapter({
             resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
@@ -181,6 +336,7 @@ describe('run stacked pull request action', () => {
             commitCreate: commit,
             remotePush: push,
             pullRequestOpenOrReuse: openOrReuse,
+            readSnapshot: async () => createSnapshot({ head: 'feature', upstream: 'origin/feature' }),
             now: () => 1234,
         });
 
@@ -383,7 +539,7 @@ describe('run stacked pull request action', () => {
             pullRequestOpenOrReuse: openOrReuse,
             readSnapshot: async () => createSnapshot({
                 head: 'feature/generated',
-                upstream: null,
+                upstream: 'origin/feature/generated',
                 ahead: 1,
             }),
             now: () => 1234,

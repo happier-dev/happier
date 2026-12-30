@@ -2,6 +2,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 
 export function buildDynamicModelProbeCacheKey(params: Readonly<{
     machineId: string | null;
+    homeCloud?: Readonly<{ accountId: string; connectedAccountId: string; serviceKey: string }>;
     targetKey: string;
     providerConnectionId: string | null;
     serverId: string | null;
@@ -9,7 +10,10 @@ export function buildDynamicModelProbeCacheKey(params: Readonly<{
     extraKeySuffixParts?: readonly string[] | null;
 }>): string | null {
     const machineId = String(params.machineId ?? '').trim();
-    if (!machineId) return null;
+    const placement = params.homeCloud
+        ? ['homeCloud', params.homeCloud.accountId, params.homeCloud.serviceKey, params.homeCloud.connectedAccountId]
+        : machineId;
+    if (!placement) return null;
     const serverId = String(params.serverId ?? '').trim() || 'active';
     const targetKey = String(params.targetKey ?? '').trim();
     const providerConnectionId = params.providerConnectionId === null
@@ -23,7 +27,7 @@ export function buildDynamicModelProbeCacheKey(params: Readonly<{
     return JSON.stringify([
         'dynamicModelProbe',
         serverId,
-        machineId,
+        placement,
         targetKey,
         providerConnectionId,
         cwd,
@@ -31,11 +35,11 @@ export function buildDynamicModelProbeCacheKey(params: Readonly<{
     ]);
 }
 
-function readCatalogIdentity(key: string): readonly [unknown, unknown, unknown] | null {
+function readCatalogIdentity(key: string): readonly [unknown, unknown, unknown, string | null] | null {
     try {
         const parts: unknown = JSON.parse(key);
         if (!Array.isArray(parts) || parts[0] !== 'dynamicModelProbe') return null;
-        return [parts[1], parts[3], parts[4]];
+        return [parts[1], parts[3], parts[4], Array.isArray(parts[2]) ? JSON.stringify(parts[2]) : null];
     } catch {
         return null;
     }

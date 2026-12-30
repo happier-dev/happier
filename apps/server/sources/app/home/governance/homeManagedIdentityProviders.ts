@@ -450,6 +450,7 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
     expectedRevision: number;
     expectedSecurityRevision: number;
 }> & TeamOperationAuthenticationContext) {
+    const env = input.env ?? process.env;
     const selected = await inTx(async (tx) => {
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
@@ -464,7 +465,7 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
         ) return { status: "revision_conflict" as const, instance: current.instance };
         const runtime = await resolveOAuthRuntimeByIdInTx(
             tx,
-            process.env,
+            env,
             input.id,
             providerOwner(input),
             "identity_connection_test",
@@ -478,13 +479,13 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
         if (!selected.runtime.provider.validateConfiguration) {
             return { status: "provider_unavailable" as const };
         }
-        await selected.runtime.provider.validateConfiguration?.({ env: process.env });
+        await selected.runtime.provider.validateConfiguration?.({ env });
         const attempt = await createExternalAuthorizeAttempt({
             flow: "connect",
             providerId: input.id,
             provider: selected.runtime.provider,
             reference: selected.runtime.reference,
-            env: process.env,
+            env,
             userId: input.actorAccountId,
             purpose: "identity_connection_test",
         });
@@ -517,7 +518,7 @@ export async function consumeHomeManagedIdentityProviderTest(input: Readonly<{
             || result.securityBinding.connection !== null
         ) return { status: "test_invalid" as const };
         const runtime = await resolveRuntimeInTx(tx, {
-            env: process.env,
+            env: input.env ?? process.env,
             reference: result.securityBinding.provider,
             purpose: "identity_connection_test",
         });
@@ -560,11 +561,19 @@ export async function preflightDeleteHomeManagedIdentityProvider(input: Readonly
     return await inTx(async (tx) => {
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
-        return await preflightDeleteIdentityProviderInstanceInTx(tx, {
+        const owner = providerOwner(input);
+        const result = await preflightDeleteIdentityProviderInstanceInTx(tx, {
             id: input.id,
-            owner: providerOwner(input),
+            owner,
             expectedRevision: input.expectedRevision,
         });
+        if (result.status !== "ready") return result;
+        const canRemove = result.identityCount === 0 && result.connectionCount === 0
+            && (owner.kind !== "home" || await readHomeIdentityMethodWithdrawalBlockerInTx(tx, {
+                env: input.env ?? process.env,
+                providerInstanceId: input.id,
+            }) !== "team_authentication_policy_in_use");
+        return { ...result, canRemove };
     });
 }
 

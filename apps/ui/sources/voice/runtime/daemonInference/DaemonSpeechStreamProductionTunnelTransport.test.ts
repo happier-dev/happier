@@ -707,6 +707,37 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     expect(opens[0]).toMatchObject({ v: 2, routeKind: 'loopback_direct', proof: { kind: 'ephemeral_ed25519' } });
     expect(grants).toHaveLength(1);
   });
+  it('settles an outstanding PCM packet when the loopback socket closes', async () => {
+    direct = true; selectMachine(true); publishFeatures();
+    const stream = await sender();
+    expect(stream.transportKind).toBe('binary_tunnel');
+    await stream.start();
+    const socket = NativeWebSocket.instances[0]!;
+    let acknowledge!: () => void;
+    const held = new Promise<void>(resolve => { acknowledge = resolve; });
+    holdPcmResponse = () => held;
+    let outcome: unknown;
+    const packet = stream.pushChunk(new Uint8Array([1, 0])).then(
+      result => { outcome = result; },
+      error => { outcome = error; },
+    );
+    let finishOutcome: unknown;
+    const finishing = stream.finish().catch(error => { finishOutcome = error; });
+    try {
+      await vi.waitFor(() => expect(receivedPcm).toHaveLength(1));
+      socket.onclose?.();
+      await vi.waitFor(() => expect(outcome).toMatchObject({ message: 'daemon_voice_inference_substream_closed:peer_tunnel_stream_closed' }));
+      await vi.waitFor(() => expect(finishOutcome).toBeInstanceOf(Error));
+      expect(network.requests.some(request => request.method.endsWith('.finish'))).toBe(false);
+      const sent = socket.sent.length;
+      await expect(stream.pushChunk(new Uint8Array([2, 0]))).rejects.toThrow();
+      expect(socket.sent).toHaveLength(sent);
+    } finally {
+      acknowledge();
+      await stream.cancel().catch(() => undefined);
+      await Promise.all([packet, finishing]);
+    }
+  });
   it('remembers a failed loopback open and admits only the relay on the next start', async () => {
     holdOpenResponse = async () => { throw new TypeError('Failed to fetch'); };
     const first = await sender();
@@ -869,6 +900,23 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     const stream = await sender(); startFailure = 'throw'; closeFailure = true;
     await expect(stream.start()).rejects.toThrow('daemon_start_failed');
     expect(receipt()).toMatchObject({ routeKind: 'server_relay', localTransport: 'close_failed' });
+  });
+  it('keeps finished relay dictation when sending close fails', async () => {
+    direct = false; publishFeatures(); selectMachine(false);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), false);
+    const stream = await sender();
+    expect(stream.transportKind).toBe('binary_tunnel');
+    await stream.start();
+    const relaySocket = physicalSockets.slice().reverse().find(boundary => boundary.socket.emit.mock.calls.some(([event]) =>
+      event === PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT));
+    expect(relaySocket?.socket.connected).toBe(true);
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SCOPED_RPC_SOCKET_IDLE_DISCONNECT_MS', '0');
+    closeFailure = true;
+    await expect(stream.finish()).resolves.toMatchObject({ finalText: 'hello' });
+    expect(receipt()).toMatchObject({
+      routeKind: 'server_relay', localTransport: 'close_failed', operation: { kind: 'finish', result: 'ok' },
+    });
+    await vi.waitFor(() => expect(relaySocket?.socket.connected).toBe(false));
   });
   it('fails closed to compatibility when the actual V2 grant mint is unavailable', async () => {
     grantFailure = true; relay = false; publishFeatures();

@@ -23,6 +23,16 @@ import {
 
 afterAll(ignoreIndexedStyleWrites(globalThis));
 
+// The DOM test runtime has no range layout. Match its empty element geometry
+// so selection-based scroll anchoring can run during focus events.
+if (typeof Range !== 'undefined' && typeof DOMRect !== 'undefined' && typeof Range.prototype.getBoundingClientRect !== 'function') {
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+        configurable: true,
+        writable: true,
+        value: () => new DOMRect(),
+    });
+}
+
 // Native lists and frame-deferred controls need the same timer-backed platform
 // boundary in every Node suite, before their modules or effects can schedule work.
 installShippedNativeFrameScheduler();

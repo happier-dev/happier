@@ -19,8 +19,9 @@ export async function configureProjectCapture(
     { project, enabled }: Readonly<{ project: CaptureProjectScope; enabled: boolean }>,
     accountStorage: PluginAccountStorageScope | undefined,
     stopProjectCapture: (project: CaptureProjectScope) => Promise<void>,
+    onPreferenceChanged?: (project: CaptureProjectScope) => void,
 ) {
-    await configureCapturePreference(accountStorage, project, enabled);
+    if (await configureCapturePreference(accountStorage, project, enabled)) onPreferenceChanged?.(project);
     if (!enabled) await stopProjectCapture(project);
     return { enabled };
 }
@@ -194,7 +195,7 @@ export type AdmittedCaptureScope = Omit<AdmittedCaptureSource, 'runtime' | 'anal
 export type CaptureSourceInput = Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>
     & Pick<database.DatabaseCaptureTraceGetInputV1, 'evidence'> & Pick<database.DatabaseCaptureQueryGetInputV1, 'kind'>;
 export type CaptureSourceAdmission = (input: CaptureSourceInput, context: PluginInvocationContext,
-    actionId: database.DatabaseActionIdV1 | import('./analytics/actionIds.js').AnalyticsReadActionId) => Promise<AdmittedCaptureScope>;
+    actionId: database.DatabaseActionIdV1 | import('./analytics/actionIds.js').AnalyticsCaptureReadActionId) => Promise<AdmittedCaptureScope>;
 
 /** Actions and a demanded Resource share the exact same selected-source DTO projection. */
 export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSource) {
@@ -207,7 +208,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         async readCapturedCosts(input: database.DatabaseCaptureCostsReadInputV1) {
             return { ok: true as const, source: selected.source, ...await readCaptureCostWindow(selected.runtime, {
                 worktree: selected.partition, since: input.since, until: input.until, serviceName: input.serviceName,
-                serviceVersion: input.serviceVersion, granularity: input.granularity, groupByRoute: input.groupByRoute,
+                serviceVersion: input.serviceVersion, granularity: input.granularity,
+                timeZoneOffsetMinutes: input.timeZoneOffsetMinutes, groupByRoute: input.groupByRoute,
             }) };
         },
         async captureStatus(_input: database.DatabaseCaptureStatusInputV1): Promise<Extract<database.DatabaseCaptureStatusResultV1, { ok: true }>> {
@@ -260,7 +262,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 endpoint: input.endpoint,
                 ...(input.appLlmCalls ? { appLlmCalls: input.appLlmCalls } : { spanKind: 2 }) });
         },
-        async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1): Promise<database.DatabaseCaptureTraceGetResultV1> {
+        async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<database.DatabaseCaptureTraceGetResultV1> {
             const { source, runtime, partition, readFindingWorkflowSubject } = selected;
             const { findingId, workflowFindingId } = input;
             if (workflowFindingId !== undefined && (source.kind !== 'environment' || !readFindingWorkflowSubject)) {
@@ -269,7 +271,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const applicationEvidenceOnly = input.evidence === 'application';
             const trace = await createCaptureReader(runtime.store).trace({ worktree: partition,
                 databaseMember: selected.databaseMember, applicationEvidenceOnly, traceId: input.traceId, pageSize: input.page.limit,
-                includeWorktreeRepetitions: source.kind === 'worktree' && selected.databaseMember === undefined && machineId !== undefined && !applicationEvidenceOnly });
+                includeWorktreeRepetitions: source.kind === 'worktree' && selected.databaseMember === undefined && machineId !== undefined && !applicationEvidenceOnly }, context?.signal);
             if (!trace.retained) {
                 return { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' };
             }
@@ -389,7 +391,7 @@ export function createCapturePublicActionProducers(options: Readonly<{
             return withSource(input, context, database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, readers => readers.listCapturedTraces(input));
         },
         async getCapturedTrace(input, context) {
-            return withSource(input, context, database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, readers => readers.getCapturedTrace(input));
+            return withSource(input, context, database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, readers => readers.getCapturedTrace(input, context));
         },
         async listCapturedLogs(input, context) {
             return withSource(input, context, database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, readers => readers.listCapturedLogs(input));

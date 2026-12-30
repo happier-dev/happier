@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { teamsUnavailableHomeReason, teamsUnavailableReason, type TeamsDirectoryUnavailableHome } from '@/components/settings/teams/teamsDirectoryViewState';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
@@ -20,6 +21,8 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 
 export type HomeTeamCredentialModelCatalog = Readonly<{
+    /** The Account on the Home whose shares these are. */
+    scope: ServerAccountScope | null;
     resources: readonly TeamCredentialResourceCatalogEntryV1[];
     declarationContext: ProviderDeclarationContext;
     /** Locally opened recipient labels; wire rows remain intact for model projection. */
@@ -41,12 +44,12 @@ const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.
 type CatalogSelection = ReturnType<typeof homeTeamCredentialCatalogSelection>;
 
 function useObserveCatalogSelections(enabled: boolean, scope: ServerAccountScope | null, selections: readonly CatalogSelection[]) {
-    const selectionKey = React.useMemo(() => scope ? JSON.stringify(selections.map(({ address, application, executionMachineId }) =>
-        teamCredentialResourceCatalogKey(scope, address, application, executionMachineId))) : '', [scope, selections]);
+    const selectionKey = React.useMemo(() => scope ? JSON.stringify(selections.map(({ address, application, executionMachineId, plannedSession }) =>
+        teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, undefined, plannedSession))) : '', [scope, selections]);
     React.useEffect(() => {
         if (!enabled || !scope) return;
-        const releases = selections.map(({ address, application, executionMachineId }) =>
-            observeTeamCredentialResourceCatalog(scope, address, application, executionMachineId));
+        const releases = selections.map(({ address, application, executionMachineId, plannedSession }) =>
+            observeTeamCredentialResourceCatalog(scope, address, application, executionMachineId, undefined, plannedSession));
         return () => { for (const release of releases) release(); };
         // The key is the loader's identity for every observed selection.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -55,8 +58,8 @@ function useObserveCatalogSelections(enabled: boolean, scope: ServerAccountScope
 
 /**
  * Recipient-safe model catalog for the exact Home selected by Session authoring.
- * The Team directory owns membership discovery and each Team resource loader
- * owns eligibility/currentness. The snapshot loader gathers Account/application
+ * The Team directory owns membership discovery. The credential snapshot loader
+ * owns eligibility and currentness for Account shares and Team resources. The snapshot loader gathers Account/application
  * discovery before Action admission; this hook only composes their projections.
  */
 export function useHomeTeamCredentialModelCatalog(input: Readonly<{
@@ -66,6 +69,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     agentTargetKey?: string | null;
     /** The exact Session/Agent execution target; declarations never borrow another Machine. */
     machineId?: string | null;
+    plannedSession?: PlannedSessionTeamCredentialContextV1;
     /** The selected preset's controller supplies catalog compatibility before the guest exists. */
     managedPresetCatalogControllerId?: string | null;
     /** An idle composer can use declarations already held for its Machine. */
@@ -95,28 +99,34 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const demand = React.useMemo(() => input.agentTargetKey
         ? resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, declarationContext) : null,
     [input.agentTargetKey, declarationContext]);
-    const directory = useTeamsDirectory({ enabled: enabled && serverId !== '', serverIds: serverId ? [serverId] : [] });
+    const directory = useTeamsDirectory({ enabled: enabled && serverId !== '', serverIds: serverId ? [serverId] : [], requireComplete: true });
     const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
     const scope = directory.scopes.find((candidate) => candidate.serverId === scopeServerId) ?? null;
     // Team loaders accept canonical Home addresses, not device-local route aliases.
     const rows = React.useMemo(() => directory.rows.map(row => ({ ...row,
         address: { ...row.address, serverId: resolveServerProfileScopeIdForIdentifier(row.address.serverId) },
     })), [directory.rows]);
-    const applications = React.useMemo<readonly (ProviderBrokerApplicationBindingV1 | undefined)[]>(() => {
+    const applications = React.useMemo<readonly (TeamCredentialProviderApplicationQueryV1 | undefined)[]>(() => {
         // Generic Connected Account choices do not require model compatibility.
         // Unknown requirements admit no model application and keep `current` false.
         if (!demand || demand.requirements === null) return [undefined];
         return [undefined, ...demand.applications];
     }, [demand]);
+    const accountSharesServerId = directory.kind === 'loading' ? undefined : scope?.serverId;
     const { catalogSelections, genericSelections, applicationSelections } = React.useMemo(() => {
-        const catalogSelections = rows.flatMap(({ address }) => applications.map(application =>
-            homeTeamCredentialCatalogSelection(address, application, executionMachineId)));
+        // Use the first settled membership read to coalesce the cold load.
+        // An empty or failed directory still contributes the Account audience.
+        const addresses = accountSharesServerId
+            ? [{ serverId: accountSharesServerId, teamId: null }, ...rows.map(row => row.address)]
+            : rows.map(row => row.address);
+        const catalogSelections = addresses.flatMap(address => applications.map(application =>
+            homeTeamCredentialCatalogSelection(address, application, executionMachineId, input.plannedSession)));
         return {
             catalogSelections,
             genericSelections: catalogSelections.filter(selection => !selection.application),
             applicationSelections: catalogSelections.filter(selection => selection.application),
         };
-    }, [rows, applications, executionMachineId]);
+    }, [accountSharesServerId, rows, applications, executionMachineId, input.plannedSession]);
 
     // A placement change only replaces application observers. An in-flight
     // generic read still belongs to this Home and keeps its observer.
@@ -127,8 +137,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         if (!enabled) return;
         directory.refresh();
         if (!scope) return;
-        await Promise.all(catalogSelections.map(({ address, application, executionMachineId }) =>
-            refreshTeamCredentialResourceCatalog(scope, address, application, executionMachineId)));
+        await Promise.all(catalogSelections.map(({ address, application, executionMachineId, plannedSession }) =>
+            refreshTeamCredentialResourceCatalog(scope, address, application, executionMachineId, undefined, plannedSession)));
     }, [directory.refresh, catalogSelections, enabled, scope]);
 
     const subscribeCatalogs = React.useCallback((listener: () => void) =>
@@ -173,7 +183,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             if (snapshot?.error && (!condition || condition.reason === 'loading')) condition = teamsUnavailableReason(snapshot.error);
             else if (snapshot?.status !== 'ready' && !condition) condition = { reason: 'loading', retryable: false };
         }
-        const projected = projectHomeCatalogSnapshots(pages, demand, unavailable?.reason === 'offline');
+        const projected = projectHomeCatalogSnapshots(pages, catalogSelections, demand, unavailable?.reason === 'offline');
         current = current && projected.current;
         const { resourceStatusByKey } = projected;
         // A generic source can change without altering this Agent's admitted rows.
@@ -203,7 +213,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             condition: current ? null : condition,
             reload: reloadHomeCatalog,
         });
-    }, [awaitingDeclarations, previewWithheld, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages]);
+    }, [awaitingDeclarations, previewWithheld, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages, catalogSelections]);
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
@@ -234,7 +244,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         }
     }, [declarationState.phase, input.loadMachineDeclarations, loadDeclarations, needsMachineProjection, projectionTarget, reloadHomeCatalog]);
 
-    const catalog = React.useMemo(() => {
+    const resolvedCatalog = React.useMemo(() => {
         if (!needsMachineProjection) {
             // Account/application discovery already owns brokered model eligibility
             // before a one-off guest exists. Only native delivery needs a Machine.
@@ -267,6 +277,42 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             reload,
         };
     }, [discovered, modelProjection.data, modelProjection.error, modelProjection.loading, needsMachineProjection, reload]);
+    const plannedSessionKey = JSON.stringify(input.plannedSession ?? null);
+    const lastShown = React.useRef<{
+        target: typeof projectionTarget;
+        plannedSessionKey: string;
+        resources: readonly TeamCredentialResourceCatalogEntryV1[];
+    } | null>(null);
+    React.useLayoutEffect(() => {
+        if (enabled && executionMachineId && resolvedCatalog.current) {
+            lastShown.current = { target: projectionTarget, plannedSessionKey, resources: resolvedCatalog.resources };
+        } else if (!executionMachineId || lastShown.current?.target !== projectionTarget || resolvedCatalog.condition?.reason !== 'loading') {
+            lastShown.current = null;
+        }
+    }, [enabled, executionMachineId, plannedSessionKey, projectionTarget, resolvedCatalog]);
+
+    const catalog = React.useMemo(() => {
+        const previous = lastShown.current;
+        if (!enabled || !executionMachineId || resolvedCatalog.condition?.reason !== 'loading' || previous?.target !== projectionTarget
+            || previous.plannedSessionKey === plannedSessionKey) return resolvedCatalog;
+
+        const keyOf = (resource: TeamCredentialResourceCatalogEntryV1) => `${resource.teamId}:${resource.id}`;
+        // Generic Home discovery keeps its selection across draft changes and still owns access to the share.
+        const shares = new Map(pages.flatMap(page => page?.application ? []
+            : (page?.data ?? []).map(resource => [keyOf(resource), resource.resourceRevision] as const)));
+        const resources = new Map(resolvedCatalog.resources.map(resource => [keyOf(resource), resource]));
+        const resourceStatusByKey = new Map(resolvedCatalog.resourceStatusByKey);
+        for (const resource of previous.resources) {
+            const key = keyOf(resource);
+            const next = resources.get(key);
+            if (resource.providerModels.length === 0 || shares.get(key) !== resource.resourceRevision
+                || next?.readiness.kind === 'policy_denied') continue;
+            resources.set(key, { ...(next ?? resource), providerModels: resource.providerModels });
+            resourceStatusByKey.set(key, { kind: 'pending' });
+        }
+        // These are display rows. The new Home and Machine reads use only their own selection.
+        return { ...resolvedCatalog, resources: [...resources.values()], resourceStatusByKey };
+    }, [enabled, executionMachineId, pages, plannedSessionKey, projectionTarget, resolvedCatalog]);
     const displayNames = useOpenedTeamCredentialDisplayNames({ scope, resources: catalog.resources, enabled });
     const probe = React.useMemo<OptionPickerProbeState | undefined>(() => {
         if (!enabled) return undefined;
@@ -279,5 +325,5 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             ...(!condition || condition.retryable ? { onRefresh: () => { void reload(); } } : {}),
         };
     }, [catalog.condition, enabled, reload]);
-    return React.useMemo(() => ({ ...catalog, declarationContext, displayNames, probe }), [catalog, declarationContext, displayNames, probe]);
+    return React.useMemo(() => ({ ...catalog, scope, declarationContext, displayNames, probe }), [catalog, scope, declarationContext, displayNames, probe]);
 }

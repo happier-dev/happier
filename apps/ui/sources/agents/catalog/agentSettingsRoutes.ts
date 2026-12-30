@@ -3,7 +3,9 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 
-export function createPluginAgentSettingsRoute(agent: PluginContributionIdentityV1): string {
+type AgentSettingsRoute = `/(app)/settings/agents/${string}`;
+
+export function createPluginAgentSettingsRoute(agent: PluginContributionIdentityV1): AgentSettingsRoute {
     return `/(app)/settings/agents/${encodeURIComponent(agent.localId)}?pluginId=${encodeURIComponent(agent.pluginId)}`;
 }
 
@@ -15,8 +17,8 @@ export function createAgentSettingsRoute(agent: Readonly<{
     agentId: string;
     identity: PluginContributionIdentityV1 | null;
     machine?: MachineAdministrationTargetV1;
-}>): string {
-    const path = agent.identity
+}>): AgentSettingsRoute {
+    const path: AgentSettingsRoute = agent.identity
         ? createPluginAgentSettingsRoute(agent.identity)
         : `/(app)/settings/agents/${encodeURIComponent(agent.agentId)}`;
     if (!agent.machine) return path;

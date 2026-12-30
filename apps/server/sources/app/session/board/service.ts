@@ -32,7 +32,7 @@ async function mutateSessionBoardAttempt(
             // Take the retained publication authority before those reads, also
             // preserving Account-before-Session order with owner metadata writers.
             await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
-            const records = await resolveSessionBoardRecordsInTx(tx, { ...params, requiresLayout: sessionBoardMutationUsesLayoutV1(mutation) });
+            const records = await resolveSessionBoardRecordsInTx(tx, params);
             if (!records.ok) throw new BoardMutationFailure({
                 error: records.code === "plugin_session_record_feature_disabled" ? "not_found" : "session_board_forbidden",
             });

@@ -26,6 +26,7 @@ import type {
   ForgeReleaseV1,
 } from '@happier-dev/triage-protocol/releases/v1';
 import type { ReleaseAssetDownloadV1 } from './downloads.js';
+import type { useReleaseDetailV1 } from './detail.js';
 import type { ForgeReleaseActionInputByOperationV1 } from '@happier-dev/triage-protocol/releases/v1';
 import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
 import { projectGithubReleaseAssetFactsV1, projectGithubReleaseIdentityV1 } from '../../releases/mapping.js';
@@ -58,10 +59,17 @@ export type ReleaseSessionHelpIntentV1 =
  * `choice` is the person's pick from the offered configured actions, or `'choose'` to see them all; omitted, the
  * configured default runs. With no default, the result is `{ kind: 'choose', actions }` and nothing is sent.
  */
-export type ReleaseSessionHelpV1 = (intent: ReleaseSessionHelpIntentV1, evidence?: Readonly<{
+export type ReleaseSessionHelpV1 = ((intent: ReleaseSessionHelpIntentV1, evidence?: Readonly<{
   selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'];
   proposedNotes?: string;
-}>, choice?: TriageSessionHandoffSelectionV1 | 'choose') => Promise<unknown>;
+}>, choice?: TriageSessionHandoffSelectionV1 | 'choose') => Promise<unknown>) & Readonly<{ agentLabel?: string; onButtonMount?: () => () => void }>;
+export function isUsableReleaseSessionSelectorV1(
+  selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'] | undefined,
+): selector is NonNullable<typeof selector> {
+  return selector !== undefined
+    && (selector.kind === 'existingDraft' || (selector.tagName.trim() !== '' && selector.targetCommitish.trim() !== ''));
+}
+
 export type ReleaseSessionChoiceV1 = Readonly<{ label: string; selection: TriageSessionHandoffSelectionV1 }>;
 
 /** The offered configured actions when the person has to pick one, else null. */
@@ -89,6 +97,8 @@ export function ReleaseSessionHelpButton(
   const [choices, setChoices] = React.useState<readonly ReleaseSessionChoiceV1[] | null>(null);
   const mounted = React.useRef(true);
   React.useEffect(() => () => { mounted.current = false; }, []);
+  const onButtonMount = props.help?.onButtonMount;
+  React.useEffect(() => onButtonMount?.(), [onButtonMount]);
   if (!props.help) return null;
   const help = props.help;
   const run = (choice?: TriageSessionHandoffSelectionV1 | 'choose') => {
@@ -98,7 +108,11 @@ export function ReleaseSessionHelpButton(
       .catch(() => undefined)
       .finally(() => { if (mounted.current) setBusy(false); });
   };
-  const title = props.intent.kind === 'draft'
+  const title = help.agentLabel !== undefined
+    ? props.intent.kind === 'draft'
+      ? t('plugins.github.releases.session.draftWithAgent', 'Draft with {agent}', { agent: help.agentLabel })
+      : t('plugins.github.releases.session.notesWithAgent', 'Notes help with {agent}', { agent: help.agentLabel })
+    : props.intent.kind === 'draft'
     ? t('plugins.github.releases.session.draft', 'Draft in a session')
     : t('plugins.github.releases.session.notes', 'Notes help in a session');
   return (
@@ -431,7 +445,7 @@ function AssetDownloadNotice(
  * Assets as the shared Collection list in its rounded sheet (owner: every table sits in a rounded sheet with an outer
  * edge, F-AUDIT row 40): a group titled Assets with what GitHub adds, then one row per asset (its name, why its last
  * download did not finish, its size and downloads, its Download control). A page of assets reads the rest from the
- * list's own "Show all assets".
+ * list's own continuation control.
  */
 export function ReleaseAssets(
   props: Readonly<{
@@ -440,7 +454,7 @@ export function ReleaseAssets(
     compact?: boolean;
     downloads: ReadonlyMap<string, ReleaseAssetDownloadV1>;
     onDownload(asset: ForgeReleaseAssetV1): void | Promise<void>;
-    onShowAll?: () => void;
+    control?: ReturnType<typeof useReleaseDetailV1>['assetsControl'];
   }>,
 ): React.ReactElement {
   const t = usePluginTranslation();
@@ -448,8 +462,7 @@ export function ReleaseAssets(
   const selection = useListMultiSelectionController({ scopeKey: JSON.stringify([props.release.repository, props.release.releaseId]), rows: 'collection' });
   const [bulkBusy, setBulkBusy] = React.useState(false);
   const { assetCount, downloadCount: total } = projectGithubReleaseAssetFactsV1(props.release.assets);
-  const partial = assetCount === null;
-  const { compact, downloads, locale, onDownload, onShowAll } = props;
+  const { compact, control, downloads, locale, onDownload } = props;
   const groups = React.useMemo(() => ({
     axis: [{
       key: 'assets',
@@ -463,10 +476,17 @@ export function ReleaseAssets(
     }],
     groupOf: () => 'assets',
   }), [compact, locale, t, total]);
-  const window = React.useMemo(() => partial && onShowAll ? {
+  const window = React.useMemo(() => control ? {
     kind: 'partial' as const,
-    continuations: [{ key: 'all', label: t('plugins.github.releases.assets.showAll', 'Show all assets'), load: onShowAll }],
-  } : { kind: 'complete' as const }, [onShowAll, partial, t]);
+    continuations: [{
+      key: 'all',
+      label: control.kind === 'retry'
+        ? t('plugins.github.releases.retry', 'Retry')
+        : t('plugins.github.releases.assets.showAll', 'Show all assets'),
+      busy: control.busy,
+      load: () => { void control.load(); },
+    }],
+  } : { kind: 'complete' as const }, [control, t]);
   const model = useHappierCollection<ForgeReleaseAssetV1>({
     items: rows,
     keyOf: (asset) => asset.assetId,
@@ -502,7 +522,7 @@ export function ReleaseAssets(
     testID: (asset) => `github-release-asset:${asset.assetId}`,
     columnTitles: { title: t('plugins.github.releases.assets.title', 'Assets') },
   }), [compact, downloads, locale, onDownload, t]);
-  if (assetCount === 0) {
+  if (assetCount === 0 && !control) {
     return (
       <Row gap="small" align="center">
         <Text

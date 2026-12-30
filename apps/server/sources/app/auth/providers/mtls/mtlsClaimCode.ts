@@ -1,3 +1,5 @@
+import { isAccountDirectoryServiceEnabled } from "@/app/features/accountDirectoryFeature";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema, type AccountEncryptionMigrateExternalAuthBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -29,6 +31,13 @@ const MtlsBrowserClaimAuthorizationSchema = z.strictObject({
     proofHash: MtlsProofHashSchema,
 });
 
+export const MtlsDirectoryClaimPurposeSchema = z.literal("account_directory");
+const MtlsDirectoryClaimAuthorizationSchema = z.strictObject({
+    purpose: MtlsDirectoryClaimPurposeSchema,
+    proofHash: MtlsProofHashSchema,
+    directoryIdentityId: z.string().check(z.minLength(1)),
+});
+
 export const MtlsEnrollmentClaimPurposeSchema = z.literal("mtls_account_enrollment");
 const MtlsTeamHandoffContextSchema = z.strictObject({
     teamId: z.string().check(z.minLength(1)),
@@ -41,25 +50,35 @@ const MtlsEnrollmentClaimAuthorizationSchema = z.strictObject({
     team: z.optional(MtlsTeamHandoffContextSchema),
 });
 
+export const MtlsIdentityTeamIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 export const MtlsIdentityClaimPurposeSchema = z.enum(["account_identity_connect", "account_identity_replace"]);
-export const MtlsBrowserPurposeSchema = z.union([MtlsEnrollmentClaimPurposeSchema, MtlsIdentityClaimPurposeSchema]);
+export const MtlsBrowserPurposeSchema = z.union([MtlsEnrollmentClaimPurposeSchema, MtlsIdentityClaimPurposeSchema, MtlsDirectoryClaimPurposeSchema]);
 
 const MtlsIdentityClaimAuthorizationSchema = z.strictObject({
     purpose: MtlsIdentityClaimPurposeSchema,
     accountId: z.string().check(z.minLength(1)),
     expectedIdentityId: z.nullable(z.string().check(z.minLength(1))),
     proofHash: MtlsProofHashSchema,
+    teamId: z.optional(MtlsIdentityTeamIdSchema),
 });
 
 export type MtlsIdentityClaimAuthorization = z.infer<typeof MtlsIdentityClaimAuthorizationSchema>;
 type MtlsBrowserEntryScope = Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsEnrollmentClaimPurposeSchema> }>;
-type MtlsClaimScope = MtlsBrowserEntryScope | Pick<MtlsIdentityClaimAuthorization, "purpose" | "accountId">;
+type MtlsDirectoryClaimScope = Omit<z.infer<typeof MtlsDirectoryClaimAuthorizationSchema>, "proofHash">;
+export async function resolveDirectoryMtlsScope(env: NodeJS.ProcessEnv): Promise<MtlsDirectoryClaimScope | null> {
+    if (!isAccountDirectoryServiceEnabled(env)
+        || !resolveConfiguredPublicServerUrl(env)?.startsWith("https://")
+        || !resolveConfiguredCanonicalServerUrl(env)) return null;
+    return { purpose: "account_directory", directoryIdentityId: await getOrCreateServerIdentityId(env) };
+}
+
+type MtlsClaimScope = MtlsBrowserEntryScope | MtlsDirectoryClaimScope | Pick<MtlsIdentityClaimAuthorization, "purpose" | "accountId">;
 
 const MtlsBrowserHandoffSchema = z.strictObject({
     purpose: z.literal("native_mtls_handoff"),
     stage: z.enum(["prepared", "browser_started"]),
     returnTo: z.string().check(z.minLength(1)),
-    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema, MtlsIdentityClaimAuthorizationSchema]),
+    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema, MtlsIdentityClaimAuthorizationSchema, MtlsDirectoryClaimAuthorizationSchema]),
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(MtlsTeamHandoffContextSchema),
 });
@@ -78,6 +97,7 @@ const MtlsAuthenticationClaimSchema = z.strictObject({
         MtlsBrowserClaimAuthorizationSchema,
         MtlsEnrollmentClaimAuthorizationSchema,
         MtlsIdentityClaimAuthorizationSchema,
+        MtlsDirectoryClaimAuthorizationSchema,
     ]),
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(z.strictObject({
@@ -178,7 +198,7 @@ export async function createMtlsClaimCode(params: Readonly<{
 
 export async function createMtlsBrowserHandoffInTx(store: Pick<Tx, "repeatKey">, params: Readonly<{
     env: NodeJS.ProcessEnv;
-    scope: MtlsBrowserEntryScope | Omit<MtlsIdentityClaimAuthorization, "proofHash">;
+    scope: MtlsBrowserEntryScope | MtlsDirectoryClaimScope | Omit<MtlsIdentityClaimAuthorization, "proofHash">;
     returnTo: string;
     proofHash: string;
     ttlMs: number;
@@ -201,7 +221,7 @@ type MtlsHandoffInput = Readonly<{
     settings?: AuthMtlsFeatureEnv;
     reference: string;
     returnTo: string;
-    scope?: Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsBrowserPurposeSchema> }>;
+    scope?: MtlsDirectoryClaimScope | Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsEnrollmentClaimPurposeSchema> | z.infer<typeof MtlsIdentityClaimPurposeSchema> }>;
 }>;
 
 function readStoredJson(value: string): unknown {
@@ -216,6 +236,10 @@ async function readMtlsHandoffInTx(tx: Tx, input: MtlsHandoffInput) {
     if (!parsed.success || parsed.data.returnTo !== input.returnTo
         || parsed.data.authorization.purpose !== (input.scope?.purpose ?? "sign_in")
         || parsed.data.securityBinding !== resolveMtlsSecurityBinding(input.env, input.settings)) return null;
+    const authorization = parsed.data.authorization;
+    if (authorization.purpose === "account_directory"
+        && (input.scope?.purpose !== "account_directory"
+            || input.scope.directoryIdentityId !== authorization.directoryIdentityId)) return null;
     return { key, row, handoff: parsed.data };
 }
 
@@ -256,7 +280,8 @@ export async function createMtlsAccountClaimCodeInTx(tx: Tx, input: Readonly<{
     env: NodeJS.ProcessEnv;
     identity: MtlsAuthenticationClaim["identity"];
     authorization: z.infer<typeof MtlsEnrollmentClaimAuthorizationSchema>
-        | z.infer<typeof MtlsIdentityClaimAuthorizationSchema>;
+        | z.infer<typeof MtlsIdentityClaimAuthorizationSchema>
+        | z.infer<typeof MtlsDirectoryClaimAuthorizationSchema>;
     ttlMs: number;
 }>): Promise<string> {
     const value = MtlsAuthenticationClaimSchema.parse({
@@ -297,6 +322,8 @@ export async function acquireMtlsAuthenticationClaimInTx(
     const authorization = parsed.data.authorization;
     if (authorization.purpose !== scope.purpose || !proofHashMatches(params.proof, authorization.proofHash)) return null;
     if ("accountId" in authorization && (!("accountId" in scope) || authorization.accountId !== scope.accountId)) return null;
+    if (authorization.purpose === "account_directory"
+        && (scope.purpose !== "account_directory" || scope.directoryIdentityId !== authorization.directoryIdentityId)) return null;
     const team = parsed.data.team;
     if ((team?.admissionReference ?? undefined) !== params.admissionReference) return null;
     return { key, value: row.value, claim: parsed.data };

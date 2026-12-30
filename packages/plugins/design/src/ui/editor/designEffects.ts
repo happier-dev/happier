@@ -292,17 +292,18 @@ export const designFilterAdjusted = (parts: readonly DesignFilterPart[]) =>
   });
 
 /** The Follow shape shadows: `drop-shadow()` parts read as shadows. */
+function editableDropShadow(part: DesignFilterPart): DesignShadow | undefined {
+  const shadow = part.name === 'drop-shadow' ? parseShadow(part.args) : undefined;
+  return shadow && !shadow.inset ? shadow : undefined;
+}
+
 export const designDropShadows = (parts: readonly DesignFilterPart[]) =>
-  parts.flatMap((part) => {
-    const shadow =
-      part.name === 'drop-shadow' ? parseShadow(part.args) : undefined;
-    return shadow && !shadow.inset ? [shadow] : [];
-  });
+  parts.flatMap((part) => editableDropShadow(part) ?? []);
 export const withDesignDropShadows = (
   parts: readonly DesignFilterPart[],
   shadows: readonly DesignShadow[],
 ) => [
-  ...parts.filter((part) => part.name !== 'drop-shadow'),
+  ...parts.filter((part) => !editableDropShadow(part)),
   ...shadows.map((shadow) => ({
     name: 'drop-shadow',
     args: serializeDesignShadow({ ...shadow, inset: false }, false),
@@ -372,22 +373,19 @@ export function designBlurOf(
 export function designBlurPatch(
   styles: Readonly<Record<string, string>>,
   blur: DesignBlur | null,
-): DesignStylePatch {
-  const set = (property: string, amount: number | null) =>
-    serializeDesignFilter(
-      setDesignFilterAmount(
-        parseDesignFilter(styles[property]) ?? [],
-        'blur',
-        amount,
-      ),
-    );
-  return {
-    filter: set('filter', blur?.mode === 'layer' ? blur.amount : null),
-    'backdrop-filter': set(
-      'backdrop-filter',
-      blur?.mode === 'glass' ? blur.amount : null,
-    ),
-  };
+): DesignStylePatch | undefined {
+  const layer = parseDesignFilter(styles.filter);
+  const glass = parseDesignFilter(styles['backdrop-filter']);
+  if ((blur?.mode === 'layer' && !layer) || (blur?.mode === 'glass' && !glass)) return undefined;
+
+  const patch: DesignStylePatch = {};
+  if (layer) patch.filter = serializeDesignFilter(
+    setDesignFilterAmount(layer, 'blur', blur?.mode === 'layer' ? blur.amount : null),
+  );
+  if (glass) patch['backdrop-filter'] = serializeDesignFilter(
+    setDesignFilterAmount(glass, 'blur', blur?.mode === 'glass' ? blur.amount : null),
+  );
+  return patch;
 }
 
 /* ───────── Rotate and flip ───────── */
@@ -741,9 +739,8 @@ export function designDashOf(
     : undefined;
 }
 export const designDashPatch = (dash: DesignDash | null): DesignStylePatch => ({
-  'stroke-dasharray': dash ? `${round(dash.dash)} ${round(dash.gap)}` : null,
-  'stroke-dashoffset':
-    dash && dash.offset !== 0 ? `${round(dash.offset)}` : null,
+  'stroke-dasharray': dash ? `${round(dash.dash)} ${round(dash.gap)}` : 'none',
+  ...(dash ? { 'stroke-dashoffset': String(round(dash.offset)) } : {}),
 });
 
 export const DESIGN_BLEND_MODES = [

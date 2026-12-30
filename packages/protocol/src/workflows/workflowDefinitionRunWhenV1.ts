@@ -1,6 +1,5 @@
 import type { WorkflowBlock, WorkflowDefinitionV1 } from './workflowV1.js';
 import { walkWorkflowBlocks } from './workflowV1.js';
-import { createWorkflowBlockId } from './workflowDefinitionEditV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import type { WorkflowDefinitionEditabilityV1 } from './workflowValidationIssueV1.js';
 
@@ -10,19 +9,16 @@ type LegacyLocation = Readonly<{ blockId: string; path: string }>;
 /** Projects authored content only. Frozen execution and portable serialization use their exact readers. */
 export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
   definition: T,
-  intent: 'open' | 'save' = 'open',
 ): Readonly<{ definition: T; editability?: WorkflowDefinitionEditabilityV1 }> {
   const all = [definition.blocks, definition.onRunFailure, definition.alwaysAtEnd].flatMap(list => list ? walkWorkflowBlocks(list) : []);
   if (!all.some(block => block.runWhen !== undefined)) return { definition };
 
-  const taken = new Set(all.flatMap(block => block.kind === 'parallel' ? [block.id, ...block.branches.map(branch => branch.id)] : [block.id]));
   let firstMove: LegacyLocation | undefined;
   let editability: WorkflowDefinitionEditabilityV1 | undefined;
   const blockLocation = (block: WorkflowBlock, path: string, index: number): LegacyLocation => ({ blockId: block.id, path: `${path}/${index}/runWhen` });
-  const readOnly = (location: LegacyLocation, code: WorkflowDefinitionEditabilityV1['issue']['code'], message: string) => {
-    editability = { kind: 'read_only', issue: { ...location, code, message, severity: 'error' } };
+  const manual = (location: LegacyLocation, message: string) => {
+    editability = { kind: 'read_only', issue: { ...location, code: 'legacy_run_when_requires_manual_migration', message, severity: 'error' } };
   };
-  const manual = (location: LegacyLocation, message: string) => readOnly(location, 'legacy_run_when_requires_manual_migration', message);
 
   const migrateList = (list: readonly WorkflowBlock[], path: string): readonly WorkflowBlock[] => {
     const migrated: WorkflowBlock[] = [];
@@ -34,9 +30,8 @@ export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
           : 'This legacy failure block follows cleanup and needs an explicit failure branch.');
         return list;
       }
-      if (current.runWhen === 'always' && intent === 'open') {
-        readOnly(blockLocation(current, path, index), 'legacy_run_when_requires_save',
-          'Save to upgrade positional cleanup before editing these blocks.');
+      if (current.runWhen === 'always') {
+        manual(blockLocation(current, path, index), 'Place the preceding work in a Group and move this cleanup to its Always branch.');
         return list;
       }
 
@@ -58,20 +53,6 @@ export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
         block = { ...owner, onFailure: { then: 'continue', steps: [block] } };
       }
 
-      while (!editability && list[index + 1]?.runWhen === 'always') {
-        index += 1;
-        const cleanup = list[index]!;
-        const location = blockLocation(cleanup, path, index);
-        if (intent === 'open') {
-          readOnly(location, 'legacy_run_when_requires_save', 'Save to upgrade positional cleanup before editing these blocks.');
-          return list;
-        }
-        firstMove ??= location;
-        const id = createWorkflowBlockId(`${cleanup.id}-group`, taken);
-        taken.add(id);
-        // A nested Group for each cleanup keeps later cleanups reachable when an earlier cleanup fails.
-        block = { kind: 'group', id, body: [block], always: [migrateBlock(cleanup, `${path}/${index}`)] };
-      }
       migrated.push(block);
     }
     return migrated.length === list.length && migrated.every((block, index) => block === list[index]) ? list : migrated;

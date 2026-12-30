@@ -12,6 +12,7 @@ import { DeploymentEnvironmentUpdatePatchV1Schema, type DeploymentEnvironmentUpd
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
 import { joinHappierFacts, type HappierDecisionBlockItem } from '@happier-dev/plugin-ui/presentation';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
+import { joinList } from '@/utils/text/joinList';
 import { Icon } from '@/components/ui/icons/Icon';
 import { areDeploymentSourceLabelsEqualV1, DeploymentApprovalReviewV1Schema, DeploymentRemovalApprovalReviewV1Schema, type DeploymentRemovalReviewV1, type DeploymentApprovalReviewV1, type DeploymentFolderReviewRevisionV1, type DeploymentPlatformCreateReviewV1, type DeploymentMachineReviewV1, type DeploymentReviewRevisionV1, type DeploymentReviewRiskKindV1, type DeploymentReviewServiceV1, type DeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -115,7 +116,9 @@ function describeEngine(
 function describeService(service: DeploymentReviewServiceV1): string {
   const copies = Number(service.replicas);
   return joinHappierFacts(
-    copies > 1 ? t('projects.deployments.review.copies', { count: copies }) : null,
+    service.replicasFromEnvironment
+      ? t('projects.deployments.review.copiesFromEnvironment', { count: copies })
+      : copies > 1 ? t('projects.deployments.review.copies', { count: copies }) : null,
     ...service.ports.filter(port => port.published !== null).map(port => (
       port.bindAddress !== null && isLiteralLoopbackHostname(port.bindAddress)
         ? t('projects.deployments.review.portLocal', { port: String(port.published) })
@@ -312,6 +315,8 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
     gitIgnore: t('workspaceSync.review.reasonGitIgnore'),
     repositoryMetadata: t('workspaceSync.review.reasonRepositoryMetadata'),
     env: t('projects.deployments.review.folderEnvExcluded'),
+    nodeModules: t('projects.deployments.review.folderDependenciesExcluded'),
+    providerCredentials: t('projects.deployments.review.folderProviderCredentialsExcluded'),
     symlink: t('projects.deployments.review.folderSymlinkExcluded'),
   };
   const excluded = folder.excludedPaths.map(path => {
@@ -323,16 +328,18 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
   return [
     { key: 'folderFiles', label: t('projects.deployments.review.folderFiles'),
       value: t('projects.deployments.review.folderContents', { count: folder.fileCount,
-        size: formatAppDataBytes(folder.totalBytes, { kind: 'storage' }) }) },
+        size: formatAppDataBytes(folder.totalBytes, { kind: 'storage' }) }),
+      names: folder.includedPaths, namesDisclosure: true },
     // Each path left out with its reason, as names: the shared value collapses a long list past a handful.
     { key: 'folderExcluded', label: t('projects.deployments.review.folderExcluded'),
       value: excluded.length ? excluded.join('\n') : t('projects.deployments.review.folderNoneExcluded'),
       ...(excluded.length ? { names: excluded } : {}) },
-  ] satisfies ReadonlyArray<Readonly<{ key: string; label: string; value: string; names?: readonly string[] }>>;
+  ] satisfies ReadonlyArray<Readonly<{ key: string; label: string; value: string; names?: readonly string[]; namesDisclosure?: boolean }>>;
 }
 
 const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}) =>
   value ? [{ kind: 'value' as const, path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
+    ...(extras.namesDisclosure ? { namesDisclosure: true } : {}),
     ...(extras.note ? { note: extras.note } : {}), ...(extras.singleLine ? { singleLine: true } : {}),
     ...(extras.lead ? { lead: true } : {}) }] : [];
 
@@ -458,7 +465,7 @@ function describeReviewFields(
     }) : field('replaces', t('projects.deployments.review.replaces'), replaces === undefined ? null
       : replaces ? revisionText(replaces.revision) : t('projects.deployments.review.replacesNothing'), LEAD)),
     ...(revision?.kind === 'folder' ? describeDeploymentFolderReviewFiles(revision)
-      .flatMap((row) => field(row.key, row.label, row.value, 'names' in row ? { names: row.names } : {})) : []),
+      .flatMap((row) => field(row.key, row.label, row.value, row)) : []),
     ...field('secrets', t('projects.deployments.review.secrets'), secretBindingNames?.length ? secretBindingNames.join(', ') : null, {
       names: secretBindingNames,
       note: soleMachine ? t('projects.deployments.review.secretsNoteOn', { machine: soleMachine }) : t('projects.deployments.review.secretsNote'),
@@ -509,7 +516,8 @@ function describeReviewFields(
       ...field('rollout', t('projects.deployments.review.rollout'), replaces === null ? null
         : t(`projects.deployments.review.rollouts.${ownServer.rollout}`)),
       // The migration leads; its P45 backup owner/availability and failure handling finish it beneath (P41 §3.2b).
-      ...field('beforeStart', t('projects.deployments.review.beforeStart'), ownServer.migration
+      // A rollback never runs it again.
+      ...field('beforeStart', t('projects.deployments.review.beforeStart'), ownServer.migration && !rollbackData
         ? t('projects.deployments.review.migrationRuns', { service: ownServer.migration.service, command: ownServer.migration.argv.join(' ') })
         : null, { note: ownServer.migration
         ? describePreMigrationBackupNote(ownServer, 'preMigrationBackup' in review ? review.preMigrationBackup : undefined)
@@ -726,6 +734,8 @@ function describeMachineReviewWarnings(review: DeploymentMachineReviewV1): reado
         : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
       detail: t(`newApp.deploy.askRemedy.${warning.kind}`),
     })),
+    ...(review.automaticRecoveryUnavailable ? [{ id: 'automaticRecoveryUnavailable', glyph: 'key' as const,
+      subject: null, names: null, detail: null, fact: t('projects.deployments.review.automaticRecoveryUnavailable') }] : []),
     // One line per kind however many variables it covers, so a long file never pushes the points above it away.
     ...(['unboundVariable', 'unusedBinding'] as const).flatMap((kind): MachineReviewWarning[] => {
       const names = (review.variableUseWarnings ?? []).filter(warning => warning.kind === kind).map(warning => warning.name);
@@ -1079,8 +1089,18 @@ export function describeDeploymentEnvironmentUpdateApprove(
   return previewsOn === true ? null : t('projects.deployments.review.approvePreviewsOn');
 }
 
+function PreviewRuntimeMachineNames(props: Readonly<{
+  serverId: string | null;
+  ids: readonly string[];
+  children: (machineNames: string | null) => React.ReactNode;
+}>) {
+  return <NamedMachines serverId={props.serverId} ids={props.ids}>
+    {names => props.children(joinList(props.ids.flatMap(id => names[id] ? [names[id]] : [])) || null)}
+  </NamedMachines>;
+}
+
 /**
- * A preview Create's approval: the template by name, the pull request by number and the Machine its copy runs on.
+ * A preview Create's approval: the template by name, the pull request by number and the Machines its copy runs on.
  * The request's ids, request key and placement stay under Technical details.
  */
 export const DeploymentPreviewCreateApprovalFacts = React.memo(function DeploymentPreviewCreateApprovalFacts(props: Readonly<{
@@ -1096,15 +1116,16 @@ export const DeploymentPreviewCreateApprovalFacts = React.memo(function Deployme
   const record = useEnvironmentRecord(props.serverId, approval.templateEnvironmentId);
   const reviewed = React.useMemo(() => readDeploymentReviewedNames(props.preview), [props.preview]);
   const name = deploymentEnvironmentSubject(reviewed?.projectName, reviewed?.environmentName) ?? record.value?.content?.name ?? null;
-  const machineId = record.value?.targetLinks.find(row => row.targetLink.id === approval.runtimeTargetLinkId)
-    ?.targetLink.machines[0] ?? null;
-  const machine = useReviewMachineName(props.serverId, machineId);
-  const presentation = React.useMemo(() => {
-    const facts = describeDeploymentPreviewCreateFields(approval, { name, machine }, reviewed);
-    return { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
-  }, [approval, name, machine, reviewed, props.technicalRows]);
-  return <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
-    title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
+  const machineIds = record.value?.targetLinks.find(row => row.targetLink.id === approval.runtimeTargetLinkId)
+    ?.targetLink.machines ?? [];
+  return <PreviewRuntimeMachineNames serverId={props.serverId} ids={machineIds}>
+    {machine => {
+      const facts = describeDeploymentPreviewCreateFields(approval, { name, machine }, reviewed);
+      const presentation = { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
+      return <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
+        title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
+    }}
+  </PreviewRuntimeMachineNames>;
 });
 
 type EnvironmentNames = Readonly<Record<string, string>>;
@@ -1215,14 +1236,16 @@ export const DeploymentEnvironmentUpdateApprovalFacts = React.memo(function Depl
   const services = content ? content.definition.kind === 'stored' ? content.definition.services : null : null;
   const previewsOn = content ? content.previewTemplate?.enabled === true : null;
   const previewLinkId = approval.previewTemplate?.runtimeTargetLinkId ?? null;
-  const previewMachine = useReviewMachineName(props.serverId, previewLinkId === null ? null
-    : record.value?.targetLinks.find(row => row.targetLink.id === previewLinkId)?.targetLink.machines[0] ?? null);
+  const machineIds = previewLinkId === null ? []
+    : record.value?.targetLinks.find(row => row.targetLink.id === previewLinkId)?.targetLink.machines ?? [];
   const referenced = React.useMemo(() => [...new Set((approval.bindings?.set ?? []).flatMap(binding =>
     binding.purpose === 'variable' && binding.source.kind === 'reference' ? [binding.source.environmentId] : []))], [approval.bindings]);
   return <NamedEnvironments serverId={props.serverId} ids={referenced}>
-    {(names) => <EnvironmentUpdateFields approval={approval} name={name} services={services} names={names}
-      previewsOn={previewsOn} previewMachine={previewMachine}
-      serverId={props.serverId} testID={props.testID} technicalRows={props.technicalRows} card={props.card} />}
+    {names => <PreviewRuntimeMachineNames serverId={props.serverId} ids={machineIds}>
+      {previewMachine => <EnvironmentUpdateFields approval={approval} name={name} services={services} names={names}
+        previewsOn={previewsOn} previewMachine={previewMachine}
+        serverId={props.serverId} testID={props.testID} technicalRows={props.technicalRows} card={props.card} />}
+    </PreviewRuntimeMachineNames>}
   </NamedEnvironments>;
 });
 

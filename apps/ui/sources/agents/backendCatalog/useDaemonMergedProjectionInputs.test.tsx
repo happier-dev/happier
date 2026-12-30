@@ -7,7 +7,7 @@ import { formatQualifiedPluginActionId} from '@happier-dev/protocol/plugins/acti
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -354,6 +354,37 @@ describe('useDaemonMergedProjectionInputs', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('restores both mounted passive readers when an unchanged answer renews the revision', async () => {
+        const target = { serverId, machineId: 'machine-1' };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const projectionDigest = 'b'.repeat(64);
+        daemonDescribe.mockResolvedValueOnce({ ...readyResponse(7), projectionDigest });
+        const initial = await loadDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: 'complete' });
+        const hook = await renderHook(() => ({
+            summary: useDaemonMergedProjectionSummary(target),
+            passive: useDaemonMergedProjectionInputs({ ...target, accountLifetime, sections: 'complete', load: false }),
+        }));
+        try {
+            const before = hook.getCurrent();
+            expect(before.summary).toMatchObject({ current: true, inputs: expect.any(Object) });
+            expect(before.passive).toMatchObject({ phase: 'ready', inputs: expect.any(Object) });
+
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation(target, 'refresh'));
+            expect(hook.getCurrent().summary.current).toBe(false);
+            expect(hook.getCurrent().passive).toMatchObject({ phase: 'idle' });
+
+            daemonDescribe.mockResolvedValueOnce({ protocolVersion: 1, unchanged: true, projectionDigest });
+            await act(async () => {
+                const renewed = await loadDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: 'complete' });
+                expect(renewed).toMatchObject({ kind: 'ready', projectionDigest });
+                expect(renewed?.projectionRevision).not.toBe(initial?.projectionRevision);
+            });
+            expect(hook.getCurrent()).toMatchObject({ summary: { current: true }, passive: { phase: 'ready' } });
+            expect(hook.getCurrent().summary.inputs).toBe(before.summary.inputs);
+            expect(hook.getCurrent().passive.inputs).toBe(before.passive.inputs);
+        } finally { await hook.unmount(); }
+    });
+
     it('uses the controller answer already published for the pushed revision', async () => {
         await primeCache(7);
         const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -499,9 +530,10 @@ describe('useDaemonMergedProjectionInputs', () => {
         const declared = authored.manifest.contributes.actions?.find(action => action.id === 'inspect');
         if (!declared) throw new Error('missing_external_inspect_declaration');
         const actionId = `${authored.manifest.id}/${declared.id}`;
-        // captureBoundMachineRpcContent now reuses Sync's admitted mode;
-        // match the Plain row produced by fetchAndApplyMachines.
-        const machine = createAnsweredMachineFixture({ storageMode: 'plain' });
+        // Match the access and stored key on the Plain row Sync publishes during this read.
+        const machine = createHydratedPlainMachineFixture({
+            id: 'machine-1', accountId: 'account-a', machine: createAnsweredMachineFixture(),
+        });
         const serverIdentityId = await adoptRowActionHome();
         const executionOrigin = { serverIdentityId, sourceRef: { pluginId: authored.manifest.id, machineId: machine.id,
             sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'release-source', installSource: 'localPath' as const } } };
@@ -1427,6 +1459,60 @@ describe('useDaemonMergedProjectionInputs', () => {
         pending.resolve(readyResponse(2));
         await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ phase: 'ready', inputs: { pluginProjectionV2: { generation: 2 } } }));
     });
+    it('resolves hosting account links on the first deferred SCM catalog read', async () => {
+        const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema } =
+            await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { projectConnectedAccountDescriptorV1 } = await import('@happier-dev/protocol/connect/connectedAccountUiProjectionV1');
+        const { useDaemonScmContributionCatalog } = await import('@/scm/registry/useDaemonScmContributionCatalog');
+        const pluginId = 'acme.scm';
+        const descriptor = projectConnectedAccountDescriptorV1({
+            descriptor: {
+                id: 'forge-credentials', title: 'Forge account',
+                authentication: { defaultModeId: 'token', modes: [{
+                    id: 'token', kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none',
+                    fields: [{ id: 'token', title: 'Access token', schema: { type: 'string' }, secret: true }],
+                }] },
+            },
+            pluginId, serviceId: 'forge-cloud', provenance: 'external', sourceKind: 'package',
+            availability: { state: 'available', reason: 'ready' }, diagnostics: [],
+        });
+        const projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 7,
+            familiesById: {
+                scmBackends: { family: 'scmBackends' },
+                scmHostingProviders: { family: 'scmHostingProviders', entriesById: {
+                    'acme.scm/forge': {
+                        id: 'acme.scm/forge', pluginId, localId: 'forge', displayName: 'Forge',
+                        authService: { pluginId, localId: descriptor.id },
+                    },
+                    'acme.scm/forge-enterprise': {
+                        id: 'acme.scm/forge-enterprise', pluginId, localId: 'forge-enterprise', displayName: 'Forge Enterprise',
+                        authService: { pluginId, localId: 'enterprise-credentials' },
+                    },
+                } },
+                connectedAccounts: { family: 'connectedAccounts', entriesById: { 'acme.scm/forge-credentials': descriptor } },
+            },
+        });
+        const deferred = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projection, projectionDigest: 'a'.repeat(64) });
+        daemonDescribe.mockImplementation(async ({ payload }) => {
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            if (request.selection !== undefined || !request.deferredSections) throw new Error('Expected deferred catalog discovery');
+            const read = request.sectionRead;
+            return read ? deferred.read(read.digest, read.offset, read.includeDigests) : deferred.describe(request.sectionDemand);
+        });
+
+        const hook = await renderHook(() => useDaemonScmContributionCatalog({ machineId: 'machine-1', serverId }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ source: 'daemon', state: 'fresh', generation: 7 }));
+            expect(hook.getCurrent().hostingProviders).toMatchObject([
+                { id: 'acme.scm/forge', connectedServiceId: 'forge-cloud' },
+                { id: 'acme.scm/forge-enterprise', connectedServiceId: null },
+            ]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it.each(['routed credential', 'active runtime'] as const)('reacquires exactly once when a cold deferred Describe loses its %s binding', async owner => {
         const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');

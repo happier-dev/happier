@@ -32,6 +32,31 @@ describe('spawn resume hints through every installed reachability hook', () => {
   });
   afterAll(async () => { await runtime?.dispose(); await pluginReloadController.shutdown(); });
 
+  it('resolves only the selected archived Codex thread for App Server', async () => {
+    const target = await mkdtemp(join(tmpdir(), 'codex-archived-resume-'));
+    const archive = join(target, 'archived_sessions');
+    const exact = join(archive, `rollout-2026-11-09T06-00-00-${id}.jsonl`);
+    const siblingId = '019e7327-46cc-7dca-bb14-8473727db322';
+    const sibling = join(archive, `rollout-2026-11-09T06-00-00-${siblingId}.jsonl`);
+    const verify = (backendMode: 'appServer' | 'acp') => verifySpawnResumeReachability({
+      agentId: 'codex',
+      vendorResumeId: id,
+      materializedEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: target },
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode } },
+      candidatePersistedSessionFile: sibling,
+    });
+    try {
+      await mkdir(archive);
+      await writeFile(sibling, `${JSON.stringify({ type: 'session_meta', payload: { id: siblingId } })}\n`);
+      await expect(verify('appServer')).resolves.toEqual({
+        ok: false, reason: 'codex_session_file_not_found', proof: 'conversation_gone',
+      });
+      await writeFile(exact, `${JSON.stringify({ type: 'session_meta', payload: { id } })}\n`);
+      await expect(verify('appServer')).resolves.toEqual({ ok: true, resolvedPath: exact });
+      await expect(verify('acp')).resolves.toEqual({ ok: false, reason: 'continuity_unsupported' });
+    } finally { await rm(target, { recursive: true, force: true }); }
+  });
+
   it.each(cases)('$agentId uses only a target-contained matching file and still finds it with unusable hints', async ({ agentId, path }) => {
     const root = await mkdtemp(join(tmpdir(), 'spawn-resume-hints-'));
     const target = join(root, 'target');
@@ -44,13 +69,14 @@ describe('spawn resume hints through every installed reachability hook', () => {
       await writeFile(candidate, `{"type":"session","id":"${id}"}\n`);
       await writeFile(outside, `{"type":"session","id":"${id}"}\n`);
       await writeFile(wrong, '{"type":"session","id":"different-session"}\n');
-      const expected: { ok: true; resolvedPath: string; requiredPaths?: string[] } = { ok: true, resolvedPath: candidate };
+      const expected: { ok: true; resolvedPath: string; requiredPaths?: string[]; sqliteSnapshotPaths?: string[] } = { ok: true, resolvedPath: candidate };
       if (agentId === 'antigravity') {
         const metadata = join(dirname(candidate), `${id}.meta`);
         const brain = join(target, 'antigravity-acp', 'brain', id);
         await writeFile(metadata, '{}');
         await mkdir(brain, { recursive: true });
         expected.requiredPaths = [candidate, metadata, brain];
+        expected.sqliteSnapshotPaths = [candidate];
       }
       const verify = (hint: string) => verifySpawnResumeReachability({ agentId, vendorResumeId: id,
         materializedEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: target },

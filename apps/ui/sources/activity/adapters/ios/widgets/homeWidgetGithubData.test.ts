@@ -32,23 +32,30 @@ describe('Project-bound GitHub Home Screen widgets', () => {
         expect(result).toMatchObject({ title: labels.release, state: 'empty' });
     });
 
-    it('shows default HEAD failure and recent branch runs through the existing CI list', async () => {
+    it.each([false, true])('shows default HEAD failure and recent branch runs (renamed: %s)', async (renamed) => {
+        const canonicalRepository = renamed ? { ...repository, repository: 'acme/renamed' } : repository;
         const [pin] = projectGithubHomeWidgetPins(scope, projects.slice(0, 1), 'title_only', labels);
         const headSha = 'a'.repeat(40);
-        const run = { ref: { v: 1, repository, runId: '101' }, createdAtMs: 42,
+        const run = { ref: { v: 1, repository: canonicalRepository, runId: '101' }, createdAtMs: 42,
             state: { phase: 'completed', outcome: 'failure', nativeLabel: 'failure', outcomeBucket: 'failed' } };
-        const page = { kind: 'value', value: { rows: [run], continuation: null, incomplete: null,
-            omittedRowCount: 0, projectionTruncated: false } };
-        const invoke = vi.fn(async (id: string, _input: unknown) => id === GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget
-            ? { kind: 'value', value: { repository, branch: 'main', headSha } } : page);
+        const recentRuns = Array.from({ length: 100 }, (_, index) => ({
+            ref: { v: 1, repository: canonicalRepository, runId: String(200 + index) }, createdAtMs: 200 - index,
+            state: { phase: 'completed', outcome: 'success', nativeLabel: 'success', outcomeBucket: 'passed' },
+        }));
+        const invoke = vi.fn(async (id: string, input: unknown) =>
+            id === GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget
+                ? { kind: 'value', value: { repository, ...(renamed ? { canonicalRepository } : {}), branch: 'main', headSha } }
+                : { kind: 'value', value: { rows: (input as { filters?: { headSha?: string } }).filters?.headSha ? [run] : recentRuns, continuation: null,
+                    incomplete: null, omittedRowCount: 0, projectionTruncated: false } });
         const result = await readGithubHomeWidgetSnapshot(pin!, invoke);
         expect(invoke.mock.calls).toEqual([
             [GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget, { repository }],
-            [GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository, filters: { branch: 'main', headSha } }],
-            [GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository, filters: { branch: 'main' } }],
+            [GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository: canonicalRepository, filters: { branch: 'main', headSha } }],
+            [GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository: canonicalRepository, filters: { branch: 'main' } }],
         ]);
         expect(projectHomeWidgetSnapshot(result, false)).toMatchObject({
-            asOf: 42, state: 'ok', data: { status: 'failed', detail: 'main', history: [{ t: 42, state: 'failed' }] },
+            asOf: 42, state: 'ok', data: { status: 'failed', detail: 'main',
+                history: Array.from({ length: 90 }, (_, index) => ({ t: 111 + index, state: 'ok' })) },
         });
     });
 
@@ -60,15 +67,17 @@ describe('Project-bound GitHub Home Screen widgets', () => {
     });
 });
 
-it.each([[1, true, true], [2, true, false], [1, false, false], [0, true, false]] as const)(
+it.each([[1, true, true, undefined], [2, true, false, undefined], [1, false, false, undefined], [0, true, false, undefined], [1, true, true, 'renamed'], [1, true, false, 'unrelated']] as const)(
     'only offers CI Retry for a complete head with one failed run (%s failures, complete %s)',
-    async (count, complete, offered) => {
+    async (count, complete, offered, address) => {
+        const canonicalRepository = address ? { ...repository, repository: 'acme/renamed' } : repository;
+        const runRepository = address === 'unrelated' ? repository : canonicalRepository;
         const [pin] = projectGithubHomeWidgetPins(scope, projects.slice(0, 1), 'include_preview', labels);
         const subject = await readGithubHomeWidgetSnapshot(pin!, async id =>
             id === GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget
-                ? { kind: 'value', value: { repository, branch: 'main', headSha: 'a'.repeat(40) } }
+                ? { kind: 'value', value: { repository, ...(address ? { canonicalRepository } : {}), branch: 'main', headSha: 'a'.repeat(40) } }
                 : { kind: 'value', value: { rows: Array.from({ length: count }, (_, index) => ({
-                    ref: { v: 1, repository, runId: String(index + 101) }, createdAtMs: 42,
+                    ref: { v: 1, repository: runRepository, runId: String(index + 101) }, createdAtMs: 42,
                     state: { phase: 'completed', outcome: 'failure', nativeLabel: 'failure', outcomeBucket: 'failed' },
                 })), continuation: null, incomplete: null, omittedRowCount: 0, projectionTruncated: !complete } });
         const target = projectHomeWidgetSnapshot(subject, false).actions?.find(action => action.kind === 'retry')?.target;
@@ -79,7 +88,7 @@ it.each([[1, true, true], [2, true, false], [1, false, false], [0, true, false]]
                 surfaceName: 'HappierWidget.status', homeWidgetReplayScopes });
             const command = resolve();
             expect(command).toMatchObject({ kind: 'executeAction', target: scope,
-                payload: { input: { repository, runId: '101' } } });
+                payload: { input: { repository: canonicalRepository, runId: '101' } } });
             expect(resolve([{ ...scope, accountId: 'other' }])).toEqual({
                 kind: 'openHomeWidget', route: '/', fallbackReason: 'not_authenticated',
             });

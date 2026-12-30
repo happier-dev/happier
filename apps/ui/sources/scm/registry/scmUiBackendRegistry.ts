@@ -43,6 +43,7 @@ function createFallbackPlugin(id: string, displayName: string): ScmUiBackendPlug
         inferRemoteTarget(snapshot) {
             return inferScmRemoteTarget({
                 upstream: snapshot?.branch.upstream,
+                upstreamTarget: snapshot?.branch.upstreamTarget,
                 head: snapshot?.branch.head,
                 allowHeadFallback: false,
             });

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import { readArtifactHeadersForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, receivedArtifactOwnerSqlPredicate, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { artifactFolderAccessSqlPredicate } from '@/app/artifacts/artifactSharedFolderStorage';
 import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
@@ -10,14 +11,14 @@ import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organi
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
-import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
 import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewAccessCapability, type ReviewDetailAdmission } from './reviewAccess';
-import { openRequestedReviewIdsSql, readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
+import { openRequestedReviewIdsSql, readAdmittedReviewNeedsYouInTx, readAdmittedReviewRoundVetoesInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
-import { type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
+import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
     type ReviewHistoryResponseV1, type ReviewWorkflowHistoryRequestV1, type ReviewWorkflowHistoryResponseV1,
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
@@ -31,9 +32,15 @@ function dialect() {
     const col = (alias: string, name: string) => sql`${prismaRuntime.raw(alias)}.${identifier(name)}`;
     return { identifier, col, mysql };
 }
+function unsettled(alias: string) {
+    return sql`${dialect().col(alias, 'state')} NOT IN (${prismaRuntime.join([...REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1])})`;
+}
+function needsDecision(alias: string) {
+    const status = dialect().col(alias, 'review_triage_status');
+    return sql`(${status} IS NULL OR ${status} IN (${prismaRuntime.join([...REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1])}))`;
+}
 function actionable(alias: string) {
-    const { col } = dialect();
-    return sql`${col(alias, 'state')} NOT IN (${prismaRuntime.join([...REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1])}) AND (${col(alias, 'review_triage_status')} IS NULL OR ${col(alias, 'review_triage_status')} IN (${prismaRuntime.join([...REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1])}))`;
+    return sql`${unsettled(alias)} AND ${needsDecision(alias)}`;
 }
 function roots(alias: string) {
     const { col } = dialect();
@@ -50,7 +57,7 @@ function filters(input: ReviewListRequestV1) { const { cursor: _cursor, limit: _
 
 type ReviewCandidateRow = {
     id: string;
-    ownerAccountId: string;
+    ownerAccountId: string | null;
     createdAt: Date | string | number | bigint;
     updatedAt: Date | string | number | bigint;
     projectSourceId: string | null;
@@ -110,8 +117,16 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     const updatedAt = col('a', 'updatedAt');
     const artifact = name('Artifact');
     const metadata = { projectSourceId: input.projectSourceId, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
-        state: input.state, workflowId: input.workflowId, sourceSessionId: input.sourceSessionId };
+        state: input.state, workflowId: input.workflowId };
     const smart = Object.entries(metadata).flatMap(([key, value]) => value === undefined ? [] : [sql`${col('m', key)} = ${value}`]);
+    const { sourceSessionId, sourceSessionIds } = input;
+    let selectedSessions = sourceSessionIds;
+    if (sourceSessionId !== undefined) {
+        selectedSessions = sourceSessionIds === undefined || sourceSessionIds.includes(sourceSessionId) ? [sourceSessionId] : [];
+    }
+    if (selectedSessions !== undefined) {
+        smart.push(sql`${col('m', 'sourceSessionId')} IN (${sqlTextSetSubquery(provider, selectedSessions, 'utf8mb4_unicode_ci')})`);
+    }
     if (updated?.op === 'between') smart.push(sql`${updatedAt} BETWEEN ${new Date(updated.fromMs)} AND ${new Date(updated.toMs)}`);
     else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
     else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);
@@ -160,12 +175,12 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     const sharedAttention = scope === 'needsYou' ? (() => {
         // Any live Edit/Admin grant can contribute, independently of the selected Team bucket.
         // Admission below still qualifies Team credentials and decides the row's actual attention;
-        // Team-owned Reviews are not narrowed here, whoever manages the Team decides them.
+        // a Team's own Reviews ask who manages it, so rows a member can't decide don't fill the page.
         const editable = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact',
             resourceIdColumn: 'artifactId', minimumAccess: 'edit' });
         const folderEdit = artifactFolderAccessSqlPredicate(actorAccountId, undefined, 'edit');
-        const ownerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR ${accountId} IS NULL OR`;
-        return sql`(${open} OR ((${ownerInTeamScope} ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
+        const accountOwnerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR`;
+        return sql`(${open} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
     })() : undefined;
     const myWork = scope === 'myWork' ? open : undefined;
     const take = limit + 1;
@@ -193,10 +208,14 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
             // evaluate folder access directly on the outer Artifact row instead of materializing an
             // uncorrelated `SELECT a.id FROM Artifact a WHERE a.sharedFolderId IN (...)` subquery
             // (which SQLite turns into a full-table `SCAN a` after ANALYZE when sharedFolderId is mostly NULL).
-            const receivedGrant = branch.hasIdFilter
-                ? sql`(${artifactId} IN (${received}) OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`
-                : sql`${artifactId} IN (${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
-            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(sharedAttention ? [sharedAttention] : []), ...(myWork ? [myWork] : [])]);
+            const folderAccess = artifactFolderAccessSqlPredicate(actorAccountId);
+            const teamOwnerAccess = artifactTeamOwnerMembershipSqlPredicate(actorAccountId);
+            const receivedAccess = branch.hasIdFilter
+                ? sql`(${artifactId} IN (${received}) OR ${folderAccess} OR ${teamOwnerAccess})`
+                : sql`${artifactId} IN (${received}
+                    UNION ALL SELECT ${artifactId} FROM ${artifact} a WHERE ${folderAccess}
+                    UNION ALL SELECT ${artifactId} FROM ${artifact} a WHERE ${col('a', 'ownerTeamId')} IS NOT NULL AND ${teamOwnerAccess})`;
+            const receivedPage = page([receivedArtifactOwnerSqlPredicate(actorAccountId), receivedAccess, ...(sharedAttention ? [sharedAttention] : []), ...(myWork ? [myWork] : [])]);
             candidateQuery = sql`SELECT * FROM (
                 SELECT * FROM (${page(ownedAttention ? [owned, ownedAttention] : [owned])}) owned_reviews
                 UNION ALL SELECT * FROM (${receivedPage}) received_reviews
@@ -221,8 +240,10 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
         .slice(0, take);
 }
 
-export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & ReviewReader): Promise<ReviewListResponseV1> {
-    const { actorAccountId, authentication, ...parsed } = input;
+export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & ReviewReader & {
+    canReadEvidence?: (reviewId: string) => boolean;
+}): Promise<ReviewListResponseV1> {
+    const { actorAccountId, authentication, canReadEvidence, ...parsed } = input;
     let before: Readonly<{ id: string; updatedAt: Date }> | undefined;
     if (parsed.cursor) {
         let decoded: unknown;
@@ -261,13 +282,16 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
     const byId = await readAdmittedReviewCountsInTx(tx, reviewIdsOnPage);
     const firstWorkflowRuns = new Map<string, string>();
     const laterRoundWorkflowRuns = new Map<string, string>();
-    for (const link of await tx.reviewWorkflowRun.findMany({
-        where: { OR: [{ ...FIRST_REVIEW_WORKFLOW_RUN, reviewId: { in: reviewIdsOnPage } },
-            ...page.flatMap(({ reviewId, currentRoundOrdinal: roundOrdinal }) =>
-                roundOrdinal > FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? [{ reviewId, roundOrdinal }] : [])] },
-        select: { reviewId: true, roundOrdinal: true, runId: true },
-    })) {
-        (link.roundOrdinal === FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? firstWorkflowRuns : laterRoundWorkflowRuns).set(link.reviewId, link.runId);
+    for (const pageChunk of portableQueryChunks({ values: page, bindingsPerValue: row =>
+        row.currentRoundOrdinal > FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? 3 : 1, fixedBindings: 1 })) {
+        for (const link of await tx.reviewWorkflowRun.findMany({
+            where: { OR: [{ ...FIRST_REVIEW_WORKFLOW_RUN, reviewId: { in: pageChunk.map(row => row.reviewId) } },
+                ...pageChunk.flatMap(({ reviewId, currentRoundOrdinal: roundOrdinal }) =>
+                    roundOrdinal > FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? [{ reviewId, roundOrdinal }] : [])] },
+            select: { reviewId: true, roundOrdinal: true, runId: true },
+        })) {
+            (link.roundOrdinal === FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? firstWorkflowRuns : laterRoundWorkflowRuns).set(link.reviewId, link.runId);
+        }
     }
     const sharedCapabilities = sharedIds.length === 0
         ? new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>()
@@ -285,7 +309,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0 }])),
     });
     const last = page.at(-1);
-    return { items: page.flatMap(row => {
+    const items: ReviewListResponseV1['items'] = page.flatMap(row => {
         const rowNeedsYou = needsYou.get(row.reviewId);
         if (!rowNeedsYou || (parsed.scope === 'needsYou' && !rowNeedsYou.needsYou)) return [];
         const currentRoundWorkflowRunId = laterRoundWorkflowRuns.get(row.reviewId);
@@ -308,7 +332,45 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             counts: byId.get(row.reviewId) ?? { total: 0, needsDecision: 0 },
             needsYou: rowNeedsYou,
         }];
-    }),
+    });
+    if (parsed.includeRoundEvidence && items.length) {
+        const visible = new Set(items.flatMap(({ reviewId }) => canReadEvidence?.(reviewId) === false ? [] : [reviewId]));
+        const demanded = parsed.includeRoundEvidence === true
+            ? items.map(({ reviewId, currentRoundOrdinal: roundOrdinal }) => ({ reviewId, roundOrdinal }))
+            : parsed.includeRoundEvidence;
+        const addresses = new Map<string, Set<number>>();
+        for (const { reviewId, roundOrdinal } of demanded) {
+            if (!visible.has(reviewId)) continue;
+            let ordinals = addresses.get(reviewId);
+            if (!ordinals) addresses.set(reviewId, ordinals = new Set());
+            ordinals.add(roundOrdinal);
+        }
+        const headers = await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: [...addresses.keys()], authentication });
+        const admittedHeaders = new Map(headers.flatMap(({ artifactId, read }) => read.ok ? [[artifactId, read.artifact] as const] : []));
+        const artifacts = new Map((await readBodiesForAdmittedArtifactHeadersInTx(tx, admittedHeaders)).map(artifact => [artifact.id, artifact]));
+        const admittedRounds = [...addresses].flatMap(([reviewId, ordinals]) => artifacts.has(reviewId)
+            ? [...ordinals].map(roundOrdinal => ({ reviewId, roundOrdinal })) : []);
+        const vetoes = await readAdmittedReviewRoundVetoesInTx(tx, admittedRounds);
+        const findingVetoes = await readAdmittedReviewRoundFindingVetoesInTx(tx, admittedRounds);
+        for (const item of items) {
+            const ordinals = addresses.get(item.reviewId);
+            const artifact = artifacts.get(item.reviewId);
+            if (!ordinals || !artifact) continue;
+            item.roundEvidence = {
+                rounds: [...ordinals].map(roundOrdinal => {
+                    const findingVeto = findingVetoes.get(reviewRoundEvidenceKeyV1({ reviewId: item.reviewId, roundOrdinal }));
+                    return {
+                        roundOrdinal,
+                        requiredRepliesSettled: !vetoes.requiredOpen.get(item.reviewId)?.has(roundOrdinal),
+                        changesRequested: vetoes.changesRequested.get(item.reviewId)?.has(roundOrdinal) ?? false,
+                        hasOpenFinding: findingVeto === undefined ? false : findingVeto,
+                    };
+                }),
+                contentArtifact: projectArtifactHttpRead(artifact),
+            };
+        }
+    }
+    return { items,
         cursor: rows.length > parsed.limit && last ? Buffer.from(JSON.stringify({ filters: filters(parsed), id: last.reviewId, updatedAt: millis(last.updatedAt) })).toString('base64url') : null };
 }
 
@@ -376,6 +438,42 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
     return counts;
 }
 
+/** A finding keeps its Review-local decision even if a later round does not report it again. */
+async function readAdmittedReviewRoundFindingVetoesInTx(tx: Tx, rounds: readonly ReviewRoundEvidenceAddressV1[]) {
+    const vetoes = new Map<string, true | null>();
+    const { col, identifier, mysql } = dialect();
+    const conditions = [
+        needsDecision('c'),
+        sql`${col('c', 'review_triage_status')} = ${'accept'}`,
+        sql`${col('c', 'finding_severity')} = ${'blocker'}`,
+    ];
+    // The global Resolved state does not carry an edition. A live veto outranks that unknown.
+    // Bind each pair once, then use the same address for original and recurring appearances.
+    for (const chunk of portableQueryChunks({ values: rounds, bindingsPerValue: 2, compoundSelectsPerValue: 1,
+        fixedBindings: REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + 4 })) {
+        const integer = prismaRuntime.raw(mysql ? 'SIGNED' : 'INTEGER');
+        const addresses = chunk.map(({ reviewId, roundOrdinal }) =>
+            sql`SELECT ${reviewId} AS review_id, CAST(${roundOrdinal} AS ${integer}) AS round_ordinal`);
+        const rows = await tx.$queryRaw<{ reviewId: string; roundOrdinal: number | bigint; severity: number | bigint | null }[]>(sql`
+            SELECT r.review_id AS ${identifier('reviewId')}, r.round_ordinal AS ${identifier('roundOrdinal')},
+                (SELECT MAX(CASE WHEN c.state = ${'resolved'} THEN 1 ELSE 2 END) FROM review_comments c
+                    WHERE c.review_id = r.review_id AND ${roots('c')}
+                        AND (${unsettled('c')} OR c.state = ${'resolved'})
+                        AND (${prismaRuntime.join(conditions, ' OR ')})
+                        AND (c.round_ordinal <= r.round_ordinal OR c.round_ordinal IS NULL OR EXISTS (
+                            SELECT 1 FROM review_comment_appearances a
+                            WHERE a.review_id = r.review_id AND a.comment_id = c.id AND a.round_ordinal <= r.round_ordinal
+                        ))) AS ${identifier('severity')}
+            FROM (${prismaRuntime.join(addresses, ' UNION ALL ')}) r`);
+        for (const row of rows) {
+            if (row.severity === null) continue;
+            const key = reviewRoundEvidenceKeyV1({ ...row, roundOrdinal: Number(row.roundOrdinal) });
+            vetoes.set(key, Number(row.severity) === 2 ? true : null);
+        }
+    }
+    return vetoes;
+}
+
 /** Exact identities across the selected workflow's authorized earlier Reviews; decisions remain Review-local. */
 export function readReviewHistoryInTx(tx: Tx, input: ReviewWorkflowHistoryRequestV1 & ReviewReader): Promise<ReviewWorkflowHistoryResponseV1>;
 export function readReviewHistoryInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & ReviewReader): Promise<ReviewSeenBeforeResponseV1>;
@@ -386,7 +484,8 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
     type Row = { previousReviewId: string | null; findingIdentity: string | null; priorReviewCount: number | bigint;
         firstObservedAt: Date | string | number | bigint; inCurrentReview: number | bigint; inPreviousReview: number | bigint; openReviewCount: number | bigint;
         priorRunCount: number | bigint | null; appearanceReviewId: string | null; roundOrdinal: number | null;
-        runId: string | null; reviewerId: string | null; machineId: string | null; sessionId: string | null };
+        runId: string | null; reviewerId: string | null; machineId: string | null; sessionId: string | null;
+        openReviewId: string | null; openCommentId: string | null; openCreatedAt: Date | string | number | bigint | null };
     const inWorkflow = sql`FROM ${identifier('Artifact')} a JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('a', 'id')}
         WHERE ${authorized(input.actorAccountId)} AND ${col('m', 'workflowId')} = ${input.workflowId}`;
     // The history counts in the database, so what a Team keeps behind its sign-in leaves it first.
@@ -414,12 +513,18 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         JOIN review_comment_appearances p ON ${col('p', 'comment_id')} = ${col('c', 'id')} WHERE ${roots('c')}),
     run_counts AS (SELECT ${identifier('findingIdentity')}, COUNT(*) AS ${identifier('priorRunCount')} FROM (
         SELECT DISTINCT ${identifier('findingIdentity')}, review_id, round_ordinal, run_id, machine_id, session_id FROM appearance_facts
-        WHERE review_id <> ${input.reviewId}) qualified_runs GROUP BY ${identifier('findingIdentity')})
+        WHERE review_id <> ${input.reviewId}) qualified_runs GROUP BY ${identifier('findingIdentity')}),
+    earlier_open AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')}, r.id AS review_id, ${col('c', 'id')} AS comment_id, r.observed,
+        ROW_NUMBER() OVER (PARTITION BY ${col('c', 'finding_identity')} ORDER BY r.observed DESC, r.id DESC, ${col('c', 'id')}) AS recency
+        FROM earlier_reviews r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} AND ${actionable('c')})
     SELECT (SELECT id FROM previous_review) AS ${identifier('previousReviewId')}, g.*, rc.${identifier('priorRunCount')},
         p.review_id AS ${identifier('appearanceReviewId')}, p.round_ordinal AS ${identifier('roundOrdinal')},
-        p.run_id AS ${identifier('runId')}, p.reviewer_id AS ${identifier('reviewerId')}, p.machine_id AS ${identifier('machineId')}, p.session_id AS ${identifier('sessionId')}
+        p.run_id AS ${identifier('runId')}, p.reviewer_id AS ${identifier('reviewerId')}, p.machine_id AS ${identifier('machineId')}, p.session_id AS ${identifier('sessionId')},
+        o.review_id AS ${identifier('openReviewId')}, o.comment_id AS ${identifier('openCommentId')},
+        o.observed AS ${identifier('openCreatedAt')}
     FROM current_review LEFT JOIN grouped g ON 1=1
     LEFT JOIN run_counts rc ON rc.${identifier('findingIdentity')} = g.${identifier('findingIdentity')}
+    LEFT JOIN earlier_open o ON o.${identifier('findingIdentity')} = g.${identifier('findingIdentity')} AND o.recency = 1
     LEFT JOIN appearance_facts p ON p.${identifier('findingIdentity')} = g.${identifier('findingIdentity')}
         AND (p.review_id = ${input.reviewId} OR p.review_id = (SELECT id FROM previous_review))
     ORDER BY g.${identifier('findingIdentity')}, p.review_id, p.round_ordinal, p.run_id, p.reviewer_id`);
@@ -433,7 +538,10 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
                 priorRunCount: Number(row.priorRunCount ?? 0), firstObservedAt: millis(row.firstObservedAt),
                 inCurrentReview: Number(row.inCurrentReview) > 0, inPreviousReview: Number(row.inPreviousReview) > 0,
                 newSincePrevious: previousReviewId === null ? null : Number(row.inCurrentReview) > 0 && Number(row.inPreviousReview) === 0,
-                openReviewCount: Number(row.openReviewCount), currentAppearances: [], previousAppearances: [] };
+                openReviewCount: Number(row.openReviewCount),
+                ...(row.openReviewId === null || row.openCommentId === null || row.openCreatedAt === null ? {}
+                    : { latestOpen: { reviewId: row.openReviewId, commentId: row.openCommentId, createdAt: millis(row.openCreatedAt) } }),
+                currentAppearances: [], previousAppearances: [] };
             grouped.set(row.findingIdentity, item);
         }
         if (row.appearanceReviewId !== null) {

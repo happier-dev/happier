@@ -37,7 +37,7 @@ type StorageOptions = Readonly<{
     restoredVolumes?: { volume: string; physicalName: string }[];
     absentIncumbent?: boolean;
     incumbentBind?: Readonly<{ source: string; target: string; foreign?: boolean; service?: string; status?: string }>;
-    incumbentBinds?: readonly Readonly<{ source: string; target: string; service: string }>[];
+    incumbentBinds?: readonly Readonly<{ source: string; target: string; service: string; status?: string }>[];
     beforeActivate?: () => Promise<void>;
     onIncumbentServicesChanged?(services: readonly string[]): Promise<void>;
     exactIncumbent?: 'valid' | 'wrong-root' | 'wrong-source' | 'wrong-restoration' | 'foreign-environment' | 'changed-mount';
@@ -171,7 +171,7 @@ async function withStorageFixture(run: (fixture: Readonly<{
                                 Config: { Labels: { 'com.docker.compose.project': options.incumbentBind?.foreign ? 'foreign' : activeProjectName,
                                     'com.docker.compose.service': bind?.service ?? 'app' } },
                                 Mounts: bind ? [{ Type: 'bind', Source: nativeMountChanged ? `${bind.source}.changed` : bind.source, Destination: bind.target }] : [],
-                                State: { Status: !activated ? options.incumbentBind?.status ?? 'running' : 'running',
+                                State: { Status: bind?.status ?? 'running',
                                     Health: { Status: 'healthy' } }, NetworkSettings: { Ports: {} } }))) };
                         if (args[0] === 'ps') return { exitCode: 0, stdout: activated ? 'c'.repeat(64)
                             : binds.map((_bind, index) => (index === 0 ? 'c' : 'd').repeat(64)).join('\n') };
@@ -422,6 +422,67 @@ describe('resolved image and effective Compose storage admission', () => {
             expect(fixture.nativeMutations).toEqual([]);
         });
     });
+    it('seeds a child-first shared bind from the incumbent tree without hiding its siblings', async () => {
+        await withStorageFixture(async fixture => {
+            const incumbentData = join(fixture.sourcePath, 'data');
+            await mkdir(incumbentData);
+            await writeFile(join(incumbentData, 'child'), 'incumbent child');
+            await writeFile(join(incumbentData, 'sibling'), 'incumbent sibling');
+            await fixture.advanceSource();
+            const candidateData = join(fixture.sourcePath, 'data');
+            await mkdir(candidateData);
+            await writeFile(join(candidateData, 'child'), 'candidate child');
+            await writeFile(join(candidateData, 'sibling'), 'candidate sibling');
+            const volumes = [
+                { type: 'bind', source: join(candidateData, 'child'), target: '/child' },
+                { type: 'bind', source: candidateData, target: '/data' },
+            ];
+            const options = { machines: 1, shared: true, activate: true, volumes,
+                incumbentBind: { source: incumbentData, target: '/data' } };
+            const shared = join(fixture.sourcePath, '..', '..', 'shared', 'data');
+            await expect(lstat(shared)).rejects.toMatchObject({ code: 'ENOENT' });
+            await fixture.render(options);
+            expect(await readFile(join(shared, 'child'), 'utf8')).toBe('incumbent child');
+            expect(await readFile(join(shared, 'sibling'), 'utf8')).toBe('incumbent sibling');
+            expect(fixture.renderedBindSources.slice(-2)).toEqual([join(shared, 'child'), shared]);
+
+            await writeFile(join(shared, 'child'), 'shared child');
+            await writeFile(join(shared, 'sibling'), 'shared sibling');
+            await fixture.render(options);
+            expect(await readFile(join(shared, 'child'), 'utf8')).toBe('shared child');
+            expect(await readFile(join(shared, 'sibling'), 'utf8')).toBe('shared sibling');
+        });
+    });
+
+    it('keeps the independently admitted child when overlapping binds seed from different releases', async () => {
+        await withStorageFixture(async fixture => {
+            const parentData = join(fixture.sourcePath, 'data');
+            await mkdir(parentData);
+            await writeFile(join(parentData, 'child'), 'parent release child');
+            await fixture.advanceSource();
+            const childData = join(fixture.sourcePath, 'data');
+            await mkdir(childData);
+            const childSource = join(childData, 'child');
+            await writeFile(childSource, 'child release child');
+            await fixture.advanceSource();
+            const candidateData = join(fixture.sourcePath, 'data');
+            await mkdir(candidateData);
+            const candidateChild = join(candidateData, 'child');
+            await writeFile(candidateChild, 'candidate child');
+            await fixture.render({ machines: 1, shared: true, activate: true,
+                volumes: [
+                    { type: 'bind', source: candidateChild, target: '/child' },
+                    { type: 'bind', source: candidateData, target: '/data' },
+                ],
+                incumbentBinds: [
+                    { source: childSource, target: '/child', service: 'app' },
+                    { source: parentData, target: '/data', service: 'previous', status: 'exited' },
+                ] });
+            const sharedChild = join(fixture.sourcePath, '..', '..', 'shared', 'data', 'child');
+            expect(await readFile(sharedChild, 'utf8')).toBe('child release child');
+        });
+    });
+
     it.each(['repository', 'stored'] as const)('seeds %s shared directory and SQLite data once without replacing later app rows', async sourceKind => {
         await withStorageFixture(async fixture => {
             await mkdir(join(fixture.sourcePath, 'data'));

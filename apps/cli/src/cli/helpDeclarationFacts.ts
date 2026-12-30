@@ -23,7 +23,7 @@ export async function resolveCliAgentHelpRows(
   ]);
   const { byIdentity } = indexAgentBindings(BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS);
   const rows: CliAgentHelpRow[] = BUNDLED_CLI_HELP_FACTS.agents
-    .filter((agent) => admitted.pluginIds.includes(agent.pluginId))
+    .filter((agent) => admitted.bundledPluginIds.includes(agent.pluginId))
     .map((agent) => {
       // The generated help rows come from manifests. The registration binding
       // supplies the Agent ID accepted by the install and Agent commands.

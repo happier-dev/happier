@@ -1,8 +1,9 @@
 import type { Server } from 'socket.io';
 import type { SocketRpcSessionWriteClassificationV1 } from '@happier-dev/protocol/socketRpc';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { isSignedSideQuestionSessionRpc, readSignedSideQuestionSessionRpcActionId } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { hasAgentMachineDriveActionV1, isAgentMachineDriveRpcMethodV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -20,7 +21,7 @@ import { resolveCurrentSessionMachineFromServer } from '../externalActionDispatc
 /** A Session-access decision, or a typed refusal naming the missing person credential. */
 export type SessionRpcAdmissionDecision = Exclude<SessionAccessOperationDecision, { status: 'allowed' }>
     | (Extract<SessionAccessOperationDecision, { status: 'allowed' }>
-        & Readonly<{ homeCloudRefreshPlacement?: HomeSessionRuntimePlacement }>)
+        & Readonly<{ homeCloudPlacement?: HomeSessionRuntimePlacement }>)
     | Readonly<{ status: 'unavailable'; refusal: typeof PRESENT_USER_REQUIRED_ERROR }>
     | Readonly<{ status: 'unavailable'; machineReachDenied: MachineReachDenialDetailsV1 }>;
 
@@ -39,9 +40,19 @@ export async function admitSessionRpc(input: Readonly<{
     presence?: Parameters<typeof resolveCurrentSessionMachineFromServer>[0]['presence'];
 }>): Promise<SessionRpcAdmissionDecision> {
     const { rule, sessionId, viewerPrincipal } = input;
+    const isTurnCancel = rule.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1;
     const routing = rule.routeToSessionOwnerDaemon
-        ? (rule.startsAgentWork ? 'placement' : 'owner') : undefined;
-    if (isSignedSideQuestionSessionRpc(rule.method)) {
+        ? (rule.startsAgentWork || isTurnCancel ? 'placement' : 'owner') : undefined;
+    function routeAllowed(decision: Extract<SessionAccessOperationDecision, { status: 'allowed' }>): SessionRpcAdmissionDecision {
+        if (rule.authority === 'sessionOwner' && decision.access.level !== 'owner') return { status: 'unavailable' };
+        const target = decision.routingSession;
+        if (!isTurnCancel || !target?.placement) return decision;
+        const placement = readStoredCommittedSessionInputMachineTarget({ ...target, ...target.placement });
+        if (placement === null) return { status: 'unavailable' };
+        return placement && 'kind' in placement ? { ...decision, homeCloudPlacement: placement } : decision;
+    }
+    const sideQuestionActionId = readSignedSideQuestionSessionRpcActionId(rule);
+    if (sideQuestionActionId && (input.verifiedExternalAction || isSignedSideQuestionSessionRpc(rule.method))) {
         const proof = input.verifiedExternalAction;
         const binding = proof?.binding;
         if (!proof || !binding) return { status: 'unavailable' };
@@ -53,7 +64,7 @@ export async function admitSessionRpc(input: Readonly<{
             || proof.effectiveAuthority !== (binding.authentication.kind === 'terminal' ? 'account_automation' : 'present_user')) {
             return { status: 'unavailable', refusal: PRESENT_USER_REQUIRED_ERROR };
         }
-        if (binding.actionId !== rule.actionId || proof.effectActionId !== rule.actionId
+        if (binding.actionId !== sideQuestionActionId || proof.effectActionId !== sideQuestionActionId
             || binding.accountId !== input.actorAccountId || proof.sessionRpcTarget?.sessionId !== sessionId
             || proof.sessionRpcTarget?.machineId !== binding.machineId) {
             return { status: 'unavailable' };
@@ -112,9 +123,7 @@ export async function admitSessionRpc(input: Readonly<{
         }
         const { ok: _ok, ...admission } = tokenAdmission;
         const decision: SessionAccessOperationDecision = { status: 'allowed', ...admission };
-        return rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
-            ? { status: 'unavailable' }
-            : decision;
+        return routeAllowed(decision);
     }
     const row = rule.method === SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1
         ? await readSessionAccessProjectionRowInTx(db, sessionId, input.actorAccountId, true)
@@ -136,14 +145,12 @@ export async function admitSessionRpc(input: Readonly<{
             if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
         }
         const decision = await resolveAccess();
-        return decision.status === 'allowed' ? { ...decision, homeCloudRefreshPlacement } : decision;
+        return decision.status === 'allowed' ? { ...decision, homeCloudPlacement: homeCloudRefreshPlacement } : decision;
     }
     const [denied, decision] = needsMachineDriveCheck
         ? await Promise.all([readMachineDriveRefusal(), resolveAccess()])
         : [null, await resolveAccess()];
     if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
     if (decision.status !== 'allowed') return decision;
-    return rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
-        ? { status: 'unavailable' }
-        : decision;
+    return routeAllowed(decision);
 }

@@ -18,6 +18,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { admitTeamCredentialResourceTestRequestInTx } from './resourceTestBrokerAdmission';
 import { mintProviderBrokerRelayAuthorizationV2 } from '@/app/machines/peer/mediation/tunnel';
+import { authorizeTeamCredentialResourceTestInTx } from './resourceTest';
 import { createTeamCredentialResourceTestBrokerDispatcher } from '@/app/api/routes/providers/externalProviderBrokerDispatcher';
 
 describe('Team credential resource-test broker admission', () => {
@@ -276,7 +277,6 @@ describe('Team credential resource-test broker admission', () => {
             enabled: true,
         } });
         const dispatch = createTeamCredentialResourceTestBrokerDispatcher({
-            enabled: () => false,
             env: {},
             createRelayTransport: vi.fn(() => {
                 throw new Error('disabled carrier must not open transport');
@@ -304,15 +304,26 @@ describe('Team credential resource-test broker admission', () => {
             request: dispatchRequest,
             signal: new AbortController().signal,
         };
-        await expect(dispatch(dispatchInput)).resolves.toEqual({
+        // The Test route admits the person once and names the reason it refuses.
+        await expect(inTx(tx => authorizeTeamCredentialResourceTestInTx(tx, {
+            actorAccountId: actor.id,
+            teamId: team.id,
+            resourceId: resource.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toEqual({ ok: false, error: 'team_authentication_required' });
+        // An admitted test reaches the carrier (unsigned here) without a second decision about the person.
+        const reachedCarrier = {
             ok: false,
             error: 'broker_unavailable',
-            failureDetail: { code: 'broker_unavailable', stage: 'feature' },
-        });
-        await expect(dispatch({
-            ...dispatchInput,
-            verifiedCredentialEvidence: undefined,
-        })).resolves.toEqual({ ok: false, error: 'policy_denied' });
+            failureDetail: { code: 'broker_unavailable', stage: 'signing' },
+        };
+        await expect(dispatch(dispatchInput)).resolves.toEqual(reachedCarrier);
+        await expect(dispatch({ ...dispatchInput, verifiedCredentialEvidence: undefined })).resolves.toEqual(reachedCarrier);
+        // The share and the chosen computer still have to be the admitted ones.
+        await expect(dispatch({ ...dispatchInput, expectedResourceRevision: 1 }))
+            .resolves.toEqual({ ok: false, error: 'policy_denied' });
+        await expect(dispatch({ ...dispatchInput, brokerMachineId: 'another-machine' }))
+            .resolves.toEqual({ ok: false, error: 'policy_denied' });
         for (const tamperedBinding of [
             { ...restrictedRequest.binding, teamId: 'wrong-team' },
             { ...restrictedRequest.binding, resourceId: 'wrong-resource' },
@@ -369,20 +380,21 @@ describe('Team credential resource-test broker admission', () => {
             data: { brokerMachineId: broker.id, brokerPoolId: null },
         });
         // Testing is current custodian consent: a departed source owner and an
-        // unrelated Team member are refused before the Home signs any relay
-        // binding. Per-request admission trusts only that signature.
-        await expect(dispatch({
-            ...dispatchInput,
-            actorAccountId: custodian.id,
-            verifiedCredentialEvidence: undefined,
-        })).resolves.toEqual({ ok: false, error: 'policy_denied' });
+        // unrelated Team member are refused at the Test route, before anything is
+        // dispatched or signed. Per-request admission trusts only that signature.
+        const authorizeTestFor = (actorAccountId: string) => inTx(tx => authorizeTeamCredentialResourceTestInTx(tx, {
+            actorAccountId,
+            teamId: team.id,
+            resourceId: resource.id,
+            authentication: {
+                authenticationAuthority: 'present_user',
+                authenticationEvidence: dispatchInput.verifiedCredentialEvidence,
+            },
+        }));
+        await expect(authorizeTestFor(custodian.id)).resolves.toEqual({ ok: false, error: 'not_found_or_not_visible' });
         const unrelated = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: unrelated.id, role: 'member' } });
-        await expect(dispatch({
-            ...dispatchInput,
-            actorAccountId: unrelated.id,
-            verifiedCredentialEvidence: undefined,
-        })).resolves.toEqual({ ok: false, error: 'policy_denied' });
+        await expect(authorizeTestFor(unrelated.id)).resolves.toEqual({ ok: false, error: 'not_found_or_not_visible' });
         // Cross-person negative: the actor's signed grant cannot be re-bound to the
         // unrelated member, and another Account cannot present it as the broker.
         await expect(admitRequest(

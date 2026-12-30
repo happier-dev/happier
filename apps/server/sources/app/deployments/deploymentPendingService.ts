@@ -11,10 +11,13 @@ import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTim
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActivePrismaRuntime } from '@/storage/prisma';
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
+import { sourceFromRow } from '@/app/projects/sources/projectSourceService';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { deploymentFailure, canDeployDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
-import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
+import { deploymentFailure, canDeployDeploymentEnvironment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx,
     type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
@@ -76,6 +79,38 @@ export function readDeploymentPendingContent(row: Pick<DeploymentEnvironmentRow,
     return deploymentFailure('deployment_content_unavailable');
 }
 
+async function clearDeploymentPendingInTx(tx: Tx, admission: Pick<DeploymentSourceAdmission, 'source'>,
+    row: Pick<DeploymentEnvironmentRow, 'id' | 'revision'>, scope: Prisma.DeploymentEnvironmentWhereInput = {},
+) {
+    const changed = await tx.deploymentEnvironment.updateMany({ where: { ...scope, id: row.id, revision: row.revision },
+        data: { pendingDeployContent: getActivePrismaRuntime().DbNull, revision: { increment: 1 } } });
+    if (changed.count !== 1) return null;
+    const revision = row.revision + 1;
+    await publishDeploymentChangesInTx(tx, admission, row.id, revision);
+    return revision;
+}
+
+/** A mode switch retires waiting intent on the Account's own Environments. Team custody does not switch. */
+export async function cancelAccountPendingDeploymentsInTx(tx: Tx, accountId: string): Promise<void> {
+    const where = {
+        deletedAt: null,
+        pendingDeployContent: { not: getActivePrismaRuntime().DbNull },
+        projectSource: { deletedAt: null, owner: { equals: { kind: 'account', accountId } } },
+    } satisfies Prisma.DeploymentEnvironmentWhereInput;
+    const candidates = await tx.deploymentEnvironment.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
+    const environmentIds = candidates.map(({ id }) => id);
+    await lockDeploymentEnvironmentsInTx(tx, environmentIds);
+    for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const environments = await tx.deploymentEnvironment.findMany({ where: { ...where, id: { in: [...ids] } },
+            select: { id: true, revision: true, projectSource: true }, orderBy: { id: 'asc' } });
+        for (const row of environments) {
+            const source = sourceFromRow(row.projectSource);
+            if (!source.success) throw new Error('Pending deployment Project Source could not be read');
+            await clearDeploymentPendingInTx(tx, { source: source.data }, row, where);
+        }
+    }
+}
+
 /** Fresh cancellation clears only the observed intent, never an effecting receipt or newer replacement. */
 export async function cancelDeploymentPendingInTx(tx: Tx, actorAccountId: string,
     input: DeploymentPendingCancelInputV1, authentication: DeploymentAuthentication = {},
@@ -104,11 +139,8 @@ export async function cancelDeploymentPendingInTx(tx: Tx, actorAccountId: string
     }
     // E2EE operation association is opened and bound by the accepted host;
     // storage retains current Source rights and exact pending ciphertext/CAS.
-    const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: input.expectedRevision },
-        data: { pendingDeployContent: getActivePrismaRuntime().DbNull, revision: { increment: 1 } } });
-    if (changed.count !== 1) throw new Error('Locked deployment Environment changed during pending cancellation');
-    const revision = input.expectedRevision + 1;
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, revision);
+    const revision = await clearDeploymentPendingInTx(tx, loaded.admission, loaded.row);
+    if (revision === null) throw new Error('Locked deployment Environment changed during pending cancellation');
     return { ok: true as const, environmentId: loaded.row.id, revision };
 }
 

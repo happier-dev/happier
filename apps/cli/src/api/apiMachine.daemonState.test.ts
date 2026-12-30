@@ -130,6 +130,28 @@ describe('daemon state publication cost contract', () => {
     } finally { await boundary.client.shutdown(); }
   });
 
+  it('keeps recipe evidence across a settled script-only Setup Apply', async () => {
+    const boundary = createPublicationBoundary(write => ({ result: 'success',
+      version: write.expectedVersion + 1, daemonState: write.daemonState }));
+    const ref = { pluginId: 'example.machine', recipeId: 'jq', revision: '1' };
+    const items = [{ kind: 'softwareRecipe' as const, selection: { ref, inputs: {} } }];
+    const before = { ...createEmptyMachineSetupDesiredV1(), revision: 1,
+      sources: [{ kind: 'direct' as const, setup: { items } }] };
+    boundary.machine.metadata = { host: 'worker', platform: 'linux', happyCliVersion: 'test',
+      homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier', setup: before };
+    const recipes = [{ ref, status: 'satisfied' as const, steps: [{ stepId: 'packages', status: 'satisfied' as const }] }];
+    try {
+      await boundary.client.updateDaemonState(state => ({ ...state!, setup: {
+        version: 1, desiredRevision: before.revision, status: 'satisfied', recipes,
+      } }));
+      const settled = { ...before, revision: 2, sources: [{ kind: 'direct' as const,
+        setup: { items, scripts: [{ body: 'echo updated', affects: 'none' as const }] } }] };
+      boundary.machine.metadata = { ...boundary.machine.metadata, setup: settled };
+      await boundary.client.publishMachineSetupApplied([], before);
+      expect(boundary.machine.daemonState?.setup).toMatchObject({ desiredRevision: 2, recipes, status: 'satisfied' });
+    } finally { await boundary.client.shutdown(); }
+  });
+
   it('pushes changed work facts when a second Session leaves the aggregate busy decision unchanged', async () => {
     const target = { serverId: 'home', machineId: 'work-facts', installationId: 'installation' };
     const attribution = { ...target, accountId: 'bob' };

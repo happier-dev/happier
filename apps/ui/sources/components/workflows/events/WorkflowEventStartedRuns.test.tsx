@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 const navigation = vi.hoisted(() => ({ push: [] as unknown[] }));
 vi.mock('expo-router', async () => {
@@ -33,13 +32,7 @@ const { WorkflowEventStartedRuns } = await import('./WorkflowEventStartedRuns');
 
 afterEach(() => standardCleanup());
 
-const run = (id: string) =>
-  ({
-    id,
-    state: 'running',
-    stepProgress: null,
-    origin: { kind: 'direct' },
-  }) as unknown as WorkflowRunSummaryV1;
+const run = (id: string) => createWorkflowRunSummaryFixture({ id, ownerAccountId: 'account-1', origin: { kind: 'direct' } });
 
 // Lab `events` detail: "Started from it" lists the Runs the picked fact started and opens each one.
 describe('Started from it', () => {

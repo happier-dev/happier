@@ -73,6 +73,8 @@ export type OlderPaginationScrollObservation = Readonly<{
     thresholdPx: number;
     scrollable: boolean;
     trigger?: OlderPaginationScrollTrigger;
+    /** A measured, populated shell fits entirely in the viewport. */
+    layoutUnderfilled?: boolean;
     /**
      * Estimate-immune edge proximity in ITEM units (count of loaded rows between the
      * viewport and the older edge, canonical oldest-first space — the fact-source
@@ -140,6 +142,10 @@ function withSuspendedReason(
     return next;
 }
 
+export function isAtOlderPaginationPixelEdge(offsetY: number): boolean {
+    return offsetY >= 0 && offsetY <= TRANSCRIPT_WEB_GENUINE_TOP_EPSILON_PX;
+}
+
 function reduceScrollObserved(
     state: OlderPaginationState,
     observation: OlderPaginationScrollObservation,
@@ -160,10 +166,7 @@ function reduceScrollObserved(
     const trigger = observation.trigger ?? 'scroll';
     // The genuine top is reported as a near-zero (integer-rounded / sub-pixel-residue) offset,
     // not exactly 0, so accept the same epsilon band the web genuine-top classifier emits.
-    const atGenuineTop =
-        Number.isFinite(observation.offsetY) &&
-        observation.offsetY >= 0 &&
-        observation.offsetY <= TRANSCRIPT_WEB_GENUINE_TOP_EPSILON_PX;
+    const atGenuineTop = isAtOlderPaginationPixelEdge(observation.offsetY);
     const atItemEdge = validItemMetrics && observation.itemsToOlderEdge === 0;
     const physicallyAtExactEdge = validItemMetrics ? atItemEdge : atGenuineTop;
     const allowsExactEdge =
@@ -260,6 +263,7 @@ function reduceScrollObserved(
 export function isOlderPaginationObservationInsideThreshold(
     observation: OlderPaginationScrollObservation,
 ): boolean {
+    if (observation.trigger === 'layout-committed' && observation.layoutUnderfilled === true) return true;
     const insidePx =
         observation.scrollable === true &&
         Number.isFinite(observation.offsetY) &&

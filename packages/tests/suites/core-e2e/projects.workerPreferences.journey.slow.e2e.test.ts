@@ -8,6 +8,7 @@ import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { waitFor } from '../../src/testkit/timing';
 
 let fixture: ProjectDaemonFixture | undefined;
 let database: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
@@ -33,9 +34,8 @@ it('L12 rows15/16 keeps checkout worker choices across fresh reads, rejects stal
   expect(source.target.machineId).not.toBe(worker.target.machineId);
   const person = ui = await connectUiPersonActionClient({ serverUrl: fixture.server.baseUrl,
     accountSecret: owner.auth.accountSigningSeed });
-  expect(person.isAccountReady()).toBe(true);
-  expect(person.isMachineActive(source.target.machineId)).toBe(true);
-  expect(person.isMachineActive(worker.target.machineId)).toBe(true);
+  await waitFor(() => person.isAccountReady() && person.isMachineControlReady(source.target.machineId)
+    && person.isMachineControlReady(worker.target.machineId), { context: 'both Project computers are ready in the signed-in App' });
   const execute = (actionId: Parameters<typeof person.executeConfirmed>[0], input: unknown) => person.executeConfirmed(actionId, input,
     { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: person.serverId, serverIdentityId: fixture!.serverId, actionRequestId: randomUUID() });

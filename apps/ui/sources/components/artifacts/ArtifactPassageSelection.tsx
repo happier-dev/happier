@@ -18,6 +18,10 @@ import {
   mapRenderedSelectionToMarkdownSource,
 } from '@/components/markdown/rendering/markdownSelectionSource';
 import { type MarkdownRenderedSelection, type MarkdownSelectionAction, type MarkdownSourceRangeAction } from '@/components/markdown/MarkdownView';
+import {
+  markdownReferenceDefinitionPrefix,
+} from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { readMarkdownReferenceDefinitions } from '@/components/markdown/markdownReferenceSyntax';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';
@@ -333,6 +337,12 @@ function WebPassageSelection(
       ? paint.segments : [{ kind: 'prose', start: 0, markdown: props.markdown }],
     [paint, props.markdown],
   );
+  // Only painted Docs split their reference scope. Keep the prefix out of their stored source offsets.
+  const referencePrefix = React.useMemo(
+    () => segments === paint?.segments
+      ? markdownReferenceDefinitionPrefix(readMarkdownReferenceDefinitions(props.markdown)) : '',
+    [segments, paint, props.markdown],
+  );
   const [segmentViews] = React.useState(() => ({ current: new Map<number, View>() }));
   const segmentsRef = React.useRef(segments);
   segmentsRef.current = segments;
@@ -394,13 +404,14 @@ function WebPassageSelection(
       before.setEnd(range.startContainer, range.startOffset);
       const start = before.toString().length;
       const local = mapRenderedSelectionToMarkdownSource({
-        markdown: run.segment.markdown,
+        markdown: referencePrefix + run.segment.markdown,
         rendered: run.node.textContent ?? '',
         start,
         end: start + range.toString().length,
       });
       if (!local) return setSelected(null);
-      const source = { start: local.start + run.segment.start, end: local.end + run.segment.start };
+      const sourceOffset = run.segment.start - referencePrefix.length;
+      const source = { start: local.start + sourceOffset, end: local.end + sourceOffset };
       // The affordance belongs to where the selection starts, not the middle of a multi-line block.
       const lines = range.getClientRects();
       const box = lines[0] ?? range.getBoundingClientRect();
@@ -421,7 +432,7 @@ function WebPassageSelection(
     };
     document.addEventListener('selectionchange', read);
     return () => document.removeEventListener('selectionchange', read);
-  }, []);
+  }, [referencePrefix, segmentViews]);
 
   // Where each placed passage is drawn: the Markdown owner maps its source range to the rendered
   // text, and the browser gives that text's line boxes. Re-measured when the body reflows.
@@ -460,11 +471,12 @@ function WebPassageSelection(
             continue;
           }
           if (!textIndex) continue;
+          const sourceOffset = segment.start - referencePrefix.length;
           const at = mapMarkdownSourceToRenderedRange({
-            markdown: segment.markdown,
+            markdown: referencePrefix + segment.markdown,
             rendered: textIndex.textContent,
-            start: Math.max(start, segment.start) - segment.start,
-            end: Math.min(end, segmentEnd) - segment.start,
+            start: Math.max(start, segment.start) - sourceOffset,
+            end: Math.min(end, segmentEnd) - sourceOffset,
           });
           const range = at ? domRangeFromIndex(textIndex, at.start, at.end) : null;
           if (!range) continue;
@@ -488,7 +500,7 @@ function WebPassageSelection(
       cancelAnimationFrame(frameRequest);
       observer?.disconnect();
     };
-  }, [passages, segments, wide]);
+  }, [passages, referencePrefix, segments, segmentViews, wide]);
 
   // A click (not a selection) gathers every hit before the shared thread/list decision.
   React.useEffect(() => {
@@ -635,7 +647,7 @@ function WebPassageSelection(
             }}
           >
             {segment.kind === 'prose' ? (
-              <ArtifactProseBody testID={index === 0 ? 'artifact:body' : undefined} markdown={segment.markdown} />
+              <ArtifactProseBody testID={index === 0 ? 'artifact:body' : undefined} markdown={referencePrefix + segment.markdown} />
             ) : (
               <PaintedSuggestion
                 segment={segment}

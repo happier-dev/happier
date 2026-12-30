@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/plugin-sdk/protocol';
 import { isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerShellCommand, runMachineProvisionerCommandWithUploadedInput, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { API_ORIGIN, GUEST_ORIGIN, SUPERSERVE_ACCESS_PROBE_URL } from '../account.js';
@@ -56,7 +57,7 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       if (native.status === 'active') seedGuest(native.id, native.access_token, native.routing_hint);
       return { kind: 'bound', resource: { ...reference({ sandboxId: native.id, name: native.name, managedId }), origin: 'created' as const } };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
-      if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
+      if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409, 429])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
       // An interrupted POST may already have allocated paid resources. Recover by metadata, never repurchase.
       return pending(operation);
     }); }
@@ -76,12 +77,22 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
     try {
       const resource = await findResource(operation);
       return resource === null ? pending(operation) : { kind: 'bound', resource: { ...reference(resource), origin: 'created' as const } };
-    } catch (error) { return projectMachineProvisionerActionFailure(error, () => pending(operation)); }
+    } catch (error) {
+      return projectMachineProvisionerActionFailure(error, () => {
+        if (error instanceof NativeError && error.code === 'credential_unavailable') {
+          throw new PluginError({ code: error.code, details: { nativeCause: { httpStatusClass: '4xx' } } });
+        }
+        return pending(operation);
+      });
+    }
+  }
+  async function readSandbox(resource: SuperserveResource) {
+    return identity((await http(path(resource.sandboxId))).value, resource);
   }
   async function inspect(input: SuperserveResource): Promise<MachineProvisionerObservationV1> {
     const resource = SuperserveResourceSchema.parse(input);
     try {
-      const native = identity((await http(path(resource.sandboxId))).value, resource);
+      const native = await readSandbox(resource);
       if (native.status === 'active') seedGuest(resource.sandboxId, native.access_token, native.routing_hint);
       else evictGuest(resource.sandboxId);
       if (native.status === 'deleted') return observeMachineProvisionerNativeRead(observedAt, { kind: 'absent' });
@@ -214,12 +225,21 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       });
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }
   }
-  async function power(resource: SuperserveResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
+  async function power(resource: SuperserveResource, intent: string,
+    waitForNativeObservation?: () => Promise<void>): Promise<MachineProvisionerPowerResultV1> {
     if (!['suspend', 'resume'].includes(intent)) return { kind: 'refused', code: 'superserve_intent_unsupported' };
     evictGuest(resource.sandboxId);
     try {
       const response = await http(path(resource.sandboxId) + (intent === 'suspend' ? '/pause' : '/resume'), 'POST');
       if (intent === 'suspend' && response.status === 204) return { kind: 'confirmed' };
+      if (intent === 'suspend' && response.status === 202 && waitForNativeObservation) {
+        let sandbox = await readSandbox(resource);
+        while (sandbox.status === 'pausing') {
+          await waitForNativeObservation();
+          sandbox = await readSandbox(resource);
+        }
+        if (sandbox.status === 'paused') return { kind: 'confirmed' };
+      }
       if (intent === 'resume' && response.status === 200) { const resumed = resumeSchema.safeParse(response.value); if (resumed.success && superserveSandboxIdentity(resumed.data.id) === superserveSandboxIdentity(resource.sandboxId) && resumed.data.status === 'active') { seedGuest(resource.sandboxId, resumed.data.access_token, resumed.data.routing_hint); return { kind: 'confirmed' }; } }
       return { kind: 'unknown', code: 'superserve_power_unconfirmed' };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }

@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
 import { readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -18,12 +18,6 @@ export type ArtifactBodyState = 'ready' | 'loading' | 'missing' | 'failed';
 export function isArtifactKindRefused(body: Readonly<{ state: ArtifactBodyState; failure?: unknown }>): boolean {
     return body.state === 'failed' && typeof body.failure === 'object' && body.failure !== null
         && 'code' in body.failure && body.failure.code === 'artifact_kind_internal';
-}
-
-/** The Team that owns it only accepts another sign-in from this person; the failure names that Team. */
-export function readArtifactSignInTeamId(body: Readonly<{ state: ArtifactBodyState; failure?: unknown }>): string | null {
-    const failure = body.state === 'failed' && typeof body.failure === 'object' && body.failure !== null ? body.failure : {};
-    return 'code' in failure && failure.code === 'team_authentication_required' && 'details' in failure ? readSignInTeamId(failure.details) : null;
 }
 
 /** The refused kind's header, when its Home opened the row for this person: it names the kind's own page there. */
@@ -69,15 +63,24 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
         state: requiresRead ? 'loading' : 'ready', result: null,
     });
     const [attempt, setAttempt] = React.useState(0);
+    // Where the current read stands, for a change notice that arrives between renders.
+    const unopened = React.useRef<Readonly<{ source: object; lifetime: typeof lifetime; missing: boolean }> | null>(null);
+    const changedDuringRead = React.useRef(false);
+    const readerServerId = artifactId ? lifetime?.scope.serverId : undefined;
     React.useEffect(() => {
-        if (!addressedLifetime) return;
+        if (!readerServerId) return;
         return subscribeHomeAccountChange(event => {
             if (isArtifactWakeAwaitingClassifiedFeed(event)) return;
-            if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
-            if (event.entityIds && !event.entityIds.includes(artifactId)) return;
-            setAttempt(value => value + 1);
-        }, { serverIds: [addressedLifetime.scope.serverId] });
-    }, [addressedLifetime, artifactId]);
+            const namesArtifact = (!event.changeKinds || event.changeKinds.includes('artifact'))
+                && (!event.entityIds || event.entityIds.includes(artifactId));
+            if (addressedLifetime && namesArtifact) { setAttempt(value => value + 1); return; }
+            // On the active Home an opened item follows its inventory row. One that was not there is looked for again
+            // when it is shared, or when this person joins a Team or Group it is shared with (only Teams change then).
+            if (!namesArtifact && !event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+            if (unopened.current?.missing) setAttempt(value => value + 1);
+            else if (unopened.current) changedDuringRead.current = true;
+        }, { serverIds: [readerServerId] });
+    }, [addressedLifetime, artifactId, readerServerId]);
     // The first inventory head fills in an unknown opening revision; it is not
     // a second open. A deletion or a genuinely superseding revision is.
     const sourceRef = React.useRef({ artifactId, artifact });
@@ -95,10 +98,15 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
     React.useEffect(() => {
         if (completed.current?.source === source && completed.current.attempt === attempt && completed.current.lifetime === lifetime) return;
         completed.current = null;
+        // Looking again for a missing item keeps "not found" on screen until there is something else to say.
+        const looksAgain = unopened.current?.missing === true && unopened.current.source === source && unopened.current.lifetime === lifetime;
+        unopened.current = null;
+        changedDuringRead.current = false;
         if (!requiresRead) { setRead({ state: 'ready', result: null }); return; }
         const controller = new AbortController();
         const retirement = addressedLifetime?.onRetire(() => controller.abort());
-        setRead({ state: 'loading', result: null });
+        unopened.current = { source, lifetime, missing: false };
+        if (!looksAgain) setRead({ state: 'loading', result: null });
         const readView = async () => {
             if (readPolicy !== 'addressed') return sync.fetchArtifactForView(artifactId, { signal: controller.signal });
             if (!lifetime) throw new Error('Artifact Account scope is unavailable');
@@ -108,6 +116,9 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
         };
         void readView().then((full) => {
             if (controller.signal.aborted) return;
+            unopened.current = full ? null : { source, lifetime, missing: true };
+            // The answer may be older than the change that arrived while it was on its way.
+            if (!full && changedDuringRead.current) { setAttempt(value => value + 1); return; }
             if (full) {
                 // Acknowledge this operation before publishing its own row, so
                 // synchronous store consumers cannot turn that result into a read.
@@ -118,7 +129,11 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
                 }
             }
             setRead({ state: full ? 'ready' : 'missing', result: full });
-        }, failure => { if (!controller.signal.aborted) setRead({ state: 'failed', result: null, failure }); });
+        }, failure => {
+            if (controller.signal.aborted) return;
+            unopened.current = null;
+            setRead({ state: 'failed', result: null, failure });
+        });
         return () => { controller.abort(); retirement?.dispose(); };
     }, [addressedLifetime, artifactId, source, requiresRead, readPolicy, attempt, lifetime]);
     const current = completed.current?.source === source && completed.current.attempt === attempt && completed.current.lifetime === lifetime;

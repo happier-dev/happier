@@ -218,7 +218,7 @@ describe('useSessionListRowRenderablesForItems leaf subscriptions', () => {
                             ...state.sessionListRowsByServerId[homeA],
                             's-17': buildRow('s-17', {
                                 thinking: false,
-                                agentState: { requests: { 'req-1': { tool: 'Bash', arguments: {} } } },
+                                hasPendingPermissionRequests: true,
                             }),
                         },
                     },
@@ -229,7 +229,7 @@ describe('useSessionListRowRenderablesForItems leaf subscriptions', () => {
             expect(totalRowCommits()).toBe(1);
             expect(rowCommits.get('s-17')).toBe(1);
             expect(discussionCommits).toBe(1);
-            expect(latestRowById.get('s-17')?.agentState?.requests?.['req-1']).toBeDefined();
+            expect(latestRowById.get('s-17')?.hasPendingPermissionRequests).toBe(true);
             expect(latestDiscussionRows[0]?.waitingSessionId).toBe('s-17');
             expect(latestDiscussionRows[0]?.word).toBeTruthy();
 

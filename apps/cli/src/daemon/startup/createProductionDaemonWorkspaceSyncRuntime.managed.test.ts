@@ -227,12 +227,18 @@ it('persists a requester relationship, flushes native channels, and reopens with
   const workers: Promise<void>[] = [];
   let releasedRootWithLiveAgent = false;
   let openingCount = 0;
+  const publishedSourceEndpointId = 'c'.repeat(64);
   let capturedLifetime: AbortSignal | undefined;
   const createRuntime = () => runWithServerHttpBaseUrl('https://managed-sync.invalid', async () => {
     await readProjectAccountRows({ credentials: installedCredentials, serverId, publication: 'installed' });
     return createProductionDaemonWorkspaceSyncRuntime({ happyHomeDir: configuration.happyHomeDir,
       activeServerDir: join(directory, 'server'), activeServerId: serverId, localMachineId: 'host',
       releaseChannel: 'publicdev', credentials: installedCredentials, isCurrent: async () => true,
+      readExpectedMachineEndpoint: async (pin, actingCredentials) => {
+        expect(pin).toMatchObject({ actorAccountId: 'requester', sourceMachineId: 'host' });
+        expect(actingCredentials.token).toBe(credentials.token);
+        return publishedSourceEndpointId;
+      },
       requesterMachineAdmissionBoundary: { machineId: 'host', daemonToken: installedCredentials.token,
         isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }) },
       // The existing SOURCE relationship RPC is the remote transport boundary.
@@ -332,8 +338,14 @@ it('persists a requester relationship, flushes native channels, and reopens with
   await expect(runtime.acquireWorkspaceSyncMachineIngress({ operationId: created.relationshipId,
     sourceMachineId: 'host', targetMachineId: 'host', actorAccountId: 'custodian' }))
     .rejects.toMatchObject({ code: 'peer_unavailable' });
-  const ingressReady = runtime.acquireWorkspaceSyncMachineIngress({ operationId: created.relationshipId,
-    sourceMachineId: 'host', targetMachineId: 'host', actorAccountId: 'requester' });
+  const sourceIngress = { operationId: created.relationshipId, sourceMachineId: 'host',
+    targetMachineId: 'host', actorAccountId: 'requester' };
+  const existingChannels = agentChannels.length;
+  await expect(runtime.acquireWorkspaceSyncMachineIngress({ ...sourceIngress, authenticatedRemoteEndpointId: 'b'.repeat(64) }))
+    .rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+  expect(agentChannels).toHaveLength(existingChannels);
+  const ingressReady = runtime.acquireWorkspaceSyncMachineIngress({ ...sourceIngress,
+    authenticatedRemoteEndpointId: publishedSourceEndpointId });
   await expect(ingressReady).resolves.toMatchObject({ port: expect.any(Number) });
   const ingress = await ingressReady;
   const agent = await connectWorkspaceSyncMachineTunnel({ localPort: ingress.port, localCapability: ingress.localCapability,

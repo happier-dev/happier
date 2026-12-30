@@ -13,7 +13,8 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessio
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
+import { readSessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { readBotTemplateArtifactV1, projectBotTemplateFaceV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
   BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
   type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
@@ -30,6 +31,8 @@ export type BotTemplateOperationPortV1 = Readonly<{
   readDraftSource(source: SourceRef, context: ActionExecutorContext): Promise<Readonly<{
     draftRef: DraftRef | null;
     metadata: Readonly<Record<string, unknown>>;
+    /** The id every device knows this Home by, when the caller used one only its own computer knows. */
+    serverId?: string;
   }>>;
   writeSourceDraftRef(source: SourceRef, ref: DraftRef, context: ActionExecutorContext): Promise<void>;
   /** Already admitted parent operands; the existing Artifact sharing owner owns key preparation. */
@@ -51,8 +54,9 @@ const failure = (code: string): never => { throw Object.assign(new Error(code), 
 function readOperationFailure(error: unknown): ActionExecuteFailure | null {
   const observed = readActionFailureEnvelope(error);
   if (observed) return observed;
-  const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-  return typeof code === 'string' ? { ok: false, errorCode: code, error: code } : null;
+  if (!error || typeof error !== 'object') return null;
+  const code: unknown = Reflect.get(error, 'code');
+  return typeof code === 'string' ? readActionFailureEnvelope({ ...error, ok: false, errorCode: code, error: code }) : null;
 }
 /** The authoring boundary consumes the Artifact owner's admitted access. */
 export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null, purpose: 'edit' | 'release' = 'edit'): BotTemplateDraftV1 {
@@ -222,17 +226,18 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       if (args.actionId === 'template.draft') {
         const input = BotTemplateActionInputSchemasV1['template.draft'].parse(args.input);
         if (input.copy && (input.draftArtifactId || input.expectedRevision)) return failure('invalid_request');
-        const { draftRef: ref, metadata } = await port.readDraftSource(input.sourceSessionRef, args.context);
+        const { draftRef: ref, metadata, serverId = input.sourceSessionRef.serverId } = await port.readDraftSource(input.sourceSessionRef, args.context);
         signal?.throwIfAborted();
-        if (!input.copy && ref && ref.serverId !== input.sourceSessionRef.serverId) return failure('invalid_request');
+        // This Home just admitted the Session, so its id alone names the source; stored Home ids can differ by writer.
+        const sourceSessionRef: SourceRef = { ...input.sourceSessionRef, serverId };
         const addressedDraft = input.draftArtifactId !== undefined && input.expectedRevision !== undefined;
         const draftArtifactId = input.copy ? port.randomId() : input.draftArtifactId ?? ref?.artifactId ?? port.randomId();
         const isDefaultDraft = !input.copy && ref?.artifactId === draftArtifactId;
         if (!input.copy && ref && !isDefaultDraft && !addressedDraft) return failure('invalid_request');
         const existing = isDefaultDraft || addressedDraft ? await port.artifacts.read(draftArtifactId, { signal }) : null;
-        if (addressedDraft && !isDefaultDraft && !existing) return failure('invalid_request');
+        if (!existing && input.expectedRevision) return failure(addressedDraft && !isDefaultDraft ? 'invalid_request' : 'artifact_not_found');
         const previous = existing ? readBotTemplateAuthorDraftV1(existing) : null;
-        if (previous && !sameStrictJsonValue(previous.sourceSessionRef, input.sourceSessionRef)) return failure('invalid_request');
+        if (previous && previous.sourceSessionRef.sessionId !== sourceSessionRef.sessionId) return failure('invalid_request');
         if (existing && input.owner && !sameStrictJsonValue(input.owner, existing.owner)) return failure('invalid_request');
         if (existing && input.expectedRevision && !sameStrictJsonValue(existing.revision, input.expectedRevision)) return failure('version_mismatch');
         const portableDraft = input.copy || (existing?.owner ?? input.owner)?.kind === 'team';
@@ -242,13 +247,17 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         if (!portableDraft && isDefaultDraft && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
-        let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
-          releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content: input.content, candidates };
+        // A first draft starts with the Bot's own face; later saves and copies say what the author chose.
+        const sourceFace = input.copy || previous || input.content.identity.face ? null : readSessionBotFaceV1(metadata.botFace);
+        const content = sourceFace
+          ? { ...input.content, identity: { ...input.content.identity, face: projectBotTemplateFaceV1(sourceFace) } } : input.content;
+        let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef,
+          releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content, candidates };
         if (portableDraft) {
           draft = { ...draft, content: projectBotTemplateDraftPublicationV1(draft).content, candidates: emptyCandidates };
         }
         if (!input.copy && !ref && !addressedDraft) {
-          await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
+          await port.writeSourceDraftRef(input.sourceSessionRef, { serverId, artifactId: draftArtifactId }, args.context);
         }
         signal?.throwIfAborted();
         const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(draft, existing), body: JSON.stringify(draft),
@@ -288,7 +297,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       let revision;
       if (reused && previous?.state === 'released' && current) { release = previous.release; revision = current.revision; }
       else {
-        if (previous?.state === 'released' && !semverGt(input.version, previous.release.version)) return failure('version_mismatch');
+        if (previous?.state === 'released' && !semverGt(input.version, previous.release.version)) return failure('bot_template_release_version_required');
         const envelope = { v: 1 as const, state: 'released' as const, release };
         // Deliberately no savedBy or source: the released Artifact contains portable reviewed bytes only.
         const write = { artifactId: draft.releaseArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(envelope, current), body: JSON.stringify(envelope), savedBy: null, signal };

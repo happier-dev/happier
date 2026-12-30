@@ -1,0 +1,83 @@
+/* CI and releases: /features/ci-releases. Scenes: src/r11/scenes/ci-releases. Painted grounds keep their colours in both themes, a step deeper in the dark. */
+.ed--ci-releases { --loud: var(--fg); --soft: var(--fg-2); --bar: var(--fill); --key: var(--fg); --keyink: var(--bg); --stove: #2f7f86; --tile: #c3e2de; --joint: #abd2cd; --plate: #f1f5f4; }
+:root[data-theme="dark"] .ed--ci-releases { --stove: #1f5a60; --tile: #21464b; --joint: #2c565b; --plate: #93aaad; }
+.ed--ci-releases .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--ci-releases :is(.ci-st, .ci-pt, .ci-ho, .ci-me, .ci-sp, .ci-ri, .ci-pc) { position: relative; }
+.ed--ci-releases :is(.ci-st, .ci-pt, .ci-ho, .ci-me, .ci-sp, .ci-ri, .ci-pc) > canvas { display: block; width: 100%; }
+/* The buttons at a scene and the one line under them */
+.ed--ci-releases .ci-keys { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 26px auto 0; padding: 5px; border-radius: 18px; background: var(--bar); }
+.ed--ci-releases .ci-keys button { min-height: 44px; padding: 0 18px; border-radius: 13px; font-size: 15.5px; font-weight: 500; color: var(--soft); transition: background .2s, color .2s; }
+.ed--ci-releases .ci-keys button:hover { color: var(--loud); }
+.ed--ci-releases .ci-keys button[aria-pressed="true"] { background: var(--key); color: var(--keyink); }
+.ed--ci-releases p.ci-say.ci-say { justify-items: center; max-width: none; margin: 18px 0 0; padding-inline: var(--gutter); font-size: 18px; line-height: 1.45; text-align: center; text-wrap: balance; color: var(--soft); }
+.ed--ci-releases .ci-say b { font-weight: 500; color: var(--loud); }
+/* One button by itself is what to press */
+.ed--ci-releases .ci-keys:has(button:only-child) { padding: 0; background: none; } .ed--ci-releases .ci-keys button:only-child { background: var(--key); color: var(--keyink); }
+/* The stove */
+.ed--ci-releases .ci-st > canvas { height: 344px; }
+/* Sections that are one colour from edge to edge */
+.ed--ci-releases :is(#runs, #log, #fix, #local, #approve, #release) { overflow: clip; margin-top: clamp(104px, 10vw, 160px); padding-block: clamp(76px, 7vw, 112px); background: var(--ground); --fg: var(--loud); --fg-2: var(--soft); }
+.ed--ci-releases :is(#runs, #log, #fix, #local, #approve, #release) :is(h2) { color: var(--loud); }
+.ed--ci-releases :is(#runs, #log, #fix, #local, #approve, #release) :is(.ed-lede, .sc-facts) { color: var(--soft); border-color: color-mix(in srgb, var(--loud) 24%, transparent); }
+/* Paint */
+.ed--ci-releases #runs { --ground: #33305c; --chair: #2a2750; --loud: #fff; --soft: rgba(255, 255, 255, .8); --bar: rgba(255, 255, 255, .12); --key: #fff; --keyink: #26234a; }
+:root[data-theme="dark"] .ed--ci-releases #runs { --ground: #201e3d; --chair: #191731; }
+.ed--ci-releases .ci-pt > canvas { height: 420px; }
+.ed--ci-releases p.ci-tab.ci-tab { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 8px; width: 252px; min-height: 40px; margin: 26px auto 0; border-radius: 12px; font-size: 15px; color: #1d1b17; background: #fff; }
+.ed--ci-releases .ci-tab b { font-weight: 550; } .ed--ci-releases .ci-tab span { min-width: 142px; text-align: left; color: #5d574e; } .ed--ci-releases .ci-tab em { font-style: normal; color: #b3261e; }
+/* The hose */
+.ed--ci-releases #log { --ground: #bfe0ec; --loud: #12303c; --soft: #35525e; --bar: rgba(18, 48, 60, .1); --key: #12303c; --keyink: #fff; --soil: #a9714a; --bed: #8f5b39; --leaf: #4d9a55; --hill: #8ec79a; }
+:root[data-theme="dark"] .ed--ci-releases #log { --ground: #173744; --loud: #eef7fa; --soft: rgba(238, 247, 250, .8); --bar: rgba(255, 255, 255, .12); --key: #eef7fa; --keyink: #12303c; --soil: #54361f; --bed: #412815; --leaf: #37794a; --hill: #1f5147; }
+.ed--ci-releases .ci-ho > canvas { height: 430px; }
+.ed--ci-releases .ci-log { position: absolute; top: 14px; transform: translate(-50%, 12px); opacity: 0; margin: 0; padding: 14px 20px 14px 8px; border-radius: 13px; font: 400 14px/1.75 var(--mono, ui-monospace, monospace); letter-spacing: 0; text-align: left; white-space: pre; color: #26231f; background: #fff; box-shadow: 0 24px 44px -26px rgba(0, 0, 0, .5); transition: opacity .3s, transform .4s var(--ease-out); }
+:root[data-theme="dark"] .ed--ci-releases .ci-log { color: #ece7de; background: #1b1a18; }
+.ed--ci-releases [data-found] .ci-log { opacity: 1; transform: translate(-50%, 0); }
+.ed--ci-releases .ci-log span { display: block; padding-right: 8px; border-left: 3px solid transparent; }
+.ed--ci-releases .ci-log i { display: inline-block; width: 52px; margin-right: 14px; font-style: normal; text-align: right; color: #8b8378; }
+.ed--ci-releases .ci-log [data-bad] { border-color: #d9402f; background: rgba(217, 64, 47, .11); }
+.ed--ci-releases .ci-log b { padding: 0 3px; border-radius: 4px; font-weight: 700; color: #fff; background: #d9402f; }
+/* The garage */
+.ed--ci-releases #fix { --ground: #f3b58c; --loud: #3b1a0c; --soft: #64341f; --bar: rgba(70, 28, 10, .13); --key: #3b1a0c; --keyink: #fff; --board: #e39a6b; --floor: #a35f3d; --tool: #b8683f; }
+:root[data-theme="dark"] .ed--ci-releases #fix { --ground: #4f2a1b; --loud: #fff1e6; --soft: rgba(255, 241, 230, .82); --bar: rgba(255, 255, 255, .12); --key: #fff1e6; --keyink: #3b1a0c; --board: #6b3a25; --floor: #341a10; --tool: #8c5236; }
+.ed--ci-releases .ci-me > canvas { height: 430px; }
+/* The speech */
+.ed--ci-releases #local { --ground: #4b2742; --loud: #fff; --soft: rgba(255, 255, 255, .82); --bar: rgba(255, 255, 255, .13); --key: #fff; --keyink: #43203a; --room: #86507a; --wallpaper: #8f5a83; --floor: #5e3553; --rug: #e0a154; --hall: #2f3a72; --drape: #42509a; --stage: #232b57; }
+:root[data-theme="dark"] .ed--ci-releases #local { --ground: #2e1628; --room: #5d3453; --wallpaper: #653b5b; --floor: #3f2238; --rug: #a87434; --hall: #202954; --drape: #303c78; --stage: #181f42; }
+.ed--ci-releases .ci-sp > canvas { height: 430px; }
+.ed--ci-releases p.ci-where.ci-where { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); margin: 0; padding: 7px 15px; border-radius: 9px; font-size: 14.5px; font-weight: 550; color: #2b2620; background: #fff6e4; }
+/* The ribbon */
+.ed--ci-releases #approve { --ground: #cfe3c8; --loud: #17301f; --soft: #38523f; --bar: rgba(23, 48, 31, .1); --shop: #f6e2c4; --trim: #b4532f; --door: #8a3b22; --far: #b9d3b3; --square: #dfcfae; }
+:root[data-theme="dark"] .ed--ci-releases #approve { --ground: #1d3a2c; --loud: #f1f8ee; --soft: rgba(241, 248, 238, .82); --bar: rgba(255, 255, 255, .12); --shop: #7a624a; --trim: #b4532f; --door: #5b2a1a; --far: #274a39; --square: #4b4433; }
+.ed--ci-releases .ci-ri > canvas { height: 430px; }
+.ed--ci-releases .ci-ask { position: relative; display: flex; align-items: center; gap: 20px; width: min(770px, 100% - 2 * var(--gutter)); margin: 26px auto 0; padding: 13px 14px 13px 18px; border-radius: 17px; color: #1d1b17; background: #fff; text-align: left; }
+.ed--ci-releases .ci-ask__t { display: flex; align-items: center; gap: 13px; flex: 1; min-width: 0; } .ed--ci-releases .ci-ask__t > span { flex: none; color: #a8690f; }
+.ed--ci-releases .ci-ask p { margin: 0; max-width: none; font-size: 16px; line-height: 1.35; color: inherit; } .ed--ci-releases .ci-ask p > b { display: block; font-weight: 600; } .ed--ci-releases .ci-ask small { display: block; margin-top: 2px; font-size: 14px; color: #5d574e; } .ed--ci-releases .ci-ask small b { font-weight: 600; color: #1d1b17; } .ed--ci-releases .ci-ask code { font: 400 .92em var(--mono, monospace); }
+.ed--ci-releases .ci-ask__b { display: flex; gap: 8px; flex: none; }
+.ed--ci-releases .ci-ask button { min-height: 44px; padding: 0 18px; border-radius: 12px; font-size: 15px; font-weight: 550; color: #1d1b17; background: #efece6; transition: opacity .2s, background .2s; } .ed--ci-releases .ci-ask button:hover { background: #e4dfd6; } .ed--ci-releases .ci-ask button[data-k="yes"] { color: #fff; background: #1d1b17; } .ed--ci-releases .ci-ask button:disabled { opacity: .35; }
+/* The postcard */
+.ed--ci-releases #release { --ground: #f8d7a6; --loud: #3a2208; --soft: #62431f; --bar: rgba(70, 40, 8, .12); --key: #3a2208; --keyink: #fff; --hill: #eebd7d; --hill2: #dfa062; --path: #b9763f; --tree: #6f7a3f; --sun: #f58f5b; }
+:root[data-theme="dark"] .ed--ci-releases #release { --ground: #3b2a45; --loud: #fff3e2; --soft: rgba(255, 243, 226, .82); --bar: rgba(255, 255, 255, .12); --key: #fff3e2; --keyink: #3a2208; --hill: #543652; --hill2: #6d3f4e; --path: #46283a; --tree: #2b3a35; --sun: #f08a5c; }
+.ed--ci-releases .ci-pc > canvas { height: 440px; }
+.ed--ci-releases .ci-card { position: absolute; top: 34px; width: 520px; padding: 11px; border-radius: 7px; color: #22366b; background: #fffdf6; box-shadow: 0 26px 40px -26px rgba(40, 16, 0, .6); transform: translate(-50%, 0) rotate(-1.4deg); }
+.ed--ci-releases .ci-card__in { position: relative; height: 218px; padding: 18px 22px; border: 1.5px solid #e6dcc6; border-radius: 3px; }
+.ed--ci-releases .ci-card :is(p, ul, li) { margin: 0; padding: 0; max-width: none; list-style: none; color: inherit; }
+.ed--ci-releases .ci-card__to { font-size: 15px; font-weight: 500; } .ed--ci-releases .ci-card__to b { margin-left: 6px; font-weight: 650; }
+.ed--ci-releases .ci-card__in::after { content: ""; position: absolute; right: 16px; top: 14px; width: 46px; height: 56px; border: 3px dotted #fffdf6; background: radial-gradient(circle at 50% 42%, #f4b942 0 11px, transparent 12px), linear-gradient(#5b82f2 62%, #2fa394 62%); }
+.ed--ci-releases .ci-card__old { position: absolute; left: 22px; top: 62px; font-size: 21px; line-height: 1.55; transition: opacity .25s; }
+.ed--ci-releases .ci-card ul { position: absolute; left: 22px; right: 22px; top: 64px; display: grid; gap: 7px; } .ed--ci-releases .ci-card li { font-size: 18px; line-height: 1.3; } .ed--ci-releases .ci-card li small { display: block; font-size: 14px; color: #6a7597; }
+.ed--ci-releases .ci-pc:not([data-s="blank"]) .ci-card__old { opacity: 0; }
+.ed--ci-releases .ci-card__s { position: absolute; right: 26px; bottom: 26px; padding: 5px 13px; border: 2.5px solid #b3341f; border-radius: 6px; font-size: 16px; font-weight: 650; font-style: normal; color: #b3341f; transform: rotate(-9deg) scale(1.7); opacity: 0; transition: opacity .15s, transform .25s var(--ease-out); }
+.ed--ci-releases .ci-pc[data-s="draft"] .ci-card__s { opacity: 1; transform: rotate(-9deg); }
+@media (max-width: 819px) {
+  .ed--ci-releases .ci-keys button { padding: 0 13px; font-size: 15px; }
+  .ed--ci-releases p.ci-say.ci-say { font-size: 16.5px; }
+  .ed--ci-releases .ci-st > canvas { height: 300px; }
+  .ed--ci-releases :is(.ci-pt, .ci-me, .ci-sp, .ci-ri) > canvas { height: 380px; }
+  .ed--ci-releases .ci-ho > canvas { height: 420px; }
+  .ed--ci-releases .ci-log { left: 50% !important; padding: 11px 12px 11px 4px; font-size: 10.6px; } .ed--ci-releases .ci-log i { width: 28px; margin-right: 8px; }
+  .ed--ci-releases .ci-ask { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px; } .ed--ci-releases .ci-ask__b button { flex: 1 0 auto; padding: 0 12px; }
+  .ed--ci-releases .ci-pc > canvas { height: 460px; }
+  .ed--ci-releases .ci-card { top: 20px; width: calc(100% - 2 * var(--gutter)); } .ed--ci-releases .ci-card__in { height: 204px; padding: 14px 15px; } .ed--ci-releases .ci-card__in::after { right: 12px; top: 11px; width: 36px; height: 44px; background: radial-gradient(circle at 50% 42%, #f4b942 0 8px, transparent 9px), linear-gradient(#5b82f2 62%, #2fa394 62%); }
+  .ed--ci-releases .ci-card__old { left: 15px; top: 58px; font-size: 18px; } .ed--ci-releases .ci-card ul { left: 15px; right: 15px; top: 58px; } .ed--ci-releases .ci-card li { font-size: 16px; }
+  .ed--ci-releases .ci-pc .ci-keys button span { display: none; }
+}

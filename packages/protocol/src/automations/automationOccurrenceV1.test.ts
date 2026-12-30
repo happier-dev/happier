@@ -4,6 +4,7 @@ import {
   AutomationSourceSelectorIdV1JsonSchema as DeclaredAutomationSourceSelectorIdV1JsonSchema,
   AutomationSourceSelectorIdV1Schema as DeclaredAutomationSourceSelectorIdV1Schema,
 } from './automationEventDeclarationV1.js';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../mcp/protocol2026V1.js';
 import { MAX_AUTOMATION_EVENT_PAYLOAD_UTF8_BYTES } from './automationEventJsonBoundsV1.js';
 import { AutomationConversationAdmitInputV1Schema } from './automationResultDeliveryV1.js';
 import {
@@ -109,7 +110,7 @@ describe('Automation occurrence V1', () => {
     expect(deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1',
       evidence: { ...evidence, occurredAt: evidence.occurredAt + 1 },
-    })).toBe(key);
+    })).not.toBe(key);
     const question = { ...evidence, requestKind: 'user_action' as const };
     const questionKey = deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: question });
     expect(deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: question })).toBe(questionKey);
@@ -284,6 +285,33 @@ describe('Automation occurrence V1', () => {
       }),
       evidence: sameIdentityDifferentPayload,
     }));
+  });
+
+  it('uses the same SEP-3415 evidence across deliveries and still compares provider content', () => {
+    const evidence = {
+      ...eventOccurrence,
+      occurredAt: Number(eventOccurrence.occurredAt),
+      eventRef: { ...eventOccurrence.eventRef, pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1 },
+      payload: {
+        trust: 'untrustedExternalEvent', sourceIdentity: 'release-source', eventId: 'release-42',
+        name: 'release.ready', timestamp: 'provider-opaque-time', data: { release: 42 },
+        cursor: 'poll-cursor', receivedAtMs: eventOccurrence.occurredAt,
+      },
+    };
+    const replay = {
+      ...evidence, occurredAt: evidence.occurredAt + 5,
+      payload: { ...evidence.payload, cursor: 'webhook-cursor', receivedAtMs: evidence.occurredAt + 5 },
+    };
+    const identity = {
+      accountId: 'account-1', automationId: 'automation-1', triggerId: 'trigger-1',
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence }),
+    };
+    const tag = (value: typeof evidence) => deriveAutomationOccurrenceEvidenceEqualityTagV1({
+      ...identity, evidence: value, purposeSeparatedAccountKey: new Uint8Array(32).fill(7),
+    });
+    expect(tag(replay)).toBe(tag(evidence));
+    expect(tag({ ...replay, payload: { ...replay.payload, timestamp: 'other-provider-time' } })).not.toBe(tag(evidence));
+    expect(tag({ ...replay, payload: { ...replay.payload, data: { release: 43 } } })).not.toBe(tag(evidence));
   });
 
   it('binds E2EE equality tags to the Account, Automation, and exact occurrence key', () => {

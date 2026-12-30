@@ -163,8 +163,6 @@ export const readCaptureSource = readCaptureSourcePng;
 export const writePreparedCapturePng = (captureRef: string, bytes: Uint8Array, disclosure: NativeCaptureDisclosure,
     note: string | null = null): Promise<NativePreparedPng> =>
     invoke('desktop_capture_write_prepared_png', { captureRef, bytes: Array.from(bytes), disclosure, note });
-export const retainPreparedCapturePng = (captureRef: string): Promise<NativeCaptureResult> =>
-    invoke('desktop_capture_retain_prepared_png', { captureRef });
 export async function readPreparedCapturePng(captureRef: string): Promise<Uint8Array> {
     return new Uint8Array(await invoke<number[]>('desktop_capture_read_prepared_png', { captureRef }));
 }
@@ -183,12 +181,13 @@ export const readCaptureDeliveryState = (captureRef: string): Promise<NativeCapt
     invoke('desktop_capture_read_delivery_state', { captureRef });
 export async function startNativeCapture(input: { mode: NativeCaptureMode; target?: NativeCaptureTarget;
     targetSession?: NativeCaptureSessionTarget; presentCaptureWindow?: boolean;
-    onHandoffAdmitted?: (operationRef: number) => void }): Promise<NativeCaptureSnapshot> {
+    exclusive?: boolean; onHandoffAdmitted?: (operationRef: number) => void }): Promise<NativeCaptureSnapshot> {
     const args: Record<string, unknown> = {
         mode: input.mode,
         target: input.target ?? null,
         ...(input.targetSession ? { targetSession: input.targetSession } : {}),
         ...(input.presentCaptureWindow === false ? { presentCaptureWindow: false } : {}),
+        ...(input.exclusive ? { exclusive: true } : {}),
     };
     if (input.onHandoffAdmitted) {
         requireTauri();

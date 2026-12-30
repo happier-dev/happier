@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import renderer from 'react-test-renderer';
+import { normalizeMultiEditInput } from '../../../../../../cli/src/agent/tools/normalization/families/multiEdit';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { collectHostText, makeToolCall, makeToolViewProps } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit';
@@ -97,6 +98,37 @@ describe('MultiEditView', () => {
         const renderedText = collectHostText(tree).join('\n').replace(/\s+/g, ' ');
         expect(renderedText).toContain('+2 more');
         expect(renderedText).not.toContain('Replace all');
+    });
+
+    it('renders deletion, whitespace replacement, and an ordinary edit from a normalized batch', async () => {
+        fileOpsRendererModuleState.toolDiffSpy.mockClear();
+        const input = normalizeMultiEditInput({
+            filePath: '  /project/example.txt  ',
+            edits: [
+                { old_string: 'remove this line', new_string: '' },
+                { oldText: '    previous', newText: '    ' },
+                { oldString: 'before', newString: 'after' },
+                { path: '/project/other.txt' },
+            ],
+        });
+        expect.soft(input).toMatchObject({
+            file_path: '/project/example.txt',
+            edits: [
+                { old_string: 'remove this line', new_string: '' },
+                { old_string: '    previous', new_string: '    ' },
+                { old_string: 'before', new_string: 'after' },
+            ],
+        });
+        await renderView(makeTool({ input }), 'full');
+
+        const diffs = fileOpsRendererModuleState.toolDiffSpy.mock.calls.map(([props]) => ({
+            oldText: props.oldText, newText: props.newText, filePath: props.filePath,
+        }));
+        expect(diffs).toEqual([
+            { oldText: 'remove this line', newText: '', filePath: '/project/example.txt' },
+            { oldText: '    previous', newText: '    ', filePath: '/project/example.txt' },
+            { oldText: 'before', newText: 'after', filePath: '/project/example.txt' },
+        ]);
     });
 
     it('does not force flex sizing around inline edit diffs', async () => {

@@ -495,7 +495,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             expect(writes).toEqual([expect.objectContaining({ method: 'POST', path: '/v1/artifacts' })]);
             expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await reviewed(reader, 'artifact.get', {
                 artifactId: copy.draftArtifactId,
-            })).artifact.artifactId).toBe(copy.draftArtifactId);
+            }))).toMatchObject({ artifact: { artifactId: copy.draftArtifactId } });
             expect(await author.executeAsPerson('template.preview', { source: { kind: 'artifact', serverId: fixture.serverId,
                 artifactId: copy.draftArtifactId } })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
         });

@@ -7,7 +7,7 @@ import type { AccountApiTokenApprovalProfileActionInputV1, AccountApiTokenApprov
 import { prepareApiTokenApprovalProfileUpdateV1, readApiTokenGrantAvailabilityV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { reapplyCurrentAccountApiTokensProfile, updateCurrentAccountApiToken } from '@/sync/api/account/apiTokens';
+import { API_TOKEN_RETRY_NEEDS_ACCESS_SAVE, reapplyCurrentAccountApiTokensProfile, updateCurrentAccountApiToken } from '@/sync/api/account/apiTokens';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -24,6 +24,7 @@ export type ApprovalProfileApplyFailure =
     | 'profile_unavailable'
     | 'not_owner_exclusive'
     | 'connection_gone'
+    | 'connection_proof_required'
     | 'failed';
 export type ApprovalProfileApplyResult =
     | Readonly<{ ok: true; apiToken: AccountApiTokenSummaryV1 }>
@@ -90,7 +91,7 @@ function subscribeProgress(listener: () => void): () => void {
     return () => { listeners.delete(listener); };
 }
 
-function failureReason({ errorCode }: ActionExecuteFailure): ApprovalProfileApplyFailure {
+function failureReason({ errorCode, details }: ActionExecuteFailure): ApprovalProfileApplyFailure {
     switch (errorCode) {
         // The write is the same when repeated, so a lost answer needs no separate recovery.
         case 'network_error':
@@ -99,6 +100,9 @@ function failureReason({ errorCode }: ActionExecuteFailure): ApprovalProfileAppl
         case 'approval_profile_unavailable': return 'profile_unavailable';
         case 'approval_profile_not_owner_exclusive': return 'not_owner_exclusive';
         case 'api_token_required': return 'connection_gone';
+        case 'credential_scope_denied':
+            return details && typeof details === 'object' && 'reason' in details && details.reason === API_TOKEN_RETRY_NEEDS_ACCESS_SAVE
+                ? 'connection_proof_required' : 'failed';
         default: return 'failed';
     }
 }

@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import {
     isSharedDatabaseConsumer,
     resolveManagedServerLightPathEnvValue,
@@ -13,7 +14,7 @@ import {
  */
 export { isSharedDatabaseConsumer };
 
-function resolveServerLightDataDir(env: NodeJS.ProcessEnv): string {
+function resolveServerLightDataDir(env: ServerConfigEnv): string {
     return resolveManagedServerLightPathEnvValue(
         env,
         'HAPPIER_SERVER_LIGHT_DATA_DIR',
@@ -22,13 +23,13 @@ function resolveServerLightDataDir(env: NodeJS.ProcessEnv): string {
 }
 
 /** The server's private runtime directory under its light data directory; null when none is configured. */
-export function resolveServerPrivateRuntimeDir(env: NodeJS.ProcessEnv): string | null {
+export function resolveServerPrivateRuntimeDir(env: ServerConfigEnv): string | null {
     const dataDir = resolveServerLightDataDir(env);
     return dataDir ? resolveServerPrivateRuntimeDirIn(dataDir) : null;
 }
 
 /** Where a shared-database consumer keeps its own Home identity; null without a light data directory. */
-export function resolveServerIdentityRecordPathFromEnv(env: NodeJS.ProcessEnv): string | null {
+export function resolveServerIdentityRecordPathFromEnv(env: ServerConfigEnv): string | null {
     const dataDir = resolveServerLightDataDir(env);
     return dataDir ? resolveServerIdentityRecordPath(dataDir) : null;
 }

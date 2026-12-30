@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 import { readConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 
+import { projectEmailObservation } from './observation.js';
 import { emailThreadKey, parseEmail } from './parse.js';
 
 function message(body: string, headers = 'Content-Type: text/plain; charset=utf-8', subject = 'Question') {
@@ -39,6 +40,14 @@ describe('parseEmail content at the raw MIME boundary', () => {
     expect((await parseEmail(raw)).text).toContain('HISTORY');
     expect((await parseEmail(raw, { quotedHistory: 'never', stripSignatures: false, knownThread: true })).text).toContain('SIGNATURE');
     expect((await parseEmail(raw, { quotedHistory: 'always' })).text).not.toContain('HISTORY');
+  });
+
+  it.each([
+    '/answer choice-1 [{"questionIndex":0,"values":["main"]}]',
+    '/allow toolu_01Ab_c',
+  ])('keeps a command from an HTML reply as it was written (%s)', async (command) => {
+    const raw = message(`<div>${command}</div><div class="gmail_quote">PROMPT</div>`, 'Content-Type: text/html; charset=utf-8');
+    expect((await parseEmail(raw, { knownThread: true })).text).toBe(command);
   });
 
   it('lets the binding owner determine known history from metadata without another MIME parse', async () => {
@@ -81,6 +90,43 @@ describe('parseEmail content at the raw MIME boundary', () => {
     expect((await parseEmail(own)).text).toBe('NEW');
     const quoted = message('> OLD \n> -- \n> SIGNATURE\nANSWER', 'Content-Type: text/plain; format=flowed');
     expect((await parseEmail(quoted, { quotedHistory: 'never', stripSignatures: false })).text).toBe('> OLD\n> --\n> SIGNATURE\nANSWER');
+  });
+
+  it.each([
+    ['text/plain', 'New answer\nOn Monday Alice wrote:\n> ---------- Forwarded message ---------\n> Earlier lead', ''],
+    ['text/html', '<p>New answer</p><div class="gmail_quote">On Monday Alice wrote:<blockquote>---------- Forwarded message ---------<p>Earlier lead</p></blockquote></div>', ''],
+    ['text/html', '<p>New answer</p><div id="divRplyFwdMsg">From: Alice<br>Sent: Monday</div><div>---------- Forwarded message ---------<p>Earlier lead</p></div>', ''],
+    ['text/html', '<p>New answer</p><div id="divRplyFwdMsg">From: Alice<br>Sent: Monday</div>---------- Forwarded message ---------<br>Earlier lead', ''],
+  ])('projects only the new %s answer when the earlier message was a forward (%s)', async (mediaType, body, threadHeader) => {
+    const raw = message(body, `${threadHeader}Content-Type: ${mediaType}; charset=utf-8`, 'Re: Fwd: Lead');
+    for (const quotedHistory of ['always', 'never'] as const) {
+      const mail = await parseEmail(raw, { quotedHistory });
+      const { entry } = projectEmailObservation({ mail, mailbox: 'team@example.test',
+        trust: { trusted: true, markersMissing: false }, receivedAtMs: 1,
+        fallbackMessageId: 'unused', transport: { kind: 'poll' } });
+      expect(entry.observation).toMatchObject({
+        kind: 'fullText', observation: { message: { contentProvenance: 'original' } },
+      });
+      if (quotedHistory === 'always') expect(mail.text).toBe('New answer');
+      else expect(mail.text).toContain('Earlier lead');
+    }
+  });
+
+  it('treats an unquoted forward marker as non-forwarded when a message has only References', async () => {
+    const raw = message('<p>New answer</p><p>---------- Forwarded message ---------</p><p>Earlier lead</p>',
+      'References: <earlier@example.test>\r\nContent-Type: text/html; charset=utf-8');
+    const mail = await parseEmail(raw);
+    expect(mail.references).toEqual(['<earlier@example.test>']);
+    expect(mail.inReplyTo).toBeNull();
+    expect(mail.forwarded).toBe(false);
+  });
+
+  it('retains a deliberate HTML forward whose subject was edited', async () => {
+    const raw = message('<p>Please intake</p><div class="gmail_quote">---------- Forwarded message ---------<p>LEAD</p><blockquote>EARLIER LEAD</blockquote></div>',
+      'Content-Type: text/html; charset=utf-8');
+    const parsed = await parseEmail(raw, { quotedHistory: 'always' });
+    expect(parsed.forwarded).toBe(true);
+    expect(parsed.text).toContain('EARLIER LEAD');
   });
 
   it('retains forwarded discussion and its signature under aggressive history stripping', async () => {

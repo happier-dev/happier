@@ -1,10 +1,11 @@
 import {
+    buildComposerReferenceMentionPayloadV1,
+    ComposerOperationV1Schema,
     MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1,
     MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1,
 } from '@happier-dev/plugin-sdk/ui';
 import type {
     ComposerAttachmentAuthorPresentationV1,
-    PluginUiContributionIdentityV1,
     ComposerSnapshotV1,
     ComposerTransactionV1,
 } from '@happier-dev/plugin-sdk/ui';
@@ -21,6 +22,7 @@ import {
     deriveTriageComposerEntryAttachmentKey,
     parseTriageComposerEntryAttachmentValue,
 } from './attachmentValue.js';
+import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
 import { boundTriageDisplayText } from '../ui/window/boundDisplayText.js';
 import { buildSessionInputForgeEvidenceAttachmentValueV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 
@@ -63,24 +65,6 @@ export type TriageTierBEvidenceInsertionPlanV1 =
     | Readonly<{ status: 'alreadySettled'; reason: 'referencePresent' }>
     | Readonly<{ status: 'refused'; reason: 'referencesUnsupported' | 'invalidCandidate' }>;
 
-function buildComposerReferenceRef(candidateId: string): string | null {
-    try {
-        // `encodeURIComponent` gives the incumbent mention grammar a lossless
-        // opaque component without interpreting provider identity. The host's
-        // Composer schema remains the final bound and grammar authority.
-        return `composerReference:${encodeURIComponent(candidateId)}`;
-    } catch {
-        return null;
-    }
-}
-
-function sameContributionIdentity(
-    left: PluginUiContributionIdentityV1 | undefined,
-    right: PluginUiContributionIdentityV1,
-): boolean {
-    return left?.pluginId === right.pluginId && left.localId === right.localId;
-}
-
 /**
  * Plans the one atomic Tier-B text/reference insertion against a fresh
  * Composer snapshot.
@@ -100,18 +84,28 @@ export function planTriageTierBEvidenceInsertion(
         return { status: 'refused', reason: 'referencesUnsupported' };
     }
 
-    const ref = buildComposerReferenceRef(disclosed.candidate.id);
-    if (ref === null) return { status: 'refused', reason: 'invalidCandidate' };
-
     const token = disclosed.candidate.label;
     const range = snapshot.selection ?? { start: snapshot.text.length, end: snapshot.text.length };
+    const insertion = ComposerOperationV1Schema.safeParse({
+        kind: 'reference.insert',
+        reference: {
+            ...buildComposerReferenceMentionPayloadV1(disclosed),
+            ...(token.trim().length === 0 ? { label: undefined } : {}),
+            token,
+            start: range.start,
+            end: range.start + token.length,
+        },
+    });
+    if (!insertion.success || insertion.data.kind !== 'reference.insert') {
+        return { status: 'refused', reason: 'invalidCandidate' };
+    }
+    const { kind, ref } = insertion.data.reference;
     const exact = snapshot.references.find((reference) => (
-        reference.kind === 'happier.composerReference'
+        reference.kind === kind
         && reference.ref === ref
         && reference.token === token
         && reference.start === range.start
         && reference.end === range.end
-        && sameContributionIdentity(reference.composerReference, disclosed.reference)
     ));
     if (exact !== undefined) return { status: 'alreadySettled', reason: 'referencePresent' };
 
@@ -119,16 +113,6 @@ export function planTriageTierBEvidenceInsertion(
         reference.start < range.end && reference.end > range.start
     ));
     const tokenAlreadyAtRange = snapshot.text.slice(range.start, range.end) === token;
-    const reference = {
-        kind: 'happier.composerReference',
-        ref,
-        token,
-        start: range.start,
-        end: range.start + token.length,
-        ...(token.trim().length === 0 ? {} : { label: token }),
-        composerReference: disclosed.reference,
-    } as const;
-
     const textOperation = tokenAlreadyAtRange && !overlapsReference
         ? []
         : range.start === range.end
@@ -141,7 +125,7 @@ export function planTriageTierBEvidenceInsertion(
             expectedRevision: snapshot.revision,
             operations: [
                 ...textOperation,
-                { kind: 'reference.insert', reference },
+                insertion.data,
             ],
         },
     };
@@ -157,12 +141,14 @@ export function planTriageTierBEvidenceInsertion(
  * value, and fresh context is resolved at dispatch.
  */
 export function buildTriageEntryAttachmentPresentation(input: Readonly<{
+    entryRef: TriageEntryRefV1;
     title: string;
     scopeLabel: string;
 }>): ComposerAttachmentAuthorPresentationV1 {
     return {
         label: boundTriageDisplayText(input.title, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1),
         description: boundTriageDisplayText(input.scopeLabel, MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1),
+        ...(isInternalTaskReferenceV1(input.entryRef) ? { icon: 'task' as const } : {}),
     };
 }
 

@@ -5,7 +5,7 @@ import { AppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { projectPageSelectionId, resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
-import type { ProjectPageSelection } from '@/components/workspaceCockpit/project/projectCockpitState';
+import type { ProjectMobileSurface, ProjectPageSelection } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { buildProjectRouteHref, readProjectSelectedRouteResource, type ProjectRouteSegment, type ProjectDetailsSourceSurface } from './projectRouteState';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
 import { usePersistProjectLastMobileSurface } from '@/sync/domains/state/storage';
@@ -30,6 +30,7 @@ export function useProjectRouteActions(params: Readonly<{
     const buildHref = React.useCallback((input?: Readonly<{
         segment?: ProjectRouteSegment;
         selection?: ProjectPageSelection;
+        surface?: ProjectMobileSurface;
         showWorktrees?: boolean;
         sourceSurface?: ProjectDetailsSourceSurface | null;
         workspaceRef?: WorkspaceRefV1;
@@ -42,6 +43,7 @@ export function useProjectRouteActions(params: Readonly<{
             workspaceRefId: workspaceRef.id,
             serverId: workspaceRef.serverId,
             segment: input?.segment ?? page,
+            surface: input?.surface,
             selection: input?.selection ?? (input?.segment ? undefined : selection),
             routeParams,
             activeRootPath: input?.activeRootPath ?? (input?.workspaceRef ? workspaceRef.rootPath : params.activeRootPath),
@@ -49,7 +51,7 @@ export function useProjectRouteActions(params: Readonly<{
             activeWorktreeId: input?.activeWorktreeId !== undefined ? input.activeWorktreeId : input?.workspaceRef ? null : params.activeWorktreeId,
             showWorktrees: input?.showWorktrees ?? params.showWorktrees,
             sourceSurface: input?.sourceSurface ?? params.sourceSurface,
-            initialResource: params.pane ? readProjectSelectedRouteResource(details ? buildDetailsWorkspaceStateView(details) : null) ?? null : undefined,
+            initialResource: input?.surface === undefined && params.pane ? readProjectSelectedRouteResource(details ? buildDetailsWorkspaceStateView(details) : null) ?? null : undefined,
         }) : '/projects';
     }, [page, selection, paneContext, params.activeRootPath, params.activeWorktreeId, params.pane?.scopeId, params.showWorktrees, params.sourceSurface, params.workspaceRef, routeParams]);
     const navigateToSegment = React.useCallback(async (input: Readonly<{

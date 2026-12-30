@@ -5,7 +5,7 @@ import type { ActionExecutorContext } from './executor/types.js';
 import type { ActionActorV1 } from './actionActorV1.js';
 import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from './actionRequestAttributionSchemaV1.js';
 export { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from './actionRequestAttributionSchemaV1.js';
-export { ActionActorV1Schema, ActionRequestRequesterV1Schema, type ActionActorV1 } from './actionActorV1.js';
+export { ActionActorV1Schema, ActionRequestRequesterV1Schema, type ActionActorV1, type ActionRequestRequesterV1 } from './actionActorV1.js';
 import type { ActionId } from './actionIds.js';
 import { isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand, readInitiatingActionCallerV1 } from './invocationAuthority.js';

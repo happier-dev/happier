@@ -22,6 +22,7 @@ import type {
     AutomationRunWithAutomation,
 } from "./automationTypes";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
+import type { automationRunUpdateSelect } from "./automationPersistenceSelect";
 import { isTerminalAutomationRunState, projectAutomationRunState } from "./automationTypes";
 import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
 
@@ -76,6 +77,17 @@ export function markAutomationRunSummaryChangedTx(tx: Tx, params: Readonly<{
     });
 }
 
+/** A queued or picked-up Run has the same page invalidation key. */
+export function markRunPickupChangedTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    automationId: string | null;
+    runId: string;
+}>): Promise<AccountChangePublication> {
+    return params.automationId === null
+        ? markAccountChanged(tx, { accountId: params.accountId, kind: 'account', entityId: `workflow-run:${params.runId}` })
+        : markAutomationRunSummaryChangedTx(tx, { ...params, automationId: params.automationId });
+}
+
 export async function markAutomationRunSummariesChangedBatchTx(
     tx: Tx,
     runs: readonly Readonly<{ accountId: string; automationId: string; runId: string }>[],
@@ -125,6 +137,15 @@ export async function markAutomationRunSummariesChangedTx(tx: Tx, params: Readon
     );
 }
 
+/** A connection stays open longer than one request, so it carries no content of another Account's check. Reading that asks for the Team's sign-in. */
+function withoutSharedDefinitions(change: ActionAutomationIndexChangeV1, accountId: string): ActionAutomationIndexChangeV1 {
+    return { ...change, rows: change.rows.map(row => {
+        if (row.ownerAccountId === accountId || !('sharedDefinitionEnvelope' in row)) return row;
+        const { sharedDefinitionEnvelope: _content, ...reference } = row;
+        return reference;
+    }) };
+}
+
 export function emitAutomationUpsert(params: {
     accountId: string;
     automation: Pick<AutomationListItem, "id" | "templateVersion" | "enabled" | "updatedAt">;
@@ -142,7 +163,7 @@ export function emitAutomationUpsert(params: {
                 version: params.automation.templateVersion,
                 enabled: params.automation.enabled,
                 updatedAt: params.automation.updatedAt.getTime(),
-                ...(params.actionIndex ? { actionIndex: params.actionIndex } : {}),
+                ...(params.actionIndex ? { actionIndex: withoutSharedDefinitions(params.actionIndex, params.accountId) } : {}),
             },
             createdAt: Date.now(),
         },
@@ -174,7 +195,7 @@ export function emitAutomationDelete(params: {
 
 export function emitAutomationRunUpdated(params: {
     accountId: string;
-    run: AutomationRunItem | AutomationRunWithAutomation;
+    run: Pick<AutomationRunItem, keyof typeof automationRunUpdateSelect>;
     cursor: number;
 }): void {
     if (params.run.replyHandoffState === "ready") emitAutomationReplyHandoffWake();

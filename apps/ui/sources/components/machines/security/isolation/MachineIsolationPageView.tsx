@@ -24,7 +24,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { Collection, useHappierCollection, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, type PresetTableItem } from '@/components/settings/machines/presets/presetTable';
+import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy,
+  usePresetTableRowItem, type PresetTableItem } from '@/components/settings/machines/presets/presetTable';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -465,6 +466,7 @@ function MachineIsolationSandboxesTable(
         <Collection<PresetTableItem & { entry: MachineIsolationEntryRow }>
           testID="machine-isolation-sandboxes-table"
           useRowActions={useIsolationRowActions}
+          useRowItem={usePresetTableRowItem}
           model={model}
           anatomy={anatomy}
           accessibilityLabel={t('machineDetailPage.isolation.sandboxes.title')}

@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { attachChipRailReveal, resolveChipRailRevealDelta } from './attachChipRailReveal';
+import { resolveChipRailCutEdges } from './resolveChipRailCutEdges';
 
 describe('resolveChipRailRevealDelta', () => {
     const viewportWidth = 300;
@@ -66,6 +67,17 @@ describe('attachChipRailReveal', () => {
         const cleanup = attachChipRailReveal({ node, onScroll: () => {} });
         chips[1]!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
         expect(node.scrollLeft).toBe(420);
+        cleanup();
+    });
+
+    it('brings a keyboard-focused chip out from under the leading fade', () => {
+        const { node, chips } = railWithChips([[510, 610], [620, 900]]);
+        const cleanup = attachChipRailReveal({ node, onScroll: () => {} });
+        chips[0]!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        const items = chips.map(chip => chip.getBoundingClientRect());
+        const edges = resolveChipRailCutEdges({ viewportWidth: node.clientWidth, scrollLeft: node.scrollLeft, items });
+        expect(items[0]!.left).toBeGreaterThanOrEqual(edges.start?.solidFromPx ?? 0);
+        expect(items[0]!.right).toBeLessThanOrEqual(edges.end?.solidUntilPx ?? node.clientWidth);
         cleanup();
     });
 

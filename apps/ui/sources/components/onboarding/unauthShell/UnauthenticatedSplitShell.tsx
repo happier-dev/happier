@@ -46,6 +46,8 @@ export type UnauthenticatedSplitShellProps = Readonly<{
      * Back navigation callback. If undefined, no back chevron is rendered.
      */
     onBack?: () => void;
+    backLocked?: boolean;
+    wizardBrowserBack?: boolean;
 
     /**
      * Controls the workflow pane's mobile padding. Use `fullBleed` only for
@@ -86,13 +88,19 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
     }, []);
     const { tap, onTouchEnd } = useGlyphFieldTap(fieldHost);
     const [quietColumn, setQuietColumn] = React.useState<Readonly<{ x: number; width: number }> | null>(null);
-    const onColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
+    const [welcomeMinLimb, setWelcomeMinLimb] = React.useState<number | undefined>(undefined);
+    const onColumnLayout = React.useCallback((event: LayoutChangeEvent, minLimb?: number) => {
         const { x, width } = event.nativeEvent.layout;
         if (width <= 0) return;
+        if (minLimb !== undefined) setWelcomeMinLimb(minLimb);
         setQuietColumn(current => current?.x === x && current.width === width ? current : { x, width });
     }, []);
     const presentation = props.workflowPresentation ?? 'padded';
     const measureColumn = presentation !== 'fullBleed';
+    // Only the Welcome's column places the planet. Its first layout comes before the first planet; coming
+    // back from a later step, the planet is already on its way when the column reports.
+    const placesPlanet = props.isWelcomeStep && measureColumn;
+    const minLimb = placesPlanet ? welcomeMinLimb ?? (quietColumn ? undefined : null) : undefined;
     const planetState = props.planet ?? (props.isWelcomeStep ? 'welcome' : 'deep');
     return (
         <View ref={fieldHost} collapsable={false} testID={props.testID ?? 'unauth-shell'}
@@ -104,6 +112,7 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
                 host={fieldHost}
                 nativeTap={tap}
                 quietColumn={measureColumn ? quietColumn : null}
+                minLimb={minLimb}
             />
             {/* The column's Elements (choices, the command line, wells and pills) stand on that atmosphere: glass. */}
             <GlassAtmosphereScope behind="band">
@@ -113,10 +122,13 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
                 planetState={planetState}
                 showMobileWordmark={props.showMobileWordmark}
                 onBack={props.onBack}
+                backLocked={props.backLocked}
+                wizardBrowserBack={props.wizardBrowserBack}
                 transitionKey={props.stepId}
                 warmStepMotion={props.warmStepMotion}
                 presentation={presentation}
                 onColumnLayout={measureColumn ? onColumnLayout : undefined}
+                onWelcomeMinLimb={setWelcomeMinLimb}
                 webAtmosphere={readWebAtmosphere}
                 footerAccessory={props.footerAccessory}
             >

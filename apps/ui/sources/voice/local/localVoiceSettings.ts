@@ -1,3 +1,5 @@
+import { getDefaultModelPackId, resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import {
   VoiceLocalSttSchema,
@@ -17,6 +19,7 @@ import {
   voiceSettingsParse,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
+import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { resolveVoiceProviderIdFromSettings } from '@/voice/settings/resolveVoiceProviderId';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 
@@ -34,6 +37,35 @@ export function resolveLocalVoiceAdapterSettingsFromVoice(voice: VoiceSettings) 
     adapterId: 'local_conversation' as const,
     config: voice.spokenReplies === undefined ? config
       : { ...config, tts: { ...config.tts, autoSpeakReplies: voice.spokenReplies !== 'off' } },
+  };
+}
+
+export function resolveLocalVoiceSttRequestedPackId(assetId: string | null): string | null {
+  return normalizeNonEmptyString(assetId) ?? getDefaultModelPackId('stt_sherpa');
+}
+
+export function resolveLocalVoiceDaemonSttPackId(assetId: string | null, language: string | null): string | null {
+  return resolveSttModelPackId(resolveLocalVoiceSttRequestedPackId(assetId), language, false);
+}
+
+export function resolveLocalVoiceDaemonSpeechModels(
+  voice: VoiceSettings,
+  roles: Readonly<{ recognition: boolean; synthesis: boolean; capturePurpose?: 'conversation' | 'dictation'; platformOs?: string }>,
+) {
+  const { config } = resolveLocalVoiceAdapterSettingsFromVoice(voice);
+  const stt = parseLocalVoiceSttSettings(config.stt);
+  const tts = parseLocalVoiceTtsSettings(config.tts);
+  const requireStt = roles.recognition && stt.provider === 'local_neural'
+    && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution, platformOs: roles.platformOs }).preferredExecution === 'daemon';
+  const requireTts = roles.synthesis && tts.provider === 'local_neural'
+    && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: roles.platformOs }).preferredExecution === 'daemon';
+  const { assetId, language } = stt.localNeural;
+  const selectedSttPackId = requireStt
+    ? resolveLocalVoiceDaemonSttPackId(assetId, roles.capturePurpose === 'dictation' ? voice.dictation.language : language)
+    : assetId;
+  return {
+    selectedSttPackId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts,
+    sttLanguageUnavailable: requireStt && selectedSttPackId === null,
   };
 }
 
@@ -86,8 +118,7 @@ export function resolveLocalVoiceRecognitionLanguage(
   if (capturePurpose === 'dictation') return normalizeNonEmptyString(voice.dictation.language);
   const { config } = resolveLocalVoiceAdapterSettingsFromVoice(voice);
   const stt = parseLocalVoiceSttSettings(config?.stt);
-  if (stt.provider === 'device') return null;
-  const language = stt.provider === 'local_neural'
+  const language = stt.provider === 'device' || stt.provider === 'local_neural'
     ? stt.localNeural.language
     : readVoiceProviderSettingsConfig(voice, stt.provider)?.language;
   return typeof language === 'string' ? normalizeNonEmptyString(language) : null;

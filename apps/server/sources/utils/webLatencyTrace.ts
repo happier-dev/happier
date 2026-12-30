@@ -1,26 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { readRuntimeHomeBaseEnv } from '@/app/home/settings/startupHomeEnv';
+import { readWebLatencyTraceEnabled as isWebLatencyTraceEnabled } from '@/app/home/settings/authDiagnosticsFlag';
 import { log, logger } from '@/utils/logging/log';
 import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 
-let cachedFrozenTraceEnv: object | null = null;
-let cachedFrozenTraceEnabled = false;
-
-/** O(1) check against the frozen post-startup env snapshot; live `process.env` when unfrozen. */
-export function isWebLatencyTraceEnabled(): boolean {
-    const frozenBase = readRuntimeHomeBaseEnv();
-    if (frozenBase !== null) {
-        if (frozenBase !== cachedFrozenTraceEnv) {
-            cachedFrozenTraceEnv = frozenBase;
-            cachedFrozenTraceEnabled = frozenBase.HAPPIER_WEB_LATENCY_TRACE === '1';
-        }
-        return cachedFrozenTraceEnabled;
-    }
-    return process.env.HAPPIER_WEB_LATENCY_TRACE === '1';
-}
-
 import type { SqlTelemetryAccumulator } from '@/utils/sqlTelemetry';
+
+export { isWebLatencyTraceEnabled };
 
 const context = new AsyncLocalStorage<Readonly<{
     requestId?: string;

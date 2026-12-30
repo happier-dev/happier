@@ -16,19 +16,23 @@ export type QualifiedConnectedAccountUsageOwnershipRefusal = Readonly<{
 export async function rememberQualifiedUsageOwnershipRefusal(
     tx: RefusalStorage,
     key: RefusalKey,
+    beforeWrite: () => Promise<void>,
 ): Promise<boolean> {
     const where = { accountId_qualifiedIdentityDigest_credentialId: key };
     const previous = await tx.qualifiedConnectedAccountUsageRefusal.findUnique({
         where,
         select: { reason: true },
     });
-    const decision = { reason: 'ownership_unproven', observedAt: new Date() };
+    const reason = 'ownership_unproven';
+    if (previous?.reason === reason) return false;
+    await beforeWrite();
+    const decision = { reason, observedAt: new Date() };
     await tx.qualifiedConnectedAccountUsageRefusal.upsert({
         where,
         create: { ...key, ...decision },
         update: decision,
     });
-    return previous?.reason !== decision.reason;
+    return true;
 }
 
 export async function clearQualifiedUsageOwnershipRefusal(

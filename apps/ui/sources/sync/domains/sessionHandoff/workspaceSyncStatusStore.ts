@@ -152,10 +152,18 @@ function startStatusObservation(key: string, observation: StatusObservation): vo
     if (scope) observation.stop = controllerWatches.subscribe(scope, () => {});
 }
 
-function applyObservedStatus(entry: Entry, status: WorkspaceSyncStatusV1 | null): void {
+type StatusRefreshOptions = Readonly<{ conflictsAlreadyInvalidated?: true }>;
+
+function applyObservedStatus(
+    entry: Entry,
+    status: WorkspaceSyncStatusV1 | null,
+    options?: StatusRefreshOptions,
+): void {
     const previous = entry.snapshot.status;
     publish(entry, { phase: 'ready', status, error: null });
-    if (previous && entry.snapshot.status !== previous) invalidateWorkspaceSyncConflicts(entry.scope);
+    if (!options?.conflictsAlreadyInvalidated && previous && entry.snapshot.status !== previous) {
+        invalidateWorkspaceSyncConflicts(entry.scope);
+    }
 }
 
 function keyFor(scope: WorkspaceSyncStatusScope): string {
@@ -347,7 +355,7 @@ export function applyWorkspaceSyncStatusEvent(scope: WorkspaceSyncStatusScope, s
 export function invalidateWorkspaceSyncStatuses(controller: Readonly<{
     serverId: string | null;
     controllerMachineId: string;
-}>): void {
+}>, options?: StatusRefreshOptions): void {
     seededControllerRevisions.delete(controllerKeyFor(controller));
     controllerWatches.invalidate(controller);
     const scopes: WorkspaceSyncStatusScope[] = [];
@@ -363,7 +371,7 @@ export function invalidateWorkspaceSyncStatuses(controller: Readonly<{
         if (entry.listeners.size > 0) scopes.push(entry.scope);
         else publish(entry, { ...entry.snapshot, phase: 'idle', error: null });
     }
-    if (scopes.length > 0) void refreshWorkspaceSyncStatuses(scopes).catch(() => undefined);
+    if (scopes.length > 0) void refreshWorkspaceSyncStatuses(scopes, options).catch(() => undefined);
 }
 
 export function refreshWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope): Promise<WorkspaceSyncStatusV1 | null> {
@@ -406,6 +414,7 @@ export function refreshWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope): Pro
 /** One daemon list read serves every demanded relationship on this controller. */
 export async function refreshWorkspaceSyncStatuses(
     scopes: readonly WorkspaceSyncStatusScope[],
+    options?: StatusRefreshOptions,
 ): Promise<void> {
     const controllers = new Map<string, WorkspaceSyncStatusScope>();
     for (const scope of scopes) controllers.set(controllerKeyFor(scope), scope);
@@ -417,7 +426,7 @@ export async function refreshWorkspaceSyncStatuses(
             const added = scopes.filter(scope => controllerKeyFor(scope) === key && !current.scopes.has(keyFor(scope)));
             if (added.length > 0) {
                 await current.inFlight;
-                return await refreshWorkspaceSyncStatuses(added);
+                return await refreshWorkspaceSyncStatuses(added, options);
             }
         }
         const read: ControllerRead = current ?? { scopes: new Map(), inFlight: Promise.resolve(), invalidated: false,
@@ -451,7 +460,7 @@ export async function refreshWorkspaceSyncStatuses(
                 const entry = entryFor(scope);
                 if (entry.admissionGeneration !== generation) continue;
                 const status = byId.get(scope.relationshipId) ?? null;
-                applyObservedStatus(entry, status);
+                applyObservedStatus(entry, status, options);
             }
         }, (error: unknown) => {
             for (const { scope, generation } of read.scopes.values()) {
@@ -468,7 +477,7 @@ export async function refreshWorkspaceSyncStatuses(
                     const entry = entryFor(scope);
                     return entry.listeners.size > 0;
                 }).map(({ scope }) => scope);
-                if (pending.length > 0) await refreshWorkspaceSyncStatuses(pending);
+                if (pending.length > 0) await refreshWorkspaceSyncStatuses(pending, options);
             }
             const observation = statusObservations.get(key);
             if (observation) startStatusObservation(key, observation);

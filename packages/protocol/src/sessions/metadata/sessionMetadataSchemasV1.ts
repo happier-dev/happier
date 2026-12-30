@@ -1,13 +1,20 @@
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
+import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
 import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
 import { AgentActivityKindV1Schema } from '../work/agentActivity/agentActivityKindV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
+import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
+import { DeploymentTimestampV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
-import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageSessionWriteTimingV1Schema, UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { SessionStatusProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
+import { SessionWorkCapacityV1Schema } from '../work/workCapacityV1.js';
 import {
   SessionWorkStateGoalCapabilitiesV1Schema,
   SessionWorkStateItemV1Schema,
@@ -16,6 +23,8 @@ import {
   SessionWorkStateTruncationV1Schema,
   SessionWorkStateV1Schema,
 } from '../work/state/sessionWorkStateV1.js';
+import { SessionWorkflowActivityHeadlineTruncationV1Schema, SessionWorkflowActivityHeadlineV1Schema, SessionWorkflowRunHeadlineV1Schema } from '../work/workflow/sessionWorkflowActivityHeadlineV1.js';
+import { MachineInstallationXWingPublicKeySchema } from '../../machines/identity/installationKeySchemas.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
@@ -34,6 +43,7 @@ import { SessionDisplayProjectionV1Schema } from './sessionDisplaySchemasV1.js';
 import { TranscriptViewPreferencesSchema } from './transcriptToolCalls.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 export { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
+import { parseSessionPermissionModeAlias } from './sessionPermissionModes.js';
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 export { hasSessionTitleInMetadata } from './sessionTitle.js';
@@ -51,6 +61,10 @@ import {
 } from './sessionModelCatalogV1.js';
 export { parseSessionModelCatalogV1, readSessionModelCatalogV1, type SessionOwnerModelCatalogV1 } from './sessionModelCatalogV1.js';
 import { AgentNativeResumeIdentityV1Schema } from '../../agents/nativeResumeIdentityV1.js';
+import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourceIdentityV1.js';
+import { readLegacyConfiguredAcpBackendId } from '../../backends/targets/compat/customAcp.js';
+import { readAcpConfiguredBackendV1FromMetadata } from './acpConfiguredBackendV1.js';
 import {
   GENERATED_SESSION_PRESENTATION_COMPAT_V1,
   resolveGeneratedSessionPresentationAgentIdV1,
@@ -69,7 +83,7 @@ import {
 import { ConnectedAccountSessionModelSelectionV2Schema } from '../../providers/selection/schemas.js';
 import { SessionModelSelectionV2Schema } from '../../providers/selection/v2.js';
 import { SessionProviderBindingMetadataV1Schema } from '../../providers/sessions/bindingMetadataV1.js';
-import { SessionActiveModelSelectionV2Schema } from '../../providers/selection/activeSelectionSchema.js';
+import { SessionActiveModelSelectionSchema } from '../../providers/selection/activeSelectionSchema.js';
 import {
   EXTERNAL_SESSION_OPERATION_METADATA_KEY,
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
@@ -111,6 +125,7 @@ import { VoiceProviderIdSchema } from '../../voice/realtime/providerSettings.js'
 import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/agentSessionStartupInstructionsV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionWorkspaceLocationV1Schema } from './sessionWorkspaceLocationV1.js';
+import { SessionStartProvenanceV1Schema } from '../creation/sessionStartProvenanceV1.js';
 import { SessionCreationCorrespondenceV1Schema } from '../creation/sessionCreationCorrespondenceV1.js';
 import { SessionAttestedContextV1Schema } from '../creation/sessionAttestedContextV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../../machines/pools/v1.js';
@@ -219,7 +234,7 @@ export const SessionSharedActionConfirmationSummaryV1Schema = lazyZodSchema(() =
 
 const SessionMetadataOwnerMigrationPatchBaseV1Schema = lazyZodSchema(() => z.strictObject({
   mode: z.literal('owner_migration'),
-  usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+  usageTimingV1: UsageSessionWriteTimingV1Schema,
   activitySummaryV1: z.optional(SessionAgentStateActivitySummaryV1Schema),
   sharedActionConfirmationSummaryV1: z.optional(SessionSharedActionConfirmationSummaryV1Schema),
   source: z.strictObject({
@@ -280,7 +295,7 @@ export type SessionMetadataInactiveModelIntentExpectationV1 = z.infer<
 >;
 
 export const SessionMetadataInactiveModelIntentPatchV1Schema = lazyZodSchema(() => z.strictObject({
-  usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+  usageTimingV1: UsageSessionWriteTimingV1Schema,
   inactiveModelIntent: z.strictObject({
     metadata: SessionMetadataSharedPatchV1Schema,
     sessionExpectation:
@@ -300,17 +315,17 @@ export type SessionMetadataPublisherPreconditionV1 = z.infer<
   typeof SessionMetadataPublisherPreconditionV1Schema
 >;
 
-const SessionMetadataOwnerPatchUsageTimingV1Schema = lazyZodSchema(() => z.strictObject({
+const SessionMetadataOwnerPatchUsageTimingV1Schema = lazyZodSchema(() => z.catch(z.optional(z.strictObject({
   v: z.literal(1),
   // An unchanged opaque owner leaf can retain its contribution to metadata timing.
-  metadata: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
-  agentState: z.nullable(UsageTimingBoundsV1Schema),
-}));
+  metadata: UsageWriteTimingBoundsV1Schema,
+  agentState: z.catch(z.nullable(UsageTimingBoundsV1Schema), null),
+})), undefined));
 
 export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
     mode: z.ZodMiniLiteral<"owner">;
     usageLimitWaitV1: z.ZodMiniOptional<typeof SessionUsageLimitWaitStateV1Schema>;
-    usageTimingV1: z.ZodMiniOptional<typeof SessionMetadataOwnerPatchUsageTimingV1Schema>;
+    usageTimingV1: typeof SessionMetadataOwnerPatchUsageTimingV1Schema;
     displayProjectionV1: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionDisplayProjectionV1Schema>>;
     projectKey: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
     workspaceId: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
@@ -329,7 +344,7 @@ export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   mode: z.literal('owner'),
   usageLimitWaitV1: z.optional(SessionUsageLimitWaitStateV1Schema),
-  usageTimingV1: z.optional(SessionMetadataOwnerPatchUsageTimingV1Schema),
+  usageTimingV1: SessionMetadataOwnerPatchUsageTimingV1Schema,
   displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
   /** Accepted Project identity; `null` publishes that the owner classified this Session as in no Project. */
   projectKey: z.optional(z.nullable(NonBlankOpaqueIdentifierSchema)),
@@ -379,7 +394,7 @@ export const SessionMetadataTuplePatchV1Schema: z.ZodMiniDiscriminatedUnion<[
     typeof SessionMetadataOwnerPatchV1Schema,
     z.ZodMiniObject<{
         mode: z.ZodMiniLiteral<"shared_editor">;
-        usageTimingV1: z.ZodMiniOptional<typeof UsageSessionTimingV1Schema>;
+        usageTimingV1: typeof UsageSessionWriteTimingV1Schema;
         displayProjectionV1: z.ZodMiniOptional<z.ZodMiniNullable<ReturnType<typeof z.omit<typeof SessionDisplayProjectionV1Schema, { owner: true }>>>>;
         mutationIntent: z.ZodMiniOptional<z.ZodMiniLiteral<"rename_session">>;
         sharedActionConfirmationSummaryV1: z.ZodMiniOptional<typeof SessionSharedActionConfirmationSummaryV1Schema>;
@@ -391,7 +406,7 @@ export const SessionMetadataTuplePatchV1Schema: z.ZodMiniDiscriminatedUnion<[
   SessionMetadataOwnerPatchV1Schema,
   z.strictObject({
     mode: z.literal('shared_editor'),
-    usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+    usageTimingV1: UsageSessionWriteTimingV1Schema,
     displayProjectionV1: z.optional(z.nullable(z.omit(SessionDisplayProjectionV1Schema, { owner: true }))),
     mutationIntent: z.optional(z.literal('rename_session')),
     sharedActionConfirmationSummaryV1: z.optional(SessionSharedActionConfirmationSummaryV1Schema),
@@ -647,6 +662,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
     sessionTurnProgressV1: z.ZodMiniOptional<typeof SessionTurnProgressV1Schema>;
     teamShareStatementV1: z.ZodMiniOptional<typeof SessionTeamShareStatementV1Schema>;
     gitIdentityKeyV1: z.ZodMiniOptional<typeof SessionGitIdentityKeyV1Schema>;
+    projectSourceId: z.ZodMiniOptional<typeof ProjectSourceIdentityV1Schema.shape.id>;
     usageLimitWaitV1: z.ZodMiniOptional<typeof SessionSharedUsageLimitWaitV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(SESSION_SHARED_METADATA_VERSION_V1),
@@ -665,6 +681,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
   sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
   teamShareStatementV1: z.optional(SessionTeamShareStatementV1Schema),
   gitIdentityKeyV1: z.optional(SessionGitIdentityKeyV1Schema),
+  projectSourceId: z.optional(ProjectSourceIdentityV1Schema.shape.id),
   usageLimitWaitV1: z.optional(SessionSharedUsageLimitWaitV1Schema),
 }));
 export type SessionSharedMetadataV1 = z.infer<
@@ -1114,6 +1131,7 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   nativeAgentEnvironmentV1: z.optional(SessionOwnerNativeAgentEnvironmentV1Schema),
   ...AgentSessionToolPolicyShapeV1,
   sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
+  tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
@@ -1140,6 +1158,14 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   sessionRunnerRuntimeV1: z.optional(SessionRunnerRuntimeStateV1Schema),
   sessionPendingQueueHoldV1: z.optional(SessionPendingQueueHoldV1Schema),
   sessionExplicitStopV1: z.optional(SessionExplicitStopV1Schema),
+  cloudStopAcceptedTurnId: z.optional(BoundedIdentifierSchema),
+  cloudBrokerStartOperationId: z.optional(BoundedIdentifierSchema),
+  cloudBrokerStartLaunchV1: z.optional(z.strictObject({
+    localId: PendingLocalIdSchema,
+    expiresAt: z.optional(DeploymentTimestampV1Schema),
+    providerEnvironment: z.optional(AgentSessionProviderEnvironmentV1Schema),
+    providerSessionResume: z.optional(AgentSessionProviderResumeV1Schema),
+  })),
   providerBindingV1: z.optional(SessionProviderBindingMetadataV1Schema),
   modelSelectionIntentV1: z.optional(SessionModelSelectionIntentV1Schema),
   modelSelectionIntentV2: z.optional(SessionModelSelectionV2Schema),
@@ -1185,6 +1211,10 @@ const SessionOwnerConnectedServicesV1Schema = lazyZodSchema(() => z.strictObject
   connectedServices: z.optional(ConnectedServiceBindingsV2IngressSchema),
   multiProviderPoolPinV1: z.optional(MultiProviderPoolPinV1Schema),
   connectedServicesUpdatedAt: z.optional(TimestampSchema),
+  deferredGuestConnectedAccountSelectionV1: z.optional(z.strictObject({
+    selectionUpdatedAt: TimestampSchema,
+    bindingsUpdatedAt: TimestampSchema,
+  })),
   connectedServiceMaterializationIdentityV1: z.optional(z.strictObject({
     v: z.literal(1),
     id: z.string().check(z.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/)),
@@ -1307,18 +1337,11 @@ const SessionOwnerWorkStateV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 const SessionOwnerWorkflowRunHeadlineV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionWorkflowRunHeadlineV1Schema.shape,
   runId: BoundedIdentifierSchema,
-  title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_000)),
-  status: z.enum(['active', 'complete', 'failed', 'stopped', 'blocked', 'cancelled', 'unknown']),
-  statusReason: z.optional(z.literal('interrupted')),
   workflowToolUseId: z.optional(BoundedIdentifierSchema),
   updatedAt: TimestampSchema,
-  recordRevision: z.string().check(z.trim(), z.regex(/^\d+$/)),
   recordUpdatedAt: TimestampSchema,
-  totalAgents: z.number().check(z.int(), z.nonnegative()),
-  completedAgents: z.number().check(z.int(), z.nonnegative()),
-  failedAgents: z.optional(z.number().check(z.int(), z.nonnegative())),
-  blockedAgents: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 
 /**
@@ -1381,6 +1404,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   bot: z.optional(SessionBotV1Schema),
   createdAsBot: z.optional(z.literal(true)),
   memoryEnabled: z.optional(z.boolean()),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   voicePreference: z.optional(SessionVoicePreferenceV1Schema),
   templateDraftRef: z.optional(BotTemplateDraftRefV1Schema),
   templateInstance: z.optional(BotTemplateInstanceSchema),
@@ -1388,20 +1412,18 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   disabledInheritedEntryIds: z.optional(SessionDisabledInheritedEntryIdsV1Schema),
   viewPreferences: z.optional(TranscriptViewPreferencesSchema),
   sessionRolesV1: z.optional(SessionRolesV1Schema),
+  sessionStartProvenanceV1: z.optional(SessionStartProvenanceV1Schema),
   authoringOriginV1: z.optional(PluginUiNewSessionSeedOriginV1Schema),
   sessionWorkStateV1: z.optional(SessionOwnerWorkStateV1Schema),
   sessionWorkflowActivityHeadlineV1: z.optional(z.strictObject({
-    v: z.literal(1),
+    ...SessionWorkflowActivityHeadlineV1Schema.shape,
     backendId: BoundedIdentifierSchema,
     agentId: z.optional(BoundedIdentifierSchema),
     updatedAt: TimestampSchema,
     primaryRunId: z.optional(OptionalOwnerIdentifierSchema),
     activeRuns: z.array(SessionOwnerWorkflowRunHeadlineV1Schema).check(z.maxLength(20_000)),
     recentRuns: z.optional(z.array(SessionOwnerWorkflowRunHeadlineV1Schema).check(z.maxLength(20_000))),
-    truncated: z.optional(z.strictObject({
-      reason: z.literal('run_limit'),
-      omittedCount: z.number().check(z.int(), z.nonnegative()),
-    })),
+    truncated: z.optional(z.strictObject(SessionWorkflowActivityHeadlineTruncationV1Schema.shape)),
   })),
   sessionAgentActivityHeadlineV1: z.optional(SessionOwnerAgentActivityHeadlineV1Schema),
   agentActivitySourcesV1: z.optional(z.strictObject({
@@ -1416,10 +1438,10 @@ const SessionOwnerPrivateWorkV1Schema = lazyZodSchema(() => z.omit(SessionOwnerW
   bot: true, createdAsBot: true, sessionWorkStateV1: true,
   sessionWorkflowActivityHeadlineV1: true, sessionAgentActivityHeadlineV1: true,
 }));
-const SessionOwnerCompatibilityFlatWorkShapeV1 = lazyZodSchema(() => z.pick(SessionOwnerWorkV1Schema, {
+const SessionOwnerCompatibilityFlatWorkV1Schema = lazyZodSchema(() => z.pick(SessionOwnerWorkV1Schema, {
   bot: true, createdAsBot: true, sessionWorkStateV1: true,
   sessionWorkflowActivityHeadlineV1: true, sessionAgentActivityHeadlineV1: true,
-})).shape;
+}));
 
 const SessionOwnerBackendTargetV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
@@ -1451,36 +1473,48 @@ const SessionOwnerResumeHandleV1Schema = lazyZodSchema(() => z.discriminatedUnio
   }),
 ]));
 
+const SessionOwnerVoiceAgentRunV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  runId: BoundedIdentifierSchema,
+  backendId: BoundedIdentifierSchema,
+  backendTarget: z.optional(SessionOwnerBackendTargetV1Schema),
+  resumeHandle: z.nullable(SessionOwnerResumeHandleV1Schema),
+  updatedAtMs: TimestampSchema,
+  transcriptContractVersion: z.number().check(z.int(), z.nonnegative()),
+  transcriptEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
+  welcomedEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
+}));
+
 const SessionOwnerSystemV1Schema = lazyZodSchema(() => z.strictObject({
   attestedContext: z.optional(SessionAttestedContextV1Schema),
   sessionCreationCorrespondenceV1: z.optional(SessionCreationCorrespondenceV1Schema),
-  // Home Session birth has no Machine creation recipe.
-  homeCloudOriginalStartRequestedDefault: z.optional(z.literal(true)),
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
   systemSessionV1: z.optional(z.strictObject({
     v: z.literal(1),
     key: z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000)),
     hidden: z.optional(z.boolean()),
   })),
-  voiceAgentRunV1: z.optional(z.strictObject({
-    v: z.literal(1),
-    runId: BoundedIdentifierSchema,
-    backendId: BoundedIdentifierSchema,
-    backendTarget: z.optional(SessionOwnerBackendTargetV1Schema),
-    resumeHandle: z.nullable(SessionOwnerResumeHandleV1Schema),
-    updatedAtMs: TimestampSchema,
-    transcriptContractVersion: z.number().check(z.int(), z.nonnegative()),
-    welcomedEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
-  })),
+  voiceAgentRunV1: z.optional(SessionOwnerVoiceAgentRunV1Schema),
   voiceConversationScopeV1: z.optional(VoiceConversationScopeV1Schema),
   voiceConversationBindingV1: z.optional(VoiceConversationBindingV1Schema),
   voiceAgentStartupInstructionsV1:
     z.optional(AgentSessionStartupInstructionsMarkerV1Schema),
   voiceProviderConversationsV1: z.optional(z.strictObject({
     v: z.literal(1),
+    replay: z.optional(z.strictObject({
+      providerId: VoiceProviderIdSchema,
+      endpoint: z.string().check(z.minLength(1)),
+      credentialIdentity: z.string().check(z.minLength(1)),
+      transcriptEpoch: z.number().check(z.int(), z.nonnegative()),
+      afterSeq: z.number().check(z.int(), z.nonnegative()),
+      attemptIds: z.array(z.string().check(z.minLength(1))),
+    })),
     providers: z.record(VoiceProviderIdSchema, z.strictObject({
       conversationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
       updatedAt: z.number().check(z.nonnegative()),
+      transcriptEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
+      credentialIdentity: z.optional(z.string().check(z.minLength(1))),
+      attemptId: z.optional(z.string().check(z.minLength(1))),
     })),
   })),
 }));
@@ -1504,13 +1538,15 @@ const SessionOwnerHandoffV1Schema = lazyZodSchema(() => z.strictObject({
   })),
 }));
 
-/** The Saved Secrets a start sent to that computer. A changed one is only sent again when it is named here. */
+/** The computer a start sent account material to, and the Saved Secrets it sent there. */
 const SessionSentSecretsV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: BoundedIdentifierSchema,
   installationId: BoundedIdentifierSchema,
+  installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
   resourceIds: z.array(BoundedIdentifierSchema),
   // A later Provider pick replaces only these keys.
   providerOnlyResourceIds: z.optional(z.array(BoundedIdentifierSchema)),
+  connectedAccounts: z.optional(z.array(asProtocolZod(QualifiedConnectedAccountRefSchema))),
 }));
 export type SessionSentSecretsV1 = z.infer<typeof SessionSentSecretsV1Schema>;
 
@@ -1538,6 +1574,8 @@ function createSessionOwnerMetadataV1Schema() {
     history: z.optional(SessionOwnerHistoryV1Schema),
     handoff: z.optional(SessionOwnerHandoffV1Schema),
     cursors: z.optional(SessionOwnerCursorsV1Schema),
+    // A pre-capacity editor can retain this raw field even when its projected work section is empty.
+    workCapacityV1: z.optional(SessionWorkCapacityV1Schema),
     work: z.optional(SessionOwnerWorkV1Schema),
     system: z.optional(SessionOwnerSystemV1Schema),
   });
@@ -1573,6 +1611,7 @@ export const SessionOwnerCompatibilityViewV1Schema = lazyZodSchema(() => z.stric
   sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
   teamShareStatementV1: z.optional(SessionTeamShareStatementV1Schema),
   gitIdentityKeyV1: z.optional(SessionGitIdentityKeyV1Schema),
+  projectSourceId: SessionSharedMetadataV1Schema.shape.projectSourceId,
   summary: z.optional(SessionSharedSummaryV1Schema),
   agentPresentation: z.optional(SessionSharedAgentPresentationV1Schema),
   externalSessionOperationPresentationV1:
@@ -1605,7 +1644,8 @@ export const SessionOwnerCompatibilityViewV1Schema = lazyZodSchema(() => z.stric
   ...SessionOwnerHistoryV1Schema.shape,
   ...SessionOwnerHandoffV1Schema.shape,
   ...SessionOwnerCursorsV1Schema.shape,
-  ...SessionOwnerCompatibilityFlatWorkShapeV1,
+  ...SessionOwnerCompatibilityFlatWorkV1Schema.shape,
+  workCapacityV1: z.optional(SessionWorkCapacityV1Schema),
   work: z.optional(SessionOwnerPrivateWorkV1Schema),
   ...SessionOwnerSystemV1Schema.shape,
 }).check(z.superRefine((value, context) => {
@@ -1768,19 +1808,30 @@ export function projectSessionSummaryV1(summary: unknown, legacyName?: unknown):
 
 function projectAgentPresentation(
   metadata: UnknownRecord,
+  activeModelId: string | null | undefined,
 ): SessionSharedAgentPresentationV1 | null {
   const explicit = createStoredReadSchema(SessionSharedAgentPresentationV1Schema).safeParse(
     metadata.agentPresentation,
   );
-  if (explicit.success) return explicit.data;
+  const previous = explicit.success ? explicit.data : null;
+  const appliedModel = SessionAppliedModelV1Schema.safeParse(metadata.sessionAppliedModelV1);
+  // The applied-model record is history of an earlier version; what the Session reports now comes first.
+  const modelId = projectSessionObservedControlsV1(metadata)?.model?.id ?? activeModelId
+    ?? (appliedModel.success ? appliedModel.data.modelId : undefined) ?? previous?.modelId;
+  const permissionMode = (typeof metadata.permissionMode === 'string' ? parseSessionPermissionModeAlias(metadata.permissionMode) : null)
+    ?? previous?.permissionMode;
 
   const runtimeDescriptor = readRecord(metadata.runtimeDescriptorV1);
   const legacyRuntimeDescriptor = readRecord(metadata.agentRuntimeDescriptorV1);
   const externalSession = readRecord(metadata.externalSessionV1);
   const directSession = readRecord(metadata.directSessionV1);
   const parsed = SessionSharedAgentPresentationV1Schema.safeParse({
+    ...(previous ?? {}),
+    ...(modelId && modelId.length <= 256 ? { modelId } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     agentId:
-      runtimeDescriptor?.agentId
+      previous?.agentId
+      ?? runtimeDescriptor?.agentId
       ?? legacyRuntimeDescriptor?.agentId
       ?? legacyRuntimeDescriptor?.providerId
       ?? externalSession?.agentId
@@ -1855,8 +1906,8 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     metadata.summary,
     params.sourceMetadataLayoutVersion === 0 ? metadata.name : undefined,
   );
-  const agentPresentation = projectAgentPresentation(metadata);
-  const appliedModel = SessionActiveModelSelectionV2Schema.safeParse(readRecord(metadata.sessionModelsV1)?.activeSelectionV1);
+  const appliedModel = SessionActiveModelSelectionSchema.safeParse(readRecord(metadata.sessionModelsV1)?.activeSelectionV1);
+  const agentPresentation = projectAgentPresentation(metadata, appliedModel.data?.selection.modelId);
   const modelChoiceByOwner = (appliedModel.success && 'connectedAccountSelection' in appliedModel.data)
     || SessionProviderBindingMetadataV1Schema.safeParse(metadata.providerBindingV1).success
     || ConnectedAccountSessionModelSelectionV2Schema.safeParse(metadata.modelSelectionIntentV2).success;
@@ -1868,6 +1919,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
   const sessionTurnProgressV1 = SessionTurnProgressV1Schema.safeParse(metadata.sessionTurnProgressV1);
   const teamShareStatementV1 = SessionTeamShareStatementV1Schema.safeParse(metadata.teamShareStatementV1);
   const gitIdentityKeyV1 = SessionGitIdentityKeyV1Schema.safeParse(metadata.gitIdentityKeyV1);
+  const projectSourceId = SessionSharedMetadataV1Schema.shape.projectSourceId.safeParse(metadata.projectSourceId).data;
   const usageLimitWaitV1 = projectSessionSharedUsageLimitWaitV1(metadata);
   const actionConfirmationsV1 = createStoredReadSchema(SessionActionConfirmationsV1Schema).safeParse(
     metadata.actionConfirmationsV1,
@@ -1897,6 +1949,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     ...(sessionTurnProgressV1.success ? { sessionTurnProgressV1: sessionTurnProgressV1.data } : {}),
     ...(teamShareStatementV1.success ? { teamShareStatementV1: teamShareStatementV1.data } : {}),
     ...(gitIdentityKeyV1.success ? { gitIdentityKeyV1: gitIdentityKeyV1.data } : {}),
+    ...(projectSourceId === undefined ? {} : { projectSourceId }),
     ...(usageLimitWaitV1 ? { usageLimitWaitV1 } : {}),
   });
 }
@@ -1921,6 +1974,43 @@ export function projectSessionOwnerCompatibilityViewV1(
     migrateRetainedSessionMetadataContextV1(params.ownerMetadata),
   );
   return projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata });
+}
+
+/**
+ * Released ACP metadata carries an opaque native id. Configured ACP names the
+ * Account backend, and Goose now names its definition in the built-in ACP Registry.
+ */
+export function projectReleasedConfiguredAcpNativeResumeV1(metadata: UnknownRecord | null) {
+  if (!metadata || metadata.runtimeDescriptorV1 != null || metadata.agentRuntimeDescriptorV1 != null
+    || metadata.externalSessionV1 != null || metadata.directSessionV1 != null) return null;
+  if (metadata.flavor === 'goose') {
+    const transport = normalizeAgentVocabularyRecord(metadata.acpTransportV1, 'provider');
+    if (transport?.v !== 1 || transport.agentId !== 'goose') return null;
+    const nativeResumeIdentity = AgentNativeResumeIdentityV1Schema.safeParse(metadata.nativeResumeIdentityV1
+      ?? { v: 1, vendorResumeId: metadata.gooseSessionId });
+    if (!nativeResumeIdentity.success) return null;
+    const definitionId = readBuiltInAcpRegistryDefinitionIdV1('goose');
+    return {
+      ok: true,
+      nativeResumeIdentityV1: nativeResumeIdentity.data,
+      runtimeDescriptorV1: buildConfiguredAcpAgentSelectionV1(definitionId).runtimeDescriptorV1,
+    } as const;
+  }
+  const flavorBackendId = readLegacyConfiguredAcpBackendId(metadata.flavor);
+  if (!flavorBackendId) return null;
+  const nativeResumeIdentity = AgentNativeResumeIdentityV1Schema.safeParse(metadata.nativeResumeIdentityV1
+    ?? { v: 1, vendorResumeId: metadata.customAcpSessionId });
+  if (!nativeResumeIdentity.success) return null;
+  const nativeResumeIdentityV1 = nativeResumeIdentity.data;
+  const definition = readAcpConfiguredBackendV1FromMetadata(metadata);
+  if (!definition) {
+    return { ok: false, reason: 'configuredAcpResumeDefinitionMissing' } as const;
+  }
+  if (definition.backendId !== flavorBackendId) {
+    return { ok: false, reason: 'configuredAcpResumeDefinitionConflict' } as const;
+  }
+  return { ok: true, nativeResumeIdentityV1,
+    runtimeDescriptorV1: buildConfiguredAcpAgentSelectionV1(definition.backendId).runtimeDescriptorV1 } as const;
 }
 
 /** The containing owner read has already admitted both metadata components. */
@@ -1981,6 +2071,7 @@ export function projectAdmittedSessionOwnerCompatibilityViewV1(
     ...(sharedMetadata.sessionTurnProgressV1 ? { sessionTurnProgressV1: sharedMetadata.sessionTurnProgressV1 } : {}),
     ...(sharedMetadata.teamShareStatementV1 ? { teamShareStatementV1: sharedMetadata.teamShareStatementV1 } : {}),
     ...(sharedMetadata.gitIdentityKeyV1 ? { gitIdentityKeyV1: sharedMetadata.gitIdentityKeyV1 } : {}),
+    ...(sharedMetadata.projectSourceId === undefined ? {} : { projectSourceId: sharedMetadata.projectSourceId }),
     ...(sharedMetadata.summary
       ? { summary: sharedMetadata.summary }
       : {}),
@@ -2029,10 +2120,15 @@ export function projectAdmittedSessionOwnerCompatibilityViewV1(
     ...(sessionWorkStateV1 ? { sessionWorkStateV1 } : {}),
     ...(sessionWorkflowActivityHeadlineV1 ? { sessionWorkflowActivityHeadlineV1 } : {}),
     ...(sessionAgentActivityHeadlineV1 ? { sessionAgentActivityHeadlineV1 } : {}),
+    ...(ownerMetadata.workCapacityV1 ? { workCapacityV1: ownerMetadata.workCapacityV1 } : {}),
     ...(Object.keys(privateWork).length > 0 ? { work: privateWork } : {}),
     ...(ownerMetadata.system ?? {}),
   });
-  return projectSessionMetadataAgentVocabularyWriteCompatibilityV1(canonical);
+  const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(canonical);
+  return projectSessionMetadataAgentVocabularyWriteCompatibilityV1(releasedAcp?.ok
+    ? { ...canonical, runtimeDescriptorV1: releasedAcp.runtimeDescriptorV1,
+        nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1 }
+    : canonical);
 }
 
 const SHARED_ONLY_METADATA_KEYS = new Set([
@@ -2044,6 +2140,7 @@ const SHARED_ONLY_METADATA_KEYS = new Set([
   'sessionTurnProgressV1',
   'teamShareStatementV1',
   'gitIdentityKeyV1',
+  'projectSourceId',
   'usageLimitWaitV1',
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
   'actionConfirmationsV1',
@@ -2107,6 +2204,7 @@ const RELEASED_NATIVE_SESSION_COMPATIBILITY_KEYS = [
 const RUNTIME_OWNER_KEYS = [
   'nativeAgentEnvironmentV1',
   'sideChatUiRouteV1',
+  'tellLeadWhenQuietAfterMs',
   'approvalProfileId',
   'approvalProfileTeamOrGroupDerived',
   'allowedTools',
@@ -2135,6 +2233,9 @@ const RUNTIME_OWNER_KEYS = [
   'sessionRunnerRuntimeV1',
   'sessionPendingQueueHoldV1',
   'sessionExplicitStopV1',
+  'cloudStopAcceptedTurnId',
+  'cloudBrokerStartOperationId',
+  'cloudBrokerStartLaunchV1',
   'providerBindingV1',
   'modelSelectionIntentV1',
   'modelSelectionIntentV2',
@@ -2170,6 +2271,7 @@ const CONNECTED_SERVICE_OWNER_KEYS = [
   'connectedServices',
   'multiProviderPoolPinV1',
   'connectedServicesUpdatedAt',
+  'deferredGuestConnectedAccountSelectionV1',
   'connectedServiceMaterializationIdentityV1',
   'providerAccountUsageRefsV1',
   'connectedServicePendingAuthGroupGenerationsV1',
@@ -2199,7 +2301,6 @@ const WORK_OWNER_KEYS = [
 const SYSTEM_OWNER_KEYS = [
   'attestedContext',
   'sessionCreationCorrespondenceV1',
-  'homeCloudOriginalStartRequestedDefault',
   'placementOrigin',
   'systemSessionV1',
   'hiddenSystemSession',
@@ -2215,6 +2316,28 @@ const CURSOR_OWNER_KEYS = Object.keys(SessionOwnerCursorsV1Schema.shape);
 const REMOVAL_ONLY_OWNER_KEYS = new Set([
   'runtimeActivitySourceClass',
 ]);
+
+/** The raw companion can contribute extensions only within its admitted part. */
+export function projectSessionMetadataRetentionSourceV1(part: 'shared' | 'owner', value: unknown): unknown {
+  const record = readRecord(value);
+  if (!record) return value;
+  const shared = SessionSharedMetadataV1Schema.shape;
+  if (part === 'shared') {
+    const owner = SessionOwnerMetadataV1Schema.shape;
+    const compatibility = SessionOwnerCompatibilityViewV1Schema.shape;
+    return Object.fromEntries(Object.entries(record).filter(([key]) =>
+      // Completed requests within public Agent state are a projection of private Agent state.
+      key !== 'publicAgentState' && (Object.hasOwn(shared, key)
+        || (!Object.hasOwn(owner, key) && !Object.hasOwn(compatibility, key) && !REMOVAL_ONLY_OWNER_KEYS.has(key)))));
+  }
+  const nativeSession = readRecord(record.nativeSession);
+  const fields = Object.fromEntries(Object.entries(record).filter(([key]) => !Object.hasOwn(shared, key)));
+  if (!nativeSession) return fields;
+  // Their stored-read overrides reconcile aliases and remove link data. Reuse
+  // those projections when writing the link rather than restoring removed facts.
+  const { directSessionV1: _direct, externalSessionV1: _external, ...retained } = nativeSession;
+  return { ...fields, nativeSession: retained };
+}
 
 function copyPresentKeys(
   source: UnknownRecord,
@@ -2429,6 +2552,7 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
     'externalSessionV1',
     'directSessionV1',
     'directSessionAttentionV1',
+    'workCapacityV1',
     'work',
   ]);
   const unsupportedFields = storedRead ? [] : Object.keys(metadata)
@@ -2439,11 +2563,12 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
   if (hasReleasedCodexBackendMode && !releasedCodexRuntimeDescriptorV1) {
     unsupportedFields.push('codexBackendMode');
   }
+  const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(metadata);
   const explicitRuntimeDescriptorInput = metadata.runtimeDescriptorV1
     ?? metadata.agentRuntimeDescriptorV1;
   const runtimeDescriptorInput = explicitRuntimeDescriptorInput
     ?? releasedCodexRuntimeDescriptorV1
-    ?? undefined;
+    ?? (releasedAcp?.ok ? releasedAcp.runtimeDescriptorV1 : undefined);
   const runtimeDescriptorV1 = runtimeDescriptorInput === undefined
     ? undefined
     : normalizeOwnerRuntimeDescriptorV1(runtimeDescriptorInput, purpose);
@@ -2483,6 +2608,7 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
     ...(typeof metadata.customAcpSessionId === 'string' && metadata.customAcpSessionId.trim()
       ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: metadata.customAcpSessionId } } : {}),
     ...copyPresentKeys(metadata, NATIVE_SESSION_SCALAR_OWNER_KEYS),
+    ...(releasedAcp?.ok ? { nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1 } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
     ...linkedSessionVariants,
   };
@@ -2707,18 +2833,9 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
   }
   if (metadata.voiceAgentRunV1 !== undefined) {
     const voiceAgentRun = readRecord(metadata.voiceAgentRunV1);
-    const allowedVoiceAgentRunKeys = new Set([
-      'v',
-      'runId',
-      'backendId',
-      'backendTarget',
-      'resumeHandle',
-      'updatedAtMs',
-      'transcriptContractVersion',
-      'welcomedEpoch',
-      'streamId',
-    ]);
-    if (!voiceAgentRun || !hasOnlyKeys(voiceAgentRun, allowedVoiceAgentRunKeys)) {
+    if (!voiceAgentRun || Object.keys(voiceAgentRun).some(
+      (key) => key !== 'streamId' && !Object.hasOwn(SessionOwnerVoiceAgentRunV1Schema.shape, key),
+    )) {
       unsupportedFields.push('voiceAgentRunV1');
     } else {
       const canonicalVoiceAgentRun =
@@ -2771,6 +2888,12 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
   const ownerMetadata: Record<string, unknown> = {
     v: SESSION_OWNER_METADATA_VERSION_V1,
   };
+  if (metadata.workCapacityV1 !== undefined) {
+    const schema = storedRead ? createStoredReadSchema(SessionWorkCapacityV1Schema) : SessionWorkCapacityV1Schema;
+    const parsed = schema.safeParse(metadata.workCapacityV1);
+    if (parsed.success) ownerMetadata.workCapacityV1 = parsed.data;
+    else unsupportedFields.push('workCapacityV1');
+  }
   for (const [category, schema, input] of categoryInputs) {
     if (Object.keys(input).length === 0) continue;
     const parsed = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input);
@@ -2814,8 +2937,11 @@ export function writeSessionApprovalReviewerOverrideV1<T extends Record<string, 
 
 export function createPlainSessionOwnerMetadataEnvelopeV1(
   ownerMetadata: SessionOwnerMetadataV1,
+  retainedOwnerMetadata?: SessionOwnerMetadataV1,
 ): Extract<SessionOwnerMetadataEnvelopeV1, { t: 'plain' }> {
-  return { t: 'plain', v: SessionOwnerMetadataV1Schema.parse(ownerMetadata) };
+  const validated = SessionOwnerMetadataV1Schema.parse(ownerMetadata);
+  // Only an edit of stored data supplies retained fields. Home still admits the whole plain request.
+  return { t: 'plain', v: retainedOwnerMetadata ?? validated };
 }
 
 export function encodeSessionOwnerMetadataEnvelopeV1(

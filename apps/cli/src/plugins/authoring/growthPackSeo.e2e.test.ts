@@ -323,7 +323,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     robotsRedirect = '/rebound-robots';
     const lookups = lookup.mock.calls.length;
     lookup.mockResolvedValueOnce(publicAnswer).mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
-    await expect(action(ids.crawlRun, { siteId })).resolves.toMatchObject({ state: 'failed', pagesTotal: 0 });
+    await expect(action(ids.crawlRun, { siteId })).rejects.toMatchObject({ code: 'inconclusive' });
     expect(lookup.mock.calls.length - lookups).toBe(1);
 
     const now = Date.now();

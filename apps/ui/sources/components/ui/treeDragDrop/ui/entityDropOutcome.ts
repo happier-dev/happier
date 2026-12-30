@@ -84,8 +84,15 @@ function describeWidgetAdmissionPending(verdict: HappierDropVerdict): HappierRel
         ? { tone: 'refused', title: t('entityDragDrop.settled.pendingTitle'), detail: t('entityDragDrop.settled.pendingDetail') } : null;
 }
 
+/** Board saves retain this outcome and provide the Retry action on the Board. */
+function hasBoardSaveFeedback(verdict: HappierDropVerdict): boolean {
+    return verdict.phase === 'settled' && verdict.outcome?.status === 'unknown'
+        && verdict.outcome.reason.code === 'board_write_unknown';
+}
+
 /** The release preview for the drag owner's verdict, in Happier's words. */
 export function describeEntityDropOutcome(verdict: HappierDropVerdict, itemTitle: string | null = null): HappierReleaseOutcome | null {
+    if (hasBoardSaveFeedback(verdict)) return null;
     return describeWidgetAdmissionPending(verdict) ?? describeHappierDropOutcome(verdict, vocabulary(verdict), itemTitle);
 }
 
@@ -104,6 +111,7 @@ export function useEntityDropOutcome(verdict: EntityDragDropSnapshot | null, ite
 
 /** A released refusal or unconfirmed dispatch, as the source row keeps it. */
 export function describeEntityDropSettled(verdict: HappierDropVerdict, itemTitle: string | null = null) {
+    if (hasBoardSaveFeedback(verdict)) return null;
     const words = vocabulary(verdict);
     const settled = describeHappierSettledDrop(verdict, words, itemTitle);
     if (settled) return settled;

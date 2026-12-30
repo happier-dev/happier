@@ -17,8 +17,10 @@ import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/ses
 import { SessionStoredMessageContentSchema} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -27,6 +29,7 @@ import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
+import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
 import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome } from './newSessionScreenModelTestHelpers';
@@ -171,7 +174,6 @@ function createRetryParams(settings: Settings, overrides: Partial<CreateSessionP
     setIsResumeSupportChecking: vi.fn(),
     selectedProfileId: null,
     profileMap: new Map(),
-    recentMachinePaths: [],
     agentType: 'codex',
     permissionMode: 'default',
     modelMode: 'default',
@@ -243,8 +245,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
       authoredAgentChoice: { kind: 'role' as const, roleId: 'reviewer' },
     };
     const params = createRetryParams(storageState.settings, { authoringDraft });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
     const hook = await renderHook(() => useCreateNewSession(params), {
@@ -254,6 +256,39 @@ describe('useCreateNewSession (embedded new chat)', () => {
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
       expect(executeSpawnAction.mock.calls[0]?.[0]).toMatchObject({ roleId: 'reviewer' });
     } finally { await hook.unmount(); }
+  });
+
+  it('keeps a staged This session Once when its shown time passes before Send', async () => {
+    const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
+    const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { buildNewSessionInitialAutomation } = await import('../modules/newSessionAutomationWhen');
+    const { readScheduleWhen } = await import('@/components/workflows/triggers/sessionTriggerForm');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const shownAt = Date.now() + 60_000;
+    const staged = buildNewSessionInitialAutomation(readScheduleWhen({ kind: 'once', scheduledAt: shownAt }), 'Check again');
+    if (!staged) throw new Error('Expected the staged Once');
+    const authoringDraft = {
+      ...buildNewSessionAuthoringDraftFromTempData({ prompt: 'Review the document', directory: '/tmp', agentType: 'codex' }),
+      initialTriggers: [staged],
+    };
+    const params = createRetryParams(storageState.settings, { authoringDraft });
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
+    }));
+    const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(shownAt + 1);
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(executeSpawnAction).not.toHaveBeenCalled();
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'sessionsList.reminders.futureTimeRequired');
+      expect(params.authoringDraft?.initialTriggers).toEqual([staged]);
+    } finally {
+      clock.mockRestore();
+      await hook.unmount();
+    }
   });
 
   it.each([['persisted', undefined], ['direct', 'direct']] as const)(
@@ -269,8 +304,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
       selectedProfileId, authoringDraft, directoryKind: 'managed', inheritsPresetDirectory: true,
       transcriptStorage: shown, promptStore: createNewSessionPromptStore('Summarize the document'),
     });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
     const hook = await renderHook(() => useCreateNewSession(params), {
@@ -293,9 +328,9 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const selectedProfileId = 'builtin:work';
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     // Nobody picked it for this draft; it runs through a connected Provider.
-    const modelSelection = { v: 1 as const, updatedAt: 1, ref: {
-      agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7',
-    } };
+    const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+      source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7',
+    } });
     const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({
       directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId, modelSelection,
     });
@@ -304,8 +339,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
       startDefaultsLeaveOpen: { agent: chosen !== 'the Agent', model: chosen !== 'the model' },
       promptStore: createNewSessionPromptStore('Summarize the document'),
     });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
     const hook = await renderHook(() => useCreateNewSession(params), {
@@ -330,8 +365,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const recordAssociationKey = deriveSessionRecordAssociationKeyV1({
       accountId: 'account-a', record: { kind: 'workflow', id: 'opaque-record-id' },
     });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = {
       ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }),
@@ -496,7 +531,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
   it.each([
     { label: 'direct create result', createResult: 'direct', encryptionMode: 'plain' },
     { label: 'recovered create result', createResult: 'recovered', encryptionMode: 'plain' },
-    { label: 'cold E2EE worker startup failure', createResult: 'direct', encryptionMode: 'e2ee' },
+    { label: 'encrypted Session', createResult: 'direct', encryptionMode: 'e2ee' },
   ] as const)('admits a host-bound machine and sends once through canonical custody ($label)', async ({ createResult, encryptionMode }) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy } = await setupHarness();
     const { createEmbedSessionRuntime } = await import('@/embed/runtime/createEmbedSessionRuntime');
@@ -509,7 +544,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const sessionDataKey = new Uint8Array(32).fill(61);
     const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
-      suite: 'legacy',
+      suite: 'other', kem: await loadXWingDraft11(),
       dataKey: sessionDataKey,
       recipientPublicKey: decodeBase64(embedEncryption.embedPublicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(62),
@@ -526,26 +561,6 @@ describe('useCreateNewSession (embedded new chat)', () => {
           writer.removeSessionEncryption('embed-created');
           return ciphertext;
         })();
-    const stalledWorkers: Array<{ terminated: boolean }> = [];
-    if (encryptionMode === 'e2ee') {
-      class StalledStartupWorker {
-        onmessage: ((event: MessageEvent) => void) | null = null;
-        onerror: ((event: ErrorEvent) => void) | null = null;
-        onmessageerror: (() => void) | null = null;
-        terminated = false;
-        constructor() { stalledWorkers.push(this); }
-        postMessage() {}
-        terminate() { this.terminated = true; }
-      }
-      vi.stubGlobal('Worker', StalledStartupWorker);
-      // The embedded frame is a browser surface: bind its Web Worker explicitly, since the test
-      // runtime's Platform is not the frame's.
-      const { createNativeCryptoWorker: createWebCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/nativeCryptoWorker.web');
-      embedEncryption.encryption.configureNativeCryptoWorker({
-        worker: createWebCryptoWorker(),
-        routing: { mode: 'auto', minPayloadBytes: 0, timeoutMs: 100 },
-      });
-    }
     const creationSelf = AccountApiTokenSelfV1Schema.parse({
       accountId: 'account-a', accountEncryptionMode: encryptionMode,
       credentialId: '00000000-0000-4000-8000-000000000001', parentTokenId: null, expiresAt: null,
@@ -765,7 +780,6 @@ describe('useCreateNewSession (embedded new chat)', () => {
     if (encryptionMode === 'e2ee') {
       expect(pendingRequests[0]).toEqual(expect.objectContaining({ ciphertext: expect.any(String) }));
       expect(pendingRequests[0]?.ciphertext).not.toBe('');
-      expect(stalledWorkers).toEqual([expect.objectContaining({ terminated: true })]);
     }
     expect(handedOffPendingLocalIds).toEqual([firstTurnLocalId]);
     expect(runtimeNavigatePendingLocalIds).toEqual([firstTurnLocalId]);

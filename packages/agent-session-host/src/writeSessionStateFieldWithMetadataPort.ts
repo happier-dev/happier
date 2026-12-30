@@ -68,7 +68,6 @@ export async function writeSessionStateFieldWithMetadataPort<F extends SessionSt
     value: params.value,
     reason: params.reason,
     metadataReason: params.metadataReason,
-    mirrorToProvider: false,
   });
   return result.ok;
 }

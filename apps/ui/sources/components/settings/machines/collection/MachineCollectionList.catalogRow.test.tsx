@@ -111,7 +111,9 @@ it.each([false, true])('gives the machine its identity glyph and whole name row 
     expect(screen.getTextContent()).not.toContain('allMachines.rowTitle');
 });
 
-it.each([true, false])('leaves a shared machine its whole row: the group names the owner (online: %s)', async active => {
+it.each([
+    { active: true, locked: false }, { active: false, locked: false }, { active: true, locked: true },
+])('leaves a shared machine its whole row: the group names the owner (online: $active, locked: $locked)', async ({ active, locked }) => {
     await home.reset();
     const profileId = await home.addHome({
         name: 'Studio Home', serverUrl: 'https://studio.example',
@@ -128,13 +130,16 @@ it.each([true, false])('leaves a shared machine its whole row: the group names t
         id: `shared-${active}`, active, activeAt: active ? Date.now() : 0, isShared: true,
         access: { custodian: { accountId: 'owner', displayName: 'Rowan' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
         metadata: { ...createMachineFixture().metadata!, displayName: 'Render box', host: 'render.internal', platform: 'linux' },
+        ...(locked ? { metadata: null, availability: { kind: 'locked', reason: 'recipient_encryption_incompatible' } } : {}),
     } as Parameters<typeof createMachineFixture>[0])]);
     const screen = await renderScreen(<MachineCollectionRail />);
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Render box'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(locked ? 'machine.lockedReason.accountNotEncrypted' : 'Render box'));
     const row = screen.tree.findAll(node => typeof node.type !== 'string'
         && node.props.testID === `settings.machines.row.${profileId}.shared-${active}` && 'title' in node.props)[0]!;
     expect(screen.getTextContent()).toContain('machines.destinations.shared');
     expect(row.props.detail).toBe(active ? undefined : 'machineDetailPage.offline');
+    // Why a machine can't be used is a sentence: it stands under the name instead of taking the name's room.
+    expect(row.props.subtitle).toBe(locked ? 'machine.lockedReason.accountNotEncrypted' : undefined);
     expect(row.props.accessibilityLabel).toContain('machines.destinations.owner');
 });
 
@@ -214,9 +219,9 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
     const silentRow = screen.tree.findAll(node => typeof node.type !== 'string'
         && node.props.testID === `settings.machines.row.${profileId}.silent-machine` && 'title' in node.props)[0]!;
     expect(silentRow.props.subtitle).toBeUndefined();
-    // The full rail owns section presence, fleet attention and Pool lifecycle presence.
+    // The full rail owns section presence, fleet attention, Pool lifecycle and the Updates badge.
     // A row must add no singleton presence reader; released setup attachments do not count as live work.
-    expect(liveSubscriptions.size).toBe(3);
+    expect(liveSubscriptions.size).toBe(4);
     commits.mockClear();
     const { act } = await import('react-test-renderer');
     const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');

@@ -1,5 +1,8 @@
+import { hasAgentCliOverride } from '../plugins/contributions/agentCliMetadata.js';
 import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
-import { AIBackendProfileSchema } from './backendProfileSchema.js';
+import { AIBackendProfileSchema, buildBackendProfileSchema } from './backendProfileSchema.js';
+import { EnvironmentVariableSchema, ProfileActionEnvironmentVariableV1Schema } from './environmentVariables.js';
+import { PROVIDER_MIGRATION_SOURCE_PROFILE_IDS } from './builtInBackendProfiles.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import {
   projectHistoricalBuiltInAiLaunchProfileV1,
@@ -8,7 +11,7 @@ import {
   type HistoricalAiBackendProfileV1,
 } from './historicalCompatibilityV1.js';
 export { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilityV1.js';
-import { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
+import { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema, buildStoredLaunchProfileBodySchema, type LaunchProfileV2 } from './v2/schema.js';
 import type { ProviderSettingsMigrationStateV1 } from '../providers/settings/v1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { LaunchProfileArtifactReferenceV1Schema, readLaunchProfileArtifactV1, readLaunchProfileArtifactForReferenceCensusV1 } from '../launchProfiles/launchProfileArtifactV1.js';
@@ -43,7 +46,11 @@ export type AiLaunchProfileSourceV1 = Readonly<{
 type OpenedPresetV1 = LaunchProfileV2 & AiLaunchProfileSourceV1 & Readonly<{ isBuiltIn?: true }>;
 export type AiLaunchProfile = (HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1) | OpenedPresetV1;
 
-function buildAiLaunchProfileProjectionV1() {
+function buildAiLaunchProfileProjectionV1<
+  Variable extends typeof EnvironmentVariableSchema | typeof ProfileActionEnvironmentVariableV1Schema,
+>(variable: Variable) {
+  const legacy = buildBackendProfileSchema(variable);
+  const preset = buildStoredLaunchProfileBodySchema(variable);
   const source = {
     artifactId: z.optional(LaunchProfileArtifactReferenceV1Schema.shape.artifactId),
     secretBindings: z.optional(z.readonly(ProfileSecretBindingsV1Schema)),
@@ -53,37 +60,59 @@ function buildAiLaunchProfileProjectionV1() {
     profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   };
   return {
-    legacy: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(AIBackendProfileSchema, { ...source,
+    legacy: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(legacy, { ...source,
       startsAs: z.optional(SessionPresetStartsAsV1Schema),
       capabilitySelection: SessionSetupBodyV1Schema.shape.capabilitySelection,
       codingPromptBehaviorV1: z.optional((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(HistoricalCodingPromptBehaviorProfileOverrideV1Schema._zod.def.innerType)),
       codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     })),
-    preset: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(StoredLaunchProfileV2Schema, { ...source, isBuiltIn: z.optional(z.literal(true)) })),
+    preset: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(preset, { ...source, isBuiltIn: z.optional(z.literal(true)) })),
   };
 }
 
 /** Opened public results are closed; retained attachments remain readable during conversion. */
-export const AiLaunchProfileV1Schema = lazyZodSchema(() => {
-  const { legacy, preset } = buildAiLaunchProfileProjectionV1();
+function buildOpenedLaunchProfileSchema<
+  Variable extends typeof EnvironmentVariableSchema | typeof ProfileActionEnvironmentVariableV1Schema,
+>(variable: Variable) {
+  const { legacy, preset } = buildAiLaunchProfileProjectionV1(variable);
   const retained = {
     promptStack: z.optional(z.readonly(z.array(PromptStackEntryV1Schema))),
     skillSeeds: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
   };
   return z.union([z.safeExtend(legacy, retained), z.safeExtend(preset, retained)]);
-});
+}
+
+export const AiLaunchProfileV1Schema = lazyZodSchema(() =>
+  buildOpenedLaunchProfileSchema(EnvironmentVariableSchema));
+export const AiLaunchProfileActionReadV1Schema = lazyZodSchema(() =>
+  buildOpenedLaunchProfileSchema(ProfileActionEnvironmentVariableV1Schema));
 
 /** Existing editors can save projected bodies with their original identity and revision. */
 export const AiLaunchProfileSaveV1Schema = lazyZodSchema(() => {
-  const { legacy, preset } = buildAiLaunchProfileProjectionV1();
+  const { legacy, preset } = buildAiLaunchProfileProjectionV1(ProfileActionEnvironmentVariableV1Schema);
   return z.union([legacy, preset]);
 });
+export type AiLaunchProfileSaveV1 = z.output<typeof AiLaunchProfileSaveV1Schema>;
 
-export function isLaunchProfileV2(profile: AiLaunchProfile): profile is LaunchProfileV2 {
+export function isLaunchProfileV2<T extends AiLaunchProfile | AiLaunchProfileSaveV1>(
+  profile: T,
+): profile is Extract<T, { v: typeof SESSION_PRESET_BODY_VERSION }> {
   return 'v' in profile && profile.v === SESSION_PRESET_BODY_VERSION;
 }
 
 type ArtifactProfileSource = AiLaunchProfileSourceV1;
+export function presetNamesAgentProgram(profile: AiLaunchProfile | undefined, agentId: string): boolean {
+  if (!profile) return false;
+  const entries = isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables;
+  return hasAgentCliOverride(agentId, key => {
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index]!;
+      if (entry.name === key) return entry.value;
+    }
+    return undefined;
+  });
+}
+
 export type AiLaunchProfileCollectionEntry =
   | (Readonly<{ kind: 'legacy'; profile: HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1; raw: unknown }> & ArtifactProfileSource)
   | (Readonly<{ kind: 'slim'; profile: OpenedPresetV1; raw: unknown }> & ArtifactProfileSource)
@@ -107,6 +136,18 @@ export function isBuiltInAiLaunchProfileV1(profile: Readonly<{
   artifactId?: string;
 }>): boolean {
   return profile.isBuiltIn === true && profile.artifactId === undefined;
+}
+
+/** These built-ins remain executable while their legacy source is still in use. */
+export function readLegacyProviderBuiltInProfilesV1(
+  sourceIds: ReadonlySet<string>,
+  completedSourceIds?: ReadonlySet<string>,
+): HistoricalAiBackendProfileV1[] {
+  return PROVIDER_MIGRATION_SOURCE_PROFILE_IDS.flatMap((id) => {
+    if (!sourceIds.has(id) || completedSourceIds?.has(id)) return [];
+    const profile = getHistoricalBuiltInAiLaunchProfileV1(id);
+    return profile ? [projectHistoricalBuiltInAiLaunchProfileV1(profile)] : [];
+  });
 }
 
 /** Entity enablement owns its row; only a builtin without membership reads Settings. */
@@ -338,11 +379,10 @@ export function readAiLaunchProfileRecords(raw: readonly unknown[], options?: Re
     else entries.push({ ...entry, raw: value, profile: { ...entry.profile, ...source }, ...source });
   });
   if (options?.includeShared) {
-    const shared = readAiLaunchProfileCollection([], { artifactsById: options.artifactsById, includeShared: true });
+    const artifactsById = new Map([...options.artifactsById].filter(([, resource]) => !referencedArtifactIds.has(resource.artifactId)));
+    const shared = readAiLaunchProfileCollection([], { artifactsById, includeShared: true });
     diagnostics.push(...shared.diagnostics.map(diagnostic => ({ ...diagnostic, index: raw.length + diagnostic.index })));
-    for (const entry of shared.entries) {
-      if (entry.kind !== 'opaque' && entry.artifactId && !referencedArtifactIds.has(entry.artifactId)) entries.push(entry);
-    }
+    for (const entry of shared.entries) if (entry.kind !== 'opaque') entries.push(entry);
   }
   return { raw, entries, diagnostics };
 }

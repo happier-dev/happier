@@ -157,7 +157,8 @@ export async function executeWorkflowDiscussionRoundProjectV1(input: unknown, co
       visited.add(row.index.id);
       if (row.progress.blockKind === 'step') descendants.push(row);
       else if (row.progress.blockKind === 'loop' || row.progress.blockKind === 'parallel'
-        || row.progress.blockKind === 'if' || row.progress.blockKind === 'workflow') parents.push(row.index.id);
+        || row.progress.blockKind === 'if' || row.progress.blockKind === 'workflow'
+        || row.progress.blockKind === 'group') parents.push(row.index.id);
     }
   }
   descendants.sort((left, right) => BigInt(left.index.sequence) < BigInt(right.index.sequence) ? -1

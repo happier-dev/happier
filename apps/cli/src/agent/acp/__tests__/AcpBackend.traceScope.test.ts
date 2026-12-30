@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
@@ -54,7 +54,9 @@ it.each(['0', '1'])('captures only enabled hosted Sessions in their trace direct
             await waitForFileToContain(join(cwd, 'acp.stdin.raw'), 'initialize', { timeoutMs: 2000 });
             await waitForFileToContain(join(cwd, 'acp.stdout.raw'), sessionId, { timeoutMs: 2000 });
             if (sessionId === 'trace-file') {
-              await waitForFileToContain(join(cwd, 'acp.stdout.dropped.jsonl'), `later-marker-${sessionId}`, { timeoutMs: 2000 });
+              const droppedOutputPath = join(cwd, 'acp.stdout.dropped.jsonl');
+              await waitForFileToContain(droppedOutputPath, `later-marker-${sessionId}`, { timeoutMs: 2000 });
+              if (process.platform !== 'win32') expect(statSync(droppedOutputPath).mode & 0o777).toBe(0o600);
             } else { expect(existsSync(join(cwd, 'acp.stdout.dropped.jsonl'))).toBe(false); }
           } finally { await backend.dispose(); }
         });

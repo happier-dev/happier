@@ -23,7 +23,7 @@ function createBinding(serverId: string, accountId: string): ServerCredentialAcc
         revision: 1,
         isCurrent: () => true,
         onRetire: () => ({ dispose: () => {} }),
-    } as unknown as ServerCredentialAccountScopeBinding;
+    };
 }
 
 describe('useSessionSearchInventory', () => {
@@ -51,13 +51,8 @@ describe('useSessionSearchInventory', () => {
             },
         });
 
-        const hook = await renderHook(
-            (props: { bindings: readonly ServerCredentialAccountScopeBinding[]; discover: boolean; discoverHydrated: boolean }) =>
-                useSessionSearchInventory({
-                    bindings: props.bindings,
-                    discover: props.discover,
-                    discoverHydrated: props.discoverHydrated,
-                }),
+        const hook = await renderHook<ReturnType<typeof useSessionSearchInventory>, Parameters<typeof useSessionSearchInventory>[0]>(
+            useSessionSearchInventory,
             { initialProps: { bindings: [], discover: false, discoverHydrated: false } },
         );
 
@@ -85,13 +80,8 @@ describe('useSessionSearchInventory', () => {
         });
         const bindingB = createBinding('home-b', 'account-b');
 
-        const hook = await renderHook(
-            (props: { bindings: readonly ServerCredentialAccountScopeBinding[]; discover: boolean; discoverHydrated: boolean }) =>
-                useSessionSearchInventory({
-                    bindings: props.bindings,
-                    discover: props.discover,
-                    discoverHydrated: props.discoverHydrated,
-                }),
+        const hook = await renderHook<ReturnType<typeof useSessionSearchInventory>, Parameters<typeof useSessionSearchInventory>[0]>(
+            useSessionSearchInventory,
             { initialProps: { bindings: [bindingB], discover: true, discoverHydrated: false } },
         );
 

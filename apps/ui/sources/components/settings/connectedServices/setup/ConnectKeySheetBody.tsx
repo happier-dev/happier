@@ -15,8 +15,12 @@ import { ConnectedServiceSetupFlowActions } from './ConnectedServiceSetupFlowBod
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
+import type { ConnectSheetKeyRequest } from './ConnectedServiceSetupModal';
 
 type KeyMode = 'new' | 'saved';
+type KeyChoice = Readonly<{ kind: 'connected' | 'selected'; secretRef: string }>;
+type BindingFailure = Extract<Awaited<ReturnType<NonNullable<ConnectSheetKeyRequest['commitBinding']>>>, { ok: false }>;
 
 /**
  * The Connect sheet's body for a bare key (an API key, a token, a secret): New key | Saved key.
@@ -45,9 +49,8 @@ export function ConnectKeySheetBody(
     guide?: ConnectedAccountGuideContent | null;
     /** The primary's words for a requested key ("Save key"); a bare secret keeps "Save secret". */
     submitLabel?: string;
-    onResult: (
-      result: Readonly<{ kind: 'connected' | 'selected'; secretRef: string }>,
-    ) => void;
+    commitBinding?: ConnectSheetKeyRequest['commitBinding'];
+    onResult: (result: KeyChoice) => void;
     onCancel: () => void;
   }>,
 ) {
@@ -59,6 +62,28 @@ export function ConnectKeySheetBody(
   const [chosenMode, setChosenMode] = React.useState<KeyMode | null>(null);
   const mode: KeyMode = !hasSaved ? 'new' : (chosenMode ?? props.initialMode);
   const [chosenRef, setChosenRef] = React.useState<string | null>(null);
+  const [binding, setBinding] = React.useState<Readonly<{
+    choice: KeyChoice;
+    failure: BindingFailure | null;
+  }> | null>(null);
+  const bindingInFlight = React.useRef(false);
+
+  const accept = async (choice: KeyChoice) => {
+    if (!props.commitBinding) {
+      props.onResult(choice);
+      return;
+    }
+    if (bindingInFlight.current) return;
+    bindingInFlight.current = true;
+    setBinding({ choice, failure: null });
+    try {
+      const result = await props.commitBinding(choice.secretRef);
+      if (result.ok) props.onResult(choice);
+      else setBinding({ choice, failure: result });
+    } finally {
+      bindingInFlight.current = false;
+    }
+  };
   const selectedRef =
     chosenRef ??
     (linkable.some((entry) => entry.ref === props.preselected)
@@ -89,6 +114,34 @@ export function ConnectKeySheetBody(
             `/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.scope!.serverId)}`,
           )
       : undefined;
+
+  if (binding) {
+    const failed = binding.failure;
+    const failure = failed?.error ? presentProviderError(failed.error) : null;
+    return (
+      <View style={styles.body}>
+        <SurfaceStateCard
+          size="line"
+          kind={failed ? 'error' : 'loading'}
+          title={t(failed ? (failure?.titleKey ?? 'settingsProviders.errors.saveFailedTitle') : 'common.loading')}
+          lineLayout={failed ? 'cause' : undefined}
+          reason={failed ? t(failure?.descriptionKey ?? 'settingsProviders.errors.saveFailedDescription') : undefined}
+          diagnosticCode={failure?.context.failureCause?.errorCode ?? failed?.error?.code}
+        />
+        {failed ? (
+          <ConnectedServiceSetupFlowActions
+            onCancel={props.onCancel}
+            cancelTestID="connect-key-sheet:cancel"
+            primary={{
+              testID: 'connect-key-sheet:bind-retry',
+              label: t('common.retry'),
+              onPress: () => { void accept(binding.choice); },
+            }}
+          />
+        ) : null}
+      </View>
+    );
+  }
 
   if (props.loading) {
     // The opening decision waits for the catalog; the line holds the body's place meanwhile.
@@ -154,9 +207,7 @@ export function ConnectKeySheetBody(
             requestApproval={approval.requestApproval}
             onOpenApproval={openApproval}
             onCancel={props.onCancel}
-            onCreated={(ref) =>
-              props.onResult({ kind: 'connected', secretRef: ref })
-            }
+            onCreated={(secretRef) => { void accept({ kind: 'connected', secretRef }); }}
           />
         </ScrollView>
       ) : (
@@ -177,7 +228,7 @@ export function ConnectKeySheetBody(
                 : t('connectedServicesSetup.keySaved'),
               disabled: !selected,
               onPress: () => {
-                if (selected) props.onResult({ kind: 'selected', secretRef: selected.ref });
+                if (selected) void accept({ kind: 'selected', secretRef: selected.ref });
               },
             }}
           />

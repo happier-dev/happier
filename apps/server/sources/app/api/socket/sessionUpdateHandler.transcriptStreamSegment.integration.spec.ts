@@ -12,11 +12,6 @@ vi.mock("@/app/monitoring/metrics/index", () => ({
     websocketEventsCounter: { inc: websocketEventsCounterInc },
 }));
 
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: {
-        isSessionValid: vi.fn(async () => true),
-    },
-}));
 
 vi.mock("@/app/session/sessionWriteService", () => ({
     createSessionMessage: vi.fn(async () => ({ ok: false, error: "not-implemented" })),
@@ -33,13 +28,7 @@ vi.mock("@/app/session/messageContent/normalizeIncomingSessionMessageContent", (
 }));
 
 
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    scheduleTrackedSessionBadgeRefresh: vi.fn(async () => {}),
-}));
 
-vi.mock("@/app/activity/accountActivityBadge", () => ({
-    didSessionActivityBadgeSignalChange: vi.fn(() => false),
-}));
 
 
 

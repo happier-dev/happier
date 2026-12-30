@@ -17,10 +17,16 @@ import {
 } from '@/api/client/serverHttpBaseUrl';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
-async function withResolvedSessionInput(actionId: string, input: unknown, sessionId: string): Promise<unknown> {
+/** The named Session supplies what its own Agent's tools would: its id, and its Machine and folder where the Action defaults to them. */
+async function withResolvedSessionInput(actionId: string, given: unknown, sessionId: string,
+  location: Readonly<{ machineId?: string | null; rootPath?: string | null }>): Promise<unknown> {
+  const { bindContextualActionToolInput } = await import('@happier-dev/protocol/actions/actionToolContext');
+  const input = bindContextualActionToolInput({ actionId, input: given,
+    context: { defaultSessionMachineId: location.machineId, defaultSessionRootPath: location.rootPath } });
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return input;
   }
@@ -104,7 +110,7 @@ export async function cmdSessionActionsExecute(
       await printJsonEnvelope({ ok: false, kind: 'session_actions_execute', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 
@@ -116,6 +122,7 @@ export async function cmdSessionActionsExecute(
   let sessionId: string;
   let executor: CliActionExecutorLike;
   let approvalContext: ActionExecutorContext = { serverId };
+  let location: Readonly<{ machineId?: string | null; rootPath?: string | null }> = {};
   if (!credentials) {
     const { executeSessionMcpAction } = await import('@/cli/commands/toolsSessionMcp');
     sessionId = idOrPrefix;
@@ -132,15 +139,17 @@ export async function cmdSessionActionsExecute(
     });
     const sessionTarget = await patExecutor.resolveSessionTarget(idOrPrefix);
     if (!sessionTarget.ok) {
+      const failure = projectCliActionFailure({ errorCode: sessionTarget.code,
+        ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) });
       if (json) {
         await printJsonEnvelope({
           ok: false,
           kind: 'session_actions_execute',
-          error: { code: sessionTarget.code, ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) },
+          error: failure,
         });
         return;
       }
-      throw new Error(sessionTarget.code);
+      throw new Error(failure.message ?? failure.code);
     }
     sessionId = sessionTarget.sessionId;
     executor = patExecutor;
@@ -182,23 +191,24 @@ export async function cmdSessionActionsExecute(
       }),
     );
     if (!sessionTarget.ok) {
+      const failure = projectCliActionFailure({ errorCode: sessionTarget.code,
+        ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) });
       if (json) {
         await printJsonEnvelope({
           ok: false,
           kind: 'session_actions_execute',
-          error: { code: sessionTarget.code, ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) },
+          error: failure,
         });
         return;
       }
-      throw new Error(sessionTarget.code);
+      throw new Error(failure.message ?? failure.code);
     }
     sessionId = sessionTarget.sessionId;
-    const locality = readSessionOwnerLocality({
-      metadata: tryDecryptSessionOwnerMetadataView({ credentials,
-        accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-        rawSession: sessionTarget.rawSession }),
-      rawSession: sessionTarget.rawSession,
-    });
+    const metadata = tryDecryptSessionOwnerMetadataView({ credentials,
+      accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+      rawSession: sessionTarget.rawSession });
+    const locality = readSessionOwnerLocality({ metadata, rawSession: sessionTarget.rawSession });
+    location = { machineId: locality?.machineId, rootPath: typeof metadata?.path === 'string' ? metadata.path : null };
     approvalContext = await enrichCliActionApprovalContext({
       context: approvalContext,
       machineId: locality?.machineId,
@@ -223,6 +233,7 @@ export async function cmdSessionActionsExecute(
     actionId,
     parseInputJsonOrThrow(readFlagValue(argv, '--input-json')),
     sessionId,
+    location,
   );
   const actionRes = await executor.execute(
     actionId as ActionId,
@@ -257,7 +268,7 @@ export async function cmdSessionActionsExecute(
       ? `Retry with --action-request-id ${effectiveActionRequestId} --resume-action-request.`
       : '';
     const { message, ...failureFields } = projected;
-    throw Object.assign(new Error(formatCliActionFailureText(message, failure, { suffix: retryHint })), failureFields);
+    throw Object.assign(new Error(formatCliActionFailureText(message, failure, { actionId, suffix: retryHint })), failureFields);
   }
 
   const successPayload = actionRes.result;

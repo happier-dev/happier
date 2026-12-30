@@ -60,13 +60,21 @@ import {
 import {
     createRunnerDaemonPluginServicesHost,
     createRunnerDaemonPluginServicesPreparationError,
+    projectRunnerDaemonPluginServiceOperationFailure,
     projectRunnerDaemonPluginServicesFailure,
     projectRunnerDaemonPluginServicesFailureDiagnostic,
     type RunnerDaemonCurrentGlobalExternalSessionsOwner,
     type RunnerDaemonCurrentGlobalMcpOwner,
 } from './runnerDaemonPluginServicesHost';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
+import { createPluginExternalSessionsAdapter } from '@/session/external/pluginExternalSessionsAdapter';
+import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
+import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
+import { createGrokExternalSessionsContribution } from '../../../../../packages/plugins/grok/src/agent/externalSessions/contribution';
+import { createGrokNativeHistoryFixture } from '../../../../../packages/plugins/grok/src/agent/externalSessions/__fixtures__/grokNative.test-support';
 import { createServer, request as requestHttp, type Server } from 'node:http';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
@@ -89,7 +97,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 
@@ -313,6 +321,7 @@ it('delivers admitted download bytes through the runner bridge and preserves cus
                 await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
                 return { success: false, status: 'cancelled', errorCode: 'cancelled', error: 'Receiver cancelled.' };
             }
+            if (typeof input.bytes === 'function') throw new Error('This fixture delivers whole bytes.');
             await new Promise<void>(resolve => { finishDelivery = resolve; });
             await writeFile(join(directory, input.name), input.bytes);
             return { success: true, status: 'completed', transferId: 'transfer-1',
@@ -629,7 +638,7 @@ describe('runner daemon PluginServices host', () => {
         const turn = new AbortController();
         const encoder = new TextEncoder();
         const token = 'synthetic-requester-stream-token';
-        let upstreamSignal: AbortSignal | undefined;
+        let upstreamSignal: NonNullable<RequestInit['signal']> | undefined;
         let releaseUpstream: (() => void) | undefined;
         let readPending: (() => void) | undefined;
         const pending = new Promise<void>(resolve => { readPending = resolve; });
@@ -1081,6 +1090,8 @@ describe('runner daemon PluginServices host', () => {
         let failUpstream = false;
         let hangUpstream = false;
         let upstreamStatus = 200;
+        const poolResetAtMs = Date.parse('2030-01-02T03:04:05Z');
+        let poolExhausted = false;
         let observeHangingRequest = () => {};
         const outageReports: string[] = [];
         let activeTurnId: string | null = null;
@@ -1133,7 +1144,15 @@ describe('runner daemon PluginServices host', () => {
                         currentGlobalMcp: unavailable.mcp, currentGlobalExternalSessions: unavailable.sessions.external,
                         managedProvider: {
                             bootstrap, connectedAccounts: unavailable.connectedAccounts, isCurrent: () => current,
-                            readSupervisionLaunchAuthority: () => null, start() {},
+                            readSupervisionLaunchAuthority: () => null,
+                            start() {
+                                if (poolExhausted) {
+                                    throw createRunnerDaemonPluginServicesPreparationError(
+                                        createProviderErrorV1('provider_endpoint_rate_limited', { usageLimitResetAtMs: poolResetAtMs }),
+                                        'managed_provider', { preserveProviderError: true },
+                                    );
+                                }
+                            },
                             materializeAgentBinding({ endpointUrl, credentialPlaceholder }) { materializations += 1; return { v: 1, kind: 'spawnEnv', env: [
                                 { name: 'PROVIDER_URL', value: endpointUrl, source: 'provider' },
                                 { name: 'PROVIDER_TOKEN', value: credentialPlaceholder, source: 'provider' },
@@ -1154,14 +1173,13 @@ describe('runner daemon PluginServices host', () => {
         const daemon = createServer(async (request, response) => {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            const envelope = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+            const operation = RunnerDaemonPluginServiceOperationV1Schema.parse(envelope.operation);
             try {
-                const envelope = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
-                const result = await host.dispatch({ ...direct,
-                    operation: RunnerDaemonPluginServiceOperationV1Schema.parse(envelope.operation),
-                    signal: lifetime.signal });
+                const result = await host.dispatch({ ...direct, operation, signal: lifetime.signal });
                 response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result })));
             } catch (error) {
-                const failure = projectRunnerDaemonPluginServicesFailure(error, 'dispatch');
+                const failure = projectRunnerDaemonPluginServiceOperationFailure(error, operation);
                 daemonFailures.push({ code: failure.code, causeCode: failure.cause?.code });
                 response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false,
                     error: failure })));
@@ -1182,6 +1200,7 @@ describe('runner daemon PluginServices host', () => {
                 onManagedProviderStarted: async ({ materialize, readSharedGatewayAccess, reportSharedGatewayOutage }) => {
                     consumer = await createRunnerManagedProviderConsumerAccess({
                         signal: lifetime.signal,
+                        connectedAccountProtocol: 'anthropic',
                         credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
                         readAccess: readSharedGatewayAccess, reportOutage: reportSharedGatewayOutage, materialize,
                         beginRequest: evidence.beginManagedGatewayRequest,
@@ -1199,6 +1218,16 @@ describe('runner daemon PluginServices host', () => {
             expect(await (await agentRequest()).text()).toBe('daemon-1:/v1/messages');
             await host.dispose();
             generation = 2;
+            poolExhausted = true;
+            host = makeHost();
+            const exhausted = await agentRequest();
+            expect(exhausted.status).toBe(429);
+            expect(exhausted.headers.get('retry-after')).toBe(new Date(poolResetAtMs).toUTCString());
+            expect(await exhausted.json()).toMatchObject({ error: { code: 'usage_limit', reset_at_ms: poolResetAtMs } });
+            expect(effects).toBe(1);
+
+            await host.dispose();
+            poolExhausted = false;
             host = makeHost();
             expect(await (await agentRequest()).text()).toBe('daemon-2:/v1/messages');
             expect(materializations).toBe(1);
@@ -1364,6 +1393,102 @@ describe('runner daemon PluginServices host', () => {
             await host.dispose();
         }
     });
+
+    it.each(['codex', 'grok'] as const)('preserves %s transcript diagnostics through the SDK', async (agentId) =>
+        withTempDir('runner-transcript-diagnostics-', async directory => {
+            const unavailable = createUnavailablePluginServices();
+            const remoteSessionId = '11111111-1111-4111-8111-111111111111';
+            const ref = { agentId, sourceId: 'native-history', remoteSessionId };
+            const source: ExternalSessionsSource = agentId === 'codex' ? { kind: 'codexHome', home: 'user' } : { kind: 'grokHome' };
+            const contribution = agentId === 'codex'
+                ? createCodexExternalSessionsContribution({ env: { CODEX_HOME: directory } })
+                : createGrokExternalSessionsContribution(() => ({ GROK_HOME: join(directory, '.grok') }));
+            const codexDirectory = join(directory, 'sessions', '2026', '07', '23');
+            const codexPath = join(codexDirectory, `rollout-2026-07-23T08-00-00-${remoteSessionId}.jsonl`);
+            const row = (value: unknown) => JSON.stringify(value) + '\n';
+            const message = (text: string) => row({ type: 'response_item', payload: {
+                type: 'message', role: 'user', content: [{ type: 'input_text', text }],
+            } });
+            let historyPath: string;
+            if (agentId === 'codex') {
+                await mkdir(codexDirectory, { recursive: true });
+                await writeFile(codexPath, row({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/repo' } })
+                    + message('Initial message'));
+                historyPath = codexPath;
+            } else {
+                historyPath = (await createGrokNativeHistoryFixture(directory, remoteSessionId)).historyPath;
+            }
+
+            const host = createRunnerDaemonPluginServicesHost({
+                async createInvocation({ signal }) {
+                    const isCurrent = () => !signal.aborted;
+                    const providerOps = createAgentExternalSessionsExecutionSurface(createBoundedAgentExternalSessionsContribution({
+                        contribution,
+                        identity: {
+                            pluginId: binding.pluginId, agentId, occurrenceId: 'native-history',
+                            contributionQualifiedId: `${binding.pluginId}/agents/${agentId}`,
+                            sourceCustody: binding.sourceCustody,
+                        },
+                        isCurrent, retirementSignal: signal, createInvocationExec: async () => unavailable.exec,
+                    }));
+                    const { validateSource, listCandidates, pageTranscript } = providerOps;
+                    if (!validateSource || !listCandidates || !pageTranscript) {
+                        throw new Error('Expected native history operations');
+                    }
+                    const adapter = createPluginExternalSessionsAdapter({
+                        isCurrent,
+                        retirementSignal: signal,
+                        sources: [{ agentId, sourceId: ref.sourceId, source }],
+                        resolveProviderOps: async () => ({ ...providerOps, validateSource, listCandidates, pageTranscript }),
+                    });
+                    return {
+                        services: unavailable, resourceDescriptors: {},
+                        subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                        dispose: () => {}, authorizeOperation: () => true,
+                        executeCurrentGlobalAction: async () => null, currentGlobalMcp: unavailable.mcp,
+                        currentGlobalExternalSessions: {
+                            ...unavailable.sessions.external,
+                            readTranscript: adapter.authorService.readTranscript,
+                        },
+                    };
+                },
+            });
+            const lifetime = new AbortController();
+            try {
+                const services = await prepareRunnerDaemonPluginServices({
+                    invocationId: 'native-history', signal: lifetime.signal, local: unavailable,
+                    readActiveTurnAdmissionWitness: () => witness,
+                    dispatch: async (operation, options) => {
+                        const response = await host.dispatch({ ...direct,
+                            operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), ...options });
+                        return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                    },
+                });
+                const initial = await services.sessions.external.readTranscript(ref, { mode: 'page', direction: 'older' });
+                if (initial.mode !== 'page' || !initial.tailCursor) throw new Error('Expected an intact native tail');
+                const prefix = agentId === 'codex' ? '{"type":"response_item","payload":{"type":"message","role":"user","content":"' : '';
+                const suffix = agentId === 'codex' ? '"}}\n' : '\n';
+                const position = (await readFile(historyPath)).byteLength + Buffer.byteLength(prefix);
+                await appendFile(historyPath, Buffer.concat([Buffer.from(prefix), Buffer.from([0xff]), Buffer.from(suffix)]));
+                const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [position] }];
+                if (agentId === 'codex') {
+                    const text = 'Readable message after the gap';
+                    await appendFile(historyPath, message(text));
+                    const page = await services.sessions.external.readTranscript(ref, { mode: 'page', direction: 'older' });
+                    if (page.mode !== 'page') throw new Error('Expected native history page');
+                    expect(page).toMatchObject({ diagnostics });
+                    expect(JSON.stringify(page.items)).toContain(text);
+                    await expect(services.sessions.external.readTranscript(ref, { mode: 'readAfter', cursor: initial.tailCursor }))
+                        .resolves.toMatchObject({ mode: 'readAfter', outcome: 'advanced', diagnostics });
+                } else {
+                    await expect(services.sessions.external.readTranscript(ref, { mode: 'readAfter', cursor: initial.tailCursor }))
+                        .resolves.toEqual({ mode: 'readAfter', outcome: 'read_failed', diagnostics });
+                }
+            } finally {
+                lifetime.abort();
+                await host.dispose();
+            }
+        }));
 
     it('projects retired runner authority as typed unavailable capability facts while effectful operations still reject', async () => {
         const services = createUnavailablePluginServices();
@@ -1566,18 +1691,20 @@ describe('runner daemon PluginServices host', () => {
         await host.dispose().catch(() => undefined);
     });
 
-    it('disposes a created invocation that settles after host retirement without installing it', async () => {
+    it.each(['host retirement', 'a disconnected prepare'] as const)('disposes a created invocation that settles after %s', async ending => {
         const services = createUnavailablePluginServices();
         let releaseCreation!: () => void;
         const creationGate = new Promise<void>((resolve) => {
             releaseCreation = resolve;
         });
         const creation = { signal: null as AbortSignal | null };
+        const acquired = Promise.withResolvers<void>();
         const dispose = vi.fn(async () => undefined);
         const createInvocation = vi.fn(async (params: Readonly<{
             signal: AbortSignal;
         }>) => {
             creation.signal = params.signal;
+            acquired.resolve();
             await creationGate;
             return {
                 services,
@@ -1598,33 +1725,38 @@ describe('runner daemon PluginServices host', () => {
         const host = createRunnerDaemonPluginServicesHost({
             createInvocation,
         });
-        const preparation = host.dispatch({
-            ...direct,
-            operation: {
-                kind: 'plugin_services.prepare_v1',
-                ...requestBase(),
-            },
-        });
-        await vi.waitFor(() => expect(createInvocation).toHaveBeenCalledOnce());
+        const request = new AbortController();
+        const prepare = (signal?: AbortSignal) => host.dispatch({ ...direct, signal,
+            operation: { kind: 'plugin_services.prepare_v1', ...requestBase() } });
+        const preparation = prepare(request.signal);
+        const settled = preparation.then(value => value, (error: unknown) => error);
+        try {
+            await acquired.promise;
+            const reason = new Error('Prepare disconnected');
+            const retirement = ending === 'host retirement' ? host.dispose() : null;
+            if (!retirement) request.abort(reason);
+            const acquisitionAborted = creation.signal?.aborted;
+            releaseCreation();
 
-        const hostDisposal = host.dispose();
-        releaseCreation();
-
-        await expect(preparation).rejects.toMatchObject({
-            code: 'plugin_services_host_disposed',
-        });
-        await expect(hostDisposal).resolves.toBeUndefined();
-        expect(creation.signal?.aborted).toBe(true);
-        expect(dispose).toHaveBeenCalledOnce();
-        await expect(host.dispatch({
-            ...direct,
-            operation: {
-                kind: 'plugin_services.prepare_v1',
-                ...requestBase(),
-            },
-        })).rejects.toMatchObject({
-            code: 'plugin_services_host_disposed',
-        });
+            if (retirement) {
+                expect(await settled).toMatchObject({ code: 'plugin_services_host_disposed' });
+                await expect(retirement).resolves.toBeUndefined();
+                await expect(prepare()).rejects.toMatchObject({ code: 'plugin_services_host_disposed' });
+            } else {
+                expect(await settled).toBe(reason);
+                const next = new AbortController();
+                expect(dispose).toHaveBeenCalledOnce();
+                await prepare(next.signal);
+                expect(createInvocation).toHaveBeenCalledTimes(2);
+                next.abort();
+                expect(creation.signal?.aborted).toBe(false);
+            }
+            expect(acquisitionAborted).toBe(true);
+            expect(dispose).toHaveBeenCalledOnce();
+        } finally {
+            releaseCreation();
+            await host.dispose();
+        }
     });
 
     it('settles External Sessions follow delivery and close through the subscription carrier', async () => {

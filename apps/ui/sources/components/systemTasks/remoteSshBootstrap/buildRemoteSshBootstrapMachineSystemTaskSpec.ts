@@ -20,6 +20,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
     webappUrl?: string;
     publicRelayUrl?: string;
     homeTarget?: ResolvedHomeTarget;
+    expectedAccountId?: string;
     channel: PublicReleaseRingLabel;
     sshTarget?: string;
     sshUsername?: string;
@@ -45,7 +46,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
     });
     const port = portText ? Number.parseInt(portText, 10) : Number.NaN;
     const serviceMode = params.serviceMode === 'none' ? 'none' : 'user';
-    const passwordRaw = typeof params.sshPassword === 'string' ? params.sshPassword.trim() : '';
+    const passwordRaw = typeof params.sshPassword === 'string' ? params.sshPassword : '';
     const identityPrivateKeyRaw = typeof params.identityPrivateKey === 'string' ? params.identityPrivateKey.trim() : '';
 
     return {
@@ -77,6 +78,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
                     : {}),
             },
             ...(params.homeTarget ? { homeTarget: params.homeTarget } : {}),
+            ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.enrollmentIdentity ? { enrollmentIdentity: params.enrollmentIdentity } : {}),
             channel: params.channel,
             serviceMode,

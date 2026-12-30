@@ -21,12 +21,17 @@ export function isTerminalLaunchSpecRunnerArgv(argv: readonly string[]): boolean
   return argv[1] !== undefined && basename(argv[1]) === TERMINAL_LAUNCH_SPEC_RUNNER;
 }
 
+type NativeSpawnReceipt =
+  | Readonly<{ status: 'spawned'; pid?: number }>
+  | Readonly<{ status: 'failed' | 'unknown' }>;
+
 export type TerminalLaunchSpec = Readonly<{
   argv: readonly string[];
   specPath: string;
   discard(): Promise<void>;
   /** Uses the containing startup owner's deadline and cancellation, never a separate budget. */
-  awaitNativeSpawnResult?: (deadline: number, pollIntervalMs?: number, signal?: AbortSignal) => Promise<'spawned' | 'failed' | 'unknown'>;
+  awaitNativeSpawnResult?: (deadline: number, pollIntervalMs?: number, signal?: AbortSignal) => Promise<NativeSpawnReceipt['status']>;
+  awaitNativeSpawnReceipt?: (deadline: number) => Promise<NativeSpawnReceipt>;
 }>;
 
 export async function discardFailedTerminalLaunch(
@@ -95,25 +100,32 @@ export async function createTerminalLaunchSpec(input: Readonly<{
     // preserves that fact separately from actual cleanup completion.
     return discardFailedTerminalLaunch({ discard }, error, 'not_created');
   }
-  return {
-    argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', TERMINAL_LAUNCH_SPEC_RUNNER), specPath],
-    specPath, discard,
-    ...(spawnResultPath ? { awaitNativeSpawnResult: async (deadline: number, pollIntervalMs = 100, signal?: AbortSignal): Promise<'spawned' | 'failed' | 'unknown'> => {
-      const unknown = () => {
+  const waitForReceipt = spawnResultPath
+    ? async (deadline: number, pollIntervalMs = 100, signal?: AbortSignal): Promise<NativeSpawnReceipt> => {
+      const unknown = (): NativeSpawnReceipt => {
         logger.infoFile('[terminal] Native startup evidence unavailable (terminal_native_startup_unknown)');
-        return 'unknown' as const;
+        return { status: 'unknown' };
       };
       for (;;) {
-        if (signal?.aborted) return 'unknown';
+        if (signal?.aborted) return { status: 'unknown' };
         let result: unknown;
-        try { result = JSON.parse(await readFile(spawnResultPath, 'utf8')); }
-        catch (error) {
+        try {
+          // Empty: the launcher is writing it right now.
+          const text = await readFile(spawnResultPath, 'utf8');
+          if (text) result = JSON.parse(text);
+        } catch (error) {
           if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) return unknown();
         }
-        if (signal?.aborted) return 'unknown';
+        if (signal?.aborted) return { status: 'unknown' };
         if (result !== undefined) {
           if (!result || typeof result !== 'object' || !('status' in result)) return unknown();
-          if (result.status === 'spawned' || result.status === 'failed') return result.status;
+          if (result.status === 'failed') return { status: 'failed' };
+          if (result.status === 'spawned') {
+            const pid = 'pid' in result ? result.pid : undefined;
+            return typeof pid === 'number' && Number.isInteger(pid) && pid > 0
+              ? { status: 'spawned', pid }
+              : { status: 'spawned' };
+          }
           if (result.status !== 'pending') return unknown();
         }
         if (Date.now() >= deadline) return unknown();
@@ -121,6 +133,14 @@ export async function createTerminalLaunchSpec(input: Readonly<{
         if (signal) await delayUnrefAbortable(waitMs, signal);
         else await delay(waitMs);
       }
-    } } : {}),
+    } : undefined;
+  return {
+    argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', TERMINAL_LAUNCH_SPEC_RUNNER), specPath],
+    specPath, discard,
+    ...(waitForReceipt ? {
+      awaitNativeSpawnReceipt: waitForReceipt,
+      awaitNativeSpawnResult: async (deadline: number, pollIntervalMs?: number, signal?: AbortSignal) =>
+        (await waitForReceipt(deadline, pollIntervalMs, signal)).status,
+    } : {}),
   };
 }

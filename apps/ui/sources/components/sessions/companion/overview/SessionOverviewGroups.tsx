@@ -1,0 +1,165 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { readSessionPresentationStateWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import { HAPPIER_WIDGET_FRAME_METRICS, HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
+
+import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { decisionHistoryRoute } from '@/components/inbox/history/decisionHistoryRoute';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
+import { readReturnedArtifactReference } from '@/components/results/returnedResult';
+import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
+import { ResultSheet, WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { KeptPagesGroup } from '@/components/sessions/board/kept/KeptPagesGroup';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { useSessionWorkSources, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
+import { useSessionWorkOpeners } from '@/components/sessions/work/useSessionWorkOpeners';
+import { useWorkReportContentDemand } from '@/components/sessions/work/useWorkReportContentDemand';
+import { readWorkerQuestionTarget } from '@/components/sessions/work/workerQuestionChoice';
+import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
+import { WorkNeedsYouCard } from '@/components/sessions/work/WorkNeedsYouCard';
+import { resolveWorkTitleTailStarts, type WorkItem } from '@/components/sessions/work/workProjection';
+import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { t } from '@/text';
+
+import { SessionSummaryApprovals, SessionSummaryAsk, type SessionSummaryDestinationHandlers } from '../summary/SessionSummaryCard';
+import type { SessionSummaryCardModel } from '../summary/sessionSummaryProjection';
+import { OverviewGroup } from './OverviewGroup';
+import { useSessionOverviewGroups } from './overviewWorkGroups';
+
+/** The newest results stand here; "All results" beside the heading has the rest. */
+const CAME_BACK_ROWS = 5;
+
+type SessionOverviewGroupsProps = Readonly<{
+    address: SessionAddress;
+    session: Session;
+    /** The Session's own facts, held by the page around these groups. */
+    summary: SessionSummaryCardModel;
+    summaryDestinations?: SessionSummaryDestinationHandlers;
+    /** Overview is on screen after the conversation: only then does anything here read. */
+    demanded: boolean;
+    testID: string;
+}>;
+
+/**
+ * What the person comes back for, in one fixed order above their own items: what needs them, what didn't work, what
+ * they keep here, what came back, what is in progress. Every group is a view over its owner; an empty one isn't drawn.
+ */
+export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(props: SessionOverviewGroupsProps) {
+    const { address, testID } = props;
+    const router = useRouter();
+    const { needsYou, didntWork, ongoing } = useSessionOverviewGroups(address);
+    const sources = useSessionWorkSources();
+    const work = sources?.sessionId === address.sessionId && sources.serverId === address.serverId ? sources : null;
+    const reported = React.useMemo(() => [...needsYou, ...didntWork], [didntWork, needsYou]);
+    useWorkReportContentDemand(reported, address.serverId, props.demanded, true);
+    const { openItem } = useOverviewOpeners(address, work);
+    const tailStarts = React.useMemo(() => {
+        const items = [...needsYou, ...didntWork, ...ongoing];
+        const starts = resolveWorkTitleTailStarts(items.map(item => item.title));
+        return new Map(items.map((item, index) => [item.key, starts[index] ?? undefined] as const));
+    }, [didntWork, needsYou, ongoing]);
+    const cardOf = (item: WorkItem, underDidntWork?: boolean) => (
+        <ResultSheet key={item.key}><View style={styles.row}><WorkItemRow item={item} flat underDidntWork={underDidntWork} titleTailStart={tailStarts.get(item.key)} onOpen={openItem} /></View></ResultSheet>
+    );
+
+    const { summary } = props;
+    const approvals = summary.rows.find(row => row.kind === 'approvals')?.count ?? 0;
+    const ownAsks = summary.needsYou ? 1 + summary.needsYou.moreCount : 0;
+    const waiting = needsYou.length + approvals + ownAsks;
+    const runsUnavailable = work?.managedRuns.refreshFailed;
+    // Said only once the runs answered ("idle": this Home has none to ask for): an unread one may hold a question. The
+    // Session's own status can know of a question before its words are read.
+    const sessionWaits = summary.status !== null && readSessionPresentationStateWorkStatusV1(summary.status.state).bucket === 'needs_you';
+    const nothingWaits = waiting === 0 && !sessionWaits && !runsUnavailable && (work?.managedRuns.phase === 'loaded' || work?.managedRuns.phase === 'idle');
+    // Earlier answers stay one press away, also when nothing waits.
+    const history = { testID: `${testID}-history`, label: t('inbox.work.history.open'), onPress: () => router.push(decisionHistoryRoute(address) as never) };
+
+    return (
+        <View testID={testID} style={styles.groups}>
+            {waiting > 0 ? (
+                <OverviewGroup testID={`${testID}-needs-you`} title={describeWorkStatusBucket('needs_you')} all={history}>
+                    {summary.needsYou ? (
+                        <SessionSummaryAsk ask={summary.needsYou} session={props.session} serverId={address.serverId} readOnly={false} testID={testID} />
+                    ) : null}
+                    <SessionSummaryApprovals model={summary} destinations={props.summaryDestinations} testID={testID} />
+                    {needsYou.map((item, index) => {
+                        const target = readWorkerQuestionTarget(item, address);
+                        // Blocked work has no question to answer here: its row opens where it can go on.
+                        return target
+                            ? <QuestionSendGroup key={item.key}><WorkNeedsYouCard item={item} {...target} onOpen={openItem} onPage
+                                // One question at a time stands open, so what else happened stays in sight.
+                                startsFolded={index > 0 || ownAsks > 0} /></QuestionSendGroup>
+                            : cardOf(item);
+                    })}
+                </OverviewGroup>
+            ) : nothingWaits ? <OverviewGroup testID={`${testID}-nothing-waits`} title={t('sessionCompanion.overview.nothingNeedsYou')} all={history} /> : null}
+            {didntWork.length > 0 ? (
+                <OverviewGroup testID={`${testID}-didnt-work`} title={t('sessionCompanion.overview.didntWork')}>
+                    {didntWork.map(item => cardOf(item, true))}
+                </OverviewGroup>
+            ) : null}
+            <KeptPagesGroup serverId={address.serverId} sessionId={address.sessionId} enabled={props.demanded} pictures="small" testID={`${testID}-kept`} />
+            <CameBackGroup address={address} demanded={props.demanded} testID={`${testID}-came-back`} />
+            {ongoing.length > 0 || runsUnavailable ? (
+                <OverviewGroup testID={`${testID}-in-progress`} title={t('inbox.actionOperations.sections.inProgress')}>
+                    {ongoing.map(item => cardOf(item))}
+                    {runsUnavailable && work ? (
+                        <SurfaceStateCard testID={`${testID}-runs-unavailable`} size="line" kind="error" title={t('common.unavailable')}
+                            action={{ label: t('common.retry'), onPress: work.managedRuns.retry }} />
+                    ) : null}
+                </OverviewGroup>
+            ) : null}
+        </View>
+    );
+});
+
+function useOverviewOpeners(address: SessionAddress, work: SessionWorkSources | null) {
+    const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(address.sessionId, address.serverId));
+    return useSessionWorkOpeners({
+        sessionId: address.sessionId, serverId: address.serverId, scopeId,
+        subagents: work?.agentActivity.subagents ?? [], agentActivity: work?.agentActivity ?? null,
+    });
+}
+
+/** Kept results of this conversation, newest first, each opening at the edition that is kept. */
+function CameBackGroup({ address, demanded, testID }: Readonly<{ address: SessionAddress; demanded: boolean; testID: string }>) {
+    const router = useRouter();
+    const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'session', ...address }), [address]);
+    const { rows, failed, retry } = useReturnedResults(scope, { enabled: demanded, reuseCurrent: true });
+    const items = React.useMemo(() => rows.slice(0, CAME_BACK_ROWS).map((row): WhatCameBackItem => ({
+        key: row.key,
+        testID: `${testID}:${row.key}`,
+        reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
+        cameBack: { at: row.returned.at },
+        onOpen: () => {
+            router.push(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
+            return true;
+        },
+    })), [router, rows, testID]);
+    if (items.length === 0 && !failed) return null;
+    return (
+        <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={items.length > 0 ? {
+            testID: `${testID}-all`, label: t('sessionWork.allResults.title'), onPress: () => router.push(allResultsRoute(address) as never),
+        } : undefined}>
+            {items.length > 0 ? <WhatCameBack items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}
+            {failed ? (
+                <SurfaceStateCard testID={`${testID}-failed`} size="line" kind="error" title={t('sessionWork.allResults.failedTitle')}
+                    action={{ label: t('common.retry'), onPress: retry }} />
+            ) : null}
+        </OverviewGroup>
+    );
+}
+
+const styles = StyleSheet.create(theme => ({
+    // Headings and rows start where the page's own text starts; a sheet reaches past it, as on every page.
+    groups: { marginHorizontal: HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx },
+    // A pane's row on its own card keeps the card's edge from its words.
+    row: { padding: theme.space.s4 },
+}));

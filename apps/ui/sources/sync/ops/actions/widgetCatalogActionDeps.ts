@@ -69,7 +69,7 @@ async function readWidgetActionProjectionV1(
 ): Promise<WidgetActionRuntimeV1 | ActionExecuteFailure> {
     const selectedSession = readWidgetActionSessionTargetV1(surface, sessionTarget);
     const physicalSession = readWidgetActionSessionTargetV1(surface);
-    const accountIsCurrent = () => account.accountLifetime?.isCurrent() === true && canReadActiveWidgetCatalogV1(account);
+    const accountIsCurrent = () => account.accountLifetime.isCurrent();
     if (!selectedSession) {
         const scope = { serverId: account.serverId, accountId: account.accountId };
         const active = canReadActiveWidgetCatalogV1(account);
@@ -81,7 +81,7 @@ async function readWidgetActionProjectionV1(
             hasDemandedCoverage = declarationDemand !== undefined
                 && (await prepareCurrentAppShellWidgetDeclarations({ scope, ...declarationDemand, signal })) === true;
         } else {
-            if (surface.owner.kind !== 'project' || !lifetime?.isCurrent()) return unavailable('widget_catalog_unavailable');
+            if (surface.owner.kind === 'corePage' || surface.owner.kind === 'pluginArea') return unavailable('widget_catalog_unavailable');
             addressedBundlesEnabled = await isRuntimeFeatureEnabled({ featureId: 'plugins.ui.reactNativeBundles',
                 serverId: scope.serverId, settings: await account.readSettings(), signal });
             if (addressedBundlesEnabled && declarationDemand?.pluginId) {
@@ -104,7 +104,7 @@ async function readWidgetActionProjectionV1(
         account.assertCurrent();
         signal?.throwIfAborted();
         return { candidates: selectWidgetCandidates(projection, project?.ok ? project.projectContext.policyContext : undefined), projection, declarations, machineId: null,
-            isCurrent: () => (active ? accountIsCurrent() : lifetime?.isCurrent() === true) && readProjection() === projection };
+            isCurrent: () => accountIsCurrent() && (!active || canReadActiveWidgetCatalogV1(account)) && readProjection() === projection };
     }
     if (!areServerProfileIdentifiersEquivalent(selectedSession.serverId, account.serverId)) return unavailable('widget_scope_mismatch');
     if (physicalSession && physicalSession.sessionId !== selectedSession.sessionId) {
@@ -200,10 +200,9 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
         }, readSavedCheckPresence: async (_context, signal) => {
             const { readWidgetCatalogueSavedCheckPresence } = await import('@/components/widgets/widgetCatalogueOffers');
             return readWidgetCatalogueSavedCheckPresence(account.accountLifetime, signal);
-        }, list: async (surface, context, signal, boundSession) => {
-            const port = readWidgetSurfaceActionPortV1(catalogDeps, surface);
-            if (!port) return unavailable('unsupported_widget_surface');
-            const read = await port.read(surface, context, signal);
+        }, list: async (surface, context, signal, boundSession, admittedSurfaceRead) => {
+            const read = admittedSurfaceRead ?? await readWidgetSurfaceActionPortV1(catalogDeps, surface)?.read(surface, context, signal);
+            if (!read) return unavailable('unsupported_widget_surface');
             if ('ok' in read) return read;
             const candidates = await readWidgetActionCandidatesV1(surface, account, signal, boundSession, catalogDeps, {});
             if ('ok' in candidates) return candidates;

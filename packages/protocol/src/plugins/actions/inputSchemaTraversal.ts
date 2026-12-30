@@ -1,15 +1,26 @@
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 
-function resolveLocalJsonSchemaReference<Schema extends object>(
+/** The property names a document-local `$ref` walks. It is a URI fragment, so percent escapes are decoded first. */
+export function readLocalJsonPointerSegments(pointer: string): readonly string[] | null {
+  if (pointer === '#') return [];
+  if (!pointer.startsWith('#/')) return null;
+  try {
+    return pointer.slice(2).split('/').map((segment) => decodeURIComponent(segment).replace(/~1/g, '/').replace(/~0/g, '~'));
+  } catch {
+    return null;
+  }
+}
+
+export function resolveLocalJsonSchemaReference<Schema extends object>(
   root: Schema,
   pointer: string,
 ): Schema | null {
-  if (pointer === '#') return root;
-  if (!pointer.startsWith('#/')) return null;
+  const segments = readLocalJsonPointerSegments(pointer);
+  if (!segments) return null;
   let current: unknown = root;
-  for (const segment of pointer.slice(2).split('/')) {
+  for (const segment of segments) {
     if (!current || typeof current !== 'object') return null;
-    current = Reflect.get(current, segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+    current = Reflect.get(current, segment);
   }
   if (!current || typeof current !== 'object' || Array.isArray(current)) return null;
   return current as Schema;

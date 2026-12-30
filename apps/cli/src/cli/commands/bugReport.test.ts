@@ -26,11 +26,9 @@ async function withStackContextEnv<T>(
 
 function createDeps(overrides: Partial<BugReportCommandDependencies> = {}): BugReportCommandDependencies {
   return {
-    getActiveServerProfile: async () => ({
+    getActiveHome: async () => ({
       id: 'cloud',
-      name: 'Happier Cloud',
       serverUrl: 'https://api.happier.dev',
-      webappUrl: 'https://app.happier.dev',
     }),
     fetchBugReportsFeature: async () => ({
       enabled: true,
@@ -412,8 +410,9 @@ describe('runBugReportCommand', () => {
       },
     }));
 
+    const titlePrefix = 'a'.repeat(199);
     const result = await runBugReportCommand([
-      '--title', 'No provider configured',
+      '--title', `${titlePrefix}🌻`,
       '--summary', 'summary',
       '--current-behavior', 'current behavior',
       '--expected-behavior', 'expected behavior',
@@ -437,7 +436,9 @@ describe('runBugReportCommand', () => {
     if (result.mode !== 'fallback') {
       throw new Error('expected fallback mode');
     }
-    expect(result.issueUrl).toContain('github.com/happier-dev/happier/issues/new');
+    const issueUrl = new URL(result.issueUrl);
+    expect(issueUrl.pathname).toBe('/happier-dev/happier/issues/new');
+    expect(issueUrl.searchParams.get('title')).toBe(titlePrefix);
     expect(submitSpy).not.toHaveBeenCalled();
     expect(collectDiagnosticsSpy).not.toHaveBeenCalled();
   });

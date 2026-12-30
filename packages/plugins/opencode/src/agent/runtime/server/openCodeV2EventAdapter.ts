@@ -118,6 +118,7 @@ export function normalizeOpenCodeV2Event(type: string, rawData: unknown): OpenCo
         type: 'session.next.retried',
         properties: {
           sessionID: data.sessionID,
+          assistantMessageID: data.assistantMessageID,
           status: {
             type: 'retry',
             ...(data.attempt === undefined ? {} : { attempt: data.attempt }),

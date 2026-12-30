@@ -91,8 +91,16 @@ export function subscribeShellColumnActionOwners(listener: () => void): () => vo
   return () => { columnOwnerListeners.delete(listener); };
 }
 
-export type FileEditorActionOwner = Readonly<{
+type FileActionAddress = Readonly<{
   tabId: string;
+  legacyTabId?: string;
+}>;
+
+function matchesFileActionAddress(owner: FileActionAddress, tabId: string): boolean {
+  return owner.tabId === tabId || owner.legacyTabId === tabId;
+}
+
+export type FileEditorActionOwner = FileActionAddress & Readonly<{
   serverId: string | null;
   accountId: string | null;
   editing?: boolean;
@@ -125,15 +133,14 @@ export function readWorkspaceFileEditorHolder(scope: WorkspaceScopeBase, account
 
 /** The registration exposes commands/readers only; the mounted hook owns the buffer and writes. */
 export function registerFileEditorActionOwner(read: () => FileEditorActionOwner): () => void {
-  // Tab ids are scope-local; the token gives each mounted registration its exact cleanup.
+  // Each mounted registration has its own cleanup.
   const owner = { read };
   fileEditorOwners.add(owner);
   notifyFileEditorActionOwnersChanged();
   return () => { fileEditorOwners.delete(owner); notifyFileEditorActionOwnersChanged(); };
 }
 
-export type FileViewActionOwner = Readonly<{
-  tabId: string;
+export type FileViewActionOwner = FileActionAddress & Readonly<{
   active: boolean;
   serverId: string | null;
   accountId: string | null;
@@ -163,8 +170,8 @@ export function registerFileViewActionOwner(key: string, read: () => FileViewAct
 function selectFileViewActionOwner(tabId: string | undefined,
   context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>): FileViewActionOwner | null {
   const owners = [...fileViewOwners.values()].map(read => read()).filter(owner =>
-    (tabId ? owner.tabId === tabId : owner.active)
-    && (!context?.serverId || owner.serverId === context.serverId)
+    (tabId ? matchesFileActionAddress(owner, tabId) : owner.active)
+    && (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
     && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
   // Ambiguous unaddressed surfaces cannot choose another page's state.
   return owners.length === 1 ? owners[0]! : null;
@@ -305,13 +312,18 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
   if (actionId === 'file.editor.save' || actionId === 'file.editor.resolve') {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
     const owners = [...fileEditorOwners].map(owner => owner.read()).filter(owner =>
-      owner.editing !== false && (!input.tabId || owner.tabId === input.tabId)
-      && (!context?.serverId || owner.serverId === context.serverId)
+      (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
       && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
-    const owner = owners.at(-1);
-    if (!owner) return { status: 'unavailable' };
-    return actionId === 'file.editor.save' ? owner.save()
-      : owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
+    const tabId = input.tabId;
+    const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
+    // One file can be mounted twice. Two different files under one older pane id are ambiguous.
+    if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return unavailable('client_surface_unavailable');
+    const owner = named.filter(owner => owner.editing !== false).at(-1);
+    if (!owner) return unavailable('client_surface_unavailable');
+    const result = actionId === 'file.editor.save' ? await owner.save()
+      : await owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
+    // Nothing was written: an approval of it must not read as done.
+    return result.status === 'unavailable' ? unavailable('client_control_unavailable') : result;
   }
   if (actionId === FILE_VIEW_GET_ACTION_ID_V1 || actionId === FILE_VIEW_SET_ACTION_ID_V1) {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
@@ -319,8 +331,8 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     const owner = currentVoiceFile ? selectFileViewActionOwner(undefined, context)
       : mountedOwner?.kind === 'file.view' ? mountedOwner.read() : selectFileViewActionOwner(input.tabId, context);
     if (!owner) return unavailable('client_surface_unavailable');
-    if ((!currentVoiceFile && input.tabId && owner.tabId !== input.tabId)
-      || (context?.serverId && owner.serverId !== context.serverId)
+    if ((!currentVoiceFile && input.tabId && !matchesFileActionAddress(owner, input.tabId))
+      || (context?.serverId && !areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
       || (context?.runtimeAccountId && owner.accountId !== context.runtimeAccountId)) return unavailable('client_surface_unavailable');
     if (actionId === FILE_VIEW_GET_ACTION_ID_V1) return { tabId: owner.tabId, mode: owner.mode, blame: owner.blame,
       ...(owner.changesScope ? { changesScope: owner.changesScope } : {}) };
@@ -392,6 +404,10 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
       // Main-page selection is route state: reselecting the active page would clear its nested params.
       // Side companion selection remains an effect because repeated selection may toggle that pane.
       if (columnId !== 'main' || column.activeTab !== update.tab) column.selectTab(update.tab);
+      else if (column.visible !== update.visible) {
+        if (column.toggleAvailable === false) return unavailable('client_control_unavailable');
+        column.setVisible(update.visible);
+      }
     } else {
       // The palette and this Action read one owner fact: a column that is not a panel here is never "ok".
       if (column.toggleAvailable === false) return unavailable('client_control_unavailable');

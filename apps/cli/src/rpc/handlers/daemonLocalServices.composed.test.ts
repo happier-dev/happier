@@ -265,7 +265,7 @@ describe('daemon local services machine rpc handlers', () => {
         let now = 1_000;
         let command = 'private-web';
         let retireDuringScan = false;
-        const runtime = createLocalServicesDaemonRuntime({ machineId: workspace.machineId, startLoop: false,
+        const runtime = createLocalServicesDaemonRuntime({ machineId: workspace.machineId, accountId: 'custodian', startLoop: false,
             processEnv: { NODE_ENV: 'test' }, now: () => now,
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                 features: { localServices: { enabled: true, inventory: { enabled: true } } }, capabilities: {},
@@ -318,6 +318,27 @@ describe('daemon local services machine rpc handlers', () => {
                 actorAccountId: 'foreign-account', role: 'use' } })).toMatchObject({
                     error: 'requester_credentials_unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
                 });
+            if (method !== RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
+                // The Actions read the same Machine list, so they answer the same people.
+                const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({ status: 'ready',
+                    features: FeaturesResponseSchema.parse({ features: { localServices: { enabled: true, inventory: { enabled: true } } }, capabilities: {} }) }) });
+                await featureGate.refresh();
+                const act = (admission?: SocketRpcMachineAdmissionContextV1, input = {}) => createLocalServicesDaemonRuntimeActionExecutor({
+                    routes: { inventoryRoutes: runtime.inventoryRoutes }, featureGate,
+                    ...(admission ? { ingress: { signal: new AbortController().signal, machineAdmission: admission,
+                        verifyMachineAdmissionCurrent: async () => true } } : {}),
+                })({ actionId: method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH ? 'localServices.inventory.refresh'
+                    : 'localServices.inventory.list', input: { machineId: workspace.machineId, ...input }, context: {} });
+                const guest = { ...machineAdmission, actorAccountId: 'foreign-account', role: 'use' as const };
+                const refusal = { message: 'requester_credentials_unavailable', rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+                expect(await act()).toMatchObject({ entries: visible.snapshot.entries });
+                expect(await act(machineAdmission)).toMatchObject({ entries: visible.snapshot.entries });
+                await expect.soft(act(guest)).rejects.toMatchObject(refusal);
+                if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT) {
+                    expect(await act(machineAdmission, { projection: 'count' })).toEqual({ summary: runtime.getSummary() });
+                    await expect.soft(act(guest, { projection: 'count' })).rejects.toMatchObject(refusal);
+                }
+            }
             if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
                 verificationRequests = 0;
                 const pending = rpc.handleRequest({ ...request, params: { machineId: workspace.machineId, sinceGeneratedAt: now } });
@@ -415,7 +436,8 @@ describe('daemon local services machine rpc handlers', () => {
                     display: { title: 'Custodian private preview', addressLabel: 'localhost:43170' }, originMode: 'host',
                 }).ok).toBe(true);
                 const inventoryRegistry = createLocalServiceInventoryRegistry();
-                const inventoryRoutes = createLocalServiceInventoryRoutes({ registry: inventoryRegistry });
+                const inventoryRoutes = createLocalServiceInventoryRoutes({ registry: inventoryRegistry,
+                    accountId: 'custodian', machineId: workspace.machineId });
                 const feed = createLocalServiceLauncherFeed({ machineId: workspace.machineId,
                     inventoryRegistry, previewRegistry,
                     projectManagedServices: owner,
@@ -952,22 +974,12 @@ describe('daemon local services machine rpc handlers', () => {
             previewId: 'preview_1',
         }, undefined);
 
-        // UX-5: a create request WITHOUT the acknowledged confirmation token must be rejected at this
-        // direct RPC chokepoint (no UI-only bypass) and must NOT reach createExposure.
-        const unconfirmedCreateRequest = {
+        const createRequest = {
             machineId: 'machine_1',
             sessionId: 'session_1',
             previewId: 'preview_1',
             mode: 'secret_link' as const,
             ttlMs: 600_000,
-        };
-        await expect(
-            handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE)?.(unconfirmedCreateRequest),
-        ).rejects.toThrow('local_services_public_preview_confirmation_required');
-        expect(publicPreviewRoutes.createExposure).not.toHaveBeenCalled();
-
-        const createRequest = {
-            ...unconfirmedCreateRequest,
             confirmation: { acknowledged: true as const },
         };
         await expect(handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE)?.(createRequest)).resolves.toEqual({

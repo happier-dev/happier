@@ -72,7 +72,7 @@ export function createRegistryUpdateCheck(params: Readonly<{
     const catalogItems = listed.flatMap(({ tracker, item }, index) => {
       if (tracker.check) return [];
       if (!item.provenance) throw new Error('registry_update_provenance_missing');
-      return [{ key: String(index), provenance: item.provenance }];
+      return [{ key: String(index), kind: tracker.kind, provenance: item.provenance }];
     });
     if (catalogItems.length > 0) {
       try {

@@ -1,3 +1,5 @@
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { projectBrokerWebhookVerifier } from "./privateWebhookCredential";
 import { randomBytes as nodeRandomBytes, randomUUID } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -21,6 +23,7 @@ import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata"
 import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
+import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
 import { isPluginWebhookSignedVerifierKindV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
@@ -161,7 +164,7 @@ type AuthorizeSharedInstallationV1 = (params: Readonly<{
 
 export type PluginWebhookEndpointStoreV1 = Readonly<{
     ensure(input: PluginWebhookEndpointEnsureInputV1 & Readonly<{ accountId: string }>): Promise<PluginWebhookEndpointEnsureResultV1>;
-    read(input: Readonly<{ accountId: string; webhookEndpointId: string }>): Promise<PluginWebhookEndpointReadResultV1>;
+    read(input: Readonly<{ accountId: string; webhookEndpointId: string; includeBrokerVerifier?: true }>): Promise<PluginWebhookEndpointReadResultV1>;
     revoke(input: Readonly<{
         accountId: string;
         webhookEndpointId: string;
@@ -226,6 +229,9 @@ export async function releaseVerifiedPluginWebhookInstallationV1(params: Readonl
 
 const ENSURE_REJOIN_SELECT_V1 = {
     id: true,
+    pluginId: true,
+    webhookContributionId: true,
+    sourceInstanceId: true,
     revision: true,
     routingKind: true,
     enabled: true,
@@ -275,7 +281,7 @@ function projectEnsuredEndpoint(
             // A rejoin never repeats the creating response's one-time secret.
             oneTimeCredentialDisclosureLost: row.routingKind === "accountEndpoint" && row.setupKind !== "capabilityUrlV1"
                 && !usesProviderWebhookSigningSecretV1(row.route.verifierKind),
-            receiptOnly: row.handlerActionId === null,
+            handlerActionId: row.handlerActionId,
         }),
     });
 }
@@ -302,7 +308,7 @@ export async function findBoundProviderInstallationV1(
                 routingKind: contribution.routingKind,
             },
         },
-        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true, sourceInstanceId: true },
+        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true },
     });
 }
 
@@ -447,12 +453,20 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 readiness: projectPluginWebhookEndpointReadinessV1({ endpointEnabled: existingHeartbeat.enabled,
                     endpointRevokedAt: existingHeartbeat.revokedAt, routeEnabled: existingHeartbeat.route.enabled,
                     routeRevokedAt: existingHeartbeat.route.revokedAt, targetStatus: "current", providerConfirmedAt: existingHeartbeat.providerConfirmedAt,
-                    oneTimeCredentialDisclosureLost: false, receiptOnly: existingHeartbeat.handlerActionId === null }) };
+                    oneTimeCredentialDisclosureLost: false, handlerActionId: existingHeartbeat.handlerActionId }) };
         }
     }
     const requestFingerprint = ensureFingerprint(params);
+    const isSep3415 = isSep3415WebhookContributionV1(params.contribution.pluginId, params.contribution.localId);
+    const isRetiredSep3415Rejoin = (endpoint: NonNullable<Awaited<ReturnType<typeof readEnsureIdempotencyV1>>>) =>
+        isSep3415 && endpoint.revokedAt !== null
+        && endpoint.pluginId === params.contribution.pluginId
+        && endpoint.webhookContributionId === params.contribution.localId
+        && endpoint.sourceInstanceId === params.input.sourceInstanceId;
     const existing = await readEnsureIdempotencyV1(params.accountId, params.input.idempotencyKey, params.tx);
-    if (existing) return projectEnsureRejoin(existing, requestFingerprint, params.publicBaseUrl);
+    if (existing && !isRetiredSep3415Rejoin(existing)) {
+        return projectEnsureRejoin(existing, requestFingerprint, params.publicBaseUrl);
+    }
     const binding = params.input.setup.kind === "accountEndpointV1" ? params.input.setup.telegramStatusNoticeBinding : undefined;
     if (binding && (!params[telegramStatusNoticeBindingValidated] || !isTelegramStatusNoticeContribution(params.contribution))) {
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
@@ -462,7 +476,21 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 where: { accountId: params.accountId, ensureIdempotencyKey: params.input.idempotencyKey },
                 select: ENSURE_REJOIN_SELECT_V1,
             });
-            if (raced) return projectEnsureRejoin(raced, requestFingerprint, params.publicBaseUrl);
+            if (raced && !isRetiredSep3415Rejoin(raced)) {
+                return projectEnsureRejoin(raced, requestFingerprint, params.publicBaseUrl);
+            }
+            if (isSep3415) {
+                // A retired route keeps its history but does not occupy this source's
+                // setup slot. Allocate a distinct callback and credential below.
+                await tx.pluginWebhookEndpoint.updateMany({
+                    where: {
+                        accountId: params.accountId, pluginId: params.contribution.pluginId,
+                        webhookContributionId: params.contribution.localId, sourceInstanceId: params.input.sourceInstanceId,
+                        checkIdDigest: createPluginWebhookCheckIdDigestV1(""), enabled: false, revokedAt: { not: null },
+                    },
+                    data: { releasedAt: new Date(), sourceInstanceId: null, ensureIdempotencyKey: null, ensureRequestFingerprint: null },
+                });
+            }
 
             const isDiscordGateway = params.contribution.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1;
             const sharedRoute = shared ? await tx.pluginWebhookRoute.findFirst({
@@ -604,7 +632,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     providerConfirmedAt: endpoint.providerConfirmedAt,
                     // The creating response is the one that discloses the secret.
                     oneTimeCredentialDisclosureLost: false,
-                    receiptOnly: params.contribution.handlerActionLocalId === null,
+                    handlerActionId: params.contribution.handlerActionLocalId,
                 }),
                 ...(credential ? { oneTimeGeneratedSecret: credential.secret } : {}),
             });
@@ -626,6 +654,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
 export async function readPluginWebhookEndpointV1(params: Readonly<{
     accountId: string;
     webhookEndpointId: string;
+    includeBrokerVerifier?: true;
     publicBaseUrl: string;
     /**
      * Read resolves claimable-target currentness itself. Without it the one
@@ -652,12 +681,13 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             providerConfirmedAt: true,
             handlerActionId: true,
             routingPolicy: true,
+            providerRepositoryHookId: true,
             createdAt: true,
             targetMachineId: true,
             targetMachineInstallationId: true,
             targetMaterializationId: true,
             targetPluginVersion: true,
-            route: { select: { opaqueRouteId: true, enabled: true, revokedAt: true, verifierKind: true } },
+            route: { select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true, verifierKind: true, privateBrokerCredential: true } },
         },
     });
     if (
@@ -694,7 +724,10 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         : "unavailable" as const;
     const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);
     const routingPolicy = readPublicWebhookRoutingPolicyV1(endpoint.pluginId, endpoint.webhookContributionId, endpoint.routingPolicy);
+    const brokerVerifier = params.includeBrokerVerifier && endpoint.routingKind === 'accountEndpoint'
+        ? projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId) : undefined;
     return PluginWebhookEndpointReadResultV1Schema.parse({
+        ...(brokerVerifier ? { brokerVerifier } : {}),
         webhookEndpointId: endpoint.id,
         revision: endpoint.revision,
         contribution: { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId },
@@ -709,7 +742,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             targetStatus,
             providerConfirmedAt: endpoint.providerConfirmedAt,
             oneTimeCredentialDisclosureLost: false,
-            receiptOnly: endpoint.handlerActionId === null,
+            handlerActionId: endpoint.handlerActionId,
         }),
         ...(routingPolicy === null ? {} : { routingPolicy: PluginWebhookRoutingPolicyV1Schema.parse(routingPolicy) }),
         ...(senderPolicyKind ? { senderPolicyKind } : {}),
@@ -878,6 +911,13 @@ async function readOperationV1(tx: Tx, params: Readonly<{
     return operation;
 }
 
+/** The triggers that still receive through an endpoint. */
+export function livePluginWebhookConsumerWhereV1(accountId: string, webhookEndpointId: string) {
+    return { webhookEndpointId, deletedAt: null, automation: { accountId, deletedAt: null, OR: [
+        { deploymentEnvironmentId: null }, { deploymentEnvironment: { deletedAt: null } },
+    ] } };
+}
+
 type RevokePluginWebhookEndpointParams = Readonly<{
     tx?: Tx;
     accountId: string;
@@ -917,7 +957,7 @@ export async function revokePluginWebhookEndpointV1(params: RevokePluginWebhookE
         if (!endpoint) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
         if (endpoint.revision !== params.expectedRevision) throw new PluginWebhookEndpointStoreError("idempotency_conflict");
         if (params.onlyIfUnused && await tx.automationTrigger.findFirst({
-            where: { webhookEndpointId: params.webhookEndpointId, deletedAt: null, automation: { accountId: params.accountId } },
+            where: livePluginWebhookConsumerWhereV1(params.accountId, params.webhookEndpointId),
             select: { id: true },
         })) {
             return { kind: "inUse", webhookEndpointId: params.webhookEndpointId, revision: endpoint.revision };
@@ -962,7 +1002,8 @@ export async function revokePluginWebhookEndpointV1(params: RevokePluginWebhookE
         }
         return result;
     };
-    return params.tx ? persist(params.tx) : inTx(persist, { isolationLevel: "ReadCommitted" });
+    // "Unused" must still hold at commit: a trigger is attached in a Serializable transaction that reads this endpoint.
+    return params.tx ? persist(params.tx) : inTx(persist, { isolationLevel: params.onlyIfUnused ? "Serializable" : "ReadCommitted" });
 }
 
 /** Shared retirement for endpoint revocation and capability-address replacement. */
@@ -1165,6 +1206,10 @@ export function createPluginWebhookEndpointStoreV1(options: Readonly<{
                 }> | null;
             } = { value: null };
             const { accountId, ...actionInput } = input;
+            if (input.webhookContribution.pluginId === TELEGRAM_CHANNEL_PLUGIN_ID
+                && input.webhookContribution.localId === TELEGRAM_UPDATES_WEBHOOK_ID && readPrivateDeploymentBrokerOrigin()) {
+                throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+            }
             const resolveEnsureTarget = async (tx: Tx) => {
                 const target = await options.resolveTarget({
                     tx, accountId, target: input.targetMaterialization,

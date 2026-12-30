@@ -144,6 +144,8 @@ export function buildLegacyProfileMigrationContext(input: Readonly<{
       const secretId = descriptor.credentialBinding
         ? exactSecretBinding(input.rawSettings, sourceProfileId, descriptor.credentialBinding.legacyEnvVarName)
         : null;
+      // A required Machine-only key still belongs to the legacy launch preset.
+      if (!completedOutcome && descriptor.credentialBinding && entry.definition.credential?.required && secretId === null) continue;
       const repairableCompletedSelection = descriptor.primaryModel
         && completedOutcome?.modelSelection
         && canonicalAgentTargetKey(completedOutcome.modelSelection.agentTargetKey)
@@ -160,6 +162,16 @@ export function buildLegacyProfileMigrationContext(input: Readonly<{
         ? input.processEnv?.[descriptor.primaryModel.legacyProcessEnvAlias]?.trim()
         : undefined;
       const hasExplicitModelAlias = Boolean(aliasValue && ProviderModelIdSchema.safeParse(aliasValue).success);
+      if (completedOutcome === null && (
+        (descriptor.primaryModel?.legacyProcessEnvAlias && (!input.processEnv || (aliasValue && !hasExplicitModelAlias)))
+        || descriptor.migratedEnvironmentVariables.some(({ name, value }) => {
+          if (!isLegacyAiLaunchEndpointLikeEnvironmentNameV1(name)) return false;
+          const template = /^\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]+)\}$/u.exec(value);
+          if (!template) return false;
+          const override = input.processEnv?.[template[1]!];
+          return !input.processEnv || Boolean(override && override !== template[2]);
+        })
+      )) continue;
       const implicitDefaultModelId = descriptor.primaryModel
         ? descriptor.implicitModelAliasReplacements.find((replacement) =>
             replacement.legacyModelId === descriptor.primaryModel?.defaultModelId)?.replacementModelId
@@ -216,8 +228,9 @@ export function buildLegacyProfileMigrationContext(input: Readonly<{
             modelId: selectedModelId,
           },
           sourceRevision: descriptor.descriptorRevision,
-          selectedModelOrigin: completedOutcome?.modelSelectionOrigin
-            ?? (hasExplicitModelAlias ? 'explicit_process_environment' : 'implicit_default'),
+          selectedModelOrigin: repairableCompletedSelection
+            ? completedOutcome?.modelSelectionOrigin
+            : hasExplicitModelAlias ? 'explicit_process_environment' : 'implicit_default',
         } : {}),
         removedEnvironmentVariableNames: [...new Set([
           ...descriptor.migratedEnvironmentVariables.map((environment) => environment.name),

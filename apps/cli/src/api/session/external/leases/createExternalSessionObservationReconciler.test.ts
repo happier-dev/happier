@@ -2715,7 +2715,7 @@ describe('createExternalSessionObservationReconciler', () => {
         expect(received).toEqual([fact('reconciled-after-release')]);
     });
 
-    it('coalesces host lifecycle reconcile requests without emitting a resource-scoped fact', async () => {
+    it('routes host lifecycle reconciliation as link-scoped facts', async () => {
         let requestReconcile: (() => void) | undefined;
         const reconcileResource = vi.fn(async (input: Readonly<{
             links: readonly Readonly<{
@@ -2758,7 +2758,6 @@ describe('createExternalSessionObservationReconciler', () => {
             onFacts: (facts) => second.push(...facts),
         });
 
-        requestReconcile?.();
         requestReconcile?.();
 
         await vi.waitFor(() => {

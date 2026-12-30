@@ -243,9 +243,9 @@ describe('native Machine logs Resource demand', () => {
             if (baseline === 'valid') {
                 disconnect!();
                 await vi.waitFor(() => expect(openCount).toBe(2));
-                // The new admission matches the initial bytes and diverges from the last pushed page.
-                await vi.waitFor(() => expect(entry.getSnapshot().digest).toBe(digest1));
-                expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+                // The reconnect supplies the newly admitted bytes even though they differ from the last pushed page.
+                await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ digest: digest1, freshness: 'fresh' }));
+                expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(0);
             }
         } finally {
             unsubscribe();

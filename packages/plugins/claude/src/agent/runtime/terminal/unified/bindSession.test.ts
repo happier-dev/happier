@@ -51,12 +51,31 @@ describe('bindClaudeUnifiedTerminalSession', () => {
     expect(terminalHost.service.createOrAttachHost).not.toHaveBeenCalled();
   });
 
-  it('passes the persisted workflow headline into startup interruption reconciliation', async () => {
+  it('reconciles the persisted workflow headline after an authenticated resume start', async () => {
     vi.useFakeTimers();
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
+    const providerSessionId = 'claude-workflow-resume';
     const writeSystemRecord = vi.fn(async () => undefined);
     const ctx = createPluginContextFixture(terminalHost.service, events.service, {
+      sessionInitialWorkflowHeadlines: {
+        workflow: {
+          v: 1,
+          backendId: 'claude',
+          updatedAt: 1000,
+          primaryRunId: 'wf_stale',
+          activeRuns: [{
+            runId: 'wf_stale',
+            title: 'Stale workflow',
+            status: 'active',
+            updatedAt: 1000,
+            recordRevision: '2',
+            recordUpdatedAt: 1000,
+            totalAgents: 4,
+            completedAgents: 1,
+          }],
+        },
+      },
       sessionWriteSystemRecord: writeSystemRecord,
       sessionPublishWorkflowHeadline: vi.fn(async () => undefined),
     });
@@ -70,29 +89,24 @@ describe('bindClaudeUnifiedTerminalSession', () => {
         cwd: '/tmp/claude-project',
         permissionMode: 'default',
         credentials,
-        metadata: {
-          sessionWorkflowActivityHeadlineV1: {
-            v: 1,
-            backendId: 'claude',
-            updatedAt: 1000,
-            primaryRunId: 'wf_stale',
-            activeRuns: [{
-              runId: 'wf_stale',
-              title: 'Stale workflow',
-              status: 'active',
-              updatedAt: 1000,
-              recordRevision: '2',
-              recordUpdatedAt: 1000,
-              totalAgents: 4,
-              completedAgents: 1,
-            }],
-          },
-        },
+        resume: providerSessionId,
       },
     });
     const envelope = expectRuntimeEnvelope(runtime);
 
     try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(writeSystemRecord).not.toHaveBeenCalled();
+
+      await envelope.operations.startProviderSession();
+      const hookRequest = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+      if (!hookRequest?.onSessionHook) throw new Error('session hook server was not started');
+      await hookRequest.onSessionHook(providerSessionId, {
+        hook_event_name: 'SessionStart',
+        session_id: providerSessionId,
+        source: 'resume',
+      });
+
       await vi.advanceTimersByTimeAsync(30_000);
       expect(writeSystemRecord).toHaveBeenCalledWith(expect.objectContaining({
         payload: expect.objectContaining({
@@ -237,7 +251,10 @@ describe('bindClaudeUnifiedTerminalSession', () => {
       }));
       expect(envelope.operations.readSessionIdentity()).toEqual({ sessionId: 'claude-known-resume' });
       const launchRequest = vi.mocked(terminalHost.service.createOrAttachHost).mock.calls[0]?.[0];
-      expect(launchRequest?.launch.args).not.toContain('--resume');
+      const launchArgs = launchRequest?.launch.args ?? [];
+      expect(launchArgs.filter((arg) => arg === '--resume')).toHaveLength(1);
+      const resumeFlag = launchArgs.indexOf('--resume');
+      expect(launchArgs.slice(resumeFlag, resumeFlag + 2)).toEqual(['--resume', 'claude-known-resume']);
     } finally {
       await envelope.operations.resetOrDisposeRuntime().catch(() => undefined);
       await rm(tempDir, { recursive: true, force: true });

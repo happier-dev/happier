@@ -7,7 +7,6 @@ import { isHomeCompletedBotCandidate, type HomeCompletedBots } from '@/activity/
 import { ALL_SESSIONS_RECORDING_VISIBLE, type SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 
 import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
-import { readSessionPersonalAttentionExpirationsForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import type { MountedActivityAttentionSource } from './useActivityAttentionSource';
@@ -18,6 +17,7 @@ import {
     buildActivityOverviewWithWork,
     buildActivityWorkFromSource,
     buildActivityOverviewFromSource,
+    readActivityCandidateNextBoundaryMs,
     readActivitySourceAttentionMessages,
     type ActivityOverviewSummary,
 } from './buildActivityOverviewFromSource';
@@ -39,8 +39,8 @@ export type MountedActivityOverview = Readonly<{
 /**
  * The soonest instant at which this projection stops being true on its own.
  *
- * Only pre-viewer candidates have one; the attention owner decides which, and
- * returns nothing for the rest. Each candidate is asked with the same stored
+ * Pre-viewer attention and live work have one; their owners decide which, and
+ * return nothing for the rest. Each candidate is asked with the same stored
  * messages the overview decided it with, because a message-backed pending
  * request is what carries the expiring `user_action_required` in the first
  * place.
@@ -52,16 +52,12 @@ function readNextAttentionBoundaryMs(
 ): number | null {
     let nextMs: number | null = null;
     for (const candidate of candidates) {
-        const expirations = readSessionPersonalAttentionExpirationsForViewer(
-            candidate.session,
-            nowMs,
+        const boundaryMs = readActivityCandidateNextBoundaryMs(
+            candidate,
             readActivitySourceAttentionMessages(source, candidate.address),
-            candidate.presentationSource,
+            nowMs,
         );
-        for (const expiresAtMs of expirations) {
-            if (expiresAtMs <= nowMs) continue;
-            if (nextMs === null || expiresAtMs < nextMs) nextMs = expiresAtMs;
-        }
+        if (boundaryMs !== null && (nextMs === null || boundaryMs < nextMs)) nextMs = boundaryMs;
     }
     return nextMs;
 }
@@ -71,8 +67,8 @@ function readNextAttentionBoundaryMs(
  * keeps it honest while nothing arrives.
  *
  * A store change is a render, so a source-keyed projection is correct for every
- * fact the server pushes. Pre-viewer pending-request attention is the exception —
- * it retires on a freshness budget rather than on an event — so a surface that
+ * fact the server pushes. Pre-viewer pending-request attention and live work are the exception —
+ * they retire on a freshness budget rather than on an event — so a surface that
  * only re-projects on source identity keeps a retired row and an uncleanable
  * dot indefinitely. The boundary timer is local to the mounted consumer (the
  * `FaviconPermissionIndicator` pattern): no global scheduler, and no second

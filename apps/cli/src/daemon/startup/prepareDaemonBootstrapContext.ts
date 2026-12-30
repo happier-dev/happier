@@ -1,12 +1,15 @@
+import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
+import { DaemonHomeReadinessError } from '../peer/iroh/failureClassification';
+import type { DaemonLocalSessionCustody } from './prepareDaemonLocalSessionCustody';
 import { ApiClient } from '@/api/api';
 import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { MachineMetadata } from '@/api/types';
 import {
-    readStoredCredentials, readStoredSignInForToken, sameStartedSignIn, type acquireDaemonLock, type StoredCredentials,
+    readStoredCredentials, readStoredCredentialsForServerId, sameStartedSignIn, type acquireDaemonLock, type StoredCredentials,
 } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
-import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
+import { renewStoredCredentialsForActiveHome, StoredSignInRenewalRefused } from '@/auth/refreshStoredCredentials';
 import { logger } from '@/ui/logger';
 import { authAndPrepareDaemonMachineIfNeeded } from '@/ui/auth';
 
@@ -23,6 +26,8 @@ export async function prepareDaemonBootstrapContext(
         daemonLockHandle: NonNullable<Awaited<ReturnType<typeof acquireDaemonLock>>>;
         initialMachineMetadata: MachineMetadata;
         persistedCredentials?: StoredCredentials | undefined;
+        local?: DaemonLocalSessionCustody;
+        signal?: AbortSignal;
         prepareServerTransport?: (input: Readonly<{
             persistedCredentials: Awaited<ReturnType<typeof readStoredCredentials>>;
         }>) => Promise<void>;
@@ -40,14 +45,23 @@ export async function prepareDaemonBootstrapContext(
     deviceLocalSecretStorage: DeviceLocalSecretStorage;
     approvalRecovery: Promise<void>;
 }>> {
-    const persistedCredentials = params.persistedCredentials
+    const persistedCredentials = params.local?.credentials ?? params.persistedCredentials
         ?? await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     await params.prepareServerTransport?.({ persistedCredentials });
 
     const currentCredentials = persistedCredentials
-        ? await renewStoredCredentialsForActiveHome({ selectedCredentials: persistedCredentials }).catch(() => persistedCredentials)
+        ? await renewStoredCredentialsForActiveHome({
+            selectedCredentials: persistedCredentials, throwOnSignInRefusal: true,
+        }).catch((error: unknown) => {
+            if (error instanceof StoredSignInRenewalRefused) throw error;
+            return persistedCredentials;
+        })
         : null;
-    const auth = await authAndPrepareDaemonMachineIfNeeded(currentCredentials);
+    params.signal?.throwIfAborted();
+    const admitted = params.local && currentCredentials
+        ? { credentials: currentCredentials, machineId: params.local.machineId } : undefined;
+    const auth = admitted ? await authAndPrepareDaemonMachineIfNeeded(currentCredentials, admitted)
+        : await authAndPrepareDaemonMachineIfNeeded(currentCredentials);
     const machineId = auth.machineId;
     logger.debug('[DAEMON RUN] Auth and local machine identity preparation complete');
 
@@ -57,7 +71,7 @@ export async function prepareDaemonBootstrapContext(
         // Settle a switch made while this daemon was stopped before binding its clients.
         // On an unreachable or older Home the connection-owned observer still owns recovery.
         await fetchAccountEncryptionCurrentnessFromServer({ token: credentials.token, credentials }).catch(() => undefined);
-        const saved = (await readStoredSignInForToken(credentials.token))?.credentials;
+        const saved = await readStoredCredentialsForServerId(configuration.activeServerId).catch(returnNullOnCliReloginRequired);
         if (saved && sameStartedSignIn(credentials, saved)) credentials = saved;
     }
     const [api, preferredHost] = await Promise.all([
@@ -71,7 +85,7 @@ export async function prepareDaemonBootstrapContext(
     // so getOrCreateSession can establish its AccessKey binding before launch.
     api.setLocalMachineId(machineId);
 
-    const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({
+    const deviceLocalSecretStorage = params.local?.deviceLocalSecretStorage ?? await readOrCreateDeviceLocalSecretStorage({
         path: configuration.deviceLocalSecretKeyFile,
     });
 
@@ -103,4 +117,15 @@ export async function prepareDaemonBootstrapContext(
         deviceLocalSecretStorage,
         approvalRecovery,
     };
+}
+
+export async function openDaemonHomeConnection(params: Parameters<typeof prepareDaemonBootstrapContext>[0]) {
+    try {
+        return { kind: 'ready', context: await prepareDaemonBootstrapContext(params) } as const;
+    } catch (error) {
+        params.signal?.throwIfAborted();
+        const readiness = error instanceof DaemonHomeReadinessError ? error.probe : classifyTransportErrorToProbeResult(error);
+        if (!readiness) throw error;
+        return { kind: 'refused', readiness, error } as const;
+    }
 }

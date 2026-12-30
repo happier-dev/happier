@@ -1,7 +1,7 @@
 import {
     DEFAULT_PENDING_REQUESTED_ACTION_V1,
-    PendingRequestedActionV1Schema,
-    type PendingRequestedActionV1,
+    PendingMessageRequestedActionV1Schema,
+    type PendingMessageRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
@@ -12,8 +12,8 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
  */
 export function readExecutionRunRequestedAction(
     value: unknown,
-): PendingRequestedActionV1 {
-    const current = createStoredReadSchema(PendingRequestedActionV1Schema).safeParse(value);
+): PendingMessageRequestedActionV1 {
+    const current = createStoredReadSchema(PendingMessageRequestedActionV1Schema).safeParse(value);
     if (current.success) return current.data;
     return DEFAULT_PENDING_REQUESTED_ACTION_V1;
 }

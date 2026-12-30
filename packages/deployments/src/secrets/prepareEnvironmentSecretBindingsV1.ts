@@ -106,6 +106,10 @@ function destinationsFor(binding: EnvironmentSecretBindingV1, destinations: Dest
         .map(installation => ({ installation, use: binding }));
 }
 
+type SecretSource = Extract<EnvironmentSecretBindingV1['source'], { kind: 'secret' }>;
+export type EnvironmentSecretMaterialRequestV1 = Readonly<{ source: SecretSource; missingGrant: boolean; explicitlySet: boolean }>;
+export type EnvironmentSecretMaterialV1 = Readonly<{ value: string; refreshExisting: boolean }>;
+
 /** Host preparation only: the caller commits the complete set through P40's one bindings CAS. */
 export async function prepareEnvironmentSecretBindingsV1(input: Destinations & Readonly<{
     environmentId: string;
@@ -114,7 +118,9 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
     /** Placement mutations supply the prior admitted assignment for exact retained-use comparison. */
     previousDestinations?: Destinations;
     existingGrants: readonly MachineSecretGrantV1[];
-    resolveSecret?: (binding: Extract<EnvironmentSecretBindingV1['source'], { kind: 'secret' }>) => Promise<string>;
+    resolveSecret?: (source: SecretSource) => Promise<string>;
+    writtenVariables?: readonly Pick<EnvironmentVariableBindingV1, 'purpose' | 'name' | 'phase' | 'source'>[];
+    resolveSecrets?: (requests: readonly EnvironmentSecretMaterialRequestV1[]) => Promise<Map<SecretSource, EnvironmentSecretMaterialV1>>;
     sealGrant: (input: Readonly<{ subject: MachineSecretGrantSubjectV1; installationXWingPublicKey: Uint8Array;
         content: Readonly<{ kind: 'secret'; value: string }>
             | Readonly<{ kind: 'environmentValues'; binding: Pick<EnvironmentVariableBindingV1,
@@ -161,11 +167,11 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
     }
     for (const binding of bindings) {
         const destinations = destinationsFor(binding, input, operational);
-        // Runtime variables and backup references may be authored before placement;
+        // Variables and backup references may be authored before placement;
         // their current installations alone determine whether anything is sealed.
         const needsBackupController = binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined;
         if (!destinations.length && (binding.purpose !== 'backupDestination' || needsBackupController)
-            && (binding.purpose !== 'variable' || binding.phase !== 'runtime')) return refuse('secret_missing', 'deployment.bindings.prepare.destination');
+            && binding.purpose !== 'variable') return refuse('secret_missing', 'deployment.bindings.prepare.destination');
         for (const { installation, use } of destinations) {
             const subject = subjectFor(use, installation);
             const key = machineSecretGrantSubjectKey(subject);
@@ -175,25 +181,36 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
         }
     }
     const existing = new Map(input.existingGrants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
-    const resolved = new Map<string, string>();
+    const written = new Map(input.writtenVariables?.map(binding => [environmentSecretBindingIdentityV1(binding), binding.source]));
+    const writtenSubjects = new Set<string>();
+    const requests = new Map<string, EnvironmentSecretMaterialRequestV1>();
+    for (const [key, { subject, uses }] of groups) {
+        if (subject.kind !== 'secret') continue;
+        const source = uses[0]?.source;
+        if (source?.kind !== 'secret') return refuse('secret_missing');
+        const explicitlySet = written.size > 0 && uses.some(use => {
+            const authored = written.get(environmentSecretBindingIdentityV1(use));
+            return authored?.kind === 'secret' && authored.ref === source.ref && authored.resourceRevision === source.resourceRevision;
+        });
+        if (explicitlySet) writtenSubjects.add(key);
+        const missingGrant = !existing.has(key);
+        if (!missingGrant && !explicitlySet) continue;
+        const resourceKey = JSON.stringify([subject.resourceId, subject.resourceRevision]);
+        const previous = requests.get(resourceKey);
+        requests.set(resourceKey, { source, missingGrant: missingGrant || previous?.missingGrant === true,
+            explicitlySet: explicitlySet || previous?.explicitlySet === true });
+    }
+    let resolved: Map<SecretSource, EnvironmentSecretMaterialV1> | undefined;
     const grants: MachineSecretGrantV1[] = [];
     try {
-        const toResolve = new Map<string, Extract<EnvironmentSecretBindingV1['source'], { kind: 'secret' }>>();
-        for (const [key, { subject, uses }] of groups) {
-            if (subject.kind !== 'secret' || existing.has(key)) continue;
-            if (!input.resolveSecret) return refuse('client_required');
-            const first = uses[0];
-            if (!first || first.source.kind !== 'secret') return refuse('secret_missing');
-            const resourceKey = JSON.stringify([subject.resourceId, subject.resourceRevision]);
-            if (!toResolve.has(resourceKey)) toResolve.set(resourceKey, first.source);
-        }
-        if (toResolve.size > 0) {
-            const resolveSecret = input.resolveSecret!;
-            const entries = Array.from(toResolve.entries());
-            const values = await Promise.all(entries.map(([, source]) => resolveSecret(source)));
-            for (let index = 0; index < entries.length; index++) {
-                resolved.set(entries[index]![0], values[index]!);
-            }
+        if (requests.size > 0) {
+            const resolveSecret = input.resolveSecret;
+            if (input.resolveSecrets) {
+                resolved = await input.resolveSecrets([...requests.values()]);
+            } else if (resolveSecret) {
+                resolved = new Map(await Promise.all([...requests.values()].map(async ({ source }) =>
+                    [source, { value: await resolveSecret(source), refreshExisting: false }] as const)));
+            } else return refuse('client_required');
             await input.assertCurrent();
         }
         for (const [key, { subject, installation, uses }] of groups) {
@@ -203,15 +220,16 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
             // the current binding owns its names, phase and use permissions.
             // Non-secret ciphertext still contains its exact source definition.
             const retainsContent = subject.kind === 'secret' || sameUses(orderedUses(previous), orderedUses(uses));
-            if (retained && retainsContent) {
+            const request = subject.kind === 'secret' ? requests.get(JSON.stringify([subject.resourceId, subject.resourceRevision])) : undefined;
+            const material = request && resolved?.get(request.source);
+            if (retained && retainsContent && !(writtenSubjects.has(key) && material?.refreshExisting)) {
                 grants.push(retained);
                 continue;
             }
             if (subject.kind === 'secret') {
-                const resourceKey = JSON.stringify([subject.resourceId, subject.resourceRevision]);
-                const value = resolved.get(resourceKey);
-                if (value === undefined) return refuse('secret_missing');
-                grants.push(await input.sealGrant({ subject, installationXWingPublicKey: installation.xWingPublicKey, content: { kind: 'secret', value } }));
+                if (!material) return refuse('secret_missing');
+                grants.push(await input.sealGrant({ subject, installationXWingPublicKey: installation.xWingPublicKey,
+                    content: { kind: 'secret', value: material.value } }));
             } else if (subject.kind === 'environmentValues') {
                 const binding = uses[0];
                 if (binding.source.kind === 'secret' || binding.purpose !== 'variable' || !binding.grantRef) return refuse('secret_missing');
@@ -226,5 +244,5 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
             machineId: subject.machineId, installationId: subject.installationId,
         });
         return { grants, referencedSavedSecretRevisions: captures, requiredSecretUses };
-    } finally { resolved.clear(); }
+    } finally { resolved?.clear(); }
 }

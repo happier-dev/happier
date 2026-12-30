@@ -3,6 +3,14 @@ import { performance } from 'node:perf_hooks';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as workflowStoredContent from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { z } from 'zod';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  confirmSessionWorkflowWorkCapacityV1,
+  WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1,
+  readSessionWorkCapacityV1,
+  writeSessionWorkCapacityLimitV1ToMetadata,
+} from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import {
   openWorkflowCheckpointStoredEnvelopeV1,
   materializeWorkflowAcceptedSnapshotV1,
@@ -17,7 +25,7 @@ import {
   type WorkflowStep,
 } from '@happier-dev/protocol/workflows';
 import {  workflowInvocationKey, type WorkflowCoordinatorInvocation } from './coordinator';
-import { DurableWorkflowCoordinatorStore } from './production';
+import { DurableWorkflowCoordinatorStore, registerWorkflowWorkCapacityOwner } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -29,24 +37,26 @@ const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath
 const step = (id: string, input: WorkflowStep['input'] = []): WorkflowStep => ({ kind: 'step', id,
   document: { text: id, references: [], attachments: [] }, input, result: { kind: 'text' } });
 
-async function fixture(blocks: readonly WorkflowBlock[], options: Readonly<{ projectProgress?: boolean }> = {}) {
+async function fixture(blocks: readonly WorkflowBlock[], options: Readonly<{ projectProgress?: boolean; workCapacityShareV1?: number; originSessionId?: string }> = {}) {
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
   }, blocks: [...blocks] };
+  const origin = { kind: 'direct' as const, ...(options.originSessionId ? { originSessionId: options.originSessionId } : {}) };
   let acceptedEnvelope = '{}';
   if (options.projectProgress) {
     const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition,
       context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
-        executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, authorization },
+        executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, origin, authorization },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
     if (!materialized.ok) throw new Error(`workflow_fixture_not_materialized:${materialized.error.code}`);
     acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: materialized.snapshot }));
   }
   const boundary = createWorkflowRunStorageTestkit({ runId, machineId: workspace.machineId,
-    origin: { kind: 'direct' }, invocationPageSize: 31, acceptedEnvelope });
+    origin, invocationPageSize: 31, acceptedEnvelope });
   const checkpoint: WorkflowCheckpointEnvelopeV1 = { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId,
-    nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
+    nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false },
+    ...(options.workCapacityShareV1 === undefined ? {} : { workCapacityShareV1: options.workCapacityShareV1 }) };
   const serializedCheckpoint = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
     mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint,
   }));
@@ -107,6 +117,149 @@ async function fixture(blocks: readonly WorkflowBlock[], options: Readonly<{ pro
 }
 
 describe('recorded durable workflow frontier', () => {
+  async function publicCapacityEdit(initialShare: number) {
+    const originSessionId = 'lead-session';
+    const serverId = 'test-home';
+    let metadata: Record<string, unknown> = { workCapacityV1: { v: 1, limit: 6, workflowShares: { [runId]: initialShare } } };
+    const f = await fixture([step('work')], { projectProgress: true, workCapacityShareV1: initialShare, originSessionId });
+    let refuseSettlement = false;
+    let metadataWrites = 0;
+    const owner = createWorkflowRunActionOwner({
+      storage: f.boundary, resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      definitions: { get: async () => { throw new Error('test has no definition reads'); } },
+      canLiftWorkCapacityShare: async ({ originSessionId: target }) =>
+        target === originSessionId && typeof readSessionWorkCapacityV1(metadata)?.limit !== 'number',
+      updateWorkCapacityMetadata: async ({ originSessionId: target, update }) => {
+        if (target !== originSessionId) return false;
+        metadataWrites += 1;
+        if (refuseSettlement && metadataWrites === 2) throw new Error('Home rejected the versioned settlement');
+        metadata = update(metadata);
+        return true;
+      },
+    });
+    const edit = (workCapacityShare: number | null) => owner.execute({
+      actionId: WORKFLOW_RUN_EDIT_ACTION_ID_V1, input: { runId, workCapacityShare },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId, runtimeAccountId: accountId },
+    });
+    const attach = async () => registerWorkflowWorkCapacityOwner({ serverId, accountId, originSessionId, runId }, await f.load());
+    return {
+      edit, attach, load: f.load,
+      refuseFirstSettlement: () => { refuseSettlement = true; },
+      capacity: () => readSessionWorkCapacityV1(metadata),
+      clearLimit: () => { metadata = writeSessionWorkCapacityLimitV1ToMetadata(metadata, null); },
+      settle: (workCapacityShare: number | null) => {
+        metadata = confirmSessionWorkflowWorkCapacityV1(metadata, { runId, workCapacityShare });
+      },
+    };
+  }
+
+  it('returns an independently lowered share only after the Run retains it, and ignores a stale larger receipt', async () => {
+    const f = await publicCapacityEdit(4);
+    await expect(f.edit(2)).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(f.capacity()?.workflowShares?.[runId]).toBe(4);
+    const release = await f.attach();
+    onTestFinished(release);
+    f.refuseFirstSettlement();
+    const receipt = await f.edit(2);
+    expect(receipt).toEqual({ runId, originSessionId: 'lead-session', workCapacityShare: 2 });
+    expect((await f.load()).checkpoint.workCapacityShareV1).toBe(2);
+    expect(f.capacity()).toMatchObject({ workflowShares: { [runId]: 4 }, requestedWorkflowShares: { [runId]: 2 } });
+    await expect(f.edit(2)).resolves.toMatchObject({ workCapacityShare: 2 });
+    f.settle(3);
+    expect(f.capacity()?.workflowShares?.[runId]).toBe(2);
+    expect(f.capacity()?.requestedWorkflowShares).toBeUndefined();
+    await expect(f.edit(3)).rejects.toMatchObject({
+      code: 'ineligible_state',
+      details: { reason: WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 },
+      message: 'The number of a running Workflow can only be lowered or lifted.',
+    });
+  });
+
+  it('keeps an unreachable lift pending and clears the checkpoint when the exact Run reopens', async () => {
+    const f = await publicCapacityEdit(4);
+    const release = await f.attach();
+    try {
+      await expect(f.edit(null)).rejects.toMatchObject({ code: 'run_access_denied' });
+      expect((await f.load()).checkpoint.workCapacityShareV1).toBe(4);
+    } finally {
+      release();
+    }
+    f.clearLimit();
+    expect(f.capacity()).toMatchObject({ limit: null, workflowShares: { [runId]: 4 }, requestedWorkflowShares: { [runId]: null } });
+    await expect(f.edit(null)).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(f.capacity()?.requestedWorkflowShares?.[runId]).toBeNull();
+    onTestFinished(await f.attach());
+    await expect(f.edit(null)).resolves.toEqual({ runId, originSessionId: 'lead-session', workCapacityShare: null });
+    await expect(f.edit(null)).resolves.toMatchObject({ workCapacityShare: null });
+    expect((await f.load()).checkpoint.workCapacityShareV1).toBeUndefined();
+    expect(f.capacity()).toBeNull();
+  });
+
+  it('shares one place across parallel branches and wakes the waiting agent on completion', async () => {
+    const ids = ['left', 'right'];
+    const f = await fixture([{
+      kind: 'parallel', id: 'parallel-work', failurePolicy: 'collect_outcomes',
+      branches: ids.map(id => ({ id, blocks: [step(`work-${id}`)] })),
+    }], { workCapacityShareV1: 1 });
+    const firstTurn = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const execution = f.run(f.seed, f.definition, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      started.push(step.id);
+      if (started.length === 1) await firstTurn.promise;
+      return { kind: 'completed', result: step.id };
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(started).toHaveLength(1);
+        expect(f.boundary.rows().filter(row => row.index.lifecycle === 'waiting_for_capacity')).toHaveLength(1);
+      });
+    } finally {
+      firstTurn.resolve();
+      await execution;
+    }
+    expect(started.sort()).toEqual(['work-left', 'work-right']);
+    expect((await execution).result.state).toBe('succeeded');
+  });
+
+  it('retains a zero share across reopen and wakes the waiting agent when the increase commits without an acknowledgement', async () => {
+    const f = await fixture([step('work')], { workCapacityShareV1: 1 });
+    await expect(f.seed.retainWorkCapacityShare(0)).resolves.toBe(0);
+    let acknowledgementLost = false;
+    const reopened = await f.load({ execute: async operation => {
+      const result = await f.boundary.execute(operation);
+      if (operation.operation === 'transition' && !acknowledgementLost) {
+        acknowledgementLost = true;
+        throw new Error('test: checkpoint acknowledgement lost');
+      }
+      return result;
+    } });
+    expect(reopened.checkpoint.workCapacityShareV1).toBe(0);
+    const started: string[] = [];
+    const execution = f.run(reopened, f.definition, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      started.push(step.id);
+      return { kind: 'completed', result: step.id };
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(f.boundary.rows().some(row => row.index.lifecycle === 'waiting_for_capacity')).toBe(true);
+      });
+      expect(started).toEqual([]);
+      const checkpointWrites = f.boundary.calls.filter(call => call.operation === 'transition').length;
+      await expect(reopened.retainWorkCapacityShare(0)).resolves.toBe(0);
+      expect(f.boundary.calls.filter(call => call.operation === 'transition')).toHaveLength(checkpointWrites);
+      await expect(reopened.retainWorkCapacityShare(1)).resolves.toBe(1);
+      expect(acknowledgementLost).toBe(true);
+    } finally {
+      if (reopened.checkpoint.workCapacityShareV1 !== 1) await reopened.retainWorkCapacityShare(1);
+      await execution;
+    }
+    expect(started).toEqual(['work']);
+    expect((await f.load()).checkpoint.workCapacityShareV1).toBe(1);
+  });
+
   it.each(['parallel', 'items'] as const)('recovers a missing first %s body after later admission advances the frontier', async kind => {
     const ids = ['first', 'second', 'third'];
     const block: WorkflowBlock = kind === 'parallel'
@@ -367,7 +520,8 @@ describe('recorded durable workflow frontier', () => {
       const row = f.boundary.rows().find((row) => row.index.lifecycle === 'waiting_for_review');
       expect(row).toBeDefined();
       const invocation = await humanStore.readByLogicalInvocation(row!.index.id);
-      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}` });
+      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}`,
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
       await f.boundary.execute({ operation: 'resume', runId, expectedRevision: f.boundary.run().revision });
       const metrics = { requests: 0, openedEnvelopes: 0, openedBytes: 0, materializedResultBytes: 0, peakHeapBytes: 0 };
       const openedIds: string[] = [];
@@ -476,7 +630,8 @@ describe('recorded durable workflow frontier', () => {
       const row = f.boundary.rows().find(row => row.index.lifecycle === 'waiting_for_review');
       expect(row).toBeDefined();
       const invocation = await humanStore.readByLogicalInvocation(row!.index.id);
-      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}` });
+      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}`,
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
       await f.boundary.execute({ operation: 'resume', runId, expectedRevision: f.boundary.run().revision });
       const restart = measure();
       activeMetrics = restart.metrics;

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { HostedDataViewPrepareDeliveryResultV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
@@ -45,8 +46,8 @@ it('preserves the missing-destination refusal when schedule setup resolves the d
             headers: { authorization: `Bearer ${token}` },
         });
         expect(reply.statusCode, reply.body).toBe(409);
-        expect(HostedDataViewPrepareDeliveryResultV1Schema.parse(reply.json())).toEqual({
-            ok: false, code: 'offline_delivery_destination_mismatch',
-        });
+        const refusal = HostedDataViewPrepareDeliveryResultV1Schema.parse(reply.json());
+        expect(refusal).toEqual({ ok: false, code: 'offline_delivery_destination_mismatch' });
+        expect(readHomeDomainActionErrorV1(reply.json())).toEqual({ code: 'offline_delivery_destination_mismatch', details: refusal });
     }, { authentication: 'real' });
 });

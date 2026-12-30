@@ -55,6 +55,7 @@ const { NewSessionMachineSelectionContent } = await import('@/components/session
 const Screen = (await import('@/app/(app)/new/pick/machine')).default;
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { sync } = await import('@/sync/sync');
+const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resetMachinePoolSyncRuntimeForTests } = await import('@/sync/engine/machines/machinePoolSyncRuntime');
 type ContentProps = React.ComponentProps<typeof NewSessionMachineSelectionContent>;
@@ -229,22 +230,49 @@ describe('machine picker server scope', () => {
         expect(navigation.back).not.toHaveBeenCalled();
     });
 
-    it('puts the cloud computer of the Team that owns the draft\'s Project first', async () => {
+    it('puts the Project Team first when the draft is opened and reopened', async () => {
         account.home.answer(savedHomeB, '/v2/account/settings', { body: {
             content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 2,
         } });
         account.home.answer(savedHomeB, `GET ${CLOUD_COMPUTER_OFFER_PATH_V1}`, { body: { sizes: ['small'], sources: [
             { includedMillicredits: 30_000, availableMillicredits: 30_000 },
+            { team: { id: 'team-b', name: 'Studio' }, includedMillicredits: 30_000, availableMillicredits: 30_000 },
             { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 },
         ] } });
         account.home.answer(savedHomeB, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
         account.home.answer(savedHomeB, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: false, source: {
             id: 'source-app', revision: 1, name: 'App', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'account-c' } } });
-        navigation.params.dataId = storeTempData({ projectContext: { sourceRef: { serverId: homeB, sourceId: 'source-app' } } });
-        const picker = await renderPicker();
-        const cloud = () => (picker.findByType(SelectionList).props.rootStep as SelectionListStep).sections
-            .flatMap(section => section.id === 'cloud-computers' && section.kind === 'static' ? section.options.map(option => option.id.split(':').at(-1)) : []);
-        await vi.waitFor(() => expect(cloud()).toEqual(['team-a', 'own']));
+        const projectContext = { sourceRef: { serverId: homeB, sourceId: 'source-app' } };
+        navigation.params.dataId = storeTempData({ projectContext });
+        const cloudPayers = (picker: Awaited<ReturnType<typeof renderPicker>>) =>
+            (picker.findByType(SelectionList).props.rootStep as SelectionListStep).sections
+                .flatMap(section => section.id === 'cloud-computers' && section.kind === 'static'
+                    ? section.options.map(option => option.id.split(':').at(-1)) : []);
+        const firstOpen = await renderPicker();
+        await vi.waitFor(() => expect(cloudPayers(firstOpen)).toEqual(['team-a', 'own', 'team-b']));
+
+        const draftId = '00000000-0000-4000-8000-000000000627';
+        writeNewSessionDraftToRepository({
+            scope: { serverId: homeB, accountId: 'account-b' },
+            draftId,
+            draft: {
+                projectContext,
+                input: 'Continue the Project work',
+                selectedMachineId: null,
+                selectedPath: null,
+                selectedProfileId: null,
+                selectedSecretId: null,
+                agentType: 'codex',
+                permissionMode: 'default',
+                acpSessionModeId: null,
+                updatedAt: 1,
+            },
+        });
+        await firstOpen.unmount();
+        navigation.params = { spawnServerId: homeB, draftId, draftServerId: homeB, draftAccountId: 'account-b' };
+        const reopened = await renderPicker();
+        await vi.waitFor(() => expect(cloudPayers(reopened)).toEqual(['team-a', 'own', 'team-b']));
+        expect(navigation.dispatch).not.toHaveBeenCalled();
     });
 
     it('resolves a pool against its captured Home and returns the exact machine', async () => {
@@ -340,7 +368,7 @@ describe('machine picker server scope', () => {
         await renderPicker();
         // The machine list is kept current by its own owner: opening the picker reads nothing again.
         expect(listReads()).toHaveLength(0);
-        await act(async () => { content().onRefreshMachines?.(); });
+        await act(async () => { content().onRefreshMachines?.(account.serverId); });
         await vi.waitFor(() => expect(content().groups?.[0].machines.map(row => row.id)).toContain('machine-new'));
         expect(listReads()).toHaveLength(1);
     });

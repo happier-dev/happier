@@ -73,7 +73,9 @@ export function findingHeadline(finding: RepairFinding): string {
     case 'cli_self_update_available':
       return 'A newer CLI is available for your release channel';
     case 'automatic_startup_foreign_home':
-      return 'A background service from another Happier installation was detected';
+      return finding.entries.length > 0
+        ? 'A background service from another Happier installation was detected'
+        : 'A background service doesn\'t say which Happier installation it belongs to';
     case 'automatic_startup_duplicate_default_following':
       return 'Multiple background services are configured to auto-start';
     case 'automatic_startup_duplicate_pinned_same_server':
@@ -480,10 +482,10 @@ export function copyForeignHome(finding: AutomaticStartupForeignHome, invoker: s
       const home = entry.happierHomeDir ?? '(unknown Happier home)';
       lines.push(`• ${entry.path}   (Happier home: ${home})`);
     }
+    lines.push('');
+    lines.push('This belongs to a different Happier home — I can\'t touch it safely.');
+    lines.push(`Remove it from the owning installation, then re-run \`${invoker} doctor repair\`.`);
   }
-  lines.push('');
-  lines.push('This belongs to a different Happier home — I can\'t touch it safely.');
-  lines.push(`Remove it from the owning installation, then re-run \`${invoker} doctor repair\`.`);
   return lines;
 }
 
@@ -831,13 +833,15 @@ export function copyMultiStackDetectedInformational(finding: MultiStackDetectedI
   return lines;
 }
 
-export function copyBackgroundServiceNotRunning(_finding: BackgroundServiceNotRunning): FindingPromptCopy {
+export function copyBackgroundServiceNotRunning({ entry }: BackgroundServiceNotRunning): FindingPromptCopy {
   // Header (bullet + title + muted detail line) is rendered by the
   // orchestrator via `formatFindingHeader()` \u2014 body is empty so the prompt
   // sits directly under the header.
   return {
     body: [],
-    question: 'Start it now?',
+    question: entry.targetMode === 'pinned'
+      ? `Start the ${entry.releaseChannel} background service for ${entry.name} now?`
+      : `Start the ${entry.releaseChannel} background service that follows the default Home now?`,
     default: 'yes',
   };
 }

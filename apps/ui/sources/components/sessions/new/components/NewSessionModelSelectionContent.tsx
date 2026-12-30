@@ -48,7 +48,8 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { rememberFavoriteModelPresentation, useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { readConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
 import { t } from '@/text';
-import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { credentialShareRecoveryPath } from '@/components/settings/teams/credentials/credentialShareRecoveryPath';
+import { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 
 export type NewSessionModelOption = Readonly<{
     value: ModelMode;
@@ -182,12 +183,14 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
                 const model = resource?.providerModels.find((entry) => (
                     entry.selection.modelId === selectedTeamCredentialModel?.modelId
                 ));
-                const teamName = resource ? props.teamNameById?.[resource.teamId] : null;
+                const sharedFrom = resource
+                    ? resource.teamId === null ? resourceSharerLabel(resource) : props.teamNameById?.[resource.teamId]
+                    : null;
                 const modelName = model?.descriptor.name || selectedTeamCredentialModel.modelId;
                 return {
                     subtitle: modelName,
-                    detail: [teamName, resource ? props.teamCredentialDisplayNames?.[resource.id] : null].filter(Boolean).join(' · ') || undefined,
-                    accessibilityLabel: [modelFieldLabel, modelName, teamName, resource ? props.teamCredentialDisplayNames?.[resource.id] : null]
+                    detail: [sharedFrom, resource ? props.teamCredentialDisplayNames?.[resource.id] : null].filter(Boolean).join(' · ') || undefined,
+                    accessibilityLabel: [modelFieldLabel, modelName, sharedFrom, resource ? props.teamCredentialDisplayNames?.[resource.id] : null]
                         .filter(Boolean).join(', '),
                 };
             })()
@@ -343,10 +346,10 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             }}
             onRecoverTeamCredentialResource={(resource) => {
                 if (!props.teamCredentialServerId) return;
-                router.push(teamCredentialDetailPath({
+                router.push(credentialShareRecoveryPath({
                     serverId: props.teamCredentialServerId,
                     teamId: resource.teamId,
-                }, resource.id));
+                }, resource.id, resource.sourcePresentation?.kind));
             }}
         />
     );

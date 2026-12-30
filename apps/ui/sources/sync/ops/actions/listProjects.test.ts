@@ -29,10 +29,10 @@ function stateWith(input: Readonly<{
         repositoryIdentificationFailures?: readonly unknown[] }>>;
 }>) {
     applyProjectAccountRowsFixture(storage, { workspaceRefs: input.refs });
-    for (const [rootPath, { hostingProvider, repositoryIdentificationFailures }] of Object.entries(input.snapshotByRoot)) {
+    for (const [rootPath, { hostingProvider, repo, repositoryIdentificationFailures }] of Object.entries(input.snapshotByRoot)) {
         const snapshot = ScmWorkingSnapshotSchema.parse({
             projectKey: `machine-1:${rootPath}`, fetchedAt: 1,
-            repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git' },
+            repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git', ...repo },
             capabilities: createScmCapabilities(),
             branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
             hasConflicts: false, entries: [],
@@ -89,6 +89,21 @@ describe('projects.list forge identity', () => {
             workspaceAddress: { kind: 'managed' }, reachable: null,
         });
     });
+    it('reports an observed linked worktree after a workspace snapshot arrives', async () => {
+        const checkout = workspaceRef();
+        stateWith({ refs: [checkout], snapshotByRoot: {} });
+        expect((await listProjectsForActions({})).items[0]).toHaveProperty('worktrees', null);
+        stateWith({ refs: [checkout], snapshotByRoot: {
+            [checkout.rootPath]: { hostingProvider: null, repo: { worktrees: [] } },
+        } });
+        expect((await listProjectsForActions({})).items[0]).toHaveProperty('worktrees', null);
+        const linked = { path: '/repos/web-topic', branch: 'topic', isMain: false, isCurrent: false };
+        stateWith({ refs: [checkout], snapshotByRoot: {
+            [checkout.rootPath]: { hostingProvider: null, repo: { worktrees: [linked] } },
+        } });
+        expect((await listProjectsForActions({})).items[0]).toHaveProperty('worktrees', [linked]);
+    });
+
     it('reports incomplete coverage instead of claiming an unavailable census is an empty complete registry', async () => {
         storage.setState({ projectAccountRows: null });
         expect(await listProjectsForActions({})).toEqual({ items: [], truncated: true, coverage: 'unknown' });

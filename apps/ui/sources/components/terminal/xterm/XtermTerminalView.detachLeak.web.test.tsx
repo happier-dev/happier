@@ -67,6 +67,7 @@ class MockTerminal {
     });
     dispose = vi.fn(() => { this.disposed = true; });
     onData = vi.fn(() => ({ dispose: () => {} }));
+    onBell = () => ({ dispose: vi.fn() });
     onCursorMove = vi.fn(() => ({ dispose: () => {} }));
     onScroll = vi.fn(() => ({ dispose: () => {} }));
     onResize = vi.fn(() => ({ dispose: () => {} }));

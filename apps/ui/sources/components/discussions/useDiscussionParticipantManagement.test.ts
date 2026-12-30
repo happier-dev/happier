@@ -8,12 +8,13 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDis
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { DiscussionInviteRequestV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
+import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { DiscussionModelParticipantLaunchV1Schema } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { DiscussionErrorResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import type { DiscussionCrewPickerMember } from './useDiscussionCrewPicker';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -28,6 +29,8 @@ const { createDiscussionClient } = await import('@/sync/api/discussions/discussi
 const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { reconcileDiscussionParticipantRoster, useDiscussionParticipantManagement } = await import('./useDiscussionParticipantManagement');
+const { carryDraftDiscussionAgents, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } = await import('./draftDiscussionAgents');
+const { useNewDiscussionCreate } = await import('./useNewDiscussionCreate');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { Modal } = await import('@/modal');
 const initial = getStorage().getState();
@@ -49,7 +52,7 @@ it('publishes an Account accessibility change when the participant and grant row
         .toBe('former');
 });
 
-async function fixture() {
+async function fixture(watch = true, crewQueue = false) {
     const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://management.test', accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(serverId, '/v1/features', { body: features });
@@ -74,21 +77,27 @@ async function fixture() {
     const repository = createDiscussionRepository({ scope, address: { serverId }, client });
     await repository.refreshDiscussion(discussionId);
     let enabled = true;
-    const hook = await renderHook((selectedDiscussionId: string) => {
-        const bindings = useServerCredentialAccountScopeBindings([serverId]);
-        const accountLifetime = bindings.get(serverId) ?? null;
-        const management = useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled,
-            summary: repository.getSnapshot().threads[selectedDiscussionId]?.summary ?? null });
-        const { watchRoster } = management;
-        useEffect(() => enabled ? watchRoster() : undefined, [enabled, watchRoster]);
-        return management;
-    }, { initialProps: discussionId });
-    await vi.waitFor(() => expect(hook.getCurrent().roster?.discussionId).toBe(discussionId));
+    const mount = async (initialDiscussionId = discussionId) => {
+        await repository.refreshDiscussion(initialDiscussionId);
+        return renderHook((selectedDiscussionId: string) => {
+            const bindings = useServerCredentialAccountScopeBindings([serverId]);
+            const accountLifetime = bindings.get(serverId) ?? null;
+            const summary = repository.getSnapshot().threads[selectedDiscussionId]?.summary ?? null;
+            const management = useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled, summary });
+            const { watchRoster } = management;
+            useEffect(() => enabled && watch ? watchRoster() : undefined, [enabled, watchRoster]);
+            const queue = useInviteDraftDiscussionAgents(scope, crewQueue ? selectedDiscussionId : null, management,
+                enabled && summary?.capabilities.manageAccess === true);
+            return { ...(crewQueue ? queue.management : management), queue };
+        }, { initialProps: initialDiscussionId });
+    };
+    const hook = await mount();
+    if (watch) await vi.waitFor(() => expect(hook.getCurrent().roster?.discussionId).toBe(discussionId));
     const mutation = (changed = true) => {
         const { participants: _participants, ...grants } = roster();
         return DiscussionAccessGrantMutationResponseV1Schema.parse({ ...grants, changed });
     };
-    return { serverId, path, hook, roster, mutation, thread, setOwner: (value: string) => { ownerAccountId = value; },
+    return { serverId, path, scope, hook, mount, roster, mutation, thread, setOwner: (value: string) => { ownerAccountId = value; },
         setParticipants: (value: typeof participants) => { participants = value; }, setEnabled: (value: boolean) => { enabled = value; } };
 }
 
@@ -197,6 +206,45 @@ it('does not restore a removed participant when an older invalidation read arriv
     }
 });
 
+it.each([true, false])('answers a pending roster demand from the newer membership read (watching: %s)', async watch => {
+    const f = await fixture(watch);
+    const { publishMountedDiscussionChanges } = await import('@/sync/domains/discussions/discussionChangeWatch');
+    const before = createDeferred<void>();
+    const after = createDeferred<void>();
+    const requestedBefore = createDeferred<void>();
+    let latestRequested = false;
+    const stale = f.roster();
+    const actor = { v: 1 as const, accessibility: 'current' as const, accountId: 'bob', profile: null };
+    homes.answer(f.serverId, `${f.path}/participants`, { select: () => {
+        requestedBefore.resolve();
+        return { body: stale, respondAfter: before.promise };
+    } });
+    const invalidate = (cursor: number) => publishMountedDiscussionChanges({ serverId: f.serverId, accountId: 'alice',
+        changes: [{ kind: 'discussion', entityId: stale.discussionId, cursor, changedAt: cursor, hint: null }] });
+    try {
+        if (watch) await act(async () => { invalidate(1); await requestedBefore.promise; });
+        let demanded!: ReturnType<ReturnType<typeof f.hook.getCurrent>['ensureRoster']>;
+        await act(async () => {
+            demanded = f.hook.getCurrent().ensureRoster();
+            await requestedBefore.promise;
+        });
+        homes.answer(f.serverId, `${f.path}/participants`, { select: () => {
+            latestRequested = true;
+            return { body: { ...stale, accountActors: [actor] }, respondAfter: after.promise };
+        } });
+        await act(async () => { invalidate(2); });
+        // The outstanding composer request is itself enough demand to keep the read current.
+        await vi.waitFor(() => expect(latestRequested).toBe(true));
+        await act(async () => { before.resolve(); });
+        await act(async () => { after.resolve(); await demanded; });
+        expect((await demanded)?.accountActors).toEqual([actor]);
+    } finally {
+        before.resolve();
+        after.resolve();
+        await f.hook.unmount();
+    }
+});
+
 it('names a saved model choice without treating an unwitnessed null binding as starting', async () => {
     const f = await fixture();
     const model = modelParticipant(f.serverId);
@@ -219,6 +267,102 @@ it('names a saved model choice without treating an unwitnessed null binding as s
     expect(saved.display.displayLabel).not.toContain(modelLabel);
     expect(homes.requests.filter(request => /models|capabilities|machine.*detect/.test(request.path))).toEqual([]);
     await f.hook.unmount();
+});
+
+it('reopens Participants with distinct Group names and removes only the selected grant', async () => {
+    const f = await fixture();
+    const { DiscussionParticipantsSheet } = await import('./DiscussionInviteSheet');
+    const { sharePrincipalKey } = await import('@/components/sharing/sharePrincipalPresentation');
+    const { t } = await import('@/text');
+    const group = (groupId: string, name: string | null) => ({
+        principal: { kind: 'group' as const, teamId: 'team-a', groupId }, accessLevel: 'view' as const,
+        createdByAccountId: 'alice', createdAt: 1, display: { name: null },
+        groupName: name === null ? { kind: 'unavailable' as const } : {
+            kind: 'available' as const, label: { content: { t: 'plain' as const, v: name }, recipientEnvelope: null },
+        },
+    });
+    const writers = group('writers', 'Release writers');
+    const reviewers = group('reviewers', 'Night reviewers');
+    const unreadable = group('unreadable', null);
+    let grants = [unreadable];
+    const { discussionId, ownerAccountId, access } = f.roster();
+    const scope = { serverId: f.serverId, accountId: 'alice' };
+    const response = () => ({ discussionId, ownerAccountId, access, grants });
+    const path = `${f.path}/access/grants`;
+    homes.answer(f.serverId, path, { select: () => ({ body: response() }) });
+    homes.answer(f.serverId, `PUT ${path}`, { select: input => {
+        const { principal, accessLevel } = DiscussionAccessGrantSetRequestV1Schema.parse(input);
+        expect(accessLevel).toBe('edit');
+        const grant = [writers, reviewers].find(group => sharePrincipalKey(group.principal) === sharePrincipalKey(principal));
+        if (!grant) return { status: 400, body: { error: 'invalid_principal' } };
+        grants = [...grants, grant];
+        return { body: DiscussionAccessGrantMutationResponseV1Schema.parse({ ...response(), changed: true }) };
+    } });
+    homes.answer(f.serverId, `DELETE ${path}`, { select: input => {
+        expect(input).toEqual({ principal: reviewers.principal });
+        grants = [writers, unreadable];
+        return { body: DiscussionAccessGrantMutationResponseV1Schema.parse({ ...response(), changed: true }) };
+    } });
+    const client = createDiscussionClient({ scope, availability: 'available' });
+    for (const grant of [writers, reviewers]) {
+        expect(await client.setGrant({ discussionId, principal: grant.principal, accessLevel: 'edit' })).toMatchObject({ kind: 'succeeded' });
+    }
+    const screen = await renderScreen(createElement(DiscussionParticipantsSheet, {
+        scope, discussionId, discussionTitle: 'Review',
+        roster: null, management: null, afterAccess: [], principalTags: () => [], notes: [], onRequestClose: () => {},
+    }));
+    try {
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Release writers');
+            expect(screen.getTextContent()).toContain('Night reviewers');
+            const row = screen.findByTestId(`discussion-participants-share:discussion-participants-grant-${sharePrincipalKey(unreadable.principal)}`);
+            expect(row?.props.accessibilityLabel).toContain(t('shareSheet.group'));
+        });
+        const prefix = 'discussion-participants-share:discussion-participants';
+        const key = sharePrincipalKey(reviewers.principal);
+        await screen.pressByTestIdAsync(`${prefix}-level:${key}`);
+        await screen.pressByTestIdAsync(`${prefix}-remove:${key}`);
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Night reviewers'));
+        expect(screen.getTextContent()).toContain('Release writers');
+        expect(homes.requestsFor(path).filter(request => request.method === 'DELETE').map(request => request.input))
+            .toEqual([{ principal: reviewers.principal }]);
+    } finally { await screen.unmount(); await f.hook.unmount(); }
+});
+
+it('offers one share action for the missing Session reader and completes the retained invitation', async () => {
+    const f = await fixture();
+    const invitePath = `${f.path}/participants/invite`;
+    const sharePath = `${f.path}/access/grants`;
+    homes.answer(f.serverId, 'POST /v1/user/profiles', { body: { users: [{
+        id: 'cara', name: 'Cara Nguyen', firstName: 'Cara', lastName: 'Nguyen', username: 'cara',
+        avatar: null, bio: null, status: 'friend', publicKey: null,
+    }] } });
+    let shared = false;
+    homes.answer(f.serverId, `POST ${invitePath}`, { select: () => shared
+        ? { body: f.mutation() }
+        : { status: 403, body: { error: 'discussion_access_forbidden', missingAccountIds: ['cara'] } } });
+    homes.answer(f.serverId, sharePath, { body: { discussionId: f.path.split('/').at(-1), ownerAccountId: 'alice', access: 'owner', grants: [] } });
+    homes.answer(f.serverId, `PUT ${sharePath}`, { select: input => {
+        expect(input).toEqual({ principal: { kind: 'account', accountId: 'cara' }, accessLevel: 'view' });
+        shared = true;
+        return { body: f.mutation() };
+    } });
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'session', session: { serverId: f.serverId, sessionId: 'review-session' } }); });
+    expect(shared).toBe(false);
+    const management = f.hook.getCurrent();
+    expect(management.operation).toMatchObject({ kind: 'failed', missingAccountIds: ['cara'] });
+    const line = await renderScreen(createElement(DiscussionParticipantOperationLine, { management, serverId: f.serverId }));
+    try {
+        await vi.waitFor(() => expect(line.getTextContent()).toContain('Cara Nguyen'));
+        await line.pressByTestIdAsync('discussion-participants-retry');
+        expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'invite' });
+        expect(homes.requestsFor(sharePath).filter(request => request.method === 'PUT')).toHaveLength(1);
+        expect(homes.requestsFor(invitePath).map(request => request.input)).toEqual([
+            { participant: { kind: 'session', sessionId: 'review-session' } },
+            { participant: { kind: 'session', sessionId: 'review-session' } },
+        ]);
+    } finally { await line.unmount(); await f.hook.unmount(); }
 });
 
 it('refreshes an uncertain reserved model and retries its exact row slot without pretending it started', async () => {
@@ -276,6 +420,13 @@ it('projects the latest failed model attempt, retires superseded facts and lets 
     try {
         expect(screen.getTextContent()).toContain(resolveSessionSpawnNewResultFailureMessage(birth.sessionStart));
     } finally { await screen.unmount(); }
+    // The line below the list offers no retry that would do nothing; other failures keep it.
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    const readRetry = async (current: typeof management) => {
+        const line = await renderScreen(createElement(DiscussionParticipantOperationLine, { management: current, serverId: f.serverId }));
+        try { return line.findByTestId('discussion-participants-retry'); } finally { await line.unmount(); }
+    };
+    expect(await readRetry(management)).toBeNull();
     await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'model', launch: second.launch }, { participantSlotId: 'second-slot' }); });
     expect(Reflect.get(f.hook.getCurrent(), 'modelParticipants')).toMatchObject([
         { participantSlotId: 'first-slot', birth: { kind: 'unknown', reason: 'not_observed' } },
@@ -382,17 +533,36 @@ it('offers owner resolution and never leaves after an unknown transfer until its
     expect(writes).toEqual([]);
     await act(async () => { expect(f.hook.getCurrent().cancelLeave()).toBe(true); });
     expect(f.hook.getCurrent().ownerLeave.kind).toBe('closed');
-    await act(async () => { await f.hook.getCurrent().requestLeave(); });
-    await act(async () => { await f.hook.getCurrent().transferAndLeave('bob'); });
-    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'checking', action: 'transfer', errorCode: 'outcome_unknown' });
-    expect(writes).toEqual(['transfer']);
-    await act(async () => { expect(f.hook.getCurrent().cancelLeave()).toBe(false); });
-    expect(f.hook.getCurrent().ownerLeave.kind).toBe('transfer_or_archive');
-    await act(async () => { await f.hook.getCurrent().retry(); });
+    const { DiscussionParticipantsPanel } = await import('./DiscussionParticipantsPopover');
+    const participants = () => {
+        const management = f.hook.getCurrent();
+        return createElement(InjectedAuthProvider, { credentials: null, children: createElement(DiscussionParticipantsPanel, {
+            scope: { serverId: f.serverId, accountId: 'alice' }, discussionId: 'committed-thread', discussionTitle: 'Review',
+            viewerAccountId: 'alice', roster: management.roster, accountActors: new Map(), presentAccountIds: new Set<string>(),
+            resolveAccountLabel: id => id === 'bob' ? 'Bob' : null,
+            onLeave: () => { void management.requestLeave(); }, management,
+        }) });
+    };
+    const screen = await renderScreen(participants());
+    try {
+        await screen.pressByTestIdAsync('discussion-participants-leave');
+        await screen.update(participants());
+        await screen.pressByTestIdAsync('discussion-owner-transfer-bob');
+        await vi.waitFor(() => expect(f.hook.getCurrent().operation).toMatchObject({
+            kind: 'checking', action: 'transfer', errorCode: 'outcome_unknown',
+        }));
+        expect(writes).toEqual(['transfer']);
+        await act(async () => { expect(f.hook.getCurrent().cancelLeave()).toBe(false); });
+        expect(f.hook.getCurrent().ownerLeave.kind).toBe('transfer_or_archive');
+        await screen.update(participants());
+        await screen.pressByTestIdAsync('discussion-participants-retry');
+        await vi.waitFor(() => expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'leave' }));
+    } finally {
+        await screen.unmount();
+        await f.hook.unmount();
+    }
     expect(writes).toEqual(['transfer', 'transfer', 'leave']);
-    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'leave' });
     expect(homes.requestsFor(`${f.path}/owner`).map(row => row.input)).toEqual([{ accountId: 'bob', e2ee: null }, { accountId: 'bob', e2ee: null }]);
-    await f.hook.unmount();
 });
 
 it('confirms the current owner\'s Asked transfer in place, then transfers and leaves', async () => {
@@ -503,4 +673,124 @@ it('keeps one model slot across an uncertain reservation retry and does not ackn
     expect(requests[0]!.input).toMatchObject({ participant: { kind: 'model', participantSlotId: expect.any(String),
         launch: JSON.parse(JSON.stringify(selection.launch)) } });
     await f.hook.unmount();
+});
+
+function crewMembers() {
+    return ['first', 'second', 'third'].map(crewRowId => {
+        const name = `Member ${crewRowId}`;
+        return { crewRowId, name, job: 'Review', agentId: 'codex', machineId: null, state: 'ready',
+            launch: { kind: 'crew_member', crewId: 'review-crew', crewRowId,
+                display: { name, agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        } satisfies DiscussionCrewPickerMember;
+    });
+}
+
+function answerCrewInvites(f: Awaited<ReturnType<typeof fixture>>, discussionId: string,
+    respond: (rowId: string) => { status: 403; body: { error: 'discussion_manage_denied' } } | { respondAfter: Promise<void> } | undefined = () => undefined) {
+    const path = `/v1/discussions/${discussionId}/participants`;
+    let participants: ReturnType<typeof f.roster>['participants'] = [];
+    const attempts: Array<{ rowId: string; slotId: string }> = [];
+    const roster = () => ({ ...f.roster(), discussionId, participants });
+    homes.answer(f.serverId, path, { select: () => ({ body: roster() }) });
+    homes.answer(f.serverId, `POST ${path}/invite`, { select: async input => {
+        const { participant } = DiscussionInviteRequestV1Schema.parse(input);
+        if (participant.kind !== 'model' || !('kind' in participant.launch) || participant.launch.kind !== 'crew_member') {
+            throw new Error('Expected a Crew member reservation');
+        }
+        attempts.push({ rowId: participant.launch.crewRowId, slotId: participant.participantSlotId });
+        const response = respond(participant.launch.crewRowId);
+        if (response && 'status' in response) return response;
+        if (response) await response.respondAfter;
+        const { launch, ...ref } = participant;
+        const modelParticipant = { participant: ref, launch, sessionId: null, answerPolicy: 'when_addressed' as const, createdAt: 1 };
+        participants = [...participants, modelParticipant];
+        const { participants: _participants, ...grants } = roster();
+        return { body: { ...grants, changed: true, modelParticipant } };
+    } });
+    return { attempts };
+}
+
+it('keeps the failed Crew invite at the head across reopening and reuses its slot on Try again', async () => {
+    const f = await fixture(true, true);
+    const members = crewMembers();
+    const held = createDeferred<void>();
+    let acceptSecond = false;
+    const { attempts } = answerCrewInvites(f, f.roster().discussionId, rowId => rowId === 'first'
+        ? { respondAfter: held.promise }
+        : rowId === 'second' && !acceptSecond
+            ? { status: 403, body: { error: 'discussion_manage_denied' } } : undefined);
+    const input = { crewId: 'review-crew', crewRowIds: members.map(member => member.crewRowId), startNow: false };
+    const failure = { kind: 'failed', action: 'invite', errorCode: 'discussion_manage_denied' };
+    let opened = f.hook;
+    try {
+        await act(async () => { opened.getCurrent().queue.inviteCrew(input, members); });
+        await vi.waitFor(() => expect({
+            attempted: attempts.map(attempt => attempt.rowId),
+            requested: homes.requestsFor(`${f.path}/participants/invite`).length,
+        }, JSON.stringify(opened.getCurrent().operation)).toEqual({ attempted: ['first'], requested: 1 }));
+        await act(async () => { held.resolve(); });
+        await vi.waitFor(() => expect(f.hook.getCurrent().operation).toMatchObject(failure));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second']);
+
+        await opened.unmount();
+        opened = await f.mount();
+        await vi.waitFor(() => expect(opened.getCurrent().status).toBe('ready'));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second']);
+        expect(opened.getCurrent().operation).toMatchObject(failure);
+        expect(opened.getCurrent().queue.queuedAgents[0]?.participantSlotId).toBe(attempts[1]?.slotId);
+
+        acceptSecond = true;
+        await act(async () => { await opened.getCurrent().retry(); });
+        await vi.waitFor(() => expect(opened.getCurrent().queue.queuedAgents).toEqual([]));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second', 'second', 'third']);
+        expect(attempts[2]).toEqual(attempts[1]);
+        await opened.unmount();
+        opened = await f.mount();
+        await vi.waitFor(() => expect(opened.getCurrent().roster?.participants).toHaveLength(3));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second', 'second', 'third']);
+    } finally { held.resolve(); await opened.unmount(); }
+});
+
+it('carries edited Crew choices through New Discussion creation and does not invite them again on reopening', async () => {
+    const f = await fixture(true, true);
+    await f.hook.unmount();
+    const discussionId = 'created-with-crew';
+    const draftId = 'crew-draft';
+    answerDiscussionThreadForTests(homes, f.serverId, { discussionId, loseCreate: false, loseFirstRejoin: false });
+    const { attempts } = answerCrewInvites(f, discussionId);
+    const bindings = await renderHook(() => useServerCredentialAccountScopeBindings([f.serverId]), { initialProps: undefined });
+    const accountLifetime = bindings.getCurrent().get(f.serverId);
+    if (!accountLifetime) throw new Error('Expected an active Account');
+    const onCreated = vi.fn((discussion: { id: string }) => carryDraftDiscussionAgents(f.scope, draftId, discussion.id));
+    const draft = await renderHook(() => ({
+        agents: useDraftDiscussionAgents(f.scope, draftId),
+        create: useNewDiscussionCreate({ scope: f.scope, address: { serverId: f.serverId }, accountLifetime, draftId, onCreated }),
+    }), { initialProps: undefined });
+    const members = crewMembers();
+    let retainedSlots: string[] = [];
+    try {
+        await act(async () => { draft.getCurrent().agents.setCrewMembers({
+            crewId: 'review-crew', crewRowIds: ['first', 'second', 'third'], startNow: true,
+        }, members); });
+        retainedSlots = draft.getCurrent().agents.queuedAgents.filter((_, index) => index !== 1).map(agent => agent.participantSlotId);
+        await act(async () => { draft.getCurrent().agents.setCrewMembers({
+            crewId: 'review-crew', crewRowIds: ['first', 'third'], startNow: false,
+        }, members); });
+        expect(attempts).toEqual([]);
+        await act(async () => { await draft.getCurrent().create.submit({ v: 1, parts: [{ t: 'text', text: 'Review this' }] }); });
+        await vi.waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: discussionId }), undefined));
+        expect(draft.getCurrent().agents.queuedAgents).toEqual([]);
+    } finally { await draft.unmount(); await bindings.unmount(); }
+    const expected = [{ rowId: 'first', slotId: retainedSlots[0] }, { rowId: 'third', slotId: retainedSlots[1] }];
+    const opened = await f.mount(discussionId);
+    try {
+        await vi.waitFor(() => expect(opened.getCurrent().queue.queuedAgents).toEqual([]));
+        expect(attempts).toEqual(expected);
+        expect(opened.getCurrent().roster?.participants).toHaveLength(2);
+    } finally { await opened.unmount(); }
+    const reopened = await f.mount(discussionId);
+    try {
+        await vi.waitFor(() => expect(reopened.getCurrent().roster?.participants).toHaveLength(2));
+        expect(attempts).toEqual(expected);
+    } finally { await reopened.unmount(); }
 });

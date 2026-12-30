@@ -1,14 +1,24 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { BITBUCKET_PLUGIN } from '../../manifest.js';
 import { activate as activateAccount } from '../../accountRuntime.js';
 import { BITBUCKET_TRIAGE_ACTION_IDS } from './actions.js';
+import { runTriageScanPass } from '../../../../triage/src/projection/scanPass.js';
+import { createTriageListWindowStore } from '../../../../triage/src/projection/listWindowStore.js';
+import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../../../triage/src/projection/listWindow.js';
+import { createNoPersistenceTriageFixture } from '../../../../triage/src/projection/noPersistence.test-support.js';
+import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../triage/src/corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../../../../triage/src/corpus/collections/rowCodec.js';
 import {
   TriageDetailSurfaceInputV1Schema,
   TriageGetResultV1Schema,
   TriageListInstancesResultV1Schema,
   TriageScanInputV1Schema,
   TriageScanResultV1Schema,
+  isTriageSourceSortFallbackV1,
+  TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
   type TriageConfiguredSourceInstanceV1,
+  type TriageScanInputV1,
 } from '@happier-dev/triage-protocol/v1';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +38,7 @@ import {
 } from '../scanContinuation.js';
 import { scanBitbucketSourceAction } from './actions.js';
 import { projectBitbucketDetailOverview } from './detail.js';
-import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE } from './descriptor.js';
+import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, BITBUCKET_PULL_REQUEST_KIND_ID, BITBUCKET_TRIAGE_DESCRIPTOR } from './descriptor.js';
 import { getBitbucketSourceEntry } from './get.js';
 import { listBitbucketSourceInstances } from './listInstances.js';
 import { scanBitbucketSource } from './scan.js';
@@ -951,6 +961,50 @@ describe('Bitbucket scan', () => {
       .toEqual({ kind: 'partial', reason: 'undecodable-items' });
   });
 
+  it.each([undefined, { field: 'updated', direction: 'desc' }] as const)(
+    'reports a skipped repository from an earlier listing page (sort %j)',
+    async (sort) => {
+      const repository = { type: 'repository', uuid: REPOSITORY_UUID, name: 'repo', full_name: 'example-workspace/repo' };
+      const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+      const { http } = createHttpStub((url) => {
+        if (url.endsWith('/2.0/user')) return { body: currentUser };
+        if (url.includes('/repositories/') && !url.includes('/pullrequests')) {
+          return new URL(url).searchParams.has('page')
+            ? { body: { values: [repository] } }
+            : { body: { values: [{ type: 'repository' }], next: pageUrl(url, 2) } };
+        }
+        if (url.includes(encodeURIComponent(REPOSITORY_UUID))) {
+          return { body: { values: [{
+            ...pullRequestSelf, id: 101, reviewers: [{ type: 'user', uuid: VIEWER_UUID }], participants: [],
+          }] } };
+        }
+        return { body: {
+          values: [],
+          ...(sort === undefined && !new URL(url).searchParams.has('page') ? { next: pageUrl(url, 2) } : {}),
+        } };
+      });
+      const runtime = createRuntime(connectedAccounts, http);
+      const request = { v: 1 as const, instance: configuredInstance(), ...(sort === undefined ? {} : { sort }) };
+      let result = await scanBitbucketSource(runtime, { ...request, page: { kind: 'initial', limit: 10 } });
+      if (sort === undefined) {
+        expect(result.kind).toBe('page');
+        if (result.kind !== 'page') throw new Error('Expected the authored lane to remain open');
+        expect(decodeBitbucketScanContinuation(result.continuation, buildBitbucketScanContinuationScope(
+          configuredInstance(), WORKSPACE_UUID,
+        ))?.walkHealth).toContain('repository-enumeration-incomplete');
+      }
+      const seen = result.kind === 'failed' ? [] : result.observations.map((row) => row.localRef.entryId);
+      for (let step = 0; result.kind === 'page' && step < 4; step += 1) {
+        result = await scanBitbucketSource(runtime, { ...request, page: { kind: 'continuation', continuation: result.continuation } });
+        if (result.kind !== 'failed') seen.push(...result.observations.map((row) => row.localRef.entryId));
+      }
+      expect(seen).toEqual(['101']);
+      expect(result).toMatchObject({
+        kind: 'complete', evidence: { kind: 'partial', reason: 'repository-enumeration-incomplete' },
+      });
+    },
+  );
+
   it('never reports a finished walk after an incomplete Bitbucket repository enumeration', async () => {
     const repositoriesUrl = 'https://api.bitbucket.org/2.0/repositories/%7B4b2f0e6c-8a71-4f2e-9d51-6c3b70a19d44%7D';
     let repositoryPages = 0;
@@ -1077,7 +1131,7 @@ describe('Bitbucket get', () => {
       localRef: { kindId: 'pull-request', collisionScope: `bitbucket:${REPOSITORY_UUID}`, entryId: '42' },
       lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
     }));
-    expect(result).toMatchObject({ kind: 'present', comparisonSource: { kind: 'pullRequest', locator: {
+    expect(result).toMatchObject({ kind: 'present', viewer: { accountName: 'Example Author' }, comparisonSource: { kind: 'pullRequest', locator: {
       repository: 'example-workspace/deploy-tools', number: 42, ...pinned,
       sourceAction: { action: { localId: 'triage-read-diff' }, input: { comparison: pinned } },
     } } });
@@ -1336,14 +1390,12 @@ describe('Bitbucket detail projection', () => {
  * failure accuses a provider this source never contacted.
  */
 describe('Bitbucket listInstances with no connected account', () => {
-  const NOT_SELECTED = Object.assign(new Error('resource not selected'), {
-    code: 'plugin_host_access_resource_not_selected',
-  });
+
 
   it('reports an unbound purpose as a complete empty candidate set', async () => {
     const { connectedAccounts, bindingReads } = createConnectedAccountsStub({
       accounts: [],
-      listError: NOT_SELECTED,
+      listError: new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }),
       binding: null,
     });
     const http = createHttpStub({});
@@ -1352,13 +1404,13 @@ describe('Bitbucket listInstances with no connected account', () => {
 
     expect(TriageListInstancesResultV1Schema.parse(result)).toEqual(result);
     expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-    expect(bindingReads).toEqual([BITBUCKET_CONNECTED_ACCOUNT_PURPOSE]);
+    expect(bindingReads).toEqual([]);
   });
 
   it('still fails a refused listing while the purpose is bound', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: [],
-      listError: NOT_SELECTED,
+      listError: new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } }),
     });
     const http = createHttpStub({});
 
@@ -1390,7 +1442,261 @@ it('discovers workspaces through Account registration and selected credentials o
 });
 
 
+const SORT_PEER_WORKSPACE = '{6c170c17-2457-4e16-89f2-f0df14867983}';
+
+function createLargeSortedWorkspace(summary: string, repositoryCount = 4, authored: readonly unknown[] = []) {
+  const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+  const repositories = Array.from({ length: repositoryCount }, (_, index) => ({
+    ...repositoriesPage.values[0]!,
+    uuid: `{1a2b3c4d-5e6f-4071-8293-${String(index).padStart(12, '0')}}`,
+  }));
+  const { http, requests } = createHttpStub(url => {
+    const parsed = new URL(url);
+    const path = decodeURIComponent(parsed.pathname);
+    if (path === '/2.0/user') return { body: currentUser };
+    if (path === `/2.0/repositories/${WORKSPACE_UUID}`) return { body: { values: repositories } };
+    if (path === `/2.0/repositories/${SORT_PEER_WORKSPACE}`) return { body: { values: [] } };
+    if (path.startsWith(`/2.0/workspaces/${WORKSPACE_UUID}/pullrequests/`)) {
+      const size = Number(parsed.searchParams.get('pagelen'));
+      const page = Number(parsed.searchParams.get('page') ?? 1);
+      return { body: { values: authored.slice((page - 1) * size, page * size), ...(page * size < authored.length ? { next: pageUrl(url, page + 1) } : {}) } };
+    }
+    if (path.startsWith(`/2.0/workspaces/${SORT_PEER_WORKSPACE}/pullrequests/`)) {
+      const peer = pageOne.values[0]!;
+      return { body: { values: [
+        { ...peer, id: 1002, created_on: '2026-09-01T00:00:00Z', updated_on: '2026-09-01T00:00:00Z' },
+        { ...peer, id: 1001, created_on: '2026-08-01T00:00:00Z', updated_on: '2026-08-01T00:00:00Z' },
+      ] } };
+    }
+    const repoIndex = repositories.findIndex(repo => path.endsWith(`/${repo.uuid}/pullrequests`));
+    if (repoIndex === -1) return undefined;
+    const pageSize = Number(parsed.searchParams.get('pagelen'));
+    const page = Number(parsed.searchParams.get('page') ?? 1);
+    const offset = (page - 1) * pageSize;
+    const seed = reviewPage.values[0]!;
+    const values = Array.from({ length: Math.min(pageSize, 50 - offset) }, (_, index) => {
+      const id = repoIndex * 50 + 50 - offset - index;
+      const date = new Date(Date.UTC(2026, 7, 1, 0, id)).toISOString();
+      return {
+        ...seed, id, created_on: date, updated_on: date,
+        title: `Change ${id}: ${'stabilize the publishing pipeline and update deployment checks. '.repeat(5)}`,
+        summary: { raw: summary },
+        destination: { ...seed.destination, repository: { ...seed.destination.repository, uuid: repositories[repoIndex]!.uuid } },
+      };
+    });
+    return { body: { values, ...(offset + pageSize < 50 ? { next: pageUrl(url, page + 1) } : {}) } };
+  });
+  return { connectedAccounts, http, requests };
+}
+
 describe('Bitbucket source-global field ordering', () => {
+  it('resumes an empty sorted page and falls back before losing the later continuation', async () => {
+    const { connectedAccounts, http, requests } = createLargeSortedWorkspace('Improve the deployment checks. '.repeat(42));
+    const runtime = createRuntime(connectedAccounts, http);
+    const input = {
+      v: 1 as const, instance: configuredInstance(), sort: { field: 'updated', direction: 'desc' } as const,
+    };
+    let result = await scanBitbucketSource(runtime, { ...input, page: { kind: 'initial', limit: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } });
+    expect(result).toMatchObject({ kind: 'page', observations: [] });
+    if (result.kind !== 'page') throw new Error('First sorted continuation did not fit');
+    const ordinaryIds: string[] = [];
+    for (let step = 0; result.kind === 'page' && step < 8; step += 1) {
+      result = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+        ...input, page: { kind: 'continuation', continuation: result.continuation },
+      }));
+      if (result.kind === 'failed') throw new Error(result.failure.code);
+      if (result.observations.length > 0) {
+        expect(result.evidence).toMatchObject({ kind: 'partial', failure: { code: TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1 } });
+      }
+      ordinaryIds.push(...result.observations.map(row => row.localRef.entryId));
+    }
+    expect(result.kind).toBe('complete');
+    expect(ordinaryIds).toHaveLength(200);
+    expect(ordinaryIds).toEqual(Array.from({ length: 4 }, (_, repo) =>
+      Array.from({ length: 50 }, (_, row) => String(repo * 50 + 50 - row))).flat());
+    expect(requests.filter(({ url }) => url.includes('/pullrequests') && !new URL(url).searchParams.has('sort')))
+      .toHaveLength(5);
+  });
+
+  // `afterRows`: short descriptions fit and are shown, then a page of long ones no longer fits the position.
+  it.each([
+    { field: 'updated', peer: false, afterRows: false },
+    { field: 'created', peer: true, afterRows: false },
+    { field: 'updated', peer: true, afterRows: false },
+    { field: 'updated', peer: true, afterRows: true },
+  ] as const)('keeps Load More after sorted cursor overflow ($field, peer=$peer, afterRows=$afterRows)', async ({ field, peer, afterRows }) => {
+    const repositoryCount = afterRows ? 2 : peer ? 8 : 4;
+    const authoredRow = (id: number, date: number, raw: string) => ({
+      ...pageOne.values[0]!, id, created_on: new Date(date).toISOString(), updated_on: new Date(date).toISOString(), summary: { raw },
+    });
+    const authored = afterRows ? [
+      ...Array.from({ length: 28 }, (_, index) => authoredRow(400 - index, Date.UTC(2026, 8, 20, 0, 50 - index), '')),
+      ...Array.from({ length: 50 }, (_, index) => authoredRow(350 - index, Date.UTC(2026, 6, 1, 0, 50 - index), 'Improve the deployment checks. '.repeat(100))),
+    ] : [];
+    const { connectedAccounts, http, requests } = createLargeSortedWorkspace('', repositoryCount, authored);
+    const fixture = createNoPersistenceTriageFixture({ seedSourceInstances: false, externalOnly: true });
+    Object.assign(fixture.admitted, {
+      contributor: { ...fixture.admitted.contributor, pluginId: SOURCE_CONTRIBUTION.pluginId, contributionId: SOURCE_CONTRIBUTION.localId },
+      descriptor: BITBUCKET_TRIAGE_DESCRIPTOR,
+    });
+    const first = configuredInstance();
+    const second = configuredInstance({ workspaceUuid: SORT_PEER_WORKSPACE });
+    const sources = peer ? [first, { ...second, instance: { ...second.instance, sourceInstanceId: SORT_PEER_WORKSPACE.slice(1, -1) } }] : [first];
+    for (const [index, configured] of sources.entries()) {
+      fixture.control.sourceInstances.seed(toCorpusStoredValue({
+        instanceTag: `${index === 0 ? 'a' : 'b'}${'0'.repeat(42)}`,
+        sourceQualifiedId: `${SOURCE_CONTRIBUTION.pluginId}/${SOURCE_CONTRIBUTION.localId}`,
+        lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: index + 1, configured,
+      }));
+    }
+    const kit = await createPluginTestkit({ manifest: BITBUCKET_PLUGIN.manifest,
+      module: { activate: BITBUCKET_PLUGIN.activate, activateAccount }, services: { connectedAccounts, http } });
+    fixture.setScan(async (_operation, input: TriageScanInputV1) =>
+      TriageScanResultV1Schema.parse(await kit.invokeAction(BITBUCKET_TRIAGE_ACTION_IDS.scan, input)));
+    const store = createTriageListWindowStore({
+      readEntries: fixture.readEntries, nowMs: () => Date.UTC(2026, 9, 1),
+      lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field, direction: 'desc' } },
+    });
+    try {
+      await store.refresh('view');
+      expect(store.getSnapshot()).toMatchObject({ window: { rows: [] }, loadMore: { kind: 'available' } });
+      let shownInDateOrder = 0;
+      for (let index = 0; index < 32 && store.getSnapshot().loadMore?.kind === 'available'; index += 1) {
+        await store.loadMore();
+        const window = store.getSnapshot().window;
+        if (window?.lanes.every(lane => !isTriageSourceSortFallbackV1(lane.health))) shownInDateOrder = window.rows.length;
+      }
+      expect(shownInDateOrder > 0).toBe(afterRows);
+      const rows = store.getSnapshot().window?.rows.map(row => row.entryRef.entryId);
+      const ordinary = [
+        ...authored.map(row => String(row.id)),
+        ...Array.from({ length: repositoryCount }, (_, repo) =>
+          Array.from({ length: 50 }, (_, row) => String(repo * 50 + 50 - row))).flat(),
+      ];
+      if (afterRows) {
+        // Everything arrives once, also from the other source.
+        expect([...rows ?? []].sort()).toEqual(['1002', '1001', ...ordinary].sort());
+      } else expect(rows).toHaveLength(ordinary.length + (peer ? 2 : 0));
+      if (!afterRows) expect(rows).toEqual(peer ? ['1002', '1001', ...ordinary] : ordinary);
+      expect(store.getSnapshot().window?.lanes.find(lane => lane.sourceInstanceId === first.instance.sourceInstanceId)?.health)
+        .toMatchObject({ kind: 'partial', failure: { code: TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1 } });
+      expect(requests.filter(({ url }) => decodeURIComponent(url).includes(SORT_PEER_WORKSPACE) && url.includes('/pullrequests'))
+        .every(({ url }) => new URL(url).searchParams.get('sort') === (field === 'created' ? '-created_on' : '-updated_on'))).toBe(true);
+    } finally {
+      store.dispose();
+      await kit.dispose();
+    }
+  });
+  it.each(['finished', 'unresolved'] as const)('uses the %s empty workspace evidence in a mixed date-sorted scan', async (state) => {
+    const populatedWorkspace = '{6c170c17-2457-4e16-89f2-f0df14867983}';
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const first = pageOne.values[0]!;
+    const second = { ...first, id: 43, created_on: '2026-08-13T10:00:00Z' };
+    const { http, requests } = createHttpStub((url) => {
+      const path = decodeURIComponent(new URL(url).pathname);
+      if (path === '/2.0/user') return { body: currentUser };
+      if (path.startsWith('/2.0/repositories/')) return { body: { values: [] } };
+      if (path.startsWith(`/2.0/workspaces/${populatedWorkspace}/pullrequests/`)) {
+        return { body: { values: [first, second] } };
+      }
+      if (path.startsWith(`/2.0/workspaces/${WORKSPACE_UUID}/pullrequests/`)) {
+        return { body: { values: [], ...(state === 'unresolved' ? { next: 'https://api.bitbucket.org/2.0/user' } : {}) } };
+      }
+      return undefined;
+    });
+    const runtime = createRuntime(connectedAccounts, http);
+    const sort = { field: 'created', direction: 'asc' } as const;
+    const pass = await runTriageScanPass({
+      lanes: [WORKSPACE_UUID, populatedWorkspace].map((workspaceUuid) => {
+        const configured = configuredInstance({ workspaceUuid });
+        const sourceInstanceId = workspaceUuid.slice(1, -1);
+        return {
+          sourceInstanceId,
+          source: configured.instance.source,
+          declaredKindIds: [BITBUCKET_PULL_REQUEST_KIND_ID],
+          configured: { ...configured, instance: { ...configured.instance, sourceInstanceId } },
+          sort,
+          scan: (input) => scanBitbucketSource(runtime, input),
+        };
+      }),
+      pageLimit: 10,
+      observationBudget: 10,
+      nowMs: () => Date.UTC(2026, 7, 20),
+    });
+
+    expect(pass.observations.map((observation) => observation.entryRef.entryId))
+      .toEqual(state === 'finished' ? ['42', '43'] : []);
+    expect(pass.lanes[0]).toMatchObject(state === 'finished'
+      ? { exhausted: true, health: { kind: 'walkFinished' } }
+      : { exhausted: false, health: { kind: 'partial', reason: 'lane-unresolved' } });
+    expect(pass.stopped).toEqual([]);
+    expect(requests.map(({ url }) => decodeURIComponent(new URL(url).pathname)).sort()).toEqual([
+      '/2.0/user',
+      '/2.0/user',
+      ...[WORKSPACE_UUID, populatedWorkspace].flatMap((workspaceUuid) => [
+        `/2.0/repositories/${workspaceUuid}`,
+        `/2.0/workspaces/${workspaceUuid}/pullrequests/${VIEWER_UUID}`,
+      ]),
+    ].sort());
+  });
+
+  it('uses the ordinary walk when a large workspace cannot return a sorted first page or its continuation', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const row = (id: number) => ({
+      ...pageOne.values[0], id, created_on: new Date(Date.UTC(2026, 7, id)).toISOString(),
+    });
+    const repositories = Array.from({ length: 800 }, (_, index) => ({
+      ...repositoriesPage.values[0], uuid: `{1a2b3c4d-5e6f-4071-8293-${String(index).padStart(12, '0')}}`,
+    }));
+    const { http, requests } = createHttpStub((url) => {
+      const query = new URL(url).searchParams;
+      const page = Number(query.get('page') ?? 1);
+      if (url.includes('/2.0/user')) return { body: currentUser };
+      if (url.includes('/repositories/') && !url.includes('/pullrequests')) {
+        const offset = (page - 1) * 100;
+        return { body: { values: repositories.slice(offset, offset + 100),
+          ...(offset + 100 < repositories.length ? { next: pageUrl(url, page + 1) } : {}) } };
+      }
+      if (url.includes('/repositories/') && url.includes('/pullrequests')) {
+        const late = decodeURIComponent(new URL(url).pathname).includes(repositories.at(-1)!.uuid);
+        return { body: { values: late ? reviewPage.values : [] } };
+      }
+      if (url.includes('/pullrequests/')) {
+        if (query.has('sort')) return { body: { values: Array.from({ length: 10 }, (_, index) => row(index + 1)) } };
+        return page === 1
+          ? { body: { values: Array.from({ length: 10 }, (_, index) => row(10 - index)), next: pageUrl(url, 2) } }
+          : { body: { values: [row(11), row(12)] } };
+      }
+      return undefined;
+    });
+    const runtime = createRuntime(connectedAccounts, http);
+    const input = { v: 1 as const, instance: configuredInstance(), sort: { field: 'created', direction: 'asc' } as const };
+    const first = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+      ...input, page: { kind: 'initial', limit: 10 },
+    }));
+    expect(first).toMatchObject({ kind: 'page', evidence: { kind: 'partial',
+      failure: { class: 'unsupportedContract', code: 'sort-field-unsupported' } } });
+    if (first.kind !== 'page') throw new Error('ordinary first page did not return a continuation');
+    expect(first.observations.map((observation) => observation.localRef.entryId)).toEqual(
+      Array.from({ length: 10 }, (_, index) => String(10 - index)),
+    );
+    const sortedRequests = requests.filter((request) => new URL(request.url).searchParams.has('sort')).length;
+    expect(sortedRequests).toBeGreaterThan(0);
+    const second = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+      ...input, page: { kind: 'continuation', continuation: first.continuation },
+    }));
+    expect(second).toMatchObject({ evidence: { kind: 'partial',
+      failure: { class: 'unsupportedContract', code: 'sort-field-unsupported' } } });
+    if (second.kind !== 'page') throw new Error('ordinary continuation did not reach the repository walk');
+    expect(second.observations.map((observation) => observation.localRef.entryId)).toEqual(['11', '12']);
+    const last = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+      ...input, page: { kind: 'continuation', continuation: second.continuation },
+    }));
+    if (last.kind === 'failed') throw new Error('ordinary repository continuation was refused');
+    expect(last.observations.map((observation) => observation.localRef.entryId)).toContain('5421');
+    expect(requests.filter((request) => new URL(request.url).searchParams.has('sort'))).toHaveLength(sortedRequests);
+  });
+
   it.each([['updated', 'desc'], ['updated', 'asc'], ['created', 'desc'], ['created', 'asc']] as const)('merges native %s %s lane heads and retains the rest across source pages', async (field, direction) => {
     const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
     const row = (id: number, day: number) => ({ ...pageOne.values[0], id, created_on: new Date(Date.UTC(2026, 7, day)).toISOString(), updated_on: new Date(Date.UTC(2026, 7, day)).toISOString() });

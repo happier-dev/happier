@@ -1,18 +1,11 @@
-import type { WorkspaceCheckoutRealizationResult } from '@happier-dev/plugin-sdk/scm/backend';
+import type { WorkspaceCheckoutRealizationRequest, WorkspaceCheckoutRealizationResult } from '@happier-dev/plugin-sdk/scm/backend';
 import {
     createScmWorkspaceIntegrationWorkspaceCheckoutCreationRequest,
     type ScmWorkspaceIntegrationWorkspaceCheckoutKind,
 } from './workspaceCheckoutCreation';
 import { createScmWorkspaceIntegrationWorkspaceCheckoutMaterializationRequest } from './workspaceCheckoutMaterialization';
 
-export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest = Readonly<{
-    kind: ScmWorkspaceIntegrationWorkspaceCheckoutKind;
-    sourcePath: string;
-    displayName: string;
-    baseRef: string | null;
-    branchMode: 'new' | 'existing';
-    targetPath: string | null;
-}>;
+export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest = WorkspaceCheckoutRealizationRequest;
 
 export type ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult = WorkspaceCheckoutRealizationResult;
 
@@ -24,6 +17,7 @@ export function createScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest
         displayName: string;
         baseRef?: string | null;
         branchMode: 'new' | 'existing';
+        preferredDisplayName?: string;
     }>;
 }>): ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest {
     return {
@@ -32,6 +26,9 @@ export function createScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest
         displayName: input.checkoutCreation.displayName,
         baseRef: input.checkoutCreation.baseRef ?? null,
         branchMode: input.checkoutCreation.branchMode,
+        ...(input.checkoutCreation.preferredDisplayName === undefined ? {} : {
+            preferredDisplayName: input.checkoutCreation.preferredDisplayName,
+        }),
         targetPath: input.targetPath ?? null,
     };
 }
@@ -46,6 +43,7 @@ export function createScmWorkspaceIntegrationWorkspaceCheckoutCreationRequestFro
             displayName: input.displayName,
             baseRef: input.baseRef,
             branchMode: input.branchMode,
+            preferredDisplayName: input.preferredDisplayName,
         },
     });
 }

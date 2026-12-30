@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DetectedMcpServerV1 } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
+import { mcpServerImportIdentityV1 } from '@happier-dev/protocol/mcp/servers/import/mcpServerImportV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
@@ -21,8 +22,6 @@ import {
 } from '@/sync/domains/state/warmCachePersistence';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MCP_FOUND_ROUTE } from '../collection/mcpServerCollectionModel';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
@@ -33,6 +32,7 @@ const EMPTY_MACHINES: readonly [] = Object.freeze([]);
 type FoundOnMachine = Readonly<{
   machine: ReachMachine;
   server: DetectedMcpServerV1;
+  identity: string;
 }>;
 
 /**
@@ -61,9 +61,7 @@ function useFoundOnMachines(): readonly FoundOnMachine[] {
     };
   }, [accountId, machines, serverId]);
   return React.useMemo(() => {
-    const held = new Set(
-      settings.servers.map((server) => server.name.toLocaleLowerCase()),
-    );
+    const held = new Set(settings.servers.map(mcpServerImportIdentityV1));
     const seen = new Set<string>();
     const found: FoundOnMachine[] = [];
     for (const machine of machines) {
@@ -75,10 +73,10 @@ function useFoundOnMachines(): readonly FoundOnMachine[] {
       );
       if (entry?.kind !== 'mcp_server' || !entry.result.ok) continue;
       for (const server of entry.result.servers) {
-        const key = server.name.toLocaleLowerCase();
-        if (held.has(key) || seen.has(key)) continue;
-        seen.add(key);
-        found.push({ machine, server });
+        const identity = mcpServerImportIdentityV1(server);
+        if (held.has(identity) || seen.has(identity)) continue;
+        seen.add(identity);
+        found.push({ machine, server, identity });
       }
     }
     return found;
@@ -105,10 +103,7 @@ export const McpFoundBlock = React.memo(function McpFoundBlock(
     machines: EMPTY_MACHINES,
   });
   const review = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(MCP_FOUND_ROUTE as never),
-    );
-    if (result !== true) fireAndForget(result, { tag: 'McpFoundBlock.review' });
+    router.push(MCP_FOUND_ROUTE as never);
   }, [router]);
   if (found.length === 0) return null;
   const machineName = (machine: ReachMachine) =>
@@ -171,7 +166,7 @@ export const McpFoundBlock = React.memo(function McpFoundBlock(
     >
       {found.map((item) => (
         <CapabilityRow
-          key={`${item.machine.machineId}:${item.server.name}`}
+          key={item.identity}
           testID={`mcp.home.found.${item.server.name}`}
           title={item.server.name}
           description={`${names.agentName(item.server.provider)} · ${machineName(item.machine)}`}

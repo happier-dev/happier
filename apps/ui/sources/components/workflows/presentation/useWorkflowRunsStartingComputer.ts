@@ -2,12 +2,12 @@ import * as React from 'react';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useShallow } from 'zustand/react/shallow';
 
-import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { isManagedMachineAsleep } from '@/components/settings/machines/managed/managedMachineCreation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -42,11 +42,13 @@ export type WorkflowRunStartingComputer = Readonly<{
     cancelling: boolean;
 }>;
 
-function readStartingRun(machine: ManagedMachineReadSnapshotV1) {
+type StartingRun = NonNullable<NonNullable<ManagedMachineReadSnapshotV1['homeCreation']>['run']> & Readonly<{ errorCode?: string }>;
+
+function readStartingRun(machine: ManagedMachineReadSnapshotV1): StartingRun | null {
     const creation = machine.homeCreation;
     if (!creation?.run || machine.archivedAt !== undefined) return null;
     const isGivenUp = machine.creationState !== 'active' || machine.desired === 'delete' || machine.cleanup !== undefined;
-    if (creation.pending) return isGivenUp ? null : { ...creation.run, errorCode: undefined };
+    if (creation.pending) return isGivenUp ? null : creation.run;
     // The Home gives up one that it could not make, or that its provider no longer has, like a deleted one. Whoever waits for the Run still has to hear why.
     if (!creation.errorCode || creation.errorCode === 'creation_canceled'
         || isGivenUp && machine.enrolledMachineId && creation.errorCode !== 'resource_absent') return null;
@@ -61,12 +63,16 @@ const INBOX_SCOPE = {
 /** The Runs this person's new computers on one Home still have to start, for every list of Runs and the Workflow itself. */
 export function useWorkflowRunsStartingComputer(serverId: string | null | undefined, workflow?: string): readonly WorkflowRunStartingComputer[] {
     const homes = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
-    const { machinesByServerId } = useManagedMachineInventory(homes);
+    const { entries, machinesByServerId } = useManagedMachineInventory(homes);
+    const scopeServerId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) || serverId : null;
+    const accountId = scopeServerId === null ? undefined : entries[scopeServerId]?.accountId;
     const machines = serverId ? machinesByServerId[serverId] : undefined;
     const starting = React.useMemo(() => (machines ?? []).flatMap(machine => {
         const run = readStartingRun(machine);
         return run && (workflow === undefined || run.workflow === workflow) ? [{ machine, run }] : [];
     }), [machines, workflow]);
+    const controllerIds = React.useMemo(() => starting.map(({ machine, run }) => run.errorCode ? '' : machine.controller?.machineId ?? ''), [starting]);
+    const controllers = useMachinePresenceSummaries(serverId, controllerIds);
     const asking = React.useMemo(() => starting.filter(({ machine, run }) =>
         run.errorCode === 'approval_required' && machine.enrolledMachineId), [starting]);
     const openQuestions = useStorage(useShallow(state => {
@@ -93,7 +99,9 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
     }, [openQuestions, serverId, starting]);
     React.useLayoutEffect(() => { previous.current = { serverId, runs: awaitingQuestion }; }, [awaitingQuestion, serverId]);
     // The Run shows itself as soon as it exists, a moment before its computer reports that it is done.
-    const keys = React.useMemo(() => starting.map(({ run }) => workflowRunStoreKey(run.runId)), [starting]);
+    const keys = React.useMemo(() => scopeServerId && accountId
+        ? starting.map(({ run }) => workflowRunStoreKey(run.runId, { serverId: scopeServerId, accountId }))
+        : [], [accountId, scopeServerId, starting]);
     const known = useStorage(state => keys.filter(key => state.workflowRunsById[key]).join(' '), { workflowRunsById: keys });
     const unnamed = React.useMemo(() => [...new Set(starting.flatMap(({ run }) => run.title || !run.workflow ? [] : [run.workflow]))], [starting]);
     const readTitle = useWorkflowReferenceTitles(unnamed, unnamed.length > 0);
@@ -125,14 +133,14 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
                 ...(run.errorCode === 'approval_required' ? { state: 'asks', mark: describeWorkflowRunState('waiting_for_review'),
                     line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere') }
                     : run.errorCode ? { state: 'failed', mark: describeWorkflowRunState('failed'), line: describeFailure(run.errorCode, 'start') }
-                    : { state: 'queued', mark: describeWorkflowRunState('claimed'), line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
-                        ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
+                    : { state: 'queued', mark: describeWorkflowRunState('claimed'),
+                        line: describeComputerStart(machine, controllers[index]!) ?? describeWorkflowRunState('queued').label }),
                 route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
                 ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine, run.runId), { tag: 'workflowRunComputer.cancel' }) }),
                 cancelling: cancelling === machine.id,
             }];
         });
-    }, [awaitingQuestion, cancel, cancelling, keys, known, openQuestions, readTitle, serverId, starting]);
+    }, [awaitingQuestion, cancel, cancelling, controllers, keys, known, openQuestions, readTitle, serverId, starting]);
 }
 
 function describeFailure(rawCode: string, scope?: 'start'): string {

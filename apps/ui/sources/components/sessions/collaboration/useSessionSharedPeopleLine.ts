@@ -1,12 +1,8 @@
-import * as React from 'react';
 import type { SessionAccessGrantsListResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 
 import { projectSessionAccessPrincipal } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { createSessionAccessClient } from '@/sync/api/session/sessionAccessApi';
+import { useSessionGrantRoster } from '@/components/sessions/access/useSessionGrantRoster';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 
 /** "Shared with Sam", "Shared with Sam +2"; nothing for a private Session, or one a Team or group is in. */
@@ -29,27 +25,6 @@ export function useSessionSharedPeopleLine(input: Readonly<{
     /** The viewer owns the Session and no Team or group names its audience. */
     enabled: boolean;
 }>): string | null {
-    const { serverId, accountId } = input.scope;
-    const { sessionId } = input;
-    const active = useLayoutPresentationActive() && input.enabled;
-    const [line, setLine] = React.useState<string | null>(null);
-    React.useEffect(() => {
-        if (!active) return;
-        let newest = 0;
-        let current = true;
-        const client = createSessionAccessClient({ scope: { serverId, accountId }, sessionId, availability: 'available', isCurrent: () => current });
-        const read = async () => {
-            const revision = ++newest;
-            const next = await client.list().then((snapshot) => presentSharedPeople(snapshot, accountId), () => null);
-            if (current && revision === newest) setLine(next);
-        };
-        const unsubscribe = subscribeHomeAccountChange((event) => {
-            if (event.sessionAccessAffects === false || !areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
-            if (event.entityIds && !event.entityIds.includes(sessionId)) return;
-            void read();
-        }, { reconnect: 'refresh' });
-        void read();
-        return () => { current = false; unsubscribe(); };
-    }, [accountId, active, serverId, sessionId]);
-    return input.enabled ? line : null;
+    const snapshot = useSessionGrantRoster(input);
+    return snapshot ? presentSharedPeople(snapshot, input.scope.accountId) : null;
 }

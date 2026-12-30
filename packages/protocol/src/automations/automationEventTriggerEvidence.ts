@@ -1,3 +1,7 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import tweetnacl from 'tweetnacl';
+
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
 import {
@@ -10,12 +14,16 @@ import { AccountPqCurrentBindingProofSchema, type AccountPqCurrentBindingProof }
 import {
   deriveAutomationTriggerEvidenceEqualityKeyV1,
   isAccountScopedBlobCiphertextForKind,
+  openAccountScopedJsonFrameV2,
+  resolveAccountScopedCipherKeyV2,
+  sealAccountScopedJsonFrameV2,
   sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
   type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { deriveArmedWorkflowRunKeySeedV1 } from '../crypto/keyDerivation.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import {
@@ -29,6 +37,7 @@ import { computeContentPublicKeyFingerprint } from '../machines/identity/content
 import {
   MachineInstallationBindingPayloadV1Schema,
   MachineInstallationBindingV1Schema,
+  MachineInstallationXWingPublicKeySchema,
   canonicalMachineInstallationKeySchema,
   type MachineInstallationBindingPayloadV1,
   type MachineInstallationBindingV1,
@@ -37,7 +46,7 @@ import { verifyMachineInstallationBindingV1 } from '../machines/identity/machine
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { AdmittedE2eeAutomationAccountEncryptionV1 } from './automationAccountCurrentnessV1.js';
-import { AccountArmedWorkflowGrantV1Schema, type AccountArmedWorkflowGrantV1 } from './automationApiV3.js';
+import { AccountArmedWorkflowGrantV1Schema, AutomationKeptStartGrantV1Schema, type AccountArmedWorkflowGrantV1 } from './automationApiV3.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceKeyV1.js';
 import {
   deriveAutomationOccurrenceEvidenceEqualityTagV1,
@@ -59,6 +68,7 @@ import {
   type AutomationEncryptedTriggerEvidenceEnvelopeV1,
 } from './automationStoredContentEnvelopeV1.js';
 import { AutomationTriggerDefinitionBindingV1Schema } from './automationTriggerDefinitionStoredContent.js';
+import { AutomationMissedIssueEvidenceV1Schema, type AutomationMissedIssueEvidenceV1 } from './automationTriggerDispositionV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from './automationTriggerIdentity.js';
 
 export const AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1 =
@@ -83,6 +93,52 @@ export const AutomationTriggerRecipientContextV1Schema = lazyZodSchema(() => z.s
     envelope: ENCRYPTED_STORED_CONTENT_SCHEMA,
   }),
 }));
+
+const keptRecipientScope = () => {
+  const { homeId, accountId, automationId, machineId, installationId, armingGrantId } = AutomationKeptStartGrantV1Schema.shape;
+  return { homeId, accountId, automationId, machineId, installationId, armingGrantId };
+};
+
+export const AutomationKeptConversationRecipientContextV1Schema = lazyZodSchema(() => z.strictObject({
+  ...keptRecipientScope(),
+  conversationRecipient: ENCRYPTED_STORED_CONTENT_SCHEMA.shape.c,
+}));
+
+const keptRecipientPayloadSchema = lazyZodSchema(() => z.strictObject({
+  ...keptRecipientScope(),
+  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+}));
+
+type KeptRecipientPayload = z.infer<typeof keptRecipientPayloadSchema>;
+type KeptRecipientContext = z.infer<typeof AutomationKeptConversationRecipientContextV1Schema>;
+type KeptConversationPlacement = Omit<KeptRecipientPayload, 'armingGrantId' | 'installationXWingPublicKey'>;
+
+const KEPT_RECIPIENT_BLOB_KIND = 'automation_template_payload' as const;
+
+/** The saved Workflow's recipient is authenticated with the requester's own content root. */
+export function sealAutomationKeptConversationRecipientV1(input: Readonly<{
+  placement: KeptRecipientPayload; contentRoot: Uint8Array; randomBytes: (length: number) => Uint8Array;
+}>): string {
+  const key = resolveAccountScopedCipherKeyV2({ type: 'contentRoot', contentRoot: input.contentRoot }, KEPT_RECIPIENT_BLOB_KIND);
+  try {
+    return sealAccountScopedJsonFrameV2({ key, kind: KEPT_RECIPIENT_BLOB_KIND,
+      serialized: JSON.stringify(keptRecipientPayloadSchema.parse(input.placement)), randomBytes: input.randomBytes });
+  } finally { key.fill(0); }
+}
+
+export function openAutomationKeptConversationRecipientV1(
+  context: KeptRecipientContext, contentRoot: Uint8Array,
+): KeptRecipientPayload | null {
+  const { conversationRecipient, ...scope } = context;
+  const key = resolveAccountScopedCipherKeyV2({ type: 'contentRoot', contentRoot }, KEPT_RECIPIENT_BLOB_KIND);
+  try {
+    const opened = openAccountScopedJsonFrameV2(KEPT_RECIPIENT_BLOB_KIND, conversationRecipient, () => key);
+    const parsed = keptRecipientPayloadSchema.safeParse(opened?.value);
+    if (!parsed.success) return null;
+    const { installationXWingPublicKey: _publicKey, ...authenticated } = parsed.data;
+    return createCanonicalJsonSigningInput(scope) === createCanonicalJsonSigningInput(authenticated) ? parsed.data : null;
+  } finally { key.fill(0); }
+}
 
 const triggerApprovalSchema = lazyZodSchema(() => z.strictObject({
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
@@ -144,7 +200,7 @@ function triggerInstallationBinding(input: Readonly<{
   };
 }
 
-function triggerInstallationProof(binding: ReturnType<typeof triggerInstallationBinding>, sealedContent: string): Uint8Array {
+function triggerInstallationProof(binding: ReturnType<typeof triggerInstallationBinding> | KeptEvidenceBinding, sealedContent: string): Uint8Array {
   return new TextEncoder().encode(createCanonicalJsonSigningInput({
     domain: 'happier:automation-trigger-installation-origin:v1',
     ...binding,
@@ -152,7 +208,7 @@ function triggerInstallationProof(binding: ReturnType<typeof triggerInstallation
   }));
 }
 
-function triggerInstallationBoxContext(binding: ReturnType<typeof triggerInstallationBinding>): Uint8Array {
+function triggerInstallationBoxContext(binding: ReturnType<typeof triggerInstallationBinding> | KeptEvidenceBinding): Uint8Array {
   return new TextEncoder().encode(createCanonicalJsonSigningInput({
     domain: 'happier:automation-trigger-installation-box:v1', ...binding,
   }));
@@ -178,20 +234,79 @@ async function addTriggerInstallationRecipient(input: Readonly<{
   const content = triggerInstallationContentSchema.parse({
     evidence: input.evidence, triggerApproval: input.recipient.triggerApproval,
   });
-  const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(content));
-  let sealedContent: string;
-  try {
-    sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey,
-      context: triggerInstallationBoxContext(binding), randomBytes: input.randomBytes });
-  } finally {
-    plaintext.fill(0);
-  }
+  const sealedContent = await sealTriggerInstallationBox(content, recipientXWingPublicKey, binding, input.randomBytes);
   const message = triggerInstallationProof(binding, sealedContent);
   const signature = await signAccountMlDsa65(message, accountSigningSeed, input.randomBytes);
   if (!await verifyAccountMlDsa65(message, signature, accountKey)) throw new Error('Invalid Automation trigger signature');
   return AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.parse({
     ...input.envelope, installationRecipient: { recipientFingerprint, sealedContent, signature: encodeBase64(signature, 'base64url') },
   });
+}
+
+type KeptEvidenceBinding = Readonly<{
+  keptStart: KeptConversationPlacement;
+  occurrenceKey: AutomationOccurrenceKeyV1;
+  accountCiphertextDigest: string;
+  recipientFingerprint: string;
+}>;
+
+async function sealTriggerInstallationBox(
+  content: z.infer<typeof triggerInstallationContentSchema>,
+  recipientXWingPublicKey: Uint8Array,
+  binding: ReturnType<typeof triggerInstallationBinding> | KeptEvidenceBinding,
+  randomBytes: (length: number) => Uint8Array,
+): Promise<string> {
+  const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(content));
+  try {
+    return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey,
+      context: triggerInstallationBoxContext(binding), randomBytes });
+  } finally { plaintext.fill(0); }
+}
+
+export async function sealAutomationKeptConversationEvidenceV1(input: Readonly<{
+  recipient: KeptRecipientPayload;
+  contentRoot: Uint8Array;
+  occurrenceKey: AutomationOccurrenceKeyV1;
+  accountEnvelope: AutomationTriggerEvidenceEnvelopeV1;
+  evidence: AutomationRunTriggerEvidenceV1;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<AutomationTriggerEvidenceEnvelopeV1> {
+  const { armingGrantId: _grant, installationXWingPublicKey, ...keptStart } = input.recipient;
+  const recipientXWingPublicKey = decodeBase64(installationXWingPublicKey, 'base64url');
+  const recipientFingerprint = computeContentPublicKeyFingerprint(recipientXWingPublicKey);
+  const binding: KeptEvidenceBinding = { keptStart, occurrenceKey: input.occurrenceKey, recipientFingerprint,
+    accountCiphertextDigest: computeSha256HexDigest(input.accountEnvelope.c) };
+  const content = triggerInstallationContentSchema.parse({ evidence: input.evidence, triggerApproval: {} });
+  const sealedContent = await sealTriggerInstallationBox(content, recipientXWingPublicKey, binding, input.randomBytes);
+  const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, keptStart);
+  try {
+    const keptTag = encodeBase64(hmac(sha256, seed, triggerInstallationProof(binding, sealedContent)), 'base64url');
+    return AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.parse({
+      ...input.accountEnvelope, installationRecipient: { recipientFingerprint, sealedContent, keptTag },
+    });
+  } finally { seed.fill(0); }
+}
+
+/** Open the copy carried for the exact saved installation and occurrence. */
+export async function openAutomationKeptConversationEvidenceV1(input: Readonly<{
+  envelope: unknown;
+  placement: KeptConversationPlacement;
+  occurrenceKey: AutomationOccurrenceKeyV1;
+  runKeySeed: string;
+  installationXWingSeed: Uint8Array;
+}>): Promise<z.infer<typeof triggerInstallationContentSchema> | null> {
+  const envelope = AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(input.envelope);
+  const recipient = envelope.data?.installationRecipient;
+  if (!recipient || !('keptTag' in recipient) || !envelope.success) return null;
+  const { recipientFingerprint, sealedContent, keptTag } = recipient;
+  const binding: KeptEvidenceBinding = { keptStart: input.placement, occurrenceKey: input.occurrenceKey, recipientFingerprint,
+    accountCiphertextDigest: computeSha256HexDigest(envelope.data.c) };
+  const seed = decodeBase64(input.runKeySeed);
+  try {
+    if (!tweetnacl.verify(decodeBase64(keptTag, 'base64url'), hmac(sha256, seed, triggerInstallationProof(binding, sealedContent)))) return null;
+  } finally { seed.fill(0); }
+  return readTriggerInstallationBox(await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: input.installationXWingSeed,
+    context: triggerInstallationBoxContext(binding) }));
 }
 
 /** The trusted Run owner supplies current arm, placement and occurrence from one admitted start. */
@@ -203,7 +318,9 @@ export async function openAutomationRunTriggerEvidenceForInstallationV1(input: T
   const envelope = AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(input.envelope);
   const occurrence = AutomationTriggerInstallationOccurrenceV1Schema.safeParse(input.occurrence);
   if (!envelope.success || !envelope.data.installationRecipient || !occurrence.success) return null;
-  const { recipientFingerprint, sealedContent, signature } = envelope.data.installationRecipient;
+  const recipient = envelope.data.installationRecipient;
+  if (!('signature' in recipient)) return null;
+  const { recipientFingerprint, sealedContent, signature } = recipient;
   const authority = await readTriggerInstallationArm(input);
   if (!authority || computeContentPublicKeyFingerprint(authority.installation.installationXWingPk) !== recipientFingerprint) return null;
   const { installation, delegation, accountKey } = authority;
@@ -211,8 +328,11 @@ export async function openAutomationRunTriggerEvidenceForInstallationV1(input: T
   const binding = triggerInstallationBinding({ occurrence: occurrence.data, delegation, recipientFingerprint,
     accountCiphertext: envelope.data.c });
   if (!proof || !await verifyAccountMlDsa65(triggerInstallationProof(binding, sealedContent), proof, accountKey)) return null;
-  const opened = await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: input.installationXWingSeed,
-    expectedRecipientXWingPk: installation.installationXWingPk, context: triggerInstallationBoxContext(binding) });
+  return readTriggerInstallationBox(await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: input.installationXWingSeed,
+    expectedRecipientXWingPk: installation.installationXWingPk, context: triggerInstallationBoxContext(binding) }));
+}
+
+function readTriggerInstallationBox(opened: Uint8Array | null): z.infer<typeof triggerInstallationContentSchema> | null {
   if (!opened) return null;
   try {
     const parsed = triggerInstallationContentSchema.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(opened)));
@@ -243,6 +363,24 @@ export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readon
       kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: evidence,
+      randomBytes: params.randomBytes,
+    }),
+  };
+}
+
+export function sealAutomationMissedIssueEvidenceEnvelopeV1(params: Readonly<{
+  material: AccountScopedContentCryptoMaterial;
+  writePolicy: AdmittedAccountWritePolicy;
+  evidence: AutomationMissedIssueEvidenceV1;
+  randomBytes: (length: number) => Uint8Array;
+}>): z.infer<typeof ENCRYPTED_STORED_CONTENT_SCHEMA> {
+  return {
+    t: 'encrypted',
+    c: sealAccountScopedBlobCiphertext({
+      writePolicy: params.writePolicy,
+      kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
+      material: params.material,
+      payload: AutomationMissedIssueEvidenceV1Schema.parse(params.evidence),
       randomBytes: params.randomBytes,
     }),
   };
@@ -336,11 +474,14 @@ function deriveOccurrenceEqualityTag(
   });
 }
 
-/** Derives the equality tag in the predecessor Account key domain, including for migration. */
+/** Derives an occurrence tag in the Account key domain selected for this write. */
 export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(
-  params: OccurrenceEqualityBinding & Readonly<{ material: AccountScopedCryptoMaterial }>,
+  params: OccurrenceEqualityBinding & Readonly<
+    { material: AccountScopedCryptoMaterial; writeRule?: 'predecessor' }
+    | { material: AccountScopedContentCryptoMaterial; writeRule: 'current' }
+  >,
 ): AutomationOccurrenceEvidenceEqualityTagV1 {
-  return deriveOccurrenceEqualityTag(params, deriveAutomationTriggerEvidenceEqualityKeyV1({ material: params.material }));
+  return deriveOccurrenceEqualityTag(params, deriveAutomationTriggerEvidenceEqualityKeyV1(params));
 }
 
 /** New writes use the admitted root. The optional old tag is only for rejoin. */

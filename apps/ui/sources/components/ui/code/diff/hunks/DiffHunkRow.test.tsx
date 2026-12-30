@@ -177,9 +177,7 @@ describe('DiffHunkRow on the shared hunk contract', () => {
     expect(keep).toHaveBeenCalledWith(
       expect.objectContaining({ index: 1, rangeStart: 4, rangeEnd: 4 }),
     );
-    expect(screen.findByTestId('diff-hunk-discard-1')!.props.disabled).toBe(
-      true,
-    );
+    expect(screen.findByTestId('diff-hunk-discard-1')!.props.accessibilityState.disabled).toBe(true);
     // A kept change offers no Discard and lets go of its tint.
     expect(screen.findByTestId('diff-hunk-discard-0')).toBeFalsy();
   });
@@ -198,14 +196,41 @@ describe('DiffHunkRow on the shared hunk contract', () => {
     expect(String(keepButton.props.accessibilityLabel)).toContain('hunkReview.markReviewedA11y');
     expect(screen.getTextContent()).toContain('walkthrough.markReviewed');
   });
-  it('says why Discard is unavailable on any change whose buttons are showing, not only the current one', async () => {
+  it('reveals the Keep refusal from the unavailable change control', async () => {
+    const keep = vi.fn();
+    const { DiffHunkRow } = await import('./DiffHunkRow');
+    const screen = await renderScreen(
+      <DiffHunkRow
+        hunk={{
+          index: 0, hunkIndex: 0, key: 'change', oldStart: 1, oldLines: 1,
+          newStart: 1, newLines: 1, sectionHeading: '', rangeStart: 1, rangeEnd: 1,
+          rangeSide: 'new', firstChangeLineId: 'line', revealLineId: 'line', changeLineIds: ['line'],
+        }}
+        review={{
+          currentIndex: 0,
+          actions: { keep, discard: vi.fn() },
+          disabledReason: (_hunk, action) =>
+            action === 'keep' ? 'Keep needs the original machine' : 'Discard needs the original machine',
+        }}
+      />,
+    );
+
+    await act(async () => screen.findByTestId('diff-hunk-keep-0')?.props.onPress?.());
+
+    expect(keep).not.toHaveBeenCalled();
+    expect(screen.findByTestId('diff-hunk-keep-0-tooltip')?.props.label)
+      .toBe('Keep needs the original machine');
+  });
+
+  it('explains unavailable Discard beside the change and on hover at the button', async () => {
+    const reason = 'Individual changes cannot be discarded in untracked files.';
     const screen = await render({
       currentIndex: 1,
       actions: { keep: vi.fn(), discard: vi.fn() },
       disabledReason: (_hunk, action) =>
-        action === 'discard' ? 'Untracked file' : null,
+        action === 'discard' ? reason : null,
     });
-    const count = () => screen.getTextContent().split('Untracked file').length - 1;
+    const count = () => screen.getTextContent().split(reason).length - 1;
     // Quiet rows stay quiet: only the current change speaks.
     expect(count()).toBe(1);
     const row = screen.findByTestId('diff-hunk-row-0')!;
@@ -214,11 +239,30 @@ describe('DiffHunkRow on the shared hunk contract', () => {
     });
     // Hovering a change reveals its buttons and, with the disabled Discard, the reason beside it.
     expect(count()).toBe(2);
-    expect(screen.findByTestId('diff-hunk-discard-0')!.props.disabled).toBe(true);
+    const discardButton = screen.findByTestId('diff-hunk-discard-0')!;
+    expect(discardButton.props.accessibilityState.disabled).toBe(true);
+    expect(screen.findByTestId('diff-hunk-discard-0-tooltip')).toBeNull();
     await act(async () => {
+      discardButton.props.onHoverIn?.({ nativeEvent: { pointerType: 'mouse' } });
+    });
+    expect(screen.findByTestId('diff-hunk-discard-0-tooltip')?.props.label).toBe(reason);
+    await act(async () => {
+      discardButton.props.onHoverOut?.();
       screen.findByTestId('diff-hunk-row-0')!.props.onMouseLeave?.();
     });
     expect(count()).toBe(1);
+  });
+
+  it('gives no reason for a Discard that a kept change does not offer', async () => {
+    const screen = await render({
+      currentIndex: 0,
+      stateOf: () => 'kept',
+      actions: { keep: vi.fn(), discard: vi.fn() },
+      disabledReason: (_hunk, action) =>
+        action === 'discard' ? 'Untracked file' : null,
+    });
+    expect(screen.findByTestId('diff-hunk-discard-0')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('Untracked file');
   });
 
   it('leaves notes-only callers without rows', async () => {

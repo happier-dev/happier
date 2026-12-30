@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ReplaceSessionVoiceInclusionsRequestSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
+import { ListAccountSessionFollowsResponseV1Schema, ReplaceSessionVoiceInclusionsRequestSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit';
 
 const fixtureMetadata = (() => {
@@ -39,16 +39,20 @@ function replacementRequests() {
         sessionIds: ReplaceSessionVoiceInclusionsRequestSchema.parse(request.input).sessionIds,
     }));
 }
-function includeProjection(serverId: string, sessionId: string) {
+function projectActiveSession(serverId: string, sessionId: string) {
+    const includeInVoice = persistedInclusions.get(serverId)?.includes(sessionId) ?? false;
     const row = buildSessionListRenderableFromSession(createSessionFixture({ id: sessionId, serverId,
-        viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice: true } }),
+        viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice } }),
     }));
     storage.setState(current => ({
         sessionListRowsByServerId: { ...current.sessionListRowsByServerId,
             [serverId]: { ...current.sessionListRowsByServerId[serverId], [sessionId]: row } },
         ordinarySessionListMembershipByServerId: { ...current.ordinarySessionListMembershipByServerId, [serverId]: [sessionId] },
     }));
+}
+function includeProjection(serverId: string, sessionId: string) {
     persistedInclusions.set(serverId, [sessionId]);
+    projectActiveSession(serverId, sessionId);
 }
 beforeEach(async () => {
     await home.reset();
@@ -59,13 +63,22 @@ beforeEach(async () => {
     const ids = [first, second];
     [a, b] = ids.sort();
     persistedInclusions.clear();
-    for (const serverId of [a, b]) home.answer(serverId, `PUT ${SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions}`, {
-        select: input => {
-            const { sessionIds } = ReplaceSessionVoiceInclusionsRequestSchema.parse(input);
-            persistedInclusions.set(serverId, sessionIds);
-            return { body: ReplaceSessionVoiceInclusionsResponseSchema.parse({ changed: true, sessionIds }) };
-        },
-    });
+    for (const serverId of [a, b]) {
+        home.answer(serverId, '/v2/account/session-follows', {
+            select: () => ({ body: ListAccountSessionFollowsResponseV1Schema.parse({
+                follows: (persistedInclusions.get(serverId) ?? []).map(sessionId => ({
+                    sessionId, following: true, notificationLevel: 'all_messages', includeInVoice: true,
+                })),
+            }) }),
+        });
+        home.answer(serverId, `PUT ${SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions}`, {
+            select: input => {
+                const { sessionIds } = ReplaceSessionVoiceInclusionsRequestSchema.parse(input);
+                persistedInclusions.set(serverId, sessionIds);
+                return { body: ReplaceSessionVoiceInclusionsResponseSchema.parse({ changed: true, sessionIds }) };
+            },
+        });
+    }
     const profile = getServerProfileById(a);
     if (!profile) throw new Error('Target Home fixture missing');
     const accountId = home.findByServerUrl(profile.serverUrl)?.accountId;
@@ -149,15 +162,32 @@ describe('voice session target actions', () => {
         expect(replacementRequests()).toEqual([{ serverId: a, sessionIds: ['a'] }, { serverId: b, sessionIds: [] }]);
         expect(persistedInclusions.get(b)).toEqual([]);
     });
-    it('clears every authoritatively known Home for an empty global replacement', async () => {
+    it('reports a committed clear when the next Home refuses the replacement', async () => {
         includeProjection(a, 'a');
         includeProjection(b, 'b');
-        await expect(setTrackedSessionIds({ sessionAddresses: [],
+        home.answer(b, `PUT ${SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions}`, { status: 503, body: {} });
+        const result = await setTrackedSessionIds({
+            sessionAddresses: [],
             corpus: corpus([{ serverId: a, sessionId: 'a' }, { serverId: b, sessionId: 'b' }], [a, b]),
+        });
+        expect(persistedInclusions.get(a)).toEqual([]);
+        expect(persistedInclusions.get(b)).toEqual(['b']);
+        expect(result).toMatchObject({ ok: false, status: 'partial', sessionAddresses: [],
+            error: { code: 'session_follow_partial', address: { serverId: b, sessionId: 'b' } } });
+    });
+    it('clears an archived Session when replacing the global Include in Voice set', async () => {
+        includeProjection(a, 'a');
+        // Archive removes this Session from the active list and preserves its Account preference.
+        persistedInclusions.set(b, ['archived-b']);
+        await expect(setTrackedSessionIds({ sessionAddresses: [],
+            corpus: corpus([{ serverId: a, sessionId: 'a' }], [a, b]),
         })).resolves.toMatchObject({ ok: true, sessionAddresses: [] });
         expect(replacementRequests()).toEqual([{ serverId: a, sessionIds: [] }, { serverId: b, sessionIds: [] }]);
         expect(persistedInclusions.get(a)).toEqual([]);
-        expect(persistedInclusions.get(b)).toEqual([]);
+        // The Home publishes active membership again on unarchive, with the current Account preference.
+        projectActiveSession(b, 'archived-b');
+        const { readSessionIncludedInVoiceFromState } = await import('@/voice/runtime/voiceUpdatePolicy');
+        expect(readSessionIncludedInVoiceFromState(storage.getState(), { serverId: b, sessionId: 'archived-b' })).toBe(false);
     });
     it('refuses global replacement when current Include in Voice coverage is incomplete', async () => {
         await expect(setTrackedSessionIds({ sessionAddresses: [{ serverId: a, sessionId: 's1' }],

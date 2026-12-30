@@ -381,10 +381,17 @@ export const telemetryHealthActions = {
                 const availableRuntime = lease?.runtime ?? runtime;
                 if (!availableRuntime) throw new PluginError({ code: 'collector_unavailable' });
                 const route = measure.kind === 'route' && measure.routes.length === 1 ? measure.routes[0] : undefined;
-                // Use the same retained endpoint ordering and filters as the standalone endpoint read.
-                const automaticService = lease ? (await lease.runtime.store.endpoints({
-                    worktree: telemetryPartition(input.environmentId), since: input.since, until: input.until, limit: 1, route,
-                }))[0]?.serviceName : undefined;
+                const window = { worktree: telemetryPartition(input.environmentId), since: input.since, until: input.until };
+                // HTTP and route reads keep the retained endpoint priority. Runtime metrics have their own producers.
+                const endpointService = lease && measure.kind !== 'runtime'
+                    ? (await availableRuntime.store.endpoints({ ...window, limit: 1, route }))[0]?.serviceName
+                    : undefined;
+                const automaticService = endpointService || (lease
+                    ? await availableRuntime.store.firstMetricService({
+                        ...window, name: trafficMetricName(measure), serviceVersion: input.serviceVersion,
+                        metricType: measure.kind === 'runtime' ? undefined : 'histogram',
+                        routes: measure.kind === 'route' ? measure.routes : undefined,
+                    }) : undefined);
                 const serviceName = input.serviceName ?? automaticService;
                 const selected = serviceName
                     ? await readKeyFlowWindow(availableRuntime, { ...input, serviceName, measure })

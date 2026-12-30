@@ -177,6 +177,7 @@ function LeftBehindBody(
         size="small"
         display="secondary"
         title={t('machines.widgets.body.leftBehind.cleanUp')}
+        disabled={processes.heldCaptureAtMs !== null}
         onPress={openProcesses}
         accessibilityLabel={t('machines.widgets.body.leftBehind.cleanUpLabel', {
           count: set.count,

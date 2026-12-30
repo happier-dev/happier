@@ -24,17 +24,16 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { getStorage, useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { useDiscussionInviteCandidates } from './useDiscussionInviteCandidates';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
+import { resolveNewParticipantLaunchMachines, resolveNewParticipantPlace, type NewParticipantPlace } from '@/sync/domains/discussions/resolveNewParticipantPlace';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { describeMachineReadinessCause, presentSessionReadiness } from '@/components/sessions/model/sessionReadinessPresentation';
@@ -84,37 +83,8 @@ export function executableParticipantOptionId(
     : selection.kind === 'agent' ? participantStartAsKey(selection.choice) : null;
 }
 
-/** `ready`: the Machine can start one now, as far as is known. */
-export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string; ready: boolean }>;
-
-/**
- * Where a new participant starts: the Machine the caller names, else New Session's own order for a start whose
- * Machine nobody chose (online before offline), led by the consumer Session's Machine with its folder. Read once
- * when asked; nothing here subscribes to the Session.
- */
-export function resolveNewParticipantPlace(input: Readonly<{
-  scope: ServerAccountScopeLifetime['scope'];
-  launchMachines: readonly Machine[];
-  consumerSessionId?: string | null;
-  preferredMachineId?: string | null;
-}>): NewParticipantPlace | null {
-  const { scope, launchMachines, consumerSessionId, preferredMachineId } = input;
-  const { serverId } = scope;
-  const session = consumerSessionId
-    ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
-  const metadata = session ? readSessionOwnerMetadataView(session) : null;
-  const machineId = launchMachines.find(machine => machine.id === preferredMachineId)?.id
-    ?? resolvePreferredLaunchMachineId({ scope, machines: launchMachines, preferredMachineId: metadata?.machineId,
-      recentMachinePaths: getStorage().getState().authoringMemory.recentMachinePaths })
-    ?? launchMachines[0]?.id;
-  const machine = launchMachines.find(candidate => candidate.id === machineId);
-  if (!machineId || !machine) return null;
-  return { machineId, ready: readinessCause(resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope })) === null,
-    ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
-}
-
 /** The Agent the consumer Session already runs on this Machine; the person can still pick another. */
-function readConsumerSessionAgentTarget(serverId: string, consumerSessionId: string | null, machineId: string) {
+export function readConsumerSessionAgentTarget(serverId: string, consumerSessionId: string | null, machineId: string) {
   const session = consumerSessionId
     ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
   return session && readSessionOwnerMetadataView(session)?.machineId === machineId
@@ -143,6 +113,7 @@ type ExecutableParticipantSectionsInput = Readonly<{
     /** An added agent is there to change files: its recipe starts as any new Session does, not Read only. */
     newAgentChangesFiles?: boolean;
     preferredMachineId?: string | null;
+    preferredDirectory?: string;
     /** Where the host already runs its new agents (a Review's Machine and folder); it wins over every guess. */
     place?: Omit<NewParticipantPlace, 'ready'> | null;
     /** The Session this choice is for: an added agent starts on its Machine and folder. */
@@ -151,7 +122,9 @@ type ExecutableParticipantSectionsInput = Readonly<{
     seedProfileId?: string | null;
     /** How the viewer's sessions take part here; said once beside the section title, not on every row. */
     sessionsContext: string;
-    onChoose: (selection: ExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => void;
+    onChoose: (selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => void;
+    /** The host also takes saved Presets: an agent saved as one here is chosen as that Preset. */
+    takesPresets?: boolean;
     /**
      * New Discussion: people of this Home lead the list (chosen with `onChoosePerson`), and only existing
      * Sessions follow — a model is started only once a Discussion exists to start it in.
@@ -194,11 +167,7 @@ export function useExecutableParticipantDiscovery(input: Pick<ExecutableParticip
   );
   const presence = useMachinePresenceSummaries(serverId, machineIds, input.accountLifetime);
   // Setup remains selectable offline. Start re-admits through the ordinary authoring owner.
-  const launchMachines = React.useMemo(() => input.enabled ? resolveMachineActionCandidates(
-    input.accountLifetime.scope,
-    (machines ?? []).filter(isMachineVisibleForLaunchSelection),
-    { onlineOnly: false },
-  ) : [], [input.accountLifetime.scope, input.enabled, machines]);
+  const launchMachines = React.useMemo(() => input.enabled ? resolveNewParticipantLaunchMachines(input.accountLifetime.scope, machines) : [], [input.accountLifetime.scope, input.enabled, machines]);
   // The viewer has no Machine and nothing else can join (no Session, Bot or model): agents can't be offered
   // here at all. Decided once: the list says so and how to add a Machine, and the search stops promising them.
   // A Machine list or Session read that has not landed is unknown, not empty.
@@ -226,10 +195,10 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   const [recipe, setRecipe] = React.useState<Readonly<{
     seed: SessionServerStartDraftSeed;
     target: SessionServerStartDraftTarget;
-    onChoose: (selection: ExecutableParticipantSelectionV1) => void;
+    onChoose: (selection: AuthoredExecutableParticipantSelectionV1) => void;
   }> | null>(null);
   const editModel = React.useCallback((selection: Extract<ExecutableParticipantSelectionV1, { kind: 'model' }>,
-    onReplace: (selection: ExecutableParticipantSelectionV1) => void) => {
+    onReplace: (selection: AuthoredExecutableParticipantSelectionV1) => void) => {
     const existingDraft = SessionServerStartSpawnDraftV1Schema.parse(selection.launch);
     setRecipe({ seed: { existingDraft }, target: existingDraft.executionTarget, onChoose: onReplace });
   }, []);
@@ -280,6 +249,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         // A Bot runs with its Team's setup.
         pick: readinessCause(candidate.readiness ?? (candidate.bot || !candidate.machineId ? null
           : readinessByMachineId.get(candidate.machineId))) === null,
+        ...(candidate.borrowed ? { borrowed: true } : {}),
         repair: candidate.repair,
         onHighlight: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
         onPressIn: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
@@ -451,26 +421,33 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   // Add an agent (lab dpRev `add`) opens its recipe where a new participant starts.
   const consumerSessionId = input.consumerSessionId ?? null;
   const preferredMachineId = input.preferredMachineId ?? null;
+  const preferredDirectory = input.preferredDirectory;
   const seedProfileId = input.seedProfileId ?? null;
   const hostMachineId = input.place?.machineId ?? null;
   const hostDirectory = input.place?.directory;
   const newAgentChangesFiles = input.newAgentChangesFiles === true;
   const addAgent = React.useMemo(() => launchMachines.length === 0 ? null : () => {
     const place = hostMachineId ? { machineId: hostMachineId, directory: hostDirectory }
-      : resolveNewParticipantPlace({ scope: input.accountLifetime.scope, launchMachines, consumerSessionId, preferredMachineId });
+      : resolveNewParticipantPlace({ scope: input.accountLifetime.scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory });
     if (!place) return;
     const { machineId, directory } = place;
     const agentTarget = readConsumerSessionAgentTarget(serverId, consumerSessionId, machineId);
     setRecipe({ seed: { ...(newAgentChangesFiles ? {} : { permissionMode: 'read-only' as const }), ...(directory ? { directory } : {}), ...(agentTarget ? { agentTarget } : {}),
       ...(seedProfileId ? { profileId: seedProfileId } : {}) },
       target: { serverId, machineId }, onChoose });
-  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, newAgentChangesFiles, onChoose, preferredMachineId, seedProfileId, serverId]);
+  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, newAgentChangesFiles, onChoose, preferredDirectory, preferredMachineId, seedProfileId, serverId]);
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
     seed={recipe.seed} target={recipe.target} accountLifetime={input.accountLifetime}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}
-    onResolve={draft => {
+    onResolve={(draft, preset) => {
       setRecipe(null);
       if (!draft || !input.accountLifetime.isCurrent()) return;
+      if (preset && input.takesPresets) {
+        const { executionTarget, directory, terminal } = draft;
+        recipe.onChoose({ kind: 'agent', choice: { kind: 'preset', ...preset },
+          placement: { executionTarget, directory, ...(terminal ? { terminal } : {}) } });
+        return;
+      }
       const selection = normalizeExecutableParticipantSelectionV1({ kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(draft) });
       if (selection) recipe.onChoose(selection);
     }} /> : null;

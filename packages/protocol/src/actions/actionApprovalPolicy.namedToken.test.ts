@@ -75,6 +75,15 @@ describe('an Action that the person named on a token', () => {
     expect(asksToWrite('readWriteNoApproval')).toBe(false);
   });
 
+  it('still asks before it approves a pull request or requests changes', () => {
+    const submit = 'plugin:happier.scm.github/github/pull-request/pending-review-submit';
+    const asksFor = (verdict: string) => asks('action.invoke', call(naming(submit)),
+      { profileActionId: submit, defaultConfirmation: true, defaultUiConfirmation: true, input: { reviewId: '7', verdict } });
+    expect(asksFor('comment')).toBe(false);
+    expect(asksFor('approve')).toBe(true);
+    expect(asksFor('requestChanges')).toBe(true);
+  });
+
   it('follows the approval settings on a token whose Actions nobody picked', () => {
     expect(asks('deployments.rollback', call({ ...naming('deployments.rollback'), followsApprovalSettings: true }))).toBe(true);
   });

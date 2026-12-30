@@ -14,7 +14,7 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
-import { readOrCreateInstallationIdentitySync } from '../identity/store';
+import { readOrCreateInstallationIdentity } from '../identity/store';
 import { createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
 
@@ -29,7 +29,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child only about a manager that c
     const second = 'c333333333333333333333333';
     const secret = new Uint8Array(32).fill(17);
     const credentials: StoredCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
-    const installationId = readOrCreateInstallationIdentitySync().installationId;
+    const installationId = (await readOrCreateInstallationIdentity()).installationId;
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }),
       metadata: buildCommittedLaunchMetadata({ options: { machineId, manager: { sessionId: birth } }, directory: homeDir, host: 'host' }), agentState: null });

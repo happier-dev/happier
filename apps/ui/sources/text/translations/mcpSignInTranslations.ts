@@ -51,6 +51,8 @@ export type McpSignInTranslation = Readonly<{
   signInAgain: string;
   didNotFinishTitle: (params: Named) => string;
   didNotFinishBody: string;
+  httpsAddressBody: string;
+  editAddress: string;
   tryAgain: string;
   noMachineTitle: string;
   noMachineBody: string;
@@ -140,6 +142,8 @@ const en: McpSignInTranslation = {
     `Happier no longer has access to ${name}. Your setup is kept.`,
   signInAgain: 'Sign in again',
   didNotFinishTitle: ({ name }) => `${name} didn’t finish the sign-in`,
+  httpsAddressBody: "Sign-in needs an HTTPS address.",
+  editAddress: "Edit address",
   didNotFinishBody: 'Sign-in is not complete. Try again when you’re ready.',
   tryAgain: 'Try again',
   noMachineTitle: 'Sign-in needs a machine online',
@@ -236,6 +240,8 @@ const ca: McpSignInTranslation = {
     `Happier ja no té accés a ${name}. La configuració es conserva.`,
   signInAgain: 'Torna a iniciar la sessió',
   didNotFinishTitle: ({ name }) => `${name} no ha acabat l’inici de sessió`,
+  httpsAddressBody: "Per iniciar sessió cal una adreça HTTPS.",
+  editAddress: "Edita l’adreça",
   didNotFinishBody:
     'L’inici de sessió no s’ha completat. Torna-ho a provar quan vulguis.',
   tryAgain: 'Torna-ho a provar',
@@ -337,6 +343,8 @@ const de: McpSignInTranslation = {
   signInAgain: 'Erneut anmelden',
   didNotFinishTitle: ({ name }) =>
     `${name} hat die Anmeldung nicht abgeschlossen`,
+  httpsAddressBody: "Für die Anmeldung ist eine HTTPS-Adresse erforderlich.",
+  editAddress: "Adresse bearbeiten",
   didNotFinishBody:
     'Die Anmeldung ist nicht abgeschlossen. Versuche es erneut, wenn du bereit bist.',
   tryAgain: 'Erneut versuchen',
@@ -435,6 +443,8 @@ const es: McpSignInTranslation = {
     `Happier ya no tiene acceso a ${name}. Tu configuración se conserva.`,
   signInAgain: 'Iniciar sesión de nuevo',
   didNotFinishTitle: ({ name }) => `${name} no terminó el inicio de sesión`,
+  httpsAddressBody: "Para iniciar sesión se necesita una dirección HTTPS.",
+  editAddress: "Editar dirección",
   didNotFinishBody:
     'El inicio de sesión no se ha completado. Vuelve a intentarlo cuando quieras.',
   tryAgain: 'Reintentar',
@@ -534,6 +544,8 @@ const fr: McpSignInTranslation = {
     `Happier n’a plus accès à ${name}. Votre configuration est conservée.`,
   signInAgain: 'Se connecter à nouveau',
   didNotFinishTitle: ({ name }) => `${name} n’a pas terminé la connexion`,
+  httpsAddressBody: "La connexion nécessite une adresse HTTPS.",
+  editAddress: "Modifier l’adresse",
   didNotFinishBody:
     'La connexion n’est pas terminée. Réessayez quand vous le souhaitez.',
   tryAgain: 'Réessayer',
@@ -632,6 +644,8 @@ const it: McpSignInTranslation = {
     `Happier non ha più accesso a ${name}. La configurazione viene conservata.`,
   signInAgain: 'Accedi di nuovo',
   didNotFinishTitle: ({ name }) => `${name} non ha completato l’accesso`,
+  httpsAddressBody: "Per accedere serve un indirizzo HTTPS.",
+  editAddress: "Modifica indirizzo",
   didNotFinishBody:
     'L’accesso non è completo. Riprova quando vuoi.',
   tryAgain: 'Riprova',
@@ -729,6 +743,8 @@ const ja: McpSignInTranslation = {
     `Happier は ${name} にアクセスできなくなりました。設定は保持されます。`,
   signInAgain: '再度サインイン',
   didNotFinishTitle: ({ name }) => `${name} のサインインが完了しませんでした`,
+  httpsAddressBody: "サインインには HTTPS アドレスが必要です。",
+  editAddress: "アドレスを編集",
   didNotFinishBody:
     'サインインは完了していません。準備ができたら再試行してください。',
   tryAgain: '再試行',
@@ -826,6 +842,8 @@ const pl: McpSignInTranslation = {
     `Happier nie ma już dostępu do ${name}. Konfiguracja zostaje.`,
   signInAgain: 'Zaloguj się ponownie',
   didNotFinishTitle: ({ name }) => `${name} nie dokończył logowania`,
+  httpsAddressBody: "Do zalogowania potrzebny jest adres HTTPS.",
+  editAddress: "Edytuj adres",
   didNotFinishBody:
     'Logowanie nie zostało ukończone. Spróbuj ponownie, gdy będziesz gotowy.',
   tryAgain: 'Spróbuj ponownie',
@@ -923,6 +941,8 @@ const pt: McpSignInTranslation = {
     `O Happier não tem mais acesso a ${name}. Sua configuração é mantida.`,
   signInAgain: 'Entrar de novo',
   didNotFinishTitle: ({ name }) => `${name} não concluiu a entrada`,
+  httpsAddressBody: "O início de sessão requer um endereço HTTPS.",
+  editAddress: "Editar endereço",
   didNotFinishBody:
     'O acesso não foi concluído. Tente novamente quando quiser.',
   tryAgain: 'Tentar de novo',
@@ -1020,6 +1040,8 @@ const ru: McpSignInTranslation = {
     `У Happier больше нет доступа к ${name}. Настройки сохранились.`,
   signInAgain: 'Войти снова',
   didNotFinishTitle: ({ name }) => `${name} не завершил вход`,
+  httpsAddressBody: "Для входа нужен адрес HTTPS.",
+  editAddress: "Изменить адрес",
   didNotFinishBody:
     'Вход не завершён. Повторите попытку, когда будете готовы.',
   tryAgain: 'Повторить',
@@ -1111,6 +1133,8 @@ const zhHans: McpSignInTranslation = {
   revokedBody: ({ name }) => `Happier 已无法再访问 ${name}。你的设置会保留。`,
   signInAgain: '重新登录',
   didNotFinishTitle: ({ name }) => `${name} 未完成登录`,
+  httpsAddressBody: "登录需要 HTTPS 地址。",
+  editAddress: "编辑地址",
   didNotFinishBody: '登录尚未完成。准备好后请重试。',
   tryAgain: '重试',
   noMachineTitle: '登录需要一台在线的机器',
@@ -1198,6 +1222,8 @@ const zhHant: McpSignInTranslation = {
   revokedBody: ({ name }) => `Happier 已無法再存取 ${name}。你的設定會保留。`,
   signInAgain: '重新登入',
   didNotFinishTitle: ({ name }) => `${name} 未完成登入`,
+  httpsAddressBody: "登入需要 HTTPS 位址。",
+  editAddress: "編輯位址",
   didNotFinishBody: '登入尚未完成。準備好後請重試。',
   tryAgain: '重試',
   noMachineTitle: '登入需要一台上線的機器',

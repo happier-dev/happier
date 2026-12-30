@@ -3,11 +3,9 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealSavedSecretResourceStoredContentV1, sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -21,6 +19,7 @@ import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { waitFor } from '../../src/testkit/timing';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 
@@ -124,14 +123,13 @@ it('L12.Scripts: a person reads finite output, stops work, and re-runs a queued 
     if (opened.kind !== 'opened' || !opened.facts?.projectKey) throw new Error(`Project did not open (${opened.kind})`);
     const resourceId = randomUUID();
     const secretValue = randomBytes(24).toString('hex');
-    const resourceDataKey = Uint8Array.from(randomBytes(32));
+    const preparedSecret = await prepareSavedSecretResourceCreateForOperation({
+      credentials: account.credentials, accountId: readAccountIdFromToken(account.credentials.token),
+      accountMode: 'e2ee', resourceId, displayName: 'Finite Script input', kind: 'token', value: secretValue,
+      serverHttpBaseUrl: fixture.server.baseUrl,
+    });
     const secret = SharedSavedSecretMutationOutputV1Schema.parse(await action('secrets.shared.create', {
-      resourceId, displayName: 'Finite Script input', kind: 'token', encryptionMode: 'e2ee',
-      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-        content: { v: 1, name: 'Finite Script input', kind: 'token', value: secretValue }, randomBytes }),
-      keyEnvelopes: [{ recipientAccountId: readAccountIdFromToken(account.auth.token),
-        ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-          recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }) }],
+      ...preparedSecret, displayName: 'Finite Script input',
     }));
     const reference = { ref: formatSharedSavedSecretRefV1(resourceId), revision: secret.revision };
     const projectRef = { serverId: fixture.serverId, projectKey: opened.facts.projectKey };

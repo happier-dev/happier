@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { encodeBase64 } from 'privacy-kit';
 import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/published-content';
 import { freezeWave2StoreArtifactContentV1, isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -9,6 +8,7 @@ import {
     CommunityIndexMineV1Schema,
     CommunityIndexVersionV1Schema,
     projectRegistryAssetPackListingV1,
+    readRegistryWorkflowSetupV1,
     type CommunityIndexGalleryMediaV1,
     type CommunityIndexMetadataPatchV1,
     type CommunityIndexPublishInputV1,
@@ -21,16 +21,18 @@ import { readPublicProfileForAccount } from '@/app/account/profile/publicProfile
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { checkArtifactStorageBudgetInTx, type ArtifactQuotaExceeded } from '@/app/artifacts/artifactStorageService';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
 import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
-import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
+import { listingGallerySelectionFields, readListingGalleryMediaInTx, readListingGallerySelection } from './listingGallerySelection';
 import { publishedVersionWhere, versionOrder } from './listingSummaries';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;
+const galleryChanged = { status: 409, body: { error: 'gallery_changed' } } as const;
 const unknownGalleryKey = { status: 400, body: { error: 'unknown_gallery_key' } } as const;
 const occupiedSlug = { status: 409, body: { error: 'slug_taken' } } as const;
 const occupiedVersion = { status: 409, body: { error: 'version_exists' } } as const;
@@ -49,10 +51,10 @@ function quotaExceeded(body: ArtifactQuotaExceeded) {
     return { status: 413, body } as const;
 }
 
-async function admitPublisher(tx: Tx, accountId: string): Promise<void> {
+async function admitPublisher(tx: Tx, accountId: string, intent: AccountAdmissionIntent = 'content'): Promise<void> {
     await acquireAccountChangePublicationLocksInTx(tx, [accountId], {
         includeSingleAccount: true,
-        intent: await resolveArtifactPublicationAdmissionIntent(tx),
+        intent: await resolveArtifactPublicationAdmissionIntent(tx, intent),
     });
 }
 
@@ -67,14 +69,14 @@ export async function readOwnedCommunityIndexVersionPreview(accountId: string, s
             where: { slug, publisherAccountId: accountId },
             select: {
                 kind: true, title: true, summary: true, license: true, publisherByline: true, status: true,
-                // The next Workflow publish follows the latest reserved identity, including a purged version.
+                // Allocate after the latest reserved identity, including a purged version.
                 versions: { select: { version: true }, orderBy: versionOrder, take: 1 },
             },
         });
         if (!listing) return null;
         const { kind, versions, ...metadata } = listing;
         const current = versions[0]?.version;
-        return kind === 'workflow' && current && nextWorkflowVersion(current)
+        return current && nextCompositeStoreVersion(kind, current)
             ? { ...metadata, expectedWorkflowVersion: current }
             : metadata;
     });
@@ -85,7 +87,8 @@ async function bylineMatches(tx: Tx, accountId: string, byline: string, env: Nod
     return publicByline === null || publicByline === byline;
 }
 
-function nextWorkflowVersion(version: string): string | null {
+function nextCompositeStoreVersion(kind: string, version: string): string | null {
+    if (kind !== 'workflow' && kind !== 'crew' && kind !== 'designTemplate' && kind !== 'designSystem') return null;
     if (!/^[1-9][0-9]*$/u.test(version)) return null;
     const next = CommunityIndexVersionV1Schema.safeParse(String(BigInt(version) + 1n));
     return next.success ? next.data : null;
@@ -100,7 +103,7 @@ function prepareVersion(input: CommunityIndexVersionInputV1, version = input.ver
     if (!isStorePublishAllowedRegistryKindV1(payload.kind)) return null;
     if (!('version' in payload) || payload.version !== input.version) return null;
     // Generic catalogs also support executable documents with local operands.
-    if (payload.kind === 'workflow' && !('format' in payload)) return null;
+    if (payload.kind === 'workflow' && (!('format' in payload) || readRegistryWorkflowSetupV1(payload) === 'unavailable')) return null;
     if (payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
         try {
             decodePublishedDesignContentV1(payload.kind, Buffer.from(payload.contentBase64, 'base64'));
@@ -212,9 +215,9 @@ export async function publishCommunityIndexListing(accountId: string, input: Com
 }
 
 export async function addCommunityIndexVersion(accountId: string, slug: string, input: CommunityIndexRepublishInputV1) {
-    const { expectedWorkflowVersion } = input;
-    const version = expectedWorkflowVersion === undefined ? input.version : nextWorkflowVersion(expectedWorkflowVersion);
-    if (!version || (expectedWorkflowVersion !== undefined && input.payload.kind !== 'workflow')) return invalidPayload;
+    const { expectedWorkflowVersion: expectedVersion } = input;
+    const version = expectedVersion === undefined ? input.version : nextCompositeStoreVersion(input.payload.kind, expectedVersion);
+    if (!version) return invalidPayload;
     const prepared = prepareVersion(input, version);
     if (!prepared) return invalidPayload;
     return inTx(async tx => {
@@ -227,11 +230,11 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         const status = listing.status;
         if (status !== 'live' && status !== 'restricted') return listingUnavailable;
         const saved = (savedVersion: string) => ({ status: 201, body: { slug, version: savedVersion, status } }) as const;
-        const current = expectedWorkflowVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
+        const current = expectedVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
             where: { listingId: listing.id }, orderBy: versionOrder, select: publishedVersionFields,
         });
         // The same content without notes of its own is still the current version, whatever that one says.
-        if (current && current.version === expectedWorkflowVersion
+        if (current && current.version === expectedVersion
             && isPublishedVersion(current, current.version, input.changelog ?? current.changelog, versionPayloadBytes(input.payload, current.version))) {
             return saved(current.version);
         }
@@ -243,7 +246,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
             return isPublishedVersion(existing, version, input.changelog, prepared.payloadBytes)
                 ? saved(version) : occupiedVersion;
         }
-        if (expectedWorkflowVersion !== undefined && current?.version !== expectedWorkflowVersion) return occupiedVersion;
+        if (expectedVersion !== undefined && current?.version !== expectedVersion) return occupiedVersion;
         const quota = await checkPublicationBudget(tx, accountId, prepared.payloadBytes.length);
         if (quota) return quotaExceeded(quota);
         await tx.communityIndexListing.update({
@@ -261,11 +264,12 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
 }
 
 export async function updateCommunityIndexListing(accountId: string, slug: string, patch: CommunityIndexMetadataPatchV1, env: NodeJS.ProcessEnv) {
-    const { galleryMedia, galleryKeys, cover, ...metadata } = patch;
+    const { galleryMedia, galleryKeys, expectedGalleryKeys, cover, ...metadata } = patch;
+    const editsGallery = galleryMedia !== undefined || galleryKeys !== undefined || cover !== undefined;
     const uploads = prepareGalleryUploads(galleryMedia);
     if (!uploads) return invalidPayload;
     return inTx(async tx => {
-        await admitPublisher(tx, accountId);
+        await admitPublisher(tx, accountId, editsGallery ? 'serializing' : 'content');
         if (metadata.publisherByline && !await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
         const where = { slug, publisherAccountId: accountId };
         // The mark is shown beside the publisher name the operator reviewed; another name needs a new review. A refused
@@ -275,7 +279,7 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
                 where: { ...where, publisherByline: { not: metadata.publisherByline } }, data: { verified: false },
             });
         };
-        if (galleryMedia === undefined && galleryKeys === undefined && cover === undefined) {
+        if (!editsGallery) {
             await clearMarkForAnotherName();
             const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
             if (result.count === 0) return notFound;
@@ -287,6 +291,8 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
         });
         if (!listing) return notFound;
         const storedGallery = readListingGallerySelection(listing);
+        // Compare under serializing publisher admission, before any metadata or media write.
+        if (galleryKeys !== undefined && !sameStrictJsonValue(expectedGalleryKeys, storedGallery.galleryKeys)) return galleryChanged;
         const nextKeys = galleryKeys ?? storedGallery.galleryKeys;
         const nextCover = cover === undefined ? storedGallery.cover : cover;
         const gallery = projectListingGallery(nextKeys, cover === undefined && nextCover !== null && !nextKeys.includes(nextCover)
@@ -373,12 +379,7 @@ export async function readOwnedCommunityIndexListings(accountId: string, slug?: 
         // A selected owner can edit the restricted listing. Load its selected bytes inside the same ownership snapshot.
         const selected = slug !== undefined && includeGallery ? rows[0] : undefined;
         if (!selected || selected.status !== 'restricted') return CommunityIndexMineV1Schema.parse({ listings: rows });
-        const gallery = selected.galleryKeys.length === 0 ? [] : await tx.communityIndexListingMedia.findMany({
-            where: { listingId: selected.id, key: { in: selected.galleryKeys } },
-            select: { key: true, mediaType: true, contentBytes: true },
-        });
-        return CommunityIndexMineV1Schema.parse({ listings: [{ ...selected, restrictedGallery: gallery.map(media => ({
-            key: media.key, mediaType: media.mediaType, contentBase64: encodeBase64(media.contentBytes),
-        })) }] });
+        const restrictedGallery = await readListingGalleryMediaInTx(tx, selected.id, selected.galleryKeys);
+        return CommunityIndexMineV1Schema.parse({ listings: [{ ...selected, restrictedGallery }] });
     });
 }

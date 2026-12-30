@@ -1,11 +1,13 @@
+import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import * as cliHappierRuntime from '@happier-dev/cli-common/happierRuntime';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import type { SupportWarning } from '../types.js';
 
 export type SupportMaintenanceContext = Readonly<{
     preferredCliCommand: 'happier' | 'hprev' | 'hdev' | null;
     currentReleaseChannel: PublicReleaseRingId;
+    happierHomeDir?: string;
     installations?: cliHappierRuntime.HappierInstallationInventory;
     selectedInstallation?: cliHappierRuntime.HappierInstallation | null;
     services?: readonly cliHappierRuntime.HappierService[];
@@ -14,18 +16,13 @@ export type SupportMaintenanceContext = Readonly<{
 
 const CLI_SHIM_PRIORITY = ['happier', 'hprev', 'hdev'] as const;
 
-function resolvePreferredCliCommand(
-    inventory: cliHappierRuntime.HappierInstallationInventory,
-): SupportMaintenanceContext['preferredCliCommand'] {
+function resolvePreferredCli(inventory: cliHappierRuntime.HappierInstallationInventory) {
     for (const shimName of CLI_SHIM_PRIORITY) {
-        const match = inventory.installations.find((entry) =>
-            entry.onPath
-            && entry.components.includes('happier-cli')
-            && entry.shimName === shimName,
-        );
-        if (match) {
-            return shimName;
-        }
+        const installation = cliHappierRuntime.resolvePreferredHappierCliInstallation({
+            inventory,
+            preferredCliCommand: shimName,
+        });
+        if (installation) return { shimName, installation };
     }
     return null;
 }
@@ -59,15 +56,19 @@ export async function collectSupportMaintenanceContext(input: Readonly<{
         platform: platform === 'darwin' || platform === 'linux' || platform === 'win32' ? platform : undefined,
     });
     const warnings = cliHappierRuntime.buildHappierRuntimeWarnings({ installations, services });
-    const preferredCliCommand = resolvePreferredCliCommand(installations);
+    const preferred = resolvePreferredCli(installations);
+    const preferredCliCommand = preferred?.shimName ?? null;
+    const selectedInstallation = preferred?.installation ?? null;
+    const managedChannel = selectedInstallation?.source === 'firstPartyManaged'
+        ? normalizePublicReleaseRingId(selectedInstallation.ring)
+        : '';
+    const currentReleaseChannel = managedChannel || resolveCurrentReleaseChannel(preferredCliCommand);
     return {
         preferredCliCommand,
-        currentReleaseChannel: resolveCurrentReleaseChannel(preferredCliCommand),
+        currentReleaseChannel,
+        happierHomeDir: resolveHappyHomeDirFromEnvironment(processEnv, currentReleaseChannel),
         installations,
-        selectedInstallation: cliHappierRuntime.resolvePreferredHappierCliInstallation({
-            inventory: installations,
-            preferredCliCommand,
-        }),
+        selectedInstallation,
         services: services.services,
         warnings: warnings.map(mapWarning),
     };

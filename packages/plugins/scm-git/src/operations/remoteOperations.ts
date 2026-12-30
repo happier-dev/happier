@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { redactGitRemotePasswords } from '../remoteListParser.js';
 import type { ScmOperationEffect, ScmOperationErrorCode, ScmOperationOutcome, ScmOperationRepositoryState, ScmRemoteRequest, ScmRemoteResponse, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
-import { normalizeScmOperationOutcome, SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
+import { normalizeScmOperationOutcome, resolveScmReviewBranchPushTarget, SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import type { ScmBackendContext } from '../types.js';
 import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from '../runtime.js';
-import { buildGitPullArgs, buildGitPushArgs, mapGitErrorCode, normalizeScmRemoteRequest } from '../remote.js';
+import { buildGitPullCommand, buildGitPushArgs, mapGitErrorCode, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
-import { readFollowedReviewBranch, resolvePullRequestHeadBranch } from '../reviewBranch.js';
+import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
 import { readGitOperationRepositoryState } from './branchOperationState.js';
 import { readGitSnapshotForChecks } from './snapshotChecks.js';
@@ -64,14 +64,6 @@ async function resolveTarget(context: ScmBackendContext, request: ScmRemoteReque
     return { remote, ...(remote === configuredRemote && configuredRef?.startsWith('refs/heads/') ? { branch: configuredRef.slice('refs/heads/'.length) } : {}) };
 }
 
-/** A push that names no other branch goes from a review folder to the branch it follows, which a plain `git push` refuses. */
-function resolveReviewBranchPush(request: ScmRemoteRequest, snapshot: ScmWorkingSnapshot) {
-    const followed = readFollowedReviewBranch(snapshot);
-    if (!followed || (request.remote && request.remote !== followed.remote)) return null;
-    const named = request.branch?.replace(/^refs\/heads\//, '');
-    return !named || named === followed.branch || named === snapshot.branch.head ? followed : null;
-}
-
 // Ordinary Git configuration remains authoritative except for unapproved rewriting.
 export async function evaluateGitPushConfiguration(input: { context: ScmBackendContext; remote: string; hasExplicitRefspec: boolean }): Promise<ScmRemoteResponse | null> {
     const mirror = await git(input.context, ['config', '--bool', '--get', `remote.${input.remote}.mirror`]);
@@ -110,7 +102,7 @@ export async function finalizeGitRemoteMutation(input: { context: ScmBackendCont
         const unknownCode = errorCode;
         return { success: false, stdout: command.stdout, stderr: command.stderr, errorCode: unknownCode, error, outcome: { ...common, kind: 'outcome_unknown', errorCode: unknownCode, message: error, reconciliation: input.kind === 'push' && target ? { kind: 'remote_ref', ...target } : { kind: 'repository_status', cwd: context.cwd }, nextActions: [{ kind: 'refresh' }] } };
     }
-    if (repositoryState?.hasConflicts) {
+    if (input.kind === 'pull' && repositoryState?.hasConflicts) {
         return { success: false, stdout: command.stdout, stderr: command.stderr, errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, error, outcome: { ...common, kind: 'conflicted', errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, repositoryState, nextActions: [{ kind: 'resolve_conflicts' }] } };
     }
     if (!command.success) {
@@ -162,7 +154,8 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
         if (!stash.ok) return { ...failure(stash.errorCode, stash.error), stdout: stash.stdout, stderr: stash.stderr, ...(stash.outcome ? { outcome: stash.outcome } : {}) };
         if (stash.stashCreated && stash.stashOid) recoveryStash = { stashOid: stash.stashOid, ...(stash.stashRef ? { stashRef: stash.stashRef } : {}) };
     }
-    const command = await gitFetchFrom(context, request.remote, buildGitPullArgs(request));
+    const pull = buildGitPullCommand(request);
+    const command = await gitFetchFrom(context, pull.remote, pull.args);
     const effect: ScmOperationEffect = { kind: 'branch', name: snapshot.branch.head ?? 'HEAD' };
     if (command.success) invalidatePrStatusCacheAfterSuccessfulScmMutation({ response: { success: true }, context, headBranch: snapshot.branch.head });
     if (command.success && recoveryStash) {
@@ -183,6 +176,28 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
     return response;
 }
 
+function targetsUpstream(branch: ScmWorkingSnapshot['branch'], target: RemoteTarget | undefined): boolean {
+    if (!target?.branch) return false;
+    const { upstream, upstreamTarget } = branch;
+    return upstreamTarget
+        ? upstreamTarget.remote === target.remote && upstreamTarget.branch === target.branch
+        : upstream === `${target.remote}/${target.branch}`;
+}
+
+/**
+ * A request that names the branch the checked-out one follows means the checked-out work, also when the two
+ * names differ. Git would read the bare name as a local branch. Following the default branch stays as it was:
+ * a branch started from it must not land there.
+ */
+function resolveFollowedBranchPushTarget(snapshot: ScmWorkingSnapshot, request: ScmRemoteRequest) {
+    const { detached, head } = snapshot.branch;
+    const { remote } = request;
+    const branch = request.branch?.replace(/^refs\/heads\//, '');
+    if (detached || !head || !remote || !branch || branch === head || request.pushMode === 'force_with_lease') return null;
+    const target = { remote, branch };
+    return branch !== snapshot.repo.defaultBranch && targetsUpstream(snapshot.branch, target) ? target : null;
+}
+
 export async function gitRemotePush(input: { context: ScmBackendContext; request: ScmRemoteRequest; signal?: AbortSignal }): Promise<ScmRemoteResponse> {
     const { context } = input;
     const normalized = normalizeScmRemoteRequest(input.request);
@@ -191,17 +206,17 @@ export async function gitRemotePush(input: { context: ScmBackendContext; request
     const snapshotResponse = await readGitSnapshotForChecks(context);
     if (!snapshotResponse.success || !snapshotResponse.snapshot) return failure(snapshotResponse.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, snapshotResponse.error || 'Failed to evaluate repository state');
     const snapshot = snapshotResponse.snapshot;
-    const review = request.pushMode === 'force_with_lease' ? null : resolveReviewBranchPush(request, snapshot);
-    const target = review ?? await resolveTarget(context, request, snapshot, 'push');
-    const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(request.remote || request.branch), behindAppliesToTarget: (!request.remote && !request.branch) || Boolean(target?.branch && snapshot.branch.upstream === `${target.remote}/${target.branch}`) });
+    const headTarget = resolveScmReviewBranchPushTarget(snapshot, request) ?? resolveFollowedBranchPushTarget(snapshot, request);
+    const target = headTarget ?? await resolveTarget(context, request, snapshot, 'push');
+    const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(request.remote || request.branch), behindAppliesToTarget: targetsUpstream(snapshot.branch, target) });
     if (!guard.ok) return failure(guard.errorCode, guard.error);
     if (request.pushMode !== 'force_with_lease') {
         if (!target) return failure(SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED, 'Cannot resolve configured push remote');
-        const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(review || request.branch) });
+        const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(headTarget || request.branch) });
         if (rejected) return rejected;
     }
     const command = await runGitPushWithConnectedAccount({ remote: target?.remote,
-        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(review ? { remote: review.remote, branch: `HEAD:refs/heads/${review.branch}` } : request), timeoutMs: 30_000,
+        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(headTarget ? { remote: headTarget.remote, branch: `HEAD:refs/heads/${headTarget.branch}` } : request), timeoutMs: 30_000,
             env: buildScmNonInteractiveEnv(), signal: input.signal } });
     const response = await finalizeGitRemoteMutation({ context, kind: 'push', command, target, effect: target ? { kind: 'remote', ...target } : undefined });
     invalidatePrStatusCacheAfterSuccessfulScmMutation({ response, context, headBranch: resolvePullRequestHeadBranch(snapshot) });

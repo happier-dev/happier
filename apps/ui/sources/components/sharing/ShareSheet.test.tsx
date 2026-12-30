@@ -5,6 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { t } from '@/text';
+import { Platform } from 'react-native';
+import * as shareLinks from '@/components/sessions/sharing/publicShareApplicationUrl';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { createDocumentShareAdapter } from './documents/documentShareAdapter';
 import { createTaskShareAdapter } from './tasks/taskShareAdapter';
 import { buildShareSheetSelectionStep } from '@happier-dev/plugin-ui/components';
@@ -394,7 +400,7 @@ describe('ShareSheet full presentation', () => {
         // The level is the same for everyone, so the row's one control is Remove, visible at rest.
         expect(screen.findByTestId('secret-share:document-share-level:account:bob')).toBeNull();
         await screen.pressByTestIdAsync('secret-share:document-share-remove:account:bob');
-        expect(requestRemove).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' });
+        expect(requestRemove).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' }, 'account:bob');
     });
     it('offers Retry on a failed row at rest, in place of its level, with the reason in the error tone', async () => {
         const reason = 'That did not go through. Nothing was changed.';
@@ -418,7 +424,7 @@ describe('ShareSheet full presentation', () => {
             const atRest = retries();
             expect(atRest).toBeGreaterThan(0);
             await screen.pressByTestIdAsync('share:document-share-retry:account:bob');
-            expect(retryMutation).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' });
+            expect(retryMutation).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' }, 'account:bob');
             if (rowAdapter === adapter) {
                 // Opening the row does not offer the same Retry a second time.
                 await screen.pressByTestIdAsync('share:document-share-grant-account:bob');
@@ -721,15 +727,19 @@ describe('ShareSheet full presentation', () => {
             expect(owner.props.subtitle).toBe('@mika');
         });
 
-        it('invites the person the field names through the people directory, then clears the field', async () => {
+        it('invites the person the field names through the people directory, then clears the field once they have access', async () => {
             const added: unknown[] = [];
             const queries: string[] = [];
-            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
-                model={{ ...peopleModel, directory: { ...directory(() => [ari]), query: 'ari' } }}
+            const sheet = (grants: ShareSheetModel['grants']) => <ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, grants, directory: { ...directory(() => [ari]), query: 'ari' } }}
                 actions={{ ...actions, addPrincipal: ref => { added.push(ref); }, setQuery: query => { queries.push(query); } }}
-                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
+                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />;
+            const screen = await renderScreen(sheet([]));
             await screen.pressByTestIdAsync('document-share-invite');
             await vi.waitFor(() => expect(added).toEqual([{ kind: 'account', accountId: 'ari' }]));
+            expect(queries).toEqual([]);
+            await screen.update(sheet([{ grant: { kind: 'account', accountId: 'ari' }, principal: ari, level: { kind: 'editable', value: 'view', options: ['view'] },
+                removal: { kind: 'allowed' }, operation: { kind: 'idle' } }]));
             expect(queries).toEqual(['']);
         });
 
@@ -754,6 +764,41 @@ describe('ShareSheet full presentation', () => {
             expect(added).toEqual([{ kind: 'account', accountId: 'sam-o' }]);
         });
 
+        it('keeps an existing exact grant and offers the longer name as a suggestion', async () => {
+            const longer = presentSharePrincipal({ ref: { kind: 'account', accountId: 'ari-long' }, name: 'Ariana Novak' });
+            const addPrincipal = vi.fn();
+            const sheet = (query: string) => <ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, grants: [{ grant: ari.ref, principal: ari,
+                    level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' },
+                    operation: { kind: 'idle' } }], directory: { ...directory(() => [longer]), query } }}
+                actions={{ ...actions, addPrincipal }}
+                adapter={peopleAdapter} presentation="full" testID="document-share-editor" />;
+            const screen = await renderScreen(sheet('Ari Novak'));
+            await screen.pressByTestIdAsync('document-share-invite');
+            await flushHookEffects();
+            expect(addPrincipal).not.toHaveBeenCalled();
+            expect(screen.findByTestId('document-share-grant-account:ari')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('document-share-candidate-account:ari-long')).not.toBeNull());
+
+            await screen.update(sheet('Arian'));
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(addPrincipal).toHaveBeenCalledExactlyOnceWith(longer.ref));
+        });
+
+        it('leaves the choice between two people of one name when one of them already has access', async () => {
+            const namesake = presentSharePrincipal({ ref: { kind: 'account', accountId: 'ari-other' }, name: 'Ari Novak' });
+            const addPrincipal = vi.fn();
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, grants: [{ grant: ari.ref, principal: ari,
+                    level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' },
+                    operation: { kind: 'idle' } }], directory: { ...directory(() => [namesake]), query: 'Ari Novak' } }}
+                actions={{ ...actions, addPrincipal }}
+                adapter={peopleAdapter} presentation="full" testID="document-share-editor" />);
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(screen.findByTestId('document-share-candidate-account:ari-other')).not.toBeNull());
+            expect(addPrincipal).not.toHaveBeenCalled();
+        });
+
         it('falls through to the Teams when no person matches, and adds nobody when nothing does', async () => {
             const added: unknown[] = [];
             const render = (query: string) => renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
@@ -768,6 +813,42 @@ describe('ShareSheet full presentation', () => {
             await none.pressByTestIdAsync('document-share-invite');
             await flushHookEffects();
             expect(added).toHaveLength(1);
+        });
+
+        it('invites the named Team when a Group displays that Team as context', async () => {
+            const reviewers = presentSharePrincipal({ ref: { kind: 'group', teamId: 'acme', groupId: 'reviewers' },
+                name: 'Release Reviewers', teamName: 'Acme Design' });
+            const candidates = directory(() => []);
+            const added: unknown[] = [];
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, directory: { query: 'Acme Design', sections: [...candidates.sections, {
+                    kind: 'group', title: 'Groups', status: 'idle', cursor: null, hasMore: false, loadingMore: false,
+                    candidates: [{ principal: reviewers, addition: { kind: 'allowed' }, operation: { kind: 'idle' } }],
+                }] } }}
+                actions={{ ...actions, addPrincipal: ref => { added.push(ref); } }}
+                adapter={peopleAdapter} onRequestClose={noop} presentation="full" testID="document-share-editor" />);
+
+            await screen.pressByTestIdAsync('document-share-invite');
+
+            await vi.waitFor(() => expect(added).toEqual([{ kind: 'team', teamId: 'acme' }]));
+        });
+
+        it('keeps a typed Group and its refusal in view when Invite could not share with it', async () => {
+            const reviewers = presentSharePrincipal({ ref: { kind: 'group', teamId: 'acme', groupId: 'reviewers' }, name: 'Release Reviewers' });
+            function Sheet() {
+                const [query, setQuery] = React.useState('release reviewers');
+                const [refused, setRefused] = React.useState(false);
+                return <ShareSheet host={SHARE_SHEET_HOST} model={{ ...peopleModel, revision: refused ? 1 : 0, directory: { query, sections: [{
+                    kind: 'group', title: 'Groups', status: 'idle', cursor: null, hasMore: false, loadingMore: false,
+                    candidates: [{ principal: reviewers, addition: { kind: 'allowed' }, operation: refused
+                        ? { kind: 'error', error: { code: 'artifact_access_failed', message: 'The Doc was not shared.', retryable: true } } : { kind: 'idle' } }],
+                }] } }} actions={{ ...actions, setQuery, addPrincipal: () => setRefused(true) }}
+                    adapter={peopleAdapter} onRequestClose={noop} presentation="full" testID="document-share-editor" />;
+            }
+            const screen = await renderScreen(<Sheet />);
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The Doc was not shared.'));
+            expect(screen.findByTestId(`document-share-candidate-${reviewers.key}`)).not.toBeNull();
         });
 
         it('hands Copy link and the level meanings to the presenting head, not the footer or a resting row', async () => {
@@ -825,6 +906,67 @@ describe('ShareSheet full presentation', () => {
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
         });
 
+        it.each([
+            { runtime: 'phone with an announced App', os: 'ios', origin: undefined, desktop: false, home: 'https://other.example.test:9499',
+                webappUrl: 'https://other.example.test:9501', expected: 'https://other.example.test:9501/artifacts/wf-1?server=https%3A%2F%2Fother.example.test%3A9499' },
+            { runtime: 'packaged desktop with an announced App', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'https://other.example.test:9499',
+                webappUrl: 'https://other.example.test:9501', expected: 'https://other.example.test:9501/artifacts/wf-1?server=https%3A%2F%2Fother.example.test%3A9499' },
+            { runtime: 'hosted alpha', os: 'ios', origin: undefined, desktop: false, home: 'https://api-alpha.happier.dev',
+                webappUrl: 'https://other.example.test', expected: 'https://alpha.happier.dev/artifacts/wf-1?server=https%3A%2F%2Fapi-alpha.happier.dev' },
+            { runtime: 'alpha phone', os: 'ios', origin: undefined, desktop: false, home: 'https://other.example.test',
+                expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
+            { runtime: 'packaged desktop (custom scheme)', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'https://other.example.test',
+                expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
+            { runtime: 'packaged desktop (HTTP)', os: 'web', origin: 'http://tauri.localhost', desktop: true, home: 'https://other.example.test',
+                expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
+            { runtime: 'private Home', os: 'ios', origin: undefined, desktop: false, home: 'http://127.0.0.1:3100',
+                expected: 'http://127.0.0.1:3100/artifacts/wf-1?server=http%3A%2F%2F127.0.0.1%3A3100' },
+            { runtime: 'desktop on the Home\'s own computer', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'http://127.0.0.1:3100', shareable: 'https://home.example.test',
+                expected: 'https://home.example.test/artifacts/wf-1?server=https%3A%2F%2Fhome.example.test' },
+            { runtime: 'ordinary web tab', os: 'web', origin: 'https://web.example.test', desktop: false, home: 'https://other.example.test',
+                webappUrl: 'https://other.example.test:9501', expected: 'https://web.example.test/app/artifacts/wf-1' },
+        ] as const)('copies the document address from $runtime with a different Home active', async ({ os, origin, desktop, home, expected, ...item }) => {
+            const originalPlatform = Platform.OS;
+            Platform.OS = os;
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+            vi.stubEnv('EXPO_PUBLIC_HAPPY_WEBAPP_URL', '');
+            vi.stubEnv('EXPO_BASE_URL', '/app/');
+            vi.stubGlobal('location', origin ? { origin } : undefined);
+            vi.stubGlobal('isTauri', desktop);
+            const profiles = [
+                { id: 'active-home', name: 'Active Home', serverUrl: 'https://active.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+                { id: 'document-home', name: 'Document Home', serverUrl: home,
+                    ...('shareable' in item ? { shareableServerUrl: item.shareable, shareableServerUrlValidatedAgainstServerUrl: home } : {}), createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+            ];
+            try {
+                await seedPersistedHomeProfilesForTests({ profiles, activeServerId: 'active-home' });
+                expect(getActiveServerId()).toBe('active-home');
+                if ('webappUrl' in item) {
+                    const features = createRootLayoutFeaturesResponse();
+                    features.capabilities.server.webappUrl = item.webappUrl;
+                    primeServerFeaturesSnapshot({ serverId: 'document-home', snapshot: { status: 'ready', features } });
+                }
+                const writeClipboard = vi.fn(async (_value: string) => true);
+                const host = { ...SHARE_SHEET_HOST,
+                    usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false, writeClipboard }; } };
+                const screen = await renderScreen(<ShareSheet host={host} model={peopleModel} actions={actions}
+                    adapter={peopleAdapter} presentation="full" testID="document-share-editor"
+                    resolveLinkPath={path => shareLinks.resolvePublicShareApplicationUrl(path, 'document-home')} />);
+                try {
+                    await screen.pressByTestIdAsync('document-share-copy-link');
+                    expect(writeClipboard).toHaveBeenCalledWith(expected);
+                } finally {
+                    await screen.unmount();
+                }
+            } finally {
+                Platform.OS = originalPlatform;
+                vi.unstubAllEnvs();
+                vi.unstubAllGlobals();
+                deleteServerFeaturesSnapshot({ serverId: 'document-home' });
+                await seedPersistedHomeProfilesForTests({ profiles: [], activeServerId: '' });
+            }
+        });
+
         it('copies the live link that lets its reader in, once there is one', async () => {
             let head: React.ReactNode = null;
             const writeClipboard = vi.fn(async (_value: string) => true);
@@ -832,7 +974,8 @@ describe('ShareSheet full presentation', () => {
                 usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false, writeClipboard }; } };
             await renderScreen(<ShareSheet host={host} model={peopleModel} actions={actions}
                 adapter={{ ...peopleAdapter, linkUrl: 'https://app.example/share/artifact/key' }} onRequestClose={noop} presentation="full"
-                testID="document-share-editor" publishHeaderActions={actions => { head = actions; }} />);
+                testID="document-share-editor" publishHeaderActions={actions => { head = actions; }}
+                resolveLinkPath={() => { throw new Error('an issued link does not need a member route'); }} />);
             const headScreen = await renderScreen(<>{head}</>);
             await headScreen.pressByTestIdAsync('document-share-copy-link');
             expect(writeClipboard).toHaveBeenCalledWith('https://app.example/share/artifact/key');

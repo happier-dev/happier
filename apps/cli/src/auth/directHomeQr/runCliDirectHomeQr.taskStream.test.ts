@@ -6,6 +6,7 @@ import {
   encodeCliDirectHomeQrTaskStreamEvent,
   parseCliDirectHomeQrTaskStreamEvent,
   presentCliDirectHomeQrInvite,
+  type CliDirectHomeQrResult,
 } from './runCliDirectHomeQr';
 
 const NOW_MS = 5_000;
@@ -30,6 +31,25 @@ const link = `happier:///pair?v=2&payload=${encodeURIComponent(encodeHomeQrInvit
 afterEach(() => vi.restoreAllMocks());
 
 describe('remote direct-Home QR task stream presentation', () => {
+  it('carries the outdated-keys result through the stream', () => {
+    const event = { v: 1, kind: 'home_pair_device.result', result: { kind: 're_link_required' } } as const;
+    expect(parseCliDirectHomeQrTaskStreamEvent(encodeCliDirectHomeQrTaskStreamEvent(event), NOW_MS)).toEqual(event);
+  });
+
+  it.each([
+    {
+      kind: 'carrier_failed',
+      reason: 'unavailable',
+      carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable' },
+      cause: { status: 'error', reason: 'response_status', httpStatus: 403 },
+    },
+    { kind: 'features_failed', cause: { status: 'error', reason: 'response_status', httpStatus: 401 } },
+  ] satisfies CliDirectHomeQrResult[])('preserves $kind without forwarding raw errors', (result) => {
+    const event = { v: 1, kind: 'home_pair_device.result', result } as const;
+    expect(parseCliDirectHomeQrTaskStreamEvent(encodeCliDirectHomeQrTaskStreamEvent(event), NOW_MS)).toEqual(event);
+    expect(parseCliDirectHomeQrTaskStreamEvent(JSON.stringify({ ...event, result: { ...result, error: 'raw error' } }), NOW_MS)).toBeNull();
+  });
+
   it('strictly parses only a current protocol-owned V2 invite and typed result', () => {
     const inviteLine = encodeCliDirectHomeQrTaskStreamEvent({ v: 1, kind: 'home_pair_device.invite', link });
     const resultLine = encodeCliDirectHomeQrTaskStreamEvent({

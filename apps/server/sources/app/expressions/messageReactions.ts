@@ -4,6 +4,7 @@ import {
     ReactionFactV1Schema,
     type MessageReactionMutationResponseV1,
     type MessageReactionMutationV1,
+    type SessionMessageReactionMutationV1,
     type ReactionFactV1,
     type ReactionTargetKindV1,
 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -11,6 +12,7 @@ import type { PublicShareGuestReactionV1, PublicShareReviewCommentReactionV1, Pu
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { normalizeSessionStoredMessageContentForStorage } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { EnqueuePendingMessageResult } from '@/app/session/pending/pendingMessageService';
+import { ownedArtifactReviewShareWhere } from '@/app/share/ownedArtifactReviewShare';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -101,7 +103,7 @@ type ReactionIdentity = Pick<ReactionFactV1, 'targetKind' | 'targetId' | 'actorI
 type ReactionEdit = Readonly<{
     identity: ReactionIdentity;
     mode: SessionEncryptionMode;
-    request: MessageReactionMutationV1;
+    request: SessionMessageReactionMutationV1;
     wake?: ReactionWakeMutation;
 }>;
 type StoredReaction = Readonly<{ fact: ReactionFactV1; wakeLocalId?: string | null }>;
@@ -131,7 +133,9 @@ async function editMessageReactionInTx(input: ReactionEdit, rows: ReactionRows):
     };
 
     if (request.operation === 'remove') {
-        if (!existing) return { ok: true, changed: false, value: { facts } };
+        if (!existing || (request.wakeLocalId !== undefined && existing.wakeLocalId !== request.wakeLocalId)) {
+            return { ok: true, changed: false, value: { facts } };
+        }
         const wakeStatus = await remove(existing);
         return { ok: true, changed: true, value: {
             facts: facts.filter(fact => fact !== existing.fact),
@@ -190,16 +194,19 @@ export function mutateMessageReactionInTx(tx: Tx, input: ReactionEdit) {
 
 /** Batch-read anonymous public-share guest reactions scoped to review Discussion messages. */
 export async function readPublicShareGuestReactionsForTargetsInTx(
-    tx: Tx, targetIds: readonly string[], options?: { failOnMalformed?: true },
+    tx: Tx, targetIds: readonly string[], options?: { failOnMalformed?: true; ownedArtifactReviewAccountId?: string },
 ): Promise<Map<string, ReactionFactV1[]>> {
     const factsByTarget = new Map<string, ReactionFactV1[]>();
     if (targetIds.length === 0) return factsByTarget;
+    const accountId = options?.ownedArtifactReviewAccountId;
+    const publicShare = accountId === undefined ? undefined : ownedArtifactReviewShareWhere(accountId);
+    // The owner predicate binds the Account as both publisher and Artifact owner.
     const chunks = targetIds.length === 1
         ? [targetIds]
-        : portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 0 });
+        : portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: publicShare ? 2 : 0 });
     for (const ids of chunks) {
         const rows = await tx.publicShareGuestReaction.findMany({
-            where: { targetId: { in: [...ids] } },
+            where: { targetId: { in: [...ids] }, ...(publicShare ? { guestGrant: { publicShare } } : {}) },
             orderBy: [{ targetId: 'asc' }, { guestGrantId: 'asc' }, { equalityToken: 'asc' }],
             select: { targetId: true, guestGrantId: true, equalityToken: true, encryptedPayload: true },
         });
@@ -238,7 +245,7 @@ export function projectPublicShareReviewReactions(input: Readonly<{
     }
     for (const fact of input.guestFacts ?? []) {
         if (fact.encryptedPayload.t !== input.contentKind) continue;
-        reactions.push({ ...fact, mine: input.viewerGuestGrantId !== undefined && fact.actorId === input.viewerGuestGrantId });
+        reactions.push({ ...fact, guest: true, mine: input.viewerGuestGrantId !== undefined && fact.actorId === input.viewerGuestGrantId });
     }
     return reactions.length ? { reactions } : {};
 }

@@ -17,7 +17,7 @@ import { settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nat
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
-import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export const OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID = 'own-server-candidate-cleanup';
@@ -43,7 +43,14 @@ function normalizeChildOutcome(outcome: OwnServerDeploymentResult): OwnServerDep
 
 export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
     cleanupFailure?: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']>;
+    rollbackFailureCode?: DeploymentExecutionFailureDetailsV1['rollbackFailureCode'];
 }>;
+
+export function readOwnServerRolloutMembers(link: DeploymentTargetLinkHeaderV1, servingReceipt: OwnServerDeploymentReceipt | null) {
+    const joining = servingReceipt ? link.members.filter(member => member.state === 'joining') : [];
+    const servingMembers = link.members.filter(member => member.state !== 'joining');
+    return { joining, servingMembers, enrollAfterActivate: joining.length > 0 && servingMembers.length === 0 };
+}
 
 /** Ordered reference dispatch only. Each receiving daemon owns its native
  * settlement and signed row; this owner alone settles the Environment receipt. */
@@ -197,7 +204,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             deploymentId: receipt.deployment.id, machineId: target.machineId, installationId: target.installationId,
             environmentInstanceId: identity.environmentInstanceId, operation: 'deploy', context,
             readDomains: affectedServices => host.readExpectedDownDomains?.({ environmentId: receipt.deployment.environmentId,
-                targetLinkId: receipt.deployment.targetLinkId, affectedServices, context }) ?? Promise.resolve(null) }) : undefined;
+                targetLinkId: receipt.deployment.targetLinkId, affectedServices, context, environmentOwner: admitted.environment.environment.owner }) ?? Promise.resolve(null) }) : undefined;
         if (expectation && approval) await expectation(approval.runtimeProjections?.find(projection =>
             projection.machineId === target.machineId && projection.installationId === target.installationId)?.services ?? approval.services);
         const childOutcome = await host.dispatchMember!({ request, machineId: target.machineId,
@@ -234,7 +241,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             // child response carries the separate cleanup diagnostic.
             return phase === 'activate' && cleanup?.state === 'failed' ? dispatched : result();
         }
-        if (phase === 'activate' && !dispatched.ok) {
+        if (phase === 'activate' && request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !dispatched.ok) {
             const interruption = interruptedPreparation(childOutcome, target.machineId);
             if (interruption) return { ...dispatched, interruption };
         }
@@ -304,9 +311,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         }
         throw error;
     }
-    const joining = admitted.selected ? admitted.link.members.filter(member => member.state === 'joining') : [];
-    const servingMembers = admitted.link.members.filter(member => member.state !== 'joining');
-    const enrollAfterActivate = joining.length > 0 && servingMembers.length === 0;
+    const { joining, servingMembers, enrollAfterActivate } = readOwnServerRolloutMembers(admitted.link, admitted.selected);
     const joinOnly = admitted.retainedSourceIntent !== null && servingMembers.length > 0;
     if (joinOnly) {
         const requested = receipt.content.ownServer!.approvedInputBasis;
@@ -385,7 +390,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             }
             if (joinOnly) {
                 const observedBatch = await dispatchObserveBatch(
-                    admitted.link.members.filter(member => member.state !== 'joining'),
+                    servingMembers,
                     admitted.selected.deployment.id,
                 );
                 if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);
@@ -465,6 +470,12 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             const row = member(target.machineId);
             if (!executed.ok && executed.errorCode === 'outcome_unknown' || row?.activation === 'outcome_unknown') return await write('outcome_unknown');
             if (!executed.ok || row?.activation !== 'succeeded' || row.health === 'unhealthy' || row.health === 'unknown') {
+                if (executed.ok && !receipt.content.failure) {
+                    const nextContent = { ...receipt.content, failure: projectFailure('activate', 'deployment_health_failed') };
+                    const recorded = await applyRunningWrite(await write('running', nextContent), nextContent);
+                    if (!recorded.ok) return recorded;
+                    if (!current()) return finishChild(recorded);
+                }
                 const details = !executed.ok ? executed.details : undefined;
                 const nativeCleanup = details && typeof details === 'object' && 'cleanupFailure' in details
                     ? DeploymentExecutionFailureDetailsV1Schema.shape.cleanupFailure.safeParse(details.cleanupFailure).data
@@ -485,16 +496,16 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     const recovery = await readRecovery();
                     const settled = await write('failed');
                     if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
-                    if (!context.hostReviewedChild) {
-                        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
-                    }
-                    const rolledBack = await context.hostReviewedChild.invoke({
-                        action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
-                        input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
-                            deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
-                            requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
-                    });
-                    return rolledBack.ok ? settled : rolledBack;
+                    const rolledBack = context.hostReviewedChild
+                        ? await context.hostReviewedChild.invoke({
+                            action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+                            input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
+                                deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
+                                requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
+                        })
+                        : { ok: false as const, errorCode: 'credential_scope_denied' };
+                    return { ...settled, ...(nativeCleanup ? { cleanupFailure: nativeCleanup } : {}),
+                        ...(rolledBack.ok ? {} : { rollbackFailureCode: rolledBack.errorCode }) };
                 }
                 if (!backupRecovery && !migrationRan && receipt.content.onFailure === 'rollbackAll') {
                     const recovery = await readRecovery();
@@ -505,6 +516,12 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                         if (recovery.link.members.length > 1
                             || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
                             for (const currentMember of recovery.link.members) {
+                                const retained = member(currentMember.machineId);
+                                // The native receiver has already settled this member on the recovery version.
+                                if (retained?.restoration === 'succeeded' && retained.incumbentStopped === false
+                                    && retained.currentDeploymentId === recovery.selected.deployment.id
+                                    && retained.installationId === currentMember.installationId
+                                    && retained.actionOperationId === receipt.deployment.actionOperationId) continue;
                                 const restored = await dispatch(currentMember, 'restore', recovery.selected.deployment.id);
                                 if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
                                 if (!current()) return finishChild(restored);

@@ -41,6 +41,7 @@ export const SESSION_COMPOSER_SETTINGS = defineSettingsPage({
             titleKey: 'settingsSessionPages.composer.pendingSection',
             settings: {
                 pendingTiming: {},
+                pendingDrain: {},
             },
         },
         layout: {

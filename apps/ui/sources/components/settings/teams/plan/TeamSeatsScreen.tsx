@@ -33,6 +33,7 @@ import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import { TeamBillingControls } from './TeamBillingControls';
 import {
@@ -54,6 +55,7 @@ const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
  */
 function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHeader: TeamSectionRenderHeader }>) {
   const { context } = props;
+  const readFailureAction = useTeamReadFailureAction(context.address);
   const locale = getAppFormattingLocale();
   const { destinations, plansState, paidPlansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
   const billingAvailable = destinations.includes('seats');
@@ -92,11 +94,10 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
         testID="team-seats-unavailable"
         kind="unavailable"
         title={teamReadFailureLabel(seats.failure)}
-        action={
-          seats.failure.retryable
-            ? { label: t('common.retry'), onPress: seats.reload }
-            : undefined
-        }
+        action={readFailureAction(seats.failure, {
+          onPress: seats.reload,
+          testIDPrefix: 'team-seats',
+        })}
       />
     ) : (
       <SeatsSummary seats={null} context={context} />

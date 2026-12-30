@@ -73,10 +73,11 @@ export async function readGithubHomeWidgetSnapshot(pin: GithubPin, invoke: Invok
     if (target.kind === 'unavailable') return failed(pin, target.failure);
     if (!sameScmHostingRepositoryIdentity(repository, target.value.repository)) return failed(pin);
     const { branch, headSha } = target.value;
+    const readRepository = target.value.canonicalRepository ?? repository;
     const [current, recent] = await Promise.all([
-        invoke(GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository, filters: { branch, headSha } })
+        invoke(GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository: readRepository, filters: { branch, headSha } })
             .then(value => ForgeCiActionResultSchemasV1.listRuns.parse(value)),
-        invoke(GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository, filters: { branch } })
+        invoke(GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository: readRepository, filters: { branch } })
             .then(value => ForgeCiActionResultSchemasV1.listRuns.safeParse(value), () => undefined),
     ]);
     if (current.kind !== 'value') return failed(pin, current.kind === 'unavailable' ? current.failure : undefined);
@@ -86,9 +87,9 @@ export async function readGithubHomeWidgetSnapshot(pin: GithubPin, invoke: Invok
     const failedRuns = complete && subject.privacy === 'include_preview'
         ? runs.filter(({ state }) => state.phase === 'completed' && state.outcomeBucket === 'failed') : [];
     const failedRun = failedRuns.length === 1 ? failedRuns[0] : undefined;
-    const retry = failedRun && sameScmHostingRepositoryIdentity(repository, failedRun.ref.repository)
+    const retry = failedRun && sameScmHostingRepositoryIdentity(readRepository, failedRun.ref.repository)
         ? createHomeWidgetDecisionOffer(subject.id, pin.scope, { kind: 'ciRetry', workspaceRefId: pin.workspaceRefId,
-            input: { repository, runId: failedRun.ref.runId, attempt: failedRun.currentAttempt?.attemptId } }) : undefined;
+            input: { repository: readRepository, runId: failedRun.ref.runId, attempt: failedRun.currentAttempt?.attemptId } }) : undefined;
     const statuses = runs.map(runStatus);
     const status = statuses.includes('failed') ? 'failed' : statuses.includes('waiting') ? 'waiting'
         : statuses.includes('running') ? 'running' : complete && statuses.length > 0
@@ -97,7 +98,7 @@ export async function readGithubHomeWidgetSnapshot(pin: GithubPin, invoke: Invok
     const history = recent?.success && recent.data.kind === 'value' ? recent.data.value.rows.map(run => {
         const state = runStatus(run);
         return { t: runTime(run), state: state === 'ok' || state === 'failed' || state === 'running' ? state : 'none' as const };
-    }) : undefined;
+    }).reverse() : undefined;
     return { ...subject, state: runs.length > 0 ? 'ok' : complete ? 'empty' : 'stale', recency,
         ...(retry ? { actionOffers: [retry] } : {}),
         data: { ...statusData(status, recency, subject.privacy === 'status_only' ? '' : branch), history } };

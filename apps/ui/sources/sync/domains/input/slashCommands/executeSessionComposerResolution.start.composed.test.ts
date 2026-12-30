@@ -10,6 +10,30 @@ import { executeSessionComposerResolution } from './executeSessionComposerResolu
 import { resolveSessionComposerSend } from './resolveSessionComposerSend';
 
 describe('composer start command → Action admission', () => {
+  it('opens a Try it draft with the /qa request and waits for confirmation', async () => {
+    const executionRunsEnabled = true;
+    const input = '/qa Save and reload.';
+    const sessionId = 'session-qa';
+    const accountScope = { serverId: 'test-server', accountId: 'test-member' };
+    const execute = vi.fn();
+    const openExecutionRunDraft = vi.fn();
+    expect(await executeSessionComposerResolution({
+      resolved: resolveSessionComposerSend({ input, executionRunsEnabled, sessionId }),
+      sessionId, accountScope, agentId: 'claude', permissionMode: 'default',
+      actionExecutor: { execute }, openExecutionRunDraft,
+      setMessage: vi.fn(), clearDraft: vi.fn(), trackMessageSent: vi.fn(),
+      navigateToRuns: vi.fn(), modalAlert: vi.fn(),
+    })).toBe(true);
+    expect(openExecutionRunDraft).toHaveBeenCalledWith({
+      scope: accountScope, sessionId, actionId: 'review.start', appendInstructions: true,
+      input: expect.objectContaining({ instructions: 'Save and reload.', steps: [
+        { kind: 'try', instructions: '', reviewers: [], tryIt: { targets: [expect.objectContaining({ kind: 'browser' })] } },
+      ] }),
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(resolveSessionComposerSend({ input, executionRunsEnabled: false, sessionId })).toEqual({ kind: 'send', text: input });
+  });
+
   it.each([
     { command: '/h.voice', intent: 'voice_agent', permissionMode: 'default' },
     { command: '/h.plan', intent: 'plan', permissionMode: 'read_only' },

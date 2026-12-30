@@ -1,5 +1,6 @@
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { API_TOKEN_DISCOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
@@ -11,7 +12,7 @@ import type { ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalA
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { isManagedAccountNativeControlInvocationV1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedAccountNativeControlInvocationV1, MANAGED_INSPECT_ACTION_ID_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -50,11 +51,12 @@ export async function resolveManagedControlControllerTarget(input: Readonly<{
 export function requiresManagedMachineDaemonIngress(actionId: ActionId,
   placement: ReturnType<typeof resolveActionExecutionPlacementForInput> | null,
   controlControllerTarget?: Readonly<{ kind: 'machine'; machineId: string }> | null,
-  originalCliInput?: unknown): boolean {
+  originalCli?: Readonly<{ input: unknown; machineSignIn: boolean }>): boolean {
   return placement === 'machine' && MANAGED_MACHINE_ACTION_IDS_V1.some(id => id === actionId)
     || controlControllerTarget != null
-    || originalCliInput !== undefined && placement === 'account'
-      && (isManagedAccountNativeControlInvocationV1(actionId, originalCliInput)
+    || originalCli !== undefined && placement === 'account'
+      && ((originalCli.machineSignIn && actionId === MANAGED_INSPECT_ACTION_ID_V1)
+        || isManagedAccountNativeControlInvocationV1(actionId, originalCli.input)
         || readManagedProvisionerCredentialRootRoleV1(actionId) !== null);
 }
 
@@ -139,6 +141,8 @@ export function reconcileExternalActionTarget(input: Readonly<{
   /** Exact Session already selected by the requesting host. Never read from Action input. */
   selectedSessionId?: string;
   openedMachineRoute?: boolean;
+  admittedSessionShell?: Extract<ExternalActionTargetV1, { kind: 'session' }>;
+  provenLimitedTokenSessionId?: string;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
@@ -210,8 +214,11 @@ export function reconcileExternalActionTarget(input: Readonly<{
   const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && selectedTarget !== undefined;
   // Pending reset controls are Account-placed but their native proof binds the exact Session.
   const isExactPendingResetStart = spec.originalExecution?.nativePurpose === 'pending_reset_start' && selectedTarget !== undefined;
-  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
-    || isExactTranscriptRead || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.')
+  const isExactLimitedSessionList = input.actionId === SESSION_LIST_ACTION_ID_V1
+    && input.target?.kind === 'session' && input.provenLimitedTokenSessionId === input.target.sessionId;
+  const bindsEnvelopeSession = input.admittedSessionShell?.sessionId === (input.target?.kind === 'session' ? input.target.sessionId : null)
+    || isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
+    || usesBrowserActionSessionTarget(input.actionId) || isExactTranscriptRead || isExactLimitedSessionList || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.')
     || (sessionSelection.kind === 'exact' && sessionSelection.bindsEnvelopeSession);
   const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !selectedTarget;
   const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId

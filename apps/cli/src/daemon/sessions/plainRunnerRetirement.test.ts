@@ -3,8 +3,27 @@ import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.tes
 import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { readRetiredPlainRunnerObservation, retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { readProcessIdentityByPid } from '../processIdentity';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('publishes the retired plain runner projection when its PID belongs to another process', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'plain-retirement-recycled-' }, async ({ homeDir }) => {
+    const pid = process.pid;
+    const observed = await readProcessIdentityByPid(pid, { fields: [] });
+    if (observed?.processStartTimeMs === undefined) throw new Error('Current process generation unavailable');
+    const startTimeMs = observed.processStartTimeMs - 60_000;
+    const retired = await retireObservedSessionRunnerMetadata({
+      sessionId: 'plain-recycled', happyHomeDir: homeDir,
+      metadata: { hostPid: pid, hostProcessStartTimeMs: startTimeMs, lifecycleState: 'running' },
+      expectedRunner: { pid, startTimeMs },
+      trackedSession: { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon' },
+    });
+
+    expect(retired).not.toHaveProperty('hostPid');
+    expect(readRetiredPlainRunnerObservation(retired)).toEqual(expect.any(Number));
+  });
+});
 
 it.each(['plain runner', 'live process', 'terminal descriptor', 'hosted launch'] as const)(
   'publishes plain process absence only for proven plain topology (%s)', async topology => {

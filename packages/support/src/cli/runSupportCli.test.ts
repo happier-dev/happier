@@ -149,6 +149,7 @@ describe('runSupportCli', () => {
         preferredCliCommand: 'happier',
         currentReleaseChannel: 'stable',
         installations: {
+          pathInstallations: [],
           activeInvocation: {
             path: '/Users/tester/.happier/bin/happier',
             realPath: '/Users/tester/.happier/cli/current/happier',

@@ -16,7 +16,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprova
     verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -24,6 +24,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { act, changeTextTestInstance, createMachineFixture, createPlainSessionByIdResponseFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { t } from '@/text';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -111,10 +112,15 @@ async function setup(accountEncryptionMode?: 'plain') {
     const target = { scope, machine: { serverIdentityId: profile.serverIdentityId!, machineId: 'machine-0' } };
     const entries = Array.from({ length: 100 }, (_, i) => i === 0 ? recipe : PluginProjectedMachineRecipeEntryV1Schema.parse({ ...recipe,
         id: `${ref.pluginId}/other-${i}`, definition: { ...recipe.definition, id: `other-${i}`, title: `Other ${i}` } }));
-    const control = { targetFacts: { platform: 'linux', arch: 'x64' } };
+    const control: { targetFacts: { platform: string; arch: string }; firstMachineRecipeRevision?: string } = {
+        targetFacts: { platform: 'linux', arch: 'x64' },
+    };
     network.setRpcAckResponder(async request => {
         const input = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
-        const selected = input.recipeRefs === undefined ? entries : entries.filter(entry => input.recipeRefs?.some(pick =>
+        const targetEntries = input.machineId === 'machine-0' && control.firstMachineRecipeRevision
+            ? [{ ...recipe, definition: { ...recipe.definition, revision: control.firstMachineRecipeRevision } }, ...entries.slice(1)]
+            : entries;
+        const selected = input.recipeRefs === undefined ? targetEntries : targetEntries.filter(entry => input.recipeRefs?.some(pick =>
             entry.pluginId === pick.pluginId && entry.definition.id === pick.recipeId && entry.definition.revision === pick.revision));
         return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
             machineRecipeTarget: control.targetFacts,
@@ -124,6 +130,25 @@ async function setup(accountEncryptionMode?: 'plain') {
         }) };
     });
     return { target, entries, homeId, control, machines };
+}
+
+async function publishSoftwareDeclarations(scope: { serverId: string; accountId: string }, entries: readonly typeof recipe[]) {
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { createEnabledMachinePluginIntentReadFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const entry = entries[0];
+    const manifest = entry ? PluginPortableReleaseManifestV1Schema.parse({
+        schemaVersion: 2, id: entry.pluginId, version: entry.pluginVersion, displayName: 'Example Software',
+        runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
+        hostAccess: { required: [], optional: [] }, contributes: { machineRecipes: entries.map(entry => entry.definition) },
+    }) : null;
+    const intentReads = manifest ? [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }] : [];
+    onTestFinished(() => clearPluginAccountAvailabilityProjection());
+    await act(async () => {
+        replacePluginAccountAvailabilityProjection({ scope: { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) },
+            snapshot: { availabilityCursor: 1, intentReads, materializations: [], snapshots: [] } });
+    });
 }
 
 it('configures the selected journal remedy as the catalog’s Setup recipe', async () => {
@@ -198,8 +223,9 @@ it('mounts Software from the one option-demand owner: summaries only, exact sele
     expect(network.requests).toHaveLength(4);
 });
 
-it('withdraws native Software listing reads while its retained layout is hidden', async () => {
+it('withdraws the Software declaration while its retained layout is hidden', async () => {
     const { target } = await setup();
+    await publishSoftwareDeclarations(target.scope, [recipe]);
     const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
     const tree = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
         <SoftwareListing target={target} item={{ value: ref, label: 'Exact package' }} machines={{ targets: [] }}
@@ -207,17 +233,19 @@ it('withdraws native Software listing reads while its retained layout is hidden'
     </PluginSurfaceFocusEligibilityProvider>;
     const screen = await renderScreen(tree(false));
     await flushHookEffects();
-    expect(network.requests).toHaveLength(0);
+    expect(screen.findByTestId('store.software.listing.addToPreset')).toBeNull();
     await screen.update(tree(true));
-    await waitForHomeGovernance(() => expect(network.requests).toHaveLength(1));
-    expect(network.requests[0]?.payload).toMatchObject({ recipeRefs: [ref], machineId: 'machine-0' });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.listing.addToPreset')).not.toBeNull());
     await screen.update(tree(false));
     await flushHookEffects();
-    expect(network.requests).toHaveLength(1);
+    expect(screen.findByTestId('store.software.listing.addToPreset')).toBeNull();
+    expect(network.requests).toHaveLength(0);
 });
 
-it('opens an admitted editorial Software choice through the native exact read without a catalog body scan', async () => {
-    const { target, machines } = await setup();
+it('keeps recipe fields and presets available when a selected Machine lacks the recipe', async () => {
+    const { target, machines, entries, control } = await setup();
+    control.firstMachineRecipeRevision = '2';
+    await publishSoftwareDeclarations(target.scope, entries.slice(0, 2));
     const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const previousState = storage.getState();
@@ -240,16 +268,52 @@ it('opens an admitted editorial Software choice through the native exact read wi
     const reference = MarketplaceCatalogReferenceV1Schema.parse({ type: 'software', value: ref });
     const route = readStoreListingRoute(buildStoreListingRoute(reference).params);
     if (route?.kind !== 'store' || route.reference.type !== 'software') throw new Error('Expected native Software listing');
-    const screen = await renderScreen(<StoreSoftwareRouteListing reference={route.reference} pushed={false} onClose={() => {}} />);
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(recipe.definition.title));
-    expect(network.requests).toHaveLength(1);
-    expect(network.requests[0]?.payload).toMatchObject({ recipeRefs: [ref], machineId: target.machine.machineId });
-    // Opened by nobody in particular, it chooses no Machine; opened for one Machine, that one is already on.
+    const listingReference = route.reference;
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const navigation = { push() {}, replace() {}, back() {} };
+    const listing = (visible: boolean) => <DestinationInstanceHost tabId="software-listing"
+        ref={{ kind: 'plugins', params: {} }} pathname="/plugins" focused={false} visible={visible} navigation={navigation}>
+        <StoreSoftwareRouteListing reference={listingReference} pushed={false} onClose={() => {}} />
+    </DestinationInstanceHost>;
+    const screen = await renderScreen(listing(false));
+    await flushHookEffects();
+    expect(screen.findByTestId('store.software.listing.addToPreset')).toBeNull();
+    expect(network.requests).toHaveLength(0);
+    await screen.update(listing(true));
     const { Switch } = await import('@/components/ui/forms/Switch');
-    const turnedOn = () => screen.root.findAllByType(Switch).filter(node => node.props.value === true);
-    expect(turnedOn()).toHaveLength(0);
-    await screen.update(<StoreSoftwareRouteListing key="for-one" reference={{ ...route.reference, target }} pushed={false} onClose={() => {}} />);
-    await waitForHomeGovernance(() => expect(turnedOn()).toHaveLength(1));
+    const switches = () => screen.root.findAllByType(Switch);
+    const targetSwitch = (machineId: string) => screen.root.findByProps({
+        testID: `store.software.listing.target.${machineId}`,
+    }).findByType(Switch);
+    await waitForHomeGovernance(() => {
+        expect(targetSwitch('machine-1')).toBeDefined();
+        expect(screen.findByTestId('store.software.listing.addToPreset')).not.toBeNull();
+    });
+    expect(switches().filter(node => node.props.value)).toHaveLength(0);
+    expect(network.requests).toHaveLength(0);
+    const { SoftwareTargetsDraftProvider } = await import('./StoreSoftwareTargets');
+    const page = (value: typeof ref, openedFor?: typeof target, pushed = false) => <SoftwareTargetsDraftProvider>
+        <StoreSoftwareRouteListing key={openedFor ? `${value.recipeId}:${pushed}` : value.recipeId}
+            reference={{ ...route.reference, value, target: openedFor }} pushed={pushed} onClose={() => {}} />
+    </SoftwareTargetsDraftProvider>;
+    await screen.update(page({ ...ref, recipeId: 'other-1' }));
+    await act(async () => { targetSwitch('machine-0').props.onValueChange(true); });
+    await screen.update(page(ref));
+    expect(targetSwitch('machine-0').props.value).toBe(true);
+    const openedFor = { ...target, machine: { ...target.machine, machineId: 'machine-1' } };
+    for (const pushed of [false, true]) {
+        await screen.update(page(ref, openedFor, pushed));
+        expect(['machine-0', 'machine-1'].filter(id => targetSwitch(id).props.value)).toEqual(['machine-1']);
+    }
+    await screen.update(page(ref));
+    expect(['machine-0', 'machine-1'].filter(id => targetSwitch(id).props.value)).toEqual(['machine-0']);
+    await act(async () => { targetSwitch('machine-1').props.onValueChange(true); });
+    expect(targetSwitch('machine-1').props.value).toBe(true);
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain('Manager');
+        expect(screen.findByTestId('store.software.listing.addToPreset')).not.toBeNull();
+    });
+    expect(network.requests).toHaveLength(0);
 });
 
 it('saves a routed Software offering without reading an unanswered Machine', async () => {
@@ -469,6 +533,21 @@ it('composes recorded Software into Installed without native reads or confusing 
     await act(async () => { publish([machine, updatedSecond, third]); });
     expect(hook.getCurrent().families.software.rows).toHaveLength(3);
     expect(hook.getCurrent().families.software.rows.filter(row => row.subject === 'recipe')).toHaveLength(2);
+    const preset = { kind: 'bundledPreset' as const, ref: { pluginId: ref.pluginId, localId: 'exact-packages', revision: '1' },
+        setup: { items: [{ kind: 'softwareRecipe' as const, selection }] } };
+    const withPreset = (record: Machine, excluded: boolean): Machine => ({
+        ...record, metadataVersion: record.metadataVersion + 3, metadata: { ...record.metadata!,
+            setup: { version: 1, revision: 3,
+                sources: [{ kind: 'direct', setup: { toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"\n' } } }, preset],
+                exclusions: excluded ? [{ ref, reason: 'not_selected' }] : [] },
+        },
+    });
+    await act(async () => { publish([withPreset(machine, true), withPreset(second, false)]); });
+    expect(hook.getCurrent().families.software.rows.find(row => row.subject === 'recipe'))
+        .toMatchObject({ native: selection, installations: [{ machineId: 'machine-1', observation: null }] });
+    expect(hook.getCurrent().families.software.rows.find(row => row.subject === 'toolchain')).toMatchObject({
+        installations: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }],
+    });
     expect(softwareReads()).toHaveLength(0);
     query = { ...query, scope: { ...target.scope!, accountId: 'retired-account' } };
     await hook.rerender();
@@ -503,7 +582,7 @@ it('retains exact native package inputs and literal toolchain config through the
     await screen.update(<StoreSoftwareEntry target={target} selection={{ value: { kind: 'toolchain', adapterId: 'mise', tool: 'node' }, label: 'Node.js' }}
         demand={{ presented: true }} refreshKey="changed-target-facts">{state => { detail = state; return null; }}</StoreSoftwareEntry>);
     await waitForHomeGovernance(() => expect(detail?.options[0]?.disabled).toBe(true));
-    expect(detail?.configure(config)).toMatchObject({ ok: false, errorCode: 'unavailable' });
+    expect(detail?.configure(config)).toEqual({ ok: true, setup: { toolchain: { adapterId: 'mise', config } } });
     expect(network.requests).toHaveLength(3);
 });
 
@@ -516,14 +595,19 @@ it('collects deliberate Docker settings through the mounted native Software list
         id: `${dockerRef.pluginId}/${dockerRef.recipeId}`, pluginId: dockerRef.pluginId,
         pluginVersion: PLUGIN_MANIFEST.version, definition,
     }));
+    await publishSoftwareDeclarations(target.scope, entries);
     const screen = await renderScreen(<SoftwareListing target={target} item={{ value: dockerRef, label: 'Docker Engine' }}
         machines={{ targets: [{ target, machine: { machineId: target.machine.machineId, platform: 'posix', os: 'linux', arch: 'x64',
             agentIds: [], name: 'Docker host', online: true } }] }} pushed={false} onClose={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.software.listing.input.daemonConfig').length).toBeGreaterThan(0));
     const { Switch } = await import('@/components/ui/forms/Switch');
     for (const config of [{}, { icc: false, 'no-new-privileges': true }]) {
-        await act(async () => { changeTextTestInstance(screen.findByTestId('store.software.listing.input.daemonConfig'), JSON.stringify(config)); });
+        const input = () => screen.findByTestId('store.software.listing.input.daemonConfig')!;
+        await act(async () => { changeTextTestInstance(input(), JSON.stringify(config)); });
         await flushHookEffects();
+        // The text stays as typed while the person is in the field; leaving it lays the value out.
+        expect(input().props.value).toBe(JSON.stringify(config));
+        await act(async () => { input().props.onBlur!(); });
         expect(screen.findByTestId('store.software.listing.input.daemonConfig').props.value).toBe(JSON.stringify(config, null, 2));
         const targetSwitch = screen.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === 'Docker host')!;
         await act(async () => { targetSwitch.props.onValueChange(true); });
@@ -662,8 +746,12 @@ it('keeps offline and retired Machines unavailable without a queued read or ambi
     expect(network.requests).toHaveLength(0);
 });
 
-it('prepares one full-target review then submits one public Apply without executing effects during selection', async () => {
+it.each([
+    { name: 'reviews the explicitly opened Machine in the pane and pushed listing', explicitListing: true },
+    { name: 'prepares one full-target review then submits one public Apply without executing effects during selection', explicitListing: false },
+])('$name', async ({ explicitListing }) => {
     const { target, homeId, machines } = await setup();
+    await publishSoftwareDeclarations(target.scope, [recipe]);
     const active = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const previousState = storage.getState();
@@ -698,7 +786,11 @@ it('prepares one full-target review then submits one public Apply without execut
     const applied: unknown[] = [];
     const effects: unknown[] = [];
     let confirmation: ActionExecutorContext['presentUserConfirmation'];
+    let earlierTargetUnavailable = false;
+    let earlierTargetRefusesEffects = false;
     let secondTargetUnavailable = false;
+    let refusePlan = false;
+    let firstTargetRecipe = recipe;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
@@ -746,8 +838,10 @@ it('prepares one full-target review then submits one public Apply without execut
             if ('targets' in input) throw new Error('The native leaf receives one target from the real combined Plan');
             if (input.machineId === 'machine-1' && secondTargetUnavailable)
                 return { ok: false, errorCode: 'machine_offline', error: 'Target is offline' };
+            if (input.machineId === target.machine.machineId && input.mode === 'effects' && earlierTargetRefusesEffects)
+                return { ok: false, errorCode: 'permission_denied', error: 'Target refused effects Plan' };
             if (input.mode === 'effects') effects.push(input);
-            return prepareMachineSetupPlanV1({ input, current, readRecipes: async () => [recipe, journal], runNative: async command => {
+            return prepareMachineSetupPlanV1({ input, current, readRecipes: async () => input.machineId === target.machine.machineId ? [firstTargetRecipe, journal] : [recipe, journal], runNative: async command => {
                 const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
                 if (command.executable === 'dpkg') return ok('amd64\n');
                 if (command.executable === 'apt-get' && command.args[0] === '--version') return ok('apt 2.6\n');
@@ -787,9 +881,16 @@ it('prepares one full-target review then submits one public Apply without execut
         custodyBinding: { serverId: homeId, installationId: 'test-installation' }, resolveAccountId: async () => 'alice' });
     const setupPreparation = createCombinedMachineSetupActionDeps({ readDeps: () => receiverDeps,
         targetPlan: receiverDeps.machineSetupPlan!, orchestrationDirectory: process.cwd(),
-        readHostFacts: async () => ({ machines: [{ machineId: target.machine.machineId, online: true },
-            { machineId: 'machine-1', online: !secondTargetUnavailable }],
-            offlineMachineIds: secondTargetUnavailable ? ['machine-1'] : [] }),
+        readHostFacts: async (context, selectedMachineId, targetIds) => {
+            const receivingTarget = context.externalActionTarget;
+            const machineId = receivingTarget?.kind === 'machine' ? receivingTarget.machineId : undefined;
+            // Direct single-Machine planning has only the receiving daemon's own host facts.
+            if (machineId && selectedMachineId === machineId && targetIds?.every(id => id === machineId))
+                return { machines: [{ machineId, online: true }], offlineMachineIds: [] };
+            const machines = [{ machineId: target.machine.machineId, online: !earlierTargetUnavailable },
+                { machineId: 'machine-1', online: !secondTargetUnavailable }];
+            return { machines, offlineMachineIds: machines.filter(machine => !machine.online).map(machine => machine.machineId) };
+        },
         startCombined: async () => { throw new Error('The remote OS effect boundary must not start a local Workflow'); },
         waitForRun: async () => { throw new Error('The remote OS effect boundary must not observe a local Workflow'); },
     });
@@ -806,14 +907,16 @@ it('prepares one full-target review then submits one public Apply without execut
         const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope });
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'software-test-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'test-installation'), binding: {
             accountId: 'alice', authentication, serverIdentityId: target.machine.serverIdentityId,
-            machineId: target.machine.machineId, custodianAccountId: 'alice', installationId: 'test-installation',
+            machineId: envelope.target.machineId, custodianAccountId: 'alice', installationId: 'test-installation',
             accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             ...(deploymentPreparationAdmission ? { admittedMachineRole: 'manage', deploymentPreparationAdmission } : {}),
         } });
         if (actionId === 'machines.setup.apply') {
             expect(authorization.binding).toMatchObject({ admittedMachineRole: 'manage',
-                deploymentPreparationAdmission: { operation: 'setup', machineTargets: ['machine-0', 'machine-1'] } });
+                deploymentPreparationAdmission: { operation: 'setup',
+                    machineTargets: MachineSetupApplyInputV1Schema.parse(envelope.input).targets.map(target => target.machineId) },
+            });
         }
         return authorization;
     };
@@ -826,8 +929,17 @@ it('prepares one full-target review then submits one public Apply without execut
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.success ? request.data.envelope : input);
             const authorization = request.success ? request.data.executionAuthorization! : authorize(envelope);
+            if (actionId === 'machines.setup.plan' && earlierTargetUnavailable
+                && envelope.target?.kind === 'machine' && envelope.target.machineId === target.machine.machineId) {
+                return { body: { v: 1, actionId, requestId: envelope.requestId,
+                    execution: { ok: false, errorCode: 'machine_offline', error: 'Receiving Machine is offline' } } };
+            }
+            if (actionId === 'machines.setup.plan' && refusePlan) {
+                return { body: { v: 1, actionId, requestId: envelope.requestId,
+                    execution: { ok: false, errorCode: 'machine_unavailable', error: 'Machine refused Plan' } } };
+            }
             const requester = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-                machineId: target.machine.machineId, installationId: 'test-installation', serverIdentityId: target.machine.serverIdentityId,
+                machineId: authorization.binding.machineId, installationId: 'test-installation', serverIdentityId: target.machine.serverIdentityId,
                 installationXWing: installationXWingFixture(installationKey.privateKey), includeInvocation: true });
             confirmation ??= requester?.invocation?.presentUserConfirmation;
             const execution = await receiver.execute(actionId, envelope.input, { surface: 'ui', authority: 'present_user',
@@ -841,6 +953,39 @@ it('prepares one full-target review then submits one public Apply without execut
         },
     });
     }
+    if (explicitListing) {
+        const { ModalProvider } = await import('@/modal');
+        const { StoreSoftwareRouteListing } = await import('./StoreSoftwarePage');
+        const { SoftwareTargetsDraftProvider } = await import('./StoreSoftwareTargets');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const inputs = { manager: 'apt', packages: [{ name: 'exact-package', version: '2.1' }] };
+        const openedFor = { ...target, machine: { ...target.machine, machineId: 'machine-1' } };
+        const page = (pushed: boolean, explicit: boolean) => <ModalProvider>
+            <SoftwareTargetsDraftProvider>
+                <StoreSoftwareRouteListing key={explicit ? `explicit-${pushed}` : 'untargeted'}
+                    reference={{ type: 'software', value: ref, inputs, target: explicit ? openedFor : undefined }}
+                    pushed={pushed} onClose={() => {}} />
+            </SoftwareTargetsDraftProvider>
+        </ModalProvider>;
+        const screen = await renderScreen(page(false, false));
+        const firstSwitch = () => screen.root.findByProps({
+            testID: 'store.software.listing.target.machine-0',
+        }).findByType(Switch);
+        await waitForHomeGovernance(() => expect(firstSwitch().props.disabled).toBe(false));
+        await act(async () => { firstSwitch().props.onValueChange(true); });
+        for (const pushed of [false, true]) {
+            await screen.update(page(pushed, true));
+            await screen.pressByTestIdAsync('store.software.listing:primary');
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('store.software.review.target.machine-1'))).toBe(true));
+            expect(screen.findByTestId('store.software.review.target.machine-0') === null).toBe(true);
+            await screen.pressByTestIdAsync('store.software.review.cancel');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review') === null).toBe(true));
+        }
+        await screen.update(page(false, false));
+        expect(firstSwitch().props.value).toBe(true);
+        expect(applied).toEqual([]);
+        return;
+    }
     const { StoreSoftwareEntry } = await import('./StoreSoftwareEntry');
     let detail: StoreSoftwareEntryState | undefined;
     const tree = (presented: boolean) => <StoreSoftwareEntry target={target} selection={{ value: ref, label: 'Exact package' }} demand={{ presented }}>
@@ -851,7 +996,7 @@ it('prepares one full-target review then submits one public Apply without execut
     const targets = [target, { ...target, machine: { ...target.machine!, machineId: 'machine-1' } }];
     const inputs = { manager: 'apt', packages: [{ name: 'exact-package', version: '2.1' }] };
     let prepared: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
-    await act(async () => { prepared = await detail?.prepare?.({ inputs, targets }); });
+    await act(async () => { prepared = await detail?.prepare?.({ inputs, targets, planningMachine: target.machine }); });
     expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true, input: { targets: targets.map(target => ({ machineId: target.machine!.machineId,
         sources: [{ kind: 'direct', setup: { scripts: [{ body: 'echo retained\r\n' }], items: [{ kind: 'softwareRecipe', selection: { ref, inputs } }] } }] })) } });
     expect(applied).toEqual([]);
@@ -890,7 +1035,7 @@ it('prepares one full-target review then submits one public Apply without execut
     expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(1);
 
     const { ModalProvider } = await import('@/modal');
-    const { showStoreSoftwarePresetReview, showStoreSoftwareReview } = await import('./StoreSoftwareReview');
+    const { showStoreMachineRecipeReview, showStoreSoftwarePresetReview, showStoreSoftwareReview } = await import('./StoreSoftwareReview');
     const review = await renderScreen(<ModalProvider />);
     const preset = { kind: 'bundledPreset' as const, ref: { pluginId: ref.pluginId, localId: 'exact-packages', revision: '1' },
         name: 'Exact packages', description: 'Exact packages', setup: {
@@ -899,38 +1044,168 @@ it('prepares one full-target review then submits one public Apply without execut
             { kind: 'softwareRecipe' as const, selection: { ref, inputs } },
         ],
     } };
-    const reviewedEffects = effects.length;
     const planRequests = () => homes.requests.filter(request => request.path === '/v1/actions/machines.setup.plan');
-    const initialPlanRequests = planRequests().length;
-    await act(async () => { showStoreSoftwarePresetReview({ name: preset.name, preset, scope: target.scope }); });
-    const readPicker = () => review.root.findAll(node => node.props.filter?.testID === 'store.software.review.machine')[0]?.props.filter;
-    // The test renderer cannot anchor this popover. Select its real options through the chip's selection event.
-    await waitForHomeGovernance(() => expect(readPicker()?.options.map((option: { id: string }) => option.id)).toEqual(['machine-0', 'machine-1']));
-    await act(async () => { readPicker().onChange('machine-0'); });
-    expect(readPicker()).toBeDefined();
-    expect(review.findByTestId('store.software.review.prepare')).not.toBeNull();
-    await act(async () => { readPicker().onChange('machine-1'); });
-    expect(planRequests()).toHaveLength(initialPlanRequests);
-    await review.pressByTestIdAsync('store.software.review.prepare');
     const journalField = () => review.root.findAll(node => node.props.testID === 'machine-setup-inputs.0.maximumUse'
         && typeof node.props.onChangeText === 'function')[0];
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const hostPicker = () => review.root.findAllByType(DropdownMenu)
+        .find(node => node.props.itemTrigger?.itemProps?.testID === 'store.software.review.host');
+    const chooseHost = async (machineId: string) => {
+        const picker = hostPicker();
+        expect(picker?.props.items).toContainEqual(expect.objectContaining({ id: machineId, disabled: false }));
+        // The native test renderer cannot anchor the menu. Use its selection event.
+        await act(async () => { picker!.props.onSelect(machineId); });
+    };
+    const planEnvelopesSince = (start: number) => planRequests().slice(start).map(request =>
+        ExternalActionRequestEnvelopeV1Schema.parse(request.input));
+    const retryPlan = 'store.software.review.retry';
+    refusePlan = true;
+    await act(async () => { showStoreMachineRecipeReview({
+        name: 'Journal', item: { kind: 'setupRecipe', selection: { ref: journalRef, inputs: {} } },
+        machineId: 'machine-1', scope: target.scope,
+    }); });
     await waitForHomeGovernance(() => expect(journalField()).toBeDefined());
-    expect(planRequests()).toHaveLength(initialPlanRequests);
-    await act(async () => { changeTextTestInstance(journalField(), '2G'); });
+    await act(async () => { changeTextTestInstance(journalField(), '3G'); });
     await review.pressByTestIdAsync('machine-setup-inputs.confirm');
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.error') !== null).toBe(true));
+    await waitForHomeGovernance(() => expect(journalField() === undefined).toBe(true));
+    expect(review.findByTestId(retryPlan) !== null).toBe(true);
+    const beforeRecipeRetry = planRequests().length;
+    refusePlan = false;
+    await review.pressByTestIdAsync(retryPlan);
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install') !== null).toBe(true));
+    expect(planRequests().slice(beforeRecipeRetry).map(request => ExternalActionRequestEnvelopeV1Schema.parse(request.input)))
+        .toMatchObject([
+            { target: { machineId: 'machine-1' }, input: { machineId: 'machine-1' } },
+            { target: { machineId: 'machine-1' }, input: { targets: [{ machineId: 'machine-1', sources: [
+                { kind: 'direct', setup: { items: [{ selection: { ref: journalRef, inputs: { maximumUse: '3G' } } }] } },
+            ] }] } },
+        ]);
+    await review.pressByTestIdAsync('store.software.review.cancel');
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install') === null).toBe(true));
+
+    const readPicker = () => review.root.findAll(node => node.props.filter?.testID === 'store.software.review.machine')[0]?.props.filter;
+    const openPresetAndChooseBoth = async () => {
+        await act(async () => { showStoreSoftwarePresetReview({ name: preset.name, preset, scope: target.scope }); });
+        // The test renderer cannot anchor this popover. Select its real options through the chip's selection event.
+        await waitForHomeGovernance(() => expect(readPicker()?.options.map((option: { id: string }) => option.id)).toEqual(['machine-0', 'machine-1']));
+        await act(async () => { readPicker().onChange('machine-0'); });
+        expect(review.findByTestId('store.software.review.prepare')).not.toBeNull();
+        await act(async () => { readPicker().onChange('machine-1'); });
+        expect(readPicker()?.selectedIds).toEqual(new Set(['machine-0', 'machine-1']));
+    };
+    const preparePresetDraft = async (beforeReview: number) => {
+        expect(planRequests()).toHaveLength(beforeReview);
+        await review.pressByTestIdAsync('store.software.review.prepare');
+        await waitForHomeGovernance(() => expect(journalField()).toBeDefined());
+        expect(planRequests()).toHaveLength(beforeReview);
+        await act(async () => { changeTextTestInstance(journalField(), '2G'); });
+        await review.pressByTestIdAsync('machine-setup-inputs.confirm');
+    };
+    const reviewedEffects = effects.length;
+    const initialPlanRequests = planRequests().length;
+    await openPresetAndChooseBoth();
+    await preparePresetDraft(initialPlanRequests);
     await waitForHomeGovernance(() => expect(['machine-0', 'machine-1'].every(machineId =>
         review.findByTestId(`store.software.review.target.${machineId}`) !== null)).toBe(true));
-    expect(journalField()).toBeUndefined();
+    await waitForHomeGovernance(() => expect(journalField() === undefined).toBe(true));
     expect(planRequests().slice(initialPlanRequests).map(request => ExternalActionRequestEnvelopeV1Schema.parse(request.input).input))
         .toMatchObject([
             { targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] },
             { targets: [{ machineId: 'machine-0', mode: 'effects' }, { machineId: 'machine-1', mode: 'effects' }] },
         ]);
     expect(effects.slice(reviewedEffects)).toMatchObject([{ machineId: 'machine-0' }, { machineId: 'machine-1' }]);
-    expect(applied).toHaveLength(1);
-    await review.pressByTestIdAsync('store.software.review.install');
+    await waitForHomeGovernance(() => expect(hostPicker()?.props.selectedId).toBe('machine-0'));
+    refusePlan = true;
+    await chooseHost('machine-1');
+    await waitForHomeGovernance(() => expect(review.findByTestId(retryPlan) !== null).toBe(true));
+    expect(review.findByTestId('store.software.review.install') === null).toBe(true);
+    const beforePresetRetry = planRequests().length;
+    refusePlan = false;
+    earlierTargetUnavailable = true;
+    const { recordMachineRequestFailed, recordMachineRequestSucceeded } = await import('@/sync/domains/machines/reachability/machineReachability');
+    const offlineObservedAt = Date.now() + 1;
+    await act(async () => { recordMachineRequestFailed({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt }); });
+    await waitForHomeGovernance(() => expect(readPicker()?.options.find((option: { id: string }) => option.id === 'machine-0')?.subtitle)
+        .toBe(t('capabilities.store.softwarePage.targetOffline')));
+    expect(readPicker()?.selectedIds).toEqual(new Set(['machine-0', 'machine-1']));
+    await review.pressByTestIdAsync(retryPlan);
+    const unavailable = `store.software.review.unavailable.${target.machine.serverIdentityId}.machine-0`;
+    const retained = 'store.software.review.target.machine-1';
+    const retryTarget = 'store.software.review.retry.machine-0';
+    const presetApply = 'store.software.review.install';
+    await waitForHomeGovernance(() => {
+        expect(review.findByTestId(retained)).not.toBeNull();
+        expect(review.findByTestId(unavailable)).not.toBeNull();
+        expect(review.findHostByTestId(presetApply)?.props.accessibilityState?.disabled).not.toBe(true);
+    });
+    expect(planEnvelopesSince(beforePresetRetry)).toMatchObject([
+        { target: { machineId: 'machine-1' }, input: { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] } },
+        { target: { machineId: 'machine-1' }, input: { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-1', mode: 'effects' }] } },
+    ]);
+
+    const { resolveHomeDisplayLabelForServerIdentity } = await import('@/components/settings/server/homeDisplayName');
+    expect(review.getTextContent()).toContain(t('machinePresets.setup.review.leftOutOffline', {
+        home: resolveHomeDisplayLabelForServerIdentity(target.machine.serverIdentityId),
+    }));
+    expect(review.findByTestId(retryTarget)).not.toBeNull();
+    await review.pressByTestIdAsync(presetApply);
     await waitForHomeGovernance(() => expect(applied).toHaveLength(2));
-    expect(applied[1]).toMatchObject({ targets: ['machine-0', 'machine-1'].map(machineId => ({
+    expect(applied[1]).toMatchObject({ machineId: 'machine-1', targets: [{ machineId: 'machine-1' }] });
+    await waitForHomeGovernance(() => expect(review.findByTestId(presetApply)).toBeNull());
+
+    // A successful Apply opens operation detail. Reopen review to exercise recovery through the unavailable row.
+    earlierTargetUnavailable = false;
+    await act(async () => { recordMachineRequestSucceeded({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt + 1 }); });
+    const beforeReopen = planRequests().length;
+    await openPresetAndChooseBoth();
+    earlierTargetUnavailable = true;
+    await act(async () => { recordMachineRequestFailed({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt + 2 }); });
+    await preparePresetDraft(beforeReopen);
+    await waitForHomeGovernance(() => {
+        expect(review.findByTestId(retained)).not.toBeNull();
+        expect(review.findByTestId(unavailable)).not.toBeNull();
+        expect(review.findByTestId(retryTarget)).not.toBeNull();
+    });
+    earlierTargetUnavailable = false;
+    await act(async () => { recordMachineRequestSucceeded({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt + 3 }); });
+    earlierTargetRefusesEffects = true;
+    const beforeRefusal = planRequests().length;
+    await review.pressByTestIdAsync(retryTarget);
+    await waitForHomeGovernance(() => expect(review.getTextContent()).toContain(t('errors.permissionDenied')));
+    expect(review.findByTestId(retained)).not.toBeNull();
+    expect(review.findByTestId(unavailable)).not.toBeNull();
+    expect(review.findHostByTestId(presetApply)?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(planEnvelopesSince(beforeRefusal).map(envelope => envelope.input)).toMatchObject([
+        { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0' }] },
+        { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0', mode: 'effects' }] },
+    ]);
+
+    earlierTargetRefusesEffects = false;
+    const beforeRecovery = planRequests().length;
+    const beforeRecoveryEffects = effects.length;
+    await review.pressByTestIdAsync(retryTarget);
+    await waitForHomeGovernance(() => {
+        expect(review.findByTestId('store.software.review.target.machine-0')).not.toBeNull();
+        expect(review.findByTestId(retained)).not.toBeNull();
+        expect(review.findByTestId(unavailable)).toBeNull();
+        expect(review.findHostByTestId(presetApply)?.props.accessibilityState?.disabled).not.toBe(true);
+    });
+    expect(planEnvelopesSince(beforeRecovery).map(envelope => envelope.input)).toMatchObject([
+        { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0' }] },
+        { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0', mode: 'effects', sources: expect.arrayContaining([
+            expect.objectContaining({ kind: preset.kind, ref: preset.ref, setup: { items: [
+                { kind: 'setupRecipe', selection: { ref: journalRef, inputs: { maximumUse: '2G' } } },
+                { kind: 'softwareRecipe', selection: { ref, inputs } },
+            ] } }),
+        ]) }] },
+    ]);
+    expect(effects.slice(beforeRecoveryEffects)).toMatchObject([{ machineId: 'machine-0' }]);
+    expect(journalField()).toBeUndefined();
+    expect(applied).toHaveLength(2);
+    await review.pressByTestIdAsync('store.software.review.install');
+    await waitForHomeGovernance(() => expect(applied).toHaveLength(3));
+    expect(applied[2]).toMatchObject({ machineId: 'machine-1', targets: ['machine-0', 'machine-1'].map(machineId => ({
         machineId, desiredRevision: 4, sources: [
             { kind: preset.kind, ref: preset.ref, setup: { items: [
                 { kind: 'setupRecipe', selection: { ref: journalRef, inputs: { maximumUse: '2G' } } },
@@ -939,42 +1214,54 @@ it('prepares one full-target review then submits one public Apply without execut
             { kind: 'direct', setup: { scripts: [{ body: 'echo retained\r\n' }] } },
         ],
     })) });
-    expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(2);
+    expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(3);
     await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).toBeNull());
 
     await screen.update(tree(true));
     await waitForHomeGovernance(() => expect(detail?.status).toBe('ready'));
     const planReads = homes.requests.filter(request => request.path === '/v1/actions/machines.setup.plan').length;
-    const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
     await act(async () => { recordMachineRequestFailed({ ...target.scope, machineId: 'machine-1', observedAtMs: Date.now() + 1 }); });
     secondTargetUnavailable = true;
     // Native combined Plan owns unavailable dispositions even when Store already holds an offline observation.
-    await act(async () => { prepared = await detail?.prepare({ inputs, targets }); });
+    await act(async () => { prepared = await detail?.prepare({ inputs, targets, planningMachine: target.machine }); });
     expect(prepared).toMatchObject({ ok: true, unavailableTargets: [{ homeId: target.machine.serverIdentityId,
         machineId: 'machine-1', status: 'unavailable', reason: 'offline', errorCode: 'machine_offline' }],
         input: { targets: [{ machineId: 'machine-0' }] } });
     if (!prepared?.ok) throw new Error('Expected one review retaining the unavailable target');
     expect(prepared.input.targets).toHaveLength(1);
-    expect(applied).toHaveLength(2);
+    expect(applied).toHaveLength(3);
     const offlinePlans = homes.requests.filter(request => request.path === '/v1/actions/machines.setup.plan').slice(planReads);
     expect(offlinePlans.map(request => ExternalActionRequestEnvelopeV1Schema.parse(request.input).input)).toMatchObject([
         { targets: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }] },
         { targets: [{ machineId: 'machine-0', mode: 'effects' }] },
     ]);
     const beforeOfflineOnly = effects.length;
-    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!] }); });
+    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!], planningMachine: target.machine }); });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'machine_offline', details: { targets: [
         { homeId: target.machine.serverIdentityId, machineId: 'machine-1', status: 'unavailable', reason: 'offline' },
     ] } });
     expect(effects).toHaveLength(beforeOfflineOnly);
-    expect(applied).toHaveLength(2);
+    expect(applied).toHaveLength(3);
     // Recovery is a fresh native plan of B only, not a Store replay of settled A.
     secondTargetUnavailable = false;
     const settledAEffects = effects.length;
-    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!] }); });
+    await act(async () => { prepared = await detail?.prepare({ inputs, targets: [targets[1]!], planningMachine: target.machine }); });
     expect(prepared).toMatchObject({ ok: true, input: { targets: [{ machineId: 'machine-1' }] } });
     expect(effects.slice(settledAEffects)).toMatchObject([{ machineId: 'machine-1' }]);
-    expect(applied).toHaveLength(2);
+    expect(applied).toHaveLength(3);
+    // The receiving catalog owns the exact revision. An older declaration on A leaves B's plan usable.
+    firstTargetRecipe = { ...recipe, definition: { ...recipe.definition, revision: '2' } };
+    let mixedRevision: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
+    await act(async () => { mixedRevision = await detail?.prepare({ inputs, targets, planningMachine: target.machine }); });
+    expect(mixedRevision, JSON.stringify(mixedRevision)).toMatchObject({
+        ok: true, unavailableTargets: [{ machineId: 'machine-0', status: 'unavailable', reason: 'recipe_unavailable',
+            errorCode: 'machine_recipe_unavailable' }], input: { targets: [{ machineId: 'machine-1' }] },
+    });
+    let unavailableRecipe: Awaited<ReturnType<StoreSoftwareEntryState['prepare']>> | undefined;
+    await act(async () => { unavailableRecipe = await detail?.prepare({ inputs, targets: [targets[0]!], planningMachine: target.machine }); });
+    expect(unavailableRecipe).toMatchObject({ ok: false, errorCode: 'machine_recipe_unavailable', details: { targets: [
+        { machineId: 'machine-0', status: 'unavailable', reason: 'recipe_unavailable' },
+    ] } });
     if (!confirmation?.inputDigest) throw new Error('Expected the native confirmation recovered from the private invocation');
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const changedInput = { ...applyInput, targets: applyInput.targets.map(value => ({ ...value,
@@ -990,7 +1277,88 @@ it('prepares one full-target review then submits one public Apply without execut
         ok: false, errorCode: 'action_interactive_review_required',
     });
     expect(homes.artifacts(homeId).list()).toHaveLength(approvalsBeforeChangedInput);
-    expect(applied).toHaveLength(2);
+    expect(applied).toHaveLength(3);
+
+    // A Store route keeps both choices and discloses why only B will receive the install.
+    await act(async () => {
+        recordMachineRequestSucceeded({ ...target.scope, machineId: 'machine-1', observedAtMs: Date.now() + 2 });
+    });
+    const readCount = network.requests.length;
+    const { StoreSoftwareRouteListing } = await import('./StoreSoftwarePage');
+    const { Switch } = await import('@/components/ui/forms/Switch');
+    await screen.update(<StoreSoftwareRouteListing reference={{ type: 'software', value: ref, inputs, target }}
+        pushed={false} onClose={() => {}} />);
+    const secondSwitch = () => screen.root.findByProps({ testID: 'store.software.listing.target.machine-1' }).findByType(Switch);
+    await waitForHomeGovernance(() => expect(secondSwitch().props.disabled).toBe(false));
+    const firstSwitch = () => screen.root.findByProps({ testID: 'store.software.listing.target.machine-0' }).findByType(Switch);
+    const primary = 'store.software.listing:primary';
+    const exactPlanFor = (machineId: string) => ({
+        target: { kind: 'machine', machineId },
+        input: { machineId, selectedMachineId: machineId, targets: [{ machineId }] },
+    });
+    firstTargetRecipe = recipe;
+    await act(async () => {
+        firstSwitch().props.onValueChange(false);
+        secondSwitch().props.onValueChange(true);
+    });
+    expect(network.requests.slice(readCount)).toHaveLength(0);
+    const beforeSecondCheck = planRequests().length;
+    await screen.pressByTestIdAsync(primary);
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.target.machine-1')).not.toBeNull());
+    expect.soft(planEnvelopesSince(beforeSecondCheck)).toMatchObject([exactPlanFor('machine-1'), exactPlanFor('machine-1')]);
+    await review.pressByTestIdAsync('store.software.review.cancel');
+    await waitForHomeGovernance(() => expect(hostPicker()).toBeUndefined());
+
+    await act(async () => {
+        secondSwitch().props.onValueChange(false);
+        firstSwitch().props.onValueChange(true);
+    });
+    await screen.pressByTestIdAsync(primary);
+    await waitForHomeGovernance(() => expect(hostPicker()?.props.selectedId).toBe('machine-0'));
+    expect(review.findByTestId('store.software.review.target.machine-0')).not.toBeNull();
+    const beforeSwitch = planRequests().length;
+    await chooseHost('machine-1');
+    await waitForHomeGovernance(() => expect(hostPicker()?.props.selectedId).toBe('machine-1'));
+    expect.soft(planEnvelopesSince(beforeSwitch)).toMatchObject([exactPlanFor('machine-1'), exactPlanFor('machine-1')]);
+    expect.soft(review.findByTestId('store.software.review.target.machine-0') === null).toBe(true);
+    expect.soft(review.findByTestId('store.software.review.target.machine-1')).not.toBeNull();
+    const hostName = hostPicker()?.props.items.find((item: { id: string }) => item.id === 'machine-1')?.title;
+    expect.soft(review.getTextContent()).toContain(t('capabilities.store.softwarePage.installOnOne', { machine: hostName! }));
+    expect(applied).toHaveLength(3);
+
+    firstTargetRecipe = { ...recipe, definition: { ...recipe.definition, revision: '2' } };
+    await chooseHost('machine-0');
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.error')).not.toBeNull());
+    expect.soft(review.getTextContent()).toContain('Couldn’t read this recipe.');
+    expect(review.findByTestId('store.software.review.install') === null).toBe(true);
+    expect(review.findByTestId('store.software.review.target.machine-1') === null).toBe(true);
+    expect(review.findByTestId('store.software.review.retry')).not.toBeNull();
+    firstTargetRecipe = recipe;
+    const beforeRetry = planRequests().length;
+    await review.pressByTestIdAsync('store.software.review.retry');
+    await waitForHomeGovernance(() => expect(hostPicker()?.props.selectedId).toBe('machine-0'));
+    expect(planEnvelopesSince(beforeRetry)).toMatchObject([exactPlanFor('machine-0'), exactPlanFor('machine-0')]);
+    firstTargetRecipe = { ...recipe, definition: { ...recipe.definition, revision: '2' } };
+    await review.pressByTestIdAsync('store.software.review.cancel');
+    await waitForHomeGovernance(() => expect(hostPicker()).toBeUndefined());
+
+    const beforeMultiSelection = network.requests.length;
+    await act(async () => { secondSwitch().props.onValueChange(true); });
+    await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(primary)).not.toBeNull();
+        expect(screen.findHostByTestId(primary)?.props.accessibilityState?.disabled).not.toBe(true);
+    });
+    expect(network.requests.slice(beforeMultiSelection)).toHaveLength(0);
+    await screen.pressByTestIdAsync(primary);
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).not.toBeNull());
+    expect(review.findByTestId('store.software.review.target.machine-0')).toBeNull();
+    const unavailableRow = review.findByTestId(`store.software.review.unavailable.${target.machine.serverIdentityId}.machine-0`);
+    expect(unavailableRow).not.toBeNull();
+    expect(review.getTextContent()).toContain('Couldn’t read this recipe.');
+    await review.pressByTestIdAsync('store.software.review.install');
+    await waitForHomeGovernance(() => expect(applied).toHaveLength(4));
+    expect(applied[3]).toMatchObject({ targets: [{ machineId: 'machine-1' }] });
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).toBeNull());
 
     // The Manage grant can be withdrawn after Plan. Home refuses the next, independent admission.
     const refusalCode = 'machine_manage_required';
@@ -1012,7 +1380,7 @@ it('prepares one full-target review then submits one public Apply without execut
     await review.pressByTestIdAsync('store.software.review.install');
     await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.error')).not.toBeNull());
     expect(refusedInput).toMatchObject({ targets: [{ machineId: 'machine-1' }] });
-    expect(applied).toHaveLength(2);
+    expect(applied).toHaveLength(4);
     expect(review.findByTestId('store.software.review')).not.toBeNull();
     await review.pressByTestIdAsync('store.software.review.error-details-toggle');
     expect(review.findByTestId('store.software.review.error-details-code')?.props.children).toContain(refusalCode);
@@ -1066,7 +1434,7 @@ it('asks a package recipe for its declared fields and enables Install only for a
             steps: [{ id: 'install', kind: 'package', manager: { kind: 'input', path: 'package.manager' }, packages: [{ kind: 'input', path: 'package.identity' }] }],
         },
     });
-    const { SoftwareListing } = await import('./StoreSoftwarePage');
+    await publishSoftwareDeclarations(target.scope, [entries[0]!]);
     const machines = { targets: [{ target, machine: { machineId: 'machine-0', platform: 'posix' as const, os: 'linux', arch: 'x64',
         agentIds: [], name: 'Build box', online: true } }] };
     const item = { value: { pluginId: pkg.pluginId, recipeId: pkg.recipeId, revision: '1' }, label: 'Install a package by name',
@@ -1078,7 +1446,6 @@ it('asks a package recipe for its declared fields and enables Install only for a
     expect(text).not.toContain('Needs exact packages');
     expect(text).toContain('1.4.0');
     expect(text).toContain('Version of the plugin that offers this');
-    expect(text).toContain('Included with Happier');
     expect(primary().props.accessibilityHint).toBe('Enter Package manager first');
     await act(async () => { screen.root.findByProps({ accessibilityLabel: 'APT' }).props.onPress?.(); });
     await flushHookEffects();
@@ -1099,6 +1466,7 @@ it('asks a package recipe for its declared fields and enables Install only for a
     const secondSwitch = () => screen.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === 'Second box')!;
     await act(async () => { secondSwitch().props.onValueChange(true); });
     expect(secondSwitch().props.value).toBe(true);
+    await waitForHomeGovernance(() => expect(primary().props.accessibilityHint).toBeUndefined());
     await screen.update(listing(false));
     // Losing reachability must preserve the person's exact choice and still let them explicitly remove it.
     expect(secondSwitch().props.value).toBe(true);
@@ -1226,11 +1594,7 @@ it('saves exact Node.js configuration to a new preset and keeps a conflicting to
     const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
     const scope = target.scope!;
     const identity = target.machine.serverIdentityId;
-    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
-        await import('@/sync/domains/plugins/availability/projection');
-    onTestFinished(clearPluginAccountAvailabilityProjection);
-    replacePluginAccountAvailabilityProjection({ scope: { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) },
-        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    await publishSoftwareDeclarations(scope, []);
     const owner = { kind: 'account' as const, accountId: scope.accountId };
     const toolchain = { adapterId: 'mise', config: '[tools]\nnode = "22"' };
     const otherToolchain = { ...toolchain, config: '[tools]\nnode = "20"' };
@@ -1294,11 +1658,15 @@ it('saves exact Node.js configuration to a new preset and keeps a conflicting to
     expect(reopened).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: { setup: { toolchain } } } });
 });
 
-it('leads an unselected Node.js listing to the existing Machine chooser before Review', async () => {
+it('leads an unselected Node.js listing to the Machine chooser and leaves target support to Review', async () => {
     const { target } = await setup();
+    await publishSoftwareDeclarations(target.scope, []);
     const item = { value: { kind: 'toolchain' as const, adapterId: 'mise', tool: 'node' }, label: 'Node.js' };
-    const machines = { targets: [{ target, machine: { machineId: 'machine-0', platform: 'posix' as const,
-        os: 'linux', arch: 'x64', agentIds: [], name: 'Build box', online: true, offline: false, lastSeenAt: null } }] };
+    const machines = { targets: ['machine-0', 'machine-1'].map(machineId => ({
+        target: { ...target, machine: { ...target.machine, machineId } },
+        machine: { machineId, platform: 'posix' as const, os: machineId === 'machine-0' ? 'darwin' : 'linux',
+            arch: machineId === 'machine-0' ? 'arm64' : 'x64', agentIds: [], name: machineId, online: true, offline: false, lastSeenAt: null },
+    })) };
     const screen = await renderScreen(<SoftwareListing target={target} item={item} machines={machines} pushed={false} onClose={() => {}} />);
     const primary = () => screen.findHostByTestId('store.software.listing:primary')!;
     await waitForHomeGovernance(() => expect(primary().props.accessibilityHint).toBe('Turn on at least one Machine'));
@@ -1307,8 +1675,17 @@ it('leads an unselected Node.js listing to the existing Machine chooser before R
     await act(async () => { chooser!.props.filter.onChange('machine-0'); });
     expect(primary().props.accessibilityHint).toBe('Mise configuration');
     const { Switch } = await import('@/components/ui/forms/Switch');
-    expect(screen.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === 'Build box')?.props.value).toBe(true);
+    const switchFor = (machineId: string) => screen.root.findAllByType(Switch)
+        .find(node => node.props.accessibilityLabel === machineId)!;
+    expect(switchFor('machine-0').props.value).toBe(true);
     await act(async () => { changeTextTestInstance(screen.findHostByTestId('store.software.listing.config'), '[tools]\nnode = "22"'); });
     expect(primary().props.accessibilityState?.disabled).not.toBe(true);
+    expect(screen.getTextContent()).not.toContain('Needs a Linux x64 Machine.');
+    expect(switchFor('machine-1').props.disabled).toBe(false);
+    await act(async () => { switchFor('machine-1').props.onValueChange(true); });
+    await act(async () => { switchFor('machine-0').props.onValueChange(false); });
+    await waitForHomeGovernance(() => expect(primary().props.accessibilityState?.disabled).not.toBe(true));
+    expect(switchFor('machine-1').props.value).toBe(true);
+    expect(network.requests).toHaveLength(0);
     expect(screen.root.findAll(node => node.props.filter?.testID === 'store.software.listing.chooseMachine')).toHaveLength(0);
 });

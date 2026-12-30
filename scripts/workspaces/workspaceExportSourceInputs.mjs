@@ -61,6 +61,9 @@ export function readWorkspaceExportSourceInputs(packageDir, packageJson) {
     return !isAbsolute(local) && local !== '..' && !local.startsWith(`..${sep}`)
       && !local.split(sep).includes('node_modules') && !isPackageBuildDistOutputTarget(`./${local.split(sep).join('/')}`);
   };
+  // A name of another package resolves outside this one, and is dropped below.
+  const canBeLocal = specifier => /^[./#]/.test(specifier) || options.paths || options.baseUrl || specifier === packageJson.name
+    || specifier.startsWith(`${packageJson.name}/`);
   const files = new Set();
   for (const path of pending) {
     const local = relative(packageDir, path);
@@ -68,6 +71,7 @@ export function readWorkspaceExportSourceInputs(packageDir, packageJson) {
     files.add(local);
     if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
     for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(readFileSync(path, 'utf8'))) {
+      if (!canBeLocal(specifier)) continue;
       const resolved = ts.resolveModuleName(specifier, path, resolverOptions, ts.sys, cache).resolvedModule;
       if (resolved) pending.push(resolve(resolved.resolvedFileName));
     }

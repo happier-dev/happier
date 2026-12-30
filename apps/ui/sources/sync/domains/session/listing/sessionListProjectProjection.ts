@@ -3,11 +3,11 @@ import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspa
 import { areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
-import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { areSessionListIndexItemsEqual, buildSessionListIndexNodeId, buildSessionListIndexFromViewData, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import type { SessionListRenderableSession } from './sessionListRenderable';
-import { buildSessionListViewData } from './sessionListViewData';
+import { buildSessionListViewData, isSharedProjectsGroupKey } from './sessionListViewData';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 
 /** Show each of the open Home's Sessions under the Project its checkout belongs to now, through the existing grouping owner. */
@@ -43,6 +43,7 @@ export function projectSessionListAcceptedProjects(input: Readonly<{
     const machines: Record<string, MachineDisplayRenderable> = {};
     const missing: Array<{ item: Extract<SessionListIndexItem, { type: 'session' }>; header?: Extract<SessionListIndexItem, { type: 'header' }> }> = [];
     const projectsBySessionId = new Map<string, NonNullable<Extract<SessionListIndexItem, { type: 'session' }>['projectKey']>>();
+    let namedProjects: ReturnType<typeof buildProjectGroupDisplayIndex> | undefined;
     let changed = false;
     let header: Extract<SessionListIndexItem, { type: 'header' }> | undefined;
     let serverName: string | undefined;
@@ -59,6 +60,11 @@ export function projectSessionListAcceptedProjects(input: Readonly<{
         const row = input.resolveSessionRow(item.serverId, item.sessionId);
         if (!row) { missing.push({ item, header }); continue; }
         rows[row.id] = row;
+        // A row standing under "Shared with you" moves to its own Project once the list names that Project.
+        if (item.projectKey && isSharedProjectsGroupKey(item.groupKey)) {
+            namedProjects ??= buildProjectGroupDisplayIndex(input.workspaceRefs);
+            if (namedProjects.get(projectGroupIdentityKey(item.projectKey))?.title) changed = true;
+        }
         const census = admitProjectWorkspaceCensusForSubject({
             subject: { kind: 'session', ownerAccountId: row.ownerAccountId, access: row.access, accessLevel: row.accessLevel },
             rowServerId: item.serverId ?? '', censusServerId: input.censusServerId,

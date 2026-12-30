@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createActionExecutorWithEmptyAutomationPort } from '../../../protocol/src/actions/executor/actionAutomationAdmission.testkit.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { NormalizedPluginAccountCollectionContractV1Schema, preparePluginAccountCollectionContractV1 } from '../../../protocol/src/plugins/data/collectionsV1.js';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS, SessionPullRequestWatchListResultV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -31,7 +32,7 @@ describe('portable Account PR Watch Action', () => {
 
     async function configuredFixFixture(options: { head?: string; expectedHead?: string; closed?: boolean; exhausted?: boolean;
         send?: 'rejected' | 'heldByPerson' | 'unknownThenAccepted' | 'typedError' | 'fanoutFailure' | 'fanoutUnknownThenFailure'; endpointMetadata?: boolean;
-        pollFailure?: ConversationConnectionPollFailureV1 | null } = {}) {
+        pollFailure?: ConversationConnectionPollFailureV1 | null; fixAttemptLimit?: () => number } = {}) {
         const declaration = GITHUB_PLUGIN.manifest.contributes.targetedPluginContributions?.find(entry => typeof entry.target === 'object' && entry.target !== null && 'pluginId' in entry.target && entry.target.pluginId === CHANNELS_PLUGIN.manifest.id);
         if (!declaration) throw new Error('Missing real GitHub Channels contribution');
         const state = new MemoryCollection<Record<string, JsonValue>>();
@@ -53,7 +54,7 @@ describe('portable Account PR Watch Action', () => {
         let witness: string | undefined;
         let completed = false;
         let sendAttempts = 0;
-        const execute = vi.fn(async (id: string, _input?: JsonValue) => {
+        const execute = vi.fn(async (id: string, _input?: JsonValue): Promise<unknown> => {
             if (id === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ sessionId: 'session-a', serverId: 'srv_example' }], error: null };
             if (id === 'session.status.get') return { session: { id: 'session-a' }, acceptedWorkspace: {
                 checkout: { serverId: 'srv_example', workspaceId: 'workspace-1', machineId: 'machine-example', rootPath: '/repo' },
@@ -94,7 +95,7 @@ describe('portable Account PR Watch Action', () => {
             storage: { account: { collection: () => state } } as unknown as PluginServices['storage'],
             actions: { execute } as unknown as PluginServices['actions'],
             settings: { forScope: () => ({ snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
-                get: async <T extends JsonValue>() => 3 as T, describe: () => [], watch: () => ({ dispose() {} }),
+                get: async <T extends JsonValue>() => (options.fixAttemptLimit?.() ?? 3) as T, describe: () => [], watch: () => ({ dispose() {} }),
                 set: async () => { throw new Error('Read only'); }, reset: async () => { throw new Error('Read only'); } }) },
         };
         const kit = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest,
@@ -210,6 +211,38 @@ describe('portable Account PR Watch Action', () => {
             const legacyPayload = { ...payload, result: legacyResult };
             expect(SessionPullRequestConfiguredFixCustodySchema.parse(legacyPayload)).toEqual(legacyPayload);
             expect(isValidPluginJsonSchemaValue(validateRow, { ...obligation?.value, payload: legacyPayload })).toBe(true);
+        } finally { await f.kit.dispose(); }
+    });
+    it('stores a Session start failure without copying the list of reasons, which grows', async () => {
+        const stored = JSON.stringify(CHANNEL_STATE_COLLECTION.schema);
+        for (const reason of ['profile_program_path_missing', 'model_not_allowed', 'member_setup_required']) expect(stored).not.toContain(reason);
+    });
+    it.each(['accepted', 'alreadyAccepted'] as const)('retains a queued %s Fix after Session startup fails', async status => {
+        const f = await configuredFixFixture();
+        try {
+            const receipt = { status, localId: 'configured-input',
+                startFailure: { kind: 'launch_error', code: 'resume_failed', message: 'Machine disconnected' } } as const;
+            const execute = f.execute.getMockImplementation()!;
+            f.execute.mockImplementation((id, input) => id === 'session.message.send'
+                ? Promise.resolve(receipt) : execute(id, input));
+
+            // Run the same closed JSON schema that guards the loaded Collection write.
+            const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
+            const put = f.state.put.bind(f.state);
+            vi.spyOn(f.state, 'put').mockImplementation(async (value, options) => {
+                if (!isValidPluginJsonSchemaValue(validate, value)) {
+                    throw new PluginError({ code: 'plugin_collection_invalid_value', message: 'Invalid Collection value' });
+                }
+                return put(value, options);
+            });
+
+            const expected = { kind: 'configuredFixResult', result: receipt };
+            await expect(f.invoke()).resolves.toEqual(expected);
+            expect(await f.progress()).toMatchObject({ roundsStarted: 0, activeRound: { localId: receipt.localId, started: false } });
+            f.start();
+            await expect(f.invoke()).resolves.toEqual(expected);
+            expect(await f.progress()).toMatchObject({ roundsStarted: 1, activeRound: { started: true } });
+            expect(f.execute.mock.calls.filter(([id]) => id === 'session.message.send')).toHaveLength(1);
         } finally { await f.kit.dispose(); }
     });
     it('delivers configured Fix through the registered Account Action and charges only its exact host start witness once', async () => {
@@ -328,6 +361,53 @@ describe('portable Account PR Watch Action', () => {
             expect(await f.progress()).toMatchObject({ roundsStarted: 0, activeRound: { started: false } });
         } finally { await f.kit.dispose(); }
     });
+    it.each([1, 2, 3])('starts exactly %s more Fix rounds after one continuation', async limit => {
+        let fixAttemptLimit = 3;
+        const f = await configuredFixFixture({ fixAttemptLimit: () => fixAttemptLimit });
+        try {
+            const fallback = f.execute.getMockImplementation()!;
+            const started = new Set<JsonValue>();
+            let sends = 0;
+            f.execute.mockImplementation(async (id, input) => {
+                if (id === 'session.message.send') return { status: 'accepted', localId: `input-${++sends}` };
+                if (id !== 'session.input.result.get') return fallback(id, input);
+                if (!input || typeof input !== 'object' || !('localId' in input)) throw new Error('Expected the retained input');
+                const { localId } = input;
+                return { ok: true, sessionId: 'session-a', localId, acceptedTurnId: localId, ...(started.has(localId)
+                    ? { turnStartWitnessId: localId, result: { kind: 'final_text', text: 'Done' } }
+                    : { result: { kind: 'pending' } }) };
+            });
+            const readRevision = async () => {
+                const row = await f.state.get('pr-1');
+                if (!row) throw new Error('Missing binding');
+                return row.revision;
+            };
+            const requestForRound = async (round: number) => ({
+                ...f.request, expectedRevision: await readRevision(),
+                delivery: { ...f.request.delivery, idempotencyKey: `round-${round}` },
+            });
+            const startRound = async (round: number) => {
+                const request = await requestForRound(round);
+                const localId = `input-${round}`;
+                const receipt = { kind: 'configuredFixResult', result: { status: 'accepted', localId } };
+                await expect(f.invoke(request)).resolves.toEqual(receipt);
+                expect(await f.progress()).toMatchObject({ roundsStarted: round - 1 });
+                started.add(localId);
+                await expect(f.invoke(request)).resolves.toEqual(receipt);
+                expect(await f.progress()).toMatchObject({ roundsStarted: round });
+            };
+            for (const round of [1, 2, 3]) await startRound(round);
+            await expect(f.invoke(await requestForRound(4))).resolves.toEqual({ kind: 'configuredFixHeld', reason: 'exhausted' });
+            fixAttemptLimit = limit;
+            const retry = { kind: 'retryFix', sessionId: 'session-a', bindingId: 'pr-1',
+                expectedRevision: await readRevision() } as const;
+            const outcomes = await Promise.allSettled([f.invoke(retry), f.invoke(retry)]);
+            expect(outcomes.map(outcome => outcome.status).sort()).toEqual(['fulfilled', 'rejected']);
+            for (let round = 4; round <= 3 + limit; round += 1) await startRound(round);
+            await expect(f.invoke(await requestForRound(4 + limit))).resolves.toEqual({ kind: 'configuredFixHeld', reason: 'exhausted' });
+            expect(sends).toBe(3 + limit);
+        } finally { await f.kit.dispose(); }
+    });
     it.each([2, 3, 5, null])('continues an exhausted fixing sequence once through the current binding CAS and effective limit %s', async limit => {
         const state = new MemoryCollection<Record<string, JsonValue>>();
         const value = sessionPullRequestBindingFixture('pr-1', 'session-a', 12);
@@ -378,7 +458,7 @@ describe('portable Account PR Watch Action', () => {
             expect(binding.target.pullRequestWatch?.progress).toEqual(progress);
         } else {
             expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1);
-            expect(binding.target.pullRequestWatch?.progress).toEqual({ ...progress, continuationRounds: limit });
+            expect(binding.target.pullRequestWatch?.progress).toEqual({ ...progress, continuationRounds: progress.roundsStarted });
             expect(binding.authorityEpoch).toBe(1);
             await expect(invoke({ ...request, expectedRevision: row.revision }))
                 .rejects.toMatchObject({ code: 'channels_pr_watch_not_exhausted' });
@@ -540,6 +620,48 @@ describe('portable Account PR Watch Action', () => {
             ]);
             expect(get.mock.calls.filter(([id]) => id === 'connection-1')).toHaveLength(1);
             expect(f.providerObservations).toHaveBeenCalledOnce();
+        } finally { await f.kit.dispose(); }
+    });
+    it('keeps readable PR watches and their next page when a Session disappears', async () => {
+        const f = await configuredFixFixture();
+        try {
+            for (let index = 1; index < PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 - 2; index += 1) {
+                const binding = sessionPullRequestBindingFixture(`retained-pr-${index}`, 'session-a', index + 20);
+                await f.state.put(withChannelStateSessionIdentity(binding, binding.payload.target), { expectedRevision: 'absent' });
+            }
+            for (const [sessionId, number] of [['session-b', 13], ['session-c', 14], ['session-d', 15]] as const) {
+                const binding = sessionPullRequestBindingFixture(`pr-${sessionId}`, sessionId, number);
+                await f.state.put(withChannelStateSessionIdentity(binding, binding.payload.target), { expectedRevision: 'absent' });
+            }
+            const visible = new Set(['session-a', 'session-b', 'session-d']);
+            let readFailure: 'incomplete' | 'throw' | undefined;
+            const executor = createActionExecutorWithEmptyAutomationPort({
+                resolveSessionReference: async ({ sessionId }) => {
+                    if (sessionId === 'session-a' && readFailure === 'throw') throw new Error('Home read failed');
+                    if (!sessionId || sessionId === 'session-a' && readFailure === 'incomplete') return { kind: 'incomplete' };
+                    return visible.has(sessionId) ? { kind: 'unique', address: { sessionId, serverId: 'srv_example' } } : { kind: 'none' };
+                },
+            } as Parameters<typeof createActionExecutorWithEmptyAutomationPort>[0]);
+            f.execute.mockImplementation(async (id, input) => {
+                if (id !== 'session.targets.resolve') throw new Error(`Unexpected host Action ${id}`);
+                const result = await executor.execute(id, input, {
+                    serverId: 'srv_example', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                });
+                if (!result.ok) throw new Error(result.errorCode);
+                return result.result;
+            });
+            visible.delete('session-a');
+
+            const first = SessionPullRequestWatchListResultV1Schema.parse(await f.invoke({ kind: 'list' }));
+            expect(first).toMatchObject({ kind: 'ready', sessions: [{ session: { sessionId: 'session-b' } }] });
+            if (first.kind !== 'ready' || !first.nextCursor) throw new Error('Expected the next page');
+            await expect(f.invoke({ kind: 'list', cursor: first.nextCursor })).resolves.toMatchObject({
+                kind: 'ready', sessions: [{ session: { sessionId: 'session-d' } }], nextCursor: null,
+            });
+            for (const failure of ['incomplete', 'throw'] as const) {
+                readFailure = failure;
+                await expect(f.invoke({ kind: 'list' })).resolves.toEqual({ kind: 'unavailable', reason: 'sessionUnavailable' });
+            }
         } finally { await f.kit.dispose(); }
     });
     it('pages complete distinct Session groups without reading unrelated chat bodies or repeating full groups', async () => {

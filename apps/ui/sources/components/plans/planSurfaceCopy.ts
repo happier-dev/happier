@@ -4,6 +4,7 @@ import { normalizePlanBillingSource, resolveAccountPlanStandingV1 } from '@happi
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { StorePriceChanged } from '@/sync/domains/purchases/types';
 import { showsHostedPrices, supportsHostedYearlyPlanCheckout, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import { t } from '@/text';
@@ -16,7 +17,7 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
  * the server sent and never supplies a price, a period or a limit of its own.
  */
 
-const FREE_COLUMN_ID = 'free';
+export const FREE_COLUMN_ID = 'free';
 
 export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'opened'>): string {
     switch (result) {
@@ -28,12 +29,14 @@ export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'ope
         case 'plan_capacity_reached': return t('planSurface.planFullRefusal');
         case 'payment_failed': return t('planSurface.paymentFailed');
         case 'plan_change_unconfirmed': return t('planSurface.planChangeUnconfirmed');
+        case 'plan_ending': return t('planSurface.planEnding');
+        case 'plan_changed': return t('planInterval.planChanged');
     }
 }
 
 export function planCheckoutActionFailure(errorCode: string | undefined): Exclude<CheckoutOpenResult, 'opened'> {
     if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active' || errorCode === 'plan_capacity_reached' || errorCode === 'store_price_changed' || errorCode === 'payment_failed'
-        || errorCode === 'plan_change_unconfirmed') return errorCode;
+        || errorCode === 'plan_change_unconfirmed' || errorCode === 'plan_ending' || errorCode === 'plan_changed') return errorCode;
     return errorCode === 'checkout_unavailable' || errorCode === 'provider_unavailable' ? 'unavailable' : 'failed';
 }
 
@@ -84,13 +87,13 @@ export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV
     return plan.prices.find((price) => price.interval === 'month') ?? null;
 }
 
-/** The period a plan is bought in when the page shows `interval`: yearly only where the plan has a yearly price. */
+/** Use the displayed period when offered, otherwise the plan's only offered period. */
 export function planColumnInterval(column: PlanLadderColumn, interval: PlanInterval): PlanInterval {
-    return interval === 'year' && column.yearlyPrice ? 'year' : 'month';
+    return column.yearlyPrice && (interval === 'year' || !column.price) ? 'year' : 'month';
 }
 
 export function planColumnPrice(column: PlanLadderColumn, interval: PlanInterval): PlanPriceV1 | null {
-    return planColumnInterval(column, interval) === 'year' ? column.yearlyPrice! : column.price;
+    return interval === 'year' ? column.yearlyPrice ?? null : column.price;
 }
 
 /** What one month of a yearly price comes to, rounded up so twelve of them never read less than the bill. */
@@ -277,6 +280,11 @@ export function planAudienceLine(column: Pick<PlanLadderColumn, 'id'>): string |
     }
 }
 
+/** What moving to a plan brings, under its upgrade sheet's title (plans-system r2 `upgrade`). */
+export function planUpgradeLead(column: Pick<PlanLadderColumn, 'id'>): string {
+    return column.id === 'pro' ? t('planSurface.upgradeLeadPro') : planAudienceLine(column) ?? t('planSurface.upgradeLead');
+}
+
 /**
  * The few facts every plan prints the same way, so the eye runs across the plans: history, files (where the server
  * has a file budget), pins, managed servers, uptime checks and Happier Voice (where a plan includes them). A plan that runs none of
@@ -296,7 +304,7 @@ export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[
 /** What the printed facts leave open, said once under them: how cloud computer hours are counted, and that they may change. */
 export function planFactsNote(facts: readonly PlanFact[], limits: readonly AccountLimitsV1[]): string | null {
     return facts.some((fact) => fact.id === 'cloudComputers') && limits.some((entry) => allowance(entry.cloudComputerHoursPerMonth) > 0)
-        ? `${t('cloudComputers.titlePlural')}: ${t('cloudComputers.countedAs')}` : null;
+        ? `${t('cloudComputers.titlePlural')}: ${t('cloudComputers.countedAs', { size: cloudComputerSizeText('standard') })}` : null;
 }
 
 /**
@@ -331,7 +339,7 @@ export function planShortName(name: string): string {
 export function nextPlanUp(ladder: readonly PlanLadderColumn[]): PlanLadderColumn | null {
     const currentIndex = ladder.findIndex((column) => column.current);
     const next = ladder[currentIndex + 1];
-    return next && next.price ? next : null;
+    return next && (next.price || next.yearlyPrice) ? next : null;
 }
 
 /**
@@ -372,11 +380,11 @@ export function shownHostedAmount(amountMinor: number, currency: string, locale?
 
 /**
  * Where the person's plan stands: "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price they pay is
- * not shown ({@link shownPlanPrice}) or no longer offered. `prices` are the plan's own offered prices.
+ * not shown ({@link shownPlanPrice}) or no longer offered. A change at renewal names the destination offer.
  */
 export function formatPlanPeriod(
     plan: NonNullable<AccountPlanResponseV1['plan']>,
-    prices: readonly PlanPriceV1[],
+    renewalOffer?: Pick<PlanDefinitionV1, 'name' | 'prices'>,
 ): string | null {
     const standing = resolveAccountPlanStandingV1(plan);
     if (standing.state === 'ended') {
@@ -386,10 +394,21 @@ export function formatPlanPeriod(
     const date = formatPlanDate(plan.endsAt);
     if (!plan.renews) return t('planSurface.planEndsLine', { date });
     const interval = plan.interval ?? 'month';
-    const next = plan.nextInterval ?? interval;
+    const next = plan.nextPlan?.interval ?? plan.nextInterval ?? interval;
     // These are hosted offers. Store subscriptions and Team seats have their own billing amounts.
-    const offered = plan.via === 'account' && plan.source === 'polar' ? prices.find((price) => price.interval === next) : undefined;
+    const offered = plan.via === 'account' && plan.source === 'polar'
+        ? renewalOffer?.prices.find((price) => price.interval === next) : undefined;
     const price = offered ? shownPlanPrice(offered)?.amount : undefined;
+    if (plan.nextPlan && plan.nextPlan.planId !== plan.id) {
+        const name = renewalOffer ? planShortName(renewalOffer.name) : plan.nextPlan.planId;
+        const billing = price === undefined
+            ? t(next === 'year' ? 'planInterval.yearly' : 'planInterval.monthly')
+            : next === 'year' ? price + t('planInterval.perYear') : t('homeGovernance.billing.sheets.perMonth', { price });
+        return [
+            t('planSurface.planRenewsOn', { date }),
+            t('homeGovernance.billing.person.thenPlan', { plan: [name, billing].join(' · ') }),
+        ].join(' · ');
+    }
     if (price === undefined) return t('planSurface.planRenewsOn', { date });
     if (next === 'year') return t('planInterval.renewsLine', { date, price });
     return interval === 'year' ? t('planInterval.monthlyFromLine', { date, price }) : t('planSurface.planRenewsLine', { date, price });
@@ -398,6 +417,29 @@ export function formatPlanPeriod(
 /** Storage in the app's one byte convention (decimal units, as every storage figure in Happier). */
 export function formatStorageBytes(bytes: number, locale?: string): string {
     return formatAppDataBytes(bytes, { kind: 'storage', ...(locale ? { locale } : {}) });
+}
+
+/** The same current Vault facts on the Plans row and in size-change confirmation. */
+export function formatBackupVaultSubscription(subscription: NonNullable<AccountPlanResponseV1['backupVaultSubscription']>): string {
+    const size = formatStorageBytes(subscription.storageBytes);
+    if (subscription.endsAt == null || subscription.renews === undefined) return size;
+    const period = t(subscription.renews ? 'planSurface.planRenewsOn' : 'planSurface.planEndsLine',
+        { date: formatPlanDate(subscription.endsAt) });
+    return `${size} · ${period}`;
+}
+
+type BackupVaultOffers = NonNullable<NonNullable<AccountPlanResponseV1['offers']>['backupVault']>;
+
+/** The Vault sizes on sale, smallest first: the Home lists them in its operator's order. */
+export function backupVaultSizes(offers: BackupVaultOffers | undefined): BackupVaultOffers {
+    return [...offers ?? []].sort((a, b) => a.storageBytes - b.storageBytes);
+}
+
+/** What became of an earlier Vault, for someone about to renew or who just did; null when there was none. */
+export function backupVaultNotice(replacement: AccountPlanResponseV1['backupVaultReplacement']): string | null {
+    if (!replacement) return null;
+    return replacement.renewed ? t('planSurface.vaultRenewedNotice')
+        : t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) });
 }
 
 /** "60 days", "1 year", or "No limit" for an unlimited period. */

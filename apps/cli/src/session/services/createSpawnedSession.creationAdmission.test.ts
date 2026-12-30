@@ -1300,6 +1300,49 @@ describe('canonical Session creation admission', () => {
       .resolves.toMatchObject({ disposition: 'created', sessionId: 'session-created' });
   });
 
+  it('rejoins a Machine Start with reordered options and refuses a different value', async () => {
+    const reasoning = { value: 'medium', updatedAtMs: 1 };
+    const plan = { value: false, updatedAtMs: 1 };
+    const makeCorrespondence = (options: Record<string, typeof reasoning | typeof plan>) =>
+      SessionCreationCorrespondenceV1Schema.parse({
+        ...sessionCreationCorrespondence,
+        recipe: {
+          ...sessionCreationCorrespondence.recipe,
+          configuration: {
+            mode: { value: null, updatedAtMs: 1 },
+            model: { value: null, updatedAtMs: 1 },
+            permissionIntent: { value: null, updatedAtMs: 1 },
+            options,
+          },
+        },
+      });
+    const envelopes = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials: params.credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: makeCorrespondence({ reasoning, plan }) },
+    });
+    const session = {
+      id: 'existing-machine-start', seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+      metadataLayoutVersion: envelopes.metadataLayoutVersion, metadata: envelopes.sharedMetadata.ciphertext,
+      ownerMetadata: envelopes.ownerMetadata, metadataVersion: 1, encryptionMode: 'plain',
+      agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null,
+    };
+    vi.mocked(axios.post).mockImplementation(async url => {
+      if (String(url).endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [session] } };
+      throw new Error(`Unexpected Machine Start request ${url}`);
+    });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+      capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
+    await expect(createSpawnedSession({ ...params,
+      sessionCreationCorrespondence: makeCorrespondence({ plan, reasoning }),
+    })).resolves.toMatchObject({ disposition: 'rejoined', sessionId: session.id });
+    await expect(createSpawnedSession({ ...params,
+      sessionCreationCorrespondence: makeCorrespondence({ plan: { ...plan, value: true }, reasoning }),
+    })).rejects.toMatchObject({ code: 'creation_conflict' });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('revalidates current Discussion ownership before accepting an authenticated creation-tag rejoin', async () => {
     const discussionParticipant = { discussionId: 'discussion', participantSlotId: 'slot' };
     const discussionParticipantLaunch = { executionTarget: { serverId: 'home', machineId: 'machine-1' },

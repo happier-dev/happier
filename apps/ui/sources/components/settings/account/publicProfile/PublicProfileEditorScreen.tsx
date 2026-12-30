@@ -11,6 +11,7 @@ import {
   type PublicProfileField,
   type PublicProfilePolicyV1,
 } from '@happier-dev/protocol/account/publicProfile';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { createPublicProfileProjector, projectPublicProfileIdentity, projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
 import { PublicProfilePreviewResultV1Schema, type PublicProfilePreparationUnavailableReasonV1,
@@ -23,7 +24,6 @@ import type {
   PublicProfilePreparedAppearanceV1,
 } from '@happier-dev/protocol/account/publicProfilePublication';
 import type { PublicProfilePreviewAdmission } from '@happier-dev/protocol/actions/executor/publicProfileActions';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BuiltinUsagePublicPresentationV1 } from '@happier-dev/protocol/widgets';
 
 import { AtmospherePreview, PublicPictureBand } from '@/components/atmosphere/look/AtmospherePreview';
@@ -69,10 +69,12 @@ import {
   setPublicProfileDraftTheme,
   resolvePublicFieldPlacements,
   resolvePublicProfileDraftChanges,
+  reconcilePublicProfileDraft,
+  shareablePublicProfileDraftMetadata,
   type PublicProfileDraft,
   type PublicProfilePeriod,
 } from './publicProfileDraft';
-import { publicProfileMutationNotice, settlePublicProfileMutation } from './publicProfileMutation';
+import { reportPublicProfileMutationFailure, settlePublicProfileMutation } from './publicProfileMutation';
 import { usePublicProfileOwnerRead } from './usePublicProfileOwnerRead';
 import { usePublicProfileStorePublishedHost } from './publicProfileStorePublished';
 import { usePublicProfileWidgetArea } from './usePublicProfileWidgetArea';
@@ -80,6 +82,9 @@ import { PublicProfileWidgetArea, publicProfilePresetNames, usePublicProfileUsag
 import { usePublicProfileConsent } from './usePublicProfileConsent';
 import { publicProfileLinkLabel, publicProfilePageLabels, usePublicProfileUsageHost } from './publicProfilePresentation';
 import { openUsageRecapComposer } from '@/components/settings/usage/widgets/recap/UsageRecapComposer';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PublishRiseBand } from './publicProfilePublishRise';
 import { PublicProfileWidgetPreviewProvider, type PublicProfileWidgetPreview } from './PublicProfileWidgetSurface';
@@ -159,6 +164,7 @@ export function PublicProfileEditorScreen(): React.ReactElement {
 /** Private snapshot, consent and Look memory belong to the captured publishing Account. */
 function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnType<typeof useAccountSettingsScope> }>): React.ReactElement {
   const RecapCommandBridge = useCurrentUiContextCommandBridge();
+  const router = useRouter();
   const execution = useMountedActionExecution(scope);
   const serverId = scope?.serverId ?? '';
   const { state, reload, acknowledge } = usePublicProfileOwnerRead(execution, scope);
@@ -168,7 +174,25 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const storePublished = usePublicProfileStorePublishedHost(read?.storePublished);
   const encryption = useAccountEncryptionMode();
   const singleColumn = !useWindowWidthAtLeast(HAPPIER_PUBLIC_PROFILE_HERO_METRICS.singleColumnBelowWidthPx);
-  const [privateDraft, setDraft] = React.useState<PublicProfileDraft | null>(null);
+  const [draftState, setDraftState] = React.useState<{
+    record: PublicProfileOwnerRecordV1 | null; draft: PublicProfileDraft | null;
+  }>({ record: null, draft: null });
+  const privateDraft = draftState.draft;
+  const setDraft = React.useCallback<React.Dispatch<React.SetStateAction<PublicProfileDraft | null>>>(update => {
+    setDraftState(current => {
+      const draft = typeof update === 'function' ? update(current.draft) : update;
+      return draft === current.draft ? current : { ...current, draft };
+    });
+  }, []);
+  if (read && (!privateDraft || draftState.record !== record)) {
+    setDraftState({ record, draft: reconcilePublicProfileDraft(privateDraft, draftState.record, record) });
+  }
+  const acknowledgeDraft = React.useCallback((next: PublicProfileOwnerRecordV1 | null, submitted?: PublicProfileDraft) => {
+    setDraftState(current => ({
+      record: next, draft: reconcilePublicProfileDraft(current.draft, current.record, next, submitted),
+    }));
+    acknowledge(next);
+  }, [acknowledge]);
   // Placed widgets read the page's own public period, as visitors' numbers do.
   const areaPeriod = privateDraft?.period ?? createPublicProfileDraft(record, { layout: { v: 1, items: [] } }).period;
   const areaUsage = usePublicProfileUsageContext(areaPeriod);
@@ -185,7 +209,9 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const [noticeState, setNoticeState] = React.useState<Readonly<{ text: string; tone: 'success' | 'warning'; link?: string; copied?: boolean }> | null>(null);
   const setNotice = React.useCallback((text: string | null, tone: 'success' | 'warning' = 'warning') =>
     setNoticeState(text ? { text, tone } : null), []);
-  const notice = noticeState?.text ?? null;
+  const visibleNotice = widgetArea.compilationFailed
+    ? { text: t('publicIdentity.profile.reasons.preparation_unavailable'), tone: 'warning' as const, link: undefined, copied: undefined }
+    : noticeState;
   const [publishMoment, setPublishMoment] = React.useState<number | null>(null);
   // The moment lives until its result line has entered; then Edit/Preview remounts show the settled page.
   const settlePublishMoment = React.useCallback(() => setPublishMoment(null), []);
@@ -197,29 +223,22 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const lookAnchor = React.useRef<View>(null);
   const dataAnchor = React.useRef<View>(null);
   const detailsAnchor = React.useRef<View>(null);
-  // The edition an Apply replaced, kept on this device for its direct Undo.
-  const [undoable, setUndoable] = React.useState<PublicProfileUpdateIntentV1 | null>(null);
+  const [undoable, setUndoable] = React.useState<{
+    inverse: PublicProfileUpdateIntentV1;
+    acknowledged: PublicProfileOwnerRecordV1;
+  } | null>(null);
+  if (undoable && !isPublicProfileUndoCurrent(undoable, record)) {
+    setUndoable(null);
+  }
   React.useEffect(() => {
     if (record?.state === 'published') return;
     // A local result belongs to the live publication, including when another Session withdraws it.
-    setNoticeState(null);
+    setNoticeState(current => current?.tone === 'warning' ? current : null);
     setPublishMoment(null);
     setUndoable(null);
   }, [record?.state]);
   const prepareLook = usePreparePublicProfileLook(serverId);
-  const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: acknowledge });
-
-  // Consent acknowledgements preserve private placement/Look edits. Only Apply reseeds the edition.
-  const seeded = React.useRef(false);
-  React.useEffect(() => {
-    if (!read || seeded.current) return;
-    seeded.current = true;
-    setDraft(
-      createPublicProfileDraft(record, {
-        layout: { v: 1, items: [] },
-      }),
-    );
-  }, [read, record]);
+  const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: acknowledge, reload });
 
   const query = publicProfileDraftQuery({ period: areaPeriod });
   const previewMetadata = React.useMemo(() => draft ? draftPreviewMetadata(draft, record) : {}, [draft?.metadata, record]);
@@ -322,19 +341,23 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const pictureRef = lookPresentation?.source === 'picture' ? lookPresentation.picture.ref : null;
   const creditPicture = pictureRef?.kind === 'builtin' ? pictures.find(picture => picture.id === pictureRef.id) : undefined;
   const credit = creditPicture ? pictureCreditLine(creditPicture) : null;
+  const nothingToShow = !previewSnapshot && previewReason !== null;
   const awaitingReason = previewReason ? t(`publicIdentity.profile.reasons.${previewReason}`) : t('publicIdentity.editor.preparing');
   // While preparing, the period line says so; a known reason is said by the unavailable line with its Retry instead.
   const pendingLine = previewReason ? undefined : t('publicIdentity.editor.preparing');
   // Preview says about the owner only what visitors read; Edit keeps the owner's own values.
-  const visitorPolicy = mode === 'preview' ? draft?.policy : undefined;
-  const labels = React.useMemo(() => context ? publicProfilePageLabels(
-    visitorPolicy ? { ...context, identity: projectPublicProfileIdentity(context.identity, visitorPolicy) } : context,
-    previewSnapshot, credit, previewPeriod, pendingLine) : null, [context, visitorPolicy, previewSnapshot, credit, previewPeriod, pendingLine]);
+  const identityProjection = mode === 'preview' ? visitorProjection : ownerProjection;
+  const identityPolicy = mode === 'preview' ? draft?.policy : OWNER_POLICY;
+  const displayContext = React.useMemo(() => context && identityPolicy ? {
+    ...context, identity: identityProjection?.view.identity ?? projectPublicProfileIdentity(context.identity, identityPolicy, previewMetadata.avatar),
+  } : null, [context, identityPolicy, identityProjection, previewMetadata.avatar]);
+  const labels = React.useMemo(() => displayContext ? publicProfilePageLabels(
+    displayContext, previewSnapshot, credit, previewPeriod, pendingLine) : null, [displayContext, previewSnapshot, credit, previewPeriod, pendingLine]);
   // Until the page has its own preview, it is still this person's page: their name, handle and band.
-  const shellView = React.useMemo(() => context?.handle ? {
-    v: 1 as const, handle: context.handle, indexable: false, state: 'published' as const, identity: context.identity,
-    metadata: {}, snapshot: null, layout: { v: 1 as const, items: [] }, urls: context.urls,
-  } : null, [context]);
+  const shellView = React.useMemo(() => displayContext?.handle ? {
+    v: 1 as const, handle: displayContext.handle, indexable: false, state: 'published' as const, identity: displayContext.identity,
+    metadata: {}, snapshot: null, layout: { v: 1 as const, items: [] }, urls: displayContext.urls,
+  } : null, [displayContext]);
   // Read at press time, so the page's preview keeps its identity while consent state changes.
   const consentLatest = React.useRef(consent);
   consentLatest.current = consent;
@@ -402,6 +425,15 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
         theme: draft.appearance.theme,
       };
     }
+    const recover = async () => {
+      const refreshed = await reload();
+      const observed = refreshed?.kind === 'ready' ? refreshed.record.appearance : null;
+      // Home assigns a new reference to each uploaded picture, so the read can only confirm planet or None.
+      if (publishing || !appearance || appearance.atmosphere.source === 'picture'
+        || !observed || !sameStrictJsonValue(appearance, observed)) return;
+      setDraft(current => current?.appearance === draft.appearance
+        ? { ...current, appearance: { kind: 'applied', value: observed } } : current);
+    };
     const review = (disclosure: PublicProfileLocalPreviewViewV1 | null,
       policy: PublicProfilePolicyV1, prepared: PublicProfilePreparedAppearanceV1,
       period: string, reviewContext: PublicProfileContextV1 = context, omittedCount = 0): Promise<boolean> => {
@@ -449,7 +481,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       const preparedAppearance = appearance ?? previewAppearance(draft, appliedAppearance);
       const outcome = publishing
         ? await execution.execute('account.public_profile.publish', {
-            intent: 'publish', policy: draft.policy, metadataSelection: draft.metadata, query,
+            intent: 'publish', policy: draft.policy, metadataSelection: shareablePublicProfileDraftMetadata(draft), query,
             layout: candidate.selection, appearance: preparedAppearance,
           }, {
             ...(previewAdmission.current?.queryKey === queryKey
@@ -468,16 +500,18 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           })
         : await execution.execute('account.public_profile.update', {
             ...(changed.layout ? { layout: candidate.selection } : {}), ...(appearance ? { appearance } : {}),
-            ...(changed.metadata ? { metadataSelection: draft.metadata } : {}), ...(changed.period ? { query } : {}),
+            ...(changed.metadata ? { metadataSelection: shareablePublicProfileDraftMetadata(draft) } : {}), ...(changed.period ? { query } : {}),
           });
       if (!outcome.ok) {
-        if (!isActionApprovalDeclinedErrorCode(outcome.errorCode)) setNotice(publicProfileMutationNotice(outcome));
+        await reportPublicProfileMutationFailure(outcome, setNotice, recover);
         return;
       }
-      const outcomeNotice = settlePublicProfileMutation(outcome.result, (record, omittedCount) => {
-        seeded.current = false;
-        acknowledge(record);
+      setUndoable(null);
+      const outcomeNotice = settlePublicProfileMutation(outcome.result, (acknowledged, omittedCount) => {
+        acknowledgeDraft(acknowledged, draft);
         setOmittedPrivateProjectCount(omittedCount);
+        const inverse = !publishing && record ? publicProfileUndo(record, changed, appliedAppearance) : null;
+        if (inverse && acknowledged) setUndoable({ inverse, acknowledged });
       });
       if (outcomeNotice) setNotice(outcomeNotice);
       else if (publishing && context?.urls?.page) {
@@ -486,13 +520,9 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
         setPublishMoment(moment => (moment ?? 0) + 1);
       }
       else setNotice(publishing ? t('publicIdentity.editor.published') : t('publicIdentity.editor.applied'), 'success');
-      // Undo applies the edition this one replaced; a picture it no longer has
-      // on this device cannot be put back, so a changed picture look offers no Undo.
-      setUndoable(!publishing && !outcomeNotice && record ? publicProfileUndo(record, changed, appliedAppearance) : null);
       // The publication push owns the edition read; a confirmed write is not another invalidation.
     } catch {
-      setNotice(t('publicIdentity.profile.actionUncertain'));
-      await reload();
+      await reportPublicProfileMutationFailure(undefined, setNotice, recover);
     } finally {
       setSubmitting(false);
     }
@@ -507,8 +537,9 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     execution,
     query,
     appliedAppearance,
-    acknowledge,
+    acknowledgeDraft,
     reload,
+    setDraft,
   ]);
 
   // "Copied" only when the platform clipboard took the link; otherwise the link stays on the line to select.
@@ -517,30 +548,30 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     if (result?.ok) setNoticeState(current => current?.link === link ? { ...current, copied: true } : current);
   }, [execution]);
   const undo = React.useCallback(async () => {
-    const prior = undoable;
+    const prior = undoable?.inverse;
     if (!prior) return;
+    const reconcileUndo = () => {
+      setUndoable(null);
+      return reload();
+    };
     setSubmitting(true);
     try {
       const outcome = await execution.execute('account.public_profile.update', prior);
       if (!outcome.ok) {
-        if (!isActionApprovalDeclinedErrorCode(outcome.errorCode)) setNotice(publicProfileMutationNotice(outcome));
+        await reportPublicProfileMutationFailure(outcome, setNotice, reconcileUndo);
         return;
       }
       setUndoable(null);
-      const undoNotice = settlePublicProfileMutation(outcome.result, record => {
-        seeded.current = false;
-        acknowledge(record);
-      });
+      const undoNotice = settlePublicProfileMutation(outcome.result, record => acknowledgeDraft(record));
       if (undoNotice) setNotice(undoNotice);
       else setNotice(t('publicIdentity.editor.undone'), 'success');
       // The same publication push settles Undo's edition without a second read.
     } catch {
-      setNotice(t('publicIdentity.profile.actionUncertain'));
-      await reload();
+      await reportPublicProfileMutationFailure(undefined, setNotice, reconcileUndo);
     } finally {
       setSubmitting(false);
     }
-  }, [undoable, execution, acknowledge, reload]);
+  }, [undoable, execution, acknowledgeDraft, reload]);
 
   if (state.kind === 'failed') {
     return (
@@ -556,6 +587,26 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       </ItemList>
     );
   }
+  // A page has an address only with a username; without one there is nothing to prepare.
+  if (context && !context.handle) {
+    return (
+      <ItemList style={{ paddingTop: 0 }}>
+        <SettingsPageHeader title={t('publicIdentity.editor.title')} />
+        <EmptyState
+          testID="public-profile-editor-username-first"
+          layout="page"
+          scene="shipped"
+          title={t('publicIdentity.profile.invitationTitle')}
+          subtitle={t('publicIdentity.profile.usernameFirst')}
+          primaryAction={{
+            testID: 'public-profile-editor-choose-username',
+            label: t('publicIdentity.profile.chooseUsername'),
+            onPress: () => router.push(`${SETTINGS_ROUTES.account}?edit=username`),
+          }}
+        />
+      </ItemList>
+    );
+  }
   const renderBand = draft
     ? profileBand(draft, recordAppearance, appliedPictureData, serverId, publishMoment)
     : undefined;
@@ -563,7 +614,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     <PublicProfileConsentStatus
       state={consent.state}
       onUndo={() => { void consent.undo(); }}
-      onRetry={(field, shown) => { void consent.updateField(field, shown); }}
+      onRetry={() => { void consent.retry(); }}
       onCheck={() => { void reload(); }}
     />
   );
@@ -580,7 +631,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           ownerView={views?.owner ?? null}
           visitorView={views?.visitor ?? null}
           shellView={shellView}
-          unavailable={!previewSnapshot && previewReason
+          unavailable={nothingToShow
             ? { reason: awaitingReason, onRetry: () => setAttempt(value => value + 1) } : null}
           hiddenBlockIds={views?.hidden ?? new Set()}
           pageLabels={labels}
@@ -588,20 +639,20 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           storePublished={storePublished}
           renderBand={renderBand}
           singleColumn={singleColumn}
-          notice={notice}
+          notice={visibleNotice?.text ?? null}
           omittedPrivateProjectCount={omittedPrivateProjectCount}
-          noticeTone={noticeState?.tone}
-          noticeAction={undoable && notice
+          noticeTone={visibleNotice?.tone}
+          noticeAction={undoable && visibleNotice?.tone === 'success'
             ? { label: t('publicIdentity.publicData.consent.undo'), onPress: () => { void undo(); } }
-            : noticeState?.link ? { testID: 'public-profile-editor-copy-link', onPress: () => { void copyLink(noticeState.link!); },
-                label: noticeState.copied ? t('publicIdentity.share.copied') : t('publicIdentity.share.copyLink') } : null}
-          noticeDetail={noticeState?.link ? publicProfileLinkLabel(noticeState.link) : null}
-          noticeMoment={noticeState?.link ? publishMoment : null}
+            : visibleNotice?.link ? { testID: 'public-profile-editor-copy-link', onPress: () => { void copyLink(visibleNotice.link!); },
+                label: visibleNotice.copied ? t('publicIdentity.share.copied') : t('publicIdentity.share.copyLink') } : null}
+          noticeDetail={visibleNotice?.link ? publicProfileLinkLabel(visibleNotice.link) : null}
+          noticeMoment={visibleNotice?.link ? publishMoment : null}
           onNoticeEntered={settlePublishMoment}
-          noticeSecondaryAction={noticeState?.link ? { testID: 'public-profile-editor-badge', label: t('publicIdentity.share.output_badge'),
+          noticeSecondaryAction={visibleNotice?.link ? { testID: 'public-profile-editor-badge', label: t('publicIdentity.share.output_badge'),
             onPress: () => openUsageRecapComposer({ query: normalizeUsageQuery(query), serverId, initialOutput: 'badge' }, RecapCommandBridge) } : null}
           submitting={submitting || consent.state.kind === 'pending'}
-          canSubmit={widgetArea.candidate !== null}
+          canSubmit={widgetArea.candidate !== null && !nothingToShow}
           consentStatus={panel === 'publicData' ? null : consentStatus}
           onSubmit={() => {
             void submit();
@@ -741,6 +792,20 @@ function ProfileLookBand(props: Readonly<{ draft: PublicProfileDraft; applied: P
   return <AtmospherePreview target={target} frame="band" />;
 }
 
+function isPublicProfileUndoCurrent(
+  undo: Readonly<{ inverse: PublicProfileUpdateIntentV1; acknowledged: PublicProfileOwnerRecordV1 }>,
+  current: PublicProfileOwnerRecordV1 | null,
+): boolean {
+  if (current?.state !== 'published') return false;
+  const { inverse, acknowledged } = undo;
+  if (current === acknowledged) return true;
+  return (!inverse.query || sameStrictJsonValue(current.query, acknowledged.query))
+    && (!inverse.layout || sameStrictJsonValue(current.layout, acknowledged.layout))
+    && (!inverse.appearance || sameStrictJsonValue(current.appearance, acknowledged.appearance))
+    && (!inverse.metadataSelection || (sameStrictJsonValue(current.metadata, acknowledged.metadata)
+      && sameStrictJsonValue(current.projectSelections, acknowledged.projectSelections)));
+}
+
 /** The members an Apply changed, as the edition it replaced held them; null when they cannot be put back. */
 function publicProfileUndo(record: PublicProfileOwnerRecordV1, changed: ReturnType<typeof resolvePublicProfileDraftChanges>,
   appliedAppearance: PublicProfilePreparedAppearanceV1 | null): PublicProfileUpdateIntentV1 | null {
@@ -750,7 +815,7 @@ function publicProfileUndo(record: PublicProfileOwnerRecordV1, changed: ReturnTy
     ...(changed.layout && record.layout ? { layout: record.layout } : {}),
     ...(changed.appearance && appliedAppearance ? { appearance: appliedAppearance } : {}),
     ...(changed.metadata ? { metadataSelection: prior.metadata } : {}),
-    ...(changed.period ? { query: normalizeUsageQuery(publicProfileDraftQuery(prior)) } : {}),
+    ...(changed.period && record.query ? { query: record.query } : {}),
   };
   if (!Object.keys(update).length) return null;
   return update;

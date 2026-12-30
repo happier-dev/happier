@@ -27,9 +27,12 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationDetailsFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
-import { createSessionFixture, createSessionListRenderableSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createLockedEncryptedSessionByIdResponseFixture, createPlainSessionByIdResponseFixture,
+    createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowRunAutomationSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import type { TriggerWhenValue } from './sessionTriggerForm';
 
 // Native confirmation is the user-input boundary; these Save/history cases accept it.
@@ -80,9 +83,10 @@ const privateEvent = { kind: 'pluginEvent', enabled: true, eventRef: { pluginId:
 const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'set-1', revision: 1, enabled: true, health: 'available', project: projectTarget,
     target: { kind: 'workflow', ref: definitionId }, triggers: [{ ...trigger, id: 't1', revision: 1, createdAt: 1, updatedAt: 1,
         nextRunAt: null, triggerDefinitionEnvelope: null }] });
+const jsonInput = { name: 'payload', valueType: 'json', required: false, presentation: { title: 'Payload' } } as const;
 const definition = createWorkflowDefinitionFixture({
     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    inputs: [{ name: 'name', valueType: 'string', required: false }],
+    inputs: [{ name: 'name', valueType: 'string', required: false }, jsonInput],
 });
 let rows: AutomationDefinitionDetail[] = [];
 let serverId: string;
@@ -413,6 +417,48 @@ describe('workflow trigger editing lifetime', () => {
             expect(expressionField()?.props.value).toBe(expression);
         } finally { await screen.unmount(); }
     });
+    it('keeps a saved trigger input when malformed JSON is submitted and saves a quoted string', async () => {
+        const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+        const savedInputs = { payload: { saved: true } };
+        seed(WorkflowTriggerSetV1Schema.parse({ ...set, context: {
+            workspace: { directory: projectTarget.directory }, executionTarget: { kind: 'session' }, inputs: savedInputs,
+        } }));
+        let editor!: ReturnType<typeof useWorkflowTriggerEditing>;
+        function Editor() {
+            editor = useWorkflowTriggerEditing({ definitionId, sourceKey: 'trigger-json-input', projectTarget });
+            return <WorkflowTriggerSection {...editor} testIDPrefix="json-set" onChangeDraft={editor.setDraft}
+                onRetry={editor.retry} whereTarget={projectTarget} whereSummary="/repo" inputs={definition.inputs}
+                definition={definition} incomplete={{ state: editor.incomplete, onChange: editor.updateIncomplete }} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const field = 'json-set-trigger-input-payload';
+        const reopen = async (value: string) => {
+            await screen.update(<></>);
+            await screen.update(<Editor />);
+            await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(field)?.props.value).toBe(value);
+            });
+        };
+        try {
+            await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(field)?.props.value).toBe(JSON.stringify(savedInputs.payload));
+            });
+            await act(async () => screen.changeTextByTestId(field, '{"unfinished":'));
+            await act(async () => {
+                expect(await editor.save(definitionId, () => true)).toMatchObject({ kind: 'failed' });
+            });
+            expect(writes).toEqual([]);
+            await reopen(JSON.stringify(savedInputs.payload));
+            await act(async () => screen.changeTextByTestId(field, '"intentional string"'));
+            await act(async () => { expect(await editor.save(definitionId, () => true)).toBe('saved'); });
+            expect(writes).toHaveLength(1);
+            await reopen('"intentional string"');
+            expect(editor.set?.context?.inputs).toEqual({ payload: 'intentional string' });
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps intended Event membership unknown until a saved workflow read settles', async () => {
         const held = createDeferred<void>();
         home.answer(serverId, 'POST /v3/automations/query', { select: async input => {
@@ -658,6 +704,96 @@ describe('workflow trigger editing lifetime', () => {
         expect(writes).toHaveLength(2);
     });
 
+    it.each([
+        { secondSession: 'readable', expectedTitle: 'Release review' },
+        { secondSession: 'encrypted', expectedTitle: 'session.access.lockedTitleFallback' },
+    ] as const)('names the Sessions for saved Needs you triggers when the second Session is $secondSession', async ({ secondSession, expectedTitle }) => {
+        seed(set);
+        const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
+        const subject = { kind: 'session' as const, serverId: resolvePortableServerIdentityForRoutingId(serverId)!, sessionId: 'session-a' };
+        const retained = persistedTrigger('t1', {
+            kind: 'sessionLifecycle', subject, events: ['userActionRequired'], enabled: true,
+            policy: { kind: 'currentTurn', sourceTurnId: 'native-turn-2' },
+        });
+        rows = [AutomationDefinitionDetailSchema.parse({ ...rows[0], scopeSessionId: subject.sessionId, triggers: [retained] })];
+
+        const otherSessionId = 'session-b';
+        const otherAutomationId = 'set-session-b';
+        const other = AutomationDefinitionDetailSchema.parse({ ...rows[0], id: otherAutomationId, scopeSessionId: otherSessionId,
+            triggers: [persistedTrigger('trigger-b', {
+                kind: 'sessionLifecycle', subject: { ...subject, sessionId: otherSessionId },
+                events: ['userActionRequired'], enabled: true,
+                policy: { kind: 'currentTurn', sourceTurnId: 'native-turn-3' },
+            }, 1, otherAutomationId)] });
+        rows.push(other);
+        installRow(other.id);
+        const firstSession = storage.getState().sessions[subject.sessionId]!;
+        const isEncrypted = secondSession === 'encrypted';
+        const secondSessionRecord = isEncrypted
+            ? { ...firstSession, id: otherSessionId, encryptionMode: 'e2ee' as const,
+                metadata: null, ownerMetadataView: null, encryptedContentAvailability: 'encrypted_content_unavailable' as const }
+            : { ...firstSession, id: otherSessionId, metadata: { ...firstSession.metadata!, name: 'Release review' } };
+        storage.getState().applySessions([
+            { ...firstSession, metadata: { ...firstSession.metadata!, name: 'Checkout review' } },
+            secondSessionRecord,
+        ]);
+        home.answer(serverId, '/v2/sessions/session-b', {
+            body: isEncrypted ? await createLockedEncryptedSessionByIdResponseFixture(secondSessionRecord)
+                : createPlainSessionByIdResponseFixture(secondSessionRecord),
+        });
+
+        const options = { definitionId, sourceKey: 'saved-account', projectTarget };
+        const scoped = await renderHook(() => useWorkflowTriggerEditing({ ...options, lifetimeSession: { sessionId: subject.sessionId } }));
+        await waitForHomeGovernance(() => expect(scoped.getCurrent().set?.triggers).toMatchObject([{
+            enabled: true, events: ['userActionRequired'], policy: { kind: 'currentTurn', sourceTurnId: 'native-turn-2' },
+        }]));
+        const expected = scoped.getCurrent().summary;
+        await scoped.unmount();
+
+        const reopened = await renderHook(() => useWorkflowTriggerEditing(options));
+        try {
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().status).toBe('ready'));
+            expect(reopened.getCurrent().summary).toBe(expected);
+            expect(reopened.getCurrent().set).toBeNull();
+            expect(await reopened.getCurrent().save(definitionId, () => true)).toBe('saved');
+            expect(writes).toEqual([]);
+            expect(rows[0]?.triggers).toEqual([retained]);
+
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Workflow test requires an admitted Account');
+            const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+            const editor = reopened.getCurrent();
+            const section = <WorkflowTriggerSection {...editor} testIDPrefix="reopened" accountLifetime={lifetime}
+                onChangeDraft={editor.setDraft} onRetry={editor.retry} whereTarget={projectTarget} whereSummary="/repo" inputs={[]}
+                incomplete={{ state: editor.incomplete, onChange: editor.updateIncomplete }} />;
+            const screen = await renderScreen(section);
+            try {
+                const row = `reopened-session-trigger:${rows[0]!.id}:${retained.id}`;
+                const otherRow = `reopened-session-trigger:${other.id}:${other.triggers[0]!.id}`;
+                expect(screen.findHostByTestId(row)).not.toBeNull();
+                expect(screen.findHostByTestId(otherRow)).not.toBeNull();
+                expect(screen.findByTestId('reopened-triggers-empty')).toBeNull();
+                const { Item } = await import('@/components/ui/lists/Item');
+                const rowTitle = (testID: string) => screen.findAllByType(Item).find(item => item.props.testID === testID)?.props.title;
+                expect(rowTitle(row)).toContain('Checkout review');
+                expect(rowTitle(otherRow)).toContain(expectedTitle);
+                await screen.pressByTestIdAsync(row);
+                expect(workflowRoute.push).toHaveBeenLastCalledWith({
+                    pathname: '/session/[id]/triggers',
+                    params: { id: subject.sessionId, serverId, trigger: rows[0]!.id, triggerId: retained.id },
+                });
+                await screen.pressByTestIdAsync(otherRow);
+                expect(workflowRoute.push).toHaveBeenLastCalledWith({
+                    pathname: '/session/[id]/triggers',
+                    params: { id: otherSessionId, serverId, trigger: other.id, triggerId: other.triggers[0]!.id },
+                });
+                await screen.update(React.cloneElement(section, { presentation: 'sentence' }));
+                expect(screen.findHostByTestId(row)).not.toBeNull();
+            } finally { await screen.unmount(); }
+        } finally { await reopened.unmount(); }
+    });
+
     it('saves an Account Event beside a Session CI rule for the same Workflow', async () => {
         seed(set);
         rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, scopeSessionId: 'session-a' }));
@@ -766,6 +902,23 @@ describe('workflow trigger editing lifetime', () => {
             expect(await summaryOf({ kind: 'pluginEvent', value: null })).toBe('workflows.triggers.card.manualSentence');
         } finally { await hook.unmount(); }
     });
+    it('says in the summary which tests of a suite run, only when it is not all of them', async () => {
+        const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId: null, sourceKey: 'tests-summary', projectTarget }));
+        try {
+            const summaryOf = async (testSelection: WorkflowTriggerTestSelectionV1) => {
+                await act(async () => hook.getCurrent().setDraft({ updates: {}, removes: [], context: { testSelection }, adds: [{ clientId: 'nightly',
+                    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } } }] }));
+                return hook.getCurrent().summary;
+            };
+            const plain = await summaryOf({ kind: 'all' });
+            expect(plain).not.toContain('workflows.start.tests');
+            expect(await summaryOf({ kind: 'exact', tests: [{ blockId: 'checkout' }] })).toBe(joinHappierFacts(plain, 'workflows.start.tests.some(count=1)'));
+            expect(await summaryOf({ kind: 'changed_files' })).toBe(joinHappierFacts(plain, 'workflows.start.tests.changedFiles'));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('shows a disabled schedule in the summary until its draft is switched back on', async () => {
         const { formatTriggerSetSummary } = await import('./formatTriggerSummary');
         seed(set);

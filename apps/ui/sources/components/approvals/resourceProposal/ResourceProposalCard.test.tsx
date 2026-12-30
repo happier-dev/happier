@@ -1,4 +1,5 @@
 import {
+  renderScreen,
   renderWithSessionTranscriptSource,
   createTestSessionTranscriptSource,
   findAllHostTestInstances,
@@ -7,7 +8,7 @@ import {
   flushHookEffects,
 } from '@/dev/testkit';
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import {
   API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -36,7 +37,7 @@ import type {
   PileApplyResultV1,
   PileReviewV1,
 } from '@happier-dev/protocol/storage/storageV1';
-import { MachineStorageCategoryListResultV1Schema, PileApplyResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
+import { HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema, PileApplyResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineStorageDeleteNowInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { MachineGuardActivityWatchInputV1Schema, MachineGuardActivityWatchResultV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
@@ -53,9 +54,11 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   createMachineFixture,
+  createMachineMetadataFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 
@@ -122,6 +125,8 @@ const initialState = storage.getState();
 
 const GB = 1_000_000_000;
 const MACHINE = 'machine-exact';
+const PROPOSAL_HOME_SCOPE = 'srv_stable-home-a';
+const FOREGROUND_HOME_SCOPE = 'srv_other-proposal-home';
 const ids = [
   'wt-merged',
   'node-modules',
@@ -231,7 +236,7 @@ function proposal(
       surface: 'api',
       caller: { kind: 'host' },
       serverId: 'local-A',
-      serverIdentityId: 'srv_stable-home-a',
+      serverIdentityId: PROPOSAL_HOME_SCOPE,
       accountId: 'account-1',
       principalId: 'principal-1',
       credentialId: 'credential-1',
@@ -265,9 +270,9 @@ async function seed(request: ApprovalRequestV2, artifactId = 'approval-1') {
   expect(response?.ok).toBe(true);
 }
 
-const readApproval = () =>
+const readApproval = (artifactId = 'approval-1') =>
   ApprovalRequestSchema.parse(
-    JSON.parse(home.artifacts(homeId).readPlainBody('approval-1') ?? 'null'),
+    JSON.parse(home.artifacts(homeId).readPlainBody(artifactId) ?? 'null'),
   );
 const calls = (method: string) =>
   daemonRpc.mock.calls
@@ -302,6 +307,28 @@ async function render(request: ApprovalRequestV2, seedFirst = true, artifactId =
   );
 }
 
+async function focusAnotherHome() {
+  const accountId = 'account-elsewhere';
+  const foregroundHome = await home.addHome({
+    name: 'Other Home',
+    serverUrl: 'https://other-proposal-home.example',
+    serverIdentityId: FOREGROUND_HOME_SCOPE,
+    accountId,
+    currentAccount: true,
+  });
+  const machine = createMachineFixture({
+    id: MACHINE, activeAt: Date.now(), storageMode: 'plain', isShared: false,
+  });
+  await publishMachineInventoryForTest({ serverId: foregroundHome, accountId }, [machine]);
+  await publishMachineInventoryForTest({ serverId: homeId, accountId: 'account-1' }, [machine]);
+}
+
+function readHomeForContext(serverId: string | null | undefined): 'proposal' | 'foreground' {
+  if (serverId === PROPOSAL_HOME_SCOPE) return 'proposal';
+  if (serverId === FOREGROUND_HOME_SCOPE) return 'foreground';
+  throw new Error(`Unexpected Home scope for proposal context: ${serverId}`);
+}
+
 describe('resource proposal card', () => {
   beforeEach(async () => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
@@ -312,7 +339,7 @@ describe('resource proposal card', () => {
     homeId = await home.addHome({
       name: 'Home A',
       serverUrl: 'https://proposal-home.example',
-      serverIdentityId: 'srv_stable-home-a',
+      serverIdentityId: PROPOSAL_HOME_SCOPE,
       accountId: 'account-1',
       currentAccount: true,
       localServicesEnabled: true,
@@ -514,6 +541,56 @@ describe('resource proposal card', () => {
     await receipt.unmount();
   });
 
+  it('keeps the proposal Home’s disk forecast after unticking a deeper mount from another Home', async () => {
+    await focusAnotherHome();
+    const [rootItem, deeperItem] = proposalArgs.items;
+    const items = [rootItem, { ...deeperItem, ref: { ...deeperItem.ref, path: '/Volumes/Work/node-modules' } }];
+    const volume = (volumeId: string, mountPath: string, label: string, freeBytes: number) => ({
+      volume: { volumeId, mountPath, label }, totalBytes: 500 * GB, freeBytes, happierBytes: 60 * GB,
+      pileBytes: 0, pileFreesBytes: 0, trashBytes: 0,
+    });
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+        return HappierStorageSummaryV1Schema.parse({
+          revision: 1, sizedAt: 1, volumes: [
+            volume('root', '/', 'Main', (readHomeForContext(call.serverId) === 'proposal' ? 200 : 300) * GB),
+            volume('work', '/Volumes/Work', 'Work', 100 * GB),
+          ],
+          categories: [], suggestionsTop: [], pile: { count: 0, freesBytes: 0, droppedSinceLastView: [] },
+          trash: { count: 0, allocatedBytes: 0 }, wholeDisk: { enabled: false, scans: [] },
+        });
+      }
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, totalFreesBytes: 11 * GB, countedOnceBytes: 0,
+        items: review.items.map((row, index) => ({
+          ...row, ref: items[index].ref,
+          size: { ...size((index === 0 ? 12 : 19) * GB), freesBytes: (index === 0 ? 4 : 7) * GB },
+        })) };
+    });
+    const screen = await render(signed({ ...proposal(), actionArgs: { machineId: MACHINE, items } }));
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+      expect(calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1);
+    });
+    await screen.pressByTestIdAsync('resource-proposal-item-node-modules');
+    await waitForHomeGovernance(() => {
+      const forecast = screen.findByTestId('machine-storage-volume-root-after');
+      assert(forecast !== null, 'Expected cleanup forecast for the selected volume');
+      expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupGain', { amount: '4 GB' }));
+      const readScopes = calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET).map(call => call.serverId);
+      expect(screen.getTextContent(forecast), `Disk summary Home scopes: ${readScopes.join(', ')}`)
+        .toContain(t('machineStorage.volumes.afterCleanupFree', { free: '204 GB' }));
+      expect(readScopes).toEqual([PROPOSAL_HOME_SCOPE]);
+    });
+    const rootVolume = screen.findByTestId('machine-storage-volume-root');
+    assert(rootVolume !== null, 'Expected the root volume');
+    expect(screen.getTextContent(rootVolume)).toContain('12 GB');
+    expect(screen.findByTestId('machine-storage-volume-work')).toBeNull();
+  });
+
   it('starts refreshed Caution unticked and permits an explicit tick without another acknowledgement or check', async () => {
     const previousRpc = daemonRpc.getMockImplementation()!;
     daemonRpc.mockImplementation(async call => {
@@ -534,6 +611,107 @@ describe('resource proposal card', () => {
     // Approval needs no second read or separate verdict acknowledgement (R41).
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1);
     await screen.unmount();
+  });
+
+  it('keeps an included Keep item when the same proposal is read again, and asks again once its loss changed', async () => {
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    let loses: PileReviewV1['items'][number]['loses'] = [{ code: 'changed_files' }];
+    daemonRpc.mockImplementation(async call => {
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, items: review.items.map(item => ({ ...item, verdict: 'keep' as const, loses })) };
+    });
+    const request = proposal();
+    const screen = await render(request);
+    const readAgain = async (reads: number) => {
+      await act(async () => screen.update(<ApprovalPromptCard
+        artifact={{ id: 'approval-1', header: { title: null, serverId: homeId } }}
+        approval={structuredClone(request)} sessionId="session-1" canApprove />));
+      await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(reads));
+      await flushHookEffects();
+    };
+    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+    await flushHookEffects();
+    await screen.pressByTestIdAsync('resource-proposal-item-wt-merged');
+    await screen.pressByTestIdAsync('resource-proposal-include-wt-merged');
+    expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+
+    await readAgain(2);
+    expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+
+    loses = [{ code: 'unpushed_commits' }];
+    await readAgain(3);
+    expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
+    await screen.unmount();
+  });
+
+  it.each([
+    { checkExpect: 'claimed-wt-merged', kept: true },
+    { checkExpect: 'changed-work', kept: false },
+  ])('reconciles an Include it pressed during the first check ($checkExpect)', async ({ checkExpect, kept }) => {
+    const reason = { code: 'changed_files' } as const;
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    let releaseCheck: () => void = () => {};
+    const held = new Promise<void>(resolve => { releaseCheck = resolve; });
+    daemonRpc.mockImplementation(async call => {
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      await held;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, items: review.items.map(item => ({
+        ...item, expect: checkExpect, verdict: 'keep' as const, reason, loses: [reason],
+      })) };
+    });
+    const request = signed({ ...proposal(), actionArgs: {
+      ...proposalArgs, items: [{ ...proposalArgs.items[0]!, claimedVerdict: 'keep', reason }],
+    } });
+    const screen = await render(request);
+    try {
+      await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+      await screen.pressByTestIdAsync('resource-proposal-item-wt-merged');
+      expect(screen.getTextContent()).toContain(t('machineStorage.loses.changed_files', { count: 0 }));
+      await screen.pressByTestIdAsync('resource-proposal-include-wt-merged');
+      expect(screen.findByTestId('resource-proposal-include-wt-merged')).toBeNull();
+      await act(async () => { releaseCheck(); });
+      await flushHookEffects();
+      expect(Boolean(screen.findByTestId('resource-proposal-include-wt-merged'))).toBe(!kept);
+      expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(!kept);
+    } finally {
+      releaseCheck();
+      await screen.unmount();
+    }
+  });
+
+  it('disables Include it until the check can name a loss for a reasonless Keep claim', async () => {
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    let releaseCheck: () => void = () => {};
+    const held = new Promise<void>(resolve => { releaseCheck = resolve; });
+    daemonRpc.mockImplementation(async call => {
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      await held;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, items: review.items.map(item => ({
+        ...item, verdict: 'keep' as const, reason: { code: 'changed_files' as const },
+      })) };
+    });
+    const request = signed({ ...proposal(), actionArgs: {
+      ...proposalArgs, items: [{ ref: ref('wt-merged'), expect: 'claimed-wt-merged', claimedVerdict: 'keep' }],
+    } });
+    const screen = await render(request);
+    try {
+      await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+      await screen.pressByTestIdAsync('resource-proposal-item-wt-merged');
+      expect(screen.findByTestId('resource-proposal-include-wt-merged')?.props.disabled).toBe(true);
+      await act(async () => { releaseCheck(); });
+      await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-include-wt-merged')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('resource-proposal-include-wt-merged');
+      expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+    } finally {
+      releaseCheck();
+      await screen.unmount();
+    }
   });
 
   it('keeps the tick the person removed while the current-facts check was still running', async () => {
@@ -1003,12 +1181,16 @@ describe('resource proposal card', () => {
   });
 
   it('keeps a declined proposal as one line; Reopen runs the same Action from the UI and the request stays rejected', async () => {
-    const screen = await render(proposal({
-      status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 },
-    }));
-    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-declined')).toBeTruthy());
-    await screen.pressByTestIdAsync('resource-proposal-reopen');
+    const review = await render(proposal());
     await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+    await review.pressByTestIdAsync('approval-prompt-reject');
+    await waitForHomeGovernance(() => expect(readApproval().status).toBe('rejected'));
+    await review.unmount();
+
+    const screen = await render(ApprovalRequestV2Schema.parse(readApproval()), false);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-reopen')).toBeTruthy());
+    await screen.pressByTestIdAsync('resource-proposal-reopen');
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(2));
     await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-run')).toBeTruthy());
     await screen.pressByTestIdAsync('resource-proposal-item-old-wt');
     await screen.pressByTestIdAsync('resource-proposal-run');
@@ -1018,6 +1200,45 @@ describe('resource proposal card', () => {
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash'));
     expect(readApproval().status).toBe('rejected');
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
+  });
+
+  it('can reopen a declined service stop after reading the stored approval again', async () => {
+    const target = { ref: 'cHJvYzox', expect: {
+      level: 'proven' as const, owner: { kind: 'service' as const, serviceId: 'dev', workspaceId: 'workspace-1' },
+    } };
+    const actionId = 'machines.processes.stop';
+    const base = proposal();
+    const request = signed(ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs: { machineId: MACHINE, targets: [target] },
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+    }));
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
+        return { checks: [{ ref: target.ref, ...target.expect, present: true, identityEqual: true, memoryBytes: GB }] };
+      }
+      return boundary(call);
+    });
+    const review = await render(request);
+    await waitForHomeGovernance(() => expect(review.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
+    await review.pressByTestIdAsync('approval-prompt-reject');
+    await waitForHomeGovernance(() => expect(readApproval().status).toBe('rejected'));
+    await review.unmount();
+
+    const screen = await render(ApprovalRequestV2Schema.parse(readApproval()), false);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-reopen')).toBeTruthy());
+    await screen.unmount();
+
+    const { ApprovalDetailScreen } = await import('../ApprovalDetailScreen');
+    const page = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={homeId} />);
+    await waitForHomeGovernance(() => expect(page.findByTestId('resource-proposal-reopen')).toBeTruthy());
+    const priorChecks = calls(RPC_METHODS.MACHINES_PROCESSES_CHECK).length;
+    await page.pressByTestIdAsync('resource-proposal-reopen');
+    await waitForHomeGovernance(() => expect(page.findByTestId('resource-proposal-run')).toBeTruthy());
+    expect(calls(RPC_METHODS.MACHINES_PROCESSES_CHECK).slice(priorChecks).map(call => call.payload))
+      .toEqual([expect.objectContaining({ refs: [target.ref] })]);
+    expect(calls(RPC_METHODS.MACHINES_PROCESSES_STOP)).toHaveLength(0);
+    expect(readApproval().status).toBe('rejected');
   });
 
   it.each(['storage', 'processes'] as const)('shows the typed %s refusal when a reopened proposal cannot act', async kind => {
@@ -1203,7 +1424,7 @@ describe('resource proposal card', () => {
     await screen.unmount();
   });
 
-  it('retries only the failed item from a compact Trash receipt with freshly checked operands', async () => {
+  it.each(['safe', 'keep'] as const)('retries only the failed item from a compact Trash receipt when the fresh verdict is %s', async verdict => {
     const decision = { kind: 'approve', decidedAtMs: 2 } as const;
     const pending = proposal({ status: 'executing', decision, updatedAtMs: 2, preview: { purpose: 'private' } });
     const execution = { executedAtMs: 3, ok: true, result: PileApplyResultV1Schema.parse({
@@ -1211,13 +1432,32 @@ describe('resource proposal card', () => {
       outcomes: [{ itemId: 'old-wt', status: 'failed', reason: { code: 'operation_failed' } }, { itemId: 'wt-merged', status: 'moved' }],
     }) };
     const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(pending, execution),
-      status: 'executed', execution, updatedAtMs: 3 });
+      status: 'executed', actionArgs: null, execution, updatedAtMs: 3 });
     const screen = await render(receipt);
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeTruthy());
     expect(screen.findByTestId('resource-proposal-retry-wt-merged')).toBeNull();
     expect(screen.findByTestId('resource-proposal-retry-playwright')).toBeNull();
     checkExpect = itemId => `refreshed-${itemId}`;
+    if (verdict === 'keep') {
+      const incumbent = daemonRpc.getMockImplementation()!;
+      daemonRpc.mockImplementation(async call => {
+        const result = await incumbent(call);
+        if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+        const review = PileReviewV1Schema.parse(result);
+        return { ...review, items: review.items.map(item => ({
+          ...item, verdict, reason: { code: 'user_protected' }, loses: [{ code: 'user_protected' }],
+        })) };
+      });
+    }
     await screen.pressByTestIdAsync('resource-proposal-retry-old-wt');
+    if (verdict === 'keep') {
+      await waitForHomeGovernance(() => {
+        expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(0);
+        expect(screen.findByTestId('resource-proposal-include-old-wt')).not.toBeNull();
+      });
+      expect(screen.getTextContent()).toContain('machineStorage.loses.user_protected');
+      await screen.pressByTestIdAsync('resource-proposal-include-old-wt');
+    }
     await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({
       refs: [{ itemId: 'old-wt', path: ref('old-wt').path }],
@@ -1287,6 +1527,71 @@ describe('resource proposal card', () => {
     expect(reopened.findByTestId('resource-proposal-retry-old-wt')).toBeNull();
     expect(reopened.findByTestId('machine-storage-pile-undo')).toBeNull();
     expect(reopened.findByTestId('resource-proposal-retry-receipt-batch-retry')).toBeTruthy();
+  });
+
+  it('updates Undo on mounted original and retry receipts after Storage puts entries back', async () => {
+    const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
+    const result = (batchId: string, entryIds: string[], itemIds: string[]) => PileApplyResultV1Schema.parse({
+      batchId, mode: 'trash', inTrashBytes: GB, freedBytes: 0, trashEntryIds: entryIds,
+      outcomes: itemIds.map(itemId => ({ itemId, status: 'moved' })),
+    });
+    const first = result('original-batch', ['first', 'second'], ['wt-merged', 'node-modules']);
+    const retry = result('retried-batch', ['retried'], ['old-wt']);
+    const restoredIds = new Set<string>();
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) {
+        return MachineStorageCategoryListResultV1Schema.parse({
+          revision: restoredIds.size + 1, sizedAt: 1, categoryId: 'trash', items: [],
+          trashEntries: [first, retry].flatMap(batch => batch.trashEntryIds!
+            .filter(entryId => !restoredIds.has(entryId)).map(entryId => ({
+              entryId, batchId: batch.batchId, volumeId: 'disk', originalPath: `/cache/${entryId}`,
+              title: entryId, size: size(GB), movedAt: 1, movedBy: { accountId: 'account-1', kind: 'person' },
+              emptiesAt: null, restorable: true,
+            }))),
+        });
+      }
+      if (isActivitySnapshot(call)) return activitySnapshot({
+        entries: [...restoredIds].map(entryId => ({
+          v: 1, id: `${entryId}-trash_moved`, kind: 'trash_moved', at: 1, undoneAt: 5,
+          rule: 'approved_proposal', outcome: 'done', attribution: { kind: 'unknown' },
+        })),
+        counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: restoredIds.size + 1,
+      });
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE) {
+        const { entryIds } = call.payload as { entryIds: string[] };
+        for (const entryId of entryIds) restoredIds.add(entryId);
+        return { outcomes: entryIds.map(entryId => ({ entryId, status: 'restored' })) };
+      }
+      return boundary(call);
+    });
+    const request = proposal({ status: 'executed', updatedAtMs: 3,
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+      execution: { executedAtMs: 3, ok: true, result: {
+        ...first, outcomes: [...first.outcomes, { itemId: 'old-wt', status: 'failed', reason: { code: 'operation_failed' } }],
+      } },
+      storageRetryResults: [retry] });
+    const screen = await render(request);
+    const undoButtons = () => screen.findAllHostsByTestId('machine-storage-pile-undo');
+    const putBackFromStorage = async (entryId: string) => {
+      await act(async () => {
+        expect(await machineStorageStore.restoreTrash({
+          serverId: PROPOSAL_HOME_SCOPE, machineId: MACHINE, expectedAccountId: 'account-1', entryIds: [entryId],
+        })).toMatchObject({ ok: true });
+      });
+    };
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash(count=2)');
+      expect(undoButtons()).toHaveLength(2);
+    });
+    await putBackFromStorage('first');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('machineStorage.pile.inTrash(count=2)'));
+    await putBackFromStorage('retried');
+    await vi.waitFor(() => expect(undoButtons()).toHaveLength(1));
+    await pressTestInstanceAsync(undoButtons()[0]!, 'remaining original entry Undo');
+    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-restored')).toBeTruthy());
+    expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE).at(-1)?.payload).toMatchObject({ entryIds: ['second'] });
+    expect(undoButtons()).toHaveLength(0);
   });
 
   it('keeps the retry receipt and the unresolved rows when Undo puts the original batch back (RV-A2-F2)', async () => {
@@ -1359,23 +1664,177 @@ describe('resource proposal card', () => {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('resourceProposal.restored'));
   });
 
-  it('starts a stopped process again through the process owner’s Start again', async () => {
-    const stopArgs = { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' as const, owner: { kind: 'browser_sidecar' as const } } }] };
+  it.each([true, false])('uses only the proposal Home for process context (known Home: %s)', async (knownHome) => {
+    await focusAnotherHome();
     const base = proposal();
-    const request = ApprovalRequestV2Schema.parse({
-      ...base, actionId: 'machines.processes.stop', actionArgs: stopArgs,
-      executionOriginV1: { ...base.executionOriginV1, actionId: 'machines.processes.stop' },
-      status: 'executed', updatedAtMs: 3,
-      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', narrowedInput: StrictJsonValueSchema.parse(stopArgs) },
-      execution: { executedAtMs: 3, ok: true, result: { status: 'ended', outcomes: [{ ref: 'cHJvYzox', outcome: 'ended', freedBytes: GB }] } },
+    const actionId = 'machines.processes.stop';
+    const target = { ref: 'cHJvYzox', expect: { level: 'proven' as const } };
+    const request = signed({
+      ...base, actionId, actionArgs: { machineId: MACHINE, targets: [target] },
+      executionOriginV1: {
+        ...base.executionOriginV1, actionId,
+        serverIdentityId: knownHome ? base.executionOriginV1.serverIdentityId : 'srv_unknown-home',
+      },
+    });
+    const guard = createMachineGuardViewFixture();
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
+        return { checks: [{ ref: target.ref, ...target.expect, present: true, identityEqual: true, memoryBytes: GB }] };
+      }
+      if (call.method === RPC_METHODS.DAEMON_GUARD_WATCH) {
+        if ((call.payload as { since?: number }).since !== undefined) {
+          return new Promise(resolve => {
+            if (call.signal?.aborted) resolve({ changed: false });
+            else call.signal?.addEventListener('abort', () => resolve({ changed: false }), { once: true });
+          });
+        }
+        const label = readHomeForContext(call.serverId) === 'proposal' ? 'Proposal Home job' : 'Foreground Home job';
+        const view = { ...guard, ladder: { ...guard.ladder, excluded: [
+          { ref: 'kept-job', kind: 'session', label, reason: 'working', footprintBytes: GB },
+        ] } };
+        return { changed: true, since: 1, view };
+      }
+      return boundary(call);
     });
     const screen = await render(request);
+    if (knownHome) {
+      await waitForHomeGovernance(() => {
+        const readScopes = [...new Set(calls(RPC_METHODS.DAEMON_GUARD_WATCH).map(call => call.serverId))];
+        expect(screen.getTextContent(), `Guard watch Home scopes: ${readScopes.join(', ')}`)
+          .toContain('Proposal Home job');
+        expect(readScopes).toEqual([PROPOSAL_HOME_SCOPE]);
+      });
+    } else {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-check-unavailable')).toBeTruthy());
+      expect(screen.findByTestId('resource-proposal-processes-context')).toBeNull();
+    }
+    expect(screen.getTextContent()).not.toContain('Foreground Home job');
+  });
+
+  it('names the stop proposal Computer when its Home is in the background', async () => {
+    const foreground = await home.addHome({
+      name: 'Foreground Home',
+      serverUrl: 'https://other-proposal-home.example',
+      serverIdentityId: FOREGROUND_HOME_SCOPE,
+      accountId: 'foreground-account',
+      currentAccount: true,
+    });
+    const computer = (host: string) => createMachineFixture({
+      id: MACHINE, storageMode: 'plain', metadata: createMachineMetadataFixture({ host }),
+    });
+    await publishMachineInventoryForTest({ serverId: foreground, accountId: 'foreground-account' },
+      [computer('Foreground box')]);
+    storage.setState(state => ({
+      machineListByServerId: { [FOREGROUND_HOME_SCOPE]: state.machineListByServerId[FOREGROUND_HOME_SCOPE] },
+      machineRecordsByServerId: { [FOREGROUND_HOME_SCOPE]: state.machineRecordsByServerId[FOREGROUND_HOME_SCOPE] },
+    }));
+    const machineRow = createPlainMachineRowFixture({
+      id: MACHINE, accountId: 'account-1', machine: computer('Proposal box'),
+    });
+    home.answer(homeId, 'GET /v1/machines', { body: [machineRow] });
+    home.answer(homeId, `GET /v1/machines/${MACHINE}`, { body: { machine: machineRow } });
+    const actionId = 'machines.processes.stop';
+    const base = proposal();
+    const request = signed({
+      ...base, actionId, summary: actionId,
+      actionArgs: { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' } }] },
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+    });
+    await seed(request);
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } =
+      await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const { getAppliedActiveServerSnapshot, publishAppliedActiveServerSnapshot } =
+      await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const previousHome = getAppliedActiveServerSnapshot();
+    publishAppliedActiveServerSnapshot({ ...previousHome, serverId: foreground,
+      serverUrl: 'https://other-proposal-home.example', generation: previousHome.generation + 1 });
+    const { ApprovalDetailScreen } = await import('../ApprovalDetailScreen');
+    startConcurrentSessionCacheSync();
+    try {
+      const page = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={homeId} />);
+      try {
+        await waitForHomeGovernance(() => {
+          const header = page.findByTestId('approvals.header');
+          assert(header !== null, 'Expected the approval page');
+          const visibleTitle = page.getTextContent(header);
+          expect(visibleTitle, home.requests.filter(item => item.serverId === homeId).map(item => item.path).join(', '))
+            .toContain('Proposal box');
+          expect(visibleTitle).not.toContain('Foreground box');
+        });
+      } finally {
+        await page.unmount();
+      }
+    } finally {
+      stopConcurrentSessionCacheSync();
+      publishAppliedActiveServerSnapshot({ ...previousHome, generation: previousHome.generation + 2 });
+    }
+  });
+
+  it.each([
+    { status: 'started', message: 'resourceProposal.startedAgain' },
+    { status: 'already_wakes_on_next_message', message: 'machineProcesses.results.resumesOnMessage' },
+    { status: 'refused', reasonCode: 'access_denied', message: 'errors.permissionDenied' },
+    { status: 'refused', reasonCode: 'launcher_target_unknown', message: 'localServices.launcher.unavailableReason.declarationUnavailable' },
+    { status: 'failed', message: 'machineProcesses.results.startAgainFailed' },
+  ] as const)('shows the Start again result $status in the receipt', async ({ status, message, ...cause }) => {
+    const targetId = 'managed:website';
+    const missingService = cause.reasonCode === 'launcher_target_unknown';
+    const owner = missingService ? { kind: 'service' as const, serviceId: targetId } : { kind: 'browser_sidecar' as const };
+    const stopArgs = { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' as const, owner } }] };
+    const base = proposal();
+    const actionId = 'machines.processes.stop';
+    const request = signed(ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs: stopArgs,
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+    }));
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) return {
+        status, ...cause,
+        ...(missingService ? { serviceStart: {
+          request: { machineId: MACHINE, targetId },
+          response: { protocolVersion: 1, machineId: MACHINE, targetId, status: 'denied', ...cause,
+            snapshot: { v: 1, machineId: MACHINE, updatedAt: 1000, targets: [] } },
+        } } : {}),
+      };
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
+        return { checks: [{ ref: stopArgs.targets[0].ref, ...stopArgs.targets[0].expect, present: true, identityEqual: true, memoryBytes: GB }] };
+      }
+      return boundary(call);
+    });
+    const review = await render(request);
+    await vi.waitFor(() => expect(review.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
+    await review.pressByTestIdAsync('approval-prompt-approve');
+    await vi.waitFor(() => expect(readApproval()).toMatchObject({ status: 'approved' }));
+    const approved = readApproval();
+    const replay = resolveApprovalRequestExecutionInput(approved);
+    expect(replay).toMatchObject({ ok: true, input: stopArgs });
+    const { projectSettledApprovalExecution } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+    const { request: settled } = projectSettledApprovalExecution({
+      request: approved, actionId, dispatchEffectAttempted: true, executedAtMs: Date.now(),
+      exec: { ok: true, result: { status: 'ended', outcomes: [{ ref: 'cHJvYzox', outcome: 'ended', freedBytes: GB }] } },
+    });
+    const receipt = ApprovalRequestV2Schema.parse(settled);
+    expect(receipt.actionArgs).toEqual(stopArgs);
+    await review.unmount();
+    await seed(receipt, 'approval-reloaded');
+    const screen = await render(ApprovalRequestV2Schema.parse(readApproval('approval-reloaded')), false, 'approval-reloaded');
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeTruthy());
     expect(screen.getTextContent()).toContain('resourceProposal.stoppedFreed');
+    expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+    expect(screen.findByTestId('resource-proposal-reopen')).toBeNull();
+    expect(screen.findByTestId('resource-proposal-run')).toBeNull();
     await screen.pressByTestIdAsync('resource-proposal-start-again-cHJvYzox');
     await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(1));
     expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)[0]!.payload).toMatchObject({ machineId: MACHINE, ref: 'cHJvYzox' });
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('resourceProposal.startedAgain'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(message));
+    if (status === 'refused' || status === 'failed') {
+      expect(screen.getTextContent()).not.toContain('resourceProposal.startedAgain');
+      expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeTruthy();
+    } else {
+      expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeNull();
+    }
   });
 
   it('reviews a changed service before Start again from the approval receipt', async () => {
@@ -1435,15 +1894,15 @@ describe('resource proposal card', () => {
     await TokenStorage.removeCredentialsForServerUrl('https://proposal-home.example', { serverId: homeId });
     vi.mocked(Modal.alert).mockClear();
     try {
-      await act(async () => { await expect(hook.getCurrent()!.startAgain!('cHJvYzox')).resolves.toBe(false); });
+      await act(async () => { await expect(hook.getCurrent()!.startAgain!('cHJvYzox')).resolves.toBeNull(); });
     } finally {
       await TokenStorage.setCredentialsForServerUrl('https://proposal-home.example', { serverId: homeId }, credentials);
     }
     expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('approvals.decisionError'));
-    expect(hook.getCurrent()!.startedAgain.has('cHJvYzox')).toBe(false);
+    expect(hook.getCurrent()!.startAgainResults.has('cHJvYzox')).toBe(false);
     expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(0);
-    await act(async () => { expect(await hook.getCurrent()!.startAgain!('cHJvYzox')).toBe(true); });
-    expect(hook.getCurrent()!.startedAgain.has('cHJvYzox')).toBe(true);
+    await act(async () => { expect(await hook.getCurrent()!.startAgain!('cHJvYzox')).toEqual({ status: 'started' }); });
+    expect(hook.getCurrent()!.startAgainResults.get('cHJvYzox')).toEqual({ status: 'started' });
   });
 
   it.each(['machines.processes.stop', 'machines.processes.kill', 'machines.processes.leftBehind.cleanUp'] as const)('checks and approves only the selected %s references', async (actionId) => {
@@ -1472,7 +1931,7 @@ describe('resource proposal card', () => {
   });
 
   it.each([
-    ['a terminal', { kind: 'terminal', terminalId: 'dev' }, 'machineProcesses.kill.workTreeBody'],
+    ['a terminal', { kind: 'terminal', terminalId: 'dev' }, 'machineProcesses.kill.workTreesBody'],
     ['a Session', { kind: 'session', sessionId: 'session-1' }, 'machineProcesses.kill.treeBody'],
   ] as const)('promises a kept conversation only when the tree to kill belongs to a Session (%s)', async (_name, owner, note) => {
     const ref = 'cHJvYzox';
@@ -1485,6 +1944,9 @@ describe('resource proposal card', () => {
       actionArgs: { machineId: MACHINE, tree: true, targets: [{ ref, expect: { level: 'proven', owner } }] },
       executionOriginV1: { ...base.executionOriginV1, actionId } })));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(note));
+    // The card lists any number of processes, so its sentence must stand without a name or a count.
+    const { t: text } = await vi.importActual<typeof import('@/text')>('@/text');
+    expect(text(note)).toContain('Everything it started ends at once.');
   });
 
   it.each([

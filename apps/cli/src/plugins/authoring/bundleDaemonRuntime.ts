@@ -8,6 +8,7 @@ import type { Metafile as EsbuildMetafile } from 'esbuild';
 import semver from 'semver';
 
 import {
+  readStackDaemonArtifact,
   resolveAuthoritativePackagedRuntimeProjectRoot,
   type AuthoritativePackagedRuntimeProjectRoot,
 } from '@/packagedRuntime/authoritativeRuntimeRoot';
@@ -538,6 +539,7 @@ function resolvePluginAuthorBundlerRuntime(params: Readonly<{
       // resolution, but still converge on the same exact physical main file.
       const isSourceRuntime = runtimeAuthority.provenance === 'source-module'
         || runtimeAuthority.provenance === 'source-snapshot';
+      const daemonArtifact = isSourceRuntime ? null : readStackDaemonArtifact(physicalRuntimeRoot);
       if (isSourceRuntime) {
         try {
           const requireFromSourcePackage = createRequire(join(physicalRuntimeRoot, 'package.json'));
@@ -609,7 +611,11 @@ function resolvePluginAuthorBundlerRuntime(params: Readonly<{
             && declaredEsbuildRange !== null
             && isPathInsideRoot(sameInstallNodeModulesRoot, packageRoot)
             && semver.satisfies(String(packageJson.version ?? ''), declaredEsbuildRange);
-          if (!isDirectPackagedDependency && !isSourceDependency && !isSameInstallDependency) {
+          const isDaemonSupportDependency = !!daemonArtifact?.supportArtifactFingerprint
+            && relative(daemonArtifact.artifactsDir, packageRoot) === [
+              'daemon-support', daemonArtifact.supportArtifactFingerprint, 'payload', 'node_modules', 'esbuild',
+            ].join(sep);
+          if (!isDirectPackagedDependency && !isSourceDependency && !isSameInstallDependency && !isDaemonSupportDependency) {
             continue;
           }
           return {

@@ -4,7 +4,7 @@ import axios from '@/api/client/credentialAxios';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { maintainProviderAccountUsageDaySummaries } from './dailySummaryPersistence';
-import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySummaryBasisDigest, openProviderAccountUsageDaySummaryV1,
+import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySummaryBasisDigest, deriveProviderAccountUsageDayQuotaHistoryV1, openProviderAccountUsageDaySummaryV1,
   sealProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } from './persistence';
 import { logger } from '@/ui/logger';
@@ -363,6 +363,168 @@ describe('key-holding quota summary maintenance', () => {
         { phase: 'daily_summary', reason: 'authority_unavailable', writtenDays: 0 }]]);
     } finally { post.mockRestore(); get.mockRestore(); warning.mockRestore(); parse.mockRestore(); }
   });
+  it('protects the first reset reading from deletion until its predecessor can be opened', async () => {
+    const day = 86_400_000;
+    const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+    const recordId = buildProviderAccountUsageRecordId(recordKey);
+    const sample = (at: number, used: number, resetsAt: number): ProviderAccountUsageSnapshotV1 => ({
+      v: 1, recordId, recordKey, providerId: 'test', accountSubject: { kind: 'providerSubject', id: 'account' },
+      observedAtMs: at, fetchedAtMs: at, staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+      meters: [{ meterId: 'hour', label: 'Hourly', used, limit: 100, remaining: 100 - used, utilizationPct: used,
+        resetsAt, windowDurationMs: 1000, unit: 'requests', status: 'ok', details: {} }],
+    });
+    const before = sample(day - 100, 80, day);
+    const first = sample(day + 100, 5, day + 1000);
+    const last = { ...sample(day + 200, 5, day + 1000), state: 'error_last_known_good' as const };
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const randomBytes = (n: number) => new Uint8Array(n).fill(3);
+    const crypto = { material, randomBytes, writePolicy: predecessorUsageWritePolicy };
+    const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
+    const beforeSummary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, snapshots: [before] });
+    const complete = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, snapshots: [first, last], precedingSnapshot: before });
+    const resets = (summary: typeof complete) => summary.windows.flatMap(window => window.resets);
+    expect(resets(complete)).toEqual([{ resetAtMs: day, usedBeforeReset: 80 }]);
+    expect(complete.windows[0]?.lastSnapshot).toEqual(last);
+
+    let predecessorReadable = false;
+    let persisted: ReturnType<typeof ProviderAccountUsageDaySummaryWriteV1Schema.parse> | undefined;
+    let detail = [first, last].map(snapshot => ({ id: String(snapshot.fetchedAtMs), observedAtMs: snapshot.fetchedAtMs,
+      record: { content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({ ...crypto, snapshot }).ciphertext },
+        metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: 1000, status: 'ok' }, sources: [] } }));
+    const sweep = () => {
+      // Home can delete this day's detail only after accepting coverage.
+      if (persisted?.payload.coverage.observationCount === detail.length) detail = [];
+    };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({
+      status: 200, data: String(url).includes('/day-summaries') ? {
+        summaries: persisted ? [{ dayStartAtMs: day, payload: persisted.payload }] : [],
+        missingDays: persisted ? [] : [{
+          dayStartAtMs: day, coverage: { observationCount: detail.length,
+            frontier: { id: String(last.fetchedAtMs), observedAtMs: last.fetchedAtMs } },
+          precedingSummary: { dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null },
+            content: predecessorReadable ? sealProviderAccountUsageDaySummaryV1({ ...crypto, summary: beforeSummary })
+              : { t: 'encrypted', c: 'unavailable-predecessor' } } },
+        }],
+      } : { entries: detail, nextCursor: null },
+    }));
+    const put = vi.spyOn(axios, 'put').mockImplementation(async (_url, body) => {
+      persisted = ProviderAccountUsageDaySummaryWriteV1Schema.parse(body);
+      return { status: 200, data: { success: true } };
+    });
+    const maintain = () => maintainProviderAccountUsageDaySummaries({
+      ...crypto, token: 'token', recordId, accountMode: 'e2ee', nowMs: day + 300,
+    });
+    try {
+      const firstPass = await maintain();
+      sweep();
+      expect.soft(firstPass).toMatchObject({ status: 'partial', days: 0 });
+      expect.soft(detail).toHaveLength(2);
+      predecessorReadable = true;
+      await maintain();
+      sweep();
+      expect(detail).toHaveLength(0);
+      expect(resets(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, accountMode: 'e2ee',
+        material, content: persisted!.payload.content }))).toEqual(resets(complete));
+    } finally { get.mockRestore(); put.mockRestore(); }
+  });
+
+  it.each([
+    { scenario: 'three normal days', firstDayLostWitness: false, dayCount: 3 },
+    { scenario: 'one dependent day followed by a normal day', firstDayLostWitness: true, dayCount: 2 },
+  ])('condenses independent days after an unreadable predecessor: $scenario', async ({ firstDayLostWitness, dayCount }) => {
+    const day = 86_400_000;
+    const halfDay = day / 2;
+    const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+    const recordId = buildProviderAccountUsageRecordId(recordKey);
+    const sample = (at: number, used: number, resetsAt: number, state: ProviderAccountUsageSnapshotV1['state'] = 'loaded_data'): ProviderAccountUsageSnapshotV1 => ({
+      v: 1, recordId, recordKey, providerId: 'test', accountSubject: { kind: 'providerSubject', id: 'account' },
+      observedAtMs: at, fetchedAtMs: at, staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state,
+      meters: [{ meterId: 'requests', label: 'Requests', used, limit: 100, remaining: 100 - used, utilizationPct: used,
+        resetsAt, windowDurationMs: halfDay, unit: 'requests', status: 'ok', details: {} }],
+    });
+    const before = sample(day - 100, 80, day);
+    const days = Array.from({ length: dayCount }, (_, index) => {
+      const start = (index + 1) * day;
+      return { start, snapshots: [
+        sample(start + 100, 5, start + halfDay),
+        sample(start + halfDay - 100, 40 + index, start + halfDay,
+          index === 0 && firstDayLostWitness ? 'error_last_known_good' : 'loaded_data'),
+        sample(start + halfDay + 100, 10, start + day),
+        sample(start + day - 100, 60 + index, start + day),
+      ] };
+    });
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const randomBytes = (n: number) => new Uint8Array(n).fill(3);
+    const crypto = { material, randomBytes, writePolicy: predecessorUsageWritePolicy };
+    const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
+    const beforeSummary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, snapshots: [before] });
+    const resets = (history: Parameters<typeof deriveProviderAccountUsageDayQuotaHistoryV1>[0]) =>
+      deriveProviderAccountUsageDayQuotaHistoryV1(history).flatMap(summary => summary.windows.flatMap(window => window.resets))
+        .sort((left, right) => left.resetAtMs - right.resetAtMs);
+    const complete = resets({ recordId, snapshots: [before, ...days.flatMap(day => day.snapshots)] });
+    expect(complete).toEqual(days.flatMap(({ start }, index) => [
+      { resetAtMs: start, usedBeforeReset: index === 0 ? 80 : 59 + index },
+      ...(index === 0 && firstDayLostWitness ? [] : [{ resetAtMs: start + halfDay, usedBeforeReset: 40 + index }]),
+    ]));
+    if (!firstDayLostWitness) {
+      // Check the chart reconstruction even when the maintenance writer withholds coverage.
+      const summaries = days.map(({ start, snapshots }) => buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: start, snapshots }));
+      expect(resets({ recordId, snapshots: [], summaries: [beforeSummary, ...summaries] })).toEqual(complete);
+    }
+
+    let predecessorReadable = false;
+    const persisted = new Map<number, ReturnType<typeof ProviderAccountUsageDaySummaryWriteV1Schema.parse>>();
+    const pending = new Map(days.map(({ start, snapshots }) => [start, snapshots.map(snapshot => ({
+      id: String(snapshot.fetchedAtMs), observedAtMs: snapshot.fetchedAtMs,
+      record: { content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({ ...crypto, snapshot }).ciphertext },
+        metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: 1000, status: 'ok' }, sources: [] },
+    }))]));
+    const sweep = () => {
+      for (const [start, detail] of pending) {
+        if (persisted.get(start)?.payload.coverage.observationCount === detail.length) pending.delete(start);
+      }
+    };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).includes('/day-summaries')) return { status: 200, data: {
+        summaries: [...persisted.values()].map(({ dayStartAtMs, payload }) => ({ dayStartAtMs, payload })),
+        missingDays: [...pending].map(([dayStartAtMs, detail]) => ({
+          dayStartAtMs, coverage: { observationCount: detail.length, frontier: {
+            id: detail.at(-1)!.id, observedAtMs: detail.at(-1)!.observedAtMs,
+          } },
+          precedingSummary: { dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null },
+            content: predecessorReadable ? sealProviderAccountUsageDaySummaryV1({ ...crypto, summary: beforeSummary })
+              : { t: 'encrypted', c: 'unavailable-predecessor' } },
+          },
+        })),
+      } };
+      const query = JSON.parse(new URL(String(url)).searchParams.get('query')!) as { history: { range: { startAtMs: number } } };
+      return { status: 200, data: { entries: pending.get(query.history.range.startAtMs), nextCursor: null } };
+    });
+    const put = vi.spyOn(axios, 'put').mockImplementation(async (_url, body) => {
+      const write = ProviderAccountUsageDaySummaryWriteV1Schema.parse(body);
+      persisted.set(write.dayStartAtMs, write);
+      return { status: 200, data: { success: true } };
+    });
+    const maintain = () => maintainProviderAccountUsageDaySummaries({
+      ...crypto, token: 'token', recordId, accountMode: 'e2ee', nowMs: (dayCount + 1) * day,
+    });
+    try {
+      expect.soft(await maintain()).toEqual({ status: 'partial', days: dayCount - Number(firstDayLostWitness),
+        unavailableDays: [{ dayStartAtMs: 0, reason: 'content_unavailable' }],
+      });
+      sweep();
+      expect.soft([...pending.keys()]).toEqual(firstDayLostWitness ? [day] : []);
+      predecessorReadable = true;
+      expect(await maintain()).toEqual({ status: 'written', days: Number(firstDayLostWitness) });
+      sweep();
+      expect(pending.size).toBe(0);
+      const summaries = [...persisted.values()].map(({ dayStartAtMs, payload }) => openProviderAccountUsageDaySummaryV1({
+        recordId, dayStartAtMs, accountMode: 'e2ee', material, content: payload.content,
+      }));
+      expect(resets({ recordId, snapshots: [], summaries: [beforeSummary, ...summaries] })).toEqual(complete);
+    } finally { get.mockRestore(); put.mockRestore(); }
+  });
+
   it('retains an unreadable old day while summarizing later days that can be opened', async () => {
     const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
     const recordId = buildProviderAccountUsageRecordId(recordKey);

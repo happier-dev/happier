@@ -18,10 +18,11 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { connectedAccountUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
-  readOpenCodeAccountChoice,
+  readOpenCodeAccountCliGeneration,
+  resolveOpenCodeAccountCliGeneration,
   resolveOpenCodeBackendMode,
+  resolveOpenCodeSessionCliGeneration,
   resolveOpenCodeStart,
-  type OpenCodeStart,
   type OpenCodeBackendModeInput,
 } from './mode.js';
 import {
@@ -48,6 +49,7 @@ import { readOpenCodeServerEndpoint } from './server/endpoint.js';
 import {
   buildOpenCodeAgentRuntimeDescriptorV1,
   readCanonicalOpenCodeAgentRuntimeDescriptorV1,
+  type BuildOpenCodeAgentRuntimeDescriptorParams,
 } from '../identity/runtimeDescriptor.js';
 
 export {
@@ -98,6 +100,7 @@ function readOpenCodeModeSelection(
   return {
     runtimeDescriptorV1: request.runtimeDescriptorV1,
     configuredBackendMode: request.configuration?.options.opencodeBackendMode?.value,
+    configuration: request.configuration,
     env: request.launchEnvironment?.values,
   };
 }
@@ -110,21 +113,44 @@ function readOpenCodeSystemToolId(
   );
 }
 
-/** A conversation that names no OpenCode version opens on the one its Account chose. */
-async function withOpenCodeAccountCliGeneration<
+function withOpenCodeRuntimeDescriptor(
+  source: AgentSessionOpenRequest['runtimeDescriptorV1'],
+  params: BuildOpenCodeAgentRuntimeDescriptorParams,
+) {
+  const descriptor = buildOpenCodeAgentRuntimeDescriptorV1(params);
+  const existing = source && readCanonicalOpenCodeAgentRuntimeDescriptorV1(source) ? source : undefined;
+  return { ...existing, ...descriptor, agent: { ...existing?.agent, ...descriptor.agent } };
+}
+
+/** A local Session reuses the tool that opened its store until its saved choice changes. */
+async function withOpenCodeCliGeneration<
   Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
 >(request: Request, settings: AgentSessionRuntimeContext['services']['settings']): Promise<Request> {
   const { configuration } = request;
-  if (configuration?.options.opencodeCliGeneration) return request;
-  const value = await readOpenCodeAccountChoice(settings, account => account.get('opencodeCliGeneration'), null);
-  if (value !== 'stable' && value !== 'v2') return request;
-  // "Stable" names the command Happier launches; a server the person runs is asked which version it is.
-  if (value === 'stable' && resolveOpenCodeBackendMode(readOpenCodeModeSelection(request)) === 'server'
-    && readOpenCodeServerEndpoint({}, { env: request.launchEnvironment?.values, configuration,
-      runtimeDescriptorV1: 'runtimeDescriptorV1' in request ? request.runtimeDescriptorV1 : undefined }).mode === 'external-attach') return request;
+  const configured = configuration?.options.opencodeCliGeneration;
+  const selection = readOpenCodeModeSelection(request);
+  const backendMode = resolveOpenCodeBackendMode(selection);
+  const externalAttach = backendMode === 'server'
+    && readOpenCodeServerEndpoint({}, selection).mode === 'external-attach';
+  const retained = readCanonicalOpenCodeAgentRuntimeDescriptorV1(selection.runtimeDescriptorV1);
+  const localSession = 'sessionId' in request && backendMode === 'server' && !externalAttach;
+  if (!localSession && configured) return request;
+  const generation = localSession ? resolveOpenCodeSessionCliGeneration(configured, retained) : undefined;
+  const value = generation?.cliGeneration
+    ?? (!externalAttach && !localSession ? retained?.cliGeneration : undefined)
+    ?? resolveOpenCodeAccountCliGeneration(await readOpenCodeAccountCliGeneration(settings), externalAttach);
+  if (value === undefined) return request;
   const unset = { value: null, updatedAtMs: 0 };
-  return { ...request, configuration: { ...(configuration ?? { mode: unset, model: unset, permissionIntent: unset }),
-    options: { ...configuration?.options, opencodeCliGeneration: { value, updatedAtMs: 0 } } } };
+  return {
+    ...request,
+    ...(!localSession || generation?.cliGeneration === undefined ? {} : {
+      runtimeDescriptorV1: withOpenCodeRuntimeDescriptor(request.runtimeDescriptorV1, {
+        backendMode, providerSessionId: retained?.providerSessionId, ...generation,
+      }),
+    }),
+    configuration: { ...(configuration ?? { mode: unset, model: unset, permissionIntent: unset }),
+      options: { ...configuration?.options, opencodeCliGeneration: { value, updatedAtMs: configured?.updatedAtMs ?? 0 } } },
+  };
 }
 
 function withOpenCodeConfigLaunchEnvironment<
@@ -156,7 +182,7 @@ function withOpenCodeConfigLaunchEnvironment<
   const values = buildOpenCodeConfigLaunchEnvironment(
     { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}', ...(inheritedContent === undefined ? {} : {
       OPENCODE_CONFIG_CONTENT: mergeOpenCodeConfigContent([OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
-        withoutOpenCodePermissionRules(readOpenCodeConfigPart(inheritedContent))]) }) },
+        withoutOpenCodePermissionRules(providerConfig ?? readOpenCodeConfigPart(inheritedContent))]) }) },
     // OpenCode reads its default Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
     [...(inheritedContent === undefined ? [OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG] : []), { permission, agent: { build: { permission } } }],
   );
@@ -217,16 +243,18 @@ async function openOpenCodeConversation(
     if (prepared.isInvalidated()) {
       throw connectedAccountUnavailable(context.signal);
     }
-    const launch = await withOpenCodeAccountCliGeneration(prepared.request, context.services.settings);
+    const launch = await withOpenCodeCliGeneration(prepared.request, context.services.settings);
     const mode = resolveOpenCodeBackendMode(readOpenCodeModeSelection(launch));
     const providerConfig = mode === 'acp'
-      ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values) : undefined;
+      ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values, launch.configuration?.options) : undefined;
     const openAcp = mode === 'acp' ? createAcpConversationOpener((request) => ({
       options: openCodeAcpOptions(request, prepared.catalogConfidence, providerConfig?.model),
       request: withOpenCodeConfigLaunchEnvironment(request, providerConfig),
     })) : null;
+    const serverOptions = { hasSelectedAccount: prepared.hasSelectedAccount,
+      catalogConfidence: prepared.catalogConfidence, bindActiveSkillsReader };
     if ('runId' in launch && 'executionRun' in context) {
-      const runtime = openAcp ? await openAcp(launch, context) : await openOpenCodeServerConversation(launch, context);
+      const runtime = openAcp ? await openAcp(launch, context) : await openOpenCodeServerConversation(launch, context, serverOptions);
       return prepared.bindExecutionRun(runtime);
     }
     if (!('sessionId' in launch) || 'executionRun' in context) {
@@ -238,7 +266,7 @@ async function openOpenCodeConversation(
     }
     const runtime = openAcp
       ? withOpenCodeProviderRequestBodySupport(await openAcp(launch, context), providerConfig, false)
-      : await openOpenCodeServerConversation(launch, context, bindActiveSkillsReader, prepared.catalogConfidence);
+      : await openOpenCodeServerConversation(launch, context, serverOptions);
     const boundSession = prepared.bindSession(runtime);
     return {
       ...boundSession,
@@ -299,35 +327,31 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
       transcriptIdentity: openCodeTranscriptIdentityCodec,
       ...controlsOwner.sessions,
       async resolveTerminalPresentation(selection, context) {
-        const modeSelection = readOpenCodeModeSelection(selection);
-        // A start that names its OpenCode server has chosen server mode.
-        const start: OpenCodeStart = selection.configuration?.options.opencodeServerBaseUrl?.value
-          ? { backendMode: resolveOpenCodeBackendMode(modeSelection) }
-          : await resolveOpenCodeStart(modeSelection, { ...context, needsManagedServer: selection.needsManagedServer });
-        const { backendMode } = start;
+        const { backendMode, serverBaseUrl } = await resolveOpenCodeStart(
+          readOpenCodeModeSelection(selection),
+          { ...context, needsManagedServer: selection.needsManagedServer },
+        );
         const source = selection.runtimeDescriptorV1?.agentId === 'opencode'
           ? selection.runtimeDescriptorV1
           : undefined;
-        const endpoint = backendMode === 'server' ? readOpenCodeServerEndpoint({}, {
-          configuration: selection.configuration,
-          env: selection.launchEnvironment?.values,
-          runtimeDescriptorV1: source,
-        }) : undefined;
-        const serverBaseUrl = endpoint?.mode === 'external-attach' ? endpoint.baseUrl : start.serverBaseUrl;
-        const attach = serverBaseUrl ? buildOpenCodeAgentRuntimeDescriptorV1({
-          backendMode,
-          providerSessionId: readCanonicalOpenCodeAgentRuntimeDescriptorV1(source)?.providerSessionId,
-          serverBaseUrl,
-          serverBaseUrlExplicit: true,
-        }) : undefined;
+        const retained = readCanonicalOpenCodeAgentRuntimeDescriptorV1(source);
+        const generation = backendMode === 'server' && !serverBaseUrl
+          ? resolveOpenCodeSessionCliGeneration(selection.configuration?.options.opencodeCliGeneration, retained)
+          : undefined;
+        const runtimeDescriptor = serverBaseUrl || generation?.cliGeneration
+          ? withOpenCodeRuntimeDescriptor(source, {
+              backendMode,
+              providerSessionId: retained?.providerSessionId,
+              ...generation,
+              serverBaseUrl,
+              serverBaseUrlExplicit: Boolean(serverBaseUrl),
+            })
+          : { ...source, v: 1 as const, agentId: 'opencode', agent: { ...source?.agent, backendMode } };
         const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);
         return {
           kind: backendMode === 'server' ? 'provider_attach' : 'none',
           ...(backendMode === 'server' ? { startingMode } : {}),
-          runtimeDescriptorV1: {
-            ...source, v: 1, agentId: 'opencode',
-            agent: { ...source?.agent, ...attach?.agent, backendMode },
-          },
+          runtimeDescriptorV1: runtimeDescriptor,
           environmentOverlay: { HAPPIER_OPENCODE_BACKEND_MODE: backendMode },
         };
       },

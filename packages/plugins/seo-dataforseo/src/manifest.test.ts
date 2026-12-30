@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoAiVisibilityResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { PluginActionContributionV2Schema } from '../../../protocol/src/plugins/actions/v2.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
@@ -150,11 +150,13 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
     const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
         services: { ...services, actions: { execute } as never } });
     try {
-        await expect(host.invokeAction('ai/visibility', { credentialRef, ...locale, domain: 'example.test',
-            queries: ['best tool', 'which tool', 'any tool'], platform: 'google' })).resolves.toMatchObject({
+        const answer = await host.invokeAction('ai/visibility', { credentialRef, ...locale, domain: 'example.test',
+            queries: ['best tool', 'which tool', 'any tool'], platform: 'google' });
+        expect(answer).toMatchObject({
             successfulRuns: 2, mentionRate: 0.5,
             saved: saving === 'saved' ? { artifactId: 'ai-mentions' } : { error: 'artifact_unavailable' },
         });
+        expect(dataForSeoAiVisibilityResult.safeParse(answer).success).toBe(true);
         expect(request).toHaveBeenCalledTimes(3);
         if (saving === 'refused') return;
         expect(documents).toEqual([{ header: { kind: 'markdown', title: 'AI mentions · example.test' }, body: expect.any(String) }]);
@@ -162,6 +164,91 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
         expect(body).toContain('1 of 2 measured questions (50%)');
         expect(body).toContain('- best tool: 0 mentions');
         expect(body).toContain('- which tool: 2 mentions');
-        expect(body).toContain('- any tool: not measured (invalid_provider_response)');
+        expect(body).toContain('- any tool: not measured: DataForSEO sent an answer that could not be read');
+    } finally { await host.dispose(); }
+});
+
+it('keeps the paid answers when the credit runs out in the middle and asks nothing more', async () => {
+    const { services, request } = boundaries([]);
+    let creditAfter = 5;
+    request.mockImplementation(async () => {
+        if (creditAfter-- === 0) return { status: 402, headers: {}, body: new Uint8Array() };
+        // The answers already on their way arrive after the refusal.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return task([{ total_count: 2 }]);
+    });
+    const save = vi.fn(async () => ({ artifactId: 'ai-mentions' }));
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
+        services: { ...services, actions: { execute: save } as never } });
+    const queries = Array.from({ length: 9 }, (_, index) => 'question ' + index);
+    const input = { credentialRef, ...locale, domain: 'example.test', queries, platform: 'google' };
+    try {
+        const answer = dataForSeoAiVisibilityResult.parse(await host.invokeAction('ai/visibility', input));
+        expect(answer).toMatchObject({ successfulRuns: 5, saved: { artifactId: 'ai-mentions' } });
+        expect(answer.runs).toEqual(queries.map((query, index) => index < 5 ? { query, mentions: 2, status: 'measured' }
+            : { query, status: 'failed', code: 'insufficient_balance' }));
+        expect(request).toHaveBeenCalledTimes(6);
+
+        creditAfter = 0;
+        await expect(host.invokeAction('ai/visibility', { ...input, queries: ['question'] })).rejects.toMatchObject({ code: 'insufficient_balance' });
+        expect(save).toHaveBeenCalledOnce();
+    } finally { await host.dispose(); }
+});
+
+it('records live Google Overview citations, absence and failure through the paid Action', async () => {
+    // Relevant fields from DataForSEO's Google Organic Live Advanced response example.
+    const reference = { type: 'ai_overview_reference', source: 'lindasbakery.com', domain: 'www.lindasbakery.com',
+        url: 'https://www.lindasbakery.com/', title: "Linda's Bakery", text: null };
+    const overview = { type: 'ai_overview', asynchronous_ai_overview: false,
+        items: [{ type: 'ai_overview_element', references: [reference] }], references: [reference] };
+    const organic = { type: 'organic', domain: reference.domain, url: reference.url };
+    const { services, materialize, request } = boundaries([
+        [{ items: [organic, overview] }],
+        [{ items: [organic] }],
+        [{ items: [{ ...overview, references: null, items: [{ type: 'ai_overview_element', references: [{
+            ...reference, domain: 'notlindasbakery.com', url: 'https://notlindasbakery.com/',
+        }] }] }] }],
+        [{ items: [{ ...overview, asynchronous_ai_overview: true, items: null, references: null }] }],
+    ]);
+    const save = vi.fn(async (_action: unknown, _input: unknown) => ({ artifactId: 'live-overview' }));
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
+        services: { ...services, actions: { execute: save } as never } });
+    try {
+        const actionId = 'ai/google-overviews';
+        const queries = ['bakery', 'cakes', 'bread', 'pastry'];
+        const result = await host.invokeAction(actionId, { credentialRef, ...locale, domain: 'lindasbakery.com', queries });
+        expect(result).toMatchObject({
+            provider: 'dataforseo', surface: 'google_ai_overview', ...locale, domain: 'lindasbakery.com',
+            cited: 1, successful: 3, total: 4, saved: { artifactId: 'live-overview' },
+            observations: [
+                { query: 'bakery', status: 'shown', citedPages: [reference.url] },
+                { query: 'cakes', status: 'not_shown' },
+                { query: 'bread', status: 'shown', citedPages: [] },
+                { query: 'pastry', status: 'failed', code: 'invalid_provider_response' },
+            ],
+        });
+        const contribution = PluginActionContributionV2Schema.parse(manifest.contributes.actions!.find(action => action.id === actionId));
+        expect(contribution).toMatchObject({
+            confirmation: { body: { fallback: expect.stringContaining('$0.006') } },
+            surfaces: expect.arrayContaining(['ui', 'agent']),
+        });
+        expect(pluginActionRequiresPresentUserIntent(contribution, 'agent')).toBe(true);
+        expect(pluginActionRequiresPresentUserIntent(contribution, 'ui')).toBe(true);
+        expect(materialize).toHaveBeenCalledOnce();
+        expect(request.mock.calls.map(([call]) => [new URL(call.url).pathname, JSON.parse(new TextDecoder().decode(call.body))]))
+            .toEqual(queries.map(keyword => ['/v3/serp/google/organic/live/advanced', [{
+                keyword, location_code: 2840, language_code: 'en', depth: 10, load_async_ai_overview: true,
+            }]]));
+        expect(save).toHaveBeenCalledExactlyOnceWith('artifact.create', {
+            header: expect.objectContaining({ kind: 'seo.ai-overview.v1', aiOverview: expect.objectContaining({
+                ...locale, domain: 'lindasbakery.com', cited: 1, successful: 3, total: 4,
+            }) }),
+            body: expect.stringContaining(`(<${reference.url}>)`),
+        }, { signal: expect.any(AbortSignal) });
+        const { body } = save.mock.calls[0]![1] as { body: string };
+        expect(body).toContain('United States · English');
+        expect(body).toContain('Cited for 1 of 3 measured queries. 1 query could not be measured.');
+        expect(body).toContain('- pastry: not measured: DataForSEO sent an answer that could not be read');
+        expect(body).not.toMatch(/invalid_provider_response|2840|T\d{2}:\d{2}:/);
     } finally { await host.dispose(); }
 });

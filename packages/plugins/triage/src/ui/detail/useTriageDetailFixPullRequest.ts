@@ -17,7 +17,7 @@ import { TriagePullRequestStatusResultV1Schema } from '@happier-dev/triage-proto
 import type { TriageListRowV1 } from '../../projection/listWindow.js';
 import { sameTriageEntryRefV1 } from '../state/surface.js';
 import { readTriageSelectedObservationV1, type TriageSelectedObservationV1 } from '../window/selectedObservation.js';
-import { TriageReobserveEntryResultV1Schema, TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 } from '../../actions/reobserveEntryProtocol.js';
+import { readTriageExactEntryObservation } from '../../actions/reobserveEntryProtocol.js';
 import { TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1 } from '../../actions/entryDetailProtocol.js';
 import type { TriageDetailSourceMountV1 } from './body.js';
 import type { TriageFixPullRequestPickV1 } from './fixPullRequests.js';
@@ -66,20 +66,18 @@ export async function readTriageExactFixPullRequest(
   options?: PluginCancellationOptions,
 ): Promise<TriageSelectedObservationV1 | null> {
   if (candidate.sourceContext === undefined) return null;
-  const result = TriageReobserveEntryResultV1Schema.parse(await host.executeAction(TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
-    { v: 1, entryRef: candidate.entryRef, ...candidate.sourceContext }, options));
-  if (result.kind !== 'observed' || !sameTriageEntryRefV1(result.entryRef, candidate.entryRef)
-    || result.observation.sourceInstanceId !== candidate.sourceContext.sourceInstanceId || result.observation.outcome.kind !== 'present') return null;
-  const { outcome, observedAtMs, sourceInstanceId } = result.observation;
+  const exact = await readTriageExactEntryObservation(host, candidate.entryRef, candidate.sourceContext, options);
+  if (exact === null) return null;
+  const { entryRef, outcome, observedAtMs, sourceInstanceId } = exact;
   return { sourceInstanceId,
     ...(candidate.sourceContext.sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId: candidate.sourceContext.sourceInstanceRowId }),
-    observation: { entryRef: result.entryRef, observedAtMs,
+    observation: { entryRef, observedAtMs,
     locator: outcome.locator, snapshot: outcome.snapshot, viewer: outcome.viewer,
     ...(outcome.sourceUpdatedAtMs === undefined ? {} : { sourceUpdatedAtMs: outcome.sourceUpdatedAtMs }) } };
 }
 
-/** One mounted off-page snapshot and status read, belonging to this Account and exact admitted candidate. */
-export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1 | null): TriageSelectedObservationV1 | null {
+/** The off-page snapshot and status read, belonging to this Account and exact admitted candidate. */
+export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1 | null, refreshGeneration?: number): TriageSelectedObservationV1 | null {
   const host = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
   const [settled, setSettled] = useState<Readonly<{
@@ -110,9 +108,14 @@ export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1
       if (!controller.signal.aborted) setSettled({ owner, host, candidate, selected });
     }).catch(() => { if (!controller.signal.aborted) setSettled({ owner, host, candidate, selected: null }); });
     return () => controller.abort();
-  }, [candidate, host, owner]);
+  }, [candidate, host, owner, refreshGeneration]);
   // Read ingress retains equal candidate identity; a new reference carries new admitted authority/evidence.
   return settled !== null && settled.owner === owner && settled.host === host && settled.candidate === candidate ? settled.selected : null;
+}
+
+function matchesFixPullRequest(candidate: TriageFixPullRequestV1, selected: TriageSelectedObservationV1): boolean {
+  return sameTriageEntryRefV1(candidate.entryRef, selected.observation.entryRef)
+    && (candidate.sourceContext === undefined || candidate.sourceContext.sourceInstanceId === selected.sourceInstanceId);
 }
 
 export function useTriageFixPullRequestNavigationBinding(
@@ -121,8 +124,7 @@ export function useTriageFixPullRequestNavigationBinding(
 ): TriageDetailFixPullRequestNavigationV1 | null {
   const host = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
-  const matches = candidate !== null && selected !== null && sameTriageEntryRefV1(candidate.entryRef, selected.observation.entryRef)
-    && (candidate.sourceContext === undefined || candidate.sourceContext.sourceInstanceId === selected.sourceInstanceId);
+  const matches = candidate !== null && selected !== null && matchesFixPullRequest(candidate, selected);
   const observation = matches ? selected?.observation : undefined;
   // Native associations already admit their connection; an off-page snapshot supplies content, not navigation authority.
   const sourceInstanceId = candidate?.sourceContext?.sourceInstanceId ?? (matches ? selected?.sourceInstanceId : undefined);
@@ -191,12 +193,13 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
 
   const primary = state?.kind === 'ready' ? state.primary : null;
   const primaryRow = primary === null ? null : findRow(rows, primary.entryRef);
-  const offPage = useTriageOffPageFixPullRequest(primaryRow === null ? primary : null);
-  const selected = useMemo(
-    () => primaryRow !== null ? readTriageSelectedObservationV1(primaryRow)
-      : offPage,
-    [offPage, primaryRow],
-  );
+  const selectedFromRow = useMemo(() => {
+    if (primary === null || primaryRow === null) return null;
+    const observed = readTriageSelectedObservationV1(primaryRow);
+    return observed !== null && matchesFixPullRequest(primary, observed) ? observed : null;
+  }, [primary, primaryRow]);
+  const offPage = useTriageOffPageFixPullRequest(selectedFromRow === null ? primary : null, input.refreshGeneration);
+  const selected = selectedFromRow ?? offPage;
   const detailSource = useMemo(() => (
     primary === null || selected === null
       ? null

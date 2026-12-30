@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
+import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
+
+import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
+    renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
+
+const day = 86_400_000;
+const start = Date.UTC(2026, 1, 23);
+const source = { viewRef: { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } }, granularity: 'day' as const };
+const value: ViewCheckValue = { side: 'below', limit: 50, title: 'Baskets below 50', sendTo: [], when: defaultCheckSchedule('day'), care: AT_ONCE,
+    message: buildCheckMessage(number => `${number}. You wanted to know below 50.`, 'Value') };
+const readings = (values: readonly number[], counts?: readonly number[]) => ({
+    series: { periods: values.map((entry, index) => ({ period: { from: start + index * day, to: start + (index + 1) * day }, value: entry,
+        ...(counts ? { sampleCount: counts[index]! } : {}) })), provenance: { queryRef: { rowId: 'baskets' }, completeness: { complete: true } } },
+    previewRange: { from: start, to: start + values.length * day },
+});
+const saved = (check: ViewCheckValue): WorkflowTriggerSetV1 => {
+    const built = buildViewCheckWrite(source, check, 'machine-1');
+    if (!built.ready) throw new Error(built.missing);
+    return { automationId: 'check-1', revision: 1, enabled: true, health: 'available', target: built.write.target, project: built.write.project,
+        triggers: [{ ...built.write.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
+};
+
+describe('a check of a saved Data View', () => {
+    it('saves the checked View as the notification destination', () => {
+        const set = saved(value);
+        expect(set.target).toMatchObject({ definition: { blocks: [expect.anything(), { input: {
+            open: { kind: 'literal', value: { kind: 'data_view', artifactId: 'view-1', revision: 2 } },
+        } }] } });
+    });
+
+    it('opens a saved check with the same sentence, message and schedule', () => {
+        const [record] = readViewChecks([saved(value)], 'view-1');
+        expect(record).toMatchObject({ kind: 'window', triggerId: 'trigger-1', machineId: 'machine-1', value });
+        expect(readViewChecks([saved(value)], 'view-2')).toEqual([]);
+    });
+
+    it('leaves a check somebody added a step to for the trigger window', () => {
+        const set = saved(value);
+        if (set.target?.kind !== 'inline') throw new Error('Expected steps');
+        const notice = set.target.definition.blocks[1]!;
+        const changed = { ...set, target: { ...set.target, definition: { ...set.target.definition, blocks: [...set.target.definition.blocks, { ...notice, id: 'again' }] } } };
+        expect(readViewChecks([changed], 'view-1')).toMatchObject([{ kind: 'other', triggerId: 'trigger-1' }]);
+    });
+
+    it('opens a check of the Home with its rule and times, and leaves what it can’t show to the trigger window', () => {
+        const built = buildHomeCheckWrite(value);
+        if (!built.ready) throw new Error(built.missing);
+        expect(built.trigger).toMatchObject({ schedule: { kind: 'cron', timezone: 'UTC' } });
+        const set = { automationId: 'home-1', revision: 1, enabled: true, health: 'available', hostedDataViewArtifactId: 'view-1',
+            observationOnly: { kind: 'observationOnly', brokerDelivery: {}, brokerDeliveryReview: 'review' },
+            triggers: [{ ...built.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
+        const read = (delivery: HostedDataViewAutomationDelivery | null) => readViewChecks([set], 'view-1', () => delivery);
+        expect(read(built.delivery)).toMatchObject([{ kind: 'window', looker: 'home', triggerId: 'trigger-1', value: { side: 'below', limit: 50, care: AT_ONCE } }]);
+        expect(readViewCheckLimits([set], 'view-1', () => built.delivery)).toEqual([{ automationId: 'home-1', enabled: true, side: 'below', limit: 50 }]);
+        expect(read({ kind: 'alert', condition: {
+            kind: 'anomaly', series: built.delivery.condition.series, cooldownMs: day,
+            robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'weekday',
+        } })).toMatchObject([{ kind: 'other' }]);
+        // An encrypted Account's list can't say what it sends; the window opens it.
+        expect(read(null)).toMatchObject([{ kind: 'sealed' }]);
+        expect(readViewChecks([set], 'view-1')).toHaveLength(1);
+        expect(readViewChecks([set], 'view-2')).toEqual([]);
+    });
+
+    it('asks the Home for no more than one look in fifteen minutes', () => {
+        const every = (minutes: number) => buildHomeCheckWrite({ ...value, when: { kind: 'schedule', schedule: null, expression: '', timezone: null, everyMs: minutes * 60_000 } });
+        expect(every(14)).toMatchObject({ missing: 'too_often' });
+        expect(every(15)).toMatchObject({ ready: true });
+    });
+
+    it('names what is missing', () => {
+        expect(buildViewCheckWrite(source, { ...value, limit: null }, null)).toMatchObject({ missing: 'limit' });
+        expect(buildViewCheckWrite(source, value, null)).toMatchObject({ missing: 'machine' });
+    });
+
+    it('tells once per breach, and again only after a normal day', () => {
+        const told = readCheckDays(readings([60, 48, 47, 46, 62, 49, 70]), 'below', 50).told;
+        expect(told.map(entry => entry.value)).toEqual([48, 49]);
+        expect(readCheckDays(readings([60, 50, 60]), 'below', 50).told).toEqual([]);
+    });
+
+    it('waits for days in a row, passes over days with too small a count, and tells right away at the second limit', () => {
+        const values = [60, 48, 60, 48, 47, 39, 38, 62];
+        const told = (care: Partial<typeof AT_ONCE>, counts?: readonly number[]) =>
+            readCheckDays(readings(values, counts), 'below', 50, { ...AT_ONCE, ...care }).told.map(entry => entry.value);
+        expect(told({})).toEqual([48, 48]);
+        expect(told({ readings: 2 })).toEqual([47]);
+        expect(told({ readings: 3, secondLimit: 40 })).toEqual([39]);
+        expect(told({ secondLimit: 40 })).toEqual([48, 48, 39]);
+        // One that is closer than the first can't be saved, so it changes nothing.
+        expect(told({ readings: 2, secondLimit: 60 })).toEqual([47]);
+        // The first dip and the 47 have too few behind them: neither counts, and neither starts the count again.
+        expect(told({ readings: 2, atLeast: 10 }, [90, 3, 90, 90, 3, 90, 90, 90])).toEqual([39]);
+    });
+
+    it('knows the days that wait, and the ones nobody could count between those that told', () => {
+        const preview = readings([60, 48, 60, 48, 47, 39, 38, 62], [90, 90, 90, 90, 3, 90, 90, 90]);
+        const care = { ...AT_ONCE, readings: 2, atLeast: 10 };
+        const days = readCheckDays(preview, 'below', 50, care);
+        expect(days.told.map(entry => entry.value)).toEqual([39]);
+        // The 38 after it is the same breach, not a new wait.
+        expect(days.waiting.map(entry => entry.value)).toEqual([48, 48]);
+        expect(days.uncounted.map(entry => entry.value)).toEqual([47]);
+        expect(readCheckGaps(preview, days, care)).toEqual([{ from: start + 4 * day, to: start + 5 * day }]);
+        expect(readCheckGaps(preview, readCheckDays(preview, 'below', 50), AT_ONCE)).toEqual([]);
+    });
+
+    it('keeps how long it waits, the least count and the second limit through a Save', () => {
+        const check = { ...value, care: { readings: 2, atLeast: 100, secondLimit: 40 } };
+        expect(readViewChecks([saved(check)], 'view-1')).toMatchObject([{ kind: 'window', value: check }]);
+        expect(buildViewCheckWrite(source, { ...value, care: { ...AT_ONCE, secondLimit: 60 } }, 'machine-1')).toMatchObject({ missing: 'second_limit' });
+    });
+
+    it('asks for one reading at once, also for a check saved before it could wait', () => {
+        const set = saved(value);
+        if (set.target?.kind !== 'inline') throw new Error('Expected steps');
+        const [numbers, notice] = set.target.definition.blocks;
+        if (notice?.kind !== 'action' || notice.onlyWhen?.kind !== 'threshold') throw new Error('Expected a notice');
+        const { consecutiveReadings, ...before } = notice.onlyWhen;
+        expect(consecutiveReadings).toBe(1);
+        const older = { ...set, target: { ...set.target, definition: { ...set.target.definition, blocks: [numbers!, { ...notice, onlyWhen: before }] } } };
+        expect(readViewChecks([older], 'view-1')).toMatchObject([{ kind: 'window', value }]);
+    });
+
+    it('writes the number it read into the message', () => {
+        expect(renderCheckMessage(value.message, 47)).toBe('47. You wanted to know below 50.');
+    });
+
+    it('starts at a round number the chart can show', () => {
+        const { series: { periods } } = readings([61, 59, 63, 60, 48, 62, 71, 70, 47, 66]);
+        expect(suggestCheckLimit(periods, 'below')).toBe(48);
+        expect(suggestCheckLimit([], 'below')).toBeNull();
+        expect(checkLimitStep(47, 71)).toBe(0.5);
+        expect(roundToStep(0.30000000000000004, 0.1)).toBe(0.3);
+        // A limit far under the numbers still has its own side to be drawn on.
+        expect(checkDomain(readings([70, 69, 67, 63]).series.periods, 50).min).toBeLessThan(50);
+        expect(checkDomain(readings([61, 30]).series.periods, 50).min).toBe(0);
+    });
+});

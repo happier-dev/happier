@@ -66,6 +66,17 @@ describe('pending Session Actions admission ownership', () => {
         expect(alert).not.toHaveBeenCalled();
     });
 
+    it('presents a native clear refusal using the composer status', async () => {
+        rpc.mockResolvedValue({
+            ok: false, status: 'capture_unavailable', sessionId: 'session-1',
+            error: 'capture_failed:terminal read failed',
+        });
+        const { t } = await import('@/text');
+        const hook = await renderHook(() => useTerminalComposerClearAction('session-1', serverId).clearTerminalComposer);
+        await act(async () => { await hook.getCurrent()(); });
+        expect(alert).toHaveBeenCalledWith(t('common.error'), t('session.pendingMessages.clearComposer.errors.captureUnavailable'));
+    });
+
     it.each(['clear', 'interrupt'] as const)('keeps %s behind native confirmation when the person cancels Ask', async kind => {
         const actionId = kind === 'clear' ? 'session.terminalComposer.clear' : 'session.pendingInput.interruptAndRun';
         await homes.requireUiApproval(serverId, actionId);

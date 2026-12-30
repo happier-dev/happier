@@ -145,7 +145,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
 
     expect(res).toEqual({
       state: 'enabled',
-      shareUrl: 'https://machine.tailnet.ts.net:8443',
+      shareUrl: 'https://machine.tailnet.ts.net:8443/__happier/transfer',
     });
   });
 
@@ -197,7 +197,8 @@ describe('tailscaleServeRelayAccessProvider', () => {
     vi.mocked(runTailscaleServeStatus).mockClear();
     vi.mocked(runTailscaleServeStatus).mockResolvedValue([
       '# Funnel on:',
-      'https://machine.tailnet.ts.net',
+      '#     - https://machine.tailnet.ts.net',
+      'https://machine.tailnet.ts.net (Funnel on)',
       '|-- / proxy http://127.0.0.1:9999',
     ].join('\n'));
 
@@ -211,6 +212,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
       state: 'error',
       details: {
         reason: 'tailscale_root_slot_conflict',
+        message: expect.any(String),
         effectAttempted: false,
         exposure: 'funnel',
         shareUrl: 'https://machine.tailnet.ts.net',
@@ -219,8 +221,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
   });
 
   it('disables only the configured serve mount instead of resetting all serve config', async () => {
-    const { runTailscaleServeDisable, runTailscaleServeReset } = await import('../../../tailscale/index.js');
+    const { runTailscaleServeDisable, runTailscaleServeReset, runTailscaleServeStatus } = await import('../../../tailscale/index.js');
     vi.mocked(runTailscaleServeDisable).mockResolvedValue(undefined);
+    vi.mocked(runTailscaleServeStatus).mockResolvedValue('https://machine.tailnet.ts.net\n|-- / proxy http://127.0.0.1:3005');
 
     await tailscaleServeRelayAccessProvider.disable?.({
       config: relaySelection('tailscaleServe'),

@@ -3,7 +3,8 @@ import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit'
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { DiscussionSettingsSetRequestV1Schema, type DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
+import { DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionSettingsSetRequestV1Schema, type DiscussionSettingsReadV1 } from '@happier-dev/protocol/discussions/settings';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const homes = createHomeGovernanceHarness();
@@ -54,11 +55,19 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const discussionId = 'committed-thread';
     const path = `/v1/discussions/${discussionId}/settings`;
-    let settings: DiscussionSettingsV1 = {};
+    const responder = { kind: 'session' as const, sessionId: 'reviewer' };
+    let settings: DiscussionSettingsReadV1 = { defaultResponder: null };
     let holdRead: Promise<void> | undefined;
-    homes.answer(serverId, `GET ${path}`, { select: () => ({ respondAfter: holdRead, body: { discussionId, settings } }) });
-    homes.answer(serverId, `PUT ${path}`, { select: input => {
-        settings = DiscussionSettingsSetRequestV1Schema.parse(input).settings;
+    homes.answer(serverId, `GET ${path}`, { select: (_input, { init }) => {
+        expect(new Headers(init?.headers).get('accept')).toBe(DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1);
+        return { respondAfter: holdRead, body: { discussionId, settings } };
+    } });
+    homes.answer(serverId, `PUT ${path}`, { select: (input, { init }) => {
+        expect(new Headers(init?.headers).get('accept')).toBe(DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1);
+        const change = DiscussionSettingsSetRequestV1Schema.parse(input).settings;
+        settings = 'defaultResponder' in change
+            ? { ...settings, ...change }
+            : { ...change, defaultResponder: settings.defaultResponder };
         return { body: { discussionId, settings } };
     } });
     const repository = createDiscussionRepository({ scope, address: { serverId }, client });
@@ -73,6 +82,9 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     expect(hook.getCurrent().override).toEqual({ afterTurns: null });
     await act(async () => { await hook.getCurrent().setOverride(8); });
     expect(hook.getCurrent().override).toEqual({ afterTurns: 8 });
+    expect(hook.getCurrent()).toMatchObject({ defaultResponder: null });
+    await act(async () => { await hook.getCurrent().setDefaultResponder(responder); });
+    expect(hook.getCurrent()).toMatchObject({ defaultResponder: responder, override: { afterTurns: 8 } });
     await act(async () => { await hook.getCurrent().setOverride(undefined); });
     expect(hook.getCurrent().override).toBeUndefined();
     const deferred = createDeferred<void>();
@@ -84,6 +96,12 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     expect(hook.getCurrent().canManage).toBe(false);
     await act(async () => { deferred.resolve(); await read; });
     expect(hook.getCurrent().override).toBeNull();
-    expect(homes.requestsFor(path).filter(request => request.input !== null)).toHaveLength(3);
+    expect(hook.getCurrent().defaultResponder).toBeUndefined();
+    expect(homes.requestsFor(path).filter(request => request.input !== null).map(request => request.input)).toEqual([
+        { settings: { coordination: { autonomousCheckIn: { afterTurns: null } } } },
+        { settings: { coordination: { autonomousCheckIn: { afterTurns: 8 } } } },
+        { settings: { defaultResponder: responder } },
+        { settings: {} },
+    ]);
     await hook.unmount();
 });

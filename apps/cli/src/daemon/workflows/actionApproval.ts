@@ -6,6 +6,7 @@ import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { isWorkflowJsonObject } from './input';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -27,9 +28,11 @@ export function withWorkflowActionFailureRequestId(cause: ActionFailureCauseV1 |
 /** In-process custody for approval and Machine execution within a Workflow Run. */
 export type WorkflowActionApprovalContext = ActionExecutorContext & Readonly<{
   workflowActionMachineTransport?: MachineActionDirectTargetTransport;
+  retainDeploymentBranchProject?(providerProjectId: string): Promise<void>;
   workflowActionApprovalHold?: Readonly<{
     actionRequestId: string;
     onRequested(artifactId: string): Promise<void>;
+    onApproved?(): void;
   }>;
 }>;
 
@@ -115,7 +118,17 @@ export async function readWorkflowActionApprovalSettlement(params: Readonly<{
       : { ok: false, errorCode: execution.errorCode ?? 'action_failed', error: execution.error ?? 'action_failed',
         ...('details' in execution ? { details: execution.details } : {}),
         ...(failureCause === undefined ? {} : { failureCause }) });
-    if (completion.kind === 'completed') return { kind: 'completed', result: completion.value };
+    if (completion.kind === 'completed') {
+      // A receipt can record a successful dispatch whose contributed Action returned a typed refusal.
+      const refusal = identity && readWorkflowActionOutputRefusalV1(params.execution.actionId, completion.value, params.execution.input);
+      if (refusal) {
+        const { code, lifecycle, failureCause: cause, message } = refusal;
+        const reason = { code, ...(cause === undefined ? {} : { failureCause: cause }) };
+        if (lifecycle === 'outcome_uncertain') return { kind: lifecycle, ...reason };
+        return { kind: 'failed', ...reason, result: completion.value, ...(message === undefined ? {} : { message }) };
+      }
+      return { kind: 'completed', result: completion.value };
+    }
     if (completion.kind === 'awaiting') return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
     return { kind: 'failed', code: completion.errorCode,
       ...('value' in completion && completion.value !== undefined ? { result: completion.value } : {}),

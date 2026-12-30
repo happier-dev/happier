@@ -100,6 +100,7 @@ export type AgentUiDescriptor = Readonly<{
     nameKey: string;
     subtitleKey: string;
     permissionModeI18nPrefix: string;
+    ownDefaultMayBeAuto?: true;
     availability: Readonly<{ experimental: boolean }>;
     connectedService: Readonly<{
       serviceId: string | null;

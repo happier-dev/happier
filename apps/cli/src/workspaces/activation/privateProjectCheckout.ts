@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceActivationRequestV1, OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -32,14 +32,23 @@ export type PreparePrivateProjectCheckoutInput = Readonly<{
   memberRoot: MemberRoot;
   workspaceRefs: readonly WorkspaceRefV1[];
   workspaceRefId?: string;
+  destinationDirectoryName?: string;
   createId(): string;
 }>;
 
-/** Every private checkout identity denotes one direct child of the member root. */
-export function resolvePrivateProjectCheckoutRoot(workspaceRoot: string, workspaceRefId: string): string {
-  if (!workspaceRefId || workspaceRefId.trim() !== workspaceRefId || /[\\/\0]/u.test(workspaceRefId)
-    || workspaceRefId === '.' || workspaceRefId === '..') throw privateProjectCheckoutRefusal();
-  return join(workspaceRoot, workspaceRefId);
+function isPrivateCheckoutDirectoryName(name: string): boolean {
+  return Boolean(name) && name.trim() === name && !/[\\/\0]/u.test(name) && name !== '.' && name !== '..';
+}
+
+/** Private checkouts occupy one direct child of the member root. */
+export function resolvePrivateProjectCheckoutRoot(workspaceRoot: string, directoryName: string): string {
+  if (!isPrivateCheckoutDirectoryName(directoryName)) throw privateProjectCheckoutRefusal();
+  return join(workspaceRoot, directoryName);
+}
+
+export function isPrivateProjectCheckoutRoot(workspaceRoot: string, rootPath: string): boolean {
+  const directoryName = relative(workspaceRoot, rootPath);
+  return isPrivateCheckoutDirectoryName(directoryName) && join(workspaceRoot, directoryName) === rootPath;
 }
 
 /** Reserve the existing WorkspaceRef identity before destination review. No
@@ -60,15 +69,21 @@ export function preparePrivateProjectCheckout(input: PreparePrivateProjectChecko
     || native.requester.installationId !== selected.requester.installationId
     || input.memberRoot.workspaceRoot !== native.workspaceRoot) return unavailable();
   const workspaceRefId = input.workspaceRefId ?? input.createId();
-  const rootPath = resolvePrivateProjectCheckoutRoot(input.memberRoot.workspaceRoot, workspaceRefId);
+  const workspaceRoot = input.memberRoot.workspaceRoot;
+  const existing = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: home, id: workspaceRefId });
+  if (existing.kind !== 'missing' && existing.kind !== 'resolved'
+    || input.workspaceRefId !== undefined && existing.kind !== 'resolved') return unavailable();
+  const saved = input.workspaceRefId !== undefined && existing.kind === 'resolved' ? existing.ref : undefined;
+  const destinationDirectoryName = input.destinationDirectoryName
+    ?? (saved ? relative(workspaceRoot, saved.rootPath) : workspaceRefId);
+  const rootPath = resolvePrivateProjectCheckoutRoot(workspaceRoot, destinationDirectoryName);
   const existingRoot = resolveWorkspaceRefV1(input.workspaceRefs, {
     serverId: home, machineId: selected.requester.machineId, rootPath,
   });
   if (existingRoot.kind !== 'missing' && (existingRoot.kind !== 'resolved' || existingRoot.ref.id !== workspaceRefId)) return unavailable();
-  const existing = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: home, id: workspaceRefId });
-  if (existing.kind !== 'missing' && (existing.kind !== 'resolved' || existing.ref.machineId !== selected.requester.machineId
-    || existing.ref.rootPath !== rootPath) || input.workspaceRefId !== undefined && existing.kind !== 'resolved') return unavailable();
-  return { workspaceRefId, rootPath, destinationParentPath: input.memberRoot.workspaceRoot, destinationDirectoryName: workspaceRefId };
+  if (existing.kind === 'resolved' && (existing.ref.machineId !== selected.requester.machineId
+    || existing.ref.rootPath !== rootPath)) return unavailable();
+  return { workspaceRefId, rootPath, destinationParentPath: workspaceRoot, destinationDirectoryName };
 }
 
 /** The reviewed destination must already be the host-prepared own path. */

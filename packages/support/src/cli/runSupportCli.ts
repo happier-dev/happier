@@ -82,7 +82,7 @@ export async function runSupportCli(
 
   if (command === 'cleanup' || command === 'repair') {
     const result = await runCleanupSupportCommand(
-      { json: values.json === true, yes: values.yes === true },
+      { json: values.json === true, yes: values.yes === true && values['dry-run'] !== true },
       {
         collectMaintenanceContext: deps.collectMaintenanceContext ?? collectSupportMaintenanceContextImpl,
         presentation: deps.presentation ?? cliOutput.terminalPresentation,
@@ -105,7 +105,7 @@ export async function runSupportCli(
       },
     );
     stdout.write(result.output);
-    return { exitCode: 0, stdout: result.output };
+    return { exitCode: result.ok ? 0 : 1, stdout: result.output };
   }
 
   const title = String(values.title ?? '').trim();

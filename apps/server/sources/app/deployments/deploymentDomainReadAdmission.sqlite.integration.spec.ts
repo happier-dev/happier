@@ -155,7 +155,7 @@ describe('Home-signed Environment metadata reads', () => {
             const foreignArtifactPath = `/v1/artifacts/${foreign.link.contentArtifactId}`;
             const foreignArtifact = await app.inject({ method: 'GET', url: foreignArtifactPath,
                 headers: headers(foreignArtifactPath, actionId) });
-            expect(foreignArtifact.statusCode, foreignArtifact.body).toBe(404);
+            expect(foreignArtifact.statusCode, foreignArtifact.body).toBe(401);
         }, { authentication: 'real' });
     });
 

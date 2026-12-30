@@ -20,9 +20,9 @@ export function createCliRegistryBotTemplateReaderV1(options: Readonly<{
     const listing = item.payload.listing;
     const root = await mkdtemp(join(options.temporaryDirectory ?? tmpdir(), 'happier-template-'));
     try {
+      const { registryOrigin, packageName, version: selector } = listing.distribution;
       const request = {
-        input: { curatedExactOrigin: listing.distribution.registryOrigin, packageName: listing.distribution.packageName,
-          selector: listing.distribution.version },
+        input: { exactRegistry: { origin: registryOrigin }, packageName, selector },
         destinationPath: join(root, 'package.tgz'), signal: context.signal,
       };
       const registryClient: Parameters<typeof resolveAndDownloadNpmArtifact>[0]['client'] = {
@@ -38,7 +38,8 @@ export function createCliRegistryBotTemplateReaderV1(options: Readonly<{
           },
       };
       const acquire = async () => {
-        const profileId = listing.distribution.registryProfileId ?? source.npmRegistryProfileId;
+        // A profile id in the listing names one on the publisher's computer. Only this source's own binding counts here.
+        const profileId = source.npmRegistryProfileId;
         if (!profileId) return resolveAndDownloadNpmArtifact({ ...request, client: registryClient });
         const authorization = options.actionContext?.externalActionExecutionAuthorization;
         if (authorization) {
@@ -49,7 +50,7 @@ export function createCliRegistryBotTemplateReaderV1(options: Readonly<{
         const [{ createNpmRegistryProfileService }, { createNpmRegistryHttpsClient }] = await Promise.all([
           import('@/plugins/distribution/npm/profiles/service'), import('@/plugins/distribution/npm/httpsClient'),
         ]);
-        return createNpmRegistryProfileService().runArtifactRequest({ ...request.input, explicitProfileId: profileId }, access =>
+        return createNpmRegistryProfileService().runArtifactRequest({ registryOrigin, explicitProfileId: profileId, packageName, selector }, access =>
           resolveAndDownloadNpmArtifact({ ...request, client: createNpmRegistryHttpsClient({ registryOrigin: access.request.registryOrigin,
             ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) }) }));
       };

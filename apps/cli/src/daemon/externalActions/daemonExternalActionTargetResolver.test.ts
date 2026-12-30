@@ -123,6 +123,25 @@ describe('createDaemonExternalActionTargetResolver', () => {
       currentMachineId: 'machine-ambient' })).resolves.toBeNull();
   });
 
+  it('resolves the signed recap on the admitted return controller for the exact remote Session', async () => {
+    accountMode = 'e2ee';
+    const currentSession = encryptedSessionMetadata({ machineId: 'friend-source' });
+    mocks.fetchSessionById.mockResolvedValue(currentSession);
+    mocks.fetchAccountMachineReplacements.mockResolvedValue({});
+    const target = { kind: 'session' as const, sessionId: currentSession.id };
+    const resolveTarget = createDaemonExternalActionTargetResolver({ credentials: ENCRYPTED_CREDENTIALS });
+    const admittedHandoff = { recap: true as const, sessionId: currentSession.id,
+      controllerMachineId: 'own-target', targetMachineId: 'own-target', targetInstallationId: 'own-installation',
+      targetCustodianAccountId: 'owner', sourceMachineId: 'friend-source', sourceInstallationId: 'friend-installation',
+      sourceCustodianAccountId: 'friend' };
+    const request = { actionId: 'session.handoff' as const, target, currentMachineId: 'own-target' };
+    await expect(resolveTarget({ ...request, admittedHandoff })).resolves.toEqual(target);
+    await expect(resolveTarget(request)).resolves.toBeNull();
+    await expect(resolveTarget({ ...request, admittedHandoff, currentMachineId: 'other' })).resolves.toBeNull();
+    mocks.fetchSessionById.mockResolvedValue(encryptedSessionMetadata({ machineId: 'new-source' }));
+    await expect(resolveTarget({ ...request, admittedHandoff })).resolves.toBeNull();
+  });
+
   // The native computer fill has no executor in 0.3 (4bf1812ec05); the browser fill is the same kind of private Ask.
   it('rechecks an Agent-produced private fill approval without requiring public signed-root admission', async () => {
     const currentSession = { ...session('machine-local'), metadata: JSON.stringify({ machineId: 'machine-local' }) };
@@ -205,7 +224,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
       reviewEnginesList: async () => ({ items: [] }), agentsBackendsList: async () => ({ items: [] }), agentsModelsList: async () => ({ items: [] }),
       sessionSendMessage: async () => ({}), sessionPermissionRespond: async () => ({}), sessionUserActionAnswer: async () => ({}),
       sessionModeSet: async () => ({}), sessionModesList: async () => ({}), sessionTargetPrimarySet: async () => ({}),
-      sessionList: async () => ({}), sessionActivityGet: async () => ({}), sessionRecentMessagesGet: async () => ({}),
+      sessionList: async () => ({}), sessionActivityGet: async () => ({}),
       daemonMemorySearch: async () => ({ v: 1, ok: true as const, hits: [] }), daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
       daemonMemoryEnsureUpToDate: async () => ({}), resetGlobalVoiceAgent: async () => {},
       isApprovalExecutionOriginCurrent: isCurrent,

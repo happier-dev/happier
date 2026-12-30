@@ -105,7 +105,7 @@ export type VoiceInferenceWorkerLifecycleHandle = Readonly<{
     reportProgress?: (progress: InstallProgress) => void;
   }>) => Promise<DaemonVoiceInferenceModelStatus>;
   acceptModelPackLicense: (input: Parameters<DaemonPublicVoiceModelPackRuntime['acceptLicense']>[0]) => Promise<DaemonVoiceInferenceModelStatus>;
-  removeModel: (packId: string) => Promise<void>;
+  removeModel: (packId: string, options?: Readonly<{ signal?: AbortSignal | null }>) => Promise<void>;
   warmModelPack: (packId: string, signal?: AbortSignal | null) => Promise<void>;
 }>;
 
@@ -144,10 +144,6 @@ type VoiceInferenceWorkerLifecycleParams = Readonly<{
     installModelPack?: typeof installVoiceModelPack;
   }>;
 }>;
-
-function isRejectedInterruptedInstall(installed: InstalledInferenceModel | null): boolean {
-  return installed?.state === 'error' && installed.lastError === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC;
-}
 
 function sumManifestLoadedArtifactBytes(manifest: ModelPackManifest): number {
   return manifest.files.reduce((total, file) => total + Math.max(0, Math.trunc(file.sizeBytes)), 0);
@@ -421,11 +417,16 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     // Interrupted-install reconciliation is the canonical integrity decision.
     // A retained pack.json is only a shallow recovery/discard locator and must
     // not overrule the verifier's durable error result after restart.
-    const reconciledArtifactRejected = isRejectedInterruptedInstall(installed);
+    const reconciledArtifactRejected = installed?.artifactRejected === true;
     // New installs await recovery before writing progress. Before recovery starts,
     // a persisted installing record is a stopped predecessor's checkpoint.
     const orphanedInstall = !recovery && installed?.state === 'installing';
-    const installedArtifactExists = statResult.exists && !reconciledArtifactRejected && !orphanedInstall;
+    // Retained bytes are not a current install when the catalog admits a
+    // replacement but cannot load the installed artifact.
+    const descriptor = publicEntry?.descriptor;
+    const needsCurrentPluginInstall = descriptor?.installable === true && !descriptor.loadable;
+    const installedArtifactExists = statResult.exists && !reconciledArtifactRejected
+      && !orphanedInstall && !needsCurrentPluginInstall;
     const declaredVoices = publicEntry?.descriptor?.contribution?.manifest.voices
       ?? manifest?.voices
       ?? [];
@@ -561,7 +562,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     runtimeDescriptor: WarmRuntimeHandle['runtimeDescriptor'];
     supportArtifacts: WarmRuntimeHandle['supportArtifacts'];
   }>> {
-    if (isRejectedInterruptedInstall(await installBookkeeping.status(packId))) {
+    if ((await installBookkeeping.status(packId)).artifactRejected) {
       throw createVoiceInferenceError('model_not_installed');
     }
     if (publicEntry) {
@@ -693,21 +694,17 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       .filter(([, pluginId]) => changed.has(pluginId))
       .map(([packId]) => packId);
     if (retiredPackIds.length === 0) return;
-    publicInvalidationTail = publicInvalidationTail.then(async () => {
-      for (const packId of retiredPackIds) {
-        await concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
-          // A reload/update/disable event ends the admitted runtime epoch. A
-          // later inference re-resolves and re-verifies the current plugin
-          // generation before warming again.
-          await clearWarmRuntimeForPack(packId);
-        });
-      }
+    const retirements = retiredPackIds.map(packId => concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
+      // A reload/update/disable ends the admitted runtime epoch. Future inference
+      // re-resolves and verifies the current plugin generation before warming.
+      await clearWarmRuntimeForPack(packId);
     }).catch((error) => {
       diagnostics = createInferenceDiagnostics({
         runtimeState: 'degraded',
         lastError: error instanceof Error ? error.message : 'voice_inference_public_runtime_release_failed',
       });
-    });
+    }));
+    publicInvalidationTail = Promise.all([publicInvalidationTail, ...retirements]).then(() => undefined);
   }) ?? null;
 
   async function withModelUse<T>(packId: string, work: () => Promise<T>): Promise<T> {
@@ -1061,7 +1058,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const accepted = await publicModelPacks.acceptLicense(input);
       return await buildModelStatus(accepted.key, await readPublicModelPackSnapshot([accepted.key]));
     },
-    removeModel: async (packId) => {
+    removeModel: async (packId, options) => {
       const normalizedPackId = normalizePackId(packId);
       if (!normalizedPackId) {
         return;
@@ -1073,7 +1070,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
           await clearWarmRuntimeForPack(normalizedPackId);
           await publicModelPacks!.remove(normalizedPackId);
           await installBookkeeping.remove(normalizedPackId);
-        });
+        }, { signal: options?.signal });
         return;
       }
       const safePackId = assertVoiceInferencePackIdFilesystemSafe(normalizedPackId);
@@ -1081,7 +1078,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         await clearWarmRuntimeForPack(safePackId);
         await removeInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: safePackId });
         await installBookkeeping.remove(safePackId);
-      });
+      }, { signal: options?.signal });
     },
     warmModelPack: async (packId, callerSignal) => {
       const warmSignal = callerSignal

@@ -211,6 +211,13 @@ describe('requests through the Home Discord bot', () => {
             .toEqual({ threads: [expect.objectContaining({ id: aliceThreadId })] });
     });
 
+    it('returns a typed refusal when a private Broker owns the Discord credential', async () => {
+        harness.resetEnv({ ...env, HAPPIER_PLANS__CONFIG: plans,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.test' });
+        const answer = await ask({ accountId: a.accountId }, { name: 'readBot' });
+        expect(answer.json()).toEqual({ kind: 'unavailable', code: 'endpoint_unavailable' });
+    });
+
     it('says who the bot is before a connection has its endpoint, and nothing else', async () => {
         const setup = { accountId: a.accountId };
         expect((await ask(setup, { name: 'readApplication' })).json().body).toEqual({ id: applicationId, flags: 0 });
@@ -251,6 +258,9 @@ describe('requests through the Home Discord bot', () => {
 
     it('stops at the next request once access is withdrawn', async () => {
         const send = { name: 'sendMessage', channelId: alice.channelId, message } as const;
+        provider.answerOnce(403, { code: 50001, message: 'Missing Access' });
+        expect((await ask(a, { name: 'readChannel', channelId: alice.channelId })).json()).toEqual(refused);
+
         // Removed from the server and added again for someone else: the old approval no longer counts.
         provider.joined.set(alice.guildId, '2026-12-20T10:00:00.000Z');
         expect((await ask(a, send)).json()).toEqual(refused);

@@ -1,25 +1,31 @@
+import type { BrokerWithdrawalReceiptV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse, type AdmittedHomeCloudSecretUse } from './admittedSecretUse';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { isAdmittedSecretUse, mintHomeCloudEmailSecretUseInTx, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse, type AdmittedHomeCloudSecretUse } from './admittedSecretUse';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
-import type { ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
-import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { describeSavedSecretResourceContentV1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, readBrokerSavedSecretConsentV1, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type HomeCloudSessionEmailEndpointV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
+import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+    isResendApiKey, normalizeEmailAddress, RESEND_API_KEY_FIELD } from '@happier-dev/plugins-channel-email/hosted';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountSettingsUpgradeInputV1 } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
+import { hostedProviderForSecretPurpose, readHostedSocialGrantFreshness } from '@happier-dev/plugins-social/scheduled-posts';
+import { standaloneSocialGrantBelongsTo } from '@/app/growth/standaloneSocialGrant';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { retireObsoleteSavedSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -64,6 +70,7 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { readAccountCredentialSourceTeamAdmissionAccountIdsInTx } from '@/app/teams/teamChanges';
 import { openPlainAccountSettingsDbValue } from '@/app/encryption/accountSettingsStorage';
+import { readSavedSecretBrokerWithdrawalRefusal, settleSavedSecretBrokerWithdrawal, type SavedSecretBrokerWithdrawal } from './savedSecretBrokerWithdrawal';
 import { advanceProfileReferenceGuardInTx, mutateProfileRowsInTx, validateProfileReferenceCensusInTx } from '@/app/account/profiles/profileRows';
 import { readProfileTransferControlInTx } from '@/app/account/profiles/profileTransferControl';
 import { readArtifactForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
@@ -75,7 +82,7 @@ import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/ap
 import { readConfiguredAgentCatalogRowInTx, mutateConfiguredAgentCatalogRowInTx, transferConfiguredAgentCatalogSourceInTx } from '@/app/account/agents/configuredAgentRows';
 import { readProviderConnectionsRowInTx, mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { readConnectedAccountCatalogRowInTx, mutateConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -88,6 +95,7 @@ import {
     readExplicitResourceRecipientAccountsInTx,
     projectResourceRecipientReadinessV1,
     projectStoredResourceRecipientEnvelopeCensusV1,
+    readRequiredResourceRecipientEnvelopeRejectionV1,
     readResourceRecipientEnvelopeRejectionV1,
     readTargetOwnerRecipientEnvelopeRejectionV1,
     resolveSavedSecretAudienceAccountIdsInTx,
@@ -115,7 +123,7 @@ import {
     decodeSensitiveContentFromAtRestStorage,
     encodeSensitiveContentForAtRestStorage,
 } from "@/app/encryption/sensitiveContentAtRestStorage";
-import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -348,7 +356,7 @@ async function qualifySavedSecretTeamsWithContextsInTx(
     input: Readonly<{
         teamIds: readonly string[];
         actorAccountId: string;
-        authentication?: TeamOperationAuthenticationContext;
+        authentication?: Partial<TeamOperationAuthenticationContext>;
     }>,
 ): Promise<Readonly<{
     qualifiedTeamIds: ReadonlySet<string>;
@@ -384,7 +392,7 @@ async function qualifiedSavedSecretTeamIdsInTx(
     input: Readonly<{
         teamIds: readonly string[];
         actorAccountId: string;
-        authentication?: TeamOperationAuthenticationContext;
+        authentication?: Partial<TeamOperationAuthenticationContext>;
     }>,
 ): Promise<ReadonlySet<string>> {
     return (await qualifySavedSecretTeamsWithContextsInTx(tx, input)).qualifiedTeamIds;
@@ -440,7 +448,7 @@ async function retainQualifiedSavedSecretRowsInTx<TRow extends SavedSecretTeamDe
     input: Readonly<{
         rows: readonly TRow[];
         accountId: string;
-        authentication?: TeamOperationAuthenticationContext;
+        authentication?: Partial<TeamOperationAuthenticationContext>;
     }>,
 ): Promise<Readonly<{ rows: readonly TRow[]; qualifiedTeamIds: ReadonlySet<string> }>> {
     const qualifiedTeamIds = await qualifiedSavedSecretTeamIdsInTx(tx, {
@@ -775,10 +783,9 @@ async function upsertSavedSecretResourceKeyEnvelopesInTx(
     }
 }
 
-const SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT = RESOURCE_RECIPIENT_ACCOUNT_SELECT;
-
 export type SavedSecretResourceServiceError =
     | "terms_acceptance_required"
+    | "broker_operation_unavailable"
     | "invalid_resource"
     | "resource_not_found"
     | "forbidden"
@@ -801,7 +808,7 @@ export type SavedSecretResourceServiceResult<T, Error extends SavedSecretResourc
     | Readonly<{ ok: false; error: Error }>;
 
 export type SavedSecretResourceDeleteResult =
-    | SavedSecretResourceServiceResult<{ resourceId: string }>
+    | SavedSecretResourceServiceResult<{ resourceId: string; brokerWithdrawalReceipt?: BrokerWithdrawalReceiptV1 }>
     | Readonly<{ ok: false; error: "managed_resources_review_required"; resources: readonly ManagedResourceDependencyV1[] }>;
 
 /**
@@ -911,8 +918,7 @@ function projectRow(
     encryptedMaterialStatus: EncryptedSavedSecretMaterialStatus,
     qualifiedTeamIds: ReadonlySet<string>,
     supporterEnabled: boolean,
-    includeHostedWorkerConsents = false,
-    canReveal = encryptedMaterialStatus === "ready",
+    includeHostedWorkerConsents?: SharedSavedSecretListInputV1['includeHostedWorkerConsents'],
 ): SavedSecretCatalogResultV1 | null {
     const isOwner = row.ownerAccountId === accountId;
     const hasDirect = row.accountGrants.some((grant) => grant.accountId === accountId);
@@ -932,6 +938,12 @@ function projectRow(
         return projectCorruptRow(row, accountId);
     }
     const { kind: metadataKind } = metadata;
+    const stored = metadata.stored;
+    const consents = includeHostedWorkerConsents && isOwner
+        ? stored.broker ? [readBrokerSavedSecretConsentV1(stored.broker)]
+            : includeHostedWorkerConsents === true && stored.t === "plain" && (stored.v.v === 1 || stored.v.v === 3)
+                ? stored.v.hostedWorkerConsents : undefined
+        : undefined;
     const materialStatus = row.encryptionMode === "e2ee"
         ? encryptedMaterialStatus
         : "ready";
@@ -942,9 +954,7 @@ function projectRow(
         name: row.displayName.trim().length > 0 ? row.displayName : null,
         kind: metadataKind,
         ...(metadata.storage ? { storage: metadata.storage } : {}),
-        ...(includeHostedWorkerConsents && isOwner && metadata.stored.t === 'plain'
-            && (metadata.stored.v.v === 1 || metadata.stored.v.v === 3)
-            && metadata.stored.v.hostedWorkerConsents ? { hostedWorkerConsents: metadata.stored.v.hostedWorkerConsents } : {}),
+        ...(consents ? { hostedWorkerConsents: consents } : {}),
         encryptionMode: row.encryptionMode === "plain" || row.encryptionMode === "e2ee"
             ? row.encryptionMode
             : null,
@@ -988,7 +998,7 @@ function projectRow(
         materialStatus,
         capabilities: {
             use: materialStatus === "ready",
-            reveal: row.encryptionMode === "plain" || canReveal,
+            reveal: materialStatus === "ready",
             rename: isOwner,
             rotate: isOwner,
             manageAccess: isOwner,
@@ -1105,9 +1115,8 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
     const resources = rows.flatMap(row => {
         const envelope = row.keyEnvelopes?.[0] ?? null;
         const { status } = projectEnvelope(envelope);
-        const canReveal = status === "ready" || projectEnvelope(envelope, "ordinary_read").status === "ready";
         const entry = projectRow(row, input.actorAccountId, status, qualifiedTeamIds, supporterEnabled,
-            input.includeHostedWorkerConsents, canReveal);
+            input.includeHostedWorkerConsents);
         if (!entry) return [];
         const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
         const ownsGrant = input.actorAccountId === row.ownerAccountId;
@@ -1140,13 +1149,18 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
 }>) {
     if (input.purpose === 'cloud_session') {
         const lookup = { ownerAccountId: input.requesterAccountId, ref: input.ref };
-        const { selections, ambiguous, selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, lookup);
-        const ready = selection && await isHomeCloudCredentialCopyCurrentInTx(tx, lookup, selection.copyRevision);
+        const { selections, cloudSelection, selection } = await readOwnedHomeCloudCredentialConsentInTx(tx, lookup,
+            input.brokerCredentialRevision === undefined ? undefined : { credentialRevision: input.brokerCredentialRevision });
+        const cloudSessionEmail = input.cloudSessionEmailEndpointId === undefined ? undefined
+            : await isCloudSessionEmailBrokerConfigured()
+                ? { kind: 'unsupported' as const }
+                : { kind: 'available' as const, endpoint: selection?.emailEndpoints?.[input.cloudSessionEmailEndpointId] };
         return {
             resources: selections.map(({ resourceId, revision, displayName }) => ({
                 resourceId, revision, displayName, source: 'qualified_connected_account' as const,
             })),
-            ...(ambiguous ? { cloudSelection: 'ambiguous' as const } : ready ? { cloudSelection: 'ready' as const } : {}),
+            ...(cloudSelection ? { cloudSelection } : {}),
+            ...(cloudSessionEmail ? { cloudSessionEmail } : {}),
         };
     }
     const candidates = await tx.savedSecretResource.findMany({
@@ -1163,6 +1177,10 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
         if (content?.t !== 'plain' || (content.v.v !== 1 && content.v.v !== 3)
             || !content.v.hostedWorkerConsents?.some(consent => consent.service === 'always_on' && consent.purpose === input.purpose)) return [];
         if (content.v.v === 3 && !sameQualifiedConnectedAccountRef(content.v.source.ref, input.ref)) return [];
+        if (content.v.v === 1 && hostedProviderForSecretPurpose(input.purpose)) {
+            const grant = { purpose: input.purpose, grant: content.v.value, ref: input.ref };
+            if (!standaloneSocialGrantBelongsTo(grant) || readHostedSocialGrantFreshness(grant) !== 'valid') return [];
+        }
         return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName,
             source: content.v.v === 1 ? 'standalone' as const : 'qualified_connected_account' as const }];
     }) };
@@ -1172,11 +1190,12 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
 export async function readOwnedHomeCloudCredentialSecretValuesInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string;
     references: readonly string[];
-}>): Promise<ReadonlyMap<string, string>> {
+}>): Promise<ReadonlyMap<string, string> | Readonly<{ error: 'broker_operation_unavailable' }>> {
     const ids = [...new Set(input.references.flatMap(reference => {
         const parsed = parseSavedSecretRefV1(reference);
         return parsed?.kind === 'shared_resource' ? [parsed.resourceId] : [];
     }))];
+    if (ids.length > 0 && isHappierCloudCredentialDeployment()) return { error: 'broker_operation_unavailable' };
     const values = new Map<string, string>();
     for (const resourceIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
         const rows = await tx.savedSecretResource.findMany({
@@ -1202,15 +1221,24 @@ function readHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1
     return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionCredential : undefined;
 }
 
-function redactHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
-    if (content?.t !== 'plain' || content.v.v !== 3 || !content.v.cloudSessionCredential) return content;
-    const { cloudSessionCredential, ...value } = content.v;
+function readHomeCloudEmailEndpoints(content: SavedSecretResourceStoredContentV1 | null | undefined) {
+    return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionEmailEndpoints : undefined;
+}
+
+async function isCloudSessionEmailBrokerConfigured() {
+    const { readPrivateDeploymentBrokerOrigin } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
+    return readPrivateDeploymentBrokerOrigin() !== undefined;
+}
+
+function redactHomeCloudCredential(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
+    if (content?.t !== 'plain' || content.v.v !== 3) return content;
+    const { cloudSessionCredential, cloudSessionEmailEndpoints, ...value } = content.v;
     return { ...content, v: value };
 }
 
 function removeHomeCloudCredentialConsent(content: SavedSecretResourceStoredContentV1 | null) {
     if (content?.t !== 'plain' || content.v.v !== 3) return null;
-    const { cloudSessionCredential, ...value } = content.v;
+    const { cloudSessionCredential, cloudSessionEmailEndpoints, ...value } = content.v;
     return { ...content, v: { ...value, hostedWorkerConsents: value.hostedWorkerConsents.filter(grant => !isHomeCloudSessionConsent(grant)) } };
 }
 
@@ -1257,8 +1285,10 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     ownerAccountId: string;
     ref?: QualifiedConnectedAccountRef;
     heldSecretResourceId?: string;
-    /** The connection itself is gone: its Allow ends on a plain Account too, where no key copy exists. */
-    connectionRemoved?: true;
+    /** The Connected Account writer already settled consent for its own ref in this transaction. */
+    exceptRef?: QualifiedConnectedAccountRef;
+    /** The same Connected Account and static credential custody are being rotated. */
+    retainConsent?: true;
 }>): Promise<void> {
     const rows = await tx.savedSecretResource.findMany({
         where: {
@@ -1270,9 +1300,9 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     const copies = rows.flatMap(row => {
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
-        if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))) return [];
-        if (!input.connectionRemoved && !readHomeCloudCredentialCopy(content)) return [];
-        const withdrawn = removeHomeCloudCredentialConsent(content);
+        if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))
+            || (input.exceptRef && sameQualifiedConnectedAccountRef(input.exceptRef, ref))) return [];
+        const withdrawn = input.retainConsent ? redactHomeCloudCredential(content) : removeHomeCloudCredentialConsent(content);
         return withdrawn ? [{ row, ref, withdrawn }] : [];
     });
     if (copies.length === 0) return;
@@ -1289,8 +1319,31 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
                 data: { revision, storedContent: storeContent(row.id, withdrawn) },
             });
         }
-        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId], { dropEnvironmentGrants: true });
+        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId], { dropEnvironmentGrants: !input.retainConsent });
     }
+}
+
+function readSavedSecretConnectedAccountRef({ id, storedContent }: Pick<StoredResourceRow, 'id' | 'storedContent'>) {
+    const content = readStoredContent(id, storedContent);
+    return content?.t === 'plain' && content.v.v === 3 ? content.v.source.ref : undefined;
+}
+
+/** The Connected Accounts linked by a retiring Account's Saved Secrets that still serve computer cleanup. */
+export async function listOwnedSavedSecretConnectedAccountRefsInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string; resourceIds: readonly string[];
+}>): Promise<QualifiedConnectedAccountRef[]> {
+    const refs: QualifiedConnectedAccountRef[] = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(input.resourceIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain', id: { in: [...ids] } },
+            select: { id: true, storedContent: true },
+        });
+        for (const row of rows) {
+            const ref = readSavedSecretConnectedAccountRef(row);
+            if (ref) refs.push(ref);
+        }
+    }
+    return refs;
 }
 
 /** The person's own Saved Secrets that only link this Connected Account. An encrypted person's links are plain, because a Home uses them. */
@@ -1300,9 +1353,9 @@ export async function listSavedSecretIdsLinkingConnectedAccountInTx(tx: Tx, inpu
     const rows = await tx.savedSecretResource.findMany({
         where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' }, select: { id: true, storedContent: true },
     });
-    return rows.flatMap(({ id, storedContent }) => {
-        const content = readStoredContent(id, storedContent);
-        return content?.t === 'plain' && content.v.v === 3 && sameQualifiedConnectedAccountRef(content.v.source.ref, input.ref) ? [id] : [];
+    return rows.flatMap(row => {
+        const ref = readSavedSecretConnectedAccountRef(row);
+        return ref && sameQualifiedConnectedAccountRef(ref, input.ref) ? [row.id] : [];
     });
 }
 
@@ -1312,7 +1365,8 @@ type OwnedHomeCloudCredentialLookup = Readonly<{
 }>;
 
 /** Home Cloud uses and presents the same owned, exact, value-free Connected Account consent. */
-async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup) {
+async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: Readonly<{ ownerAccountId: string }>
+    & (Readonly<{ ref: QualifiedConnectedAccountRef }> | Readonly<{ endpointId: string }>)) {
     const rows = await tx.savedSecretResource.findMany({
         where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' },
         select: { id: true, revision: true, displayName: true, encryptionMode: true, storedContent: true },
@@ -1320,21 +1374,61 @@ async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeC
     const selections = rows.flatMap(row => {
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
-        if (!ref || !sameQualifiedConnectedAccountRef(ref, input.ref)) return [];
+        if (!ref || ('ref' in input && !sameQualifiedConnectedAccountRef(ref, input.ref))) return [];
         return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName, ref,
-            copyRevision: readHomeCloudCredentialCopy(content)?.credentialRevision }];
+            copyRevision: readHomeCloudCredentialCopy(content)?.credentialRevision,
+            emailEndpoints: readHomeCloudEmailEndpoints(content) }];
     });
+    if ('endpointId' in input) {
+        const [bound, duplicate] = selections.filter(selection => selection.emailEndpoints?.[input.endpointId] !== undefined);
+        if (!bound || duplicate || selections.some(selection => selection !== bound && sameQualifiedConnectedAccountRef(selection.ref, bound.ref))) {
+            return { selections, ambiguous: true, selection: null };
+        }
+        return { selections, ambiguous: false, selection: bound };
+    }
     const [first, duplicate] = selections;
     const ambiguous = duplicate !== undefined;
     return { selections, ambiguous, selection: ambiguous ? null : first ?? null };
 }
 
+export async function readOwnedHomeCloudEmailEndpointSelectionInTx(tx: Tx, input: Readonly<{ ownerAccountId: string; endpointId: string }>) {
+    const { selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
+    const emailEndpoint = selection?.emailEndpoints?.[input.endpointId];
+    return selection && emailEndpoint ? { selection, emailEndpoint } : null;
+}
+
+/** Broker custody is carried by the exact entry snapshot the App opened for signing. */
+async function readOwnedHomeCloudCredentialConsentInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup,
+    broker?: Readonly<{ credentialRevision?: string }>) {
+    if (broker) {
+        const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: input.ownerAccountId, ref: input.ref });
+        if (custody?.secretLocation !== 'broker'
+            || (broker.credentialRevision !== undefined && custody.credentialRevision !== broker.credentialRevision)) {
+            return { selections: [], selection: null, cloudSelection: undefined };
+        }
+    }
+    const { selections, ambiguous, selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
+    if (ambiguous) return { selections, selection, cloudSelection: 'ambiguous' as const };
+    if (selection && (broker || await isHomeCloudCredentialCopyCurrentInTx(tx, input, selection.copyRevision))) {
+        return { selections, selection, cloudSelection: 'ready' as const };
+    }
+    return { selections, selection, cloudSelection: undefined };
+}
+
+/** A Broker continuation uses the same owned Allow as the App. Broker admission verifies the retained entry itself. */
+export async function readOwnedHomeCloudBrokerCredentialConsentInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup): Promise<boolean> {
+    return (await readOwnedHomeCloudCredentialConsentInTx(tx, input, {})).cloudSelection === 'ready';
+}
+
 export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup & Readonly<{
     accountEncryptionMode?: 'plain' | 'e2ee';
-}>) {
+}>): Promise<Omit<NonNullable<Awaited<ReturnType<typeof readOwnedHomeCloudCredentialOptionsInTx>>['selection']>, 'copyRevision' | 'emailEndpoints'>
+    | { error: 'broker_operation_unavailable' }
+    | null> {
+    if (isHappierCloudCredentialDeployment()) return { error: 'broker_operation_unavailable' };
     const { selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
     if (!selection) return null;
-    const { copyRevision, ...pin } = selection;
+    const { copyRevision, emailEndpoints, ...pin } = selection;
     if (input.accountEncryptionMode === 'e2ee'
         && !await isHomeCloudCredentialCopyCurrentInTx(tx, input, copyRevision)) return null;
     return pin;
@@ -1349,10 +1443,12 @@ export async function readOwnedHostedCredentialPinInTx(tx: Tx, input: Extract<Sh
         select: { id: true, revision: true, displayName: true, encryptionMode: true, storedContent: true },
     });
     if (!row) return { ok: false as const, error: 'resource_not_found' as const };
-    const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: input.purpose });
-    if (!admitted.ok) return admitted;
-    if (input.purpose === 'telegram_automation_result' && !isAutomationArmingSecretAllowedV1(admitted.value)) {
-        return { ok: false as const, error: 'external_secret_unsupported' as const };
+    if (input.purpose !== 'api_deploy' || !readBrokerHostedDeploymentEntryDigest(row)) {
+        const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: input.purpose });
+        if (!admitted.ok) return admitted;
+        if (input.purpose === 'telegram_automation_result' && !isAutomationArmingSecretAllowedV1(admitted.value)) {
+            return { ok: false as const, error: 'external_secret_unsupported' as const };
+        }
     }
     return { ok: true as const, value: {
         resourceId: row.id, revision: row.revision, displayName: row.displayName, source: 'standalone' as const,
@@ -1365,7 +1461,7 @@ export async function listSavedSecretResourcesForAccountInTx(
     accountId: string,
     authentication?: TeamOperationAuthenticationContext,
 ): Promise<readonly SavedSecretCatalogResultV1[]> {
-    return (await listSavedSecretResourceMaterialsForAccountInTx(tx, accountId, authentication, undefined, true, 'reveal_catalog'))
+    return (await listSavedSecretResourceMaterialsForAccountInTx(tx, accountId, authentication, undefined, true))
         .map(resource => resource.entry);
 }
 
@@ -1423,7 +1519,7 @@ export async function readSavedSecretResourcesForPrincipalInTx(tx: Tx,
             const metadata = readSavedSecretMetadata(row);
             if (!metadata) continue;
             result.push(SavedSecretCatalogEntryV1Schema.parse({ ref: formatSharedSavedSecretRefV1(row.id), source: 'shared_resource',
-                relationship: 'recipient', name: row.displayName, kind: metadata.kind, encryptionMode: metadata.encryptionMode,
+                relationship: 'recipient', name: row.displayName || null, kind: metadata.kind, encryptionMode: metadata.encryptionMode,
                 ...(metadata.storage ? { storage: metadata.storage } : {}),
                 ownerAccountId: row.ownerAccountId, revision: row.revision, materialStatus: 'ready',
                 capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } }));
@@ -1445,6 +1541,21 @@ export type SavedSecretResourceMaterialProjection = SavedSecretResourceMaterialR
     entry: SavedSecretCatalogCorruptEntryV1;
 }>);
 
+/** Serialize an already-authorized material projection for its requesting App. */
+export function projectSavedSecretResourceMaterialV1(row: SavedSecretResourceMaterialProjection): SavedSecretResourceMaterialV1 {
+    if (!("resourceId" in row)) return { entry: row.entry };
+    return {
+        resourceId: row.resourceId,
+        encryptionMode: row.encryptionMode,
+        entry: row.entry,
+        storedContent: row.storedContent,
+        recipientEnvelope: row.encryptedDataKey && row.recipientContentPublicKeyFingerprint ? {
+            encryptedDataKey: privacyKit.encodeBase64(row.encryptedDataKey, "base64"),
+            recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint,
+        } : null,
+    };
+}
+
 export type SavedSecretResourceEnvelopeCensusProjection = Readonly<{
     resourceId: string;
     revision: number;
@@ -1459,7 +1570,7 @@ export type SavedSecretResourceEnvelopeCensusProjection = Readonly<{
  * (`forbidden`); every other caller gets the same answer as a missing resource.
  */
 async function refuseSavedSecretNonOwnerInTx(tx: Tx, input: Readonly<{
-    accountId: string; resourceId: string; authentication?: TeamOperationAuthenticationContext;
+    accountId: string; resourceId: string; authentication?: Partial<TeamOperationAuthenticationContext>;
 }>): Promise<"forbidden" | "resource_not_found"> {
     const rows = await tx.savedSecretResource.findMany({
         where: { id: input.resourceId },
@@ -1516,11 +1627,10 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
 ): Promise<SavedSecretResourceServiceResult<SavedSecretResourceEnvelopeCensusProjection, "resource_not_found" | "forbidden" | "invalid_resource">> {
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
-        select: { ownerAccountId: true, encryptionMode: true, revision: true },
+        select: { ownerAccountId: true, revision: true },
     });
     if (!resource) return { ok: false, error: "resource_not_found" };
     if (resource.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
-    if (resource.encryptionMode !== "e2ee") return { ok: false, error: "invalid_resource" };
 
     const authorizedIds = await readSavedSecretAuthorizedAccountIdPageInTx(tx, input);
     const pageIds = authorizedIds.slice(0, input.limit);
@@ -1574,6 +1684,7 @@ export async function admitSavedSecretDisclosureInTx(tx: Tx, input: Readonly<{
 
 type HostedWorkerSavedSecretError =
     | 'invalid_usage_context'
+    | 'broker_operation_unavailable'
     | 'admission_expired'
     | 'binding_not_found'
     | 'resource_not_found'
@@ -1732,6 +1843,45 @@ export async function readHostedWorkerSavedSecretInTx(
     } };
 }
 
+/** Read the owner's exact endpoint pair and only its Resend key through admitted Home credential custody. */
+export async function readOwnedHomeCloudEmailCredentialInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    endpointId: string;
+    requestId: string;
+    accountEncryptionMode: 'plain' | 'e2ee';
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ ok: true; value: Readonly<{ emailEndpoint: HomeCloudSessionEmailEndpointV1; resendApiKey: string }> }>
+    | Readonly<{ ok: false; error: HostedWorkerSavedSecretError | 'reauth_required' }>> {
+    const granted = await mintHomeCloudEmailSecretUseInTx(tx, input);
+    if (!granted) return { ok: false, error: 'cloud_credential_missing' };
+    const { use, emailEndpoint } = granted;
+    const material = await readHostedWorkerMaterialInTx(tx, use);
+    if (!material.ok) return material;
+    if (!('ref' in material.value)) return { ok: false, error: 'cloud_credential_missing' };
+    const { ref, ownerAccountId, cloudSessionCredential } = material.value;
+    if (input.accountEncryptionMode === 'e2ee' && !cloudSessionCredential) {
+        return { ok: false, error: 'secret_requires_home_managed_storage' };
+    }
+    const { acquireHostedQualifiedCredential } = await import('@/app/account/connectedAccounts/hostedQualifiedConnectedAccount');
+    const opened = await acquireHostedQualifiedCredential({
+        tx, ownerAccountId, ref, jobId: use.jobId, refreshOwnerId: use.workerIdentity,
+        signal: input.signal, cloudSessionCredential,
+        readReferencedSecrets: references => readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId, references }),
+        async materialize({ credentialValues }) {
+            const key = credentialValues[RESEND_API_KEY_FIELD];
+            if (!isResendApiKey(key)) throw new Error('cloud_credential_unavailable');
+            return key;
+        },
+        async refresh() { throw new Error('cloud_credential_unavailable'); },
+    });
+    if (!opened.ok) {
+        const { error } = opened;
+        return { ok: false, error: error === 'cloud_credential_missing' || error === 'secret_requires_home_managed_storage'
+            || error === 'reauth_required' ? error : 'cloud_credential_unavailable' };
+    }
+    return { ok: true, value: { emailEndpoint, resendApiKey: opened.value } };
+}
+
 /** A Plain Account's own connected provider account, opened at its current key for the wake its owner consented to. */
 async function readPlainWakeConnectedAccountInTx(
     tx: Tx,
@@ -1754,7 +1904,7 @@ async function readPlainWakeConnectedAccountInTx(
     });
     // Only an account that is no longer connected is missing; every other failure may pass.
     if (!opened.ok) return { ok: false, error: opened.error === 'secret_requires_home_managed_storage'
-        || opened.error === 'cloud_credential_missing' ? opened.error : 'cloud_credential_unavailable' };
+        || opened.error === 'cloud_credential_missing' || opened.error === 'broker_operation_unavailable' ? opened.error : 'cloud_credential_unavailable' };
     return { ok: true, value: { resourceId, revision, ownerAccountId, kind: 'token', ...opened.value } };
 }
 
@@ -1786,16 +1936,135 @@ export async function readTelegramStatusNoticeSetupSecretInTx(tx: Tx, input: Rea
     });
 }
 
-export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
+function readBrokerHostedDeploymentEntryDigest(row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>) {
+    const content = readStoredContent(row.id, row.storedContent);
+    if (!content || (row.encryptionMode !== 'e2ee' && row.encryptionMode !== 'plain')
+        || content.t !== (row.encryptionMode === 'e2ee' ? 'encrypted' : 'plain')) return undefined;
+    if (content.t === 'plain' && content.v.v === 4 && content.v.brokerEntry) {
+        const { ref } = content.v.brokerEntry.signedEntry.entry;
+        if (!('savedSecret' in ref) || ref.savedSecret !== row.id) return undefined;
+    }
+    return content.broker && readBrokerSavedSecretConsentV1(content.broker).purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose
+        ? content.broker.entryDigest : undefined;
+}
+
+function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
-): Promise<boolean> {
-    const row = await tx.savedSecretResource.findUnique({
+) {
+    return tx.savedSecretResource.findUnique({
         where: { id: pin.resourceId, ownerAccountId: requesterAccountId, revision: pin.resourceRevision },
         select: { id: true, encryptionMode: true, storedContent: true },
     });
-    return row !== null && readHostedWorkerConsentedValue(row, {
-        service: 'always_on', purpose: 'api_deploy',
-    }).ok;
+}
+
+type HostedDeploymentBrokerOwnerRefusal = Readonly<{ ok: false; error: 'broker_credential_owner_required' }>;
+
+type PinnedHostedDeploymentBrokerEntryDigestResult =
+    | Readonly<{ ok: true; entryDigest: string | undefined }>
+    | HostedDeploymentBrokerOwnerRefusal;
+
+type HostedDeploymentCredentialPinAdmission =
+    | Readonly<{ custody: 'broker'; entryDigest: string }>
+    | Readonly<{ custody: 'home' }>
+    | HostedDeploymentBrokerOwnerRefusal
+    | Readonly<{ ok: false; error: 'broker_operation_unavailable' }>
+    | null;
+
+export async function readPinnedHostedDeploymentBrokerEntryDigestInTx(tx: Tx, requesterAccountId: string,
+    pin: Readonly<{ resourceId: string; resourceRevision: number }>,
+    authentication?: Partial<TeamOperationAuthenticationContext>,
+): Promise<PinnedHostedDeploymentBrokerEntryDigestResult> {
+    const row = await tx.savedSecretResource.findUnique({
+        where: { id: pin.resourceId, revision: pin.resourceRevision },
+        select: { id: true, ownerAccountId: true, encryptionMode: true, storedContent: true },
+    });
+    if (!row) return { ok: true, entryDigest: undefined };
+    const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
+    if (!entryDigest || row.ownerAccountId === requesterAccountId) return { ok: true, entryDigest };
+    const refusal = await refuseSavedSecretNonOwnerInTx(tx, { accountId: requesterAccountId, resourceId: pin.resourceId, authentication });
+    return refusal === 'forbidden' ? { ok: false, error: 'broker_credential_owner_required' }
+        : { ok: true, entryDigest: undefined };
+}
+
+export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
+    pin: Readonly<{ resourceId: string; resourceRevision: number }>,
+    authentication: Partial<TeamOperationAuthenticationContext>,
+): Promise<HostedDeploymentCredentialPinAdmission> {
+    const row = await readHostedDeploymentCredentialPinInTx(tx, requesterAccountId, pin);
+    if (!row) {
+        const refusal = await readPinnedHostedDeploymentBrokerEntryDigestInTx(tx, requesterAccountId, pin, authentication.authenticationAuthority ? { ...authentication, authenticationAuthority: authentication.authenticationAuthority } : undefined);
+        return refusal.ok ? null : refusal;
+    }
+    const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
+    if (entryDigest) return { custody: 'broker', entryDigest };
+    const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: 'api_deploy' });
+    if (admitted.ok) return { custody: 'home' };
+    return admitted.error === 'broker_operation_unavailable' ? { ok: false, error: admitted.error } : null;
+}
+
+type DeploymentTargetCheckSavedSecret =
+    | HostedWorkerSavedSecretResult
+    | Readonly<{ ok: true; entryDigest: string }>;
+
+type HostedWorkerSecretReadUse = Pick<AdmittedSecretUse, 'requesterAccountId' | 'resourceId' | 'expectedRevision' | 'service' | 'purpose'>
+    & Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse>;
+
+const ownDeploymentSavedSecretSelect = {
+    id: true, ownerAccountId: true, revision: true, kind: true, encryptionMode: true, storedContent: true,
+} as const;
+
+/** Open the distinct exact pins for one admitted native-preview lookup. */
+export async function readDeploymentTargetCheckSavedSecretsInTx(
+    tx: Tx,
+    requesterAccountId: string,
+    uses: readonly AdmittedDeploymentTargetCheckSecretUse[],
+    brokerOnly: boolean,
+): Promise<readonly (DeploymentTargetCheckSavedSecret | null)[]> {
+    const admitted = uses.map(use => {
+        if (isAdmittedSecretUse(use) && use.transaction === tx && use.requesterAccountId === requesterAccountId) return use;
+        emitHostedWorkerSecretAudit(null, { outcome: 'invalid_usage_context' });
+        return null;
+    });
+    const ids = [...new Set(admitted.flatMap(use => use ? [use.resourceId] : []))];
+    const rowsById = new Map<string, Prisma.SavedSecretResourceGetPayload<{ select: typeof ownDeploymentSavedSecretSelect }>>();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { ownerAccountId: requesterAccountId, id: { in: [...chunk] } },
+            select: ownDeploymentSavedSecretSelect,
+        });
+        for (const row of rows) rowsById.set(row.id, row);
+    }
+
+    const opened = new Map<string, DeploymentTargetCheckSavedSecret | null>();
+    const results: Array<DeploymentTargetCheckSavedSecret | null> = [];
+    for (const use of admitted) {
+        if (!use) {
+            results.push({ ok: false, error: 'invalid_usage_context' });
+            continue;
+        }
+        const key = JSON.stringify([use.resourceId, use.expectedRevision]);
+        if (!opened.has(key)) {
+            const row = rowsById.get(use.resourceId);
+            if (!row) {
+                emitHostedWorkerSecretAudit(use, { outcome: 'resource_not_found' });
+                opened.set(key, { ok: false, error: 'resource_not_found' });
+            } else {
+                const changed = refuseChangedHostedWorkerSavedSecret(use, row, use.expectedRevision);
+                if (changed) opened.set(key, changed);
+                else {
+                    const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
+                    if (entryDigest) opened.set(key, { ok: true, entryDigest });
+                    else if (brokerOnly) opened.set(key, null);
+                    else {
+                        const result = await readHostedWorkerSavedSecretFromRowInTx(tx, use, row);
+                        opened.set(key, requireInlineHostedWorkerSavedSecret(result));
+                    }
+                }
+            }
+        }
+        results.push(opened.get(key)!);
+    }
+    return results;
 }
 
 const hostedArmedWorkflowSecretUses = [
@@ -1884,6 +2153,7 @@ function readHostedWorkerConsentedContent(
     const [use, otherUse] = uses;
     const isOwnStart = use !== undefined && !otherUse && isHomeCloudSessionConsent(use);
     if (isOwnStart && row.encryptionMode === 'e2ee') {
+        if (isHappierCloudCredentialDeployment()) return { ok: false as const, error: 'broker_operation_unavailable' as const };
         const copy = readHomeCopy(row);
         return copy ? { ok: true as const, value: { v: 1 as const, value: copy.value } }
             : { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
@@ -1893,6 +2163,7 @@ function readHostedWorkerConsentedContent(
         return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
     }
     if (stored.v.v !== 1 && stored.v.v !== 3) return { ok: false as const, error: 'external_secret_unsupported' as const };
+    if (refusesHomeReadableSavedSecret(stored)) return { ok: false as const, error: 'broker_operation_unavailable' as const };
     // The Home keeps this key itself already, so its owner's own start uses it as it is.
     if (isOwnStart && stored.v.v === 1) return { ok: true as const, value: stored.v };
     const allowedUses = stored.v.v === 1 ? uses : uses.filter(use => use.purpose !== 'data_view_query');
@@ -1922,9 +2193,17 @@ export async function readHostedDeploymentOperationSecretInTx(tx: Tx,
         emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
         return { ok: false, error: 'binding_not_found' };
     }
-    const credential = execution.receipt.credential;
-    return await readConsentedHostedWorkerSavedSecretValueInTx(tx, {
-        ...use, resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+    return readAdmittedHostedDeploymentCredentialInTx(tx, use, execution.receipt.credential);
+}
+
+/** The deployment domain admits the requested Environment and exact Link credential before opening it. */
+export function readAdmittedHostedDeploymentCredentialInTx(tx: Tx,
+    use: Readonly<{ requesterAccountId: string; bindingId: string; jobId: string }>,
+    credential: Readonly<{ resourceId: string; resourceRevision: number }>,
+) {
+    return readConsentedHostedWorkerSavedSecretValueInTx(tx, {
+        ...use, domainOwner: 'deployment_environment', workerIdentity: 'deployment_worker', service: 'always_on', purpose: 'api_deploy',
+        resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
     }, undefined, { ownerOnly: true });
 }
 
@@ -1964,6 +2243,10 @@ async function readConsentedHostedWorkerSavedSecretInTx(
             emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing' });
             return { ok: false, error: 'cloud_credential_missing' };
         }
+        if ('error' in renewed) {
+            emitHostedWorkerSecretAudit(use, { outcome: renewed.error });
+            return { ok: false, error: renewed.error };
+        }
         if (row?.id !== renewed.resourceId) row = await readRow(renewed.resourceId);
         expectedRevision = renewed.revision;
     }
@@ -1995,10 +2278,26 @@ async function readConsentedHostedWorkerSavedSecretInTx(
             return { ok: false, error: 'binding_not_found' };
         }
     }
-    if (row.revision !== expectedRevision) {
-        emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
-        return { ok: false, error: 'resource_changed' };
-    }
+    const changed = refuseChangedHostedWorkerSavedSecret(use, row, expectedRevision);
+    return changed ?? await readHostedWorkerSavedSecretFromRowInTx(tx, use, row, home);
+}
+
+function refuseChangedHostedWorkerSavedSecret(
+    use: HostedWorkerSecretReadUse,
+    row: Readonly<{ ownerAccountId: string; revision: number }>,
+    expectedRevision: number,
+): Readonly<{ ok: false; error: 'resource_changed' }> | undefined {
+    if (row.revision === expectedRevision) return undefined;
+    emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    return { ok: false, error: 'resource_changed' };
+}
+
+async function readHostedWorkerSavedSecretFromRowInTx(
+    tx: Tx,
+    use: HostedWorkerSecretReadUse,
+    row: Prisma.SavedSecretResourceGetPayload<{ select: typeof ownDeploymentSavedSecretSelect }>,
+    home?: Pick<AdmittedHomeCloudSecretUse, 'requesterAccountId'> & Partial<Pick<AdmittedHomeCloudSecretUse, 'ref'>>,
+): Promise<HostedWorkerMaterialResult> {
     const admitted = readHostedWorkerConsentedContent(row, [use]);
     if (!admitted.ok) {
         emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
@@ -2046,9 +2345,12 @@ async function readConsentedHostedWorkerSavedSecretValueInTx(
     authentication?: TeamOperationAuthenticationContext,
     options?: Readonly<{ ownerOnly?: boolean }>,
 ): Promise<HostedWorkerSavedSecretResult> {
-    const result = await readConsentedHostedWorkerSavedSecretInTx(tx, use, authentication, options);
+    return requireInlineHostedWorkerSavedSecret(await readConsentedHostedWorkerSavedSecretInTx(tx, use, authentication, options));
+}
+
+function requireInlineHostedWorkerSavedSecret(result: HostedWorkerMaterialResult): HostedWorkerSavedSecretResult {
     if (!result.ok) return result;
-    return 'secretValue' in result.value ? result as HostedWorkerSavedSecretResult
+    return 'secretValue' in result.value ? { ok: true, value: result.value }
         : { ok: false, error: 'external_secret_unsupported' };
 }
 
@@ -2101,8 +2403,6 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     authentication?: TeamOperationAuthenticationContext,
     resourceIds?: readonly string[],
     includeReferenceCensus = false,
-    /** Catalog repair uses the owned envelope. Exact Reveal can also open a received envelope. */
-    purpose: ResourceRecipientEnvelopeUse | 'exact_reveal' | 'reveal_catalog' = 'current_only',
 ): Promise<readonly SavedSecretResourceMaterialProjection[]> {
     const [rows, account] = await Promise.all([tx.savedSecretResource.findMany({
         where: resourceIds ? { id: { in: [...resourceIds] } } : authorizedSavedSecretRowWhere(accountId),
@@ -2125,17 +2425,13 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     const projectedRows: SavedSecretResourceMaterialProjection[] = [];
     for (const row of authorized.rows) {
         const envelope = row.keyEnvelopes?.[0] ?? null;
-        const { status, encryptedDataKey } = projectEnvelope(envelope,
-            purpose === 'exact_reveal' || (purpose === 'ordinary_read' && row.ownerAccountId === accountId) ? 'ordinary_read' : 'current_only');
-        const canReveal = status === 'ready' || (purpose === 'reveal_catalog' && projectEnvelope(envelope, 'ordinary_read').status === 'ready');
+        const { status, encryptedDataKey } = projectEnvelope(envelope);
         const entry = projectRow(
             row,
             accountId,
             status,
             authorized.qualifiedTeamIds,
             supporterEnabled,
-            false,
-            canReveal,
         );
         if (!entry) continue;
         const facts = { ownerAccountId: row.ownerAccountId, revision: row.revision };
@@ -2148,12 +2444,32 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             resourceId: row.id,
             entry: deploymentReferences ? { ...entry, deploymentReferenceState: deploymentReferences.get(row.id) ?? 'unavailable' } : entry,
             encryptionMode: row.encryptionMode === "plain" ? "plain" : "e2ee",
-            storedContent: redactHomeCloudCredentialCopy(readStoredContent(row.id, row.storedContent)),
+            storedContent: redactHomeCloudCredential(readStoredContent(row.id, row.storedContent)),
             encryptedDataKey,
             recipientContentPublicKeyFingerprint: encryptedDataKey && envelope ? envelope.recipientContentPublicKeyFingerprint : null,
         });
     }
     return projectedRows;
+}
+
+/** Return the owner's existing App-facing material for distinct hosted credential pins. */
+export async function readOwnedHostedDeploymentEntryMaterialsInTx(
+    tx: Tx,
+    accountId: string,
+    authentication: TeamOperationAuthenticationContext,
+    pins: readonly Readonly<{ resourceId: string; resourceRevision: number }>[],
+): Promise<ReadonlyMap<string, SavedSecretResourceMaterialV1>> {
+    const revisions = new Map(pins.map(pin => [pin.resourceId, pin.resourceRevision]));
+    const materials = new Map<string, SavedSecretResourceMaterialV1>();
+    for (const ids of portableQueryChunks({ values: [...revisions.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const batch = await listSavedSecretResourceMaterialsForAccountInTx(tx, accountId, authentication, ids);
+        for (const row of batch) {
+            if ('resourceId' in row && row.ownerAccountId === accountId && row.revision === revisions.get(row.resourceId)) {
+                materials.set(row.resourceId, projectSavedSecretResourceMaterialV1(row));
+            }
+        }
+    }
+    return materials;
 }
 
 export type CreateSavedSecretResourceInput = Readonly<{
@@ -2164,7 +2480,7 @@ export type CreateSavedSecretResourceInput = Readonly<{
     /** Present person on the App's explicit Cloud Session consent write. */
     homeCloudCredentialConsentByOwner?: true;
     resourceId: string;
-    displayName: string;
+    displayName?: string;
     kind: "apiKey" | "token" | "password" | "other";
     encryptionMode: "plain" | "e2ee";
     storedContent: SavedSecretResourceStoredContentV1;
@@ -2175,9 +2491,16 @@ export type CreateSavedSecretResourceInput = Readonly<{
 }>;
 
 function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
+    if (content.broker) return [readBrokerSavedSecretConsentV1(content.broker)];
     if (content.t === 'encrypted') return content.homeCopy ? [content.homeCopy.consent] : [];
     return content.t === 'plain' && (content.v.v === 1 || content.v.v === 3)
         ? content.v.hostedWorkerConsents ?? [] : [];
+}
+
+function refusesHomeReadableSavedSecret(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv): boolean {
+    const homeReadable = content.t === 'encrypted' ? Boolean(content.homeCopy)
+        : content.v.v === 1 || (content.v.v === 3 && Boolean(content.v.cloudSessionCredential));
+    return homeReadable && isHappierCloudCredentialDeployment(env);
 }
 
 async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
@@ -2189,9 +2512,25 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     hasOtherAudience: boolean;
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
-}>, previous?: SavedSecretResourceStoredContentV1 | null): Promise<SavedSecretResourceServiceError | null> {
+}>, previous?: SavedSecretResourceStoredContentV1 | null, validateOnly?: true): Promise<SavedSecretResourceServiceError | null> {
+    const next = input.storedContent;
+    if (next.broker && previous?.broker && next.broker.entryDigest === previous.broker.entryDigest
+        && next.broker.purpose !== previous.broker.purpose) return 'invalid_resource';
+    if (next.broker?.entryDigest !== previous?.broker?.entryDigest) {
+        if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+        if (next.broker && (next.t === 'encrypted' ? input.ownerMode !== 'e2ee' : input.ownerMode !== 'plain')) {
+            return 'account_mode_mismatch';
+        }
+        if (next.t === 'plain' && next.v.v === 4 && next.v.brokerEntry) {
+            const { ref, accountId } = next.v.brokerEntry.signedEntry.entry;
+            if (accountId !== input.accountId || !('savedSecret' in ref) || ref.savedSecret !== input.resourceId) {
+                return 'invalid_resource';
+            }
+        }
+    }
     const ref = readHomeCloudConsentRef(input.storedContent);
     const previousRef = readHomeCloudConsentRef(previous);
+    const sameCloudRef = ref && previousRef && sameQualifiedConnectedAccountRef(previousRef, ref);
     const copy = readHomeCloudCredentialCopy(input.storedContent);
     const previousCopy = readHomeCloudCredentialCopy(previous);
     const newCopy = copy && !sameStrictJsonValue(copy, previousCopy);
@@ -2201,13 +2540,35 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
     }
     if (copy && (input.ownerMode !== 'e2ee' || input.hasOtherAudience)) return 'account_mode_mismatch';
-    if (ref && input.ownerMode === 'e2ee' && !copy) return 'account_mode_mismatch';
+    const email = readHomeCloudEmailEndpoints(next);
+    const previousEmail = readHomeCloudEmailEndpoints(previous);
+    if (email && Object.keys(email).length > 0 && (!sameCloudRef || newCopy || !sameStrictJsonValue(email, previousEmail))) {
+        if (!ref || input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+        if (input.hasOtherAudience || (input.ownerMode === 'e2ee' && !copy)) return 'account_mode_mismatch';
+        if (copy && (Object.keys(copy.values).length !== 1 || !isResendApiKey(copy.values[RESEND_API_KEY_FIELD]))) {
+            return 'invalid_resource';
+        }
+        const changed = Object.entries(email).filter(([id, pair]) => !sameCloudRef || !sameStrictJsonValue(pair, previousEmail?.[id]));
+        if (changed.length > 0) {
+            const refusal = await admitHomeCloudEmailEndpointChangesInTx(tx, { accountId: input.accountId, ref, changed });
+            if (refusal) return refusal;
+        }
+    }
+    if (ref && input.ownerMode === 'e2ee' && !copy) {
+        if (input.hasOtherAudience) return 'account_mode_mismatch';
+        if (!sameCloudRef) {
+            const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: input.accountId, ref });
+            if (custody?.secretLocation !== 'broker') return 'account_mode_mismatch';
+            if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+        }
+    }
     if (newCopy) {
         if (!ref || input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
         const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });
         if (copy.credentialRevision !== revision) return 'resource_changed';
     }
-    if (ref && (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref))) {
+    if (refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
+    if (ref && !sameCloudRef) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
     }
@@ -2220,7 +2581,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     try {
         for (const context of contexts) {
             await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId, context,
-                acceptance: input.termsAcceptance, env: input.env ?? process.env });
+                acceptance: input.termsAcceptance, env: input.env ?? process.env, validateOnly });
         }
         return null;
     } catch (error) {
@@ -2229,29 +2590,57 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     }
 }
 
+async function admitHomeCloudEmailEndpointChangesInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    ref: QualifiedConnectedAccountRef;
+    changed: ReadonlyArray<readonly [string, HomeCloudSessionEmailEndpointV1]>;
+}>) {
+    const { accountId, ref, changed } = input;
+    if (ref.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID || ref.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID
+        || changed.some(([, pair]) => normalizeEmailAddress(pair.mailbox) !== pair.mailbox
+            || normalizeEmailAddress(pair.receivingAddress) !== pair.receivingAddress)) return 'invalid_resource' as const;
+    const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId, ref });
+    if (!custody || custody.secretLocation === 'broker' || await isCloudSessionEmailBrokerConfigured()) return 'invalid_resource' as const;
+    for (const ids of portableQueryChunks({ values: changed.map(([id]) => id), bindingsPerValue: 1, fixedBindings: 7 })) {
+        const count = await tx.pluginWebhookEndpoint.count({ where: {
+            id: { in: [...ids] }, accountId, pluginId: EMAIL_CHANNEL_PLUGIN_ID, webhookContributionId: EMAIL_RESEND_WEBHOOK_ID,
+            enabled: true, revokedAt: null, releasedAt: null, routingKind: 'accountEndpoint',
+            route: { verifierKind: PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1, enabled: true, revokedAt: null },
+        } });
+        if (count !== ids.length) return 'invalid_resource' as const;
+    }
+    return null;
+}
+
+function isSavedSecretDisplayNameValid(input: Pick<CreateSavedSecretResourceInput, 'displayName' | 'kind' | 'storedContent'>): boolean {
+    const name = input.displayName?.trim();
+    if (name !== undefined && (name.length === 0 || name.length > 100)) return false;
+    return input.storedContent.t === 'encrypted'
+        || (input.storedContent.v.name === name && input.storedContent.v.kind === input.kind);
+}
+
 function isSavedSecretCreateInputValid(input: CreateSavedSecretResourceInput): boolean {
     try {
         formatSharedSavedSecretRefV1(input.resourceId);
     } catch {
         return false;
     }
-    if (!input.resourceId.trim() || !input.displayName.trim()) return false;
-    if (input.resourceId.length > 256 || input.displayName.trim().length > 100) return false;
+    if (!input.resourceId.trim() || input.resourceId.length > 256) return false;
     if (!["apiKey", "token", "password", "other"].includes(input.kind)) return false;
     if (input.encryptionMode === "plain" && input.storedContent.t !== "plain") return false;
     if (input.encryptionMode === "e2ee" && input.storedContent.t !== "encrypted") return false;
-    if (input.storedContent.t === "plain"
-        && (input.storedContent.v.name !== input.displayName.trim() || input.storedContent.v.kind !== input.kind)) {
-        return false;
-    }
-    return true;
+    return isSavedSecretDisplayNameValid(input);
+}
+
+function savedSecretResourceDisplayName(content: SavedSecretResourceStoredContentV1): string {
+    return content.t === 'plain' ? content.v.name : '';
 }
 
 function savedSecretResourceCreateData(input: CreateSavedSecretResourceInput) {
     return {
         id: input.resourceId,
         ownerAccountId: input.accountId,
-        displayName: input.displayName.trim(),
+        displayName: savedSecretResourceDisplayName(input.storedContent),
         kind: input.kind,
         encryptionMode: input.encryptionMode,
         storedContent: storeContent(input.resourceId, input.storedContent),
@@ -2288,7 +2677,7 @@ function matchesSavedSecretCreateReceipt(input: CreateSavedSecretResourceInput, 
         envelope,
     ]));
     return existing.ownerAccountId === input.accountId
-        && existing.displayName === input.displayName.trim()
+        && (input.storedContent.t === 'encrypted' || existing.displayName === savedSecretResourceDisplayName(input.storedContent))
         && existing.kind === input.kind
         && existing.encryptionMode === input.encryptionMode
         && isDeepStrictEqual(readStoredContentWithHomeCopy(input.resourceId, existing.storedContent), input.storedContent)
@@ -2442,7 +2831,8 @@ export type SetSavedSecretResourceGrantsInput = Readonly<{
 export async function setSavedSecretGrantAutomationScopeInTx(tx: Tx, input: SavedSecretGrantAutomationScopeInputV1 & Readonly<{
     accountId: string;
     authentication: TeamOperationAuthenticationContext;
-}>): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+}>): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number },
+    "resource_not_found" | "forbidden" | "resource_changed">> {
     const { resourceId, expectedRevision, accountId, authentication, automationScope: { grant, allowed } } = input;
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: resourceId }, select: { ownerAccountId: true, revision: true },
@@ -2490,7 +2880,8 @@ export async function setSavedSecretGrantAutomationScopeInTx(tx: Tx, input: Save
 export async function setSavedSecretResourceGrantsInTx(
     tx: Tx,
     input: SetSavedSecretResourceGrantsInput,
-): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number },
+    "resource_not_found" | "forbidden" | "resource_changed" | "invalid_resource">> {
     const existing = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, revision: true, encryptionMode: true },
@@ -2544,7 +2935,7 @@ export async function setSavedSecretResourceGrantsInTx(
             ownerAccountId: input.accountId,
             revision: input.expectedRevision,
         },
-        data: { revision: { increment: 1 } },
+        data: { revision: { increment: 1 }, ...(existing.encryptionMode === 'e2ee' ? { displayName: '' } : {}) },
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     await recheckAudience();
@@ -2638,7 +3029,8 @@ export async function repairSavedSecretResourceKeyEnvelopesInTx(
         keyEnvelopes: readonly SavedSecretRecipientEnvelopeInput[];
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number },
+    "resource_not_found" | "forbidden" | "resource_changed" | "invalid_resource" | "recipient_changed" | "recipient_key_unavailable">> {
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, encryptionMode: true, revision: true },
@@ -2697,7 +3089,7 @@ export type UpdateSavedSecretResourceInput = Readonly<{
     homeCloudCredentialConsentByOwner?: true;
     resourceId: string;
     expectedRevision: number;
-    displayName: string;
+    displayName?: string;
     kind: "apiKey" | "token" | "password" | "other";
     storedContent: SavedSecretResourceStoredContentV1;
     /**
@@ -2707,20 +3099,17 @@ export type UpdateSavedSecretResourceInput = Readonly<{
     toMode?: "plain" | "e2ee";
     /** Owner and current-recipient envelopes, only for a Plain to E2EE conversion. */
     keyEnvelopes?: readonly SavedSecretRecipientEnvelopeInput[];
-    /**
-     * Only the Account-mode migration transaction sets this. The Account row
-     * still holds the source mode until the migration's final step, so the
-     * admitted target mode and the verified target content key stand in for
-     * the persisted owner mode and key; the route already admitted the target
-     * against Home policy.
-     */
-    accountModeTransition?: SavedSecretAccountModeTransition;
 }>;
 
-export type SavedSecretAccountModeTransition = Readonly<{
+// The migration coordinator has admitted the target mode, owner key, and
+// publication Accounts. The Account row still holds the source mode.
+type SavedSecretAccountModeTransition = Readonly<{
     toMode: "plain" | "e2ee";
     ownerContentPublicKeyFingerprint: string | null;
     targetRecipient?: VerifiedOtherResourceRecipientV1;
+    recipientAccountIds?: readonly string[];
+    authorizedAccountIds: readonly string[];
+    recipientsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
 }>;
 
 /**
@@ -2734,7 +3123,7 @@ export type SavedSecretAccountModeTransition = Readonly<{
  * mismatch stays rejected in every arm.
  */
 export type SavedSecretResourceUpdateResult =
-    | SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>
+    | SavedSecretResourceServiceResult<{ resourceId: string; revision: number; brokerWithdrawalReceipt?: BrokerWithdrawalReceiptV1 }>
     | Readonly<SavedSecretBackupRekeyRequiredV1 & { ok: false }>;
 
 async function readSavedSecretBackupReplacementRefusalInTx(tx: Tx, input: UpdateSavedSecretResourceInput): Promise<
@@ -2762,9 +3151,170 @@ async function readSavedSecretBackupReplacementRefusalInTx(tx: Tx, input: Update
     return { ok: false, error: 'backup_rekey_required', backups, hasOtherBackups };
 }
 
-export async function updateSavedSecretResourceInTx(
+async function readSavedSecretUpdateInTx(
     tx: Tx,
     input: UpdateSavedSecretResourceInput,
+    validateOnly?: true,
+    acknowledgedDigest?: string | null,
+    transition?: SavedSecretAccountModeTransition,
+) {
+    const resource = await tx.savedSecretResource.findUnique({
+        where: { id: input.resourceId },
+        select: { ownerAccountId: true, encryptionMode: true, revision: true, storedContent: true },
+    });
+    if (!resource) return { ok: false, error: "resource_not_found" } as const;
+    if (resource.ownerAccountId !== input.accountId) return { ok: false as const, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
+    if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" } as const;
+    const nextMode = input.toMode ?? resource.encryptionMode;
+    if ((nextMode === "plain" && input.storedContent.t !== "plain")
+        || (nextMode === "e2ee" && input.storedContent.t !== "encrypted")) {
+        return { ok: false, error: "invalid_resource" } as const;
+    }
+    if (!isSavedSecretDisplayNameValid(input)) return { ok: false, error: "invalid_resource" } as const;
+    const converting = input.toMode !== undefined && input.toMode !== resource.encryptionMode;
+    // The person allows a key by itself, never along with an Account's change of mode.
+    if (transition && input.storedContent.t === 'encrypted' && input.storedContent.homeCopy) return { ok: false, error: "invalid_resource" } as const;
+    const owner = transition ? undefined : await tx.account.findUnique({
+        where: { id: input.accountId },
+        select: { encryptionMode: true },
+    });
+    const accountMode = transition?.toMode ?? owner?.encryptionMode;
+    if (!accountMode) return { ok: false, error: "resource_not_found" } as const;
+    const previousContent = readStoredContent(input.resourceId, resource.storedContent);
+    const previousCopy = readHomeCloudCredentialCopy(previousContent);
+    const previousEmailEndpoints = readHomeCloudEmailEndpoints(previousContent);
+    const previousRef = readHomeCloudConsentRef(previousContent);
+    const nextRef = readHomeCloudConsentRef(input.storedContent);
+    // An encrypted key keeps no copy from before: a save without one ends the Allow, for a new key, a new name and a
+    // withdrawal alike. This Home must not carry it over either, as it can't tell whether the key is still the same.
+    // The client reads a redacted record. A metadata edit keeps the previously
+    // admitted copy, and removing the grant removes it in the same write.
+    const nextContent = keepCloudSessionEntryMark(input.storedContent, previousContent);
+    const sameCloudGrant = previousRef && nextRef && sameQualifiedConnectedAccountRef(previousRef, nextRef);
+    const storedContent = sameCloudGrant && nextContent.t === 'plain' && nextContent.v.v === 3
+        ? { ...nextContent, v: { ...nextContent.v,
+            ...(previousCopy && !nextContent.v.cloudSessionCredential ? { cloudSessionCredential: previousCopy } : {}),
+            ...(previousEmailEndpoints ? {
+                cloudSessionEmailEndpoints: { ...previousEmailEndpoints, ...nextContent.v.cloudSessionEmailEndpoints },
+            } : {}),
+        } } : nextContent;
+    // Account.encryptionMode is the authority: on an E2EE Account a rename or
+    // rotation never lands Plain by default; the client re-seals it to E2EE
+    // or the write is refused.
+    // Exception (ORCH rulings 10-31, D1 and F1(b)): the owner's confirmed
+    // Home-managed directive (`toMode: "plain"`) is a deliberate choice to let
+    // the Home manage that secret. It is re-confirmed in place on every Plain
+    // write, whether converting ("Make Home-managed") or keeping a Plain
+    // resource Plain on rename/rotate ("Keep Home-managed"); nothing is stored.
+    if (nextMode === "plain" && accountMode === "e2ee" && input.toMode !== "plain") return { ok: false, error: "account_mode_mismatch" } as const;
+    // A conversion is "subject to Home policy" (plan 10.08 §10.5): the Home's
+    // storage policy decides which content mode it admits, with the same
+    // decision Session storage applies. Rename and rotation in the existing
+    // mode are not a conversion and stay outside it.
+    // "Keep Home-managed" is the same owner choice as the conversion, so the
+    // same Home policy decides it.
+    const homeManagedChoice = input.toMode === "plain" && accountMode === "e2ee";
+    // A Home that now requires encryption can still discard a previously admitted copy.
+    const pureCloudWithdrawal = !converting && (previousCopy !== undefined || previousEmailEndpoints !== undefined)
+        && sameStrictJsonValue(removeHomeCloudCredentialConsent(previousContent), storedContent);
+    if ((converting || homeManagedChoice) && !pureCloudWithdrawal && !transition && input.toMode !== undefined && !isSessionEncryptionModeAllowedByStoragePolicy(
+        readEncryptionFeatureEnv(process.env).storagePolicy,
+        input.toMode,
+    )) {
+        return { ok: false, error: "forbidden" } as const;
+    }
+    const envelopes = input.keyEnvelopes ?? [];
+    // Recipient material travels only with a conversion into E2EE. Every other
+    // envelope write stays with the census/repair owner, so this write never
+    // becomes a second way to reseal a resource.
+    if (envelopes.length > 0 && !(converting && nextMode === "e2ee")) {
+        return { ok: false, error: "invalid_resource" } as const;
+    }
+    const authorizedAccountIds = transition?.authorizedAccountIds ?? await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId);
+    if (converting && nextMode === "e2ee") {
+        if (accountMode !== "e2ee") return { ok: false, error: "recipient_mode_unsupported" } as const;
+        if (transition) {
+            const ownerEnvelopes = envelopes.filter(envelope => envelope.recipientAccountId === input.accountId);
+            if (transition.ownerContentPublicKeyFingerprint === null || readTargetOwnerRecipientEnvelopeRejectionV1({
+                ownerAccountId: input.accountId,
+                ownerContentPublicKeyFingerprint: transition.ownerContentPublicKeyFingerprint,
+                targetRecipient: transition.targetRecipient,
+                envelopes: ownerEnvelopes.map(envelope => ({ ...envelope, accountId: envelope.recipientAccountId })),
+            }) !== null) {
+                return { ok: false, error: "invalid_resource" } as const;
+            }
+            const recipientIds = authorizedAccountIds.filter(id => transition.recipientsById.has(id));
+            if (!hasSameStringSet(recipientIds, transition.recipientAccountIds ?? [])) {
+                return { ok: false, error: "resource_changed" } as const;
+            }
+            const rejection = readRequiredResourceRecipientEnvelopeRejectionV1({
+                expectedRecipientAccountIds: recipientIds.filter(id => readResourceRecipientEnvelopeBinding(transition.recipientsById.get(id)!)),
+                envelopes: envelopes.filter(envelope => envelope.recipientAccountId !== input.accountId)
+                    .map(envelope => ({ ...envelope, accountId: envelope.recipientAccountId })),
+                recipientsById: transition.recipientsById,
+            });
+            if (rejection !== null) return { ok: false, error: "resource_changed" } as const;
+        } else {
+            const authorized = new Set(authorizedAccountIds);
+            if (envelopes.some(envelope => !authorized.has(envelope.recipientAccountId))) {
+                return { ok: false, error: "invalid_resource" } as const;
+            }
+            // The owner must keep its own access, exactly as at creation; the
+            // remaining recipients are prepared by the existing census/repair pass.
+            if (!envelopes.some((envelope) => envelope.recipientAccountId === input.accountId)) {
+                return { ok: false, error: "invalid_resource" } as const;
+            }
+            const recipientRows = await readExplicitResourceRecipientAccountsInTx(tx, envelopes.map(envelope => envelope.recipientAccountId));
+            const recipientRowsById = new Map(recipientRows.map((account) => [account.id, account]));
+            if (readSavedSecretRecipientEnvelopeRejection(envelopes, recipientRowsById) !== null) {
+                return { ok: false, error: "invalid_resource" } as const;
+            }
+        }
+    }
+    const previousBrokerDigest = previousContent?.broker?.entryDigest;
+    const endingBrokerDigest = previousBrokerDigest !== storedContent.broker?.entryDigest ? previousBrokerDigest : undefined;
+    const withdrawalRefusal = validateOnly ? null : readSavedSecretBrokerWithdrawalRefusal(endingBrokerDigest, acknowledgedDigest);
+    if (withdrawalRefusal) return { ok: false as const, error: withdrawalRefusal };
+    // The admitted Account migration re-seals the same value in either direction.
+    // Public mode conversion or replacement cannot supply this internal transition authority.
+    if (transition && refusesHomeReadableSavedSecret(storedContent)) {
+        return { ok: false as const, error: 'broker_operation_unavailable' as const };
+    }
+    if (!transition) {
+        const backupRefusal = await readSavedSecretBackupReplacementRefusalInTx(tx, input);
+        if (backupRefusal) return backupRefusal;
+        const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
+            ...input, storedContent, ownerMode: accountMode, hasOtherAudience: authorizedAccountIds.some(id => id !== input.accountId),
+        }, previousContent, validateOnly);
+        if (consentRefusal) return { ok: false as const, error: consentRefusal };
+    }
+    return { ok: true as const, value: { nextMode, converting, pureCloudWithdrawal, previousCopy, accountMode,
+        storedContent, envelopes, authorizedAccountIds, endingBrokerDigest } };
+}
+
+export async function updateSavedSecretResource(
+    input: UpdateSavedSecretResourceInput & SavedSecretBrokerWithdrawal,
+): Promise<SavedSecretResourceUpdateResult> {
+    let brokerWithdrawalReceipt: BrokerWithdrawalReceiptV1 | null = null;
+    if (input.brokerWithdrawal) {
+        const admitted = await inReadSnapshot(tx => readSavedSecretUpdateInTx(tx, input, true));
+        if (!admitted.ok) return admitted;
+        brokerWithdrawalReceipt = await settleSavedSecretBrokerWithdrawal({
+            ...input, entryDigest: admitted.value.endingBrokerDigest,
+            replacementEntryDigest: admitted.value.storedContent.broker?.entryDigest,
+        });
+    }
+    const result = await inTx(tx => updateSavedSecretResourceInTx(tx, input, brokerWithdrawalReceipt?.entryDigest ?? null), {
+        // Refresh the PostgreSQL census after serializing the Account audience.
+        isolationLevel: getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? 'ReadCommitted' : 'Serializable',
+    });
+    return result.ok && brokerWithdrawalReceipt ? { ok: true, value: { ...result.value, brokerWithdrawalReceipt } } : result;
+}
+
+export async function updateSavedSecretResourceInTx(
+    tx: Tx,
+    input: UpdateSavedSecretResourceInput & Readonly<{ connectedAccountCredentialWrite?: QualifiedConnectedAccountRef }>,
+    acknowledgedDigest?: string | null,
 ): Promise<SavedSecretResourceUpdateResult> {
     const ownership = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
@@ -2777,126 +3327,33 @@ export async function updateSavedSecretResourceInTx(
     // upgrade while holding the Secret, and mode/key reads follow admission.
     const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId,
         () => listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId), 'serializing');
-    const resource = await tx.savedSecretResource.findUnique({
-        where: { id: input.resourceId },
-        select: { ownerAccountId: true, encryptionMode: true, revision: true, storedContent: true },
+    return await applySavedSecretResourceUpdateInTx(tx, input, {
+        acknowledgedDigest, recheckAudience, connectedAccountCredentialWrite: input.connectedAccountCredentialWrite,
     });
-    if (!resource) return { ok: false, error: "resource_not_found" };
-    if (resource.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
-    if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
-    const nextMode = input.toMode ?? resource.encryptionMode;
-    if ((nextMode === "plain" && input.storedContent.t !== "plain")
-        || (nextMode === "e2ee" && input.storedContent.t !== "encrypted")) {
-        return { ok: false, error: "invalid_resource" };
-    }
-    if (input.storedContent.t === "plain"
-        && (input.storedContent.v.name !== input.displayName.trim() || input.storedContent.v.kind !== input.kind)) {
-        return { ok: false, error: "invalid_resource" };
-    }
-    const converting = input.toMode !== undefined && input.toMode !== resource.encryptionMode;
-    const transition = input.accountModeTransition;
-    // The person allows a key by itself, never along with an Account's change of mode.
-    if (transition && input.storedContent.t === 'encrypted' && input.storedContent.homeCopy) return { ok: false, error: "invalid_resource" };
-    const owner = await tx.account.findUnique({
-        where: { id: input.accountId },
-        select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
-    });
-    if (!owner) return { ok: false, error: "resource_not_found" };
-    const accountMode = transition?.toMode ?? owner.encryptionMode;
-    const previousContent = readStoredContent(input.resourceId, resource.storedContent);
-    const previousCopy = readHomeCloudCredentialCopy(previousContent);
-    const previousRef = readHomeCloudConsentRef(previousContent);
-    const nextRef = readHomeCloudConsentRef(input.storedContent);
-    // An encrypted key keeps no copy from before: a save without one ends the Allow, for a new key, a new name and a
-    // withdrawal alike. This Home must not carry it over either, as it can't tell whether the key is still the same.
-    // The client reads a redacted record. A metadata edit keeps the previously
-    // admitted copy, and removing the grant removes it in the same write.
-    const nextContent = keepCloudSessionEntryMark(input.storedContent, previousContent);
-    const storedContent = previousCopy && previousRef && nextRef && sameQualifiedConnectedAccountRef(previousRef, nextRef)
-        && nextContent.t === 'plain' && nextContent.v.v === 3 && !nextContent.v.cloudSessionCredential
-        ? { ...nextContent, v: { ...nextContent.v, cloudSessionCredential: previousCopy } } : nextContent;
-    // Account.encryptionMode is the authority: on an E2EE Account a rename or
-    // rotation never lands Plain, including on a shared resource a Plain-to-E2EE
-    // switch left Plain; the client re-seals it to E2EE or the write is refused.
-    // Exception (ORCH rulings 10-31, D1 and F1(b)): the owner's confirmed
-    // Home-managed directive (`toMode: "plain"`) is a deliberate choice to let
-    // the Home manage that secret. It is re-confirmed in place on every Plain
-    // write, whether converting ("Make Home-managed") or keeping a Plain
-    // resource Plain on rename/rotate ("Keep Home-managed"); nothing is stored.
-    if (nextMode === "plain" && accountMode === "e2ee" && input.toMode !== "plain") return { ok: false, error: "account_mode_mismatch" };
-    // A conversion is "subject to Home policy" (plan 10.08 §10.5): the Home's
-    // storage policy decides which content mode it admits, with the same
-    // decision Session storage applies. Rename and rotation in the existing
-    // mode are not a conversion and stay outside it.
-    // "Keep Home-managed" is the same owner choice as the conversion, so the
-    // same Home policy decides it.
-    const homeManagedChoice = input.toMode === "plain" && accountMode === "e2ee";
-    // A Home that now requires encryption can still discard a previously admitted copy.
-    const pureCloudWithdrawal = !converting && previousCopy !== undefined
-        && sameStrictJsonValue(removeHomeCloudCredentialConsent(previousContent), storedContent);
-    if ((converting || homeManagedChoice) && !pureCloudWithdrawal && !transition && input.toMode !== undefined && !isSessionEncryptionModeAllowedByStoragePolicy(
-        readEncryptionFeatureEnv(process.env).storagePolicy,
-        input.toMode,
-    )) {
-        return { ok: false, error: "forbidden" };
-    }
-    const envelopes = input.keyEnvelopes ?? [];
-    // Recipient material travels only with a conversion into E2EE. Every other
-    // envelope write stays with the census/repair owner, so this write never
-    // becomes a second way to reseal a resource.
-    if (envelopes.length > 0 && !(converting && nextMode === "e2ee")) {
-        return { ok: false, error: "invalid_resource" };
-    }
-    const authorizedAccountIds = await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId);
-    if (converting && nextMode === "e2ee") {
-        if (accountMode !== "e2ee") return { ok: false, error: "recipient_mode_unsupported" };
-        const authorized = new Set(authorizedAccountIds);
-        if (envelopes.some((envelope) => !authorized.has(envelope.recipientAccountId))) {
-            return { ok: false, error: "invalid_resource" };
-        }
-        if (transition) {
-            if (transition.ownerContentPublicKeyFingerprint === null || readTargetOwnerRecipientEnvelopeRejectionV1({
-                ownerAccountId: input.accountId,
-                ownerContentPublicKeyFingerprint: transition.ownerContentPublicKeyFingerprint,
-                targetRecipient: transition.targetRecipient,
-                envelopes: envelopes.map((envelope) => ({
-                    accountId: envelope.recipientAccountId,
-                    encryptedDataKey: envelope.encryptedDataKey,
-                    recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
-                })),
-            }) !== null) {
-                return { ok: false, error: "invalid_resource" };
-            }
-        } else {
-            // The owner must keep its own access, exactly as at creation; the
-            // remaining recipients are prepared by the existing census/repair pass.
-            if (!envelopes.some((envelope) => envelope.recipientAccountId === input.accountId)) {
-                return { ok: false, error: "invalid_resource" };
-            }
-            const recipientRows = await readExplicitResourceRecipientAccountsInTx(tx, envelopes.map(envelope => envelope.recipientAccountId));
-            const recipientRowsById = new Map(recipientRows.map((account) => [account.id, account]));
-            if (readSavedSecretRecipientEnvelopeRejection(envelopes, recipientRowsById) !== null) {
-                return { ok: false, error: "invalid_resource" };
-            }
-        }
-    }
-    // The admitted Account migration re-seals the same value in either direction.
-    // Public mode conversion or replacement cannot supply this internal transition authority.
-    if (!transition) {
-        const backupRefusal = await readSavedSecretBackupReplacementRefusalInTx(tx, input);
-        if (backupRefusal) return backupRefusal;
-        const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
-            ...input, storedContent, ownerMode: accountMode, hasOtherAudience: authorizedAccountIds.some(id => id !== input.accountId),
-        }, previousContent);
-        if (consentRefusal) return { ok: false, error: consentRefusal };
-    }
+}
+
+async function applySavedSecretResourceUpdateInTx(
+    tx: Tx,
+    input: UpdateSavedSecretResourceInput,
+    options: Readonly<{
+        acknowledgedDigest?: string | null;
+        recheckAudience?: () => Promise<void>;
+        transition?: SavedSecretAccountModeTransition;
+        connectedAccountCredentialWrite?: QualifiedConnectedAccountRef;
+    }>,
+): Promise<SavedSecretResourceUpdateResult> {
+    const { acknowledgedDigest, recheckAudience, transition } = options;
+    const admitted = await readSavedSecretUpdateInTx(tx, input, undefined, acknowledgedDigest, transition);
+    if (!admitted.ok) return admitted;
+    const { nextMode, converting, pureCloudWithdrawal, previousCopy, accountMode, storedContent, envelopes,
+        authorizedAccountIds } = admitted.value;
     // The same receipt answers both: a withdrawn Allow also takes the entry Happier made for it.
     const updated = !transition && await deleteSpentCloudSessionEntryInTx(tx, { resourceId: input.resourceId,
         ownerAccountId: input.accountId, revision: input.expectedRevision, content: storedContent })
         ? { count: 1 } : await tx.savedSecretResource.updateMany({
         where: { id: input.resourceId, ownerAccountId: input.accountId, revision: input.expectedRevision },
         data: {
-            displayName: input.displayName.trim(),
+            displayName: savedSecretResourceDisplayName(storedContent),
             kind: input.kind,
             storedContent: storeContent(input.resourceId, storedContent),
             ...(converting ? { encryptionMode: nextMode } : {}),
@@ -2904,7 +3361,7 @@ export async function updateSavedSecretResourceInTx(
         },
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
-    await recheckAudience();
+    await recheckAudience?.();
     if (converting) {
         // Envelopes belong to the mode the resource is now in: a Plain resource
         // keeps none, and a converted E2EE one keeps exactly what this write
@@ -2921,25 +3378,21 @@ export async function updateSavedSecretResourceInTx(
     }
     if (!transition && accountMode === 'e2ee' && !previousCopy && !readHomeCloudCredentialCopy(storedContent)) {
         // A held Saved Secret can change without changing its Connected Account revision.
-        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId });
+        await withdrawHomeCloudCredentialCopiesInTx(tx, {
+            ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId, exceptRef: options.connectedAccountCredentialWrite,
+        });
     }
     await markResourceChangedForAccounts(tx, input.resourceId, input.expectedRevision + 1, authorizedAccountIds,
-        { dropEnvironmentGrants: Boolean(transition) || pureCloudWithdrawal });
+        { dropEnvironmentGrants: pureCloudWithdrawal });
     return { ok: true, value: { resourceId: input.resourceId, revision: input.expectedRevision + 1 } };
 }
 
 /**
  * The Account-mode migration step for Saved Secrets (F1, ORCH 10-31).
  *
- * Every resource the Account owns with no Account, Team or Group grant is
- * resealed to the target mode in the migration transaction, so it commits or
- * aborts with the credential reseal and the Account mode flip. The census is
- * this owner's: the directive must name exactly those resources, otherwise the
- * migration is refused and nothing stays behind server-readable. Shared
- * resources keep their mode; their next write re-seals them under the Account
- * mode rule in `updateSavedSecretResourceInTx`. Each reseal goes through that
- * one resource writer with the transition authority; the server never opens
- * E2EE material.
+ * Every owned resource in the source mode must be resealed in the same
+ * transaction as the Account mode change. The resource writer preserves
+ * grants and checks the reviewed recipient preparation against current access.
  */
 export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -2948,53 +3401,66 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
     ownerContentPublicKeyFingerprint: string | null;
     targetRecipient?: VerifiedOtherResourceRecipientV1;
     directive: AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 | undefined;
-}>): Promise<Readonly<{ status: "applied" | "migration_incomplete" | "invalid_content" }>> {
+}>): Promise<Readonly<{ status: "applied" | "migration_incomplete" | "invalid_content" | "broker_operation_unavailable" }>> {
     const owned = await tx.savedSecretResource.findMany({
         where: {
             ownerAccountId: input.accountId,
             encryptionMode: input.fromMode,
-            accountGrants: { none: {} },
-            teamGrants: { none: {} },
-            groupGrants: { none: {} },
         },
-        select: { id: true, displayName: true, kind: true },
+        select: { id: true, kind: true },
     });
     const items = input.directive?.items ?? [];
     const ownedById = new Map(owned.map((row) => [row.id, row]));
     if (items.length !== owned.length || items.some((item) => !ownedById.has(item.resourceId))) {
         return { status: "migration_incomplete" };
     }
+    // The coordinator holds the Account publication cohort through commit.
+    // Read each resource's grant projection and verify each distinct recipient once.
+    const audienceByResource = await readSavedSecretAuthorizedAccountIdsByResourceInTx(tx, owned.map(resource => resource.id));
+    const recipientIds = new Set([...audienceByResource.values()].flat());
+    recipientIds.delete(input.accountId);
+    const recipients = input.toMode === "e2ee"
+        ? await readExplicitResourceRecipientAccountsInTx(tx, [...recipientIds], { status: "active" })
+        : [];
+    const recipientsById = new Map(recipients.map(recipient => [recipient.id, recipient]));
     for (const item of items) {
         const row = ownedById.get(item.resourceId)!;
         if (row.kind !== "apiKey" && row.kind !== "token" && row.kind !== "password" && row.kind !== "other") {
             return { status: "invalid_content" };
         }
-        let keyEnvelopes: SavedSecretRecipientEnvelopeInput[] = [];
-        if (item.ownerKeyEnvelope) {
-            const encryptedDataKey = privacyKit.decodeBase64(item.ownerKeyEnvelope.encryptedDataKey);
-            keyEnvelopes = [{
-                recipientAccountId: item.ownerKeyEnvelope.recipientAccountId,
-                encryptedDataKey,
-                recipientContentPublicKeyFingerprint: item.ownerKeyEnvelope.recipientContentPublicKeyFingerprint,
-            }];
-        }
-        const result = await updateSavedSecretResourceInTx(tx, {
+        const keyEnvelopes = item.ownerKeyEnvelope
+            ? [item.ownerKeyEnvelope, ...item.recipientKeyEnvelopes ?? []].map(envelope => ({
+                ...envelope, encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+            }))
+            : [];
+        const result = await applySavedSecretResourceUpdateInTx(tx, {
             accountId: input.accountId,
             resourceId: item.resourceId,
             expectedRevision: item.expectedRevision,
-            displayName: row.displayName,
+            ...(item.storedContent.t === 'plain' ? { displayName: item.storedContent.v.name } : {}),
             kind: row.kind,
             storedContent: item.storedContent,
             toMode: input.toMode,
             keyEnvelopes,
-            accountModeTransition: {
+        }, {
+            transition: {
                 toMode: input.toMode,
                 ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
                 targetRecipient: input.targetRecipient,
+                recipientAccountIds: item.recipientAccountIds,
+                authorizedAccountIds: audienceByResource.get(item.resourceId) ?? [],
+                recipientsById,
             },
         });
-        if (!result.ok) return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };
+        if (!result.ok) {
+            if (result.error === "broker_operation_unavailable") return { status: result.error };
+            return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };
+        }
     }
+    await tx.savedSecretResource.updateMany({
+        where: { ownerAccountId: input.accountId, encryptionMode: 'e2ee', displayName: { not: '' } },
+        data: { displayName: '' },
+    });
     if (input.fromMode === 'e2ee' && input.toMode === 'plain') {
         await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId });
     }
@@ -3296,33 +3762,32 @@ export async function validateSavedSecretHistoryTransferProofsInTx(tx: Tx, input
     return { status: 'ready' };
 }
 
-export async function deleteSavedSecretResourceInTx(
-    tx: Tx,
-    input: Readonly<{ accountId: string; resourceId: string; expectedRevision: number; authentication?: TeamOperationAuthenticationContext;
-        expectedSettingsVersion: number; referenceCensus: SavedSecretReferenceCensusV1; onlyIfUnshared?: true;
-        managedResourceDispositions?: readonly ManagedResourceDispositionV1[] }>,
-): Promise<SavedSecretResourceDeleteResult> {
+type DeleteSavedSecretResourceInput = Readonly<{
+    accountId: string; resourceId: string; expectedRevision: number; authentication?: TeamOperationAuthenticationContext;
+    expectedSettingsVersion: number; referenceCensus: SavedSecretReferenceCensusV1; onlyIfUnshared?: true;
+    managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
+    removeWithoutBrokerWithdrawal?: true;
+}>;
+
+async function readSavedSecretDeletionTargetInTx(tx: Tx, input: DeleteSavedSecretResourceInput) {
     const existing = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
-        select: { ownerAccountId: true, revision: true,
+        select: { ownerAccountId: true, revision: true, storedContent: true,
             accountGrants: { select: { accountId: true } }, teamGrants: { select: { teamId: true } },
             groupGrants: { select: { teamGroupId: true } } },
     });
-    if (!existing) return { ok: false, error: "resource_not_found" };
-    if (existing.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
-    if (existing.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
+    if (!existing) return { ok: false, error: "resource_not_found" } as const;
+    if (existing.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) } as const;
+    if (existing.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" } as const;
     if (input.onlyIfUnshared && (existing.accountGrants.length || existing.teamGrants.length || existing.groupGrants.length)) {
-        return { ok: false, error: "resource_in_use" };
+        return { ok: false, error: "resource_in_use" } as const;
     }
-    // Retain the grant identities so terminal validation can still see Team or
-    // group audience growth after the resource and its grant rows are deleted.
-    // Deletion reads the Account reference census in a Serializable transaction.
-    // Serialize publication at entry so unrelated Account sequence
-    // updates cannot repeatedly invalidate its snapshot during that census.
-    const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId, () => resolveSavedSecretAudienceAccountIdsInTx(tx, {
-        ownerAccountId: input.accountId, accountIds: existing.accountGrants.map(grant => grant.accountId),
-        teamIds: existing.teamGrants.map(grant => grant.teamId), groupIds: existing.groupGrants.map(grant => grant.teamGroupId),
-    }), 'serializing');
+    return { ok: true as const, value: existing };
+}
+
+async function checkSavedSecretDeletionReferencesInTx(tx: Tx, input: DeleteSavedSecretResourceInput): Promise<
+    Exclude<SavedSecretResourceDeleteResult, { ok: true }> | null
+> {
     const resources = await readManagedResourceDependenciesInTx(tx, { kind: "saved-secret", resourceId: input.resourceId });
     if (!acceptsManagedResourceDispositions(resources, input.managedResourceDispositions)) {
         return { ok: false, error: "managed_resources_review_required", resources };
@@ -3362,6 +3827,53 @@ export async function deleteSavedSecretResourceInTx(
             return { ok: false, error: 'references_invalid' };
         }
     }
+    return null;
+}
+
+export async function deleteSavedSecretResource(
+    input: DeleteSavedSecretResourceInput & SavedSecretBrokerWithdrawal,
+): Promise<SavedSecretResourceDeleteResult> {
+    let brokerWithdrawalReceipt: BrokerWithdrawalReceiptV1 | null = null;
+    if (input.brokerWithdrawal) {
+        // The reference census uses the Account's existing transition fence.
+        // Release it before contacting the Broker and reacquire it for deletion.
+        const admitted = await inTx(async tx => {
+            const target = await readSavedSecretDeletionTargetInTx(tx, input);
+            if (!target.ok) return target;
+            const refusal = await checkSavedSecretDeletionReferencesInTx(tx, input);
+            if (refusal) return refusal;
+            return { ok: true as const, entryDigest: readStoredContent(input.resourceId, target.value.storedContent)?.broker?.entryDigest };
+        }, { isolationLevel: 'Serializable' });
+        if (!admitted.ok) return admitted;
+        brokerWithdrawalReceipt = await settleSavedSecretBrokerWithdrawal({ ...input, entryDigest: admitted.entryDigest });
+    }
+    const result = await inTx(tx => deleteSavedSecretResourceInTx(tx, input, brokerWithdrawalReceipt?.entryDigest ?? null),
+        { isolationLevel: 'Serializable' });
+    return result.ok && brokerWithdrawalReceipt ? { ok: true, value: { ...result.value, brokerWithdrawalReceipt } } : result;
+}
+
+export async function deleteSavedSecretResourceInTx(
+    tx: Tx,
+    input: DeleteSavedSecretResourceInput,
+    acknowledgedDigest?: string | null,
+): Promise<SavedSecretResourceDeleteResult> {
+    const target = await readSavedSecretDeletionTargetInTx(tx, input);
+    if (!target.ok) return target;
+    const existing = target.value;
+    // Retain the grant identities so terminal validation can still see Team or
+    // group audience growth after the resource and its grant rows are deleted.
+    // Deletion reads the Account reference census in a Serializable transaction.
+    // Serialize publication at entry so unrelated Account sequence
+    // updates cannot repeatedly invalidate its snapshot during that census.
+    const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId, () => resolveSavedSecretAudienceAccountIdsInTx(tx, {
+        ownerAccountId: input.accountId, accountIds: existing.accountGrants.map(grant => grant.accountId),
+        teamIds: existing.teamGrants.map(grant => grant.teamId), groupIds: existing.groupGrants.map(grant => grant.teamGroupId),
+    }), 'serializing');
+    const referenceRefusal = await checkSavedSecretDeletionReferencesInTx(tx, input);
+    if (referenceRefusal) return referenceRefusal;
+    const entryDigest = readStoredContent(input.resourceId, existing.storedContent)?.broker?.entryDigest;
+    const withdrawalRefusal = readSavedSecretBrokerWithdrawalRefusal(entryDigest, acknowledgedDigest, input.removeWithoutBrokerWithdrawal);
+    if (withdrawalRefusal) return { ok: false, error: withdrawalRefusal };
     const guard = await advanceProfileReferenceGuardInTx(tx, { accountId: input.accountId,
         expectedRevision: input.referenceCensus.profiles.referenceGuardRevision });
     if (guard.status !== 'updated') return { ok: false, error: guard.status === 'conflict' ? 'references_conflict' : 'references_invalid' };

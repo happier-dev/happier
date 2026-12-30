@@ -14,6 +14,7 @@ import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binary
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import * as base64Module from '@/encryption/base64';
+import type { ResourceFilePreviewBytes } from '@/components/ui/media/useFilePreviewSource';
 import { storage } from '@/sync/domains/state/storage';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -35,6 +36,12 @@ import { featuresRoutes } from '../../../../../server/sources/app/api/routes/fea
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const toBase64Url = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+
+function previewBytes(result: ResourceFilePreviewBytes): Uint8Array {
+    if (result instanceof Uint8Array) return result;
+    if ('bytes' in result) return result.bytes;
+    throw new Error('Expected binary Attachment preview bytes');
+}
 
 // Real PNG header followed by deterministic pseudo-image bytes so every test blob is a valid-looking 204.8 KB PNG.
 function makePngBytes(index: number, sizeBytes = 204_800): Uint8Array {
@@ -383,7 +390,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 });
                 if (preview.source.kind !== 'resource') throw new Error('Expected resource preview source');
                 const bytes = await preview.source.readBytes(new AbortController().signal);
-                expect(Buffer.from(bytes).equals(Buffer.from(pngs[i]!.bytes))).toBe(true);
+                expect(Buffer.from(previewBytes(bytes)).equals(Buffer.from(pngs[i]!.bytes))).toBe(true);
             }
 
             const summaryGets = httpLog.filter(r => r.method === 'GET' && r.path === `/v1/discussions/${discussionId}`);
@@ -701,7 +708,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             });
             if (coldPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
             const coldResult = await coldPreview.source.readBytes(new AbortController().signal);
-            expect(Buffer.from(coldResult).equals(Buffer.from(coldBytes))).toBe(true);
+            expect(Buffer.from(previewBytes(coldResult)).equals(Buffer.from(coldBytes))).toBe(true);
             expect(readAttachmentSpy).toHaveBeenCalledTimes(1);
 
             // 2. Minimal client without readAttachmentBytes falls back to canonical readAttachment and succeeds.
@@ -717,7 +724,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             });
             if (legacyPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
             const bytes = await legacyPreview.source.readBytes(new AbortController().signal);
-            expect(Buffer.from(bytes).equals(Buffer.from(imgBytes))).toBe(true);
+            expect(Buffer.from(previewBytes(bytes)).equals(Buffer.from(imgBytes))).toBe(true);
 
             // 3. Unverified / forged reference (wrong sha256) against loaded thread MUST NOT take direct path and MUST refuse fail-closed.
             httpLog.length = 0;
@@ -880,7 +887,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             });
             if (restored.source.kind !== 'resource') throw new Error('Expected resource preview');
             const restoredBytes = await restored.source.readBytes(new AbortController().signal);
-            expect(Buffer.from(restoredBytes).equals(Buffer.from(warmBytes))).toBe(true);
+            expect(Buffer.from(previewBytes(restoredBytes)).equals(Buffer.from(warmBytes))).toBe(true);
             expect(readBytesSpy).toHaveBeenCalledTimes(1);
             expect(readAttachmentSpy).toHaveBeenCalledTimes(0);
             expect(httpLog.filter(r => r.path.startsWith(`/v1/discussions/${discussionId}`))).toHaveLength(1);

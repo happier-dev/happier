@@ -6,6 +6,7 @@ import { ManagedMachinePublicFullV1Schema } from '@happier-dev/protocol/machines
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -76,7 +77,7 @@ describe('SourceControlUnavailableState for a stopped attached workspace (remote
         const screen = await renderScreen(<SourceControlUnavailableState testID="git" errorCode="managed_power_required"
             onRetry={retry} workspaceScope={{ serverId, machineId: controller.machineId, rootPath: workspace.rootPath, workspace }} />);
         try {
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.actions.start')));
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId('git-stopped-action').length).toBeGreaterThan(0));
             await screen.pressByTestIdAsync('git-stopped-action');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStartingTitle', { workspace: 'api-dev' })));
             expect(home.requestsFor('/v1/actions/machines.managed.power.set')).toHaveLength(1);
@@ -142,6 +143,31 @@ describe('SourceControlUnavailableState for a stopped attached workspace (remote
         expect(screen.findAllByTestId('git-beside-stopped')).not.toHaveLength(0);
         expect(screen.findAllByTestId('git-beside-stopped-action')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain(t('files.sourceControlStale.body'));
+    });
+
+    it('shows the paused Home provider over kept Git changes and withholds Start', async () => {
+        const homeId = 'srv_paused_stopped_git';
+        const serverId = await home.addHome({ name: 'Compute', serverUrl: 'https://paused-stopped-git.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const controller = { machineId: 'host', installationId: 'installation' };
+        const read = answerHomeProvidedComputer({ homeId, controller, desired: 'stop',
+            workspaceAttachment: { os: 'linux', arch: 'x64', home: '/home/user' },
+            observation: { availability: 'present', observedAt: 1, power: 'stopped' } });
+        const workspace = { v: 2, kind: 'managed', serverId: homeId, workspaceId: 'project-checkout',
+            managedId: read.machine.id, controller, rootPath: '/home/user' } as const;
+        home.answer(serverId, '/v1/machines/managed/actions/get', { body: read });
+        home.answer(serverId, '/v1/machines/managed/cloud-computers', { body: {
+            sizes: ['small'], sources: [{ includedMillicredits: 30_000, availableMillicredits: 30_000 }],
+            existingStartRefusal: 'acquisition_disabled',
+        } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+            [createManagedControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId })]);
+        const screen = await renderScreen(<SourceControlStaleSnapshotNotice testID="git-stale" onRetry={vi.fn()}
+            error={{ errorCode: 'managed_power_required' }}
+            workspaceScope={{ serverId, machineId: controller.machineId, rootPath: workspace.rootPath, workspace }} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.startFailure.cause.acquisition_disabled')));
+        expect(screen.findAllByTestId('git-stale-stopped-action')).toHaveLength(0);
+        expect(home.requests.filter(request => request.path.startsWith('/v1/machines/managed/cloud-computers?'))).toHaveLength(1);
     });
 
     it('reads Starting from Home while a submitted wake has not reached running, in every pane and without Start', async () => {

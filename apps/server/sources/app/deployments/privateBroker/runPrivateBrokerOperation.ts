@@ -6,9 +6,12 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { log } from '@/utils/logging/log';
-import type { connectPrivateBrokerStore } from './privateBrokerStore';
+import type { BrokerEntryConsumeRefusal, connectPrivateBrokerStore } from './privateBrokerStore';
 
-export const brokerFailure = (errorCode: string) => ({ ok: false as const, error: errorCode, errorCode });
+/** One member per code: a caller with several possible codes keeps `error` and `errorCode` equal. */
+type BrokerFailure<TError extends string> = TError extends string ? { ok: false; error: TError; errorCode: TError } : never;
+export const brokerFailure = <TError extends string>(errorCode: TError) =>
+    ({ ok: false, error: errorCode, errorCode }) as BrokerFailure<TError>;
 export const brokerUnavailable = () => brokerFailure('broker_operation_unavailable');
 export const brokerUncertain = () => brokerFailure('broker_operation_outcome_uncertain');
 
@@ -36,36 +39,66 @@ export async function verifyBrokerRequest(
 }
 
 /** Consume before the effect. A lost acknowledgement and a lost result both preserve the durable consume. */
-export async function runPrivateBrokerOperation<T extends z.ZodMiniType<object>>(input: Readonly<{
+export async function runPrivateBrokerOperation<T extends { ok: true }>(input: Readonly<{
     store: BrokerStore;
     request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string };
     digest: string;
-    success: T;
+    success: z.ZodMiniType<T>;
     standing?: Parameters<BrokerStore['consume']>[2];
     requireActiveBindingForReplay?: boolean;
     signal: AbortSignal;
     run: (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => Promise<unknown>;
-}>): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
-    const { store, request, digest, signal } = input;
+}>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
+    return runConsumedPrivateBrokerOperation({
+        ...input,
+        operationId: input.request.operationId,
+        consume: () => input.store.consume(input.request, input.digest, input.standing),
+        readOutcome: () => input.store.readOutcome(input.request.operationId, input.requireActiveBindingForReplay ? input.request : undefined),
+        run: consumed => input.run(consumed.envelope),
+    });
+}
+
+export async function runConsumedPrivateBrokerOperation<C extends object, T extends { ok: true }>(input: Readonly<{
+    store: BrokerStore;
+    operationId: string;
+    digest: string;
+    success: z.ZodMiniType<T>;
+    signal: AbortSignal;
+    consume: () => Promise<C | BrokerEntryConsumeRefusal | undefined>;
+    readOutcome: () => ReturnType<BrokerStore['readOutcome']>;
+    /** Only for an admitted effect whose provider can prove recovery of this exact signed request. */
+    resumeUnsettled?: () => C;
+    preInvocationFailure?: typeof brokerUnavailable;
+    settle?: (result: T | z.output<typeof ActionExecuteFailureSchema>) => Promise<void>;
+    run: (consumed: C) => Promise<unknown>;
+}>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
+    const { store, operationId, digest, signal } = input;
     if (signal.aborted) return brokerUnavailable();
     const settlement = z.union([input.success, ActionExecuteFailureSchema]);
     let consumed;
     try {
-        consumed = await store.consume(request, digest, input.standing);
-        if (!consumed) {
-            const previous = await store.readOutcome(request.operationId, input.requireActiveBindingForReplay ? request : undefined);
-            if (previous?.digest !== digest) return brokerUnavailable();
+        const acquired = await input.consume();
+        if (!acquired || 'errorCode' in acquired) {
+            const previous = await input.readOutcome();
+            if (!previous) return acquired ? brokerFailure(acquired.errorCode) : brokerUnavailable();
+            if (previous.digest !== digest) return brokerUnavailable();
             const result = settlement.safeParse(previous.result);
-            return result.success ? result.data : brokerUncertain();
+            if (result.success) return result.data;
+            if (previous.result !== null || !input.resumeUnsettled) return brokerUncertain();
+            consumed = input.resumeUnsettled();
+        } else {
+            consumed = acquired;
         }
     } catch {
-        return brokerUncertain();
+        return input.preInvocationFailure?.() ?? brokerUncertain();
     }
 
-    const raw = await input.run(consumed.envelope).catch(brokerUncertain);
+    const raw = await input.run(consumed).catch(brokerUncertain);
     const parsed = settlement.safeParse(raw);
     const result = parsed.success ? parsed.data : brokerUncertain();
-    await store.settle(request.operationId, result).catch(() => {
+    if (input.resumeUnsettled && !result.ok && result.errorCode === brokerUncertain().errorCode) return result;
+    const settle = input.settle ?? (settled => store.settle(operationId, settled));
+    await settle(result).catch(() => {
         log({ module: 'private-deployment-broker', level: 'error' }, 'Could not settle a consumed broker operation');
     });
     return result;

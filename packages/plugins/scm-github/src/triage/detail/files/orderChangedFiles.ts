@@ -366,20 +366,19 @@ function findPairedSourcePath(
   if (candidates === undefined) return null;
   const testDirectory = directoryOf(testPath);
 
-  let best: Readonly<{ path: string; normalizedPath: string; distance: number }> | null = null;
+  let best: Readonly<{ path: string; normalizedPath: string; enclosingLength: number }> | null = null;
   for (const candidate of candidates) {
     const candidateDirectory = candidate.directory;
-    const distance = candidateDirectory === testDirectory
-      ? 0
-      : testDirectory.startsWith(`${candidateDirectory}/`) || candidateDirectory === ''
-        ? 1
-        : 2;
+    // Enclosing directories are prefixes of the same path, so the longest is the closest.
+    const encloses = candidateDirectory === testDirectory || candidateDirectory === ''
+      || testDirectory.startsWith(`${candidateDirectory}/`);
+    const enclosingLength = encloses ? candidateDirectory.length : -1;
     if (
       best === null
-      || distance < best.distance
-      || (distance === best.distance && candidate.normalizedPath < best.normalizedPath)
+      || enclosingLength > best.enclosingLength
+      || (enclosingLength === best.enclosingLength && candidate.normalizedPath < best.normalizedPath)
     ) {
-      best = { path: candidate.path, normalizedPath: candidate.normalizedPath, distance };
+      best = { path: candidate.path, normalizedPath: candidate.normalizedPath, enclosingLength };
     }
   }
   return best?.path ?? null;

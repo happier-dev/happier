@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import type { ComponentProps } from 'react';
 import type { SimulatorToolbar } from './SimulatorToolbar';
 import type { SimulatorPreviewControls, SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
@@ -37,7 +38,7 @@ async function renderRail(
         <SimulatorToolbar
             viewModel={viewModel(controls)}
             actions={options.actions ?? {}}
-            operations={{ pending: null, run }}
+            operations={{ run }}
             sessionId={options.sessionId}
             recording={options.recording}
             testID="rail"
@@ -71,6 +72,32 @@ describe('SimulatorToolbar (device controls rail)', () => {
 
         expect((await renderRail({})).screen.findByTestId('rail-screenshot')).toBeNull();
         expect((await renderRail({ deviceOperations: ['hardware'] }, { sessionId: 'session_1' })).screen.findByTestId('rail-screenshot')).toBeNull();
+    });
+
+    it('keeps an unsettled screenshot busy through a hardware operation', async () => {
+        const { SimulatorToolbar } = await import('./SimulatorToolbar');
+        const { useSimulatorDeviceOperation } = await import('./useSimulatorDeviceOperation');
+        const screenshot = createDeferred<{ ok: true }>();
+        const runDeviceOperation = vi.fn<NonNullable<Parameters<typeof useSimulatorDeviceOperation>[0]['runDeviceOperation']>>(
+            async (_id, request) => request.operation === 'screenshot' ? screenshot.promise : { ok: true },
+        );
+        function Rail() {
+            const operations = useSimulatorDeviceOperation({ runDeviceOperation });
+            return <SimulatorToolbar viewModel={viewModel({})} actions={{}} operations={operations}
+                sessionId="session_1" testID="rail" />;
+        }
+        const screen = await renderScreen(<Rail />);
+        try {
+            await act(async () => { screen.pressByTestId('rail-screenshot'); });
+            await screen.pressByTestIdAsync('rail-button-home');
+            expect(screen.findHostByTestId('rail-screenshot-spinner')).toBeTruthy();
+            await act(async () => { screen.pressByTestId('rail-screenshot'); });
+            const screenshots = () => runDeviceOperation.mock.calls.filter(([, operation]) => operation.operation === 'screenshot');
+            expect(screenshots()).toHaveLength(1);
+            await act(async () => { screenshot.resolve({ ok: true }); });
+            await screen.pressByTestIdAsync('rail-screenshot');
+            expect(screenshots()).toHaveLength(2);
+        } finally { await screen.unmount(); }
     });
 
     it('refreshes the frame through the backed keyframe action and hides it when unbacked', async () => {

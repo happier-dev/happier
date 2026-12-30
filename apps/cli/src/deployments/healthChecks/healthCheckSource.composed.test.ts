@@ -17,7 +17,7 @@ import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activ
 import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1 } from './finiteHttpHealthCheck';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
-import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, readHealthResultProjectionsForSources, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
+import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, readHealthResultProjectionsForSources, readSavedEnvironmentHealthResults, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
 import { createHealthCheckSourceAdapter, runHealthCheckObserver } from '../../../../../packages/plugins/machine-services/src/healthObserver';
 import { healthTransitionCursorStoredSchema } from '../../../../../packages/plugins/machine-services/src/healthSavedTransitions';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
@@ -46,7 +46,7 @@ import { databaseActionLocalIdV1, DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, 
     TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1, SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DATABASE_CAPTURE_PLUGIN } from '../../../../../packages/plugins/telemetry/src/index';
 import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
@@ -76,6 +76,9 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
     let now = 1000;
     let status: HealthCheckResultV1['status'] = 'down';
     let safe = true;
+    let refuseNextAdmission = false;
+    let catalogRefusal: PluginError | undefined;
+    let failNextCheckpoint = false;
     let active = true;
     let watcher = materialization;
     let revision = 1;
@@ -90,6 +93,10 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         async list() { return { items: [...rows].map(([key, entry]) => ({ key, ...entry })) }; },
         async set(key: string, value: JsonValue, options: { expectedVersion: number | 'absent' }) {
             normalizePluginAccountStorageJsonValueV1(value);
+            if (failNextCheckpoint && key === healthResultCheckpointKey(definition.sourceInstanceId)) {
+                failNextCheckpoint = false;
+                throw new PluginError({ code: 'plugin_account_storage_unavailable', retryable: true });
+            }
             const previous = rows.get(key);
             if ((previous?.version ?? 'absent') !== options.expectedVersion) {
                 throw new PluginError({ code: 'plugin_account_kv_conflict', retryable: false });
@@ -101,6 +108,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
     };
     const read = vi.fn(async (_input: { sourceInstanceId: string; checkIds: readonly string[] }): Promise<readonly { checkId: string; result: HealthCheckResultV1 }[]> => [{ checkId: 'http', result: result(status, now) }]);
     const execute = vi.fn(async (id: string, input: unknown) => {
+        if (id === 'automation.event.sources.list' && catalogRefusal) throw catalogRefusal;
         if (id === 'automation.event.sources.list') return { kind: 'page', revision: String(revision),
             definitions: !active ? [] : [
                 ...(enrolledDefinition ? [enrolledDefinition] : events.map((localId, index) => ({
@@ -118,6 +126,10 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         }
         if (id === 'automation.event.admit') {
             const request = AutomationEventAdmitInputV1Schema.parse(input); admissions.push(request);
+            if (refuseNextAdmission) {
+                refuseNextAdmission = false;
+                return { results: request.definitions.map(() => ({ kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false })) };
+            }
             return { results: safe ? request.definitions.map(() => ({ kind: 'admitted', checkpointSafe: true, runId: 'run-1' })) : [] };
         }
         throw new Error(`Unexpected host Action ${id}`);
@@ -150,7 +162,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
     // A fixture-driven wake subscription spans several finite cycles. The
     // finite runner must leave that subscription under the caller's custody.
     const cycleWithExternalWake = () => cycle({ ...adapter, subscribeWake: undefined });
-    return { context, adapter, errors, read, writes, rows, admissions, cycle, cycleWithExternalWake, kv, tick(value: HealthCheckResultV1['status']) { now += 1000; status = value; },
+    return { context, adapter, errors, read, execute, writes, rows, admissions, cycle, cycleWithExternalWake, kv, tick(value: HealthCheckResultV1['status']) { now += 1000; status = value; },
         clock(time: number) { now = time; },
         async heartbeat(payload: JsonValue) {
             for (const listener of hostListeners.get('@happier/health-check/heartbeat-received') ?? []) await listener({ payload });
@@ -167,6 +179,9 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         onSourceReport(listener: () => void) { sourceReports.add(listener); },
         configure(next: HealthCheckSourceConfigV1) { configuredSource = next; revision += 1; },
         arm(trigger: PluginCheckpointedEventSourceDefinitionV1) { linkedTrigger = trigger; revision += 1; },
+        failCheckpointOnce() { failNextCheckpoint = true; },
+        refuseOnce() { refuseNextAdmission = true; },
+        refuseCatalog(error: PluginError) { catalogRefusal = error; },
         safe(value: boolean) { safe = value; }, remove() { active = false; revision += 1; },
         assign(machineId: string) { watcher = { ...materialization, machineId }; revision += 1; },
         // A continuous runner retains its owner across adoption cycles. The
@@ -174,6 +189,52 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         async retire() { await adapter.retire?.({ context, definitions: active ? [{ ...definition,
             observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher } }] : [],
             revision: String(revision), isCurrent: async () => true }); }, now: () => now };
+}
+
+async function withSharedHealthCheck(layout: string, run: (input: {
+    installed: ReturnType<typeof fixture>;
+    requester: ReturnType<typeof fixture>;
+    sourceInstanceId: string;
+    check: HealthCheckSourceConfigV1['checks'][number];
+    checkNow(): ReturnType<typeof runSavedHealthCheck>;
+    observe(): Promise<unknown>;
+    wakeInstalled(): Promise<void>;
+}) => Promise<void>) {
+    const { subject } = source;
+    const check = { ...source.checks[0]!, periodMs: 300_000 };
+    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+    const configured = { ...source, checks: [check] };
+    const enrolled = { ...definition, sourceConfig: configured, sourceInstanceId };
+    const installed = fixture(configured, undefined, undefined, { ...enrolled,
+        sourceInstanceId: layout === 'requester-only' ? definition.sourceInstanceId : sourceInstanceId });
+    const requester = layout === 'unknown-own-account' ? installed : fixture(configured, undefined, undefined, enrolled);
+    const lifetime = new AbortController();
+    const chosenMachine = { machineId: materialization.machineId, installationId: 'fixture-installation' };
+    const requesterAccount = { accountId: layout === 'unknown-own-account' ? 'installed-account' : `requester-${layout}` };
+    const requesterContext = { chosenMachine, requesterAccount, signal: lifetime.signal };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate, activateAccount },
+        services: requester.context.services });
+    const started = new Promise<void>(resolve => installed.onSourceReport(resolve));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1000);
+    const installedObserver = runHealthCheckObserver({ ...installed.context, signal: lifetime.signal,
+        ...(layout.startsWith('unknown-') ? {} : { requesterAccount: { accountId: 'installed-account' } }) });
+    try {
+        await Promise.race([started, installedObserver]);
+        await run({ installed, requester, check, sourceInstanceId,
+            checkNow: () => runSavedHealthCheck({ subject, check, signal: lifetime.signal },
+                (action, input, { signal }) => kit.invokeAction(action.localId, input, {
+                    ...requesterContext, surface: 'plugin', agentCaller: true, sessionId: 'requester-session', signal,
+                })),
+            observe: () => kit.invokeAction(SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1.localId, {}, { ...requesterContext, surface: 'cli' }),
+            wakeInstalled: () => installed.invalidate({ reason: 'reconnect', pluginIds: [materialization.pluginId] }),
+        });
+    } finally {
+        lifetime.abort();
+        await installedObserver;
+        await kit.dispose();
+        vi.useRealTimers();
+    }
 }
 
 describe('saved health source registration and finite cycles', () => {
@@ -299,6 +360,135 @@ describe('saved health source registration and finite cycles', () => {
         }
     });
 
+    it.each(['requester-only', 'same-selector', 'unknown-installer'] as const)('commits Check now to the requester Account (%s)', async layout => {
+        await withSharedHealthCheck(layout, async ({ installed, requester, checkNow, sourceInstanceId, check }) => {
+            requester.tick('up');
+            const installedHistory = [...installed.rows];
+            const installedReads = installed.read.mock.calls.length;
+            await expect(checkNow()).resolves.toMatchObject({ status: 'up', observedAt: requester.now() });
+            expect(requester.rows.get(healthResultCheckpointKey(sourceInstanceId))?.value).toMatchObject({
+                current: { checks: [{ checkId: check.checkId, result: { status: 'up', observedAt: requester.now() } }] },
+            });
+            expect([...installed.rows]).toEqual(installedHistory);
+            expect(installed.read).toHaveBeenCalledTimes(installedReads);
+        });
+    });
+
+    it('preserves a requester refusal and gives no access to the installed Account saved check', async () => {
+        await withSharedHealthCheck('refusal', async ({ installed, requester, checkNow, sourceInstanceId }) => {
+            const installedHistory = [...installed.rows];
+            const installedReads = installed.read.mock.calls.length;
+            requester.arm({ ...definition, sourceInstanceId: 'health:other' });
+            requester.read.mockRejectedValueOnce(new PluginError({ code: 'deployment_access_denied', retryable: false }));
+            await expect(checkNow()).rejects.toMatchObject({ code: 'deployment_access_denied', retryable: false });
+            expect(requester.read).toHaveBeenCalledExactlyOnceWith(
+                { sourceInstanceId, checkIds: ['http'] }, expect.anything(),
+            );
+            requester.remove();
+            await expect(checkNow()).rejects.toMatchObject({ code: 'health_check_result_unavailable' });
+            expect(requester.rows.size).toBe(0);
+            expect(requester.admissions).toEqual([]);
+            expect(requester.read).toHaveBeenCalledTimes(1);
+            expect([...installed.rows]).toEqual(installedHistory);
+            expect(installed.read).toHaveBeenCalledTimes(installedReads);
+        });
+    });
+
+    it('preserves the typed refusal when the requester catalog denies the check', async () => {
+        await withSharedHealthCheck('catalog-refusal', async ({ requester, checkNow }) => {
+            requester.refuseCatalog(new PluginError({ code: 'requester_sign_in_missing', retryable: false, details: { reason: 'denied' } }));
+            await expect(checkNow()).rejects.toMatchObject({
+                code: 'requester_sign_in_missing', retryable: false, details: { reason: 'denied' },
+            });
+            expect(requester.read).not.toHaveBeenCalled();
+            expect(requester.rows.size).toBe(0);
+        });
+    });
+
+    it('settles two requester presses during a due pass and commits the requester failure alert once', async () => {
+        await withSharedHealthCheck('overlap', async ({ installed, requester, check, checkNow, observe, sourceInstanceId }) => {
+            requester.tick('up');
+            await observe();
+            const installedHistory = [...installed.rows];
+            const installedAdmissions = installed.admissions.length;
+            const entered = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            vi.setSystemTime(Date.now() + check.periodMs);
+            requester.tick('down');
+            const dueAt = requester.now();
+            requester.read.mockImplementationOnce(async () => {
+                entered.resolve();
+                await release.promise;
+                return [{ checkId: 'http', result: result('down', dueAt) }];
+            }).mockImplementationOnce(async () => {
+                requester.tick('down');
+                return [{ checkId: 'http', result: result('down', requester.now()) }];
+            }).mockImplementationOnce(async () => {
+                requester.tick('down');
+                return [{ checkId: 'http', result: result('down', requester.now()) }];
+            });
+            const due = observe();
+            await Promise.race([entered.promise, due.then(() => { throw new Error('Expected the due probe'); })]);
+            const presses = Promise.allSettled([checkNow(), checkNow()]);
+            try {
+                await new Promise<void>(resolve => setImmediate(resolve));
+            } finally {
+                release.resolve();
+            }
+            await due;
+            expect(await presses).toMatchObject([
+                { status: 'fulfilled', value: { status: 'down', observedAt: dueAt + 1000 } },
+                { status: 'fulfilled', value: { status: 'down', observedAt: dueAt + 2000 } },
+            ]);
+            expect(requester.read).toHaveBeenCalledTimes(4);
+            expect(requester.rows.get(healthResultCheckpointKey(sourceInstanceId))?.value).toMatchObject({
+                current: { checks: [{ checkId: 'http', result: { status: 'down', observedAt: dueAt + 2000 },
+                    recentResults: expect.arrayContaining([dueAt, dueAt + 1000, dueAt + 2000]
+                        .map(observedAt => expect.objectContaining({ status: 'down', observedAt }))) }] },
+            });
+            expect(requester.admissions).toHaveLength(1);
+            expect(requester.admissions[0]?.payload).toMatchObject({ sourceInstanceId, transition: 'failed' });
+            expect([...installed.rows]).toEqual(installedHistory);
+            expect(installed.admissions).toHaveLength(installedAdmissions);
+        });
+    });
+
+    it('commits the installed Account press with an unknown installer and keeps one failure alert', async () => {
+        await withSharedHealthCheck('unknown-own-account', async ({ installed, check, checkNow, wakeInstalled, sourceInstanceId }) => {
+            const catalogReads = () => installed.execute.mock.calls.filter(([id]) => id === 'automation.event.sources.list').length;
+            const initialCatalogReads = catalogReads();
+            installed.tick('down');
+            await expect(checkNow()).resolves.toMatchObject({ status: 'down', observedAt: installed.now() });
+            const admissionEntered = Promise.withResolvers<void>();
+            const releaseAdmission = Promise.withResolvers<void>();
+            const execute = installed.execute.getMockImplementation()!;
+            installed.execute.mockImplementation(async (id, input) => {
+                if (id === 'automation.event.admit') {
+                    admissionEntered.resolve();
+                    await releaseAdmission.promise;
+                }
+                return execute(id, input);
+            });
+            installed.tick('down');
+            const press = checkNow();
+            const settled = press.then(() => 'returned' as const);
+            try {
+                await Promise.race([admissionEntered.promise, settled]);
+                await expect(Promise.race([settled, new Promise(resolve => setImmediate(() => resolve('pending')))]))
+                    .resolves.toBe('pending');
+            } finally {
+                releaseAdmission.resolve();
+            }
+            await expect(press).resolves.toMatchObject({ status: 'down', observedAt: installed.now() });
+            expect(catalogReads()).toBe(initialCatalogReads + 2);
+            vi.setSystemTime(Date.now() + check.periodMs);
+            installed.tick('down');
+            await wakeInstalled();
+            expect(installed.admissions).toHaveLength(1);
+            expect(installed.admissions[0]?.payload).toMatchObject({ sourceInstanceId, transition: 'failed' });
+        });
+    });
+
     it('keeps the failed and recovered manual Key flow results after reopening', async () => {
         const subject = { kind: 'environment', environmentId: 'batch-sqlite' } as const;
         const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
@@ -315,7 +505,6 @@ describe('saved health source registration and finite cycles', () => {
         const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
         const chosenMachine = { machineId: materialization.machineId, installationId: 'fixture-installation' };
         const requesterAccount = { accountId: 'batch-owner' };
-        const agentMember = { accountId: 'environment-member' };
         const localId = databaseActionLocalIdV1(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1);
         const telemetryServices = {
             healthChecks: { readSource: async () => configured, readCollectorTelemetry: async () => ({ kind: 'local' as const }) },
@@ -328,7 +517,7 @@ describe('saved health source registration and finite cycles', () => {
             services: telemetryServices });
         const evaluate = async (selector: { sourceInstanceId: string; checkId: string }, account = requesterAccount) =>
             HealthCheckResultV1Schema.parse(await telemetry.invokeAction(localId, selector, { chosenMachine, requesterAccount: account }));
-        const context = { ...f.context, chosenMachine, signal: lifetime.signal };
+        const context = { ...f.context, chosenMachine, requesterAccount, signal: lifetime.signal };
         const services = { healthChecks: context.services.healthChecks, storage: context.services.storage };
         const actions = await createPluginTestkit({ manifest: plugin.manifest,
             module: { activate: plugin.activate, activateAccount }, services });
@@ -360,13 +549,13 @@ describe('saved health source registration and finite cycles', () => {
                 projection: { checks: [{ checkId: check.checkId, result: { status: 'up', observedAt: startedAt } }] } });
             const checkNow = (allowed = true) => runSavedHealthCheck({ subject, check, signal: lifetime.signal },
                 (action, input, { signal }) => actions.invokeAction(action.localId, input, {
-                    chosenMachine, requesterAccount: allowed ? agentMember : { accountId: 'other-person' },
+                    chosenMachine, requesterAccount,
                     surface: 'plugin', agentCaller: true, sessionId: 'agent-session', signal,
                     // Each admitted invocation's host service carries its own Account access.
                     services: { ...services, healthChecks: { ...services.healthChecks, async read({ sourceInstanceId, checkIds }) {
                         if (!allowed) throw new PluginError({ code: 'deployment_access_denied' });
                         return Promise.all(checkIds.map(async checkId => ({ checkId,
-                            result: await evaluate({ sourceInstanceId, checkId }, agentMember) })));
+                            result: await evaluate({ sourceInstanceId, checkId }, requesterAccount) })));
                     } } },
                 }));
             await observeAt(startedAt + 2000, 90);
@@ -935,7 +1124,8 @@ describe('saved health source registration and finite cycles', () => {
             && noticeSource.subject.condition === 'certificate_renewal_failed');
         expect(certificate?.header).toMatchObject({ type: 'blocked', healthPhase: 'open' });
         expect(opened.find(row => row.id !== certificate?.id)?.header).toMatchObject({ type: 'blocked', healthPhase: 'open',
-            source: { subject: { kind: 'domain', condition: 'domain_probe_failed' } } });
+            source: { subject: { kind: 'domain', condition: 'domain_probe_failed' } },
+            body: 'The check failed. Answers 503, expected 204. Checked from outside.' });
 
         leaf = null;
         certificateRenewal = { kind: 'unknown' };
@@ -1021,17 +1211,20 @@ describe('saved health source registration and finite cycles', () => {
                 time: new Date(Date.UTC(2026, 10, 10) + receivedAtMs).toISOString().replace('T', ' ').replace('Z', ''), msg: 'private provider body' },
                 subject: { environmentId: 'forged-environment' } }
                 : { endpointGroup: '', endpointName: 'Shop', status: status === 'up' ? 'RESOLVED' : 'TRIGGERED', msg: 'private provider body' });
-            await kit.invokeAction(`health/${kind}/receive`, { v: 1, endpoint: {
+            expect(await kit.invokeAction(`health/${kind}/receive`, { v: 1, endpoint: {
                 webhookContribution: { pluginId: materialization.pluginId, localId: `health-${kind}` },
                 sourceInstanceId: definition.sourceInstanceId, webhookEndpointId: endpoint },
                 delivery: { deliveryId: `monitor-${receivedAtMs}`, providerDeliveryId: `monitor-${receivedAtMs}`, attempt: 1, replay: 0, receivedAtMs },
                 request: { contentType: 'application/json', headers: [], rawBodyBytes: Buffer.byteLength(raw), rawBodyBase64: Buffer.from(raw).toString('base64') },
-                verified: { verifier: 'capabilityUrl_v1' } });
-            await f.cycleWithExternalWake();
+                verified: { verifier: 'capabilityUrl_v1' } })).toMatchObject({ disposition: 'accepted' });
+            await new Promise<void>(resolve => setImmediate(resolve));
         };
-        const subscription = f.adapter.subscribeWake?.(async () => {});
+        const abort = new AbortController();
+        const started = new Promise<void>(resolve => f.onSourceReport(resolve));
+        const observing = runCheckpointedPluginEventObserverV1({ context: { ...f.context, signal: abort.signal },
+            source: f.adapter, now: f.now, sleep: async delay => { f.clock(f.now() + delay); } });
         try {
-            await f.cycleWithExternalWake();
+            await Promise.race([started, observing]);
             await deliver('down', 200); await deliver('down', 200);
             expect(f.admissions).toHaveLength(0);
             await deliver('down', 300);
@@ -1041,7 +1234,11 @@ describe('saved health source registration and finite cycles', () => {
             expect([...artifacts.rows.values()].map(row => decodePlainArtifactStoredContent(String(row.header))))
                 .toEqual([expect.objectContaining({ healthPhase: 'open', source: expect.objectContaining({ subject: expect.objectContaining({
                     kind: 'domain', environmentId: environment.environment.id, domainId: 'shop-domain', condition: 'domain_probe_failed' }) }) })]);
+            f.failCheckpointOnce();
             await deliver('up', 400);
+            const reports = f.context.services.actions.execute;
+            expect(vi.mocked(reports).mock.calls.map(([, input]) => input))
+                .toContainEqual(expect.objectContaining({ state: 'backingOff', code: 'plugin_account_storage_unavailable' }));
             expect(f.admissions).toHaveLength(2);
             await publish({ caller: materialization, definition: noticeDefinition, admitted: true, signal: new AbortController().signal,
                 observation: f.admissions[1]! });
@@ -1049,8 +1246,7 @@ describe('saved health source registration and finite cycles', () => {
             expect(headers).toEqual([expect.objectContaining({ healthPhase: 'recovered' })]);
             expect(JSON.stringify(headers)).not.toContain('private provider body');
             expect(JSON.stringify(headers)).not.toContain('forged-environment');
-            expect(f.errors).toEqual([]);
-        } finally { subscription?.dispose(); await kit.dispose(); }
+        } finally { abort.abort(); await observing; await kit.dispose(); }
     });
     it('counts distinct monitor receipts once and wakes the same observer without an idle timer', async () => {
         const endpoint = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
@@ -1106,6 +1302,27 @@ describe('saved health source registration and finite cycles', () => {
         expect(actual.recentResults?.at(-1)?.observedAt).toBe(f.now());
         expect(f.read).toHaveBeenCalledTimes(2);
     });
+    it('reads the last completed Environment check without writing the same retained observation', async () => {
+        const environmentId = 'bakery-production';
+        const healthSource = { ...source, subject: { kind: 'environment' as const, environmentId } };
+        const enrolled = { ...definition, sourceConfig: healthSource, sourceInstanceId: createHealthCheckSourceInstanceIdV1(healthSource.subject) };
+        const f = fixture(healthSource, ['health-status'], enrolled.triggerRevision, enrolled);
+        f.read.mockImplementation(async () => [{ checkId: 'http', result: result('up', 1000) }]);
+        await f.cycle();
+        const writes = f.writes.length;
+        f.clock(2000);
+        await f.cycle();
+        expect(f.errors).toEqual([]);
+        expect(f.read).toHaveBeenCalledTimes(2);
+        expect(f.writes).toHaveLength(writes);
+        const request = { environmentId, definitions: [{ ...enrolled, enabled: true, checks: healthSource.checks }] };
+        const signal = f.context.signal;
+        expect((await readSavedEnvironmentHealthResults(f.kv, request, signal)).items[0]?.retained?.result.observedAt).toBe(1000);
+        expect((await readSavedEnvironmentHealthResults(f.kv, { ...request,
+            readLastCheckedAt: f.adapter.readLastCheckedAt,
+        }, signal)).items[0]?.retained?.result.observedAt).toBe(2000);
+    });
+
     it('re-adopts a legacy result without inventing missing history or rewriting its checkpoint', async () => {
         const f = fixture();
         await f.cycle();
@@ -1309,6 +1526,30 @@ describe('saved health source registration and finite cycles', () => {
             expect(f.admissions).toHaveLength(1);
             expect(f.errors).toEqual([]);
         } finally { subscription.dispose(); }
+    });
+
+    it('retries the same late heartbeat alert after a temporary Home refusal without a new ping', async () => {
+        const f = fixture({ ...source, checks: [{ ...source.checks[0]!, checkId: 'heartbeat',
+            kind: { pluginId: materialization.pluginId, localId: 'heartbeat' }, consecutiveFailuresBeforeAlerting: 1,
+            config: { webhookEndpointId: 'endpoint', graceMs: 200 } }] });
+        const lastAcceptedAt = f.now();
+        f.read.mockImplementation(async () => [{ checkId: 'heartbeat', ...readHeartbeatHealthCheckV1({
+            observer: { machineId: materialization.machineId, installationId: 'installation' }, vantage: 'outside',
+            periodMs: 1000, graceMs: 200, lastAcceptedAt }, f.now()) }]);
+        await f.cycle();
+        f.clock(lastAcceptedAt + 1201);
+        f.refuseOnce();
+        const abort = new AbortController();
+        const running = runCheckpointedPluginEventObserverV1({ context: { ...f.context, signal: abort.signal },
+            source: f.adapter, now: f.now, sleep: async delay => { f.clock(f.now() + delay); } });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(f.admissions).toHaveLength(2);
+            expect(f.admissions[1]?.occurrenceId).toBe(f.admissions[0]?.occurrenceId);
+        } finally {
+            abort.abort();
+            await running;
+        }
     });
 
     it('re-reads a missed first receipt on reconnect while unrelated catalog invalidation stays quiet', async () => {

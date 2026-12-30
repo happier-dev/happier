@@ -18,7 +18,18 @@ import { readPluginWebhookVerificationCredentialsV1 } from './credentialStore';
 import { ensurePluginWebhookEndpointV1, isManagedGithubEndpointKey, managedGithubEndpointKey, PluginWebhookEndpointStoreError } from './endpointStore';
 
 type Registration = Extract<ManagedPluginWebhookRequestV1, { kind: 'register' }>;
-type RegistrationResult = ManagedGithubRepositoryHookSaveResultV1;
+type RegistrationResult = ManagedGithubRepositoryHookSaveResultV1 & Readonly<{
+    observation?: ReturnType<typeof beginManagedGitHubWebhookObservation>;
+}>;
+
+function beginManagedGitHubWebhookObservation(webhookEndpointId: string) {
+    const observationStartsAt = new Date();
+    return {
+        webhookEndpointId, observationTransport: 'durablePush' as const, observationStartsAt,
+        watcherMachineId: null, watcherMachineInstallationId: null, watcherMaterializationId: null, watcherPluginId: null,
+        updatedAt: observationStartsAt,
+    };
+}
 
 type ManagedRegistration = Readonly<{
     accountId: string;
@@ -174,19 +185,21 @@ export async function registerManagedPluginWebhookForEndpoint(
                 return { kind: 'subscribePullRequests', endpoint, target, binding,
                     storedDefinitionEnvelope: envelope.envelope, hookId: endpoint.providerRepositoryHookId } as const;
             }
+            const observation = endpoint.providerRepositoryHookId !== null && endpoint.providerConfirmedAt !== null
+                ? beginManagedGitHubWebhookObservation(endpoint.id)
+                : undefined;
             const linked = await tx.automationTrigger.updateMany({
                 where: { ...triggerWhere, observationTransport: 'checkpointedPull',
                     OR: [{ webhookEndpointId: null }, { webhookEndpointId: endpoint.id }] },
-                data: endpoint.providerRepositoryHookId !== null && endpoint.providerConfirmedAt !== null
-                    ? { webhookEndpointId: endpoint.id, observationTransport: 'durablePush', observationStartsAt: new Date(),
-                        watcherMachineId: null, watcherMachineInstallationId: null, watcherMaterializationId: null, watcherPluginId: null }
-                    : { webhookEndpointId: endpoint.id },
+                data: observation ?? { webhookEndpointId: endpoint.id },
             });
             if (linked.count !== 1) throw new PluginWebhookEndpointStoreError('endpoint_unavailable');
-            if (endpoint.providerRepositoryHookId !== null) {
-                if (!endpoint.providerConfirmedAt) return { kind: 'result', result: { kind: 'pendingVerification' } } as const;
+            if (observation) {
                 await ensureAutomationEventCatalogStateTx({ tx, accountId: input.accountId, projectionChanged: true });
-                return { kind: 'result', result: { kind: 'webhook' } } as const;
+                return { kind: 'result', result: { kind: 'webhook', observation } } as const;
+            }
+            if (endpoint.providerRepositoryHookId !== null) {
+                return { kind: 'result', result: { kind: 'pendingVerification' } } as const;
             }
             return { kind: 'register', endpoint, target, binding, storedDefinitionEnvelope: envelope.envelope,
                 publicUrl: ensured.publicUrl } as const;
@@ -211,19 +224,18 @@ export async function registerManagedPluginWebhookForEndpoint(
                     select: { providerConfirmedAt: true },
                 });
                 if (!current) return polling('endpoint_unavailable');
-                const verified = current.providerConfirmedAt !== null;
+                const observation = current.providerConfirmedAt !== null
+                    ? beginManagedGitHubWebhookObservation(endpoint.id)
+                    : undefined;
                 const linked = await tx.automationTrigger.updateMany({
                     where: { ...triggerWhere, observationTransport: 'checkpointedPull',
                         OR: [{ webhookEndpointId: null }, { webhookEndpointId: endpoint.id }] },
-                    data: verified
-                        ? { webhookEndpointId: endpoint.id, observationTransport: 'durablePush', observationStartsAt: new Date(),
-                            watcherMachineId: null, watcherMachineInstallationId: null, watcherMaterializationId: null, watcherPluginId: null }
-                        : { webhookEndpointId: endpoint.id },
+                    data: observation ?? { webhookEndpointId: endpoint.id },
                 });
                 if (linked.count !== 1) return polling('endpoint_unavailable');
-                if (!verified) return { kind: 'pendingVerification' };
+                if (!observation) return { kind: 'pendingVerification' };
                 await ensureAutomationEventCatalogStateTx({ tx, accountId: input.accountId, projectionChanged: true });
-                return { kind: 'webhook' };
+                return { kind: 'webhook', observation };
             }, { isolationLevel: 'Serializable' });
         }
 

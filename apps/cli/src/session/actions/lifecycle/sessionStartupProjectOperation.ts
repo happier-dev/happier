@@ -4,6 +4,7 @@ import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWeb
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { logger } from '@/ui/logger';
 import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
+import { NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE } from '@happier-dev/agent-session-host/nativeSessionBoundaryError';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { isSessionSpawnBrokerUnavailable } from '@happier-dev/protocol/spawnSession';
@@ -27,6 +28,7 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         ? { signal: context.signal, actionRequestId: local.actionRequestId ?? undefined,
             operationProgress: local.operationProgress, operationOwnerUpdate: local.operationOwnerUpdate,
             operationAcceptance: local.operationAcceptance, operationReview: local.operationReview,
+            ...(local.actionCaller ? { actionCaller: local.actionCaller } : {}),
             ...(local.setupAutostart ? { setupAutostart: local.setupAutostart } : {}),
             ...(authorization ? { externalActionExecutionAuthorization: authorization,
                 externalActionTarget: authorization.binding.target,
@@ -162,8 +164,11 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
                 || options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model'
                     && binding.resourceId !== null && binding.deliveryMode === 'brokered') === true)
                 && isSharedModelRefusedByItsComputerV1(code, failureCause);
-            const sentence = sharedModelRefused ? SHARED_MODEL_REFUSED_BY_ITS_COMPUTER_TEXT_V1 : readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null,
-                failureCause);
+            const providerErrorCode = failureCause?.providerErrorCode;
+            const daemonOutcomeUnknown = providerErrorCode === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE;
+            const sentence = sharedModelRefused ? SHARED_MODEL_REFUSED_BY_ITS_COMPUTER_TEXT_V1
+                : readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null, failureCause)
+                    ?? (daemonOutcomeUnknown ? readSessionStartupFailurePreview(providerErrorCode) : null);
             const preview = sentence
                 ?? (opened.status === 'construction_failed'
                     ? 'Agent native Session construction failed'
@@ -171,7 +176,7 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             // These are the native owner's sanitized diagnostics, retained before runner retirement.
             // The sentence already says what this failure's own code means.
             // What failed on the computer of the person who shares the model is not for the member's sentence.
-            const diagnostic = sharedModelRefused ? '' : [sentence && failureCause?.providerErrorCode === code ? undefined : failureCause?.providerErrorCode, failureCause?.providerErrorMessage]
+            const diagnostic = sharedModelRefused || daemonOutcomeUnknown ? '' : [sentence && providerErrorCode === code ? undefined : providerErrorCode, failureCause?.providerErrorMessage]
                 .filter(value => value !== undefined).join(': ');
             const message = diagnostic ? `${preview}: ${diagnostic}` : preview;
             const failure = { type: 'error' as const, sessionId: result.sessionId,

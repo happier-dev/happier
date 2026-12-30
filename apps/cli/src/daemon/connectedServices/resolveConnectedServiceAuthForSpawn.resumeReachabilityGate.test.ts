@@ -3,9 +3,12 @@ import { mkdtemp, mkdir, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   buildConnectedServiceCredentialRecord,
   QualifiedConnectedAccountListResponseV4Schema,
@@ -18,6 +21,9 @@ import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAu
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { validateSpawnAgentCliLaunch } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 
 import {
   ConnectedServiceSpawnResumeUnreachableError,
@@ -49,7 +55,7 @@ let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
   runtime = await createAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.pi', 'happier.voice.openai'] },
+    runtimeOptions: { pluginIds: ['happier.agent.pi', 'happier.agent.opencode', 'happier.voice.openai'] },
   });
 });
 afterAll(async () => { await runtime?.dispose(); });
@@ -65,7 +71,7 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-function buildPiTokenCredentialApiAndCredentials(): Readonly<{
+function buildOpenAiTokenCredentialApiAndCredentials(): Readonly<{
   api: ApiClient;
   credentials: Credentials;
   qualifiedConnectedAccountApi: NonNullable<Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['qualifiedConnectedAccountApi']>;
@@ -111,7 +117,7 @@ function buildPiTokenCredentialApiAndCredentials(): Readonly<{
     },
   } as unknown as ApiClient;
 
-  const service = { pluginId: 'happier.voice.openai', localId: 'openai' };
+  const service = OPENAI_CONNECTED_ACCOUNT_SERVICE;
   const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({
     service,
     accounts: [{
@@ -126,7 +132,7 @@ function buildPiTokenCredentialApiAndCredentials(): Readonly<{
       expect(requestedService).toEqual(service);
       return accounts;
     },
-    readGroup: async () => { throw new Error('Profile-bound PI resume must not read an Account group'); },
+    readGroup: async () => { throw new Error('Profile-bound resume must not read an Account group'); },
   } };
 }
 
@@ -139,7 +145,7 @@ const sharedPiAccountSettings = {
   },
 } as const;
 
-const piBindings = {
+const openAiBindings = {
   v: 1,
   bindingsByServiceId: {
     openai: { source: 'connected', profileId: 'work' },
@@ -167,7 +173,7 @@ async function callSpawn(params: Readonly<{
 }>) {
   const baseDir = await makeTempDir('happier-pi-gate-base-');
   const activeServerDir = await makeTempDir('happier-pi-gate-server-');
-  const { api, credentials, qualifiedConnectedAccountApi } = buildPiTokenCredentialApiAndCredentials();
+  const { api, credentials, qualifiedConnectedAccountApi } = buildOpenAiTokenCredentialApiAndCredentials();
   const { owner } = createForegroundPurposeOwnerFixture({
     consumer: { pluginId: 'happier.agent.pi', localId: 'pi' },
     service: { pluginId: 'happier.voice.openai', localId: 'openai' },
@@ -181,7 +187,7 @@ async function callSpawn(params: Readonly<{
 
   const result = await resolveConnectedServiceAuthForSpawn({
     agentId: 'pi',
-    connectedServicesBindingsRaw: piBindings,
+    connectedServicesBindingsRaw: openAiBindings,
     materializationKey: 'pi-gate-session',
     activeServerDir,
     baseDir,
@@ -216,6 +222,83 @@ async function callSpawn(params: Readonly<{
 }
 
 describe('resolveConnectedServiceAuthForSpawn §2 resume-reachability gate', () => {
+  it('resumes a guest OpenCode Session through the same Machine-selected executable that opened it', async () => {
+    const root = await makeTempDir('happier-opencode-guest-resume-');
+    const cwd = join(root, 'project');
+    const home = join(root, 'owner');
+    const fallbackBin = join(root, 'fallback-bin');
+    await Promise.all([mkdir(cwd), mkdir(home), mkdir(fallbackBin)]);
+    const agentId = 'opencode';
+    const vendorResumeId = 'ses_fixture_private_session';
+    const script = writeAcpTestAgentScript({ dir: root, fileName: 'fixture.mjs', source: `
+      import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      import { createInterface } from 'node:readline';
+      const [dataHome, command] = process.argv.slice(2);
+      const stateFile = join(dataHome, 'session.json');
+      if (command === 'open-fixture') {
+        mkdirSync(dataHome, { recursive: true });
+        writeFileSync(stateFile, JSON.stringify({ sessionId: ${JSON.stringify(vendorResumeId)}, cwd: process.cwd() }));
+        process.exit(0);
+      }
+      if (command !== 'acp' || process.env.OWNER_PRIVATE_FIXTURE) process.exit(1);
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) continue;
+        const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : null;
+        const response = method === 'initialize' ? { result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }
+          : method === 'session/load' && state?.sessionId === params.sessionId && state.cwd === params.cwd ? { result: {} }
+          : { error: { code: -32000, message: 'Session missing from this native store' } };
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...response }) + '\\n');
+      }
+    ` });
+    const writeWrapper = (dir: string, binary: string, dataHome: string) => writeExecutableShim({ dir,
+      fileName: process.platform === 'win32' ? `${binary}.cmd` : binary,
+      contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" "${dataHome}" %*\r\nexit /b %errorlevel%\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${script}" "${dataHome}" "$@"\n`,
+    });
+    const override = await writeWrapper(root, 'opencode-private', join(root, 'private-native-store'));
+    await writeWrapper(fallbackBin, 'opencode', join(root, 'fallback-native-store'));
+    const processEnv = { PATH: fallbackBin, HOME: home, USERPROFILE: home,
+      [resolveAgentCliOverrideEnvKey(agentId)]: override, OWNER_PRIVATE_FIXTURE: 'machine-owner-only' };
+    const admitted = await validateSpawnAgentCliLaunch({ agentId, options: { directory: cwd }, processEnv,
+      allowNativeAccountCredentials: false, pluginRuntimeRegistry: runtime.registry });
+    if (!admitted.ok || !admitted.launchSpec) throw new Error('Fixture OpenCode executable was not admitted');
+    const { command, args, resolvedPath } = admitted.launchSpec;
+    expect(resolvedPath).toBe(override);
+    execFileSync(command, [...args, 'open-fixture'], { cwd, env: processEnv });
+
+    const { api, credentials, qualifiedConnectedAccountApi } = buildOpenAiTokenCredentialApiAndCredentials();
+    const { owner } = createForegroundPurposeOwnerFixture({
+      consumer: { pluginId: 'happier.agent.opencode', localId: agentId }, service: OPENAI_CONNECTED_ACCOUNT_SERVICE,
+      accountId: 'work', purpose: 'openai-api-key',
+      materializeAccount: async () => ({ kind: 'environment', env: { OPENAI_API_KEY: 'synthetic-selected-key' } }),
+    });
+    const resume = async (id: string) => {
+      const auth = await resolveConnectedServiceAuthForSpawn({
+        agentId, connectedServicesBindingsRaw: openAiBindings, materializationKey: 'opencode-guest-session',
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), sessionDirectory: cwd,
+        credentials, api, qualifiedConnectedAccountApi, connectedAccountsOwner: owner,
+        activateQualifiedPurposeBindings: snapshot => owner.activateSessionPurposeBindings({
+          sessionId: 'opencode-guest-session', purposes: snapshot.purposes, bindings: snapshot.bindings,
+        }),
+        processEnv, allowNativeAccountState: false, vendorResumeId: id, resumeReachabilityRequired: true,
+        resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId, bindings, contributions: runtime.registry.contributes,
+        }),
+      });
+      await auth?.materializationPurposeLease?.dispose();
+      await auth?.cleanupOnExit?.();
+      return auth?.targetMaterializedRoot;
+    };
+
+    await expect(resume(vendorResumeId)).resolves.toBeTruthy();
+    await expect(resume('ses_fixture_missing_session')).rejects.toMatchObject({
+      errorCode: 'provider_session_state_unavailable_for_resume',
+      reason: 'opencode_resume_unreachable',
+    });
+  });
+
   it('surfaces the shared continuity error taxonomy on a genuine miss', async () => {
     const cwd = await makeTempDir('happier-pi-gate-project-taxonomy-');
     const piAgentDir = await makeTempDir('happier-pi-gate-native-empty-tax-');

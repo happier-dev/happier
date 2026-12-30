@@ -767,8 +767,11 @@ async function readLastRecordTimestampMs(params: Readonly<{
     maxItems: 1,
     chunkBytes: PI_ACTIVITY_TAIL_CHUNK_BYTES,
     maxOversizeLineBytes: params.maxBytes,
+  }).catch((error: unknown) => {
+    if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return null;
+    throw error;
   });
-  const record = tail.items.at(-1)?.value;
+  const record = tail?.items.at(-1)?.value;
   return isRecord(record) ? parseTimestampMs(record.timestamp) : null;
 }
 
@@ -1111,11 +1114,7 @@ export async function findNewestPiSessionInFolder(params: Readonly<{
 }>): Promise<Readonly<{ directory: string; sessionId: string | null }>> {
   // Pi names the directory after its physical cwd; Windows keeps the path as it was given.
   const cwd = process.platform === 'win32' ? resolve(params.cwd) : canonicalizePathSync(params.cwd);
-  // Pi's session directory variable wins over its agent directory.
-  const env = params.env.PI_CODING_AGENT_SESSION_DIR
-    ? { ...params.env, PI_CODING_AGENT_DIR: undefined }
-    : params.env;
-  const source = resolvePiExternalSessionSource({ source: { kind: 'piAgentDir' }, env, cwd })!;
+  const source = resolvePiExternalSessionSource({ source: { kind: 'piAgentDir' }, env: params.env, cwd })!;
   const shared = usesCustomPiSessionRoot(source);
   const directory = shared ? source.sessionsRoot : join(source.sessionsRoot, formatPiSessionDirectoryForCwd(cwd));
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
@@ -1177,7 +1176,6 @@ async function listPiCandidatesByActivity(params: Readonly<{
       signal: request.signal,
       readRows: async (rows) => await mapWithConcurrency(rows, PI_IO_CONCURRENCY, async (row) => await inspectPiCandidateFile({
         filePath: row.filePath,
-        fullScanLineLimit: request.maxItems,
         updatedAtMs: row.updatedAtMs,
       })),
       fitsAppend: (candidates, proposed, next) => {
@@ -1633,7 +1631,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
               }
               return await inspectPiCandidateFile({
                 filePath: item.filePath,
-                fullScanLineLimit: request.maxItems,
                 matchesMetadata,
               });
             }));
@@ -1680,7 +1677,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             }
             candidate = await inspectPiCandidateFile({
               filePath,
-              fullScanLineLimit: request.maxItems,
             });
             if (candidate && control) {
               const remoteSessionId = candidate.remoteSessionId;
@@ -1812,7 +1808,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       const resolved = resolvePiSource({ source: request.source, env: readEnv() });
       if (!resolved.ok) return resolved;
       try {
-        const candidates = await Promise.all(request.candidates.map(async (candidate) => {
+        const candidates = await mapWithConcurrency(request.candidates, PI_IO_CONCURRENCY, async (candidate) => {
           const filePath = await resolvePiInventoryFile(resolved.value, candidate.linkData);
           if (!filePath) return candidate;
           const metadata = await lstat(filePath).catch((error: unknown) => {
@@ -1833,7 +1829,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             ...(inspected.title ? { title: inspected.title } : {}),
             ...(inspected.cwd ? { cwd: inspected.cwd } : {}),
           };
-        }));
+        }, { signal: request.signal });
         const result = getAgentExternalSessionsInvocationFailure(request) ?? ok({ candidates });
         return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
           ? result

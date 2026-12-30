@@ -46,9 +46,12 @@ const { WebRouteModalStack } = await import('./WebRouteModalStack');
 import type { WebRouteModalOptions } from './WebRouteModalPresenter';
 import type { Href } from 'expo-router';
 import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
-const { createRootStackRouteOptions } = await import('../rootStackRouteOptions');
+const { WebRouteModalPresenter } = await import('./WebRouteModalPresenter');
+const { createNewSessionStackScreenOptions, createRootStackRouteOptions } = await import('../rootStackRouteOptions');
 const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
 const { t } = await import('@/text');
+const { lightTheme } = await import('@/theme');
+const { AppShellContentPaneContext, useAppShellContentPane } = await import('@/components/navigation/shell/appShellContentPane');
 
 function MachinePickerRoute() {
   const navigation = useNavigation();
@@ -143,14 +146,14 @@ describe('web route-modal stack', () => {
     vi.unstubAllGlobals();
   });
 
-  const mount = async (guard = false) => {
+  const mount = async (guard = false, screenLayout?: React.ComponentProps<typeof WebRouteModalStack>['screenLayout']) => {
     const pickerOptions = {
       presentation: 'modal' as const, title: 'Select machine',
       webModalStyle: { height: 'var(--happier-route-modal-max-height)' },
     } satisfies WebRouteModalOptions;
     const context = getMockContext({
       _layout: () => (
-        <WebRouteModalStack initialRouteName="home">
+        <WebRouteModalStack initialRouteName="home" screenLayout={screenLayout}>
           <Stack.Screen name="home" />
           <Stack.Screen name="picker" options={pickerOptions} />
           <Stack.Screen name="browse" options={{
@@ -193,6 +196,17 @@ describe('web route-modal stack', () => {
       vi.advanceTimersByTime(50);
     });
   };
+
+  it('wraps an Expo-owned page in the screen layout once', async () => {
+    installViewport(1440);
+    await mount(false, ({ children }: React.PropsWithChildren) => (
+      <div data-testid="screen-frame" style={{ paddingLeft: 44, paddingRight: 21 }}>{children}</div>
+    ));
+    const stack = document.querySelector('[data-testid="page-stack"]');
+    const frames = stack?.querySelectorAll('[data-testid="screen-frame"]');
+    expect(frames).toHaveLength(1);
+    expect(frames?.[0]?.querySelector('[data-testid="open-picker"]')).not.toBeNull();
+  });
 
   it('keeps preloaded modal routes out of the presenter and preserves their URL and browser history on activation and Back', async () => {
     installViewport(1440);
@@ -265,6 +279,10 @@ describe('web route-modal stack', () => {
     const card = dialog?.querySelector<HTMLElement>('[data-presentation]');
     expect(card?.getAttribute('data-presentation')).toBe('modal');
     expect(card?.querySelector('[data-testid="picker-search"]')).not.toBeNull();
+    // A page lies behind the card, so its ground is the theme's solid canvas, also while the page's own ground is clear.
+    const ground = document.createElement('div');
+    ground.style.backgroundColor = lightTheme.colors.background.canvas;
+    expect(card?.style.backgroundColor).toBe(ground.style.backgroundColor);
     expect(card?.style.getPropertyValue('--expo-router-modal-height')).toBe(
       'var(--happier-route-modal-max-height)',
     );
@@ -290,6 +308,30 @@ describe('web route-modal stack', () => {
     await pressEscape();
     expect(currentRoute()?.name).toBe('home');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each([
+    ['all-tabs', createRootStackRouteOptions('modal')['all-tabs'], t('phoneNav.allTabs.title')],
+    ['new', createNewSessionStackScreenOptions({ mode: 'modal', variant: 'simple', platformOs: 'web', floating: true }), t('newSession.title')],
+  ] as const)('names the headerless %s dialog', async (route, options, name) => {
+    installViewport(1440);
+    await act(async () => root.render(<WebRouteModalPresenter
+      routeKey={route} options={options} background="white"
+      renderScreen={() => <button>Close</button>} onDismiss={() => {}}
+    />));
+    expectNamedDialogWithValidReferences(name);
+  });
+
+  it.each([['modal', null], ['transparentModal', 'shell']] as const)('tells the screen of a %s route whose sheet it is on', async (presentation, expected) => {
+    installViewport(1440);
+    const shellPane = { ref: { current: null }, radius: 12, subscribeLayout: () => () => {} };
+    let seen: string | null = 'unread';
+    function Probe() { seen = useAppShellContentPane() === null ? null : 'shell'; return <button>Content</button>; }
+    await act(async () => root.render(<AppShellContentPaneContext.Provider value={shellPane}>
+      <WebRouteModalPresenter routeKey="new" options={{ presentation, title: 'New' }} background="white"
+        onDismiss={() => {}} renderScreen={() => <Probe />} />
+    </AppShellContentPaneContext.Provider>));
+    expect(seen).toBe(expected);
   });
 
   it('names the real machine picker from its mounted route options and keeps aria references valid', async () => {

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseSaplingStatusLine } from './statusParser';
+import { parseSaplingStatusLine, toRepositoryPath } from './statusParser';
 
 describe('sapling status parser', () => {
+    it('converts the separator of a Windows computer and keeps a backslash in a name elsewhere', () => {
+        expect(toRepositoryPath('notes\\draft.txt', '\\')).toBe('notes/draft.txt');
+        expect(toRepositoryPath('notes\\draft.txt', '/')).toBe('notes\\draft.txt');
+    });
+
     it('maps unresolved conflict status to conflicted entry kind', () => {
         const parsed = parseSaplingStatusLine('U conflicted.txt');
 

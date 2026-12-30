@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { RunFollowUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
-import { readAccountNoticeArtifactHeader, readOpenUsageNoticeArtifactHeader } from './usageNoticeArtifacts';
+import { readAccountNoticeArtifactHeader, readAccountNoticeMetricCurve, readOpenUsageNoticeArtifactHeader } from './usageNoticeArtifacts';
 
 describe('private Account notice reader', () => {
+    it('opens the saved points only for the owning Account once the notice body is available', () => {
+        const content = { v: 1, type: 'update', resolved: false,
+            source: { kind: 'host', topic: 'notify_me', actionRequestId: 'metric-run' }, body: "It's 41." };
+        const header = { ...content, kind: 'account_notice.v1', title: 'Orders', status: 'open' };
+        const curve = { points: [{ value: 41, periodStart: 0, periodEnd: 3600000 }], pointIndex: 0 };
+        const artifact = { ...createAccountNoticeArtifactFixture(), header, rawHeader: header,
+            body: JSON.stringify({ ...content, metricCurve: curve }) };
+        expect(readAccountNoticeMetricCurve(artifact, 'account-a')).toEqual(curve);
+        expect(readAccountNoticeMetricCurve(artifact, 'account-b')).toBeUndefined();
+        expect(readAccountNoticeMetricCurve({ ...artifact, body: undefined }, 'account-a')).toBeUndefined();
+    });
     it('does not project retired Run Follow notice copies as Account Inbox items', () => {
         const notice = RunFollowUpdateNotificationV1Schema.parse({ topic: 'follow_update', follow: {
             original: { source: { kind: 'workflow_run', runId: 'run-1' }, revision: 2 },

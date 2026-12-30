@@ -140,23 +140,38 @@ export async function resolveDevinCloudLinkIdentity(
 // vendor cursor. Prefix the opaque vendor tokens so none collide with it.
 const transcriptStart = 'tail';
 const transcriptAfterPrefix = 'after:';
+// Devin gives no cursor with the last page. Its frontier is the cursor that
+// read that page plus the last message seen on it.
+const transcriptSeenPrefix = 'seen:';
 
-function readTranscriptCursor(cursor?: string): string | undefined | null {
-  if (cursor === undefined || cursor === transcriptStart) return undefined;
+type TranscriptPosition = Readonly<{ after?: string; seen?: string }>;
+
+function readTranscriptCursor(cursor?: string): TranscriptPosition | null {
+  if (cursor === undefined || cursor === transcriptStart) return {};
+  if (cursor.startsWith(transcriptSeenPrefix)) {
+    const position = new URLSearchParams(cursor.slice(transcriptSeenPrefix.length));
+    const seen = position.get('seen');
+    return seen ? { seen, after: position.get('after') ?? undefined } : null;
+  }
   return cursor.startsWith(transcriptAfterPrefix) && cursor.length > transcriptAfterPrefix.length
-    ? cursor.slice(transcriptAfterPrefix.length) : null;
+    ? { after: cursor.slice(transcriptAfterPrefix.length) } : null;
+}
+
+function encodeSeenCursor(seen: string, after?: string): string {
+  return transcriptSeenPrefix + new URLSearchParams({ seen, ...(after ? { after } : {}) });
 }
 
 async function readTranscript(
   request: AgentExternalSessionsPageTranscriptRequest | AgentExternalSessionsReadAfterTranscriptRequest,
-  cursor: string | undefined,
+  { after: cursor, seen }: TranscriptPosition,
 ): Promise<AgentExternalSessionsResult<{
   items: readonly AgentExternalSessionTranscriptItem[];
   nextCursor: string | null;
   hasMore: boolean;
-}>> {
+} | null>> {
   if (request.projection === 'terminal') return { ok: false, code: 'unsupported' };
-  const paging = readPageQuery({ maxItems: request.maxItems, cursor });
+  // A page read again must reach past the messages already seen on it.
+  const paging = readPageQuery({ maxItems: seen ? 200 : request.maxItems, cursor });
   if (!paging || !validPathSegment(request.remoteSessionId)) return { ok: false, code: 'invalid_request' };
   const response = await readCloudJson(request,
     org => devinRestSessionPath(org, request.remoteSessionId) + '/messages?' + paging.query);
@@ -169,15 +184,23 @@ async function readTranscript(
     throw error;
   }
   if (page.messages.length > paging.limit || (page.hasMore && page.nextCursor === cursor)) return invalidFormat();
-  const items = page.messages.map((message): AgentExternalSessionTranscriptItem => {
+  const seenIndex = seen ? page.messages.findIndex(message => message.eventId === seen) : -1;
+  if (seen && seenIndex < 0) return { ok: true, value: null };
+  const unseen = page.messages.slice(seenIndex + 1);
+  const messages = unseen.slice(0, request.maxItems);
+  const items = messages.map((message): AgentExternalSessionTranscriptItem => {
     const identity = { id: message.eventId, createdAtMs: message.createdAt * 1000 };
     return message.source === 'user'
       ? { ...identity, messageRole: 'user', raw: { role: 'user', content: { type: 'text', text: message.text } } }
       : { ...identity, messageRole: 'agent', raw: { role: 'agent',
         content: { type: 'acp', agentId: 'devin', data: { type: 'message', message: message.text } } } };
   });
+  const split = messages.length < unseen.length;
+  const lastSeen = messages.at(-1)?.eventId ?? seen;
   return { ok: true, value: {
-    items, hasMore: page.hasMore, nextCursor: page.nextCursor ? transcriptAfterPrefix + page.nextCursor : null,
+    items, hasMore: split || page.hasMore,
+    nextCursor: page.nextCursor && !split ? transcriptAfterPrefix + page.nextCursor
+      : lastSeen ? encodeSeenCursor(lastSeen, cursor) : cursor ? transcriptAfterPrefix + cursor : null,
   } };
 }
 
@@ -189,6 +212,7 @@ export async function pageDevinCloudTranscript(
   if (cursor === null) return { ok: false, code: 'invalid_request' };
   const result = await readTranscript(request, cursor);
   if (!result.ok) return result;
+  if (!result.value) return { ok: false, code: 'source_invalid', retryable: true };
   const { items, hasMore, nextCursor } = result.value;
   // The host gives the Page and ReadAfter cursors different scopes. Both
   // continue from this page's vendor frontier, even before the final page.
@@ -202,10 +226,17 @@ export async function readAfterDevinCloudTranscript(
 ): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAfterTranscriptResult>> {
   const cursor = readTranscriptCursor(request.cursor);
   if (cursor === null) return { ok: true, value: { outcome: 'gap_or_cursor_expired' } };
-  const result = await readTranscript(request, cursor);
+  let result = await readTranscript(request, cursor);
+  // A page without anything new says nothing yet about the pages behind it.
+  while (result.ok && result.value?.hasMore && result.value.items.length === 0) {
+    const next = result.value.nextCursor ? readTranscriptCursor(result.value.nextCursor) : null;
+    if (!next) return invalidFormat();
+    result = await readTranscript(request, next);
+  }
   if (!result.ok) {
     return result.code === 'candidate_not_found' ? { ok: true, value: { outcome: 'source_unavailable' } } : result;
   }
+  if (!result.value) return { ok: true, value: { outcome: 'gap_or_cursor_expired' } };
   const { items, hasMore, nextCursor } = result.value;
   if (items.length === 0 && !hasMore) return { ok: true, value: { outcome: 'already_current' } };
   if (!nextCursor || nextCursor === request.cursor) return invalidFormat();

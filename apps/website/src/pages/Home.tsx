@@ -5,7 +5,6 @@ import { HeroShowcase } from '../sections/HeroShowcase';
 import { GetStarted } from '../sections/GetStarted';
 import { AlternatingFeatures } from '../sections/AlternatingFeatures';
 import { FeatureGrid } from '../sections/FeatureGrid';
-import { TabbedExplorer } from '../sections/TabbedExplorer';
 import { SelfHost } from '../sections/SelfHost';
 import { VsRemoteControl } from '../sections/VsRemoteControl';
 import { Faq } from '../sections/Faq';
@@ -26,7 +25,6 @@ export function Home() {
                     <GetStarted />
                     <AlternatingFeatures />
                     <FeatureGrid />
-                    <Island name="tabbed-explorer" component={TabbedExplorer} />
                     <Island name="self-host" component={SelfHost} />
                     {/* Objection then reassurance, both before the closing CTA:
                         a visitor who reaches the install command should have

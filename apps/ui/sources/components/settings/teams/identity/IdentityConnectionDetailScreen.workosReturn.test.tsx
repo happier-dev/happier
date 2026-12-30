@@ -31,10 +31,12 @@ const screenFocusMock = vi.hoisted(() => ({
 }));
 const openExternalUrlMock = vi.hoisted(() => vi.fn());
 const routerBackMock = vi.hoisted(() => vi.fn());
+const routerReplaceMock = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
-    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBackMock } }).module,
+    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBackMock, replace: routerReplaceMock, canGoBack: () => history.canGoBack } }).module,
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
     reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 });
@@ -121,6 +123,8 @@ beforeEach(async () => {
     await harness.selectHomes([serverId]);
     harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageAuthentication: true }) }) });
     routerBackMock.mockReset();
+    routerReplaceMock.mockReset();
+    history.canGoBack = true;
     vi.mocked(Modal.alertAsync).mockClear();
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
     openExternalUrlMock.mockReset();
@@ -130,7 +134,10 @@ beforeEach(async () => {
 });
 
 describe('IdentityConnectionDetailScreen WorkOS portal return', () => {
-    it.each(['direct', 'approval'] as const)('keeps disabled partial removal visible and resumes Remove after %s completion (Home direct, Team approval)', async (completion) => {
+    it.each([
+        ['direct', true], ['approval', true], ['direct', false], ['approval', false],
+    ] as const)('keeps disabled partial removal visible and resumes Remove after %s completion (Home direct, Team approval; page before it: %s)', async (completion, canGoBack) => {
+        history.canGoBack = canGoBack;
         const initial = workosConnection({
             externalReference: { v: 1, kind: 'workos_sso', organizationId: 'org_1', connectionId: 'conn_1' },
             enabled: true, firstEnabledAt: 1, state: 'connected',
@@ -181,7 +188,11 @@ describe('IdentityConnectionDetailScreen WorkOS portal return', () => {
         await vi.waitFor(() => expect(screen.findByTestId('team-identity-remove')?.props.disabled).not.toBe(true));
         await screen.pressByTestIdAsync('team-identity-remove');
         expect(removals).toBe(2);
-        expect(routerBackMock).toHaveBeenCalledOnce();
+        expect(routerBackMock).toHaveBeenCalledTimes(canGoBack ? 1 : 0);
+        const home = encodeURIComponent(serverId);
+        expect(routerReplaceMock.mock.calls).toEqual(canGoBack ? [] : [[completion === 'direct'
+            ? `/settings/home/${home}/sign-in-providers`
+            : `/settings/teams/${home}/team-1/authentication`]]);
     });
 
     it('checks setup when the portal returns a fresh document to the connection route', async () => {

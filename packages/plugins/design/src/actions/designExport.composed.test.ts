@@ -16,7 +16,7 @@ import { designExportActions } from './designExportActions.js';
 
 const codeActions = { ...designExportActions, [DESIGN_ACTION_IDS.code]: designActions[DESIGN_ACTION_IDS.code],
     [DESIGN_ACTION_IDS.tokens]: designActions[DESIGN_ACTION_IDS.tokens],
-    [DESIGN_ACTION_IDS.read]: designActions[DESIGN_ACTION_IDS.read] };
+    [DESIGN_ACTION_IDS.read]: designActions[DESIGN_ACTION_IDS.read], [DESIGN_ACTION_IDS.frame]: designActions[DESIGN_ACTION_IDS.frame] };
 const exportRuntime = definePlugin({ id: manifest.id, version: manifest.version,
     hostAccess: { required: [designAccountStorageAccess] }, actions: codeActions });
 const exportManifest = {
@@ -69,13 +69,16 @@ const system = { v: 1, kind: 'design_system.v1', designMarkdown: '# The system\n
     tokenModes, provenance: [], specimens: [], assets: [] };
 async function startFixture(input: {
     snapshot?: typeof work;
+    projectFailure?: 'source_unavailable' | 'source_invalid' | PluginError;
     retainedSnapshot?: typeof work;
     projectBreakpoints?: number[];
     preferences?: { breakpoints?: number[]; alwaysIncludePersonalBreakpoints?: boolean };
     packagedSystem?: boolean;
+    fixedTemplate?: boolean;
 } = {}) {
-    const snapshot = input.snapshot ?? work;
-    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [image, font],
+    let snapshot = input.snapshot ?? work;
+    let currentRevision = revision;
+    const bytes = () => encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [image, font],
         fontFaces: [{ assetId: font.assetId, family: 'Sample Serif' }] });
     const reads: string[] = [];
     const projectReads: string[] = [];
@@ -86,8 +89,17 @@ async function startFixture(input: {
             import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
             if (id === 'projects.sources.read') {
                 expect(value).toEqual({ serverId: accountScope.serverId, sourceId: 'design-source' });
+                if (input.projectFailure instanceof PluginError) throw input.projectFailure;
+                if (input.projectFailure) return { ok: false, error: input.projectFailure };
                 projectReads.push('design-source');
                 return { ok: true, source: { id: 'design-source', designBreakpoints: input.projectBreakpoints } };
+            }
+            if (id === 'artifact.update' && input.fixedTemplate) {
+                const update = ArtifactActionInputSchemasV1[id].parse(value);
+                if (typeof update.body !== 'string') throw new Error('Expected an inline Design');
+                snapshot = DesignWorkV1Schema.parse(JSON.parse(update.body));
+                currentRevision = { ...currentRevision, bodyVersion: currentRevision.bodyVersion + 1 };
+                return { artifactId: update.artifactId, revision: currentRevision };
             }
             if (id !== 'artifact.get') throw new Error(`Unexpected native Action ${id}`);
             const { artifactId, revision: requested } = ArtifactActionInputSchemasV1[id].parse(value);
@@ -101,12 +113,18 @@ async function startFixture(input: {
                     return { artifact: { artifactId, header: { kind: work.kind }, revision: requested,
                         body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
                 }
-                options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
+                if (!input.fixedTemplate) options?.artifactBinaryTransfer?.opened?.(artifactId, bytes());
                 return { artifact: { artifactId, header: { kind: work.kind,
-                    ...(input.projectBreakpoints ? { projectSourceId: 'design-source' } : {}) }, revision,
-                    body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+                    ...(input.projectBreakpoints ? { projectSourceId: 'design-source' } : {}) }, revision: currentRevision,
+                    body: input.fixedTemplate ? JSON.stringify(snapshot) : { mime: DESIGN_PACKAGE_MIME_V1 } } };
             }
             if (artifactId === systemRef.artifactId) {
+                if (input.fixedTemplate) {
+                    const template = { ...snapshot, assets: [], roots: ['icon'], nodes: { icon: work.nodes.icon! },
+                        frames: { icon: { ...work.frames.icon!, viewportId: 'square' } },
+                        viewports: [{ id: 'square', name: 'Square', width: 1080, height: 1080 }] };
+                    return { artifact: { artifactId, header: { kind: work.kind }, revision, body: JSON.stringify(template) } };
+                }
                 if (input.packagedSystem) {
                     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(system), assets: [], fontFaces: [] });
                     options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
@@ -150,6 +168,19 @@ describe('Design export through the registered Actions', () => {
         });
         expect(result.code.match(/data:image\/png;base64,/gu)).toHaveLength(3);
         expect(resolutions).toEqual([image.assetId]);
+    });
+
+    it.each(['react-inline', 'react-tailwind'] as const)('anchors absolute layers to the exported %s frame', format => {
+        const scene = { ...work.frames.icon!, layerTree: importDesignHtml('<div style="position:absolute;left:12px;top:8px"></div>'), stylesheet: '' };
+        const position = (styles: typeof scene.styles) => {
+            const { code } = exportDesignCode(format, { frame: { ...scene, styles }, viewport: { width: 390, height: 240 }, tokens: {} });
+            const wrapper = code.split('return <div')[1]!.split('><div')[0]!;
+            expect(code).toContain('"left":"12px"');
+            expect(code).toContain('"top":"8px"');
+            return wrapper;
+        };
+        expect(position({})).toMatch(/"position":"relative"|className=\{"relative"\}/u);
+        expect(position({ position: 'fixed' })).toMatch(/"position":"fixed"|className=\{"fixed"\}/u);
     });
 
     it('reads and exports a packaged Design System with one Artifact open per Action', async () => {
@@ -234,6 +265,28 @@ describe('Design export through the registered Actions', () => {
         } finally { await kit.dispose(); }
     });
 
+    it.each(['source_unavailable', 'source_invalid', new PluginError({ code: 'offline' })] as const)(
+        'uses the requester widths only when the optional Project Source is unavailable (%s)', async projectFailure => {
+            const { kit } = await startFixture({ snapshot: { ...work, viewports: [], frames: { icon: work.frames.icon! },
+                nodes: { icon: work.nodes.icon! }, roots: ['icon'] }, projectBreakpoints: [1200, 390], projectFailure,
+                preferences: { breakpoints: [997, 412] } });
+            try {
+                const invoke = (action: string, value: Record<string, JsonValue>) =>
+                    kit.invokeAction(action, { ref: workRef, ...value }, { accountScope, surface: 'cli' });
+                const exportIcon = { frameId: 'icon', format: 'svg' };
+                if (projectFailure === 'source_unavailable') {
+                    await expect.soft(invoke(DESIGN_ACTION_IDS.read, {})).resolves.toMatchObject({ breakpoints: [997, 412] });
+                    await expect(invoke(DESIGN_ACTION_IDS.exportCode, exportIcon))
+                        .resolves.toMatchObject({ code: expect.stringContaining('viewBox="0 0 997 1024"') });
+                } else {
+                    const code = typeof projectFailure === 'string' ? projectFailure : projectFailure.code;
+                    await expect(invoke(DESIGN_ACTION_IDS.read, {})).rejects.toMatchObject({ code });
+                    await expect(invoke(DESIGN_ACTION_IDS.exportCode, exportIcon)).rejects.toMatchObject({ code });
+                }
+            } finally { await kit.dispose(); }
+        },
+    );
+
     it('exports inherited and personal viewports from the opened Work without persisting them', async () => {
         const { kit, reads, projectReads } = await startFixture({ snapshot: { ...work, viewports: [], frames: { icon: work.frames.icon! },
             nodes: { icon: work.nodes.icon! }, roots: ['icon'] }, projectBreakpoints: [1200, 390],
@@ -252,6 +305,29 @@ describe('Design export through the registered Actions', () => {
             expect(result.work.breakpoints).toBeUndefined();
             expect(reads).toEqual(['work', 'work', 'work']);
             expect(projectReads).toEqual(['design-source', 'design-source', 'design-source']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('inserts a fixed template without changing inherited Project widths on reopen', async () => {
+        const { kit } = await startFixture({ snapshot: { ...work, viewports: [], frames: { icon: work.frames.icon! },
+            nodes: { icon: work.nodes.icon! }, roots: ['icon'] }, projectBreakpoints: [1200, 390],
+            preferences: { breakpoints: [720], alwaysIncludePersonalBreakpoints: true }, fixedTemplate: true });
+        try {
+            const invoke = (action: string, value: Record<string, JsonValue>) =>
+                kit.invokeAction(action, { ref: workRef, ...value }, { accountScope, surface: 'cli' });
+            await expect(invoke(DESIGN_ACTION_IDS.exportCode, { frameId: 'icon', format: 'svg' }))
+                .resolves.toMatchObject({ code: expect.stringContaining('viewBox="0 0 1200 900"') });
+            const inserted = await invoke(DESIGN_ACTION_IDS.frame, { expectedRevision: revision, fromWork: { ref: systemRef } }) as { frameIds: string[] };
+            const reopened = await invoke(DESIGN_ACTION_IDS.read, {}) as { work: typeof work };
+            expect(reopened.work.viewports.map(({ width, height, frameOnly }) => [width, height, frameOnly])).toEqual([
+                [1200, 900, undefined], [390, 844, undefined], [1080, 1080, true],
+            ]);
+            for (const [frameId, width, height, viewportId] of [
+                ['icon', 1200, 900, 'bp-1200'], ['icon', 390, 844, 'bp-390'], [inserted.frameIds[0]!, 1080, 1080, 'square'],
+            ] as const) {
+                await expect(invoke(DESIGN_ACTION_IDS.exportCode, { frameId, viewportId, format: 'svg' }))
+                    .resolves.toMatchObject({ code: expect.stringContaining(`viewBox="0 0 ${width} ${height}"`) });
+            }
         } finally { await kit.dispose(); }
     });
 

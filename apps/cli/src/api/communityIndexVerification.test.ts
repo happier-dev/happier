@@ -45,29 +45,32 @@ it('executes verification grant and revoke from the CLI through the credentialed
   try {
     // Public argv must discover the generated leaf, compile its real schema,
     // and carry the parsed input into the same credentialed Action executor.
+    const reviewedPublication = { version: '2', publisherByline: 'Release author' };
     for (const [operation, actionId, reason] of [
       ['grant', action.verificationGrant, 'Reviewed source'],
       ['revoke', action.verificationRevoke, 'CLI review withdrawn'],
     ] as const) {
       const argv = ['operator', 'community-index', 'listing', 'verification', operation,
-        '--slug', 'reviewed-pack', '--reason', reason, '--server-id', home.serverId, '--json'];
+        '--slug', 'reviewed-pack', '--reason', reason,
+        ...(operation === 'grant' ? ['--reviewed-publication-json', JSON.stringify(reviewedPublication)] : []),
+        '--server-id', home.serverId, '--json'];
       const command = await resolveAdmittedActionCliCommand(argv);
       expect(command?.actionId).toBe(actionId);
       if (!command) throw new Error('Expected the public verification CLI command');
       const parsed = parseActionCliInput(command, stripTransportTokens(command, actionCliCommandInputArgv(command, argv)));
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, parsed.ok ? undefined : parsed.message).toBe(true);
       if (!parsed.ok) throw new Error(parsed.message);
       const bound = composeActionCliInput({ parsed, canonicalSchema: command.spec.inputSchema,
         callerSchema: command.callerSchema, wholeInputSchema: command.wholeInputSchema,
         bindInput: command.spec.cli?.bindInput, deferServerId: true,
         context: { actionId, invocationId: `verification-${operation}`, commandPath: command.path } });
-      expect(bound).toMatchObject({ ok: true, input: { slug: 'reviewed-pack', reason } });
+      expect(bound).toMatchObject({ ok: true, input: { slug: 'reviewed-pack', reason, ...(operation === 'grant' ? { reviewedPublication } : {}) } });
       if (!bound.ok) throw new Error(bound.message);
       expect(await executor.execute(command.actionId, bound.input, { surface: 'cli' }))
         .toMatchObject({ ok: true, result: { ok: true } });
     }
     expect(writes).toEqual([
-      { operation: 'grant', authorization: `Bearer ${token}`, params: { slug: 'reviewed-pack' }, body: { reason: 'Reviewed source' } },
+      { operation: 'grant', authorization: `Bearer ${token}`, params: { slug: 'reviewed-pack' }, body: { reason: 'Reviewed source', reviewedPublication } },
       { operation: 'revoke', authorization: `Bearer ${token}`, params: { slug: 'reviewed-pack' }, body: { reason: 'CLI review withdrawn' } },
     ]);
   } finally { restore(); await app.close(); }

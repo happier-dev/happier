@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isSessionWithoutRequesterSignInCauseV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedServiceBindingSelectionV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -449,6 +450,9 @@ function resolveTargetRowUnavailableText(
     agentLabel: string,
 ): string | null {
     if (eligibility.kind === 'refused') {
+        if (isSessionWithoutRequesterSignInCauseV1(eligibility.failure.failureCause)) {
+            return t('session.agentContinuation.unavailable.startNewSessionForAnotherAgent');
+        }
         return resolveActionExecutionFailureMessage(eligibility.failure, t('session.agentContinuation.unavailable.updateOrReconnect'));
     }
     if (eligibility.kind === 'continuation') {
@@ -492,7 +496,15 @@ function resolveTargetRowUnavailableText(
 export function useInSessionAgentPickerControls(
     params: UseInSessionAgentPickerControlsParams,
 ): InSessionAgentPickerControls {
-    const { accountScope, currentAgentId, currentAgentLabel, entries, sessionId, source } = params;
+    const { accountScope, currentAgentLabel, entries, sessionId, source } = params;
+    const { currentBackendTargetKey } = source;
+    const currentAgentId = React.useMemo(() => {
+        if (!currentBackendTargetKey) return params.currentAgentId;
+        // The running row's presentation id can be shared by several configured Agents.
+        const target = parseBackendTargetKeyV2(currentBackendTargetKey);
+        const definitionId = target.kind === 'agent' ? target.definitionId : target.configuredBackendId;
+        return definitionId ? formatLegacyConfiguredAcpAgentId(definitionId) : params.currentAgentId;
+    }, [currentBackendTargetKey, params.currentAgentId]);
     const accountScopeIsCurrent = params.accountScopeIsCurrent ?? ACCOUNT_SCOPE_ALWAYS_CURRENT;
     const featureEnabled = params.featureDecision?.state === 'enabled';
     const featureDefinitelyDisabled = params.featureDecision?.state === 'disabled';
@@ -777,7 +789,11 @@ export function useInSessionAgentPickerControls(
     const armedContinuationLocalId = armedLocalIdRef.current?.localId ?? null;
 
     const recordArmedContinuationSubmission = React.useCallback((submission: SessionArmedAgentContinuationSubmission): boolean => {
-        if (!featureEnabled || armed === null) return false;
+        if (!featureEnabled || !accountScopeIsCurrent()) return false;
+        if (armed === null) {
+            const retained = draftSessionId === null ? undefined : readPersistedArmedContinuation(accountScope, draftSessionId);
+            return isSameArmedContinuationSubmission(retained?.submission, submission);
+        }
         if (armedLocalIdRef.current?.localId !== submission.localId) return false;
         // A localId identifies one logical transition. If an indeterminate call
         // is retried after the composer changes, preserve the FIRST exact
@@ -789,7 +805,7 @@ export function useInSessionAgentPickerControls(
             submission,
         });
         return true;
-    }, [armed, featureEnabled, persistArmedContinuation]);
+    }, [accountScope, accountScopeIsCurrent, armed, draftSessionId, featureEnabled, persistArmedContinuation]);
 
     // Restoring an arm is not rehydrating it. An armed choice is only meaningful
     // in the context it was made in, and persistence must not defeat the scope
@@ -940,7 +956,6 @@ export function useInSessionAgentPickerControls(
         const admittedScopeKey = armScopeRef.current.key;
         const pending = { backendTargetKey: entry.backendTargetKey, sourceAgentId: currentAgentId, selection };
         pendingArmRef.current = pending;
-        setSelectionByTargetKey(current => new Map(current).set(entry.backendTargetKey, selection));
         // A changed exact choice stops being armed while its demanded inspection
         // settles. Run purpose-catalog refresh and target inspection in parallel
         // because buildTargetSelection does not depend on purpose defaults.
@@ -955,6 +970,7 @@ export function useInSessionAgentPickerControls(
         pendingArmRef.current = null;
         const applied = armOwnerRef.current(entry, currentAgentId, selection, inspection,
             armedTargetKey === entry.backendTargetKey ? armedBindings : undefined);
+        if (applied) setSelectionByTargetKey(current => new Map(current).set(entry.backendTargetKey, selection));
         return applied;
     }, [accountScope, accountScopeIsCurrent, armedBindings, armedTargetKey, currentAgentId, inspectableTargetSelections, inspections.request, persistArmedContinuation, purposeDefaultsReady]);
 
@@ -1046,7 +1062,8 @@ export function useInSessionAgentPickerControls(
                 // reason on the row itself, including an inconclusive read.
                 if (eligibility.status === 'unavailable' || eligibility.status === 'indeterminate') {
                     const text = resolveTargetRowUnavailableText(eligibility, entry.title);
-                    if (text && (unavailableTextCounts.get(text) ?? 0) > 1) {
+                    if (text && (text === t('session.agentContinuation.unavailable.startNewSessionForAnotherAgent')
+                        || (unavailableTextCounts.get(text) ?? 0) > 1)) {
                         return {
                             accessibilityLabel: `${entry.title}, ${text}`,
                             section: { id: `unavailable:${text}`, label: text, rank: 1 },
@@ -1102,6 +1119,7 @@ export function useInSessionAgentPickerControls(
                         selectedMachineId={params.detail.machineId}
                         capabilityServerId={params.detail.capabilityServerId}
                         cwd={params.detail.cwd}
+                        includeProviderConnectedAccounts
                         // The same disclosure, told truthfully for this Session:
                         // an empty transcript has no conversation to carry, so the
                         // line keeps only the half that still holds.

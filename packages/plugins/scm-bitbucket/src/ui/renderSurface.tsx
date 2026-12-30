@@ -112,6 +112,7 @@ import {
   useBitbucketActivity,
   useBitbucketBuilds,
   useBitbucketComments,
+  useBitbucketDetailFirstPages,
   useBitbucketDiff,
   useBitbucketOverview,
 } from './detail/panelReaders.js';
@@ -138,7 +139,37 @@ function PageFailureBanner({
     readFailed={text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.')} />;
 }
 
-/** The footer every paged panel shares: what was read, and how to ask for more. */
+/** What a paged collection could not show, said once and only when true, however many walks it merges. */
+function ReadNotices({
+  states,
+}: Readonly<{ states: readonly BitbucketPagedStateV1<unknown>[] }>): React.ReactElement | null {
+  const unreadable = states.reduce((count, state) => count + state.omittedRowCount, 0);
+  const incomplete = states.some((state) => state.incomplete !== null);
+  if (unreadable === 0 && !incomplete) return null;
+  return (
+    <Stack gap="small">
+      {unreadable === 0 ? null : (
+        <Text
+          variant="micro"
+          tone="neutral"
+          valueKey="plugins.bitbucket.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: unreadable }}
+        />
+      )}
+      {!incomplete ? null : (
+        <Text
+          variant="micro"
+          tone="neutral"
+          valueKey="plugins.bitbucket.ui.paginationIncomplete"
+          fallback="Bitbucket offered another page, but this build could not carry its position, so this list stops here."
+        />
+      )}
+    </Stack>
+  );
+}
+
+/** The footer every paged panel shares: what could not be shown, and how to ask for more. */
 function PagedFooter({
   state,
   loadMoreTitle,
@@ -147,49 +178,24 @@ function PagedFooter({
   onRefresh,
   refreshLabel,
   refreshLabelKey,
-  summary,
-  summaryKey,
-  summaryValues,
 }: Readonly<{
   state: BitbucketPagedStateV1<unknown>;
-  /** Absent where the Activity stream owns this collection's continuation. */
-  loadMoreTitle?: string;
-  loadMoreTitleKey?: string;
-  onLoadMore?: () => void;
-  /** Absent where the Activity stream owns the re-read (`TriageActivityTimeline` `refresh`). */
+  loadMoreTitle: string;
+  loadMoreTitleKey: string;
+  onLoadMore: () => void;
+  /** Absent where the page's one refresh re-reads this panel. */
   onRefresh?: () => void;
   refreshLabel?: string;
   refreshLabelKey?: string;
-  /** Absent where the section header already carries the count. */
-  summary?: string;
-  summaryKey?: string;
-  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   return (
     <Stack gap="small">
-      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
-      {state.omittedRowCount === 0 ? null : (
-        <Text
-          variant="micro"
-          tone="neutral"
-          valueKey="plugins.bitbucket.ui.rowsUnreadable"
-          fallback="{count} provider row(s) could not be included in this result."
-          values={{ count: state.omittedRowCount }}
-        />
-      )}
-      {state.incomplete === null ? null : (
-        <Text
-          variant="micro"
-          tone="neutral"
-          valueKey="plugins.bitbucket.ui.paginationIncomplete"
-          fallback="Bitbucket offered another page, but this build could not carry its position, so this list stops here."
-        />
-      )}
-      {state.canLoadMore && loadMoreTitle !== undefined && onLoadMore !== undefined
+      <ReadNotices states={[state]} />
+      {state.canLoadMore
         ? (
           <Button
             title={loadMoreTitle}
-            {...(loadMoreTitleKey === undefined ? {} : { titleKey: loadMoreTitleKey })}
+            titleKey={loadMoreTitleKey}
             variant="secondary"
             busy={state.pending}
             onPress={onLoadMore}
@@ -219,9 +225,8 @@ function PagedFooter({
  */
 function bitbucketEffectiveOverview(
   input: TriageDetailSurfaceInputV1,
-  result: ReturnType<typeof useBitbucketOverview>['result'],
+  overviewResult: ReturnType<typeof useBitbucketOverview>['result'],
 ) {
-  const overviewResult = result?.kind === 'overview' ? result : null;
   const freshObservation = overviewResult?.observation.kind === 'present'
     ? overviewResult.observation
     : null;
@@ -257,9 +262,14 @@ function BitbucketActionsPanel({ input }: Readonly<{ input: TriageDetailSurfaceI
   return <BitbucketMutationControls input={effectiveInput} overview={overview} />;
 }
 
-function BitbucketStoryChanges({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+type BitbucketPageInput = Readonly<{
+  input: TriageDetailSurfaceInputV1;
+  firstPages: ReturnType<typeof useBitbucketDetailFirstPages>;
+}>;
+
+function BitbucketStoryChanges({ input, firstPages }: BitbucketPageInput): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useBitbucketDiff(input);
+  const controller = useBitbucketDiff(input, firstPages);
   const { state } = controller;
   // Bitbucket's diffstat counts lines per file; it states no whole-change totals, so the
   // shared step sums the pages read and says "N+ files" while more remain.
@@ -275,8 +285,8 @@ function BitbucketStoryChanges({ input }: Readonly<{ input: TriageDetailSurfaceI
   </TriageDetailChangeSummary>;
 }
 
-function BitbucketStoryChecks({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement | null {
-  const { state, rollup } = useBitbucketBuilds(input);
+function BitbucketStoryChecks({ input, firstPages }: BitbucketPageInput): React.ReactElement | null {
+  const { state, rollup } = useBitbucketBuilds(input, firstPages);
   return <TriageDetailChecks title="Builds" titleKey="plugins.bitbucket.ui.tabs.builds" rollup={state.kind === 'ready' ? rollup : null}
     failing={state.rows.filter((row) => isBitbucketFailingBuildStateV1(row.state)).map((row) => ({ id: row.key, name: row.name }))}>
     <PageFailureBanner state={state} />
@@ -285,11 +295,11 @@ function BitbucketStoryChecks({ input }: Readonly<{ input: TriageDetailSurfaceIn
 
 function OverviewPanel({
   input,
+  firstPages,
   locale,
   nowMs,
   withWrites = true,
-}: Readonly<{
-  input: TriageDetailSurfaceInputV1;
+}: BitbucketPageInput & Readonly<{
   locale: string;
   nowMs: number;
   /** False when the Triage detail places the write controls in its header (r0.42). */
@@ -318,9 +328,9 @@ function OverviewPanel({
       <TriageDetailStory kind={withWrites ? undefined : 'ask'}
         lead={<TriageHappierReviewSummary admittedReview={effectiveInput.admittedReview} reviewSkip={effectiveInput.reviewSkip}
           observedHead={effectiveInput.observation.snapshot.reviewRevision?.headSha}
-          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Bitbucket', panel: 'actions' } } : {})} />}
-        changes={withWrites ? null : <BitbucketStoryChanges input={input} />}
-        checks={withWrites ? null : <BitbucketStoryChecks input={input} />}>
+          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Bitbucket', panel: 'actions', entryUrl: effectiveInput.observation.locator.webUrl } } : {})} />}
+        changes={withWrites ? null : <BitbucketStoryChanges input={input} firstPages={firstPages} />}
+        checks={withWrites ? null : <BitbucketStoryChecks input={input} firstPages={firstPages} />}>
         <TriageSourcePartialReadBanner failure={controller.failure}
           readFailed={text('plugins.bitbucket.ui.overviewRefreshFailed', 'Bitbucket could not refresh this overview.')} />
         {!(overview.projectionTruncated || overviewResult?.descriptionTruncated) ? null : (
@@ -433,9 +443,9 @@ function BitbucketFileBody({ path }: Readonly<{ path: string }>): React.ReactEle
 
 const renderBitbucketFileBody = (row: TriageChangedFileV1): React.ReactNode => <BitbucketFileBody path={row.path} />;
 
-function DiffPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
+function DiffPanel({ input, firstPages }: BitbucketPageInput): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useBitbucketDiff(input);
+  const controller = useBitbucketDiff(input, firstPages);
   const { state, raw } = controller;
   useTriageDetailFilesCount(state);
   const { active } = useTabPanelActivity();
@@ -559,16 +569,17 @@ function activityHeadline(
 
 function BuildsPanel({
   input,
+  firstPages,
   locale,
   nowMs,
-}: Readonly<{
-  input: TriageDetailSurfaceInputV1;
+}: BitbucketPageInput & Readonly<{
   locale: string;
   nowMs: number;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useBitbucketBuilds(input);
+  const controller = useBitbucketBuilds(input, firstPages);
   const { rollup, state } = controller;
+  useTriagePageRefresh(controller.refresh);
   const loadMore = useTriageSourcePanelPagingV1('builds', text('plugins.bitbucket.ui.showMoreBuilds', 'Show more builds'),
     state.canLoadMore, state.pending, controller.loadMore);
 
@@ -639,9 +650,6 @@ function BuildsPanel({
           onRefresh={controller.refresh}
           refreshLabel="Re-read the builds from Bitbucket"
           refreshLabelKey="plugins.bitbucket.ui.rereadBuilds"
-          summary={`${String(state.rows.length)} build status(es) read.`}
-          summaryKey="plugins.bitbucket.ui.buildStatusesRead"
-          summaryValues={{ count: state.rows.length }}
         />
       )}
       renderItem={(row) => (
@@ -785,7 +793,7 @@ function ActivityStreamPanel({
       }),
       inset: (
         <Stack gap="small">
-          <BitbucketCommentResolutionControls input={input} comment={row} />
+          <BitbucketCommentResolutionControls input={input} comment={row} onResolutionApplied={comments.applyResolution} />
           {row.parentId === undefined ? null : (
             <Text
               variant="micro"
@@ -806,7 +814,7 @@ function ActivityStreamPanel({
       ),
     }));
     return [...activityEvents, ...commentEvents];
-  }, [activity.state.rows, commentRows, expandedParents, expandReplies, input, replyGroups, text, visibleComments]);
+  }, [activity.state.rows, commentRows, comments.applyResolution, expandedParents, expandReplies, input, replyGroups, text, visibleComments]);
 
   const settling = (state: BitbucketPagedStateV1<unknown>) => state.kind === 'idle' || state.kind === 'loading';
   if (settling(activity.state) || settling(comments.state)) {
@@ -874,26 +882,7 @@ function ActivityStreamPanel({
           || (comments.state.kind === 'ready' && comments.state.pending),
         onRefresh: () => { activity.refresh(); comments.refresh(); },
       }}
-      footer={(
-        <Stack gap="small">
-          {activity.state.kind === 'ready' ? (
-            <PagedFooter
-              state={activity.state}
-              summary={`${String(activity.state.rows.length)} entry/entries read.`}
-              summaryKey="plugins.bitbucket.ui.entriesRead"
-              summaryValues={{ count: activity.state.rows.length }}
-            />
-          ) : null}
-          {comments.state.kind === 'ready' ? (
-            <PagedFooter
-              state={comments.state}
-              summary={`${String(comments.state.rows.length)} comment(s) read.`}
-              summaryKey="plugins.bitbucket.ui.commentsRead"
-              summaryValues={{ count: comments.state.rows.length }}
-            />
-          ) : null}
-        </Stack>
-      )}
+      footer={<ReadNotices states={[activity.state, comments.state]} />}
     />
   );
 }
@@ -924,12 +913,13 @@ function BitbucketDetailBody({
     return () => { offerStatus(null); };
   }, [offerStatus, publishesStatus]);
   const admittedReview = input.admittedReview;
+  const firstPages = useBitbucketDetailFirstPages(input);
   const visible = bitbucketVisibleDetailTabs({ admittedReview: admittedReview !== undefined });
   const panels: Readonly<Record<BitbucketDetailTabIdV1, React.ReactNode>> = {
-    overview: <OverviewPanel input={input} locale={locale} nowMs={nowMs} />,
+    overview: <OverviewPanel input={input} firstPages={firstPages} locale={locale} nowMs={nowMs} />,
     activity: <ActivityStreamPanel input={input} locale={locale} nowMs={nowMs} />,
-    diff: <DiffPanel input={input} />,
-    builds: <BuildsPanel input={input} locale={locale} nowMs={nowMs} />,
+    diff: <DiffPanel input={input} firstPages={firstPages} />,
+    builds: <BuildsPanel input={input} firstPages={firstPages} locale={locale} nowMs={nowMs} />,
     review: admittedReview ? <HappierReviewRoundChanges reviewId={admittedReview.reviewId}
       roundOrdinal={admittedReview.roundOrdinal} observedHead={input.observation.snapshot.reviewRevision?.headSha}
       testID="bitbucket-detail:review" /> : null,
@@ -948,7 +938,7 @@ function BitbucketDetailBody({
           retention={Object.fromEntries(visible
             .map((declaration) => [declaration.id === 'diff' ? 'files' : declaration.id === 'builds' ? 'checks' : declaration.id, declaration.retention]))}
           panels={{
-            overview: <OverviewPanel input={input} locale={locale} nowMs={nowMs} withWrites={false} />,
+            overview: <OverviewPanel input={input} firstPages={firstPages} locale={locale} nowMs={nowMs} withWrites={false} />,
             activity: panels.activity,
             files: panels.diff,
             checks: panels.builds,

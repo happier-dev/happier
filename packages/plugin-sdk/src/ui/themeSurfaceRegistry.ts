@@ -10,8 +10,9 @@ export type ThemeSurfacePaintRole = Readonly<{
   source: ThemeSurfacePaintSource;
 }>;
 
-type Part = Readonly<{ kind: 'view' | 'text'; platform?: 'web' }>;
+type Part = Readonly<{ kind: 'view' | 'text'; platform?: 'web'; states?: readonly string[] }>;
 const view = { kind: 'view' } as const;
+const defaultView = { ...view, states: ['default'] } as const;
 const text = { kind: 'text' } as const;
 const webView = { kind: 'view', platform: 'web' } as const;
 const webText = { kind: 'text', platform: 'web' } as const;
@@ -40,11 +41,11 @@ export const THEME_SURFACE_REGISTRY = {
   'tool-row': { labelKey: 'themeSurfaceLabels.toolRow', parts: { root: view, icon: view, title: text, detail: text }, states: ['default'] },
   composer: { labelKey: 'themeSurfaceLabels.composer', parts: { root: view, input: view, toolbar: view, send: view }, states: ['default', 'disabled'] },
   'chat-header': { labelKey: 'themeSurfaceLabels.chatHeader', parts: { root: view, title: text, facts: view }, states: ['default'] },
-  'tab-bar': { labelKey: 'themeSurfaceLabels.tabBar', parts: { root: view, tab: view, label: text, icon: view }, states: ['default', 'disabled', 'selected'] },
+  'tab-bar': { labelKey: 'themeSurfaceLabels.tabBar', parts: { root: defaultView, tab: view, label: text, icon: view }, states: ['default', 'disabled', 'selected'] },
   button: { labelKey: 'themeSurfaceLabels.button', parts: { root: view, label: text, icon: view }, states: ['default', 'disabled', 'selected'] },
   'model-picker': { labelKey: 'themeSurfaceLabels.modelPicker', parts: { root: view, provider: text, row: view, effort: view }, states: ['default', 'selected', 'disabled'] },
   'project-picker': { labelKey: 'themeSurfaceLabels.projectPicker', parts: { root: view, row: view, label: text }, states: ['default', 'selected', 'disabled'] },
-  menu: { labelKey: 'themeSurfaceLabels.menu', parts: { root: view, row: view, separator: view }, states: ['default', 'disabled', 'selected', 'checked', 'expanded'] },
+  menu: { labelKey: 'themeSurfaceLabels.menu', parts: { root: defaultView, row: view, separator: defaultView }, states: ['default', 'disabled', 'selected', 'checked', 'expanded'] },
   input: { labelKey: 'themeSurfaceLabels.input', parts: { root: view, text: text }, states: ['default', 'disabled'] },
   dialog: { labelKey: 'themeSurfaceLabels.dialog', parts: { root: view, header: view, body: view, footer: view }, states: ['default'] },
   switch: { labelKey: 'themeSurfaceLabels.switch', parts: { root: view, track: view, thumb: view }, states: ['default', 'disabled', 'checked'] },
@@ -83,10 +84,16 @@ export function themeSurfaceDataSet<S extends SurfaceId>(surface: S, part: Surfa
   return { surface, part, state } as const;
 }
 
+function getThemeSurfacePartStates(surface: SurfaceId, part: string): readonly string[] | undefined {
+  const entry = THEME_SURFACE_REGISTRY[surface];
+  const parts: Readonly<Record<string, Part>> = entry.parts;
+  if (!Object.prototype.hasOwnProperty.call(parts, part)) return undefined;
+  return parts[part]!.states ?? entry.states;
+}
+
 export function isThemeSurfaceAddress(surface: string, part = 'root', state = 'default'): boolean {
-  if (!Object.prototype.hasOwnProperty.call(THEME_SURFACE_REGISTRY, surface)) return false;
-  const entry = THEME_SURFACE_REGISTRY[surface as SurfaceId];
-  return Object.prototype.hasOwnProperty.call(entry.parts, part) && (entry.states as readonly string[]).includes(state);
+  return Object.prototype.hasOwnProperty.call(THEME_SURFACE_REGISTRY, surface)
+    && getThemeSurfacePartStates(surface as SurfaceId, part)?.includes(state) === true;
 }
 
 /** Actual paint refs come from the host's resolved token/part metadata, never guessed from pixels. */
@@ -99,7 +106,7 @@ export function getThemeSurfacePaintMap(
       const address = { surface, part } as SurfaceAddress;
       return [
         { address, selector, ...resolvePaint(address) },
-        ...THEME_SURFACE_REGISTRY[surface].states.filter((state) => state !== 'default').map((state) => {
+        ...getThemeSurfacePartStates(surface, part)!.filter((state) => state !== 'default').map((state) => {
           const stateAddress = { surface, part, state } as SurfaceAddress;
           return { address: stateAddress, selector: `${selector}[data-state="${state}"]`, ...resolvePaint(stateAddress) };
         }),

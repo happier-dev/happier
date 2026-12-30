@@ -1,13 +1,14 @@
-import { DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema, type BrowserDaemonViewV1, type BrowserCommandDispatchResultV1, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserPagePictureResultV1Schema, type BrowserPagePictureRequestV1, type BrowserPagePictureResultV1, DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema, type BrowserDaemonViewV1, type BrowserCommandDispatchResultV1, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { isMachineRpcTimeoutError, isRpcMethodNotFoundError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { BrowserBridgeStatusResultV1Schema, BrowserBridgeStatusWatchRequestV1Schema,
     type BrowserBridgeStatusResultV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { createMachineRpcReadAdmission, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { projectMachineActionRpcFailure, readMachineDaemonRpcFailureEnvelope,
     type MachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { sessionRpcWithServerScope, sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
@@ -39,15 +40,17 @@ export type BrowserDaemonControlDispatchClientResult =
 type BrowserDaemonControlFailure = Readonly<{ ok: false; reason: BrowserDaemonControlFailureReason }>
     & Omit<MachineDaemonRpcFailure, 'reason'> & Readonly<{ error?: string }>;
 
-type BrowserDaemonControlFailureReason = 'managed_package_missing' | 'unavailable' | 'invalid_response' | 'request_failed';
+type BrowserDaemonControlFailureReason = 'managed_package_missing' | 'session_not_running' | 'unavailable' | 'invalid_response' | 'request_failed';
 
 function readControlFailure(value: unknown): BrowserDaemonControlFailure | null {
     const failure = projectMachineActionRpcFailure(value);
     if (isRpcMethodNotFoundError(value) || isRpcMethodNotFoundResult(value)) {
         return { ok: false, ...failure, reason: 'unavailable' };
     }
-    return failure && { ...failure, reason: failure.errorCode === 'managed_package_missing'
-        ? 'managed_package_missing' : 'request_failed' };
+    if (!failure) return null;
+    const { errorCode } = failure;
+    return { ...failure, reason: errorCode === 'managed_package_missing' || errorCode === 'session_not_running'
+        ? errorCode : 'request_failed' };
 }
 
 /** The caller supplies its admitted transport scope; a discovered Machine id grants no Machine authority. */
@@ -64,6 +67,26 @@ async function browserRpc<R, A>(input: Readonly<{
     }
     if (!input.machineId) throw new Error('browser_control_route_unavailable');
     return machineRpcWithServerScope<R, A>({ ...input, machineId: input.machineId });
+}
+
+export async function captureBrowserPagePictureViaMachineRpc(input: Readonly<{
+    machineId: string; serverId: string; accountId: string; signal: AbortSignal;
+}> & BrowserPagePictureRequestV1): Promise<BrowserPagePictureResultV1> {
+    const { url, pageEditor, signal, ...scope } = input;
+    try {
+        const response = await machineRpcWithServerScope<unknown, BrowserPagePictureRequestV1>({
+            ...scope, method: RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE, payload: { url, ...(pageEditor ? { pageEditor } : {}) }, signal,
+            timeoutMs: DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS, waitForResultOnCancel: true,
+        });
+        const parsed = BrowserPagePictureResultV1Schema.safeParse(response);
+        if (parsed.success) return parsed.data;
+        const failure = readControlFailure(response);
+        return { ok: false, errorCode: failure?.errorCode ?? failure?.reason ?? 'invalid_response' };
+    } catch (error) {
+        if (isMachineRpcTimeoutError(error)) return { ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE };
+        const failure = readControlFailure(error);
+        return { ok: false, errorCode: failure?.errorCode ?? (signal.aborted ? 'cancelled' : failure?.reason ?? 'request_failed') };
+    }
 }
 
 /** Personal Chrome status stays on the Machine route, even when opened from a Session. */

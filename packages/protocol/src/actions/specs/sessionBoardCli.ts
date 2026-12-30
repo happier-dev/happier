@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { SessionSurfaceItemIdSchema } from '../../sessions/board/ids.js';
 import { SessionSurfaceItemDestinationV1Schema } from '../../sessions/board/item.js';
-import { SessionBoardAuthoredItemUpsertInputV1Schema, SessionBoardItemUpsertInputV1Schema, SessionVisualCopySourceV1Schema } from '../../sessions/board/actions.js';
+import { SessionBoardAuthoredItemUpsertInputV1Schema, SessionVisualCopySourceV1Schema } from '../../sessions/board/actions.js';
 import {
   SessionBoardItemPlacementV1Schema,
   SessionBoardLayoutOperationV1Schema,
@@ -51,12 +51,7 @@ export const SessionBoardItemUpsertCliInputSchema = lazyZodSchema(() => z.strict
   item: z.optional(z.lazy(() => SessionBoardAuthoredItemUpsertInputV1Schema.shape.item)),
   copySource: z.optional(SessionVisualCopySourceV1Schema),
   placement: z.optional(SessionBoardItemPlacementV1Schema),
-}).check(z.superRefine((input, context) => {
-  const canonical = SessionBoardItemUpsertInputV1Schema.safeParse({ ...input, expectedItemRevision: input.expectedItemRevision ?? null });
-  if (!canonical.success) for (const issue of canonical.error.issues) context.addIssue({
-    code: 'custom', path: issue.path, message: issue.message,
-  });
-})));
+}));
 export type SessionBoardItemUpsertCliInput = z.infer<typeof SessionBoardItemUpsertCliInputSchema>;
 
 export const SessionBoardItemRemoveCliInputSchema = lazyZodSchema(() => z.strictObject({
@@ -76,7 +71,7 @@ export const SessionBoardLayoutUpdateCliInputSchema = lazyZodSchema(() => z.stri
 export type SessionBoardLayoutUpdateCliInput = z.infer<typeof SessionBoardLayoutUpdateCliInputSchema>;
 
 export function bindSessionBoardItemUpsertCliInput(
-  value: SessionBoardItemUpsertCliInput,
+  value: Partial<SessionBoardItemUpsertCliInput>,
 ): Readonly<Record<string, unknown>> {
   return {
     sessionId: value.sessionId,
@@ -134,7 +129,7 @@ export const SESSION_BOARD_ITEM_UPSERT_CLI_PROJECTION: ActionCliProjection = {
       { path: 'placement', title: 'Placement', widget: 'json' },
     ],
   },
-  bindInput: (value) => bindSessionBoardItemUpsertCliInput(value as SessionBoardItemUpsertCliInput),
+  bindInput: (value) => bindSessionBoardItemUpsertCliInput(value as Partial<SessionBoardItemUpsertCliInput>),
 };
 
 export const SESSION_BOARD_ITEM_REMOVE_CLI_PROJECTION: ActionCliProjection = {

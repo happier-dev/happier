@@ -49,7 +49,7 @@ export function reviewMachineSignInLaunch(
     machine: string;
     hostUser: string | null | undefined;
     owner: string | null;
-    onLaunch?: () => void;
+    onLaunch?: () => void | Promise<boolean>;
   }>,
 ): ReviewNativeSignInLaunch {
   return async ({ signInScope, confirmationRequired }) => {
@@ -64,7 +64,6 @@ export function reviewMachineSignInLaunch(
       );
       if (!confirmed) return false;
     }
-    input.onLaunch?.();
-    return true;
+    return (await input.onLaunch?.()) !== false;
   };
 }

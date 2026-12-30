@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { resolveHappierFutureLocalDateTime, toHappierLocalDateTimeDraft, type HappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useSessionListRowSelector, useSessionSelector } from '@/sync/store/hooks';
 import { memoryDocumentActions, readMemoryActionOutcome, readMemoryDuplicateReview, readMemoryCreationReceipt,
   readMemoryDecisionTargets, type MemoryCreationReceipt, type MemoryDecisionTarget } from '@/sync/ops/promptLibrary/memoryDocuments';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
@@ -11,7 +11,7 @@ import { leadingCandidateId, type DuplicateChoiceKind, type DuplicateReview } fr
 import type { SaveMemoryDecisionSeed } from './memoryDecisionSeed';
 import { useMemoryCreationReceipt } from './useMemoryCreationReceipt';
 
-type Notice = 'pending' | 'conflict' | 'refused' | 'disclosure' | 'sourceUnavailable' | 'saved_unattached' | null;
+type Notice = 'pending' | 'conflict' | 'refused' | 'disclosure' | 'sourceUnavailable' | 'sessionMemoryOff' | 'saved_unattached' | null;
 type Expiry = 'never' | 'date';
 const NO_TARGETS: readonly MemoryDecisionTarget[] = Object.freeze([]);
 
@@ -20,6 +20,10 @@ function readSourceRefusal(errorCode: unknown): 'disclosure' | 'sourceUnavailabl
   if (!code.success) return null;
   return code.data === 'memory_decision_disclosure_denied' ? 'disclosure'
     : code.data === 'memory_decision_source_unavailable' ? 'sourceUnavailable' : null;
+}
+
+function isSessionMemoryOff(details: unknown): boolean {
+  return typeof details === 'object' && details !== null && 'reason' in details && details.reason === 'session_memory_off';
 }
 
 /** The shared decision sheet's data owner; presentation consumes these same draft and receipt facts. */
@@ -36,7 +40,10 @@ export function useSaveMemoryDecision(props: Readonly<{
   // a different Account, or this one signing out, ends it for good.
   const { displayBinding: binding } = usePinnedServerCredentialAccountScopeDisplayBinding(scopeId);
   const sessionId = sessionSource?.sessionId ?? '';
-  const sessionMetadataVersion = useSessionSelector(sessionId, serverId, session => session?.metadataVersion ?? null);
+  const heldMetadataVersion = useSessionSelector(sessionId, serverId, session => session?.metadataVersion ?? null);
+  // A decision can be remembered from a list, without its Session being opened here.
+  const listedMetadataVersion = useSessionListRowSelector(serverId, sessionId, row => row?.metadataVersion ?? null);
+  const sessionMetadataVersion = heldMetadataVersion ?? listedMetadataVersion;
   const ready = source.kind === 'discussion' || sessionMetadataVersion !== null;
   const [text, setText] = React.useState(props.seed.text);
   const [reason, setReason] = React.useState(props.seed.reason ?? '');
@@ -44,10 +51,12 @@ export function useSaveMemoryDecision(props: Readonly<{
   const [nowMs] = React.useState(() => Date.now());
   const [expiryDraft, setExpiryDraft] = React.useState<HappierLocalDateTimeDraft>(() =>
     toHappierLocalDateTimeDraft(new Date(nowMs + 30 * 24 * 60 * 60 * 1000)));
-  const [review, setReview] = React.useState<DuplicateReview | null>(null);
+  const [storedReview, setReview] = React.useState<DuplicateReview | null>(null);
   const [choice, setChoice] = React.useState<DuplicateChoiceKind>('replace');
   const [candidateId, setCandidateId] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<Notice>(null);
+  const conflictReview = notice === 'conflict' ? storedReview : null;
+  const review = notice === 'conflict' ? null : storedReview;
   const [busy, setBusy] = React.useState(false);
   const { receipt: creationReceipt, onCreatedMemory: retainCreationReceipt } = useMemoryCreationReceipt({ serverId,
     scopeKey: JSON.stringify(source), attachedRef: null });
@@ -108,6 +117,8 @@ export function useSaveMemoryDecision(props: Readonly<{
   const save = React.useCallback(async () => {
     if (!canSave) return;
     setBusy(true);
+    // A conflicted comparison is kept only for the history link until the next attempt.
+    if (conflictReview) setReview(null);
     setNotice(null);
     const choiceFactId = review ? (candidateId ?? leadingCandidateId(review)) : null;
     try {
@@ -126,10 +137,16 @@ export function useSaveMemoryDecision(props: Readonly<{
         : await memoryDocumentActions.saveDecisionInScope({ scope: 'account' }, draft, serverId, controller.signal);
       if (controller.signal.aborted) return;
       const found = readMemoryDuplicateReview(result);
-      if (found) { setReview(found); setCandidateId(leadingCandidateId(found)); return; }
+      if (found) {
+        setReview(found);
+        setCandidateId(leadingCandidateId(found));
+        setChoice('replace');
+        return;
+      }
       const outcome = readMemoryActionOutcome(result);
       const sourceRefusal = result.ok ? null : readSourceRefusal(result.errorCode);
       if (sourceRefusal) { setNotice(sourceRefusal); return; }
+      if (!result.ok && isSessionMemoryOff(result.details)) { setNotice('sessionMemoryOff'); return; }
       const receipt = readMemoryCreationReceipt(result);
       if (receipt) { retainCreationReceipt(receipt); props.onCreatedMemory?.(receipt); }
       if (outcome === 'applied') props.onSaved();
@@ -138,10 +155,10 @@ export function useSaveMemoryDecision(props: Readonly<{
       if (!controller.signal.aborted) setNotice(readSourceRefusal(
         typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined) ?? 'refused');
     } finally { if (!controller.signal.aborted) setBusy(false); }
-  }, [canSave, candidateId, choice, controller, expiresAtMs, props, reason, retainCreationReceipt, review, selectedTarget, serverId, sessionMetadataVersion, sessionSource, source, text]);
+  }, [canSave, candidateId, choice, conflictReview, controller, expiresAtMs, props, reason, retainCreationReceipt, review, selectedTarget, serverId, sessionMetadataVersion, sessionSource, source, text]);
 
   return { text, setText, reason, setReason, expiry, setExpiry, nowMs, expiryDraft, setExpiryDraft,
-    review, choice, setChoice, candidateId, setCandidateId, notice, busy, canSave, save, creationReceipt, sessionSource,
+    review, conflictReview, choice, setChoice, candidateId, setCandidateId, notice, busy, canSave, save, creationReceipt, sessionSource,
     targets, targetStatus, targetCoverage, selectedTarget, selectTarget, clearTarget, refreshTargets };
 }
 

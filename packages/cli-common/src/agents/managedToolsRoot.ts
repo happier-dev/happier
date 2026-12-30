@@ -5,15 +5,16 @@ import { FIRST_PARTY_MANAGED_TOOLS_DIR_NAME, MANAGED_TOOLS_ROOT_ENV_KEY } from '
 import { joinPathForPathShape } from '../path/pathShape.js';
 import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 
+/** Where one computer keeps what its plugins store. */
+export function resolvePluginStorageDir(happyHomeDir: string): string {
+  return join(happyHomeDir, 'plugins', 'plugins', 'storage');
+}
+
 /** Install-layout input shared by installation, detection and Agent launch. */
 export function resolveManagedToolsRoot(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const override = env[MANAGED_TOOLS_ROOT_ENV_KEY]?.trim();
-  if (override) return resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_HOME_DIR: override });
+  if (override) return resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_HOME_DIR: override }, 'stable');
   return joinPathForPathShape(resolveFirstPartyInstallHomeDir(env), FIRST_PARTY_MANAGED_TOOLS_DIR_NAME);
-}
-
-function isHostTargetPlatform(target: AgentCliTargetPlatform | undefined): boolean {
-  return !target || (target.platform === process.platform && target.arch === process.arch);
 }
 
 export function resolveAgentCliManagedInstallRootForRuntime(
@@ -25,10 +26,10 @@ export function resolveAgentCliManagedInstallRootForRuntime(
     ? { ...processEnv, HAPPIER_HOME_DIR: opts.happyHomeDir.trim() }
     : processEnv;
   // On-disk layout contract: tools/providers/<agentId> is where existing managed installs live (kept in R.16).
-  // Another platform's install (a Session target) is staged beside it; this Machine's own platform is the one root.
+  // Session target releases are staged beside Machine installs, including on the same platform.
   // A pinned release names its own root there, so a catalog pin change stages that release instead of reusing the old one.
-  if (!isHostTargetPlatform(opts.target)) {
-    const root = join(resolveManagedToolsRoot(env), 'targets', `${opts.target!.platform}-${opts.target!.arch}`, 'providers', runtimeSpec.id);
+  if (opts.target) {
+    const root = join(resolveManagedToolsRoot(env), 'targets', `${opts.target.platform}-${opts.target.arch}`, 'providers', runtimeSpec.id);
     const releaseTag = runtimeSpec.managedInstall?.kind === 'github_release_binary' ? runtimeSpec.managedInstall.releaseTag : undefined;
     return releaseTag ? join(root, releaseTag) : root;
   }

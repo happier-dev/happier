@@ -26,6 +26,10 @@ import {
   type GithubResponseFailureV1,
 } from '../observations/githubResponseFailure.js';
 import { sendGithubGraphqlRequest } from '../triage/mutations/graphql.js';
+import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { readGithubChangedFilesPage, readGithubPullRequestComparisonEndpoints } from '../triage/detail/reads.js';
+import { GITHUB_CHANGED_FILES_PAGE_SIZE_V1 } from '../triage/detail/routes.js';
+import { parseGithubRoutingToken } from '../triage/locator.js';
 
 import { resolveGithubCheckoutReferenceFromPullRequest } from './checkoutReference.js';
 import {
@@ -64,6 +68,13 @@ export type GithubRestPullRequestAdapter = Readonly<{
   getPullRequestAuthProfileKey(input: Readonly<{ provider: ScmHostingProviderRef }>): string | null;
   listPullRequests(input: ScmHostingProviderPullRequestListInput): Promise<readonly ScmPullRequestSummary[]>;
   getPullRequest(input: ScmHostingProviderPullRequestGetInput): Promise<ScmPullRequestSummary | null>;
+  readPullRequestChangedPaths(input: Readonly<{
+    provider: ScmHostingProviderRef;
+    number: number;
+    headSha: string;
+    runtimeServices?: ScmHostingProviderRuntimeServices;
+    signal?: AbortSignal;
+  }>): Promise<Readonly<{ complete: true; paths: readonly string[] }> | Readonly<{ complete: false }>>;
   createPullRequest(input: ScmHostingProviderPullRequestCreateInput): Promise<ScmPullRequestSummary>;
   resolvePullRequestCheckoutReference(
     input: ScmHostingProviderPullRequestCheckoutReferenceInput
@@ -325,6 +336,52 @@ export function createGithubRestAdapter(params?: Readonly<{
     });
   }
 
+  const readPullRequestChangedPaths: GithubRestPullRequestAdapter['readPullRequestChangedPaths'] = async input => {
+    const executionOrigin = apiBaseUrl(input.provider);
+    const route = parseGithubRoutingToken(input.provider.nameWithOwner);
+    if (executionOrigin !== GITHUB_API_ORIGIN || route === null) return { complete: false };
+    const auth = await resolveRequestAuth(input.provider, input.runtimeServices, input.signal);
+    const dependencies = {
+      now: Date.now,
+      client: {
+        request: ({ url }: Readonly<{ url: string }>) => requestGithubAccountForgeResponseV1({
+          url, auth, executionOrigin, headers: buildHeaders(auth.token), lifetime: adapterLifetime, fetcher,
+          ...(input.signal ? { signal: input.signal } : {}),
+        }),
+      },
+    };
+    const pull = { route, entryNumber: String(input.number) };
+    const before = await readGithubPullRequestComparisonEndpoints(pull, dependencies);
+    input.signal?.throwIfAborted();
+    if (!before.ok || before.value.headOid !== input.headSha.toLowerCase()) return { complete: false };
+    const { repositoryId, baseOid, headOid, totalFileCount } = before.value;
+    const currentPaths = new Set<string>();
+    const paths = new Set<string>();
+    let page: number | null = 1;
+    while (page !== null) {
+      const read = await readGithubChangedFilesPage({
+        ...pull, repositoryId, page, perPage: GITHUB_CHANGED_FILES_PAGE_SIZE_V1,
+      }, dependencies);
+      input.signal?.throwIfAborted();
+      if (!read.ok || read.value.incomplete !== null || read.value.omittedRowCount !== 0) return { complete: false };
+      for (const row of read.value.rows) {
+        if (currentPaths.has(row.path) || (row.status === 'renamed' && row.previousPath === undefined)) {
+          return { complete: false };
+        }
+        currentPaths.add(row.path);
+        paths.add(row.path);
+        if (row.previousPath !== undefined) paths.add(row.previousPath);
+      }
+      page = read.value.nextPage;
+    }
+    if (currentPaths.size !== totalFileCount) return { complete: false };
+    const after = await readGithubPullRequestComparisonEndpoints({ ...pull, repositoryId }, dependencies);
+    input.signal?.throwIfAborted();
+    if (!after.ok || after.value.headOid !== headOid || after.value.baseOid !== baseOid
+      || after.value.totalFileCount !== totalFileCount) return { complete: false };
+    return { complete: true, paths: [...paths] };
+  };
+
   async function readMergedCommitSha(input: ScmHostingProviderPullRequestGetInput, number: number): Promise<string | null> {
     const repository = readNameWithOwnerSegments(input.provider.nameWithOwner);
     if (repository === null) return null;
@@ -399,6 +456,7 @@ export function createGithubRestAdapter(params?: Readonly<{
     },
     listPullRequests,
     getPullRequest,
+    readPullRequestChangedPaths,
     async createPullRequest(input) {
       const raw = await requestJson(
         input.provider,

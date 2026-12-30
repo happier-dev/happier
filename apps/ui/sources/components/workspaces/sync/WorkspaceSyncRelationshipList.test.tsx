@@ -347,9 +347,10 @@ describe('WorkspaceSyncRelationshipRow', () => {
         const summary = createSummary(0, 'keep_synced');
         const onOneMachine = {
             ...summary,
+            serverId: 'server-1',
             beta: {
                 ...summary.beta,
-                workspaceRef: { ...summary.beta.workspaceRef!, machineId: summary.alpha.workspaceRef!.machineId },
+                workspaceRef: { id: 'workspace-beta', serverId: 'server-1', machineId: 'machine-alpha', rootPath: '/beta', label: 'Beta', createdAtMs: 1 },
                 machineName: summary.alpha.machineName,
             },
         };
@@ -368,6 +369,18 @@ describe('WorkspaceSyncRelationshipRow', () => {
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={summary} />);
 
         expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.error.needsAttention', tone: 'bad', action: 'retry' });
+    });
+
+    it.each([
+        ['workspace_root_in_use', 'workspaceSync.error.rootInUse'],
+        ['workspace_root_ownership_lost', 'workspaceSync.error.rootNoLongerAuthorized'],
+    ])('shows a recovery step for a paused link with %s', async (errorCode, text) => {
+        const summary = createSummary(0);
+        if (!summary.status) throw new Error('Expected relationship status');
+        const screen = await renderScreen(<WorkspaceSyncRelationshipRow
+            summary={{ ...summary, status: { ...summary.status, state: 'paused', errorCode } }} />);
+
+        expect(statusOf(screen)).toMatchObject({ text, action: 'retry' });
     });
 
     it('retries a paused link held for conflict recovery through Enable', async () => {

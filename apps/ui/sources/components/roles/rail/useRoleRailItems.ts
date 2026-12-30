@@ -7,6 +7,7 @@ import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEng
 import { describeRolePurpose, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 
 import type { RoleRailItem } from './rolesRailTypes';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -84,6 +85,7 @@ export function useRoleRailCatalog(
                 roleId,
                 name: roleDisplayName(role),
                 purpose: describeRolePurpose(role),
+                instructions: readRoleInlineInstructionsV1(role.instructions).trim(),
                 runsAs: role.runsAs.kind,
                 ...(role.workspaceWrites === 'deny' ? { handsOff: true as const } : {}),
                 ...(engine.label ? { engineLabel: engine.label } : {}),

@@ -73,6 +73,23 @@ describe('Home Account Artifact semantic edits', () => {
         expect(configuredCopies(layout)).toEqual(expect.arrayContaining([one, two]));
         if (grouped) expect(layout.items.find(item => item.kind === 'group')).toMatchObject({ children: [{ instance: one }] });
     });
+    it('leaves a widget where it is when it is moved to the place it already has among the widgets', async () => {
+        const b = boundary();
+        const surface = { serverId: 'home', accountId, owner: { kind: 'home' } } as const;
+        // The preset has a section that is no widget between its widgets.
+        const owner = createHomeHubArtifactPortV1(b.transport, { accountId });
+        const port = createHomeWidgetActionPortV1(owner);
+        const widgets = (await port.read(surface, { surface: 'cli' })).instances.map(({ instance }) => instance.id);
+        const order = async () => (await owner.describe(await owner.read())).sections.map(section => section.id);
+        const before = await order();
+        for (const [toIndex, instanceId] of widgets.entries()) {
+            expect(await port.apply(surface, { kind: 'move', instanceId, toIndex }, { surface: 'cli' })).toMatchObject({ ok: true });
+            expect(await order()).toEqual(before);
+        }
+        const last = widgets.at(-1)!;
+        expect(await port.apply(surface, { kind: 'move', instanceId: last, toIndex: 0 }, { surface: 'cli' })).toMatchObject({ ok: true });
+        expect((await port.read(surface, { surface: 'cli' })).instances.map(({ instance }) => instance.id)).toEqual([last, ...widgets.slice(0, -1)]);
+    });
     it.each(['item', 'transfer'] as const)('adds a child through the %s Action adapter while preserving its saved frame and size', async destinationKind => {
         const b = boundary();
         const owner = createHomeHubArtifactPortV1(b.transport, { accountId, builtins: [] });

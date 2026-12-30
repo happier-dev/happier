@@ -44,9 +44,11 @@ it('keeps the signed purpose requirement through the Home and parent Action proj
     }, failureCause: { phase: 'home.authorization.verification_purpose', httpStatus: 401 } };
     expect(child).toMatchObject(expected);
     const refusal = ActionExecuteFailureSchema.parse(child);
+    expect.soft(refusal.error).toMatch(/^Home refused a request outside the scope of this approved Action\./);
     const relayed = projectRelayedHomeAuthorizationFailure({ ...refusal, details: undefined });
     expect.soft(child).not.toHaveProperty('details.remedy', expect.stringMatching(/\b(?:update|upgrade)\b/i));
     expect(relayed).toMatchObject({ details: expected.details });
+    expect.soft(relayed.error).toMatch(/^Home refused a request outside the scope of this approved Action\./);
     expect(relayed).not.toHaveProperty('details.remedy', expect.stringMatching(/\b(?:update|upgrade)\b/i));
     const parent = projectDeploymentFailure('action_forbidden', Object.assign(new Error('Private transport context'), { cause: child }));
     expect(parent).toMatchObject(expected);

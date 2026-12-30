@@ -10,7 +10,7 @@ import {
 } from '@/api/client/accountEncryptionCurrentness';
 import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import * as observationModule from '@/api/client/accountEncryptionCurrentnessObservation';
-import { resolveWorkflowAuthorizedSession } from '@/daemon/workflows/invocationRecoveryObserver';
+import { resolveWorkflowAuthorizedSession } from '@/daemon/workflows/authorizedSession';
 import { observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createSessionRecordFixture } from '@/testkit';

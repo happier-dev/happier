@@ -18,10 +18,12 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t, tLoose } from '@/text';
 import { useWorkflowExistingSessionOptions } from '../screens/useWorkflowExistingSessionOptions';
-import { resolveWorkflowSessionChoice, WORKFLOW_SESSION_RETRY_ITEM_ID, workflowSessionMenuState } from '../presentation/workflowSessionChoice';
+import { resolveWorkflowSessionChoice, workflowSessionMenuState } from '../presentation/workflowSessionChoice';
+import { WorkflowSessionRetry } from '../presentation/WorkflowSessionRetry';
 import { workflowSessionOptionRow } from '../presentation/workflowSessionOptionRow';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { readPressedStartAnchor, useWorkflowPressedStart } from '../run/useWorkflowPressedStart';
 
 type BuiltinRow = Readonly<{ key: string; entry: BuiltinWorkflowCatalogEntryV1 }>;
 
@@ -46,8 +48,8 @@ const BUILTIN_CARD = {
 /**
  * Built-in rows are projections of Protocol's catalog, never Account library records. They take the library's own
  * row anatomy from the same shared Collection (PHONE-ROWS-HUNT-1113): the purpose mark as the row's glyph, the name,
- * then "{n} steps · what it does". Run now and Choose a session… live on the built-in's own page, so a row carries
- * no action; pressing it opens that page.
+ * then what it does and its own Start, which opens the start sheet at itself. A built-in that belongs to a Session
+ * chooses it on its own page; pressing any row opens that page.
  */
 export function WorkflowBuiltinsSection(props: Readonly<{
     isVisible?: (id: string) => boolean;
@@ -59,6 +61,7 @@ export function WorkflowBuiltinsSection(props: Readonly<{
 }> = {}): React.ReactElement | null {
     const router = useRouter();
     const { isVisible } = props;
+    const { start, startSheet } = useWorkflowPressedStart();
     // On the library home the built-ins narrow with the Workflow space and search (R8-7); none left, no section.
     const rows = React.useMemo(() => getBuiltinWorkflowCatalogV1()
         .filter((entry) => isVisible?.(entry.id) ?? true)
@@ -88,11 +91,13 @@ export function WorkflowBuiltinsSection(props: Readonly<{
         card: BUILTIN_CARD,
         action: (row) => <RoundButton testID={`workflow-builtins:${row.entry.id}:start`} size="small" display="inverted"
             title={t('workflows.start.start')}
-            onPress={() => router.push({ pathname: '/workflows/[id]', params: { id: row.entry.id, intent: 'run' } } as never)} />,
+            {...(row.entry.requiresOriginSession === true
+                ? { onPress: () => router.push({ pathname: '/workflows/[id]', params: { id: row.entry.id, intent: 'run' } } as never) }
+                : { action: (event: unknown) => start({ workflow: { kind: 'catalog', entry: row.entry }, anchorRef: readPressedStartAnchor(event) }) })} />,
         accessibilityLabel: builtinTitle,
         testID: (row) => `workflow-builtins:${row.entry.id}`,
         columnTitles: { title: t('workflows.page.blocks.builtin') },
-    }), [router]);
+    }), [router, start]);
     if (rows.length === 0) return null;
     // Its own block and scope, as the examples' cards have: a Collection root fills its parent (flex 1, clipped), so
     // as a bare sibling of the library's Collection the two split the page column and the library's rows were cut short.
@@ -108,7 +113,7 @@ export function WorkflowBuiltinsSection(props: Readonly<{
         minListWidth={BUILTIN_MIN_WIDTH_PX}
         minDetailWidth={BUILTIN_MIN_WIDTH_PX}
         preferredListRatio={1}
-    /></CoreCollectionScope></View>;
+    /></CoreCollectionScope>{startSheet}</View>;
 }
 
 /** Uses the same Session candidacy and Home identity as continuation and trigger pickers. */
@@ -120,26 +125,26 @@ export function WorkflowBuiltinSessionButton(props: Readonly<{ entry: BuiltinWor
     const [open, setOpen] = React.useState(false);
     const { existingSessions, sessionOptionsStatus, retrySessionOptions } = useWorkflowExistingSessionOptions({
         serverId: scope?.serverId ?? null, machineId: null, enabled: open });
-    const menu = React.useMemo(() => {
-        if (!open) return { items: EMPTY_BUILTIN_MENU_ITEMS, emptyLabel: undefined as string | undefined };
+    const menu = React.useMemo((): { items: readonly DropdownMenuItem[] } & ReturnType<typeof workflowSessionMenuState> => {
+        if (!open) return { items: EMPTY_BUILTIN_MENU_ITEMS };
         const sessions = scope === null ? [] : existingSessions;
         const state = workflowSessionMenuState(resolveWorkflowSessionChoice(sessionOptionsStatus, sessions.length > 0),
             t('workflows.conversation.noSessionsYet'));
         return {
-            items: [...state.leadingItems, ...sessions.map((session) => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) }))],
-            emptyLabel: state.emptyLabel,
+            items: sessions.map((session) => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) })),
+            ...state,
         };
     }, [existingSessions, open, scope, sessionOptionsStatus]);
     return <DropdownMenu open={open} onOpenChange={setOpen} search searchPlaceholder={t('sessionsList.searchSessionsPlaceholder')}
         items={menu.items}
         {...(menu.emptyLabel === undefined ? {} : { emptyLabel: menu.emptyLabel })}
+        {...(menu.retryItem ? { footer: <WorkflowSessionRetry item={menu.retryItem} onRetry={retrySessionOptions} /> } : {})}
         // Session names are long; the chooser takes the width they need, not the button's.
         matchTriggerWidth={false} popoverAccessibilityLabel={t('workflows.conversation.chooseExistingSession')}
         trigger={({ toggle }) => <RoundButton testID={props.testID} size="small" display={props.primary ? 'default' : 'secondary'} title={t('workflows.examples.chooseSession')} onPress={toggle} />}
         selectedId={null}
         closeOnSelect={false}
         onSelect={(sessionId) => {
-            if (sessionId === WORKFLOW_SESSION_RETRY_ITEM_ID) { retrySessionOptions(); return; }
             if (!scope || accountLifetime === null || accountLifetime && !accountLifetime.isCurrent()
                 || !existingSessions.some((session) => session.sessionId === sessionId)) return;
             setOpen(false);

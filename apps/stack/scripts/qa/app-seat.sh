@@ -173,6 +173,7 @@ if [[ $mode == refresh ]]; then
   [[ -n "$seat" ]] || fail "No seat $1 owned by $owner on $target"
   IFS=$'\t' read -r _ seat_mode _ _ home_url app_url _ <<< "$seat"
   refresh_args=("$target_home" "$owner" "$seat_mode" "$1" "${refresh_revision:-current}")
+  [[ -z "$refresh_revision" ]] || node "$here/../build/report_generated_mismatch.mjs" . "$refresh_revision" || true
   if [[ -z "$refresh_revision" ]]; then
     result=$(start_at_source_cut HSTACK_SEAT_GENERATED_CUT --generated-current refresh "${refresh_args[@]}")
   else
@@ -248,13 +249,27 @@ valid_label "$label" && valid_label "$owner" || fail 'Use lowercase alphanumeric
 if [[ $current_source == false ]]; then
   [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA'
   [[ $(git cat-file -t "$revision") == commit ]] || fail 'Pass a full commit SHA present in this checkout'
+  node "$here/../build/report_generated_mismatch.mjs" . "$revision" || true
 fi
 [[ $home_origin =~ ^${http_origin}$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
 
 placement_mode=$mode
 if [[ $home_ui == true ]]; then placement_mode=both; fi
-selection=$(node "$placement" select "$target_override" "$placement_mode")
-IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+# One seat starts on a computer at a time and keeps that turn until it answers, so the memory check
+# of the next one sees what this one really uses. Once it has the turn, it reads that computer's memory again.
+turns=${HAPPIER_STACK_STORAGE_DIR:-$HOME/.happier/stacks}/app-seat-starts
+mkdir -p "$turns"
+while :; do
+  selection=$(node "$placement" select "$target_override" "$placement_mode")
+  IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+  exec {turn}>"$turns/$target.lock"
+  flock -n "$turn" || { printf 'Waiting until the seat starting on %s answers\n' "$target" >&2; flock "$turn"; }
+  if selection=$(node "$placement" select "$target" "$placement_mode"); then
+    IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+    break
+  fi
+  exec {turn}>&-
+done
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
 base=$revision bundle=
 if [[ $current_source == false ]]; then

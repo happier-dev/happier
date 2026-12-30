@@ -116,6 +116,11 @@ describe('requester Session private credential custody', () => {
     const guest = await store('guest', 'owner');
     expect(guest.child?.token).toBe('guest-token');
     expect(guest.child?.encryption).toBeNull();
+    const publicRecipient = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    expect(guest.child?.accountXWingPublicKey).toEqual(publicRecipient);
+    const launched = buildPluginSessionBindingInput({ credentials: guest.child }).credentials;
+    expect(launched.accountXWingPublicKey).toEqual(publicRecipient);
+    expect(launched.encryption).toBeNull();
     expect(carries(own.contents, secret)).toBe(false);
     for (const key of [secret, machineKey, contentRoot]) expect(carries(guest.contents, key)).toBe(false);
   });

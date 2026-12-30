@@ -35,6 +35,14 @@ import {
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/telemetryCollectorActionBoundary';
 import { t } from '@/text';
+import { parseToken } from '@/utils/auth/parseToken';
+
+vi.mock('react-native', async original => {
+  const native = await original<typeof import('react-native')>();
+  const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+  // The test renderer has no native viewport to mount the occurrence row.
+  return { ...native, ...createCapturingFlatListMock({ renderItems: true }).module };
+});
 
 // The real sync owner under the canonical Account/RPC boundary; the collector read is the network edge, supplied
 // through the reader context the way the Action front door would answer it.
@@ -56,7 +64,8 @@ const { ServiceCheckCollectorTrendReaderContext } = await import('./useServiceCh
 const { readTelemetryCheckHistory } = await import('./telemetryMetricSeries');
 const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
-const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+const { bindMountedPluginUiActivity } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+const { createPluginSurfaceActionHostApi } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
 const { createPluginSurfaceActionControls } = await import('@/components/plugins/surfaces/pluginSurfaceActionControls');
 const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
@@ -91,7 +100,7 @@ function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlo
   }, presentation?: { scope: { serverId: string; accountId: string }; environmentNames: ReadonlyMap<string, string> },
   automationId = `automation-${kind}`) {
   return {
-    kind: 'configuredCheck', key: `check-${kind}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
+    kind: 'configuredCheck', key: `check-${automationId}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
     automationId, triggerId: 'trigger-1',
     native: { name: 'Checkout', templateVersion: 1, enabled: true, triggers: [] },
     definitionFacts: { kind: 'available', observerMachineId: 'observer-a', environmentNames: presentation?.environmentNames,
@@ -290,7 +299,7 @@ it.each(['detail', 'widget'] as const)('opens a Team Environment Key flow (%s)',
   } finally { await screen.unmount(); }
 });
 
-it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact foreign Issue occurrences from native ActionControl (%s)', async access => {
+it.each(['member', 'revoked'] as const)('loads exact foreign Issue occurrences on opening the mounted panel (%s)', async access => {
   const serverIdentityId = 'srv_issue_occurrences';
   const accountId = access === 'member' ? 'team-reader' : `outside-team-${access}`;
   const machineId = 'issue-collector';
@@ -312,11 +321,12 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
     id: issueId, environmentId, title: 'Checkout write failed', serviceName: 'billing-api', type: 'TypeError',
     status: 'open', count: 1, firstSeenAtMs: NOW, lastSeenAtMs: NOW, asOfMs: NOW, createdAtMs: NOW, updatedAtMs: NOW,
   };
+  const fingerprint = 'checkout-fingerprint';
   const getSharedIssue = async () => ({ rowId: issueId, ownerAccountId: custodianAccountId, value: {
-    ...issueRecord, fingerprint: 'checkout-fingerprint',
+    ...issueRecord, fingerprint,
   } });
-  // Open the legacy Issue address while this requester still has Environment access. The live control below
-  // then reads occurrences under the test's current access, which may have changed since that detail was opened.
+  // Resolve the Issue address while the requester can see the Environment. The mounted read must
+  // respect the requester's current access even when the open Issue still names the collector.
   const readIssueAction = { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
     localId: databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1) };
   const issue = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1(issueId, custodianAccountId) },
@@ -340,8 +350,9 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
     observation: { entryRef: { source: TELEMETRY_EXCEPTION_SOURCE_V1, ...issue.localRef },
       observedAtMs: NOW, locator: issue.locator, snapshot: issue.snapshot, viewer: issue.viewer },
   }));
+  expect(JSON.stringify(launchInput)).not.toContain(fingerprint);
   const result = { status: 'ok', items: [{ id: 'occurrence-17', at: NOW, origin: 'span', serviceName: 'api-2', serviceVersion: 'v1.43' }] };
-  const collector = createTelemetryCollectorActionBoundary({ accountId, custodianAccountId: 'issue-owner', serverIdentityId, machineId,
+  const collector = createTelemetryCollectorActionBoundary({ accountId, custodianAccountId, serverIdentityId, machineId,
     readOccurrences: opened => {
       expect(opened).toMatchObject({ environmentId, issueId, page: { limit: 25 },
         window: { since: expect.any(Number), until: expect.any(Number), bucketMs: expect.any(Number) } });
@@ -349,13 +360,7 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
       return result;
     } });
   const headers = '/v1/deployments/environments';
-  const headerRequestId = 'collector-placement-header';
-  const headerFailureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 } as const;
-  account.home.answer(scope.serverId, `GET ${headers}`, access === 'headerRefused' ? {
-    status: 403, body: { error: 'credential_scope_denied', requestId: headerRequestId, failureCause: headerFailureCause },
-  } : {
-    body: { ok: true, items: access === 'hidden' ? [] : [environment], nextCursor: null, coverage: 'complete' },
-  });
+  const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 } as const;
   const mint = '/v1/actions/action.invoke/execution-authorization';
   const invoke = '/v1/actions/action.invoke';
   account.home.answer(scope.serverId, `POST ${mint}`, { select: async input => {
@@ -363,7 +368,9 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
     expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId },
       deploymentReadAdmission: { action, telemetryCollector: { environmentIds: [environmentId] } } });
     expect(request.envelope.v === 2 ? request.envelope.pluginInvocation : undefined).toBeUndefined();
-    if (access !== 'member') return { status: 403, body: { error: 'credential_scope_denied', requestId: request.envelope.requestId } };
+    if (access !== 'member') return { status: 403, body: {
+      error: 'credential_scope_denied', requestId: request.envelope.requestId, failureCause,
+    } };
     const response = collector.handle({ path: mint, body: input })!;
     return { status: response.status, body: await response.json() };
   } });
@@ -377,46 +384,60 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
   expect(lifetime.scope).toEqual({ serverId: serverIdentityId, accountId });
   const requestSurface: PluginUiSurfaceContextV1 = { pluginId: action.pluginId, contributionId: 'exception-detail', surfaceId: 'triage-exception',
     placement: 'appSurface', platform: 'ios', channel: 'internal', resourceScope: [], diagnostics: [] };
-  const controls = createPluginSurfaceActionControls({ pluginId: action.pluginId, surfaceId: requestSurface.surfaceId,
-    hostAction: { execute: scopedHomeActionExecutor(lifetime.scope), context: { serverId: lifetime.scope.serverId, runtimeAccountId: accountId } },
+  const hostAction = { execute: scopedHomeActionExecutor(lifetime.scope), context: { serverId: lifetime.scope.serverId, runtimeAccountId: accountId } };
+  const controls = createPluginSurfaceActionControls({ pluginId: action.pluginId, surfaceId: requestSurface.surfaceId, hostAction,
     projectionScope: lifetime.scope, accountLifetime: lifetime, signal, isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
-  const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
-  const surface = createPluginSurfaceContextFixture({ accountScope: lifetime.scope, target: { kind: 'app' } });
-  const adapter = createCanonicalPluginReactNativeHostApiAdapter({
-    surface, requestSurface, installedMethods: host.admissionMethods, handleRequest: host.handleRequest, isCurrent: lifetime.isCurrent,
+  const pageMachineId = 'issue-page-machine';
+  const host = createPluginSurfaceActionHostApi({
+    surfaceContext: requestSurface, accountLifetime: lifetime, actionAccountLifetime: lifetime, hostAction,
+    callerBinding: { pluginId: action.pluginId, contributionLocalId: requestSurface.contributionId, occurrenceId: 'issue-page-occurrence',
+      materializationRef: { pluginId: action.pluginId, machineId: pageMachineId, materializationId: 'issue-page-installation' } },
+    callerPageOrigin: { kind: 'account' },
+    contributedAction: { machineId: pageMachineId, serverId: serverIdentityId, accountLifetime: lifetime },
+    resourceLifetimeSignal: signal, isCurrent: lifetime.isCurrent, mountedHostApiHandlers: { actionControl: controls.handleRequest },
   });
-  const onSettled = vi.fn();
-  const hostApi: typeof adapter.api = { ...adapter.api, actionControl(spec, controller, options) {
-    return adapter.api.actionControl(spec, { ...controller, onSettled(outcome) {
-      onSettled(outcome);
-      controller.onSettled?.(outcome);
-    } }, options);
-  } };
+  const surface = createPluginSurfaceContextFixture({ accountScope: lifetime.scope, target: { kind: 'app' } });
+  const handleRequest = vi.fn(bindMountedPluginUiActivity(host.handleRequest, lifetime.isCurrent));
+  const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+    surface, requestSurface, installedMethods: host.admissionMethods, handleRequest, isCurrent: lifetime.isCurrent,
+  });
   const screen = await renderScreen(<PluginUiHostPresentationScope environment={projectHappierUiEnvironment(surface)}
     presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
-    {renderNativeException({ plugin: { id: action.pluginId, version: '0.0.0' }, surface, hostApi, signal, launchInput })}
+    {renderNativeException({ plugin: { id: action.pluginId, version: '0.0.0' }, surface, hostApi: adapter.api, signal, launchInput })}
   </PluginUiHostPresentationScope>);
   try {
-    await vi.waitFor(() => expect(controls.getSnapshot()).toEqual([expect.objectContaining({ presentation: expect.objectContaining({ title: 'Load occurrences' }) })]));
-    expect(screen.getTextContent()).toContain('Load occurrences');
-    const headerDemands = () => account.home.requests.map(request => new URL(request.path, request.serverUrl))
-      .filter(url => url.pathname === headers).map(url => url.searchParams.getAll('environmentIds'));
-    expect(headerDemands()).toEqual([]);
-    expect(account.home.requestsFor(mint)).toHaveLength(0);
-    await screen.pressByTestIdAsync(`plugin-surface-action-control:${controls.getSnapshot()[0]!.id}`);
-    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
-    expect(onSettled).toHaveBeenLastCalledWith(access === 'member' ? expect.objectContaining({ ok: true, result })
-      : expect.objectContaining({ ok: false, errorCode: access === 'hidden' ? 'deployment_unavailable' : 'credential_scope_denied',
-        ...(access === 'headerRefused' ? { requestId: headerRequestId, failureCause: headerFailureCause } : {}) }));
+    await vi.waitFor(() => {
+      const content = screen.getTextContent();
+      if (access === 'member') {
+        expect(content).toContain('v1.43 · api-2');
+      } else {
+        expect(content).toContain('Retry');
+        expect(content).toContain('This isn’t allowed here.');
+        expect(content).not.toContain('The collector isn’t answering');
+        expect(content).not.toContain('credential_scope_denied');
+        expect(content).not.toContain('v1.43 · api-2');
+      }
+    });
+    const executions = handleRequest.mock.calls.flatMap(([request], index) =>
+      request.method === 'executeAction' ? [handleRequest.mock.results[index]!.value] : []);
+    expect(executions).toHaveLength(1);
     if (access === 'member') {
-      await vi.waitFor(() => expect(controls.getSnapshot()).toHaveLength(0));
+      expect(await executions[0]).toEqual(result);
     } else {
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Retry'));
+      expect(await executions[0]).toMatchObject({
+        code: 'credential_scope_denied',
+        failureCause,
+        requestId: expect.any(String),
+      });
     }
-    expect(headerDemands()).toEqual([[environmentId]]);
-    expect(account.home.requestsFor(mint)).toHaveLength(access === 'member' || access === 'revoked' ? 1 : 0);
-    expect(account.home.requestsFor(invoke)).toHaveLength(access === 'member' ? 1 : 0);
-    expect(rpc.state.requests.every(request => request.machineId !== machineId)).toBe(true);
+    const headerReads = account.home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === headers);
+    expect(headerReads).toHaveLength(0);
+    const authorizations = account.home.requestsFor(mint);
+    const invocations = account.home.requestsFor(invoke);
+    expect(authorizations.map(({ token }) => token && parseToken(token))).toEqual([accountId]);
+    expect(invocations.map(({ token }) => token && parseToken(token))).toEqual(access === 'member' ? [accountId] : []);
+    expect(JSON.stringify([handleRequest.mock.calls, authorizations, invocations])).not.toContain(fingerprint);
+    expect(rpc.state.requests).toHaveLength(0);
   } finally {
     await screen.unmount();
     adapter.retire();
@@ -549,6 +570,22 @@ it('keeps historical errors in the graph and Routes when the saved check window 
   expect(errors?.findByType(TelemetryChartHead).props.latest).toBeNull();
   expect(errors?.findByType(StackedSeriesChart).props.series[0].points[0].y).toBe(1 / 3);
   expect(screen.getTextContent()).toContain('2.4% errors');
+});
+
+it.each([[2.5, '$2.50'], [undefined, null]])('heads Spend with the newest hour only, priced (%s) or not', async (value, latest) => {
+  const config: TelemetryKeyFlowConfigV1 = { ...keyFlow, measure: { kind: 'spend', costMode: 'api_equivalent' },
+    threshold: { operator: 'above', value: 5 } };
+  const history: TelemetryMetricsReadResultV1 = { ...read, routes: [], trend: [
+    { since: NOW - 2 * HOUR, until: NOW - HOUR, unit: 'USD', count: 4, value: 1.25 },
+    { since: NOW - HOUR, until: NOW, unit: 'USD', count: 3, ...(value === undefined ? {} : { value }) },
+  ] };
+  const screen = await renderScreen(
+    <ServiceCheckCollectorTrendReaderContext.Provider value={async () => history}>
+      <ItemList><ServiceCheckDetail row={row('keyFlow', config)} nowMs={NOW} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>,
+  );
+  const { TelemetryChartHead } = await import('./TelemetryChartHead');
+  expect(screen.findHostByTestId('services.check.keyFlow.latency')?.findByType(TelemetryChartHead).props.latest).toBe(latest);
 });
 
 it('draws separate error traces across a six-hour gap and leaves space through now', async () => {

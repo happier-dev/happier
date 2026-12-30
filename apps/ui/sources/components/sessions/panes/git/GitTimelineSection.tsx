@@ -28,6 +28,7 @@ export type GitTimelineSectionProps = Readonly<{
     ahead: number;
     behind: number;
     upstream: string | null;
+    upstreamOid?: string | null;
     /** The current branch's history, newest first, from the one paged history owner. */
     entries: readonly ScmLogEntry[];
     /** What origin has that this branch does not; `null` while unknown. */
@@ -57,12 +58,12 @@ export const GitTimelineSection = React.memo(function GitTimelineSection(props: 
     const timeline = React.useMemo(() => projectGitTimeline({
         now: Date.now(),
         changedCount: props.changedCount,
-        ahead: props.ahead,
         behind: props.behind,
         upstream: props.upstream,
-        current: props.entries as ScmLogEntry[],
-        incoming: props.incoming as ScmLogEntry[] | null,
-    }), [props.ahead, props.behind, props.changedCount, props.entries, props.incoming, props.upstream]);
+        upstreamOid: props.upstreamOid,
+        current: props.entries,
+        incoming: props.incoming,
+    }), [props.behind, props.changedCount, props.entries, props.incoming, props.upstream, props.upstreamOid]);
 
     const commits = React.useMemo(() => timeline.groups.flatMap((group, groupIndex) => group.commits.map((commit, index) => ({
         commit,
@@ -123,12 +124,12 @@ export const GitTimelineSection = React.memo(function GitTimelineSection(props: 
     }
 
     const rows: React.ReactNode[] = [];
-    if (origin?.kind === 'at-head' || (origin?.kind === 'incoming' && origin.sha === firstCommitSha)) rows.push(originChip);
+    if (origin?.kind === 'before' && origin.sha === firstCommitSha) rows.push(originChip);
     commits.forEach(({ commit, groupLabel }, index) => {
         if (groupLabel) {
             rows.push(<Text key={`group-${commit.sha}`} style={styles.groupLabel}>{groupLabelText(groupLabel)}</Text>);
         }
-        if (origin?.kind === 'incoming' && origin.sha === commit.sha && index > 0) rows.push(originChip);
+        if (origin?.kind === 'before' && origin.sha === commit.sha && index > 0) rows.push(originChip);
         const entry = entryBySha.get(commit.sha);
         if (entry) {
             const row = (
@@ -156,7 +157,6 @@ export const GitTimelineSection = React.memo(function GitTimelineSection(props: 
                 } : undefined}>{row}</View>
                 : row);
         }
-        if (origin?.kind === 'after' && origin.sha === commit.sha) rows.push(originChip);
     });
     if (origin?.kind === 'beyond-loaded') {
         rows.push(<Text key="origin-beyond" style={styles.beyond}>{t('sessionGitPane.flow.timeline.originFurther', { name: origin.name })}</Text>);
@@ -207,7 +207,7 @@ export function resolveTimelineFillDelays(
     const moment = motionTokens.successMoment;
     const pushed = commits.filter((commit) => previous.get(commit.sha) === 'local' && commit.relation === 'shared');
     [...pushed].reverse().forEach((commit, order) => delays.set(commit.sha, order * moment.fillStaggerMs));
-    const pulled = commits.filter((commit) => previous.get(commit.sha) === 'incoming' && commit.relation !== 'incoming');
+    const pulled = commits.filter((commit) => previous.get(commit.sha) === 'incoming' && commit.relation === 'shared');
     pulled.forEach((commit, order) => delays.set(commit.sha, order * moment.solidifyStaggerMs));
     return delays;
 }

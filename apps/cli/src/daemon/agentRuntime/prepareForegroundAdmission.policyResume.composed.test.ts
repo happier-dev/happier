@@ -98,6 +98,23 @@ describe('foreground resume under organization policy', () => {
     });
   });
 
+  it.each([
+    { saved: 'read-only', expected: { ok: true, prepared: { permissionMode: 'read-only', permissionModeUpdatedAt: 100 } } },
+    { saved: 'yolo', expected: { ok: false, error: { code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling' } } },
+  ])('checks the saved $saved permission on a cold resume that names none', async ({ saved, expected }) => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const admission = await fixture.prepare({ profileId: undefined, selection: undefined,
+        existingSessionId: 'foreground-resume', permissionMode: undefined, permissionModeUpdatedAt: undefined }, {
+        organizationPolicy: { status: 'loaded',
+          policy: { schemaVersion: 3, organization: 'Managed Machine', limits: { permissionCeiling: 'default' } } },
+        readExistingSessionMetadata: () => ({ path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
+          permissionMode: saved, permissionModeUpdatedAt: 100 }),
+      });
+      if (admission.ok) await admission.prepared.cleanup();
+      expect(admission).toMatchObject(expected);
+    });
+  });
+
   it('retains the Preset read-only seed on foreground native resume under a wider Machine ceiling', async () => {
     await withForegroundProviderFixture({
       settings: { version: 1, defaultPermissionMode: 'acceptEdits' },
@@ -350,7 +367,8 @@ describe('foreground resume under organization policy', () => {
           const refused = await fixture.prepare({ ...sharedRequest, profileId: 'custodian-only' }, dependencies);
           if (refused.ok) await refused.prepared.cleanup();
           expect(refused).toMatchObject({ ok: false, error: {
-            code: 'provider_agent_runtime_unsupported', failureCause: { phase: 'foreground.profile_selection' },
+            code: 'profile_launch_unavailable',
+            profileRefusal: { profileId: 'custodian-only', reason: 'profile_resume_unavailable' },
           } });
           expect(privateReads).toEqual(['preset', 'role']);
           return;

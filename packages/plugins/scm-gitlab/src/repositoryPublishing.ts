@@ -29,6 +29,14 @@ function repository(provider: ScmHostingProviderRef, raw: unknown) {
   } satisfies ScmHostingRepositorySummary;
 }
 
+async function readGitlabUsername(auth: Awaited<ReturnType<typeof authorizeGitlabHosting>>): Promise<string> {
+  const { body: user } = await requestGitlabHosting({ ...auth, url: buildGitlabApiUrl(auth.origin, '/user') });
+  if (typeof user !== 'object' || user === null || !('username' in user) || typeof user.username !== 'string') {
+    throw new GitlabHostingError('GitLab returned an unreadable user.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, true);
+  }
+  return user.username;
+}
+
 export async function readGitlabRepository(input: HostingProviderRepositoryGetInput,
   auth: Awaited<ReturnType<typeof authorizeGitlabHosting>>): Promise<ScmHostingRepositorySummary | null> {
   try {
@@ -47,12 +55,7 @@ export const gitlabRepositoryPublishing: HostingProviderRepositoryPublishingCapa
     const auth = await authorizeGitlabHosting(input);
     const firstNamespaceUrl = buildGitlabApiUrl(auth.origin, '/namespaces', [['per_page', String(GITLAB_REST_MAX_PAGE_SIZE)]]);
     const [username, firstPage] = await Promise.all([
-      requestGitlabHosting({ ...auth, url: buildGitlabApiUrl(auth.origin, '/user') }).then(({ body: user }) => {
-        if (typeof user !== 'object' || user === null || !('username' in user) || typeof user.username !== 'string') {
-          throw new GitlabHostingError('GitLab returned an unreadable user.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, true);
-        }
-        return user.username;
-      }),
+      readGitlabUsername(auth),
       // Preserve the user lookup's error precedence when both reads fail.
       requestGitlabHosting({ ...auth, url: firstNamespaceUrl }).then(
         response => ({ ok: true as const, response }),
@@ -86,6 +89,11 @@ export const gitlabRepositoryPublishing: HostingProviderRepositoryPublishingCapa
     // never silently create in the personal namespace for a requested group.
     const target = input.ownerKind === 'user' ? null : namespace((await requestGitlabHosting({ ...auth,
       url: buildGitlabApiUrl(auth.origin, `/namespaces/${encodeURIComponent(input.owner)}`) })).body);
+    // Without a group, GitLab creates in the signed-in person's own namespace whoever was asked for.
+    if (target?.kind !== 'group' && (await readGitlabUsername(auth)).toLowerCase() !== input.owner.trim().toLowerCase()) {
+      throw new GitlabHostingError(`GitLab can't create a repository for ${input.owner} with this account. Choose a group or your own account.`,
+        SCM_OPERATION_ERROR_CODES.REMOTE_REJECTED, true);
+    }
     const response = await requestGitlabHosting({ ...auth, url: buildGitlabApiUrl(auth.origin, '/projects'), method: 'POST',
       body: { name: input.repositoryName, path: input.repositoryName, visibility: input.visibility,
         ...(target?.kind === 'group' ? { namespace_id: target.id } : {}),

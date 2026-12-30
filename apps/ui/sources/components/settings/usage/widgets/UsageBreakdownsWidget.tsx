@@ -195,7 +195,8 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
     <UsageBreakdownsBody theme={chartTheme} spacing={theme.space} testID={`${props.testID}.breakdowns`} model={{ namedByCard,
       blocks: blocks.map((block): UsageBreakdownBlock => {
         const { id, label, lead } = block;
-        const field = block.dimension ? DRILL_FIELD[block.dimension] : undefined;
+        const appEnvironmentDrill = appsShown && block.dimension === 'source' && drill.available('environments');
+        const field = appEnvironmentDrill ? 'environments' : block.dimension ? DRILL_FIELD[block.dimension] : undefined;
         return {
             id,
             label,
@@ -219,11 +220,13 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                 label: row.label, value: `${exact} ${t('usage.board.page.tokensUnit')}`,
               };
             }),
-            ...(field && drill.available(field)
+            ...(field && (appEnvironmentDrill || drill.available(field))
               ? {
                   // A row of a scope dimension is a drill: it adds that value to the one filter row.
                   renderIdentity: (row, visual) => {
-                    const selected = drill.selected(field, row.id);
+                    const drillId = appEnvironmentDrill ? readUsageAppCallsEnvironmentIds([row.id])?.[0] : row.id;
+                    if (drillId === undefined) return visual;
+                    const selected = drill.selected(field, drillId);
                     return (
                       <HappierPressable
                         accessibilityRole="button"
@@ -239,7 +242,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                               })
                         }
                         onPress={() => {
-                          drill.toggle(field, row.id);
+                          drill.toggle(field, drillId);
                         }}
                       >
                         {visual}

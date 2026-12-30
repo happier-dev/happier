@@ -6,6 +6,7 @@ import {
     injectTerminalNativeRendererCrashForQa,
     normalizeTerminalNativeAvailability,
     type TerminalNativeCopyEvent,
+    type TerminalNativeSelectionEvent,
     type TerminalNativeRendererCrashEvent,
     type TerminalNativeRuntimePlatform,
 } from '@happier-dev/terminal-native';
@@ -17,7 +18,7 @@ import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useTerminalNativeRendererQuarantine, writeTerminalNativeRendererQuarantine } from '@/sync/domains/state/terminalRendererUiState';
 import { t } from '@/text';
-import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
+import { getClipboardStringSafe } from '@/utils/ui/clipboard';
 import {
     XtermWebViewSurface,
     type XtermWebViewRendererFailure,
@@ -35,7 +36,7 @@ import { TerminalKeysSurface } from './keys/TerminalKeysSurface';
 import { useTerminalKeys } from './keys/useTerminalKeys';
 import type { EmbeddedTerminalPaneController } from './types';
 import { useTerminalFind } from './useTerminalFind';
-import type { TerminalAskSelectionTarget } from './TerminalAskSelectionControls';
+import { TerminalAskSelectionControls, useTerminalSelectionNotifications, type TerminalAskSelectionTarget } from './TerminalAskSelectionControls';
 
 export type EmbeddedTerminalPaneProps = Readonly<{
     title: string;
@@ -58,7 +59,7 @@ export type EmbeddedTerminalPaneProps = Readonly<{
     focused?: boolean;
     findSurfaceId?: string;
     enableNativeRendererQaCrashControl?: boolean;
-    /** Web-only (Ask about a terminal selection); native terminals ask through their own selection menu. */
+    /** Where Ask about a terminal selection lands; omit if there is no workspace. */
     askSelection?: TerminalAskSelectionTarget | null;
 }>;
 
@@ -120,6 +121,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     );
     const [nativeRendererFailed, setNativeRendererFailed] = React.useState(false);
     const [webViewRecoveryNonce, requestWebViewRecovery] = React.useReducer((value: number) => value + 1, 0);
+    const [webViewFailureCode, setWebViewFailureCode] = React.useState<string | null>(null);
     const quarantineActive = nativeRendererQuarantine?.renderer === selectedRenderer
         && nativeRendererQuarantine.expiresAtMs > Date.now();
     React.useEffect(() => {
@@ -142,16 +144,43 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
             expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
         });
     }, [selectedRenderer]);
-    const onWebViewRendererFailure = React.useCallback((_failure: XtermWebViewRendererFailure) => {
-        props.controller.retryConnect();
+    const retryWebView = React.useCallback(() => {
+        setWebViewFailureCode(null);
         requestWebViewRecovery();
-    }, [props.controller]);
+        props.controller.retryConnect();
+    }, [props.controller.retryConnect]);
+    const onWebViewRendererFailure = React.useCallback((failure: XtermWebViewRendererFailure) => {
+        if (failure.type === 'ready-page-lost') {
+            retryWebView();
+            return;
+        }
+        setWebViewFailureCode(failure.code);
+    }, [retryWebView]);
     const nativeAccessibilityAccepted = nativeAccessibilityAcceptedByPolicy
         || hasAcceptedNativeAccessibility(resolvedNativeRendererOptions);
     const nativeSurfaceKey = props.nativeSurfaceKey?.trim() || props.testIdPrefix || 'embedded-terminal';
     const activeNativeSurfaceId = effectiveRenderer === 'ios-ghosttykit' || effectiveRenderer === 'android-termux'
         ? createNativeSurfaceId(effectiveRenderer, nativeSurfaceKey)
         : null;
+    const selectionSurface = activeNativeSurfaceId ?? `xterm-webview-${webViewRecoveryNonce}`;
+    const selectionRef = React.useRef<{ surface: string; text: string } | null>(null);
+    const { notifySelection, subscribeSelection } = useTerminalSelectionNotifications();
+    const onSelectionChange = React.useCallback((text: string) => {
+        if (selectionRef.current?.surface === selectionSurface && selectionRef.current.text === text) return;
+        selectionRef.current = { surface: selectionSurface, text };
+        notifySelection();
+    }, [selectionSurface, notifySelection]);
+    const onNativeSelection = React.useCallback((event: TerminalNativeSelectionEvent) => {
+        if (event.state === 'copied') return;
+        if (event.state === 'cleared' || event.state === 'started') onSelectionChange('');
+        else if (event.text !== undefined) onSelectionChange(event.text);
+    }, [onSelectionChange]);
+    const getSelection = React.useCallback(() => {
+        const selection = selectionRef.current;
+        return selection?.surface === selectionSurface && selection.text.trim()
+            ? { startLine: 1, endLine: selection.text.split('\n').length, text: selection.text }
+            : null;
+    }, [selectionSurface]);
     const qaCrashInjectionAvailable = React.useMemo(
         () => props.enableNativeRendererQaCrashControl === true
             && getTerminalNativeQaCapabilities().rendererCrashInjection,
@@ -163,7 +192,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     }, [activeNativeSurfaceId, qaCrashInjectionAvailable]);
 
     const onPaste = React.useCallback(async () => {
-        const text = await getClipboardStringTrimmedSafe();
+        const text = await getClipboardStringSafe();
         if (!text) return;
         void props.controller.onPaste(text);
     }, [props.controller]);
@@ -180,6 +209,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     const find = useTerminalFind(props, showKeys);
     const keysOffered = showKeys && terminalAcceptsKeys(props.controller);
     const keys = useTerminalKeys({
+        terminalRef: props.terminalRef,
         onInput: props.controller.onInput,
         focusRenderer: React.useCallback(() => props.terminalRef.current?.focus?.(), [props.terminalRef]),
     });
@@ -197,6 +227,9 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
             ownerStatesExit={props.ownerStatesExit}
             title={props.title}
             controller={props.controller}
+            rendererFailure={effectiveRenderer === 'xterm-webview' && webViewFailureCode
+                ? { code: webViewFailureCode, retry: retryWebView }
+                : undefined}
             onRequestClose={props.onRequestClose}
             onPaste={onPaste}
             onCopySelection={effectiveRenderer === 'ios-ghosttykit' || effectiveRenderer === 'android-termux' ? onCopySelection : null}
@@ -226,6 +259,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
                             onTitle={(event) => props.controller.onTitle?.(event.title)}
                             onBell={(event) => props.controller.onBell?.(event.label ?? '')}
                             onCopy={onNativeCopy}
+                            onSelection={props.askSelection ? onNativeSelection : undefined}
                             onResize={props.controller.onResize}
                             onReady={props.controller.onReady}
                             onWriteComplete={props.controller.onWriteComplete}
@@ -251,6 +285,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
                             onTitle={(event) => props.controller.onTitle?.(event.title)}
                             onBell={(event) => props.controller.onBell?.(event.label ?? '')}
                             onCopy={onNativeCopy}
+                            onSelection={props.askSelection ? onNativeSelection : undefined}
                             onResize={props.controller.onResize}
                             onReady={props.controller.onReady}
                             onWriteComplete={props.controller.onWriteComplete}
@@ -269,6 +304,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
                             onInput={onRendererInput}
                             onPaste={props.controller.onPaste}
                             onCopySelection={(text) => props.controller.copySelection?.({ source: 'user-selection', text })}
+                            onSelectionChange={props.askSelection ? onSelectionChange : undefined}
                             onLink={props.controller.onLink}
                             onResize={props.controller.onResize}
                             onReady={props.controller.onReady}
@@ -277,6 +313,15 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
                         />
                     )}
                     {!showKeys ? find.bar : null}
+                    {props.askSelection ? (
+                        <TerminalAskSelectionControls
+                            key={`ask-${selectionSurface}`}
+                            target={props.askSelection}
+                            getSelection={getSelection}
+                            subscribeSelection={subscribeSelection}
+                            active={props.focused !== false}
+                        />
+                    ) : null}
                     {qaCrashInjectionAvailable && activeNativeSurfaceId ? (
                         <Pressable
                             accessibilityRole="button"

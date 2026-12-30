@@ -1,30 +1,43 @@
-import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import Fastify, { type InjectOptions } from "fastify";
 import { createApiServer } from "../../apiServer";
 import type { Fastify as HomeApi } from "../../types";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Server as SocketServer } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
 
 import { auth } from "@/app/auth/auth";
+import { createFileHomeConnectionDescriptorContinuityStore, createSimpleCacheHomeConnectionDescriptorContinuityStore, HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY, type HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
+import { featuresRoutes } from "../features/featuresRoutes";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
+import { registerSignInPolicyEviction } from "@/app/auth/signInPolicyEviction";
+import { encryptString } from "@/modules/encrypt";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
+import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
-import { resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
+import { refreshAuthDiagnosticsLogsFlag, resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
+import { eventRouter } from '@/app/events/eventRouter';
 import { readHomeConfigEnv, readStoredHomeSettingsForStartup, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { HOME_IROH_RELAY_POLICY_ENV_KEY, HOME_IROH_RELAY_URLS_ENV_KEY } from "@/app/iroh/homeIrohEndpointConfig";
 import { logger } from '@/utils/logging/log';
 import { enableServeUi } from '../../utils/enableServeUi';
 import { bugReportDiagnosticsRoutes } from '../diagnostics/bugReportDiagnosticsRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { resolveApiTrustProxy } from "../../utils/apiProxyTrust";
@@ -36,14 +49,18 @@ import { registerHomeRetentionRoutes } from './homeRetentionRoutes';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { resolveRateLimitEnvKeysForId } from '../../utils/apiRateLimitDefaults';
-import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { applyStartupHomeEnvToProcess, buildStartupHomeEnv, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { registerHolderHomeDescriptorRefresh, startSocket } from '../../socket';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { HomeAuditListResultV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
+
+// GitHub is faked through the global fetch stub.
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 const sqliteStatements: string[] = [];
@@ -55,14 +72,19 @@ const sent: Array<Readonly<{ kind: AuthEmailMessage["kind"]; to: string; passwor
  * The composed per-send delivery over the Home overlay, with only the SMTP socket replaced: the
  * transport records the configuration it was built from for the message it sends.
  */
-function createTestApp(ingress: "ordinary" | "certificate_gateway" = "ordinary") {
+function createTestApp(
+    ingress: "ordinary" | "certificate_gateway" = "ordinary",
+    homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore,
+) {
     const app = ingress === "certificate_gateway" ? createApiServer() : Fastify({ logger: false });
     // Both apps satisfy the route's base logger contract. Fastify's concrete logger generic is invariant.
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as HomeApi;
     enableSchemaValidation(typed);
     enableAuthentication(typed);
     homeGovernanceRoutes(typed);
+    if (homeConnectionDescriptorContinuityStore) featuresRoutes(typed, { homeConnectionDescriptorContinuityStore });
     registerHomeSettingsRoutes(typed, {
+        homeConnectionDescriptorContinuityStore,
         authEmailDelivery: createPerSendAuthEmailDelivery({
             readEnv: readHomeConfigEnv,
             createSmtpTransport: (config) => ({
@@ -97,7 +119,7 @@ async function post(app: ReturnType<typeof createTestApp>, url: string, token: s
     return await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
 }
 
-function readForwardedIdentity(email: string) {
+function readForwardedIdentity(email: string, upn = "operator@directory.example.test") {
     const gatewayAddress = "192.0.2.10";
     const env = {
         HAPPIER_SERVER_TRUST_PROXY: gatewayAddress,
@@ -112,7 +134,7 @@ function readForwardedIdentity(email: string) {
     admitCertificateGatewayRequest(request, trustGateway);
     const evidence = readMtlsRequestEvidence({ request, env, headers: {
         "x-happier-client-cert-email": email,
-        "x-happier-client-cert-upn": "operator@directory.example.test",
+        "x-happier-client-cert-upn": upn,
     } });
     if (evidence.status !== "recognized") throw new Error(`Expected certificate evidence, got ${evidence.status}`);
     return evidence.identity;
@@ -136,10 +158,318 @@ afterEach(async () => {
     await db.homeSettings.deleteMany({});
     resetDiagnosticsFlagsForTests();
     await db.managedMachine.deleteMany({});
+    await db.artifact.deleteMany({});
     await db.account.deleteMany({});
 });
 
 describe("Home settings routes", () => {
+    it.each(["deployment", "home"] as const)("refuses Off with %s relay addresses and keeps the revision", async (source) => {
+        const policyKey = HOME_IROH_RELAY_POLICY_ENV_KEY;
+        const urlsKey = HOME_IROH_RELAY_URLS_ENV_KEY;
+        const url = "https://relay.example.test";
+        vi.stubEnv(policyKey, undefined);
+        vi.stubEnv(urlsKey, source === "deployment" ? url : undefined);
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const read = async () => {
+            const response = await post(app, homeDomainActionPathForMethod("home.settings.get", "POST"), owner.token, {});
+            expect(response.statusCode).toBe(200);
+            return HomeSettingsProjectionV1Schema.parse(response.json());
+        };
+        const save = (expectedRevision: number, values: Record<string, unknown>) => post(
+            app, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token, { expectedRevision, values },
+        );
+
+        if (source === "home") {
+            const initial = await read();
+            const saved = await save(initial.revision, { [urlsKey]: [url] });
+            expect(saved.statusCode).toBe(200);
+        }
+        const before = await read();
+        const urls = before.entries.find(entry => entry.key === urlsKey);
+        expect(urls).toMatchObject({ fixed: source === "deployment", value: [url] });
+
+        const refused = await save(before.revision, { [policyKey]: "disabled" });
+        expect(refused.statusCode).toBe(400);
+        expect(HomeSettingsInvalidErrorV1Schema.parse(refused.json())).toMatchObject({
+            error: "home_settings_invalid", key: policyKey, reason: "out_of_bounds",
+        });
+        expect(await read()).toMatchObject({ revision: before.revision, entries: before.entries });
+
+        if (source === "home") {
+            const cleared = await save(before.revision, { [policyKey]: "disabled", [urlsKey]: null });
+            expect(cleared.statusCode).toBe(200);
+            const after = await read();
+            expect(after.revision).toBe(before.revision + 1);
+            expect(after.entries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: policyKey, value: "disabled" }),
+                expect.objectContaining({ key: urlsKey, value: null }),
+            ]));
+        }
+    });
+
+    it("keeps the first eligible Reach address across competing saves, edits and Reset", async () => {
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "");
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const save = (expectedRevision: number, values: Record<string, string | null>) => post(
+            app, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+            { expectedRevision, values },
+        );
+        let revision = 0;
+        for (const address of ["https://localhost", "https://127.0.0.1", "https://[::1]",
+            "https://192.168.10.1", "https://home.local", "https://100.64.0.1"]) {
+            const response = await save(revision, { HAPPIER_PUBLIC_SERVER_URL: address });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json().entries).toContainEqual(expect.objectContaining({
+                key: "HAPPIER_CANONICAL_SERVER_URL", value: null,
+            }));
+            revision = response.json().revision;
+        }
+        const addresses = ["https://first.tailnet.ts.net/home", "https://second.tailnet.ts.net/home"];
+        const results = await Promise.all(addresses.map(address => save(revision, { HAPPIER_PUBLIC_SERVER_URL: address })));
+        expect(results.map(response => response.statusCode).sort()).toEqual([200, 409]);
+        const winner = results.findIndex(response => response.statusCode === 200);
+        const fixed = addresses[winner]!;
+        const switched = addresses[1 - winner]!;
+        const signInRow = expect.objectContaining({
+            key: "HAPPIER_CANONICAL_SERVER_URL", value: fixed, source: "home", fixed: true, editable: "bootstrap",
+        });
+        expect(results[winner]!.json().entries).toContainEqual(signInRow);
+        const changed = await save(revision + 1, { HAPPIER_PUBLIC_SERVER_URL: switched });
+        expect(changed.statusCode, changed.body).toBe(200);
+        expect(changed.json().entries).toEqual(expect.arrayContaining([signInRow, expect.objectContaining({
+            key: "HAPPIER_PUBLIC_SERVER_URL", value: switched,
+        })]));
+        const forced = await save(revision + 2, { HAPPIER_CANONICAL_SERVER_URL: switched });
+        expect(forced.statusCode, forced.body).toBe(400);
+        const reset = await save(revision + 2, { HAPPIER_PUBLIC_SERVER_URL: null });
+        expect(reset.statusCode, reset.body).toBe(200);
+        expect(reset.json().entries).toContainEqual(signInRow);
+
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://deployment.example.test");
+        const read = () => post(app, homeDomainActionPathForMethod("home.settings.get", "POST"), owner.token, {});
+        expect((await read()).json().entries).toContainEqual(expect.objectContaining({
+            key: "HAPPIER_CANONICAL_SERVER_URL", value: "https://deployment.example.test", source: "deployment",
+        }));
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://canonical.example.test");
+        expect((await read()).json().entries).toContainEqual(expect.objectContaining({
+            key: "HAPPIER_CANONICAL_SERVER_URL", value: "https://canonical.example.test", source: "deployment",
+        }));
+    });
+
+    it.each(["commits", "fails"] as const)("projects the saved public address when descriptor publication %s", async (publication) => {
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", "srv_testHomePublicAddress");
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://identity.example.test");
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        try {
+            const addressA = "https://old.example.test";
+            const addressB = "https://new.example.test";
+            const owner = await createAccount("owner");
+            await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressA } } });
+            const durable = createFileHomeConnectionDescriptorContinuityStore(join(harness.baseDir, `descriptor-${publication}.json`));
+            const store = { read: durable.read, write: vi.fn(durable.write) };
+            const app = createTestApp("ordinary", store);
+            const primed = await app.inject({
+                method: "GET", url: "/v1/features/authenticated", headers: { authorization: `Bearer ${owner.token}` },
+            });
+            expect(primed.statusCode).toBe(200);
+            const first = primed.json().homeConnectionDescriptor;
+            expect(first.endpoints).toEqual([{ kind: "https", url: addressA }]);
+            expect(await durable.read()).toMatchObject({ revision: first.revision });
+            expect(store.write).toHaveBeenCalledTimes(1);
+
+            const save = (expectedRevision: number, publicUrl: string) => post(
+                app, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+                { expectedRevision, values: { HAPPIER_PUBLIC_SERVER_URL: publicUrl } },
+            );
+            const equivalentSave = await save(1, addressA + "/");
+            expect(equivalentSave.statusCode).toBe(200);
+            expect(store.write).toHaveBeenCalledTimes(1);
+            if (publication === "fails") store.write.mockRejectedValueOnce(new Error("descriptor store unavailable"));
+            const applied = await save(equivalentSave.json().revision, addressB);
+            expect(applied.statusCode).toBe(200);
+            const publicFeatures = await app.inject({ method: "GET", url: "/v1/features" });
+            expect(publicFeatures.statusCode).toBe(200);
+            if (publication === "fails") {
+                expect(publicFeatures.json()).not.toHaveProperty("homeConnectionDescriptor");
+                expect(await durable.read()).toMatchObject({ revision: first.revision });
+                expect(store.write).toHaveBeenCalledTimes(2);
+                return;
+            }
+
+            const current = publicFeatures.json().homeConnectionDescriptor;
+            expect(current).toMatchObject({
+                canonicalServerUrl: "https://identity.example.test",
+                endpoints: [{ kind: "https", url: addressB }],
+            });
+            expect(current.revision).toBeGreaterThan(first.revision);
+            expect(await durable.read()).toMatchObject({ revision: current.revision });
+            const equal = await save(applied.json().revision, addressB);
+            expect(equal.statusCode).toBe(200);
+            expect(equal.json().revision).toBe(applied.json().revision);
+
+            await closeTrackedApps();
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            const restarted = createTestApp("ordinary", store);
+            const afterRestart = await restarted.inject({ method: "GET", url: "/v1/features" });
+            expect(afterRestart.statusCode).toBe(200);
+            expect(afterRestart.json().homeConnectionDescriptor).toEqual(current);
+            expect(store.write).toHaveBeenCalledTimes(2);
+        } finally {
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+        }
+    });
+
+    it("publishes an address saved on a Redis Streams follower with the holder's Iroh endpoint", async () => {
+        const addressA = "https://old.example.test";
+        const addressB = "https://next.example.test";
+        const identity = "srv_testFollowerPublicAddress";
+        const canonical = "https://identity.example.test";
+        const endpoint = { endpointId: "a".repeat(64), relayUrls: ["https://relay.example.test"] };
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", identity);
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", canonical);
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        vi.stubEnv("HAPPIER_SOCKET_ADAPTER", "redis-streams");
+        vi.stubEnv("HAPPIER_HOME_IROH_HOLDER", "");
+        const store = createSimpleCacheHomeConnectionDescriptorContinuityStore();
+        const owner = await createAccount("owner");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressA } } });
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        const holderEnv = {
+            HAPPIER_SERVER_IDENTITY_ID: identity, HAPPIER_CANONICAL_SERVER_URL: canonical,
+            HAPPIER_PUBLIC_SERVER_URL: addressA, HAPPIER_SOCKET_ADAPTER: "redis-streams", HAPPIER_HOME_IROH_HOLDER: "1",
+        };
+        const resolveIrohEndpointState = () => ({ status: "active", failureReason: null, snapshot: { endpoint } }) as const;
+        const holderSocket = new SocketServer();
+        const followerSocket = new SocketServer();
+        const holderRefresh = registerHolderHomeDescriptorRefresh({
+            io: holderSocket,
+            env: holderEnv,
+            continuityStore: store,
+            resolveEnv: async () => ({ ...await readHomeConfigEnv(), HAPPIER_HOME_IROH_HOLDER: "1" }),
+            resolveIrohEndpointState,
+        });
+        const deliveries: Promise<unknown>[] = [];
+        // Replace the cross-node Redis transport only. Each receiver and publication stays real.
+        eventRouter.setIo(followerSocket, { broadcastServerSideEvent(event, payload) {
+            for (const receive of holderSocket.listeners(event)) deliveries.push(Promise.resolve(receive(payload)));
+        } });
+        try {
+            expect(holderRefresh).not.toBeNull();
+            const first = await readHomeConnectionDescriptor({
+                env: holderEnv, continuityStore: store, visibility: "authenticated", resolveIrohEndpointState,
+            });
+            expect(first).toMatchObject({ endpoints: [{ kind: "https", url: addressA }, { kind: "iroh", ...endpoint }] });
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            const follower = createTestApp("ordinary", store);
+            const probe = async () => {
+                const response = await follower.inject({ method: "GET", url: "/v1/features" });
+                expect(response.statusCode).toBe(200);
+                return response.json().homeConnectionDescriptor;
+            };
+            expect(await probe()).toEqual(first);
+
+            const saved = await post(follower, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+                { expectedRevision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressB } });
+            expect(saved.statusCode).toBe(200);
+            await Promise.all(deliveries);
+            const updated = await probe();
+            expect(updated).toMatchObject({
+                canonicalServerUrl: canonical,
+                endpoints: [{ kind: "https", url: addressB }, { kind: "iroh", ...endpoint }],
+            });
+            expect(updated.revision).toBeGreaterThan(first!.revision);
+        } finally {
+            eventRouter.clearIo();
+            holderRefresh?.close();
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            await db.simpleCache.deleteMany({ where: { key: { in: [
+                HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY,
+            ] } } });
+        }
+    });
+
+    it('applies socket producer tracing to a connected client and reloads the saved setting at startup', async () => {
+        const key = 'HAPPIER_WEB_LATENCY_TRACE';
+        const owner = await createAccount('owner');
+        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const levelEnabled = vi.spyOn(logger, 'isLevelEnabled').mockReturnValue(true);
+
+        async function withSocket(deploymentValue: string | undefined, run: (
+            app: ReturnType<typeof createTestApp>, pingAndReadTraces: () => Promise<unknown[]>,
+        ) => Promise<void>) {
+            vi.stubEnv(key, deploymentValue);
+            freezeRuntimeHomeBaseEnv(process.env);
+            await refreshAuthDiagnosticsLogsFlag();
+            const app = createTestApp();
+            const closeSocket = startSocket(app);
+            const url = await app.listen({ port: 0, host: '127.0.0.1' });
+            const client = connectSocket(url, {
+                path: '/v1/updates', transports: ['websocket'], forceNew: true, reconnection: false, autoConnect: false,
+                auth: { token: owner.token, clientType: 'user-scoped', clientPurpose: 'sync' },
+            });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    client.once('connect', resolve);
+                    client.once('connect_error', reject);
+                    client.connect();
+                });
+                await run(app, async () => {
+                    debug.mockClear();
+                    sqliteStatements.length = 0;
+                    expect(await client.emitWithAck('ping')).toEqual({});
+                    expect(sqliteStatements.filter(statement => /\bHomeSettings\b/u.test(statement))).toEqual([]);
+                    return debug.mock.calls.flatMap(([entry]) => (
+                        entry && typeof entry === 'object' && 'phase' in entry && entry.phase === 'producer.socket.ping'
+                            ? [entry] : []
+                    ));
+                });
+            } finally {
+                client.disconnect();
+                await closeSocket();
+                eventRouter.clearIo();
+                await app.close();
+                clearRuntimeHomeBaseEnv();
+                resetDiagnosticsFlagsForTests();
+            }
+        }
+
+        try {
+            await withSocket(undefined, async (app, pingAndReadTraces) => {
+                const save = async (expectedRevision: number, enabled: boolean) => {
+                    const response = await post(app, '/v1/home/settings/set', owner.token, {
+                        expectedRevision, values: { [key]: enabled },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                };
+
+                expect(await pingAndReadTraces()).toHaveLength(0);
+                await save(0, true);
+                expect(await pingAndReadTraces()).toEqual([expect.objectContaining({ requestId: expect.any(String) })]);
+                await save(1, false);
+                expect(await pingAndReadTraces()).toHaveLength(0);
+                await save(2, true);
+            });
+            await withSocket(undefined, async (_app, pingAndReadTraces) => {
+                expect(await pingAndReadTraces()).toHaveLength(1);
+            });
+            await withSocket('0', async (app, pingAndReadTraces) => {
+                const response = await post(app, '/v1/home/settings/get', owner.token, {});
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().entries).toContainEqual(expect.objectContaining({
+                    key, value: false, source: 'deployment', fixed: true,
+                }));
+                expect(await pingAndReadTraces()).toHaveLength(0);
+            });
+        } finally {
+            debug.mockRestore();
+            levelEnabled.mockRestore();
+        }
+    });
+
     it("shows a recorded certificate format separately from its deployment lock", async () => {
         const key = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
         vi.stubEnv(key, "nginx_escaped_pem");
@@ -192,6 +522,153 @@ describe("Home settings routes", () => {
             vi.unstubAllEnvs();
         }
     });
+
+    it.each(["san_email", "san_upn"] as const)("keeps newcomer admission after resetting recorded %s and reopening", async (initialSource) => {
+        for (const [key, value] of Object.entries({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+            AUTH_SIGNUP_PROVIDERS: "mtls",
+        })) vi.stubEnv(key, value);
+        const source = FEATURE_ENV_KEYS.authMtlsIdentitySource;
+        vi.stubEnv(source, undefined);
+        const deployment = { ...process.env };
+        const owner = await createAccount("owner");
+        const app = createTestApp("certificate_gateway");
+        const write = (payload: Record<string, unknown>) => post(app, "/v1/home/settings/set", owner.token, payload);
+        expect((await write({ expectedRevision: 0, values: { [source]: initialSource } })).statusCode).toBe(200);
+        const member = await createAccount("member");
+        const email = "returning@example.test";
+        const upn = "returning@directory.example.test";
+        const evidence = readForwardedIdentity(email, upn);
+        await db.accountIdentity.create({ data: {
+            accountId: member.accountId, provider: "mtls", profile: evidence.profile,
+            providerUserId: initialSource === "san_upn" ? upn : email,
+        } });
+
+        const reset = { expectedRevision: 1, values: { [source]: null } };
+        if (initialSource === "san_upn") {
+            const response = await write(reset);
+            expect(response.statusCode, response.body).toBe(409);
+            const review = HomeMtlsMappingReviewV1Schema.parse(response.json());
+            expect(review.impact.items).toMatchObject([{ accountId: member.accountId, status: "automatic" }]);
+            expect(review.confirmation).not.toBeNull();
+            expect((await write({ ...reset, mtlsMappingConfirmation: review.confirmation })).statusCode).toBe(200);
+        } else {
+            vi.stubEnv(source, "san_email");
+            const lockedReset = await write(reset);
+            expect(lockedReset.statusCode, lockedReset.body).toBe(400);
+            expect(lockedReset.json()).toMatchObject({ key: source, reason: "not_home_editable" });
+            vi.stubEnv(source, undefined);
+            const unchanged = await write(reset);
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+        }
+
+        await app.close();
+        const startup = buildStartupHomeEnv({
+            env: deployment, stored: await readStoredHomeSettingsForStartup(), registry: SERVER_CONFIG_REGISTRY, now: new Date(),
+        });
+        freezeRuntimeHomeBaseEnv(startup.env);
+        const restarted = createTestApp("certificate_gateway");
+        registerMtlsAuthRoutes(restarted);
+        const enter = (subjectEmail: string, subjectUpn: string, provisionPlain?: true) => restarted.inject({
+            method: "POST", url: "/v1/auth/mtls", remoteAddress: "192.0.2.10",
+            headers: { "x-happier-client-cert-email": subjectEmail, "x-happier-client-cert-upn": subjectUpn },
+            payload: { provisionPlain },
+        });
+        try {
+            expect((await enter(email, upn)).statusCode).toBe(200);
+            const newcomer = await enter("newcomer@example.test", "newcomer@directory.example.test");
+            expect(newcomer.json()).toEqual({ error: "keyed-authentication-required" });
+            const provisioned = await enter("newcomer@example.test", "newcomer@directory.example.test", true);
+            expect(provisioned.statusCode, provisioned.body).toBe(200);
+            expect(await db.accountIdentity.findUnique({
+                where: { provider_providerUserId: { provider: "mtls", providerUserId: email } },
+                select: { accountId: true },
+            })).toEqual({ accountId: member.accountId });
+        } finally {
+            clearRuntimeHomeBaseEnv();
+        }
+    });
+
+    it.each([2, 20, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 + 1, 1001])("reviews %i linked people in one request and reapplies the review on Save", async (people) => {
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        const write = (payload: Record<string, unknown>) => post(app, "/v1/home/settings/set", owner.token, payload);
+        expect((await write({ expectedRevision: 0, values: { [key]: "san_email" } })).statusCode).toBe(200);
+        const accounts = Array.from({ length: people }, (_, index) => ({
+            id: `review-person-${index}`, encryptionMode: "plain", publicKey: `review-key-${index}`, name: `Person ${index}`,
+        }));
+        for (const data of portableQueryChunks({ values: accounts, bindingsPerValue: 4 })) {
+            await db.account.createMany({ data: [...data] });
+        }
+        const links = accounts.map(({ id }, index) => ({
+            accountId: id, provider: "mtls",
+            ...readForwardedIdentity(`person-${index}@example.test`, `person-${index}@directory.example.test`),
+        }));
+        for (const data of portableQueryChunks({ values: links, bindingsPerValue: 12 })) {
+            await db.accountIdentity.createMany({ data: [...data] });
+        }
+
+        const measure = async (payload: Record<string, unknown>) => {
+            sqliteStatements.length = 0;
+            let identityRows = 0;
+            let accountRows = 0;
+            let labelRows = 0;
+            const stop = observeSqliteRequests({ after: (request, result) => {
+                if (request.action !== "findMany" || !Array.isArray(result)) return;
+                if (request.model === "AccountIdentity") identityRows += result.length;
+                if (request.model === "Account") {
+                    accountRows += result.length;
+                    if (selectsField(request, "name")) labelRows += result.length;
+                }
+            } });
+            try {
+                const response = await write(payload);
+                return { response, cost: { statements: sqliteStatements.length, identityRows, accountRows, labelRows } };
+            } finally { stop(); }
+        };
+
+        const draft = { expectedRevision: 1, values: { [key]: "san_upn" } };
+        const first = await measure(draft);
+        expect(first.response.statusCode).toBe(409);
+        const review = HomeMtlsMappingReviewV1Schema.parse(first.response.json());
+        const firstPageCount = HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+        const second = people > firstPageCount
+            ? await measure({ ...draft, mtlsMappingCursor: review.impact.items[firstPageCount - 1]!.accountId })
+            : null;
+        const sameValue = await measure({ expectedRevision: 1, values: { [key]: "san_email" } });
+        const save = await measure({ ...draft, mtlsMappingConfirmation: review.confirmation });
+        process.stderr.write(`Certificate review cost ${JSON.stringify({
+            people, first: first.cost, second: second?.cost, sameValue: sameValue.cost, save: save.cost,
+        })}\n`);
+
+        expect(first.cost.labelRows).toBe(review.impact.items.length);
+        if (second) {
+            expect(second.response.statusCode).toBe(409);
+            const nextReview = HomeMtlsMappingReviewV1Schema.parse(second.response.json());
+            expect(nextReview.impact.items).toEqual(review.impact.items.slice(firstPageCount, firstPageCount * 2));
+            expect(nextReview.confirmation).toBe(review.confirmation);
+            expect(second.cost.labelRows).toBe(nextReview.impact.items.length);
+        }
+        expect(sameValue.response.statusCode).toBe(200);
+        expect(sameValue.cost.identityRows).toBe(0);
+        expect(sameValue.cost.labelRows).toBe(0);
+        expect(review.impact.items).toHaveLength(people);
+        expect(review.impact.items.find(({ accountId }) => accountId === "review-person-0")).toEqual({
+            accountId: "review-person-0", displayName: "Person 0", status: "automatic", reason: null,
+        });
+        expect(review.impact.nextCursor).toBeNull();
+        expect(review.impact.counts).toEqual({ automatic: people, needsAttention: 0, blocked: 0 });
+        expect(save.response.statusCode).toBe(200);
+        expect(await db.accountIdentity.count({ where: { provider: "mtls", providerUserId: { endsWith: "@directory.example.test" } } })).toBe(people);
+    }, 60_000);
 
     it("reviews and rebinds a certificate identity rule change with existing certificate links", async () => {
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
@@ -580,6 +1057,32 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         }
     });
 
+    it("reports an unmatched certificate as ineligible until the inherited mapping is reviewed", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "plaintext_only");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        try {
+            const owner = await createAccount("owner");
+            await db.accountIdentity.create({ data: {
+                accountId: owner.accountId, provider: "mtls", providerUserId: "bob@example.test",
+                profile: { email: "bob@example.test" },
+            } });
+            const result = await createTestApp("certificate_gateway").inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: { authorization: `Bearer ${owner.token}`, "x-happier-client-cert-email": "alice@example.test" },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            });
+            expect(result.statusCode).toBe(200);
+            expect(result.json()).toEqual({ status: "unavailable", reason: "not_eligible" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("says what a good certificate still lacks: an account, or the key of an encrypted one", async () => {
         vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
         try {
@@ -753,6 +1256,27 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         expect(body.message).toContain(collectionMaxAccountRows);
     });
 
+    it('identifies the Home setting when a provider offer URL is invalid', async () => {
+        const key = 'HAPPIER_PROVIDER_OFFERS__CONFIG';
+        vi.stubEnv(key, '');
+        const app = createTestApp();
+        const owner = await createAccount('owner');
+        const submit = (expectedRevision: number, url: string) => post(app, '/v1/home/settings/set', owner.token, {
+            expectedRevision,
+            values: {},
+            secrets: { [key]: { replace: JSON.stringify({ v: 1, offers: [{
+                pluginId: 'happier.machine.example', descriptorId: 'account', kind: 'affiliate',
+                url, audience: 'all', platformModes: ['web'],
+                approvedAt: '2020-01-01T00:00:00.000Z', validUntil: '2099-01-01T00:00:00.000Z',
+            }] }) } },
+        });
+        const saved = await submit(0, 'https://example.test/offer');
+        expect(saved.statusCode, saved.body).toBe(200);
+        const invalid = await submit(saved.json().revision, 'example.test/offer');
+        expect(invalid.statusCode, invalid.body).toBe(400);
+        expect(invalid.json()).toMatchObject({ error: 'home_settings_invalid', key });
+    });
+
     it('reserves the commerce config for its owners and still saves unrelated Home settings', async () => {
         vi.stubEnv('HAPPIER_PLANS__CONFIG', '');
         try {
@@ -809,6 +1333,48 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             const waiting = HomePlansEditorReadV1Schema.parse(scheduled.json());
             expect(waiting.scheduled?.fields.find(field => field.path === path)?.effectiveValue)
                 .toBe(SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
+        } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('restores the pin ceiling immediately after saving No limit', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const subscriber = await createAccount('member');
+            await db.account.update({ where: { id: subscriber.accountId }, data: { plan: 'pro', planSource: 'manual' } });
+            const path = 'plans.pro.limits.pinnedSessions';
+            const editPins = (action: 'apply' | 'preview', value: number | null, expectedRevision?: number) =>
+                post(app, `/v1/home/plans/editor/${action}`, owner.token, {
+                    changes: [{ path, value }], ...(expectedRevision !== undefined && { expectedRevision }),
+                });
+            const ceiling = SESSION_ORGANIZATION_MAX_PINNED_SESSIONS;
+            const unlimited = await editPins('apply', null, 0);
+            expect(unlimited.statusCode, unlimited.body).toBe(200);
+            const active = HomePlansEditorReadV1Schema.parse(unlimited.json());
+            expect(active.fields.find(field => field.path === path)).toMatchObject({ overrideValue: null });
+
+            const preview = await editPins('preview', ceiling);
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect.soft(HomePlansEditorPreviewV1Schema.parse(preview.json()).impact)
+                .toMatchObject({ status: 'ok', affectedAccounts: 0, plans: [] });
+            const restored = await editPins('apply', ceiling, active.revision);
+            expect.soft(restored.statusCode, restored.body).toBe(200);
+
+            const lower = await editPins('preview', ceiling - 1);
+            expect(lower.statusCode, lower.body).toBe(200);
+            expect(HomePlansEditorPreviewV1Schema.parse(lower.json()).impact).toMatchObject({
+                status: 'ok', affectedAccounts: 1, plans: [{ planId: 'pro', changedLimits: ['pinnedSessions'] }],
+            });
+            const revision = restored.statusCode === 200
+                ? HomePlansEditorReadV1Schema.parse(restored.json()).revision : active.revision;
+            if (restored.statusCode === 200) {
+                expect(HomePlansEditorReadV1Schema.parse(restored.json()).fields.find(field => field.path === path))
+                    .toMatchObject({ overrideValue: ceiling });
+            }
+            const refused = await editPins('apply', ceiling - 1, revision);
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toEqual({ error: 'plan_lowering_notice_required' });
         } finally { vi.unstubAllEnvs(); }
     });
 
@@ -1142,11 +1708,11 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         expect(saved.statusCode).toBe(200);
         expect(saved.body).not.toContain(PASSWORD);
 
-        const test = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@home.test" });
+        const test = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@bücher.test" });
         expect(test.statusCode).toBe(200);
         expect(test.json()).toEqual({ status: "sent" });
         expect(sent.map(({ password, ...message }) => ({ ...message, usedStoredPassword: password === PASSWORD })))
-            .toEqual([{ kind: "mail_delivery_test", to: "owner@home.test", usedStoredPassword: true, host: "smtp.home.test" }]);
+            .toEqual([{ kind: "mail_delivery_test", to: "owner@xn--bcher-kva.test", usedStoredPassword: true, host: "smtp.home.test" }]);
 
         const readiness = await post(app, "/v1/home/mail-delivery/get", admin.token, {});
         expect(readiness.json()).toMatchObject({ transportConfigured: true, passwordUnreadable: false });
@@ -1288,6 +1854,119 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             expect.objectContaining({ action: 'machine.infrastructure_action', target: expect.objectContaining({ kind: 'machine', id: own.id }) }),
         ]);
         expect((await post(app, path, member.token, { targetId: foreign.id })).statusCode).toBe(403);
+    });
+
+    async function linkGitHub(accountId: string, providerLogin: string, eligibilityStatus: "eligible" | "ineligible") {
+        await db.accountIdentity.create({ data: { accountId, provider: "github", providerUserId: accountId, providerLogin, profile: {},
+            token: encryptString(["user", accountId, "github", "token"], "member-token"), eligibilityStatus, eligibilityCheckedAt: new Date() } });
+    }
+
+    // The socket layer of a running Server registers this; it forgets earlier sign-in answers.
+    const forgetSignInAnswersOnChange = () => registerSignInPolicyEviction({
+        sockets: () => [], onSignInPolicyChange: listener => eventRouter.onSignInPolicyChange(listener) });
+
+    it.each([
+        { stored: "eligible", reopened: "unknown", member: false, before: 200, after: 403 },
+        { stored: "ineligible", reopened: "ineligible", member: true, before: 403, after: 200 },
+    ] as const)("asks GitHub again after the way of checking changes, about the deployment's organizations (stored $stored)", async ({ stored, reopened, member, before, after }) => {
+        vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "github");
+        vi.stubEnv("AUTH_GITHUB_ALLOWED_ORGS", "acme");
+        vi.stubEnv("AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE", undefined);
+        vi.stubEnv("AUTH_OFFBOARDING_ENABLED", "0");
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        await linkGitHub(owner.accountId, "home-owner", "eligible");
+        await linkGitHub(admin.accountId, "octocat", stored);
+        const release = forgetSignInAnswersOnChange();
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes("octocat")) asked.push(url);
+            return new Response(null, { status: member || !url.includes("octocat") ? 204 : 404 });
+        });
+        try {
+            const read = async () => (await post(app, "/v1/home/settings/get", admin.token, {})).statusCode;
+            expect(await read()).toBe(before);
+            expect(asked).toEqual([]);
+
+            const saved = await post(app, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 0, values: { AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token" },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            // Organizations are still required, so a refusal stands until GitHub answers.
+            expect(await db.accountIdentity.findFirst({ where: { accountId: admin.accountId } })).toMatchObject({ eligibilityStatus: reopened, eligibilityCheckedAt: null });
+            expect(await read()).toBe(after);
+            expect(asked).toEqual([expect.stringContaining("/orgs/acme/")]);
+        } finally {
+            release();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("keeps the stored GitHub answers when the GitHub App that would check waits for a restart", async () => {
+        vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "github");
+        vi.stubEnv("AUTH_GITHUB_ALLOWED_ORGS", "acme");
+        vi.stubEnv("AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE", undefined);
+        vi.stubEnv("AUTH_OFFBOARDING_ENABLED", "0");
+        for (const key of ["AUTH_GITHUB_APP_ID", "AUTH_GITHUB_APP_PRIVATE_KEY", "AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG"]) vi.stubEnv(key, undefined);
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token" } } });
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const refused = await createAccount("member");
+        await linkGitHub(owner.accountId, "home-owner", "eligible");
+        await linkGitHub(refused.accountId, "octocat", "ineligible");
+        const answers = () => db.accountIdentity.findMany({ orderBy: { providerLogin: "asc" },
+            select: { providerLogin: true, eligibilityStatus: true, eligibilityCheckedAt: true, eligibilityNextCheckAt: true } });
+        const before = await answers();
+        const release = forgetSignInAnswersOnChange();
+        try {
+            const saved = await post(app, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 1, values: { AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "github_app" },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect((await post(app, "/v1/home/settings/get", owner.token, {})).statusCode).toBe(200);
+            expect(await answers()).toEqual(before);
+        } finally {
+            release();
+        }
+    });
+
+    it.each(["0", "1"])("lets the owner back in after the restart when organizations and the GitHub App are saved together (regular checks %s)", async regularChecks => {
+        vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "github");
+        vi.stubEnv("AUTH_OFFBOARDING_ENABLED", regularChecks);
+        vi.stubEnv("AUTH_OFFBOARDING_INTERVAL_SECONDS", "86400");
+        for (const key of ["AUTH_GITHUB_ALLOWED_ORGS", "AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE", "AUTH_GITHUB_APP_ID", "AUTH_GITHUB_APP_PRIVATE_KEY", "AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG"]) vi.stubEnv(key, undefined);
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const outsider = await createAccount("admin");
+        await linkGitHub(owner.accountId, "home-owner", "eligible");
+        await linkGitHub(outsider.accountId, "octocat", "eligible");
+        const release = forgetSignInAnswersOnChange();
+        vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+            const url = input instanceof Request ? input.url : String(input);
+            if (url.includes("/access_tokens")) return Response.json({ token: "installation-token" }, { status: 201 });
+            return url.endsWith("/orgs/acme/members/home-owner") ? new Response(null, { status: 204 }) : Response.json({ message: "Not Found" }, { status: 404 });
+        });
+        const read = async () => [(await post(app, "/v1/home/settings/get", owner.token, {})).statusCode, (await post(app, "/v1/home/settings/get", outsider.token, {})).statusCode];
+        try {
+            const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+            const saved = await post(app, "/v1/home/settings/set", owner.token, { expectedRevision: 0,
+                values: { AUTH_GITHUB_ALLOWED_ORGS: ["acme"], AUTH_GITHUB_APP_ID: "42", AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG: "acme=7" },
+                secrets: { AUTH_GITHUB_APP_PRIVATE_KEY: { replace: privateKey } } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await read()).toEqual([403, 403]);
+
+            // The next start loads the App and remembers no earlier answer.
+            applyStartupHomeEnvToProcess(await loadStartupHomeEnv({ env: process.env, readStored: readStoredHomeSettingsForStartup, log: () => {} }), process.env);
+            eventRouter.announceSignInPolicyChange();
+            expect(await read()).toEqual([200, 403]);
+        } finally {
+            release();
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            await loadStartupHomeEnv({ env: process.env, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
+        }
     });
 
     it("records role changes in the audit trail about the person", async () => {

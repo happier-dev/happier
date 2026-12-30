@@ -7,6 +7,7 @@ import {
   MAX_COMPOSER_ATTACHMENT_INSTANCES_V1,
   SessionMediaMessageMetaV1Schema,
 } from '@happier-dev/protocol';
+import { buildComposerExpressionAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import {
   SessionStructuredInputAdmissionError,
@@ -141,6 +142,18 @@ describe('admitSessionStructuredInputV1', () => {
     })).toThrow(expect.objectContaining({
       code: 'session_structured_input_attachment_preparation_incomplete',
     }));
+  });
+
+  it('admits two authored occurrences of the same custom emoji', () => {
+    const emoji = { kind: 'pack_asset', packId: 'company', assetId: 'ship', version: '2', label: 'Ship' } as const;
+    const attachments = ['first-emoji', 'second-emoji'].map(id =>
+      buildComposerExpressionAttachmentV1(emoji, id, 'Emoji', 'emoji'));
+    const admitted = admitSessionStructuredInputV1({
+      text: '',
+      meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: attachments } },
+      preparedComposerAttachments: attachments,
+    });
+    expect(admitted.structuredInput?.composerAttachments).toEqual(attachments);
   });
 
   it('rejects duplicate attachment semantic identities before they can bypass document upsert semantics', () => {

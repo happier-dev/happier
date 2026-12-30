@@ -91,6 +91,16 @@ test('web bundle readers share bytes until the next revision, and failures can r
         assert.match((await request('&runModule=false')).body, /stormValue\s*=\s*2/);
         assert.equal(written.at(-1), written.at(-3), 'late completion cannot replace the newest revision bytes');
         assert.equal(constructions, 5);
+
+        const current = await request('&variant=new');
+        assert.match(current.body, /stormValue\s*=\s*2/);
+        assert.match(current.body, /variant=new/);
+        assert.equal(constructions, 6);
+        const previous = await request('&runModule=false');
+        assert.match(previous.body, /stormValue\s*=\s*2/);
+        assert.equal(constructions, 7, 'a superseded serializer variant is released even without an edit');
+        assert.equal((await request('&runModule=false')).body, previous.body);
+        assert.equal(constructions, 7, 'the current variant still shares the completed response');
     } finally {
         if (http) await new Promise(resolve => http.close(resolve));
         if (metro) await metro.end();

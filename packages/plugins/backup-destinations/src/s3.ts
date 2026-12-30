@@ -1,5 +1,5 @@
 import { BackupDestinationCredentialBindingV1ProtocolSchema, type BackupDestinationContributionV1, type BackupDestinationOpenV1 } from '@happier-dev/plugin-sdk';
-import { assertDestinationOwnershipPrefix, assertExactDestinationPrefix } from './transports.js';
+import { assertDestinationOwnershipPrefix, ExactDestinationPrefixSchema } from './transports.js';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
@@ -21,7 +21,7 @@ export type S3DestinationConfig = {
 export const S3DestinationConfigSchema = defineProtocolObject({
   endpoint: defineProtocolString({ minLength: 1, pattern: '^https?://[^\\s/?#@\\\\]+/?$' }),
   bucket: defineProtocolString({ minLength: 1, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$' }),
-  prefix: defineProtocolString(),
+  prefix: ExactDestinationPrefixSchema,
   region: defineProtocolString({ minLength: 1 }).optional(),
   addressing: defineProtocolUnion([
     defineProtocolLiteral(S3_DESTINATION_ADDRESSING_OPTIONS[0].value),
@@ -86,9 +86,6 @@ export function prepareS3Destination(
     || endpoint.search || endpoint.hash || endpoint.pathname !== '/') {
     invalid('endpoint', 'The storage endpoint must contain only its protocol, host and port.');
   }
-  // restic v0.19.1 internal/backend/s3/config.go uses path.Clean(prefix).
-  // Reject identity-changing inputs rather than silently select another prefix.
-  assertExactDestinationPrefix(config.prefix, 'prefix');
   assertDestinationOwnershipPrefix(ownershipPrefix);
   const repositoryPrefix = [config.prefix, ownershipPrefix].filter(Boolean).join('/');
   const prefix = repositoryPrefix.split('/').map(encodeURIComponent).join('/');

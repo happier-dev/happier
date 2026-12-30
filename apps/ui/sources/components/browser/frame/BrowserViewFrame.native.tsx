@@ -20,7 +20,9 @@ export function BrowserViewFrame(props: Readonly<{
                     originWhitelist={props.engine.originWhitelist}
                     javaScriptEnabled={props.engine.javaScriptEnabled}
                     mixedContentMode={props.engine.mixedContentMode}
+                    onFirstPicture={props.engine.onFirstPicture}
                     onLoadStart={props.engine.onLoadStart}
+                    onLoad={props.engine.onLoad}
                     onLoadEnd={props.engine.onLoadEnd}
                     onError={props.engine.onError}
                     onNavigationStateChange={props.engine.onNavigationStateChange}

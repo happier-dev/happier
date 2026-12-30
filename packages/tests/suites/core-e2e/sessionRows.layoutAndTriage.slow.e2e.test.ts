@@ -1,12 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 import { SESSION_ATTENTION_CHANGED } from '@happier-dev/protocol/sessions/organization/standings';
 
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { getOrCreateSessionByTag } from '../../../../apps/cli/src/session/transport/http/sessionCreation';
 import { executeSessionTriage } from '../../../../apps/ui/sources/components/sessions/actions/sessionTriage';
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'session-row-layout' });
@@ -22,8 +24,15 @@ it('keeps the UI and CLI layout in sync and applies only the selected triage eff
     let ui: Awaited<ReturnType<typeof connectUiSignedInActionClient>> | undefined;
     try {
         const account = await fixture.createAccount('session-row-layout-owner');
-        const machine = await fixture.enrollDaemon(account);
-        const { sessionId } = await createSession(fixture.server.baseUrl, account.auth.token);
+        const machine = await fixture.enrollDaemon(account, { recoverMachineContentRoot: true });
+        const { session } = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () => getOrCreateSessionByTag({
+            credentials: account.credentials,
+            tag: randomUUID(),
+            launchMachineId: machine.target.machineId,
+            metadata: { path: machine.workspaceDir, host: 'session-row-layout', machineId: machine.target.machineId },
+            agentState: null,
+        }));
+        const sessionId = session.id;
         const anchor = 'appearance.collectionDisplay';
         const query = { query: 'collection display' };
         const discovered = { ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ anchor, readable: true, writable: true })]) } };

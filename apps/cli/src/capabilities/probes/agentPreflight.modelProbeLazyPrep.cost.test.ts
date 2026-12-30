@@ -1161,12 +1161,10 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
                 },
             });
             expect(lifecycleEvents).toEqual(['launch:dispose:throw', 'home:release']);
-            const okLoggedErrors = warnSpy.mock.calls
-                .filter(([message]) => String(message).includes('Shared model probe cleanup failed'))
-                .map(([, details]) => (details as { error?: unknown } | undefined)?.error);
-            expect(okLoggedErrors).toHaveLength(1);
-            expect(okLoggedErrors[0]).toBeInstanceOf(AggregateError);
-            expect((okLoggedErrors[0] as AggregateError).errors.map(err => (err as Error).message)).toContain('launch-dispose-boom');
+            expect(warnSpy).toHaveBeenCalledWith(
+                '[agent-preflight] Retained catalog cleanup failed',
+                { count: 1 },
+            );
 
             // Case 2: Typed refusal (account_unverified) MUST ALSO survive launch cleanup failure without being replaced.
             lifecycleEvents.length = 0;
@@ -1188,12 +1186,10 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
                 },
             });
             expect(lifecycleEvents).toEqual(['launch:dispose:throw', 'home:release']);
-            const refusalLoggedErrors = warnSpy.mock.calls
-                .filter(([message]) => String(message).includes('Shared model probe cleanup failed'))
-                .map(([, details]) => (details as { error?: unknown } | undefined)?.error);
-            expect(refusalLoggedErrors).toHaveLength(1);
-            expect(refusalLoggedErrors[0]).toBeInstanceOf(AggregateError);
-            expect((refusalLoggedErrors[0] as AggregateError).errors.map(err => (err as Error).message)).toContain('launch-dispose-boom');
+            expect(warnSpy).toHaveBeenCalledWith(
+                '[agent-preflight] Retained catalog cleanup failed',
+                { count: 1 },
+            );
         } finally {
             await fixture.dispose();
         }

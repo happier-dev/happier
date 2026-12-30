@@ -132,6 +132,8 @@ export async function addTeamMember(params: Readonly<{
     historyAccess: SessionHistoryAccessV1;
     /** Only where the seat's price was shown to the billing owner beside the press. */
     approveSeat?: boolean;
+    renewalShown?: boolean;
+    purchaseShown?: string;
     /**
      * Receives the created membership once a deferred approval executes. The
      * membership id exists only in this answer and is what the `all_existing`
@@ -162,7 +164,7 @@ export async function addTeamMember(params: Readonly<{
             accountId: params.accountId,
             role: params.role,
             historyAccess: params.historyAccess,
-            ...(params.approveSeat ? { approveSeat: true as const } : {}),
+            ...(params.approveSeat ? { approveSeat: true as const, renewalShown: params.renewalShown, purchaseShown: params.purchaseShown } : {}),
         },
         parse: (value) => TeamMemberMutationResultV1Schema.parse(value),
         ...(onApprovalSucceeded || onApprovalSeatPending
@@ -231,6 +233,8 @@ export function setTeamMemberRole(params: Readonly<{
     membershipId: string;
     role: TeamRoleV1;
     approveSeat?: boolean;
+    renewalShown?: boolean;
+    purchaseShown?: string;
 }> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
     return seatableMembershipTransition({
         scope: params.scope,
@@ -243,7 +247,7 @@ export function setTeamMemberRole(params: Readonly<{
             teamId: params.address.teamId,
             membershipId: params.membershipId,
             role: params.role,
-            ...(params.approveSeat ? { approveSeat: true } : {}),
+            ...(params.approveSeat ? { approveSeat: true, renewalShown: params.renewalShown, purchaseShown: params.purchaseShown } : {}),
         },
     });
 }
@@ -294,6 +298,8 @@ export function reactivateTeamMember(params: Readonly<{
     address: TeamAddress;
     membershipId: string;
     approveSeat?: boolean;
+    renewalShown?: boolean;
+    purchaseShown?: string;
 }> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
     return seatableMembershipTransition({
         scope: params.scope,
@@ -305,7 +311,7 @@ export function reactivateTeamMember(params: Readonly<{
             v: 1,
             teamId: params.address.teamId,
             membershipId: params.membershipId,
-            ...(params.approveSeat ? { approveSeat: true } : {}),
+            ...(params.approveSeat ? { approveSeat: true, renewalShown: params.renewalShown, purchaseShown: params.purchaseShown } : {}),
         },
     });
 }
@@ -339,7 +345,7 @@ export async function leaveTeam(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     onSucceeded?: () => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: (code: string, refusal?: ActionExecuteFailure) => void;
 }>): Promise<TeamMemberOutcome<TeamMemberRemoveResultV1>> {
     const publish = async () => {
         fireAndForget(Promise.all([
@@ -356,9 +362,7 @@ export async function leaveTeam(params: Readonly<{
         actionId: 'teams.members.leave',
         input: { v: 1, teamId: params.address.teamId },
         parse: (value) => TeamMemberRemoveResultV1Schema.parse(value),
-        onApprovalSucceeded: async () => {
-            await publish();
-        },
+        onApprovalSucceeded: publish,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
     });
     if (outcome.kind === 'failed') return failed(outcome.failure);

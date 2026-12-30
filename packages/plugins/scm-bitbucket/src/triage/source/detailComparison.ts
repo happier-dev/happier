@@ -4,7 +4,9 @@ import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projectio
 
 import { BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../bitbucketContracts.js';
 import { walkBitbucketCollection } from '../collection.js';
-import { readExactBitbucketCommit } from '../commitRevision.js';
+import { readExactBitbucketCommit, withExactBitbucketCommits } from '../commitRevision.js';
+import type { BitbucketPullRequestEntry } from '../entries.js';
+import { readBitbucketCommitOid } from '../identity.js';
 import { projectBitbucketDiffstatRows, BITBUCKET_DETAIL_BOUNDS_V1 } from '../detail/projection.js';
 import { readBitbucketMergeBase, readBitbucketRawDiff } from '../detail/reads.js';
 import { BITBUCKET_DIFFSTAT_PAGE_LENGTH_V1, buildBitbucketRepositoryTopicDiffUrl } from '../detail/routes.js';
@@ -37,29 +39,39 @@ function patchByPath(text: string): ReadonlyMap<string, string> {
 /** The existing detail Action also serves the admitted, immutable comparison consumed by SCM capture. */
 export async function readBitbucketComparison(
   admitted: Extract<BitbucketAdmittedInvocation, { ok: true }>,
-  selection: Revision | 'head',
+  selection: Revision | true | 'head',
   signal: AbortSignal | undefined,
 ): Promise<BitbucketDiffResultV1> {
   const { route, client } = admitted;
   const locator = { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: route.repositoryKey,
     number: Number(route.entryId) };
   const dependencies = { client, ...(signal ? { signal } : {}) };
-  if (selection === 'head') {
-    const exact = await getBitbucketPullRequest({ ...route, ...dependencies });
-    if (exact.kind === 'unresolved') return { kind: 'unavailable', failure: toTriageSourceFailure(exact.failure) };
-    const source = exact.entry.source;
-    const repository = source?.repository?.repositoryKey;
-    const revision = source?.commitHash;
-    const headOid = repository && revision ? await readExactBitbucketCommit(client, repository, revision, signal) : null;
-    return headOid ? { kind: 'pullRequestHead', locator, headOid } : unavailable('comparison-head-unavailable');
+  let entry: BitbucketPullRequestEntry;
+  let revision: Revision;
+  if (selection === true || selection === 'head') {
+    const current = await getBitbucketPullRequest({ ...route, ...dependencies });
+    if (current.kind === 'unresolved') return { kind: 'unavailable', failure: toTriageSourceFailure(current.failure) };
+    if (selection === 'head') {
+      const repository = current.entry.source?.repository?.repositoryKey;
+      const head = current.entry.source?.commitHash;
+      const headOid = repository && head ? await readExactBitbucketCommit(client, repository, head, signal) : null;
+      return headOid ? { kind: 'pullRequestHead', locator, headOid } : unavailable('comparison-head-unavailable');
+    }
+    entry = await withExactBitbucketCommits(client, current.entry, signal);
+    const baseOid = readBitbucketCommitOid(entry.destination?.commitHash);
+    const headOid = readBitbucketCommitOid(entry.source?.commitHash);
+    if (!baseOid || !headOid) return unavailable('comparison-revisions-invalid');
+    revision = { baseOid, headOid };
+  } else {
+    const authorized = await readAuthorizedBitbucketReview(admitted,
+      { baseSha: selection.baseOid, headSha: selection.headOid, nativeRevision: selection.headOid, pinnedOccurrence: true }, signal);
+    if (authorized.kind !== 'authorized') {
+      return authorized.failure ? { kind: 'unavailable', failure: authorized.failure } : unavailable('comparison-revision-moved');
+    }
+    entry = authorized.entry;
+    revision = selection;
   }
-
-  const { baseOid, headOid } = selection;
-  const authorized = await readAuthorizedBitbucketReview(admitted,
-    { baseSha: baseOid, headSha: headOid, nativeRevision: headOid, pinnedOccurrence: true }, signal);
-  if (authorized.kind !== 'authorized') {
-    return authorized.failure ? { kind: 'unavailable', failure: authorized.failure } : unavailable('comparison-revision-moved');
-  }
+  const { baseOid, headOid } = revision;
   const revisions = { baseRevision: baseOid, headRevision: headOid };
   const diffstatUrl = buildBitbucketRepositoryTopicDiffUrl(route, revisions, 'diffstat');
   if (!diffstatUrl) return unavailable('comparison-revisions-invalid');
@@ -92,7 +104,7 @@ export async function readBitbucketComparison(
     ...(incompleteContent ? ['provider_patch_missing'] : []),
   ];
   const comparison: ScmPullRequestChangedFilesPageV1['comparison'] = {
-    locator, title: authorized.entry.title, ...(authorized.entry.webUrl ? { url: authorized.entry.webUrl } : {}),
+    locator, title: entry.title, ...(entry.webUrl ? { url: entry.webUrl } : {}),
     beforeOid: basis.value, baseOid, headOid, freshness: 'current',
     totalFileCount: inventory.complete ? inventory.items.length : null, enumeratedFileCount: rows.length,
     inventory: incompleteInventory ? 'incomplete' : 'complete', content: incompleteContent ? 'incomplete' : 'complete', reasons,

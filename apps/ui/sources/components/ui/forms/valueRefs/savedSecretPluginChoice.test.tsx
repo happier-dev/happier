@@ -3,12 +3,18 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { resetSavedSecretCatalogEngineForTests, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resetSavedSecretCatalogSnapshotsForTests, resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { act } from 'react-test-renderer';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -40,12 +46,22 @@ const { SavedSecretChoiceList } = await import('@happier-dev/plugin-ui/component
 const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../../packages/plugin-ui/src/presentationHost/context');
 const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { SavedSecretReferenceChoice } = await import('./SavedSecretPickerModal');
+const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+const { Modal } = await import('@/modal');
+const focusedUrl = 'https://picker-focused.test';
+
+function presentationHost(lifetime: ServerAccountScopeLifetime | null = captureActiveServerAccountScopeLifetime()) {
+    return createMountedPluginUiPresentationHost(undefined, {
+        automations: { accountLifetime: lifetime, target: { kind: 'app' }, isCurrent: () => lifetime?.isCurrent() ?? true },
+    });
+}
 let home: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 
 beforeEach(async () => {
     resetSavedSecretCatalogEngineForTests();
     resetSavedSecretCatalogSnapshotsForTests();
-    home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+    home = await createSecretSettingsTestHarness({ serverUrl: focusedUrl, settings: settingsParse({ secrets: [] }) });
     await refreshSavedSecretCatalog(home.scope);
 });
 afterEach(async () => {
@@ -57,9 +73,59 @@ afterEach(async () => {
 });
 
 describe('plugin saved-secret choice', () => {
+    it('lists and selects keys from the mounted Home and opens Connect there', async () => {
+        const { entry: focusedEntry } = await home!.addOwnerResource('plain', 'focused-key');
+        await refreshSavedSecretCatalog(home!.scope, { includeMaterial: false });
+        const homes = createHomeGovernanceHarness();
+        const openedUrl = 'https://picker-opened.test';
+        try {
+            const serverId = await homes.addHome({ name: 'Database Home', serverUrl: openedUrl, accountId: 'account-b',
+                currentAccount: true, teamsEnabled: true, active: false });
+            const openedEntry = { ...focusedEntry, ref: 'happier:shared-secret:v1:opened-key', name: 'Database key', ownerAccountId: 'account-b' };
+            homes.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: [openedEntry] } });
+            setRuntimeFetch((input, init) => new URL(String(input)).origin === focusedUrl
+                ? home!.request(input, init) : homes.request(input, init));
+            const resolution = await resolveServerCredentialAccountScope(serverId);
+            if (resolution.kind !== 'bound') throw new Error(`Could not bind Database Home: ${resolution.kind}`);
+            const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+            const onSelect = vi.fn();
+            const screen = await renderScreen(
+                <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}>
+                    <PluginUiPresentationHostProviderInternal host={presentationHost(lifetime)}>
+                        <SavedSecretChoiceList testIDPrefix="open-login" selectedRef={null} onConnect={vi.fn()} />
+                        <SavedSecretChoiceList testIDPrefix="inline-login" selectedRef={null} onSelect={onSelect} />
+                    </PluginUiPresentationHostProviderInternal>
+                </HappierUiEnvironmentProvider>,
+            );
+            try {
+                await screen.pressByTestIdAsync('open-login-open');
+                expect.soft(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+                    props: expect.objectContaining({ request: expect.objectContaining({ scope: lifetime.scope }) }),
+                }));
+                await vi.waitFor(() => expect(screen.findByTestId(`inline-login:saved:${openedEntry.ref}`)).not.toBeNull());
+                expect(screen.findByTestId(`inline-login:saved:${focusedEntry.ref}`)).toBeNull();
+                await screen.pressByTestIdAsync(`inline-login:saved:${openedEntry.ref}`);
+                expect(onSelect).toHaveBeenCalledWith({ ref: openedEntry.ref, resourceRevision: openedEntry.revision });
+                expect(homes.requests.some(request => request.serverUrl === openedUrl && request.path === '/v1/account/saved-secrets/resources')).toBe(true);
+                expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual(home!.scope);
+            } finally { await screen.unmount(); }
+        } finally { await homes.reset(); }
+    });
+
+    it('does not borrow the focused Home when the mount has no Account scope', async () => {
+        const { entry } = await home!.addOwnerResource();
+        await refreshSavedSecretCatalog(home!.scope, { includeMaterial: false });
+        const screen = await renderScreen(
+            <PluginUiPresentationHostProviderInternal host={presentationHost(null)}>
+                <SavedSecretChoiceList testIDPrefix="unbound-login" selectedRef={null} onSelect={vi.fn()} />
+            </PluginUiPresentationHostProviderInternal>,
+        );
+        expect(screen.findByTestId(`unbound-login:saved:${entry.ref}`)).toBeNull();
+    });
+
     it('embeds database secret creation with a connection-string field and the enclosing form’s Cancel', async () => {
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={createMountedPluginUiPresentationHost(undefined)}>
+            <PluginUiPresentationHostProviderInternal host={presentationHost()}>
                 <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={null} onSelect={vi.fn()}
                     connectionStringLabel="Connection string" />
             </PluginUiPresentationHostProviderInternal>,
@@ -209,7 +275,7 @@ describe('plugin saved-secret choice', () => {
         await refreshSavedSecretCatalog(home!.scope, { includeMaterial: true });
         const onSelect = vi.fn();
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={createMountedPluginUiPresentationHost(undefined)}>
+            <PluginUiPresentationHostProviderInternal host={presentationHost()}>
                 <SavedSecretChoiceList testIDPrefix="author" selectedRef={null} onSelect={onSelect} />
             </PluginUiPresentationHostProviderInternal>,
         );
@@ -238,6 +304,71 @@ describe('plugin saved-secret choice', () => {
         expect(listed.findByTestId('saved-secret-create-name')).not.toBeNull();
     });
 
+    it('replaces a refused personal database password and retries the same reference at the new revision', async () => {
+        const { withProfileAccount } = await import('@/sync/api/account/apiProfileCatalog');
+        const { readSavedSecretReferenceInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const scope = home!.scope;
+        const database = vi.fn(async ({ password }: { ref: string; revision: number; password: string }) =>
+            password === 'correct-password' ? 'Connected' : 'Password refused');
+        const prompt = vi.mocked(Modal.prompt).mockResolvedValueOnce('correct-password');
+
+        function DatabaseCredentialFixture() {
+            const [selectedRef, setSelectedRef] = React.useState<string | null>(null);
+            const [result, setResult] = React.useState<string | null>(null);
+            return <View style={{ width: 390 }}>
+                <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={selectedRef}
+                    connectionStringLabel="Connection string" onSelect={({ ref }) => setSelectedRef(ref)} />
+                <RoundButton testID="test-connection" title={result ? 'Try again' : 'Connect'} disabled={!selectedRef}
+                    onPress={async () => {
+                        if (!selectedRef) return;
+                        const secret = await withProfileAccount(scope, undefined,
+                            context => readSavedSecretReferenceInContext(context, selectedRef));
+                        if (!secret.ok) throw new Error(`Fixture could not read the selected secret: ${secret.reason}`);
+                        setResult(await database({ ref: selectedRef, revision: secret.revision, password: secret.value }));
+                    }} />
+                {result ? <View accessibilityLabel={result} testID="connection-result" /> : null}
+            </View>;
+        }
+
+        try {
+            const screen = await renderScreen(
+                <PluginUiPresentationHostProviderInternal host={presentationHost()}>
+                    <DatabaseCredentialFixture />
+                </PluginUiPresentationHostProviderInternal>,
+            );
+            await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-value')).not.toBeNull());
+            await act(async () => {
+                screen.changeTextByTestId('saved-secret-create-name', 'Billing database');
+                screen.changeTextByTestId('saved-secret-create-value', 'wrong-password');
+            });
+            await screen.pressByTestIdAsync('saved-secret-create-submit');
+            await vi.waitFor(() => expect(home!.creations).toHaveLength(1));
+            const resource = home!.creations[0]!;
+            const ref = formatSharedSavedSecretRefV1(resource.resourceId);
+            const selectedMark = `database-connect-secret:selected:${ref}`;
+            await vi.waitFor(() => expect(screen.findByTestId(selectedMark)).not.toBeNull());
+            await screen.pressByTestIdAsync('test-connection');
+            expect(screen.findByTestId('connection-result')?.props.accessibilityLabel).toBe('Password refused');
+            expect(database).toHaveBeenLastCalledWith({ ref, revision: 1, password: 'wrong-password' });
+
+            await screen.pressByTestIdAsync('database-connect-secret:replace');
+            expect(prompt).toHaveBeenCalledWith(
+                'secrets.prompts.replaceValueTitle', 'secrets.prompts.replaceValueDescription',
+                expect.objectContaining({ inputType: 'secure-text' }),
+            );
+            await vi.waitFor(() => expect(home!.updates).toMatchObject([{ resourceId: resource.resourceId, expectedRevision: 1 }]));
+            expect(screen.findByTestId(selectedMark)).not.toBeNull();
+
+            await screen.pressByTestIdAsync('test-connection');
+            expect(screen.findByTestId('connection-result')?.props.accessibilityLabel).toBe('Connected');
+            expect(database).toHaveBeenLastCalledWith({ ref, revision: 2, password: 'correct-password' });
+            expect(home!.creations).toHaveLength(1);
+        } finally {
+            prompt.mockReset();
+        }
+    });
+
     it('shows a newly saved key by name and marks it selected when other keys already exist', async () => {
         await home!.addOwnerResource();
         await refreshSavedSecretCatalog(home!.scope, { includeMaterial: false });
@@ -247,7 +378,7 @@ describe('plugin saved-secret choice', () => {
                 onSelect={({ ref }) => setSelectedRef(ref)} />;
         }
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={createMountedPluginUiPresentationHost(undefined)}>
+            <PluginUiPresentationHostProviderInternal host={presentationHost()}>
                 <InlineChoice />
             </PluginUiPresentationHostProviderInternal>,
         );

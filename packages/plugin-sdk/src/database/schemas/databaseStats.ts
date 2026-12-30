@@ -72,6 +72,10 @@ export const DatabaseIndexAdviceObservationV1Schema = z.strictObject({
         relation: DatabaseStatsRelationV1Schema, column: name, baselineCost: nonnegative, candidateCost: nonnegative,
     })),
 });
+export const DatabaseStatsUnavailableObservationV1Schema = z.strictObject({
+    ...common, status: z.literal('unavailable'), group: DatabaseStatsGroupV1Schema,
+    reason: DatabaseStatsReasonV1Schema, remediation: z.optional(z.string()),
+});
 export const DatabaseStatsObservationV1Schema = z.union([
     z.strictObject({ ...available, group: z.literal('statements'), data: z.array(DatabaseStatsStatementV1Schema) }),
     z.strictObject({ ...available, group: z.literal('tables'), data: z.array(DatabaseStatsTableV1Schema) }),
@@ -79,8 +83,7 @@ export const DatabaseStatsObservationV1Schema = z.union([
     z.strictObject({ ...available, group: z.literal('activity'), data: z.array(DatabaseStatsActivityV1Schema) }),
     z.strictObject({ ...available, group: z.literal('size'), data: DatabaseStatsSizeV1Schema }),
     DatabaseIndexAdviceObservationV1Schema,
-    z.strictObject({ ...common, status: z.literal('unavailable'), group: DatabaseStatsGroupV1Schema,
-        reason: DatabaseStatsReasonV1Schema, remediation: z.optional(z.string()) }),
+    DatabaseStatsUnavailableObservationV1Schema,
 ]);
 export type DatabaseStatsObservationV1 = z.infer<typeof DatabaseStatsObservationV1Schema>;
 

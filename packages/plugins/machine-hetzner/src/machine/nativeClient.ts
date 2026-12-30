@@ -72,6 +72,12 @@ function powerFact(status: string) {
 }
 function codeOf(error: unknown) { return error instanceof HetznerNativeError ? error.code : 'native_transport_unavailable'; }
 
+export function readHetznerCreateRefusal(error: unknown): Extract<HetznerAcquireResult, { kind: 'rejected' }> | undefined {
+  if (!(error instanceof HetznerNativeError) || !isMachineProvisionerCreateRefusal(error.httpStatus)) return undefined;
+  return { kind: 'rejected', code: readMachineProvisionerCredentialRefusal(error.httpStatus) ?? error.code,
+    ...(error.nativeCause ? { nativeCause: error.nativeCause } : {}) };
+}
+
 export function createHetznerNativeTransport(options: HetznerNativeClientOptions) {
   const transport = options.fetch ?? globalThis.fetch;
   if (!options.token.trim() || /[\r\n]/.test(options.token)) throw new HetznerNativeError('native_credential_invalid');
@@ -212,9 +218,10 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         });
       } catch (error) {
         return projectMachineProvisionerActionFailure(error, (): HetznerAcquireResult => {
-          const code = error instanceof HetznerNativeError ? readMachineProvisionerCredentialRefusal(error.httpStatus) ?? error.code : codeOf(error);
+          const refusal = readHetznerCreateRefusal(error);
+          if (refusal) return refusal;
+          const code = codeOf(error);
           const cause = error instanceof HetznerNativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {};
-          if (error instanceof HetznerNativeError && isMachineProvisionerCreateRefusal(error.httpStatus)) return { kind: 'rejected', code, ...cause };
           return { kind: 'unknown', code: code === 'native_transport_unavailable' ? 'native_transport_unknown' : code, correlation: input.correlation, ...cause };
         });
       }
@@ -307,10 +314,12 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         // https://docs.hetzner.cloud/reference/cloud#tag/servers/DELETE/servers/{id}
         if (action?.status === 'running') return { kind: 'incomplete' as const, remaining,
           nativeOperation: { ...resource, deleteActionId: action.id } };
-        if (action?.status === 'error') throw new HetznerNativeError('native_action_failed');
-        // An initial DELETE without an action already returned exact not_found.
-        // A successful action or a later continuation still needs server readback.
-        if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {
+        if (action?.status === 'error') {
+          // Server gone: its paid attachments still need cleanup. An unreadable server throws and stays unknown.
+          if ((await inspectServer(resource)).kind !== 'absent') return { kind: 'refused' as const, code: 'native_action_failed' };
+        } else if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {
+          // An initial DELETE without an action already returned exact not_found.
+          // A successful action or a later continuation still needs server readback.
           return { kind: 'incomplete' as const, remaining, nativeOperation: resource };
         }
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'incomplete' as const, code: codeOf(error), remaining,

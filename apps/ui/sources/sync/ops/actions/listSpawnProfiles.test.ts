@@ -1,3 +1,4 @@
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it } from 'vitest';
 import { storage } from '@/sync/domains/state/storage';
 import { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
@@ -5,9 +6,8 @@ import { listSpawnProfilesForActions } from './listSpawnProfiles';
 
 const original = storage.getState().settingsScope;
 const scope = { serverId: 'spawn-profile-home', accountId: 'spawn-profile-account' };
-const profile = { v: 2 as const, id: 'entity', name: 'Entity', extraEnvironmentVariables: [],
-    defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
-    createdAt: 1, updatedAt: 1 };
+const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'entity', name: 'Entity',
+    createdAt: 1, updatedAt: 1 });
 function publish(status: 'ready' | 'partial', authority: 'active' | 'inactive' = 'active') {
     storage.setState({ settingsScope: scope });
     applyProfileCatalogSnapshot(scope, { status, authority, source: authority === 'active' ? 'destination' : 'legacy', control: null, controlRevision: 1,
@@ -26,7 +26,23 @@ describe('listSpawnProfilesForActions', () => {
     it('lists the canonical row inventory with bundled Agent compatibility', () => {
         publish('ready');
         expect(listSpawnProfilesForActions({ agentId: 'claude' })).toMatchObject({ coverage: 'complete',
-            items: [expect.objectContaining({ id: 'entity', supportedAgentIds: expect.arrayContaining(['claude']) })] });
+            items: expect.arrayContaining([
+                expect.objectContaining({ id: 'builtin:code' }),
+                expect.objectContaining({ id: 'builtin:work' }),
+                expect.objectContaining({ id: 'entity', supportedAgentIds: expect.arrayContaining(['claude']) }),
+            ]) });
+    });
+    it('filters a configured ACP target before counting and applying the requested limit', () => {
+        const backendTargetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:review';
+        const profiles = [false, true].map(compatible => LaunchProfileV2Schema.parse({
+            v: SESSION_PRESET_BODY_VERSION, id: compatible ? 'compatible' : 'incompatible',
+            name: compatible ? 'B compatible' : 'A incompatible',
+            compatibilityByTargetKey: { [backendTargetKey]: compatible },
+            createdAt: 1, updatedAt: 1,
+        }));
+        expect(listSpawnProfilesForActions({ backendTargetKey, limit: 1 }, {
+            profiles, unreadableCount: 0, available: true,
+        })).toMatchObject({ items: [{ id: 'compatible' }], totalCount: 1, truncated: false, coverage: 'complete' });
     });
     it('keeps readable rows while marking an incomplete entity inventory unavailable', () => {
         publish('partial');

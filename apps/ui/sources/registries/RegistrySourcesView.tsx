@@ -33,12 +33,19 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CATALOG_SURFACE_LIST_ROLE } from '@/modal/components/card/commandSurfaceCard';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { describeRegistrySourceStatus } from './describeRegistrySourceStatus';
+import {
+  describeRegistrySourceFailure,
+  describeRegistrySourceInputFailure,
+  describeRegistrySourceStatus,
+  describeRegistrySourceSubmitFailure,
+  registrySourceFailureLine,
+} from './describeRegistrySourceStatus';
 import {
   registryFormatIcon,
   registryFormatLabel,
@@ -49,7 +56,6 @@ import {
   registryTokenHost,
 } from './registrySourcePresentation';
 import { useRegistryTokenPicker } from './useRegistryTokenPicker';
-import { describeRegistrySourceInputFailure, describeRegistrySourceSubmitFailure } from './describeRegistrySourceStatus';
 import { useRegistryItems } from './useRegistryItems';
 import { useRegistrySourceMutations } from './useRegistrySourceMutations';
 import { useRegistrySources } from './useRegistrySources';
@@ -68,6 +74,37 @@ const NEW_KEY = 'registry:new';
 type Row = Readonly<{ key: string; source: RegistrySourceDescriptorV1 | null }>;
 const keyOf = (row: Row) => row.key;
 const NEW_ROW: Row = { key: NEW_KEY, source: null };
+type SourceItemsRead = ReturnType<typeof useRegistryItems>;
+/** With no kind named, the source answers for its plugins, else for the first kind it carries. */
+const registrySourceReadKind = (source: RegistrySourceDescriptorV1, kind?: RegistryKindV1) =>
+  kind ?? (source.kinds.some(candidate => candidate === 'plugin') ? 'plugin' : source.kinds[0]!);
+
+/** One read per source: its row and its open details speak from the same answer. */
+function RegistrySourceRead(props: Readonly<{
+  source: RegistrySourceDescriptorV1;
+  kind?: RegistryKindV1;
+  enabled: boolean;
+  scope?: ServerAccountScope;
+  onRead: (sourceId: string, read: SourceItemsRead) => void;
+}>) {
+  const { source, onRead } = props;
+  const read = useRegistryItems(
+    { kind: registrySourceReadKind(source, props.kind), sourceIds: [source.id] },
+    props.enabled && source.enabled,
+    props.scope,
+  );
+  React.useLayoutEffect(() => onRead(source.id, read), [onRead, source.id, read]);
+  return null;
+}
+
+/** Why a source that is on lists nothing new, in words; `null` while it is off, still answering for the first time, or fine. */
+function registrySourceReadFailure(source: RegistrySourceDescriptorV1, read: SourceItemsRead | undefined): string | null {
+  if (!source.enabled || !read) return null;
+  const status = read.status ?? read.pages.find(page => page.sourceId === source.id)?.status ?? null;
+  if (status && status.state !== 'ok') return describeRegistrySourceStatus(status);
+  return read.error ? describeRegistrySourceFailure(null) : null;
+}
+
 /** A page's scroller already scrolls: the Collection's page scroll draws no scroller of its own. */
 const passThroughScroller = (children: React.ReactNode) => children;
 
@@ -136,7 +173,7 @@ export function RegistrySourcesViewWithSources(
   const routed = props.selection?.value ?? undefined;
   // Retained rows describe the previous list while a mutation's revision is resolving.
   // Only the settled list can say that a newly selected source no longer exists.
-  const settled = !sources.loading && (sources.hasValue || props.enabled !== false);
+  const settled = props.enabled !== false && !sources.loading && sources.status === 'ready';
   const routedIsKnown = routed === NEW_KEY || sources.sources.some((source) => source.id === routed);
   const staleRoute = props.selection !== undefined && routed !== undefined && settled && !routedIsKnown;
   const choice = props.selection ? (staleRoute ? undefined : routed) : localChoice;
@@ -157,27 +194,33 @@ export function RegistrySourcesViewWithSources(
     openKey,
     onOpenChange: setOpenKey,
   });
+  const [reads, setReads] = React.useState<ReadonlyMap<string, SourceItemsRead>>(() => new Map());
+  const onRead = React.useCallback((sourceId: string, read: SourceItemsRead) => {
+    setReads(held => held.get(sourceId) === read ? held : new Map(held).set(sourceId, read));
+  }, []);
   const mark = React.useCallback(
-    (name: IconName) => (
+    (name: IconName, color: string = theme.colors.text.secondary) => (
       <Icon
         name={name}
         size={ICON_SIZE.md}
-        color={theme.colors.text.secondary}
+        color={color}
       />
     ),
     [theme.colors.text.secondary],
   );
   const anatomy = React.useMemo(
-    () =>
-      buildCapabilityCollectionAnatomy<Row>({
+    () => {
+      const failureOf = (row: Row) => row.source === null ? null : registrySourceReadFailure(row.source, reads.get(row.source.id));
+      const base = buildCapabilityCollectionAnatomy<Row>({
         title: (row) =>
           row.source?.title ?? t('capabilities.registries.view.newRow'),
         description: (row) =>
           row.source === null
             ? t('capabilities.registries.view.newRowBody')
             : locationUnlessTitle(row.source),
-        mark: (row) =>
-          mark(row.source === null ? 'plus' : registryFormatIcon(row.source)),
+        mark: (row) => failureOf(row) !== null
+          ? mark('warning', theme.colors.state.warning.textForeground)
+          : mark(row.source === null ? 'plus' : registryFormatIcon(row.source)),
         facts: (row) => ({
           presentation: 'row',
           extra:
@@ -190,11 +233,33 @@ export function RegistrySourcesViewWithSources(
                     : [t('capabilities.registries.format.off')]),
                 ],
         }),
+        action: (row) => failureOf(row) === null ? null : (
+          <RoundButton
+            size="small"
+            display="secondary"
+            title={t('common.retry')}
+            loading={reads.get(row.key)?.loading === true}
+            onPress={() => { void reads.get(row.key)?.refresh(); }}
+            testID={`${props.testID}:row:${row.key}:retry`}
+          />
+        ),
         accessibilityLabel: (row) =>
-          row.source?.title ?? t('capabilities.registries.view.newRow'),
+          [row.source?.title ?? t('capabilities.registries.view.newRow'), failureOf(row)].filter(Boolean).join(', '),
         testID: (row) => `${props.testID}:row:${row.key}`,
-      }),
-    [mark, props.testID],
+      });
+      return {
+        ...base,
+        // A source that is on but didn't answer says so where its origin stands at rest.
+        byline: (row: Row) => {
+          const failure = failureOf(row);
+          return failure === null ? base.byline?.(row) : (
+            <Text variant="meta" style={{ color: theme.colors.state.warning.textForeground }}
+              testID={`${props.testID}:row:${row.key}:failure`}>{failure}</Text>
+          );
+        },
+      };
+    },
+    [mark, props.testID, reads, theme.colors.state.warning.textForeground],
   );
 
   const renderDetail = (
@@ -222,10 +287,10 @@ export function RegistrySourcesViewWithSources(
       <RegistrySourceDetail
         key={source.id}
         kind={props.kind}
-        enabled={props.enabled !== false}
         lifetime={props.lifetime}
         sourceLoading={sources.loading}
         source={source}
+        items={reads.get(source.id)}
         pushed={context.pushed}
         itemsFromSource={props.itemsFromSource?.(source.id) ?? []}
         onRemoved={() => setOpenKey(null)}
@@ -241,6 +306,19 @@ export function RegistrySourcesViewWithSources(
     <CoreCollectionScope {...(pageResting ? { renderPageScroller: passThroughScroller } : {})}>
       <HappierCollectionNavigationBackClosesDetailContext.Provider value={props.selection?.navigationBackClosesDetail === true}>
       <View style={[styles.fill, resting && !pageResting ? styles.restingGutter : null]} testID={props.testID}>
+        {sources.sources.map(source => (
+          <RegistrySourceRead key={source.id} source={source} kind={props.kind} enabled={props.enabled !== false}
+            scope={props.lifetime?.scope} onRead={onRead} />
+        ))}
+        {sources.status === 'unavailable' ? (
+          <SurfaceStateCard
+            testID={`${props.testID}:unavailable`}
+            kind="error"
+            size="line"
+            title={registrySourceFailureLine({ status: sources.failureStatus }, null).message}
+            action={{ label: t('common.retry'), onPress: () => { void sources.refresh(); } }}
+          />
+        ) : null}
         <Collection<Row>
           {...(pageResting ? { scroll: 'page' as const } : {})}
           model={model}
@@ -368,7 +446,7 @@ function DetailFrame(
 
 function formatClock(at: number): string {
   return formatWithCachedDateTimeFormatter(at, undefined, {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
   });
 }
@@ -376,10 +454,11 @@ function formatClock(at: number): string {
 function RegistrySourceDetail(
   props: Readonly<{
     kind?: RegistryKindV1;
-    enabled: boolean;
     lifetime?: ServerAccountScopeLifetime;
     sourceLoading: boolean;
     source: RegistrySourceDescriptorV1;
+    /** The source's read, shared with its row; absent until its first render settles. */
+    items: SourceItemsRead | undefined;
     pushed: boolean;
     itemsFromSource: readonly RegistrySourcesViewItemFromSource[];
     onRemoved: () => void;
@@ -390,7 +469,7 @@ function RegistrySourceDetail(
   const { source } = props;
   const scope = props.lifetime?.scope;
   const mutations = useRegistrySourceMutations(scope);
-  const [name, setName] = React.useState(source.title);
+  const [name, setName] = React.useState<string | null>(null);
   const activeLifetime = useActiveServerAccountScopeLifetime(!props.lifetime);
   const lifetime = props.lifetime ?? activeLifetime;
   const noticeKey = `registry-source:${JSON.stringify(lifetime?.scope)}:${source.id}`;
@@ -401,16 +480,11 @@ function RegistrySourceDetail(
   const [busy, setBusy] = React.useState<'remove' | 'enable' | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const copyKind = props.kind ?? 'item';
-  // With no kind named, the source answers for its plugins, else for the first kind it carries.
-  const readKind = props.kind ?? (source.kinds.some(kind => kind === 'plugin') ? 'plugin' : source.kinds[0]!);
+  const readKind = registrySourceReadKind(source, props.kind);
   // The page of this source answers count, status and "Checked HH:MM"; it reads only while the source is on.
-  const items = useRegistryItems(
-    { kind: readKind, sourceIds: [source.id] },
-    props.enabled && source.enabled,
-    scope,
-  );
+  const { items } = props;
   const page =
-    items.pages.find((candidate) => candidate.sourceId === source.id) ?? null;
+    items?.pages.find((candidate) => candidate.sourceId === source.id) ?? null;
   // Unknown is not zero: a source that failed to answer has no count.
   const count =
     page === null || page.status.state !== 'ok'
@@ -423,7 +497,7 @@ function RegistrySourceDetail(
   const countLabel = count === undefined || (!props.kind && readKind !== 'plugin' && (index || source.kinds.length > 1))
     ? null : registryItemCountLabel(readKind, count);
   const refresh = () => {
-    void items.refresh();
+    void items?.refresh();
     // Adding the same link again takes over kinds a catalog gained since; the refresh above reports a failed read.
     // An Index already answers every kind.
     if (editable && !props.kind && catalogUrl !== null && !index) {
@@ -431,10 +505,7 @@ function RegistrySourceDetail(
     }
   };
   const status = page?.status ?? null;
-  const failure =
-    status !== null && status.state !== 'ok'
-      ? describeRegistrySourceStatus(status)
-      : null;
+  const failure = registrySourceReadFailure(source, items);
   const editable = source.origin.kind === 'user';
   const managed = source.origin.kind === 'organization';
   const purpose =
@@ -449,17 +520,23 @@ function RegistrySourceDetail(
         : t('capabilities.registries.detail.userPurpose', { kind: copyKind });
 
   const commitName = React.useCallback(() => {
+    if (!editable || name === null) return;
     const next = name.trim();
-    if (!editable || next === '' || next === source.title) return;
+    if (next === '' || next === source.title) {
+      setName(null);
+      return;
+    }
     setError(null);
     mutations
       .update({ sourceId: source.id, title: next })
-      .then(() => { if (!lifetime?.isCurrent()) return; publishPresentationNotice({ key: noticeKey, message: next, severity: 'info',
+      .then(() => {
+        setName(current => current === name ? null : current);
+        if (!lifetime?.isCurrent()) return;
+        publishPresentationNotice({ key: noticeKey, message: next, severity: 'info',
         undo: { label: t('bots.undo'), run: () => {
           if (!lifetime.isCurrent()) return;
-          void mutations.update({ sourceId: source.id, title: source.title }).then(result => {
+          void mutations.update({ sourceId: source.id, title: source.title }).then(() => {
             if (!lifetime.isCurrent()) return;
-            setName(result.source.title);
             retirePresentationNotice(noticeKey);
           }).catch(() => { if (lifetime.isCurrent()) publishPresentationNotice({ key: noticeKey,
             message: t('capabilities.registries.detail.updateFailed'), severity: 'error' }); });
@@ -570,7 +647,7 @@ function RegistrySourceDetail(
           <SectionContentRow>
             <FieldTextInput
               testID={`${props.testID}:name`}
-              value={name}
+              value={name ?? source.title}
               editable={mutations.ready}
               onChangeText={setName}
               onBlur={commitName}
@@ -610,7 +687,7 @@ function RegistrySourceDetail(
                   color={theme.colors.text.primary}
                 />
               }
-              loading={items.loading && source.enabled}
+              loading={items?.loading === true && source.enabled}
               disabled={!source.enabled}
               onPress={refresh}
               testID={`${props.testID}:refresh-now`}
@@ -725,7 +802,7 @@ function unsupportedCopy(
   }
 }
 function looksLikeLink(value: string): boolean {
-  return /^https?:\/\/[^\s/]+\.[^\s/]+/.test(value.trim());
+  return /^https?:\/\/[^\s/?#]+/i.test(value.trim());
 }
 
 /** Typing settles before the link is checked (one detect per pause, never per keystroke). */
@@ -825,7 +902,7 @@ function RegistryAddForm(
       });
       props.onAdded(result.source.id);
     } catch (failure) {
-      setError(describeRegistrySourceSubmitFailure(failure));
+      setError(await describeRegistrySourceSubmitFailure(failure));
     } finally {
       setAdding(false);
     }
@@ -881,7 +958,11 @@ function RegistryAddForm(
               <FieldTextInput
                 testID={`${props.testID}:link`}
                 value={link}
-                onChangeText={setLink}
+                onChangeText={(next) => {
+                  setLink(next);
+                  // The token was chosen for the address shown then.
+                  setToken(null);
+                }}
                 placeholder={t('capabilities.registries.add.linkPlaceholder')}
                 accessibilityLabel={t('capabilities.registries.add.link')}
                 autoCapitalize="none"

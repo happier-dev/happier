@@ -36,7 +36,7 @@ describe("GitHub authentication App identity", () => {
                 GITHUB_PRIVATE_KEY: "shared-integration-private-key",
                 AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG: "acme=123",
             },
-        })).resolves.toBe(false);
+        })).resolves.toBeNull();
 
         expect(mocks.app).not.toHaveBeenCalled();
         expect(mocks.installationRequest).not.toHaveBeenCalled();

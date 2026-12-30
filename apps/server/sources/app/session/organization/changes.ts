@@ -1,8 +1,7 @@
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountChangesBatch, type AccountChangePublication, type MarkAccountChangeBatchEntry } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { buildSessionFolderAssignmentChangeEntityIdV1, buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { buildSessionFolderAssignmentChangeEntityIdV1, buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1, SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS } from '@happier-dev/protocol/changes';
 import type { Tx } from "@/storage/inTx";
-import { SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS } from "@/app/changes/sessionOrganizationChangeHint";
 
 /**
  * Counts, hierarchy and whole replacements belong to one Account aggregate.

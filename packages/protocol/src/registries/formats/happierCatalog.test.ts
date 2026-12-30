@@ -212,7 +212,7 @@ describe('catalog registry production composition', () => {
         sourceUrl: 'https://catalog.example/plugins.json' }).success).toBe(false);
     }
   });
-  it.each(['https://catalog.example/plugins.json', 'https://catalog.example/', 'https://catalog.example/plugins.json?channel=stable'])('rejects query aliases before storage, then creates and reads %s with its published identity', async (url) => {
+  it.each(['https://catalog.example/plugins.json', 'https://catalog.example/', 'https://catalog.example/team/', 'https://catalog.example/plugins.json?channel=stable'])('rejects query aliases before storage, then creates and reads %s with its published identity', async (url) => {
     const source: RegistrySourceDescriptorV1 = { id: deriveMarketplaceSourceId(url), url, title: 'Team', format: 'happier-catalog',
       kinds: ['plugin'], enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
     const entry = MarketplaceIndexEntryV1Schema.parse({ pluginId: 'acme.plugin', publisher: { id: 'acme', displayName: 'Acme' },

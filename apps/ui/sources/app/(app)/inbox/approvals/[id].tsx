@@ -4,7 +4,7 @@ import { useLocalSearchParams, Stack } from '@/components/appShell/workspace/des
 
 import { ApprovalDetailScreen } from '@/components/approvals/ApprovalDetailScreen';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { usePhoneDestinationBackActions } from '@/components/ui/layout/usePageBackControl';
 import { t } from '@/text';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 
@@ -13,10 +13,11 @@ const single = (value: string | string[] | undefined) => Array.isArray(value) ? 
 export function ApprovalDetailPage() {
   const inheritedBack = useNavigationBackControl();
   // A phone opened straight on an approval (a link, a notification) goes back to the Inbox that lists it.
-  const phoneBack = usePhoneDestinationBack('approvals:back', '/inbox');
-  const { id, serverId, completionHref, completionFocusFrom, completionFocusTo } = useLocalSearchParams<{
+  const { control: phoneBack, onBack } = usePhoneDestinationBackActions('approvals:back', '/inbox') ?? {};
+  const { id, serverId, sessionId, completionHref, completionFocusFrom, completionFocusTo } = useLocalSearchParams<{
     id: string;
     serverId?: string;
+    sessionId?: string;
     completionHref?: string;
     completionFocusFrom?: string;
     completionFocusTo?: string;
@@ -31,6 +32,8 @@ export function ApprovalDetailPage() {
   const detailProps: React.ComponentProps<typeof ApprovalDetailScreen> = {
     artifactId: id,
     serverId: single(serverId),
+    sessionId: single(sessionId),
+    onBack,
     completionHref: normalizedCompletionHref,
     completionFocusFrom: single(completionFocusFrom),
     completionFocusTo: single(completionFocusTo),
@@ -40,7 +43,10 @@ export function ApprovalDetailPage() {
     <>
       <Stack.Screen options={screenOptions} />
       <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
-        {React.createElement(ApprovalDetailScreen, detailProps)}
+        {React.createElement(ApprovalDetailScreen, {
+          ...detailProps,
+          key: JSON.stringify([detailProps.serverId?.trim() || null, detailProps.artifactId]),
+        })}
       </NavigationBackChromeProvider>
     </>
   );

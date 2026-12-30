@@ -8,7 +8,6 @@ import {
     type LocalUploadSourceReader,
 } from '@/sync/runtime/files/localUploadSourceReader';
 import {
-    getComposerMediaContentAvailability,
     uploadComposerMediaStageFromReader,
     createTransferManifestHasher,
     type ComposerMediaStageUploadResult,
@@ -97,9 +96,8 @@ async function readComposerMediaSha256(input: Readonly<{
 }
 
 /**
- * UI-origin media selection only: selected bytes flow directly from the
- * incumbent picker/source reader into the transfer-owned stage carrier. No
- * path, bytes, reader, or upload state escapes this operation.
+ * Picks media for a target admitted by the Composer presentation host. Selected
+ * bytes flow from the picker directly into the transfer-owned stage carrier.
  */
 export async function pickAndStageComposerMedia(input: Readonly<{
     executionTarget: SessionExecutionTargetV1;
@@ -112,12 +110,6 @@ export async function pickAndStageComposerMedia(input: Readonly<{
     if (pickerMimeTypes.length === 0) return null;
 
     try {
-        const availability = await getComposerMediaContentAvailability({
-            executionTarget: input.executionTarget,
-            signal: input.signal ?? null,
-        });
-        if (!availability.available || input.signal?.aborted) return null;
-
         const [picked] = await nativePickFiles({ multiple: false, type: pickerMimeTypes });
         if (!picked || input.signal?.aborted) return null;
 

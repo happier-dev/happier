@@ -1,4 +1,4 @@
-import { lstat, realpath, rm } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 
 import { DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH } from '@happier-dev/protocol/daemon/voiceInference';
@@ -48,13 +48,15 @@ export type VoiceInferenceWorkerExecutionHandle = Readonly<{
   transcribeAudio: (input: Readonly<{
     requestId: string;
     uploadId: string;
+    /** The caller owns removal of this input file. */
     filePath: string;
     inputMimeType: string;
     packId: string | null;
     language: string | null;
     normalization: DaemonVoiceInferenceNormalizationDecision;
     signal?: AbortSignal | null;
-    /** Completed-input capture runs before the worker removes the upload. */
+    reserveDecodedAudioPath?: () => string;
+    /** Completed-input capture finishes before the caller can remove the file. */
     onTranscribed?: () => Promise<void>;
   }>) => Promise<Readonly<{
     requestId: string;
@@ -309,7 +311,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
     cancelTts: async (requestId) => {
       rememberCancelledRequest(ttsCancellationState, requestId);
     },
-    transcribeAudio: async ({ requestId, filePath, inputMimeType, packId, language, normalization: normalizationDecision, signal, onTranscribed }) => {
+    transcribeAudio: async ({ requestId, filePath, inputMimeType, packId, language, normalization: normalizationDecision, signal, reserveDecodedAudioPath, onTranscribed }) => {
       if (params.lifecycle.isStopped()) {
         throw createVoiceInferenceError('internal_error', 'voice_inference_worker_stopped');
       }
@@ -321,13 +323,11 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
       const abortController = new AbortController();
       const unlinkAbortSignal = linkAbortSignal(signal, abortController);
       const unregisterRequest = registerRequestAbortController(sttCancellationState, requestId, abortController);
-      let cleanupFilePath: string | null = null;
       try {
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
         }
         await assertTempUploadPath(filePath);
-        cleanupFilePath = filePath;
         const resolvedPackId = resolveSttPackId(normalizedPackId, language, false);
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
@@ -351,6 +351,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
             }
             const transcribed = await runtime.transcribeAudio({
               requestId,
+              reserveDecodedAudioPath,
               filePath: validatedInput.filePath,
               inputMimeType: validatedInput.inputMimeType,
               packId: resolvedPackId,
@@ -381,7 +382,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
         try {
           await onTranscribed?.();
         } catch {
-          // Best-effort diagnostic capture; input cleanup remains below.
+          // Best-effort diagnostic capture preserves the transcription result.
         }
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
@@ -395,9 +396,6 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
       } finally {
         unlinkAbortSignal();
         unregisterRequest();
-        if (cleanupFilePath) {
-          await rm(cleanupFilePath, { force: true }).catch(() => undefined);
-        }
       }
     },
     createStreamingTranscriptionSession: async ({ requestId, packId, language, format, signal }) => {

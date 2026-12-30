@@ -136,30 +136,16 @@ const NEGATIVE_CHOICE_LABEL = /\bdeny\b|\breject\b|\bdecline\b/i;
 const CANCELLATION_CHOICE_LABEL = /\bcancel\b|\babort\b|\bstop\b/i;
 const SESSION_SCOPED_CHOICE_LABEL = /\bsession\b|\balways\b/i;
 
-/**
- * Detection and selection share one rule for "which question carries the
- * permission decision". Approval wording is never pooled across questions: a
- * genuine multi-question form whose separate questions happen to use approving
- * and denying words stays a form, and is asked, instead of being answered as a
- * permission decision the user never made.
- */
-export function looksLikeCodexApprovalRequestUserInput(params: Readonly<{
-  toolName: string;
-  questions: unknown;
-}>): boolean {
-  const normalizedToolName = params.toolName.trim().toLowerCase();
-  if (normalizedToolName.includes('request_user_input') || normalizedToolName.includes('askuserquestion')) {
-    return false;
-  }
-  return hasCodexApprovalQuestionId(params.questions)
-    || findApprovalQuestion(params.questions) !== null;
+// Only a question marked by Codex carries an MCP permission decision.
+function findMarkedApprovalQuestion(questions: unknown): RecordLike | undefined {
+  if (!Array.isArray(questions)) return undefined;
+  return questions.map(asRecord).find((question): question is RecordLike => (
+    normalizeString(question?.id).startsWith(CODEX_APPROVAL_QUESTION_ID_PREFIX)
+  ));
 }
 
-function hasCodexApprovalQuestionId(questions: unknown): boolean {
-  return Array.isArray(questions)
-    && questions.some((question) => (
-      normalizeString(asRecord(question)?.id).startsWith(CODEX_APPROVAL_QUESTION_ID_PREFIX)
-    ));
+export function isCodexApprovalRequestUserInput(questions: unknown): boolean {
+  return findMarkedApprovalQuestion(questions) !== undefined;
 }
 
 /** The permission outcome a Codex approval question has to carry. */
@@ -179,35 +165,13 @@ type ApprovalQuestionCandidate = Readonly<{
   labels: readonly string[];
 }>;
 
-function readApprovalQuestionCandidate(question: RecordLike): ApprovalQuestionCandidate | null {
-  const id = normalizeString(question.id);
-  if (!id) return null;
+function findApprovalQuestion(questions: unknown): ApprovalQuestionCandidate | null {
+  const question = findMarkedApprovalQuestion(questions);
+  if (!question) return null;
   const labels = readQuestionOptions(question)
     .map((option) => normalizeString(option.label))
     .filter((label) => label.length > 0);
-  return labels.length > 0 ? { id, labels } : null;
-}
-
-/**
- * Locates the one question whose options can carry a permission decision.
- * Codex stamps that question with the `mcp_tool_call_approval_` id; otherwise
- * only a question offering both an explicit positive and an explicit negative
- * option is answerable. Options are never pooled across questions, so one
- * question's choice can never become another question's answer.
- */
-function findApprovalQuestion(questions: unknown): ApprovalQuestionCandidate | null {
-  if (!Array.isArray(questions)) return null;
-  const candidates = questions
-    .map((question) => asRecord(question))
-    .filter((question): question is RecordLike => Boolean(question))
-    .map((question) => readApprovalQuestionCandidate(question))
-    .filter((candidate): candidate is ApprovalQuestionCandidate => Boolean(candidate));
-  return candidates.find((candidate) => candidate.id.startsWith(CODEX_APPROVAL_QUESTION_ID_PREFIX))
-    ?? candidates.find((candidate) => (
-      candidate.labels.some((label) => POSITIVE_CHOICE_LABEL.test(label))
-      && candidate.labels.some((label) => NEGATIVE_CHOICE_LABEL.test(label))
-    ))
-    ?? null;
+  return labels.length > 0 ? { id: normalizeString(question.id), labels } : null;
 }
 
 /**
@@ -358,6 +322,11 @@ export function buildCodexRequestUserInputAnswers(params: Readonly<{
     const questionId = normalizeString(question.id);
     if (!questionId) continue;
 
+    if (question.isSecret === true) {
+      const answer = params.answersByKey[questionId];
+      if (typeof answer === 'string') answers[questionId] = { answers: [answer] };
+      continue;
+    }
     const answerText = resolveAnswerText({ question, answersByKey: params.answersByKey });
     if (!answerText) continue;
 

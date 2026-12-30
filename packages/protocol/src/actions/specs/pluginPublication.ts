@@ -22,6 +22,9 @@ export type PluginPublicationMetadata = z.infer<typeof PluginPublicationMetadata
 export const PluginPublicationResourceSchema = lazyZodSchema(() => z.pick(PluginPackagedResourceContributionV2Schema,
   { id: true, path: true, contentType: true, kind: true }));
 
+/** A repository alone names a place, not something to do there. */
+export const hasPluginPublicationGithubOperation = (value: { createRepository?: unknown; source?: unknown; release?: unknown }) =>
+  Boolean(value.createRepository || value.source || value.release);
 export const PluginPublicationGithubInputSchema = lazyZodSchema(() => z.strictObject({
   repository: ScmHostingRepositoryIdentityV1Schema.check(z.refine(value => value.kind === 'github')),
   createRepository: z.optional(ScmHostingRepositoryPublishRequestSchema.check(z.refine(value =>
@@ -33,7 +36,7 @@ export const PluginPublicationGithubInputSchema = lazyZodSchema(() => z.strictOb
     tagName: text(), targetCommitish: text(), name: z.string(), body: z.string(), prerelease: z.boolean(),
     makeLatest: z.enum(['true', 'false', 'legacy']), releaseId: z.optional(text()),
   })),
-}));
+}).check(z.refine(hasPluginPublicationGithubOperation)));
 export type PluginPublicationGithubInput = z.infer<typeof PluginPublicationGithubInputSchema>;
 export const PluginPublicationGithubResultSchema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['published', 'failed', 'partial', 'outcome_unknown', 'conflict', 'cancelled']),
@@ -57,7 +60,7 @@ const project = () => ({ projectRoot: z.optional(text()), botTemplate: z.optiona
   machineId: z.optional(text()), profileId: z.optional(NpmRegistryProfileIdV1Schema) });
 const hasSource = (value: { projectRoot?: string; botTemplate?: PluginPublicationBotTemplate }) => Boolean(value.projectRoot || value.botTemplate);
 export const PluginPublishInspectActionInputSchema = lazyZodSchema(() => z.strictObject({ ...project(), packageName: z.optional(text()),
-  cursor: z.optional(text()), includeGithub: z.optional(z.literal(true)) }).check(z.refine(hasSource)));
+  cursor: z.optional(text()), includeGithub: z.optional(z.boolean()) }).check(z.refine(hasSource)));
 export const PluginPublishPrepareActionInputSchema = lazyZodSchema(() => z.strictObject({ ...project(), publication: z.optional(PluginPublicationMetadataSchema) }).check(z.refine(hasSource)));
 export const PluginPublishActionInputSchema = lazyZodSchema(() => z.strictObject({
   ...PluginPublishPrepareActionInputSchema.shape, access: z.literal('public'), mode: z.enum(['direct', 'staged']),
@@ -76,7 +79,6 @@ export type PluginPublishStatusActionInput = z.infer<typeof PluginPublishStatusA
 export const PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID = 'happier.scm.forge.github';
 export const PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE = 'bot-template-release';
 export const PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES = {
-  'scm.hostingRepository.describePublishTargets': 'github-repository-describe',
   'scm.hostingRepository.publish': 'github-repository-publish',
   'scm.commit.create': 'github-source-commit',
   'scm.remote.push': 'github-source-push',
@@ -95,9 +97,6 @@ export function pluginPublicationReviewedChildren(input: unknown): HostReviewedC
       releasedAtMs: botTemplate.release.releasedAtMs } });
   if (!github) return children;
   if (github.createRepository && projectRoot) {
-    children.push({ action: 'scm.hostingRepository.describePublishTargets', role: PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES['scm.hostingRepository.describePublishTargets'],
-      input: projectNativeJsonValueForTransport({ cwd: projectRoot, providerKind: 'github',
-        ...(github.createRepository.providerId ? { providerId: github.createRepository.providerId } : {}) }) });
     children.push({ action: 'scm.hostingRepository.publish', role: PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES['scm.hostingRepository.publish'],
       input: projectNativeJsonValueForTransport({ ...github.createRepository, cwd: projectRoot, pushCurrentBranch: false }) });
   }

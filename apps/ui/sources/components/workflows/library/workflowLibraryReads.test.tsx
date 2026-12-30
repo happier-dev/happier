@@ -5,6 +5,8 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { createNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { t } from '@/text';
+import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
+import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -13,7 +15,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -42,7 +44,7 @@ beforeAll(loadSyncSingletonForTests);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { apiSocket } = await import('@/sync/api/session/apiSocket');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -140,6 +142,77 @@ const runWindowKey = (id: Parameters<typeof workflowRunListWindowStoreKey>[0]) =
     if (!scope) throw new Error('Expected a bound Home');
     return workflowRunListWindowStoreKey(id, scope);
 };
+
+it.each([
+    { scenario: 'latest failure already seen', failureUnseen: false, newer: null },
+    { scenario: 'earlier unseen failure under a running Run', failureUnseen: true, newer: 'running' },
+    { scenario: 'earlier hold under a failed Run', failureUnseen: false, newer: 'failed' },
+] as const)('projects the pinned Workflow decision for $scenario', async ({ failureUnseen, newer }) => {
+    await saved();
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Library Home');
+    const hold = newer === 'failed';
+    const target = createWorkflowRunRecentSummaryFixture({
+        runId: 'decision-run', state: hold ? 'running' : 'failed',
+        attentionRequired: hold || failureUnseen, failureUnseen, invocationAttentionRequired: hold,
+    });
+    const latest = newer ? createWorkflowRunRecentSummaryFixture({
+        runId: 'newer-run', state: newer, failureUnseen: newer === 'failed', attentionRequired: newer === 'failed',
+    }) : target;
+    const timestamp = '2026-09-08T10:00:00.000Z';
+    home.answer(serverId, route, { body: { summaries: [{
+        sourceArtifactId: definitionId,
+        lastRun: { ...latest, createdAt: timestamp, startedAt: timestamp, finishedAt: latest.state === 'failed' ? timestamp : null },
+        recent: newer ? [latest, target] : [latest],
+        needsYouCount: hold ? 1 : 0, needsYouRunId: hold ? target.runId : null,
+    }], remainingSourceArtifactIds: [] } });
+    const { useHomeWidgetWorkflowSubjects } = await import('@/activity/adapters/ios/widgets/useHomeWidgetWorkflowSubjects');
+    const id = activityItemInstanceKey(lifetime.scope, JSON.stringify(['workflow', 'definition', definitionId]));
+    const pinned = new Set([`workflow:${id}`]);
+    const hook = await renderHook(() => useHomeWidgetWorkflowSubjects(lifetime, 'include_preview', pinned));
+    await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.state).toBe('ok'));
+    expect(hook.getCurrent()[0]).toMatchObject({
+        data: { status: hold ? 'waiting' : failureUnseen ? 'failed' : 'ok' },
+        openRoute: createWorkflowRunRoute(target.runId, serverId),
+        workflowDecision: { kind: hold ? 'hold' : 'failure', runId: target.runId },
+    });
+    expect(hook.getCurrent()[0].needsYou).toEqual(hold ? { since: 0 } : undefined);
+});
+
+it('clears an older pinned Workflow failure target when another client marks it seen', async () => {
+    await saved();
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Library Home');
+    const failed = createWorkflowRunRecentSummaryFixture({
+        runId: 'earlier-failed', state: 'failed', attentionRequired: true, failureUnseen: true,
+    });
+    const succeeded = Array.from({ length: 7 }, (_, index) =>
+        createWorkflowRunRecentSummaryFixture({ runId: `successful-${index}`, state: 'succeeded' }));
+    const timestamp = '2026-09-08T10:00:00.000Z';
+    const lastRun = { ...succeeded[0], createdAt: timestamp, startedAt: timestamp, finishedAt: timestamp };
+    const answerSummary = (target: typeof failed) => home.answer(serverId, route, { body: { summaries: [{
+        sourceArtifactId: definitionId, lastRun, recent: [...succeeded, target], needsYouCount: 0, needsYouRunId: null,
+    }], remainingSourceArtifactIds: [] } });
+    answerSummary(failed);
+    const { useHomeWidgetWorkflowSubjects } = await import('@/activity/adapters/ios/widgets/useHomeWidgetWorkflowSubjects');
+    const id = activityItemInstanceKey(lifetime.scope, JSON.stringify(['workflow', 'definition', definitionId]));
+    const pinned = new Set([`workflow:${id}`]);
+    const hook = await renderHook(() => useHomeWidgetWorkflowSubjects(lifetime, 'include_preview', pinned));
+    await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.openRoute).toBe(createWorkflowRunRoute(failed.runId, serverId)));
+    answerSummary({ ...failed, attentionRequired: false, failureUnseen: false });
+    const entityId = `workflow-run:${failed.runId}`;
+    await act(async () => publishHomeAccountChange(serverId, [entityId], {
+        changeKinds: ['account'],
+        feedPageConsumed: true,
+        workflowRunChanges: new Map([[entityId, {
+            previousCursor: null,
+            summary: { sourceArtifactId: definitionId, automationId: null },
+            attentionChanged: true,
+        }]]),
+    }));
+    await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.openRoute).toBe(createWorkflowDefinitionRoute(definitionId, serverId)));
+    expect(hook.getCurrent()[0]?.workflowDecision).toBeUndefined();
+});
 
 it('shows and clears pushed observation backoff in trigger History without rereading its Runs', async () => {
     const automationId = 'repository-pushes';
@@ -427,6 +500,30 @@ it('lists a shared trigger in the Canvas Starts card as in the card, with its ow
     await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(1));
 });
 
+it.each([undefined, 'sentence'] as const)('shows incomplete shared trigger reads and recovers after retry (%s)', async (presentation) => {
+    await saved();
+    const query = 'POST /v3/automations/query';
+    home.answer(serverId, query, { status: 503, body: { error: 'storage_unavailable' } });
+    const screen = await renderScreen(<WorkflowTriggerSection workflowDefinitionId={definitionId} presentation={presentation}
+        testIDPrefix="team-read" set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
+        status="ready" onRetry={() => {}} stepsUnsaved={false}
+        whereTarget={null} whereSummary={null} inputs={[]} />);
+    const retryId = 'team-read-triggers-shared-read-action';
+    const emptyShown = () => presentation === 'sentence'
+        ? screen.getTextContent().includes(t('workflows.triggers.card.manualSentence'))
+        : screen.findByTestId('team-read-triggers-empty') !== null;
+    await waitForHomeGovernance(() => expect(home.requestsFor('/v3/automations/query').some(request => request.method === 'POST' && request.serverId === serverId)).toBe(true));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(retryId)).not.toBeNull());
+    expect(emptyShown()).toBe(false);
+
+    home.answer(serverId, query, { body: { automations: [], nextCursor: null } });
+    await screen.pressByTestIdAsync(retryId);
+    await waitForHomeGovernance(() => {
+        expect(emptyShown()).toBe(true);
+        expect(screen.findHostByTestId(retryId)).toBeNull();
+    });
+});
+
 const artifactInventoryReads = () => home.requests.filter(request => request.input === null
     && new URL(request.path, request.serverUrl).pathname === '/v1/artifacts');
 
@@ -544,7 +641,9 @@ describe('Workflow section membership through real Account HTTP', () => {
         if (!lifetime) throw new Error('Missing Account lifetime');
         const snapshotRoute = '/v2/session-organization';
         let entityFolderAssignments: { entityKind: 'workflow'; entityId: string; folderId: string }[] = [];
+        let unavailable = false;
         home.answer(serverId, snapshotRoute, { select: (_, request) => {
+            if (unavailable) return { status: 503, body: { error: 'unavailable' } };
             const params = new URL(request.url).searchParams;
             const selectedIds = params.get('assignmentEntityIds')?.split(',');
             return { body: { snapshot: {
@@ -596,6 +695,20 @@ describe('Workflow section membership through real Account HTTP', () => {
             const reopened = await renderHook(() => useWorkflowSections(true, lifetime, [definitionId]));
             await waitForHomeGovernance(() => expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('section'));
             expect(reads()).toHaveLength(4);
+
+            // A change whose read failed is still owed when another Workflow's change is read next.
+            const move = (id: string) => publish(buildWorkflowFolderAssignmentChangeEntityIdV1(id),
+                { sessionOrganization: true, scope: 'folderAssignments', resourceIds: [id] });
+            entityFolderAssignments = [{ entityKind: 'workflow', entityId: definitionId, folderId: 'moved' }];
+            unavailable = true;
+            await act(async () => move(definitionId));
+            await waitForHomeGovernance(() => expect(reads().length).toBeGreaterThan(4));
+            expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('section');
+            unavailable = false;
+            entityFolderAssignments.push({ entityKind: 'workflow', entityId: 'other-workflow', folderId: 'section' });
+            await act(async () => move('other-workflow'));
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().assignmentFor('other-workflow')).toBe('section'));
+            expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('moved');
             await reopened.unmount();
         } finally {
             await hook.unmount();
@@ -877,24 +990,61 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await act(async () => held.resolve());
     });
 
-    it('shares a recovering Run read without reporting the previous outage while it loads', async () => {
-        home.answer(serverId, route, { body: await runPage([run('retained-run')]) });
+    it('keeps the Run window failure through a materialized update and until its retry succeeds', async () => {
+        const runId = 'retained-run';
+        const initial = run(runId);
+        home.answer(serverId, route, { body: await runPage([initial]) });
         const first = await renderHook(() => useWorkflowRunWindow('all'));
         await waitLoaded(first);
+
+        const materialize = async (revision: number) => {
+            await act(async () => {
+                storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...initial, revision })]);
+                publishHomeAccountChange(serverId, [`workflow-run:${runId}`], { workflowRunsMaterialized: true });
+            });
+            expect(first.getCurrent().rows[0]?.revision).toBe(revision);
+        };
+        const before = home.requestsFor(route).length;
+        await materialize(initial.revision + 1);
+        expect(home.requestsFor(route)).toHaveLength(before);
+
         home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable' } });
-        await act(async () => { void first.getCurrent().retry(); });
-        await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('failed'));
+        await act(async () => { await first.getCurrent().retry(); });
+        expect(first.getCurrent().status).toBe('failed');
+        const failure = first.getCurrent().failure;
+        expect(failure).not.toBeNull();
+        await materialize(initial.revision + 2);
+        expect(first.getCurrent()).toMatchObject({ status: 'failed', failure, runIds: [runId] });
+
         const held = createDeferred<void>();
-        home.answer(serverId, route, { body: await runPage([run('retained-run')]), respondAfter: held.promise });
+        const pending = { ...initial, revision: initial.revision + 2 };
+        home.answer(serverId, route, { body: await runPage([pending]), respondAfter: held.promise });
+        const readsBeforeRetry = home.requestsFor(route).length;
         const second = await renderHook(() => useWorkflowRunWindow('all'));
-        await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('loading'));
-        expect(second.getCurrent().status).toBe('loading');
-        expect(first.getCurrent().failure).toBeNull();
-        expect(first.getCurrent().runIds).toEqual(['retained-run']);
+        await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(readsBeforeRetry + 1));
+        expect(first.getCurrent()).toMatchObject({ status: 'failed', failure, runIds: [runId] });
+        expect(second.getCurrent()).toMatchObject({ status: 'failed', failure });
         await act(async () => held.resolve());
         await waitLoaded(second);
+        expect(first.getCurrent().failure).toBeNull();
+
+        // Left while it had failed, and one of its rows changed meanwhile: opening it reads the list again.
+        home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable' } });
+        await act(async () => { await first.getCurrent().retry(); });
+        expect(first.getCurrent().status).toBe('failed');
         await first.unmount();
         await second.unmount();
+        const focused = await renderHook(() => useWorkflowRunWindow('active'));
+        home.answer(serverId, route, { body: await runPage([{ ...initial, revision: initial.revision + 3 }]) });
+        await act(async () => {
+            storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...initial, revision: initial.revision + 3 })]);
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`], { workflowRunsMaterialized: true });
+        });
+        const reopened = await renderHook(() => useWorkflowRunWindow('all'));
+        await waitLoaded(reopened);
+        expect(reopened.getCurrent().failure).toBeNull();
+        await reopened.unmount();
+        await focused.unmount();
     });
 
     it('Retry replaces a stuck Run read and late old data cannot replace the fresh rows', async () => {
@@ -1062,6 +1212,16 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(artifactInventoryReads()).toHaveLength(inventoryReads);
+    });
+
+    it('shows why a plugin Workflow on an offline Machine could not be opened', async () => {
+        const { WorkflowPluginEditorHostScreen } = await import('../screens/WorkflowCatalogEditorHostScreen');
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        const machine = pluginMachine('offline-editor-machine');
+        storage.getState().applyMachines([{ ...machine, active: false, activeAt: 1, daemonState: null }], true, { sourceServerId: serverId });
+        const screen = await renderScreen(<WorkflowPluginEditorHostScreen workflow="plugin:external.recipe/review" />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.loadFailedTitle')));
+        expect(screen.getTextContent()).toContain(t('workflows.problem.preExecution.machineCheckFailed'));
     });
 
     it('settles an unavailable plugin without scanning saved bodies and cancels disabled demand', async () => {
@@ -1424,6 +1584,43 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
             expect(flow.getCurrent().problem).toBeNull();
             expect(artifactInventoryReads()).toHaveLength(beforeFlow);
             expect(storage.getState().profileScope).toEqual({ serverId, accountId: 'account-a' });
+        } finally { account.dispose(); }
+    });
+    it('settles a failed addressed header even when its Workflow inventory is available', async () => {
+        await saved(definitionId, 'A workflow');
+        const serverB = await home.addHome({ name: 'B library', serverUrl: 'https://workflow-library-b.test',
+            accountId: 'account-b', active: false, currentAccount: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        home.answer(serverB, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverB);
+        try {
+            const bContent = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'b-child',
+                document: { text: 'B child', references: [], attachments: [] } }] });
+            await createWorkflowDefinition({ definitionId, definition: bContent, metadata: { title: 'B workflow' }, accountLifetime: account.accountLifetime });
+            const active = await renderHook(() => useWorkflowDefinitionLibrary());
+            const addressed = await renderHook(() => useWorkflowDefinitionLibrary({ accountLifetime: account.accountLifetime }));
+            await waitLoaded(active); await waitLoaded(addressed);
+            expect(active.getCurrent().definitions[0]?.metadata?.title).toBe('A workflow');
+            expect(addressed.getCurrent().definitions[0]?.metadata?.title).toBe('B workflow');
+            const { useTriggerThenOptions } = await import('../triggers/useTriggerThenOptions');
+            const sets = [WorkflowTriggerSetV1Schema.parse({ automationId: 'addressed-habit', revision: 1,
+                enabled: true, health: 'available', target: { kind: 'workflow', ref: definitionId }, triggers: [] })];
+            const exactHeaders = () => home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts/read'
+                && request.input !== null && typeof request.input === 'object' && 'projection' in request.input
+                && request.input.projection === 'headers');
+            const inventoryBeforeLabels = artifactInventoryReads().length;
+            const headersBeforeLabels = exactHeaders().length;
+            const exactRead = 'POST /v1/artifacts/read';
+            home.answer(serverB, exactRead, { status: 503, body: { error: 'artifact_content_unavailable' } });
+            const labels = await renderHook(() => useTriggerThenOptions({ libraryEnabled: false,
+                accountLifetime: account.accountLifetime, sets }));
+            await waitForHomeGovernance(() => expect(exactHeaders()).toHaveLength(headersBeforeLabels + 1));
+            await waitForHomeGovernance(() => expect(labels.getCurrent().isWorkflowTitlePending(definitionId)).toBe(false));
+            expect(labels.getCurrent().resolveWorkflowTitle(definitionId)).toBeNull();
+            await labels.unmount();
+            expect(exactHeaders().at(-1)?.serverUrl).toContain('workflow-library-b.test');
+            expect(artifactInventoryReads()).toHaveLength(inventoryBeforeLabels);
         } finally { account.dispose(); }
     });
     it('settles a missing Account destination instead of inventing a pending read', async () => {
@@ -1837,6 +2034,44 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         }])) } },
     }) });
 
+    it('projects the catalog Workflow start into the library marks', async () => {
+        const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks } = await import('./workflowLibraryCells');
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        storage.getState().applyMachines([pluginMachine('catalog-start-machine')], true, { sourceServerId: serverId });
+        machineRpc.mockResolvedValue(recipeProjection(['review', 'check']));
+        const ref = 'plugin:example.recipe/review';
+        const scheduled = createWorkflowAutomationDetailFixture({
+            id: 'catalog-automation', revision: 1, workflowDefinitionId: ref, triggerId: 'catalog-timer',
+        });
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+            body: input && typeof input === 'object' && 'details' in input && input.details === true
+                ? selectWorkflowAutomationDetailsFixture([scheduled], input)
+                : selectWorkflowAutomationListFixture([scheduled], input),
+        }) });
+        const hook = await renderHook(() => useWorkflowLibraryView(true));
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().accountWorkflows.status).toBe('ready');
+            expect(hook.getCurrent().rows.filter(row => row.group === 'fromPlugins')).toHaveLength(2);
+        });
+        expect(hook.getCurrent().accountWorkflows.sets).toEqual(expect.arrayContaining([
+            expect.objectContaining({ target: { kind: 'workflow', ref } }),
+        ]));
+        const marksByKey = new Map(hook.getCurrent().rows.flatMap(row => row.group === 'fromPlugins'
+            ? [[row.key, readWorkflowLibraryRowMarks(readWorkflowLibraryRowFacts(row), row)] as const] : []));
+        expect(marksByKey.get(ref)).toEqual(expect.arrayContaining([expect.objectContaining({ icon: 'clock' })]));
+        expect(marksByKey.get('plugin:example.recipe/check')).toEqual(expect.arrayContaining([expect.objectContaining({ icon: 'play' })]));
+
+        const row = hook.getCurrent().rows.find(row => row.group === 'fromPlugins' && row.key === ref);
+        if (!row || row.group !== 'fromPlugins') throw new Error('Expected the scheduled catalog row');
+        const { WorkflowColumnRow } = await import('../column/WorkflowColumnRow');
+        const screen = await renderScreen(<WorkflowColumnRow row={row} title={row.plugin.title}
+            fallbackLine="Reviews recent changes" selected={false} testID="catalog-column-row" onPress={() => {}} />);
+        expect(screen.getTextContent()).toContain('Reviews recent changes');
+        expect(screen.findAll(node => node.props?.name === 'clock').length).toBeGreaterThan(0);
+    });
+
     it('keeps the last plugin Workflows and offers Retry when the computer cannot be read, and recovers by itself when it changes', async () => {
         await saved();
         const machine = pluginMachine('failing-plugin-machine');
@@ -1925,6 +2160,24 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
 describe('Workflow Run windows through real Account storage', () => {
     const membershipPage = (runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[], nextCursor?: string) => ({
         projection: 'membership', runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, ...(nextCursor ? { nextCursor } : {}),
+    });
+
+    it('projects only selected Run bodies from machine history and preserves the continuation', async () => {
+        const excluded = createWorkflowRunSummaryFixture({ id: 'excluded-run', ownerAccountId: accountId, machineId: 'machine-1' });
+        const selected = createWorkflowRunSummaryFixture({ id: 'selected-run', ownerAccountId: accountId, machineId: 'machine-1' });
+        home.answer(serverId, route, { body: await runPage([excluded, selected], 'older-history') });
+        const includeRow = (row: Parameters<typeof workflowRunRowFromSummary>[0] | { id: string }) => row.id !== excluded.id;
+        const hook = await renderHook(() => useWorkflowRunWindow('machine-history:machine-1', { includeRow }));
+        try {
+            await waitLoaded(hook);
+            expect(hook.getCurrent().hasMore).toBe(true);
+            expect(hook.getCurrent().rows.map(row => row.id)).toEqual([selected.id]);
+            const rows = hook.getCurrent().rows;
+            await act(async () => storage.getState().upsertWorkflowRuns([
+                workflowRunRowFromSummary({ ...excluded, revision: excluded.revision + 1 }, null),
+            ]));
+            expect(hook.getCurrent().rows).toBe(rows);
+        } finally { await hook.unmount(); }
     });
 
     it.each(['trigger:scheduled-trigger', 'automation:automation-1', 'all', 'active'] as const)(
@@ -2896,5 +3149,17 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         expect(failurePosts).toHaveLength(1);
         expect(failurePosts[0]?.input).toMatchObject({ request: { sourceArtifactIds: [definitionId] } });
         await failureHook.unmount();
+    });
+});
+
+it('exposes the saved test step count in workflow reference options', async () => {
+    const { useWorkflowReferenceLibrary } = await import('../presentation/workflowReferenceOptions');
+    const definition = { ...content, purpose: 'test' as const };
+    await createWorkflowDefinition({ definitionId, definition, metadata: { title: 'Saved test' } });
+    publishHomeAccountChange(serverId, [definitionId], { changeKinds: ['artifact'], feedPageConsumed: true });
+    const hook = await renderHook(() => useWorkflowReferenceLibrary());
+    await waitLoaded(hook);
+    expect(hook.getCurrent().options.find(option => option.ref === definitionId)).toMatchObject({
+        title: 'Saved test', purpose: 'test', stepCount: 1,
     });
 });

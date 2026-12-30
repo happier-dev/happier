@@ -8,6 +8,7 @@ import { SessionListCacheEntryV1Schema } from './warmCachePersistence';
 import { areStoredSessionsEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
 import { presentSessionActivationFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { t } from '@/text';
 
 const authorization = { requestId: 'pending-1', requestedAt: 200, status: 'waiting' as const };
 const failureDetails = { reason: 'spawn-rejected' as const, spawnErrorCode: 'SPAWN_VALIDATION_FAILED' as const,
@@ -44,6 +45,21 @@ describe('pending activation Session projection', () => {
         expect(buildPendingChangedSessionPatch({ pendingCount: 1, pendingVersion: 4 }))
             .not.toHaveProperty('pendingActivationFailureDetails');
     });
+    it('still identifies the offline gateway after restoring a failed activation', () => {
+        const failedAuthorization = { ...authorization, status: 'failed' as const, failureCode: 'runtime_start_failed' as const };
+        const patch = buildPendingChangedSessionPatch({ pendingCount: 1, pendingVersion: 2,
+            pendingActivationAuthorization: failedAuthorization, pendingActivationFailureDetails: {
+                reason: 'spawn-rejected', runtimeReason: 'provider_gateway_machine_offline',
+            } });
+        const cacheEntry = SessionListCacheEntryV1Schema.parse(buildSessionListCacheEntryFromRenderable(
+            buildSessionListRenderableFromSession({ ...createSession(), ...patch })));
+        const restored = buildSessionListRenderableFromCacheEntry(cacheEntry);
+        expect(presentSessionActivationFailure(restored.pendingActivationFailureDetails).message).toBe([
+            t('settingsProviders.errors.gatewayMachineOfflineTitle'),
+            t('settingsProviders.errors.gatewayMachineOfflineDescription'),
+        ].join('\n'));
+    });
+
     it('round-trips the protocol shape through Session renderable and warm cache', () => {
         const renderable = buildSessionListRenderableFromSession(createSession());
         expect(renderable.pendingActivationAuthorization).toEqual(authorization);

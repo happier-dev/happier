@@ -147,6 +147,42 @@ describe('ValueRefRowsEditor', () => {
       API_KEY: { t: 'literal', v: 'sk-123' },
     });
   });
+  it('keeps machine variable input through draft updates and adopts a changed outside value', async () => {
+    const onCommit = vi.fn();
+    function Draft({ outsideVariable }: { outsideVariable: string }) {
+      const [entries, setEntries] = React.useState<Record<string, ValueRefV1>>({
+        TOKEN: { t: 'literal', v: outsideVariable },
+      });
+      return (
+        <ValueRefRowsEditor
+          kind="env"
+          declaredNames
+          commitOnChange
+          entries={outsideVariable === '${INITIAL}' ? entries : { TOKEN: { t: 'literal', v: outsideVariable } }}
+          onChangeEntries={(next) => {
+            onCommit(next);
+            setEntries(next);
+          }}
+          secrets={[]}
+          testIdPrefix="env"
+        />
+      );
+    }
+    const screen = await renderScreen(<Draft outsideVariable="${INITIAL}" />);
+    const field = () => input(screen, 'env.row.0.value');
+    for (const typed of ['M', 'MY', 'MY_', 'MY_TOKEN', '${PASTED_TOKEN}']) {
+      await act(async () => { field().props.onChangeText(typed); });
+      expect(field().props.value).toBe(typed);
+      const stored = typed.startsWith('$') ? typed : '${' + typed + '}';
+      expect(onCommit).toHaveBeenLastCalledWith({ TOKEN: { t: 'literal', v: stored } });
+    }
+    await act(async () => { field().props.onBlur(); });
+    expect(onCommit).toHaveBeenCalledTimes(5);
+    expect(field().props.value).toBe('${PASTED_TOKEN}');
+    await screen.update(<Draft outsideVariable="${OUTSIDE}" />);
+    expect(field().props.value).toBe('${OUTSIDE}');
+  });
+
   it('says what a declared input is under its one name, never repeating the name in a second line', async () => {
     const screen = await renderScreen(
       <ValueRefRowsEditor

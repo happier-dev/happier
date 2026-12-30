@@ -3,6 +3,7 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import {
     projectUiSessionRuntimeAwareness,
     readSessionRuntimePresentationFreshnessExpirations,
+    readSessionRuntimeScheduledWakeDeadline,
     type SessionRuntimePresentationInput,
     type SessionRuntimePresentationState,
 } from '@/sync/domains/session/attention/runtimePresentation';
@@ -120,8 +121,10 @@ function readSessionListRuntimePriorityProjection(
         // A live thinking observation can outrun the row publication. Its owner supplies the
         // expiry; general observation age only changes badges. A pending wake can also expire.
         const deadlines = runtime.freshThinking ? [...readSessionRuntimePresentationFreshnessExpirations(input, nowMs)] : [];
-        const pendingUntil = row.runtimeActivityScheduledWake?.pendingUntil;
-        if (typeof pendingUntil === 'number' && pendingUntil > nowMs) deadlines.push(pendingUntil);
+        if (!runtime.freshThinking) {
+            const wakeDeadline = readSessionRuntimeScheduledWakeDeadline(input.runtimeActivityScheduledWake, nowMs);
+            if (wakeDeadline !== null) deadlines.push(wakeDeadline);
+        }
         nextChangeAtMs = deadlines.sort((a, b) => a - b).find((deadline) => (
             !hasRuntimePriority(projectUiSessionRuntimeAwareness({ ...input, nowMs: deadline }))
         )) ?? null;

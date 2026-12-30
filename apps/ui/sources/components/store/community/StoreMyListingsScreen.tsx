@@ -1,17 +1,27 @@
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { StoreListingVersionRow } from './StoreListingVersionRow';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { List } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { storePublishArtifactKindsForRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { useShallow } from 'zustand/react/shallow';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type {
   CommunityIndexMetadataPatchV1,
   RegistryKindV1,
 } from '@happier-dev/protocol/registries';
 
+import { registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
+import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -21,11 +31,15 @@ import { NavigationBackChromeProvider, useNavigationBackControl } from '@/compon
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
@@ -33,10 +47,12 @@ import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/Markdow
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { Modal } from '@/modal';
 import {
   readMyCommunityListings,
   storeListingGalleryImageUrl,
+  storePublishDestinationForListing,
   updateCommunityListingMetadata,
   withdrawCommunityListing,
   type CommunityIndexPublisherFailure,
@@ -44,13 +60,10 @@ import {
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
-import { ROW_MARK_PX } from '../StoreKindPage';
 import { storeListingKindWord } from '../catalog/storeKindCopy';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
@@ -61,9 +74,11 @@ import {
   storePublishLicenceName,
   type StorePublishDraft,
   type StorePublishLicence,
+  readArtifactPublishedAs,
 } from '../publish/storePublication';
 import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
-import { EMPTY_STORE_LISTING_GALLERY, storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
+import { storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
+import { heldCopyScope } from './useHeldStoreCopy';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
 import { StorePublishedListingActions, usePublishedListingTarget } from './StorePublishedListingActions';
@@ -75,13 +90,8 @@ type MyListing = Extract<
 type ListingStatus = MyListing['status'];
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
 
-const LISTING_VERSION_DATE = Object.freeze({ dateStyle: 'medium' } as const);
-
-function formatListingVersionDate(createdAt: number): string {
-  return formatWithCachedDateTimeFormatter(createdAt, undefined, LISTING_VERSION_DATE);
-}
-
 const HEADER_MARK_PX = 40;
+const updatedDate = Object.freeze({ day: 'numeric', month: 'short' } as const);
 const LIST_LAYOUT = {
   estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight,
 };
@@ -120,6 +130,13 @@ function currentVersion(listing: MyListing) {
   );
 }
 
+/** A live listing's picture has a public address; a restricted one's comes with its owner's read. */
+function listingImageUri(destination: StorePublishDestination, listing: MyListing, key: string): string | undefined {
+  if (listing.status === 'live') return storeListingGalleryImageUrl(destination, listing.slug, key);
+  const media = listing.restrictedGallery?.find(candidate => candidate.key === key);
+  return media && `data:${media.mediaType};base64,${media.contentBase64}`;
+}
+
 function StatusBadge(
   props: Readonly<{ status: ListingStatus; testID: string }>,
 ) {
@@ -145,7 +162,11 @@ function StatusBadge(
   );
 }
 
-type OwnedListing = Readonly<{ destination: StorePublishDestination; listing: MyListing }>;
+type OwnedListing = Readonly<{
+  destination: StorePublishDestination;
+  listing: MyListing;
+  refreshFailure: CommunityIndexPublisherFailure | null;
+}>;
 const NO_DESTINATIONS: readonly StorePublishDestination[] = [];
 
 type ListingsState = Readonly<{
@@ -179,9 +200,10 @@ function useMyListings(destinations: readonly StorePublishDestination[], slug: s
     }))).then(results => {
       if (request.signal.aborted) return;
       setState(current => {
-        const listings = results.flatMap(({ destination, result }) => result.ok
-          ? result.value.listings.map(listing => ({ destination, listing }))
-          : current?.listings?.filter(row => row.destination === destination) ?? []);
+        const listings = results.flatMap(({ destination, result }): OwnedListing[] => result.ok
+          ? result.value.listings.map(listing => ({ destination, listing, refreshFailure: null }))
+          : current?.listings?.filter(row => row.destination === destination)
+            .map(row => ({ ...row, refreshFailure: result })) ?? []);
         const failure = results.find(({ result }) => !result.ok)?.result;
         return {
           destinations,
@@ -210,7 +232,7 @@ export function StoreMyListingsScreen(
   props: Readonly<{ slug: string | null; destinationId?: string }>,
 ): React.ReactNode {
   const scope = useAccountSettingsScope();
-  const { destinations, loading } = useStorePublishDestinations(scope);
+  const { destinations, loading, communityRefusal, refreshCommunity } = useStorePublishDestinations(scope);
   const requested = React.useMemo(() => {
     if (loading) return NO_DESTINATIONS;
     return props.destinationId === undefined
@@ -221,28 +243,29 @@ export function StoreMyListingsScreen(
   const router = useRouter();
   const go = React.useCallback(
     (href: string) => {
-      const result = runGuardedNavigation(() =>
-        router.push(href as NavigationHref),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'StoreMyListingsScreen.go' });
+      router.push(href as NavigationHref);
     },
     [router],
   );
+  const phone = useDeviceType() === 'phone';
   const matches = mine.listings?.filter(row => row.listing.slug === props.slug);
   const entry = matches?.length === 1 ? matches[0] : matches?.find(row => row.destination.kind === 'home');
 
+  const showCommunityOutage = communityRefusal === 'unreachable'
+    && (requested.length === 0 || (props.slug === null && props.destinationId === undefined));
+
+  const hasListings = (mine.listings?.length ?? 0) > 0;
   let body: React.ReactNode;
   if (requested.length === 0 && !loading)
-    body = (
+    body = showCommunityOutage ? null : (
       <SurfaceStateCard
         testID="store.mine.unavailable"
         size="page"
         kind="unavailable"
-        title={t('capabilities.store.community.publish.errors.not_found')}
+        title={t(communityRefusal === 'notOpen' ? 'capabilities.store.startHere.publishNotOpen' : 'capabilities.store.community.publish.errors.not_found')}
       />
     );
-  else if (mine.listings === null && mine.failure)
+  else if (mine.failure && (mine.listings === null || (props.slug === null && !hasListings)))
     body = (
       <SurfaceStateCard
         testID="store.mine.failed"
@@ -265,7 +288,10 @@ export function StoreMyListingsScreen(
           key={listingKey(entry)}
           destination={entry.destination}
           listing={entry.listing}
+          refreshFailure={entry.refreshFailure}
+          refreshing={mine.loading}
           onChange={(change) => mine.patch(entry, change)}
+          reload={mine.reload}
         />
       </ListingBack>
     ) : (
@@ -281,7 +307,7 @@ export function StoreMyListingsScreen(
       </ItemList>
     );
   else if (mine.listings.length === 0)
-    body = (
+    body = showCommunityOutage ? null : (
       <SurfaceStateCard
         testID="store.mine.empty"
         size="page"
@@ -294,6 +320,7 @@ export function StoreMyListingsScreen(
   else
     body = (
       <ItemGroup surface="none" testID="store.mine.list">
+        {phone ? null : <ListingColumnHeads />}
         <List
           testID="store.mine.rows"
           items={mine.listings}
@@ -301,8 +328,10 @@ export function StoreMyListingsScreen(
           pageLayout={LIST_LAYOUT}
           renderItem={(row) => (
             <ListingRow
+              destination={row.destination}
               listing={row.listing}
               destinationLabel={destinations.length > 1 ? row.destination.label : undefined}
+              onWithdrawn={() => mine.patch(row, held => ({ ...held, status: 'withdrawn' }))}
               onOpen={() =>
                 go(
                   buildPluginsHomeRoute('app', {
@@ -333,18 +362,38 @@ export function StoreMyListingsScreen(
             title={t('capabilities.store.community.mine.title')}
             alwaysShowTitle
             description={t('capabilities.store.community.mine.subtitle')}
+            // What can be published is one of the person's own things: its Share holds Publish to Store.
+            primaryAction={requested.length === 0 ? undefined : {
+              testID: 'store.mine.publish',
+              title: t('capabilities.store.community.mine.publishListing'),
+              icon: 'plus',
+              presentation: 'secondary',
+              onPress: () => go('/artifacts'),
+            }}
           />
           {mine.listings === null && (loading || mine.loading) && !mine.failure ? (
             <ItemGroup surface="none" testID="store.mine.loading">
               <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
             </ItemGroup>
           ) : null}
-          {restricted ? (
+          {showCommunityOutage ? (
             <View style={styles.inset}>
-              <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
+              <RegistrySourcesUnavailable
+                testID="store.mine.unavailable"
+                size={requested.length === 0 ? 'page' : 'line'}
+                failures={[{
+                  key: 'account-service',
+                  ...registrySourceFailureLine({}, t('capabilities.store.community.publish.destinationAccountService')),
+                  allSources: requested.length === 0,
+                  onRetry: refreshCommunity,
+                }]}
+              />
             </View>
           ) : null}
-          {mine.listings !== null && mine.failure ? (
+          {restricted ? (
+            <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
+          ) : null}
+          {hasListings && mine.failure ? (
             <View style={styles.inset}>
               <SurfaceStateCard
                 testID="store.mine.refreshFailed"
@@ -375,43 +424,107 @@ export function StoreMyListingsScreen(
   );
 }
 
-function ListingRow(
-  props: Readonly<{ listing: MyListing; destinationLabel?: string; onOpen: () => void }>,
-) {
-  const { listing } = props;
-  const version = currentVersion(listing)?.version ?? '';
+/** Asks once, then withdraws; null when the person kept the listing. */
+async function withdrawListing(destination: StorePublishDestination, listing: MyListing) {
+  const confirmed = await Modal.confirm(
+    t('capabilities.store.community.mine.withdrawTitle', { name: listing.title }),
+    t('capabilities.store.community.mine.withdrawBody'),
+    { confirmText: t('capabilities.store.community.mine.withdraw'), destructive: true },
+  );
+  return confirmed ? withdrawCommunityListing(destination, listing.slug) : null;
+}
+
+/** The wide list's heads, on the rows' own edges: each word stands over its column. */
+function ListingColumnHeads() {
+  const head = (key: 'listing' | 'status' | 'reports' | 'updated') => (
+    <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={styles.quiet}>{t(`capabilities.store.community.mine.columns.${key}`)}</Text>
+  );
   return (
-    <CapabilityRow
+    <View style={styles.heads} testID="store.mine.heads">
+      <View style={styles.listingHead}>{head('listing')}</View>
+      <View style={styles.columns}>
+        <View style={styles.statusColumn}>{head('status')}</View>
+        <View style={styles.reportsColumn}>{head('reports')}</View>
+        <View style={styles.updatedColumn}>{head('updated')}</View>
+        <View style={styles.menuColumn} />
+      </View>
+    </View>
+  );
+}
+
+function ListingRow(
+  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; destinationLabel?: string; onOpen: () => void; onWithdrawn: () => void }>,
+) {
+  const { destination, listing } = props;
+  const phone = useDeviceType() === 'phone';
+  const current = currentVersion(listing);
+  const coverUri = listing.cover ? listingImageUri(destination, listing, listing.cover) : undefined;
+  const withdrawn = listing.status === 'withdrawn';
+  const facts = [props.destinationLabel, t('capabilities.store.community.mine.row', {
+    kind: storeListingKindWord(listing.kind),
+    version: current?.version ?? '',
+    licence: listing.license,
+  })].filter(Boolean).join(' · ');
+  const status = <StatusBadge status={listing.status} testID={`store.mine.row.${listing.slug}.status`} />;
+  const reports = listing.reportCount > 0 ? (
+    <Text variant="meta" style={styles.quiet} testID={`store.mine.row.${listing.slug}.reports`}>
+      {t('capabilities.store.community.mine.reports', { count: listing.reportCount })}
+    </Text>
+  ) : null;
+  const updated = current ? formatWithCachedDateTimeFormatter(current.createdAt, undefined, updatedDate) : null;
+  const withdraw = async () => {
+    const result = await withdrawListing(destination, listing);
+    if (result === null) return;
+    if (result.ok) props.onWithdrawn();
+    else Modal.alert(t('common.error'), storePublishFailureMessage(result));
+  };
+  const actions: ItemAction[] = [
+    ...(listing.status === 'restricted' ? [{ id: 'appeal', title: t('capabilities.store.community.mine.appeal'), icon: 'flag' as const,
+      onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }) }] : []),
+    { id: 'details', title: t('capabilities.store.community.mine.detailsTitle'), icon: 'pencil-simple' as const, onPress: props.onOpen },
+    ...(withdrawn ? [] : [{ id: 'withdraw', title: t('capabilities.store.community.mine.withdraw'), icon: 'trash' as const,
+      destructive: true, onPress: () => void withdraw() }]),
+  ];
+  const menu = <ItemRowActions title={listing.title} actions={actions} overflowOnly overflowPhoneSheet={{}}
+    overflowTriggerTestID={`store.mine.row.${listing.slug}.more`} />;
+  return (
+    <Item
       testID={`store.mine.row.${listing.slug}`}
+      rowRole="catalogRow"
+      density="compact"
       title={listing.title}
-      description={[props.destinationLabel, t('capabilities.store.community.mine.row', {
-        kind: storeListingKindWord(listing.kind),
-        version,
-        licence: listing.license,
-      })].filter(Boolean).join(' · ')}
-      mark={<ListingMark listing={listing} size={ROW_MARK_PX} />}
-      dimmed={listing.status === 'withdrawn'}
-      divider={false}
-      stackActionWhenNarrow
-      action={
-        <View style={styles.rowFacts}>
-          <StatusBadge
-            status={listing.status}
-            testID={`store.mine.row.${listing.slug}.status`}
-          />
-          {listing.reportCount > 0 ? (
-            <Text
-              variant="meta"
-              style={styles.quiet}
-              testID={`store.mine.row.${listing.slug}.reports`}
-            >
-              {t('capabilities.store.community.mine.reports', {
-                count: listing.reportCount,
-              })}
-            </Text>
-          ) : null}
+      titleLines={0}
+      titleStyle={withdrawn ? styles.withdrawn : undefined}
+      leadingMedia={
+        <View style={[styles.cover, withdrawn ? styles.withdrawn : null]}>
+          {coverUri ? <SafeExpoImage source={{ uri: coverUri }} contentFit="cover" style={styles.coverImage} />
+            : <ListingMark listing={listing} size={ICON_SIZE.md} />}
         </View>
       }
+      subtitle={phone ? (
+        <View style={styles.phoneFacts}>
+          <Text variant="body" style={styles.quiet}>{facts}</Text>
+          <View style={styles.rowFacts}>{status}{reports}</View>
+        </View>
+      ) : facts}
+      // The menu is its own control beside the row's press; the columns open the listing like the row does.
+      rightElementOutsidePressable
+      rightElement={phone ? menu : (
+        <View style={styles.columns}>
+          <Pressable style={styles.columns} onPress={props.onOpen} accessible={false} focusable={false} tabIndex={-1}>
+            <View style={styles.statusColumn}>{status}</View>
+            <View style={styles.reportsColumn}>
+              {listing.reportCount > 0 ? (
+                <Text variant="body" style={styles.figure} testID={`store.mine.row.${listing.slug}.reports`}>{listing.reportCount}</Text>
+              ) : <Text variant="body" style={[styles.figure, styles.none]}>0</Text>}
+            </View>
+            <View style={styles.updatedColumn}>{updated ? <Text variant="meta" style={styles.quiet}>{updated}</Text> : null}</View>
+          </Pressable>
+          <View style={styles.menuColumn}>{menu}</View>
+        </View>
+      )}
+      showChevron={false}
+      showDivider={false}
       onPress={props.onOpen}
     />
   );
@@ -423,20 +536,19 @@ function RestrictedNotice(
 ) {
   const { destination, listing } = props;
   return (
-    <SurfaceStateCard
+    <AttentionBanner
       testID="store.mine.restricted"
-      size="line"
-      kind="warning"
       title={t('capabilities.store.community.mine.restrictedTitle', {
         name: listing.title,
       })}
-      reason={t('capabilities.store.community.mine.restrictedBody', {
+      description={t('capabilities.store.community.mine.restrictedBody', {
         reason:
           listing.restrictionReason ??
           t('capabilities.store.community.listing.restrictedFallback'),
       })}
       action={{
         label: t('capabilities.store.community.mine.appeal'),
+        display: 'default',
         onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }),
         testID: 'store.mine.appeal',
       }}
@@ -444,7 +556,26 @@ function RestrictedNotice(
   );
 }
 
-type DetailsDraft = StorePublishDraft;
+type DetailsDraft = StorePublishDraft & { gallery: StoreListingGallery };
+type GalleryEdit = (gallery: StoreListingGallery) => StoreListingGallery;
+type DetailsEdits = Partial<Omit<DetailsDraft, 'gallery'>> & { gallery?: readonly GalleryEdit[] };
+
+function listingGallery(listing: MyListing): StoreListingGallery {
+  return { cover: listing.cover, items: listing.galleryKeys.map(key => ({ key })) };
+}
+
+function applyGalleryEdits(gallery: StoreListingGallery, edits?: readonly GalleryEdit[]): StoreListingGallery {
+  return edits?.reduce((current, change) => change(current), gallery) ?? gallery;
+}
+
+function galleryPatchOf(listing: MyListing, gallery: StoreListingGallery) {
+  const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(gallery);
+  return {
+    ...(galleryKeys.join('\n') !== listing.galleryKeys.join('\n') ? { galleryKeys } : {}),
+    ...(gallery.cover !== listing.cover && cover !== listing.cover ? { cover } : {}),
+    ...(galleryMedia ? { galleryMedia } : {}),
+  };
+}
 
 function draftOf(listing: MyListing): DetailsDraft {
   return {
@@ -453,7 +584,7 @@ function draftOf(listing: MyListing): DetailsDraft {
     description: listing.markdownDescription,
     tags: listing.tags.join(', '),
     category: listing.category ?? '',
-    gallery: { cover: listing.cover, items: listing.galleryKeys.map(key => ({ key })) },
+    gallery: listingGallery(listing),
     ...readStorePublishLicence(listing.license),
     byline: listing.publisherByline,
   };
@@ -462,34 +593,30 @@ function draftOf(listing: MyListing): DetailsDraft {
 /** Only the fields the person changed; the listing's kind and versions are never part of a details save. */
 function patchOf(
   listing: MyListing,
+  baseline: DetailsDraft,
   draft: DetailsDraft,
+  tags: readonly string[],
 ): CommunityIndexMetadataPatchV1 | null {
   const patch: {
     -readonly [
       K in keyof CommunityIndexMetadataPatchV1
     ]: CommunityIndexMetadataPatchV1[K];
   } = {};
-  const title = draft.title.trim();
+  const title = draft.title === baseline.title ? listing.title : draft.title.trim();
   if (title !== listing.title) patch.title = title;
-  if (draft.summary.trim() !== listing.summary)
-    patch.summary = draft.summary.trim();
+  const summary = draft.summary === baseline.summary ? listing.summary : draft.summary.trim();
+  if (summary !== listing.summary) patch.summary = summary;
   if (draft.description !== listing.markdownDescription)
     patch.markdownDescription = draft.description;
-  const tags = readStoreListingTags(draft.tags);
-  if (tags.join('\n') !== listing.tags.join('\n')) patch.tags = tags;
-  const category = draft.category?.trim() || null;
-  if (category !== listing.category) patch.category = category;
-  const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(draft.gallery);
-  if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n')) {
-    patch.galleryKeys = galleryKeys;
-    patch.cover = cover;
-  } else if (draft.gallery?.cover !== listing.cover && cover !== listing.cover) {
-    patch.cover = cover;
+  if (tags !== listing.tags && (tags.length !== listing.tags.length || tags.some((tag, index) => tag !== listing.tags[index]))) {
+    patch.tags = [...tags];
   }
-  if (galleryMedia) patch.galleryMedia = galleryMedia;
+  const category = draft.category === baseline.category ? listing.category : draft.category?.trim() || null;
+  if (category !== listing.category) patch.category = category;
+  Object.assign(patch, galleryPatchOf(listing, draft.gallery));
   const license = storePublishLicenceName(draft);
   if (license !== listing.license) patch.license = license;
-  const byline = draft.byline.trim();
+  const byline = draft.byline === baseline.byline ? listing.publisherByline : draft.byline.trim();
   if (byline !== listing.publisherByline) patch.publisherByline = byline;
   if (!title || !license || !byline) return null;
   return Object.keys(patch).length > 0 ? patch : null;
@@ -558,56 +685,158 @@ function ListingBack(props: Readonly<{ children: React.ReactNode }>) {
   );
 }
 
+/** The version history; its header publishes the next version from the item this Account published. */
+function ListingVersions({ destination, listing, reload, children }: Readonly<{
+  destination: StorePublishDestination;
+  listing: MyListing;
+  reload: () => void;
+  children: React.ReactNode;
+}>) {
+  const { theme } = useUnistyles();
+  const { scope } = destination;
+  const kinds = React.useMemo(() => {
+    const publishKinds = storePublishArtifactKindsForRegistryKindV1(listing.kind);
+    // Design Share records the listing on the live Work, which the Design Action freezes for publication.
+    return listing.kind === 'designTemplate' ? [...publishKinds, DESIGN_WORK_ARTIFACT_KIND_V1] : publishKinds;
+  }, [listing.kind]);
+  const { artifactId, sourceKind, loaded, allRead } = useStorage(useShallow(state => {
+    if (!areServerAccountScopesEqual(state.settingsScope, scope)) return { artifactId: null, sourceKind: null, loaded: false, allRead: false };
+    const source = Object.values(state.artifacts).find(artifact => {
+      const header = artifact.rawHeader;
+      if (artifact.access !== 'owner' || !header || typeof header.kind !== 'string' || !kinds.includes(header.kind)) return false;
+      const publication = readArtifactPublishedAs(header);
+      return publication?.listingId === listing.slug && !!storePublishDestinationForListing([destination], publication);
+    });
+    return { artifactId: source?.id ?? null, sourceKind: source?.rawHeader?.kind ?? null, loaded: isArtifactInventoryReady(state, kinds), allRead: isArtifactInventoryLoaded(state, kinds) };
+  }), heldCopyScope);
+  const { failed, retry } = useArtifactInventoryRead(listing.status !== 'withdrawn' && artifactId === null && !loaded, kinds);
+  const freeze = React.useRef<AbortController | null>(null);
+  const [opening, setOpening] = React.useState(false);
+  React.useEffect(() => () => freeze.current?.abort(), []);
+  const section = (action: React.ReactNode, note: React.ReactNode) => (
+    <ItemGroup
+      testID="store.mine.versions"
+      title={t('capabilities.store.community.mine.versionsTitle')}
+      description={t('capabilities.store.community.mine.versionsHint')}
+      action={action}
+    >
+      {note}
+      {children}
+    </ItemGroup>
+  );
+  if (listing.status === 'withdrawn') return section(undefined, null);
+  if (!artifactId) {
+    if (!loaded && failed) return section(undefined,
+      <SurfaceStateCard
+        testID="store.mine.source.failed"
+        size="line"
+        kind="error"
+        title={t('artifacts.browser.loadFailedTitle')}
+        action={{ label: t('capabilities.store.retry'), testID: 'store.mine.source.retry', onPress: retry }}
+      />
+    );
+    // A locked Work may be the source, so the hint needs every matching item to be readable.
+    return section(undefined, allRead && !failed && listing.kind === 'designTemplate' ? (
+      <Item mode="info" showChevron={false} testID="store.mine.publishFromRepository"
+        title={t('capabilities.store.community.mine.publishFromRepository')} />
+    ) : null);
+  }
+  const openVersion = async () => {
+    if (freeze.current) return;
+    const controller = new AbortController();
+    freeze.current = controller;
+    setOpening(true);
+    const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
+    try {
+      const [{ showStorePublishSheet }, prepare] = await Promise.all([
+        import('../publish/showStorePublishSheet'),
+        sourceKind === DESIGN_WORK_ARTIFACT_KIND_V1
+          ? import('@/components/sharing/documents/designPreviewShareSubject').then(module => module.prepareDesignStorePreview)
+          : import('../publish/freezeArtifactForStore').then(module => module.freezeArtifactForStore),
+      ]);
+      const frozen = await prepare(scope, artifactId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!frozen?.publishedAs || frozen.publishedAs.listingId !== listing.slug
+        || !storePublishDestinationForListing([destination], frozen.publishedAs)) {
+        Modal.alert(t('common.error'), fallback);
+        return;
+      }
+      showStorePublishSheet({
+        scope, name: frozen.name, publication: frozen.publication, publishedAs: frozen.publishedAs,
+        destinations: [destination], onPublished: reload,
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) Modal.alert(t('common.error'),
+        resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
+    } finally {
+      freeze.current = null;
+      if (!controller.signal.aborted) setOpening(false);
+    }
+  };
+  return section(
+    <RoundButton title={t('capabilities.store.community.publish.newVersion')} testID="store.mine.publishVersion"
+      size="small" display="secondary" disabled={opening}
+      leading={<Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
+      onPress={() => void openVersion()} />, null);
+}
+
 function ListingDetail(
   props: Readonly<{
     destination: StorePublishDestination;
     listing: MyListing;
+    refreshFailure: CommunityIndexPublisherFailure | null;
+    refreshing: boolean;
+    reload: () => void;
     onChange: (change: (listing: MyListing) => MyListing) => void;
   }>,
 ) {
-  const { destination, listing, onChange } = props;
+  const { destination, listing, refreshFailure, refreshing, reload, onChange } = props;
   const { theme } = useUnistyles();
-  const [draft, setDraft] = React.useState<DetailsDraft>(() =>
-    draftOf(listing),
+  const baseline = React.useMemo(() => draftOf(listing), [listing]);
+  const [edits, setEdits] = React.useState<DetailsEdits>({});
+  // Apply the person’s gallery edits to the latest listing after a refresh.
+  const gallery = React.useMemo(
+    () => applyGalleryEdits(baseline.gallery, edits.gallery),
+    [baseline.gallery, edits.gallery],
   );
+  const draft = { ...baseline, ...edits, gallery };
   const [save, setSave] = React.useState<SavePhase>({ kind: 'idle' });
   const [edit, setEdit] = React.useState<ListingDetailEdit | null>(null);
   const toggleEdit = (field: ListingDetailEdit) => setEdit(current => current === field ? null : field);
   const [withdrawFailure, setWithdrawFailure] =
     React.useState<CommunityIndexPublisherFailure | null>(null);
   const update = React.useCallback(
-    <K extends keyof DetailsDraft>(key: K, value: DetailsDraft[K]) => {
-      setDraft((current) =>
-        current[key] === value ? current : { ...current, [key]: value },
-      );
+    <K extends keyof Omit<DetailsDraft, 'gallery'>>(key: K, value: DetailsDraft[K]) => {
+      setEdits((current) => {
+        if (value !== baseline[key]) return { ...current, [key]: value };
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
       setSave((current) =>
         current.kind === 'saving' ? current : { kind: 'idle' },
       );
     },
-    [],
+    [baseline],
   );
-  const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
-    setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
+  const updateGallery = React.useCallback((change: GalleryEdit) => {
+    setEdits(current => ({ ...current, gallery: [...(current.gallery ?? []), change] }));
     setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
   }, []);
   const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
-  const patch = patchOf(listing, draft);
-  const current = currentVersion(listing);
+  const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags, listing.tags);
+  const patch = patchOf(listing, baseline, draft, draftTags);
+  const current = refreshFailure || refreshing ? null : currentVersion(listing);
   const live = listing.status === 'live';
   const listingTarget = usePublishedListingTarget(live && current ? {
     destination, slug: listing.slug, version: current.version, listingKind: listing.kind,
   } : null);
-  const restrictedGallery = React.useMemo(() => new Map(listing.restrictedGallery?.map(media => [media.key, media])),
-    [listing.restrictedGallery]);
-  const storedImageUrl = (key: string) => {
-    if (live) return storeListingGalleryImageUrl(destination, listing.slug, key);
-    const media = restrictedGallery.get(key);
-    return media && `data:${media.mediaType};base64,${media.contentBase64}`;
-  };
-  const galleryUnavailable = listing.status === 'restricted' && listing.galleryKeys.some(key => !restrictedGallery.has(key));
+  const storedImageUrl = (key: string) => listingImageUri(destination, listing, key);
+  const galleryUnavailable = listing.status === 'restricted'
+    && listing.galleryKeys.some(key => !listing.restrictedGallery?.some(media => media.key === key));
   const coverUri = listing.cover ? storedImageUrl(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
-  const draftTags = readStoreListingTags(draft.tags);
   const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
     const title = t(`capabilities.store.community.publish.${field}Label`);
     return <ListingDetailField key={field} {...rowEditProps(field)} title={title} summary={summary ?? draft[field] ?? undefined}>
@@ -639,56 +868,63 @@ function ListingDetail(
   const saveDetails = async () => {
     if (!patch) return;
     setSave({ kind: 'saving' });
-    const result = await updateCommunityListingMetadata(
-      destination,
-      listing.slug,
-      patch,
-    );
-    if (!result.ok) {
-      setSave({ kind: 'failed', failure: result });
-      return;
+    let submitted = patch;
+    let refreshed: MyListing | undefined;
+    if (patch.galleryKeys !== undefined) {
+      const result = await readMyCommunityListings(destination, { slug: listing.slug, includeGallery: true });
+      if (!result.ok) {
+        setSave({ kind: 'failed', failure: result });
+        return;
+      }
+      refreshed = result.value.listings.find(row => row.slug === listing.slug);
+      if (!refreshed) {
+        setSave({ kind: 'failed', failure: { ok: false, code: 'not_found' } });
+        return;
+      }
+      const { galleryKeys: _keys, galleryMedia: _media, cover: _cover, ...metadata } = patch;
+      const updatedGallery = applyGalleryEdits(listingGallery(refreshed), edits.gallery);
+      const galleryPatch = galleryPatchOf(refreshed, updatedGallery);
+      submitted = {
+        ...metadata,
+        ...galleryPatch,
+        ...(galleryPatch.galleryKeys === undefined ? {} : { expectedGalleryKeys: refreshed.galleryKeys }),
+      };
     }
-    onChange((held) => ({
-      ...held,
-      ...(patch.title === undefined ? {} : { title: patch.title }),
-      ...(patch.summary === undefined ? {} : { summary: patch.summary }),
-      ...(patch.markdownDescription === undefined
-        ? {}
-        : { markdownDescription: patch.markdownDescription }),
-      ...(patch.tags === undefined ? {} : { tags: patch.tags }),
-      ...(patch.category === undefined ? {} : { category: patch.category }),
-      ...(patch.cover === undefined ? {} : { cover: patch.cover }),
-      ...(patch.galleryKeys === undefined ? {} : { galleryKeys: patch.galleryKeys }),
-      ...(held.status !== 'restricted' || patch.galleryKeys === undefined ? {} : {
-        restrictedGallery: [...(held.restrictedGallery ?? []), ...(patch.galleryMedia ?? [])]
-          .filter(media => patch.galleryKeys?.includes(media.key)),
-      }),
-      ...(patch.license === undefined ? {} : { license: patch.license }),
-      ...(patch.publisherByline === undefined
-        ? {}
-        : { publisherByline: patch.publisherByline }),
-    }));
-    if (patch.galleryMedia) setDraft(current => ({
-      ...current,
-      gallery: { cover: patch.cover ?? null, items: (patch.galleryKeys ?? listing.galleryKeys).map(key => ({ key })) },
-    }));
+    if (Object.keys(submitted).length > 0) {
+      const result = await updateCommunityListingMetadata(destination, listing.slug, submitted);
+      if (!result.ok) {
+        setSave({ kind: 'failed', failure: result });
+        return;
+      }
+    }
+    onChange(held => {
+      const gallerySource = refreshed ?? held;
+      const galleryKeys = submitted.galleryKeys ?? gallerySource.galleryKeys;
+      return {
+        ...held,
+        ...(submitted.title === undefined ? {} : { title: submitted.title }),
+        ...(submitted.summary === undefined ? {} : { summary: submitted.summary }),
+        ...(submitted.markdownDescription === undefined ? {} : { markdownDescription: submitted.markdownDescription }),
+        ...(submitted.tags === undefined ? {} : { tags: submitted.tags }),
+        ...(submitted.category === undefined ? {} : { category: submitted.category }),
+        cover: submitted.cover === undefined ? gallerySource.cover : submitted.cover,
+        galleryKeys,
+        ...(held.status === 'restricted' && (refreshed || submitted.galleryKeys !== undefined) ? {
+          restrictedGallery: [...(gallerySource.restrictedGallery ?? []), ...(submitted.galleryMedia ?? [])]
+            .filter(media => galleryKeys.includes(media.key)),
+        } : {}),
+        ...(submitted.license === undefined ? {} : { license: submitted.license }),
+        ...(submitted.publisherByline === undefined ? {} : { publisherByline: submitted.publisherByline }),
+      };
+    });
+    setEdits({});
     setEdit(null);
     setSave({ kind: 'saved' });
   };
 
   const withdraw = async () => {
-    const confirmed = await Modal.confirm(
-      t('capabilities.store.community.mine.withdrawTitle', {
-        name: listing.title,
-      }),
-      t('capabilities.store.community.mine.withdrawBody'),
-      {
-        confirmText: t('capabilities.store.community.mine.withdraw'),
-        destructive: true,
-      },
-    );
-    if (!confirmed) return;
-    const result = await withdrawCommunityListing(destination, listing.slug);
+    const result = await withdrawListing(destination, listing);
+    if (result === null) return;
     if (!result.ok) {
       setWithdrawFailure(result);
       return;
@@ -744,8 +980,18 @@ function ListingDetail(
             ]}
           />
           {listing.status === 'restricted' ? (
+            <RestrictedNotice destination={destination} listing={listing} />
+          ) : null}
+          {refreshFailure ? (
             <View style={styles.inset}>
-              <RestrictedNotice destination={destination} listing={listing} />
+              <SurfaceStateCard
+                testID="store.mine.detail.refreshFailed"
+                size="line"
+                kind="warning"
+                title={t('capabilities.store.community.mine.loadFailed')}
+                reason={storePublishFailureMessage(refreshFailure)}
+                action={{ label: t('capabilities.store.retry'), testID: 'store.mine.detail.retry', onPress: reload }}
+              />
             </View>
           ) : null}
 
@@ -779,7 +1025,7 @@ function ListingDetail(
                 <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
                   <StoreListingGalleryField
                     unlabelled
-                    gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
+                    gallery={draft.gallery}
                     disabled={!editable || edit !== 'gallery'}
                     storedImageUrl={storedImageUrl}
                     onChange={updateGallery}
@@ -861,6 +1107,19 @@ function ListingDetail(
             ) : (
               <View style={styles.saveNote} />
             )}
+            {Object.keys(edits).length > 0 ? (
+              <RoundButton
+                title={t('common.discardChanges')}
+                display="inverted"
+                testID="store.mine.details.discard"
+                disabled={!editable}
+                onPress={() => {
+                  setEdits({});
+                  setEdit(null);
+                  setSave({ kind: 'idle' });
+                }}
+              />
+            ) : null}
             <RoundButton
               title={t('capabilities.store.community.mine.save')}
               testID="store.mine.details.save"
@@ -870,35 +1129,16 @@ function ListingDetail(
             />
           </View>
 
-          <ItemGroup
-            testID="store.mine.versions"
-            title={t('capabilities.store.community.mine.versionsTitle')}
-            description={t('capabilities.store.community.mine.versionsHint')}
-          >
+          <ListingVersions destination={destination} listing={listing} reload={reload}>
             {versions.map((version) => (
-              <Item
+              <StoreListingVersionRow
                 key={version.version}
                 testID={`store.mine.version.${version.version}`}
-                title={t('capabilities.store.community.mine.versionLabel', {
-                  version: version.version,
-                })}
-                subtitle={version.changelog ?? undefined}
-                detail={formatListingVersionDate(version.createdAt)}
-                titleAccessory={
-                  version.version === current?.version ? (
-                    <StatusPill
-                      testID={`store.mine.version.${version.version}.current`}
-                      variant="neutral"
-                      hideDot
-                      label={t('capabilities.store.community.mine.current')}
-                    />
-                  ) : undefined
-                }
-                mode="info"
-                showChevron={false}
+                version={version}
+                current={version.version === current?.version}
               />
             ))}
-          </ItemGroup>
+          </ListingVersions>
 
           {listing.status === 'withdrawn' ? null : (
             <ItemGroup testID="store.mine.withdrawGroup">
@@ -927,6 +1167,30 @@ const styles = StyleSheet.create((theme) => ({
   detailCover: { width: HEADER_MARK_PX, height: HEADER_MARK_PX, borderRadius: theme.borderRadius.md },
   inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
   rowFacts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+  phoneFacts: { gap: theme.space.s4, paddingTop: theme.space.s2 },
+  heads: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+    paddingBottom: theme.space.s8,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border.default,
+  },
+  listingHead: {
+    flex: 1,
+    minWidth: 0,
+    paddingLeft: PAGE_LIST_METRICS.rowLeadingMediaPx.width + HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap,
+  },
+  columns: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s24 },
+  statusColumn: { width: 96, alignItems: 'flex-start' },
+  reportsColumn: { width: 72, alignItems: 'flex-end' },
+  updatedColumn: { width: 72, alignItems: 'flex-start' },
+  menuColumn: { width: theme.space.s32, alignItems: 'flex-end' },
+  figure: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  none: { color: theme.colors.text.tertiary },
+  cover: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset },
+  coverImage: { width: '100%', height: '100%' },
+  withdrawn: { opacity: HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity },
   quiet: { color: theme.colors.text.secondary },
   saveRow: {
     flexDirection: 'row',

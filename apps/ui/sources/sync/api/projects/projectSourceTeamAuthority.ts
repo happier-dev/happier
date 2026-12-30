@@ -1,4 +1,3 @@
-import { selectProjectSourceTeamMoveApiTokensV1 } from '@happier-dev/deployments';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema,
@@ -13,14 +12,13 @@ export type ProjectSourceTeamTokenAccount = Pick<LazyActionAccountContext, 'requ
 
 /** The existing token owner supplies complete non-secret summaries for one reviewed Move. */
 export async function readProjectSourceTeamApiTokens(input: Readonly<{
-    account: ProjectSourceTeamTokenAccount; environmentIds: readonly string[]; context: ActionExecutorContext;
+    account: ProjectSourceTeamTokenAccount; context: ActionExecutorContext;
 }>): Promise<Readonly<{ kind: 'ready'; tokens: AccountApiTokenSummaryV1[] }> | ActionExecuteFailure> {
     const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const { account, context } = input;
     try {
         context.signal?.throwIfAborted();
         account.assertCurrent();
-        if (input.environmentIds.length === 0) return { kind: 'ready', tokens: [] };
         const response = await requestHomeDomain({
             scope: account.accountLifetime.scope, path: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
             input: { includeChildren: true }, schema: AccountApiTokensListActionOutputV1Schema, effect: 'read', signal: context.signal,
@@ -33,7 +31,7 @@ export async function readProjectSourceTeamApiTokens(input: Readonly<{
         context.signal?.throwIfAborted();
         account.assertCurrent();
         if (!response.ok) return fail(homeDomainFailureCode(response.failure));
-        return { kind: 'ready', tokens: selectProjectSourceTeamMoveApiTokensV1(response.value.tokens, input.environmentIds) };
+        return { kind: 'ready', tokens: response.value.tokens };
     } catch (error) {
         if (context.signal?.aborted) return fail('cancelled');
         if (error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed') {

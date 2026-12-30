@@ -27,11 +27,16 @@ export function DeploymentPreparationRecognized({ read, onRetry }: Readonly<{
     if (read.status === 'loading') return <ItemGroup testID={SECTION_ID} title={t('projects.deployments.preparation.recognized')}>
         <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
     </ItemGroup>;
-    if (read.status === 'failed') return <ItemGroup testID={SECTION_ID} title={t('projects.deployments.preparation.recognized')}>
-        <SurfaceStateCard testID={`${SECTION_ID}.failed`} size="line" kind="error" title={t('projects.deployments.unavailableTitle')}
-            reason={deploymentActionRefusalRemedy(read.code)} diagnosticCode={read.code}
-            action={onRetry ? { label: t('common.retry'), onPress: onRetry } : undefined} />
-    </ItemGroup>;
+    if (read.status === 'failed') {
+        // This read asks the checkout's own computer: its target is that computer, never a linked deployment target.
+        const machineNotAnswering = read.code === 'target_unavailable' || read.code === 'machine_unavailable';
+        return <ItemGroup testID={SECTION_ID} title={t('projects.deployments.preparation.recognized')}>
+            <SurfaceStateCard testID={`${SECTION_ID}.failed`} size="line" kind="error"
+                title={t(machineNotAnswering ? 'errors.machineNotAnswering' : 'projects.deployments.unavailableTitle')}
+                reason={machineNotAnswering ? undefined : deploymentActionRefusalRemedy(read.code)} diagnosticCode={read.code}
+                action={onRetry ? { label: t('common.retry'), onPress: onRetry } : undefined} />
+        </ItemGroup>;
+    }
 
     const { applications, rootFiles, environmentExample, healthPath, partial } = read.facts;
     const unknown = t('common.unknown');

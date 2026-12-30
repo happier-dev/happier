@@ -4,6 +4,7 @@ import {
     INSTALL_COMMAND_WINDOWS,
 } from '../data/downloads';
 import { usePlatform, type Platform } from './usePlatform';
+import { VerifyInstaller } from './VerifyInstaller';
 import { trackInstallCommandCopied, type CtaLocation } from '../analytics/events';
 import { locationOf } from '../analytics/location';
 
@@ -41,6 +42,7 @@ export function commandFor(platform: Platform): string {
 export function InstallCommand({
     platform: forced,
     location,
+    showVerification = false,
 }: {
     platform?: Platform;
     /**
@@ -50,6 +52,7 @@ export function InstallCommand({
      * analytics edit.
      */
     location?: CtaLocation;
+    showVerification?: boolean;
 } = {}) {
     const detected = usePlatform();
     const platform = forced ?? detected;
@@ -87,7 +90,7 @@ export function InstallCommand({
         });
     }, [command, platform, location]);
 
-    return (
+    const commandChip = (
         <div
             ref={root}
             className="inline-flex w-auto max-w-full items-center gap-2.5 rounded-2xl border px-4 py-3 font-mono text-[12.5px] md:text-[13px]"
@@ -119,4 +122,11 @@ export function InstallCommand({
             </span>
         </div>
     );
+
+    return showVerification ? (
+        <>
+            {commandChip}
+            <VerifyInstaller windowsShell={platform === 'unknown' ? 'both' : platform === 'windows'} />
+        </>
+    ) : commandChip;
 }

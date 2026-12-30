@@ -108,6 +108,26 @@ describe('Board repository binding', () => {
         expect(requests).toEqual([]);
         stop();
     });
+    it('projects held Board rows without a read or a watch before demand', async () => {
+        let requests = 0;
+        const repository = createSessionSystemRecordRepository({ scope, request: async () => {
+            requests++;
+            return Response.json({ records: [layout, record('note', 'item.v1', item)], nextCursor: null, hasNext: false });
+        } });
+        await repository.refresh(session, { type: 'list', namespace: 'surface' });
+        let latest: SessionBoardBinding | undefined;
+        const stop = observeSessionBoard({ session, repository, demanded: false,
+            readCapabilities: () => authority.capabilities, readContentContext: () => authority.contentContext,
+            isCurrent: () => true, onChange: binding => { latest = binding; },
+        });
+        try {
+            await flushHookEffects({ cycles: 12 });
+            expect(latest?.status === 'ready' && latest.snapshot.itemsById.get('note')?.state.kind).toBe('ready');
+            repository.invalidate(session);
+            await flushHookEffects({ cycles: 12 });
+            expect(requests).toBe(1);
+        } finally { stop(); repository.retire(); }
+    });
     it('normalizes additive stored fields while isolating invalid required fields and unknown sources', async () => {
         const widget = { ...item, source: { kind: 'widget', instance: {
             v: 1, id: 'widget', definition: { kind: 'installed', surface: { pluginId: 'acme.widgets', localId: 'status' } },

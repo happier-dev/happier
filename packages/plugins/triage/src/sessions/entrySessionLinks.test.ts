@@ -56,6 +56,17 @@ describe('current relationships after merge retargeting', () => {
 });
 
 describe('linkEntryToSession', () => {
+    it('reuses an exact committed link while the relationship index is unavailable', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const entryRef = testkitEntryRef();
+        const input = { collections, entryRef, display: TESTKIT_LINK_DISPLAY, sessionId: 'session-a', nowMs: NOW_MS };
+        const first = await linkEntryToSession(input);
+        expect(first.status).toBe('linked');
+        const indexFailure = { ...collections.sessionLinks, query: async () => { throw new Error('Index unavailable'); } };
+        expect(await linkEntryToSession({ ...input, collections: { sessionLinks: indexFailure }, nowMs: NOW_MS + 1 }))
+            .toEqual(first);
+    });
+
     it('writes one link row from the projected facts, with no durable entry row anywhere', async () => {
         const fixture = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
         const entryRef = testkitEntryRef();

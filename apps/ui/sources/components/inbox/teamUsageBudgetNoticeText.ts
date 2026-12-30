@@ -14,6 +14,6 @@ export function teamUsageBudgetNoticeText({ about, teamName: team, memberName, m
         title: about === 'team' ? t('teams.usage.budget.notice.team', { team })
             : about === 'self' ? t('teams.usage.budget.notice.self', { team })
                 : t('teams.usage.budget.notice.member', { team, member: memberName ?? t('teams.usage.budget.notice.someMember') }),
-        body: incompleteHistory ? `${body} ${t('usage.board.page.coverageReason_incomplete_history')}.` : body,
+        body: incompleteHistory ? `${t('usage.board.page.coverageReason_incomplete_history')}. ${body}` : body,
     };
 }

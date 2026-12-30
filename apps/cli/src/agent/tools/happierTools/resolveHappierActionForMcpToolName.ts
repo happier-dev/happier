@@ -1,7 +1,9 @@
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
-import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveActionSurfaceAvailability, type ActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionId } from '@happier-dev/protocol';
 
 import type { PermissionMode } from '@/api/types';
@@ -26,8 +28,9 @@ function normalizeFirstPartyHappierToolName(toolName: string): string | null {
 }
 
 type HappierToolCall = Readonly<{ toolName: string; input: unknown }>;
+type ParsedHappierToolCall = HappierToolCall & Readonly<{ shellSessionId?: string }>;
 
-function resolveHappierActionInvocation(params: HappierToolCall): Readonly<{ actionId: ActionId; input: unknown }> | null {
+function readHappierActionToolCall(params: HappierToolCall): ParsedHappierToolCall | null {
   const firstPartyToolName = normalizeFirstPartyHappierToolName(params.toolName);
   if (!firstPartyToolName) {
     const providerToolName = normalizeToolName(params.toolName).toLowerCase();
@@ -37,19 +40,32 @@ function resolveHappierActionInvocation(params: HappierToolCall): Readonly<{ act
     const command = extractShellCommand(params.input);
     const bridge = command ? parseTrustedHappierToolsShellBridgeCommand(command) : null;
     if (!bridge || bridge.kind !== 'call' || bridge.source !== 'happier') return null;
-    return resolveHappierActionInvocation({
-      toolName: `happier_${bridge.tool}`,
+    return {
+      toolName: bridge.tool.trimEnd(),
       input: bridge.args,
-    });
+      shellSessionId: bridge.sessionId ?? undefined,
+    };
   }
-  if (firstPartyToolName === 'action_execute') {
-    const args = readRecord(params.input);
-    const spec = findActionSpec(normalizeToolName(args.actionId));
-    return spec ? { actionId: spec.id, input: args.input } : null;
-  }
-  const actionId = getEquivalentActionIdForBuiltInTool(firstPartyToolName);
+  return { toolName: firstPartyToolName, input: params.input };
+}
+
+function readActionId(call: HappierToolCall): string | null {
+  if (call.toolName !== 'action_execute') return getEquivalentActionIdForBuiltInTool(call.toolName);
+  const { actionId } = readRecord(call.input);
+  return typeof actionId === 'string' ? actionId.trim() : null;
+}
+
+function readActionInput(call: HappierToolCall): unknown {
+  // Some Agents send the input as JSON text. Every check reads here what the Action will run with.
+  return call.toolName === 'action_execute' ? normalizeActionExecuteInput(readRecord(call.input).input) : call.input;
+}
+
+export function resolveHappierActionInvocation(params: HappierToolCall): Readonly<{ actionId: ActionId; input: unknown }> | null {
+  const call = readHappierActionToolCall(params);
+  if (!call) return null;
+  const actionId = readActionId(call);
   const spec = actionId ? findActionSpec(actionId) : null;
-  return spec ? { actionId: spec.id, input: params.input } : null;
+  return spec ? { actionId: spec.id, input: readActionInput(call) } : null;
 }
 
 export function resolveHappierActionForMcpToolName(params: HappierToolCall): ActionId | null {
@@ -58,27 +74,47 @@ export function resolveHappierActionForMcpToolName(params: HappierToolCall): Act
 
 export type HappierActionPermissionDecision =
   | (HappierActionPermissionResult & Readonly<{ actionId: ActionId }>)
-  | Readonly<{ decision: null; actionId: null }>;
+  | Readonly<{ decision: null; actionId: null }>
+  | Readonly<{ decision: null; actionId: null; forwardToBridge: true }>
+  | Readonly<{ decision: null; actionId: null; unavailable: ActionSurfaceAvailability }>;
 
 export function resolveProviderPermissionForHappierAction(params: HappierToolCall & Readonly<{
   permissionMode: PermissionMode;
-  readCallerSession?: () => ActionSessionAddressV1;
+  sessionModeKind?: Parameters<typeof resolveHappierActionPermission>[0]['sessionModeKind'];
+  readCallerSession?: () => ActionSessionAddressV1 | undefined;
   callerSession?: ActionSessionAddressV1;
   callerIsSession?: boolean;
   reviewVerification?: Parameters<typeof resolveHappierActionPermission>[0]['reviewVerification'];
 }>): HappierActionPermissionDecision {
-  const invocation = resolveHappierActionInvocation(params);
-  if (!invocation) return { decision: null, actionId: null };
+  const call = readHappierActionToolCall(params);
+  if (!call) return { decision: null, actionId: null };
+  const actionId = readActionId(call);
+  if (!actionId) return { decision: null, actionId: null };
+  if (call.toolName === 'action_execute') {
+    if (parseQualifiedPluginActionId(actionId)) {
+      // The shell bridge can use the named Session's permissions when there is no local MCP context.
+      if (call.shellSessionId !== undefined && call.shellSessionId !== params.readCallerSession?.()?.sessionId) {
+        return { decision: null, actionId: null };
+      }
+      return { decision: null, actionId: null, forwardToBridge: true };
+    }
+    const availability = resolveActionSurfaceAvailability({ actionId, surface: 'agent' });
+    if (availability.reason === 'unknown_action' || availability.reason === 'unsupported_surface') {
+      return { decision: null, actionId: null, unavailable: availability };
+    }
+  }
+  const spec = findActionSpec(actionId);
+  if (!spec) return { decision: null, actionId: null };
 
   const callerSession = params.callerSession ?? (params.permissionMode === 'plan' || params.permissionMode === 'read-only'
     ? params.readCallerSession?.() : undefined);
-  return {
-    ...resolveHappierActionPermission({
-      spec: getActionSpec(invocation.actionId), permissionMode: params.permissionMode,
-      input: params.permissionMode === 'plan' ? normalizeActionExecuteInput(invocation.input) : invocation.input,
-      callerSession, callerIsSession: params.callerIsSession, defaultSessionId: callerSession?.sessionId,
-      reviewVerification: params.reviewVerification,
-    }),
-    actionId: invocation.actionId,
-  };
+  const permission = resolveHappierActionPermission({
+    spec, permissionMode: params.permissionMode, sessionModeKind: params.sessionModeKind,
+    input: readActionInput(call),
+    callerSession, callerIsSession: params.callerIsSession, defaultSessionId: callerSession?.sessionId,
+    reviewVerification: params.reviewVerification,
+  });
+  return permission.decision === 'approved'
+    ? { decision: 'approved', actionId: spec.id }
+    : { ...permission, actionId: spec.id };
 }

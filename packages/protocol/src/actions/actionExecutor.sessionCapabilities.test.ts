@@ -13,25 +13,28 @@ import { resolveSessionCapabilitiesV1 } from '../reach/resolveSessionCapabilitie
 import { SessionSkillPlanV1Schema } from '../prompts/library/skills/resolveSessionSkillPlanV1.js';
 
 const presentUser = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-function fixture(options: { vendorResume?: 'supported' | 'unsupported'; liveReload?: 'supported' | 'unsupported'; stopped?: boolean; conflict?: boolean; readFailure?: boolean; absent?: boolean; launchRestart?: CapabilityLaunchRestartV1 } = {}) {
+function fixture(options: { vendorResume?: 'supported' | 'unsupported'; liveReload?: 'supported' | 'unsupported'; stopped?: boolean; conflict?: boolean; readFailure?: 'read' | 'resolve'; recordDiagnostic?: ActionExecutorDeps['recordActionOutputDiagnostic']; absent?: boolean; launchRestart?: CapabilityLaunchRestartV1 } = {}) {
   let metadata: object = { unrelated: 'kept' };
   let writes = 0;
   const approvals: ApprovalRequest[] = [];
   const port = {
     readSession: async () => {
-      if (options.readFailure) throw new Error('Home unavailable');
+      if (options.readFailure === 'read') throw new Error('Home unavailable');
       if (options.absent) return null;
       return { metadata, sessionRunning: !options.stopped,
         agent: { vendorResume: options.vendorResume ?? 'supported', skillsLiveReload: options.liveReload ?? 'supported' }, launchRestart: options.launchRestart ?? 'automatic' };
     },
-    resolveItem: async ({ id }: { id: string }) => id === 'missing' ? null : id,
+    resolveItem: async ({ id }: { id: string }) => {
+      if (options.readFailure === 'resolve') throw new Error('Catalog unavailable');
+      return id === 'missing' ? null : id;
+    },
     writeMetadata: async ({ update }: { update: (metadata: object) => object }) => {
       if (options.conflict) return 'conflict';
       metadata = update(metadata); writes++; return 'updated';
     },
   } satisfies SessionCapabilitiesActionPortV1;
   // The substituted boundary is Account Session metadata persistence; unrelated executor ports are unused.
-  const deps = { sessionCapabilities: port,
+  const deps = { sessionCapabilities: port, recordActionOutputDiagnostic: options.recordDiagnostic,
     approvalsCreate: async ({ request }: { request: ApprovalRequest }) => { approvals.push(request); return { artifactId: 'approval-1' }; },
   } as unknown as ActionExecutorDeps;
   return { executor: createActionExecutor(deps), metadata: () => metadata, writes: () => writes, approvals };
@@ -139,11 +142,16 @@ describe('session capability Actions at the metadata CAS owner', () => {
       .toMatchObject({ ok: false, errorCode: 'not_found', details: { ok: false, code: 'not_found', diagnostic: { reason: 'session_absent' } } });
     expect(f.writes()).toBe(0);
   });
-  it('reports unavailable read authority as a typed refusal before a write', async () => {
-    const f = fixture({ readFailure: true });
+  it.each(['read', 'resolve'] as const)('records a failed capability %s and preserves the refusal', async readFailure => {
+    const phases: unknown[] = [];
+    const f = fixture({ readFailure, recordDiagnostic: diagnostic => {
+      phases.push(diagnostic.phase);
+      throw new Error('Recorder unavailable');
+    } });
     expect(await f.executor.execute('session.capabilities.set', { sessionId: 's', kind: 'skill', id: 'lint', state: 'on' }, presentUser))
       .toMatchObject({ ok: false, errorCode: 'session_unavailable', details: { ok: false, code: 'session_unavailable' } });
     expect(f.writes()).toBe(0);
+    expect(phases).toEqual([`session.capabilities.${readFailure}`]);
   });
   it.each([
     ['windows_hosted_runner', 'user'], ['not_daemon_started', 'terminal'], ['not_remote_started', 'terminal'],

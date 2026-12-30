@@ -37,7 +37,7 @@ function sourceIdentity(scope: ComputerScope): ComputerSourceIdentityV1 {
     return 'source' in scope ? scope.source : { kind: 'session' as const, sessionId: scope.sessionId };
 }
 
-type SharedComputerIdentity = Required<Pick<ComputerTargetRequestV1, 'target' | 'provider' | 'sourceId'>>;
+export type SharedComputerIdentity = Pick<ComputerControlStatusResponseV1, 'target' | 'provider' | 'sourceId'>;
 
 type ComputerActionDispatch = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 export type ComputerActionExecute = ComputerActionDispatch & Readonly<{ confirmed?: ComputerActionDispatch }>;
@@ -92,16 +92,17 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
             { ...machine, ...(operation.kind === 'write' ? { text: operation.text } : {}) }, ComputerClipboardResultV1Schema),
         getTarget: () => run<ComputerSelectedTargetResponseV1>('computer.target.get', machine, ComputerSelectedTargetResponseV1Schema),
         listTargets: () => run<ComputerTargetsListResponseV1>('computer.targets.list', machine, ComputerTargetsListResponseV1Schema),
-        selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1, operation?: Readonly<{ confirmed: true }>) =>
-            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, access: resolveComputerAccess(access) },
+        /** A new choice goes to the person's default driver; opening the shared window again names the driver that has it. */
+        selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1, operation?: Readonly<{ confirmed: true }>, provider?: ComputerTargetRequestV1['provider']) =>
+            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, ...(provider ? { provider } : {}), access: resolveComputerAccess(access) },
                 ComputerSelectedTargetResponseV1Schema, operation),
         /** The person confirmed the share, so the Machine need not ask for this target again. */
-        consentToTarget: (target: ComputerTargetV1, access: ComputerAccessV1, signal: AbortSignal) =>
-            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, access, agentConsent: true },
+        consentToTarget: (share: Pick<SharedComputerIdentity, 'target' | 'provider'>, access: ComputerAccessV1, signal: AbortSignal) =>
+            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, ...share, access, agentConsent: true },
                 ComputerSelectedTargetResponseV1Schema, { confirmed: true, signal }),
         openSettings: (permission: 'capture' | 'input') => run(
             'computer.permissions.openSettings', { ...machine, permission }, ComputerOpenSettingsResponseV1Schema),
-        status: () => run<ComputerControlStatusResponseV1>('computer.control.status', machine, ComputerControlStatusResponseV1Schema),
+        status: (identity?: SharedComputerIdentity) => run<ComputerControlStatusResponseV1>('computer.control.status', { ...machine, ...identity }, ComputerControlStatusResponseV1Schema),
         interrupt: (identity?: SharedComputerIdentity) => run<ComputerActionResultV1>(
             'computer.control.interrupt', { ...machine, ...identity }, ComputerActionResultV1Schema),
         handBack: (identity?: SharedComputerIdentity) => run<ComputerActionResultV1>(
@@ -109,8 +110,9 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
         /** A fresh look at the window by the person: what confirms an unconfirmed stop. */
         observe: (identity?: Readonly<{ target: ComputerTargetV1; sourceId: string }>) => run<ComputerCaptureResponseV1>(
             'computer.capture', { ...machine, ...identity }, ComputerCaptureResponseV1Schema),
-        stopSharing: async (): Promise<ComputerOutcome<ComputerActionResultV1>> => {
-            const result = await run<ComputerActionResultV1>('computer.target.close', machine, ComputerActionResultV1Schema);
+        /** Close the displayed share, or the Machine's selected share for an unscoped close. */
+        stopSharing: async (identity?: SharedComputerIdentity): Promise<ComputerOutcome<ComputerActionResultV1>> => {
+            const result = await run<ComputerActionResultV1>('computer.target.close', { ...machine, ...identity }, ComputerActionResultV1Schema);
             if (result.ok) applyComputerCloseAnswer(scope, result.value);
             return result;
         },

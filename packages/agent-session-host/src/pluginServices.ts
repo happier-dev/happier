@@ -447,6 +447,7 @@ export const PLUGIN_SERVICE_DEFAULTS = Object.freeze({
         });
     },
     homeMedia(): undefined { return undefined; },
+    designBuilds(): undefined { return undefined; },
     growthPlacement(): undefined { return undefined; },
     interactions(): InteractionsService { return createUnavailableInteractions(); },
 } satisfies {

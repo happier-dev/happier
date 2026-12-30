@@ -15,7 +15,7 @@ import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFi
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationKeySelfBindingV1Schema, MachineInstallationStoredBindingSchema } from './identity/machineInstallationBindingV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
+import { type createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
 import { DevcontainerChildProjectionV1Schema } from './managed/devcontainerV1.js';
 import { DeploymentAppMachineAssociationV1Schema } from './enrollmentV1.js';
 import { ManagedMachineRefV1Schema, ManagedMachineRefReadV1Schema, ManagedMachineInputRuntimeV1Schema } from './managed/managedMachineV1.js';
@@ -69,12 +69,18 @@ export type MachineContentKeyTransitionResultV1<PublishedMachineRow> =
   | Readonly<{ kind: 'conflict'; current: MachineKeyBasisV1 }>
   | z.infer<typeof MachineContentKeyTransitionRefusalV1Schema>;
 
+/** Opt-in keeps older clients' closed Machine read schemas compatible. */
+export const MACHINE_PAIRING_STATUS_QUERY_V1 = 'pairingStatus';
+export const MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 = 'includeRentalWakeOwner';
+
 /** Known fields of the incumbent Machine row; stored reads drop additive fields. */
 const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject({
   accessClass: z.optional(MachineAccessClassV1Schema),
+  pairingRequired: z.optional(z.literal(true)),
   id: z.string().check(z.minLength(1)),
   managedMachineRef: defineStoredReadProjection(z.nullable(ManagedMachineRefV1Schema), () => ManagedMachineRefReadV1Schema),
   managedInputRuntime: z.optional(z.nullable(ManagedMachineInputRuntimeV1Schema)),
+  rentalWakeOwnerAccountId: z.optional(z.nullable(z.string())),
   devcontainerChild: z.optional(z.nullable(DevcontainerChildProjectionV1Schema)),
   deploymentApp: z.optional(z.nullable(DeploymentAppMachineAssociationV1Schema)),
   metadata: z.nullable(z.string()),
@@ -150,7 +156,6 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   replaceKey?: true;
   /** The installed daemon records its own replacement before publishing it. */
   onKeyProposed?: (key: Uint8Array) => Promise<void>;
-  dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
   transition: (input: MachineContentKeyTransitionInputV1, signal?: AbortSignal) => Promise<MachineContentKeyTransitionResultV1<MachinePublishedRowV1>>;
@@ -192,9 +197,6 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   let recipientContentPublicKeyFingerprint: string | undefined;
   if (!toPlain) {
     const refusal = () => new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-    const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
-      try { return create(); } catch { throw refusal(); }
-    };
     {
       const { contentRoot } = material;
       const input = params.accountRecipient;

@@ -1,14 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { ExpoRoot } from 'expo-router/build/ExpoRoot';
-import { getMockContext } from 'expo-router/build/testing-library/mock-config';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Href } from 'expo-router';
-import { resolveHref } from 'expo-router/build/link/href';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { resetSessionListPaneRetentionForTests, retainSessionListPaneState } from '@/components/sessions/shell/sessionListPaneRetention';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -37,10 +33,17 @@ installSessionRouteCommonModuleMocks({
         };
     },
 });
+// Install the route fixture before retention or any router consumer evaluates.
+const [{ ExpoRoot }, { getMockContext }, { resolveHref }] = await Promise.all([
+    import('expo-router/build/ExpoRoot'),
+    import('expo-router/build/testing-library/mock-config'),
+    import('expo-router/build/link/href'),
+]);
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 afterAll(() => network.dispose());
 const { storage } = await import('@/sync/domains/state/storage');
+const { resetSessionListPaneRetentionForTests, retainSessionListPaneState } = await import('@/components/sessions/shell/sessionListPaneRetention');
 const { SessionInvalidLinkFallback } = await import('@/components/sessions/shell/SessionInvalidLinkFallback');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { DestinationInstanceHost, useDestinationParams } = await import('@/components/appShell/workspace/DestinationInstanceHost');
@@ -54,6 +57,17 @@ const baseMetadata = createSessionFixture().metadata;
 const homesFixture = await createSessionRouteHomesFixture();
 const seedHomes = homesFixture.seed;
 if (!baseMetadata) throw new Error('The canonical Session fixture must have readable metadata');
+
+async function signInToHome(id: string, serverId: string) {
+    const [{ TokenStorage }, { createAccountTokenForTests }] = await Promise.all([
+        import('@/auth/storage/tokenStorage'), import('@/dev/testkit/fixtures/accountToken'),
+    ]);
+    const signIn = await TokenStorage.setCredentialsForServerUrlWithRollback(`https://${id}.example`, { serverId }, {
+        token: createAccountTokenForTests('alice', { currentAccount: true }),
+    });
+    if (!signIn) throw new Error(`${id} could not be signed in`);
+    return signIn;
+}
 
 let fixtureSeeded = false;
 function layoutTree(Layout: React.ComponentType) {
@@ -140,6 +154,8 @@ describe('ordinary session route layout', () => {
     });
 
     it('keeps ordinary user sessions routed normally on the Home that holds them', async () => {
+        seedHomes(['home-a', 'home-b']);
+        const signIn = await signInToHome('home-b', 'home-b');
         sessionState.current = createSessionFixture({
             id: 'session-1',
             serverId: 'home-b',
@@ -160,7 +176,8 @@ describe('ordinary session route layout', () => {
 
         expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(0);
         expect(screen.findAllByType('SessionRouteSlot')).toHaveLength(1);
-        expect(routeRuntime.childHydrationServerIds).toEqual(['home-b']);
+        expect(new Set(routeRuntime.childHydrationServerIds)).toEqual(new Set(['home-b']));
+        await signIn.rollback();
     });
 
     it('never lets the focused Home answer a bare link to a Session no Home is known to hold', async () => {
@@ -169,6 +186,7 @@ describe('ordinary session route layout', () => {
 
         const screen = await renderScreen(layoutTree(Layout.default));
 
+        await vi.waitFor(() => expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(1));
         // No hydration against the focused Home: the Which Home? chooser asks instead.
         expect(screen.findAllByType('SessionRouteSlot')).toHaveLength(0);
         expect(routeRuntime.childHydrationServerIds).toEqual([]);
@@ -177,6 +195,40 @@ describe('ordinary session route layout', () => {
             sessionId: 'session-1',
             homeChoice: 'unknown',
         });
+    });
+
+    it('qualifies a bare native link on the only Home the person signed in to, before mounting child hydration', async () => {
+        seedHomes(['home-a', 'home-b']);
+        const signIn = await signInToHome('home-b', 'home-b');
+        try {
+            const { default: Layout } = await import('@/app/(app)/session/[id]/_layout');
+            const screen = await renderScreen(layoutTree(Layout));
+            await vi.waitFor(() => expect(routeRuntime.replace).toHaveBeenCalledWith('/session/session-1?serverId=home-b'));
+            expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(0);
+            expect(routeRuntime.childHydrationServerIds).toEqual([]);
+        } finally {
+            await signIn.rollback();
+        }
+    });
+
+    it('opens a bare link on the Home the person signed in to when lists name that Home by its old and its new id', async () => {
+        seedHomes(['home-a', 'home-b']);
+        const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        await setServerProfileIdentityForUrl('https://home-b.example', 'srv_home_b');
+        lookupState.ordinarySessionListMembershipByServerId = { 'home-b': ['session-1'], srv_home_b: ['session-1'] };
+        const signIn = await signInToHome('home-b', 'srv_home_b');
+        try {
+            const { default: Layout } = await import('@/app/(app)/session/[id]/_layout');
+            const screen = await renderScreen(layoutTree(Layout));
+            await vi.waitFor(() => expect(routeRuntime.replace).toHaveBeenCalledWith('/session/session-1?serverId=srv_home_b'));
+            await screen.update(layoutTree(Layout));
+            expect(screen.findAllByType('SessionRouteSlot')).toHaveLength(1);
+            expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(0);
+            expect(new Set(routeRuntime.childHydrationServerIds)).toEqual(new Set(['srv_home_b']));
+            expect(routeRuntime.replace).toHaveBeenCalledTimes(1);
+        } finally {
+            await signIn.rollback();
+        }
     });
 
     it('qualifies a native deep link whose route params carry a navigator object, keeping only its query strings', async () => {
@@ -252,12 +304,47 @@ describe('ordinary session route layout', () => {
     it('qualifies a hosted Session opened without a Home through its own destination navigation', async () => {
         seedHomes(['home-b']);
         const replace = vi.fn();
-        await renderScreen(layoutTree(() => <DestinationInstanceHost tabId="bare-session" ref={{ kind: 'session', params: { id: 'session-1', right: 'files' } }}
-            pathname="/session/session-1" focused visible navigation={{ push: vi.fn(), replace, back: vi.fn() }}>
-            {null}
-        </DestinationInstanceHost>));
+        const Page = () => React.createElement('HostedPage');
+        const tree = (params: Readonly<Record<string, string>>) => layoutTree(() =>
+            <DestinationInstanceHost tabId="bare-session" ref={{ kind: 'session', params }}
+                pathname="/session/session-1" focused visible navigation={{ push: vi.fn(), replace, back: vi.fn() }}>
+                <Page />
+            </DestinationInstanceHost>);
+        const params = { id: 'session-1', right: 'files' };
+        const screen = await renderScreen(tree(params));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(screen.findAllByType('HostedPage')).toHaveLength(0);
+        await screen.update(tree({ ...params, serverId: 'home-b' }));
+        expect(screen.findAllByType('HostedPage')).toHaveLength(1);
         expect(replace).toHaveBeenCalledTimes(1);
         expect(replace).toHaveBeenCalledWith('/session/session-1?serverId=home-b&right=files');
+    });
+
+    it('uncovers the Which Home question at launch, since the page behind a cold hosted link never mounts', async () => {
+        const { useLaunchDestinationBodyMounted } = await import('@/boot/launchCurtain');
+        seedHomes(['home-a', 'home-b']);
+        const LaunchProbe = () => React.createElement('LaunchProbe', { mounted: useLaunchDestinationBodyMounted('/session/session-1') });
+        const Page = () => React.createElement('HostedPage');
+        const screen = await renderScreen(layoutTree(() => <><DestinationInstanceHost tabId="cold-unclear" ref={{ kind: 'session', params: { id: 'session-1' } }}
+            pathname="/session/session-1" focused visible navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+            <Page />
+        </DestinationInstanceHost><LaunchProbe /></>));
+        await vi.waitFor(() => expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(1));
+        expect(screen.findAllByType('HostedPage')).toHaveLength(0);
+        expect(screen.findAllByType('LaunchProbe')[0]?.props.mounted).toBe(true);
+    });
+
+    it('uncovers the signed-out Home card at launch, since the page behind it never mounts', async () => {
+        const { useLaunchDestinationBodyMounted } = await import('@/boot/launchCurtain');
+        seedHomes(['home-a', 'home-b']);
+        const pathname = '/session/session-1/files';
+        const LaunchProbe = () => React.createElement('LaunchProbe', { mounted: useLaunchDestinationBodyMounted(pathname) });
+        const screen = await renderScreen(layoutTree(() => <><DestinationInstanceHost tabId="cold-signed-out" ref={{ kind: 'session', params: { id: 'session-1', serverId: 'home-b' } }}
+            pathname={pathname} focused visible navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+            {null}
+        </DestinationInstanceHost><LaunchProbe /></>));
+        await vi.waitFor(() => expect(screen.findByTestId('session-route-signed-out')).toBeTruthy());
+        expect(screen.findAllByType('LaunchProbe')[0]?.props.mounted).toBe(true);
     });
 
     it('preserves the direct file subroute and its target when qualifying a sole Home', async () => {
@@ -330,6 +417,7 @@ describe('ordinary session route layout', () => {
     });
 
     it('uses the selected retained Session Home instead of the outer Expo route', async () => {
+        seedHomes(['home-b']);
         routeParams.value = { id: 'outer-session' };
         const { default: Layout } = await import('@/app/(app)/session/[id]/_layout');
         function HostedLeaf() {
@@ -363,6 +451,7 @@ describe('ordinary session route layout', () => {
 
         const screen = await renderScreen(layoutTree(Layout.default));
 
+        await vi.waitFor(() => expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(1));
         expect(screen.findAllByType('SessionRouteSlot')).toHaveLength(0);
         expect(screen.findAllByType(SessionInvalidLinkFallback)[0]?.props).toMatchObject({
             sessionId: 'session-1',
@@ -387,6 +476,7 @@ describe('ordinary session route layout', () => {
                 folderFeatureEnabledServerIds: [],
                 query: {
                     active: true,
+                    hasContinuation: false,
                     statesByServerId: { 'home-a': queryState('home-a'), 'home-b': queryState('home-b') },
                     byServerId: {}, source: [], coverageComplete: true,
                     loadNext: async () => {}, refresh: async () => {}, retry: async () => {},
@@ -395,6 +485,7 @@ describe('ordinary session route layout', () => {
         });
         const Layout = await import('@/app/(app)/session/[id]/_layout');
         const screen = await renderScreen(layoutTree(Layout.default));
+        await vi.waitFor(() => expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(1));
         expect(screen.findAllByType('SessionRouteSlot')).toHaveLength(0);
         expect(screen.findAllByType(SessionInvalidLinkFallback)[0]?.props).toMatchObject({
             candidateServerIds: ['home-a', 'home-b'],
@@ -410,6 +501,7 @@ describe('ordinary session route layout', () => {
                 folderFeatureEnabledServerIds: [],
                 query: {
                     active: true,
+                    hasContinuation: false,
                     statesByServerId: {
                         'home-b': {
                             requestedQueryKey: 'query-home-b', appliedQueryKey: 'query-home-b',

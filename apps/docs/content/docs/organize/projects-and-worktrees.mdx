@@ -30,6 +30,10 @@ selector to choose the machine and branch you want to work in. The main column
 opens Project pages such as **Overview**, **Code**, **Changes** and **Scripts**;
 companion panels keep repository tools available beside the page.
 
+In 0.3 development, the `projects.list` Action answers `worktrees: null` for a
+checkout whose worktrees have not been looked up. Request `scm.status.snapshot`
+with `detail: 'facts'` to read them for one checkout.
+
 In the 0.3 development UI, open Search and choose **Run script…** from a
 Project or a Session associated with an accepted Project checkout. The picker
 shows the checkout's Scripts list, including detected scripts. Runs use the
@@ -126,6 +130,10 @@ Open returns to Projects when there is no previous route; Source detail falls
 back to Sources. This includes a Source detail that is still loading or has
 become unavailable.
 
+If Open reports an unfamiliar SSH host, use Happier’s Terminal on the selected
+machine to connect with the displayed SSH command and verify the host’s
+fingerprint before confirming it, or use the repository’s HTTPS address.
+
 ## Open a folder in a remote workspace
 
 Remote workspace attachment is unreleased 0.3 development behavior.
@@ -203,6 +211,16 @@ it or you lose Source access. Updates are explicit: review the before-and-after
 effective definition before replacing your accepted copy. Shared declarations
 override corresponding repository declarations; your personal overrides apply
 last. Detaching shared setup preserves your personal overrides and checkout files.
+If a pending publication conflicts with your Project's setup, Scripts still
+shows your current entries. Open **Review** to see that the publication cannot
+be applied to this Project. Review also shows changes to the workspace memory
+requirement, which can affect where work can run. When your personal overrides
+keep the effective memory requirement the same, there is no memory change to
+review.
+You can save or clear your personal overrides and detach shared setup when
+Happier cannot read the repository's Project file. Happier reports why the
+combined setup is unavailable. Publishing changes to the repository still
+requires a valid Project file.
 
 One update decision can accept the reviewed copy and approve its lifecycle
 **This time** or **Until it changes**. Keeping the existing copy changes neither
@@ -255,13 +273,37 @@ dashboards. Create, rename, reorder or delete a named dashboard through its
 dashboard controls. The default dashboard cannot be deleted. Selecting a
 dashboard changes the view; it does not change its audience.
 
+The default dashboard starts with **Since you were here**, which covers every
+session and run of the Project: what needs you, what didn't work, and the newest
+results that came back. Beside its title it says when you were last here on
+this device. Under **Needs you**, what you can answer comes first. Answer a
+question right there, or select a row to open where it comes from. When more than
+three things wait, one row leads to your Inbox. **History** shows what you were asked and
+what was decided in this Project. Under **Didn't work**, **Do it now** runs an
+automation again; for a workflow you started yourself it opens the run, where you
+review it first. A
+result names the conversation it came back to and when, and opens at the version
+that was returned. [**All results**](/organize/artifacts#results-agents-give-back)
+lists every one; the Project's **⋯** menu (**More** on a phone) opens the same
+list. A group with nothing in it isn't shown. If part of it can't be read, the
+rest stays usable and **Retry** reads it again. You can hide or move the
+widget, and bring it back with **Add widget**. For a Project on another Home
+than the one you are using, workflow, automation and approval rows can be
+missing; open that Home to see them all.
+
 Sharing a dashboard uses its document access sheet. Attaching it to a Team
 Source is a separate operation and does not grant access. On an attached shared
 dashboard, Can read permits viewing, Can edit permits editing and renaming, and
 the owner or Admin can manage sharing. The recipient cannot reorder or delete
-it from the owner's dashboard inventory.
+it from the owner's dashboard inventory. A Usage widget on a shared dashboard
+reads usage available to the signed-in viewer.
 
 ## Dev servers
+
+When starting a dev server or running a Project script, Happier uses the version
+requested by `packageManager` if it is installed, or uses the installed package
+manager and shows a note if its version differs or could not be read. Setup and
+dependency installation still require the requested version.
 
 In the 0.3 development flow, open **Logs** from a managed service's menu in
 **Dev servers** to read that run's native output. Use Follow to see new lines
@@ -498,6 +540,10 @@ This is the most important mental model:
 - the **selected worktree** changes the checkout context used by Files, Source control, terminals, and new sessions
 
 Selecting a worktree does **not** turn the project into a different project.
+New sessions inherit prompts from the selected checkout's Source. A checkout
+without a Source inherits shared prompts if the other checkouts of its Project
+all link to the same Source or only one is linked. If the Project's checkouts
+link to different Sources, an unlinked checkout uses your private Project prompts.
 
 The project overview stays anchored to the base repository, while the selected checkout affects:
 
@@ -530,8 +576,10 @@ full lists in `worktreeInclude` on the
 Review refused paths before starting work that depends on those files.
 
 Workbench cleanup can show **Merged (squash/rebase match)** when Git detects
-equivalent patches on the target branch. Local changes still prevent ordinary
-worktree removal.
+equivalent patches on the target branch. In 0.3 development, this comparison
+includes whitespace and requires Git 2.39 or later. On older Git, automatic
+Session archive cleanup keeps a worktree if it needs a patch match to prove its
+commits landed. Local changes still prevent ordinary worktree removal.
 
 When you remove a worktree from the branch menu and it has uncommitted changes,
 nothing is deleted at first. Happier asks again and says how many changes would
@@ -718,6 +766,35 @@ needs native evaluation, inspection retains the definitions it did find and repo
 partial coverage with a diagnostic for that file. Finding a definition does not
 mean its tool is installed or its setup has succeeded.
 
+In 0.3 development builds, a script can report a number, for example how long a
+page takes to load. Add `"report": { "kind": "reading" }` beside its `source`, and
+let the script write one JSON object to the file named in
+`HAPPIER_SCRIPT_REPORT_PATH`:
+
+```json
+{
+  "kind": "value",
+  "measure": "Checkout page load",
+  "subject": "checkout",
+  "unit": "s",
+  "period": { "from": 1767052800000, "to": 1767052860000 },
+  "value": 3.4,
+  "coverage": "complete"
+}
+```
+
+`period` is when it was measured, in milliseconds since 1970. Keep `measure`,
+`subject` and `unit` the same in every run: a Goal that reads the script compares
+only like with like. In the Goal, edit **How we’ll know it worked**, choose the
+script under **Who says so** and write the number it should reach and its unit.
+**Read it now** runs the script once to show what it reports. If the script
+fails or returns no usable reading, the condition stays unanswered and shows
+why.
+
+To try changes and compare their measurements, open the Project's
+**Experiments** tab. See [Improve through experiments](/extras/automations#improve-through-experiments)
+for how to start, compare versions and check your choice again.
+
 Import candidates distinguish available, unavailable, unresolved and ambiguous
 offers. Only verified available, unambiguous commands are preselected; other
 offers stay in the inspection results without being preselected. A declared tool
@@ -896,7 +973,10 @@ The image must provide a Linux shell and the `id`, `chown` and `sleep` commands.
 Happier replaces the image's entrypoint and command to keep the child running;
 Dev Container metadata hooks are not run in image mode. The setup script runs
 as the image's default user on creation and rebuild, not on stop and start. The
-named workspace volume is retained on rebuild and container deletion.
+named workspace volume is retained on rebuild and container deletion, even when
+it is empty. An empty volume keeps its name and uses only filesystem and runtime
+metadata. When you no longer need a retained volume, use `docker volume rm` or
+`podman volume rm` on the computer that ran the container.
 
 Image creation and rebuild pass the selected Home endpoint's hostname and the
 creating computer's resolved addresses to Docker or Podman through `--add-host`.
@@ -915,16 +995,20 @@ The Docker host controls Start, Stop and Rebuild. When it is offline, these
 operations are unavailable; a running child that is still reachable can continue
 using its ordinary Happier connection. There is no offline restart or automatic
 controller replacement.
+When you start the container directly with Docker, the machine stays offline
+until you choose **Start** in Happier.
 
 Bind-mounted source has one synchronization writer on the host, while execution
 stays on the child. Independent child storage is a separate workspace. Changed
 native identity, missing roots or an unavailable bind controller stop preparation
 before copying or launching; Happier does not silently create another mirror.
 
-Stop retains source and volumes. Rebuild replaces the container without deleting
-bind sources or external volumes and requires fresh enrollment. Session history
-and drafts remain; running sessions are not moved to the replacement. An uncertain
-native result needs inspection of that same managed resource before retrying.
+Stop retains source and volumes. Delete and Rebuild remove the container. Files
+in volumes or folders on the host computer stay there. Files stored only in the
+container are lost. Rebuild requires fresh enrollment. Session history
+and drafts remain. Rebuild does not move running sessions, and you can continue
+an existing session on the replacement. An uncertain native result needs
+inspection of that same managed resource before retrying.
 
 ## Make a workspace available on another machine
 
@@ -938,14 +1022,14 @@ for an update instead of falling back to another file-transfer system.
 Open the selected workspace's details and choose **Add machine** under **Available on**.
 Choose the destination machine and folder, then decide how that copy will be used:
 
-- **Replica** carries source changes to the destination while preserving destination-only files.
-- **Exact replica** can remove destination-only files and requires explicit approval for that
+- **Keep updated** carries source changes to the destination while preserving destination-only files.
+- **Mirror exactly** can remove destination-only files and requires explicit approval for that
   continuing behavior.
-- **Editable copy** accepts changes from either endpoint and surfaces differences it cannot
+- **Keep both in sync** accepts changes from either endpoint and surfaces differences it cannot
   reconcile for review.
 
 Using an existing folder and creating one from the source are separate choices. Attaching an
-existing editable checkout does not silently replace it with the source: its differences are
+existing checkout to a link that keeps both in sync does not silently replace it with the source: its differences are
 reconciled through the link. Creating from the source can replace existing destination content,
 so Happier first asks for approval when replacement is required. Advanced options control each
 link's file selection; different copies can intentionally exclude different files.

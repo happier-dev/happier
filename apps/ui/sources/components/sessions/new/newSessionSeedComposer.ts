@@ -14,12 +14,13 @@ import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { seedNewSessionDraftV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
+import { seedNewSessionDraftV1, type NewSessionDraftBotTemplateV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
 import type { NewSessionComposerAttachmentSeedV1, NewSessionDraft } from '@/sync/domains/state/persistence';
 import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 import { includeSkillInNewSessionDraft } from './newSessionDraftSkill';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 
 /**
  * The Session-owned settlement behind the semantic `openNewSession` method.
@@ -103,8 +104,11 @@ export function seedAndOpenNewSession(params: Readonly<{
     contributionLocalId?: string;
     /** Internal same-setup projection, never part of plugin-authored wire input. */
     configurationDraft?: NewSessionDraft;
+    prefillPromptAsContext?: true;
     /** Host-resolved source intent. The mounted draft owns entitlement. */
     teamModelSeed?: NewSessionTeamModelSeed;
+    /** The template release a first-party surface makes this Bot draft from; never part of the public seed. */
+    botTemplate?: NewSessionDraftBotTemplateV1;
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
@@ -122,6 +126,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         directory?: string;
     }>) => void;
     createDraftId?: () => string;
+    reuseDraftId?: string;
     seedDraft?: typeof seedNewSessionDraftV1;
 }>): SessionNewSessionSeedOutcome {
     const seed = readPluginNewSessionSeedV1(params.seed);
@@ -149,7 +154,29 @@ export function seedAndOpenNewSession(params: Readonly<{
     const media = !params.media ? null : 'status' in params.media ? params.media : admitComposerDraftItems(params.media);
     if (media?.status === 'invalidOperation') return { kind: 'invalid', reason: 'seed_invalid' };
 
-    const draftId = (params.createDraftId ?? randomUUID)();
+    const draftId = params.reuseDraftId ?? (params.createDraftId ?? randomUUID)();
+    const { worktree } = checkoutSettlement;
+    const openDraft = (): SessionNewSessionSeedOutcome => {
+        const placement = seed.placement;
+        try {
+            params.navigateToNewSession({
+                dataId: null,
+                draftId,
+                ...(worktree === undefined ? {} : { worktree }),
+                // Embedded entry points apply fallback placement only when the navigation entry has none.
+                ...(placement?.kind !== 'exactTarget' ? {} : {
+                    spawnServerId: placement.serverId, machineId: placement.machineId,
+                }),
+            });
+        } catch {
+            // The durable draft remains owned by its identity. A later retry or a
+            // remount can still recover the exact seed without a destructive
+            // render-time handoff.
+            return { kind: 'unavailable', reason: 'navigation_unavailable' };
+        }
+        return { kind: 'opened', dataId: null, draftId };
+    };
+    if (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId })) return openDraft();
 
     // Only the mounted composer can resolve attachment contribution authority,
     // generation, presentation and the host-minted instance id. Their author
@@ -181,10 +208,12 @@ export function seedAndOpenNewSession(params: Readonly<{
             },
         }] : []),
     ];
+    const prompt = seed.prompt ?? (seed.taskComposer === 'instructions' ? t('newSession.taskInstructionsDefault') : undefined);
     const seededDraftId = (params.seedDraft ?? seedNewSessionDraftV1)({
         seed: {
             ...(seed.actionDefault === undefined ? {} : { actionDefault: seed.actionDefault }),
             ...(seed.creationReview === undefined ? {} : { creationReview: seed.creationReview }),
+            ...(seed.taskComposer === undefined ? {} : { taskComposer: true as const }),
             ...(postCreateAction && pluginId ? {
                 postCreateAction: {
                     intent: postCreateAction,
@@ -198,10 +227,11 @@ export function seedAndOpenNewSession(params: Readonly<{
                 attachmentInstanceId: params.browserTabAttachment.chip.instanceId,
                 authoringScope: params.scope,
             } } : {}),
+            ...(params.botTemplate ? { botTemplate: params.botTemplate } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
-            ...(seed.prompt === undefined ? {} : { prompt: { text: seed.prompt, mode: 'replace' as const } }),
+            ...(prompt === undefined ? {} : { prompt: { text: prompt, mode: 'replace' as const } }),
             ...(seed.profileId === undefined ? {} : { profileId: seed.profileId }),
             ...(seed.crewId === undefined ? {} : { crewId: seed.crewId }),
             ...(params.teamModelSeed ?? (seed.agentTarget === undefined ? {} : { agentTarget: seed.agentTarget })),
@@ -219,6 +249,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
         attachmentSeeds,
+        ...(params.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
         ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),
         ...(media ? { composerItems: media.items } : {}),
     });
@@ -231,22 +262,5 @@ export function seedAndOpenNewSession(params: Readonly<{
     if (media) {
         writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), media.drafts, params.scope);
     }
-    const placement = seed.placement;
-    try {
-        params.navigateToNewSession({
-            dataId: null,
-            draftId,
-            ...(checkoutSettlement.worktree === undefined ? {} : { worktree: checkoutSettlement.worktree }),
-            // Embedded entry points apply fallback placement only when the navigation entry has none.
-            ...(placement?.kind !== 'exactTarget' ? {} : {
-                spawnServerId: placement.serverId, machineId: placement.machineId,
-            }),
-        });
-    } catch {
-        // The durable draft remains owned by its identity. A later retry or a
-        // remount can still recover the exact seed without a destructive
-        // render-time handoff.
-        return { kind: 'unavailable', reason: 'navigation_unavailable' };
-    }
-    return { kind: 'opened', dataId: null, draftId };
+    return openDraft();
 }

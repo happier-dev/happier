@@ -10,13 +10,24 @@ function versionKey(definitionId: string, version: string): string {
   return createHash('sha256').update(JSON.stringify([definitionId, version])).digest('hex');
 }
 
-/** Both managed installers retain their existing trees, qualified by the same tuple. */
-export function managedAcpInstallId(input: Readonly<{ accountId: string; definitionId: string; version: string }>): string {
-  return `acp.${managedAcpAccountNamespace(input.accountId)}.${versionKey(input.definitionId, input.version)}`;
+function archiveSuffix(sha256: string | null | undefined): string {
+  if (sha256 === undefined) return '';
+  if (sha256 === null) return '.unpinned';
+  if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid managed ACP archive SHA-256');
+  return `.${sha256}`;
 }
 
-/** A receipt is authoritative only within the root matching its definition/version. */
-export function readManagedAcpInstallNamespace(installId: string, definitionId: string, version: string): string | null {
-  const match = /^acp\.([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(installId);
-  return match?.[2] === versionKey(definitionId, version) ? match[1]! : null;
+/** New archives supply their selected SHA-256, or null when the publisher supplies none. */
+export function managedAcpInstallId(input: Readonly<{
+  accountId: string; definitionId: string; version: string; archiveSha256?: string | null;
+}>): string {
+  return `acp.${managedAcpAccountNamespace(input.accountId)}.${versionKey(input.definitionId, input.version)}${archiveSuffix(input.archiveSha256)}`;
+}
+
+/** A receipt is authoritative within the root matching its install identity. */
+export function readManagedAcpInstallNamespace(
+  installId: string, definitionId: string, version: string, archiveSha256?: string | null,
+): string | null {
+  const match = /^acp\.([a-f0-9]{64})\.(.+)$/.exec(installId);
+  return match?.[2] === `${versionKey(definitionId, version)}${archiveSuffix(archiveSha256)}` ? match[1]! : null;
 }

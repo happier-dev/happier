@@ -5,6 +5,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { z } from 'zod/mini';
 
 import { resolveManagedToolsRoot } from './managedToolsRoot.js';
+import { readManagedAcpInstallNamespace } from './managedAcpInstallIdentity.js';
 
 /**
  * The read side of a managed pinned-archive installation: its receipt and verified executable.
@@ -28,6 +29,7 @@ export const PinnedArchiveManagedDefinitionReceiptSchema = z.strictObject({
   definitionId: z.string().check(z.trim(), z.minLength(1)),
   title: z.string().check(z.trim(), z.minLength(1)),
   kind: z.literal('archive'),
+  sha256: z.optional(z.nullable(z.string().check(z.regex(/^[a-f0-9]{64}$/)))),
 });
 const PinnedArchiveManagedDefinitionStoredReceiptSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(PinnedArchiveManagedDefinitionReceiptSchema);
 
@@ -39,7 +41,7 @@ export const ArchiveReleaseReceiptSchema = z.strictObject({
 
 export type PinnedArchiveManagedVersion =
   | Readonly<{ version: string; kind?: undefined; definitionId?: undefined; title?: undefined }>
-  | Readonly<z.infer<typeof PinnedArchiveManagedDefinitionReceiptSchema>>
+  | Readonly<z.infer<typeof PinnedArchiveManagedDefinitionReceiptSchema> & { accountNamespace?: string }>
   | Readonly<z.infer<typeof ArchiveReleaseReceiptSchema> & { definitionId?: undefined; title?: undefined }>;
 
 export async function readPinnedArchiveManagedVersion(params: Readonly<{
@@ -49,12 +51,18 @@ export async function readPinnedArchiveManagedVersion(params: Readonly<{
   try {
     const stored = await readFile(join(resolvePinnedArchiveCurrentRoot(params.installId, params.env), PINNED_ARCHIVE_MANAGED_VERSION_FILENAME), 'utf8');
     if (!stored) return null;
-    // Built-in artifacts still write their plain version; Account definitions
-    // write the same file as a minimal receipt for removal and Storage labels.
-    if (!stored.trimStart().startsWith('{')) return { version: stored };
+    const managedAcp = params.installId.startsWith('dep.acp.');
+    // Built-in artifacts can still write their plain version.
+    if (!stored.trimStart().startsWith('{')) return managedAcp ? null : { version: stored };
     const decoded: unknown = JSON.parse(stored);
     const parsed = PinnedArchiveManagedDefinitionStoredReceiptSchema.safeParse(decoded);
-    if (parsed.success) return parsed.data;
+    if (parsed.success) {
+      if (!managedAcp) return parsed.data;
+      const { definitionId, version, sha256 } = parsed.data;
+      const accountNamespace = readManagedAcpInstallNamespace(params.installId.slice(4), definitionId, version, sha256);
+      return accountNamespace ? { ...parsed.data, accountNamespace } : null;
+    }
+    if (managedAcp) return null;
     const release = ArchiveReleaseReceiptSchema.safeParse(decoded);
     return release.success ? release.data : null;
   } catch {

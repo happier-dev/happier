@@ -1,16 +1,30 @@
 import type { PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
 import { createJsonRpcProcessClient } from '@/plugins/runtime/exec/jsonRpc';
 import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { OpenLanguageServerProtocol } from './serverSession';
 
-/** The command a target resolves on its own PATH for a declared language-server executable. */
-export function readLanguageServerCommandName(executable: ManagedExecutableRef): string {
-  if (executable.kind === 'packaged-runtime-binary') return executable.executableBaseName;
-  const id = String(executable.id);
-  return id.slice(id.lastIndexOf('/') + 1);
+export type SourceLanguageServerCommands = Readonly<{
+  source: WorkspaceSource;
+  resolveCommand(executable: ManagedExecutableRef, pluginId: string, signal: AbortSignal): Promise<string>;
+}>;
+
+export function createSourceLanguageServerCommands(source: WorkspaceSource,
+  readCommandNames: (pluginId: string, executable: ManagedExecutableRef) => readonly string[],
+): SourceLanguageServerCommands {
+  return { source, async resolveCommand(executable, pluginId, signal) {
+    signal.throwIfAborted();
+    for (const name of readCommandNames(pluginId, executable)) {
+      const command = await source.resolveExecutable(name, sessionProcessEnvironment());
+      signal.throwIfAborted();
+      if (command) return command;
+    }
+    throw new PluginError({ code: 'server_missing', message: 'The declared executable is not installed in this workspace' });
+  } };
 }
 
 /**
@@ -20,11 +34,9 @@ export function readLanguageServerCommandName(executable: ManagedExecutableRef):
  * JSON-RPC client owner speaks LSP over those streams. This Machine's language
  * servers keep the managed Exec owner.
  */
-export function createSourceLanguageServerProtocolOpener(source: WorkspaceSource): OpenLanguageServerProtocol {
+export function createSourceLanguageServerProtocolOpener({ source, resolveCommand }: SourceLanguageServerCommands): OpenLanguageServerProtocol {
   return async input => {
-    input.signal.throwIfAborted();
-    const command = await source.resolveExecutable(readLanguageServerCommandName(input.definition.executable), process.env);
-    if (!command) throw Object.assign(new Error('The language server is not installed in this workspace'), { code: 'server_missing' });
+    const command = await resolveCommand(input.definition.executable, input.definition.pluginId, input.signal);
     const child = source.spawn({ command, args: input.definition.args, cwd: input.rootPath });
     const listeners = new Set<(chunk: PluginProcessOutput) => void>();
     const stdout: Uint8Array[] = [];

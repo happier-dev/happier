@@ -49,14 +49,17 @@ function readNonReportingAvailability(
     state: MachineResourceState,
     monitoring: ReturnType<typeof readMachineMonitoringMode>,
     publishedRecovery: ReturnType<typeof readMachineEnrollmentRecovery>,
-    unsupported: boolean,
+    observation: MachineResourceObservation,
 ): NonReportingAvailability | null {
     const recovery = publishedRecovery === undefined ? state.failure?.recovery : publishedRecovery;
     if (recovery) return recovery;
     if (monitoring === 'off') return MONITORING_OFF;
     if (state.status === 'not_reported') return OLDER_HAPPIER;
-    if (unsupported) return UNSUPPORTED;
-    if (state.status === 'error' && !state.summary) return state.errorCode ? { kind: 'unavailable', errorCode: state.errorCode } : UNAVAILABLE;
+    if (observation.unsupported) return UNSUPPORTED;
+    if (!state.summary) {
+        if (state.status === 'error') return state.errorCode ? { kind: 'unavailable', errorCode: state.errorCode } : UNAVAILABLE;
+        if (observation.readerFailed || state.snapshot?.reason === 'reader_failed') return UNAVAILABLE;
+    }
     if (state.snapshot?.state === 'reporting' && !state.snapshot.sample) return NEVER_SAMPLED;
     return null;
 }
@@ -167,7 +170,7 @@ export function useMachineResourceSummary(
     const online = hasMachine ? (reachability ?? presence.reachability) === 'reachable' : true;
     return React.useMemo<MachineResourceAvailability | null>(() => {
         if (!target.accountMatches) return null;
-        const nonReporting = readNonReportingAvailability(state, monitoring, publishedRecovery, observation.unsupported);
+        const nonReporting = readNonReportingAvailability(state, monitoring, publishedRecovery, observation);
         if (nonReporting) return nonReporting;
         // An unanswered read (including metadata hydration) establishes no support fact.
         if (!state.snapshot && !available) return null;
@@ -202,9 +205,9 @@ export function useAnyMachineResourceSummary(
             const machine = resolveServerScopedMachine(storage.getState(), key.serverId, key.machineId);
             const daemonState: unknown = machine?.daemonState;
             const publication = readVitalsPublication(isRecord(daemonState) ? daemonState.resources : null);
-            const { unsupported } = readMachineResourceObservation(state, publication);
+            const observation = readMachineResourceObservation(state, publication);
             return readNonReportingAvailability(state, readMachineMonitoringMode(machine?.metadata ?? null),
-                readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities), unsupported) === null;
+                readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities), observation) === null;
         };
         let measured: Set<Key> | undefined;
         return {

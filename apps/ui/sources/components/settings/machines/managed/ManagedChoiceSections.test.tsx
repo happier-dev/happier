@@ -80,8 +80,8 @@ describe('managed size comparison', () => {
     const text = screen.getTextContent();
     expect(text).toContain('8 GB');
     expect(text).toContain('16 GB');
-    expect(text).toContain(t('managedMachines.receipt.cores', { count: 4 }));
-    expect(text).toContain(t('managedMachines.receipt.cores', { count: 6 }));
+    expect(text).toContain(t('machineSummary.sizeCpu', { count: 4 }));
+    expect(text).toContain(t('machineSummary.sizeCpu', { count: 6 }));
     await screen.unmount();
   });
   it('discloses an unknown rate beside a known native rate in the comparison table', async () => {
@@ -148,7 +148,7 @@ describe('managed size comparison', () => {
     expect(text).toContain('$0.0577');
     expect(text).toContain('Not available in this place');
     // A list row's second line shortens beside a long reason, so the price leads it.
-    if (width !== 640) expect(text).toContain(`$0.0577 ${formatPriceUnit('hour')} · ${t('managedMachines.receipt.cores', { count: 16 })}`);
+    if (width !== 640) expect(text).toContain(`$0.0577 ${formatPriceUnit('hour')} · ${t('machineSummary.sizeCpu', { count: 16 })}`);
     // Another place that offers every size keeps the same form: only a wide column draws the comparison table.
     const isTable = () => screen.getTextContent().includes(t('managedMachines.config.columns.perHour'));
     expect(isTable()).toBe(width === 640);

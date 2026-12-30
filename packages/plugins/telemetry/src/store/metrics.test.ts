@@ -100,6 +100,27 @@ describe('metric retained storage contracts',()=> {
    expect(predecessorMaterializations).toBe(1);
   } finally { f.close(); }
  });
+ it.each([1_797_459_960_006, 1_797_459_960_007])('keeps every cumulative baseline across pages at %i', async since => {
+  const f = await fixture();
+  try {
+   const window = { worktree: 'environment', since, until: since + 1000 };
+   const seriesCount = 2 * limits.maximumResultRows + 1;
+   const point = (index: number, at: number, value: number): NormalizedMetricPoint => ({
+    metricType: 'sum', name: 'jobs.completed', unit: '1', temporality: 'cumulative', isMonotonic: true,
+    serviceInstanceId: `worker-${index}`, dimensions: {}, value,
+    startTimeUnixNano: String(BigInt(since - 1000) * 1_000_000n),
+    timeUnixNano: String(BigInt(at) * 1_000_000n),
+   });
+   await f.store.write(Array.from({ length: seriesCount }, (_, index) => [
+    event(window.worktree, point(index, since, 7)),
+    event(window.worktree, point(index, window.until, 8)),
+   ]).flat());
+   const points = await f.store.metricPoints(window);
+   expect(analyzeMetricWindow(points, { ...window, statistic: 'sum' })).toMatchObject({
+    status: 'complete', value: seriesCount, reasons: [],
+   });
+  } finally { f.close(); }
+ });
  it('reads a page of histograms without a bucket query per point',async()=> {
   const f=await fixture();
   try {

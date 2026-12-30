@@ -17,6 +17,8 @@ export type EmbeddedTerminalPaneController = Readonly<{
     personShell?: DaemonPersonTerminalPresentationV1;
     /** A borrowed view of a process another lifecycle owns: it reads output, it never types, resets or restarts. */
     readOnly?: boolean;
+    /** Whether this presentation can restart the process through its owner. */
+    canRestart?: boolean;
     error: string | null;
     /** The machine sleeps: it runs nothing until it starts, so no line says that commands go on. */
     machineAsleep?: boolean;
@@ -27,6 +29,8 @@ export type EmbeddedTerminalPaneController = Readonly<{
     exitCode?: number | null;
     /** Native termination signal; zero means the process was not signalled. */
     exitSignal?: number | null;
+    /** The person left the shell; it keeps running where it was opened. */
+    exitDetached?: boolean;
     /** Canonical operation outcome, when this borrowed PTY belongs to an operation. */
     operationState?: ActionOperationSnapshotV1['state'] | null;
     /** The existing Stop control is pending or has an accepted request, not settlement. */
@@ -53,7 +57,7 @@ export type EmbeddedTerminalPaneController = Readonly<{
     onTitle?: (title: string) => void;
     onBell?: (label: string) => void;
     terminalTitle?: string | null;
-    terminalBell?: string | null;
+    terminalBell?: Readonly<{ label: string }> | null;
     approvalPending?: boolean;
     approvalId?: string | null;
     approvalServerId?: string;

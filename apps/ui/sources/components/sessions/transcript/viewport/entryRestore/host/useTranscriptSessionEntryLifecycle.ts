@@ -81,6 +81,7 @@ export type TranscriptSessionEntryLifecycleDeps = Readonly<{
     emitViewportChange(state: TranscriptViewportChangeState): boolean;
     entryRestoreDeadlineTimeoutRef: MutableRef<EntryRestoreDeadlineTimeout>;
     entryRestoreOwner: EntryRestoreOwner;
+    entryViewportForRender: TranscriptEntryViewportForRender;
     flushViewportAnchorCaptureRef: MutableRef<(options?: Readonly<{ deferEmit?: boolean }>) => void>;
     hideOlderLoadSpinner(): void;
     initialFillAbortRef: MutableRef<AbortController | null>;
@@ -89,7 +90,6 @@ export type TranscriptSessionEntryLifecycleDeps = Readonly<{
     isLoaded: boolean;
     isPinnedRef: MutableRef<boolean>;
     getItemCount(): number;
-    jumpToSeq: number | null | undefined;
     lastExplicitWebScrollIntentAtMsRef: MutableRef<number>;
     lastNativeRestoreIndexCommandRef: MutableRef<unknown | null>;
     lastPinOffsetForIntentRef: MutableRef<number | null>;
@@ -118,7 +118,6 @@ export type TranscriptSessionEntryLifecycleDeps = Readonly<{
     resetOlderPaginationForSessionEntry(): void;
     resetViewportAnchorCaptureForSessionEntry(): void;
     sameSessionHandoffClaimedViewportRef: MutableRef<TranscriptExitEntrySnapshot | null>;
-    sameSessionHandoffViewportForRender: TranscriptExitEntrySnapshot | null;
     sessionEntryViewportRef: MutableRef<SessionEntryViewportRefValue>;
     sessionId: string;
     sessionOpenLatch: SessionOpenLatch;
@@ -146,46 +145,65 @@ export type TranscriptSessionEntryLifecycle = Readonly<{
     entryAnchorForRender: SessionViewportAnchorSnapshot | null;
 }>;
 
+function resolveEntryViewportSnapshot(snapshot: ReturnType<typeof readSessionViewportForEntry>) {
+    return {
+        ...resolveSessionEntryViewportState<SessionViewportAnchorSnapshot>(snapshot),
+        sourceLastUpdatedAt: typeof snapshot?.lastUpdatedAt === 'number' ? snapshot.lastUpdatedAt : null,
+    };
+}
+
+function resolveHandoffEntryViewport(snapshot: TranscriptExitEntrySnapshot) {
+    return resolveEntryViewportSnapshot({
+        ...snapshot,
+        lastUpdatedAt: snapshot.capturedAtMs,
+        source: 'observed',
+    });
+}
+
+type TranscriptEntryViewportForRender = Readonly<{
+    jumpToSeq: number | null;
+    sessionId: string;
+    prefersWaitingPlanTail: boolean;
+    viewport: ReturnType<typeof resolveEntryViewportSnapshot>;
+}>;
+
+export function useTranscriptEntryViewportForRender({
+    handoffViewport,
+    jumpToSeq,
+    waitingPlanAtEntryTail = false,
+    sessionId,
+}: Readonly<{
+    handoffViewport: TranscriptExitEntrySnapshot | null;
+    jumpToSeq: number | null;
+    waitingPlanAtEntryTail?: boolean;
+    sessionId: string;
+}>): TranscriptEntryViewportForRender {
+    // The renderer can publish provisional at-end observations before the entry layout
+    // effect. Capture the entry intent before those observations update the live viewport.
+    const committedEntryRef = React.useRef<TranscriptEntryViewportForRender | null>(null);
+    let entry = committedEntryRef.current;
+    if (entry?.sessionId !== sessionId || entry.jumpToSeq !== jumpToSeq) {
+        entry = {
+            jumpToSeq,
+            sessionId,
+            prefersWaitingPlanTail: false,
+            viewport: jumpToSeq === null && handoffViewport
+                ? resolveHandoffEntryViewport(handoffViewport)
+                : resolveEntryViewportSnapshot(readSessionViewportForEntry(sessionId)),
+        };
+    }
+    if (waitingPlanAtEntryTail && jumpToSeq === null && !entry.prefersWaitingPlanTail) {
+        entry = { ...entry, prefersWaitingPlanTail: true, viewport: resolveEntryViewportSnapshot(null) };
+    }
+    useCommittedTranscriptRef(committedEntryRef, entry);
+    return entry;
+}
+
 export function useTranscriptSessionEntryLifecycle(
     deps: TranscriptSessionEntryLifecycleDeps,
 ): TranscriptSessionEntryLifecycle {
-    // Capture entry intent during the parent render. Renderer children run their layout effects
-    // before this host's layout effect and can publish provisional at-end facts while their empty
-    // geometry mounts. Those facts may update the live sync viewport, but they must not rewrite
-    // the immutable snapshot that this specific entry transaction was opened to restore.
-    const entryViewportSnapshotForRenderRef = React.useRef<{
-        jumpToSeq: number | null;
-        sessionId: string;
-        snapshot: ReturnType<typeof readSessionViewportForEntry>;
-    } | null>(null);
-    const entryJumpToSeq = deps.jumpToSeq ?? null;
-    const handoffViewportForRender = entryJumpToSeq === null
-        ? deps.sameSessionHandoffViewportForRender
-        : null;
-    const handoffSnapshotForRender = handoffViewportForRender
-        ? {
-            ...handoffViewportForRender,
-            lastUpdatedAt: handoffViewportForRender.capturedAtMs,
-            source: 'observed' as const,
-        }
-        : null;
-    const committedEntryViewportSnapshot = entryViewportSnapshotForRenderRef.current;
-    const entryViewportSnapshotForRender =
-        committedEntryViewportSnapshot?.sessionId === deps.sessionId &&
-        committedEntryViewportSnapshot.jumpToSeq === entryJumpToSeq
-            ? committedEntryViewportSnapshot
-            : {
-            jumpToSeq: entryJumpToSeq,
-            sessionId: deps.sessionId,
-            snapshot: handoffSnapshotForRender ?? readSessionViewportForEntry(deps.sessionId),
-        };
-    useCommittedTranscriptRef(
-        entryViewportSnapshotForRenderRef,
-        entryViewportSnapshotForRender,
-    );
-    const resolvedEntryViewportForRender = resolveSessionEntryViewportState(
-        entryViewportSnapshotForRender.snapshot,
-    );
+    const { entryViewportForRender } = deps;
+    const { jumpToSeq: entryJumpToSeq, viewport: resolvedEntryViewportForRender } = entryViewportForRender;
     const resetTransientSessionEntryUiState = React.useCallback(() => {
         deps.setExpandedToolCallsAnchorMessageIds(new Set());
     }, [deps.setExpandedToolCallsAnchorMessageIds]);
@@ -286,22 +304,15 @@ export function useTranscriptSessionEntryLifecycle(
     ]);
 
     React.useLayoutEffect(() => {
-        const claimedHandoffViewport = entryJumpToSeq === null
+        const claimedHandoffViewport = entryJumpToSeq === null && !entryViewportForRender.prefersWaitingPlanTail
             ? deps.sameSessionHandoffClaimedViewportRef.current
             : null;
-        const entryViewportSnapshot = claimedHandoffViewport
-            ? {
-                ...claimedHandoffViewport,
-                lastUpdatedAt: claimedHandoffViewport.capturedAtMs,
-                source: 'observed' as const,
-            }
-            : entryViewportSnapshotForRender.snapshot;
-        const resolvedEntryViewport = resolveSessionEntryViewportState<SessionViewportAnchorSnapshot>(
-            entryViewportSnapshot,
-        );
+        const resolvedEntryViewport = claimedHandoffViewport
+            ? resolveHandoffEntryViewport(claimedHandoffViewport)
+            : resolvedEntryViewportForRender;
         const shouldFollowBottom = resolvedEntryViewport.shouldFollowBottom;
         const persistedEntryOffsetY = resolvedEntryViewport.offsetY;
-        const entryKind: SessionOpenEntryKind = deps.jumpToSeq != null
+        const entryKind: SessionOpenEntryKind = entryJumpToSeq !== null
             ? 'jump'
             : (shouldFollowBottom ? 'bottom' : 'anchored');
         if (
@@ -344,9 +355,7 @@ export function useTranscriptSessionEntryLifecycle(
             shouldFollowBottom,
             offsetY: persistedEntryOffsetY,
             anchor: resolvedEntryViewport.anchor,
-            sourceLastUpdatedAt: typeof entryViewportSnapshot?.lastUpdatedAt === 'number'
-                ? entryViewportSnapshot.lastUpdatedAt
-                : null,
+            sourceLastUpdatedAt: resolvedEntryViewport.sourceLastUpdatedAt,
             effects: lifecycleEntry.viewportEffects,
         };
         deps.consumedSessionEntryViewportRef.current = null;
@@ -374,8 +383,9 @@ export function useTranscriptSessionEntryLifecycle(
         applySessionEntryRenderResetEffects,
         deps.commitBottomFollowModeState,
         deps.isLoaded,
-        entryViewportSnapshotForRender.snapshot,
-        deps.jumpToSeq,
+        entryJumpToSeq,
+        entryViewportForRender.prefersWaitingPlanTail,
+        resolvedEntryViewportForRender,
         deps.lifecycleHost,
         deps.sessionId,
         deps.sessionOpenLatch,

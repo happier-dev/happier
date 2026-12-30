@@ -64,7 +64,7 @@ export function resolveMarketplaceArtifactAccess(
   try {
     normalizeNpmArtifactRequest({
       packageName: distribution.packageName,
-      curatedExactOrigin: distribution.registryOrigin,
+      registryOrigin: distribution.registryOrigin,
       explicitProfileId: profileId,
       profiles: profiles.map((entry) => ({
         version: 1,
@@ -107,11 +107,14 @@ export type MarketplaceIndexSourceConfig = Readonly<{
 
 /** Marketplace install sources are a projection of the one Account source owner. */
 export type MarketplaceRegistrySourcesReaderV1 = () => Promise<readonly RegistrySourceDescriptorV1[]>;
-export type MarketplaceRegistryHostV1 = Pick<ReturnType<typeof createCliRegistryHostV1>, 'withSource'>;
+type RegistrySourceOperation = Parameters<ReturnType<typeof createCliRegistryHostV1>['withSource']>[1];
+export type MarketplaceRegistryHostV1 = Readonly<{
+  withSource: <T>(sourceId: string, operation: (...args: Parameters<RegistrySourceOperation>) => Promise<T>, signal?: AbortSignal) => Promise<T>;
+}>;
 
-async function createMarketplaceRegistryHost(readSources?: MarketplaceRegistrySourcesReaderV1): Promise<ReturnType<typeof createCliRegistryHostV1>> {
+async function createMarketplaceRegistryHost(readSources?: MarketplaceRegistrySourcesReaderV1, signal?: AbortSignal): Promise<ReturnType<typeof createCliRegistryHostV1>> {
   const credentials = readSources ? null : await readStoredCredentials().catch(returnNullOnCliReloginRequired);
-  return createCliRegistryHostV1({ ...(credentials ? { credentials } : {}), readSources });
+  return createCliRegistryHostV1({ ...(credentials ? { credentials } : {}), readSources, signal });
 }
 
 export async function readMarketplaceInstallSources(input: Readonly<{ readRegistrySources?: MarketplaceRegistrySourcesReaderV1 }> = {}): Promise<readonly MarketplaceIndexSourceConfig[]> {
@@ -141,25 +144,27 @@ export function createMarketplaceIndexService(params?: Readonly<{
    *  ordinary CLI/daemon consumers use the captured Account catalog owner. */
   readRegistrySources?: MarketplaceRegistrySourcesReaderV1;
 }>): Readonly<{
-  queryExactListing: (params: Readonly<{ sourceId: string; pluginId: string; packageName?: string; version?: string }>) => Promise<ExactMarketplaceQueryResult>;
-  readGitPluginPointer: (pointer: PluginGitCatalogPointerV1) => Promise<PluginGitCatalogSourceV1 | null>;
+  queryExactListing: (params: Readonly<{ sourceId: string; pluginId: string; packageName?: string; version?: string }>, signal?: AbortSignal) => Promise<ExactMarketplaceQueryResult>;
+  readGitPluginPointer: (pointer: PluginGitCatalogPointerV1, signal?: AbortSignal) => Promise<PluginGitCatalogSourceV1 | null>;
 }> {
   const registryProfiles = createNpmRegistryProfileService({ happyHomeDir: params?.happyHomeDir });
   let accountHost: Promise<ReturnType<typeof createCliRegistryHostV1>> | undefined;
-  const registryHost = async () => {
+  const registryHost = async (signal?: AbortSignal): Promise<MarketplaceRegistryHostV1> => {
     if (params?.registryHost) return params.registryHost;
+    // A host binds its reads to one cancel signal, so a cancellable read gets its own.
+    if (signal) return await createMarketplaceRegistryHost(params?.readRegistrySources, signal);
     accountHost ??= createMarketplaceRegistryHost(params?.readRegistrySources);
     return await accountHost;
   };
   return {
-    async readGitPluginPointer(pointer) {
-      return await (await registryHost()).withSource(pointer.sourceId, async (_descriptor, fetchRequest) => {
+    async readGitPluginPointer(pointer, signal) {
+      return await (await registryHost(signal)).withSource(pointer.sourceId, async (_descriptor, fetchRequest) => {
         const result = await fetchRequest({ op: 'read', kind: 'plugin', itemId: pointer.itemId });
         if (result.op === 'error' && result.status.state !== 'ok') throw new RegistryFetchErrorV1(result.status);
         return result.op === 'read' && result.item.payload.kind === 'plugin' && 'git' in result.item.payload ? result.item.payload.git : null;
-      });
+      }, signal);
     },
-    async queryExactListing(exact) {
+    async queryExactListing(exact, signal) {
       const sourceId = exact.sourceId.trim(), pluginId = exact.pluginId.trim();
       if (!sourceId || !pluginId) return { ok: false, code: 'install_unavailable',
         message: 'An Account marketplace source identity and plugin ID are required.' };
@@ -171,7 +176,7 @@ export function createMarketplaceIndexService(params?: Readonly<{
           : status?.state === 'invalid_source' ? 'This marketplace source is not set up for this Account.'
             : 'The marketplace sources of this Account could not be read. Try again later.' });
       try {
-        return await (await registryHost()).withSource(sourceId, async (descriptor, fetchRequest): Promise<ExactMarketplaceQueryResult> => {
+        return await (await registryHost(signal)).withSource(sourceId, async (descriptor, fetchRequest): Promise<ExactMarketplaceQueryResult> => {
           sourceTitle = descriptor.title;
           const source = projectMarketplaceInstallSource(descriptor);
           if (!source) return { ok: false, code: 'install_unavailable', message: 'No Account marketplace source is configured for this Install and trust action.' };
@@ -183,7 +188,10 @@ export function createMarketplaceIndexService(params?: Readonly<{
           if (!itemId) {
             const listed = await fetchRequest({ op: 'list', kind, query: pluginId });
             if (listed.op === 'error') return refuse(listed.status);
-            itemId = listed.op === 'list' ? listed.page.items.find(item => item.pluginListing?.pluginId === pluginId)?.itemId : undefined;
+            if (listed.op === 'list') {
+              if (listed.page.status.state !== 'ok') return refuse(listed.page.status);
+              itemId = listed.page.items.find(item => item.pluginListing?.pluginId === pluginId)?.itemId;
+            }
           }
           if (!itemId) return { ok: false, code: 'install_unavailable', message: 'No exact marketplace package was found.' };
           const acquired = await fetchRequest({ op: 'read', kind, itemId,
@@ -205,7 +213,7 @@ export function createMarketplaceIndexService(params?: Readonly<{
                 : { state: 'public', registryProfileId: null },
             }, profileState.profiles, source)],
           }) };
-        });
+        }, signal);
       } catch (error) { return refuse(error instanceof RegistryFetchErrorV1 ? error.status : null); }
     },
   };

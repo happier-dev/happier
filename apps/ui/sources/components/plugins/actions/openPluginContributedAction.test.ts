@@ -195,6 +195,34 @@ describe('openPluginContributedAction', () => {
         });
     });
 
+    it('leads from a secret nobody chose yet to that setting of the plugin', async () => {
+        const descriptor = { ...action(), inputHints: null, kind: 'direct' as const };
+        const path = '/settings/plugins/acme.channels?setting=room-key';
+        const controller = {
+            list: () => [],
+            listSlashCommands: () => [],
+            open: vi.fn().mockResolvedValue({ kind: 'direct', action: descriptor,
+                outcome: { ok: false, code: 'plugin_secret_missing', reason: 'plugin_secret_missing',
+                    message: "Plugin secret 'room-key' is not configured", remediation: { kind: 'openSettings', path } } }),
+            isReferenceAvailable: () => false,
+            isSessionReferenceAvailable: () => false,
+            invokeReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+            openSessionReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+        } satisfies PluginContributedActionController;
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { router } = await import('expo-router');
+        const push = vi.spyOn(router, 'push').mockImplementation(() => {});
+
+        await openPluginContributedAction({ controller, action: descriptor });
+
+        const [, message, buttons] = vi.mocked(Modal.alert).mock.calls[0]!;
+        expect(message).toBe(t('pluginRuntime.secretMissing'));
+        buttons?.find(button => button.text === t('modals.openSettings'))?.onPress?.();
+        expect(push).toHaveBeenCalledWith(path);
+        push.mockRestore();
+    });
+
     it('says a plugin’s own refusal in the person’s language', async () => {
         const descriptor = { ...action(), identity: { pluginId: 'happier.database', localId: 'share' }, inputHints: null, kind: 'direct' as const };
         const code = 'database_team_login_not_disabled';

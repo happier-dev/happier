@@ -1,4 +1,6 @@
-import type { PluginCollectionSharingAddressV1, PluginCollectionSharingCensusResponseV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import type { Prisma } from '@prisma/client';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { PluginCollectionOwedRecipientWorkV1, PluginCollectionSharingAddressV1, PluginCollectionSharingCensusResponseV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { ResourceAccessRecipientCensusV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { isResourceRecipientEnvelopeOwedV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -12,7 +14,9 @@ import {
     projectResourceRecipientEnvelope,
     resolveResourceGrantAccessFromFacts,
     resolveResourceGrantAudienceFromFacts,
+    resolveResourceGrantPrincipalAudiencesFromFacts,
     type ResourceGrantAccess,
+    type ResourceGrantAccessFacts,
     type ResourceStoredRecipientEnvelope,
 } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
@@ -24,8 +28,9 @@ type CollectionRecipientAudience = Readonly<{
     access: ResourceGrantAccess;
     accountIds: readonly string[];
 }>;
+type CollectionRecipientAudienceWithGrants = CollectionRecipientAudience & Readonly<{ grantFacts: ResourceGrantAccessFacts }>;
 type CollectionRecipientAudienceResult =
-    | Readonly<{ ok: true; value: CollectionRecipientAudience }>
+    | Readonly<{ ok: true; value: CollectionRecipientAudienceWithGrants }>
     | Readonly<{ ok: false; error: 'collection_unavailable' }>;
 
 type CensusAccount = ReturnType<typeof projectResourceCensusAccount>;
@@ -45,7 +50,7 @@ export async function readCollectionRecipientAudiencesInTx(tx: Tx, actorAccountI
         const row = facts.get(rowDbId);
         const access = row && resolveResourceGrantAccessFromFacts(row, actorAccountId);
         results.set(rowDbId, row && access?.encryptionMode
-            ? { ok: true, value: { access, accountIds: resolveResourceGrantAudienceFromFacts(row) } }
+            ? { ok: true, value: { access, accountIds: resolveResourceGrantAudienceFromFacts(row), grantFacts: row } }
             : { ok: false, error: 'collection_unavailable' });
     }
     return results;
@@ -86,7 +91,8 @@ export async function captureCollectionRecipientCensusesInTx(
         captured.set(rowDbId, { access, ownerEnvelope, envelopes,
             accounts: [...new Set(accountIds)].sort().flatMap(id => accountsById.get(id) ?? []),
             callerDataEncryptionKey: caller && callerEnvelope
-                ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient)
+                ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient,
+                    actorAccountId === access.ownerAccountId ? 'owner' : undefined)
                 : null });
     }
     return captured;
@@ -119,8 +125,16 @@ export async function readOwedCollectionRecipientCensusesInTx(
     actorAccountId: string,
     targets: readonly CollectionRecipientRepairTarget[],
 ): Promise<PluginCollectionSharingCensusResponseV1[]> {
+    return (await captureOwedCollectionRecipientCensusesInTx(tx, actorAccountId, targets)).map(item => item.census);
+}
+
+async function captureOwedCollectionRecipientCensusesInTx(
+    tx: Tx,
+    actorAccountId: string,
+    targets: readonly CollectionRecipientRepairTarget[],
+) {
     const results = await readCollectionRecipientAudiencesInTx(tx, actorAccountId, targets.map(target => target.rowDbId));
-    const audiences = new Map<string, CollectionRecipientAudience>();
+    const audiences = new Map<string, CollectionRecipientAudienceWithGrants>();
     for (const { rowDbId, address } of targets) {
         const admitted = results.get(rowDbId);
         if (!admitted?.ok) continue;
@@ -130,7 +144,7 @@ export async function readOwedCollectionRecipientCensusesInTx(
         }
     }
     const captured = await captureCollectionRecipientCensusesInTx(tx, actorAccountId, audiences);
-    const owed: PluginCollectionSharingCensusResponseV1[] = [];
+    const owed: { rowDbId: string; census: PluginCollectionSharingCensusResponseV1; grantFacts: ResourceGrantAccessFacts }[] = [];
     for (const { rowDbId, address } of targets) {
         const facts = captured.get(rowDbId);
         if (!facts?.ownerEnvelope || (facts.access.level !== 'owner' && !facts.callerDataEncryptionKey)) continue;
@@ -149,7 +163,45 @@ export async function readOwedCollectionRecipientCensusesInTx(
         });
         if (accounts.length === 0) continue;
         const projected = projectCollectionRecipientCensus({ ...facts, accounts });
-        if (projected.ok) owed.push({ ...address, ...projected.value });
+        const audience = audiences.get(rowDbId);
+        if (projected.ok && audience) owed.push({ rowDbId, census: { ...address, ...projected.value }, grantFacts: audience.grantFacts });
     }
     return owed;
+}
+
+function ownedCollectionEnvelopeRepairCandidates(accountId: string): Prisma.PluginCollectionRowWhereInput {
+    return { accountId, deletedAt: null, account: { encryptionMode: 'e2ee' },
+        grants: { some: {} }, keyEnvelopes: { some: { recipientAccountId: accountId } } };
+}
+
+export async function hasOwnedCollectionEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await tx.pluginCollectionRow.findFirst({ where: ownedCollectionEnvelopeRepairCandidates(accountId), select: { id: true } })) !== null;
+}
+
+export async function readOwnedCollectionRecipientWorkInTx(tx: Tx, accountId: string): Promise<PluginCollectionOwedRecipientWorkV1[]> {
+    const rows = await tx.pluginCollectionRow.findMany({
+        where: ownedCollectionEnvelopeRepairCandidates(accountId),
+        select: { id: true, pluginId: true, collectionId: true, rowId: true, schemaVersion: true, contractDigest: true },
+        orderBy: [{ rowId: 'asc' }, { id: 'asc' }],
+    });
+    const refs = new Map(rows.map(({ id, rowId, ...ref }) => [id, ref]));
+    const targets = rows.map(({ id, pluginId, collectionId, rowId }) => ({
+        rowDbId: id, address: { ownerAccountId: accountId, pluginId, collectionId, rowId },
+    }));
+    const work = await captureOwedCollectionRecipientCensusesInTx(tx, accountId, targets);
+    return work.flatMap(({ rowDbId, census, grantFacts }) => {
+        const ref = refs.get(rowDbId);
+        if (!ref) return [];
+        const principals: PrincipalRefV1[] = [
+            ...grantFacts.teamGrants.flatMap(({ teamId }) => teamId ? [{ kind: 'team' as const, teamId }] : []),
+            ...grantFacts.groupGrants.flatMap(({ teamGroupId, teamGroup: { teamId } }) =>
+                teamGroupId && teamId ? [{ kind: 'group' as const, teamId, groupId: teamGroupId }] : []),
+        ];
+        const owed = new Set(census.recipients.map(recipient => recipient.recipientAccountId));
+        const audiences = resolveResourceGrantPrincipalAudiencesFromFacts(grantFacts, principals);
+        const rosters = principals.map((principal, index) => ({
+            principal, accountIds: (audiences[index] ?? []).filter(id => owed.has(id)),
+        })).filter(roster => roster.accountIds.length > 0);
+        return [{ ref, census, rosters }];
+    });
 }

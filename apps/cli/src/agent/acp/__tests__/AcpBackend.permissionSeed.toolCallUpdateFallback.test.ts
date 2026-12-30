@@ -290,8 +290,9 @@ describe('AcpBackend permission seed + tool_call_update fallback', () => {
         expect(toolResults.length).toBeGreaterThan(0);
         const last = toolResults[toolResults.length - 1]!;
         expect(last.toolName).toBe('execute');
-        expect(last.result).not.toBe('');
-        expect(Array.isArray((last.result as any)?.output)).toBe(true);
+        expect(last.result).toMatchObject({
+          content: [{ type: 'content', content: { type: 'text', text: expect.stringContaining('Command: echo hi') } }],
+        });
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }

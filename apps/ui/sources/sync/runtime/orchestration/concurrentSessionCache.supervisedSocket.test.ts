@@ -351,7 +351,46 @@ describe('concurrent session cache supervised sockets', () => {
         h.setResponder(async input => new URL(String(input)).pathname === '/v2/sessions'
             ? Response.json({ error: 'Unavailable' }, { status: 503 }) : null);
         h.socket().trigger('update', { id: 'grant-changed', seq: 1, createdAt: 2, body: { t: 'account-change' } });
-        await vi.waitFor(() => expect(machines()?.[0]?.access?.role).toBe('manage'));
+        await vi.waitFor(() => expect(observation()?.phase).toBe('error'));
+        expect(machines()?.[0]?.access?.role).toBe('manage');
+        expect.soft(status()).toBe('idle');
+        const { resolveHomeTargetSummary } = await import('@/components/navigation/connectionStatus/resolveHomeConnectionSummary');
+        expect(resolveHomeTargetSummary({ authStatus: 'signedIn', projectionStatus: status() }).kind).toBe('connected');
+    });
+
+    it('reads one Session page and services a Machine update received during that page', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const machine = h.machine(h.homeB);
+        h.setMachines(h.homeB, [machine]);
+        h.setResponder(async input => {
+            const url = new URL(String(input));
+            if (url.pathname !== '/v2/sessions') return null;
+            if (url.searchParams.has('cursor')) {
+                await gate;
+                return Response.json({ sessions: [h.session({ id: 'later-session' })], nextCursor: null, hasNext: false });
+            }
+            return Response.json({ sessions: [], nextCursor: 'later', hasNext: true });
+        });
+        await h.start(); await h.ready();
+        const count = (path: string) => h.requests(path).filter(request => request.url.origin === h.homeB.serverUrl).length;
+        const sessionsBefore = count('/v2/sessions');
+        const machinesBefore = count('/v1/machines');
+        const page = h.loadNextConcurrentOrdinarySessionListPage(h.homeB.id);
+        try {
+            await vi.waitFor(() => expect(count('/v2/sessions') - sessionsBefore).toBe(1));
+            expect(h.requests('/v2/sessions').at(-1)?.url.searchParams.get('cursor')).toBe('later');
+            const duringPage = count('/v1/machines') - machinesBefore;
+            h.setMachines(h.homeB, [machine, h.machine(h.homeB, 'another-machine')]);
+            machineUpdate();
+            release();
+            await page;
+            await vi.waitFor(() => expect(machines()?.map(row => row.id)).toContain('another-machine'));
+            expect(rows()?.['later-session']).toBeDefined();
+            expect(count('/v2/sessions') - sessionsBefore).toBe(1);
+            expect(duringPage).toBe(0);
+            expect(count('/v1/machines') - machinesBefore).toBe(1);
+        } finally { release(); await page; }
     });
 
     it('retains an open attention frontier until the incumbent paginator explicitly continues it', async () => {

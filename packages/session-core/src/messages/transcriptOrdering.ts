@@ -88,13 +88,14 @@ export function compareTranscriptMessagesOldestFirst(
 }
 
 
-/** AgentState requests are timeline projections, not new committed records. */
-function isPermissionProjection(message: (TranscriptOrderFields & {
+/** A request without a tool call is a projection even when its annotation is stored. */
+export function isTranscriptPermissionProjection(message: (TranscriptOrderFields & {
     kind?: Message['kind'];
+    realID?: string | null;
     tool?: { permission?: unknown };
 }) | undefined): boolean {
     return message?.kind === 'tool-call'
-        && normalizeTranscriptSeq(message.seq) === null
+        && (message.realID === null || normalizeTranscriptSeq(message.seq) === null)
         && Boolean(message.tool?.permission);
 }
 
@@ -103,19 +104,46 @@ function isPermissionProjection(message: (TranscriptOrderFields & {
  * their original time. Mixing those two rules in a pairwise comparator creates
  * cycles when clocks disagree; placement therefore needs the materialized list.
  */
-function placePermissionProjections<T>(
+type PermissionPlacementFields = Readonly<{ seq?: number | null; createdAt?: number | null }>;
+
+/** Overlay permission rows on the committed sequence backbone of a transcript or projection. */
+export function placeTranscriptPermissionProjections<T>(
     ordinary: readonly T[],
     projections: readonly T[],
-    read: (row: T) => Message | undefined,
+    read: (row: T) => PermissionPlacementFields | undefined,
+    compareScope?: (projection: T, row: T) => number,
+): T[] {
+    // The sort puts stored annotations first. Place them by sequence against
+    // stored rows before overlaying the remaining AgentState requests by time.
+    const firstUnsequenced = projections.findIndex(row => normalizeTranscriptSeq(read(row)?.seq) === null);
+    if (firstUnsequenced <= 0) return insertPermissionProjections(ordinary, projections, read, compareScope);
+    const withStored = insertPermissionProjections(ordinary, projections.slice(0, firstUnsequenced), read, compareScope);
+    return insertPermissionProjections(withStored, projections.slice(firstUnsequenced), read, compareScope);
+}
+
+function insertPermissionProjections<T>(
+    ordinary: readonly T[],
+    projections: readonly T[],
+    read: (row: T) => PermissionPlacementFields | undefined,
+    compareScope: ((projection: T, row: T) => number) | undefined,
 ): T[] {
     if (projections.length === 0) return ordinary.slice();
     const result: T[] = [];
     let next = 0;
     for (const row of ordinary) {
         const message = read(row);
+        const seq = normalizeTranscriptSeq(message?.seq);
         while (next < projections.length) {
-            const projection = read(projections[next]!);
-            if (message && projection && projection.createdAt >= message.createdAt) break;
+            const candidate = projections[next]!;
+            const scopeOrder = compareScope?.(candidate, row) ?? 0;
+            if (scopeOrder > 0) break;
+            if (scopeOrder === 0) {
+                const projection = read(candidate);
+                const projectionSeq = normalizeTranscriptSeq(projection?.seq);
+                if (seq !== null && projectionSeq !== null
+                    ? projectionSeq >= seq
+                    : message?.createdAt != null && projection?.createdAt != null && projection.createdAt >= message.createdAt) break;
+            }
             result.push(projections[next++]!);
         }
         result.push(row);
@@ -129,9 +157,9 @@ export function sortTranscriptMessagesOldestFirst<T extends Message>(messages: r
     const ordinary: T[] = [];
     const projections: T[] = [];
     for (const message of sorted) {
-        (isPermissionProjection(message) ? projections : ordinary).push(message);
+        (isTranscriptPermissionProjection(message) ? projections : ordinary).push(message);
     }
-    return placePermissionProjections(ordinary, projections, message => message);
+    return placeTranscriptPermissionProjections(ordinary, projections, message => message);
 }
 
 /** Incremental counterpart of the same list-level ordering; text edits never call it. */
@@ -152,21 +180,31 @@ export function mergeTranscriptMessageIdsOldestFirst(
     };
     const last = existingSortedIds[existingSortedIds.length - 1];
     const first = insertSortedIds[0];
-    if (!insertSortedIds.some(id => isPermissionProjection(read(id)))
+    const lastMessage = last === undefined ? undefined : read(last);
+    if (!insertSortedIds.some(id => isTranscriptPermissionProjection(read(id)))
         && (existingSortedIds.length === 0 || insertSortedIds.length === 0
-            || (last !== undefined && first !== undefined && compare(last, first) <= 0))) {
+            || (last !== undefined && first !== undefined && compare(last, first) <= 0
+                && !(normalizeTranscriptSeq(lastMessage?.seq) !== null && isTranscriptPermissionProjection(lastMessage))))) {
         return { messageIdsOldestFirst: [...existingSortedIds, ...insertSortedIds], appendOnly: true };
     }
 
     const existing: string[] = [];
-    const existingProjections: string[] = [];
+    const existingStoredProjections: string[] = [];
+    const existingLiveProjections: string[] = [];
     const incoming: string[] = [];
     const incomingProjections: string[] = [];
     for (const id of existingSortedIds) {
-        (isPermissionProjection(read(id)) ? existingProjections : existing).push(id);
+        const message = read(id);
+        if (!isTranscriptPermissionProjection(message)) {
+            existing.push(id);
+        } else if (normalizeTranscriptSeq(message?.seq) !== null) {
+            existingStoredProjections.push(id);
+        } else {
+            existingLiveProjections.push(id);
+        }
     }
     for (const id of insertSortedIds) {
-        (isPermissionProjection(read(id)) ? incomingProjections : incoming).push(id);
+        (isTranscriptPermissionProjection(read(id)) ? incomingProjections : incoming).push(id);
     }
     const merge = (left: readonly string[], right: readonly string[]) => {
         const result: string[] = [];
@@ -186,9 +224,9 @@ export function mergeTranscriptMessageIdsOldestFirst(
         }
         return result;
     };
-    return { messageIdsOldestFirst: placePermissionProjections(
+    return { messageIdsOldestFirst: placeTranscriptPermissionProjections(
         merge(existing, incoming),
-        merge(existingProjections, incomingProjections),
+        merge([...existingStoredProjections, ...existingLiveProjections], incomingProjections),
         read,
     ), appendOnly: false };
 }
@@ -234,5 +272,5 @@ export function hasTranscriptMessageOrderChanged(
     return prev.createdAt !== next.createdAt
         || normalizeTranscriptSeq(prev.seq) !== normalizeTranscriptSeq(next.seq)
         || prevBlockIndex !== nextBlockIndex
-        || isPermissionProjection(prev) !== isPermissionProjection(next);
+        || isTranscriptPermissionProjection(prev) !== isTranscriptPermissionProjection(next);
 }

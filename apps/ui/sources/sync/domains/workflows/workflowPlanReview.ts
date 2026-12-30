@@ -7,6 +7,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@ha
 import { setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
 import { callWorkflowAction } from './callWorkflowAction';
 import { buildWorkflowDefinitionCandidate } from './workflowAuthoring';
 import { workflowDefinitionPromptTitle } from './workflowBlockLabel';
@@ -49,7 +50,7 @@ export function deriveWorkflowPlanRunId(runId: string, invocationId: string, nor
 export function readWorkflowPlanResult(value: JsonValue): Readonly<{ document: string; proposal?: JsonValue }> | null {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Readonly<{ [key: string]: JsonValue }>;
-    if (typeof record.document !== 'string') return null;
+    if (typeof record.document !== 'string' || Object.keys(record).some((key) => key !== 'document' && key !== 'proposal')) return null;
     return {
         document: record.document,
         ...(record.proposal === undefined ? {} : { proposal: record.proposal }),
@@ -88,7 +89,7 @@ export function buildWorkflowPlanReviewSeed(params: Readonly<{
     if (workspaceTarget === null || executionTarget === null) throw new Error('workflow_run_has_no_machine_placement');
     return {
         name: workflowDefinitionPromptTitle(definition) ?? '',
-        project: workspaceTarget.project,
+        project: projectAcceptedWorkflowRunTarget(workspaceTarget.project),
         definition,
         executionTarget,
         inputs: {},

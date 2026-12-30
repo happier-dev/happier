@@ -98,12 +98,41 @@ describe('Artifact grant host owner', () => {
     await expect(owner({ actionId: 'artifact.access.grants.set', input: { ...input, artifactId } })).rejects.toMatchObject({ code: 'artifact_kind_not_shareable' });
     expect(write).not.toHaveBeenCalled();
   });
-  it('returns a committed self-revocation after checking pre-mutation admin authority', async () => {
+  it.each(['owner', 'admin'] as const)('lets a locked %s revoke access using the Home response', async (access) => {
+    const principal = { kind: 'account' as const, accountId: 'recipient' };
+    let grants: ArtifactAccessGrantRowV1[] = [{ principal, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 1, display: { name: 'Recipient' } }];
+    let authorized = true;
+    const listed = () => ({ artifactId: 'workflow', ownerAccountId: 'owner', access, grants });
+    const owner = createArtifactAccessActionsV1({
+      read: async () => { throw Object.assign(new Error('artifact_read_unavailable'), { code: 'artifact_read_unavailable' }); },
+      transport: {
+        list: async () => listed(),
+        set: async () => { throw new Error('unexpected grant'); },
+        remove: async () => {
+          if (!authorized) throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
+          grants = [];
+          return { ...listed(), changed: true };
+        },
+      },
+    });
+    const invocation = { actionId: 'artifact.access.grants.remove' as const, input: { artifactId: 'workflow', principal } };
+    await expect(owner({ actionId: 'artifact.access.grants.list', input: { artifactId: 'workflow' } }))
+      .resolves.toMatchObject({ grants: [{ principal }] });
+    await expect(owner(invocation)).resolves.toMatchObject({ changed: true, grants: [] });
+    authorized = false;
+    await expect(owner(invocation)).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
+  });
+
+  it('returns a committed self-revocation and then preserves the Home refusal', async () => {
     const revoked = { ...response, access: null };
-    let opened: ArtifactSharingResourceV1 | null = { ...resource, access: 'admin' };
-    const owner = createArtifactAccessActionsV1({ read: async () => opened,
+    let removed = false;
+    const owner = createArtifactAccessActionsV1({ read: async () => ({ ...resource, access: 'admin' }),
       transport: { list: async () => response, set: async () => response,
-        remove: async () => { opened = null; return revoked; } } });
+        remove: async () => {
+          if (removed) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
+          removed = true;
+          return revoked;
+        } } });
     const invocation = { actionId: 'artifact.access.grants.remove' as const,
       input: { artifactId: input.artifactId, principal: input.principal } };
     await expect(owner(invocation)).resolves.toEqual(revoked);

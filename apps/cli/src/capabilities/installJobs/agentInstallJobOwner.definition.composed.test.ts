@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse, type IncomingMessage } from 'node:http';
+import { createHash } from 'node:crypto';
 import type { RequestOptions } from 'node:https';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { PINNED_ARCHIVE_MANAGED_VERSION_FILENAME } from '@happier-dev/cli-common/agents';
 import type { AgentInstallJobOutcome } from '@happier-dev/protocol';
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import type { TrackedSession } from '@/daemon/types';
@@ -47,6 +49,53 @@ function definition(id: string, url: string): AcpBackendDefinitionV1 {
 }
 
 describe('definition-qualified managed Agent jobs', () => {
+  it('starts a new job when the selected archive checksum changes during an install', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-definition-archive-job-'));
+    const first = Buffer.from('#!/bin/sh\nexit 0\n');
+    const next = Buffer.from('#!/bin/sh\n# new archive\nexit 0\n');
+    const responses: ServerResponse[] = [];
+    const server = createServer((_request, response) => responses.push(response));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    let owner: AgentInstallJobOwner | undefined;
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture HTTP address');
+      transport.origin = `http://127.0.0.1:${address.port}`;
+      const current = definition('fixture', 'https://definition-job-fixture.invalid/agent');
+      if (current.launch.kind !== 'archive') throw new Error('Expected archive fixture');
+      const [asset] = Object.values(current.launch.assetsByPlatform);
+      if (!asset) throw new Error('Missing fixture archive asset');
+      asset.sha256 = createHash('sha256').update(first).digest('hex');
+      owner = createAgentInstallJobOwner({ accountId: 'alice', env: { HAPPIER_HOME_DIR: root, PATH: root },
+        readRegistry: () => ({ agents: [{ id: 'custom-acp', pluginId: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId,
+          identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }] }),
+        readAcpCatalog: () => ({ status: 'ready', record: { v: 1, definitions: [current] }, revision: 1 }),
+        readTrackedSessions: () => [] });
+      const request = { agentId: 'custom-acp', definitionId: current.id, intent: 'install', consent: { vendorRecipe: false } } as const;
+      const oldJob = owner.start(request);
+      if (!oldJob.ok) throw new Error(oldJob.error);
+      await vi.waitFor(() => expect(responses).toHaveLength(1), { timeout: fixtureTimeout });
+      asset.sha256 = createHash('sha256').update(next).digest('hex');
+      const newJob = owner.start(request);
+      if (!newJob.ok) throw new Error(newJob.error);
+      expect(newJob.jobId).not.toBe(oldJob.jobId);
+      expect(owner.start(request)).toMatchObject({ ok: true, jobId: newJob.jobId });
+      await vi.waitFor(() => expect(responses).toHaveLength(2), { timeout: fixtureTimeout });
+      const oldResult = owner.read({ jobId: oldJob.jobId, cursor: 0, waitForTerminal: true });
+      const newResult = owner.read({ jobId: newJob.jobId, cursor: 0, waitForTerminal: true });
+      responses[0]!.end(first);
+      responses[1]!.end(next);
+      for (const result of [oldResult, newResult]) {
+        await expect(result).resolves.toMatchObject({ ok: true, done: true, outcome: { kind: 'succeeded', checksum: 'verified' } });
+      }
+    } finally {
+      server.closeAllConnections();
+      await owner?.shutdown();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a reviewed pin that no longer matches the captured Account definition before admitting a job', async () => {
     const current = AcpBackendDefinitionV1Schema.parse({ id: 'reviewed-agent', name: 'reviewed-agent', title: 'Reviewed Agent',
       launch: { kind: 'npm', package: '@fixture/reviewed-agent', version: '2.0.0' }, createdAt: 1, updatedAt: 2 });
@@ -73,10 +122,14 @@ describe('definition-qualified managed Agent jobs', () => {
   });
   it('installs pinned npm definitions and records removable identity in the host workspace manifest', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-definition-npm-job-'));
-    const sessions: TrackedSession[] = [{ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', spawnOptions: { directory: root,
-      agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'npm-agent' } } }];
+    const liveSession: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', spawnOptions: { directory: root,
+      agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'npm-agent' } } };
+    const sessions = [liveSession];
     let owner: AgentInstallJobOwner | undefined;
     const publications: DaemonState[] = [];
+    let packageAvailable = true;
+    let packageRevision = 'initial';
+    let sessionStartsDuringInstall = false;
     const invalidation = createDaemonPluginRegistryProjectionInvalidation({
       getApiMachine: () => ({ updateDaemonState: async updater => {
         publications.push(updater(publications.at(-1) ?? null));
@@ -85,21 +138,30 @@ describe('definition-qualified managed Agent jobs', () => {
       onPublicationFailure: error => { throw error; },
     });
     try {
-      const pnpm = join(root, 'pnpm'); await writeFile(pnpm, '#!/bin/sh\nexit 0\n'); await chmod(pnpm, 0o755);
-      const env = { ...process.env, HAPPIER_HOME_DIR: root, HAPPIER_PNPM_BIN: pnpm, HAPPIER_JS_RUNTIME_PATH: process.execPath };
+      const windows = process.platform === 'win32';
+      const pnpm = join(root, windows ? 'pnpm.cmd' : 'pnpm');
+      await writeFile(pnpm, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const env = { PATH: root, PATHEXT: '.CMD;.EXE', HOME: root, USERPROFILE: root,
+        HAPPIER_HOME_DIR: root, HAPPIER_PNPM_BIN: pnpm, HAPPIER_JS_RUNTIME_PATH: process.execPath };
       const definition = AcpBackendDefinitionV1Schema.parse({ id: 'npm-agent', name: 'npm-agent', title: 'Npm Agent',
         launch: { kind: 'npm', package: '@fixture/agent', version: '1.2.3' }, createdAt: 1, updatedAt: 1 });
       owner = createAgentInstallJobOwner({ accountId: 'alice', env, invalidateInventory: invalidation.invalidateProjection,
         readTrackedSessions: () => sessions, readRegistry: () => ({ agents: [{
         id: 'custom-acp', pluginId: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
       }] }), readAcpCatalog: () => ({ status: 'ready', record: { v: 1, definitions: [definition] }, revision: 1 }),
-      installerDeps: { execFileWithDeadline: async (_command, args) => {
-        // Only package-manager process output is substituted; staging, selection, metadata and promotion stay real.
-        const workspace = args[1]!;
+      installerDeps: { execFileWithDeadline: async (_command, _args, options) => {
+        // The package-manager fixture populates the candidate workspace used by real staging and promotion.
+        if (!packageAvailable) throw new Error('Package fixture is unavailable');
+        const workspace = options.cwd;
+        if (typeof workspace !== 'string' || definition.launch.kind !== 'npm') throw new Error('Expected the npm candidate workspace');
         const packageRoot = join(workspace, 'node_modules', '@fixture', 'agent'); await mkdir(packageRoot, { recursive: true });
-        await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: '@fixture/agent', version: args[3]!.split('@').at(-1), bin: { cli: 'cli.js' } }));
+        await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: '@fixture/agent', version: definition.launch.version, bin: { cli: 'cli.js' } }));
         const bin = join(workspace, 'node_modules', '.bin', process.platform === 'win32' ? 'cli.cmd' : 'cli');
-        await mkdir(dirname(bin), { recursive: true }); await writeFile(bin, '#!/bin/sh\nexit 0\n'); await chmod(bin, 0o755);
+        await mkdir(dirname(bin), { recursive: true });
+        await writeFile(bin, process.platform === 'win32' ? `@echo off\r\nrem ${packageRevision}\r\nexit /b 0\r\n`
+          : `#!/bin/sh\n# ${packageRevision}\nexit 0\n`);
+        await chmod(bin, 0o755);
+        if (sessionStartsDuringInstall) sessions.push(liveSession);
         return { stdout: '', stderr: '' };
       } } });
       const request = { agentId: 'custom-acp', definitionId: definition.id, expectedDefinitionVersion: '1.2.3',
@@ -112,7 +174,9 @@ describe('definition-qualified managed Agent jobs', () => {
       expect(publications.map(state => state.contributionRegistryProjectionRevision)).toEqual([1]);
       const ready = await resolveAcpLaunch({ accountId: 'alice', definition, env, platform: process.platform, arch: process.arch });
       expect(ready.kind).toBe('ready'); if (ready.kind !== 'ready') return;
-      expect(JSON.parse(await readFile(join(dirname(dirname(ready.command)), 'workspace', 'package.json'), 'utf8')))
+      const workspace = join(dirname(dirname(ready.command)), 'workspace');
+      const fixtureBin = join(workspace, 'node_modules', '.bin', process.platform === 'win32' ? 'cli.cmd' : 'cli');
+      expect(JSON.parse(await readFile(join(workspace, 'package.json'), 'utf8')))
         .toMatchObject({ happierManagedAcp: { definitionId: definition.id, title: definition.title, kind: 'npm', version: '1.2.3' } });
       if (definition.launch.kind !== 'npm') throw new Error('Expected npm fixture');
       definition.launch.version = '2.0.0';
@@ -124,10 +188,30 @@ describe('definition-qualified managed Agent jobs', () => {
       definition.launch.version = '1.2.3';
       expect(await resolveAcpLaunch({ accountId: 'alice', definition, env, platform: process.platform, arch: process.arch })).toMatchObject({ kind: 'ready' });
       sessions.length = 0;
+      packageAvailable = false;
+      const repair = owner.start({ ...request, force: true });
+      if (!repair.ok) throw new Error('Repair was not admitted');
+      expect(await terminal(owner, repair.jobId)).toMatchObject({ kind: 'failed' });
+      await expect(resolveAcpLaunch({ accountId: 'alice', definition, env, platform: process.platform, arch: process.arch }))
+        .resolves.toMatchObject({ kind: 'ready', command: ready.command });
+      expect(await readFile(fixtureBin, 'utf8')).toContain('initial');
+      packageAvailable = true;
+      packageRevision = 'replacement';
+      sessionStartsDuringInstall = true;
+      const used = owner.start({ ...request, force: true });
+      if (!used.ok) throw new Error('Replacement was not admitted');
+      expect(await terminal(owner, used.jobId)).toMatchObject({ kind: 'failed', code: 'in_use' });
+      expect(await readFile(fixtureBin, 'utf8')).toContain('initial');
+      sessions.length = 0;
+      sessionStartsDuringInstall = false;
+      const reinstall = owner.start({ ...request, force: true });
+      if (!reinstall.ok) throw new Error('Reinstall was not admitted');
+      expect(await terminal(owner, reinstall.jobId)).toMatchObject({ kind: 'succeeded' });
+      expect(await readFile(fixtureBin, 'utf8')).toContain('replacement');
       const uninstall = owner.start({ agentId: 'custom-acp', definitionId: definition.id, intent: 'uninstall', consent: { vendorRecipe: false } });
       expect(uninstall.ok).toBe(true); if (!uninstall.ok) return;
       expect(await terminal(owner, uninstall.jobId)).toEqual({ kind: 'succeeded', version: null });
-      expect(publications.map(state => state.contributionRegistryProjectionRevision)).toEqual([1, 2, 3]);
+      expect(publications.map(state => state.contributionRegistryProjectionRevision)).toEqual([1, 2, 3, 4]);
       await expect(access(ready.command)).rejects.toThrow();
     } finally { await owner?.shutdown(); await rm(root, { recursive: true, force: true }); }
   });
@@ -206,6 +290,76 @@ describe('definition-qualified managed Agent jobs', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.each(['download failure', 'cancellation', 'receipt repair', 'concurrent session start'] as const)(
+    'preserves a usable archive install through %s', async mode => {
+      const root = await mkdtemp(join(tmpdir(), 'happier-definition-archive-repair-'));
+      const bytes = Buffer.from('#!/bin/sh\nexit 0\n');
+      const replacement = Buffer.from('#!/bin/sh\n# Reinstalled fixture\nexit 0\n');
+      let acquiringReplacement = false;
+      let requestedReplacement = false;
+      const sessions: TrackedSession[] = [];
+      const server = createServer((_req, response) => {
+        if (!acquiringReplacement) {
+          response.end(bytes);
+          return;
+        }
+        requestedReplacement = true;
+        if (mode === 'download failure') response.writeHead(404).end();
+        if (mode === 'receipt repair') response.end(replacement);
+        if (mode === 'concurrent session start') {
+          sessions.push({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon',
+            spawnOptions: { directory: root, agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
+              definitionId: 'fixture' } } });
+          response.end(replacement);
+        }
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      let owner: AgentInstallJobOwner | undefined;
+      try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing fixture HTTP address');
+        transport.origin = `http://127.0.0.1:${address.port}`;
+        const entry = definition('fixture', 'https://definition-job-fixture.invalid/fixture');
+        const env = { HAPPIER_HOME_DIR: root, PATH: root };
+        const launch = () => resolveAcpLaunch({ accountId: 'alice', definition: entry, env, platform: process.platform, arch: process.arch });
+        owner = createAgentInstallJobOwner({ accountId: 'alice', env, readTrackedSessions: () => sessions,
+          readRegistry: () => ({ agents: [{ id: 'custom-acp', pluginId: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId,
+            identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }] }),
+          readAcpCatalog: () => ({ status: 'ready', record: { v: 1, definitions: [entry] }, revision: 1 }) });
+        const request = { agentId: 'custom-acp', definitionId: entry.id, intent: 'install', consent: { vendorRecipe: false } } as const;
+        const initial = owner.start(request);
+        if (!initial.ok) throw new Error('Initial install was not admitted');
+        expect(await terminal(owner, initial.jobId)).toMatchObject({ kind: 'succeeded' });
+        const ready = await launch();
+        if (ready.kind !== 'ready') throw new Error('Initial launch was unavailable');
+        if (mode === 'receipt repair') {
+          await writeFile(join(dirname(ready.command), PINNED_ARCHIVE_MANAGED_VERSION_FILENAME), '{');
+          expect(await launch()).toMatchObject({ kind: 'needs_install' });
+        }
+        acquiringReplacement = true;
+        const repair = owner.start({ ...request, force: mode !== 'receipt repair' });
+        if (!repair.ok) throw new Error('Repair was not admitted');
+        if (mode === 'cancellation') {
+          await vi.waitFor(() => expect(requestedReplacement).toBe(true), { timeout: fixtureTimeout });
+          expect(await owner.cancel({ jobId: repair.jobId })).toEqual({ ok: true });
+        }
+        const expectedOutcome = {
+          'receipt repair': { kind: 'succeeded' },
+          'cancellation': { kind: 'failed', code: 'cancelled' },
+          'download failure': { kind: 'failed', code: 'download_failed' },
+          'concurrent session start': { kind: 'failed', code: 'in_use' },
+        }[mode];
+        expect(await terminal(owner, repair.jobId)).toMatchObject(expectedOutcome);
+        expect(await launch()).toMatchObject({ kind: 'ready', command: ready.command });
+        expect(await readFile(ready.command)).toEqual(mode === 'receipt repair' ? replacement : bytes);
+      } finally {
+        await owner?.shutdown(); server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each(['linux', 'darwin', 'win32'] as const)('refuses live definition uninstall and forced reinstall on %s', async platform => {
     const definitions = [definition('busy', 'https://definition-job-fixture.invalid/unused')];

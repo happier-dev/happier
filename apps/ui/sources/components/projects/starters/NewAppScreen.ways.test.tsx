@@ -35,7 +35,7 @@ const { waitForHomeGovernance } =
 const { NewAppScreen } = await import('./NewAppScreen');
 
 it('runs an app that already exists: Already built continues to Where it runs in the dialog, Browse opens the catalog (journey-deploy D3)', async () => {
-  // An admitted Home Account with no starter source: the repository-free ways stay available.
+  // The repository-free ways stay available before any starter is selected.
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(
     'https://new-app-ways.test',
     {
@@ -77,7 +77,7 @@ it('runs an app that already exists: Already built continues to Where it runs in
     expect(chooser?.chrome && 'testID' in chooser.chrome ? chooser.chrome.testID : null).toBe('newApp.chooseApp');
     // The chosen app comes back to step 1 selected, even though it is not among the first catalog apps.
     const { onChoose } = (chooser!.props as { params: { onChoose: (item: unknown) => void } }).params;
-    await act(async () => onChoose({ kind: 'app', sourceId: 'store-apps', itemId: 'plausible', title: 'Plausible Analytics' }));
+    await act(async () => onChoose({ item: { kind: 'app', sourceId: 'store-apps', itemId: 'plausible', title: 'Plausible Analytics' } }));
     expect(screen.findByTestId('newApp.catalog.plausible')).toBeTruthy();
     expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
     // Continue takes the chosen app into this dialog's Where step.
@@ -98,7 +98,7 @@ it('as its own page, a way out goes straight to its destination and Back leaves 
     'https://new-app-ways-route.test',
     {
       key: 'registry-sources',
-      value: { v: 2, disabledSourceIds: [], sources: [] },
+      value: { v: 2, disabledSourceIds: ['happier.deployment.templates/starters'], sources: [] },
     },
     'updated',
     { handleRequest: async () => null },
@@ -111,8 +111,8 @@ it('as its own page, a way out goes straight to its destination and Back leaves 
     await waitForHomeGovernance(() =>
       expect(screen.findByTestId('newApp.fromCatalog')).toBeTruthy(),
     );
-    // No starter source answers here, so All starters (a way out to an empty Store page) is not offered.
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.needsMachine')).toBeTruthy());
+    // With an empty catalog, the empty state takes the place of All starters.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.startersEmpty')).toBeTruthy());
     expect(screen.findByTestId('newApp.allStarters')).toBeNull();
     await screen.pressByTestIdAsync('newApp.back');
     expect(

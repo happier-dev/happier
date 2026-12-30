@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseReadStatementInputV1 } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import type { PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
@@ -26,6 +27,57 @@ import { activatePluginRuntimeRegistry } from '../manager';
 import { createDatabaseEnginesService } from './databaseEngines';
 
 describe('installed ClickHouse engine through Workbench', () => {
+    it('scans fragmented ClickHouse rows once and still drains late exceptions', async () => {
+        const { clickHouseEngine } = await import('../../../../../../../packages/plugins/database-clickhouse/src/connection');
+        const runtime = clickHouseEngine.runtime;
+        const connection = await runtime.open({ connectionString: 'clickhouse://fixture@fixture.invalid', access: 'read' });
+        const read: DatabaseReadStatementInputV1 = {
+            operation: 'statement.run', target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'fixture' },
+            mode: 'read', demand: { rows: 1 }, statement: { sql: 'SELECT value FROM fixture', parameters: [] },
+        };
+        const wideCell = 'a'.repeat(32 * 1024);
+        const body = `["value"]\n["String"]\n["${wideCell}"]\n["next"]\n["last"]`;
+        const select = async (payload: string, chunkSize: number) => {
+            const bytes = new TextEncoder().encode(payload);
+            vi.stubGlobal('fetch', async () => new Response(new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+                        controller.enqueue(bytes.subarray(offset, offset + chunkSize));
+                    }
+                    controller.close();
+                },
+            }), { headers: { 'X-ClickHouse-Exception-Tag': 'fixture-tag' } }));
+            try { return await runtime.execute(connection, read); }
+            finally { vi.unstubAllGlobals(); }
+        };
+        const singleChunk = await select(body, body.length);
+        expect(singleChunk).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: wideCell }] }] }] });
+        const exception = body + '\n__exception__\nfixture-tag\nCode: 395. Private native message';
+        const lateFailure = await select(exception, exception.length);
+        expect(lateFailure).toMatchObject({ ok: false, status: 'failed', cause: { code: '395' } });
+
+        const indexOf = String.prototype.indexOf;
+        let searched = 0;
+        // This fixture is ASCII, so scanned code units equal scanned bytes.
+        const scan = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (this: string, needle, from = 0) {
+            const end = indexOf.call(this, needle, from);
+            if (needle === '\n') searched += (end === -1 ? this.length : end + 1) - from;
+            return end;
+        });
+        let counts: number[];
+        try {
+            counts = [];
+            for (const chunkSize of [4096, 256]) {
+                searched = 0;
+                const fragmented = await select(body, chunkSize);
+                counts.push(searched);
+                expect(fragmented).toEqual(singleChunk);
+            }
+        } finally { scan.mockRestore(); }
+        expect(await select(exception, 256)).toEqual(lateFailure);
+        expect(counts).toEqual([body.length, body.length]);
+    });
+
     it('activates the separately installed ClickHouse engine, pages through Workbench, and preserves one-time Describe and saved Connect refusals', async () => {
         const candidates = import.meta.glob<PluginDaemonModuleNamespace & { manifest: { id: string; version: string } }>(
             '../../../../../../../packages/plugins/database-clickhouse/src/index.ts',
@@ -54,7 +106,19 @@ describe('installed ClickHouse engine through Workbench', () => {
                     response.end('["1"]\n["UInt8"]\n["1"]\n');
                 } else if (sql === 'SELECT failing') {
                     response.setHeader('X-ClickHouse-Exception-Tag', 'fixture-tag');
-                    response.end('["value"]\n["UInt64"]\n["1"]\n__exception__\nfixture-tag\nCode: 395. Private native message\n');
+                    response.end('["value"]\n["UInt64"]\n["1"]\n__exception__\nfixture-tag\nCode: 47. DB::Exception: Unknown expression identifier `nam`. (UNKNOWN_IDENTIFIER)\nStack trace: /private/vendor/stack\n');
+                } else if (sql === 'SELECT nam') {
+                    response.writeHead(404, { 'X-ClickHouse-Exception-Code': '47' });
+                    response.end("Code: 47. DB::Exception: Unknown expression identifier `nam`. In scope SELECT 'fixture-secret'. (UNKNOWN_IDENTIFIER)\n");
+                } else if (sql.startsWith('SELECT missing_column ') || sql.startsWith('SELECT ( ')) {
+                    const missingColumn = sql.startsWith('SELECT missing_column ');
+                    const code = missingColumn ? '47' : '62';
+                    const diagnostic = missingColumn
+                        ? 'Unknown expression identifier `missing_column` in scope SELECT missing_column FROM numbers(1). (UNKNOWN_IDENTIFIER)'
+                        : 'Syntax error: failed at position 8 ((): (. Unmatched parentheses: (. (SYNTAX_ERROR)';
+                    const exception = `Code: ${code}. DB::Exception: ${diagnostic} (version 25.8.33.6 (official build))`;
+                    response.writeHead(missingColumn ? 404 : 400, { 'X-ClickHouse-Exception-Code': code });
+                    response.end(sql.endsWith('/* formatted */') ? `[]\n[]\n${JSON.stringify([exception])}\n` : `${exception}\n`);
                 } else if (sql === 'SELECT waiting') {
                     response.once('close', disconnected.resolve);
                     waiting.resolve();
@@ -144,6 +208,8 @@ describe('installed ClickHouse engine through Workbench', () => {
                     await expect(testkit.invokeAction(describeId, { ...describe, oneTimeConnection }, invocation))
                         .resolves.toMatchObject(expected);
                     expect(await testkit.invokeAction(describeId, describe, invocation)).toMatchObject(expected);
+                    await expect.soft(testkit.invokeAction(describeId, describe, invocation)).resolves
+                        .toMatchObject({ descriptor: { access: { canWrite: false } } });
                     expect(submitted).toEqual(['SELECT 1']);
                     const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
                     const read = {
@@ -167,8 +233,23 @@ describe('installed ClickHouse engine through Workbench', () => {
                         .rejects.toMatchObject({ code: 'database_target_unavailable' });
                     expect(submitted).toEqual(['SELECT 1', read.statement.sql, read.statement.sql]);
                     const failed = await testkit.invokeAction(runId, { ...read, statement: { sql: 'SELECT failing', parameters: [] } }, invocation);
-                    expect(failed).toMatchObject({ ok: false, status: 'failed', cause: { code: '395' } });
-                    expect(JSON.stringify(failed)).not.toContain('Private native message');
+                    expect(failed).toMatchObject({ ok: false, status: 'failed', cause: { code: '47', message: expect.stringContaining('Unknown expression identifier `nam`') } });
+                    expect(JSON.stringify(failed)).not.toContain('/private/vendor/stack');
+                    const refused = await testkit.invokeAction(runId, { ...read, statement: { sql: 'SELECT nam', parameters: [] } }, invocation);
+                    expect(refused).toMatchObject({ ok: false, cause: { code: '47', message: expect.stringContaining('Unknown expression identifier `nam`') } });
+                    expect(JSON.stringify(refused)).not.toContain('fixture-secret');
+                    for (const format of ['formatted', 'text']) {
+                        for (const [sql, code, message] of [
+                            ['SELECT missing_column FROM numbers(1)', '47', 'Unknown expression identifier `missing_column`'],
+                            ['SELECT (', '62', 'Syntax error: failed at position 8'],
+                        ]) {
+                            const result = await testkit.invokeAction(runId, { ...read,
+                                statement: { sql: `${sql} /* ${format} */`, parameters: [] } }, invocation);
+                            expect(result).toMatchObject({ ok: false, code: 'database_engine_error',
+                                cause: { code, message: expect.stringContaining(message) } });
+                            expect(JSON.stringify(result)).not.toContain('in scope SELECT');
+                        }
+                    }
                     const savedSql = 'SELECT number AS value, toString(number) AS value FROM numbers(2) /* saved */';
                     const scope = { kind: 'worktree', installationId: placement.installationId, accountId: placement.accountId,
                         projectKey: 'project', workspace: { serverId: placement.serverId, machineId: placement.machineId,

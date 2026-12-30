@@ -21,6 +21,10 @@ import {
 } from '../auth/failure.js';
 import { buildCodexCloudAuthFile, isCodexCloudAuthFileProjectionCurrent } from '../../openai/cloud/authFile.js';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../constants.js';
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../../../runtime/connectedAccountKeys.js';
+
+// The native Responses provider reads the selected key from the process environment.
+const API_KEY_RESTART = { reason: 'hot_apply_unsupported', recovery: 'restart_resume' } as const;
 
 /** The Session runs, but its app-server is gone and can't be started; only a restart gets a new one. */
 export const CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY = 'session_runtime_unavailable';
@@ -78,9 +82,9 @@ function classifyProbeError(error: unknown): Readonly<{
   };
 }
 
-/** The app-server can replace the selected ChatGPT OAuth credentials during a turn. */
-export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | undefined {
-  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'mid_turn' : undefined;
+/** App-server sign-in can revoke the network permission of a running answer. */
+export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | 'turn_end' | undefined {
+  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'turn_end' : undefined;
 }
 
 export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedServiceRuntimeAuthAdapter {
@@ -100,15 +104,21 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
     async materializeActiveProfile({ selection }) {
       return {
         supported: true,
-        supportsInTurnApply: readCodexAccountSwitchTiming(selection.serviceId) !== undefined,
+        supportsInTurnApply: readCodexAccountSwitchTiming(selection.serviceId) === 'mid_turn',
       };
     },
     canHotApply(input: RuntimeAuthHotApplyInput) {
+      if (input.selection.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID) {
+        return { supported: false, ...API_KEY_RESTART };
+      }
       return input.applySelectedAuthGeneration && input.materializeNativeAuth
         ? { supported: true }
         : { supported: false, reason: 'runtime_apply_callback_unavailable' };
     },
     async hotApply(input: RuntimeAuthHotApplyInput) {
+      if (input.selection.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID) {
+        return { applied: false, ...API_KEY_RESTART };
+      }
       if (!input.applySelectedAuthGeneration || !input.materializeNativeAuth) {
         return { applied: false, reason: 'runtime_apply_callback_unavailable' };
       }
@@ -125,13 +135,15 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
         const verification = await input.materializeNativeAuth();
         if (verification.status !== 'verified') {
           return {
-            applied: false,
+            applied: true,
+            status: 'failed',
             reason: verification.reason ?? 'runtime_apply_persistence_failed',
           };
         }
       } catch {
         return {
-          applied: false,
+          applied: true,
+          status: 'failed',
           reason: 'runtime_apply_persistence_failed',
         };
       }

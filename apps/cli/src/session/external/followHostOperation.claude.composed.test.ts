@@ -1,8 +1,10 @@
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { HostExternalTranscriptFollowEvent } from './privateContract';
 import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
@@ -46,10 +48,12 @@ function createBufferedNativeTranscript() {
   };
 }
 
-it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_fresh_terminal_refusal', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
+it.each(['runner_http_fresh_terminal_restart', 'runner_http_fresh_terminal_resync', 'runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_fresh_terminal_refusal', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
   const interruptRecovery = kind === 'runner_http_fresh_terminal_interrupt_recovery';
-  const pendingFollowup = kind === 'runner_http_fresh_terminal_pending_followup';
-  const liveAppend = interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
+  const restart = kind === 'runner_http_fresh_terminal_restart';
+  const pendingFollowup = restart || kind === 'runner_http_fresh_terminal_pending_followup';
+  const resync = kind === 'runner_http_fresh_terminal_resync';
+  const liveAppend = resync || interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
   const replayStages = { rawLines: 0, target: 0, identityAck: 0, bind: 0, readAfter: 0, cursor: 0,
     sourceItems: 0, displayItems: 0, durableAck: 0, durableLongAck: 0, durableRecoveryAck: 0 };
   const replay = liveAppend ? createBufferedNativeTranscript() : null;
@@ -75,21 +79,21 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   let followOpenRequestId: string | undefined;
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-runner-claude-follow-')));
   const configDir = join(root, 'claude');
-  const projectId = '-project';
+  const projectId = kind === 'runner_http' ? `-${'project'.repeat(34)}` : '-project';
   const remoteSessionId = replay?.remoteSessionId ?? '33333333-3333-3333-3333-333333333333';
   const nativePath = join(configDir, 'projects', projectId, `${remoteSessionId}.jsonl`);
   // The Pending scenario publishes Activity/turn custody that the transcript-only
   // Home fixtures do not own. Do not replay it into their distinct Sessions.
-  const sessionId = pendingFollowup ? 'hosted-claude-pending' : 'hosted-claude';
+  const sessionId = restart ? 'hosted-claude-restart' : pendingFollowup ? 'hosted-claude-pending' : 'hosted-claude';
   const home = 'https://runner-claude-follow.example';
-  const { encrypt, encodeBase64, getRandomBytes, libsodiumPublicKeyFromSecretKey } = await import('@/api/encryption');
+  const { encrypt, encodeBase64, getRandomBytes } = await import('@/api/encryption');
   const { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
   const encryptionKey = new Uint8Array(32).fill(17);
   const accountSecret = new Uint8Array(32).fill(19);
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'follow-account' })).toString('base64url')}.signature`,
     encryption: encrypted ? { type: 'legacy' as const, secret: accountSecret } : null };
   const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: encryptionKey,
-    recipientPublicKey: libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
+    recipientPublicKey: deriveBoxPublicKeyFromSeed(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
     randomBytes: getRandomBytes })) : null;
   const previousConfigDir = process.env.HAPPIER_CLAUDE_CONFIG_DIR;
   process.env.HAPPIER_CLAUDE_CONFIG_DIR = configDir;
@@ -227,13 +231,18 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   }) : undefined;
   const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'], contributes: createResolvedContributionRegistry(resolveBuiltInContributions()) } });
-  // These two publishers cross Home persistence; no internal owner is mocked.
-  const manager = createExternalSessionFollowLeaseManager({ writeFollowStatus: async () => {} });
-  const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
-    requestTranscriptRefresh: input => manager.requestTranscriptRefresh(input),
-    isTranscriptRefreshDemanded: input => manager.hasTranscriptDemand(input) });
-  const operation = createExternalSessionFollowHostOperation({ machineId: 'machine', followLeaseManager: manager,
-    observationProjection: projection });
+  const createObservation = () => {
+    // These two publishers cross Home persistence; no internal owner is mocked.
+    const manager = createExternalSessionFollowLeaseManager({ writeFollowStatus: async () => {} });
+    const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
+      requestTranscriptRefresh: input => manager.requestTranscriptRefresh(input),
+      isTranscriptRefreshDemanded: input => manager.hasTranscriptDemand(input) });
+    const operation = createExternalSessionFollowHostOperation({ machineId: 'machine', followLeaseManager: manager,
+      observationProjection: projection });
+    return { manager, projection, operation };
+  };
+  let { manager, projection, operation } = createObservation();
+  let restoreDaemonState: (() => void) | undefined;
   let subscription: Readonly<{ dispose(): void | Promise<void> }> | undefined;
   let disposeTransport: (() => Promise<void>) | undefined;
   let closePublisher: (() => Promise<void>) | undefined;
@@ -346,7 +355,13 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       let terminalPublish: Parameters<typeof import('@/agent/runtime/session/terminal/transcriptFollow').createHostTerminalTranscriptFollowService>[0]['publish'] | undefined;
       let nativePublisher: import('@/api/session/sessionClient').ApiSessionClient | undefined;
       let replayNativeHook: ((payload: Readonly<Record<string, unknown>>) => Promise<void>) | undefined;
+      let waitForTurnCompletion: (() => Promise<void>) | undefined;
       let interruptAndRecover: (() => Promise<void>) | undefined;
+      let stopDaemon: (() => Promise<void>) | undefined;
+      let startSuccessor: (() => Promise<void>) | undefined;
+      const completedTurns = new Set<string>();
+      const resumedCursors: string[] = [];
+      let waitingForChange = false;
       let enqueueFollowup: (() => Promise<void>) | undefined;
       let publishPending: (() => void) | undefined;
       const recoveredText = 'Completed after the provider refusal.';
@@ -408,7 +423,11 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
                   requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
                   providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } } };
             }
-            if (event === 'session-turn-mutation') return createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(payload));
+            if (event === 'session-turn-mutation') {
+              const mutation = SessionTurnMutationV1Schema.parse(payload);
+              if (mutation.action === 'complete') completedTurns.add(mutation.turnId);
+              return createSessionTurnMutationAppliedSocketAck(mutation);
+            }
             if (usesTerminalService && event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
               const observation = SessionTranscriptObservationInputSchema.parse(payload);
               if (observation.localId === committedBaselineLocalId) baselineReplayWrites += 1;
@@ -531,7 +550,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
           sourceCustody: { kind: 'managed', immutableGenerationId: 'runner-generation', installSource: 'localPath' },
           locator: { module: './agent/factory.js', export: 'createAgentRuntime', runtimeApiVersion: 1 },
           normalizedModulePath: 'agent/factory.js', loadMode: 'immutable-js' });
-        const owner = createExternalSessionHostOperationOwner();
+        let owner = createExternalSessionHostOperationOwner();
         const operations = { followOperation: operation, followTargetOperation: createExternalSessionFollowTargetHostOperation({ machineId: 'machine' }) };
         await owner.install(operations);
         const runner = { pid: 42, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'runner' };
@@ -545,47 +564,59 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         const nextPending = new Promise<void>(resolve => { nextEntered = resolve; });
         let releaseNext!: () => void;
         const nextReleased = new Promise<void>(resolve => { releaseNext = resolve; });
-        const daemon = createRunnerAgentDaemonFacetService({ machineId: 'machine', externalSessionHostOperationOwner: owner,
+        const createDaemon = () => createRunnerAgentDaemonFacetService({ machineId: 'machine', externalSessionHostOperationOwner: owner,
           authorizeCurrent: async input => authorizeTrackedRunnerAgentDaemonServiceOperation({ ...input, tracked, witness: undefined, allowIdleCurrentGeneration: true }),
           authorizeActiveTurn: async input => authorizeTrackedRunnerAgentDaemonServiceOperation({ ...input, tracked, allowIdleCurrentGeneration: false }),
           resolveRetainedExternalSessionAgentContribution: async () => ({ id: 'claude',
             identity: { pluginId: PLUGIN_MANIFEST.id, localId: 'claude' }, richDefinition: { provenance: 'first_party', definition } }),
           snapshotVoiceAuthority: async () => ({ agentSourceCustody: retainedAgent.sourceCustody, providers: [] }),
           waitVoiceAuthorityRetired: async () => {} });
+        let daemon = createDaemon();
         const { validateSource, resolveLinkIdentity, pageTranscript, readAfterTranscript: nativeReadAfter } = surface.providerOps;
         if (!validateSource || !resolveLinkIdentity || !pageTranscript || !nativeReadAfter) throw new Error('Claude surface unavailable');
         const readAfterTranscript: typeof nativeReadAfter = async request => {
           if (liveAppend) replayStages.readAfter++;
+          if (restart) resumedCursors.push(request.cursor);
           return await nativeReadAfter(request);
         };
         let closeHttp = async () => {};
         let disposeConfigured = async () => {};
         let sendHttp: ((request: Parameters<typeof AgentRuntimeDaemonServiceRequestV1Schema.parse>[0], signal?: AbortSignal) => Promise<ReturnType<typeof AgentRuntimeDaemonServiceResponseV1Schema.parse>>) | undefined;
-        if (kind.startsWith('runner_http')) {
+        const { configuration } = await import('@/configuration');
+        const { createAgentRuntimeDaemonServiceAuthorityPath } = await import('@/daemon/agentRuntime/sessionBridgeAuthorization');
+        const location = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
+        const authorityPath = kind.startsWith('runner_http')
+          ? await createAgentRuntimeDaemonServiceAuthorityPath(location) : join(root, 'authority.json');
+        const authority = { ...location, path: authorityPath, sessionId, runner, retainedAgent };
+        const startHttp = async () => {
           const { createDaemonControlApp } = await import('@/daemon/controlServer');
-          const { configuration } = await import('@/configuration');
-          const { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
+          const { createDaemonAdmissionDrain } = await import('@/daemon/lifecycle/admissionDrain');
+          const admissionDrain = createDaemonAdmissionDrain();
+          const { publishAgentRuntimeDaemonServiceAuthority,
             removeAgentRuntimeDaemonServiceAuthorityIfOwned } = await import('@/daemon/agentRuntime/sessionBridgeAuthorization');
           const { buildDaemonControlHttpHeaders, readDaemonControlHttpResponse } = await import('@/daemon/controlHttp');
-          const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: configuration.happyHomeDir,
-            publicReleaseRing: configuration.publicReleaseRing });
           let capabilityDigest = '';
           Object.assign(tracked, { agentRuntimeDaemonServiceAuthorityFilePath: authorityPath, agentRuntimeDaemonServiceCapabilityHash: '',
             runnerAgentInvocationContext: { cwd: root, environment: {}, providerBindingActive: true } });
-          const app = createDaemonControlApp({ machineId: 'machine',
+          waitingForChange = false;
+          const app = createDaemonControlApp({ machineId: 'machine', admissionDrain,
             getChildren: () => [tracked],
             stopSession: async () => ({ status: 'not_found' as const }),
             spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
             requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'control-token',
-            agentRuntimeDaemonServices: { dispatch: async (request, context) => ({ ok: true,
-              result: await daemon.dispatch({ sessionId, runner, retainedAgent,
-                operation: RunnerAgentDaemonFacetOperationV1Schema.parse(request.operation), signal: context.signal }) }) } });
+            agentRuntimeDaemonServices: { dispatch: async (request, context) => {
+              const operation = RunnerAgentDaemonFacetOperationV1Schema.parse(request.operation);
+              if (operation.kind === 'external_session.follow.next' && !operation.providerResponse && !operation.acknowledgeEventId) {
+                waitingForChange = true;
+              }
+              return { ok: true, result: await daemon.dispatch({ sessionId, runner, retainedAgent, operation, signal: context.signal }) };
+            } } });
           closeHttp = async () => {
             await app.close();
             if (capabilityDigest) await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
               publicReleaseRing: configuration.publicReleaseRing, path: authorityPath, capabilityDigest });
           };
-          disposeTransport = async () => { await closeHttp(); await daemon.dispose(); await owner.retire(); settings.resetActiveAccountSettingsSnapshotForTests(); };
+          disposeTransport ??= async () => { await closeHttp(); await daemon.dispose(); await owner.retire(); settings.resetActiveAccountSettingsSnapshotForTests(); };
           await app.listen({ host: '127.0.0.1', port: 0 });
           const address = app.server.address();
           if (!address || typeof address === 'string') throw new Error('Expected the real control HTTP listener');
@@ -595,6 +626,19 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
             readPluginHardRevocationRevision: async () => 0 });
           capabilityDigest = publishedDigest;
           tracked.agentRuntimeDaemonServiceCapabilityHash = publishedDigest;
+          if (restart) {
+            const { writeJsonAtomicSync } = await import('@/utils/fs/writeJsonAtomicSync');
+            writeJsonAtomicSync(configuration.daemonStateFile, { pid: process.pid, httpPort: address.port,
+              startedAt: Date.now(), startedWithCliVersion: 'fixture' });
+            stopDaemon = async () => {
+              admissionDrain.beginShutdown();
+              await daemon.dispose();
+              await closeHttp();
+              await owner.retire();
+              await projection.dispose();
+            };
+            return;
+          }
           sendHttp = async (request, signal) => {
             const wire = AgentRuntimeDaemonServiceRequestV1Schema.parse(request);
             if (holdNext && wire.operation.kind === 'external_session.follow.next') {
@@ -608,12 +652,24 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
             expect(response.status).toBe(200);
             return AgentRuntimeDaemonServiceResponseV1Schema.parse(JSON.parse(response.body));
           };
+        };
+        if (restart) {
+          const previous = configuration.daemonStateFile;
+          Object.assign(configuration, { daemonStateFile: join(root, 'daemon.state.json') });
+          restoreDaemonState = () => { Object.assign(configuration, { daemonStateFile: previous }); };
+          startSuccessor = async () => {
+            ({ manager, projection, operation } = createObservation());
+            owner = createExternalSessionHostOperationOwner();
+            await owner.install({ ...operations, followOperation: operation });
+            daemon = createDaemon();
+            await startHttp();
+          };
         }
-        const facets = await createRunnerAgentDaemonFacets({ authority: { happyHomeDir: root, publicReleaseRing: 'stable',
-          path: join(root, 'authority.json'), sessionId, runner, retainedAgent },
+        if (kind.startsWith('runner_http')) await startHttp();
+        const facets = await createRunnerAgentDaemonFacets({ authority,
           readActiveTurnAdmissionWitness: () => runnerWitness,
           resolveRetainedExternalSessionProviderOps: async () => ({ validateSource, resolveLinkIdentity, pageTranscript, readAfterTranscript }),
-          dispatch: async input => {
+          dispatch: restart ? undefined : async input => {
             const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(JSON.stringify(input.createRequest('A'.repeat(43)))));
             if (request.operation.kind === 'external_session.follow.open') followOpenRequestId = request.operation.requestId;
             if (sendHttp) return await sendHttp(request, input.signal);
@@ -774,6 +830,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
               await identitySubscription.waitForProviderSessionIdPublication(id, signal);
             },
           });
+          if (resync) waitForTurnCompletion = () => created.operations.waitForTurnCompletion({ timeoutMs: null });
           identitySubscription = subscribeSessionRuntimePublicationToMetadata({ session: publisher, sessionState: bridge.engine,
             runtime: created.operations, providerSessionMetadataKey: 'claudeSessionId' });
           // The host runtime feeds this observer from its canonical event watch (publishHostRuntimeEvent).
@@ -1050,6 +1107,31 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       }
       expect(result).toMatchObject({ status: 'following', startingCursor: expect.any(String) });
       if (result.status === 'following') subscription = result.subscription;
+      if (kind === 'runner_http' && result.status === 'following') {
+        const startingCursor = result.startingCursor;
+        expect(startingCursor?.length).toBeGreaterThan(512);
+        const beforeAppend = events.length;
+        const native = { sessionId: remoteSessionId, timestamp: new Date().toISOString() };
+        await appendFile(nativePath, JSON.stringify({ type: 'file-history-snapshot', messageId: 'native-user', snapshot: {} }) + '\n');
+        await vi.waitFor(() => expect(events.slice(beforeAppend).some(event =>
+          event.kind === 'data' && event.items.length === 0 && event.fromCursor === startingCursor,
+        ), 'Expected an empty advance for the native snapshot').toBe(true));
+        const skipped = events.slice(beforeAppend).find(event => event.kind === 'data' && event.items.length === 0);
+        if (skipped?.kind !== 'data') throw new Error('Expected the skipped-only cursor advance');
+        expect(skipped.nextCursor).not.toBe(startingCursor);
+
+        const text = 'Reply after the skipped record';
+        await appendFile(nativePath, JSON.stringify({
+          ...native, type: 'assistant', uuid: 'native-next-answer', parentUuid: 'native-answer',
+          message: { content: [{ type: 'text', text }], stop_reason: 'end_turn' },
+        }) + '\n');
+        await vi.waitFor(() => {
+          expect(events.slice(beforeAppend).filter(event => event.kind === 'data' &&
+            event.items.some(item => item.kind === 'agent' && JSON.stringify(item.data).includes(text)))).toEqual([
+            expect.objectContaining({ fromCursor: skipped.nextCursor }),
+          ]);
+        });
+      }
       if (refusalReplay) {
         expect(events.flatMap(event => event.kind === 'data' ? event.items : [])).toContainEqual(expect.objectContaining({
           kind: 'source_observation', data: expect.objectContaining({ uuid: 'native-refusal', isApiErrorMessage: true }),
@@ -1109,14 +1191,64 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         const userEcho = pendingFollowup ? JSON.stringify({ ...JSON.parse(replay.user),
           message: { role: 'user', content: followupNativePrompt } }) + '\n' : replay.user;
         await appendFile(nativePath, userEcho);
-        if (kind === 'runner_http_fresh_terminal_inventory_refresh') {
+        if (restart || kind === 'runner_http_fresh_terminal_inventory_refresh') {
           await vi.waitFor(() => expect(events.filter(event => event.kind === 'data').at(-1)?.nextCursor)
             .not.toBe(firstCursor), { timeout: 10000 });
         }
         await vi.waitFor(() => expect(replayStages.rawLines).toBeGreaterThanOrEqual(3), { timeout: 10000 });
-        await replayNativeHook!({ hook_event_name: 'Stop', stop_hook_active: false });
+        // The native process and Session host outlive the daemon. Finish B
+        // while no observer exists, then leave the file completely idle.
+        if (restart) await stopDaemon!();
+        await replayNativeHook!({
+          hook_event_name: 'Stop',
+          stop_hook_active: false,
+          ...(resync ? { last_assistant_message: replay.longText } : {}),
+        });
+        if (resync) {
+          let outcome: { status: 'completed' } | { status: 'failed'; error: unknown } | undefined;
+          void waitForTurnCompletion!().then(
+            () => { outcome = { status: 'completed' }; },
+            (error: unknown) => { outcome = { status: 'failed', error }; },
+          );
+          // Claude's read-after classifies malformed native JSON as required
+          // source loss. Let the real watcher and runner carry the resync.
+          await appendFile(nativePath, '{"type":\n');
+          await vi.waitFor(() => expect(events).toContainEqual({
+            kind: 'resyncRequired', reason: 'cursorDiscontinuity',
+            cursor: expect.any(String),
+          }), { timeout: 10000 });
+          await vi.waitFor(() => {
+            expect(outcome?.status).toBe('failed');
+            const failure = readRuntimeTurnFailureAlreadySurfacedEvent(outcome?.status === 'failed' ? outcome.error : undefined);
+            expect(failure?.diagnostic.details).toMatchObject({
+              failureCause: { code: 'plugin_external_follow_resync_required' },
+            });
+          }, { timeout: 3000 });
+          return;
+        }
         await appendFile(nativePath, replay.completion);
         await vi.waitFor(() => expect(replayStages.rawLines).toBe(followupReopenedNative ? 8 : 6), { timeout: 10000 });
+        if (restart) {
+          expect(replayStages.durableLongAck).toBe(0);
+          const promptCursor = events.filter(event => event.kind === 'data').at(-1)?.nextCursor;
+          resumedCursors.length = 0;
+          await startSuccessor!();
+          await vi.waitFor(() => expect(replayStages.durableLongAck).toBe(1), { timeout: 10000 });
+          await vi.waitFor(() => expect(completedTurns.size).toBe(2), { timeout: 10000 });
+          // Let the runner receive the open result before the next shutdown.
+          await vi.waitFor(() => expect(waitingForChange).toBe(true), { timeout: 10000 });
+          expect(resumedCursors[0]).toBe(promptCursor);
+          // A second replacement must inherit the acknowledged answer, even
+          // when its delivery was part of opening the first replacement.
+          const answerCursor = events.filter(event => event.kind === 'data').at(-1)?.nextCursor;
+          expect(answerCursor).not.toBe(promptCursor);
+          await stopDaemon!();
+          resumedCursors.length = 0;
+          await startSuccessor!();
+          await vi.waitFor(() => expect(waitingForChange).toBe(true), { timeout: 10000 });
+          expect(resumedCursors[0]).toBe(answerCursor);
+          expect(replayStages.durableLongAck).toBe(1);
+        }
         await vi.waitFor(() => expect(events.flatMap(event => event.kind === 'data' ? event.items : [])
           .some(item => item.kind === 'agent' && JSON.stringify(item.data).includes(JSON.stringify(replay.longText)))).toBe(true), { timeout: 10000 });
         await vi.waitFor(() => expect(replayStages.durableLongAck).toBeGreaterThan(0), { timeout: 10000 });
@@ -1176,6 +1308,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       }
     });
   } finally {
+    restoreDaemonState?.();
     releaseAcquisition();
     await subscription?.dispose();
     await disposeTransport?.();

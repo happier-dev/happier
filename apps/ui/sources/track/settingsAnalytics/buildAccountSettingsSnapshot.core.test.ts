@@ -20,6 +20,7 @@ describe('buildAccountSettingsSnapshot', () => {
             ...settingsDefaults,
             featureToggles: { voice: true, sessions: false },
             usePickerSearch: true,
+            useProfiles: true,
             compactSessionView: true,
             compactSessionViewMinimal: true,
             lastUsedAgent: 'codex',
@@ -29,6 +30,7 @@ describe('buildAccountSettingsSnapshot', () => {
 
         expect(snapshot.properties).not.toHaveProperty('acct_setting__featureToggles');
         expect(snapshot.properties).not.toHaveProperty('acct_setting__usePickerSearch');
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__useProfiles');
         expect(snapshot.properties).not.toHaveProperty('acct_setting__compactSessionView');
         expect(snapshot.properties).not.toHaveProperty('acct_setting__compactSessionViewMinimal');
         expect(snapshot.properties).not.toHaveProperty('acct_setting__lastUsedAgent');
@@ -41,7 +43,6 @@ describe('buildAccountSettingsSnapshot', () => {
             ...settingsDefaults,
             sessionReplayEnabled: true,
             sessionUseTmux: true,
-            useProfiles: true,
             sessionPermissionModeApplyTiming: 'next_prompt',
             sessionMessageSendMode: 'interrupt',
             sessionBusySteerSendPolicy: 'server_pending',
@@ -58,12 +59,10 @@ describe('buildAccountSettingsSnapshot', () => {
             sessionListLayoutV1: 'recent_activity',
             sessionListAttentionPlacementV1: 'top',
             useMachinePickerSearch: true,
-            usePathPickerSearch: true,
         });
 
         expect(snapshot.properties.acct_setting__sessionReplayEnabled).toBe(true);
         expect(snapshot.properties.acct_setting__sessionUseTmux).toBe(true);
-        expect(snapshot.properties.acct_setting__useProfiles).toBe(true);
         expect(snapshot.properties.acct_setting__sessionPermissionModeApplyTiming).toBe('next_prompt');
         expect(snapshot.properties.acct_setting__sessionMessageSendMode).toBe('interrupt');
         expect(snapshot.properties.acct_setting__sessionBusySteerSendPolicy).toBe('server_pending');
@@ -84,7 +83,6 @@ describe('buildAccountSettingsSnapshot', () => {
             expect(snapshot.properties).not.toHaveProperty(`acct_setting__${key}`);
         }
         expect(snapshot.properties.acct_setting__useMachinePickerSearch).toBe(true);
-        expect(snapshot.properties.acct_setting__usePathPickerSearch).toBe(true);
     });
 
     it('does not expose the opaque provider settings subtree to account analytics', () => {

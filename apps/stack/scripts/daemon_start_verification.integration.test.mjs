@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -9,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { resolveServerReadyTimeoutMs } from './utils/server/server.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { applyStackDaemonLifecycleScopeEnv } from './utils/auth/stable_scope_id.mjs';
 import { recordStackRuntimeUpdate } from './utils/stack/runtime_state.mjs';
@@ -45,9 +43,9 @@ const rootDir = dirname(scriptsDir);
 const DAEMON_TEST_PROCESS_HELPER_PATH = join(rootDir, 'scripts', 'testkit', 'core', 'spawn_daemon_like_process.mjs');
 const PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS = '15000';
 
-for (const scenario of ['default', 'broker', 'broker-relay-enable', 'broker-relay-clear', 'reload-identities', 'adopt-identities']) {
+for (const scenario of ['default', 'broker', 'broker-relay-enable', 'broker-relay-clear', 'reload-identities']) {
 const relayRestart = scenario.startsWith('broker-relay-');
-const identity = relayRestart ? 'broker' : scenario.endsWith('identities') ? 'default' : scenario;
+const identity = relayRestart ? 'broker' : scenario === 'reload-identities' ? 'default' : scenario;
 test(`source restart gives the ${scenario} successor the stack-owned ${relayRestart ? 'relay configuration' : 'server URLs'} before create-path attestation`, async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-reload-control-', registerCleanup: false });
   const cliHomeDir = fixture.path(identity === 'default' ? 'cli' : `cli-identities/${identity}`);
@@ -55,12 +53,10 @@ test(`source restart gives the ${scenario} successor the stack-owned ${relayRest
   await writeFile(join(cliHomeDir, 'access.key'), 'fixture-credential\n');
   const stackName = 'source-control-reload';
   const statePath = join(cliHomeDir, 'servers', `stack_${stackName}__id_${identity}`, 'daemon.state.json');
-  const runtimeStatePath = scenario === 'adopt-identities'
-    ? fixture.path(stackName, 'stack.runtime.json') : fixture.path('stack.runtime.json');
+  const runtimeStatePath = fixture.path('stack.runtime.json');
   const requestPath = fixture.path('request.json');
   const incumbent = fixture.path('incumbent.mjs');
-  const selected = scenario === 'adopt-identities'
-    ? fixture.path('adopted-bundle/apps/cli/src/index.mjs') : fixture.path('selected.mjs');
+  const selected = fixture.path('selected.mjs');
   const children = [];
   const cleanupStatePaths = [statePath];
   t.after(async () => {
@@ -77,21 +73,12 @@ test(`source restart gives the ${scenario} successor the stack-owned ${relayRest
     }
     await fixture.cleanup();
   });
-  let serverUrl = 'http://127.0.0.1:4301';
-  if (scenario === 'adopt-identities') {
-    const backend = http.createServer((_req, res) => {
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ service: 'happier-server', status: 'ok' }));
-    });
-    await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
-    serverUrl = 'http://127.0.0.1:' + backend.address().port;
-    t.after(() => new Promise(resolve => backend.close(resolve)));
-  }
+  const serverUrl = 'http://127.0.0.1:4301';
   const publicServerUrl = 'http://source-control-reload.localhost:4301';
   const staleServerUrl = 'http://127.0.0.1:59671';
   const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_STACK: stackName,
     HAPPIER_STACK_CLI_IDENTITY: identity,
-    HAPPIER_STACK_ENV_FILE: scenario === 'adopt-identities' ? fixture.path(stackName, 'env') : fixture.path('env'),
+    HAPPIER_STACK_ENV_FILE: fixture.path('env'),
     HAPPIER_HOME_DIR: cliHomeDir,
     HAPPIER_STACK_PROCESS_KIND: 'daemon', HAPPIER_SERVER_URL: staleServerUrl,
     HAPPIER_WEBAPP_URL: 'http://stale.localhost:59671',
@@ -119,7 +106,7 @@ if (process.argv[2] === 'daemon' && process.argv[3] === 'stop') {
   });
   process.exit(response.ok ? 0 : 1);
 }
-if (process.argv[2] !== 'daemon' || process.argv[3] !== 'start-sync') process.exit(${scenario === 'adopt-identities' ? 0 : 1});
+if (process.argv[2] !== 'daemon' || process.argv[3] !== 'start-sync') process.exit(1);
 const server = createServer((req, res) => {
   if (req.headers['x-happier-daemon-token'] !== 'fixture-token') { res.writeHead(401); res.end(); return; }
   let raw = '';
@@ -181,9 +168,8 @@ server.listen(0, '127.0.0.1', () => {
       daemon: { selected: publishedIdentity, loaded: publishedIdentity } } });
   const runner = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
   children.push(runner);
-  const initial = spawnTestProcess(process.execPath, [scenario === 'adopt-identities' ? selected : incumbent, 'daemon', 'start-sync'], {
-    env: scenario === 'adopt-identities'
-      ? { ...env, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: serverUrl } : { ...env, ...(relayRestart ? {
+  const initial = spawnTestProcess(process.execPath, [incumbent, 'daemon', 'start-sync'], {
+    env: { ...env, ...(relayRestart ? {
         HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '0',
         HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: '',
         HAPPIER_IROH_RELAY_POLICY: scenario === 'broker-relay-enable' ? 'disabled' : 'automatic',
@@ -204,7 +190,7 @@ server.listen(0, '127.0.0.1', () => {
     component: 'daemon', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED',
   });
   await recordSourceReloadRefusal({ stackBaseDir: fixture.root, error: refusal, env });
-  if (scenario.endsWith('identities')) {
+  if (scenario === 'reload-identities') {
     const named = ['fixture-a', 'fixture-b'];
     const initialPids = new Map([['default', initial.pid]]);
     for (const name of [...named, 'stale']) {
@@ -238,102 +224,21 @@ server.listen(0, '127.0.0.1', () => {
       prepareDevDaemonSourceRuntimeImpl: async () => options.sourceRuntimeLaunchUpdate,
       logger: { log() {}, warn() {} },
     });
-    let adoption;
-    let adoptionOutput = '';
-    if (scenario === 'adopt-identities') {
-      const fakeRepo = fixture.path('repo');
-      for (const directory of ['node_modules', 'apps/cli/dist', 'apps/ui', 'apps/server']) {
-        await mkdir(join(fakeRepo, directory), { recursive: true });
-      }
-      await writeFile(join(fakeRepo, 'package.json'), JSON.stringify({ name: 'fixture-root', private: true }));
-      await writeFile(join(fakeRepo, 'pnpm-workspace.yaml'), 'packages: ["apps/*"]');
-      for (const component of ['cli', 'ui', 'server']) {
-        await writeFile(join(fakeRepo, 'apps', component, 'package.json'),
-          JSON.stringify({ name: 'fixture-' + component, private: true }));
-      }
-      await writeFile(join(fakeRepo, 'apps/cli/dist/index.mjs'), '');
-      const bundleDir = fixture.path('adopted-bundle');
-      const sourceRoot = fixture.path(stackName, 'source-runtime');
-      await mkdir(bundleDir, { recursive: true });
-      await mkdir(sourceRoot, { recursive: true });
-      const markerPath = fixture.path('dependency-marker.json');
-      const generationPath = fixture.path('dependency-generation.json');
-      await writeFile(markerPath, JSON.stringify({ identity: 'fixture-dependencies' }));
-      await writeFile(generationPath, JSON.stringify({ generation: 1, completedGeneration: 1 }));
-      await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({
-        identity: 'next', entrypoint: selected, runtimeDir: fixture.root, cliDir: fixture.root, env: {}, args: [],
-        dependencyPublication: { markerPath, generationPath, identity: 'fixture-dependencies', writerActive: false },
-      }));
-      // The selected pointer refers to a completed producer capture. Activation
-      // must use it directly, including when no compiler or watcher is running.
-      await writeFile(join(sourceRoot, 'selected-daemon.json'), JSON.stringify({
-        entrypoint: selected,
-      }));
-      await writeFile(join(fixture.root, 'package.json'), '{}');
-      await recordStackRuntimeUpdate(runtimeStatePath, {
-        processes: { daemonPid: initial.pid, daemonPids: [...initialPids.values()] },
-        sourceRuntimeLaunch: { entrypoint: selected, cliDir: fixture.root, env: {} },
-        sourceRuntimeIdentities: { daemon: { selected: 'next', loaded: 'next' } },
-      });
-      adoption = spawnTestProcess(process.execPath, [join(scriptsDir, 'run.mjs'),
-        '--runtime=source', '--reuse-source-runtime', '--restart', '--no-dev-targets',
-        '--no-server', '--server-url=' + serverUrl, '--no-ui', '--no-browser'], {
-        cwd: dirname(rootDir), env: { ...env,
-          HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_STACK_STACK: stackName,
-          HAPPIER_STACK_REPO_DIR: fakeRepo, HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
-          HAPPIER_STACK_ENV_FILE: fixture.path(stackName, 'env'),
-          HAPPIER_DEV_TARGET_EXECUTION: '1',
-          HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0', HAPPIER_STACK_TAILSCALE_SERVE: '0',
-          HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
-        }, stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      for (const stream of [adoption.stdout, adoption.stderr]) stream.on('data', chunk => {
-        const lines = String(chunk).split('\n').filter(line => !/token|secret|credential|DATABASE_URL|Bearer|jws/i.test(line));
-        adoptionOutput += lines.join('\n');
-      });
-      children.push(adoption);
-      // Wait for the real lifecycle's retained-daemon acknowledgement.
-      const deadline = Date.now() + resolveServerReadyTimeoutMs();
-      while (!/keeping existing daemon|daemon already running/i.test(adoptionOutput)) {
-        assert.equal(adoption.exitCode, null, 'adoption runner must remain alive: ' + adoptionOutput);
-        assert.ok(Date.now() < deadline, 'adoption must load its selected default daemon: ' + adoptionOutput);
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
-      // Named activation can complete in either order.
-      const pending = new Set(named);
-      const identityDeadline = Date.now() + named.length * Number(PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS);
-      while (pending.size && Date.now() < identityDeadline) {
-        for (const name of pending) {
-          const observed = await checkDaemonStatePingAware(fixture.path(`cli-identities/${name}`), {
-            stackName, serverUrl, env: applyStackDaemonLifecycleScopeEnv({
-              env: { ...env, HAPPIER_STACK_CLI_IDENTITY: name }, stackName, cliIdentity: name,
-            }),
-          });
-          if (observed.status === 'running' && observed.pid !== initialPids.get(name)) pending.delete(name);
-        }
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
-      assert.deepEqual([...pending], [], 'all named daemons must load their successors');
-    } else {
-      await executor.build();
-      await executor.restart();
-    }
+    await executor.build();
+    await executor.restart();
     const participants = await readStackDaemonParticipants({ stackName, stackBaseDir: fixture.root,
       runtimeState: await readStackRuntimeStateFile(runtimeStatePath), cliHomeDir, serverUrl, env,
       defaultObservation: await checkDaemonStatePingAware(cliHomeDir, { stackName, serverUrl, env }), selected: 'next' });
     assert.deepEqual(participants.map(item => item.identity).sort(), ['default', ...named].sort());
-    const expectedRestarts = adoption ? named : ['default', ...named];
     const readRestarts = async () => (await readFile(fixture.path('restarts.log'), 'utf8')).trim().split('\n').sort();
-    assert.deepEqual(await readRestarts(), expectedRestarts);
+    assert.deepEqual(await readRestarts(), ['default'], 'a named computer stays on the code it was started with');
     for (const [name, previousPid] of initialPids) {
       const home = name === 'default' ? cliHomeDir : fixture.path(`cli-identities/${name}`);
       const state = JSON.parse(await readFile(join(home, 'servers', `stack_${stackName}__id_${name}`, 'daemon.state.json'), 'utf8'));
-      if (adoption && name === 'default') assert.equal(state.pid, previousPid, 'retained default stays running');
-      else assert.notEqual(state.pid, previousPid, `${name} must replace its old process`);
-      assert.equal(state.startedWithRuntimeEntrypoint, selected, `${name} loads the prepared source`);
+      if (name === 'default') assert.notEqual(state.pid, previousPid);
+      else assert.equal(state.pid, previousPid, `${name} keeps running`);
+      assert.equal(state.startedWithRuntimeEntrypoint, name === 'default' ? selected : incumbent);
     }
-    if (!adoption) await executor.restart();
-    assert.deepEqual(await readRestarts(), expectedRestarts);
     return;
   }
   const result = scenario === 'default'
@@ -466,7 +371,7 @@ server.listen(0, '127.0.0.1', () => {
   }]);
 });
 
-for (const readinessCase of ['ready', 'registered-after-retry', 'missing-registration', 'registration-unavailable', 'agent-drop', 'authenticated-read-failure']) {
+for (const readinessCase of ['ready', 'registered-after-retry', 'missing-registration', 'registration-unavailable', 'agent-drop', 'authenticated-read-failure', 'home-restarting']) {
 test(`source launch readiness ${readinessCase} retires unpublished generations and verifies its successor`, async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-source-daemon-supersede-'));
   const cliHomeDir = join(tmp, 'cli');
@@ -479,7 +384,8 @@ test(`source launch readiness ${readinessCase} retires unpublished generations a
     if (String(url) === `${internalServerUrl}/v2/sessions`) {
       authenticatedReads += 1;
       assert.ok(Boolean(options?.headers?.Authorization), 'read uses existing stack credentials');
-      return new Response('{}', { status: replacement && readinessCase === 'authenticated-read-failure' ? 500 : 200 });
+      const failed = replacement && (readinessCase === 'authenticated-read-failure' || (readinessCase === 'home-restarting' && authenticatedReads === 2));
+      return new Response('{}', { status: failed ? 503 : 200 });
     }
     return originalFetch(url, options);
   });
@@ -510,7 +416,9 @@ test(`source launch readiness ${readinessCase} retires unpublished generations a
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(DAEMON_TEST_PROCESS_HELPER_PATH)};
 import { observePidLiveness } from ${JSON.stringify(join(scriptsDir, 'utils/proc/pids.mjs'))};
-const [command, action] = process.argv.slice(2);
+const args = process.argv.slice(2);
+${buildStubHappierServerSetSource()}
+const [command, action] = args;
 if (command === 'daemon' && action === 'stop') {
   const retained = JSON.parse(readFileSync(${JSON.stringify(runtimeStatePath)}, 'utf8'));
   if (retained.sourceRuntimeLaunch?.entrypoint && retained.sourceRuntimeLaunch.entrypoint !== ${JSON.stringify(launchPath)}) process.exit(78);
@@ -563,12 +471,10 @@ process.exit(0);
   await recordSourceReloadRefusal({ stackBaseDir: tmp,
     error: Object.assign(new Error('server source remains unavailable'), { component: 'server' }), env: options.env });
   const serverRefusal = JSON.parse(await readFile(reloadPath, 'utf8'));
-  if (!['ready', 'registered-after-retry'].includes(readinessCase)) {
+  if (!['ready', 'registered-after-retry', 'home-restarting'].includes(readinessCase)) {
     await assert.rejects(startLocalDaemonWithAuth({ ...options,
       sourceRuntimeLaunchUpdate: { launch: { entrypoint: successorEntrypoint, cliDir: tmp }, identity: 'source-b' },
-    }), readinessCase === 'authenticated-read-failure' ? /NOT_READY.*\/v2\/sessions.*500/ : /NOT_READY.*(?:Machine|Agent)/);
-    if (readinessCase === 'authenticated-read-failure') assert.equal(authenticatedReads, 2,
-      'failed authentication is observed once, rather than polled until the readiness deadline');
+    }), readinessCase === 'authenticated-read-failure' ? /NOT_READY.*\/v2\/sessions.*503/ : /NOT_READY.*(?:Machine|Agent)/);
     pids.push(Number(await readFile(pidPath, 'utf8')));
     assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).sourceRuntimeIdentities.daemon.loaded, null);
     return;
@@ -576,7 +482,7 @@ process.exit(0);
   assert.equal((await startLocalDaemonWithAuth({ ...options,
     sourceRuntimeLaunchUpdate: { launch: { entrypoint: successorEntrypoint, cliDir: tmp }, identity: 'source-b' },
   })).started, true);
-  assert.equal(authenticatedReads, 2, 'the successor has its own single authenticated readiness read');
+  assert.equal(authenticatedReads, readinessCase === 'home-restarting' ? 3 : 2, 'the successor reads until one read is good');
   const second = Number(await readFile(pidPath, 'utf8'));
   pids.push(second);
   assert.notEqual(second, first);
@@ -871,7 +777,7 @@ function buildProfileCaptureDaemonCliScript({ cliHomeDir, capturePath, serverSet
   const activeServerId = 'stack_dev__id_default';
   const statePath = join(cliHomeDir, 'servers', activeServerId, 'daemon.state.json');
   return `
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(DAEMON_TEST_PROCESS_HELPER_PATH)};
 
@@ -891,8 +797,9 @@ const sub = args[1] || '';
 if (sub === 'stop' || sub === 'status') process.exit(0);
 if (sub !== 'start') process.exit(0);
 
-const settings = JSON.parse(readFileSync(join(home, 'settings.json'), 'utf-8'));
-const activeServerId = String(settings.activeServerId || '');
+const settingsPath = join(home, 'settings.json');
+const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf-8')) : {};
+const activeServerId = String(settings.activeServerId || process.env.HAPPIER_ACTIVE_SERVER_ID || '');
 writeFileSync(
   ${JSON.stringify(capturePath)},
   JSON.stringify({ activeServerId, profile: settings.servers?.[activeServerId] ?? null }) + '\\n',
@@ -1129,7 +1036,8 @@ try {
   }
 });
 
-test('startLocalDaemonWithAuth reconciles a stale active stack profile before spawning the daemon', async () => {
+for (const hasSavedProfile of [true, false]) {
+test(`startLocalDaemonWithAuth reconciles ${hasSavedProfile ? 'a stale active stack profile' : 'a retained sign-in without settings'} before spawning the daemon`, async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-profile-reconcile-'));
   let daemonPid = null;
   try {
@@ -1155,7 +1063,7 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
     // Runtime snapshots expose their dist for closure inspection alongside an admitted
     // launcher. Executing that inspection path must not replace the launch command.
     await writeFile(cliNodeEntrypoint, 'process.exit(88);\n', 'utf-8');
-    await writeFile(
+    if (hasSavedProfile) await writeFile(
       join(cliHomeDir, 'settings.json'),
       JSON.stringify({
         schemaVersion: 6,
@@ -1176,6 +1084,12 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
       }, null, 2) + '\n',
       'utf-8',
     );
+
+    if (!hasSavedProfile) {
+      await writeFile(join(cliHomeDir, 'server-profile-observations.json'), JSON.stringify({
+        [activeServerId]: { credentialHomeAddress: 'http://127.0.0.1:3012' },
+      }), 'utf-8');
+    }
 
     const env = {
       ...createFixtureStackEnv(tmp),
@@ -1222,14 +1136,14 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
     assert.equal(profileAtDaemonStart.profile?.serverUrl, publicServerUrl);
     assert.equal(profileAtDaemonStart.profile?.localServerUrl, internalServerUrl);
     assert.equal(profileAtDaemonStart.profile?.webappUrl, publicServerUrl);
-    assert.equal(profileAtDaemonStart.profile?.preservedProfileField, 'keep-me');
+    if (hasSavedProfile) assert.equal(profileAtDaemonStart.profile?.preservedProfileField, 'keep-me');
 
     const persistedSettings = JSON.parse(await readFile(join(cliHomeDir, 'settings.json'), 'utf-8'));
     assert.equal(persistedSettings.activeServerId, activeServerId);
     assert.equal(persistedSettings.servers[activeServerId].serverUrl, publicServerUrl);
     assert.equal(persistedSettings.servers[activeServerId].localServerUrl, internalServerUrl);
     assert.equal(persistedSettings.servers[activeServerId].webappUrl, publicServerUrl);
-    assert.equal(persistedSettings.servers[activeServerId].preservedProfileField, 'keep-me');
+    if (hasSavedProfile) assert.equal(persistedSettings.servers[activeServerId].preservedProfileField, 'keep-me');
     assert.equal(await readFile(credentialPaths.serverScopedPath, 'utf-8'), credentialContents);
   } finally {
     if (Number.isFinite(daemonPid) && daemonPid > 1) {
@@ -1238,6 +1152,7 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
     await rm(tmp, { recursive: true, force: true });
   }
 });
+}
 
 test('startLocalDaemonWithAuth bounds profile reconciliation by the daemon startup readiness budget', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-profile-timeout-'));

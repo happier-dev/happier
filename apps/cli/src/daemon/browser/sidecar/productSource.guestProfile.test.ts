@@ -107,7 +107,8 @@ it.each([
     if (!runtime.ok) throw new Error(runtime.errorCode);
     const contextCapture = runtime.contextCapture;
     const subscribeViewLifecycle = contextCapture?.subscribeViewLifecycle;
-    if (!contextCapture || !subscribeViewLifecycle) throw new Error('Browser fixture unavailable');
+    const getNavigationState = contextCapture?.getNavigationState;
+    if (!contextCapture || !subscribeViewLifecycle || !getNavigationState) throw new Error('Browser fixture unavailable');
     const broker = createBrowserDaemonControlBroker();
     broker.registerAdapter(runtime.adapter);
     const context = createBrowserContextRoutes({ ownerAccountId: 'owner',
@@ -125,6 +126,7 @@ it.each([
         transport: contextCapture.transport,
         resolvePageHandle: contextCapture.resolvePageHandle,
         subscribeViewLifecycle,
+        getNavigationState,
         ...(contextCapture.subscribeCdpEvents ? { subscribeCdpEvents: contextCapture.subscribeCdpEvents } : {}),
     } });
     const discarded: string[] = [];
@@ -352,7 +354,7 @@ it.each([
             if (ingress === 'raw Machine RPC' && role === 'use') {
                 const ownerView = { browserSessionId: 'guest-session', viewId: 'owner-view' };
                 expect(await control.dispatchCommand({ kind: 'openView', commandId: 'owner-open', ...ownerView,
-                    platform: 'web', profileId: persistent.profileId,
+                    platform: 'web', focus: true, profileId: persistent.profileId,
                     target: { kind: 'externalUrl', targetId: 'owner', url: 'https://example.test/' } }, { authority: 'present_user' }))
                     .toMatchObject({ status: 'dispatched' });
                 const before = automation.getStatus(ownerView);
@@ -570,14 +572,14 @@ it.each([
         }
         // Machine opens carry the same private role to the same selection owner.
         const machine = await control.dispatchCommand({ kind: 'openView', commandId: 'machine-open',
-            browserSessionId: 'guest-session', viewId: 'machine-view', platform: 'web',
+            browserSessionId: 'guest-session', viewId: 'machine-view', platform: 'web', focus: true,
             profileId: persistent.profileId, target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test/' } },
             machineContext(role));
         expect(machine).toMatchObject({ status: role === 'manage' || role === 'owner' ? 'dispatched' : 'failed' });
         if (role === 'manage') {
             // A new Use open cannot silently reuse a persistent engine by omitting profileId.
             expect(await control.dispatchCommand({ kind: 'openView', commandId: 'reuse-owner-profile',
-                browserSessionId: 'guest-session', viewId: 'new-guest-view', platform: 'web',
+                browserSessionId: 'guest-session', viewId: 'new-guest-view', platform: 'web', focus: true,
                 target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test/' } },
                 machineContext('use'))).toMatchObject({ status: 'failed' });
         }

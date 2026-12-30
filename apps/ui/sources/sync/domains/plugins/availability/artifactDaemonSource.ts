@@ -1,12 +1,18 @@
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
+import { readExactZipFilesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
 import {
     DaemonPluginUiArtifactBytesReadRequestSchema,
     DaemonPluginUiArtifactBytesReadResponseSchema,
+    PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME,
+    PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME,
     type DaemonPluginUiArtifactBytesReadResponse,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiArtifactDigestV1, PluginUiArtifactFileV1 } from '@happier-dev/protocol/plugins/ui';
 import { decodeBase64 } from '@/encryption/base64';
-import { downloadBulkPayloadViaDirectExportToDestination } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferExportDownload';
+import {
+    downloadBulkPayloadViaDirectExportToDestination,
+    PLUGIN_UI_ARTIFACT_ZIP_UNSUPPORTED,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferExportDownload';
 import { resolveMachineCarrierRoute } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrierHttpLease';
 import { logPluginSurfaceDiagnostic, readPluginSurfaceTransferFailureCodes } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 
@@ -24,8 +30,12 @@ export type PluginArtifactDaemonByteFetcher = (input: Readonly<{
     transport: PluginArtifactDaemonTransport;
     family: PluginArtifactDaemonFamily;
     digest: PluginUiArtifactDigestV1;
+    files?: readonly PluginUiArtifactFileV1[];
     signal?: AbortSignal;
-}>) => Promise<DaemonPluginUiArtifactBytesReadResponse & Readonly<{ failureReason?: string }>>;
+}>) => Promise<
+    | (DaemonPluginUiArtifactBytesReadResponse & Readonly<{ failureReason?: string }>)
+    | Readonly<{ ok: true; fileSet: PluginArtifactFileSet }>
+>;
 
 function unavailableArtifactBytes(diagnostic: string): DaemonPluginUiArtifactBytesReadResponse {
     return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
@@ -58,12 +68,11 @@ export const fetchPluginArtifactBytesViaMachineTransfer: PluginArtifactDaemonByt
         if (route.kind === 'unavailable') return unavailableArtifactBytes('artifact_bytes_rpc_unavailable');
         let bytes = new Uint8Array(0);
         let offset = 0;
-        const downloaded = await downloadBulkPayloadViaDirectExportToDestination({
+        const download = (format?: 'zip') => downloadBulkPayloadViaDirectExportToDestination({
             machineId: input.transport.machineId,
             serverId: route.serverId,
-            request: { t: 'plugin_ui_artifact_download_v1', request: payload },
-            // Artifact JSON is an exact byte set, not a file preview. The
-            // prepared transfer's declared size owns allocation and validation.
+            request: { t: 'plugin_ui_artifact_download_v1', request: payload, ...(format ? { format } : {}) },
+            // The prepared transfer's declared size owns allocation and validation.
             onInit: async ({ sizeBytes }) => { bytes = new Uint8Array(sizeBytes); offset = 0; },
             destination: {
                 writeBytes: async chunk => { bytes.set(chunk, offset); offset += chunk.byteLength; },
@@ -75,8 +84,21 @@ export const fetchPluginArtifactBytesViaMachineTransfer: PluginArtifactDaemonByt
             }),
             ...(input.signal ? { signal: input.signal } : {}),
         });
+        let downloaded = await download(input.files ? 'zip' : undefined);
+        if (!downloaded.ok && downloaded.errorCode === PLUGIN_UI_ARTIFACT_ZIP_UNSUPPORTED && !input.signal?.aborted) {
+            downloaded = await download();
+        }
         if (!downloaded.ok) return unavailableTransfer(downloaded);
         try {
+            if (downloaded.name === PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME && input.files) {
+                const fileSet = await readExactZipFilesV1(bytes, input.files.map(file => ({
+                    path: file.relativePath, byteSize: file.byteSize,
+                })), input.signal);
+                return fileSet ? { ok: true, fileSet } : unavailableArtifactBytes('artifact_bytes_response_invalid');
+            }
+            if (downloaded.name !== PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME) {
+                return unavailableArtifactBytes('artifact_bytes_response_invalid');
+            }
             const parsed = DaemonPluginUiArtifactBytesReadResponseSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
             return parsed.success ? parsed.data : unavailableArtifactBytes('artifact_bytes_response_invalid');
         } catch {
@@ -129,7 +151,7 @@ export function createPluginArtifactDaemonSource(input: Readonly<{
     const fetchArtifactBytes = input.fetchArtifactBytes ?? fetchPluginArtifactBytesViaMachineTransfer;
     return Object.freeze({
         kind: 'daemon' as const,
-        fetch: async ({ artifact, signal }) => {
+        fetch: async ({ artifact, files: expectedFiles, signal }) => {
             const availability = input.availability;
             const inventory = availability?.reader.readMaterializations();
             const advertised = (rows: readonly PluginMachineMaterializationV1[], serverId: string) => rows
@@ -149,6 +171,7 @@ export function createPluginArtifactDaemonSource(input: Readonly<{
                         transport,
                         family: input.family,
                         digest: artifact.digest,
+                        ...(expectedFiles ? { files: expectedFiles } : {}),
                         ...(signal ? { signal } : {}),
                     });
                     if (signal?.aborted) return null;
@@ -167,7 +190,7 @@ export function createPluginArtifactDaemonSource(input: Readonly<{
                         }
                         continue;
                     }
-                    const files = decodeDaemonFileSet(response, input.family, artifact.digest);
+                    const files = 'fileSet' in response ? response.fileSet : decodeDaemonFileSet(response, input.family, artifact.digest);
                     if (files) return files;
                 }
                 return null;

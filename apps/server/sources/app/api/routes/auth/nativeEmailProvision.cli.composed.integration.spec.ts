@@ -44,13 +44,19 @@ describe("auth email provision from the real CLI against the real Home", () => {
     }, 120_000);
     afterAll(async () => { await app.close(); if (harness) await harness.close(); });
 
-    it.each(["e2ee", "plain"] as const)("creates the Account and registers the computer in %s mode", async mode => {
+    it.each([
+        { storagePolicy: "plaintext_only", mode: "plain", allowed: true },
+        { storagePolicy: "plaintext_only", mode: "e2ee", allowed: false },
+        { storagePolicy: "required_e2ee", mode: "plain", allowed: false },
+        { storagePolicy: "required_e2ee", mode: "e2ee", allowed: true },
+    ] as const)("uses the real CLI on a $storagePolicy Home for a $mode Account", async ({ storagePolicy, mode, allowed }) => {
         const address = app.server.address();
         if (!address || typeof address === "string") throw new Error("missing test listener");
         const endpoint = `http://127.0.0.1:${address.port}`;
         process.env.HAPPIER_CANONICAL_SERVER_URL = endpoint;
         process.env.HAPPIER_PUBLIC_SERVER_URL = endpoint;
-        const email = `${mode}@example.test`;
+        process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = storagePolicy;
+        const email = `${storagePolicy}-${mode}@example.test`;
         const proof = await inTx(tx => issueNativeAuthOneTimeOperationInTx(tx, {
             v: 1, purpose: "verify_native_email", normalizedEmail: email, consumer: { kind: "fresh_account", continuationId: null },
         }));
@@ -71,10 +77,18 @@ describe("auth email provision from the real CLI against the real Home", () => {
             child.on("close", () => resolveOutput(Buffer.concat(stdout).toString("utf8")));
         });
         const password = "correct password with spaces";
-        const output = await runCli(join(harness.baseDir, `cli-${mode}`), "auth", "email", "provision", "--email", email, "--mode", mode,
+        const cliHome = join(harness.baseDir, `cli-${storagePolicy}-${mode}`);
+        const accountCountBefore = await db.account.count();
+        const output = await runCli(cliHome, "auth", "email", "provision", "--email", email, "--mode", mode,
             "--password", password, `--verification-token=${proof.rawBearer}`);
         const result = JSON.parse(output.split("\n").find(line => line.startsWith("{")) ?? "null");
-        expect(result, JSON.stringify({ result, requests })).toMatchObject({ ok: true, kind: "auth_email_provision", data: { accountMode: mode } });
+        if (!allowed) {
+            expect(result).toMatchObject({ ok: false, kind: "auth_email_provision", error: { code: "method_not_available" } });
+            expect(await db.account.count()).toBe(accountCountBefore);
+            return;
+        }
+        expect(result, JSON.stringify(requests)).toMatchObject({ ok: true, kind: "auth_email_provision", data: { accountMode: mode } });
+        expect(result.data).not.toHaveProperty("recoveryKey");
         const account = await db.account.findUniqueOrThrow({ where: { id: result.data.accountId } });
         expect(account.encryptionMode).toBe(mode);
         if (mode === "e2ee") {
@@ -84,7 +98,7 @@ describe("auth email provision from the real CLI against the real Home", () => {
         expect(await db.machine.findUnique({ where: { id: result.data.machineId } })).toMatchObject({ accountId: account.id });
 
         // The same person signs in on a second computer; its next command leaves a sign-in that renews itself.
-        const second = join(harness.baseDir, `cli-${mode}-second`);
+        const second = `${cliHome}-second`;
         const login = await runCli(second, "auth", "email", "login", "--email", email, "--password", password);
         expect(login, JSON.stringify(requests)).toContain('"ok":true');
         await runCli(second, "session", "list");

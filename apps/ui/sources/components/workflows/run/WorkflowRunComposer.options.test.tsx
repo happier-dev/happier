@@ -244,10 +244,15 @@ describe('Workflow inputs through real Action option resolution', () => {
         return { composer, serverId, homeFixtureId };
     }
 
-    it.each(['session', 'model', 'own worktree'] as const)('keeps participant Browse inline and commits the %s input port result after Back', async (kind) => {
-        const fieldName = kind === 'model' ? 'participants' : kind === 'session' ? 'answerer' : 'first';
+    it.each([
+        { kind: 'session', fieldName: 'answerer', workflow: 'builtin:answer-and-review', edit: false },
+        { kind: 'model', fieldName: 'participants', workflow: 'builtin:debate', edit: false },
+        { kind: 'own worktree', fieldName: 'first', workflow: 'builtin:parallel-implementations', edit: false },
+        { kind: 'edit answerer', fieldName: 'answerer', workflow: 'builtin:answer-and-review', edit: true },
+        { kind: 'edit reviewer', fieldName: 'reviewer', workflow: 'builtin:answer-and-review', edit: true },
+        { kind: 'edit participants', fieldName: 'participants', workflow: 'builtin:debate', edit: true },
+    ] as const)('asks who does the work in place, and commits the $kind input port result', async ({ kind, fieldName, workflow, edit }) => {
         const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
-        const workflow = kind === 'model' ? 'builtin:debate' : kind === 'session' ? 'builtin:answer-and-review' : 'builtin:parallel-implementations';
         const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === workflow)!.definition;
         const { act } = await import('react-test-renderer');
         const { WorkflowAccountLifetimeProvider } = await import('@/components/workflows/workflowAccountScope');
@@ -282,22 +287,44 @@ describe('Workflow inputs through real Action option resolution', () => {
         harness.answer(homeFixtureId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
         const lifetime = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
         await waitForHomeGovernance(() => expect(lifetime.getCurrent().binding?.isCurrent()).toBe(true));
-        const values = {};
-        const fields = projectWorkflowRunInputFields({ definition, inputs: definition.inputs!.filter(input => input.name === fieldName),
-            values, rawTextValues: {} });
+        const { SessionServerStartSpawnDraftV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { projectDiscussionModelParticipantLaunchV1 } = await import('@happier-dev/protocol/discussions/participants');
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const recipe = (modelId: string) => SessionServerStartSpawnDraftV1Schema.parse({
+            executionTarget: { serverId, machineId: machine.id }, directory: { kind: 'path', path: '/work' },
+            agentTarget, modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', modelId,
+                agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
+        });
+        const multiple = fieldName === 'participants';
+        const beforeEdit = { kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(recipe('gpt-5.4')) };
         const change = vi.fn();
-        const screen = await renderScreen(<WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
-            <WorkflowRunInputs fields={fields} values={values} rawTextValues={{}} onChangeText={() => undefined}
-                onChangeValue={change} pending={false} machineId={machine.id} serverId={serverId} prefix="workflow-participant"
-                optionsConsumer={{ kind: 'workflow', workflow }} />
-        </WorkflowAccountLifetimeProvider>);
-        await vi.waitFor(() => {
+        function Host() {
+            const [values, setValues] = React.useState<Record<string, JsonValue | undefined>>(
+                edit ? { [fieldName]: multiple ? [beforeEdit] : beforeEdit } : {},
+            );
+            const fields = projectWorkflowRunInputFields({ definition, inputs: definition.inputs!.filter(input => input.name === fieldName),
+                values, rawTextValues: {} });
+            return <WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
+                <WorkflowRunInputs fields={fields} values={values} rawTextValues={{}} onChangeText={() => undefined}
+                    onChangeValue={(field, value) => { change(field, value); setValues(current => ({ ...current, [field]: value })); }}
+                    pending={false} machineId={machine.id} serverId={serverId} prefix="workflow-participant"
+                    optionsConsumer={{ kind: 'workflow', workflow }} />
+            </WorkflowAccountLifetimeProvider>;
+        }
+        const screen = await renderScreen(<Host />);
+        // An unanswered participant is its picker; Browse only changes a choice already made.
+        if (!edit) {
+            await vi.waitFor(() => expect(screen.findByTestId('executable-participant-picker'), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId('executable-participant-picker-back')).toBeNull();
+            expect(screen.findHostByTestId(`workflow-participant-${fieldName}-picker`)).toBeNull();
+        } else await vi.waitFor(() => {
             const control = screen.findHostByTestId(`workflow-participant-${fieldName}-picker`);
             expect(control, screen.getTextContent()).not.toBeNull();
             expect(control?.props.accessibilityState?.disabled ?? control?.props.disabled ?? false,
                 screen.getTextContent()).toBe(false);
         });
-        await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
+        if (edit) await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
         if (kind === 'own worktree') {
             // Its step works in a new worktree, where the Workflow refuses an existing Session.
             await act(async () => storage.getState().applySessions([session]));
@@ -311,11 +338,35 @@ describe('Workflow inputs through real Action option resolution', () => {
             return;
         }
         await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
-        await screen.pressByTestIdAsync('executable-participant-picker-back');
-        expect(change).not.toHaveBeenCalled();
-        await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
-        await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
-        if (kind === 'session') {
+        if (edit) {
+            await screen.pressByTestIdAsync('executable-participant-picker-back');
+            expect(change).not.toHaveBeenCalled();
+            await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
+            const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
+            const reopenRecipe = async () => {
+                await screen.pressByTestIdAsync('second-opinion.change-model');
+                return screen.findByType(SessionServerStartDraftRecipeEditor);
+            };
+            const editor = await reopenRecipe();
+            expect(editor.props.seed.existingDraft.modelSelection.ref.modelId).toBe('gpt-5.4');
+            const next = recipe('gpt-5.5');
+            await act(async () => editor.props.onResolve(next));
+            if (multiple) {
+                expect(change).not.toHaveBeenCalled();
+                expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
+                await screen.pressByTestIdAsync('executable-participant-picker-done');
+            }
+            const expected = { kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(next) };
+            await waitForHomeGovernance(() => expect(change).toHaveBeenLastCalledWith(fieldName, multiple ? [expected] : expected));
+            expect(screen.findByTestId('executable-participant-picker')).toBeNull();
+
+            await screen.pressByTestIdAsync(`workflow-participant-${fieldName}-picker`);
+            const reopened = await reopenRecipe();
+            expect(reopened.props.seed.existingDraft.modelSelection.ref.modelId).toBe('gpt-5.5');
+            await screen.pressByTestIdAsync('participant-recipe.cancel');
+            await screen.pressByTestIdAsync('executable-participant-picker-back');
+        } else if (kind === 'session') {
             await screen.pressByTestIdAsync('second-opinion.reviewer:workflow-reviewer');
             await waitForHomeGovernance(() => expect(change).toHaveBeenCalledWith(fieldName, {
                 kind: 'session', session: { serverId, sessionId: session.id },
@@ -341,13 +392,83 @@ describe('Workflow inputs through real Action option resolution', () => {
             // Press the rendered engine row so its real detail demand participates in the selection.
             await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${picker!.props.options[0].id}`);
             expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
-            await screen.pressByTestIdAsync('participant-recipe-save');
+            await screen.pressByTestIdAsync('participant-recipe.use');
             await screen.pressByTestIdAsync('executable-participant-picker-done');
             await vi.waitFor(() => expect(change).toHaveBeenCalledWith(fieldName, [expect.objectContaining({ kind: 'model' })]));
         }
         expect(screen.findByTestId('executable-participant-picker')).toBeNull();
         expect(harness.requests.filter(request => /spawn|participants\/invite/.test(request.path))).toHaveLength(0);
         await screen.unmount();
+    });
+
+    it('admits both new agents for a grouped Review check using the Project folder', async () => {
+        const { buildImplementReviewFindingsWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/implementReviewFindings');
+        const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
+        const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { WorkflowAccountLifetimeProvider } = await import('@/components/workflows/workflowAccountScope');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { act } = await import('react-test-renderer');
+        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+        const machine = createMachineFixture({ id: 'input-relay', storageMode: 'plain', activeAt: Date.now() });
+        const { serverId } = await connectHome(machine);
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
+        const lifetime = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+        await waitForHomeGovernance(() => expect(lifetime.getCurrent().binding?.isCurrent()).toBe(true));
+        rpc.machine.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            agentsById: { codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                title: 'Codex', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+        }) });
+        const project = { machineId: machine.id, directory: '/review/project' };
+        const definition = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['alpha'], ['beta']], checkFix: true });
+        const start = vi.fn<React.ComponentProps<typeof WorkflowRunComposer>['onRun']>();
+        function Host() {
+            const [values, setValues] = React.useState<Record<string, JsonValue | undefined>>({});
+            return <WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
+                <WorkflowRunComposer definition={definition} inputs={definition.inputs} values={values} onChangeValues={setValues}
+                    onRun={start} onCancel={() => {}} serverId={serverId} {...project} />
+            </WorkflowAccountLifetimeProvider>;
+        }
+        const screen = await renderScreen(<Host />);
+        try {
+            for (const field of ['implementer', 'checker']) {
+                await screen.pressByTestIdAsync(`workflow-run-inputs-${field}-chip`);
+                await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent'), screen.getTextContent()).not.toBeNull());
+                await screen.pressByTestIdAsync('contextual-start-add-agent');
+                await screen.pressByTestIdAsync('server-start-draft-control-agentTarget');
+                await act(async () => {
+                    await loadDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId,
+                        accountLifetime: lifetime.getCurrent().binding, sections: ['agentsById'], reuseFreshReady: false });
+                });
+                const picker = screen.findAllByType(AgentInputChipPickerPopover).find(node => node.props.open);
+                expect(picker?.props.options[0]?.id, screen.getTextContent()).toBeDefined();
+                await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${picker!.props.options[0].id}`);
+                await screen.pressByTestIdAsync('participant-recipe.use');
+            }
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(start).toHaveBeenCalledOnce();
+            const submitted = start.mock.calls[0]?.[0];
+            if (!submitted) throw new Error('Missing submitted participant inputs');
+            const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+                context: { source: { kind: 'inline' }, inputs: submitted, machineId: project.machineId,
+                    executionTarget: { kind: 'session' }, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+                effects: { resolveTargetAvailability: async () => true, readActionContract: async actionId =>
+                    freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+            });
+            if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+            for (const blockId of ['fix', 'check']) {
+                expect(accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId)?.participantBindings?.selections)
+                    .toMatchObject([{ participant: { kind: 'model', launch: { executionTarget: { machineId: project.machineId },
+                        directory: { kind: 'path', path: project.directory } } } }]);
+            }
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('opens required Inputs with the current Home credentials', async () => {

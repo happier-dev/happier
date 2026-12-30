@@ -1,10 +1,19 @@
+import { KeptWorkflowWorkSettingsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
+import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../machines/managed/managedRefusalCodeV1.js';
+import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
+import { BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
+import { BrokerRentalStartV1Schema, BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
+import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1 } from '../actions/externalActionApi.js';
+import { ExternalActionActionIdV1Schema } from '../actions/externalActionRequestId.js';
+import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '../plugins/webhooks/endpointV1.js';
-import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
-import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HomeMonitorMachineOriginV1Schema, HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckCauseV1Schema, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
-import { EnvironmentHealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
+import { HealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -22,6 +31,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerPressV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
+import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
 import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
@@ -33,20 +43,21 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { AutomationExecutionRunLifecycleSourcesResponseSchema } from './automationRunLifecycle.js';
 import { AutomationRunStateV3Schema } from './automationRunStateV3.js';
 import { WorkflowRunStateV1Schema } from '../workflows/workflowRunStateV1.js';
-import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
+import { WorkflowRunStoredEnvelopeStringSchema, WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from './automationEventTriggerEvidence.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
 import { AutomationTriggerDispositionEntryV1Schema } from './automationTriggerDispositionV1.js';
-import { AutomationOnceScheduleSchema } from './automationSchedule.js';
+import { AutomationOnceScheduleSchema, readAutomationCalendarInputTime } from './automationSchedule.js';
 import {
   AutomationAccountCurrentnessWitnessV1Schema,
   AutomationEventPayloadV1Schema,
   AutomationEventSourceStatusV1Schema,
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
 } from './automationEventV1.js';
-import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
+import { AutomationStoredContentEnvelopeV1Schema, ENCRYPTED_STORED_CONTENT_SCHEMA } from './automationStoredContentEnvelopeV1.js';
+import { AutomationKeptStartPlainPartAV1Schema, AutomationKeptStartPartBV1Schema } from './automationArmedWorkflowMaterialSchemaV1.js';
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import { AutomationSourceSelectorIdV1Schema } from './automationEventJsonBoundsV1.js';
 import {
@@ -81,7 +92,7 @@ import {
 import { AutomationSessionLifecycleConfigurationSchema } from './automationSessionLifecycle.js';
 export * from './automationRunLifecycle.js';
 import type { AutomationTriggerDetail, AutomationTriggerListItem } from './automationTriggerProjectionV1.js';
-import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
+import { WorkflowAutomationDefinitionBindingV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../artifacts/artifactListPageV1.js';
 import { WorkflowTriggerSummaryV1Schema, WorkflowIntendedPluginEventV1Schema, WorkflowAttachedTriggerPageV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { AutomationSessionSubjectV1Schema, AutomationSubjectV1Schema } from './automationSubjectV1.js';
@@ -273,12 +284,20 @@ export type AutomationCloudGrowthMediaHandoff = z.infer<typeof AutomationCloudGr
 export const AutomationScheduledSocialPostIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 export const AutomationRunNowSocialTargetSchema = lazyZodSchema(() => z.strictObject({
   scheduledSocialPostId: AutomationScheduledSocialPostIdSchema,
+  scheduledSocialDraftRevision: z.optional(AutomationTriggerRevisionSchema),
 }));
 export type AutomationRunNowSocialTarget = z.infer<typeof AutomationRunNowSocialTargetSchema>;
 export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
-  scheduledSocialPostId: z.optional(AutomationScheduledSocialPostIdSchema),
+  scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
+  scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
-}).check(z.refine(body => body.scheduledSocialPostId !== undefined || body.privateProvisionPress !== undefined)));
+  socialBrokerPress: z.optional(SignedBrokerPressV1Schema),
+  brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
+}).check(z.refine(body => body.brokerRental
+    ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
+      && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined
+    : body.scheduledSocialPostId !== undefined
+      || (body.scheduledSocialDraftRevision === undefined && (body.privateProvisionPress !== undefined || body.socialBrokerPress !== undefined)))));
 export type AutomationRunNowBodyV1 = z.infer<typeof AutomationRunNowBodyV1Schema>;
 
 /** Older Homes rejected the extended body before admitting a Run. */
@@ -304,23 +323,31 @@ export const AutomationCloudGscCredentialSchema = z.strictObject({
   revision: z.number().check(z.int(), z.positive()),
   issuer: z.optional(z.literal('private_broker')),
 });
+export const AutomationCloudGscBrokerReferenceSchema = z.strictObject({
+  brokerId: z.string().check(z.minLength(1)),
+  permission: BrokerPermissionRefV1Schema,
+});
 export const AutomationCloudGscTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('gsc_sync'),
   gscProperty: z.string().check(z.trim(), z.minLength(1)),
   connectedAccountId: z.string().check(z.minLength(1)),
-  secret: AutomationCloudGscCredentialSchema,
+  secret: z.optional(AutomationCloudGscCredentialSchema),
+  broker: z.optional(AutomationCloudGscBrokerReferenceSchema),
 });
 export const AutomationCloudGscScheduleReviewSchema = z.strictObject({
   siteId: AutomationCloudGscTargetSchema.shape.siteId,
   property: AutomationCloudGscTargetSchema.shape.gscProperty,
   issuer: z.enum(['home', 'private_broker']),
+  connectedAccountId: z.optional(AutomationCloudGscTargetSchema.shape.connectedAccountId),
+  brokerPermission: z.optional(BrokerPermissionRefV1Schema),
 });
 export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('seo_crawl'),
   baseUrl: z.url({ protocol: /^https?$/ }),
-  maxPages: z.number().check(z.int(), z.positive()),
+  // Absent when the site sets no limit of its own for a crawl with a sitemap.
+  maxPages: z.optional(z.number().check(z.int(), z.positive())),
   // Saved definitions with one ceiling use maxPages for both discovery modes.
   noSitemapPageLimit: z.optional(z.number().check(z.int(), z.positive())),
   indexNowKey: z.optional(z.string().check(z.regex(GROWTH_INDEXNOW_KEY_PATTERN))),
@@ -331,6 +358,9 @@ export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.s
   siteId: z.nullable(z.string().check(z.minLength(1))),
   campaign: z.optional(z.string().check(z.trim(), z.minLength(1))),
   gscProperty: z.optional(z.string().check(z.minLength(1))),
+  bingProperty: z.optional(z.string().check(z.minLength(1))),
+  /** The SEO Site's Analytics environment, including sites without a conversion goal. */
+  analyticsEnvironmentId: z.optional(z.string().check(z.minLength(1))),
   /** Analytics addresses captured from the private Site settings when saving Social learning. */
   siteAnalytics: z.optional(z.array(z.strictObject({
     siteId: z.string().check(z.minLength(1)),
@@ -342,11 +372,31 @@ export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.s
     environmentId: z.string().check(z.minLength(1)), event: z.string().check(z.minLength(1)),
   })),
 }));
-export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
+export const AutomationPublicCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
   AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema, AutomationCloudSeoCrawlTargetSchema,
   AutomationCloudGrowthLearningTargetSchema,
 ]));
-export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
+export type AutomationCloudGrowthTarget = z.infer<typeof AutomationPublicCloudGrowthTargetSchema>;
+
+export const DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND = 'deployment_version_effect';
+export const AutomationCloudDeploymentVersionEffectTargetSchema = lazyZodSchema(() => z.strictObject({
+  jobKind: z.literal(DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND),
+  environmentId: z.string().check(z.minLength(1)),
+  key: z.string().check(z.minLength(1)),
+  allocationRevision: z.number().check(z.int(), z.positive()),
+  expectedRevision: z.number().check(z.int(), z.positive()),
+  intent: z.strictObject({
+    kind: z.literal('close'),
+    newVisitorsUntilMs: z.number().check(z.int(), z.nonnegative()),
+    resultOnMs: z.number().check(z.int(), z.nonnegative()),
+  }),
+}));
+export type AutomationCloudDeploymentVersionEffectTarget = z.infer<typeof AutomationCloudDeploymentVersionEffectTargetSchema>;
+
+/** Home persistence accepts internal effects. Public Automation writes use the public schema above. */
+export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.union([
+  AutomationPublicCloudGrowthTargetSchema, AutomationCloudDeploymentVersionEffectTargetSchema,
+]));
 export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictObject({
   dataViewId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.positive()),
@@ -358,6 +408,11 @@ const HostedDataViewDeliveryReviewV1Schema = lazyZodSchema(() => z.discriminated
   z.strictObject({ kind: z.literal('unavailable') }),
   /** An alert or digest is bound to the View version it was created with. */
   z.strictObject({ kind: z.literal('view_changed') }),
+  z.strictObject({
+    kind: z.literal('broker_delivery'), target: AutomationCloudDataViewTargetSchema,
+    brokerDelivery: BrokerDataViewDeliveryPinV1Schema,
+    brokerDeliveryReview: z.string().check(z.minLength(1)),
+  }),
   z.strictObject({ kind: z.literal('delivery'), target: AutomationCloudDataViewTargetSchema, series: PrivateBrokerDataViewSeriesV1Schema }),
 ]));
 
@@ -371,6 +426,82 @@ const automationArmingGrantFields = () => ({
   armingGrantId: z.uuid(),
   resources: z.array(AutomationArmingResourceV1Schema),
 });
+
+const keptStartCiphertextSchema = lazyZodSchema(() => IDENTIFIER_SCHEMA.check(z.refine(value => value !== 'keep_saved')));
+const keptStartPartBReference = z.literal('keep_saved');
+
+const keptStartEncryptedMaterialFields = () => ({
+  mode: z.literal('e2ee'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema),
+  workSettings: z.optional(keptStartCiphertextSchema),
+});
+
+const keptStartPlainMaterialFields = () => ({
+  mode: z.literal('plain'), partA: AutomationKeptStartPlainPartAV1Schema, partB: z.nullable(AutomationKeptStartPartBV1Schema),
+  workSettings: z.optional(z.strictObject({
+    sharedProjectId: z.optional(IDENTIFIER_SCHEMA),
+    choices: KeptWorkflowWorkSettingsV1Schema,
+  })),
+});
+
+const keptStartGrantFields = () => ({
+  ...automationArmingGrantFields(),
+  issuerMode: z.literal('kept_start'),
+  sharedProjectId: z.optional(IDENTIFIER_SCHEMA),
+  conversationRecipient: z.optional(ENCRYPTED_STORED_CONTENT_SCHEMA.shape.c),
+  machineId: SocketRpcMachineAdmissionContextV1Schema.shape.machineId,
+  installationId: SocketRpcMachineAdmissionContextV1Schema.shape.installationId,
+  stepActionIds: z.array(ExternalActionActionIdV1Schema),
+  // The other arms use those fields. Preserve their existing presence discriminants.
+  armingDelegation: z.optional(z.never()),
+  brokerArm: z.optional(z.never()),
+  brokerRental: z.optional(z.never()),
+  hostedDelivery: z.optional(z.never()),
+  sealedContent: z.optional(z.never()),
+  recipientBindingDigest: z.optional(z.never()),
+});
+
+function matchesKeptStartMaterialScope(scope: z.infer<typeof AutomationKeptStartPlainPartAV1Schema>['scope'],
+  grant: Omit<typeof scope, 'accountId'>): boolean {
+  return scope.homeId === grant.homeId && scope.automationId === grant.automationId
+    && scope.templateVersion === grant.templateVersion && scope.armingGrantId === grant.armingGrantId;
+}
+
+const keptStartRequestMaterial = () => z.discriminatedUnion('mode', [
+  z.strictObject({ ...keptStartEncryptedMaterialFields(), partB: z.union([z.nullable(keptStartCiphertextSchema), keptStartPartBReference]) }),
+  z.strictObject({ ...keptStartPlainMaterialFields(), partB: z.union([z.nullable(AutomationKeptStartPartBV1Schema), keptStartPartBReference]) }),
+]);
+
+export interface AutomationKeptStartGrantRequestSchemaType extends z.ZodMiniObject<ReturnType<typeof keptStartGrantFields> & {
+  keptMaterial: ReturnType<typeof keptStartRequestMaterial>;
+}, z.core.$strict> {}
+
+/** Saving a start may keep the readable or sealed B part from the arm being replaced. */
+export const AutomationKeptStartGrantRequestV1Schema: AutomationKeptStartGrantRequestSchemaType = lazyZodSchema(() => z.strictObject({
+  ...keptStartGrantFields(),
+  keptMaterial: keptStartRequestMaterial(),
+}).check(z.refine(grant => (!grant.sharedProjectId || grant.keptMaterial.workSettings !== undefined)
+  && (grant.keptMaterial.mode !== 'plain' || (matchesKeptStartMaterialScope(grant.keptMaterial.partA.scope, grant)
+    && grant.keptMaterial.workSettings?.sharedProjectId === grant.sharedProjectId)))));
+export type AutomationKeptStartGrantRequestV1 = z.infer<typeof AutomationKeptStartGrantRequestV1Schema>;
+
+/** The Home stores opaque installation boxes or its own at-rest ciphertext. */
+export const AutomationKeptStartStoredMaterialV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+  z.strictObject(keptStartEncryptedMaterialFields()),
+  z.strictObject({ mode: z.literal('plain'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema),
+    workSettings: z.optional(keptStartCiphertextSchema) }),
+]));
+
+const keptStartStoredGrantFields = () => ({
+  ...keptStartGrantFields(),
+  accountId: IDENTIFIER_SCHEMA,
+  tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+  keptMaterial: AutomationKeptStartStoredMaterialV1Schema,
+});
+
+export interface AutomationKeptStartGrantSchemaType extends z.ZodMiniObject<ReturnType<typeof keptStartStoredGrantFields>, z.core.$strict> {}
+
+export const AutomationKeptStartGrantV1Schema: AutomationKeptStartGrantSchemaType = lazyZodSchema(() => z.strictObject(keptStartStoredGrantFields()));
+export type AutomationKeptStartGrantV1 = z.infer<typeof AutomationKeptStartGrantV1Schema>;
 
 const automationRecipientBindingDigest = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/));
 
@@ -392,9 +523,40 @@ const privateProvisionBrokerArmFields = () => ({
   ...automationArmingGrantFields(),
   issuerMode: z.literal('private_provision_broker'),
   brokerArm: PrivateProvisionBrokerArmV1Schema,
+  brokerRental: z.optional(z.never()),
   armingDelegation: z.optional(z.never()),
   hostedDelivery: z.optional(z.never()),
 });
+
+/** Exact sealed start input for one installed schedule, paired with its Broker Permission. */
+export const AutomationScheduledBrokerRentalArmV1Schema = lazyZodSchema(() => z.strictObject({
+  brokerId: BrokerScheduledJobV1Schema.shape.occurrence.shape.brokerId,
+  permission: BrokerPermissionRefV1Schema,
+  permissionReceiptPublicKey: BrokerPermissionPublicKeyV1Schema,
+  triggerId: AutomationTriggerIdSchema,
+  triggerRevision: AutomationTriggerRevisionSchema,
+  presetId: DeploymentIdentifierV1Schema,
+  input: StrictJsonValueSchema.check(z.refine(value => BrokerRentalStartV1Schema.safeParse(value).success)),
+  intervalStartsAt: z.optional(DeploymentTimestampV1Schema),
+}));
+export type AutomationScheduledBrokerRentalArmV1 = z.infer<typeof AutomationScheduledBrokerRentalArmV1Schema>;
+
+const scheduledBrokerRentalArmFields = () => ({
+  ...automationArmingGrantFields(),
+  issuerMode: z.literal('private_provision_broker'),
+  brokerRental: AutomationScheduledBrokerRentalArmV1Schema,
+  brokerArm: z.optional(z.never()),
+  armingDelegation: z.optional(z.never()),
+  hostedDelivery: z.optional(z.never()),
+  sealedContent: z.optional(z.never()),
+});
+
+function matchesScheduledBrokerRentalArm(grant: Pick<z.infer<typeof RestrictedArmingDelegationV1Schema>,
+  'homeId' | 'armingGrantId'> & Readonly<{ brokerRental: AutomationScheduledBrokerRentalArmV1 }>): boolean {
+  const request = BrokerRentalStartV1Schema.safeParse(grant.brokerRental.input);
+  return grant.armingGrantId === grant.brokerRental.permission.permissionId && request.success
+    && request.data.home.homeServerIdentityId === grant.homeId;
+}
 
 function matchesPrivateProvisionBrokerArm(input: Pick<z.infer<typeof RestrictedArmingDelegationV1Schema>,
   'homeId' | 'automationId' | 'templateVersion' | 'armingGrantId' | 'resources'> & Readonly<{
@@ -433,6 +595,8 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({ ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()) })
     .check(z.refine(matchesPrivateProvisionBrokerArm)),
+  z.strictObject(scheduledBrokerRentalArmFields()).check(z.refine(matchesScheduledBrokerRentalArm)),
+  AutomationKeptStartGrantRequestV1Schema,
 ]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
 
@@ -476,6 +640,9 @@ export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...accountArmedWorkflowGrantFields(), ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()),
   }).check(z.refine(grant => grant.accountId === grant.brokerArm.accountId && matchesPrivateProvisionBrokerArm(grant))),
+  z.strictObject({ ...accountArmedWorkflowGrantFields(), ...scheduledBrokerRentalArmFields() })
+    .check(z.refine(matchesScheduledBrokerRentalArm)),
+  AutomationKeptStartGrantV1Schema,
 ]));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
 
@@ -495,9 +662,9 @@ const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strict
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
   cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   assignments: z.optional(z.array(AutomationAssignmentInputSchema)),
   triggers: z.array(AutomationTriggerCreateRequestSchema),
@@ -555,10 +722,8 @@ export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.stri
   name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
   enabled: z.optional(z.boolean()),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
-  cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   /** One-time current 0.3 format repair at the same registration and revision. */
@@ -599,7 +764,7 @@ export const AutomationTriggerReconcileExistingItemSchema = lazyZodSchema(() => 
   triggerId: AutomationTriggerIdSchema,
   expectedRevision: AutomationTriggerRevisionSchema,
   enabled: z.optional(z.boolean()),
-  /** First occurrence authorized by the broker when resuming a hosted interval. */
+  /** Reviewed first occurrence of a recurring hosted schedule. */
   intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
   trigger: zMini.optional(AutomationTriggerDefinitionSchema),
   /**
@@ -648,9 +813,9 @@ export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.nullable(z.string().check(z.maxLength(2_000))),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+  cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
   cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
@@ -691,6 +856,7 @@ export type AutomationDefinitionReconcileRequest = z.infer<
 export const AutomationTriggerPatchRequestSchema = lazyZodSchema(() => z.strictObject({
   triggerId: AutomationTriggerIdSchema,
   expectedRevision: AutomationTriggerRevisionSchema,
+  pausedUntil: z.optional(z.nullable(AutomationOnceScheduleSchema.shape.scheduledAt)),
   enabled: z.optional(z.boolean()),
   trigger: zMini.optional(AutomationTriggerDefinitionSchema),
   /**
@@ -700,7 +866,11 @@ export const AutomationTriggerPatchRequestSchema = lazyZodSchema(() => z.strictO
    */
   triggerDefinitionEnvelope: zMini.optional(AutomationActionTriggerDefinitionEnvelopeV1Schema),
 }).check(z.superRefine((value, context) => {
-  if (value.enabled === undefined && value.trigger === undefined) {
+  if (value.pausedUntil !== undefined) {
+    if (value.enabled !== undefined || value.trigger !== undefined || value.triggerDefinitionEnvelope !== undefined) {
+      context.addIssue({ code: "custom", path: ['pausedUntil'], message: 'Pause or resume separately from editing the trigger' });
+    }
+  } else if (value.enabled === undefined && value.trigger === undefined) {
     context.addIssue({ code: "custom", message: 'A trigger patch must change enablement or definition' });
   }
   if (
@@ -739,7 +909,7 @@ const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   name: z.string(),
   description: z.nullable(z.string()),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   /** Omitted for unknown legacy indexing; null is an admitted unrelated definition. */
   managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
@@ -964,12 +1134,12 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   phase: z.optional(AutomationActionPhaseV1Schema),
   subject: z.optional(AutomationSubjectV1Schema),
   contextSubjects: z.optional(z.array(AutomationSubjectV1Schema)),
-  workflowDefinitionId: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
+  workflowDefinitionId: zMini.optional(WorkflowAutomationDefinitionBindingV1StringSchema),
   hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
   /** Exact selected Automations, sized by the existing definition page contract. */
   automationIds: z.optional(z.array(IDENTIFIER_SCHEMA).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS))),
   /** Body-bearing list selection for the definitions in one demanded library page. */
-  workflowDefinitionIds: z.optional(z.array(WorkflowAutomationDefinitionRefV1StringSchema).check(z.maxLength(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1))),
+  workflowDefinitionIds: z.optional(z.array(WorkflowAutomationDefinitionBindingV1StringSchema).check(z.maxLength(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1))),
   /** Compact owned + shared Workflow trigger-summary projection for demanded definitions in 1 round-trip. */
   workflowSummaries: z.optional(z.literal(true)),
   scopeSessionId: z.optional(IDENTIFIER_SCHEMA),
@@ -1152,8 +1322,11 @@ export const AutomationV3SettingsSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type AutomationV3Settings = z.infer<typeof AutomationV3SettingsSchema>;
 
-/** A PUT replaces the complete bounded Automation preference record. */
-export const AutomationV3SettingsUpdateRequestSchema = AutomationV3SettingsSchema;
+/** A PUT changes only the preferences it names, so overlapping saves of different ones both stay. */
+export const AutomationV3SettingsUpdateRequestSchema = lazyZodSchema(() => z.strictObject({
+  maxActiveRunsPerMachine: z.optional(AutomationV3MaxActiveRunsPerMachineSchema),
+  runRetention: z.optional(AutomationV3RunRetentionSchema),
+}).check(z.refine(update => update.maxActiveRunsPerMachine !== undefined || update.runRetention !== undefined)));
 export type AutomationV3SettingsUpdateRequest = z.infer<
   typeof AutomationV3SettingsUpdateRequestSchema
 >;
@@ -1275,10 +1448,6 @@ const AutomationRunExecutionInputEnvelopeSchema = lazyZodSchema(() => z.string()
       });
     }
   })));
-
-// These bytes belong to an already-admitted Workflow, not an Automation input.
-// The Workflow stored-content codec owns their envelope; transport adds no cap.
-const WorkflowRunStoredEnvelopeStringSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 
 /** Exact physical provenance shape retained only inside the released V2 frozen-input adapter. */
 const AutomationRunExecutionInputV1OriginSchema = lazyZodSchema(() => z.union([
@@ -1414,12 +1583,12 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
 
 function validateAutomationV3WorkerClaimedAutomationRun(
   value: Pick<z.infer<typeof AutomationV3WorkerClaimedAutomationRunBaseSchema>,
-    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'executionInputEnvelope' | 'automationEvidenceEnvelope' | 'machineAdmission'>,
+    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'executionInputEnvelope' | 'automationEvidenceEnvelope' | 'machineAdmission' | 'workflowAcceptedSnapshotEnvelope'>,
   context: z.core.$RefinementCtx,
 ) {
   addRunTriggerCauseCorrespondenceIssue(value, context);
   if (value.recipeKind === 'workflow-v2') {
-    if (value.executionInputEnvelope === null) {
+    if (value.executionInputEnvelope === null && !(value.cause.kind === 'manual' && value.workflowAcceptedSnapshotEnvelope)) {
       context.addIssue({
         code: "custom",
         path: ['executionInputEnvelope'],
@@ -1503,7 +1672,7 @@ export const AutomationV3WorkerClaimedAutomationSchema = lazyZodSchema(() => z.s
   id: IDENTIFIER_SCHEMA,
   name: z.string(),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
 }));
 export type AutomationV3WorkerClaimedAutomation = z.infer<
@@ -1512,6 +1681,7 @@ export type AutomationV3WorkerClaimedAutomation = z.infer<
 
 /** Only clients that accept the additive claim projection send this header. */
 export const AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER = 'x-happier-workflow-claim-snapshot';
+export const AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER = 'x-happier-automation-claim-schedule-zone';
 
 const AutomationV3WorkerWorkflowSnapshotSchema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
@@ -1533,13 +1703,67 @@ export const ArmedWorkflowRunFrozenInputsV1Schema = lazyZodSchema(() => z.strict
 }));
 export type ArmedWorkflowRunFrozenInputsV1 = z.infer<typeof ArmedWorkflowRunFrozenInputsV1Schema>;
 
+export const AutomationKeptStartMaterialV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+  z.strictObject(keptStartEncryptedMaterialFields()),
+  z.strictObject(keptStartPlainMaterialFields()),
+]));
+export type AutomationKeptStartMaterialV1 = z.infer<typeof AutomationKeptStartMaterialV1Schema>;
+
+export const AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER = 'x-happier-kept-work-settings';
+
+const AutomationKeptSharedDefaultsV1Schema = lazyZodSchema(() => z.pick(ManagedSessionDefaultsContextV1Schema, {
+  readFailures: true, projectDefaults: true, teamDefaults: true, teamDefaultsStatus: true, groupIds: true, homeDefaults: true, teamName: true,
+}));
+export type AutomationKeptSharedDefaultsV1 = z.infer<typeof AutomationKeptSharedDefaultsV1Schema>;
+
+const automationKeptStartClaimFields = () => ({
+  sharedProjectId: z.optional(IDENTIFIER_SCHEMA),
+  v: z.literal(1),
+  runId: IDENTIFIER_SCHEMA,
+  homeId: IDENTIFIER_SCHEMA,
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
+  armingGrantId: z.uuid(),
+  ...z.pick(SocketRpcMachineAdmissionContextV1Schema, {
+    actorAccountId: true, custodianAccountId: true, machineId: true, installationId: true, role: true, encryptionMode: true,
+  }).shape,
+  tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+  stepActionIds: z.array(ExternalActionActionIdV1Schema),
+});
+
+/** The admitted start and its authority are frozen on the first claim. */
+export const AutomationKeptStartClaimV1Schema = lazyZodSchema(() => z.strictObject({
+  ...automationKeptStartClaimFields(),
+  sharedWorkSettings: z.optional(AutomationKeptSharedDefaultsV1Schema),
+  keptMaterial: AutomationKeptStartMaterialV1Schema,
+}).check(z.refine(claim => claim.encryptionMode === claim.keptMaterial.mode
+  && (!claim.sharedProjectId || claim.keptMaterial.workSettings !== undefined)
+  && (!claim.sharedWorkSettings || claim.keptMaterial.workSettings !== undefined)
+  && (claim.keptMaterial.mode !== 'plain' || (
+  claim.keptMaterial.workSettings?.sharedProjectId === claim.sharedProjectId
+  && claim.keptMaterial.partA.scope.accountId === claim.actorAccountId && matchesKeptStartMaterialScope(claim.keptMaterial.partA.scope, claim)
+)))));
+export type AutomationKeptStartClaimV1 = z.infer<typeof AutomationKeptStartClaimV1Schema>;
+
+/** The same claim record at rest, before opening Plain material for its assigned installation. */
+export const AutomationKeptStartStoredClaimV1Schema = lazyZodSchema(() => z.strictObject({
+  ...automationKeptStartClaimFields(),
+  keptMaterial: AutomationKeptStartStoredMaterialV1Schema,
+}).check(z.refine(claim => claim.encryptionMode === claim.keptMaterial.mode)));
+export type AutomationKeptStartStoredClaimV1 = z.infer<typeof AutomationKeptStartStoredClaimV1Schema>;
+
 export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.strictObject({
   run: z.nullable(AutomationV3WorkerClaimedRunSchema),
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
+  /** Negotiated zone for a schedule date or saved Workflow Run now. Null permits the Workflow fallback. */
+  admittedScheduleTimezone: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   /** The exact fresh Workflow state at the returned claim revision, when requested and available. */
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
   restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
+  pressedWorkflowStart: z.optional(ExternalActionExecutionAuthorizationV1Schema),
+  keptStart: z.optional(AutomationKeptStartClaimV1Schema),
+  workflowRunProviderSignIns: z.optional(WorkflowRunProviderSignInsV1Schema),
   /** The accounts that Run's signed start names for its steps, sealed to the same guest and never stored. */
   sealedRunSignIns: z.optional(IDENTIFIER_SCHEMA),
   /** Content identity observed under the claim fence; version is not revocation. */
@@ -1555,8 +1779,42 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
       message: 'A worker claim contains Account currentness with its Run and an Automation only for Automation origin',
     });
   }
+  const run = value.run;
+  const cause = run && run.automationId !== null ? run.cause : undefined;
+  if (value.admittedScheduleTimezone !== undefined
+      && (readAutomationCalendarInputTime(cause) === undefined || (cause?.kind === 'manual' && run?.recipeKind !== 'workflow-v2'))) {
+    context.addIssue({ code: 'custom', path: ['admittedScheduleTimezone'], message: 'The admitted zone belongs to a schedule date or saved Workflow Run now' });
+  }
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;
+  const pressed = value.pressedWorkflowStart;
+  const kept = value.keptStart;
+  const admission = value.run?.machineAdmission;
+  if (kept && (restricted || pressed || value.run?.recipeKind !== 'workflow-v2'
+    || value.run.id !== kept.runId || value.run.automationId !== kept.automationId || value.automation?.id !== kept.automationId
+    || value.accountCurrentness?.mode !== kept.encryptionMode || !admission
+    || admission.actorAccountId !== kept.actorAccountId || admission.custodianAccountId !== kept.custodianAccountId
+    || admission.machineId !== kept.machineId || admission.installationId !== kept.installationId
+    || admission.role !== kept.role || admission.encryptionMode !== kept.encryptionMode
+    || (snapshot && snapshot.run.ownerAccountId !== kept.actorAccountId))) {
+    context.addIssue({ code: 'custom', path: ['keptStart'], message: 'A kept start belongs to its admitted Workflow and installation' });
+  }
+  if (value.workflowRunProviderSignIns && pressed?.binding.accountEncryptionMode !== 'plain') {
+    context.addIssue({ code: 'custom', path: ['workflowRunProviderSignIns'], message: 'Readable provider material belongs to the exact Plain Workflow claim' });
+  }
+  const pressedAutomation = value.run && value.run.automationId !== null && value.run.recipeKind === 'workflow-v2'
+    && value.run.executionInputEnvelope === null && value.run.cause.kind === 'manual';
+  if (pressedAutomation && !pressed) {
+    context.addIssue({ code: 'custom', path: ['pressedWorkflowStart'], message: 'A manual Workflow claim without a frozen recipe requires its pressed start' });
+  }
+  if (pressed && (restricted || !value.run || (value.run.automationId !== null && !pressedAutomation)
+    || !value.run.workflowAcceptedSnapshotEnvelope
+    || !isRestrictedWorkflowStartBindingV1(pressed.binding) || pressed.binding.workflowRequesterConfirmation.runId !== value.run.id
+    || value.run.machineAdmission?.encryptionMode !== pressed.binding.accountEncryptionMode
+    || snapshot && pressed.binding.accountId !== snapshot.run.ownerAccountId
+    || (pressed.binding.accountEncryptionMode === 'e2ee') !== (pressed.requesterAccountContext !== undefined))) {
+    context.addIssue({ code: 'custom', path: ['pressedWorkflowStart'], message: 'A pressed Workflow claim carries the admitted start for this Run' });
+  }
   if (restricted && (snapshot || !value.run
     || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
     || value.run.automationId !== restricted.automationId)) {
@@ -1767,10 +2025,14 @@ function addWorkflowRunCorrespondenceIssue(value: Readonly<{ id: string; workflo
   }
 }
 
-/** Presentation-only hold produced by Home for an admitted, unstarted retained Run. */
+/** Opt-in before sending the rental variant to clients with a closed hold union. */
+export const AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY = 'includeManagedRentalWakeHold';
+
+/** Presentation-only hold produced by Home for an admitted, queued Run. */
 export const AutomationRunReadinessHoldV1Schema = lazyZodSchema(() => z.discriminatedUnion('reason', [
   z.strictObject({ reason: z.literal('recipient_unavailable'), recipientReason: AccountRecipientEnvelopeUnavailableReasonSchema }),
   z.strictObject({ reason: z.literal('machine_delivery_pending'), machineId: IDENTIFIER_SCHEMA }),
+  z.strictObject({ reason: z.literal(MANAGED_RENTAL_OWNER_WAKE_REQUIRED), machineId: IDENTIFIER_SCHEMA, ownerAccountId: IDENTIFIER_SCHEMA }),
 ]));
 export type AutomationRunReadinessHoldV1 = z.infer<typeof AutomationRunReadinessHoldV1Schema>;
 
@@ -1778,6 +2040,8 @@ export const AutomationV3RunDetailSchema = lazyZodSchema(() => z.strictObject({
   ...AutomationV3RunListItemShape,
   /** The route exposes this only for Runs admitted with a hosted Data View. */
   hostedDataViewRun: z.optional(z.literal(true)),
+  /** Cutoff confirmed by the Broker for this Run’s scheduled rental. */
+  brokerRentalEndsAt: z.optional(TIMESTAMP_SCHEMA),
   /** Saved View behind the Run's exact Account-owned hosted publication. */
   hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
   triggerEvidenceEnvelope: z.nullable(z.string().check(z.minLength(1))),
@@ -1832,6 +2096,18 @@ export const AutomationV3RunListResponseSchema = lazyZodSchema(() => z.strictObj
 }));
 export type AutomationV3RunListResponse = z.infer<typeof AutomationV3RunListResponseSchema>;
 
+export const AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH = '/v3/automations/:id/trigger-dispositions/:dispositionId/issue-evidence';
+
+export function bindAutomationV3MissedIssueEvidencePath(automationId: string, dispositionId: string): string {
+  return AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH
+    .replace(':id', () => encodeURIComponent(automationId))
+    .replace(':dispositionId', () => encodeURIComponent(dispositionId));
+}
+
+export const AutomationV3MissedIssueEvidenceResponseSchema = lazyZodSchema(() => z.strictObject({
+  envelope: z.nullable(AutomationStoredContentEnvelopeV1Schema),
+}));
+
 /** Result of removing eligible terminal history for one Automation. */
 export const AutomationV3ClearRunHistoryResponseSchema = lazyZodSchema(() => z.strictObject({
   clearedRuns: z.number().check(z.int(), z.nonnegative(), z.int()),
@@ -1853,6 +2129,15 @@ export const AutomationV3RunReplyHandoffRedeliverRequestSchema = lazyZodSchema((
 export type AutomationV3RunReplyHandoffRedeliverRequest = z.infer<
   typeof AutomationV3RunReplyHandoffRedeliverRequestSchema
 >;
+
+export const AutomationV3RunMoveRequestSchema = lazyZodSchema(() => z.strictObject({
+  expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision,
+  machineId: z.string().check(z.trim(), z.minLength(1)),
+}));
+
+export const AutomationV3RunUndoSkipRequestSchema = lazyZodSchema(() => z.strictObject({
+  expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision,
+}));
 
 export const AutomationV3RunMutationResponseSchema = lazyZodSchema(() => z.strictObject({
   run: AutomationV3RunListItemSchema,
@@ -1905,14 +2190,17 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
     expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorPlacementDefinitionV1Schema,
+    /** A definition edit preserves the current enabled state. */
+    preserveEnabled: z.optional(z.literal(true)),
     /** A new check that takes over from a Machine source holding nothing else: they share its selector, and the source is switched off. */
     sourceSelectorId: z.optional(AutomationSourceSelectorIdV1Schema),
+    movedFrom: z.optional(HomeMonitorMachineOriginV1Schema),
     /** A new check whose Machine already treated the current failure as one: it starts nothing a second time. */
     previousStatus: z.optional(z.enum(['down', 'degraded'])),
     /** A new check with no Workflow: the Home saves it under `automationId`, and a failure only tells the person. */
     startsNothing: z.optional(z.literal(true)),
-    /** The Environment a new check is about. An edit keeps the one it was added with. */
-    subject: z.optional(EnvironmentHealthCheckSubjectV1Schema),
+    /** The Environment or Machine service a new check is about. An edit keeps that subject. */
+    subject: z.optional(HealthCheckSubjectV1Schema),
   }),
   z.strictObject({
     placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
@@ -1922,7 +2210,7 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
 export type HomeCheckPlacementInputV1 = Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>;
 /** `expectedRevision: null`: a check the Home does not run yet. */
-export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision'> & {
+export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision' | 'preserveEnabled' | 'movedFrom'> & {
   automationId: string;
   triggerId: string;
   check: HealthCheckDefinitionV1;

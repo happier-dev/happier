@@ -137,7 +137,7 @@ it('reads exact role pages and admitted headers without service inventory, hides
         await waitForHomeGovernance(async () => { await flushHookEffects();
             expect(hook.getCurrent().status).toBe('ready');
             expect(hook.getCurrent().environments)
-                .toEqual([{ environmentId: environment.id, title: 'Storefront', projectSourceId: environment.projectSourceId, roles }]);
+                .toEqual([{ environmentId: environment.id, title: 'Storefront', projectSourceId: environment.projectSourceId, roles, manage: true }]);
         });
         expect(referenceReads).toBe(2);
         expect(homes.requests.filter(request => request.path.startsWith('/v1/machines')

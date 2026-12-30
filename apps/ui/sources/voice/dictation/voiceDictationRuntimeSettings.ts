@@ -48,6 +48,27 @@ export function createVoiceDictationRuntimeSettingsSnapshot<T extends DictationS
   return projectVoiceDictationRuntimeSettings(settings).settings;
 }
 
+export function refreshVoiceDictationRetryPack<T extends Readonly<{ voice: VoiceSettings }>>(
+  retained: T,
+  settings: DictationSettingsInput,
+): T {
+  const { plan, runtimeSettings } = resolveVoiceDictationSttCapturePlan(settings);
+  if (plan.provider !== 'recorded_audio') return retained;
+  const previous = readLocalConversationVoiceSettings(retained.voice);
+  const current = readLocalConversationVoiceSettings(runtimeSettings.voice).stt;
+  if (previous.stt.provider !== 'local_neural' || current.provider !== 'local_neural') return retained;
+  const { assetId } = current.localNeural;
+  const { language } = runtimeSettings.voice.dictation;
+  if (assetId === previous.stt.localNeural.assetId && language === retained.voice.dictation.language) return retained;
+  return {
+    ...retained,
+    voice: writeLocalConversationVoiceSettings(
+      { ...retained.voice, dictation: { ...retained.voice.dictation, language } },
+      { ...previous, stt: { ...previous.stt, localNeural: { ...previous.stt.localNeural, assetId } } },
+    ),
+  };
+}
+
 export function resolveVoiceDictationSttCapturePlan<T extends DictationSettingsInput>(settings: T): Readonly<{
   plan: VoiceSttCapturePlan | { provider: 'hosted'; localNeuralExecution?: never };
   runtimeSettings: T & { voice: VoiceSettings };
@@ -60,7 +81,7 @@ export function resolveVoiceDictationSttCapturePlan<T extends DictationSettingsI
     // the retained single-shot upload/transcribe path after local recording;
     // the binary live-speech tunnel belongs to continuous conversation
     // capture and is not a prerequisite for Dictation.
-    plan: plan.provider === 'local_neural' && plan.localNeuralExecution === 'daemon'
+    plan: plan.localNeuralExecution === 'daemon'
       ? { provider: 'recorded_audio' }
       : plan,
     runtimeSettings,

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   Collection,
+  CollectionCellText,
   Status,
   useHappierCollection,
   type CollectionAnatomy,
@@ -27,8 +28,31 @@ const COUNT_COLUMN_WIDTH_PX = 88;
 const RESTART_COLUMN_WIDTH_PX = 160;
 /** Holds the as-of time in its longest form ("26 Sep, 18:44"), or "As of" before it. */
 const CHECKED_COLUMN_WIDTH_PX = 136;
+const APPS_AND_TOOLS_COLUMN_WIDTH_PX = 196;
 
 const keyOfRow = (row: FleetUpdatesRow) => row.machineId;
+
+function describeAppsAndTools(row: FleetUpdatesRow): string | null {
+  const summary = row.appsAndTools;
+  if (!summary) return null;
+  if (summary.count === 0 && summary.partial) return t(`${s}.appsNotChecked`);
+  const count = summary.count === 0 ? t(`${s}.upToDate`) : t(`${s}.appsCount`, { count: summary.count });
+  const updates = summary.partial ? t(`${s}.appsPartial`, { updates: count }) : count;
+  return row.online === true ? updates : t(`${s}.appsLastKnown`, { updates });
+}
+
+function describeAppsAndToolsInSummary(
+  row: FleetUpdatesRow,
+  systemStatusShown: boolean,
+  title: string,
+): string | null {
+  const summary = row.appsAndTools;
+  if (summary?.count === 0 && summary.partial && (row.online === false || (systemStatusShown && !known(row)))) {
+    return null;
+  }
+  const value = describeAppsAndTools(row);
+  return value === null ? null : `${title}: ${value}`;
+}
 
 function describeHolds(row: FleetUpdatesRow): string | null {
   return row.held ? t('machineDetailPage.security.heldPackageCount', { count: row.held }) : null;
@@ -45,7 +69,7 @@ function known(row: FleetUpdatesRow): boolean {
  * row then says only that it's offline.
  */
 function describeFacts(row: FleetUpdatesRow, fleetChecked: boolean): string | null {
-  if (row.online === false) return fleetChecked ? t(`${s}.offline`) : t('machineDetailPage.offline');
+  if (row.online === false) return t('machineDetailPage.offline');
   if (!known(row)) return fleetChecked ? t(`${s}.notChecked`) : null;
   return [
     row.security === null ? null : t(`${s}.security`, { count: row.security }),
@@ -72,6 +96,7 @@ export function MachineFleetUpdatesTable(
 ) {
   const phone = useDeviceType() === 'phone';
   const fleetChecked = props.rows.some(known);
+  const showAppsAndTools = props.rows.some(row => row.appsAndTools !== undefined);
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
   const onOpenChange = props.onOpen;
@@ -94,7 +119,7 @@ export function MachineFleetUpdatesTable(
     onOpenChange: open,
   });
   const anatomy = React.useMemo((): CollectionAnatomy<FleetUpdatesRow> => {
-    const fields: CollectionField<FleetUpdatesRow>[] = [
+    const fields: CollectionField<FleetUpdatesRow>[] = fleetChecked ? [
       {
         key: 'security',
         title: t(`${s}.columnSecurity`),
@@ -135,7 +160,17 @@ export function MachineFleetUpdatesTable(
         align: 'end',
         render: (row) => <CheckedCell row={row} />,
       },
-    ];
+    ] : [];
+    const appsAndToolsTitle = t(`${s}.columnAppsAndTools`);
+    if (showAppsAndTools) fields.push({
+      key: 'appsAndTools',
+      title: appsAndToolsTitle,
+      minWidth: APPS_AND_TOOLS_COLUMN_WIDTH_PX,
+      priority: 4,
+      listColumn: true,
+      align: 'end',
+      render: (row) => <Text style={[styles.quiet, styles.alignEnd]}>{describeAppsAndTools(row)}</Text>,
+    });
     return {
       glyph: (row) => (
         <Icon
@@ -150,20 +185,30 @@ export function MachineFleetUpdatesTable(
       title: (row) => row.name,
       // The Machines list's row: the name alone, then what the Machine runs beneath it. Where the columns don't fit (a
       // phone, lab fUpd · 390) that line also says their facts, and the check time stands at the row's end.
-      byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked)]
-        .filter(Boolean).join(' · ') || null,
-      ...(phone ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
-      // While no Machine of the fleet has answered, every column would read "—" beside the count line's "Not checked
-      // yet" (review N10): the table keeps the Machines and what they run, and the columns arrive with the first answer.
-      fields: fleetChecked ? fields : [],
+      byline: (row, layout) => {
+        const systemStatusShown = !layout?.fieldColumns && fleetChecked;
+        const line = [
+          formatOSPlatform(row.platform),
+          layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked),
+          layout?.shownColumnKeys?.has('appsAndTools') ? null : describeAppsAndToolsInSummary(row, systemStatusShown, appsAndToolsTitle),
+        ].filter(Boolean).join(' · ');
+        return !line || layout?.fieldColumns ? line || null : <CollectionCellText numberOfLines={0}>{line}</CollectionCellText>;
+      },
+      ...(phone || !fleetChecked ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
+      fields,
       accessibilityLabel: (row) =>
-        [row.name, formatOSPlatform(row.platform), describeFacts(row, true)]
+        [
+          row.name,
+          formatOSPlatform(row.platform),
+          describeFacts(row, fleetChecked),
+          describeAppsAndToolsInSummary(row, fleetChecked, appsAndToolsTitle),
+        ]
           .filter(Boolean)
           .join(', '),
       testID: (row) => `machines.updates.row.${row.machineId}`,
       columnTitles: { title: t('allMachines.columnMachine') },
     };
-  }, [language, phone, fleetChecked, theme.colors.text.secondary]);
+  }, [language, phone, fleetChecked, showAppsAndTools, theme.colors.text.secondary]);
   return (
       <Collection<FleetUpdatesRow>
         testID={props.testID}
@@ -197,16 +242,16 @@ function CountCell(
 }
 
 /**
- * When the Machine last checked (lab fUpd Checked): the time it reported; an offline Machine's is its last one
- * ("As of 14:02"); never checked reads "—".
+ * When the Machine last checked. A retained time reads "As of 14:02"; never checked reads "—".
  */
 function CheckedCell(props: Readonly<{ row: FleetUpdatesRow }>) {
-  const { checkedAt, online } = props.row;
+  const { checkedAt } = props.row;
   if (checkedAt === null) return <Text style={styles.quiet}>—</Text>;
   const time = formatAsOfTime(checkedAt);
+  const current = known(props.row);
   return (
-    <Text numberOfLines={1} style={online === true ? styles.count : styles.quiet}>
-      {online === true ? time : t(`${s}.checkedAsOf`, { time })}
+    <Text numberOfLines={1} style={current ? styles.count : styles.quiet}>
+      {current ? time : t(`${s}.checkedAsOf`, { time })}
     </Text>
   );
 }
@@ -228,6 +273,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.tabular(),
     color: theme.colors.text.primary,
   },
+  alignEnd: { textAlign: 'right' },
   quiet: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,

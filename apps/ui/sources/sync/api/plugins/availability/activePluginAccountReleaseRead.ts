@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityReleaseReadActionInputV1Schema,
@@ -209,7 +210,7 @@ export function createActivePluginAccountReleaseReader(
                     facts: output.data.facts,
                 });
             } finally {
-                await authority?.release?.();
+                await releaseCompletedServerRequest(authority);
                 retirement.dispose();
             }
         },

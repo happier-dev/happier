@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+</head>
+<body>
+<script>
+(() => {
+    // GitHub accepts a new App's manifest only as a form post, so the App opens this page with the address and the manifest.
+    const launch = new URLSearchParams(window.location.hash.slice(1));
+    history.replaceState(null, '', window.location.pathname);
+    const manifest = launch.get('manifest');
+    let destination;
+    try { destination = new URL(launch.get('submitUrl')); } catch { return; }
+    if (!manifest || destination.origin !== 'https://github.com' || !/^\/(?:organizations\/[^/]+\/)?settings\/apps\/new$/.test(destination.pathname)) return;
+
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = destination.href;
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = 'manifest';
+    field.value = manifest;
+    form.append(field);
+    document.body.append(form);
+    form.submit();
+})();
+</script>
+</body>
+</html>

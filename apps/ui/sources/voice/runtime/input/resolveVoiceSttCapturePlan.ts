@@ -2,10 +2,12 @@ import {
     parseLocalVoiceSttSettings,
     resolveLocalSttProvider,
     resolveLocalVoiceAdapterSettings,
+    resolveLocalVoiceDaemonSttPackId,
 } from '@/voice/local/localVoiceSettings';
 import {
     resolveLocalNeuralExecutionPolicy,
 } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
+import { isWholeUtteranceSttPack } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 
 import type {
     LocalNeuralCaptureExecution,
@@ -20,7 +22,8 @@ export type VoiceSttCapturePlan = Readonly<{
 /**
  * Canonical bridge from the selected STT setting to the capture owner.
  * Streaming-capable providers capture text directly; all other providers
- * record one bounded utterance for the provider-neutral transcription owner.
+ * record one bounded utterance for the provider-neutral transcription owner,
+ * and so does a local model on the computer that hears only whole utterances.
  */
 export function resolveVoiceSttCapturePlan(settings: any): VoiceSttCapturePlan {
     const sttProvider = resolveLocalSttProvider(settings);
@@ -33,8 +36,11 @@ export function resolveVoiceSttCapturePlan(settings: any): VoiceSttCapturePlan {
         const policy = resolveLocalNeuralExecutionPolicy({
             requestedExecution: stt.localNeural.execution,
         });
+        const { assetId, language } = stt.localNeural;
+        const usesRecordedAudio = policy.preferredExecution === 'daemon'
+            && isWholeUtteranceSttPack(resolveLocalVoiceDaemonSttPackId(assetId, language));
         return {
-            provider: 'local_neural',
+            provider: usesRecordedAudio ? 'recorded_audio' : 'local_neural',
             localNeuralExecution: policy.preferredExecution,
         };
     }

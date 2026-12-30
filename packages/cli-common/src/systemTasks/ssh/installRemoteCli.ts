@@ -8,13 +8,13 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { prepareDedicatedDaemonBootstrap, type DedicatedDaemonBootstrapExec } from './dedicatedDaemonBootstrap.js';
 import { buildDedicatedDaemonAccountCommand, buildDedicatedDaemonInvocationCommand, buildRemoteHappierInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
 import { buildEnsureCurrentUserLingerCommand, readCurrentUserLingerOutcome } from '../../machineSetup/userLinger.js';
+import { resolveManagedGuestCliHomePlacement, type ManagedGuestCliHomePlacement } from './managedGuestCliSupplier.js';
 
 /** Installation placement is selected once here; platform adapters supply only IO. */
 export type RemoteCliInstallation = Readonly<{
   remoteHomeDir?: string;
   daemonUsername?: 'happier';
-  guestCli?: RemoteBootstrapMachineParams['guestCli'];
-} & ({ requireHomePayload: true; homeUrl: string } | { requireHomePayload?: false; homeUrl?: undefined })>;
+} & ManagedGuestCliHomePlacement>;
 
 export type RemoteCliInstallTransport = Readonly<{
   exec: DedicatedDaemonBootstrapExec;
@@ -72,7 +72,7 @@ export async function installRemoteCli(input: Readonly<{
         exec: transport.exec, emit: context.emit, prompt: context.prompt, signal: input.signal,
         createPromptId: bootstrap.createPromptId });
     }
-    const account = await transport.exec({ command: buildDedicatedDaemonAccountCommand(), signal: input.signal });
+    const account = await transport.exec({ command: buildDedicatedDaemonAccountCommand(input.channel), signal: input.signal });
     if (account.status !== 0 && account.stdout.trim() === 'dedicated_identity_unsupported') {
       throw new SystemTaskExecutionError('dedicated_identity_unsupported', 'The dedicated daemon identity requires systemd, loginctl and runuser in a running Linux user-service environment.');
     }
@@ -81,16 +81,16 @@ export async function installRemoteCli(input: Readonly<{
   // A Home that this setup creates on the host does not run yet, so it cannot name its CLI.
   const homeUrl = homeTarget?.applicationUrl
     ?? (bootstrap?.parsed.relayRuntime?.enabled ? undefined : bootstrap?.parsed.relay.relayUrl);
-  const sourcePlacement: RemoteCliInstallation = homeUrl
-    ? { requireHomePayload: true, homeUrl,
-      ...(managedEnrollment && bootstrap?.parsed.guestCli ? { guestCli: bootstrap.parsed.guestCli } : {}) } : {};
+  const sourcePlacement = resolveManagedGuestCliHomePlacement({
+    homeUrl, channel: input.channel, managedEnrollment: !!managedEnrollment, guestCli: managedEnrollment ? bootstrap?.parsed.guestCli : undefined,
+  });
   const preparedCliPath = bootstrap?.preparedCliPath;
   let inherited: Readonly<{ binaryPath: string }> | undefined;
   if (preparedCliPath) {
     const path = quoteRemotePathWithHomeExpansion(preparedCliPath);
     const probe = `test -f ${path} && test -x ${path}`;
     const result = await transport.exec({
-      command: identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand(probe) : probe,
+      command: identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand(probe, input.channel) : probe,
       signal: input.signal,
     });
     input.signal?.throwIfAborted();

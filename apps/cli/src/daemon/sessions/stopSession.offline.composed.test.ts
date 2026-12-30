@@ -27,8 +27,98 @@ import { recoverStrandedTerminalControlServiceability } from './recoverStrandedT
 import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 import { retireOrphanedTerminalControlServiceability } from './retireOrphanedTerminalControlServiceability';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
+import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { readStorageStoppedSessions } from '../resources/readStorageStoppedSession';
 
 describe.skipIf(process.platform !== 'linux')('offline Stop through physical exit, marker custody and Home recovery', () => {
+  it('publishes the unrequested end of a shared hosted command once after Home returns', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'offline-hosted-exit-' }, async ({ homeDir }) => {
+      // The local host can report one command ending while its process serves other Sessions.
+      const identity = await readProcessIdentityByPid(process.pid);
+      if (identity?.processStartTimeMs === undefined) throw new Error('Fixture host identity unavailable');
+      const trackingKey = mintSessionTrackingKey();
+      const sessionId = 'naturally-ended-session';
+      const runner = { trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon' as const,
+        processStartTimeMs: identity.processStartTimeMs };
+      const exit = { reason: 'process-exited', code: 0, signal: null, trackingKey } as const;
+      const tracked: TrackedSession = { ...runner, hostedSession: hostedSessionFixture({ hasReportedCommandEnd: () => true }) };
+      const trackedSessionsByKey = new Map([[trackingKey, tracked]]);
+      await writeSessionMarker({ ...runner, cwd: homeDir, activeTurnId: 'running-turn' });
+      const onExit = createOnChildExited({
+        trackedSessionsByKey, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        getApiMachineForSessions: () => null, deferUnpublishedExitToMarkerRecovery: true,
+      });
+      await onExit(process.pid, exit);
+      expect(trackedSessionsByKey.size).toBe(0);
+      expect(await readSessionMarker(trackingKey)).toMatchObject({ hostedCommandEnded: true });
+
+      const authority = { kind: 'generation', publisherGeneration: '7' } as const;
+      const finalize = vi.fn(async () => ({ v: 1 as const, status: 'closed' as const, sessionId }));
+      const enqueue = vi.fn(async () => {});
+      const reconnect = async () => publishOrphanedStartupSessionEnds({
+        serverId: configuration.activeServerId,
+        orphanedDeadDaemonSessions: await readOrphanedDeadPlainRunnerMarkers(),
+        apiMachine: {
+          captureMachineSessionTerminal: async () => ({ v: 1, status: 'captured', sessionId, authority }),
+          finalizeMachineSessionTerminal: finalize,
+          enqueueDaemonTerminalExactTurnEnd: enqueue,
+        },
+      });
+      await expect(reconnect()).resolves.toEqual([]);
+      expect(await readSessionMarker(trackingKey)).toBeNull();
+      await expect(reconnect()).resolves.toEqual([]);
+      expect(finalize).toHaveBeenCalledExactlyOnceWith({ sessionId, authority });
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, turnId: 'running-turn' }));
+    });
+  });
+
+  it('recovers the ended runner when its old PID belongs to a different process', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'offline-stop-reused-pid-' }, async ({ homeDir }) => {
+      const observed = await readProcessIdentityByPid(process.pid);
+      if (observed?.processStartTimeMs === undefined) throw new Error('Fixture process identity unavailable');
+      const marker = {
+        happyHomeDir: homeDir,
+        happySessionId: 'stopped-session',
+        trackingKey: mintSessionTrackingKey(),
+        pid: process.pid,
+        startedBy: 'daemon' as const,
+        processStartTimeMs: observed.processStartTimeMs - 10_000,
+        activeTurnId: 'old-turn',
+      };
+      await writeSessionMarker(marker);
+      const { processStartTimeMs: _oldGeneration, ...unproven } = marker;
+      const unprovenKey = mintSessionTrackingKey();
+      await writeSessionMarker({ ...unproven, trackingKey: unprovenKey, happySessionId: 'unproven-session' });
+      const expected = [{
+        sessionId: marker.happySessionId, trackingKey: marker.trackingKey, pid: marker.pid,
+        processStartTimeMs: marker.processStartTimeMs, activeTurnId: marker.activeTurnId,
+      }];
+      const recovery = await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: new Map() });
+      expect({
+        startup: recovery.orphanedDeadDaemonSessions,
+        reconnect: await readOrphanedDeadPlainRunnerMarkers(),
+      }).toEqual({ startup: expected, reconnect: expected });
+      const enqueue = vi.fn(async () => {});
+      await expect(publishOrphanedStartupSessionEnds({
+        serverId: 'home',
+        orphanedDeadDaemonSessions: recovery.orphanedDeadDaemonSessions,
+        apiMachine: {
+          captureMachineSessionTerminal: async sessionId => ({ v: 1, status: 'already_inactive', sessionId }),
+          enqueueDaemonTerminalExactTurnEnd: enqueue,
+          finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive'); },
+        },
+      })).resolves.toEqual([]);
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: marker.happySessionId, turnId: 'old-turn' }));
+      expect(await readSessionMarker(marker.trackingKey)).toBeNull();
+      expect(await readSessionMarker(unprovenKey)).not.toBeNull();
+      expect(await readProcessIdentityByPid(process.pid)).toMatchObject({ processStartTimeMs: observed.processStartTimeMs });
+    });
+  });
+
   it.each(['bound', 'missing-owned-host', 'mode-only', 'mode-only-offline', 'terminal-started-offline', 'missing-marker', 'live-child',
     'unreported-dead-runner', 'unreported-live-runner', 'never-ready', 'ready-retired',
     'never-ready-e2ee', 'ready-retired-e2ee', 'session-host-offline'] as const)('releases only durably recoverable dead custody: %s', async wiring => {
@@ -218,6 +308,60 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
           expect(retired).toBe(true);
           expect(sessions.size).toBe(0);
           expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+          if (wiring.startsWith('never-ready')) {
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+              expect(String(url)).toMatch(/\/v2\/sessions\/read-batch$/u);
+              return { ...response, data: SessionReadBatchResponseV1Schema.parse({
+                results: SessionReadBatchRequestV1Schema.parse(body).sessionIds.map(id => ({
+                  sessionId: id,
+                  detail: id === sessionId ? { status: 200, body: { session: raw } } : { status: 404, body: { error: 'not_found' } },
+                })),
+              }) };
+            });
+            try {
+              const allocations = createManagedSessionDirectories({ activeServerDir: homeDir });
+              const allocation = await allocations.materializeForFreshSpawn({ sessionCreationTag: 'stopped-storage' });
+              await allocations.bind({ allocationId: allocation.allocationId, sessionId });
+              const liveCwd = join(homeDir, 'another-workspace');
+              const uploads = (cwd: string, id: string) => join(cwd, '.happier', 'uploads', 'artifacts', id);
+              const stopped = uploads(homeDir, sessionId);
+              const live = uploads(liveCwd, 'live');
+              const unmatched = uploads(liveCwd, 'unmatched');
+              const misplaced = uploads(liveCwd, sessionId);
+              const misplacedLive = uploads(homeDir, 'live');
+              for (const path of [stopped, live, unmatched, misplaced, misplacedLive]) await mkdir(path, { recursive: true });
+              const readInUsePaths = () => ({ reliable: true, paths: [] });
+              const catalogDeps = { happyHomeDir: homeDir, activeServerDir: homeDir,
+                now: () => Date.now() + 40 * 86_400_000,
+                readProjects: () => ({ status: 'ready', projects: [] }),
+                readInUsePaths,
+                readTrackedSessions: () => [{ sessionId: 'live', cwd: liveCwd, running: true }],
+                readStoppedSessions: (ids: readonly string[]) => readStorageStoppedSessions({ credentials, machineId: 'fixture-machine', sessionIds: ids }),
+              } satisfies Parameters<typeof createStorageCategoryCatalog>[0];
+              const catalog = createStorageCategoryCatalog({ ...catalogDeps, managedSessionDirectories: allocations });
+              const byPath = new Map((await catalog.discover()).map(item => [item.path, item]));
+              for (const path of [allocation.directory, stopped]) {
+                expect(byPath.get(path)).toMatchObject({ sessionId, verdict: 'caution', categoryGroup: { id: 'stopped' } });
+              }
+              expect(byPath.get(live)).toMatchObject({ sessionId: 'live', verdict: 'keep', reason: { code: 'in_use' } });
+              for (const path of [unmatched, misplaced, misplacedLive]) {
+                expect.soft(byPath.get(path)).toMatchObject({ verdict: 'check' });
+                expect.soft(byPath.get(path)).not.toHaveProperty('sessionId');
+              }
+              await expect(catalog.discoverPage([stopped], readInUsePaths())).resolves.toEqual(expect.arrayContaining([
+                expect.objectContaining({ path: stopped, sessionId, verdict: 'caution', categoryGroup: { id: 'stopped', olderThanDays: 30 } }),
+              ]));
+              const ordinaryWorkspace = createStorageCategoryCatalog(catalogDeps);
+              const scoped = (await ordinaryWorkspace.discoverPage([stopped], readInUsePaths())).find(item => item.path === stopped);
+              expect(scoped).toMatchObject({ sessionId, verdict: 'caution' });
+              // Pile Add uses the operation catalog with the exact selected path.
+              await expect(ordinaryWorkspace.discover([stopped])).resolves.toEqual(expect.arrayContaining([
+                expect.objectContaining({ itemId: scoped?.itemId, path: stopped, sessionId, verdict: 'caution' }),
+              ]));
+            } finally {
+              post.mockRestore();
+            }
+          }
         } else if (unreported) {
           expect(retirementResult).toBe('superseded');
           expect(result).toEqual(wiring === 'unreported-dead-runner' ? { status: 'stopped' }

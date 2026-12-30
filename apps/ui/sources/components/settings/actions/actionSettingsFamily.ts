@@ -1,4 +1,5 @@
 import { ACTION_ID_FAMILIES_V1, type ActionId, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginResourcePolicyId, type ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -351,6 +352,10 @@ const ACTION_PLACEMENTS = {
     'machines.alwaysOn.enrollment.set': { category: 'machines', subgroup: 'manage' },
     'machines.maintenance.get': { category: 'machines', subgroup: 'manage' },
     'machines.maintenance.set': { category: 'machines', subgroup: 'manage' },
+    [MACHINE_REPAIR_ACTION_IDS_V1.get]: { category: 'machines', subgroup: 'manage' },
+    [MACHINE_REPAIR_ACTION_IDS_V1.restart]: { category: 'machines', subgroup: 'manage' },
+    [MACHINE_REPAIR_ACTION_IDS_V1.reboot]: { category: 'machines', subgroup: 'manage' },
+    [MACHINE_REPAIR_ACTION_IDS_V1.disable]: { category: 'machines', subgroup: 'manage' },
     'machines.driveReach.get': { category: 'machines', subgroup: 'manage' },
     'machines.driveReach.set': { category: 'machines', subgroup: 'manage' },
     'account.machineDriveReach.get': { category: 'machines', subgroup: 'manage' },

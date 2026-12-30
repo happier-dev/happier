@@ -1,13 +1,12 @@
 import type { PromptBundleBodyV1, PromptExternalLinkEntryV1 } from '@happier-dev/protocol';
 import type { PluginAgentSkillsCapabilityV2 } from '@happier-dev/protocol';
-import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { SKILL_NAME_PATTERN_V1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
-import { buildPromptBundleBodyFromDirectory, materializePromptBundleBodyToDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
+import { computePromptBundleDirectoryDigest, materializePromptBundleBodyToDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
 import { deleteManagedBundleSymlinkInstall, resolveAllowedManagedBundleSymlinkTarget, resolvePromptAssetManagedBundleInstallDir } from '@/prompts/assets/shared/promptAssetManagedSymlinkInstall';
 import type { FoundNativeSkillScanInput } from '../native/scanNativeSkillRoots';
 
@@ -71,10 +70,6 @@ function statOrMissing(path: string) {
   }
 }
 
-function diskDigest(path: string): string {
-  return computePromptBundleDigestV1(buildPromptBundleBodyFromDirectory({ rootDirectory: path, preferredFirstPath: 'SKILL.md' }));
-}
-
 type ReceiptTarget = Readonly<{ root: MachineSkillInstallRoot; path: string; name: string; contentRoot: string | null; legacy: boolean }>;
 
 type DeclaredRootsIndex = Readonly<{
@@ -121,35 +116,27 @@ function receiptTarget(
   return candidates.length === 1 ? candidates[0]! : null;
 }
 
-/** Found supplies the observed disk digest; receipt target validation stays with the write owner. */
-export function isMachineSkillReceiptCurrent(context: MachineSkillInstallContext, receipt: PromptExternalLinkEntryV1,
-  observed: Readonly<{ path: string; digest: string }>): boolean {
-  if (receipt.lastExternalDigest !== observed.digest) return false;
-  try {
-    const target = receiptTarget(context, receipt);
-    return Boolean(target?.contentRoot && resolve(target.path) === resolve(observed.path));
-  } catch { return false; }
-}
-
-/** Pre-indexed receipt matcher for Found lists: resolves declaredRoots once and each matching receipt target at most once. */
-export function createMachineSkillReceiptMatcher(context: MachineSkillInstallContext): (observed: Readonly<{ path: string; digest: string }>) => boolean {
-  if (context.receipts.length === 0) return () => false;
-  const byDigest = new Map<string, PromptExternalLinkEntryV1[]>();
+/** Found supplies the observed disk digest; resolve ownership and freshness against the same target. */
+export function createMachineSkillReceiptMatcher(context: MachineSkillInstallContext):
+  (observed: Readonly<{ path: string; digest: string }>) => Readonly<{ current: boolean; managedSkillId: string | null }> {
+  const candidatesByName = new Map<string, PromptExternalLinkEntryV1[]>();
   for (const receipt of context.receipts) {
-    const digest = receipt.lastExternalDigest;
-    if (typeof digest !== 'string') continue;
-    const bucket = byDigest.get(digest);
+    const name = receipt.externalRef.skillName;
+    if (typeof name !== 'string') continue;
+    const bucket = candidatesByName.get(name);
     if (bucket) bucket.push(receipt);
-    else byDigest.set(digest, [receipt]);
+    else candidatesByName.set(name, [receipt]);
   }
-  if (byDigest.size === 0) return () => false;
   let rootsIndex: DeclaredRootsIndex | null = null;
   const resolvedTargetPaths = new Map<PromptExternalLinkEntryV1, string | null>();
   return observed => {
-    const candidates = byDigest.get(observed.digest);
-    if (!candidates) return false;
+    const candidates = candidatesByName.get(basename(observed.path));
+    if (!candidates) return { current: false, managedSkillId: null };
     rootsIndex ??= indexDeclaredRoots(context.agents);
     const observedPath = resolve(observed.path);
+    let current = false;
+    let managedSkillId: string | null = null;
+    let ambiguous = false;
     for (const receipt of candidates) {
       let targetPath = resolvedTargetPaths.get(receipt);
       if (targetPath === undefined) {
@@ -161,9 +148,12 @@ export function createMachineSkillReceiptMatcher(context: MachineSkillInstallCon
         }
         resolvedTargetPaths.set(receipt, targetPath);
       }
-      if (targetPath === observedPath) return true;
+      if (targetPath !== observedPath) continue;
+      if (receipt.lastExternalDigest === observed.digest) current = true;
+      if (managedSkillId === null) managedSkillId = receipt.artifactId;
+      else if (managedSkillId !== receipt.artifactId) ambiguous = true;
     }
-    return false;
+    return { current, managedSkillId: ambiguous ? null : managedSkillId };
   };
 }
 
@@ -183,7 +173,7 @@ function validContent(skill: MachineSkillInstallContent): boolean {
 
 function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, skill: MachineSkillInstallContent,
   receipt: PromptExternalLinkEntryV1 | undefined, nowMs: number): Readonly<{ result: MachineSkillInstallResult; receipt?: PromptExternalLinkEntryV1 }> {
-  const current = target.contentRoot ? diskDigest(target.contentRoot) : null;
+  const current = target.contentRoot ? computePromptBundleDirectoryDigest(target.contentRoot) : null;
   if (receipt && current !== (receipt.lastExternalDigest ?? null)) return { result: resultFor(target, skill.skillId, 'externally_modified', current ?? undefined) };
   if (!receipt && statOrMissing(target.path)) return { result: resultFor(target, skill.skillId, 'native_conflict') };
   if (receipt?.lastLibraryDigest === skill.digest && current) return { result: resultFor(target, skill.skillId, 'unchanged', current) };
@@ -194,12 +184,12 @@ function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, s
   const staging = mkdtempSync(join(rootPath, '.happier-skill-'));
   try {
     materializePromptBundleBodyToDirectory({ rootDirectory: staging, bundleBody: skill.bundleBody });
-    const digest = diskDigest(staging);
+    const digest = computePromptBundleDirectoryDigest(staging);
     // Stage the complete copy before touching the existing native folder, then recheck the ownership witness.
     const latest = statOrMissing(target.path);
     if (!receipt && latest) return { result: resultFor(target, skill.skillId, 'native_conflict') };
     if (receipt && (Boolean(latest?.isSymbolicLink()) !== target.legacy
-      || (target.contentRoot && diskDigest(target.contentRoot) !== current))) {
+      || (target.contentRoot && computePromptBundleDirectoryDigest(target.contentRoot) !== current))) {
       return { result: resultFor(target, skill.skillId, 'externally_modified') };
     }
     if (target.legacy) deleteManagedBundleSymlinkInstall({ linkPath: target.path, happierHomeDir: () => context.happierHomeDirectory });
@@ -216,6 +206,9 @@ function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, s
 }
 
 export function installMachineSkill(input: MachineSkillInstallContext & Readonly<{ skill: MachineSkillInstallContent; nowMs: number }>): MachineSkillInstallChanges {
+  const roots = selectMachineSkillInstallRoots(input.agents);
+  if (roots.length === 0) throw Object.assign(new Error('no_install_roots'), { code: 'no_install_roots' });
+
   const results: MachineSkillInstallResult[] = [];
   const upsertReceipts: PromptExternalLinkEntryV1[] = [];
   const rootsIndex = indexDeclaredRoots(input.agents);
@@ -226,7 +219,7 @@ export function installMachineSkill(input: MachineSkillInstallContext & Readonly
       receiptsByAssetType.set(link.assetTypeId, link);
     }
   }
-  for (const root of selectMachineSkillInstallRoots(input.agents)) {
+  for (const root of roots) {
     const path = join(input.homeDirectory, ...root.segments, input.skill.name);
     const base = { root: join(...root.segments), path, skillId: input.skill.skillId };
     try {
@@ -274,7 +267,7 @@ export function uninstallMachineSkill(input: MachineSkillInstallContext & Readon
       if (!target) { results.push({ ...base, status: 'invalid_receipt' }); continue; }
       // Force waives the digest check, never the declared-root/managed-link proof above.
       // rm removes descendant symlinks themselves without reading or following their targets.
-      const current = !input.force && target.contentRoot ? diskDigest(target.contentRoot) : null;
+      const current = !input.force && target.contentRoot ? computePromptBundleDirectoryDigest(target.contentRoot) : null;
       if (current && current !== receipt.lastExternalDigest && !input.force) {
         results.push(resultFor(target, input.skillId, 'externally_modified', current)); continue;
       }

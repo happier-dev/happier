@@ -46,7 +46,8 @@ it('acknowledges the persisted agent template draft through real CLI Action and 
   const home = await server.createHome({ configureHttp: (app, accountId) => {
     // Only Account/Session HTTP facts are fixtures. Artifact authentication,
     // write admission, serialization and disposable SQLite persistence stay real.
-    const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_draft_ack' });
+    const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_draft_ack',
+      actionHttpBodyAlreadyEnabled: true });
     app.get('/v1/features', async () => features);
     app.get(`/v2/sessions/${sourceSessionRef.sessionId}`, async () => ({ session }));
     app.patch(`/v2/sessions/${sourceSessionRef.sessionId}`, async request => {
@@ -98,7 +99,9 @@ it('acknowledges the persisted agent template draft through real CLI Action and 
       } } });
       expect(drafted, drafted.ok ? undefined : drafted.errorCode).toMatchObject({ ok: true, result: { draftArtifactId,
         revision: { headerVersion: 1, bodyVersion: 1 }, sourceSessionRef } });
-      const updatedContent = { ...content, instructions: { markdown: 'Help with the next task.' } };
+      const updatedContent = { ...content, startsAs: { ...content.startsAs, role: { ...content.startsAs.role,
+        instructions: roleInstructionsFromTextV1('Help with the next task.'),
+      } } };
       const updated = await executor.execute('template.draft', { sourceSessionRef, content: updatedContent }, {
         surface: 'agent', authority: 'account_automation', serverId: sourceSessionRef.serverId });
       expect(updated, updated.ok ? undefined : updated.errorCode).toMatchObject({ ok: true, result: { draftArtifactId,

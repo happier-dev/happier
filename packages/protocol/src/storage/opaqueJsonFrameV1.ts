@@ -1,4 +1,4 @@
-import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { decodeCanonicalPaddedBase64, encodeBase64 } from '../crypto/base64.js';
 
 const PREFIX_BYTES = 8;
 
@@ -8,8 +8,9 @@ export function createOpaqueJsonFrameV1() {
     let opaqueBytes = 0;
     return {
         cell(value: string | null, encrypted: boolean): string | number | null {
-            if (value === null || !encrypted || readCanonicalPaddedBase64DecodedLength(value) === null) return value;
-            const bytes = decodeBase64(value);
+            if (value === null || !encrypted) return value;
+            const bytes = decodeCanonicalPaddedBase64(value, 0, Number.MAX_SAFE_INTEGER);
+            if (!bytes) return value;
             cells.push(bytes);
             opaqueBytes += bytes.length;
             return bytes.length;

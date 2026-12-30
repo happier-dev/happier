@@ -10,6 +10,7 @@ import type {
 } from '@happier-dev/protocol/plugins/permissions/grants';
 
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import { HappyError } from '@/utils/errors/errors';
 
 export type PluginPermissionGrantUiActionExecutor = (
     actionId: PluginPermissionGrantActionIdV1,
@@ -39,7 +40,9 @@ async function readPluginPermissionGrantJsonResponse(response: Response): Promis
             ? parsed.errorCode
             : null;
     const message = typeof parsed.message === 'string' ? parsed.message : null;
-    throw new Error(code ?? message ?? 'plugin_permission_grant_request_failed');
+    throw new HappyError(code ?? message ?? 'plugin_permission_grant_request_failed', false, {
+        code: code ?? undefined,
+    });
 }
 
 async function requestPluginPermissionGrantJson(

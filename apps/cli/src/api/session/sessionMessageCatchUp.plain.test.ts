@@ -271,7 +271,6 @@ describe('sessionMessageCatchUp (stored-content envelopes)', () => {
           observeCommittedUserMessageSeq,
           onConnectedServiceTurnLifecycleEvent,
           debug: vi.fn(),
-          debugLargeJson: vi.fn(),
         });
       },
     });

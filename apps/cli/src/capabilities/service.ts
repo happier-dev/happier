@@ -16,8 +16,9 @@ import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/session
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import type { DetectCliSnapshot } from './snapshots/cliSnapshot';
 import type { AgentSessionFactorySource } from '@/agent/catalog/runtimeEntry';
-import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
+import type { HostManagedDependencyStatus } from '@/plugins/runtime/invocation/services/managedDependencies';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ManagedInstallationServerOriginV1 } from '@happier-dev/protocol/machines/managed/managedInstallationV1';
 /** Host-private current Machine ingress, never a capability/Action operand. */
 export type MachineSystemTaskResponseContext = Readonly<{
@@ -48,6 +49,7 @@ export async function assertMachineSystemTaskResponseCurrent(authorization: unkn
     }
 }
 export type CapabilitiesInvokeContext = Readonly<{ signal?: AbortSignal; managedInstallationAuthorization?: ManagedInstallationServerOriginV1;
+    machineAdmission?: RpcHandlerContext['machineAdmission'];
     machineSystemTaskResponse?: MachineSystemTaskResponseContext; executeEffects?: CapabilityEffectExecution }>;
 
 /** Host-owned effect facts, not a wire descriptor or caller-selected permission. */
@@ -62,7 +64,7 @@ export type CapabilitiesDetectContext = {
     /** Somebody other than the computer's owner asks, and is answered from the owner's own OS user. */
     askedByGuest?: boolean;
     cliSnapshot: DetectCliSnapshot | null;
-    readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1) => Promise<ManagedDependencyStatus>;
+    readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, includeLatestVersion?: boolean) => Promise<HostManagedDependencyStatus>;
     dispose?: () => Promise<void>;
     /** Host-selected requester scope, never a request operand. Cold inventory
      * declares member scope without claiming a prepared native binding. */
@@ -88,6 +90,7 @@ export type Capability = {
         params?: Record<string, unknown>;
         signal?: AbortSignal;
         managedInstallationAuthorization?: ManagedInstallationServerOriginV1;
+        machineAdmission?: CapabilitiesInvokeContext['machineAdmission'];
         machineSystemTaskResponse?: MachineSystemTaskResponseContext;
     }) => Promise<CapabilitiesInvokeResponse>;
 };
@@ -256,6 +259,7 @@ export function createCapabilitiesService(opts: {
                 params: data?.params,
                 ...(context.signal ? { signal: context.signal } : {}),
                 ...(context.managedInstallationAuthorization ? { managedInstallationAuthorization: context.managedInstallationAuthorization } : {}),
+                ...(context.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
                 ...(context.machineSystemTaskResponse ? { machineSystemTaskResponse: context.machineSystemTaskResponse } : {}),
             });
             return effects.length && context.executeEffects

@@ -1,9 +1,10 @@
 import { useThemeLibraryEntries, useThemeProfileDocument, useThemeProfileReferenceSelection } from '@/sync/store/useThemeProfiles';
-import { mergeThemeProfileDocumentEdit, parseThemeProfileDocument, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, parseThemeProfileDocument, THEME_PROFILE_NAME_MAX_LENGTH, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -135,12 +136,12 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         try { return { snapshot: previewRef ? getThemeTryOnOwner().read(previewRef) : null, error: null }; }
         catch (error) { return { snapshot: null, error }; }
     }, [previewRef]);
-    const initialMode = resolveInitialEditorMode(themePreference);
+    const initialMode = isThemeProfileAssetAppearance(startFrom) ? startFrom : resolveInitialEditorMode(themePreference);
     const reference = previewRef ? null : isNewProfile
         ? startFrom ? readThemePresetSourceReferenceId(startFrom) : selection[initialMode]
         : readThemePresetSourceReferenceId(profileId);
     const initialSource = React.useRef(reference);
-    const savedReference = React.useRef<ThemeReference | null>(null);
+    const saveTarget = React.useRef<{ reference: ThemeReference; revision?: ArtifactRevisionV1 } | null>(null);
     const sourceRead = useThemeProfileDocument(initialSource.current, presented);
     const sourceDocument = previewSource.snapshot?.document ?? sourceRead.document;
     const sourceProfile = sourceDocument?.profile ?? null;
@@ -160,6 +161,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         ? resolveThemePresetSourcePreferredMode(sourceProfile) : initialMode);
     const [draft, setDraft] = React.useState<ThemeProfileV1 | null>(null);
     const retainedDocument = React.useRef<ThemeProfileDocument | null>(null);
+    const loadedPresetProfile = React.useRef<ThemeProfileV1 | null>(null);
     const initialized = React.useRef(false);
     React.useEffect(() => {
         if (!presented) return;
@@ -168,12 +170,11 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         if (initialSource.current && !sourceDocument && (!isNewProfile || sourceRead.state !== 'missing')) return;
         initialized.current = true;
         retainedDocument.current = sourceDocument;
-        if (previewSource.snapshot?.document) {
-            setDraft({ ...previewSource.snapshot.document.profile, assetAppearance: previewSource.snapshot.mode });
-            setMode(previewSource.snapshot.mode);
-            return;
-        }
+        loadedPresetProfile.current = sourceProfile;
         if (!isNewProfile) {
+            if (initialSource.current?.kind === 'artifact') {
+                saveTarget.current = { reference: initialSource.current, revision: sourceRead.revision };
+            }
             setDraft(sourceProfile);
             if (sourceProfile && (sourceProfile.assetAppearance !== undefined || profileHasAnyColorOverrides(sourceProfile)))
                 setMode(resolveThemePresetSourcePreferredMode(sourceProfile));
@@ -183,11 +184,16 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             name: createProfileName(entries.filter(entry => entry.source.kind === 'yours').length + 1),
             now: nowThemeProfileTimestamp() });
         const next = sourceDocument ? mergeThemeProfileDocumentEdit(sourceDocument, {
-            id: profile.id, name: profile.name, createdAt: profile.createdAt, updatedAt: profile.updatedAt, source: { kind: 'yours' },
+            id: profile.id, name: previewSource.snapshot ? sourceDocument.profile.name : profile.name, createdAt: profile.createdAt, updatedAt: profile.updatedAt, source: { kind: 'yours' },
         }).profile : { ...profile, assetAppearance: initialMode };
+        if (previewSource.snapshot) {
+            setDraft({ ...next, assetAppearance: previewSource.snapshot.mode });
+            setMode(previewSource.snapshot.mode);
+            return;
+        }
         setDraft(next);
         if (sourceDocument) setMode(resolveThemePresetSourcePreferredMode(sourceDocument.profile));
-    }, [presented, entries, initialMode, isNewProfile, previewRef, previewSource, sourceDocument, sourceProfile, sourceRead.state]);
+    }, [presented, entries, initialMode, isNewProfile, previewRef, previewSource, sourceDocument, sourceProfile, sourceRead.revision, sourceRead.state]);
     const draftDocument = React.useCallback((profile: ThemeProfileV1,
         removeKnownFields?: NonNullable<Parameters<typeof mergeThemeProfileDocumentEdit>[2]>['removeKnownFields']): ThemeProfileDocument => {
         const retained = retainedDocument.current;
@@ -208,15 +214,15 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     }, [isNewProfile, router]);
     const [colorQuery, setColorQuery] = React.useState('');
     const codeEditorRef = React.useRef<CodeEditorHandle>(null);
-    const [invalidByToken, setInvalidByToken] = React.useState<Readonly<Record<string, boolean>>>({});
+    const [invalidByToken, setInvalidByToken] = React.useState<Readonly<Partial<Record<string, string>>>>({});
 
-    const profileDisplayName = builtInDefinition ? t(builtInDefinition.translationKey) : draft?.name;
+    const profileDisplayName = builtInDefinition && !isNewProfile ? t(builtInDefinition.translationKey) : draft?.name;
     const assetAppearance = React.useMemo(() => (
         draft ? resolveThemeProfileAssetAppearance(draft) : mode
     ), [draft, mode]);
     const groups = React.useMemo(() => buildThemeProfileTokenGroups(), []);
     const recentColors = React.useMemo(() => (draft ? getThemeProfileRecentColors(draft) : []), [draft]);
-    const hasInvalidColor = Object.values(invalidByToken).some(Boolean);
+    const hasInvalidColor = Object.keys(invalidByToken).length > 0;
     const hasInvalidProfileName = !readonly && draft ? sanitizeThemeProfileName(draft.name) === null : false;
     const saveDisabled = hasInvalidColor || hasInvalidProfileName;
 
@@ -225,7 +231,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         const option = presetOptions.find(candidate => candidate.id === presetId);
         if (!option) return;
         const currentSource = selectedPreset ? { ...selectedPreset,
-            profile: selectedPreset.profile ?? retainedDocument.current?.profile ?? null } : null;
+            profile: selectedPreset.profile ?? loadedPresetProfile.current } : null;
         if (currentSource && !themeProfileDraftMatchesPresetSource(draft, currentSource)) {
             if (!await Modal.confirm(t('settingsAppearance.themeProfiles.replacePresetTitle'),
                 t('settingsAppearance.themeProfiles.replacePresetSubtitle'),
@@ -241,15 +247,11 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             return;
         }
         const source = { ...option, profile: document?.profile ?? option.profile };
-        const next = replaceThemeProfileDraftFromPresetSource(draft, source, nowThemeProfileTimestamp());
-        // Starts from takes the chosen theme's presentation while retaining this draft's identity.
-        const { seeds: _seeds, style: _style, css: _css, ...envelope } = next;
-        const replacement = { ...envelope, ...(source.profile?.seeds ? { seeds: source.profile.seeds } : {}),
-            ...(source.profile?.style ? { style: source.profile.style } : {}),
-            ...(source.profile?.css !== undefined ? { css: source.profile.css } : {}) };
+        const replacement = replaceThemeProfileDraftFromPresetSource(draft, source, nowThemeProfileTimestamp());
         retainedDocument.current = document ? mergeThemeProfileDocumentEdit(document, {
             id: draft.id, name: draft.name, createdAt: draft.createdAt, updatedAt: replacement.updatedAt, source: { kind: 'yours' },
         }) : null;
+        loadedPresetProfile.current = document?.profile ?? null;
         setDraft(replacement);
         setSelectedPresetId(option.id);
         setMode(option.preferredMode);
@@ -258,11 +260,13 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
 
     const cloneProfile = React.useCallback(async () => {
         if (!draft) return;
-        const now = nowThemeProfileTimestamp();
-        const document = draftDocument({ ...draft, id: createThemeProfileId(),
-            name: t('settingsAppearance.themeProfiles.cloneName', { name: profileDisplayName ?? draft.name }),
-            createdAt: now, updatedAt: now, source: { kind: 'yours' } });
         try {
+            const now = nowThemeProfileTimestamp();
+            const formatCopyName = (name: string) => t('settingsAppearance.themeProfiles.cloneName', { name });
+            const available = THEME_PROFILE_NAME_MAX_LENGTH - formatCopyName('').length;
+            const sourceName = (profileDisplayName ?? draft.name).trim().slice(0, available).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+            const document = draftDocument({ ...draft, id: createThemeProfileId(), name: formatCopyName(sourceName),
+                createdAt: now, updatedAt: now, source: { kind: 'yours' } });
             const saved = await executeTheme(THEME_ACTION_IDS.save, { document });
             router.push(profileEditorRoute(getThemePresetSourceReferenceId(saved.entry.reference)));
         } catch (error) {
@@ -275,26 +279,33 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         if (!initialSource.current) return;
         router.push(profileExportRoute(getThemePresetSourceReferenceId(initialSource.current)));
     }, [router]);
+    const savedProfileName = sourceRead.document?.profile.name;
     const publishSavedTheme = React.useCallback(() => {
-        if (reference?.kind !== 'artifact') return;
-        publishToStore(reference, profileDisplayName?.trim() || t('settingsAppearance.themeProfiles.newTheme'));
-    }, [profileDisplayName, publishToStore, reference]);
+        if (reference?.kind !== 'artifact' || savedProfileName === undefined) return;
+        publishToStore?.open(reference, savedProfileName);
+    }, [publishToStore, reference, savedProfileName]);
 
     const updateColor = React.useCallback((tokenId: string, value: string) => {
         if (readonly) return;
         setDraft((current) => current ? updateThemeProfileDraftColor(current, mode, tokenId, value, nowThemeProfileTimestamp()) : current);
     }, [mode, readonly]);
 
-    const updateInvalid = React.useCallback((tokenId: string, invalid: boolean) => {
+    const updateInvalid = React.useCallback((tokenId: string, text: string | undefined) => {
         if (readonly) return;
-        setInvalidByToken((current) => ({ ...current, [`${mode}:${tokenId}`]: invalid }));
+        const key = `${mode}:${tokenId}`;
+        setInvalidByToken((current) => {
+            if (current[key] === text) return current;
+            if (text !== undefined) return { ...current, [key]: text };
+            const { [key]: _removed, ...rest } = current;
+            return rest;
+        });
     }, [mode, readonly]);
 
     const resetToken = React.useCallback((tokenId: string) => {
         if (readonly) return;
-        setInvalidByToken((current) => ({ ...current, [`${mode}:${tokenId}`]: false }));
+        updateInvalid(tokenId, undefined);
         setDraft((current) => current ? resetThemeProfileDraftToken(current, mode, tokenId, nowThemeProfileTimestamp()) : current);
-    }, [mode, readonly]);
+    }, [mode, readonly, updateInvalid]);
 
     const resetMode = React.useCallback(() => {
         if (readonly || !draft) return;
@@ -317,16 +328,16 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
 
     const saveAndActivate = React.useCallback(async () => {
         if (!draft || readonly || saveDisabled) return;
-        // The code field's latest bytes, even when its debounced change has not reached the draft yet.
-        await codeEditorRef.current?.flushPendingChange();
-        const css = codeEditorRef.current?.getValue() ?? draft.css;
-        const profile = { ...draft, ...(css !== undefined ? { css } : {}), assetAppearance };
-        const document = draftDocument(profile);
         try {
-            const reference = savedReference.current ?? (!isNewProfile ? initialSource.current : null);
+            // The code field's latest bytes, even when its debounced change has not reached the draft yet.
+            await codeEditorRef.current?.flushPendingChange();
+            const css = codeEditorRef.current?.getValue() ?? draft.css;
+            const profile = { ...draft, ...(css !== undefined ? { css } : {}), assetAppearance };
+            const document = draftDocument(profile);
+            const target = saveTarget.current;
             const saved = await editorActions.saveAndUse({ document, mode: assetAppearance,
-                ...(reference ? { reference } : {}) });
-            savedReference.current = saved.reference;
+                ...(target ? { reference: target.reference, expectedRevision: target.revision } : {}) });
+            saveTarget.current = { reference: saved.entry.reference, revision: saved.revision };
         } catch (error) {
             if (isActionApprovalDeclinedErrorCode(readActionErrorCodeV1(error))) return;
             alertActionFailure({ code: readActionErrorCodeV1(error), reason: resolveActionExecutionErrorMessage(error, t('common.requestFailed')) });
@@ -334,21 +345,20 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         }
         // From the list, not "back": an Ask-first review opened above this editor would otherwise land here again.
         router.dismissTo(themesListRoute);
-    }, [assetAppearance, draft, draftDocument, editorActions, isNewProfile, readonly, router, saveDisabled]);
+    }, [assetAppearance, draft, draftDocument, editorActions, readonly, router, saveDisabled]);
 
     const deactivate = React.useCallback(async () => {
         if (!draft) return;
         try {
-            for (const slotMode of ['light', 'dark'] as const) {
-                if (selection[slotMode]?.kind !== 'artifact' || selection[slotMode]?.id !== draft.id) continue;
-                await executeTheme(THEME_ACTION_IDS.apply, { ref: null, mode: slotMode });
-            }
+            await getSyncSingleton().withThemeProfileLibrary(
+                library => library.clearSelection({ kind: 'artifact', id: draft.id }),
+                { expectedScope: scope },
+            );
             router.back();
         } catch (error) {
-            if (isActionApprovalDeclinedErrorCode(readActionErrorCodeV1(error))) return;
             alertActionFailure({ code: readActionErrorCodeV1(error), reason: resolveActionExecutionErrorMessage(error, t('common.requestFailed')) });
         }
-    }, [draft, executeTheme, router, selection]);
+    }, [draft, router, scope]);
 
     const deleteProfile = React.useCallback(async () => {
         if (!draft || readonly) return;
@@ -385,11 +395,11 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             },
             { id: 'export', title: t('settingsAppearance.themeProfiles.exportFile'), onSelect: exportProfile },
         ] : []),
-        ...(persisted && !readonly && reference?.kind === 'artifact'
-            ? [{ id: 'publish-store', title: t('capabilities.store.community.publish.entry'), onSelect: publishSavedTheme }] : []),
+        ...(persisted && !readonly && reference?.kind === 'artifact' && publishToStore
+            ? [{ id: 'publish-store', title: publishToStore.title, onSelect: publishSavedTheme }] : []),
         ...(inUse && !readonly ? [{ id: 'deactivate', title: t('settingsAppearance.themeProfiles.deactivateProfile'), onSelect: deactivate }] : []),
         ...(persisted && !readonly ? [{ id: 'delete', title: t('settingsAppearance.themeProfiles.deleteTheme'), onSelect: deleteProfile }] : []),
-    ], [cloneProfile, deactivate, deleteProfile, exportProfile, inUse, isNewProfile, persisted, publishSavedTheme, readonly, reference?.kind, resetMode]);
+    ], [cloneProfile, deactivate, deleteProfile, exportProfile, inUse, isNewProfile, persisted, publishSavedTheme, publishToStore, readonly, reference?.kind, resetMode]);
     const resolvedDraft = React.useMemo(() => draft ? resolveThemeProfileEditorDraft(draft, mode) : null, [draft, mode]);
     const markPalette = resolvedDraft?.theme;
 
@@ -404,7 +414,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     }, [assetAppearance, readonly]);
     const resetSeed = React.useCallback((seed: 'canvas' | 'accent') => {
         if (readonly) return;
-        setInvalidByToken((current) => ({ ...current, [`${mode}:seed:${seed}`]: false }));
+        updateInvalid(`seed:${seed}`, undefined);
         setDraft((current) => {
             if (!current?.seeds) return current;
             const base = resolveThemeProfile({ mode: assetAppearance, profile: { ...current, seeds: undefined } }).colors;
@@ -414,7 +424,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             const { seeds: _previous, ...rest } = current;
             return unchanged ? { ...rest, updatedAt: nowThemeProfileTimestamp() } : { ...current, seeds, updatedAt: nowThemeProfileTimestamp() };
         });
-    }, [assetAppearance, mode, readonly]);
+    }, [assetAppearance, readonly, updateInvalid]);
     const updateRadius = React.useCallback((radius: ThemeRadiusScaleName) => {
         if (readonly) return;
         setDraft((current) => current ? { ...current, style: { ...current.style, radius }, updatedAt: nowThemeProfileTimestamp() } : current);
@@ -492,7 +502,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
                 : 'settingsAppearance.themeProfiles.editorDescription'),
             meta,
             mark: preview,
-            ...(!readonly ? { save: { disabled: saveDisabled, onPress: () => { void saveAndActivate(); } } } : {}),
+            ...(!readonly ? { save: { disabled: saveDisabled, onPress: saveAndActivate } } : {}),
             menu: menuActions,
             ...(cssEditor.error ? { error: resolveActionExecutionErrorMessage(cssEditor.error, t('common.requestFailed')) } : {}),
             ...(persisted && !readonly && reference ? { onShare: () => share([reference]) } : {}),

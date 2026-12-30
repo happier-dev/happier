@@ -1,3 +1,7 @@
+import { workflowBodyOwnsConversation } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { AnalyticsViewSeriesInputV1Schema } from '@happier-dev/database-protocol/v1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1, workflowSelectionChoosesEngineV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import {
@@ -26,15 +30,15 @@ import { resolveWorkflowContextInputDefaultsV1 } from '@happier-dev/protocol/wor
 import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflows/workflowInputSessionV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
-import type { WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { workflowBlockReferenceLabel } from './workflowBlockLabel';
+import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
+import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
+import { workflowBlockReferenceLabel, workflowParallelBranchLabel } from './workflowBlockLabel';
 export { bindWorkflowSessionConversation, resolveWorkflowSessionBinding } from './workflowAuthoringSessionBinding';
 import { parseWorkflowInputTextDraft } from './workflowInputText';
 
-import {
-  createWorkflowEditorDraft,
-  type WorkflowEditorDraft,
-} from './workflowEditorDraft';
+import type { WorkflowEditorDraft } from './workflowEditorDraft';
+import { projectWorkflowCaptureMetadata, type WorkflowCaptureMetadata } from './workflowCaptureMetadata';
 import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
@@ -46,11 +50,33 @@ import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, wa
  * definition can never mean one thing here and another there.
  */
 
+/** A workflow definition as carried by the Run start request. */
+export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, pathPatterns, ...definition }: WorkflowDefinitionV1) {
+  return {
+    ...definition,
+    inputs: [...definition.inputs],
+    blocks: [...definition.blocks],
+    ...(pathPatterns === undefined ? {} : { pathPatterns: [...pathPatterns] }),
+    ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
+    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }),
+  };
+}
+
 /** The draft as the canonical validator sees it, before normalization. */
 export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
-    inputs: draft.inputs,
+    ...(draft.starterOrigin === undefined ? {} : { starterOrigin: draft.starterOrigin }),
+    ...(draft.pathPatterns === undefined ? {} : { pathPatterns: draft.pathPatterns }),
+    ...(draft.purpose === undefined ? {} : { purpose: draft.purpose }),
+    ...(draft.pullRequests === undefined ? {} : { pullRequests: draft.pullRequests }),
+    ...(draft.automaticLocatorRepair === undefined ? {} : { automaticLocatorRepair: draft.automaticLocatorRepair }),
+    inputs: draft.inputs.map(input => {
+      if (input.unresolvedDefaultText === undefined) return input;
+      const { unresolvedDefaultText: _unresolvedDefaultText, ...definition } = input;
+      // Pass the invalid default to the canonical validator, without exporting editor text.
+      return { ...definition, default: Number.NaN };
+    }),
     defaults: draft.defaults,
     blocks: draft.blocks,
     ...(draft.onRunFailure === undefined ? {} : { onRunFailure: draft.onRunFailure }),
@@ -59,6 +85,11 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): Wo
     ...(draft.finalOutput === undefined ? {} : { finalOutput: draft.finalOutput }),
     ...(draft.observationFingerprint === undefined ? {} : { observationFingerprint: draft.observationFingerprint }),
   };
+}
+
+/** Mounted reads expose unfinished numbers as JSON null alongside the original draft's validation issues. */
+export function projectMountedWorkflowDraftDefinition(draft: WorkflowEditorDraft): JsonValue {
+  return JSON.parse(JSON.stringify(buildWorkflowDefinitionCandidate(draft)));
 }
 
 export type WorkflowDraftValidation = WorkflowValidationResult;
@@ -96,11 +127,25 @@ function takesWorkflowApprovalProfile(block: WorkflowBlock): boolean {
   return spec === undefined || isActionHeldByExternalRestrictedV1(spec);
 }
 
+const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
+const seriesRequiredInputs = AnalyticsViewSeriesInputV1Schema.jsonSchema.required ?? [];
+
 export function validateWorkflowEditorDraft(
   draft: WorkflowEditorDraft,
   options?: Parameters<typeof validateWorkflowDefinition>[1],
 ): WorkflowDraftValidation {
-  return validateWorkflowDefinition(buildWorkflowDefinitionCandidate(draft), options);
+  const targetIssues = [...(options?.targetIssues ?? [])];
+  for (const block of getWorkflowDraftBlockIndex(draft).blocksById.values()) {
+    if (block.kind !== 'action' || block.actionId !== seriesActionId) continue;
+    // The series contract is bundled with the editor. Its required bindings can
+    // be checked before the daemon materializes their values.
+    for (const field of seriesRequiredInputs) {
+      if (Object.hasOwn(block.input, field)) continue;
+      targetIssues.push({ code: 'missing_required_input', blockId: block.id, path: `/input/${field}`,
+        message: `Input "${field}" needs a value.`, severity: 'error' });
+    }
+  }
+  return validateWorkflowDefinition(buildWorkflowDefinitionCandidate(draft), { ...options, targetIssues });
 }
 
 /** The first blocking issue, which is what the page-level action reason names. */
@@ -160,32 +205,24 @@ export function workflowIssuesForBlock(
   ));
 }
 
-export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
+export function buildWorkflowEditorDraftFromDefinition(params: Readonly<WorkflowCaptureMetadata & {
   draftId: string;
   name: string;
   definition: WorkflowDefinitionV1;
-  captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
   storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
+  storeBundle?: WorkflowEditorDraft['storeBundle'];
   editability?: WorkflowEditorDraft['editability'];
 }>): WorkflowEditorDraft {
-  const base = createWorkflowEditorDraft({
+  const { version: _version, ...definition } = params.definition;
+  return {
+    ...definition,
     draftId: params.draftId,
     name: params.name,
-    defaults: params.definition.defaults,
-    blocks: params.definition.blocks,
-  });
-  const withInputs: WorkflowEditorDraft = { ...base, inputs: params.definition.inputs,
     ...(params.editability === undefined ? {} : { editability: params.editability }),
-    ...(params.definition.onRunFailure === undefined ? {} : { onRunFailure: params.definition.onRunFailure }),
-    ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),
-    ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),
+    ...projectWorkflowCaptureMetadata(params),
     ...(params.storeCopy === undefined ? {} : { storeCopy: params.storeCopy }),
-    ...(params.definition.roles === undefined ? {} : { roles: params.definition.roles }),
-    ...(params.definition.observationFingerprint === undefined ? {} : { observationFingerprint: params.definition.observationFingerprint }),
+    ...(params.storeBundle === undefined ? {} : { storeBundle: params.storeBundle }),
   };
-  return params.definition.finalOutput === undefined
-    ? withInputs
-    : { ...withInputs, finalOutput: params.definition.finalOutput };
 }
 
 // ---------------------------------------------------------------------------
@@ -236,26 +273,30 @@ function readWorkflowStepLineage(definition: WorkflowStepLineageSource): (step: 
   return writes;
 }
 
-/**
- * Whether every step in a parallel group genuinely runs in its own conversation.
- *
- * Only a `fresh` conversation creates one: under the shared-Run default (or an
- * explicit continuation) the branches reach the same conversation and take
- * turns in it. The runtime reads the same effective selection this resolves —
- * a step's own override, else the workflow default — so the editor states the
- * separation only where it is actually true.
- */
-export function doWorkflowParallelBranchesUseSeparateConversations(
+/** Summarize only conversation placement shared by the authored body. */
+export function resolveWorkflowBodyConversationSummary(
   draft: Readonly<Pick<WorkflowEditorDraft, 'defaults'>>,
-  parallel: Extract<WorkflowBlock, Readonly<{ kind: 'parallel' }>>,
-): boolean {
-  const steps = parallel.branches.flatMap(
-    (branch) => walkWorkflowBlocks(branch.blocks).filter((block) => block.kind === 'step'),
-  );
-  if (steps.length === 0) return false;
-  return steps.every(
-    (step) => resolveEffectiveWorkflowStepExecution(draft, step).conversation?.kind === 'fresh',
-  );
+  container: Extract<WorkflowBlock, { kind: 'parallel' | 'loop' }>,
+): 'shared' | 'separate' | null {
+  const blocks = walkWorkflowBlocks(container.kind === 'parallel'
+    ? container.branches.flatMap(branch => branch.blocks) : container.body);
+  const steps = blocks.filter(block => block.kind === 'step');
+  if (steps.length === 0) return null;
+  if (steps.every(step => step.execution?.conversation?.kind === 'shared_run')) return 'shared';
+
+  const choices = steps.map(step => resolveEffectiveWorkflowStepExecution(draft, step).conversation?.kind);
+  const inherits = (choice: typeof choices[number]) => choice === undefined || choice === 'shared_run';
+  // A step that explicitly chooses the Run conversation bypasses the inherited body owner.
+  if (steps.some(step => step.execution?.conversation?.kind === 'shared_run')) return null;
+  const ownsConversation = workflowBodyOwnsConversation(container);
+  if (container.kind === 'parallel') {
+    return ownsConversation && choices.every(choice => inherits(choice) || choice === 'fresh') ? 'separate' : null;
+  }
+
+  // The item summary also promises that the steps inside each item share a single conversation.
+  if (!choices.every(inherits)
+    || blocks.some(block => (block.kind === 'parallel' || block.kind === 'loop') && workflowBodyOwnsConversation(block))) return null;
+  return ownsConversation ? 'separate' : 'shared';
 }
 
 /** The Session-authoring fields a step overrode, in the editor's chip order. */
@@ -287,12 +328,9 @@ export type WorkflowProducerOption = Readonly<{
  * Selectable candidates are valid enclosing/current/prior scopes. A prompt's
  * discovery menu may also explain unavailable producers as disabled rows.
  */
-type ConsumerScopeLevel = Readonly<{
-  blocks: readonly WorkflowBlock[];
+type ConsumerScopeLevel = WorkflowLexicalScope & Readonly<{
   position: number;
   handlerStart?: number;
-  /** The loop whose body this level is, with whether it iterates an item list. */
-  loop: Readonly<{ blockId: string; hasItems: boolean }> | null;
 }>;
 
 /**
@@ -305,7 +343,12 @@ export type WorkflowReferenceConsumer = Readonly<{ continuation?: boolean }>;
 export type WorkflowReferenceConsumerTarget = string | Readonly<{ kind: 'workflow_observation' }>;
 
 function workflowLoopBodyScope(loop: Extract<WorkflowBlock, { kind: 'loop' }>, position: number): ConsumerScopeLevel {
-  return { blocks: loop.body, position, loop: { blockId: loop.id, hasItems: loop.repetition.kind === 'items' } };
+  const { repetition } = loop;
+  return { blocks: loop.body, position, loop: {
+    blockId: loop.id,
+    kind: repetition.kind,
+    ...(repetition.kind === 'items' ? { execution: repetition.execution } : {}),
+  } };
 }
 
 /** Enclosing invocation lists ordered from the root to the consumer's own list. */
@@ -314,7 +357,7 @@ function locateWorkflowConsumerLevels(
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer: WorkflowReferenceConsumer = {},
 ): readonly ConsumerScopeLevel[] | null {
-  if (typeof consumerBlockId !== 'string') return [{ blocks: draft.blocks, position: draft.blocks.length, loop: null }];
+  if (typeof consumerBlockId !== 'string') return [{ blocks: draft.blocks, position: draft.blocks.length }];
   const index = getWorkflowDraftBlockIndex(draft);
   const block = index.blocksById.get(consumerBlockId);
   if (!block) return null;
@@ -332,17 +375,17 @@ function locateWorkflowConsumerLevels(
     } else if (place.list.kind === 'onRunFailure' || place.list.kind === 'alwaysAtEnd') {
       const handlerStart = workflowRootHandlerStartV1(draft, place.list.kind);
       levels.push({ blocks: workflowDefinitionInvocationBlocksV1(draft),
-        position: handlerStart + place.index, handlerStart, loop: null });
+        position: handlerStart + place.index, handlerStart });
     } else if (place.list.kind === 'groupAlways' && parent?.kind === 'group') {
       const handlerStart = parent.body.length;
       levels.push({ blocks: workflowGroupInvocationBlocksV1(parent),
-        position: handlerStart + place.index, handlerStart, loop: null });
+        position: handlerStart + place.index, handlerStart });
     } else if (place.list.kind === 'loopBody' && parent?.kind === 'loop') {
       levels.push(workflowLoopBodyScope(parent, place.index));
     } else {
       const blocks = getWorkflowBlockList(draft, place.list, ownerId => index.blocksById.get(ownerId));
       if (blocks === null) return null;
-      levels.push({ blocks, position: place.index, loop: null });
+      levels.push({ blocks, position: place.index });
     }
   }
   return levels.reverse();
@@ -372,8 +415,8 @@ export function resolveWorkflowReferenceScopeFacts(
 ): WorkflowReferenceScopeFacts {
   const levels = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer) ?? [];
   return {
-    insideLoop: levels.some((level) => level.loop !== null),
-    insideItemsLoop: levels.some((level) => level.loop?.hasItems === true),
+    insideLoop: levels.some((level) => level.loop !== undefined),
+    insideItemsLoop: levels.some((level) => level.loop?.kind === 'items'),
     // Every level but the consumer's own names an enclosing block.
     insideParallel: levels.slice(0, -1).some((level) => level.blocks[level.position]?.kind === 'parallel'),
   };
@@ -398,9 +441,9 @@ export function listWorkflowProducerOptions(
         ? { mayNotHaveRun: true } as const : {};
       options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope, isBranch: false, ...availability });
       if (block.kind === 'parallel' && typeof consumerBlockId === 'string') {
-        for (const branch of block.branches) {
-          options.push({ blockId: branch.id, label: branch.id, scope, isBranch: true, ...availability });
-        }
+        block.branches.forEach((branch, index) => {
+          options.push({ blockId: branch.id, label: workflowParallelBranchLabel(branch.name, index + 1), scope, isBranch: true, ...availability });
+        });
       }
     }
   };
@@ -414,12 +457,10 @@ export function listWorkflowProducerOptions(
     );
   }
   for (const level of levels) {
-    if (level.loop !== null) {
-      appendCandidates(
-        level,
-        { kind: 'previous_iteration', loopBlockId: level.loop.blockId },
-        level.blocks.length,
-      );
+    if (level.loop === undefined) continue;
+    const scope = { kind: 'previous_iteration', loopBlockId: level.loop.blockId } as const;
+    if (selectWorkflowLexicalScope(levels, scope).kind === 'previous_iteration') {
+      appendCandidates(level, scope, level.blocks.length);
     }
   }
   if (presentation?.includeUnavailable === true && typeof consumerBlockId === 'string') {
@@ -483,9 +524,10 @@ export function listWorkflowFinalOutputOptions(
   for (const block of draft.blocks) {
     options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope: { kind: 'current' }, isBranch: false });
     if (block.kind === 'parallel') {
-      for (const branch of block.branches) {
-        options.push({ blockId: branch.id, label: branch.id, scope: { kind: 'current' }, isBranch: true });
-      }
+      block.branches.forEach((branch, index) => {
+        options.push({ blockId: branch.id, label: workflowParallelBranchLabel(branch.name, index + 1),
+          scope: { kind: 'current' }, isBranch: true });
+      });
     }
   }
   return options;
@@ -506,9 +548,16 @@ export type WorkflowRunInputFieldState = Readonly<{
   minimumItemsNeeded?: number;
   /** The start fills this Session in when it happens; a chosen one still wins. */
   filledByOriginSession?: true;
+  /** Each scheduled start fills in the month before it, read in this zone; a chosen month still wins. */
+  filledByScheduleInZone?: string;
   /** A step works somewhere else with this choice, so an existing Session can't be it. */
   needsNewAgent?: true;
 }>;
+
+/** The input's own rule when each start takes the calendar month before it; null for every other input. */
+export function readPreviousMonthDefault(definition: Pick<WorkflowInputDefinition, 'defaultFrom'>) {
+  return typeof definition.defaultFrom === 'object' ? definition.defaultFrom : null;
+}
 
 /**
  * Projects the Run-now sheet in authored declaration order. Required status
@@ -525,31 +574,38 @@ export function projectWorkflowRunInputFields(params: Readonly<{
   originSession?: ActionSessionAddressV1;
   /** A Session-creation trigger binds this context only after the Session is born. */
   deferOriginSessionDefault?: boolean;
+  /** A schedule can bind this default using its zone, or using the Workflow fallback when null. */
+  admittedScheduleTimezone?: string | null;
+  /** A start by hand at this moment: a month the Workflow takes from its start is filled in and stays editable. */
+  startsByHandAt?: number;
 }>): readonly WorkflowRunInputFieldState[] {
   const values = resolveWorkflowContextInputDefaultsV1({ inputs: [...params.inputs] },
     Object.fromEntries(Object.entries(params.values).filter((entry): entry is [string, JsonValue] => entry[1] !== undefined)),
     params.originSession);
   return params.inputs.map((definition): WorkflowRunInputFieldState => {
     const filledByOriginSession = params.deferOriginSessionDefault === true && definition.defaultFrom === 'origin_session';
+    const previousMonth = readPreviousMonthDefault(definition);
+    const filledByScheduleInZone = previousMonth === null || params.admittedScheduleTimezone === undefined ? undefined
+      : params.admittedScheduleTimezone ?? previousMonth.timeZone;
+    const requiresValue = definition.required && !filledByOriginSession && filledByScheduleInZone === undefined;
     const needsNewAgent = params.definition !== undefined && definition.inputType !== undefined && 'hostType' in definition.inputType
       && definition.inputType.hostType === 'agentParticipant' && findWorkflowStepRefusingSessionV1(params.definition, definition.name) !== undefined;
-    const filled = { ...(filledByOriginSession ? { filledByOriginSession } as const : {}), ...(needsNewAgent ? { needsNewAgent } as const : {}) };
+    const filled = { ...(filledByOriginSession ? { filledByOriginSession } as const : {}),
+      ...(filledByScheduleInZone === undefined ? {} : { filledByScheduleInZone }), ...(needsNewAgent ? { needsNewAgent } as const : {}) };
     const rawText = params.rawTextValues?.[definition.name];
     const draft = rawText === undefined ? null : parseWorkflowInputTextDraft(definition, rawText);
     if (draft?.invalid) return { definition, value: undefined, blocking: true, errorCode: 'invalid_input', ...filled };
     const supplied = draft === null ? values[definition.name] : draft.value;
-    const value = supplied === undefined ? definition.default : supplied;
-    if (value === undefined) {
-      return {
-        definition,
-        value,
-        blocking: definition.required && !filledByOriginSession,
-        errorCode: definition.required && !filledByOriginSession ? 'missing_required_input' : null,
-        ...(definition.required && !filledByOriginSession && definition.minItems !== undefined
-          ? { minimumItemsNeeded: definition.minItems } : {}),
-        ...filled,
-      };
-    }
+    const value = supplied !== undefined ? supplied : previousMonth !== null && params.startsByHandAt !== undefined
+      ? previousCalendarMonth(params.startsByHandAt, previousMonth.timeZone ?? readDeviceTimeZone() ?? undefined) : definition.default;
+    if (value === undefined) return {
+      definition,
+      value,
+      blocking: requiresValue,
+      errorCode: requiresValue ? 'missing_required_input' : null,
+      ...(requiresValue && definition.minItems !== undefined ? { minimumItemsNeeded: definition.minItems } : {}),
+      ...filled,
+    };
     const matchesValueType = definition.valueType === 'json'
       || (definition.valueType === 'string' && typeof value === 'string')
       || (definition.valueType === 'number' && typeof value === 'number')

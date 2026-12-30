@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
@@ -435,4 +436,41 @@ describe('bootstrapActiveServerFromWebLocation', () => {
 
         expect(window.location.href).toBe(retainedHref);
     });
+});
+
+it('opens and reloads the explicitly chosen root Home with its own sign-in beside an old /a Home', async () => {
+    const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
+    process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+    const rootUrl = 'https://root.example.test';
+    const oldUrl = `${rootUrl}/a`;
+    const timestamps = { createdAt: 1, updatedAt: 1, lastUsedAt: 1 };
+    const locks = installWebLockManagerMock();
+    try {
+        await seedPersistedHomeProfilesForTests({
+            browserStorage: window.localStorage,
+            activeServerId: 'old-path',
+            profiles: [
+                { id: 'old-path', name: 'Old path', serverUrl: oldUrl, canonicalServerUrl: rootUrl, serverIdentityId: 'srv_old_path', ...timestamps },
+                { id: 'root-home', name: 'Root', serverUrl: rootUrl, canonicalServerUrl: rootUrl, serverIdentityId: 'srv_root_home', ...timestamps },
+            ],
+        });
+        expect(await TokenStorage.setCredentialsForServerUrl(oldUrl, { serverId: 'old-path' }, { token: 'old-path-fixture' })).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl(rootUrl, { serverId: 'root-home' }, { token: 'root-home-fixture' })).toBe(true);
+        window.history.replaceState(null, '', `/?server=${encodeURIComponent(rootUrl)}`);
+        await bootstrapActiveServerFromWebLocation({ scope: 'device' });
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: 'srv_root_home', isSelectionExplicit: true });
+        expect(await TokenStorage.getCredentials()).toEqual({ token: 'root-home-fixture' });
+        consumeWebServerUrlOverrideFromLocation({ serverUrl: rootUrl, retainSelection: true });
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(await bootstrapActiveServerFromWebLocation({ scope: 'device' })).toBeNull();
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: 'srv_root_home', isSelectionExplicit: true });
+        expect(await TokenStorage.getCredentials()).toEqual({ token: 'root-home-fixture' });
+        expect(await TokenStorage.getCredentialsForServerUrl(oldUrl, { serverId: 'old-path' })).toEqual({ token: 'old-path-fixture' });
+    } finally {
+        window.history.replaceState(null, '', '/');
+        locks.restore();
+        profiles.resetServerProfilesRuntimeForTests();
+        if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
+        else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
+    }
 });

@@ -10,12 +10,14 @@ export function resolveBundledVoiceRuntimeProjectionOutPath(rootDir, platform) {
 export function resolveGeneratorHostProjectionOutPaths(rootDir) {
   return {
     cliOutPath: resolve(rootDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPlugins.ts'),
+    homeCollectionDeclarationsOutPath: resolve(rootDir, 'apps/server/sources/app/plugins/availability/generatedHomeCollectionDeclarations.ts'),
     cliManifestOutPath: resolve(rootDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'),
     uiOutPath: resolve(rootDir, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts'),
     agentLogoSvgOutPath: resolve(rootDir, 'apps/ui/sources/agents/registry/generatedAgentLogoSvgXml.ts'),
     agentPresentationOutPath: resolve(rootDir, 'packages/agents/src/generated/bundledAgentPresentation.ts'),
     uiTranslationKeysOutPath: resolve(rootDir, 'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts'),
     uiVoiceEntriesOutPath: resolve(rootDir, 'apps/ui/sources/voice/registry/generatedBundledVoiceEntries.ts'),
+    uiVoiceDirectSpeechOutPath: resolve(rootDir, 'apps/ui/sources/voice/registry/generatedBundledVoiceDirectSpeech.ts'),
     protocolVoiceSelectionOptionsOutPath: resolve(rootDir, 'packages/protocol/src/voice/settings/generatedBundledVoiceSelectionOptions.ts'),
     uiBehaviorOverridesOutPath: resolve(rootDir, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.uiBehaviorOverrides.ts'),
     sessionAgentBehaviorsOutPath: resolve(rootDir, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.sessionAgentBehaviors.ts'),

@@ -3,6 +3,7 @@ import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import type { BuiltinWorkflowIconV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -34,6 +35,9 @@ export type WorkflowReferenceOption = Readonly<{
     /** The built-in's own mark. */
     icon?: BuiltinWorkflowIconV1;
     unavailableReason?: string;
+    /** What a saved workflow says it is for (`test`, `suite`). */
+    purpose?: WorkflowDefinitionV1['purpose'];
+    stepCount?: number | null;
 }>;
 
 /** The built-in workflows, named by their catalog titles. */
@@ -61,6 +65,8 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
 export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled = true, accountLifetime?: ServerAccountScopeLifetime | null): Readonly<{
     title: (ref: string) => string | null;
     isPending: (ref: string) => boolean;
+    /** A saved workflow whose header was read and isn't there or can't be opened: deleted, or no longer shared. */
+    isUnavailable: (ref: string) => boolean;
 }> {
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
     const activeLifetime = useActiveServerAccountScopeLifetime(enabled && accountLifetime === undefined);
@@ -100,7 +106,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
         return () => { controller.abort(); retirement.dispose(); };
     }, [activeLifetime, addressed, artifactKey, enabled, lifetime, useStore]);
     const [addressedRead, setAddressedRead] = React.useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime; artifactKey: string; titles: readonly (string | null | undefined)[];
+        lifetime: ServerAccountScopeLifetime; artifactKey: string; titles: readonly (string | null | undefined)[] | null;
     }> | null>(null);
     const addressedReadRef = React.useRef(addressedRead);
     addressedReadRef.current = addressedRead;
@@ -116,9 +122,13 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
             void readWorkflowReferenceHeaderTitles(ids, lifetime, attempt.signal).then(titles => {
                 if (attempt.signal.aborted || !lifetime.isCurrent()) return;
                 setAddressedRead(previous => previous?.lifetime === lifetime && previous.artifactKey === artifactKey
-                    && previous.titles.length === titles.length && titles.every((title, index) => title === previous.titles[index])
+                    && previous.titles?.length === titles.length && titles.every((title, index) => title === previous.titles?.[index])
                     ? previous : { lifetime, artifactKey, titles });
-            }).catch(() => {});
+            }).catch(() => {
+                if (attempt.signal.aborted || !lifetime.isCurrent()) return;
+                setAddressedRead(previous => previous?.lifetime === lifetime && previous.artifactKey === artifactKey
+                    ? previous : { lifetime, artifactKey, titles: null });
+            });
         };
         const retirement = lifetime.onRetire(() => { controller?.abort(); setAddressedRead(null); });
         const unsubscribe = subscribeHomeAccountChange(event => {
@@ -131,14 +141,15 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
             serverIds: [lifetime.scope.serverId],
             reconnect: {
                 readNotCurrent: () => addressedReadRef.current?.lifetime !== lifetime
-                    || addressedReadRef.current?.artifactKey !== artifactKey,
+                    || addressedReadRef.current?.artifactKey !== artifactKey || addressedReadRef.current.titles === null,
             },
         });
         refresh();
         return () => { controller?.abort(); retirement.dispose(); unsubscribe(); };
     }, [addressedReadEnabled, artifactKey, lifetime]);
-    const addressedTitles = addressedReadEnabled && addressedRead?.lifetime === lifetime
-        && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead.titles : null;
+    const currentAddressedRead = addressedReadEnabled && addressedRead?.lifetime === lifetime
+        && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead : null;
+    const addressedTitles = currentAddressedRead?.titles;
     const visibleMachineScope = React.useMemo<StorageSubscriptionScope>(() => {
         if (!pluginsEnabled || !lifetime?.isCurrent()) return EMPTY_STORAGE_SCOPE;
         const homeKeys = resolveSessionListHomeSubscriptionKeys(lifetime.scope.serverId);
@@ -223,10 +234,17 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
         if (parsed?.kind !== 'artifact') return false;
         const index = artifactIds.indexOf(parsed.artifactId);
         if (index < 0) return false;
-        return addressedReadEnabled ? addressedTitles === null
+        return addressedReadEnabled ? currentAddressedRead === null
             : headers[index] === undefined && activeSettledKey !== artifactKey;
-    }, [titles, artifactIds, addressedReadEnabled, addressedTitles, headers, activeSettledKey, artifactKey]);
-    return React.useMemo(() => ({ title, isPending }), [title, isPending]);
+    }, [titles, artifactIds, addressedReadEnabled, currentAddressedRead, headers, activeSettledKey, artifactKey]);
+    const isUnavailable = React.useCallback((ref: string) => {
+        const parsed = parseWorkflowDefinitionRefV1(ref);
+        const index = parsed?.kind === 'artifact' ? artifactIds.indexOf(parsed.artifactId) : -1;
+        if (index < 0 || isPending(ref)) return false;
+        // A read that failed as a whole (`null`) says nothing about one workflow.
+        return addressedReadEnabled ? addressedTitles != null && addressedTitles[index] == null : headers[index] == null;
+    }, [addressedReadEnabled, addressedTitles, artifactIds, headers, isPending]);
+    return React.useMemo(() => ({ title, isPending, isUnavailable }), [title, isPending, isUnavailable]);
 }
 
 /**
@@ -244,6 +262,8 @@ export function useWorkflowReferenceLibrary(options?: Readonly<{ enabled?: boole
     const references = React.useMemo(
         (): readonly WorkflowReferenceOption[] => [
             ...library.definitions.map((definition) => ({ ref: definition.definitionId, title: formatWorkflowDefinitionLibraryTitle(definition),
+                stepCount: definition.stepCount,
+                ...(definition.purpose === undefined ? {} : { purpose: definition.purpose }),
                 ...(isSharedWithYouWorkflowDefinition(definition) ? { origin: 'shared' as const } : {}),
                 ...(definition.contentStatus === 'unavailable'
                     ? { unavailableReason: formatWorkflowDefinitionContentUnavailableReason(definition.contentUnavailableReason) } : {}) })),

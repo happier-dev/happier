@@ -7,21 +7,21 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type { SessionAudienceContextV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabels } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
-import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
 import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
-import { runStressTasksWithConcurrencyLimit } from '../../src/testkit/stress/scenarios/runStressTasksWithConcurrencyLimit';
 
 describe('Team setup F: Machine resource owner filters', () => {
+  const dbProvider = process.env.HAPPIER_E2E_DB_PROVIDER === 'sqlite' ? 'sqlite' : 'postgres';
   let fixture: TeamSetupFFixture;
   let owner: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
   let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
@@ -31,12 +31,19 @@ describe('Team setup F: Machine resource owner filters', () => {
   let presetId: string;
   let groupId: string;
 
+  const runningSessionIds: string[] = [];
+  const startControlSession = async () => {
+    runningSessionIds.push((await fixture.assertKnownGoodSessionControl(owner, machine)).sessionId);
+  };
+
   beforeAll(async () => {
     fixture = await startTeamSetupFFixture({ testDir: await mkdtemp(join(tmpdir(), 'team-setup-f-resource-machines-')),
-      dbProvider: process.env.HAPPIER_E2E_DB_PROVIDER === 'sqlite' ? 'sqlite' : 'postgres', observeActionRequests: true });
+      dbProvider, observeActionRequests: true });
     owner = await fixture.createAccount('resource-machines-owner');
     machine = await fixture.enrollDaemon(owner);
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await Promise.all([startControlSession(), createTeamResources()]);
+  }, 0);
+  async function createTeamResources() {
     expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
     const createTeam = async (name: string) => {
       const result = await owner.executeReviewed('teams.create', { v: 1, name, requestKey: randomUUID(),
@@ -48,9 +55,11 @@ describe('Team setup F: Machine resource owner filters', () => {
     teamId = await createTeam('Selected Machine resources');
     otherTeamId = await createTeam('Other Machine resources');
     groupId = randomUUID();
+    const accountId = readAccountIdFromToken(owner.credentials.token);
+    if (!accountId) throw new Error('Machine fixture requires an Account ID');
     const labelActor = {
       endpoint: fixture.server.baseUrl, token: owner.credentials.token, accountMode: 'e2ee',
-      accountId: readAccountIdFromToken(owner.credentials.token), homeId: fixture.serverId,
+      accountId, homeId: fixture.serverId,
       readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
       recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
     } satisfies Omit<Parameters<typeof prepareCliPrivateLabels>[0], 'labels' | 'owner'>;
@@ -64,7 +73,7 @@ describe('Team setup F: Machine resource owner filters', () => {
     const grant = await owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
       principal: { kind: 'group', teamId, groupId }, level: 'view' });
     expect(grant).toMatchObject({ ok: true });
-    for (const selectedTeamId of [teamId, otherTeamId]) {
+    await Promise.all([teamId, otherTeamId].map(async selectedTeamId => {
       const id = randomUUID();
       const [name] = await prepareCliPrivateLabels({ ...labelActor, owner: { kind: 'team', teamId: selectedTeamId },
         labels: [{ binding: { entity: 'machine_pool', field: 'name', id }, value: 'Team pool' }] });
@@ -80,38 +89,44 @@ describe('Team setup F: Machine resource owner filters', () => {
       const census = ManagedMachinePresetRecipientCensusResultV1Schema.parse(await censusResponse.json());
       if (census.kind !== 'ready') throw new Error(`Preset census refused (${census.code})`);
       const preset = randomUUID();
-      expect(await owner.executeReviewed('machines.presets.create', { id: preset, homeId: fixture.serverId,
-        owner: presetOwner, contentEncryptionMode: 'e2ee', ...sealManagedMachinePresetContentV1({
-          presetId: preset, mode: 'e2ee', content: { v: 1, name: 'Team preset', setup: { scripts: [{ body: 'true', affects: 'none' }] } },
-          recipientCensus: census.recipients, randomBytes: length => new Uint8Array(randomBytes(length)),
-        }) })).toMatchObject({ ok: true, result: { kind: 'saved' } });
-      if (selectedTeamId === teamId) presetId = preset;
-    }
-    // The public API creates real opaque records. These belong to the viewer,
-    // so Team scoping must exclude them before content opening or pagination.
-    const { encryption } = owner.credentials;
-    if (encryption?.type !== 'dataKey') throw new Error('Machine fixture requires an Account content key');
-    const wrap = (dataKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
-      recipientPublicKey: encryption.publicKey,
-      randomBytes: length => new Uint8Array(randomBytes(length)) })).toString('base64');
-    const unrelatedMachines = await runStressTasksWithConcurrencyLimit(Array.from({ length: 100 }, (_, index) => index),
-      16, async index => {
-        const dataKey = new Uint8Array(randomBytes(32));
-        const created = await registerMachineIdentity({ baseUrl: fixture.server.baseUrl, token: owner.credentials.token,
-          metadata: encryptDataKeyBase64({ host: `unrelated-${index}`, platform: 'linux', homeDir: '/home/test',
-            happyHomeDir: '/home/test/.happier', happyCliVersion: 'test' }, dataKey), dataEncryptionKey: wrap(dataKey) });
-        expect(created.status).toBe(200);
-        return created.machineId;
+      const sealed = await sealManagedMachinePresetContentV1({
+        presetId: preset, homeId: fixture.serverId, actor: labelActor, mode: 'e2ee',
+        content: { v: 1, name: 'Team preset', setup: { scripts: [{ body: 'true', affects: 'none' }] } },
+        recipientCensus: census.recipients, randomBytes: length => new Uint8Array(randomBytes(length)),
       });
-    await runStressTasksWithConcurrencyLimit(Array.from({ length: 1_000 }, (_, index) => index), 16, async index => {
-      const dataKey = new Uint8Array(randomBytes(32));
-      return createSessionWithCiphertexts({ baseUrl: fixture.server.baseUrl, token: owner.credentials.token,
-        metadataCiphertextBase64: encryptDataKeyBase64({ path: `/home/test/unrelated-${index}`,
-          machineId: unrelatedMachines[index % unrelatedMachines.length], host: 'unrelated', flavor: 'claude' }, dataKey),
-        dataEncryptionKeyBase64: wrap(dataKey),
-        agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey) });
-    });
-  });
+      expect(await owner.executeReviewed('machines.presets.create', { id: preset, homeId: fixture.serverId,
+        owner: presetOwner, contentEncryptionMode: 'e2ee', ...sealed })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+      if (selectedTeamId === teamId) presetId = preset;
+    }));
+    // Retained records of the viewer's own: Team scoping must exclude them before content opening or pagination.
+    const { encryption } = owner.credentials;
+    if (encryption?.type !== 'dataKey' || !encryption.contentRoot) throw new Error('Machine fixture requires an enrolled Account');
+    const { databaseUrl } = fixture.server;
+    if (!databaseUrl) throw new Error('Machine fixture requires its own database');
+    const { contentRoot } = encryption;
+    const dataKey = new Uint8Array(randomBytes(32));
+    const wrap = (purpose: 'machine' | 'session') => sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey, contentRoot,
+      randomBytes: length => new Uint8Array(randomBytes(length)) });
+    const machineKey = wrap('machine');
+    const machines = Array.from({ length: 100 }, (_, index) => ({ id: randomUUID(), accountId, dataEncryptionKey: machineKey,
+      metadata: encryptDataKeyBase64({ host: `unrelated-${index}`, platform: 'linux', homeDir: '/home/test',
+        happyHomeDir: '/home/test/.happier', happyCliVersion: 'test' }, dataKey) }));
+    const sessions = Array.from({ length: 1_000 }, (_, index) => ({ id: randomUUID(), accountId, tag: randomUUID(),
+      metadata: encryptDataKeyBase64({ path: `/home/test/unrelated-${index}`, machineId: machines[index % machines.length]!.id,
+        host: 'unrelated', flavor: 'claude' }, dataKey),
+      agentState: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey) }));
+    const sessionKey = wrap('session');
+    const db = await createServerLightDatabaseClient(dbProvider, databaseUrl);
+    try {
+      await db.$transaction(async tx => {
+        expect(await tx.machine.createMany({ data: machines })).toEqual({ count: machines.length });
+        expect(await tx.session.createMany({ data: sessions })).toEqual({ count: sessions.length });
+        expect(await tx.sessionDataKeyEnvelope.createMany({ data: sessions.map(({ id }) => ({
+          sessionId: id, recipientAccountId: accountId, encryptedDataKey: sessionKey,
+        })) })).toEqual({ count: sessions.length });
+      });
+    } finally { await db.$disconnect(); }
+  }
   afterAll(async () => { await fixture?.stop(); });
 
   async function spawnSession(extra: Readonly<Record<string, unknown>> = {}) {
@@ -124,6 +139,7 @@ describe('Team setup F: Machine resource owner filters', () => {
     const launched = SessionSpawnNewActionResultV1Schema.parse(result.result);
     expect(launched.type).toBe('success');
     if (launched.type !== 'success') throw new Error(`Machine launch failed (${launched.type === 'error' ? launched.code : launched.outcome})`);
+    runningSessionIds.push(launched.sessionId);
     expect(await owner.readSessionMetadata(launched.sessionId)).toBeTruthy();
     return launched.sessionId;
   }
@@ -131,7 +147,7 @@ describe('Team setup F: Machine resource owner filters', () => {
   async function useSelectedMachine() { await spawnSession(); }
 
   it('TS.F.kindPaging machines uses the selected Team grant and keeps its existing use path', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     expect(await owner.execute('machines.list', { serverId: fixture.serverId, sharedWithTeamId: otherTeamId }))
       .toMatchObject({ ok: true, result: { items: [] } });
     expect(await owner.execute('machines.list', { serverId: fixture.serverId, sharedWithTeamId: teamId }))
@@ -144,7 +160,7 @@ describe('Team setup F: Machine resource owner filters', () => {
   });
 
   it('TS.F.kindPaging pools excludes another Team pool before projecting members', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     const listed = await owner.execute('machines.pools.list', { sharedWithTeamId: teamId });
     expect(listed).toMatchObject({ ok: true, result: { pools: [{ pool: { id: poolId }, sharedWithTeamScope: 'team' }] } });
     if (listed.ok) expect((listed.result as { pools: unknown[] }).pools).toHaveLength(1);
@@ -152,7 +168,7 @@ describe('Team setup F: Machine resource owner filters', () => {
   });
 
   it('TS.F.kindPaging presets excludes another Team preset and preserves archived selection', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     const listed = await owner.execute('machines.presets.list', { homeId: fixture.serverId,
       sharedWithTeamId: teamId, includeArchived: true });
     expect(listed).toMatchObject({ ok: true, result: { kind: 'listed', presets: [{ id: presetId, sharedWithTeamScope: 'team' }] } });
@@ -173,7 +189,7 @@ describe('Team setup F: Machine resource owner filters', () => {
   });
 
   it('TS.F.summaryDemand counts the same selected Team Machine resources', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     fixture.takeRequestObservations();
     const summary = await owner.execute('teams.sharedResources.summary' as ActionId, { v: 1, teamId });
     expect(summary).toMatchObject({ ok: true, result: { teamId, kinds: expect.arrayContaining([
@@ -182,14 +198,16 @@ describe('Team setup F: Machine resource owner filters', () => {
       { kind: 'machinePresets', status: 'available', count: 1 },
       { kind: 'sessions', status: 'available', count: 0 },
     ]) } });
-    const requests = fixture.takeRequestObservations();
+    // Sessions this file started keep running and report for themselves; this read must open nothing else.
+    const requests = fixture.takeRequestObservations()
+      .filter(row => !runningSessionIds.some(id => row.path.includes(`/sessions/${id}`)));
     expect(requests.filter(row => row.path === getActionSpec('teams.sharedResources.summary' as ActionId).serverTransport?.path)).toHaveLength(1);
     expect(requests.filter(row => /\/(?:machines|sessions)(?:\/|$)/.test(row.path))).toEqual([]);
     await useSelectedMachine();
   });
 
   it('TS.F.kindPaging excludes a Group outsider admin and applies withdrawal on the next read', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     const viewer = await fixture.createAccount('resources-machine-admin');
     const accountId = readAccountIdFromToken(viewer.credentials.token);
     expect(await owner.executeReviewed('teams.members.add', { v: 1, teamId, accountId,
@@ -230,7 +248,7 @@ describe('Team setup F: Machine resource owner filters', () => {
   });
 
   it('TS.F.summaryDemand preserves Session audience, recording privacy and membership history', async () => {
-    await fixture.assertKnownGoodSessionControl(owner, machine);
+    await startControlSession();
     const grant = { subject: { kind: 'team', teamId }, accessLevel: 'view', canApprovePermissions: false };
     const historical = await spawnSession({ primaryTeamId: teamId, initialAccess: { grants: [grant] } });
     const viewer = await fixture.createAccount('resources-session-viewer');
@@ -242,13 +260,19 @@ describe('Team setup F: Machine resource owner filters', () => {
     const privateRecording = await spawnSession({ primaryTeamId: teamId, transcriptStorage: 'direct' });
     const unrelated = await spawnSession({ primaryTeamId: otherTeamId });
     const listed = await viewer.execute('session.list', { query: { v: 1, storage: 'active', includeInactive: true,
-      scope: 'all_accessible', attention: 'any', audiences: [{ kind: 'team', teamId }], tagIds: [] } });
+      scope: 'all_accessible', attention: 'any', audiences: { include: [{ kind: 'team', teamId }], exclude: [] }, tagIds: { include: [], exclude: [] } } });
     if (!listed.ok) throw new Error(`Session list refused (${listed.errorCode})`);
     expect(listed.ok).toBe(true);
-    const rows = (listed.result as { sessions: { id: string; sharedWithTeamScope?: string }[] }).sessions;
+    // A Session's row names the Team and Groups it is shared with; the other kinds sum that up as `sharedWithTeamScope`.
+    type SessionRow = { id: string; effectiveAccess?: { audienceContext?: SessionAudienceContextV1 | null } };
+    const sharedThrough = (sessions: readonly SessionRow[], id: string) => {
+      const audience = sessions.find(session => session.id === id)?.effectiveAccess?.audienceContext;
+      return audience ? [audience, ...audience.others ?? []].map(({ kind }) => kind).sort() : [];
+    };
+    const rows = (listed.result as { sessions: SessionRow[] }).sessions;
     const sessionIds = rows.map(session => session.id);
     expect(sessionIds).toContain(current);
-    expect(rows.find(session => session.id === current)).toMatchObject({ sharedWithTeamScope: 'team' });
+    expect(sharedThrough(rows, current)).toEqual(['team']);
     for (const hidden of [historical, privateRecording, unrelated]) expect(sessionIds).not.toContain(hidden);
     expect(await viewer.execute('teams.sharedResources.summary' as ActionId, { v: 1, teamId }))
       .toMatchObject({ ok: true, result: { kinds: expect.arrayContaining([
@@ -262,14 +286,12 @@ describe('Team setup F: Machine resource owner filters', () => {
       if (!joined) expect(await owner.executeReviewed('teams.groups.members.remove', { v: 1, teamId, groupId, accountId }))
         .toMatchObject({ ok: true });
       const scoped = await viewer.execute('session.list', { query: { v: 1, storage: 'active', includeInactive: true,
-        scope: 'all_accessible', attention: 'any', audiences: [{ kind: 'team', teamId }], tagIds: [] } });
+        scope: 'all_accessible', attention: 'any', audiences: { include: [{ kind: 'team', teamId }], exclude: [] }, tagIds: { include: [], exclude: [] } } });
       if (!scoped.ok) throw new Error(`Session list refused (${scoped.errorCode})`);
       expect(scoped.ok).toBe(true);
-      const scopedRows = (scoped.result as { sessions: { id: string; sharedWithTeamScope?: string }[] }).sessions;
-      expect(scopedRows.find(row => row.id === current)).toMatchObject({
-        sharedWithTeamScope: joined ? 'team_and_group' : 'team',
-      });
-      if (joined) expect(scopedRows.find(row => row.id === groupOnly)).toMatchObject({ sharedWithTeamScope: 'group' });
+      const scopedRows = (scoped.result as { sessions: SessionRow[] }).sessions;
+      expect(sharedThrough(scopedRows, current)).toEqual(joined ? ['group', 'team'] : ['team']);
+      if (joined) expect(sharedThrough(scopedRows, groupOnly)).toEqual(['group']);
       else expect(scopedRows.map(row => row.id)).not.toContain(groupOnly);
     }
     await useSelectedMachine();

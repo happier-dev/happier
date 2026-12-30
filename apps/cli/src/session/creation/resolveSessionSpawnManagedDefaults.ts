@@ -18,7 +18,7 @@ import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/co
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -31,7 +31,10 @@ import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults
 
 type SpawnDefaultSelections = Pick<SessionSpawnNewInputV2,
   'executionTarget' | 'agentTarget' | 'projectContext' | 'approvalProfileId' | 'primaryTeamId' | 'initialAccess' | 'permissionMode' | 'modelSelection' | 'configuration' | 'teamCredentialBindings' | 'identity' | 'attestedContext' | 'isolationOverride' | 'sourceContext' | 'sessionPlacement'>
-  & Readonly<{ connectedServices?: SessionSpawnNewInputV2['connectedServices'] | null }>;
+  & Readonly<{
+    connectedServices?: SessionSpawnNewInputV2['connectedServices'] | null;
+    connectedServicesDefaultServiceIds?: readonly string[];
+  }>;
 
 export type SessionSpawnIsolationDecision = Readonly<{
   policy: MachineIsolationPolicyV1;
@@ -145,10 +148,12 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   sandboxTypeSupportsNativeSandbox?: boolean;
   nativeSandboxAvailable?: boolean;
   accountSettings: unknown;
+  rawAccountSettings?: Readonly<Record<string, unknown>>;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
+  preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
   readTeam?: (teamId: string) => Promise<unknown>;
@@ -204,7 +209,9 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     explicitPurposes.push({ purpose: entry.purpose, service: entry.service, target, teamResource: null });
     explicitPurposeKeys.add(purposeKey);
   }
-  if (explicitPurposes.length > 0 || teamCredentialModel) {
+  const namedDefaultServices = new Set(input.connectedServicesDefaultServiceIds);
+  if (explicitPurposes.length > 0 || teamCredentialModel || namedDefaultServices.size > 0) {
+    // A Run naming defaults chooses which saved sign-ins participate.
     // An exact Team model settles the optional Agent authentication purposes.
     // An explicit authentication choice retains required defaults and distinct Cloud credentials.
     // Submit both through managed precedence so purpose locks still apply.
@@ -215,9 +222,10 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
       agentId: params.agentId, contributions: readCurrentContributionRegistry(), sessionSource: params.sessionSource ?? 'local',
     })?.declarations.filter(entry => entry.required || entry.sessionSource === 'cloud').map(entry => entry.purpose));
     for (let i = 0; i < indexedDeclarations.length; i += 1) {
-      const { entry, purposeKey } = indexedDeclarations[i]!;
-      const allowDefaults = optionalAgentPurposes ? !optionalAgentPurposes.has(purposeKey)
-        : defaultedAgentPurposes?.has(entry.purpose.purpose);
+      const { entry, purposeKey, serviceKey } = indexedDeclarations[i]!;
+      const allowDefaults = namedDefaultServices.size > 0 ? namedDefaultServices.has(serviceKey)
+        : optionalAgentPurposes ? !optionalAgentPurposes.has(purposeKey)
+          : defaultedAgentPurposes?.has(entry.purpose.purpose);
       if (explicitPurposeKeys.has(purposeKey) || allowDefaults) continue;
       explicitPurposes.push({ ...entry, target: null, teamResource: null });
       explicitPurposeKeys.add(purposeKey);
@@ -271,9 +279,13 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
     ? accountSettings as Readonly<Record<string, unknown>> : {};
   // Without readable Settings the member defaults captured by the requester's own client stand.
-  const memberDefaults = accountSettings === null ? undefined : readSessionSpawnMemberDefaults(input.agentTarget, {
-    agentId: params.agentId, accountSettings: settings, purposeCatalog, sessionSource: params.sessionSource,
+  const localMemberDefaults = accountSettings === null ? undefined : readSessionSpawnMemberDefaults(input.agentTarget, {
+    agentId: params.agentId, accountSettings: settings, rawAccountSettings: params.rawAccountSettings,
+    purposeCatalog, sessionSource: params.sessionSource,
   });
+  const memberDefaults = localMemberDefaults && params.rawAccountSettings === undefined
+    ? { ...localMemberDefaults, settings: captured.context.memberDefaults?.settings }
+    : localMemberDefaults;
   const creationMachineApprovalProfileId = tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
     ?.machineApprovalProfiles?.[input.executionTarget.machineId];
   const capturedContext = connectedServicesDefaultWarning && captured.context.memberDefaults
@@ -359,6 +371,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   return {
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
+    quietReport: params.preparedQuietReport ?? resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' }),
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,

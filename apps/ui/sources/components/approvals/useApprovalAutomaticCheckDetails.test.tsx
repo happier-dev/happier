@@ -133,6 +133,38 @@ describe('approval check detail demand', () => {
   });
 });
 
+describe('automatic check child review', () => {
+  it('marks a changed child step without marking the root step with the same ID', async () => {
+    const { renderScreen } = await import('@/dev/testkit');
+    const { ApprovalAutomaticChecksV1Schema } = await import('@happier-dev/protocol/approvals/approvalAutomaticChecks');
+    const { ApprovalAutomaticChecks } = await import('./ApprovalAutomaticChecks');
+    const childId = '00000000-0000-4000-8000-000000000084';
+    const command = (value: string) => ({ kind: 'action' as const, id: 'same', actionId: 'machines.command.run',
+      input: { command: { kind: 'literal' as const, value } } });
+    await createWorkflowDefinition({ definitionId: childId,
+      definition: createWorkflowDefinitionFixture({ blocks: [command('cat child.txt')] }), metadata: { title: 'Child workflow' } });
+    await createWorkflowDefinition({ definitionId: workflowId, definition: createWorkflowDefinitionFixture({
+      blocks: [command('cat root.txt'), { kind: 'workflow', id: 'child', workflowRef: childId, input: {} }],
+    }), metadata: { title: 'Root workflow' } });
+    const ref = { automationId: 'automation-check', triggerId: 'trigger-check' };
+    const checks = ApprovalAutomaticChecksV1Schema.parse({ phase: 'consent', humanApprovalRequired: false, subjects: [],
+      selectionStatus: 'ready', notices: [], runs: [], results: [],
+      selected: [{ ...ref, phase: 'before', actionIds: ['machines.command.run'], mode: 'wait', onFailure: 'ask',
+        triggerRevision: 1, workflowId, workflowRevision: 1, ownerAccountId: accountId }],
+      consents: [{ ...ref, decision: 'pending', review: { reason: 'steps', changedSteps: [{ sourceKey: childId, blockId: 'same' }] } }],
+    });
+    const screen = await renderScreen(<ApprovalAutomaticChecks checks={checks} actionTitle="Deploy" serverId={serverId} testID="checks" />);
+    const rootStep = 'checks:review-steps:step:same';
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('cat root.txt'));
+    expect(screen.findByTestId(rootStep)).not.toBeNull();
+    expect(screen.findByTestId(`${rootStep}:changed`)).toBeNull();
+    const changedChild = `checks:review-steps:child:${childId}:step:same:changed`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(changedChild)).not.toBeNull());
+    expect(screen.findByTestId(changedChild)?.findAll(node => node.props.children === 'cat child.txt').length)
+      .toBeGreaterThan(0);
+  });
+});
+
 // R11 M3: a check Run still queued is held, not progressing; only a running Run shows motion.
 describe('checking block status truth', () => {
   it('shows a held glyph instead of a spinner while the check Run is queued', async () => {
@@ -161,7 +193,7 @@ describe('checking block status truth', () => {
 // R12 M3 (FIN ruling): a queued check Run names its offline Machine from two owner facts, the Run's assigned
 // Machine and that Machine's pushed presence. Online or unknown presence keeps the neutral held state.
 describe('checking block waits for an offline Machine', () => {
-  async function mountQueued(machine: 'offline' | 'online' | 'unknown', state: 'queued' | 'running' = 'queued') {
+  async function mountQueued(machine: 'offline' | 'online' | 'unknown', state: 'queued' | 'running' = 'queued', withFirstRun = false) {
     const { renderScreen } = await import('@/dev/testkit');
     const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { ApprovalAutomaticChecksV1Schema } = await import('@happier-dev/protocol/approvals/approvalAutomaticChecks');
@@ -176,16 +208,44 @@ describe('checking block waits for an offline Machine', () => {
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     // The Machine presence owner's own ingress; an unknown Machine is one this viewer was never sent.
     if (machine !== 'unknown') await publishMachineInventoryForTest({ serverId, accountId }, [record]);
-    storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], scope);
+    const firstRun = createWorkflowRunSummaryFixture({ id: '00000000-0000-4000-8000-000000000083', ownerAccountId: accountId,
+      state: 'running', stepProgress: { completed: 1, total: 3 } });
+    storage.getState().upsertWorkflowRuns((withFirstRun ? [firstRun, run] : [run]).map(summary => workflowRunRowFromSummary(summary)), scope);
     const ref = { automationId: 'automation-check', triggerId: AutomationTriggerIdSchema.parse('trigger-check') };
+    const firstRef = { ...ref, automationId: 'automation-first' };
+    const selection = { ...ref, phase: 'before', actionIds: ['machines.command.run'], mode: 'wait', onFailure: 'ask',
+      triggerRevision: 1, workflowId, workflowRevision: 1, ownerAccountId: accountId };
+    const routes: string[] = [];
     const checks = ApprovalAutomaticChecksV1Schema.parse({ phase: 'checking', humanApprovalRequired: false, subjects: [],
-      selectionStatus: 'ready', notices: [], consents: [], results: [], runs: [{ ...ref, runId }],
-      selected: [{ ...ref, phase: 'before', actionIds: ['machines.command.run'], mode: 'wait', onFailure: 'ask',
-        triggerRevision: 1, workflowId, workflowRevision: 1, ownerAccountId: accountId }] });
+      selectionStatus: 'ready', notices: [], consents: [], results: [],
+      runs: [...(withFirstRun ? [{ ...firstRef, runId: firstRun.id }] : []), { ...ref, runId }],
+      selected: [...(withFirstRun ? [{ ...selection, ...firstRef }] : []), selection] });
     const screen = await renderScreen(<ApprovalAutomaticChecks checks={checks} actionTitle="Deploy" serverId={serverId}
-      testID="checks" />);
-    return { screen, record, name };
+      onOpenRoute={route => routes.push(route)} testID="checks" />);
+    return { screen, record, name, firstRun, routes };
   }
+
+  it('follows the next blocking Run after the first settles', async () => {
+    const { t } = await import('@/text');
+    const { screen, firstRun, name, routes } = await mountQueued('offline', 'queued', true);
+    const openRun = async () => {
+      const link = screen.findAll(node => typeof node.type === 'string'
+        && node.props.accessibilityLabel === t('workflows.triggers.checks.openRun')
+        && typeof node.props.onPress === 'function')[0];
+      expect(link).toBeDefined();
+      await act(async () => { link!.props.onPress(); });
+    };
+    await openRun();
+    expect(routes.at(-1)).toContain(firstRun.id);
+    await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({
+      ...firstRun, state: 'succeeded', revision: firstRun.revision + 1,
+    })], { serverId, accountId }));
+    await waitForHomeGovernance(() => expect(screen.getTextContent())
+      .toContain(t('workflows.run.waitsForMachineOnline', { machine: name })));
+    expect(screen.findByTestId('checks:queued-glyph')).not.toBeNull();
+    await openRun();
+    expect(routes.at(-1)).toContain(runId);
+  });
 
   it('says the check waits for its offline Machine, then drops the line when presence comes back without a Run read', async () => {
     const { t } = await import('@/text');

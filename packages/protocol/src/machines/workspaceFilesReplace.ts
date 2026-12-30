@@ -96,6 +96,26 @@ export function decodeReplaceFileText(bytes: Uint8Array):
   }
 }
 
+function expandRegexReplacement(template: string, match: RegExpExecArray, line: string): string {
+  const tokens = match.groups ? /\$(\$|&|`|'|\d\d?|<[^>]*>)/gu : /\$(\$|&|`|'|\d\d?)/gu;
+  return template.replace(tokens, (token, key: string) => {
+    switch (key) {
+      case '$': return '$';
+      case '&': return match[0];
+      case '`': return line.slice(0, match.index);
+      case "'": return line.slice(match.index + match[0].length);
+    }
+    if (key.startsWith('<')) return match.groups?.[key.slice(1, -1)] ?? '';
+    const index = Number(key);
+    if (index > 0 && index < match.length) return match[index] ?? '';
+    const firstDigit = Number(key[0]);
+    if (key.length === 2 && firstDigit > 0 && firstDigit < match.length) {
+      return (match[firstDigit] ?? '') + key[1];
+    }
+    return token;
+  });
+}
+
 export function computeFileReplacement(
   bytes: Uint8Array,
   matcher: ReplaceMatcher,
@@ -112,10 +132,7 @@ export function computeFileReplacement(
   const pattern = matcher.regex ? matcher.query : matcher.query.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const caseFlag = matcher.matchCase ? '' : 'i';
   const expression = new RegExp(pattern, `gum${caseFlag}`);
-  // Sticky replacement preserves native JS capture, named-capture and context
-  // expansion at the exact match (including lookaround), without rematching a
-  // detached substring whose surrounding context would have been lost.
-  const replacementExpression = matcher.regex ? new RegExp(pattern, `umy${caseFlag}`) : null;
+  const hasReplacementTokens = matcher.regex && matcher.replacement.includes('$');
   const decoded = decodeReplaceFileText(bytes);
   if (decoded.kind === 'skip') return decoded;
   const { text } = decoded;
@@ -139,12 +156,9 @@ export function computeFileReplacement(
     for (const match of content.matchAll(expression)) {
       const column16 = bomLength + match.index + 1;
       if (excluded.has(`${lineIndex + 1}:${column16}`)) continue;
-      let insertText = matcher.replacement;
-      if (replacementExpression) {
-        replacementExpression.lastIndex = match.index;
-        const replacedLine = content.replace(replacementExpression, matcher.replacement);
-        insertText = replacedLine.slice(match.index, replacedLine.length - (content.length - match.index - match[0].length));
-      }
+      const insertText = hasReplacementTokens
+        ? expandRegexReplacement(matcher.replacement, match, content)
+        : matcher.replacement;
       fragments.push(content.slice(cursor, match.index), insertText);
       const startUtf16 = originalOffset + bomLength + match.index + delta;
       const previous = edits.at(-1);

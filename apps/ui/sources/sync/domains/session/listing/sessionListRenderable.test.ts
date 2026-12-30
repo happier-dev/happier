@@ -1,4 +1,5 @@
 import '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { t } from '@/text';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,7 +21,7 @@ import { resolveSessionReadStateAction } from '../readState/sessionReadState';
 import { buildSessionListRenderableMetadataComparison } from './sessionListRenderableMetadataComparison';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from './sessionListRenderable';
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SESSION_OWNER_METADATA_PROJECTION, type SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 const canonicalExternalSessionLink = {
@@ -251,7 +252,10 @@ describe('derivePendingRequestFlagsFromAgentState', () => {
 });
 
 describe('preserveSessionListRenderableStaleFields', () => {
-    it('does not reuse a renderable when only the responsible Account summary changes', () => {
+    it.each([
+        ['name', { name: 'Alicia' }],
+        ['supporter ring', { supporter: true as const }],
+    ])('does not reuse a renderable when only the responsible Account %s changes', (_field, change) => {
         const previous = buildSessionListRenderableFromSession(createSessionFixture({
             id: 's_responsible_summary',
             latestReadyEventSeq: null,
@@ -264,7 +268,8 @@ describe('preserveSessionListRenderableStaleFields', () => {
         const next = {
             ...previous,
             responsibleAccount: {
-                kind: 'account', accountId: 'account-alice', name: 'Alicia', firstName: 'Alicia', lastName: null, username: 'alice', avatarUrl: null,
+                kind: 'account', accountId: 'account-alice', name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null,
+                ...change,
             },
         } satisfies SessionListRenderableSession;
 
@@ -1215,6 +1220,31 @@ describe('buildSessionListRenderableFromSession', () => {
             visible: true,
             targetState: 'unread',
         });
+    });
+
+    it('offers the read-state action for compact linked Sessions with no Home messages', () => {
+        const owner = createSessionFixture({ seq: 0, metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null,
+            access: createSessionAccessFixture('owner') });
+        const compact = buildSessionListRenderableFromSession(owner);
+        const row = {
+            ...compact,
+            metadata: {
+                ...compact.metadata,
+                path: '/repo',
+                externalSessionV1: canonicalExternalSessionLink,
+                externalSessionAttentionV1: { v: 1 as const, observedProgressToken: '2:message', viewedProgressToken: '1:message' },
+            },
+        };
+        expect(createSessionActionTarget({ session: row }).readStateAction.kind).toBe('mark-read');
+        expect(createSessionActionTarget({ session: { ...row, metadata: {
+            ...row.metadata,
+            externalSessionAttentionV1: { ...row.metadata.externalSessionAttentionV1, viewedProgressToken: '2:message' },
+        } } }).readStateAction.kind).toBe('mark-unread');
+        expect(createSessionActionTarget({ session: { ...row, seq: 4, access: createSessionAccessFixture('view'),
+            latestTurnStatus: 'completed', viewer: createSessionViewerFixture({
+                readState: { state: 'tracking', lastViewedSessionSeq: 4, unreadSince: null },
+            }),
+        } }).readStateAction.kind).toBe('mark-unread');
     });
 
     it('keeps read-state actions derived from projected legacy metadata', () => {

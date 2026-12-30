@@ -9,6 +9,7 @@ import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/P
 import { useFindSurfaceRegistration } from '@/keyboard/KeyboardShortcutProvider';
 import { isFindSurfaceTarget } from '@/keyboard/findSurfaceTarget';
 import { t } from '@/text';
+import { formatFilePageBytes } from '../file/FilePageStates';
 import { useFileViewerFind, type FileViewerFindContent, type FileViewerFindMemory, type FileViewerFindSnapshot } from './useFileViewerFind';
 
 export function FileViewerFindSurface(props: Readonly<{
@@ -71,12 +72,18 @@ export function FileViewerFindSurface(props: Readonly<{
     }, [onOpenChange, shown]);
     // The floating bar's band: the code under it keeps line 1 clear of the bar while it is open.
     const band = useFindBarBand(shown);
+    const partial = snapshot.status.kind === 'results' ? props.content.partial : null;
+    const note = snapshot.status.kind === 'searching'
+        ? { icon: 'history' as const, text: t('common.loading') }
+        : partial ? { icon: 'info' as const, text: t(partial.slice === 'head' ? 'find.note.fileFirst' : 'find.note.fileLast', {
+            size: formatFilePageBytes(partial.length),
+        }) } : undefined;
     const bar = presence.present ? <FindBarPlacement visible={shown} onLayout={band.onLayout}>{(presentation) => <FindBar
         query={snapshot.query} options={snapshot.options} status={snapshot.status} capabilities={model.capabilities}
         surfaceLabel={t('find.surface.file')} presentation={presentation} autoFocus inputRef={input}
         onInputFocus={() => setInputFocused(true)} onInputBlur={() => setInputFocused(false)}
         onQueryChange={model.setQuery} onOptionsChange={model.setOptions} onStep={model.step}
-        note={snapshot.status.kind === 'searching' ? { icon: 'history', text: t('common.loading') } : undefined}
+        note={note}
         onStop={model.stop} onClose={close} testID="file-viewer-find" />}</FindBarPlacement> : null;
     return <View ref={viewport} testID="file-viewer-find-surface" tabIndex={-1} style={{ flex: 1, minHeight: 0 }}>
         <FindBarBandContext.Provider value={band.bandPx}>{props.children(snapshot)}</FindBarBandContext.Provider>

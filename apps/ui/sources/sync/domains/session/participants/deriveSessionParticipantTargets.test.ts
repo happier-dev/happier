@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
 import type { MessageMeta } from "@happier-dev/session-core/messages";
 
@@ -412,6 +414,30 @@ describe('deriveSessionParticipantTargets', () => {
         ).toBe(true);
     });
 
+    it.each([
+        { flavor: 'claude', teammates: ['beta@probe'] },
+        { flavor: 'codex', teammates: [] },
+    ])('takes an ordinary subagent for no team evidence ($flavor)', ({ flavor, teammates }) => {
+        const targets = deriveSessionParticipantTargets({
+            session: { metadata: { flavor } } as any,
+            messages: [
+                createUserTextMessage({
+                    id: 'to-beta', seq: 1, text: 'Look at the failure.',
+                    meta: { happier: { kind: 'participant_message.v1', payload: {
+                        recipient: { kind: 'agent_team_member', teamId: 'probe', memberId: 'beta@probe', memberLabel: 'beta' },
+                    } } },
+                }),
+                createToolMessage({
+                    id: 'ordinary', seq: 2, name: 'SubAgent', state: 'completed',
+                    input: { description: 'Find the test', prompt: 'Find the test' }, result: { content: 'Found it.' },
+                }),
+            ],
+        });
+
+        expect(targets.flatMap(({ recipient }) => recipient.kind === 'agent_team_member' ? [recipient.memberId] : []))
+            .toEqual(teammates);
+    });
+
     it('includes a freshly launched Claude teammate from subagent_launch.v1 meta even when prior team tool calls already exist', () => {
         const messages: Message[] = [
             createToolMessage({
@@ -455,6 +481,40 @@ describe('deriveSessionParticipantTargets', () => {
         expect(
             targets.some((t) => t.recipient.kind === 'agent_team_member' && t.recipient.memberId === 'gamma@probe' && t.recipient.teamId === 'probe'),
         ).toBe(true);
+    });
+
+    it('keeps a shut-down teammate unavailable until the transcript records a new spawn', () => {
+        const session = { metadata: { flavor: 'claude' } } as Parameters<typeof deriveSessionParticipantTargets>[0]['session'];
+        const launch = createUserTextMessage({
+            id: 'launch',
+            seq: 1,
+            text: 'Launch teammate beta',
+            meta: { happier: { kind: 'subagent_launch.v1', payload: {
+                kind: 'agent_team_member_create', teamId: 'probe', memberLabel: 'beta',
+                instructions: 'Investigate the failure.', runInBackground: true,
+            } } },
+        });
+        const shutdown = createAgentTextMessage({ id: 'shutdown', text: '{"type":"shutdown_approved","from":"beta"}' });
+        const spawn = createToolMessage({
+            id: 'spawn', seq: 2, name: 'Agent', state: 'completed',
+            input: { name: 'beta', team_name: 'probe' },
+            result: { tool_use_result: { status: 'teammate_spawned', agent_id: 'beta@probe', team_name: 'probe', name: 'beta' } },
+            toolExtras: { id: 'toolu_beta' },
+            children: [shutdown],
+        });
+        const messages = [launch, spawn];
+        const focused = () => deriveAutoRecipientFromFocusedToolTranscript({ session, tool: spawn.tool, messages, focusedMessages: [shutdown] });
+        const canSend = () => deriveSessionParticipantTargets({ session, messages })
+            .some(({ recipient }) => recipient.kind === 'agent_team_member' && recipient.memberId === 'beta@probe');
+        expect.soft(canSend()).toBe(false);
+        expect.soft(focused()).toBeNull();
+        const inferred = createToolMessage({ id: 'inferred', name: 'Agent', state: 'running', input: { name: 'beta' } });
+        expect.soft(deriveAutoRecipientFromFocusedToolTranscript({ session, tool: inferred.tool, messages })).toBeNull();
+        const respawn = { ...spawn, id: 'new-spawn', seq: 4, children: [], tool: { ...spawn.tool, id: 'toolu_beta_new' } };
+        messages.push(respawn);
+        expect(canSend()).toBe(true);
+        expect(deriveAutoRecipientFromFocusedToolTranscript({ session, tool: respawn.tool, messages }))
+            .toMatchObject({ kind: 'agent_team_member', memberId: 'beta@probe' });
     });
 
     it('infers claude team members and broadcast from AgentTeamSendMessage tool inputs when AgentTeamCreate is missing', () => {
@@ -1197,7 +1257,12 @@ describe('deriveSessionParticipantTargets', () => {
         expect(targets.some((t) => t.recipient.kind === 'agent_team_member' && t.recipient.memberId === 'beta@probe')).toBe(false);
     });
 
-    it('removes teammate when team config edit removes agentId from members list', () => {
+    it.each([
+        { state: 'running', result: undefined, remains: true },
+        { state: 'error', result: { content: 'Permission denied' }, remains: true },
+        { state: 'completed', result: undefined, remains: true },
+        { state: 'completed', result: { content: 'updated' }, remains: false },
+    ] as const)('reports teammate membership after a $state config edit with result $result', ({ state, result, remains }) => {
         const messages: Message[] = [
             createToolMessage({
                 id: 'create1',
@@ -1226,14 +1291,14 @@ describe('deriveSessionParticipantTargets', () => {
             createToolMessage({
                 id: 'edit-config',
                 name: 'Edit',
-                state: 'completed',
+                state,
                 seq: 4,
                 input: {
                     file_path: '/Users/leeroy/.claude/teams/qa-live/config.json',
                     old_string: '{\"agentId\":\"beta@qa-live\"}',
                     new_string: '{}',
                 },
-                result: { content: 'updated' },
+                result,
             }),
         ];
 
@@ -1246,7 +1311,7 @@ describe('deriveSessionParticipantTargets', () => {
             .map((t) => (t.recipient as any).memberId);
 
         expect(memberIds.includes('alpha')).toBe(true);
-        expect(memberIds.includes('beta')).toBe(false);
+        expect(memberIds.includes('beta')).toBe(remains);
         expect(targets.some((t) => t.recipient.kind === 'agent_team_broadcast' && t.recipient.teamId === 'qa-live')).toBe(true);
     });
 
@@ -1406,6 +1471,19 @@ describe('deriveAutoRecipientFromFocusedToolTranscript', () => {
         });
         expect(auto?.kind).toBe('execution_run');
         expect((auto as any)?.runId).toBe('run_1');
+    });
+
+    it('does not reply to a finished Run from its still-open tool card', () => {
+        const card = createToolMessage({
+            id: 'open-card', name: 'SubAgentRun', state: 'running', input: { runId: 'run_finished' },
+        });
+        const session = createSessionFixture();
+        expect(deriveAutoRecipientFromFocusedToolTranscript({
+            session: { ...session, metadata: { ...session.metadata!, flavor: 'claude' } },
+            tool: card.tool,
+            messages: [card],
+            activeExecutionRuns: [{ runId: 'run_finished', status: 'succeeded' }],
+        })).toBeNull();
     });
 
     it('returns null for focused SubAgentRun tool when execution-run control is disabled for the current session runtime', () => {

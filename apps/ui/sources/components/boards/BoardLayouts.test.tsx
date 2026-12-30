@@ -490,23 +490,26 @@ describe('Board layouts', () => {
         vi.useFakeTimers();
         const placed = MIXED[0]!;
         const commits: Record<string, { x: number; y: number }>[] = [];
-        const screen = await renderScreen(
+        const binding = canvasBinding(placed, commits);
+        const canvas = () => (
             <BoardCanvas
                 cards={[placed]}
-                positionsByItemRef={{ [placed.key]: { x: 48, y: 24 } }}
+                positionsByItemRef={binding.getContext().board.positionsByItemRef}
                 snap
-                binding={canvasBinding(placed, commits)}
+                binding={binding}
                 onOpen={() => {}}
-            />,
+            />
         );
+        const screen = await renderScreen(canvas());
         const target = screen.findHostByTestId(`board-canvas-card:${placed.key}`);
         const actions = (target?.props.accessibilityActions ?? []) as readonly { name: string }[];
         expect(actions.map((action) => action.name)).toEqual(expect.arrayContaining(['moveUp', 'moveDown', 'moveLeft', 'moveRight']));
         await act(() => { target?.props.onAccessibilityAction?.({ nativeEvent: { actionName: 'moveLeft' } }); });
         await act(async () => { vi.advanceTimersByTime(1000); });
         expect(commits).toEqual([{ [placed.key]: { x: 48 - BOARD_CANVAS_METRICS.gridStepPx, y: 24 } }]);
-        // A second action uses the acknowledged board, not the stale layout props.
-        await act(async () => { target?.props.onAccessibilityAction?.({ nativeEvent: { actionName: 'moveDown' } }); });
+        await screen.update(canvas());
+        await act(async () => { screen.findHostByTestId(`board-canvas-card:${placed.key}`)?.props
+            .onAccessibilityAction?.({ nativeEvent: { actionName: 'moveDown' } }); });
         expect(commits.at(-1)).toEqual({ [placed.key]: { x: 48 - BOARD_CANVAS_METRICS.gridStepPx, y: 24 + BOARD_CANVAS_METRICS.gridStepPx } });
     });
 });

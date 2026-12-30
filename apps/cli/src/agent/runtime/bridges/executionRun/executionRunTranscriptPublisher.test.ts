@@ -80,3 +80,13 @@ it('keeps captured comparison evidence out of the Run call while preserving its 
   expect(JSON.stringify(projected)).not.toContain('unifiedDiff');
   expect(intentInput.comparison.inventory.files).toHaveLength(1);
 });
+
+it('keeps the reviewed Document out of the Run call that every reader of the Session opens', () => {
+  const subject = { kind: 'document', artifactId: 'doc-1', bodyVersion: 2 };
+  const intentInput = { engineId: 'codex', subject, reviewDocumentEdition: {
+    ref: { kind: 'doc', artifactId: 'doc-1' }, title: 'Private plan', markdown: 'Unshared passage', revision: { bodyVersion: 2 } } };
+  const projected = projectExecutionRunTranscriptIntentInput(intentInput);
+  expect(projected).toEqual({ engineId: 'codex', subject });
+  expect(JSON.stringify(projected)).not.toContain('Unshared passage');
+  expect(intentInput.reviewDocumentEdition.markdown).toBe('Unshared passage');
+});

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ArtifactActionOutputSchemasV1, type DesignPreviewFrozenV1, type DesignPreviewPublishedVersionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1, type DesignPreviewFrozenV1, type DesignPreviewPublishedVersionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readArtifactPublicNetworkPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -20,7 +20,7 @@ import { presentSessionAccessFailure } from '@/components/sessions/access/presen
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readPublicLinkWorkflowDisclosure } from '../publicLinkEnvironment';
 import { readArtifactPublicNetworkResource, type ArtifactPublicNetworkOpenedV1 } from './artifactPublicNetworkPreparation';
-import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkConfirmation';
+import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkChoice';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openDesignCloudPreviewDestination, readPublishedDesignPreviewOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
@@ -42,8 +42,8 @@ type PublicationFacts = Readonly<{
     unsplashPhotoDelivery?: DesignPreviewPhotoDeliveryV1;
     frozen?: DocumentPublicLinkFrozen;
     publishedVersion?: DesignPreviewPublishedVersionV1;
+    activeDesignLinks?: readonly StoredContentPublicShareV1[];
     workflowDisclosure?: ReturnType<typeof readPublicLinkWorkflowDisclosure>;
-    legacyWorkflowLink?: Readonly<{ canConvert: boolean; share: StoredContentPublicShareV1 }>;
 }>;
 type State = Readonly<{ publication: StoredContentPublicShareV1 | null; loaded: boolean; loading: boolean; error: boolean; failure?: unknown }> & PublicationFacts;
 const EMPTY_STATE: State = { publication: null, loaded: false, loading: false, error: false };
@@ -51,6 +51,7 @@ const EMPTY_STATE: State = { publication: null, loaded: false, loading: false, e
 /** Design Work links use the Design owner's frozen preview. Workflow links resolve their served copy in the shared Action. */
 export type DocumentPublicLinkSubject = Readonly<{
     key?: string;
+    designSourceArtifactId?: string;
     list(isCurrent: () => boolean): Promise<readonly Readonly<{ artifactId: string; frozen?: DocumentPublicLinkFrozen }>[]>;
     prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean,
         unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1): Promise<string | null>;
@@ -84,7 +85,9 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const readable = React.useRef(enabled);
     readable.current = enabled;
     const revision = React.useRef(0);
-    const issued = React.useRef<ArtifactPublicLinkIssuedV1 | null>(null);
+    const issued = React.useRef<(ArtifactPublicLinkIssuedV1 & {
+        observed?: Pick<StoredContentPublicShareV1, 'createdAt' | 'updatedAt' | 'addressRevision'>;
+    }) | null>(null);
     const publication = React.useRef<StoredContentPublicShareV1 | null>(null);
     const [storedState, setState] = React.useState<State>(EMPTY_STATE);
     const [stateScopeKey, setStateScopeKey] = React.useState(scopeKey);
@@ -124,25 +127,49 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setGone(false);
     }, [scopeKey]);
 
-    const apply = React.useCallback((value: StoredContentPublicShareV1 | null, facts?: PublicationFacts) => {
+    const apply = React.useCallback((value: StoredContentPublicShareV1 | null, facts?: PublicationFacts,
+        readFailure?: Readonly<{ failure: unknown }>) => {
         if (!isReadCurrent()) return;
-        const previous = publication.current;
-        if (!value || issued.current?.shareId !== value.id
-            || (previous?.id === value.id && (previous.updatedAt !== value.updatedAt || previous.createdAt !== value.createdAt))) {
-            issued.current = null;
+        const issuedLink = issued.current;
+        if (issuedLink) {
+            const row = value?.id === issuedLink.shareId ? value : facts?.activeDesignLinks?.find(row => row.id === issuedLink.shareId);
+            const observed = issuedLink.observed;
+            const sameAddress = row && (!observed || (observed.addressRevision !== undefined || row.addressRevision !== undefined
+                ? observed.addressRevision === row.addressRevision
+                : observed.createdAt === row.createdAt && observed.updatedAt === row.updatedAt));
+            if (row && sameAddress) {
+                issuedLink.observed = { createdAt: row.createdAt, updatedAt: row.updatedAt, addressRevision: row.addressRevision };
+            } else if (row || !value || facts?.activeDesignLinks !== undefined || value.subject.id === publication.current?.subject.id && value.id !== publication.current?.id) {
+                issued.current = null;
+            }
         }
         publication.current = value;
         setState(state => ({
-            publication: value, loaded: true, loading: false, error: false,
+            publication: value, loaded: value !== null || !readFailure, loading: false,
+            ...(readFailure ? { error: true, failure: readFailure.failure } : { error: false }),
             ...(facts ?? (value?.id === state.publication?.id ? {
                 unsplashPhotoDelivery: state.unsplashPhotoDelivery, frozen: state.frozen, publishedVersion: state.publishedVersion,
-                legacyWorkflowLink: state.legacyWorkflowLink,
             } : {})),
+            activeDesignLinks: facts?.activeDesignLinks ?? (value && value.subject.id === state.publication?.subject.id
+                ? state.activeDesignLinks?.map(row => row.subject.id === value.subject.id ? value : row) : undefined),
             workflowDisclosure: facts?.workflowDisclosure === undefined ? state.workflowDisclosure : facts.workflowDisclosure,
         }));
     }, [isReadCurrent]);
 
     const refreshRef = React.useRef<() => Promise<void>>(async () => {});
+    const discardSelectedPublication = React.useCallback((shareId: string) => {
+        if (!isReadCurrent() || publication.current?.id !== shareId) return false;
+        const activeDesignLinks = state.activeDesignLinks?.filter(row => row.id !== shareId);
+        const sibling = activeDesignLinks?.[0] ?? null;
+        targetArtifact.current = sibling ? { id: sibling.subject.id } : null;
+        apply(sibling, { activeDesignLinks });
+        return true;
+    }, [apply, isReadCurrent, state.activeDesignLinks]);
+    const reconcileWithdrawnPublication = React.useCallback(async (shareId: string) => {
+        if (!discardSelectedPublication(shareId)) return;
+        setGone(true);
+        await refreshRef.current();
+    }, [discardSelectedPublication]);
     const request = React.useCallback(async (actionId: PublicLinkAction, payload: unknown,
         options: Readonly<{ confirmed?: boolean; readOnly?: boolean }> = {},
     ): Promise<unknown | null> => {
@@ -166,82 +193,90 @@ export function useDocumentPublicLinkController(input: Readonly<{
         return result.result;
     }, [approval.requestApproval, execute, isCurrent, isReadCurrent, scope.serverId, scope.accountId]);
 
+    const list = React.useCallback(async (payload: ArtifactActionInputV1<'artifact.public_link.list'>) => {
+        const value = await request('artifact.public_link.list', payload, { readOnly: true });
+        return value === null ? null : ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
+    }, [request]);
+
     const openNetworkResource = React.useCallback((opened: ArtifactPublicNetworkOpenedV1) =>
         readArtifactPublicNetworkResource({ opened, scope }), [scope.serverId, scope.accountId]);
 
-    const reload = React.useCallback(async () => {
+    const reload = React.useCallback(async (preferredArtifactId?: string) => {
         if (!enabled || !isReadCurrent()) return;
         const reading = ++revision.current;
         setState(previous => ({ ...previous, loading: true, error: false, failure: undefined }));
         try {
             const current = () => isReadCurrent() && reading === revision.current;
-            async function readPublication() {
+            async function readPublication(): Promise<(PublicationFacts & { active: StoredContentPublicShareV1 }) | null | undefined> {
                 const candidates = subject ? await subject.list(current) : artifactId ? [{ artifactId }] : [];
-                for (const { artifactId: candidate, frozen } of candidates) {
+                if (!current()) return undefined;
+                const preferred = candidates.find(row => row.artifactId === (preferredArtifactId ?? publication.current?.subject.id));
+                const batch = subject && candidates.length > 1 && audience === 'anonymous'
+                    ? preferred && !cloudHosted ? [preferred, ...candidates.filter(row => row !== preferred)] : candidates
+                    : undefined;
+                for (const { artifactId: candidate, frozen } of batch ? batch.slice(0, 1) : candidates) {
                     if (!current()) return undefined;
-                    const value = await request('artifact.public_link.list', {
+                    const response = await list({
                         artifactId: candidate, ...(audience === 'signed_in' ? { audience } : {}),
                         ...(cloudDestination ? { cloudDestination } : {}),
-                    }, { readOnly: true });
-                    if (value === null || !current()) return undefined;
-                    const response = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
-                    const active = response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow || row.subject.id === candidate));
+                        ...(batch ? { additionalPreviewArtifactIds: batch.slice(1).map(row => row.artifactId) } : {}),
+                        ...(batch && cloudHosted && preferred ? { preferredPreviewArtifactId: preferred.artifactId } : {}),
+                    });
+                    if (!response || !current()) return undefined;
+                    const active = batch && cloudHosted
+                        ? response.publicShares.find(row => row.id === response.selectedShareId)
+                        : response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow
+                            || (batch ? batch.some(({ artifactId }) => row.subject.id === artifactId) : row.subject.id === candidate)));
                     if (!active) continue;
                     // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
                     // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
-                    const served = !subject ? undefined : cloudHosted ? response.frozen : response.frozen ?? frozen;
-                    const legacy = response.legacyWorkflowLink;
-                    const older = legacy && response.publicShares.find(row => row.id === legacy.shareId);
-                    return { active, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served, publishedVersion: response.publishedVersion,
-                        legacyWorkflowLink: older && legacy ? { share: older, canConvert: legacy.canConvert } : undefined };
+                    const listedFrozen = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId)?.frozen : frozen;
+                    const served = response.frozen ?? (cloudHosted ? undefined : listedFrozen);
+                    const activeDesignLinks = cloudHosted && batch ? response.publicShares
+                        : batch && response.publicShares.length > 1
+                            ? candidates.flatMap(({ artifactId }) => response.publicShares.filter(row => row.subject.kind === 'artifact' && row.subject.id === artifactId))
+                            : undefined;
+                    return { active, activeDesignLinks, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served, publishedVersion: response.publishedVersion };
                 }
                 return null;
             }
             const [publicationRead, content] = await Promise.all([
                 readPublication(),
-                visual || workflow ? request('artifact.get', { artifactId }, { readOnly: true }) : Promise.resolve(null),
+                visual || workflow ? request('artifact.get', { artifactId }, { readOnly: true }).then(
+                    value => ({ status: 'loaded', value }) as const,
+                    (failure: unknown) => ({ status: 'failed', failure }) as const,
+                ) : null,
             ]);
             if (!current() || publicationRead === undefined) return;
-            if (visual) {
-                const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact;
-                if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
-                const resource = await openNetworkResource(opened);
-                if (!isReadCurrent() || reading !== revision.current) return;
-                setNetworkPolicy(resource.policy);
-            }
-            const workflowArtifact = workflow ? ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact : null;
-            const disclosure = workflowArtifact ? readPublicLinkWorkflowDisclosure(workflowArtifact) : null;
             if (publicationRead) targetArtifact.current = { id: publicationRead.active.subject.id };
-            const older = publicationRead?.legacyWorkflowLink;
-            if (publicationRead && older?.canConvert && older.share.id === publicationRead.active.id && artifactId && isCurrent()) {
-                try {
-                    const value = await request('artifact.public_link.update', {
-                        artifactId, shareId: older.share.id, convertLegacyWorkflow: true,
-                    });
-                    if (!current()) return;
-                    if (value) {
-                        const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
-                        publication.current = null;
-                        targetArtifact.current = { id: publicShare.subject.id };
-                        apply(publicShare, { workflowDisclosure: disclosure });
-                        return;
-                    }
-                } catch (failure) {
-                    if (!current()) return;
-                    apply(publicationRead.active, { legacyWorkflowLink: publicationRead.legacyWorkflowLink, workflowDisclosure: disclosure });
-                    setState(previous => ({ ...previous, error: true, failure }));
-                    return;
-                }
-            }
-            apply(publicationRead?.active ?? null, publicationRead || workflow ? {
+            const facts = publicationRead || workflow ? {
                 unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
-                publishedVersion: publicationRead?.publishedVersion, legacyWorkflowLink: publicationRead?.legacyWorkflowLink,
-                workflowDisclosure: disclosure,
-            } : undefined);
+                publishedVersion: publicationRead?.publishedVersion,
+                activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject ? [] : undefined),
+                workflowDisclosure: null,
+            } : undefined;
+            let disclosure: PublicationFacts['workflowDisclosure'] = null;
+            try {
+                if (content?.status === 'failed') throw content.failure;
+                if (content?.status === 'loaded') {
+                    const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content.value).artifact;
+                    if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
+                    if (workflow) disclosure = readPublicLinkWorkflowDisclosure(opened);
+                    if (visual) {
+                        const resource = await openNetworkResource(opened);
+                        if (!current()) return;
+                        setNetworkPolicy(resource.policy);
+                    }
+                }
+            } catch (failure) {
+                if (current()) apply(publicationRead?.active ?? null, facts, { failure });
+                return;
+            }
+            apply(publicationRead?.active ?? null, facts && { ...facts, workflowDisclosure: disclosure });
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
-    }, [apply, artifactId, audience, cloudDestination, cloudHosted, enabled, isCurrent, isReadCurrent, request, subject, visual, workflow, openNetworkResource]);
+    }, [apply, artifactId, audience, cloudDestination, cloudHosted, enabled, isReadCurrent, list, request, subject, visual, workflow, openNetworkResource]);
     refreshRef.current = reload;
     React.useEffect(() => { void reload(); }, [reload]);
 
@@ -281,35 +316,51 @@ export function useDocumentPublicLinkController(input: Readonly<{
             ...(options.commentMode ? { commentMode: options.commentMode } : {}),
             ...(options.commentVisibility ? { commentVisibility: options.commentVisibility } : {}) };
         const value = await request('artifact.public_link.create', audience === 'signed_in'
-            ? { artifactId: target, audience } : { artifactId: target, ...settings, ...(cloudDestination ? { cloudDestination } : {}) },
-        { confirmed: true });
+            ? { artifactId: target, audience }
+            : { artifactId: target, ...settings, ...(cloudDestination ? { cloudDestination } : {}),
+                ...(subject?.designSourceArtifactId ? { designSourceArtifactId: subject.designSourceArtifactId } : {}) },
+        { confirmed: true }).catch(async (error: unknown) => {
+            const code = parseActionExecuteFailure(error)?.errorCode;
+            if (cloudDestination && current() && (code === 'cloud_link_destination_outcome_unknown'
+                || code === 'conflict' || code === 'invalid_action_output')) {
+                await refreshRef.current();
+            }
+            throw error;
+        });
         if (value === null || !isCurrent()) return null;
         const { publicShare, publishedVersion, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(value);
+        if (issued.current?.shareId === publicShare.id) {
+            issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt, addressRevision: publicShare.addressRevision };
+        }
+        if (!current()) return publicShare;
         // Creation rotates the one-current share; the exact issued callback owns its new bearer.
         publication.current = null;
         if (workflow) targetArtifact.current = { id: publicShare.subject.id };
         setGone(false);
-        apply(publicShare, { unsplashPhotoDelivery, frozen, publishedVersion,
-            legacyWorkflowLink: state.legacyWorkflowLink?.share.id !== active?.id ? state.legacyWorkflowLink : undefined });
+        apply(publicShare, { unsplashPhotoDelivery, frozen, publishedVersion });
         return publicShare;
     }, [apply, artifactId, audience, cloudDestination, isCurrent, request, subject, visual, openNetworkResource, networkPolicy,
-        state.legacyWorkflowLink, state.unsplashPhotoDelivery, workflow]);
+        state.unsplashPhotoDelivery, workflow]);
     const refreshWorkflow = React.useCallback(async () => {
         const active = publication.current;
         if (!workflow || !artifactId || !active) return;
-        ++revision.current;
+        const writing = ++revision.current;
+        const current = () => isCurrent() && writing === revision.current;
         try {
-            await request('artifact.public_link.update', { artifactId, shareId: active.id, refreshContent: true }, { confirmed: true });
+            const value = await request('artifact.public_link.update', { artifactId, shareId: active.id, refreshContent: true }, { confirmed: true });
+            if (value === null || !current()) return;
+            const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
+            apply(publicShare);
         } catch (error) {
             // Turned off elsewhere: show that instead of the old link.
-            if (!isCurrent() || !isPublicLinkGone(error)) throw error;
-            setGone(true);
-            await refreshRef.current();
+            if (!current() || !isPublicLinkGone(error)) throw error;
+            await reconcileWithdrawnPublication(active.id);
         }
-    }, [artifactId, isCurrent, request, workflow]);
-    const revoke = React.useCallback(async (current: StoredContentPublicShareV1) => {
+    }, [apply, artifactId, isCurrent, reconcileWithdrawnPublication, request, workflow]);
+    const remove = React.useCallback(async () => {
+        const current = publication.current;
+        if (!current) return;
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
-        const primary = current.id === publication.current?.id;
         ++revision.current;
         try {
             const value = await request('artifact.public_link.revoke', { artifactId: current.subject.id, shareId: current.id,
@@ -319,61 +370,52 @@ export function useDocumentPublicLinkController(input: Readonly<{
         } catch (error) {
             // Already off: what the person asked for holds, so show what is current instead of an error.
             if (!isCurrent() || !isPublicLinkGone(error)) throw error;
-            if (primary) setGone(true);
-            await refreshRef.current();
+            await reconcileWithdrawnPublication(current.id);
             return;
         }
-        if (!isCurrent()) return;
-        const older = state.legacyWorkflowLink?.share;
-        if (older && older.id !== publication.current?.id) {
+        if (isCurrent() && discardSelectedPublication(current.id) && (subject || (workflow && state.error))) {
             await refreshRef.current();
-            return;
         }
-        if (subject) targetArtifact.current = null;
-        apply(null);
-    }, [apply, audience, cloudDestination, isCurrent, request, state.legacyWorkflowLink, subject]);
-    const remove = React.useCallback(async () => {
-        if (publication.current) await revoke(publication.current);
-    }, [revoke]);
+    }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, state.error, subject, workflow]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
-        const current = publication.current;
-        if (!current) return;
+        const active = publication.current;
+        if (!active) return;
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
-        ++revision.current;
+        const writing = ++revision.current;
+        const current = () => isCurrent() && writing === revision.current;
         try {
-            const value = await request('artifact.public_link.update', { artifactId: current.subject.id, shareId: current.id,
+            const value = await request('artifact.public_link.update', { artifactId: active.subject.id, shareId: active.id,
                 ...settings, ...(cloudDestination ? { cloudDestination } : {}) });
             if (value === null || !isCurrent()) return;
             const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
-            publication.current = publicShare;
+            if (issued.current?.shareId === publicShare.id && issued.current.observed?.addressRevision === undefined
+                && publicShare.addressRevision === undefined) {
+                issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt };
+            }
+            if (!current()) return;
             apply(publicShare);
         } catch (error) {
-            if (isCurrent() && isPublicLinkGone(error)) {
-                setGone(true);
-                await refreshRef.current();
-            }
+            if (current() && isPublicLinkGone(error)) await reconcileWithdrawnPublication(active.id);
             throw error;
         }
-    }, [apply, cloudDestination, isCurrent, request]);
+    }, [apply, cloudDestination, isCurrent, reconcileWithdrawnPublication, request]);
     const renew = React.useCallback((days: number | null) =>
         updateSettings({ expiresAt: days === null ? null : publicLinkExpiryDate(days) }), [updateSettings]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
+        const reading = revision.current;
         const result = await request('artifact.public_link.audit', { artifactId: current.subject.id, shareId: current.id }).catch(async (error: unknown) => {
-            if (isPublicLinkGone(error)) {
-                setGone(true);
-                await refreshRef.current();
-            }
+            if (isCurrent() && reading === revision.current && isPublicLinkGone(error)) await reconcileWithdrawnPublication(current.id);
             throw error;
         });
         if (result === null || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
         return ArtifactActionOutputSchemasV1['artifact.public_link.audit'].parse(result);
-    }, [isCurrent, request]);
+    }, [isCurrent, reconcileWithdrawnPublication, request]);
     const presentFailure = React.useCallback((error: unknown,
         detailsAudience: FailurePresentationOptions['detailsAudience'] = 'recipient',
-    ): ReturnType<typeof presentSessionAccessFailure> & Readonly<{ diagnosticDetail?: string }> => {
+    ): ReturnType<typeof presentSessionAccessFailure> => {
         const failure = parseActionExecuteFailure(error);
         if (!failure) return presentSessionAccessFailure(error);
         const presentation = presentActionExecutionFailure(failure, t('session.collaboration.pane.linkLoadFailed'),
@@ -385,14 +427,45 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 return { code: failure.errorCode, message: `${t('setupOnboarding.relayCloudTitle')} · ${t('common.unavailable')}`,
                     retryable: true, diagnosticDetail };
             }
-            return { ...presentSessionAccessFailure(new SessionAccessApiError(failure.errorCode)), diagnosticDetail };
+            const unavailable = presentSessionAccessFailure(new SessionAccessApiError(failure.errorCode));
+            return { ...unavailable, diagnosticDetail: [unavailable.diagnosticDetail, diagnosticDetail].filter(Boolean).join('\n') };
         }
         return { code: failure.errorCode, message: presentation.reason, retryable: !isPublicLinkGone(error), diagnosticDetail };
     }, [cloudHosted]);
-    const recordPreviewRefresh = (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
+    const recordPreviewFailure = async (shareId: string, failure: unknown) => {
+        if (cloudHosted && isPublicLinkGone(failure)) await reconcileWithdrawnPublication(shareId);
+    };
+    const recordPreviewRefresh = async (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
         facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen'>) => {
-        if (isReadCurrent()) setState(state => state.publication?.id === shareId
-            ? { ...state, unsplashPhotoDelivery, ...facts } : state);
+        const previous = publication.current;
+        if (!isReadCurrent() || previous?.id !== shareId) return;
+        const recordFacts = (read?: Readonly<{ failure: unknown }> | null) => {
+            setState(state => state.publication?.id === shareId ? {
+                ...state, unsplashPhotoDelivery, ...facts,
+                ...(read ? { loading: false, error: true, failure: read.failure } : {}),
+            } : state);
+        };
+        if (cloudHosted) {
+            recordFacts();
+            return;
+        }
+
+        // A successful Home freeze can outlive its share. Reconcile only the preview touched by Update.
+        const reading = ++revision.current;
+        const response = await list({ artifactId: previous.subject.id }).catch((failure: unknown) => ({ failure }));
+        if (!isReadCurrent() || reading !== revision.current) return;
+        if (!response || 'failure' in response) {
+            recordFacts(response);
+            return;
+        }
+        const current = response.publicShares.find(share => share.id === shareId);
+        if (!current) {
+            await reconcileWithdrawnPublication(shareId);
+            return;
+        }
+        apply(current, { unsplashPhotoDelivery,
+            frozen: facts?.frozen ?? response.frozen ?? state.frozen,
+            publishedVersion: facts?.publishedVersion ?? response.publishedVersion });
     };
     const { publication: previewLink, publishedVersion: previewVersion } = state;
     const readPreview = !previewLink || !previewVersion || !canManage ? undefined : async (signal: AbortSignal) => {
@@ -424,15 +497,12 @@ export function useDocumentPublicLinkController(input: Readonly<{
             account.dispose();
         }
     };
-    const older = state.legacyWorkflowLink?.share;
-    const legacyWorkflowIsPrimary = older !== undefined && older.id === state.publication?.id;
     return { ...state, publicationGone: gone && isCurrent(), issue: state.error ? presentFailure(state.failure) : null, presentFailure, networkPolicy, scopeKey, configurationScope: scope, shareUrl: canManage && issued.current?.shareId === state.publication?.id ? issued.current?.url ?? null : null,
-        canChoosePhotoDelivery: subject !== undefined, recordPreviewRefresh, readPreview,
+        canChoosePhotoDelivery: subject !== undefined, recordPreviewRefresh, recordPreviewFailure, readPreview,
+        selectDesignLink: reload,
         cloudHosted,
         readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments: updateSettings, listAccessLog,
         renew: cloudHosted ? renew : undefined,
-        legacyWorkflowIsPrimary,
-        revokeOlderWorkflow: canManage && older && !legacyWorkflowIsPrimary ? () => revoke(older) : undefined,
-        refreshWorkflow: workflow && !legacyWorkflowIsPrimary ? refreshWorkflow : undefined,
+        refreshWorkflow: workflow ? refreshWorkflow : undefined,
         openPendingApproval: () => { if (approval.approvalId) router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}`); } };
 }

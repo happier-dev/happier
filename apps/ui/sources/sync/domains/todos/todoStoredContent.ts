@@ -131,12 +131,23 @@ export function parseTodoStoredContent(
     };
 }
 
-export async function decodeTodoStoredContent(params: Readonly<{
+/** Validate storage rows without discarding Task and index extensions before CAS. */
+export function admitTodoStorageValue(key: string, value: unknown, writing = false): unknown {
+    const content = parseTodoStoredContent(key, value, !writing || key !== TODO_LABEL_CATALOG_KEY_V1);
+    return content.kind === 'labelCatalog' ? content.value : value;
+}
+
+type TodoStoredContentOpen = Readonly<{
     key: string;
     encoded: string;
     expectedMode: 'plain' | 'e2ee';
     encryption: Pick<RawAccountEncryption, 'decryptRaw'> | null;
-}>): Promise<DecodedTodoStoredContent> {
+}>;
+
+export async function openTodoStoredContent(params: TodoStoredContentOpen): Promise<Readonly<{
+    content: DecodedTodoStoredContent;
+    storedValue: unknown;
+}>> {
     let value: unknown;
     try {
         value = await decodeAccountStoredJsonContent({
@@ -148,7 +159,12 @@ export async function decodeTodoStoredContent(params: Readonly<{
         throw toTodoStoredContentUnavailableError(params.key, error);
     }
 
-    return parseTodoStoredContent(params.key, value, true);
+    const content = parseTodoStoredContent(params.key, value, true);
+    return { content, storedValue: content.kind === 'labelCatalog' ? content.value : value };
+}
+
+export async function decodeTodoStoredContent(params: TodoStoredContentOpen): Promise<DecodedTodoStoredContent> {
+    return (await openTodoStoredContent(params)).content;
 }
 
 export async function encodeTodoStoredContent(params: Readonly<{
@@ -156,12 +172,15 @@ export async function encodeTodoStoredContent(params: Readonly<{
     mode: 'plain' | 'e2ee';
     value: unknown;
     encryption: RawAccountEncryption | null;
+    retainExtensions?: true;
 }>): Promise<string> {
-    const content = parseTodoStoredContent(params.key, params.value);
+    const value = params.retainExtensions
+        ? admitTodoStorageValue(params.key, params.value, true)
+        : parseTodoStoredContent(params.key, params.value).value;
     try {
         return await encodeAccountStoredJsonContent({
             mode: params.mode,
-            value: content.value,
+            value,
             encryption: params.encryption,
         });
     } catch (error) {

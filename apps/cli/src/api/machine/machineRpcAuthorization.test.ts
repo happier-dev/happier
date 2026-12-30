@@ -11,8 +11,9 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
-import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
+import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, MACHINE_ACCESS_LOSS_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
   resolveSocketRpcSessionWriteAuthorizationMethod } from '@happier-dev/protocol/socketRpc';
 
 import { authorizeMachineRpcRequest, doesWorkspaceSyncSeedRootMatchRouting, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
@@ -1192,6 +1193,26 @@ describe('authorizeMachineRpcRequest', () => {
     expect(await authorizeMachineRpcRequest({ ...request, params: { ...request.params, serverId: 'forged' } }, boundary))
       .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
   });
+  it('admits the handoff export origin only for a handoff export', async () => {
+    const machineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine-a',
+      installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'e2ee' as const };
+    const boundary = { machineId: 'machine-a', resolveCustodianAccountId: async () => 'alice',
+      resolveInstallationId: () => 'installation-a', verifyMachineAdmission: async () => true };
+    const request = { method: `machine-a:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`, machineAdmission,
+      authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, params: {
+        t: 'session_handoff_finite_export_v1', handoffId: 'handoff', sessionId: 'session', actorAccountId: 'alice',
+        carrierGrantId: 'grant',
+        exporter: { machineId: 'machine-a', installationId: 'installation-a', custodianAccountId: 'alice' },
+        receiver: { machineId: 'machine-b', installationId: 'installation-b', custodianAccountId: 'alice' } } };
+    expect(await authorizeMachineRpcRequest(request, boundary, 'authenticated_home_socket')).toMatchObject({ ok: true });
+    for (const params of [
+      { t: 'workspace_file_download_v1', workingDirectory: '/work', path: 'notes.md', asZip: false },
+      { t: 'prompt_asset_download_v1', path: '/work/skill' },
+    ]) {
+      expect(await authorizeMachineRpcRequest({ ...request, params }, boundary, 'authenticated_home_socket'))
+        .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    }
+  });
   it('keeps workspace SCM calls detached and accepts only the separately stamped Session scope', async () => {
     for (const method of ['scm.diffSummary.generate', 'scm.diffSummary.result.read']) {
       expect(await authorizeMachineRpcRequest({ method: `machine-1:${method}`, params: { sessionId: 'selector' } })).toEqual({ ok: true });
@@ -1386,25 +1407,28 @@ describe('authorizeMachineRpcRequest', () => {
     })).resolves.toEqual({ ok: true });
   });
 
-  it('requires matching Session authorization for remote grant inventory and revocation', async () => {
-    for (const method of [
-      'session.permission.remote.grants.list',
-      'session.permission.remote.grants.revoke',
-    ]) {
-      await expect(authorizeMachineRpcRequest({
-        method: `sess_1:${method}`,
-        params: { sessionId: 'sess_1' },
-        authorization: undefined,
-      })).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
-      await expect(authorizeMachineRpcRequest({
-        method: `sess_1:${method}`,
-        params: { sessionId: 'sess_1' },
-        authorization: {
-          kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
-          sessionId: 'sess_1',
-        },
-      })).resolves.toEqual({ ok: true });
-    }
+  it.each([
+    'session.permission.remote.grants.list',
+    'session.permission.remote.grants.revoke',
+  ])('binds %s to the Session of the trusted owner channel', async (action) => {
+    const method = `sess_1:${action}`;
+    const authorization = resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'sess_1');
+    expect(authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1', authority: 'sessionOwner' });
+    await expect(authorizeMachineRpcRequest({
+      method,
+      params: { sessionId: 'sess_1' },
+      authorization: undefined,
+    })).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    await expect(authorizeMachineRpcRequest({
+      method,
+      params: { sessionId: 'sess_1' },
+      authorization: authorization ?? undefined,
+    })).resolves.toEqual({ ok: true });
+    await expect(authorizeMachineRpcRequest({
+      method,
+      params: { sessionId: 'sess_2' },
+      authorization: authorization ?? undefined,
+    })).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
   });
 
   it('rejects a Session Agent transition with no server-provided edit proof', async () => {
@@ -1570,6 +1594,7 @@ describe('authorizeMachineRpcRequest', () => {
         operationId: derivedRelId,
         sourceWorkspaceRefId: 'source-ref',
         targetMachineId: 'target-machine',
+        seedRequestKey: 'a'.repeat(64),
         contentPolicy,
       },
     })).resolves.toEqual({ success: true, transferId: derivedRelId });
@@ -1592,6 +1617,7 @@ describe('authorizeMachineRpcRequest', () => {
         operationId: deriveWorkspaceSyncRelationshipId('other-op'),
         sourceWorkspaceRefId: 'source-ref',
         targetMachineId: 'target-machine',
+        seedRequestKey: 'a'.repeat(64),
         contentPolicy,
       },
     })).rejects.toMatchObject({ code: 'peer_unavailable' });
@@ -1700,11 +1726,16 @@ describe('authorizeMachineRpcRequest', () => {
       },
     });
     expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, 'open-op')).toBe(true);
-    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, deriveWorkspaceSyncRelationshipId('open-op'))).toBe(false);
+    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, deriveWorkspaceSyncRelationshipId('other-op'))).toBe(false);
 
-    // A Project Open relationship prepare names the derived id on the signed
-    // target phase. Its reverse export must use that same transfer id.
+    // A Project Open relationship prepare is signed with the operation or with the link it makes.
+    // Its reverse export names the link in both cases, and no other target phase stands in for it.
     const relationshipId = deriveWorkspaceSyncRelationshipId('open-op');
+    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, relationshipId)).toBe(true);
+    const otherTarget = { ...openSeed.target, operationId: 'other-op' };
+    const otherSeed = WorkspaceSyncSeedRoutingV1Schema.parse({ ...openSeed, target: otherTarget,
+      sourceWriterTarget: { ...openSeed.sourceWriterTarget, target: { ...openTargetPhase, operationId: 'other-op' } } });
+    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, otherSeed, openSourceExec, relationshipId)).toBe(false);
     const relationshipTarget = { ...openSeed.target, operationId: relationshipId };
     const relationshipSeed = WorkspaceSyncSeedRoutingV1Schema.parse({ ...openSeed, target: relationshipTarget,
       sourceWriterTarget: { ...openSeed.sourceWriterTarget, target: { ...openTargetPhase, operationId: relationshipId } } });
@@ -1739,7 +1770,8 @@ describe('authorizeMachineRpcRequest', () => {
       callWorkspaceSeedExport: (descriptor, context) => openMachine.callWorkspaceSyncSeedExport({ ...descriptor, credentials,
         context: buildActionExecutorContextForRpc({ ...context, serverId: 'home' }) }),
     });
-    const seedRequest = { operationId: relationshipId, sourceMachineId: 'source-machine', sourceWorkspaceRefId: 'source-ref', contentPolicy };
+    const seedRequest = { operationId: relationshipId, sourceMachineId: 'source-machine', sourceWorkspaceRefId: 'source-ref',
+      seedRequestKey: 'a'.repeat(64), contentPolicy };
     const prepared = await prepareSeed(seedRequest);
     expect(prepared.transferId).toBe(relationshipId);
     expect(sendSeedRpc).toHaveBeenCalledWith(expect.objectContaining({

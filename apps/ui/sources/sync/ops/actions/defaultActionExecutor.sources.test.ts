@@ -18,7 +18,7 @@ import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
-import { createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { openMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -30,7 +30,7 @@ import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRe
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import { sealLegacySessionDataKeyEnvelopeFixtureV1 as encryptDataKeyForRecipientV0 } from '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture';
 import { MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
@@ -182,7 +182,8 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         }
         source = ProjectSourceV1Schema.parse({ ...source, ...input.patch, revision: source.revision + 1 });
         detail.environment.owner = source.owner!;
-        return { body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } };
+        return { body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true,
+            ...(encryptedMove && input.patch.owner ? { documentRecipientsAwaitingSignIn: [{ accountId: 'late-recipient', displayName: 'Alex' }] } : {}) } };
     } });
     answerMoveDefaults(serverId, source.id, source.revision);
     homes.answer(serverId, '/v1/deployments/environments', { select: (_raw, request) => {
@@ -235,20 +236,21 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         effects.push('machine-team');
         if (!input.level) throw new Error('Expected a whole-Machine grant');
         const grant = { machineId: input.machineId, principal: input.principal, level: input.level };
+        const readiness = options.failure === 'grant-pending' ? 'key_pending' : encryptedMove ? 'refused' : 'ready';
         if (encryptedMove) {
-            const audience: typeof machineAccess.grants[number]['audience'] = [{
+            const audience: typeof machineAccess.grants[number]['audience'] = [];
+            if (readiness === 'refused') audience.push({
                 accountId: 'plaintext-member', displayName: 'Plaintext member', readiness: 'refused',
                 reason: 'recipient_encryption_incompatible', canPrepareKeys: false,
-            }];
-            if (options.failure === 'grant-mixed') audience.push({
+            });
+            if (options.failure === 'grant-mixed' || readiness === 'key_pending') audience.push({
                 accountId: 'pending-member', displayName: 'Pending member', readiness: 'key_pending',
                 reason: 'recipient_key_pending', canPrepareKeys: true,
             });
-            savedTeamGrant = { ...grant, display: { name: 'Team' }, readiness: 'refused',
+            savedTeamGrant = { ...grant, display: { name: 'Team' }, readiness,
                 audience, removal: { losesAccessAccountIds: [] } };
         }
-        return { body: { kind: 'saved', grant, readiness: encryptedMove ? 'refused' : options.failure === 'grant-pending'
-            ? 'key_pending' : 'ready', canPrepareKeys: false } };
+        return { body: { kind: 'saved', grant, readiness, canPrepareKeys: false } };
     } });
     homes.answer(serverId, 'DELETE /v1/machines/machine-a/access', { select: () => {
         effects.push('machine-withdraw');
@@ -648,14 +650,19 @@ describe('Source admission through the default Account Action host', () => {
         } finally { accountContext.dispose(); }
     });
 
-    it('preserves the exact acknowledged Machine grant when recipient keys remain pending', async () => {
-        const scenario = await openMoveScenario({ failure: 'grant-pending', reviewPolicy: 'waived' });
-        const result = await executeReviewedMove(scenario.input, async () => true);
-        expect(scenario.effects).toEqual(['machine-team']);
-        expect(result).toMatchObject({ ok: true, result: { kind: 'partial', failure: { errorCode: 'recipient_key_pending' }, resourceEffects: {
-            machineGrants: [{ machineId: 'machine-a', principal: { kind: 'team', teamId: 'team' }, level: 'admin', readiness: 'key_pending' }],
-            secretCopies: [], bindings: [], renewedTokenIds: [], renewedTriggers: [],
-        } } });
+    it('moves an encrypted deployment when the Machine grant only owes recipient keys', async () => {
+        const scenario = await openMoveScenario({ mode: 'e2ee', scopedRequire: true, failure: 'grant-pending' });
+        const result = await executeReviewedMove(scenario.input, async () => true, {
+            presentReissuedApiToken: async () => true,
+        });
+        expect(result).toMatchObject({ ok: true, result: { kind: 'completed',
+            source: { owner: { kind: 'team', teamId: 'team' } },
+            resourceEffects: {
+                machineGrants: [{ machineId: 'machine-a', principal: { kind: 'team', teamId: 'team' }, level: 'admin', readiness: 'key_pending' }],
+            },
+        } });
+        expect(scenario.effects).toContain('source-audience');
+        expect(scenario.effects).not.toContain('machine-withdraw');
     });
 
     it('holds an encrypted transfer when another Team member still needs keys', async () => {
@@ -716,7 +723,8 @@ describe('Source admission through the default Account Action host', () => {
             kind: result.ok && typeof result.result === 'object' && result.result !== null && 'kind' in result.result ? result.result.kind : null,
             effects: scenario.effects })).toBe(1);
         if (mode === 'e2ee') expect(result, JSON.stringify({ result, effects: scenario.effects })).toMatchObject({
-            ok: true, result: { resourceEffects: { machineGrants: [{ readiness: 'refused' }] } },
+            ok: true, result: { documentRecipientsAwaitingSignIn: [{ accountId: 'late-recipient', displayName: 'Alex' }],
+                resourceEffects: { machineGrants: [{ readiness: 'refused' }] } },
         });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'completed', source: { owner: { kind: 'team', teamId: 'team' } },
             resourceEffects: { machineGrants: [{ machineId: 'machine-a', principal: { kind: 'team', teamId: 'team' }, readiness: mode === 'e2ee' ? 'refused' : 'ready' }],
@@ -850,15 +858,15 @@ describe('Source admission through the default Account Action host', () => {
         expect(homes.requestsFor('/v1/actions/deployments.bindings.set')).toHaveLength(1);
     });
 
-    it.each(['move-documents-unavailable', 'token-unknown', 'grant-pending'] as const)('preserves old grants and the last proved Source after %s', async failure => {
+    it.each(['move-documents-unavailable', 'token-unknown'] as const)('preserves old grants and the last proved Source after %s', async failure => {
         const scenario = await openMoveScenario({ failure });
         const result = await executeReviewedMove(scenario.input, async () => true, {
             presentReissuedApiToken: async () => true,
         });
         expect(result).toMatchObject({ ok: true, result: { kind: failure === 'token-unknown' ? 'outcome_unknown' : 'partial',
             source: { owner: failure === 'token-unknown' ? { kind: 'team', teamId: 'team' } : { kind: 'account', accountId: 'account-owner' } },
-            resourceEffects: { secretCopies: failure === 'grant-pending' ? [] : [{ ref: expect.any(String), resourceRevision: 1 }],
-                bindings: failure === 'grant-pending' ? [] : [{ environmentId: scenario.detail.environment.id, revision: 2 }],
+            resourceEffects: { secretCopies: [{ ref: expect.any(String), resourceRevision: 1 }],
+                bindings: [{ environmentId: scenario.detail.environment.id, revision: 2 }],
                 renewedTokenIds: failure === 'token-unknown' ? [expect.any(String)] : [], renewedTriggers: [] },
         } });
         if (failure === 'move-documents-unavailable') expect(result).toMatchObject({ ok: true, result: {
@@ -866,7 +874,6 @@ describe('Source admission through the default Account Action host', () => {
         } });
         expect(scenario.effects).not.toContain('machine-withdraw');
         expect(scenario.effects).not.toContain('source-audience');
-        if (failure === 'grant-pending') expect(scenario.effects).toEqual(['machine-team']);
         if (failure === 'token-unknown') {
             expect(scenario.effects.filter(effect => effect.startsWith('token-'))).toEqual(['token-root-create', 'token-child-create']);
             expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(true);
@@ -1116,6 +1123,9 @@ describe('Source admission through the default Account Action host', () => {
             return { body: { ok: true, source, canManage: true } };
         } });
         answerMoveMachine(serverId, 'machine-a');
+        homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: createPlainMachineRowFixture({
+            id: 'machine-a', accountId: 'account-owner',
+        }) } });
         homes.answer(serverId, 'PUT /v1/machines/machine-a/access', { select: raw => {
             const input = MachineAccessGrantSetInputV1Schema.parse({ serverId, machineId: 'machine-a',
                 ...(raw && typeof raw === 'object' ? raw : {}) });

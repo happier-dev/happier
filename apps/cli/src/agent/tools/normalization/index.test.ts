@@ -2,6 +2,7 @@ import { toolNormalizationSource } from './fixtures.v1.testkit';
 import { describe, expect, it } from 'vitest';
 
 import { canonicalizeToolNameV2, normalizeToolCallV2, normalizeToolResultV2 } from './index';
+import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { resolveCodeBuddyAcpToolName } from '../../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
 import { buildAcpToolNameResolverInput } from '../../acp/toolCalls/toolNameResolverInput';
 import { buildTurnChangeSetDiffInput } from '../diff/buildTurnChangeSetDiffInput';
@@ -133,6 +134,35 @@ describe('canonicalizeToolNameV2', () => {
 });
 
 describe('normalizeToolCallV2', () => {
+  it('keeps Saved Secret values out of the transcript for an Action name surrounded by spaces', () => {
+    const source = toolNormalizationSource('acp', 'fixture');
+    const value = 'fixture-value-for-transcript-redaction';
+    const { normalizedBody } = prepareAcpTranscriptDispatch({ source, provider: 'fixture',
+      body: { type: 'tool-call', name: 'mcp__happier__action_execute', callId: 'secret-call', id: 'secret-message',
+        input: { actionId: '  secrets.create  ', input: { name: 'Fixture secret', kind: 'token', value } } },
+      toolCallCanonicalNameByProviderAndId: new Map(), permissionToolCallRawInputByProviderAndId: new Map(),
+      toolCallInputByProviderAndId: new Map(),
+    });
+    expect(normalizedBody).toMatchObject({
+      type: 'tool-call', input: { actionId: 'secrets.create', input: { name: 'Fixture secret', kind: 'token' } },
+    });
+    expect(JSON.stringify(normalizedBody)).not.toContain(value);
+  });
+
+  it('recognizes the Action receipt from normalized Bash and ignores unrelated Bash output', () => {
+    const source = toolNormalizationSource('acp', 'fixture');
+    const bridged = normalizeToolCallV2({ source, toolName: 'Bash', rawInput: {
+      command: `happier tools call --agent-bridge --source happier --tool action_execute --args-json '{"actionId":"session.stop"}' --json`,
+    } });
+    const ordinary = normalizeToolCallV2({ source, toolName: 'Bash', rawInput: { command: 'cat receipt.json' } });
+    const result = { stdout: JSON.stringify({ v: 1, ok: false, kind: 'tools_call', error: {
+      code: 'action_interception_rejected', message: 'Refused',
+    } }), exit_code: 1 };
+    expect(bridged.canonicalToolName).toBe('action_execute');
+    expect(readHappierActionToolFailure(ordinary.canonicalToolName, ordinary.input, result)).toBeNull();
+    expect(readHappierActionToolFailure(bridged.canonicalToolName, bridged.input, result))
+      .toMatchObject({ code: 'action_interception_rejected', outcome: 'refused' });
+  });
   it('keeps edit entries non-empty when file path is provided at the tool-call level', () => {
     const normalized = normalizeToolCallV2({
       source: toolNormalizationSource('acp', 'example-provider'),

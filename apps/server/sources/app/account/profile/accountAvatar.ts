@@ -22,6 +22,7 @@ import { afterTx, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { randomKey } from "@/utils/keys/randomKey";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
+import { log } from "@/utils/logging/log";
 
 export type AccountAvatarError = AccountAvatarUpdateErrorV1["error"];
 
@@ -35,7 +36,7 @@ export type AccountAvatarMutationResult =
  */
 export type PreparedAccountAvatarBootstrap = Readonly<{
     persistIfMissingInTx: (tx: Tx) => Promise<void>;
-    discardAfterCommitInTx: (tx: Tx) => void;
+    discardUncommitted: () => Promise<void>;
 }>;
 
 /**
@@ -56,19 +57,15 @@ function readStoredAvatarPath(avatar: unknown): string | null {
     return typeof path === "string" && path.length > 0 ? path : null;
 }
 
+/** The inventory row goes only after its file, so Account erasure still finds a file that could not be deleted. */
 async function deleteOwnedAvatarObject(accountId: string, path: string): Promise<void> {
     if (!isAccountAvatarObjectPath(accountId, path)) return;
     try {
         await deletePublicFile(path);
+        await db.uploadedFile.deleteMany({ where: { accountId, path } });
     } catch {
-        // Cleanup never replaces a committed mutation or primary error.
+        log({ module: "account-avatar", level: "warn" }, "Could not delete the owned avatar file");
     }
-}
-
-function discardPreparedAccountAvatarAfterCommit(tx: Tx, accountId: string, path: string): void {
-    afterTx(tx, () => {
-        void deleteOwnedAvatarObject(accountId, path);
-    });
 }
 
 function processAccountAvatar(bytes: Buffer, expectedSourceMimeType?: AccountAvatarSourceV1["mimeType"]) {
@@ -107,7 +104,12 @@ export async function prepareAccountAvatarBootstrap(input: Readonly<{
     if (!processed.ok) return null;
 
     const path = `${accountAvatarObjectPrefix(input.accountId)}${randomKey("avatar")}.${processed.image.extension}`;
-    await writePublicFile(path, processed.image.bytes);
+    try {
+        await writePublicFile(path, processed.image.bytes);
+    } catch (error) {
+        await deleteOwnedAvatarObject(input.accountId, path);
+        throw error;
+    }
     const avatar: ImageRef = {
         path,
         width: processed.image.width,
@@ -115,16 +117,15 @@ export async function prepareAccountAvatarBootstrap(input: Readonly<{
         thumbhash: processed.image.thumbhash,
     };
 
+    let mayHavePersisted = false;
+    let committed = false;
     return {
         persistIfMissingInTx: async (tx) => {
             const current = await tx.account.findUniqueOrThrow({
                 where: { id: input.accountId },
                 select: { avatar: true },
             });
-            if (current.avatar !== null) {
-                discardPreparedAccountAvatarAfterCommit(tx, input.accountId, path);
-                return;
-            }
+            if (current.avatar !== null) return;
             await tx.uploadedFile.create({
                 data: {
                     accountId: input.accountId,
@@ -141,8 +142,26 @@ export async function prepareAccountAvatarBootstrap(input: Readonly<{
                 data: { avatar },
                 select: { id: true },
             });
+            mayHavePersisted = true;
+            afterTx(tx, () => { committed = true; });
         },
-        discardAfterCommitInTx: (tx) => discardPreparedAccountAvatarAfterCommit(tx, input.accountId, path),
+        discardUncommitted: async () => {
+            if (committed) return;
+            if (mayHavePersisted) {
+                // A failed commit acknowledgment can leave a committed inventory row.
+                try {
+                    const owned = await db.uploadedFile.findUnique({
+                        where: { accountId_path: { accountId: input.accountId, path } },
+                        select: { id: true },
+                    });
+                    if (owned) return;
+                } catch {
+                    log({ module: "account-avatar", level: "warn" }, "Could not verify the prepared avatar inventory");
+                    return;
+                }
+            }
+            await deleteOwnedAvatarObject(input.accountId, path);
+        },
     };
 }
 
@@ -203,9 +222,6 @@ export async function setAccountAvatar(input: Readonly<{
                 const previousPath = readStoredAvatarPath(current.avatar);
                 if (previousPath && previousPath !== path && isAccountAvatarObjectPath(input.accountId, previousPath)) {
                     displacedPath = previousPath;
-                    await publicationTx.uploadedFile.deleteMany({
-                        where: { accountId: input.accountId, path: previousPath },
-                    });
                 }
                 await publicationTx.uploadedFile.create({
                     data: {
@@ -280,9 +296,6 @@ export async function removeAccountAvatar(input: Readonly<{
             const previousPath = readStoredAvatarPath(current.avatar);
             if (previousPath && isAccountAvatarObjectPath(input.accountId, previousPath)) {
                 displacedPath = previousPath;
-                await publicationTx.uploadedFile.deleteMany({
-                    where: { accountId: input.accountId, path: previousPath },
-                });
             }
             await publicationTx.account.update({
                 where: { id: input.accountId },

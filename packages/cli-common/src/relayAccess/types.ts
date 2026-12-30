@@ -51,7 +51,7 @@ export type RelayAccessExecutionContext = Readonly<{
     resolveCommandOnPath?: ResolveRelayAccessCommandOnPath;
     readNetworkInterfaces?: NonNullable<Parameters<typeof runTailscaleStatusJson>[1]>['readNetworkInterfaces'];
     platform?: NodeJS.Platform;
-    route?: Readonly<{ ownerId: string; hostname: string; httpsPort: number; path: string; upstream: string }>;
+    route?: Readonly<{ ownerId?: string; hostname: string; httpsPort: number; path: string; upstream: string }>;
 }>;
 
 export type RelayAccessDeadlineV1 = Readonly<{

@@ -88,6 +88,26 @@ function operation(overrides: Partial<ActionOperationSnapshotV1> = {}): ActionOp
 }
 
 describe('action operation store', () => {
+    it('keeps scheduled Workflow children out of the Inbox list and count on reload', () => {
+        const failed = operation({ actionId: 'execution.run.start', state: 'failed', settledAt: 200,
+            scope: { accountId: 'account-a', machineId: 'machine-a' }, error: { errorCode: 'agent_stopped_with_error', error: 'Agent stopped' } });
+        const scheduled = { ...failed, operationId: 'scheduled-child', originRunId: 'scheduled-parent' };
+        const operations = [scheduled,
+            { ...failed, operationId: 'handled-child', originRunId: 'handled-parent' },
+            { ...failed, operationId: 'manual-child' },
+            { ...failed, operationId: 'direct-run', scope: { ...failed.scope, machineId: 'machine-b' } },
+            { ...failed, operationId: 'other-action', actionId: 'machines.setup.apply', originRunId: 'setup-run' },
+        ];
+        const store = createActionOperationStore();
+        merge(store, operations.map(projectActionOperationListSnapshotV1));
+        const selectors = createActionOperationSelectors();
+        const snapshot = store.getSnapshot();
+        expect(selectors.selectInbox(snapshot).map(entry => entry.operation.snapshot.operationId).sort())
+            .toEqual(['direct-run', 'manual-child', 'other-action']);
+        expect(selectors.selectInboxSummary(snapshot)).toEqual({ count: 3, hasAttention: true });
+        expect(selectors.selectById(snapshot, operationAddress(scheduled.operationId))?.snapshot).toEqual(scheduled);
+    });
+
     it.each(['succeeded', 'failed', 'cancelled'] as const)(
         'publishes a complete %s snapshot at the summary revision and never downgrades it to a later summary', state => {
             const store = createActionOperationStore();
@@ -1250,6 +1270,29 @@ describe('Inbox work items', () => {
         expect(selectors.selectInbox(store.getSnapshot())).toBe(inbox);
         expect(selectors.selectFailedAttempts(store.getSnapshot(), operationAddress('first')).map(attempt => attempt.snapshot.operationId))
             .toEqual(['third', 'second', 'first']);
+    });
+
+    it('groups Project Script retries while leaving another Script in the Inbox', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const workspace: WorkspaceAddressV1 = { serverId: SERVER_ID, machineId: 'machine-a', workspaceId: 'workspace', rootPath: '/repo' };
+        const script = (id: string, name: string, settledAt: number) => failure(id, settledAt, {
+            actionId: 'projects.script.run',
+            domainRef: { kind: 'projectCommand', purpose: 'script', serverId: SERVER_ID, machineId: 'machine-a',
+                workspaceRefId: 'workspace', cwd: '/repo', sourceWorkspace: workspace,
+                script: { name, source: { kind: 'command', command: name } } },
+        });
+        const rows = () => selectors.selectInbox(store.getSnapshot())
+            .map(entry => [entry.operation.snapshot.operationId, entry.attempts?.length]);
+        merge(store, [script('build-first', 'build', 200), script('lint', 'lint', 300), script('build-retry', 'build', 400)]);
+        expect(rows()).toEqual([['build-retry', 2], ['lint', 1]]);
+        expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(2);
+
+        for (const attempt of selectors.selectFailedAttempts(store.getSnapshot(), operationAddress('build-retry'))) {
+            store.dismissOperation(operationAddress(attempt.snapshot.operationId));
+        }
+        expect(rows()).toEqual([['lint', 1]]);
+        expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(1);
     });
 
     it('keeps one row per deployed Environment, until a later deploy of that Environment succeeds', () => {

@@ -82,6 +82,10 @@ export type NormalizedLocalServiceInventoryEntry = Readonly<{
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;
 
+export type NormalizedSessionBackgroundProgram = SessionBackgroundProgramV1 & Readonly<{
+    startedAtEpochMs?: number;
+}>;
+
 export type NormalizedLocalServiceInventorySnapshot = Readonly<{
     v: 1;
     machineId: string;
@@ -89,7 +93,7 @@ export type NormalizedLocalServiceInventorySnapshot = Readonly<{
     previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly NormalizedLocalServiceInventoryEntry[];
-    backgroundPrograms?: readonly SessionBackgroundProgramV1[];
+    backgroundPrograms?: readonly NormalizedSessionBackgroundProgram[];
     recordedProgramFailures?: readonly DaemonTerminalListEntryV1[];
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;
@@ -97,7 +101,7 @@ export type NormalizedLocalServiceInventorySnapshot = Readonly<{
 function classifyAddress(host: string): NormalizedLocalServiceInventoryEntry['address'] {
     const normalized = host.toLowerCase();
     const family = normalized.includes(':') ? 'ipv6' : /^\d+\.\d+\.\d+\.\d+$/.test(normalized) ? 'ipv4' : 'unknown';
-    if (normalized === '127.0.0.1' || normalized.startsWith('127.') || normalized === '::1' || normalized === 'localhost') {
+    if (isLiteralLoopbackHostname(normalized)) {
         return { kind: 'loopback', host, family };
     }
     if (normalized === '0.0.0.0' || normalized === '::' || normalized === '*') {

@@ -1,11 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import axios from 'axios';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  accountSettingsParse,
   assertConnectedAccountOperationTransportV1,
+  sealSavedSecretResourceStoredContentV1,
   PluginConnectedAccountDescriptorContributionV2Schema,
 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountRevokeResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
+import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { registerMachineConnectedAccountRpcHandlers } from '@/api/machine/rpcHandlers.connectedAccounts';
@@ -14,9 +21,19 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { createAccountSettingsConnectedAccountSecrets } from './qualifiedConnectedAccountDaemonPersistence';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { scheduleRevokedConnectedAccountHomeCleanup } from '../startDaemon';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { ConnectedServiceGroupHomeCleanupScheduler } from './homes/ConnectedServiceGroupHomeCleanupScheduler';
+import { resolveConnectedServiceAccountHomesDir } from './homes/resolveConnectedServiceHomeDir';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -115,7 +132,7 @@ const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
 });
 
 describe('ConnectedAccountDaemonRuntime control facade', () => {
-  it.each(['manual', 'oauth', 'device', 'cancelledManual', 'cancelledOAuthCreate', 'invalidMode', 'configurationFailure', 'disposedDuringAdmission'] as const)('retains the admitted %s callback and state through successor publication, then releases it at cleanup', async (scenario) => {
+  it.each(['manual', 'oauth', 'device', 'cancelledManual', 'selectedSecret', 'unavailableSecret', 'cancelledOAuthCreate', 'invalidMode', 'configurationFailure', 'disposedDuringAdmission'] as const)('retains the admitted %s callback and state through successor publication, then releases it at cleanup', async (scenario) => {
     const authentication = scenario === 'oauth' || scenario === 'cancelledOAuthCreate' ? 'oauth' : scenario === 'device' ? 'device' : 'manual';
     let now = 1_000;
     let oldDisposed = false;
@@ -127,16 +144,53 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     const configurationGate = new Promise<void>((resolve) => { releaseConfiguration = resolve; });
     let transactionCreateEntered = false;
     let transactionClosed = false;
+    const usesSelectedSecret = scenario === 'selectedSecret' || scenario === 'unavailableSecret';
+    const resourceId = 'selected-key';
+    const selectedSecret = `happier:shared-secret:v1:${resourceId}`;
+    let acquisitions = 0;
+    const acquire = vi.fn(async () => scenario === 'unavailableSecret' || ++acquisitions > 1
+      ? { ok: false as const, code: 'authentication_required' as const, repair: 'unlock' as const }
+      : { ok: true as const, value: 'original-secret' });
+    let selectedSecretReader: ConnectedAccountDaemonPersistence['configuration']['secrets'] | undefined;
+    if (usesSelectedSecret) {
+      const fixture = await createSecretSourceHostFixture({ runtime: { acquire } });
+      onTestFinished(() => fixture.dispose());
+      const actor = 'requester';
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: actor })).toString('base64url')}.signature`;
+      const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const operationContext = createInvocationSavedSecretOperationContextV1({
+        credentials: { token, encryption: null }, serverHttpBaseUrl: 'http://127.0.0.1:1',
+        isCurrent: async () => true, secretSources: fixture.host,
+        snapshot: { scopeKey: expectedScopeKey, source: 'network', settings: accountSettingsParse({}),
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] },
+      });
+      const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        expect(new URL(String(url)).pathname).toBe(SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1);
+        return { status: 200, data: { resources: [{
+          resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+          entry: { ref: selectedSecret, source: 'shared_resource', relationship: 'owner',
+            name: 'Selected token', kind: 'token', ownerAccountId: actor, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+            content: { v: 2, name: 'Selected token', kind: 'token', source: { kind: 'external',
+              contribution: fixture.contribution, account: 'stand-in', reference: 'op://vault/item/token' } } }),
+        }] } };
+      });
+      onTestFinished(() => { home.mockRestore(); operationContext.withdrawCatalog(); });
+      selectedSecretReader = createAccountSettingsConnectedAccountSecrets({ expectedScopeKey, operationContext });
+    }
     const createRegistry = (successor: boolean) => {
       const identity = { ...runtimeIdentity, occurrenceId: createPluginRuntimeOccurrenceId(service.pluginId) };
       let current = true;
       const authenticationMode = authentication === 'manual'
-        ? { id: authentication, kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: successor ? 'apiKey' : 'token', title: 'Secret', schema: { type: 'string' }, secret: true }] }
+        ? { id: authentication, kind: 'manual', outcomeReconciliation: 'none',
+          ...(usesSelectedSecret && !successor ? { credentialFieldKeys: { token: 'token' } } : {}), fields: [{ id: successor ? 'apiKey' : 'token', title: 'Secret', schema: { type: 'string' }, secret: true }] }
         : { id: authentication, kind: authentication === 'oauth' ? 'oauthAuthorizationCode' : 'oauthDeviceCode', outcomeReconciliation: 'none', ...(authentication === 'oauth' ? { pkce: 'required', callbackUrl: 'http://127.0.0.1/callback' } : {}) };
       const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: service.localId, title: 'Work', authentication: { defaultModeId: authentication, modes: [{ ...authenticationMode,
         ...(['configurationFailure', 'disposedDuringAdmission'].includes(scenario) ? { configuration: { scope: 'service', changeBehavior: 'refresh', fields: [{ id: 'endpoint', title: 'Endpoint', schema: { type: 'string' }, required: true }] } } : {}),
       }] } });
-      const complete: Extract<Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'][string], { kind: 'manual' }>['complete'] = async (_input, context) => {
+      const complete: Extract<Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'][string], { kind: 'manual' }>['complete'] = async (input, context) => {
+        if (scenario === 'selectedSecret') expect(input.fields).toEqual({ token: 'original-secret' });
         if (successor) return { status: 'rejected', diagnostic: { code: 'successor_entered', severity: 'error' } };
         if (scenario === 'cancelledManual') {
           callbackEntered = true;
@@ -197,7 +251,9 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
             return { revision: 'config-1', values: { endpoint: 'https://provider.example' }, secretRefs: {} };
           }
           return null;
-        }, replace: async () => ({ status: 'conflict' }), destroyAttempt: async () => {}, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
+        }, replace: async () => ({ status: 'conflict' }), destroyAttempt: async () => {}, secrets: selectedSecretReader ?? {
+          admit: async () => {}, has: async () => false, read: async () => null,
+        } },
         attempts: {
           attemptAddresses: createAttemptAddresses(() => now),
           accounts: { readExact: async () => null },
@@ -268,11 +324,19 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       expect(oldDisposed).toBe(false);
       now = 6_000;
       const result = await daemon.execute(authentication === 'manual'
-        ? { operation: 'submitManual', attemptId: 'attempt-custody', fields: { token: 'original-secret' } }
+        ? { operation: 'submitManual', attemptId: 'attempt-custody',
+          ...(usesSelectedSecret ? { fields: {}, selectedSecrets: { token: { ref: selectedSecret, resourceRevision: 1 } } }
+            : { fields: { token: 'original-secret' } }) }
         : authentication === 'oauth'
           ? { operation: 'completeOAuth', attemptId: 'attempt-custody', completion: { callbackUrl: 'http://127.0.0.1/callback', state: 'oauth-state', code: 'code' } }
           : { operation: 'pollDevice', attemptId: 'attempt-custody' });
+      if (scenario === 'unavailableSecret') {
+        expect(result).toMatchObject({ status: 'unavailable', code: 'secret_missing' });
+        expect(acquire).toHaveBeenCalledOnce();
+        return;
+      }
       expect(result).toMatchObject({ status: 'connected', account: { service, accountId: 'account-custody' } });
+      if (scenario === 'selectedSecret') expect(acquire).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(oldDisposed).toBe(true));
       await expect(daemon.execute({ operation: 'read', attemptId: 'attempt-custody' })).resolves.toEqual(result);
       await expect(daemon.execute({ operation: 'reconcile', attemptId: 'attempt-custody' })).resolves.toEqual(result);
@@ -562,6 +626,14 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     });
     const deleteConnectedServiceCredentialRevisioned =
       vi.fn(async () => undefined);
+    const activeServerDir = await createTempDir('happier-legacy-account-cleanup-');
+    onTestFinished(async () => { await removeTempDir(activeServerDir); });
+    const home = resolveConnectedServiceAccountHomesDir({
+      activeServerDir, serviceId: buildQualifiedPluginContributionKey(legacyService), profileId: legacyAccount.accountId,
+    });
+    await mkdir(dirname(home), { recursive: true });
+    await writeFile(home, 'unavailable-directory');
+    const cleanupScheduler = new ConnectedServiceGroupHomeCleanupScheduler({ activeServerDir, hasLiveTarget: () => false });
     const invokeWithReceipt = vi.fn();
     const daemon = createConnectedAccountDaemonRuntime({
       reloadController: {} as PluginReloadController,
@@ -603,6 +675,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         >,
         resolveV4Support: () => 'absent',
         resolveRemovalReviewSupport: () => 'absent',
+        cleanupAccountHomes: account => scheduleRevokedConnectedAccountHomeCleanup(cleanupScheduler, account),
         legacyCredentialApi: {
           getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
           getConnectedServiceCredentialPlain: vi.fn(async () => ({
@@ -651,10 +724,19 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       cleanupGroupReferences: true,
     });
     expect(invokeWithReceipt).not.toHaveBeenCalled();
+    await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).rejects.toMatchObject({ code: 'ENOTDIR' });
+    await unlink(home);
+    await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).resolves.toEqual([{ cleaned: true, path: home }]);
+    await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).resolves.toEqual([]);
+    expect(deleteConnectedServiceCredentialRevisioned).toHaveBeenCalledOnce();
   });
 
   it('returns the committed revocation when the caller aborts inside credential deletion', async () => {
     const controller = new AbortController();
+    const manual = createManualTokenConnectedAccount({
+      name: 'Acme', keyDescription: 'an Acme key', codePrefix: 'acme', headers: [],
+      probe: { async verify() { throw new Error('Revocation does not probe the vendor'); } },
+    });
     const deleteCredential = vi.fn(async () => {
       controller.abort();
       return { success: true as const };
@@ -707,7 +789,8 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         token: 'token-1',
         establishedRuntimeOwner: {
           invokeWithReceipt: vi.fn(async () => ({
-            result: { status: 'remoteUnsupported' as const },
+            // The stand-in host invokes the actual SDK callback at the vendor port.
+            result: await manual.runtime.revoke({ signal: controller.signal } as Parameters<typeof manual.runtime.revoke>[0]),
             basis: {
               credentialRevision: 'credential-1',
               credentialConfigurationRevision: 'configuration-1',
@@ -731,14 +814,16 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       },
     });
 
-    await expect(runtime.control({
+    const reply = await runtime.control({
       operation: 'revokeAccount',
       account,
       cleanupGroupReferences: true,
-    }, { signal: controller.signal })).resolves.toEqual({
+    }, { signal: controller.signal });
+    expect(ConnectedAccountRevokeResponseV1Schema.parse(reply)).toEqual({
       status: 'revoked',
       account,
       remoteStatus: 'remoteUnsupported',
+      revocationInstruction: 'Revoke this key in the Acme dashboard.',
     });
     expect(deleteCredential).toHaveBeenCalledOnce();
   });
@@ -1215,16 +1300,50 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       configurationRevision: null,
       scopes: [],
     }]);
-    await expect(runtime.control({
-      operation: 'replaceConfiguration',
-      target: { kind: 'account', account: otherModeAccount },
-      expectedRevision: 'account-configuration-1',
-      values: { tenant: 'new-tenant' },
-      secretValues: {},
-    })).resolves.toMatchObject({
-      status: 'configurationCommitted',
-      configuration: { revision: 'configuration-4' },
+    const machineId = 'installed-machine';
+    const installationId = 'installed-revision';
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'dataKey', logger: () => {} });
+    registerMachineConnectedAccountRpcHandlers({ machineId, rpcHandlerManager: rpc, getRuntime: () => runtime });
+    const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(readSignedHomeAuthorizationHttpError(403,
+      { error: 'action_forbidden', authorizationRefusal: 'verification_purpose' }, `/v1/machines/${machineId}`));
+    const transport = createCliMachineActionTransport({
+      credentials: { token: 'installed-credential', encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'home', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.invalid',
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      machineActionDirectTargetTransport: { machineId, invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
     });
+    const targetMachine = { kind: 'machine' as const, machineId };
+    const exactAccount = { kind: 'account' as const, account: otherModeAccount };
+    const callSigned = (actionId: string, command: Readonly<Record<string, unknown>>, actorAccountId = 'owner') => {
+      const machineAdmission = { actorAccountId, custodianAccountId: 'owner', machineId, installationId,
+        role: 'manage' as const, encryptionMode: 'e2ee' as const };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'receiving-admission',
+        binding: { accountId: actorAccountId, custodianAccountId: 'owner', principalId: 'principal', credentialId: 'credential',
+          grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'e2ee', machineId, installationId, actionId,
+          requestId: 'configuration-request', target: targetMachine, serverIdentityId: 'home-identity',
+          requestEnvelopeDigest: 'a'.repeat(43) } });
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home', actionRequestId: 'configuration-request',
+        machineAdmission, externalActionExecutionAuthorization: authorization, externalActionTarget: targetMachine } satisfies RpcActionExecutorContext;
+      return transport.callMachineAction({ machineId, serverId: 'home', method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+        effectActionId: actionId, request: { v: 1, machineId, command }, context, exactMachine: true });
+    };
+    const replaceAccount = { operation: 'replaceConfiguration', target: exactAccount,
+      expectedRevision: 'account-configuration-1', values: { tenant: 'new-tenant' }, secretValues: {} };
+    try {
+      await expect(callSigned('connectedServices.configuration.replace', replaceAccount, 'another-person'))
+        .rejects.toMatchObject({ code: 'action_forbidden' });
+      await expect(callSigned('connectedServices.configuration.get', replaceAccount))
+        .rejects.toMatchObject({ code: 'action_forbidden' });
+      await expect(callSigned('connectedServices.configuration.replace', replaceAccount)).resolves.toMatchObject({
+        status: 'configurationCommitted', target: exactAccount, configuration: { revision: 'configuration-4' },
+      });
+      await expect(callSigned('connectedServices.configuration.get', { operation: 'readConfiguration', target: exactAccount }))
+        .resolves.toMatchObject({ status: 'configuration', target: exactAccount,
+          configuration: { revision: 'configuration-4', values: { tenant: 'new-tenant' } } });
+    } finally {
+      home.mockRestore();
+    }
     expect(applyConfigurationConsequence).toHaveBeenLastCalledWith({
       account: otherModeAccount,
       authenticationModeId: 'account-oauth',

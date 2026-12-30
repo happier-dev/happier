@@ -153,6 +153,8 @@ export type ClaudeWorkflowHeadlinePublisher = (
   bundle: SessionActivityHeadlineBundleV1,
 ) => Promise<void>;
 
+type ClaudeWorkflowStartupHeadlines = Readonly<{ workflow?: unknown; agentActivity?: unknown }>;
+
 export type ClaudeUnifiedWorkflowRuntime = Readonly<{
   /** Observe one raw transcript value (same raw channel as the goal source). Non-workflow noise ignored. */
   observeTranscriptMessage(
@@ -161,6 +163,8 @@ export type ClaudeUnifiedWorkflowRuntime = Readonly<{
   ): WorkflowActivityObservation;
   /** Workflow-owned subagent tool-use ids — the CWF4 hook to suppress duplicate work-state rows. */
   getWorkflowOwnedAgentToolUseIds(): ReadonlySet<string>;
+  /** Give transcript replay time to recover activity after an observed new program start. */
+  scheduleStartupReconciliation(headlines: ClaudeWorkflowStartupHeadlines): void;
   /** Terminate persisted non-terminal runs that this fresh runtime did not replay live. */
   reconcileStartupInterruptedRuns(candidates: readonly WorkflowInterruptedRunSeed[]): Promise<void>;
   /**
@@ -190,16 +194,6 @@ export function createClaudeUnifiedWorkflowRuntime(params: Readonly<{
   publishHeadlines: ClaudeWorkflowHeadlinePublisher;
   /** Optional host transcript file follower, used for Claude Workflow sidecar journals. */
   fileFollow?: Pick<AgentTranscriptFileFollowService, 'follow'>;
-  /** Persisted headline from the session snapshot that created this fresh runtime. */
-  initialWorkflowActivityHeadline?: unknown;
-  /**
-   * The agent-scoped half of that same persisted pointer.
-   *
-   * Both keys are written in one metadata update, so they can never disagree about what exists. Only
-   * this one names the agents: the workflow headline carries counts, and a crash-residue run
-   * reconciled from counts alone can put no agent back on the roster.
-   */
-  initialAgentActivityHeadline?: unknown;
   /** Feed exact Workflow membership changes into the runtime's existing provider-activity ledger. */
   onProviderTaskActivity?: (activity: ClaudeProviderTaskActivity) => Promise<void> | void;
   /** Grace for transcript replay to re-observe a genuinely resumed persisted run. */
@@ -346,86 +340,88 @@ export function createClaudeUnifiedWorkflowRuntime(params: Readonly<{
     logError: params.logError,
   });
 
-  const parsedStartupHeadline = SessionWorkflowActivityHeadlineV1Schema.safeParse(
-    params.initialWorkflowActivityHeadline,
-  );
-  /**
-   * The agents the previous process published as still running, indexed by the run they belong to.
-   *
-   * Read through `parseAgentActivityEntryId` rather than by splitting the id here: the id owner
-   * percent-escapes its components precisely because a real agent id IS `workflow-agent:1`, so a
-   * local split would read one agent back as a different one and either merge two rows or invent a
-   * third. A terminal entry is skipped — its ending is already published and is better evidence
-   * than a sweep.
-   */
-  const parsedAgentHeadline = SessionAgentActivityHeadlineV1Schema.safeParse(
-    params.initialAgentActivityHeadline,
-  );
-  const orphanAgentsByRunId = new Map<string, WorkflowInterruptedAgentSeed[]>();
-  if (parsedAgentHeadline.success) {
-    for (const entry of parsedAgentHeadline.data.activeEntries) {
-      if (entry.kind !== 'workflow_agent') continue;
-      if (isTerminalAgentActivityStatus(entry.status)) continue;
-      const ref = parseAgentActivityEntryId(entry.entryId);
-      if (ref?.kind !== 'workflow_agent') continue;
-      const orphans = orphanAgentsByRunId.get(ref.runId) ?? [];
-      orphans.push({
-        agentId: ref.agentId,
-        title: entry.title,
-        updatedAt: entry.updatedAt,
-        ...(entry.startedAt !== undefined ? { startedAt: entry.startedAt } : {}),
-        ...(entry.sidechainId !== undefined ? { sidechainId: entry.sidechainId } : {}),
-      });
-      orphanAgentsByRunId.set(ref.runId, orphans);
-    }
-  }
-  const runHeadlinesById = new Map(
-    (parsedStartupHeadline.success
-      ? [...parsedStartupHeadline.data.activeRuns, ...(parsedStartupHeadline.data.recentRuns ?? [])]
-      : []).map((run) => [run.runId, run]),
-  );
-  const runTitlesFromRoster = new Map<string, string>();
-  if (parsedAgentHeadline.success) {
-    for (const entry of [...parsedAgentHeadline.data.activeEntries, ...(parsedAgentHeadline.data.recentEntries ?? [])]) {
-      if (entry.kind !== 'workflow_run') continue;
-      const ref = parseAgentActivityEntryId(entry.entryId);
-      if (ref?.kind === 'workflow_run') runTitlesFromRoster.set(ref.runId, entry.title);
-    }
-  }
-  const startupRunIds = new Set(orphanAgentsByRunId.keys());
-  if (parsedStartupHeadline.success) {
-    for (const run of parsedStartupHeadline.data.activeRuns) {
-      if (!isTerminalWorkflowRunStatus(run.status)) startupRunIds.add(run.runId);
-    }
-  }
-  const startupCandidates: WorkflowInterruptedRunSeed[] = [...startupRunIds].map((runId) => {
-    const run = runHeadlinesById.get(runId);
-    const orphanAgents = orphanAgentsByRunId.get(runId);
-    return {
-      runId,
-      title: run?.title ?? runTitlesFromRoster.get(runId) ?? runId,
-      totalAgents: run?.totalAgents ?? 0,
-      completedAgents: run?.completedAgents ?? 0,
-      ...(run?.workflowToolUseId !== undefined ? { workflowToolUseId: run.workflowToolUseId } : {}),
-      ...(run?.failedAgents !== undefined ? { failedAgents: run.failedAgents } : {}),
-      ...(run?.blockedAgents !== undefined ? { blockedAgents: run.blockedAgents } : {}),
-      ...(run && isTerminalWorkflowRunStatus(run.status) ? { runTerminalStatus: run.status } : {}),
-      ...(orphanAgents?.length ? { orphanAgents } : {}),
-    };
-  });
   let startupReconcileTimer: ReturnType<typeof setTimeout> | null = null;
-  if (startupCandidates.length > 0) {
-    const graceMs = Math.max(
-      0,
-      Math.trunc(params.startupReconcileGraceMs ?? DEFAULT_WORKFLOW_STARTUP_RECONCILE_GRACE_MS),
+  function scheduleStartupReconciliation(headlines: ClaudeWorkflowStartupHeadlines): void {
+    const parsedStartupHeadline = SessionWorkflowActivityHeadlineV1Schema.safeParse(
+      headlines.workflow,
     );
-    startupReconcileTimer = setTimeout(() => {
-      startupReconcileTimer = null;
-      void reconcileStartupInterruptedRuns(startupCandidates).catch((error) => {
-        params.logError?.('workflow startup interruption reconciliation failed (non-fatal)', error);
-      });
-    }, graceMs);
-    startupReconcileTimer.unref?.();
+    /**
+     * The agents the previous process published as still running, indexed by the run they belong to.
+     *
+     * Read through `parseAgentActivityEntryId` rather than by splitting the id here: the id owner
+     * percent-escapes its components precisely because a real agent id IS `workflow-agent:1`, so a
+     * local split would read one agent back as a different one and either merge two rows or invent a
+     * third. A terminal entry is skipped — its ending is already published and is better evidence
+     * than a sweep.
+     */
+    const parsedAgentHeadline = SessionAgentActivityHeadlineV1Schema.safeParse(
+      headlines.agentActivity,
+    );
+    const orphanAgentsByRunId = new Map<string, WorkflowInterruptedAgentSeed[]>();
+    if (parsedAgentHeadline.success) {
+      for (const entry of parsedAgentHeadline.data.activeEntries) {
+        if (entry.kind !== 'workflow_agent') continue;
+        if (isTerminalAgentActivityStatus(entry.status)) continue;
+        const ref = parseAgentActivityEntryId(entry.entryId);
+        if (ref?.kind !== 'workflow_agent') continue;
+        const orphans = orphanAgentsByRunId.get(ref.runId) ?? [];
+        orphans.push({
+          agentId: ref.agentId,
+          title: entry.title,
+          updatedAt: entry.updatedAt,
+          ...(entry.startedAt !== undefined ? { startedAt: entry.startedAt } : {}),
+          ...(entry.sidechainId !== undefined ? { sidechainId: entry.sidechainId } : {}),
+        });
+        orphanAgentsByRunId.set(ref.runId, orphans);
+      }
+    }
+    const runHeadlinesById = new Map(
+      (parsedStartupHeadline.success
+        ? [...parsedStartupHeadline.data.activeRuns, ...(parsedStartupHeadline.data.recentRuns ?? [])]
+        : []).map((run) => [run.runId, run]),
+    );
+    const runTitlesFromRoster = new Map<string, string>();
+    if (parsedAgentHeadline.success) {
+      for (const entry of [...parsedAgentHeadline.data.activeEntries, ...(parsedAgentHeadline.data.recentEntries ?? [])]) {
+        if (entry.kind !== 'workflow_run') continue;
+        const ref = parseAgentActivityEntryId(entry.entryId);
+        if (ref?.kind === 'workflow_run') runTitlesFromRoster.set(ref.runId, entry.title);
+      }
+    }
+    const startupRunIds = new Set(orphanAgentsByRunId.keys());
+    if (parsedStartupHeadline.success) {
+      for (const run of parsedStartupHeadline.data.activeRuns) {
+        if (!isTerminalWorkflowRunStatus(run.status)) startupRunIds.add(run.runId);
+      }
+    }
+    const startupCandidates: WorkflowInterruptedRunSeed[] = [...startupRunIds].map((runId) => {
+      const run = runHeadlinesById.get(runId);
+      const orphanAgents = orphanAgentsByRunId.get(runId);
+      return {
+        runId,
+        title: run?.title ?? runTitlesFromRoster.get(runId) ?? runId,
+        totalAgents: run?.totalAgents ?? 0,
+        completedAgents: run?.completedAgents ?? 0,
+        ...(run?.workflowToolUseId !== undefined ? { workflowToolUseId: run.workflowToolUseId } : {}),
+        ...(run?.failedAgents !== undefined ? { failedAgents: run.failedAgents } : {}),
+        ...(run?.blockedAgents !== undefined ? { blockedAgents: run.blockedAgents } : {}),
+        ...(run && isTerminalWorkflowRunStatus(run.status) ? { runTerminalStatus: run.status } : {}),
+        ...(orphanAgents?.length ? { orphanAgents } : {}),
+      };
+    });
+    if (startupCandidates.length > 0) {
+      const graceMs = Math.max(
+        0,
+        Math.trunc(params.startupReconcileGraceMs ?? DEFAULT_WORKFLOW_STARTUP_RECONCILE_GRACE_MS),
+      );
+      startupReconcileTimer = setTimeout(() => {
+        startupReconcileTimer = null;
+        void reconcileStartupInterruptedRuns(startupCandidates).catch((error) => {
+          params.logError?.('workflow startup interruption reconciliation failed (non-fatal)', error);
+        });
+      }, graceMs);
+      startupReconcileTimer.unref?.();
+    }
   }
 
   return {
@@ -439,6 +435,7 @@ export function createClaudeUnifiedWorkflowRuntime(params: Readonly<{
     getWorkflowOwnedAgentToolUseIds() {
       return tracker.getWorkflowOwnedAgentToolUseIds();
     },
+    scheduleStartupReconciliation,
     reconcileStartupInterruptedRuns,
     finalizeInterruptedActivityOnShutdown() {
       const observation = tracker.finalizeInterruptedActivityOnShutdown({ updatedAt: Date.now() });

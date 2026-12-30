@@ -100,4 +100,12 @@ describe('planUpdateAll', () => {
         expect(plan.appItemId).toBe('app');
         expect(plan.total).toBe(5);
     });
+
+    it.each(['store', 'reload'] as const)('leaves an app update that needs %s to its own row: one Machine counts one', verb => {
+        const machine = available('m1:cli');
+        const app = available('app', { subject: { kind: 'app' }, machineId: null, action: { kind: 'run', verb } });
+        expect(planUpdateAll([app, machine])).toEqual({ machines: [{ machineId: 'm1', itemIds: ['m1:cli'] }], appItemId: null, total: 1 });
+        expect(buildUpdatesSummary([app, machine])).toMatchObject({ actionableCount: 2, batchCount: 1, phase: 'available' });
+        expect(buildUpdatesSummary([{ ...app, action: { kind: 'run', verb: 'update' } }, machine])).toMatchObject({ actionableCount: 2, batchCount: 2 });
+    });
 });

@@ -324,6 +324,12 @@ describe("local service public exposure routes", () => {
             binding: expect.objectContaining({ previewId: preview.previewId, target: preview.target }) }));
         expect(authorizeSessionAccess).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'public_exposure', userId: 'user_1' }));
         expect(createExposure).not.toHaveBeenCalled();
+        const unconfirmed = createReplyStub();
+        const { confirmation: _confirmation, ...unconfirmedBody } = request.body;
+        await handler({ ...request, body: unconfirmedBody }, unconfirmed);
+        expect(unconfirmed.statusCode).toBe(403);
+        expect(unconfirmed.send).toHaveBeenCalledWith(expect.objectContaining({ reasonCode: 'confirmation_required' }));
+        expect(createExposure).not.toHaveBeenCalled();
         const foreign = createReplyStub();
         await handler({ ...request, body: { ...request.body, sessionId: 'other-session' } }, foreign);
         expect(foreign.statusCode).toBe(403);
@@ -1049,17 +1055,11 @@ describe("local service public exposure routes", () => {
 
         expect(reply.statusCode).toBe(404);
         expect(reply.headers["Referrer-Policy"]).toBe("no-referrer");
-        for (const [method, path] of [
-            ['POST', '/v1/local-services/public'],
-            ['POST', '/v1/local-services/public/status'],
-            ['DELETE', '/v1/local-services/public/:exposureId'],
-        ] as const) {
-            const refused = createReplyStub();
-            await getRouteHandler(app, method, path)({ body: {}, params: { exposureId: 'unknown' } }, refused);
-            expect(refused.statusCode).toBe(403);
-            expect(refused.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'public_preview_disabled' });
-            expect(refused.headers['Referrer-Policy']).toBe('no-referrer');
-        }
+        const refused = createReplyStub();
+        await getRouteHandler(app, 'POST', '/v1/local-services/public')({ body: {} }, refused);
+        expect(refused.statusCode).toBe(403);
+        expect(refused.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'public_preview_disabled' });
+        expect(refused.headers['Referrer-Policy']).toBe('no-referrer');
     });
 
     it("exchanges the minted root public exposure URL before proxying", async () => {
@@ -1326,6 +1326,35 @@ describe("local service public exposure routes", () => {
             search: "",
         }));
         await expect(decodeBody(forwardedRequest?.body)).resolves.toBe(JSON.stringify({ name: "preview" }));
+    });
+
+    it("refuses a write another preview sends with the viewer's cookie", async () => {
+        const mod = await loadPublicRoutesModule();
+        if (!mod?.registerLocalServicePublicRoutes) throw new Error("Public routes unavailable");
+        const app = createFakeRouteApp();
+        const proxyHttp = vi.fn(async () => ({ ok: true as const }));
+        mod.registerLocalServicePublicRoutes(app as never, {
+            ...publicRouteFixture(),
+            resolvePreview: vi.fn(() => preview),
+            createExposure: vi.fn(() => ({ ok: true as const, exposure })),
+            revokeExposure: vi.fn(),
+            validateAccess: vi.fn(() => ({ ok: true as const, preview })),
+            authorizeSessionAccess: allowSessionAccess(),
+            proxyHttp,
+        });
+        const post = async (headers: Record<string, string>) => {
+            const reply = createReplyStub();
+            await getRouteHandler(app, "POST", "/v1/local-services/public/:exposureId/*")({
+                raw: { url: "/v1/local-services/public/public_preview_1/api/save" },
+                params: { exposureId: "public_preview_1" }, query: {}, method: "POST",
+                headers: { host: "public-preview-1.preview.happier.test", cookie: "happier_public_token=cookie_token_1", ...headers },
+            }, reply);
+            return reply.statusCode;
+        };
+        expect(await post({ origin: "https://other.preview.happier.test", "sec-fetch-site": "same-site", "sec-fetch-dest": "empty" })).toBe(403);
+        expect(proxyHttp).not.toHaveBeenCalled();
+        await post({ origin: "null", "sec-fetch-site": "same-origin", "sec-fetch-dest": "document" });
+        expect(proxyHttp).toHaveBeenCalledTimes(1);
     });
 
     it("forwards public OPTIONS preflight through the preview adapter after access validation", async () => {

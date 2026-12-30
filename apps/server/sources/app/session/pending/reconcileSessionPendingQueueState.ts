@@ -1,6 +1,7 @@
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { activePendingMessageSql, readPendingQueueCountsInTx } from './pendingQueueVisibility';
 
 export type ReconciledSessionPendingQueueState = Readonly<{
     pendingCount: number;
@@ -27,10 +28,11 @@ const POSTGRES_RECONCILE_PENDING_QUEUE_STATE_SQL = `WITH counts AS (
     SELECT
         COUNT(*)::int AS "pendingCount",
         COUNT(*) FILTER (WHERE "deliveryState" = 'blocked')::int AS "pendingBlockedCount"
-    FROM "SessionPendingMessage"
+    FROM "SessionPendingMessage" pm
     WHERE "sessionId" = $1
       AND "targetExecutionRunId" IS NULL
       AND "status" = 'queued'
+      AND ${activePendingMessageSql('pm', 'postgres')}
 ),
 current_session AS (
     SELECT s."id", s."pendingCount", s."pendingBlockedCount", s."pendingVersion"
@@ -84,11 +86,8 @@ export async function reconcileSessionPendingQueueStateInTx(
             };
         }
     }
-    const pendingCount = await tx.sessionPendingMessage.count({
-        where: { sessionId, targetExecutionRunId: null, status: "queued" },
-    });
-    const blockedCount = await tx.sessionPendingMessage.count({
-        where: { sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+    const { pendingCount, pendingBlockedCount: blockedCount } = await readPendingQueueCountsInTx(tx, {
+        sessionId, targetExecutionRunId: null,
     });
 
     const current = await tx.session.findUniqueOrThrow({

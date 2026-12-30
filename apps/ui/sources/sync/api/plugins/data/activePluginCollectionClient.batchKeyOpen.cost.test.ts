@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import {
     admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1,
     type AccountScopedContentCryptoMaterial,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
@@ -23,37 +23,35 @@ import {
 import { encodeBase64 } from '@/encryption/base64';
 import type { NativeCryptoWorker, NativeCryptoWorkerDataKeyEnvelopeRequest } from '@/sync/encryption/nativeCryptoWorker/types';
 
-const contract = normalizePluginAccountCollectionContractV1({
-    pluginId: 'example.channels',
-    contribution: {
-        id: 'channel-state',
-        schemaVersion: 1,
-        rowIdField: 'id',
-        identityFields: [],
-        schema: {
-            type: 'object',
-            properties: {
-                id: { type: 'string', maxLength: 256 },
-                status: { type: 'string', enum: ['enabled', 'disabled'] },
-                title: { type: 'string', maxLength: 256 },
-                privateNote: { type: 'string', maxLength: 256 },
-            },
-            required: ['id', 'status', 'title'],
-            additionalProperties: false,
+const contribution = {
+    id: 'channel-state',
+    schemaVersion: 1,
+    rowIdField: 'id',
+    identityFields: [],
+    schema: {
+        type: 'object',
+        properties: {
+            id: { type: 'string', maxLength: 256 },
+            status: { type: 'string', enum: ['enabled', 'disabled'] },
+            title: { type: 'string', maxLength: 256 },
+            privateNote: { type: 'string', maxLength: 256 },
         },
-        serverReadable: ['status', 'title'],
-        indexes: [{
-            id: 'by-status',
-            fields: [
-                { field: 'status', direction: 'asc' },
-                { field: 'id', direction: 'asc' },
-            ],
-        }],
-        uiQueries: [],
-        relations: [],
-        migrations: [],
+        required: ['id', 'status', 'title'],
+        additionalProperties: false,
     },
-});
+    serverReadable: ['status', 'title'],
+    indexes: [{
+        id: 'by-status',
+        fields: [
+            { field: 'status', direction: 'asc' },
+            { field: 'id', direction: 'asc' },
+        ],
+    }],
+    uiQueries: [],
+    relations: [],
+    migrations: [],
+} satisfies Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'];
+const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example.channels', contribution });
 
 type RecordedEnvelopeBatch = Readonly<{
     serverId: string | null;
@@ -92,27 +90,14 @@ async function sealOtherCollectionEnvelope(params: Readonly<{
     return encodeBase64(envelope, 'base64');
 }
 
-function sealLegacyCollectionEnvelope(params: Readonly<{
-    legacySecretKey: Uint8Array;
-    dataKey: Uint8Array;
-    seed: number;
-}>): string {
-    let offset = 0;
-    const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(params.legacySecretKey).publicKey;
-    const envelope = sealEncryptedDataKeyEnvelopeV1({
-        suite: 'legacy',
-        purpose: 'collection',
-        dataKey: params.dataKey,
-        recipientPublicKey,
-        randomBytes: (length) => {
-            offset += 1;
-            return deterministicBytes(params.seed + offset, length);
-        },
-    });
-    return encodeBase64(envelope, 'base64');
+function sealSelfCollectionEnvelope(params: Readonly<{ contentRoot: Uint8Array; dataKey: Uint8Array; seed: number }>): string {
+    return encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection',
+        dataKey: params.dataKey, contentRoot: params.contentRoot, randomBytes: length => deterministicBytes(params.seed, length),
+    }), 'base64');
 }
 
 function buildEncryptedCollectionRow(params: Readonly<{
+    collection?: typeof contract;
     rowId: string;
     title: string;
     privateNote: string;
@@ -130,7 +115,7 @@ function buildEncryptedCollectionRow(params: Readonly<{
     };
     const encoded = encodePluginCollectionLogicalValueV1({
         writePolicy: params.writePolicy,
-        contract,
+        contract: params.collection ?? contract,
         isValidLogicalValue: (candidate): candidate is typeof value =>
             typeof candidate === 'object' && candidate !== null && typeof (candidate as { id?: unknown }).id === 'string',
         value,
@@ -312,7 +297,65 @@ async function loadComposedHarness(params: Readonly<{
 }
 
 describe('activePluginCollectionClient composed E2EE batch key-open, rotated credentials, and foreign/partial-failure controls', () => {
-    it('batches N real X-Wing query-page resource key opens into 1 resolve + 1 worker dispatch (16 -> 1) with exact decoded parity', async () => {
+    it('treats an owned promoted row with a former public-recipient key copy as damaged', async () => {
+        const accountSecret = deterministicBytes(7, 32);
+        const accountRoot = deriveAccountContentRootV2(accountSecret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(accountRoot));
+        const resourceDataKey = deterministicBytes(20, 32);
+        const encryptedDataKey = await sealOtherCollectionEnvelope({ recipientPublicKey: recipient.publicKey, dataKey: resourceDataKey, seed: 200 });
+        const row = buildEncryptedCollectionRow({ rowId: 'private-channel', title: 'Private', privateNote: 'Private note',
+            material: { type: 'legacy', secret: accountSecret }, writePolicy: null, resourceDataKey, encryptedDataKey, seed: 400 });
+        const harness = await loadComposedHarness({
+            credentials: { token: 'account-token', secret: Buffer.from(accountSecret).toString('base64url') },
+            currentness: buildStandardE2eeCurrentness(accountSecret),
+            createEncryption: ({ Encryption }) => Encryption.create(accountSecret),
+            responseForDataPath: path => path === '/v1/plugins/data/get'
+                ? Response.json({ row: row.wireRow, absenceEpoch: 0 }) : new Response(null, { status: 404 }),
+        });
+        try {
+            const collection = harness.client.createActivePluginCollectionClient({ contract });
+            expect(await collection.get('private-channel')).toMatchObject({ status: 'unavailable' });
+        } finally { harness.dispose(); }
+    });
+
+    it('reads a hosted delivery alongside an Account-authored delivery in the owner’s query page', async () => {
+        const collection = normalizePluginAccountCollectionContractV1({
+            pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+            contribution: { ...contribution, id: CHANNEL_DELIVERIES_COLLECTION_ID },
+        });
+        const accountSecret = deterministicBytes(7, 32);
+        const contentRoot = deriveAccountContentRootV2(accountSecret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const hostedKey = deterministicBytes(20, 32);
+        const ownKey = deterministicBytes(21, 32);
+        const material = { type: 'legacy' as const, secret: accountSecret };
+        const hosted = buildEncryptedCollectionRow({ collection, rowId: 'hosted', title: 'Hosted digest',
+            privateNote: 'Rendered by the Home', material, writePolicy: null, resourceDataKey: hostedKey, seed: 400,
+            encryptedDataKey: await sealOtherCollectionEnvelope({ recipientPublicKey: recipient.publicKey, dataKey: hostedKey, seed: 200 }),
+        });
+        const own = buildEncryptedCollectionRow({ collection, rowId: 'ordinary', title: 'Client delivery',
+            privateNote: 'Rendered by the client', material, writePolicy: null, resourceDataKey: ownKey, seed: 401,
+            encryptedDataKey: sealSelfCollectionEnvelope({ contentRoot, dataKey: ownKey, seed: 201 }),
+        });
+        const harness = await loadComposedHarness({
+            credentials: { token: 'account-token', secret: Buffer.from(accountSecret).toString('base64url') },
+            currentness: buildStandardE2eeCurrentness(accountSecret),
+            createEncryption: ({ Encryption }) => Encryption.create(accountSecret),
+            responseForDataPath: path => path === '/v1/plugins/data/query'
+                ? Response.json({ rows: [hosted.wireRow, own.wireRow], changeCursor: 42 })
+                : new Response(null, { status: 404 }),
+        });
+        try {
+            const client = harness.client.createActivePluginCollectionClient({ contract: collection });
+            await expect(client.query({ indexId: 'by-status', order: 'asc' })).resolves.toMatchObject({
+                status: 'ready', rows: [{ value: hosted.value }, { value: own.value }],
+            });
+        } finally {
+            harness.dispose();
+        }
+    });
+
+    it('batches N SELF query-page resource key opens into 1 resolve + 1 worker dispatch (16 -> 1) with exact decoded parity', async () => {
         const accountSecret = deterministicBytes(7, 32);
         const credentials = {
             token: 'account-token',
@@ -320,15 +363,13 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
         };
         const material = { type: 'legacy' as const, secret: accountSecret };
         const currentness = buildStandardE2eeCurrentness(accountSecret);
-        const xWingRecipient = await createXWingDraft11Recipient(
-            deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)),
-        );
+        const contentRoot = deriveAccountContentRootV2(accountSecret);
 
         const rowCount = 16;
         const fixtures = await Promise.all(Array.from({ length: rowCount }, async (_, index) => {
             const resourceDataKey = deterministicBytes(20 + index, 32);
-            const encryptedDataKey = await sealOtherCollectionEnvelope({
-                recipientPublicKey: xWingRecipient.publicKey,
+            const encryptedDataKey = sealSelfCollectionEnvelope({
+                contentRoot,
                 dataKey: resourceDataKey,
                 seed: 200 + index,
             });
@@ -386,14 +427,14 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
                 serverId: 'server-a',
                 accountId: 'account-a',
                 itemCount: rowCount,
-                purpose: 'collection',
+                purpose: null,
             });
         } finally {
             harness.dispose();
         }
     });
 
-    it('fetches N mutation incumbents concurrently (8 -> 1 wave), opens real X-Wing keys in 1 batch, and re-seals puts with incumbent keys', async () => {
+    it('fetches N mutation incumbents concurrently (8 -> 1 wave), opens SELF keys in 1 batch, and re-seals puts with incumbent keys', async () => {
         const accountSecret = deterministicBytes(13, 32);
         const credentials = {
             token: 'account-token',
@@ -401,15 +442,13 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
         };
         const material = { type: 'legacy' as const, secret: accountSecret };
         const currentness = buildStandardE2eeCurrentness(accountSecret);
-        const xWingRecipient = await createXWingDraft11Recipient(
-            deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)),
-        );
+        const contentRoot = deriveAccountContentRootV2(accountSecret);
 
         const rowCount = 8;
         const fixtures = await Promise.all(Array.from({ length: rowCount }, async (_, index) => {
             const resourceDataKey = deterministicBytes(50 + index, 32);
-            const encryptedDataKey = await sealOtherCollectionEnvelope({
-                recipientPublicKey: xWingRecipient.publicKey,
+            const encryptedDataKey = sealSelfCollectionEnvelope({
+                contentRoot,
                 dataKey: resourceDataKey,
                 seed: 600 + index,
             });
@@ -483,7 +522,7 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             expect(harness.workerBatches).toHaveLength(1);
             expect(harness.workerBatches[0]).toMatchObject({
                 itemCount: rowCount,
-                purpose: 'collection',
+                purpose: null,
             });
 
             // Verify every mutated ciphertext re-sealed with the exact incumbent resourceDataKey.
@@ -507,13 +546,12 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
         }
     });
 
-    it('opens rotated current-root, predecessor-root, and legacy collection rows in 1 batched call with zero stale key reuse', async () => {
+    it('opens rotated current-root and predecessor-root Collection rows in 1 batched call with zero stale key reuse', async () => {
         const currentRoot = deterministicBytes(51, 32);
         const predecessorRoot = deterministicBytes(52, 32);
         const legacyContentKey = deterministicBytes(53, 32);
 
         const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(currentRoot));
-        const predecessorRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(predecessorRoot));
         const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey);
         const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 13 });
         const contentRootMaterial: AccountScopedContentCryptoMaterial = {
@@ -537,8 +575,8 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
 
         const currentRows = await Promise.all(Array.from({ length: 4 }, async (_, index) => {
             const resourceDataKey = deterministicBytes(80 + index, 32);
-            const encryptedDataKey = await sealOtherCollectionEnvelope({
-                recipientPublicKey: currentRecipient.publicKey,
+            const encryptedDataKey = sealSelfCollectionEnvelope({
+                contentRoot: currentRoot,
                 dataKey: resourceDataKey,
                 seed: 800 + index,
             });
@@ -556,8 +594,8 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
 
         const predecessorRows = await Promise.all(Array.from({ length: 4 }, async (_, index) => {
             const resourceDataKey = deterministicBytes(100 + index, 32);
-            const encryptedDataKey = await sealOtherCollectionEnvelope({
-                recipientPublicKey: predecessorRecipient.publicKey,
+            const encryptedDataKey = sealSelfCollectionEnvelope({
+                contentRoot: predecessorRoot,
                 dataKey: resourceDataKey,
                 seed: 900 + index,
             });
@@ -573,26 +611,7 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             });
         }));
 
-        const legacyRows = Array.from({ length: 2 }, (_, index) => {
-            const resourceDataKey = deterministicBytes(120 + index, 32);
-            const encryptedDataKey = sealLegacyCollectionEnvelope({
-                legacySecretKey: legacyContentKey,
-                dataKey: resourceDataKey,
-                seed: 1000 + index,
-            });
-            return buildEncryptedCollectionRow({
-                rowId: `leg-${index}`,
-                title: `Legacy ${index}`,
-                privateNote: `legacy-secret-${index}`,
-                material: contentRootMaterial,
-                writePolicy,
-                resourceDataKey,
-                encryptedDataKey,
-                seed: 1050 + index,
-            });
-        });
-
-        let activeFixtures = [...currentRows, ...predecessorRows, ...legacyRows];
+        let activeFixtures = [...currentRows, ...predecessorRows];
         const readHistoryContent = vi.fn(async () => ({
             legacyContentKey: legacyContentKey.slice(),
             predecessorContentRoots: [predecessorRoot.slice()],
@@ -629,24 +648,17 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
                 expect(first.rows[index]?.value).toEqual(activeFixtures[index]!.value);
             }
 
-            // 10 rotated rows (4 current OTHER + 4 predecessor OTHER + 2 LEGACY):
-            // 0 singular opens, 1 single batched decryptEncryptionKeys call, 1 recovery-history read,
-            // and exactly 2 X-Wing worker dispatches ([8 current, 4 predecessor misses]) with distinct seeds.
             expect(harness.singularOpenSpy).toHaveBeenCalledTimes(0);
             expect(harness.batchOpenSpy).toHaveBeenCalledTimes(1);
-            expect(harness.batchOpenSpy.mock.calls[0]?.[0]).toHaveLength(10);
+            expect(harness.batchOpenSpy.mock.calls[0]?.[0]).toHaveLength(8);
             expect(readHistoryContent).toHaveBeenCalledTimes(1);
-            expect(harness.workerBatches).toHaveLength(2);
-            expect(harness.workerBatches.map((batch) => batch.itemCount)).toEqual([8, 4]);
-            expect(harness.workerBatches[0]!.recipientSeedBase64).not.toBe(
-                harness.workerBatches[1]!.recipientSeedBase64,
-            );
+            expect(harness.workerBatches.map(batch => batch.itemCount)).toEqual([8]);
 
             // Zero stale key reuse: rekey cur-0 to a fresh data key & envelope; unchanged rows stay cached
             // while cur-0 opens the fresh key in 1 single-item worker dispatch and decodes the rotated secret.
             const rotatedDataKey = deterministicBytes(199, 32);
-            const rotatedEnvelope = await sealOtherCollectionEnvelope({
-                recipientPublicKey: currentRecipient.publicKey,
+            const rotatedEnvelope = sealSelfCollectionEnvelope({
+                contentRoot: currentRoot,
                 dataKey: rotatedDataKey,
                 seed: 1200,
             });
@@ -669,8 +681,8 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             for (let index = 1; index < activeFixtures.length; index += 1) {
                 expect(second.rows[index]?.value).toEqual(activeFixtures[index]!.value);
             }
-            expect(harness.workerBatches).toHaveLength(3);
-            expect(harness.workerBatches[2]?.itemCount).toBe(1);
+            expect(harness.workerBatches).toHaveLength(2);
+            expect(harness.workerBatches[1]?.itemCount).toBe(1);
             expect(readHistoryContent).toHaveBeenCalledTimes(1);
         } finally {
             harness.dispose();
@@ -773,7 +785,10 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
         const allWireByRowId = new Map(
             [...currentValid, ...predecessorValid, ...foreignRows].map((entry) => [entry.rowId, entry.wireRow]),
         );
-        let queryRows = [...currentValid, foreignRows[0]!].map((entry) => entry.wireRow);
+        const currentOwnRows = currentValid.map((entry, index) => ({ ...entry.wireRow, encryptedDataKey: sealSelfCollectionEnvelope({
+            contentRoot: currentRoot, dataKey: entry.resourceDataKey, seed: 2000 + index,
+        }) }));
+        let queryRows = [...currentOwnRows, foreignRows[0]!.wireRow];
         let failRowIdWith503: string | null = null;
         let inFlightGets = 0;
         let maxConcurrentGets = 0;
@@ -823,22 +838,14 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             if (prepared.status !== 'ready') return;
             const { operation } = prepared;
             try {
-                type OpenCollectionResourceKeysFn = (
-                    envelopes: readonly (string | null | undefined)[],
-                    preparedOperation: typeof operation,
-                ) => Promise<Array<Uint8Array | null>>;
-                const openCollectionResourceKeys = (
-                    harness.client as unknown as { openCollectionResourceKeys?: OpenCollectionResourceKeysFn }
-                ).openCollectionResourceKeys;
-                expect(openCollectionResourceKeys).toBeTypeOf('function');
-
                 const mixedEnvelopes = [
                     ...currentValid.map((entry) => entry.encryptedDataKey),
                     ...predecessorValid.map((entry) => entry.encryptedDataKey),
                     ...foreignRows.map((entry) => entry.encryptedDataKey),
                     corruptedEnvelope,
                 ];
-                const opened = await openCollectionResourceKeys!(mixedEnvelopes, operation);
+                const recipientOwnership = { collection: contract, owned: false };
+                const opened = await harness.client.openCollectionResourceKeys(mixedEnvelopes, operation, recipientOwnership);
 
                 expect(opened).toHaveLength(8);
                 expect(opened.filter((key) => key !== null)).toHaveLength(5);
@@ -862,9 +869,10 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
                 expect(harness.workerBatches.map((batch) => batch.itemCount)).toEqual([7, 4]);
 
                 // Foreign envelopes must never be cached or leak keys on subsequent opens.
-                const retryForeign = await openCollectionResourceKeys!(
+                const retryForeign = await harness.client.openCollectionResourceKeys(
                     foreignRows.map((entry) => entry.encryptedDataKey),
                     prepared.operation,
+                    recipientOwnership,
                 );
                 expect(retryForeign).toEqual([null, null]);
             } finally {
@@ -875,12 +883,12 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             harness.singularOpenSpy.mockClear();
             harness.batchOpenSpy.mockClear();
             const collection = harness.client.createActivePluginCollectionClient({ contract });
-            queryRows = [...currentValid, foreignRows[0]!].map((entry) => entry.wireRow);
+            queryRows = [...currentOwnRows, foreignRows[0]!.wireRow];
             const queryOutcome = await collection.query({ indexId: 'by-status', order: 'asc' });
             expect(queryOutcome).toEqual({ status: 'unavailable', reason: 'account-content-mismatch' });
             expect(harness.singularOpenSpy).toHaveBeenCalledTimes(0);
             expect(harness.batchOpenSpy).toHaveBeenCalledTimes(1);
-            expect(harness.batchOpenSpy.mock.calls[0]?.[0]).toHaveLength(4);
+            expect(harness.batchOpenSpy.mock.calls[0]?.[0]).toHaveLength(3);
 
             // 3. Composed collection.mutate with 3 valid + 1 foreign incumbent fails closed with 0 mutations sent.
             harness.singularOpenSpy.mockClear();
@@ -903,8 +911,7 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             expect(foreignMutationOutcome).toEqual({ status: 'unavailable', reason: 'account-content-mismatch' });
             expect(maxConcurrentGets).toBe(4);
             expect(harness.singularOpenSpy).toHaveBeenCalledTimes(0);
-            expect(harness.batchOpenSpy).toHaveBeenCalledTimes(1);
-            expect(harness.batchOpenSpy.mock.calls[0]?.[0]).toHaveLength(4);
+            expect(harness.batchOpenSpy).toHaveBeenCalledTimes(0);
             expect(mutateHttpCalls).toBe(0);
 
             // 4. Composed collection.mutate with 1 incumbent HTTP 503 fails closed before key-open and sends 0 mutations.
@@ -927,5 +934,36 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
         } finally {
             harness.dispose();
         }
+    });
+
+    it('refuses a whole query while this App has to be linked again for one of its rows, and still opens the others by id', async () => {
+        const accountSecret = deterministicBytes(23, 32);
+        const material = { type: 'legacy' as const, secret: accountSecret };
+        const xWingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
+        const { Encryption: AccountEncryption } = await import('@/sync/encryption/encryption');
+        const account = await AccountEncryption.create(accountSecret);
+        const collection = normalizePluginAccountCollectionContractV1({ pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+            contribution: { ...contribution, id: CHANNEL_DELIVERIES_COLLECTION_ID } });
+        const row = (rowId: string, seed: number, encryptedDataKey: string) => buildEncryptedCollectionRow({ collection, rowId, title: rowId, privateNote: `note-${rowId}`,
+            material, writePolicy: null, resourceDataKey: deterministicBytes(seed, 32), encryptedDataKey, seed: seed + 100 });
+        const open = row('open', 81, encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy',
+            dataKey: deterministicBytes(81, 32), recipientPublicKey: account.contentDataKey, randomBytes: length => deterministicBytes(500, length) }), 'base64'));
+        const locked = row('locked', 82, await sealOtherCollectionEnvelope({ recipientPublicKey: xWingRecipient.publicKey, dataKey: deterministicBytes(82, 32), seed: 501 }));
+        const harness = await loadComposedHarness({
+            credentials: { token: 'account-token', secret: Buffer.from(accountSecret).toString('base64url') },
+            currentness: buildStandardE2eeCurrentness(accountSecret),
+            createEncryption: async () => (await import('@/auth/encryption/createEncryptionFromAuthCredentials')).createEncryptionFromAuthCredentials({
+                token: 'account-token', encryption: { publicKey: encodeBase64(account.contentDataKey), machineKey: encodeBase64(account.getContentPrivateKey()) } }),
+            responseForDataPath: (path, init) => path === '/v1/plugins/data/query' ? Response.json({ rows: [open.wireRow, locked.wireRow], changeCursor: 42 })
+                : path === '/v1/plugins/data/get' ? Response.json({ row: (JSON.parse(String(init.body)).rowId === 'open' ? open : locked).wireRow, absenceEpoch: 0 })
+                : new Response(null, { status: 404 }),
+        });
+        try {
+            const client = harness.client.createActivePluginCollectionClient({ contract: collection });
+            // Leaving the row out would read as deleted, so there is no shorter answer.
+            expect(await client.query({ indexId: 'by-status', order: 'asc' })).toMatchObject({ status: 'unavailable', reason: 'account-content-mismatch' });
+            expect(await client.get('open')).toMatchObject({ status: 'ready', row: { value: open.value } });
+            expect((await client.get('locked')).status).toBe('unavailable');
+        } finally { harness.dispose(); }
     });
 });

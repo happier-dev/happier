@@ -1,4 +1,4 @@
-import { ProtocolError, SdkHttpError, type Client } from '@/mcp/sdk/client';
+import type { Client, ProtocolError } from '@/mcp/sdk/client';
 import { getOutboundMcpListen } from '@/mcp/bridges/outboundMcpListen';
 import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -124,7 +124,7 @@ export type Sep3415ClientTransport = Readonly<{
     signal?: AbortSignal,
   ): Promise<void>;
   onListChanged?(listener: () => void): () => void;
-  publishCatalogObservation?(events: McpEventDefinitionV1[], signal: AbortSignal): Promise<void>;
+  publishCatalogObservation?(events: McpEventDefinitionV1[], signal: AbortSignal, neededNames: ReadonlySet<string>): Promise<void>;
 }>;
 
 const MCP_RELATED_REQUEST_ID_META_KEY = 'io.modelcontextprotocol/related-request-id';
@@ -166,7 +166,7 @@ type RegisteredStreamCallbacks = Readonly<{
   onHeartbeat?: (heartbeat?: Sep3415EventStreamHeartbeatInfo) => Promise<void> | void;
   onTruncated?: (cursor?: string | null) => void;
   onRecoverableError?: (error: Sep3415EventStreamRecoverableErrorInfo) => void;
-  onTerminated?: (reason?: string, error?: ProtocolError) => void;
+  onTerminated?: (reason?: string, code?: number) => void;
   onError?: (error: unknown) => void;
   cleanup: () => void;
 }>;
@@ -246,7 +246,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
   }
 
   /** Current peers announce changes on a listen stream. Existing demand reopens a settled watch. */
-  function watchEventList(refreshOnAcknowledgement = false): void {
+  function watchEventList(): void {
     if (catalogWatch || listChangedListeners.size === 0) return;
     const events = client.getServerCapabilities()?.extensions?.[MCP_EVENTS_EXTENSION_ID] as { listChanged?: unknown } | undefined;
     if (!listen || events?.listChanged !== true) return;
@@ -257,8 +257,8 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       async onNotification(notification) {
         if (controller.signal.aborted) return;
         if (notification.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) {
-          // A reopened watch can have missed changes while it was disconnected.
-          if (refreshOnAcknowledgement) notifyListChanged();
+          // The peer's catalog can have changed before this watch started.
+          notifyListChanged();
         } else if (McpEventsListChangedNotificationSchema.safeParse(notification).success) {
           notifyListChanged();
         }
@@ -308,14 +308,14 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
       const { correlated, stream } = findCorrelatedStream(params);
       if (correlated) {
         if (stream) {
-          watchEventList(true);
+          watchEventList();
           await stream.onEvent(event);
         }
         return;
       }
       const listeners = eventListenersByName.get(event.name);
       if (!listeners || listeners.size === 0) return;
-      watchEventList(true);
+      watchEventList();
       const candidates = [...listeners];
       const sourceIdentity = candidates[0]?.sourceIdentity;
       if (candidates.some(listener => listener.sourceIdentity !== sourceIdentity)) {
@@ -324,7 +324,8 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         for (const listener of candidates) listener.onTruncated?.();
         return;
       }
-      for (const listener of candidates) await listener.onEvent(event);
+      // Each source queues the event now, so a slow one never lets a later position overtake it in another.
+      await Promise.all(candidates.map(listener => listener.onEvent(event)));
     });
     client.setNotificationHandler(McpEventsActiveNotificationSchema.shape.method.value, { params: McpEventsActiveNotificationSchema.shape.params }, async (params) => {
       const { stream } = findCorrelatedStream(params);
@@ -342,7 +343,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     client.setNotificationHandler(McpEventsHeartbeatNotificationSchema.shape.method.value, { params: McpEventsHeartbeatNotificationSchema.shape.params }, async (params) => {
       const { stream } = findCorrelatedStream(params);
       if (stream) {
-        watchEventList(true);
+        watchEventList();
         await stream.onHeartbeat?.({ cursor: projectCursor(params?.cursor) });
       }
     });
@@ -372,10 +373,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
           ?? (nested?.code !== undefined ? String(nested.code) : undefined);
         const safeReason = outputRedaction && reason !== undefined ? outputRedaction.redact(reason) : reason;
         if (stream.onTerminated) {
-          const error = typeof nested?.code === 'number'
-            ? ProtocolError.fromError(nested.code, safeReason ?? 'MCP event stream terminated')
-            : undefined;
-          stream.onTerminated(safeReason, error);
+          stream.onTerminated(safeReason, typeof nested?.code === 'number' ? nested.code : undefined);
         } else {
           stream.onError?.(new Error(safeReason ?? 'MCP event stream terminated'));
         }
@@ -388,7 +386,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     listEvents,
 
     async pollEvents(params, signal) {
-      if (!signal?.aborted) watchEventList(true);
+      if (!signal?.aborted) watchEventList();
       await prepareArgumentHeaders(params.arguments, signal);
       const raw = await observeHeaderRefusal(client.request(
         {
@@ -408,8 +406,9 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     },
 
     async openEventStream(params, handlers, signal) {
-      if (!signal.aborted) watchEventList(true);
+      if (!signal.aborted) watchEventList();
       await prepareArgumentHeaders(params.arguments, signal);
+      const { ProtocolError } = await import('@/mcp/sdk/client');
       ensureNotificationHandlers();
 
       const registeredRequestIds = new Set<string>();
@@ -428,7 +427,11 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         onHeartbeat: handlers.onHeartbeat,
         onTruncated: handlers.onTruncated,
         onRecoverableError: handlers.onRecoverableError,
-        onTerminated: handlers.onTerminated,
+        onTerminated: handlers.onTerminated && ((reason, code) => {
+          handlers.onTerminated?.(reason, code === undefined
+            ? undefined
+            : ProtocolError.fromError(code, reason ?? 'MCP event stream terminated'));
+        }),
         onError: handlers.onError,
         cleanup: () => cleanup(),
       };
@@ -624,7 +627,9 @@ export type Sep3415AdmittedOccurrenceInput = Readonly<{
 
 type AdmissionSourceStatus = Extract<AutomationEventSourceStatusReportV1, { kind: 'source' }>;
 
-function readPeerRefusal(error: unknown): AdmissionSourceStatus['code'] | undefined {
+async function readPeerRefusal(error: unknown): Promise<AdmissionSourceStatus['code'] | undefined> {
+  if (!(error instanceof Error)) return undefined;
+  const { ProtocolError, SdkHttpError } = await import('@/mcp/sdk/client');
   if (error instanceof SdkHttpError) {
     if (error.status === 401 || error.status === 403) return 'access_denied';
     if (error.status === 429) return 'rateLimited';
@@ -672,6 +677,8 @@ export type Sep3415EventSettlementDisposition = (
   | Readonly<{ kind: 'checkpointSafe' }>
   | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' | 'temporarily_unavailable' }>
 ) & Readonly<{ admissionStatus?: AdmissionSourceStatus }>;
+
+type UnsettledEventDisposition = Extract<Sep3415EventSettlementDisposition, { kind: 'unsettled' }>;
 
 export type Sep3415EventObserverManagerOptions = Readonly<{
   resolveTransport: (serverId: string) => Sep3415ClientTransport | null;
@@ -775,7 +782,7 @@ export function createSep3415EventObserverManager(
     transport: Sep3415ClientTransport;
     abortController: AbortController;
     unregister?: () => void;
-    subscriptionIds: Set<string>;
+    subscriptionNames: Map<string, string>;
     inFlightRefresh?: Promise<void>;
     refreshPending?: boolean;
   };
@@ -788,12 +795,7 @@ export function createSep3415EventObserverManager(
       watcher.refreshPending = true;
       return;
     }
-    const run = refreshServerCatalog(
-      watcher.serverId,
-      watcher.serverTitle,
-      watcher.transport,
-      watcher.abortController.signal,
-    ).finally(() => {
+    const run = refreshServerCatalog(watcher).finally(() => {
       watcher.inFlightRefresh = undefined;
       if (watcher.refreshPending && !watcher.abortController.signal.aborted) {
         watcher.refreshPending = false;
@@ -821,7 +823,7 @@ export function createSep3415EventObserverManager(
         ...(spec.serverTitle ? { serverTitle: spec.serverTitle } : {}),
         transport,
         abortController,
-        subscriptionIds: new Set(),
+        subscriptionNames: new Map(),
       };
       nextWatcher.unregister = transport.onListChanged?.(() => {
         triggerServerCatalogRefresh(spec.serverId);
@@ -831,30 +833,26 @@ export function createSep3415EventObserverManager(
     } else if (spec.serverTitle && !watcher.serverTitle) {
       watcher.serverTitle = spec.serverTitle;
     }
-    watcher.subscriptionIds.add(spec.subscriptionId);
+    watcher.subscriptionNames.set(spec.subscriptionId, spec.eventName);
   }
 
   function releaseServerCatalogWatcher(serverId: string, subscriptionId: string): void {
     const watcher = serverCatalogWatchers.get(serverId);
     if (!watcher) return;
-    watcher.subscriptionIds.delete(subscriptionId);
-    if (watcher.subscriptionIds.size === 0) {
+    watcher.subscriptionNames.delete(subscriptionId);
+    if (watcher.subscriptionNames.size === 0) {
       watcher.abortController.abort();
       watcher.unregister?.();
       serverCatalogWatchers.delete(serverId);
     }
   }
 
-  async function refreshServerCatalog(
-    serverId: string,
-    serverTitle: string | undefined,
-    transport: Sep3415ClientTransport,
-    signal: AbortSignal,
-  ): Promise<void> {
+  async function refreshServerCatalog(watcher: ServerCatalogWatcher): Promise<void> {
+    const { serverId, serverTitle, transport, abortController: { signal } } = watcher;
     if (!options.onCatalogRefreshed || signal.aborted) return;
     try {
       const events = await discoverMcpEventDefinitions({ transport, signal });
-      await transport.publishCatalogObservation?.(events, signal);
+      await transport.publishCatalogObservation?.(events, signal, new Set(watcher.subscriptionNames.values()));
       const catalog = projectMcpEventsToAutomationCatalog({
         ...options.catalogProjectionOptions,
         serverId,
@@ -894,6 +892,7 @@ export function createSep3415EventObserverManager(
     let historyGapAt: number | null = null;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
+    let gapDuringAcknowledgement: number | null = null;
     function reportStatus(
       status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>,
       awaitDelivery = false,
@@ -917,7 +916,7 @@ export function createSep3415EventObserverManager(
       return pendingGapStatus;
     }
     function reportObservationFailure(
-      refusal: ReturnType<typeof readPeerRefusal>,
+      refusal: AdmissionSourceStatus['code'] | undefined,
       retryCode: AdmissionSourceStatus['code'],
     ) {
       if (!refusal) {
@@ -931,6 +930,10 @@ export function createSep3415EventObserverManager(
     function reportHistoryGap() {
       // The provider may resume delivering retained events while the person
       // still needs to acknowledge the missing history.
+      if (acknowledgement) {
+        gapDuringAcknowledgement ??= now();
+        return;
+      }
       historyGapAt ??= now();
       return reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
     }
@@ -938,69 +941,93 @@ export function createSep3415EventObserverManager(
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     const maxBackoffMs = spec.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
 
-    async function processInboundEvent(
-      rawEvent: McpEventEnvelopeV1,
-      processOptions?: Readonly<{ deferCursorSave?: boolean; haltCursorAdvance?: boolean }>,
-    ): Promise<Sep3415EventSettlementDisposition> {
-      if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
+    function readSelectedEvent(rawEvent: McpEventEnvelopeV1): McpEventEnvelopeV1 | null {
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
-      // Correlation routes the envelope here. Its name decides admission.
-      // Other names can still mark progress through the subscription's replay.
-      if (event.name === spec.eventName) {
-        const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
+      return event.name === spec.eventName ? event : null;
+    }
 
-        const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
-        if (!recentOccurrences.has(subscriptionOccurrence)) {
-          const receivedAtMs = now();
-          let wrapped: McpUntrustedExternalEventEnvelopeV1;
-          try {
-            wrapped = wrapMcpUntrustedExternalEvent({
-              sourceIdentity,
-              event,
-              receivedAtMs,
-              maxPayloadBytes: options.maxPayloadBytes,
-              eventAlreadyValidated: true,
-            });
-          } catch (error) {
-            if (error instanceof McpEventPayloadTooLargeError) {
-              if (historyGapAt === null) {
-                void options.onStatus?.({
-                  subscriptionId: spec.subscriptionId,
-                  sourceIdentity,
-                  state: 'attention',
-                  code: 'mcp_event_payload_too_large',
-                  cursor: lastCursor,
-                  message: error.message,
-                });
-              }
-              return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
-            }
-            throw error;
-          }
+    async function processInboundEvent(
+      event: McpEventEnvelopeV1,
+      processOptions?: Readonly<{
+        deferCursorSave?: boolean;
+        cursorHalt?: UnsettledEventDisposition;
+        deferSettledStatus?: boolean;
+      }>,
+    ): Promise<
+      | { kind: 'checkpointSafe'; cursor: string | null | undefined; newlyHandled: boolean; settledStatus?: AdmissionSourceStatus }
+      | UnsettledEventDisposition
+    > {
+      if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
 
-          const admissionDisposition = await options.admitOccurrence({
-            subscriptionId: spec.subscriptionId,
-            serverId: spec.serverId,
-            eventName: spec.eventName,
+      const cursorHalt = processOptions?.cursorHalt;
+      const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
+
+      const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
+      const newlyHandled = !recentOccurrences.has(subscriptionOccurrence);
+      let settledStatus: AdmissionSourceStatus | undefined;
+      if (newlyHandled) {
+        const receivedAtMs = now();
+        let wrapped: McpUntrustedExternalEventEnvelopeV1;
+        try {
+          wrapped = wrapMcpUntrustedExternalEvent({
             sourceIdentity,
-            eventId: event.eventId,
-            occurrenceId,
-            occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
-            observationReceivedAt: receivedAtMs,
-            payload: wrapped,
+            event,
+            receivedAtMs,
+            maxPayloadBytes: options.maxPayloadBytes,
+            eventAlreadyValidated: true,
           });
-          if (admissionDisposition?.admissionStatus) {
-            const admissionStatus = admissionDisposition.admissionStatus;
+        } catch (error) {
+          if (error instanceof McpEventPayloadTooLargeError) {
+            if (historyGapAt === null) {
+              void options.onStatus?.({
+                subscriptionId: spec.subscriptionId,
+                sourceIdentity,
+                state: 'attention',
+                code: error.code,
+                cursor: lastCursor,
+                message: error.message,
+              });
+            }
+            return { kind: 'unsettled', reason: error.code };
+          }
+          throw error;
+        }
+
+        const admissionDisposition = await options.admitOccurrence({
+          subscriptionId: spec.subscriptionId,
+          serverId: spec.serverId,
+          eventName: spec.eventName,
+          sourceIdentity,
+          eventId: event.eventId,
+          occurrenceId,
+          occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
+          observationReceivedAt: receivedAtMs,
+          payload: wrapped,
+        });
+        if (admissionDisposition?.admissionStatus) {
+          const admissionStatus = admissionDisposition.admissionStatus;
+          if (processOptions?.deferSettledStatus && admissionDisposition.kind === 'checkpointSafe') {
+            settledStatus = admissionStatus;
+          } else if (cursorHalt && admissionStatus.state === 'observing') {
+            // Later admissions still count while replay waits at the first unsettled event.
+            await reportStatus({
+              state: cursorHalt.admissionStatus?.state ?? 'attention',
+              code: cursorHalt.admissionStatus?.code
+                ?? (cursorHalt.reason === 'mcp_event_payload_too_large' ? cursorHalt.reason : 'admissionUnavailable'),
+              cursor: lastCursor,
+              admissionStatus,
+            });
+          } else {
             await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
           }
-          if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
-            return admissionDisposition;
-          }
-          recentOccurrences.add(subscriptionOccurrence);
-          if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
-            const oldest = recentOccurrences.values().next().value;
-            if (oldest !== undefined) recentOccurrences.delete(oldest);
-          }
+        }
+        if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
+          return admissionDisposition;
+        }
+        recentOccurrences.add(subscriptionOccurrence);
+        if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
+          const oldest = recentOccurrences.values().next().value;
+          if (oldest !== undefined) recentOccurrences.delete(oldest);
         }
       }
 
@@ -1008,7 +1035,8 @@ export function createSep3415EventObserverManager(
       // never overwrites an existing valid checkpoint, and a halted push stream
       // never advances past an unsettled occurrence.
       if (
-        !processOptions?.haltCursorAdvance
+        !signal.aborted
+        && !cursorHalt
         && !processOptions?.deferCursorSave
         && event.cursor !== undefined
         && event.cursor !== null
@@ -1017,7 +1045,7 @@ export function createSep3415EventObserverManager(
         await options.checkpointStore.saveCursor(spec.subscriptionId, event.cursor);
         lastCursor = event.cursor;
       }
-      return { kind: 'checkpointSafe' };
+      return { kind: 'checkpointSafe', cursor: event.cursor, newlyHandled, settledStatus };
     }
 
     let currentStreamHandle: Sep3415EventStreamHandle | null = null;
@@ -1061,11 +1089,13 @@ export function createSep3415EventObserverManager(
 
       loopPromise = (async () => {
         let backoffMs = initialBackoffMs;
-        let retryingAdmission = false;
-        // Only an answer from the server ends the backoff: opening merely sends the request.
-        // A stream reopened for a refused event keeps backing off until that event is accepted.
+        // Keep the warning across reconnects until the new attempt makes progress.
+        let pendingStreamWarning: UnsettledEventDisposition | undefined;
+        // An answer resets backoff unless admission is still waiting for a retry.
         const resetBackoff = () => {
-          if (!retryingAdmission) backoffMs = initialBackoffMs;
+          if (pendingStreamWarning?.reason !== 'temporarily_unavailable' || lastCursor === null) {
+            backoffMs = initialBackoffMs;
+          }
         };
         while (!signal.aborted) {
           const attemptAbort = new AbortController();
@@ -1089,7 +1119,7 @@ export function createSep3415EventObserverManager(
           let grantedHeartbeatMs: number | null = null;
           const armHeartbeatWatchdog = () => {
             const timeoutMs = grantedHeartbeatMs !== null && Number.isFinite(grantedHeartbeatMs) && grantedHeartbeatMs > 0
-              ? Math.max(1, Math.round(grantedHeartbeatMs * 2))
+              ? Math.max(1, Math.round(grantedHeartbeatMs * 3))
               : spec.heartbeatTimeoutMs;
             if (!timeoutMs || timeoutMs <= 0) return;
             clearHeartbeatTimer();
@@ -1099,7 +1129,7 @@ export function createSep3415EventObserverManager(
             }, timeoutMs);
           };
 
-          let streamCursorHalted = false;
+          let streamCursorHalt: UnsettledEventDisposition | undefined;
           let pendingStreamWork: Promise<void> | null = null;
           const enqueueStreamWork = (work: () => Promise<void>): Promise<void> => {
             const run = pendingStreamWork === null
@@ -1115,7 +1145,7 @@ export function createSep3415EventObserverManager(
           };
           const persistWatermarkCursor = async (cursor: string | null | undefined): Promise<void> => {
             if (
-              streamCursorHalted
+              streamCursorHalt
               || signal.aborted
               || typeof cursor !== 'string'
               || cursor === lastCursor
@@ -1124,16 +1154,33 @@ export function createSep3415EventObserverManager(
             }
             await options.checkpointStore.saveCursor(spec.subscriptionId, cursor);
             lastCursor = cursor;
+            await clearStreamWarning();
           };
 
           let receivedStreamActivity = false;
           function observing(truncated?: boolean) {
-            if (ended || streamCursorHalted || receivedStreamActivity) return;
+            if (ended || streamCursorHalt || pendingStreamWarning || receivedStreamActivity) return;
             receivedStreamActivity = true;
-            if (!truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
+            if (!truncated) {
+              void reportStatus({ state: 'observing', cursor: lastCursor });
+            }
           }
 
-          let refusal: ReturnType<typeof readPeerRefusal>;
+          async function clearStreamWarning(admissionStatus?: AdmissionSourceStatus): Promise<void> {
+            if (!pendingStreamWarning) return;
+            pendingStreamWarning = undefined;
+            resetBackoff();
+            if (admissionStatus) {
+              receivedStreamActivity = true;
+              await reportStatus({
+                state: admissionStatus.state, code: admissionStatus.code, cursor: lastCursor, admissionStatus,
+              });
+              return;
+            }
+            observing();
+          }
+
+          let refusal: AdmissionSourceStatus['code'] | undefined;
           try {
             await loadPosition();
             const handle = await openEventStream(
@@ -1143,22 +1190,27 @@ export function createSep3415EventObserverManager(
                 cursor: lastCursor,
               },
               {
-                onEvent: (event) => {
+                onEvent: (rawEvent) => {
+                  // Correlation routes the envelope here. Only the selected event marks progress.
+                  const event = readSelectedEvent(rawEvent);
+                  if (!event) return;
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
                     observing();
+                    const recovering = pendingStreamWarning !== undefined && !streamCursorHalt;
                     const disposition = await processInboundEvent(event, {
-                      haltCursorAdvance: streamCursorHalted,
+                      cursorHalt: streamCursorHalt,
+                      deferSettledStatus: recovering,
                     });
                     if (disposition.kind === 'checkpointSafe') {
-                      if (!streamCursorHalted) retryingAdmission = false;
+                      if (recovering) await clearStreamWarning(disposition.settledStatus);
                       resetBackoff();
                       return;
                     }
-                    streamCursorHalted = true;
+                    streamCursorHalt ??= disposition;
+                    pendingStreamWarning = streamCursorHalt;
                     if (disposition.reason === 'temporarily_unavailable' && lastCursor !== null) {
-                      // Reopening from the saved cursor makes the peer send this event again.
-                      retryingAdmission = true;
+                      // Reopening from the saved cursor makes the peer replay from the last safe position.
                       endStream();
                     }
                   });
@@ -1167,8 +1219,8 @@ export function createSep3415EventObserverManager(
                   resetBackoff();
                   if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
                     grantedHeartbeatMs = active.heartbeatMs;
-                    armHeartbeatWatchdog();
                   }
+                  armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
                     observing(active.truncated);
                     if (!active.truncated) await persistWatermarkCursor(active.cursor);
@@ -1195,6 +1247,7 @@ export function createSep3415EventObserverManager(
                   void reportHistoryGap();
                 },
                 onRecoverableError: (error) => {
+                  armHeartbeatWatchdog();
                   void enqueueStreamWork(async () => {
                     receivedStreamActivity = false;
                     await reportStatus({
@@ -1217,9 +1270,9 @@ export function createSep3415EventObserverManager(
             signalInitialReady();
             armHeartbeatWatchdog();
 
-            refusal = readPeerRefusal(await streamEnded);
+            refusal = await readPeerRefusal(await streamEnded);
           } catch (error) {
-            refusal = positionLoaded ? readPeerRefusal(error) : undefined;
+            refusal = positionLoaded ? await readPeerRefusal(error) : undefined;
             signalInitialReady();
           } finally {
             clearHeartbeatTimer();
@@ -1237,9 +1290,14 @@ export function createSep3415EventObserverManager(
           }
 
           if (signal.aborted) break;
-          void reportObservationFailure(refusal, retryingAdmission || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
+          if (refusal || (!pendingStreamWarning?.admissionStatus && pendingStreamWarning?.reason !== 'mcp_event_payload_too_large')) {
+            void reportObservationFailure(refusal, pendingStreamWarning?.reason === 'temporarily_unavailable' || !positionLoaded
+              ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
+          }
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
+          // Work accepted before the stream ended still moves the position the next one starts from.
+          if (pendingStreamWork) await raceWithAbort(pendingStreamWork, signal).catch(() => undefined);
         }
       })();
 
@@ -1255,11 +1313,12 @@ export function createSep3415EventObserverManager(
             let pollCompleted = false;
             try {
               await loadPosition();
+              const requestedCursor = lastCursor;
               const result = await transport.pollEvents(
                 {
                   name: spec.eventName,
                   ...(spec.input ? { arguments: spec.input } : {}),
-                  cursor: lastCursor,
+                  cursor: requestedCursor,
                   ...(spec.pollLimit !== undefined ? { maxEvents: spec.pollLimit } : {}),
                 },
                 signal,
@@ -1268,26 +1327,30 @@ export function createSep3415EventObserverManager(
 
               pollCompleted = true;
               backoffMs = initialBackoffMs;
-              const gapReport = result.truncated
-                ? reportHistoryGap()
-                : reportStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
-              if (gapReport) await gapReport;
+              if (result.truncated) {
+                const gapReport = reportHistoryGap();
+                if (gapReport) await gapReport;
+              }
 
-              let batchCursor = lastCursor;
+              let batchCursor: string | null = lastCursor;
               let batchCheckpointSafe = true;
+              let batchHandledEvent = false;
               try {
-                for (const event of result.events) {
+                for (const rawEvent of result.events) {
                   if (signal.aborted) {
                     batchCheckpointSafe = false;
                     break;
                   }
+                  const event = readSelectedEvent(rawEvent);
+                  if (!event) continue;
                   const disposition = await processInboundEvent(event, { deferCursorSave: true });
                   if (disposition.kind !== 'checkpointSafe') {
                     batchCheckpointSafe = false;
                     break;
                   }
-                  if (event.cursor !== undefined && event.cursor !== null) {
-                    batchCursor = event.cursor;
+                  batchHandledEvent ||= disposition.newlyHandled;
+                  if (disposition.cursor !== undefined && disposition.cursor !== null) {
+                    batchCursor = disposition.cursor;
                   }
                 }
 
@@ -1307,16 +1370,26 @@ export function createSep3415EventObserverManager(
                 }
               }
 
+              if (batchCheckpointSafe && !signal.aborted && !result.truncated) {
+                const statusReport = reportStatus({ state: 'observing', cursor: lastCursor });
+                if (statusReport) await statusReport;
+              }
+
+              const cursorAdvanced = lastCursor !== requestedCursor;
+              const exhaustedWithoutProgress = !result.hasMore && !batchHandledEvent && !cursorAdvanced;
               const nextDelayMs = batchCheckpointSafe && result.hasMore
+                // A page larger than the remembered occurrences can't tell its own repeats from new events.
+                && ((batchHandledEvent && result.events.length <= MAX_RECENT_OCCURRENCES) || cursorAdvanced)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
+                    && (result.nextPollMs > 0 || !exhaustedWithoutProgress)
                     ? result.nextPollMs
                     : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
               await abortableDelay(nextDelayMs, signal);
             } catch (error) {
               if (signal.aborted) break;
               const gapReport = reportObservationFailure(
-                pollCompleted || !positionLoaded ? undefined : readPeerRefusal(error),
+                pollCompleted || !positionLoaded ? undefined : await readPeerRefusal(error),
                 pollCompleted || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
               );
               if (gapReport) await gapReport;
@@ -1339,10 +1412,8 @@ export function createSep3415EventObserverManager(
       async acknowledgeHistoryGap(invocationSignal, reportBaseline) {
         const recoverySignal = AbortSignal.any([signal, invocationSignal]);
         recoverySignal.throwIfAborted();
-        while (acknowledgement) {
-          await raceWithAbort(acknowledgement.catch(() => undefined), recoverySignal);
-          recoverySignal.throwIfAborted();
-        }
+        // A later Catch up must use the gap shown after this acknowledgement settles.
+        if (acknowledgement) return { kind: 'stale' };
         // Home can still have a gap after this observer restarts. Let Catch up
         // settle it there without moving the safe replay cursor.
         acknowledgement = (async () => {
@@ -1357,6 +1428,12 @@ export function createSep3415EventObserverManager(
           return { kind: 'baselined' };
         } finally {
           acknowledgement = undefined;
+          // The answer settles only the gap it was asked about.
+          if (gapDuringAcknowledgement !== null) {
+            historyGapAt ??= gapDuringAcknowledgement;
+            gapDuringAcknowledgement = null;
+            void reportHistoryGap();
+          }
         }
       },
       async stop() {

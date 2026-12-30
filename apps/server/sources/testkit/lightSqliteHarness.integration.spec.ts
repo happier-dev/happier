@@ -1,4 +1,4 @@
-import { access, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +9,23 @@ import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 
 describe("createLightSqliteHarness", () => {
+    it("starts from committed SQLite migrations without a package manager on PATH", async () => {
+        const rootDir = await mkdtemp(join(tmpdir(), "happier-light-harness-source-"));
+        const envBefore = snapshotEnvValues(["PATH", "HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR"]);
+        try {
+            applyEnvValues({ PATH: "", HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR: join(rootDir, "templates") });
+            const harness = await createLightSqliteHarness({ tempDirPrefix: "storage-", tempDirBase: rootDir });
+            try {
+                await expect(db.account.count()).resolves.toBe(0);
+            } finally {
+                await harness.close();
+            }
+        } finally {
+            restoreEnvValues(envBefore);
+            await rm(rootDir, { recursive: true, force: true });
+        }
+    });
+
     it("migrates isolated storage, resets its env baseline, and removes its database on close", async () => {
         const envBefore = snapshotEnvValues(["DATABASE_URL", "HAPPIER_LIGHT_HARNESS_SPEC_FLAG"]);
         const harness = await createLightSqliteHarness({
@@ -47,7 +64,7 @@ describe("createLightSqliteHarness", () => {
     it("restores env and removes temp dir when initialization fails", async () => {
         const rootDir = await mkdtemp(join(tmpdir(), "happier-light-harness-root-"));
         const prefix = "happier-light-harness-fail-";
-        const envSnapshot = snapshotEnvValues(["PATH", "HAPPIER_DB_PROVIDER", "HAPPIER_SERVER_LIGHT_DATA_DIR", "HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR"]);
+        const envSnapshot = snapshotEnvValues(["HAPPIER_SQLITE_MIGRATIONS_DIR", "HAPPIER_DB_PROVIDER", "HAPPIER_SERVER_LIGHT_DATA_DIR", "HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR"]);
 
         const listHarnessDirs = async () => {
             const entries = await readdir(rootDir, { withFileTypes: true });
@@ -59,9 +76,11 @@ describe("createLightSqliteHarness", () => {
 
         try {
             const before = await listHarnessDirs();
-            // Failure recovery needs a cold migration, independent of templates
-            // legitimately prepared by another integration file in this run.
-            applyEnvValues({ PATH: "", HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR: join(rootDir, "templates") });
+            const migrations = join(rootDir, "migrations");
+            const invalidMigration = join(migrations, "20260101000000_invalid_fixture");
+            await mkdir(invalidMigration, { recursive: true });
+            await writeFile(join(invalidMigration, "migration.sql"), "CREATE TABLE;");
+            applyEnvValues({ HAPPIER_SQLITE_MIGRATIONS_DIR: migrations, HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR: join(rootDir, "templates") });
 
             await expect(
                 createLightSqliteHarness({

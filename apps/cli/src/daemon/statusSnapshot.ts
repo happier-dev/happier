@@ -1,5 +1,4 @@
-import { isPidPresent } from '@happier-dev/cli-common/process';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
@@ -7,7 +6,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
 import { readDaemonState } from '@/persistence';
-import { inspectPublishedDaemonPresence } from './controlLiveness';
+import { inspectPublishedDaemonPresence, readPublishedDaemonRunState } from './controlLiveness';
 import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
 import { readPublishedDaemonHomeRoute } from './homeRouteStatus';
 
@@ -25,7 +24,7 @@ function resolveComparableKey(rawUrl: string): string | null {
     return null;
   }
   try {
-    return createServerUrlComparableKey(value);
+    return createServerAddressComparableKey(value);
   } catch {
     return null;
   }
@@ -37,21 +36,23 @@ async function readDaemonAndServiceStatus() {
     (async () => {
       const daemonState = await readDaemonState().catch(() => null);
       const pid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
-      const daemonRunning = pid != null && isPidPresent(pid);
-      const verifiedHealthRead = daemonRunning && daemonState?.controlToken && daemonState.machineControlReady === true;
-      const healthPresence = verifiedHealthRead ? await inspectPublishedDaemonPresence(daemonState).catch(() => null) : null;
-      return { daemonState, pid, daemonRunning, verifiedHealthRead, healthPresence };
+      return { daemonState, pid, runState: await readPublishedDaemonRunState(pid != null ? daemonState : null) };
     })(),
   ]);
-  const { daemonState, pid, daemonRunning, verifiedHealthRead, healthPresence } = daemonObservation;
+  const { daemonState, pid, runState } = daemonObservation;
   const daemonServiceLabel = typeof daemonState?.serviceLabel === 'string' ? daemonState.serviceLabel : null;
   const daemonServiceManaged = resolveDaemonStartupSourceServiceManagedState(daemonState?.startupSource, daemonServiceLabel);
   // An authenticated publication can confirm takeover while the platform probe lags.
   const needsServiceProof = !serviceSnapshot.installed && daemonServiceManaged === true
     && daemonServiceLabel != null && daemonServiceLabel === serviceSnapshot.label;
-  const publishedPresence = !verifiedHealthRead && needsServiceProof && daemonRunning && daemonState?.controlToken
-    ? await inspectPublishedDaemonPresence(daemonState).catch(() => null) : healthPresence;
-  return { daemonState, daemonRunning, pid, daemonServiceLabel, daemonServiceManaged, publishedPresence, needsServiceProof, serviceSnapshot };
+  let controlVerified = runState.controlVerified;
+  // The run state asks the control of a visible daemon only when it published readiness.
+  if (needsServiceProof && runState.running && daemonState?.controlToken && daemonState.machineControlReady !== true && !controlVerified) {
+    const presence = await inspectPublishedDaemonPresence(daemonState).catch(() => null);
+    controlVerified = presence?.status === 'running' && presence.controlVerified;
+  }
+  return { daemonState, runState, pid, daemonServiceLabel, daemonServiceManaged, serviceSnapshot,
+    serviceInstalled: serviceSnapshot.installed || (needsServiceProof && controlVerified) };
 }
 
 export async function readDaemonStatusSnapshot(): Promise<DaemonStatusSnapshot> {
@@ -59,18 +60,14 @@ export async function readDaemonStatusSnapshot(): Promise<DaemonStatusSnapshot> 
     resolveActiveServerAuthReadiness(),
     readDaemonAndServiceStatus(),
   ]);
-  const { daemonState, daemonRunning, pid, daemonServiceLabel, daemonServiceManaged, publishedPresence, needsServiceProof, serviceSnapshot } = status;
+  const { daemonState, runState: { running: daemonRunning, healthy: daemonHealthy }, pid, daemonServiceLabel, daemonServiceManaged,
+    serviceInstalled, serviceSnapshot } = status;
   const activeServerId = configuration.activeServerId;
   const localServerUrl = configuration.apiServerUrl !== configuration.serverUrl
     ? configuration.apiServerUrl : null;
 
   const machineId = readiness.machineId;
   const accountId = readiness.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null;
-  const currentPublication = publishedPresence?.status === 'running' && publishedPresence.controlVerified
-    ? publishedPresence : null;
-  let daemonHealthy: boolean | null = daemonRunning ? daemonState?.machineControlReady ?? null : false;
-  if (daemonHealthy === true) daemonHealthy = currentPublication?.machineControlReady ?? null;
-  const serviceInstalled = serviceSnapshot.installed || (needsServiceProof && currentPublication !== null);
   const homeRoute = daemonRunning ? readPublishedDaemonHomeRoute(daemonState?.homeRoute) : undefined;
 
   return {

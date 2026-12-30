@@ -29,7 +29,7 @@ installErrorUtilityCommonModuleMocks({
     },
 });
 
-const { DAEMON_UNAVAILABLE_RPC_ERROR_CODE, buildMachineStatusLine, isDaemonUnavailableAlertError, promptDaemonUnavailableRetry, showDaemonUnavailableAlert, tryShowDaemonUnavailableAlertForRpcError, tryShowDaemonUnavailableAlertForRpcFailure } = await import('./daemonUnavailableAlert');
+const { DAEMON_UNAVAILABLE_RPC_ERROR_CODE, buildMachineStatusLine, isDaemonUnavailableAlertError, showDaemonUnavailableAlert, tryShowDaemonUnavailableAlertForRpcError, tryShowDaemonUnavailableAlertForRpcFailure } = await import('./daemonUnavailableAlert');
 
 function answered<Machine extends { active: boolean; activeAt: number }>(machine: Machine): Machine {
     publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
@@ -250,20 +250,5 @@ describe('daemonUnavailableAlert', () => {
         });
         expect(shown2).toBe(false);
         expect(modalAlertSpy).not.toHaveBeenCalled();
-    });
-
-    it('resolves a retry prompt when the Retry button is pressed', async () => {
-        modalAlertSpy.mockClear();
-
-        const pending = promptDaemonUnavailableRetry({
-            titleKey: 'errors.daemonUnavailableTitle',
-            bodyKey: 'errors.daemonUnavailableBody',
-        });
-        const args = modalAlertSpy.mock.calls[0] ?? [];
-        const buttons = args[2] as any[];
-        const retry = buttons.find((button) => button?.text === 'common.retry');
-        retry?.onPress?.();
-
-        await expect(pending).resolves.toBe('retry');
     });
 });

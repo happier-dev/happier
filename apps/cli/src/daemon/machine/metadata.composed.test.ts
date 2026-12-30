@@ -30,6 +30,7 @@ describe('initialMachineMetadata', () => {
     const published = StoredMachinePublishedMetadataV1Schema.parse(MachinePublishedMetadataV1Schema.parse(initialMachineMetadata));
     const display = buildMachineDisplayMetadata(published)!;
     expect(display.arch).toBe(os.arch());
+    expect(published.username).toBe(os.userInfo().username);
     const unused = async (): Promise<never> => { throw new Error('Unexpected transport'); };
     const host = createRegistryHostV1({ host: 'web', readSources: async () => BUILT_IN_REGISTRY_SOURCES_V1,
       http: { getJson: async () => ({ ok: true, value: ACP_REGISTRY_V1_FIXTURE, fetchedAt: 1 }), getText: unused, getBytes: unused } });
@@ -120,6 +121,7 @@ describe('initialMachineMetadata', () => {
       homeDir: '/new-home',
       happyHomeDir: '/new-happier-home',
       happyLibDir: '/new-lib',
+      username: os.userInfo().username,
       daemonTerminalSessionAttachSupported: true,
       daemonSessionGoalControlsSupported: true,
     });

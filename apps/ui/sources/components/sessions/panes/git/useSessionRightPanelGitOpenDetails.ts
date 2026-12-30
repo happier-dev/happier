@@ -8,8 +8,9 @@ import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspa
 export type OpenGitChangedFile = (fullPath: string, changesScope?: FileChangesScope) => void;
 
 type PaneLike = Pick<ReturnType<typeof useAppPaneScope>, 'openDetailsTab'>;
+type GitFileAddress = Readonly<{ sessionId: string; serverId?: string; rootPath?: string }>;
 
-export function useSessionRightPanelGitOpenDetails(pane: PaneLike, address: Readonly<{ sessionId: string; serverId?: string }>): Readonly<{
+export function useSessionRightPanelGitOpenDetails(pane: PaneLike, address: GitFileAddress): Readonly<{
     openFileInDetails: OpenGitChangedFile;
     openFileInDetailsPinned: OpenGitChangedFile;
     openCommitInDetails: (sha: string) => void;
@@ -19,13 +20,15 @@ export function useSessionRightPanelGitOpenDetails(pane: PaneLike, address: Read
 
     const openFileInDetails = React.useCallback<OpenGitChangedFile>((fullPath, changesScope) => {
         if (!address.serverId) return;
-        void openWorkspaceFile({ kind: 'session', ...address, path: fullPath }, { view: 'changes', changesScope });
-    }, [address.serverId, address.sessionId, openWorkspaceFile]);
+        void openWorkspaceFile({ kind: 'session', sessionId: address.sessionId, serverId: address.serverId, path: fullPath },
+            { view: 'changes', changesScope, rootPath: address.rootPath });
+    }, [address.rootPath, address.serverId, address.sessionId, openWorkspaceFile]);
 
     const openFileInDetailsPinned = React.useCallback<OpenGitChangedFile>((fullPath, changesScope) => {
         if (!address.serverId) return;
-        void openWorkspaceFile({ kind: 'session', ...address, path: fullPath }, { intent: 'pinned', view: 'changes', changesScope });
-    }, [address.serverId, address.sessionId, openWorkspaceFile]);
+        void openWorkspaceFile({ kind: 'session', sessionId: address.sessionId, serverId: address.serverId, path: fullPath },
+            { intent: 'pinned', view: 'changes', changesScope, rootPath: address.rootPath });
+    }, [address.rootPath, address.serverId, address.sessionId, openWorkspaceFile]);
 
     const openCommitInDetails = React.useCallback((sha: string) => {
         const tab = createSessionCommitDetailsTab(sha);

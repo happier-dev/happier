@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import axios from 'axios';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SocketAckError } from '@/session/transport/shared/socketAck';
@@ -181,6 +182,16 @@ describe('pendingQueueV2Transport', () => {
             resolveAuthorizationHeaders: () => ({ 'x-execution-proof': 'signed' }) })).rejects.toBe(denial);
         expect(mockPost).not.toHaveBeenCalled();
     });
+
+    it.each([['present_user', undefined], ['account_automation', 'account_automation'], [undefined, 'account_automation']] as const)(
+        'tells Home whether a person asks for a waiting message (%s)', async (executionAuthority, ceiling) => {
+            const requestedAction = { v: 1, kind: 'enqueue' } as const;
+            mockPatch.mockResolvedValueOnce({ data: { ok: true, didUpdate: true, requestedAction } });
+            await updatePendingQueueV2RequestedAction({ token: 'token', sessionId: 'session', localId: 'input', requestedAction,
+                resumeWhenAvailable: true, ...(executionAuthority ? { executionAuthority } : {}),
+                resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer token' }) });
+            expect(mockPatch.mock.lastCall?.[2]?.headers[AUTHORITY_CEILING_HEADER_V1]).toBe(ceiling);
+        });
 
     it.each(['plain', 'encrypted'] as const)('atomically enqueues %s reset custody with body-bound authority and no PATCH', async mode => {
         const reset = { source: { bindingKind: 'account' as const, ref: {
@@ -585,6 +596,19 @@ describe('pendingQueueV2Transport', () => {
             deliveryTiming: 'after_runtime_idle',
         });
         expect(mockPost).not.toHaveBeenCalled();
+
+        await materializeNextPendingQueueV2Message({
+            token: 'token',
+            sessionId: 'session-1',
+            socket: socket as any,
+            deliveryTiming: 'after_runtime_idle',
+            expectedRuntimeActivityRevision: 42,
+        });
+        expect(socket.emitWithAck).toHaveBeenLastCalledWith('pending-materialize-next', {
+            sid: 'session-1',
+            deliveryTiming: 'after_runtime_idle',
+            expectedRuntimeActivityRevision: 42,
+        });
     });
 
     it('never redrives a durable row over HTTP after a connected socket attempt becomes ambiguous', async () => {

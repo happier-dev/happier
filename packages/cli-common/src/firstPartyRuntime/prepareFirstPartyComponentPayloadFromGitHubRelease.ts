@@ -1,4 +1,4 @@
-import { createHappierTempDir, removeHappierTempDirAsync } from '../tempDirs/createHappierTempDir.js';
+import { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '../tempDirs/createHappierTempDir.js';
 import { join } from 'node:path';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
@@ -134,7 +134,6 @@ export async function resolveFirstPartyComponentRelease(params: Readonly<{
 export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params: FirstPartyAcquisitionOptions & Readonly<{
   componentId: FirstPartyComponentId;
   channel: PublicReleaseRingId;
-  versionId?: string;
   minimumVersion?: string;
   os?: string;
   arch?: string;
@@ -144,7 +143,10 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
   githubToken?: string;
   userAgent?: string;
   minisignPubkeyFile?: string;
-}>): Promise<PreparedFirstPartyComponentPayload> {
+}> & (
+  | Readonly<{ versionId?: string; resolvedRelease?: undefined }>
+  | Readonly<{ versionId?: never; resolvedRelease: ResolvedFirstPartyComponentRelease }>
+)): Promise<PreparedFirstPartyComponentPayload> {
   if (params.componentId === 'mutagen-engine') {
     const engineVersion = String(params.engineVersion ?? process.env.HAPPIER_MUTAGEN_ENGINE_VERSION ?? '').trim();
     if (!engineVersion) {
@@ -168,7 +170,8 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
   const scratchRoot = createHappierTempDir({ purpose: `first-party-${params.componentId}` });
 
   try {
-    const { bundle, source: { githubRepo, githubToken, userAgent, releaseTag } } = await resolveFirstPartyComponentRelease({ ...params, componentId: params.componentId });
+    const release = params.resolvedRelease ?? await resolveFirstPartyComponentRelease({ ...params, componentId: params.componentId });
+    const { bundle, source: { githubRepo, githubToken, userAgent, releaseTag } } = release;
     if (params.minimumVersion && (compareSemVer(bundle.version, params.minimumVersion) ?? -1) < 0) {
       throw new FirstPartyAcquisitionError('resolvingRelease', 'compatible_release_unavailable',
         new Error(`No compatible ${params.componentId} release is available on the ${params.channel} channel. Found ${bundle.version}, need ${params.minimumVersion} or later.`));
@@ -177,6 +180,7 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
       bundle,
       destDir: join(scratchRoot, 'download'),
       pubkeyFile: String(params.minisignPubkeyFile ?? '').trim() || DEFAULT_MINISIGN_PUBLIC_KEY,
+      githubToken,
       userAgent,
       signal: params.signal,
       onProgress: report,
@@ -220,7 +224,7 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
       },
     };
   } catch (error) {
-    await removeHappierTempDirAsync(scratchRoot);
+    await removeHappierTempDirAsync(scratchRoot).catch(reportTempDirCleanupFailure);
     params.signal?.throwIfAborted();
     throw new FirstPartyAcquisitionError(phase, readAcquisitionFailureCause(error), error);
   }

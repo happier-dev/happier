@@ -10,6 +10,7 @@ import type { ParsedSessionMediaMessageMeta } from '@/sync/domains/session/media
 import type { MessageInlinePictures } from '@/components/sessions/transcript/references/useMessageInlineReferences';
 
 import { SessionMediaInlineImages } from './SessionMediaInlineImages';
+import { HomeSessionMessagePictures } from './HomeSessionMessagePictures';
 
 /**
  * The media a user utterance carries: its picture thumbnails (uploaded attachments and session
@@ -21,8 +22,10 @@ import { SessionMediaInlineImages } from './SessionMediaInlineImages';
  */
 export const SessionMessageMedia = React.memo(function SessionMessageMedia(props: Readonly<{
     sessionId: string;
+    serverId?: string | null;
     attachments: AttachmentsMessageMetaV1 | null;
     sessionMedia: ParsedSessionMediaMessageMeta | null;
+    committedHomePictures?: Omit<React.ComponentProps<typeof HomeSessionMessagePictures>, 'sessionId'> | null;
     onOpenPath: (path: string) => void;
     canOpenFiles: boolean;
     canPreviewMedia: boolean;
@@ -44,6 +47,7 @@ export const SessionMessageMedia = React.memo(function SessionMessageMedia(props
             {showPictures && attachments ? (
                 <AttachmentsInlineImages
                     sessionId={props.sessionId}
+                    serverId={props.serverId}
                     attachments={attachments.attachments}
                     onOpenPath={props.onOpenPath}
                     fileOpenEnabled={props.canOpenFiles}
@@ -54,12 +58,16 @@ export const SessionMessageMedia = React.memo(function SessionMessageMedia(props
             {showPictures && props.sessionMedia ? (
                 <SessionMediaInlineImages
                     sessionId={props.sessionId}
+                    serverId={props.serverId}
                     media={props.sessionMedia.inlineMedia}
                     onOpenPath={props.onOpenPath}
                     fileOpenEnabled={props.canOpenFiles}
                     mediaPreviewEnabled={props.canPreviewMedia}
                     {...(numbering ? { numbers: numbering.numbers, ringedPath: numbering.ringedPath, onPreviewLoaded: numbering.onPreviewLoaded } : {})}
                 />
+            ) : null}
+            {showPictures && props.committedHomePictures ? (
+                <HomeSessionMessagePictures sessionId={props.sessionId} {...props.committedHomePictures} />
             ) : null}
             {showFiles && nonImageAttachments.length > 0 ? (
                 <AttachmentsMessageRow

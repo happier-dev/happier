@@ -17,6 +17,7 @@ import type { SessionCollectiveAccessSnapshot } from "./sessionAccessWhere";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { mayInjectSessionContextInTx } from './sessionContextInjection';
 import {
+    backgroundDeliveryAuthentication,
     qualifySessionTeamAuthenticationsInTx,
     resolveQualifiedSessionTeamIdsByAccountInTx,
     type SessionAccessAuthentication,
@@ -236,7 +237,11 @@ export type PostgresSessionAccessRawRow = Readonly<{
     grants: readonly PostgresSessionAccessGrantJson[] | string | null;
 }>;
 
-function buildPostgresSessionAccessProjectionSql(includePlacement: boolean): string {
+export type PostgresSessionPageAccessRawRow = PostgresSessionAccessRawRow & Readonly<{
+    needsTeamAuthQualification: boolean;
+}>;
+
+function buildPostgresSessionAccessProjectionSql(includePlacement: boolean, includePageQualification = false): string {
     return `SELECT
     s."id",
     s."primaryTeamId",
@@ -251,11 +256,13 @@ function buildPostgresSessionAccessProjectionSql(includePlacement: boolean): str
     s."latestTurnId",
     s."updatedAt",
     CAST(owner_acc."status" AS TEXT) AS "accountStatus",
-    grant_agg."grants" AS "grants"
+    grant_agg."grants" AS "grants"${includePageQualification ? `,
+    s."accountId" <> ($2::text[])[1] AND grant_agg."hasCollectiveGrant" AS "needsTeamAuthQualification"` : ''}
 FROM "Session" s
 INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
 LEFT JOIN LATERAL (
-    SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"
+    SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"${includePageQualification ? `,
+        COALESCE(bool_or(grant_row->>'principalKind' IN ('team', 'group')), FALSE) AS "hasCollectiveGrant"` : ''}
     FROM (
         SELECT
             jsonb_build_object(
@@ -367,6 +374,8 @@ WHERE s."id" = ANY($1::text[])`;
 }
 
 export const POSTGRES_SESSION_ACCESS_PROJECTION_SQL = buildPostgresSessionAccessProjectionSql(false);
+// Page callers supply one requester and qualify collective grants through the portable reader.
+export const POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL = buildPostgresSessionAccessProjectionSql(false, true);
 const POSTGRES_SESSION_ACCESS_WITH_PLACEMENT_SQL = buildPostgresSessionAccessProjectionSql(true);
 
 
@@ -606,12 +615,13 @@ function getOwnerOnlyCapabilities(): Readonly<Record<SessionCapability, boolean>
  * Group wins over Team, with immutable ids deciding presentation ties only (07.3 §9).
  */
 function projectSessionAudienceContext(grants: readonly ApplicableSessionGrant[]): EffectiveSessionAccess['audienceContext'] {
-    const audienceSource = grants.map(grant => grant.source)
+    const [first, ...others] = grants.map(grant => grant.source)
         .filter(source => source.kind === "group" || source.kind === "team")
-        .sort((left, right) => sourceKey(left).localeCompare(sourceKey(right)))[0];
-    return audienceSource?.kind === "group"
-        ? { kind: "group", teamId: audienceSource.teamId, groupId: audienceSource.groupId }
-        : audienceSource?.kind === "team" ? { kind: "team", teamId: audienceSource.teamId } : null;
+        .sort((left, right) => sourceKey(left).localeCompare(sourceKey(right)))
+        .map(source => source.kind === "group"
+            ? { kind: source.kind, teamId: source.teamId, groupId: source.groupId }
+            : { kind: source.kind, teamId: source.teamId });
+    return first ? { ...first, ...(others.length > 0 ? { others } : {}) } : null;
 }
 
 /**
@@ -835,7 +845,10 @@ function createOwnerEffectiveSessionAccess(accountId: string, row: SessionAccess
 }
 
 /** Single-operation callers consume the same batch-of-one capability decision. */
-export async function resolveSessionAccessForOperation(reader: Tx, input: SessionAccessOperationInput): Promise<SessionAccessOperationDecision> {
+export async function resolveSessionAccessForOperation(
+    reader: Tx,
+    input: SessionAccessOperationInput,
+): Promise<SessionAccessOperationDecision> {
     const auth = input.authentication;
     if (
         input.row !== undefined
@@ -856,6 +869,51 @@ export async function resolveSessionAccessForOperation(reader: Tx, input: Sessio
     }
     const { capability, accessMode, ...actor } = input;
     return (await resolveSessionAccessCapabilityDecisions(reader, actor, [{ capability, accessMode }]))[0]!;
+}
+
+type SessionRecipientReadAccess = "allowed" | "conditional" | "denied";
+type SessionRecipientQuestionAccess = Readonly<{
+    transcriptAccess: SessionRecipientReadAccess;
+    canReadSessionAfterTeamSignIn?: true;
+    canAnswerQuestion?: boolean;
+}>;
+
+function classifyRecipientCapability(decision: SessionAccessOperationDecision): SessionRecipientReadAccess {
+    if (decision.status === "allowed") return "allowed";
+    if (decision.status === "authentication_required" || decision.status === "authentication_unavailable") return "conditional";
+    return "denied";
+}
+
+/** Manager inspection shares access facts for the listed recipients without borrowing the viewer's credential. */
+export async function readSessionRecipientTranscriptAccessInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    accountIds: readonly string[];
+}>): Promise<ReadonlyMap<string, SessionRecipientQuestionAccess>> {
+    const verdicts = new Map<string, SessionRecipientQuestionAccess>();
+    const authentication = backgroundDeliveryAuthentication();
+    const accountIds = [...new Set(input.accountIds)];
+    for (let offset = 0; offset < accountIds.length; offset += SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE) {
+        const batch = accountIds.slice(offset, offset + SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE);
+        const row = await readSessionDeliveryAccessRowInTx(tx, input.sessionId, batch);
+        if (!row || !isSessionTranscriptShareable(row)) return verdicts;
+        // Team qualification is shared because no recipient's credential evidence was presented.
+        const teamQualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
+            accountId: batch[0]!, teams: sessionGrantTeams(row), authentication,
+        });
+        for (const accountId of batch) {
+            const [read, answer] = await resolveSessionAccessCapabilityDecisionsFromRow(
+                tx, { accountId, sessionId: input.sessionId, authentication },
+                [{ capability: "readTranscript" }, { capability: "submitAgentInput" }], row, teamQualifications,
+            );
+            const answerAccess = classifyRecipientCapability(answer!);
+            verdicts.set(accountId, {
+                transcriptAccess: classifyRecipientCapability(read!),
+                ...(read?.status === "authentication_required" ? { canReadSessionAfterTeamSignIn: true } : {}),
+                canAnswerQuestion: answerAccess === "conditional" ? undefined : answerAccess === "allowed",
+            });
+        }
+    }
+    return verdicts;
 }
 
 /** One row/facts pass, with independent capability and released-reader projections. */
@@ -1157,6 +1215,7 @@ export async function assertSessionCapabilityInTx(input: {
     sessionId: string;
     capability: SessionCapability;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
     /** This Session's row from the same transaction, read with `buildSessionAccessProjectionSelect(accountId)`. */
     row?: SessionAccessProjectionRow;
 }): Promise<SessionCapabilityAssertion> {
@@ -1165,6 +1224,7 @@ export async function assertSessionCapabilityInTx(input: {
         sessionId: input.sessionId,
         authentication: input.authentication,
         capability: input.capability,
+        apiTokenAction: input.apiTokenAction,
         ...(input.row ? { row: input.row } : {}),
     });
     if (decision.status !== "allowed") return { ok: false, reason: decision.status };

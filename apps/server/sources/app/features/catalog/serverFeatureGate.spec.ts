@@ -13,6 +13,13 @@ describe("serverFeatureGate", () => {
         expect(isServerFeatureEnabledForRequest(featureId, { HAPPIER_BUILD_FEATURES_DENY: featureId,
             [`HAPPIER_FEATURE_${featureId.toUpperCase()}__ENABLED`]: '1' })).toBe(false);
     });
+    it("closes optional features when the supplied allowlist names only unknown features", () => {
+        const env = { HAPPIER_BUILD_FEATURES_ALLOW: "misspelled-feature" };
+        expect(isServerFeatureEnabledForRequest("deployments", env)).toBe(false);
+        expect(readServerEnabledBit(resolveServerFeaturesForGating(env), "deployments")).toBe(false);
+        expect(isServerFeatureEnabledForRequest("deployments", { HAPPIER_BUILD_FEATURES_ALLOW: "misspelled-feature,deployments" })).toBe(true);
+        expect(isServerFeatureEnabledForRequest("deployments", { HAPPIER_BUILD_FEATURES_ALLOW: " , " })).toBe(true);
+    });
     it("does not read unrelated diagnostic configuration while checking a Session sharing bit", () => {
         let capabilityReads = 0;
         const env: NodeJS.ProcessEnv = {};

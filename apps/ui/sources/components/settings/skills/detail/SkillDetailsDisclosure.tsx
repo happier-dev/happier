@@ -38,6 +38,8 @@ export function SkillDetailsDisclosure(
     allowInstall: boolean;
     /** Paths of Happier's copies, per machine, as the last Found scan read them (the receipts' truth). */
     installedPaths?: Readonly<Record<string, readonly string[]>>;
+    scanningMachines?: ReadonlySet<string>;
+    onOpen?: () => void;
     execute: Execute;
     testID: string;
   }>,
@@ -131,7 +133,10 @@ export function SkillDetailsDisclosure(
       <ExpandableItem
         testID={`${props.testID}:disclosure`}
         expanded={open}
-        onExpandedChange={setOpen}
+        onExpandedChange={(expanded) => {
+          setOpen(expanded);
+          if (expanded && props.allowInstall) props.onOpen?.();
+        }}
         showDivider={false}
         header={({ headerProps, expanded }) => (
           <Item
@@ -170,6 +175,7 @@ export function SkillDetailsDisclosure(
               ? props.onlineMachines.map((machine) => {
                   const paths = pathsOf(machine.machineId);
                   const isInstalled = paths.length > 0;
+                  const scanning = props.scanningMachines?.has(machine.machineId) ?? false;
                   return (
                     <Item
                       key={machine.machineId}
@@ -208,8 +214,8 @@ export function SkillDetailsDisclosure(
                           testID={`${props.testID}:toggle:${machine.machineId}`}
                           size="small"
                           display="secondary"
-                          loading={busy === machine.machineId}
-                          disabled={busy !== null}
+                          loading={busy === machine.machineId || scanning}
+                          disabled={busy !== null || scanning}
                           title={
                             isInstalled
                               ? t('capabilities.skillDetail.files.remove')

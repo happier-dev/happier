@@ -12,8 +12,23 @@ export type ManagedEnrollmentPolicyRequest = ManagedEnrollmentIsolationRequest |
     input: ReturnType<typeof MachineAdminAccessSetInputV1Schema.parse>;
 }>;
 
+/** Carries the owner's policy stage without changing the refusal returned to the caller. */
+export class ManagedEnrollmentPolicyRefusal extends Error {
+    constructor(readonly refusal: unknown) {
+        super('Managed enrollment policy refused', { cause: refusal });
+    }
+}
+
 /** Apply the admitted creation policy on the enrolled guest through its ordinary policy Actions. */
-export async function applyManagedMachineEnrollmentPolicies({ machine, resumeCreation, dispatch, dispatchProgress }: Readonly<{
+export async function applyManagedMachineEnrollmentPolicies(input: Parameters<typeof applyEnrollmentPolicies>[0]): Promise<void> {
+    try {
+        await applyEnrollmentPolicies(input);
+    } catch (error) {
+        throw new ManagedEnrollmentPolicyRefusal(error);
+    }
+}
+
+async function applyEnrollmentPolicies({ machine, resumeCreation, dispatch, dispatchProgress }: Readonly<{
     machine: ManagedMachineFullV1;
     resumeCreation?: boolean;
     dispatch: (request: ManagedEnrollmentPolicyRequest) => Promise<ActionExecuteResult>;
@@ -35,8 +50,9 @@ export async function applyManagedMachineEnrollmentPolicies({ machine, resumeCre
             throw ManagedMachineControllerError.fromChildResultFailure(actionId, 'action_outcome_unknown',
                 result.success ? 'action_outcome_unknown' : 'invalid_action_output');
         }
-        if (!['applied', 'satisfied', 'unchanged'].includes(result.data.status)
-            || !('policy' in result.data) || !MachineAdminAccessFieldV1.equal(result.data.policy, administrator)) {
+        // On Retry a conflict is a choice its person saved meanwhile. It stands, and the creation is still finished.
+        if (!(resumeCreation && result.data.status === 'conflict') && (!['applied', 'satisfied', 'unchanged'].includes(result.data.status)
+            || !('policy' in result.data) || !MachineAdminAccessFieldV1.equal(result.data.policy, administrator))) {
             throw new ManagedMachineControllerError('administrator_policy_unconfirmed');
         }
     }

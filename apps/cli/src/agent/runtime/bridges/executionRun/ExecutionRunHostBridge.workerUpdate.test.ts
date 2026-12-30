@@ -3,11 +3,13 @@ import { mkdir, rename, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunState } from './executionRunTypes';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { acknowledgeExecutionRunWorkerUpdate, gcExecutionRunMarkers, isExecutionRunTerminalDeliveredToParent, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { acknowledgeExecutionRunWorkerUpdate, gcExecutionRunMarkers, isExecutionRunResultWaitingForSession, isExecutionRunTerminalDeliveredToParent, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -19,17 +21,22 @@ import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { finishExecutionRun } from './finishExecutionRun';
 import { stopExecutionRun } from './executionRunStop';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createTestExecutionRunHostRuntime } from './testkit/runtime';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { settleExecutionRunController } from './settleExecutionRunController';
 import { buildExecutionRunTranscriptCall, createCommittedExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { writeExecutionRunActivityMarker } from './activityMarkers';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { createRuntimeSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 import { loadSessionClientDurableMutationOutbox, resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { createTranscriptMessageAppendMutation, type SessionClientDurableMutationSocket } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
-import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
-import { createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionClientFixture, createMockSession, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { io } from 'socket.io-client';
+import { createApiSessionSocketStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { FeaturesResponseSchema, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
@@ -96,7 +103,7 @@ async function readNaturalWorkerUpdate(bridge: ExecutionRunHostBridge, signal: A
 
 /** Real terminal owner state and disk custody; no internal runtime factory is mocked. */
 async function retainTerminalRun(finalText: unknown = 'The requested change is implemented.', ciphertextOverride?: string,
-  status: 'succeeded' | 'failed' = 'succeeded', runReportPolicy?: FollowPolicyV1,
+  status: 'succeeded' | 'failed' | 'cancelled' = 'succeeded', runReportPolicy?: FollowPolicyV1,
   runClass: ExecutionRunState['runClass'] = 'bounded', parentRunId?: string,
   launch?: ExecutionRunState['launch']) {
   const run: ExecutionRunState = {
@@ -154,6 +161,128 @@ function createFinishingRun(sessionId: string, overrides: Partial<ExecutionRunSt
 }
 
 describe('Session-owned Run completion and transcript custody', () => {
+  it('records an existing edition even when the Delegate reports no workspace files', async () => {
+    const sessionId = 'returned-artifact-session';
+    const artifact = { kind: 'artifact', artifactId: 'published-page', bodyVersion: 3 };
+    const fixture = createFinishingRun(sessionId, {
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const answer = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary: 'Returned a page.', deliverables: [], evidence: [artifact] }) });
+    const recordReturn = vi.fn(async (_input: unknown) => ({ ok: true }));
+    await finishExecutionRun({ ...fixture, sendAcp: async () => {}, toolResult: { output: answer.toolResultOutput },
+      structuredMeta: answer.structuredMeta,
+      reportArtifacts: () => ({
+        publish: async () => { throw new Error('Unexpected file publication'); },
+        recordReturn,
+      }),
+    });
+    expect(recordReturn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      artifactId: artifact.artifactId, bodyVersion: artifact.bodyVersion,
+      returned: expect.objectContaining({ by: { kind: 'execution_run', id: fixture.runId, sessionId }, forSessionId: sessionId }),
+    }));
+    expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { deliverables: [artifact] } }]);
+  });
+
+  it('delivers the copy limit refusal for a returned file to the attached Run lead', async () => {
+    const sessionId = 'returned-file-session';
+    const file = { kind: 'workspace_file', sessionId, path: 'return.md' };
+    vi.stubEnv('HAPPIER_FILES_DOWNLOAD_MAX_FILE_BYTES', '64');
+    reloadConfiguration();
+    writeFileSync(join(directory, file.path), 'a'.repeat(65));
+    const fixture = createFinishingRun(sessionId, {
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const answer = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary: 'Returned a file.', deliverables: [], evidence: [file] }) });
+    await finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: answer.summary },
+      sendAcp: async () => {}, structuredMeta: answer.structuredMeta, toolResult: { output: answer.toolResultOutput },
+      reportArtifacts: () => ({
+        publish: async ({ path }) => {
+          await readArtifactWorkspaceFile({ caller: { sessionId, machineId: 'machine', directory }, path });
+          return { artifactId: 'artifact-from-home', revision: { bodyVersion: 1 } };
+        },
+        recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
+      }),
+    });
+    const [delivery] = await readPendingExecutionRunWorkerUpdates();
+    expect(delivery?.update.deliverables).toEqual([{ ...file, notKept: { code: 'download_too_large' } }]);
+    expect(renderWorkerUpdatePromptBlockV1(delivery!.update)).toContain('"notKept":{"code":"download_too_large"}');
+  });
+
+  it('ends a pending file publication on lifecycle cancellation and still retains the Run outcome', async () => {
+    const sessionId = 'returned-file-session';
+    const file = { kind: 'workspace_file', sessionId, path: 'return.md' };
+    const fixture = createFinishingRun(sessionId, {
+      notifyParentOnCompletion: true, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const answer = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary: 'Returned a file.', deliverables: [], evidence: [file] }) });
+    const stop = new AbortController();
+    const publishing = Promise.withResolvers<void>();
+    const pending = finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: answer.summary },
+      sendAcp: async () => {}, structuredMeta: answer.structuredMeta, toolResult: { output: answer.toolResultOutput },
+      reportPublicationSignal: stop.signal,
+      reportArtifacts: () => ({
+        publish: () => {
+          publishing.resolve();
+          return new Promise(() => {});
+        },
+        recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
+      }),
+    });
+    expect(await Promise.race([publishing.promise.then(() => 'publishing'), pending.then(() => 'settled')])).toBe('publishing');
+    stop.abort(Object.assign(new Error('Home closed'), { code: 'transport_closed' }));
+    await expect(pending).resolves.toBe(true);
+    expect(fixture.runs.get(fixture.runId)).toMatchObject({ status: 'succeeded', summary: 'Returned a file.' });
+    expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: {
+      deliverables: [{ ...file, notKept: { code: 'transport_closed' } }],
+    } }]);
+  });
+
+  it('uses the first kept edition in the terminal envelope and WorkerUpdate when settlement is repeated', async () => {
+    const sessionId = 'returned-file-session';
+    const file = { kind: 'workspace_file', sessionId, path: 'return.md' };
+    const kept = { kind: 'artifact', artifactId: 'kept-result', bodyVersion: 1, sourcePath: file.path };
+    const editions = new Map<string, { artifactId: string; revision: { bodyVersion: number }; body: string }>();
+    let workspaceBody = 'first edition';
+    // Artifact storage is the only substituted boundary. A publication with a
+    // fresh identity would create another entry using the changed file.
+    const publishReportFile = async (_run: ExecutionRunState, _input: { path: string }, publication: { eventId: string }) => {
+      const existing = editions.get(publication.eventId);
+      if (existing) return existing;
+      const edition = { artifactId: editions.size ? 'duplicate-result' : kept.artifactId,
+        revision: { bodyVersion: 1 }, body: workspaceBody };
+      editions.set(publication.eventId, edition);
+      return edition;
+    };
+    const settle = async () => {
+      const fixture = createFinishingRun(sessionId, { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' },
+        launch: { launchOrigin: { kind: 'session', sessionId } } });
+      const completed = DelegateProfile.onBoundedComplete({ start: fixture.runs.get(fixture.runId)!, finishedAtMs: 2,
+        rawText: JSON.stringify({ summary: 'Returned a file.', deliverables: [], evidence: [file] }) });
+      const transcript: unknown[] = [];
+      await finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: completed.summary },
+        reportArtifacts: () => ({
+          publish: (input, publication) => publishReportFile(fixture.runs.get(fixture.runId)!, input, publication),
+          recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
+        }),
+        toolResult: { output: completed.toolResultOutput }, structuredMeta: completed.structuredMeta,
+        sendAcp: async (_provider, body, options) => {
+          if (body.type === 'tool-result') transcript.push(options?.meta?.happier);
+        } });
+      expect(transcript).toMatchObject([{ payload: { workerReport: { deliverables: [kept] } } }]);
+      const retained = await readRetainedExecutionRunRecord(fixture.runId);
+      expect(retained?.state.structuredMeta).toMatchObject({ payload: { workerReport: { deliverables: [kept] } } });
+      expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { deliverables: [kept] } }]);
+    };
+    await settle();
+    workspaceBody = 'changed edition';
+    await settle();
+    expect([...editions.values()]).toEqual([{ artifactId: kept.artifactId, revision: { bodyVersion: 1 }, body: 'first edition' }]);
+  });
+
+
   it('lets Stop join the completion that is acquiring local transcript custody', async () => {
     const bridge = await createBridge();
     const fixture = createFinishingRun('stop-during-custody', { runClass: 'long_lived' });
@@ -263,13 +392,36 @@ describe('Session-owned Run completion and transcript custody', () => {
     expect(long?.truncated).toBe(true);
   });
 
-  it('keeps a finished answer and reports beside it that its end could not be stored', async () => {
+  it('keeps evidence and next steps when the delegate summary exceeds the parent report budget', async () => {
+    const args = createFinishingRun('delegated-answer', { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
+    const summary = 'Long answer. '.repeat(750);
+    const deliverables = [{ kind: 'check_outcome', name: 'Verification', outcome: 'passed' }];
+    const nextStep = 'Review the result';
+    const deviations = 'Used a local fixture';
+    const completed = DelegateProfile.onBoundedComplete({ start: args.runs.get(args.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary, deliverables: [{ id: 'report', title: 'Result' }], evidence: deliverables, nextStep, deviations }) });
+    const updates: WorkerUpdateV1[] = [];
+    await finishExecutionRun({ ...args, next: { ...args.next, summary: completed.summary }, sendAcp: async () => {},
+      toolResult: { output: completed.toolResultOutput }, structuredMeta: completed.structuredMeta,
+      onWorkerUpdateRetained: retained => { updates.push(retained.update); } });
+    expect(args.runs.get(args.runId)?.structuredMeta?.payload).toMatchObject({ summary });
+    expect(updates[0]).toMatchObject({ deliverables, nextStep, deviations, truncated: true,
+      result: summary.slice(0, 8_000 - JSON.stringify(deliverables).length) });
+    expect(completed.structuredMeta?.payload).toMatchObject({
+      workerReport: { summary: summary.slice(0, 8_000 - JSON.stringify(deliverables).length - nextStep.length - deviations.length) },
+    });
+  });
+
+  it.each([
+    { scenario: 'without an Agent notice', notice: undefined },
+    { scenario: 'with an Agent notice', notice: { code: 'codex_output_limit' } },
+  ])('rewrites a refused final transcript row $scenario', async ({ notice }) => {
     const sessionId = 'answer-kept';
     const { session, outbox } = await createCompletionJournal(sessionId, null);
     const path = resolveSessionClientDurableMutationOutboxPath(sessionId);
     const answer = { status: 'succeeded', summary: 'The links are fine.' };
     const fixture = createFinishingRun(sessionId, { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
-    const args = { ...fixture, next: { ...fixture.next, summary: answer.summary }, toolResult: { output: answer } };
+    const args = { ...fixture, next: { ...fixture.next, summary: answer.summary, error: notice }, toolResult: { output: answer } };
     const publisher = createCommittedExecutionRunTranscriptPublisher({ readParentToolNormalizationSource: () => null,
       enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted });
     const parentReports: unknown[] = [];
@@ -461,6 +613,103 @@ describe('Session-owned Run completion and transcript custody', () => {
 });
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
+
+  it.each([
+    {
+      source: 'team_credential', code: 'session_team_credential_binding_rejected',
+      teamCredential: { v: 1, resourceId: 'selected-credential', reasonCode: 'model_not_allowed' },
+    },
+    {
+      source: 'agent_session_error', code: 'project_setup_step_failed',
+      failureCause: {
+        code: 'project_setup_step_failed', phase: 'client_start', failureReason: 'unknown',
+        finiteCommandFailure: { exitCode: 23, signal: null },
+      },
+    },
+    {
+      source: 'agent_session_error', code: 'agent_startup_rpc_rejected',
+      failureCause: {
+        phase: 'client_start', failureReason: 'unclassified_provider_error',
+        actionCause: { phase: 'capabilities.preflight.models', errorClass: 'TypeError', errorCode: 'ECONNRESET',
+          httpStatus: null },
+      },
+    },
+  ] as const)('retains the $code diagnostics in the parent transcript report', async diagnostics => {
+    const sessionId = 'parent_session';
+    const failure: NonNullable<ExecutionRunState['error']> = {
+      code: diagnostics.code, message: diagnostics.code,
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 2, ...diagnostics },
+    };
+    const fixture = createFinishingRun(sessionId, { launch: { launchOrigin: { kind: 'session', sessionId } } });
+    await finishExecutionRun({ ...fixture, next: { status: 'failed', finishedAtMs: 2, error: failure },
+      toolResult: { output: { status: 'failed', error: failure } }, sendAcp: async () => {} });
+
+    const bridge = await createBridge();
+    try {
+      const report = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+      expect(report?.update.runtimeIssueV1).toMatchObject(diagnostics);
+      report?.acknowledgeAccepted();
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
+  it('preserves the required Codex MCP server cause in the parent transcript report', async () => {
+    const sessionId = 'parent_session';
+    const actionCause = {
+      phase: 'codex.required_mcp_server_startup', errorClass: 'JsonRpcApplicationError',
+      errorCode: '-32603', nativeErrorReason: 'reports', httpStatus: null,
+    } as const;
+    const diagnostic = 'error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: reports: handshaking with MCP server failed';
+    const failure: NonNullable<ExecutionRunState['error']> = {
+      code: 'agent_startup_rpc_rejected', message: diagnostic,
+      runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        code: 'agent_startup_rpc_rejected', agentId: 'codex', occurredAt: 2,
+        failureCause: {
+          code: 'agent_startup_rpc_rejected', retryable: false, phase: 'thread_open',
+          failureReason: 'unclassified_provider_error', providerErrorCode: -32603,
+          providerErrorMessage: diagnostic, actionCause,
+        },
+      },
+    };
+    const fixture = createFinishingRun(sessionId, {
+      intent: 'agent', retentionPolicy: 'resumable', notifyParentOnCompletion: true,
+    });
+    await finishExecutionRun({ ...fixture, next: { status: 'failed', finishedAtMs: 2, error: failure },
+      toolResult: { output: { status: 'failed', error: failure } }, sendAcp: async () => {} });
+
+    const bridge = await createBridge();
+    try {
+      const report = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+      expect(report?.update.runtimeIssueV1?.failureCause).toMatchObject({
+        actionCause, providerErrorMessage: expect.stringContaining('handshaking with MCP server failed'),
+      });
+      expect(report?.update.result).toBeUndefined();
+      report?.acknowledgeAccepted();
+    } finally {
+      await bridge.dispose();
+    }
+  });
+  it('tells the parent transcript why a Team credential refused the Run', async () => {
+    const sessionId = 'parent_session';
+    const failure: NonNullable<ExecutionRunState['error']> = {
+      code: 'session_team_credential_binding_rejected', message: 'session_team_credential_binding_rejected',
+      details: { reason: 'model_not_allowed' },
+    };
+    const fixture = createFinishingRun(sessionId, { launch: { launchOrigin: { kind: 'session', sessionId } } });
+    await finishExecutionRun({ ...fixture, next: { status: 'failed', finishedAtMs: 2, error: failure },
+      toolResult: { output: { status: 'failed', error: failure } }, sendAcp: async () => {} });
+    const bridge = await createBridge();
+    try {
+      const report = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+      expect(report?.update.runtimeIssueV1).toMatchObject({ code: failure.code, failureCause: { providerErrorCode: 'model_not_allowed' } });
+      report?.acknowledgeAccepted();
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it.each(['succeeded', 'failed', 'cancelled', 'timeout'] as const)('wakes the launching Session with the %s Run outcome and its resume handle', async status => {
     const sessionId = 'parent_session';
     const resumeHandle = ExecutionRunResumeHandleSchema.parse({
@@ -490,6 +739,21 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
   });
 
+  it.each([false, true])('honors parent reporting %s without losing the child conversation result', async (notifyParentOnCompletion) => {
+    const sessionId = 'parent_session';
+    const fixture = createFinishingRun(sessionId, {
+      intent: 'agent', runClass: 'long_lived', ioMode: 'streaming', retentionPolicy: 'resumable',
+      notifyParentOnCompletion, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const output = { summary: 'Child conversation result' };
+    await finishExecutionRun({ ...fixture, toolResult: { output }, sendAcp: async () => {} });
+    expect((await readRetainedExecutionRunRecord(fixture.runId))?.state.latestToolResult).toEqual(output);
+    const bridge = await createBridge();
+    const update = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+    if (notifyParentOnCompletion) expect(update?.update.result).toBe(output.summary);
+    else expect(update).toBeNull();
+  });
+
   it('leaves the Session alone when a side question asked beside it is answered', async () => {
     const sessionId = 'parent_session';
     await finishExecutionRun({ ...createFinishingRun(sessionId, { intent: 'side_question', retentionPolicy: 'resumable',
@@ -508,29 +772,234 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
       .toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution, causalPermissionAuthority: workPermissionAuthority });
   });
 
-  it('keeps a completion addressed to its parent Run through sealed custody and away from the Session wake', async () => {
-    await expect(retainTerminalRun('Result for the parent Run', undefined, 'succeeded',
-      { preset: 'everything' }, 'bounded', 'parent-run')).resolves.toMatchObject({ status: 'succeeded' });
+  it.each([
+    { policy: { preset: 'everything' }, status: 'succeeded', outcome: 'answer', retainedBeforeChange: false },
+    { policy: { preset: 'quiet' }, status: 'succeeded', outcome: 'answer', retainedBeforeChange: false },
+    { policy: { preset: 'custom', events: { finished: { delivery: 'off' } } }, status: 'succeeded', outcome: 'answer', retainedBeforeChange: false },
+    { policy: { preset: 'quiet' }, status: 'succeeded', outcome: 'answer', retainedBeforeChange: true },
+    { policy: { preset: 'quiet' }, status: 'cancelled', outcome: 'cancelled', retainedBeforeChange: false },
+  ] satisfies { policy: FollowPolicyV1; status: 'succeeded' | 'cancelled'; outcome: 'answer' | 'cancelled'; retainedBeforeChange: boolean }[])(
+    'keeps a $status completion addressed to its parent Run with $policy.preset observer policy, retained earlier=$retainedBeforeChange',
+    async ({ policy, status, outcome, retainedBeforeChange }) => {
+    const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'child-start',
+      requester: { serverId: 'home', accountId: 'contributor' },
+      persona: { serverId: 'home', sessionId: 'parent_session' }, origin: null });
+    const starter = createFinishingRun('parent_session', { runId: 'parent-run', status: 'succeeded', finishedAtMs: 2,
+      retentionPolicy: 'resumable', resumeHandle: ExecutionRunResumeHandleSchema.parse({
+        kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'starter-provider',
+      }) });
+    await retainExecutionRunState(starter.runs.get(starter.runId)!);
+    const requestLocalId = 'original-person-request';
+    await expect(retainTerminalRun('Result for the parent Run', undefined, status,
+      policy, 'bounded', 'parent-run', {
+        actionRequestAttributionV1: attribution,
+        launchOrigin: { kind: 'session', sessionId: 'parent_session', startedBy: { requestLocalId } },
+      })).resolves.toMatchObject({ status });
     const retained = await readRetainedExecutionRunRecord('retained-run');
     expect(retained?.state).toMatchObject({ parentRunId: 'parent-run' });
-    const [report] = await readPendingExecutionRunWorkerUpdates();
-    expect([report]).toMatchObject([
+    await expect(isExecutionRunResultWaitingForSession('parent_session')).resolves.toBe(false);
+    const [current] = await readPendingExecutionRunWorkerUpdates();
+    expect([current]).toMatchObject([
       { sessionId: 'parent_session', parentRunId: 'parent-run', wakeParent: true, update: { workerId: 'retained-run' } },
     ]);
-    const bridge = await createBridge();
+    const terminalEventId = retained?.terminalEventId;
+    if (!current || !terminalEventId) throw new Error('Expected retained completion custody');
+    const report = retainedBeforeChange ? { ...current, wakeParent: false } : current;
+    if (retainedBeforeChange) {
+      await acknowledgeExecutionRunWorkerUpdate(current);
+      await retainExecutionRunWorkerUpdate(report);
+    }
+    type Admit = NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['enqueueSessionUserMessageWithDisposition'];
+    const admitted = new Set<string>();
+    // The Home commits Pending but the first response is lost. Reopening the CLI must keep the original input identity.
+    const enqueueSessionUserMessageWithDisposition = vi.fn<NonNullable<Admit>>(async ({ localId }) => {
+      if (!localId) throw new Error('Expected stable completion identity');
+      if (admitted.has(localId)) return { status: 'alreadyAccepted', localId };
+      admitted.add(localId);
+      return { status: 'outcomeUnknown', localId, code: 'settlement_unavailable' };
+    });
+    const session = createMutableApiSessionClientFixture({ sessionId: 'parent_session',
+      overrides: { enqueueSessionUserMessageWithDisposition } });
+    const open = () => new ExecutionRunHostBridge({
+      parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => {},
+      sessionInteractionHost: { session, machineId: 'machine',
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Return fixture]' }) },
+    });
+    const signal = new AbortController().signal;
+    const first = open();
     try {
-      const signal = new AbortController().signal;
-      expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
-      expect(await bridge.prepareWorkerUpdates('parent_session', { signal })).toEqual([]);
-      const terminalEventId = retained?.terminalEventId;
-      if (!report || !terminalEventId) throw new Error('Expected retained completion custody');
-      await expect(acknowledgeExecutionRunWorkerUpdate(report)).resolves.toBe(true);
+      expect(await first.takeWorkerUpdate('parent_session', signal)).toBeNull();
+      expect(await readPendingExecutionRunWorkerUpdates()).toEqual([report]);
+    } finally { await first.dispose(); }
+    const reopened = open();
+    try {
+      expect((await readRetainedExecutionRunRecord('retained-run'))?.state.launch?.launchOrigin)
+        .toMatchObject({ kind: 'session', sessionId: 'parent_session', startedBy: { requestLocalId } });
+      expect(await reopened.prepareWorkerUpdates('parent_session', { signal })).toEqual([]);
+      expect(await readPendingExecutionRunWorkerUpdates()).toEqual([]);
+      expect(admitted).toEqual(new Set([report.localId]));
+      const returnedAnswer = {
+        startedWork: { kind: 'execution_run', sessionId: 'parent_session', runId: 'retained-run', localId: report.localId },
+        requestSessionId: 'parent_session', requestLocalId, outcome, delivery: 'wake',
+      };
+      expect(enqueueSessionUserMessageWithDisposition.mock.calls).toEqual([
+        [expect.objectContaining({ localId: report.localId, recipient: { kind: 'execution_run', runId: 'parent-run' },
+          requestedAction: { v: 2, kind: 'recover_execution_run' },
+          inputAdmission: { provenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+            request: expect.objectContaining({ actionRequestAttributionV1: attribution, returnedAnswer }) },
+          text: expect.stringContaining('Result for the parent Run') })],
+        [expect.objectContaining({ localId: report.localId, recipient: { kind: 'execution_run', runId: 'parent-run' },
+          inputAdmission: expect.objectContaining({ request: expect.objectContaining({ returnedAnswer }) }) })],
+      ]);
       await expect(isExecutionRunTerminalDeliveredToParent({
         runId: 'retained-run', sessionId: 'parent_session', terminalEventId,
       })).resolves.toBe(false);
+    } finally { await reopened.dispose(); }
+  });
+
+  it('leaves the result on the Run of a restricted guest without attempting to return it', async () => {
+    const sessionId = 'parent_session';
+    const starter = createFinishingRun(sessionId, { runId: 'guest-starter', status: 'succeeded', finishedAtMs: 2,
+      retentionPolicy: 'resumable', resumeHandle: ExecutionRunResumeHandleSchema.parse({
+        kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'guest-starter-provider',
+      }) });
+    await retainExecutionRunState(starter.runs.get(starter.runId)!);
+    const answer = 'Result in the guest Run';
+    await retainTerminalRun(answer, undefined, 'succeeded', { preset: 'quiet' }, 'bounded', 'guest-starter');
+    // The guest owns the encrypted Session. This process has the foreign Machine's
+    // bearer and the guest Session key. Only the network transport is a stand-in.
+    const transportSocket = createApiSessionSocketStub({ connected: false });
+    const session = new ApiSessionClient('foreign-machine-bearer', createMockSession({ id: sessionId }), {
+      transport: {
+        serverId: 'guest-home', serverUrl: 'https://guest-home.test',
+        sessionDetailProof: { 'x-happier-session-detail-proof': 'guest-session-proof' },
+        createSessionSocketTransport: () => ({
+          socket: Object.defineProperties(io({ autoConnect: false }), Object.getOwnPropertyDescriptors(transportSocket)),
+          transport: createSocketTransportAdapter(transportSocket),
+        }),
+      },
+      metadataAuthority: { kind: 'shared_editor' },
+      durableMutationDeliveryInitiallyActive: false,
+    });
+    const returnAdmission = vi.spyOn(session, 'enqueueSessionUserMessageWithDisposition');
+    const host = new ExecutionRunHostBridge({
+      parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => {},
+      sessionInteractionHost: { session, machineId: 'foreign-machine',
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Guest Run fixture]' }) },
+    });
+    try {
+      expect(await host.takeWorkerUpdate(sessionId, new AbortController().signal)).toBeNull();
+      await expect(host.getForRequest('retained-run', sessionId, undefined, {})).resolves.toMatchObject({
+        status: 'succeeded', latestToolResult: answer,
+      });
+      expect(returnAdmission).not.toHaveBeenCalled();
     } finally {
+      await host.dispose();
+      await session.close();
+    }
+  });
+
+  it.each([true, false])('keeps an exact return waiting while its succeeded starter retires the previous controller (exit verified: %s)', async (exitVerified) => {
+    const starter = createFinishingRun('parent_session', { runId: 'retiring-starter',
+      resumeHandle: ExecutionRunResumeHandleSchema.parse({
+        kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'starter-provider',
+      }), retentionPolicy: 'resumable' });
+    const enqueueSessionUserMessageWithDisposition = vi.fn(async ({ localId }: { localId?: string }) => {
+      if (!localId) throw new Error('Expected stable completion identity');
+      return { status: 'accepted', localId } as const;
+    });
+    const session = createMutableApiSessionClientFixture({ sessionId: 'parent_session',
+      overrides: { enqueueSessionUserMessageWithDisposition } });
+    const bridge = new ExecutionRunHostBridge({
+      parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => {},
+      sessionInteractionHost: { session, machineId: 'machine',
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Return fixture]' }) },
+    });
+    const runs = Reflect.get(bridge, 'runs') as Map<string, ExecutionRunState>;
+    const controllers = Reflect.get(bridge, 'controllers') as Map<string, ExecutionRunController>;
+    const { runtime } = createTestExecutionRunHostRuntime();
+    const terminal = Promise.withResolvers<void>();
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'retiring-occurrence', backend: {
+        ...runtime, stopOwnedProcesses: async () => {
+          if (!exitVerified) throw new Error('Could not verify process exit');
+        },
+      }, backendSupportsResume: true,
+      runtimeId: 'native', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+      cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+      admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      terminalPromise: terminal.promise, resolveTerminal: terminal.resolve,
+    };
+    runs.set(starter.runId, starter.runs.get(starter.runId)!);
+    controllers.set(starter.runId, controller);
+    const markerStarted = Promise.withResolvers<void>();
+    const releaseMarker = Promise.withResolvers<void>();
+    const finished = finishExecutionRun({ ...starter, runs, controllers, sendAcp: async () => {},
+      enqueueMarkerWrite: async (_runId, write) => {
+        markerStarted.resolve();
+        await releaseMarker.promise;
+        await write();
+      },
+    });
+    const signal = new AbortController().signal;
+    try {
+      await markerStarted.promise;
+      expect(runs.get(starter.runId)?.status).toBe('succeeded');
+      await retainTerminalRun('Child completed during controller retirement', undefined, 'succeeded', undefined, 'bounded', starter.runId);
+      const report = expect.objectContaining({ parentRunId: starter.runId, localId: expect.any(String) });
+      await bridge.prepareWorkerUpdates('parent_session', { signal });
+      expect(await readPendingExecutionRunWorkerUpdates()).toEqual([report]);
+      expect(enqueueSessionUserMessageWithDisposition).not.toHaveBeenCalled();
+
+      releaseMarker.resolve();
+      await finished;
+      await settleExecutionRunController({ runId: starter.runId, controller, controllers });
+      if (!exitVerified) {
+        expect(controllers.get(starter.runId)).toBe(controller);
+        expect(await readPendingExecutionRunWorkerUpdates()).toEqual([report]);
+        expect(enqueueSessionUserMessageWithDisposition).not.toHaveBeenCalled();
+        return;
+      }
+      await vi.waitFor(() => expect(enqueueSessionUserMessageWithDisposition).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        recipient: { kind: 'execution_run', runId: starter.runId }, requestedAction: { v: 2, kind: 'recover_execution_run' },
+      })));
+      await vi.waitFor(async () => expect(await readPendingExecutionRunWorkerUpdates()).toEqual([]));
+    } finally {
+      releaseMarker.resolve();
+      await finished;
       await bridge.dispose();
     }
+  });
+
+  it('settles a return once and keeps the result inspectable when the exact starter was stopped before the report', async () => {
+    const starter = createFinishingRun('parent_session', { runId: 'stopped-starter', retentionPolicy: 'resumable' });
+    const state = starter.runs.get(starter.runId)!;
+    const enqueueSessionUserMessageWithDisposition = vi.fn();
+    const session = createMutableApiSessionClientFixture({ sessionId: 'parent_session',
+      overrides: { enqueueSessionUserMessageWithDisposition } });
+    const open = () => new ExecutionRunHostBridge({
+      parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => {},
+      sessionInteractionHost: { session, machineId: 'machine',
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Return fixture]' }) },
+    });
+    const bridge = open();
+    try {
+      (bridge as unknown as { runs: Map<string, ExecutionRunState> }).runs.set(starter.runId, state);
+      expect(await bridge.stop(starter.runId, state)).toMatchObject({ ok: true, status: 'cancelled' });
+      await retainTerminalRun('Result after Stop', undefined, 'succeeded', { preset: 'everything' }, 'bounded', starter.runId);
+      expect(await readPendingExecutionRunWorkerUpdates()).toEqual([expect.objectContaining({ parentRunId: starter.runId })]);
+      expect(await bridge.prepareWorkerUpdates('parent_session', { signal: new AbortController().signal })).toEqual([]);
+      expect(await readPendingExecutionRunWorkerUpdates()).toEqual([]);
+    } finally { await bridge.dispose(); }
+    for (let restart = 0; restart < 2; restart += 1) {
+      const restarted = open();
+      try {
+        expect(await restarted.prepareWorkerUpdates('parent_session', { signal: new AbortController().signal })).toEqual([]);
+        expect(await readPendingExecutionRunWorkerUpdates()).toEqual([]);
+        expect((await readRetainedExecutionRunRecord('retained-run'))?.state.latestToolResult).toBe('Result after Stop');
+      } finally { await restarted.dispose(); }
+    }
+    expect(enqueueSessionUserMessageWithDisposition).not.toHaveBeenCalled();
   });
 
   it('retains the complete large result and its public byte-size metadata', async () => {
@@ -595,11 +1064,7 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     }
     expect(publishedId).toBe(first[0]?.localId);
     expect(openedUpdates.filter(path => path === firstPath)).toHaveLength(1);
-    filesystemBoundary.onOpen = null;
     await retainTerminalRun('Later external result');
-    filesystemBoundary.onOpen = (path) => {
-      if (typeof path === 'string' && basename(path).startsWith('worker-update-') && path.endsWith('.sealed')) openedUpdates.push(path);
-    };
     const both = await bridge.prepareWorkerUpdates('parent_session', { signal });
     expect(both.map(item => item.update.result).sort()).toEqual(['First result', 'Later external result']);
     expect(openedUpdates.filter(path => path === firstPath)).toHaveLength(1);
@@ -663,15 +1128,26 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     const signal = new AbortController().signal;
     const bounded = await bridge.takeWorkerUpdate('parent_session', signal);
     expect(bounded?.update.result).toBe('Bounded report');
-    bounded!.acknowledgeAccepted();
     expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
+    const waitingOnTakenReport = new AbortController();
+    const repeated = bridge.waitForWorkerUpdateChange('parent_session', waitingOnTakenReport.signal);
+    // Join recovery before settling the waiter to expose an immediately repeated wake.
+    const retained = await bridge.prepareWorkerUpdates('parent_session', { signal });
+    waitingOnTakenReport.abort();
+    expect(await repeated).toBe(false);
+    expect(retained.map(item => item.localId)).toEqual([bounded?.localId]);
+    expect(await bounded?.recheckAdmission(signal)).toBe(true);
+
     await retainTerminalRun('Successful report', undefined, 'succeeded', { preset: 'important' }, 'long_lived');
     expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
     const quiet = await bridge.prepareWorkerUpdates('parent_session', { signal });
-    expect(quiet.map(item => item.update.result)).toEqual(['Successful report']);
+    expect(quiet.map(item => item.update.result)).toEqual(['Bounded report', 'Successful report']);
     await retainTerminalRun({ summary: 'Failed report' }, undefined, 'failed');
+    expect(await bridge.waitForWorkerUpdateChange('parent_session', signal)).toBe(true);
     const wake = await bridge.takeWorkerUpdate('parent_session', signal);
     expect(wake?.update).toMatchObject({ ownerState: 'failed', result: 'Failed report' });
+    expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
+    bounded!.acknowledgeAccepted();
     wake!.acknowledgeAccepted();
     const remaining = await bridge.prepareWorkerUpdates('parent_session', { signal });
     expect(remaining.map(item => item.update.result)).toEqual(['Successful report']);

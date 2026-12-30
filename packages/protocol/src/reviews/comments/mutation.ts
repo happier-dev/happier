@@ -1,3 +1,4 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
@@ -17,10 +18,11 @@ import {
   ReviewCommentRedactRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema,
   ReviewCommentAttachEvidenceRequestV1Schema,
   ReviewCommentEventV1Schema,
-  formatReviewCommentActorDispositionKey, isReviewCommentSuggestionDispositionV1,
+  formatReviewCommentActorDispositionKey, isReviewCommentSuggestionDispositionV1, latestReviewFindingStateTransitionV1,
+  REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1,
   reviewCommentStateTransitionRequiresEvidenceV1,
   validateReviewCommentScopeV1,
-  type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewCommentStateV1,
+  type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewCommentStateV1, type ReviewFindingCheckedVersionV1,
 } from './v1.js';
 import { ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentOperationErrorCodeV1Schema } from './actions.js';
 
@@ -41,7 +43,7 @@ const { body: _replyBody, evidence: _replyEvidence, eventEnvelope: _replyEvent,
   ...replyStructural } = ReviewCommentReplyRequestV1Schema.shape;
 const { reason: _redactReason, eventEnvelope: _redactEvent,
   ...redactStructural } = ReviewCommentRedactRequestV1Schema.shape;
-const { reason: _dispositionReason, eventEnvelope: _dispositionEvent, ...dispositionStructural } = ReviewCommentSetDispositionRequestV1Schema.shape;
+const { reason: _dispositionReason, suggestionReason: _suggestionReason, eventEnvelope: _dispositionEvent, ...dispositionStructural } = ReviewCommentSetDispositionRequestV1Schema.shape;
 const { evidence: _attachEvidence, eventEnvelope: _attachEvent,
   ...attachStructural } = ReviewCommentAttachEvidenceRequestV1Schema.shape;
 const { reason: _bulkReason, evidence: _bulkEvidence, eventEnvelope: _bulkEvent,
@@ -121,7 +123,7 @@ export function projectReviewCommentStructuralMutationV1(actionId: z.input<typeo
   const { anchor, snapshot: _snapshotValue, body: _bodyValue, nextBody: _nextBodyValue,
     reason, evidence, fingerprint, linkedRefs: _refsValue, suggestedFix: _fixValue,
     metadata: _metadataValue, scopeAttribution: _scopeAttributionValue, extensions: _extensionsValue,
-    finding: _findingValue,
+    finding: _findingValue, suggestionReason: _suggestionReasonValue,
     eventEnvelope: _eventValue, ...structural } = input;
   return ReviewCommentStructuralMutationV1Schema.parse({ actionId, input: {
     ...structural,
@@ -309,6 +311,7 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
 export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
   mutation: ReviewCommentStructuralMutationV1; input: Record<string, unknown>;
   prepared: ReviewCommentPreparedRecordV1; previous?: ReviewCommentV1;
+  checkedFinding?: ReviewFindingCheckedVersionV1;
 }>): ReviewCommentSensitiveContentV1 {
   const { mutation, prepared, previous } = params;
   const input = params.input;
@@ -336,9 +339,14 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
     } else if (mutation.actionId === 'reviews.comments.redact') {
       if (mutation.input.redactBody !== false) { sensitive.body = ''; sensitive.edits = []; delete sensitive.finding; }
       delete sensitive.dispositionNotes;
+      if (prior.extensions?.[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1] !== undefined) {
+        const extensions = { ...prior.extensions };
+        delete extensions[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1];
+        sensitive.extensions = Object.keys(extensions).length > 0 ? extensions : undefined;
+      }
       sensitive.tombstone = { ...prepared.structural.tombstone, reason: input.reason };
     } else if (mutation.actionId === 'reviews.comments.setDisposition') {
-      const { reason } = ReviewCommentSetDispositionRequestV1Schema.parse(input);
+      const { reason, suggestionReason } = ReviewCommentSetDispositionRequestV1Schema.parse(input);
       const event = prepared.event;
       if (!event) throw new Error('Review Comment disposition requires its prepared event');
       const key = formatReviewCommentActorDispositionKey(event.actor);
@@ -346,6 +354,29 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
       if (reason === undefined) delete notes[key];
       else notes[key] = { reason, by: event.actor, at: event.createdAt };
       sensitive.dispositionNotes = Object.keys(notes).length > 0 ? notes : undefined;
+      // The sensitive extension bag is preserved by readers that only understand the original note.
+      const namespace = REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1;
+      const previousReasons = readRecord(prior.extensions?.[namespace]);
+      if (suggestionReason || Object.hasOwn(previousReasons, key)) {
+        const reasons = { ...previousReasons };
+        if (suggestionReason) {
+          const { checkedFinding } = params;
+          const resolution = latestReviewFindingStateTransitionV1(previous);
+          const confirms = suggestionReason.kind === 'already_fixed' && mutation.input.disposition === 'suggest_ignore'
+            && event.actor.kind === 'workflow' && event.actor.executionRunId
+            && previous.state === 'resolved' && resolution?.toState === 'resolved'
+            && formatReviewCommentActorDispositionKey(resolution.transitionedBy) !== key
+            && checkedFinding?.bodyVersion === previous.bodyVersion
+            && checkedFinding.expectedServerRevision === mutation.input.expectedServerRevision;
+          reasons[key] = { at: event.createdAt, value: suggestionReason, ...(confirms ? { checkedFinding } : {}) };
+        } else delete reasons[key];
+        const extensions = { ...prior.extensions };
+        if (Object.keys(reasons).length > 0) sensitive.extensions = { ...extensions, [namespace]: reasons };
+        else {
+          delete extensions[namespace];
+          sensitive.extensions = Object.keys(extensions).length > 0 ? extensions : undefined;
+        }
+      }
     } else if (mutation.actionId === 'reviews.comments.attachEvidence') {
       const parsed = ReviewCommentAttachEvidenceRequestV1Schema.parse(input);
       sensitive.evidence = [...(prior.evidence ?? []), ...parsed.evidence];

@@ -2,17 +2,17 @@ import type { DatabaseCaptureQueriesListInputV1, DatabaseCaptureQueriesListResul
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { REQUEST_ANCESTRY_SQL_CTE, REQUEST_EXECUTIONS_SQL_CTES, REQUEST_REPETITION_SQL, REQUEST_SPANS_SQL_CTES } from '../analysis/requests.js';
-import { captureSummaryFields, sizedCapturePage } from './capturePage.js';
+import { captureQueryShapeRefSql, captureSummaryDisplayTextFields, captureSummaryFields, sizedCapturePage } from './capturePage.js';
 import type { CaptureListInput, CaptureSummary } from './capture.js';
 
 type QueryPage = Extract<DatabaseCaptureQueriesListResultV1, { ok: true }>;
 type QueryView = Extract<DatabaseCaptureQueriesListInputV1, { queryView: unknown }>['queryView'];
 type QueryGroup = NonNullable<QueryPage['groups']>[number];
-type QueryGroupRow = Omit<QueryGroup, 'likelyNPlusOne' | 'exampleRequest'> & {
- likelyNPlusOne: number; traceId: string | null; spanId: string | null; method: string | null; route: string | null;
+type QueryGroupRow = Omit<QueryGroup, 'likelyNPlusOne' | 'exampleRequest' | 'shapeRef'> & {
+ shapeRef: string | null; likelyNPlusOne: number; traceId: string | null; spanId: string | null; method: string | null; route: string | null;
 };
 
-const groupFields = ['shape', 'calls', 'p95Ms', 'executionsPerRequest', 'likelyNPlusOne', 'callsite', 'traceId', 'spanId', 'method', 'route'] as const;
+const groupFields = ['shape', 'shapeRef', 'calls', 'p95Ms', 'executionsPerRequest', 'likelyNPlusOne', 'callsite', 'traceId', 'spanId', 'method', 'route'] as const;
 
 // A logical row uses the same wire/app merge as request attribution. Its chronology
 // for group examples is the newest source occurrence; execution pages expose the wire row.
@@ -131,28 +131,36 @@ export async function readCaptureQueryPage(db: DaemonDatabase,
   const order = 'calls DESC,shape IS NULL,shapeOrder';
   const pageLimit = `?${params.length + 1}`;
   const statement = `${scope}, executionEvidence AS MATERIALIZED (SELECT * FROM scopedQueries),
-   ${queryExecutions}${groupQueries}, candidates AS MATERIALIZED (
-    SELECT * FROM orderedGroups ORDER BY ${order} LIMIT (${pageLimit} + 1) OFFSET ?)
-   ${sizedCapturePage(groupFields, pageLimit, order)}`;
+   ${queryExecutions}${groupQueries}, selectedGroups AS MATERIALIZED (
+    SELECT * FROM orderedGroups ORDER BY ${order} LIMIT (${pageLimit} + 1) OFFSET ?
+   ), candidates AS MATERIALIZED (
+    SELECT selectedGroups.*, ${captureQueryShapeRefSql('selectedGroups.shape', '(SELECT worktree FROM captureScope)',
+     '(SELECT member FROM captureScope)')} AS shapeRef FROM selectedGroups
+   ) ${sizedCapturePage(groupFields, pageLimit, order, captureSummaryDisplayTextFields)}`;
   const rows = await db.query<QueryGroupRow & { hasOlder: number }>(statement, [...params, size, offset, limits.maximumResultBytes]);
   signal?.throwIfAborted();
-  const groups = rows.map(({ hasOlder, likelyNPlusOne, traceId, spanId, method, route, ...group }): QueryGroup => ({
-   ...group, likelyNPlusOne: Boolean(likelyNPlusOne), exampleRequest: traceId && spanId ? { traceId, spanId, method, route } : null,
+  const groups = rows.map(({ hasOlder, shapeRef, likelyNPlusOne, traceId, spanId, method, route, ...group }): QueryGroup => ({
+   ...group, ...(shapeRef === null ? {} : { shapeRef }),
+   likelyNPlusOne: Boolean(likelyNPlusOne), exampleRequest: traceId && spanId ? { traceId, spanId, method, route } : null,
   }));
   return { items: [], groups, ...(rows[0]?.hasOlder === 1 && { nextGroupOffset: offset + groups.length }) };
  }
  const after = before ? `(at,id) < (?${params.length + 2},?${params.length + 3})` : '1';
  const shapeParameter = `?${params.length + 1}`;
  const shapeIndex = params.length;
- params.push(view.shape);
+ params.push('shapeRef' in view ? view.shapeRef : view.shape);
  if (before) params.push(before.at, before.id);
  const pageLimit = `?${params.length + 1}`;
  const order = 'at DESC,id DESC';
  // Expand only matching shapes to their identity peers before choosing a wire row.
  // A tagged app observation after the cursor can still contribute its shape to an older wire row.
- const executionStatement = (shape: string) => `${scope},
+ // Equality against an unresolved reference yields no matches, including for
+ // the separate null-shape group. Resolve references within the admitted member.
+ const referenceMatch = `shape = (SELECT shape FROM captureSummaries WHERE worktree = (SELECT worktree FROM captureScope)
+  AND databaseMemberKey = (SELECT member FROM captureScope) AND kind = 'query' AND id = ${shapeParameter})`;
+ const executionStatement = (match: string) => `${scope},
  matching AS MATERIALIZED (
-  SELECT * FROM scopedQueries WHERE shape IS ${shape} AND (${after} OR (source = 'otlp' AND executionIdentity <> ''))
+  SELECT * FROM scopedQueries WHERE ${match} AND (${after} OR (source = 'otlp' AND executionIdentity <> ''))
  ),
  executionEvidence AS MATERIALIZED (
   SELECT * FROM matching
@@ -163,17 +171,17 @@ export async function readCaptureQueryPage(db: DaemonDatabase,
   WHERE ${peerFilters.join(' AND ')}
  ), ${queryExecutions}, candidates AS MATERIALIZED (
   SELECT ${captureSummaryFields.join(',')} FROM queryExecutions
-   WHERE shape IS ${shape} AND queryStatementKind <> 'control' AND ${after}
+   WHERE ${match} AND queryStatementKind <> 'control' AND ${after}
    ORDER BY ${order} LIMIT (${pageLimit} + 1))
- ${sizedCapturePage(captureSummaryFields, pageLimit, order)}`;
+ ${sizedCapturePage(captureSummaryFields, pageLimit, order, captureSummaryDisplayTextFields)}`;
  const bindings = [...params, size, limits.maximumResultBytes];
- const statement = executionStatement(shapeParameter);
+ const statement = executionStatement('shapeRef' in view ? referenceMatch : `shape IS ${shapeParameter}`);
  const queryBytes = bindings.reduce<number>((total, value) => total
   + (typeof value === 'string' ? Buffer.byteLength(value) : value === null ? 1 : 8), Buffer.byteLength(statement));
  type ExecutionRow = Pick<CaptureSummary, typeof captureSummaryFields[number]> & { hasOlder: number };
  const rows = queryBytes <= limits.maximumInputBytes
   ? await db.query<ExecutionRow>(statement, bindings)
-  : await db.transaction(async tx => {
+  : 'shapeRef' in view ? [] : await db.transaction(async tx => {
     // A stored shape may fit its INSERT but exceed the same input limit alongside
     // the CTE text. Resolve it by indexed identity in the page's transaction.
     const lookup = `SELECT id FROM captureSummaries WHERE worktree = ? AND databaseMemberKey = ?
@@ -185,9 +193,7 @@ export async function readCaptureQueryPage(db: DaemonDatabase,
     const [match] = await tx.query<{ id: string }>(lookup, [worktree, member, view.shape]);
     if (!match) return [];
     bindings[shapeIndex] = match.id;
-    return tx.query<ExecutionRow>(executionStatement(
-     `(SELECT shape FROM captureSummaries WHERE worktree = (SELECT worktree FROM captureScope) AND id = ${shapeParameter})`,
-    ), bindings);
+    return tx.query<ExecutionRow>(executionStatement(referenceMatch), bindings);
    }, { signal });
  signal?.throwIfAborted();
  const items = rows.map(({ hasOlder, ...item }) => item);

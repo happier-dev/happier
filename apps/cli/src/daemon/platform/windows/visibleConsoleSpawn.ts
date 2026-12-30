@@ -5,13 +5,9 @@ type PowerShellInvocation = {
   args: string[];
 };
 
-function escapePowerShellSingleQuoted(value: string): string {
-  // In single-quoted PowerShell strings, literal single-quote is represented by two single-quotes.
-  return value.replaceAll("'", "''");
-}
-
-function toPowerShellStringLiteral(value: string): string {
-  return `'${escapePowerShellSingleQuoted(value)}'`;
+export function toPowerShellStringLiteral(value: string): string {
+  // PowerShell treats these typographic apostrophes as single-quote delimiters too.
+  return `'${value.replace(/['\u2018-\u201B]/gu, quote => quote + quote)}'`;
 }
 
 export function buildPowerShellStartProcessInvocation(params: {

@@ -25,13 +25,12 @@ import { SelectionListFilterChips } from '@/components/ui/selectionList/Selectio
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { t } from '@/text';
 
 import { AllDeploymentsGroups } from './AllDeploymentsGroups';
 import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext, type DeploymentEnvironmentColumnsBinding } from './DeploymentEnvironmentRows';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
-import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
-import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveDeploymentAccountLifetime, useServicesDeploymentInventory } from './useDeploymentProject';
@@ -45,7 +44,6 @@ import { useServicesListView, useServicesSpaceHeader, type ServicesListViewContr
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
-const NO_FITTED_COLUMNS: readonly string[] = Object.freeze([]);
 /** One demanded page of the Account-wide Environment list, as `useServicesDeploymentInventory` returns it. */
 export type AllDeploymentsRead = Pick<
   ReturnType<typeof useServicesDeploymentInventory>,
@@ -140,16 +138,22 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const isVisible = servicesView?.isVisible;
   const narrowing = servicesView?.narrowing ?? false;
   const needle = query.trim().toLocaleLowerCase();
-  const matchingItems = React.useMemo(() => view !== 'apps' ? NO_ITEMS : !narrowing && needle === '' ? items : items.filter(item =>
-    (isVisible?.(item.environment.id) ?? true) && (needle === '' || item.title.toLocaleLowerCase().includes(needle)
-      || (item.projectSourceName ?? '').toLocaleLowerCase().includes(needle))),
-  [isVisible, items, narrowing, needle, view]);
+  const searchedItems = React.useMemo(() => view !== 'apps' ? NO_ITEMS : needle === '' ? items : items.filter(item =>
+    item.title.toLocaleLowerCase().includes(needle) || (item.projectSourceName ?? '').toLocaleLowerCase().includes(needle)),
+  [items, needle, view]);
+  const matchingItems = React.useMemo(() => narrowing && isVisible
+    ? searchedItems.filter(item => isVisible(item.environment.id)) : searchedItems,
+  [isVisible, narrowing, searchedItems]);
+  const healthCandidates = servicesView?.healthCandidates;
+  const healthItems = React.useMemo(() => healthCandidates?.size
+    ? searchedItems.filter(item => isVisible?.(item.environment.id) || healthCandidates.has(item.environment.id))
+    : matchingItems, [healthCandidates, matchingItems, isVisible, searchedItems]);
   const toggleNotBackedUp = React.useCallback(() => setNotBackedUpOnly(on => !on), [setNotBackedUpOnly]);
   const pagedRead = read.hasNextPage || read.hasPreviousPage;
   const showBackupFilter = view === 'apps' && !!props.lifetime && props.presented === true
     && (items.length > 0 || notBackedUpOnly && pagedRead);
   const filtering = showBackupFilter && notBackedUpOnly;
-  const readinessItems = filtering ? matchingItems : NO_ITEMS;
+  const readinessItems = filtering ? healthItems : NO_ITEMS;
   const environments = React.useMemo(() => readinessItems.map(item => item.environment), [readinessItems]);
   const backups = useVisibleBackupCoverage(props.lifetime ?? null, environments, filtering);
   const uncovered = React.useMemo(() => new Set(backups.coverage?.rows
@@ -159,8 +163,8 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const { setHealthEnvironmentIds } = read;
   React.useEffect(() => {
     if (setHealthEnvironmentIds) setHealthEnvironmentIds(view === 'apps' && props.presented !== false
-      ? shownItems.map(item => item.environment.id) : []);
-  }, [setHealthEnvironmentIds, shownItems, view, props.presented]);
+      ? healthItems.map(item => item.environment.id).filter(id => !filtering || uncovered.has(id)) : []);
+  }, [setHealthEnvironmentIds, healthItems, filtering, uncovered, view, props.presented]);
   const hasViewControls = Boolean(props.controller && props.demand && props.onSelectView);
   const localCommands = React.useMemo(() => props.presented === false ? [] : [
     ...(hasViewControls ? SERVICES_VIEWS.map(({ id, labelKey }) => ({
@@ -193,6 +197,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     }]} />
     </View>
   ) : null;
+  const canDeploy = useDeploymentNewWorkEnabled(props.lifetime?.scope.serverId);
   const openNewApp = useOpenNewApp();
   const openDeployApp = React.useCallback(() => openNewApp(), [openNewApp]);
   const openDescribeApp = React.useCallback(() => openNewApp(null, null, { startOn: 'describe' }), [openNewApp]);
@@ -200,7 +205,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   // instead, so the page never shows two.
   const deployCreate = React.useMemo<PageCreateAction>(() => ({ label: t('newApp.title'), onPress: openDeployApp,
     testID: 'all-deployments.deployApp' }), [openDeployApp]);
-  usePublishPageCreateAction(deployCreate);
+  usePublishPageCreateAction(canDeploy ? deployCreate : null);
   const viewDemand = props.demand!;
   // Each view's needs-you count marks its tab (lab "Apps • 3"): Apps from its own read, the others as they report.
   const appsNeedYou = React.useMemo(() => countAppsNeedYou(items), [items]);
@@ -240,12 +245,11 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const localizeColumn = useProjectedPluginLocalizedTextResolver();
   const appsMenuColumns = React.useMemo(() => collectionColumnsMenuColumns(
     { id: 'title', title: t('projects.deployments.services.columnEnvironment') }, deploymentEnvironmentColumns(false, columnProjection, localizeColumn)), [columnProjection, localizeColumn]);
-  const columnsMenu = view === 'apps' && !phone ? <>
-    {props.lifetime && props.presented !== false ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
-    <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
-      fittedIds={columnsFit.fit === null ? null : columnsFit.fit.fittedIds ?? NO_FITTED_COLUMNS}
+  const columnsMenu = view === 'apps' && !phone
+    ? <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
+      fittedIds={columnsFit.fit?.fittedIds ?? null}
       emptyIds={columnsFit.fit?.emptyIds} testID="all-deployments.columns" />
-  </> : null;
+    : null;
   const header = (create: boolean) => {
     const headerProps: React.ComponentProps<typeof MainScreenHeader> = {
       testID: 'all-deployments.header',
@@ -253,9 +257,9 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
       ...(phone ? {} : { description: t('projects.deployments.services.description') }),
       alwaysShowTitle: true,
       ...(columnsMenu ? { actions: columnsMenu } : {}),
-      search: create && !besideColumn ? search : null,
-      create: create ? deployCreate : null,
-      ...(create && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
+      search: create && !besideColumn && view === 'apps' ? search : null,
+      create: create && canDeploy ? deployCreate : null,
+      ...(create && canDeploy && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
       band: viewTabs || (view === 'apps' && notBackedUpFilter) ? <>{viewTabs}{view === 'apps' ? notBackedUpFilter : null}</> : undefined,
       ...(create && count ? { count } : {}),
     };
@@ -272,7 +276,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   // Each view owns its read state; an empty or unavailable Apps page cannot withhold another view.
   const selectedView = view === 'databases' && props.controller && serverId ? (
     <ServicesDatabasesView controller={props.controller} demand={viewDemand} serverId={serverId}
-      lifetime={props.lifetime ?? null} onCount={setViewCount} />
+      lifetime={props.lifetime ?? null} canDeploy={canDeploy} onCount={setViewCount} />
   ) : view === 'domains' && props.controller && serverId ? (
     <ServicesDomainsView controller={props.controller} demand={viewDemand} serverId={serverId}
       accountId={props.lifetime?.scope.accountId ?? ''} phone={phone} onCount={setViewCount} />
@@ -331,11 +335,11 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
           layout="page"
           scene="shipped"
           title={t('projects.deployments.allEmptyTitle')}
-          subtitle={t('projects.deployments.allEmptyBody')}
+          subtitle={canDeploy ? t('projects.deployments.allEmptyBody') : undefined}
           // The page's one way in: Deploy an app, the flow every entry opens (lab svcEmpty, reuse map §1/§4).
-          primaryAction={{ label: t('newApp.title'), onPress: openDeployApp, testID: 'all-deployments.empty.deployApp', shortcutCommandId: 'session.new' }}
+          primaryAction={canDeploy ? { label: t('newApp.title'), onPress: openDeployApp, testID: 'all-deployments.empty.deployApp', shortcutCommandId: 'session.new' } : undefined}
           // Not sure where to start: the same dialog, on Describe your app (lab empty).
-          prompt={{ question: t('newApp.auto.prompt'), action: { label: t('newApp.auto.entryTitle'), onPress: openDescribeApp, testID: 'all-deployments.empty.describeApp' } }}
+          prompt={canDeploy ? { question: t('newApp.auto.prompt'), action: { label: t('newApp.auto.entryTitle'), onPress: openDescribeApp, testID: 'all-deployments.empty.describeApp' } } : undefined}
         />
       </ItemList>
     );
@@ -384,7 +388,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
       ) : (
         <ServicesPageSheetAfterContext.Provider value={sheetAfter}>
           <AllDeploymentsGroups items={shownItems} serverId={serverId} lifetime={props.lifetime ?? null}
-            openBackups={filtering} columns={appsColumns} />
+            openBackups={filtering} columns={appsColumns} demandColumnProjection={props.presented !== false} />
         </ServicesPageSheetAfterContext.Provider>
       )}
       <ServicesPaging testID="all-deployments.paging" page={read} onNewer={read.previousPage} onOlder={nextAppsPage} />

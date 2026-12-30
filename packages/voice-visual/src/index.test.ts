@@ -1,8 +1,11 @@
 import { expect, it, vi } from 'vitest';
 
+import type { ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import type { VoiceVisualBrowserPictureDraft } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+
 import { createVoiceVisualFeature } from './index.js';
 
-function setup() {
+function setup(browserPictures?: Parameters<typeof createVoiceVisualFeature>[0]['browserPictures']) {
     const scope = { accountId: 'requester', serverId: 'home' };
     const attempt = new AbortController();
     const account = new AbortController();
@@ -20,6 +23,7 @@ function setup() {
     const feature = createVoiceVisualFeature({
         attemptId: 'attempt',
         signal: attempt.signal,
+        browserPictures,
         readAccountScope: () => scope,
         createBrowserViewId: () => 'new-view',
         accountScopesEqual: (a, b) => a?.serverId === b.serverId && a.accountId === b.accountId,
@@ -72,7 +76,7 @@ it('takes only a tab shared with See and use as consent for a step on it', async
     }), expect.objectContaining({ authority: 'account_automation', shareConsentGranted: true }));
 });
 
-it('keeps the marked picture instead of capturing over it', async () => {
+it('keeps personal marks for automatic turns and replaces them on an explicit look', async () => {
     const { feature, scope, attempt, pickerInput } = setup();
     const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
     const share = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Provider' },
@@ -80,16 +84,108 @@ it('keeps the marked picture instead of capturing over it', async () => {
     if (!('marks' in share)) throw new Error('Expected the Computer share');
     const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
         originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } };
+    let shot = 0;
     const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'captured', sourceId: share.sourceId,
-        target: source.target, provider: source.provider, captureId: 'held', geometry, frame: { mimeType: 'image/png', base64: 'cG5n' } } }));
+        target: source.target, provider: source.provider, captureId: `new-${++shot}`, geometry, frame: { mimeType: 'image/png', base64: 'cG5n' } } }));
     const original = await feature.executeComputerAction('computer.capture', {}, scope, dispatch);
     const picture = share.marks.read()?.picture;
     if (!picture) throw new Error('Expected the frame in the live viewer');
     expect(picture.uri).toBe('data:image/png;base64,cG5n');
     share.marks.update(picture, 'person', [{ id: 'question', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
         color: 'red', size: 'm' }]);
-    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(original);
-    expect(dispatch).toHaveBeenCalledTimes(1);
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, share, 'automatic')).resolves.toEqual(original);
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toMatchObject({
+        result: { captureId: 'new-2' },
+    });
+    expect(share.marks.read()?.person.marks).toEqual([]);
+});
+
+it.each(['query', 'held marked capture'] as const)('allows Computer input after consent for the same running source and a fresh %s', async (observation) => {
+    const { feature, scope, attempt, pickerInput } = setup();
+    const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
+    const see = await feature.reviewComputerShare({ source, access: 'see', title: 'Desk', processingDestination: 'Provider' },
+        { sourceId: 'selected-source', accountLifetime: pickerInput.accountLifetime, signal: attempt.signal, allowUse: true }).share();
+    if (!('marks' in see)) throw new Error('Expected the Computer share');
+    const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'queried' } }));
+    await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ errorCode: 'share_use_required' });
+    const use = feature.reviewUseOfShare(see);
+    expect(use).toMatchObject({ title: 'Desk', destination: 'Provider' });
+    const upgraded = await use?.share();
+    expect(upgraded).toBe(feature.readComputerShare());
+    expect(upgraded).toMatchObject({ source, sourceId: see.sourceId, processingDestination: 'Provider', access: 'use' });
+    if (!upgraded || !('marks' in upgraded)) throw new Error('Expected the upgraded Computer share');
+    expect(see.signal.aborted).toBe(true);
+    expect(await use?.share()).toBeNull();
+    await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ errorCode: 'observation_required' });
+    expect(dispatch).not.toHaveBeenCalled();
+    if (observation === 'query') {
+        await feature.executeComputerAction('computer.query', {}, scope, dispatch);
+    } else {
+        const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
+            originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } };
+        feature.presentComputerCapture(upgraded, { ok: true, result: { status: 'captured', sourceId: upgraded.sourceId,
+            target: source.target, provider: source.provider, captureId: 'new-picture', geometry,
+            frame: { mimeType: 'image/png', base64: 'cG5n' } } });
+        const picture = upgraded.marks.read()?.picture;
+        if (!picture) throw new Error('Expected the new picture in the share viewer');
+        upgraded.marks.update(picture, 'person', [{ id: 'button', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
+            color: 'red', size: 'm' }]);
+        await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, upgraded, 'automatic'))
+            .resolves.toMatchObject({ ok: true, result: { status: 'captured', captureId: picture.id } });
+        expect(dispatch).not.toHaveBeenCalled();
+    }
+    await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch)).resolves.toMatchObject({ ok: true });
+    expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId: 'selected-source' }), expect.anything());
+});
+
+it('moves and removes what Voice drew before on the new picture of the same page', () => {
+    let draft: VoiceVisualBrowserPictureDraft | null = null;
+    const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => draft, subscribe: () => () => {} });
+    expect(disclose('second')?.share()).toBe(true);
+    const viewer = feature.readBrowserPictures(scope, second)!;
+    const present = (id: string, size = 1000, uri = `picture:${id}`) =>
+        viewer.present({ id, uri, image: { width: size, height: size, scale: 1 } }, 1);
+    const arrow = (id: string, x: number) => ({ id, kind: 'arrow' as const, from: { x: 0, y: 0 }, to: { x, y: 100 }, color: 'red' as const, size: 'm' as const });
+    const apply = (captureRef: string, ...operations: ImageMarksOperationV1[]) => feature.executeComputerAnnotation({
+        actionId: 'media.annotation.apply', input: { scope, target: { kind: 'capture', captureRef }, operations } });
+    const shown = () => {
+        const held = viewer.readGuidance(draft);
+        return held && [held.picture.id, ...held.voice.marks.map(mark => `${mark.id}:${mark.kind === 'arrow' ? mark.to.x : ''}`)];
+    };
+    present('one');
+    apply('one', { kind: 'mark.add', mark: arrow('save', 100) }, { kind: 'mark.add', mark: arrow('name', 200) });
+    const held = viewer.readGuidance(null)!;
+    present('two', 500);
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 100) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'save:100', 'name:200']);
+    expect(apply('two', { kind: 'mark.reorder', id: 'name', index: 0 })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'name:200', 'save:100']);
+    expect(apply('two', { kind: 'mark.reorder', id: 'save', index: 0 })).toEqual({ status: 'replaced' });
+    draft = { source: { ...held.picture.image, uri: held.picture.uri }, document: held.person };
+    expect(apply('one', { kind: 'mark.update', mark: arrow('save', 300) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'save:300', 'name:200']);
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 500) }))
+        .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
+    present('same-size-reflow');
+    expect(apply('same-size-reflow', { kind: 'mark.update', mark: arrow('save', 500) }))
+        .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
+    expect(shown()).toEqual(['one', 'save:300', 'name:200']);
+    present('same-picture', 1000, held.picture.uri);
+    expect(apply('same-picture', { kind: 'mark.update', mark: arrow('save', 500) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['one', 'save:500', 'name:200']);
+    draft = null;
+    present('two', 500);
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 600) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['two', 'save:300', 'name:100']);
+    present('three', 500);
+    expect(apply('three', { kind: 'mark.remove', id: 'save' })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['three', 'name:100']);
+    present('four', 500);
+    expect(apply('four', { kind: 'mark.add', mark: arrow('name', 800) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['four', 'name:400']);
+    present('five', 500);
+    apply('five', { kind: 'mark.remove', id: 'name' });
+    expect(shown()).toBeNull();
 });
 
 it('starts a recording without a length when the call names no operands', async () => {

@@ -88,7 +88,7 @@ export function pickFoundHomeRows(
 }
 
 /**
- * Library skill names a machine's own same-name copy wins over (`masksLibrary`), from the last known
+ * Library skill names that offer Compare on a machine, from the last known
  * results, each with the first machine (by the given order) where that happens.
  */
 export function maskedLibraryNames(
@@ -98,7 +98,7 @@ export function maskedLibraryNames(
   const masked = new Map<string, string>();
   for (const machine of machines) {
     for (const item of results[machine.machineId]?.items ?? []) {
-      if (item.masksLibrary && !masked.has(item.name)) masked.set(item.name, machine.name ?? machine.machineId);
+      if (foundRowKind(item) === 'masks' && !masked.has(item.name)) masked.set(item.name, machine.name ?? machine.machineId);
     }
   }
   return masked;

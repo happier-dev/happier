@@ -44,7 +44,7 @@ function projectDeletionReview(raw: unknown) {
 const removedFiles = "Days whose files the Agent has already removed can't be read again.";
 const deletionReview = sourceReview([
   reviewLine('scope', 'Deletes', ['all', `Everything collected from this source. ${removedFiles}`, 'approvals.usageReview.deletesAll'],
-    ['dates', `Only usage from these dates. ${removedFiles}`, 'approvals.usageReview.deletesDates']),
+    ['dates', `This deletes usage in the selected range. At either end, it can also delete a full 15-minute total that includes usage outside the range. ${removedFiles}`, 'approvals.usageReview.deletesDates']),
   { path: 'fromAtMs', title: 'From', widget: 'number' },
   { path: 'untilAtMs', title: 'Until', widget: 'number' },
   reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected.", 'usage.board.sources.deleteKeeps']),

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 
 import {
@@ -179,6 +180,45 @@ describe('sessionMessageReactions (E-R-02)', () => {
             change: { operation: 'add', reaction },
         });
         expect(forbidden).toEqual({ kind: 'failed', errorCode: 'session_reaction_forbidden' });
+    });
+
+    it.each([true, false])('keeps both reactions when a mutation and newer Session read overlap (committed before read: %s)', async committedBeforeRead => {
+        const sessionId = 'sess-overlap';
+        const messageId = 'msg-overlap';
+        const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+        const fact = (actorId: string): ReactionFactV1 => {
+            const target = { targetKind: 'session_message', targetId: messageId, actorId } as const;
+            return { ...target, equalityToken: deriveMessageReactionEqualityTokenV1(target, reaction, null),
+                encryptedPayload: { t: 'plain', v: reaction } };
+        };
+        const a = fact(scope.accountId);
+        const b = fact('acct-2');
+        const both = [a, b];
+        const sent = createDeferred<void>();
+        const held = createDeferred<Response>();
+        const accepted = mutateSessionMessageReaction({
+            sessionId, messageId, actorId: scope.accountId, accountLifetime, encryptionMode: 'plain', encryption: null,
+            change: { operation: 'add', reaction },
+            request: async (path, init) => {
+                if (init?.method === 'PUT') {
+                    sent.resolve();
+                    return held.promise;
+                }
+                expect(path).toBe(`/v1/sessions/${sessionId}/messages?scope=all&messageId=${messageId}`);
+                return Response.json({ messages: [{ id: messageId, seq: 1, createdAt: 1, content: {
+                    t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Ready?' } },
+                }, reactions: both }], hasMore: false, nextBeforeSeq: null });
+            },
+        });
+        await sent.promise;
+        await publishSessionMessagePageReactions(accountLifetime, sessionId, [
+            { id: messageId, reactions: committedBeforeRead ? both : [b] },
+        ], null);
+        const actors = () => readSessionMessageReactions(scope, sessionId, messageId).map(row => row.actorId);
+        expect(actors()).toEqual((committedBeforeRead ? both : [b]).map(row => row.actorId));
+        held.resolve(Response.json({ facts: committedBeforeRead ? [a] : both }));
+        expect((await accepted).kind).toBe('succeeded');
+        await vi.waitFor(() => expect(actors()).toEqual(both.map(row => row.actorId)));
     });
 
     it('publishes server-projected reactions and clears the last removed chip when refresh omits or empties reactions', async () => {

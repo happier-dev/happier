@@ -33,7 +33,7 @@ describe('Codex runtime auth adapter', () => {
       selection: { serviceId: 'happier.agent.codex/openai-codex' },
     })).resolves.toEqual({
       supported: true,
-      supportsInTurnApply: true,
+      supportsInTurnApply: false,
     });
   });
 
@@ -96,6 +96,23 @@ describe('Codex runtime auth adapter', () => {
 
     expect(applyConnectedServiceAuthGeneration).toHaveBeenCalledWith();
     expect(materializeNativeAuth).toHaveBeenCalledWith();
+  });
+
+  it('restarts onto an OpenAI API key without invoking OAuth hot apply', async () => {
+    const applySelectedAuthGeneration = vi.fn(async () => ({ ok: true }));
+    const materializeNativeAuth = vi.fn(async () => ({ status: 'verified' as const }));
+    const input = {
+      target: { agentId: 'codex' },
+      selection: { serviceId: 'happier.voice.openai/openai' as const },
+      applySelectedAuthGeneration,
+      materializeNativeAuth,
+    };
+    const adapter = createCodexConnectedServiceRuntimeAuthAdapter();
+
+    expect(adapter.canHotApply(input)).toMatchObject({ supported: false, recovery: 'restart_resume' });
+    await expect(adapter.hotApply(input)).resolves.toMatchObject({ applied: false, recovery: 'restart_resume' });
+    expect(applySelectedAuthGeneration).not.toHaveBeenCalled();
+    expect(materializeNativeAuth).not.toHaveBeenCalled();
   });
 
   it('declines when the canonical session runtime callback is unavailable', async () => {
@@ -173,7 +190,8 @@ describe('Codex runtime auth adapter', () => {
         reason: 'runtime_apply_persistence_unavailable',
       })),
     })).resolves.toEqual({
-      applied: false,
+      applied: true,
+      status: 'failed',
       reason: 'runtime_apply_persistence_unavailable',
     });
     expect(applyConnectedServiceAuthGeneration).toHaveBeenCalledOnce();

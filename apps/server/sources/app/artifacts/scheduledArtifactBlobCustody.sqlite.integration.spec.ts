@@ -114,8 +114,19 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
         .toEqual({ ok: false, error: 'artifact_not_found' });
     const team = await db.team.create({ data: { name: 'Scheduled media Team' } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: stranger.id, role: 'member' } });
+    const authorMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
+    const authorTeamHandoff = { ...handoff, binding: { ...binding, teamId: team.id } };
+    expect(await admit(authorTeamHandoff)).toEqual({ ok: false, error: 'artifact_not_found' });
+
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: JSON.stringify({ t: 'plain', v: 'Media' }) } });
+    await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: authorMembership.id } });
+    const groupGrant = await db.artifactGrant.create({ data: { principalKind: 'group', artifactId, teamGroupId: group.id,
+        accessLevel: 'view', createdByAccountId: owner.id } });
+    expect(await admit(authorTeamHandoff)).toMatchObject({ ok: true, ownerAccountId: owner.id });
+    await db.artifactGrant.delete({ where: { id: groupGrant.id } });
     await db.artifactGrant.create({ data: { principalKind: 'team', artifactId, teamId: team.id,
         accessLevel: 'view', createdByAccountId: owner.id } });
+    expect(await admit(authorTeamHandoff)).toMatchObject({ ok: true, ownerAccountId: owner.id });
     expect(await admit({ ...handoff, binding: { ...binding, requesterAccountId: stranger.id } }))
         .toEqual({ ok: false, error: 'artifact_not_found' });
     expect(await admit({ ...handoff, binding: { ...binding, requesterAccountId: stranger.id, teamId: team.id } }))

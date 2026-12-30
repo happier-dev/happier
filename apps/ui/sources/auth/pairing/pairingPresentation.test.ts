@@ -55,12 +55,9 @@ describe('resolveHomeEnrollmentPresentation', () => {
     it('offers a new QR only where one can work and no retry after a partial commit', () => {
         for (const source of DISPLAY_SOURCES) {
             const presentation = resolveHomeEnrollmentPresentation(source);
-            // An invalid request gets other sign-in options.
-            const invalidRequester = source.kind === 'requester_display' && source.phase === 'invalid';
             expect({ source, createNewQr: presentation.recoveryAction === 'create_new_qr' }).toEqual({
                 source,
-                createNewQr: !invalidRequester
-                    && (presentation.phase === 'cancelled' || presentation.phase === 'expired' || presentation.phase === 'invalid_request'),
+                createNewQr: presentation.phase === 'cancelled' || presentation.phase === 'expired' || presentation.phase === 'invalid_request',
             });
             if (presentation.phase === 'partial_commit') expect(presentation.recoveryAction).toBe('none');
         }
@@ -71,8 +68,8 @@ describe('resolveHomeEnrollmentPresentation', () => {
     it('distinguishes an invalid requester from unavailable QR sign-in', () => {
         expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'invalid' })).toMatchObject({
             phase: 'invalid_request',
-            primaryTranslationKey: 'errors.operationFailed',
-            recoveryAction: 'none',
+            primaryTranslationKey: 'connect.pairingInvalidTitle',
+            recoveryAction: 'create_new_qr',
         });
     });
 

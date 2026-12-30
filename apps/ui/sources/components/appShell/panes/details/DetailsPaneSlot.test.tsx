@@ -3,6 +3,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { measureMountedCollections, pressTestInstance, renderScreen } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { installAppPaneScopeHostCommonModuleMocks } from '../appPaneScopeHostTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => ({
     deviceType: 'tablet' as 'phone' | 'tablet',
     pageRenders: 0,
     detailMounts: 0,
+    pageCovered: false,
     deviceListeners: new Set<() => void>(),
 }));
 
@@ -27,8 +29,9 @@ vi.mock('@/components/ui/panels/MultiPaneHostWithBottom', () => ({
     MultiPaneHostWithBottom: (props: any) => {
         state.lastHostProps = props;
         return React.createElement('Columns', null,
-            React.createElement('MainColumn', null, props.mainPane ?? props.main),
-            props.detailsPane ? React.createElement('DetailsColumn', null, props.detailsPane) : null,
+            // The real host tells each column whether it is on screen: a detail over the whole width covers the page.
+            React.createElement('MainColumn', null, React.createElement(PluginSurfaceFocusEligibilityProvider, { active: !state.pageCovered, children: props.mainPane ?? props.main })),
+            props.detailsPane ? React.createElement('DetailsColumn', null, React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true, children: props.detailsPane })) : null,
         );
     },
 }));
@@ -47,6 +50,7 @@ afterEach(() => {
     state.deviceType = 'tablet';
     state.pageRenders = 0;
     state.detailMounts = 0;
+    state.pageCovered = false;
 });
 
 const { AppPaneProvider } = await import('../AppPaneProvider');
@@ -55,7 +59,7 @@ const { AppPaneScopeHost } = await import('../AppPaneScopeHost');
 const { useAppPaneScope } = await import('../hooks/useAppPaneScope');
 
 async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsPaneSlotHost>['renderHost'], initiallyOpen = true, wrap = (children: React.ReactNode) => <>{children}</>) {
-    const { DetailsPane, Text, defineUiSurface, usePluginTheme, useSurfaceContext } = await import('@happier-dev/plugin-ui');
+    const { DetailsPane, Text, defineUiSurface, usePluginSurfaceVisible, usePluginTheme, useSurfaceContext } = await import('@happier-dev/plugin-ui');
     const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
     const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
     const { DetailsPaneSlotHost, useDetailsPaneSlotBinding } = await import('./DetailsPaneSlot');
@@ -74,10 +78,11 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
     function Probe() {
         const theme = usePluginTheme();
         const surface = useSurfaceContext();
+        const visible = usePluginSurfaceVisible();
         const [instance] = React.useState(() => ++state.detailMounts);
         return (
             <>
-                {React.createElement('ProbeFacts', { text: theme.colors.text, instance, target: surface.target })}
+                {React.createElement('ProbeFacts', { text: theme.colors.text, instance, target: surface.target, visible })}
                 <Text testID="probe-public-text" value="Plugin text" />
             </>
         );
@@ -92,7 +97,7 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
         const [detailText, setText] = React.useState('first');
         setDetailText = setText;
         return (
-            <DetailsPane open={open} title="Entry #2481" onClose={() => setOpen(false)} testID="entry-pane"
+            <DetailsPane open={open} title="Entry #2481" breadcrumb={['Platform', '#2481']} onClose={() => setOpen(false)} testID="entry-pane"
                 footer={<Text testID="detail-primary" value="Run operation" />}>
                 <Probe />
                 {React.createElement('DetailText', { text: detailText })}
@@ -106,6 +111,7 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
     const renderContext = { plugin: { id: 'happier.test', version: '1.0.0' }, surface: context, hostApi };
     function Mount() {
         const binding = useDetailsPaneSlotBinding();
+        const presentationActive = usePluginSurfaceFocusEligibility();
         const presentationHost = React.useMemo(
             () => createPluginUiPrivatePresentationHost(undefined, binding === null ? {} : { detailsPane: binding }),
             [binding],
@@ -113,8 +119,8 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
         return React.useMemo(() => React.cloneElement(
             // A test boundary fixture: the fields this page's entry reads.
             renderPage(renderContext as unknown as import('@happier-dev/plugin-sdk/ui').RenderContext) as React.ReactElement<Record<string, unknown>>,
-            { presentationHost },
-        ), [presentationHost]);
+            { presentationHost, presentationActive },
+        ), [presentationActive, presentationHost]);
     }
 
     // The details pane stands in the App's pane host, whose state is the app-lifetime pane provider's.
@@ -127,6 +133,16 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
 }
 
 describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane renders in)', () => {
+    it('shows the published origin once in the hosted Details header', async () => {
+        const { screen } = await mountPluginPage();
+        try {
+            expect(screen.getTextContent().match(/Platform/gu)).toHaveLength(1);
+            const header = screen.findByTestId('entry-pane.header');
+            const origin = header?.findAll(node => node.props.children === 'Platform');
+            expect(origin?.length).toBeGreaterThan(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('runs the public Project author Collection through host pane, shared page action, and return', async () => {
         const { renderSurface } = await import('../../../../../../../packages/plugin-sdk/examples/public-authoring/ui/reviewPanelPortable');
         const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
@@ -418,6 +434,23 @@ describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane render
         expect(screen.root.findAllByType('ProbeFacts' as any)).toHaveLength(0);
         expect(screen.root.findAllByType('DetailsColumn' as any)).toHaveLength(0);
         expect(state.lastHostProps.layout.details).toBe('hidden');
+    });
+
+    it('keeps a detail that covers its page live, and pauses it with the tab it stands in', async () => {
+        const presentation: { show: (shown: boolean) => void } = { show: () => {} };
+        function Tab(props: React.PropsWithChildren) {
+            const [shown, setShown] = React.useState(true);
+            presentation.show = setShown;
+            return <PluginSurfaceFocusEligibilityProvider active={shown}>{props.children}</PluginSurfaceFocusEligibilityProvider>;
+        }
+        state.pageCovered = true;
+        const { screen } = await mountPluginPage(undefined, true, (children) => <Tab>{children}</Tab>);
+        const detailVisible = () => screen.root.findByType('ProbeFacts' as any).props.visible;
+        expect(detailVisible()).toBe(true);
+        await act(async () => { presentation.show(false); });
+        expect(detailVisible()).toBe(false);
+        await act(async () => { presentation.show(true); });
+        expect(detailVisible()).toBe(true);
     });
 
     it('pushes the detail inside the page on a phone, where there is no pane beside it', async () => {

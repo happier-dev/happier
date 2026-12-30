@@ -8,7 +8,7 @@ import { useSessionCollaborationAvailabilityState, type SessionCollaborationAvai
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
+import { mergeDiscussionMessages, type DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { useDocGuestReviews, type DocGuestReviewsRead } from './useDocGuestReviews';
 import { useDiscussionDocSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 
@@ -137,11 +137,17 @@ export function useDocPassageThreads(
       }
       const hasThreadRoot = Boolean(thread?.messages.find(message => message.seq === 1)?.content);
       const prior = previous.get(discussionId);
-      const messages = hasThreadRoot
-        ? thread!.messages
-        : (prior && prior.messages.length === 1 && prior.messages[0] === summary.firstMessage
-          ? prior.messages
-          : [summary.firstMessage]);
+      const proposal = summary.currentDocProposal;
+      let messages = hasThreadRoot ? thread!.messages : [summary.firstMessage];
+      if (proposal?.content) {
+        const observed = messages.find(message => message.id === proposal.id);
+        if (!observed || (observed.docEditProposalDispositionV1?.state === 'open' && proposal.docEditProposalDispositionV1?.state !== 'open')) {
+          messages = mergeDiscussionMessages(messages, [proposal]);
+        }
+      }
+      if (!hasThreadRoot && prior?.messages.length === messages.length && prior.messages.every((message, index) => message === messages[index])) {
+        messages = prior.messages;
+      }
       const entry = prior && prior.summary === currentSummary && prior.messages === messages
         ? prior
         : { discussionId, summary: currentSummary, messages };

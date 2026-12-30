@@ -8,7 +8,10 @@ import {
   DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
   resolveManagedCliReleaseChannel,
   resolveManagedCliReleaseChannelSync,
+  setHappyHomeReleaseRing,
 } from './resolveManagedCliReleaseChannel';
+import { readDefaultManagedReleaseChannelSync } from './defaultReleaseChannelState';
+import { readHappierCliChoiceSync } from './happierCliChoice';
 
 function withDefaultChannelMarker<T>(releaseChannel: string, run: (env: NodeJS.ProcessEnv) => T): T {
   const homeDir = mkdtempSync(join(tmpdir(), 'happier-managed-cli-release-channel-'));
@@ -57,6 +60,45 @@ function withEmbeddedReleaseRingMarker<T>(releaseRing: string, run: (entrypointP
 }
 
 describe('resolveManagedCliReleaseChannelSync', () => {
+  it.each([
+    ['0.3.0-alpha.1225', 'alpha'],
+    ['0.3.0', 'stable'],
+    ['0.3.0-preview.1225', 'stable'],
+    ['0.3.0-dev.1225', 'stable'],
+    [undefined, 'stable'],
+  ])('resolves an unmarked npm installation with package version %s to %s', async (packageVersion, ringId) => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-npm-cli-release-channel-'));
+    try {
+      const entry = join(home, 'node_modules', '@happier-dev', 'cli', 'bin', 'happier.mjs');
+      const params = { packageVersion, argv: ['node', entry], execPath: '', argv0: '', processEnv: { HOME: home, USERPROFILE: home } };
+      expect(resolveManagedCliReleaseChannelSync(params).ringId).toBe(ringId);
+      expect((await resolveManagedCliReleaseChannel(params)).ringId).toBe(ringId);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['unknown-ring', ''])('rejects a present embedded release marker containing %j', (marker) => {
+    withEmbeddedReleaseRingMarker(marker, (entry) => {
+      expect(() => resolveManagedCliReleaseChannelSync({ argv: ['node', entry], processEnv: {} }))
+        .toThrow(/invalid release ring marker/i);
+    });
+  });
+
+  it('rejects an unreadable embedded marker even when there is an override', () => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-unreadable-release-ring-'));
+    try {
+      mkdirSync(join(home, 'public-release-ring.id'));
+      expect(() => resolveManagedCliReleaseChannelSync({
+        argv: ['node', join(home, 'happier.mjs')],
+        packageVersion: '0.3.0-alpha.1225',
+        processEnv: { HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' },
+      })).toThrow(/cannot read release ring marker/i);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('uses explicit channel flags before env and runtime hints', () => {
     const resolved = resolveManagedCliReleaseChannelSync({
       args: ['--dev'],
@@ -194,4 +236,36 @@ describe('resolveManagedCliReleaseChannel', () => {
       });
     });
   });
+});
+
+it('takes the running npm alpha ring before the launcher default while keeping launcher records in stable', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'happier-npm-alpha-process-ring-'));
+  const stable = join(home, '.happier');
+  const alpha = join(home, '.happier-alpha');
+  const processEnv = { HOME: home, USERPROFILE: home };
+  const params = { argv: ['node', join(home, 'happier.mjs')], execPath: '', argv0: '', processEnv };
+  const previous = setHappyHomeReleaseRing('stable');
+  try {
+    mkdirSync(stable);
+    mkdirSync(alpha);
+    writeFileSync(join(stable, 'default-cli-release-channel.json'), '{"releaseChannel":"preview"}');
+    writeFileSync(join(stable, 'cli-choice.json'), '{"mode":"managed"}');
+    writeFileSync(join(alpha, 'default-cli-release-channel.json'), '{"releaseChannel":"stable"}');
+    writeFileSync(join(alpha, 'cli-choice.json'), '{"mode":"own","command":"other"}');
+    expect(resolveManagedCliReleaseChannelSync(params)).toMatchObject({ ringId: 'preview', source: 'default-marker' });
+
+    setHappyHomeReleaseRing('alpha');
+    expect(readDefaultManagedReleaseChannelSync({ processEnv })).toBe('preview');
+    expect(readHappierCliChoiceSync({ processEnv })).toEqual({ mode: 'managed' });
+    expect(resolveManagedCliReleaseChannelSync(params).ringId).toBe('alpha');
+    expect((await resolveManagedCliReleaseChannel(params)).ringId).toBe('alpha');
+    expect(resolveManagedCliReleaseChannelSync({ ...params, args: ['--channel', 'stable'] }).ringId).toBe('stable');
+    expect((await resolveManagedCliReleaseChannel({ ...params, processEnv: { ...processEnv, HAPPIER_RELEASE_RING: 'dev' } })).ringId).toBe('publicdev');
+    withEmbeddedReleaseRingMarker('stable', (entrypoint) => {
+      expect(resolveManagedCliReleaseChannelSync({ ...params, argv: ['node', entrypoint] }).ringId).toBe('stable');
+    });
+  } finally {
+    setHappyHomeReleaseRing(previous);
+    rmSync(home, { recursive: true, force: true });
+  }
 });

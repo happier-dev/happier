@@ -1,1 +1,1 @@
-export { resolveToolMutationClassification, isToolPotentiallyMutableForScm, type ToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';
+export { readCodeIntelligenceWorkspaceEditKind, readCodeIntelligenceWorkspaceEditSource, resolveToolMutationClassification, isToolPotentiallyMutableForScm, type ToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';

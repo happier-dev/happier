@@ -19,7 +19,7 @@ describe('readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata', () => {
       agent: {
         backendMode: 'server',
         providerSessionId: ' opencode-legacy-1 ',
-        serverBaseUrl: 'http://127.0.0.1:49196/',
+        serverBaseUrl: 'http://127.0.0.1:49196/path',
         serverBaseUrlExplicit: true,
       },
     });

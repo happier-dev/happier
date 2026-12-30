@@ -462,6 +462,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   lease: PluginRuntimeRegistryLease;
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   backgroundTaskDirect?: true;
+  readBackgroundTaskUnavailable?: () => ProviderErrorV1 | null;
   /** A retained native runner has no startup authority for a new managed gateway. */
   externalDeploymentOnly?: true;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
@@ -897,6 +898,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       ...(input.backgroundTaskDirect ? { createBackgroundTaskRequest: authorization => bindExternalBackgroundTaskBrokerRequest({
         authorization, signal: admissionLifetime.signal,
         isCurrent: () => getAccountSettingsSnapshot()?.scopeKey === initialScopeKey && !admissionLifetime.signal?.aborted,
+        readUnavailable: input.readBackgroundTaskUnavailable,
         acquireRequestCredential: async signal => {
           if (authorization.credentialReference.kind === 'none') return createHeaderlessBackgroundTaskCredentialLease();
           const transport = authorization.binding.runtimeCredentialTransport;

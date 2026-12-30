@@ -6,6 +6,12 @@ import { t } from '@/text';
 
 import type { MessageReactorPresentation } from './MessageReactionPopovers';
 
+export const MESSAGE_REACTORS_ACTION = {
+  id: 'reactions',
+  titleKey: 'committedMessageActions.reactions',
+  icon: 'users',
+} as const;
+
 /**
  * How the reactor list names one person, in a Discussion and a Session alike: the viewer as You, others by the label
  * the thread already resolved for them, and a neutral collaborator while that label is unknown.

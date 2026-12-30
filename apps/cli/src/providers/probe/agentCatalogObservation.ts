@@ -42,6 +42,7 @@ export type AgentProviderCatalogObservationResult = Readonly<{
   models: readonly ProviderModelDescriptorV1[];
   stale: boolean;
   observedAt?: number;
+  staleAt?: number;
   refreshError?: boolean;
 }>;
 
@@ -253,7 +254,7 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
         lease = null;
         assertCurrent();
         const retained = transitionByIdentity.get(scheduledIdentity);
-        if (input.currentOnly || (input.acquireIfMissing && retained?.snapshot)) {
+        if (input.currentOnly || (input.acquireIfMissing && retained?.snapshot && !retained.snapshot.stale)) {
           return projectAgentCatalogObservationSnapshot(catalog, retained);
         }
         const schedulerWaiter = {

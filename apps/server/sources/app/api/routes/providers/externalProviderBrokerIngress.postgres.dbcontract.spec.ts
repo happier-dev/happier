@@ -8,6 +8,7 @@ import { createTeamCredentialExternalApiKeyInTx } from '@/app/teams/credentials/
 import {
     admitTeamCredentialExternalProviderRequestInTx,
     authorizeTeamCredentialExternalProviderModelCatalogInTx,
+    recordTeamCredentialExternalProviderTerminalUsageInTx,
 } from '@/app/teams/credentials/externalProviderBrokerAdmission';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -67,8 +68,12 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('external Provid
         if (!key.ok) throw new Error(key.error);
 
         const statements: string[] = [];
+        let observeStatement: ((sql: string) => void) | undefined;
         const counted = await createDbMaintenanceClient('postgres', undefined, {
-            onDriverStatement: recordDriverStatements(event => statements.push(event.query)),
+            onDriverStatement: recordDriverStatements(({ query }) => {
+                statements.push(query);
+                observeStatement?.(query);
+            }),
         });
         const originalTransaction = db.$transaction;
         const readEligibility = vi.fn(async ({ machineIds }: { machineIds: readonly string[] }) => ({
@@ -170,6 +175,104 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('external Provid
                 ],
                 later: { inferenceEntitlementReads: 0, catalogEntitlementReads: 0 },
             });
+
+            const limit = await db.teamCredentialUsageLimit.create({ data: {
+                resourceId: resource.id, subjectKind: 'resource', period: 'day',
+                metric: 'inference_requests', maximum: '100',
+            } });
+            const observedAt = new Date();
+            const terminals = [];
+            for (const index of [0, 1]) {
+                const response = await app.inject(inference);
+                expect(response.statusCode, response.body).toBe(200);
+                const call = dispatch.mock.lastCall![0];
+                const admission = await inTx(tx => admitTeamCredentialExternalProviderRequestInTx(tx, {
+                    authenticatedBrokerAccountId: custodian.id,
+                    observedAt,
+                    request: {
+                        ...operationRequest,
+                        binding: {
+                            ...operationRequest.binding,
+                            requestId: call.request.requestId,
+                            operationId: call.target.operationId,
+                            brokerPlacementFingerprint: call.target.brokerPlacementFingerprint,
+                        },
+                        brokerMachineId: call.target.brokerMachineId,
+                        requestFacts: { routeKind: 'openai_chat_completions', modelId: 'model-1', generation: true, reasoningEffort: null },
+                    },
+                }), { isolationLevel: 'ReadCommitted' });
+                if (!admission.ok || !admission.usageEventId || !admission.terminalRequestId) {
+                    throw new Error(`Expected generation admission, received ${JSON.stringify(admission)}`);
+                }
+                terminals.push({
+                    v: 1,
+                    admissionUsageEventId: admission.usageEventId,
+                    requestId: admission.terminalRequestId,
+                    brokerMachineId: call.target.brokerMachineId,
+                    completedAtMs: observedAt.getTime(),
+                    outcome: 'succeeded',
+                    measurement: 'reported',
+                    actualModelId: 'model-1',
+                    tokens: { input: 5 + index, output: 5, reasoning: null, cacheRead: null, cacheWrite: null, total: 10 + index },
+                    reportedCostUsd: (index + 1) / 4,
+                });
+            }
+            const [first, second] = terminals;
+            if (!first || !second) throw new Error('Expected two dispatched inferences');
+            const counter = await db.usageAccountingProjection.findFirstOrThrow({
+                where: { accountId: custodian.id, kind: 'teamSpend' },
+            });
+            expect(JSON.parse(counter.payload)).toMatchObject({ limitId: limit.id });
+
+            const record = (tx: Parameters<typeof recordTeamCredentialExternalProviderTerminalUsageInTx>[0],
+                request: typeof first) => recordTeamCredentialExternalProviderTerminalUsageInTx(tx, {
+                authenticatedBrokerAccountId: custodian.id, request,
+            });
+            const serializable = { isolationLevel: 'Serializable' } as const;
+            const firstWritten = Promise.withResolvers<void>();
+            const releaseFirst = Promise.withResolvers<void>();
+            const firstWrite = inTx(async tx => {
+                const result = await record(tx, first);
+                expect(result).toMatchObject({ ok: true, created: true });
+                firstWritten.resolve();
+                await releaseFirst.promise;
+                return result;
+            }, serializable);
+            let secondResult;
+            try {
+                await Promise.race([firstWritten.promise, firstWrite]);
+                const secondAtResourceLock = Promise.withResolvers<void>();
+                observeStatement = sql => {
+                    if (/FROM "TeamCredentialResource".*FOR UPDATE/u.test(sql)) secondAtResourceLock.resolve();
+                };
+                const secondWrite = inTx(tx => record(tx, second), serializable);
+                try {
+                    await Promise.race([secondAtResourceLock.promise, secondWrite]);
+                } finally {
+                    releaseFirst.resolve();
+                }
+                secondResult = await secondWrite;
+            } finally {
+                releaseFirst.resolve();
+                await firstWrite;
+                observeStatement = undefined;
+            }
+            expect(secondResult).toMatchObject({ ok: true, created: true });
+            await expect(inTx(tx => record(tx, second), serializable)).resolves.toMatchObject({
+                ...secondResult, created: false,
+            });
+            await expect(inTx(tx => record(tx, { ...second, reportedCostUsd: 99 }), serializable)).resolves.toEqual({
+                ok: false, reasonCode: 'terminal_usage_mismatch',
+            });
+            await expect(db.usageEvent.findMany({
+                where: { teamCredentialResourceId: resource.id, source: 'team_credential_external_terminal' },
+                orderBy: { totalTokens: 'asc' },
+                select: { externalKey: true, totalTokens: true, reportedCostUsd: true },
+            })).resolves.toEqual(terminals.map(terminal => ({
+                externalKey: terminal.requestId,
+                totalTokens: terminal.tokens.total,
+                reportedCostUsd: terminal.reportedCostUsd,
+            })));
         } finally {
             db.$transaction = originalTransaction;
             await app.close();

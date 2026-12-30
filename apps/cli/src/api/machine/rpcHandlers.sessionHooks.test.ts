@@ -376,8 +376,11 @@ describe('machine session-hook management RPC composition', () => {
     expect(sessionHookComposition.uninstall).toHaveBeenCalledOnce();
     expect(sessionHookComposition.install).toHaveBeenCalledOnce();
     expect(sessionHookComposition.enable).toHaveBeenCalledOnce();
+    // Install and Enable each retry the listener. Passive inventory and Uninstall use the retained host.
+    expect(sessionHookComposition.startListener).toHaveBeenCalledTimes(3);
+    expect(sessionHookComposition.disposeHost).toHaveBeenCalledTimes(2);
 
     await registration.dispose();
-    expect(sessionHookComposition.disposeHost).toHaveBeenCalledOnce();
+    expect(sessionHookComposition.disposeHost).toHaveBeenCalledTimes(3);
   });
 });

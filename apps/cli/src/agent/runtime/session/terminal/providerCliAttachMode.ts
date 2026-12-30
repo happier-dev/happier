@@ -1,5 +1,5 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { HostTerminalOrchestration } from './contract';
+import type { HostTerminalOrchestration, HostTerminalSwitchRefusal, HostTerminalSwitchResult } from './contract';
 import { createTerminalRuntimeSwitchHandlerService } from './switchHandler';
 import type { HostSessionTerminalRemoteModeLoop } from '@/agent/runtime/session/loop/terminalRemoteModeRuntime';
 import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
@@ -7,6 +7,7 @@ import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/cr
 import type { HostProviderCliAttachSurface, HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import { logger } from '@/ui/logger';
 import { requireAgentNativeLaunchAuthorityForHost, type HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
 import type { SessionProviderCliAttachPrepareRequestV1, SessionProviderCliAttachPrepareResultV1 } from '@happier-dev/protocol';
@@ -29,11 +30,12 @@ import { publishNativeAgentTerminalHostBinding } from './terminalHostBinding';
 import { closeAgentTerminalPresentation, findAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
 import { projectNativeStartupFailureMessage, readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export function waitForNativeAgentTerminalRemoteDisposition(params: Readonly<{
     signal: AbortSignal;
     switching: HostTerminalOrchestration['switching'] | null;
-    requestLocal?: () => Promise<boolean>;
+    requestLocal?: () => Promise<HostTerminalSwitchResult>;
     onLocalSwitchReady?: (request: (() => void) | null) => void;
 }>): Promise<'switch' | 'exit'> {
     if (params.signal.aborted) return Promise.resolve('exit');
@@ -83,6 +85,7 @@ export function waitForNativeAgentTerminalRemoteDisposition(params: Readonly<{
 export function createNativeAgentProviderAttachModeBinding<TRuntime extends RuntimeTurnOperations>(params: Readonly<{
     runtime: TRuntime;
     attach: HostProviderCliAttachSurface;
+    readSessionLaunchEnvironment?: HostProviderCliAttachRequest['readSessionLaunchEnvironment'];
     readNativeAttachLaunchAuthority?(): HostAgentNativeLaunchAuthority | null;
     readNativePresenterLaunchAuthority?(): HostAgentNativeLaunchAuthority | null;
     workingDirectory?: string;
@@ -109,6 +112,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     }
     const lifecycleAbortController = new AbortController();
     let activeAttach: Promise<unknown> | null = null;
+    let terminalModeSignal: AbortSignal | undefined;
     const lifecycleSignal = AbortSignal.any([
         lifecycleAbortController.signal,
         ...(params.generationSignal ? [params.generationSignal] : []),
@@ -118,20 +122,22 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             params.session.rpcHandlerManager,
         ),
     });
-    let pendingLocalRestore: Readonly<{ promise: Promise<boolean>; complete(value: boolean): void }> | null = null;
+    let pendingLocalRestore: Readonly<{ promise: Promise<HostTerminalSwitchResult>; complete(value: HostTerminalSwitchResult): void }> | null = null;
     let requestLocalFromRemote: (() => void) | null = null;
     const beginLocalRestore = () => {
         if (pendingLocalRestore) return pendingLocalRestore;
-        let complete!: (value: boolean) => void;
-        const promise = new Promise<boolean>((resolve) => { complete = resolve; });
-        pendingLocalRestore = { promise, complete };
-        return pendingLocalRestore;
+        let settle!: (value: HostTerminalSwitchResult) => void;
+        const receipt = {
+            promise: new Promise<HostTerminalSwitchResult>(resolve => { settle = resolve; }),
+            complete(value: HostTerminalSwitchResult) {
+                if (pendingLocalRestore === receipt) pendingLocalRestore = null;
+                settle(value);
+            },
+        };
+        pendingLocalRestore = receipt;
+        return receipt;
     };
-    const completeLocalRestore = (value: boolean) => {
-        pendingLocalRestore?.complete(value);
-        pendingLocalRestore = null;
-    };
-    lifecycleSignal.addEventListener('abort', () => completeLocalRestore(false), { once: true });
+    lifecycleSignal.addEventListener('abort', () => pendingLocalRestore?.complete(false), { once: true });
     const readLocalAttachmentId = () => externalClient?.attachmentInfo.attachmentId ?? params.readPresentationAttachmentId?.();
     const publishAttached = async (attached: boolean, expectedAttachmentId = readLocalAttachmentId()): Promise<void> => {
         if (!attached && expectedAttachmentId) {
@@ -141,17 +147,27 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 : params.session.getMetadataSnapshot()?.terminal?.controlServiceabilityV1?.attachmentId;
             if (currentAttachmentId !== expectedAttachmentId) return;
         }
-        await params.session.updateAgentState((current) => ({
-            ...current,
-            controlledByUser: false,
-            localControl: createAgentRuntimeSwitchState({
-                attached,
-                topology: params.topology,
-                canAttach: true,
-                canDetach: attached,
-                remoteWritable: params.remoteWritable,
-            }),
-        }));
+        try {
+            await params.session.updateAgentState((current) => ({
+                ...current,
+                controlledByUser: false,
+                localControl: createAgentRuntimeSwitchState({
+                    attached,
+                    topology: params.topology,
+                    canAttach: true,
+                    canDetach: attached,
+                    remoteWritable: params.remoteWritable,
+                }),
+            }));
+        } catch (error) {
+            if (attached) throw error;
+            try {
+                const { providerErrorCode: causeCode } = readNativeStartupFailureDetail(error);
+                logger.infoFile('[native-agent] Failed to publish detached terminal state', {
+                    sessionId: params.session.sessionId, causeCode,
+                });
+            } catch { /* Diagnostics cannot replace the terminal outcome. */ }
+        }
     };
     type Observation = NonNullable<SessionProviderCliAttachPrepareRequestV1['terminalClient']>;
     type ExternalClient = Readonly<{ observation: Observation; attachmentInfo: BorrowedTerminalHostAttachmentInfo;
@@ -204,10 +220,17 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         && left.herdr.paneId === right.herdr.paneId && left.herdr.terminalId === right.herdr.terminalId
         && left.launcher.pid === right.launcher.pid
         && left.launcher.processInstanceFingerprint === right.launcher.processInstanceFingerprint;
+    const prepareNativeAttachLaunch = async (providerSessionId: string) => {
+        const authority = requireAgentNativeLaunchAuthorityForHost(params.readNativeAttachLaunchAuthority?.());
+        await authority.admit(lifecycleSignal);
+        const presentation = await prepareTerminalPresentation();
+        if (lifecycleSignal.aborted || presentation.kind !== 'provider_attach'
+            || params.runtime.readSessionIdentity().sessionId !== providerSessionId) return null;
+        await authority.admit(lifecycleSignal);
+        return { authority, presentation };
+    };
     const admitTerminalClient = async (request: SessionProviderCliAttachPrepareRequestV1,
-        presentation: Extract<Awaited<ReturnType<typeof prepareTerminalPresentation>>, { kind: 'provider_attach' }>,
-        authority: HostAgentNativeLaunchAuthority): Promise<SessionProviderCliAttachPrepareResultV1> => {
-        const observation = request.terminalClient!;
+        observation: Observation): Promise<SessionProviderCliAttachPrepareResultV1> => {
         const reject = (phase: string): SessionProviderCliAttachPrepareResultV1 => {
             logger.infoFile('[native-agent] Restored native client admission refused', {
                 error: 'terminal_native_client_admission_refused', phase, sessionId: params.session.sessionId,
@@ -223,6 +246,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             await retireExternalClient();
             return { ok: true, providerSessionId: request.providerSessionId };
         }
+        const launch = await prepareNativeAttachLaunch(request.providerSessionId);
+        if (!launch) return { ok: false, errorCode: 'native_session_changed' };
+        const { authority, presentation } = launch;
         if (externalClient) return sameObservation(externalClient.observation, observation)
             ? { ok: true, providerSessionId: request.providerSessionId } : reject('borrowed_client_replacement');
         if (activeAttach) return reject('native_presentation_active');
@@ -249,6 +275,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             && (oldHandle.terminalId === geometry.terminalId || await client.findPane(oldHandle.terminalId)))) return reject('previous_host_alive');
         if (oldInfo?.version === 3 && oldInfo.nativeClientProcess) return reject('previous_native_client_custody');
         const prepared = await params.attach.prepareInvocation({ sessionId: params.session.sessionId,
+            ...(params.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: params.readSessionLaunchEnvironment } : {}),
             metadata: presentation.metadata, signal: lifecycleSignal,
             nativeLaunchAuthority: authority,
             ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
@@ -317,17 +344,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             if (lifecycleSignal.aborted || params.runtime.readSessionIdentity().sessionId !== request.providerSessionId) {
                 return { ok: false, errorCode: 'native_session_changed' };
             }
-            const authority = requireAgentNativeLaunchAuthorityForHost(params.readNativeAttachLaunchAuthority?.());
-            await authority.admit(lifecycleSignal);
-            const presentation = await prepareTerminalPresentation();
-            if (lifecycleSignal.aborted || presentation.kind !== 'provider_attach'
-                || params.runtime.readSessionIdentity().sessionId !== request.providerSessionId) {
-                return { ok: false, errorCode: 'native_session_changed' };
-            }
-            await authority.admit(lifecycleSignal);
             if (request.terminalClient) {
                 if (clientAdmission) return { ok: false, errorCode: 'terminal_client_admission_in_progress' };
-                const admission = admitTerminalClient(request, presentation, authority);
+                const admission = admitTerminalClient(request, request.terminalClient);
                 clientAdmission = admission;
                 let result: SessionProviderCliAttachPrepareResultV1;
                 try { result = await admission; }
@@ -344,6 +363,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 }
                 return result;
             }
+            if (!await prepareNativeAttachLaunch(request.providerSessionId)) {
+                return { ok: false, errorCode: 'native_session_changed' };
+            }
             return { ok: true, providerSessionId: request.providerSessionId };
         });
     const modeLoop: HostSessionTerminalRemoteModeLoop = Object.freeze({
@@ -353,12 +375,17 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             openAgentTerminalPresentation: async (signal?: AbortSignal) => {
                 if (lifecycleSignal.aborted || signal?.aborted) return null;
                 const previous = findAgentTerminalPresentation(params.session.sessionId);
-                if (previous && !previous.ended && !pendingLocalRestore) {
+                if (terminalModeSignal?.aborted === false && previous && !previous.ended && !pendingLocalRestore) {
                     return { terminalId: previous.terminalId, fresh: false };
                 }
                 const receipt = beginLocalRestore();
                 requestLocalFromRemote?.();
-                if (!await receipt.promise || signal?.aborted) return null;
+                const restored = await raceWithAbort(receipt.promise, signal).catch(error => {
+                    if (signal?.aborted) return false;
+                    throw error;
+                });
+                if (typeof restored !== 'boolean') return restored;
+                if (!restored || signal?.aborted) return null;
                 const current = findAgentTerminalPresentation(params.session.sessionId);
                 return current && !current.ended
                     ? { terminalId: current.terminalId, fresh: current.terminalId !== previous?.terminalId }
@@ -371,21 +398,34 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         async runTerminal() {
             let presentationAttachmentId = readLocalAttachmentId();
             const receipt = beginLocalRestore();
+            const completeLocalRestore = receipt.complete;
             activeAttach = receipt.promise;
             let attached = false;
+            let checkRemoteHandoff: Extract<Awaited<ReturnType<typeof prepareTerminalPresentation>>, {
+                kind: 'provider_attach';
+            }>['checkRemoteHandoff'];
             const localAbortController = new AbortController();
             let signal = AbortSignal.any([
                 lifecycleSignal,
                 localAbortController.signal,
             ]);
             const switchBinding = switching.register(async (request) => {
-                if (request.target === 'local') return attached ? true : await receipt.promise;
+                if (lifecycleSignal.aborted) return false;
+                const retiring = terminalModeSignal?.aborted !== false;
+                if (request.target === 'local') {
+                    if (retiring) return await beginLocalRestore().promise;
+                    return attached ? true : await receipt.promise;
+                }
                 if (request.target !== 'remote') return false;
-                // Admission may still be proving the external client. Join its
-                // binding before retiring custody, never ACK an empty snapshot.
-                await clientAdmission;
-                if (externalClient) await retireExternalClient();
-                completeLocalRestore(false);
+                if (!retiring) {
+                    // Admission may still be proving the external client. Join its
+                    // binding before retiring custody, never ACK an empty snapshot.
+                    await clientAdmission;
+                    const refusal = await checkRemoteHandoff?.();
+                    if (refusal) return { ok: false, ...refusal };
+                    if (externalClient) await retireExternalClient();
+                }
+                pendingLocalRestore?.complete(false);
                 localAbortController.abort();
                 return true;
             });
@@ -395,6 +435,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     ? requireAgentNativeLaunchAuthorityForHost(readPresenterAuthority(), 'terminal')
                     : requireAgentNativeLaunchAuthorityForHost(params.readNativeAttachLaunchAuthority?.());
                 signal = AbortSignal.any([signal, authority.signal]);
+                terminalModeSignal = signal;
                 await authority.admit(signal);
                 if (clientAdmission && !(await clientAdmission).ok) {
                     throw new Error('Restored native client admission did not complete');
@@ -432,7 +473,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                         ? { type: 'exit' as const, code: 0 }
                         : { type: 'switch' as const };
                 }
+                checkRemoteHandoff = presentation.checkRemoteHandoff;
                 const attaching = params.attach.attachManaged({
+                    ...(params.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: params.readSessionLaunchEnvironment } : {}),
                     nativeLaunchAuthority: authority,
                     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
                     sessionId: params.session.sessionId,
@@ -455,6 +498,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 const result = await attaching;
                 if (!result.ok) {
                     return followAfterAttachFailure({
+                        completeLocalRestore,
                         sessionId: params.session.sessionId,
                         code: result.code,
                         message: result.message,
@@ -463,7 +507,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 if (!attached && !signal.aborted) {
                     throw new Error('Managed provider attach ended before native startup');
                 }
-                return lifecycleSignal.aborted
+                // A foreground exit ends the Session. Hosted and streamed attachments are presentations.
+                const foregroundChildExited = !signal.aborted && !readPresenterAuthority && !params.hostPresentation;
+                return lifecycleSignal.aborted || foregroundChildExited
                     ? { type: 'exit' as const, code: result.value.exitCode ?? 0 }
                     : { type: 'switch' as const };
             } catch (error) {
@@ -475,6 +521,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     && !Array.isArray(refusal) && 'launchKind' in refusal && refusal.launchKind === 'attach'
                     && 'reason' in refusal && refusal.reason === 'agent_launch_kind_unavailable';
                 return followAfterAttachFailure({
+                    completeLocalRestore,
                     sessionId: params.session.sessionId,
                     code: detail.providerErrorCode,
                     message: detail.providerErrorMessage,
@@ -482,9 +529,14 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 });
             } finally {
                 activeAttach = null;
+                terminalModeSignal = undefined;
+                // This pass may be retiring while the next restore is already queued.
                 completeLocalRestore(false);
-                switchBinding.unsubscribe();
-                await publishAttached(false, presentationAttachmentId);
+                try {
+                    await publishAttached(false, presentationAttachmentId);
+                } finally {
+                    switchBinding.unsubscribe();
+                }
             }
         },
         async runRemote() {
@@ -492,12 +544,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 signal: lifecycleSignal,
                 switching,
                 requestLocal: () => beginLocalRestore().promise,
-                ...(params.readNativePresenterLaunchAuthority
-                    ? { onLocalSwitchReady: (request: (() => void) | null) => { requestLocalFromRemote = request; } }
-                    : {}),
+                onLocalSwitchReady: request => { requestLocalFromRemote = request; },
             });
-            // A foreground viewer can already be waiting when remote mode
-            // begins. Consume the same local-restore receipt as Switch.
+            // Give-back can already be waiting when remote mode begins.
             if (pendingLocalRestore) requestLocalFromRemote?.();
             await publishAttached(false);
             return await disposition;
@@ -530,21 +579,22 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     return Object.freeze({ runtime, terminalRemoteModeLoop: modeLoop });
 }
 
-function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAttach }: Readonly<{
+function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAttach, completeLocalRestore }: Readonly<{
     sessionId: string;
     code?: string | number;
     message?: string;
     isolatedHostedAttach?: true;
+    completeLocalRestore: (refusal: HostTerminalSwitchRefusal) => void;
 }>) {
     const reason = message && projectNativeStartupFailureMessage(redactTranscriptSecrets(message));
     logger.infoFile('[native-agent] Managed terminal restoration failed; retaining remote Session', {
         error: 'managed_provider_attach_startup_failed', sessionId, reason, causeCode: code,
     });
+    const refusalCode = code === undefined ? 'attach_failed' : String(code);
     if (isolatedHostedAttach) {
-        return {
-            type: 'switch' as const,
-            followerNotice: 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat. For a terminal on that computer, open the Session’s Shell in the app.',
-        };
+        const message = 'With Separate users turned on, this Agent has no terminal of its own to show. The Session continues in chat. For a terminal on that computer, open the Session’s Shell in the app.';
+        completeLocalRestore({ ok: false, code: refusalCode, message });
+        return { type: 'switch' as const, followerNotice: message };
     }
     const publicReason = code === 'project_account_rows_unavailable'
         ? 'The Session’s Project is temporarily unavailable from Home'
@@ -553,10 +603,12 @@ function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAtta
             : code === 'agent_isolation_unavailable'
                 ? 'The terminal cannot attach with the Session’s execution protection'
                 : reason && !/^Runner PluginServices operation failed\b|^[\w.:-]+$/u.test(reason)
-                    ? reason.replace(/[.!?]$/u, '')
+                    ? reason
                     : 'The Agent’s terminal client could not be opened';
+    const refusalMessage = /[.!?]$/u.test(publicReason) ? publicReason : `${publicReason}.`;
+    completeLocalRestore({ ok: false, code: refusalCode, message: refusalMessage });
     return {
         type: 'switch' as const,
-        followerNotice: `${publicReason}. Run happier resume again to retry the native terminal.`,
+        followerNotice: `${refusalMessage} Run ${readCliToolName()} resume again to retry the native terminal.`,
     };
 }

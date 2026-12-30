@@ -1,4 +1,5 @@
 import type { ConnectedAccountServiceKey, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -8,6 +9,7 @@ import { logger } from '@/ui/logger';
 import { buildQualifiedConnectedAccountAuthGroupAccountUsageView } from '../accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
 import type { ProviderAccountUsageStore } from '../accountUsage/store';
 import type { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import type { ConnectedServiceTemporaryThrottleRetryScheduler, RunQuotaWake } from '../runtimeAuth/temporaryThrottleRetryScheduler';
 import { listQuotaUsablePoolMembers, readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } from './readQuotaRecoveryTrigger';
 
 export function subscribeRuntimeAuthQuota(input: Readonly<{
@@ -16,66 +18,65 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
   isQuiescing: () => boolean;
   readGroup: (input: { serviceId: ConnectedAccountServiceKey; groupId: string; sessionId: string }) => Promise<QualifiedConnectedAccountGroupV4 | null>;
   wakeMatchingQuotaRecoveries: RuntimeAuthRecoveryScheduler['wakeMatchingQuotaRecoveries'];
+  wakeMatchingRunQuotaRecoveries?: ConnectedServiceTemporaryThrottleRetryScheduler['wakeMatchingQuotaRecoveries'];
   owns: (sessionId: string) => Promise<boolean>;
 }>): () => void {
   const { store } = input;
-  return store.subscribeToAdvancedSnapshots((previous, snapshot) => {
+  return store.subscribeToAdvancedSnapshots((previous, snapshot, clearedPools) => {
     if (input.isQuiescing()) return;
     const trigger = readQuotaRecoveryTrigger(previous, snapshot, input.now());
-    if (!trigger) return;
-    const { creditOnly, matchesAllowance } = trigger;
-    const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
-    const organization = snapshot.recordKey.quotaScope === 'organization' ? snapshot.recordKey.quotaScopeId ?? null : null;
-    // Every matched Session uses this store's Account, so one read per pool serves them all.
+    if (!trigger && clearedPools.length === 0) return;
+    const bindings = trigger ? readQuotaRecoveryProviderBindings(snapshot.providerId) : null;
+    // Every matched waiter uses this store's Account, so one read per pool serves them all.
     const usableMembersByPool = new Map<string, Promise<readonly string[]>>();
-    const readUsablePoolMembers = (serviceId: ConnectedAccountServiceKey, groupId: string, sessionId: string) => {
-      const poolKey = JSON.stringify([serviceId, groupId]);
-      const members = usableMembersByPool.get(poolKey)
-        ?? input.readGroup({ serviceId, groupId, sessionId }).then(
-          group => group ? listQuotaUsablePoolMembers({
-            group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(group), snapshot, accountUsageStore: store,
-            ...(creditOnly && previous ? { previous } : {}),
-          }) : [],
-          error => {
-            logger.warn('[DAEMON RUN] Pool read for an early usage-limit check failed', serializeAxiosErrorForLog(error));
-            return [];
-          });
-      usableMembersByPool.set(poolKey, members);
-      return members;
+    const matches = async (target: Readonly<{
+      serviceId: string;
+      groupId?: string | null;
+      profileId?: string | null;
+      providerLimitId?: string | null;
+    }>, readGroup: RunQuotaWake['readGroup']) => {
+      const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(target.serviceId);
+      if (!service) return false;
+      const serviceId = buildQualifiedPluginContributionKey(service);
+      const groupId = target.groupId;
+      if (groupId && clearedPools.some(pool => pool.serviceId === serviceId && pool.groupId === groupId)) return true;
+      if (!trigger) return false;
+      const allowanceRecovered = trigger.matchesAllowance(target.providerLimitId ?? null);
+      if (groupId) {
+        if ((!trigger.creditRecovered && !allowanceRecovered)
+          || (snapshot.providerId !== serviceId && !bindings?.includesService(serviceId))) return false;
+        // The committed group state still decides which member can continue.
+        const poolKey = JSON.stringify([serviceId, groupId]);
+        const members = usableMembersByPool.get(poolKey)
+          ?? readGroup({ serviceId, groupId }).then(
+            group => group ? listQuotaUsablePoolMembers({
+              group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(group), snapshot, accountUsageStore: store,
+            }) : [],
+            error => {
+              logger.warn('[DAEMON RUN] Pool read for an early usage-limit check failed', serializeAxiosErrorForLog(error));
+              return [];
+            });
+        usableMembersByPool.set(poolKey, members);
+        return (await members).length > 0;
+      }
+      if (!target.profileId || !allowanceRecovered) return false;
+      const linked = store.resolveBySource({ serviceId, profileId: target.profileId, bindingKind: 'profile' });
+      return linked ? linked.recordId === snapshot.recordId
+        : snapshot.accountSubject.kind === 'provisionalLocalSubject'
+          && snapshot.recordKey.accountSubjectId === buildQualifiedConnectedAccountLocalSubjectId({ service, accountId: target.profileId });
     };
-    void input.wakeMatchingQuotaRecoveries({
-      fetchedAtMs: snapshot.fetchedAtMs,
-      matches: async ({ classification: failure, sessionId }) => {
-        if (!failure.profileId || (creditOnly && !failure.groupId)) return false;
-        const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(failure.serviceId);
-        if (!service) return false;
-        const serviceId = buildQualifiedPluginContributionKey(service);
-        if (failure.groupId && (snapshot.providerId === serviceId || bindings.includesService(serviceId))) {
-          // Another account of the pool can end the wait; the failed account must match exactly, below.
-          const members = await readUsablePoolMembers(serviceId, failure.groupId, sessionId);
-          if (members.length > 0 && !members.includes(failure.profileId)) return true;
-          if (snapshot.accountSubject.kind === 'provisionalLocalSubject') {
-            return members.includes(failure.profileId) && !failure.sourceProviderAccountId
-              && snapshot.recordKey.quotaScope === 'account'
-              && (failure.quotaScope === 'account' || (failure.quotaScope === 'unknown' && Boolean(failure.providerLimitId)))
-              && matchesAllowance(failure.providerLimitId ?? null);
-          }
-        }
-        if (!matchesAllowance(failure.providerLimitId ?? null)) return false;
-        if (failure.groupId) {
-          return failure.groupGeneration != null && Boolean(failure.sourceProviderAccountId)
-            && snapshot.accountSubject.kind === 'providerSubject'
-            && failure.sourceProviderAccountId === snapshot.recordKey.accountSubjectId
-            && (failure.sourceProviderOrganizationId ?? null) === organization
-            && (failure.quotaScope !== 'organization' || organization !== null)
-            && store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'group_member',
-              groupId: failure.groupId, groupGeneration: failure.groupGeneration })?.recordId === snapshot.recordId;
-        }
-        if (failure.quotaScope !== 'account') return false;
-        const linked = store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'profile' });
-        return linked ? linked.recordId === snapshot.recordId : bindings.includesService(serviceId);
-      },
-      owns: input.owns,
-    }).catch(() => logger.warn('[DAEMON RUN] Early connected-service usage-limit check failed'));
+    void Promise.all([
+      input.wakeMatchingQuotaRecoveries({
+        fetchedAtMs: snapshot.fetchedAtMs,
+        matches: ({ classification, sessionId }) => Boolean(classification.groupId || classification.quotaScope === 'account')
+          && matches(classification, group => input.readGroup({ ...group, sessionId })),
+        owns: input.owns,
+      }),
+      input.wakeMatchingRunQuotaRecoveries?.({
+        store,
+        fetchedAtMs: snapshot.fetchedAtMs,
+        matches: (intent, context) => matches({ ...intent, providerLimitId: context.providerLimitId }, context.readGroup),
+      }),
+    ]).catch(() => logger.warn('[DAEMON RUN] Early connected-service usage-limit check failed'));
   });
 }

@@ -5,7 +5,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx } from "./actorContext";
-import { resolveTeamViewerInTx } from "./viewer";
+import { toTeamViewer } from "./viewer";
 
 /**
  * The consolidated Team actor authority.
@@ -55,7 +55,7 @@ describe("Team actor context (SQLite integration)", () => {
             await member(acme.id, person.id, role);
 
             const [viewer, context] = await inTx(async (tx) => [
-                await resolveTeamViewerInTx(tx, { teamId: acme.id, actorAccountId: person.id }),
+                toTeamViewer(await resolveTeamActorContextInTx(tx, { teamId: acme.id, actorAccountId: person.id })),
                 await resolveTeamActorContextInTx(tx, { teamId: acme.id, actorAccountId: person.id }),
             ]);
 
@@ -74,14 +74,14 @@ describe("Team actor context (SQLite integration)", () => {
         const acme = await team("Unreadable");
 
         const resolved = await inTx(async (tx) => ({
-            absentViewer: await resolveTeamViewerInTx(tx, {
+            absentViewer: toTeamViewer(await resolveTeamActorContextInTx(tx, {
                 teamId: "team-that-does-not-exist",
                 actorAccountId: outsider.id,
-            }),
-            unreadableViewer: await resolveTeamViewerInTx(tx, {
+            })),
+            unreadableViewer: toTeamViewer(await resolveTeamActorContextInTx(tx, {
                 teamId: acme.id,
                 actorAccountId: outsider.id,
-            }),
+            })),
             absentContext: await resolveTeamActorContextInTx(tx, {
                 teamId: "team-that-does-not-exist",
                 actorAccountId: outsider.id,
@@ -125,10 +125,10 @@ describe("Team actor context (SQLite integration)", () => {
         expect(context?.capabilities.manageOwners).toBe(false);
         expect(context?.capabilities.viewTeam).toBe(true);
 
-        const viewer = await inTx((tx) => resolveTeamViewerInTx(tx, {
+        const viewer = await inTx(async (tx) => toTeamViewer(await resolveTeamActorContextInTx(tx, {
             teamId: acme.id,
             actorAccountId: homeAdmin.id,
-        }));
+        })));
         expect(viewer?.viewerRole).toBeNull();
     });
 
@@ -181,7 +181,7 @@ describe("Team actor context (SQLite integration)", () => {
         await db.account.update({ where: { id: person.id }, data: { status: "suspended" } });
 
         const resolved = await inTx(async (tx) => ({
-            viewer: await resolveTeamViewerInTx(tx, { teamId: acme.id, actorAccountId: person.id }),
+            viewer: toTeamViewer(await resolveTeamActorContextInTx(tx, { teamId: acme.id, actorAccountId: person.id })),
             context: await resolveTeamActorContextInTx(tx, { teamId: acme.id, actorAccountId: person.id }),
             erased: await resolveTeamActorContextInTx(tx, {
                 teamId: acme.id,
@@ -232,10 +232,10 @@ describe("Team actor context (SQLite integration)", () => {
         const acme = await team("Archived", { archived: true });
         await member(acme.id, manager.id, "admin");
 
-        const viewer = await inTx((tx) => resolveTeamViewerInTx(tx, {
+        const viewer = await inTx(async (tx) => toTeamViewer(await resolveTeamActorContextInTx(tx, {
             teamId: acme.id,
             actorAccountId: manager.id,
-        }));
+        })));
 
         expect(viewer).not.toBeNull();
         expect(viewer?.capabilities.restoreTeam).toBe(true);

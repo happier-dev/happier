@@ -108,7 +108,9 @@ export function normalizeWebSearchResult(rawOutput: unknown): UnknownRecord {
         return { results: resultsCandidate };
     }
 
-    const text = coerceTextFromContentBlocks(record.content) ?? (typeof record.text === 'string' ? record.text : null);
+    const text = coerceTextFromContentBlocks(record.content)
+        ?? (typeof record.text === 'string' ? record.text : null)
+        ?? coerceTextFromContentBlocks(record.output);
     if (typeof text === 'string' && text.trim().length > 0) return { results: [{ snippet: text.trim() }] };
     return { ...record, results: [] };
 }

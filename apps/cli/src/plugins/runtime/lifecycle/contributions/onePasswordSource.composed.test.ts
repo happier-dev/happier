@@ -73,6 +73,40 @@ describe('1Password public secret-source contribution', () => {
             expect(requests.every(([, options]) => options?.outputDelivery === 'captured')).toBe(true);
         } finally { await fixture.dispose(); }
     });
+    it.each([0, 2, 20])('lists storage destinations with one command when the vault contains %i items', async itemCount => {
+        const commands: Array<readonly string[]> = [];
+        const items = Array.from({ length: itemCount }, (_, index) => ({ id: `item-${index}`, title: `Item ${index}` }));
+        const vault = { id: 'destination', name: 'Work' };
+        const services = createUnavailablePluginServices();
+        const exec: ExecService = { ...services.exec, async run(request) {
+            const args = request.args ?? [];
+            commands.push(args);
+            const payload = args[0] === 'vault' ? [vault] : args[1] === 'list' ? items : {
+                id: args[2], vault, fields: [{ id: 'password', label: 'Password', type: 'CONCEALED', value: 'private-value' }],
+            };
+            return { stdout: new TextEncoder().encode(JSON.stringify(payload)), stderr: new Uint8Array(),
+                stdoutTruncated: false, stderrTruncated: false,
+                termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } } };
+        } };
+        const fixture = await createSecretSourceHostFixture({ plugin: ONEPASSWORD_PLUGIN, services: {
+            ...services, exec, secrets: { ...services.secrets, async status() { return { state: 'missing', revision: 'missing' }; } },
+        } });
+        try {
+            const destination = { account: 'work', vaultsOnly: true as const };
+            const listed = await fixture.host.listFields(fixture.contribution, destination);
+            expect(commands.map(args => args.slice(0, 2))).toEqual([['vault', 'list']]);
+            expect(listed).toEqual({ ok: true, vaults: [vault], fields: [] });
+
+            commands.length = 0;
+            const browsed = await fixture.host.listFields(fixture.contribution, { account: 'work', vaultId: vault.id });
+            expect(browsed).toMatchObject({
+                ok: true,
+                fields: items.map(item => ({ reference: `op://destination/${item.id}/password` })),
+            });
+            expect(commands).toHaveLength(2 + itemCount);
+        } finally { await fixture.dispose(); }
+    });
+
     it('supports optional metadata and private store through the same registration, with safe acquire-only compatibility', async () => {
         const fixture = await createSecretSourceHostFixture({ runtime: {
             async acquire() { return { ok: true, value: 'private-value' }; },

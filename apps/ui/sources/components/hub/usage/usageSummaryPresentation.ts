@@ -83,7 +83,11 @@ export function buildUsageSummary(input: Readonly<{
     saved: UsageSummaryCacheV1 | null;
     accountsWithoutUsage: readonly ConnectedServiceAccountWithoutUsage[];
 }>): UsageSummary {
-    const pending = input.accountsWithoutUsage.map((account): UsageAccountInput => ({
+    const shown = input.live ?? input.saved;
+    const entries = shown?.entries ?? [];
+    const readings = entries.filter(entry => entry.meters.length > 0);
+    const readingKeys = new Set(readings.map(entry => entry.key));
+    const pending = input.accountsWithoutUsage.filter(account => !readingKeys.has(account.key)).map((account): UsageAccountInput => ({
         key: account.key,
         serviceGroupKey: account.serviceGroupKey,
         serviceLabel: account.serviceLabel,
@@ -97,16 +101,16 @@ export function buildUsageSummary(input: Readonly<{
         state: account.state,
         meters: [],
     }));
-    const shown = input.live ?? input.saved;
     if (!shown && pending.length === 0) return NOTHING;
     const pace = input.live && input.liveSummaries
         ? new Map(input.liveSummaries.map(summary => [summary.key, summary.paceReading])) : null;
     // Only a reading a surface shows dates it: an account that reports no usage is folded into a count, so its
     // last read (days old, perhaps) never dates the minute-old rows beside it (acceptance r227 #68).
-    const readings = (shown?.entries ?? []).filter((entry) => entry.meters.length > 0);
+    const pendingKeys = new Set(pending.map(account => account.key));
     return {
-        entries: shown?.entries ?? [],
-        accounts: [...(shown?.entries ?? []).map(entry => toAccount(entry, pace?.get(entry.key))), ...pending],
+        entries,
+        accounts: [...entries.filter(entry => !pendingKeys.has(entry.key))
+            .map(entry => toAccount(entry, pace?.get(entry.key))), ...pending],
         asOf: readings.length > 0 && readings.every((entry) => entry.fetchedAt != null)
             ? Math.min(...readings.map((entry) => entry.fetchedAt!))
             : null,

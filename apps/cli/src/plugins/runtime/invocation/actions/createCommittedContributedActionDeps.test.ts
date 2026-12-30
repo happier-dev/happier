@@ -480,4 +480,23 @@ it('forwards requesterAccountId and requesterContext.approvalContext when readin
       approvalContext: agentContext,
     }),
   }));
+
+  const refusal = new PluginError({
+    code: 'deployment_access_denied',
+    message: 'Deployment choices could not be read',
+    details: { field: 'project' },
+    failureCause: { phase: 'deployment.vercel.options', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 403 },
+  });
+  readUiResource.mockRejectedValueOnce(refusal);
+  await expect(deps.readInputTypeResource!({
+    type: { identity: { pluginId, localId: 'project-choice' }, occurrenceId: 'occ-1', definition: runtime.contributes.inputTypes[0]!.definition },
+    resource: { pluginId, localId: 'target-options' },
+    context: externalContext,
+  })).resolves.toEqual({
+    ok: false,
+    errorCode: refusal.code,
+    error: refusal.message,
+    details: refusal.data.details,
+    failureCause: refusal.data.failureCause,
+  });
 });

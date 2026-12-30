@@ -45,8 +45,8 @@ import {
   serializeCanonicalJsonForSessionMutationEqualityV1,
 } from '../mutations/sessionMutationEqualityV1.js';
 import { PendingLocalIdSchema, readPendingLocalId } from '../pending/pendingLocalId.js';
-import { PendingRequestedActionV1Schema, type PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
+import { PendingMessageRequestedActionV1Schema, type PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, projectSessionInputForgeEvidenceForStorageV1, RawIngressStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { withSessionTargetFanoutResultV1 } from '../../actions/sessionTargetV1.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
@@ -133,7 +133,7 @@ export function serializeSessionInputRequestEqualityIntentV1(params: Readonly<{
   requestEnvelope: unknown;
   requestedAction: PendingRequestedActionV1;
 }>): string {
-  const requestedAction = PendingRequestedActionV1Schema.parse(params.requestedAction);
+  const requestedAction = PendingMessageRequestedActionV1Schema.parse(params.requestedAction);
   const frame = { v: 1, requestEnvelope: params.requestEnvelope, requestedAction };
   // Preserve canonical-JSON rejection before a projection can copy descriptors
   // or omit the transport field. Non-media inputs keep their exact old bytes.
@@ -246,6 +246,7 @@ const PluginSessionUserTextInputRequestV1Schema = lazyZodSchema(() => z.strictOb
    * is the single gate; a `.min(1)` here would restore the divergence.
    */
   text: z.string(),
+  needsOwnTurn: z.optional(z.boolean()),
   ...PluginSessionUserTextAuthoredFieldSchemasV1,
 }).check(z.superRefine(requireSessionInputContent)));
 
@@ -349,6 +350,7 @@ export const SessionInputSourceSessionV1Schema = lazyZodSchema(() => z.strictObj
   sourceSessionId: asProtocolZod(SessionIdSchema),
   sourceTurnId: TurnIdSchema,
   sourceInputId: z.optional(PendingLocalIdSchema),
+  requestLocalId: z.optional(PendingLocalIdSchema),
   via: z.enum(['action', 'mcp']),
   /** Host-private question context retained by Action approval/replay, never an authored query authority. */
   discussionAddressing: z.optional(DiscussionAddressingV1Schema),
@@ -385,17 +387,30 @@ export const SessionInputReplyIntentV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type SessionInputReplyIntentV1 = z.infer<typeof SessionInputReplyIntentV1Schema>;
 
-/** Original correlation and host-stamped sender; neither grants answer authority. */
+/** Exact occurrence of work started by the awaiting Session or Run. */
+export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('execution_run'),
+  sessionId: asProtocolZod(SessionIdSchema),
+  runId: z.string().check(z.minLength(1)),
+  localId: PendingLocalIdSchema,
+}));
+export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStartedWorkReturnV1Schema>;
+
+/** A reply to an original input, or exact host-admitted work with no input to look up. */
 export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictObject({
-  requestSessionId: asProtocolZod(SessionIdSchema),
-  requestLocalId: PendingLocalIdSchema,
+  requestSessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  requestLocalId: z.optional(PendingLocalIdSchema),
+  startedWork: z.optional(SessionInputStartedWorkReturnV1Schema),
   outcome: z.enum(['answer', 'pass', 'failed', 'cancelled', 'terminal_no_result']),
   delivery: z.enum(['wake', 'next_turn']),
   /** Actual return publisher, supplied by the question/input owner even after its turn ends. */
   senderSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   answeredBy: z.optional(SessionMessageProvenanceSchema),
   sourceMessageRef: z.optional(SessionMessageRefV1Schema),
-}));
+}).check(z.refine(answer =>
+  Boolean(answer.requestSessionId) === Boolean(answer.requestLocalId)
+  && (Boolean(answer.requestSessionId) || answer.startedWork !== undefined),
+'Returned work requires an exact original request or a host-stamped occurrence')));
 export type SessionInputReturnedAnswerV1 = z.infer<typeof SessionInputReturnedAnswerV1Schema>;
 
 /** Protected origin only: display attribution must never select receiver policy. */
@@ -425,6 +440,10 @@ function refineProtectedInputCommon(
   value: z.infer<typeof SessionInputProtectedCommonV1Schema>,
   context: z.core.$RefinementCtx,
 ): void {
+  if (value.returnedAnswer?.startedWork && (value.producer !== 'sessionAction'
+    || value.caller?.kind !== 'host' || value.sourceSession || value.returnedAnswer.senderSessionId)) {
+    context.addIssue({ code: 'custom', path: ['returnedAnswer', 'startedWork'], message: 'A started work return requires host admission' });
+  }
   if (value.followDeliveryV1) {
     if (value.returnedAnswer || value.replyIntent && !value.discussionAddressing || value.sourceAuthority || value.automation
       || value.producer !== 'sessionAction'
@@ -536,6 +555,13 @@ export const SessionInputWorkflowV2Schema = lazyZodSchema(() => z.discriminatedU
   }),
 ]));
 export type SessionInputWorkflowV2 = z.infer<typeof SessionInputWorkflowV2Schema>;
+
+/** The invocation named by an enrolled Workflow step's signed start. */
+export function readPressedWorkflowStepRecordId(runId: string, creationKey: unknown): string | undefined {
+  const prefix = `workflow:${runId}:`;
+  if (typeof creationKey !== 'string' || !creationKey.startsWith(prefix)) return undefined;
+  return creationKey.slice(prefix.length) || undefined;
+}
 
 /** Durable Pending identity for an exact Workflow invocation. */
 export function deriveWorkflowSessionInputLocalIdV2(workflow: SessionInputWorkflowV2): string {
@@ -660,7 +686,7 @@ export function buildProtectedSessionInputTextRecordV1(params: Readonly<{
     role: 'user',
     content: { type: 'text', text: params.text },
     meta: {
-      ...params.meta,
+      ...projectSessionInputForgeEvidenceForStorageV1(params.meta ?? {}),
       sentFrom: params.meta?.sentFrom === undefined ? 'cli' : SentFromSchema.parse(params.meta.sentFrom),
       source: params.admission.request.producer === 'automation' ? 'automation' : 'ui',
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: params.admission.provenance,
@@ -732,14 +758,16 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
   // Somebody else's Session takes no other route, whoever asks for the answer.
   const observesReply = usesCliAccountPending
     && input.request?.v === 1 && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient');
-  // Home can admit input queued for an exact conversation in the Session.
-  const targetsExecutionRun = input.recipient !== undefined
-    && (!input.cliSession || input.cliSession.role === 'owner')
-    && ParticipantRecipientV1Schema.safeParse(input.recipient).data?.kind === 'execution_run';
+  const recipient = input.recipient === undefined ? undefined : ParticipantRecipientV1Schema.safeParse(input.recipient).data;
+  // Team recipients travel as Session message metadata. Only exact Run input changes the Pending target.
+  const returnsToPerson = !input.cliSession && input.reply === 'return' && input.request?.v === 1
+    && input.request.replyIntent?.mode === 'return' && input.request.replyIntent.humanOrigin !== undefined
+    && recipient?.kind !== 'execution_run';
+  const supportsRecipient = input.recipient === undefined || recipient !== undefined;
   return (!input.cliSession || usesCliAccountPending)
-    && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait')
+    && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait' || returnsToPerson)
     && input.wait !== true
-    && (input.recipient === undefined || targetsExecutionRun)
+    && supportsRecipient
     && input.attachments === undefined
     && input.source === undefined
     && input.idempotencyKey === undefined
@@ -749,7 +777,7 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
       && input.structuredInput.sessionAttachments === undefined
       && input.structuredInput.reviewComments === undefined))
     && (!input.request || (
-      (!input.request.replyIntent || observesReply && input.request.replyIntent.mode === 'wait')
+      (!input.request.replyIntent || observesReply && input.request.replyIntent.mode === 'wait' || returnsToPerson)
       && !requiresAuthenticatedMachineAdmissionForSessionInput(input.request)
     ));
 }
@@ -772,6 +800,7 @@ export function assertSessionInputAdmissionReceiptForRequestV1(params: Readonly<
     throw new TypeError('Account admission receipts cannot attest plugin, source, or Automation input');
   }
   assertFollowInputReceipt(params.request, receipt);
+  assertSessionInputStartedWorkReturnV1(params.request.returnedAnswer, receipt);
   assertDiscussionInputReceipt(params.request, receipt);
   return receipt;
 }
@@ -786,8 +815,26 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
     throw new TypeError('Account admission receipts cannot attest protected Workflow input');
   }
   if (request.v === 1) assertFollowInputReceipt(request, receipt);
+  // Shared transcript receipts omit this private fact. An included fact must
+  // still match, and native admission checks missing proof as well.
+  if (receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
+    assertSessionInputStartedWorkReturnV1(request.v === 1 ? request.returnedAnswer : undefined, receipt);
+  }
   assertDiscussionInputReceipt(request, receipt);
   return receipt;
+}
+
+export function assertSessionInputStartedWorkReturnV1(
+  answer: SessionInputReturnedAnswerV1 | undefined,
+  receipt: SessionInputAdmissionReceiptV1 | undefined,
+): void {
+  const claimed = answer?.startedWork;
+  const admitted = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+  if (!claimed && !admitted) return;
+  if (!claimed || !admitted || serializeCanonicalJsonForSessionMutationEqualityV1(claimed)
+    !== serializeCanonicalJsonForSessionMutationEqualityV1(admitted)) {
+    throw new TypeError('Returned work does not match the authenticated occurrence');
+  }
 }
 
 function assertFollowInputReceipt(request: SessionInputRequestV1, receipt: SessionInputAdmissionReceiptV1): void {
@@ -1028,6 +1075,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
     discussionAddressing: z.optional(DiscussionAddressingV1Schema),
+    startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
     /** Home authenticated a present person for the original signed input. */
     verifiedPresentUser: z.optional(z.literal(true)),
@@ -1178,6 +1226,9 @@ export function buildUnavailableSessionInputTargetFailureV1() {
   const code = 'session_input_target_unavailable';
   return { ok: false, errorCode: code, error: code, effectAttempted: false } as const;
 }
+
+/** The computer's own connection to the Home was away before the input was emitted, so nothing was sent. */
+export const SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1 = 'session.message.machine_admission_disconnected';
 
 export function rejectUnavailableSessionInputV1(phase: string, error?: unknown) {
   return {
@@ -1342,17 +1393,21 @@ export function readSessionInputAuthority(meta: unknown, mode: 'input' | 'stored
   return parsed.success ? parsed.data : null;
 }
 
-export function readSessionPermissionSourceAuthorityV1(
-  meta: unknown,
-  mode: 'input' | 'stored' = 'input',
-): SessionPermissionSourceAuthorityV1 | null {
-  const authority = readSessionInputAuthority(meta, mode);
-  if (!authority?.sourceAuthority) return null;
+function projectSessionPermissionSourceAuthorityV1(authority: SessionInputAuthority): SessionPermissionSourceAuthorityV1 | null {
+  if (!authority.sourceAuthority) return null;
   return {
     kind: 'mediatedExternal',
     ...authority.sourceAuthority,
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,
   };
+}
+
+export function readSessionPermissionSourceAuthorityV1(
+  meta: unknown,
+  mode: 'input' | 'stored' = 'input',
+): SessionPermissionSourceAuthorityV1 | null {
+  const authority = readSessionInputAuthority(meta, mode);
+  return authority ? projectSessionPermissionSourceAuthorityV1(authority) : null;
 }
 
 export function readSessionInputCausalPermissionAuthorityV1(
@@ -1362,7 +1417,7 @@ export function readSessionInputCausalPermissionAuthorityV1(
 ): SessionInputCausalPermissionAuthorityV1 | null {
   const authority = readSessionInputAuthority(meta, mode);
   if (!authority) return null;
-  const sourceAuthority = readSessionPermissionSourceAuthorityV1(meta, mode);
+  const sourceAuthority = projectSessionPermissionSourceAuthorityV1(authority);
   const parsed = SessionInputCausalPermissionAuthorityV1Schema.safeParse({
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,
@@ -1446,12 +1501,16 @@ export function projectSettledSessionInputMeta(params: Readonly<{
   authority: SessionInputAuthority;
   inputAdmissionReceipt: unknown;
   encryptionMode?: 'e2ee' | 'plain';
+  /** Home Pending verified the signed Run before accepting this provenance. */
+  retainWorkflowProvenance?: boolean;
 }>): Record<string, unknown> {
   const { meta, request, authority, inputAdmissionReceipt } = params;
   const requestedProvenance = readSessionMessageProvenance(meta, 'stored');
-  const provenance = request.v === 1
-    ? settleSessionMessageProvenanceV1({ request, requestedProvenance, inputAdmissionReceipt })
-    : settleSessionMessageProvenanceV2({ request, requestedProvenance, inputAdmissionReceipt });
+  const provenance = request.v === 2
+    ? settleSessionMessageProvenanceV2({ request, requestedProvenance, inputAdmissionReceipt })
+    : params.retainWorkflowProvenance && requestedProvenance?.kind === 'workflow_invocation'
+      ? requestedProvenance
+      : settleSessionMessageProvenanceV1({ request, requestedProvenance, inputAdmissionReceipt });
   // A retry in an encrypted Session needs the original proof to reproduce the ciphertext Home admitted.
   const wakeProof = params.encryptionMode === 'e2ee' ? meta?.[PENDING_SESSION_WAKE_PROOF_META_KEY] : undefined;
   return {

@@ -227,7 +227,7 @@ describe('createClaudeWorkflowActivityTracker', () => {
     expect(snapshot?.backendId).toBe('claude');
   });
 
-  it('keeps one run when Claude reattaches the same provider Workflow through a new tool/task identity', () => {
+  it('reopens one failed Workflow when Claude reattaches it through a new task identity', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
 
     tracker.observe(workflowToolUse({ id: 'toolu_initial', name: 'workflow-name' }), { updatedAt: 1_000 });
@@ -236,6 +236,16 @@ describe('createClaudeWorkflowActivityTracker', () => {
       taskId: 'task-initial',
       providerRunId: 'workflow-provider-run',
     }), { updatedAt: 1_100 });
+
+    tracker.observe({
+      ...taskUpdatedCompleted({ taskId: 'task-initial' }),
+      patch: { status: 'failed', end_time: 1780015779522 },
+    }, { updatedAt: 1_200 });
+    expect(tracker.getRunSnapshot('toolu_initial')).toMatchObject({ status: 'failed', completedAt: 1780015779522 });
+    tracker.observe(workflowLaunch({
+      toolUseId: 'toolu_initial', taskId: 'task-initial', providerRunId: 'workflow-provider-run',
+    }), { updatedAt: 1_300 });
+    expect(tracker.getRunSnapshot('toolu_initial')?.status).toBe('failed');
 
     tracker.observe(workflowToolUse({ id: 'toolu_resume', name: 'workflow-name' }), { updatedAt: 2_000 });
     const reattached = tracker.observe(workflowLaunch({
@@ -252,11 +262,26 @@ describe('createClaudeWorkflowActivityTracker', () => {
       taskId: 'task-initial',
     });
 
+    expect(tracker.getRunSnapshot('toolu_initial')?.status).toBe('active');
+    expect(tracker.getRunSnapshot('toolu_initial')?.completedAt).toBeUndefined();
+    tracker.observe(taskProgress({
+      toolUseId: 'toolu_resume', taskId: 'task-resume', usage: { total_tokens: 9 },
+    }), { updatedAt: 2_200 });
+    tracker.observe(taskProgress({
+      toolUseId: 'toolu_initial', taskId: 'task-initial', uuid: 'uuid-stale-progress', usage: { total_tokens: 70 },
+    }), { updatedAt: 2_300 });
+    expect(tracker.getRunSnapshot('toolu_initial')).toMatchObject({
+      status: 'active', tokensUsed: 9,
+    });
+
     const terminal = tracker.observe(taskNotification({
       toolUseId: 'toolu_resume',
       taskId: 'task-resume',
     }), { updatedAt: 3_000 });
     expect(terminal.terminalRunIds).toEqual(['toolu_initial']);
+    expect(terminal.providerTaskActivities).toContainEqual(expect.objectContaining({
+      type: 'terminal', taskId: 'task-resume',
+    }));
     expect(tracker.getRunSnapshot('toolu_initial')?.status).toBe('complete');
   });
 
@@ -1103,6 +1128,29 @@ describe('native child resumption', () => {
     expect(observation.providerTaskActivities ?? []).toEqual(resumes ? [{
       type: 'started', admission: 'resume', sessionId: 'claude-session-1', taskId: 'native-a',
     }] : []);
+  });
+
+  it('restores a stopped child on replay when a later send fails to resume it', () => {
+    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0, live: false });
+    for (const id of ['a', 'b']) {
+      tracker.observe(subagentTask({ id, description: id, parentToolUseId: 'wf' }), { updatedAt: 1, live: false });
+      tracker.observe({
+        type: 'user', sessionId: 'claude-session-1', toolUseResult: { status: 'async_launched', agentId: `native-${id}` },
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] },
+      }, { updatedAt: 2, live: false });
+    }
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => agent.status)).toEqual(['active', 'active']);
+
+    const stopped = "Agent native-a was stopped by the user and won't be resumed.";
+    tracker.observe({
+      type: 'user', sessionId: 'claude-session-1', toolUseResult: { success: false, message: stopped },
+      message: { content: [{ type: 'tool_result', tool_use_id: 'send-message-a', is_error: true, content: stopped }] },
+    }, { updatedAt: 3, live: false });
+
+    const run = tracker.getRunSnapshot('wf');
+    expect(run?.status).toBe('active');
+    expect(run?.agents.map(agent => [agent.id, agent.status])).toEqual([['a', 'cancelled'], ['b', 'active']]);
   });
 
   it('reopens only the exact native child on a successful resumed invocation and settles its trusted native outcome', () => {

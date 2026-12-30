@@ -625,6 +625,7 @@ export type DaemonExecutionRunProcessInfo = z.infer<typeof DaemonExecutionRunPro
 
 const DaemonExecutionRunEntrySchemaCore = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(DaemonExecutionRunMarkerSchemaCore, {
   turnInFlight: ExecutionRunSessionUpdateStateSchema.shape.turnInFlight,
+  usageLimitRecovery: ExecutionRunSessionUpdateStateSchema.shape.usageLimitRecovery,
   attentionKinds: z.optional(ExecutionRunAttentionKindsSchema),
   error: ExecutionRunSessionUpdateStateSchema.shape.error,
   process: z.optional(DaemonExecutionRunProcessInfoSchema),

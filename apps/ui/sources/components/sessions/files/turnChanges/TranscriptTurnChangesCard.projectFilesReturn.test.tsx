@@ -8,6 +8,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '../views/sessionFilesViewTestkit';
 
@@ -117,6 +118,25 @@ it('offers Apply for a folder only while one of its files can still be brought b
     expect(applied[0]).toMatchObject({ returnId: 'recorded-review', paths: ['src'] });
     await vi.waitFor(() => expect(screen.findHostByTestId('project-files-return.apply')).toBeNull());
     expect(screen.findHostByTestId('project-files-return.use-sandbox.src/kept.ts')).not.toBeNull();
+});
+
+it('keeps the other folder’s conflict visible after bringing back a clean folder', async () => {
+    const screen = await openReturn([
+        { path: 'src', files: [reviewedFile('src/clean.ts')], conflicts: [] },
+        { path: 'docs', files: [reviewedFile('docs/kept.md')], conflicts: [{ path: 'docs/kept.md', code: 'both_changed' }] },
+    ], (input) => {
+        if (typeof input === 'object' && input !== null && 'replaceConflictPaths' in input) {
+            expect(input).toMatchObject({ paths: ['docs/kept.md'], replaceConflictPaths: ['docs/kept.md'] });
+            return { appliedPaths: ['docs/kept.md'], conflicts: [] };
+        }
+        expect(input).toMatchObject({ paths: ['src'] });
+        return { appliedPaths: ['src/clean.ts'], conflicts: [] };
+    });
+    await screen.pressByTestIdAsync('project-files-return.apply');
+    await vi.waitFor(() => expect(screen.findHostByTestId('project-files-return.apply')).toBeNull());
+    expect(screen.findHostByTestId('project-files-return.use-sandbox.docs/kept.md')).not.toBeNull();
+    await screen.pressByTestIdAsync('project-files-return.use-sandbox.docs/kept.md');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.changedCount', { count: 2 })));
 });
 
 it('offers no Apply for a folder whose files all changed in both places', async () => {

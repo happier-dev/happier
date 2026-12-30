@@ -11,6 +11,7 @@ import '@/cli/commands/daemonControl';
 import { handleDaemonCliCommand } from '@/cli/commands/daemon';
 import { applyBackgroundServiceRepairPlan } from '@/diagnostics/backgroundServiceRepair';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import type { DaemonLocallyPersistedState } from '@/persistence';
 import { applyDaemonServiceInstallPlan } from './apply';
 import { runDaemonServiceCliCommand } from './cli';
 import { installDaemonService } from './installer';
@@ -79,6 +80,35 @@ describe('service manager availability before mutation', () => {
         expect(existsSync(installedPath)).toBe(false);
       } finally {
         spawn.mockRestore();
+      }
+    });
+  });
+  it('names the missing manager, not the running daemon, when a computer without one is set up again', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'service-manager-install-again-', env: {
+      PATH: '', HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_UID: '123', HAPPIER_DAEMON_SERVICE_NODE_PATH: process.execPath,
+      HAPPIER_DAEMON_SERVICE_ENTRY_PATH: process.argv[1],
+    } }, async ({ homeDir }) => {
+      await writeDaemonSettingsFixture(homeDir);
+      const port = await reserveEphemeralPort();
+      const daemon = spawnStoppableHttpDaemon(port, 500, { controlToken: 'test-token' });
+      const output = captureStdoutJsonOutput<{ ok: boolean; error: string }>();
+      try {
+        const state = {
+          pid: daemon.pid, httpPort: port, controlToken: 'test-token',
+          startedWithCliVersion: '0.0.0-test', startedWithPublicReleaseChannel: 'stable', startupSource: 'manual',
+        } satisfies Omit<DaemonLocallyPersistedState, 'startedAt'>;
+        await writeDaemonStateFixture(homeDir, configuration.activeServerId, state);
+        expect(await waitForHttpReady(port)).toBe(true);
+        await runDaemonServiceCliCommand({ argv: ['install', '--json'] });
+        // Remote set-up falls back to a plain daemon process on exactly these facts.
+        expect(output.json()).toMatchObject({
+          ok: false, error: 'service_manager_unavailable', serviceStep: 'preflight', serviceStepStatus: 'unavailable',
+        });
+        expect(await waitForHttpReady(port)).toBe(true);
+      } finally {
+        output.restore();
+        await daemon.kill();
       }
     });
   });

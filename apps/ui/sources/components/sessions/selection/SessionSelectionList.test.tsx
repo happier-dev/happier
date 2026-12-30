@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { projectSessionSelectionRows } from './projectSessionSelectionRows';
 import { SessionSelectionList } from './SessionSelectionList';
@@ -25,6 +27,24 @@ afterEach(() => {
 });
 
 describe('shared Session selection list', () => {
+    it('asks for the titles of the rows on screen only', async () => {
+        await loadSyncSingletonForTests();
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
+        const sessions = Array.from({ length: SELECTION_LIST_VIRTUALIZATION_THRESHOLD + 5 }, (_, index) => createSessionFixture({
+            id: `closed-${index}`, serverId: 'home-a', encryptionMode: 'e2ee', encryptedContentAvailability: undefined, metadata: null }));
+        storage.setState({ sessionListRowsByServerId: { 'home-a': Object.fromEntries(sessions.map(session =>
+            [session.id, buildSessionListRenderableFromSession(session)])) } });
+        const rows = projectSessionSelectionRows(sessions.map(session => ({ ...session, serverId: 'home-a' })));
+        await renderScreen(<SessionSelectionList sections={[{ id: 'all', rows }]} title="Sessions" testID="chooser" liveRowDetails
+            searchPlaceholder="Search" emptyStateLabel="Empty" maxHeight={400} onSelectSession={vi.fn()} onRequestClose={vi.fn()} />);
+        const asked = hydrate.mock.calls.flatMap(([addresses]) => addresses.map(({ sessionId }) => sessionId));
+        hydrate.mockRestore();
+        expect(asked.length).toBeGreaterThan(0);
+        expect(new Set(asked).size).toBe(asked.length);
+        expect(asked.length).toBeLessThan(rows.length);
+        expect(asked).not.toContain(rows.at(-1)!.address.sessionId);
+    });
+
     it('holds a popover at its measured content height while the result list settles', async () => {
         const rows = projectSessionSelectionRows([{ ...createSessionFixture({
             id: 'one', metadata: { host: 'machine', path: '/project', name: 'One' },
@@ -42,6 +62,33 @@ describe('shared Session selection list', () => {
         const style = StyleSheet.flatten(screen.findByTestId('chooser-list')?.props.style);
         expect(style?.height).toBeUndefined();
         expect(style?.minHeight).toBe(160);
+    });
+
+    it('shows and announces the Home on identical inline destinations across Homes', async () => {
+        const candidate = (serverId: string, id: string) => ({
+            ...createSessionFixture({ id, metadata: { name: 'Same title', path: '/project', host: 'machine' } }), serverId,
+        });
+        const choose = vi.fn();
+        const a = candidate('home-a', 'a');
+        const b = candidate('home-b', 'b');
+        const render = (rows: ReturnType<typeof projectSessionSelectionRows>) => (
+            <SessionSelectionList rows={rows} title="Sessions" testID="chooser" rowPresentation="inline"
+                searchPlaceholder="Search" emptyStateLabel="Empty" maxHeight={400}
+                onSelectSession={choose} onRequestClose={vi.fn()} />
+        );
+        const screen = await renderScreen(render(projectSessionSelectionRows([a, b])));
+        expect(screen.getTextContent()).toContain('home-a');
+        expect(screen.getTextContent()).toContain('home-b');
+        for (const home of ['home-a', 'home-b']) {
+            expect(screen.root.findAll(node => typeof node.props.accessibilityLabel === 'string'
+                && node.props.accessibilityLabel.includes('Same title') && node.props.accessibilityLabel.includes(home)).length)
+                .toBeGreaterThan(0);
+        }
+        await screen.pressByTestIdAsync('chooser-option-b');
+        expect(choose).toHaveBeenCalledWith({ serverId: 'home-b', sessionId: 'b' });
+        await screen.unmount();
+        const single = await renderScreen(render(projectSessionSelectionRows([a])));
+        expect(single.getTextContent()).not.toContain('home-a');
     });
 
     it('leaves the place of a Session whose folder is not known yet empty instead of calling it a status', () => {
@@ -63,8 +110,8 @@ describe('shared Session selection list', () => {
         const key = async (value: string) => { await act(async () => {
             // Exercise the shared input's public event boundary; its DOM keydown adapter
             // has separate real-DOM coverage in SelectionListSearchHeader.webKeydownBridge.
-            const input = screen.findByType<typeof SelectionListSearchHeader>(SelectionListSearchHeader);
-            input.props.onKeyPress?.({ nativeEvent: { key: value }, preventDefault() {}, stopPropagation() {} });
+            const input = screen.findByType(SelectionListSearchHeader);
+            input.props.onKeyPress?.({ key: value, preventDefault() {}, stopPropagation() {} });
         }); };
         await key('ArrowDown');
         await key('Enter');

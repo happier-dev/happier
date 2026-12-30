@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useHappierTreeInteraction, type HappierTreeNode } from '@happier-dev/plugin-ui/presentation';
 import type { ItemProps } from '@/components/ui/lists/Item';
 
-export type FilesystemTreeKeyboardNode = Readonly<{ path: string; parentPath?: string | null; depth: number; type: string; isExpanded: boolean }>;
+export type FilesystemTreeKeyboardNode = Readonly<{ path: string; parentPath?: string | null; depth: number; type: string; infoKind?: 'truncated' | 'more'; isExpanded: boolean }>;
 export type FilesystemTreeRowProps = Pick<ItemProps, 'webRole' | 'webTabIndex' | 'accessibilityLevel' | 'accessibilityPositionInSet' | 'accessibilitySetSize' | 'webKeyShortcuts' | 'accessibilityExpanded' | 'pressableRef' | 'onFocus' | 'onBlur' | 'onKeyDown'>;
 const ignoreActivation = () => {};
 
@@ -44,7 +44,7 @@ export function useFilesystemTreeKeyboard(nodes: readonly FilesystemTreeKeyboard
         const ancestors: FilesystemTreeKeyboardNode[] = [];
         const result: HappierTreeNode[] = [];
         for (const node of nodes) {
-            if (node.type === 'info') continue;
+            if ((node.type === 'info' && node.infoKind !== 'more') || node.type === 'error') continue;
             while (ancestors.length && ancestors[ancestors.length - 1].depth >= node.depth) ancestors.pop();
             result.push({ key: node.path,
                 parentKey: node.parentPath === undefined ? ancestors[ancestors.length - 1]?.path ?? null : node.parentPath,

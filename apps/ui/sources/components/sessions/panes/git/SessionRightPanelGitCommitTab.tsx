@@ -124,7 +124,7 @@ export type SessionRightPanelGitCommitTabProps = Readonly<{
     renderFileActions: (file: ScmFileStatus) => React.ReactNode;
     renderFileTrailingActions: (file: ScmFileStatus) => React.ReactNode;
 
-    commitDraftMessage: string;
+    commitDraftMessage: string | null;
     onCommitDraftMessageChange: (value: string) => void;
     /** Resolves with the commit's outcome when it is awaited (the success moment plays on `ok`). */
     onCommitFromMessage: ScmCommitComposerCardProps['onCommitFromMessage'];
@@ -330,6 +330,7 @@ export const SessionRightPanelGitCommitTab = React.memo((props: SessionRightPane
                     }}
                 >
                     <CommitComposerFooter
+                        key={JSON.stringify([props.serverId, props.sessionId])}
                         sessionId={props.sessionId}
                         serverId={props.serverId}
                         sessionPath={props.sessionPath}
@@ -421,7 +422,7 @@ const CommitComposerFooter = React.memo((props: Readonly<{
     gitIdentityHostingServices?: readonly PluginContributionIdentityV1[];
     theme: any;
     commitActionLabel: string;
-    externalDraftMessage: string;
+    externalDraftMessage: string | null;
     onExternalDraftMessageChange: (value: string) => void;
     busy: boolean;
     status: string | null;
@@ -456,14 +457,27 @@ const CommitComposerFooter = React.memo((props: Readonly<{
     const currentIdentityContext = React.useRef(identityContextKey);
     currentIdentityContext.current = identityContextKey;
     const mountedRef = useMountedRef();
-    const [localDraftMessage, setLocalDraftMessage] = React.useState(() => String(props.externalDraftMessage ?? ''));
-    const dirtyRef = React.useRef(false);
+    const { externalDraftMessage, onExternalDraftMessageChange } = props;
+    const [draft, setDraft] = React.useState<{
+        saved: string | null;
+        local: { message: string; writer: ReturnType<typeof createAdvancedDebounce<string>> | null } | null;
+    }>({ saved: externalDraftMessage, local: null });
+    if (externalDraftMessage !== null && externalDraftMessage !== draft.saved) {
+        // A first read is the baseline. Only a later saved change replaces typed text, never while its own write is pending.
+        const followsSaved = draft.saved !== null && !draft.local?.writer;
+        setDraft({ saved: externalDraftMessage, local: followsSaved ? null : draft.local });
+    }
+    const localDraftMessage = draft.local?.message ?? draft.saved ?? '';
 
     const debouncedPersist = React.useMemo(() => {
-        return createAdvancedDebounce((value: string) => {
-            props.onExternalDraftMessageChange(value);
+        const writer = createAdvancedDebounce((value: string) => {
+            onExternalDraftMessageChange(value);
+            setDraft(current => current.local?.writer === writer
+                ? { ...current, local: { message: value, writer: null } }
+                : current);
         }, { delay: 350, immediateCount: 0 });
-    }, [props.onExternalDraftMessageChange]);
+        return writer;
+    }, [onExternalDraftMessageChange]);
 
     React.useEffect(() => {
         return () => {
@@ -471,21 +485,14 @@ const CommitComposerFooter = React.memo((props: Readonly<{
         };
     }, [debouncedPersist]);
 
-    React.useEffect(() => {
-        if (dirtyRef.current) return;
-        setLocalDraftMessage(String(props.externalDraftMessage ?? ''));
-    }, [props.externalDraftMessage]);
-
     const onDraftMessageChange = React.useCallback((value: string) => {
-        dirtyRef.current = true;
-        setLocalDraftMessage(value);
+        setDraft(current => ({ ...current, local: { message: value, writer: debouncedPersist } }));
         debouncedPersist.debounced(value);
     }, [debouncedPersist]);
 
     const onCommitFromMessage = React.useCallback((message: string) => {
         // Persist any pending draft immediately before committing.
         debouncedPersist.flush();
-        dirtyRef.current = false;
         return props.onCommitFromMessage(message);
     }, [debouncedPersist, props]);
 

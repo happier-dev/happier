@@ -11,6 +11,7 @@ import {
 import { ensureDaemonRunningForSessionCommand } from '@/daemon/ensureDaemon';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
+import { resolveArchiveClientLocator } from '@/plugins/distribution/archive/integrity';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { describePluginChangeBusyFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
@@ -266,6 +267,9 @@ export function resolvePluginChangeRequestClientPaths(
       ...request,
       locator: resolveAbsolutePathFromWorkingDirectory(request.locator) ?? request.locator,
     };
+  }
+  if (request.kind === 'installArchive') {
+    return { ...request, locator: resolveArchiveClientLocator(request.locator).locator };
   }
   if (request.kind === 'development') {
     return {

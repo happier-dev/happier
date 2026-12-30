@@ -200,8 +200,10 @@ Choose the publication mode supported by your registry credentials. Direct
 publication reports **Published on npm** only after npm confirms the upload. A
 staged upload returns `awaiting_maintainer`, shown as **Awaiting npm approval**, with
 the stage identity and review link. Open the npm review, approve the stage there,
-then explicitly use **Check publication**. Happier does not poll for promotion
-or upload another copy while waiting.
+then explicitly use **Check publication**. If the version is still missing or
+npm cannot return its status, the review link stays available so you can return
+to the stage and check again.
+Happier does not poll for promotion or upload another copy while waiting.
 
 For npmjs.com, a maintainer promotes staged versions with 2FA. Staging a new
 package name creates a public `0.0.0-stage` placeholder; the submitted version's
@@ -233,8 +235,10 @@ choose another version; Happier does not reserve a name or bump it for you.
 
 Select GitHub separately when you want repository creation, a source commit or
 push, or a release alongside npm. Review the repository, branch, selected commit
-paths, tag, and notes. Source publication uses the existing SCM workflow and
-ordinary push; unrelated working files stay outside the selected commit.
+paths, tag, and notes. The preview lists owners for a new repository. When you
+publish, GitHub checks whether it can create the repository under the owner you
+selected. Source publication uses the existing SCM workflow and ordinary push;
+unrelated working files stay outside the selected commit.
 GitHub effects start after npm publication is confirmed, including after staged
 promotion has been checked. If a staged upload becomes published, use
 **Continue with GitHub** to run the selected GitHub effects explicitly.

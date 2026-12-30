@@ -1,6 +1,7 @@
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
-import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, type ApiTokenGrantV1, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/connect/configurationActionIdsV1";
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
@@ -11,6 +12,7 @@ import { resolveTeamAuthenticationPolicy } from "@/app/auth/entry/resolveTeamAut
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import type { Socket } from "socket.io";
@@ -18,7 +20,7 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 
 /** The standing of an API token that decides whose request its message is. */
-type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null }>;
+type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null; credentialId?: string }>;
 
 /** An Embed's visitor. Its owner may let visitors start a stopped cloud computer; without that choice they don't. */
 export type EmbedVisitorSender = Readonly<{ sentByEmbedVisitor: true; embedVisitorMayStartComputer?: 'own' }>;
@@ -47,8 +49,12 @@ export type SessionAccessAuthentication = Readonly<{
     contentDisclosureForOwnAccount?: true;
     /** PAT ceiling retained until signed admission proves every Session operand's captured resource scope. */
     apiTokenGrant?: ApiTokenGrantV1;
+    /** Signed Session admission settles Session access only. Other disclosures still use the token grant. */
+    admittedApiTokenGrant?: ApiTokenGrantV1;
     /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
     sentByEmbedVisitor?: EmbedVisitorSender;
+    /** Verified child credential distinguishing visitors that share the Embed owner Account. */
+    embedVisitorCredentialId?: string;
     /** Verified caller constraints also survive signed Action-effect admission. */
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home-signed scope of the installed decision's non-publishing reply settlement. */
@@ -61,6 +67,12 @@ export type SessionAccessAuthentication = Readonly<{
     /** Verified external signature, including generic roots without decision admission. */
     externalActionExecutionAuthorized?: true;
 }>;
+
+/** Whether this credential may also read connected accounts outside the admitted Session. */
+export function canReadSessionConnectedAccountReferences(authentication: SessionAccessAuthentication): boolean {
+    const grant = authentication.apiTokenGrant ?? authentication.admittedApiTokenGrant;
+    return !grant || evaluateApiTokenGrantV1({ grant, actionId: CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 }).ok;
+}
 
 /** Whether an Embed's visitor, or a token with its own models or permission modes, asks through this Account. Their messages carry the same mark. */
 export function asksWithLimitedAccess({ sentByEmbedVisitor, apiTokenGrant, callerInputConstraints }:
@@ -135,9 +147,11 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
             },
         } : {}),
         ...(request.apiTokenPrincipal
-            && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
-            ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
-        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
+            ? request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true
+                ? { admittedApiTokenGrant: request.apiTokenPrincipal.grant }
+                : { apiTokenGrant: request.apiTokenPrincipal.grant }
+            : {}),
+        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor, embedVisitorCredentialId: request.apiTokenPrincipal?.credentialId } : {}),
         ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
@@ -149,6 +163,17 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
 export function sessionAccessAuthenticationFromTeamOperation(authentication: Partial<TeamOperationAuthenticationContext> | undefined): SessionAccessAuthentication | undefined {
     return authentication?.authenticationAuthority && { env: authentication.env ?? process.env,
         authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence };
+}
+
+/** Preserve the caller credential when a resource read delegates to a Team operation. */
+export function teamOperationAuthenticationFromSessionAccess(authentication: SessionAccessAuthentication | undefined): TeamOperationAuthenticationContext | undefined {
+    if (!authentication) return undefined;
+    return {
+        env: authentication.env,
+        authenticationAuthority: authentication.authority,
+        authenticationEvidence: authentication.authenticationEvidence,
+        ...(authentication.tokenEpoch === undefined ? {} : { authenticatedTokenEpoch: authentication.tokenEpoch }),
+    };
 }
 
 /** Exact credential facts captured at this socket's latest authenticated admission. */
@@ -172,7 +197,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),
-        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
+        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor, embedVisitorCredentialId: apiTokenPrincipal?.credentialId } : {}),
     };
 }
 
@@ -201,6 +226,7 @@ export function backgroundDeliveryAuthentication(): SessionAccessAuthentication 
  *
  * An active member with access may receive a notification sender and title, whatever
  * sign-in the Team accepts. Opening the Session still requires the Team’s sign-in.
+ * A native Pending claim uses this to check whether the message sender still has access.
  */
 export function teamReachAuthentication(): SessionAccessAuthentication {
     return { ...backgroundDeliveryAuthentication(), teamReachOnly: true };
@@ -250,6 +276,14 @@ export async function readRefusedTeamCredentialsInTx(tx: Tx, input: Parameters<t
     if (teams.length === 0) return new Map();
     return new Map([...await qualifySessionTeamAuthenticationsInTx(tx, { ...input, teams })]
         .flatMap(([teamId, { status }]) => status === 'satisfied' ? [] : [[teamId, status] as const]));
+}
+
+/** The caller's Teams that refuse this credential, known before a page is read, so nothing they share takes a place in it. */
+export async function readRefusedMemberTeamsInTx(tx: Tx, input: Omit<Parameters<typeof readRefusedTeamCredentialsInTx>[1], 'teams'>,
+): Promise<ReadonlyMap<string, TeamCredentialRefusal>> {
+    const memberships = await tx.teamMembership.findMany({ where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId: input.accountId },
+        select: { team: { select: { id: true, authenticationPolicy: true } } } });
+    return readRefusedTeamCredentialsInTx(tx, { ...input, teams: memberships.map(({ team }) => team) });
 }
 
 /** The caller's own Team that opens the resource once they use its sign-in; `opens` decides access under the remaining refusals. */

@@ -80,7 +80,7 @@ export async function readSessionVisualAdmissionV1(
       // The renderer's bundle owner also validates referenced assets and UTF-8.
       // Refuse an unrenderable executable before it acquires approval custody.
       const { buildArtifactHtmlDocumentV1 } = await import('../../artifacts/artifactHtmlDocumentV1.js');
-      buildArtifactHtmlDocumentV1(htmlSource);
+      buildArtifactHtmlDocumentV1(htmlSource, { refuseMissingAssets: true });
     } catch {
       return { ok: false, errorCode: 'invalid_parameters', error: 'Invalid HTML source or bundle assets',
         details: { reason: 'source_invalid', field: 'item.source' } };

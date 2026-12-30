@@ -353,7 +353,7 @@ async function restoreSavedHttpCheck(onDelete?: () => void, runs = false, second
   storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: false, activeAt: Date.now() - 3_600_000 }],
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
   const row: ManagedConfiguredCheckRow = {
-    kind: 'configuredCheck', key: id, scope, automationId: id, triggerId,
+    kind: 'configuredCheck', key: id, scope: captureActiveServerAccountScopeLifetime()!.scope, automationId: id, triggerId,
     native: createAutomationDefinitionSummary(summary),
     definitionFacts: { kind: 'available', observerMachineId: observer.id, checks: [{ checkId, name: 'HTTP',
       targetLabel: endpoint, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },

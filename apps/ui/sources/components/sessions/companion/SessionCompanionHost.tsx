@@ -183,11 +183,7 @@ export const SessionCompanionHost = React.memo(function SessionCompanionHost(
         );
     }
 
-    if (
-        placement.kind === 'hidden'
-        || placement.kind === 'mobile_control'
-        || placement.kind === 'collapsed_control'
-    ) return null;
+    if (placement.kind !== 'reserved_rail') return null;
 
     // The rail's own edge is logical all the way down: the hairline faces Chat,
     // and the Session layout — not a web-only `order` style — seats the rail on

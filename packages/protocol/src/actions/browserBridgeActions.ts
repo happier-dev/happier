@@ -34,11 +34,11 @@ export const BrowserBridgeTabGroupSummaryV1Schema = lazyZodSchema(() => z.strict
   color: z.optional(BrowserBridgeTabGroupColorV1Schema),
   /** Tabs the person took back with Chrome's Cancel; they wait for Hand back. */
   pausedTabCount: z.optional(z.number().check(z.int(), z.positive())),
-  /** Tabs Happier leaves alone: Chrome's own pages, or a page the Session's policy keeps out. */
+  /** Tabs Happier leaves alone: Chrome's own pages, a page the Session's policy keeps out, or a tab moved while admission was unavailable. */
   skippedTabs: z.optional(z.array(z.strictObject({
     tabId: TabId,
     title: z.string(),
-    reason: z.enum(['browser_page', 'policy']),
+    reason: z.enum(['browser_page', 'policy', 'daemon_unavailable']),
   }))),
   /** The latest act on a page of the group. Typed text is never part of it. */
   lastStep: z.optional(z.strictObject({
@@ -170,38 +170,6 @@ export const BrowserBridgeCaptureToTargetResultV1Schema = lazyZodSchema(() => z.
     message: z.string().check(z.trim(), z.minLength(1)),
   }),
 ]));
-
-export type BrowserBridgeCustodyDecisionV1 =
-  | Readonly<{ allowed: true }>
-  | Readonly<{ allowed: false; errorCode: 'permission_denied'; message: string }>;
-
-/**
- * Strict cross-person custody floor for `browser.bridge.attachTab`:
- * even when an `ApprovalProfileV1` sets `browser.bridge.attachTab` to `Allow`,
- * a non-custodian Account requester (`actorAccountId !== custodianAccountId`) is always refused.
- */
-export function evaluateBrowserBridgeAttachTabCustody(input: Readonly<{
-  actorAccountId?: string | null;
-  custodianAccountId?: string | null;
-}>): BrowserBridgeCustodyDecisionV1 {
-  const custodian = input.custodianAccountId?.trim() ?? '';
-  const actor = input.actorAccountId?.trim() ?? '';
-  if (!custodian) {
-    return {
-      allowed: false,
-      errorCode: 'permission_denied',
-      message: 'Attaching a user browser tab requires a configured Machine custodianAccountId.',
-    };
-  }
-  if (!actor || actor !== custodian) {
-    return {
-      allowed: false,
-      errorCode: 'permission_denied',
-      message: 'Attaching a user browser tab requires the Machine custodian account (actorAccountId must match custodianAccountId).',
-    };
-  }
-  return { allowed: true };
-}
 
 export const BROWSER_BRIDGE_ACTION_INPUT_SCHEMAS = {
   'browser.bridge.status': BrowserBridgeStatusInputV1Schema,

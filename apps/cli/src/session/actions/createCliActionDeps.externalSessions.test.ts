@@ -40,7 +40,9 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareHostReviewedChildrenV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleApproval';
-import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SessionWorkspaceReturnPreviewV1Schema } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
 import { scanWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
@@ -49,6 +51,10 @@ import { readCapturedScmComparison } from '@/scm/comparisons/captureScmCompariso
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { registerSessionWorkspaceReturnRpcHandlers } from '@/rpc/handlers/sessionWorkspaceReturn';
 import type { RpcHandler } from '@/api/rpc/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
+import { createMachineRoleActivationRuntime } from '@/daemon/roles/machineRoleActivation';
+import { createMachineRolesRuntime } from '@/daemon/roles/machineRolesRuntime';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -251,18 +257,36 @@ describe('createCliActionDeps External Session bindings', () => {
     expect(captured.files.find(file => file.path === 'agent.txt')?.unifiedDiff).toContain('+agent change');
     await expect(runWithScmAccountScope('account-1', () => readCapturedScmComparison({
       cwd: hostRoot, sessionId: session.id, comparisonId: preview.returnId }))).rejects.toBeDefined();
-    const handlers = new Map<string, RpcHandler>();
-    registerSessionWorkspaceReturnRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } });
-    const apply = handlers.get('session.workspace.return.apply');
-    if (!apply) throw new Error('Return apply handler unavailable');
+    const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'original', localMachineId: 'original', encryptionMode: 'plain' });
+    const roles = createMachineRolesRuntime({ initialStoredRoles: ['sessions'],
+      port: { read: async () => ({ status: 'unavailable' }), compareAndSwap: async () => ({ status: 'unavailable' }) } });
+    const core = registerMachineRpcHandlers({ rpcHandlerManager, handlers: {
+      spawnSession: async () => { throw new Error('New Session must stay unavailable'); },
+      stopSession: async () => ({ status: 'stopped' }), requestShutdown: () => {},
+    } as Parameters<typeof registerMachineRpcHandlers>[0]['handlers'] });
+    const roleRuntime = createMachineRoleActivationRuntime({ rpcHandlerManager, roles, contexts: {} });
     const input = { sessionId: session.id, machineId: 'original', returnId: preview.returnId, paths: ['agent.txt', 'both.txt'] };
-    const rpcContext = { signal: new AbortController().signal, localActionContext: { runtimeAccountId } };
-    expect(await apply(input, rpcContext)).toMatchObject({ appliedPaths: ['agent.txt'], conflicts: [{ path: 'both.txt', code: 'both_changed' }] });
-    expect(await readFile(join(hostRoot, 'both.txt'), 'utf8')).toBe('person change\n');
-    expect(await readFile(join(hostRoot, 'agent.txt'), 'utf8')).toBe('agent change\n');
-    expect(await apply({ ...input, paths: ['both.txt'], replaceConflictPaths: ['both.txt'] }, rpcContext))
-      .toMatchObject({ appliedPaths: ['both.txt'], conflicts: [] });
-    expect(await readFile(join(hostRoot, 'both.txt'), 'utf8')).toBe('agent conflict\n');
+    const apply = (request: typeof input & { replaceConflictPaths?: string[] }) =>
+      rpcHandlerManager.invokeLocal(SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, request, { localActionContext: { runtimeAccountId } });
+    try {
+      await roleRuntime.start();
+      await roleRuntime.provide('sessions', { family: core.sessionsRoleFamily });
+      roles.observe({ status: 'ready', metadata: { rolesV1: { active: ['memory'] } }, metadataVersion: 1 });
+      await vi.waitFor(() => expect(rpcHandlerManager.hasHandler(RPC_METHODS.SPAWN_HAPPY_SESSION)).toBe(false));
+      expect(await rpcHandlerManager.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, {}))
+        .toMatchObject({ errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, roleId: 'sessions' });
+
+      expect(await apply(input)).toMatchObject({ appliedPaths: ['agent.txt'], conflicts: [{ path: 'both.txt', code: 'both_changed' }] });
+      expect(await readFile(join(hostRoot, 'both.txt'), 'utf8')).toBe('person change\n');
+      expect(await readFile(join(hostRoot, 'agent.txt'), 'utf8')).toBe('agent change\n');
+      expect(await apply({ ...input, paths: ['both.txt'], replaceConflictPaths: ['both.txt'] }))
+        .toMatchObject({ appliedPaths: ['both.txt'], conflicts: [] });
+      expect(await readFile(join(hostRoot, 'both.txt'), 'utf8')).toBe('agent conflict\n');
+    } finally {
+      await roleRuntime.stop();
+      roles.stop();
+      await core.dispose();
+    }
   });
 
   it('routes hook management through the daemon-composed External Sessions owner', async () => {

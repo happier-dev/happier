@@ -62,14 +62,14 @@ export const WorkflowColumnRow = React.memo(function WorkflowColumnRow(
   const trigger = !details.trigger ? null
     : facts.state === 'unavailable' ? (props.fallbackLine ?? facts.triggerLine)
       : (readWorkflowLibraryLineTrigger(facts) ?? props.fallbackLine ?? null);
-  // One signal per fact (owner 2026-12-10): while line 2 says what starts the workflow, its start glyph (the clock,
-  // the play mark) is not repeated at the row's end; what it uses (its Agents) still stands there.
-  const startSaid = lines > 1 && trigger !== null;
+  // One signal per fact (owner 2026-12-10): a trigger sentence replaces the start glyph. A plugin description
+  // can occupy the same line without explaining the start. Keep deferring to the reason on unavailable rows.
+  const hideStart = lines > 1 && trigger !== null && (trigger === facts.triggerLine || facts.state === 'unavailable');
   const marks = !details.icons ? []
-    : readWorkflowLibraryRowMarks(facts, props.row).filter(mark => !(startSaid && mark.kind === 'trigger'));
+    : readWorkflowLibraryRowMarks(facts, props.row).filter(mark => !(hideStart && mark.kind === 'trigger'));
   const pluginContext = lines === 1 ? null : readCollectionPluginDetails(pluginDetails, stored, props.row, 'context');
   const pluginMark = readCollectionPluginDetails(pluginDetails, stored, props.row, 'mark');
-  const line = lines === 1 ? null : [trigger, pluginContext].filter(Boolean).join(' · ') || null;
+  const line = lines === 1 ? null : [details.recentRuns ? facts.testStop : null, trigger, pluginContext].filter(Boolean).join(' · ') || null;
   const stateWord = readWorkflowLibraryStateWord(facts.state);
   const queued = facts.state === 'queued';
   const stateText = stateWord === null ? null

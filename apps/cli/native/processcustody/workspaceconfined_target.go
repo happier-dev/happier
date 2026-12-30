@@ -25,6 +25,7 @@ import (
 //                                                  | {status:"exists"} | {status:"changed", sha256}
 //   op mkdir  {recursive} -> {status:"done"}
 //   op rename {toRelativePath} -> {status:"done"}
+//   op rename-guarded {toRelativePath, expect:<source sha256>} -> {status:"done"|"missing"|"changed"|"exists"}
 //   op rmdir -> {status:"done"} | error not_empty (never removes contents)
 // Errors: {status:"error", code, message} with code workspace_root_unsafe,
 // workspace_file_unsupported, not_directory, not_link, symlink_loop, io_failed.
@@ -43,6 +44,7 @@ type workspaceTargetEntry struct {
 type workspaceTargetListStats struct {
 	Size    uint64  `json:"size"`
 	MtimeMs float64 `json:"mtimeMs"`
+	Mode    uint32  `json:"mode"`
 }
 
 type workspaceTargetListEntry struct {
@@ -160,9 +162,14 @@ func decodeWorkspaceTargetWriteRequest(encoded []byte) (workspaceTargetWriteRequ
 		if raw, ok := fields["recursive"]; ok && json.Unmarshal(raw, &request.recursive) != nil {
 			return request, fmt.Errorf("invalid recursive")
 		}
-	case "rename", "copy-exclusive":
+	case "rename", "rename-guarded", "copy-exclusive":
 		if request.toRelativePath, err = decodeRequiredString(fields, "toRelativePath"); err != nil {
 			return request, err
+		}
+		if request.op == "rename-guarded" {
+			if request.expect, err = decodeRequiredString(fields, "expect"); err != nil {
+				return request, err
+			}
 		}
 	case "set-times":
 		if json.Unmarshal(fields["atimeMs"], &request.atimeMs) != nil || json.Unmarshal(fields["mtimeMs"], &request.mtimeMs) != nil {

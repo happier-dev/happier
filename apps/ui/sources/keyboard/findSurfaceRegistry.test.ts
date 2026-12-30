@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FindController, FindStatus } from '@happier-dev/plugin-ui/presentation';
 import { createFindSurfaceRegistry, type FindSurfaceRegistration } from './findSurfaceRegistry';
-import { createKeyboardShortcutDispatcher, resolveNativeHardwareKeyboardConsumableEventSignatures } from './runtime';
+import { createKeyboardShortcutDispatcher, normalizeNativeHardwareKeyboardEvent, resolveNativeHardwareKeyboardConsumableEventSignatures } from './runtime';
 import type { NormalizedKeyboardEvent } from './types';
 
 function event(key: string, modifiers: Partial<NormalizedKeyboardEvent> = {}): NormalizedKeyboardEvent {
@@ -136,6 +136,26 @@ describe('mounted Find keyboard resolution', () => {
         find.recordInteraction('transcript');
         release();
         expect(find.resolve()).toBeUndefined();
+    });
+
+    it.each(['ios', 'android'] as const)('steps exactly once for each consumed keypad Enter on %s', (platform) => {
+        const find = createFindSurfaceRegistry();
+        const { surface, state } = surfaceFixture('file');
+        find.register(surface);
+        expect(find.open()).toBe(true);
+        const options = { platform, surface: 'native' as const, singleKeyShortcutsEnabled: false,
+            disabledCommandIds: [], overrides: {}, handlers: {
+                'find.next': (key?: NormalizedKeyboardEvent) => find.command('find.next', key),
+                'find.previous': (key?: NormalizedKeyboardEvent) => find.command('find.previous', key),
+            }, getContext: () => ({ isEditableTarget: true, isComposing: false, findInputFocused: state.inputFocused }) };
+        const dispatch = createKeyboardShortcutDispatcher(options);
+        const signatures = resolveNativeHardwareKeyboardConsumableEventSignatures(options);
+        for (const shift of [false, true]) {
+            expect(signatures).toContain(`Enter|shift=${shift}|ctrl=false|meta=false|alt=false`);
+            expect(dispatch(normalizeNativeHardwareKeyboardEvent({ key: 'Enter', code: 'NumpadEnter', repeat: false,
+                modifiers: { shift, ctrl: false, meta: false, alt: false } }))).toBe(true);
+            expect(state.current).toBe(shift ? 0 : 1);
+        }
     });
 
     it('does not consume native Return until the Find input owns focus and respects disabling and overrides', () => {

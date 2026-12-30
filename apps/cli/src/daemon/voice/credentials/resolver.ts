@@ -212,13 +212,15 @@ export function createVoiceCredentialResolver(params: Readonly<{
   async function admitOperation(
     snapshot: ActiveAccountSettingsSnapshot,
     ref: string,
+    signal?: AbortSignal,
   ): Promise<ActiveAccountSettingsSnapshot> {
     const expectedScopeKey = snapshot.scopeKey;
     if (expectedScopeKey === undefined) return snapshot;
     try {
-      const refresh = () => refreshForOperation({ expectedScopeKey, references: [{ ref }], operationContext: params.operationContext });
+      const refresh = () => refreshForOperation({ expectedScopeKey, references: [{ ref }], operationContext: params.operationContext, signal });
       return params.operationContext ? await runWithServerHttpBaseUrl(params.operationContext.serverHttpBaseUrl, refresh) : await refresh();
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof SavedSecretOperationAdmissionError) {
         throw Object.assign(
           unavailable(savedSecretOperationAdmissionStatus(error.reason)),
@@ -257,6 +259,8 @@ export function createVoiceCredentialResolver(params: Readonly<{
       admission?: MediatedCredentialAdmission;
       use: (secret: string) => Promise<T>;
     }>): Promise<T> {
+      const signal = input.admission?.signal;
+      signal?.throwIfAborted();
       if (!input.identity) throw unavailable();
       const snapshot = getSnapshot();
       const lifetimeToken = getLifetimeToken();
@@ -269,7 +273,15 @@ export function createVoiceCredentialResolver(params: Readonly<{
       if (selected?.selection.kind !== 'savedSecret' || !selected.savedSecret) throw unavailable();
       // Admission owns acquiring shared material, including a cold daemon's
       // first read. Inspect only the catalog returned by that owner.
-      const admittedSnapshot = await admitOperation(snapshot, selected.savedSecret.secretId);
+      const admittedSnapshot = await admitOperation(snapshot, selected.savedSecret.secretId, signal);
+      const isAdmittedAccountCurrent = () => {
+        const currentSnapshot = getSnapshot();
+        return getLifetimeToken() === lifetimeToken
+          && currentSnapshot !== null
+          && (admittedSnapshot.scopeKey === undefined || currentSnapshot.scopeKey === undefined
+            ? currentSnapshot === admittedSnapshot
+            : currentSnapshot.scopeKey === admittedSnapshot.scopeKey);
+      };
       const admittedInspection = inspectReference({
         snapshot: admittedSnapshot,
         machineId: params.machineId,
@@ -287,24 +299,14 @@ export function createVoiceCredentialResolver(params: Readonly<{
       // fingerprint moved"; ask it rather than re-deciding drift locally.
       const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot: admittedSnapshot,
         references: [{ ref: resolved.secretId }], operationContext: params.operationContext, secretSources: params.secretSources,
-        machineAdmission: params.machineAdmission,
-        isCurrent: () => getSnapshot() === admittedSnapshot && getLifetimeToken() === lifetimeToken });
+        machineAdmission: params.machineAdmission, signal, isCurrent: isAdmittedAccountCurrent });
       const material = materializer
         .recheck(resolved.secretId, resolved.materialFingerprint);
       if (material.status !== 'ready') throw unavailable(material.status);
       const result = await input.use(material.value);
       // Finite admitted work finishes after same-Account selection or rotation.
       // Its result still belongs to the Account lifetime that acquired it.
-      const currentSnapshot = getSnapshot();
-      if (
-        getLifetimeToken() !== lifetimeToken
-        || !currentSnapshot
-        || (admittedSnapshot.scopeKey === undefined || currentSnapshot.scopeKey === undefined
-          ? currentSnapshot !== admittedSnapshot
-          : currentSnapshot.scopeKey !== admittedSnapshot.scopeKey)
-      ) {
-        throw unavailable('repair_required');
-      }
+      if (!isAdmittedAccountCurrent()) throw unavailable('repair_required');
       return result;
     },
   });

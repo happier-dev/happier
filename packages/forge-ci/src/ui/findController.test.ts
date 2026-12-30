@@ -68,6 +68,30 @@ describe('shared CI log Find', () => {
     unsubscribe();
   });
 
+  it('holds the second hit on a line across an append, then falls back when it disappears', async () => {
+    const index = indexFor('needle needle\nlast');
+    const view = await mounted();
+    const revealed: number[] = [];
+    const find = createForgeCiLogFindControllerV1({ index, view, onRevealLine: line => revealed.push(line.number) });
+    find.setQuery('needle');
+    find.step(1);
+    expect(revealed).toEqual([1, 1]);
+
+    find.setIndex(indexFor('needle needle\nlast\nquiet'));
+    expect(find.status).toMatchObject({ kind: 'results', current: 2, total: 2 });
+    expect(find.getLineRanges(index.lines[0]!.id)).toEqual([
+      { start: 0, end: 6, current: false }, { start: 7, end: 13, current: true },
+    ]);
+    expect(revealed).toEqual([1, 1]);
+
+    find.setIndex(indexFor('needle\nlast\nquiet'));
+    expect(find.status).toMatchObject({ kind: 'results', current: 1, total: 1 });
+    expect(revealed).toEqual([1, 1, 1]);
+    find.setQuery('last');
+    expect(find.status).toMatchObject({ kind: 'results', current: 1, total: 1 });
+    expect(revealed).toEqual([1, 1, 1, 2]);
+  });
+
   it('keeps incomplete and failed coverage honest and handles invalid patterns without changing selection', async () => {
     const index = indexFor('first\nsecond', false, 120);
     const view = await mounted();

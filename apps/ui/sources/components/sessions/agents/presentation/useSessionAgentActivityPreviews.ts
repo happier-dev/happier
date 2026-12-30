@@ -9,7 +9,7 @@ import { deriveSessionSubagentActivityPreview } from '@/sync/domains/session/sub
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useSessionMessagesReducerState } from '@/sync/store/hooks';
+import { useSessionSidechainsSnapshot } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import type { SessionAgentActivityRow } from './sessionAgentActivityRows';
@@ -28,6 +28,7 @@ function selectPreviewSidechainIds(
     const sidechainIds = new Set<string>();
     for (const row of rows) {
         if (sidechainIds.size >= previewLimit) break;
+        if (row.subagent.outputLimit?.text) continue;
         const sidechainId = row.subagent.transcript.sidechainId?.trim() ?? '';
         if (sidechainId) sidechainIds.add(sidechainId);
     }
@@ -58,7 +59,7 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
     const accountScopeResolution = useServerCredentialAccountScopeResolution(params.serverId);
     const accountScope = params.serverId === null ? undefined
         : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
-    const reducerState = useSessionMessagesReducerState(params.sessionId);
+    const sidechains = useSessionSidechainsSnapshot(params.sessionId, params.rows.length > 0);
     const collapsedPreviewCount = useSetting('transcriptToolCallsCollapsedPreviewCount');
     const previewSidechainIds = React.useMemo(
         () => selectPreviewSidechainIds(params.rows, resolveTranscriptToolCallsCollapsedPreviewCount(collapsedPreviewCount)),
@@ -75,21 +76,23 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
         if (params.rows.length === 0) return EMPTY_PREVIEWS;
         const previews = new Map<string, string>();
         for (const { subagent } of params.rows) {
+            if (subagent.outputLimit?.text) continue;
             const preview = deriveSessionSubagentActivityPreview({
                 accountScope,
                 subagent,
-                reducerState,
+                reducerState: sidechains.reducerState,
                 session: params.session,
             });
             if (preview) {
                 previews.set(subagent.id, preview);
                 continue;
             }
+            if (subagent.outputLimit) continue;
             const sidechainId = subagent.transcript.sidechainId?.trim() ?? '';
             if (!previewSidechainIdSet.has(sidechainId)) continue;
             const fallback = resolvePreviewFallback(sidechainHydration.bySidechainId[sidechainId]?.status);
             if (fallback) previews.set(subagent.id, fallback);
         }
         return previews;
-    }, [accountScope, params.rows, params.session, previewSidechainIdSet, reducerState, sidechainHydration.bySidechainId]);
+    }, [accountScope, params.rows, params.session, previewSidechainIdSet, sidechains, sidechainHydration.bySidechainId]);
 }

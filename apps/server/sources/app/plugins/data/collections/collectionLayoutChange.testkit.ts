@@ -14,28 +14,34 @@ const authentication = createPresentUserSessionAccessAuthentication();
 const fields = ["status", "owner"] as const;
 
 /** One Account whose plugin changes its Collection layout through the real claim, staging and promotion. */
-export async function createCollectionLayoutChangeFixture() {
+export async function createCollectionLayoutChangeFixture(
+    quotaByLayout: Readonly<Partial<Record<number, { maxRowEncodedBytes: number; maxCollectionEncodedBytes?: number }>>> = {},
+) {
     const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
     const pluginId = `example.layout-${randomUUID()}`;
     const operations = createPluginAvailabilityOperations();
     /** Each layout narrows a field, so it needs a real migration; `build` changes only the plugin around it. */
-    const manifest = (layout: number, build = "first") => PluginManifestV2Schema.parse({ schemaVersion: 2, id: pluginId,
-        version: `${layout}.0.0`, displayName: build, engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 },
-        contributes: { accountCollections: [{ id: "items", schemaVersion: layout, rowIdField: "id",
-            schema: { type: "object", properties: { id: { type: "string", maxLength: 256 }, title: { type: "string", maxLength: 1000 - layout },
-                ...Object.fromEntries(fields.map(field => [field, { type: "string", maxLength: 64 }])) },
-                required: ["id", ...fields], additionalProperties: false },
-            serverReadable: [...fields], relations: [],
-            indexes: fields.map(field => ({ id: `by-${field}`, fields: [{ field, direction: "asc" }] })),
-            ...(layout > 1 ? { readableSchemaVersions: [layout - 1],
-                migrations: [{ id: `to-${layout}`, fromSchemaVersion: layout - 1, toSchemaVersion: layout }] } : {}) }] } });
+    const manifest = (layout: number, build = "first") => {
+        const quota = quotaByLayout[layout];
+        return PluginManifestV2Schema.parse({ schemaVersion: 2, id: pluginId,
+            version: `${layout}.0.0`, displayName: build, engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 },
+            contributes: { accountCollections: [{ id: "items", schemaVersion: layout, rowIdField: "id",
+                schema: { type: "object", properties: { id: { type: "string", maxLength: 256 }, title: { type: "string", maxLength: 1000 - layout },
+                    ...Object.fromEntries(fields.map(field => [field, { type: "string", maxLength: 64 }])) },
+                    required: ["id", ...fields], additionalProperties: false },
+                serverReadable: [...fields], relations: [],
+                ...(quota ? { quota } : {}),
+                indexes: fields.map(field => ({ id: `by-${field}`, fields: [{ field, direction: "asc" }] })),
+                ...(layout > 1 ? { readableSchemaVersions: [layout - 1],
+                    migrations: [{ id: `to-${layout}`, fromSchemaVersion: layout - 1, toSchemaVersion: layout }] } : {}) }] } });
+    };
     const currentRef = async () => {
         const intent = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId, pluginId } } });
         return (intent.writableCollections as { schemaVersion: number; contractDigest: string }[])[0]!;
     };
-    const put = (rowId: string, expectedRevision: number | "absent", status: string) => ({ kind: "put" as const, rowId,
+    const put = (rowId: string, expectedRevision: number | "absent", status: string, title = "t") => ({ kind: "put" as const, rowId,
         ...(expectedRevision === "absent" ? { expectedRevision, expectedAbsenceEpoch: 0 } : { expectedRevision }),
-        content: { t: "plain" as const, v: { title: "t" } }, projection: { status, owner: rowId } });
+        content: { t: "plain" as const, v: { title } }, projection: { status, owner: rowId } });
     const write = async (writes: readonly (ReturnType<typeof put> | { kind: "delete"; rowId: string; expectedRevision: number })[]) => {
         const { schemaVersion, contractDigest } = await currentRef();
         return await mutatePluginCollection({ accountId, authentication, request: { pluginId, collectionId: "items",
@@ -154,5 +160,61 @@ export async function expectPromotedRowsMatchOrdinaryWrites(): Promise<void> {
                 fixture.put(row.rowId, row.revision, Number(row.rowId.slice(4)) % 2 ? "open" : "closed")))).toMatchObject({ status: "updated" });
         }
         expect(await snapshot()).toEqual(promoted);
+    } finally { await fixture.close(); }
+}
+
+export const candidateRowQuotaCases = [
+    { name: "stages and promotes a sole replacement within its raised limit", sourceLimit: 600, targetLimit: 950,
+        sourceCollectionLimit: 650, sourceTitles: [100], targetTitles: [650] },
+    { name: "stages two shrinking replacements separately and promotes both", sourceLimit: 1100, targetLimit: 500,
+        sourceTitles: [700, 700], targetTitles: [100, 100] },
+    { name: "refuses a staged row above its own target limit", sourceLimit: 1100, targetLimit: 950,
+        sourceTitles: [100], targetTitles: [950], refusal: { dimension: "maxRowEncodedBytes", effectiveMaximum: 950 } },
+    { name: "retains the Collection limit of a contract with a surviving row", sourceLimit: 1100, targetLimit: 950,
+        sourceCollectionLimit: 850, sourceTitles: [100, 100], targetTitles: [700],
+        refusal: { dimension: "maxCollectionEncodedBytes", effectiveMaximum: 850 } },
+] as const;
+
+export async function expectCandidateRowQuota(input: typeof candidateRowQuotaCases[number]): Promise<void> {
+    const fixture = await createCollectionLayoutChangeFixture({
+        1: { maxRowEncodedBytes: input.sourceLimit,
+            ...("sourceCollectionLimit" in input ? { maxCollectionEncodedBytes: input.sourceCollectionLimit } : {}) },
+        2: { maxRowEncodedBytes: input.targetLimit },
+    });
+    try {
+        await fixture.seed(0);
+        await expect(fixture.write(input.sourceTitles.map((length, index) =>
+            fixture.put(`row-${index}`, "absent", "open", "s".repeat(length))))).resolves.toMatchObject({ status: "updated" });
+        const prepared = await fixture.operations.claimCollectionWriters({
+            accountId: fixture.accountId, input: { manifest: fixture.manifest(2), prepare: true },
+        });
+        const { binding } = prepared.preparation![0]!;
+        const { rows } = await pagePluginCollectionCandidatePreparationSource({
+            accountId: fixture.accountId, request: { binding, limit: 100 },
+        });
+
+        for (const [index, length] of input.targetTitles.entries()) {
+            const row = rows.find(({ rowId }) => rowId === `row-${index}`)!;
+            const staged = stagePluginCollectionCandidatePreparation({ accountId: fixture.accountId, request: { binding, items: [{
+                source: { rowId: row.rowId, revision: row.revision },
+                target: { content: { t: "plain", v: { title: "t".repeat(length) } }, projection: row.projection },
+            }] } });
+            if ("refusal" in input) {
+                await expect(staged).rejects.toMatchObject({ code: "collection_quota_incompatible", ...input.refusal });
+                expect(await fixture.stored()).toMatchObject({ staged: 0 });
+                return;
+            }
+            await expect(staged).resolves.toEqual({ results: [{ status: "staged" }] });
+        }
+
+        const promoted = await fixture.promote(2);
+        expect(promoted.intent.writableCollections).toMatchObject([{ schemaVersion: 2 }]);
+        await expect(db.pluginCollectionRow.findMany({
+            where: { accountId: fixture.accountId }, orderBy: { rowId: "asc" },
+            select: { schemaVersion: true, contentEnvelope: true },
+        })).resolves.toEqual(input.targetTitles.map(length => ({
+            schemaVersion: 2, contentEnvelope: { t: "plain", v: { title: "t".repeat(length) } },
+        })));
+        expect(await fixture.stored()).toMatchObject({ staged: 0 });
     } finally { await fixture.close(); }
 }

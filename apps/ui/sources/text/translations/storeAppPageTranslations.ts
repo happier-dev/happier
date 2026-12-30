@@ -19,6 +19,8 @@ export type StoreAppPageTranslation = Readonly<{
   needsLabel: string;
   memory: (params: Size) => string;
   licenceLabel: string;
+  /** On the line under the name: Happier's own catalog lists this App. */
+  pickedByHappier: string;
   /** Versions' title when the image tag is all the App says about its version. */
   imageTagVersion: (params: Readonly<{ tag: string }>) => string;
   /** The main service's image is pinned to one exact build (a digest). */
@@ -35,6 +37,8 @@ export type StoreAppPageTranslation = Readonly<{
   keptBody: (params: Readonly<{ count: number }>) => string;
   secretsTitle: (params: Count) => string;
   secretsBody: string;
+  /** The people and Teams who get the generated secrets besides the person. */
+  secretsSharedWith: string;
   firstRunTitle: string;
   /** The exact catalog pin, short: a Git commit or a content digest. */
   catalogCommit: (params: Readonly<{ ref: string }>) => string;
@@ -119,6 +123,7 @@ const en: StoreAppPageTranslation = {
       ? 'One secret, generated and saved for you'
       : `${count} secrets, generated and saved for you`,
   secretsBody: 'Kept in Saved Secrets, never shown here',
+  secretsSharedWith: 'Also shared with',
   firstRunTitle: 'Whoever opens it first creates the admin',
   firstRunBody:
     'Open it right after it starts; its page reminds you until you do',
@@ -176,6 +181,7 @@ const en: StoreAppPageTranslation = {
   refused: ({ name }) => `Couldn’t prepare ${name}`,
   approvalWaiting: 'Waiting for approval',
   approvalDescription: 'Once it’s approved, review it again here.',
+  pickedByHappier: 'Picked by Happier',
   imageTagVersion: ({ tag }) => `Image tag ${tag}`,
   imagePinned: 'Pinned to one exact build',
   imageFollowsTag: ({ tag }) => `Follows its ${tag} tag`,
@@ -209,6 +215,7 @@ const ca: StoreAppPageTranslation = {
       ? 'Un secret, generat i desat per a tu'
       : `${count} secrets, generats i desats per a tu`,
   secretsBody: 'Mai no es mostren aquí; obre’ls a Secrets desats',
+  secretsSharedWith: 'També es comparteixen amb',
   firstRunTitle: 'Qui l’obri primer crea l’administrador',
   firstRunBody:
     'Obre-la tan bon punt arrenqui; la seva pàgina t’ho recorda fins que ho facis',
@@ -266,6 +273,7 @@ const ca: StoreAppPageTranslation = {
   refused: ({ name }) => `No s’ha pogut preparar ${name}`,
   approvalWaiting: 'Esperant l’aprovació',
   approvalDescription: 'Quan s’aprovi, torna-la a revisar aquí.',
+  pickedByHappier: 'Triat per Happier',
   imageTagVersion: ({ tag }) => `Etiqueta d’imatge ${tag}`,
   imagePinned: 'Fixada a una compilació exacta',
   imageFollowsTag: ({ tag }) => `Segueix l’etiqueta ${tag}`,
@@ -299,6 +307,7 @@ const de: StoreAppPageTranslation = {
       ? 'Ein Secret, für dich erzeugt und gespeichert'
       : `${count} Secrets, für dich erzeugt und gespeichert`,
   secretsBody: 'Nie hier angezeigt; öffne sie unter Gespeicherte Secrets',
+  secretsSharedWith: 'Auch geteilt mit',
   firstRunTitle: 'Wer sie zuerst öffnet, legt den Admin an',
   firstRunBody:
     'Öffne sie direkt nach dem Start; ihre Seite erinnert dich, bis du es tust',
@@ -357,6 +366,7 @@ const de: StoreAppPageTranslation = {
   refused: ({ name }) => `${name} konnte nicht vorbereitet werden`,
   approvalWaiting: 'Wartet auf Freigabe',
   approvalDescription: 'Sobald sie freigegeben ist, prüfe sie hier erneut.',
+  pickedByHappier: 'Von Happier ausgewählt',
   imageTagVersion: ({ tag }) => `Image-Tag ${tag}`,
   imagePinned: 'Auf einen exakten Build festgelegt',
   imageFollowsTag: ({ tag }) => `Folgt dem Tag ${tag}`,
@@ -390,6 +400,7 @@ const es: StoreAppPageTranslation = {
       ? 'Un secreto, generado y guardado para ti'
       : `${count} secretos, generados y guardados para ti`,
   secretsBody: 'Nunca se muestran aquí; ábrelos en Secretos guardados',
+  secretsSharedWith: 'También se comparten con',
   firstRunTitle: 'Quien la abra primero crea el administrador',
   firstRunBody:
     'Ábrela en cuanto arranque; su página te lo recuerda hasta que lo hagas',
@@ -447,6 +458,7 @@ const es: StoreAppPageTranslation = {
   refused: ({ name }) => `No se pudo preparar ${name}`,
   approvalWaiting: 'Esperando aprobación',
   approvalDescription: 'Cuando se apruebe, revísala de nuevo aquí.',
+  pickedByHappier: 'Elegido por Happier',
   imageTagVersion: ({ tag }) => `Etiqueta de imagen ${tag}`,
   imagePinned: 'Fijada a una compilación exacta',
   imageFollowsTag: ({ tag }) => `Sigue la etiqueta ${tag}`,
@@ -480,6 +492,7 @@ const fr: StoreAppPageTranslation = {
       ? 'Un secret, généré et enregistré pour toi'
       : `${count} secrets, générés et enregistrés pour toi`,
   secretsBody: 'Jamais affichés ici ; ouvre-les dans Secrets enregistrés',
+  secretsSharedWith: 'Aussi partagés avec',
   firstRunTitle: 'La première personne qui l’ouvre crée l’administrateur',
   firstRunBody:
     'Ouvre-la dès son démarrage ; sa page te le rappelle tant que ce n’est pas fait',
@@ -537,6 +550,7 @@ const fr: StoreAppPageTranslation = {
   refused: ({ name }) => `Impossible de préparer ${name}`,
   approvalWaiting: 'En attente d’approbation',
   approvalDescription: 'Une fois approuvée, vérifie-la à nouveau ici.',
+  pickedByHappier: 'Choisi par Happier',
   imageTagVersion: ({ tag }) => `Tag d’image ${tag}`,
   imagePinned: 'Épinglée sur un build exact',
   imageFollowsTag: ({ tag }) => `Suit le tag ${tag}`,
@@ -570,6 +584,7 @@ const it: StoreAppPageTranslation = {
       ? 'Un segreto, generato e salvato per te'
       : `${count} segreti, generati e salvati per te`,
   secretsBody: 'Mai mostrati qui; aprili in Segreti salvati',
+  secretsSharedWith: 'Condivisi anche con',
   firstRunTitle: 'Chi la apre per primo crea l’amministratore',
   firstRunBody:
     'Aprila appena parte; la sua pagina te lo ricorda finché non lo fai',
@@ -628,6 +643,7 @@ const it: StoreAppPageTranslation = {
   refused: ({ name }) => `Impossibile preparare ${name}`,
   approvalWaiting: 'In attesa di approvazione',
   approvalDescription: 'Quando viene approvata, verificala di nuovo qui.',
+  pickedByHappier: 'Scelto da Happier',
   imageTagVersion: ({ tag }) => `Tag immagine ${tag}`,
   imagePinned: 'Fissata a una build esatta',
   imageFollowsTag: ({ tag }) => `Segue il tag ${tag}`,
@@ -655,6 +671,7 @@ const ja: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? '実行後、その環境からバックアップできます' : '実行後、その環境からバックアップできます'),
   secretsTitle: ({ count }) => `${count} 個のシークレットを生成して保存`,
   secretsBody: 'ここには表示されません。保存済みシークレットで開けます',
+  secretsSharedWith: 'ほかの共有先',
   firstRunTitle: '最初に開いた人が管理者を作成します',
   firstRunBody:
     '起動したらすぐに開いてください。完了するまでページで案内します',
@@ -712,6 +729,7 @@ const ja: StoreAppPageTranslation = {
   refused: ({ name }) => `${name} を準備できませんでした`,
   approvalWaiting: '承認待ち',
   approvalDescription: '承認されたら、ここで再度確認してください。',
+  pickedByHappier: 'Happier のおすすめ',
   imageTagVersion: ({ tag }) => `イメージタグ ${tag}`,
   imagePinned: '特定のビルドに固定',
   imageFollowsTag: ({ tag }) => `${tag} タグに追従`,
@@ -745,6 +763,7 @@ const pl: StoreAppPageTranslation = {
       ? 'Jeden sekret, wygenerowany i zapisany dla ciebie'
       : `Sekrety (${count}), wygenerowane i zapisane dla ciebie`,
   secretsBody: 'Nigdy nie są tu pokazywane; otwórz je w Zapisanych sekretach',
+  secretsSharedWith: 'Udostępnione także',
   firstRunTitle: 'Kto otworzy ją pierwszy, tworzy administratora',
   firstRunBody:
     'Otwórz ją zaraz po starcie; jej strona przypomina o tym, dopóki tego nie zrobisz',
@@ -802,6 +821,7 @@ const pl: StoreAppPageTranslation = {
   refused: ({ name }) => `Nie udało się przygotować ${name}`,
   approvalWaiting: 'Czeka na zatwierdzenie',
   approvalDescription: 'Po zatwierdzeniu przejrzyj ją tu ponownie.',
+  pickedByHappier: 'Wybrane przez Happier',
   imageTagVersion: ({ tag }) => `Tag obrazu ${tag}`,
   imagePinned: 'Przypięty do jednej konkretnej kompilacji',
   imageFollowsTag: ({ tag }) => `Podąża za tagiem ${tag}`,
@@ -835,6 +855,7 @@ const pt: StoreAppPageTranslation = {
       ? 'Um segredo, gerado e guardado para ti'
       : `${count} segredos, gerados e guardados para ti`,
   secretsBody: 'Nunca mostrados aqui; abre-os em Segredos guardados',
+  secretsSharedWith: 'Também partilhados com',
   firstRunTitle: 'Quem a abrir primeiro cria o administrador',
   firstRunBody: 'Abre-a assim que arrancar; a página lembra-te até o fazeres',
   reviewTitle: 'Precisa de revisão',
@@ -891,6 +912,7 @@ const pt: StoreAppPageTranslation = {
   refused: ({ name }) => `Não foi possível preparar ${name}`,
   approvalWaiting: 'À espera de aprovação',
   approvalDescription: 'Quando for aprovada, revê-a aqui de novo.',
+  pickedByHappier: 'Escolhido pelo Happier',
   imageTagVersion: ({ tag }) => `Tag da imagem ${tag}`,
   imagePinned: 'Fixada numa compilação exata',
   imageFollowsTag: ({ tag }) => `Segue a tag ${tag}`,
@@ -920,6 +942,7 @@ const ru: StoreAppPageTranslation = {
   secretsTitle: ({ count }) =>
     `Секретов: ${count}, созданы и сохранены для вас`,
   secretsBody: 'Здесь не показываются; откройте их в «Сохранённых секретах»',
+  secretsSharedWith: 'Доступ также получат',
   firstRunTitle: 'Кто откроет первым, тот создаст администратора',
   firstRunBody:
     'Откройте сразу после запуска; страница будет напоминать, пока вы этого не сделаете',
@@ -977,6 +1000,7 @@ const ru: StoreAppPageTranslation = {
   refused: ({ name }) => `Не удалось подготовить ${name}`,
   approvalWaiting: 'Ожидает одобрения',
   approvalDescription: 'После одобрения проверьте его здесь ещё раз.',
+  pickedByHappier: 'Выбор Happier',
   imageTagVersion: ({ tag }) => `Тег образа ${tag}`,
   imagePinned: 'Закреплён за одной точной сборкой',
   imageFollowsTag: ({ tag }) => `Следует тегу ${tag}`,
@@ -1004,6 +1028,7 @@ const zhHans: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? '运行后可从其环境中备份' : '运行后可从其环境中备份'),
   secretsTitle: ({ count }) => `${count} 个密钥，已为你生成并保存`,
   secretsBody: '不会在此显示；在“已保存的密钥”中打开',
+  secretsSharedWith: '同时共享给',
   firstRunTitle: '第一个打开它的人创建管理员',
   firstRunBody: '启动后请立即打开；在你完成之前，它的页面会一直提醒',
   reviewTitle: '需要审核',
@@ -1058,6 +1083,7 @@ const zhHans: StoreAppPageTranslation = {
   refused: ({ name }) => `无法准备 ${name}`,
   approvalWaiting: '等待批准',
   approvalDescription: '批准后，请在这里再次审核。',
+  pickedByHappier: 'Happier 精选',
   imageTagVersion: ({ tag }) => `镜像标签 ${tag}`,
   imagePinned: '固定到一个确切的构建',
   imageFollowsTag: ({ tag }) => `跟随 ${tag} 标签`,
@@ -1085,6 +1111,7 @@ const zhHant: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? '執行後可從其環境中備份' : '執行後可從其環境中備份'),
   secretsTitle: ({ count }) => `${count} 個密鑰，已為你產生並儲存`,
   secretsBody: '不會在此顯示；在「已儲存的密鑰」中開啟',
+  secretsSharedWith: '同時共用給',
   firstRunTitle: '第一個開啟它的人建立管理員',
   firstRunBody: '啟動後請立即開啟；在你完成之前，它的頁面會持續提醒',
   reviewTitle: '需要審核',
@@ -1139,6 +1166,7 @@ const zhHant: StoreAppPageTranslation = {
   refused: ({ name }) => `無法準備 ${name}`,
   approvalWaiting: '等待核准',
   approvalDescription: '核准後，請在這裡再次審核。',
+  pickedByHappier: 'Happier 精選',
   imageTagVersion: ({ tag }) => `映像標籤 ${tag}`,
   imagePinned: '固定到一個確切的建置',
   imageFollowsTag: ({ tag }) => `跟隨 ${tag} 標籤`,

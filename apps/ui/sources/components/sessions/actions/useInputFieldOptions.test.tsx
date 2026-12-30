@@ -241,21 +241,31 @@ describe('qualified input field options scope', () => {
         }
         const screen = await renderScreen(<RecipientProbe />);
         try {
-            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [] }));
+            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [], unlisted: true }));
             expect(target).toMatchObject({ machineId: 'controller-a' });
         } finally { await screen.unmount(); }
     });
-    it('names the selected Home in a Machine-targeted event setup form', async () => {
+    it('offers the selected Home and its Machine IDs in a Machine-targeted event setup form', async () => {
         const serverId = 'srv_event_setup_options';
         const profileId = await harness.addHome({ name: 'Event setup Home', serverUrl: 'https://event-setup-options.example',
             serverIdentityId: serverId, accountId: 'viewer', currentAccount: true });
         const field = { path: 'serverId', inputType: { hostType: 'homeId' as const } };
+        const machineField = { path: 'machineId', inputType: { hostType: 'machine', field: 'machineId' } } as const;
+        const actionId = 'happier.machine.services/actions/machine-online/setup';
+        const watched = createMachineFixture({ id: 'watched-machine', active: false });
+        await act(async () => {
+            storage.setState(state => ({
+                machineListByServerId: { ...state.machineListByServerId, [profileId]: [watched] },
+                machineListStatusByServerId: { ...state.machineListStatusByServerId, [profileId]: 'idle' },
+            }));
+        });
         let choices: InputFieldOptionsState['options'] | undefined;
+        let machineChoices: InputFieldOptionsState['options'] | undefined;
         function HomeOptions() {
             const options = useActionFieldOptionsForMachine({ machineId: 'controller-a', serverId, enabled: true,
-                requests: [{ actionId: 'happier.machine-services/actions/health-check-failed/setup', field,
-                    draftInput: { serverId: profileId } }] });
+                requests: [field, machineField].map(field => ({ actionId, field, draftInput: { serverId: profileId } })) });
             choices = options(field);
+            machineChoices = options(machineField);
             return <View testID="event-setup.home" accessibilityLabel={options.state?.(field).status}>
                 {options(field).map(option => <Text key={String(option.value)}>{option.label}</Text>)}
             </View>;
@@ -265,6 +275,7 @@ describe('qualified input field options scope', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('event-setup.home')?.props.accessibilityLabel).not.toBe('loading'));
             expect(screen.getTextContent()).toContain('Event setup Home');
             expect(choices).toEqual([{ value: profileId, label: 'Event setup Home' }]);
+            await waitForHomeGovernance(() => expect(machineChoices?.map(option => option.value)).toEqual(['watched-machine']));
         } finally { await screen.unmount(); }
     });
 
@@ -432,14 +443,10 @@ describe('qualified input field options scope', () => {
         try {
             expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
             await screen.pressByTestIdAsync('workflow-run-inputs-participant_1-chip');
-            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-participant_1-picker')?.props.disabled).toBe(false));
-            await screen.pressByTestIdAsync('workflow-run-inputs-participant_1-picker');
-            await vi.waitFor(() => expect(screen.findByTestId('executable-participant-picker-back')).not.toBeNull());
-            await screen.pressByTestIdAsync('executable-participant-picker-back');
+            await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:capture-reviewer'), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId('executable-participant-picker-back')).toBeNull();
             expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
             expect(onRun).not.toHaveBeenCalled();
-            await screen.pressByTestIdAsync('workflow-run-inputs-participant_1-picker');
-            await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:capture-reviewer'), screen.getTextContent()).not.toBeNull());
             await screen.pressByTestIdAsync('second-opinion.reviewer:capture-reviewer');
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled, screen.getTextContent()).toBe(false));
             await screen.pressByTestIdAsync('workflow-run-inputs-run');

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { selectMachineSetupRecipeItemsV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { MachineRecipeSelectionV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachinePublishedDaemonStateV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
@@ -66,7 +67,7 @@ export function useInstalledSoftware(input: StoreInstalledInput, demand: StoreDe
                 const observation = desired && nativeState?.setup?.desiredRevision === desired.revision ? nativeState.setup : null;
                 const placed = new Set<string>();
                 for (const source of desired?.sources ?? []) {
-                    for (const item of source.setup.items ?? []) {
+                    for (const { item } of selectMachineSetupRecipeItemsV1([source.setup], desired?.exclusions ?? [])) {
                         if (item.kind !== 'softwareRecipe') continue;
                         const key = serverAccountScopedResourceKey(scope, 'software', 'recipe', actionInputOptionValueKey(item.selection));
                         if (placed.has(key)) continue;

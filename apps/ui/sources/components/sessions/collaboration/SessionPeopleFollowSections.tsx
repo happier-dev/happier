@@ -334,20 +334,24 @@ export function SessionPeopleFollowSheet(props: Readonly<{
     const [step, setStep] = React.useState<FollowSheetStep | null>(null);
     const back = React.useCallback(() => setStep(null), []);
 
-    const frame = (parts: FollowSheetParts, stepBack?: () => void) => panel ? (
-        <FollowEditorPanel anchorRef={panel.anchorRef} focusReturnRef={panel.focusReturnRef} onRequestClose={panel.onClose}
-            testID="session-people-follow-sheet" accessibilityLabel={parts.title}
-            title={parts.title} subtitle={parts.subtitle} mark={parts.mark} footer={parts.footer}>
-            {stepBack ? <Item testID="session-people-follow-sheet-back" showChevron={false} showDivider={false}
-                icon={<Icon name="caret-left" size={18} color={theme.colors.text.secondary} />}
-                title={t('common.back')} onPress={stepBack} /> : null}
-            {parts.body}
-        </FollowEditorPanel>
-    ) : (
-        <FollowEditorPage title={parts.title} subtitle={parts.subtitle} footer={parts.footer} footerTestID="session-people-follow-sheet-footer">
-            {parts.body}
-        </FollowEditorPage>
-    );
+    const frame = (parts: FollowSheetParts, stepBack?: () => void) => {
+        const backRow = stepBack ? <Item testID="session-people-follow-sheet-back" showChevron={false} showDivider={false}
+            icon={<Icon name="caret-left" size={18} color={theme.colors.text.secondary} />}
+            title={t('common.back')} onPress={stepBack} /> : null;
+        return panel ? (
+            <FollowEditorPanel anchorRef={panel.anchorRef} focusReturnRef={panel.focusReturnRef} onRequestClose={panel.onClose}
+                testID="session-people-follow-sheet" accessibilityLabel={parts.title}
+                title={parts.title} subtitle={parts.subtitle} mark={parts.mark} footer={parts.footer}>
+                {backRow}
+                {parts.body}
+            </FollowEditorPanel>
+        ) : (
+            <FollowEditorPage title={parts.title} subtitle={parts.subtitle} footer={parts.footer} footerTestID="session-people-follow-sheet-footer">
+                {backRow}
+                {parts.body}
+            </FollowEditorPage>
+        );
+    };
 
     if (panel && step?.kind === 'you') {
         return <AccountSessionFollowControl address={target} onClose={back}
@@ -357,7 +361,7 @@ export function SessionPeopleFollowSheet(props: Readonly<{
             }}
             frame={(parts) => frame(parts, back)} />;
     }
-    if (panel && step?.kind === 'follower') {
+    if (step?.kind === 'follower') {
         return <SessionFollowerPanel target={target} follower={step.follower} title={step.title} onClose={back}
             frame={(parts) => frame(parts, back)} />;
     }
@@ -381,7 +385,7 @@ export function SessionPeopleFollowSheet(props: Readonly<{
             {people.census.sessions ? (
                 <SessionFollowerRows target={target} followers={people.census.sessions}
                     onOpen={(follower, title) => {
-                        if (panel) { setStep({ kind: 'follower', follower, title }); return; }
+                        if (panel || !hasOrdinaryFollow(follower)) { setStep({ kind: 'follower', follower, title }); return; }
                         router.push(buildScopedSessionRouteHref({
                             sessionId: follower.sessionId,
                             serverId: target.serverId,
@@ -501,6 +505,10 @@ function SessionFollowerRows(props: Readonly<{
  * this one source. A receiver that hears only as this session's manager has no ordinary follow to edit here, so its
  * panel says where that is changed.
  */
+function hasOrdinaryFollow(follower: SessionFollower): boolean {
+    return follower.relations.some((relation) => relation.relation === 'follower');
+}
+
 function SessionFollowerPanel(props: Readonly<{
     target: SessionAddress;
     follower: SessionFollower;
@@ -510,8 +518,7 @@ function SessionFollowerPanel(props: Readonly<{
 }>) {
     const why = describeSessionFollower(props.follower);
     const heading = { title: t('session.follow.sources.followsThis', { title: props.title }), subtitle: why, mark: <FollowerMark name="stack" /> };
-    const ordinary = props.follower.relations.some((relation) => relation.relation === 'follower');
-    if (!ordinary) {
+    if (!hasOrdinaryFollow(props.follower)) {
         return <>{props.frame({
             ...heading,
             body: <Item density="compact" showDivider={false} showChevron={false} mode="info" titleLines={0}

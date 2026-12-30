@@ -25,11 +25,11 @@ const { inventoryMachineKey } = await import('./inventoryRows');
 const { inventoryFamilyDiagnosticCode } = await import('./inventoryCoverage');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
 const fields = {
-    kind: { label: 'Kind', icon: 'circle-half' as const, valueLabel: (value: string) => value },
-    status: { label: 'Status', icon: 'circle-half' as const, valueLabel: (value: string) => value },
-    machine: { label: 'Machine', icon: 'circle-half' as const, valueLabel: (value: string) => value },
-    project: { label: 'Project', icon: 'circle-half' as const, valueLabel: (value: string) => value },
-};
+    kind: { label: 'Kind', icon: 'board', valueLabel: value => value },
+    status: { label: 'Status', icon: 'neutral', valueLabel: value => value },
+    machine: { label: 'Machine', icon: 'desktop', valueLabel: value => value },
+    project: { label: 'Project', icon: 'board' },
+} satisfies React.ComponentProps<typeof InstalledScreen>['fields'];
 const NO_OPEN = () => {};
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 

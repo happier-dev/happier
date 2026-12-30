@@ -1,5 +1,5 @@
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { classifyRunnerConnectedServiceSelectionV1, type RunnerConnectedServiceReviewBindingsV1 } from '@happier-dev/protocol/ephemeralRunner/runnerConnectedServices';
+import { classifyRunnerConnectedServiceSelectionV1 } from '@happier-dev/protocol/ephemeralRunner/runnerConnectedServices';
 
 export class RunnerConnectedServiceIncompatibilityError extends Error {
     readonly code = 'runner_connected_service_not_portable' as const;
@@ -11,10 +11,10 @@ export class RunnerConnectedServiceIncompatibilityError extends Error {
 }
 
 /** No Account reads: Lane 10 must supply scoped brokering before selections can travel. */
-export async function resolveRunnerConnectedServiceReviewBindingsV1(input: Readonly<{
+export async function assertRunnerConnectedServiceSelectionsPortableV1(input: Readonly<{
     bindings: ConnectedServiceBindingsV2;
     signal?: AbortSignal;
-}>): Promise<RunnerConnectedServiceReviewBindingsV1> {
+}>): Promise<void> {
     input.signal?.throwIfAborted();
     const bindings = ConnectedServiceBindingsV2Schema.parse(input.bindings);
     for (const [serviceKey, selection] of Object.entries(bindings.bindingsByServiceId)) {
@@ -22,5 +22,4 @@ export async function resolveRunnerConnectedServiceReviewBindingsV1(input: Reado
             throw new RunnerConnectedServiceIncompatibilityError(serviceKey, selection.source);
         }
     }
-    return { v: 1, bindings: [] };
 }

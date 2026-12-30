@@ -38,7 +38,7 @@ import {
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { iterateBoundedSessionPersonalAttentionRows, SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE } from "@/app/session/personal/attentionQuery";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
-import type { AccountFollowRuleProjectionRows } from "@/app/session/follow/accountFollowRuleService";
+import { readAccountDefaultFollowPreferences, type AccountFollowRuleProjectionRows } from "@/app/session/follow/accountFollowRuleService";
 import {
     loadSessionPersonalDiscussionFactsInTx,
     QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
@@ -275,11 +275,14 @@ export function mapV2SessionListRows(params: Readonly<{
     discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
+    /** The read source's census; its enabled defaults join each row's relevance. */
+    ruleRows?: AccountFollowRuleProjectionRows;
     otherNamedCollaboratorFacts?: ReadonlyMap<string, boolean>;
     qualifiedTeamIds?: ReadonlySet<string>;
     accessMode?: "effective_access_v1" | "legacy_owner_or_direct";
     now?: number;
 }>) {
+    const defaultFollowPreferences = readAccountDefaultFollowPreferences(params.ruleRows);
     const sessions: ReturnType<typeof mapV2SessionCompactListRow>[] = [];
     const recipientReadiness = createAccountRecipientEnvelopeReadinessReadScope();
     let metadataUpgradeRequiredCount = 0;
@@ -296,6 +299,7 @@ export function mapV2SessionListRows(params: Readonly<{
                 discussionFacts: params.discussionFacts,
                 latestFailureSequences: params.latestFailureSequences,
                 ruleReadStates: params.ruleReadStates,
+                defaultFollowPreferences,
                 hasOtherNamedCollaborator: params.otherNamedCollaboratorFacts?.get(row.id),
                 qualifiedTeamIds: params.qualifiedTeamIds,
                 accessMode: params.accessMode,
@@ -397,44 +401,6 @@ export const V2_ACTIVE_SESSION_LIST_ORDER_BY = [
  * bound could silently omit a live row with no later pagination path.
  */
 export const V2_ACTIVE_SESSION_LIST_ROW_LIMIT = 500;
-
-export function createV2SessionListPage(params: Readonly<{
-    rows: ReadonlyArray<V2SessionListRowCompat>;
-    supporterEnabled?: boolean;
-    userId: string;
-    ownerAccountMode?: SessionMetadataOwnerAccountMode;
-    ownerAccountModes?: ReadonlyMap<string, SessionMetadataOwnerAccountMode>;
-    discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
-    latestFailureSequences?: ReadonlyMap<string, number>;
-    ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
-    otherNamedCollaboratorFacts?: ReadonlyMap<string, boolean>;
-    qualifiedTeamIds?: ReadonlySet<string>;
-    accessMode?: "effective_access_v1" | "legacy_owner_or_direct";
-    now?: number;
-    limit: number;
-}>) {
-    const { userId } = params;
-    const page = createV2SessionListRowPage(params);
-
-    return {
-        ...mapV2SessionListRows({
-            rows: page.rows,
-            supporterEnabled: params.supporterEnabled,
-            userId,
-            ownerAccountMode: params.ownerAccountMode,
-            ownerAccountModes: params.ownerAccountModes,
-            discussionFacts: params.discussionFacts,
-            latestFailureSequences: params.latestFailureSequences,
-            ruleReadStates: params.ruleReadStates,
-            otherNamedCollaboratorFacts: params.otherNamedCollaboratorFacts,
-            qualifiedTeamIds: params.qualifiedTeamIds,
-            accessMode: params.accessMode,
-            now: params.now,
-        }),
-        nextCursor: page.nextCursor,
-        hasNext: page.hasNext,
-    };
-}
 
 export function createV2SessionListRowPage(params: Readonly<{
     rows: ReadonlyArray<V2SessionListRowCompat>;
@@ -896,17 +862,20 @@ function usesEffectiveActivityOrdering(
 function mergeV2SessionListRowsByEffectiveActivity(
     rows: ReadonlyArray<SessionListActivityRow>,
 ): SessionListActivityRow[] {
-    const merged = [...rows];
-    merged.sort(compareV2SessionListRowsByEffectiveActivity);
+    // A Session that two scope branches both hold stands in the page once.
+    const merged = [...new Map(rows.map(row => [row.id, row])).values()];
+    const sqlite = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "sqlite";
+    merged.sort((a, b) => compareV2SessionListRowsByEffectiveActivity(a, b, sqlite));
     return merged;
 }
 
-function compareV2SessionListRowsByEffectiveActivity(a: SessionListActivityRow, b: SessionListActivityRow): number {
+function compareV2SessionListRowsByEffectiveActivity(a: SessionListActivityRow, b: SessionListActivityRow, sqlite: boolean): number {
     const activityDiff = getV2SessionListEffectiveActivityAt(b).getTime() - getV2SessionListEffectiveActivityAt(a).getTime();
     if (activityDiff !== 0) {
         return activityDiff;
     }
-    return b.id.localeCompare(a.id);
+    // SQLite's cursor compares IDs using the BINARY collation (UTF-8 byte order).
+    return sqlite ? Buffer.compare(Buffer.from(b.id), Buffer.from(a.id)) : b.id.localeCompare(a.id);
 }
 
 const MISSING_ROLLBACK_TURN_COLUMN_PATTERN = /SessionTurn|rollbackState/i;

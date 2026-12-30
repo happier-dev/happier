@@ -1,7 +1,7 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { db } from '@/storage/db';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SessionAutoFollowPreferencesV1Schema, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SESSION_AUTO_FOLLOW_TRIGGERS_V1, type SessionAutoFollowPreferencesPatchV1, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SetSessionFollowRequestSchema, SetOtherAccountFollowRequestV1Schema, isOtherAccountFollowMutationSupportedV1,
     ReplaceSessionVoiceInclusionsRequestSchema, type SetSessionFollowRequest, type GetSessionFollowResponse } from '@happier-dev/protocol/sessions/follow/api';
 import { compareSessionFollowFrontierProgressV1, encodePersistedSessionFollowFrontierV1, isSessionFollowConsumptionWithinCurrentV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, parsePersistedSessionFollowFrontierV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -30,7 +30,7 @@ import { hasCanonicalFollowProviderInputAcceptanceInTx } from "./providerInputAc
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { matchesPersonalFollowOnceOccurrenceV1, parsePersistedPersonalFollowOnceV1, projectPersonalFollowCustodyV1, resolveAccountFollowVoiceSelectionV1, type PersonalFollowOnceOccurrenceV1, type PersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { FollowPolicyV1Schema, isFollowPolicyEqualV1, serializeFollowPolicyV1, resolveFollowDeliveryV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveSessionFollowOriginalOccurrenceKeyV1, projectExecutionRunFollowRequestWitnesses, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
@@ -50,6 +50,8 @@ import { parsePersistedPersonalRunFollowOnceV1, projectPersonalRunFollowCustodyV
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { scheduleSessionTurnFollowAlertInTx } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
+import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from '@/app/session/awareness/sessionManagerProjection';
 
 export type CurrentAccountVoiceExecutionRunAuthority = Readonly<{
     executionRunId: string;
@@ -452,6 +454,11 @@ export async function setOtherAccountFollow(input: Readonly<{
             sessionId: 'sessionId' in runFrontier.source ? runFrontier.source.sessionId : null,
             ...('machineId' in runFrontier.source ? { machineId: runFrontier.source.machineId } : {}),
             runId: runFrontier.source.runId }) : null;
+        const currentRunRequests = newlyArmed.length && runFrontier?.status === 'running'
+            ? projectExecutionRunFollowRequestWitnesses(runFrontier.attention) : [];
+        const baselineRunOriginal = currentRunRequests.length && runFrontier
+            ? { source: runFrontier.source, permissionRequests: currentRunRequests }
+            : runOccurrence?.original ?? null;
         const workflowRevision = input.source.kind === 'workflow_run' && (reseed || newlyArmed.length > 0)
             ? (await tx.automationRun.findUniqueOrThrow({ where: { id: input.source.runId }, select: { revision: true } })).revision : null;
         let notifyOnce = existing?.notifyOnce ?? null;
@@ -462,7 +469,7 @@ export async function setOtherAccountFollow(input: Readonly<{
                 if (retained) { intents.push(retained); continue; }
                 const baseline: PersonalRunFollowOnceBaselineV1 = { original: input.source.kind === 'workflow_run'
                     && workflowRevision !== null && workflowRevision > 0 ? { source: input.source, revision: workflowRevision }
-                    : runOccurrence?.original ?? null };
+                    : baselineRunOriginal };
                 if (intent.kind === 'output_ready') {
                     const output = runFrontier?.outputs?.find(output => isDeepStrictEqual(output.outputRef, intent.outputRef));
                     if (!output) return { ok: false, error: 'source_unavailable' };
@@ -598,19 +605,30 @@ export async function setAccountSessionFollow(input: Readonly<{
             if (preferences.once === null) notifyOnce = null;
             else {
                 const source = await tx.session.findUniqueOrThrow({
-                    where: { id: input.sessionId }, select: SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+                    where: { id: input.sessionId }, select: { ...SESSION_FINISHED_TURN_SELECT, ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT },
                 });
-                if (preferences.once.kind === 'turn_finished'
-                    && (!hasSessionTranscriptPublicationLiveFacts(source)
-                        || source.latestTurnId !== preferences.once.sourceTurnId || source.latestTurnStatus !== 'in_progress')) {
-                    return { ok: false, error: 'invalid_parameters' };
-                }
                 const armed: PersistedPersonalFollowOnceV1 = { v: 1, state: 'armed', once: preferences.once,
                     baseline: readCurrentSourceSessionFollowFrontier(source) };
-                // Retrying an unchanged intent does not move its needs-you baseline.
                 const previous = parsePersistedPersonalFollowOnceV1(existing?.notifyOnce);
-                notifyOnce = previous?.state === 'armed' && JSON.stringify(previous.once) === JSON.stringify(preferences.once)
-                    ? existing!.notifyOnce : JSON.stringify(armed);
+                const sameWish = previous !== null && isDeepStrictEqual(previous.once, preferences.once);
+                // Retrying an unchanged intent does not move its needs-you baseline.
+                notifyOnce = sameWish && previous.state === 'armed' ? existing!.notifyOnce : JSON.stringify(armed);
+                if (preferences.once.kind === 'turn_finished') {
+                    const { sourceTurnId } = preferences.once;
+                    const status = source.latestTurnStatus;
+                    const event = status === 'completed' ? 'ready' : status === 'failed' || status === 'cancelled' ? status : null;
+                    if (!hasSessionTranscriptPublicationLiveFacts(source) || source.latestTurnId !== sourceTurnId
+                        || (status !== 'in_progress' && event === null)) {
+                        return { ok: false, error: 'invalid_parameters' };
+                    }
+                    if (sameWish && previous.state === 'fulfilled') notifyOnce = existing!.notifyOnce;
+                    else if (event !== null && (event !== 'ready' || await readSessionFinishedTurnInTx(tx, source, Date.now()) === sourceTurnId)) {
+                        await scheduleSessionTurnFollowAlertInTx(tx, {
+                            sessionId: input.sessionId, targetAccountIds: [input.accountId],
+                            onceOccurrence: { event, turnId: sourceTurnId, agentStateVersion: source.agentStateVersion, transcriptSeq: source.seq },
+                        });
+                    }
+                }
             }
         }
         const includeInVoice = persistentMutation ? false : existing?.includeInVoice ?? false;
@@ -754,16 +772,38 @@ export async function acceptAccountSessionFollowOnceDeliveryInTx(tx: Tx, input: 
     return consumeAccountSessionFollowOnceInTx(tx, { ...input, accepted: true });
 }
 
-/** Existing explicit mark-read/settle clears accepted convenience attention only. */
-export async function clearFulfilledAccountSessionFollowOnceInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string;
-}>): Promise<boolean> {
-    const row = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: input }, select: { notifyOnce: true } });
-    if (parsePersistedPersonalFollowOnceV1(row?.notifyOnce)?.state !== 'fulfilled') return false;
-    const result = await tx.accountSessionFollow.updateMany({ where: { ...input, notifyOnce: row!.notifyOnce }, data: { notifyOnce: null } });
-    if (result.count !== 1) return false;
-    await markSessionFollowsChangedInTx(tx, input);
-    return true;
+/** Explicit mark-read clears only the fulfilled request it observed for each Session. */
+export async function clearFulfilledAccountSessionFollowOnceBatchInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    requests: readonly Readonly<{ sessionId: string; notifyOnce: string; shownSessionSeq?: number }>[];
+}>): Promise<ReadonlySet<string>> {
+    const { accountId } = input;
+    const fulfilled = input.requests.flatMap(({ sessionId, notifyOnce, shownSessionSeq }) => {
+        const stored = parsePersistedPersonalFollowOnceV1(notifyOnce);
+        if (stored?.state !== 'fulfilled') return [];
+        const { transcriptSeq } = stored.occurrence;
+        if (shownSessionSeq !== undefined && (transcriptSeq === undefined || transcriptSeq > shownSessionSeq)) return [];
+        return [{ sessionId, notifyOnce }];
+    });
+    const cleared = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: fulfilled, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const { count } = await tx.accountSessionFollow.updateMany({
+            where: { accountId, OR: [...chunk] },
+            data: { notifyOnce: null },
+        });
+        if (count === 0) continue;
+        if (count === chunk.length) {
+            for (const { sessionId } of chunk) cleared.add(sessionId);
+            continue;
+        }
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { accountId, sessionId: { in: chunk.map(item => item.sessionId) }, notifyOnce: null },
+            select: { sessionId: true },
+        });
+        for (const { sessionId } of rows) if (sessionId !== null) cleared.add(sessionId);
+    }
+    if (cleared.size > 0) await markSessionFollowsChangedInTx(tx, { accountId });
+    return cleared;
 }
 
 /** Atomically replaces one Home's durable Include in Voice membership. */
@@ -943,30 +983,34 @@ export async function getSessionAutoFollowPreferences(input: Readonly<{ accountI
 
 /** Updates default rules and creation policies without scanning or mutating existing Sessions. */
 export async function setSessionAutoFollowPreferences(input: Readonly<{
-    accountId: string; preferences: SessionAutoFollowPreferencesV1;
+    accountId: string; preferences: SessionAutoFollowPreferencesPatchV1;
 }>): Promise<AccountFollowResult<SessionAutoFollowPreferencesV1>> {
-    const parsed = SessionAutoFollowPreferencesV1Schema.safeParse(input.preferences);
-    if (!parsed.success) return { ok: false, error: "invalid_parameters" };
-    const preferences = parsed.data;
     return await inTx(async tx => {
-        await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true });
+        await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true, intent: 'serializing' });
         const account = await activeAccount(tx, input.accountId);
         if (!account) return { ok: false, error: "account_inactive" };
         const current = projectPreferences(account);
+        const preferences = input.preferences;
+        const next = {
+            assigned: preferences.assigned ?? current.assigned,
+            direct: preferences.direct ?? current.direct,
+            team: preferences.team ?? current.team,
+            group: preferences.group ?? current.group,
+        };
         const creation = await updateAccountFollowCreationPreferencesInTx(tx, { accountId: input.accountId, patch: {
             ...(preferences.managerPolicy ? { managerPolicy: preferences.managerPolicy } : {}),
             ...(preferences.runReportPolicy ? { runReportPolicy: preferences.runReportPolicy } : {}),
             ...(preferences.discussionReceivePolicy ? { discussionReceivePolicy: preferences.discussionReceivePolicy } : {}),
         } });
-        const relationshipsChanged = (['assigned', 'direct', 'team', 'group'] as const).some(key => current[key] !== preferences[key]);
+        const relationshipsChanged = SESSION_AUTO_FOLLOW_TRIGGERS_V1.some(key => current[key] !== next[key]);
         if (relationshipsChanged) {
             await tx.account.update({ where: { id: input.accountId }, data: {
-                sessionAutoFollowAssigned: preferences.assigned, sessionAutoFollowDirect: preferences.direct,
-                sessionAutoFollowTeam: preferences.team, sessionAutoFollowGroup: preferences.group,
+                sessionAutoFollowAssigned: next.assigned, sessionAutoFollowDirect: next.direct,
+                sessionAutoFollowTeam: next.team, sessionAutoFollowGroup: next.group,
             }, select: { id: true } });
         }
         if (relationshipsChanged || creation.changed) await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
-        return { ok: true, value: { ...preferences, ...creation.policies } };
+        return { ok: true, value: { ...next, ...creation.policies } };
     });
 }
 

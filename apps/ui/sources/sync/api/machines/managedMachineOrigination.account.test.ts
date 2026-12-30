@@ -2,13 +2,21 @@ import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
@@ -87,7 +95,7 @@ describe('Account managed creation through the app Action executor', () => {
             context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId,
                 ...(mode === 'ordinary' ? {} : { bypassApprovals: true }),
                 ...(mode === 'reviewed' || mode === 'reviewed-e2ee' || mode === 'reviewed-retention' ? {
-                    approvedActionReplay: { artifactId, origin: { surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
+                    approvedActionReplay: { artifactId, origin: { authority: 'present_user', surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
                     presentUserApproval: recordPresentUserApprovalV1({ actionId, input, requestId, artifactId,
                         requestSurface: 'ui', decidingAccountId: account.accountId }),
                 } : {}) },
@@ -362,4 +370,105 @@ describe('Account managed creation through the app Action executor', () => {
         }
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);
     });
+
+    it.each(['ready', 'keyless', 'missing-pq', 'different-signer', 'app-setup', 'checked-script', 'stale-script-secret', 'deleted-script-secret', 'unproven-preset'] as const)('checks the approving device and selected setup before renting an encrypted Cloud Computer (%s)', async readiness => {
+        const serverUrl = `https://encrypted-cloud-start-${readiness}.test`;
+        const homeId = `srv_encrypted_cloud_start_${readiness}`;
+        const accountId = 'owner';
+        const profile = await upsertAndActivateServer({ serverUrl });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        const recoverySecret = new Uint8Array(32).fill(47);
+        const token = createAccountTokenForTests(accountId, { currentAccount: true });
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, readiness === 'keyless'
+            ? { token } : { token, secret: encodeBase64(recoverySecret, 'base64url') });
+        const { projection: recipient } = await makeSignedAccountResourceRecipient({
+            homeId, accountId, recoverySecret, pqSigningSeed: deriveAccountSigningSeedV2(readiness === 'different-signer'
+                ? new Uint8Array(32).fill(48) : recoverySecret),
+        });
+        const projection = readiness === 'missing-pq' ? undefined : recipient;
+        const currentness = createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret });
+        const selection = { kind: 'preset' as const, homeId, id: 'private-cloud-preset', revision: 1 };
+        const classicalPublicKey = deriveBoxPublicKeyFromSeed(recoverySecret);
+        const scriptSecret = { ref: 'happier:shared-secret:v1:setup-login', revision: 1 };
+        const encryption = await createEncryptionFromAuthCredentials({ token, secret: encodeBase64(recoverySecret, 'base64url') });
+        const presetContent = await sealManagedMachinePresetContentV1({
+            mode: 'e2ee', presetId: selection.id, homeId,
+            // Without the Account's own seal, whoever knows its public key could have made this content.
+            actor: readiness === 'unproven-preset' || readiness === 'different-signer' ? null : { accountId,
+                readXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey(),
+                sealOwnDataKey: async dataKey => encodeBase64(await encryption.sealOwnResourceDataKey(dataKey,
+                    { custody: 'content-root', purpose: 'machine-preset' })) },
+            randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+            content: { v: 1, name: 'Private cloud preset', funding: { kind: 'home', size: 'small' },
+                setup: readiness === 'app-setup'
+                    ? { items: [{ kind: 'app', definition: { name: 'Web app', project: { kind: 'create' },
+                        definition: { from: 'compose', document: 'services: {}', profiles: [], services: [] }, bindings: [] } }] }
+                    : readiness === 'checked-script' ? { scripts: [{ body: 'echo ready', affects: 'none',
+                        check: { executable: 'test', args: ['-f', '/prepared'], unsatisfiedExitCodes: [1], requiredFacts: [{ kind: 'administrator' }] } }] }
+                    : (readiness === 'stale-script-secret' || readiness === 'deleted-script-secret') ? { scripts: [{ body: 'test -n "$SETUP_LOGIN"' }],
+                        secretRefs: { v: 1, bindings: { SETUP_LOGIN: scriptSecret } } }
+                    : { scripts: [{ body: 'echo ready' }] } },
+            recipientCensus: [{ account: { kind: 'account', accountId, name: 'Owner', firstName: 'Owner',
+                lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(classicalPublicKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classicalPublicKey) }, envelopeStatus: 'missing',
+            ...recipient }],
+        });
+        const preset = { id: selection.id, revision: selection.revision, homeId, owner: { kind: 'account', accountId },
+            contentEncryptionMode: 'e2ee', ...presetContent };
+        const machine = ManagedMachineV1Schema.parse({
+            id: 'funded-private-cloud', homeId, custodianAccountId: accountId, allocation: 'unsubmitted', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, homeCreation: {},
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            preset: { id: selection.id, revision: selection.revision, contentEncryptionMode: 'e2ee' },
+        });
+        const admissions: unknown[] = [];
+        const requestedSecrets: URLSearchParams[] = [];
+        setRuntimeFetch(async (url, init) => {
+            const { pathname: path, search } = new URL(String(url));
+            if (path + search === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json({ ...currentness, ...projection });
+            if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return Response.json(currentness);
+            if (path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset });
+            if (path === '/v1/account/saved-secrets/resources/materials') {
+                requestedSecrets.push(new URLSearchParams(search));
+                if (readiness === 'deleted-script-secret') return Response.json({ resources: [] });
+                return Response.json({ resources: [{ resourceId: 'setup-login', encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Setup login', kind: 'password', value: 'rotated' } },
+                    entry: { ref: scriptSecret.ref, source: 'shared_resource', relationship: 'owner', name: 'Setup login', kind: 'password',
+                        revision: 2, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+            }
+            if (path === '/v1/machines/managed/controller/admit') {
+                admissions.push(JSON.parse(String(init?.body)));
+                return Response.json({ machine, presetContent, replayed: false });
+            }
+            throw new Error(`Unexpected HTTP effect: ${path}`);
+        });
+        onTestFinished(resetRuntimeFetch);
+        const account = await captureLazyActionAccountContext(profile.id);
+        onTestFinished(() => account.dispose());
+        const input = ManagedAcquireInputV1Schema.parse({ selection, homeFunding: { kind: 'home', size: 'small' } });
+        const result = await executeManagedMachineNativeAction({
+            account, actionId: 'machines.managed.acquire', input,
+            context: { surface: 'ui', authority: 'present_user', actionRequestId: 'cloud-start',
+                managedPresetOrigin: { homeId, id: selection.id, revision: selection.revision, homeCreates: true } },
+        });
+        if (readiness === 'ready') {
+            expect(result).toEqual({ ok: true, result: { managedId: machine.id } });
+            expect(admissions).toEqual([expect.objectContaining({ input })]);
+        } else {
+            const setupFailure = { 'app-setup': 'machine_setup_app_preparation_unavailable',
+                'checked-script': 'machine_setup_script_check_unsupported', 'stale-script-secret': 'saved_secret_unavailable',
+                'deleted-script-secret': 'saved_secret_unavailable', 'unproven-preset': 'saved_content_authorship_required' } as const;
+            const details = { 'stale-script-secret': { name: 'SETUP_LOGIN', reason: 'unavailable' },
+                'deleted-script-secret': { name: 'SETUP_LOGIN', reason: 'unavailable' },
+                'unproven-preset': { savedContentKind: 'preset' } } as const;
+            expect(result).toMatchObject({ ok: false, errorCode: readiness in setupFailure
+                ? setupFailure[readiness as keyof typeof setupFailure] : 'recipient_key_unavailable',
+            ...(readiness in details ? { details: details[readiness as keyof typeof details] } : {}) });
+            expect(admissions).toEqual([]);
+        }
+        expect(requestedSecrets.map(query => [query.get('resourceId'), query.get('expectedRevision')]))
+            .toEqual(readiness === 'stale-script-secret' || readiness === 'deleted-script-secret' ? [['setup-login', '1']] : []);
+    });
+
 });

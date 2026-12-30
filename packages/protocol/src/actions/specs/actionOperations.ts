@@ -109,6 +109,7 @@ export const ProjectExecutionOutputSelectionReceiptV1Schema = lazyZodSchema(() =
 export type ProjectExecutionOutputSelectionReceiptV1 = z.infer<typeof ProjectExecutionOutputSelectionReceiptV1Schema>;
 export const ProjectExecutionOutputCopyResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['copied', 'bytes']), output: TerminalStreamReadOkResponseSchema,
+  followingPages: z.optional(z.array(TerminalStreamReadOkResponseSchema)),
   selection: z.optional(ProjectExecutionOutputSelectionReceiptV1Schema),
 }));
 export const ActionOperationActionInputSchemasV1 = {
@@ -170,8 +171,9 @@ const inputFields = {
   'action.operations.get': [...operationFields,
     { path: 'environmentId', title: 'Deployment Environment', widget: 'text' },
     { path: 'waitForTerminal', title: 'Wait for completion', widget: 'boolean' },
-    { path: 'includeSetupReview', title: 'Include setup review', widget: 'boolean' },
-    { path: 'refreshSetupReview', title: 'Refresh setup review', widget: 'boolean' }],
+    // The App's setup window sends these; a form shows them only when they are already there.
+    { path: 'includeSetupReview', title: 'Include setup review', widget: 'boolean', visibleWhen: { op: 'truthy', path: 'includeSetupReview' } },
+    { path: 'refreshSetupReview', title: 'Refresh setup review', widget: 'boolean', visibleWhen: { op: 'truthy', path: 'refreshSetupReview' } }],
   'action.operations.cancel': operationFields,
   'action.operations.task.respond': [...operationFields,
     { path: 'taskId', title: 'Task id', widget: 'text', required: true },

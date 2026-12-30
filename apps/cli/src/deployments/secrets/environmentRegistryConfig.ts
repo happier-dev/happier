@@ -18,6 +18,10 @@ function invalid(): never {
     throw new PluginError({ code: 'invalid_request', message: 'Registry credential configuration is invalid' });
 }
 
+function invalidSecret(): never {
+    throw new PluginError({ code: 'deployment_registry_secret_invalid', message: 'This saved secret is not in a usable registry sign-in format' });
+}
+
 type RegistryCredential = Readonly<{
     registryOrigin: string;
     credential: string;
@@ -49,9 +53,17 @@ export function createEnvironmentRegistryConfigForHost(input: Readonly<{ baseDir
         let decoded: unknown;
         try {
             decoded = JSON.parse(registry.credential);
-        } catch { return invalid(); }
+        } catch {
+            const text = registry.credential.trim();
+            const separator = text.indexOf(':');
+            if (text.startsWith('{') || separator < 0) return invalidSecret();
+            const username = text.slice(0, separator).trim();
+            const password = text.slice(separator + 1).trim();
+            if (!username || !password) return invalidSecret();
+            decoded = { username, password };
+        }
         const parsed = credentialSchema.safeParse(decoded);
-        if (!parsed.success) return invalid();
+        if (!parsed.success) return invalidSecret();
         const credential = parsed.data;
         redactionValues.push(registry.credential);
         let auth: Readonly<{ auth: string } | { identitytoken: string } | { registrytoken: string }>;
@@ -62,7 +74,7 @@ export function createEnvironmentRegistryConfigForHost(input: Readonly<{ baseDir
         } else if ('auth' in credential) {
             const bytes = Buffer.from(credential.auth, 'base64');
             try {
-                if (bytes.toString('base64') !== credential.auth || !bytes.includes(0x3a)) return invalid();
+                if (bytes.toString('base64') !== credential.auth || !bytes.includes(0x3a)) return invalidSecret();
                 auth = { auth: credential.auth };
                 const combined = bytes.toString('utf8');
                 const separator = combined.indexOf(':');

@@ -144,7 +144,6 @@ export function useSessionListSpaceChrome(
     fixedShow: controller.fixedShow,
     kinds: selectableKinds,
     updateFilters: controller.updateFilters,
-    removeAuthoritativelyDeletedSelections: controller.removeAuthoritativelyDeletedSelections,
     setIncludeInactive: controller.setIncludeInactive,
     setSource: controller.setSource,
     resetFilters: controller.resetFilters,

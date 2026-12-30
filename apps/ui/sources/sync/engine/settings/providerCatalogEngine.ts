@@ -1,9 +1,11 @@
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readProviderCatalog } from '@/sync/api/account/apiProviderCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { accountCatalogSettingsSourceChanged, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyProviderCatalogSnapshot, beginProviderCatalogLoad, getProviderCatalogSnapshot,
     type ProviderCatalogCryptoAdmission } from '@/sync/store/settings/providerCatalogSnapshot';
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
@@ -38,8 +40,10 @@ const loader = createScopedSnapshotLoader<Target>({
     // Advisory wakes schedule a read without withdrawing the admitted snapshot.
     invalidateServer: () => undefined,
     invalidateTarget: ({ scope }, reason) => beginProviderCatalogLoad(scope, reason !== 'reload'),
-    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
-        || event.entityIds.includes(PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1),
+    matchesWake: event => event.entityIds === undefined
+        ? homeAccountChangeAffectsPrivateAccountRows(event)
+        : accountCatalogSettingsSourceChanged(event, PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1)
+            || event.entityIds.includes(PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1),
     // This client's own write echoes back; its acknowledged receipt already holds that revision.
     prepareWake: (event, { scope }) => !homeAccountChangeRowsAlreadyHeld(event,
         id => id === PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, () => numericRevision(getProviderCatalogSnapshot(scope)?.revision)),

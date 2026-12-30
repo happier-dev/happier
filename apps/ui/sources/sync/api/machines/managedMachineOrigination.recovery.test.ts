@@ -5,7 +5,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
-import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAvailabilityIntentReadActionOutputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -15,9 +15,12 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
-import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { replacePluginAccountAvailabilityProjection, retirePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { standardCleanup } from '@/dev/testkit';
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-vercel/src/manifest';
+
+import { PLUGIN as AGENT37_PLUGIN } from '../../../../../../packages/plugins/machine-agent37/src/manifest';
+import { createHistoricalAgent37Machine, fakeAgent37PackageAssetArchive } from '../../../../../../packages/plugins/machine-agent37/src/machine/retainedProvisioner.testkit';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -27,6 +30,8 @@ afterEach(standardCleanup);
 
 it.each([
     { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: false },
+    { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: false, removedProvider: 'confirmed-absent' },
+    { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: false, removedProvider: 'bound' },
     { actionId: 'machines.managed.inspect', mode: 'e2ee', pendingPower: false },
     { actionId: 'machines.managed.inspect', mode: 'plain', pendingPower: true },
     { actionId: 'machines.managed.inspect', mode: 'e2ee', pendingPower: true },
@@ -34,10 +39,12 @@ it.each([
     { actionId: 'machines.managed.bootstrap.retry', mode: 'e2ee', pendingPower: false },
     { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true },
     { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true, pressedInUpdates: true },
+    { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true, historicalAgent37: true },
 ] as const)(
-    'resumes $mode Account $actionId against Home retained identity with no allocation or Machine operation (pending power: $pendingPower, retained guest: $retainedGuest)', async scenario => {
+    'resumes $mode Account $actionId against Home retained identity with no allocation or Machine operation (pending power: $pendingPower, retained guest: $retainedGuest, November Agent37: $historicalAgent37, removed provider: $removedProvider)', async scenario => {
     const { actionId, mode, pendingPower } = scenario;
     const retainedGuest = 'retainedGuest' in scenario;
+    const removedProvider = 'removedProvider' in scenario ? scenario.removedProvider : undefined;
     const { Modal } = await import('@/modal');
     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
     onTestFinished(() => confirm.mockRestore());
@@ -64,23 +71,28 @@ it.each([
     homes.answer(serverId, '/v1/account/encryption/currentness', {
         body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
     });
-    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const historical = 'historicalAgent37' in scenario ? createHistoricalAgent37Machine(homeId, accountId) : undefined;
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(historical ? AGENT37_PLUGIN.manifest : PLUGIN_MANIFEST);
     const [provisioner] = manifest.contributes.machineProvisioners;
-    if (!provisioner) throw new Error('Missing Vercel provisioner fixture');
+    if (!provisioner) throw new Error('Missing selected provisioner fixture');
     const provider = { pluginId: manifest.id, localId: provisioner.id };
     const selectedAccount = { service: { pluginId: provider.pluginId, localId: 'vercel-account' }, accountId: 'selected' };
-    const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {}, credentials: [{
+    const launch = historical?.launch ?? { provider, schemaVersion: 1, name: 'Retained', choices: {}, credentials: [{
         purpose: { consumer: provider, purpose: 'cloud-api' }, account: selectedAccount,
     }] };
-    let machine = ManagedMachineV1Schema.parse({ id: 'retained', homeId, custodianAccountId: accountId,
+    let machine = ManagedMachineV1Schema.parse({ id: historical?.id ?? 'retained', homeId, custodianAccountId: accountId,
         enrollmentAccountId: accountId, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, launch,
-        allocation: 'bound', creationState: 'active', desired: pendingPower ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 2,
+        allocation: removedProvider ?? 'bound', creationState: 'active', desired: pendingPower ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 2,
         ...(retainedGuest ? { enrolledMachineId: 'joined', bootstrapInstalled: true } : {}),
         ...(pendingPower ? { submittedNativeEffect: { intent: 'stop', requestId: 'original-power', intentRevision: 1 } } : {}),
-        resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
+        ...(removedProvider === 'confirmed-absent' ? {} : {
+            resource: historical?.resource ?? { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
+        }),
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
-            retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        ...(removedProvider ? {} : { reviewedFacts: historical?.reviewedFacts ?? {
+            launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
+            retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } }),
     });
     onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
         packageName: '@fixture/compute', displayName: 'Cloud', normalizedManifest: manifest,
@@ -92,7 +104,7 @@ it.each([
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             paths.push(path);
-            if (path.endsWith('/actions/get')) return Response.json({ ...machine,
+            if (path.endsWith('/actions/get')) return Response.json(removedProvider ? machine : { ...machine,
                 resource: { ...machine.resource, value: { id: 'stale-public' } } });
             if (path.endsWith('/controller/context')) {
                 expect(await new Response(init?.body).json()).toEqual({ homeId, managedId: machine.id, expectedIntentRevision: 2 });
@@ -129,7 +141,17 @@ it.each([
     const account = await captureLazyActionAccountContext(serverId);
     onTestFinished(() => account.dispose());
     replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
-        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        snapshot: { availabilityCursor: 1, intentReads: historical ? [{ pluginId: manifest.id,
+            response: PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+                availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+                intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'enabled',
+                    writableCollections: [], revision: 'agent37-intent' },
+                release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                    normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+                    packageAssetArchive: fakeAgent37PackageAssetArchive(manifest) },
+                uiArtifacts: [], packageAssets: [],
+            }) }] : [], materializations: [], snapshots: [] } });
+    if (removedProvider) retirePluginAccountAvailabilityProjection([provider.pluginId]);
     const input = { homeId, managedId: machine.id,
         ...(actionId === 'machines.managed.bootstrap.retry' ? { expectedIntentRevision: 2 } : {}) };
     const base: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionRequestId: 'new-recovery-review',
@@ -151,12 +173,15 @@ it.each([
             if (!role) throw new Error('Expected declared role');
             roles.push(role);
             if (role === 'inspect') {
-                expect(body.input).toMatchObject({ resource: { id: 'same-native' } });
+                expect(body.input).toMatchObject({ resource: machine.resource!.value });
                 return { ok: true, result: { observedAt: 2, availability: 'present', power: pendingPower ? 'stopped' : 'running', storage: 'retained' } };
             }
-            if (role === 'bootstrap') return { ok: true, result: { kind: 'native',
-                ...(retainedGuest ? { guestHome: { homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier', daemonStartup: 'native-process' } } : {}),
-                transport: { contributionRef: provider, schemaVersion: 1 } } };
+            if (role === 'bootstrap') {
+                expect(body.input).toMatchObject({ resource: machine.resource!.value });
+                return { ok: true, result: { kind: 'native',
+                    ...(retainedGuest ? { guestHome: { homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier', daemonStartup: 'native-process' } } : {}),
+                    transport: { contributionRef: provider, schemaVersion: 1 } } };
+            }
             if (role !== 'exec' || !body.input || typeof body.input !== 'object' || !('argv' in body.input)
                 || !Array.isArray(body.input.argv) || typeof body.input.argv[2] !== 'string') {
                 throw new Error(`Unexpected native role ${role}`);
@@ -212,6 +237,14 @@ it.each([
     }
     const result = await executeManagedMachineNativeAction({ account, actionId, input, context,
         installNativePayload: async () => { installed++; return { binaryPath: '/guest/happier', installedVersion: '1.0.0' }; } });
+    if (removedProvider) {
+        expect(result).toMatchObject(removedProvider === 'confirmed-absent'
+            ? { ok: true, result: { machine: { id: machine.id, allocation: 'confirmed-absent' } } }
+            : { ok: false, errorCode: 'provider_unavailable' });
+        expect(roles).toEqual([]);
+        expect(paths.filter(path => path.includes('/controller/')).map(path => path.split('/').at(-1))).toEqual(['context']);
+        return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject(actionId === 'machines.managed.inspect'
         ? { ok: true, result: { machine: { id: machine.id, observation: { power: pendingPower ? 'stopped' : 'running' } } } }
         : { ok: true, result: { managedId: machine.id } });

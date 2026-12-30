@@ -1,17 +1,19 @@
-// Round 6 home, on the round 4 shell. The hero and its logo variants, the downloads and the parts round 5 owned that stay: the diagram, the shelf, the grid. Chapters: chapters.js.
+// Home: the hero and its logo variants, the downloads and the closing dusk. What stands between them is home/ (its scenes) and
+// engines/home-tree.js (the map).
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
-import { createStoreData } from '../storeData.js';
 import { selectPromotedRelease } from '../releasePromotion.mjs';
-import { armPage, paintNear } from '../engines/chapters.js'; // renders the page first, so everything below finds its elements
 import { createField } from '../engines/field.js';
-import { CALM, calmLevel, fieldOptions, skyOptions } from '../engines/calm.js';
+import { fieldOptions, skyOptions } from '../engines/calm.js';
 import { createStage, STYLES } from '../engines/stage.js';
 import { createSky } from '../engines/moods.js';
 import { paintDotIcon, DOT_ICONS, markDots, paintMark } from '../engines/doticon.js';
 import { createMarks } from '../engines/marks.js';
+import { MARKS } from '../engines/marks-r11.js';
 import { createIntro } from '../engines/intro.js';
-import { armStepMorphs } from '../engines/stepmorph.js';
-import { armStepRail } from '../engines/step-rail.js';
+import { mountHomeTree } from '../engines/home-tree.js';
+import { armLook, armRise, paintFigs, resetLook } from '../engines/figures.js';
+import { castReady } from '../engines/plate-art.js';
+import { mountScenes } from '../home/mount.js';
 import * as DL_SRC from '../engines/downloads.js';
 import { FEATURES as FEATURE_PAGES, featureHref } from '../engines/features-index.js';
 import { ALPHA_MODE, alphaCtaHTML } from '../engines/alpha-shim.js';
@@ -32,7 +34,6 @@ const HERO_MATERIAL = new URLSearchParams(location.search).get('material') || 'g
 const HERO_FRAME = new URLSearchParams(location.search).get('frame') || 'session-view.hero';
 const CAPTURE_BASE = '/r11/real/'; // two product lanes keep adding files there, so this round references them rather than copying
 const WINDOW = [318 / 2880, 222 / 1800, 2244 / 2880, 1400 / 1800]; // the app window inside every desktop capture, title bar included
-const inWindow = (x, y, w, h) => [WINDOW[0] + x * WINDOW[2], WINDOW[1] + y * WINDOW[3], w * WINDOW[2], h * WINDOW[3]]; // a crop as shares of the app window
 // WebP at the capture's full 2880 x 1800, alpha kept: the glass-strong window is 112 KB (dark) and 104 KB (light) against
 // 345 and 336 KB as PNG. glass-manifest.json still names the PNG masters, so the radius lookup asks for that name.
 const MATERIAL_FILE = {
@@ -44,11 +45,6 @@ const GLASS_SESSION = 'session-view.hero.glass-strong', GLASS_LIST = 'sessions-l
 const CAPTURES = {
   hero: { file: (t) => MATERIAL_FILE[HERO_MATERIAL](t), w: 2880, h: 1800, crop: WINDOW, show: 1, alpha: true },
   heroPhone: { stem: 'session-view.phone-phone' }, // the same session on the phone in front of the window: phone.js's device around the full screen
-};
-// Every other picture on the page, one line each, so swapping a capture touches only this table. `real` is the file stem
-// before -dark / -light; a *.glass* stem is translucent and gets the page's blur and veil (see .shot[data-glass]).
-const SHOTS = {
-  ownHomes:      { real: 'relay-settings.hero', crop: inWindow(0.12, 0, 0.76, 0.44) },
 };
 const capSrc = (c, t) => c.src || CAPTURE_BASE + c.file(t);
 // A glass file that has not landed falls back to the transparent capture rather than leaving a hole.
@@ -71,7 +67,7 @@ function scaleGlassRadius() { document.documentElement.style.setProperty('--win-
 
 mountNav('home');
 mountFooter();
-{ const cta = document.querySelector('.nav__cta'); cta.setAttribute('data-dl-open', 'all'); cta.setAttribute('aria-haspopup', 'menu'); cta.setAttribute('aria-expanded', 'false'); } // Download stays one press away at any depth: the menu opens under the pill
+if (!ALPHA_MODE) { const cta = document.querySelector('.nav__cta'); cta.setAttribute('data-dl-open', 'all'); cta.setAttribute('aria-haspopup', 'menu'); cta.setAttribute('aria-expanded', 'false'); } // Download stays one press away at any depth: the menu opens under the pill. During the alpha the pill opens the sign-up dialog, which owns the focus.
 const root = document.documentElement;
 const theme = () => (isDark() ? 'dark' : 'light');
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -164,7 +160,7 @@ const dusk = createStage($('#duskStage'), { ...PLANET(), geo: low, comp: 'horizo
 const INTRO_Q = new URLSearchParams(location.search);
 // While it runs, it owns the planet's pose and the words' fade; paintHero asks it first.
 const introOpts = () => ({ text: `${HEADS[headMode].phrases[0].lead}|${HEADS[headMode].phrases[0].vary}`, line: Math.min(2, Math.max(0, (parseInt(INTRO_Q.get('line'), 10) || 1) - 1)), via: INTRO_Q.get('via') === 'mark' ? 'mark' : 'direct', style: ['type', 'digits'].includes(INTRO_Q.get('introstyle')) ? INTRO_Q.get('introstyle') : 'overlay', tail: INTRO_Q.get('introtail') === 'carry' ? 'carry' : 'none', keep: headMode === 'era' });
-const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('#fresh'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('#fresh'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
+const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('.eyebrow'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('.eyebrow'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
 // A return from the Discord join (?alpha=) opens straight on its result, never behind the first-visit intro.
 if (INTRO_Q.get('intro') === '1' || (INTRO_Q.get('intro') !== '0' && !INTRO_Q.has('alpha') && !reduced() && !sessionStorage.getItem('happier-r11-intro-seen'))) {
   root.dataset.intro = 'pending';
@@ -427,12 +423,12 @@ h1.addEventListener('pointerenter', () => { headHold = true; }); h1.addEventList
 heroCopy.addEventListener('focusin', () => { headHold = true; }); heroCopy.addEventListener('focusout', () => { headHold = false; });
 setInterval(() => { if (HEADS[headMode].still || headHold || document.hidden || !motionOn() || swapping || intro?.active || intro?.pending || scrollY > innerHeight * 0.3) return; ai = (ai + 1) % HEADS[headMode].phrases.length; swapTo(phrase()); }, 3200);
 
-// ── Provider marks: the real logos (the page's own #m-* symbols) in dots, on slots that never touch the copy ───────────
-// The dome draws the Agents that have a symbol in the page's sprite (SLOT_ORDER below); the rest are headline phrases only.
-const MARK_ITEMS = AGENTS.flatMap((n) => { const id = AGENT_IDS[n], sym = document.getElementById('m-' + id); return sym ? [{ id, name: n, viewBox: sym.getAttribute('viewBox'), markup: sym.innerHTML }] : []; });
-marks = createMarks($('#world'), { items: MARK_ITEMS, theme: theme(), motion: motionOn() });
+// ── Provider marks: the real logos (engines/marks-r11.js) in dots, on slots that never touch the copy ───────────
 // Which mark sits where: stable and hand-ordered, so the best-known marks land nearest the words on every width.
 const SLOT_ORDER = ['claude', 'codex', 'opencode', 'antigravity', 'cursor', 'copilot', 'pi', 'kimi', 'qwen', 'grok', 'kiro', 'auggie', 'kilo'];
+// The dome draws these Agents; the rest are headline phrases only.
+const MARK_ITEMS = AGENTS.flatMap((n) => { const id = AGENT_IDS[n]; return SLOT_ORDER.includes(id) ? [{ id, name: n, viewBox: MARKS[id].viewBox, markup: MARKS[id].markup }] : []; });
+marks = createMarks($('#world'), { items: MARK_ITEMS, theme: theme(), motion: motionOn() });
 const jitter = (i, k) => (((i * 2654435761 + k * 40503) >>> 0) % 1000) / 1000 - 0.5;
 // r5's placement: flanks and across the planet's cap. Kept as ?logos=over.
 function slotsOver() {
@@ -629,8 +625,8 @@ function paintIcons() {
   document.querySelectorAll('canvas[data-dot-icon]').forEach((c) => paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size: +(c.dataset.size || 56), theme: theme(), pitch: +(c.dataset.pitch || (+(c.dataset.size || 56) < 40 ? 1.9 : 2.5)), depth: +(c.dataset.size || 56) < 40 ? 0.9 : 2, accent: c.dataset.accent ? +c.dataset.accent : 0 }));
 }
 
-// ── Downloads: one lead for this visitor, the rest quieter, the command as a line. URLs and platforms: downloads.js ─────────
-const { DESKTOP_PLATFORMS, DESKTOP_RELEASES_PAGE, LINUX_APPIMAGE_REQUIREMENTS_URL, APP_STORE_URL, ANDROID_PLAY_URL, ANDROID_APK_URL, WEB_APP_URL, INSTALL_COMMAND_UNIX, INSTALL_COMMAND_WINDOWS, DOWNLOAD_TOTAL, fetchDownloadTotal, detectPlatform, readArchitecture } = DL_SRC;
+// ── Downloads: one lead for this visitor, the rest quieter. The command line lives on /download. URLs and platforms: downloads.js ─────────
+const { DESKTOP_PLATFORMS, DESKTOP_RELEASES_PAGE, LINUX_APPIMAGE_REQUIREMENTS_URL, APP_STORE_URL, ANDROID_PLAY_URL, ANDROID_APK_URL, WEB_APP_URL, DOWNLOAD_TOTAL, fetchDownloadTotal, detectPlatform, readArchitecture } = DL_SRC;
 const BRAND = {
   apple: { viewBox: '0 0 24 24', markup: '<path d="M17.0473 12.7227C17.0763 15.8597 19.8 16.9047 19.83 16.917C19.807 16.9897 19.402 18.405 18.387 19.866C17.508 21.131 16.598 22.391 15.165 22.416C13.756 22.441 13.302 21.586 11.692 21.586C10.082 21.586 9.578 22.391 8.244 22.441C6.86 22.491 5.808 21.067 4.92 19.807C3.106 17.228 1.72 12.515 3.582 9.337C4.506 7.755 6.161 6.752 7.957 6.727C9.317 6.702 10.601 7.62 11.432 7.62C12.262 7.62 13.821 6.517 15.461 6.682C16.149 6.71 18.078 6.961 19.317 8.79C19.217 8.852 17.022 10.118 17.047 12.7227M14.39 4.95C15.123 4.064 15.617 2.83 15.482 1.6C14.434 1.642 13.166 2.297 12.408 3.182C11.728 3.967 11.134 5.221 11.293 6.427C12.46 6.518 13.656 5.836 14.39 4.95"/>' },
   android: { viewBox: '0 0 24 24', markup: '<path d="M6.8 8.2h10.4a.6.6 0 0 1 .6.6v7.4a1.4 1.4 0 0 1-1.4 1.4H7.6a1.4 1.4 0 0 1-1.4-1.4V8.8a.6.6 0 0 1 .6-.6Z"/><rect x="3" y="8.6" width="2.3" height="6.6" rx="1.15"/><rect x="18.7" y="8.6" width="2.3" height="6.6" rx="1.15"/><rect x="8" y="17.8" width="2.3" height="4.4" rx="1.15"/><rect x="13.7" y="17.8" width="2.3" height="4.4" rx="1.15"/><path d="M8.4 7.1a4.2 4.2 0 0 1 7.2 0" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.6" cy="5.4" r="0.62"/><circle cx="14.4" cy="5.4" r="0.62"/><path d="M8.5 3 7.8 1.9M15.5 3l.7-1.1" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round"/>' },
@@ -639,7 +635,6 @@ const BRAND = {
 };
 const CHEV = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const ARROW = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
 const platform = detectPlatform(), handheld = ['ios', 'ipados', 'android'].includes(platform);
 const isMobileStore = { ios: 'app-store', ipados: 'app-store', android: 'google-play' }[platform];
 let arch = 'unknown';
@@ -667,11 +662,9 @@ function ctaHTML(place) {
   const store = `<div class="dlb${isMobileStore === 'app-store' ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
   const play = `<div class="dlb${isMobileStore === 'google-play' ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
   const web = `<a class="dla__web" href="${WEB_APP_URL}" target="_blank" rel="noopener">Web app ${ARROW}</a>`;
-  const cmd = platform === 'windows' ? INSTALL_COMMAND_WINDOWS : INSTALL_COMMAND_UNIX;
-  // A phone needs its store; the desktop builds are a line away in #apps, and the command is for the computer that runs the agents.
+  // A phone needs its store; the desktop builds are a line away in #apps.
   const row = handheld ? (platform === 'android' ? play : store) + web + `<a class="dla__web" href="#apps">All downloads ${ARROW}</a>` : desktop + store + play + web;
-  return `<div class="dla"><div class="dla__row">${row}</div>
-    <div class="dla__foot"><span class="dla__cli">${handheld ? '<em>On your computer</em>' : ''}<b>$</b><span>${esc(cmd)}</span><button type="button" data-copy="${esc(cmd)}" aria-label="Copy the install command">${COPY_ICON}<span class="label">Copy</span></button></span>${place === 'hero' ? `<span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span>` : ''}</div></div>`;
+  return `<div class="dla"><div class="dla__row">${row}</div>${place === 'hero' ? `<div class="dla__foot"><span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span></div>` : ''}</div>`;
 }
 const NAV_ROWS = () => `<a role="menuitem" href="${APP_STORE_URL}" target="_blank" rel="noopener"><b>App Store</b><small>iPhone and iPad</small></a><a role="menuitem" href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener"><b>Google Play</b><small>Android</small></a><a role="menuitem" href="${ANDROID_APK_URL}"><b>Android APK</b><small>Direct download</small></a><a role="menuitem" href="${WEB_APP_URL}" target="_blank" rel="noopener"><b>Web app</b><small>cloud.happier.dev</small></a>`;
 const menu = document.createElement('div'); menu.className = 'dlmenu glass'; menu.hidden = true; menu.setAttribute('role', 'menu'); document.body.appendChild(menu);
@@ -705,14 +698,6 @@ addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const items = [...menu.querySelectorAll('a')], i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
 });
 addEventListener('scroll', () => closeMenu(false), { passive: true }); addEventListener('resize', () => closeMenu(false));
-// ── Install: the command for this visitor's system, the others one press away ────────────────────────────────────────
-{
-  const box = $('#oscmd'), cmdEl = $('#osCmd'), copy = $('#osCopy');
-  const CMD = { mac: INSTALL_COMMAND_UNIX, linux: INSTALL_COMMAND_UNIX, windows: INSTALL_COMMAND_WINDOWS };
-  const pick = (os) => { box.querySelectorAll('[data-os]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.os === os))); cmdEl.textContent = CMD[os]; copy.setAttribute('data-copy', CMD[os]); };
-  box.addEventListener('click', (e) => { const b = e.target.closest('[data-os]'); if (b) pick(b.dataset.os); });
-  pick(CMD[platform] ? platform : 'mac'); // a phone or an unknown system sees macOS, the most common computer here
-}
 const paintCtas = () => { document.querySelectorAll('[data-dl]').forEach((el) => { el.innerHTML = ctaHTML(el.dataset.dl); armCopy(el); }); paintMarkIcons(); };
 function paintMarkIcons() {
   document.querySelectorAll('canvas[data-mark]').forEach(async (c) => {
@@ -726,142 +711,10 @@ function paintMarkIcons() {
 paintCtas(); stage.set({ relayout: true }); layoutHero(); queueSlots();
 readArchitecture().then((a) => { if (a !== arch) { arch = a; paintCtas(); stage.set({ relayout: true }); layoutHero(); queueSlots(); } });
 
-// ── Round 5's own pictures that remain: Own the stack ─────────────────────────────────────────────────────────────────
-function paintReals() {
-  document.querySelectorAll('[data-shot]').forEach((el) => {
-    const c = SHOTS[el.dataset.shot]; setCrop(el, c);
-    const img = el.querySelector('img'); const src = `${CAPTURE_BASE}${c.real}-${theme()}.webp`;
-    if (img.getAttribute('src') !== src) img.src = src;
-  });
-}
-paintReals();
-
-// ── Get the apps: every URL from apps/website/src/data/downloads.ts ─────────────────────────────────────────────────
-const DL = [
-  ...DESKTOP_PLATFORMS.map((p) => [p.label === 'macOS' ? 'apple' : p.label === 'Windows' ? 'windows' : 'monitor', p.label, p.sublabel, p.href]),
-  ['apple', 'iOS', 'App Store', APP_STORE_URL], ['android', 'Android', 'Google Play', ANDROID_PLAY_URL], ['android', 'Android', 'APK', ANDROID_APK_URL],
-  ['monitor', 'Web', 'cloud.happier.dev', WEB_APP_URL], ['term', 'CLI', 'macOS and Linux', '#get-started'], ['term', 'CLI', 'Windows', '#get-started'],
-];
-if ($('#dlGrid')) $('#dlGrid').innerHTML = DL.map(([ic, t, s, h]) => `<a href="${h}"${h.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${ic === 'term' ? '<canvas data-dot-icon="terminal" data-size="34" aria-hidden="true"></canvas>' : iconCanvas(ic, 34)}<b>${t}</b><small>${s}</small></a>`).join('');
 paintIcons(); paintMarkIcons();
 
-// ── Chapters for the diagram: advance only while on screen; Pause holds it ──────────────────────────────────────────
-const PLAY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
-const PAUSE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.6" height="14" rx="1"/><rect x="13.9" y="5" width="3.6" height="14" rx="1"/></svg>';
-// The steps are the site's one step rail (engines/step-rail.js): the current stop, its caption and the diagram follow one chapter.
-function createChapters({ root: el, rail: railEl, caps, play, durations, onChapter, label }) {
-  let ch = 0, auto = motionOn(), visible = false, elapsed = 0, start = 0, timer = 0;
-  const rail = armStepRail(railEl, { onPick: (i) => { setAuto(false); go(i, { instant: true }); } });
-  const pauseTimer = () => {
-    if (!timer) return;
-    clearTimeout(timer); timer = 0;
-    elapsed = Math.min(durations[ch], performance.now() - start);
-  };
-  function schedule() {
-    clearTimeout(timer); timer = 0;
-    if (!auto || !visible || document.hidden) return;
-    start = performance.now() - elapsed;
-    const remaining = Math.max(0, durations[ch] - elapsed);
-    timer = setTimeout(() => {
-      timer = 0;
-      if (!auto || !visible || document.hidden) return;
-      go((ch + 1) % durations.length);
-      schedule();
-    }, remaining);
-  }
-  function go(n, opts) { ch = n; rail.select(n); rail.walk(n); caps.forEach((c, i) => c.toggleAttribute('data-on', i === n)); elapsed = 0; start = performance.now(); onChapter(n, opts || {}); if (auto && visible && !document.hidden) schedule(); }
-  function setAuto(on) { auto = on && motionOn(); play.innerHTML = auto ? PAUSE : PLAY; play.setAttribute('aria-label', `${auto ? 'Pause' : 'Play'} the ${label}`); if (!auto) pauseTimer(); else schedule(); }
-  play.addEventListener('click', () => setAuto(!auto));
-  new IntersectionObserver(([e]) => { const was = visible; visible = e.isIntersecting; if (visible && !was) schedule(); else if (!visible && was) pauseTimer(); }, { threshold: 0.35 }).observe(el);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseTimer(); else schedule(); });
-  return { go, setAuto, get auto() { return auto; } };
-}
-const CIPHER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-// ── The system diagram: a request sealed, carried, opened; the answer back ──────────────────────────────────────────
-(function diagram() {
-  if (!$('#sys')) return; // round 9's long page only; the round 10 home links to the security page instead
-  const sys = $('#sys'), track = $('#track'), pkt = $('#pkt'), pktText = $('#pktText');
-  const comp = $('#compLog'), relayCount = $('#relayCount'), relayLog = $('#relayLog');
-  const sysAsk = $('#sysAsk'), sysAskSt = $('#sysAskSt');
-  const cols = [...sys.querySelectorAll('.col')], ports = [...sys.querySelectorAll('.track__port')], states = [0, 1, 2].map((i) => document.getElementById('st' + i));
-  const XS = [1 / 6, 1 / 2, 5 / 6]; const REQUEST = 'pnpm test --filter ui', ANSWER = 'Allow once';
-  const SEALED = 'q8Zr0dE1vX+fM3k9aUwTn2Hc7y', SEALED2 = 'Hc7yLpB4sJ6eRgQ0oVt5iNmYxK';
-  let tk = 0, at = 0, anim = null;
-  const clampX = (i) => { const w = track.clientWidth, half = (parseFloat(getComputedStyle(pkt).width) || 190) / 2; return clamp(w * XS[i], half + 6, w - half - 6); };
-  const place = (i) => { anim?.cancel(); anim = null; at = i; pkt.style.transform = `translateX(${clampX(i).toFixed(1)}px)`; };
-  const wait = (ms, t) => new Promise((r) => setTimeout(() => r(t === tk), ms));
-  async function move(i, ms, t) {
-    const from = clampX(at), to = clampX(i); at = i; pkt.style.transform = `translateX(${to.toFixed(1)}px)`;
-    anim?.cancel(); anim = pkt.animate([{ transform: `translateX(${from}px)` }, { transform: `translateX(${to}px)` }], { duration: ms, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' });
-    await wait(ms, t);
-  }
-  // Text morph: the sealed text resolves left to right. Small (one 26 px pill), a few frames, never a flash.
-  function morph(text, t, ms = 620) {
-    if (!motionOn()) { pktText.textContent = text; return Promise.resolve(); }
-    const from = pktText.textContent; const len = Math.max(from.length, text.length); const t0 = performance.now();
-    return new Promise((done) => { const tick = (now) => {
-      if (t !== tk) return done(); const p = Math.min(1, (now - t0) / ms); let out = '';
-      for (let i = 0; i < len; i++) { const s = (i / len) * 0.6 + 0.4; out += p >= s ? (text[i] ?? '') : p > s - 0.4 ? CIPHER[(Math.random() * 64) | 0] : (from[i] ?? ''); }
-      pktText.textContent = out; if (p < 1) requestAnimationFrame(tick); else { pktText.textContent = text; done(); }
-    }; requestAnimationFrame(tick); });
-  }
-  const line = (c, s) => `<div class="${c}">${s}</div>`;
-  const LOG = line('dim', '$ happier codex') + line('', 'Updated sessionListRows.ts') + line('', 'Updated useSessionRow.ts');
-  const WAIT = line('warn', 'Waiting: pnpm test --filter ui');
-  const DONE = line('ok', 'Allowed from your phone') + line('dim', '$ pnpm test --filter ui');
-  function lights(on, labels) { cols.forEach((c, i) => c.toggleAttribute('data-on', on === i)); ports.forEach((p, i) => p.toggleAttribute('data-on', on === i)); states.forEach((s, i) => { s.textContent = labels[i]; }); }
-  const tone = (t) => (t ? (pkt.dataset.tone = t) : delete pkt.dataset.tone);
-  const sealed = (v) => pkt.toggleAttribute('data-sealed', v);
-  function ask(show, done) { $('#sysIdle').style.opacity = show ? 0 : 1; sysAsk.toggleAttribute('data-hide', !show); sysAsk.toggleAttribute('data-done', !!done); sysAskSt.textContent = done ? 'Allowed' : 'Needs you'; }
-  const logRow = (s) => { relayLog.insertAdjacentHTML('beforeend', `<div>${s}…</div>`); while (relayLog.children.length > 3) relayLog.firstChild.remove(); };
-  function render(n, { instant } = {}) {
-    const t = ++tk; const still = instant || !motionOn(); relayLog.innerHTML = '';
-    if (n === 0) {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '0'; ask(false); tone('ask'); place(0); lights(0, ['Sealed here', '', '']);
-      if (still) { pktText.textContent = SEALED; sealed(true); return; }
-      pktText.textContent = REQUEST; sealed(false);
-      wait(900, t).then((ok) => { if (ok) { sealed(true); morph(SEALED, t); } });
-    } else if (n === 1) {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '0'; ask(false); tone('ask'); pktText.textContent = SEALED; sealed(true); place(0); lights(0, ['Sealed here', '', '']);
-      if (still) { place(1); relayCount.textContent = '1'; logRow(SEALED); lights(1, ['Sealed here', 'Carried sealed', '']); return; }
-      move(1, 1300, t).then(() => { if (t === tk) { lights(1, ['Sealed here', 'Carried sealed', '']); relayCount.textContent = '1'; logRow(SEALED); } });
-    } else if (n === 2) {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '1'; logRow(SEALED); ask(false); tone('ask'); pktText.textContent = SEALED; sealed(true); place(1); lights(1, ['Sealed here', 'Carried sealed', '']);
-      if (still) { place(2); pktText.textContent = REQUEST; sealed(false); ask(true); lights(2, ['Sealed here', 'Carried sealed', 'Opened here']); return; }
-      move(2, 1200, t).then(() => { if (t !== tk) return; lights(2, ['Sealed here', 'Carried sealed', 'Opened here']); sealed(false); morph(REQUEST, t).then(() => { if (t === tk) ask(true); }); });
-    } else {
-      comp.innerHTML = LOG + WAIT; relayCount.textContent = '1'; logRow(SEALED); ask(true); tone('ask'); pktText.textContent = REQUEST; sealed(false); place(2); lights(2, ['', 'Carried sealed', 'Opened here']);
-      if (still) { place(0); ask(true, true); relayCount.textContent = '0'; logRow(SEALED2); tone('ok'); pktText.textContent = 'Allowed'; sealed(false); comp.innerHTML = LOG + DONE; lights(0, ['Opened here', 'Carried sealed', 'Sealed here']); return; }
-      (async () => {
-        if (!(await wait(860, t))) return; ask(true, true); tone('ok'); pktText.textContent = ANSWER; lights(2, ['', 'Carried sealed', 'Sealed here']);
-        if (!(await wait(260, t))) return; sealed(true); await morph(SEALED2, t); if (t !== tk) return;
-        lights(1, ['', 'Carried sealed', 'Sealed here']); await move(1, 900, t); if (t !== tk) return; relayCount.textContent = '0'; logRow(SEALED2);
-        await move(0, 900, t); if (t !== tk) return; lights(0, ['Opened here', 'Carried sealed', 'Sealed here']); sealed(false); await morph('Allowed', t); if (t === tk) comp.innerHTML = LOG + DONE;
-      })();
-    }
-  }
-  const ch = createChapters({ root: sys, rail: sys.querySelector('[data-step-rail]'), caps: [...document.querySelectorAll('#sysCaps [data-cap]')], play: $('#sysPlay'), durations: [2600, 2600, 3200, 5200], onChapter: render, label: 'diagram' });
-  ch.go(reduced() ? 3 : 0, { instant: reduced() }); ch.setAuto(ch.auto);
-  new ResizeObserver(() => { if (!anim || anim.playState !== 'running') pkt.style.transform = `translateX(${clampX(at).toFixed(1)}px)`; }).observe(track);
-})();
-
-// ── Store teaser: real items, drifting; loaded only when the shelf comes near ───────────────────────────────────────
-const shelf = $('#shelf');
-const KIND = { mcpServer: 'MCP server', skill: 'Skill', agent: 'Agent', app: 'App', provider: 'Provider', software: 'Software' };
-if (shelf) new IntersectionObserver(([e], o) => { // round 9's toolbox shelf; not on the round 10 home
-  if (!e.isIntersecting) return; o.disconnect();
-  createStoreData().shelf().then(({ items, total }) => {
-    const tile = (i) => `<a class="tile" href="/store#${encodeURIComponent(i.slug || '')}" tabindex="-1"><img src="${i.icon.src}" alt="" loading="lazy" width="28" height="28"><div><b>${esc(i.title)}</b><small>${KIND[i.kind] || i.kind}</small></div></a>`;
-    const rows = [items.slice(0, 22), items.slice(22, 44), items.slice(44, 66)];
-    shelf.innerHTML = rows.map((r, j) => `<div class="shelf__row" style="--d:${[180, 210, 195][j]}s">${(r.map(tile).join('')).repeat(2)}</div>`).join('');
-    $('#shelfCount').textContent = `${total} items today, from the official MCP Registry, skills.sh and more.`;
-  }).catch(() => {});
-}, { rootMargin: '600px 0px' }).observe(shelf);
-if (shelf) new IntersectionObserver(([e]) => shelf.toggleAttribute('data-paused', !e.isIntersecting)).observe(shelf);
-
-// ── Freshness: the latest promoted public release ──────────────────────────────────────────────────────────────────
-fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
+// ── Freshness: the latest promoted public release, once there is one to announce (html/home.ts) ──────────────────────────────────────────────────────────────────
+if ($('#fresh')) fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
   const rel = latest && selectPromotedRelease(latest);
   if (!rel) return;
   const t = $('#freshDate');
@@ -873,56 +726,15 @@ fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).t
 }).catch(() => {});
 
 // ── Theme ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-onTheme((t) => { if (intro.active || intro.pending) intro.settle(); applyGlassRadius(); sky.set({ theme: t }); field.set({ theme: t }); stage.set({ theme: t, ...PLANET() }); dusk.set({ theme: t, ...PLANET() }); marks.set({ theme: t }); layoutHero(); paintReals(); paintIcons(); paintMarkIcons(); });
-
-// ── Lab: hidden until asked for ─────────────────────────────────────────────────────────────────────────────────────
-const labBtn = $('#labBtn'), labPanel = $('#labPanel');
-if (labBtn && labPanel) {
-const seg = (key, label, opts) => `<div class="labrow"><span>${label}</span><div class="labseg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div></div>`;
-labPanel.innerHTML = seg('logos', 'Logos', [['dome', 'Dome (r9)'], ['float', 'Float (r8)'], ['high', 'High (r8 first)'], ['around', 'Around'], ['orbit', 'Orbit (r17)'], ['sky', 'Sky'], ['over', 'Over (r5)']])
-  + seg('marks', 'Field', [['dots', 'Dots'], ['glyphs', 'Glyphs (r3)']])
-  + seg('style', 'Planet', [['glyph', 'Glyphs and dots'], ['daybreak', 'Dots (r4)']])
-  + seg('motion', 'Motion', [['on', 'On'], ['off', 'Paused']])
-  + `<div class="labrow"><span>Intro</span><div class="labseg" role="group" aria-label="Intro"><button type="button" id="introReplay">Replay intro</button>${[1, 2, 3].map((n) => `<button type="button" data-intro-line="${n}">Line ${n}</button>`).join('')}<button type="button" data-intro-style="overlay">Overlay</button><button type="button" data-intro-style="type">Type</button><button type="button" data-intro-style="digits">Digits</button><button type="button" data-intro-tail="none">Line alone</button><button type="button" data-intro-tail="carry">Carry line 2</button><button type="button" data-intro-via="direct">Direct</button><button type="button" data-intro-via="mark">Through the mark</button></div></div>`
-  + `<div class="labrow"><span>Headline</span><div class="labseg" role="group" aria-label="Headline"><button type="button" data-head="range">Range</button><button type="button" data-head="agents">Agents</button><button type="button" data-head="era">New era</button></div></div>`
-  + `<div class="labrow"><span>Background</span><div class="labseg" role="group" aria-label="Background">${CALM.map((c, i) => `<button type="button" data-calm="${i}" aria-pressed="${i === calmLevel()}">${c.label}</button>`).join('')}</div></div>`
-  + `<pre class="labread" id="labRead" aria-live="off"></pre>`;
-const paintLab = () => { labPanel.querySelectorAll('[data-k]').forEach((b) => b.setAttribute('aria-pressed', String(state[b.dataset.k] === b.dataset.v)));
-  const o = introOpts(); labPanel.querySelectorAll('[data-intro-line]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.introLine === o.line + 1))); labPanel.querySelectorAll('[data-intro-via]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.introVia === o.via)));
-  labPanel.querySelectorAll('[data-intro-style]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.introStyle === o.style))); labPanel.querySelectorAll('[data-intro-tail]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.introTail === o.tail))); labPanel.querySelectorAll('[data-head]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.head === headMode))); };
-paintLab();
-labPanel.addEventListener('click', (e) => {
-  const cb = e.target.closest('[data-calm]'); // Background: ?calm=N on every page (engines/calm.js); applied live here
-  if (cb) { const n = +cb.dataset.calm; INTRO_Q.set('calm', n); const u = new URL(location.href); u.searchParams.set('calm', n); history.replaceState(null, '', u); field.set(fieldOptions(0.7, n)); sky.set(skyOptions(n)); labPanel.querySelectorAll('[data-calm]').forEach((b) => b.setAttribute('aria-pressed', String(b === cb))); return; }
-  const hb = e.target.closest('[data-head]');
-  if (hb) { if (intro.active) intro.settle(); headMode = hb.dataset.head; INTRO_Q.set('head', headMode); const u = new URL(location.href); u.search = INTRO_Q.toString(); history.replaceState(null, '', u); renderHead(); stage.set({ relayout: true }); layoutHero(); queueSlots(); paintLab(); return; }
-  const ib = e.target.closest('#introReplay, [data-intro-line], [data-intro-via], [data-intro-style], [data-intro-tail]');
-  if (ib) {
-    if (ib.dataset.introLine) INTRO_Q.set('line', ib.dataset.introLine); if (ib.dataset.introVia) INTRO_Q.set('via', ib.dataset.introVia); if (ib.dataset.introStyle) INTRO_Q.set('introstyle', ib.dataset.introStyle); if (ib.dataset.introTail) INTRO_Q.set('introtail', ib.dataset.introTail);
-    const u = new URL(location.href); u.search = INTRO_Q.toString(); history.replaceState(null, '', u); paintLab();
-    if (reduced() || !motionOn()) return; // reduced motion or paused: the settled hero stays
-    scrollTo({ top: 0, behavior: 'instant' }); openLab(false); requestAnimationFrame(() => intro.play(introOpts())); return;
-  }
-  const b = e.target.closest('[data-k]'); if (!b) return;
-  state[b.dataset.k] = b.dataset.v; save(); paintLab();
-  if (b.dataset.k === 'marks') location.reload();
-  if (b.dataset.k === 'logos') { const u = new URL(location.href); u.searchParams.set('logos', state.logos); history.replaceState(null, '', u); stage.set({ relayout: true }); layoutHero(); queueSlots(); }
-  if (b.dataset.k === 'style') { const el = $('#stage'); el.classList.add('swap'); setTimeout(() => { stage.set({ ...PLANET(), relayout: true }); dusk.set({ ...PLANET(), relayout: true }); requestAnimationFrame(() => el.classList.remove('swap')); }, 160); }
-  if (b.dataset.k === 'motion') { root.dataset.motion = state.motion; const on = motionOn(); sky.set({ motion: on }); field.set({ motion: on }); stage.set({ motion: on }); dusk.set({ motion: on }); marks.set({ motion: on }); }
-});
-let labTimer = 0;
-function openLab(open) {
-  labPanel.hidden = !open; labBtn.setAttribute('aria-expanded', String(open)); clearInterval(labTimer);
-  if (open) { const read = $('#labRead'); const tk = () => { const f = field.stats(), s = stage.stats(); read.textContent = `field ${f.ms.toFixed(2)} ms  ${f.fps.toFixed(0)} fps\nplanet ${s.drawMs.toFixed(2)} ms  ${s.draws.toFixed(0)} draws/s`; }; tk(); labTimer = setInterval(tk, 1000); }
-}
-labBtn.addEventListener('click', () => openLab(labPanel.hidden));
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && !labPanel.hidden) { openLab(false); labBtn.focus(); } });
-}
+onTheme((t) => { if (intro.active || intro.pending) intro.settle(); applyGlassRadius(); sky.set({ theme: t }); field.set({ theme: t }); stage.set({ theme: t, ...PLANET() }); dusk.set({ theme: t, ...PLANET() }); marks.set({ theme: t }); layoutHero(); paintIcons(); paintMarkIcons(); paintFigs(); resetLook(); });
 
 field.setQuiet(document.querySelectorAll('[data-quiet]'));
 armCopy();
 armReveals();
-armPage();
+mountHomeTree(document.querySelector('[data-tree]'));
+mountScenes();
+// The three Bots on the hero's window.
+armRise('.perch'); armLook(); castReady.then(paintFigs);
 // Start the intro once the line's font and the mark are in (or half a second has passed). A page that is late to get here gets the
 // settled hero with a 200 ms fade instead: the intro never makes anyone wait.
 if (intro.pending) {
@@ -933,7 +745,6 @@ if (intro.pending) {
     if ((!INTRO_FORCED && performance.now() > INTRO_DEADLINE_MS) || scrollY > 2 || document.hidden) intro.settle({ fade: true }); else intro.play(introOpts());
   }));
 }
-armStepMorphs(document.querySelector('#get-started .steps'));
 // Every download count on the page reads the same live total /download does; the baked-in number stays if the stats host is unreachable.
 fetchDownloadTotal().then((n) => {
   const text = n.toLocaleString('en');

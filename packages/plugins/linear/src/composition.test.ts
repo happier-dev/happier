@@ -1,14 +1,62 @@
 import { describe, expect, it } from 'vitest';
 import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { assertTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageListScopeUnitsResultV1Schema, TriageScanResultV1Schema, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { runTriageScanPass } from '../../triage/src/projection/scanPass.js';
 import { LINEAR_PLUGIN } from './manifest.js';
 import { LINEAR_ACTIONS, LINEAR_CREATE_FIELDS } from './contracts.js';
-import { host, instance, issue, page } from './fixtures.test-support.js';
+import { LINEAR_AUTOMATION_EVENT_IDS } from './automationEvents.js';
+import { account, host, instance, issue, page } from './fixtures.test-support.js';
 
 describe('public Linear source composition', () => {
+  const automationTeam = { id: '72b2a2dc-6f4f-4423-9d34-24b5bd10634a', name: 'Engineering', key: 'ENG' };
+  const assigneeId = 'aacdca22-6266-4c0a-ab3c-8fa70a26765c';
+  const setupInput = { credentialRef: account, teamId: automationTeam.id,
+    allowedActorIds: ['b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba'] };
+
+  function automationSource(kind: keyof typeof LINEAR_AUTOMATION_EVENT_IDS) {
+    const event = LINEAR_PLUGIN.manifest.contributes.events.find(({ id }) => id === LINEAR_AUTOMATION_EVENT_IDS[kind]);
+    if (event?.kind !== 'event' || !event.automation) throw new Error('Expected a Linear Automation Event');
+    return event.automation.source;
+  }
+
+  it.each(['ui', 'agent', 'cli'] as const)('rejects assignment setup without an assignee from %s before reading Linear', async (surface) => {
+    const h = host(() => ({ team: automationTeam }));
+    const kit = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest, module: LINEAR_PLUGIN, services: h.context.services });
+    try {
+      await expect(kit.invokeAction(automationSource('issueAssigned').setupActionRef.localId, setupInput, { surface }))
+        .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+      expect(h.request).not.toHaveBeenCalled();
+    } finally { await kit.dispose(); }
+  });
+
+  it('accepts a selected assignment and an assignee-free mention under their saved-source declarations', async () => {
+    const h = host(({ operationName, variables }) => {
+      expect(operationName).toBe('LinearAutomationTeam');
+      expect(variables).toEqual({ id: automationTeam.id });
+      return { team: automationTeam };
+    });
+    const kit = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest, module: LINEAR_PLUGIN, services: h.context.services });
+    try {
+      const assignment = automationSource('issueAssigned');
+      const mention = automationSource('commentMentioned');
+      const configured = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(
+        assignment.setupActionRef.localId, { ...setupInput, assigneeId }, { surface: 'cli' }));
+      const mentioned = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(
+        mention.setupActionRef.localId, setupInput, { surface: 'ui' }));
+      const validateAssignment = compilePluginJsonSchema(assignment.sourceConfigSchema);
+      const validateMention = compilePluginJsonSchema(mention.sourceConfigSchema);
+      expect(configured.sourceConfig).toMatchObject({ assigneeId });
+      expect(isValidPluginJsonSchemaValue(validateAssignment, configured.sourceConfig)).toBe(true);
+      expect(mentioned.sourceConfig).not.toHaveProperty('assigneeId');
+      expect(isValidPluginJsonSchemaValue(validateMention, mentioned.sourceConfig)).toBe(true);
+      expect(isValidPluginJsonSchemaValue(validateAssignment, mentioned.sourceConfig)).toBe(false);
+    } finally { await kit.dispose(); }
+  });
+
   it('lists Account-configured issue subjects through the declared safe read Action', async () => {
     const h = host(({ operationName, variables }) => operationName === 'LinearViewer' ? { viewer: { id: 'viewer-1' } }
       : { issues: variables.after ? page([{ ...issue, id: 'issue-2', identifier: 'ENG-124' }]) : page([issue], true, 'next') });

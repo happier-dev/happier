@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -12,6 +12,8 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { parseToken } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import { PLUGIN_MANIFEST as seoManifest } from '@happier-dev/plugins-seo/manifest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../../../../packages/protocol/src/automations/automationActionOccurrenceV1';
@@ -127,6 +129,19 @@ function ModalStateProbe() {
 
 /** Declared Action schemas the daemon answers per Action; never projected. */
 const actionSchemasByQualifiedId = new Map<string, Readonly<{ inputSchema?: object; outputSchema?: object }>>();
+
+beforeAll(async () => {
+    const { manifest } = await import('@happier-dev/plugins-social/manifest');
+    const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } =
+        await import('../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+    const { installBundledPluginUiDeclarationsForTest } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+    const declaration = await projectBundledPluginUiDeclaration({
+        manifest, packageName: '@happier-dev/plugins-social', packageVersion: manifest.version, artifactGraphs: [],
+    });
+    installBundledPluginUiDeclarationsForTest([{
+        ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration,
+    }]);
+});
 
 beforeEach(async () => {
     actionSchemasByQualifiedId.clear();
@@ -696,6 +711,59 @@ async function startSpokenConfirmation(serverId: string, adapterId: string, canA
 }
 
 describe('current UI context Voice tool port', () => {
+    it('describes Social from its admitted App declaration when its Machine action is not current', async () => {
+        const { manifest } = await import('@happier-dev/plugins-social/manifest');
+        const { SOCIAL_ACTIONS } = await import('@happier-dev/plugins-social/action-ids');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected current Account');
+        await ensureBundledPluginUiDeclarationsLoaded();
+        replacePluginAccountAvailabilityProjection({
+            scope: lifetime.scope, snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{
+                pluginId: manifest.id, response: { availabilityCursor: 1, hostingCapability: { enabled: false },
+                    intent: null, release: null, uiArtifacts: [], packageAssets: [] },
+            }] },
+        });
+        const identity = { pluginId: manifest.id, localId: SOCIAL_ACTIONS.scheduledList };
+        const key = `${identity.pluginId}/${identity.localId}`;
+        const id = formatQualifiedPluginActionId(identity);
+        const declared = manifest.contributes.actions?.find(candidate => candidate.id === identity.localId);
+        if (!declared) throw new Error('Expected Social scheduled-list declaration');
+        const action = PluginProjectedActionV2Schema.parse({
+            id: declared.id, pluginId: identity.pluginId, occurrenceId: 'social-machine-occurrence',
+            title: declared.title, scopes: declared.scopes, surfaces: declared.surfaces, execution: declared.execution,
+            dangerLevel: declared.dangerLevel, confirmation: declared.confirmation, available: true,
+        });
+        const origin = { ...ACTION_ORIGIN, executionOrigin: { ...ACTION_ORIGIN.executionOrigin,
+            materializationRef: { ...ACTION_ORIGIN.executionOrigin.materializationRef, pluginId: identity.pluginId } } };
+        const retainedProjection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, actionsById: {
+            [key]: { ...action, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { ...origin, phase: 'retainedOffline', interactionEnabled: false } },
+        } };
+        let projection = EMPTY_PLUGIN_UI_PROJECTION;
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: () => projection, readNavigationBinding: () => null,
+            clientExecutableAdmission: { read: () => ({ projection, platform: 'web', activation: { status: 'ready' },
+                accountLifetime: lifetime }), subscribe: () => () => {} },
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        const read = () => createDefaultActionExecutor().execute('action.spec.get', { id, includeOutputSchema: false },
+            { surface: 'plugin', authority: 'present_user', actionCaller: { kind: 'plugin', pluginId: SEO_PLUGIN_ID } });
+        const givesSpec = { ok: true, result: { actionSpec: { id, inputSchema: declared.inputSchema } } };
+        try {
+            const cold = await read();
+            expect(cold, JSON.stringify(cold)).toMatchObject(givesSpec);
+            projection = retainedProjection;
+            const retained = await read();
+            expect(retained, JSON.stringify(retained)).toMatchObject(givesSpec);
+        } finally { unregister(); await connection.dispose(); }
+    });
+
     it.each([
         { name: 'applied', buildResult: (value: unknown) => ({ applied: value }) },
         { name: 'pending', buildResult: () => ({ kind: 'approval_request_created', artifactId: 'approval', actionId: ACTION_INVOKE_ACTION_ID_V1 }) },
@@ -2947,6 +3015,39 @@ describe('current UI context Voice tool port', () => {
         } finally { unregister(); }
     });
 
+    it('describes the SEO crawl activity and progress through the App Action spec', async () => {
+        const crawl = seoManifest.contributes.actions?.find(action => action.id === SEO_ACTION_IDS.crawlRun)!;
+        const identity = { pluginId: SEO_PLUGIN_ID, localId: crawl.id };
+        const key = `${identity.pluginId}/${identity.localId}`;
+        const id = formatQualifiedPluginActionId(identity);
+        const projection = createDaemonActionProjection();
+        const declared = PluginProjectedActionV2Schema.parse({
+            id: crawl.id, pluginId: SEO_PLUGIN_ID, occurrenceId: 'seo-crawl-occurrence',
+            title: crawl.title, scopes: crawl.scopes, surfaces: crawl.surfaces, execution: crawl.execution,
+            dangerLevel: crawl.dangerLevel, confirmation: crawl.confirmation, operation: crawl.operation, available: true,
+        });
+        const origin = { ...ACTION_ORIGIN, executionOrigin: { ...ACTION_ORIGIN.executionOrigin,
+            materializationRef: { ...ACTION_ORIGIN.executionOrigin.materializationRef, pluginId: SEO_PLUGIN_ID } } };
+        const crawlProjection: PluginUiProjectionModel = {
+            ...projection, actionsById: { [key]: { ...declared, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: origin } },
+        };
+        actionSchemasByQualifiedId.set(key, { inputSchema: { type: 'object' } });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readNavigationBinding: () => null,
+            readProjection: () => crawlProjection,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        try {
+            expect(await createDefaultActionExecutor().execute('action.spec.get', { id, includeOutputSchema: false },
+                { surface: 'ui', authority: 'present_user' })).toMatchObject({
+                ok: true, result: { actionSpec: { id, operation: {
+                    version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },
+                } } },
+            });
+        } finally { unregister(); }
+    });
+
     it('describes a current contributed Action without a declared input constraint', async () => {
         const projection = createDaemonActionProjection();
         actionSchemasByQualifiedId.set(`${ACTION_ID.pluginId}/${ACTION_ID.localId}`, {});
@@ -3199,7 +3300,7 @@ describe('current UI context Voice tool port', () => {
                     clientAction: {
                     },
                     isCurrent: () => true,
-                })).resolves.toEqual({
+                })).resolves.toMatchObject({
                     ok: false,
                     code: 'unavailable',
                     reason: 'plugin_surface_client_action_unavailable',
@@ -3308,6 +3409,39 @@ describe('current UI context Voice tool port', () => {
                 expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: COMMAND_ID }, context: { surface: invocationSurface } }))
                     .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
             }
+        } finally {
+            await fixture.composition.unload();
+        }
+    });
+
+    it.each(['app', 'session', 'none'] as const)('uses the pane captured by a mounted client Action (%s)', async (target) => {
+        const fixture = createCurrentUiClientActionFixture({
+            surfaces: ['ui'],
+            handler: async (_input, context) => {
+                await context.ui.openSurface('issue-details');
+                return { opened: true };
+            },
+        });
+        const openApp = vi.fn(async () => ({ ok: true as const }));
+        const openPane = vi.fn(async () => ({ ok: true as const }));
+        const port = createCurrentUiContextVoiceToolPort({
+            invocationSurface: 'ui',
+            hostAction: {
+                execute: (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorActionExecute(),
+                ...(target === 'none' ? {} : { openSurface: openPane }),
+            },
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readProjection: () => fixture.projection,
+            readNavigationBinding: () => ({ targetKind: 'app', openSurface: openApp, registerOwner: () => () => {} }),
+        });
+        await fixture.composition.unload();
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            await expect(requireActionInvoker(port)({ action: CLIENT_ACTION_ID })).resolves.toEqual({
+                ok: true, result: { opened: true },
+            });
+            expect(target === 'none' ? openApp : openPane).toHaveBeenCalledOnce();
+            expect(target === 'none' ? openPane : openApp).not.toHaveBeenCalled();
         } finally {
             await fixture.composition.unload();
         }

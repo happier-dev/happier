@@ -4,7 +4,7 @@ import { TriageUserMarkDisplayV1Schema } from './userMarksProtocol.js';
 import { TriageTaskOriginReviewV1Schema } from './taskReviewProtocol.js';
 
 export const TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 = 'tasks/set-origin-error-v1';
-export const TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 = 'tasks/read-origin-error-v1';
+export { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
 export const TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1 = 'tasks/origin-v1';
 
 /** User-selected relationship, not a copy of the source error. */

@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { externalSessionIdentityBackfillKvKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { externalSessionIdentityBackfillKvKey, LEGACY_SESSION_STATE_KV_KEY, LEGACY_SESSION_STATE_PAGE_KV_PREFIX } from '@happier-dev/protocol/account/accountJsonKv';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { evaluateVendorResumeEligibility } from '@happier-dev/agents';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptorV1 } from '@/testkit/runtimeDescriptorFixtures';
@@ -40,10 +40,12 @@ import {
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createClaudeExternalSessionsContribution } from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import {
+  resolveExternalSessionIdentityTag,
   resolveExternalSessionTagLookupCandidates,
 } from './externalSessionTagLookupCandidates';
 
 const fetchSessionsPageMock = vi.fn();
+const fetchSessionRecordsBatchMock = vi.fn();
 const fetchSessionByIdMock = vi.fn();
 const lookupSessionsByTagsMock = vi.fn();
 const getOrCreateSessionByTagMock = vi.fn();
@@ -61,6 +63,12 @@ vi.mock('@/api/client/accountKvJsonTransport', () => ({
   // These fixtures' rows all open on current custody: no link operation reads recovery history.
   withCliReadRecoveryHistory: async (_params: unknown, use: (history: { read: () => Promise<null> }) => Promise<unknown>) =>
     await use({ read: async () => null }),
+  createCliAccountKvJsonCollectionTransport: () => ({
+    read: async (key: string) => accountKv.get(key) ?? { value: null, version: -1 },
+    list: async (prefix: string) => [...accountKv]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, row]) => ({ key, ...row })),
+  }),
   createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
     read: async () => accountKv.get(key) ?? { value: null, version: -1 },
     compareAndSet: async (value: unknown, version: number) => {
@@ -80,6 +88,7 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById: (...args: unknown[]) => fetchSessionByIdMock(...args),
   fetchSessionsPage: (...args: unknown[]) => fetchSessionsPageMock(...args),
+  fetchSessionRecordsBatch: (...args: unknown[]) => fetchSessionRecordsBatchMock(...args),
   lookupSessionsByTags: (...args: unknown[]) => lookupSessionsByTagsMock(...args),
   getOrCreateSessionByTag: (...args: unknown[]) => getOrCreateSessionByTagMock(...args),
   claimSessionExternalIdentity: (...args: unknown[]) => claimSessionExternalIdentityMock(...args),
@@ -101,6 +110,8 @@ vi.mock('@/daemon/sessionRegistry', () => ({
   listSessionMarkers: (...args: unknown[]) => listSessionMarkersMock(...args),
 }));
 
+import { createExternalSessionFollowInventory } from '../backgroundFollow/externalSessionFollowInventory';
+import { runExternalSessionIdentityBackfill } from './externalSessionIdentityBackfill';
 import {
   ensureExternalSessionLink as ensureExternalSessionLinkWithDeps,
   resolveExternalSessionIndexedTagLookup,
@@ -535,6 +546,73 @@ describe('ensureExternalSessionLink', () => {
         },
       },
     });
+  });
+
+  it('reopens the original grouped link after the Machine backfill', async () => {
+    const machineId = 'machine_1';
+    const remoteSessionId = 'thread_group_reopen';
+    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const source = {
+      kind: 'codexHome' as const,
+      home: 'connectedService' as const,
+      connectedServiceId: 'openai-codex',
+      connectedServiceGroupId: 'primary-pool',
+      connectedServiceProfileId: 'member-a',
+      homePath: connectedCodexHome,
+    };
+    const creationTag = `direct:v1:${sha256Hex(
+      `${machineId}|codex|${remoteSessionId}|codexHome:connectedService:openai-codex:member-a:${connectedCodexHome}`,
+    )}`;
+    const row = { id: 'original', metadata: 'owner-ciphertext', currentStorageState: 'machine_only', share: null };
+    const metadata = {
+      machineId, tag: creationTag, flavor: 'codex', codexSessionId: remoteSessionId,
+      directSessionV1: { v: 1, providerId: 'codex', machineId, remoteSessionId, source, linkedAtMs: 1 },
+    };
+    accountKv.set(LEGACY_SESSION_STATE_KV_KEY, { version: 0, value: { v: 1, after: null, complete: true } });
+    accountKv.set(`${LEGACY_SESSION_STATE_PAGE_KV_PREFIX}0`, {
+      version: 0, value: [{ machineId, sessionId: row.id, identity: true, follow: false }],
+    });
+    const directory = await createTempDir('external-identity-backfill-');
+    onTestFinished(() => removeTempDir(directory));
+    const inventoryPath = join(directory, 'inventory.json');
+    fetchSessionRecordsBatchMock.mockResolvedValue(new Map([[row.id, row]]));
+    tryDecryptSessionMetadataMock.mockReturnValue(metadata);
+    fetchSessionByIdMock.mockResolvedValue(row);
+    // The migration seeded the external identity index with the immutable creation tag.
+    let indexedTag = creationTag;
+    claimSessionExternalIdentityMock.mockImplementation(async (claim: { externalIdentityTag: string }) => {
+      const status = claim.externalIdentityTag === indexedTag ? 'already_claimed' : 'replaced';
+      indexedTag = claim.externalIdentityTag;
+      return { status, externalIdentityTag: indexedTag };
+    });
+    lookupSessionsByTagsMock.mockImplementation(async ({ tags }: { tags: string[] }) => ({
+      state: 'available',
+      tags,
+      sessions: tags.includes(indexedTag) ? [row] : [],
+      externalIdentities: tags.includes(indexedTag)
+        ? [{ sessionId: row.id, externalIdentityTag: indexedTag, tagMatched: false }]
+        : [],
+    }));
+    getOrCreateSessionByTagMock.mockResolvedValue({ session: { id: 'duplicate', metadata: {} }, created: true });
+
+    const backfill = await runExternalSessionIdentityBackfill({
+      credentials, machineId, followInventory: createExternalSessionFollowInventory(inventoryPath),
+    }, {
+      resolveSourceKeyOwner: async (_agentId, candidate) => ({
+        sourceKey: resolveExternalSessionsSourceKey(candidate),
+        resolveSourceKey: resolveExternalSessionsSourceKey,
+        resolvePersistedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup,
+      }),
+      resolveHostedIdentityTag: async () => null,
+    });
+    await expect(ensureExternalSessionLink({
+      credentials, machineId, agentId: 'codex', remoteSessionId,
+      source: { ...source, connectedServiceProfileId: 'member-b' },
+      nowMs: () => 123,
+    })).resolves.toMatchObject({ sessionId: row.id, created: false });
+    expect(backfill).toMatchObject({ status: 'completed', claimed: 1, conflicts: 0 });
+    expect(createExternalSessionFollowInventory(inventoryPath).isIdentityBackfillComplete()).toBe(true);
+    expect(fetchSessionsPageMock).not.toHaveBeenCalled();
   });
 
   it('fails closed instead of auto-creating when a removed Codex connected-service member is not derivable', async () => {
@@ -1030,6 +1108,62 @@ describe('ensureExternalSessionLink', () => {
       connectedServiceMaterializationIdentityV1: materializationIdentity,
     });
     expect(JSON.stringify(createdMetadata)).not.toContain('must-not-copy');
+  });
+
+  it('keeps the switched account when an exact native marker still has an older binding', async () => {
+    const linkInput = {
+      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
+      machineId: 'machine_1',
+      agentId: 'codex' as const,
+      remoteSessionId: 'thread_switched',
+      source: { kind: 'codexHome' as const, home: 'user' as const },
+      nowMs: () => 789,
+    };
+    getOrCreateSessionByTagMock.mockResolvedValue({ session: { id: 'sess_switched', metadata: {} } });
+    await ensureExternalSessionLink(linkInput);
+    const switchedBinding = {
+      connectedServices: {
+        ...connectedServices,
+        bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': {
+            ...connectedServices.bindingsByServiceId['happier.agent.codex/openai-codex'],
+            profileId: 'active',
+          },
+        },
+      },
+      connectedServicesUpdatedAt: 700,
+      connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_switched', createdAt: 700 },
+    };
+    const existing = { id: 'sess_switched', metadata: 'owner-ciphertext' };
+    const creationMetadata: Record<string, unknown> = getOrCreateSessionByTagMock.mock.calls[0]?.[0]?.metadata;
+    const currentMetadata = { ...creationMetadata, ...switchedBinding };
+    fetchSessionByIdMock.mockResolvedValue(existing);
+    tryDecryptSessionMetadataMock.mockReturnValue(currentMetadata);
+    lookupSessionsByTagsMock.mockImplementation(async ({ tags }: { tags: string[] }) => ({
+      state: 'available', tags, sessions: [existing],
+    }));
+    listSessionMarkersMock.mockResolvedValue([{
+      pid: 321,
+      happySessionId: 'sess_source',
+      updatedAt: 800,
+      flavor: 'codex',
+      metadata: {
+        flavor: 'codex',
+        codexSessionId: 'thread_switched',
+        connectedServices,
+        connectedServicesUpdatedAt: 456,
+      },
+      respawn: { resume: 'thread_switched', connectedServiceMaterializationIdentityV1: materializationIdentity },
+    }]);
+    let storedMetadata: Record<string, unknown> = currentMetadata;
+    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: {
+      updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+    }) => { storedMetadata = updater(storedMetadata); });
+
+    await expect(ensureExternalSessionLink(linkInput)).resolves.toMatchObject({
+      sessionId: existing.id, created: false,
+    });
+    expect(storedMetadata).toMatchObject(switchedBinding);
   });
 
   it('never copies connected-service credentials from a same-directory marker owned by a different native session', async () => {
@@ -2529,6 +2663,39 @@ describe('ensureExternalSessionLink', () => {
     expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
     expect(getOrCreateSessionByTagMock).toHaveBeenCalledOnce();
     expect(creationShouldCommit?.()).toBe(false);
+  });
+
+  it('reuses a hosted Claude Session from a scoped Link after identity backfill', async () => {
+    const configDir = await realpath(await createTempDir('happier-link-claude-'));
+    onTestFinished(() => removeTempDir(configDir));
+    const projectId = 'project-a';
+    const remoteSessionId = 'hosted-claude';
+    const machineId = 'machine_1';
+    const agentId = 'claude';
+    const root = { kind: 'claudeConfig', configDir } as const;
+    await mkdir(join(configDir, 'projects', projectId), { recursive: true });
+    await writeFile(join(configDir, 'projects', projectId, `${remoteSessionId}.jsonl`), `${JSON.stringify({
+      type: 'user', uuid: 'first', timestamp: '2026-06-08T00:00:00.000Z', cwd: '/repo', message: { content: 'First question' },
+    })}\n`);
+    const rootTag = resolveExternalSessionIdentityTag({ machineId, agentId, remoteSessionId }, resolveExternalSessionsSourceKey(root));
+    accountKv.set(externalSessionIdentityBackfillKvKey(machineId), { value: { v: 1, completedAtMs: 1 }, version: 0 });
+    const id = 'original-hosted-claude';
+    const metadata = { machineId, flavor: agentId, claudeSessionId: remoteSessionId };
+    tryDecryptSessionMetadataMock.mockReturnValue(metadata);
+    getOrCreateSessionByTagMock.mockResolvedValue({ session: { id: 'unwanted-duplicate' }, created: true });
+    lookupSessionsByTagsMock.mockImplementation(async ({ tags }: { tags: string[] }) => ({
+      state: 'available', tags,
+      sessions: tags.includes(rootTag) ? [{ id, currentStorageState: 'hosted' }] : [],
+      externalIdentities: tags.includes(rootTag) ? [{ sessionId: id, externalIdentityTag: rootTag, tagMatched: false }] : [],
+    }));
+
+    expect(await ensureExternalSessionLink({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+      machineId, agentId, remoteSessionId, source: { ...root, projectId },
+      nowMs: () => 123,
+    })).toMatchObject({ sessionId: id, created: false });
+    expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
+    expect(claimSessionExternalIdentityMock).not.toHaveBeenCalled();
   });
 
   it('reuses a hosted session that already owns the same Agent-native resume identity', async () => {

@@ -52,10 +52,14 @@ import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPlugin
 import { PluginReactNativeSurface } from '@/components/plugins/reactNative/PluginReactNativeSurface';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { readPresentationNotice, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { encodeBase64 } from '@/encryption/base64';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { SessionCompanionItemFrame } from '@/components/sessions/companion/SessionCompanionItemFrame';
+import { useSessionWidgetSurface } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { PluginGlance } from '@/components/sessions/companion/glances/PluginGlance';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePaneHeaderSlotContent, usePublishedPaneHeaderContent } from '@/components/appShell/panes/paneHeaderSlot';
 
@@ -97,6 +101,8 @@ const state = vi.hoisted(() => ({
     projectionsByMachine: {} as Record<string, PluginProjectionV2>,
     deferredProjection: null as Promise<unknown> | null,
     sessionResponses: {} as Record<string, Promise<Response>>,
+    copySourceRecord: null as { item: SessionSurfaceItemV1; revision: string } | null,
+    copyWrites: [] as string[],
     sessionRequests: [] as Array<{ method: string; path: string; parts?: unknown }>,
     requiredApprovalPolicy: null as ReturnType<typeof normalizeActionsSettingsV1> | null,
     artifactReads: 0,
@@ -577,6 +583,8 @@ describe('SessionWidgetHost installed surface placements', () => {
         state.deferredProjection = null;
         state.sessionResponses = {};
         state.sessionRequests = [];
+        state.copySourceRecord = null;
+        state.copyWrites = [];
         state.requiredApprovalPolicy = null;
         state.artifactReads = 0;
         state.projectionRequests = [];
@@ -616,9 +624,24 @@ describe('SessionWidgetHost installed surface placements', () => {
                 content: { t: 'plain', v: { actionsSettingsV1: state.requiredApprovalPolicy } }, version: 2,
             });
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v2/sessions/session-2/board' && init?.method === 'PUT') {
+                state.copyWrites.push(String(init.body));
+                throw new TypeError('Connection lost after request was issued');
+            }
+            if (path === '/v2/sessions/session-1/system-records/record'
+                && new URL(String(input)).searchParams.get('localId') === 'copy-source' && state.copySourceRecord) {
+                return Response.json({ record: {
+                    id: 'source-row',
+                    address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'copy-source' },
+                    revision: state.copySourceRecord.revision, content: { t: 'plain', v: state.copySourceRecord.item },
+                    createdAt: '2026-11-09T00:00:00.000Z', updatedAt: '2026-11-09T00:00:00.000Z',
+                } });
+            }
             // Dynamic Widget options discover their consuming descriptor
             // through the real Board port; this Home has an empty Board.
-            if (path === '/v2/sessions/session-1/system-records/record') return Response.json({ record: null });
+            if (path === '/v2/sessions/session-1/system-records/record' || path === '/v2/sessions/session-2/system-records/record') {
+                return Response.json({ record: null });
+            }
             if (path === '/v2/sessions/session-1/system-records') return Response.json({ records: [], nextCursor: null, hasNext: false });
             if (path === '/v2/sessions/query' || path === '/v2/sessions' || path === '/v2/sessions/active') {
                 return Response.json(createSessionListSourceFixture({
@@ -683,6 +706,88 @@ describe('SessionWidgetHost installed surface placements', () => {
         restoreExecutorLoader = undefined;
         await accountConnection?.dispose();
         accountConnection = undefined;
+    });
+
+    it('offers Edit inputs and repair for a Session-only widget in the Companion', async () => {
+        if (item.state.kind !== 'ready' || item.state.item.source.kind !== 'widget' || !state.session) {
+            throw new Error('Expected a Session widget instance');
+        }
+        const session = state.session;
+        const { instance } = item.state.item.source;
+        const address = { sessionId: session.id, serverId: state.serverId };
+        const namedProjection = projection();
+        state.projection = rawProjections.get(namedProjection) ?? null;
+        const { pluginUiProjection: _namedProjection, ...appRuntime } = runtime();
+        function CompanionCopy() {
+            const { scope, context } = useSessionWidgetSurface({ owner: 'companion', ...address, session });
+            const controls = { instance, scope, context,
+                setInputs: async () => ({ ok: true as const }), rename: () => {},
+            };
+            return <SessionCompanionItemFrame testID="session-widget-copy" label="Review status" actions={[]} instanceControls={controls}>
+                {(accessory, controls) => <>
+                    {accessory}
+                    {controls?.onRepairInputs ? 'Repair available' : null}
+                </>}
+            </SessionCompanionItemFrame>;
+        }
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            ...appRuntime, pluginUiProjection: null, clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        }}><CompanionCopy /></AppShellPluginUiProjectionValueProvider>);
+        state.screen = screen;
+        await vi.waitFor(() => {
+            expect(actionsOf(screen, 'session-widget-copy').map(action => action.id)).toContain('editInputs');
+            expect(screen.getTextContent()).toContain('Repair available');
+        });
+    });
+
+    it.each([
+        { name: 'warns without copying when the source changes while the destination picker is open', sourceChanged: true },
+        { name: 'warns that the copy is uncertain after an issued write loses its reply', sourceChanged: false },
+    ])('$name', async ({ sourceChanged }) => {
+        const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
+        const source = SessionSurfaceItemV1Schema.parse({
+            v: 1, title: 'Source visual', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Source visual' } } },
+        });
+        state.copySourceRecord = { item: source, revision };
+        state.httpSessions['session-2'] = createSessionFixture({ id: 'session-2', serverId: state.serverId });
+        item = { itemId: 'copy-source', revision, state: { kind: 'ready', item: source } };
+        const screen = await renderPlacement({ host: 'details', density: 'full', width: 'medium' });
+
+        const picker = vi.spyOn(Modal, 'show').mockImplementationOnce(() => 'session-picker');
+        onTestFinished(() => { picker.mockRestore(); });
+        const copy = actionsOf(screen).find(action => action.id === 'copyToSession')?.onPress;
+        if (typeof copy !== 'function') throw new Error('Missing copy action');
+        await act(async () => { copy(); });
+        const pickerProps = picker.mock.calls[0]?.[0].props;
+        if (!pickerProps || !('onResolve' in pickerProps) || typeof pickerProps.onResolve !== 'function') {
+            throw new Error('Expected the Session picker');
+        }
+
+        const select = pickerProps.onResolve;
+        if (sourceChanged) {
+            state.copySourceRecord = { item: source, revision: 'ssr1.AAAACHN5c3JlY18xAAAAAg' };
+        }
+        const notice = new Promise<ReturnType<typeof readPresentationNotice>>(resolve => {
+            const unsubscribe = subscribePresentationNotices(() => {
+                const current = readPresentationNotice();
+                if (current?.key !== 'session-1:copy-source:copyToSession') return;
+                unsubscribe();
+                resolve(current);
+            });
+            onTestFinished(unsubscribe);
+        });
+        await act(async () => {
+            select({ kind: 'existingSession', sessionId: 'session-2', serverId: state.serverId });
+            await notice;
+        });
+        expect(await notice).toMatchObject({
+            severity: 'warning',
+            message: sourceChanged ? t('widgetDefinition.visualCopySourceChanged') : t('sessionBoard.mutation.outcomeUnknown'),
+            ...(sourceChanged ? {} : { code: 'outcome_unknown' }),
+        });
+        expect(state.copyWrites).toHaveLength(sourceChanged ? 0 : 1);
     });
 
     it('defers hidden bodies, reopens fresh, and retains visible state through presentation-only record revisions', async () => {
@@ -1021,16 +1126,25 @@ describe('SessionWidgetHost installed surface placements', () => {
         // installed SDK, nonce-bound bridge and Board apply the frame events.
         let contentHeight = 453;
         let resized: (() => void) | undefined;
+        let captureGuestClick: ((event: unknown) => void) | undefined;
+        let bubbleGuestClick: ((event: unknown) => void) | undefined;
+        const navigateGuest = vi.fn();
         const realm: Parameters<typeof hostedWebSdk.installHostedWebPluginUiHostApiClientBootstrap>[0] = {
             MessageChannel: class { readonly port1 = channel.port1; readonly port2 = channel.port2; },
             parent: { postMessage(message, _origin, ports) { receiveFromFrame(message, ports); } },
-            addEventListener() {},
-            removeEventListener() {},
+            addEventListener(type, listener) { if (type === 'click') bubbleGuestClick = listener; },
+            removeEventListener(type) { if (type === 'click') bubbleGuestClick = undefined; },
         };
         Object.defineProperties(realm, {
             __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: JSON.parse(config) },
-            document: { value: { documentElement: { getBoundingClientRect: () => ({ height: contentHeight }) },
-                body: { get scrollHeight() { return contentHeight; } } } },
+            __HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__: { value: document?.includes('__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__') },
+            location: { value: { href: 'about:srcdoc', assign: navigateGuest } },
+            document: { value: {
+                documentElement: { getBoundingClientRect: () => ({ height: contentHeight }) },
+                body: { get scrollHeight() { return contentHeight; } },
+                addEventListener(_type: 'click', listener: (event: unknown) => void) { captureGuestClick = listener; },
+                removeEventListener() { captureGuestClick = undefined; },
+            } },
             ResizeObserver: { value: class {
                 constructor(callback: () => void) { resized = callback; }
                 observe() {}
@@ -1041,6 +1155,21 @@ describe('SessionWidgetHost installed surface placements', () => {
         await act(async () => { expect(hostedWebSdk.installHostedWebPluginUiHostApiClientBootstrap(realm)).toBe(true); });
         await act(async () => receiveFromFrame({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-document-loaded' }));
         await vi.waitFor(() => expect(channel.port2PostMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'bootstrap' })));
+        stage = 'following a section link inside the mounted widget';
+        const guestFrame = screen.root.findByType('iframe');
+        const anchor = { href: 'https://installed-widget.test/wrapper#next', getAttribute: () => '#next' };
+        const click = {
+            button: 0, isTrusted: true, preventDefault: vi.fn(),
+            target: { closest: () => anchor },
+        };
+        captureGuestClick?.(click);
+        expect(anchor.href).toBe('https://installed-widget.test/wrapper#next');
+        expect(click.preventDefault).not.toHaveBeenCalled();
+        bubbleGuestClick?.(click);
+        expect(navigateGuest).toHaveBeenCalledExactlyOnceWith('about:srcdoc#next');
+        expect(channel.port1PostMessage).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'openExternal' }));
+        expect(screen.root.findByType('iframe')).toBe(guestFrame);
+
         stage = 'applying the iframe’s initial height';
         const expectViewportHeight = async (height: number) => {
             await flushHookEffects({ cycles: 1, frames: 2 });
@@ -1068,6 +1197,18 @@ describe('SessionWidgetHost installed surface placements', () => {
             ...item, revision: 'rev-3', state: { kind: 'ready', item: { ...fixed, height: fitted } },
         }));
         await expectViewportHeight(410);
+
+        stage = 'renaming the fitted widget without resetting its mounted body';
+        if (fixed.source.kind !== 'widget') throw new Error('Expected a configured widget');
+        await screen.update(renderWidget({
+            ...item, revision: 'rev-4', state: { kind: 'ready', item: {
+                ...fixed, title: 'Renamed widget', height: fitted,
+                source: { ...fixed.source, instance: { ...fixed.source.instance, displayName: 'Renamed widget' } },
+            } },
+        }));
+        await expectViewportHeight(410);
+        expect(screen.root.findByType('iframe')).toBe(guestFrame);
+
         const distinctReports = channel.port1PostMessage.mock.calls
             .map(([message]) => message)
             .filter(message => message && typeof message === 'object' && Reflect.get(message, 'kind') === 'heightChanged');

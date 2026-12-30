@@ -1,11 +1,12 @@
 import { open, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve, win32 } from 'node:path';
 
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 
 import { logger } from '@/ui/logger';
 
-export type CliVersionProbeResult = Readonly<{ version: string | null; successful: boolean }>;
+export type CliVersionProbeResult = Readonly<{ version: string | null; successful: boolean; timedOut?: true }>;
+type ProbeLauncher = 'imageShim' | 'packageRunner';
 
 type VersionFact = Readonly<{ identity: string; probeKey: string; version: string }>;
 type FailedProbe = Readonly<{ identity: string; probeKey: string }>;
@@ -18,7 +19,7 @@ type FailedProbe = Readonly<{ identity: string; probeKey: string }>;
  * real path and stat identity. A script launcher (npm/node bin, shell or `.cmd` wrapper) is
  * keyed on its real path and stat, the stat of every file it names (its resolved target),
  * and the nearest `package.json` of each, so `npm i -g`, a vendor update or a reinstall
- * changes the key and the next read probes again. An unchanged CLI costs stat calls only.
+ * changes the key and the next read probes again. An unchanged CLI needs only file observations.
  */
 export class CliVersionCache {
     // One current executable fact per Agent, rather than one entry per historical fingerprint.
@@ -35,6 +36,7 @@ export class CliVersionCache {
         name: string;
         resolvedPath: string;
         fresh: boolean;
+        identity?: string | null;
         /** The admitted environment projection; a different one is a different observation. */
         probeKey: string;
         /** Resolves a bare command a wrapper launcher execs (PATH lookup, no process). */
@@ -45,8 +47,11 @@ export class CliVersionCache {
         if (!cache || params.fresh) {
             cache = new AsyncTtlCache<VersionFact>({ successTtlMs: Infinity, errorTtlMs: 0 });
             this.#caches.set(params.name, cache);
+            this.#failures.delete(params.name);
         }
-        const identity = await readExecutableIdentity(params.resolvedPath, params.resolveCommand);
+        const identity = params.identity === undefined
+            ? await readExecutableIdentity(params.resolvedPath, params.resolveCommand)
+            : params.identity;
         const cached = cache.get(params.name);
         if (!params.fresh && identity && cached?.kind === 'success'
             && cached.value.identity === identity && cached.value.probeKey === params.probeKey) {
@@ -54,17 +59,22 @@ export class CliVersionCache {
         }
         const failures = this.#failures;
         const failed = failures.get(params.name);
-        // A probe that yielded no version (no answer, a failed process, a timeout) is remembered
+        // A probe that yielded no version (no answer or a failed process) is remembered
         // under the same executable identity as a success, so it runs again only when the CLI
         // changes on disk or on an explicit refresh. A failed process's banner is never held.
         if (!params.fresh && identity && failed && failed.identity === identity && failed.probeKey === params.probeKey) {
             return null;
         }
         const run = async () => {
-            const { version, successful } = await params.probe();
-            if (!(successful && version) && identity) {
-                failures.set(params.name, { identity, probeKey: params.probeKey });
-            } else failures.delete(params.name);
+            const { version, successful, timedOut } = await params.probe();
+            // The same executable can answer on a warm start after a cold-start deadline.
+            // The in-flight promise is still shared, but that deadline says nothing about the next read.
+            if (timedOut) return null;
+            if (this.#caches.get(params.name) === cache) {
+                if (!(successful && version) && identity) {
+                    failures.set(params.name, { identity, probeKey: params.probeKey });
+                } else failures.delete(params.name);
+            }
             // Updates may retarget a launcher while the bounded process probe is running.
             // Admit only an observation bracketed by the same executable identity.
             if (successful && identity && version
@@ -83,16 +93,61 @@ export class CliVersionCache {
 
 const NATIVE_MAGICS = [0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca];
 // A launcher is a small wrapper; a larger script is the program itself (e.g. a bundled cli.js)
-// and is fully keyed by its own stat and package.json without reading its text.
+// and is fully keyed by its own stat and package.json without reading its text for version identity.
 const LAUNCHER_TEXT_MAX_BYTES = 64 * 1024;
 
 function statIdentity(path: string, info: Readonly<{ dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }>): unknown[] {
     return [path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs];
 }
 
-async function readExecutableIdentity(path: string, resolveCommand?: (command: string) => string | null): Promise<string | null> {
+function isInstallOnLaunchCommand(command: string, args: readonly string[]): boolean {
+    let name = win32.basename(command).toLowerCase().replace(/\.(?:cmd|bat|exe|com)$/, '');
+    if ((name === 'node' || name === 'nodejs') && args[0]) {
+        name = win32.basename(args[0]).toLowerCase();
+        if (name !== 'npx-cli.js' && name !== 'npm-cli.js') return false;
+        args = args.slice(1);
+    }
+    if (/^(?:npx(?:-cli\.js)?|uvx|bunx)$/.test(name)) return true;
+    if (name === 'npm' || name === 'npm-cli.js') {
+        // These npm options take no following operand. A value for another flag
+        // must not be mistaken for the exec subcommand.
+        const firstCommand = args.find(arg => !/^(?:--\w[\w-]*=|-s$|--silent$|-y$|--yes$)/.test(arg));
+        return firstCommand?.toLowerCase() === 'exec' || firstCommand?.toLowerCase() === 'x';
+    }
+    const subcommand = args[0]?.toLowerCase();
+    return ((name === 'pnpm' || name === 'yarn' || name === 'yarnpkg') && subcommand === 'dlx')
+        || (name === 'uv' && subcommand === 'tool' && args[1]?.toLowerCase() === 'run')
+        || (name === 'bun' && subcommand === 'x');
+}
+
+function scriptLauncher(text: string): ProbeLauncher | null {
+    // The Boat marker takes precedence even when that shim delegates to a package runner.
+    if (/^\s*(?:#|@?rem\s)\s*ascii-harness-shim\s*$/im.test(text)) return 'imageShim';
+    for (const line of text.split(/\r?\n/)) {
+        // Match a command at the start of a shell statement, including common Windows shims
+        // and env shebangs. A package runner named in a comment or an argument is only text.
+        const invocation = line.match(/^\s*(?:#!\s*(?:\S+[/\\])?env\s+(?:-S\s+)?|@?(?:(?:exec|call|command)\s+|&\s*)?(?:env\s+)?)(?:"([^"]+)"|'([^']+)'|([^\s"'#;&|]+))(?=\s|$)\s*(.*)$/i);
+        if (!invocation) continue;
+        const command = invocation[1] ?? invocation[2] ?? invocation[3];
+        const args = invocation[4].match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
+        if (isInstallOnLaunchCommand(command, args.map(arg => arg.replace(/^["']|["']$/g, '')))) return 'packageRunner';
+    }
+    return null;
+}
+
+/** One filesystem observation supplies the passive-probe decision and optional version identity. */
+export async function inspectAgentProbeExecutable(path: string, options: Readonly<{
+    command?: string;
+    args?: readonly string[];
+    resolveCommand?: (command: string) => string | null;
+    includeIdentity?: boolean;
+}> = {}): Promise<Readonly<{ launcher: ProbeLauncher | null; identity: string | null }>> {
+    const args = options.args ?? [];
+    let launcher: ProbeLauncher | null = isInstallOnLaunchCommand(options.command ?? path, args)
+        || isInstallOnLaunchCommand(path, args) ? 'packageRunner' : null;
     try {
         const resolved = await realpath(path);
+        if (isInstallOnLaunchCommand(resolved, args)) launcher = 'packageRunner';
         const file = await open(resolved, 'r');
         try {
             const info = await file.stat();
@@ -101,17 +156,25 @@ async function readExecutableIdentity(path: string, resolveCommand?: (command: s
             const native = bytesRead >= 4 && (header.readUInt32BE(0) === 0x7f454c46 // ELF
                 || header.subarray(0, 2).toString('ascii') === 'MZ' // PE
                 || NATIVE_MAGICS.includes(header.readUInt32BE(0))); // Mach-O
-            if (native) return JSON.stringify(statIdentity(resolved, info));
-            const text = info.size <= LAUNCHER_TEXT_MAX_BYTES
-                ? (await file.read(Buffer.alloc(info.size), 0, info.size, 0)).buffer.toString('utf8') : '';
-            const targets = await readLauncherTargets(resolved, text, resolveCommand);
+            if (native) return { launcher, identity: options.includeIdentity ? JSON.stringify(statIdentity(resolved, info)) : null };
+            const text = (await file.read(Buffer.alloc(Math.min(info.size, LAUNCHER_TEXT_MAX_BYTES)), 0,
+                Math.min(info.size, LAUNCHER_TEXT_MAX_BYTES), 0)).buffer.toString('utf8');
+            launcher = scriptLauncher(text) ?? launcher;
+            if (launcher === 'imageShim' || !options.includeIdentity) return { launcher, identity: null };
+            const targets = await readLauncherTargets(resolved, info.size <= LAUNCHER_TEXT_MAX_BYTES ? text : '', options.resolveCommand);
             const packages = await Promise.all([resolved, ...targets.map(target => target[0] as string)].map(readNearestPackageJsonIdentity));
-            return JSON.stringify(['launcher', statIdentity(resolved, info), targets, [...new Set(packages.map(p => JSON.stringify(p)))]]);
+            return { launcher,
+                identity: JSON.stringify(['launcher', statIdentity(resolved, info), targets, [...new Set(packages.map(p => JSON.stringify(p)))]]),
+            };
         } finally { await file.close(); }
     } catch (error) {
-        logger.warn('[capabilities] CLI version identity unavailable; probing without version reuse', { error });
-        return null;
+        logger.warn('[capabilities] Executable observation unavailable', { error });
+        return { launcher, identity: null };
     }
+}
+
+export async function readExecutableIdentity(path: string, resolveCommand?: (command: string) => string | null): Promise<string | null> {
+    return (await inspectAgentProbeExecutable(path, { resolveCommand, includeIdentity: true })).identity;
 }
 
 /** Files a wrapper names: quoted or bare path tokens (relative to the launcher), and the command it execs. */

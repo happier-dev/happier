@@ -1,13 +1,17 @@
 import * as React from 'react';
+
+import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
 import { readHostedDeploymentTarget } from './deploymentPresentation';
 import type { DeploymentUiRollbackInput } from './deploymentActions';
-import type { DeploymentEnvironmentCollectionV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentHeaderV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import { selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deployments';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createDeploymentActivityOperationReaders } from './deploymentActivityRead';
 import type {
-    DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1,
+    DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1, DeploymentReadResultV1,
     DeploymentReadPageFactsV1, DeploymentReadPageLeaseV1,
     DeploymentCollectionQueryV1, DeploymentHistoryQueryV1, DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1,
-    DeploymentEnvironmentHealthMemberV1,
+    DeploymentEnvironmentHealthMemberV1, DeploymentEnvironmentHistoryFilterV1, DeploymentActivityItemV1,
 } from '@happier-dev/deployments';
 
 const IDLE = Object.freeze({ status: 'idle' as const, value: null, failure: null });
@@ -22,14 +26,15 @@ export type DeploymentEnvironmentTabResult<T> = Readonly<{ items: readonly T[] }
 );
 
 export function projectDeploymentEnvironmentTabResult<T>(snapshot: Pick<DeploymentReadSnapshotV1<unknown>, 'status' | 'failure'>,
-    items: readonly T[], retry: () => Promise<void>, coverage?: DeploymentEnvironmentCollectionV1['coverage']): DeploymentEnvironmentTabResult<T> {
+    items: readonly T[], retry: () => Promise<void>, coverage?: DeploymentEnvironmentCollectionV1['coverage'],
+    partialReason = 'deployment_content_unavailable'): DeploymentEnvironmentTabResult<T> {
     if (snapshot.status === 'unavailable') {
         if (snapshot.failure?.code === 'deployment_access_denied') return { status: 'denied', reason: snapshot.failure.code, items: NO_TAB_ITEMS };
         return { status: 'unavailable', items, reason: snapshot.failure?.code ?? 'deployment_unavailable',
             retryable: snapshot.failure?.retryable ?? false, retry };
     }
     if (snapshot.status !== 'ready') return { status: 'loading', items };
-    if (coverage === 'partial') return { status: 'unavailable', items, reason: 'deployment_content_unavailable',
+    if (coverage === 'partial') return { status: 'unavailable', items, reason: partialReason,
         retryable: true, retry };
     return { status: items.length ? 'ready' : 'empty', items };
 }
@@ -82,11 +87,59 @@ function useDeploymentSnapshot<T>(lease: DeploymentReadLeaseV1<T> | null, demand
     const getSnapshot = React.useCallback(() => lease?.getSnapshot() ?? readRetained?.() ?? IDLE, [lease, readRetained]);
     const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const refresh = React.useCallback(() => lease?.refresh({ supersede: true }) ?? Promise.resolve(), [lease]);
-    return React.useMemo(() => ({ snapshot, refresh }), [snapshot, refresh]);
+    return React.useMemo(() => ({ snapshot, refresh, getSnapshot }), [snapshot, refresh, getSnapshot]);
 }
 
 function useDeploymentLease<T>(acquire: ((initialDemand: DeploymentReadDemandV1) => DeploymentReadLeaseV1<T>) | null, demand: DeploymentReadDemandV1) {
     return useDeploymentSnapshot(useDeploymentLeaseBinding(acquire, demand), demand);
+}
+
+export function useDeploymentVersionComparisonRead<T>(
+    controller: DeploymentReadControllerV1 | null, environmentId: string | null, source: string | null,
+    comparison: VersionComparisonInputV1 | null, read: (input: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<T>>,
+    demand: DeploymentReadDemandV1,
+) {
+    const acquire = React.useMemo(() => controller && environmentId && source && comparison
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireVersionComparison(environmentId, source, comparison, read, initialDemand)
+        : null, [controller, environmentId, source, comparison, read]);
+    return useDeploymentLease(acquire, demand);
+}
+
+type ComparisonSnapshots = ReadonlyMap<string, DeploymentReadSnapshotV1<VersionComparisonResultV1>>;
+
+export function useDeploymentVersionComparisonReads(
+    controller: DeploymentReadControllerV1 | null, environmentId: string | null, source: string | null,
+    comparisons: ReadonlyMap<string, VersionComparisonInputV1>,
+    read: (input: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<VersionComparisonResultV1>>,
+    demand: DeploymentReadDemandV1,
+) {
+    const acquire = React.useMemo(() => {
+        if (!controller || !environmentId || !source || !comparisons.size) return null;
+        return (initialDemand: DeploymentReadDemandV1): DeploymentReadLeaseV1<ComparisonSnapshots> => {
+            const leases = [...comparisons].map(([key, comparison]) =>
+                [key, controller.acquireVersionComparison(environmentId, source, comparison, read, initialDemand)] as const);
+            let snapshot: DeploymentReadSnapshotV1<ComparisonSnapshots> = IDLE;
+            return {
+                getSnapshot() {
+                    const entries = leases.map(([key, lease]) => [key, lease.getSnapshot()] as const);
+                    if (entries.some(([key, next]) => snapshot.value?.get(key) !== next)) {
+                        snapshot = { status: 'ready', value: new Map(entries), failure: null };
+                    }
+                    return snapshot;
+                },
+                subscribe(listener) {
+                    const stops = leases.map(([, lease]) => lease.subscribe(listener));
+                    return () => { for (const stop of stops) stop(); };
+                },
+                async refresh(options) {
+                    await Promise.all(leases.map(([, lease]) => lease.refresh(options)));
+                },
+                setDemand(nextDemand) { for (const [, lease] of leases) lease.setDemand(nextDemand); },
+                release() { for (const [, lease] of leases) lease.release(); },
+            };
+        };
+    }, [controller, environmentId, source, comparisons, read]);
+    return useDeploymentLease(acquire, demand);
 }
 
 export function useDeploymentCollection(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,
@@ -125,8 +178,9 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
 const NO_ENVIRONMENT_TITLES: ReadonlyMap<string, string> = new Map();
 
 /** The mounted reader updates one selection. Its controller owns the admitted overlap. */
+/** Undefined while they load; null when they couldn't be read. */
 export function useDeploymentNamedEnvironments(controller: DeploymentReadControllerV1 | null, environmentIds: readonly string[],
-    demand: DeploymentReadDemandV1): DeploymentEnvironmentCollectionV1['items'] | undefined {
+    demand: DeploymentReadDemandV1): DeploymentEnvironmentCollectionV1['items'] | null | undefined {
     const currentIds = React.useRef(environmentIds);
     React.useLayoutEffect(() => { currentIds.current = environmentIds; }, [environmentIds]);
     const acquire = React.useMemo(() => controller
@@ -135,7 +189,7 @@ export function useDeploymentNamedEnvironments(controller: DeploymentReadControl
     const lease = useDeploymentLeaseBinding(acquire, demand);
     React.useLayoutEffect(() => { lease?.select(environmentIds); }, [lease, environmentIds]);
     const { snapshot } = useDeploymentSnapshot(lease, demand);
-    return snapshot.status === 'ready' || snapshot.status === 'loading' ? snapshot.value?.items : undefined;
+    return snapshot.status === 'ready' || snapshot.status === 'loading' || snapshot.status === 'idle' ? snapshot.value?.items : null;
 }
 
 export function useDeploymentEnvironmentTitles(controller: DeploymentReadControllerV1 | null, environmentIds: readonly string[],
@@ -174,6 +228,11 @@ export function useDeploymentDataServicePage(controller: DeploymentReadControlle
 export function useDeploymentActivity(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1) {
     const acquire = React.useMemo(() => controller ? (initialDemand: DeploymentReadDemandV1) => controller.acquireActivity(initialDemand) : null, [controller]);
     return useDeploymentLease(acquire, demand);
+}
+
+export function useDeploymentChangesRead(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1) {
+    const lease = useDeploymentLeaseBinding(controller?.acquireChanges ?? null, demand);
+    return useDeploymentSnapshot(lease, demand, controller?.getChangesSnapshot);
 }
 
 export function useDeploymentChip(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
@@ -288,7 +347,7 @@ export function useDeploymentEnvironmentBackups(controller: DeploymentReadContro
     const retry = React.useCallback(() => Promise.all([read.refresh(), retained.retry()]).then(() => {}),
         [read.refresh, retained.retry]);
     return { result: projectDeploymentEnvironmentTabResult(read.snapshot, items, retry), retry,
-        statusRead: retained.result };
+        environmentRead: read, statusRead: retained.result };
 }
 
 export function useDeploymentEnvironment(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1) {
@@ -300,17 +359,54 @@ const NO_HISTORY_QUERY: DeploymentHistoryQueryV1 = Object.freeze({});
 
 export function useDeploymentHistory(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1,
     query: DeploymentHistoryQueryV1 = NO_HISTORY_QUERY) {
-    const { cursor, limit, state, actorAccountId, operation, attemptsOnly } = query;
+    const { cursor, limit, state, actorAccountId, operation, attemptsOnly, headersOnly } = query;
     // The read owner applies the narrowing before paging; each distinct query is its own keyed page lease.
     const acquire = React.useMemo(() => controller && environmentId
         ? (initialDemand: DeploymentReadDemandV1) => controller.acquireHistory(environmentId, { ...(cursor === undefined ? {} : { cursor }),
             ...(limit === undefined ? {} : { limit }),
             ...(state === undefined ? {} : { state }), ...(actorAccountId === undefined ? {} : { actorAccountId }),
-            ...(operation === undefined ? {} : { operation }), ...(attemptsOnly ? { attemptsOnly } : {}) }, initialDemand) : null,
-    [controller, environmentId, cursor, limit, state, actorAccountId, operation, attemptsOnly]);
+            ...(operation === undefined ? {} : { operation }), ...(attemptsOnly ? { attemptsOnly } : {}),
+            ...(headersOnly ? { headersOnly } : {}) }, initialDemand) : null,
+    [controller, environmentId, cursor, limit, state, actorAccountId, operation, attemptsOnly, headersOnly]);
     const read = useDeploymentPage(acquire, demand);
     return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? NO_TAB_ITEMS,
         read.refresh, read.snapshot.value?.coverage) };
+}
+
+/** The full History tab borrows a mixed page. Redacted readers retain their receipt-only view. */
+export function useDeploymentEnvironmentHistory(input: Readonly<{
+    controller: DeploymentReadControllerV1;
+    environmentId: string;
+    environment: DeploymentEnvironmentHeaderV1 | null;
+    machineIds: readonly string[];
+    lifetime: ServerAccountScopeLifetime | null;
+    demand: DeploymentReadDemandV1;
+    filters: DeploymentEnvironmentHistoryFilterV1;
+    headersOnly: boolean;
+}>) {
+    const { controller, environmentId, environment, machineIds, lifetime, demand, headersOnly } = input;
+    const { state, actorAccountId, operation } = input.filters;
+    const mixed = Boolean(environment && lifetime && !headersOnly && machineIds.length > 0);
+    const legacy = useDeploymentHistory(mixed ? null : controller, environmentId, demand, {
+        state, actorAccountId, operation: operation === 'restore' ? undefined : operation, ...(headersOnly ? { headersOnly: true } : {}),
+    });
+    const acquire = React.useMemo(() => mixed && environment && lifetime
+        ? (initialDemand: DeploymentReadDemandV1) => controller.acquireEnvironmentHistory(environment,
+            { state, actorAccountId, operation }, machineIds, signal => createDeploymentActivityOperationReaders(lifetime, signal), initialDemand)
+        : null, [mixed, controller, environment, lifetime, machineIds, state, actorAccountId, operation]);
+    const read = useDeploymentPage(acquire, demand);
+    const receipts = React.useMemo(() => legacy.result.items.map(receipt =>
+        ({ kind: 'receipt' as const, id: `receipt:${receipt.id}`, receipt })), [legacy.result.items]);
+    type Row = Extract<DeploymentActivityItemV1, { kind: 'operation' }> | typeof receipts[number];
+    const page = read.snapshot.value;
+    // Offline Computers can withhold restore rows while Home receipts remain readable.
+    const onlyOfflineMachines = page && page.items.length > 0 && page.unavailableSources.length > 0
+        && page.unavailableSources.every(source => source.kind === 'machine' && source.code === 'machine_rpc_unavailable');
+    const result = mixed
+        ? projectDeploymentEnvironmentTabResult<Row>(read.snapshot, page?.items ?? NO_TAB_ITEMS,
+            read.refresh, onlyOfflineMachines ? undefined : page?.coverage, page?.unavailableSources[0]?.code)
+        : { ...legacy.result, items: receipts };
+    return { ...(mixed ? read : legacy), result, restoreFilter: mixed };
 }
 
 export function useDeploymentAttemptHistory(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
@@ -401,7 +497,7 @@ export function useEnvironmentRollbackMenu(controller: DeploymentReadControllerV
         const facts = read.snapshot.value?.facts;
         const target = facts?.retainedRollbackTarget;
         const hosted = target && readHostedDeploymentTarget(read.environmentSnapshot.value, undefined,
-            { operation: 'vercel.rollback', priorDeploymentId: target.deploymentId });
+            { operation: 'vercel.rollback', priorDeploymentId: target.deploymentId }, { priorDeployment: target.hostedPrior });
         result = target ? { status: 'ready', target, input: { environmentId, deploymentId: target.deploymentId, ...hosted } }
             : facts?.retainedPreviousCount === null ? { status: 'unavailable', reason: 'deployment_content_unavailable', retryable: true }
                 : { status: 'empty' };

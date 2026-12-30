@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -53,6 +54,7 @@ describe('daemon control server E2E listen port', () => {
       handleSessionConnectedServiceAuthSwitch: async (input, signal?: AbortSignal) =>
         SessionConnectedServiceAuthSwitchReceiptSchema.parse(await queue.requestSwitch({
           sessionId: input.sessionId, source: 'manual', policy: 'defer_until_turn_boundary', signal,
+          requestIdentity: randomUUID(),
           target: { serviceId: 'test.plugin/service', profileId: 'selected', groupId: '', generation: 0 },
           runSwitch: apply,
         })),

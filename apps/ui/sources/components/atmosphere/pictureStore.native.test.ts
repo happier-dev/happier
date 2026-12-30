@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+vi.mock('@/activity/notifications/sounds/notificationSoundRecords', async () => import('@/activity/notifications/sounds/notificationSoundRecords.native'));
 vi.mock('@/components/atmosphere/pictureStore', async () => import('./pictureStore.native'));
 
 const boundary = vi.hoisted(() => ({
@@ -24,6 +27,8 @@ vi.mock('expo-file-system', () => {
         constructor(...parts: (string | { uri: string })[]) { this.uri = path(parts); }
         get exists() { if (this.uri.endsWith('/info.json')) boundary.infoProbes++; if (this.uri.endsWith('/full.image') || this.uri.endsWith('/thumb.image')) boundary.pictureProbes++; return boundary.files.has(this.uri); }
         get size() { return boundary.files.get(this.uri)?.byteLength ?? 0; }
+        textSync() { return new TextDecoder().decode(boundary.files.get(this.uri)); }
+        async arrayBuffer() { return new Uint8Array(await this.bytes()).buffer; }
         async text() { if (this.uri.endsWith('/info.json')) boundary.infoReads++; return new TextDecoder().decode(await this.bytes()); }
         async base64() { return Buffer.from(await this.bytes()).toString('base64'); }
         async bytes() {
@@ -123,28 +128,78 @@ beforeEach(() => {
 });
 
 describe('native picture store', () => {
+    const a = { serverId: 'home-a', accountId: 'account-a' };
+    const b = { serverId: 'home-b', accountId: 'account-a' };
+
+    it('lists and removes personal pictures only for their Home and Account', async () => {
+        const pictures = await openStore();
+        await pictures.put({ localId: 'personal-picture', kind: 'user', data: 'data:image/webp;base64,AQID', accountScope: a });
+        expect.soft(await pictures.list('user', b)).toEqual([]);
+        expect.soft(await pictures.list('user')).toEqual([]);
+        await pictures.remove('personal-picture', b);
+        expect.soft(await pictures.get('personal-picture')).toBeDefined();
+        expect(await pictures.list('user', a)).toEqual([expect.objectContaining({ localId: 'personal-picture' })]);
+        await pictures.remove('personal-picture', a);
+        expect(await pictures.get('personal-picture')).toBeUndefined();
+    });
+
+    it('lists, renames and removes personal sounds only for their Home and Account', async () => {
+        const { notificationSoundRecords: sounds } = await import('@/activity/notifications/sounds/notificationSoundRecords.native');
+        const id = 'local/personal-sound';
+        const bytes = new Uint8Array([1, 2]).buffer;
+        await sounds.put({ id, label: 'My sound', durationSeconds: 1, kind: 'user', accountScope: a }, bytes);
+        expect.soft(await sounds.list(b)).toEqual([]);
+        expect.soft(await sounds.list()).toEqual([]);
+        expect.soft(await sounds.rename(id, 'Other name', b)).toBeUndefined();
+        await sounds.remove(id, b);
+        expect.soft(await sounds.get(id)).toMatchObject({ label: 'My sound', bytes });
+        expect(await sounds.list(a)).toEqual([expect.objectContaining({ id, label: 'My sound' })]);
+        expect(await sounds.rename(id, 'New name', a)).toMatchObject({ label: 'New name' });
+        await sounds.remove(id, a);
+        expect(await sounds.get(id)).toBeUndefined();
+    });
+
+    it('forgets both kinds of personal media through stored Account removal', async () => {
+        const pictures = await openStore();
+        const { notificationSoundRecords: sounds } = await import('@/activity/notifications/sounds/notificationSoundRecords.native');
+        const { forgetStoredAccounts } = await import('@/sync/domains/state/forgetStoredAccounts');
+        for (const [id, scope] of [['forgotten', a], ['retained', b]] as const) {
+            await pictures.put({ localId: id, kind: 'user', data: 'data:image/webp;base64,AQID', accountScope: scope });
+            await sounds.put({ id, label: id, durationSeconds: 1, kind: 'user', accountScope: scope }, new Uint8Array([1]).buffer);
+        }
+        await pictures.put({ localId: 'shared', kind: 'builtin', data: 'data:image/webp;base64,AQID' });
+        await sounds.put({ id: 'shared', label: 'Shared', durationSeconds: 1, kind: 'plugin', src: 'https://sound.test/shared' }, new Uint8Array([1]).buffer);
+        await forgetStoredAccounts({ homeIds: [a.serverId], accountId: a.accountId });
+        expect.soft(await pictures.get('forgotten')).toBeUndefined();
+        expect.soft(await sounds.get('forgotten')).toBeUndefined();
+        expect(await pictures.get('retained')).toBeDefined();
+        expect(await sounds.get('retained')).toBeDefined();
+        expect(await pictures.get('shared')).toBeDefined();
+        expect(await sounds.get('shared')).toBeDefined();
+    });
+
     it('reads each metadata file once and checks bytes only for the requested kind', async () => {
         const store = await openStore();
-        await store.put({ localId: 'kind-user', kind: 'user', data: 'data:image/webp;base64,AQID' });
+        await store.put({ localId: 'kind-user', kind: 'user', accountScope: pictureAccountScope, data: 'data:image/webp;base64,AQID' });
         for (let index = 0; index < 20; index++) await store.put({ localId: `kind-builtin-${index}`, kind: 'builtin', data: 'data:image/webp;base64,AQID' });
         boundary.infoReads = 0; boundary.pictureProbes = 0;
-        expect(await store.list('user')).toEqual([expect.objectContaining({ localId: 'kind-user' })]);
+        expect(await store.list('user', pictureAccountScope)).toEqual([expect.objectContaining({ localId: 'kind-user' })]);
         expect(boundary.infoReads).toBe(21);
         expect(boundary.pictureProbes).toBe(1);
-        expect(await store.list()).toHaveLength(21);
+        expect(await store.list(undefined, pictureAccountScope)).toHaveLength(21);
     });
     it('shares one physical exact-id read and record across concurrent display consumers', async () => {
         const store = await openStore();
-        await store.put({ localId: 'concurrent-display', kind: 'user', data: 'data:image/webp;base64,AQID' });
+        await store.put({ localId: 'concurrent-display', kind: 'user', accountScope: pictureAccountScope, data: 'data:image/webp;base64,AQID' });
         boundary.infoReads = 0;
         boundary.pictureProbes = 0;
         const records = await Promise.all(Array.from({ length: 24 }, () => store.get('concurrent-display')));
         expect(boundary.infoReads).toBe(1);
         expect(boundary.pictureProbes).toBe(1);
         expect(records.every(record => record === records[0])).toBe(true);
-        await store.put({ localId: 'concurrent-display', kind: 'user', data: 'data:image/webp;base64,BAUG' });
+        await store.put({ localId: 'concurrent-display', kind: 'user', accountScope: pictureAccountScope, data: 'data:image/webp;base64,BAUG' });
         expect(await store.get('concurrent-display')).not.toBe(records[0]);
-        await store.remove('concurrent-display');
+        await store.remove('concurrent-display', pictureAccountScope);
         expect(await store.get('concurrent-display')).toBeUndefined();
     });
     it('shares thumbnail fallback reads and replaces them with the available full record', async () => {
@@ -183,7 +238,7 @@ describe('native picture store', () => {
             expect(selected).toHaveBeenCalledTimes(0);
             expect(users).toHaveBeenCalledTimes(0);
             expect(store.getRevision('user')).toBe(0);
-            await store.put({ localId: 'selected-cost', kind: 'user', data: 'data:image/webp;base64,AQID' });
+            await store.put({ localId: 'selected-cost', kind: 'user', accountScope: pictureAccountScope, data: 'data:image/webp;base64,AQID' });
             expect(users).toHaveBeenCalledTimes(1);
             await store.put({ localId: 'selected-cost', kind: 'builtin', data: 'data:image/webp;base64,AQID' });
             expect(users).toHaveBeenCalledTimes(2);
@@ -203,19 +258,19 @@ describe('native picture store', () => {
             format: 4, quality: 86, width: 2560, height: 640,
         });
         expect(store.getRevision()).toBe(revision);
-        expect(await store.list()).toEqual([]);
+        expect(await store.list(undefined, pictureAccountScope)).toEqual([]);
         expect([...boundary.files.keys()]).toEqual(['file:///picker/review.webp']);
     });
     it('prepares picked JPEG bytes once through the real user ingress and persists the worker WebP', async () => {
         boundary.files.set('file:///picker/large.jpeg', new Uint8Array([1, 255, 4, 6]));
         const store = await openStore();
         const { storeUserAtmospherePicture } = await import('./atmosphereSettings');
-        const id = await storeUserAtmospherePicture('file:///picker/large.jpeg');
+        const id = await storeUserAtmospherePicture('file:///picker/large.jpeg', pictureAccountScope);
         const stored = await store.get(id);
         expect(JSON.parse(new TextDecoder().decode(boundary.files.get(String(stored?.data))))).toEqual({ format: 6, quality: 86, width: 2560, height: 640 });
         expect(boundary.runtimeJobs).toBe(1);
         expect(await (await openStore()).get(id)).toEqual(stored);
-        await store.remove(id);
+        await store.remove(id, pictureAccountScope);
         expect([...boundary.files.keys()]).toEqual(['file:///picker/large.jpeg']);
     });
     it('keeps user bytes and metadata across store reloads and removes only owned bytes', async () => {
@@ -223,7 +278,7 @@ describe('native picture store', () => {
         const store = await openStore();
         const listener = vi.fn();
         store.subscribe(listener);
-        const record = await store.put({ localId: '../my/photo', kind: 'user', data: 'file:///picker/photo.jpeg', thumb: new Blob([new Uint8Array([9, 8])]) });
+        const record = await store.put({ localId: '../my/photo', kind: 'user', accountScope: pictureAccountScope, data: 'file:///picker/photo.jpeg', thumb: new Blob([new Uint8Array([9, 8])]) });
         expect(record).toMatchObject({ localId: '../my/photo', kind: 'user', size: 6 });
         expect(record.data).toMatch(/^file:\/\/\/documents\/atmosphere\//);
         expect(boundary.files.get(String(record.data))).toEqual(new Uint8Array([0, 255, 4, 6]));
@@ -231,10 +286,10 @@ describe('native picture store', () => {
         expect(store.getRevision()).toBe(1);
         const reopened = await openStore();
         expect(await reopened.get('../my/photo')).toEqual(record);
-        expect(await reopened.list()).toEqual([{ localId: record.localId, kind: 'user', createdAtMs: record.createdAtMs, size: 6 }]);
-        await reopened.remove('../my/photo');
+        expect(await reopened.list(undefined, pictureAccountScope)).toEqual([{ localId: record.localId, kind: 'user', createdAtMs: record.createdAtMs, size: 6 }]);
+        await reopened.remove('../my/photo', pictureAccountScope);
         expect(await reopened.get('../my/photo')).toBeUndefined();
-        expect(await reopened.list()).toEqual([]);
+        expect(await reopened.list(undefined, pictureAccountScope)).toEqual([]);
         expect([...boundary.files.keys()]).toEqual(['file:///picker/photo.jpeg']);
     });
 
@@ -261,7 +316,7 @@ describe('native picture store', () => {
         const picture = { id: 'bad', src: { full: 'https://pictures/full', thumb: 'https://pictures/thumb' } };
         boundary.decodeFails = true;
         await expect(store.ensureBuiltin(picture)).rejects.toThrow();
-        expect(await store.list()).toEqual([]);
+        expect(await store.list(undefined, pictureAccountScope)).toEqual([]);
         boundary.decodeFails = false;
         expect(await store.ensureBuiltin(picture)).toMatchObject({ kind: 'builtin' });
     });
@@ -273,6 +328,6 @@ describe('native picture store', () => {
         const picture = { id: 'encoding-failure', src: { full: 'https://pictures/full', thumb: 'https://pictures/thumb' } };
         await expect(store.ensureBuiltin(picture)).rejects.toThrow();
         expect(await store.get('builtin:encoding-failure')).toBeUndefined();
-        expect(await store.list()).toEqual([]);
+        expect(await store.list(undefined, pictureAccountScope)).toEqual([]);
     });
 });

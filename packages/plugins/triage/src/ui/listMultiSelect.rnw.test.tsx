@@ -1101,6 +1101,12 @@ describe('selecting several PRs & Issues rows', () => {
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionPerEntry"]')).toBeNull();
         expect(document.querySelector('[data-testid="triage-bulk-attachAllToNewSession"]')).not.toBeNull();
 
+        // Nobody chose Ask yet, so its missing instruction is no news; choosing it says why two buttons are gone.
+        const missing = 'This action needs an instruction before it can start work.';
+        expect(document.body.textContent).not.toContain(missing);
+        await chooseBulkAction(shell, 'Ask');
+        expect(document.body.textContent).toContain(missing);
+
         // Fix owns a shipped fallback instruction, so choosing it makes both
         // direct destinations real as well.
         await chooseBulkAction(shell, 'Fix');
@@ -1615,7 +1621,25 @@ describe('selecting several PRs & Issues rows', () => {
             },
         ]);
         expect(harness.wasRetired).toBe(false);
-        expect(document.body.textContent).toContain('2 started, 0 unconfirmed, 0 not started, 0 could not be used');
+        expect(document.body.textContent).toContain('2 started');
+        expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
+    });
+
+    it('names the one Session a selection started and opens it from there', async () => {
+        const harness = createHarness({ actions: { v: 1, actions: [{
+            actionId: 'send-each', label: 'Send each', enabled: true, appliesTo: ['pullRequest'], profileId: null,
+            workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'send' },
+        }] } });
+        const { shell } = await mountShell(harness);
+        await chooseRow('Replace the duplicated normalizer');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'A session each' })); });
+        await settle();
+
+        expect(document.body.textContent).toContain('Started · Replace the duplicated normalizer');
+        expect(harness.lifecycle).not.toContain('session.open');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open' })); });
+        await settle();
+        expect(harness.lifecycle).toContain('session.open');
     });
 
     it.each([
@@ -1672,9 +1696,8 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.spawnInputs).toHaveLength(3);
         expect((harness.spawnInputs[2] as { creationKey: string }).creationKey).toBe(unfinishedCreationKey);
         expect((harness.spawnInputs[2] as { creationKey: string }).creationKey).not.toBe(firstCreationKey);
-        expect(document.body.textContent).toContain(
-            '2 started, 0 unconfirmed, 0 not started, 0 could not be used',
-        );
+        expect(document.body.textContent).toContain('2 started');
+        expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
         if (caller === 'agent') {
             await act(async () => { expect(await invokeMounted({ kind: 'retryRun' })).toEqual({ status: 'unavailable' }); });
             expect(harness.spawnInputs).toHaveLength(3);

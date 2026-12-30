@@ -18,11 +18,8 @@ import { t } from '@/text';
 /**
  * Who can lift an unavailable sign-in choice, and where (DR-04, lab `tsAuth-M`/`tsAuth-H`).
  *
- * Every reason a Team cannot add a provider is a Home fact: the Home's WorkOS credentials, a Home
- * provider turned off, the Home's rules for what Teams may add, or the Home's public address. Only a
- * Home owner can change those (sign-in providers are owner-only, HCLOG-08), so an owner is led to the
- * exact row or page that fixes it, and everyone else is told whom to ask. The typed code comes from the
- * Team identity eligibility projection; nothing here decides availability.
+ * The Team identity eligibility projection supplies the reason. Deployment and policy fixes
+ * belong to the Home owner. GitHub App installation setup belongs to the registration owner.
  */
 export type EligibleProviderRecovery =
   | Readonly<{ kind: 'none' }>
@@ -30,6 +27,7 @@ export type EligibleProviderRecovery =
       kind: 'fix_on_home';
       destination: EligibleProviderFixDestination;
     }>
+  | Readonly<{ kind: 'fix_on_team'; destination: 'team_github_apps' }>
   | Readonly<{ kind: 'ask'; names: readonly string[] }>;
 
 /**
@@ -41,12 +39,20 @@ export type EligibleProviderFixDestination =
   | 'home_provider'
   | 'team_rules'
   | 'sign_in_providers'
-  | 'reach';
+  | 'reach'
+  | 'home_github_apps';
 
 type UnavailableCode = Extract<
   TeamIdentityEligibleProviderV1['availability'],
   { status: 'unavailable' }
 >['code'];
+
+function needsGitHubInstallation(provider: TeamIdentityEligibleProviderV1): boolean {
+  return provider.providerKind === 'github_app_identity'
+    && provider.providerId !== null
+    && provider.availability.status === 'unavailable'
+    && provider.availability.code === 'provider_setup_unavailable';
+}
 
 function homeDestination(
   provider: TeamIdentityEligibleProviderV1,
@@ -63,7 +69,7 @@ function homeDestination(
     case 'home_policy_unavailable':
       return 'team_rules';
     case 'provider_setup_unavailable':
-      return 'reach';
+      return needsGitHubInstallation(provider) ? 'home_github_apps' : 'reach';
     case 'contact_home_admin':
       return 'sign_in_providers';
   }
@@ -74,6 +80,7 @@ export function resolveEligibleProviderRecovery(
   viewer: Readonly<{
     viewerHomeRole: HomeRoleV1 | null;
     administratorNames: readonly string[] | null;
+    canManageTeamAuthentication?: boolean;
   }>,
 ): EligibleProviderRecovery {
   const availability = provider.availability;
@@ -84,6 +91,11 @@ export function resolveEligibleProviderRecovery(
         ? ('contact_home_admin' as const)
         : null;
   if (code === null) return { kind: 'none' };
+  if (needsGitHubInstallation(provider) && provider.owner === 'team') {
+    return viewer.canManageTeamAuthentication
+      ? { kind: 'fix_on_team', destination: 'team_github_apps' }
+      : { kind: 'none' };
+  }
   if (viewer.viewerHomeRole === 'owner')
     return { kind: 'fix_on_home', destination: homeDestination(provider, code) };
   return { kind: 'ask', names: viewer.administratorNames ?? [] };
@@ -142,9 +154,9 @@ export function eligibleProviderUnavailableReason(
         home: homeName,
       });
     case 'provider_setup_unavailable':
-      return t('teams.authentication.add.reason.publicAddress', {
-        home: homeName,
-      });
+      return needsGitHubInstallation(provider)
+        ? t('identityAdministration.githubInstallationsEmpty')
+        : t('teams.authentication.add.reason.publicAddress', { home: homeName });
   }
 }
 
@@ -173,12 +185,17 @@ export function eligibleProviderFixHref(
       return homeAdministrationSignInProvidersPath(serverId);
     case 'reach':
       return homeAdministrationReachPath(serverId);
+    case 'home_github_apps':
+      return buildSettingHref(
+        homeAdministrationSignInProvidersPath(serverId),
+        HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.githubApps,
+      );
   }
 }
 
-/** The label of the link a Home owner follows to fix the reason. */
+/** The label of the link the registration or Home owner follows to fix the reason. */
 export function eligibleProviderFixLabel(
-  destination: EligibleProviderFixDestination,
+  destination: EligibleProviderFixDestination | 'team_github_apps',
 ): string {
   switch (destination) {
     case 'home_provider':
@@ -189,5 +206,8 @@ export function eligibleProviderFixLabel(
       return t('teams.authentication.add.fixInSignInProviders');
     case 'reach':
       return t('teams.authentication.add.fixInReach');
+    case 'home_github_apps':
+    case 'team_github_apps':
+      return t('identityAdministration.githubApps');
   }
 }

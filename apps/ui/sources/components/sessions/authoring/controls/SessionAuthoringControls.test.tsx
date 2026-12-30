@@ -1,3 +1,4 @@
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import React from 'react';
 import {
   afterEach,
@@ -70,7 +71,11 @@ installAgentInputCommonModuleMocks({
   },
   text: async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({
+      translate: (key, params) => key === 'connectedServices.authChip.runsThrough'
+        ? `${key} ${String(params?.source ?? '')}`
+        : key,
+    });
   },
 });
 
@@ -1092,6 +1097,56 @@ describe('SessionAuthoringControls', () => {
       },
     });
     await screen.unmount();
+  });
+
+  it('names the Gateway selected in a saved schedule model route', async () => {
+    const { applyProviderCatalogSnapshot } = await import('@/sync/store/settings/providerCatalogSnapshot');
+    const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } =
+      await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+    const serverId = await seedAccountDefaultConnectedServiceAuth();
+    const opencodeTarget = {
+      kind: 'agent' as const,
+      identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+    };
+    const scope = { serverId, accountId: 'authoring-controls' };
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({
+      ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{
+        v: 1, id: 'pc_schedule', source: { kind: 'contribution', contributionKey: 'happier.provider.vercel-ai-gateway/vercel-ai-gateway' },
+        role: 'named', displayName: 'QA Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+      }],
+    });
+    const { screen, onChangeField } = await renderControls({
+      presentation: 'fields',
+      fields: ['agentTarget', 'connectedServices'],
+      values: {
+        agentTarget: opencodeTarget,
+        connectedServices: null,
+        modelSelection: { v: 1, updatedAt: 1, ref: {
+          agentTargetKey: buildBackendTargetKeyV2(opencodeTarget),
+          providerConnectionId: ProviderConnectionIdSchema.parse('pc_schedule'), modelId: 'openai/gpt-4o-mini',
+        } },
+      },
+      facts: {
+        agentTargets: [{
+          id: 'agent:happier.agent.opencode/opencode',
+          label: 'OpenCode',
+          target: opencodeTarget,
+          agentId: 'opencode',
+          connectedAccounts: [{ service: GITHUB_DECLARATION.service, purpose: 'github-copilot' }],
+        }],
+        connectedServices: { serverId },
+      },
+    });
+    try {
+      // Until the connections are read, the field claims no sign-in the start would not use.
+      expect(screen.getTextContent()).not.toContain('connectedServices.authChip.runsThrough');
+      await act(async () => { applyProviderCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog }, true); });
+      expect(screen.getTextContent()).toContain('QA Gateway');
+      expect(onChangeField).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
   });
 
   /**

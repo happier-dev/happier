@@ -4,6 +4,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { readPressedWorkflowMaterial, retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { retainVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -38,7 +39,7 @@ it('opens and answers a rotated Account request with the authorized requester’
   expect(openExternalActionResponseV2({ ...options, request, envelope: response, material: sender })).toEqual(execution);
 });
 
-it('preserves verified person disclosure through same-root Account custody enrichment without blessing copied or changed roots', async () => {
+it('preserves admitted requester proof and pressed Workflow material through same-root Account custody enrichment', async () => {
   const channel = await createRequesterCurrentnessSocketHarness();
   const fixture = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain' });
   let prepared: Awaited<ReturnType<typeof fixture.prepare>> | undefined;
@@ -60,7 +61,10 @@ it('preserves verified person disclosure through same-root Account custody enric
       isCurrent: async () => { throw new Error('An admitted finite read must not re-admit'); } });
     const person = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
     expect(canReadIncompleteSecretMaskingForHost({ ...person, externalActionExecutionAuthorization: admitted })).toBe(true);
+    const pressedMaterial = { sources: [] };
+    retainPressedWorkflowMaterial(admitted, pressedMaterial);
     const rebound = rebindRequesterAccountActionContext(admitted, admitted, custody);
+    expect(readPressedWorkflowMaterial(rebound)).toBe(pressedMaterial);
     expect(readRequesterAccountActionContext(rebound)?.authorization).toBe(rebound);
     expect(canReadIncompleteSecretMaskingForHost({ ...person, externalActionExecutionAuthorization: rebound })).toBe(true);
     expect(readRetainedVerifiedExternalActionRequester(rebound)?.authorization).toBe(rebound);
@@ -76,6 +80,7 @@ it('preserves verified person disclosure through same-root Account custody enric
     ]) {
       const previous = candidate.token === admitted.token && candidate.binding === admitted.binding ? candidate : admitted;
       const changed = rebindRequesterAccountActionContext(candidate, previous);
+      expect(readPressedWorkflowMaterial(changed)).toBeUndefined();
       expect(readRetainedVerifiedExternalActionRequester(changed)).toBeUndefined();
       expect(canReadIncompleteSecretMaskingForHost({ ...person, externalActionExecutionAuthorization: changed })).toBe(false);
     }

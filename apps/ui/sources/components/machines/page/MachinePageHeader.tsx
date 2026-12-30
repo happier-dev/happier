@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { canManageMachine, isForeignMachineLocked, isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
+import { openMachinePairingHelp } from '@/components/machines/add/openMachinePairingHelp';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -45,7 +46,7 @@ import { useMachineStartSession } from './useMachineStartSession';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceRows } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -55,6 +56,8 @@ import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresence
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
+import { useMachinePasswordOperationId } from '@/sync/domains/actionOperations/useActionOperations';
 import { describeMachineSentence, readMachinePublishedResources, resolveMachineReasonAction, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { useMachineHeadlineResources } from '@/components/machines/summary/useMachineHeadlineResources';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
@@ -271,7 +274,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         ? describeMachineDestinationEligibility(sessionStart.eligibility, machine) : undefined;
     const startReadiness = machineCanSpawn || !machine || wakeRefusal ? null
         : resolveMachineSpawnReadiness({ machine, selectedMachineId: target.machineId, scope: machineAccountScope });
-    const startUnavailableReason = wakeRefusal ?? (startReadiness ? describeMachineStartUnavailable(startReadiness, target.machineSentenceName) : undefined);
+    // Somebody else's locked machine: Start session says its lock too, and the machine is asked nothing.
+    const foreignLockedReason = isForeignMachineLocked(machine) ? describeMachineLockedReason(machine, 'page') : null;
+    const startUnavailableReason = foreignLockedReason ?? wakeRefusal ?? (startReadiness ? describeMachineStartUnavailable(startReadiness, target.machineSentenceName) : undefined);
     // Sessions are off on this Machine: the recovery is one tap away, through the canonical tab Action (machine roles).
     const door = useMachinesDoor();
     const editRolesHref = startReadiness?.status === 'roleInactive' && target.machineId
@@ -281,13 +286,16 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         void executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: { href: editRolesHref, replace: true } },
             href => router.push(href));
     }, [editRolesHref, router]);
-    const replacement = useMachineReplacementActions(target, machineAccountScope);
+    const administration = useMachineAdministrationActions(target, machineAccountScope, props.onRename, props.renaming);
     const replacedById = machine?.replacedByMachineId;
     const replacedByMachineLabel = useServerScopedMachineLabel(target.serverId, replacedById) ?? replacedById ?? null;
     // What the machine publishes (plan 20): its sentence under the name and, when it needs you, its one action.
     const published = useMachineHeadlineResources(target.serverId, machine);
     const attachedPresets = machine?.daemonState?.setup?.attachedPresets;
     const headline = published && online && published.attention.level !== 'calm' ? selectHeadlineReason(published.attention) : null;
+    // A change that waits for the person stands behind a machine that is in trouble itself.
+    const waitingOperationId = useMachinePasswordOperationId(target.serverId, online ? target.machineId : null);
+    const passwordOperationId = headline ? null : waitingOperationId;
     const needsYouAction = headline ? resolveMachineReasonAction(headline) : null;
     // A row opened from the rail popover hands its mark + name rectangle over once (MPG-32): the header's mark and
     // name travel from it as one piece, and the sentence, facts and actions fade in over the travel's last part.
@@ -303,7 +311,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const machineId = machine?.id;
     const presented = useLayoutPresentationActive();
     const machineShell = useMachineShellAvailability({ serverId: target.serverId, machineId,
-        enabled: presented && online === true });
+        enabled: presented && online === true && foreignLockedReason === null && !isForeignMachineRestricted(machine, machineAccountScope?.accountId) });
     const machineName = props.managedIdentity && machine
         ? getMachineDisplayName({ ...machine, managedName: props.managedIdentity.name }, []) : target.machineName;
     const handleOpenTerminal = React.useCallback(() => {
@@ -326,8 +334,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     // sentence under its name.
     const managedPowerWord = props.managedIdentity?.presence && runtimePresence?.showStatus ? runtimePresence.label || null : null;
     // The visible elapsed-time fact reuses the shared clock, with no Machine read.
-    const lastSeenAt = runtimePresence?.lastSeenAt ?? null;
-    const factsOnline = online && !runtimePresence?.showStatus;
+    const pairingRequired = machine?.pairingRequired === true;
+    const lastSeenAt = pairingRequired ? null : runtimePresence?.lastSeenAt ?? null;
+    const factsOnline = !pairingRequired && online && !runtimePresence?.showStatus;
     const bootedAt = factsOnline ? published?.host?.bootedAt ?? null : null;
     const hostViewed = useHostActivelyViewed();
     const readFactsDeadline = React.useCallback((nowMs: number) => {
@@ -357,21 +366,21 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, factsNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacedByMachineLabel, factsOnline, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
-    const { onRename, renaming } = props;
-    const terminalInMenu = needsYouAction !== null && canOpenTerminal;
-    const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: online === true, needsYou: needsYouAction !== null });
+    const needsYou = needsYouAction !== null || passwordOperationId !== null;
+    const terminalInMenu = needsYou && canOpenTerminal;
+    const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: online === true, needsYou });
     // The header's own controls, each shown only when it applies. With none of them (an offline machine), "⋯" is all
     // the header keeps, and a phone's navigation bar draws it.
     const showPresetsChip = Boolean(attachedPresets?.length);
-    const showStartSession = headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
+    const showStartSession = !pairingRequired && headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
     const showOpenTerminal = canOpenTerminal && !terminalInMenu;
-    const showNeedsYouAction = needsYouAction !== null;
-    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || showNeedsYouAction;
+    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || needsYou;
     // Start session can lead (the header primary on a calm Overview); the needs-you action is always a bordered control.
     const needsYouControl = {
         testID: 'machine-detail-needs-you-action',
-        title: needsYouAction?.label ?? '',
+        title: passwordOperationId ? t('machineAttention.actions.enterPassword') : needsYouAction?.label ?? '',
         onPress: () => {
+            if (passwordOperationId) openActionOperationDetail({ serverId: target.serverId, operationId: passwordOperationId });
             if (!needsYouAction) return;
             if (target.machineId) beginMachinePageTabIntent({ serverId: target.serverId, machineId: target.machineId }, needsYouAction.tab);
             router.setParams(machinePageTabRouteParams(needsYouAction.tab));
@@ -386,9 +395,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     };
     const menuActions = React.useMemo((): PageHeaderMenuAction[] => {
         if (!machine) return [];
-        const rename: PageHeaderMenuAction = {
-            id: 'rename', testID: 'machine-detail-menu-rename', title: t('machine.renameTitle'), loading: renaming, onSelect: onRename,
-        };
+        const rename = administration.rename ? [administration.rename] : [];
         // MACH-COMPOSE MR2: "Set up…" opens the Machine's Setup tab, where a preset, recipes and Tools are reviewed in place.
         const environmentApply: PageHeaderMenuAction[] = [{
             id: 'environment-apply',
@@ -412,9 +419,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         // A leading needs-you action takes the third button's place, so the row keeps its size and the title never wraps.
         const terminal: PageHeaderMenuAction[] = terminalInMenu ? [{ id: 'open-terminal', testID: 'machine-detail-menu-open-terminal',
             title: t('machineDetailPage.openTerminalAction'), onSelect: handleOpenTerminal }] : [];
-        if (!canManageMachine(machine)) return [...terminal, ...share];
-        return [...terminal, rename, ...share, ...environmentApply, ...replacement.menuActions];
-    }, [terminalInMenu, handleOpenTerminal, language, activeAccountScope, machine, props.managedIdentity?.meta, onRename, renaming, replacement.menuActions, router, target.serverId]);
+        return [...terminal, ...rename, ...share, ...(administration.canManage ? environmentApply : []), ...administration.replacement];
+    }, [terminalInMenu, handleOpenTerminal, language, activeAccountScope, machine, props.managedIdentity?.meta,
+        administration.canManage, administration.rename, administration.replacement, router, target.serverId, target.machineSentenceName]);
 
     const fallbackDescription = props.managedIdentity?.description ?? t('machineDetailPage.description');
     return (
@@ -429,12 +436,13 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             actionsPlacement="page"
             title={identified ? machineName : t('machineDetailPage.placeholderTitle')}
             titlePending={namePending}
-            description={identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
+            description={pairingRequired ? t('machineDetailPage.pairAgain.signedOut')
+                : identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
                 <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
                     online={online && !runtimePresence?.showStatus} offlineLine={runtimePresence?.label}
-                    lastSeenAt={lastSeenAt}
+                    lastSeenAt={lastSeenAt} waitsForPassword={passwordOperationId !== null}
                     fallback={fallbackDescription} />
-            ) : fallbackDescription}
+            ) : foreignLockedReason ? undefined : fallbackDescription}
             // A managed Machine brings its own artwork; every other Machine takes the header owner's glyph, at the owner's size.
             leading={props.managedIdentity?.mark
                 ? <PageHeaderMarkSlot testID="machine-detail-managed-mark">{props.managedIdentity.mark}</PageHeaderMarkSlot>
@@ -449,7 +457,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                             context: readSafeFailureDetails(shellFailure.details) }) }} />
             ) : undefined}
             // One header order: the page's controls, its primary (the needs-you action, or Start session), then "⋯".
-            primaryAction={identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
+            primaryAction={pairingRequired
+                ? { testID: 'machine-detail-pair-again', title: t('machineDetailPage.pairAgain.action'), onPress: openMachinePairingHelp }
+                : identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
             actions={identified && hasHeaderActions ? (
                 <View style={styles.actions}>
                     {showPresetsChip && attachedPresets ? <MachineAttachedPresetsChip serverId={target.serverId} attached={attachedPresets}
@@ -487,7 +497,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                     ) : null}
                     {/* A machine that needs you offers its one action, bordered on every tab (review N9), last before "⋯";
                         Start session steps back beside it (MPG-5). */}
-                    {showNeedsYouAction ? (
+                    {needsYou ? (
                         <RoundButton testID={needsYouControl.testID} display="secondary" title={needsYouControl.title}
                             onPress={needsYouControl.onPress} />
                     ) : null}
@@ -540,6 +550,8 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     online: boolean | null;
     lastSeenAt: number | null;
     offlineLine?: string;
+    /** A change here waits for the administrator password. */
+    waitsForPassword: boolean;
     fallback: string;
 }>) {
     const { theme } = useUnistyles();
@@ -553,7 +565,7 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
         online ? describeMachineSentence({ attention, working: 0, nowMs })?.nextRefreshAtMs ?? null : null
     ), [attention, online]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed && online);
-    const sentence = describeMachineSentence({ attention, working, nowMs, online,
+    const sentence = describeMachineSentence({ attention, working, nowMs, online, waitsForPassword: props.waitsForPassword,
         offlineLine, offlineSinceAt: online ? null : lastSeenAt });
     if (!sentence) return <Text style={[styles.sentence, { color: theme.colors.text.secondary }]}>{props.fallback}</Text>;
     const leadColor = sentence.tone === 'calm' ? theme.colors.text.primary
@@ -568,7 +580,7 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
 });
 
 function isReplacementCandidate(candidate: Machine, machineId: string): boolean {
-    return candidate.id !== machineId && !candidate.revokedAt && !candidate.replacedByMachineId;
+    return candidate.id !== machineId && candidate.isShared !== true && !candidate.revokedAt && !candidate.replacedByMachineId;
 }
 
 /**
@@ -611,18 +623,22 @@ function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
 
 const EMPTY_MACHINES: readonly Machine[] = [];
 
-/** Replace this machine with another, or undo that: the header `⋯` owns both, with their confirmations. */
-export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'serverId' | 'machineId' | 'machine'>, accountScope: MachineReachabilityScope | null): Readonly<{
-    menuActions: readonly PageHeaderMenuAction[];
-}> {
+/** The administration choices shown in the header and Settings. The Home authorizes their execution. */
+export function useMachineAdministrationActions(
+    target: Pick<MachinePageTarget, 'serverId' | 'machineId' | 'machine'>,
+    accountScope: MachineReachabilityScope | null,
+    onRename?: () => void,
+    renaming = false,
+): Readonly<{ canManage: boolean; rename: PageHeaderMenuAction | null; replacement: readonly PageHeaderMenuAction[] }> {
     const language = usePreferredLanguage();
     const machine = target.machine;
     const machineId = target.machineId;
     const execution = useMountedActionExecution(target.serverId);
     const [replacingMachineId, setReplacingMachineId] = React.useState<string | null>(null);
     const [isClearingReplacement, setIsClearingReplacement] = React.useState(false);
+    const canManage = canManageMachine(machine);
     const replacedById = machine?.replacedByMachineId;
-    const hasCandidates = useMachineListForServerSelection(replacedById ? null : target.serverId, React.useCallback(
+    const hasCandidates = useMachineListForServerSelection(canManage && !replacedById ? target.serverId : null, React.useCallback(
         (machines: readonly Machine[]) => Boolean(machineId) && machines.some((candidate) => isReplacementCandidate(candidate, machineId)),
         [machineId]));
 
@@ -678,7 +694,11 @@ export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'se
                 if (!outcome.ok && (outcome.errorCode === 'cancelled' || isActionApprovalDeclinedErrorCode(outcome.errorCode))) return;
                 const result = outcome.ok ? MachineReplacementOutputSchema.parse(outcome.result) : null;
                 if (!result?.ok) {
-                    await Modal.alertAsync(t('common.error'), resolveActionExecutionFailureMessage(outcome, t('machine.replacementRepair.error')) ?? t('machine.replacementRepair.error'));
+                    const fallback = t('machine.replacementRepair.error');
+                    const message = result?.error === 'machine_storage_mode_mismatch'
+                        ? t('machine.replacementRepair.undoReconnectRequired')
+                        : resolveActionExecutionFailureMessage(outcome, fallback) ?? fallback;
+                    await Modal.alertAsync(t('common.error'), message);
                     return;
                 }
                 await sync.refreshMachines({ serverId: target.serverId, machineId });
@@ -688,7 +708,11 @@ export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'se
         })(), { tag: 'MachinePage.clearMachineReplacement' });
     }, [execution, isClearingReplacement, machineId, target.serverId]);
 
-    const menuActions = React.useMemo((): PageHeaderMenuAction[] => {
+    const rename = React.useMemo((): PageHeaderMenuAction | null => canManage && onRename ? {
+        id: 'rename', testID: 'machine-detail-menu-rename', title: t('machine.renameTitle'), loading: renaming, onSelect: onRename,
+    } : null, [canManage, language, onRename, renaming]);
+    const replacement = React.useMemo((): PageHeaderMenuAction[] => {
+        if (!canManage) return [];
         if (replacedById) {
             return [{ id: 'undo-replacement', testID: 'machine-replacement-repair-undo', title: t('machine.replacementRepair.undo'),
                 loading: isClearingReplacement, onSelect: clear }];
@@ -698,7 +722,7 @@ export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'se
                 loading: replacingMachineId !== null, onSelect: openPicker }];
         }
         return [];
-    }, [language, hasCandidates, clear, isClearingReplacement, openPicker, replacedById, replacingMachineId]);
+    }, [canManage, language, hasCandidates, clear, isClearingReplacement, openPicker, replacedById, replacingMachineId]);
 
-    return { menuActions };
+    return { canManage, rename, replacement };
 }

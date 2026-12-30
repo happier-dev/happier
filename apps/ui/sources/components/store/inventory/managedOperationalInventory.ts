@@ -79,6 +79,7 @@ const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
 export type ManagedConfiguredCheckRow = Readonly<{
     kind: 'configuredCheck'; key: string; scope: ServerAccountScope; automationId: string; triggerId: string; native: AutomationDefinition;
     checkId?: string;
+    sourceHasSiblingChecks?: boolean;
     lastResults: ConfiguredHealthResultsState;
     definitionFacts: ConfiguredCheckDefinitionFacts;
 }>;
@@ -235,14 +236,14 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
     const listed = demand.presented && !!scope && !input.projectKey && !input.machine;
     const triggerId = selection?.triggerId;
     const addressed = selection !== undefined;
-    const ready = useStorage(state => listed && state.isDataReady);
+    const ready = useStorage(state => listed && (addressed || state.isDataReady));
     const lifetime = React.useMemo(() => admitted.binding ? readServerAccountScopeOwnerLifetime(admitted.binding) : null, [admitted.binding]);
     const complete = completeCoverage && !selection;
     const definitions = useConfiguredCheckDefinitions(lifetime, listed, selection, complete);
     const { automations, nextCursor } = definitions;
     const needsCheckFacts = listed && automations.some(native => native.triggers.some(trigger =>
         isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger)));
-    const healthResults = useConfiguredHealthResults(scope, needsCheckFacts, definitions.sourceIds);
+    const healthResults = useConfiguredHealthResults(lifetime, needsCheckFacts, definitions.sourceIds);
     const previous = React.useRef(EMPTY_CHECK_ROWS);
     const rows = React.useMemo(() => {
         if (!listed || !scope) return EMPTY_CHECK_ROWS;
@@ -251,6 +252,7 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
             if ((triggerId !== undefined && trigger.id !== triggerId) || !isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)
                 || isHealthCheckSourceMovedToHomeV1(trigger, native.triggers)) return [];
             const definitionFacts = definitions.byTrigger.get(configuredCheckDefinitionKey(native.id, trigger.id)) ?? CONFIGURED_CHECK_DEFINITION_LOADING;
+            const sourceHasSiblingChecks = definitionFacts.kind === 'available' && definitionFacts.checks.length > 1 || undefined;
             const lastResults = definitionFacts.kind === 'available' && definitionFacts.home
                 ? homeCheckResults(definitionFacts.home.state.result, definitionFacts.checks[0]?.checkId ?? trigger.id)
                 : !healthResults ? CONFIGURED_HEALTH_LOADING : 'kind' in healthResults.value ? healthResults.value
@@ -260,9 +262,11 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
                 const retained = byKey.get(key);
                 const keptFacts = retainDeep(retained?.definitionFacts, facts);
                 const keptResults = retainDeep(retained?.lastResults, results);
-                if (retained?.native === native && retained.lastResults === keptResults && retained.definitionFacts === keptFacts) return retained;
+                if (retained?.native === native && retained.lastResults === keptResults && retained.definitionFacts === keptFacts
+                    && retained.sourceHasSiblingChecks === sourceHasSiblingChecks) return retained;
                 return { kind: 'configuredCheck', key, scope, automationId: native.id, triggerId: trigger.id, native,
-                    ...(checkId === undefined ? {} : { checkId }), lastResults: keptResults, definitionFacts: keptFacts };
+                    ...(checkId === undefined ? {} : { checkId }), ...(sourceHasSiblingChecks ? { sourceHasSiblingChecks } : {}),
+                    lastResults: keptResults, definitionFacts: keptFacts };
             };
             if (definitionFacts.kind !== 'available') return [makeRow(definitionFacts, lastResults)];
             if (definitionFacts.checks.length === 0) return [];
@@ -270,12 +274,11 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
             if (addressed) return [makeRow(definitionFacts, lastResults)];
             const resultsByCheckId = lastResults.kind === 'available'
                 ? new Map(lastResults.checks.map(check => [check.checkId, check])) : null;
-            const multiple = definitionFacts.checks.length > 1;
             return definitionFacts.checks.map(check => {
                 const result = resultsByCheckId?.get(check.checkId);
                 const ownResults = lastResults.kind === 'available' && (lastResults.checks.length !== (result ? 1 : 0))
                     ? { ...lastResults, checks: result ? [result] : [] } : lastResults;
-                return makeRow(multiple ? { ...definitionFacts, checks: [check] } : definitionFacts, ownResults, check.checkId);
+                return makeRow(sourceHasSiblingChecks ? { ...definitionFacts, checks: [check] } : definitionFacts, ownResults, check.checkId);
             });
         }));
         if (next.length !== previous.current.length || next.some((row, index) => row !== previous.current[index])) previous.current = next.length === 0 ? EMPTY_CHECK_ROWS : next;

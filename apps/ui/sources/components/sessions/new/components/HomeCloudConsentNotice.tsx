@@ -38,7 +38,9 @@ export function HomeCloudConsentNotice({ consent, account, vendor, refusalReason
                     ? t('connectedServicesSettings.homeCloudConsentEncryptedTitle', { vendor })
                     : t('connectedServicesSettings.homeCloudConsentTitle')}
                 body={!asks ? refusalReason : consent.encrypted
-                    ? t('connectedServicesSettings.homeCloudConsentEncryptedDisclosure', { home: consent.home, account, vendor })
+                    ? consent.snapshot?.broker
+                        ? t('connectedServicesSettings.homeCloudConsentBrokerDisclosure', { home: consent.home, vendor })
+                        : t('connectedServicesSettings.homeCloudConsentEncryptedDisclosure', { home: consent.home, account, vendor })
                     : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: consent.home })}
                 actionTestID="home-cloud-consent-action"
                 actionLabel={allowLabel}

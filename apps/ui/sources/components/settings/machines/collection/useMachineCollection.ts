@@ -6,22 +6,22 @@ import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { selectMachineFleet, selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { getStorage } from '@/sync/domains/state/storage';
 import { resolveMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { useManagedMachineActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ActionOperationManagedMachineQuery } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { readManagedInstallationPrompt } from '../managed/managedCreationPresentation';
-import { useHomeManagedMachineMembershipSource, type ManagedMachineMembershipInput } from '../managed/useManagedMachineInventory';
+import { useManagedMachineMembershipSource, type ManagedMachineMembershipInput } from '../managed/useManagedMachineInventory';
 
 import { buildMachineCollection, reconcileMachineCollection, managedMachineConsentKey, machineCollectionRowKey, selectMachineCollectionMembership, type MachineCollection, type MachineCollectionRow } from './machineCollectionModel';
 
 /** Structural inventory changes rebuild the collection; presence belongs to its visible leaves. */
 export function useMachineCollection(input: Omit<Parameters<typeof buildMachineCollection>[0], 'nowMs' | 'creationOperations' | 'awaitingConsent'>): MachineCollection {
     const language = usePreferredLanguage();
-    const { groups, groupedByHome, query, managedByServerId, managedFirstAnswerPending, presetsByServerId, teamNamesByServerId } = input;
+    const { groups, groupedByHome, query, managedByServerId, managedFirstAnswerPendingServerIds, presetsByServerId, teamNamesByServerId } = input;
     const receiptQueries = React.useMemo(() => {
         const queries = new Map<string, ActionOperationManagedMachineQuery>();
         for (const group of groups) for (const machine of managedByServerId?.[group.serverId] ?? []) {
@@ -46,10 +46,10 @@ export function useMachineCollection(input: Omit<Parameters<typeof buildMachineC
     // so every consumer (index, rail, popover) sees one new row for one changed Machine.
     return React.useMemo(() => {
         published.current = reconcileMachineCollection(published.current, buildMachineCollection({
-            groups, groupedByHome, query, managedByServerId, managedFirstAnswerPending, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations, nowMs: Date.now(),
+            groups, groupedByHome, query, managedByServerId, managedFirstAnswerPendingServerIds, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations, nowMs: Date.now(),
         }));
         return published.current;
-    }, [language, groups, groupedByHome, query, managedByServerId, managedFirstAnswerPending, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations]);
+    }, [language, groups, groupedByHome, query, managedByServerId, managedFirstAnswerPendingServerIds, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations]);
 }
 
 const readCollectionPresenceMachine = (row: MachineCollectionRow) => row.presenceSource?.machine;
@@ -107,7 +107,7 @@ function useMachineCollectionPresence(
                 const machines = source.readMachines();
                 if (previous?.machines === machines && previous.managed === managed.machines) return [previous];
                 const selected = selectMachineCollectionMembership(machines, managed.machines);
-                previous = { machines, managed: managed.machines, enrolled: selectMachineFleet(selected.currentEnrolled),
+                previous = { machines, managed: managed.machines, enrolled: selected.currentEnrolled,
                     accountScope: source.accountScope, count: selected.count };
                 return [previous];
             };
@@ -170,28 +170,26 @@ function useMachineCollectionPresence(
 export function useMachineFleetPresence(
     groups: readonly CollectionPresenceGroup[],
     managedByServerId?: Parameters<typeof buildMachineCollection>[0]['managedByServerId'],
-    managedFirstAnswerPending = false,
+    managedFirstAnswerPendingServerIds?: ReadonlySet<string>,
 ) {
     const sources = React.useMemo(() => groups.map(group => ({
         serverId: group.serverId, accountScope: group.accountScope,
         readMachines: () => group.machines, machineIds: group.machines.map(machine => machine.id),
     })), [groups]);
     const readManaged = React.useCallback((serverId: string) => ({
-        machines: managedByServerId?.[serverId], firstAnswerPending: managedFirstAnswerPending,
-    }), [managedByServerId, managedFirstAnswerPending]);
+        machines: managedByServerId?.[serverId], firstAnswerPending: managedFirstAnswerPendingServerIds?.has(serverId) ?? false,
+    }), [managedByServerId, managedFirstAnswerPendingServerIds]);
     return useMachineCollectionPresence(sources, readManaged);
 }
 
-/** This Home's badges need membership and reachability without building collection rows. */
-export function useHomeMachineCollectionPresence() {
-    const scope = useActiveServerAccountScope();
-    const membership = useHomeManagedMachineMembershipSource(scope?.serverId);
+/** Closed badges follow the shown Homes without subscribing to full collection rows. */
+export function useShownMachineCollectionPresence(groups: readonly Pick<CollectionPresenceGroup, 'serverId' | 'accountScope'>[]) {
+    const serverIds = React.useMemo(() => groups.map(group => group.serverId), [groups]);
+    const membership = useManagedMachineMembershipSource(serverIds);
     const store = getStorage();
-    // The closed rail and Settings leaf subscribe to the count, so metadata and heartbeat-only
-    // changes cannot redraw them. Resolve the same exact Home for both enrollment and managed inventory.
-    const sources = React.useMemo(() => scope ? [{
-        serverId: scope.serverId, accountScope: scope,
-        readMachines: () => selectVisibleMachineInventory(resolveMachinesForActiveServerFromState(store.getState(), scope)),
-    }] : [], [scope, store]);
+    const sources = React.useMemo(() => groups.map(({ serverId, accountScope }) => ({
+        serverId, accountScope,
+        readMachines: () => selectVisibleMachineInventory(resolveMachinesForActiveServerFromState(store.getState(), { serverId })),
+    })), [groups, store]);
     return useMachineCollectionPresence(sources, membership.read, membership.subscribe);
 }

@@ -1,11 +1,14 @@
 import * as React from 'react';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const viewport = vi.hoisted(() => ({ width: 390, height: 844 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
@@ -18,6 +21,11 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 import { useSessionWorkOpeners } from './useSessionWorkOpeners';
 import type { WorkItem } from './workProjection';
 import { isWorkflowRunPeekDetailsResource } from './createWorkflowRunPeekDetailsTab';
+
+const network = await installSessionOpsNetworkBoundary();
+afterAll(() => network.dispose());
+beforeEach(() => network.resetRequests());
+await loadSyncSingletonForTests();
 
 // The page host loads the Session's scope lazily; without it the page is still empty after the first render.
 await import('@/components/sessions/viewer/SessionViewerDestinationScope');
@@ -35,14 +43,14 @@ const waitingRun = {
     open: { kind: 'workflow_run', runId: 'run/7' },
 } satisfies WorkItem;
 
-function hostWith(push: Mock) {
+function hostWith(push: Mock, serverId: string) {
     return function Wrapper({ children }: React.PropsWithChildren) {
-        return <AppPaneProvider>
-            <DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead' } }} pathname="/session/lead" focused visible
+        return <InjectedAuthProvider credentials={null}><AppPaneProvider>
+            <DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead', serverId } }} pathname="/session/lead" focused visible
                 navigation={{ push, replace: () => {}, back: () => {} }}>
                 {children}
             </DestinationInstanceHost>
-        </AppPaneProvider>;
+        </AppPaneProvider></InjectedAuthProvider>;
     };
 }
 
@@ -57,10 +65,11 @@ describe('desktop Work navigation', () => {
         viewport.width = 1440;
         viewport.height = 900;
         const push = vi.fn();
+        const { id: serverId } = await network.addHome('https://lead-home.test', 'viewer');
         const hook = await renderHook(() => ({
-            openers: useSessionWorkOpeners({ sessionId: 'lead', serverId: 'lead-home', scopeId: 'session:lead', subagents: [] }),
+            openers: useSessionWorkOpeners({ sessionId: 'lead', serverId, scopeId: 'session:lead', subagents: [] }),
             pane: useAppPaneScope('session:lead'),
-        }), { wrapper: hostWith(push) });
+        }), { wrapper: hostWith(push, serverId) });
 
         await act(async () => { hook.getCurrent().openers.openItem(waitingRun); });
 
@@ -69,7 +78,7 @@ describe('desktop Work navigation', () => {
         expect(tabs).toHaveLength(1);
         expect(tabs[0]?.title).toBe('Review each changed file');
         expect(isWorkflowRunPeekDetailsResource(tabs[0]?.resource)).toBe(true);
-        expect(tabs[0]?.resource).toEqual({ kind: 'workflowRunPeek', runId: 'run/7', serverId: 'lead-home' });
+        expect(tabs[0]?.resource).toEqual({ kind: 'workflowRunPeek', runId: 'run/7', serverId });
     });
 });
 
@@ -78,21 +87,22 @@ describe('phone Work navigation', () => {
 
     it('opens a report as a full Session while preserving the lead’s explicit Home', async () => {
         const push = vi.fn();
+        const { id: reportHomeId } = await network.addHome('https://report-home.test', 'viewer');
         function Wrapper({ children }: React.PropsWithChildren) {
-            return <AppPaneProvider>
-                <DestinationInstanceHost tabId="phone-lead" ref={{ kind: 'session', params: { id: 'lead' } }} pathname="/session/lead" focused visible
+            return <InjectedAuthProvider credentials={null}><AppPaneProvider>
+                <DestinationInstanceHost tabId="phone-lead" ref={{ kind: 'session', params: { id: 'lead', serverId: reportHomeId } }} pathname="/session/lead" focused visible
                     navigation={{ push, replace: () => {}, back: () => {} }}>
                     {children}
                 </DestinationInstanceHost>
-            </AppPaneProvider>;
+            </AppPaneProvider></InjectedAuthProvider>;
         }
         const hook = await renderHook((serverId: string) => useSessionWorkOpeners({
             sessionId: 'lead', serverId, scopeId: 'session:lead', subagents: [],
-        }), { wrapper: Wrapper, initialProps: 'report-home' });
+        }), { wrapper: Wrapper, initialProps: reportHomeId });
 
         hook.getCurrent().openItem(report);
 
-        expect(push).toHaveBeenCalledWith('/session/report?serverId=report-home');
+        expect(push).toHaveBeenCalledWith(`/session/report?serverId=${encodeURIComponent(reportHomeId)}`);
 
         await hook.rerender('other-home');
         hook.getCurrent().openItem(report);

@@ -1,5 +1,4 @@
-import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { readComposerReferenceChipLabelV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 import { t } from '@/text';
 
@@ -15,13 +14,5 @@ export function resolveComposerReferenceChipLabel(
     label?: string;
   }>,
 ): string {
-  const tokenLabel = scanInlineReferenceTokensV1(reference.token).find(
-    (token) => token.start === 0 && token.end === reference.token.length,
-  )?.label;
-  return (
-    reference.label ??
-    tokenLabel ??
-    parseMentionRefV1(reference.ref)?.opaque ??
-    t('common.unavailable')
-  );
+  return readComposerReferenceChipLabelV1(reference) ?? t('common.unavailable');
 }

@@ -2,11 +2,12 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod/mini';
 
 import {
-    deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
+    deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
     openBoxBundleWithSecretKey, sealBoxBundle,
 } from '@happier-dev/protocol/crypto/boxBundle';
-import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
-import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution, type QuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type {
@@ -48,7 +49,8 @@ type Source = Exclude<TeamCredentialSourceBindingV1, { kind: 'provider_connectio
 const QUOTA_RESOURCE_SELECT = {
     ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
     brokerMachineId: true, brokerPoolId: true,
-    quotaVisible: true, sourceBindingJson: true, custodianAccount: { select: { encryptionMode: true } },
+    quotaVisible: true, sourceBindingJson: true,
+    custodianAccount: { select: { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT.custodianAccount.select, encryptionMode: true } },
 } as const;
 
 /** Load the addressed shares and decide the recipient's current entitlement to each. */
@@ -113,7 +115,7 @@ function readQuotaPoolLayout(root: AdmittedSource) {
 const QuotaAdmissionWitnessSchema = z.strictObject({
     rootRevision: z.int(),
     sources: z.array(z.strictObject({ resourceId: z.string(), revision: z.int() })).check(z.minLength(1)),
-    targetBoxPublicKey: z.string().check(z.base64()),
+    targetXWingPublicKey: z.string().check(z.base64()),
 });
 
 function deriveQuotaAdmissionBoxSeed(signingSecretKey: Uint8Array): Uint8Array {
@@ -136,7 +138,9 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
         recipientSecretKey: deriveBoxSecretKeyFromSeed(deriveQuotaAdmissionBoxSeed(input.signingSecretKey)),
     });
     if (!plaintext) return { ok: false, reasonCode: 'invalid_request' };
-    const witness = QuotaAdmissionWitnessSchema.parse(JSON.parse(Buffer.from(plaintext).toString('utf8')));
+    const parsedWitness = QuotaAdmissionWitnessSchema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
+    if (!parsedWitness.success) return { ok: false, reasonCode: 'invalid_request' };
+    const witness = parsedWitness.data;
     const actorAccountId = grant.initiator.accountId;
     // The signed grant carries the Home-sealed witness of the shares admitted at open,
     // so pool layout, source currentness and Session placement are not decided again.
@@ -148,7 +152,7 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
         const root = entitled[0]!;
         if (!root.ok) return root;
         const byId = new Map(resourceIds.map((resourceId, index) => [resourceId, entitled[index]!]));
-        const sources: Readonly<{ teamId: string; resourceId: string; source: Source }>[] = [];
+        const sources: Readonly<{ teamId: string | null; resourceId: string; source: Source }>[] = [];
         for (const { resourceId, revision } of witness.sources) {
             const source = byId.get(resourceId)!;
             if (!source.ok) return source;
@@ -163,11 +167,15 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
         return { ok: true, sources } as const;
     });
     if (!admission.ok) return admission;
-    return { ok: true, sealedSources: Buffer.from(sealBoxBundle({
-        plaintext: Buffer.from(JSON.stringify(admission.sources)),
-        recipientPublicKey: Buffer.from(witness.targetBoxPublicKey, 'base64'),
-        randomBytes,
-    })).toString('base64') };
+    const clear = Buffer.from(JSON.stringify(admission.sources));
+    try {
+        return { ok: true, sealedSources: Buffer.from(sealXWingBoxV1({
+            plaintext: clear,
+            recipientPublicKey: Buffer.from(witness.targetXWingPublicKey, 'base64'),
+            purpose: 'team-credential', context: new TextEncoder().encode(grant.grantId),
+            kem: await loadXWingDraft11(), randomBytes,
+        })).toString('base64') };
+    } finally { clear.fill(0); }
 }
 
 async function readPlainContributions(
@@ -176,34 +184,33 @@ async function readPlainContributions(
     nowMs: number,
     quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1,
 ) {
-    const refsByCustodian = new Map<string, QualifiedConnectedAccountRef[]>();
-    const ranges = admitted.map(({ resource: { custodianAccountId }, source, current }) => {
-        const accounts: readonly Readonly<{ account: QualifiedConnectedAccountRef; quotaExhaustedUntilMs?: number }>[] = source.kind === 'connected_account'
+    type Account = Readonly<{ account: QualifiedConnectedAccountRef; quotaRefusal?: QuotaRefusal | null }>;
+    const accountsByCustodian = new Map<string, Account[]>();
+    for (const { resource: { custodianAccountId }, source, current } of admitted) {
+        const accounts: readonly Account[] = source.kind === 'connected_account'
             ? [source.target]
             : current.kind === 'connected_pool'
                 ? current.snapshot.members.flatMap(member => member.enabled && 'account' in member ? [member] : [])
                 : [];
-        const group = refsByCustodian.get(custodianAccountId) ?? [];
-        const start = group.length;
-        for (const { account } of accounts) group.push(account);
-        refsByCustodian.set(custodianAccountId, group);
-        return { custodianAccountId, start, end: group.length, accounts };
-    });
-    const byCustodian = new Map<string, Awaited<ReturnType<typeof readQualifiedConnectedAccountUsageRecordsWithSources>>>();
-    for (const [accountId, refs] of refsByCustodian) {
-        byCustodian.set(accountId, await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId, refs }, tx));
+        const group = accountsByCustodian.get(custodianAccountId) ?? [];
+        for (const account of accounts) group.push(account);
+        accountsByCustodian.set(custodianAccountId, group);
     }
-    return ranges.map(({ custodianAccountId, start, end, accounts }) => {
-        const snapshots = byCustodian.get(custodianAccountId)!.slice(start, end).flatMap((result, index) => {
+    const contributions = [];
+    for (const [accountId, accounts] of accountsByCustodian) {
+        const records = await readQualifiedConnectedAccountUsageRecordsWithSources({
+            accountId, refs: accounts.map(({ account }) => account),
+        }, tx);
+        const snapshots = records.flatMap((result, index) => {
             if (result.status === 'rejected') throw result.reason;
             const stored = result.value;
             if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
             const snapshot = stored.record.snapshot;
-            return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection),
-                quotaExhaustedUntilMs: accounts[index]!.quotaExhaustedUntilMs }];
+            return [{ ...accounts[index]!, snapshot, meters: snapshot.meters }];
         });
-        return projectComparableQuotaContribution(snapshots, nowMs);
-    });
+        contributions.push(projectComparableQuotaContribution(snapshots, nowMs, quotaLimitSelection));
+    }
+    return contributions;
 }
 
 type TeamCredentialQuotaBrokerContext = Readonly<{
@@ -355,14 +362,14 @@ export async function openTeamCredentialQuotaBroker(
                 }).then(result => result.ok ? result : null);
             const machine = target && await tx.machine.findUnique({
                 where: { accountId_id: { accountId: custodianAccountId, id: machineId } },
-                select: { installationPublicKey: true },
+                select: { installationXWingPublicKey: true },
             });
-            return { ok: true, target, installationPublicKey: machine?.installationPublicKey } as const;
+            return { ok: true, target, installationXWingPublicKey: machine?.installationXWingPublicKey } as const;
         });
         if (!brokerage.ok) return brokerage;
-        const { target, installationPublicKey } = brokerage;
+        const { target, installationXWingPublicKey } = brokerage;
         const targetEndpoint = target?.endpointAuthority;
-        if (!target || !targetEndpoint || !installationPublicKey || !admitProviderBrokerTopology(initiator, {
+        if (!target || !targetEndpoint || !installationXWingPublicKey || !admitProviderBrokerTopology(initiator, {
             machineId: target.machineId, endpointId: targetEndpoint.endpointId,
         }).ok) return { ok: false, reasonCode: 'broker_unavailable' };
         let authority;
@@ -372,7 +379,7 @@ export async function openTeamCredentialQuotaBroker(
             const witness = {
                 rootRevision: admitted.root.resource.revision,
                 sources: sources.map(({ resource }) => ({ resourceId: resource.id, revision: resource.revision })),
-                targetBoxPublicKey: Buffer.from(deriveBoxPublicKeyFromEd25519PublicKey(installationPublicKey)).toString('base64'),
+                targetXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64'),
             } satisfies z.infer<typeof QuotaAdmissionWitnessSchema>;
             const sealedAdmission = Buffer.from(sealBoxBundle({
                 plaintext: Buffer.from(JSON.stringify(witness)),

@@ -5,9 +5,9 @@ import { normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 
 type TracedEvent = Extract<TracedMessage, { role: 'event' }>;
 
-/** A person stopped this answer. Its row says so where the answer is: in the Session, or in its Run. */
-export function isUserStoppedAnswer(msg: TracedEvent): boolean {
-    return msg.content.type === 'task-lifecycle' && msg.content.event === 'turn_cancelled' && msg.content.cause === 'user';
+export function isVisibleTurnCancellation(msg: TracedEvent): boolean {
+    return msg.content.type === 'task-lifecycle' && msg.content.event === 'turn_cancelled'
+        && (msg.content.cause === 'user' || msg.content.cause === 'providerCancelled');
 }
 
 export function createEventRow(id: string, msg: TracedEvent): ReducerMessage {
@@ -44,7 +44,7 @@ export function runModeSwitchEventsPhase(params: Readonly<{
             }
             state.messageIds.set(msg.id, msg.id);
 
-            if (msg.content.type === 'task-lifecycle' && !isUserStoppedAnswer(msg)) continue;
+            if (msg.content.type === 'task-lifecycle' && !isVisibleTurnCancellation(msg)) continue;
 
             let mid = allocateId();
             state.messages.set(mid, createEventRow(mid, msg));

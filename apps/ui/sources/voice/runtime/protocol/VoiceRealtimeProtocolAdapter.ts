@@ -19,7 +19,8 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 /** Host application facts stay local, separate from provider wire/session configuration. */
 export type VoiceRealtimePreparation = ProviderVoiceRealtimePreparation extends infer T
   ? T extends Readonly<{ kind: 'prepared' }>
-    ? T & Readonly<{ inUseVoice?: VoiceConversationInUseVoice; preparedInstructionsFor?: SessionAddress }>
+    ? T & Readonly<{ inUseVoice?: VoiceConversationInUseVoice; preparedInstructionsFor?: SessionAddress;
+      /** The service still holds this conversation itself. */ retainedConversationAvailable?: boolean }>
     : T
   : never;
 
@@ -42,6 +43,8 @@ export type VoiceRealtimeProtocolAdapter = Readonly<{
     attemptId: number;
     reason: 'initial' | 'reconnect' | 'auth_refresh';
     request: VoiceRealtimeJsonValue;
+    transcriptAttemptId?: string;
+    onConversationReplay?: (result: Readonly<{ hadEarlierWords: boolean; replayed: boolean }>) => void;
     signal: AbortSignal;
   }>): Promise<VoiceRealtimePreparation>;
   decodeControl(event: VoiceRealtimeJsonValue): readonly VoiceRealtimeCanonicalEvent[];

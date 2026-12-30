@@ -2,6 +2,8 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     arePendingTerminalConnectRecordsSameRequest,
+    isSameTerminalConnectRequest,
+    type TerminalConnectRequestIdentity,
     parsePendingTerminalConnectPreAuthEnvelope,
     parsePendingTerminalConnectRecord,
     pendingTerminalConnectFromParsedRecord,
@@ -80,32 +82,41 @@ export function createPendingTerminalConnectOwner(persistence: PendingTerminalCo
         persistence.clearPreAuth();
     };
 
-    const setPendingTerminalConnect = (value: PendingTerminalConnect): void => {
+    const setPendingTerminalConnect = (
+        value: PendingTerminalConnect,
+        openingAccount?: ServerAccountScope | null,
+        changingHome = false,
+    ): boolean => {
         const activeScope = getActiveServerAccountScope();
+        if (openingAccount && activeScope && !areServerAccountScopesEqual(openingAccount, activeScope)) return false;
         const serverUrl = normalizePendingServerUrl(value.serverUrl);
-        if (!serverUrl) return;
+        if (!serverUrl) return false;
         let record = toRecord({ ...value, serverUrl });
-        if (!record) return;
+        if (!record) return false;
         const existingPreAuth = readPreAuthEnvelope();
         if (existingPreAuth && arePendingTerminalConnectRecordsSameRequest(existingPreAuth.record, record)) {
             record = existingPreAuth.record;
         }
-        if (activeScope && isPendingServerUrlActive(serverUrl)) {
+        if (openingAccount !== null && activeScope && isPendingServerUrlActive(serverUrl)) {
             const existingScoped = readStoredRecord(activeScope);
             if (existingScoped && arePendingTerminalConnectRecordsSameRequest(existingScoped, record)) record = existingScoped;
             const claimed = { record, claimedScope: activeScope };
             if (persistence.writeScoped(activeScope, JSON.stringify(record))) {
                 clearPreAuthEnvelope();
-                return;
+            } else {
+                writePreAuthEnvelope(claimed);
             }
-            writePreAuthEnvelope(claimed);
-            return;
+        } else {
+            // An owned link only travels to a different Home when the person explicitly opens sign-in there.
+            if (openingAccount && !changingHome) return false;
+            writePreAuthEnvelope({ record });
         }
-        writePreAuthEnvelope({ record });
+        return true;
     };
 
-    const getPendingTerminalConnect = (): PendingTerminalConnect | null => {
-        const activeScope = getActiveServerAccountScope();
+    const getPendingTerminalConnect = (account?: ServerAccountScope | null): PendingTerminalConnect | null => {
+        const activeScope = account === null ? null : getActiveServerAccountScope();
+        if (account && !areServerAccountScopesEqual(account, activeScope)) return null;
         const envelope = readPreAuthEnvelope();
         const eligiblePreAuth = envelope && isPendingServerUrlActive(envelope.record.serverUrl) ? envelope : null;
         if (!activeScope) {
@@ -128,14 +139,22 @@ export function createPendingTerminalConnectOwner(persistence: PendingTerminalCo
         return pendingTerminalConnectFromParsedRecord(claimed.record);
     };
 
-    const clearPendingTerminalConnect = (): void => {
-        clearPreAuthEnvelope();
+    const clearPendingTerminalConnect = (request?: TerminalConnectRequestIdentity): void => {
         const activeScope = getActiveServerAccountScope();
-        if (activeScope) persistence.clearScoped(activeScope);
+        const preAuth = request ? readPreAuthEnvelope() : null;
+        if (!request || (preAuth && (!preAuth.claimedScope || areServerAccountScopesEqual(preAuth.claimedScope, activeScope))
+            && isSameTerminalConnectRequest(preAuth.record, request))) {
+            clearPreAuthEnvelope();
+        }
+        if (activeScope && (!request || isSameTerminalConnectRequest(readStoredRecord(activeScope), request))) {
+            persistence.clearScoped(activeScope);
+        }
         const raw = persistence.readLegacy();
         if (!raw) return;
         const record = parsePendingTerminalConnectRecord(parseJson(raw));
-        if (!record || isPendingServerUrlActive(record.serverUrl)) persistence.clearLegacy();
+        if (!record || (isPendingServerUrlActive(record.serverUrl) && (!request || isSameTerminalConnectRequest(record, request)))) {
+            persistence.clearLegacy();
+        }
     };
 
     const retargetPendingTerminalConnectToServerUrl = (serverUrl: string): void => {

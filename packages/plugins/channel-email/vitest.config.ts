@@ -2,9 +2,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
-import { createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution';
+import { createWorkspaceHostSourceAlias, createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 export default defineConfig({
+  resolve: { alias: [createWorkspaceHostSourceAlias(repoRoot, resolve(repoRoot, 'apps/cli/src'))] },
   plugins: [createWorkspacePackageSourcesPlugin([
     { packageName: '@happier-dev/email-transports-protocol', packageSourceRoot: resolve(repoRoot, 'packages/email-transports-protocol/src') },
     { packageName: '@happier-dev/channels-protocol', packageSourceRoot: resolve(repoRoot, 'packages/channels-protocol/src') },

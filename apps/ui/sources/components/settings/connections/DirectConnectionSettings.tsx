@@ -25,11 +25,12 @@ import { t } from '@/text';
  * nothing. A bit that has not been read yet is not a refusal: the rows stay usable until every answer
  * is in and none allows it.
  */
-function useServerDeniesDirectConnections(): boolean {
-    const rpc = useFeatureDecision('machines.rpc.directPeer' satisfies FeatureId);
-    const transfer = useFeatureDecision('machines.transfer.directPeer' satisfies FeatureId);
-    const tunnel = useFeatureDecision('machines.tunnel.directPeer' satisfies FeatureId);
-    const liveStream = useFeatureDecision('machines.liveStream.directPeer' satisfies FeatureId);
+function useServerDeniesDirectConnections(serverId: string | undefined): boolean {
+    const scope = { scopeKind: 'spawn', serverId } as const;
+    const rpc = useFeatureDecision('machines.rpc.directPeer' satisfies FeatureId, scope);
+    const transfer = useFeatureDecision('machines.transfer.directPeer' satisfies FeatureId, scope);
+    const tunnel = useFeatureDecision('machines.tunnel.directPeer' satisfies FeatureId, scope);
+    const liveStream = useFeatureDecision('machines.liveStream.directPeer' satisfies FeatureId, scope);
     const decisions = [rpc, transfer, tunnel, liveStream];
     return decisions.every((decision) => decision !== null && (decision.state === 'disabled' || decision.state === 'unsupported'));
 }
@@ -46,8 +47,8 @@ function usePeerMediationPreferences(): PeerMediationPreferencesV1 {
 /** Account › Connections: one account-wide answer to "may my devices connect to my machines directly?". */
 export const AccountDirectConnectionsSection = React.memo(function AccountDirectConnectionsSection() {
     const preferences = usePeerMediationPreferences();
-    const { setSetting } = useSettingActionFeedback();
-    const serverDenies = useServerDeniesDirectConnections();
+    const { setSetting, accountServerId } = useSettingActionFeedback();
+    const serverDenies = useServerDeniesDirectConnections(accountServerId);
     const enabled = !serverDenies && readDirectConnectionsEnabled(preferences);
     const subtitle = serverDenies
         ? t('settingsConnections.serverDenied')
@@ -77,9 +78,9 @@ export const AccountDirectConnectionsSection = React.memo(function AccountDirect
  * The machine's Connection answer in a few words, for its This machine row: the choice the section
  * shows, read from the same preferences (no request).
  */
-export function useMachineDirectConnectionSummary(machineId: string): string {
+export function useMachineDirectConnectionSummary(machineId: string, serverId: string): string {
     const preferences = usePeerMediationPreferences();
-    const serverDenies = useServerDeniesDirectConnections();
+    const serverDenies = useServerDeniesDirectConnections(serverId);
     const choice = serverDenies ? 'relay' : readMachineDirectConnectionChoice(preferences, machineId);
     return choice === 'direct' ? t('settingsConnections.machineOptionDirect')
         : choice === 'relay' ? t('settingsConnections.machineOptionRelay')
@@ -97,7 +98,7 @@ export const MachineDirectConnectionSection = React.memo(function MachineDirectC
 }>) {
     const preferences = usePeerMediationPreferences();
     const { setSetting } = useSettingActionFeedback({ serverId: props.serverId });
-    const serverDenies = useServerDeniesDirectConnections();
+    const serverDenies = useServerDeniesDirectConnections(props.serverId);
     const choice = serverDenies ? 'relay' : readMachineDirectConnectionChoice(preferences, props.machineId);
     const accountEnabled = readDirectConnectionsEnabled(preferences);
     const machine = props.machineName;

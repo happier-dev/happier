@@ -1,13 +1,16 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN } from '../manifest.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createSuperserveNativeClient } from './nativeClient.js';
+import { RECONCILIATION } from './schemas.js';
 
 // Superserve OpenAPI 0.1.0, sandbox ee91ea60f1e18e4f09c3a57104582308a1636366.
-function vendor(options: { readAccessToken?: boolean } = {}) {
+function vendor(options: { readAccessToken?: boolean; guestPath?: string } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'superserve-guest-'));
   const calls: { url: URL; method: string; headers: Headers; body?: Record<string, unknown> }[] = [];
   let present = false, status = 'active', loseCreate = false, failure = false, truncated = false, asyncPause = false, execTimeout = false;
@@ -34,7 +37,7 @@ function vendor(options: { readAccessToken?: boolean } = {}) {
       }
       if (url.pathname === '/exec') {
         if (execTimeout) return Response.json({ stdout: '', stderr: '', exit_code: 124 });
-        const output = spawnSync(String(body!.command), body!.args as string[], { env: { ...process.env, HOME: home, ...(body!.env as Record<string, string> ?? {}) } });
+        const output = spawnSync(String(body!.command), body!.args as string[], { env: { ...process.env, HOME: home, ...(options.guestPath ? { PATH: options.guestPath } : {}), ...(body!.env as Record<string, string> ?? {}) } });
         return Response.json({ stdout: output.stdout.toString(), stderr: output.stderr.toString(), exit_code: output.status, ...(truncated ? { truncated: true } : {}) });
       }
       throw new Error('Unexpected guest route');
@@ -57,6 +60,22 @@ function vendor(options: { readAccessToken?: boolean } = {}) {
     cleanup() { rmSync(home, { recursive: true, force: true }); } };
 }
 const launch = { template: 'superserve/base' };
+
+function createAcquisitionKit(fetcher: typeof fetch) {
+  const services = {
+    connectedAccounts: { async materialize() {
+      return { kind: 'httpHeaders', headers: { 'x-api-key': 'fixture-token' } };
+    } },
+    http: { async request({ url, method, headers, body }, options) {
+      const response = await fetcher(url, { method, headers, signal: options?.signal,
+        body: body === undefined ? undefined : new TextDecoder().decode(body) });
+      return { status: response.status, finalUrl: url, headers: Object.fromEntries(response.headers),
+        body: new Uint8Array(await response.arrayBuffer()) };
+    } },
+  } satisfies PluginTestServicesFixture;
+  return createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+}
+
 describe('Superserve thin HTTP qualification', () => {
   it('preserves a typed HTTP refusal during a native read', async () => {
     const refusal = new PluginError({ code: 'plugin_fetch_interceptor_failed', message: 'Interceptor activation failed',
@@ -78,23 +97,83 @@ describe('Superserve thin HTTP qualification', () => {
       if (!readAccessToken) expect(v.calls.slice(before).every(call => call.method === 'GET')).toBe(true);
     } finally { v.cleanup(); }
   });
-  it('recovers the paid identity without repurchase and supplies the shared enrollment carrier', async () => {
-    const v = vendor();
+  it('rejects a definite Superserve create refusal', async () => {
+    const request: typeof fetch = async (input, init) => {
+      expect(new URL(String(input)).pathname).toBe('/sandboxes');
+      expect(init?.method).toBe('POST');
+      return new Response(null, { status: 403 });
+    };
+    const kit = await createAcquisitionKit(request);
     try {
-      const client = createSuperserveNativeClient(v.request); v.loseCreate();
-      const acquired = await client.acquire(launch, 'managed');
+      expect(await kit.invokeAction('acquire', { launch, managedId: 'managed' }, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'rejected' });
+    } finally { await kit.dispose(); }
+  });
+  it.each(['lost response', 429])('recovers the paid identity without repurchase and supplies the shared enrollment carrier (%s)', async failure => {
+    const v = vendor();
+    if (failure === 'lost response') v.loseCreate();
+    let rateLimitRead = true;
+    const request: typeof fetch = async (input, init) => {
+      const response = await v.request(input, init);
+      if (init?.method === 'POST' && new URL(String(input)).pathname === '/sandboxes') {
+        return new Response(null, { status: 429 });
+      }
+      if (rateLimitRead) {
+        rateLimitRead = false;
+        return new Response(null, { status: 429 });
+      }
+      return response;
+    };
+    const kit = await createAcquisitionKit(request);
+    try {
+      const acquired = RECONCILIATION.result.parse(
+        await kit.invokeAction('acquire', { launch, managedId: 'managed' }, { surface: 'plugin' }));
       expect(acquired.kind).toBe('pending');
       if (acquired.kind !== 'pending') throw new Error('Missing retained create');
-      const recovered = await client.recover(acquired.nativeOperationRef.value);
+      expect(await kit.invokeAction('reconcile', { nativeOperation: acquired.nativeOperationRef.value }, { surface: 'plugin' })).toEqual(acquired);
+      const recovered = RECONCILIATION.result.parse(
+        await kit.invokeAction('reconcile', { nativeOperation: acquired.nativeOperationRef.value }, { surface: 'plugin' }));
       expect(recovered.kind).toBe('bound');
+      expect(recovered).toMatchObject({ resource: { value: { sandboxId: 'ssb_owned', name: 'happier-managed' } } });
       if (recovered.kind !== 'bound') throw new Error('Missing retained resource');
-      expect(await client.bootstrap(recovered.resource.value)).toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
+      expect(await kit.invokeAction('bootstrap', { resource: recovered.resource.value }, { surface: 'plugin' })).toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
       expect(v.calls.filter(c => c.method === 'POST' && c.url.pathname === '/sandboxes')).toHaveLength(1);
       expect(v.calls.find(c => c.method === 'POST' && c.url.pathname === '/sandboxes')?.body).toEqual({ name: 'happier-managed', from_template: 'superserve/base', metadata: { 'happier-managed-id': 'managed' }, preview_access: 'private' });
       expect(v.calls.some(c => c.url.searchParams.get('metadata.happier-managed-id') === 'managed')).toBe(true);
       expect(JSON.stringify(recovered)).not.toContain('private-');
-    } finally { v.cleanup(); }
+    } finally { await kit.dispose(); v.cleanup(); }
   });
+  it.each([401, 403])('surfaces a %s credential refusal while preserving a lost create for Retry and Delete', async status => {
+    const v = vendor();
+    v.loseCreate();
+    let read: 'refused' | 'empty' | 'restored' = 'refused';
+    const request: typeof fetch = async (input, init) => {
+      if (init?.method === 'GET' && new URL(String(input)).pathname === '/sandboxes') {
+        if (read === 'refused') return Response.json({}, { status });
+        if (read === 'empty') return Response.json([]);
+      }
+      return v.request(input, init);
+    };
+    const kit = await createAcquisitionKit(request);
+    try {
+      const result = RECONCILIATION.result.parse(await kit.invokeAction('acquire', { launch, managedId: 'managed' }, { surface: 'plugin' }));
+      if (result.kind !== 'pending') throw new Error('Missing retained create');
+      const input = { nativeOperation: result.nativeOperationRef.value };
+      for (const action of ['reconcile', 'destroy'] as const) {
+        await expect(kit.invokeAction(action, input, { surface: 'plugin' }))
+          .rejects.toMatchObject({ code: 'credential_unavailable', details: { nativeCause: { httpStatusClass: '4xx' } } });
+      }
+      expect(v.calls.some(call => call.method === 'DELETE')).toBe(false);
+      read = 'empty';
+      expect(await kit.invokeAction('reconcile', input, { surface: 'plugin' })).toEqual(result);
+      read = 'restored';
+      expect(await kit.invokeAction('reconcile', input, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'ssb_owned' } } });
+      expect(await kit.invokeAction('destroy', input, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      expect(v.calls.filter(call => call.method === 'POST' && call.url.pathname === '/sandboxes')).toHaveLength(1);
+    } finally { await kit.dispose(); v.cleanup(); }
+  });
+
   it('preserves bytes, stdin, separate output and nonzero exits and starts the ordinary guest daemon', async () => {
     const v = vendor();
     try {
@@ -189,6 +268,27 @@ describe('Superserve thin HTTP qualification', () => {
       expect(await client.destroy({ resource: acquired.resource.value })).toMatchObject({ kind: 'unknown' });
       expect(JSON.stringify(await client.inspect(acquired.resource.value))).not.toContain('private-');
     } finally { v.cleanup(); }
+  });
+  it('rejects an encoder failure instead of treating lost guest output as empty', async () => {
+    const encoders = mkdtempSync(join(tmpdir(), 'superserve-guest-encoder-'));
+    const v = vendor({ guestPath: `${encoders}:${process.env.PATH}` });
+    try {
+      const client = createSuperserveNativeClient(v.request), acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing resource');
+      const resource = acquired.resource.value;
+      expect(await client.exec({ resource, argv: ['true'] })).toMatchObject({
+        termination: { observed: { kind: 'exit', exitCode: 0 } }, stdoutBase64: '', stderrBase64: '',
+      });
+      const request = { resource, argv: ['sh', '-c', "printf '\\000\\377'; printf '\\376' >&2"] };
+      expect(await client.exec(request)).toMatchObject({ stdoutBase64: 'AP8=', stderrBase64: '/g==' });
+      writeFileSync(join(encoders, 'base64'), '#!/bin/sh\nprintf "private encoder diagnostics\\n" >&2\nexit 2\n', { mode: 0o755 });
+      const error = await client.exec(request).catch((cause: unknown) => cause);
+      expect(error).toMatchObject({ message: 'superserve_exec_unconfirmed' });
+      expect(String(error)).not.toContain('private encoder diagnostics');
+    } finally {
+      v.cleanup();
+      rmSync(encoders, { recursive: true, force: true });
+    }
   });
   it('distinguishes the vendor timeout from a guest command exiting with 124', async () => {
     const v = vendor();

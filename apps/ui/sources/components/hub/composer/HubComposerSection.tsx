@@ -3,9 +3,10 @@ import { Platform, Pressable, StyleSheet as NativeStyleSheet, TextInput as Nativ
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
+import { AtmosphereComposerPresented, useAtmosphereComposerText } from '@/components/atmosphere/atmosphereStage';
 import { AtmosphereBandBoundary, useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { resolveNewSessionOutcomeSlotStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
-import { AgentInputNewSessionRestingBox } from '@/components/sessions/agentInput/components/AgentInputNewSessionRestingBox';
+import { AgentInputNewSessionRestingBox, useNewSessionRestingTextMaxHeight } from '@/components/sessions/agentInput/components/AgentInputNewSessionRestingBox';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import { useNewSessionDraftDockPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
@@ -22,6 +23,8 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { rememberOrdinaryNewSessionDraftId } from '@/sync/domains/state/newSessionTargetUiState';
 import { writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
+import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
@@ -89,11 +92,11 @@ type HubComposerFill = (suggestion: HomeComposerSuggestionFill) => void;
 function suggestionParams(suggestion: HomeComposerSuggestionFill) {
     return {
         suggestedPrompt: suggestion.prompt,
+        suggestedDirectory: suggestion.placement?.directory,
         ...(suggestion.placement
             ? {
                 spawnServerId: suggestion.placement.serverId ?? undefined,
                 machineId: suggestion.placement.machineId,
-                directory: suggestion.placement.directory,
             }
             : {}),
     };
@@ -157,20 +160,44 @@ function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: num
     )} />;
 }
 
-function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void; showEditor: () => void }>) {
+function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void; showEditor: () => void; isDraftPresented: (draftId: string) => boolean }>) {
     const { theme } = useUnistyles();
     const lifetime = useActiveServerAccountScopeLifetime();
     const { draftId, onOpen, showEditor } = props;
-    const { hasText, isBot, name, text, startUnsettled } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    const { hasText, isBot, name, text, startUnsettled, launchRequestId } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    const router = useRouter();
+    const { isDraftPresented } = props;
+    React.useLayoutEffect(() => {
+        if (!lifetime || !draftId || !launchRequestId) return;
+        // Recovery can finish while the Home field is still waiting for the editor bundle.
+        actionOperationPresentationCoordinator.register({
+            ...lifetime.scope,
+            requestId: launchRequestId,
+            onStart: 'current',
+            readNewSessionRecoverySurface: () => ({
+                isDocked: false,
+                isLaunching: () => false,
+                isPresented: () => lifetime.isCurrent() && isDraftPresented(draftId),
+                replace: router.replace,
+                disableDraftPersistence: () => {},
+                retireManagedAcquisition: () => {},
+            }),
+        });
+    }, [lifetime, draftId, launchRequestId, router, isDraftPresented]);
     React.useEffect(() => { if (startUnsettled) showEditor(); }, [startUnsettled, showEditor]);
     const label = name ?? (isBot ? t('bots.new') : t('session.inputPlaceholder'));
     const draftBadge = hasText ? t('sessionDrafts.badge') : null;
     const input = React.useRef<NativeTextInput>(null);
     const focus = React.useCallback(() => input.current?.focus(), []);
     const focused = useOptionalScreenIsFocused();
+    useAtmosphereComposerText(hasText, focused);
     React.useLayoutEffect(() => focused ? registerHomeNewSessionComposerFocus(focus) : undefined, [focus, focused]);
     // The composer field's own size (the transcript's for this pointer), so the live field takes over without a jump.
     const fieldTextStyle = useComposerFieldTextStyle();
+    const textMaxHeight = useNewSessionRestingTextMaxHeight();
+    const textMaxLines = textMaxHeight === undefined ? undefined : Math.max(1, Math.floor(textMaxHeight / fieldTextStyle.lineHeight));
+    const [typing, setTyping] = React.useState(false);
+    const showsDraftText = Platform.OS === 'web' && hasText && !typing;
     const touch = useHappierTouchPrimaryPointer(Platform.OS);
     const setText = React.useCallback((next: string) => {
         if (!draftId || !lifetime?.isCurrent()) return;
@@ -185,13 +212,20 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     return (
         <Pressable accessible={false} focusable={false} onPress={focus}>
             <AgentInputNewSessionRestingBox input={(
+                <View style={styles.field}>
+                {/* A web field keeps the rows it was given, so the draft's own words hold its height,
+                    as the live editor grows. Until the field is typed in, they are also what is read: a longer draft ends in an ellipsis. */}
+                {Platform.OS === 'web' ? (
+                    <Text aria-hidden numberOfLines={textMaxLines} style={[styles.input, fieldTextStyle, showsDraftText ? null : styles.unseen]}>{`${text ?? ''}\u200b`}</Text>
+                ) : null}
                 <TextInput ref={input} testID="hub-composer.open" accessibilityLabel={label}
                     accessibilityValue={draftBadge ? { text: draftBadge } : undefined}
                     placeholder={label} placeholderTextColor={theme.colors.composer.chipTint}
-                    style={[styles.input, fieldTextStyle]} multiline numberOfLines={1} value={text ?? ''} editable={editable}
-                    onFocus={onOpen} onBlur={props.onBlur} onChangeText={setText} />
+                    style={[styles.input, fieldTextStyle, Platform.OS === 'web' ? styles.fieldOverRoom : null, showsDraftText ? styles.unseen : null]} multiline value={text ?? ''} editable={editable}
+                    onFocus={() => { setTyping(true); onOpen(); }} onBlur={() => { setTyping(false); props.onBlur(); }} onChangeText={setText} />
+                </View>
             )} trailing={draftBadge
-                ? <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.secondary }}>{draftBadge}</Text>
+                ? <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.secondary, lineHeight: fieldTextStyle.lineHeight }}>{draftBadge}</Text>
                 : null} />
         </Pressable>
     );
@@ -222,6 +256,12 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
     }, []);
     const editorPresented = host.demanded && presented?.draftId === draftId;
     const focused = useOptionalScreenIsFocused();
+    const presentedDraftId = React.useRef<string | null>(null);
+    React.useLayoutEffect(() => {
+        presentedDraftId.current = focused ? draftId : null;
+        return () => { presentedDraftId.current = null; };
+    }, [draftId, focused]);
+    const isDraftPresented = React.useCallback((id: string) => presentedDraftId.current === id, []);
     const focusEditor = React.useCallback(() => {
         if (draftId) focusNewSessionComposerWhenPresented(draftId);
     }, [draftId]);
@@ -249,7 +289,7 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
         >
             <HomeJoiningMachinePlacement pending={props.machineArrival} showControls={markDemanded}>
                 <NewSessionEmbeddedHostProvider host={host}>
-                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} showEditor={showEditor} /> : null}
+                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} showEditor={showEditor} isDraftPresented={isDraftPresented} /> : null}
                     {host.demanded ? (
                         <View style={editorPresented ? undefined : styles.pendingEditor}
                             pointerEvents={editorPresented ? 'auto' : 'none'}
@@ -259,7 +299,9 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
                                 <ComposerBannerCollapseProvider key={draftId ?? 'home-composer'}>
                                     {/* One composer is measured at a time: the resting one leaves its place as the editor takes it. */}
                                     <AtmosphereBandBoundary.Provider value={editorPresented ? boundary : null}>
-                                        <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                        <AtmosphereComposerPresented.Provider value={editorPresented && focused}>
+                                            <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                        </AtmosphereComposerPresented.Provider>
                                     </AtmosphereBandBoundary.Provider>
                                 </ComposerBannerCollapseProvider>
                             </React.Suspense>
@@ -276,7 +318,12 @@ const styles = StyleSheet.create((theme) => ({
     input: {
         color: theme.colors.input.text,
         padding: 0,
+        flexShrink: 1,
     },
+    field: { flexShrink: 1, minHeight: 0, overflow: 'hidden' },
+    unseen: { opacity: 0 },
+    // Like the live editor, a draft longer than the card scrolls without a drawn scrollbar.
+    fieldOverRoom: { ...NativeStyleSheet.absoluteFill, width: '100%', height: '100%', _web: { scrollbarWidth: 'none' } },
     pendingEditor: { ...NativeStyleSheet.absoluteFill, opacity: 0 },
     stack: {
         gap: 10,

@@ -64,12 +64,13 @@ import { waitForExecutionRun } from '@/session/services/executionRuns';
 import { ExecutionRunWaitConditionSchema, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { createMcp2026HttpRequestHeadersV1, createMcp2026RequestMetadataV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { sessionMcpAuthorizationHeaders, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 
-function sendLocalSessionRequest(socketPath: string, authorization?: string, body = '{', method = 'POST') {
+function sendLocalSessionRequest(socketPath: string, authorization?: string, body = '{', method = 'POST', headers?: Record<string, string>) {
     return new Promise<{ status: number; body: string }>((resolve, reject) => {
         const req = request({ socketPath, path: '/mcp', method, headers: {
-            'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(authorization ? { authorization } : {}),
+            'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(authorization ? { authorization } : {}), ...headers,
         } }, response => {
             let responseBody = '';
             response.setEncoding('utf8');
@@ -253,6 +254,30 @@ describe('startHappyServer notification stream', () => {
                 if (error instanceof ProtocolError) throw new Error(`watch baseline refused: ${JSON.stringify(error.data)}`, { cause: error });
                 throw error;
             });
+            expect(listeners.size).toBe(0);
+            const { localContext: { socketPath, bearerToken } } = server;
+            const legacyNames = (await connection.client.listTools()).tools.map(tool => tool.name);
+            expect(legacyNames).toContain('watch');
+            const legacy = await connection.client.callTool({ name: 'watch', arguments: input });
+
+            const sendNative = (method: 'tools/list' | 'tools/call', params: object) => sendLocalSessionRequest(
+                socketPath, `Bearer ${bearerToken}`, JSON.stringify({
+                    jsonrpc: '2.0', id: 1, method, params: {
+                        ...params, _meta: createMcp2026RequestMetadataV1({ name: 'watch-fixture', version: '1' }, {}),
+                    },
+                }), 'POST', Object.fromEntries(createMcp2026HttpRequestHeadersV1(
+                    method, undefined, method === 'tools/call' ? 'watch' : undefined,
+                ).entries()),
+            );
+            const nativeList = await sendNative('tools/list', {});
+            expect(nativeList.status).toBe(200);
+            expect(JSON.parse(nativeList.body).result.tools).toContainEqual(expect.objectContaining({ name: 'watch' }));
+            const native = await sendNative('tools/call', { name: 'watch', arguments: input });
+            expect(native.status).toBe(200);
+            for (const [wire, result] of [['legacy', legacy], ['native', JSON.parse(native.body).result]] as const) {
+                expect.soft(result, wire).not.toHaveProperty('isError', true);
+                expect.soft(result.content, wire).toContainEqual({ type: 'text', text: expect.stringContaining(uri) });
+            }
             expect(listeners.size).toBe(0);
             const admittedReads = reads;
             for (const target of [

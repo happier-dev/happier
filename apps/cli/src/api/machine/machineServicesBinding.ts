@@ -12,7 +12,7 @@ import { logger } from '@/ui/logger';
 import { readInstalledInfrastructureServices } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { observeInstalledInfrastructureDeclarationChanges } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
+import type { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 
 /** One ApiMachine façade lifetime; observation custody and pending dedupe remain
  * in the incumbent semanticEntries owner, not in this lifecycle binding. */
@@ -23,6 +23,9 @@ export function createApiMachineServicesBinding(input: Readonly<{
     machineId: string;
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
+    readListenerInventory?: Parameters<typeof createMachineServicesRuntime>[0]['readListenerInventory'];
+    setServiceAccountingDemand?: Parameters<typeof createMachineServicesRuntime>[0]['setServiceAccountingDemand'];
+    demandLatestUsage?: Parameters<typeof createMachineServicesRuntime>[0]['demandLatestUsage'];
     restoreEnvironmentServices?: Parameters<typeof createMachineServicesRuntime>[0]['restoreEnvironmentServices'];
     readInstalledRuntime?: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['readInstalledRuntime'];
 }>) {
@@ -43,6 +46,9 @@ export function createApiMachineServicesBinding(input: Readonly<{
                 const serverId = await resolveServerProfileHomeIdentityId(input.profileId);
                 return serverId ? createMachineServicesRuntime({ target: { serverId, machineId: input.machineId },
                     readMetadata: input.readMetadata, captureMetadataPort: input.captureMetadataPort,
+                    readListenerInventory: input.readListenerInventory,
+                    demandLatestUsage: input.demandLatestUsage,
+                    setServiceAccountingDemand: input.setServiceAccountingDemand,
                     onSummary: input.publishSummary,
                     restoreEnvironmentServices: input.restoreEnvironmentServices }) : null;
             })();
@@ -92,6 +98,8 @@ export function createApiMachineServicesBinding(input: Readonly<{
                 const target = { serverId, machineId: input.machineId };
                 const owner = lease.registry.projectManagedServices;
                 if (input.readInstalledRuntime && infrastructureNoticeOwner !== owner) {
+                    const { attachInfrastructureServiceHealthNotices } = await import('@/deployments/deploymentServiceHealthNotices');
+                    if (lifetime.signal.aborted) return;
                     infrastructureNoticeSubscription?.dispose();
                     infrastructureNoticeOwner = owner;
                     infrastructureNoticeSubscription = attachInfrastructureServiceHealthNotices({ owner, target, signal: lifetime.signal,
@@ -140,9 +148,9 @@ export function createApiMachineServicesBinding(input: Readonly<{
             return !disposed && runtime ? runtime.execute(request)
                 : machineServiceAdmissionFailure(disposed ? 'service.runtime.closed' : 'service.home_identity');
         },
-        async sampleUsage() {
+        async sampleUsage(automaticOnly?: boolean) {
             const runtime = await acquire();
-            return !disposed && runtime ? runtime.sampleUsage() : [];
+            return !disposed && runtime ? runtime.sampleUsage(automaticOnly) : [];
         },
         async canReadHistory(...args: Parameters<NonNullable<Awaited<ReturnType<typeof acquire>>>['canReadHistory']>) {
             const runtime = await acquire();

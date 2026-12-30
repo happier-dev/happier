@@ -2,7 +2,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesLaunchAuthIntentV1 } from '@happier-dev/protocol/connect/connectedServicesLaunchAuthIntentV1';
 import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
-import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
+import type { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 
 export { resolveConnectedServicesLaunchAuth, resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 export type ConnectedServicesLaunchAuthIntent = ConnectedServicesLaunchAuthIntentV1;
@@ -90,6 +90,7 @@ export async function resolveCliConnectedServicesLaunchBindings(params: Readonly
   const intent = parseConnectedServicesLaunchAuth(params.authRaw ?? 'default');
   if (intent.kind === 'default') {
     if (params.defaultDisposition.kind === 'unavailable') {
+      const { ConnectedServicesDefaultUnavailableError } = await import('@/session/services/spawnConnectedServicesDefaults');
       throw new ConnectedServicesDefaultUnavailableError(params.defaultDisposition.reason, 'purpose_binding', params.defaultDisposition.catalogReason);
     }
     return params.defaultDisposition.kind === 'connected'

@@ -9,6 +9,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createSessionHostHomeFeatures, projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { createMcpActionEnablementWithServerFeatureAvailability, createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablement';
 import { logger } from '@/ui/logger';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -16,7 +17,7 @@ import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/
 import { createPermissionRequestCoordinator } from '@/agent/permissions/permissionRequestCoordinator';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readStoredCredentialsForServerId, writeAccountE2eeCustodyForServerId, writeCredentialsLegacy } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -374,6 +375,33 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       attachment.abort();
       await permissions.abortPendingRequestsAndFlush('test cleanup');
     }
+  });
+
+  it.each([
+    { offered: true, externalApi: { available: true, baseUrl: `${serverUrl}/api/provider-broker/v1`,
+      protocols: ['openai_responses', 'openai_chat_completions', 'anthropic_messages'] } },
+    { offered: false, externalApi: { available: false, reason: 'home_not_public_https' } },
+  ])('offers a hosted Session the Team external-key list only when its Home can serve that API ($offered)', async ({ offered, externalApi }) => {
+    const session = createOwnerSession({ id: `hosted-team-external-keys-${offered}`, agentState: {} });
+    serveSession(createOwnerRow(session));
+    const features = FeaturesResponseSchema.parse({
+      features: { ...currentFeatures.features,
+        teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: true } } } },
+      capabilities: { ...currentFeatures.capabilities, teams: { credentialResources: { externalApi } } },
+    });
+    const host = createSessionHostHomeFeatures();
+    const attachment = new AbortController();
+    host.hold('socket-readiness-home', attachment.signal)(projectSessionHostHomeFeatures({ status: 'ready', features }));
+    const client = host.run('socket-readiness-home', serverUrl, () => createClient(session, [createSocket()]));
+    const isOffered = createMcpActionEnablementWithServerFeatureAvailability({
+      actionSettingsProvider: createMcpActionSettingsProvider({ accountSettings: null }),
+      surface: 'agent', hasAuthenticatedRuntime: true, env: {},
+      readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot(),
+    });
+    try {
+      await expect.poll(() => client.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready' });
+      expect(isOffered('teams.credentials.externalKeys.list')).toBe(offered);
+    } finally { attachment.abort(); }
   });
 
   it.each(['plain', 'e2ee'] as const)('cleans a hostless archived question after owner %s runner attach following Unarchive', async mode => {
@@ -986,7 +1014,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       await assertRetained();
       await expect(readFile(configuration.installationIdentityFile)).rejects.toMatchObject({ code: 'ENOENT' });
       await closeClient(missingIdentity);
-      readOrCreateInstallationIdentitySync();
+      await readOrCreateInstallationIdentity();
       const replacedIdentity = createClient(session, [createSocket()], {}, undefined, token('predecessor-account'));
       await replacedIdentity.flushDurableMutationDelivery();
       await assertRetained();

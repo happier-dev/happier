@@ -20,6 +20,7 @@ import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/action
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { initializeManagedMachineEnrollmentPolicies } from '@/machines/managed/enrollmentPolicy';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
+import { ManagedEnrollmentPolicyRefusal } from '@happier-dev/cli-common/machines/managed';
 import { createEnrollmentJourneyProviderAuthority } from '@/machines/managed/enrollmentJourney.testkit';
 import { fixture as createManagedCustodyFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import type { ManagedMachineAcquisitionDriverInput } from '@/machines/managed/acquire';
@@ -45,6 +46,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -250,6 +252,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     storedChildRoot = childAuthorization;
     originalActionEnvelope = body.envelope;
     const receive = (receivedAuthorization = childAuthorization, installedCredentials = credentials) => executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'machines.setup.adminAccess.set', envelope: body.envelope,
       executionAuthorization: receivedAuthorization, principal: { accountId: 'requester', authority, authentication,
         ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
@@ -369,8 +372,10 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
             signal: operation.signal, context: { ...operation, hostReviewedChild: reviewed } });
           return { ok: true, result: {} };
         } catch (error) {
-          if (!(error instanceof ManagedMachineControllerError)) throw error;
-          return error.toActionFailure('machines.managed.acquire');
+          // The real reconciler consumes the policy-stage wrapper before the Action settles.
+          const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+          if (!(refusal instanceof ManagedMachineControllerError)) throw refusal;
+          return refusal.toActionFailure('machines.managed.acquire');
         }
       } });
     onTestFinished(async () => {
@@ -428,7 +433,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
     privateKey: Buffer.from(guestKeys.secretKey).toString('base64url'),
   });
-  const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ ...guest, serverId: homeId, serverBaseUrl: serverUrl,
+  const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, ...guest, serverId: homeId, serverBaseUrl: serverUrl,
     daemonWorkSignal: new AbortController().signal,
     installedAccountId: 'requester',
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: guest.machineId }),

@@ -148,69 +148,29 @@ export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentCont
     const collectEnvironments = async () => {
       const knownReceiptArtifactIds = new Map<string, string>();
       const completeDomainInventory = new Set<string>();
-      const fallbackEnvironmentIds: string[] = [];
-      const listedEnvironments: Array<Readonly<{ environmentId: string; activeDeploymentIds: string[] }>> = [];
+      const environmentIds = new Set<string>();
       let cursor: string | undefined;
       do {
         const page = readResult(DeploymentEnvironmentListResultV1Schema, await ports.deploymentAction('deployments.environments.list',
-          { serverId: input.serverId, projectSourceId: input.projectSourceId, dataTargetLinks: true, ...(cursor ? { cursor } : {}) }, context));
+          { serverId: input.serverId, projectSourceId: input.projectSourceId, ...(cursor ? { cursor } : {}) }, context));
         if (!page?.ok) break;
+        for (const item of page.items) environmentIds.add(item.id);
         for (const receipt of [...(page.servingDeployments ?? []), ...(page.currentDeployments ?? [])]) {
           if (receipt.contentArtifactId) knownReceiptArtifactIds.set(receipt.id, receipt.contentArtifactId);
         }
         if (page.coverage !== 'partial' && page.liveAddressDomains !== undefined) {
-          const environmentIds = new Set(page.items.map(item => item.id));
-          for (const id of environmentIds) completeDomainInventory.add(id);
+          const pageEnvironmentIds = new Set(page.items.map(item => item.id));
+          for (const id of pageEnvironmentIds) completeDomainInventory.add(id);
           for (const domain of page.liveAddressDomains) {
-            if (environmentIds.has(domain.environmentId) && hasDeploymentArtifactContentV1(domain)) heads.push(domain.contentArtifactId);
-          }
-        }
-        if (page.runtimeTargetLinks === undefined) {
-          fallbackEnvironmentIds.push(...page.items.map(item => item.id));
-        } else {
-          const runtimeLinksByEnv = new Map<string, typeof page.runtimeTargetLinks>();
-          for (const link of page.runtimeTargetLinks) {
-            const list = runtimeLinksByEnv.get(link.environmentId);
-            if (list) list.push(link);
-            else runtimeLinksByEnv.set(link.environmentId, [link]);
-          }
-          const dataLinksByEnv = new Map<string, NonNullable<typeof page.dataTargetLinks>>();
-          for (const link of page.dataTargetLinks ?? []) {
-            const list = dataLinksByEnv.get(link.environmentId);
-            if (list) list.push(link);
-            else dataLinksByEnv.set(link.environmentId, [link]);
-          }
-          for (const item of page.items) {
-            const runtimeLinks = runtimeLinksByEnv.get(item.id) ?? [];
-            const dataLinks = dataLinksByEnv.get(item.id) ?? [];
-            const missingRuntimeLink = item.runtimeTargetLinkId !== undefined
-              && !runtimeLinks.some(link => link.id === item.runtimeTargetLinkId);
-            const hasPredecessorLink = runtimeLinks.some(link => link.predecessorTargetLinkId !== undefined)
-              || dataLinks.some(link => link.predecessorTargetLinkId !== undefined);
-            if (missingRuntimeLink || hasPredecessorLink) {
-              fallbackEnvironmentIds.push(item.id);
-              continue;
-            }
-            const links = [...runtimeLinks, ...dataLinks];
-            if (item.contentArtifactId !== null) heads.push(item.contentArtifactId);
-            heads.push(...links.filter(hasDeploymentArtifactContentV1).map(link => link.contentArtifactId));
-            listedEnvironments.push({
-              environmentId: item.id,
-              activeDeploymentIds: links.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : []),
-            });
+            if (pageEnvironmentIds.has(domain.environmentId) && hasDeploymentArtifactContentV1(domain)) heads.push(domain.contentArtifactId);
           }
         }
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
-      await Promise.all([
-        ...listedEnvironments.map(env => collectActiveReceiptsAndDomains(
-          ports, input.serverId, env.environmentId, env.activeDeploymentIds, context, heads, knownReceiptArtifactIds,
-          completeDomainInventory.has(env.environmentId),
-        )),
-        ...fallbackEnvironmentIds.map(id => collectEnvironmentHeads(
-          ports, input.serverId, id, context, heads, knownReceiptArtifactIds, completeDomainInventory.has(id),
-        )),
-      ]);
+      // The inventory lists live links. Only the exact Environment read includes retained links for cleanup.
+      await Promise.all([...environmentIds].map(id => collectEnvironmentHeads(
+        ports, input.serverId, id, context, heads, knownReceiptArtifactIds, completeDomainInventory.has(id),
+      )));
     };
     const [environmentsResult, defaultsResult] = await Promise.allSettled([
       collectEnvironments(),

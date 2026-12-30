@@ -19,9 +19,18 @@ import type {
     ManagedServiceResponse,
 } from '@happier-dev/plugin-sdk/managed-services';
 
-import type {
-    RunnerManagedProviderCustodyClaimV1,
+import {
+    createRunnerManagedServicesClient,
+    createRunnerManagedServicesCustodyPort,
+    type RunnerManagedProviderCustodyClaimV1,
 } from '@/agent/runtime/session/process/runnerManagedServicesCustody';
+import {
+    MANAGED_SERVICE_ENDPOINT_READ_RPC_METHODS,
+    ManagedServiceEndpointReadOpenResultV1Schema,
+    registerRunnerManagedServiceEndpointReadRpcHandlers,
+} from '@/agent/runtime/session/process/managedServiceEndpointReadProtocol';
+import type { RpcHandlerMap } from '@/api/rpc/types';
+import { createUnavailableManagedServices } from './managedServicesAdapter';
 import { approveSourceInPlacePluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import {
     createManagedServiceEndpointProjectionV1,
@@ -80,7 +89,7 @@ function exactHandleClaim(): RunnerManagedProviderCustodyClaimV1 {
             kind: 'managedLocal',
             gatewayPlacement: { kind: 'sessionMachine' },
             implementationIdentity: {
-                pluginId: 'opencode',
+                pluginId: 'acme.providers',
                 localId: 'opencode',
             },
             managedRuntime: {
@@ -94,7 +103,7 @@ function exactHandleClaim(): RunnerManagedProviderCustodyClaimV1 {
         },
         agentTargetKey: 'agent:happier.agent.opencode/opencode',
         connectionId: ProviderConnectionIdSchema.parse('connection-opencode'),
-        contributionKey: 'opencode/opencode',
+        contributionKey: 'acme.providers/opencode',
         endpoint: {
             endpointTemplateId: 'messages',
             protocol: 'openai-chat',
@@ -127,7 +136,7 @@ function exactHandleClaim(): RunnerManagedProviderCustodyClaimV1 {
         v: 1,
         sessionId: 'session-one',
         runtimeBindingBasis,
-        pluginId: 'opencode',
+        pluginId: 'acme.providers',
         providerLocalId: 'opencode',
         occurrenceId: 'opencode-occurrence',
         sourceCustody: {
@@ -613,7 +622,6 @@ describe('runner managed-service invocation owner endpoint binding', () => {
         }, {
             resolveExactHandleRequestPort: () => Object.freeze({
                 request,
-                isCurrent: async () => true,
             }),
         });
         const route = {
@@ -726,34 +734,65 @@ describe('runner managed-service invocation owner endpoint binding', () => {
         await binding.endpointReadPort.cancel({ v: 1, requestId: requestIdFor(9_999), route });
     });
 
-    it('preserves exact-handle currentness and cancellation without endpoint projection authority', async () => {
-        const request = vi.fn(async () => Object.freeze({
-            ok: true,
-            status: 201,
-            statusText: 'Created',
-            headers: Object.freeze({}),
-            body: new ReadableStream<Uint8Array>({}),
-        }));
-        const isCurrent = vi.fn(async () => true);
+    it('checks exact Provider custody once before dispatch and refuses a revoked handle', async () => {
+        let revision = 0;
+        const readRevision = vi.fn(() => revision);
+        const readIntegrity = vi.fn(() => true);
+        const readsAtDispatch: Array<{ revision: number; integrity: number }> = [];
+        const request = vi.fn(async (_input: ManagedServiceRequest) => {
+            readsAtDispatch.push({
+                revision: readRevision.mock.calls.length,
+                integrity: readIntegrity.mock.calls.length,
+            });
+            return {
+                ok: true, status: 201, statusText: 'Created', headers: {},
+                body: new ReadableStream<Uint8Array>(),
+            };
+        });
+        const services = createUnavailableManagedServices();
+        const serviceId = 'provider-wrapper';
+        const snapshot = {
+            id: serviceId, state: 'healthy', mode: 'attach', baseUrl: 'http://127.0.0.1:4312',
+            startedAtMs: 1_000, lastHealthyAtMs: 1_001, diagnostics: [], diagnosticsTruncated: false,
+        } as const;
+        const runner = createRunnerManagedServicesCustodyPort({
+            resolveAuthorizedServicesForSupervise: () => ({
+                providerPluginHardRevocationRevisionAtAdmission: 0,
+                services: {
+                    ...services,
+                    supervise: async () => ({
+                        snapshot: () => snapshot,
+                        observe: () => ({ dispose() {} }),
+                        waitUntilHealthy: async () => snapshot,
+                        request,
+                        stop: async () => ({ status: 'detached' }),
+                        async dispose() {},
+                    }),
+                },
+            }),
+            readCurrentProviderPluginHardRevocationRevision: readRevision,
+            readCurrentProviderSourceCustodyIntegrityCurrentness: readIntegrity,
+        });
+        const claim = exactHandleClaim();
+        const client = createRunnerManagedServicesClient({
+            scope: claim,
+            dependencies: services.dependencies,
+            dispatch: runner.dispatch,
+        });
         const binding = createRunnerManagedServiceEndpointProjectionBinding({
             publishEndpointProjection: async (input) =>
                 createManagedServiceEndpointProjectionV1(input).projectionToken,
             releaseEndpointProjection: async () => true,
-        }, {
-            resolveExactHandleRequestPort: () => Object.freeze({
-                request,
-                isCurrent,
-            }),
-        });
-        const route = {
-            kind: 'exactHandle' as const,
-            claim: exactHandleClaim(),
-            serviceId: 'provider-wrapper',
-        };
-        const requestId = '00000000-0000-4000-8000-000000000001';
+        }, { resolveExactHandleRequestPort: () => runner.exactHandleRequestPort });
+        const handlers: RpcHandlerMap = new Map();
+        registerRunnerManagedServiceEndpointReadRpcHandlers({
+            registerHandler: (method, handler) => { handlers.set(method, handler); },
+        }, binding.endpointReadPort);
+
+        const route = { kind: 'exactHandle' as const, claim, serviceId };
         const openRequest = {
             v: 1 as const,
-            requestId,
+            requestId: '00000000-0000-4000-8000-000000000001',
             route,
             interactive: true as const,
             pathAndQuery: '/session',
@@ -762,16 +801,37 @@ describe('runner managed-service invocation owner endpoint binding', () => {
             bodyBase64: Buffer.from('{"hello":true}').toString('base64'),
             timeoutMs: 1_000,
         };
-        await expect(binding.endpointReadPort.open(openRequest)).resolves.toMatchObject({ status: 'opened' });
-        await expect(binding.endpointReadPort.cancel({
-            v: 1,
-            requestId,
-            route,
-        })).resolves.toMatchObject({ status: 'cancelled', cancelled: true });
-        expect(request).toHaveBeenCalledOnce();
-        expect(request).toHaveBeenCalledWith(expect.objectContaining({
-            request: expect.objectContaining({ interactive: true }),
-        }));
-        expect(isCurrent).toHaveBeenCalled();
+        try {
+            await client.services.supervise({
+                id: serviceId,
+                mode: { kind: 'attach', baseUrl: snapshot.baseUrl },
+                healthCheck: { kind: 'none' },
+            });
+            await client.adopt(serviceId);
+            readRevision.mockClear();
+            readIntegrity.mockClear();
+
+            const open = handlers.get(MANAGED_SERVICE_ENDPOINT_READ_RPC_METHODS.OPEN)!;
+            const opened = ManagedServiceEndpointReadOpenResultV1Schema.parse(await open(openRequest));
+            expect(opened).toMatchObject({ status: 'opened', response: { status: 201 } });
+            await expect(handlers.get(MANAGED_SERVICE_ENDPOINT_READ_RPC_METHODS.CANCEL)!({
+                v: 1, requestId: openRequest.requestId, route,
+            })).resolves.toMatchObject({ status: 'cancelled', cancelled: true });
+            expect(request).toHaveBeenCalledWith(expect.objectContaining({
+                interactive: true, method: 'POST', body: Buffer.from('{"hello":true}'),
+            }));
+            expect(readsAtDispatch).toEqual([{ revision: 2, integrity: 1 }]);
+            expect(readRevision).toHaveBeenCalledTimes(4);
+            expect(readIntegrity).toHaveBeenCalledTimes(2);
+
+            revision = 1;
+            const refused = ManagedServiceEndpointReadOpenResultV1Schema.parse(await open({
+                ...openRequest, requestId: '00000000-0000-4000-8000-000000000002',
+            }));
+            expect(refused).toMatchObject({ status: 'unavailable' });
+            expect(request).toHaveBeenCalledOnce();
+        } finally {
+            await runner.dispose();
+        }
     });
 });

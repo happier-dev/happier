@@ -6,6 +6,8 @@ import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema } fr
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { noteUsageWritten } from '../counted/noteUsageWritten';
+import { settleUsageCount } from '../counted/usageCount';
 import { db } from '@/storage/db';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -74,10 +76,15 @@ export async function assertUsageMessageCountReadCost(provider: 'sqlite' | 'post
         await db.session.createMany({ data: ids.map(id => ({ id, accountId: account.id, tag: id,
             encryptionMode: 'plain', metadata: '{}', seq: 2,
             currentStorageState: 'server_partial', acceptedThroughServerSeq: 1 })) });
-        await db.usageEvent.createMany({ data: ids.map(sessionId => ({
-            accountId: account.id, sessionId, observedAt: new Date(150), agentId: 'codex',
-            source: 'codex_app_server', scope: 'turn_delta', totalTokens: 1,
-        })) });
+        await db.$transaction(async tx => {
+            const rows = ids.map(sessionId => ({
+                id: randomUUID(), accountId: account.id, sessionId, observedAt: new Date(150), agentId: 'codex',
+                source: 'codex_app_server', scope: 'turn_delta', totalTokens: 1,
+            }));
+            await tx.usageEvent.createMany({ data: rows });
+            await noteUsageWritten(tx, account.id, rows);
+        });
+        await settleUsageCount(account.id);
         await db.sessionMessage.createMany({ data: ids.flatMap(sessionId => [1, 2].map(seq => ({
             sessionId, seq, content: { t: 'plain', v: {} }, createdAt: new Date(175),
         }))) });
@@ -111,7 +118,7 @@ export async function assertUsageMessageCountReadCost(provider: 'sqlite' | 'post
         const expected = new Map([[sessionId, 1]]);
         expect(after.counts).toEqual([expected, expected, new Map()]);
         expect(after.messageStats.map(stats => stats?.messageCount)).toEqual([1, 1, 0]);
-        expect(after.stats).toEqual({ publicationReads: 3, messageReads: 2, messagePublicationJoins: 0 });
+        expect(after.stats).toEqual({ publicationReads: 2, messageReads: 2, messagePublicationJoins: 0 });
         expect(after.stats).toEqual(before.stats);
         const mixed = await capture([narrow, overlapping, outsideEvidence, broad]);
         const broadOnly = await capture([broad]);

@@ -189,6 +189,7 @@ export function MachineSetupRunRegion(
   const { theme } = useUnistyles();
   const { progressOperation, steps } = props;
   const snapshot = progressOperation?.snapshot;
+  const rootSnapshot = props.operation?.snapshot;
   const domainRef = props.attachment ?? snapshot?.domainRef;
   const operations = React.useMemo(
     () => (props.operation ? [props.operation] : []),
@@ -203,8 +204,8 @@ export function MachineSetupRunRegion(
     : null;
   const stoppedTitle =
     stopped && typeof stopped.title === 'string' ? stopped.title : null;
-  const runSettled = props.operation
-    ? isActionOperationTerminal(props.operation.snapshot.state)
+  const runSettled = rootSnapshot
+    ? isActionOperationTerminal(rootSnapshot.state)
     : true;
   const position = progressOperation ? readRunPosition(steps) : null;
   const positionText = position
@@ -212,9 +213,8 @@ export function MachineSetupRunRegion(
         current: position.current, total: position.total, machine: props.machineName,
       })
     : null;
-  // A finished run says what is now on the Machine and when it finished (lab L7-done), from the preset
-  // identity and settlement the operation carries; a run that names no preset keeps its own title.
-  const finished = snapshot?.state === 'succeeded' ? snapshot : null;
+  // The root settles the Setup Run. The native child supplies step progress and preset identity.
+  const finished = rootSnapshot?.state === 'succeeded' ? rootSnapshot : null;
   const finishedPreset = finished && domainRef.preset?.name ? domainRef.preset : null;
   const finishedTitle = finishedPreset?.name
     ? t('machinePresets.setup.tab.presetIsOn', { preset: finishedPreset.name, revision: finishedPreset.revision, machine: props.machineName })

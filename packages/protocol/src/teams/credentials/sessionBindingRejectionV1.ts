@@ -12,6 +12,7 @@ export const SessionTeamCredentialBindingRejectionV1Schema = lazyZodSchema(() =>
   'resource_missing',
   'resource_changed',
   'access_removed',
+  'model_not_allowed',
   'team_seat_required',
   'disabled',
   'resource_corrupt',
@@ -34,6 +35,8 @@ export const SessionTeamCredentialBindingMutationRejectionV1Schema = lazyZodSche
 }));
 
 export const TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 = 'team_credential_';
+export const TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 =
+  `${TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1}${CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired}` as const;
 
 /** The one code for a Team credential a started Session couldn't get: both senders and the Machine's launch use it. */
 export function teamCredentialRefusalCodeV1(

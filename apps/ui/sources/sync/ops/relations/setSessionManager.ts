@@ -16,12 +16,14 @@ export async function setSessionManager(input: Readonly<{
     serverId: string | null;
     signal?: AbortSignal;
     expectedAccountId?: string;
+    /** The surface's own window showed exactly this change and the person confirmed it there. */
+    confirmed?: true;
 }>): Promise<ActionExecuteResult> {
     if (execute === null) {
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         execute ??= createFrontDoorActionExecute();
     }
-    return execute('session.manager.set', {
+    return (input.confirmed ? execute.confirmed : execute)('session.manager.set', {
         sessionId: input.sessionId,
         managerSessionId: input.managerSessionId,
         expectedManagerSessionId: input.expectedManagerSessionId,

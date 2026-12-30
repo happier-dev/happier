@@ -4,12 +4,15 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { HomeAdmissionModeV1Schema, HomeAuthenticationPolicyV1Schema, HomeGovernancePolicyFieldV1Schema, HomeRoleV1Schema, TeamCreationPolicyV1Schema } from '@happier-dev/protocol/home/governance';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
 import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeAdmissionModeLabel, homeGovernancePolicyFieldLabel, homeRoleLabel, homeStoragePolicyLabel, teamCreationPolicyLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
+import { crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
 import { homeServerSettingTitle } from '@/components/settings/home/governance/homeServerSettingLabels';
 import { homeSettingTitle } from '@/components/settings/home/governance/homeServerSettingsRows';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
@@ -106,7 +109,7 @@ function readAskingSessionId(request: ApprovalFieldsRequest | undefined): string
  * What a domain review adds to one of its facts on the approval page (lab d3 review): the names it lists, each
  * drawn as a chip, and a quieter line under the value that finishes the thought. A card folds both into its value.
  */
-export type ApprovalFieldExtras = Readonly<{ names?: readonly string[]; note?: string;
+export type ApprovalFieldExtras = Readonly<{ names?: readonly string[]; namesDisclosure?: boolean; note?: string;
     /** A carried consequence sentence around the name resolved by the shared reader; UI only. */
     referenceText?: (name: string) => string;
     /** A name that may still be a raw handle keeps one line; the review keeps its exact value under Technical details. */
@@ -181,13 +184,13 @@ export const UNNAMED_REFERENCE_VALUE = '—';
 
 /** The reference was read and has no name here; its exact id stays in Technical details. */
 export function isUnnamedApprovalReference(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading): boolean {
-    return reference !== undefined && reference.kind !== 'setting' && !reading.named && !reading.resolving && !reading.explained;
+    return reference !== undefined && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.resolving && !reading.explained;
 }
 
 /** The existing reader owns naming; an unresolved identity stays in Technical details. */
 export function readableApprovalReferenceText(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading,
     format?: (name: string) => string): string {
-    const name = reference && reference.kind !== 'setting' && !reading.named && !reading.explained
+    const name = reference && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.explained
         ? t(reading.resolving ? 'common.loading' : 'common.unavailable')
         : reading.unnamedHome ? t('settingsAccount.thisHomeTitle') : reading.text;
     return format ? format(name) : name;
@@ -204,6 +207,11 @@ function scopeApprovalReferenceToHome(reference: ApprovalReference, serverId: st
     return reference;
 }
 
+/** The questions of a request that only declines them. */
+export function isUnansweredRow(row: Extract<ApprovalFieldRow, { kind: 'structuredAnswers' }>): boolean {
+    return row.answers.every(answer => answer.values.length === 0 && !answer.hidden);
+}
+
 /** The protocol's row in the shared fields' words: literal values formatted and localized here, references left to `Resolve`. */
 export function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactRead: boolean, actionId?: string,
     homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>, homeAlias?: string | null): HappierApprovalFieldRow<ApprovalValueSource> {
@@ -212,7 +220,8 @@ export function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null,
             body: t('approvals.unsafeDetailsBody'), testID: 'approvals.unrepresentable-details' };
     }
     if (row.kind === 'structuredAnswers') {
-        return { kind: 'answers', key: row.path, label: row.title, answers: row.answers.map(answer => ({ question: answer.question, values: answer.values })) };
+        return { kind: 'answers', key: row.path, label: isUnansweredRow(row) ? t('workflowPreview.question') : row.title, answers: row.answers.map(answer => ({ question: answer.question,
+            values: answer.hidden ? [t('tools.askUserQuestion.answerHidden')] : answer.values })) };
     }
     const governance = actionId !== undefined && (actionId.startsWith('teams.') || actionId.startsWith('home.')
         || actionId.startsWith('machines.presets.') || actionId.startsWith('machines.pools.')
@@ -331,7 +340,7 @@ function readTeamPolicyChoice(row: ApprovalValueRow): string | undefined {
  * A declared confidential input is held by the original request and never shown: it reads as supplied under
  * its declared title, not as a missing or unavailable value.
  */
-function literalApprovalValue(row: Pick<ApprovalValueRow, 'value' | 'valueFormat' | 'selectedOptions'>, label = ''): string {
+export function literalApprovalValue(row: Pick<ApprovalValueRow, 'value' | 'valueFormat' | 'selectedOptions'>, label = ''): string {
     return row.valueFormat === 'clear' ? t('approvals.clearsField', { field: label })
         : row.valueFormat === 'unavailable' ? t('common.unavailable')
         : row.valueFormat === 'confidential' ? t('approvals.confidentialSupplied')
@@ -390,11 +399,28 @@ function readableApprovalEntries(entries: ApprovalStructuredEntries): ApprovalSt
     return kept;
 }
 
+/** A Crew member invited into a Discussion reads by its name and how it takes part; the ids behind it stay in Technical details. */
+function nameInvitedCrewMember(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (request?.actionId !== 'discussion.invite') return presentation;
+    const invite = DiscussionInviteInputV1Schema.safeParse(request.actionArgs).data;
+    const launch = invite && 'launch' in invite.participant ? invite.participant.launch : undefined;
+    if (!invite || !isDiscussionCrewParticipantLaunch(launch)) return presentation;
+    return { ...presentation, rows: presentation.rows.flatMap((row): ApprovalFieldRow[] => {
+        if (row.kind !== 'value') return [row];
+        const technical = { ...row, technical: true as const, ...(row.entries ? { entries: row.entries.map(entry => ({ ...entry, technical: true as const })) } : {}) };
+        if (row.path === 'participant') return [
+            { kind: 'value', path: 'participant.member', title: row.title, value: launch.display.name }, technical];
+        if (row.path === 'placementFallback') return [technical];
+        return row.path === 'answerPolicy' && 'answerPolicy' in invite && invite.answerPolicy
+            ? [{ ...row, value: crewAnswerPolicyLabel(invite.answerPolicy) }] : [row];
+    }) };
+}
+
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
 export function presentRequestFields(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined,
     serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        sayMissingRunPermission(presentation, request), readAskingSessionId(request)), serverId, viewer));
+        nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */

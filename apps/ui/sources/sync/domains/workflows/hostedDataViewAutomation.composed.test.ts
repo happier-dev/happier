@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -8,7 +8,7 @@ import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artif
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
-import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { runViewStatement } from '../../../../../../packages/plugins/analytics-views/src/viewAccountActions';
 import { manifest as authoredManifest } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { activateAccount } from '../../../../../../packages/plugins/analytics-views/src/viewAuthoringRuntime';
@@ -19,9 +19,77 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
 const account = createProviderSettingsAccountHarness();
 const { callWorkflowAction } = await import('./callWorkflowAction');
 const { readHostedDataViewBacktestInput } = await import('./hostedDataViewAutomation');
+
+it.each(['creating', 'reenabling'])('shows the Home’s exact first run before %s a recurring hosted View', async mode => {
+    const [{ Platform }, { Modal }, { captureActiveServerAccountScopeLifetime }, { createWorkflowAutomationDetailFixture },
+        { formatNextScheduledRunAccessibilityLabel }, {
+            newHostedDataViewAutomationDraft, renewHostedDataViewAutomation, saveHostedDataViewAutomation,
+        }] = await Promise.all([
+        import('react-native'),
+        import('@/modal'),
+        import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/dev/testkit/harness/workflowAutomationHttpBoundary'),
+        import('@/components/workflows/triggers/formatTriggerSummary'),
+        import('./hostedDataViewAutomation'),
+    ]);
+    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    onTestFinished(() => Object.defineProperty(Platform, 'OS', platform));
+    await account.restore({ serverIdentityId: 'srv_data_view', currentAccount: true });
+    onTestFinished(() => account.reset());
+    const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+    const { scope } = accountLifetime;
+    const artifactId = 'sales-view';
+    const artifact = encodeAnalyticsViewArtifact({ title: 'Sales', source: { kind: 'database-query',
+        savedQuery: { ownerAccountId: scope.accountId, rowId: 'sales-query', revision: 1 } }, presentation: { kind: 'table' } });
+    account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+        ...artifact, id: artifactId, sourceServerId: scope.serverId, title: 'Sales', isDecrypted: true,
+        ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, scope.accountId));
+    await account.home.setActionPolicy(scope.serverId, ['artifact.get', 'workflow.trigger.list'], 'ui', 'allowed');
+    const schedule = { kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null } as const;
+    const automationId = 'sales-schedule';
+    if (mode === 'reenabling') {
+        const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({
+            id: automationId, revision: 1, triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf',
+        });
+        account.home.answer(scope.serverId, `GET /v3/automations/${automationId}`, { body: {
+            ...definition, enabled: false, hostedDataViewArtifactId: artifactId, assignments: [],
+            observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+            hostedDataViewDeliveryReview: { kind: 'source_only' },
+            triggers: definition.triggers.map(trigger => ({ ...trigger, enabled: false, schedule })),
+        } });
+    }
+    const nextRunAt = Date.now() + 900_000;
+    account.home.answer(scope.serverId, 'POST /v3/automations/query', { body: { status: 'ready', nextRunAt } });
+    const presented = Promise.withResolvers<Parameters<typeof Modal.show>[0]['props']>();
+    vi.mocked(Modal.show).mockImplementationOnce(config => {
+        presented.resolve(config.props);
+        return 'hosted-terms-modal';
+    });
+    const draft = newHostedDataViewAutomationDraft(artifactId);
+    const pending = mode === 'reenabling'
+        ? renewHostedDataViewAutomation({ automationId, artifactId }, draft, {
+            accountLifetime, signal: new AbortController().signal,
+        }, true)
+        : saveHostedDataViewAutomation(draft, { kind: 'schedule', enabled: true, schedule }, accountLifetime);
+    const props = await Promise.race([presented.promise, pending.then(() => {
+        throw new Error('Expected hosted terms before the save settled');
+    })]);
+    expect(typeof props?.onDecision).toBe('function');
+    (props?.onDecision as (accepted: boolean) => void)(false);
+    await expect(pending).resolves.toBe(false);
+    expect(props?.consentLabel).toContain(formatNextScheduledRunAccessibilityLabel(nextRunAt));
+});
 
 it.each([false, true])('backtests a saved hourly database View with cold Machine discovery=%s', async cold => {
     const machineId = 'database-machine';
@@ -148,7 +216,7 @@ it.each([false, true])('backtests a saved hourly database View with cold Machine
             }
         },
     });
-    const condition = WorkflowHostedSeriesConditionV1Schema.parse({
+    const condition = WorkflowSeriesConditionV1Schema.parse({
         kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 10, cooldownMs: 0,
         series: { kind: 'result', producer: { blockId: 'read-series' } },
     });
@@ -171,7 +239,6 @@ it.each([false, true])('backtests a saved hourly database View with cold Machine
         kind: 'available', source: { periods: [{ period: { from: period, to: previewTo }, value: 12 }] },
     });
     expect(invokes).toEqual([
-        expect.objectContaining({ action: SAVED_DATABASE_QUERY_READ_ACTION_V1, input: queryRef }),
         expect.objectContaining({ action: runViewStatement, input: expect.objectContaining({ savedQuery: queryRef }) }),
     ]);
 });

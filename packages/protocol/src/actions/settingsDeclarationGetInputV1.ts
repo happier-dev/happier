@@ -1,0 +1,30 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+
+export const HELPER_QUIET_REPORT_SETTING_ANCHOR = 'coordination.helperQuietReport';
+
+export const AnchorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+export const SettingKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+export const OperationIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+export const SettingsDeclarationTargetKindV1Schema = lazyZodSchema(() => z.enum(['home', 'team', 'group', 'team_identity_connection', 'project', 'public_profile_draft']));
+/** Resource identity only; caller Account and authority come from Action admission. */
+export const SettingsDeclarationTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('home'), serverId: OperationIdSchema }),
+  z.strictObject({ kind: z.literal('project'), serverId: OperationIdSchema, projectKey: OperationIdSchema,
+    scope: z.optional(z.enum(['personal', 'shared'])), sourceId: z.optional(OperationIdSchema),
+  }).check(z.refine(target => target.scope === 'shared' ? target.sourceId !== undefined
+    : target.scope === 'personal' || target.sourceId === undefined)),
+  // The answering host supplies the captured draft; callers name only its Home.
+  z.strictObject({ kind: z.literal('public_profile_draft'), serverId: OperationIdSchema }),
+  z.strictObject({ kind: z.literal('team'), serverId: OperationIdSchema, teamId: OperationIdSchema }),
+  z.strictObject({ kind: z.literal('group'), serverId: OperationIdSchema, teamId: OperationIdSchema, groupId: OperationIdSchema }),
+  z.strictObject({ kind: z.literal('team_identity_connection'), serverId: OperationIdSchema, teamId: OperationIdSchema, connectionId: OperationIdSchema }),
+]));
+export type SettingsDeclarationTargetV1 = z.infer<typeof SettingsDeclarationTargetV1Schema>;
+export type SettingsDeclarationTargetKindV1 = SettingsDeclarationTargetV1['kind'];
+export const SettingsDeclarationGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  anchor: AnchorSchema,
+  key: z.optional(SettingKeySchema),
+  target: z.optional(SettingsDeclarationTargetV1Schema),
+  includeVersion: z.optional(z.literal(true)),
+}));

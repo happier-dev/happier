@@ -3,7 +3,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
+import type { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { projectAgentSessionRollbackReceipt, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   normalizeOpenCodeV2InstanceEvent,
@@ -30,7 +32,6 @@ import {
   readOpenCodeV2SessionListPage,
   readOpenCodeV2SessionStatus,
 } from './openCodeV2Wire.js';
-import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import {
   buildOpenCodeV2FormAnswer,
   projectOpenCodeV2Form,
@@ -154,8 +155,9 @@ export type OpenCodeServerClient = Readonly<{
   sessionSetModel(input: Readonly<{
     sessionId: string;
     model?: OpenCodeServerPromptModel | null;
+    allowAutomaticModel?: true;
     variant?: string | null;
-  }>): Promise<void>;
+  }>): Promise<'no-model' | void>;
   sessionFork(input: Readonly<{
     sessionId: string;
     messageId?: string;
@@ -184,7 +186,14 @@ export type OpenCodeServerClient = Readonly<{
     variant?: string | null;
     delivery?: 'steer' | 'queue';
   }>): Promise<unknown>;
-  sessionAbort(input: Readonly<{ directory?: string | null; sessionId: string }>): Promise<void>;
+  sessionAbort(input: Readonly<{
+    directory?: string | null;
+    sessionId: string;
+    descendants?: Readonly<{
+      sessions: readonly Readonly<{ sessionId: string; parentSessionId: string; running: boolean }>[];
+      onInterruptFailure(sessionId: string): void;
+    }>;
+  }>): Promise<void>;
   sessionSummarize(input: Readonly<{
     sessionId: string;
     model: OpenCodeServerPromptModel;
@@ -194,6 +203,11 @@ export type OpenCodeServerClient = Readonly<{
   sessionChildInventory(input: Readonly<{ parentSessionId: string; childSessionId?: string }>): Promise<
     readonly Readonly<{ info: unknown; status: OpenCodeNativeChildStatus | null }>[] | null
   >;
+  v2BackgroundShells?: Readonly<{
+    isMissing(shellId: string): Promise<boolean>;
+    readInbox(sessionId: string): Promise<readonly unknown[]>;
+    queueRestartNotice(sessionId: string, noticeId: string): Promise<void>;
+  }>;
   sessionMessages(input: Readonly<{ directory?: string | null; sessionId: string; signal?: AbortSignal }>): Promise<readonly unknown[]>;
   sessionMessage(input: Readonly<{ directory?: string | null; sessionId: string; messageId: string; signal?: AbortSignal }>): Promise<unknown>;
   sessionTodo(input: Readonly<{ directory?: string | null; sessionId: string }>): Promise<readonly unknown[]>;
@@ -233,7 +247,7 @@ export type OpenCodeServerClient = Readonly<{
   providersList(): Promise<readonly OpenCodeProviderInventory[]>;
   resetCatalogActivation(): void;
   /** The model OpenCode gives a Session that has none; null when it has no usable one. */
-  defaultModelGet(): Promise<OpenCodeServerPromptModel | null>;
+  defaultModelGet(inventory?: readonly OpenCodeProviderInventory[]): Promise<OpenCodeServerPromptModel | null>;
 }>;
 
 export type OpenCodeServerRequestOperation =
@@ -248,14 +262,21 @@ export class OpenCodeServerAbortTimeoutError extends Error {
   }
 }
 
+const OPEN_CODE_SERVER_PASSWORD_REFUSAL =
+  'This OpenCode server needs a password. Check the server password in the OpenCode plugin settings.';
+
+type OpenCodeServerFailureCause = NonNullable<ReturnType<typeof projectSessionRuntimeFailureCause>>;
+
 export class OpenCodeServerHttpError extends Error {
   readonly code: 'opencode_server_auth_failed' | 'opencode_server_request_failed';
+  readonly failureCause?: OpenCodeServerFailureCause;
   readonly operation: OpenCodeServerRequestOperation;
   readonly status: number;
   readonly statusText: string;
   readonly responseBodyPreview: string | null;
   readonly missingMessage?: Readonly<{ sessionId: string; messageId: string }>;
   readonly missingSessionId?: string;
+  readonly missingShellId?: string;
 
   constructor(params: Readonly<{
     message: string;
@@ -265,8 +286,11 @@ export class OpenCodeServerHttpError extends Error {
     responseBodyPreview?: string | null;
     missingMessage?: OpenCodeServerHttpError['missingMessage'];
     missingSessionId?: string;
+    missingShellId?: string;
   }>) {
-    super(params.message);
+    const authFailure = params.status === 401 || params.status === 403;
+    const statusLine = authFailure ? `${params.message}. ${OPEN_CODE_SERVER_PASSWORD_REFUSAL}` : params.message;
+    super(params.responseBodyPreview ? `${statusLine}\n${params.responseBodyPreview}` : statusLine);
     this.name = 'OpenCodeServerHttpError';
     this.operation = params.operation;
     this.status = params.status;
@@ -274,9 +298,17 @@ export class OpenCodeServerHttpError extends Error {
     this.responseBodyPreview = params.responseBodyPreview ?? null;
     this.missingMessage = params.missingMessage;
     this.missingSessionId = params.missingSessionId;
-    this.code = isAuthFailureStatus(params.status)
-      ? 'opencode_server_auth_failed'
-      : 'opencode_server_request_failed';
+    this.missingShellId = params.missingShellId;
+    this.code = authFailure ? 'opencode_server_auth_failed' : 'opencode_server_request_failed';
+    if (authFailure) {
+      this.failureCause = {
+        code: this.code,
+        phase: 'authentication',
+        failureReason: 'permission_denied',
+        httpStatus: params.status,
+        providerErrorMessage: OPEN_CODE_SERVER_PASSWORD_REFUSAL,
+      };
+    }
   }
 }
 
@@ -325,12 +357,8 @@ export function isOpenCodeServerUnsupportedOperation(
   return operation === undefined || error.operation === operation;
 }
 
-function isAuthFailureStatus(status: number): boolean {
-  return status === 401 || status === 403;
-}
-
-export function isOpenCodeServerAuthFailure(error: unknown): boolean {
-  if (error instanceof OpenCodeServerHttpError) return isAuthFailureStatus(error.status);
+function isOpenCodeServerAuthFailure(error: unknown): boolean {
+  if (error instanceof OpenCodeServerHttpError) return error.failureCause !== undefined;
   if (!error || typeof error !== 'object') return false;
   const record = error as Readonly<Record<string, unknown>>;
   return record.code === 'opencode_server_auth_failed'
@@ -344,6 +372,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
   const body = normalizeString(await response.text().catch(() => ''));
   let missingMessage: OpenCodeServerHttpError['missingMessage'];
   let missingSessionId: string | null = null;
+  let missingShellId: string | null = null;
   if (response.status === 404 && body) {
     try {
       const error = asRecord(JSON.parse(body) as unknown);
@@ -357,6 +386,7 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
       if (error?._tag === 'SessionNotFoundError' && sessionId) {
         missingSessionId = sessionId;
       }
+      if (error?._tag === 'ShellNotFoundError') missingShellId = readNonBlankOpaqueIdentifier(error.id);
       if (error?._tag === 'MessageNotFoundError' && sessionId && messageId) {
         missingMessage = { sessionId, messageId };
       }
@@ -364,9 +394,6 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
   }
   const bodyPreview = body ? formatOpenCodeServerPromptErrorMessage(body) : null;
   const status = `${params.prefix}: ${response.status} ${response.statusText ?? ''}`.trim();
-  const statusLine = response.status === 401
-    ? `${status}. This OpenCode server needs a password, and no matching one is available here.`
-    : status;
   return new OpenCodeServerHttpError({
     operation: params.operation,
     status: response.status,
@@ -374,7 +401,8 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
     responseBodyPreview: bodyPreview,
     ...(missingMessage ? { missingMessage } : {}),
     ...(missingSessionId ? { missingSessionId } : {}),
-    message: bodyPreview ? `${statusLine}\n${bodyPreview}` : statusLine,
+    ...(missingShellId ? { missingShellId } : {}),
+    message: status,
   });
 }
 
@@ -507,8 +535,10 @@ function readProviderList(raw: unknown): readonly OpenCodeProviderInventory[] {
       ? providerRecord.env.map((value) => normalizeString(value)).filter((value) => value.length > 0)
       : undefined;
     const models = asRecord(providerRecord?.models) ?? undefined;
+    const defaultModelId = readNonBlankOpaqueIdentifier(asRecord(record.default)?.[id]);
     return [{
       id,
+      ...(defaultModelId ? { defaultModelId } : {}),
       ...(isOpenCodeChatGptAccountRoute(id, asRecord(providerRecord?.options)?.baseURL) ? { usesChatGptAccount: true as const } : {}),
       ...(env && env.length > 0 ? { env } : {}),
       ...(models ? { models } : {}),
@@ -554,7 +584,7 @@ export async function subscribeOpenCodeGlobalEvents(params: Readonly<{
       const payload = asRecord(eventRecord?.payload);
       const eventType = normalizeString(payload?.type ?? eventRecord?.type);
       if (!eventType) return null;
-      const directory = normalizeString(eventRecord?.directory);
+      const directory = readWorkspacePathSpellingV1(eventRecord?.directory);
       return {
         ...(directory ? { directory } : {}),
         ...(payload
@@ -609,22 +639,13 @@ export async function subscribeOpenCodeV2InstanceEvents(params: Readonly<{
   liveProvenance?: 'untrusted-observation' | 'accepted-live';
   onFormProjection?: (projection: OpenCodeV2FormProjection) => void;
 }>): Promise<void> {
-  const directory = normalizeString(params.directory) || null;
+  const directory = readWorkspacePathSpellingV1(params.directory);
   await subscribeOpenCodeEvents({
     ...params,
     eventPath: OPEN_CODE_V2_EVENT_PATH,
     liveProvenance: params.liveProvenance ?? 'accepted-live',
     streamEndedMessage: 'OpenCode V2 instance event stream ended',
-    decodeEvent: (rawEvent) => {
-      const record = asRecord(rawEvent);
-      const eventDirectory = normalizeString(asRecord(record?.location)?.directory);
-      if (directory && eventDirectory && eventDirectory !== directory) return null;
-      const type = normalizeString(record?.type);
-      if (!type) return null;
-      const normalized = normalizeOpenCodeV2Event(type, record?.data);
-      if (normalized.formProjection) params.onFormProjection?.(normalized.formProjection);
-      return { type: normalized.type, properties: normalized.properties };
-    },
+    decodeEvent: rawEvent => normalizeOpenCodeV2InstanceEvent(rawEvent, directory, params.onFormProjection),
   });
 }
 
@@ -803,10 +824,6 @@ export function createOpenCodeServerClient(input: Readonly<{
   dialect: OpenCodeServerDialect;
   signal?: AbortSignal;
   httpTimeoutMs?: number;
-  inventoryDiagnostic?: Readonly<{
-    model: OpenCodeServerPromptModel;
-    report(fields: Readonly<Record<string, unknown>>): void;
-  }>;
 }>): OpenCodeServerClient {
   const params: Readonly<{
     fetch: OpenCodeRuntimeFetch;
@@ -936,7 +953,7 @@ export function createOpenCodeServerClient(input: Readonly<{
   };
   const formProjections = new Map<string, OpenCodeV2FormProjection>();
   const resolveDirectory = (value?: string | null): string | null => (
-    normalizeString(value) || normalizeString(params.directory) || null
+    readWorkspacePathSpellingV1(value) ?? readWorkspacePathSpellingV1(params.directory)
   );
   const directoryQuery = (value?: string | null): Readonly<{ directory?: string }> => {
     const directory = resolveDirectory(value);
@@ -1243,7 +1260,10 @@ export function createOpenCodeServerClient(input: Readonly<{
       if (!model) {
         // Effort-only controls refine this exact native session, not a global model default.
         model = (await this.sessionReadSelection(input)).model;
-        if (!model) throw new Error('OpenCode session model is unavailable for reasoning selection');
+        if (!model) {
+          if (input.allowAutomaticModel) return 'no-model';
+          throw new Error('OpenCode session model is unavailable for reasoning selection');
+        }
       }
       await requestJson({
         fetch: params.fetch, method: 'POST',
@@ -1340,17 +1360,46 @@ export function createOpenCodeServerClient(input: Readonly<{
     },
     async sessionAbort(input) {
       const deadline = AbortSignal.timeout(httpTimeoutMs);
+      const interrupt = (sessionId: string) => requestJson({
+        fetch: params.fetch,
+        method: 'POST',
+        path: isV2 ? `${v2SessionPath(sessionId)}/interrupt` : `/session/${encodeURIComponent(sessionId)}/abort`,
+        ...(isV2 ? {} : { query: directoryQuery(input.directory) }),
+        signal: deadline,
+        expectJson: false,
+      });
       try {
-        await requestJson({
-          fetch: params.fetch,
-          method: 'POST',
-          path: isV2
-            ? `/api/session/${encodeURIComponent(input.sessionId)}/interrupt`
-            : `/session/${encodeURIComponent(input.sessionId)}/abort`,
-          ...(isV2 ? {} : { query: directoryQuery(input.directory) }),
-          signal: deadline,
-          expectJson: false,
-        });
+        const descendants = input.descendants;
+        if (isV2 && descendants?.sessions.length) {
+          const children = new Map<string, { sessionId: string; running: boolean }[]>();
+          for (const child of descendants.sessions) {
+            const siblings = children.get(child.parentSessionId);
+            if (siblings) siblings.push(child);
+            else children.set(child.parentSessionId, [child]);
+          }
+          // Settling an interrupted subagent can wake its parent with a cancellation report.
+          // Wait for that delivery before interrupting the parent, including nested helpers.
+          const stopChild = async (child: { sessionId: string; running: boolean }): Promise<boolean> => {
+            const stopped = await Promise.all((children.get(child.sessionId) ?? []).map(stopChild));
+            if (!child.running && !stopped.some(Boolean)) return false;
+            try {
+              await interrupt(child.sessionId);
+              await requestJson({
+                fetch: params.fetch,
+                method: 'POST',
+                path: `/api/experimental/session/${encodeURIComponent(child.sessionId)}/wait`,
+                signal: deadline,
+                expectJson: false,
+              });
+            } catch (error) {
+              if (deadline.aborted) throw error;
+              descendants.onInterruptFailure(child.sessionId);
+            }
+            return true;
+          };
+          await Promise.all((children.get(input.sessionId) ?? []).map(stopChild));
+        }
+        await interrupt(input.sessionId);
       } catch (error) {
         if (deadline.aborted) throw new OpenCodeServerAbortTimeoutError(error);
         throw error;
@@ -1409,23 +1458,43 @@ export function createOpenCodeServerClient(input: Readonly<{
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
       }
-      const children = sessions.filter((raw) => (
-        readNonBlankOpaqueIdentifier(asRecord(raw)?.parentID) === input.parentSessionId
-        && (!input.childSessionId || readNonBlankOpaqueIdentifier(asRecord(raw)?.id) === input.childSessionId)
-      ));
+      const childrenByParent = new Map<string, Array<{ id: string; info: unknown }>>();
+      for (const info of sessions) {
+        const session = asRecord(info);
+        const id = readNonBlankOpaqueIdentifier(session?.id);
+        const parentId = readNonBlankOpaqueIdentifier(session?.parentID);
+        if (!id || !parentId || (input.childSessionId && id !== input.childSessionId)) continue;
+        const siblings = childrenByParent.get(parentId);
+        if (siblings) siblings.push({ id, info });
+        else childrenByParent.set(parentId, [{ id, info }]);
+      }
+      const children: Array<{ id: string; info: unknown }> = [];
+      const ownedSessionIds = new Set([input.parentSessionId]);
+      for (const parentId of ownedSessionIds) {
+        for (const child of childrenByParent.get(parentId) ?? []) {
+          if (ownedSessionIds.has(child.id)) continue;
+          ownedSessionIds.add(child.id);
+          children.push(child);
+        }
+      }
       if (children.length === 0) return [];
       const active = readOpenCodeV2ActiveSessionStatusMap(await requestJson({
         fetch: params.fetch,
         method: 'GET',
         path: '/api/session/active',
       }));
-      return Promise.all(children.map(async (info) => {
-        const childSessionId = readNonBlankOpaqueIdentifier(asRecord(info)?.id);
-        const status = childSessionId && active[childSessionId]
-          ? 'running' as const
-          : childSessionId ? readOpenCodeNativeChildOutcome(await this.sessionMessages({ sessionId: childSessionId }), 'v2') : null;
-        return { info, status };
+      const inventory = await Promise.all(children.map(async ({ id, info }) => {
+        if (active[id]) return [{ info, status: 'running' as const }];
+        try {
+          const status = readOpenCodeNativeChildOutcome(await this.sessionMessages({ sessionId: id }), 'v2');
+          return [{ info, status }];
+        } catch (error) {
+          if (input.childSessionId) throw error;
+          // A disappearing descendant's history cannot invalidate its active siblings.
+          return [];
+        }
       }));
+      return inventory.flat();
     },
     async sessionMessage(input) {
       const path = `/session/${encodeURIComponent(input.sessionId)}/message/${encodeURIComponent(input.messageId)}`;
@@ -1436,6 +1505,37 @@ export function createOpenCodeServerClient(input: Readonly<{
       );
       return isV2 ? normalizeOpenCodeV2Messages([readOpenCodeV2Data(response)], input.sessionId)[0] : response;
     },
+    ...(isV2 ? { v2BackgroundShells: {
+      async isMissing(shellId: string) {
+        try {
+          await readTimedJson(`/api/shell/${encodeURIComponent(shellId)}`, locationQuery(), lifecycleSignal);
+          return false;
+        } catch (error) {
+          if (error instanceof OpenCodeServerHttpError && error.missingShellId === shellId) return true;
+          throw error;
+        }
+      },
+      async readInbox(sessionId: string) {
+        const response = await readTimedJson(`${v2SessionPath(sessionId)}/inbox`, undefined, lifecycleSignal);
+        const items = readOpenCodeV2Data(response);
+        if (!Array.isArray(items)) throw new Error('OpenCode session inbox is invalid');
+        return items;
+      },
+      async queueRestartNotice(sessionId: string, noticeId: string) {
+        await requestJson({
+          fetch: params.fetch,
+          method: 'POST',
+          path: `${v2SessionPath(sessionId)}/synthetic`,
+          body: {
+            id: noticeId,
+            text: 'The background command you started earlier ended when OpenCode was restarted. Its result will not arrive.',
+            resume: false,
+          },
+          timeoutMs: httpTimeoutMs,
+          signal: lifecycleSignal,
+        });
+      },
+    } } : {}),
     async sessionMessages(input) {
       if (isV2) {
         // The V2 timeline is paged and ordered. `order` seeds the first page and
@@ -1544,6 +1644,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         fetch: params.fetch,
         method: 'POST',
         path: `/permission/${encodeURIComponent(requestId)}/reply`,
+        query: directoryQuery(),
         expectJson: false,
         body,
       });
@@ -1566,6 +1667,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         fetch: params.fetch,
         method: 'POST',
         path: `/question/${encodeURIComponent(input.requestId)}/reply`,
+        query: directoryQuery(),
         body: { answers: input.answers },
         expectJson: false,
       });
@@ -1585,6 +1687,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         fetch: params.fetch,
         method: 'POST',
         path: `/question/${encodeURIComponent(input.requestId)}/reject`,
+        query: directoryQuery(),
         body: {},
         expectJson: false,
       });
@@ -1662,7 +1765,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         return id && name ? [{ id, name, ...(description ? { description } : {}), ...(mode ? { mode } : {}), ...(typeof record?.hidden === 'boolean' ? { hidden: record.hidden } : {}) }] : [];
       });
     },
-    async defaultModelGet() {
+    async defaultModelGet(inventory) {
       if (isV2) {
         const query = await prepareV2CatalogLocation();
         return readOpenCodeV2ModelRef(readOpenCodeV2Data(await requestJson({
@@ -1672,14 +1775,16 @@ export function createOpenCodeServerClient(input: Readonly<{
       // V1 has no such route: its configured model, else the first one of its configured or first provider.
       const query = directoryQuery(params.directory);
       const config = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config', query }));
-      const inventory = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config/providers', query }));
-      const providers = (Array.isArray(inventory?.providers) ? inventory.providers : []).flatMap(row => asRecord(row) ?? []);
       const [configuredProvider, ...configuredModel] = normalizeString(config?.model).split('/');
       if (configuredProvider && configuredModel.length > 0) return { providerID: configuredProvider, modelID: configuredModel.join('/') };
+      let providers = inventory;
+      if (!providers) {
+        const response = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config/providers', query }));
+        providers = readProviderList({ all: response?.providers ?? [], default: response?.default });
+      }
       const preferred = asRecord(config?.provider);
-      const providerID = readProviderId(providers.find(row => preferred && Object.hasOwn(preferred, readProviderId(row))) ?? providers[0]);
-      const modelID = readNonBlankOpaqueIdentifier(asRecord(inventory?.default)?.[providerID]);
-      return providerID && modelID ? { providerID, modelID } : null;
+      const provider = providers.find(row => preferred && Object.hasOwn(preferred, row.id)) ?? providers[0];
+      return provider?.defaultModelId ? { providerID: provider.id, modelID: provider.defaultModelId } : null;
     },
     resetCatalogActivation() {
       v2LocationActivation = new Map();
@@ -1707,39 +1812,24 @@ export function createOpenCodeServerClient(input: Readonly<{
         if (!Array.isArray(providerRows) || !Array.isArray(modelRows)) throw new Error('Invalid OpenCode provider inventory');
         return combineOpenCodeV2Providers(providerRows, modelRows);
       }
+      try {
+        const response = await requestJson({
+          fetch: params.fetch,
+          method: 'GET',
+          path: '/config/providers',
+          query: directoryQuery(params.directory),
+        });
+        const configured = asRecord(response);
+        const providers = readProviderList({ all: configured?.providers, default: configured?.default });
+        if (providers.length > 0) return providers;
+      } catch {
+        // Older attached servers can lack the configured inventory route.
+      }
       const response = await requestJson({
         fetch: params.fetch,
         method: 'GET',
         path: '/provider',
       });
-      if (input.inventoryDiagnostic) {
-        // Observe the authenticated response before connected-provider filtering.
-        // Only catalog identifiers and field names leave this transport owner.
-        const { model, report } = input.inventoryDiagnostic;
-        const inventory = asRecord(response);
-        const all = Array.isArray(inventory?.all) ? inventory.all : [];
-        const provider = asRecord(all.find(entry => readProviderId(entry) === model.providerID));
-        const models = asRecord(provider?.models) ?? {};
-        const selectedModel = asRecord(models[model.modelID]);
-        const capabilities = asRecord(selectedModel?.capabilities);
-        const connected = Array.isArray(inventory?.connected) ? inventory.connected : [];
-        report({
-          providerId: model.providerID,
-          modelId: model.modelID,
-          providerIds: all.map(readProviderId).filter(Boolean),
-          connectedProviderIds: connected.map(readProviderId).filter(Boolean),
-          providerFields: Object.keys(provider ?? {}),
-          modelIdKeys: Object.keys(models),
-          selectableModelIdKeys: Object.entries(models).flatMap(([modelId, modelRecord]) => (
-            isOpenCodeModelSelectable({ providerID: model.providerID, modelID: modelId, modelRecord }) ? [modelId] : []
-          )),
-          modelFields: Object.keys(selectedModel ?? {}),
-          capabilitiesFields: Object.keys(capabilities ?? {}),
-          inputFields: Array.isArray(capabilities?.input)
-            ? capabilities.input.filter((field): field is string => typeof field === 'string')
-            : Object.keys(asRecord(capabilities?.input) ?? {}),
-        });
-      }
       return readProviderList(response);
     },
   };

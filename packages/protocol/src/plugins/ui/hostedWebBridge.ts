@@ -164,6 +164,7 @@ export const PluginHostedWebBridgeBootstrapPayloadV1Schema = z.strictObject({
   capabilities: z.optional(z.strictObject({
     accountData: z.boolean(),
     mountedRender: z.optional(z.literal(true)),
+    questionPage: z.optional(z.literal(true)),
   })),
   initialContext: zMini.optional(PluginUiJsonValueV1Schema),
 });

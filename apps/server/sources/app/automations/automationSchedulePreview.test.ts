@@ -12,7 +12,7 @@ describe('proposed schedule occurrence', () => {
         ['2026-07-12T12:00:00Z', '2026-07-12T13:00:00Z'],
     ])('uses the saved scheduler timezone from %s', (now, expected) => {
         expect(previewAutomationSchedule({ kind: 'cron', scheduleExpr: '0 9 * * *',
-            everyMs: null, timezone: 'America/New_York' }, new Date(now))).toEqual({
+            everyMs: null, timezone: 'America/New_York' }, new Date(now))).toMatchObject({
             status: 'ready', nextRunAt: Date.parse(expected),
         });
     });
@@ -27,9 +27,21 @@ describe('proposed schedule occurrence', () => {
     it('previews interval and once schedules without writing a saved trigger', () => {
         const now = new Date('2026-03-07T15:00:00Z');
         expect(previewAutomationSchedule({ kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null }, now))
-            .toEqual({ status: 'ready', nextRunAt: now.getTime() + 60_000 });
+            .toEqual({ status: 'ready', nextRunAt: now.getTime() + 60_000,
+                nextRunAts: [60_000, 120_000, 180_000].map(offset => now.getTime() + offset) });
         expect(previewAutomationSchedule({ kind: 'once', scheduledAt: now.getTime() + 120_000 }, now))
-            .toEqual({ status: 'ready', nextRunAt: now.getTime() + 120_000 });
+            .toEqual({ status: 'ready', nextRunAt: now.getTime() + 120_000, nextRunAts: [now.getTime() + 120_000] });
+    });
+
+    it.each([
+        ['1#1', ['2026-03-02T14:00:00Z', '2026-04-06T13:00:00Z', '2026-05-04T13:00:00Z']],
+        ['5L', ['2026-02-27T14:00:00Z', '2026-03-27T13:00:00Z', '2026-04-24T13:00:00Z']],
+    ])('previews three %s dates across a daylight-saving transition', (weekday, dates) => {
+        const expected = dates.map(date => Date.parse(date));
+        expect(previewAutomationSchedule({ kind: 'cron', scheduleExpr: `0 9 * * ${weekday}`,
+            everyMs: null, timezone: 'America/New_York' }, new Date('2026-02-26T15:00:00Z'))).toEqual({
+            status: 'ready', nextRunAt: expected[0], nextRunAts: expected,
+        });
     });
 
     it('skips a booked daily occurrence using the saved scheduler across a daylight-saving transition', () => {
@@ -37,6 +49,7 @@ describe('proposed schedule occurrence', () => {
         const daily = { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'America/New_York' };
         expect(previewAutomationSchedule(daily, now, new Set([Date.parse('2026-03-07T14:00:00Z')]))).toEqual({
             status: 'ready', nextRunAt: Date.parse('2026-03-08T13:00:00Z'),
+            nextRunAts: ['2026-03-08T13:00:00Z', '2026-03-09T13:00:00Z', '2026-03-10T13:00:00Z'].map(date => Date.parse(date)),
         });
     });
 });
@@ -53,6 +66,15 @@ describe('preferred slot computation', () => {
                 occupied: bookedAtNine }, now)).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-07T08:00:00Z') });
             expect(parse).toHaveBeenCalledTimes(4);
         } finally { parse.mockRestore(); }
+    });
+
+    it('starts at a later day the person chose, and never before now', () => {
+        const at = (notBefore: string) => previewPreferredAutomationSlot({ timeZone: 'America/New_York',
+            preferredTimes: ['09:00'], occupied: [Date.parse('2026-03-20T13:00:00Z')],
+            notBefore: Date.parse(notBefore) }, now);
+        expect(at('2026-03-19T13:00:00Z')).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-19T13:00:00Z') });
+        expect(at('2026-03-20T04:00:00Z')).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-21T13:00:00Z') });
+        expect(at('2026-01-01T00:00:00Z')).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-07T14:00:00Z') });
     });
 
     it('advances one parsed schedule through the booked prefix to the first free day', () => {

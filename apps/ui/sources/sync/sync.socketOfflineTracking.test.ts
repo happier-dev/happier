@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -184,7 +184,13 @@ import { countStoreNotifications } from '@/dev/testkit/performance/counts';
 import { captureSessionFullPublicationBaseline, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getSessionStatus, readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
-import { createDeferred } from '@/dev/testkit';
+import { createDeferred, renderHook } from '@/dev/testkit';
+import { encodeBase64 } from '@/encryption/base64';
+import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
+import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
+import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
+import { useSessionMessages, useSessionSidechainMessages } from './domains/state/storage';
+import { Encryption } from './encryption/encryption';
 
 class MemoryWebStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
   readonly values = new Map<string, string>();
@@ -407,16 +413,20 @@ async function applyTestCarrier(homeCarrier: HomeCarrier): Promise<void> {
 }
 
 async function restoreTestHome(serverUrl = 'http://localhost:53288', serverIdentityId?: string,
-  onSessionReadBatch?: () => void): Promise<void> {
+  onSessionReadBatch?: () => void, secret?: Uint8Array): Promise<void> {
   await account?.dispose();
   account = await restoreServerAccountForTest({
-    serverUrl, serverIdentityId, credentials: { token: TEST_TOKEN },
+    serverUrl, serverIdentityId, credentials: secret ? { token: TEST_TOKEN, secret: encodeBase64(secret) } : { token: TEST_TOKEN },
     request: async (url, init) => {
       if (new URL(String(url)).pathname === '/v2/sessions/read-batch') onSessionReadBatch?.();
       return await createSessionReadBatchFetchBoundary(async (url, init) => {
       const requestUrl = new URL(String(url));
       const path = requestUrl.pathname + requestUrl.search;
       if (requestUrl.pathname === '/health') return Response.json({});
+      if (secret && path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+      if (secret && path === '/v1/account/encryption/currentness') {
+        return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+      }
       if (requestUrl.pathname.startsWith('/v1/account/encryption')
         || requestUrl.pathname === '/v1/features' || requestUrl.pathname === '/v1/features/authenticated'
         || requestUrl.pathname.startsWith('/v1/plugins/availability/')
@@ -1432,7 +1442,7 @@ describe('sync socket offline tracking', () => {
     expectApiSocketMessageRequest({ sessionId: 's_deferred_durable_gap', afterSeq: '7', limit: '150' });
   }, 60_000);
 
-  async function reconnectAfterGap() {
+  async function reconnectAfterGap(whileOffline?: () => void) {
     emitSocketStatus('connected');
     const disconnectedAt = Date.now() - 1000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(disconnectedAt);
@@ -1447,9 +1457,171 @@ describe('sync socket offline tracking', () => {
       serverUrl: getActiveServerSnapshot().serverUrl,
       token: TEST_TOKEN,
     });
+    whileOffline?.();
     emitSocketStatus('connected');
     expect(Reflect.get(sync, 'lastSocketDisconnectedAtMs')).toBeNull();
   }
+
+  it.each([
+    { mode: 'plain', missed: 2, mainMissed: 0, mounted: true, stillRunning: false },
+    { mode: 'e2ee', missed: 501, mainMissed: 0, mounted: true, stillRunning: true },
+    { mode: 'plain', missed: 301, mainMissed: 19_699, mounted: false, stillRunning: false },
+    { mode: 'plain', missed: 301, mainMissed: 19_699, mounted: true, stillRunning: false },
+  ] as const)('repairs Run gaps without widening main catch-up ($mode, $missed side and $mainMissed main rows, mounted $mounted)', async ({
+    mode, missed, mainMissed, mounted, stillRunning,
+  }) => {
+    const secret = mode === 'e2ee' ? new Uint8Array(32).fill(61) : undefined;
+    if (secret) await restoreTestHome(undefined, undefined, undefined, secret);
+    const sessionId = `run-transcript-gap-${mode}`;
+    const serverId = getActiveServerSnapshot().serverId;
+    const runSidechain = 'review-run';
+    const sidechainIds = [runSidechain];
+    const writer = secret ? await Encryption.create(secret) : null;
+    const key = new Uint8Array(32).fill(71);
+    await writer?.initializeSessions(new Map([[sessionId, key]]));
+    const cipher = writer?.getSessionEncryption(sessionId);
+    const makeRow = async (seq: number, sidechainId: string | null, messageRole: 'user' | 'agent' | 'event') => {
+      const body = messageRole === 'user'
+        ? { role: 'user', content: { type: 'text', text: `Question ${seq}` } }
+        : { role: 'agent', content: { type: 'acp', agentId: 'opencode', data: messageRole === 'event'
+          ? { type: 'task_complete', id: 'run-turn' }
+          : { type: 'message', message: `Answer ${seq}` } } };
+      return {
+        id: `row-${seq}`, seq, sidechainId, messageRole, localId: null, createdAt: seq, updatedAt: seq,
+        content: cipher ? { t: 'encrypted', c: await cipher.encryptRaw(body) } : { t: 'plain', v: body },
+      };
+    };
+    const opening = [await makeRow(19, null, 'user'), await makeRow(20, runSidechain, 'user')];
+    const sideRows = await Promise.all(Array.from({ length: missed }, (_, index) =>
+      makeRow(21 + index, runSidechain, index === 0 ? 'user' : index === missed - 1 && mainMissed > 0 ? 'event' : 'agent')));
+    const newer = await makeRow(21 + missed, runSidechain, 'agent');
+    if (!stillRunning && mainMissed === 0) sideRows.push(await makeRow(21 + missed, runSidechain, 'event'));
+    const mainRows = await Promise.all(Array.from({ length: mainMissed }, (_, index) =>
+      makeRow(21 + missed + index, null, 'user')));
+    const offline = [...sideRows, ...mainRows];
+    let rows = opening;
+    let changesPage = changesResponse({ status: 'ok', nextCursor: '0', changes: [] });
+    fetchChangesMock.mockImplementation(async (path) => {
+      const after = new URL(path, 'http://localhost').searchParams.get('after');
+      return after === String(offline.at(-1)!.seq)
+        ? changesResponse({ status: 'ok', nextCursor: after, changes: [] })
+        : changesPage.clone();
+    });
+    const shell = currentOwnerSessionWireRow({
+      id: sessionId, createdAt: 1, updatedAt: 20, active: true, activeAt: 20,
+      seq: 20,
+      encryptionMode: mode,
+      dataEncryptionKey: writer ? encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })) : null,
+      metadataLayoutVersion: 0,
+      metadata: cipher ? await cipher.encryptRaw({ path: '/review', host: 'home' }) : JSON.stringify({ path: '/review', host: 'home' }),
+      metadataVersion: 1, agentState: null, agentStateVersion: 0, share: null,
+    });
+    const reads: Array<{ after: number | null; scope: string | null; sidechainId: string | null }> = [];
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const fallback = apiSocketRequestMock.getMockImplementation()!;
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
+      const url = new URL(path, 'http://localhost');
+      const session = { ...shell, seq: rows.at(-1)!.seq };
+      if (url.pathname === '/v2/sessions') return Response.json({ sessions: [session], nextCursor: null, hasNext: false });
+      if (url.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session });
+      if (url.pathname !== `/v1/sessions/${sessionId}/messages`) return fallback(path, init);
+      const scope = url.searchParams.get('scope');
+      const after = url.searchParams.get('afterSeq');
+      const sidechainId = url.searchParams.get('sidechainId');
+      const filtered = rows.filter(row => scope === 'all' || (scope === 'sidechain'
+        ? row.sidechainId === sidechainId : row.sidechainId === null));
+      const limit = Number(url.searchParams.get('limit') ?? 150);
+      reads.push({ after: after === null ? null : Number(after), scope, sidechainId });
+      if (after === null) {
+        const messages = filtered.slice(-limit).reverse();
+        const hasMore = filtered.length > limit;
+        return Response.json({ messages, hasMore, nextAfterSeq: null, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null });
+      }
+      const matching = filtered.filter(row => row.seq > Number(after));
+      const page = matching.slice(0, limit);
+      if (stillRunning && scope === 'sidechain' && after === '20') {
+        entered.resolve();
+        await release.promise;
+      }
+      const hasMore = matching.length > limit;
+      return Response.json({ messages: page, hasMore, nextAfterSeq: hasMore ? page.at(-1)!.seq : null, nextBeforeSeq: null });
+    });
+    fetchCurrentChangesCursorMock.mockImplementation(async () => cursorResponse({ status: 'ok', cursor: '0' }));
+
+    connectWithoutForegroundResume();
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, includeTurnsProjection: false });
+    await sync.refreshSessionMessages(sessionId);
+    markSessionSurfaceVisible(sessionId, serverId);
+    const mountRun = () => renderHook(() => {
+      useSessionRealtimeTranscriptConsumer(sessionId, serverId);
+      useEnsureSidechainsLoaded({ enabled: true, sessionId, sidechainIds });
+      const { messages } = useSessionMessages(sessionId, { textUpdates: false });
+      const focusedMessages = useSessionSidechainMessages(sessionId, runSidechain);
+      return resolveExecutionRunVisibleMessages({ runId: runSidechain, messages, focusedMessages });
+    });
+    let run = await mountRun();
+    try {
+      const seen = () => run.getCurrent().flatMap(row => 'text' in row ? [row.text] : []);
+      await expect.poll(seen).toEqual(['Question 20']);
+      if (!mounted) await run.unmount();
+      const parentCompletion = storage.getState().sessions[sessionId]?.lastTurnCompletedAt;
+      reads.length = 0;
+      const publishMissingRows = () => {
+        rows = [...opening, ...offline];
+        const head = rows.at(-1)!;
+        changesPage = changesResponse({ status: 'ok', nextCursor: String(head.seq), changes: [
+          { cursor: head.seq, kind: 'session', entityId: sessionId, changedAt: head.updatedAt,
+            hint: { lastMessageSeq: head.seq, lastMessageId: head.id } },
+        ] });
+      };
+      await reconnectAfterGap(publishMissingRows);
+      if (stillRunning) {
+        await expect.poll(() => reads.some(read => read.scope === 'sidechain' && read.after === 20)).toBe(true);
+        await entered.promise;
+        // A second transport loss overlaps the first read. The live update after
+        // it must not advance the repair cursor past the in-flight gap.
+        await reconnectAfterGap();
+        rows = [...rows, newer];
+        const socket = sockets.at(-1)!;
+        for (const listener of socket.listenersAny()) listener('update', {
+          id: 'run-live-update', seq: newer.seq, createdAt: newer.createdAt,
+          body: { t: 'new-message', sid: sessionId, id: sessionId, delivery: 'full', message: newer },
+        });
+        await expect.poll(seen).toContain(`Answer ${newer.seq}`);
+        release.resolve();
+      }
+      if (mainMissed > 0) {
+        const latest = mainRows.at(-1)!;
+        const first = mainRows[0]!;
+        const mainTexts = () => {
+          const transcript = storage.getState().sessionMessages[sessionId];
+          return transcript?.messageIdsOldestFirst.flatMap(id => {
+            const message = transcript.messagesById[id];
+            return message?.kind === 'user-text' ? [message.text] : [];
+          }) ?? [];
+        };
+        await expect.poll(mainTexts).toContain(`Question ${latest.seq}`);
+        expect(mainTexts()).not.toContain(`Question ${first.seq}`);
+        expect(reads.filter(read => read.scope !== 'sidechain')).toEqual([{ scope: 'main', after: null, sidechainId: null }]);
+      }
+      if (!mounted) {
+        expect(reads.filter(read => read.scope === 'sidechain')).toEqual([]);
+        run = await mountRun();
+      }
+      const recovered = [opening[1]!, ...sideRows, ...(stillRunning ? [newer] : [])];
+      await expect.poll(seen).toEqual(recovered.filter(row => row.messageRole !== 'event')
+        .map(row => `${row.messageRole === 'user' ? 'Question' : 'Answer'} ${row.seq}`));
+      expect(storage.getState().sessions[sessionId]?.lastTurnCompletedAt).toBe(parentCompletion);
+      expect(reads.filter(read => read.scope !== 'main')).toEqual(
+        (stillRunning ? [20, 170, 320, 470] : mainMissed > 0 ? [20, 170, 320] : [20])
+          .map(after => ({ scope: 'sidechain', after, sidechainId: runSidechain })),
+      );
+    } finally {
+      release.resolve();
+      await run.unmount();
+    }
+  }, 30_000);
 
   it.each(['receipt-first', 'message-first', 'reconnect'] as const)(
     'retires the exact Run queue after accepted settlement (%s)', async order => {
@@ -3157,7 +3329,7 @@ describe('sync socket offline tracking', () => {
         metadata: { ...createMachineFixture().metadata!, displayName: 'Changed Machine' },
       }) }) : row);
     measuringPreparation = true;
-    await sync['fetchMachines'](['warm-cost-0']);
+    await sync.refreshMachines({ machineId: 'warm-cost-0' });
     expect(preparedEntries).toBe(0);
     expect(reads).toEqual(['/v1/machines/read-batch']);
     expect(storage.getState().machines['warm-cost-0']?.metadata?.displayName).toBe('Changed Machine');

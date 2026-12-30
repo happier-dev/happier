@@ -7,7 +7,7 @@ import { resolveLocalServiceBrowserTarget } from '@/sync/domains/local/services/
 import { buildBrowserLaunchpadRows, selectLaunchpadServiceRowForAddress, type BrowserLaunchpadRow } from '../targets';
 import { readBrowserLoopbackAddressPort } from '../shell/address';
 import type { BrowserControlViewState } from '../control/state';
-import { isLocalServicePreviewAddress } from '@/sync/domains/local/services/preview/url';
+import { isLocalServicePreviewAddress, withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 
 function readOrigin(value: string | null): string | null {
     try { return value ? new URL(value).origin : null; } catch { return null; }
@@ -39,7 +39,7 @@ export type BrowserAddressFacts = Readonly<{
 }>;
 
 type BrowserAddressResolution =
-    | Readonly<{ status: 'resolved'; target: BrowserViewTargetV1; currentUrl?: string }>
+    | Readonly<{ status: 'resolved'; target: BrowserViewTargetV1; localServiceCurrentUrl?: string }>
     | Readonly<{ status: 'failed'; result: unknown }>;
 
 /**
@@ -87,6 +87,7 @@ export async function resolveBrowserAddressTarget(input: Readonly<{
             confidence: 'high', state: 'available', actions: ['open_preview'], browserTarget: row.target,
         };
     } else return direct;
+    const location = new URL(withoutPreviewAdmission(input.target.url));
     const resolved = await resolveLocalServiceBrowserTarget(service, {
         accountLifetime: input.accountLifetime ?? undefined,
         sessionId: facts?.localServiceAddressScope?.sessionId ?? input.context.defaultSessionId,
@@ -97,6 +98,7 @@ export async function resolveBrowserAddressTarget(input: Readonly<{
             ? { ok: false, errorCode: 'runtime_action_disabled', error: `runtime_action_disabled:browser:${resolved.reasonCode}` }
             : resolved };
     }
-    return { status: 'resolved', target: resolved.target,
-        ...(resolved.currentUrl ? { currentUrl: resolved.currentUrl } : {}) };
+    return resolved.target.kind === 'localServicePreview'
+        ? { status: 'resolved', target: resolved.target, localServiceCurrentUrl: location.href }
+        : { status: 'resolved', target: resolved.target };
 }

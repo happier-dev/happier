@@ -25,6 +25,18 @@ describe('Machine page tab counts (lab mOv "Services 9", siaGrade "Security • 
     });
   });
 
+  it('hides the published Services count for a shared Machine', () => {
+    const input = {
+      online: true,
+      isShared: true,
+      managedServices: { running: 3, failing: 1 },
+      updates: updates(3),
+    };
+    const counts = machinePageTabCounts(input);
+    expect(counts.get('services')).toBeUndefined();
+    expect(counts.get('security')).toEqual({ count: '1', countTone: 'warning' });
+  });
+
   it('counts a waiting restart as its own fix beside the security updates', () => {
     const counts = machinePageTabCounts({
       online: true,

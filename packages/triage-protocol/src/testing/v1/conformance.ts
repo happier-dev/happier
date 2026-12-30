@@ -8,10 +8,12 @@ import {
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
 } from '../../v1/bounds.js';
+import { TriageTaskVersionedEditConnectedAccountInputV1Schema } from '../../v1/tasks.js';
 import { TriageSourceConnectedAccountInputsV1, TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1 } from '../../v1/contribution.js';
 import {
     admitTriageSourceDescriptorV1,
     TriageSourceDescriptorV1Schema,
+    type TriageSourceDescriptorV1,
 } from '../../v1/descriptor.js';
 
 /** The non-runtime result of checking one source manifest against Triage sources V1. */
@@ -35,7 +37,7 @@ function includesRequiredStrings(
     return required.every((value) => actual.includes(value));
 }
 
-function collectDescriptorErrors(descriptor: unknown, errors: string[]): void {
+function validateDescriptor(descriptor: unknown, errors: string[]): TriageSourceDescriptorV1 | undefined {
     if (descriptor === undefined) {
         errors.push('Triage sources V1 requires a declared source descriptor.');
         return;
@@ -49,9 +51,10 @@ function collectDescriptorErrors(descriptor: unknown, errors: string[]): void {
     }
     const admitted = admitTriageSourceDescriptorV1(parsed.data);
     if (!admitted.ok) {
-        errors.push('Triage source descriptor kind ids must be unique.');
-        return;
+        errors.push(`Triage source descriptor: ${admitted.reason}`);
+        return undefined;
     }
+    return admitted.descriptor;
 }
 
 function collectSurfaceErrors(declared: unknown, errors: string[]): void {
@@ -136,7 +139,7 @@ export function checkTriageSourceContributionV1(
                 + ` version ${TriageSourcesContributionProtocolV1.version}.`,
             );
         }
-        collectDescriptorErrors(contribution.descriptor, errors);
+        const descriptor = validateDescriptor(contribution.descriptor, errors);
 
         for (const role of Object.keys(contribution.operations)) {
             if (!Object.hasOwn(sourceOperations, role)) {
@@ -169,11 +172,13 @@ export function checkTriageSourceContributionV1(
             if (!pluginJsonValuesEqual(action.resultSchema, declaration.resultSchema.jsonSchema)) {
                 errors.push(`Triage source role '${role}' Action '${actionId}' has an incompatible result schema.`);
             }
-            // Sources use the generic authority contract or one exact canonical
-            // credential specialization, never an arbitrary narrowing.
+            const connectedAccountInput = role === 'edit' && descriptor?.kinds.some(kind => kind.versionedEdits === true)
+                ? TriageTaskVersionedEditConnectedAccountInputV1Schema
+                : TriageSourceConnectedAccountInputsV1[role];
+            // Accept the generic authority contract or an exact canonical specialization.
             if (declaration.input.kind !== 'protocolDefined'
                 || (!pluginJsonValuesEqual(action.inputSchema, declaration.input.schema.jsonSchema)
-                    && !pluginJsonValuesEqual(action.inputSchema, TriageSourceConnectedAccountInputsV1[role].jsonSchema)
+                    && !pluginJsonValuesEqual(action.inputSchema, connectedAccountInput.jsonSchema)
                     && !pluginJsonValuesEqual(action.inputSchema, TriageSourceCredentialInputsV1[role].jsonSchema))) {
                 errors.push(`Triage source role '${role}' Action '${actionId}' has an incompatible input schema.`);
             }

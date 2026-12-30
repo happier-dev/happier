@@ -71,9 +71,11 @@ export function SessionModelRunsThrough(
     const source = group.sources.find((candidate) => candidate.key === key);
     if (source) onPick(source);
   };
+  // Both shortcuts below show only serving sources. While the chosen one can't serve, the menu offers the others.
+  const isCurrentReady = current.state === 'ready';
   // One serving source is a value, not a choice (owner 2026-11-18, decision 4): its name and usage as text, with
   // nothing to press or tab to. A one-row menu would be a dead end.
-  if (group.sourceCount === 1) {
+  if (isCurrentReady && group.sourceCount === 1) {
     return (
       <OptionPickerBandRow testID={ROW} label={label}>
         <Text testID={`${ROW}:value`} numberOfLines={1} style={styles.value}>
@@ -83,7 +85,7 @@ export function SessionModelRunsThrough(
       </OptionPickerBandRow>
     );
   }
-  if (group.sourceCount === 2) {
+  if (isCurrentReady && group.sourceCount === 2) {
     const sources = group.sources.filter((source) => source.state === 'ready')
       .map((source) => ({ source, tab: { id: source.key, label: sourceLabel(source) } }));
     return (

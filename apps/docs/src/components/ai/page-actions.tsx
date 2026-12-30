@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type MouseEvent } from 'react';
 import { Check, ChevronDown, Copy, ExternalLinkIcon, MessageCircleIcon } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { useCopyButton } from 'fumadocs-ui/utils/use-copy-button';
@@ -17,27 +17,33 @@ export function LLMCopyButton({
   markdownUrl: string;
 }) {
   const [isLoading, setLoading] = useState(false);
-  const [checked, onClick] = useCopyButton(async () => {
-    const cached = cache.get(markdownUrl);
-    if (cached) return navigator.clipboard.writeText(cached);
+  const [checked, markCopied] = useCopyButton(() => {});
 
-    setLoading(true);
-
+  async function onClick(event: MouseEvent<HTMLButtonElement>) {
     try {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          'text/plain': fetch(markdownUrl).then(async (res) => {
-            const content = await res.text();
-            cache.set(markdownUrl, content);
-
-            return content;
+      const cached = cache.get(markdownUrl);
+      if (cached) {
+        await navigator.clipboard.writeText(cached);
+      } else {
+        setLoading(true);
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/plain': fetch(markdownUrl).then(async (res) => {
+              if (!res.ok) throw new Error(`Markdown request failed (${res.status})`);
+              const content = await res.text();
+              cache.set(markdownUrl, content);
+              return content;
+            }),
           }),
-        }),
-      ]);
+        ]);
+      }
+      markCopied(event);
+    } catch {
+      // A failed fetch or write leaves the button ready to try again.
     } finally {
       setLoading(false);
     }
-  });
+  }
 
   return (
     <button

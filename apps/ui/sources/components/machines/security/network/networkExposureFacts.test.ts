@@ -44,6 +44,36 @@ describe('Network joins admitted service, membership and installed Domain facts'
       .toEqual({ kind: 'open', ports: [9443], ssh: false, services: resolveMachineNetworkProviderTitle(provider) });
   });
 
+  it.each([
+    { kind: 'none' } as const,
+    { kind: 'provider', selection: { ...selection, provider: { kind: 'builtin', id: 'tailscaleFunnel' } } } as const,
+  ])('keeps installed public Domain exposure after changing the default to $kind', defaultServiceIngress => {
+    const currentFacts = { ...facts, posture: { ...facts.posture!, defaultServiceIngress },
+      observation: { ...facts.observation!, ingress: [] } };
+    expect(projectMachineNetworkExposureFacts({ ...input, facts: currentFacts }).ports)
+      .toEqual(expect.arrayContaining([{ audience: 'internet', port: 9443, hostAddress: null, protocol: 'tcp', domainId: 'shop' }]));
+  });
+
+  it('shows a captured public Domain port on a dedicated edge without workload membership', () => {
+    const edgeEnvironment = {
+      ...environment,
+      ingress: { kind: 'edgeCaddy', edgeMachineId: input.machineId } as const,
+    };
+    const workloadLink = {
+      ...runtimeTargetLink,
+      machines: ['workload'],
+      members: [{ machineId: 'workload', installationId: 'workload-installation', state: 'active' as const }],
+    };
+    const edgeInput = { ...input, services: [],
+      environments: [{ ...environments[0]!, environment: edgeEnvironment, runtimeTargetLink: workloadLink }] };
+    const exposure = projectMachineNetworkExposureFacts(edgeInput);
+    expect(exposure).toMatchObject({
+      domains: [{ domainId: 'shop', state: 'ready' }],
+      ports: [{ audience: 'internet', port: 9443, domainId: 'shop' }],
+    });
+    expect(projectMachineNetworkExposureFacts({ ...edgeInput, machineId: 'somewhere-else' }).ports).toEqual([]);
+  });
+
   it('says when another Environment or a further page was not read', () => {
     expect(projectMachineNetworkExposureFacts(input).incomplete).toBeUndefined();
     expect(projectMachineNetworkExposureFacts({ ...input, hasUnreadPages: true }).incomplete).toBe(true);

@@ -37,6 +37,7 @@ export type PendingNormalizedToolChange =
             previousFilePath?: string | null;
             changeKind?: FileChangeKind;
             unifiedDiff?: string;
+            textIsFragment?: boolean;
             oldText?: string;
             newText?: string;
             binary?: boolean;

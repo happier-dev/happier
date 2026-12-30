@@ -3,12 +3,13 @@ import { DeploymentRestorePreparationV1Schema, type DeploymentBackupSourceV1, ty
 import { DeploymentNativeSnapshotOfferV1Schema, DeploymentNativeSnapshotUnavailableV1Schema, type DeploymentNativeSnapshotOfferV1, type DeploymentNativeSnapshotUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
 import type { DeploymentBackupInventoryResultV1, DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentReadDetailV1, DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import type { DeploymentTemplateDataV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
-import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1 } from '@happier-dev/deployments';
+import { deploymentDataTargetOperands, canOpenRecordedDeploymentBackupV1, isDeploymentReadDemandActiveV1 } from '@happier-dev/deployments';
+import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { isPrivateServiceExport } from './privateServiceExportFacts';
 
 import type { DeploymentUiRestoreInput } from './deploymentActions';
@@ -30,10 +31,6 @@ export type DeploymentRetainedBackup = Readonly<{
   versionLabel: string | null;
 }>;
 
-/**
- * The sheet's view of the retained-backup summary the receipt read owner projects. Restore opens the copy with the
- * Environment's current backup credentials, so a copy made before the backups moved to another place isn't offered.
- */
 export function retainedBackupFromSummary(
   summary: DeploymentRetainedBackupSummary,
   versionLabel: string | null,
@@ -41,7 +38,7 @@ export function retainedBackupFromSummary(
 ): DeploymentRetainedBackup | null {
   const { capture } = summary;
   if (capture.source.kind !== 'dump') return null;
-  if (!isDeploymentBackupInSavedPlaceV1(capture.configuration, saved)) return null;
+  if (!canOpenRecordedDeploymentBackupV1(capture.configuration, saved)) return null;
   const takenAtMs = Date.parse(capture.source.snapshot.time);
   if (!Number.isFinite(takenAtMs)) return null;
   return {
@@ -109,13 +106,19 @@ export type DeploymentRestoreOperands = Omit<
   'mode'
 >;
 
-/** File restore offers incumbent database targets. MySQL and MariaDB recover from a verified Run. */
+/** File restore offers incumbent database targets. MongoDB, MySQL and MariaDB recover from a verified Run. */
 export function deploymentRestoreDatabaseUploadDestination(
   service: string,
   engine: DeploymentTemplateDataV1['engine'] | undefined,
   retainedBackup: DeploymentRetainedBackup | null,
+  logicalBackup?: DeploymentTemplateDataV1['logicalBackup'],
 ) {
-  if (engine === 'mysql' || engine === 'mariadb') return null;
+  if (engine === 'mysql' || engine === 'mariadb' || engine === 'mongo') return null;
+  if (engine === 'sqlite') {
+    return logicalBackup?.adapter === 'sqlite-v1' && logicalBackup.path
+      ? { kind: 'database' as const, service, databasePath: logicalBackup.path }
+      : null;
+  }
   return { kind: 'database' as const, service,
     ...(retainedBackup?.service === service ? { database: retainedBackup.database } : {}) };
 }
@@ -155,9 +158,13 @@ export type DeploymentBackupCaptureChoice = DeploymentRestoreChoice & Readonly<{
   copyFrom: Required<NonNullable<Extract<DeploymentPreviewDataSelectionV1, { kind: 'template' }>['copyFrom']>> | null;
 }>;
 
-export function deploymentBackupCaptureChoices(input: Readonly<{
-  inventory: Readonly<{ snapshots: readonly Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number], 'source' | 'verification'>
-    & { snapshot: Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number]['snapshot'], 'snapshotId' | 'time'>> }>[] }>;
+type DeploymentRestoreInventory = Readonly<{
+  snapshots: readonly Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number], 'source' | 'verification'>
+    & { snapshot: Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number]['snapshot'], 'snapshotId' | 'time'>> }>[];
+}>;
+
+type DeploymentRestoreChoiceInput = Readonly<{
+  inventory: DeploymentRestoreInventory;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
   deploymentId?: string | null;
   /** The saved sources whose copies are listed; `all` is the whole Environment's list. */
@@ -167,7 +174,12 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
   managed?: true;
   backupSources?: readonly DeploymentBackupSourceV1[];
   retainedChoice?: DeploymentRestoreChoice | null;
-}>): readonly DeploymentBackupCaptureChoice[] {
+  receiptChoices?: readonly DeploymentRestoreChoice[];
+}>;
+
+export function deploymentBackupCaptureChoices(input: DeploymentRestoreChoiceInput): readonly DeploymentBackupCaptureChoice[] {
+  const receipts = new Map(input.receiptChoices?.map(choice => [choice.snapshotId, choice]));
+  if (input.retainedChoice) receipts.set(input.retainedChoice.snapshotId, input.retainedChoice);
   const sources = new Map(input.backupSources?.map(source => [source.sourceId, source]));
   const asked = (sourceId: string | undefined) => sourceId !== undefined && input.sourceIds !== 'all' && input.sourceIds.includes(sourceId);
   const listed = input.inventory.snapshots
@@ -178,11 +190,13 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
     const verification = entry.verification.kind === 'verified' ? entry.verification : null;
     const run = verification?.backupOperationId;
     const capture = verification?.capture;
-    const copyFrom = !capture && run && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
+    // The copy a restore kept is only the way back from that restore, so nothing new starts from it.
+    const copyFrom = !capture && run && !verification?.fromRestore && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
       environmentId: input.target.environmentId, targetLinkId: input.target.targetLinkId,
       deploymentId: input.deploymentId, snapshotId, backupOperationId: run,
     } : null;
-    if (!capture && snapshotId === input.retainedChoice?.snapshotId) return { ...input.retainedChoice, copyFrom };
+    const receipt = receipts.get(snapshotId);
+    if (!capture && receipt) return { ...receipt, copyFrom };
     const source = entry.source ? sources.get(entry.source.sourceId) : undefined;
     return { snapshotId, takenAtMs, kind: verification?.fromRestore ? 'beforeRestore' : 'scheduled', copyFrom,
       ...(source && source.kind === entry.source?.kind ? { backupSource: source } : {}),
@@ -200,6 +214,80 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
   const all = input.retainedChoice && !listed.some(choice => choice.snapshotId === input.retainedChoice?.snapshotId)
     ? [{ ...input.retainedChoice, copyFrom: null }, ...listed] : listed;
   return all.sort((left, right) => right.takenAtMs - left.takenAtMs);
+}
+
+/** Complete the restore list with exact retained receipts for repository rows which lack a Run. */
+export async function loadDeploymentRestoreChoices(input: DeploymentRestoreChoiceInput & Readonly<{
+  inventory: DeploymentBackupInventoryResultV1;
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'content' | 'environment' | 'runtimeTargetLink'>;
+  controller: DeploymentReadControllerV1;
+  demand: DeploymentReadDemandV1;
+  signal: AbortSignal;
+}>): Promise<readonly DeploymentRestoreChoice[]> {
+  const { inventory, detail, controller, demand, signal } = input;
+  const sourceIds = input.sourceIds;
+  const unknown = new Map<string, number>();
+  for (const { snapshot, source, verification } of inventory.snapshots) {
+    if (verification.kind !== 'unknown' || snapshot.snapshotId === input.retainedChoice?.snapshotId
+      || (sourceIds !== 'all' && (!source || !sourceIds.includes(source.sourceId)))) continue;
+    const time = Date.parse(snapshot.time);
+    if (Number.isFinite(time)) unknown.set(snapshot.snapshotId, time);
+  }
+  if (input.managed || !detail.content || unknown.size === 0 || signal.aborted || !isDeploymentReadDemandActiveV1(demand)) {
+    return deploymentBackupCaptureChoices(input);
+  }
+  const history = controller.acquireHistory(input.target.environmentId, { attemptsOnly: true, headersOnly: true }, demand);
+  const receiptChoices: DeploymentRestoreChoice[] = [];
+  let release = history.release;
+  const abort = () => release();
+  signal.addEventListener('abort', abort);
+  try {
+    while (unknown.size && !signal.aborted) {
+      await history.refresh();
+      const page = history.getSnapshot();
+      if (page.status !== 'ready' || !page.value) break;
+      for (const header of page.value.items) {
+        if (signal.aborted) break;
+        if (header.targetLinkId !== input.target.targetLinkId || header.operation === 'teardown') continue;
+        // A restore can publish its completed safety copy and lose the computer before settling.
+        const lastAtMs = header.operation === 'rollback' && header.settledAtMs === undefined
+          ? Infinity : deploymentReceiptAtMs(header);
+        if (!Array.from(unknown.values()).some(time => time >= header.requestedAtMs && time <= lastAtMs)) continue;
+        const lease = controller.acquireReceipt(input.target.environmentId, header.id, demand);
+        release = () => { lease.release(); history.release(); };
+        try {
+          await lease.refresh();
+          const receipt = lease.getSnapshot();
+          const capture = receipt.status === 'ready' ? receipt.value?.content?.ownServer?.preMigrationBackup : undefined;
+          if (!capture || capture.source.repositoryId !== inventory.repositoryId
+            || !unknown.has(capture.source.snapshot.snapshotId)) continue;
+          const { snapshotId, time } = capture.source.snapshot;
+          const backup = retainedBackupFromSummary({ deploymentId: header.id, targetLinkId: header.targetLinkId,
+            backupId: snapshotId, label: time, capture }, null, detail.content.backup);
+          if (!backup) continue;
+          const operands = deploymentRestoreOperands(detail, backup);
+          if (!operands) continue;
+          unknown.delete(snapshotId);
+          receiptChoices.push({ snapshotId, takenAtMs: backup.takenAtMs,
+            kind: header.operation === 'rollback' ? 'beforeRestore' : 'beforeMigration', restore: { backup, operands } });
+          if (unknown.size === 0) break;
+        } finally {
+          lease.release();
+          release = history.release;
+        }
+      }
+      // The newest-first history is already older than every snapshot still looking for proof.
+      let oldest = Infinity;
+      for (const time of unknown.values()) oldest = Math.min(oldest, time);
+      if (!unknown.size || signal.aborted || !page.value.hasNextPage
+        || (page.value.items.length > 0 && page.value.items.every(header => deploymentReceiptAtMs(header) < oldest))) break;
+      history.nextPage();
+    }
+  } finally {
+    signal.removeEventListener('abort', abort);
+    history.release();
+  }
+  return deploymentBackupCaptureChoices({ ...input, receiptChoices });
 }
 
 /** The databases a copy of this Environment can fill from a backup: own-server PostgreSQL with the connection a template saved. */
@@ -221,8 +309,8 @@ export function deploymentCopyLatestBackupServices(source: Pick<DeploymentEnviro
     .filter(service => backup.sources.some(saved => saved.kind === 'dump' && saved.service === service));
 }
 
-/** Opens Restore; the caller passes the last successful backup it already shows. */
-export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null) => void;
+/** Opens Restore; the caller passes the last successful backup it already shows, and whether earlier settings made others. */
+export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResultV1['lastSuccessfulBackup'] | null, madeEarlier?: boolean) => void;
 
 /**
  * The last successful backup the page already holds from history, as a restore choice before the inventory answers.
@@ -230,7 +318,7 @@ export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['
  * decides where it restores, and only the inventory names it).
  */
 export function deploymentLastBackupChoice(input: Readonly<{
-  lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null;
+  lastBackup: DeploymentBackupHistoryResultV1['lastSuccessfulBackup'] | null;
   configRevision: number;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
   deploymentId: string;
@@ -256,8 +344,6 @@ export type DeploymentRestorePreparation = Readonly<{
   excludedPostgresSchemas?: DeploymentPostgresBackupScopeV1['excludedSchemas'];
   snapshot: DeploymentNativeSnapshotOfferV1 | null;
   snapshotUnavailable: DeploymentNativeSnapshotUnavailableV1 | null;
-  /** A verified safety backup recorded by prepare, when that restore path takes one. */
-  safetyBackup: Readonly<{ savedAtMs: number | null }> | null;
   /** The copies of earlier restores that this one removes, newest first. */
   earlierCopies: DeploymentRestorePreparationV1['prepared']['earlierCopies'];
 }>;
@@ -281,7 +367,6 @@ export function readDeploymentRestorePreparation(
     const at = iso === undefined ? Number.NaN : Date.parse(iso);
     return Number.isFinite(at) ? at : null;
   };
-  const safety = prepared.safetyBackup?.manifests[0];
   const snapshot = evidence && typeof evidence === 'object' && !Array.isArray(evidence) && 'snapshot' in evidence
     ? DeploymentNativeSnapshotOfferV1Schema.safeParse(evidence.snapshot) : null;
   if (snapshot && !snapshot.success) return null;
@@ -295,9 +380,6 @@ export function readDeploymentRestorePreparation(
       ? { excludedPostgresSchemas: prepared.source.postgresScope.excludedSchemas } : {}),
     snapshot: snapshot?.success ? snapshot.data : null,
     snapshotUnavailable: unavailable?.success ? unavailable.data : null,
-    safetyBackup: prepared.safetyBackup
-      ? { savedAtMs: time(safety?.snapshot.time) }
-      : null,
     earlierCopies: prepared.earlierCopies,
   };
 }

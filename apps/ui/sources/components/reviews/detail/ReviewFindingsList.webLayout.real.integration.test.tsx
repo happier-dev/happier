@@ -39,8 +39,6 @@ it('shares range, keyboard focus and select-all across severity sheets while ret
       onToggleExpanded={() => {}} selection={selection ? { ...selection, glyph: null, testID: `review-finding-toggle:${rowId}` } : undefined}>
       {null}
     </HappierReviewFinding>} />));
-  expect(host.querySelector('[data-testid="review-findings:select-mode"]')).toBeNull();
-  expect(host.querySelectorAll('[data-testid="happier-list-selection-mode"]')).toHaveLength(1);
   const press = async (id: string, event: MouseEvent | KeyboardEvent) => {
     await act(async () => host!.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.dispatchEvent(event));
   };
@@ -54,9 +52,26 @@ it('shares range, keyboard focus and select-all across severity sheets while ret
   expect([...store.getSnapshot().selectedKeys]).toEqual(['a', 'b']);
   await press('review-finding-toggle:b', new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
   expect([...store.getSnapshot().selectedKeys]).toEqual(['b']);
+  expect(host.querySelector('[data-testid="review-findings:filter:checker-ignore"]')?.textContent).toMatch(/1$/);
+  await press('review-findings:filter:checker-ignore', new MouseEvent('click', { bubbles: true }));
+  expect(host.querySelector('[data-testid="review-finding-toggle:b"]')).toBeNull();
+  await press('review-finding-toggle:a', new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+  expect([...store.getSnapshot().selectedKeys]).toEqual(['a']);
   await press('review-findings:filter:all', new MouseEvent('click', { bubbles: true }));
   await press('review-finding-toggle:b', new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
   expect([...store.getSnapshot().selectedKeys]).toEqual(['a', 'b']);
+});
+
+it('drops the checker filter when all findings with an ignore verdict are decided', async () => {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const render = (rows: readonly ReviewFindingsListRow[]) =>
+    <ReviewFindingsList rows={rows} renderRow={(rowId) => <span>{rowId}</span>} />;
+  await act(async () => root!.render(render(ROWS)));
+  expect(host.querySelector('[data-testid="review-findings:filter:checker-ignore"]')).not.toBeNull();
+  await act(async () => root!.render(render(ROWS.map(row => ({ ...row, decision: row.rowId === 'a' ? 'reject' : 'accept' })))));
+  expect(host.querySelector('[data-testid="review-findings:filter:checker-ignore"]')).toBeNull();
 });
 
 it('keeps unrelated finding renderers idle while keyboard focus moves', async () => {
@@ -78,8 +93,8 @@ it('keeps unrelated finding renderers idle while keyboard focus moves', async ()
 
 const ROWS: readonly ReviewFindingsListRow[] = [
   // A blocker and a medium finding stand in two groups (Blockers, Should fix), so selection crosses group sheets.
-  { rowId: 'a', title: 'Token refresh races the retry', severity: 'blocker', decision: 'undecided' },
-  { rowId: 'b', title: 'Cache key ignores the locale', severity: 'medium', decision: 'accept' },
+  { rowId: 'a', title: 'Token refresh races the retry', severity: 'blocker', decision: 'undecided', checkerVerdict: 'ignore' },
+  { rowId: 'b', title: 'Cache key ignores the locale', severity: 'medium', decision: 'accept', checkerVerdict: 'ignore' },
 ];
 
 it.each([
@@ -163,8 +178,10 @@ it.each([390, 1440])('opens the filter line at the column gap under the tabs and
   }
 });
 
-it.each([390, 1440])('centres Select on the filter pills (%s px)', async width => {
-  vi.stubGlobal('matchMedia', (query: string) => ({
+it.each([
+  { width: 390, pointer: 'touch' }, { width: 390, pointer: 'mouse' }, { width: 1440, pointer: 'mouse' },
+])('keeps Select on the first line of the filter pills ($width px, $pointer)', async ({ width, pointer }) => {
+  if (pointer === 'mouse') vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: fine)' || query === '(hover: hover)',
     addEventListener() {}, removeEventListener() {},
   }));

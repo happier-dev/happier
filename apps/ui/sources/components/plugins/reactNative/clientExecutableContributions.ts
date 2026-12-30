@@ -246,15 +246,10 @@ export type PluginUiClientExecutableDerivedScope = Readonly<{
 type PluginUiClientExecutableRegistrationScopeInput = Readonly<{
         prepareRegistration?: (registration: PluginRuntimeRegistration) => Promise<PluginRuntimeRegistration>;
         pluginId: string;
-        /** Every compatible declaration the shared module must register. */
+        /** The exact authority-owned declarations this activation may publish. */
         contributes: Readonly<Record<string, unknown>>;
         /** Canonical rights combined once by the shared-module composition. */
         registrationRights?: readonly PluginContributionRegistrationRight[];
-        /**
-         * The exact authority-owned declarations this activation may publish.
-         * Omitted only when one activation owns the whole declaration set.
-         */
-        publishedContributes?: Readonly<Record<string, unknown>>;
         target: PluginUiClientExecutableTarget;
         executionOrigin: PluginMachineExecutionOriginV1 | null;
         occurrenceId: string;
@@ -517,14 +512,11 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
     function createScope(input: PluginUiClientExecutableRegistrationScopeInput): PluginUiExecutableRegistrationScope {
         const exact = validateScopeInput(input);
         const deriveRights = exact.target.realm === 'account' ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights;
-        const rights = input.registrationRights ?? deriveRights(input.contributes, exact.target);
+        const publishedRights = deriveRights(input.contributes, exact.target);
+        const rights = input.registrationRights ?? publishedRights;
         if (rights.length === 0) {
             throw new Error('client_executable_target_has_no_registration_rights');
         }
-        const publishedRights = deriveRights(
-            input.publishedContributes ?? input.contributes,
-            exact.target,
-        );
         const registrationScope = exact.target.realm === 'account'
             ? createPluginRegistrationScope({ pluginId: input.pluginId, rights,
                 target: Object.freeze({ realm: 'account' as const, artifactId: exact.target.artifactId, exportName: exact.target.exportName }) })
@@ -768,12 +760,17 @@ type ActiveClientExecutableTarget = Readonly<{
     executableHost: PluginUiExecutableModuleHost;
 }>;
 
+type AdmittedClientExecutableTarget = Readonly<{
+    admissionFingerprint: string;
+    rights: readonly PluginContributionRegistrationRight[];
+    fingerprint: string;
+}>;
+
 type PreparedClientExecutableTarget = Readonly<{
     key: string;
     activation: PluginUiClientExecutableActivation;
     inputIndexes: readonly number[];
-    /** Complete compatible rights required by this shared module activation. */
-    registrationContributes: Readonly<Record<string, unknown>>;
+    admitted: AdmittedClientExecutableTarget;
 }>;
 
 type ExecutableAuthorityLeaf = Readonly<{
@@ -822,8 +819,8 @@ function clientExecutableModuleKey(activation: PluginUiClientExecutableAdmission
 
 /**
  * Inputs arrive already normalized by their family producers. The generic
- * composition combines only compatible module declarations, then leaves the
- * registration index to derive and validate their rights once.
+ * composition combines only compatible module declarations. The registration
+ * index validates their canonical rights when the module registers.
  */
 function mergeClientExecutableRegistrationContributes(
     activations: readonly PluginUiClientExecutableAdmission[],
@@ -842,9 +839,21 @@ function mergeClientExecutableRegistrationContributes(
     return Object.freeze(merged);
 }
 
-function clientExecutableActivationFingerprint(
+function clientExecutableRightsByKey(
     activation: PluginUiClientExecutableAdmission,
-    registrationContributes: Readonly<Record<string, unknown>> = activation.contributes,
+    contributes: Readonly<Record<string, unknown>> = activation.contributes,
+): ReadonlyMap<string, PluginContributionRegistrationRight> {
+    const deriveRights = activation.target.realm === 'account'
+        ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights;
+    return new Map(deriveRights(contributes, activation.target).map(right => [stableJsonStringify(right), right]));
+}
+
+function clientExecutableRightsFingerprint(rights: ReadonlyMap<string, PluginContributionRegistrationRight>): string {
+    return [...rights.keys()].sort(compareCodeUnits).join('\u0001');
+}
+
+function clientExecutableAdmissionFingerprint(
+    activation: PluginUiClientExecutableAdmission,
 ): string {
     return [
         activation.identity.pluginId,
@@ -853,19 +862,17 @@ function clientExecutableActivationFingerprint(
         activation.identity.artifactDigest,
         activation.identity.platform,
         activation.occurrenceId,
+        activation.pluginVersion ?? '',
         activation.hostUiApiRange,
         activation.moduleReference.exportName,
         clientExecutableAuthorityKey(activation.authority),
-        (activation.target.realm === 'account' ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights)(registrationContributes, activation.target)
-            .map((right) => `${right.family}\u0000${right.localId}`)
-            .sort(compareCodeUnits)
-            .join('\u0001'),
+        clientExecutableRightsFingerprint(clientExecutableRightsByKey(activation)),
     ].join('\u0000');
 }
 
-function clientExecutableRegistrationContributesByTarget(
+function clientExecutableAdmittedTargets(
     admissions: readonly PluginUiClientExecutableAdmission[],
-): ReadonlyMap<string, Readonly<Record<string, unknown>>> {
+): Map<string, AdmittedClientExecutableTarget> {
     const compatible = new Map<string, PluginUiClientExecutableAdmission[]>();
     for (const admission of admissions) {
         const moduleKey = clientExecutableModuleKey(admission);
@@ -873,12 +880,23 @@ function clientExecutableRegistrationContributesByTarget(
         group.push(admission);
         compatible.set(moduleKey, group);
     }
-    const rights = new Map<string, Readonly<Record<string, unknown>>>();
+    const admitted = new Map<string, AdmittedClientExecutableTarget>();
     for (const group of compatible.values()) {
         const contributes = mergeClientExecutableRegistrationContributes(group);
-        for (const admission of group) rights.set(getPluginUiClientExecutableTargetAddressKey(admission), contributes);
+        for (const admission of group) {
+            // Account and Machine projections can repeat the same module right.
+            // Distinct contracts still reach the scope's duplicate-right refusal.
+            const rights = clientExecutableRightsByKey(admission, contributes);
+            // Sharing a module does not grant another authority's publication rights.
+            const admissionFingerprint = clientExecutableAdmissionFingerprint(admission);
+            admitted.set(getPluginUiClientExecutableTargetAddressKey(admission), {
+                admissionFingerprint,
+                rights: [...rights.values()],
+                fingerprint: `${admissionFingerprint}\u0000${clientExecutableRightsFingerprint(rights)}`,
+            });
+        }
     }
-    return rights;
+    return admitted;
 }
 
 function isClientExecutableActivationCurrent(
@@ -949,10 +967,7 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
     const registrationIndex = input.registrationIndex
         ?? createPluginUiClientExecutableRegistrationIndex();
     const activeByTargetKey = new Map<string, ActiveClientExecutableTarget>();
-    const admittedByTargetKey = new Map<string, Readonly<{
-        fingerprint: string;
-        registrationContributes: Readonly<Record<string, unknown>>;
-    }>>();
+    let admittedByTargetKey = new Map<string, AdmittedClientExecutableTarget>();
     const authorityLeavesByKey = new Map<string, ExecutableAuthorityLeaf>();
     let firstExecutableHostAvailable = true;
 
@@ -999,6 +1014,16 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
         }
     };
 
+    const readAdmitted = (
+        activation: PluginUiClientExecutableAdmission,
+        key = getPluginUiClientExecutableTargetAddressKey(activation),
+    ): AdmittedClientExecutableTarget | undefined => {
+        const admitted = admittedByTargetKey.get(key);
+        return admitted && admitted.admissionFingerprint === clientExecutableAdmissionFingerprint(activation) ? admitted : undefined;
+    };
+
+    const isAdmitted = (activation: PluginUiClientExecutableAdmission): boolean => readAdmitted(activation) !== undefined;
+
     const retain = async (admissions: readonly PluginUiClientExecutableAdmission[]): Promise<void> => {
         const byKey = new Map<string, PluginUiClientExecutableAdmission>();
         const duplicates = new Set<string>();
@@ -1009,25 +1034,13 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             byKey.set(key, admission);
         }
         for (const key of duplicates) byKey.delete(key);
-        const rights = clientExecutableRegistrationContributesByTarget([...byKey.values()]);
-        admittedByTargetKey.clear();
-        for (const [key, admission] of byKey) {
-            const registrationContributes = rights.get(key) ?? admission.contributes;
-            admittedByTargetKey.set(key, { fingerprint: clientExecutableActivationFingerprint(admission, registrationContributes),
-                registrationContributes });
-        }
+        admittedByTargetKey = clientExecutableAdmittedTargets([...byKey.values()]);
         const requestedAuthorities = new Set([...byKey.values()].map(admission => clientExecutableAuthorityKey(admission.authority)));
         const retirements: Promise<void>[] = [];
         const runRetirements = () => {
-            registrationIndex.retainRefusals(admission => {
-                const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(admission));
-                return admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(admission, admitted.registrationContributes);
-            });
+            registrationIndex.retainRefusals(isAdmitted);
             for (const [key, active] of activeByTargetKey) {
-                const replacement = byKey.get(key);
-                if (replacement && active.fingerprint === clientExecutableActivationFingerprint(
-                    replacement, rights.get(key),
-                )) continue;
+                if (active.fingerprint === admittedByTargetKey.get(key)?.fingerprint) continue;
                 activeByTargetKey.delete(key);
                 active.controller.abort();
                 if (requestedAuthorities.has(active.authorityKey)) {
@@ -1045,24 +1058,15 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
         await Promise.all(retirements);
     };
 
-    const isAdmitted = (activation: PluginUiClientExecutableAdmission): boolean => {
-        const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(activation));
-        return admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(
-            activation, admitted.registrationContributes,
-        );
-    };
-
     const hasCurrentActivation = (
         admission: PluginUiClientExecutableAdmission,
         accountLifetime?: ActiveServerAccountScopeLifetime | null,
     ): boolean => {
         const key = getPluginUiClientExecutableTargetAddressKey(admission);
-        const admitted = admittedByTargetKey.get(key);
+        const admitted = readAdmitted(admission, key);
         if (!admitted) return false;
-        const fingerprint = clientExecutableActivationFingerprint(admission, admitted.registrationContributes);
-        if (admitted.fingerprint !== fingerprint) return false;
         const active = activeByTargetKey.get(key);
-        if (!active || active.fingerprint !== fingerprint || active.controller.signal.aborted) return false;
+        if (!active || active.fingerprint !== admitted.fingerprint || active.controller.signal.aborted) return false;
         if (accountLifetime && active.activation.accountLifetime !== accountLifetime) return false;
         return isClientExecutableActivationCurrent(active.activation)
             && active.executableHost.hasCurrentActivation({
@@ -1102,11 +1106,7 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             existing.conflict = true;
         }
 
-        const preparedTargets: Array<Readonly<{
-            key: string;
-            activation: PluginUiClientExecutableActivation;
-            inputIndexes: readonly number[];
-        }>> = [];
+        const prepared: PreparedClientExecutableTarget[] = [];
         const requestedAuthoritiesByKey = new Map<string, PluginUiExecutableAuthority>();
         for (const [key, group] of grouped.entries()) {
             if (group.conflict) {
@@ -1115,7 +1115,8 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                 }
                 continue;
             }
-            if (!isAdmitted(group.activation)) {
+            const admitted = readAdmitted(group.activation, key);
+            if (!admitted) {
                 for (const index of group.inputIndexes) results[index] = retiredClientExecutableResult();
                 continue;
             }
@@ -1123,18 +1124,13 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                 clientExecutableAuthorityKey(group.activation.authority),
                 group.activation.authority,
             );
-            preparedTargets.push(Object.freeze({
+            prepared.push(Object.freeze({
                 key,
                 activation: group.activation,
                 inputIndexes: Object.freeze([...group.inputIndexes]),
+                admitted,
             }));
         }
-
-        const prepared: PreparedClientExecutableTarget[] = preparedTargets.map((preparedTarget) => Object.freeze({
-            ...preparedTarget,
-            registrationContributes: admittedByTargetKey.get(preparedTarget.key)?.registrationContributes
-                ?? preparedTarget.activation.contributes,
-        }));
 
         const leavesByAuthorityKey = new Map<string, ExecutableAuthorityLeaf>();
         for (const [authorityKey, requestedAuthority] of requestedAuthoritiesByKey.entries()) {
@@ -1145,17 +1141,14 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             const { activation } = preparedTarget;
             const authorityKey = clientExecutableAuthorityKey(activation.authority);
             const leaf = leavesByAuthorityKey.get(authorityKey);
-            if (!leaf || !isAdmitted(activation) || !isClientExecutableActivationCurrent(activation)) {
+            const { fingerprint, rights } = preparedTarget.admitted;
+            const remainsAdmitted = () => admittedByTargetKey.get(preparedTarget.key)?.fingerprint === fingerprint;
+            if (!leaf || !remainsAdmitted() || !isClientExecutableActivationCurrent(activation)) {
                 for (const index of preparedTarget.inputIndexes) {
                     results[index] = retiredClientExecutableResult();
                 }
                 return;
             }
-            const fingerprint = clientExecutableActivationFingerprint(
-                activation,
-                preparedTarget.registrationContributes,
-            );
-            const remainsAdmitted = () => admittedByTargetKey.get(preparedTarget.key)?.fingerprint === fingerprint;
             const incumbent = activeByTargetKey.get(preparedTarget.key);
             const incumbentRemainsCurrent = incumbent !== undefined
                 && incumbent.fingerprint === fingerprint
@@ -1205,15 +1198,8 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                     const targetIsCurrent = () => isLifecycleCurrent(lifecycle);
                     const registrationScope = registrationIndex.createScope({
                         pluginId: activation.pluginId,
-                        contributes: preparedTarget.registrationContributes,
-                        // Account discovery and a mounted Machine can admit the
-                        // same module. Share identical canonical rights once;
-                        // differing contracts still reach the scope's refusal.
-                        registrationRights: [...new Map((activation.target.realm === 'account'
-                            ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights)(
-                            preparedTarget.registrationContributes, activation.target,
-                        ).map(right => [stableJsonStringify(right), right])).values()],
-                        publishedContributes: activation.contributes,
+                        contributes: activation.contributes,
+                        registrationRights: rights,
                         target: activation.target,
                         executionOrigin: activation.executionOrigin,
                         occurrenceId: activation.occurrenceId,
@@ -1332,8 +1318,7 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
         read: registrationIndex.read,
         readRefusal: registrationIndex.readRefusal,
         refuse: (admission, failure) => {
-            const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(admission));
-            if (admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(admission, admitted.registrationContributes)) {
+            if (isAdmitted(admission)) {
                 registrationIndex.refuse(admission, failure);
             }
         },
@@ -1619,7 +1604,9 @@ export type PluginUiClientDragSourceRegistration = Readonly<{
 export type PluginUiClientWorkItemsRegistration = Readonly<{
     registration: PluginUiClientExecutableRegistration;
     pluginVersion: string;
-    read(request: Readonly<{ serverId: string; itemIds: readonly string[]; sessionIds?: readonly string[] }>,
+    read(request: Readonly<{
+        serverId: string; itemIds: readonly string[]; sessionIds?: readonly string[]; includeNativeTaskFacts?: true;
+    }>,
         context: Parameters<PluginWorkItemsRuntime['resolve']>[1]): Promise<Readonly<{
             discovery: Awaited<ReturnType<NonNullable<PluginWorkItemsRuntime['findLinked']>>>;
             resolved: Awaited<ReturnType<PluginWorkItemsRuntime['resolve']>>;
@@ -1644,7 +1631,7 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             throw new Error('Work items read must use its admitted Home');
         }
     };
-    const read: PluginUiClientWorkItemsRegistration['read'] = async ({ serverId, sessionIds, itemIds }, context) => {
+    const read: PluginUiClientWorkItemsRegistration['read'] = async ({ serverId, sessionIds, itemIds, includeNativeTaskFacts }, context) => {
         assertCurrent();
         assertHome(serverId);
         const merged = mergeAbortSignals([context.signal, registration.lifecycle.signal]);
@@ -1653,12 +1640,14 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             // Discovery and resolution are one read. Keep their context and lifetime identical.
             const readContext = { ...context, signal: merged.signal };
             const discovery = sessionIds?.length && captured.findLinked
-                ? await captured.findLinked({ serverId, sessionIds: [...sessionIds] }, readContext)
+                ? await captured.findLinked({ serverId, sessionIds: [...sessionIds],
+                    ...(includeNativeTaskFacts ? { includeNativeTaskFacts } : {}) }, readContext)
                 : { itemIds: [], complete: true };
             assertCurrent();
             throwIfAborted(merged.signal);
             const ids = [...new Set([...itemIds, ...discovery.itemIds])];
-            const resolved = ids.length > 0 ? await captured.resolve({ serverId, itemIds: ids }, readContext) : {};
+            const resolved = ids.length > 0 ? await captured.resolve({ serverId, itemIds: ids,
+                ...(includeNativeTaskFacts ? { includeNativeTaskFacts } : {}) }, readContext) : {};
             throwIfAborted(merged.signal);
             assertCurrent();
             return { discovery, resolved };

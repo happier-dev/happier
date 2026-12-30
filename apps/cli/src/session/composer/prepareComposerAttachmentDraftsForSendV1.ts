@@ -131,27 +131,25 @@ export async function prepareComposerAttachmentDraftsForSendV1(params: Readonly<
           // attachments.
           for (const outcome of result.attachments) {
             if (outcome.status !== 'ready') {
-              const failure = new PluginError({
+              throw new PluginError({
                 code: `composer_attachment_prepare_${outcome.status}`,
                 retryable: outcome.retryable,
                 message: outcome.message ?? `Composer attachment preparation is ${outcome.status}`,
               });
-              if (!controller.signal.aborted) controller.abort(failure);
-              throw failure;
             }
           }
           return result;
         } catch (error) {
-          if (!controller.signal.aborted) controller.abort(error);
+          controller.abort(error);
           throw error;
         }
       }));
     } finally {
       params.signal.removeEventListener('abort', onParentAbort);
     }
-    for (const outcome of prepareOutcomes) {
-      if (outcome.status === 'rejected') throw outcome.reason;
-    }
+    // The controller retains the first reason, including a caller cancellation.
+    // Rejections induced by cancelling siblings must not replace it.
+    controller.signal.throwIfAborted();
     for (let groupIndex = 0; groupIndex < pendingGroups.length; groupIndex += 1) {
       const { group } = pendingGroups[groupIndex]!;
       const outcomeResult = prepareOutcomes[groupIndex]!;

@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import type { OpenSshExecutionErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 import {
   buildOpenScpCommand,
@@ -15,27 +16,25 @@ export type OpenSshCommandResult = Readonly<{
   stderr: string;
 }>;
 
-export type OpenSshExecutionErrorCode =
-  | 'aborted'
-  | 'timed_out'
-  | 'input_limit_exceeded'
-  | 'output_limit_exceeded'
-  | 'spawn_failed'
-  | 'command_failed';
+export type { OpenSshExecutionErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 export class OpenSshExecutionError extends Error {
   readonly code: OpenSshExecutionErrorCode;
   readonly status?: number;
+  readonly stdoutPresent?: boolean;
+  readonly stderrPresent?: boolean;
 
   constructor(
     code: OpenSshExecutionErrorCode,
     message: string,
-    options: Readonly<{ status?: number; cause?: unknown }> = {},
+    options: Readonly<{ status?: number; stdoutPresent?: boolean; stderrPresent?: boolean; cause?: unknown }> = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'OpenSshExecutionError';
     this.code = code;
     if (options.status !== undefined) this.status = options.status;
+    if (options.stdoutPresent !== undefined) this.stdoutPresent = options.stdoutPresent;
+    if (options.stderrPresent !== undefined) this.stderrPresent = options.stderrPresent;
   }
 }
 
@@ -52,7 +51,7 @@ export async function runOpenSshCommand(params: Readonly<{
   args: readonly string[];
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  /** `null` explicitly disables the process timeout after irreversible-operation admission. */
+  /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -64,6 +63,8 @@ export async function runOpenSshCommand(params: Readonly<{
   includeStdoutInError?: boolean;
   input?: string;
   maxInputBytes?: number;
+  /** The command prints this line before its own output; what comes before it is left out. */
+  outputStartLine?: string;
 }>): Promise<OpenSshCommandResult> {
   const timeoutMs = params.timeoutMs === null
     ? null
@@ -88,7 +89,8 @@ export async function runOpenSshCommand(params: Readonly<{
     let timeout: ReturnType<typeof setTimeout> | null = null;
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    const stdoutChunks: Buffer[] = [];
+    let awaitingOutputStart = params.outputStartLine !== undefined;
+    let stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
     let child: ReturnType<typeof spawn>;
@@ -118,15 +120,19 @@ export async function runOpenSshCommand(params: Readonly<{
         // The process may already have exited. The terminal event remains authoritative.
       }
     };
-    const rejectOnce = (error: OpenSshExecutionError) => {
+    const observedOutput = () => ({
+      stdoutPresent: stdoutBytes > 0 ? true : undefined,
+      stderrPresent: stderrBytes > 0 ? true : undefined,
+    });
+    const rejectOnce = (code: OpenSshExecutionErrorCode, message: string) => {
       if (settled) return;
       settled = true;
       cleanup();
       kill();
-      rejectPromise(error);
+      rejectPromise(new OpenSshExecutionError(code, message, observedOutput()));
     };
     const onAbort = () => {
-      rejectOnce(new OpenSshExecutionError('aborted', `${params.errorPrefix}: cancelled.`));
+      rejectOnce('aborted', `${params.errorPrefix}: cancelled.`);
     };
     const capture = (stream: 'stdout' | 'stderr', chunk: Buffer | string) => {
       if (settled) return;
@@ -134,22 +140,33 @@ export async function runOpenSshCommand(params: Readonly<{
       if (stream === 'stdout') {
         stdoutBytes += bytes.length;
         if (stdoutBytes > maxStdoutBytes) {
-          rejectOnce(new OpenSshExecutionError(
+          rejectOnce(
             'output_limit_exceeded',
             `${params.errorPrefix}: stdout exceeded the ${maxStdoutBytes}-byte capture limit.`,
-          ));
+          );
           return;
         }
         stdoutChunks.push(bytes);
-        params.onStdoutChunk?.(bytes.toString('utf8'));
+        if (!awaitingOutputStart) {
+          params.onStdoutChunk?.(bytes.toString('utf8'));
+          return;
+        }
+        const startLine = `${params.outputStartLine}\n`;
+        const captured = Buffer.concat(stdoutChunks);
+        const start = captured.indexOf(startLine);
+        if (start < 0) return;
+        awaitingOutputStart = false;
+        const output = captured.subarray(start + startLine.length);
+        stdoutChunks = [output];
+        if (output.length > 0) params.onStdoutChunk?.(output.toString('utf8'));
         return;
       }
       stderrBytes += bytes.length;
       if (stderrBytes > maxStderrBytes) {
-        rejectOnce(new OpenSshExecutionError(
+        rejectOnce(
           'output_limit_exceeded',
           `${params.errorPrefix}: stderr exceeded the ${maxStderrBytes}-byte capture limit.`,
-        ));
+        );
         return;
       }
       stderrChunks.push(bytes);
@@ -167,10 +184,10 @@ export async function runOpenSshCommand(params: Readonly<{
       child.stdin?.end(params.input);
     }
     child.once('error', (error) => {
-      rejectOnce(new OpenSshExecutionError(
+      rejectOnce(
         'spawn_failed',
         `${params.errorPrefix}: ${redactSshText(error.message || params.redactedLabel || params.command)}`,
-      ));
+      );
     });
     child.once('close', (code, signal) => {
       if (settled) return;
@@ -180,11 +197,14 @@ export async function runOpenSshCommand(params: Readonly<{
         rejectPromise(new OpenSshExecutionError(
           'command_failed',
           `${params.errorPrefix}: process terminated${signal ? ` (${signal})` : ' without an exit status'}.`,
+          observedOutput(),
         ));
         return;
       }
       const status = code;
       const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      // The command never started, so what the login printed is all there is to report.
+      if (awaitingOutputStart && stdout) params.onStdoutChunk?.(stdout);
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       if (status !== 0 && params.rejectOnNonZero !== false) {
         const detail = stderr.trim() || (params.includeStdoutInError === false ? '' : stdout.trim());
@@ -194,7 +214,7 @@ export async function runOpenSshCommand(params: Readonly<{
           redactedDetail
             ? `${params.errorPrefix}: ${redactedDetail}`
             : `${params.errorPrefix}: ${params.redactedLabel ?? params.command}`,
-          { status },
+          { status, stdoutPresent: Boolean(stdout.trim()), stderrPresent: Boolean(stderr.trim()) },
         ));
         return;
       }
@@ -216,20 +236,23 @@ export async function runOpenSshCommand(params: Readonly<{
     }
     if (timeoutMs !== null) {
       timeout = setTimeout(() => {
-        rejectOnce(new OpenSshExecutionError(
+        rejectOnce(
           'timed_out',
           `${params.errorPrefix}: timed out after ${timeoutMs} ms.`,
-        ));
+        );
       }, timeoutMs);
     }
   });
 }
+
+const REMOTE_OUTPUT_START_LINE = 'happier_command_output';
 
 export async function runOpenSshRemoteCommand(params: Readonly<{
   sshBin?: string;
   target: string;
   remoteCommand: readonly string[];
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -238,7 +261,8 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
   signal?: AbortSignal;
-  /** `null` explicitly disables the process timeout after irreversible-operation admission. */
+  env?: NodeJS.ProcessEnv;
+  /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -250,11 +274,18 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   input?: string;
   maxInputBytes?: number;
 }>): Promise<OpenSshCommandResult> {
+  // `bash -lc` reads the person's login profile first, and that may print a welcome of its own.
+  const [shell, shellOption, shellCommand] = params.remoteCommand;
+  const readsLoginProfile = shell === 'bash' && shellOption === '-lc' && shellCommand !== undefined;
   const invocation = buildOpenSshCommand({
     sshBin: params.sshBin ?? 'ssh',
     target: params.target,
-    remoteCommand: params.remoteCommand,
+    // Two quoted words side by side reach bash as one command.
+    remoteCommand: readsLoginProfile
+      ? [shell, shellOption, `'echo ${REMOTE_OUTPUT_START_LINE}; '${shellCommand}`, ...params.remoteCommand.slice(3)]
+      : params.remoteCommand,
     sshConfigFile: params.sshConfigFile,
+    logLevel: params.logLevel,
     knownHostsPath: params.knownHostsPath,
     knownHostsMode: params.knownHostsMode,
     auth: params.auth,
@@ -267,7 +298,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   return await runOpenSshCommand({
     command: invocation.command,
     args: invocation.args,
-    ...(invocation.env ? { env: invocation.env } : {}),
+    ...(params.env ? { env: { ...params.env, ...invocation.env } } : invocation.env ? { env: invocation.env } : {}),
     signal: params.signal,
     timeoutMs: params.timeoutMs,
     maxStdoutBytes: params.maxStdoutBytes,
@@ -280,6 +311,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
     includeStdoutInError: params.includeStdoutInError,
     input: params.input,
     maxInputBytes: params.maxInputBytes,
+    ...(readsLoginProfile ? { outputStartLine: REMOTE_OUTPUT_START_LINE } : {}),
   });
 }
 
@@ -299,7 +331,7 @@ export async function transferOpenSshFile(params: Readonly<{
   serverAliveCountMax?: number;
   recursive?: boolean;
   signal?: AbortSignal;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }>): Promise<void> {
   const invocation = buildOpenScpCommand({
     scpBin: params.scpBin ?? 'scp',

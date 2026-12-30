@@ -10,6 +10,83 @@ import { createBrowserSidecarCdpControlAdapterFactory } from './controlAdapterFa
 import type { BrowserSidecarCdpEventSubscriber } from './controlAdapter';
 
 describe('managed browser human interactions', () => {
+  it.each(['first open', 'replacement'])('delivers a loading dialog to the bound view during %s', async mode => {
+    const view = { browserSessionId: 'browser', viewId: 'view' };
+    const original = { targetId: 'original', sessionId: 'original-page' };
+    const candidate = { targetId: 'candidate', sessionId: 'candidate-page' };
+    let nextPage = mode === 'replacement' ? original : candidate;
+    const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+    const closedTargets: unknown[] = [];
+    let startReadiness!: () => void;
+    let finishReadiness!: (response: unknown) => void;
+    const readinessStarted = new Promise<void>(resolve => { startReadiness = resolve; });
+    const readiness = new Promise(resolve => { finishReadiness = resolve; });
+    const transport = {
+      openPage: async () => nextPage,
+      async dispatchPageCommand(command: { method: string; sessionId?: string; params?: Record<string, unknown> }) {
+        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+          id: 'main', loaderId: `document-${command.sessionId}`, url: 'https://example.test/',
+        } } };
+        if (command.sessionId === candidate.sessionId && command.method === 'Runtime.evaluate') {
+          startReadiness();
+          return readiness;
+        }
+        if (command.sessionId === candidate.sessionId && command.method === 'Page.handleJavaScriptDialog' && command.params?.accept) {
+          finishReadiness({ result: { value: 'complete' } });
+        }
+        return {};
+      },
+      async dispatchBrowserCommand(command: { method: string; params?: Record<string, unknown> }) {
+        if (command.method === 'Target.closeTarget') closedTargets.push(command.params?.targetId);
+        return { success: true };
+      },
+      subscribeCdpEvents(listener: BrowserSidecarCdpEventSubscriber) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const factory = createBrowserSidecarCdpControlAdapterFactory({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar',
+      pipe: { readable: new PassThrough(), writable: new PassThrough() }, connectTransport: async () => ({ transport }),
+    });
+    const result = await factory({ machineId: 'machine' });
+    if (!result.ok || !result.contextCapture?.interactions) throw new Error('Missing Browser interactions');
+    const capture = result.contextCapture;
+    const interactions = capture.interactions!;
+    const open = (commandId: string) => result.adapter.dispatchCommand({
+      ...view, kind: 'openView', commandId, platform: 'web', focus: false,
+      target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' },
+    });
+    let opening: ReturnType<typeof open> | undefined;
+    const updates: unknown[] = [];
+    const unsubscribe = interactions.subscribe(changed => updates.push(interactions.getState(changed)?.dialog));
+    try {
+      if (mode === 'replacement') {
+        expect(await open('original')).toMatchObject({ status: 'dispatched' });
+        nextPage = candidate;
+      }
+      opening = open('candidate');
+      await readinessStarted;
+      expect(capture.resolvePageHandle(view)).toEqual(candidate);
+      expect(closedTargets).toEqual(mode === 'replacement' ? [original.targetId] : []);
+      for (const listener of [...listeners]) listener({
+        method: 'Page.javascriptDialogOpening', sessionId: candidate.sessionId, params: {
+          frameId: 'main', url: 'https://example.test/', hasBrowserHandler: false, type: 'alert', message: 'Loading dialog',
+        },
+      });
+      const dialog = interactions.getState(view)?.dialog;
+      expect(updates).toContainEqual(expect.objectContaining({ type: 'alert', message: 'Loading dialog' }));
+      expect(await interactions.execute({ ...view, actionKind: 'answerDialog', payload: { dialogId: dialog?.dialogId, accept: true } }))
+        .toMatchObject({ ok: true });
+      expect(await opening).toMatchObject({ status: 'dispatched' });
+      expect(interactions.getState(view)?.dialog).toBeNull();
+    } finally {
+      unsubscribe();
+      finishReadiness({});
+      await opening;
+      await result.dispose?.();
+    }
+  });
+
   it('cuts only an editable unmasked selection and retains the surrounding value', async () => {
     const field = { type: 'text', tagName: 'INPUT', value: 'before selected after', selectionStart: 7, selectionEnd: 15,
       closest: () => null, masked: false, readOnly: false, disabled: false };
@@ -127,15 +204,24 @@ describe('managed browser human interactions', () => {
     const commands: Array<{ method: string; sessionId?: string; params?: Record<string, unknown> }> = [];
     let downloadPath = '';
     let uploaded = Buffer.alloc(0);
+    let opens = 0;
+    const intercepting = new Set<string>();
     const transport = {
-      openPage: async () => ({ targetId: 'target', sessionId: 'page' }),
+      openPage: async () => ++opens === 1
+        ? { targetId: 'target', sessionId: 'page' }
+        : { targetId: 'replacement-target', sessionId: 'replacement-page' },
       async dispatchPageCommand(command: (typeof commands)[number]) {
         commands.push(command);
         if (command.method === 'DOM.setFileInputFiles') {
           const files = command.params?.files;
           if (Array.isArray(files) && typeof files[0] === 'string') uploaded = await readFile(files[0]);
         }
-        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', url: 'https://example.test/' } } };
+        if (command.method === 'Page.setInterceptFileChooserDialog' && command.sessionId && command.params?.enabled) {
+          intercepting.add(command.sessionId);
+        }
+        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+          id: command.sessionId === 'replacement-page' ? 'replacement-frame' : 'frame', url: 'https://example.test/',
+        } } };
         if (command.method === 'Runtime.evaluate') return { result: { value: 'selected text' } };
         return {};
       },
@@ -224,6 +310,21 @@ describe('managed browser human interactions', () => {
       expect(await owner.execute({ ...view, actionKind: 'download', payload: { downloadId: '../private', offset: 0, byteLength: 4 } }))
         .toMatchObject({ ok: false });
       expect(BrowserInteractionStateV1Schema.safeParse(owner.getState(view)).success).toBe(true);
+      emit('Page.fileChooserOpened', { backendNodeId: 46, mode: 'selectSingle' });
+      emit('Page.javascriptDialogOpening', { type: 'alert', message: 'Previous page' });
+      expect(await result.adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'replace', platform: 'web', focus: true,
+        target: { kind: 'externalUrl', targetId: 'replacement', url: 'https://example.test/replacement' } }))
+        .toMatchObject({ status: 'dispatched' });
+      expect.soft(owner.getState(view)).toMatchObject({ dialog: null, fileChooser: null });
+      emit('Browser.downloadWillBegin', { frameId: 'replacement-frame', guid: 'replacement-download', suggestedFilename: 'next.bin' });
+      expect.soft(owner.getState(view)?.downloads.map(item => item.downloadId)).toEqual(['download', 'replacement-download']);
+      if (intercepting.has('replacement-page')) {
+        emit('Page.fileChooserOpened', { backendNodeId: 47, mode: 'selectSingle' }, 'replacement-page');
+      }
+      const replacementChooser = owner.getState(view)?.fileChooser?.chooserId;
+      expect(await owner.execute({ ...view, actionKind: 'upload', payload: { chooserId: replacementChooser,
+        files: [{ name: 'replacement.bin', dataBase64: 'AQID' }] } })).toMatchObject({ ok: true });
+      expect(uploaded).toEqual(Buffer.from([1, 2, 3]));
       await result.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' });
       expect(listeners.size).toBe(0);
       expect(owner.getState(view)).toBeNull();

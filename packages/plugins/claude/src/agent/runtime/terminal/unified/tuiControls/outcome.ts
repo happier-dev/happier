@@ -1,3 +1,5 @@
+import type { PendingPermissionModeCycle } from './permissionMode.js';
+
 import type {
   RuntimeConfigApplyOutcome,
   RuntimeConfigChangeOutcome,
@@ -27,11 +29,36 @@ export type ControlAttemptResult =
       reason?: string | undefined;
     }>
   | Readonly<{ kind: 'already_effective'; effective?: RuntimeConfigOutcomeScalar | undefined }>
-  | Readonly<{ kind: 'scheduled'; timing: ControlScheduleTiming; reason?: string | undefined }>
+  | Readonly<{
+      kind: 'scheduled';
+      timing: ControlScheduleTiming;
+      reason?: string | undefined;
+      modeCycle?: PendingPermissionModeCycle | undefined;
+    }>
   | Readonly<{ kind: 'unreachable'; reason: string }>
   | Readonly<{ kind: 'requires_restart'; reason?: string | undefined }>
   | Readonly<{ kind: 'unsupported'; reason?: string | undefined }>
-  | Readonly<{ kind: 'failed'; reason: string }>;
+  | Readonly<{
+      kind: 'failed';
+      reason: string;
+      failureCause?: RuntimeConfigChangeOutcome['failureCause'];
+    }>;
+
+export function isControlWaitingForUserDraft(result: Readonly<{
+  timing?: RuntimeConfigOutcomeTimingV1 | undefined;
+  reason?: string | undefined;
+}>): boolean {
+  return result.timing === 'queued_until_safe_window' && result.reason === 'user_draft';
+}
+
+export function isModeControlKey(key: RuntimeConfigOutcomeChangeKeyV1): boolean {
+  return key === 'permissionMode' || key === 'sessionMode';
+}
+
+export function isModeWaitingForReadiness(change: RuntimeConfigChangeOutcome): boolean {
+  return isModeControlKey(change.key)
+    && change.status === 'applied' && change.timing === 'queued_until_safe_window';
+}
 
 const PUBLIC_STATUSES: ReadonlySet<RuntimeConfigOutcomeStatusV1> = new Set([
   'applied',
@@ -68,7 +95,8 @@ export function controlResultToChangeOutcome(params: Readonly<{
     case 'unsupported':
       return { ...base, status: 'unsupported', reason: result.reason };
     case 'failed':
-      return { ...base, status: 'failed', reason: result.reason };
+      return { ...base, status: 'failed', reason: result.reason,
+        ...(result.failureCause !== undefined ? { failureCause: result.failureCause } : {}) };
   }
 }
 
@@ -118,9 +146,16 @@ function aggregateStatus(changes: readonly RuntimeConfigChangeOutcome[]): Runtim
   return 'applied';
 }
 
-function aggregateTiming(changes: readonly RuntimeConfigChangeOutcome[]): RuntimeConfigOutcomeTimingV1 | undefined {
+function aggregateTiming(
+  status: RuntimeConfigOutcomeStatusV1,
+  changes: readonly RuntimeConfigChangeOutcome[],
+): RuntimeConfigOutcomeTimingV1 | undefined {
   if (changes.length === 0) return 'not_applicable';
   if (changes.length === 1) return changes[0].timing;
+  if (status === 'applied') {
+    const deferred = changes.find((change) => change.status === 'applied' && isDeferredTiming(change.timing));
+    if (deferred) return deferred.timing;
+  }
   const allApplied = changes.every((c) => c.status === 'applied');
   if (!allApplied) return undefined;
   const timings = new Set(changes.map((c) => c.timing));
@@ -148,7 +183,7 @@ export function aggregateApplyOutcome(
   changes: readonly RuntimeConfigChangeOutcome[],
 ): RuntimeConfigApplyOutcome {
   const status = aggregateStatus(changes);
-  const timing = aggregateTiming(changes);
+  const timing = aggregateTiming(status, changes);
   const promptMayProceed = !changes.some(isRuntimeConfigChangePromptBlocking);
   return {
     status,

@@ -6,7 +6,7 @@ import { InvestigationAgentActionButtons } from '@/components/inbox/detail/Inves
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { OperationsOutcomeGroup } from '@/components/workflows/run/OperationsOutcomeGroup';
-import { useAccountNoticeInvestigation } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
 import { useInvestigationSessionResult } from '@/hooks/inbox/useInvestigationSessionResult';
 import { t } from '@/text';
@@ -20,6 +20,7 @@ const ENVIRONMENT_AGENT_ACTIONS = { agentActions: 'subjectOnly' } as const;
 export function DeploymentEnvironmentAgentActions(props: Readonly<{
   serverId: string;
   environmentId: string;
+  accountLifetime?: ServerAccountScopeLifetime | null;
   controllerMachineId?: string;
   compact: boolean;
   /** An Environment that already serves leads with Deploy; a setup action stays secondary to it. */
@@ -33,14 +34,13 @@ export function DeploymentEnvironmentAgentActions(props: Readonly<{
 }>): React.ReactElement | null {
   const subject = React.useMemo(() => ({ kind: 'deploymentEnvironment' as const,
     serverId: props.serverId, environmentId: props.environmentId }), [props.serverId, props.environmentId]);
-  const options = React.useMemo(() => ({ ...ENVIRONMENT_AGENT_ACTIONS,
+  const options = React.useMemo(() => ({ ...ENVIRONMENT_AGENT_ACTIONS, accountLifetime: props.accountLifetime,
     ...(props.controllerMachineId ? { externalActionTarget: { kind: 'machine' as const, machineId: props.controllerMachineId } } : {}),
-  }), [props.controllerMachineId]);
+  }), [props.accountLifetime, props.controllerMachineId]);
   const investigation = useInvestigateFailure(subject, options);
   const actions = investigation.actions ?? [];
-  const owner = useAccountNoticeInvestigation();
   const started = investigation.outcome?.kind === 'started' ? investigation.outcome : null;
-  const linked = useInvestigationSessionResult(owner, actions.length > 0 || started ? subject : null, started, options);
+  const linked = useInvestigationSessionResult(investigation.owner, actions.length > 0 || started ? subject : null, started, options);
   const result = React.useMemo(() => linked ? {
     subject, finding: { kind: 'investigate' as const, ...linked }, produced: linked.produced,
   } : null, [linked, subject]);

@@ -2,7 +2,12 @@ import {
   HappierStructuredInputV1Schema,
   readStructuredInputMentionSourcesV1,
 } from '@happier-dev/plugin-sdk/sessions';
-import { resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+  assertAgentModelAcceptsImageInput,
+  resolveVerifiedAgentInputImages,
+  type AgentModelImageInput,
+  type AgentSessionInputFilesService,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 
 export type OpenCodePromptPart =
   | Readonly<{ type: 'text'; text: string; synthetic?: boolean }>
@@ -26,6 +31,7 @@ export function buildOpenCodePromptParts(params: Readonly<{
   text: string;
   structuredInput?: unknown;
   inputFiles?: AgentSessionInputFilesService;
+  modelImageInput?: AgentModelImageInput;
   signal?: AbortSignal;
 }>): readonly OpenCodePromptPart[] | Promise<readonly OpenCodePromptPart[]> {
   const structured = params.structuredInput === undefined
@@ -39,6 +45,7 @@ export function buildOpenCodePromptParts(params: Readonly<{
   }
 
   const images = structured?.data.imageInputs ?? [];
+  assertAgentModelAcceptsImageInput(images, { modelImageInput: params.modelImageInput });
   if (images.length > 0 && !params.inputFiles) {
     throw new OpenCodePromptProjectionError(
       'opencode_image_input_unsupported',

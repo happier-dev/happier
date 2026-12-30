@@ -19,7 +19,8 @@ const providers = [
 ] satisfies readonly { command: 'serve' | 'funnel'; provider: typeof tailscaleServeRelayAccessProvider; config: RelayAccessConfig }[];
 
 /** Only the native process boundary is simulated; providers, deadlines and command codecs are real. */
-function nativeFixture() {
+function nativeFixture(command: 'serve' | 'funnel' = 'serve') {
+  const publicPorts = new Set(command === 'funnel' ? ['443', '8443'] : []);
   const routes = new Map<string, string>();
   const commands: TailscaleCommandRequest[] = [];
   let backendState = 'Running';
@@ -46,7 +47,7 @@ function nativeFixture() {
       stdout = JSON.stringify({ Web: web });
     } else if (args[1] === 'status') {
       stdout = [...new Set([...routes.keys()].map(key => key.split(':', 1)[0]))].map(port => [
-        `https://machine.tailnet.ts.net${port === '443' ? '' : `:${port}`}`,
+        `https://machine.tailnet.ts.net${port === '443' ? '' : `:${port}`} (${publicPorts.has(port!) ? 'Funnel on' : 'tailnet only'})`,
         ...[...routes].filter(([key]) => key.startsWith(`${port}:`))
           .map(([key, target]) => `|-- ${key.slice(port!.length + 1)} proxy ${target}`),
       ].join('\n')).join('\n\n') || 'No serve config';
@@ -59,7 +60,10 @@ function nativeFixture() {
       if (args[1] === 'reset') routes.clear();
       else if (args.at(-1) === 'off') {
         for (const key of routes.keys()) if (key.startsWith(`${port}:`) && (path === undefined || key === `${port}:${path}`)) routes.delete(key);
-      } else routes.set(`${port}:${path ?? '/'}`, args.at(-1)!);
+      } else {
+        routes.set(`${port}:${path ?? '/'}`, args.at(-1)!);
+        if (args[0] === 'funnel') publicPorts.add(port);
+      }
     }
     return { command: request.command, args, exitCode: args[0] === 'status' ? statusExitCode : 0,
       stdout: args[0] === 'status' && statusExitCode !== 0 ? '' : stdout, stderr: '' };
@@ -84,7 +88,7 @@ describe('tailscale relay access providers through native commands', () => {
       return { ...request, stdout, exitCode: status ? 0 : 1,
         stderr: status ? '' : `${refusal}\n/private/alice token=secret-value` };
     };
-    const task = createRelayAccessConfigureTaskKind({ writeConfig: async () => {}, getProvider: () => provider,
+    const task = createRelayAccessConfigureTaskKind({ readConfig: async () => null, writeConfig: async () => {}, getProvider: () => provider,
       createExecutionContext: () => ({ env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl, runCommand }) });
     const result = await task.run({ params: { target: { kind: 'local' }, config, upstreamUrl },
       emit: () => {}, prompt: async () => { throw new Error('Unexpected approval prompt'); } });
@@ -106,8 +110,8 @@ describe('tailscale relay access providers through native commands', () => {
     expect(result.details).toMatchObject({ code: 'provider_command_failed' });
     expect(result.shareUrl).toBeUndefined();
   });
-  it.each(providers)('$provider.descriptor.id distinguishes authentication, stopped native state and active routes', async ({ provider, config }) => {
-    const f = nativeFixture();
+  it.each(providers)('$provider.descriptor.id distinguishes authentication, stopped native state and active routes', async ({ provider, config, command }) => {
+    const f = nativeFixture(command);
     f.routes.set('443:/', upstreamUrl);
     await expect(provider.status({ config, ctx: f.ctx })).resolves.toMatchObject({ state: 'enabled', shareUrl: 'https://machine.tailnet.ts.net' });
     f.stop();
@@ -116,8 +120,8 @@ describe('tailscale relay access providers through native commands', () => {
     await expect(provider.status({ config, ctx: f.ctx })).resolves.toMatchObject({ state: 'needs_auth' });
   });
 
-  it.each(providers)('$provider.descriptor.id reports absent routes and selects the requested upstream among other listeners', async ({ provider, config }) => {
-    const f = nativeFixture();
+  it.each(providers)('$provider.descriptor.id reports absent routes and selects the requested upstream among other listeners', async ({ provider, config, command }) => {
+    const f = nativeFixture(command);
     await expect(provider.status({ config, ctx: f.ctx })).resolves.toMatchObject({ state: 'disabled' });
     f.routes.set('443:/', 'http://127.0.0.1:9999');
     f.routes.set('8443:/', upstreamUrl);
@@ -157,21 +161,32 @@ describe('tailscale relay access providers through native commands', () => {
       ['443:/__happier/transfer', 'http://127.0.0.1:46001'],
       ['8443:/', 'http://127.0.0.1:8888'],
     ]);
-    expect(f.commands.map(command => command.args)).toEqual([['kind' in config.provider && config.provider.id === 'tailscaleServe' ? 'serve' : 'funnel', '--https=443', '--set-path=/', 'off']]);
+    expect(f.commands.map(command => command.args).filter(args => args[1] !== 'status')).toEqual([['kind' in config.provider && config.provider.id === 'tailscaleServe' ? 'serve' : 'funnel', '--https=443', '--set-path=/', 'off']]);
   });
 
   it.each(providers)('$provider.descriptor.id keeps the persisted Home selection when native disable fails', async ({ provider, config }) => {
     const f = nativeFixture();
+    f.routes.set('443:/', upstreamUrl);
     const failure = new Error('native disable rejected');
     f.failMutation(failure);
     let persisted: RelayAccessConfig | null = config;
-    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted,
+    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted && { selection: persisted,
+        route: { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream: upstreamUrl } },
       writeConfig: async ({ config: next }) => { persisted = next; }, getProvider: () => provider,
       createExecutionContext: ({ upstreamUrl: selected }) => ({ ...f.ctx, upstreamUrl: selected }),
     });
     await expect(kind.run({ params: { target: { kind: 'local' } }, emit: () => {}, prompt: async () => { throw new Error('unexpected prompt'); } }))
       .rejects.toBe(failure);
     expect(persisted).toEqual(config);
+  });
+
+  it('reports public access only once the internet reaches the address', async () => {
+    const { provider, config } = providers[1]!;
+    const f = nativeFixture();
+    f.routes.set('443:/', upstreamUrl);
+    await expect(provider.status({ config, ctx: f.ctx })).resolves.toEqual({ state: 'disabled' });
+    await provider.configure?.({ config, ctx: f.ctx });
+    await expect(provider.status({ config, ctx: f.ctx })).resolves.toEqual({ state: 'enabled', shareUrl: 'https://machine.tailnet.ts.net' });
   });
 
   it('preserves an unrelated Funnel root when configuring Serve', async () => {

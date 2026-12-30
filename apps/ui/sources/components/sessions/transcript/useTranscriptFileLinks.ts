@@ -85,7 +85,7 @@ export function useTranscriptFileLinks(params: Readonly<{
     const jumpToAnchor = React.useCallback<NonNullable<StructuredMessageRendererParams['onJumpToAnchor']>>((target) => {
         openPath(target.filePath, { anchor: target.anchor, anchorSource: target.source, view: target.source === 'diff' ? 'changes' : 'view' });
     }, [openPath]);
-    return { canOpen: enabled, onMarkdownLinkPress, openPath, onJumpToAnchor: enabled ? jumpToAnchor : undefined };
+    return { sessionAddress, canOpen: enabled, onMarkdownLinkPress, openPath, onJumpToAnchor: enabled ? jumpToAnchor : undefined };
 }
 
 export function useOpenTranscriptTurnFiles(params: Readonly<{

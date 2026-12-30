@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { readFile, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -7,7 +13,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { CliApiTokenChildContinuationError } from '@/auth/cliApiToken';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 
-const startHappyHeadlessInTmux = vi.fn(async () => {});
+const startHappyHeadlessInTmux = vi.fn<typeof import('@/integrations/tmux/startHeadlessSession').startHappyHeadlessInTmux>(async () => {});
 const contributionRegistry = vi.hoisted(() => ({ resolve: vi.fn() }));
 
 // TMUX launcher touches the host environment; treat it as a boundary and stub it in unit tests.
@@ -86,6 +92,76 @@ describe('dispatchCli --tmux disallowed controller commands', () => {
       log.mockRestore();
     }
     expect(startHappyHeadlessInTmux).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === 'win32')('prepares the matched plugin command for one tmux window and runs it directly inside tmux', async () => {
+    const snapshot = pluginCommands('required');
+    synchronizePluginCommandContributions(snapshot);
+    contributionRegistry.resolve.mockResolvedValue(snapshot);
+    const realLauncher = await vi.importActual<typeof import('@/integrations/tmux/startHeadlessSession')>(
+      '@/integrations/tmux/startHeadlessSession',
+    );
+    startHappyHeadlessInTmux.mockImplementationOnce(realLauncher.startHappyHeadlessInTmux);
+
+    await withTempDir('tmux-plugin-command-', async (directory) => {
+      const starts = join(directory, 'windows.txt');
+      const captured = join(directory, 'argv.json');
+      const entrypoint = join(directory, 'capture.mjs');
+      const path = `${directory}${delimiter}${process.env.PATH ?? ''}`;
+      await writeFile(entrypoint, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(captured)}, JSON.stringify(process.argv.slice(2)));
+`);
+      await writeExecutableShim({ dir: directory, fileName: 'tmux', contents: `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args.includes('new-window')) {
+  require('node:fs').appendFileSync(${JSON.stringify(starts)}, 'window\\n');
+  const result = spawnSync('/bin/sh', ['-c', args[args.indexOf(';') - 1]], {
+    cwd: ${JSON.stringify(directory)}, env: { PATH: ${JSON.stringify(path)} }, encoding: 'utf8',
+  });
+  if (result.status !== 0) { process.stderr.write(result.stderr || 'window failed'); process.exit(result.status ?? 1); }
+  process.stdout.write('@7\\t@7\\t123\\n');
+}
+` });
+
+      const environment = {
+        NODE_ENV: 'test',
+        PATH: path,
+        HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
+        HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: entrypoint,
+        HAPPIER_CLI_SUBPROCESS_PREFER_TSX: 'false',
+        HAPPIER_JS_RUNTIME_PATH: process.execPath,
+      };
+      const args = ['notes', 'watch', '--json'];
+      const output = captureConsoleJsonOutput();
+      const previousExitCode = process.exitCode;
+      try {
+        await runAddedHostedSession({ environment, workingDirectory: directory, end: () => {} }, () => dispatchCli({
+          args, rawArgv: ['happier', ...args], terminalRuntime: null,
+        }));
+        const launched = output.json();
+        expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true, kind: 'cli_dispatch', data: { launched: 'tmux' } });
+        const childArgs: string[] = JSON.parse(await readFile(captured, 'utf8'));
+        expect(childArgs.slice(0, args.length)).toEqual(args);
+        expect(childArgs).toContain('--happy-terminal-mode');
+        expect(childArgs).not.toContain('--happy-starting-mode');
+
+        const insideTmux = { ...environment, TMUX: '/tmp/test-tmux,123,0' };
+        const insideArgs = [...args, '--unexpected-flag'];
+        const before = output.logs.length;
+        await runAddedHostedSession({ environment: insideTmux, workingDirectory: directory, end: () => {} }, () => dispatchCli({
+          args: insideArgs, rawArgv: ['happier', ...insideArgs], terminalRuntime: null,
+        }));
+        expect(output.logs).toHaveLength(before + 1);
+        expect(JSON.parse(output.logs.at(-1)!)).toMatchObject({
+          ok: false, kind: 'plugin_command', error: { code: 'plugin_command_arguments_invalid' },
+        });
+        expect(await readFile(starts, 'utf8')).toBe('window\n');
+      } finally {
+        output.restore();
+        process.exitCode = previousExitCode;
+      }
+    });
   });
 
   it('uses the real tmux environment to avoid required double-launch and reject forbidden commands', async () => {

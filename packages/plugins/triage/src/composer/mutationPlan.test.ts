@@ -2,7 +2,8 @@ import type { ComposerAttachmentViewV1, ComposerSnapshotV1 } from '@happier-dev/
 import { describe, expect, it } from 'vitest';
 
 import { deriveTriageComposerEntryAttachmentKey } from './attachmentValue.js';
-import { buildTriageForgeEvidenceAttachmentDraftV1, planTriageEntryAttachmentMutation } from './mutationPlan.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
+import { buildTriageEntryAttachmentPresentation, buildTriageForgeEvidenceAttachmentDraftV1, planTriageEntryAttachmentMutation } from './mutationPlan.js';
 
 const SOURCE = { pluginId: 'happier.forge', localId: 'items' } as const;
 const INSTANCE_ID = '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78';
@@ -210,6 +211,15 @@ describe('planTriageEntryAttachmentMutation — remove', () => {
         });
 
         expect(plan).toEqual({ status: 'alreadySettled', reason: 'notAttached' });
+    });
+});
+
+describe('buildTriageEntryAttachmentPresentation', () => {
+    it("marks a Happier Task with the Task's own sign, and leaves a source's entry its own", () => {
+        const named = { title: 'Order more packing paper', scopeLabel: 'Happier tasks' };
+        expect(buildTriageEntryAttachmentPresentation({ ...named,
+            entryRef: { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'task-1' } }).icon).toBe('task');
+        expect(buildTriageEntryAttachmentPresentation({ ...named, entryRef: entryRef('42') }).icon).toBeUndefined();
     });
 });
 

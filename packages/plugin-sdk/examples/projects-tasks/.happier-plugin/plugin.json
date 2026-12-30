@@ -22,11 +22,11 @@
           "additionalProperties": false
         },
         "rowIdField": "id",
-        "serverReadable": ["title"],
+        "serverReadable": ["id"],
         "indexes": [
           {
-            "id": "by-title",
-            "fields": [{ "field": "title", "direction": "asc" }]
+            "id": "by-id",
+            "fields": [{ "field": "id", "direction": "asc" }]
           }
         ],
         "uiQueries": [],
@@ -48,7 +48,7 @@
           "additionalProperties": false
         },
         "rowIdField": "id",
-        "serverReadable": ["title", "status", "dueAt", "projectId"],
+        "serverReadable": ["id", "status", "dueAt", "projectId"],
         "indexes": [
           {
             "id": "byProjectAndStatus",
@@ -72,7 +72,7 @@
             ],
             "order": "asc",
             "pageSize": 50,
-            "projectedFields": ["title", "status", "dueAt"]
+            "projectedFields": ["id", "status", "dueAt"]
           }
         ],
         "relations": [
@@ -116,7 +116,7 @@
               "parameters": { "projectId": "project-a" }
             },
             "projection": {
-              "titleField": { "field": "title", "kind": "string" },
+              "titleField": { "field": "id", "kind": "string" },
               "detailField": { "field": "dueAt", "kind": "instant" },
               "statusField": { "field": "status", "kind": "string" }
             }

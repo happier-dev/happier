@@ -36,7 +36,6 @@ import {
     machineSecretGrantStorageKey,
     setEnvironmentCopyRestoreSealInTx,
 } from "@/app/deployments/environmentSecretGrantRepository";
-import { prepareUploadedImage, uploadedPublicImageUrlReuseKeyPrefix } from "@/storage/blob/uploadImage";
 import { admitArtifactBlobWriteInTx } from "@/app/artifacts/artifactBlobService";
 
 type TelemetrySummary = NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"]>;
@@ -562,35 +561,11 @@ describe("W72-SERVER-P11 Single-Query inReadSnapshot, N+1 Batching, Storage Righ
         }
     });
 
-    it("6. storage/wire right-sizing narrows UploadedFile and ArtifactBlob SELECTs in uploadImage and admitArtifactBlobWriteInTx", async () => {
+    it("6. storage/wire right-sizing narrows ArtifactBlob SELECTs in admitArtifactBlobWriteInTx", async () => {
         const account = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "plain", name: "W72 Storage" },
             select: { id: true },
         });
-        const imgUrl = "https://example.com/avatar.png";
-        await db.uploadedFile.create({
-            data: {
-                accountId: account.id,
-                path: `public/users/${account.id}/avatars/cached.webp`,
-                reuseKey: uploadedPublicImageUrlReuseKeyPrefix + imgUrl,
-                thumbhash: "1QcSHQRnh493V4dIh4eXh1h4kJUI",
-                width: 128,
-                height: 128,
-                storedSizeBytes: BigInt(4096),
-            },
-        });
-
-        resetObservedSql();
-        const prepared = await prepareUploadedImage(account.id, "avatars", "av", imgUrl, Buffer.from("unused"));
-        expect(prepared.image.path).toContain("cached.webp");
-        const imgSelects = observedStatements.filter((sql) => sql.includes("UploadedFile") && sql.trimStart().startsWith("SELECT"));
-        expect(imgSelects.length).toBeGreaterThanOrEqual(1);
-        for (const sql of imgSelects) {
-            expect(sql, sql).not.toContain("storedSizeBytes");
-            expect(sql, sql).not.toContain("createdAt");
-            expect(sql, sql).not.toContain("updatedAt");
-        }
-
         const artifactId = "art-" + randomUUID().slice(0, 8);
         await db.artifact.create({
             data: {

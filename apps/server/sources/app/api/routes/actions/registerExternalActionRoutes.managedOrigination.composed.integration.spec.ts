@@ -51,7 +51,7 @@ import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { type ManagedAcquireInputV1, ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema, ManagedAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerSubmitOutputV1Schema, managedMachineActionEndpointPathV1, managedWorkspaceAttachmentIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { type ManagedAcquireInputV1, ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema, ManagedAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedDeleteOutputV1Schema, managedMachineActionEndpointPathV1, managedWorkspaceAttachmentIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, resolveManagedMachineEnrollmentAdminAccessV1,
     resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
@@ -160,6 +160,7 @@ import { createHostActionOperationRuntime } from '../../../../../../cli/src/daem
 import { admitManagedControl, requireManagedPolicyPurposeInTx } from '@/app/machines/managed/managedMutations';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -705,7 +706,7 @@ describe('composed CLI managed Action origination', () => {
         const instance = await app(async request => {
             const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             expect(request.targetUserId).toBe(owner.account.id);
-            const result = await executeExternalAction({ ...admitted, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...admitted, executor: receiver,
                 currentAccountId: owner.account.id, currentMachineId: machineId,
                 currentInstallationId: installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: owner.keys.secretKey,
@@ -948,7 +949,7 @@ describe('composed CLI managed Action origination', () => {
             dispatchedRoot = dispatch;
             if ('authentication' in dispatch.principal) rootAuthentications.push(dispatch.principal.authentication.kind);
             rootAuthorities.push(dispatch.principal.authority);
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentMachineId: selected.controller.machineId, currentInstallationId: selected.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
                 prepareRequesterAccountContext: request => prepareRequester(request.authorization, request.signal),
@@ -969,7 +970,7 @@ describe('composed CLI managed Action origination', () => {
         const daemon = createDaemonControlApp({ getChildren: () => [], machineId: selected.controller.machineId,
             controlToken: 'native-test-control', stopSession: async () => false,
             spawnSession: async () => { throw new Error('No native-control process spawn'); }, requestShutdown: () => {}, onHappySessionWebhook: () => {},
-            externalActionApi: { currentServerId: homeId, currentAccountId: selected.account.id, executor: receiver, resolveTarget,
+            externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: homeId, currentAccountId: selected.account.id, executor: receiver, resolveTarget,
                 resolveInstallationId: () => selected.controller.installationId,
                 resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: selected.controller.machineId }),
                 verifyPat: async () => { throw new Error('No PAT'); },
@@ -1363,7 +1364,7 @@ describe('composed CLI managed Action origination', () => {
         const instance = await app(async request => {
             try {
                 const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-                const result = await executeExternalAction({ ...admitted, executor: receiver,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...admitted, executor: receiver,
                     currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                     currentInstallationId: selected.controller.installationId,
                     currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -2092,7 +2093,7 @@ describe('composed CLI managed Action origination', () => {
         });
         const receiver = createReceiver();
         const instance = await app(async request => {
-            const result = await executeExternalAction({ ...ExternalActionDaemonDispatchRequestSchema.parse(request.callParams), executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...ExternalActionDaemonDispatchRequestSchema.parse(request.callParams), executor: receiver,
                 currentAccountId: owner.account.id, currentMachineId: owner.controller.machineId, currentInstallationId: owner.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: owner.keys.secretKey,
                 verifyExecutionAuthorization: async ({ authorization }) => await verifyCurrentExternalActionPrincipal(authorization.binding) !== null,
@@ -2834,7 +2835,7 @@ describe('composed CLI managed Action origination', () => {
                 expect(unrelated.statusCode).toBe(401);
                 expect(unrelated.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
             }
-            const result = await executeExternalAction({ ...admitted, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...admitted, executor: receiver,
                 currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                 currentInstallationId: selected.controller.installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3214,7 +3215,7 @@ describe('composed CLI managed Action origination', () => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             expect(dispatch.executionAuthorization?.binding).toMatchObject({ accountId: requester.account.id,
                 custodianAccountId: selected.account.id });
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                 currentInstallationId: selected.controller.installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3341,7 +3342,8 @@ describe('composed CLI managed Action origination', () => {
         } finally { restoreHttp(); resetActiveAccountSettingsSnapshotForTests(); await instance.close(); }
     });
 
-    it('releases the delegated preset slot when a member deletes canceled uncertain Devcontainer creation through native reconciliation', async () => {
+    it.each(['canceled', 'in-flight'] as const)(
+        'releases the delegated preset slot when a member deletes %s uncertain Devcontainer creation through native reconciliation', async state => {
         const selected = await fixture(true);
         const requester = await fixture(true);
         const manifest = normalizePluginManifestV2(DEVCONTAINER_PLUGIN.manifest);
@@ -3378,13 +3380,22 @@ describe('composed CLI managed Action origination', () => {
             selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller: selected.controller,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const acquire = (requestId: string) => admitPresetThroughHttp(selected, requester, acquireInput, requestId);
-        const admitted = await acquire(crypto.randomUUID());
-        // The reported failure retains no native identity after uncertain acquisition/cancel.
-        await db.managedMachine.update({ where: { id: admitted.machine.id }, data: {
-            creationState: 'canceled', allocation: 'may-exist', desired: 'delete', desiredWhen: 'now',
-        } });
-        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } }))
-            .toMatchObject({ creationState: 'canceled', allocation: 'may-exist', resource: null, nativeOperationRef: null });
+        const requestId = crypto.randomUUID();
+        const admitted = await acquire(requestId);
+        const row = () => db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+        if (state === 'canceled') {
+            // Recover an existing canceled acquisition whose native reply was lost.
+            await db.managedMachine.update({ where: { id: admitted.machine.id }, data: {
+                creationState: 'canceled', allocation: 'may-exist', desired: 'delete', desiredWhen: 'now',
+            } });
+        } else {
+            const submission = await submitManagedAcquire({ homeId, managedId: admitted.machine.id,
+                controller: selected.controller, expectedIntentRevision: admitted.machine.intentRevision, requestId });
+            expect(submission.submitted).toBe(true);
+        }
+        expect(await row()).toMatchObject({ creationState: state === 'canceled' ? 'canceled' : 'active',
+            desired: state === 'canceled' ? 'delete' : 'start', allocation: 'may-exist', enrolledMachineId: null,
+            resource: null, nativeOperationRef: null });
         await expect(acquire(crypto.randomUUID())).rejects.toMatchObject({ code: 'preset_limit_reached' });
         expect(await resolveMachineAccess({ actorAccountId: requester.account.id,
             machineId: selected.controller.machineId })).toBeNull();
@@ -3402,6 +3413,10 @@ describe('composed CLI managed Action origination', () => {
             actionHandlers.set(action.id, async () => { throw new Error('Client-only Action must not run on the controller'); });
         }
         const nativeRequests: string[][] = [];
+        const nativeId = 'a'.repeat(64);
+        let exists = state === 'in-flight';
+        let removalAllowed = false;
+        let rowAtNativeRead: Awaited<ReturnType<typeof row>> | undefined;
         const unavailableManaged = createUnavailableManagedServices();
         const managedServices = createManagedServicesOwner({ processSupervisorHost: createManagedServiceProcessSupervisorHost({}),
             resolveScope: seed => seed, dependencies: { ...unavailableManaged.dependencies, status: async id => ({
@@ -3417,11 +3432,28 @@ describe('composed CLI managed Action origination', () => {
                 const services = invocationServices(seed, binding);
                 // Only installed-tool discovery and process IO cross the native boundary.
                 return { ...services, exec: { ...services.exec, run: async request => {
-                    nativeRequests.push([...(request.args ?? [])]);
-                    expect(request.args).toEqual(['ps', '--all', '--no-trunc', '--filter',
-                        `label=happier.managed-machine=${admitted.machine.id}`, '--format', '{{.ID}}']);
-                    return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-                        stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
+                    const args = [...(request.args ?? [])];
+                    nativeRequests.push(args);
+                    let stdout = '';
+                    let exitCode = 0;
+                    if (args[0] === 'ps') {
+                        rowAtNativeRead ??= await row();
+                        expect([`label=happier.managed-machine=${admitted.machine.id}`, `id=${nativeId}`]).toContain(args[4]);
+                        expect(args).toEqual(['ps', '--all', '--no-trunc', '--filter', args[4], '--format', '{{.ID}}']);
+                        stdout = exists ? nativeId : '';
+                    } else if (args[0] === 'inspect') {
+                        expect(args).toEqual(['inspect', '--type', 'container', nativeId]);
+                        if (exists) stdout = JSON.stringify([{ Id: nativeId,
+                            Config: { Labels: { 'happier.managed-machine': admitted.machine.id } },
+                            State: { Running: false, Paused: false, Status: 'created' }, Mounts: [] }]);
+                        else exitCode = 1;
+                    } else {
+                        expect(args).toEqual(['rm', '--force', nativeId]);
+                        if (removalAllowed) exists = false;
+                        else exitCode = 1;
+                    }
+                    return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } },
+                        stdout: new TextEncoder().encode(stdout), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
                 } } };
             },
         });
@@ -3470,7 +3502,7 @@ describe('composed CLI managed Action origination', () => {
             cleanupAdmission = { machineAdmission: request.machineAdmission };
             expect(cleanupAdmission.machineAdmission).toMatchObject({ actorAccountId: requester.account.id,
                 custodianAccountId: selected.account.id, machineId: selected.controller.machineId });
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                 currentInstallationId: selected.controller.installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3489,28 +3521,51 @@ describe('composed CLI managed Action origination', () => {
         }, []);
         const restoreHttp = installAxiosFastifyAdapter({ app: instance, origin: serverHttpBaseUrl });
         try {
-            const input = { homeId, managedId: admitted.machine.id, expectedRevision: admitted.machine.intentRevision,
-                intent: 'delete', when: 'now', reviewedDependencies: true };
-            const execution = await dispatchOriginalAccountAction({ actionId: 'machines.managed.delete', input,
+            const issueDelete = (expectedRevision: number) => dispatchOriginalAccountAction({ actionId: 'machines.managed.delete',
+                input: { homeId, managedId: admitted.machine.id, expectedRevision, intent: 'delete', when: 'now', reviewedDependencies: true },
                 requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: selected.controller.machineId },
                 credentials: { token: requester.token, credentialProvenance: 'stored_session', encryption: null },
                 serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, authority: 'present_user',
                 invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
                 onRequesterSessionCredentialDisclosure: async () => { throw new Error('Delete must not disclose member credentials'); },
             });
-            expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { managedId: admitted.machine.id } });
-            const listed = operations.store.list({ accountId: requester.account.id, machineId: selected.controller.machineId });
-            expect(listed.items, JSON.stringify(execution)).toHaveLength(1);
-            const operationId = listed.items[0]!.operationId;
-            const terminal = await operations.handlers.getV2({ operationId, waitForTerminal: true }, cleanupAdmission);
-            const cleaned = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+            const settleDelete = async (revision: number) => {
+                const execution = await issueDelete(revision);
+                expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { managedId: admitted.machine.id } });
+                if (!execution.ok) throw new Error('Expected accepted Delete');
+                const receipt = ManagedDeleteOutputV1Schema.parse(execution.result);
+                if (!('operation' in receipt) || !receipt.operation) throw new Error('Expected Delete operation receipt');
+                const { operationId } = receipt.operation;
+                const terminal = await operations.handlers.getV2({ operationId, waitForTerminal: true }, cleanupAdmission);
+                return { operationId, terminal };
+            };
+            const first = await settleDelete(admitted.machine.intentRevision);
+            expect(rowAtNativeRead).toMatchObject({ desired: 'delete', desiredWhen: 'now', enrolledMachineId: null });
+            expect(first.terminal).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
+            const unresolved = await row();
+            if (state === 'canceled') {
+                // An empty Docker inventory can precede a late container, so only confirmed cleanup frees the slot.
+                expect(unresolved).toMatchObject({ creationState: 'canceled', allocation: 'may-exist', nativeOperationRef: null });
+                expect(nativeRequests.filter(([command]) => command === 'rm')).toEqual([]);
+            } else {
+                expect(nativeRequests.filter(([command]) => command === 'rm')).toEqual([['rm', '--force', nativeId]]);
+                expect(exists).toBe(true);
+            }
+            await expect(acquire(crypto.randomUUID())).rejects.toMatchObject({ code: 'preset_limit_reached' });
+            exists = true;
+            removalAllowed = true;
+            const { operationId, terminal } = await settleDelete(unresolved.intentRevision);
+            expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', actionId: 'machines.managed.delete',
+                domainRef: { kind: 'managedMachine', id: admitted.machine.id } } });
+            const cleaned = await row();
+            expect(cleaned).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent', resource: null, nativeOperationRef: null });
+            if (state === 'canceled') expect(cleaned.creationState).toBe('canceled');
             const next = await acquire(crypto.randomUUID());
             expect(next.machine.id).not.toBe(admitted.machine.id);
             expect(next.machine.preset?.id).toBe(presetId);
-            expect(cleaned).toMatchObject({ creationState: 'canceled', allocation: 'confirmed-absent', resource: null, nativeOperationRef: null });
-            expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', actionId: 'machines.managed.delete',
-                domainRef: { kind: 'managedMachine', id: admitted.machine.id } } });
-            expect(nativeRequests).toHaveLength(1);
+            expect(exists).toBe(false);
+            expect(nativeRequests.filter(([command]) => command === 'rm')).toEqual(
+                Array.from({ length: state === 'in-flight' ? 2 : 1 }, () => ['rm', '--force', nativeId]));
             for (const actionId of ['action.operations.get', 'action.operations.list'] as const) {
                 const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
                 const readInput = { serverId: homeId, machineId: target.machineId,
@@ -3526,7 +3581,10 @@ describe('composed CLI managed Action origination', () => {
                 const readContext = { ...cleanupAdmission, callerInputAuthorization: authorization };
                 if (actionId === 'action.operations.get') expect(await operations.handlers.getV2({ operationId }, readContext))
                     .toMatchObject({ kind: 'found', operation: { operationId, state: 'succeeded' } });
-                else expect((await operations.handlers.listV2({}, readContext)).items.map(item => item.operationId)).toEqual([operationId]);
+                else {
+                    const listed = await operations.handlers.listV2({}, readContext);
+                    expect(listed.items.map(item => item.operationId).sort()).toEqual([first.operationId, operationId].sort());
+                }
             }
             expect(artifactWrites).toBe(0);
             expect(await resolveMachineAccess({ actorAccountId: requester.account.id,
@@ -3603,7 +3661,7 @@ describe('composed CLI managed Action origination', () => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             issuedAuthorization = dispatch.executionAuthorization;
             if (!issuedAuthorization) throw new Error('Missing Home authorization');
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentMachineId: selected.controller.machineId, currentInstallationId: selected.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
                 prepareRequesterAccountContext: request => prepareRequester(request.authorization),
@@ -3702,6 +3760,7 @@ describe('composed CLI managed Action origination', () => {
         });
         let receive: RpcHandler | undefined;
         registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+            receivingCustody: testAccountActionCustody,
             executor: receiver, machineId, resolveAccountId: async () => owner.account.id,
             resolveInstallationId: () => installationId, currentServerId: homeId, currentServerHttpBaseUrl: serverHttpBaseUrl,
             externalActionMachineRequestPrivateKey: owner.keys.secretKey, verifyExecutionAuthorization, resolveTarget,
@@ -3836,6 +3895,7 @@ describe('composed CLI managed Action origination', () => {
         });
         let receive: RpcHandler | undefined;
         registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+            receivingCustody: testAccountActionCustody,
             executor: receiver, machineId: selected.controller.machineId,
             resolveAccountId: async () => selected.account.id,
             resolveInstallationId: () => selected.controller.installationId,
@@ -3965,7 +4025,7 @@ describe('composed CLI managed Action origination', () => {
         });
         const instance = await app(async request => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentMachineId: selected.controller.machineId, currentInstallationId: selected.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
                 prepareRequesterAccountContext: request => prepareRequester(request.authorization, request.signal),

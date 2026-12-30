@@ -70,14 +70,15 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
     let current = state;
     const selected = binding.activeSpace;
     const enablementChanged = binding.spacesReady && state.spacesEnabled !== binding.spacesEnabled;
-    if (state.lifetime !== lifetime || binding.filterReady && !state.bound || enablementChanged || selected && (selected.id !== state.selectedSpaceId
-        || !sameStrictJsonValue(selected.filter, state.savedFilter))) {
+    const scopeChanged = state.lifetime !== lifetime || binding.selectedSpaceId !== state.selectedSpaceId;
+    if (scopeChanged || binding.filterReady && !state.bound || enablementChanged
+        || selected && !sameStrictJsonValue(selected.filter, state.savedFilter)) {
         const changedSpace = state.lifetime !== lifetime || enablementChanged || !state.bound || selected?.id !== state.selectedSpaceId;
         const savedFilter = selected?.filter ?? defaultFilter;
         current = { lifetime, savedFilter, selectedSpaceId: binding.selectedSpaceId, bound: binding.filterReady,
             spacesEnabled: binding.spacesEnabled,
             filters: changedSpace || sameStrictJsonValue(state.filters, state.savedFilter) ? savedFilter : state.filters,
-            searchQuery: changedSpace ? '' : state.searchQuery };
+            searchQuery: scopeChanged || (state.bound && enablementChanged) ? '' : state.searchQuery };
         if (!draft) setLocalState(current);
     }
     // A shared draft is rebased in render like a local one, and committed once for its other readers.

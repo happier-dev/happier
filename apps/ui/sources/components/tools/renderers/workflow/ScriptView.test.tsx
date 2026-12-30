@@ -11,6 +11,9 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
+import { createTranscriptFindModel } from '@/components/sessions/transcript/find/useTranscriptFind';
+
 const { ScriptView } = await import('./ScriptView');
 
 const SCRIPT_CODE =
@@ -167,6 +170,7 @@ describe('ScriptView', () => {
         metadata={null}
         messages={[child('c1', { id: 'toolu_child_1' })]}
         sessionId="s1"
+        serverId="home-b"
         messageId="m1"
         detailLevel="summary"
       />,
@@ -178,10 +182,53 @@ describe('ScriptView', () => {
     expect(pressable).toBeTruthy();
     await act(async () => { pressable!.props.onPress(); });
     expect(navigate).toHaveBeenCalledTimes(1);
-    const href = String(navigate.mock.calls[0]?.[0]);
-    expect(href).toContain('/session/s1/message/');
-    expect(href).toContain('jumpChildId=');
-    expect(href).toContain('toolu_child_1');
+    const href = new URL(String(navigate.mock.calls[0]?.[0]), 'https://app.test');
+    expect(decodeURIComponent(href.pathname)).toBe('/session/s1/message/tool:toolu_script_1');
+    expect(href.searchParams.get('serverId')).toBe('home-b');
+    expect(href.searchParams.get('jumpChildId')).toBe('tool:toolu_child_1');
+  });
+
+  it.each([
+    { detailLevel: 'summary', navigable: true },
+    { detailLevel: 'full', navigable: true },
+    { detailLevel: 'summary', navigable: false },
+  ] as const)('reveals the console with Find ($detailLevel, navigable: $navigable)', async ({ detailLevel, navigable }) => {
+    const navigate = navigable ? vi.fn() : null;
+    const tool = scriptTool();
+    const children = [child('c1', { id: 'toolu_child_1' })];
+    const message: ToolCallMessage = { kind: 'tool-call', id: 'm1', localId: null, createdAt: 10, tool, children };
+    const model = createTranscriptFindModel({
+      readCorpus: () => ({ messages: [message], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
+      loadPage: null,
+      jumpToTarget: async () => ({ status: 'not-found', reason: 'unsupported' }),
+      reveal: async () => {},
+    });
+    const screen = await renderWithSessionTranscriptSource(
+      <TranscriptFindProvider store={model.rowStore}>
+        <ScriptView tool={tool} messages={children} metadata={null} sessionId="s1"
+          serverId="home-b" messageId={message.id} detailLevel={detailLevel} />
+      </TranscriptFindProvider>,
+      createTestSessionTranscriptSource({ navigate }),
+    );
+    try {
+      await act(async () => { model.setQuery('Checked 4 pull requests'); await model.settled(); });
+      expect(screen.getTextContent()).toContain('Checked 4 pull requests');
+      const rail = screen.findByTestId('script-view-calls');
+      const pressable = rail?.findAll((node) => typeof node.props.onPress === 'function')[0];
+      if (!navigate) {
+        expect(pressable).toBeUndefined();
+        return;
+      }
+      expect(pressable).toBeDefined();
+      await act(async () => { pressable!.props.onPress(); });
+      const href = new URL(String(navigate.mock.calls[0]?.[0]), 'https://app.test');
+      expect(decodeURIComponent(href.pathname)).toBe('/session/s1/message/tool:toolu_script_1');
+      expect(href.searchParams.get('serverId')).toBe('home-b');
+      expect(href.searchParams.get('jumpChildId')).toBe('tool:toolu_child_1');
+    } finally {
+      await screen.unmount();
+      model.dispose();
+    }
   });
 
   it('keeps a refused inner call’s typed cause in words', async () => {

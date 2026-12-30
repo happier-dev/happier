@@ -18,6 +18,7 @@ import {
     AccountSettingsStorageUnavailableResponseSchema,
     resolveAccountSettingsStorageUnavailableRouteError,
 } from "./accountSettingsStorageUnavailableRouteError";
+import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
@@ -110,6 +111,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 etag,
             );
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             return reply.code(500).send({ error: 'Failed to get account settings' });
         }
     });
@@ -207,6 +209,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 version: result.version,
             }));
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             log({ module: 'api', level: 'error' }, `Failed to update account settings: ${error}`);
             return reply.code(500).send({
                 success: false,
@@ -276,6 +279,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 etag,
             );
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {
                 return reply.code(storageUnavailable.statusCode).send(storageUnavailable.body);
@@ -327,6 +331,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 accountId: userId,
                 authenticatedTokenEpoch: request.authTokenEpoch,
                 expectedVersion,
+                homeEnv: requestHomeEnv,
                 ...(expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision }),
                 next: {
                     kind: "v2",
@@ -367,6 +372,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             if (result.status !== "success") return reply.code(500).send({ error: "internal" });
             return reply.send(recordAssembledResponse(AccountSettingsV2UpdateResponseSchema, { success: true, version: result.version }));
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {
                 return reply.code(storageUnavailable.statusCode).send(storageUnavailable.body);

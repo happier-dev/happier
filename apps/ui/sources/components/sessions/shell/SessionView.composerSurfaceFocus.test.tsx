@@ -76,11 +76,13 @@ vi.mock('@/modal', async () => {
       },
     }).module;
 });
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
       router: { push: vi.fn(), back: vi.fn() },
       pathname: '/',
+      params: () => routeParams.value,
     }).module;
 });
 
@@ -210,9 +212,6 @@ vi.mock('@/sync/domains/session/control/submitMode', async (importOriginal) => (
 vi.mock('@/sync/domains/session/control/localControlSwitch', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/session/control/localControlSwitch')>(),
   shouldRenderChatTimelineForSession: () => true,
-}));
-vi.mock('@/sync/domains/automations/automationSessionLink', () => ({
-  countEnabledAutomationDefinitionsLinkedToSession: () => 0,
 }));
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/hooks/session/useDraft');
@@ -401,6 +400,26 @@ describe('SessionView composer surface focus', () => {
       featureEnabledState['browser.context'] = oldContext;
       featureEnabledState['attachments.uploads'] = oldUploads;
       attachmentsTransferAvailableState.value = oldTransfer;
+    }
+  });
+
+  it('hands a sign-in return to the focused composer and clears the route once', async () => {
+    const router = await import('expo-router');
+    routeParams.value = { id: 's1', capabilities: 'open' };
+    const screen = await renderSessionSurface({ surfaceFocused: false });
+    try {
+      const currentRequest = () => screen.tree.findByType('AgentInput' as never).props.openActionChipRequest;
+      expect(currentRequest()).toBeNull();
+      await screen.update(surfaceElement({ surfaceFocused: true }));
+      const request = currentRequest();
+      expect(request).toMatchObject({ chipKey: 'session-capabilities' });
+      expect(router.router.setParams).toHaveBeenCalledExactlyOnceWith({ capabilities: undefined });
+      await screen.update(surfaceElement({ surfaceFocused: false }));
+      await screen.update(surfaceElement({ surfaceFocused: true }));
+      expect(currentRequest()).toBe(request);
+    } finally {
+      await screen.unmount();
+      routeParams.value = {};
     }
   });
 

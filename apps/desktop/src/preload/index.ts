@@ -19,6 +19,7 @@ import type {
     InvokeChannel,
     RawInvokeBodyArg,
 } from '../shared/bridge';
+import type { BridgeInvokeResult } from '../main/index';
 import type { DesktopRuntimeConfig } from '../main/renderer/runtimeConfig';
 
 const INVOKE_CHANNEL: InvokeChannel = 'happier-desktop:invoke';
@@ -37,22 +38,22 @@ let nextCallbackId = 1;
 
 async function invoke(command: string, args?: unknown): Promise<unknown> {
     const commandName = String(command);
+    let commandArgs: Record<string, unknown> = {};
     if (ArrayBuffer.isView(args)) {
         if (commandName !== HTTP_FETCH_COMMAND) {
             throw new TypeError('Only desktop HTTP fetch accepts raw invoke frames');
         }
-        return ipcRenderer.invoke(INVOKE_CHANNEL, {
-            command: commandName,
-            args: { [RAW_INVOKE_BODY_ARG]: new Uint8Array(args.buffer, args.byteOffset, args.byteLength) },
-        });
+        commandArgs = { [RAW_INVOKE_BODY_ARG]: new Uint8Array(args.buffer, args.byteOffset, args.byteLength) };
+    } else if (args && typeof args === 'object' && !Array.isArray(args)) {
+        commandArgs = args as Record<string, unknown>;
     }
 
-    return ipcRenderer.invoke(INVOKE_CHANNEL, {
+    const result: BridgeInvokeResult = await ipcRenderer.invoke(INVOKE_CHANNEL, {
         command: commandName,
-        args: args && typeof args === 'object' && !Array.isArray(args)
-            ? (args as Record<string, unknown>)
-            : {},
+        args: commandArgs,
     });
+    if (!result.ok) throw new Error(result.message);
+    return result.value;
 }
 
 /**

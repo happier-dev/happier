@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
     createMachineFixture,
@@ -17,6 +17,8 @@ import { SESSION_DETAILS_SCM_REVIEW_TAB_KEY } from '@/components/sessions/panes/
 import { storage } from '@/sync/domains/state/storage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal),
@@ -115,6 +117,10 @@ describe('W30-N pane & SCM subscription isolation cost contracts', () => {
         const sessionId = 's-viewer';
         const serverId = 'srv-w30n';
         seedSession(sessionId, serverId);
+        // The viewer offers the Browser only when the Session's own Home has it.
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } }) } });
+        onTestFinished(() => deleteServerFeaturesSnapshot({ serverId }));
         const scopeId = createSessionPaneScopeId(sessionId, serverId);
         const harness = createPaneDispatchHarness();
         let controller: SessionViewerController | null = null;
@@ -146,7 +152,7 @@ describe('W30-N pane & SCM subscription isolation cost contracts', () => {
         wrapperCommits = 0;
         const paneMutations: Array<Parameters<typeof harness.dispatch>[0]> = [
             { type: 'openRight', scopeId, tabId: 'git' },
-            { type: 'openDetailsTab', scopeId, tab: createWorkspaceFileDetailsTab('src/a.ts') },
+            { type: 'openDetailsTab', scopeId, openAs: 'pinned', tab: createWorkspaceFileDetailsTab('src/a.ts') },
             { type: 'patchDetailsTabState', scopeId, tabKey: 'file:src/a.ts', patch: { scrollTop: 90 } },
             { type: 'openBottom', scopeId, tabId: 'terminal' },
             { type: 'setMainTab', scopeId, tabId: 'chat' },
@@ -182,6 +188,7 @@ describe('W30-N pane & SCM subscription isolation cost contracts', () => {
         const lifetime: ServerAccountScopeLifetime = {
             scope: { serverId: 'srv-w30n', accountId: 'acct-1' },
             isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
         };
         let renders = 0;
         const openers: Array<ReturnType<typeof useServicesOpenInBrowser>> = [];
@@ -218,7 +225,7 @@ describe('W30-N pane & SCM subscription isolation cost contracts', () => {
 
         const actions: Array<Parameters<typeof harness.dispatch>[0]> = [
             { type: 'openRight', scopeId, tabId: 'files' },
-            { type: 'openDetailsTab', scopeId, tab: createWorkspaceFileDetailsTab('src/b.ts') },
+            { type: 'openDetailsTab', scopeId, openAs: 'pinned', tab: createWorkspaceFileDetailsTab('src/b.ts') },
             { type: 'patchDetailsTabState', scopeId, tabKey: 'file:src/b.ts', patch: { line: 42 } },
             { type: 'openBottom', scopeId, tabId: 'terminal' },
             { type: 'setMainTab', scopeId, tabId: 'work' },
@@ -286,7 +293,7 @@ describe('W30-N pane & SCM subscription isolation cost contracts', () => {
 
         const actions: Array<Parameters<typeof harness.dispatch>[0]> = [
             { type: 'openRight', scopeId, tabId: 'git' },
-            { type: 'openDetailsTab', scopeId, tab: createWorkspaceFileDetailsTab('src/c.ts') },
+            { type: 'openDetailsTab', scopeId, openAs: 'pinned', tab: createWorkspaceFileDetailsTab('src/c.ts') },
             { type: 'patchDetailsTabState', scopeId, tabKey: 'file:src/c.ts', patch: { scrollTop: 50 } },
             { type: 'openBottom', scopeId, tabId: 'terminal' },
             { type: 'setMainTab', scopeId, tabId: 'chat' },
@@ -318,7 +325,6 @@ describe('W30-N pane & SCM subscription isolation cost contracts', () => {
                         sessionId={sessionId}
                         serverId={serverId}
                         scopeId={scopeId}
-                        onClose={() => {}}
                     />
                 </React.Profiler>
             </AppPaneProvider>,

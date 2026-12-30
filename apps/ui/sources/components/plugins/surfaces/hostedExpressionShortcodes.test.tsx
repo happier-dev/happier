@@ -63,7 +63,7 @@ it.each(['emoji', 'sticker'] as const)('uses the cold inventory to post a Studio
             api.handleRequest({ version: 1, method, requestId: String(++sequence), surface, payload },
                 { activeHostedWebUi: true, signal });
         const expressionHost: Pick<PluginUiHostApi, 'suggestExpressions' | 'resolveExpression' | 'version'> = {
-            version: () => ({ apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, wireVersion: 1, methods: api.installedMethods }),
+            version: () => ({ apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, wireVersion: 1, methods: api.installedMethods.filter((method) => method !== 'proposeAnswer') }),
             suggestExpressions: async (payload, options) => PluginUiSuggestExpressionsResultV1Schema.parse(
                 await request('suggestExpressions', payload, options?.signal)),
             resolveExpression: async (payload, options) => PluginUiResolveExpressionResultV1Schema.parse(

@@ -13,6 +13,7 @@ import { createJsonlRequestCorrelator } from '@/plugins/runtime/jsonlRequestCorr
 
 import { attachJsonlLineReader } from '@/agent/runtime/jsonl/attachJsonlLineReader';
 import { logger } from '@/ui/logger';
+import { stringifyWellFormedJson } from '@/utils/text';
 
 import {
     PluginExecClientError,
@@ -43,6 +44,7 @@ export type CreateJsonRpcProcessClientParams = Readonly<{
     hooks?: ExecClientHooksV1['jsonRpc'];
     readStderrPreview?: () => string;
     onFailure?: (error: Error) => void;
+    onStdoutEnd?: (close: () => void) => void;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
     /**
      * A held Agent's adopt contract (`sessionHolderAdoption.ts`): every frame
@@ -192,6 +194,8 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
     const maxFrameBytes = params.maxFrameBytes;
     let nextId = 1;
     let disposedError: Error | null = null;
+    let pendingIncomingMessages = 0;
+    let stdoutEnded = false;
     let detachLineReader: () => void = () => undefined;
     let writeWebSocketFrame: ((frame: string) => Promise<void>) | undefined;
 
@@ -207,7 +211,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         return preview && preview.length > 0 ? preview : undefined;
     }
 
-    async function writeJson(message: JsonRpcObject): Promise<boolean> {
+    async function writeJson(message: JsonRpcObject, onTransportWrite?: () => void): Promise<boolean> {
         if (disposedError) {
             throw disposedError;
         }
@@ -217,13 +221,13 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         try {
             // Notifications have no request correlator. Their writes must also
             // settle when the owning transport ends before an OS callback.
-            return await Promise.race([writeJsonToTransport(message), stopped]);
+            return await Promise.race([writeJsonToTransport(message, onTransportWrite), stopped]);
         } finally {
             pendingWrites.delete(rejectWrite);
         }
     }
 
-    async function writeJsonToTransport(message: JsonRpcObject): Promise<boolean> {
+    async function writeJsonToTransport(message: JsonRpcObject, onTransportWrite?: () => void): Promise<boolean> {
         const nextMessage = await applyJsonRpcMessageHook(message, 'outgoing');
         if (disposedError) {
             throw disposedError;
@@ -237,10 +241,11 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         }
         // Answered by the held handshake; the answer arrives as an incoming frame.
         if (!wireMessage) return true;
-        const encoded = JSON.stringify(wireMessage);
+        const encoded = stringifyWellFormedJson(wireMessage);
         if (maxFrameBytes !== undefined && Buffer.byteLength(encoded, 'utf8') > maxFrameBytes) {
             throw createFrameSizeError(maxFrameBytes, readStderrPreview());
         }
+        onTransportWrite?.();
         if (writeWebSocketFrame) {
             await writeWebSocketFrame(encoded);
             return true;
@@ -299,6 +304,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             });
             return;
         }
+        let resultWritten = false;
         try {
             const result = await handler(message.params, { method, requestId: String(id) });
             if (result === undefined) {
@@ -307,8 +313,10 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
                     `JSON-RPC request handler for ${method} returned undefined`,
                 );
             }
-            await writeJson({ jsonrpc: '2.0', id, result });
+            await writeJson({ jsonrpc: '2.0', id, result }, () => { resultWritten = true; });
         } catch (error) {
+            // A result the connection already took is the one reply; its failed write ends the client.
+            if (resultWritten) throw error;
             await writeJson({ jsonrpc: '2.0', id, error: toErrorObject(error) });
         }
     }
@@ -426,6 +434,31 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         failClient(error);
     }
 
+    function closeAfterStdoutEnd(): void {
+        if (!stdoutEnded || pendingIncomingMessages !== 0 || disposedError) return;
+        const close = () => failClient(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'JSON-RPC stdout is closed'));
+        if (params.onStdoutEnd) params.onStdoutEnd(close);
+        else close();
+    }
+
+    function onStdoutEnd(): void {
+        stdoutEnded = true;
+        closeAfterStdoutEnd();
+    }
+
+    async function dispatchIncomingMessage(message: unknown): Promise<void> {
+        pendingIncomingMessages += 1;
+        try {
+            await handleMessage(message);
+        } catch (error) {
+            failClient(createPluginExecClientProtocolError('JSON-RPC message hook failed', error, readStderrPreview()));
+        } finally {
+            // A complete reply can still be in its incoming hook when stdout closes.
+            pendingIncomingMessages -= 1;
+            closeAfterStdoutEnd();
+        }
+    }
+
     function dispatchFrame(message: unknown, encodedFrame?: string): void {
         if (isObject(message)
             && readId(message.id) === null
@@ -440,9 +473,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             notificationDispatchQueue.enqueue(frameBytes, () => handleMessage(message));
             return;
         }
-        void handleMessage(message).catch((error) => {
-            failClient(createPluginExecClientProtocolError('JSON-RPC message hook failed', error, readStderrPreview()));
-        });
+        void dispatchIncomingMessage(message);
     }
 
     const adoption = params.sessionHolderAdoption?.((message) => {
@@ -491,6 +522,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             handleLine(Buffer.from(frame).toString(params.encoding ?? 'utf8'));
         }, {
             maxFrameBytes,
+            onEnd: onStdoutEnd,
             onError: (error) => {
                 failClient(createPluginExecClientProtocolError('JSON-RPC content-length reader failed', error, readStderrPreview()));
             },
@@ -501,6 +533,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         : attachJsonlLineReader(params.stdout, handleLine, {
             encoding: params.encoding,
             maxLineBytes: maxFrameBytes,
+            onEnd: onStdoutEnd,
             onOversizedLine: rejectOversizedFrame,
             onError: (error) => {
                 failClient(createPluginExecClientProtocolError('JSON-RPC LF reader failed', error, readStderrPreview()));

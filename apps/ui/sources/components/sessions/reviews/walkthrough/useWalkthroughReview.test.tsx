@@ -489,7 +489,7 @@ describe('a walkthrough reads findings before declaring a review complete', () =
                 producer: { ...params.producer, reviewedRuns: [{ ...params.producer.reviewedRuns[0],
                     reviewedFingerprint: 'saved-fingerprint', commentIds, materialization: { kind: 'complete' } }] },
             } });
-        const key = loadSavedScmDiffSummaryResult({ sessionId: params.host.sessionId, scope, result });
+        const key = loadSavedScmDiffSummaryResult({ cwd: '/repo', sessionId: params.host.sessionId, scope, result });
         const saved = key ? getScmDiffSummaryState().entriesByKey[key]?.latestOutput : null;
         if (!saved?.success) throw new Error('Saved review was not restored');
         boundary.read = async () => ({ ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
@@ -538,6 +538,26 @@ describe('a walkthrough reads findings before declaring a review complete', () =
         expect(hook.getCurrent()?.overlay.summary).toMatchObject({ state: reviewOutcome === 'complete' ? 'complete' : 'partial',
             runningEngines: 0, finishedEngines: reviewOutcome === 'complete' ? 1 : 0 });
         expect(hook.getCurrent()?.reviewedAtMs).toBe(2);
+    });
+
+    it('offers retry only for a reviewer refused before creating a Run', async () => {
+        boundary.read = async () => response(true);
+        const onRetryReviewEngines = vi.fn();
+        const producer = { ...params.producer, launchFailures: [{ engineId: 'claude',
+            error: 'Reviewer unavailable', errorCode: 'target_unavailable' }] };
+        function Review() {
+            const review = useWalkthroughReview({ ...params, producer });
+            const presentation = useSessionWalkthroughReviewPresentation({ review, phase: 'complete', phone: true,
+                scope, sessionId: params.host.sessionId, onRetryReviewEngines });
+            return <>{presentation?.slots.notice}{presentation?.slots.afterStops}</>;
+        }
+        const screen = await renderScreen(<AppPaneProvider><Review /></AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('walkthrough-finding-triage:finding:accept')).not.toBeNull());
+            expect(screen.findByTestId('walkthrough-notice-partial-review')).not.toBeNull();
+            await screen.pressByTestIdAsync('walkthrough-retry-review-engine');
+            expect(onRetryReviewEngines).toHaveBeenCalledWith(['claude']);
+        } finally { await screen.unmount(); }
     });
 
     it('shows a recorded failed findings turn as partial even though its retained Run stays running', async () => {

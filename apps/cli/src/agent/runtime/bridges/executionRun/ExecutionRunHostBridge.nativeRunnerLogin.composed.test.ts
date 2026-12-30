@@ -22,6 +22,10 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { reloadConfiguration } from '@/configuration';
@@ -116,6 +120,7 @@ async function createSavedProviderSnapshot(
 }
 
 it.each([
+  { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'codex', login: 'imported Review new round' },
   { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'codex', login: 'explicit Machine' },
   { engineId: 'roborev', plugin: ROBOREV_PLUGIN, runner: 'claude', login: 'explicit Machine' },
   { engineId: 'clawpatch', plugin: CLAWPATCH_PLUGIN, runner: 'codex', login: 'explicit Machine' },
@@ -157,7 +162,8 @@ it.each([
   }
   vi.stubEnv(resolveAgentCliOverrideEnvKey(runner), usesManagedCodex ? undefined : knownRunnerPath);
   const nativeReview = structuredClone(selectedNativeReview);
-  nativeReview.structured_output.findings = [];
+  const startsFromImport = login === 'imported Review new round';
+  if (!startsFromImport) nativeReview.structured_output.findings = [];
   // Physical external executables replace vendors, preserving the real Exec
   // resolver, spawn, environment inheritance and finite lifecycle beneath the host.
   await writeFile(scriptPath, `const fs = require('node:fs');
@@ -201,7 +207,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
 } else {
   const state = args[args.indexOf('--state-dir') + 1];
   if (args[0] === 'init') { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'project.json'), '{}'); output({ initialized: true }); }
-  else if (args[0] === 'map') { fs.mkdirSync(path.join(state, 'features'), { recursive: true }); fs.writeFileSync(path.join(state, 'features', 'slice.json'), JSON.stringify({ schemaVersion: 1, featureId: 'slice', status: 'reviewed' })); output({ features: 1 }); }
+  else if (args[0] === 'map') { fs.mkdirSync(path.join(state, 'features'), { recursive: true }); fs.writeFileSync(path.join(state, 'features', 'slice.json'), JSON.stringify({ schemaVersion: 1, featureId: 'slice', status: 'pending', analysisHistory: [] })); output({ features: 1 }); }
   else if (args[0] === 'review') { fs.mkdirSync(path.join(state, 'runs'), { recursive: true }); fs.writeFileSync(path.join(state, 'runs', 'native-login.json'), JSON.stringify({ schemaVersion: 1, runId: 'native-login', status: 'completed', claimedFeatureIds: ['slice'], findingIds: [], errors: [] })); output({ run: 'native-login', reviewed: 1, findings: 0 }); }
   else process.exitCode = 23;
 }
@@ -307,10 +313,29 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       setActiveAccountSettingsSnapshot(providerSnapshot);
       onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
     }
+    const reviewRecords = createInMemoryReviewRecordPortV1();
+    const captured = startsFromImport ? await runWithScmAccountScope('fixture-account', () => captureScmComparison({
+      cwd: repository.rootPath, source: { kind: 'workingTree' },
+    })) : undefined;
+    const imported = captured ? await reviewRecords.start({
+      reviewId: 'imported-review', title: 'Imported Review', subjectKind: 'comparison', sourceKind: 'direct',
+      reviewerIds: ['reviewer-1'], comparisonId: captured.comparison.id, startedAt: 1,
+    }) : undefined;
+    const savedDocument = structuredClone(selectedNativeReview);
+    savedDocument.structured_output.findings[0]!.problem = 'A finding from the imported report.';
     bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: repository.rootPath,
       happyHomeDir: homeDirectory, machineId, runtimeAccountId: 'fixture-account', resolveAccountSettings: async () => ({}),
       ...(providerSnapshot ? { resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => providerSnapshot } : {}),
+      ...(imported ? { reviewComments: createReviewRunCommentService({
+        cwd: repository.rootPath, scope: { workspace: { machineId, path: repository.rootPath } },
+        reviewRecords, execute: async actionId => {
+          if (actionId === 'reviews.comments.list') return { items: [] };
+          throw new Error('Review comment service is outside this fixture');
+        },
+      }) } : {}),
       sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
+    const reviewerRole = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } });
+    if (!reviewerRole) throw new Error('Missing fixture Reviewer role');
     const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget, admittedAccountId: 'fixture-account',
       runnerAgentTarget: reviewer.runnerAgentTarget, modelSelection: reviewer.modelSelection,
       sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1({ updatedAt: 1,
@@ -320,9 +345,33 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       instructions: selection.instructions,
       profileId: `${identity.pluginId}/review`, profileSourceCustody: sourceCustody,
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
-      resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
-      intentInput: selection });
+      roleId: reviewerRole.roleId, resolvedRole: reviewerRole,
+      intentInput: imported && captured ? { ...selection, comparisonId: captured.comparison.id,
+        savedReviewDocument: JSON.stringify(savedDocument), reviewRound: imported.reviewRound,
+        reviewReviewerId: 'reviewer-1', reviewRoundSettlement: 'execution' } : selection });
     await bridge.waitForTerminal(started.runId);
+    if (imported && captured) {
+      expect(bridge.getStructuredMeta(started.runId)).toMatchObject({ kind: 'review_findings.v2',
+        payload: { findings: [{ title: 'A finding from the imported report.' }] } });
+      await writeFile(join(repository.rootPath, repository.trackedPath), 'the second round sees this change\n');
+      const action = await runWithScmAccountScope('fixture-account', () =>
+        bridge!.applyAction(started.runId, { actionId: 'review.new_round', input: {} }, { agentStartContext: {
+          initiator: 'user', caller: { kind: 'host' }, baseline: { machineId, directory: repository.rootPath },
+          ledSubtreeSessionIds: [], workDepthLimit: 0, roles: { [reviewerRole.roleId]: reviewerRole },
+          callerPermissionCeiling: 'read_only',
+        } }));
+      expect(action, JSON.stringify(action)).toMatchObject({ ok: true, result: { runId: expect.any(String),
+        comparisonId: expect.any(String), reviewRound: { roundOrdinal: 2 } } });
+      if (!action.ok || typeof action.result !== 'object' || action.result === null
+        || !('runId' in action.result) || typeof action.result.runId !== 'string') throw new Error('Missing new Run');
+      expect(action.result).not.toMatchObject({ comparisonId: captured.comparison.id });
+      await bridge.waitForTerminal(action.result.runId);
+      expect(bridge.getStructuredMeta(action.result.runId)).toMatchObject({ kind: 'review_findings.v2',
+        payload: { findings: [{ title: nativeReview.structured_output.findings[0]!.problem }] } });
+      const calls = (await readFile(callsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[] });
+      expect(calls.filter(call => call.args[0] === 'review')).toHaveLength(1);
+      return;
+    }
     const calls = (await readFile(callsPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
       args: string[]; guidance?: string; nestedRunner?: string; home: string; codexHome: string; claudeHome: string; codexLogin: string; claudeLogin: string; hasAmbientCredential: boolean;
     });

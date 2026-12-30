@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { isPluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
+import { isPluginDeclarativeDataNodeV1, PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS } from './declarativeDataV1.js';
 
 import {
   PluginDeclarativeNodeV2Schema,
@@ -18,7 +18,7 @@ export type PluginTranscriptPresentationNodeV1 = Exclude<
 >;
 
 export const PLUGIN_TRANSCRIPT_PRESENTATION_NODE_V1_KINDS = [
-  'metric', 'table', 'rows', 'chart',
+  ...PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS,
   'text',
   'markdown',
   'stack',

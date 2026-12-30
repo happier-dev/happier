@@ -3,6 +3,10 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
+import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import { Modal } from '@/modal';
+import type { ModalShowConfig } from '@/modal/types';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildDiffHunkTable } from '@/components/ui/code/diff/hunks/buildDiffHunkTable';
 import type { DiffViewerProps } from '@/components/ui/code/diff/diffViewerTypes';
@@ -15,6 +19,9 @@ import {
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }),
+);
 // Only Pierre's third-party DOM paint boundary is replaced. Its real host builds
 // the annotations and the real DiffViewer binds the canonical hunk slots.
 vi.mock('@pierre/diffs/react', async importOriginal => {
@@ -26,7 +33,8 @@ vi.mock('@pierre/diffs/react', async importOriginal => {
                 {props.renderAnnotation?.(annotation)}
             </React.Fragment>),
         ),
-        Virtualizer: ({ children }: React.PropsWithChildren) => <>{children}</>,
+        Virtualizer: ({ children, style }: React.PropsWithChildren<{ style?: React.CSSProperties }>) =>
+            React.createElement('pierre-scroll-viewport', { style }, children),
     };
 });
 
@@ -47,6 +55,29 @@ describe('editor Compare displayed-place choices', () => {
         standardCleanup();
         storage.setState(initialState, true);
         vi.unstubAllGlobals();
+    });
+
+    it('opens a bounded scrolling viewer for a long wrapped read-only comparison', async () => {
+        const shown: ModalShowConfig[] = [];
+        const unregister = Modal.registerProvider({
+            showModal: modal => { shown.push(modal); return 'comparison'; },
+            hideModal: () => {},
+            hideAllModals: () => {},
+            updateCustomModalProps: () => {},
+        });
+        try {
+            const lines = Array.from({ length: 150 }, (_, index) => `row ${index} ${'wide '.repeat(40)}`);
+            const changed = lines.map((line, index) => index % 20 === 0 ? `updated ${line}` : line);
+            showTextComparison({ oldText: lines.join('\n'), newText: [...changed, 'last change'].join('\n'),
+                filePath: 'manifest.json', subtitle: 'Compare' });
+            const config = shown[0];
+            if (config?.type !== 'custom') throw new Error('Expected the comparison modal');
+            const screen = await renderScreen(<config.component {...config.props} />);
+            expect(screen.findAllByType(VirtualizedList)).toHaveLength(1);
+            expect(screen.getTextContent()).toContain('last change');
+        } finally {
+            unregister();
+        }
     });
 
     it.each(['happier', 'pierre'] as const)('keeps every repeated-line place and its exact choice on %s', async renderer => {
@@ -74,6 +105,11 @@ describe('editor Compare displayed-place choices', () => {
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(web.findAllByType('pierre-file-diff')).toHaveLength(1);
         });
+        if (web) {
+            expect(web.findAllByType('pierre-scroll-viewport')[0]?.props.style.overflowY).toBe('auto');
+        } else {
+            expect(screen.findAllByType(VirtualizedList)).toHaveLength(1);
+        }
         for (const place of original.places) {
             expect(displayed.findHostByTestId(`file-editor-compare-place-${place.hunk.index}`)).not.toBeNull();
         }

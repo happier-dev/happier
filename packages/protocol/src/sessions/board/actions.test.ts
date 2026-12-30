@@ -27,9 +27,11 @@ import {
   SessionBoardMutationActionResultV1Schema,
   createSessionBoardFailureV1,
   createSessionBoardOutcomeUnknownFailureV1,
+  isSessionBoardActionInputCorrespondingV1,
   projectSessionBoardActionFailureV1,
   parseSessionBoardActionExecuteOutcomeV1,
   parseSessionBoardActionPortResultV1,
+  parseStoredSessionBoardActionFailureV1,
   projectSessionBoardAdapterFailureV1,
   projectSessionBoardGetResultV1,
 } from './actions.js';
@@ -321,6 +323,19 @@ describe('Session Board Action contracts', () => {
       ...getResult,
       items: [{ itemId: 'note', revision, title: 'Note', sourceKind: 'hostedHtml', item }],
     }).success).toBe(false);
+  });
+
+  it('keeps revision conflicts readable with or without details in live and stored results', () => {
+    const input = { itemId: 'note', expectedItemRevision: revision };
+    const conflict = createSessionBoardFailureV1('session_board_revision_conflict');
+    for (const read of [parseSessionBoardActionPortResultV1, parseStoredSessionBoardActionFailureV1]) {
+      for (const failure of [conflict, { ...conflict, details: { currentItemRevision: revision } }]) {
+        expect(read('session.board.item.remove', input, failure)).toEqual({ success: true, kind: 'failure', data: failure });
+      }
+      for (const details of [null, [], { currentItemRevision: 'invalid' }]) {
+        expect(read('session.board.item.remove', input, { ...conflict, details })).toEqual({ success: false });
+      }
+    }
   });
 
   it('validates and correlates every Board Action-port failure envelope', () => {
@@ -885,6 +900,28 @@ describe('Session Board Action contracts', () => {
     expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', copiedIntent, copiedFailure, binding))
       .toEqual({ success: true, kind: 'failure', data: copiedFailure });
     expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', intent, copiedFailure, binding).success).toBe(false);
+    const { item: copiedItem, ...copyRequest } = { ...copiedIntent, item: { ...copiedIntent.item, destination: 'board' as const } };
+    const copyMutation = { ...mutationRequest, itemContent: { t: 'plain', v: copiedItem } } as const;
+    const executorCopyFailure = createSessionBoardOutcomeUnknownFailureV1({
+      ...failure.details.recovery, intent: { ...copyRequest, item: copiedItem },
+      mutationRequest: copyMutation, requestBody: JSON.stringify(copyMutation),
+    });
+    expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', copyRequest, executorCopyFailure, binding))
+      .toEqual({ success: true, kind: 'failure', data: executorCopyFailure });
+    expect(parseSessionBoardActionPortResultV1('session.board.item.upsert', copyRequest, executorCopyFailure, binding).success)
+      .toBe(false);
+    expect(isSessionBoardActionInputCorrespondingV1('session.board.item.upsert', copyRequest, { ...copyRequest, item: copiedItem }))
+      .toBe(false);
+    for (const changed of [
+      { itemId: 'other' }, { sessionId: 'other-session' }, { expectedLayoutRevision: revision }, { destination: 'both' },
+      { placement: { ...copyRequest.placement, tabId: 'other' } },
+      { placement: { ...copyRequest.placement, tabTitle: 'Different title' } },
+      { placement: { ...copyRequest.placement, width: 'medium' } },
+      { placement: { ...copyRequest.placement, frameStyle: 'plain' } },
+    ]) {
+      expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', { ...copyRequest, ...changed }, executorCopyFailure, binding).success)
+        .toBe(false);
+    }
     for (const changedSource of [
       { ...copySource, serverId: 'other-home' }, { ...copySource, sessionId: 'other-source-session' },
       { ...copySource, itemId: 'other-source' }, { ...copySource, expectedItemRevision: 'ssr1.AAAACHN5c3JlY18yAAAAAg' },
@@ -892,6 +929,9 @@ describe('Session Board Action contracts', () => {
       expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', {
         ...copiedIntent, copySource: changedSource,
       }, copiedFailure, binding).success).toBe(false);
+      expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', {
+        ...copyRequest, copySource: changedSource,
+      }, executorCopyFailure, binding).success).toBe(false);
     }
     for (const changedRecovery of [
       { ...reviewedFailure.details.recovery, serverId: 'other-home' },
@@ -901,6 +941,50 @@ describe('Session Board Action contracts', () => {
       expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', intent, {
         ...reviewedFailure, details: { recovery: changedRecovery },
       }, binding).success).toBe(false);
+    }
+  });
+
+  it('accepts only the admitted default footprint when a widget copy omitted size', () => {
+    const copyRequest = {
+      sessionId: 'session-1', itemId: 'note', expectedItemRevision: null, destination: 'board',
+      copySource: { serverId: 'home-1', sessionId: 'source-session', itemId: 'source', expectedItemRevision: revision },
+      placement: { tabId: 'overview' },
+    } as const;
+    const widget = {
+      ...item, destination: 'board', source: { kind: 'widget', instance: { v: 1, id: 'note', bindings: {},
+        definition: { kind: 'inline', definition: {
+          v: 1, id: 'note', name: 'Widget', sizeDeclaration: { sizes: ['medium', 'full'], defaultSize: 'full' },
+          inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+          provenance: { source: { kind: 'authored' } }, body: item.source,
+        } },
+      } },
+    } as const;
+    const binding = { expectedServerId: 'home-1', expectedSessionId: 'session-1' };
+    for (const { width, height, matches } of [
+      { width: 'full', height: { mode: 'fixed', size: 'regular' }, matches: true },
+      { width: 'medium', height: { mode: 'fixed', size: 'regular' }, matches: false },
+      { width: 'wide', height: { mode: 'fixed', size: 'regular' }, matches: false },
+      { width: 'full', height: { mode: 'auto', fallback: 'regular' }, matches: false },
+    ] as const) {
+      const admittedItem = { ...widget, height };
+      const intent = { ...copyRequest, item: admittedItem, placement: { ...copyRequest.placement, width } };
+      const mutationRequest = SessionBoardMutationV1Schema.parse({
+        operation: 'upsert_item', itemId: 'note', expectedItemRevision: null,
+        itemContent: { t: 'plain', v: admittedItem },
+        placement: { expectedLayoutRevision: null, layoutContent: { t: 'plain', v: {
+          v: 1, tabs: [{ id: 'overview', title: '', items: [{ itemId: 'note', width }] }],
+        } } },
+      });
+      const failure = createSessionBoardOutcomeUnknownFailureV1({
+        actionId: 'session.board.item.upsert', serverId: 'home-1', sessionId: 'session-1',
+        mutationRequest, requestBody: JSON.stringify(mutationRequest), intent,
+      });
+      expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', copyRequest, failure, binding).success).toBe(matches);
+      if (width === 'medium') {
+        expect(parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', {
+          ...copyRequest, placement: { ...copyRequest.placement, width },
+        }, failure, binding).success).toBe(true);
+      }
     }
   });
 

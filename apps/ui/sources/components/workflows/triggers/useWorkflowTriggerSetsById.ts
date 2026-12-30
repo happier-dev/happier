@@ -40,22 +40,29 @@ const ACCOUNT_ALL = { scope: 'account_all' } as const;
 export function useHeldWorkflowTriggerSets(automationIds: readonly string[], lifetime: ServerAccountScopeLifetime | null | undefined,
     demanded = true): ReadonlyMap<string, WorkflowTriggerSetV1> {
     const idsKey = lifetime ? [...new Set(automationIds)].sort().join('\n') : '';
-    useWorkflowTriggerSets(idsKey && demanded ? ACCOUNT_ALL : null, lifetime ?? null, { demanded: Boolean(idsKey) && demanded });
-    const scope = React.useMemo<StorageSubscriptionScope>(() => idsKey
-        ? { profileScope: true, workflowTriggerSetsById: idsKey.split('\n') } : EMPTY_STORAGE_SCOPE, [idsKey]);
+    const ids = React.useMemo(() => idsKey ? idsKey.split('\n') : [], [idsKey]);
+    const { sets, focused } = useWorkflowTriggerSets(idsKey && demanded ? ACCOUNT_ALL : null, lifetime ?? null, { demanded: Boolean(idsKey) && demanded });
+    const scope = React.useMemo<StorageSubscriptionScope>(() => focused && ids.length > 0
+        ? { profileScope: true, workflowTriggerSetsById: ids } : EMPTY_STORAGE_SCOPE, [focused, ids]);
     const selector = React.useMemo(() => {
-        const ids = idsKey ? idsKey.split('\n') : [];
         let previous = NO_HELD_SETS;
         return (state: StorageState): ReadonlyMap<string, WorkflowTriggerSetV1> => {
-            if (ids.length === 0 || !lifetime || !state.profileScope || !areServerAccountScopesEqual(state.profileScope, lifetime.scope)) {
+            if (!focused || ids.length === 0 || !lifetime || !state.profileScope || !areServerAccountScopesEqual(state.profileScope, lifetime.scope)) {
                 return previous = NO_HELD_SETS;
             }
             const held = ids.flatMap(id => state.workflowTriggerSetsById[id] ? [[id, state.workflowTriggerSetsById[id]!] as const] : []);
             if (held.length === previous.size && held.every(([id, set]) => previous.get(id) === set)) return previous;
             return previous = held.length === 0 ? NO_HELD_SETS : new Map(held);
         };
-    }, [idsKey, lifetime]);
-    return useStorage(selector, scope);
+    }, [focused, ids, lifetime]);
+    const held = useStorage(selector, scope);
+    return React.useMemo(() => {
+        if (focused) return held;
+        if (sets.length === 0) return NO_HELD_SETS;
+        const requested = new Set(ids);
+        const addressed = new Map(sets.filter(set => requested.has(set.automationId)).map(set => [set.automationId, set]));
+        return addressed.size > 0 ? addressed : NO_HELD_SETS;
+    }, [focused, held, ids, sets]);
 }
 
 function createWorkflowLabelReads(lifetime: ServerAccountScopeLifetime) {

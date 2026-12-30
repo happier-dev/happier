@@ -20,11 +20,9 @@ export async function runVoiceProviderIdentityBackfill(params: Readonly<{
     const timeBudgetExpired = () => params.timeBudgetMs !== undefined && nowMs() - startedAt >= params.timeBudgetMs;
     let batches = 0;
     let conversationsProcessed = 0;
-    let leasesProcessed = 0;
-    const result = (stopReason: "zero" | "aborted" | "time_budget", remaining?: { conversations: number; leases: number }) => ({
-        stopReason, batches, conversationsProcessed, leasesProcessed,
+    const result = (stopReason: "zero" | "aborted" | "time_budget", remaining?: { conversations: number }) => ({
+        stopReason, batches, conversationsProcessed,
         remainingConversations: remaining?.conversations,
-        remainingLeases: remaining?.leases,
     });
     while (!params.signal?.aborted) {
         if (batches > 0 && timeBudgetExpired()) {
@@ -35,9 +33,8 @@ export async function runVoiceProviderIdentityBackfill(params: Readonly<{
         });
         batches += 1;
         conversationsProcessed += batch.conversationsUpdated;
-        leasesProcessed += batch.leasesUpdated;
         await params.onBatchCompleted?.(batch);
-        if (!batch.hasMore) return result("zero", { conversations: 0, leases: 0 });
+        if (!batch.hasMore) return result("zero", { conversations: 0 });
         try {
             if (params.batchDelayMs && !timeBudgetExpired()) {
                 await (params.wait ?? delay)(params.batchDelayMs, params.signal);
@@ -59,8 +56,8 @@ export async function verifyVoiceProviderIdentityBackfillZero(params: Readonly<{
     wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }>) {
     const first = await countVoiceProviderConversationIdentityBackfillRemaining();
-    if (first.conversations !== 0 || first.leases !== 0) return { stableZero: false, first, second: first };
+    if (first.conversations !== 0) return { stableZero: false, first, second: first };
     await (params.wait ?? delay)(params.stabilityMs, params.signal);
     const second = await countVoiceProviderConversationIdentityBackfillRemaining();
-    return { stableZero: second.conversations === 0 && second.leases === 0, first, second };
+    return { stableZero: second.conversations === 0, first, second };
 }

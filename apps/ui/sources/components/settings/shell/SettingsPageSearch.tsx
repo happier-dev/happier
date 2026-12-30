@@ -14,7 +14,7 @@ import { CollectionSearchToggle } from '@/components/ui/lists/collection/Collect
 import { PhoneMainScreenLine, useMainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { PhonePageBackLine } from '@/components/ui/layout/usePageBackControl';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
@@ -38,7 +38,6 @@ export const SettingsPageSearch = React.memo(function SettingsPageSearch(props: 
         value: search.query, onChangeText: search.setQuery, placeholder: searchPlaceholder, testID: 'settings-page-search',
     }), [search.query, search.setQuery, searchPlaceholder]));
     const phone = useDeviceType() === 'phone';
-    const phoneBack = usePhoneDestinationBack('settings:back');
     const inheritedBack = useNavigationBackControl();
     // The title row is fixed above the page body, the bottom of the page's header: the body's scroll shades its lower
     // edge (the pane header's shade), rather than rows sliding under it bare. A live query swaps the body for the
@@ -48,7 +47,7 @@ export const SettingsPageSearch = React.memo(function SettingsPageSearch(props: 
         <PaneHeaderScrollScope>
         <View style={styles.page}>
             <View style={styles.searchBand}>
-                <PhonePageBackLine control={phoneBack} page />
+                <PhonePageBackLine control={null} page />
                 {phone ? <PhoneMainScreenLine /> : null}
                 <NavigationBackChromeProvider control={phone ? null : inheritedBack}>
                     <SettingsPageHeader

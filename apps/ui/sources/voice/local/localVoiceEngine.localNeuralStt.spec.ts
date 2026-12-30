@@ -109,14 +109,14 @@ describe('local voice engine local neural STT (streaming)', () => {
     expect(getLocalVoiceState(), JSON.stringify({ beforeCapture,
       afterCapture: await readLocalVoiceMachinePrerequisites(),
     })).toMatchObject({
-      status: 'error',
+      status: 'idle',
       sessionId: 's-web-daemon',
-      error: 'daemon_streaming_stt_machine_unreachable',
+      error: 'machine_offline',
     });
     const { getVoiceAdapterRegistry } = await import('@/voice/session/voiceAdapterRegistry');
     const snapshot = getVoiceAdapterRegistry().get('local_conversation')?.getSnapshot();
     if (!snapshot) throw new Error('Missing Local Voice adapter');
-    expect(snapshot).toMatchObject({ errorCode: 'execution_machine_unavailable', errorRecoveryAction: 'select_execution_machine' });
+    expect(snapshot).toMatchObject({ errorMessage: 'machine_offline' });
     expect(resolveVoiceSurfaceState(snapshot)).toBe('error');
   });
 
@@ -315,6 +315,7 @@ describe('local voice engine local neural STT (streaming)', () => {
     expect(audioStreamStart).toHaveBeenCalledTimes(1);
 
     sherpaStreamingPushFrame.mockResolvedValueOnce({ text: 'hands free sherpa', isEndpoint: true });
+    sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: 'hands free sherpa' });
 
     emitAudioStreamEvent('audioFrame', {
       streamId: 'audio-stream-1',
@@ -422,6 +423,7 @@ describe('local voice engine local neural STT (streaming)', () => {
       expect(engine.getLocalVoiceState().status).toBe('recording');
       if (browser) expect(browser.micTrack.readyState).toBe('live');
       sherpaStreamingPushFrame.mockResolvedValueOnce({ text: 'explain the forecast', isEndpoint: true });
+      sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: 'explain the forecast' });
       emitAudioStreamEvent('audioFrame', {
         streamId: 'audio-stream-1', pcm16leBase64: 'AA==', sampleRate: 16000, channels: 1,
       });

@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { HAPPIER_FIELD_BOX_GEOMETRY } from '../form/fieldBoxMetrics.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 
 export type HappierPublicLinkCardProps = Readonly<{
   testID: string;
@@ -30,7 +31,10 @@ export type HappierPublicLinkCardProps = Readonly<{
   replacementNote: string;
   /** Under the options of a first link, where the replacement note stands for a new one. */
   unpublishedNote?: string;
-  colors: Readonly<{ border: string; inset: string; surface: string; text: string; secondary: string; success: string }>;
+  /** Inline, names the first link's setup ("No public link yet") over what the link grants. */
+  unpublishedTitle?: string;
+  colors: Readonly<{ border: string; inset: string; surface: string; text: string; secondary: string; success: string;
+    /** The quiet fill of an inline link's own blocks. */ tint?: string; /** That fill once the published copy fell behind. */ attention?: string }>;
   typography: Readonly<{ title: HappierPortableStyle; subtitle: HappierPortableStyle; emphasizedSubtitle: HappierPortableStyle; mono: HappierPortableStyle; /** The flow field label role, for every option's title (expiry, uses, consent, network). */ label: HappierPortableStyle }>;
   Text: ComponentType<Readonly<{ children?: ReactNode; style?: HappierStyleProp; testID?: string; numberOfLines?: number; selectable?: boolean }>>;
   linkMark: ReactNode;
@@ -59,6 +63,10 @@ export type HappierPublicLinkCardProps = Readonly<{
   /** Null when there is nothing to go back to (an inline Link tab's first setup). */
   cancelControl: ReactNode;
   submitControl: ReactNode;
+  /** Inline, how current the published copy is, with the action that brings it up to date. */
+  freshness?: Readonly<{ title?: string; detail?: string; attention?: boolean; mark?: ReactNode; action?: ReactNode; testID?: string }>;
+  /** Inline, what the people who open the link get, after its settings. */
+  guestView?: ReactNode;
   /** Settings of the issued link that change in place, under its actions. */
   publishedSettings?: ReactNode;
 }>;
@@ -67,6 +75,8 @@ export type HappierPublicLinkCardProps = Readonly<{
 export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
   const { Text, colors, typography } = props;
   const meta = [typography.subtitle, { color: colors.secondary }];
+  const inline = props.presentation === 'inline';
+  const { freshness } = props;
   // Every option's title is one flow field label, like the comment fields beside them.
   const optionTitle = [typography.label, { color: colors.text }];
   return (
@@ -82,15 +92,33 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
       {props.notices}
       {props.published && !props.configuring ? <>
         {props.shareUrl ? <View style={styles.urlRow}><View style={[styles.url, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          {inline ? props.linkMark : null}
           {props.urlLabel
             ? <Text testID="session-public-link-url" style={[typography.subtitle, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1}>{props.urlLabel}</Text>
             : <Text testID="session-public-link-url" style={[typography.mono, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1} selectable>{props.shareUrl}</Text>}
           {props.copyFeedback}
-        </View>{props.copyControl}</View> : <Text testID="session-public-link-hidden" style={meta}>{props.hiddenLabel}</Text>}
+        </View>{inline ? props.qrControl : null}{props.copyControl}</View> : <Text testID="session-public-link-hidden" style={meta}>{props.hiddenLabel}</Text>}
         <Text testID="session-public-link-detail" style={meta}>{props.detail}</Text>
         {props.qr ? <View style={styles.qr} testID="session-public-link-qr-code">{props.qr}</View> : null}
-        <View style={styles.actions}>{props.qrControl}{props.newControl}{props.linkControl}<View style={styles.grow} />{props.turnOffControl}</View>
-        {props.publishedSettings}
+        {inline ? <>
+          {freshness ? <View style={[styles.block, { backgroundColor: freshness.attention ? colors.attention : colors.tint }]}>
+            {freshness.mark ? <View style={styles.blockMark}>{freshness.mark}</View> : null}
+            <View style={styles.consentText}>
+              {freshness.title || freshness.detail ? <View testID={freshness.testID} style={styles.blockFacts}>
+                {freshness.title ? <Text style={[typography.title, { color: colors.text }]}>{freshness.title}</Text> : null}
+                {freshness.detail ? <Text style={meta}>{freshness.detail}</Text> : null}
+              </View> : null}
+              {freshness.action ? <View style={[styles.actions, freshness.title || freshness.detail ? styles.blockAction : null]}>{freshness.action}</View> : null}
+            </View>
+          </View> : null}
+          {props.publishedSettings}
+          {props.guestView}
+          <View style={styles.links}>{props.newControl}<View style={styles.grow} />{props.linkControl}</View>
+          <View style={styles.links}>{props.turnOffControl}</View>
+        </> : <>
+          <View style={styles.actions}>{props.qrControl}{props.newControl}{props.linkControl}<View style={styles.grow} />{props.turnOffControl}</View>
+          {props.publishedSettings}
+        </>}
       </> : null}
       {!props.published && !props.configuring && props.loaded && props.createControl ? <>
         <Text style={meta}>{props.description}</Text>
@@ -98,7 +126,13 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
       </> : null}
       {props.configuring ? <View style={styles.options} testID="session-public-link-options">
         {/* In a sheet the setup is the tab itself, so it opens on what a link grants. */}
-        {props.presentation === 'inline' && !props.published ? <Text style={meta}>{props.description}</Text> : null}
+        {inline && !props.published ? <View style={[styles.block, { backgroundColor: colors.tint }]}>
+          <View style={[styles.setupMark, { borderColor: colors.border, backgroundColor: colors.surface }]}>{props.linkMark}</View>
+          <View style={styles.consentText}>
+            {props.unpublishedTitle ? <Text style={[typography.title, { color: colors.text }]}>{props.unpublishedTitle}</Text> : null}
+            <Text style={meta}>{props.description}</Text>
+          </View>
+        </View> : null}
         <View style={styles.optionGroup}><Text style={optionTitle}>{props.expiresLabel}</Text>{props.expiryControl}</View>
         <View style={styles.optionGroup}><Text style={optionTitle}>{props.usesLabel}</Text>{props.usesControl}</View>
         <View style={styles.consent}>
@@ -118,7 +152,8 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
         {props.commentsControl}
         {props.published ? <Text style={meta}>{props.replacementNote}</Text>
           : props.unpublishedNote ? <Text style={meta}>{props.unpublishedNote}</Text> : null}
-        <View style={styles.actions}><View style={styles.grow} />{props.cancelControl}{props.submitControl}</View>
+        {props.cancelControl || props.submitControl
+          ? <View style={styles.actions}><View style={styles.grow} />{props.cancelControl}{props.submitControl}</View> : null}
       </View> : null}
     </View>
   );
@@ -137,6 +172,17 @@ const styles = StyleSheet.create({
   url: { flex: 1, minWidth: 0, minHeight: HAPPIER_FIELD_BOX_GEOMETRY.minHeightPx, paddingLeft: HAPPIER_PAGE_METRICS.rowInsetPx, paddingRight: 4, borderRadius: HAPPIER_FIELD_BOX_GEOMETRY.radiusPx, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx },
   actions: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.actionCompactGapPx, flexWrap: 'wrap' },
   grow: { flex: 1 },
+  links: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, flexWrap: 'wrap', marginTop: HAPPIER_PAGE_METRICS.rowCompactGapPx },
+  /** A tinted block of the inline link: its first setup, or how current the published copy is. */
+  block: { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_PAGE_METRICS.cardSectionGapPx,
+    padding: HAPPIER_PAGE_METRICS.groupSeparatorGapPx, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx },
+  // The mark sits on the block's first line.
+  blockMark: { height: HAPPIER_TYPE_SCALE.body.lineHeight, justifyContent: 'center' },
+  // The setup's mark is a small raised tile, as tall as the title and the first line beside it.
+  setupMark: { width: HAPPIER_FIELD_BOX_GEOMETRY.minHeightPx, height: HAPPIER_FIELD_BOX_GEOMETRY.minHeightPx, borderRadius: HAPPIER_FIELD_BOX_GEOMETRY.radiusPx,
+    borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  blockFacts: { gap: 2 },
+  blockAction: { marginTop: HAPPIER_PAGE_METRICS.rowCompactGapPx },
   qr: { alignItems: 'center', paddingVertical: 4 },
   options: { gap: HAPPIER_PAGE_METRICS.cardSectionGapPx },
   optionGroup: { gap: HAPPIER_PAGE_METRICS.rowCompactGapPx },

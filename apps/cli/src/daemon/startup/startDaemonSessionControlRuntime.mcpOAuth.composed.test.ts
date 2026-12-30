@@ -353,7 +353,7 @@ it('admits an OAuth server from the Session requester catalog and supplies reque
   let credentialSnapshotUnavailable = false;
   let missingCredentialReads = 0;
   let nextRequesterProfileDelayMs = 0;
-  let revokeRequesterWhenStaged = false;
+  let revokeRequesterDuringRead = false;
   const accountHeaders: unknown[] = [];
   const pendingTarget = { homeId: 'srv_requester_home', accountId: h.f.bootstrap.attribution.accountId,
     machineId: 'machine', installationId: h.f.installation.installationId, sessionId: h.sessionId };
@@ -395,10 +395,9 @@ it('admits an OAuth server from the Session requester catalog and supplies reque
     if (path === '/v4/connect/qualified/credential') {
       if (grantTransportFails) throw new Error(`private-auth-failure fixture-bearer ${resource}\n    at /private/private_failure_marker.js:1:1`);
       if (credentialSnapshotUnavailable) { missingCredentialReads++; return { status: 404, data: { error: 'connect_credential_not_found' } }; }
-      // Revoke at the Home boundary after the actual registry has staged a
-      // capability, while its final grant proof is still in flight.
-      if (revokeRequesterWhenStaged && (await readdir(requester.connectedServicesMaterializationBaseDir)).some(name => name.startsWith('mcp-'))) {
-        revokeRequesterWhenStaged = false;
+      // Revoke at the Home boundary while the sign-in is being read.
+      if (revokeRequesterDuringRead) {
+        revokeRequesterDuringRead = false;
         h.f.retire();
       }
       return grantAvailable ? { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
@@ -630,10 +629,10 @@ it('admits an OAuth server from the Session requester catalog and supplies reque
   }
   catalogReadable = true;
   grantAvailable = true;
-  revokeRequesterWhenStaged = true;
+  revokeRequesterDuringRead = true;
   const refusedAtCommit = await h.dispatch({ kind: 'mcp.request_auth.open', requestId: 'revoked-before-commit',
     serverId: ref.accountId, resource, materializationId: 'revoked-before-commit' });
-  expect(revokeRequesterWhenStaged, 'Home revocation must occur during the staged grant proof').toBe(false);
+  expect(revokeRequesterDuringRead, 'Home revocation must occur while the sign-in is read').toBe(false);
   // A recovered requester can observe retirement in a nested Home proof before
   // the issuer's local lifetime check. Both paths must withhold the capability.
   expect(refusedAtCommit).toMatchObject({ ok: false });

@@ -716,10 +716,12 @@ export function AzureThreadStatusControl({
   input,
   thread,
   onClose,
+  onStatusApplied,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   thread: AzureProjectedThreadRowV1;
   onClose: () => void;
+  onStatusApplied: (threadId: string, status: string) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const completeMutation = useTriagePostMutationCompletion();
@@ -737,6 +739,12 @@ export function AzureThreadStatusControl({
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
       setThreadStatusExecution(settled);
+      if (settled.status === 'success') {
+        const parsed = AzureThreadStatusResultV1Schema.safeParse(settled.result);
+        if (parsed.success && parsed.data.kind === 'applied') {
+          onStatusApplied(thread.id, parsed.data.status);
+        }
+      }
       void completeTriagePostMutationIfNeeded(completeMutation, settled, azureThreadWriteMayHaveChangedProviderStateV1);
     },
   };

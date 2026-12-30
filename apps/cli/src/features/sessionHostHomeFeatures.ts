@@ -5,12 +5,12 @@ import { normalizeBaseUrl } from '@/diagnostics/httpClient';
 
 import type { CliServerFeaturesSnapshot } from './serverFeaturesClient';
 
-/** Runtime gates, Session wire capabilities, and the portable Home identity are public. */
+/** Runtime gates, Session, Team and Live Activity capabilities, and the portable Home identity are public. */
 export function projectSessionHostHomeFeatures(snapshot: CliServerFeaturesSnapshot | undefined): FeaturesResponse | null {
   if (snapshot?.status !== 'ready') return null;
-  const { session, serverIdentity, changes, connectedServices, accountStoredContentCompatibility } = snapshot.features.capabilities;
+  const { session, serverIdentity, changes, connectedServices, accountStoredContentCompatibility, liveActivities, teams } = snapshot.features.capabilities;
   return FeaturesResponseSchema.parse({ features: snapshot.features.features,
-    capabilities: { session, serverIdentity, changes, connectedServices, accountStoredContentCompatibility } });
+    capabilities: { session, serverIdentity, changes, connectedServices, accountStoredContentCompatibility, liveActivities, teams } });
 }
 
 type FeaturesReader = () => CliServerFeaturesSnapshot | undefined;

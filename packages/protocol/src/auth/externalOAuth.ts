@@ -39,10 +39,20 @@ export type ExternalOAuthParamsResponse = z.infer<typeof ExternalOAuthParamsResp
 export const ExternalOAuthErrorResponseSchema = z.strictObject({ error: z.string().check(z.minLength(1)) });
 export type ExternalOAuthErrorResponse = z.infer<typeof ExternalOAuthErrorResponseSchema>;
 
+const TeamArtifactCustodyLossCountSchema = z.int().check(z.minimum(0));
+const ProviderResetConfirmationSchema = z.union([z.literal('preview'), TeamArtifactCustodyLossCountSchema]);
+export type ProviderResetConfirmation = z.infer<typeof ProviderResetConfirmationSchema>;
+
+export const ProviderResetConfirmationRequiredSchema = z.strictObject({
+  error: z.literal('provider_reset_confirmation_required'),
+  teamArtifactCustodyLossCount: TeamArtifactCustodyLossCountSchema,
+});
+
 export const ExternalOAuthFinalizeAuthRequestSchema = z.strictObject({
     pending: z.string().check(z.minLength(1)),
     proof: z.optional(z.string().check(z.minLength(1))),
     reset: z.optional(z.boolean()),
+    resetConfirmation: z.optional(ProviderResetConfirmationSchema),
     username: z.optional(z.string().check(z.minLength(1))),
     termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
     publicKey: z.string().check(z.minLength(1)),
@@ -52,6 +62,9 @@ export const ExternalOAuthFinalizeAuthRequestSchema = z.strictObject({
     contentPublicKey: z.optional(z.string().check(z.minLength(1))),
     contentPublicKeySig: z.optional(z.string().check(z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
+    if (value.resetConfirmation !== undefined && value.reset !== true) {
+      ctx.addIssue({ code: 'custom', message: 'resetConfirmation requires reset' });
+    }
     const hasContentKey = typeof value.contentPublicKey === 'string';
     const hasContentSig = typeof value.contentPublicKeySig === 'string';
     if (hasContentKey !== hasContentSig) {
@@ -68,6 +81,7 @@ export function createExternalOAuthFinalizeContinuationV1(input: Readonly<{
   providerId: string;
   pending: string;
   reset?: boolean;
+  resetConfirmation?: ProviderResetConfirmation;
   username?: string;
 }>): KeyChallengeContinuationV1 {
   return {
@@ -76,6 +90,7 @@ export function createExternalOAuthFinalizeContinuationV1(input: Readonly<{
       createCanonicalJsonSigningInput({
         providerId: input.providerId.trim().toLowerCase(), pending: input.pending.trim(),
         reset: input.reset === true, username: input.username?.trim() ?? '',
+        ...(input.resetConfirmation === undefined ? {} : { resetConfirmation: input.resetConfirmation }),
       }),
     ]),
   };

@@ -102,23 +102,6 @@ fn create_overlay(app: &AppHandle, placement: &Placement, scale: f64) -> Result<
                 keyboard_on_request: true, level: Some(objc2_app_kit::NSFloatingWindowLevel as i64),
                 collection_behavior: tauri_nspanel::CollectionBehavior::new(),
             })?;
-            overlay.with_webview(|webview| unsafe {
-                let native: &objc2_app_kit::NSWindow = &*webview.ns_window().cast();
-                let view: &objc2::runtime::AnyObject = &*webview.inner().cast();
-                let background: objc2::rc::Retained<objc2::runtime::AnyObject> =
-                    objc2::msg_send![native, backgroundColor];
-                let background_alpha: f64 = objc2::msg_send![&*background, alphaComponent];
-                let draws: objc2::rc::Retained<objc2::runtime::AnyObject> = objc2::msg_send![view,
-                    valueForKey: &*objc2_foundation::NSString::from_str("drawsBackground")];
-                let draws_background: bool = objc2::msg_send![&*draws, boolValue];
-                let under_page: objc2::rc::Retained<objc2::runtime::AnyObject> =
-                    objc2::msg_send![view, underPageBackgroundColor];
-                let under_page_alpha: f64 = objc2::msg_send![&*under_page, alphaComponent];
-                log::info!(
-                    "first_open: presenter backing isOpaque={} backgroundAlpha={background_alpha} drawsBackground={draws_background} underPageAlpha={under_page_alpha}",
-                    native.isOpaque(),
-                );
-            }).map_err(|error| error.to_string())?;
         }
         #[cfg(target_os = "linux")]
         {

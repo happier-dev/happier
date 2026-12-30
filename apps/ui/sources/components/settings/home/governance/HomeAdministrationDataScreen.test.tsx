@@ -23,6 +23,7 @@ import {
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createNativeViewRenderCounts } from '@/dev/testkit/performance/nativeViewRenderCounts';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -364,6 +365,56 @@ describe('HomeAdministrationDataScreen', () => {
         expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
     });
 
+    it('shows deletion counts only for the current retention rules', async () => {
+        const home = await addHome();
+        const initial = dataProjection();
+        harness.answer(home, SETTINGS_GET, { body: initial });
+        harness.answer(home, SETTINGS_SET, { body: dataProjection({
+            revision: 6,
+            entries: initial.entries.map(entry => entry.key === USAGE_DAYS ? { ...entry, value: 30 } : entry),
+        }) });
+        const preview = (count: number) => ({
+            ranAt: '2026-09-27T10:42:00.000Z',
+            byDomain: {
+                usageEvents: { wouldDelete: count, candidatesExamined: count, stopReason: 'exhausted' },
+                accountChanges: { wouldDelete: count, candidatesExamined: count, stopReason: 'exhausted' },
+            },
+        });
+        harness.answer(home, DRY_RUN, { body: preview(88) });
+
+        const screen = await renderData(home);
+        const row = 'home-retention:usageEvents';
+        const summary = 'home-retention-dry-run';
+        const run = () => screen.pressByTestIdAsync('home-retention-dry-run.run');
+        await run();
+        await waitForHomeGovernance(() => expect(textUnder(screen.findByTestId(row))).toContain('count=88'));
+        expect(textUnder(screen.findByTestId('home-retention:accountChanges'))).toContain('count=88');
+        expect(textUnder(screen.findByTestId(summary))).toContain('homeGovernance.data.ranAt');
+
+        const delayed = createDeferred<ReturnType<typeof preview>>();
+        harness.answer(home, DRY_RUN, { select: async () => ({ body: await delayed.promise }) });
+        await run();
+        await waitForHomeGovernance(() => expect(harness.requestsFor(DRY_RUN)).toHaveLength(2));
+        await act(async () => { screen.changeTextByTestId(`${row}.days`, '30'); });
+        await act(async () => { screen.findByTestId(`${row}.days`)?.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(textUnder(screen.findByTestId(row))).toContain('count=30'));
+        const afterSave = textUnder(screen.findByTestId(row));
+        await act(async () => { delayed.resolve(preview(89)); });
+        expect(afterSave).not.toContain('count=88');
+        await waitForHomeGovernance(() => {
+            expect(screen.tree.root.findAllByProps({ testID: 'home-retention-dry-run.run' })
+                .some(node => node.props.loading === false)).toBe(true);
+        });
+        expect(textUnder(screen.findByTestId(row))).not.toContain('count=89');
+        expect(textUnder(screen.findByTestId('home-retention:accountChanges'))).not.toContain('count=89');
+        expect(textUnder(screen.findByTestId(summary))).not.toContain('homeGovernance.data.ranAt');
+
+        harness.answer(home, DRY_RUN, { body: preview(9) });
+        await run();
+        await waitForHomeGovernance(() => expect(textUnder(screen.findByTestId(row))).toContain('count=9,examined=9'));
+        expect(textUnder(screen.findByTestId('home-retention:accountChanges'))).toContain('count=9,examined=9');
+    });
+
     it.each([
         { status: 400, error: 'invalid_home_input', message: 'homeGovernance.invalidRead', retryable: false },
         { status: 403, error: 'home_governance_forbidden', message: 'homeGovernance.data.previewOwnerOnly', retryable: false },
@@ -390,6 +441,24 @@ describe('HomeAdministrationDataScreen', () => {
         } else {
             expect(run).toBeNull();
         }
+    });
+
+    it('keeps retention rules visible after a failed refresh and retries the settings read', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: dataProjection() });
+        const screen = await renderData(home);
+        const row = 'home-retention:usageEvents';
+        expect(screen.findByTestId(row)).not.toBeNull();
+
+        harness.answer(home, SETTINGS_GET, { status: 503, body: { error: 'unavailable' } });
+        await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-data-stale')).not.toBeNull());
+        expect(screen.findByTestId(row)).not.toBeNull();
+
+        harness.answer(home, SETTINGS_GET, { body: dataProjection({ revision: 6 }) });
+        await screen.pressByTestIdAsync('home-data-retry');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-data-stale')).toBeNull());
+        expect(screen.findByTestId(row)).not.toBeNull();
     });
 
     it('says a clean-up is running when the sweep holds the lock', async () => {
@@ -477,5 +546,25 @@ describe('HomeAdministrationDataScreen', () => {
         expect(ids.filter((id) => id.includes('.mode:') || id.endsWith('.switch'))).toEqual([]);
         expect(textUnder(screen.findByTestId('home-retention:usageEvents')))
             .toContain('server.retention.deleteOlderThanDays(count=365)');
+    });
+
+    it('offers no age rule for records that expire by themselves', async () => {
+        const serverId = await addHome();
+        const base = dataProjection();
+        harness.answer(serverId, SETTINGS_GET, { body: { ...base, entries: [
+            ...base.entries,
+            ...homeRetentionDomainEntriesFixture({ domain: 'authPairingSessions', envName: 'AUTH_PAIRING_SESSIONS', group: 'system' }),
+            ...homeRetentionDomainEntriesFixture({ domain: 'repeatKeys', envName: 'REPEAT_KEYS', group: 'system' }),
+        ] } });
+        const screen = await renderData(serverId);
+        await act(async () => { await screen.pressByTestIdAsync('home-retention-system.header'); });
+
+        for (const domain of ['authPairingSessions', 'repeatKeys']) {
+            expect(textUnder(screen.findByTestId(`home-retention:${domain}`)))
+                .toContain('homeGovernance.data.expiresAutomatically');
+        }
+        const controls = collectRenderedTestIds(screen.tree.toJSON()).filter((id) => id.includes('.mode:'));
+        expect(controls.some((id) => id.includes('accountChanges'))).toBe(true);
+        expect(controls.filter((id) => /authPairingSessions|repeatKeys/.test(id))).toEqual([]);
     });
 });

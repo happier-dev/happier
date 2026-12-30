@@ -1,7 +1,12 @@
+import 'fake-indexeddb/auto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 // Transform the real transport graph during collection, before per-request assertions.
 import './sessionDataKeyEnvelopesApi';
@@ -28,13 +33,13 @@ async function sealSharedMetadata(key: Uint8Array, plaintext: unknown): Promise<
 }
 
 /** The canonical layout-1 owner tuple sealed to the manager, as the Home serves it beside shared metadata. */
-async function sealedOwnerMetadata() {
+async function sealedOwnerMetadata(sessionDataKey?: Uint8Array) {
     const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-    const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
     const current = createPlainSessionCurrentProjectionRecordFixture({ metadata: null });
     if (current.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical owner fixture');
     return sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
-        ownerMetadata: current.ownerMetadata.v, randomBytes: tweetnacl.randomBytes });
+        ownerMetadata: { ...current.ownerMetadata.v, ...(sessionDataKey ? nameSessionInOwnerMetadataV1('same', sessionDataKey) : {}) }, randomBytes: tweetnacl.randomBytes });
 }
 
 const TARGET_HOME_ID = 'srv_envelope_target';
@@ -62,8 +67,8 @@ async function createAvailableRecipient(recipientAccountId: string, envelopeStat
     };
 }
 
-async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; identifiedHome?: boolean }>) {
-    vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `envelope-${crypto.randomUUID()}`);
+async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; identifiedHome?: boolean; storageScope?: string }>) {
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', options?.storageScope ?? `envelope-${crypto.randomUUID()}`);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const active = await upsertAndActivateServer({ serverUrl: 'https://active.example', name: 'Active' });
     const { resolveServerProfileScopeId, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -112,6 +117,230 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; 
     });
     return { target, request, token, TokenStorage };
 }
+
+describe('Temporary computer Session initial access recovery', () => {
+    it.each([
+        'interrupted', 'already prepared', 'envelope request failed', 'envelope request failed after first-turn delivery',
+        'owner Session key unavailable', 'reader needs key setup',
+    ] as const)('settles Team access after an App restart (%s)', async (scenario) => {
+        const browserStorage = installLocalStorageMock();
+        try {
+            const { createMaterializedRunnerProjectionFixture } = await import('@/dev/testkit/fixtures/runnerMaterializationFixtures');
+            const { RunnerPreparedAuthoringV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/launchManifest');
+            const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
+            const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+            const { ephemeralRunnerActivationPathV1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
+            const { PatchSessionDataKeyEnvelopesV1Schema } = await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes');
+            const { encodeBase64 } = await import('@/encryption/base64');
+            const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
+            const { acceptRunnerCreatorActivationBinding, writePreparedRunnerCreatorLaunchCustody } =
+                await import('@/sync/domains/ephemeralRunner/runnerCreatorLaunchCustody');
+
+            const setupOptions = { accountEncryption: 'e2ee', identifiedHome: true, storageScope: `envelope-${crypto.randomUUID()}` } as const;
+            const startingApp = await setup(setupOptions);
+            const scope = { serverId: startingApp.target.id, accountId: 'target-account' };
+            const activationId = '00000000-0000-4000-8000-000000000096';
+            const draftId = crypto.randomUUID();
+            const sessionId = 'team-runner-session';
+            const teamId = 'team-a';
+            const deliverFirstTurn = scenario === 'envelope request failed after first-turn delivery';
+            const shouldFailEnvelope = scenario === 'envelope request failed' || deliverFirstTurn;
+            const ownerKeyUnavailable = scenario === 'owner Session key unavailable';
+            const shouldRecoverEnvelope = shouldFailEnvelope || ownerKeyUnavailable;
+            const readerNeedsKeySetup = scenario === 'reader needs key setup';
+            const preparedAuthoring = RunnerPreparedAuthoringV1Schema.parse({
+                v: 1, actionsSettings: { v: 1, actions: {} }, mcpMaterial: null, agentPluginDistribution: null,
+                authoring: {
+                    targetType: 'new_session',
+                    executionTarget: { kind: 'temporary_computer', serverId: scope.serverId, artifactTarget: 'linux-x64',
+                        workspace: { kind: 'choose_on_endpoint' } },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.codex', localId: 'codex' } },
+                    permissionMode: 'default', modelSelection: null, transcriptStorage: 'persisted', profileId: null,
+                    environmentVariables: null, capabilitySelection: { mcp: { v: 1, managedServersEnabled: true,
+                        forceIncludeServerIds: [], forceExcludeServerIds: [] } },
+                    connectedServices: null, checkoutCreationDraft: null, resumeSessionId: null, terminal: null,
+                    windowsRemoteSessionLaunchMode: null, windowsRemoteSessionConsole: null, windowsTerminalWindowName: null,
+                    acpSessionModeId: null, sessionConfigOptionOverrides: null, access: null, primaryTeamId: teamId,
+                    organizationPlacement: { folderId: null, tagIds: [] },
+                },
+                composer: { text: shouldFailEnvelope ? 'Start the review' : '', references: [], attachments: [] }, files: [],
+                attachmentDestination: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
+                    vcsIgnoreStrategy: 'git_info_exclude', vcsIgnoreWritesEnabled: true },
+            });
+            const signing = tweetnacl.sign.keyPair();
+            const projection = createMaterializedRunnerProjectionFixture({
+                scope, activationId, draftId, sessionId, machineId: 'temporary-machine', preparedAuthoring,
+                endpointFactsRecipient: {
+                    mode: 'e2ee', creatorAccountId: scope.accountId,
+                    accountSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'),
+                    contentPublicKey: encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64url'),
+                    contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+                        accountSigningSecretKey: signing.secretKey, contentPublicKey: MANAGER_CONTENT_KEYS.publicKey,
+                    }), 'base64url'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(MANAGER_CONTENT_KEYS.publicKey),
+                },
+            });
+            await writePreparedRunnerCreatorLaunchCustody({ scope, activationId, preparedAuthoring,
+                attachmentUpload: { attachmentMessageLocalId: 'attachments', firstTurnLocalId: 'first-turn',
+                    maxFileBytes: 1024, files: [] } });
+            await acceptRunnerCreatorActivationBinding(scope, { ...projection, state: 'consented', materialization: null });
+            const persistRecoveryReference = async () => {
+                const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+                await prepareSessionDraftPersistenceStorage();
+                const { flushSessionDraftLocally, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit',
+                    patch: { authoring: { temporaryComputerActivationRef: { v: 1, activationId, createdOnDeviceLabel: 'Creator device' } } } });
+                await flushSessionDraftLocally({ scope, address: { kind: 'newSession', draftId } });
+            };
+            if (shouldFailEnvelope) await persistRecoveryReference();
+
+            // The Home has committed the Session and its Team audience. The durable
+            // recipient slot is still empty when the starting App loses its response.
+            const sessionDataKey = tweetnacl.randomBytes(32);
+            const reader = await createAvailableRecipient('team-reader');
+            const row = {
+                id: sessionId, createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
+                encryptionMode: 'e2ee', dataEncryptionKey: encryptDataKeyForRecipientV0(
+                    sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64')),
+                metadataLayoutVersion: 1, metadataVersion: 1,
+                metadata: await sealSharedMetadata(sessionDataKey, { v: 1, teamShareStatementV1: { v: 1, teamIds: [teamId] } }),
+                ownerMetadata: await sealedOwnerMetadata(),
+                agentStateVersion: 0, agentState: null, share: null,
+            };
+            const envelopePath = `/v2/sessions/${sessionId}/data-key/envelopes`;
+            const committedEnvelopes: string[] = [];
+            const features = createRootLayoutFeaturesResponse();
+            features.capabilities.session.pendingInput = { protocolVersion: 1 };
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            const pendingMessages = createSessionPendingHttpBoundary(sessionId);
+            const firstTurnPath = `/v2/sessions/${sessionId}/messages/by-local-id/first-turn`;
+            let firstTurnEnqueueRequests = 0;
+            let firstTurnDelivered = false;
+            const firstPromptEnqueued = createDeferred<void>();
+            const envelopeFailure = new Error('Test Home disconnected during envelope delivery');
+            let failNextEnvelopeWrite = shouldFailEnvelope;
+            let serveOwnerKey = !ownerKeyUnavailable;
+            const serveCommittedHome = async (url: string, init?: RequestInit): Promise<Response> => {
+                const { pathname } = new URL(url);
+                if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(features);
+                if (pathname === ephemeralRunnerActivationPathV1(activationId)) return Response.json(projection);
+                if (pathname === `/v2/sessions/${sessionId}`) {
+                    return Response.json({ session: serveOwnerKey ? row : { ...row, dataEncryptionKey: null } });
+                }
+                if (pathname === firstTurnPath) {
+                    const message = pendingMessages.enqueued.get('first-turn');
+                    return firstTurnDelivered && message
+                        ? Response.json({ message: { ...message, id: 'first-message', seq: 1, createdAt: 1 } })
+                        : Response.json({ error: 'not_found' }, { status: 404 });
+                }
+                if (pathname === pendingPath && init?.method === 'GET') {
+                    const pending = firstTurnDelivered ? [] : Array.from(pendingMessages.enqueued.values(), (message, index) => ({
+                        ...message, status: 'queued', position: index + 1, createdAt: 1, updatedAt: 1,
+                        discardedAt: null, discardedReason: null, authorAccountId: scope.accountId,
+                    }));
+                    return Response.json({ pending, pendingVersion: pending.length });
+                }
+                if (pathname === pendingPath && init?.method === 'POST') {
+                    firstTurnEnqueueRequests++;
+                    // Home refuses a new encrypted record for an already admitted local id.
+                    if (pendingMessages.enqueued.has('first-turn')) {
+                        return Response.json({ error: 'invalid-params', code: 'session_input_idempotency_conflict' }, { status: 400 });
+                    }
+                    const pendingResponse = pendingMessages.handle(url, init);
+                    if (!pendingResponse) throw new Error('Pending boundary omitted its response');
+                    firstPromptEnqueued.resolve();
+                    return pendingResponse;
+                }
+                if (pathname === envelopePath && init?.method === 'PATCH') {
+                    if (failNextEnvelopeWrite) {
+                        failNextEnvelopeWrite = false;
+                        // The first prompt must reach Home while the envelope pass is still pending.
+                        await firstPromptEnqueued.promise;
+                        throw envelopeFailure;
+                    }
+                    const { entries } = PatchSessionDataKeyEnvelopesV1Schema.parse(JSON.parse(String(init.body)));
+                    expect(entries.map(entry => entry.recipientAccountId)).toEqual([reader.item.recipientAccountId]);
+                    committedEnvelopes.push(entries[0]!.encryptedDataKey);
+                    return Response.json({ appliedCount: entries.length });
+                }
+                if (pathname === envelopePath) {
+                    if (readerNeedsKeySetup) return Response.json({ status: 'required',
+                        summary: { pending: 0, prepared: 0, invalid: 0, recipientKeyUnavailable: 1 },
+                        items: [{ ...reader.item, currentRecipient: undefined }], nextCursor: null });
+                    const pending = committedEnvelopes.length === 0;
+                    return Response.json({ status: 'required',
+                        summary: { pending: pending ? 1 : 0, prepared: pending ? 0 : 1, invalid: 0, recipientKeyUnavailable: 0 },
+                        items: pending ? [reader.item] : [], nextCursor: null });
+                }
+                if (pathname.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
+                throw new Error(`Unexpected request ${pathname}`);
+            };
+            startingApp.request.mockImplementation(serveCommittedHome);
+            if (scenario === 'already prepared') {
+                const { prepareSessionDataKeyEnvelopesDetached } = await import('./sessionDataKeyEnvelopesApi');
+                await expect(prepareSessionDataKeyEnvelopesDetached({ scope, sessionId, availability: 'available' }))
+                    .resolves.toMatchObject({ status: 'complete', preparedCount: 1 });
+                expect(reader.open(committedEnvelopes[0]!)).toEqual(sessionDataKey);
+            } else {
+                expect(committedEnvelopes).toHaveLength(0);
+            }
+
+            // Reopen with the persisted device custody and the Home's committed result. No owner daemon is present.
+            const openRecoveryApp = async (seedRecoveryReference = false) => {
+                vi.resetModules();
+                const reopenedApp = await setup(setupOptions);
+                reopenedApp.request.mockImplementation(serveCommittedHome);
+                const { loadPreparedSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+                const syncRuntime = await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: shouldRecoverEnvelope });
+                onTestFinished(syncRuntime.dispose);
+                if (seedRecoveryReference) await persistRecoveryReference();
+                const { recoverMaterializedTemporaryComputerSessionForSession } =
+                    await import('@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession');
+                const { createRunnerActivationClient } = await import('@/sync/api/ephemeralRunner/runnerActivationClient');
+                const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                const { projectMaterializedTemporaryComputerRecoveryCandidates } =
+                    await import('@/components/sessions/shell/useMaterializedTemporaryComputerSessionRecovery');
+                const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+                const { createServerRequestForServerAccountScope } =
+                    await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+                const activationClient = createRunnerActivationClient(createServerRequestForServerAccountScope({
+                    scope, activeRequest: createServerFetchAtEndpoint({ endpointUrl: reopenedApp.target.serverUrl, serverId: scope.serverId }),
+                }));
+                return () => recoverMaterializedTemporaryComputerSessionForSession({ scope, sessionId,
+                    candidates: shouldRecoverEnvelope
+                        ? projectMaterializedTemporaryComputerRecoveryCandidates(listNewSessionDraftProjections(scope))
+                        : [{ draftId, activationId, launchUserAttemptId: null }],
+                    readActivation: activationClient.read });
+            };
+
+            let recover = await openRecoveryApp(ownerKeyUnavailable);
+            if (shouldFailEnvelope) {
+                await expect.soft(recover()).rejects.toThrow();
+                expect(failNextEnvelopeWrite).toBe(false);
+                expect(committedEnvelopes).toHaveLength(0);
+                expect([...pendingMessages.enqueued.keys()]).toEqual(['first-turn']);
+                firstTurnDelivered = deliverFirstTurn;
+                recover = await openRecoveryApp();
+            }
+            if (ownerKeyUnavailable) {
+                await expect.soft(recover()).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
+                expect(committedEnvelopes).toHaveLength(0);
+                serveOwnerKey = true;
+                recover = await openRecoveryApp();
+            }
+            await expect(recover()).resolves.toBe('settled');
+            await expect(recover()).resolves.toBe('not_found');
+            expect(committedEnvelopes).toHaveLength(readerNeedsKeySetup ? 0 : 1);
+            if (!readerNeedsKeySetup) expect(reader.open(committedEnvelopes[0]!)).toEqual(sessionDataKey);
+            if (shouldFailEnvelope) {
+                expect([...pendingMessages.enqueued.keys()]).toEqual(['first-turn']);
+                expect(firstTurnEnqueueRequests).toBe(1);
+            }
+        } finally {
+            browserStorage.restore();
+        }
+    });
+});
 
 describe('Session envelope exact Account transport', () => {
     it('shares equivalent page reads across captured callers while cancellation detaches only one reader', async () => {
@@ -271,7 +500,7 @@ describe('Session envelope exact Account transport', () => {
     it.each(['missing', 'prepared'] as const)('prepares a real E2EE Session for a %s recipient so it opens the exact Session DEK', async (envelopeState) => {
         const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
 
@@ -300,7 +529,7 @@ describe('Session envelope exact Account transport', () => {
                     id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                     encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
                     metadataLayoutVersion: 1, metadataVersion: 4, metadata: await sealSharedMetadata(sessionDataKey, { v: 1, teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['recipient-1'] } }),
-                    ownerMetadata: await sealedOwnerMetadata(),
+                    ownerMetadata: await sealedOwnerMetadata(sessionDataKey),
                     agentStateVersion: 5, agentState: null, share: null,
                 } }));
             }
@@ -365,7 +594,7 @@ describe('Session envelope exact Account transport', () => {
     ] as const)('seals nothing when a malicious Home serves a %s key as the Session key with %s', async (_resource, _case, plaintext, metadataKey) => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
         // A resource key this manager can open, listed by the Home as this Session's envelope.
         const foreignResourceKey = new Uint8Array(32).fill(0x5a);
@@ -404,7 +633,7 @@ describe('Session envelope exact Account transport', () => {
     ])('gives the key of %s only to the people it names', async (_case, teamShareStatementV1, expected) => {
         const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
         const sessionDataKey = new Uint8Array(32).fill(23);
         const session = {
@@ -447,7 +676,7 @@ describe('Session envelope exact Account transport', () => {
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { createDataKeyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
@@ -518,8 +747,10 @@ describe('Session envelope exact Account transport', () => {
         expect(recipient.open(uploaded!)).toEqual(sessionDataKey);
     }, 180_000);
 
-    it.each(['missing', 'legacy'] as const)('keeps %s standalone-key custody unavailable without turns or recipient discovery', async custody => {
+    it.each(['missing', 'legacy', 'another Session’s'] as const)('keeps %s standalone-key custody unavailable without turns or recipient discovery', async custody => {
         const env = await setup({ accountEncryption: 'e2ee' });
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         if (custody === 'legacy') {
             vi.mocked(env.TokenStorage.getCredentialsForServerUrl).mockImplementation(async url => ({
                 token: env.token(url === 'https://target.example' ? 'target-account' : 'active-account'),
@@ -531,6 +762,15 @@ describe('Session envelope exact Account transport', () => {
             if (path.includes('/account/encryption')) return Response.json({ mode: 'e2ee', version: 1,
                 signingKeyFingerprint: 'signing-current', contentKeyFingerprint: 'content-current', updatedAt: 1,
                 recipientEnvelopeReadiness: { status: 'available' } });
+            if (path === '/v2/sessions/same' && custody === 'another Session’s') {
+                const servedKey = new Uint8Array(32).fill(12);
+                return Response.json({ session: {
+                    id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2, encryptionMode: 'e2ee',
+                    dataEncryptionKey: encryptDataKeyForRecipientV0(servedKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64')),
+                    metadataLayoutVersion: 1, metadataVersion: 4, metadata: await sealSharedMetadata(servedKey, { v: 1 }),
+                    ownerMetadata: await sealedOwnerMetadata(new Uint8Array(32).fill(11)), agentStateVersion: 5, agentState: null, share: null,
+                } });
+            }
             if (path === '/v2/sessions/same') return Response.json({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                 encryptionMode: 'e2ee', dataEncryptionKey: null, metadataLayoutVersion: 0,
@@ -549,7 +789,7 @@ describe('Session envelope exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
         const { Encryption } = await import('@/sync/encryption/encryption');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
 
         const sessionDataKey = new Uint8Array(32).fill(11);

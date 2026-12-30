@@ -99,6 +99,24 @@ describe('Devin connected account through registered plugin', () => {
     expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toMatchObject({ metadata: { apiKey: 'cog_fixture' } });
   });
 
+  it('shows the one visible Max quota as used up when only its daily reset is reported', async () => {
+    const owner = await runtime();
+    const { ctx, credentials } = context(200, {
+      userStatus: {
+        userId: 'native-user',
+        planStatus: { dailyQuotaResetAtUnix: '1795939200', planInfo: { planName: 'Max', hideDailyQuota: true } },
+      },
+    });
+    const read = {
+      ...ctx, credentials, invokedAtMs: 42, account: { service: ctx.service, accountId: 'saved-account' },
+    } as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
+    await credentials.set('credentialMode', 'personal-access-token');
+    await credentials.set('personalAccessToken', 'cog_fixture');
+    expect((await owner.quota!(read))?.limits).toEqual([
+      expect.objectContaining({ id: 'weekly', remainingPct: 0, resetsAtMs: 1_795_939_200_000 }),
+    ]);
+  });
+
   it('returns the provider retry delay on a rate-limited quota read', async () => {
     const owner = await runtime();
     const { ctx, credentials } = context(429, { internal: 'private response' }, undefined, { 'retry-after': '3600' });

@@ -45,10 +45,10 @@ function view(overrides: Partial<ViewProps>): React.ReactElement {
   const props: ViewProps = {
     header: null,
     teamName: 'Acme',
+    homeServerId: 'server-1',
     selection: createMachineAdministrationTargetSelectionFixture(),
     machineId: 'devbox',
     machineLabel: 'devbox',
-    homeDir: '/home/mara',
     run: { kind: 'idle' },
     canRun: true,
     onRun: vi.fn(),
@@ -98,6 +98,36 @@ it('uses the member’s existing checkout instead of offering a fresh clone', as
   const screen = await renderScreen(view({ checkouts: new Map([['acme-web', checkout]]) }));
   expect(screen.getTextContent()).toContain('/home/mara/code/acme-web');
   expect(screen.getTextContent()).not.toContain('/home/mara/src/acme-web');
+});
+
+it('opens the registered checkout’s environment when a search finds just one alternate', async () => {
+  const alternate = '/home/mara/alternate/acme-web';
+  const clones = {
+    onFind: vi.fn(), searching: false, folder: '/home/mara',
+    adopted: new Map([[web.id, alternate]]), failure: null, noneFound: false,
+  };
+  const props: Partial<ViewProps> = {
+    repositories: [web],
+    requirements: {
+      entries: new Map([[web.id, { revision: web.revision, read: { status: 'ready', names: ['DATABASE_URL'] } }]]),
+      retry: vi.fn(),
+    },
+    checkouts: new Map([[web.id, checkout]]),
+  };
+  const screen = await renderScreen(view({ ...props, clones: {
+    ...clones, matches: new Map([[web.id, [alternate]]]),
+  } }));
+  expect(screen.getTextContent()).toContain('/home/mara/code/acme-web');
+  await screen.pressByTestIdAsync(`team-setup-repository-keys:${web.id}`);
+  expect(new URL(navigation.lastHref ?? '/', 'https://app.example.test').pathname).toBe('/projects/ws-web/scripts');
+
+  navigation.lastHref = null;
+  await screen.update(view({ ...props, clones: {
+    ...clones, matches: new Map([[web.id, [alternate, '/home/mara/other/acme-web']]]),
+  } }));
+  expect(screen.getTextContent()).toContain(alternate);
+  expect(screen.findByTestId(`team-setup-repository-keys:${web.id}`)?.props.onPress).toBeUndefined();
+  expect(navigation.lastHref).toBeNull();
 });
 
 it('opens the Source setup review on the exact adopted checkout before binding its keys', async () => {

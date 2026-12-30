@@ -52,6 +52,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -143,6 +144,7 @@ describe('external Action mounted plugin admission', () => {
       approvalsUpdate: async ({ request }) => { review = request; return { ok: true }; },
     });
     const options = {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1', currentServerId: 'server-1',
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => 'installation-1',
       verifyExecutionAuthorization: async () => true, resolveTarget: async () => target,
@@ -340,7 +342,7 @@ describe('external Action mounted plugin admission', () => {
           surface: 'ui', authority: 'account_automation', selectedActionInput: { ...selection, carrier: received } },
         ...installationRecipientFixture(key), randomBytes: tweetnacl.randomBytes,
       });
-      return executeExternalAction({ actionId: 'action.invoke', envelope: encrypted?.request ?? request, executionAuthorization,
+      return executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'action.invoke', envelope: encrypted?.request ?? request, executionAuthorization,
         principal: { authority: 'account_automation', accountId: 'account-1', authentication },
         currentMachineId: target.machineId, currentAccountId: 'account-1', currentServerId: 'srv_home-1',
         currentInstallationId: 'installation-1', externalActionMachineRequestPrivateKey: key.secretKey,
@@ -507,7 +509,7 @@ describe('external Action mounted plugin admission', () => {
 
   it('does not admit a plugin-only root Action without a mounted claim', async () => {
     const executor = createActionExecutor(createUnavailableActionTransportDeps());
-    expect(await executeExternalAction({ actionId: 'automation.conversation.targets.list',
+    expect(await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'automation.conversation.targets.list',
       envelope: { v: 1, requestId: 'host-targets', input: { limit: 2 } },
       principal: { authority: 'present_user' }, currentMachineId: 'machine-1',
       resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-1' }), executor,
@@ -545,7 +547,7 @@ describe('external Action mounted plugin admission', () => {
     const run = (claim: DaemonPluginMountedInvocationV1 = invocation) => {
       const envelope = { v: 1 as const, requestId: 'channels-targets', target,
         input: { limit: 2 }, pluginInvocation: claim };
-      return executeExternalAction({ actionId: 'automation.conversation.targets.list', envelope,
+      return executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'automation.conversation.targets.list', envelope,
       principal: { accountId: 'account-1', authentication, authority: 'present_user' }, currentMachineId: 'machine-1',
       currentServerId: 'server-1', currentInstallationId: 'installation-1',
       executionAuthorization: { v: 1, token: 'account-root', binding: {
@@ -617,7 +619,7 @@ describe('external Action mounted plugin admission', () => {
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.reload']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
       approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'reload-review' }; },
     });
-    const result = await executeExternalAction({ actionId: 'plugins.reload', envelope,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'plugins.reload', envelope,
       principal: { accountId: 'account-1', authentication, authority: 'present_user' },
       currentMachineId: 'machine-1', currentServerId: 'server-1', currentInstallationId: 'installation-1',
       executionAuthorization: authorization, externalActionMachineRequestPrivateKey: key.secretKey,
@@ -660,7 +662,7 @@ describe('external Action mounted plugin admission', () => {
       hostExternalSessionAction: async () => { effects += 1; return { ok: true, result: { ok: true, candidates: [] } }; },
     });
     const { invocation } = await mountedFixture();
-    const result = await executeExternalAction({ actionId: 'sessions.external.candidates.list',
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'sessions.external.candidates.list',
       envelope: { v: 1, requestId: 'request-claimed-host', input: {
         machineId: 'machine-1', agentId: 'codex', source: { kind: 'codexHome', home: 'user' },
       }, pluginInvocation: invocation },
@@ -682,7 +684,7 @@ describe('external Action mounted plugin admission', () => {
       input: { pluginId: 'acme.mounted' }, pluginInvocation: invocation };
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.reload']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
       approvalsCreate: async () => { throw new Error('Terminal plugin claim must not create an approval'); } });
-    expect(await executeExternalAction({ actionId: 'plugins.reload', envelope,
+    expect(await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'plugins.reload', envelope,
       principal: { accountId: 'account-1', authentication, authority: 'account_automation' },
       currentMachineId: 'machine-1', currentServerId: 'server-1', currentInstallationId: 'installation-1',
       executionAuthorization: { v: 1, token: 'terminal-root', binding: {
@@ -717,7 +719,7 @@ describe('external Action mounted plugin admission', () => {
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { [ACTION_INVOKE_ACTION_ID_V1]: Object.keys(ActionSurfaceSchema.shape) } }),
       invokeContributedAction: async () => { invoked += 1; return { ok: true, result: {} }; } } as unknown as ActionExecutorDeps);
-    const run = (sessionPluginChild?: typeof invocation.clientActionBinding) => executeExternalAction({ actionId: ACTION_INVOKE_ACTION_ID_V1, envelope,
+    const run = (sessionPluginChild?: typeof invocation.clientActionBinding) => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: ACTION_INVOKE_ACTION_ID_V1, envelope,
       principal: { accountId: 'requester', authentication, authority: 'account_automation', sessionActionOrigin },
       currentMachineId: 'machine-1', currentServerId: 'server-1', currentInstallationId: 'installation-1',
       executionAuthorization: { v: 1, token: 'session-root', binding: {
@@ -755,7 +757,7 @@ describe('external Action mounted plugin admission', () => {
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"sessions.external.candidates.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(),
       hostExternalSessionAction: async () => { effects += 1; return { ok: true, result: { ok: true, candidates: [] } }; },
     });
-    const run = (claim: unknown = invocation, principal: Parameters<typeof executeExternalAction>[0]['principal'] = { authority: 'present_user' }) => executeExternalAction({ actionId: 'sessions.external.candidates.list',
+    const run = (claim: unknown = invocation, principal: Parameters<typeof executeExternalAction>[0]['principal'] = { authority: 'present_user' }) => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'sessions.external.candidates.list',
       envelope: { v: 1, requestId: 'request-mounted', input: {
         machineId: 'machine-1', agentId: 'codex', source: { kind: 'codexHome', home: 'user' },
       }, pluginInvocation: claim },

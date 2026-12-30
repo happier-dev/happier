@@ -104,7 +104,7 @@ export function registerDemoDiscussion(backend: DemoBackend, story: DemoStory['d
             ? [{ discussionId, titleContent, keyContext, messages: matches.map(storeMessage) }] : [] });
     });
     const storedSummary = (): DiscussionSummaryV1 => {
-        const { title: _title, latestMessage, firstMessage: _first, ...row } = summary;
+        const { title: _title, latestMessage, firstMessage: _first, newestOpenCanvasProposal: _proposal, currentDocProposal: _docProposal, ...row } = summary;
         const { content, ...latest } = latestMessage;
         return { ...row, titleContent, latestMessage: { ...latest,
             ...(content === undefined ? {} : { content: { t: 'plain', v: content } }) } };

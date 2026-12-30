@@ -9,17 +9,18 @@ import { searchBugReportSimilarIssues } from '@happier-dev/protocol/bugs/reports
 import type { BugReportSimilarIssue, BugReportDeploymentType, BugReportEnvironmentPayload, BugReportFormPayload } from '@happier-dev/protocol';
 
 import packageJson from '../../package.json' with { type: 'json' };
+import { configuration } from '@/configuration';
 import {
   collectBugReportDiagnosticsArtifacts,
   type CollectBugReportDiagnosticsArtifactsInput as CollectDiagnosticsInput,
   type CollectBugReportDiagnosticsArtifactsResult as CollectDiagnosticsResult,
 } from '@/diagnostics/bugReportArtifacts';
-import type { ServerProfile } from '@/server/serverProfiles';
-import { getActiveServerProfile } from '@/server/serverProfiles';
+import { describeNoActiveHome } from '@/server/serverProfiles';
 import { isInteractiveTerminal, promptInput } from '@/cli/commands/server/commandUtilities';
 import {
   bugReportUsage,
   parseBugReportArgs,
+  parseBugReportIssueNumber,
 } from '@/diagnostics/bugReportCommandArgs';
 import {
   DEFAULT_BUG_REPORT_FEATURE,
@@ -55,8 +56,14 @@ type BugReportFallbackResult = {
 
 export type BugReportCommandResult = BugReportSubmittedResult | BugReportExportedResult | BugReportFallbackResult;
 
+type BugReportHome = Readonly<{
+  id: string;
+  serverUrl: string;
+  unboundHomeAddress?: boolean;
+}>;
+
 export type BugReportCommandDependencies = {
-  getActiveServerProfile: () => Promise<Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'webappUrl'>>;
+  getActiveHome: () => Promise<BugReportHome>;
   fetchBugReportsFeature: (serverUrl: string) => Promise<BugReportsFeature>;
   collectDiagnosticsArtifacts: (input: CollectDiagnosticsInput) => Promise<CollectDiagnosticsResult>;
   submitBugReport: (input: SubmitBugReportInput) => Promise<{ reportId: string; issueNumber: number; issueUrl: string }>;
@@ -73,7 +80,11 @@ export type BugReportCommandDependencies = {
 };
 
 const DEFAULT_DEPS: BugReportCommandDependencies = {
-  getActiveServerProfile: async () => await getActiveServerProfile(),
+  getActiveHome: async () => {
+    const { activeServerId, serverUrl, unboundHomeAddress } = configuration;
+    if (!serverUrl) throw new Error(await describeNoActiveHome());
+    return { id: activeServerId, serverUrl, unboundHomeAddress };
+  },
   fetchBugReportsFeature: fetchBugReportsFeatureFromServer,
   collectDiagnosticsArtifacts: collectBugReportDiagnosticsArtifacts,
   submitBugReport: submitBugReportToService,
@@ -175,7 +186,7 @@ export async function runBugReportCommand(
     : [];
 
   const interactive = deps.isInteractiveTerminal();
-  const activeServer = await deps.getActiveServerProfile();
+  const activeServer = await deps.getActiveHome();
   let feature: BugReportsFeature;
   try {
     feature = await deps.fetchBugReportsFeature(activeServer.serverUrl);
@@ -275,26 +286,22 @@ export async function runBugReportCommand(
       .map((part) => String(part).trim())
       .filter(Boolean)
       .join('\n');
-    try {
-        const similar = await deps.searchSimilarIssues({
-          providerUrl,
-          owner: BUG_REPORT_DEFAULT_ISSUE_OWNER,
-          repo: BUG_REPORT_DEFAULT_ISSUE_REPO,
-          query,
-          limit: 8,
-        });
-      if (similar.issues.length > 0) {
-        const answer = (await deps.promptInput(formatSimilarIssuesPrompt(similar.issues))).trim();
-        if (answer) {
-          const selected = Number(answer);
-          if (!Number.isFinite(selected) || !Number.isInteger(selected) || selected <= 0) {
-            throw new Error(`Invalid issue number: ${answer}`);
-          }
-          existingIssueNumber = selected;
-        }
+    // If search fails, proceed without blocking bug report submission.
+    const similar = await deps.searchSimilarIssues({
+      providerUrl,
+      owner: BUG_REPORT_DEFAULT_ISSUE_OWNER,
+      repo: BUG_REPORT_DEFAULT_ISSUE_REPO,
+      query,
+      limit: 8,
+    }).catch(() => ({ issues: [] }));
+    if (similar.issues.length > 0) {
+      let question = formatSimilarIssuesPrompt(similar.issues);
+      while (existingIssueNumber === undefined) {
+        const answer = (await deps.promptInput(question)).trim();
+        if (!answer) break;
+        existingIssueNumber = parseBugReportIssueNumber(answer) ?? undefined;
+        question = `"${answer}" is not an issue number. Enter one such as #${similar.issues[0]!.number}, or press Enter to create a new issue: `;
       }
-    } catch {
-      // If search fails, proceed without blocking bug report submission.
     }
   }
 
@@ -306,6 +313,7 @@ export async function runBugReportCommand(
         contextWindowMs: feature.contextWindowMs,
         serverUrl: activeServer.serverUrl,
         activeServerId: activeServer.id,
+        ...(activeServer.unboundHomeAddress ? { unboundHomeAddress: true } : {}),
         rawArgs: args,
         sessionId: parsed.sessionId || undefined,
         logSelection: parsed.logSelection,

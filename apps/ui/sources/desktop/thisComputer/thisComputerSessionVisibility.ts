@@ -1,15 +1,17 @@
 import type { LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
-import { getServerProfilesGeneration } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfilesGeneration } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     readSessionListRowForServerId,
     readSessionListRowsForServerId,
+    resolveSessionListHomeKey,
 } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areSessionMachineTargetInputsEqual } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
+import type { SyncPublic } from '@/sync/sync';
 import { isSessionActive } from '@/utils/sessions/sessionUtils';
 
 /**
@@ -22,11 +24,11 @@ import { isSessionActive } from '@/utils/sessions/sessionUtils';
  */
 export type AppHomeView = Readonly<{
     status: LocalDaemonStatusData | null;
-    isDataReady: boolean;
+    activeServerId: string;
+    sessionListCoverage: ReturnType<SyncPublic['readOrdinarySessionListCoverage']> | undefined;
     appAccountId: string | null;
     activeRelayUrl: string | null | undefined;
     activeLocalRelayUrl: string | null | undefined;
-    sessions: Readonly<Record<string, Session>> | null;
 }>;
 
 type SessionMachineCountEntry = Readonly<{
@@ -291,13 +293,26 @@ export function isAppHomeDaemonVisible(
         }) === true;
 }
 
-function appHomeDaemonIsVisible(view: AppHomeView): view is AppHomeView & { status: LocalDaemonStatusData & { machineId: string }; appAccountId: string } {
-    return view.isDataReady && isAppHomeDaemonVisible(view);
-}
-
 /** Agent sessions running here for the app's Home; `null` when the app cannot see them. */
 export function readAppHomeSessionCount(view: AppHomeView): number | null {
-    return appHomeDaemonIsVisible(view) ? countActiveSessionsOnMachine(view.sessions, view.status.machineId) : null;
+    const coverage = view.sessionListCoverage;
+    if (!isAppHomeDaemonVisible(view) || coverage?.coverage !== 'complete' || !coverage.serverId
+        || !areServerProfileIdentifiersEquivalent(view.activeServerId, coverage.serverId)) return null;
+
+    const { ordinarySessionListMembershipByServerId, sessionListRowsByServerId } = storage.getState();
+    const membershipKey = resolveSessionListHomeKey(ordinarySessionListMembershipByServerId, coverage.serverId);
+    const sessionIds = membershipKey ? ordinarySessionListMembershipByServerId[membershipKey] ?? [] : [];
+    const rows = readSessionListRowsForServerId(sessionListRowsByServerId, coverage.serverId);
+    let count = 0;
+    for (const sessionId of sessionIds) {
+        const row = rows?.[sessionId];
+        if (!row) return null;
+        if (!row.active) continue;
+        const machineId = readDisplayMachineIdForSession({ serverId: coverage.serverId, sessionId, metadata: row.metadata });
+        if (!machineId) return null;
+        if (machineId === view.status.machineId) count += 1;
+    }
+    return count;
 }
 
 /**

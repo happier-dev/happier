@@ -8,10 +8,15 @@ const probe = vi.hoisted(() => ({
   opens: 0,
   bytesRead: 0,
   reads: 0,
+  activeFiles: 0,
+  peakFiles: 0,
+  delayRead: false,
   reset() {
     this.opens = 0;
     this.bytesRead = 0;
     this.reads = 0;
+    this.activeFiles = 0;
+    this.peakFiles = 0;
   },
 }));
 
@@ -24,8 +29,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const handle = await actual.open(...args);
       if (!target.endsWith('.jsonl')) return handle;
       probe.opens += 1;
+      probe.activeFiles += 1;
+      probe.peakFiles = Math.max(probe.peakFiles, probe.activeFiles);
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        try { await close(); } finally { probe.activeFiles -= 1; }
+      };
       const origRead = handle.read.bind(handle);
       handle.read = (async (...readArgs: Parameters<typeof origRead>) => {
+        if (probe.delayRead) await new Promise<void>((resolve) => setTimeout(resolve, 20));
         const res = await origRead(...readArgs);
         probe.reads += 1;
         probe.bytesRead += res.bytesRead;
@@ -57,6 +69,37 @@ function invocation(maxSerializedBytes = 4 * 1024 * 1024) {
 }
 
 describe('Pi external sessions performance contracts', () => {
+  it('bounds open transcript files while hydrating the whole local history', async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), 'happier-pi-perf-history-'));
+    roots.add(agentDir);
+    const workspace = join(agentDir, 'sessions', '--workspace--');
+    await mkdir(workspace, { recursive: true });
+    const timestamp = '2026-08-01T10:00:00.000Z';
+    const candidates = [];
+    for (let i = 0; i < 220; i += 1) {
+      const remoteSessionId = `history-${i}`;
+      const sessionFile = join(workspace, `${timestamp.replaceAll(':', '-')}_${remoteSessionId}.jsonl`);
+      await writeFile(sessionFile, [
+        line({ type: 'session', version: 3, id: remoteSessionId, timestamp, cwd: '/workspace' }),
+        line({ type: 'message', id: 'first', parentId: null, timestamp, message: { role: 'user', content: `Title ${i}` } }),
+      ].join(''));
+      candidates.push({ remoteSessionId, updatedAtMs: Date.parse(timestamp), linkData: { sessionFile } });
+    }
+
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    probe.reset();
+    probe.delayRead = true;
+    try {
+      const result = await contribution.hydrateCandidates({ ...invocation(), source: { kind: 'piAgentDir', agentDir }, candidates });
+      if (!result.ok) throw new Error(result.code);
+      expect(result.value.candidates.map((candidate) => candidate.title)).toEqual(candidates.map((_, i) => `Title ${i}`));
+      expect(probe.peakFiles).toBeLessThanOrEqual(16);
+      expect(probe.activeFiles).toBe(0);
+    } finally {
+      probe.delayRead = false;
+    }
+  });
+
   it('avoids multi-MB backward re-reads on pageTranscript, idle readAfter, and live append readAfter', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-pi-perf-transcript-'));
     roots.add(root);

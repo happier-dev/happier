@@ -21,6 +21,9 @@ import {
 import type { AutocompleteSuggestion } from './autocompleteTypes';
 import type { FileItem, FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import { formatInlineReferenceTokenV1, scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_BOUNDS } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
+import { createStructuredInputMentionFromSuggestion } from '@/components/sessions/agentInput/structuredInputMentions';
 import { buildStructuredInputMetaOverrides } from '@/components/sessions/agentInput/structuredInputMentions';
 
 /**
@@ -322,7 +325,7 @@ describe('sectioned composer suggestions (EU-3)', () => {
                 expect.objectContaining({
                     kind: 'composerReference',
                     key: 'composer-reference-["acme.issues","issues","issue-42"]',
-                    text: '[Issue 42](happier-ref:composerReference:issue-42)',
+                    text: '[Issue 42](happier-ref:composerReferenceQualified:acme.issues/issues:issue-42)',
                     structuredInput: expect.objectContaining({ composerReferenceTrigger: '$' }),
                     label: 'Issue 42',
                     group: 'Issue tracker',
@@ -396,7 +399,7 @@ describe('sectioned composer suggestions (EU-3)', () => {
                 {
                     kind: 'composerReference',
                     key: 'composer-reference-["acme.issues","issues","issue-42"]',
-                    text: '[Issue 42](happier-ref:composerReference:issue-42)',
+                    text: '[Issue 42](happier-ref:composerReferenceQualified:acme.issues/issues:issue-42)',
                     label: 'Issue 42',
                     group: 'Issues',
                     icon: expect.objectContaining({
@@ -405,7 +408,7 @@ describe('sectioned composer suggestions (EU-3)', () => {
                     description: 'Current sprint issue · acme.issues/issues',
                     structuredInput: {
                         kind: 'happier.composerReference',
-                        ref: 'composerReference:issue-42',
+                        ref: 'composerReferenceQualified:acme.issues/issues:issue-42',
                         composerReference: { pluginId: 'acme.issues', localId: 'issues' },
                         composerReferenceTrigger: '@',
                         label: 'Issue 42',
@@ -426,6 +429,38 @@ describe('sectioned composer suggestions (EU-3)', () => {
                 },
                 signal: expect.any(AbortSignal),
             }));
+        });
+
+        it('keeps bounded picks and full file paths while omitting unrepresentable provider rows', async () => {
+            const reference = { pluginId: 'acme.issues', localId: 'issues' };
+            const label = 'Issue';
+            const prefixLength = buildComposerReferenceMentionPayloadV1({ reference, candidate: { id: 'a', label } }).ref.length - 1;
+            const candidateBudget = MENTION_BOUNDS.maxRefChars - prefixLength;
+            const id = '界'.repeat(Math.floor(candidateBudget / 9)) + 'a'.repeat(candidateBudget % 9);
+            const pathBudget = MENTION_BOUNDS.maxRefChars - 'file:/.x'.length;
+            const boundedPath = '界'.repeat(Math.floor(pathBudget / 9)) + 'a'.repeat(pathBudget % 9) + '/.x';
+            const longPath = `${boundedPath}a`;
+            searchFilesMock.mockResolvedValue([file(boundedPath), file(longPath)]);
+            machineRpcWithServerScopeMock.mockResolvedValue({ ok: true, reference, page: [
+                { id: `${id}a`, label: 'Overlong issue' }, { id, label },
+            ] });
+            const { getSuggestions } = await importSuggestions();
+            const rows = await getSuggestions('s1', '@issue', {
+                kinds: ['file', 'composerReference'], workspace: WORKSPACE,
+                composerReferenceHost: { machineId: 'machine-a', serverId: 'server-a',
+                    ...composerReferenceProjection([reference]), isCurrent: () => true },
+            });
+            const selections = rows.map(suggestion => {
+                const mention = createStructuredInputMentionFromSuggestion({ suggestion, start: 0 });
+                const meta = buildStructuredInputMetaOverrides({ text: suggestion.text, mentions: mention ? [mention] : [] });
+                return { suggestion, mentions: readHappierStructuredInputV1FromMeta(meta)?.mentions };
+            });
+            expect(selections.filter(({ suggestion }) => suggestion.kind === 'composerReference'))
+                .toEqual([expect.objectContaining({ mentions: [expect.objectContaining({ ref: expect.any(String) })] })]);
+            expect(selections.find(({ suggestion }) => suggestion.key === `file-${boundedPath}`)?.mentions?.[0]?.ref)
+                .toHaveLength(MENTION_BOUNDS.maxRefChars);
+            expect(selections.find(({ suggestion }) => suggestion.key === `file-${longPath}`))
+                .toMatchObject({ suggestion: { text: longPath }, mentions: undefined });
         });
 
         it('publishes built-in rows before a late reference provider and then aggregates both sections', async () => {

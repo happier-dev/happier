@@ -269,7 +269,7 @@ stop_seat() {
   (
     flock 8 || fail "Could not lock seat $label"
     require_unused_seat_resources "$seat" "$label" || exit "$?"
-    touch "$seat/stopped" || fail "Could not mark seat $label stopped"
+    [[ $keep_checkout == --keep-checkout ]] || touch "$seat/stopped" || fail "Could not mark seat $label stopped"
     if systemctl --user is-active --quiet "app-seat-$label-install.service"; then
       systemctl --user stop "app-seat-$label-install.service" || fail "Could not stop the $label installer"
     fi
@@ -279,8 +279,13 @@ stop_seat() {
     if [[ $mode == both ]] && systemctl --user is-active --quiet "$(seat_unit "$label" app)"; then
       systemctl --user stop "$(seat_unit "$label" app)" || fail "Could not stop the $label Metro unit"
     fi
-    rm -f -- "$seat/urls"
+    [[ $keep_checkout == --keep-checkout ]] || rm -f -- "$seat/urls"
   ) 8>"$seat/operation.lock" || return "$?"
+  # Kept for reuse: it keeps its addresses too, and refresh starts it again.
+  if [[ $keep_checkout == --keep-checkout ]]; then
+    printf 'Stopped %s\n' "$label"
+    return
+  fi
   if [[ -f "$seat/ports" ]]; then
     while read -r port backend; do
       valid_seat_port "$port" && [[ $backend == "$((port + 10000))" ]] || fail "Invalid port pair recorded for $label"
@@ -293,9 +298,11 @@ stop_seat() {
   release_seat_stack_ports "$storage" "$stack" || fail "Could not release the Stack ports for $label"
   rm -f -- "$seat/ports" || fail "Could not remove the port claim for $label"
   # Databases, identities and logs stay. These two are made again at the next start and took up to 2 GB for each stopped seat.
-  if [[ $keep_checkout != --keep-checkout ]]; then rm -rf -- "${storage:?}/$stack/cache" "$storage/$stack/expo-dev"; fi
+  # The guest package among them is read-only.
+  [[ ! -d "$storage/$stack/cache" ]] || find "$storage/$stack/cache" -type d ! -perm -u+w -exec chmod u+w {} +
+  rm -rf -- "${storage:?}/$stack/cache" "$storage/$stack/expo-dev"
   # Older checkouts may have borrowers that do not take a checkout lock.
-  if [[ $keep_checkout != --keep-checkout && -f "$seat/checkout.lock" ]]; then (
+  if [[ -f "$seat/checkout.lock" ]]; then (
     if ! flock -n 7; then
       printf 'Seat %s checkout is in use. Retry stop after its user exits.\n' "$label" >&2
     elif [[ -d "$seat/checkout" ]] && ! git -C "$state/source.git" worktree remove --force "$seat/checkout"; then
@@ -382,7 +389,8 @@ install_seat_checkout() {
 
   local -a install_flags=(--filter '@happier-dev/stack...')
   if [[ $mode != app ]]; then install_flags+=(--filter '@happier-dev/server...' --ignore-scripts); fi
-  if [[ $mode != home ]]; then install_flags+=(--filter '@happier-dev/app...'); fi
+  # The Home builds public renderers from the App workspace even without an App service.
+  install_flags+=(--filter '@happier-dev/app...')
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   if systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
       -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \
@@ -550,7 +558,6 @@ reload_seat() {
 
 restart_seat() {
   local checkout_guard
-  require_unused_seat_resources "$seat" "$label" || exit "$?"
   if systemctl --user is-active --quiet "$unit"; then
     systemctl --user stop "$unit" || fail "Could not stop $unit"
   fi

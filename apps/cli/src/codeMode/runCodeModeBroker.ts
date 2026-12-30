@@ -1,4 +1,4 @@
-import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type ScriptToolOperation = 'search' | 'describe' | 'call';
 
@@ -8,7 +8,7 @@ export type ScriptToolResult =
 
 export type ScriptToolConnection = Readonly<{
   execute: (operation: ScriptToolOperation, input: Record<string, unknown>, signal: AbortSignal) => Promise<ScriptToolResult>;
-  /** Balanced start/end edges for approval waits, including concurrent calls. */
+  /** First approval wait opening and last approval wait closing for this step. */
   observeApprovalWait?: (listener: (waiting: boolean) => void) => () => void;
   close: () => void | Promise<void>;
 }>;
@@ -19,6 +19,7 @@ export type ScriptToolCallRecord = {
   tool?: string;
   ok?: boolean;
   errorCode?: string;
+  failureCause?: ActionFailureCauseV1;
 };
 
 export class ScriptToolRefusal extends Error {
@@ -96,10 +97,22 @@ export function createCodeModeBroker(params: Readonly<{
       ...(typeof input.tool === 'string' ? { tool: input.tool } : {}),
     };
     calls.push(call);
-    const result = await params.connection.execute(operation, input, params.signal);
-    call.ok = result.ok;
-    if (result.ok) return result.result;
+    const request = operation === 'search' && input.limit === undefined ? { ...input, limit: null } : input;
+    const answer = await params.connection.execute(operation, request, params.signal);
+    const result: ScriptToolResult = operation === 'call' && input.source === 'happier'
+      && answer.ok && ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success
+      ? { ok: false, errorCode: 'approval_required', error: 'This Action is still awaiting approval and may run later.' }
+      : answer;
+    if (result.ok) {
+      const payload = result.result;
+      const isMcpError = operation === 'call' && input.source !== 'happier'
+        && payload !== null && typeof payload === 'object' && 'isError' in payload && payload.isError === true;
+      call.ok = !isMcpError;
+      return payload;
+    }
+    call.ok = false;
     call.errorCode = result.errorCode;
+    if (result.failureCause) call.failureCause = result.failureCause;
     throw new ScriptToolRefusal(result);
   };
 

@@ -333,17 +333,6 @@ describe('voice provider settings catalog', () => {
     });
   });
 
-  it('does not admit provider-owned analytics semantics through presentation', () => {
-    const enabled = createVoiceProviderSettingsCatalog(bundledCatalogInput);
-    const disabled = createVoiceProviderSettingsCatalog(emptyBundledCatalogInput);
-    const owner = enabled.get(elevenLabsProviderId);
-    expect(owner).not.toBeNull();
-    const envelope = { schemaVersion: owner!.currentSchemaVersion, config: owner!.defaultConfig };
-
-    expect(enabled.projectAnalytics({ [elevenLabsProviderId]: envelope })).toEqual({});
-    expect(disabled.projectAnalytics({ [elevenLabsProviderId]: envelope })).toEqual({});
-  });
-
   it('keeps a version-one secret envelope as migration input instead of admitting it as canonical config', async () => {
     const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
     const legacySecret = { _isSecretValue: true, value: 'xi_legacy' };

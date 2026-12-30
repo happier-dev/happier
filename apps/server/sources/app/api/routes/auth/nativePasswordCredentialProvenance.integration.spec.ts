@@ -19,6 +19,7 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { authRoutes } from "./authRoutes";
 
 /**
@@ -96,13 +97,14 @@ describe("native password credential provenance through Key Challenge finalizati
     function redeemPayload(
         enrolled: Awaited<ReturnType<typeof createEnrolledAccount>>,
         challenge: KeyChallengeV2IssueResponse,
-        credentialKind: "account" | "terminal" = "account",
+        credentialKind: "account" | "terminal" | "account_directory" = "account",
     ) {
         const { origin, serverIdentityId } = challenge.audience;
         if (!serverIdentityId) throw new Error("challenge audience is missing its server identity");
         const signature = tweetnacl.sign.detached(
             createKeyChallengeProofSigningInputV3({
-                proofSuite: "ed25519", purpose: "account", credentialKind, locator: enrolled.signing.publicKey,
+                proofSuite: "ed25519", purpose: credentialKind === "account_directory" ? credentialKind : "account",
+                credentialKind, locator: enrolled.signing.publicKey,
                 challenge: { ...challenge, audience: { origin, serverIdentityId }, expectedAccountId: enrolled.account.id },
             }),
             enrolled.signing.secretKey,
@@ -235,15 +237,54 @@ describe("native password credential provenance through Key Challenge finalizati
                 enrolled, KeyChallengeV2IssueResponseSchema.parse(ordinaryChallenge.json()),
             ) });
             expect(refused.statusCode, refused.body).toBe(403);
-            // Directory recovery-key routes previously shared the deployment
-            // switch; exposing native Home completion must not open that path.
-            for (const url of ["/v1/auth/account-directory/challenge", "/v1/auth/account-directory"]) {
-                expect((await app.inject({ method: "POST", url, payload: {} })).statusCode).toBe(404);
-            }
+            expect((await app.inject({ method: "POST", url: "/v1/auth/account-directory/challenge", payload: {} })).statusCode).toBe(404);
         } finally { await app.close(); }
     });
 
-    it("records only key_challenge for a recovery-key login over the same signing identity", async () => {
+    it("signs in to the account service by password, and by password only, when recovery-key sign-in is switched off", async () => {
+        const email = "directory-without-key-login@example.test";
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0" });
+        const enrolled = await createEnrolledAccount(email);
+        const app = createApp();
+        const unlock = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/auth/email/unlock", payload: {
+                v: 1, email, authKey: encodePasswordCredentialFieldV1(authKey), credentialTarget: "account_directory",
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            const { directoryChallenge } = NativeEmailPasswordUnlockResponseV1Schema.parse(response.json());
+            if (!directoryChallenge) throw new Error("the unlock issued no account service challenge");
+            return directoryChallenge;
+        };
+        const redeem = (challenge: KeyChallengeV2IssueResponse) => app.inject({
+            method: "POST", url: "/v1/auth/account-directory", payload: redeemPayload(enrolled, challenge, "account_directory"),
+        });
+        try {
+            const challenge = await unlock();
+            const redeemed = await redeem(challenge);
+            expect(redeemed.statusCode, redeemed.body).toBe(200);
+            expect(await auth.verifyToken(redeemed.json().token)).toMatchObject({
+                userId: enrolled.account.id, authTokenKind: "account_directory",
+                authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+            });
+            expect((await redeem(challenge)).statusCode).toBe(401);
+
+            // The recovery key alone stays refused, also with a challenge whose password has changed since.
+            const withoutPassword = await issueKeyChallengeV2({
+                purpose: "account_directory", expectedAccountId: enrolled.account.id, env: process.env,
+            });
+            if (!withoutPassword?.audience.serverIdentityId) throw new Error("no challenge");
+            const refused = await redeem(KeyChallengeV2IssueResponseSchema.parse(withoutPassword));
+            expect(refused.statusCode, refused.body).toBe(403);
+            const stale = await unlock();
+            await db.accountPasswordCredential.update({
+                where: { accountId: enrolled.account.id }, data: { revision: { increment: 1 } },
+            });
+            const staleRefused = await redeem(stale);
+            expect(staleRefused.statusCode, staleRefused.body).toBe(403);
+        } finally { await app.close(); }
+    });
+
+    it("preserves recovery-key evidence when renewing a sign-in on a Home that offers it", async () => {
         const enrolled = await createEnrolledAccount("recovery-only@example.test");
         const app = createApp();
         await app.ready();
@@ -258,6 +299,17 @@ describe("native password credential provenance through Key Challenge finalizati
             const verified = await auth.verifyToken(redeemed.json().token);
             expect(verified).toMatchObject({
                 userId: enrolled.account.id,
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const headers = { authorization: `Bearer ${redeemed.json().token}` };
+            const renewalChallenge = await app.inject({ method: "POST", url: "/v1/auth/challenge",
+                payload: { expectedAccountId: enrolled.account.id } });
+            expect(renewalChallenge.statusCode, renewalChallenge.body).toBe(200);
+            const renewed = await app.inject({ method: "POST", url: "/v1/auth", headers,
+                payload: redeemPayload(enrolled, KeyChallengeV2IssueResponseSchema.parse(renewalChallenge.json())) });
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            expect(await auth.verifyToken(renewed.json().token)).toMatchObject({
+                signIn: { id: verified?.signIn?.id },
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
         } finally { await app.close(); }

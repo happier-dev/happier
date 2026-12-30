@@ -20,7 +20,7 @@ import {
   resolveCliPromptStackSystemAppendBlocks,
   type CliPromptStackSystemAppendInput,
 } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { resolveCodingProviderBehaviorBlocks, resolveCodingSessionTaskGuidance } from './providerPromptBehaviorRegistry';
+import { readCodingProviderNativeQuestionTool, resolveCodingProviderBehaviorBlocks, resolveCodingSessionTaskGuidance } from './providerPromptBehaviorRegistry';
 import { resolveCodingToolDeliveryBlocks } from './toolDeliveryPromptRegistry';
 import { loadAccountLaunchProfileArtifacts, readProfileCollectionFromAccountSnapshot, readProfileSettingsForAccount } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
@@ -59,7 +59,6 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   baseOverride?: string | null;
   roleContext?: SessionRolePromptContextV1 | null;
   startupInstructions?: AgentSessionStartupInstructionsV1;
-  executionRunsFeatureEnabled?: boolean;
   /** The Session Home's admitted reaction support. */
   sessionReactionsEnabled?: boolean;
   memoryRecallGuidanceEnabled?: boolean;
@@ -321,15 +320,16 @@ export async function resolveEffectiveCodingPromptPlan(
   const memoryRecallGuidanceEnabled = args.memoryEnabled !== false && (
     typeof args.memoryRecallGuidanceEnabled === 'boolean'
       ? args.memoryRecallGuidanceEnabled
-      : await resolveCliMemoryRecallGuidanceEnabled());
+      : await resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['agent'] }));
 
   const sessionTitleToolAvailable = args.sessionTitleToolAvailable ?? isSessionAgentChangeTitleToolAvailable({
     accountSettings: settings, codingPromptBehavior,
   });
   const basePlan = buildCodingSessionPromptPlanBaseV1({
+    nativeQuestionTool: readCodingProviderNativeQuestionTool(args.agentId),
     settings: basePromptSettings,
     base: args.baseOverride === null ? '' : args.baseOverride,
-    executionRunsFeatureEnabled: args.executionRunsFeatureEnabled === true,
+    happierToolsAvailable: toolDelivery !== 'unsupported',
     memoryRecallGuidanceEnabled,
     sessionTitleToolAvailable,
     sessionCompactionToolAvailable: codingPromptBehavior.sessionCompactionNudge && (toolDelivery === 'native_mcp' || toolDelivery === 'native_extension')

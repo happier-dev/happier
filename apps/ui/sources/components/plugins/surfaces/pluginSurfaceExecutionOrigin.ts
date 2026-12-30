@@ -7,14 +7,17 @@ import type { PluginDeclarativeProjectedModelV1, PluginDeclarativeProjectedNodeV
 
 import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates,
     subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { useAppShellMachineProjectionPublication } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ensureAddressedPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { createPluginUiProjectedActionResolver, type PluginUiPhysicalSurfacePlacementProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
-import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { mountedPluginUiSections, pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { hasCurrentPluginUiProjectionOccurrence, readPluginUiAccountExecutableOrigin,
+    readPluginUiProjectionEntryOrPackageExecutionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { mountedPluginUiSections, pluginUiSections, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginCandidateV1, type PluginExecutionOriginContextualTarget, type PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
@@ -22,9 +25,17 @@ import { readSelectedPluginUiResourceCapability } from '@/sync/domains/plugins/u
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { readRequiredPluginSurfaceHostMethods } from './boundPluginSurfaceController';
+import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { storage } from '@/sync/domains/state/storageStore';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useAllMachines } from '@/sync/store/hooks';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { createPluginConnectionSettlement } from './connectionSettlement';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
@@ -74,7 +85,7 @@ type PluginSurfaceMachineDemandInput = Readonly<{
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
     surface: Readonly<{
         renderer: Readonly<Record<string, unknown>>;
-        binding?: Readonly<{ targetKind: string }>;
+        binding?: Readonly<{ targetKind: string; container?: string }>;
         runtime?: unknown;
         headerActions?: unknown;
         requiresDaemonDocumentSource?: true;
@@ -102,6 +113,12 @@ export function isBundledEnvironmentDatabasePlacement(
  * Any reason but `none` makes the surface Machine-bound.
  */
 export type PluginSurfaceMachineDemand = 'none' | 'data' | 'actions' | 'contributionPoints' | 'renderer';
+
+/** The plugin's surfaces read sources that other plugins contribute, from the selected Machine. */
+export function pluginReadsContributedSources(projection: PluginUiProjectionModel | null | undefined, pluginId: string): boolean {
+    const installed = projection?.installedPackagesById[pluginId];
+    return installed?.declaredExecution?.contributionPoints === true || installed?.declaresContributionPoints === true;
+}
 
 export function isPluginSurfaceMachineBound(params: PluginSurfaceMachineDemandInput): boolean {
     return readPluginSurfaceMachineDemand(params) !== 'none';
@@ -132,12 +149,14 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
     // A declared daemon Resource capability implies demand for a target. For an
     // Account renderer, suppliers carry that declaration; only Administration's
     // selected supplier can grant the mounted transport its capability.
+    // A file viewer of the App shows a kept Artifact version, which the App itself supplies.
+    const appSuppliesFile = params.surface.binding?.targetKind === 'app' && params.surface.binding.container === 'detailsTab';
     // requiredHostMethods is the renderer's compatibility minimum, not an
     // inventory of the selected member's declared daemon Resource reads.
     const readsData = readSelectedPluginUiResourceCapability(params.surface).readable
         || readPluginUiContributionSupplies(params.surface).some(supply => supply.resourceCapability?.readable)
         || methods.some(method => method === 'readStoredImage' || method === 'watchLiveStream'
-            || method === 'statOpenableContent' || method === 'readOpenableContent'
+            || (!appSuppliesFile && (method === 'statOpenableContent' || method === 'readOpenableContent'))
             || method === 'selectActionInput');
     if (readsData) return 'data';
     const installed = params.projection?.installedPackagesById[params.pluginId];
@@ -160,13 +179,20 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
         }));
     // Mounted contribution points are read from the selected daemon even when
     // its renderer can also present Account data without required host methods.
-    const readsContributionPoints = installed?.declaredExecution?.contributionPoints === true
-        || installed?.declaresContributionPoints === true;
+    const readsContributionPoints = pluginReadsContributedSources(params.projection, params.pluginId);
     if (!runsDaemonActions && !readsContributionPoints) return rendererDemand;
     // Already Machine-bound: Resources the widget declares say its own data is read there too, before any
     // supplier has granted the mounted transport that capability (no Machine yet).
     if (Array.isArray(params.surface.resources) && params.surface.resources.length > 0) return 'data';
     return runsDaemonActions ? 'actions' : 'contributionPoints';
+}
+
+const readReadySharedMachineIds = (machines: readonly Machine[]): readonly string[] => machines
+    .filter(machine => machine.isShared === true && machine.access?.accessState === 'ready').map(machine => machine.id).sort();
+const readNoMachineIds = (): readonly string[] => [];
+
+export function useSharedPluginExecutionOriginMachineIds(enabled: boolean): readonly string[] {
+    return useAllMachines(enabled ? readReadySharedMachineIds : readNoMachineIds, enabled);
 }
 
 /** Presentation adapts producer custody; Administration remains the sole selector. */
@@ -176,6 +202,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     entry?: Pick<PluginUiPhysicalSurfacePlacementProjection, 'id'>
         & Partial<Pick<PluginUiPhysicalSurfacePlacementProjection, 'binding' | 'pagePlacementId'>> | null;
     enabled: boolean;
+    /** The workspace file viewer consumes the exact checkout Machine's projection. */
+    workspaceFileTarget?: WorkspaceFileSystemTarget;
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
@@ -185,6 +213,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const presented = useLayoutPresentationActive();
     const active = params.enabled && presented;
     const addressed = React.useContext(ScopedPluginUiOriginPublicationContext);
+    const appShellPublication = useAppShellMachineProjectionPublication();
+    const publication = addressed?.publication ?? appShellPublication;
     const accountLifetime = addressed?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     const checkout = params.surfaceTarget?.kind === 'project' ? params.surfaceTarget.checkout : undefined;
     const projectMachineId = checkout?.machineId;
@@ -351,6 +381,25 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         if (!fresh || !selectedSupply?.executionOrigin || !selectedSupply.occurrenceId
             || selectedSupply.phase !== 'current' || !selectedSupply.interactionEnabled
             || !arePluginMachineExecutionOriginsEqual(fresh.origin, selectedSupply.executionOrigin)) return false;
+        // The Files pane mounts from the checkout Machine's projection. The
+        // Account's global declaration can still be passive for this placement.
+        if (params.workspaceFileTarget) {
+            if (!params.entry || !accountLifetime?.isCurrent()) return false;
+            const route = projectWorkspaceFileSystemRoute(params.workspaceFileTarget);
+            if (route.machineId !== selectedSupply.machineId
+                || !areServerProfileIdentifiersEquivalent(route.serverId ?? accountLifetime.scope.serverId, selectedSupply.serverId)) return false;
+            const mounted = readObservedDaemonMergedProjectionCacheEntry({
+                machineId: selectedSupply.machineId, serverId: selectedSupply.serverId, accountLifetime,
+                sections: slicePluginSections(['familiesById.pluginUi'], params.pluginId),
+            });
+            const machine = mounted?.kind === 'ready' ? mounted.inputs.pluginUiProjection : null;
+            const placement = machine?.surfacePlacementsById[params.entry.pagePlacementId ?? params.entry.id];
+            if (!machine || !placement || placement.availability.state !== 'available' || placement.pluginId !== params.pluginId
+                || placement.occurrenceId !== selectedSupply.occurrenceId
+                || !hasCurrentPluginUiProjectionOccurrence(machine, placement)) return false;
+            const origin = readPluginUiProjectionEntryOrPackageExecutionOrigin(machine, placement);
+            return origin !== null && arePluginMachineExecutionOriginsEqual(origin, fresh.origin);
+        }
         // Other suppliers may still be establishing. Read the Account's
         // declaration, then require this exact supplier's current authority.
         const projection = addressed ? addressed.publication.getSnapshot().pluginUiProjection
@@ -366,7 +415,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
                 && supply.serverId === selectedSupply.serverId
                 && supply.phase === 'current' && supply.interactionEnabled
             ));
-    }, [accountLifetime, addressed, params.entry, selectedSupply, selection.resolveExecutionOrigin]);
+    }, [accountLifetime, addressed, params.entry, params.pluginId, params.workspaceFileTarget, selectedSupply, selection.resolveExecutionOrigin]);
     // Administration owns whether this candidate list is still loading.
     // Its pending election can report unknown before the census settles.
     const unverified = selection.state.kind === 'unavailable'
@@ -384,7 +433,29 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         && checkoutProjection?.surfacePlacementsById[params.entry.id]
         && checkoutSource.serverIdentityId === projectTarget.serverIdentityId
         && getPluginMachineExecutionOriginRef(checkoutSource).machineId === projectTarget.machineId);
-    const loading = selection.loading || projectionDemand.phase === 'loading' || awaitingCheckoutSupplier
+    // The Account census leaves shared installations to the Machine's package
+    // projection. It is not a negative answer while that projection is arriving.
+    const sharedMachineIds = useSharedPluginExecutionOriginMachineIds(active && !addressed && !selection.selectedOrigin
+        && contextualTarget === undefined && !selection.storedTarget);
+    const sharedMachineIdSet = React.useMemo(() => new Set(sharedMachineIds), [sharedMachineIds]);
+    const readSharedPackagesReadiness = React.useCallback(() => {
+        if (!publication || !sharedMachineIdSet.size || !accountLifetime?.isCurrent()) return null;
+        const snapshot = publication.getSnapshot();
+        if (snapshot.accountLifetime !== accountLifetime) return null;
+        let refusal: string | null = null;
+        for (const { machineId } of snapshot.projectionTargets) {
+            if (!sharedMachineIdSet.has(machineId)) continue;
+            const report = snapshot.currentnessForActiveAccountByMachineId.get(machineId);
+            if (report?.installedPackagesProjection) continue;
+            if (!report || report.phase === 'establishing') return 'pending';
+            refusal ??= report.unavailableReasonCode ?? null;
+        }
+        return refusal;
+    }, [accountLifetime, publication, sharedMachineIdSet]);
+    const subscribePackages = React.useCallback((listener: () => void) =>
+        publication && sharedMachineIds.length ? publication.subscribe(listener) : () => {}, [publication, sharedMachineIds]);
+    const sharedPackagesReadiness = React.useSyncExternalStore(subscribePackages, readSharedPackagesReadiness, readSharedPackagesReadiness);
+    const loading = selection.loading || sharedPackagesReadiness === 'pending' || projectionDemand.phase === 'loading' || awaitingCheckoutSupplier
         || (selection.state.kind === 'selected' && selectedSupply?.phase === 'establishing');
     const retry = React.useCallback(async () => {
         const machineIdsByHome = new Map<string, Set<string>>();
@@ -411,7 +482,55 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             for (const machineId of machineIds) publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId }, 'refresh');
         }
     }, [accountLifetime, addressed, contextualTarget, params.pluginId, selection.candidates, selection.storedTarget]);
+    const resolveMountedActionTarget = async (signal: AbortSignal) => {
+        if (!active || !accountLifetime?.isCurrent() || signal.aborted) return undefined;
+        const readTarget = () => {
+            const target = selection.readActionProjectionTarget();
+            return target ? { machineId: target.machineId, serverId: target.serverIdentityId } : undefined;
+        };
+        const target = readTarget();
+        if (target) return target;
+        // The roster and plugin Availability publish independently. Join the
+        // named read already demanded by this page before asking the same
+        // selector again, including when that read wins the race with React.
+        const machines = machineInventoryPresentation(storage).home(storage.getState(), accountLifetime.scope.serverId, 'facts');
+        const fleet = machines ? selectMachineFleet(machines) : null;
+        if (fleet?.length === 0) return null;
+        await ensureAddressedPluginAccountAvailability(accountLifetime, params.pluginId, { refresh: true, signal });
+        const isCurrent = () => accountLifetime.isCurrent() && !signal.aborted;
+        if (!isCurrent()) return undefined;
+        const actionTarget = readTarget();
+        if (actionTarget || !publication || !fleet || contextualTarget === null) return actionTarget;
+        // Availability can finish before a newly visible Machine answers its first catalogue.
+        // Join the package and registry reads already demanded by this page. Administration still chooses the target.
+        const pinnedMachineId = (contextualTarget ?? selection.storedTarget)?.machineId;
+        const fleetIds = new Set(fleet.filter(machine => !pinnedMachineId || machine.id === pinnedMachineId).map(machine => machine.id));
+        const getPendingMachines = () => {
+            const snapshot = publication.getSnapshot();
+            return snapshot.accountLifetime === accountLifetime ? snapshot.registrySourcesPendingTargets : [];
+        };
+        const pendingIds = new Set(getPendingMachines().filter(machine => fleetIds.has(machine.machineId) && !sharedMachineIdSet.has(machine.machineId)).map(machine => machine.machineId));
+        if (pendingIds.size === 0 && readSharedPackagesReadiness() !== 'pending') return undefined;
+        const settlement = createPluginConnectionSettlement();
+        const pending = settlement.wait({ signal, isCurrent,
+            isPending: () => (readSharedPackagesReadiness() === 'pending'
+                || getPendingMachines().some(machine => pendingIds.has(machine.machineId))) && !readTarget(),
+        });
+        const unsubscribe = publication.subscribe(settlement.notify);
+        const retirement = accountLifetime.onRetire(settlement.notify);
+        try {
+            settlement.notify();
+            await pending;
+            return isCurrent() ? readTarget() : undefined;
+        } finally {
+            retirement.dispose();
+            unsubscribe();
+            settlement.dispose();
+        }
+    };
     return { selection, selectedSupply, machinePresentationOrigin, loading, unverified, retry, isExecutionOriginCurrent,
+        resolveMountedActionTarget,
+        sharedPackagesRefusal: sharedPackagesReadiness === 'pending' ? null : sharedPackagesReadiness,
         machineProjection,
         canChooseMachine: addressed === null,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };

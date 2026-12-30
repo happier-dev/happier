@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialSourceCandidateV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -100,6 +101,11 @@ export const EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT: TeamCredentialResourceDraft =
     unencryptedRecipients: false,
 });
 
+function teamCredentialLimitDraftFromRow(limit: TeamCredentialUsageLimitV1): TeamCredentialLimitDraft {
+    const { id, subjectKind, subjectId, metric, period, maximum, enabled } = limit;
+    return { id, subjectKind, subjectId, metric, period, maximum, enabled };
+}
+
 /**
  * Converts the Home's authorized administration projection into form state.
  * A masked field remains null and must be omitted by the capability-aware
@@ -125,15 +131,7 @@ export function teamCredentialResourceDraftFromSummary(
             members: new Map(resource.memberGrants.map((grant) => [grant.teamMembershipId, grant.allowedRoutes])),
         },
         requestPolicy: teamCredentialPolicyDraftFromPolicy(resource.requestPolicy),
-        limits: limits.map((limit) => ({
-            id: limit.id,
-            subjectKind: limit.subjectKind,
-            subjectId: limit.subjectId,
-            metric: limit.metric,
-            period: limit.period,
-            maximum: limit.maximum,
-            enabled: limit.enabled,
-        })),
+        limits: limits.map(teamCredentialLimitDraftFromRow),
         pendingLimit: EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT,
         unencryptedRecipients,
     };
@@ -152,29 +150,31 @@ function orderedStrings(values: readonly string[] | null): readonly string[] | n
     return values === null ? null : [...values].sort((left, right) => left.localeCompare(right));
 }
 
-function sourceKey(source: TeamCredentialSourceBindingV1 | null): unknown {
+export function teamCredentialDraftSourceKey(source: TeamCredentialSourceBindingV1 | null): string | null {
     if (source === null) return null;
     if (source.kind === 'provider_connection') {
-        return [source.v, source.kind, source.connectionId, source.connectionSecurityFingerprint, source.credentialSlotId];
+        return JSON.stringify([source.v, source.kind, source.connectionId, source.connectionSecurityFingerprint, source.credentialSlotId]);
     }
     if (source.kind === 'connected_account') {
-        return [
+        return JSON.stringify([
             source.v,
             source.kind,
-            source.target.account.service.pluginId,
-            source.target.account.service.localId,
+            buildQualifiedPluginContributionKey(source.target.account.service),
             source.target.account.accountId,
             source.credentialIncarnation,
-        ];
+            source.providerPurpose ? [
+                buildQualifiedPluginContributionKey(source.providerPurpose.consumer),
+                source.providerPurpose.purpose,
+            ] : null,
+        ]);
     }
-    return [
+    return JSON.stringify([
         source.v,
         source.kind,
-        source.target.service.pluginId,
-        source.target.service.localId,
+        buildQualifiedPluginContributionKey(source.target.service),
         source.target.groupId,
         source.poolIncarnation,
-    ];
+    ]);
 }
 
 function policyKey(policy: TeamCredentialPolicyDraft): unknown {
@@ -211,7 +211,7 @@ function audienceKey(audience: AudienceDraft): string {
 export function teamCredentialResourceDraftFingerprint(draft: TeamCredentialResourceDraft): string {
     return JSON.stringify([
         draft.name,
-        sourceKey(draft.source),
+        teamCredentialDraftSourceKey(draft.source),
         draft.deliveryPolicy.preferredAllowedModes,
         placementKey(draft.brokerPlacement),
         draft.sessionUsePolicy,
@@ -261,7 +261,7 @@ export function needsTeamCredentialDisclosureConfirmation(
     return DISCLOSURE_ROUTES.some(route => {
         if (!draft.deliveryPolicy.preferredAllowedModes.includes(route)) return false;
         if (!baseline.deliveryPolicy.preferredAllowedModes.includes(route)
-            || JSON.stringify(sourceKey(draft.source)) !== JSON.stringify(sourceKey(baseline.source))) return true;
+            || teamCredentialDraftSourceKey(draft.source) !== teamCredentialDraftSourceKey(baseline.source)) return true;
         const previous = directAudienceKeys(baseline.audience, route);
         return !previous.includes('everyone') && directAudienceKeys(draft.audience, route).some(key => !previous.includes(key));
     });
@@ -307,6 +307,24 @@ export function narrowTeamCredentialResourceDraftToBrokeredOnly(
     };
 }
 
+/** A source change may narrow a draft. Returning to the saved source restores its saved delivery and access. */
+export function selectTeamCredentialDraftSource(
+    draft: TeamCredentialResourceDraft,
+    candidate: Pick<TeamCredentialSourceCandidateV1, 'source' | 'directExportSupport'>,
+    baseline?: TeamCredentialResourceDraft,
+): TeamCredentialResourceDraft {
+    const sourceKey = teamCredentialDraftSourceKey(candidate.source);
+    if (sourceKey === teamCredentialDraftSourceKey(draft.source)) return draft;
+
+    const next = { ...draft, source: candidate.source };
+    if (baseline && sourceKey === teamCredentialDraftSourceKey(baseline.source)) {
+        return { ...next, deliveryPolicy: baseline.deliveryPolicy, audience: baseline.audience };
+    }
+    return candidate.directExportSupport === 'unsupported' && draft.deliveryPolicy.preferredAllowedModes.includes('direct')
+        ? narrowTeamCredentialResourceDraftToBrokeredOnly(next)
+        : next;
+}
+
 /** Route-owned draft fields shared by Create and Edit. */
 export function useTeamCredentialResourceDraft(input: Readonly<{
     targetKey: string;
@@ -331,23 +349,52 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
         setDraftState(next);
         setBaseline(next);
     }, []);
+    const appendLoadedLimits = (rows: readonly TeamCredentialUsageLimitV1[]) => {
+        // A removed row is still known to the baseline.
+        const knownIds = new Set(baseline.limits.map(limit => limit.id));
+        const added = rows.filter(row => !knownIds.has(row.id)).map(teamCredentialLimitDraftFromRow);
+        if (added.length === 0) return;
+        const append = (current: TeamCredentialResourceDraft) => ({ ...current, limits: [...current.limits, ...added] });
+        setDraftState(append);
+        setBaseline(append);
+    };
+    /** Follows a name opened later. A name someone is typing stays. */
+    const takeOpenedName = (name: string) => {
+        if (draft.name !== baseline.name) return;
+        const take = (current: TeamCredentialResourceDraft) => ({ ...current, name });
+        setDraftState(take);
+        setBaseline(take);
+    };
     return {
         draft,
         baseline,
         setDraft,
         reset,
+        appendLoadedLimits,
+        takeOpenedName,
         isDirty: teamCredentialResourceDraftFingerprint(draft) !== teamCredentialResourceDraftFingerprint(baseline),
         hasAudienceChanges: () => audienceKey(draft.audience) !== audienceKey(baseline.audience),
     } as const;
 }
 
-export function confirmTeamCredentialDisclosure(recipients: readonly string[]): Promise<boolean> {
+export function confirmTeamCredentialDisclosure(
+    recipients: readonly string[],
+    readableCopyRecipients: readonly string[] = [],
+): Promise<boolean> {
+    const disclosure = recipients.length > 0
+        ? t('teams.credentials.audience.directRecipients', { names: recipients.join(', ') })
+        : t('teams.credentials.audience.directRecipientsUnset');
+    const readableCopies = readableCopyRecipients.length > 0
+        ? t('teams.credentials.share.copiesBody', { names: readableCopyRecipients.join(', '), count: readableCopyRecipients.length })
+        : null;
     return Modal.confirm(
         t('teams.credentials.audience.directTitle'),
-        recipients.length > 0
-            ? t('teams.credentials.audience.directRecipients', { names: recipients.join(', ') })
-            : t('teams.credentials.audience.directRecipientsUnset'),
-        { confirmText: t('teams.credentials.audience.directConfirm'), cancelText: t('common.cancel'), destructive: true },
+        readableCopies === null ? disclosure : [disclosure, readableCopies].join('\n\n'),
+        {
+            confirmText: t(readableCopies === null ? 'teams.credentials.audience.directConfirm' : 'teams.credentials.share.copiesAllow'),
+            cancelText: t('common.cancel'),
+            destructive: true,
+        },
     );
 }
 
@@ -701,6 +748,28 @@ export function availableTeamCredentialLimitMetrics(capabilities: TeamCredential
         ...(capabilities.costUsd === 'available' ? ['cost_usd' as const] : []),
     ];
 }
+export type TeamCredentialLimitEditor = Readonly<{ kind: 'add' } | { kind: 'edit'; index: number }>;
+
+export function stageTeamCredentialLimit(
+    draft: TeamCredentialResourceDraft,
+    editor: TeamCredentialLimitEditor | null,
+    capabilities: TeamCredentialUsageCapabilitiesV1 | undefined,
+): readonly TeamCredentialLimitDraft[] | null {
+    if (editor === null) return draft.limits;
+    const pending = draft.pendingLimit;
+    if (!availableTeamCredentialLimitMetrics(capabilities).includes(pending.metric)
+        || !teamCredentialLimitMaximumValid(pending)
+        || !teamCredentialLimitSubjectSelected(pending)) return null;
+
+    const next = {
+        ...pending,
+        subjectId: pending.subjectKind === 'team_group' || pending.subjectKind === 'team_member' ? pending.subjectId : '',
+    };
+    return editor.kind === 'add'
+        ? [...draft.limits, next]
+        : draft.limits.map((limit, index) => index === editor.index ? next : limit);
+}
+
 export const TEAM_CREDENTIAL_LIMIT_PERIODS: readonly TeamCredentialUsageLimitPeriodV1[] = ['day', 'week', 'month'];
 export const EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT: TeamCredentialLimitDraft = Object.freeze({ subjectKind: 'resource', subjectId: '', metric: 'inference_requests', period: 'month', maximum: '', enabled: true });
 export function teamCredentialLimitMaximumValid(draft: TeamCredentialLimitDraft) { const value = draft.maximum.trim(); return draft.metric === 'cost_usd' ? /^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/u.test(value) && Number(value) > 0 : /^[1-9]\d*$/u.test(value); }

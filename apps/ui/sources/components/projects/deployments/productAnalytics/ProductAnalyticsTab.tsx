@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import type { AnalyticsViewDefinitionInputV1 } from '@happier-dev/database-protocol/v1';
@@ -20,7 +19,7 @@ import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import type { ProductFunnelStatus } from './ProductFunnelCard';
-import { ProductAnalyticsView } from './ProductAnalyticsView';
+import { ProductAnalyticsView, type ProductAnalyticsMenu, type ProductAnalyticsRange } from './ProductAnalyticsView';
 import { ProductDeploymentDiff } from './ProductDeploymentDiff';
 import { readProductFilterRouteParam } from './productAnalyticsModel';
 import type {
@@ -51,10 +50,12 @@ import {
   readProductMarkers,
   readProductPropertyChoices,
   type ReadProductPropertyChoices,
-  readProductReleaseNames,
+  readProductReleaseChoices,
   readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
+import { useProductAnalyticsRead } from './useProductAnalyticsRead';
+import { useProductTestFields } from './useProductTestFields';
 
 async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<NativeCacheFileShareResult['status']> {
   if (Platform.OS === 'web') {
@@ -99,32 +100,6 @@ type OverviewRead = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<
   query: { now: number; windowMs: number; filters: readonly ProductFilter[] };
 }>;
 
-function useProductAnalyticsRead(
-  refreshKey: number | null | undefined,
-  refreshRevision: number | undefined,
-  read: (lastEventAt: number | null, signal: AbortSignal) => Promise<void>,
-) {
-  const scheduler = React.useRef<CoalescedScheduler | null>(null);
-  const latest = React.useRef<number | null>(null);
-  const active = refreshKey !== undefined;
-  React.useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const current = createCoalescedScheduler({ drain: () => read(latest.current, controller.signal) });
-    scheduler.current = current;
-    return () => {
-      scheduler.current = null;
-      current.dispose();
-      controller.abort();
-    };
-  }, [active, read]);
-  React.useEffect(() => {
-    if (refreshKey === undefined) return;
-    latest.current = refreshKey;
-    scheduler.current?.trigger();
-  }, [read, refreshKey, refreshRevision]);
-}
-
 /**
  * The Environment's Telemetry → Product tab keeps the last read of the current selection on screen while it refreshes.
  * Collector pushes during a read request one follow-up with the latest sample.
@@ -139,6 +114,7 @@ export function ProductAnalyticsTab(
     /** Undefined while the collector's first status is pending. Later changes are pushed. */
     refreshKey: number | null | undefined;
     refreshRevision?: number;
+    watchFailure?: { code: string; retry: () => void };
     offlineSince?: number | null;
     collectorReadiness: ProductReadiness | null;
     lifetime?: ServerAccountScopeLifetime | null;
@@ -149,6 +125,8 @@ export function ProductAnalyticsTab(
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
     onReloadEnvironment?: () => void;
+    range?: ProductAnalyticsRange;
+    menu?: ProductAnalyticsMenu;
   }>,
 ) {
   const language = usePreferredLanguage();
@@ -158,6 +136,7 @@ export function ProductAnalyticsTab(
   const [receiptFailure, setReceiptFailure] = React.useState<string | null>(null);
   const filterParam = useDestinationParamsSelector(selectProductFilters);
   const filters = React.useMemo(() => readProductFilterRouteParam(filterParam), [filterParam]);
+  const testFields = useProductTestFields(lifetime ?? null, projectSourceId ?? null, environmentId ?? null, filters, active);
   const { push, setParams } = useRouter();
   const setFilters = React.useCallback((next: readonly ProductFilter[]) => {
     setParams({ productFilters: next.length ? JSON.stringify(next) : undefined });
@@ -200,7 +179,7 @@ export function ProductAnalyticsTab(
   }
   const read = overview?.kind === 'ready' ? overview.value : null;
   const funnel = selectedFunnel?.kind === 'ready' ? selectedFunnel.value : null;
-  const failure = overview?.failure ?? null;
+  const failure = props.watchFailure ?? overview?.failure ?? null;
   const funnelStatus = React.useMemo<ProductFunnelStatus | undefined>(() => {
     if (!selectedFunnel) return FUNNEL_READING;
     if (selectedFunnel.kind === 'failed') return { kind: 'failed', ...selectedFunnel.failure };
@@ -310,13 +289,15 @@ export function ProductAnalyticsTab(
       : { kind: 'failed', code: retentionResult.failure.code };
   }, [retentionResult, retentionSelection]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
+  const comparesPrevious = Boolean(read?.data.kpis.some(({ id, previous }) => id === 'visitors' && previous !== null && previous > 0));
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean, offset?: number) =>
     read ? readProductBreakdown(reads, read.query, segment, read.visitors, signal,
-      retry || offset ? undefined : read.initialBreakdowns, offset) : null,
-  [reads, read]);
+      retry || offset ? undefined : read.initialBreakdowns, offset, comparesPrevious) : null,
+  [comparesPrevious, reads, read]);
   const releaseSelection = read?.query;
-  const readReleaseNames = React.useCallback((signal: AbortSignal) =>
-    releaseSelection ? readProductReleaseNames(reads, releaseSelection, signal) : Promise.resolve([]),
+  const readReleaseChoices = React.useMemo(() => releaseSelection
+    ? (offset: number, signal: AbortSignal) => readProductReleaseChoices(reads, releaseSelection, offset, signal)
+    : undefined,
   [reads, releaseSelection]);
   const readPropertyChoices = React.useCallback<ReadProductPropertyChoices>((key, offset, signal) =>
     releaseSelection
@@ -330,8 +311,8 @@ export function ProductAnalyticsTab(
   const activeFunnelId = funnelId ?? funnel?.activeFunnelId ?? null;
   const impactScope = React.useMemo(() => ({ reads, windowMs, activeFunnelId, servingDeploymentId }),
     [reads, windowMs, activeFunnelId, servingDeploymentId]);
-  const readImpact = React.useCallback((marker: ProductDeployMarker) =>
-    readProductImpact(impactScope.reads, marker, markers, impactScope.windowMs, impactScope.activeFunnelId),
+  const readImpact = React.useCallback((marker: ProductDeployMarker, signal: AbortSignal) =>
+    readProductImpact(impactScope.reads, marker, markers, impactScope.windowMs, impactScope.activeFunnelId, signal),
   [impactScope, markers]);
   const renderCommitDiff = React.useCallback((impact: Extract<ProductDeployImpact, { kind: 'compared' }>) => {
     const repository = impact.repositoryComparison;
@@ -446,8 +427,9 @@ export function ProductAnalyticsTab(
       previous: { ...bucket.previous, conversionRate: previousConversionAt.get(bucket.at) ?? null },
     }));
   }, [read, funnel, windowMs]);
-  const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
-  const observedUntil = offlineSince ?? (overview?.kind === 'ready' && overview.failure ? overview.value.query.now : null);
+  // Nobody updates the count while its panel is closed, so a closed panel says no count.
+  const liveNow = hasHostedUpdates ? (liveOpen ? hostedLive : null) : live?.value ?? null;
+  const observedUntil = offlineSince ?? (read && failure ? read.query.now : null);
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
     ? { ...read.data, offlineSince: observedUntil, kpis, trend, funnel: funnel?.funnel ?? null, funnels, activeFunnelId, markers, live: liveNow }
@@ -456,9 +438,10 @@ export function ProductAnalyticsTab(
   return (
     <ProductAnalyticsView
       data={data}
+      testFields={testFields}
       refreshing={presentedRefreshKey !== undefined && overviewPending}
       failure={failure}
-      onRetry={() => setAttempt((value) => value + 1)}
+      onRetry={props.watchFailure?.retry ?? (() => setAttempt((value) => value + 1))}
       environmentName={props.environmentName}
       collectorName={props.collectorName}
       window={props.window}
@@ -466,13 +449,15 @@ export function ProductAnalyticsTab(
       filters={filters}
       onFiltersChange={setFilters}
       onOpenRelease={onOpenRelease}
-      readImpact={readImpact}
+      readImpact={active ? readImpact : null}
+      impactRefreshKey={read?.query.now ?? null}
       impactScope={impactScope}
       renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
-      readReleaseNames={active ? readReleaseNames : undefined}
+      readReleaseChoices={active ? readReleaseChoices : undefined}
       readPropertyChoices={active ? readPropertyChoices : undefined}
+      selection={selection}
       onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}
       liveFailure={hasHostedUpdates ? hostedLiveFailure : live?.error ? live.error.code ?? 'telemetry_unavailable' : null}
       onLiveRetry={hasHostedUpdates ? retryHostedLive : live?.refresh}
@@ -489,6 +474,8 @@ export function ProductAnalyticsTab(
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}
+      range={props.range}
+      menu={props.menu}
     />
   );
 }

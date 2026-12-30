@@ -62,9 +62,9 @@ export function SessionViewerControllerProvider(
   // desktop shell takes over (including a destination-preserving shell remount).
   React.useEffect(() => {
     const current = readState();
-    if (!props.phone && current.mode === 'docked' && current.source)
+    if (!props.phone && current.mode === 'docked' && current.source && props.canPresentSource(current.source))
       inputRef.current.openDocked(current.source);
-  }, [props.phone, readState]);
+  }, [props.phone, props.canPresentSource, readState]);
 
   const { binding: accountBinding } = useServerCredentialAccountScopeBinding(props.serverId);
   const semanticScope = React.useMemo(() => ({ lifetime: new AbortController() }), [props.sessionId, props.serverId]);
@@ -76,7 +76,8 @@ export function SessionViewerControllerProvider(
   }, [semanticScope]);
   const applyPresentation = React.useCallback((intent: SessionViewerLocalIntent) => {
     const { phone, canPresentSource, openDocked, closeDocked } = inputRef.current;
-    const next = resolveSessionViewerPresentation(readState(), intent, {
+    const previous = readState();
+    const next = resolveSessionViewerPresentation(previous, intent, {
       phone,
       canPresentSource,
     });
@@ -85,8 +86,11 @@ export function SessionViewerControllerProvider(
       if (!phone && next.state.mode === 'docked' && next.state.source && (
         intent.kind === 'viewer.dock' || intent.kind === 'viewer.open' ||
         intent.kind === 'viewer.source.select' || intent.kind === 'viewer.restore'
-      ))
+      )) {
+        if (previous.mode === 'docked' && previous.source && previous.source !== next.state.source)
+          closeDocked?.(previous.source);
         openDocked(next.state.source);
+      }
       // A phone's dock is Chat's reading flow: there is no pane to release.
       if (!phone && intent.kind === 'viewer.float' && next.state.source)
         closeDocked?.(next.state.source);

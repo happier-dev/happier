@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MachinePoolResolveInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { listMachinePools } from './machinePoolService';
+import { listMachinePools, resolveMachinePool } from './machinePoolService';
 
 const provider = getDbProviderFromEnv(process.env, 'sqlite');
 
@@ -27,6 +28,49 @@ describe.skipIf(provider !== 'sqlite' && provider !== 'postgres')('Pool collecti
     afterAll(async () => {
         if (sqlite) await sqlite.close();
         else await shutdownDbClient();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('places a %s Team member’s press only on their granted Computer', async encryptionMode => {
+        const viewer = await db.account.create({ data: { encryptionMode } });
+        const publisher = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Team placement' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: viewer.id, role: 'member' },
+            { teamId: team.id, accountId: publisher.id, role: 'admin' },
+        ] });
+        const ungrantedMachine = randomUUID();
+        const grantedMachine = randomUUID();
+        await db.machine.createMany({ data: [ungrantedMachine, grantedMachine].map(id => ({
+            id, accountId: publisher.id, installationId: randomUUID(), metadata: '{}',
+        })) });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: {
+            id: poolId, accountId: publisher.id, teamId: team.id, name: storedPlainPrivateLabel('Team Pool'),
+        } });
+        await db.machinePoolMember.createMany({ data: [ungrantedMachine, grantedMachine].map((machineId, priorityTier) => ({
+            poolId, machineId, priorityTier,
+        })) });
+        const grant = await db.machineGrant.create({ data: {
+            machineId: grantedMachine, principalKind: 'team', teamId: team.id, createdByAccountId: publisher.id,
+            accessLevel: 'view', accessClass: 'restricted',
+        } });
+        const io = { in: () => ({ fetchSockets: async () => [ungrantedMachine, grantedMachine].map(machineId => ({
+            data: { clientType: 'machine-scoped', userId: publisher.id, machineId },
+        })) }) };
+        const place = (purpose: string) => resolveMachinePool({
+            accountId: viewer.id, io, input: MachinePoolResolveInputV1Schema.parse({ poolId, requestKey: 'press', purpose }),
+        });
+
+        await expect(place('session')).resolves.toMatchObject({ ok: false, error: { code: 'pool_not_found' } });
+        for (const purpose of ['workflow', 'run', 'review']) {
+            await expect(place(purpose)).resolves.toEqual({
+                ok: true, value: { kind: 'resolved', poolId, machineId: grantedMachine, priorityTier: 1 },
+            });
+        }
+        await db.machineGrant.delete({ where: { id: grant.id } });
+        await expect(place('review')).resolves.toEqual({
+            ok: true, value: { kind: 'unavailable', poolId, reason: 'no_available_machine' },
+        });
     });
 
     it('reads owned and one Team chunk in one aggregate while keeping each Pool’s custody and scope', async () => {

@@ -1,0 +1,401 @@
+import * as React from 'react';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import {
+    InternalTaskCreateOutputSchema,
+    InternalTaskListOutputSchema,
+    InternalTaskReadOutputSchema,
+    type InternalTaskPlanChangedSchema,
+    type InternalTaskPlanCreateAppliedSchema,
+    type InternalTaskPlanCreateInputSchema,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { registerActivePluginAccountDataChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { resolveSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
+import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
+import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
+
+import { canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from './planTaskSaveState';
+import { takePlanTasks, taskFailure } from './planTaskTakes';
+import { buildPlanChangeRoute } from './planChangeRoute';
+import { projectPlanVersionPicture } from './planVersionPicture';
+
+type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
+type ListedTasks = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
+type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revision' | 'tasks'> & {
+    serverId?: string | null;
+    tasks: Readonly<PlanInput['tasks']>;
+    visible: boolean;
+    /** The plan was answered. Another card or device may have saved its Tasks just before. */
+    answered?: boolean;
+    /** A Work save selects from its pressed offer using the current Task list. */
+    selectTasksBeforeSave?: (list: ListedTasks) => readonly PlanInput['tasks'][number][];
+}>;
+type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks' | 'alreadySaved'>;
+type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
+type JobList = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
+type Operation = 'lookup' | 'check' | 'save' | 'copy' | 'compare' | 'revise';
+type Review = Readonly<{ review: string; change: PlanVersionChange }>;
+type Presentation = Readonly<{ state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string; review?: string }>;
+
+const UNSAVED: Presentation = { state: { kind: 'unsaved' } };
+const UNSURE: Presentation = { state: { kind: 'unsure' } };
+
+function presentReply(reply: ActionReply | null, operation: Operation, prior = UNSAVED, review?: Review): Presentation | null {
+    if (reply?.status === 'plan_applied') {
+        const { jobTaskId, tasks, alreadySaved } = reply;
+        const openTaskId = jobTaskId ?? tasks[0]?.taskId;
+        return { state: { kind: 'saved', count: tasks.length }, saved: { jobTaskId, tasks, ...(operation !== 'check' && alreadySaved ? { alreadySaved } : {}) }, openTaskId };
+    }
+    if (reply?.status === 'refused') {
+        if (reply.reason === 'task_plan_changed' && 'jobTaskId' in reply) {
+            const openTaskId = reply.jobTaskId;
+            if (review) {
+                return { state: { kind: 'changed', change: review.change }, openTaskId, review: review.review };
+            }
+            if (operation === 'compare' || operation === 'revise') {
+                return { state: { kind: 'changed', look: 'failed' }, openTaskId };
+            }
+            return { state: { kind: 'changed' }, openTaskId };
+        }
+        if (reply.reason === 'task_plan_deleted') return { state: { kind: 'deleted' } };
+        if (operation === 'revise' && reply.reason === 'task_has_discussion' && 'taskId' in reply && prior.state.kind === 'changed') {
+            const change = prior.state.change;
+            const discussed = change?.gone.find(({ id }) => id === reply.taskId);
+            if (change && discussed) {
+                return { ...prior, state: { kind: 'changed', change: {
+                    ...change, gone: change.gone.filter(task => task !== discussed), keeps: [...(change.keeps ?? []), discussed],
+                } } };
+            }
+        }
+        if (operation === 'compare') return { state: { kind: 'changed', look: 'failed' }, openTaskId: prior.openTaskId };
+        if (operation === 'lookup') return null;
+        if (operation === 'check') return reply.reason === 'task_plan_not_saved' ? { state: { kind: 'absent' } } : UNSURE;
+        return { state: { kind: 'refused', reason: reply.reason } };
+    }
+    if (operation === 'compare') return { state: { kind: 'changed', look: 'failed' }, openTaskId: prior.openTaskId };
+    return operation === 'lookup' ? null : UNSURE;
+}
+
+function projectReview(
+    plan: PlanInput,
+    comparison: NonNullable<ReturnType<typeof InternalTaskPlanChangedSchema.parse>['comparison']>,
+    list: JobList,
+    job: Readonly<{ ownerAccountId: string; jobTaskId: string }>,
+    jobTitle: string | undefined,
+    before: PlanVersionChange | undefined,
+): Review {
+    const todos = new Map(list.todos.flatMap(todo =>
+        (todo.ownerAccountId ?? list.scope.accountId) === job.ownerAccountId ? [[todo.id, todo]] : []));
+    const milestones = plan.milestones ?? [];
+    const phases = new Map(milestones.flatMap(({ id, title }) => id === undefined ? [] : [[id, title]]));
+    const added = new Set(comparison.added);
+    const named = (ids: readonly string[]) => ids.flatMap(id => {
+        const title = todos.get(id)?.title;
+        return title ? [{ id, title }] : [];
+    });
+    // Finished work isn't changed either, but nobody has to be told that it goes on.
+    const goesOn = named(comparison.underWay.filter(id => !todos.get(id)?.done));
+    const underWay = new Set(comparison.underWay);
+    return { review: comparison.review, change: {
+        added: plan.tasks.flatMap(({ id, title, milestoneId }) => {
+            if (!added.has(id)) return [];
+            const phase = milestoneId === undefined ? undefined : phases.get(milestoneId);
+            return [{ id, title, ...(phase ? { phase } : {}) }];
+        }),
+        addedPhases: comparison.addedPhases.flatMap(position => milestones[position]?.title ?? []),
+        gone: named(comparison.removable),
+        goesOn,
+        rearranged: new Set([...comparison.dependenciesChanged, ...comparison.moved]).size,
+        ...(jobTitle ? { job: jobTitle } : {}),
+        picture: projectPlanVersionPicture({ list, ...job, plan, comparison }),
+        ...(before ? { readAgain: { began: before.gone.flatMap(({ id, title }) => underWay.has(id) ? [title] : []), goneBefore: before.gone.length } } : {}),
+    } };
+}
+
+/** What another look at the saved job may still replace. */
+function awaitsLookup(state: Presentation['state']): boolean {
+    return state.kind === 'unsaved' || (state.kind === 'changed' && !state.change && !state.look);
+}
+
+type Offer = {
+    presented: Presentation;
+    lookedUp?: 'open' | 'answered';
+    lookup?: Promise<void>;
+    lastWrite?: PlanInput;
+    checkUnconfirmedTake?: () => Promise<boolean>;
+    pending?: Promise<SavedPlanTasks | null>;
+};
+
+/** Presents the bound Account's Task-owner answers for the offer currently on the card. */
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, selectTasksBeforeSave }: OfferedPlan) {
+    const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
+    const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
+    const scope = resolution.kind === 'bound' ? resolution.scope : null;
+    const accountId = scope?.accountId;
+    const scopedServerId = scope?.serverId;
+    const hasPlan = tasks.length > 0 || Boolean(milestones?.length);
+
+    // Include local Task ids since the writer returns a mapping for this particular offer.
+    const offerKey = React.useMemo(() => JSON.stringify([home, scopedServerId, accountId, sessionId, kind, id, title, milestones, tasks]),
+        [home, scopedServerId, accountId, sessionId, kind, id, title, milestones, tasks]);
+    const offer = React.useMemo<Offer>(() => ({ presented: UNSAVED }), [offerKey]);
+    const active = React.useRef<Offer | null>(null);
+    React.useLayoutEffect(() => {
+        active.current = offer;
+        return () => { active.current = null; };
+    }, [offer]);
+
+    const [published, setPublished] = React.useState<{ offer: Offer; value: Presentation } | null>(null);
+    const known = published?.offer === offer;
+    const { state, saved = null, openTaskId } = known ? published.value : UNSAVED;
+    const publish = React.useCallback((value: Presentation) => {
+        offer.presented = value;
+        setPublished({ offer, value });
+    }, [offer]);
+
+    const readJobTitle = React.useCallback(() => {
+        const lead = !title && scopedServerId ? selectSessionDisplayNameSource(storage.getState(), sessionId, scopedServerId) : null;
+        return title || (lead && readSessionOwnTitle(lead)) || undefined;
+    }, [sessionId, title, scopedServerId]);
+    const makePlan = React.useCallback((copy = false): PlanInput => {
+        const jobTitle = readJobTitle();
+        return { sessionId, source: { kind, id }, tasks: [...tasks], ...(milestones ? { milestones } : {}),
+            ...(jobTitle ? { title: jobTitle } : {}), ...(copy ? { copy: true } : {}) };
+    }, [sessionId, kind, id, tasks, milestones, readJobTitle]);
+
+    const ask = React.useCallback(async (plan: PlanInput, read: boolean): Promise<ActionReply | null> => {
+        try {
+            return read
+                ? InternalTaskReadOutputSchema.parse(await executeValue('tasks.internal.read', { plan }))
+                : InternalTaskCreateOutputSchema.parse(await executeValue('tasks.internal.create', { plan },
+                    { confirmed: true, retainEffectResult: true }));
+        } catch {
+            // The Task owner may have committed even when its reply could not be read.
+            return null;
+        }
+    }, [executeValue]);
+
+    const readReview = React.useCallback(async (
+        plan: PlanInput, reply: ActionReply | null, ownerAccountId: string, before: PlanVersionChange | undefined,
+    ): Promise<Review | undefined> => {
+        if (reply?.status !== 'refused' || reply.reason !== 'task_plan_changed' || !('comparison' in reply) || !reply.comparison) return;
+        try {
+            const address = { ownerAccountId, taskId: reply.jobTaskId };
+            const [listed, job] = await Promise.all([
+                executeValue('tasks.internal.list', { descendantsOf: address }),
+                // The list holds what is inside the job. Without its name the comparison still stands.
+                executeValue('tasks.internal.read', address).then(value => InternalTaskReadOutputSchema.parse(value)).catch(() => null),
+            ]);
+            const list = InternalTaskListOutputSchema.parse(listed);
+            if (list.status !== 'ok') return;
+            const jobTitle = job?.status === 'applied' && 'todo' in job ? job.todo.title : undefined;
+            return projectReview(plan, reply.comparison, list, { ownerAccountId, jobTaskId: reply.jobTaskId }, jobTitle, before);
+        } catch {
+            return undefined;
+        }
+    }, [executeValue]);
+
+    const readOfferedPlan = React.useEffectEvent(() => ask(makePlan(), true));
+    const hasTasks = tasks.length > 0;
+    const waits = awaitsLookup(state);
+    React.useEffect(() => {
+        // Its change is used on another page, so a hidden card that says "changed" looks again when the person is back.
+        if (!visible && waits && state.kind === 'changed') offer.lookedUp = undefined;
+        if (!visible || !binding || !ready || !hasPlan || !waits) return;
+        const moment = answered ? 'answered' : 'open';
+        let disposed = false;
+        let queued = false;
+        const lookup = (): void => {
+            const seen = offer.presented;
+            if (disposed || active.current !== offer || !isCurrent() || !awaitsLookup(seen.state)) return;
+            if (offer.lookup) {
+                if (!queued) {
+                    queued = true;
+                    void offer.lookup.then(() => {
+                        queued = false;
+                        lookup();
+                    });
+                }
+                return;
+            }
+            offer.lookedUp = moment;
+            offer.lookup = readOfferedPlan().then(reply => {
+                if (active.current !== offer || !isCurrent() || offer.presented !== seen) return;
+                publish(presentReply(reply, 'lookup') ?? seen);
+            }).finally(() => { offer.lookup = undefined; });
+        };
+        const watch = !answered && hasTasks && kind !== 'session_work'
+            ? registerActivePluginAccountDataChangeWatch({
+                pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+                selection: { kind: 'internalTasks' },
+                lifetime: binding,
+                onInvalidated: lookup,
+            })
+            : null;
+        if (offer.lookedUp !== moment) lookup();
+        return () => {
+            disposed = true;
+            watch?.dispose();
+        };
+    }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, waits, isCurrent, publish]);
+
+    const run = React.useCallback((
+        operation: Exclude<Operation, 'lookup'>, shownChange?: PlanVersionChange,
+    ): Promise<SavedPlanTasks | null> => {
+        const selectTasks = operation === 'save' ? selectTasksBeforeSave : undefined;
+        if (active.current !== offer || (!hasPlan && !selectTasks)) return Promise.resolve(null);
+        if (!binding || !isCurrent()) {
+            if (operation === 'save' && !offer.pending && canSavePlanTasks(offer.presented.state)) publish({ state: { kind: 'refused', reason: 'task_scope_mismatch' } });
+            return Promise.resolve(null);
+        }
+        if (offer.pending) return offer.pending;
+        const prior = offer.presented;
+        const { state, saved, review } = prior;
+        if (operation === 'save' && state.kind === 'saved') return Promise.resolve(saved ?? null);
+
+        let plan: PlanInput;
+        if (operation === 'revise') {
+            if (state.kind !== 'changed' || !shownChange || state.change !== shownChange || review === undefined) return Promise.resolve(null);
+            plan = { ...makePlan(), revision: { review, remove: shownChange.gone.map(({ id }) => id) } };
+        } else if (operation === 'compare') {
+            if (state.kind !== 'changed' || state.change) return Promise.resolve(null);
+            plan = { ...makePlan(), compare: true };
+        } else if (operation === 'check') {
+            if (state.kind !== 'unsure') return Promise.resolve(null);
+            // Recover the exact input of the unconfirmed write, including a copy or revision.
+            plan = offer.lastWrite ?? makePlan();
+        } else if (operation === 'copy') {
+            if (state.kind !== 'changed' && state.kind !== 'deleted') return Promise.resolve(null);
+            plan = makePlan(true);
+        } else {
+            if (!canSavePlanTasks(state)) return Promise.resolve(null);
+            plan = offer.lastWrite ?? makePlan();
+        }
+
+        const comparing = operation === 'compare';
+        const reading = comparing || operation === 'check';
+        if (!reading && !selectTasks) offer.lastWrite = plan;
+        const inFlight: Presentation = comparing
+            ? { state: { kind: 'changed', look: 'reading' }, openTaskId: prior.openTaskId }
+            : { state: { kind: reading ? 'checking' : 'saving' } };
+        publish(inFlight);
+        const account = readServerAccountScopeOwnerLifetime(binding);
+        const request = async (): Promise<Presentation | null> => {
+            if (selectTasks) {
+                try {
+                    const list = InternalTaskListOutputSchema.parse(await executeValue(INTERNAL_TASK_LIST_ACTION_ID_V1, {}));
+                    if (active.current !== offer || !isCurrent()) return null;
+                    if (list.status !== 'ok' || !areServerAccountScopesEqual(list.scope, binding.scope)) {
+                        return { state: { kind: 'refused', reason: 'task_content_unavailable' } };
+                    }
+                    const selected = selectTasks(list);
+                    if (selected.length === 0) return { state: { kind: 'saved', count: 0 }, saved: { tasks: [] } };
+                    plan = { ...plan, tasks: [...selected] };
+                    offer.lastWrite = plan;
+                } catch {
+                    return { state: { kind: 'refused', reason: 'task_content_unavailable' } };
+                }
+            }
+            const reply = await ask(plan, reading);
+            const review = comparing || operation === 'revise'
+                ? await readReview(plan, reply, binding.scope.accountId, operation === 'revise' ? shownChange : undefined) : undefined;
+            return presentReply(reply, operation, prior, review) ?? UNSURE;
+        };
+        const pending = request().then(async result => {
+            if (!result) return null;
+            if (operation === 'check' && result.saved && offer.checkUnconfirmedTake) {
+                if (await offer.checkUnconfirmedTake()) offer.checkUnconfirmedTake = undefined;
+                else result = UNSURE;
+            }
+            // Another offer or Account never gets this answer. Leaving the page keeps it, so a pressed Start still goes on.
+            if ((active.current !== null && active.current !== offer) || !account.isCurrent()) return null;
+            if (comparing && offer.presented !== inFlight) return null;
+            if (plan.revision && result.state.kind !== 'unsure') offer.lastWrite = undefined;
+            publish(result);
+            const savedWork = result.saved;
+            if (plan.source.kind === 'session_work' && !comparing && savedWork?.tasks.length
+                && !plan.tasks.every(({ id }) => savedWork.alreadySaved?.includes(id))) {
+                const taskIds = savedWork.tasks.map(({ taskId }) => taskId).sort();
+                const identity = JSON.stringify(['happier.session-work-tasks-saved.v1', plan.sessionId, taskIds]);
+                recordSessionWorkEvent({
+                    lifetime: account, leadSessionId: plan.sessionId, kind: 'saved_as_tasks', helpers: [],
+                    key: `saved_as_tasks:${bytesToHex(sha256(utf8ToBytes(identity)))}`,
+                });
+            }
+            return result.saved ?? null;
+        }).finally(() => { offer.pending = undefined; });
+        offer.pending = pending;
+        return pending;
+    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview, executeValue, selectTasksBeforeSave]);
+
+    const markTakeUnconfirmed = React.useCallback((check: () => Promise<boolean>) => {
+        if (active.current !== offer || !isCurrent()) return;
+        offer.checkUnconfirmedTake = check;
+        publish(UNSURE);
+    }, [isCurrent, offer, publish]);
+
+    const prepareStart = React.useCallback(async () => {
+        if (!binding) return null;
+        const account = readServerAccountScopeOwnerLifetime(binding);
+        const saved = await run('save');
+        if (!saved) return null;
+        const owned = await resolveSessionOwnedByViewer(sessionId, account);
+        if (owned === null) throw taskFailure('task_scope_mismatch');
+        // A recipient keeps the Tasks in their own list without handing their ids to this agent.
+        if (!owned) return { forAgent: null, account, release: undefined };
+        const read = createFrontDoorActionExecute();
+        const signal = new AbortController();
+        const retirement = account.onRetire(() => signal.abort());
+        try {
+            const taken = await takePlanTasks(async (action, input) => {
+                if (!account.isCurrent()) throw taskFailure('task_scope_mismatch');
+                // Reads belong to the pressed Start, which already retains its save across navigation.
+                const result = action === 'tasks.internal.read' || action === 'tasks.internal.list'
+                    ? await read(action, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                        serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal: signal.signal })
+                    : await executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true });
+                requireActionSuccess(result);
+                return result.result;
+            }, sessionId, { kind, id }, saved.tasks.map(({ taskId }) => taskId), markTakeUnconfirmed);
+            return taken && { ...taken, forAgent: saved, account };
+        } finally {
+            retirement.dispose();
+        }
+    }, [binding, run, sessionId, executeCaptured, kind, id, markTakeUnconfirmed]);
+
+    // Task pages show the App's own Account; a plan on another Home has none to open here.
+    const appScope = useActiveServerAccountScope();
+    const inApp = areServerAccountScopesEqual(appScope, scope);
+    const taskHref = React.useCallback((taskId: string) => accountId && inApp
+        ? buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, accountId) }))
+        : null, [accountId, inApp]);
+    const openHref = openTaskId ? taskHref(openTaskId) : null;
+    const shownChange = state.kind === 'changed' ? state.change : undefined;
+    return {
+        state, saved,
+        /** Somebody has answered whether this plan is saved. */
+        known,
+        account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,
+        /** The Account is bound, so a save can be sent. */
+        ready,
+        prepareStart,
+        openHref,
+        taskHref,
+        /** Its own page says what a new version does to the saved job. */
+        changeHref: state.kind === 'changed' && kind !== 'session_work' ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
+        save: React.useCallback(() => run('save'), [run]),
+        check: React.useCallback(() => run('check'), [run]),
+        saveAsNew: React.useCallback(() => run('copy'), [run]),
+        compare: React.useCallback(async () => { await run('compare'); }, [run]),
+        useNewVersion: React.useCallback(() => run('revise', shownChange), [run, shownChange]),
+    };
+}

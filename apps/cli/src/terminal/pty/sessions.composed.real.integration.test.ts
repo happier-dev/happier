@@ -30,7 +30,9 @@ import { createProviderCliAttachSurface } from '@/session/attach/providerCliAtta
 import { probeProcessGroupLiveness } from '@happier-dev/cli-common/process';
 
 import { isPidAlive } from '@/testkit/process/spawn';
+import { readProcessCensus } from '@/processes/census/processCensus';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { createTerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import { createTerminalPtySessionManager, type TerminalPtySessionManagerConfig } from './sessions';
 import { createPythonPtyRelayProvider, resolvePythonPtyRelayExecutable } from './pythonRelay';
 import type { PtyExitEvent, PtyProvider } from './provider';
@@ -40,6 +42,34 @@ const config: TerminalPtySessionManagerConfig = {
   urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384,
   defaultCols: 80, defaultRows: 24,
 };
+
+it.skipIf(process.platform !== 'linux')('reports the Python PTY shell for native foreground observation after opening a Machine shell', async () => {
+  const native = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
+  if (!native) throw new Error('POSIX PTY relay is unavailable');
+  let relay: ReturnType<PtyProvider['spawn']> | undefined;
+  const provider: PtyProvider = { spawn: input => (relay = native.spawn(input)) };
+  const manager = createTerminalPtySessionManager({ ptyProvider: provider, config, terminalRegistry: createTerminalProcessRegistry() });
+  try {
+    const opened = await manager.ensure({ terminalKey: 'machine-shell', cwd: process.cwd(),
+      launchProcess: { file: '/bin/bash', args: ['--noprofile', '--norc', '-i'], env: process.env } });
+    if (!opened.ok) throw new Error(opened.errorCode);
+    expect(relay?.ownedProcessGroupId).toBeNull();
+    const shellPid = await relay?.ownedProcessGroupReady;
+    if (!shellPid) throw new Error('Python relay did not report its shell group');
+    expect(shellPid).not.toBe(relay?.pid);
+
+    const foreground = async () => {
+      const resource = manager.readGuardResources().find(row => row.terminalId === opened.terminalId);
+      if (!resource) throw new Error('Machine shell is missing from the Guard census');
+      const snapshot = await readProcessCensus({ freshness: 'fresh', pids: [resource.foregroundPid], fields: [] });
+      const row = snapshot.status === 'ok' ? snapshot.rows.find(row => row.pid === resource.foregroundPid) : undefined;
+      return { pid: resource.foregroundPid, commandRunning: row?.pgid && row.tpgid && row.tpgid > 0 ? row.pgid !== row.tpgid : null };
+    };
+    await expect.poll(foreground).toEqual({ pid: shellPid, commandRunning: false });
+    expect(await manager.input({ terminalId: opened.terminalId, data: 'sleep 300\n' })).toMatchObject({ ok: true });
+    await expect.poll(foreground).toEqual({ pid: shellPid, commandRunning: true });
+  } finally { await manager.dispose(); }
+});
 
 // Real POSIX PTY and process-tree evidence. Native Windows carriers are covered by
 // their platform owner suites and the program's native release checks.
@@ -400,7 +430,7 @@ describe.skipIf(process.platform === 'win32')('finite PTY process custody', () =
 });
 
 describe.skipIf(process.platform === 'win32')('native inherited PTY launch transport', () => {
-  it('runs the real shim payload with TTY input/output, native dimensions and an observed nonzero exit', async () => {
+  it.each([false, true])('preserves the real shim exit with native TTY input and dimensions (cleanup fails: %s)', async cleanupFails => {
     const provider = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
     if (!provider) throw new Error('POSIX PTY relay is unavailable');
     const root = await mkdtemp(join(tmpdir(), 'happier-native-pty-'));
@@ -424,9 +454,16 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
         terminal: { accepted: () => process.stdout.write(AGENT_LAUNCH_TERMINAL_ACCEPTED) } });
       process.exitCode = observed.code ?? 1;
     `;
+    const runtimeHome = join(root, 'runtime/person');
+    // Replace the harmless published fixture with a directory so the shim's file unlink fails after exit.
+    const materialPath = JSON.stringify(join(runtimeHome, 'fixture'));
+    const failCleanup = cleanupFails
+      ? `const fs=require('node:fs');fs.unlinkSync(${materialPath});fs.mkdirSync(${materialPath});`
+      : '';
     const payload = { v: 1 as const, executable: process.execPath, cwd: root,
-      args: ['-e', 'process.stdout.write(JSON.stringify({tty:process.stdin.isTTY&&process.stdout.isTTY,cols:process.stdout.columns,rows:process.stdout.rows})+"\\n");process.stdin.once("data", data=>{process.stdout.write("echo:"+data);process.exit(7)});'],
-      runtimeHome: join(root, 'runtime/person'), environment: {}, selectedMaterials: [] };
+      args: ['-e', failCleanup + 'process.stdout.write(JSON.stringify({tty:process.stdin.isTTY&&process.stdout.isTTY,cols:process.stdout.columns,rows:process.stdout.rows})+"\\n");process.stdin.once("data", data=>{process.stdout.write("echo:"+data);process.exit(7)});'],
+      runtimeHome, environment: {}, selectedMaterials: cleanupFails
+        ? [{ relativePath: 'fixture', contentBase64: 'Zml4dHVyZQ==' }] : [] };
     const manager = createTerminalPtySessionManager({ ptyProvider: provider, config, env: process.env });
     try {
       const opened = await manager.ensure({ terminalKey: 'native-inherited', cwd: root, cols: 99, rows: 31,
@@ -443,6 +480,8 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
       expect(output).toContain('"tty":true');
       expect(output).toContain('"cols":99,"rows":31');
       expect(output).toContain('echo:member-input');
+      if (cleanupFails) expect(output).toContain('agent_launch_cleanup_failed');
+      else expect(output).not.toContain('agent_launch_cleanup_failed');
       expect(output).not.toContain('happier-agent-launch-');
     } finally { manager.dispose(); await rm(root, { recursive: true, force: true }); }
   });

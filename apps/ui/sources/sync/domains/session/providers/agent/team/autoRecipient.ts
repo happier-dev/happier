@@ -29,38 +29,30 @@ function findMatchingAgentTeamSessionSubagentForTool(context: AgentTeamSessionSu
     )) ?? null;
 }
 
-function resolveDirectSpawnedTeammate(
-    descriptor: AgentTeamSessionProviderDescriptor,
-    context: AgentTeamSessionSubagentAutoRecipientContext,
-) {
-    const spawned =
-        deriveAgentTeamSpawnedTeammateFromTaskToolResult(context.tool.result)
-        ?? deriveAgentTeamSpawnedTeammateFromTaskToolInput(context.tool.input);
-    if (!spawned) return null;
-    if (agentTeamFocusedTranscriptShowsTeammateShutdownApproved({
-        descriptor,
-        teamId: spawned.teamId,
-        memberId: spawned.memberId,
-        ...(spawned.memberLabel ? { memberLabel: spawned.memberLabel } : {}),
-        focusedMessages: context.focusedMessages,
-    })) {
-        return null;
-    }
-
-    return {
-        kind: 'agent_team_member' as const,
-        teamId: spawned.teamId,
-        memberId: spawned.memberId,
-        ...(spawned.memberLabel ? { memberLabel: spawned.memberLabel } : {}),
-    };
-}
-
 export function createAgentTeamMemberAutoRecipientResolver(descriptor: AgentTeamSessionProviderDescriptor) {
     return (context: AgentTeamSessionSubagentAutoRecipientContext) => {
         if (!isAgentTeamSubagentSpawnToolName(descriptor, context.tool.name)) return null;
 
-        const directRecipient = resolveDirectSpawnedTeammate(descriptor, context);
-        if (directRecipient) return directRecipient;
+        const flavor = resolveAgentTeamSessionFlavor((context.session as { metadata?: unknown })?.metadata);
+        const hasAgentTeamToolSignal = messagesContainAgentTeamToolSignal(descriptor, context.messages);
+        const snapshot = hasAgentTeamFlavor(descriptor, flavor) || hasAgentTeamToolSignal
+            ? deriveAgentTeamParticipants({ descriptor, messages: context.messages })
+            : null;
+        const canSend = (member: Readonly<{ teamId: string; memberId: string; memberLabel?: string }>) =>
+            !snapshot?.isMemberTerminated(member.teamId, member.memberId)
+            && !agentTeamFocusedTranscriptShowsTeammateShutdownApproved({
+                descriptor,
+                ...member,
+                focusedMessages: context.focusedMessages,
+            });
+
+        const spawned =
+            deriveAgentTeamSpawnedTeammateFromTaskToolResult(context.tool.result)
+            ?? deriveAgentTeamSpawnedTeammateFromTaskToolInput(context.tool.input);
+        if (spawned) {
+            const { teamId, memberId, memberLabel } = spawned;
+            return canSend(spawned) ? { kind: 'agent_team_member' as const, teamId, memberId, ...(memberLabel ? { memberLabel } : {}) } : null;
+        }
 
         const matchingSubagent = findMatchingAgentTeamSessionSubagentForTool(context);
         if (
@@ -68,7 +60,7 @@ export function createAgentTeamMemberAutoRecipientResolver(descriptor: AgentTeam
             && matchingSubagent.status === 'running'
             && matchingSubagent.capabilities.canSend
         ) {
-            return matchingSubagent.recipient;
+            return canSend(matchingSubagent.recipient) ? matchingSubagent.recipient : null;
         }
 
         if (!isAgentTeamActiveTeamFallbackSubagentSpawnToolName(descriptor, context.tool.name)) return null;
@@ -87,23 +79,20 @@ export function createAgentTeamMemberAutoRecipientResolver(descriptor: AgentTeam
             return subagent.display.title === rawName;
         });
         if (inferredMatch?.recipient?.kind === 'agent_team_member') {
-            return inferredMatch.recipient;
+            return canSend(inferredMatch.recipient) ? inferredMatch.recipient : null;
         }
 
-        const flavor = resolveAgentTeamSessionFlavor((context.session as { metadata?: unknown })?.metadata);
-        const hasAgentTeamToolSignal = messagesContainAgentTeamToolSignal(descriptor, context.messages);
-        const snapshot = hasAgentTeamFlavor(descriptor, flavor) || hasAgentTeamToolSignal
-            ? deriveAgentTeamParticipants({ descriptor, messages: context.messages })
-            : null;
+
         const hintedTeamId = snapshot?.teamId
             ?? (!hasAgentTeamToolSignal ? deriveAgentTeamHintFromParticipantMessages(context.messages)?.teamId ?? null : null);
         if (!hintedTeamId) return null;
 
-        return {
+        const inferredRecipient = {
             kind: 'agent_team_member' as const,
             teamId: hintedTeamId,
             memberId: rawName.includes('@') ? rawName : `${rawName}@${hintedTeamId}`,
             memberLabel: rawName,
         };
+        return canSend(inferredRecipient) ? inferredRecipient : null;
     };
 }

@@ -7,6 +7,9 @@ import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import type { SessionTerminalWorkspaceCommand } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { t } from '@/text';
 import { DocumentTabStrip } from '@/components/ui/navigation/DocumentTabStrip';
 import { SessionTerminalStrip } from '@/components/sessions/terminal/strip/SessionTerminalStrip';
 import type { SessionTerminalTabDescriptor } from '@/components/sessions/terminal/presentation/describeSessionTerminal';
@@ -15,7 +18,9 @@ import { SessionTerminalPage, SessionTerminalPageView } from './SessionTerminalP
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storage';
 import { readSessionTerminalWorkspaceForScope } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -38,7 +43,10 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
     return createInlinePopoverModuleMock(importOriginal);
 });
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+const alert = vi.hoisted(() => vi.fn());
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, spies: { alert } }).module);
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 
 // The pane provider persists its scopes device-locally, so each case uses its own session scope.
 let sessionCounter = 0;
@@ -56,7 +64,7 @@ function CommandBridge() {
     return null;
 }
 
-async function renderPage(): Promise<RenderScreenResult> {
+async function renderPage(machineId?: string): Promise<RenderScreenResult> {
     retireExecutorLoader = await installRealActionExecutorModuleLoader();
     // The Home allows terminals; opening a Shell is refused without it.
     const serverIdentityId = `srv_terminal_${sessionCounter}`;
@@ -64,7 +72,10 @@ async function renderPage(): Promise<RenderScreenResult> {
     tryWriteServerEnabledBitInPlace(features, 'terminal.embeddedPty', true);
     account = await createSecretSettingsTestHarness({ serverIdentityId, features, settings: (await import('@/sync/domains/settings/settings')).settingsParse({}) });
     scopeId = createSessionPaneScopeId(sessionId, account.scope.serverId);
-    storage.setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId: account.scope.serverId }) } });
+    storage.setState({ sessions: { [sessionId]: createSessionFixture({
+        id: sessionId, serverId: account.scope.serverId,
+        ...(machineId ? { metadata: { machineId, path: '/repo', host: 'devbox' } } : {}),
+    }) } });
     return renderScreen(
         <AppPaneProvider>
             <CommandBridge />
@@ -81,6 +92,8 @@ function shownTerminalId(): string | undefined {
 describe('the phone Terminal page', () => {
     beforeEach(() => {
         previousStorage = storage.getState();
+        alert.mockClear();
+        machineRpc.mockReset();
         sessionCounter += 1;
         sessionId = `s${sessionCounter}`;
         scopeId = createSessionPaneScopeId(sessionId, 'home-a');
@@ -146,10 +159,16 @@ describe('the phone Terminal page', () => {
     });
 
     it('shows the session terminal workspace as chips and opens a shell in a new tab from +', async () => {
-        const screen = await renderPage();
+        const machineId = 'devbox';
+        const screen = await renderPage(machineId);
         expect(screen.findByTestId('term-chip-embedded')).toBeTruthy();
         expect(shownTerminalId()).toBe('embedded');
+        expect(screen.findAllByTestId('term-new-shell')).toHaveLength(0);
 
+        const scope = account!.scope;
+        await act(async () => publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+            id: machineId, accountId: scope.accountId, machine: { active: true, activeAt: Date.now() },
+        })]));
         await screen.pressByTestIdAsync('term-new-shell');
 
         await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toHaveLength(2));
@@ -171,6 +190,41 @@ describe('the phone Terminal page', () => {
         await vi.waitFor(() => expect(shownTerminalId()).toBe('vite'));
         await screen.pressByTestIdAsync('term-chip-close-vite');
         await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs.map(tab => tab.id)).toEqual(['embedded']));
+        expect(alert).not.toHaveBeenCalled();
+    });
+
+    it.each(['chip', 'row menu', 'overflow'] as const)('presents one close refusal from the %s and keeps the shell', async gesture => {
+        const screen = await renderPage();
+        const target = gesture === 'chip' ? { kind: 'workspace_shell' as const }
+            : { kind: 'machine_shell' as const, machineId: 'devbox', cwd: '/repo' };
+        const { resolveSessionTerminalRequest } = await import('@/components/sessions/terminal/sessionTerminalRequest');
+        const terminal = { id: 'build', target };
+        if (gesture !== 'chip') {
+            const request = await resolveSessionTerminalRequest(scopeId, terminal);
+            expect(request).toBeTruthy();
+            machineRpc.mockImplementation(async ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) {
+                    return { ok: true, terminals: [{ terminalId: 'build-process', terminalKey: request!.terminalKey, cwd: '/repo', ended: false, exit: null }] };
+                }
+                if (method === RPC_METHODS.DAEMON_TERMINAL_CLOSE) {
+                    return { ok: false, errorCode: 'terminal_forbidden', error: 'terminal_forbidden' };
+                }
+                throw new Error(`Unexpected Machine RPC ${method}`);
+            });
+        }
+        await act(async () => dispatchCommand?.({ type: 'open', terminal }));
+        if (gesture === 'chip') {
+            await screen.pressByTestIdAsync('term-chip-close-build');
+        } else {
+            if (gesture === 'overflow') await screen.pressByTestIdAsync('term-tab-menu');
+            else await act(async () => screen.findByTestId('term-list-row-build')?.props.onLongPress({ nativeEvent: {} }));
+            await act(async () => screen.findByType(DropdownMenu).props.onSelect('close'));
+            await vi.waitFor(() => expect(machineRpc.mock.calls.map(([request]) => request.method)).toEqual([
+                RPC_METHODS.DAEMON_TERMINAL_LIST, RPC_METHODS.DAEMON_TERMINAL_CLOSE,
+            ]));
+        }
+        expect(shownTerminalId()).toBe('build');
+        await vi.waitFor(() => expect(alert.mock.calls).toEqual([[t('terminalWorkspace.actionFailed')]]));
     });
 
     it('pages a split tab: the open chip names the half on screen and a tap shows the next half', async () => {

@@ -18,7 +18,7 @@ export const STORAGE_OPERATION_INPUT_FIELDS = {
   'machines.storage.pile.set': [
     { path: 'add', title: 'Add served item references', widget: 'json' },
     { path: 'remove', title: 'Remove item ids', widget: 'json' },
-    { path: 'clear', title: 'Clear the pile', widget: 'boolean' },
+    { path: 'clear', title: 'Take every item out of the pile', widget: 'boolean' },
     { path: 'acknowledgeDropped', title: 'Acknowledge dropped item ids', widget: 'json' },
   ],
   'machines.storage.items.check': [{ path: 'refs', title: 'Served storage references', description: 'Use the exact {itemId, path} values from this Machine’s storage inventory.', widget: 'json', required: true }],

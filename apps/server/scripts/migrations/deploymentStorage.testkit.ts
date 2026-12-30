@@ -90,6 +90,45 @@ export async function assertRetiredDeploymentContentUpgrade(provider: Deployment
         .toEqual([{ contentArtifactId: 'updated-link' }]);
 }
 
+/** Upgrade a populated graph before deleting the Account used only for attribution. */
+export async function assertOptionalDeploymentCreatorUpgrade(provider: DeploymentStorageProvider, db: DeploymentStorageDatabase,
+    deploy: () => Promise<unknown>) {
+    const q = (name: string) => provider === 'mysql' ? `\`${name}\`` : `"${name}"`;
+    const run = (sql: string) => db.execute(sql.replace(/"([^"\n]+)"/g, (_match, name: string) => q(name)));
+    await seedDeployment(provider, db);
+    await run(`INSERT INTO "Account" ("id","publicKey","updatedAt") VALUES ('leaving-author','leaving-key',CURRENT_TIMESTAMP)`);
+    await run(`UPDATE "DeploymentEnvironment" SET "createdByAccountId"='leaving-author'`);
+    await run(`UPDATE "DeploymentTargetLink" SET "createdByAccountId"='leaving-author'`);
+    await run(`INSERT INTO "DeploymentEnvironmentDeployer" ("environmentId","purpose","principalKind","principalId","createdByAccountId")
+        VALUES ('environment','deploy','account','owner','leaving-author'), ('environment','dataEdit','account','owner','leaving-author')`);
+    await run(`INSERT INTO "DeploymentDomain" ("id","environmentId","targetLinkId","state","contentArtifactId","contentHeaderVersion",
+        "contentBodyVersion","createdByAccountId","updatedAt")
+        VALUES ('domain','environment','runtime','active','private-link',1,1,'leaving-author',CURRENT_TIMESTAMP)`);
+    const tables = ['DeploymentEnvironment', 'DeploymentEnvironmentDeployer', 'DeploymentTargetLink', 'DeploymentDomain',
+        'DeploymentTargetLinkMachine', 'Deployment'] as const;
+    const graph = () => Promise.all(tables.map(table => db.query(`SELECT * FROM ${q(table)} ORDER BY 1, 2`)));
+    const before = await graph();
+    const catalogue = () => Promise.all(tables.map(table => db.query(`SELECT type, name, sql FROM sqlite_schema
+        WHERE tbl_name='${table}' ORDER BY type, name`)));
+    const beforeCatalogue = provider === 'sqlite' ? await catalogue() : null;
+    await deploy();
+    expect(await graph()).toEqual(before);
+    if (beforeCatalogue) {
+        expect(await catalogue()).toEqual(beforeCatalogue.map(rows => rows.map(row => ({
+            ...row,
+            sql: typeof row.sql === 'string' ? row.sql
+                .replace('"createdByAccountId" TEXT NOT NULL', '"createdByAccountId" TEXT')
+                .replace(/("createdByAccountId"\) REFERENCES "Account"\s*\("id"\) ON DELETE )RESTRICT/g, '$1SET NULL') : row.sql,
+        }))));
+    }
+    await run(`DELETE FROM "Account" WHERE "id"='leaving-author'`);
+    expect(await graph()).toEqual(before.map(rows => rows.map(row => 'createdByAccountId' in row
+        ? { ...row, createdByAccountId: null } : row)));
+    await expect(run(`INSERT INTO "DeploymentEnvironmentDeployer" ("environmentId","purpose","principalKind","principalId")
+        VALUES ('environment','deploy','account','owner')`)).rejects.toThrow();
+    if (provider === 'sqlite') expect(await db.query('PRAGMA foreign_key_check')).toEqual([]);
+}
+
 const acceptedExecutionColumns = ['acceptedControllerMachineId', 'acceptedControllerInstallationId', 'acceptedBuildMachineId',
     'acceptedBuildInstallationId'] as const;
 
@@ -275,6 +314,20 @@ async function assertChosenDeployers(provider: DeploymentStorageProvider, db: De
 /** The relational contract of every Deployment table, on an empty database with the final schema. */
 export async function assertDeploymentStorage(provider: DeploymentStorageProvider, db: DeploymentStorageDatabase) {
     await seedDeployment(provider, db);
+    const quote = (name: string) => provider === 'mysql' ? `\`${name}\`` : `"${name}"`;
+    const createVersion = (id: string, key: string) => db.execute(
+        `INSERT INTO ${quote('DeploymentVersion')} (${['id', 'environmentId', 'key', 'updatedAt'].map(quote).join(',')})
+            VALUES ('${id}', 'environment', '${key}', CURRENT_TIMESTAMP)`);
+    await createVersion('lower-case-key', 'checkout');
+    await createVersion('upper-case-key', 'Checkout');
+    await expect(createVersion('same-key', 'checkout')).rejects.toThrow();
+    const createGroup = (id: string, name: string) => db.execute(
+        `INSERT INTO ${quote('DeploymentVersionAudienceGroup')} (${['environmentId', 'id', 'name'].map(quote).join(',')})
+            VALUES ('environment', '${id}', '${name}')`);
+    await createGroup('Pro', 'Professional');
+    await createGroup('pro', 'Lowercase plan');
+    await expect(createGroup('Pro', 'Duplicate')).rejects.toThrow();
+
     await assertPendingContent(provider, db);
     await assertTargetIdentity(provider, db);
     await assertChosenDeployers(provider, db);

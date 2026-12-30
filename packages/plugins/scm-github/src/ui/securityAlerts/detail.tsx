@@ -28,11 +28,11 @@ import {
   type TriageDetailSurfaceInputV1,
   type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
-import { TriageDetailPanel, useTriageDetailPanelOpener, useTriageDetailFixPullRequestsEmpty, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageDetailPanel, useTriageDetailPanelOpener, useTriageDetailFixPullRequestsEmpty, useTriageEvidenceDisclosure, TriageSourcePartialReadBanner, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
-import type { GithubSecurityAlertReadResultV1 } from '../../triage/securityAlerts/actionContracts.js';
+import { githubCodeScanningInstanceKeyV1, type GithubSecurityAlertReadResultV1 } from '../../triage/securityAlerts/actionContracts.js';
 import type { GithubMutationOutcomeV1 } from '../detail/mutations.js';
-import { GithubReadFailureDetails } from '../detail/readFailure.js';
+import { GithubReadFailureDetails, incompleteDescription } from '../detail/readFailure.js';
 import type { GithubReadFailureV1 } from '../detail/readBoundary.js';
 import {
   useGithubSecurityAlertDetail,
@@ -573,11 +573,6 @@ function AlertOverview({
   );
 }
 
-function locationKey(row: GithubSecurityAlertLocationRowV1): string {
-  const l = row.location;
-  return `${l.commitSha}:${l.path}:${l.startLine}:${l.endLine}:${l.startColumn ?? ''}:${l.analysisKey}`;
-}
-
 function AlertLocations({
   controller,
 }: Readonly<{
@@ -590,7 +585,7 @@ function AlertLocations({
   const rows = walk.rows;
   const selected = controller.selectedLocation ?? null;
   const keyed = React.useMemo(
-    () => new Map(rows.map((row) => [locationKey(row), row])),
+    () => new Map(rows.map((row) => [githubCodeScanningInstanceKeyV1(row.location), row])),
     [rows],
   );
   // The first location reads by itself once the list arrives; the reader moves the selection from there.
@@ -626,7 +621,7 @@ function AlertLocations({
       /><GithubReadFailureDetails failures={[failure]} /></Stack>
     );
   }
-  if (rows.length === 0) {
+  if (rows.length === 0 && !walk.canLoadMore && walk.failure === null && walk.incomplete === null) {
     return (
       <EmptyState
         title={text('plugins.github.ui.alert.locations.none', 'No locations reported')}
@@ -641,52 +636,59 @@ function AlertLocations({
   return (
     <Stack gap="large">
       <Stack gap="small">
-        <Text
-          variant="meta"
-          tone="secondary"
-          value={
-            walk.canLoadMore
-              ? text(
-                  'plugins.github.ui.alert.locations.partial',
-                  'The first locations GitHub reports. The selected one is read from its own commit, never the branch head.',
-                )
-              : text(
-                  'plugins.github.ui.alert.locations.count',
-                  'The selected location is read from its own commit, never the branch head.',
-                )
-          }
+        <TriageSourcePartialReadBanner
+          failure={walk.failure}
+          incomplete={incompleteDescription(text, walk.incomplete, null)}
+          readFailed={text('plugins.github.ui.readFailed', 'GitHub could not complete this read.')}
         />
-        <HappierRadioChoiceList
-          theme={theme}
-          accessibilityLabel={text('plugins.github.ui.alert.locations', 'Locations')}
-          options={rows.map((row) => ({
-            id: locationKey(row),
-            title: `${row.location.path}:${row.location.startLine}`,
-          }))}
-          value={selected === null ? null : locationKey(selected)}
-          onChange={(id) => {
-            const row = keyed.get(id);
-            if (row !== undefined) select(row);
-          }}
-          renderTitle={(option) => {
-            const row = keyed.get(option.id);
-            return (
-              <Stack gap="none">
-                <Mono value={option.title} />
-                {row === undefined ? null : (
-                  <Text
-                    variant="micro"
-                    tone="secondary"
-                    value={text('plugins.github.ui.alert.where.ref', '{ref} · commit {commit}', {
-                      ref: row.location.ref,
-                      commit: row.location.commitSha.slice(0, 7),
-                    })}
-                  />
-                )}
-              </Stack>
-            );
-          }}
-        />
+        {rows.length === 0 ? null : <>
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={
+              walk.canLoadMore
+                ? text(
+                    'plugins.github.ui.alert.locations.partial',
+                    'The first locations GitHub reports. The selected one is read from its own commit, never the branch head.',
+                  )
+                : text(
+                    'plugins.github.ui.alert.locations.count',
+                    'The selected location is read from its own commit, never the branch head.',
+                  )
+            }
+          />
+          <HappierRadioChoiceList
+            theme={theme}
+            accessibilityLabel={text('plugins.github.ui.alert.locations', 'Locations')}
+            options={rows.map((row) => ({
+              id: githubCodeScanningInstanceKeyV1(row.location),
+              title: `${row.location.path}:${row.location.startLine}`,
+            }))}
+            value={selected === null ? null : githubCodeScanningInstanceKeyV1(selected.location)}
+            onChange={(id) => {
+              const row = keyed.get(id);
+              if (row !== undefined) select(row);
+            }}
+            renderTitle={(option) => {
+              const row = keyed.get(option.id);
+              return (
+                <Stack gap="none">
+                  <Mono value={option.title} />
+                  {row === undefined ? null : (
+                    <Text
+                      variant="micro"
+                      tone="secondary"
+                      value={text('plugins.github.ui.alert.where.ref', '{ref} · commit {commit}', {
+                        ref: row.location.ref,
+                        commit: row.location.commitSha.slice(0, 7),
+                      })}
+                    />
+                  )}
+                </Stack>
+              );
+            }}
+          />
+        </>}
         {walk.canLoadMore ? (
           <Button
             title={text('plugins.github.ui.alert.locations.more', 'Show more locations')}

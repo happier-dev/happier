@@ -158,19 +158,22 @@ describe('registered native PR status observation', () => {
 
 it('propagates the caller-owned invocation lifetime through a never-settling detail read', async () => {
   const caller = new AbortController();
+  let markRequested = () => {};
+  const requested = new Promise<void>(resolve => { markRequested = resolve; });
   const stub = createStubGithubTransport({
     signal: caller.signal,
-    respond: (request) => new URL(request.url).pathname.endsWith('/timeline')
-      ? new Promise<StubHttpResponse>(() => {})
-      : undefined,
+    respond(request) {
+      if (!new URL(request.url).pathname.endsWith('/timeline')) return undefined;
+      markRequested();
+      return new Promise<StubHttpResponse>(() => {});
+    },
   });
   const pending = listGithubTimeline(planeInput(), stub.context);
-
-  caller.abort(new DOMException('The host invocation reached its deadline.', 'TimeoutError'));
-
+  await requested;
+  caller.abort();
   await expect(pending).resolves.toEqual({
     kind: 'unavailable',
-    failure: { class: 'transient', code: 'github_request_timed_out' },
+    failure: { class: 'transient', code: 'github_request_cancelled' },
   });
 });
 
@@ -989,6 +992,35 @@ describe('GitHub changed-files plane', () => {
     expect(second.comparison).toMatchObject({ locator: { providerId: 'github', repository: REPOSITORY_KEY, number: 1284 } });
     expect(second.continuation).toBeUndefined();
     expect(stub.materializations.every((read) => read.account.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
+  });
+
+  it.each([101, 300])('returns all %s pinned Compare files and marks the provider ceiling incomplete', async (count) => {
+    const patch = '@@ -1 +1 @@\n-old\n+new';
+    const files = Array.from({ length: count }, (_, index) => ({
+      ...githubChangedFile({ filename: `file-${index}.ts` }), additions: 1, deletions: 1, changes: 2, patch,
+    }));
+    const stub = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/pulls/1284')) return jsonResponse({ ...GITHUB_PULL_REQUEST_RESPONSE, changed_files: count });
+      if (path.endsWith(`/compare/${BASE_SHA}...${HEAD_SHA}`)) {
+        return jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: 'c'.repeat(40) }, files });
+      }
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: stub.context.services.http, connectedAccounts: stub.context.services.connectedAccounts,
+    } });
+    try {
+      const result = GithubChangedFilesResultV1Schema.parse(await plugin.invokeAction(
+        GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles, planeInput({ comparison: { baseOid: BASE_SHA, headOid: HEAD_SHA } }),
+      ));
+      if (result.kind !== 'changedFiles') throw new Error('Expected the pinned comparison inventory');
+      expect(result.rows).toHaveLength(count);
+      expect(result.rows.at(-1)).toMatchObject({ path: `file-${count - 1}.ts`, evidence: { state: 'available', patch } });
+      expect(result.comparison).toMatchObject({ inventory: count === 300 ? 'incomplete' : 'complete',
+        reasons: count === 300 ? ['provider_file_limit'] : [] });
+      expect(result.continuation).toBeUndefined();
+    } finally { await plugin.dispose(); }
   });
 
   it('returns the pinned PR patches after the native base and head move and refuses unrelated endpoints', async () => {
@@ -2326,19 +2358,35 @@ describe('GitHub pull-request status operation', () => {
     expect(stub.requests).toHaveLength(2);
   });
 
-  it('offers only the exact acknowledged without-waiting operands for complete native scope', async () => {
-    const stub = statusTransport(undefined, { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+  it.each([
+    { conversationsRequired: true, isAdmin: true, offered: false },
+    { conversationsRequired: false, isAdmin: true, offered: true },
+    { conversationsRequired: false, isAdmin: false, offered: false },
+  ])('projects the without-waiting option with conversation policy $conversationsRequired and admin access $isAdmin', async ({
+    conversationsRequired, isAdmin, offered,
+  }) => {
+    const failedRuns = jsonResponse(githubCheckRunsResponse({ runs: [
+      githubCheckRun({ id: 9002, name: 'test', status: 'completed', conclusion: 'failure' }),
+    ] }));
+    const stub = statusTransport(failedRuns, { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', viewerCanMergeAsAdmin: isAdmin,
       reviews: { nodes: [], pageInfo: { hasPreviousPage: false } },
       reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } },
-    }, undefined, undefined, {}, { isArchived: false, mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: false });
-    const result = await readGithubPullRequestStatus(statusInput(), stub.context);
-    expect(result).toMatchObject({ kind: 'status', operations: { alternatives: [
-      { id: 'withoutWaiting', variants: [{ id: 'squash', method: expect.any(Object), input: {
+    }, undefined, () => jsonResponse([{ type: 'pull_request', ruleset_id: 42,
+      parameters: { required_review_thread_resolution: conversationsRequired },
+    }]), {}, { isArchived: false, mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: false });
+    const result = await readGithubOverview({ v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF,
+      routingToken: REPOSITORY_KEY }, stub.context);
+    const alternatives = offered ? [{
+      id: 'withoutWaiting', variants: [{ id: 'squash', method: expect.any(Object), input: {
         headRevision: HEAD_SHA, mergeMethod: 'squash', intent: 'withoutWaiting',
         skippedRequirements: [{ kind: 'check', id: 'github-check-run:9002', label: 'test' }],
-      } }] },
-    ] } });
-    expect(stub.requests).toHaveLength(2);
+      } }],
+    }] : [];
+    expect(result).toMatchObject({ kind: 'overview', pullRequestStatus: { operations: { alternatives } } });
+    expect(stub.requests.map(({ url }) => new URL(url).pathname).sort()).toEqual([
+      '/graphql', `/repos/${REPOSITORY_KEY}/pulls/1284`,
+      ...(isAdmin ? [`/repos/${REPOSITORY_KEY}/rules/branches/main`] : []),
+    ]);
   });
 
   it('reads detail status at the current head and fills the canonical review/check facts', async () => {
@@ -2783,15 +2831,21 @@ describe('GitHub pull-request status operation', () => {
 
   it('propagates cancellation while a provider detail connection is pending', async () => {
     const caller = new AbortController();
+    let markRequested = () => {};
+    const requested = new Promise<void>(resolve => { markRequested = resolve; });
     const stub = createStubGithubTransport({
       signal: caller.signal,
-      respond: (request) => new URL(request.url).pathname.endsWith('/pulls/1284')
-        ? new Promise<StubHttpResponse>(() => {}) : undefined,
+      respond(request) {
+        if (!new URL(request.url).pathname.endsWith('/pulls/1284')) return undefined;
+        markRequested();
+        return new Promise<StubHttpResponse>(() => {});
+      },
     });
     const pending = readGithubPullRequestStatus(statusInput(), stub.context);
-    caller.abort(new DOMException('The host invocation reached its deadline.', 'TimeoutError'));
+    await requested;
+    caller.abort();
     await expect(pending).resolves.toEqual({
-      kind: 'unavailable', failure: { class: 'transient', code: 'github_request_timed_out' },
+      kind: 'unavailable', failure: { class: 'transient', code: 'github_request_cancelled' },
     });
   });
 });
@@ -3233,7 +3287,51 @@ describe('PR detail REST + GraphQL checks overlap', () => {
     });
   });
 
-  it('overlaps REST PR fetch and GraphQL checks in readGithubPullRequestStatus and handles head mismatch + PR failure', async () => {
+  it('reuses completed checks when the check settles before the first REST witnesses', async () => {
+    let completed = false;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === '/graphql') {
+          const body = graphqlChecksBody(HEAD_SHA);
+          if (!completed) {
+            Object.assign(body.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0], {
+              status: 'IN_PROGRESS', conclusion: null, completedAt: null,
+            });
+          }
+          return jsonResponse(body);
+        }
+        if (path.endsWith('/pulls/1284')) {
+          return request.headers?.['If-None-Match'] === 'pr'
+            ? { status: 304, headers: { etag: 'pr' } }
+            : jsonResponse(GITHUB_PULL_REQUEST_RESPONSE, { etag: 'pr' });
+        }
+        if (path.endsWith('/check-runs') || path.endsWith('/status')) {
+          completed = true;
+          return request.headers?.['If-None-Match'] === 'completed'
+            ? { status: 304, headers: { etag: 'completed' } }
+            : jsonResponse(path.endsWith('/check-runs')
+              ? githubCheckRunsResponse({ runs: [githubCheckRun({ id: 101, name: 'ci/test', status: 'completed', conclusion: 'success' })] })
+              : githubCombinedStatusResponse({ state: 'success', statuses: [] }), { etag: 'completed' });
+        }
+        return undefined;
+      },
+    });
+    const input = {
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY, displayPath: '#1284' },
+    };
+    const first = await readGithubPullRequestStatus(input, stub.context);
+    const next = await readGithubPullRequestStatus(input, stub.context);
+    expect([first, next]).toMatchObject([
+      { kind: 'status', checks: { passed: 1, pending: 0 } },
+      { kind: 'status', checks: { passed: 1, pending: 0 } },
+    ]);
+    expect(stub.requests.filter(request => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
+    expect(stub.requests.filter(request => request.headers?.['If-None-Match'] === 'completed')).toHaveLength(2);
+  });
+
+  it('serializes the cache-enabled first PR and GraphQL read and handles head mismatch + PR failure', async () => {
     let pullResolved = false;
     let graphqlStartedBeforePullResolved = false;
     let inFlight = 0;
@@ -3279,8 +3377,8 @@ describe('PR detail REST + GraphQL checks overlap', () => {
     };
     const result = TriagePullRequestStatusResultV1Schema.parse(await readGithubPullRequestStatus(statusInputPayload, stub.context));
     expect(result).toMatchObject({ kind: 'status', checks: { state: 'complete', passed: 1 } });
-    expect(graphqlStartedBeforePullResolved).toBe(true);
-    expect(maxInFlight).toBe(2);
+    expect(graphqlStartedBeforePullResolved).toBe(false);
+    expect(maxInFlight).toBe(1);
 
     // Head SHA mismatch discards superseded checks/threads and marks merge state unknown.
     const movedHead = 'd'.repeat(40);
@@ -3308,7 +3406,7 @@ describe('PR detail REST + GraphQL checks overlap', () => {
       merge: { state: 'unknown' },
     });
 
-    // When REST PR fails (403), return immediately without waiting for a slow/hanging GraphQL request.
+    // When REST PR fails (403), return the refusal before starting GraphQL.
     const failingStub = createStubGithubTransport({
       respond: (request) => {
         const pathname = new URL(request.url).pathname;

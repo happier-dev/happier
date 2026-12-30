@@ -139,9 +139,9 @@ async function home(settingsVersion: number, rawSettings: Readonly<Record<string
 async function withNativeRootSession(run: (session: Readonly<{ rpc: RpcHandlerManager; owner: Awaited<ReturnType<typeof home>>;
   credentials: Readonly<{ token: string; encryption: null }>; mutations: RegisteredSessionStateFieldMutationV1[]; settingsReads: number;
   sessionId: string; serverId: string; machineId: string; directory: string }>) => Promise<void>,
-  selected: Parameters<typeof createTestMetadata>[0] = {}, { roleOverrides = {}, workDepth = 0 }: Readonly<{ roleOverrides?: Readonly<Record<string, RoleOverrideV1>>; workDepth?: number }> = {}) {
+  selected: Parameters<typeof createTestMetadata>[0] = {}, { roleOverrides = {}, workDepth = 0, workDepthLimit }: Readonly<{ roleOverrides?: Readonly<Record<string, RoleOverrideV1>>; workDepth?: number; workDepthLimit?: number }> = {}) {
   const credentials = { token: accountToken('workflow-root-role-owner'), encryption: null } as const;
-  const owner = await home(11, { schemaVersion: 6, actionsSettingsV1: { v: 1, actions: {},
+  const owner = await home(11, { schemaVersion: 6, workDepthLimit, actionsSettingsV1: { v: 1, actions: {},
     approvalWaivedSurfaces: { 'session.role.set': ['agent'] } } }, true, undefined, undefined, (request, response) => {
       if (request.method === 'GET' && request.url === '/v1/account/entity-rows/prompt-library') {
         response.end(JSON.stringify(PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
@@ -813,7 +813,7 @@ describe('Session RPC owner Home Settings custody', () => {
           : await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, params, ...admitted });
       };
       const token = { principalId: 'workflow-root-role-owner', credentialId: 'api-credential', grant: API_TOKEN_FULL_GRANT_V1 };
-      // A Session at the Account's depth limit (4 by default) starts no further work, whoever asks.
+      // A Session at the Account's configured depth limit starts no further work, whoever asks.
       if (workDepth === 4) return expect(await start({}, token)).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
       const agent = { ...token, sessionActionSource: { machineId, installationId: 'installed-root-runner' },
         sessionActionOrigin: { v: 1, sourceTurnId: 'ended-turn', requestId: 'token-run', callerPermissionMode: 'default', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } } as const;
@@ -843,7 +843,7 @@ describe('Session RPC owner Home Settings custody', () => {
       expect(await start({ permissionMode: 'yolo' }, token)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
       expect(await start({ roleId: 'builder' }, token)).toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch' });
     }, { permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 },
-    { workDepth, roleOverrides: { planner: { roleId: 'planner', runsAs: { kind: 'background_run', intent: 'delegate' }, workspaceWrites: 'allow' } } });
+    { workDepth, workDepthLimit: 4, roleOverrides: { planner: { roleId: 'planner', runsAs: { kind: 'background_run', intent: 'delegate' }, workspaceWrites: 'allow' } } });
   });
   it('sets a live Session role from its private owner without borrowing the focused Account catalog', async () => {
     const diagnostics = vi.spyOn(logger, 'infoFile');

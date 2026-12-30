@@ -1601,7 +1601,7 @@ describe('account Voice operation service', () => {
       if (request.url === '/provider' && redirect) {
         firstHopCredential ||= Boolean(request.headers[header]);
         response.writeHead(status, { Location: crossOrigin
-          ? `http://localhost:${address.port}/second-hop?secret=not-for-diagnostics`
+          ? 'https://other-provider.example.test/second-hop?secret=not-for-diagnostics'
           : 'https://api.openai.com/second-hop' });
         response.end();
         return;
@@ -1621,8 +1621,11 @@ describe('account Voice operation service', () => {
       if (!address || typeof address === 'string') throw new Error('Missing listener port');
       // Exercise the default transport too: the Account harness disposes this
       // HTTP boundary after the test. Only provider traffic reaches the listener.
-      setRuntimeFetch((url, init) => globalThis.fetch(String(url).startsWith('https://api.openai.com/')
-        ? `http://127.0.0.1:${address.port}${String(url).endsWith('/second-hop') ? '/second-hop' : '/provider'}` : url, init));
+      setRuntimeFetch((url, init) => {
+        const requested = new URL(String(url));
+        return globalThis.fetch(['https://api.openai.com', 'https://other-provider.example.test'].includes(requested.origin)
+          ? `http://127.0.0.1:${address.port}${requested.pathname === '/second-hop' ? '/second-hop' : '/provider'}` : url, init);
+      });
       const service = createAccountVoiceOperationService({
         providerId: 'happier.voice.openai/realtime-openai', recipientContract: redirectContract,
         signal: new AbortController().signal, isCurrent: () => true,

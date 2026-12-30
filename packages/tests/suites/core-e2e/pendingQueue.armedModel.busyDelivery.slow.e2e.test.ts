@@ -47,7 +47,7 @@ describe('core e2e: armed model busy Send → Queued → delivered', () => {
       HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(), HAPPIER_E2E_FAKE_CLAUDE_LOG: logPath,
       HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1', HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'daemon-runtime-continuity',
       HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE: releaseFilePath,
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'auto',
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: undefined,
     };
     daemon = await startTestDaemon({ testDir, happyHomeDir: daemonHomeDir, env });
     const spawned = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
@@ -59,8 +59,8 @@ describe('core e2e: armed model busy Send → Queued → delivered', () => {
     const sessionId = spawned.data.sessionId;
     if (!sessionId) throw new Error('Missing spawned Session');
     const sessionAccess = {
-      baseUrl, token: auth.token, sessionId, machineKeys: [auth.accountMachineKey],
-      accountEncryptionMaterials: [{ type: 'legacy', secret: auth.accountSigningSeed }] as const,
+      baseUrl, token: auth.token, sessionId,
+      credentials: { token: auth.token, encryption: { type: 'legacy', secret: auth.accountSigningSeed } } as const,
     };
     const sessionContent = await readDecryptedSessionMetadataV2(sessionAccess);
     if (!sessionContent.selectedSecret || !sessionContent.selectedUsesDataKeyVariant) {

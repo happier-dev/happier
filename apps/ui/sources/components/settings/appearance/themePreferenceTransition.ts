@@ -11,6 +11,7 @@ import {
 export type ThemeTransitionPlatform = PlatformOSType | 'web';
 
 export type NativeThemePreferenceTransitionController = {
+    cancel?: () => void;
     run: (mutation: () => void, direction?: 'sunrise' | 'night') => Promise<void> | void;
 };
 
@@ -86,6 +87,7 @@ export function shouldAnimateThemePreferenceChange(
 
 export async function runThemePreferenceChange(input: ThemePreferenceChangeInput): Promise<void> {
     if (!shouldAnimateThemePreferenceChange(input)) {
+        if (input.platform !== 'web') (input.nativeController ?? registeredNativeController)?.cancel?.();
         input.mutation();
         return;
     }

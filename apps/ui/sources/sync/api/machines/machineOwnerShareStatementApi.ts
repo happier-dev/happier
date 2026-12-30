@@ -38,16 +38,20 @@ export async function publishMachineOwnerShareChange(params: Readonly<{
     const fetch = async (requestPath: string, init?: RequestInit) => {
         if (!isCurrent()) return null;
         const response = await authority.request(requestPath, { ...init, signal });
+        // Home answers 404 when this Account has no access to the computer, for example after removing its own Team.
+        if (response.status === 404) return undefined;
         return response.ok && isCurrent() ? await response.json() as unknown : null;
     };
     const readMachine = async () => {
         const payload = await fetch(path);
+        if (payload === undefined) return undefined;
         if (!payload || typeof payload !== 'object' || !('machine' in payload)) return null;
         const row = MachinePublishedRowV1Schema.parse(payload.machine);
         return row.id === machineId ? row : null;
     };
     let observed = await readMachine();
-    if (!observed) return 'not_required';
+    if (observed === undefined) return 'not_required';
+    if (!observed) return 'unavailable';
     if (observed.access?.resourceMode !== 'e2ee') return 'not_required';
     if (observed.access.custodian.accountId !== scope.accountId) {
         if (observed.access.role !== 'manage') return 'not_required';
@@ -58,7 +62,8 @@ export async function publishMachineOwnerShareChange(params: Readonly<{
             serverId: scope.serverId, accountId: scope.accountId, machineId, method: RPC_METHODS.MACHINES_OWNER_SHARE_CHANGE, payload, signal,
         })).status;
     }
-    if (!encryption || !homeId) return 'not_required';
+    // The computer keeps deciding by the older record, so this isn't finished.
+    if (!encryption || !homeId) return 'locked';
     if (!observed.installationId || observed.access.accessState !== 'ready') return 'unavailable';
     const identity = { homeId, machineId, installationId: observed.installationId, accountId: scope.accountId };
     const owner = await resolveScopedMachineContentKeyPreparation({ serverId: scope.serverId,

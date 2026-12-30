@@ -1,11 +1,13 @@
-import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerAddRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import {
+    AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
     matchesAutomationSessionLifecycleFilter,
     projectAutomationSessionLifecycleStructuralConfiguration,
+    type AutomationSessionLifecycleEvent,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -15,32 +17,53 @@ import {
 } from '@happier-dev/protocol/discussions/executableParticipants';
 
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
-import { buildTriggerDefinition } from '@/components/workflows/triggers/sessionTriggerForm';
+import { buildTriggerDefinition, type SessionLifecycleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 
 /**
  * The review habit is not a store of its own: it is one ordinary trigger that links the built-in review workflow
  * (lab `session-habit`: "It writes the one session trigger that runs the built-in review workflow"). Its reviewers
  * are chosen and saved with it at setup; admission never picks them (ORCH ruling 2026-11-22).
  */
-export const REVIEW_HABIT_WORKFLOW_ID =
-  'builtin:review-and-converge' satisfies BuiltinWorkflowIdV1;
+export const REVIEW_HABIT_WORKFLOW_ID = REVIEW_AND_CONVERGE_BUILTIN_ID;
 
-const TURN_COMPLETED = 'parentTurnCompleted' as const;
+export const REVIEW_HABIT_WHEN_KIND = { eachTurn: 'turnEnds', eachCommit: 'turnCommitted' } as const;
+export type ReviewHabitCadence = keyof typeof REVIEW_HABIT_WHEN_KIND;
+type ReviewHabitWhenKind = (typeof REVIEW_HABIT_WHEN_KIND)[ReviewHabitCadence];
+const REVIEW_HABIT_EVENTS = {
+    turnEnds: ['parentTurnCompleted'],
+    turnCommitted: AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1.turnCommitted,
+} as const satisfies Record<ReviewHabitWhenKind, readonly AutomationSessionLifecycleEvent[]>;
 const LAUNCH_PROFILE_FIELD = '/launchProfileId';
+const CHANGED_FILES_FIELD = '/changedFiles';
 
-/** "A turn ends with changes": the lifecycle producer's changed-files fact (P03 U7), never recomputed here. */
-const CHANGED_FILES: AutomationEventFilterV1 = Object.freeze({
-  v: 1,
-  all: [{ op: 'eq' as const, field: '/changedFiles', value: true }],
-});
+function readReviewHabitCadence(events: readonly AutomationSessionLifecycleEvent[]): ReviewHabitCadence | null {
+    if (events.includes(REVIEW_HABIT_EVENTS.turnEnds[0])) return 'eachTurn';
+    if (events.includes(REVIEW_HABIT_EVENTS.turnCommitted[0])) return 'eachCommit';
+    return null;
+}
+
+export function readReviewHabitRowCadence(row: AccountTriggerRow | null): ReviewHabitCadence | null {
+    const summary = row?.attachment?.summary;
+    return summary?.kind === 'sessionLifecycle' ? readReviewHabitCadence(summary.events) : null;
+}
+
+/** Change only the firing time. The existing subject, occurrence policy and other conditions carry forward. */
+export function setReviewHabitWhenKind(when: SessionLifecycleWhen, kind: ReviewHabitWhenKind): SessionLifecycleWhen {
+    const { events: _events, filter, filterDraft: _draft, filterInvalid: _invalid, ...context } = when;
+    const all = (filter?.all ?? []).filter(clause => clause.field !== CHANGED_FILES_FIELD);
+    if (kind === REVIEW_HABIT_WHEN_KIND.eachTurn) {
+        all.unshift({ op: 'eq', field: CHANGED_FILES_FIELD, value: true });
+    }
+    return { ...context, kind, events: REVIEW_HABIT_EVENTS[kind], ...(all.length > 0 ? { filter: { v: 1, all } } : {}) };
+}
 
 export function readReviewHabitLaunchProfile(filter: AutomationEventFilterV1 | undefined): string | null {
     const clause = filter?.all.find(entry => entry.field === LAUNCH_PROFILE_FIELD && entry.op === 'eq');
     return clause?.op === 'eq' && typeof clause.value === 'string' ? clause.value : null;
 }
 
-export function setReviewHabitLaunchProfile(filter: AutomationEventFilterV1, profileId: string | null): AutomationEventFilterV1 {
-    const all = filter.all.filter(clause => clause.field !== LAUNCH_PROFILE_FIELD || clause.op !== 'eq');
+export function setReviewHabitLaunchProfile(filter: AutomationEventFilterV1 | undefined, profileId: string | null): AutomationEventFilterV1 {
+    const all = (filter?.all ?? []).filter(clause => clause.field !== LAUNCH_PROFILE_FIELD || clause.op !== 'eq');
     if (profileId) all.push({ op: 'eq', field: LAUNCH_PROFILE_FIELD, value: profileId });
     return { v: 1, all };
 }
@@ -53,15 +76,14 @@ export type ReviewHabitScope =
 type ExecutableAddRequest = Exclude<WorkflowTriggerAddRequestV1, Readonly<{ observationOnly: unknown }>>;
 
 export function buildReviewHabitTriggerRequest(scope: ReviewHabitScope,
-    reviewers: readonly ReviewReviewerSelectionV1[]): ExecutableAddRequest | null {
+    reviewers: readonly ReviewReviewerSelectionV1[], cadence: ReviewHabitCadence = 'eachTurn'): ExecutableAddRequest | null {
     const session = scope.kind === 'session' ? scope : null;
     const launchProfileId = scope.kind === 'account' ? scope.launchProfileId : undefined;
-    const filter = launchProfileId
-        ? setReviewHabitLaunchProfile(CHANGED_FILES, launchProfileId)
-        : CHANGED_FILES;
+    const kind = REVIEW_HABIT_WHEN_KIND[cadence];
     const trigger = buildTriggerDefinition({
-        when: { kind: 'turnEnds', events: [TURN_COMPLETED], filter,
-            ...(session ? { subject: { kind: 'session' as const, serverId: session.homeId, sessionId: session.sessionId } } : {}) },
+        when: setReviewHabitWhenKind({ kind,
+            ...(launchProfileId ? { filter: setReviewHabitLaunchProfile(undefined, launchProfileId) } : {}),
+            ...(session ? { subject: { kind: 'session' as const, serverId: session.homeId, sessionId: session.sessionId } } : {}) }, kind),
         enabled: true,
         sessionId: session?.sessionId ?? null,
     });
@@ -74,7 +96,7 @@ export function buildReviewHabitTriggerRequest(scope: ReviewHabitScope,
     };
 }
 
-/** The habit among a subject's trigger rows: the built-in review, run when a turn completes. */
+/** The built-in review habit among a subject's trigger rows. */
 export function findReviewHabitRow(
   rows: readonly AccountTriggerRow[],
 ): AccountTriggerRow | null {
@@ -82,8 +104,7 @@ export function findReviewHabitRow(
     rows.find(
       (row) =>
         row.attachment?.workflowDefinitionId === REVIEW_HABIT_WORKFLOW_ID &&
-        row.attachment.summary.kind === 'sessionLifecycle' &&
-        row.attachment.summary.events.includes(TURN_COMPLETED),
+        readReviewHabitRowCadence(row) !== null,
     ) ?? null
   );
 }
@@ -101,16 +122,17 @@ type ReviewHabitCandidate = Readonly<{ automationId: string; triggerId: string; 
 function findReviewHabitCandidate(
     sets: readonly WorkflowTriggerSetV1[],
     scope: 'account' | 'session',
-    matches: (trigger: ReviewHabitLifecycleTrigger, enabled: boolean) => boolean,
+    matches: (trigger: ReviewHabitLifecycleTrigger, enabled: boolean, cadence: ReviewHabitCadence) => boolean,
 ): ReviewHabitCandidate | null {
     for (const set of sets) {
         if (set.target?.kind !== 'workflow' || set.target.ref !== REVIEW_HABIT_WORKFLOW_ID) continue;
         if (scope === 'account' && set.scopeSessionId) continue;
         for (const trigger of set.triggers) {
-            if (trigger.kind !== 'sessionLifecycle' || !trigger.events.includes(TURN_COMPLETED)) continue;
-            if (scope === 'account' && 'subject' in trigger && trigger.subject) continue;
+            if (trigger.kind !== 'sessionLifecycle') continue;
+            const cadence = readReviewHabitCadence(trigger.events);
+            if (cadence === null || (scope === 'account' && 'subject' in trigger && trigger.subject)) continue;
             const enabled = set.enabled && trigger.enabled;
-            if (matches(trigger, enabled)) return { automationId: set.automationId, triggerId: trigger.id, enabled };
+            if (matches(trigger, enabled, cadence)) return { automationId: set.automationId, triggerId: trigger.id, enabled };
         }
     }
     return null;
@@ -127,7 +149,8 @@ export function isSessionReviewHabitOn(
     accountSets: readonly WorkflowTriggerSetV1[],
     facts: SessionTurnV1['automationLifecycleFacts'],
 ): boolean {
-    const matchesTurn = (trigger: ReviewHabitLifecycleTrigger, enabled: boolean) => enabled
+    const matchesTurn = (trigger: ReviewHabitLifecycleTrigger, enabled: boolean, cadence: ReviewHabitCadence) => enabled
+        && (cadence !== 'eachCommit' || facts?.committed === true)
         && matchesAutomationSessionLifecycleFilter(projectAutomationSessionLifecycleStructuralConfiguration(trigger).filter, facts);
     return Boolean(findReviewHabitCandidate(sessionSets, 'session', matchesTurn)
         ?? findReviewHabitCandidate(accountSets, 'account', matchesTurn));

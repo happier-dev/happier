@@ -186,11 +186,11 @@ async function buildInventoryOutputFixture(directory: string, options: Inventory
       }
       if (id.startsWith('machines.terminal.')) return machineDeps.machineTerminalAction!({ actionId: id, input, context } as Parameters<NonNullable<typeof machineDeps.machineTerminalAction>>[0]);
       if (id === 'machines.agents.list') return inventoryDeps.machinesAgentsList!(input as Parameters<NonNullable<typeof inventoryDeps.machinesAgentsList>>[0], context);
-      if (id === 'machines.agents.signIn.start') return inventoryDeps.machineAgentSignInStart!(input as Parameters<NonNullable<typeof inventoryDeps.machineAgentSignInStart>>[0]);
+      if (id === 'machines.agents.signIn.start') return inventoryDeps.machineAgentSignInStart!(input as Parameters<NonNullable<typeof inventoryDeps.machineAgentSignInStart>>[0], context);
       if (id === 'machines.agents.signIn.status') return inventoryDeps.machineAgentSignInStatus!(input as Parameters<NonNullable<typeof inventoryDeps.machineAgentSignInStatus>>[0], context);
       if (id === 'machines.agents.signIn.cancel' || id === 'machines.agents.signIn.restart') {
         const operation = id === 'machines.agents.signIn.cancel' ? inventoryDeps.machineAgentSignInCancel! : inventoryDeps.machineAgentSignInRestart!;
-        return operation(input as Parameters<typeof operation>[0]);
+        return operation(input as Parameters<typeof operation>[0], context);
       }
       if (id === 'machines.agents.install' || id === 'machines.agents.uninstall') {
         const request = input as Parameters<NonNullable<typeof machineDeps.machineAgentInstallStart>>[0];
@@ -201,7 +201,7 @@ async function buildInventoryOutputFixture(directory: string, options: Inventory
       if (id === 'machines.agents.install.cancel') return machineDeps.machineAgentInstallCancel!({ ...input as Parameters<NonNullable<typeof machineDeps.machineAgentInstallCancel>>[0], context, effectActionId: id });
       return machineDeps.machinePageAction!({ actionId: id, input, context } as Parameters<NonNullable<typeof machineDeps.machinePageAction>>[0]);
     };
-    const openTerminal = async (terminalKey = randomUUID()) => {
+    const openTerminal = async (terminalKey: string = randomUUID()) => {
       const opened = DaemonTerminalEnsureResponseSchema.parse(await invoke('machines.terminal.open', { ...inputTarget, terminalKey, cwd: directory }));
       if (!opened.ok) throw new Error(`Native terminal producer refused: ${opened.errorCode}`);
       await invoke('machines.terminal.write', { ...inputTarget, terminalId: opened.terminalId,

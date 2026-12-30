@@ -83,6 +83,7 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     effectiveBackendTargetV2: BackendIdentitySuccess['effectiveBackendTargetV2'];
     effectiveAgentTarget: BackendIdentitySuccess['effectiveAgentTarget'];
     sessionAttachPayload: BackendIdentitySuccess['sessionAttachPayload'];
+    replacementContinuation?: BackendIdentitySuccess['replacementContinuation'];
     admittedPreset?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['admittedPresetSecretBindingsV1'];
     retainedPresetLaunch?: RetainedPresetLaunch;
     retainedInPlaceWorkspace?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['inPlaceWorkspace'];
@@ -124,6 +125,7 @@ export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
     machineId?: string;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
+    admittedExistingSessionDetail?: Parameters<typeof resolveSpawnBackendIdentity>[0]['admittedExistingSessionDetail'];
     /** Account snapshot admitted by the daemon caller; never read from ambient UI/global state. */
     accountSettings?: Readonly<Record<string, unknown>>;
     /** The credentials only carry this launch; their Account's connected defaults are not the starter's. */
@@ -218,9 +220,11 @@ export async function prepareExecuteSpawnSessionRequest(
         existingSessionId: typeof existingSessionId === 'string' ? existingSessionId : '',
         resume: normalizedResume,
         observedRespawnVendorResumeId: options.observedRespawnVendorResumeId,
+        sessionEncryptionMode: options.sessionEncryptionMode,
         agentTarget,
         backendTarget,
         credentials: params.request.credentials,
+        admittedExistingSessionDetail: params.request.admittedExistingSessionDetail,
         ...(options.admittedPendingSessionAttach ? { admittedPendingSessionAttach: options.admittedPendingSessionAttach } : {}),
     });
     if (!backendIdentityResolution.ok) {
@@ -503,6 +507,8 @@ export async function prepareExecuteSpawnSessionRequest(
         effectiveBackendTargetV2,
         effectiveAgentTarget,
         sessionAttachPayload: effectiveSessionAttachPayload,
+        ...(backendIdentityResolution.replacementContinuation
+            ? { replacementContinuation: backendIdentityResolution.replacementContinuation } : {}),
         ...(normalizedExistingSessionId ? { readExistingSessionMetadata: () => persistedMetadata } : {}),
         candidatePersistedSessionFile: isAbsolute(effectiveResume)
             ? effectiveResume

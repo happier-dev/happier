@@ -1,8 +1,12 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { applyTranslations, extractLiterals, findRoundTripMismatches, isDoNotTranslate } from './localeLiterals';
-import { findSatelliteReferences, replaceLocaleBlock } from './satelliteModules';
+import { replaceLocaleBlock } from './satelliteModules';
+import {
+    englishModuleLiterals, partitionTranslationMap, satelliteModuleFiles, SOURCE_FILE, SOURCE_LOCALE,
+    translationMapKey, TRANSLATIONS_DIR,
+} from './translationMapSource';
 
 /**
  * Author a new locale, or retranslate an existing one, without hand-editing a 13k-line file.
@@ -28,10 +32,6 @@ import { findSatelliteReferences, replaceLocaleBlock } from './satelliteModules'
  * `<module>::<key>`; `build` writes the locale file and inserts a block into each module.
  */
 
-const TRANSLATIONS_DIR = path.join(__dirname, '../../sources/text/translations');
-const SOURCE_LOCALE = 'en';
-const MODULE_KEY_SEPARATOR = '::';
-
 type ExtractManifest = {
     locale: string;
     entries: { key: string; en: string }[];
@@ -56,30 +56,11 @@ function capitalise(locale: string): string {
     return compact.charAt(0).toUpperCase() + compact.slice(1);
 }
 
-function sourcePath(): string {
-    return path.join(TRANSLATIONS_DIR, `${SOURCE_LOCALE}.ts`);
-}
-
-/** Modules the English locale file delegates to, that exist as their own file. */
-function satelliteModuleFiles(): { module: string; file: string }[] {
-    const source = readFileSync(sourcePath(), 'utf8');
-    const seen = new Set<string>();
-    const modules: { module: string; file: string }[] = [];
-    for (const reference of findSatelliteReferences(source, SOURCE_LOCALE, `${SOURCE_LOCALE}.ts`)) {
-        if (seen.has(reference.module)) continue;
-        seen.add(reference.module);
-        const file = path.join(TRANSLATIONS_DIR, `${reference.module}.ts`);
-        // Extension consts declared inside the locale file itself have no module of their own.
-        if (existsSync(file)) modules.push({ module: reference.module, file });
-    }
-    return modules;
-}
-
 function runExtract(): void {
     const locale = requireArg('locale');
     const outPath = readArg('out') ?? path.join(TRANSLATIONS_DIR, `${locale}.todo.json`);
 
-    const source = readFileSync(sourcePath(), 'utf8');
+    const source = readFileSync(SOURCE_FILE, 'utf8');
     const literals = extractLiterals(source, `${SOURCE_LOCALE}.ts`);
     const mismatches = findRoundTripMismatches(source, literals);
     if (mismatches.length > 0) {
@@ -92,26 +73,25 @@ function runExtract(): void {
     const entries = literals
         .filter((literal) => !isDoNotTranslate(literal.text))
         .map((literal) => ({ key: literal.key, en: literal.text }));
-    let withheld = literals.length - entries.length;
+    const mainOffered = entries.length;
+    let withheld = literals.length - mainOffered;
 
     const modules: string[] = [];
-    for (const { module, file } of satelliteModuleFiles()) {
+    for (const { module, file } of satelliteModuleFiles(source, SOURCE_FILE)) {
         const moduleSource = readFileSync(file, 'utf8');
-        const moduleLiterals = extractLiterals(moduleSource, `${module}.ts`)
-            // Only the module's own ENGLISH block; the other locales are already translated.
-            .filter((literal) => /^@(en|english)\./.test(literal.key) || /^@[^.]+\.en\./.test(literal.key));
+        const moduleLiterals = englishModuleLiterals(extractLiterals(moduleSource, `${module}.ts`));
         if (moduleLiterals.length === 0) continue;
         modules.push(module);
         for (const literal of moduleLiterals) {
             if (isDoNotTranslate(literal.text)) { withheld += 1; continue; }
-            entries.push({ key: `${module}${MODULE_KEY_SEPARATOR}${literal.key}`, en: literal.text });
+            entries.push({ key: translationMapKey(module, literal.key), en: literal.text });
         }
     }
 
     const manifest: ExtractManifest = { locale, entries, withheld, modules };
     writeFileSync(outPath, `${JSON.stringify(manifest, null, 1)}\n`);
     console.log(`offered ${entries.length} strings (${withheld} withheld as code/paths/glue) -> ${outPath}`);
-    console.log(`  of which from shared modules: ${entries.filter((entry) => entry.key.includes(MODULE_KEY_SEPARATOR)).length} across ${modules.length} module(s)`);
+    console.log(`  of which from shared modules: ${entries.length - mainOffered} across ${modules.length} module(s)`);
 }
 
 /**
@@ -151,20 +131,10 @@ function runBuild(): void {
     const localeConst = locale.replace(/-/g, '');
     const translations = JSON.parse(readFileSync(requireArg('translations'), 'utf8')) as Record<string, string>;
 
-    // Split the map back into the main tree and the per-module blocks.
-    const mainTranslations: Record<string, string> = {};
-    const moduleTranslations = new Map<string, Record<string, string>>();
-    for (const [key, value] of Object.entries(translations)) {
-        const separator = key.indexOf(MODULE_KEY_SEPARATOR);
-        if (separator === -1) { mainTranslations[key] = value; continue; }
-        const module = key.slice(0, separator);
-        const moduleKey = key.slice(separator + MODULE_KEY_SEPARATOR.length);
-        const bucket = moduleTranslations.get(module) ?? {};
-        bucket[moduleKey] = value;
-        moduleTranslations.set(module, bucket);
-    }
+    const partitions = partitionTranslationMap(translations);
+    const mainTranslations = Object.fromEntries(partitions.get(null) ?? []);
 
-    const source = readFileSync(sourcePath(), 'utf8');
+    const source = readFileSync(SOURCE_FILE, 'utf8');
     const literals = extractLiterals(source, `${SOURCE_LOCALE}.ts`);
     const known = new Set(literals.map((literal) => literal.key));
     const unknown = Object.keys(mainTranslations).filter((key) => !known.has(key));
@@ -177,7 +147,7 @@ function runBuild(): void {
         );
     }
 
-    const modules = satelliteModuleFiles();
+    const modules = satelliteModuleFiles(source, SOURCE_FILE);
     const { output, applied } = applyTranslations(source, literals, mainTranslations);
     const outPath = readArg('out') ?? path.join(TRANSLATIONS_DIR, `${locale}.ts`);
     writeFileSync(outPath, toLocaleModule(output, locale, modules.map((entry) => entry.module)));
@@ -194,19 +164,19 @@ function runBuild(): void {
     }
 
     for (const { module, file } of modules) {
-        const moduleTranslation = moduleTranslations.get(module);
+        const moduleTranslation = partitions.get(module);
         if (!moduleTranslation) {
             console.log(`WARNING ${module}: no translations supplied — this locale will render English for that domain.`);
             continue;
         }
         const moduleSource = readFileSync(file, 'utf8');
-        const updated = replaceLocaleBlock(moduleSource, SOURCE_LOCALE, localeConst, moduleTranslation, `${module}.ts`);
+        const updated = replaceLocaleBlock(moduleSource, SOURCE_LOCALE, localeConst, Object.fromEntries(moduleTranslation), `${module}.ts`);
         if (updated === moduleSource) {
             console.log(`${module}: already has '${localeConst}'`);
             continue;
         }
         writeFileSync(file, updated);
-        console.log(`${module}: inserted '${localeConst}' (${Object.keys(moduleTranslation).length} strings)`);
+        console.log(`${module}: inserted '${localeConst}' (${moduleTranslation.size} strings)`);
     }
 
     console.log('Next: register the locale in _all.ts, i18n.ts and i18n.integrity.test.ts.');

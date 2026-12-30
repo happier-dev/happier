@@ -58,7 +58,7 @@ it('allocates no cancellation controllers for idle mounted Action controls', asy
             allocations++;
         }
     });
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const controls = await renderHook(() => [
         useMountedActionExecution(scope),
         useMountedActionExecution(scope),
@@ -120,11 +120,9 @@ it('re-renders with ready === true when a retained surface replays its effect af
             revision: 0,
         });
         setHostState = updateHostState;
-        return React.createElement(
-            React.Activity,
-            { mode: hostState.mode },
-            React.createElement(Probe, { revision: hostState.revision }),
-        );
+        return <React.Activity mode={hostState.mode}>
+            <Probe revision={hostState.revision} />
+        </React.Activity>;
     }
 
     const screen = await renderScreen(React.createElement(RetainedHost));
@@ -288,4 +286,63 @@ it('writes held Alice picker skin tone while Bob is focused and refuses the reti
     await writer.unmount();
     await otherScopeHook.unmount();
     await scopeHook.unmount();
+});
+
+it('settles Computer provider installation before accepting Off or a default change', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    const { useComputerProviderSettings } = await import('@/sync/domains/computer/useComputerProviderSettings');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { useMountedActionExecution } = await import('./useMountedActionExecution');
+    const { resolveComputerProviderRowState } = await import('@/components/machines/computer/computerProviderRowState');
+    const machine = createMachineFixture({ id: 'computer-test-machine', activeAt: Date.now(), storageMode: 'plain' });
+    const scope = await account.restore({
+        machines: [machine],
+        currentAccount: true,
+        waivedActions: ['machines.capabilities.install', 'settings.set'],
+    });
+    let releaseInstall!: () => void;
+    const pending = new Promise<void>(resolve => { releaseInstall = resolve; });
+    rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, async () => {
+        await pending;
+        return { ok: true, result: {} };
+    });
+    onTestFinished(() => { releaseInstall(); rpc.reset(); });
+    const initial = { enabledProviders: ['cua'], defaultProvider: 'cua' } as const;
+    const enabled = { enabledProviders: ['cua', 'agent-desktop'], defaultProvider: 'cua' } as const;
+    const hook = await renderHook((preferences: typeof initial | typeof enabled) => {
+        const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
+        return {
+            ready: useMountedActionExecution(scope).ready,
+            settings: useComputerProviderSettings({ machineId: machine.id, serverId: scope.serverId,
+                accountLifetime: binding, enabled: false, preferences }),
+        };
+    }, { initialProps: initial as typeof initial | typeof enabled });
+    await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+    let install!: ReturnType<ReturnType<typeof hook.getCurrent>['settings']['setProviderEnabled']>;
+    act(() => { install = hook.getCurrent().settings.setProviderEnabled('agent-desktop', true); });
+    await vi.waitFor(() => expect(rpc.state.requests.some(request => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toBe(true));
+    const { settings } = hook.getCurrent();
+    const row = settings.providers.find(provider => provider.provider === 'agent-desktop')!;
+    try {
+        expect.soft(resolveComputerProviderRowState({ row, mutation: settings.mutation, online: true }).toggle?.disabled).toBe(true);
+        await act(async () => {
+            expect.soft(await settings.setProviderEnabled('agent-desktop', false)).toBeNull();
+            expect.soft(await settings.setDefaultProvider('cua')).toBeNull();
+        });
+    } finally {
+        await act(async () => {
+            releaseInstall();
+            const settled = await install;
+            expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+        });
+    }
+    await hook.rerender(enabled);
+    await act(async () => {
+        const result = await hook.getCurrent().settings.setDefaultProvider('agent-desktop');
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    });
+    expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.CAPABILITIES_INVOKE)).toHaveLength(1);
+    await hook.unmount();
 });

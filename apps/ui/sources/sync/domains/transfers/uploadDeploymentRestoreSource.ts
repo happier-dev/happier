@@ -1,7 +1,7 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DeploymentBackupRestoreSourceV1Schema, DeploymentBackupRestoreUploadInitV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { openLocalUploadSourceReader, type LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
-import { uploadBulkPayloadFromFile } from './runtime/transferRuntime/plumbing/uploadBulkPayloadFromFile';
+import { uploadBulkPayloadFromFile, type BulkTransferFailureResponse } from './runtime/transferRuntime/plumbing/uploadBulkPayloadFromFile';
 import { createWorkspaceFileTransferRpcCaller } from './runtime/transferRuntime/families/workspaceFileTransferRpcCaller';
 import type { ChunkUploadProgress } from './runtime/transferRuntime/plumbing/chunkTransferClient';
 import { RpcError } from '@/sync/runtime/rpcErrors';
@@ -18,7 +18,7 @@ export async function uploadDeploymentRestoreSource(input: Readonly<{
     }
     const rpc = createWorkspaceFileTransferRpcCaller(input);
     type Init = Awaited<ReturnType<Parameters<typeof uploadBulkPayloadFromFile>[0]['init']>>;
-    type Finalize = Readonly<{ success: boolean; transferId?: string; error?: string }>;
+    type Finalize = Readonly<{ success: true; transferId: string }> | BulkTransferFailureResponse;
     const response = await uploadBulkPayloadFromFile<Finalize>({
         fileReader: { ...reader, sizeBytes: reader.sizeBytes }, signal: input.signal, onProgress: input.onProgress,
         init: signal => rpc.call<Init, unknown>({ machineMethod: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
@@ -30,6 +30,6 @@ export async function uploadDeploymentRestoreSource(input: Readonly<{
         abort: request => rpc.call({ machineMethod: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, request }),
         retainUploadAfterFinalize: response => response.success === true,
     });
-    if (!response.success) throw new Error(response.error ?? 'restore_upload_unavailable');
-    return DeploymentBackupRestoreSourceV1Schema.parse({ kind: 'upload', transferId: 'transferId' in response ? response.transferId : undefined });
+    if (!response.success) return response;
+    return { success: true as const, source: DeploymentBackupRestoreSourceV1Schema.parse({ kind: 'upload', transferId: response.transferId }) };
 }

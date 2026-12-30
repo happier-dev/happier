@@ -1,3 +1,4 @@
+import { isMaritimeSandboxDataUrl } from '../machine/credentials.js';
 import { readMachineProvisionerCredentialRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isMachineProvisionerCreateRefusal, quoteMachineProvisionerShellArgument as quote, assertMachineProvisionerGuestCommandSucceeded, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead,
@@ -5,7 +6,7 @@ import { isMachineProvisionerCreateRefusal, quoteMachineProvisionerShellArgument
   type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { MaritimeNativeError, projectMaritimeNativeFailure } from '../machine/nativeFailure.js';
 import { readMaritimeShellOutput } from '../machine/shellOutput.js';
-import { SANDBOX_BILLING, SANDBOX_CONTRIBUTION, SANDBOX_HOME, SANDBOX_ROLES, SANDBOX_RECONCILIATION, sandboxReference,
+import { SANDBOX_BILLING, SANDBOX_CONTRIBUTION, SANDBOX_ROLES, SANDBOX_RECONCILIATION, sandboxReference,
   type SandboxLaunch, type SandboxOperation, type SandboxResource } from './schemas.js';
 
 const text = defineProtocolString({ minLength: 1 });
@@ -15,6 +16,7 @@ const open = { policy: 'additive-open/drop' } as const;
 const sandboxSchema = defineProtocolObject({ id: text, name: text.nullable(), state: text, forEndUser: boolean,
   dataPlaneUrl: text, secret: text.nullable() }, open);
 const missingSandboxSchema = defineProtocolObject({ code: defineProtocolLiteral('sandbox_not_found') }, open);
+const planRequiredSchema = defineProtocolObject({ code: defineProtocolLiteral('plan_required') }, open);
 const commandSchema = defineProtocolObject({ state: text, exitCode: defineProtocolNumber({ integer: true }).nullable(),
   stdout: defineProtocolString(), stderr: defineProtocolString(), truncated: boolean }, open);
 type GuestFailureDetails = Parameters<Parameters<typeof assertMachineProvisionerGuestCommandSucceeded>[1]>[0];
@@ -31,11 +33,14 @@ type Sandbox = ReturnType<typeof sandboxSchema.parse>;
 
 // Maritime OpenAPI 0.1.0 + maritime-sdk 0.12.0: account bearer stays on
 // the control plane; commands/files use only the returned per-sandbox token.
-export function createMaritimeSandboxClient(request: typeof fetch, signal: AbortSignal, observedAt: number, dataFetch: typeof fetch = fetch) {
+export function createMaritimeSandboxClient(request: typeof fetch, signal: AbortSignal, observedAt: number) {
   async function api(path: string, method = 'GET', body?: unknown) {
     signal.throwIfAborted();
     const response = await request('https://api.maritime.sh/v1' + path, { method, signal, redirect: 'error',
       headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (response.status === 402 && planRequiredSchema.safeParse(await response.json().catch(() => null)).success) {
+      throw new SandboxError('native_billing_required', response.status);
+    }
     if (!response.ok && response.status !== 404) throw new SandboxError(readMachineProvisionerCredentialRefusal(response.status) ?? 'maritime_http_' + response.status, response.status);
     return response;
   }
@@ -64,9 +69,10 @@ export function createMaritimeSandboxClient(request: typeof fetch, signal: Abort
   async function data(native: Sandbox, path: string, method: string, body: BodyInit, contentType: string) {
     signal.throwIfAborted();
     if (!native.secret || native.state === 'ended') throw new SandboxError('maritime_sandbox_unavailable');
-    if (URL.parse(native.dataPlaneUrl)?.protocol !== 'https:') throw new SandboxError('maritime_sandbox_invalid_response');
+    const endpoint = URL.parse(native.dataPlaneUrl);
+    if (!endpoint || !isMaritimeSandboxDataUrl(endpoint)) throw new SandboxError('maritime_sandbox_invalid_response');
     const url = native.dataPlaneUrl.replace(/\/$/u, '') + path;
-    const response = await dataFetch(url, { method, body, signal, redirect: 'error',
+    const response = await request(url, { method, body, signal, redirect: 'error',
       headers: { 'content-type': contentType, 'x-maritime-token': native.secret } });
     if (!response.ok) throw new SandboxError('maritime_data_http_' + response.status, response.status);
     return response;
@@ -114,15 +120,16 @@ export function createMaritimeSandboxClient(request: typeof fetch, signal: Abort
   }
   async function bootstrap(resource: SandboxResource): Promise<MachineProvisionerBootstrapCarrierV1> {
     await requireGuest(resource);
-    return { kind: 'native', transport: { contributionRef: SANDBOX_CONTRIBUTION, schemaVersion: 1 }, guestHome: {
-      homeDir: SANDBOX_HOME, happyHomeDir: SANDBOX_HOME + '/.happier', daemonStartup: 'native-process' } };
+    return { kind: 'native', transport: { contributionRef: SANDBOX_CONTRIBUTION, schemaVersion: 1 },
+      daemonStartup: 'native-process' };
   }
   return { api, json, read, create, run, upload, remove, bootstrap, recover, destroy,
     async acquire(launch: SandboxLaunch, managedId: string): Promise<Acquisition> {
       const operation: SandboxOperation = { kind: 'acquire', name: 'happier-' + managedId };
       try { return acquired(await create(launch, operation.name), operation); }
       catch (error) { return projectMaritimeNativeFailure(error, () => error instanceof SandboxError && isMachineProvisionerCreateRefusal(error.status)
-        ? { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' }
+        ? { kind: 'rejected', code: error.code === 'credential_unavailable' || error.code === 'native_billing_required'
+          ? error.code : 'provider_unavailable', nativeCause: { httpStatusClass: '4xx' } }
         : { kind: 'pending', nativeOperationRef: sandboxReference(operation) }); }
     },
     async inspect(resource: SandboxResource): Promise<MachineProvisionerObservationV1> {

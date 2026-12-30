@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { registerVoiceSetupPresentation, setVoiceSetupOpen } from '@/components/voice/presence/voiceCompanionSectionReveal';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Color from 'color';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,8 @@ import { readGlassVariablesAt, resolveGlassPaint } from '@/dev/testkit/glass/res
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { dispatchEscapeToLayerStack } from '@/keyboard/escape';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+
+import { SetupBlockGrid, useSetupBlockPanelWidth } from './SetupBlockGrid';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,7 +41,11 @@ afterEach(() => {
 });
 
 /** A panel that records whether it is mounted: what the pairing session's lifetime follows. */
-function ProbePanel(props: Readonly<{ close: () => void; lifecycle: string[] }>) {
+function ProbePanel(props: Readonly<{ close: () => void; lifecycle: string[]; widths?: (number | null)[] }>) {
+    const width = useSetupBlockPanelWidth();
+    React.useLayoutEffect(() => {
+        props.widths?.push(width);
+    }, [props.widths, width]);
     React.useEffect(() => {
         props.lifecycle.push('mount');
         return () => { props.lifecycle.push('unmount'); };
@@ -51,8 +57,11 @@ function ProbePanel(props: Readonly<{ close: () => void; lifecycle: string[] }>)
     );
 }
 
+function reportGridWidth(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string, width: number) {
+    screen.findHostByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 240 } } });
+}
+
 async function renderGrid(lifecycle: string[]) {
-    const { SetupBlockGrid } = await import('./SetupBlockGrid');
     const tile = (id: string) => ({ open }: Readonly<{ open: () => void }>) => (
         <Pressable testID={`tile.${id}.action`} onPress={open}><Text>{id}</Text></Pressable>
     );
@@ -73,27 +82,54 @@ async function renderGrid(lifecycle: string[]) {
 function isCovered(screen: Awaited<ReturnType<typeof renderGrid>>, id: string): boolean {
     const slot = screen.findByTestId(`morph.slot.${id}`);
     expect(slot).toBeTruthy();
-    return slot!.props.accessibilityElementsHidden === true;
+    return slot!.props['aria-hidden'] === true && slot!.props.inert === true;
 }
 
 describe('SetupBlockGrid', () => {
-    it('borrows the existing setup opening and closing controls for mounted presentation commands', async () => {
-        const { SetupBlockGrid } = await import('./SetupBlockGrid');
+    it('resizes a closed grid without rebuilding tiles and opens at the latest width through presentation controls', async () => {
+        setReducedMotionPreferenceOverride(true);
         const lifecycle: string[] = [];
+        const widths: (number | null)[] = [];
+        const renderTile = vi.fn((id: string, open: () => void) => (
+            <Pressable testID={`setup-tile.${id}`} onPress={open}><Text>{id}</Text></Pressable>
+        ));
         const screen = await renderScreen(<SetupBlockGrid testID="voice-setup" items={[{
             id: 'voice',
             registerPresentation: ({ open, close }) => registerVoiceSetupPresentation((expanded) => { if (expanded) open(); else close(); }),
-            renderTile: ({ open }) => <Pressable testID="voice-setup-tile" onPress={open}><Text>Voice</Text></Pressable>,
-            renderPanel: ({ close }) => <ProbePanel close={close} lifecycle={lifecycle} />,
-        }]} />);
-        await act(async () => { expect(setVoiceSetupOpen(true)).toBe(true); });
-        await flushHookEffects({ cycles: 2 });
-        expect(screen.findByTestId('probe-panel')).toBeTruthy();
-        await act(async () => { expect(setVoiceSetupOpen(false)).toBe(true); });
-        await flushHookEffects({ cycles: 2 });
+            renderTile: ({ open }) => renderTile('voice', open),
+            renderPanel: ({ close }) => <ProbePanel close={close} lifecycle={lifecycle} widths={widths} />,
+        }, ...['phone', 'computer', 'machine', 'team', 'name'].map((id) => ({
+            id,
+            renderTile: ({ open }: Readonly<{ open: () => void }>) => renderTile(id, open),
+        }))]} />);
+
+        expect(renderTile).toHaveBeenCalledTimes(6);
+        renderTile.mockClear();
+        await act(async () => { reportGridWidth(screen, 'voice-setup', 672); });
+        await act(async () => { reportGridWidth(screen, 'voice-setup', 640); });
+        expect.soft(renderTile).toHaveBeenCalledTimes(0);
         expect(screen.findByTestId('probe-panel')).toBeNull();
-        expect(lifecycle).toEqual(['mount', 'unmount']);
+
+        await act(async () => { expect(setVoiceSetupOpen(true)).toBe(true); });
+        expect(screen.findByTestId('probe-panel')).toBeTruthy();
+        expect(widths).toEqual([640]);
+
+        await act(async () => { reportGridWidth(screen, 'voice-setup', 610); });
+        expect(widths).toEqual([640, 610]);
+        await act(async () => { expect(setVoiceSetupOpen(false)).toBe(true); });
+        expect(screen.findByTestId('probe-panel')).toBeNull();
+
+        renderTile.mockClear();
+        await act(async () => { reportGridWidth(screen, 'voice-setup', 358); });
+        expect.soft(renderTile).toHaveBeenCalledTimes(0);
+        await act(async () => {
+            screen.pressByTestId('setup-tile.voice');
+            reportGridWidth(screen, 'voice-setup', 390);
+        });
+        expect(widths).toEqual([640, 610, 390]);
+
         await screen.unmount();
+        expect(lifecycle).toEqual(['mount', 'unmount', 'mount', 'unmount']);
         expect(setVoiceSetupOpen(true)).toBe(false);
     });
     it('keeps setup paper, expanded frames and path columns within their containing material', async () => {
@@ -102,7 +138,6 @@ describe('SetupBlockGrid', () => {
         const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
         const { resolveGlassPresentationVariables } = await import('@/components/ui/glass/glassDocumentPresentation');
-        const { SetupBlockGrid } = await import('./SetupBlockGrid');
         const { SetupBlockPaper } = await import('./SetupBlockPaper');
         const { SetupPathPanel } = await import('./SetupPathPanel');
         const { useUnistyles } = await import('react-native-unistyles');
@@ -156,6 +191,7 @@ describe('SetupBlockGrid', () => {
         // accessibility tree while covered, and the frame is marked as the open panel.
         expect(screen.findByTestId('tile.machine.action')).toBeTruthy();
         expect(screen.findByTestId('tile.computer.action')).toBeTruthy();
+        expect(isCovered(screen, 'phone')).toBe(true);
         expect(isCovered(screen, 'machine')).toBe(true);
         expect(isCovered(screen, 'computer')).toBe(true);
         expect(screen.findByTestId('morph.panel')).toBeTruthy();
@@ -172,8 +208,29 @@ describe('SetupBlockGrid', () => {
 
         expect(screen.findByTestId('probe-panel')).toBeNull();
         expect(lifecycle).toEqual(['mount', 'unmount']);
+        expect(screen.findByTestId('morph.slot.machine')?.props.inert).toBeUndefined();
+        expect(screen.findByTestId('morph.slot.phone')?.props.inert).toBeUndefined();
         expect(isCovered(screen, 'machine')).toBe(false);
         expect(screen.findByTestId('morph.panel')).toBeNull();
+    });
+
+    it('hides covered tiles from native accessibility until the panel closes', async () => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const screen = await renderGrid([]);
+            await act(async () => { screen.pressByTestId('tile.phone.action'); });
+            await flushHookEffects({ cycles: 2 });
+            const slot = () => screen.findByTestId('morph.slot.machine')?.props;
+            expect(slot()?.accessibilityElementsHidden).toBe(true);
+            expect(slot()?.importantForAccessibility).toBe('no-hide-descendants');
+            await act(async () => { screen.pressByTestId('probe-panel.close'); });
+            await flushHookEffects({ cycles: 2 });
+            expect(slot()?.accessibilityElementsHidden).toBe(false);
+            expect(slot()?.importantForAccessibility).toBe('auto');
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
     });
 
     it('closes on Escape while open, and leaves Escape alone once closed', async () => {
@@ -197,8 +254,7 @@ describe('SetupBlockGrid', () => {
  * A host that decides which block is open (a nested catalog inside a panel, or a page that opens a
  * block on request): presses are reported, and the grid follows `openId`.
  */
-async function renderControlledGrid(lifecycle: string[], initial: string | null) {
-    const { SetupBlockGrid } = await import('./SetupBlockGrid');
+async function renderControlledGrid(lifecycle: string[], initial: string | null, widths: (number | null)[]) {
     const changes: Array<string | null> = [];
     let setOpenId: (id: string | null) => void = () => {};
     function Host() {
@@ -219,7 +275,7 @@ async function renderControlledGrid(lifecycle: string[], initial: string | null)
                     ),
                     renderPanel: ({ close }: Readonly<{ close: () => void }>) => (
                         <View testID={`panel.${id}`}>
-                            <ProbePanel close={close} lifecycle={lifecycle} />
+                            <ProbePanel close={close} lifecycle={lifecycle} widths={widths} />
                         </View>
                     ),
                 }))}
@@ -234,34 +290,43 @@ async function renderControlledGrid(lifecycle: string[], initial: string | null)
 describe('SetupBlockGrid with a host that decides what is open', () => {
     it('opens the block its host names, and reports a press and a close to the host', async () => {
         const lifecycle: string[] = [];
-        const { screen, changes, setOpenId } = await renderControlledGrid(lifecycle, null);
+        const widths: (number | null)[] = [];
+        const { screen, changes, setOpenId } = await renderControlledGrid(lifecycle, null, widths);
         expect(screen.findByTestId('panel.chatgpt')).toBeNull();
+        await act(async () => { reportGridWidth(screen, 'morph', 358); });
 
         // Asked from outside (a page's "Add account"): the block opens without a press.
         await act(async () => { setOpenId('chatgpt'); });
         await flushHookEffects({ cycles: 2 });
         expect(screen.findByTestId('panel.chatgpt')).toBeTruthy();
         expect(isCovered(screen, 'claude')).toBe(true);
+        expect(widths).toEqual([358]);
 
         // The panel's own close goes through the host, then the grid runs backwards.
         await act(async () => { screen.pressByTestId('probe-panel.close'); });
         await flushHookEffects({ cycles: 2 });
         expect(changes).toEqual([null]);
         expect(screen.findByTestId('panel.chatgpt')).toBeNull();
+        await act(async () => { reportGridWidth(screen, 'morph', 672); });
 
         // A press is reported, and the grid opens once the host agrees.
         await act(async () => { screen.pressByTestId('tile.claude.action'); });
         await flushHookEffects({ cycles: 2 });
         expect(changes).toEqual([null, 'claude']);
         expect(screen.findByTestId('panel.claude')).toBeTruthy();
+        expect(widths).toEqual([358, 672]);
     });
 
     it('starts open when its host already names a block (a nested panel reached by a request)', async () => {
         const lifecycle: string[] = [];
-        const { screen, changes } = await renderControlledGrid(lifecycle, 'claude');
+        const widths: (number | null)[] = [];
+        const { screen, changes } = await renderControlledGrid(lifecycle, 'claude', widths);
         expect(screen.findByTestId('panel.claude')).toBeTruthy();
         expect(isCovered(screen, 'chatgpt')).toBe(true);
         expect(changes).toEqual([]);
+        expect(widths).toEqual([null]);
+        await act(async () => { reportGridWidth(screen, 'morph', 672); });
+        expect(widths).toEqual([null, 672]);
 
         let handled = false;
         await act(async () => { handled = dispatchEscapeToLayerStack({ key: 'Escape' }); });

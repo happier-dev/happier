@@ -14,7 +14,7 @@ export async function waitForRunningSessionContent(input: Readonly<{
 }>): Promise<void> {
     const answer = await sessionRpcWithServerScope<{ ok?: boolean }, unknown>({
         sessionId: input.sessionId, serverId: input.serverId, method: RPC_METHODS.TRANSCRIPT_FOLLOW,
-        payload: { sessionId: input.sessionId, leaseId: input.leaseId, cursor: 'tail', waitForChanges: true, maxItems: 1 },
+        payload: { sessionId: input.sessionId, leaseId: input.leaseId, cursor: 'tail', waitForChanges: true },
         signal: input.signal,
     });
     if (answer?.ok !== true) throw new Error('running_session_conversation_unavailable');

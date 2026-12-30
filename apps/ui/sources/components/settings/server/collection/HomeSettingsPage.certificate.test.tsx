@@ -2,11 +2,14 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { homeGovernanceProjectionFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { HOME_NAME_SETTING_KEY } from '@/sync/domains/home/governance/homeNameSetting';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { HomeClientCertificateDisplay, NativeCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 const routes = createExpoRouterMock();
@@ -41,6 +44,7 @@ const device = vi.hoisted(() => ({
     managedPolicy: null as string | null,
     readsAndroidPolicy: false,
     removed: [] as string[],
+    beforeRemove: null as (() => Promise<void>) | null,
     listeners: new Set<(event: { origin: string }) => void>(),
     policyListeners: new Set<(event: Record<string, never>) => void>(),
 }));
@@ -53,6 +57,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         async choose() { return { status: 'cancelled' }; },
         async cancel() {},
         async removeBinding(origin: string) {
+            await device.beforeRemove?.();
             device.removed.push(origin);
             device.bindings.delete(origin);
             // Like the iOS and Android modules, a committed removal publishes `bindingChanged` for the origin.
@@ -98,6 +103,7 @@ beforeEach(async () => {
     device.bindings.clear();
     device.managedBinding = null;
     device.removed.length = 0;
+    device.beforeRemove = null;
     device.managedPolicy = null;
     await home.addHome({ name: 'Harbor', serverUrl: ORIGIN, accountId: null, active: true });
 });
@@ -121,6 +127,68 @@ function cardAction(screen: Awaited<ReturnType<typeof renderHome>>, id: string) 
         .find((action) => action.id === id);
 }
 
+describe('Rename from the saved Home page', () => {
+    it.each([
+        { availability: 'signed out', viewAdministration: false, manageHomeSettings: false, nameFixed: false, showRename: false },
+        { availability: 'refused', viewAdministration: false, manageHomeSettings: false, nameFixed: false, showRename: false },
+        { availability: 'a read-only administrator', viewAdministration: true, manageHomeSettings: false, nameFixed: false, showRename: false },
+        { availability: 'an owner with a deployment-fixed name', viewAdministration: true, manageHomeSettings: true, nameFixed: true, showRename: false },
+        { availability: 'an owner with an editable name', viewAdministration: true, manageHomeSettings: true, nameFixed: false, showRename: true },
+    ])('offers the addressed Home name editor for $availability according to its settings', async ({
+        availability, viewAdministration, manageHomeSettings, nameFixed, showRename,
+    }) => {
+        routes.spies.push.mockClear();
+        const accountId = 'account-ada';
+        const serverId = await home.addHome({ name: 'Harbor', serverUrl: ORIGIN,
+            accountId: availability === 'signed out' ? null : accountId, active: true });
+        const projection = homeGovernanceProjectionFixture();
+        home.answer(serverId, '/v1/home/governance/get', {
+            body: {
+                ...projection,
+                viewer: { ...projection.viewer, homeRole: manageHomeSettings ? 'owner' : 'admin' },
+                capabilities: { ...projection.capabilities, viewAdministration, manageHomeSettings },
+            },
+        });
+        home.answer(serverId, '/v1/home/settings/get', {
+            body: homeSettingsProjectionFixture({
+                entries: [homeSettingEntryFixture(HOME_NAME_SETTING_KEY, { fixed: nameFixed })],
+            }),
+        });
+        const screen = await renderHome();
+        const action = (id: string) => screen.findAll((node) => Array.isArray(node.props?.actions))
+            .flatMap((node) => node.props.actions as Array<{ testID?: string; onSelect?: () => Promise<void> }>)
+            .find(item => item.testID === `settings.homes.home.menu.${id}`);
+        await vi.waitFor(() => expect(action('remove')).toBeDefined());
+        if (availability !== 'signed out') {
+            const { getHomeGovernanceSnapshot } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+            await vi.waitFor(() => expect(getHomeGovernanceSnapshot({ serverId, accountId })?.data?.capabilities.viewAdministration).toBe(viewAdministration));
+        }
+
+        if (viewAdministration) {
+            await vi.waitFor(() => expect(screen.findByTestId('settings.homes.home.administration')).not.toBeNull());
+        }
+        if (manageHomeSettings) {
+            const { getHomeSettingsSnapshot } = await import('@/sync/store/home/governance/homeSettingsSnapshots');
+            await vi.waitFor(() => expect(
+                getHomeSettingsSnapshot({ serverId, accountId })?.settings?.entries[0]?.fixed,
+            ).toBe(nameFixed));
+        }
+        if (showRename) {
+            await vi.waitFor(() => expect(action('rename')).toBeDefined());
+            const rename = action('rename');
+            await act(async () => { await rename?.onSelect?.(); });
+            const { buildSettingHref } = await import('@/components/settings/catalog/settingDeclarations');
+            const { homeAdministrationOverviewPath } = await import('@/components/settings/home/governance/homeAdministrationRoutes');
+            const { HOME_OVERVIEW_SETTINGS } = await import('@/components/settings/home/governance/homeOverviewSettings');
+            expect(routes.spies.push).toHaveBeenCalledWith(
+                buildSettingHref(homeAdministrationOverviewPath(serverId), HOME_OVERVIEW_SETTINGS.settings.homeName),
+            );
+        } else {
+            expect(action('rename')).toBeUndefined();
+        }
+    });
+});
+
 describe('A saved Home’s certificate on this device', () => {
     it('shows the certificate this device keeps for the Home, for its exact address, and removes it only after asking', async () => {
         device.bindings.set(ORIGIN, {
@@ -133,11 +201,57 @@ describe('A saved Home’s certificate on this device', () => {
         expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.forAddress', { address: 'harbor.example.test:8443' }));
         expect(cardAction(screen, 'replace')).toBeTruthy();
 
-        // The press only starts Remove (confirm, then the saved change), so it is not awaited inside act.
+        const removing = createDeferred<void>();
+        const release = createDeferred<void>();
+        device.beforeRemove = () => {
+            removing.resolve();
+            return release.promise;
+        };
+
+        // Pause at the device boundary after the person confirms removal.
         act(() => { cardAction(screen, 'remove')?.onPress(); });
-        await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1));
-        await vi.waitFor(() => expect(device.removed).toEqual([ORIGIN]), { timeout: 15_000 });
-        await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
+        try {
+            await removing.promise;
+            expect(modal.confirm).toHaveBeenCalledTimes(1);
+            expect(screen.findByTestId(CARD)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.checking'));
+            expect(screen.findByTestId(`${CARD}.cancel`)).toBeNull();
+        } finally {
+            await act(async () => { release.resolve(); });
+            await vi.waitFor(() => expect(device.removed).toEqual([ORIGIN]), { timeout: 15_000 });
+            await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
+        }
+    });
+
+    it.each(['remove', 'forget'] as const)('can %s the certificate at the saved Home’s admitted gateway', async operation => {
+        const gateway = 'https://gateway.harbor.example.test';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({
+            descriptor: {
+                v: 1, revision: 1, homeServerIdentityId: 'srv_certificate_gateway',
+                canonicalServerUrl: ORIGIN, endpoints: [{ kind: 'https', url: gateway }],
+            },
+            source: 'qr', descriptorAuthority: 'current_connection_observation',
+        });
+        device.bindings.set(gateway, {
+            label: 'Harbor gateway certificate', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false,
+        });
+        const screen = await renderHome();
+        if (operation === 'remove') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Harbor gateway certificate'));
+            const remove = screen.findAll((node) => Array.isArray(node.props?.actions))
+                .flatMap((node) => node.props.actions as Array<{ id: string; onPress?: () => void }>)
+                .find(action => action.id === 'remove' && action.onPress);
+            expect(remove).toBeDefined();
+            act(() => { remove?.onPress?.(); });
+        } else {
+            const forget = screen.findAll((node) => Array.isArray(node.props?.actions))
+                .flatMap((node) => node.props.actions as Array<{ testID?: string; onSelect?: () => Promise<void> }>)
+                .find(action => action.testID === 'settings.homes.home.menu.remove');
+            expect(forget).toBeDefined();
+            await act(async () => { await forget?.onSelect?.(); });
+        }
+        await vi.waitFor(() => expect(device.removed).toContain(gateway));
     });
 
     it.each([

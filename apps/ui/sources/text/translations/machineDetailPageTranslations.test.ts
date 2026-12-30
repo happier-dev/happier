@@ -27,7 +27,7 @@ const LOCALES = {
   'zh-Hans': zhHans,
   'zh-Hant': zhHant,
 };
-// Keys the Machine page's Agents & tools filter and Settings tab read by their full path.
+// Keys the Machine page and Local tools recovery read by their full path.
 const MACHINE_PAGE_KEYS = [
   'toolsTab.all',
   'toolsTab.agents',
@@ -35,6 +35,7 @@ const MACHINE_PAGE_KEYS = [
   'toolsTab.mcp',
   'toolsTab.find',
   'settingsTab.replaceDescription',
+  'roles.devicesOff',
 ];
 
 function resolve(root: unknown, path: string): unknown {
@@ -50,7 +51,7 @@ function resolve(root: unknown, path: string): unknown {
 }
 
 describe('machineDetailPage translations', () => {
-  it('resolves the Agents & tools filter and Settings keys to text in every locale', () => {
+  it('resolves Machine page and Local tools recovery keys to text in every locale', () => {
     const unresolved = Object.entries(LOCALES).flatMap(([code, root]) =>
       MACHINE_PAGE_KEYS.flatMap((key) => {
         const value = resolve(root, `machineDetailPage.${key}`);
@@ -61,6 +62,14 @@ describe('machineDetailPage translations', () => {
           : [`${code}: ${key}`];
       }),
     );
+    expect(unresolved).toEqual([]);
+  });
+
+  it('resolves the maintenance service restart grant label in every locale', () => {
+    const unresolved = Object.entries(LOCALES).flatMap(([code, root]) => {
+      const value = resolve(root, 'machineMaintenance.grantServiceRestart');
+      return typeof value === 'string' && value.trim() ? [] : [code];
+    });
     expect(unresolved).toEqual([]);
   });
 });

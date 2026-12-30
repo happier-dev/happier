@@ -1,10 +1,13 @@
+import { installHostedHtmlPageClient } from './hostedHtmlPageClient.js';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type {
     PluginHostedWebAccountDataBridgeOperationV1,
     PluginUiHostApiWireEnvelopeV1,
+    PluginUiHostMethodV1,
     PluginUiHostApiWireIdentityV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { isPluginUiHostApiVersionCompatibleWithVersionV1, resolvePluginUiHostApiVersionV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginHostedWebBridgeEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
 import { PLUGIN_UI_HOST_API_VERSION_V1, PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 
@@ -14,6 +17,7 @@ import {
     readHostedWebAccountDataTransport,
     type HostedWebPluginUiClientRealm,
 } from './hostedWebClientBootstrap.js';
+import * as artifactClient from './client.js';
 import { createSurfaceContextFixture } from './surfaceContext.fixture.js';
 import { isRecord } from '../identity.js';
 
@@ -125,6 +129,107 @@ function createStylesheetDocument() {
 }
 
 describe('hosted-web UI client bootstrap', () => {
+    it.each([
+        ['an undefined input member', 'example.run', { limit: undefined }],
+        ['a Date', 'example.run', new Date(0)],
+        ['NaN', 'example.run', Number.NaN],
+        ['a missing Action', undefined, {}],
+    ])('settles an inline client request with %s as invalid_payload', async (_label, action, input) => {
+        const harness = createRealm();
+        Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {
+            value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
+        });
+        const { hostPort } = installDocumentChannel(harness.realm);
+        hostPort.onmessage = ({ data }) => queueMicrotask(() => {
+            const envelope = PluginHostedWebBridgeEnvelopeV1Schema.safeParse(data);
+            if (!envelope.success || envelope.data.kind !== 'hostApi') return;
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(envelope.data.payload);
+            // The browser host drops malformed envelopes before request dispatch.
+            if (!wire.success) return;
+            if (wire.data.kind === 'negotiate') hostPort.postMessage({
+                version: 1, sequence: envelope.data.sequence, requestSequence: envelope.data.sequence,
+                identity, kind: 'result', payload: {
+                    wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                    methods: ['executeAction'],
+                },
+            });
+            if (wire.data.kind === 'request') hostPort.postMessage({
+                version: 1, direction: 'hostToFrame', sequence: envelope.data.sequence, identity, kind: 'hostApi',
+                payload: { wireVersion: 1, identity, kind: 'result', requestId: wire.data.requestId,
+                    method: wire.data.method, result: 'ran' },
+            });
+        });
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm, { callerPresentation: true })).toBe(true);
+        installHostedHtmlPageClient(harness.realm);
+        hostPort.postMessage(readyAcknowledgementMessage());
+        hostPort.postMessage(bootstrapMessage({ origin: 'null' }));
+        const realm = harness.realm as HostedWebPluginUiClientRealm & {
+            happier: { connect(): Promise<{ executeAction(action: unknown, input: unknown): Promise<unknown> }> };
+        };
+        const api = await realm.happier.connect();
+        await expect(api.executeAction('example.run', { limit: 1 })).resolves.toBe('ran');
+        await expect(api.executeAction(action, input)).rejects.toMatchObject({ code: 'invalid_payload' });
+    });
+
+    it('hands the host a port from a sandboxed page that was loaded from a web address', async () => {
+        const harness = createRealm();
+        Object.defineProperty(harness.realm, 'origin', { value: 'null' });
+        const { hostPort } = installDocumentChannel(harness.realm);
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        expect(harness.posted).toMatchObject([{ message: { kind: 'ready' }, targetOrigin: 'https://host.test', transfer: [hostPort] }]);
+        hostPort.postMessage(bootstrapMessage({ origin: 'null' }));
+        await expect(awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm)).resolves.toMatchObject({ identity });
+    });
+
+    it('keeps an ordinary page on its own origin without a port', () => {
+        const harness = createRealm();
+        Object.defineProperty(harness.realm, 'origin', { value: 'https://plugin.test' });
+        installDocumentChannel(harness.realm);
+        installHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        expect(harness.posted).toHaveLength(1);
+        expect(harness.posted[0]?.transfer).toBeUndefined();
+    });
+
+    it('offers the plain HTML proposal API only to a bootstrapped question page and relays the typed refusal', async () => {
+        const ordinary = createRealm();
+        installHostedWebPluginUiHostApiClientBootstrap(ordinary.realm, { callerPresentation: true });
+        ordinary.dispatch({ source: ordinary.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        expect(Reflect.get(ordinary.realm, 'happier')).toBeUndefined();
+
+        const question = createRealm();
+        const onReady = vi.fn();
+        Object.defineProperty(question.realm, 'dispatchEvent', { value: onReady });
+        installHostedWebPluginUiHostApiClientBootstrap(question.realm, { callerPresentation: true });
+        const bootstrap = bootstrapMessage();
+        question.dispatch({
+            source: question.parent,
+            origin: 'https://host.test',
+            data: bootstrapMessage({ payload: { ...bootstrap.payload, capabilities: { accountData: false, questionPage: true } } }),
+        });
+        expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ type: 'happier-ready' }));
+        const page = Reflect.get(question.realm, 'happier') as {
+            launchInput: unknown;
+            proposeAnswer(value: { values: string[] }): Promise<void>;
+        };
+        expect(page.launchInput).toEqual({ noteId: 'note-7' });
+        const outcome = page.proposeAnswer({ values: ['choice-a'] });
+        const refusal = expect(outcome).rejects.toMatchObject({ code: 'denied' });
+        const frame = PluginHostedWebBridgeEnvelopeV1Schema.parse(question.posted.at(-1)?.message);
+        const request = PluginUiHostApiWireEnvelopeV1Schema.parse(frame.payload);
+        expect(request).toMatchObject({ kind: 'request', method: 'proposeAnswer', payload: { values: ['choice-a'] } });
+        if (request.kind !== 'request') throw new Error('expected_proposal_request');
+        question.dispatch({
+            source: question.parent,
+            origin: 'https://host.test',
+            data: { version: 1, identity, direction: 'hostToFrame', sequence: 2, kind: 'hostApi',
+                payload: { wireVersion: 1, identity, kind: 'error', method: 'proposeAnswer', requestId: request.requestId,
+                    error: { name: 'PluginError', code: 'denied' },
+                },
+            },
+        });
+        await refusal;
+    });
+
     it('applies the host stylesheet for authored clients without adding context reads or watches', async () => {
         const harness = createRealm();
         const sheets = createStylesheetDocument();
@@ -244,6 +349,88 @@ describe('hosted-web UI client bootstrap', () => {
         expect(harness.posted).toHaveLength(9);
     });
 
+    it.each(['1.13.0', '1.14.0'] as const)('negotiates the Office file head independently of its artifact wrapper on host %s', async hostVersion => {
+        const harness = createRealm('', 'about:srcdoc');
+        const { hostPort } = installDocumentChannel(harness.realm);
+        const surface = createSurfaceContextFixture();
+        const withHead = hostVersion === '1.14.0';
+        const negotiated: string[] = [];
+        const written: unknown[] = [];
+        let pressSubscriptionId: string | undefined;
+        const methods: PluginUiHostMethodV1[] = ['context'];
+        let sequence = 2;
+        hostPort.onmessage = ({ data }) => queueMicrotask(() => {
+            const envelope = PluginHostedWebBridgeEnvelopeV1Schema.parse(data);
+            if (envelope.kind !== 'hostApi') return;
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.parse(envelope.payload);
+            const reply = (payload: PluginUiHostApiWireEnvelopeV1) => hostPort.postMessage({
+                version: 1, sequence: ++sequence, requestSequence: envelope.sequence, identity, kind: 'result', payload,
+            });
+            if (wire.kind === 'negotiate') {
+                const apiVersion = withHead
+                    ? resolvePluginUiHostApiVersionV1(wire.apiRange)
+                    : isPluginUiHostApiVersionCompatibleWithVersionV1(hostVersion, wire.apiRange) ? hostVersion : null;
+                if (apiVersion === null) {
+                    reply({ wireVersion: 1, identity, kind: 'disconnected', reason: 'incompatible_api_version' });
+                    return;
+                }
+                negotiated.push(apiVersion);
+                reply({ wireVersion: 1, identity, kind: 'negotiated', apiVersion,
+                    methods: apiVersion === '1.14.0' ? [...methods, 'setHead', 'onHeadPress'] : methods });
+            } else if (wire.kind === 'request' && wire.method === 'context') {
+                reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'context',
+                    result: { surface, activity: { active: true } } });
+            } else if (wire.kind === 'request' && wire.method === 'setHead') {
+                written.push(wire.payload);
+                reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'setHead' });
+            } else if (wire.kind === 'subscribe' && wire.method === 'onHeadPress') {
+                pressSubscriptionId = wire.subscriptionId;
+                reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'onHeadPress' });
+            } else if (wire.kind === 'disposeHostResource' && wire.subscriptionId === pressSubscriptionId) {
+                pressSubscriptionId = undefined;
+            }
+        });
+        Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {
+            value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
+        });
+        vi.stubGlobal('window', harness.realm);
+        onTestFinished(() => vi.unstubAllGlobals());
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        hostPort.postMessage(readyAcknowledgementMessage());
+        hostPort.postMessage(bootstrapMessage({ origin: 'null', payload: {
+            ...bootstrapMessage().payload, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        } }));
+        const wrapper = await artifactClient.createPluginUiRenderContext();
+        expect(wrapper.hostApi.setHead).toBeUndefined();
+        expect(wrapper.hostApi.onHeadPress).toBeUndefined();
+
+        const office = await authoredClient.createPluginUiRenderContext({ preferFileHead: true });
+        expect(office.surface).toEqual(surface);
+        // The current App gives an ordinary page the version that knows its own New Session field.
+        expect(negotiated).toEqual([withHead ? '1.15.0' : '1.13.0', hostVersion]);
+        if (!withHead) {
+            expect(office.hostApi.setHead).toBeUndefined();
+            expect(office.hostApi.onHeadPress).toBeUndefined();
+            return;
+        }
+
+        const { setHead, onHeadPress } = office.hostApi;
+        if (!setHead || !onHeadPress) throw new Error('The installed file header methods are missing');
+        const press = vi.fn();
+        const subscription = await onHeadPress(press);
+        await setHead({ mode: 'view', menu: [{ id: 'editor', label: 'Editor' }] });
+        await setHead(null);
+        expect(written).toEqual([{ head: { mode: 'view', menu: [{ id: 'editor', label: 'Editor' }] } }, { head: null }]);
+        if (!pressSubscriptionId) throw new Error('No file press subscription was established');
+        hostPort.postMessage({ version: 1, direction: 'hostToFrame', sequence: ++sequence, identity, kind: 'hostApi',
+            payload: { wireVersion: 1, identity, kind: 'subscription', subscriptionId: pressSubscriptionId,
+                event: { press: 'menu', id: 'editor' } },
+        });
+        expect(press).toHaveBeenCalledWith({ press: 'menu', id: 'editor' });
+        subscription.dispose();
+        await vi.waitFor(() => expect(pressSubscriptionId).toBeUndefined());
+    });
+
     it.each([false, true])('shares one guest lifecycle across independent SDK copies (Account Data: %s)', async (accountData) => {
         // The realm and ports model browser boundaries; both SDK module graphs
         // and the public RenderContext factory execute their real logic.
@@ -272,7 +459,7 @@ describe('hosted-web UI client bootstrap', () => {
             wireMessages.push(wire);
             if (wire.kind === 'negotiate') hostPort.postMessage({
                 version: 1, sequence: envelope.sequence, requestSequence: envelope.sequence, identity, kind: 'result',
-                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext'],  },
+                payload: { wireVersion: 1, identity, kind: 'negotiated', apiVersion: '1.13.0', methods: ['context', 'watchContext'],  },
             });
             if (wire.kind === 'request' && wire.method === 'context') hostPort.postMessage({
                 version: 1, direction: 'hostToFrame', sequence: envelope.sequence, identity, kind: 'hostApi',
@@ -461,8 +648,8 @@ describe('hosted-web UI client bootstrap', () => {
         } } });
         expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm, { callerPresentation: true })).toBe(true);
         await vi.waitFor(() => expect(properties.get('--happier-plugin-color-text')).toBe('#f0f0f0'));
-        // Unstyled caller HTML inherits the theme's text colour rather than the browser's black.
-        expect(properties.get('color')).toBe('#f0f0f0');
+        // The document decides whether its text takes that colour: a light page keeps its own ink.
+        expect(properties.has('color')).toBe(false);
         expect(darkMode).toBe(true);
         await vi.waitFor(() => expect(subscriptionId).not.toBe(''));
         expect(sent).toContainEqual(expect.objectContaining({ kind: 'heightChanged', payload: { height: 137 } }));
@@ -481,10 +668,13 @@ describe('hosted-web UI client bootstrap', () => {
         expect(darkMode).toBe(true);
         push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: baseSurface, activity: { active: true } } });
         expect(styles.size).toBe(0);
+        // A dark theme without a stylesheet of its own is dark as well: the kit's controls read it.
+        expect(baseSurface.colorScheme).toBe('dark');
+        expect(darkMode).toBe(true);
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: { ...baseSurface, colorScheme: 'light' }, activity: { active: true } } });
         expect(darkMode).toBe(false);
         push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: { ...surface, theme: { ...surface.theme, colors: { ...surface.theme.colors, text: '#123456' } } }, activity: { active: true } } });
         expect(properties.get('--happier-plugin-color-text')).toBe('#123456');
-        expect(properties.get('color')).toBe('#123456');
         height = 211; resized();
         expect(sent).toContainEqual(expect.objectContaining({ kind: 'heightChanged', payload: { height: 211 } }));
         const preventNativeNavigation = vi.fn();
@@ -573,6 +763,106 @@ describe('hosted-web UI client bootstrap', () => {
             isTrusted: true, button: 0, target: { closest: () => null }, preventDefault: preventControlDefault,
         });
         expect(preventControlDefault).not.toHaveBeenCalled();
+    });
+
+    it('lets guest handlers read and cancel authored fragments before navigating within srcdoc', () => {
+        const documentUrl = 'about:srcdoc';
+        const harness = createRealm('', documentUrl);
+        const captureListeners = new Set<(event: unknown) => void>();
+        const windowListeners = new Set<(event: unknown) => void>();
+        const navigate = vi.fn();
+        Object.defineProperties(harness.realm, {
+            location: { value: { href: documentUrl + '#start', assign: navigate } },
+            document: { value: {
+                addEventListener: (_type: 'click', listener: (event: unknown) => void) => captureListeners.add(listener),
+                removeEventListener: (_type: 'click', listener: (event: unknown) => void) => captureListeners.delete(listener),
+            } },
+            addEventListener: { value: (type: string, listener: (event: unknown) => void) => { if (type === 'click') windowListeners.add(listener); } },
+            removeEventListener: { value: (type: string, listener: (event: unknown) => void) => { if (type === 'click') windowListeners.delete(listener); } },
+            __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' } },
+            __HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__: { value: true },
+        });
+        const { guestPort } = installDocumentChannel(harness.realm);
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        const activate = (attribute: string, href: string, guestHandler?: (anchor: { getAttribute(): string }, cancel: () => void) => void) => {
+            let rawHref = attribute;
+            const anchor = {
+                get href() { return rawHref === attribute ? href : rawHref; },
+                set href(value: string) { rawHref = value; },
+                getAttribute: () => rawHref,
+            };
+            const event = {
+                isTrusted: true, button: 0, defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+                target: { closest: () => anchor },
+            };
+            for (const listener of captureListeners) listener(event);
+            guestHandler?.(anchor, () => event.preventDefault());
+            for (const listener of windowListeners) listener(event);
+            return { prevented: event.defaultPrevented, attribute: anchor.getAttribute() };
+        };
+
+        const cancelled = activate('#/route', 'https://host.test/wrapper#/route', (anchor, cancel) => {
+            expect.soft(anchor.getAttribute()).toBe('#/route');
+            cancel();
+        });
+        expect.soft(cancelled).toEqual({ prevented: true, attribute: '#/route' });
+        expect.soft(navigate).not.toHaveBeenCalled();
+
+        const scroll = vi.fn();
+        const targets = new Map([['#section', { scrollIntoView: scroll }]]);
+        const followed = activate('#section', 'https://host.test/wrapper#section', anchor => {
+            targets.get(anchor.getAttribute())?.scrollIntoView();
+        });
+        expect.soft(scroll).toHaveBeenCalledOnce();
+        expect.soft(followed).toEqual({ prevented: true, attribute: '#section' });
+        expect.soft(navigate).toHaveBeenCalledExactlyOnceWith(documentUrl + '#section');
+        expect.soft(activate(documentUrl + '#legacy', documentUrl + '#legacy').prevented).toBe(false);
+        expect.soft(navigate).toHaveBeenCalledTimes(1);
+        expect(guestPort.postMessage).not.toHaveBeenCalled();
+
+        expect(activate('index.html#next', 'https://host.test/index.html#next').prevented).toBe(true);
+        expect(guestPort.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            kind: 'openExternal', payload: { url: 'https://host.test/index.html#next' },
+        }));
+    });
+
+    it('leaves trusted native anchors to the WebView navigation delegate', () => {
+        const documentUrl = 'https://plugin.test/widget.html';
+        const harness = createRealm('', documentUrl);
+        const clickListeners = new Set<(event: unknown) => void>();
+        const location = new URL(documentUrl + '#start');
+        const postMessage = vi.fn();
+        Object.defineProperties(harness.realm, {
+            location: { value: location },
+            document: { value: {
+                addEventListener: (_type: 'click', listener: (event: unknown) => void) => clickListeners.add(listener),
+                removeEventListener: (_type: 'click', listener: (event: unknown) => void) => clickListeners.delete(listener),
+            } },
+            ReactNativeWebView: { value: { postMessage } },
+            __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: {
+                identity, frameOrigin: 'https://plugin.test', hostOrigin: 'https://host.test',
+            } },
+            __HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__: { value: true },
+        });
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        expect(clickListeners.size).toBe(1);
+        postMessage.mockClear();
+
+        for (const [attribute, href] of [
+            ['#/route', documentUrl + '#/route'],
+            [documentUrl + '#legacy', documentUrl + '#legacy'],
+            ['index.html#next', 'https://plugin.test/index.html#next'],
+        ]) {
+            const preventDefault = vi.fn();
+            for (const listener of clickListeners) listener({
+                isTrusted: true, button: 0, preventDefault,
+                target: { closest: () => ({ getAttribute: () => attribute, href }) },
+            });
+            expect(preventDefault).not.toHaveBeenCalled();
+        }
+        expect(location.hash).toBe('#start');
+        expect(postMessage).not.toHaveBeenCalled();
     });
 
     it('offers the document port through an opaque parent without trusting a WindowProxy reply', async () => {

@@ -29,6 +29,10 @@ export type TranscriptPlanStep = Readonly<{
     completedSeq: number | null;
 }>;
 
+export function isTranscriptPlanStepActive(step: TranscriptPlanStep): boolean {
+    return step.status !== 'complete' && step.status !== 'cancelled';
+}
+
 export type TranscriptPlanSteps = Readonly<{
     /** Started steps, in plan order. */
     steps: readonly TranscriptPlanStep[];
@@ -88,15 +92,16 @@ const isPlanWriteActionId = (id: string): id is typeof SESSION_TASKS_SET_ACTION_
 /**
  * The agent writing its plan: a checklist write (`TodoWrite`, which Claude calls and the ACP plan row is
  * normalized to) or Happier's `session.tasks.set`. Under `by_plan_step` the steps are that plan, so the write
- * itself draws no row of its own.
+ * draws no row of its own once it completes successfully.
  */
 export function isTranscriptPlanWriteToolCall(message: ToolCallMessage): boolean {
     let planWrite = planWriteByMessage.get(message);
     if (planWrite === undefined) {
         const name = message.tool.name;
-        planWrite = normalizeToolNameForView(name) === 'TodoWrite'
+        planWrite = (normalizeToolNameForView(name) === 'TodoWrite'
             || readHappierActionId(name, PLAN_WRITE_ACTION_INDEX) !== null
-            || readHappierActionExecuteActionId(name, message.tool.input, isPlanWriteActionId) !== null;
+            || readHappierActionExecuteActionId(name, message.tool.input, isPlanWriteActionId) !== null)
+            && resolveToolStatusIndicatorKind(message.tool) === 'completed';
         planWriteByMessage.set(message, planWrite);
     }
     return planWrite;

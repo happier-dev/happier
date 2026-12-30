@@ -24,6 +24,7 @@ export function projectProfilesListForActions(
   profiles: readonly AiLaunchProfile[],
   params: Readonly<{
     agentId?: unknown;
+    backendTargetKey?: string;
     limit?: unknown;
     unreadableCount?: number;
     available?: boolean;
@@ -32,6 +33,7 @@ export function projectProfilesListForActions(
   return projectLaunchProfileListV1(profiles, {
     agentIds: AGENT_IDS,
     ...(typeof params.agentId === 'string' ? { agentId: params.agentId } : {}),
+    ...(params.backendTargetKey === undefined ? {} : { backendTargetKey: params.backendTargetKey }),
     ...(params.limit === undefined ? {} : { limit: params.limit }),
     ...(params.unreadableCount === undefined ? {} : { unreadableCount: params.unreadableCount }),
     ...(params.available === undefined ? {} : { available: params.available }),

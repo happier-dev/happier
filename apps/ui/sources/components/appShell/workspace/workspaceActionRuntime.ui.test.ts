@@ -118,6 +118,26 @@ describe('workspace UI Actions', () => {
         );
     });
 
+    it('names the refused file when a listed filename contains a literal backslash', async () => {
+        const { serverId } = await activateApprovalHome('workspace-literal-file', 'alice');
+        const workspace = mountWorkspace(serverId);
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const open = (path: string) => executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: {
+            file: { target: { kind: 'session', sessionId: 'session-close', serverId }, path },
+            mode: 'preview',
+        } }, workspace.openApproval, path);
+
+        expect(await open('marker-north.txt')).toMatchObject({ ok: true });
+        vi.mocked(Modal.alertAsync).mockClear();
+
+        const path = 'marker\\north.txt';
+        expect(await open(path)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        expect(Modal.alertAsync).toHaveBeenCalledWith(
+            t('common.error'), t('pluginSurfaces.state.namedUnavailable', { name: path }),
+        );
+    });
+
     it('refuses an addressed Session open when the chosen Home is signed out', async () => {
         const { serverId: foregroundId } = await activateApprovalHome('work', 'alice');
         const chosenId = await homes.addHome({ name: 'Private', serverUrl: 'https://private.test', accountId: null, active: false });

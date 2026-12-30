@@ -1,5 +1,10 @@
 import type { AIBackendProfile } from './backendProfileSchema.js';
 
+export const PROFILE_SECRET_PROMOTION_REQUIRED_V1 = Object.freeze({
+  code: 'profile-secret-promotion-required',
+  message: 'Save the value as a Saved Secret. Replace the literal in the Preset with a secret requirement for that environment variable. Then select the Saved Secret for the requirement.',
+});
+
 /** Source choice after Profile admission. A chosen reference still requires its own availability check. */
 export function resolveProfileSecretRequirementSourceV1<T>(input: Readonly<{
   savedReference: T | undefined;
@@ -17,7 +22,7 @@ export function isProfileSecretEnvironmentValuePresent(value: unknown): value is
   return typeof value === 'string' && value.length > 0;
 }
 
-export function getRequiredSecretEnvVarNames(profile: Pick<AIBackendProfile, 'envVarRequirements'>): string[] {
+export function getRequiredSecretEnvVarNames(profile: Partial<Pick<AIBackendProfile, 'envVarRequirements'>>): string[] {
   const reqs = profile.envVarRequirements ?? [];
   return reqs
     .filter((r) => (r.kind ?? 'secret') === 'secret' && r.required === true)
@@ -25,7 +30,7 @@ export function getRequiredSecretEnvVarNames(profile: Pick<AIBackendProfile, 'en
     .filter((name): name is string => typeof name === 'string' && name.length > 0);
 }
 
-export function getRequiredConfigEnvVarNames(profile: Pick<AIBackendProfile, 'envVarRequirements'>): string[] {
+export function getRequiredConfigEnvVarNames(profile: Partial<Pick<AIBackendProfile, 'envVarRequirements'>>): string[] {
   const reqs = profile.envVarRequirements ?? [];
   return reqs
     .filter((r) => (r.kind ?? 'secret') === 'config' && r.required === true)

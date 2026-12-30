@@ -3,6 +3,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { projectLlmTaskRunnerResolutionWireV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 // The UI transport adapter delegates into the real Action executor; only its host ports are fixtures.
@@ -105,15 +106,21 @@ it.each([
     }
 });
 
-it('uses the first ready online Machine once and checks model output against the held catalog', async () => {
+it('skips a signed-out Machine for a saved native model, then validates the answer on the ready Machine', async () => {
+    const choice = { ...runner, modelSelection: { ...runner.modelSelection, modelId: 'saved-unlisted-model' } };
     const machines: string[] = [];
     let starts = 0;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         agentsModelsList: async args => {
             machines.push(args.machineId ?? '');
-            return { items: [], llmTaskRunner: args.machineId === 'signed-out' ? { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
-                reason: 'no_ready_agent', unavailableAgents: [{ agentTargetKey: runner.modelSelection.agentTargetKey, reason: 'sign_in_required' }] }
-                : { ok: true, source: 'auto', runner, title: 'Claude' } };
+            const signedOut = args.machineId === 'signed-out';
+            const resolution = resolveLlmTaskRunnerV1({
+                task: 'deploy_suggestion',
+                choice: args.purpose === 'llm_task_runner' ? args.choice : undefined,
+                candidates: signedOut ? [] : [{ modelSelection: runner.modelSelection, title: 'Claude', noTools: true }],
+                unavailableAgents: signedOut ? [{ agentTargetKey: runner.modelSelection.agentTargetKey, reason: 'sign_in_required' }] : [],
+            });
+            return { items: [], llmTaskRunner: projectLlmTaskRunnerResolutionWireV1(resolution) };
         },
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => { starts++; return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }; },
@@ -122,7 +129,7 @@ it('uses the first ready online Machine once and checks model output against the
     }));
     execute.mockImplementation(executor.execute);
     const progress: unknown[] = [];
-    const result = await suggestDeploySetup({ serverId: 'home', description: '  Bakery\n', catalog,
+    const result = await suggestDeploySetup({ serverId: 'home', description: '  Bakery\n', catalog, choice,
         onProgress: event => progress.push(event) });
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'recommendations', recommendations: [recommendation],
         dropped: [{ index: 1, reason: 'unknown_id' }], catalog });
@@ -135,6 +142,8 @@ it('uses the first ready online Machine once and checks model output against the
     // A no-tools task runs in the Machine's home folder, which always exists (F-CWD: `<home>/src` may not).
     expect(start[1]).toMatchObject({ sessionId: null, cwd: '/home/alice', permissionMode: 'no_tools',
         intentInput: { taskId: 'deploy_suggestion', input: { description: '  Bakery\n', catalog } } });
+    expect(start[1].instructions).toMatch(/starter.*scratch.*require.*code host/i);
+    expect(start[1].instructions).toMatch(/catalog app.*does not require.*code host/i);
 });
 
 it('observes the same Suggest Run after the initial observation times out', async () => {
@@ -176,6 +185,53 @@ it('observes the same Suggest Run after the initial observation times out', asyn
     }
 });
 
+it('settles an observed Suggest Run when its bound Machine disconnects', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+    const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+    const address = { serverId: 'home', machineId: 'ready' };
+    const priorStorage = storage.getState();
+    const activeAt = Date.now();
+    storage.getState().applyMachines(['ready', 'unused'].map(id => createMachineFixture({ id, active: true, activeAt })),
+        true, { sourceServerId: address.serverId });
+    const bound = resolveServerScopedMachine(storage.getState(), address.serverId, address.machineId)!;
+    const unrelated = resolveServerScopedMachine(storage.getState(), address.serverId, 'unused')!;
+    const disconnect = (machine: typeof bound) => publishMachineActivity(machine, { active: false, activeAt: activeAt + 1 }, []);
+    const controller = new AbortController();
+    const settled = terminal({ recommendations: [recommendation] });
+    let offline = false;
+    const read = vi.fn(async () => offline
+        ? { ok: false as const, errorCode: 'MACHINE_RPC_UNREACHABLE', error: 'Machine disconnected' }
+        : { run: { ...settled.run, status: 'running' as const, finishedAtMs: undefined } });
+    execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner } }),
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: address.machineId }),
+        executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
+        executionRunWait: async () => ({ ok: true, status: 'running', disposition: 'observation_timeout',
+            runId: 'run_1', timeoutMs: 12_000, observedAtMs: 13_000, deadlineAtMs: 13_000 }),
+        executionRunGet: read,
+    })).execute);
+    const result = suggestDeploySetup({ serverId: address.serverId, description: 'Bakery',
+        catalog: { ...catalog, machines: catalog.machines.filter(machine => machine.machineId === address.machineId) },
+        signal: controller.signal });
+    try {
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        disconnect(unrelated);
+        expect(read).toHaveBeenCalledTimes(1);
+        offline = true;
+        disconnect(bound);
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        await expect(result).resolves.toMatchObject({ kind: 'failed', stage: 'run',
+            code: 'MACHINE_RPC_UNREACHABLE', runId: 'run_1' });
+        expect(execute.mock.calls.filter(row => row[0] === 'execution.run.start')).toHaveLength(1);
+    } finally {
+        controller.abort();
+        await result;
+        storage.setState(priorStorage, true);
+    }
+});
+
 it('reads one catalog for a question round and reuses it for the answered run', async () => {
     const questions = { kind: 'questions', questions: [{ id: 'purpose', type: 'text', prompt: 'What should visitors do?' },
         { id: 'size', type: 'singleChoice', prompt: 'How big?', choices: [{ id: 'small' }] }] };
@@ -207,8 +263,8 @@ it('reads one catalog for a question round and reuses it for the answered run', 
     if (first.kind !== 'questions') throw new Error(JSON.stringify(first));
     // The step presents canonical questions: author defaults are filled once, and an unlabelled choice reads as its id.
     expect(first.questions.questions).toEqual([
-        { id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: false },
-        { id: 'size', type: 'singleChoice', prompt: 'How big?', required: false, allowCustom: false,
+        { id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: true },
+        { id: 'size', type: 'singleChoice', prompt: 'How big?', required: true, allowCustom: false,
             choices: [{ id: 'small', label: 'small' }] },
     ]);
     expect(await suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog: first.catalog, answers, note: 'Keep it simple' }))
@@ -274,8 +330,8 @@ it('surfaces an explicit no-tools refusal through the existing per-Machine repai
     expect(execute.mock.calls.map(row => row[0])).toEqual(['agents.models.list']);
 });
 
-it.each(['stopped', 'succeeded', 'failed'] as const)(
-    'settles the accepted run once even when Stop is refused (%s)', async (status) => {
+it.each(['stopped', 'succeeded', 'failed', 'already_finished'] as const)(
+    'settles the accepted run once after a Stop request (%s)', async (status) => {
     const abort = new AbortController();
     let stops = 0;
     const resolvedRunner = { ...runner, permissionMode: 'no_tools' } as const;
@@ -283,8 +339,12 @@ it.each(['stopped', 'succeeded', 'failed'] as const)(
         agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'explicit', runner: resolvedRunner } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
-        executionRunStop: async () => { stops++; return status === 'stopped'
-            ? { ok: true } : { ok: false, errorCode: 'stop_refused', error: 'Stop refused' }; },
+        executionRunStop: async () => {
+            stops++;
+            if (status === 'stopped') return { ok: true };
+            if (status === 'already_finished') return { ok: true, outcome: 'already_finished', status: 'succeeded' };
+            return { ok: false, errorCode: 'stop_refused', error: 'Stop refused' };
+        },
         executionRunWait: async () => {
             const result = terminal({ recommendations: [recommendation] });
             return status === 'failed'
@@ -297,19 +357,34 @@ it.each(['stopped', 'succeeded', 'failed'] as const)(
     expect(await suggestDeploySetup({ serverId: 'home', description: 'Bakery',
         catalog: { ...catalog, machines: catalog.machines.filter(machine => machine.machineId === 'ready') }, choice: runner, signal: abort.signal,
         onProgress: event => { if (event.kind === 'run') abort.abort(); } })).toMatchObject(status === 'stopped' ? { kind: 'stopped' }
-            : status === 'succeeded' ? { kind: 'recommendations', recommendations: [expect.objectContaining({ title: recommendation.title })] }
+            : status === 'succeeded' || status === 'already_finished' ? { kind: 'recommendations', recommendations: [expect.objectContaining({ title: recommendation.title })] }
             : { kind: 'failed', code: 'permission_denied', stage: 'run', runner: resolvedRunner });
     expect(stops).toBe(1);
     expect(execute.mock.calls.filter(row => row[0] === 'deployments.suggestions.check')).toHaveLength(0);
 });
 
 it.each([false, true])('reads the catalog only once registry sources settle, so starters are not silently missing (stopped: %s)', async (stopped) => {
+    // Model an Account that disabled the bundled starter, so the pending Machine can supply the first source.
+    const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { selectRegistrySources } = await import('@/registries/registrySourceSelection');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { applyPromptLibraryCatalogAcknowledgedRecord, resetPromptLibraryCatalogSnapshotsForTests } =
+        await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+    const disabledSourceIds = selectRegistrySources({
+        record: null, recordLoading: false, pluginSources: [], pluginsResolving: true, kind: 'starter',
+    }).matching.map(source => source.id);
+    const home = await createPlainPromptLibraryCatalogHomeFixture('https://suggest-pending-starters.test',
+        { key: 'registry-sources', value: { v: 2, disabledSourceIds, sources: [] } });
     // The app shell's publication says a Machine still owes its registry sources (F-STARTERS-RACE).
     let pending = true;
     const listeners = new Set<() => void>();
     const unpublish = publishCommittedAppShellPluginUiProjection(() => null, undefined,
         listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, undefined, undefined, () => pending);
     try {
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected the active Account scope');
+        const { record, revision } = home.read();
+        applyPromptLibraryCatalogAcknowledgedRecord(scope, record, revision, true);
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             registryActionExecute: async ({ input }) => {
                 const kind = (input as { kind: string }).kind;
@@ -327,7 +402,7 @@ it.each([false, true])('reads the catalog only once registry sources settle, so 
         execute.mockImplementation(executor.execute);
         const abort = new AbortController();
         const progress: unknown[] = [];
-        const result = suggestDeploySetup({ serverId: 'home', description: 'Bakery', signal: abort.signal,
+        const result = suggestDeploySetup({ serverId: home.home.id, description: 'Bakery', signal: abort.signal,
             onProgress: event => progress.push(event) });
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(execute.mock.calls.filter(row => row[0] === 'deployments.suggestions.catalog')).toHaveLength(0);
@@ -341,7 +416,11 @@ it.each([false, true])('reads the catalog only once registry sources settle, so 
         for (const listener of listeners) listener();
         expect(await result).toMatchObject({ kind: 'noAgent' });
         expect(progress[0]).toMatchObject({ kind: 'catalog', counts: { starters: 1 } });
-    } finally { unpublish(); }
+    } finally {
+        unpublish();
+        resetPromptLibraryCatalogSnapshotsForTests();
+        await home.dispose();
+    }
 });
 
 // F-WAIT (AUTO-LIVE run_4e61a18e-59f9-4999-ab60-3025c6f86fa2): "Looking at your Store" held ~2.5 min while one

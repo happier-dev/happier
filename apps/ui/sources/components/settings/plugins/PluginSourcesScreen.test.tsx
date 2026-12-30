@@ -47,12 +47,25 @@ const measure = async (screen: Awaited<ReturnType<typeof renderScreen>>, width: 
 
 describe('Settings → Plugins → Sources keeps the open source in its route', () => {
     afterEach(() => { nav.params = {}; nav.device = 'desktop'; nav.replace.mockClear(); });
-    it('opens the source a link names beside the list on a wide page', async () => {
-        await createRegistrySourcesUiHome('route-wide', { picks: true });
+    it('reads a linked source when its pane is shown without focus', async () => {
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        let reads = 0;
+        await createRegistrySourcesUiHome('route-wide', { picks: true, handleRequest: async (path, init) => {
+            if (path.startsWith('/v1/account/entity-rows/prompt-library') && (init?.method ?? 'GET') === 'GET') reads++;
+            return null;
+        } });
         nav.params = { source: HAPPIER_PICKS_SOURCE_ID };
-        const screen = await renderScreen(page(false));
+        const hosted = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+            tabId: 'plugin-sources', ref: { kind: 'settings', params: { source: HAPPIER_PICKS_SOURCE_ID } },
+            pathname: '/settings/plugins/sources', stackOwned: true, visible, focused: false, isFocused: () => false,
+        }}>{page(false)}</DestinationInstanceContext.Provider>;
+        const screen = await renderScreen(hosted(false));
+        await measure(screen, 1200);
+        expect(reads).toBe(0);
+        await screen.update(hosted(true));
         await measure(screen, 1200);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.sources.registries:detail:refresh-now')).not.toBeNull());
+        expect(reads).toBeGreaterThan(0);
         expect(screen.findByTestId('settings.plugins.sources.registries:detail:name')).toBeNull();
     });
     it('on a phone shows a linked source as the page with no Back of its own', async () => {
@@ -64,6 +77,32 @@ describe('Settings → Plugins → Sources keeps the open source in its route', 
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.sources.registries:detail:refresh-now')).not.toBeNull());
         expect(screen.findByTestId('settings.plugins.sources.registries:detail-pane:back')).toBeNull();
     });
+    it('keeps a linked source through a failed Account read and opens it after Retry', async () => {
+        nav.device = 'phone';
+        let unavailable = true;
+        const failedRead = vi.fn();
+        const { sourceId } = await createRegistrySourcesUiHome('route-outage', {
+            handleRequest: async (path, init) => {
+                if (!unavailable || !path.startsWith('/v1/account/entity-rows/prompt-library') || (init?.method ?? 'GET') !== 'GET') return null;
+                failedRead();
+                return new Response(null, { status: 503 });
+            },
+        });
+        nav.params = { source: sourceId };
+        const screen = await renderScreen(page(true));
+        await measure(screen, 390);
+        await waitForHomeGovernance(() => expect(failedRead).toHaveBeenCalled());
+        const retry = 'settings.plugins.sources.registries:unavailable-action';
+        await waitForHomeGovernance(() => expect(
+            [screen.findByTestId(retry) !== null, nav.replace.mock.calls],
+        ).toEqual([true, []]));
+        unavailable = false;
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.sources.registries:detail:name')?.props.value)
+            .toBe('Review skills'));
+        expect(nav.replace).not.toHaveBeenCalled();
+    });
+
     it('on a phone leaves a removed source for the list', async () => {
         nav.device = 'phone';
         await createRegistrySourcesUiHome('route-stale', { picks: true });

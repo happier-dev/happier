@@ -183,7 +183,7 @@ diff --git a/src/Server.js b/src/Server.js
          entryFile,
          revision.prepend,
          revision.graph,
-@@ -952,8 +954,33 @@
+@@ -952,8 +954,38 @@
              this._config.serializer.unstable_inlineDependencyMap,
          },
        );
@@ -202,9 +202,14 @@ diff --git a/src/Server.js b/src/Server.js
 +        const key = JSON.stringify(serializerOptions);
 +        result = responses.get(key);
 +        if (!result) {
-+          result = serialize().then((bundle) =>
-+            Buffer.from(typeof bundle === "string" ? bundle : bundle.code),
-+          ).catch((error) => {
++          result = serialize().then((bundle) => {
++            const buffer = Buffer.from(typeof bundle === "string" ? bundle : bundle.code);
++            // Keep sharing pending work, but retain only the last completed response.
++            // Source URLs can differ arbitrarily even within one graph revision.
++            if (cached.completedKey !== undefined) responses.delete(cached.completedKey);
++            cached.completedKey = key;
++            return buffer;
++          }).catch((error) => {
 +            responses.delete(key);
 +            throw error;
 +          });
@@ -330,7 +335,34 @@ index 56c83c3..9ee20a2 100644
 diff --git a/src/HmrServer.js b/src/HmrServer.js
 --- a/src/HmrServer.js
 +++ b/src/HmrServer.js
-@@ -290,6 +290,24 @@
+@@ -66,7 +66,25 @@
+ const debug = (0, _debug.default)("Metro:HMR");
+ const { createActionStartEntry, createActionEndEntry, log } = _metroCore.Logger;
+ function send(sendFns, message) {
+-  const strMessage = JSON.stringify(message);
++  let strMessage;
++  try {
++    strMessage = JSON.stringify(message);
++  } catch (error) {
++    if (
++      message.type !== "update" ||
++      !(error instanceof RangeError) ||
++      error.message !== "Invalid string length"
++    ) {
++      throw error;
++    }
++    strMessage = JSON.stringify({
++      type: "error",
++      body: {
++        type: "UpdateTooLargeError",
++        message: "The hot update is too large. Reload the bundle to apply it.",
++      },
++    });
++  }
+   sendFns.forEach((sendFn) => sendFn(strMessage));
+ }
+ class HmrServer {
+@@ -290,6 +308,24 @@
        logger.end("SUCCESS");
      }
    }
@@ -355,7 +387,7 @@ diff --git a/src/HmrServer.js b/src/HmrServer.js
    async _prepareMessage(group, options, changeEvent) {
      const logger = !options.isInitialUpdate ? changeEvent?.logger : null;
      try {
-@@ -308,15 +326,7 @@
+@@ -308,15 +344,7 @@
          false,
        );
        logger?.point("updateGraph_end");

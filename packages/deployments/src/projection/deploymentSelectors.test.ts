@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { DeploymentEnvironmentDetailV1Schema } from '../controller/deploymentDetailContracts.js';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { deploymentDataTargetOperands, selectDeploymentRuntimeTargetLinkV1, isDeploymentDatabaseMoveCandidateV1 } from './deploymentSelectors.js';
 
@@ -19,6 +20,23 @@ it.each([
             definition: { kind: 'stored', contentRevision: definition.contentRevision, composeDigest: definition.composeDigest },
             services: ['postgres'], data: [{ engine: 'postgres', service: 'postgres' }] } } });
     expect(await isDeploymentDatabaseMoveCandidateV1(detail.content, selectDeploymentRuntimeTargetLinkV1(detail))).toBe(expected);
+});
+
+it('keeps the selected Own-server Link readable for replacement when it loses its last Machine', () => {
+    const original = createDeploymentEnvironmentDetailV1();
+    const item = original.targetLinks[0]!;
+    const link = { ...item.targetLink, activeDeploymentId: 'historical-receipt' };
+    const environment = { ...original.environment, runtimeTargetLinkId: link.id };
+    expect(selectDeploymentRuntimeTargetLinkV1({ environment, targetLinks: [{ targetLink: link }] })).toEqual(link);
+
+    const withdrawn = { ...link, machines: [], members: [] };
+    const detail = DeploymentEnvironmentDetailV1Schema.parse({
+        ...original, environment, targetLinks: [{ ...item, targetLink: withdrawn }],
+    });
+
+    expect(detail.environment.runtimeTargetLinkId).toBe(link.id);
+    expect(detail.targetLinks[0]?.targetLink).toEqual(withdrawn);
+    expect(selectDeploymentRuntimeTargetLinkV1(detail)).toBeNull();
 });
 
 it.each([1, 2])('selects data custody only when the runtime has one source Machine (%i members)', count => {

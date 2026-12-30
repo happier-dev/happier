@@ -12,12 +12,13 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
  * draws the grabber and follows the finger only when one is provided, so a grabber always means the
  * gesture works. Escape, the scrim and Back keep closing it as before.
  */
-const SheetDismissContext = React.createContext<(() => void) | null>(null);
+type SheetDismiss = () => unknown;
+const SheetDismissContext = React.createContext<SheetDismiss | null>(null);
 const BottomSheetContext = React.createContext(false);
 
 export function SheetDismissProvider(props: Readonly<{
     isBottomSheet: boolean;
-    onDismiss: (() => void) | null;
+    onDismiss: SheetDismiss | null;
     children: React.ReactNode;
 }>): React.ReactElement {
     return (
@@ -31,7 +32,7 @@ export function useIsBottomSheet(): boolean {
     return React.useContext(BottomSheetContext);
 }
 
-export function useSheetDismiss(): (() => void) | null {
+export function useSheetDismiss(): SheetDismiss | null {
     return React.useContext(SheetDismissContext);
 }
 
@@ -56,7 +57,7 @@ export function resolveSheetDragRelease(input: Readonly<{ translationY: number; 
  * `headAtRest`: a head that scrolls with the body (a phone flow sheet) takes the sheet down from its own words too,
  * but only a downward drag while the body is at its top (`headPanHandlers`); any other drag there scrolls.
  */
-export function useSheetDrag(onDismiss: (() => void) | null, headAtRest?: () => boolean) {
+export function useSheetDrag(onDismiss: ((offsetPx: number) => unknown) | null, headAtRest?: () => boolean, rightwardWidthPx?: number) {
     const reducedMotion = useReducedMotionPreference();
     const onDismissRef = React.useRef(onDismiss);
     onDismissRef.current = onDismiss;
@@ -70,48 +71,65 @@ export function useSheetDrag(onDismiss: (() => void) | null, headAtRest?: () => 
         settleAnimationRef.current = null;
     }, []);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => { height.current = event.nativeEvent.layout.height; }, []);
+    const reset = React.useCallback(() => {
+        settleAnimationRef.current?.stop();
+        settleAnimationRef.current = null;
+        offset.setValue(0);
+    }, [offset]);
     const headAtRestRef = React.useRef(headAtRest);
     headAtRestRef.current = headAtRest;
+    const settle = React.useCallback(() => {
+        if (reducedMotionRef.current) {
+            offset.setValue(0);
+        } else {
+            const animation = Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' });
+            settleAnimationRef.current = animation;
+            animation.start(() => {
+                if (settleAnimationRef.current === animation) settleAnimationRef.current = null;
+            });
+        }
+    }, [offset]);
     // Only a sheet whose head scrolls (`headAtRest` given) has a second responder; every other sheet keeps the one.
     const hasScrollingHead = headAtRest !== undefined;
     const createDrag = React.useCallback((scrolledHead: boolean) => PanResponder.create({
         // Take over only once the pointer starts a drag; tapping the grabber does not dismiss.
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_event, gesture) => onDismissRef.current !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx)
-            && (!scrolledHead || (gesture.dy > 0 && headAtRestRef.current?.() === true)),
+        onMoveShouldSetPanResponder: (event, gesture) => {
+            if (onDismissRef.current === null) return false;
+            if (rightwardWidthPx !== undefined) {
+                // React Native Web emulates touches for mouse input; the responder preserves the DOM event type.
+                const touch = event.nativeEvent as typeof event.nativeEvent & { type?: string };
+                return (Platform.OS !== 'web' || touch.type === 'touchmove') && gesture.dx > Math.abs(gesture.dy);
+            }
+            return Math.abs(gesture.dy) > Math.abs(gesture.dx)
+                && (!scrolledHead || (gesture.dy > 0 && headAtRestRef.current?.() === true));
+        },
         onPanResponderMove: (_event, gesture) => {
             settleAnimationRef.current?.stop();
             settleAnimationRef.current = null;
-            offset.setValue(Math.max(0, gesture.dy));
+            offset.setValue(rightwardWidthPx === undefined ? Math.max(0, gesture.dy) : Math.max(0, Math.min(gesture.dx, rightwardWidthPx)));
         },
         onPanResponderRelease: (_event, gesture) => {
             settleAnimationRef.current?.stop();
             settleAnimationRef.current = null;
-            const release = resolveSheetDragRelease({ translationY: gesture.dy, velocityY: gesture.vy, sheetHeightPx: height.current });
+            const release = resolveSheetDragRelease(rightwardWidthPx === undefined
+                ? { translationY: gesture.dy, velocityY: gesture.vy, sheetHeightPx: height.current }
+                : { translationY: gesture.dx, velocityY: gesture.vx, sheetHeightPx: rightwardWidthPx });
             const dismiss = onDismissRef.current;
             if (release === 'dismiss' && dismiss) {
-                dismiss();
+                const releaseOffsetPx = rightwardWidthPx === undefined ? Math.max(0, gesture.dy) : Math.max(0, Math.min(gesture.dx, rightwardWidthPx));
+                void Promise.resolve(dismiss(releaseOffsetPx)).then(decision => {
+                    if (decision === false) settle();
+                }, settle);
                 return;
             }
-            if (reducedMotionRef.current) {
-                offset.setValue(0);
-            } else {
-                const animation = Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' });
-                settleAnimationRef.current = animation;
-                animation.start(() => {
-                    if (settleAnimationRef.current === animation) settleAnimationRef.current = null;
-                });
-            }
+            settle();
         },
-        onPanResponderTerminate: () => {
-            settleAnimationRef.current?.stop();
-            settleAnimationRef.current = null;
-            offset.setValue(0);
-        },
-    }), [offset]);
+        onPanResponderTerminate: reset,
+    }), [offset, reset, rightwardWidthPx, settle]);
     const handlers = React.useMemo(() => createDrag(false), [createDrag]);
     const headHandlers = React.useMemo(() => hasScrollingHead ? createDrag(true) : null, [createDrag, hasScrollingHead]);
-    return { offset, panHandlers: handlers.panHandlers, headPanHandlers: headHandlers?.panHandlers ?? null, onLayout };
+    return { offset, reset, panHandlers: handlers.panHandlers, headPanHandlers: headHandlers?.panHandlers ?? null, onLayout };
 }
 
 type SheetPanHandlers = ReturnType<typeof PanResponder.create>['panHandlers'];
@@ -145,6 +163,8 @@ const GRABBER_PAD_TOP_PX = 6;
 const GRABBER_HEIGHT_PX = 5;
 const GRABBER_PAD_BOTTOM_PX = SHEET_GRABBER_ZONE_PX - GRABBER_PAD_TOP_PX - GRABBER_HEIGHT_PX;
 
+const webGrabberClickTarget = { onClick: () => {} };
+
 /**
  * The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control.
  * `panHandlers: null`: the zone alone, for a head measured under it on a sheet a drag may not close.
@@ -155,7 +175,15 @@ export function SheetGrabber(props: Readonly<{
 }>): React.ReactElement {
     return (
         <View {...props.panHandlers}>
-            <View testID={props.testID} style={styles.zone} accessible={false} aria-hidden importantForAccessibility="no-hide-descendants">
+            <View
+                testID={props.testID}
+                style={styles.zone}
+                accessible={false}
+                aria-hidden
+                importantForAccessibility="no-hide-descendants"
+                // Keep Chromium from retargeting a finger on the grabber to the nearby sheet body.
+                {...(Platform.OS === 'web' && props.panHandlers ? webGrabberClickTarget : undefined)}
+            >
                 <View style={[styles.grabber, props.panHandlers === null ? { opacity: 0 } : null]} />
             </View>
         </View>

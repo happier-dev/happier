@@ -3,12 +3,12 @@ import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from 
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import { FilesystemDownloadInputSchema, FilesystemUploadInputSchema, FilesystemUploadOutputSchema, type FilesystemUploadInput } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemDownloadInputSchema, FilesystemUploadInputSchema, FilesystemUploadOutputSchema, FilesystemWriteFileInputSchema, type FilesystemUploadInput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { PreparedTransferRpcRequestV1Schema, PreparedTransferRpcResponseV1Schema, resolvePreparedTransferRpcPhaseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { ComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1, ComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { isFiniteTransferRecipientPublicKeyBase64 } from '@happier-dev/transfers';
 import { vi } from 'vitest';
 
@@ -59,8 +59,11 @@ function configureWorkspaceDownloadSocketBoundary() {
 
 export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     host?: 'desktop';
+    recordingTransferAvailable?: boolean;
+    composerMediaAvailable?: () => boolean;
     name?: string;
     bytes?: Uint8Array;
+    files?: Map<string, Uint8Array>;
     /** Bytes emitted by the daemon when testing a mismatch with the prepared manifest. */
     servedDownloadBytes?: Uint8Array;
     advertisedDownloadSizeBytes?: number;
@@ -115,12 +118,11 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     const name = options.name ?? 'clip.mp4';
     const bytes = options.bytes ?? new Uint8Array([1, 2, 3]);
     const servedDownloadBytes = options.servedDownloadBytes ?? bytes;
-    const advertisedSizeBytes = options.advertisedDownloadSizeBytes ?? bytes.byteLength;
     const accountId = 'workspace-download-account';
     const homeId = 'srv_workspace_download';
     const homes = createHomeGovernanceHarness();
     const serverId = await homes.addHome({ name: 'Workspace download', serverUrl: 'https://workspace-download.example.test',
-        serverIdentityId: homeId, accountId, currentAccount: true });
+        serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
     // Transfer and media Actions share the Account's index from their first admission (72aafe1653c).
     homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
     const scope = { serverId, machineId: 'workspace-download-machine', rootPath: '/repo' };
@@ -140,7 +142,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             protocolVersions: [1], endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:41101'],
         } },
         daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', transfer: {
-            supported: { import: true, export: true },
+            supported: { import: true, export: options.recordingTransferAvailable ?? true },
             listenerClasses: {
                 loopback_http: { enabled: true, configured: true, active: false },
                 tailscale_serve_https: { enabled: false, configured: false, active: false },
@@ -158,14 +160,14 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] } });
     const requests: { method: string; url: string; signal: AbortSignal | null | undefined }[] = [];
     const rpcRequests: { machineId: string; method: string; payload: unknown }[] = [];
-    let statResponse: WorkspaceStatFileResponse = { success: true, exists: true, kind: 'file', sizeBytes: bytes.byteLength, modifiedMs: 1 };
+    let statResponse: WorkspaceStatFileResponse | Error = { success: true, exists: true, kind: 'file', sizeBytes: bytes.byteLength, modifiedMs: 1 };
     let transferCount = 0;
     let failChunk = false;
     let deferredChunk: DeferredChunkBoundary | null = null;
     let deferredUploadChunk: (DeferredChunkBoundary & { index: number }) | null = null;
     let deferredUploadPreparation: DeferredChunkBoundary | null = null;
     let deferredDownloadPreparation: DeferredChunkBoundary | null = null;
-    let nextUploadFinalizeResponse: { body: unknown; status: number } | null = null;
+    let nextUploadFinalizeResponse: { body: unknown; status: number; afterCommit?: boolean } | null = null;
     const uploads: {
         uploadId: string;
         input: FilesystemUploadInput;
@@ -176,7 +178,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     }[] = [];
     const importRecipients = new Map<string, Awaited<ReturnType<typeof createFiniteTransferRecipient>>>();
     const finiteUploads = new Map<string, Awaited<ReturnType<typeof openFiniteTransfer>>>();
-    const publications = new Map<string, string>();
+    const publications = new Map<string, { transferId: string; bytes: Uint8Array; sizeBytes: number; sourceSizeBytes: number; manifestHash: string }>();
     const finiteDownloads = new Map<string, { recipient: string; sender: Awaited<ReturnType<typeof startFiniteTransfer>> }>();
     const manifestHasher = createTransferManifestHasher();
     manifestHasher.update(bytes);
@@ -186,11 +188,30 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         owner: { pluginId: 'acme.images', localId: 'image' }, mediaKind: 'image', mimeType: 'image/png',
         name, sizeBytes: options.composerInspection.sizeBytes ?? bytes.byteLength, sha256: manifestHash.slice('sha256:'.length),
     }) : null;
-    function preparePublication() {
+    function contentHash(content: Uint8Array): string {
+        const hasher = createTransferManifestHasher();
+        hasher.update(content);
+        return hasher.digestManifestHash().slice('sha256:'.length);
+    }
+
+    function writeFile(path: string, content: Uint8Array, expected?: string | null) {
+        const existing = options.files?.get(path);
+        if (options.files && expected !== undefined && (existing ? contentHash(existing) : null) !== expected) {
+            return { success: false as const, error: 'File changed', errorCode: existing && expected === null ? 'expected_file_absent' : 'hash_mismatch' };
+        }
+        options.files?.set(path, content);
+        return { success: true as const, hash: contentHash(content) };
+    }
+
+    function preparePublication(range?: Uint8Array) {
         const transferId = `workspace-download-${++transferCount}`;
         const encodedTransferId = encodeBase64(new TextEncoder().encode(transferId), 'base64url');
-        publications.set(encodedTransferId, transferId);
-        return { transferId, name, manifestHash, sizeBytes: advertisedSizeBytes, expiresAt: Date.now() + 60_000,
+        const rangeHasher = createTransferManifestHasher();
+        if (range) rangeHasher.update(range);
+        const publication = { transferId, bytes: range ?? servedDownloadBytes, sourceSizeBytes: range?.byteLength ?? bytes.byteLength,
+            sizeBytes: options.advertisedDownloadSizeBytes ?? range?.byteLength ?? bytes.byteLength, manifestHash: range ? rangeHasher.digestManifestHash() : manifestHash };
+        publications.set(encodedTransferId, publication);
+        return { transferId, name, manifestHash: publication.manifestHash, sizeBytes: publication.sizeBytes, expiresAt: Date.now() + 60_000,
             endpointCandidates: (options.downloadEndpointPorts ?? [46001]).map(port => ({ kind: 'http' as const,
                 url: `http://127.0.0.1:${port}/machine-transfers/direct/${encodedTransferId}`,
                 authorizationToken: 'prepared-file-token', expiresAt: Date.now() + 60_000 })) };
@@ -210,15 +231,16 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 upload.finalizeAttempts += 1;
                 const failure = nextUploadFinalizeResponse;
                 nextUploadFinalizeResponse = null;
-                if (failure) return json(failure.body, failure.status);
+                if (failure && !failure.afterCommit) return json(failure.body, failure.status);
                 if (upload.aborted || upload.bytes.byteLength !== upload.input.source.sizeBytes) {
                     return json({ success: false, error: 'Upload size or custody mismatch' }, 409);
                 }
-                const hasher = createTransferManifestHasher();
-                hasher.update(upload.bytes);
+                const written = writeFile(upload.input.path, upload.bytes, upload.input.expectedHash);
+                if (!written.success) return json(written, 409);
                 upload.finalized = true;
+                if (failure) return json(failure.body, failure.status);
                 return json({ success: true, finalized: { success: true, path: upload.input.path,
-                    sizeBytes: upload.bytes.byteLength }, sha256: hasher.digestManifestHash().slice('sha256:'.length) });
+                    sizeBytes: upload.bytes.byteLength }, sha256: written.hash });
             }
             const sequence = Number(importMatch[3]);
             const deferred = deferredUploadChunk?.index === sequence ? deferredUploadChunk : null;
@@ -257,11 +279,12 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         }
         const match = /^\/machine-transfers\/direct\/([^/]+)\/(open|chunks\/(0|[1-9]\d*)|complete)$/.exec(path);
         if (!match || !publications.has(match[1]!)) throw new Error(`Unexpected prepared transfer path: ${path}`);
-        const transferId = publications.get(match[1]!)!;
-        const chunkSize = options.downloadChunkSizeBytes ?? Math.max(1, bytes.byteLength);
-        const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+        const publication = publications.get(match[1]!)!;
+        const { transferId } = publication;
+        const chunkSize = options.downloadChunkSizeBytes ?? Math.max(1, publication.sourceSizeBytes);
+        const totalChunks = Math.max(1, Math.ceil(publication.sourceSizeBytes / chunkSize));
         if (match[2] === 'open') {
-            const manifest = { transferId, manifestHash, totalChunks, sizeBytes: advertisedSizeBytes };
+            const manifest = { transferId, manifestHash: publication.manifestHash, totalChunks, sizeBytes: publication.sizeBytes };
             if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) return json({ error: 'Invalid transfer recipient' }, 400);
             const existing = finiteDownloads.get(transferId);
             if (existing?.recipient === recipientPublicKeyBase64) return json(existing.sender.manifest);
@@ -283,7 +306,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             if (failChunk) { failChunk = false; return json({ error: 'read_failed' }, 500); }
             const sequence = Number(match[3]);
             if (sequence >= totalChunks) throw new Error(`Unexpected prepared transfer chunk: ${path}`);
-            const payload = servedDownloadBytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
+            const payload = publication.bytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
             const finite = finiteDownloads.get(transferId);
             if (!finite) return json({ error: 'Transfer has not been opened' }, 401);
             return json({ transferId, kind: 'chunk', sequence, payloadBase64: await finite.sender.sealChunk(sequence, payload) });
@@ -317,7 +340,19 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             if (method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ && options.downloadActionInputSchema) {
                 return { ok: true, inputSchema: options.downloadActionInputSchema };
             }
-            if (method === RPC_METHODS.STAT_FILE) return statResponse;
+            if (method === RPC_METHODS.STAT_FILE) {
+                if (statResponse instanceof Error) throw statResponse;
+                if (!options.files) return statResponse;
+                const request = payload as { path?: string; file?: { path: string } };
+                const content = options.files.get(request.file?.path ?? request.path ?? '');
+                return content
+                    ? { success: true, exists: true, kind: 'file', sizeBytes: content.byteLength, modifiedMs: 1, contentHash: contentHash(content) }
+                    : { success: true, exists: false };
+            }
+            if (method === 'daemon.filesystem.writeFile' || method === RPC_METHODS.WRITE_FILE) {
+                const input = FilesystemWriteFileInputSchema.parse(TargetedActionRpcRequestV1Schema.parse(payload).input);
+                return writeFile(input.path, new Uint8Array(Buffer.from(input.content, 'base64')), input.expectedHash);
+            }
             if (method === 'daemon.filesystem.upload') {
                 const envelope = TargetedActionRpcRequestV1Schema.parse(payload);
                 if (envelope.target.kind !== 'machine' || envelope.target.machineId !== machineId) throw new Error('Wrong upload Machine target');
@@ -362,11 +397,18 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                     || payload.t !== 'composer_media_stage_inspect_v1' || !('handle' in payload)
                     || !('offset' in payload) || !('maxBytes' in payload)) throw new Error('Unexpected Composer export request');
                 const handle = ComposerContentHandleV1Schema.parse(payload.handle);
-                ComposerContentInspectRequestV1Schema.parse({ offset: payload.offset, maxBytes: payload.maxBytes });
+                const { offset, maxBytes } = ComposerContentInspectRequestV1Schema.parse({ offset: payload.offset, maxBytes: payload.maxBytes });
                 if (JSON.stringify(handle) !== JSON.stringify(composerHandle)) throw new Error('Wrong Composer stage custody');
-                return { success: true, ...preparePublication() };
+                return { success: true, ...preparePublication(bytes.subarray(offset, offset + maxBytes)) };
             }
-            if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE && composerHandle) {
+            if (method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1 && options.composerMediaAvailable) {
+                return { success: true, available: options.composerMediaAvailable(), capability: COMPOSER_MEDIA_CONTENT_CAPABILITY_V1 };
+            }
+            if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE) {
+                const transferId = (payload as { transferId: string }).transferId;
+                const publication = [...publications].find(([, entry]) => entry.transferId === transferId);
+                if (!publication) throw new Error('Unknown prepared export');
+                publications.delete(publication[0]);
                 return { success: true };
             }
             if ([RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
@@ -384,7 +426,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             throw new Error(`Unexpected machine RPC: ${method}`);
         },
     };
-    const actionBoundaries = await Promise.all((['daemon.filesystem.upload', 'daemon.filesystem.download'] as const).map(actionId =>
+    const actionBoundaries = await Promise.all((['daemon.filesystem.upload', 'daemon.filesystem.download', 'daemon.filesystem.writeFile'] as const).map(actionId =>
         createExternalActionAccountHttpBoundary({ serverUrl: 'https://workspace-download.example.test',
             serverIdentityId: 'srv_workspace_download', accountId, machineId: machine.id, actionId, tokenEpoch: 0,
             execute: (input, { target }) => owner.machineRPC(machine.id, actionId, createTargetedActionRpcRequestV1(input, target)),
@@ -422,20 +464,20 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     };
     setRuntimeFetch(request);
     return {
-        scope, composerHandle, request, requests, rpcRequests, nativeTunnelStarts, nativeTunnelStops, uploads,
+        scope, accountScope: { serverId, accountId }, homes, composerHandle, request, requests, rpcRequests, nativeTunnelStarts, nativeTunnelStops, uploads,
         /** Models the provider's accepted publication after real client Action admission. */
         prepareDownloadReceipt(destinationId: string) {
             return { success: true as const, status: 'accepted' as const, operationId: 'provider-download', destinationId,
                 prepared: preparePublication() };
         },
         switchAccount: async () => { await homes.switchAccount(serverId, 'replacement-download-account', { currentAccount: true }); },
-        setStatResponse(response: WorkspaceStatFileResponse) { statResponse = response; },
+        setStatResponse(response: WorkspaceStatFileResponse | Error) { statResponse = response; },
         failNextChunk() { failChunk = true; },
         failNextUploadFinalize() {
             nextUploadFinalizeResponse = { status: 409, body: { success: false, error: 'Upload finalize failed' } };
         },
-        interruptNextUploadFinalize() {
-            nextUploadFinalizeResponse = { status: 502, body: { success: false, error: 'Upload finalize response interrupted' } };
+        interruptNextUploadFinalize(afterCommit = false) {
+            nextUploadFinalizeResponse = { status: 502, afterCommit, body: { success: false, error: 'Upload finalize response interrupted' } };
         },
         deferNextDownloadPreparation() {
             let enter!: () => void;

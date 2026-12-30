@@ -451,7 +451,23 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                 expect(pru.materializeCalls, 'prune must skip sourcePort.materialize').toBe(0);
                 expect(pru.composeConfigCalls, 'prune must skip docker compose config').toBe(0);
                 expect(pru.composeObserveCalls, 'prune must skip compose ps/inspect').toBe(0);
-                expect(buildHistoryRequests, '[DN3]: prune must request unsettledOnly history instead of scanning lifetime settled pages')
+                expect(buildHistoryRequests, 'Keep Everything must skip receipt history').toEqual([]);
+
+                const activeRetention = { kind: 'keep', last: 1 } as const;
+                environment.content.backup = { ...backupConfig, retention: activeRetention };
+                const activePrune = await measure('prune with retention', () => target.backup({
+                    actionId: 'deployments.backups.prune',
+                    input: { ...commonInput, retention: activeRetention },
+                    verification: { kind: 'verified', level: 'manifestReadBack', manifest },
+                    protectedSnapshotIds: [],
+                    context: {
+                        ...baseContext,
+                        actionRequestId: 'perf-pru-2',
+                        operationAcceptance: { actionId: 'deployments.backups.prune', operationId: 'perf-pru-2', accept() {} },
+                    },
+                }));
+                expect(activePrune).toMatchObject({ result: { kind: 'noop' }, materializeCalls: 0, composeConfigCalls: 0, composeObserveCalls: 0 });
+                expect(buildHistoryRequests, 'Pruning under a retention policy reads only unsettled receipts')
                     .toEqual([expect.objectContaining({ unsettledOnly: true })]);
             } finally {
                 env.restore();

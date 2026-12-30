@@ -19,6 +19,8 @@ export async function prepareSessionTeamCredentialLaunch(input: Readonly<{
     options: SpawnSessionOptions;
     executionMachineId?: string;
     acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
+    usesSessionGrants?: boolean;
+    resolveDefaultBrokeredPoolModel?: Readonly<{ preferredModelId?: string }>;
     readInstalledTeamCredentialProviderModel?: SessionTeamCredentialInstalledModelRead;
     agentId: string | null;
     agentTargetKey: string;
@@ -64,6 +66,7 @@ export async function prepareSessionTeamCredentialLaunch(input: Readonly<{
     return await normalizeSessionTeamCredentialLaunch({
         options: input.options, agentId, agentTargetKey: input.agentTargetKey,
         executionMachineId: input.executionMachineId,
+        usesSessionGrants: input.usesSessionGrants, resolveDefaultBrokeredPoolModel: input.resolveDefaultBrokeredPoolModel,
         contributions: input.lease.registry.contributes, applications,
         readCatalog: scope => readQualifiedSessionTeamCredentialResources({ ...scope, homeDomainAction,
             lease: input.lease, agentId, signal: input.signal, executionMachineId: input.executionMachineId }),

@@ -7,8 +7,10 @@ import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/r
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { sync } from '@/sync/sync';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { WorkerUpdateCard } from './WorkerUpdateCard';
 
 type RetainedRunReport = Readonly<{
@@ -81,8 +83,16 @@ export function RunReportCard(
     sessionMessages: [sessionId],
   });
   React.useEffect(() => {
-    if (sameHome && !loaded) sync.onSessionOpenRequested(sessionId, props.serverId);
-  }, [loaded, sameHome, sessionId, props.serverId]);
+    if (!sameHome || loaded) return;
+    const session = storage.getState().sessions[sessionId];
+    if (session && areServerProfileIdentifiersEquivalent(session.serverId ?? activeServerId, props.serverId)) {
+      sync.onSessionOpenRequested(sessionId, props.serverId);
+      return;
+    }
+    fireAndForget(sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId: props.serverId }), {
+      tag: 'RunReportCard.hydrateSession',
+    });
+  }, [activeServerId, loaded, sameHome, sessionId, props.serverId]);
   if (!report) return <>{props.fallback ?? null}</>;
   return (
     <AppSessionTranscriptSourceProvider

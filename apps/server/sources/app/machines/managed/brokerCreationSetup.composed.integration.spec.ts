@@ -374,8 +374,10 @@ describe('a Broker-made computer\'s first start', () => {
             try {
                 guest.beforeItBegins(async () => { expect(await guest.press('pause')).toBe('paused'); });
                 await worker.catchUp();
-                await worker.liveWorkProducer.read();
-                expect(await guest.runAtHome()).toEqual({ state: 'paused', errorCode: null, workflowInvocations: [] });
+                await vi.waitFor(async () => {
+                    expect(await guest.runAtHome()).toEqual({ state: 'paused', errorCode: null, workflowInvocations: [] });
+                    expect(await worker.liveWorkProducer.read()).toEqual({ coverage: 'complete', items: [] });
+                }, { timeout: 30_000 }).catch(error => { throw new Error(String(errors), { cause: error }); });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: guest.runId }, select: { workflowAcceptedSnapshotEnvelope: true } }))
                     .toEqual({ workflowAcceptedSnapshotEnvelope: expect.any(String) });
                 expect(results).toEqual([]);

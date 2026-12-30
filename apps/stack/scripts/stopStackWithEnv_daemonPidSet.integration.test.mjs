@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 import { completeInterruptedStackStopBeforeStart, stopStackServiceWithEnv, stopStackWithEnv } from './utils/stack/stop.mjs';
 import { isAlive, spawnOwnedSleep, waitForProcessAlive, waitForProcessExit } from './testkit/stack_stop_sweeps_testkit.mjs';
@@ -78,10 +79,22 @@ async function createStopFixture(t, { stackName = 'test-stack' } = {}) {
     return child;
   };
 
-  const spawnScript = async (script, label, { owned = true } = {}) => {
-    const child = spawn(process.execPath, ['-e', script], { detached: process.platform !== 'win32', stdio: 'ignore', env: owned ? { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_STACK_PROCESS_KIND: 'infra', HAPPIER_TEST_LABEL: label } : { PATH: process.env.PATH, HAPPIER_TEST_LABEL: label } });
+  const spawnScript = async (script, label, { owned = true, waitForReady = false } = {}) => {
+    const stdio = waitForReady ? ['ignore', 'ignore', 'inherit', 'ipc'] : 'ignore';
+    const child = spawn(process.execPath, ['-e', script], { detached: process.platform !== 'win32', stdio, env: owned ? { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_STACK_PROCESS_KIND: 'infra', HAPPIER_TEST_LABEL: label } : { PATH: process.env.PATH, HAPPIER_TEST_LABEL: label } });
     children.push(child);
-    await waitForProcessAlive({ pid: child.pid, timeoutMs: 2_000, intervalMs: 25, label });
+    if (waitForReady) {
+      const [message] = await Promise.race([
+        once(child, 'message', { signal: t.signal }),
+        once(child, 'exit', { signal: t.signal }).then(([code, signal]) => {
+          throw new Error(`${label} exited before readiness (code=${code}, signal=${signal})`);
+        }),
+      ]);
+      assert.equal(message, 'ready');
+      child.disconnect();
+    } else {
+      await waitForProcessAlive({ pid: child.pid, timeoutMs: 2_000, intervalMs: 25, label });
+    }
     return child;
   };
 
@@ -172,13 +185,6 @@ for (const identity of ['absent', 'reused', 'inconclusive']) {
     else await assert.rejects(access(fixture.runtimeStatePath), { code: 'ENOENT' });
     assert.doesNotThrow(() => kill(process.pid, 0));
   });
-}
-
-async function waitForFile(path) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try { await access(path); return; } catch { await new Promise((resolve) => setTimeout(resolve, 10)); }
-  }
-  await access(path);
 }
 
 test('source stack stop preserves runtime custody when retained CLI retirement fails', async (t) => {
@@ -867,11 +873,8 @@ test('stopStackWithEnv requests the lifecycle owner before fallback child termin
   const fixture = await createStopFixture(t, { stackName: 'owner-first-stop' });
   const ownerMarker = join(fixture.baseDir, 'owner-stopping');
   const childObservation = join(fixture.baseDir, 'child-observation');
-  const ownerReady = join(fixture.baseDir, 'owner-ready');
-  const childReady = join(fixture.baseDir, 'child-ready');
-  const owner = await fixture.spawnScript(`const { writeFileSync } = require('node:fs'); process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(ownerMarker)}, 'owner-first'); process.exit(0); }); writeFileSync(${JSON.stringify(ownerReady)}, 'ready'); setInterval(() => {}, 1000);`, 'lifecycle-owner');
-  const child = await fixture.spawnScript(`const { existsSync, writeFileSync } = require('node:fs'); process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(childObservation)}, existsSync(${JSON.stringify(ownerMarker)}) ? 'owner-first' : 'child-first'); process.exit(0); }); writeFileSync(${JSON.stringify(childReady)}, 'ready'); setInterval(() => {}, 1000);`, 'server-child');
-  await Promise.all([waitForFile(ownerReady), waitForFile(childReady)]);
+  const owner = await fixture.spawnScript(`const { writeFileSync } = require('node:fs'); process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(ownerMarker)}, 'owner-first'); process.exit(0); }); process.send('ready'); setInterval(() => {}, 1000);`, 'lifecycle-owner', { waitForReady: true });
+  const child = await fixture.spawnScript(`const { existsSync, writeFileSync } = require('node:fs'); process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(childObservation)}, existsSync(${JSON.stringify(ownerMarker)}) ? 'owner-first' : 'child-first'); process.exit(0); }); process.send('ready'); setInterval(() => {}, 1000);`, 'server-child', { waitForReady: true });
   await writeRuntimeState(fixture.runtimeStatePath, { version: 1, stackName: fixture.stackName, ownerPid: owner.pid, processes: { serverPid: child.pid } });
   await stopStackWithEnv({ rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir }, json: true, noDocker: true });
   await waitForProcessExit({ pid: child.pid, timeoutMs: 5_000, intervalMs: 25, label: 'server child' });

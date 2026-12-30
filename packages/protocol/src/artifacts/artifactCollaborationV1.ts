@@ -62,6 +62,7 @@ export const CanvasEditOperationV1Schema = lazyZodSchema(() => {
   return z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('set_text'), ...addressed, text: z.string() }),
     z.strictObject({ op: z.literal('set_asset'), ...addressed, assetId: CanvasDesignIdV1Schema }),
+    z.strictObject({ op: z.literal('clear_asset'), ...addressed }),
     z.strictObject({ op: z.literal('set_styles'), ...addressed, styles: patch }),
     z.strictObject({ op: z.literal('set_frame_styles'), styles: patch }),
     z.strictObject({ op: z.literal('set_attributes'), ...addressed, attributes: patch }),

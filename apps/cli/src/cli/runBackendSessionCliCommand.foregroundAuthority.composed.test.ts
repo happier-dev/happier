@@ -1,3 +1,5 @@
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
@@ -12,20 +14,25 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { mapAcpRegistryAgentToDefinitionV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 
+import { ApiClient } from '@/api/api';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { readStoredCredentials, writeCredentialsTokenOnly, writeDaemonState } from '@/persistence';
+import { readStoredCredentials, sameStoredCredentials, writeCredentialsTokenOnly, writeDaemonState } from '@/persistence';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { projectPath } from '@/projectPath';
@@ -50,7 +57,12 @@ import { bindProcessLogger, Logger } from '@/ui/logger';
 import { CliApiTokenChildContinuationError } from '@/auth/cliApiToken';
 import { attemptNativeForkOpen } from '@/session/actions/lifecycle/fork/attemptNativeForkOpen';
 import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
+import { createForegroundAgentRuntimeAdmissionOwner } from '@/daemon/agentRuntime/foregroundAdmission';
+import { installForegroundAgentCliFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { prepareForegroundAgentRuntimeAdmission } from '@/daemon/agentRuntime/prepareForegroundAdmission';
+import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -73,11 +85,20 @@ type ForegroundAuthorityCase = Readonly<{
   policyHandoff?: boolean | 'approval' | 'attach' | 'missing-cli' | 'fresh-directory' | 'member-terminal' | 'member-attach';
   admittedPermission?: boolean;
   presetModel?: boolean;
+  legacyDeepSeek?: 'favorite' | 'explicit' | 'hidden';
+  unavailablePluginHome?: Readonly<{
+    agent: 'claude' | 'codex' | 'opencode';
+    options: readonly string[];
+    state?: 'old-version' | 'disabled' | 'organization-block' | 'redirected-policy' | 'new-sign-in' | 'ordinary-discovery' | 'native-auth';
+  }>;
   /** The admitted Session belongs to somebody else than this computer's owner. */
   anotherPersons?: boolean;
   nativeForkPolicy?: 'directly' | 'sandbox';
   /** What the person typed after the Agent's name. */
   typed?: 'text' | 'unknown-option';
+  configuredLiteral?: 'direct' | 'preset';
+  releasedGoose?: boolean;
+  rootPrompt?: readonly string[];
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
 }>;
@@ -97,6 +118,37 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'fresh-directory' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'member-terminal' },
     { prior: undefined, definitionId: undefined, missingCli: false, admittedPermission: true },
+    { prior: undefined, definitionId: undefined, missingCli: false, unavailablePluginHome: { agent: 'claude', options: [] } },
+    ...([
+      { agent: 'claude', options: ['--permission-mode', 'default'] },
+      { agent: 'claude', options: ['--auto'] },
+      { agent: 'claude', options: ['--model', 'sonnet'] },
+      { agent: 'claude', options: ['--yolo'] },
+      { agent: 'claude', options: ['--auth', 'native'], state: 'native-auth' },
+      { agent: 'claude', options: ['--auth=native'], state: 'native-auth' },
+      { agent: 'opencode', options: ['--agent-mode', 'build'] },
+      { agent: 'codex', options: ['--permission-mode=default'] },
+      { agent: 'opencode', options: ['--permission-mode', 'default'] },
+      { agent: 'claude', options: ['--permission-mode', 'default'], state: 'old-version' },
+      { agent: 'claude', options: [], state: 'disabled' },
+      { agent: 'claude', options: ['--permission-mode', 'default'], state: 'disabled' },
+      { agent: 'claude', options: ['--permission-mode', 'default'], state: 'organization-block' },
+      { agent: 'claude', options: ['--permission-mode', 'default'], state: 'redirected-policy' },
+      { agent: 'claude', options: ['--permission-mode', 'default'], state: 'new-sign-in' },
+      ...[
+        ['--json'], ['--print', 'hello'], ['--prompt=hello'], ['--tmux'],
+        ['--existing-session', 'existing'], ['--resume', 'existing'], ['auth'],
+        ['--auth', 'default'], ['--auth=cs:fixture'], ['--auth=unknown'], ['--auth'], ['--connected-services', 'native'],
+        ['--auth-json', '{}'], ['--auth', 'native', '--auth=native'],
+        ['--profile', 'some-preset'], ['--project', 'some-project'], ['--account', 'another'],
+        ['--server-url', 'TEST_HOME'], ['--unknown-native-option'], ['--permission-mode'], ['--permission-mode=unknown'], ['--', 'auth'],
+      ].map(options => ({ agent: 'claude' as const, options, state: 'ordinary-discovery' as const })),
+    ] satisfies NonNullable<ForegroundAuthorityCase['unavailablePluginHome']>[]).map(unavailablePluginHome => ({
+      prior: undefined, definitionId: undefined, missingCli: false, unavailablePluginHome,
+    })),
+    ...(['favorite', 'explicit', 'hidden'] as const).map(legacyDeepSeek => ({
+      prior: undefined, definitionId: undefined, missingCli: false, legacyDeepSeek,
+    })),
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, presetModel: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: false },
     { prior: '', definitionId: undefined, missingCli: false },
@@ -109,6 +161,11 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, anotherPersons: true },
     { prior: undefined, definitionId: 'profile-choice', missingCli: false, profileRouting: true },
+    { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, rootPrompt: ['--prompt', 'say hello'] },
+    { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, rootPrompt: ['--started-by=terminal', '--prompt=say', '--', '--help', '--resume', 'literal'] },
+    { prior: undefined, definitionId: undefined, missingCli: true, releasedGoose: true },
+    { prior: undefined, definitionId: 'literal-direct', missingCli: false, typed: 'text', configuredLiteral: 'direct' },
+    { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, configuredLiteral: 'preset' },
     { prior: undefined, definitionId: 'profile-disabled', missingCli: false, profileRouting: true, disabled: true },
     { prior: undefined, definitionId: 'profile-explicit', missingCli: false, profileRouting: true, explicitProfile: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true,
@@ -119,8 +176,8 @@ describe('foreground CLI runner authority scope', () => {
       prior: undefined, definitionId: undefined, missingCli: false, fileStoreAgent, hostedScope,
     }))),
   ];
-  it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed }) => {
+  it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.unavailablePluginHome ? `plugin Home unavailable ${testCase.unavailablePluginHome.agent} ${testCase.unavailablePluginHome.options.join(' ')} (${testCase.unavailablePluginHome.state ?? 'new Session'})` : testCase.releasedGoose ? 'released Goose command' : testCase.presetModel ? 'Preset supplies model'
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral, releasedGoose, legacyDeepSeek, rootPrompt, unavailablePluginHome }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -128,26 +185,43 @@ describe('foreground CLI runner authority scope', () => {
     }) : null;
     const implicitLocalTui = profileRouting && definitionId === undefined && !diagnosticDebug;
     // An unnamed profile launch is a person at a terminal; the root refuses it from a pipe.
-    const restoreTty = profileRouting && !explicitProfile ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
+    const restoreTty = (profileRouting && !explicitProfile && !rootPrompt) || legacyDeepSeek || releasedGoose || unavailablePluginHome ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
       'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SESSION_AUTOSTART_DAEMON',
       HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY, HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
-      'DEBUG', 'HAPPIER_LOG_LEVEL', 'TERMINAL_ONLY_EXPORT']);
+      'DEBUG', 'HAPPIER_LOG_LEVEL', 'TERMINAL_ONLY_EXPORT', 'DEEPSEEK_AUTH_TOKEN']);
     const previous = { [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: prior && `${prior}.bootstrap`,
       [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: prior && `${prior}.authority` };
     env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'foreground-fixture', TERMINAL_ONLY_EXPORT: 'terminal-exported-value',
       HAPPIER_SESSION_AUTOSTART_DAEMON: implicitLocalTui ? undefined : '0', ...previous,
       ...(diagnosticDebug ? { DEBUG: diagnosticDebug.host, HAPPIER_LOG_LEVEL: 'debug' } : {}) });
+    if (legacyDeepSeek) env.patch({ DEEPSEEK_AUTH_TOKEN: 'shell-only-fixture-token' });
     const diagnosticLogPath = join(home, 'command-diagnostics.log');
     const diagnosticLogger = diagnosticDebug ? new Logger({ logFilePath: diagnosticLogPath,
       pruneCurrentProcessLogs: false, allowDangerousRemoteLogging: false }) : null;
     const restoreLogger = diagnosticLogger ? bindProcessLogger(diagnosticLogger) : null;
     const attachHandoff = policyHandoff === 'attach' || policyHandoff === 'member-attach';
-    let agentId = attachHandoff ? 'codex' : 'acme.foreground/fixture';
-    const agentTarget = definitionId === undefined ? undefined : {
-      kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId,
+    let agentId: string = unavailablePluginHome?.agent ?? (legacyDeepSeek ? 'claude' : attachHandoff ? 'codex' : 'acme.foreground/fixture');
+    const gooseDefinition = (() => {
+      if (!releasedGoose) return undefined;
+      const source = BUILT_IN_REGISTRY_SOURCES_V1.find(entry => entry.format === 'acp-registry')!;
+      const version = '1.63.0';
+      const mapped = mapAcpRegistryAgentToDefinitionV1({
+        agent: { id: 'goose', name: 'Goose', version, description: 'Goose Agent',
+          distributions: { binary: { 'linux-x64': { archiveUrl: 'https://example.test/goose.tar.gz',
+            command: 'goose', args: ['acp'], env: {} } } } },
+        provenance: { sourceId: source.id, sourceUrl: source.url, format: 'acp-registry', itemId: 'goose',
+          ref: { kind: 'version', version }, importedAt: 1 },
+        nowMs: 1,
+      });
+      if (!mapped.ok) throw new Error('Goose fixture could not be mapped');
+      return mapped.definition;
+    })();
+    const configuredDefinitionId = gooseDefinition?.id ?? definitionId;
+    const agentTarget = configuredDefinitionId === undefined ? undefined : {
+      kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: configuredDefinitionId,
     };
-    const configuredCatalog = agentTarget ? AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+    const configuredCatalog = agentTarget ? AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [gooseDefinition ?? {
       id: agentTarget.definitionId, name: agentTarget.definitionId, title: agentTarget.definitionId,
       launch: { kind: 'command', command: 'unreachable-before-home-refusal', args: [] }, env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
     }] }) : undefined;
@@ -187,6 +261,63 @@ describe('foreground CLI runner authority scope', () => {
       createdAt: 1, updatedAt: 1 };
     const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
       v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
+    let restoreAgentCli: (() => void) | undefined;
+    let legacyAdmission: Awaited<ReturnType<ReturnType<typeof createForegroundAgentRuntimeAdmissionOwner>['admit']>> | undefined;
+    const discoveryState = unavailablePluginHome?.state;
+    const pluginId = `happier.agent.${agentId}`;
+    const organizationPolicy = parseOrganizationPolicyV1(JSON.stringify({
+      schemaVersion: 4, organization: 'Fixture', plugins: { blocked: [pluginId] },
+    }));
+    const previousPolicy = configuration.organizationPolicy;
+    const previousStderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
+    if (unavailablePluginHome) {
+      Object.defineProperty(process.stderr, 'isTTY', {
+        configurable: true, value: discoveryState !== 'redirected-policy',
+      });
+    }
+    let serviceCredentials: Awaited<ReturnType<typeof readStoredCredentials>> = null;
+    const signInToken = (signIn: string) => `e30.${Buffer.from(JSON.stringify({
+      sub: 'fixture-account', session: signIn, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.fixture`;
+    let serviceRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    let accountPluginDisabled = false;
+    let serviceContributions: Awaited<ReturnType<typeof resolveMergedContributionRegistry>> | undefined;
+    const nativePurpose = discoveryState === 'native-auth' ? createForegroundPurposeOwnerFixture({
+      consumer: { pluginId: 'happier.agent.claude', localId: 'claude' },
+      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+      purpose: 'model_upstream',
+      materializeAccount: async () => { throw new Error('Native authentication must not materialize a Connected Account'); },
+    }) : undefined;
+    const legacyAdmissionOwner = legacyDeepSeek || unavailablePluginHome ? createForegroundAgentRuntimeAdmissionOwner({
+      prepare: async (request, signal) => {
+        const credentials = serviceCredentials;
+        const admitted = await prepareForegroundAgentRuntimeAdmission(request, {
+          signal,
+          ...(nativePurpose && credentials ? {
+            activateSessionPurposeBindings: nativePurpose.owner.activateSessionPurposeBindings,
+            resolveConnectedServiceAuthForSpawn: async input => await resolveConnectedServiceAuthForSpawn({
+              ...input, credentials, api: await ApiClient.create(credentials),
+              activeServerDir: configuration.activeServerDir, baseDir: home,
+            }),
+            resolveDaemonSpawnHooks: async agentId => {
+              const entry = await fixture?.registry.acquireAgentCatalogEntry?.(agentId);
+              return await entry?.getDaemonSpawnHooks?.() ?? null;
+            },
+          } : {}),
+          ...(discoveryState === 'new-sign-in' ? {
+            isSessionAccountCurrent: async () => serviceCredentials !== null && sameStoredCredentials(serviceCredentials, await readStoredCredentials()),
+          } : {}),
+        });
+        if (!admitted.ok) return admitted;
+        // The Agent's terminal attachment is the external boundary of this command test.
+        return { ok: true, prepared: { ...admitted.prepared, sessionCreation: {
+          sessionId: 'foreground-fixture-session', attachFilePath: join(directory, 'missing-attach.json'),
+        } } };
+      },
+    }) : undefined;
+    let disconnectPluginHome = false;
+    const priorExitCode = process.exitCode;
     const server = createServer(async (request, response) => {
       const respond = (status: number, value: unknown) => {
         response.writeHead(status, { 'content-type': 'application/json' });
@@ -200,13 +331,42 @@ describe('foreground CLI runner authority scope', () => {
         const pluginAvailability = absentAccountPluginAvailabilityHttpResponse(
           `${origin}${path}`, text ? JSON.parse(text) : undefined,
         );
-        if (pluginAvailability) return respond(pluginAvailability.status, pluginAvailability.data);
+        if (pluginAvailability) {
+          if (disconnectPluginHome) {
+            request.socket.destroy();
+            return;
+          }
+          const data = pluginAvailability.data;
+          if (accountPluginDisabled && 'intentReads' in data) {
+            return respond(pluginAvailability.status, {
+              ...data,
+              intentReads: data.intentReads.map(read => read.pluginId !== pluginId ? read : ({
+                ...read,
+                response: { ...read.response, intent: {
+                  pluginId, desiredVersion: null, enabled: false, offlineUiHosting: 'disabled',
+                  writableCollections: [], revision: '1',
+                } },
+              })),
+            });
+          }
+          return respond(pluginAvailability.status, data);
+        }
         if (path === '/v1/machines' && request.method === 'POST') return respond(200, { machine: {
           ...JSON.parse(text), daemonState: null, metadataVersion: 1, daemonStateVersion: 0 } });
         if (path.startsWith('/v1/artifacts')) return respond(200, artifactListResponse(path, []));
         if (path === '/v1/account/entity-rows/acp' && configuredCatalog) return respond(200, {
           status: 'present', revision: 1, content: { t: 'plain', v: configuredCatalog },
         });
+        if ((legacyDeepSeek || unavailablePluginHome) && path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return respond(200, {
+          status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 },
+        });
+        if ((legacyDeepSeek || unavailablePluginHome) && path === '/v1/account/entity-rows/connected-accounts/purposes') return respond(200, {
+          status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+        });
+        if ((legacyDeepSeek || unavailablePluginHome) && path === '/v2/account/settings') return respond(200, { version: 1, content: { t: 'plain', v: {
+          ...(legacyDeepSeek === 'favorite' ? { favoriteProfiles: ['deepseek'] } : {}),
+          ...(legacyDeepSeek === 'hidden' ? { profileEnabledById: { deepseek: false } } : {}),
+        } } });
         if (path === '/v2/account/settings') return respond(200, { version: 1, content: { t: 'plain', v: { backendEnabledByTargetKey: {
           'agent:happier.agent.claude/claude': false,
           ...(disabled && agentTarget ? { [buildBackendTargetKeyV2(agentTarget)]: false } : {}),
@@ -246,6 +406,31 @@ describe('foreground CLI runner authority scope', () => {
         }
         if (path === FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH) {
           const admission = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(JSON.parse(text));
+          if (discoveryState === 'native-auth') {
+            expect(admission.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
+              'happier.agent.claude/anthropic': { source: 'native' },
+              'happier.agent.claude/claude-subscription': { source: 'native' },
+            } });
+            expect(Object.values(admission.connectedServices?.bindingsByServiceId ?? {})
+              .filter(binding => binding.source !== 'native')).toEqual([]);
+          }
+          if (legacyAdmissionOwner) {
+            if (serviceContributions && !serviceRuntime) {
+              // The standalone terminal starts with local declarations. Only the daemon sees its active registry.
+              if (discoveryState === 'organization-block') {
+                Object.defineProperty(configuration, 'organizationPolicy', { value: organizationPolicy });
+              }
+              serviceRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
+                runtimeOptions: { pluginIds: [pluginId], contributes: serviceContributions } });
+            }
+            admittedProfileId = admission.profileId;
+            legacyAdmission = await legacyAdmissionOwner.admit({ ...admission, machineId: 'policy-machine' });
+            return respond(200, legacyAdmission);
+          }
+          if (configuredLiteral) expect(admission.runtimeDescriptorV1?.agent?.definitionId).toBe(definitionId);
+          if (releasedGoose) expect(admission).toMatchObject({
+            agentTarget, runtimeDescriptorV1: { agent: { definitionId: gooseDefinition?.id } }, sessionBirth: {},
+          });
           if (admittedPermission) expect(admission).toMatchObject({ permissionMode: 'read-only', permissionModeUpdatedAt: 1 });
           if (nativeForkPolicy) expect(admission.nativeFork).toBe(true);
           if (nativeForkPolicy === 'sandbox') return respond(200, await prepareForegroundAgentRuntimeAdmission({ ...admission, machineId: 'policy-machine' }, {
@@ -303,7 +488,14 @@ describe('foreground CLI runner authority scope', () => {
           }
           return respond(200, { ok: true, options: {} });
         }
-        if (path === FOREGROUND_AGENT_RUNTIME_RELEASE_PATH) { releaseObserved = true; return respond(200, { ok: true }); }
+        if (path === FOREGROUND_AGENT_RUNTIME_RELEASE_PATH) {
+          releaseObserved = true;
+          if (legacyAdmissionOwner) {
+            const { attemptId, sessionId } = JSON.parse(text);
+            await legacyAdmissionOwner.release(attemptId, sessionId);
+          }
+          return respond(200, { ok: true });
+        }
         if (path === '/v1/features') return respond(200, FeaturesResponseSchema.parse({ features: {},
           capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }));
         if (path === '/v1/account/encryption') return respond(200, { mode: 'plain', updatedAt: 1 });
@@ -315,8 +507,13 @@ describe('foreground CLI runner authority scope', () => {
           expect(sessionId).toBe('cforegroundpolicysession01');
           if (op === 'open') return respond(200, { ok: true, terminalId: 'agent-terminal', byteOffset: 0 });
           expect(request.terminalId).toBe('agent-terminal');
-          if (op === 'read') return respond(200, { ok: true, terminalId: 'agent-terminal', frames: [],
-            nextByteOffset: 0, done: true });
+          if (op === 'read') {
+            const output = Buffer.from('Agent terminal ready\n');
+            return respond(200, { ok: true, terminalId: 'agent-terminal', frames: [{
+              t: 'bytes', terminalId: 'agent-terminal', seq: 0, byteOffset: 0,
+              byteLength: output.length, encoding: 'base64', data: output.toString('base64'),
+            }], nextByteOffset: output.length, done: true });
+          }
           expect(['input', 'detach']).toContain(op);
           return respond(200, { ok: true });
         }
@@ -351,10 +548,41 @@ describe('foreground CLI runner authority scope', () => {
     env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: origin });
     reloadConfiguration();
     try {
-      await writeCredentialsTokenOnly({ token: 'foreground-fixture-token' });
+      await writeCredentialsTokenOnly({ token: discoveryState === 'new-sign-in' ? signInToken('service') : 'foreground-fixture-token' });
+      serviceCredentials = await readStoredCredentials();
       if (attachHandoff) await expect(acquireAuthoritativePluginRuntimeRegistryLease()).rejects.toMatchObject({
         code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE',
       });
+      else if (legacyDeepSeek || unavailablePluginHome) {
+        fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
+          runtimeOptions: { pluginIds: [pluginId] } });
+        if (nativePurpose) {
+          const command = await writeExecutableShim({
+            dir: home,
+            fileName: process.platform === 'win32' ? 'claude-auth.cmd' : 'claude-auth',
+            contents: process.platform === 'win32'
+              ? '@echo off\r\nif "%1"=="--version" (echo 2.1.292 & exit /b 0)\r\necho {"loggedIn":true}\r\nexit /b 0\r\n'
+              : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.292; exit 0; fi\nprintf \'%s\\n\' \'{"loggedIn":true}\'\nexit 0\n',
+          });
+          const key = resolveAgentCliOverrideEnvKey('claude');
+          const agentEnv = createEnvKeyScope([key]);
+          agentEnv.patch({ [key]: command });
+          restoreAgentCli = () => agentEnv.restore();
+        } else {
+          restoreAgentCli = await installForegroundAgentCliFixture(fixture.registry, home);
+        }
+        accountPluginDisabled = discoveryState === 'disabled';
+        if (accountPluginDisabled || discoveryState === 'organization-block') {
+          if (discoveryState === 'organization-block') {
+            Object.defineProperty(configuration, 'organizationPolicy', { value: organizationPolicy });
+          }
+          try {
+            serviceContributions = await resolveMergedContributionRegistry({ happyHomeDir: home });
+          } finally {
+            Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
+          }
+        }
+      }
       else fixture = agentTarget ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: home,
         controller: pluginReloadController,
         runtimeOptions: { pluginIds: [agentTarget.identity.pluginId] } }) : await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: home,
@@ -387,8 +615,16 @@ describe('foreground CLI runner authority scope', () => {
           acpCatalog: { status: 'ready', revision: 1, record: configuredCatalog! } });
       }
       writeDaemonState({ pid: process.pid, httpPort: address.port, controlToken: 'fixture-control-token', startedAt: Date.now(),
-        startedWithCliVersion: resolveComparableCliVersion({ fallbackVersion: configuration.currentCliVersion,
+        startedWithCliVersion: discoveryState === 'old-version' ? 'different-cli-version' : resolveComparableCliVersion({ fallbackVersion: configuration.currentCliVersion,
           projectRootPath: projectPath(), readFileSyncImpl: readFileSync }) });
+      if (discoveryState === 'new-sign-in') {
+        await writeCredentialsTokenOnly({ token: signInToken('terminal') });
+      }
+      if (discoveryState === 'redirected-policy') {
+        Object.defineProperty(configuration, 'organizationPolicy', { value: organizationPolicy });
+      }
+      disconnectPluginHome = Boolean(unavailablePluginHome);
+      const requestsAfterDaemonAdmission = requests.length;
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const presentation = vi.spyOn(console, 'log').mockImplementation(() => {});
       let nativeForkArgs: string[] = [];
@@ -472,7 +708,24 @@ describe('foreground CLI runner authority scope', () => {
         } finally { terminal.dispose(); }
         return;
       }
-      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : typed ? [...(typed === 'text' ? [] : ['--native-flag']), 'say', 'hello'] : policyHandoff ? ['say hello'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
+      const literalPrompt = '--help --backend other';
+      const unavailableArgs = unavailablePluginHome?.options.map(option => option === 'TEST_HOME' ? origin : option) ?? [];
+      const invoke = () => releasedGoose ? dispatchCli({
+        args: ['goose'], rawArgv: ['happier', 'goose'], terminalRuntime: null,
+      }) : unavailablePluginHome ? dispatchCli({
+        args: [agentId, ...unavailableArgs],
+        rawArgv: ['happier', agentId, ...unavailableArgs], terminalRuntime: null,
+      }) : legacyDeepSeek ? dispatchCli({
+        args: ['claude', '--profile', 'deepseek'], rawArgv: [], terminalRuntime: null,
+      }) : rootPrompt ? dispatchCli({
+        args: ['--profile', profile.id, ...rootPrompt], rawArgv: [], terminalRuntime: null,
+      }) : configuredLiteral ? dispatchCli({
+        args: [
+          ...(configuredLiteral === 'direct' ? ['acp-catalog', '--backend', definitionId!] : ['--profile', profile.id, '--started-by', 'terminal']),
+          '--', ...literalPrompt.split(' '),
+        ],
+        rawArgv: [], terminalRuntime: null,
+      }) : explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : typed ? [...(typed === 'text' ? [] : ['--native-flag']), 'say', 'hello'] : policyHandoff ? ['say hello'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
         backendIdForSessionRuntime: agentId, runtimeAuthorityAgentId: agentId,
         ...(fileStoreAgent ? { agentIdForAccountSettings: agentId } : {}),
         ...(agentTarget || admittedPermission ? { resolveExtraOptions: () => ({
@@ -490,9 +743,52 @@ describe('foreground CLI runner authority scope', () => {
         } : {}),
         ...(diagnosticDebug ? { DEBUG: diagnosticDebug.session } : {}) },
         workingDirectory: directory, end: code => { endCodes.push(code); } }, invoke) : invoke();
-      if (attachHandoff || hosted || policyHandoff === 'approval') await run;
+      if (unavailablePluginHome) {
+        await run.catch(error => { expect(error).toEqual(new Error('foreground-command-exit')); });
+        expect(boundaryErrors).toEqual([]);
+        const startedRequests = requests.slice(requestsAfterDaemonAdmission);
+        const pluginDiscovery = startedRequests.filter(path => path.startsWith('/v1/plugins/availability/'));
+        const stderr = vi.mocked(console.error).mock.calls.flat().join('\n');
+        if (discoveryState === 'old-version' || discoveryState === 'ordinary-discovery' || discoveryState === 'redirected-policy') {
+          expect(startedRequests).not.toContain(FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH);
+          if (discoveryState === 'redirected-policy') {
+            expect(stderr).toMatch(/organization blocks/i);
+          } else {
+            expect(pluginDiscovery).toContain('/v1/plugins/availability/intents/list');
+          }
+          return;
+        }
+        expect(pluginDiscovery, JSON.stringify({ startedRequests, legacyAdmission, stderr })).toEqual([]);
+        if (discoveryState === 'new-sign-in') {
+          expect(legacyAdmission).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+        } else if (discoveryState === 'disabled' || discoveryState === 'organization-block') {
+          expect(legacyAdmission).toMatchObject({ ok: false, error: {
+            failureCause: { errorCode: discoveryState === 'disabled' ? 'plugin_disabled' : 'organization_policy_plugin_blocked' },
+          } });
+          expect(stderr).toMatch(discoveryState === 'disabled' ? /agent plugin is disabled/i : /organization blocks/i);
+        } else {
+          expect(legacyAdmission, JSON.stringify([requests, vi.mocked(console.error).mock.calls]))
+            .toMatchObject({ ok: true, sessionCreation: { sessionId: 'foreground-fixture-session' } });
+        }
+        return;
+      }
+      if (configuredLiteral) await run.catch(error => {
+        expect(error).toEqual(new Error('foreground-command-exit'));
+      });
+      else if (attachHandoff || hosted || policyHandoff === 'approval') await run;
       else await expect(run).rejects.toThrow('foreground-command-exit');
       expect(boundaryErrors).toEqual([]);
+      if (legacyDeepSeek) {
+        expect(admittedProfileId, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toBe('deepseek');
+        expect(legacyAdmission).toMatchObject({ ok: true });
+        expect(optionsEnvironment).toMatchObject({
+          ANTHROPIC_BASE_URL: '${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}',
+          ANTHROPIC_AUTH_TOKEN: '${DEEPSEEK_AUTH_TOKEN}',
+          DEEPSEEK_AUTH_TOKEN: 'shell-only-fixture-token',
+        });
+        expect(releaseObserved).toBe(true);
+        return;
+      }
       if (attachHandoff) {
         expect(processExit).not.toHaveBeenCalled();
         expect(policySpawnInput).toMatchObject({ executionTarget: { machineId: memberTerminal ? 'signed-pty-machine' : 'policy-machine' },
@@ -518,7 +814,9 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (typed) {
         expect(sentMessages, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toHaveLength(1);
-        expect(JSON.stringify(sentMessages[0])).toContain('say hello');
+        const firstMessage = configuredLiteral ? literalPrompt
+          : rootPrompt?.includes('--') ? 'say --help --resume literal' : 'say hello';
+        expect(JSON.stringify(sentMessages[0])).toContain(JSON.stringify(firstMessage));
         // This terminal starts the Session; the computer's daemon must not be asked to.
         expect(sentMessages[0]).toMatchObject({ requestedAction: { kind: 'enqueue' } });
         expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Your message was not sent');
@@ -626,9 +924,21 @@ describe('foreground CLI runner authority scope', () => {
       restoreLogger?.();
       resetActiveAccountSettingsSnapshotForTests();
       for (const authorization of authorizations) await authorization.cleanupBootstrapFiles();
+      await legacyAdmissionOwner?.dispose();
+      restoreAgentCli?.();
+      await serviceRuntime?.dispose();
       await fixture?.dispose();
       await fileStoreTestkit?.dispose();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      if (unavailablePluginHome) {
+        if (previousStderrTty) {
+          Object.defineProperty(process.stderr, 'isTTY', previousStderrTty);
+        } else {
+          Reflect.deleteProperty(process.stderr, 'isTTY');
+        }
+        process.exitCode = priorExitCode;
+        Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
+      }
       restoreTty(); env.restore(); reloadConfiguration(); await rm(home, { recursive: true, force: true });
     }
   }, 120_000);

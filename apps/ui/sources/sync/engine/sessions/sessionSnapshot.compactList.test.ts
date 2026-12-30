@@ -16,10 +16,40 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { readSessionByIdHttp } from './sessionByIdHttp';
+import { flushActivityUpdates } from '@/sync/engine/socket/socket';
 import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 const initialState = storage.getState();
 afterEach(() => { vi.restoreAllMocks(); storage.setState(initialState, true); });
+
+it('keeps display hydration presence unknown until the Home sends activity', async () => {
+    const serverId = 'presence-home';
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: 'display-presence', active: true });
+    const readRow = () => storage.getState().sessionListRowsByServerId[serverId]?.[session.id];
+    const applySessions: ReturnType<typeof storage.getState>['applySessions'] = values => storage.getState().applySessions(values);
+    const opened = await fetchAndApplySessionById({
+        serverId, sessionId: session.id, credentials: { token: 'fixture-token' },
+        accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        encryption: { decryptEncryptionKey: async () => null, initializeSessions: async () => {}, getSessionEncryption: () => null },
+        sessionDataKeys: new Map(), contentDemand: 'list-display', includeTurnsProjection: false,
+        request: async () => Response.json({ session }),
+        applySessions,
+        applySessionListRows: entries => storage.getState().applyServerScopedSessionListRows(
+            serverId, entries.map(entry => entry.row), { source: 'rowOnly', mode: 'append' },
+        ),
+        log: { log() {} },
+    });
+    expect(opened.ok).toBe(true);
+    expect(readRow()?.active).toBe(true);
+    expect(readRow()?.presence).toBeUndefined();
+    expect(storage.getState().sessions[session.id]).toBeUndefined();
+
+    flushActivityUpdates({
+        sourceServerId: serverId, applySessions,
+        updates: new Map([[session.id, { type: 'activity', id: session.id, active: true, activeAt: session.activeAt + 1 }]]),
+    });
+    await vi.waitFor(() => expect(readRow()?.presence).toBe('online'));
+});
 
 it('shares the ongoing compact-list Session parts with an exact reader using the Home’s access projection', async () => {
     const serverId = 'compact-batch-sharing-home';
@@ -421,6 +451,32 @@ it('batches missing ordinary display documents even when no full Session hydrati
             .toEqual({ available: false, reason: 'image_input_unsupported' });
         expect(storage.getState().sessions[full.id]).toBeUndefined();
     } finally { release(); }
+});
+
+it('preserves a known encrypted Session across a plain list observation', async () => {
+    const serverId = 'retained-mode-home';
+    const credentials = { token: 'retained-mode-account' };
+    const previous = buildSessionListRenderableFromSession(createSessionFixture({
+        id: 'retained-mode-session', serverId, encryptionMode: 'e2ee',
+    }));
+    storage.getState().applyServerScopedSessionListRows(serverId, [previous], { source: 'rowOnly', mode: 'replace' });
+    const row = createPlainSessionCurrentProjectionRecordFixture({ id: previous.id });
+    const request = vi.fn(async () => Response.json({
+        sessions: [createCompactSessionListRowFixture(row)], hasNext: false,
+    }));
+    const openKeys = vi.fn(async (values: readonly string[]) => values.map(() => null));
+    await fetchAndApplySessions({
+        serverId, credentials, accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        contentDemand: 'list-projection', request,
+        encryption: { decryptEncryptionKeys: openKeys, initializeSessions: async () => {}, removeSessionEncryption: () => {}, getSessionEncryption: () => null },
+        sessionDataKeys: new Map(),
+        getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[serverId]?.[id],
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'rowOnly', mode: 'replace' }),
+        applySessions: () => {}, log: { log() {} },
+    });
+    expect(storage.getState().sessionListRowsByServerId[serverId]?.[row.id]?.encryptionMode).toBe('e2ee');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(openKeys).not.toHaveBeenCalled();
 });
 
 it('withdraws retained owner display at the real store when a compact row changes key', () => {

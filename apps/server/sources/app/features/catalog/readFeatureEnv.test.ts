@@ -225,16 +225,6 @@ describe('readTerminalFeatureEnv', () => {
     expect(res.transportByteStreamEnabled).toBe(true);
   });
 
-  it('keeps terminal byte-stream disabled when embedded PTY is disabled', () => {
-    const res = readTerminalFeatureEnv({
-      HAPPIER_FEATURE_TERMINAL_EMBEDDED_PTY__ENABLED: 'false',
-      HAPPIER_FEATURE_TERMINAL_TRANSPORT_BYTE_STREAM__ENABLED: 'true',
-    });
-
-    expect(res.embeddedPtyEnabled).toBe(false);
-    expect(res.transportByteStreamEnabled).toBe(false);
-  });
-
   it('can disable terminal byte-stream while leaving embedded PTY available for legacy fallback', () => {
     const res = readTerminalFeatureEnv({
       HAPPIER_FEATURE_TERMINAL_EMBEDDED_PTY__ENABLED: 'true',
@@ -337,11 +327,10 @@ describe('readMachineTransferFeatureEnv', () => {
 });
 
 describe('readMachineLiveStreamFeatureEnv', () => {
-  it('defaults direct peer and server relay enabled without imposing quality or lifetime caps', () => {
+  it('defaults server relay enabled without imposing quality or lifetime caps', () => {
     const env: NodeJS.ProcessEnv = {};
     const res = readMachineLiveStreamFeatureEnv(env);
 
-    expect(res.directPeerEnabled).toBe(true);
     expect(res.serverRoutedEnabled).toBe(true);
     expect(res.serverRoutedCaps).toEqual({});
   });

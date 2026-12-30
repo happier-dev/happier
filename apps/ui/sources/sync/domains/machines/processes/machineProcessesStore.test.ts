@@ -161,6 +161,60 @@ describe('machine process subscription and cleanup selection', () => {
         }
     });
 
+    it('dispatches the next viewport after a failed expansion and an unchanged refresh', async () => {
+        const base = { serverId: 'home', machineId: 'm', accountId: 'owner' };
+        type Reply = MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>;
+        const reads: Array<{ ids: readonly string[]; answer: ReturnType<typeof createDeferred<Reply>> }> = [];
+        const parked: MachineProcessesScopedReadInput[] = [];
+        const store = createScopedMachineProcessesStore(input => {
+            if (input.selector.kind !== 'summary') throw new Error('Expected summary demand');
+            const answer = createDeferred<Reply>();
+            if (input.cursor !== undefined) {
+                parked.push(input);
+                input.signal?.addEventListener('abort', () => answer.resolve({ ok: true, value: { changed: false } }), { once: true });
+            } else {
+                reads.push({ ids: input.selector.sessionIds, answer });
+            }
+            return answer.promise;
+        });
+        const host = (...sessionIds: string[]) => store.subscribe({ ...base, selector: { kind: 'summary', sessionIds } });
+        const retained: Reply = {
+            ok: true, value: { changed: true, cursor: 'a', answer: {
+                kind: 'summary', sessions: [{ sessionId: 'a', result: { state: 'empty' } }],
+            } },
+        };
+        const stops = [host('a')];
+        try {
+            await settle();
+            reads[0]!.answer.resolve(retained);
+            await settle();
+            const expand = host('b');
+            stops.push(expand);
+            await settle();
+            reads[1]!.answer.resolve({ ok: false, reason: 'request_failed' });
+            await settle();
+            expand();
+            await settle();
+            reads[2]!.answer.resolve(retained);
+            await settle();
+            const returnedWatch = parked.at(-1);
+            expect(returnedWatch?.signal?.aborted).toBe(false);
+            stops.push(host('c'));
+            await settle();
+            expect(reads.map(read => read.ids)).toEqual([['a'], ['a', 'b'], ['a'], ['a', 'c']]);
+            expect(returnedWatch?.signal?.aborted).toBe(true);
+            reads[3]!.answer.resolve({ ok: true, value: { changed: true, cursor: 'a,c', answer: {
+                kind: 'summary', sessions: ['a', 'c'].map(sessionId => ({ sessionId, result: { state: 'empty' } })),
+            } } });
+            await settle();
+            expect(store.getSessionSummary({ ...base, selector: { kind: 'summary', sessionIds: ['a', 'c'] } }, 'c')?.reading)
+                .toEqual({ state: 'empty' });
+        } finally {
+            for (const stop of stops) stop();
+            store.reset();
+        }
+    });
+
     it('keeps one Session detail through drill-in and Back, and joins history without a second structural walk', async () => {
         const detail = { serverId: 'home', machineId: 'm', accountId: 'owner', selector: { kind: 'detail', sessionId: 's' } as const };
         const selected = { ...detail, selector: { ...detail.selector, process: { ref: 'a' } } };

@@ -26,6 +26,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { StringListField } from '@/components/ui/forms/StringListField';
+import { ConfiguredAgentMark } from '@/agents/presentation/ConfiguredAgentMark';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { AddDialogEditorPage } from '@/components/capabilities/add/AddDialogEditorPage';
@@ -44,6 +45,7 @@ import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machine
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { createDraftAcpBackend } from './createDraftAcpBackend';
@@ -265,25 +267,40 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
         // The saved route remounts this editor: wait until newer edits are saved or discarded.
         if (pendingHref !== AGENTS_ROUTE && dirty) return;
         setPendingHref(null);
+        if (pendingHref !== AGENTS_ROUTE && props.onCreated && backendId) {
+            props.onCreated(backendId);
+            return;
+        }
         if (pendingHref === AGENTS_ROUTE && layoutMode === 'stacked' && router.canGoBack?.()) {
             router.back();
             return;
         }
         router.replace(pendingHref as never);
-    }, [dirty, layoutMode, pendingHref, router]);
+    }, [backendId, dirty, layoutMode, pendingHref, props.onCreated, router]);
 
-    const save = React.useCallback(async (onCreated = props.onCreated): Promise<boolean> => {
+    const validateDraft = React.useCallback((candidate: Draft) => applyAcpBackendUpsertV1({
+        settings,
+        backend: candidate,
+        nowMs: candidate.updatedAt,
+        mode: isNew ? 'create' : 'upsert',
+    }), [isNew, settings]);
+    const canSave = React.useCallback(() => Boolean(settingsLoaded && authority && capturedScope
+        && isEditorCurrent() && validateDraft(effectiveDraft).ok),
+        [authority, capturedScope, effectiveDraft, isEditorCurrent, settingsLoaded, validateDraft]);
+    const acknowledgeSave = useEventCallback((submitted: Draft, saved: Draft, authority: DraftAuthority) => {
+        const retainedDraft = comparable(draft) !== comparable(submitted)
+            ? { ...draft, id: saved.id, ...(!identifiersEdited ? { name: saved.name } : {}) }
+            : saved;
+        const clean = comparable(retainedDraft) === comparable(saved);
+        dirtyRef.current = !clean;
+        setState({ baseline: saved, draft: retainedDraft, identifiersEdited: true, errors: {}, authority });
+        return clean;
+    });
+
+    const save = React.useCallback(async (onAcknowledged?: (id: string) => void): Promise<boolean> => {
         if (!settingsLoaded || !authority || !capturedScope || !isEditorCurrent()) return false;
-        const candidate: Draft = {
-            ...effectiveDraft,
-            updatedAt: Date.now(),
-        };
-        const result = applyAcpBackendUpsertV1({
-            settings,
-            backend: candidate,
-            nowMs: candidate.updatedAt,
-            mode: isNew ? 'create' : 'upsert',
-        });
+        const candidate: Draft = { ...effectiveDraft, updatedAt: Date.now() };
+        const result = validateDraft(candidate);
         if (!result.ok) {
             const nextErrors = describeRefusal(result, candidate, identifiersFollowName);
             const identifiersAtFault = nextErrors.id !== undefined || nextErrors.name !== undefined;
@@ -316,18 +333,14 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
             return false;
         }
         if (!isEditorCurrent()) return false;
-        dirtyRef.current = false;
-        setState((current) => ({ ...current, baseline: saved,
-            draft: comparable(current.draft) !== comparable(draft)
-                ? { ...current.draft, id: saved.id, ...(!current.identifiersEdited ? { name: saved.name } : {}) }
-                : saved,
-            identifiersEdited: true, errors: {}, authority: acknowledgedAuthority }));
-        if (isNew) {
-            if (onCreated) onCreated(saved.id);
-            else setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
+        const clean = acknowledgeSave(draft, saved, acknowledgedAuthority);
+        if (onAcknowledged) onAcknowledged(saved.id);
+        else if (isNew || (props.onCreated && props.backendId === null)) {
+            setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
         }
-        return true;
-    }, [authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName, isEditorCurrent, isNew, props.onCreated, settings, settingsLoaded]);
+        return clean;
+    }, [acknowledgeSave, authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName,
+        isEditorCurrent, isNew, props.backendId, props.onCreated, settingsLoaded, validateDraft]);
 
     const { onDiscard } = props;
     const leave = React.useCallback(() => {
@@ -377,7 +390,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
         ? [{ id: 'discard', title: t('settingsAgents.customAcp.discard'), onSelect: discardDraft }]
         : [{ id: 'delete', title: t('common.delete'), onSelect: remove }]), [discardDraft, isNew, remove]);
 
-    return { dirty, dirtyRef, discard, save, render };
+    return { dirty, dirtyRef, discard, canSave, save, render };
 
     function render() {
     if (!isNew && !existing) {
@@ -422,7 +435,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
                 ) : undefined,
                 leading: (
                     <PageHeaderMarkSlot>
-                        <CustomAcpMarkIcon />
+                        <ConfiguredAgentMark title={draft.title} pixelSize={22} />
                     </PageHeaderMarkSlot>
                 ),
                 primaryAction: {
@@ -537,42 +550,46 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
                 title={t('settingsAgents.customAcp.launchSection')}
                 description={t('settingsAgents.customAcp.launchSectionDescription')}
             >
-                <Item
-                    title={t('settingsAgents.customAcp.commandTitle')}
-                    accessoryLayout="adaptive"
-                    showChevron={false}
-                    rightElement={(
-                        <FieldTextInput
-                            testID={`${TEST_ID}.command`}
-                            value={draft.launch.kind === 'command' ? draft.launch.command : ''}
-                            onChangeText={(text) => update('command', (current) => current.launch.kind === 'command'
-                                ? { ...current, launch: { ...current.launch, command: text } } : current)}
-                            accessibilityLabel={t('settingsAgents.customAcp.commandTitle')}
-                            placeholder="kiro-cli"
-                            monospace
-                            error={errors.command}
+                {draft.launch.kind === 'command' ? (
+                    <>
+                        <Item
+                            title={t('settingsAgents.customAcp.commandTitle')}
+                            accessoryLayout="adaptive"
+                            showChevron={false}
+                            rightElement={(
+                                <FieldTextInput
+                                    testID={`${TEST_ID}.command`}
+                                    value={draft.launch.command}
+                                    onChangeText={(text) => update('command', (current) => current.launch.kind === 'command'
+                                        ? { ...current, launch: { ...current.launch, command: text } } : current)}
+                                    accessibilityLabel={t('settingsAgents.customAcp.commandTitle')}
+                                    placeholder="kiro-cli"
+                                    monospace
+                                    error={errors.command}
+                                />
+                            )}
                         />
-                    )}
-                />
-                <Item
-                    title={t('settingsAgents.customAcp.argsTitle')}
-                    subtitle={t('settingsAgents.customAcp.argsDescription')}
-                    accessoryLayout="stacked"
-                    showChevron={false}
-                    rightElement={(
-                        <StringListField
-                            testID={`${TEST_ID}.args`}
-                            values={draft.launch.args}
-                            onChange={(args) => update(null, (current) => current.launch.kind === 'command'
-                                ? { ...current, launch: { ...current.launch, args } } : current)}
-                            itemLabel={(position) => t('settingsAgents.customAcp.argumentLabel', { position })}
-                            removeLabel={(position) => t('settingsAgents.customAcp.removeArgument', { position })}
-                            addLabel={t('settingsAgents.customAcp.addArgument')}
-                            itemPlaceholder={t('settingsAgents.customAcp.argumentPlaceholder')}
-                            monospace
+                        <Item
+                            title={t('settingsAgents.customAcp.argsTitle')}
+                            subtitle={t('settingsAgents.customAcp.argsDescription')}
+                            accessoryLayout="stacked"
+                            showChevron={false}
+                            rightElement={(
+                                <StringListField
+                                    testID={`${TEST_ID}.args`}
+                                    values={draft.launch.args}
+                                    onChange={(args) => update(null, (current) => current.launch.kind === 'command'
+                                        ? { ...current, launch: { ...current.launch, args } } : current)}
+                                    itemLabel={(position) => t('settingsAgents.customAcp.argumentLabel', { position })}
+                                    removeLabel={(position) => t('settingsAgents.customAcp.removeArgument', { position })}
+                                    addLabel={t('settingsAgents.customAcp.addArgument')}
+                                    itemPlaceholder={t('settingsAgents.customAcp.argumentPlaceholder')}
+                                    monospace
+                                />
+                            )}
                         />
-                    )}
-                />
+                    </>
+                ) : null}
                 <OptionalTextRow
                     testID={`${TEST_ID}.defaultMode`}
                     title={t('settingsAgents.customAcp.defaultModeTitle')}
@@ -788,8 +805,9 @@ function AcpCommandMachinesCheck(props: Readonly<{
             deviceIcon: 'hard-drives', os: machine.os ?? undefined, offline: !machine.online,
             // An offline machine has no check of its own; the section's offline row says it is offline.
             who: !machine.online ? null
-                : fact?.commandFound === true ? t('settingsAgents.customAcp.commandFound')
-                    : fact?.commandFound === false ? t('settingsAgents.customAcp.commandMissing') : t('common.unknown'),
+                : fact?.preparation === 'member_not_prepared' ? t('newSession.requesterFoldersSetupPending')
+                    : fact?.commandFound === true ? t('settingsAgents.customAcp.commandFound')
+                        : fact?.commandFound === false ? t('settingsAgents.customAcp.commandMissing') : t('common.unknown'),
         };
     });
     return <CapabilityMachineTruth
@@ -822,11 +840,6 @@ const SIGN_IN_METHODS = [
     { id: 'manual_only', labelKey: 'settingsAgents.customAcp.authManualOnly' },
     { id: 'unsupported', labelKey: 'settingsAgents.customAcp.authUnsupported' },
 ] as const satisfies ReadonlyArray<Readonly<{ id: AcpCatalogAuthSupportV1; labelKey: string }>>;
-
-function CustomAcpMarkIcon() {
-    const { theme } = useUnistyles();
-    return <Icon name="hard-drives" size={22} color={theme.colors.text.secondary} />;
-}
 
 /** An optional single-line value: empty means the agent's own default. */
 function OptionalTextRow(props: Readonly<{

@@ -17,6 +17,7 @@ import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_cons
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useDeviceType } from '@/utils/platform/responsive';
+import type { EmbeddedComposerKeyboardLayout } from './embeddedSessionPresentation';
 import { EmbeddedSessionPartSlotPublication } from './EmbeddedSessionPartSlots';
 
 /**
@@ -35,6 +36,7 @@ export type EmbeddedSessionPartsValue = Readonly<{
     composer: React.ReactNode | null;
     state: EmbeddedSessionPartsState;
     chatBottomSpacing: 'default' | 'none';
+    composerKeyboardLayout?: EmbeddedComposerKeyboardLayout;
 }>;
 
 const EmbeddedSessionPartClaimsContext = React.createContext<SessionPartClaims | null>(null);
@@ -277,6 +279,7 @@ export function EmbeddedSessionStandardLayout(props: Readonly<{ testID?: string 
                     deviceType={deviceType}
                     onBackPress={noop}
                     chatBottomSpacing={parts.chatBottomSpacing}
+                    composerKeyboardLayout={parts.composerKeyboardLayout}
                 />
             </ScrollView>
             <EmbeddedSessionTranscriptTopEdge />

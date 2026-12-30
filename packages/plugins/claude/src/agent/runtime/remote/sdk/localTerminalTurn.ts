@@ -45,6 +45,7 @@ export function readClaudeTypedPrompt(row: unknown, sessionId: string): Extract<
 export function createClaudeLocalTerminalTurn(params: Readonly<{
     nextTurnId: () => string;
     readSessionId: () => string;
+    readUsesConfiguredProvider: () => boolean;
     publish: (event: ClaudeProviderEvent) => void;
 }>) {
     let active: Readonly<{ turnId: string; startedAtMs: number }> | null = null;
@@ -84,7 +85,9 @@ export function createClaudeLocalTerminalTurn(params: Readonly<{
             } else if (observation?.type === 'completion_candidate') {
                 settle({ kind: 'turn-complete' });
             } else if (observation?.type === 'turn_failed') {
-                settle({ kind: 'turn-failed', issue: buildClaudeRuntimeIssue({ evidence: payload, occurredAt: Date.now() }) });
+                settle({ kind: 'turn-failed', issue: buildClaudeRuntimeIssue({
+                    evidence: payload, occurredAt: Date.now(), usesConfiguredProvider: params.readUsesConfiguredProvider(),
+                }) });
             }
         },
         observeTranscriptRow(row: unknown): void {

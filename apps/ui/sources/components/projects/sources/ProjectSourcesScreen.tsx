@@ -199,11 +199,13 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
 
   const navigate = React.useCallback(
     (href: string, replace: boolean) => {
-      const result = runGuardedNavigation(() =>
-        replace ? router.replace(href as never) : router.push(href as never),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'ProjectSourcesScreen.navigate' });
+      if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true)
+          fireAndForget(result, { tag: 'ProjectSourcesScreen.navigate' });
+      } else {
+        router.push(href as never);
+      }
     },
     [router],
   );
@@ -291,7 +293,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
       teamName={teamName}
       teams={teams}
       creating={creating}
-      onCreated={(sourceId) => navigate(projectSourceRoute(sourceId), true)}
+      onCreated={(sourceId) => router.setParams({ source: sourceId })}
       onDiscardCreate={() =>
         navigate(projectSourceRoute(state.rows[0]?.id ?? null), true)
       }

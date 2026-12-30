@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { RevealText } from '../components/RevealText';
 import { rich } from '../i18n/rich';
-import { useSiteData } from '../i18n/siteData';
+import { useSiteData, type SiteData } from '../i18n/siteData';
 import { NodeJourney } from '../components/NodeJourney';
 
 /**
@@ -23,14 +23,18 @@ import { NodeJourney } from '../components/NodeJourney';
  */
 const INSTALL_CMD = 'happier home create';
 
-export const SELF_HOST_TERMINAL_LINES = [
-    { prompt: true, text: INSTALL_CMD },
-    { prompt: false, text: '✓ Server installed' },
-    { prompt: false, text: '✓ Personal Home created' },
-    { prompt: false, text: '✓ Iroh reachability published' },
-    { prompt: false, text: '' },
-    { prompt: false, text: 'Next: happier home pair-device' },
-] as const;
+function selfHostTerminalLines(copy: SiteData['pageProse']['PAGE_PROSE']['selfHost']) {
+    return [
+        { prompt: true, text: INSTALL_CMD },
+        { prompt: false, text: `✓ ${copy.serverInstalled}` },
+        { prompt: false, text: `✓ ${copy.personalHomeCreated}` },
+        { prompt: false, text: `✓ ${copy.irohReachabilityPublished}` },
+        { prompt: false, text: '' },
+        { prompt: false, text: copy.nextCommand.replace('{command}', 'happier home pair-device') },
+    ];
+}
+
+export const SELF_HOST_TERMINAL_LINES = selfHostTerminalLines(ENGLISH_PAGE_PROSE.selfHost);
 
 /*
  * SELF_HOST_STACK_NODES and the three highlight cards moved to
@@ -41,7 +45,7 @@ export const SELF_HOST_TERMINAL_LINES = [
  * this binding, which is English by construction.
  */
 export { SELF_HOST_STACK_NODES } from '../data/pageProse';
-import { SELF_HOST_STACK_NODES as SELF_HOST_STACK_NODES_EN } from '../data/pageProse';
+import { PAGE_PROSE as ENGLISH_PAGE_PROSE, SELF_HOST_STACK_NODES as SELF_HOST_STACK_NODES_EN } from '../data/pageProse';
 
 type StackNode = (typeof SELF_HOST_STACK_NODES_EN)[number];
 
@@ -90,22 +94,13 @@ export function SelfHost() {
 
                     <div className="flex flex-col gap-5">
                         <OwnedStack />
-                        <TerminalBlock lines={SELF_HOST_TERMINAL_LINES} />
+                        <TerminalBlock lines={selfHostTerminalLines(PAGE_PROSE.selfHost)} />
                     </div>
                 </div>
             </div>
         </section>
     );
 }
-
-/**
- * The stack, drawn: device → relay → machine, with live traffic on the links.
- * No frames of any kind — the three bare glyphs and the repeated "Your" are the
- * whole argument, and a box around them would only compete with the terminal
- * block underneath.
- */
-const STACK_PLAIN_SAMPLE = 'push the hotfix branch';
-const STACK_CIPHER_SAMPLE = 'hQx2Vb9k4Tn1Rm7c\u2026';
 
 function OwnedStack() {
     // Through the hook, not the re-export above: that binding is the English one.
@@ -119,11 +114,6 @@ function OwnedStack() {
                 detail: node.detail,
             }))}
             renderIcon={(id) => <StackIcon id={id as StackNode['id']} />}
-            // The chip is here for the same reason it is on the security page:
-            // it is the one part of the picture that shows the content sealed
-            // in transit, which is a claim the self-host argument depends on
-            // rather than a decoration borrowed from another page.
-            packet={{ plain: STACK_PLAIN_SAMPLE, cipher: STACK_CIPHER_SAMPLE }}
         />
     );
 }
@@ -211,7 +201,7 @@ function TerminalBlock({
                     style={{ color: 'var(--fg)' }}
                     aria-label={PAGE_PROSE.selfHost.p2}
                 >
-                    {copied ? 'Copied!' : 'Copy'}
+                    {copied ? PAGE_PROSE.selfHost.copied : PAGE_PROSE.selfHost.copy}
                 </button>
             </div>
             <div className="px-4 py-4">

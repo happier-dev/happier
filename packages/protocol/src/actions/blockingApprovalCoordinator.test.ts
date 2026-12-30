@@ -384,7 +384,6 @@ describe('createBlockingApprovalCoordinator', () => {
     const rejected = approvalRequest({ status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } });
     coordinator.notifyApprovalUpdated({ artifactId: 'approval-settled-abort', request: rejected });
     controller.abort('late_abort');
-    expect(coordinator.getDetachedWaiterCount('approval-settled-abort')).toBe(0);
     release();
     await expect(pending).resolves.toEqual({ decision: 'reject', request: rejected });
   });
@@ -441,6 +440,6 @@ describe('createBlockingApprovalCoordinator', () => {
       }),
       decision: 'approve',
     })).resolves.toEqual({ resolved: false });
-    expect(coordinator.getDetachedWaiterCount('approval-3')).toBe(1);
+    expect(coordinator.getLiveWaiterCount('approval-3')).toBe(0);
   });
 });

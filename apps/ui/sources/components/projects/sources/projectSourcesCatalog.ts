@@ -125,17 +125,29 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
                 const status = controller.getSnapshot().detailStatus;
                 if (status === 'offline' || status === 'refused') dirty = true;
             };
-            const stop = observeProjectSources(controller, { detailOnly: true }, () => {
+            const observe = (demandHome: boolean) => observeProjectSources(controller, { detailOnly: true }, () => {
                 dirty = true;
                 if (readers > 0) load();
-            });
+            }, demandHome);
+            let stop = observe(false);
             const owner = {
                 controller,
                 demand() {
                     readers += 1;
+                    if (readers === 1) {
+                        stop();
+                        stop = observe(true);
+                    }
                     retryUnavailable();
                     load();
-                    return () => { readers -= 1; };
+                    return () => {
+                        readers -= 1;
+                        if (readers !== 0 || !lifetime.isCurrent()) return;
+                        stop();
+                        stop = observe(false);
+                        // The Home can miss changes without an active reader.
+                        dirty = true;
+                    };
                 },
                 async settle() {
                     retryUnavailable();

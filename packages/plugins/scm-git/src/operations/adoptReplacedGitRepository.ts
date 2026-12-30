@@ -63,6 +63,29 @@ async function keepCommitReachable(input: Readonly<{
     await runGitOrThrow(input.cwd, ['update-ref', `refs/heads/${input.branchPrefix}-${input.revision.slice(0, 7)}`, input.revision]);
 }
 
+/** What was staged leaves with the kept index and may differ from both HEAD and the set-aside file. */
+async function keepStagedFilesReachable(cwd: string, headRevision: string | null, copiedHead: string): Promise<void> {
+    if ((await runGit(cwd, ['diff', '--cached', '--quiet', '--no-ext-diff', '--ignore-submodules=none'])).success) return;
+    // An unfinished merge is kept as it stands: what was resolved, and the files that still hold conflict markers.
+    const unmerged = new Map((await runGitOrThrow(cwd, ['ls-files', '--unmerged', '-z'])).split('\0').filter(Boolean)
+        .map(record => [record.slice(record.indexOf('\t') + 1), record.startsWith('160000 ')] as const));
+    const paths = [...unmerged.keys()];
+    for (let index = 0; index < paths.length; index += REMOVAL_BATCH_SIZE) {
+        const batch = paths.slice(index, index + REMOVAL_BATCH_SIZE);
+        // A submodule has no file content here: this side's pointer stays, the merged commit holds the other.
+        const submodules = batch.filter(path => unmerged.get(path));
+        const contents = batch.filter(path => !unmerged.get(path));
+        if (submodules.length > 0) await runGitOrThrow(cwd, ['--literal-pathspecs', 'reset', '--quiet', '--', ...submodules]);
+        if (contents.length > 0) await runGitOrThrow(cwd, ['update-index', '--add', '--remove', '--', ...contents]);
+    }
+    const mergedRevision = await readGitValue(cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD^{commit}']);
+    const parents = [headRevision, mergedRevision].flatMap(revision => revision ? ['-p', revision] : []);
+    const tree = (await runGitOrThrow(cwd, ['write-tree'])).trim();
+    const revision = (await runGitOrThrow(cwd, ['-c', 'user.name=Happier', '-c', 'user.email=checkpoint@happier.dev',
+        'commit-tree', tree, ...parents, '-m', 'Staged files before a copy replaced this folder'])).trim();
+    await keepCommitReachable({ cwd, revision, copiedHead, movedRef: null, branchPrefix: 'before-copy' });
+}
+
 async function moveKeptRepositoryToCopiedHead(input: Readonly<{
     targetPath: string;
     previousTargetPath: string;
@@ -75,6 +98,7 @@ async function moveKeptRepositoryToCopiedHead(input: Readonly<{
         await runGitOrThrow(cwd, ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--quiet', input.targetPath, 'HEAD']);
     }
 
+    if (copiedHead) await keepStagedFilesReachable(cwd, input.previousIdentity.headRevision, copiedHead);
     if (input.previousIdentity.headRevision && !input.previousIdentity.branchName) {
         await keepCommitReachable({ cwd, revision: input.previousIdentity.headRevision, copiedHead, movedRef: null, branchPrefix: 'before-copy' });
     }
@@ -158,8 +182,8 @@ export async function adoptReplacedGitRepository(input: Readonly<{ targetPath: s
         await files.rm(targetGitPath, { recursive: true, force: true });
         await files.rename(previousGitPath, targetGitPath);
         if (isGitLinkedWorktreeIdentity(previousIdentity)) {
-            // Git may have noted the set-aside folder as this checkout's place while it was asked there.
-            await repairGitWorktreeAdminReference({ identity: { ...previousIdentity, registeredWorktreePath: '' }, targetPath: input.targetPath });
+            // The kept link normally still names its original destination.
+            await repairGitWorktreeAdminReference({ identity: previousIdentity, targetPath: input.targetPath });
         }
     }
     await removeUnchangedTrackedFiles(input.previousTargetPath, unchangedPaths);

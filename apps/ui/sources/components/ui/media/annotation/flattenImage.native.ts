@@ -1,11 +1,11 @@
-import { AlphaType, ColorType, ImageFormat, Skia, type SkImage } from '@shopify/react-native-skia';
+import { AlphaType, BlendMode, ColorType, ImageFormat, Skia, type SkImage } from '@shopify/react-native-skia';
 import { stepNumbers, type ImageMarksDocumentV1, type ImageMarkSizeV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
 import { drawMarkGeometry } from './drawMarkSkia.native';
 import { annotationImageDataSource, decodeAnnotationImage } from './decodeAnnotationImage.native';
 import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
-import { clipImageRect } from './imageMarkDisclosure';
+import { clipImageRect, isStepVisibleInCrop } from './imageMarkDisclosure';
 import { loadMarkTypeface, measureMarkText } from './markTextFont.native';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
 import type { ImageAnnotationSource } from './types';
@@ -96,19 +96,27 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
       const burned = blurredRegion(untouched, mark.rect, mark.size, source);
       if (burned) {
         try {
-          canvas.drawImage(burned.image, burned.region.x - crop.x, burned.region.y - crop.y);
+          if (!drawPaint) {
+            drawPaint = Skia.Paint();
+            drawPaint.setBlendMode(BlendMode.Src);
+          }
+          canvas.drawImage(burned.image, burned.region.x - crop.x, burned.region.y - crop.y, drawPaint);
         } finally {
           disposeQuietly(burned.image);
         }
       }
     }
+    disposeQuietly(drawPaint);
+    drawPaint = null;
     // All blur reads are complete; release untouched snapshot before drawing vectors and encoding PNG.
     disposeQuietly(untouched);
     untouched = null;
     canvas.translate(-crop.x, -crop.y);
     const numbers = stepNumbers(document);
     for (const mark of document.marks) {
-      if (mark.kind !== 'blur') drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, numbers[mark.id], measureMarkText, source.height));
+      if (mark.kind === 'blur') continue;
+      if (mark.kind === 'step' && !isStepVisibleInCrop(mark, document.crop ? crop : undefined, source.scale)) continue;
+      drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, numbers[mark.id], measureMarkText, source.height));
     }
     if (options?.opaqueRedaction) {
       drawPaint = Skia.Paint();

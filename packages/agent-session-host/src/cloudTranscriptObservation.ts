@@ -58,6 +58,8 @@ export function createCloudTranscriptObservation(input: Readonly<{
     /** The vendor account this Session reads with. */
     accountKey?: string;
     lifetime: AbortSignal;
+    keepActiveReplyScope?: true;
+    readActiveTurnId?: () => string | null;
     observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>) => void;
 }>) {
     const lock = new AsyncLock();
@@ -70,12 +72,16 @@ export function createCloudTranscriptObservation(input: Readonly<{
     /** Null while only a person's look can go on. */
     let gap: number | null = 0;
     const longerGap = () => Math.min((gap ?? 0) * 2, LONGEST_READING_GAP_MS);
-    const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
+    type Reading = SessionCloudTranscriptObservationResultV1 & { retry?: true };
+    const unavailable: Reading = { status: 'unavailable', code: 'target_unavailable' };
 
-    const read = (demand?: AbortSignal) => lock.inLock(async (): Promise<SessionCloudTranscriptObservationResultV1> => {
+    const read = (demand?: AbortSignal, automatic = false) => lock.inLock(async (): Promise<Reading> => {
         const signal = demand ? AbortSignal.any([demand, input.lifetime]) : input.lifetime;
         if (signal.aborted) return unavailable;
-        if (pace.heldUntilMs > Date.now()) return { status: 'unavailable', code: pace.heldCode };
+        const heldForSignIn = pace.heldCode === 'credential_unavailable' || pace.heldCode === 'provider_endpoint_auth_required';
+        if (pace.heldUntilMs > Date.now() && (automatic || !heldForSignIn)) {
+            return { status: 'unavailable', code: pace.heldCode, retry: true };
+        }
         try {
             if (retainedTurn === undefined && input.readTurns) {
                 const turns = await input.readTurns(signal);
@@ -88,11 +94,16 @@ export function createCloudTranscriptObservation(input: Readonly<{
             const result = await input.readCloudTranscript({ after: cursor, signal, ...(retainedTurn ? { retainedTurn } : {}) });
             if (signal.aborted) return unavailable;
             if (result.status !== 'replay') {
-                if (result.retryAfterMs !== undefined) {
-                    pace.heldUntilMs = Math.max(pace.heldUntilMs, Date.now() + (result.retryAfterMs ?? longerGap()));
-                    pace.heldCode = result.diagnostic.code;
+                // A zero advisory keeps the follower's own gap without pausing all readers of the account.
+                if (result.retryAfterMs !== undefined && result.retryAfterMs !== 0) {
+                    const until = Date.now() + (result.retryAfterMs ?? longerGap());
+                    if (until >= pace.heldUntilMs) {
+                        pace.heldUntilMs = until;
+                        pace.heldCode = result.diagnostic.code;
+                    }
                 }
-                return { status: result.status, code: result.diagnostic.code };
+                return { status: result.status, code: result.diagnostic.code,
+                    ...(result.retryAfterMs === undefined ? {} : { retry: true as const }) };
             }
             if (result.events.length > 0 && !hasBaseline && input.loadCommittedLocalIds) {
                 const baseline = await input.loadCommittedLocalIds({ signal });
@@ -103,9 +114,10 @@ export function createCloudTranscriptObservation(input: Readonly<{
                 hasBaseline = true;
             }
             for (const event of result.events) {
-                // Replay may use stable native IDs, but it never stamps a host Turn.
-                const { turnId: _turnId, ...historical } = event;
-                if (!await input.projectReplayEvent(historical, signal)) return unavailable;
+                const { turnId, ...historical } = event;
+                const exactReply = input.keepActiveReplyScope && turnId !== undefined && turnId === input.readActiveTurnId?.()
+                    && event.kind === 'transcript-message-committed' && event.role === 'assistant';
+                if (!await input.projectReplayEvent(exactReply ? event : historical, signal)) return unavailable;
             }
             if (signal.aborted) return unavailable;
             if (result.terminalTurn) input.observeTerminalTurn(result.terminalTurn);
@@ -120,7 +132,8 @@ export function createCloudTranscriptObservation(input: Readonly<{
     return {
         async observe(demand?: AbortSignal): Promise<SessionCloudTranscriptObservationResultV1> {
             try {
-                return await read(demand);
+                const { retry: _retry, ...result } = await read(demand);
+                return result;
             } finally {
                 looked?.();
             }
@@ -144,12 +157,12 @@ export function createCloudTranscriptObservation(input: Readonly<{
                 }
                 if (signal.aborted) return;
                 const known = committed.size;
-                const result = await read(signal).catch(error => {
+                const result = await read(signal, true).catch(error => {
                     reportFailure(error);
                     return unavailable;
                 });
-                // Without a usable sign-in only a person can go on: their next look reads again.
-                gap = result.status === 'unavailable' && result.code === 'credential_unavailable' ? null
+                // A missing local credential needs a person's action. A vendor refusal can recover at the next read.
+                gap = result.status === 'unavailable' && result.code === 'credential_unavailable' && !result.retry ? null
                     : committed.size === known ? longerGap() : intervalMs;
             }
         },
@@ -159,6 +172,7 @@ export function createCloudTranscriptObservation(input: Readonly<{
 export type CloudTranscriptProjection = Readonly<{
     session: RuntimeTranscriptProjectionSession;
     provider: string;
+    onReplyCommitted?: (turnId: string, sequence: number) => void;
     readTurns?: (signal: AbortSignal) => Promise<CloudRecoveryTurnProjection | null>;
     loadCommittedLocalIds?: (options: Readonly<{ signal: AbortSignal }>) => Promise<CommittedTranscriptLocalIdBaseline>;
 }>;
@@ -167,12 +181,17 @@ export function prepareCloudTranscriptProjection(input: CloudTranscriptProjectio
     Omit<Parameters<typeof createCloudTranscriptObservation>[0], 'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'> {
     useSessionScopedRuntimeToolIds(input.session);
     return {
+        ...(input.onReplyCommitted ? { keepActiveReplyScope: true as const } : {}),
         committedLocalIds: getSessionCommittedTranscriptLocalIds(input.session),
         projectReplayEvent: async (event, signal) => {
             const projection = await projectRuntimeTranscriptEvent({
                 session: input.session, provider: input.provider, event,
                 replayCloudTranscript: true, admission: { signal, requireDelivery: true },
             });
+            if (event.kind === 'transcript-message-committed' && event.turnId
+                && projection.projected && projection.finalAssistantMessageSeq !== undefined) {
+                input.onReplyCommitted?.(event.turnId, projection.finalAssistantMessageSeq);
+            }
             return projection.projected;
         },
         readTurns: input.readTurns,

@@ -6,6 +6,7 @@ import {
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceBrowserWork } from '@/components/voice/presence/useVoiceBrowserWork';
+import { useVoiceVisualFeature } from '@/components/voice/presence/useVoiceVisualFeature';
 import { useVoiceWaitingRequests } from '@/components/voice/presence/useVoiceWaitingRequests';
 import { resolveVoiceBrowserWorkAnnouncement } from '@/components/voice/presence/VoiceBrowserWorkCard';
 import { resolveVoiceListeningNotice } from '@/components/voice/presence/resolveVoicePresenceCaption';
@@ -16,9 +17,9 @@ import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegi
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
-import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
-import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
 
@@ -30,21 +31,9 @@ export const VOICE_ANNOUNCER_TEST_ID = 'voice-announcer';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 const noSubscription = () => () => {};
-type RunWatch = Extract<VoiceVisualFeatureRegistration, { available: true }>['runWatch'];
-
 /** What the screen has to announce: a result that Voice says aloud itself has no text here. */
-function useRunWatchAnnouncement(attemptId: string | null) {
-    const [mounted, setMounted] = React.useState<{ attemptId: string; watch: RunWatch } | null>(null);
-    React.useEffect(() => {
-        if (!attemptId) return;
-        let listening = true;
-        void getRegisteredVoiceVisualFeature(attemptId)?.then(feature => {
-            if (listening && feature?.available) setMounted({ attemptId, watch: feature.runWatch });
-        });
-        return () => { listening = false; };
-    }, [attemptId]);
-
-    const watch = mounted?.attemptId === attemptId ? mounted.watch : null;
+function useRunWatchAnnouncement(accountScope: ServerAccountScope | null) {
+    const watch = useVoiceVisualFeature(accountScope)?.runWatch;
     const read = () => watch?.read() ?? null;
     const state = React.useSyncExternalStore(watch?.subscribe ?? noSubscription, read, read);
     return { status: state?.status, text: watch?.readSpoken() ? null : resolveVoiceRunWatchMessage(state) };
@@ -105,7 +94,7 @@ function claimAnnouncement(scopedKey: string): boolean {
     );
 }
 
-type VoiceAnnouncement = Readonly<{ key: string; text: string }>;
+type VoiceAnnouncement = Readonly<{ delivery: number; text: string }>;
 export type VoiceStateAnnouncement = Readonly<{
     /** Stable channel identity; for example microphone or recovery. */
     id: string;
@@ -172,7 +161,6 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
             lastStateKeysRef.current.get(item.id) !== item.transitionKey
         ));
 
-        const keys: string[] = [];
         const texts: string[] = [];
 
         if (!wasInitialized || scopeChanged) {
@@ -206,13 +194,11 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
          * forever.
          */
         if (statusChanged && props.statusAnnouncement) {
-            keys.push(props.statusTransitionKey);
             texts.push(props.statusAnnouncement);
         }
         for (const item of changedStateAnnouncements) {
             lastStateKeysRef.current.set(item.id, item.transitionKey);
             if (!item.text) continue;
-            keys.push(item.transitionKey);
             texts.push(item.text);
         }
         const transcriptJustAnnounced = transcriptAnnounced && !transcriptAnnouncedRef.current;
@@ -227,14 +213,13 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
             const scopedKey = scopedAnnouncementKey(props.announcementScopeKey, key);
             if (!rememberAnnouncement(observedAnnouncements.current, scopedKey)) continue;
             if (!claimAnnouncement(scopedKey)) continue;
-            keys.push(scopedKey);
             texts.push(entry.text);
         }
         if (texts.length > 0) {
             const text = texts.reduce((joined, next) => joined
                 ? `${joined}${/[.!?…。！？]$/u.test(joined) ? ' ' : '. '}${next.trim()}`
                 : next.trim(), '');
-            setAnnouncement({ key: keys.join('|'), text });
+            setAnnouncement(previous => ({ delivery: (previous?.delivery ?? 0) + 1, text }));
         }
     }, [
         props.announcementScopeKey,
@@ -248,7 +233,7 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
     return (
         <PoliteAccessibilityStatus
             announcement={announcement?.text ?? ''}
-            transitionKey={announcement?.key ?? 'voice-announcer:idle'}
+            transitionKey={`voice-announcer:${announcement?.delivery ?? 0}`}
             statusTestID={VOICE_ANNOUNCER_TEST_ID}
         />
     );
@@ -322,7 +307,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         control.sessionId ?? '',
     ].join('|'), [accountScope, control.sessionId]);
 
-    const { status: watchStatus, text: watchMessage } = useRunWatchAnnouncement(getGlobalVoiceVisualAttemptId(accountScope));
+    const { status: watchStatus, text: watchMessage } = useRunWatchAnnouncement(accountScope);
     const browserWork = resolveVoiceBrowserWorkAnnouncement(useVoiceBrowserWork(accountScope)?.state ?? null);
     const waitingRequest = useVoiceWaitingRequests(accountScope).at(-1);
     const leaseWarningMinutes = snap.hostedLeaseWarningMinutes;

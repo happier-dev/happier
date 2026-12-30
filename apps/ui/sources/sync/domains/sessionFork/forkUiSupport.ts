@@ -13,8 +13,8 @@ import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export type SessionForkSupportSource =
-  | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>
-  | (Pick<SessionListRenderableSession, 'metadata'> & Readonly<{ serverId?: string | null }>);
+  | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId' | 'encryptionMode'>
+  | (Pick<SessionListRenderableSession, 'metadata' | 'encryptionMode'> & Readonly<{ serverId?: string | null }>);
 
 export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableReason, 'workspace' | 'child_route_changed'> | 'goes_on_from_recap' | 'imported_history';
 
@@ -136,11 +136,13 @@ export function canForkConversation(params: {
   session: SessionForkSupportSource | null | undefined;
   replayEnabled: boolean | null | undefined;
   agentSwitchingEnabled: boolean;
+  byRecap?: boolean;
   currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }): boolean {
   return offersAnySessionForkRoute(resolveSessionForkStrategyAvailability({
     session: params.session,
     forkPoint: { type: 'latest' },
+    byRecap: params.byRecap,
     replayEnabled: params.replayEnabled,
     agentSwitchingEnabled: params.agentSwitchingEnabled,
     currentAgentCapabilities: params.currentAgentCapabilities,
@@ -155,6 +157,7 @@ export function canForkFromMessage(params: {
   firstUserSequence?: number;
   replayEnabled: boolean | null | undefined;
   agentSwitchingEnabled: boolean;
+  byRecap?: boolean;
   currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }): boolean {
   const messageSeq = params.messageSeq;
@@ -165,6 +168,7 @@ export function canForkFromMessage(params: {
     sourceMessageRole: params.sourceMessageRole,
     sourceMessageLocalId: params.sourceMessageLocalId,
     firstUserSequence: params.firstUserSequence,
+    byRecap: params.byRecap,
     replayEnabled: params.replayEnabled,
     agentSwitchingEnabled: params.agentSwitchingEnabled,
     currentAgentCapabilities: params.currentAgentCapabilities,

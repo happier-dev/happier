@@ -12,21 +12,33 @@ export type CodeModeToolReferences = Readonly<{
 
 /**
  * Strips single-line (`// ...`) and block (`/* ... *\/`) comments while keeping
- * string and template literals intact so commented-out tool calls are ignored.
+ * literal arguments in text and masking them in codeOnly to locate call starts.
  */
-function stripJsComments(source: string): string {
-  let out = '';
+function scanJsToolReferences(source: string): { text: string; codeOnly: string } {
+  let text = '';
+  let codeOnly = '';
   let i = 0;
   let quote: '"' | "'" | '`' | null = null;
+  const substitutionDepths: number[] = [];
 
   while (i < source.length) {
     const ch = source[i]!;
     const next = source[i + 1];
 
     if (quote !== null) {
-      out += ch;
+      text += ch;
+      codeOnly += ' ';
       if (ch === '\\' && i + 1 < source.length) {
-        out += source[i + 1]!;
+        text += source[i + 1]!;
+        codeOnly += ' ';
+        i += 2;
+        continue;
+      }
+      if (quote === '`' && ch === '$' && next === '{') {
+        substitutionDepths.push(1);
+        quote = null;
+        text += next;
+        codeOnly += '{';
         i += 2;
         continue;
       }
@@ -39,7 +51,8 @@ function stripJsComments(source: string): string {
 
     if (ch === '"' || ch === "'" || ch === '`') {
       quote = ch;
-      out += ch;
+      text += ch;
+      codeOnly += ' ';
       i += 1;
       continue;
     }
@@ -53,22 +66,40 @@ function stripJsComments(source: string): string {
     if (ch === '/' && next === '*') {
       i += 2;
       while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
-        if (source[i] === '\n') out += '\n';
+        if (source[i] === '\n') {
+          text += '\n';
+          codeOnly += '\n';
+        }
         i += 1;
       }
       i += 2;
-      out += ' ';
+      text += ' ';
+      codeOnly += ' ';
       continue;
     }
 
-    out += ch;
+    if (substitutionDepths.length > 0) {
+      const current = substitutionDepths.length - 1;
+      if (ch === '{') substitutionDepths[current] = substitutionDepths[current]! + 1;
+      if (ch === '}') {
+        const remaining = substitutionDepths[current]! - 1;
+        if (remaining === 0) {
+          substitutionDepths.pop();
+          quote = '`';
+        } else {
+          substitutionDepths[current] = remaining;
+        }
+      }
+    }
+    text += ch;
+    codeOnly += ch;
     i += 1;
   }
 
-  return out;
+  return { text, codeOnly };
 }
 
-const SEGMENT_RE = /(?:\.([A-Za-z_$][\w$-]*)|\[\s*['"]([^'"]+)['"]\s*\])/y;
+const SEGMENT_RE = /(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$-]*)|(?:\?\.\s*)?\[\s*(['"])([^'"]+)\2\s*\])/y;
 
 function readPropertyChain(source: string, startIndex: number): readonly string[] {
   const segments: string[] = [];
@@ -78,11 +109,38 @@ function readPropertyChain(source: string, startIndex: number): readonly string[
     SEGMENT_RE.lastIndex = cursor;
     const match = SEGMENT_RE.exec(source);
     if (!match) break;
-    const segment = match[1] ?? match[2];
+    const segment = match[1] ?? match[3];
     if (segment) segments.push(segment);
     cursor = SEGMENT_RE.lastIndex;
   }
   return segments;
+}
+
+function readCallSelectors(text: string, codeOnly: string, start: number) {
+  const selector = /\s*(?:(source|tool)|(['"])(source|tool)\2)\s*:\s*/y;
+  const literal = /(['"])([^'"\\]+)\1\s*(?=[,}])/y;
+  const values: { source?: string; tool?: string } = {};
+  let propertyStart = start;
+  let depth = 0;
+  for (let cursor = start; cursor < codeOnly.length; cursor += 1) {
+    const char = codeOnly[cursor];
+    if (depth === 0 && (char === ',' || char === '}')) {
+      selector.lastIndex = propertyStart;
+      const match = selector.exec(text);
+      if (match) {
+        literal.lastIndex = selector.lastIndex;
+        const key = (match[1] ?? match[3]) === 'source' ? 'source' : 'tool';
+        values[key] = literal.exec(text)?.[2];
+      }
+      if (char === '}') return values;
+      propertyStart = cursor + 1;
+    } else if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth -= 1;
+    }
+  }
+  return {};
 }
 
 /**
@@ -93,7 +151,7 @@ function readPropertyChain(source: string, startIndex: number): readonly string[
  * enforcement allowlist or frozen-tool gate.
  */
 export function extractCodeModeToolReferences(code: string): CodeModeToolReferences {
-  const stripped = stripJsComments(code);
+  const { text, codeOnly } = scanJsToolReferences(code);
   const happierActions: string[] = [];
   const happierSeen = new Set<string>();
   const mcpTools: CodeModeMcpToolReference[] = [];
@@ -116,30 +174,26 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
     mcpTools.push({ server: s, tool: t, qualified });
   };
 
-  const happierRootRe = /\bhappier(?=\s*(?:\.|\[))/g;
-  for (const match of stripped.matchAll(happierRootRe)) {
-    const chain = readPropertyChain(stripped, match.index! + match[0].length);
+  const happierRootRe = /\bhappier(?=\s*(?:\?\.|\.|\[))/g;
+  for (const match of codeOnly.matchAll(happierRootRe)) {
+    const chain = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length > 0) {
       addHappier(chain.join('.'));
     }
   }
 
-  const mcpRootRe = /\bmcp(?=\s*(?:\.|\[))/g;
-  for (const match of stripped.matchAll(mcpRootRe)) {
-    const chain = readPropertyChain(stripped, match.index! + match[0].length);
+  const mcpRootRe = /\bmcp(?=\s*(?:\?\.|\.|\[))/g;
+  for (const match of codeOnly.matchAll(mcpRootRe)) {
+    const chain = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length >= 2) {
       addMcp(chain[0]!, chain[1]!);
     }
   }
 
-  const toolsCallRe = /\btools\s*\.\s*call\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
-  for (const match of stripped.matchAll(toolsCallRe)) {
-    const body = match[1] ?? '';
-    const sourceMatch = /\bsource\s*:\s*['"]([^'"]+)['"]/.exec(body);
-    const toolMatch = /\btool\s*:\s*['"]([^'"]+)['"]/.exec(body);
-    if (!sourceMatch || !toolMatch) continue;
-    const source = sourceMatch[1]!;
-    const tool = toolMatch[1]!;
+  const toolsCallStart = /\btools\s*\.\s*call\s*\(\s*\{/g;
+  for (const match of codeOnly.matchAll(toolsCallStart)) {
+    const { source, tool } = readCallSelectors(text, codeOnly, match.index! + match[0].length);
+    if (!source || !tool) continue;
     if (source === 'happier') {
       addHappier(tool);
     } else {

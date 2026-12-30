@@ -39,10 +39,12 @@ export type CreateSimulatorDeviceOperationsOptions = Readonly<{
 }>;
 
 function failed(step: string, result: SimulatorOperationProcessResult): SimulatorDeviceOperationResult {
+    const diagnostic = result.stderr || result.cause;
+    const nativeErrorText = diagnostic ? projectPluginFailureMessage(diagnostic) : undefined;
     return { ok: false, step,
         errorCode: result.aborted ? 'operation_cancelled' : result.errorCode ?? 'simulator_tool_failed',
         ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}),
-        ...(result.stderr || result.cause ? { cause: result.stderr || result.cause } : {}),
+        ...(nativeErrorText ? { nativeErrorText } : {}),
     };
 }
 
@@ -137,6 +139,9 @@ export function createSimulatorDeviceOperations(options: CreateSimulatorDeviceOp
                     if (!avdName) return { ok: false, errorCode: 'android_emulator_identity_invalid', step: 'power_off.identity' };
                     const poweredOff = await run({ command, args: ['-s', input.deviceId, 'emu', 'kill'], signal });
                     if (poweredOff.exitCode !== 0) return failed('power_off', poweredOff);
+                    // `emu kill` answers while the emulator is still shutting down, and its AVD can't boot again yet.
+                    const gone = await run({ command, args: ['-s', input.deviceId, 'wait-for-disconnect'], signal });
+                    if (gone.exitCode !== 0) return failed('power_off', gone);
                     return { ok: true, device: lifecycleResource('android', `avd:${avdName}`, 'stopped', avdName) };
                 }
                 let shell: readonly string[] | undefined;

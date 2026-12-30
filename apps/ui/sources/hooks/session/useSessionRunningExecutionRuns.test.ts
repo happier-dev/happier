@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 
+import { deriveAgentActivityEntries } from '@/sync/domains/session/agentActivity/deriveAgentActivityEntries';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -71,13 +73,23 @@ describe('useSessionRunningExecutionRuns', () => {
             .toEqual(errorCode === 'server_error' ? null : []);
     });
 
-    it('does not take a computer that could not be asked for an answer', async () => {
+    it('retires a published helper when the Run list answers empty after being unreachable', async () => {
         rpc.mockResolvedValueOnce({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' }).mockResolvedValueOnce({ runs: [] });
-        const hook = await renderHook(() => useSessionRunListAnswered({ serverId: 'server-a', sessionId: 's1', enabled: true }));
-        expect(hook.getCurrent()).toBe(false);
+        const headline: SessionAgentActivityHeadlineV1 = {
+            v: 1, backendId: 'claude', updatedAt: 2_000,
+            activeEntries: [{
+                entryId: 'subagent:run_1:helper', kind: 'subagent', status: 'running',
+                runId: 'run_1', title: 'Helper', updatedAt: 2_000,
+            }],
+        };
+        const hook = await renderHook(() => {
+            const runListAnswered = useSessionRunListAnswered({ serverId: 'server-a', sessionId: 's1', enabled: true });
+            return deriveAgentActivityEntries({ headline, local: [], runListAnswered }).entries[0];
+        });
+        expect(hook.getCurrent()).toMatchObject({ status: 'running' });
         notifyExecutionRunActivityReconnect('server-a');
         await flushHookEffects();
-        expect(hook.getCurrent()).toBe(true);
+        expect(hook.getCurrent()).toMatchObject({ status: 'unknown', isActive: false });
     });
 
     it('updates running and terminal rosters on activity without timer reads', async () => {

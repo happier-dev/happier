@@ -15,6 +15,7 @@ afterAll(async () => { await harness.close(); });
 
 it('issues one Account-bound reset token to an owner, stores only its hash, and audits without plaintext', async () => {
     harness.resetEnv();
+    process.env.HANDY_MASTER_SECRET = 'reset-token-test-secret';
     process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
     const owner = await db.account.create({ data: { publicKey: `reset-owner-${randomUUID()}`, homeRole: 'owner' } });
     const member = await db.account.create({ data: { publicKey: `reset-member-${randomUUID()}`, homeRole: 'member' } });
@@ -28,8 +29,12 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         registerAccountPlanRoute(app);
     }, async app => {
         const payload = { accountId: target.id, meter: 'hosted_ingress_events', amount: 120, reason: 'One-time reset' };
-        const issue = (actorId: string) => app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
-            headers: { 'x-test-user-id': actorId }, payload });
+        const issue = (actorId: string, key = 'initial-gift') => app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
+            headers: { 'x-test-user-id': actorId }, payload: { ...payload, key } });
+        const empty = await app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
+            headers: { 'x-test-user-id': owner.id } });
+        expect(empty.statusCode).toBe(400);
+        expect(empty.json()).toEqual({ error: 'invalid_home_input' });
         const denied = await issue(member.id);
         expect(denied.statusCode).toBe(403);
         expect(denied.json()).toEqual({ error: 'home_governance_forbidden' });
@@ -43,6 +48,11 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         expect(body.claimExpiresAt).toBeGreaterThanOrEqual(before + 90 * 86_400_000);
         expect(body.claimExpiresAt).toBeLessThanOrEqual(after + 90 * 86_400_000);
         const issuedChange = await readPlanChange(target.id);
+        const replay = await issue(owner.id);
+        expect(replay.statusCode).toBe(200);
+        expect(replay.json()).toEqual(body);
+        expect(await db.usageGrant.count({ where: { accountId: target.id } })).toBe(1);
+        expect(await readPlanChange(target.id)).toEqual(issuedChange);
         expect(issuedChange).not.toBeNull();
         const grant = await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } });
         expect(grant).toMatchObject({ accountId: target.id, ownerId: target.id, ownerKind: 'account',
@@ -57,7 +67,7 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         const team = await db.team.create({ data: { name: 'Paid Team', paidSeats: 2 } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id, role: 'member' } });
         const redeem = (accountId: string) => app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
-            headers: { 'x-test-user-id': accountId }, payload: { token: body.token } });
+            headers: { 'x-test-user-id': accountId }, payload: { grantId: body.grantId } });
         expect((await redeem(unrelated.id)).statusCode).toBe(404);
         const person = await app.inject({ method: 'POST', url: '/v1/home/billing/people/get',
             headers: { 'x-test-user-id': owner.id }, payload: { accountId: target.id } });
@@ -77,8 +87,23 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         expect(receipt.statusCode).toBe(200);
         const redeemedChange = await readPlanChange(target.id);
         expect(redeemedChange?.cursor).toBeGreaterThan(issuedChange?.cursor ?? 0);
+
+        const redeemed = await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId },
+            select: { redeemedAt: true } });
+        const issueAfterRedemption = await issue(owner.id);
+        expect(issueAfterRedemption.statusCode).toBe(200);
+        expect(issueAfterRedemption.json()).toEqual({
+            grantId: body.grantId, status: 'redeemed', redeemedAt: redeemed.redeemedAt?.getTime(),
+        });
+        expect(await db.usageGrant.count({ where: { accountId: target.id } })).toBe(1);
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'billing.reset.token.issue', targetId: target.id } })).toBe(1);
+        expect(await readPlanChange(target.id)).toEqual(redeemedChange);
         await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id, role: 'member' } });
-        expect((await redeem(target.id)).json()).toEqual(receipt.json());
+        const { quota, ...settled } = receipt.json();
+        expect(quota.meters).toContainEqual(expect.objectContaining({ metric: 'hosted_ingress_events', granted: 120 }));
+        const { quota: currentQuota, ...replayed } = (await redeem(target.id)).json();
+        expect(replayed).toEqual(settled);
+        expect(currentQuota.meters).toContainEqual(expect.objectContaining({ metric: 'hosted_ingress_events', ownerKind: 'team' }));
         expect(await readPlanChange(target.id)).toEqual(redeemedChange);
         expect(await readPlanChange(unrelated.id)).toBeNull();
         expect(await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } })).toMatchObject({
@@ -86,11 +111,12 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         });
         const withoutNote = await app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
             headers: { 'x-test-user-id': owner.id },
-            payload: { accountId: target.id, meter: 'voice_seconds', amount: 60 },
+            payload: { accountId: target.id, meter: 'voice_seconds', amount: 60, key: 'another-gift' },
         });
         expect(withoutNote.statusCode).toBe(200);
         expect(await db.homeAdministrationEvent.count({ where: { action: 'billing.reset.token.issue', targetId: target.id } })).toBe(2);
         const voiceGrantId = withoutNote.json().grantId;
+        expect(voiceGrantId).not.toBe(body.grantId);
         const personalVoice = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1',
             headers: { 'x-test-user-id': target.id } });
         expect(personalVoice.json().quota.resets).toMatchObject([{ grantId: voiceGrantId, meter: 'voice_seconds' }]);

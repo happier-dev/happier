@@ -324,12 +324,12 @@ describe('Voice surface model and target state scoped subscriptions (mounted Rea
             },
         }));
 
-        const { useVoiceSurfaceTargetState } = await import('./useVoiceSurfaceTargetState');
+        const { useVoiceSurfaceTargetState, useVoiceSurfaceTargetLabel } = await import('./useVoiceSurfaceTargetState');
         const delivery = observeStorageSubscriptionDeliveries();
-        const observed: { current: ReturnType<typeof useVoiceSurfaceTargetState> | null } = { current: null };
+        const observed: { current: (ReturnType<typeof useVoiceSurfaceTargetState> & { targetLabel: string | null }) | null } = { current: null };
         let commits = 0;
         function Probe(props: Readonly<{ address: { serverId: string; sessionId: string } }>) {
-            observed.current = useVoiceSurfaceTargetState({
+            const state = useVoiceSurfaceTargetState({
                 pathname: '/',
                 providerId: 'local_direct',
                 sessionAddress: props.address,
@@ -338,6 +338,7 @@ describe('Voice surface model and target state scoped subscriptions (mounted Rea
                 variant: 'session',
                 voice,
             });
+            observed.current = { ...state, targetLabel: useVoiceSurfaceTargetLabel(state.startSessionAddress) };
             return null;
         }
         const screen = await renderScreen(

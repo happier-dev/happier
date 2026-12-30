@@ -53,7 +53,8 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
     };
 
     // Later refreshes run from watcher callbacks; keep them on the watch's source.
-    void runWithWorkspaceSource(source, () => runWithScmBackendRegistryLease(options.registry, async registry => {
+    void runWithScmCommandOperation(lifetimeController.signal, () => runWithWorkspaceSource(source,
+        () => runWithScmBackendRegistryLease(options.registry, async registry => {
         const requestedDirectory = await source.realpath(options.directory);
         if (!active) return;
         const outcome = await resolveScmSelectionOutcome({ cwd: requestedDirectory, workingDirectory: requestedDirectory, registry });
@@ -204,6 +205,6 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
         await replaceTree();
         if (active) options.onReady?.();
         await lifetime;
-    }, { includeHostingProviders: false })).catch(unavailable);
+    }, { includeHostingProviders: false }))).catch(unavailable);
     return dispose;
 }

@@ -24,6 +24,7 @@ import type {
   ProviderContributionRegistryView,
   ProviderEndpointDnsEvidence,
 } from '@/providers/registry';
+import type { collectProviderConnectionsDnsEvidence } from '@/providers/registry/dnsEvidence';
 import type { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ProviderOperationLifetime } from '@/providers/operationLifetime';
@@ -161,7 +162,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
       preparedSavedSecret?: ProviderConnectionCreateInput['preparedSavedSecret'];
       selectedSavedSecretId?: string | null;
     }>,
-  ): Promise<ProviderSettingsV1 | void>;
+  ): Promise<ProviderSettingsV1>;
   collectDnsEvidence(input: Readonly<{
     providerSettings: ProviderSettingsV1;
     connectionId: string;
@@ -176,6 +177,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
     machineId: string;
     registry: ProviderContributionRegistryView;
     lifetime: ProviderOperationLifetime;
+    onConnectionResolved: NonNullable<Parameters<typeof collectProviderConnectionsDnsEvidence>[0]['onConnectionResolved']>;
   }>): Promise<ReadonlyMap<string, ProviderEndpointDnsEvidence>>;
   resolveConnection(input: Readonly<{
     providerSettings: ProviderSettingsV1;

@@ -4,7 +4,7 @@ import { useGlobalSearchParams, useLocalSearchParams, usePathname, useRouter } f
 import { resolveHref } from 'expo-router/build/link/href';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceFocusedRoute, useWorkspaceFocusedRouteSelector, useWorkspaceRouterOperations, type WorkspaceFocusedRoute, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
+import { useHasWorkspaceRouteParams, useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceRouteParamsSelector, useWorkspaceRouterOperations, type WorkspaceNavigationContextValue, type WorkspaceRouteParams } from './WorkspaceNavigationContext';
 import { sameDestinationRef } from './workspaceState';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import { qualifyPaneScopeId } from '@/components/appShell/panes/paneScopeIdentity';
@@ -37,7 +37,8 @@ export type DestinationScreenOptions = NativeStackNavigationOptions & Readonly<{
 
 const EMPTY_SCREEN_OPTIONS: DestinationScreenOptions = {};
 
-type DestinationRouter = ReturnType<typeof useRouter> & {
+type DestinationRouter = Omit<ReturnType<typeof useRouter>, 'setParams'> & {
+    setParams: NonNullable<DestinationNavigation['setParams']>;
     redirect: ReturnType<typeof useRouter>['replace'];
     replaceAdmitted: ReturnType<typeof useRouter>['replace'];
     pushRetainingCurrent: ReturnType<typeof useRouter>['push'];
@@ -140,27 +141,32 @@ export function DestinationInstanceHost(props: Readonly<{
         ...(props.navigation ? { navigation: props.navigation } : {}),
         ...(props.stackOwned ? { stackOwned: true as const } : {}),
     }), [focused, isFocused, props.navigation, props.pathname, props.ref, props.stackOwned, props.tabId, props.visible]);
-    const qualify = sessionRoute && !props.ref.params.serverId && props.navigation ? props.navigation.replace : null;
     // A tab switch moves only focus and visibility: they reach readers through the contexts above, so the
     // chrome, the Session scope and the body below keep their elements and do not render.
     const body = React.useMemo(() => {
-        const scoped = sessionId !== null ? (
+        const scope = sessionId !== null ? (
             <React.Suspense fallback={null}>
                 <LazySessionViewerDestinationScope sessionId={sessionId} serverId={sessionServerId}>
                     {props.children}
                 </LazySessionViewerDestinationScope>
             </React.Suspense>
         ) : props.children;
+        // Outside the scope, so an unclear Home starts neither the page nor its Board. It stays once the Home is
+        // known, so the page below it does too.
+        const scoped = sessionId !== null && props.navigation ? (
+            <HostedSessionRouteQualification destination={props.ref} pathname={props.pathname} navigation={props.navigation}>
+                {scope}
+            </HostedSessionRouteQualification>
+        ) : scope;
         const content = props.stackOwned ? scoped : (
             <DestinationNavigationChrome scopeKey={`destination:${props.tabId}`} phone={props.phone === true} navigation={props.navigation} baseOptions={baseOptions}
                 identityKey={props.pathname}>
-                {qualify ? <HostedSessionRouteQualification params={props.ref.params} pathname={props.pathname} replace={qualify} /> : null}
                 {scoped}
             </DestinationNavigationChrome>
         );
         return <DestinationContentRegion>{content}</DestinationContentRegion>;
-    }, [baseOptions, props.children, props.navigation, props.pathname, props.phone, props.ref.params, props.stackOwned, props.tabId,
-        qualify, sessionId, sessionServerId]);
+    }, [baseOptions, props.children, props.navigation, props.pathname, props.phone, props.ref, props.stackOwned,
+        props.tabId, sessionId, sessionServerId]);
     return <DestinationInstanceContext.Provider value={value}>
         <PluginSurfaceFocusEligibilityProvider active={value.focused} presentationActive={value.visible} currentUiContextActive={value.focused}>
             {body}
@@ -364,33 +370,29 @@ export function useDestinationGlobalParams<T extends Record<string, string | str
     const hostedParams = useDestinationInstance(selectDestinationParams, sameValue);
     // A hosted body's own params: the focused route is another tab's fact (see useDestinationPathname).
     if (hostedParams) return hostedParams as T;
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const focused = useWorkspaceFocusedRoute();
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = focused ? null : useGlobalSearchParams();
-    if (focused) return focused.target.params as T;
-    return params as T;
+    return useShellRouteParams(selectAllWorkspaceRouteParams) as T;
 }
+const selectAllWorkspaceRouteParams = (params: WorkspaceRouteParams) => params;
 
-type DestinationRouteParams = Readonly<Record<string, string | string[] | undefined>>;
 /**
  * A selected fact of the params `useDestinationGlobalParams` returns. A hosted body selects its own tab's
- * params; a shell reader selects the focused tab's, rendering only when its selection changes. `select`
+ * params; a shell reader selects the current route's, rendering only when its selection changes. `select`
  * must keep its identity (a module-level function).
  */
-export function useDestinationGlobalParamsSelector<T>(select: (params: DestinationRouteParams) => T): T {
+export function useDestinationGlobalParamsSelector<T>(select: (params: WorkspaceRouteParams) => T): T {
     const hosted = useHasDestinationRoute();
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- a mounted body keeps its route owner.
     if (hosted) return useDestinationParamsSelector(select);
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const focused = useWorkspaceFocusedRouteSelector(React.useCallback((route: WorkspaceFocusedRoute | null) =>
-        route ? select(route.target.params) : NO_FOCUSED_SELECTION, [select]));
-    // Without a focused tab Expo's route is current (no workspace leads it); it moves only on Expo navigation.
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = focused === NO_FOCUSED_SELECTION ? useGlobalSearchParams() : null;
-    return focused === NO_FOCUSED_SELECTION ? select(params!) : focused as T;
+    return useShellRouteParams(select);
 }
-const NO_FOCUSED_SELECTION: unique symbol = Symbol('no focused route');
+
+function useShellRouteParams<T>(select: (params: WorkspaceRouteParams) => T): T {
+    const workspaceOwnsParams = useHasWorkspaceRouteParams();
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- the provider stays mounted across tab focus changes.
+    if (workspaceOwnsParams) return useWorkspaceRouteParamsSelector(select);
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- an Expo reader stays outside the workspace provider.
+    return select(useGlobalSearchParams());
+}
 
 export function useDestinationPathname(): string {
     const hostedPathname = useDestinationInstance(selectDestinationPathname, sameValue);

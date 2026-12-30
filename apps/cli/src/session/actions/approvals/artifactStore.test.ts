@@ -37,12 +37,17 @@ import { createCliActionExecutorHarness } from '../createCliActionExecutorHarnes
 import { createCliApprovalsArtifactStore } from './artifactStore';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { HistoricalPublishApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
 import { ArtifactHttpReadV1Schema, ArtifactHttpHeaderReadV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema,
   ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { sealManagedMachinePresetContentV1, projectManagedMachinePresetForRecipientV1, createManagedMachinePresetAcquireOverrideV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createStablePluginApprovalQueueOwner, type ApprovalActionExecutor } from '@/plugins/runtime/invocation/services/approvalQueue';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
@@ -54,14 +59,22 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { createProductionPluginApprovalQueueOwner } from '@/plugins/runtime/invocation/services/approvalQueueProduction';
+import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
+import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -74,6 +87,14 @@ const HOME_ID = 'srv_artifact_home';
 const ACCOUNT_TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
 
 const fixtureArtifacts = vi.hoisted(() => new Map<string, Record<string, unknown>>());
+
+const approvalSockets = vi.hoisted(() => new Map<string, ApiSessionSocketStub>());
+vi.mock('socket.io-client', () => ({ io: (_url: string, options: { auth: { token: string } }) => {
+  const socket = createApiSessionSocketStub();
+  approvalSockets.set(options.auth.token, socket);
+  return socket;
+} }));
+
 
 /** Opaque HTTP storage for the creation owner's exact-id read/create/rejoin. */
 function createdArtifactResponse(input: Readonly<Record<string, unknown>>, encryptionMode: 'plain' | 'e2ee', ownerAccountId = 'acc_1') {
@@ -99,6 +120,7 @@ vi.mock('axios', async importOriginal => {
   const transport = {
     defaults: {},
     getUri: actual.default.getUri,
+    isAxiosError: actual.default.isAxiosError,
     interceptors: { request: { use: vi.fn() } },
     get: vi.fn(async (url: string, config?: unknown) => {
       // The signed-in Account's own sealing key, served by the Home it writes to.
@@ -145,9 +167,28 @@ vi.mock('@/configuration', () => ({
     activeServerId: 'home',
     activeServerDir: '/tmp/happier-cli-artifact-store-test',
     settingsFile: '/tmp/happier-cli-artifact-store-test/settings.json',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));
+
+function bindApprovalQueue(executor: ApprovalActionExecutor, serverId?: string) {
+  const pluginId = 'acme.approval-reader';
+  return createStablePluginApprovalQueueOwner({ resolveExecutor: async () => ({
+    execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, serverId }),
+  }) }).bind({
+    plugin: { id: pluginId, version: '1.0.0' },
+    contribution: { id: 'read', qualifiedId: `${pluginId}/actions/read` },
+    resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId)
+      .resolveCurrentPluginMaterializationRef,
+    occurrenceId: createPluginRuntimeOccurrenceId(pluginId),
+    sourceCustody: { kind: 'development', registeredRootId: 'approval-reader' },
+    correlationId: 'approval-reader',
+    surface: 'agent',
+    signal: new AbortController().signal,
+    isOccurrenceCurrent: () => true,
+  });
+}
 
 describe('createCliApprovalsArtifactStore', () => {
   it.each(['plain', 'e2ee'] as const)('creates and reads %s approvals with the configured signed Artifact request', async mode => {
@@ -285,7 +326,7 @@ describe('createCliApprovalsArtifactStore', () => {
       material, ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     // Home verification and installed keys are external boundaries. The real
     // receiver chooses its context, executes and seals the typed refusal.
-    const received = await executeExternalAction({ actionId, envelope: wireEnvelope,
+    const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: wireEnvelope,
       principal: { accountId: 'requester', authentication: binding.authentication, authority: 'account_automation' },
       executionAuthorization: authorization, surface: 'cli', currentAccountId: 'company',
       currentMachineId: target.machineId, currentServerId: binding.serverIdentityId,
@@ -595,6 +636,40 @@ describe('createCliApprovalsArtifactStore', () => {
 
     const decryptedBody = decryptWithDataKey(decodeBase64(createPayload.body), dataKey!);
     expect(decryptedBody).toEqual({ body: JSON.stringify(request) });
+    mockGet.mockResolvedValue({ status: 200, data: {
+      ...createPayload, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'e2ee',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...store });
+    await expect(bindApprovalQueue(executor).get(created.artifactId)).resolves.toMatchObject({
+      approvalRequestId: created.artifactId, actionId: request.actionId, input: request.actionArgs, status: request.status,
+    });
+  });
+
+  it('reads retired Publish approval history through the SDK queue', async () => {
+    const credentials = { token: ACCOUNT_TOKEN, encryption: null } as const;
+    const store = createStore(credentials, 'plain');
+    const actionId = RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1;
+    const request = HistoricalPublishApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, summary: 'Publish deployment',
+      actionId, actionArgs: { environmentId: 'environment-1' },
+      createdBy: { surface: 'agent', sessionId: 's1' },
+      executionOriginV1: {
+        v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+        serverId: 'home', sessionId: 's1', actionId, requestId: 'retired-publish',
+      },
+    });
+    const artifactId = 'c0bbdc09-ee6b-4168-aad7-f806b79ec309';
+    fixtureArtifacts.set(artifactId, {
+      id: artifactId, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }),
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...store });
+    await expect(bindApprovalQueue(executor, 'home').get(artifactId)).resolves.toMatchObject({
+      approvalRequestId: artifactId, actionId, input: request.actionArgs, status: 'open',
+    });
   });
 
   it('persists V2 execution provenance at the same approval Artifact owner and binds the header to it', async () => {
@@ -681,6 +756,9 @@ describe('createCliApprovalsArtifactStore', () => {
       expect(JSON.stringify(disclosed)).not.toContain('externalActionInputSignature');
       expect(JSON.stringify(disclosed)).not.toContain('originalActionEnvelope');
     }
+    await expect(bindApprovalQueue(executor, 'server-1').get(capturedCreateBody.id)).resolves.toMatchObject({
+      actionId: request.actionId, input: request.actionArgs, status: request.status,
+    });
     // A public read must never strip or replace the private stored subject.
     await expect(store.approvalsGet({ artifactId: capturedCreateBody.id, serverId: 'server-1' })).resolves.toEqual(request);
     mockGet.mockResolvedValue({ status: 200, data: {
@@ -1104,6 +1182,12 @@ describe('createCliApprovalsArtifactStore', () => {
     expect(JSON.stringify(disclosed)).not.toContain('synthetic-legacy-secret');
     expect(JSON.stringify(disclosed)).not.toContain('synthetic-target-signed-authorization');
     expect(JSON.stringify(disclosed)).not.toContain('externalActionInputSignature');
+    const sdkRequest = await bindApprovalQueue(executor).get(created.artifactId);
+    expect(sdkRequest).toMatchObject({
+      approvalRequestId: created.artifactId, actionId: request.qualifiedActionId, summary: request.summary,
+      input: { value: 'x', credential: '[REDACTED]' }, status: 'open',
+    });
+    expect(JSON.stringify(sdkRequest)).not.toContain('synthetic-legacy-secret');
     const { readWorkflowActionApprovalSettlement } = await import('@/daemon/workflows/actionApproval');
     await expect(readWorkflowActionApprovalSettlement({ runId: 'workflow-run', execution: {
       kind: 'action', actionId: request.qualifiedActionId, actionRequestId: 'workflow-request', localInputId: 'workflow-input', input: {},
@@ -1985,6 +2069,116 @@ describe('createCliApprovalsArtifactStore', () => {
         serverId: 'server-1',
       }),
     ]);
+  });
+
+  it('refreshes an approval watch from Home under the Session requester and disposes it', async () => {
+    const requester = { token: ACCOUNT_TOKEN, encryption: null } as const;
+    const custodian = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-2' })).toString('base64url')}.signature`,
+      encryption: null } as const;
+    const serverHttpBaseUrl = 'http://127.0.0.1:24599';
+    const accountOf = (config?: { headers?: { Authorization?: string } }) =>
+      config?.headers?.Authorization === `Bearer ${requester.token}` ? 'account-1' : 'account-2';
+    const readOwnedArtifact = (id: string, config?: Parameters<typeof accountOf>[0]) => {
+      const row = fixtureArtifacts.get(id);
+      return row?.ownerAccountId === accountOf(config) ? { ...row, id } : null;
+    };
+    const plainMode = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+    mockGet.mockImplementation(async (url: string, config?: { headers?: { Authorization?: string } }) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: plainMode };
+      if (path === '/v1/artifacts') return { status: 200,
+        data: [...fixtureArtifacts.values()].filter(row => row.ownerAccountId === accountOf(config)) };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (path.startsWith('/v1/artifacts/')) {
+        const row = readOwnedArtifact(decodeURIComponent(path.split('/').at(-1)!), config);
+        return row ? { status: 200, data: row } : { status: 404, data: { error: 'artifact_not_found' } };
+      }
+      return emptyAccountSettingsHistoryCaptureResponse(path);
+    });
+    mockPost.mockImplementation(async (url: string, body: Record<string, unknown>, config) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts') return createdArtifactResponse(body, 'plain', accountOf(config));
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => readOwnedArtifact(id, config));
+      if (path.startsWith('/v1/artifacts/')) {
+        const id = decodeURIComponent(path.split('/').at(-1)!);
+        const row = fixtureArtifacts.get(id);
+        if (!row || row.ownerAccountId !== accountOf(config)) return { status: 404, data: { error: 'artifact_not_found' } };
+        fixtureArtifacts.set(id, { ...row, header: body.header, body: body.body, headerVersion: 2, bodyVersion: 2 });
+        return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+      }
+      throw new Error('Unexpected approval fixture POST');
+    });
+
+    const requesterStore = createStore(requester, 'plain');
+    const foreignStore = createStore(custodian, 'plain');
+    const request = ApprovalRequestV1Schema.parse({
+      v: 1, actionId: 'session.list', actionArgs: {}, summary: 'List sessions', status: 'open',
+      createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli', sessionId: 'requester-session' },
+    });
+    const own = await requesterStore.approvalsCreate({ request, serverId: 'home' });
+    const foreign = await foreignStore.approvalsCreate({ request, serverId: 'home' });
+    const pluginId = 'acme.approval-watcher';
+    const abort = new AbortController();
+    const seed: PluginInvocationServicesSeed = {
+      plugin: { id: pluginId, version: '1.0.0' },
+      contribution: { id: 'watch', qualifiedId: `${pluginId}/actions/watch` },
+      resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId)
+        .resolveCurrentPluginMaterializationRef,
+      occurrenceId: createPluginRuntimeOccurrenceId(pluginId),
+      sourceCustody: { kind: 'development', registeredRootId: 'watcher' },
+      correlationId: 'approval-watcher', surface: 'agent', session: { id: 'requester-session' },
+      signal: abort.signal, isOccurrenceCurrent: () => true,
+      admittedRequesterAccountId: 'account-1',
+    };
+    const installedQueue = createProductionPluginApprovalQueueOwner({ readCredentials: async () => custodian });
+    const noCustody = vi.fn();
+    const listener = vi.fn();
+    try {
+      const refusal = await installedQueue.bind(seed).watch(undefined, noCustody).then(
+        unexpectedlyOpened => { unexpectedlyOpened.dispose(); return null; },
+        (error: unknown) => error,
+      );
+      expect.soft(refusal).toMatchObject({ code: 'plugin_interaction_unavailable' });
+      expect.soft(noCustody).not.toHaveBeenCalled();
+      const requesterAccount = createInvocationSavedSecretOperationContextV1({
+        credentials: requester, serverHttpBaseUrl, snapshot: null, isCurrent: async () => true,
+      });
+      const queue = installedQueue.bind({ ...seed, requesterAccount });
+      const watcher = await queue.watch(undefined, listener);
+      expect(listener.mock.lastCall?.[0].items).toMatchObject([{ approvalRequestId: own.artifactId, status: 'open' }]);
+      await vi.waitFor(() => expect(approvalSockets.get(requester.token)?.getHandlers('update')).not.toHaveLength(0));
+      expect(approvalSockets.has(custodian.token)).toBe(false);
+      const socket = approvalSockets.get(requester.token)!;
+      const push = (artifactId: string, cursor: number) => socket.trigger('update', {
+        id: `approval-change-${cursor}`, seq: cursor, createdAt: cursor,
+        body: { t: 'account-change', rows: { v: 1, after: cursor - 1, page: { full: false, nextCursor: cursor,
+          changes: [{ kind: 'artifact', entityId: artifactId, cursor, changedAt: cursor,
+            hint: { artifactKinds: [encodeArtifactKindV1({ kind: 'other', kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn })] } }] } } },
+      });
+
+      // The separate App writes the durable decision. Only Home's feed informs the watcher.
+      const app = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...requesterStore });
+      await expect(app.execute('approval.request.decide', { artifactId: own.artifactId, decision: 'reject' },
+        { surface: 'ui', authority: 'present_user', serverId: 'home' })).resolves.toMatchObject({ ok: true });
+      expect(listener).toHaveBeenCalledTimes(1);
+      push(own.artifactId, 2);
+      await vi.waitFor(() => expect(listener.mock.lastCall?.[0].items)
+        .toMatchObject([{ approvalRequestId: own.artifactId, status: 'rejected' }]));
+      // Wakeups never bypass the queue read, even if a fixture mentions another person's ID.
+      push(foreign.artifactId, 3);
+      await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(3));
+      expect(listener.mock.lastCall?.[0].items).toEqual([
+        expect.objectContaining({ approvalRequestId: own.artifactId, status: 'rejected' }),
+      ]);
+      watcher.dispose();
+      await vi.waitFor(() => expect(socket.getHandlers('update')).toHaveLength(0));
+      push(own.artifactId, 4);
+      expect(listener).toHaveBeenCalledTimes(3);
+    } finally {
+      abort.abort();
+      approvalSockets.clear();
+    }
   });
 
   it('updates approval artifacts using optimistic versions', async () => {

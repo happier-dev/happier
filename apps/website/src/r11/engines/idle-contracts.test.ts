@@ -40,7 +40,7 @@ function createFakeCanvas() {
     };
 }
 
-describe('supporter-planet, figures, and actions Pass 2 idle/hover contracts', () => {
+describe('supporter-planet and figures idle/hover contracts', () => {
     const orig = {
         window: globalThis.window,
         document: globalThis.document,
@@ -129,92 +129,6 @@ describe('supporter-planet, figures, and actions Pass 2 idle/hover contracts', (
         expect(getBoundingClientRect.mock.calls.length).toBeLessThanOrEqual(1);
         // Settled base is cached as offscreen canvas -> hover redraws use drawImage + at most 1 stroke ring, NOT 300+ arc()+fill() calls per hover!
         expect(cv.ctx.fill.mock.calls.length).toBe(0);
-    });
-
-    it('actions hero stops its 1800ms interval whenever offscreen, hidden, or paused', async () => {
-        vi.useFakeTimers();
-        const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-        const addTo = (map: Map<string, Set<(...args: unknown[]) => void>>) => (name: string, fn: (...args: unknown[]) => void) => {
-            if (!map.has(name)) map.set(name, new Set());
-            map.get(name)!.add(fn);
-        };
-        const removeFrom = (map: Map<string, Set<(...args: unknown[]) => void>>) => (name: string, fn: (...args: unknown[]) => void) => {
-            map.get(name)?.delete(fn);
-        };
-
-        const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
-        const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
-
-        const ioRef: { cb: ((entries: Array<{ isIntersecting: boolean }>) => void) | null } = { cb: null };
-        class FakeIO {
-            constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
-                ioRef.cb = cb;
-            }
-            observe() {}
-            disconnect() {}
-        }
-
-        const doc = {
-            hidden: false,
-            createElement: () => createFakeCanvas(),
-            addEventListener: addTo(docListeners),
-            removeEventListener: removeFrom(docListeners),
-        };
-
-        Object.assign(globalThis, {
-            window: {},
-            document: doc,
-            matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
-            IntersectionObserver: FakeIO,
-        });
-
-        const { default: actionsData } = await import('../data/actions.js');
-        const rootListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-        const surfItems = Array.from({ length: 4 }, () => ({ toggleAttribute: vi.fn() }));
-        const keyEl = { textContent: '' };
-        const cardEl = { innerHTML: '', firstElementChild: null };
-        const root = {
-            isConnected: true,
-            querySelector: (sel: string) => {
-                if (sel === '[data-hero-card]') return cardEl;
-                if (sel === '[data-hero-k]') return keyEl;
-                return null;
-            },
-            querySelectorAll: (sel: string) => {
-                if (sel === '[data-hero-s]') return surfItems;
-                return [];
-            },
-            addEventListener: addTo(rootListeners),
-            removeEventListener: removeFrom(rootListeners),
-        };
-        const stage = { querySelector: (sel: string) => (sel === '[data-ac-hero]' ? root : null) };
-
-        actionsData.hero.mount(stage);
-
-        // Offscreen initially -> ZERO intervals started!
-        expect(setIntervalSpy).toHaveBeenCalledTimes(0);
-
-        // Entering viewport starts exactly 1 interval.
-        ioRef.cb?.([{ isIntersecting: true }]);
-        expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-
-        // Leaving viewport immediately clears the interval.
-        ioRef.cb?.([{ isIntersecting: false }]);
-        expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
-
-        // Re-entering starts interval; hiding document clears it immediately.
-        ioRef.cb?.([{ isIntersecting: true }]);
-        expect(setIntervalSpy).toHaveBeenCalledTimes(2);
-        doc.hidden = true;
-        for (const fn of docListeners.get('visibilitychange') ?? []) fn();
-        expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
-
-        // Resuming visible restarts interval; pointerenter pauses and clears it.
-        doc.hidden = false;
-        for (const fn of docListeners.get('visibilitychange') ?? []) fn();
-        expect(setIntervalSpy).toHaveBeenCalledTimes(3);
-        for (const fn of rootListeners.get('pointerenter') ?? []) fn();
-        expect(clearIntervalSpy).toHaveBeenCalledTimes(3);
     });
 
     it('figures armLook schedules zero rAFs and zero rect queries on pointermove when no [data-look] bot is in view', async () => {

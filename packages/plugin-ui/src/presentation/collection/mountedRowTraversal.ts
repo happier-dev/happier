@@ -35,12 +35,22 @@ function createMountedRowTraversal(rtl: boolean) {
     // Reconcile once after this commit's row refs have attached, including nested groups.
     queueMicrotask(() => {
       queued = false;
-      if (focused && targets.has(focused)) return;
-      focused = null;
+      if (focused && targets.has(focused)) {
+        setTabStop(focused);
+        return;
+      }
+      // A focused control can temporarily leave the traversal while its action is pending.
+      const previousFocus = focused;
+      if (previousFocus?.ownerDocument.activeElement !== previousFocus) focused = null;
       const rows = orderedTargets();
       const index = resolveHappierRovingTabStop({ entries: { selectableCount: rows.length },
         selectedIndex: rows.findIndex(row => targets.get(row)?.selected === true) });
-      setTabStop(index === null ? null : rows[index]!);
+      const next = index === null ? null : rows[index]!;
+      setTabStop(next);
+      if (previousFocus && !previousFocus.isConnected &&
+        previousFocus.ownerDocument.activeElement === previousFocus.ownerDocument.body) {
+        next?.focus();
+      }
     });
   };
 
@@ -52,7 +62,10 @@ function createMountedRowTraversal(rtl: boolean) {
         // The compound owner sets the single web tab stop after refs attach.
         isTabStop: false,
         register(target: HappierFocusable | null) {
-          if (node) targets.delete(node);
+          if (node) {
+            if (node === focused && node.ownerDocument.activeElement !== node) focused = null;
+            targets.delete(node);
+          }
           node = target instanceof HTMLElement ? target : null;
           if (node) targets.set(node, { selected, onTabStop });
           scheduleTabStop();

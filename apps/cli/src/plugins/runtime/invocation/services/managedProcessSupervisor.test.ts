@@ -40,6 +40,7 @@ import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inv
 import { createLocalServiceActionConfirmationNonceV1, isLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { createWindowsJobCustodyName } from '@/subprocess/supervision/processCustody';
 import { createStablePluginExecService } from './exec';
+import { logger } from '@/ui/logger';
 import { readProcessCensus } from '@/processes/census/processCensus';
 
 // The native helper's marker is an OS boundary; retain real filesystem behavior outside that marker.
@@ -485,15 +486,17 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         }
     });
 
-    it('owns bounded native log follow cancellation and suppresses bytes after retirement', async () => {
+    it.each([false, true])('owns bounded native log follow cancellation and suppresses bytes after retirement (retirement closes watch: %s)', async (retirementClosesWatch) => {
         const { servers } = createHarness([]);
         let reads = 0;
         let watches = 0;
         let disposed = 0;
         let emit: ((result: import('@happier-dev/protocol').ManagedServiceNativeLogResultV1) => void) | undefined;
         let nativeSignal: AbortSignal | undefined;
-        const handle = await servers.supervise(managedSpec('native-follow', {
-            mode: { kind: 'native', observationOnly: true, builtinLifecycle: {
+        const releaseObservation = vi.fn(async () => {});
+        const terminationFailure = new PluginError({ code: 'plugin_exec_termination_incomplete' });
+        const spec = managedSpec('native-follow', {
+            mode: { kind: 'native', observationOnly: true, releaseObservation, builtinLifecycle: {
                 async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
                 async stop() { return { status: 'stopped' }; },
                 async logs(request) {
@@ -502,11 +505,16 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                     watches++;
                     nativeSignal = request.signal;
                     emit = request.emit;
-                    return { dispose() { disposed++; } };
+                    const failsToTerminate = watches === 3;
+                    return { dispose() {
+                        disposed++;
+                        if (failsToTerminate) throw terminationFailure;
+                    } };
                 },
                 redactedValues: ['native-log-secret'],
             } },
-        }));
+        });
+        const handle = await servers.supervise(spec);
         const results: import('@happier-dev/protocol').ManagedServiceNativeLogResultV1[] = [];
         const controller = new AbortController();
         try {
@@ -547,8 +555,18 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             expect(watches).toBe(2);
             const final = await handle.watchNativeLogs!({ emit: value => results.push(value) });
             expect(watches).toBe(3);
-            await handle.dispose();
-            await final.dispose();
+            if (retirementClosesWatch) {
+                await expect(handle.dispose()).rejects.toMatchObject({ code: 'plugin_managed_server_cleanup_failed' });
+                await expect(final.dispose()).rejects.toBe(terminationFailure);
+            } else {
+                await expect(final.dispose()).rejects.toBe(terminationFailure);
+                await handle.dispose();
+            }
+            expect(releaseObservation).toHaveBeenCalledOnce();
+            const replacement = await servers.supervise(spec);
+            try {
+                expect(replacement.snapshot().nativePhase).toBe('running');
+            } finally { await replacement.dispose(); }
             expect(nativeSignal?.aborted).toBe(true);
             expect(disposed).toBe(3);
             emit!({ kind: 'source-changed', sourceRevision: 'replacement' });
@@ -568,9 +586,10 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         };
         const stop = async () => ({ status: 'stopped' as const });
         const reads: number[] = [];
-        const output = async (options: Readonly<{ maxBytes: number }>) => {
+        const output = async (options: Readonly<{ maxBytes: number; latest?: true }>) => {
             reads.push(options.maxBytes);
-            return { kind: 'page' as const, page: { sourceRevision: 'native-generation', text: 'native failure detail native-output-fixture-secret', nextCursor: null, truncated: false } };
+            const text = options.latest ? 'native failure detail native-output-fixture-secret' : 'older service output';
+            return { kind: 'page' as const, page: { sourceRevision: 'native-generation', text, nextCursor: null, truncated: false } };
         };
         type NativeInstance = import('@happier-dev/plugin-sdk/managed-services').ManagedServiceNativeInstanceV1;
         type NativeRead = import('@happier-dev/plugin-sdk/managed-services').ManagedServiceNativeLogReadV1;
@@ -663,6 +682,22 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         } else expect(evidence.lastStderrLine).toBe(expected);
     });
 
+    it('records the redacted startup reason when the service has no durable log', async () => {
+        const log = vi.spyOn(logger, 'warnLocalFile');
+        const terminal = deferred<PluginProcessResult>();
+        terminal.resolve({ ...CLEAN_EXIT, termination: { observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } },
+            stderr: Buffer.from('Error: rejected fixture-private-value\n') });
+        const { servers } = createHarness([createProcess(42, terminal)]);
+        await expect(servers.supervise(managedSpec('diagnostic', {
+            mode: { kind: 'managedSpawn', endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } },
+            launch: { executable: { kind: 'systemTool', id: 'fixture.server' }, env: { PRIVATE_TOKEN: 'fixture-private-value' } },
+        }))).rejects.toMatchObject({ code: 'plugin_managed_server_process_exited',
+            details: { establishmentFailure: { lastStderrLine: 'Error: rejected [REDACTED]' } } });
+        expect(log.mock.calls).toContainEqual([expect.any(String), expect.objectContaining({
+            lastStderrLine: 'Error: rejected [REDACTED]' })]);
+        expect(JSON.stringify(log.mock.calls)).not.toContain('fixture-private-value');
+    });
+
     it.each([
         ['macOS Node', 'Error: listen EADDRINUSE: address already in use :::49152\nerrno: -48\nport: 49152', 'port_in_use'],
         ['Windows Winsock', 'bind: Only one usage of each socket address (protocol/network address/port) is normally permitted. (10048)', 'port_in_use'],
@@ -702,10 +737,14 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(LocalServiceEstablishmentFailureV1Schema.parse(failure.details.establishmentFailure).cause).toBe(cause);
     });
 
-    it.each(['0.0.0.0', '::'])('discovers an owned wildcard listener at %s through its loopback endpoint', async address => {
+    it.each([
+        ['0.0.0.0', [['0.0.0.0', 5173]], 'http://127.0.0.1:5173'],
+        ['::', [['::', 5173]], 'http://[::1]:5173'],
+        ['both loopback families and an inspector port', [['::1', 5173], ['127.0.0.1', 5173], ['127.0.0.1', 9229]], 'http://127.0.0.1:5173'],
+    ] as const)('discovers an owned listener at %s through its loopback endpoint', async (_shape, bindings, baseUrl) => {
         vi.useFakeTimers();
         vi.spyOn(localServiceScan, 'scanPlatformLocalServices').mockResolvedValue({
-            listeners: [{ address, port: 5173, protocol: 'tcp', pid: 42 }],
+            listeners: bindings.map(([address, port]) => ({ address, port, protocol: 'tcp', pid: 42 })),
             processes: new Map([[42, { pid: 42, command: 'python3 -m http.server 5173', processOwnership: 'self' }]]),
             workspaces: [], diagnostics: [],
         });
@@ -719,8 +758,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(result).toHaveProperty('handle');
         if (!('handle' in result)) throw result.error;
         try {
-            expect(result.handle.snapshot()).toMatchObject({ state: 'healthy', port: 5173,
-                baseUrl: address === '::' ? 'http://[::1]:5173' : 'http://127.0.0.1:5173' });
+            expect(result.handle.snapshot()).toMatchObject({ state: 'healthy', port: 5173, baseUrl });
         } finally { await result.handle.dispose(); }
     });
 
@@ -946,6 +984,73 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             });
         },
     );
+
+    it.skipIf(process.platform === 'win32').each([
+        ['exit zero', 'stopped'],
+        ['signal', 'failed'],
+    ] as const)('settles an established Project dev server after %s', async (termination, expectedState) => {
+        await withTempDir('project-dev-server-exit-', async (directory) => {
+            const finish = join(directory, 'finish');
+            const workspace = { id: 'dev-workspace', serverId: 'server-one', machineId: 'machine-one',
+                rootPath: directory, createdAtMs: 1 };
+            const owner = createManagedServicesOwner({
+                processSupervisorHost: createProductionManagedServiceProcessSupervisorHost({}),
+                projectServiceStateDirectory: directory,
+                dependencies: () => { throw new Error('Project final tuples do not resolve managed dependencies'); },
+                resolveScope: () => null,
+            });
+            const service = await owner.superviseProject({
+                kind: 'workspace',
+                workspace, declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest', name: 'dev' } },
+                cwd: directory, requester: { serverId: workspace.serverId, accountId: 'requester-one',
+                    machineId: workspace.machineId, installationId: 'installation-one' },
+                serviceId: 'project-dev-server-exit', specIdentity: 'reviewed-service-effect', isCurrent: () => true,
+                processSpec: { mode: { kind: 'managedSpawn', endpointNone: true,
+                    endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } },
+                watchdog: { intervalMs: 500, missedIntervals: 2 } },
+                authorizeLaunch: async () => ({
+                    command: process.execPath,
+                    args: ['-e', `
+                        const fs = require('node:fs');
+                        const server = require('node:http').createServer((_request, response) => response.end('ready'));
+                        server.listen(0, '127.0.0.1');
+                        const trigger = setInterval(() => {
+                            if (!fs.existsSync(process.argv[1])) return;
+                            clearInterval(trigger);
+                            if (process.argv[2] === 'signal') process.kill(process.pid, 'SIGTERM');
+                            else server.close();
+                        }, 20);
+                    `, finish, termination],
+                    env: {}, release: async () => undefined,
+                }),
+            });
+            try {
+                await vi.waitFor(() => expect(service.snapshot()).toMatchObject({
+                    state: 'running', baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/u),
+                }), { timeout: 10_000 });
+                await filesystemBoundary.writeFile(finish, '');
+                await vi.waitFor(() => expect(service.snapshot().state).toBe(expectedState));
+                const exit = service.snapshot().diagnostics.find(diagnostic =>
+                    diagnostic.code === 'plugin_managed_server_process_exited');
+                if (termination === 'signal') {
+                    // The launcher can report its own nonzero status instead of the child's signal.
+                    const details = exit?.details;
+                    const failure = LocalServiceEstablishmentFailureV1Schema.parse(details && typeof details === 'object'
+                        && 'establishmentFailure' in details ? details.establishmentFailure : undefined);
+                    expect(failure).toMatchObject({ cause: 'process_exited', afterReady: true });
+                    if (failure.exitCode === undefined) {
+                        expect(failure.signal).toBe('SIGTERM');
+                    } else {
+                        expect(failure.exitCode).not.toBe(0);
+                    }
+                } else {
+                    expect(exit).toBeUndefined();
+                }
+            } finally {
+                await service.dispose();
+            }
+        });
+    });
 
     it.skipIf(process.platform === 'win32')('preserves observed failure facts when a URL-less managed service target cannot start', async () => {
         const supervisor = createProductionManagedServiceProcessSupervisorHost({}).bind({ kind: 'project', isOccurrenceCurrent: () => true });
@@ -1324,6 +1429,40 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             expect(handle.snapshot().state === 'stopped').toBe(phase === 'stopped');
         } finally { await handle.dispose(); }
         expect(stops).toBe(1);
+    });
+
+    it.each(['stopped', 'refused'] as const)('settles native Stop as %s when observation cannot close', async (outcome) => {
+        const terminal = deferred<PluginProcessResult>();
+        terminal.resolve(CLEAN_EXIT);
+        const { servers } = createHarness([createProcess(42, terminal)]);
+        const stop = vi.fn(async (): Promise<{ status: 'stopped' } | { kind: 'unsupported'; code: string }> =>
+            ({ status: 'stopped' }));
+        if (outcome === 'refused') stop.mockImplementationOnce(async () => ({
+            kind: 'unsupported' as const, code: 'fixture_stop_unsupported',
+        }));
+        const dispose = vi.fn(async () => { throw new Error('Native observation close failed'); });
+        const inspect = async () => ({ phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null });
+        const handle = await servers.supervise(managedSpec('native-observation-stop', {
+            mode: { kind: 'native', builtinLifecycle: {
+                inspect, stop,
+                async observe(listener) {
+                    listener(await inspect());
+                    return { dispose };
+                },
+            } },
+        }));
+
+        try {
+            if (outcome === 'stopped') await expect(handle.stop()).resolves.toEqual({ status: 'stopped' });
+            else await expect(handle.stop()).rejects.toMatchObject({ code: 'fixture_stop_unsupported' });
+            expect(stop).toHaveBeenCalledOnce();
+            expect(dispose).toHaveBeenCalledOnce();
+            expect(handle.snapshot().diagnostics).toContainEqual(expect.objectContaining({
+                code: 'plugin_managed_service_observer_failed', severity: 'warning',
+            }));
+        } finally {
+            await handle.dispose().catch(() => undefined);
+        }
     });
 
     it.each(['accepted', 'unsupported', 'termination_incomplete'] as const)(
@@ -3047,6 +3186,56 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         });
         expect(process.dispose).not.toHaveBeenCalled();
         await handle.dispose();
+    });
+
+    it('keeps an ended server and a warming replacement distinct during health waits', async () => {
+        const firstEndpoint = createServer((_request, reply) => reply.writeHead(200).end());
+        const replacementReached = deferred<void>();
+        const replacementReady = deferred<void>();
+        const replacementEndpoint = createServer(async (_request, reply) => {
+            replacementReached.resolve();
+            await replacementReady.promise;
+            reply.writeHead(200).end();
+        });
+        const listen = async (server: ReturnType<typeof createServer>) => {
+            await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Expected fixture TCP address');
+            return address.port;
+        };
+        const firstPort = await listen(firstEndpoint);
+        const replacementPort = await listen(replacementEndpoint);
+        const exit = deferred<PluginProcessResult>();
+        const host = createManagedServiceProcessSupervisorHost({
+            reservePort: async (host, port) => ({ host, port: port ?? firstPort, release: async () => undefined }),
+        });
+        const servers = host.bind({ occurrenceId: 'fixture-handoff-health', pluginId: 'fixture.plugin',
+            contributionId: 'fixture.agent', isOccurrenceCurrent: () => true, exec: createExec([createProcess(42, exit)]) });
+        const healthCheck = { kind: 'http', target: { kind: 'serverPath', path: '/health' }, timeoutMs: 5_000 } as const;
+        try {
+            const first = await servers.supervise(managedSpec('handoff-fixture', {
+                mode: { kind: 'managedSpawn', host: '127.0.0.1', port: firstPort }, healthCheck,
+            }));
+            await new Promise<void>((resolve, reject) => firstEndpoint.close(error => error ? reject(error) : resolve()));
+            exit.resolve(CLEAN_EXIT);
+            await expect(first.waitUntilHealthy({ timeoutMs: 30_000 })).rejects.toMatchObject({
+                code: 'plugin_managed_server_process_exited',
+            });
+            await first.dispose();
+
+            const replacement = await servers.supervise({ ...externalSpec('handoff-fixture', replacementPort), healthCheck });
+            const healthy = replacement.waitUntilHealthy({ timeoutMs: 30_000 });
+            await replacementReached.promise;
+            expect(replacement.snapshot().state).toBe('starting');
+            replacementReady.resolve();
+            await expect(healthy).resolves.toMatchObject({ state: 'healthy' });
+            await replacement.dispose();
+        } finally {
+            replacementReady.resolve();
+            firstEndpoint.close();
+            replacementEndpoint.close();
+            replacementEndpoint.closeAllConnections();
+        }
     });
 
     it('does not let a late successful health check overwrite an observed exit', async () => {

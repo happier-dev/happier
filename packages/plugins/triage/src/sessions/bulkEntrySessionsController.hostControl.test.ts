@@ -7,12 +7,79 @@ import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredAct
 import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
+import { internalTaskRef } from '../internalTasks/source.js';
 const entryRef = testkitEntryRef();
 const request: TriageBulkSessionsRequestV1 = { action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
     destination: 'oneSessionPerEntry', entries: [{ key: 'entry-one', entryRef, workflowSubject: 'issue',
         display: { scopeLabel: 'example/repository', locator: { v: 1 } },
         sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' }, presentation: { label: 'One issue' } }], unavailableKeys: ['missing-row'] };
 describe('bulk host Action control preparation', () => {
+    it('starts one Session for three issues when Fix is sent together, without taking them', async () => {
+        const entries = Array.from({ length: 3 }, (_, index) => {
+            const entry = request.entries[0]!;
+            return { ...entry, key: `issue-${index}`, entryRef: { ...entry.entryRef, entryId: `${index}` } };
+        });
+        const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            starts.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'linked', sessionId: 'session-one', disposition: 'created',
+                delivery: 'accepted', finalOpen: 'suppressed' };
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, destination: 'oneSessionForAllEntries', unavailableKeys: [],
+                settlementForEntries: () => ({
+                    executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                    directory: { kind: 'path', path: '/workspaces/example' },
+                }) });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', results: [
+                { status: 'settled', outcome: { start: { type: 'linked', sessionId: 'session-one' } } },
+            ] });
+            expect(starts).toHaveLength(1);
+            expect(starts[0]?.take).toBeUndefined();
+            expect(starts[0]?.delivery?.attachments.map(attachment => attachment.entryRef)).toEqual(entries.map(entry => entry.entryRef));
+        } finally { owner.dispose(); }
+    });
+    it('sends each Task version to Take and continues the rest of a batch after a concurrent claim', async () => {
+        const entries = Array.from({ length: 21 }, (_, index) => {
+            const entryRef = internalTaskRef(`task-${index}`, 'account-one', 'account-one');
+            return { ...request.entries[0]!, entryRef, key: entryRef.entryId,
+                take: { expectedVersion: index + 10 } };
+        });
+        const takes: unknown[] = [];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            const start = TriageStartEntrySessionInputV1Schema.parse(input);
+            takes.push([start.entryRef.entryId, start.take]);
+            if (start.entryRef.entryId === entries[1]!.key) return { v: 1, type: 'linkPending', sessionId: 'refused-session',
+                disposition: 'created', failure: { codes: ['task_version_conflict'] } };
+            return { v: 1, type: 'linked', sessionId: `session-${start.entryRef.entryId}`, disposition: 'created',
+                delivery: 'accepted', finalOpen: 'suppressed' };
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, unavailableKeys: [], settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            }) });
+            const snapshot = await owner.waitForSettled();
+            expect(takes).toEqual(entries.map(entry => [entry.key, entry.take]));
+            expect(snapshot.phase).toMatchObject({ kind: 'settled', results: [
+                { outcome: { start: { type: 'linked' } } },
+                { outcome: { start: { type: 'linkPending', failure: { codes: ['task_version_conflict'] } } } },
+                ...entries.slice(2).map(() => ({ outcome: { start: { type: 'linked' } } })),
+            ] });
+            expect(snapshot.retryable).toBe(false);
+        } finally { owner.dispose(); }
+    });
     it('keeps pre-handler admission refusal and the original key available for explicit recovery', async () => {
         const creationKeys: string[] = [];
         let admissionRefused = true;
@@ -50,6 +117,58 @@ describe('bulk host Action control preparation', () => {
             expect(phase.kind === 'settled' ? phase.failure : 'not settled').toBeUndefined();
         } finally { owner.dispose(); }
     });
+    it('reports the retry refusal without claiming the earlier start was resolved', async () => {
+        let first = true;
+        const creationKeys: string[] = [];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId === 'actions/read-v1') return { v: 1, availability: 'parsed', revision: '1', actions: [request.action] };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            const { destination } = TriageStartEntrySessionInputV1Schema.parse(input);
+            if (destination.kind !== 'new') throw new Error('Expected a new Session');
+            creationKeys.push(destination.creationKey);
+            if (first) {
+                first = false;
+                throw new Error('The reply was lost');
+            }
+            return { v: 1, type: 'workspacePreparationFailed', reason: 'refused', retryable: false,
+                failure: { codes: ['permission_denied'], requestId: 'refused-retry' } };
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            }) });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', results: [{ status: 'unknownOutcome' }] });
+            owner.getSnapshot().retry();
+            expect((await owner.waitForSettled()).phase).toMatchObject({
+                kind: 'settled', results: [{ status: 'unknownOutcome' }], failure: { codes: ['permission_denied'], requestId: 'refused-retry' },
+            });
+            expect(creationKeys).toEqual([creationKeys[0], creationKeys[0]]);
+        } finally { owner.dispose(); }
+    });
+    it('says why every unit of a bulk start was refused', async () => {
+        const executeAction = async (ref: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId === 'sessions/start-entry-v1') throw new PluginError({ code: 'action_not_admitted', details: { requestId: 'refused-17' } });
+            throw new Error('Unexpected host Action: ' + actionId);
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries: [request.entries[0]!, { ...request.entries[0]!, key: 'entry-two', entryRef: testkitEntryRef({ entryId: '18' }) }],
+                settlementForEntries: () => ({
+                    executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                    directory: { kind: 'path', path: '/workspaces/example' },
+                }) });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', results: [{ status: 'unknownOutcome' }, { status: 'unknownOutcome' }],
+                failure: { codes: ['action_not_admitted'], requestId: 'refused-17' } });
+        } finally { owner.dispose(); }
+    });
     it('retains a typed partial bulk failure at physical Action settlement', async () => {
         const owner = createTriageBulkEntrySessionsController({} as TriageBulkHostV1);
         try {
@@ -60,6 +179,41 @@ describe('bulk host Action control preparation', () => {
             } });
             expect(owner.getSnapshot().phase).toMatchObject({ kind: 'settled',
                 failure: { codes: ['catalog_busy'], requestId: 'bulk-partial-17' } });
+        } finally { owner.dispose(); }
+    });
+    it('keeps partial results and exposes the refusal when the configured Action was disabled', async () => {
+        let enabled = true;
+        const starts: string[] = [];
+        const entries = [request.entries[0]!, { ...request.entries[0]!, key: 'entry-two', entryRef: testkitEntryRef({ entryId: '18' }) }];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId === 'actions/read-v1') return { v: 1, availability: 'parsed', revision: '1', actions: [{ ...request.action, enabled }] };
+            if (actionId === 'sessions/start-entry-v1') {
+                const { entryRef } = TriageStartEntrySessionInputV1Schema.parse(input);
+                starts.push(entryRef.entryId);
+                if (entryRef.entryId === '18') throw createPluginActionHandlerUnavailableFixture();
+                return { v: 1, type: 'linked', sessionId: 'session-one', disposition: 'created',
+                    delivery: 'accepted', finalOpen: 'suppressed' };
+            }
+            throw new Error('Unexpected host Action: ' + actionId);
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            }) });
+            const { phase: initial } = await owner.waitForSettled();
+            expect(initial).toMatchObject({ kind: 'settled', results: [
+                { status: 'settled', outcome: { start: { sessionId: 'session-one' } } }, { status: 'notStarted' },
+            ] });
+            enabled = false;
+            owner.getSnapshot().retry();
+            const { phase: refused } = await owner.waitForSettled();
+            expect(refused).toEqual({ ...initial, retryRefusal: 'actionInapplicable' });
+            expect(starts).toEqual(['17', '18']);
         } finally { owner.dispose(); }
     });
     it('clears a prior typed retry failure after the next retry completes', async () => {

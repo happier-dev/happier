@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 
 vi.mock('react-native', async () => {
@@ -55,6 +56,23 @@ describe('CollectionSpacesStrip', () => {
             { id: 'project', name: 'Happier', icon: project },
         ]);
         expect([distinct.includes('My work'), distinct.includes('Release'), distinct.includes('Happier')]).toEqual([false, false, false]);
+    });
+
+    it('shows distinct labels for two Project spaces drawing the same folder fallback', async () => {
+        const { settings } = storage.getState();
+        storage.setState({ settings: { ...settings, workspaceFaviconsEnabled: false } });
+        const screen = await renderScreen(<CollectionSpacesStrip testIDPrefix="spaces" accessibilityLabel="Spaces"
+            items={[
+                { id: 'release', name: 'Release project', icon: { kind: 'project', project: { serverId: 's1', projectKey: 'release' } } },
+                { id: 'triage', name: 'Triage project', icon: { kind: 'project', project: { serverId: 's1', projectKey: 'triage' } } },
+            ]} selectedId="release" onSelect={() => {}} />);
+        try {
+            expect(screen.getTextContent()).toContain('Release project');
+            expect(screen.getTextContent()).toContain('Triage project');
+        } finally {
+            await screen.unmount();
+            storage.setState({ settings });
+        }
     });
 
     // P6 §7.1: a strip tab's context menu / long-press exposes Edit; selecting stays the press.

@@ -13,6 +13,7 @@ import {
 import { installFilesContentCommonModuleMocks } from './filesContentTestHelpers';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import type { Theme } from '@/theme';
+import { openChangedFileFromList, readActiveReviewFile, resetActiveReviewFilesForTests } from './activeReviewFile';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1093,6 +1094,27 @@ describe('ChangedFilesReview', () => {
         expect(screen.findAllByType('CodeLinesView' as any)).toHaveLength(2);
     });
 
+    it('keeps the web scroll at a focused folded row after layout', async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 16));
+        const oldWindow = globalThis.window;
+        vi.stubGlobal('window', { ...oldWindow, document: { querySelector: () => null } });
+        flashListScrollableNode.scrollTop = 320;
+        flashListScrollToIndexSpy.mockImplementation(() => { flashListScrollableNode.scrollTop = 1500; });
+        try {
+            await renderChangedFilesReview({
+                allRepositoryChangedFiles: [fileA, fileB, fileC],
+                initialCollapsedPaths: [fileC.fullPath],
+                focusPath: fileC.fullPath,
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+            expect(flashListScrollToIndexSpy).toHaveBeenCalledWith(expect.objectContaining({ index: 2 }));
+            expect(flashListScrollableNode.scrollTop).toBe(1500);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('restores the web scroll root after collapsing a diff row', async () => {
         vi.useFakeTimers();
         sessionScmDiffFileSpy.mockClear();
@@ -1188,7 +1210,12 @@ describe('ChangedFilesReview', () => {
         }
     });
 
-    it('preserves the toggled row viewport position when collapse changes content height above it', async () => {
+    it.each([
+        { userScroll: 0, layoutShift: -150, listScroll: 0 },
+        { userScroll: 60, layoutShift: 0, listScroll: 0 },
+        { userScroll: 60, layoutShift: -150, listScroll: 0 },
+        { userScroll: 0, layoutShift: 60, listScroll: 60 },
+    ])('preserves a $userScroll px user scroll across a $layoutShift px layout shift and $listScroll px list correction', async ({ userScroll, layoutShift, listScroll }) => {
         vi.useFakeTimers();
         sessionScmDiffFileSpy.mockClear();
         sessionScmDiffFileSpy.mockImplementation(async (_sessionId: string, req: any) => ({
@@ -1235,20 +1262,24 @@ describe('ChangedFilesReview', () => {
             });
             await flushReviewEffects();
 
-            onToggleCollapsedSideEffect = () => {
-                anchorDocumentTop = 950;
-            };
-
             const [firstRow] = screen.findAllByType('ScmChangeRow' as any);
             act(() => {
                 pressTestInstance(firstRow);
             });
+            nestedScrollRoot.scrollTop += userScroll;
+            await act(async () => {
+                vi.runOnlyPendingTimers();
+            });
+            expect(nestedScrollRoot.scrollTop).toBe(800 + userScroll);
+
+            anchorDocumentTop += layoutShift;
+            nestedScrollRoot.scrollTop += listScroll;
             await act(async () => {
                 vi.runAllTimers();
             });
             await flushReviewEffects(3);
 
-            expect(nestedScrollRoot.scrollTop).toBe(650);
+            expect(nestedScrollRoot.scrollTop).toBe(800 + userScroll + layoutShift);
         } finally {
             (globalThis as any).window = previousWindow;
         }
@@ -1356,6 +1387,35 @@ describe('ChangedFilesReview', () => {
             return String(((node as any).children ?? []).join('')) === 'files.noChanges';
         });
         expect(emptyTexts.length).toBeGreaterThan(0);
+    });
+
+    it('opens a file directly when Included Review excludes it and focuses an included file', async () => {
+        const key = 'session:review-file-admission';
+        const open = vi.fn();
+        const included = { ...fileB, isIncluded: true };
+        try {
+            const screen = await renderChangedFilesReview({
+                activeReviewFile: { key, presented: true },
+                allRepositoryChangedFiles: [fileA, included],
+                snapshot: {
+                    ...snapshot,
+                    capabilities: { readDiffFile: true, writeInclude: true, writeExclude: true },
+                    totals: { ...snapshot.totals, includedFiles: 1, pendingFiles: 1 },
+                },
+            });
+            act(() => screen.pressByTestId('scm-review-diff-area-included'));
+            await flushReviewEffects();
+
+            act(() => openChangedFileFromList(key, fileA.fullPath, open));
+            expect(open.mock.calls).toEqual([[fileA.fullPath]]);
+            expect(readActiveReviewFile(key).focusRequest).toBeNull();
+
+            act(() => openChangedFileFromList(key, included.fullPath, open));
+            expect(readActiveReviewFile(key).focusRequest?.path).toBe(included.fullPath);
+            expect(open).toHaveBeenCalledTimes(1);
+        } finally {
+            resetActiveReviewFilesForTests();
+        }
     });
 
     it('defaults to Included when only included changes exist', async () => {

@@ -20,7 +20,7 @@ export type ModelPreferencesActionInputById = {
                     deliveryMode: 'brokered';
                     source: 'team_resource';
                     resourceId: string;
-                    teamId: string;
+                    teamId: null | string;
                     expectedResourceRevision: number;
                     agentTargetKey: string;
                     modelId: string;

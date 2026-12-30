@@ -3,7 +3,7 @@ import { builtinModules } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { PluginObject, types as BabelTypes } from '@babel/core';
-import { build, version as esbuildVersion, type Metafile, type Plugin } from 'esbuild';
+import { build, version as esbuildVersion, type BuildOptions, type Metafile, type Plugin } from 'esbuild';
 
 import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 import { describeNonAsciiCode } from '@happier-dev/cli-common/sourceRuntimeEntries';
@@ -329,15 +329,20 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             loader: 'js' as const,
         } }
         : { entryPoints: [entryPath] };
+    const resolutionOptions = {
+        absWorkingDir: projectRoot,
+        bundle: true,
+        packages: 'bundle',
+        platform: 'browser',
+        mainFields: ['module', 'main'],
+        conditions: [...(input.exportConditions ?? []), ...UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS],
+    } satisfies Pick<BuildOptions, 'absWorkingDir' | 'bundle' | 'packages' | 'platform' | 'mainFields' | 'conditions'>;
     let result;
     try {
         result = await build({
-            absWorkingDir: projectRoot,
+            ...resolutionOptions,
             ...entry,
             outfile: outputPath,
-            bundle: true,
-            packages: 'bundle',
-            platform: 'browser',
             format: 'cjs',
             splitting: false,
             minify: true,
@@ -352,8 +357,6 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             // Hermes's dynamic evaluator leaves async arrows undefined in large
             // artifacts. esbuild lowers them to supported generator functions.
             supported: { 'async-await': false },
-            mainFields: ['module', 'main'],
-            conditions: [...(input.exportConditions ?? []), ...UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS],
             metafile: true,
             write: false,
             plugins: [
@@ -407,18 +410,17 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
         lowerHermesSyntax(input.artifactId, output.text),
         reportBundledHostModules(projectRoot, input.artifactId, result.metafile),
         build({
-            absWorkingDir: projectRoot,
-            // Check the authored entry too: the wrapper must not fabricate an
-            // export that the plugin failed to provide.
+            ...resolutionOptions,
+            // Follow re-exports from the authored entry without letting the
+            // migration wrapper supply a missing export.
             entryPoints: [entryPath],
             outfile: join(projectRoot, '.happier-plugin-ui-export-analysis.mjs'),
-            bundle: false,
-            platform: 'neutral',
             format: 'esm',
             jsx: 'automatic',
             target: 'es2020',
             metafile: true,
             write: false,
+            plugins: [compilerPolicyPlugin(input.artifactId, input.resolveSourceImport)],
             logLevel: 'silent',
         }),
     ]);

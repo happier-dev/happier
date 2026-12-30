@@ -1,3 +1,4 @@
+import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -32,13 +33,14 @@ const credentials: AuthCredentials = { token: 'token-1', secret: 'secret-1' };
 
 it.each([
     { status: 'ready', nextRunAt: Date.parse('2026-03-08T13:00:00Z') },
+    { status: 'ready', nextRunAt: 100, nextRunAts: [100, 200, 300] },
     { status: 'invalid_schedule' },
 ])('preserves the proposed schedule owner result: $status', async result => {
     // Network boundary: the browser consumes the server's result without evaluating cron.
     const request = vi.fn(async (_path: string, _init?: RequestInit) => Response.json(result));
     const schedule = { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'America/New_York' };
     await expect(previewAutomationSchedule(credentials, schedule, { serverId: 'test', request })).resolves.toEqual(result);
-    expect(request.mock.calls[0]?.[0]).toBe('/v3/automations/query');
+    expect(request.mock.calls[0]?.[0]).toBe('/v3/automations/query?schedulePreviewV2=1');
     expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({ proposedSchedule: schedule });
 });
 
@@ -81,6 +83,15 @@ describe('Automation write receipt certainty', () => {
             }, context);
         await expect(result).rejects.toMatchObject({ code: 'credential_scope_denied', status: 403, failureCause });
         expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['update_required', 'encryption_setup_required'] as const)('preserves Learning readiness through the Workflow Action: %s', async reason => {
+        const request = async () => Response.json({ error: 'recipient_key_unavailable', reason }, { status: 409 });
+        const result = await reconcileAutomationDefinition(credentials, 'schedule', {
+            expectedTemplateVersion: 1, name: 'Weekly Social', description: null, enabled: true,
+            assignments: [], triggers: [], removedTriggers: [],
+        }, { serverId: 'test', request }).catch(normalizeWorkflowActionThrownError);
+        expect(result).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', details: { reason } });
     });
 
     it.each(['lost', 'invalid', 'server'] as const)('keeps a %s mutation receipt unresolved', async kind => {

@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { Server } from 'socket.io';
 import { describe, expect, it } from 'vitest';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { resolveAdmittedConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { DetectedMcpServerV1Schema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
@@ -51,7 +53,7 @@ import { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1
 describe('Session capabilities composed Account and Machine seam', () => {
   it.each([
     { title: 'previews Off items through real HTTP/Socket.IO and writes Account metadata while the machine is offline', exerciseClaudeController: false },
-    { title: 'excludes disallowed Claude native MCP servers in pending and retained Controller previews', exerciseClaudeController: true },
+    { title: 'previews Claude Controller and configured ACP Sessions through their own Agent declarations', exerciseClaudeController: true },
   ])('$title', async ({ exerciseClaudeController }) => {
     await withTempDir('happier-impl-p2c-machine-composed-', async home => {
       const db = new DatabaseSync(':memory:');
@@ -148,7 +150,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
         }
         else if (path.startsWith('/v1/artifacts/')) {
           const artifact = skillArtifacts.find(item => path === `/v1/artifacts/${item.id}`);
-          if (addressedSkillUnavailable) { status = 503; result = { error: 'artifact_content_unavailable' }; }
+          if (addressedSkillUnavailable && path === '/v1/artifacts/happier') { status = 503; result = { error: 'artifact_content_unavailable' }; }
           else if (artifact) { skillReads.bodies++; result = artifact; }
           else { status = 404; result = { error: 'not_found' }; }
         }
@@ -226,7 +228,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
         resetInMemoryAccountSettingsContextForTests();
         if (exerciseClaudeController) await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
         runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
-          runtimeOptions: { pluginIds: exerciseClaudeController ? ['happier.agent.claude'] : ['happier.agent.codex'] } });
+          runtimeOptions: { pluginIds: exerciseClaudeController ? ['happier.agent.claude', 'happier.agent.custom-acp'] : ['happier.agent.codex'] } });
         registerMachineMcpServersRpcHandlers({ rpcHandlerManager: manager, deps: { readCredentials: async () => credentials,
           hostHomeServerIdentityId: homeServerIdentityId, serverHttpBaseUrl: base,
           detectProviderMcpServers: async request => {
@@ -284,6 +286,76 @@ describe('Session capabilities composed Account and Machine seam', () => {
           }, context);
           expect(authoredController, JSON.stringify(authoredController)).toMatchObject({ ok: true, result: { ok: true,
             mcp: { detected: [], items: [{ preview: { name: 'linear', selected: true } }] } } });
+
+          const configured = createTestMetadata({ path: home, machineId, flavor: 'acp:claude' });
+          const retainConfigured = (metadata: typeof configured) => {
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Invalid configured ACP Session fixture');
+            db.prepare('UPDATE sessions SET metadata = ?, ownerMetadata = ?, revision = revision + 1 WHERE id = ?').run(
+              JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+              JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)), sessionId);
+          };
+          retainConfigured(configured);
+          sessionActive = true;
+          const beforeConfiguredSet = persistedMetadata();
+          const setRequest = { sessionId, kind: 'mcp_server', id: 'mcp-linear', state: 'off' };
+          expect(await executor.execute('session.capabilities.set', setRequest, context))
+            .toMatchObject({ ok: false, errorCode: 'session_unavailable' });
+          expect(persistedMetadata()).toEqual(beforeConfiguredSet);
+
+          retainConfigured({ ...configured, agentRuntimeCapabilitiesV1: {
+            capabilitySelection: { vendorResume: 'unsupported', skillsLiveReload: 'unsupported' },
+          } });
+          const beforeExactSet = persistedMetadata();
+          expect(await executor.execute('session.capabilities.set', setRequest, context))
+            .toMatchObject({ ok: false, errorCode: 'applies_to_new_sessions_only' });
+          expect(persistedMetadata()).toEqual(beforeExactSet);
+
+          // Use a definition id that is also a bundled Agent's id.
+          const definitionId = 'claude';
+          const selection = buildConfiguredAcpAgentSelectionV1(definitionId);
+          const launch = resolveAdmittedConfiguredAcpLaunchForAgent({
+            identity: selection.agentTarget.identity, agentTarget: selection.agentTarget,
+            facts: { definitionId, backendId: definitionId, name: definitionId, title: 'Configured Claude',
+              capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
+                supportsConfigOptions: 'unknown', promptImageSupport: 'no' } },
+            readMaterial: async () => { throw new Error('Preview does not open the ACP process'); },
+          });
+          if (!launch) throw new Error('Expected configured ACP launch');
+          const metadata = launch.sessionProjection.augmentSessionMetadata({
+            ...createTestMetadata({ path: home, machineId }), runtimeDescriptorV1: launch.runtimeDescriptorV1,
+          });
+          retainConfigured(writeSessionCapabilitySelectionToMetadataV1(metadata, claudeSelection, { sessionActive: false }));
+          const draft = await rpcPreview({ ...target, agentId: launch.agentTarget.identity.localId });
+          expect(draft, JSON.stringify(draft)).toMatchObject({
+            ok: true, managed: [{ name: 'linear', selected: true }], detected: [],
+            skills: { plan: { plan: 'index', nativeDisables: [] } },
+          });
+          const retained = await rpcPreview({ machineId, sessionId, agentId: 'claude' });
+          expect.soft(retained, JSON.stringify(retained)).toMatchObject({
+            ok: true, managed: draft.ok ? draft.managed : [], detected: [],
+            skills: { plan: { plan: 'index', nativeDisables: [] } },
+          });
+          expect.soft(await rpcPreview({ ...target, agentId: launch.agentId })).toMatchObject({
+            ok: true, managed: draft.ok ? draft.managed : [], detected: [],
+          });
+          const configuredGet = await executor.execute('session.capabilities.get', { sessionId }, context);
+          expect.soft(configuredGet, JSON.stringify(configuredGet)).toMatchObject({
+            ok: true, result: { ok: true, mcp: { items: [{ id: 'mcp-linear', selected: true }] } },
+          });
+
+          retainConfigured({ ...configured, acpConfiguredBackendV1: { v: 1, backendId: 'claude', title: 'Configured Claude', updatedAt: 1 } });
+          sessionActive = false;
+          machineOnline = false;
+          const beforeStoppedSet = machineRpcCalls;
+          const stoppedSet = await executor.execute('session.capabilities.set', {
+            sessionId, kind: 'native_skill', id: 'my-native-skill', state: 'off',
+          }, context);
+          expect(stoppedSet, JSON.stringify(stoppedSet)).toMatchObject({
+            ok: true, result: { ok: true, previous: 'inherit', applyTiming: { t: 'session_not_running' } },
+          });
+          expect(persistedMetadata()).toMatchObject({ skillSelectionV1: { excludeNativeSkillNames: ['my-native-skill'] } });
+          expect(machineRpcCalls).toBe(beforeStoppedSet);
           expect(failures, JSON.stringify(failures.map(error => error instanceof Error ? error.message : error))).toEqual([]);
           return;
         }
@@ -472,8 +544,8 @@ describe('Session capabilities composed Account and Machine seam', () => {
         }
         // Names still require the complete catalog; ambiguous and missing names never write.
         addressedSkillUnavailable = true;
-        expect(await executor.execute('session.capabilities.set', { sessionId, kind: 'skill', id: 'happier', state: 'off' }, context))
-          .toMatchObject({ ok: true, result: { ok: true } });
+        const byName = await executor.execute('session.capabilities.set', { sessionId, kind: 'skill', id: 'happier', state: 'off' }, context);
+        expect(byName, JSON.stringify(byName)).toMatchObject({ ok: true, result: { ok: true } });
         addressedSkillUnavailable = false;
         const beforeNameRefusal = persistedMetadata();
         for (const id of ['review', 'missing-skill']) {

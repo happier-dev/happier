@@ -475,6 +475,63 @@ describe('live Follow socket notifications', () => {
         expect(boundary.expo).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['assigned', 'authored'] as const)('delivers local alerts for %s Follow rules until explicit Unfollow', async (kind) => {
+        const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { ActivityPersonalSessionMembershipProvider, useActivityFollowRulesByServerId } =
+            await import('@/activity/source/activityPersonalSessionMembership');
+        const serverId = 'srv_home_a';
+        const rules = kind === 'authored' ? [{
+            ruleId: 'message-alerts', receiver: { kind: 'account' }, version: 1, inception: { createdAt: 1 }, sources: [],
+            content: { t: 'plain', v: { v: 1, enabled: true,
+                policy: { preset: 'custom', events: { message: { delivery: 'interrupt' } } },
+                filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: [serverId],
+                    startedBy: ['you', 'other_account', 'triggers', 'agents'] }) } },
+        }] : [];
+        setRuntimeFetch(async url => {
+            switch (new URL(String(url)).pathname) {
+                case '/v1/account/encryption': return Response.json({ mode: 'plain', updatedAt: 0 });
+                case '/v1/account/encryption/currentness': return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                case '/v2/account/session-follow-rules': return Response.json({ rules });
+                case '/v2/account/session-follow-preferences':
+                    return Response.json({ assigned: kind === 'assigned', direct: false, team: false, group: false });
+                case '/v2/account/session-delivery-mutes': return Response.json({ scopes: [] });
+                default: return Response.json({});
+            }
+        });
+        const session = getSession();
+        const viewer = { ...session.viewer!, relevance: { relevant: true, reasons: ['responsible_for_me' as const] },
+            follow: { follows: false, notificationLevel: null,
+                defaultRelationships: { assigned: true, direct: false, team: false, group: false } } };
+        applySessions([{ ...session, encryptionMode: 'plain', ownerAccountId: 'other-account', access: createSessionAccessFixture('edit'), viewer }]);
+        let snapshot: ReturnType<typeof useActivityFollowRulesByServerId>;
+        function Probe() {
+            snapshot = useActivityFollowRulesByServerId();
+            return null;
+        }
+        screen = await renderScreen(<ActivityPersonalSessionMembershipProvider enabled>
+            <Probe />
+            <ActivityLocalNotificationRuntime />
+        </ActivityPersonalSessionMembershipProvider>);
+        await vi.waitFor(() => expect(snapshot?.[serverId]).toMatchObject({
+            status: 'ready', accountId: 'account-a', defaultPreferences: { assigned: kind === 'assigned' },
+            rules: kind === 'authored' ? [expect.objectContaining({ ruleId: 'message-alerts' })] : [],
+        }));
+        const deliver = (index: number) => kind === 'authored' ? deliverMessage(index, false) : handleEphemeralSocketUpdate({
+            sourceServerId: serverId,
+            update: { type: 'session-personal-event', sessionId: session.id, eventId: `failed-${index}`, event: 'failed', turnId: `turn-${index}` },
+            addActivityUpdate: () => undefined, addMachineActivityUpdate: () => undefined,
+            getSessionEncryption: () => null, getSession, applyMessages: () => undefined,
+        });
+        await act(async () => { await deliver(1); });
+        expect(boundary.expo).toHaveBeenCalledTimes(1);
+
+        await act(async () => { applySessions([{ ...getSession(),
+            viewer: { ...viewer, follow: { ...viewer.follow, notificationLevel: 'none' } } }]); });
+        await act(async () => { await deliver(2); });
+        expect(boundary.expo).toHaveBeenCalledTimes(1);
+    });
+
     it('delivers committed failed and cancelled occurrences through the live socket', async () => {
         screen = await renderScreen(<ActivityLocalNotificationRuntime />);
         const transition = (event: 'failed' | 'cancelled', turnId: string) => handleEphemeralSocketUpdate({

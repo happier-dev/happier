@@ -1,10 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { resolveHomeIrohEndpointKeyPath } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 
 import { createFileHomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
+import { stampHomeConfigValues } from '@/app/home/settings/homeConfigProvenance';
 import { resolveBoundServerListener } from '@/app/runtime/startupReceipt';
 import { getHomeIrohEndpointState, resetHomeIrohEndpointStateForTests } from './homeIrohEndpoint';
 import { prepareHomeIrohStartup } from './startup';
@@ -20,8 +22,11 @@ it.each([
     { label: 'optional Iroh startup throws', config: {}, status: 'unavailable', failureReason: 'native_error' },
     { label: 'a redis-streams holder opts out', config: {
         HAPPIER_SOCKET_ADAPTER: 'redis-streams', HAPPIER_HOME_IROH_HOLDER: '1', HAPPIER_HOME_IROH_MODE: 'disabled',
-    }, status: 'retired', failureReason: null },
-])('keeps HTTP serving when $label', async ({ config, status, failureReason }) => {
+    }, status: 'retired', failureReason: null, retainsKey: true },
+    { label: 'a Redis follower reads the owner opt-out', config: {
+        HAPPIER_SOCKET_ADAPTER: 'redis-streams', HAPPIER_HOME_IROH_MODE: 'disabled',
+    }, status: 'unavailable', failureReason: 'iroh_multi_instance_unsupported', retainsKey: true, ownerOptOut: true },
+])('keeps HTTP serving when $label', async ({ config, status, failureReason, retainsKey, ownerOptOut }) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'happier-iroh-startup-failure-'));
     const app = Fastify({ logger: false });
     const ingress = installHomeIrohIngress(app);
@@ -29,18 +34,26 @@ it.each([
     try {
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         const ingressPort = await ingress.listen();
-        await expect(prepareHomeIrohStartup({
+        const env = {
             HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
             HAPPIER_SERVER_LIGHT_DATA_DIR: dataDir,
             ...config,
-        })({
+        };
+        if (ownerOptOut) stampHomeConfigValues(env, { HAPPIER_HOME_IROH_MODE: 'home' });
+        const keyPath = resolveHomeIrohEndpointKeyPath({ env });
+        if (retainsKey) {
+            await mkdir(dirname(keyPath), { recursive: true });
+            await writeFile(keyPath, new Uint8Array(32));
+        }
+        await expect(prepareHomeIrohStartup(env)({
             listener: resolveBoundServerListener(app),
             ingressPort,
             continuityStore: createFileHomeConnectionDescriptorContinuityStore(join(dataDir, 'descriptor.json')),
         })).resolves.toBeUndefined();
         expect(await getHomeIrohEndpointState()).toMatchObject({ status, failureReason });
         expect((await fetch(`${origin}/health`)).status).toBe(200);
+        if (retainsKey) await expect(stat(keyPath)).resolves.toBeDefined();
     } finally {
         await app.close();
         await resetHomeIrohEndpointStateForTests();

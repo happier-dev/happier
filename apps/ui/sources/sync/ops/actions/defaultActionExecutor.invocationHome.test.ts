@@ -5,13 +5,14 @@ import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/plugi
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-    computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
+    computeExternalActionRequestEnvelopeDigestV1, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import nacl from 'tweetnacl';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionFixture, createExistingSessionDirectoryPreflightResult } from '@/dev/testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApiSessionSpawnNewInput } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -173,6 +174,16 @@ describe('default Action original Home selection', () => {
         expect(resolveDefaultActionInvocationServerId(actionId, input, { surface: 'voice' })).toBe('operand-home');
     });
 
+    it.each([
+        { kind: 'session', session: { sessionId: 'session', serverId: 'session-home' } },
+        { kind: 'session', session: { sessionId: 'session', serverId: 'session-home' }, itemIds: ['item-1'], name: 'Captured Session' },
+    ])('uses the exact Session capture Home without resolving a bare Session ID', input => {
+        const resolveCachedHome = vi.fn(() => 'wrong-cached-home');
+        expect(resolveDefaultActionInvocationServerId(WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, input, { surface: 'ui' }, resolveCachedHome))
+            .toBe('session-home');
+        expect(resolveCachedHome).not.toHaveBeenCalled();
+    });
+
     it('does not treat reviewed source evidence or malformed input as an invocation Home', () => {
         expect(resolveDefaultActionInvocationServerId('memory.remember', { scope: 'account', text: 'Remember this',
             reviewedTarget: { ref: { kind: 'doc', artifactId: 'memory', serverId: 'evidence-home' },
@@ -182,8 +193,67 @@ describe('default Action original Home selection', () => {
             { surface: 'voice' })).toBeUndefined();
     });
 
-    it.each(['session.spawn_new', 'session.open', 'archived resume', 'archived restore refused', 'rich-resume', 'spawn acknowledgement loss', 'spawn canonical uncertainty', 'spawn confirmation', 'spawn Voice', 'spawn plugin'] as const)('uses the authenticated Action relay for shared %s with the original Home intact', async (operation) => {
-        const actionId = operation === 'rich-resume' || operation === 'archived resume' || operation === 'archived restore refused' ? 'session.open'
+    it.each(['resume', 'send'] as const)('restores a Home-hosted Session before asking Home to %s', async operation => {
+        const localStorage = installLocalStorageMock();
+        const homes = createHomeGovernanceHarness();
+        let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+        try {
+            const profile = await upsertServerProfile({ serverUrl: 'https://archived-cloud-session.test' });
+            const homeId = 'srv_archived_cloud_session';
+            const token = `e30.${Buffer.from(JSON.stringify({ sub: 'cloud-owner', tokenEpoch: 0,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const session = createSessionFixture({ id: 'cloud-session', serverId: homeId, active: false, encryptionMode: 'plain' });
+            let archivedAt: number | null = 123;
+            installHomeGovernanceBoundaries(homes);
+            const savedHomeId = await homes.addHome({ name: 'Cloud Home', serverUrl: profile.serverUrl, serverIdentityId: homeId,
+                accountId: 'cloud-owner', credentials: { token }, currentAccount: true });
+            homes.answer(savedHomeId, '/v2/sessions/cloud-session', { select: () => ({ body: { session: SessionCurrentProjectionRecordV1Schema.parse({
+                ...session, metadata: '{}', metadataLayoutVersion: 0, runtimePlacement: { kind: 'home' },
+                effectiveAccess: { v: 1, level: session.access!.level, sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
+                responsibleAccountId: null, responsibleAccount: null, share: null, archivedAt,
+                agentState: null, dataEncryptionKey: null, pendingCount: 0, pendingVersion: 0,
+            }) } }) });
+            homes.answer(savedHomeId, 'POST /v2/sessions/cloud-session/unarchive', { select: () => {
+                archivedAt = null;
+                return { body: { success: true, archivedAt } };
+            } });
+            const actionId = operation === 'resume' ? 'session.open' : 'session.message.send';
+            const input = operation === 'resume' ? { sessionId: session.id, intent: 'resume' }
+                : { sessionId: session.id, message: 'fresh prompt', localId: 'fresh-input' };
+            const accepted = operation === 'resume'
+                ? { ok: true, status: 'opened', sessionId: session.id, serverId: homeId }
+                : { status: 'accepted', localId: 'fresh-input' };
+            const request = vi.fn((body: unknown) => {
+                const { requestId, input: wireInput } = ExternalActionRequestEnvelopeV1Schema.parse(body);
+                expect(wireInput).toMatchObject(input);
+                return { body: { v: 1, actionId, requestId, execution: archivedAt === null
+                    ? { ok: true, result: accepted }
+                    : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } } };
+            });
+            homes.answer(savedHomeId, `POST /v1/actions/${actionId}`, { select: request });
+            connection = await restoreServerAccountForTest({ serverUrl: profile.serverUrl, serverIdentityId: homeId,
+                accountId: 'cloud-owner', credentials: { token }, request: homes.request });
+
+            const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+            const send = { sessionId: session.id, message: 'fresh prompt', localId: 'fresh-input', reply: 'none' as const };
+            const execute = createFrontDoorActionExecute(undefined, operation === 'send'
+                ? { sessionMessageAuthoringInput: () => send }
+                : undefined);
+            const result = await execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: homeId });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: accepted });
+            expect(archivedAt).toBeNull();
+            expect(request).toHaveBeenCalledTimes(1);
+        } finally {
+            await connection?.dispose();
+            await homes.reset();
+            localStorage.restore();
+        }
+    });
+
+    it.each(['session.spawn_new', 'session.open', 'archived resume', 'archived restore refused', 'archived sandbox busy', 'rich-resume', 'spawn acknowledgement loss', 'spawn canonical uncertainty', 'spawn confirmation', 'spawn Voice', 'spawn plugin'] as const)('uses the authenticated Action relay for shared %s with the original Home intact', async (operation) => {
+        const { SESSION_MANAGED_TARGET_BUSY_CODE } = await import('@happier-dev/protocol/spawnSession');
+        const actionId = operation === 'rich-resume' || operation === 'archived resume' || operation === 'archived restore refused'
+            || operation === 'archived sandbox busy' ? 'session.open'
             : operation === 'spawn acknowledgement loss' || operation === 'spawn canonical uncertainty' || operation === 'spawn confirmation' || operation === 'spawn Voice' || operation === 'spawn plugin' ? 'session.spawn_new' : operation;
         const localStorage = installLocalStorageMock();
         try {
@@ -224,6 +294,7 @@ describe('default Action original Home selection', () => {
                 if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (url.pathname === '/v2/sessions/bob-session/unarchive') {
+                    if (operation === 'archived sandbox busy') return Response.json({ error: SESSION_MANAGED_TARGET_BUSY_CODE }, { status: 409 });
                     return operation === 'archived restore refused'
                         ? Response.json({ error: 'forbidden' }, { status: 403 })
                         : Response.json({ success: true, archivedAt: null });
@@ -292,6 +363,7 @@ describe('default Action original Home selection', () => {
                                     actionId, surface: 'api', caller: { kind: 'host' }, serverId: homeId, externalActionTarget: request.envelope.target }),
                                     preview: { kind: 'session_spawn', directory: '/workspace/project' } } } } });
                         expect(opened.invocation.presentUserConfirmation).toMatchObject({ reviewDigest: 'a'.repeat(43) });
+                        if (request.envelope.requestId === undefined) throw new Error('Expected a confirmed spawn request ID');
                         confirmedSpawnRequests.add(request.envelope.requestId);
                     }
                     if (operation === 'spawn acknowledgement loss') return new Response(null, { status: 502 });
@@ -356,11 +428,13 @@ describe('default Action original Home selection', () => {
                 ? await executeSessionSpawnNewAction(input, context, executor)
                 : await executor.execute(actionId, resumeInput, context);
             account?.dispose();
-            if (operation === 'archived restore refused') {
-                expect(outcome).toMatchObject({ ok: false });
+            if (operation === 'archived restore refused' || operation === 'archived sandbox busy') {
                 expect(httpPaths).toContain('/v2/sessions/bob-session/unarchive');
                 expect(httpPaths).not.toContain('/v1/actions/session.open');
                 expect(machineRpcBoundary).not.toHaveBeenCalled();
+                expect(outcome).toMatchObject(operation === 'archived sandbox busy' ? {
+                    ok: false, errorCode: SESSION_MANAGED_TARGET_BUSY_CODE, error: 'The shared sandbox already has a Session',
+                } : { ok: false });
                 return;
             }
             if (operation === 'archived resume') {

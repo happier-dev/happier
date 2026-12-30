@@ -1,18 +1,30 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
+import {
+    createRpcCallError,
+    MACHINE_RPC_TIMEOUT_ERROR_CODE,
+    MACHINE_RPC_UNREACHABLE_ERROR_CODE,
+    RPC_ERROR_CODES,
+} from '@happier-dev/protocol/rpcErrors';
 
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 import type { TransferFinalizeRecoveryAction } from '@/sync/domains/transfers/runtime/transferRuntime';
 
+import { resolveWorkspaceFileUploadTarget } from '../../../../../cli/src/transfers/targets/resolveWorkspaceFileUploadTarget';
+
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => typeof params?.path === 'string' ? `${key} ${params.path}` : key }));
 
 const { useWorkspaceFileTransfers } = await import('@/hooks/workspaces/transfers/useWorkspaceFileTransfers');
 const { TransferFinalizeRecoveryModal } = await import('@/components/transfers/recovery/TransferFinalizeRecoveryModal');
 const { Modal } = await import('@/modal');
+const { describeUploadFailure } = await import('@/components/transfers/describeUploadFailure');
 const originalModalShow = vi.mocked(Modal.show).getMockImplementation();
 
 describe('useWorkspaceFileTransfers upload pipeline', () => {
@@ -41,14 +53,18 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
         return await renderHook(() => useWorkspaceFileTransfers({ workspaceScope: harness.scope, ...options }));
     }
 
-    function observeRecoveryPrompt() {
-        const prompt = createDeferred<(action: TransferFinalizeRecoveryAction) => void>();
+    function observeRecoveryPrompt(onMessage?: (message: unknown) => void) {
+        const prompt = createDeferred<(action: TransferFinalizeRecoveryAction | null) => void>();
         vi.mocked(Modal.show).mockImplementation(config => {
             if (config.component === TransferFinalizeRecoveryModal) {
                 // Modal presentation is the UI boundary; the continuation and its retry stay real.
+                onMessage?.(Reflect.get(config.props ?? {}, 'message'));
                 const onResolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
                 if (typeof onResolve !== 'function') throw new Error('Recovery prompt has no public choice handler');
-                prompt.resolve(action => onResolve(action));
+                prompt.resolve(action => {
+                    if (action) onResolve(action);
+                    else config.onRequestClose?.();
+                });
                 return 'workspace-upload-recovery';
             }
             if (!originalModalShow) throw new Error('Missing canonical Modal presentation fixture');
@@ -77,6 +93,95 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
             machineId: harness.scope.machineId, method: RPC_METHODS.STAT_FILE,
             payload: { rootPath: '/repo', path: '/repo/workspace/files/hello.txt' },
         }));
+    });
+
+    it('preserves a picked file name and the selected destination spelling', async () => {
+        const hook = await renderTransfers();
+        const file = new File(['picked bytes'], ' leading and trailing ');
+        await act(async () => {
+            await expect(hook.getCurrent().startUploads({
+                destinationDir: '/repo/ destination ',
+                entries: [{ kind: 'web', file, relativePath: file.name }],
+            })).resolves.toEqual({ ok: true });
+        });
+
+        expect(harness.uploads).toEqual([expect.objectContaining({
+            input: expect.objectContaining({ path: '/repo/ destination / leading and trailing ' }),
+            bytes: new TextEncoder().encode('picked bytes'),
+            finalized: true,
+        })]);
+    });
+
+    it.skipIf(process.platform === 'win32')('writes a picked folder with literal names and distinct bytes through the daemon upload finalizer', async () => {
+        await harness.reset();
+        const tempDir = await mkdtemp(join(tmpdir(), 'happier-workspace-folder-upload-'));
+        const rootPath = join(tempDir, 'workspace');
+
+        try {
+            await mkdir(rootPath);
+            harness = await createWorkspaceFileDownloadHarness({
+                // The in-process HTTP boundary passes the admitted path and received bytes to the real daemon writer.
+                preparedHttpResponse: async ({ path }, response) => {
+                    if (!path.endsWith('/finalize') || !response.ok) return response;
+                    const upload = harness.uploads.find(candidate => path.endsWith(`/${candidate.uploadId}/finalize`));
+                    if (!upload) throw new Error('Missing admitted upload');
+                    const target = resolveWorkspaceFileUploadTarget({
+                        workingDirectory: upload.input.rootPath,
+                        path: upload.input.path,
+                        sizeBytes: upload.input.source.sizeBytes,
+                        overwrite: upload.input.overwrite,
+                        accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] },
+                    });
+                    if (!target.success) throw new Error(target.error);
+                    const tempPath = join(tempDir, upload.uploadId);
+                    await writeFile(tempPath, upload.bytes);
+                    const sha256 = createHash('sha256').update(upload.bytes).digest('hex');
+                    const finalized = await target.target.finalizeUpload({
+                        uploadId: upload.uploadId, tempPath, sizeBytes: upload.bytes.byteLength, sha256,
+                    });
+                    return Response.json({ success: finalized.success, finalized, sha256 });
+                },
+            });
+            harness.setStatResponse({ success: true, exists: false });
+            // The test HTTP harness models one carrier grant at a time.
+            const hook = await renderHook(() => useWorkspaceFileTransfers({
+                workspaceScope: { ...harness.scope, rootPath },
+                maxConcurrentUploads: 1,
+            }));
+            const files = {
+                'picked/notes': 'plain bytes',
+                'picked/notes ': 'trailing-space bytes',
+                'picked/nested/entry': 'usual folder bytes',
+                'picked/ nested/entry ': 'leading-space folder bytes',
+            };
+            await act(async () => {
+                await expect(hook.getCurrent().startUploads({
+                    destinationDir: ' selected ',
+                    entries: Object.entries(files).map(([relativePath, content]) => ({
+                        kind: 'web', file: new File([content], basename(relativePath)), relativePath,
+                    })),
+                })).resolves.toEqual({ ok: true });
+            });
+
+            expect(Object.fromEntries(await Promise.all(
+                Object.keys(files).map(async path => [path, await readFile(join(rootPath, ' selected ', path), 'utf8').catch(() => null)]),
+            ))).toEqual(files);
+        } finally {
+            await rm(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses empty, blank and escaping entries before starting an upload', async () => {
+        const hook = await renderTransfers();
+        const file = new File(['never sent'], 'source');
+        await act(async () => {
+            await expect(hook.getCurrent().startUploads({
+                destinationDir: 'selected',
+                entries: ['', ' ', 'folder/  ', '../outside', 'folder/../../outside', '/outside', 'C:\\outside']
+                    .map(relativePath => ({ kind: 'web', file, relativePath })),
+            })).resolves.toMatchObject({ ok: false });
+        });
+        expect(harness.uploads).toEqual([]);
     });
 
     it('keeps cold upload preparation alive beyond the byte-request deadline', async () => {
@@ -228,8 +333,11 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
         expect(hook.getCurrent().uploadState).toEqual({ status: 'idle' });
     });
 
-    it('settles at once, as the Machine not answering, when the preflight read of the destination gets no answer, instead of going on to a second long attempt', async () => {
-        harness.setStatResponse({ success: false, error: 'Machine RPC call timeout', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    it.each([
+        { reason: 'local RPC deadline', error: Object.assign(new Error('Machine RPC call timeout'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }) },
+        { reason: 'scoped socket connection failure', error: createRpcCallError({ error: 'Connection failed', errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE }) },
+    ])('stops upload admission when destination preflight throws a $reason', async ({ error }) => {
+        harness.setStatResponse(error);
         const hook = await renderTransfers();
         await act(async () => {
             await expect(hook.getCurrent().startUploads(uploadInput())).resolves.toMatchObject({ ok: false });
@@ -240,12 +348,34 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
     });
 
     it('still uploads when the preflight read fails for a reason that says nothing about reachability', async () => {
-        harness.setStatResponse({ success: false, error: 'Method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+        harness.setStatResponse(createRpcCallError({ error: 'Method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
         const hook = await renderTransfers();
         await act(async () => {
             await expect(hook.getCurrent().startUploads(uploadInput())).resolves.toEqual({ ok: true });
         });
         expect(harness.uploads).toHaveLength(1);
+    });
+
+    it('names the specific staged destination before discarding an upload', async () => {
+        const hook = await renderTransfers();
+        const messages: unknown[] = [];
+        for (const destinationDir of ['workspace/first', 'workspace/second']) {
+            harness.requireNextUploadFinalizeRecovery();
+            const prompt = observeRecoveryPrompt(message => messages.push(message));
+            await act(async () => {
+                const pending = hook.getCurrent().startUploads({ ...uploadInput(), destinationDir });
+                (await prompt)(destinationDir.endsWith('first') ? 'discard_staged' : 'retry_finalize');
+                await pending;
+            });
+        }
+        expect(messages).toEqual([
+            expect.stringContaining('/repo/workspace/first/hello.txt'),
+            expect.stringContaining('/repo/workspace/second/hello.txt'),
+        ]);
+        expect(harness.uploads).toEqual([
+            expect.objectContaining({ aborted: true, finalized: false }),
+            expect.objectContaining({ aborted: false, finalized: true }),
+        ]);
     });
 
     it('finishes the exact staged file without starting a second upload', async () => {
@@ -266,6 +396,32 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
             bytes: new TextEncoder().encode('hello'), finalized: true, aborted: false, finalizeAttempts: 2,
         }));
         expect(hook.getCurrent().uploadState).toEqual({ status: 'done', totalFiles: 1, totalBytes: 5 });
+    });
+
+    it.each([
+        { action: 'discard_staged', reason: 'discarded', notice: 'transferRecovery.discarded · files.transfers.failureReasons.unconfirmed', attempts: 1 },
+        { action: 'retry_finalize', reason: 'stagingUnavailable', notice: 'transferRecovery.unavailable · files.transfers.failureReasons.unconfirmed', attempts: 2 },
+        { action: null, reason: 'unconfirmed', notice: 'files.transfers.uploadFailed · files.transfers.failureReasons.unconfirmed', attempts: 1 },
+    ] as const)('reports $reason after the finalize recovery prompt', async ({ action, reason, notice, attempts }) => {
+        harness.requireNextUploadFinalizeRecovery();
+        const prompt = observeRecoveryPrompt();
+        const hook = await renderTransfers();
+
+        await act(async () => {
+            const pending = hook.getCurrent().startUploads(uploadInput());
+            const choose = await prompt;
+            if (action === 'retry_finalize') harness.failNextUploadFinalize();
+            choose(action);
+            await expect(pending).resolves.toMatchObject({ ok: false });
+        });
+
+        expect(harness.uploads[0]).toMatchObject({
+            aborted: action === 'discard_staged', finalized: false, finalizeAttempts: attempts,
+        });
+        const state = hook.getCurrent().uploadState;
+        expect(state).toMatchObject({ status: 'error', reason });
+        if (state.status !== 'error') throw new Error('Expected the transfer notice');
+        expect(describeUploadFailure(state.reason, 'test machine', state.details)).toBe(notice);
     });
 
     it('blocks a fresh upload while finalize recovery is in flight', async () => {

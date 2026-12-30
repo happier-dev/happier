@@ -55,7 +55,7 @@ describe('current runtime membership replacement', () => {
         env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('replaces a never-deployed own-server first link without inventing a drain receipt, retaining its predecessor', async () => {
+    it('replaces a never-deployed own-server first link and recovers after the last Machine is withdrawn', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
             { serverId, requestKey: crypto.randomUUID(), name: 'First placement' }));
@@ -126,8 +126,34 @@ describe('current runtime membership replacement', () => {
             expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: attempted.json().targetLinkId },
                 include: { machines: true } })).toMatchObject({ deletedAt: null, detachedAt: null,
                 activeDeploymentId: serving.id, machines: [{ machineId: machines[0]!.id }] });
-            expect(await inTx(tx => readDeploymentTargetInTx(tx, environment.id, preparedMove.json().targetLinkId)))
+            const selectedMove = preparedMove.json();
+            expect(await inTx(tx => readDeploymentTargetInTx(tx, environment.id, selectedMove.targetLinkId)))
                 .toMatchObject({ predecessorTargetLinkId: attempted.json().targetLinkId, state: 'deployed', machines: [machines[1]!.id] });
+
+            // Use the persisted placement left after the selected Link's last Machine is withdrawn.
+            await db.deploymentTargetLinkMachine.deleteMany({ where: { targetLinkId: selectedMove.targetLinkId } });
+            const withdrawn = await db.deploymentEnvironment.update({ where: { id: environment.id },
+                data: { controllerMachineId: null, revision: { increment: 1 } } });
+            const collection = await app.inject({ method: 'GET', url: `/v1/deployments/environments?serverId=${serverId}`,
+                headers: { 'x-test-user-id': owner.id } });
+            expect(collection.statusCode, collection.body).toBe(200);
+            expect(collection.json()).toMatchObject({ ok: true, coverage: 'complete',
+                items: [{ id: environment.id, controllerMachineId: null, runtimeTargetLinkId: selectedMove.targetLinkId }],
+                runtimeTargetLinks: [{ id: selectedMove.targetLinkId, machines: [], members: [], activeDeploymentId: serving.id }],
+                servingDeployments: [] });
+            const controller = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/controller`,
+                headers: { 'x-test-user-id': owner.id }, payload: { serverId, environmentId: environment.id,
+                    expectedRevision: withdrawn.revision, controllerMachineId: machines[0]!.id } });
+            expect(controller.statusCode, controller.body).toBe(200);
+            const recovered = await send({ ...replacement, expectedRevision: controller.json().revision,
+                replacesLinkId: selectedMove.targetLinkId, expectedTargetLinkRevision: selectedMove.targetLinkRevision,
+                requestKey: crypto.randomUUID(), machines: [{ machineId: machines[0]!.id, installationId: machines[0]!.installationId }] });
+            expect(recovered.statusCode, recovered.body).toBe(200);
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: recovered.json().targetLinkId },
+                include: { machines: true } })).toMatchObject({ predecessorTargetLinkId: selectedMove.targetLinkId,
+                state: 'configured', activeDeploymentId: null, machines: [{ machineId: machines[0]!.id, state: 'joining' }] });
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: selectedMove.targetLinkId } }))
+                .toMatchObject({ deletedAt: null, detachedAt: null, activeDeploymentId: serving.id });
             expect(await db.deployment.count({ where: { environmentId: environment.id, operation: 'teardown' } })).toBe(0);
         });
     });
@@ -390,7 +416,10 @@ describe('current runtime membership replacement', () => {
             const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, id: `${label}-${crypto.randomUUID()}`,
                 createdByAccountId: actorAccountId, role: 'data', sourceKind: 'plugin', pluginId: 'example.deploy', contributionLocalId: 'database',
                 targetKind: 'database', state: 'provisioned', ...await artifact('deployment-target-link.v1', actorAccountId) } });
-            if (scope.kind === 'team') for (const ref of [environment, link]) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
+            if (scope.kind === 'team') for (const ref of [environment, link]) {
+                if (!ref.contentArtifactId) throw new Error('Expected the seeded Team content Artifact');
+                await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
+            }
             return { environment, link };
         }
         const accountScope = { kind: 'account' as const, accountId: owner.id };
@@ -445,7 +474,9 @@ describe('current runtime membership replacement', () => {
             const deniedTeam = await list({ serverId, scope: { kind: 'team', teamId: team.id } }, outsider.id);
             expect(deniedTeam.statusCode).toBe(404);
             // A changed Artifact head invalidates only the link that still names the previous revision.
-            await db.artifact.update({ where: { id: a.link.contentArtifactId }, data: { headerVersion: { increment: 1 } } });
+            const linkedArtifactId = a.link.contentArtifactId;
+            if (linkedArtifactId === null) throw new Error('Expected the link to name an Artifact');
+            await db.artifact.update({ where: { id: linkedArtifactId }, data: { headerVersion: { increment: 1 } } });
             const incomplete = await list({ serverId, scope: accountScope });
             expect(incomplete.statusCode, incomplete.body).toBe(200);
             expect(incomplete.json()).toMatchObject({

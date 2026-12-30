@@ -1,4 +1,5 @@
-import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { getWorkflowDraftBlockIndex } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { canWorkflowBlockProduceWorkspaceV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import {
@@ -36,8 +37,10 @@ export function buildWorkflowStepWorkspace(
   const { draft, step, write } = params;
   const value = step.execution?.workspace;
   const selection = stepWorkspaceSelection(draft, value);
+  const { blocksById } = getWorkflowDraftBlockIndex(draft);
   const producerByBlock = new Map<string, WorkflowProducerOption>();
   for (const producer of listWorkflowProducerOptions(draft, step.id)) {
+    if (!canWorkflowBlockProduceWorkspaceV1(blocksById.get(producer.blockId))) continue;
     if (!producerByBlock.has(producer.blockId) || workflowProducerOptionId(producer) === selection?.optionId) {
       producerByBlock.set(producer.blockId, producer);
     }

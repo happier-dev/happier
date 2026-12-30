@@ -15,7 +15,6 @@ import {
     SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
     SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
     sessionBoardPlacedDestinationRetainsPlacementV1,
-    SessionSurfaceItemV1Schema,
     SessionBoardItemWidthSchema,
     type SessionBoardActionFailureV1,
     type SessionBoardActionRecoveryEvidenceV1,
@@ -44,9 +43,9 @@ import {
 } from '@/sync/domains/session/board';
 import {
     classifySessionBoardMutationApprovalFailure,
-    isSameSessionBoardItemContent,
     type SessionBoardMutationApprovalRequest,
 } from './sessionBoardMutationApproval';
+import { isSessionBoardUpsertIntentCommitted } from './sessionBoardUpsertRecovery';
 import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
 import { resolveSessionBoardViewTitle } from './sessionBoardViewTitle';
 import { readSessionBoardHostedHtmlItemText } from './hostedHtml/sessionBoardHostedHtmlItem';
@@ -105,7 +104,7 @@ export type SessionBoardCommand =
         size?: WidgetSizeV1;
         title: string;
     }>
-    | Readonly<{ kind: 'item.edit'; itemId: string }>
+    | Readonly<{ kind: 'item.edit'; itemId: string; editorOwnerId?: string }>
     /** A configured widget's name follows its title, so the copy keeps it wherever it goes. */
     | Readonly<{ kind: 'item.rename'; itemId: string; title: string }>
     /** One configured widget copy's bindings (Edit inputs, in-card repair). */
@@ -168,6 +167,7 @@ export type SessionBoardRetainedMutation = Readonly<{
     kind: 'conflict' | 'outcomeUnknown';
     command: SessionBoardCommand;
     submission: SessionBoardMutationSubmission;
+    recovery?: SessionBoardActionRecoveryEvidenceV1 | null;
     baselineSnapshot: SessionBoardSnapshot;
     /** A completed stale→fresh or refreshing→settled repository cycle was observed. */
     refreshObserved: boolean;
@@ -409,6 +409,21 @@ function boardCommandNoticeTarget(command: SessionBoardCommand): string | null {
     return null;
 }
 
+function readRetryPlacementViewId(operation: SessionBoardLayoutUpdateInput['operation'] | undefined): string | undefined {
+    if (!operation) return;
+    switch (operation.op) {
+        case 'item.move':
+            return operation.fromTabId;
+        case 'item.place':
+        case 'item.unpin':
+        case 'item.resize':
+        case 'item.frameStyle':
+            return operation.tabId;
+        default:
+            return;
+    }
+}
+
 function recoveryBlocksTarget(retained: SessionBoardRetainedMutation | null, targetId: string | undefined): boolean {
     return retained !== null && !retained.ready && (retained.kind === 'outcomeUnknown'
         || (targetId !== undefined && boardCommandNoticeTarget(retained.command) === targetId));
@@ -442,14 +457,6 @@ function isTabAnchoredAt(
     return anchorIndex >= 0 && index === anchorIndex + (anchor.side === 'after' ? 1 : -1);
 }
 
-function canonicalItemsEqual(left: SessionSurfaceItemV1, right: SessionSurfaceItemV1): boolean {
-    const leftParsed = SessionSurfaceItemV1Schema.safeParse(left);
-    const rightParsed = SessionSurfaceItemV1Schema.safeParse(right);
-    return leftParsed.success
-        && rightParsed.success
-        && isSameSessionBoardItemContent(leftParsed.data, rightParsed.data);
-}
-
 /**
  * Decide only from the canonical refreshed Board projection whether the exact
  * retained mutation's requested effect now exists. Revisions fence off a
@@ -463,13 +470,12 @@ function isRetainedSessionBoardMutationApplied(
     const submission = retained.submission;
     if (submission.actionId === 'session.board.item.upsert') {
         const current = snapshot.itemsById.get(submission.input.itemId);
-        if (
-            !current
-            || current.revision === null
-            || current.revision === submission.input.expectedItemRevision
-            || current.state.kind !== 'ready'
-            || !canonicalItemsEqual(current.state.item, submission.input.item)
-        ) return false;
+        if (current?.state.kind !== 'ready' || !isSessionBoardUpsertIntentCommitted({
+            intent: submission.input,
+            recovery: retained.recovery,
+            revision: current.revision,
+            item: current.state.item,
+        })) return false;
         const placement = submission.input.placement;
         if (!placement) return true;
         if (snapshot.layoutRevision === retained.baselineSnapshot.layoutRevision) return false;
@@ -546,6 +552,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         [input.serverId, input.sessionId],
     );
     const continuity = useSessionBoardContinuity(boardAddress);
+    const activateEditor = continuity?.editorHandoff.activate;
     const [localRequestedViewId, setLocalRequestedViewId] = React.useState<string | null>(null);
     const requestedViewId = continuity ? continuity.controller.requestedViewId : localRequestedViewId;
     const setRequestedViewId = continuity?.viewSelection.request ?? setLocalRequestedViewId;
@@ -685,6 +692,15 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     React.useEffect(() => {
         if (snapshot) previousViewsRef.current = snapshot.views;
     }, [snapshot]);
+
+    // A new view is written before the shared layout that holds it arrives here.
+    // Asking for it earlier would read as a view somebody removed.
+    const [arrivingViewId, setArrivingViewId] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (arrivingViewId === null || !snapshot?.views.some((view) => view.id === arrivingViewId)) return;
+        setArrivingViewId(null);
+        setRequestedViewId(arrivingViewId);
+    }, [arrivingViewId, setRequestedViewId, snapshot]);
 
     const canEdit = snapshot?.canEdit === true;
     const reachable = snapshot?.reachability === 'reachable';
@@ -842,6 +858,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     kind,
                     command,
                     submission: captured,
+                    recovery: outcome.kind === 'outcomeUnknown' ? outcome.recovery : null,
                     baselineSnapshot,
                     refreshObserved: false,
                     ready: false,
@@ -884,6 +901,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                                 kind: approvalOutcome.kind,
                                 command,
                                 submission: captured,
+                                recovery: approvalOutcome.kind === 'outcomeUnknown' ? approvalOutcome.recovery : null,
                                 baselineSnapshot,
                                 refreshObserved: false,
                                 ready: false,
@@ -960,12 +978,12 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
 
     const runInternal = React.useCallback(async (
         command: SessionBoardCommand,
-        retryingRetainedMutation: boolean,
+        retrySubmission?: SessionBoardMutationSubmission,
     ): Promise<SessionBoardCommandOutcome | null | void> => {
         const current = stable.current;
         const live = current.binding.status === 'ready' ? current.binding.snapshot : null;
         if (!live) return;
-        if (retryingRetainedMutation) {
+        if (retrySubmission) {
             if (
                 !current.actions
                 || !live.canEdit
@@ -974,12 +992,23 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 || mutationInFlightRef.current
             ) return;
         } else if (!supports(command.kind, boardCommandNoticeTarget(command) ?? undefined)) return;
-        const view = selectSessionBoardView(live, requestedViewId);
+        const retryInput = retrySubmission?.input;
+        const retryOperation = retryInput && 'operation' in retryInput ? retryInput.operation : undefined;
+        const retryViewId = command.kind === 'item.moveAnchored' ? undefined : readRetryPlacementViewId(retryOperation);
+        const view = retryViewId === undefined
+            ? selectSessionBoardView(live, requestedViewId)
+            : resolveSessionBoardPlacementViewV1(live.views, retryViewId);
+        if (!view) return;
+        if (retryViewId !== undefined && view.synthetic) {
+            // A retry can create Overview only if creating it was part of the original request.
+            if (retryOperation?.op !== 'item.place' || retryOperation.tabTitle === undefined) return;
+        }
 
         switch (command.kind) {
             case 'view.select':
                 reconciledFrom.current = null;
                 setAnnouncement(null);
+                setArrivingViewId(null);
                 setRequestedViewId(command.viewId);
                 return;
 
@@ -1112,10 +1141,26 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 const opened = projected.state.item;
                 const openedRevision = projected.revision;
                 const source = opened.source;
+                const activateRequestedEditor = () => command.editorOwnerId ? activateEditor?.(command.editorOwnerId) : undefined;
+                const replaceEditedDraft = async (replace: () => void) => {
+                    const open = async () => {
+                        const handoff = activateRequestedEditor();
+                        if (handoff) await handoff;
+                        replace();
+                    };
+                    if (activeDraftItemId() !== null && current.beforeReplaceNoteDraft) {
+                        await current.beforeReplaceNoteDraft(open);
+                    } else {
+                        await open();
+                    }
+                };
                 if (source.kind === 'hostedHtml') {
                     const initialHtml = readSessionBoardHostedHtmlItemText(opened);
                     if (initialHtml === null) return;
-                    if (hostedHtmlDraftRef.current?.itemId === command.itemId) return;
+                    if (hostedHtmlDraftRef.current?.itemId === command.itemId) {
+                        await activateRequestedEditor();
+                        return;
+                    }
                     const replace = () => {
                         setNoteDraft(null);
                         setHostedHtmlDraft({
@@ -1126,11 +1171,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                             baseItem: opened,
                         });
                     };
-                    if (activeDraftItemId() !== null && current.beforeReplaceNoteDraft) {
-                        await current.beforeReplaceNoteDraft(replace);
-                    } else {
-                        replace();
-                    }
+                    await replaceEditedDraft(replace);
                     return;
                 }
                 // The same predicate the card's menu uses, so an offered Edit
@@ -1141,7 +1182,10 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 // Clicking Edit again must not recreate the hook and discard its live
                 // draft. Moving to another Note uses the exact same guard as Add and
                 // From plugins, so every draft-replacing Board intent has one owner.
-                if (noteDraftRef.current?.itemId === command.itemId) return;
+                if (noteDraftRef.current?.itemId === command.itemId) {
+                    await activateRequestedEditor();
+                    return;
+                }
                 const replace = () => {
                     setHostedHtmlDraft(null);
                     setNoteDraft({
@@ -1152,11 +1196,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                         baseItem: opened,
                     });
                 };
-                if (activeDraftItemId() !== null && current.beforeReplaceNoteDraft) {
-                    await current.beforeReplaceNoteDraft(replace);
-                } else {
-                    replace();
-                }
+                await replaceEditedDraft(replace);
                 return;
             }
 
@@ -1442,7 +1482,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     sessionId: current.sessionId,
                     expectedLayoutRevision: live.layoutRevision,
                     operation: { op: 'tab.create', tabId, title: trimmed },
-                }), () => setRequestedViewId(tabId));
+                }), () => setArrivingViewId(tabId));
                 return;
             }
 
@@ -1531,6 +1571,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             }
         }
     }, [
+        activateEditor,
         activeDraftItemId,
         present,
         isApprovalTarget,
@@ -1543,7 +1584,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     ]);
 
     const run = React.useCallback(async (command: SessionBoardCommand): Promise<SessionBoardCommandOutcome | null | void> => {
-        return await runInternal(command, false);
+        return await runInternal(command);
     }, [runInternal]);
     const retryLastMutation = React.useCallback(async (): Promise<void> => {
         const retained = retainedMutationRef.current;
@@ -1554,7 +1595,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         // it never replays the frozen transport request.
         setRetainedMutation(null);
         setLastOutcome(null);
-        await runInternal(retained.command, true);
+        await runInternal(retained.command, retained.submission);
     }, [isApprovalTarget, runInternal, setLastOutcome, setRetainedMutation]);
 
     const closeNoteDraft = React.useCallback(() => {

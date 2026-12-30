@@ -1,4 +1,4 @@
-import { TRANSCRIPT_WEB_GENUINE_TOP_EPSILON_PX } from '@/components/sessions/transcript/_constants';
+import { isAtOlderPaginationPixelEdge } from '@/components/sessions/transcript/pagination/olderPaginationMachine';
 import {
     getWebTranscriptDistanceFromBottom,
     isWebTranscriptScrollable,
@@ -25,10 +25,7 @@ export function resolveWebDomOlderLoadObservationTrigger(params: Readonly<{
     requestedTrigger?: WebDomOlderLoadObservationTrigger;
     scrollTop: number;
 }>): WebDomOlderLoadObservationTrigger {
-    const isGenuineTopFrame =
-        params.scrollTop >= 0 &&
-        params.scrollTop <= TRANSCRIPT_WEB_GENUINE_TOP_EPSILON_PX;
-    return isGenuineTopFrame
+    return isAtOlderPaginationPixelEdge(params.scrollTop)
         ? 'edge-reached'
         : params.requestedTrigger ?? 'scroll';
 }
@@ -36,7 +33,6 @@ export function resolveWebDomOlderLoadObservationTrigger(params: Readonly<{
 export function resolveWebDomOlderLoadObservation(params: Readonly<{
     requestedTrigger?: WebDomOlderLoadObservationRequestedTrigger;
     target: unknown;
-    viewportGuardThresholdPx: number;
 }>): WebDomOlderLoadObservationFacts | null {
     if (!isWebScrollElementLike(params.target)) return null;
     const metrics: WebTranscriptScrollMetrics = {
@@ -53,20 +49,13 @@ export function resolveWebDomOlderLoadObservation(params: Readonly<{
                 requestedTrigger: params.requestedTrigger,
                 scrollTop: metrics.scrollTop,
             });
-    const viewportGuardThresholdPx =
-        Number.isFinite(params.viewportGuardThresholdPx)
-            ? Math.max(0, params.viewportGuardThresholdPx)
-            : 0;
-
     return {
         contentHeight: metrics.scrollHeight,
         distanceFromBottom,
         layoutHeight: metrics.clientHeight,
         metrics,
         offsetY: metrics.scrollTop,
-        scrollable:
-            isWebTranscriptScrollable(metrics, 1) &&
-            distanceFromBottom > viewportGuardThresholdPx,
+        scrollable: isWebTranscriptScrollable(metrics, 1),
         trigger,
     };
 }

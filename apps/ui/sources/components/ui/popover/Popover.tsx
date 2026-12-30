@@ -41,8 +41,10 @@ import type {
     ResolvedPopoverPlacement,
 } from './_types';
 import { getFallbackBoundaryRect, measureDomRectInWindow, measureInWindow, measureLayoutRelativeTo } from './measure';
+import { PopoverAnchorPointContext, type PopoverAnchorPoint } from './popoverAnchorPoint';
 import { useReportOpenMenuRect } from '../overlays/openMenuRects';
 import { useWebPopoverContentMeasure } from './useWebPopoverContentMeasure';
+import { focusWithoutScrolling, useWebOpeningFocus, type FocusableForOpen } from './useWebOpeningFocus';
 import { resolvePortalRelativeAnchorRect } from './resolvePortalRelativeAnchor';
 import { PopoverBackdrop } from './backdrop';
 import { HOVER_CARD_PORTAL_Z_INDEX, POPOVER_PORTAL_Z_INDEX, tryRenderWebPortal, useNativeOverlayPortalNode } from './portal';
@@ -101,27 +103,6 @@ export const CONTENT_SIZED_POPOVER_WIDTH = {
     minPx: 240,
     maxPx: 360,
 } as const;
-const WEB_POPOVER_FOCUSABLE_SELECTOR = [
-    'button:not([disabled])',
-    '[href]',
-    'input:not([disabled])',
-    'select:not([disabled])',
-    'textarea:not([disabled])',
-    '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-type FocusableForOpen = { focus?: (options?: FocusOptions) => void };
-
-/**
- * Moves focus into an opening popover without scrolling. The popover is focused before it is
- * measured and placed, so a scrolling focus makes the browser scroll the page to reveal the
- * still-unplaced popover: the whole app jumps sideways for a frame and then snaps back.
- */
-function focusWithoutScrolling(target: FocusableForOpen): void {
-    if (Platform.OS === 'web') target.focus?.({ preventScroll: true });
-    else target.focus?.();
-}
-
 function readNumericStyleValue(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
@@ -219,6 +200,7 @@ type PopoverCommonProps = Readonly<{
      * screen and its body scrolls. A tap outside still closes it.
      */
     sheetBackdrop?: 'scrim' | 'none';
+    sheetDismissOnClearBackdrop?: boolean;
     /**
      * A phone sheet that holds this fraction of the screen instead of fitting its content, so a searchable list
      * keeps its height while results narrow (the Side Chat Switcher at its large detent).
@@ -327,6 +309,8 @@ type PopoverCommonProps = Readonly<{
      * click, so a finger that dismisses the popover never activates what lies under it.
      */
     consumeOutsidePointerDown?: boolean;
+    /** The modal host is retaining this card for its deliberate route departure. */
+    retainOnPageWithdrawal?: boolean;
     /** In-page controls participating in this popover's interaction, outside its portal. */
     interactionBoundaryRef?: React.RefObject<unknown>;
     /**
@@ -348,6 +332,8 @@ type PopoverCommonProps = Readonly<{
     onExited?: () => void;
     /** Escape and Back can return to a previous step without dismissing the surface. */
     onBack?: () => void;
+    /** A controlled surface can decide whether to close before the shell restores focus. */
+    onRequestDismiss?: () => void;
     children: (render: PopoverRenderProps) => React.ReactNode;
 }>;
 
@@ -363,6 +349,7 @@ type PopoverWithoutBackdrop = PopoverCommonProps & Readonly<{
 
 /** Open web popovers; an anchor inside another's participating content belongs to that interaction. */
 type OpenWebPopoverEntry = Readonly<{
+    blocksOutsidePointerEvents: boolean;
     getContentElement: () => HTMLElement | null;
     getInteractionBoundaryElement: () => HTMLElement | null;
     getAnchorElement: () => HTMLElement | null;
@@ -427,7 +414,8 @@ function getWebPopoverTargetScope(
     const targetElement = target instanceof Element ? target : target.parentElement;
     // A notice floats above the menu in the same way: its Undo works while the menu stays open.
     const modalLayer = targetElement?.closest('[data-happy-modal-layer], [data-happy-notice-layer]');
-    if (modalLayer && content && !modalLayer.contains(content)) return 'modal';
+    // The dialog this popover hangs from is its own page: a press there is beside the menu, wherever the menu portals.
+    if (modalLayer && content && !modalLayer.contains(content) && modalLayer !== resolveWebPopoverDialog(entry)) return 'modal';
     // So does the menu of a dialog opened above this popover, which the dialog portals beside itself.
     const targetPopover = modalLayer ? undefined : OPEN_WEB_POPOVERS.find(other => other !== entry && other.getContentElement()?.contains(target));
     const targetDialog = targetPopover ? resolveWebPopoverDialog(targetPopover) : null;
@@ -513,10 +501,10 @@ function resolvePopoverAnchorEdge(
  * sheet shows the detail in place, a retained tab hides), the popover closes instead of staying over what
  * replaced it, and it does not come back when the page returns.
  */
-function useCloseWhenPageWithdrawn(open: boolean, onRequestClose: (() => void) | undefined): void {
+function useCloseWhenPageWithdrawn(shouldClose: boolean, onRequestClose: (() => void) | undefined): void {
     const presentation = useLayoutPresentationSignal();
     const closeIfOpen = useEventCallback(() => {
-        if (open && !presentation.get()) onRequestClose?.();
+        if (shouldClose && !presentation.get()) onRequestClose?.();
     });
     React.useEffect(() => presentation.subscribe(closeIfOpen), [closeIfOpen, presentation]);
 }
@@ -577,12 +565,16 @@ function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentation
     const onNativePresentationAbsent = useEventCallback(() => {
         if (Platform.OS !== 'web') requested.onPresentationAbsent();
     });
-    useCloseWhenPageWithdrawn(requested.open, requested.onRequestClose);
+    useCloseWhenPageWithdrawn(requested.open && !requested.retainOnPageWithdrawal, requested.onRequestClose);
     // A withdrawn page presents nothing, whether or not its opener has committed the close yet: a retained
     // page is frozen behind the content that replaced it, so its close may only land when it is shown again
     // (TL-C phone glance, READY161).
     const presented = useLayoutPresentationActive();
-    const props = presented || !requested.open ? requested : { ...requested, open: false };
+    const props = presented || !requested.open ? requested : {
+        ...requested,
+        open: false,
+        onExited: requested.retainOnPageWithdrawal ? undefined : requested.onExited,
+    };
     const openTriggerOverlay = React.useContext(TriggerTooltipOverlayContext);
     const showsInteractiveOverlay = props.open && !props.passive;
     React.useLayoutEffect(() => {
@@ -622,6 +614,7 @@ function PushedPhonePopover(props: PopoverShellProps & Readonly<{ stack: PhoneSh
         subtitle: props.sheetSubtitle,
         footer: props.sheetFooter,
         onRequestClose: props.onRequestClose,
+        onRequestDismiss: props.onRequestDismiss,
         render,
     });
     React.useEffect(() => {
@@ -661,9 +654,11 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     const maxHeight = Math.max(0, Math.min(props.maxHeightCap ?? windowHeight, heldHeight ?? frameHeight,
         Math.max(0, windowHeight - insets.top - insets.bottom)) - SHEET_GRABBER_ZONE_PX - resolveSheetEndInset(theme.space, props.sheetFooter != null));
     // Stable, so the retained body is not republished (and re-rendered) on every render of the sheet.
-    const closeSheet = useEventCallback(() => props.onRequestClose?.());
     // Views pushed inside this sheet (a row's picker): the band then names the top one and leads with Back.
     const [pushStack] = React.useState(createPhoneSheetPushStack);
+    const closeSheet = useEventCallback(() => {
+        (pushStack.getDismissHandler() ?? props.onRequestDismiss ?? props.onRequestClose)?.();
+    });
     const pushed = React.useSyncExternalStore(pushStack.subscribe, pushStack.getChrome, pushStack.getChrome);
     const content = <BaseModal
         visible={props.open}
@@ -674,6 +669,7 @@ function PhonePopoverSheet(props: PopoverShellProps) {
         placement="bottom"
         scrollHost="body"
         showBackdrop={props.sheetBackdrop !== 'none'}
+        dismissOnClearBackdrop={props.sheetDismissOnClearBackdrop}
         accessibilityLabel={props.accessibilityLabel}
         focusReturnRef={resolveFocusReturnRef(props)}
         focusReturnFallback="activation-time"
@@ -769,6 +765,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const open = requestedOpen;
     const closeForHiddenAnchor = props.dismissWhenAnchorHidden ? onRequestClose : undefined;
     const phone = useDeviceType() === 'phone';
+    const pushStack = React.useMemo(() => phone ? createPhoneSheetPushStack() : null, [phone]);
     // A phone panel spans the screen less its gutters, above or below its trigger (`phonePresentation`).
     const spansPhone = phone && props.phonePresentation === 'panel';
     // ... whatever side its caller named: a side placement there left a menu narrow beside its trigger, or at the
@@ -968,77 +965,10 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         focusWithoutScrolling(target);
         return true;
     }, [initialFocusRefProp]);
-    const openingFocus = React.useRef({ autoFocusOnOpen, focusInitialTarget, getContentDomElement });
-    openingFocus.current = { autoFocusOnOpen, focusInitialTarget, getContentDomElement };
+    const openingFocus = React.useRef({ autoFocusOnOpen, focusInitialTarget });
+    openingFocus.current = { autoFocusOnOpen, focusInitialTarget };
 
-    // Arm cancellation in the opening commit, before the browser can deliver
-    // input to the still-focused field while the asynchronous content is empty.
-    React.useLayoutEffect(() => {
-        if (Platform.OS !== 'web' || !open || !openingFocus.current.autoFocusOnOpen || typeof document === 'undefined') {
-            return;
-        }
-
-        let pending = true;
-        const stopPendingFocus = () => {
-            pending = false;
-            observer?.disconnect();
-            document.removeEventListener('keydown', stopPendingFocus, true);
-            document.removeEventListener('pointerdown', stopPendingFocus, true);
-            document.removeEventListener('input', stopPendingFocus, true);
-            document.removeEventListener('focusin', stopPendingFocus, true);
-        };
-
-        const focusFirstInteractiveDescendant = () => {
-            if (!pending) return;
-
-            const content = openingFocus.current.getContentDomElement();
-            const activeElement = document.activeElement;
-            if (content && activeElement && content.contains(activeElement)) {
-                stopPendingFocus();
-                return;
-            }
-
-            // Menus nominate their roving row through the adapter. Prefer it
-            // over generic DOM discovery so controlled radio selection and
-            // initial keyboard focus remain one fact.
-            if (openingFocus.current.focusInitialTarget()) {
-                stopPendingFocus();
-                return;
-            }
-
-            const focusableCandidates = content
-                ? Array.from(content.querySelectorAll<HTMLElement>(WEB_POPOVER_FOCUSABLE_SELECTOR)).filter((candidate) => (
-                    candidate.getAttribute('aria-disabled') !== 'true'
-                    && !candidate.hasAttribute('disabled')
-                ))
-                : [];
-            const target = focusableCandidates.find((candidate) => (
-                candidate.getAttribute('aria-selected') === 'true'
-            )) ?? focusableCandidates[0] ?? null;
-            if (target) {
-                focusWithoutScrolling(target);
-                stopPendingFocus();
-            }
-        };
-
-        // Content may mount after an asynchronous options read, or in a portal
-        // committed after this effect. Observe readiness until the opening focus
-        // intent is fulfilled; any subsequent user input/focus cancels it.
-        const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(focusFirstInteractiveDescendant);
-        observer?.observe(openingFocus.current.getContentDomElement() ?? document.documentElement, {
-            childList: true, subtree: true, attributes: true,
-            attributeFilter: ['disabled', 'aria-disabled', 'tabindex', 'aria-selected'],
-        });
-        document.addEventListener('keydown', stopPendingFocus, true);
-        document.addEventListener('pointerdown', stopPendingFocus, true);
-        document.addEventListener('input', stopPendingFocus, true);
-        document.addEventListener('focusin', stopPendingFocus, true);
-        focusFirstInteractiveDescendant();
-        return stopPendingFocus;
-        // Rendered options and focus adapters may change while this intent is
-        // pending or cancelled. Only another opening, or a press taking over an
-        // open hover preview (`autoFocusOnOpen` turning true), may arm it again.
-    }, [autoFocusOnOpen, open]);
+    useWebOpeningFocus(open && autoFocusOnOpen ? true : null, { focusInitialTarget, getContentDomElement });
 
     React.useEffect(() => {
         if (Platform.OS === 'web' || !open || !openingFocus.current.autoFocusOnOpen) {
@@ -1060,31 +990,34 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         };
     }, [open]);
 
-    // Whether this close came through `requestClose`, which already decided where focus goes.
-    const closeRequested = React.useRef(false);
+    const closeRequested = React.useRef<'return-focus' | 'leave-focus' | null>(null);
     const requestClose = React.useCallback((reason: PopoverCloseReason) => {
-        closeRequested.current = true;
+        const dismiss = pushStack?.getDismissHandler() ?? props.onRequestDismiss;
+        if (dismiss) {
+            dismiss();
+            return;
+        }
         // A tooltip leaves focus on its trigger or another control. Returning it there
         // would steal focus and can reopen the tooltip through the trigger's focus handler.
         const ownsFocus = Platform.OS !== 'web' || (
             typeof document !== 'undefined' && getContentDomElement()?.contains(document.activeElement) === true
         );
+        const returnFocus = reason !== 'dismiss' && ownsFocus;
+        closeRequested.current = returnFocus ? 'return-focus' : 'leave-focus';
         onRequestClose?.();
-        if (reason !== 'dismiss' && ownsFocus) {
+        if (Platform.OS !== 'web' && returnFocus) {
             const restored = restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, activationFocusReturnRef.current), activationFocusReturnRef);
             if (!restored) {
                 restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
             }
         }
-    }, [focusReturnFallbackRef, getContentDomElement, onRequestClose, resolvedFocusReturnRef]);
+    }, [focusReturnFallbackRef, getContentDomElement, onRequestClose, props.onRequestDismiss, pushStack, resolvedFocusReturnRef]);
 
-    // Its content can close it too (a Done button turning `open` off or unmounting it). Focus then sits in the content
-    // or, once the content left, nowhere; it goes back to the opener exactly as a requested close returns it (L04).
-    // Only a popover that held focus gives it back. A tooltip never takes focus, and its trigger's own blur unmounts it
-    // while the document focuses nothing for a moment: pulling focus back then would stop Tab at that trigger.
+    // On web the close commit can make the opener focusable again. Content and explicit closes return
+    // focus here once the outgoing popover is gone. A tooltip that never held focus leaves it alone.
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || !open || typeof document === 'undefined') return;
-        closeRequested.current = false;
+        closeRequested.current = null;
         let heldFocus = getContentDomElement()?.contains(document.activeElement) === true;
         const noteFocus = (event: FocusEvent) => {
             if (!heldFocus && event.target instanceof Node && getContentDomElement()?.contains(event.target) === true) {
@@ -1094,15 +1027,16 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         document.addEventListener('focusin', noteFocus, true);
         return () => {
             document.removeEventListener('focusin', noteFocus, true);
-            if (closeRequested.current || !heldFocus) return;
+            if (closeRequested.current === 'leave-focus' || !heldFocus) return;
             const content = getContentDomElement();
+            const opener = activationFocusReturnRef.current;
             const stranded = () => {
                 const focused = document.activeElement;
                 return focused === null || focused === document.body || content?.contains(focused) === true;
             };
             const restore = () => {
                 if (!stranded()) return;
-                if (!restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, activationFocusReturnRef.current), activationFocusReturnRef)) {
+                if (!restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, opener), { current: opener })) {
                     restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
                 }
             };
@@ -1115,7 +1049,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     }, [open]);
 
     const requestBack = useEventCallback((reason: 'back' | 'escape') => {
-        if (props.onBack) props.onBack();
+        if (pushStack?.getChrome()) pushStack.back();
+        else if (props.onBack) props.onBack();
         else requestClose(reason);
     });
     const requestBackClose = React.useCallback(() => requestBack('back'), [requestBack]);
@@ -1272,7 +1207,10 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
      * offset from its anchor's top. Content that grows after opening (a field expands, a sub-page pushes, a tab with
      * more fields) keeps this top and grows downward, rising only by what no longer fits; re-centring a side popover,
      * or pinning a panel's bottom to its trigger, moved the controls under the pointer on every height change.
+     * On a phone a panel keeps its edge on its trigger instead: a view pushed over a taller menu replaces it whole,
+     * and holding that menu's top left the view far above the trigger.
      */
+    const holdsSettledTop = props.fit === 'shift' && !phone;
     const settledSideTopRef = React.useRef<Readonly<{ placement: 'left' | 'right' | 'top'; offset: number }> | null>(null);
     if (!open) settledSideTopRef.current = null;
     const isMountedRef = React.useRef(true);
@@ -2145,7 +2083,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                     boundaryRect.y,
                     Math.min(boundaryRect.y + boundaryRect.height - contentHeight, anchorRectState.y - contentHeight - gap),
                 );
-                if (shownPlacement === 'top' && props.fit === 'shift') {
+                if (shownPlacement === 'top' && holdsSettledTop) {
                     const settled = settledSideTopRef.current;
                     const heldTopRaw = settled !== null && settled.placement === 'top' ? anchorRectState.y + settled.offset : topForTop;
                     const fittedTop = Math.min(
@@ -2174,7 +2112,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // For top-placed portals we can pin the bottom edge to (anchorTop - gap) using `bottom`,
                 // which avoids depending on the measured content height for vertical positioning. A designed
                 // panel (`fit: 'shift'`) keeps its settled top instead (`settledSideTopRef`).
-                if (shownPlacement === 'top' && props.fit !== 'shift') {
+                if (shownPlacement === 'top' && !holdsSettledTop) {
                     const anchorTopInPortalSpace =
                         position === 'absolute'
                             ? (anchorRectState.y - webPortalOffsetY)
@@ -2311,6 +2249,24 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         }
     })();
 
+    // The placed surface's edge that faces the control, for a surface that points at it (`PopoverAnchorPointContext`).
+    const anchorPointX = shouldPortal && !sizeToContentOnPortal && anchorRectState && typeof placementStyle.left === 'number'
+        ? Math.round(anchorRectState.x + anchorRectState.width / 2 - placementStyle.left - nativePortalShadowOutset - horizontalGutter
+            - (placementStyle.position === 'absolute' ? webPortalOffsetX : 0))
+        : null;
+    const anchorPointSide = ((): PopoverAnchorPoint['side'] | null => {
+        if (!anchorRectState || anchorPointX === null || (shownPlacement !== 'top' && shownPlacement !== 'bottom')) return null;
+        if (typeof placementStyle.top !== 'number') return 'bottom';
+        const surfaceTop = placementStyle.top + nativePortalShadowOutset + (placementStyle.position === 'absolute' ? webPortalOffsetY : 0);
+        const anchorCenterY = anchorRectState.y + anchorRectState.height / 2;
+        if (shownPlacement === 'bottom') return surfaceTop >= anchorCenterY ? 'top' : null;
+        return surfaceTop + (measuredSurfaceHeight ?? computed.maxHeight) <= anchorCenterY ? 'bottom' : null;
+    })();
+    const anchorPoint = React.useMemo<PopoverAnchorPoint | null>(
+        () => anchorPointSide === null || anchorPointX === null ? null : { side: anchorPointSide, x: anchorPointX },
+        [anchorPointSide, anchorPointX],
+    );
+
     const portalOpacity = (() => {
         // Web portal popovers should not "jiggle" (render in one place then snap).
         // Hide them until we have enough layout info to position them correctly.
@@ -2443,8 +2399,9 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     );
 
     const escapeLayer = useEscapeLayer({
-        enabled: Platform.OS === 'web' && open && typeof onRequestClose === 'function',
+        enabled: open && typeof onRequestClose === 'function',
         priority: ESCAPE_LAYER_PRIORITIES.popover,
+        passive: props.passive,
         allowEditableTarget: true,
         onBrowserBack: props.passive ? undefined : requestBackClose,
         onEscape: () => {
@@ -2452,6 +2409,24 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             return true;
         },
     });
+
+    // A finger held on the row opens its menu; letting go ends that same press. The browser then sends the
+    // press again as a mouse press on the row, whose focus would read as leaving the menu.
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !open || typeof document === 'undefined') return;
+        const keepFocus = (event: Event) => event.preventDefault();
+        const release = () => document.addEventListener('mousedown', keepFocus, { capture: true, once: true });
+        const forget = () => {
+            document.removeEventListener('pointerup', release, true);
+            document.removeEventListener('mousedown', keepFocus, true);
+        };
+        document.addEventListener('pointerup', release, { capture: true, once: true });
+        document.addEventListener('pointerdown', forget, { capture: true, once: true });
+        return () => {
+            forget();
+            document.removeEventListener('pointerdown', forget, true);
+        };
+    }, [open]);
 
     // A retained body can move into a new shell during layout. Release this shell's
     // dismissal listeners before that move restores focus in the new presentation.
@@ -2463,6 +2438,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
 
         const shouldAttachPointerDownCapture = !(backdropEnabled && backdropBlocksOutsidePointerEvents);
         const openEntry: OpenWebPopoverEntry = {
+            blocksOutsidePointerEvents: !shouldAttachPointerDownCapture,
             getContentElement: getContentDomElement,
             getInteractionBoundaryElement: () => getDomElementFromNode(props.interactionBoundaryRef?.current),
             getAnchorElement: () => getDomElementFromNode(anchorRef.current),
@@ -2478,7 +2454,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 return;
             }
 
-            const shouldConsumeOutsidePointerDown = props.consumeOutsidePointerDown ?? true;
+            const pushedViewOwnsDismissal = pushStack?.getDismissHandler() !== undefined;
+            const shouldConsumeOutsidePointerDown = pushedViewOwnsDismissal || (props.consumeOutsidePointerDown ?? true);
             if (shouldConsumeOutsidePointerDown) {
                 // Prevent nested Radix/Vaul "outside click" logic from also dismissing the underlying modal.
                 event.stopPropagation();
@@ -2486,7 +2463,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // A finger that taps beside an open menu only closes it, as on every phone: the row or
                 // link under the tap never receives the click that follows.
                 const pointerType = (event as PointerEvent).pointerType;
-                if (pointerType === 'touch' || pointerType === 'pen') swallowNextClick();
+                if (pushedViewOwnsDismissal || pointerType === 'touch' || pointerType === 'pen') swallowNextClick();
                 requestClose('dismiss');
                 return;
             }
@@ -2505,10 +2482,16 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         };
         const handleFocusOut = (event: FocusEvent) => {
             document.removeEventListener('focusin', handleNextFocusIn, true);
-            if (closeRequested.current || !(event.target instanceof Node)) return;
-            const origin = getWebPopoverTargetScope(openEntry, event.target, 'focus');
+            const target = event.target;
+            if (closeRequested.current || !(target instanceof Node)) return;
+            const origin = getWebPopoverTargetScope(openEntry, target, 'focus');
             // A global dialog can receive this popover's focus without giving it ownership of later dialog focus.
             if (origin === 'outside' || origin === 'modal') return;
+            // A nested blocking backdrop owns dismissal when focus leaves its content, too.
+            const isNested = matchNestedWebPopover(openEntry, 'focus');
+            if (OPEN_WEB_POPOVERS.some(child =>
+                child.blocksOutsidePointerEvents && isNested(child) && child.getContentElement()?.contains(target)
+            )) return;
             if (event.relatedTarget === null) {
                 // Crossing the document end can blur the window before focus returns to its first control.
                 document.addEventListener('focusin', handleNextFocusIn, { capture: true, once: true });
@@ -2539,6 +2522,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         open,
         props.closeOnAnchorPress,
         props.interactionBoundaryRef,
+        pushStack,
         requestClose,
         resolvedFocusReturnRef,
     ]);
@@ -2553,10 +2537,11 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         const body = renderBody(args, shouldPortalWeb ? publishBodyArgsRef : undefined);
         return <GlassOpenedLayer>
             <FloatingOverlayPhonePanelContext.Provider value={spansPhone}>
-                {phone ? <AnchoredPhonePushHost renderProps={renderProps}>{body}</AnchoredPhonePushHost> : body}
+                {pushStack ? <AnchoredPhonePushHost stack={pushStack} renderProps={renderProps}>{body}</AnchoredPhonePushHost> : body}
             </FloatingOverlayPhonePanelContext.Provider>
         </GlassOpenedLayer>;
-    }, [renderBody, computed, bodyArgsForLayout, phone, spansPhone, shouldPortalWeb]);
+    }, [renderBody, computed, bodyArgsForLayout, pushStack, spansPhone, shouldPortalWeb]);
+    const pointedChildren = <PopoverAnchorPointContext.Provider value={anchorPoint}>{renderedChildren}</PopoverAnchorPointContext.Provider>;
     const content = (
         <EscapeLayerProvider layer={escapeLayer}>
             <PopoverBackdrop
@@ -2674,7 +2659,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                                 style={shownPlacement === 'top' ? TOP_PLACED_CONTENT_STYLE : undefined}
                                 {...(props.passive ? { pointerEvents: 'none' as const } : {})}
                             >
-                                {renderedChildren}
+                                {pointedChildren}
                             </OverlayMotionFrame>
                         </ModalPortalTargetProvider>
                     </>
@@ -2689,7 +2674,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                         material
                         {...(props.passive ? { pointerEvents: 'none' as const } : {})}
                     >
-                        {renderedChildren}
+                        {pointedChildren}
                     </OverlayMotionFrame>
                 )}
             </ViewWithWheel>

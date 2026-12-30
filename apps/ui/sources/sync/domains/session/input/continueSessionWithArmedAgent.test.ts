@@ -288,7 +288,7 @@ describe('reconcileArmedAgentContinuationDisposition', () => {
             facts: { currentAgentId, sessionActive: false, input: 'absent' },
         });
         expect(reconcileConfigured('acp:review-a')).toMatchObject({ arm: 'keep', notice: { recovery: 'none' } });
-        expect(reconcileConfigured('acp:review-b')).toMatchObject({ arm: 'clear', notice: { recovery: 'resumeSession' } });
+        expect(reconcileConfigured('acp:review-b')).toMatchObject({ arm: 'keep', send: 'retryCommittedInput' });
     });
 
     it('resolves an unknown outcome to success once the exact input is canonically admitted', () => {
@@ -305,15 +305,12 @@ describe('reconcileArmedAgentContinuationDisposition', () => {
     it('resolves an unknown outcome to the committed depth once the Session canonically runs the target', () => {
         expect(reconcile({ currentAgentId: 'codex', sessionActive: false, input: 'absent' as const })).toEqual({
             draft: 'preserve',
-            arm: 'clear',
-            send: 'allow',
+            arm: 'keep',
+            send: 'retryCommittedInput',
             notice: {
-                tone: 'warning',
-                // The Session is the target and has no live runtime: starting it
-                // is the one factual recovery, and it belongs to the Session's
-                // existing resume owner.
-                recovery: 'resumeSession',
-                message: t('session.agentContinuation.transition.switched', { agent: 'Codex' }),
+                tone: 'neutral',
+                recovery: 'none',
+                message: t('session.agentContinuation.transition.unknown'),
             },
         });
     });
@@ -321,9 +318,9 @@ describe('reconcileArmedAgentContinuationDisposition', () => {
     it('never offers resume for a target that is already running', () => {
         expect(reconcile({ currentAgentId: 'codex', sessionActive: true, input: 'absent' as const }).notice)
             .toEqual({
-                tone: 'warning',
+                tone: 'neutral',
                 recovery: 'none',
-                message: t('session.agentContinuation.transition.switched', { agent: 'Codex' }),
+                message: t('session.agentContinuation.transition.unknown'),
             });
     });
 
@@ -342,7 +339,7 @@ describe('reconcileArmedAgentContinuationDisposition', () => {
             type: 'partially_applied', localId: 'local-1', applied: 'current_view_committed', code: 'input_admission_failed',
         };
         expect(reconcile({ currentAgentId: 'codex', sessionActive: false, input: 'absent' as const }, committed).notice?.message)
-            .toBe(t('session.agentContinuation.transition.switched', { agent: 'Codex' }));
+            .toBe(t('session.agentContinuation.transition.unknown'));
         // Still in the queue with no runtime: say so through the queued-message owner.
         expect(reconcile({ currentAgentId: 'codex', sessionActive: false, input: 'queued' as const }, committed)).toEqual({
             draft: 'clear',

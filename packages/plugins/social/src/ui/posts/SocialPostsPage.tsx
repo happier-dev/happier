@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Collection,
+  CollectionToolbar,
   ContentInset,
   EmptyState,
   ErrorState,
@@ -23,9 +24,11 @@ import {
   usePluginTranslation,
   type CollectionAnatomy,
   type CollectionFilter,
+  type CollectionProps,
   type ScreenProps,
 } from '@happier-dev/plugin-ui';
 import {
+  accountKey,
   applySocialConditionEdit,
   countSocialNeedsYou,
   countUnansweredReplies,
@@ -91,9 +94,12 @@ export type SocialPostsPageProps = Readonly<{
   intents: SocialPostIntents;
   renderScheduledContext?: (post: SocialQueuedPost) => ReactNode;
   feedback?: ReactNode;
+  /** What failed for a draft or a slot search: beside the open composer's send button, otherwise with the feedback. */
+  composerFailure?: ReactNode;
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
+  tab?: SocialPostsTab;
   initialPublicationKey?: string;
   onTabChange?: (tab: SocialPostsTab) => void;
   historyState?: ReactNode;
@@ -126,7 +132,7 @@ export type SocialPostsPageProps = Readonly<{
   drafts?: readonly SocialDraftEntry[];
   /** Projects the composer can schedule from; absent, scheduling goes to a Session. */
   scheduleProjects?: readonly SocialScheduleProject[];
-  cloudProjects?: SocialComposerProps['cloudProjects'];
+  accountProjects?: SocialComposerProps['accountProjects'];
   cloudSites?: SocialComposerProps['sites'];
 }>;
 
@@ -208,11 +214,36 @@ function useSocialFilter(
   );
 }
 
-function accountField(
+/** The filters open from the search field; a tab with nothing to narrow by offers none. */
+function filterHeader(
+  filter: CollectionFilter,
+): NonNullable<CollectionProps<unknown>['header']> {
+  return (slots) => (
+    <ContentInset>
+      <CollectionToolbar
+        slots={slots}
+        {...(filter.model.availableFields.length > 0
+          ? {
+              refine: {
+                label: filter.labels.title,
+                activeCount: filter.model.rows.length,
+                conditions: filter,
+              },
+            }
+          : {})}
+      />
+    </ContentInset>
+  );
+}
+
+/** One account leaves nothing to narrow by, unless a condition from before is still in force and has to be cleared. */
+function accountFields(
   t: SocialTranslate,
   accounts: readonly SocialAccountFacts[],
-): FilterField {
-  return {
+  conditions: readonly SocialCondition[],
+): readonly FilterField[] {
+  if (accounts.length <= 1 && !conditions.some(({ fieldId }) => fieldId === 'account')) return [];
+  return [{
     id: 'account',
     label: t('plugins.social.filter.account', 'Account'),
     icon: 'mention',
@@ -222,27 +253,7 @@ function accountField(
       value: account.id,
       label: accountTitle(account),
     })),
-  };
-}
-
-function repliesField(t: SocialTranslate): FilterField {
-  return {
-    id: 'replies',
-    label: t('plugins.social.filter.replies', 'Replies'),
-    icon: 'conversations',
-    kind: 'domain',
-    operators: ['is', 'is_not'],
-    valueOptions: [
-      {
-        value: 'unanswered',
-        label: t('plugins.social.filter.replies.unanswered', 'Unanswered'),
-      },
-      {
-        value: 'answered',
-        label: t('plugins.social.filter.replies.answered', 'Answered'),
-      },
-    ],
-  };
+  }];
 }
 
 function mediaLine(parts: readonly SocialPartFacts[]): string | null {
@@ -257,11 +268,11 @@ function mediaLine(parts: readonly SocialPartFacts[]): string | null {
 }
 
 /** A card's recovery, in the card: the one or two verbs its state offers (DESIGN "pair every state with its next action"). */
-function Recovery(
-  props: Readonly<{ post: SocialQueuedPost; intents: SocialPostIntents }>,
+function recovery(
+  t: SocialTranslate,
+  post: SocialQueuedPost,
+  intents: SocialPostIntents,
 ): ReactElement | null {
-  const t = usePluginTranslation();
-  const { post, intents } = props;
   switch (post.attention?.kind) {
     case 'missed':
       return (
@@ -332,7 +343,7 @@ function QueueTab(props: TabProps): ReactElement {
   const detailPost = (selected && byKey.get(selected.id)) || (published ? selected : null);
   const fields = useMemo<readonly FilterField[]>(
     () => [
-      accountField(t, props.accounts),
+      ...accountFields(t, props.accounts, props.conditions),
       {
         id: 'state',
         label: t('plugins.social.filter.state', 'State'),
@@ -351,7 +362,7 @@ function QueueTab(props: TabProps): ReactElement {
         ],
       },
     ],
-    [props.accounts, t],
+    [props.accounts, props.conditions, t],
   );
   const filter = useSocialFilter(
     t,
@@ -380,9 +391,10 @@ function QueueTab(props: TabProps): ReactElement {
     groups,
     filter: matches,
     selection: 'single',
-    openKey: selected?.id ?? null,
+    openKey: detailPost?.id ?? null,
     onOpenChange: key => setSelected(key === null ? null : byKey.get(String(key)) ?? null),
   });
+  const recovers = props.queue.some(post => recovery(t, post, intents) !== null);
   const anatomy = useMemo<CollectionAnatomy<SocialQueuedPost>>(
     () => ({
       // The mark itself, so a plugin with no mark for this network leaves the card no empty mark box.
@@ -452,10 +464,11 @@ function QueueTab(props: TabProps): ReactElement {
             </Stack>
           );
         },
-        footer: {
-          render: (post) => <Recovery post={post} intents={intents} />,
+        // Every card keeps this height, so a queue with nothing to recover reserves none.
+        ...(recovers ? { footer: {
+          render: (post: SocialQueuedPost) => recovery(t, post, intents),
           heightAtNormalText: RECOVERY_HEIGHT,
-        },
+        } } : {}),
       },
       accessibilityLabel: (post) => {
         const words =
@@ -497,11 +510,14 @@ function QueueTab(props: TabProps): ReactElement {
           }
         : {}),
     }),
-    [clock, intents, networkMark, props.narrow, t, theme],
+    [clock, intents, networkMark, props.narrow, recovers, t, theme],
   );
   const rowActions = useCallback(
-    (post: SocialQueuedPost) => ({ accessory: <Recovery post={post} intents={intents} />, accessoryWraps: true }),
-    [intents],
+    (post: SocialQueuedPost) => {
+      const accessory = recovery(t, post, intents);
+      return accessory === null ? {} : { accessory, accessoryWraps: true };
+    },
+    [intents, t],
   );
   return (
     <Collection
@@ -516,6 +532,7 @@ function QueueTab(props: TabProps): ReactElement {
       minDetailWidth={MIN_DETAIL}
       preferredListRatio={0.45}
       testID="social.queue"
+      header={filterHeader(filter)}
       search={{
         label: t('plugins.social.search', 'Search posts'),
         placeholder: t('plugins.social.search', 'Search posts'),
@@ -544,6 +561,7 @@ function QueueTab(props: TabProps): ReactElement {
       renderDetail={() => {
         const post = detailPost;
         return !post ? null : <QueuedPostDetail
+          key={post.id}
           post={post}
           published={published}
           clock={clock}
@@ -633,8 +651,8 @@ function PublishedTab(props: TabProps): ReactElement {
   const initialPost = props.initialPublicationKey === undefined ? undefined
     : props.published.find(post => post.publicToken === props.initialPublicationKey);
   const fields = useMemo(
-    () => [accountField(t, props.accounts), repliesField(t)],
-    [props.accounts, t],
+    () => accountFields(t, props.accounts, props.conditions),
+    [props.accounts, props.conditions, t],
   );
   const filter = useSocialFilter(
     t,
@@ -746,6 +764,7 @@ function PublishedTab(props: TabProps): ReactElement {
       minDetailWidth={MIN_DETAIL}
       preferredListRatio={0.45}
       testID="social.published"
+      header={filterHeader(filter)}
       search={{
         label: t('plugins.social.search.published', 'Search posts and replies'),
         placeholder: t(
@@ -765,6 +784,7 @@ function PublishedTab(props: TabProps): ReactElement {
         const post = byKey.get(String(key));
         return post === undefined ? null : (
           <PublishedPostDetail
+            key={post.recordId}
             post={post}
             clock={clock}
             intents={intents}
@@ -843,7 +863,7 @@ function CalendarTab(props: TabProps): ReactElement {
             <QueuedPostDetail key={`${queued.id}:${selection?.proposedDay ?? ''}`} post={queued} published={published} clock={props.clock}
               intents={props.intents} mark={props.networkMark} narrow={props.narrow} proposedLocalDay={selection?.proposedDay} />
           </> : (
-            <PublishedPostDetail post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
+            <PublishedPostDetail key={published!.recordId} post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
           )}
         </Stack>
       ) : null}
@@ -861,8 +881,8 @@ function RepliesTab(props: TabProps): ReactElement {
   const { clock, intents, networkMark } = props;
   const [openKey, setOpenKey] = useState<string | null>(null);
   const fields = useMemo(
-    () => [accountField(t, props.accounts), repliesField(t)],
-    [props.accounts, t],
+    () => accountFields(t, props.accounts, props.conditions),
+    [props.accounts, props.conditions, t],
   );
   const filter = useSocialFilter(
     t,
@@ -968,6 +988,7 @@ function RepliesTab(props: TabProps): ReactElement {
         minDetailWidth={MIN_DETAIL}
         preferredListRatio={0.45}
         testID="social.replies"
+        header={filterHeader(filter)}
         search={{
           label: t('plugins.social.search.replies', 'Search replies'),
           placeholder: t('plugins.social.search.replies', 'Search replies'),
@@ -983,6 +1004,7 @@ function RepliesTab(props: TabProps): ReactElement {
           const entry = byKey.get(String(key));
           return entry === undefined ? null : (
             <PublishedPostDetail
+              key={entry.post.recordId}
               post={entry.post}
               replyPostId={entry.reply.postId}
               clock={clock}
@@ -1041,7 +1063,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     const { width, height } = event.nativeEvent.layout;
     setSize(previous => previous?.width === width && previous.height === height ? previous : { width, height });
   }, []);
-  const [tab, setTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
+  const [localTab, setLocalTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
+  const tab = props.tab ?? localTab;
   // What the open Composer started from; null while it is closed.
   const [composing, setComposing] = useState<Pick<SocialComposerProps, 'initialMedia' | 'initialText' | 'initialDraft' | 'slot'> | null>(() =>
     props.initialCompose === true && props.composer !== undefined ? {
@@ -1061,17 +1084,22 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   const [conditions, setConditions] = useState<readonly SocialCondition[]>(
     props.initialConditions ?? NO_CONDITIONS,
   );
-  const onTabChange = props.onTabChange;
-  const onTab = useCallback((next: string) => {
-    const chosen = SOCIAL_POSTS_TABS.find((candidate) => candidate === next);
-    if (chosen === undefined) return;
-    setTab(chosen);
+  const [previousTab, setPreviousTab] = useState(tab);
+  if (previousTab !== tab) {
+    // A filter belongs to the list it narrows.
+    setPreviousTab(tab);
     setPosted(null);
-    onTabChange?.(chosen);
-    // A filter belongs to the list it narrows: each tab opens on its own whole list.
     setConditions(NO_CONDITIONS);
     setQuery('');
-  }, [onTabChange]);
+  }
+  const onTabChange = props.onTabChange;
+  const controlled = props.tab !== undefined;
+  const onTab = useCallback((next: string) => {
+    const chosen = SOCIAL_POSTS_TABS.find(candidate => candidate === next);
+    if (chosen === undefined) return;
+    if (!controlled) setLocalTab(chosen);
+    onTabChange?.(chosen);
+  }, [controlled, onTabChange]);
   const header = (
     <PageHeader
       title={t('plugins.social.title', 'Social')}
@@ -1151,6 +1179,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       <Screen testID="social.posts" onLayout={onLayout}>
         <SocialComposer
           notices={<>{props.feedback}{connectionNotice}</>}
+          submitFailure={props.composerFailure}
           accounts={props.accounts}
           campaigns={projectSocialCampaigns({ queue: props.queue, published: props.published, now: props.clock.now })}
           clock={props.clock}
@@ -1162,7 +1191,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...composing}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
-          {...(props.cloudProjects ? { cloudProjects: props.cloudProjects } : {})}
+          {...(props.accountProjects === undefined ? {} : { accountProjects: props.accountProjects })}
           {...(props.cloudSites ? { sites: props.cloudSites } : {})}
         />
       </Screen>
@@ -1199,28 +1228,46 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
       {props.feedback}
+      {props.composerFailure}
       {connectionNotice}
       {posted ? (
         <ContentInset>
-          <Row gap="small" align="center" testID="social.posted">
-            <Text
-              variant="body"
-              value={[
-                posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
-                posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
-                posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
-                  ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
-              ].filter(Boolean).join(' ')}
-            />
-            {posted.published > 0 ? (
-              <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
-                onPress={() => onTab('published')} testID="social.posted.view" />
-            ) : null}
-            {posted.scheduled > 0 ? (
-              <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
-                onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
-            ) : null}
-          </Row>
+          <Stack gap="small" testID="social.posted">
+            <Row gap="small" align="center">
+              <Text
+                variant="body"
+                value={[
+                  posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
+                  posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
+                  posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
+                    ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
+                ].filter(Boolean).join(' ')}
+              />
+              {posted.published > 0 ? (
+                <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
+                  onPress={() => onTab('published')} testID="social.posted.view" />
+              ) : null}
+              {posted.scheduled > 0 ? (
+                <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
+                  onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
+              ) : null}
+            </Row>
+            {posted.publications.map(({ account, posts, historyError }) => {
+              // Everything else is under View posts; without its history row, this link is the only way back to the post.
+              if (!historyError) return null;
+              const first = posts?.[0];
+              const key = accountKey(account.accountId, account.service.localId, account.service.pluginId);
+              const facts = props.accounts.find(({ id, network, service }) => accountKey(id, network, service?.pluginId) === key);
+              return (
+                <Stack key={key} gap="small">
+                  <Text variant="body" value={t('plugins.social.posted.historyUnsaved', 'History could not be saved for {account}.',
+                    { account: facts ? accountTitle(facts) : account.accountId })} />
+                  {first ? <Button title={first.url} variant="plain" size="small"
+                    onPress={() => props.intents.openLink(first.url)} /> : null}
+                </Stack>
+              );
+            })}
+          </Stack>
         </ContentInset>
       ) : null}
       <Tabs

@@ -10,6 +10,17 @@ export function getVoiceContributedSettingRefs(declarations: readonly SettingsPa
     return declaration ? Object.values(declaration.settings) : [];
 }
 
+export function getVoiceSpeechStageSettingRefs(
+    declarations: readonly SettingsPageDeclaration[],
+    providerId: string,
+    selectedProviderId: string,
+    otherSelectedProviderId?: string,
+): readonly SettingRef[] {
+    return providerId === otherSelectedProviderId && providerId !== selectedProviderId
+        ? []
+        : getVoiceContributedSettingRefs(declarations, providerId);
+}
+
 export function useVoiceContributedSettingsDeclarations(pageId: 'voiceDictation' | 'voiceConversations') {
     const localize = useProjectedPluginLocalizedTextResolver();
     const revision = React.useSyncExternalStore(

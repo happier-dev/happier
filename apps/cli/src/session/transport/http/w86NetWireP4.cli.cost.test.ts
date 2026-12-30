@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readIndexTranscriptPage } from "@/daemon/memory/transcript/readIndexTranscriptPage";
 import axios from "@/api/client/credentialAxios";
 import { fetchAccountProfile, resetAccountProfileHttpCacheForTests } from "@/api/accountProfile";
 import { readMachineOperationProtocolCapabilitiesV1 } from "@/api/machine/machineOperationProtocolCapabilities";
@@ -149,36 +150,39 @@ describe("W86 Net Wire Right-Sizing P4 (CLI cost contracts)", () => {
         expect(calls[1]!.headers?.["If-None-Match"]).toBe("\"prof-etag-1\"");
     });
 
-    it("fetchEncryptedTranscriptMessagesPage sends If-None-Match and returns cached page on 304", async () => {
-        const calls: Array<{ headers?: Record<string, unknown> }> = [];
-        const getSpy = vi.spyOn(axios, "get").mockImplementation(async (_url: string, config?: any) => {
-            calls.push({ headers: config?.headers });
-            if (calls.length === 1) {
-                return {
-                    status: 200,
-                    headers: { etag: "\"msg-etag-1\"" },
-                    data: {
-                        messages: [
-                            { id: "m1", seq: 1, localId: null, createdAt: 1000, updatedAt: 1000, content: { t: "plain", v: { role: "user", content: { type: "text", text: "hi" } } } },
-                        ],
-                        hasMore: false,
-                        nextBeforeSeq: null,
-                        nextAfterSeq: null,
-                    },
-                } as any;
+    it("releases forward transcript pages and reuses the latest page on 304", async () => {
+        const getSpy = vi.spyOn(axios, "get").mockImplementation(async (url: string, config?: { headers?: Record<string, unknown> }) => {
+            const cursor = new URL(url).searchParams.get("afterSeq");
+            const seq = cursor === null ? 5 : Number(cursor) + 1;
+            const etag = `"message-${seq}"`;
+            if (config?.headers?.["If-None-Match"] === etag) {
+                return { status: 304, headers: { etag }, data: "" };
             }
-            if (config?.headers?.["If-None-Match"] === "\"msg-etag-1\"") {
-                return { status: 304, headers: { etag: "\"msg-etag-1\"" }, data: "" } as any;
-            }
-            throw new Error("expected 304");
+            return {
+                status: 200,
+                headers: { etag },
+                data: {
+                    messages: [
+                        { id: `m${seq}`, seq, localId: null, createdAt: 1000, updatedAt: 1000, content: { t: "plain", v: { role: "user", content: { type: "text", text: "hi" } } } },
+                    ],
+                    hasMore: false,
+                    nextBeforeSeq: null,
+                    nextAfterSeq: null,
+                },
+            };
         });
 
-        const first = await fetchEncryptedTranscriptMessagesPage({ token: "tok-msg-1", sessionId: "sess_m1", limit: 50 });
-        const second = await fetchEncryptedTranscriptMessagesPage({ token: "tok-msg-1", sessionId: "sess_m1", limit: 50 });
-        expect(first.messages).toHaveLength(1);
-        expect(second.messages).toHaveLength(1);
-        expect(getSpy).toHaveBeenCalledTimes(2);
-        expect(calls[1]!.headers?.["If-None-Match"]).toBe("\"msg-etag-1\"");
+        const request = { token: "tok-msg", sessionId: "sess_messages", limit: 1 };
+        for (let afterSeq = 0; afterSeq < 4; afterSeq += 1) {
+            const page = await readIndexTranscriptPage({ ...request, afterSeq, roles: ["user"], crypto: { mode: "plain", ctx: null } });
+            expect(page.rows.map(row => row.seq)).toEqual([afterSeq + 1]);
+        }
+        const first = await fetchEncryptedTranscriptMessagesPage(request);
+        const second = await fetchEncryptedTranscriptMessagesPage(request);
+        expect(first.messages.map(row => row.seq)).toEqual([5]);
+        expect(second).toEqual(first);
+        expect(getSpy.mock.calls.at(-1)?.[1]?.headers?.["If-None-Match"]).toBe('"message-5"');
+        expect(resetEncryptedTranscriptMessagesHttpCacheForTests()).toBe(1);
     });
 
     it("resolveSessionCommandResumeDelegation and resolveAutomationTemplateRetainedSession use ?projection=status instead of full session GET", async () => {

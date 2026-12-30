@@ -184,7 +184,8 @@ export function keywordCannibalizationEvidence(rows: readonly { keyword: string;
     }
     return [...queries].flatMap(([keyword, group]) => {
         const sum = [...group.values()].reduce((total, impressions) => total + impressions, 0);
-        const urls = [...group].filter(([, impressions]) => tracked.has(keyword) || impressions * 10 >= sum).map(([url]) => url);
+        const urls = [...group].filter(([, impressions]) => tracked.has(keyword) || impressions * 10 >= sum)
+            .sort(([a, seen], [b, other]) => other - seen || (a < b ? -1 : 1)).map(([url]) => url);
         if (urls.length < 2 || !tracked.has(keyword) && [...group.values()].some(impressions => impressions * 5 > sum * 4)) return [];
         return [{ keyword, urls }];
     });

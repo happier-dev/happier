@@ -1,3 +1,5 @@
+import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
+
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
 import type { CurrentDaemonOwner, DaemonOwnerEvaluation } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { resolveDaemonServiceLaunchdLabel, type DaemonServiceTargetMode } from '@/daemon/service/plan';
@@ -32,7 +34,11 @@ function isDefaultFollowingServiceOwnerYieldingToPinned(params: Readonly<{
     && (params.startupSource === 'background-service' || params.startupSource === 'self-restart')
     && params.owner.source === 'state'
     && params.owner.serviceManaged === true
-    && params.owner.state.serviceLabel === resolveDaemonServiceLaunchdLabel('default', 'stable', 'default-following');
+    && params.owner.state.serviceLabel === resolveDaemonServiceLaunchdLabel(
+      'default',
+      resolvePublicReleaseRingIdForLabel(params.owner.state.startedWithPublicReleaseChannel ?? 'stable'),
+      'default-following',
+    );
 }
 
 function canImplicitlyReplaceConflictingManualOwner(

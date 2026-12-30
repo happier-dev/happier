@@ -63,7 +63,7 @@ export async function mapCryptoBatchWithYield<T, R>(
 export async function mapAsyncCryptoBatchWithYield<T, R>(
     items: readonly T[],
     mapItem: (item: T, index: number) => Promise<R>,
-    options: MapCryptoBatchWithYieldOptions & Readonly<{ isCurrent: () => boolean }>,
+    options: MapCryptoBatchWithYieldOptions & Readonly<{ isCurrent: () => boolean; sequential?: boolean }>,
 ): Promise<R[]> {
     const chunkSize = normalizeChunkSize(options.chunkSize);
     const yieldBetweenChunks = options.yieldBetweenChunks ?? yieldToEventLoop;
@@ -75,11 +75,12 @@ export async function mapAsyncCryptoBatchWithYield<T, R>(
             if (!options.isCurrent()) break;
         }
         const end = Math.min(start + chunkSize, items.length);
-        const chunkPromises = new Array<Promise<R>>(end - start);
+        const chunk = new Array<Promise<R> | R>(end - start);
         for (let index = start; index < end; index += 1) {
-            chunkPromises[index - start] = mapItem(items[index]!, index);
+            const result = mapItem(items[index]!, index);
+            chunk[index - start] = options.sequential ? await result : result;
         }
-        const chunkResults = await Promise.all(chunkPromises);
+        const chunkResults = await Promise.all(chunk);
         if (!options.isCurrent()) break;
         for (let offset = 0; offset < chunkResults.length; offset += 1) {
             results.push(chunkResults[offset]!);

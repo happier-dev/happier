@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMachineResourcesPolicyRuntime } from './machineResourcesPolicy';
+import { createDaemonStorageVitalsBindings } from './createDaemonStorageVitalsBindings';
 
 describe('daemon resources policy reader', () => {
   it('publishes monitoring-key changes without notifying that key for unrelated policy or revision changes', async () => {
@@ -118,20 +119,36 @@ describe('daemon resources policy reader', () => {
     expect(runtime.read()).toEqual({ status: 'unavailable' });
   });
 
-  it('bounds an absolute disk threshold by reported capacity and refuses unknown capacity', async () => {
-    let capacity: readonly number[] = [];
+  it('saves an absolute disk alert with monitoring off and preserves capacity errors', async () => {
+    let metadata: Record<string, unknown> = {};
+    let revision = 1;
+    let diskAvailable = false;
+    const storage = createDaemonStorageVitalsBindings({
+      readDisk: async () => diskAvailable ? { reported: true,
+        volumes: [{ id: 'disk', label: '/', mount: '/', totalBytes: 100, availableBytes: 50 }] }
+        : { reported: false, reason: 'unavailable' },
+      readOnAC: async () => null,
+    }, { latest: () => null, isSampling: () => false, state: () => ({ state: 'reporting' }), subscribeLive: () => () => {} });
     let writes = 0;
-    const runtime = createMachineResourcesPolicyRuntime({ readVolumeCapacityBytes: () => capacity, port: {
-      read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
-      compareAndSwap: async ({ metadata }) => { writes++; return { status: 'applied', metadata, metadataVersion: 2 }; },
+    const runtime = createMachineResourcesPolicyRuntime({ readVolumeCapacityBytes: async () => {
+      await storage.refreshVolumes();
+      return storage.readVolumes().map(volume => volume.totalBytes);
+    }, port: {
+      read: async () => ({ status: 'ready', metadata, metadataVersion: revision }),
+      compareAndSwap: async input => { metadata = input.metadata; revision++; writes++;
+        return { status: 'applied', metadata, metadataVersion: revision }; },
     } });
-    const input = (freeBytes: number) => ({ expectedRevision: 1, patch: { alerts: { disk: { threshold: { freeBytes } } } } });
-    expect(await runtime.set(input(100))).toEqual({ status: 'unavailable', reason: 'volume_capacity_unavailable' });
-    capacity = [50, 100];
-    expect(await runtime.set(input(101))).toEqual({ status: 'unsupported', reason: 'disk_threshold_exceeds_volume_capacity' });
-    expect(await runtime.set(input(100))).toMatchObject({ status: 'applied' });
-    expect(writes).toBe(1);
-    runtime.stop();
+    const input = (freeBytes: number) => ({ expectedRevision: revision, patch: { alerts: { disk: { threshold: { freeBytes } } } } });
+    try {
+      await runtime.set({ expectedRevision: revision, patch: { monitoring: { mode: 'off' } } });
+      expect(await runtime.set(input(100))).toEqual({ status: 'unavailable', reason: 'volume_capacity_unavailable' });
+      diskAvailable = true;
+      expect(await runtime.set(input(101))).toEqual({ status: 'unsupported', reason: 'disk_threshold_exceeds_volume_capacity' });
+      expect(await runtime.set(input(100))).toMatchObject({ status: 'applied', policy: {
+        monitoring: { mode: 'off' }, alerts: { disk: { threshold: { freeBytes: 100 } } },
+      } });
+      expect(writes).toBe(2);
+    } finally { runtime.stop(); storage.close(); }
   });
 
   it('does not write after shutdown during the metadata read', async () => {

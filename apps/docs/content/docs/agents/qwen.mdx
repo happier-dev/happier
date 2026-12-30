@@ -78,6 +78,7 @@ Happier displays it with the usage-limit error.
 - Resume availability is session-specific in Happier and depends on valid resume metadata plus the current backend/settings.
 - Model, mode, and permission behavior can still vary by installed Qwen runtime.
 - In 0.3 development builds, **Mode** offers Plan, and Qwen's `auto` while the permission mode is **Auto** or **YOLO**. Qwen's other approval modes follow the permission mode.
+- **Default** keeps the approval mode from your Qwen settings. If you set none, Qwen Code 0.32.0 uses its own `auto`, where a model decides which commands run without asking. To be asked first, set `tools.approvalMode` to `default` in Qwen's settings.
 - Tool calls are normalized to canonical Happier tool renderers.
 
 ## Rewind a session
@@ -90,6 +91,12 @@ rewound and some files could not be restored. In the app, the rewind button on a
 message asks whether to rewind the conversation and files or the conversation only.
 Qwen publishes the exact rewind
 point through its ACP extension. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)
+
+## Stop a child agent
+
+In Happier 0.3 development builds with Qwen Code 0.21.0 or newer, open an
+active foreground child agent from the parent session and select **Stop**.
+The parent session and other child agents can keep running.
 
 ## Inspect session hooks
 

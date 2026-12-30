@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import * as React from 'react';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Platform, View } from 'react-native';
@@ -42,6 +43,7 @@ import { canRetryHomeCertificateFailure, describeHomeCertificateProblem } from '
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import type { HomeClientCertificateFailure } from '@/hooks/home/useHomeClientCertificate';
 import { isAbortError } from '@/sync/http/abortError';
+import { SIGN_IN_SILENT_HOME_NOTICE_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 
 const LINK_LABEL_ID = 'already-use-happier-home-link-label';
 const ADDRESS_LABEL_ID = 'already-use-happier-home-address-label';
@@ -123,14 +125,22 @@ export function DirectHomePathPane(props: Readonly<{
         const controller = new AbortController();
         attemptRef.current = { controller, address: canonicalizeServerUrl(requestedAddress) };
         setAddressState({ kind: 'connecting' });
+        // A silent address is named while the check goes on: a late answer still connects. A question means it answered.
+        const silentNotice = setTimeout(() => {
+            if (!controller.signal.aborted) setAddressState({
+                kind: 'failed', message: t('homesJourneys.homeUnreachable'), endpoint: requestedAddress, remediation: null,
+            });
+        }, SIGN_IN_SILENT_HOME_NOTICE_MS);
+        const questions = homeAddressQuestions(controller.signal);
         let result: ConnectHomeAtAddressResult;
         try {
             result = await connectAddress({
                 serverUrl: requestedAddress,
                 signal: controller.signal,
                 confirmed: true,
-                ...homeAddressQuestions(controller.signal),
+                confirmCanonicalUrl: (change) => { clearTimeout(silentNotice); return questions.confirmCanonicalUrl(change); },
             });
+            clearTimeout(silentNotice);
             if (controller.signal.aborted) return;
             if (result.kind === 'connected') {
                 await onHomeConnected(result.profile, requestedAddress);
@@ -147,6 +157,7 @@ export function DirectHomePathPane(props: Readonly<{
             });
             return;
         } finally {
+            clearTimeout(silentNotice);
             if (attemptRef.current?.controller === controller) attemptRef.current = null;
         }
         if (controller.signal.aborted) return;
@@ -239,6 +250,8 @@ export function DirectHomePathPane(props: Readonly<{
     });
 
     const hasLink = link.trim().length > 0;
+    const transportNotice = isPrivateHttpHomeApplicationUrl(address)
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
     const failure = addressState.kind === 'failed' ? addressState.message : undefined;
     // A certificate problem says its cause and its fix; the address stays editable above its one button.
     const failureDetail = certificateProblem?.body;
@@ -276,6 +289,7 @@ export function DirectHomePathPane(props: Readonly<{
                             onPress={() => leaveFor(ADD_HOME_RESTORE_PATH, 'AlreadyUseHappier.camera')} />}
                     />
                 </HappierField>
+                {transportNotice}
                 {failureDetail ? <StepFieldHelp>{failureDetail}</StepFieldHelp> : null}
                 {certificateLink}
                 {certificatePanel}
@@ -361,6 +375,7 @@ export function DirectHomePathPane(props: Readonly<{
                                 placeholderIsValue
                                 textAlign="center"
                             />
+                            {transportNotice}
                             <View style={styles.centredLine}>
                                 {certificateProblem ? null : addressState.kind === 'failed' ? (
                                     <StepFieldHelp tone="error" testID="already-use-happier.home-address-error">{addressState.message}</StepFieldHelp>
@@ -424,6 +439,7 @@ export function DirectHomePathPane(props: Readonly<{
                         onPress={onPrimary}
                     />
                 </View>
+                {transportNotice}
                 {addressState.kind === 'failed' ? (
                     <StepFieldHelp tone="error" testID="already-use-happier.home-address-error">{addressState.message}</StepFieldHelp>
                 ) : (

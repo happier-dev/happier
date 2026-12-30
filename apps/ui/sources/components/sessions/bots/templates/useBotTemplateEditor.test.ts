@@ -61,9 +61,11 @@ describe('template pane and page Account buffer', () => {
                     : sourceReads(`${serverUrl}${path}`, init) });
         await home.hydrateAccountSettings();
         const serverId = home.home.id;
+        // Written by an Agent on a computer that knows this Home by a name of its own.
+        const storedServerId = 'env_other-computer';
         sourceResponse = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'source',
-            metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId } } } }));
-        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
+            metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId: storedServerId, artifactId } } } }));
+        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId: storedServerId, sessionId: 'source' },
             releaseArtifactId: '08798d24-e9f7-4d6d-855d-400acfcf0296',
             content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Original'), runsAs: { kind: 'session' as const },
@@ -207,8 +209,9 @@ describe('template pane and page Account buffer', () => {
                 instructions: roleInstructionsFromTextV1('Retain me') } } } }));
             buffer.editRelease({ version: '2.0.0', changelog: 'A careful edit' });
             buffer.editNeedAuthoring({ open: true, kind: 'mcpServers', name: 'Review helpers', endpoint: 'review-tools' });
-            redraft = { ...redraft, content: { ...redraft.content, startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
-                instructions: roleInstructionsFromTextV1('Concurrent Bot redraft') } } } };
+            redraft = { ...redraft, content: { ...redraft.content, identity: { ...redraft.content.identity, description: 'Updated Bot description' },
+                startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
+                    instructions: roleInstructionsFromTextV1('Concurrent Bot redraft') } } } };
             home!.boundary.replaceStoredRow({ ...stored, headerVersion: 5, bodyVersion: 5,
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(redraft) }) });
             publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'], entityIds: [artifactId] }, 'socket');
@@ -230,7 +233,7 @@ describe('template pane and page Account buffer', () => {
         await act(async () => { await buffer.commit(page.getCurrent().save); });
         expect(buffer.getSnapshot()).toMatchObject({ status: 'conflict', errorCode: 'version_mismatch',
             draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } } });
-        buffer.useRevision({ headerVersion: 5, bodyVersion: 5 });
+        buffer.useRevision({ draft: redraft, revision: { headerVersion: 5, bodyVersion: 5 } });
         const { BotTemplatePublishButton } = await import('./BotTemplatePublishButton');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const screen = await renderMountedCurrentUiContext(React.createElement(BotTemplatePublishButton, {
@@ -240,7 +243,8 @@ describe('template pane and page Account buffer', () => {
         await expect.poll(() => ({ status: buffer.getSnapshot().status, errorCode: buffer.getSnapshot().errorCode }))
             .toEqual({ status: 'saved', errorCode: undefined });
         expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({
-            content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } });
+            content: { identity: { description: 'Updated Bot description' },
+                startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } });
         await vi.waitFor(() => expect(push).toHaveBeenCalled());
         expect(push.mock.calls.at(-1)?.[0]).toMatchObject({ pathname: '/settings/plugins/publish',
             params: { templateArtifactId: artifactId, templateServerId: serverId } });

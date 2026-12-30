@@ -79,8 +79,6 @@ export function isNoProxyMatch(params: Readonly<{ hostname: string; port: number
     }
 
     if (rule.kind === 'suffix_wildcard') {
-      const root = rule.suffix.slice(1);
-      if (host === root) return false;
       if (host.endsWith(rule.suffix)) return true;
       continue;
     }

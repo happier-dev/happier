@@ -13,13 +13,14 @@ import { buildRemoteSelfDownloadFirstPartyInstallCommand, resolveRemoteSelfDownl
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createCliPayloadFixture as createPayloadRootFixture } from '../testkit/createCliPayloadFixture.js';
+import { createRelayHostEngine } from '../../relayHost/relayHostEngine.js';
 import { DEFAULT_COMMAND_CAPTURE_MAX_BYTES } from '../../process/commandCaptureBudget.js';
 import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity } from '../ssh/managedGuestCliSupplier.js';
 
 // Filesystem IO is the system boundary; all payload/archive logic stays real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, copyFile: vi.fn(actual.copyFile), lstat: vi.fn(actual.lstat), readFile: vi.fn(actual.readFile) };
+  return { ...actual, copyFile: vi.fn(actual.copyFile), lstat: vi.fn(actual.lstat), readFile: vi.fn(actual.readFile), rm: vi.fn(actual.rm) };
 });
 
 const execFileAsync = promisify(execFile);
@@ -173,6 +174,37 @@ describe('installRemoteFirstPartyComponent', () => {
     } finally { await fixture.cleanup(); }
   });
 
+  it('returns the prepared guest image archive when local archive cleanup fails', async () => {
+    const fixture = await createPayloadRootFixture();
+    const realRm = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rm;
+    const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const archiveDirectories: string[] = [];
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (basename(String(path)).startsWith('first-party-scp-archive-')) {
+        archiveDirectories.push(String(path));
+        throw Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+      }
+      await realRm(path, options);
+    });
+    try {
+      const identity = 'a'.repeat(64);
+      await writeFile(join(fixture.payloadRoot, 'package.json'), JSON.stringify({ version: '0.3.0' }));
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: fixture.payloadRoot, identity }));
+      const archive = await prepareManagedGuestCliLocalBuildPayload({ os: 'linux', arch: 'x64' });
+      expect(archive).toMatchObject({ identity, versionId: '0.3.0', target: { os: 'linux', arch: 'x64' } });
+      const bytes = Buffer.from(archive.archive.contentsBase64, 'base64');
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(archive.archive.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+      expect(warning).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally {
+      vi.mocked(rm).mockReset();
+      warning.mockRestore();
+      for (const directory of archiveDirectories) await realRm(directory, { recursive: true, force: true });
+      await fixture.cleanup();
+    }
+  });
+
   it.each([false, true])('refuses managed delivery without its selected Home URL (local payload: %s)', async localPayloadAvailable => {
     const fixture = await createPayloadRootFixture();
     let guestTouched = false;
@@ -274,6 +306,42 @@ describe('installRemoteFirstPartyComponent', () => {
       expect(installed.source).toContain('local-payload:');
       expect(delivered).toBe(true);
     } finally { await fixture.cleanup(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('returns the installed CLI instead of uploading an older setup payload', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-ssh-retain-'));
+    const fixture = await createPayloadRootFixture();
+    try {
+      const current = join(home, '.happier', 'cli', 'current');
+      await mkdir(current, { recursive: true });
+      await writeFile(join(current, 'happier'), '#!/bin/sh\nprintf "0.3.8\\n"\n', { mode: 0o755 });
+      const runRemoteText = async ({ remoteCommand }: { remoteCommand: string }) => {
+        const { stdout, stderr } = await execFileAsync('/bin/sh', ['-c', remoteCommand], {
+          env: { ...process.env, HOME: home, HAPPIER_HOME_DIR: join(home, '.happier') },
+        });
+        return { status: 0, stdout, stderr };
+      };
+      const install = () => installRemoteFirstPartyComponentPayload({
+        componentId: 'happier-cli', channel: 'stable', strategy: 'scp-upload',
+      }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        preparePayload: async () => ({
+          componentId: 'happier-cli', channel: 'stable', versionId: '0.2.9',
+          payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {},
+        }),
+        runRemoteText,
+        copyLocalDirectoryToRemote: async () => { throw new Error('Older payload was sent to the guest'); },
+      });
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+      const expected = { binaryPath: '$HOME/.happier/cli/current/happier', versionId: '0.3.8', source: null };
+      await expect(install()).resolves.toEqual(expected);
+      await writeFile(join(fixture.payloadRoot, 'package.json'), JSON.stringify({ version: '0.2.9' }));
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+      await expect(install()).resolves.toEqual(expected);
+    } finally {
+      await fixture.cleanup();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('refuses to replace a newer managed guest CLI with an older Home payload', async () => {
@@ -391,6 +459,41 @@ describe('installRemoteFirstPartyComponent', () => {
     }
   });
 
+  it('keeps the typed archive preparation failure when releasing a failed archive also fails', async () => {
+    const fixture = await createPayloadRootFixture();
+    const archiveFailure = Object.assign(new Error('private payload path'), { code: 'ENOENT' });
+    const realRm = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rm;
+    const failure = Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    let failedPath: string | undefined;
+    vi.mocked(lstat).mockRejectedValueOnce(archiveFailure);
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (basename(String(path)).startsWith('first-party-scp-archive-')) {
+        failedPath = String(path);
+        throw failure;
+      }
+      await realRm(path, options);
+    });
+    try {
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+      await expect(installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli' }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async () => { throw new Error('Archive failure must precede remote commands'); },
+        copyLocalDirectoryToRemote: async () => { throw new Error('Archive failure must precede upload'); },
+      })).rejects.toMatchObject({ code: 'invalid_payload', cause: archiveFailure });
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally {
+      vi.mocked(rm).mockReset();
+      vi.mocked(lstat).mockReset();
+      stderr.mockRestore();
+      if (failedPath) {
+        await realRm(failedPath, { recursive: true, force: true });
+        await realRm(`${failedPath}.owner.json`, { force: true });
+      }
+      await fixture.cleanup();
+    }
+  });
+
   it('refuses an unsupported guest architecture with a typed install cause', async () => {
     let mutations = 0;
     await expect(installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli' }, {
@@ -496,6 +599,33 @@ describe('installRemoteFirstPartyComponent', () => {
       expect(uploads).toBe(0);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  it.skipIf(process.platform === 'win32').each(['scp-upload', 'remote-self-download'] as const)(
+    'reports a finished %s upgrade as installed when removing older versions fails afterwards', async strategy => {
+      const fixture = await createPayloadRootFixture();
+      const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const install = async (failingInventory: number) => {
+        let inventories = 0;
+        return await installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli', strategy }, {
+          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+          runRemoteText: async ({ remoteCommand }) => {
+            if (!remoteCommand.includes('current_target##*/') || remoteCommand.includes('tar -xf')) return { status: 0, stdout: '', stderr: '' };
+            if (++inventories === failingInventory) throw new Error('fixture connection dropped');
+            return { status: 0, stdout: 'current=1.2.0\nprevious=1.1.0\nversion=1.2.0\nversion=1.1.0\n', stderr: '' };
+          },
+          copyLocalDirectoryToRemote: async () => {},
+          resolveSelfDownloadInstallPlan: async () => ({ command: 'tar -xf fixture', binaryPath: '$HOME/.happier/cli/current/happier', versionId: '1.3.0', source: 'fixture' }),
+          preparePayload: async () => ({ componentId: 'happier-cli', channel: 'stable', versionId: '1.3.0', payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {} }),
+        });
+      };
+      try {
+        await expect(install(1)).rejects.toThrow('fixture connection dropped');
+        expect(warning).not.toHaveBeenCalled();
+        await expect(install(2)).resolves.toMatchObject({ binaryPath: '$HOME/.happier/cli/current/happier', versionId: '1.3.0' });
+        expect(warning).toHaveBeenCalledOnce();
+        expect(String(warning.mock.calls[0]?.[0])).toContain('older versions');
+      } finally { warning.mockRestore(); await fixture.cleanup(); }
+    });
 
   it('selects only the ARM payload from a multi-target operator root', async () => {
     if (process.platform === 'win32') return;
@@ -755,6 +885,50 @@ exec "${nativeRm}" "$@"
     } finally { await fixture.cleanup(); }
   });
 
+  it('sends and promotes a released CLI only once when provisioning the destination again', async () => {
+    const fixture = await createPayloadRootFixture();
+    let installedVersion = '';
+    let transfers = 0;
+    let promotions = 0;
+    const versionId = '0.3.0-alpha.1225';
+    try {
+      const provision = () => installRemoteFirstPartyComponentPayload({
+        componentId: 'happier-cli', channel: 'alpha',
+      }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async ({ remoteCommand }) => {
+          if (remoteCommand.endsWith('--version; fi')) return { status: 0, stdout: installedVersion, stderr: '' };
+          if (remoteCommand.includes('self __install-payload')) {
+            promotions += 1;
+            installedVersion = versionId;
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+        copyLocalDirectoryToRemote: async () => { transfers += 1; },
+        preparePayload: async () => ({
+          componentId: 'happier-cli', channel: 'alpha', versionId, payloadRoot: fixture.payloadRoot,
+          source: 'fixture', cleanup: async () => {},
+        }),
+      });
+      await provision();
+      const canonicalServerUrl = 'http://127.0.0.1:41234';
+      const engine = createRelayHostEngine({
+        installRemoteComponent: provision,
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        copyLocalDirectoryToRemote: async () => { throw new Error('Unexpected Home archive upload'); },
+        runRemoteText: async () => ({
+          status: 0, stderr: '',
+          stdout: JSON.stringify({ ok: true, kind: 'relay_host_install', data: { relayUrl: canonicalServerUrl, mode: 'user' } }),
+        }),
+      });
+      await expect(engine.installOrUpdate({
+        target: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
+        channel: 'alpha', mode: 'user', purpose: { kind: 'personal-home', canonicalServerUrl },
+      })).resolves.toMatchObject({ relayUrl: canonicalServerUrl });
+      expect({ transfers, promotions }).toEqual({ transfers: 1, promotions: 1 });
+    } finally { await fixture.cleanup(); }
+  });
+
   it.each([
     { phase: 'promotion', stderr: 'tar: private-path: Cannot write: No space left on device', code: 'remote_storage_full' },
     { phase: 'staging', stderr: 'mkdir: private-path: No space left on device', code: 'remote_storage_full' },
@@ -785,6 +959,59 @@ exec "${nativeRm}" "$@"
       expect(uploads).toBe(phase === 'staging' ? 0 : 1);
       expect(promotions).toBe(phase === 'staging' ? 0 : 1);
     } finally { await fixture.cleanup(); }
+  });
+
+  it.each([
+    { promotionFails: false, release: 'archive' },
+    { promotionFails: false, release: 'payload' },
+    { promotionFails: false, release: 'both' },
+    { promotionFails: true, release: 'both' },
+  ] as const)('reports failed local $release cleanup beside the promotion result (promotion failure: $promotionFails)', async ({ promotionFails, release }) => {
+    const fixture = await createPayloadRootFixture();
+    const payloadStage = dirname(fixture.payloadRoot);
+    const failedPaths: string[] = [];
+    const realRm = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rm;
+    const failure = Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if ((release !== 'payload' && basename(String(path)).startsWith('first-party-scp-archive-'))
+          || (release !== 'archive' && path === payloadStage)) {
+        failedPaths.push(String(path));
+        throw failure;
+      }
+      await realRm(path, options);
+    });
+    try {
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+      const installation = installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli' }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async ({ remoteCommand }) => promotionFails && remoteCommand.includes('tar -xf')
+          ? { status: 126, stdout: '', stderr: 'promotion: Permission denied' }
+          : { status: 0, stdout: 'current=\nprevious=\n', stderr: '' },
+        copyLocalDirectoryToRemote: async () => {},
+        preparePayload: async () => ({ componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3',
+          payloadRoot: fixture.payloadRoot, source: null, cleanup: fixture.cleanup }),
+      });
+      if (promotionFails) {
+        await expect(installation).rejects.toMatchObject({
+          code: 'remote_command_failed', message: expect.stringContaining('promotion: Permission denied'),
+        });
+      } else {
+        await expect(installation).resolves.toMatchObject({ versionId: '1.2.3' });
+      }
+      const warnings = stderr.mock.calls.map(([message]) => String(message)).filter(message => /cleanup failed.*EACCES/i.test(message));
+      expect(warnings).toHaveLength(release === 'both' ? 2 : 1);
+      expect(warnings.join('')).not.toContain('private cleanup path');
+    } finally {
+      vi.mocked(rm).mockReset();
+      stderr.mockRestore();
+      for (const path of failedPaths) {
+        if (path === payloadStage) continue;
+        await realRm(path, { recursive: true, force: true });
+        await realRm(`${path}.owner.json`, { force: true });
+      }
+      await fixture.cleanup();
+    }
   });
 
   it('retains the promotion exit and redacted stderr tail in a typed command failure', async () => {

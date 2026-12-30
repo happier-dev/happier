@@ -1,4 +1,4 @@
-import { PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES, PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID, pluginPublicationReviewedChildren, type PluginPublicationGithubInput, type PluginPublicationGithubResult, type PluginPublicationGithubInspection } from '@happier-dev/protocol/actions/specs/pluginPublication';
+import { PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES, PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID, type PluginPublicationGithubInput, type PluginPublicationGithubResult, type PluginPublicationGithubInspection } from '@happier-dev/protocol/actions/specs/pluginPublication';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ScmCommitCreateResponseSchema, ScmRemoteResponseSchema, ScmStatusSnapshotResponseSchema, ScmHostingRepositoryDescribePublishTargetsResponseSchema, ScmHostingRepositoryPublishResponseSchema, ScmHostingRepositorySummarySchema } from '@happier-dev/protocol/scm';
@@ -52,35 +52,26 @@ export async function inspectPluginPublicationGithub(params: Readonly<{ director
     }
 }
 
-/** These callbacks consume the parent Action's admitted effects, never a fresh child approval. */
-export type PluginGithubActionDependencies = Readonly<{
-    executeScm: (request: Readonly<{ actionId: 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.publish' | 'scm.commit.create' | 'scm.remote.push'; input: unknown }>) => Promise<unknown>;
-    invokeGithub: (request: Readonly<{ actionId: 'github/releases/draft-create' | 'github/releases/release-read' | 'github/releases/draft-publish'; input: unknown }>) => Promise<unknown>;
-}>;
-
 class ChildActionFailure extends Error {
     constructor(readonly code: string) { super(code); }
 }
 
-export function createPluginGithubActionDependencies(port: HostReviewedChildPortV1): PluginGithubActionDependencies {
-    const invoke = async (request: Parameters<PluginGithubActionDependencies['executeScm']>[0] | Parameters<PluginGithubActionDependencies['invokeGithub']>[0]) => {
-        const action = request.actionId.startsWith('scm.') ? request.actionId as Parameters<HostReviewedChildPortV1['invoke']>[0]['action']
-            : { pluginId: PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID, localId: request.actionId };
-        const response = await port.invoke({ action, role: PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES[request.actionId],
-            input: projectNativeJsonValueForTransport(request.input) });
+export async function publishPluginGithub(params: Readonly<{
+    selection: PluginPublicationGithubInput;
+    signal?: AbortSignal;
+    hostReviewedChild: HostReviewedChildPortV1;
+}>): Promise<PluginPublicationGithubResult> {
+    const { selection, hostReviewedChild } = params;
+    const invoke = async (child: Parameters<HostReviewedChildPortV1['invoke']>[0]) => {
+        const response = await hostReviewedChild.invoke(child);
         if (!response.ok) throw new ChildActionFailure(response.errorCode);
         return response.result;
     };
-    return { executeScm: invoke, invokeGithub: invoke };
-}
-
-export async function publishPluginGithub(params: PluginGithubActionDependencies & Readonly<{
-    directory?: string; selection: PluginPublicationGithubInput; signal?: AbortSignal;
-}>): Promise<PluginPublicationGithubResult> {
-    const { selection, directory } = params;
-    const children = pluginPublicationReviewedChildren({ projectRoot: directory, github: selection });
-    const selectedInput = (actionId: keyof typeof PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES) =>
-        children.find(child => child.role === PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES[actionId])!.input;
+    const invokePrepared = (actionId: keyof typeof PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES) => {
+        const child = hostReviewedChild.preparedChildren?.find(candidate => candidate.role === PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES[actionId]);
+        if (!child) throw new ChildActionFailure('credential_scope_denied');
+        return invoke(child);
+    };
     let result: PluginPublicationGithubResult = { status: 'published', phase: 'repository', pushed: false };
     let applied = false;
     const failure = (errorCode: string, status?: PluginPublicationGithubResult['status']): PluginPublicationGithubResult => ({
@@ -105,14 +96,7 @@ export async function publishPluginGithub(params: PluginGithubActionDependencies
     try {
         if (cancelled()) return cancelled()!;
         if (selection.createRepository) {
-            const described = ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse(await params.executeScm({
-                actionId: 'scm.hostingRepository.describePublishTargets', input: selectedInput('scm.hostingRepository.describePublishTargets'),
-            }));
-            if (!described.success) return failure(described.errorCode ?? 'COMMAND_FAILED');
-            if (cancelled()) return cancelled()!;
-            const repository = ScmHostingRepositoryPublishResponseSchema.parse(await params.executeScm({
-                actionId: 'scm.hostingRepository.publish', input: selectedInput('scm.hostingRepository.publish'),
-            }));
+            const repository = ScmHostingRepositoryPublishResponseSchema.parse(await invokePrepared('scm.hostingRepository.publish'));
             if (!repository.success) {
                 // SCM can finish repository creation before attaching its remote fails.
                 const retained = ScmHostingRepositorySummarySchema.safeParse(repository.repository);
@@ -130,9 +114,7 @@ export async function publishPluginGithub(params: PluginGithubActionDependencies
         if (selection.source?.commit) {
             result = { ...result, phase: 'commit' };
             if (cancelled()) return cancelled()!;
-            const commit = ScmCommitCreateResponseSchema.parse(await params.executeScm({ actionId: 'scm.commit.create',
-                input: selectedInput('scm.commit.create'),
-            }));
+            const commit = ScmCommitCreateResponseSchema.parse(await invokePrepared('scm.commit.create'));
             const outcome = normalizeScmOperationOutcome(commit);
             if (outcome.kind === 'effect_applied_with_warning') {
                 applied = true;
@@ -147,9 +129,7 @@ export async function publishPluginGithub(params: PluginGithubActionDependencies
         if (selection.source) {
             result = { ...result, phase: 'push' };
             if (cancelled()) return cancelled()!;
-            const push = ScmRemoteResponseSchema.parse(await params.executeScm({ actionId: 'scm.remote.push',
-                input: selectedInput('scm.remote.push'),
-            }));
+            const push = ScmRemoteResponseSchema.parse(await invokePrepared('scm.remote.push'));
             const outcome = normalizeScmOperationOutcome(push);
             if (outcome.kind === 'effect_applied_with_warning') {
                 applied = true;
@@ -167,15 +147,11 @@ export async function publishPluginGithub(params: PluginGithubActionDependencies
             const { releaseId, makeLatest, ...fields } = selection.release;
             let draft: PublicationRelease;
             if (releaseId) {
-                const read = await params.invokeGithub({
-                    actionId: 'github/releases/release-read', input: selectedInput('github/releases/release-read'),
-                }) as PublicationReleaseReply;
+                const read = await invokePrepared('github/releases/release-read') as PublicationReleaseReply;
                 if (read.kind !== 'value') return failure(read.kind === 'unavailable' ? read.failure!.code : 'COMMAND_OUTCOME_UNKNOWN');
                 draft = read.value!;
             } else {
-                const created = await params.invokeGithub({
-                    actionId: 'github/releases/draft-create', input: selectedInput('github/releases/draft-create'),
-                }) as PublicationReleaseReply;
+                const created = await invokePrepared('github/releases/draft-create') as PublicationReleaseReply;
                 const stopped = mutationResult(created);
                 if (stopped) return stopped;
                 if (created.kind !== 'confirmed') return failure('COMMAND_OUTCOME_UNKNOWN', 'outcome_unknown');
@@ -188,9 +164,11 @@ export async function publishPluginGithub(params: PluginGithubActionDependencies
             // alone compares this with fresh provider fields/assets and decides conflicts.
             const reviewed = { ...draft, ...fields,
                 assets: { rows: [], omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null } };
-            const published = await params.invokeGithub({
-                actionId: 'github/releases/draft-publish', input: { repository: selection.repository, repositoryId: draft.repositoryId,
-                    releaseId: draft.releaseId, reviewed, makeLatest },
+            const published = await invoke({
+                action: { pluginId: PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID, localId: 'github/releases/draft-publish' },
+                role: PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES['github/releases/draft-publish'],
+                input: projectNativeJsonValueForTransport({ repository: selection.repository, repositoryId: draft.repositoryId,
+                    releaseId: draft.releaseId, reviewed, makeLatest }),
             }) as PublicationReleaseReply;
             const stopped = mutationResult(published);
             if (stopped) return stopped;

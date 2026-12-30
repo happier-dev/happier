@@ -10,6 +10,7 @@ import type { createMachineAdminAccessObserver } from '@/machines/adminAccess/ob
 import type { MachineAdminAccessReconcileInput } from '@/machines/adminAccess/machineAdminAccessHost';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveNativePreauthorization } from '@/machines/adminAccess/nativePreauthorization';
+import { resolveManagedSudoersPath } from '@/machines/adminAccess/managedSudoers';
 import { startAttendedMachineTask, waitForAttendedMachineTask, type MachineAttendance } from '@/machines/adminAccess/attendedMachineTask';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from './_actionDispatchAdapter';
 import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
@@ -123,16 +124,20 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           const observation = effect.outcome === 'applied' ? effect.observation : native.observation;
           if (result.policy.mode === 'none') {
             unsettledRevoke = effect.outcome !== 'applied' || observation?.managedDropIn !== 'absent';
-            if (previous.mode === 'ask' && effect.outcome === 'not_applied' && effect.reasonCode === 'cancelled'
+            if (previous.mode === 'ask' && effect.outcome === 'not_applied'
+              && (effect.reasonCode === 'cancelled' || effect.failure?.requiredFact === 'administratorSudoFromDaemon')
               && observation?.managedDropIn !== 'absent') {
               effect = { ...effect, failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
-                requiredFact: 'managedSudoersWithdrawal' } };
+                requiredFact: 'managedSudoersWithdrawal',
+                ...(observation?.daemonUsername ? { remedy: resolveManagedSudoersPath(observation.daemonUsername) } : {}) } };
             }
           } else if (effect.outcome === 'applied') {
             unsettledRevoke = false;
           }
-          const readiness = effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized'
-            ? effect : observation && resolveNativePreauthorization(observation);
+          const readiness = result.policy.mode === 'preauthorized'
+            ? effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized'
+              ? effect : observation && resolveNativePreauthorization(observation)
+            : undefined;
           return MachineAdminAccessMutationResultV1Schema.parse({
             ...result, effect, ...(observation ? { observation } : {}),
             ...(readiness && 'preauthorizationIssue' in readiness ? { preauthorizationIssue: readiness.preauthorizationIssue } : {}),
@@ -162,7 +167,7 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
       const request = MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
       const context = buildActionExecutorContextForRpc({ ...ingress, actionId, serverId: request.serverId,
         localActionContext: { ...ingress.localActionContext,
-          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.transportRequestId } });
+          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.operationPresentationRequestId ?? ingress.transportRequestId } });
       let validatedResult: unknown;
       const result = await options.runActionOperation({ actionId, input: request, context,
         execute: async current => {

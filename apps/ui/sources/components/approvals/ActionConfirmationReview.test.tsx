@@ -8,6 +8,7 @@ import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/l
 import { DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildApprovalPreviewSummary, prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
@@ -325,13 +326,13 @@ describe('native confirmation of a carried executor review', () => {
     const actionId = 'deployments.rollback';
     const spec = getActionSpec(actionId);
     const actionArgs = spec.inputSchema.parse({ serverId: 'home', environmentId: 'production', deploymentId: 'historical' });
-    const deploymentReview = DeploymentApprovalReviewV1Schema.parse({
+    const deploymentReview = StrictJsonValueSchema.parse(DeploymentApprovalReviewV1Schema.parse({
       environment: { id: 'production', name: 'Production website' },
       revision: { kind: 'repository', sha: 'abcdef1'.padEnd(40, 'a') },
       replaces: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'fedcba2'.padEnd(40, 'b') } },
       rollbackData, inspection: 'complete', services: [], risks: [],
       target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' },
-    });
+    }));
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
     if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
@@ -367,14 +368,14 @@ describe('native confirmation of a carried executor review', () => {
     const actionId = 'deployments.deploy';
     const spec = getActionSpec(actionId);
     const actionArgs = spec.inputSchema.parse({ serverId, environmentId: 'production', targetLinkId: 'runtime' });
-    const deploymentReview = DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+    const deploymentReview = StrictJsonValueSchema.parse(DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
       environment: { id: 'production', name: 'Production website' },
       revision: { kind: 'stored', contentRevision: 2, composeDigest: `sha256:${'c'.repeat(64)}` },
       machineId: 'reviewed-runtime',
       services: [{ name: 'reviewed-website', replicas: 1, resources: { cpus: null, memory: null },
         restartPolicy: 'unless-stopped', healthcheck: 'configured', ports: [], mounts: [] }],
       risks: [{ kind: 'privileged', service: 'reviewed-website' }],
-      target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
+      target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }));
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
     if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
@@ -495,7 +496,23 @@ describe('native confirmation of a carried executor review', () => {
       await screen.unmount();
     }
   });
+  it('names the chosen mode and folder setup of a link in the picker’s own words everywhere', async () => {
+    const { t } = await import('@/text');
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const { HandoffTargetReplacementApprovalV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1');
+    const approval = HandoffTargetReplacementApprovalV1Schema.parse({ v: 1, consequences: ['replace_nonempty_workspace_target'],
+      serverId: 'home', machineId: 'target', canonicalRoot: '/srv/status', rootFingerprint: 'f'.repeat(64), operationId: 'operation' });
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="workspace.sync.relationship.create"
+      actionArgs={{ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace', targetPath: '/srv/status' }}
+      preview={{ handoffTargetReplacementApproval: approval }} serverId={null} testID="review" />);
+    const text = screen.getTextContent();
+    // Once with its consequences, once among the details.
+    expect(text.split(t('workspaceSync.mode.keepSynced'))).toHaveLength(3);
+    expect(text).toContain(t('settingsSession.handoff.targetBootstrap.materializeTitle'));
+    await screen.unmount();
+  });
   it('shows the receiving target replacement consequences without exposing its private receipt', async () => {
+    const { t } = await import('@/text');
     const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
     const { HandoffTargetReplacementApprovalV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1');
     const approval = HandoffTargetReplacementApprovalV1Schema.parse({ v: 1,
@@ -505,6 +522,8 @@ describe('native confirmation of a carried executor review', () => {
       preview={{ handoffTargetReplacementApproval: approval }} serverId={null} testID="review" />);
     expect(screen.findByTestId('approvals.handoff-target-consequences')).not.toBeNull();
     expect(screen.getTextContent()).toContain('/srv/status');
+    expect(screen.findByTestId('approvals.handoff-target-consequences')!
+      .findAll(node => node.children.includes(t('sessionHandoff.targetApproval.sourceLabel')))).toEqual([]);
     expect(screen.getTextContent()).not.toContain(approval.rootFingerprint);
     expect(screen.getTextContent()).not.toContain(approval.operationId);
     await screen.unmount();
@@ -574,8 +593,8 @@ describe('native confirmation of a carried executor review', () => {
     expect(screen.getTextContent()).toContain('Install 53 updates');
     await screen.unmount();
   });
-  it.each([{ typed: 'delete', confirmed: false }, { typed: 'DELETE', confirmed: true }])(
-    'requires the exact typed account deletion challenge ($typed) in the same carried review', async ({ typed, confirmed }) => {
+  it.each([{ typed: '' }, { typed: 'delete' }])(
+    'keeps the account deletion card open until its exact word is typed ("$typed" first)', async ({ typed }) => {
       const { Modal } = await import('@/modal');
       const screen = await renderScreen(<ModalProvider />);
       const callsBefore = vi.mocked(Modal.show).mock.calls.length;
@@ -597,8 +616,18 @@ describe('native confirmation of a carried executor review', () => {
         await act(async () => {
           screen.changeTextByTestId('actions.confirmation-review.typed-confirmation', typed);
         });
+        const confirmButton = () => screen.findByTestId('actions.confirmation-review.decision-approve');
+        expect(confirmButton()?.props.accessibilityState?.disabled).toBe(true);
+        await act(async () => {
+          screen.findByTestId('actions.confirmation-review.typed-confirmation')?.props.onSubmitEditing();
+        });
+        expect(confirmButton(), 'a wrong word leaves the question open').not.toBeNull();
+        await act(async () => {
+          screen.changeTextByTestId('actions.confirmation-review.typed-confirmation', 'DELETE');
+        });
+        expect(confirmButton()?.props.accessibilityState?.disabled).toBe(false);
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
-        await expect(answer).resolves.toBe(confirmed);
+        await expect(answer).resolves.toBe(true);
         expect(vi.mocked(Modal.show).mock.calls.length - callsBefore).toBe(1);
       } finally {
         if (screen.findByTestId('actions.confirmation-review.decision-reject')) {

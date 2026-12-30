@@ -5,7 +5,7 @@ import { createPersistentProbedResourceCache, ProbedResourceError, type ProbedRe
 
 export type DynamicSessionModeProbeCacheEntry = ProbedResourceFailure & (
     | Readonly<{ kind: 'success'; updatedAt: number; expiresAt: number; value: PreflightSessionModeList }>
-    | Readonly<{ kind: 'error'; updatedAt: number; expiresAt: number }>);
+    | Readonly<{ kind: 'error'; updatedAt: number; expiresAt: number; value?: PreflightSessionModeList; valueUpdatedAt?: number }>);
 
 export const DYNAMIC_SESSION_MODE_PROBE_SUCCESS_TTL_MS = 24 * 60 * 60_000;
 export const DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS = 60_000;
@@ -54,40 +54,39 @@ export function resetDynamicSessionModeProbeCacheForTests(): void {
     persistedCache.resetForTests();
 }
 
-function readTransientUnavailable(key: string, nowMs = Date.now()): DynamicSessionModeProbeCacheEntry | null {
+function readTransientUnavailable(key: string, nowMs = Date.now()) {
     const entry = transientUnavailableByKey.get(key) ?? null;
     if (!entry) return null;
-    if (nowMs >= 0 && nowMs > entry.expiresAt) {
+    if (nowMs >= 0 && nowMs >= entry.expiresAt) {
         transientUnavailableByKey.delete(key);
         return null;
     }
-    return {
-        kind: 'success',
-        updatedAt: entry.updatedAt,
-        expiresAt: entry.expiresAt,
-        value: entry.value,
-    };
+    return entry;
 }
 
 export function readDynamicSessionModeProbeCache(key: string): DynamicSessionModeProbeCacheEntry | null {
     const snap: ProbedResourceSnapshot<PreflightSessionModeList> = persistedCache.getSnapshot(key);
     const failure = snap.error instanceof ProbedResourceError ? snap.error.failure : undefined;
-    const transientUnavailable = readTransientUnavailable(key);
-    if (transientUnavailable) return { ...transientUnavailable, ...failure };
+    if (snap.errorUpdatedAt !== null) {
+        const unavailable = readTransientUnavailable(key);
+        return {
+            kind: 'error',
+            updatedAt: snap.errorUpdatedAt,
+            expiresAt: snap.errorUpdatedAt + DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS,
+            ...(unavailable
+                ? { value: unavailable.value, valueUpdatedAt: unavailable.updatedAt }
+                : snap.data && snap.dataUpdatedAt !== null
+                    ? { value: snap.data, valueUpdatedAt: snap.dataUpdatedAt }
+                    : {}),
+            ...failure,
+        };
+    }
     if (snap.dataUpdatedAt !== null && snap.data) {
         return {
             kind: 'success',
             updatedAt: snap.dataUpdatedAt,
             expiresAt: snap.dataUpdatedAt + DYNAMIC_SESSION_MODE_PROBE_SUCCESS_TTL_MS,
             value: snap.data,
-            ...failure,
-        };
-    }
-    if (snap.errorUpdatedAt !== null) {
-        return {
-            kind: 'error',
-            updatedAt: snap.errorUpdatedAt,
-            expiresAt: snap.errorUpdatedAt + DYNAMIC_SESSION_MODE_PROBE_ERROR_BACKOFF_MS,
             ...failure,
         };
     }

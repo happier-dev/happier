@@ -153,7 +153,7 @@ describe('live workspace tab sync hook', () => {
             await endpoint.release();
         }
     });
-    it.each([true, false])('keeps passive adapter navigation local and publishes deliberate edits: sync=%s', async syncEnabled => {
+    it.each([true, false])('keeps passive adapter navigation local and publishes deliberate edits only when sync is on: sync=%s', async syncEnabled => {
         boundary.enabled = syncEnabled;
         const home = await mountHome('https://workspace-navigation-kv.test');
         boundary.scope = { serverId: home.id, accountId: 'alice' };
@@ -173,7 +173,7 @@ describe('live workspace tab sync hook', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
         const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
         if (syncEnabled) await vi.waitFor(() => expect(owner().state.tabs.remote).toBeDefined());
-        else expect(owner().handoffSource).not.toBeNull();
+        else expect(owner().tabSyncStatus).toBe('off');
         expect(writes).toHaveLength(0);
         const adapter = createWorkspaceNavigationAdapter({
             getState: () => owner().getState(),
@@ -204,21 +204,35 @@ describe('live workspace tab sync hook', () => {
         const start = writes.length;
         await act(async () => owner().dispatch({ type: 'setPinned', tabId: 'remote', pinned: true }));
         await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
-        expect(writes.slice(start)).toHaveLength(1);
-        expect(writes.at(-1)?.record.tabsById.remote?.pinned).toBe(true);
+        expect.soft(writes.slice(start)).toHaveLength(syncEnabled ? 1 : 0);
+        expect(owner().getState().tabs.remote.pinned).toBe(true);
+        if (syncEnabled) expect(writes.at(-1)?.record.tabsById.remote?.pinned).toBe(true);
         async function expectEdit(edit: () => void) {
             const start = writes.length;
             await act(async () => { edit(); });
             await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
-            expect(writes.slice(start)).toHaveLength(1);
+            expect.soft(writes.slice(start)).toHaveLength(syncEnabled ? 1 : 0);
         }
         await expectEdit(() => { adapter.openHref('/settings/account', { mode: 'newTab' }); });
-        expect(writes.at(-1)?.record.order).toContain('new-tab');
+        if (syncEnabled) expect(writes.at(-1)?.record.order).toContain('new-tab');
         await expectEdit(() => adapter.dispatch({ type: 'reorderTab', groupId: 'group:1', tabId: 'new-tab', beforeTabId: 'remote' }));
-        expect(writes.at(-1)?.record.order).toEqual(['new-tab', 'remote']);
-        await expectEdit(() => adapter.closeTab('group:1', 'new-tab'));
-        expect(writes.at(-1)?.record.order).toEqual(['remote']);
-        if (!syncEnabled) expect(writes.every(write => write.key.startsWith('workspace:handoff-tabs:v1:'))).toBe(true);
+        const editedTabs = (ids: readonly string[] | undefined) => ids?.filter(id => id !== initialTab.id);
+        expect(editedTabs(owner().getState().groups['group:1'].tabIds)).toEqual(['new-tab', 'remote']);
+        if (syncEnabled) {
+            expect(editedTabs(writes.at(-1)?.record.order)).toEqual(['new-tab', 'remote']);
+            await expectEdit(() => adapter.closeTab('group:1', 'new-tab'));
+            expect(editedTabs(writes.at(-1)?.record.order)).toEqual(['remote']);
+        } else {
+            vi.useRealTimers();
+            await screen.unmount();
+            const reopened = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
+            const reopenedOwner: ReturnType<typeof useWorkspaceTabSync> = reopened.root.findByType('WorkspaceOwner').props.owner;
+            expect(reopenedOwner.getState().tabs.remote.pinned).toBe(true);
+            expect(reopenedOwner.getState().groups['group:1'].tabIds).toEqual(['new-tab', 'remote']);
+            expect(writes).toHaveLength(0);
+            await reopened.unmount();
+            return;
+        }
         await screen.unmount();
     });
     it.each([true, false])('builds a local render projection only while sync is off: sync=%s', async syncEnabled => {
@@ -298,7 +312,7 @@ describe('live workspace tab sync hook', () => {
         replace(split ? record('a', 'c') : record('a'));
         await act(async () => {
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                shouldContinue: () => true });
         });
         await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(split ? ['a', 'c'] : ['a']));
         expect(owner().state.tabs.b).toBeDefined();
@@ -309,7 +323,7 @@ describe('live workspace tab sync hook', () => {
         expect(owner().state.groups[split ? 'second' : 'group:1'].activeTabId).toBe(split ? 'c' : 'a');
         await act(async () => {
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                shouldContinue: () => true });
             await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS);
         });
         expect(owner().state.tabs.b).toBeUndefined();
@@ -369,7 +383,7 @@ describe('live workspace tab sync hook', () => {
         expect(writes.at(-1)?.record.order).toEqual(['c', 'a', 'b']);
         await act(async () => {
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                shouldContinue: () => true });
         });
         expect(owner().state.groups['group:1'].tabIds).toEqual(localOrder);
         await screen.unmount();
@@ -506,26 +520,6 @@ describe('live workspace tab sync hook', () => {
         await vi.waitFor(() => expect(writes.at(-1)?.order).toEqual(['remote', 'local']));
         await screen.unmount();
     });
-    it('keeps an OFF restored source read-only until an explicit tab edit publishes its projection', async () => {
-        const home = await mountHome('https://workspace-off-source.test');
-        boundary.scope = { serverId: home.id, accountId: 'alice' };
-        boundary.enabled = false;
-        const saved = createWorkspaceState({ ...portableTab('restored'), preview: false });
-        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), saved);
-        const writes = servePortableKv(null);
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
-        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
-        expect(owner().sharedTabs?.order).toEqual(['restored']);
-        expect(writes).toEqual([]);
-        vi.useFakeTimers();
-        act(() => owner().dispatch({ type: 'setPinned', tabId: 'restored', pinned: true }));
-        await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS); });
-        const published = writes.find(value => value.key.startsWith('workspace:handoff-tabs:v1:'))?.record;
-        expect(published?.order).toEqual(['restored']);
-        expect(published?.tabsById.restored.pinned).toBe(true);
-        expect(writes.some(value => value.key === 'workspace:tabs:v1')).toBe(false);
-        await screen.unmount();
-    });
     it.each([false, true])('enrolls canonical restored pairs only on explicit edit or deliberate enable: enable=%s', async enable => {
         const home = await mountHome(`https://workspace-enroll-pairs-${enable}.test`);
         boundary.scope = { serverId: home.id, accountId: 'alice' };
@@ -551,7 +545,7 @@ describe('live workspace tab sync hook', () => {
         }
         if (enable) await act(async () => { boundary.enabled = true; screen.update(element()); });
         await vi.waitFor(() => expect(writes.find(value => value.key === 'workspace:tabs:v1')?.record.pairs).toEqual([['left', 'right']]));
-        if (!enable) expect(writes.some(value => value.key.startsWith('workspace:handoff-tabs:v1:'))).toBe(false);
+        if (!enable) expect(writes.every(value => value.key === 'workspace:tabs:v1')).toBe(true);
         await screen.unmount();
     });
     it.each([true, false])('normalizes unavailable kinds when the actual catalog later declares an app-page singleton, despite KV failure: sync=%s', async syncEnabled => {
@@ -576,7 +570,7 @@ describe('live workspace tab sync hook', () => {
         if (syncEnabled) {
             await act(async () => {
                 await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] }, credentials,
-                    shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                    shouldContinue: () => true });
             });
             expect(owner().tabSyncStatus).toBe('unavailable');
         }

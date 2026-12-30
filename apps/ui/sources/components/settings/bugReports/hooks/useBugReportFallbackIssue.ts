@@ -15,7 +15,6 @@ export function useBugReportFallbackIssue(input: Readonly<{
   whatChangedRecently: string;
   frequency: BugReportFrequency;
   severity: BugReportSeverity;
-  includeDiagnostics: boolean;
 }>): (environment: {
   appVersion: string;
   platform: string;
@@ -27,12 +26,11 @@ export function useBugReportFallbackIssue(input: Readonly<{
 }) => Promise<void> {
   const writeClipboard = useClipboardWrite();
   return React.useCallback(async (environment) => {
-    await openBugReportFallbackFromDraft({ ...input, environment, acceptedPrivacyNotice: false }, writeClipboard, input.route);
+    await openBugReportFallbackFromDraft({ ...input, environment }, writeClipboard, input.route);
   }, [
     input.currentBehavior,
     input.expectedBehavior,
     input.frequency,
-    input.includeDiagnostics,
     input.reporterGithubUsername,
     input.reproductionStepsText,
     input.route,

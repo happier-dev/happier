@@ -174,7 +174,12 @@ describe("connectRoutes provider-account usage source-of-truth phase 4 contract"
         const cursor = async () => (await db.accountChange.findFirstOrThrow({ where: {
             accountId: account.id, kind: 'account', entityId: 'provider-account-usage',
         } })).cursor;
+        const beforeFirstLink = (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
         await write(first);
+        const initialChanges = await db.accountChange.findMany({ where: { accountId: account.id, cursor: { gt: beforeFirstLink } },
+            orderBy: { cursor: 'asc' } });
+        const bindingChange = initialChanges.at(-1)!;
+        expect(readConnectedServicesAccountChangeV1(bindingChange)).not.toBeNull();
         const materialChanges = await db.accountChange.findMany({ where: { accountId: account.id, kind: 'account',
             entityId: { startsWith: 'provider-account-usage' } } });
         expect(materialChanges.map(change => change.entityId).sort()).toEqual([
@@ -191,7 +196,7 @@ describe("connectRoutes provider-account usage source-of-truth phase 4 contract"
                 subscription: { ...first.subscription, observedAtMs: first.subscription.observedAtMs + index * 1000 } };
             await write(refreshed);
             const nextCursor = await cursor();
-            expect(nextCursor).toBe(previousCursor + 2);
+            expect(nextCursor).toBe(index === 1 ? bindingChange.cursor + 1 : previousCursor + 2);
             previousCursor = nextCursor;
         }
         const latest = await app.inject({ method: 'GET', url: '/v4/connect/qualified/provider-account-usage/record?recordId=' + encodeURIComponent(first.recordId), headers });

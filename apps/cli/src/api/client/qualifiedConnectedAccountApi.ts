@@ -553,7 +553,10 @@ export async function readQualifiedConnectedAccountGroupV4(
             ...(params.signal ? { signal: params.signal } : {}),
         },
     );
-    if (response.status === 404) return null;
+    if (response.status === 404) {
+        if (z.object({ error: z.literal('connect_group_not_found') }).safeParse(response.data).success) return null;
+        throw new QualifiedConnectedAccountCompatibilityError('connected_account_v4_contract_violation');
+    }
     if (response.status !== 200) {
         throw new Error(
             `Qualified Connected Account group read returned ${response.status}`,
@@ -978,59 +981,6 @@ export async function readQualifiedConnectedAccountQuotaV4(
     );
 }
 
-export async function unlinkQualifiedConnectedAccountQuotaV4(
-    params: Readonly<{
-        token: string;
-        ref: QualifiedConnectedAccountRef;
-    }>,
-) {
-    const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const response = await axios.delete(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/quotas?${qualifiedRefQuery(ref)}`,
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) => status === 200 || status === 409,
-        },
-    );
-    if (response.status === 409) {
-        return throwQualifiedProviderAccountUsageReadConflict(response.data);
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified Connected Account quota unlink returned ${response.status}`,
-        );
-    }
-    return QualifiedConnectedAccountSuccessV4Schema.parse(response.data);
-}
-
-export async function requestQualifiedConnectedAccountQuotaRefreshV4(
-    params: Readonly<{
-        token: string;
-        ref: QualifiedConnectedAccountRef;
-    }>,
-) {
-    const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const response = await axios.post(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/quotas/refresh`,
-        { ref },
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) => status === 200 || status === 409,
-        },
-    );
-    if (response.status === 409) {
-        return throwQualifiedProviderAccountUsageReadConflict(response.data);
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified Connected Account quota refresh returned ${response.status}`,
-        );
-    }
-    return QualifiedConnectedAccountSuccessV4Schema.parse(response.data);
-}
-
 export async function writeQualifiedProviderAccountUsageV4(
     params: Readonly<{
         token: string;
@@ -1074,6 +1024,7 @@ export async function writeQualifiedProviderAccountUsageV4(
             });
         params.signal?.throwIfAborted();
         if (!record || !record.sources.some(source => JSON.stringify(source) === JSON.stringify(write.source))) throw error;
+        if (write.refreshRequestedAt !== undefined && record.metadata.refreshRequestedAt === write.refreshRequestedAt) throw error;
         const snapshot = write.snapshot ?? (write.sealedPayload && params.material
             ? openSealedProviderAccountUsageSnapshot({ material: params.material, sealed: write.sealedPayload }) : null);
         if (!snapshot) throw error;
@@ -1174,10 +1125,12 @@ export async function readQualifiedProviderAccountUsageRecordV4(
     );
 }
 
+type ResolvedUsageSummaryBatch = Extract<Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: 'summary' }>['value'], { status: 'resolved' }>;
+
 export type QualifiedProviderAccountUsageHeadV4 = Readonly<{
     resolution: Awaited<ReturnType<typeof resolveQualifiedProviderAccountUsageSourceV4>>;
     record: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecordV4>>;
-    summaries?: Extract<Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: 'summary' }>['value'], { status: 'resolved' }>['summaries'];
+    summaryCoverage?: Pick<ResolvedUsageSummaryBatch, 'summaries' | 'missingDays'>;
 }>;
 
 type UsageBatchBody = z.output<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>;
@@ -1266,7 +1219,9 @@ export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<
         if (params.range && !summary) throw new Error('Qualified provider-account usage batch summary did not settle');
         if (summary?.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
         return { resolution, record: record.value.status === 'resolved' ? record.value.body : null,
-            ...(summary ? { summaries: summary.status === 'resolved' ? summary.summaries : [] } : {}) };
+            ...(summary ? { summaryCoverage: summary.status === 'resolved'
+                ? { summaries: summary.summaries, missingDays: summary.missingDays }
+                : { summaries: [], missingDays: [] } } : {}) };
     }));
 }
 
@@ -1368,35 +1323,4 @@ export async function writeQualifiedProviderAccountUsageDaySummaryV4(params: Rea
     }
     if (response.status !== 200) throw new Error(`Qualified provider-account usage summary write returned ${response.status}`);
     return { status: 'written' } as const;
-}
-
-export async function requestQualifiedProviderAccountUsageRefreshV4(
-    params: Readonly<{
-        token: string;
-        recordId: ProviderAccountUsageRecordId;
-    }>,
-) {
-    const body = QualifiedProviderAccountUsageRecordQueryV4Schema.parse({
-        recordId: params.recordId,
-    });
-    const response = await axios.post(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/provider-account-usage/record/refresh`,
-        body,
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) =>
-                status === 200 || status === 404 || status === 409,
-        },
-    );
-    if (response.status === 404) return null;
-    if (response.status === 409) {
-        return throwQualifiedProviderAccountUsageReadConflict(response.data);
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified provider-account usage refresh returned ${response.status}`,
-        );
-    }
-    return QualifiedConnectedAccountSuccessV4Schema.parse(response.data);
 }

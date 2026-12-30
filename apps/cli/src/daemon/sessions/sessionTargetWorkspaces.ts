@@ -231,15 +231,20 @@ function physicalPath(path: string): string | null {
 }
 
 function findWorkspaceAt(path: string, readRoot: (entry: SessionEntry) => string | null): SessionEntry | undefined {
+    let live: SessionEntry | undefined;
     let revoked: SessionEntry | undefined;
     for (const [key, entry] of entries) {
         if (entry.kind !== 'session' || sessionWorkspaces.get(entry.sessionId) !== key) continue;
         const root = readRoot(entry);
         if (!root || !isCanonicalAbsolutePathInsideRoot(root, path)) continue;
-        if (!entry.target.lifetime.aborted) return entry;
-        revoked ??= entry;
+        if (entry.target.lifetime.aborted) {
+            revoked ??= entry;
+        } else {
+            if (live) throw workspaceTargetUnavailable();
+            live = entry;
+        }
     }
-    return revoked;
+    return live ?? revoked;
 }
 
 function findWorkspaceByDirectory(path: string): SessionEntry | undefined {

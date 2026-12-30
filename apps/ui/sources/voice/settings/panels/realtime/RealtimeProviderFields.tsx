@@ -3,6 +3,8 @@ import { VoiceGreetingItem } from '@/voice/settings/panels/VoiceGreetingItem';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import type { VoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { View } from 'react-native';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -226,16 +228,24 @@ export function RealtimeProviderFields(props: Readonly<{
     setActionBusy(false);
   }, [props.providerId, retirePreview]);
 
+  const router = useRouter();
+  const repairCredential = React.useCallback(() => {
+    const target = resolveVoiceSettingsRecoveryTarget('configure_credential', props.providerId);
+    if (!target) return;
+    setOpenField(null);
+    router.push(target);
+  }, [props.providerId, router]);
   const { statusRows: catalogStatusRows, catalogRows } = useRealtimeCatalogMenuItems({ catalog: props.catalog, credentialUsable,
-    credentialUnavailableDetail, previewingId, onPreview: playPreview, onRetry: props.onRequestCatalog });
+    credentialUnavailableDetail, previewingId, onPreview: playPreview, onRetry: props.onRequestCatalog, onCredentialRepair: repairCredential });
 
   const write = React.useCallback(async (
     field: RealtimeSettingsFieldDescriptor,
-    value: unknown,
+    input: unknown,
     expectedProviderId?: string,
   ) => {
     const latest = latestSettingsRef.current;
     if (expectedProviderId && latest.providerId !== expectedProviderId) return false;
+    const value = input === '' ? readRealtimeProviderConfigPath(latest.owner.defaultConfig, field.pathSegments) ?? null : input;
     const setting = settingRef(field.path);
     const binding = setting?.storage;
     const encoded = value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
@@ -259,7 +269,7 @@ export function RealtimeProviderFields(props: Readonly<{
 
   /** Saves a typed text value; an empty value clears it. Returns the text the field shows afterwards. */
   const commitText = React.useCallback((field: RealtimeSettingsFieldDescriptor, current: unknown, draft: string) => {
-    fireAndForget(write(field, draft.length > 0 ? draft : null, props.providerId), { tag: 'RealtimeProviderFields.text' });
+    fireAndForget(write(field, draft, props.providerId), { tag: 'RealtimeProviderFields.text' });
     return textValue(current);
   }, [props.providerId, write]);
 
@@ -304,7 +314,7 @@ export function RealtimeProviderFields(props: Readonly<{
         rightElement={<RealtimeRangeControl value={value} min={field.min} max={field.max} step={field.step}
           testID={`${fieldTestId(field)}.slider`} label={translate(title)} format={format}
           onCommit={(next) => { commitNumber(field, current, String(next)); }}
-          reset={value !== defaultValue ? <RoundButton testID={`${fieldTestId(field)}.default`} title={t('common.default')} size="small" display="inverted"
+          reset={(field.nullable === true ? typeof current === 'number' : value !== defaultValue) ? <RoundButton testID={`${fieldTestId(field)}.default`} title={t('common.default')} size="small" display="inverted"
             onPress={() => { if (field.nullable === true) write(field, null, props.providerId); else commitNumber(field, current, ''); }} /> : null}
         />} />;
     }
@@ -442,8 +452,7 @@ export function RealtimeProviderFields(props: Readonly<{
           value={stringList(value).join(', ')}
           onCommit={(draft) => {
             const terms = draft.split(/[\n,]/u).map((term) => term.trim()).filter(Boolean);
-            const deduped = [...new Map(terms.map((term) => [term.toLocaleLowerCase('en-US'), term])).values()];
-            fireAndForget(write(field, deduped, props.providerId), { tag: 'RealtimeProviderFields.keyterms' });
+            fireAndForget(write(field, terms, props.providerId), { tag: 'RealtimeProviderFields.keyterms' });
             return stringList(value).join(', ');
           }} />;
       }
@@ -508,6 +517,7 @@ export function RealtimeProviderFields(props: Readonly<{
       const customRow = allowCustom && !hasCustomRow
         ? [{ id: '__custom__', title: tLoose('settingsVoice.realtimeProviders.options.custom') }]
         : [];
+      const selection = selectedId(field, value);
       const selectedRecord = record(value);
       const customId = typeof selectedRecord?.id === 'string' ? selectedRecord.id : textValue(value);
       return <React.Fragment key={key}>
@@ -522,7 +532,7 @@ export function RealtimeProviderFields(props: Readonly<{
         variant="selectable"
         search={isCatalog}
         searchPlaceholder={translate(field.searchPlaceholderKey)}
-        selectedId={selectedId(field, value)}
+        selectedId={selection}
         showCategoryTitles={false}
         matchTriggerWidth={true}
         connectToTrigger={true}
@@ -530,9 +540,10 @@ export function RealtimeProviderFields(props: Readonly<{
         itemRowProps={isCatalog ? { rightElementOutsidePressable: true } : undefined}
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{ title: translate(field.titleKey), subtitle: translate(field.subtitleKey), showSelectedSubtitle: false,
-          detailFormatter: () => isCatalog && !credentialUsable
-            ? credentialUnavailableDetail
-            : detail(value) }}
+          detailFormatter: (selected) => {
+            if (isCatalog && !credentialUsable) return credentialUnavailableDetail;
+            return selected?.title ?? (selection === '' ? rows.find(row => row.id === '')?.title : undefined) ?? detail(value);
+          } }}
         items={[...statusRows, ...rows, ...customRow]}
         onSelect={async (id) => {
           if (id === '__retry__') { props.onRequestCatalog(); return; }
@@ -552,7 +563,7 @@ export function RealtimeProviderFields(props: Readonly<{
             return;
           }
           if (field.kind === 'voice_catalog') await write(field, field.valueShape === 'string' ? id : { kind: 'catalog', id });
-          else await write(field, id || null);
+          else await write(field, id, props.providerId);
           setOpenField(null);
         }}
       />

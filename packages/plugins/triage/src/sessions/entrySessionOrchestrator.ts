@@ -3,11 +3,11 @@ import type {
     PluginActionInputById,
     PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
-import { ActionFailureCauseV1Schema } from '@happier-dev/plugin-sdk/errors';
-import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputSpawnFailureV1,
+import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1, isSessionInputClearlyRefusedV1,
     SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
+import type { TriageEntrySessionDeliveryFailureV1, TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
@@ -49,6 +49,10 @@ export type {
 } from './entrySessionDelivery.js';
 
 type SessionSpawnInput = PluginActionInputById['session.spawn_new'];
+type HomeSessionSpawnRequestV1 = Omit<
+    Extract<SessionSpawnInput, { sessionPlacement: { kind: 'home' } }>,
+    'creationKey' | 'initialInput' | 'title'
+>;
 
 /**
  * The generic spawn members a Triage start may choose, and no others.
@@ -77,7 +81,11 @@ const PROHIBITED_SPAWN_MEMBERS = [
 
 export type TriageSessionSpawnRequestV1 = Extract<
     TriageStartEntrySessionInputV1['destination'], { kind: 'new' }
->['spawn'];
+>['spawn'] | HomeSessionSpawnRequestV1;
+
+function isHomeSpawn(spawn: TriageSessionSpawnRequestV1): spawn is HomeSessionSpawnRequestV1 {
+    return 'sessionPlacement' in spawn && spawn.sessionPlacement?.kind === 'home';
+}
 
 /**
  * Strips the prohibited members even when a caller carried them in an
@@ -85,10 +93,10 @@ export type TriageSessionSpawnRequestV1 = Extract<
  * input planner or seed a second workspace; this makes the running code say it
  * too.
  */
-function withoutProhibitedSpawnMembers(
-    spawn: TriageSessionSpawnRequestV1,
-): Record<string, unknown> {
-    const candidate: Record<string, unknown> = { ...spawn };
+function withoutProhibitedSpawnMembers<T extends TriageSessionSpawnRequestV1>(
+    spawn: T,
+): Omit<T, (typeof PROHIBITED_SPAWN_MEMBERS)[number]> {
+    const candidate: T & Partial<Record<(typeof PROHIBITED_SPAWN_MEMBERS)[number], unknown>> = { ...spawn };
     for (const member of PROHIBITED_SPAWN_MEMBERS) delete candidate[member];
     return candidate;
 }
@@ -104,7 +112,8 @@ export type TriageEntrySessionDestinationV1 =
         creationKey: string;
         spawn: TriageSessionSpawnRequestV1;
         materialization: TriageWorkspaceMaterializationV1;
-    }>;
+    }>
+    | Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'crew' }>;
 
 /**
  * A bulk owner may retain the final navigation while it finishes the rest of a
@@ -161,6 +170,9 @@ export type TriageEntrySessionDispositionV1 = ReturnType<
     typeof import('../actions/entrySessionProtocol.js').TriageEntrySessionDispositionV1Schema.parse
 >;
 
+type TriageTaskClaimReceiptV1 = import('../actions/entrySessionProtocol.js').TriageTaskClaimReceiptV1;
+type TodoOutsideTakeFailureV1 = import('@happier-dev/plugin-sdk/protocol').TodoOutsideTakeFailureV1;
+
 export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
         type: 'opened';
@@ -181,6 +193,8 @@ export type TriageEntrySessionStartResultV1 = (
     }>
     | Readonly<{
         type: 'linkPending';
+        takeRefusal?: string;
+        outsideTake?: TodoOutsideTakeFailureV1;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
@@ -189,6 +203,10 @@ export type TriageEntrySessionStartResultV1 = (
     }>
     | Readonly<{
         type: 'openPending';
+        retryDelivery?: true;
+        restartRequired?: true;
+        cleanupFailure?: TriageNewSessionFailureV1;
+        takeExpectedVersion?: number;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
@@ -217,14 +235,25 @@ export type TriageEntrySessionStartResultV1 = (
         retryable: boolean;
     }>
     | Readonly<{ type: 'rejected'; reason: TriageEntrySessionRejectionReasonV1 }>
-) & Readonly<{ deliveryResult?: PluginActionResultById['session.message.send']; linkTag?: string }>;
+) & Readonly<{
+    serverId?: string;
+    deliveryResult?: PluginActionResultById['session.message.send'];
+    deliveryFailure?: TriageEntrySessionDeliveryFailureV1;
+    linkTag?: string;
+    taskClaim?: TriageTaskClaimReceiptV1;
+}>;
 
 export type TriageEntrySessionDepsV1 = Readonly<{
     /** The composed source/corpus relationship owner supplied by the invocation. */
     linkSession: (input: Readonly<{
         entryRef: TriageEntryRefV1; display: TriageEntrySessionLinkDisplayV1;
         sessionId: string; sourceInstanceId?: string;
-    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string } | { status: 'failed'; failure?: TriageNewSessionFailureV1 }>>;
+    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
+        | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string }>>;
+    takeOutsideTask?: (sessionId: SessionId) => Promise<
+        Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }> | TodoOutsideTakeFailureV1>;
+    releaseTaskClaim?: (sessionId: SessionId, receipt: TriageTaskClaimReceiptV1) => Promise<
+        { kind: 'released'; version: number } | { kind: 'failed'; code: string }>;
     execute: TriageSessionActionInvokerV1;
     onDeliveryFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
     /**
@@ -268,6 +297,7 @@ async function completeEntrySessionDestination(
     input: Omit<LinkedSessionDeliveryInput, 'sessionId' | 'disposition'> & Readonly<{
         entryRef?: TriageEntryRefV1;
         display?: TriageEntrySessionLinkDisplayV1;
+        reportServerId?: true;
         destination: Readonly<{ kind: 'existing'; sessionId: SessionId; serverId?: string; disposition: TriageEntrySessionDispositionV1 }>
             | Readonly<{ kind: 'new'; spawn: SessionSpawnInput; creationKey: string }>;
     }>,
@@ -279,14 +309,18 @@ async function completeEntrySessionDestination(
         spawn: async (spawn) => ({
             ok: true, result: await spawnSessionInputDestinationV1({ execute: deps.execute, spawn, signal: deps.signal }),
         }),
-        complete: (session, creation) => linkDeliverThenOpen(deps, {
-            entryRef: input.entryRef, display: input.display, workspace: input.workspace,
-            sessionId: session.sessionId, serverId: session.serverId,
-            disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
-            ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
-            ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
-            ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
-        }),
+        complete: async (session, creation) => {
+            const result = await linkDeliverThenOpen(deps, {
+                entryRef: input.entryRef, display: input.display, workspace: input.workspace,
+                sessionId: session.sessionId, serverId: session.serverId,
+                disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
+                ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+                ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
+                ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+            });
+            return input.reportServerId === true && session.serverId !== undefined
+                ? { ...result, serverId: session.serverId } : result;
+        },
     }, deps.signal);
     if (completed.kind === 'completed') return completed.result;
     const result = completed.result;
@@ -363,6 +397,8 @@ async function linkDeliverThenOpen(
         }));
     }
     let linkTag: string | undefined;
+    let taskClaim: TriageTaskClaimReceiptV1 | undefined;
+    let claimOwnedByCall: true | undefined;
     for (let index = 0; index < requiredLinks.length; index += 1) {
         const [key] = requiredLinks[index]!;
         const link = results[index];
@@ -372,6 +408,7 @@ async function linkDeliverThenOpen(
             // set again; already committed links keep their original row.
             return {
                 type: 'linkPending',
+                ...(link?.takeRefusal === undefined ? {} : { takeRefusal: link.takeRefusal }),
                 ...(link?.failure === undefined ? {} : { failure: link.failure }),
                 sessionId: input.sessionId,
                 disposition: input.disposition,
@@ -381,9 +418,31 @@ async function linkDeliverThenOpen(
         }
         if (primaryKey !== undefined && key === primaryKey) {
             linkTag = link.linkTag;
+            taskClaim = link.taskClaim;
+            claimOwnedByCall = link.claimOwnedByCall;
         }
     }
-    return await deliverThenOpen(deps, input, linkTag);
+    return await deliverThenOpen(deps, input, linkTag, taskClaim, claimOwnedByCall);
+}
+
+/** Puts away an empty Session owned by this start and reports cleanup separately. */
+async function putAwayEmptySession(
+    deps: TriageEntrySessionDepsV1,
+    input: Pick<LinkedSessionDeliveryInput, 'sessionId' | 'serverId'>,
+): Promise<TriageNewSessionFailureV1 | undefined> {
+    try {
+        await deps.execute('session.archive', { sessionId: input.sessionId }, {
+            ...(input.serverId === undefined ? {} : { sessionAddress: { serverId: input.serverId, sessionId: input.sessionId } }),
+            ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+        });
+        return undefined;
+    } catch (error) {
+        const failure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
+        if (failure.codes.includes('session_not_found') || failure.codes.includes('session_access_session_not_found')) {
+            return undefined;
+        }
+        return failure;
+    }
 }
 
 /** Every linked start/retry shares the same delivery and final-navigation decision. */
@@ -391,9 +450,26 @@ async function deliverThenOpen(
     deps: TriageEntrySessionDepsV1,
     input: LinkedSessionDeliveryInput,
     linkTag?: string,
+    taskClaim?: TriageTaskClaimReceiptV1,
+    claimOwnedByCall?: true,
 ): Promise<TriageEntrySessionStartResultV1> {
+    if (deps.takeOutsideTask !== undefined && input.settledDelivery === undefined && input.delivery !== undefined) {
+        const take = await deps.takeOutsideTask(input.sessionId);
+        if (take.status !== 'taken') return {
+            type: 'linkPending', sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
+            outsideTake: take, ...(linkTag === undefined ? {} : { linkTag }),
+        };
+        taskClaim = take.receipt;
+        claimOwnedByCall = take.claimOwnedByCall;
+    }
     const requested = input.delivery;
-    return completeSessionInputLifecycleV1({
+    let retryDelivery = false;
+    let restartRequired = false;
+    let cleanupFailure: TriageNewSessionFailureV1 | undefined;
+    let takeExpectedVersion: number | undefined;
+    let releaseFailure: TriageNewSessionFailureV1 | undefined;
+    let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
+    const result = await completeSessionInputLifecycleV1({
         context: { sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
             ...(linkTag === undefined ? {} : { linkTag }) },
         ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
@@ -405,17 +481,57 @@ async function deliverThenOpen(
                 sessionId: input.sessionId,
                 serverId: input.serverId,
                 delivery: requested,
-                onResult: (result) => { if (requested.returnResult === true) deliveryResult = result; },
+                onResult: (result) => {
+                    if (requested.returnResult === true
+                        || (taskClaim !== undefined && isSessionInputClearlyRefusedV1(result))) {
+                        deliveryResult = result;
+                    }
+                },
                 ...(deps.onDeliveryFailure === undefined ? {} : { onFailure: deps.onDeliveryFailure }),
                 ...(deps.signal ? { signal: deps.signal } : {}),
+            }).catch((error: unknown) => {
+                // Receipt-requesting handoffs retain recovery at their own boundary.
+                if ((requested.returnResult === true && taskClaim === undefined) || !isPluginError(error) || !isSessionInputClearlyRefusedV1(error.data)) throw error;
+                const diagnostic = projectSessionInputLifecycleFailureV1(error);
+                if (diagnostic === undefined) throw error;
+                deliveryFailure = { diagnostic, ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
+                return 'rejected' as const;
             });
+            const refused = isSessionInputClearlyRefusedV1({ status: delivery });
+            retryDelivery = taskClaim !== undefined
+                && (refused || delivery === 'failed' || delivery === 'cancelled' || delivery === 'outcomeUnknown');
+            if (refused && taskClaim !== undefined && claimOwnedByCall === true && deps.releaseTaskClaim !== undefined) {
+                try {
+                    const release = await deps.releaseTaskClaim(input.sessionId, taskClaim);
+                    if (release.kind === 'released') {
+                        if (taskClaim.task === undefined) takeExpectedVersion = release.version;
+                        taskClaim = undefined;
+                    } else releaseFailure = { codes: [release.code] };
+                } catch (error) {
+                    releaseFailure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
+                }
+            }
+            if (refused && retryDelivery && taskClaim === undefined && input.disposition === 'created') {
+                restartRequired = true;
+                cleanupFailure = await putAwayEmptySession(deps, input);
+            }
             return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
         } }),
-        open: () => openLinkedSession({ execute: deps.execute, sessionId: input.sessionId,
+        open: () => retryDelivery ? Promise.resolve({ status: 'failed' }) : openLinkedSession({ execute: deps.execute, sessionId: input.sessionId,
             ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
             ...(deps.signal ? { signal: deps.signal } : {}),
         }),
     });
+    return {
+        ...result,
+        ...(taskClaim === undefined ? {} : { taskClaim }),
+        ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}),
+        ...(restartRequired ? { restartRequired: true as const } : {}),
+        ...(cleanupFailure === undefined ? {} : { cleanupFailure }),
+        ...(takeExpectedVersion === undefined ? {} : { takeExpectedVersion }),
+        ...(releaseFailure === undefined ? {} : { failure: releaseFailure }),
+        ...(deliveryFailure === undefined ? {} : { deliveryFailure }),
+    };
 }
 
 /**
@@ -439,6 +555,7 @@ export type TriageEntrySessionPendingPhaseV1 =
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
+        taskClaim?: TriageTaskClaimReceiptV1;
         settledDelivery?: Exclude<TriageEntrySessionDeliveryOutcomeV1, 'outcomeUnknown'>;
     }>;
 
@@ -474,8 +591,9 @@ export async function resumeEntrySessionStart(
     const pending = input.pending;
     const delivery = input.delivery;
     if (pending.type === 'creationPending') {
-        if (input.orchestrate === true && !hasOrchestrationEntryInput(input.entryRef, delivery)) {
-            return { type: 'rejected', reason: 'orchestrationRequiresNewSessionWithEntryInput' };
+        if (input.orchestrate === true) {
+            const reason = orchestrationRejection(pending.spawn, input.entryRef, delivery);
+            if (reason !== null) return { type: 'rejected', reason };
         }
         return completeEntrySessionDestination(deps, {
             entryRef: input.entryRef,
@@ -511,7 +629,7 @@ export async function resumeEntrySessionStart(
         ...(delivery === undefined ? {} : { delivery }),
         ...(pending.settledDelivery === undefined ? {} : { settledDelivery: pending.settledDelivery }),
         ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
-    });
+    }, undefined, pending.taskClaim);
 }
 
 /** The one refusal each mode produces when it was sent another mode's workspace. */
@@ -541,9 +659,11 @@ function rejectionFor(
     request: TriageSessionStartRequestV1,
 ): TriageEntrySessionRejectionReasonV1 | null {
     const destination = request.destination;
-    if (request.orchestrate === true && (destination.kind !== 'new'
-        || !hasOrchestrationEntryInput(request.entryRef, request.delivery))) {
-        return 'orchestrationRequiresNewSessionWithEntryInput';
+    if (request.orchestrate === true) {
+        const reason = orchestrationRejection(
+            destination.kind === 'new' ? destination.spawn : undefined, request.entryRef, request.delivery,
+        );
+        if (reason !== null) return reason;
     }
     if (destination.kind === 'existing') {
         if (request.workspaceMode === 'reference_only') return null;
@@ -553,10 +673,11 @@ function rejectionFor(
             ? null : 'existingSessionRequiresReferenceOnlyMode';
     }
     const required = TRIAGE_WORKSPACE_MODE_MATERIALIZATION_V1[request.workspaceMode];
-    if (destination.materialization.kind !== required) {
+    const materializationKind = destination.kind === 'crew' ? 'referenceOnly' : destination.materialization.kind;
+    if (materializationKind !== required) {
         return MODE_MISMATCH_REJECTION_V1[request.workspaceMode];
     }
-    if (destination.materialization.kind === 'reviewWorkspace'
+    if (destination.kind === 'new' && destination.materialization.kind === 'reviewWorkspace'
         && (request.entryRef === undefined || !sameTriageEntryReference(
             request.entryRef,
             destination.materialization.request.entryRef,
@@ -566,12 +687,24 @@ function rejectionFor(
     return null;
 }
 
-function hasOrchestrationEntryInput(
+function orchestrationRejection(
+    spawn: TriageSessionSpawnRequestV1 | undefined,
     entryRef: TriageEntryRefV1 | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
-): boolean {
-    return entryRef !== undefined && delivery !== undefined && Boolean(delivery.text?.trim())
-        && delivery.attachments.some((attachment) => sameTriageEntryReference(entryRef, attachment.entryRef));
+): TriageEntrySessionRejectionReasonV1 | null {
+    if (spawn !== undefined && isHomeSpawn(spawn)) return 'orchestrationRequiresComputer';
+    return spawn !== undefined && entryRef !== undefined && delivery !== undefined && Boolean(delivery.text?.trim())
+        && delivery.attachments.some((attachment) => sameTriageEntryReference(entryRef, attachment.entryRef))
+        ? null : 'orchestrationRequiresNewSessionWithEntryInput';
+}
+
+function entrySpawnTitle(
+    delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
+    display: TriageEntrySessionLinkDisplayV1 | undefined,
+): { title?: string } {
+    const title = triageEntrySessionTitle(delivery !== undefined && delivery.attachments.length > 1
+        ? delivery.attachments.map(attachment => attachment.display) : [display]);
+    return title === undefined ? {} : { title };
 }
 
 /** The single spawn selection for initial creation and same-key creation retries. */
@@ -582,16 +715,16 @@ function entrySpawnSelection(
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
     display: TriageEntrySessionLinkDisplayV1 | undefined,
 ): SessionSpawnInput {
-    const title = triageEntrySessionTitle(delivery !== undefined && delivery.attachments.length > 1
-        ? delivery.attachments.map(attachment => attachment.display) : [display]);
+    const titleChoice = entrySpawnTitle(delivery, display);
+    if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice };
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
     // the Session owner's Section projection run for both create and rejoin.
     const selection = projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
         ...withoutProhibitedSpawnMembers(spawn), directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
-        ...(title === undefined ? {} : { title }),
+        ...titleChoice,
     }));
-    if (orchestrate !== true) return selection;
+    if (orchestrate !== true || !('executionTarget' in selection)) return selection;
     return {
         ...selection,
         roleId: 'orchestrator',
@@ -646,15 +779,32 @@ export async function startEntrySession(
     if (rejection) return { type: 'rejected', reason: rejection };
 
     const destination = request.destination;
+    const completion = {
+        entryRef: request.entryRef,
+        display: request.display,
+        ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
+        ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
+    };
     if (destination.kind === 'existing') {
         return completeEntrySessionDestination(deps, {
-            entryRef: request.entryRef,
-            display: request.display,
+            ...completion,
             destination: { kind: 'existing', sessionId: destination.sessionId,
                 ...(destination.serverId === undefined ? {} : { serverId: destination.serverId }), disposition: 'existing' },
             workspace: destination.workspace ?? { kind: 'referenceOnly' },
-            ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
-            ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
+        });
+    }
+    if (destination.kind === 'crew') {
+        const { creationKey, crewId, crewRowId } = destination;
+        // The native creator resolves the saved Crew's placement and Agent.
+        return completeEntrySessionDestination(deps, {
+            ...completion,
+            reportServerId: true,
+            destination: { kind: 'new', creationKey, spawn: {
+                creationKey, crewId,
+                ...(crewRowId === undefined ? {} : { crewRowId }),
+                ...entrySpawnTitle(request.delivery, request.display),
+            } },
+            workspace: { kind: 'referenceOnly' },
         });
     }
 
@@ -677,11 +827,8 @@ export async function startEntrySession(
         creationKey: destination.creationKey,
     };
     return completeEntrySessionDestination(deps, {
-        entryRef: request.entryRef,
-        display: request.display,
+        ...completion,
         destination: { kind: 'new', creationKey: destination.creationKey, spawn: spawnInput },
         workspace,
-        ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
-        ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
     });
 }

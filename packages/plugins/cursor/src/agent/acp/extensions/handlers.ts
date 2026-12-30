@@ -1,11 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
-import type {
-  AgentAcpExtensionContext,
-  AgentAcpNotificationExtension,
-  AgentAcpRequestExtension,
-  AgentExecutionRunRuntimeContextV1,
-  AgentSessionRuntimeContext,
+import {
+  requestAcpPlanReview,
+  type AgentAcpExtensionContext,
+  type AgentAcpNotificationExtension,
+  type AgentAcpRequestExtension,
+  type AgentExecutionRunRuntimeContextV1,
+  type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
@@ -103,10 +104,6 @@ async function awaitGeneratedMediaPublicationCapacity(
   return true;
 }
 
-function readPlanTitle(name: string | undefined): string {
-  return name ?? 'Approve Cursor plan';
-}
-
 export function createCursorAcpExtensionHandlers(params: Readonly<{
   context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1;
   mediaSourceRoot?: string;
@@ -190,27 +187,15 @@ export function createCursorAcpExtensionHandlers(params: Readonly<{
         signal: extensionContext.signal,
       });
     }
-    if (extensionContext.signal.aborted) return buildCursorPlanResponse('cancelled');
-    const result = await params.context.services.interactions.requestApproval({
-      kind: 'approval',
-      title: readPlanTitle(request.name),
-      subject: {
-        kind: 'tool',
-        name: 'ExitPlanMode',
-        input: { plan: buildCursorPlanPermissionInput(request) },
-        ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
-      },
-      nativeChoices: {
-        requirementId: request.toolCallId ?? extensionContext.requestId ?? randomUUID(),
-        source: 'cursor',
-        choices: [
-          { id: 'approve', label: 'Approve plan', decision: 'approved', scope: 'once', response: { approved: true } },
-          { id: 'reject', label: 'Reject plan', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false } },
-        ],
-      },
-    }, { signal: extensionContext.signal, requireExplicitApproval: true });
+    const result = await requestAcpPlanReview(params.context.services.interactions, {
+      title: request.name ?? 'Approve plan',
+      plan: request.overview || request.plan ? buildCursorPlanPermissionInput(request) : 'Approve plan',
+      toolCallId: request.toolCallId,
+      requestId: extensionContext.requestId,
+      source: 'cursor',
+    }, extensionContext.signal);
     if (result.status === 'approved') return buildCursorPlanResponse('accepted');
-    if (result.status === 'declined') return buildCursorPlanResponse('rejected', result.nativeChoice?.feedback);
+    if (result.status === 'declined') return buildCursorPlanResponse('rejected', result.feedback);
     return buildCursorPlanResponse('cancelled');
   };
 

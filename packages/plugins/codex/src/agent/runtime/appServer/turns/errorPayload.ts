@@ -4,6 +4,7 @@ import { readRecord, trimStringValue } from '../wire/fields.js';
 
 export type CodexAppServerErrorPayload = Readonly<{
   message: string | null;
+  providerResponseMessage: string | null;
   hasStructuredProviderError: boolean;
   additionalDetails: string | null;
   codexErrorInfo: string | null;
@@ -81,12 +82,16 @@ export function readCodexAppServerErrorPayload(
   // Decode the envelope when it survives native formatting.
   const message = trimStringValue(error.message) ?? (value instanceof Error ? value.message : null);
   let upstreamEnvelope = readRecord(error.error);
+  let providerResponseMessage: string | null = null;
   if (!upstreamEnvelope && message) {
     const start = message.indexOf('{');
     const end = message.lastIndexOf('}');
     if (start >= 0 && end > start) {
       try {
         upstreamEnvelope = readRecord(readRecord(JSON.parse(message.slice(start, end + 1)))?.error);
+        if (start === 0 && end === message.length - 1) {
+          providerResponseMessage = trimStringValue(upstreamEnvelope?.message);
+        }
       } catch {
         /* Malformed provider text supplies no structured evidence. */
       }
@@ -104,6 +109,7 @@ export function readCodexAppServerErrorPayload(
   return {
     ...(requestId ? { requestId } : {}),
     message,
+    providerResponseMessage,
     hasStructuredProviderError: upstreamEnvelope !== null || upstreamErrorCode !== undefined || upstreamType !== undefined,
     additionalDetails: trimStringValue(
       error.additionalDetails ?? error.additional_details,

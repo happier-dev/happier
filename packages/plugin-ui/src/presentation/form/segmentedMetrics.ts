@@ -42,6 +42,11 @@ export const HAPPIER_SEGMENTED_GEOMETRY = Object.freeze({
   /** Separate list-filter pills share the tab interaction owner, without a segmented track. */
   pills: Object.freeze({ gapPx: 8, radiusPx: 999, paddingVerticalPx: 4, paddingHorizontalPx: 8, labelSlotPx: 18 }),
   /**
+   * `pillLook="filled"`: a few short answers under a centred question (lab agents-at-work story 8): grey pills at a
+   * control's height, the chosen one in ink. On a phone they share one row at a finger's height.
+   */
+  filledPills: Object.freeze({ gapPx: 6, heightPx: 34, paddingHorizontalPx: 14, phoneGapPx: 4, phoneHeightPx: 40, phonePaddingHorizontalPx: 6 }),
+  /**
    * A destination's page tabs (lab `p-overview` header): no track, a glyph beside each label, the
    * chosen tab on the ink selection fill. Controls' radius step; the label on the pill type step.
    */

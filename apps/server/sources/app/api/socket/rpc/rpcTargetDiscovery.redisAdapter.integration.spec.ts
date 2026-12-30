@@ -116,7 +116,7 @@ describe('target discovery with an unrelated slow Redis peer', () => {
         const { io } = await setup(null, 2);
         const log = vi.spyOn(logging, 'log');
         const requestId = '47b52af7-e27d-4fc8-86c8-4d215a1e2140';
-        const result = await forwardRpcCall({ io, targetUserId: accountId,
+        const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: accountId,
             method: `${machineId}:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`,
             callParams: { v: 1, machineId, command: { operation: 'beginConnect',
                 service: { pluginId: 'acme.accounts', localId: 'work' }, modeId: 'oauth' } },

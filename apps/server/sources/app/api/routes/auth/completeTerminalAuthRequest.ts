@@ -3,6 +3,10 @@ import { type Tx } from "@/storage/inTx";
 import { evaluateProvisioningResponsePolicy, type ProvisioningResponseKind } from "./provisioningResponsePolicy";
 import { isTerminalAuthRequestDeclined, removeExpiredTerminalAuthRequestsInTx } from "./terminalAuthRequestLifecycle";
 import { sameManagedInput } from "@/app/machines/managed/managedRows";
+import { installationRequiresRestrictedHomeComputerEnrollmentInTx } from "@/app/machines/managed/restrictedControllerEnrollment";
+import {
+    finishHostedForegroundPairingInTx, readActiveHostedForegroundPairingInTx, readHostedForegroundPairingManagedId,
+} from "@/app/machines/managed/hostedForegroundPairing";
 import { deploymentAppTerminalEnrollmentIsActiveInTx } from "@/app/deployments/deploymentAppEnrollment";
 import { resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthenticationEvidenceV1 } from "@happier-dev/protocol/auth/authToken";
@@ -48,6 +52,8 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     requestHomeEnv: NodeJS.ProcessEnv;
     authenticationEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
     isTerminalAuthExpired: (createdAt: Date) => boolean;
+    foregroundManagedPairing?: Readonly<{ managedId: string; requestId: string; terminalAuthRequestId: string;
+        installationKeySelfBindingV1: string }>;
     signInMethod?: "terminal_pairing" | "deployment_app" | typeof MANAGED_PAIRING_SIGN_IN_METHOD;
 }>) {
     const { publicKeyHex, responseKind, restricted, requestedUnattendedAccess, submittedInstallationBinding,
@@ -70,7 +76,23 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         return { status: "expired" } as const;
     }
     if (isTerminalAuthRequestDeclined(authRequest)) return { status: "not_found" } as const;
-    if (!authRequest.supportsV2) return { status: "update_required" } as const;
+    if (!authRequest.supportsV2 || !authRequest.claimSecretHash) return { status: "update_required" } as const;
+    const managedId = readHostedForegroundPairingManagedId(authRequest.id);
+    const foreground = input.foregroundManagedPairing;
+    let activeForeground: Awaited<ReturnType<typeof readActiveHostedForegroundPairingInTx>> | undefined;
+    if (managedId !== null || foreground) {
+        const signed = MachineInstallationStoredBindingSchema.safeParse(submittedInstallationBinding);
+        if (!foreground || foreground.managedId !== managedId || foreground.terminalAuthRequestId !== authRequest.id
+            || !bindingHomeId || !restricted || requestedUnattendedAccess || input.signInMethod !== undefined
+            || !signed.success || signed.data.v !== 1) return { status: "enrollment_unavailable" } as const;
+        activeForeground = await readActiveHostedForegroundPairingInTx(tx, {
+            ...foreground, homeId: bindingHomeId, accountId: input.accountId, publicKeyHex,
+        });
+        if (!activeForeground
+            || activeForeground.binding.machineId !== signed.data.machineId || activeForeground.binding.installationId !== signed.data.installationId) {
+            return { status: "enrollment_unavailable" } as const;
+        }
+    }
     if (authRequest.deploymentAppEnrollment !== null && !await deploymentAppTerminalEnrollmentIsActiveInTx(
         tx, authRequest.deploymentAppEnrollment, input.accountId)) return { status: 'enrollment_unavailable' } as const;
 
@@ -88,8 +110,12 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     });
     if (!account) return { status: "material_unavailable" } as const;
     const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
+    if (!restricted && candidate.success && await installationRequiresRestrictedHomeComputerEnrollmentInTx(tx, {
+        accountId: input.accountId, accountMode: account.encryptionMode, installationId: candidate.data.installationId,
+        installationPublicKey: Buffer.from(candidate.data.installationEd25519Pk, 'base64url'),
+    })) return { status: "enrollment_unavailable" } as const;
     if (restricted) {
-        if (!authRequest.claimSecretHash || authRequest.deploymentAppEnrollment !== null
+        if (authRequest.deploymentAppEnrollment !== null
             || candidate.data?.supportsRestrictedMachine !== true) return { status: "update_required" } as const;
         const binding = MachineInstallationStoredBindingSchema.safeParse(submittedInstallationBinding);
         if (!binding.success) return { status: "installation_binding_invalid" } as const;
@@ -106,7 +132,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         tx, accountId: input.accountId, account,
         responseBase64: input.response,
         responseKind,
-        allowRotatedTerminal: authRequest.claimSecretHash !== null && authRequest.deploymentAppEnrollment === null,
+        allowRotatedTerminal: authRequest.deploymentAppEnrollment === null,
         allowAccountSigningKeyPin: !restricted && submittedInstallationBinding !== undefined
             && candidate.data?.supportsAccountSigningKeyPin === true,
         allowRestrictedMachine: restricted,
@@ -169,8 +195,12 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
             id: authRequest.id,
             accountId: input.accountId,
             kind: "terminal",
-            method: input.signInMethod ?? (authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing"),
+            method: managedId !== null ? MANAGED_PAIRING_SIGN_IN_METHOD
+                : input.signInMethod ?? (authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing"),
             notify: true,
+        });
+        if (activeForeground && foreground) await finishHostedForegroundPairingInTx(tx, {
+            ...activeForeground, seal: foreground.installationKeySelfBindingV1,
         });
         return approved(evidenceSnapshot !== null, installationBinding);
     }

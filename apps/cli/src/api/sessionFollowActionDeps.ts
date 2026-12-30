@@ -1,6 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { createExternalActionHeaderRefusalError, externalActionHeaderRefusalFailure } from '@/api/externalActionHeaderRefusal';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { ActionIdSchema, isSessionPreparationRootActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { resolveSessionFollowActionRequest, parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
@@ -9,6 +10,7 @@ import { DeliveryMuteErrorResponseV1Schema, FollowReceiverRefV1Schema } from '@h
 import { ListAccountSessionFollowsResponseV1Schema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
+import { followListIncludesRulesV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { equalFollowRuleReceiverV1, GetSessionFollowRuleResponseV1Schema, ListSessionFollowRulesResponseV1Schema,
   SessionFollowRuleErrorResponseV1Schema,
   SessionFollowRuleDefinitionV1Schema, SetSessionFollowRuleResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1,
@@ -208,7 +210,10 @@ export function createSessionFollowActionDeps(input: Readonly<{
       const authorization = await authorize(request);
       if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
       await assertCurrent();
-      const shouldReadRules = listInput?.direction === 'following' && listInput.cursor === undefined && listInput.sourceKinds === undefined;
+      // Home shows the person's private rules to no limited token, so the list says that it isn't complete.
+      const listsRules = listInput?.direction === 'following' && followListIncludesRulesV1(listInput);
+      const withheldRules = listsRules && !!context.externalActionCredential?.grant && isApiTokenGrantRestrictedV1(context.externalActionCredential.grant);
+      const shouldReadRules = listsRules && !withheldRules;
       const rulesController = shouldReadRules ? new AbortController() : null;
       const forwardRulesAbort = rulesController && signal ? () => rulesController.abort(signal.reason) : null;
       if (rulesController && signal) {
@@ -266,7 +271,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
             ? { ...ListAccountSessionFollowsResponseV1Schema.parse(response.data), sources: [] }
             : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(response.data) };
           return parseSessionFollowActionResponse('follow.list', actionInput, { ...rows, rules,
-            coverage: rows.continuation ? 'partial' : 'complete' });
+            coverage: rows.continuation || withheldRules ? 'partial' : 'complete' });
         } finally {
           if (forwardRulesAbort && signal) signal.removeEventListener('abort', forwardRulesAbort);
         }

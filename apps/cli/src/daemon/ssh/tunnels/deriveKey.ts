@@ -21,15 +21,17 @@ function normalizeTarget(target: string): string {
 }
 
 export function deriveSshTunnelKey(request: SshTunnelKeyInput): string {
+  const remoteHostId = normalizeOptionalText(request.remoteHostId) ?? null;
   const material = {
     version: 1,
-    remoteHostId: normalizeOptionalText(request.remoteHostId) ?? null,
+    remoteHostId,
     serverId: normalizeOptionalText(request.serverId) ?? null,
     ssh: {
       target: normalizeTarget(request.ssh.target),
-      port: request.ssh.port ?? 22,
+      port: request.ssh.port ?? null,
       auth: request.ssh.auth,
-      identityFile: normalizeOptionalText(request.ssh.identityFile) ?? null,
+      // A saved host can present its key through a different temporary file on every Connect.
+      identityFile: remoteHostId === null ? normalizeOptionalText(request.ssh.identityFile) ?? null : null,
       sshConfigFile: normalizeOptionalText(request.ssh.sshConfigFile) ?? null,
       knownHostsPath: normalizeOptionalText(request.ssh.knownHostsPath) ?? null,
     },

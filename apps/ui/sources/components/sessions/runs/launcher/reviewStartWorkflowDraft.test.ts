@@ -81,11 +81,15 @@ describe('prestart Review workflow authoring', () => {
             inputType: { hostType: 'session' }, defaultFrom: 'origin_session' }]);
     });
 
-    it('keeps an ordinary detached Review as an editable Action without inventing a Session or admitted round', () => {
+    it.each([true, false])('saves an editable detached Review without a legacy answer of %s', legacyAnswer => {
+        const reviewer = { kind: 'engine', engineId: 'deepsec', options: { confirmedCostWarning: legacyAnswer, nested: { retained: true } } };
         const seed = buildReviewStartWorkflowDraftSeed({
             input: { target: { kind: 'detached' }, cwd: '/chosen/project',
-                reviewers: [{ kind: 'engine', engineId: 'claude', options: { nested: { retained: true } } }],
-                then: 'report' },
+                reviewers: [reviewer],
+                steps: [{ kind: 'review', reviewers: [reviewer], instructions: 'Inspect this project' },
+                    { kind: 'verify', reviewers: [{ ...reviewer, options: { confirmedCostWarning: !legacyAnswer, focus: 'changed files' } }], instructions: 'Verify the findings' }],
+                engines: { deepsec: { confirmedCostWarning: legacyAnswer, mode: 'repository_security_audit' } },
+                costConsent: legacyAnswer, newRoundCostConsent: legacyAnswer, then: 'report' },
             instructions: 'Inspect this project', sourceSession: null, name: 'Project Review',
             project: { machineId: 'chosen-machine', directory: '/chosen/project' }, executionTarget: 'detached_run',
         });
@@ -99,8 +103,18 @@ describe('prestart Review workflow authoring', () => {
             target: { kind: 'literal', value: { kind: 'detached' } },
             cwd: { kind: 'literal', value: '/chosen/project' },
             instructions: { kind: 'literal', value: 'Inspect this project' },
-            reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'claude', options: { nested: { retained: true } } }] },
+            reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'deepsec', options: { nested: { retained: true } } }] },
         } });
+        expect(block.input.reviewers).toEqual({ kind: 'literal', value: [
+            { kind: 'engine', engineId: 'deepsec', options: { nested: { retained: true } } },
+        ] });
+        expect(block.input.steps).toEqual({ kind: 'literal', value: [
+            { kind: 'review', instructions: 'Inspect this project', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { nested: { retained: true } } }] },
+            { kind: 'verify', instructions: 'Verify the findings', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { focus: 'changed files' } }] },
+        ] });
+        expect(block.input.engines).toEqual({ kind: 'literal', value: { deepsec: { mode: 'repository_security_audit' } } });
+        expect(block.input).not.toHaveProperty('costConsent');
+        expect(block.input).not.toHaveProperty('newRoundCostConsent');
         expect(block.input).not.toHaveProperty('sessionId');
         expect(block.input).not.toHaveProperty('sourceSession');
         expect(block.input).not.toHaveProperty('reviewRound');

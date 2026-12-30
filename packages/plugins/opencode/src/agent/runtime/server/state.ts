@@ -1,3 +1,5 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
+
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
 
@@ -12,7 +14,8 @@ export type OpenCodeServerRuntimeState = {
   promptConfig: Readonly<Record<string, unknown>> | null;
   currentTurnObservedMessageIds: Set<string>;
   currentTurnObservedToolCallKeys: Set<string>;
-  currentTurnPublishedToolCallKeys: Set<string>;
+  /** A published call key maps to the native child session ID already written to that call, if available. */
+  publishedToolCalls: Map<string, string | undefined>;
   currentTurnPublishedToolResultKeys: Set<string>;
   publishedLaunchAcknowledgementKeys: Set<string>;
   currentTurnProviderUserMessageId: string | null;
@@ -38,7 +41,7 @@ export function createOpenCodeServerRuntimeState(): OpenCodeServerRuntimeState {
     promptConfig: null,
     currentTurnObservedMessageIds: new Set<string>(),
     currentTurnObservedToolCallKeys: new Set<string>(),
-    currentTurnPublishedToolCallKeys: new Set<string>(),
+    publishedToolCalls: new Map<string, string | undefined>(),
     currentTurnPublishedToolResultKeys: new Set<string>(),
     publishedLaunchAcknowledgementKeys: new Set<string>(),
     currentTurnProviderUserMessageId: null,
@@ -78,7 +81,7 @@ export function readProviderEvent(event: unknown): Readonly<{
   const payload = asRecord(eventRecord?.payload) ?? eventRecord;
   const type = normalizeString(payload?.type);
   const properties = asRecord(payload?.properties) ?? {};
-  return { type, properties, directory: normalizeString(eventRecord?.directory), sessionId: readEventSessionId(properties, type) };
+  return { type, properties, directory: readWorkspacePathSpellingV1(eventRecord?.directory) ?? '', sessionId: readEventSessionId(properties, type) };
 }
 
 /**
@@ -130,4 +133,9 @@ export function readOpenCodeToolPart(value: unknown): OpenCodeToolPart | null {
 
 export function readOpenCodeToolCallKey(part: Pick<OpenCodeToolPart, 'sessionID' | 'callID'>): string {
   return `${part.sessionID}:${part.callID}`;
+}
+
+export function readOpenCodeNativeChildSessionId(part: OpenCodeToolPart): string | undefined {
+  const metadata = asRecord(part.state.metadata);
+  return readNonBlankOpaqueIdentifier(metadata?.sessionId) ?? readNonBlankOpaqueIdentifier(metadata?.sessionID) ?? undefined;
 }

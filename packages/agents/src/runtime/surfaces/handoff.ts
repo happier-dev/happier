@@ -1,6 +1,7 @@
 import { EXTERNAL_SESSIONS_AGENT_IDS_BY_SOURCE_KIND_V1 } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { AgentSurfaceAvailabilityV1, AgentNativeResumeIdentityV1, PluginAgentExternalSessionLinkDataValue, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import { deriveLinkFromHostedMetadata } from '../../session/controls/deriveLinkFromHostedMetadata.js';
 import type {
   AgentSessionLaunchHintsV1,
   AgentSurfaceResultV1,
@@ -63,7 +64,8 @@ export function projectSessionMetadataForAgentHandoff(
   value: unknown,
 ): HandoffExportSessionMetadataV1 {
   const metadata = asRecord(value);
-  const linkedExternalSessionV1 = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+  const linkedExternalSessionV1 = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata)
+    ?? deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
   const runtimeDescriptorV1 = readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(metadata);
   const linkedExternalSessionSource = linkedExternalSessionV1
     && isExternalSessionSourceOwnedByAgent(

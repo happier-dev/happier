@@ -19,7 +19,8 @@ export type StoreSoftwareConfiguration = Readonly<{ ok: true; setup: MachineSetu
 export type StoreSoftwareEntryState = ReturnType<typeof useMachineSetupListingOption>['state'] & Readonly<{
     recipeKind: 'setupRecipe' | 'softwareRecipe' | null;
     configure: (inputs: JsonValue) => StoreSoftwareConfiguration;
-    prepare: (input: Readonly<{ inputs: JsonValue; targets: readonly StoreSoftwareTarget[]; selectedMachineId?: string }>) => Promise<MachineSetupPreparedApply>;
+    prepare: (input: Readonly<{ inputs: JsonValue; targets: readonly StoreSoftwareTarget[];
+        planningMachine: StoreSoftwareTarget['machine']; selectedMachineId?: string }>) => Promise<MachineSetupPreparedApply>;
     apply: (input: MachineSetupApplyInputV1) => ReturnType<typeof execute>;
 }>;
 
@@ -47,12 +48,13 @@ export function StoreSoftwareEntry(props: Readonly<{
         const state = current.native.state;
         if (state.status !== 'ready') return failure(state.errorCode ?? 'unavailable');
         const choice = state.options.find(option => isSameActionInputOptionValue(option.value, current.props.selection.value));
-        if (!choice || choice.disabled) return failure('unavailable');
+        if (!choice) return failure('unavailable');
         const toolchain = MachineSetupToolchainSoftwareChoiceV1Schema.safeParse(choice.value);
         if (toolchain.success) {
             if (typeof inputs !== 'string') return failure('invalid_parameters');
             return { ok: true, setup: { toolchain: { adapterId: toolchain.data.adapterId, config: inputs } } };
         }
+        if (choice.disabled) return failure('unavailable');
         const ref = MachineRecipeReferenceV1Schema.safeParse(choice.value);
         if (!ref.success || !current.recipeKind || !current.declaration || !current.schema?.validate(inputs)
             || !machineRecipeInputConstraintsSatisfiedV1(current.declaration, inputs)) return failure('invalid_parameters');
@@ -62,8 +64,10 @@ export function StoreSoftwareEntry(props: Readonly<{
         const configured = configure(input.inputs);
         if (!configured.ok) return configured;
         const current = latest.current;
-        const root = current.native.target;
-        if (!root?.scope || !root.machine) return { ok: false, errorCode: 'continuation_retired', error: 'continuation_retired' };
+        const scope = current.native.target?.scope;
+        if (!scope) return { ok: false, errorCode: 'continuation_retired', error: 'continuation_retired' };
+        const planningMachine = input.planningMachine;
+        if (!planningMachine) return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
         const targets = input.targets.flatMap(target => target.machine
             ? [{ homeId: target.machine.serverIdentityId, machineId: target.machine.machineId }] : []);
         if (targets.length !== input.targets.length) return {
@@ -72,8 +76,8 @@ export function StoreSoftwareEntry(props: Readonly<{
         preparation.current?.abort();
         const controller = new AbortController();
         preparation.current = controller;
-        try { return await prepareMachineSetupSoftwareApplyInput({ executeAction: execute, context: { surface: 'ui', serverId: root.scope.serverId,
-            expectedAccountId: root.scope.accountId, signal: controller.signal }, homeId: root.machine.serverIdentityId, machineId: root.machine.machineId,
+        try { return await prepareMachineSetupSoftwareApplyInput({ executeAction: execute, context: { surface: 'ui', serverId: scope.serverId,
+            expectedAccountId: scope.accountId, signal: controller.signal }, homeId: planningMachine.serverIdentityId, machineId: planningMachine.machineId,
             targets,
             setup: configured.setup, selectedMachineId: input.selectedMachineId,
             isCurrent: () => !controller.signal.aborted });

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { RunnerPreparedAuthoringV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
 import { createMaterializedRunnerProjectionFixture } from '@/dev/testkit/fixtures/runnerMaterializationFixtures';
@@ -6,9 +7,8 @@ import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemer
 
 const boundaries = vi.hoisted(() => ({
     localValues: new Map<string, string>(),
-    stagedBytes: new Map<string, Uint8Array>(),
-    removedUris: [] as string[],
-    sinkSequence: 0,
+    stagedFiles: new Map<string, File>(),
+    failRemovalFor: null as string | null,
     followUps: [] as unknown[],
     events: [] as string[],
 }));
@@ -17,39 +17,6 @@ vi.mock('@/auth/storage/deviceLocalStorage', () => ({
     readDeviceLocalStorageString: async (key: string) => boundaries.localValues.get(key) ?? null,
     writeDeviceLocalStorageString: async (key: string, value: string) => { boundaries.localValues.set(key, value); },
     removeDeviceLocalStorageString: async (key: string) => { boundaries.localValues.delete(key); },
-}));
-
-vi.mock('@/sync/domains/ephemeralRunner/package/runnerArtifactAcquisitionSink', () => ({
-    createRunnerArtifactAcquisitionSink: async (input: Readonly<{ sizeBytes: number }>) => {
-        const uri = `memory://runner-stage/${++boundaries.sinkSequence}`;
-        const chunks: Uint8Array[] = [];
-        return {
-            writeBytes: async (bytes: Uint8Array) => { chunks.push(bytes.slice()); },
-            close: async () => {
-                const output = new Uint8Array(input.sizeBytes);
-                let offset = 0;
-                for (const chunk of chunks) {
-                    output.set(chunk, offset);
-                    offset += chunk.byteLength;
-                }
-                boundaries.stagedBytes.set(uri, output);
-            },
-            cleanup: async () => { boundaries.stagedBytes.delete(uri); },
-            source: async () => ({ kind: 'native' as const, uri, sizeBytes: input.sizeBytes }),
-            custody: { kind: 'native_cache_file' as const, fileUri: uri },
-        };
-    },
-    isRunnerArtifactAcquisitionCustodyHandle: (value: unknown) => Boolean(
-        value && typeof value === 'object' && 'kind' in value,
-    ),
-    openRunnerArtifactAcquisitionCustody: async (custody: Readonly<{ fileUri: string }>) => ({
-        kind: 'native' as const,
-        uri: custody.fileUri,
-    }),
-    removeRunnerArtifactAcquisitionCustody: async (custody: Readonly<{ fileUri: string }>) => {
-        boundaries.removedUris.push(custody.fileUri);
-        boundaries.stagedBytes.delete(custody.fileUri);
-    },
 }));
 
 vi.mock('@/components/sessions/reviews/comments/resolveReviewCommentDraftAnchorsForPrompt', () => ({
@@ -98,17 +65,51 @@ function materializedProjection(input: Readonly<{
 }
 
 describe('materialized Runner attachment recovery integration', () => {
+    const testPlatform = Platform.OS;
     beforeEach(() => {
+        Reflect.set(Platform, 'OS', 'web');
         boundaries.localValues.clear();
-        boundaries.stagedBytes.clear();
-        boundaries.removedUris.length = 0;
-        boundaries.sinkSequence = 0;
+        boundaries.stagedFiles.clear();
+        boundaries.failRemovalFor = null;
+        vi.stubGlobal('navigator', {
+            storage: {
+                getDirectory: async () => ({
+                    getFileHandle: async (name: string, options?: { create?: boolean }) => {
+                        if (options?.create) boundaries.stagedFiles.set(name, new File([], name));
+                        const file = boundaries.stagedFiles.get(name);
+                        if (!file) throw new DOMException('missing staged file', 'NotFoundError');
+                        return {
+                            getFile: async () => boundaries.stagedFiles.get(name) ?? file,
+                            createWritable: async () => {
+                                const chunks: BlobPart[] = [];
+                                return {
+                                    write: async (bytes: Uint8Array) => { chunks.push(bytes.slice()); },
+                                    close: async () => { boundaries.stagedFiles.set(name, new File(chunks, name)); },
+                                };
+                            },
+                        };
+                    },
+                    removeEntry: async (name: string) => {
+                        if (boundaries.failRemovalFor === name) {
+                            boundaries.failRemovalFor = null;
+                            throw new Error('staged file removal interrupted');
+                        }
+                        if (!boundaries.stagedFiles.delete(name)) throw new DOMException('missing staged file', 'NotFoundError');
+                    },
+                }),
+            },
+        });
         boundaries.followUps.length = 0;
         boundaries.events.length = 0;
-        storage.getState().clearWorkspaceReviewCommentDrafts(buildWorkspaceCacheKey(workspace));
+        storage.getState().deleteWorkspaceReviewCommentDraft(buildWorkspaceCacheKey(workspace), comment.id);
     });
 
-    it('resumes verified files after remount and admits the frozen first prompt only after every file matches', async () => {
+    afterEach(() => {
+        Reflect.set(Platform, 'OS', testPlatform);
+        vi.unstubAllGlobals();
+    });
+
+    it('resumes verified files after remount and retries partially completed OPFS cleanup', async () => {
         const staged = await stageRunnerAttachments([
             {
                 id: 'file-one',
@@ -121,6 +122,10 @@ describe('materialized Runner attachment recovery integration', () => {
                 status: 'pending',
             },
         ], { maxFileBytes: 1024 });
+        const [firstEntry, secondEntry] = staged.custodyFiles.map(({ custody }) => {
+            if (custody.kind !== 'web_opfs') throw new Error('expected staged OPFS file');
+            return custody.entryName;
+        });
         const preparedAuthoring: RunnerPreparedAuthoringV1 = {
             v: 1,
             actionsSettings: { v: 1, actions: {} },
@@ -183,10 +188,9 @@ describe('materialized Runner attachment recovery integration', () => {
         const uploadCounts = new Map<string, number>();
         let failEmptyOnce = true;
         const uploadFile: NonNullable<Parameters<typeof settlePersistedMaterializedTemporaryComputerSession>[0]['uploadFile']> = async ({ file }) => {
-            const name = file.kind === 'web' ? file.file.name : file.name;
-            const uri = file.kind === 'native' ? file.uri : null;
-            const bytes = uri ? boundaries.stagedBytes.get(uri) : null;
-            if (!bytes) throw new Error('staged bytes unavailable');
+            if (file.kind !== 'web') throw new Error('expected attachment from OPFS');
+            const name = file.file.name;
+            const bytes = new Uint8Array(await file.file.arrayBuffer());
             uploadCounts.set(name, (uploadCounts.get(name) ?? 0) + 1);
             boundaries.events.push(`upload:${name}:${bytes.byteLength}`);
             if (name === 'empty.txt' && failEmptyOnce) {
@@ -223,6 +227,7 @@ describe('materialized Runner attachment recovery integration', () => {
                 attachmentHandle: { v: 1, sessionId: 'session-a', id: 'issued-file-one' } }],
         });
 
+        boundaries.failRemovalFor = secondEntry!;
         await expect(recoverMaterializedTemporaryComputerSessionForSession({
             scope,
             sessionId: 'session-a',
@@ -232,10 +237,11 @@ describe('materialized Runner attachment recovery integration', () => {
                 ...input,
                 present,
                 uploadFile,
-                beforeCleanup: async () => { throw new Error('cleanup interrupted after admission'); },
             }),
-        })).rejects.toThrow('cleanup interrupted after admission');
+        })).rejects.toThrow('staged file removal interrupted');
         expect(boundaries.followUps).toHaveLength(1);
+        expect(boundaries.stagedFiles.has(firstEntry!)).toBe(false);
+        expect([...boundaries.stagedFiles.keys()]).toEqual([secondEntry]);
 
         await expect(recoverMaterializedTemporaryComputerSessionForSession({
             scope,
@@ -285,7 +291,6 @@ describe('materialized Runner attachment recovery integration', () => {
         expect(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[workspaceCacheKey]).toBeUndefined();
         await expect(readRunnerCreatorAttachmentUploadCustody(scope, activationId))
             .rejects.toMatchObject({ code: 'runner_creator_launch_custody_unavailable' });
-        expect(boundaries.removedUris).toHaveLength(2);
-        expect(boundaries.stagedBytes.size).toBe(0);
+        expect(boundaries.stagedFiles.size).toBe(0);
     });
 });

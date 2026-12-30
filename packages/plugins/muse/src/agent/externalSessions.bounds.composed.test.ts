@@ -30,9 +30,12 @@ import { createMuseMspProcessFixture, readMuseMspProcessAudit } from './testkit/
 // Loading the App's readers and the Server's writer can take most of a minute on a busy host.
 vi.setConfig({ testTimeout: 120_000 });
 
-// The page reader publishes reactions to the App's live store, which needs React Native. No page here
-// belongs to a signed-in reader, so that store is never reached; the reader itself stays real.
-vi.mock('../../../../../apps/ui/sources/sync/api/session/sessionMessageReactions', () => ({ publishSessionMessagePageReactions: vi.fn() }));
+// The Node fixture has no signed-in App reaction store. The page reader can request an
+// admission token, but no reaction publication consumes it in this transcript journey.
+vi.mock('../../../../../apps/ui/sources/sync/api/session/sessionMessageReactions', () => ({
+  admitSessionMessageReactionPage: () => 0,
+  publishSessionMessagePageReactions: vi.fn(),
+}));
 
 let publicationTx: Tx | null = null;
 const publicationDbBoundary = createDbTransactionMock(() => {
@@ -166,6 +169,64 @@ it.each(['forward', 'backward'] as const)('preserves both rows of one captured T
       expect(initial.viewPages.map(page => page.cursor)).toEqual([null, eventCursor]);
     }
     await fixture.assertReadOnly();
+  } finally { await fixture.dispose(); }
+});
+
+it.each(['paging', 'follow'] as const)('preserves a direct child answer across a Muse %s boundary', async mode => {
+  const fixture = await boundary();
+  try {
+    const startup = (await fixture.recording('history')).slice(0, 3);
+    const sessionId = '00000000-0000-7000-8000-000000000001';
+    const subagentId = 'subagent-1';
+    const text = 'Answer from the child';
+    const launch = { method: 'item/started', params: { sessionId, viewCursor: 'child-launch', item: {
+      itemId: 'launch', kind: 'subagent', subagentId, revision: 1, status: 'inProgress',
+    } } };
+    const result = { method: 'item/completed', params: { sessionId, viewCursor: 'child-result', item: {
+      itemId: 'result', kind: 'subagentResult', subagentId, revision: 1, status: 'completed',
+      resultStatus: 'completed', text, fallbackText: 'Subagent result completed', recordedAt: '2026-07-23T10:00:00.000Z',
+    } } };
+    async function serve(events: readonly JsonValue[], nextCursor: string | null = null) {
+      await fixture.phase([...startup,
+        { direction: 'send', message: { jsonrpc: '2.0', id: 'page', method: 'view/page', params: { sessionId } } },
+        { direction: 'recv', message: { jsonrpc: '2.0', id: 'page', result: { events, nextCursor } } },
+      ], [3]);
+    }
+    const request = { ...fixture.invocation, source: fixture.source, remoteSessionId: sessionId };
+    const answer = { id: 'result:message', raw: { role: 'agent', content: { data: { type: 'message', message: text } } } };
+    const settlement = { id: 'result:tool-result', raw: { content: { data: {
+      type: 'tool-result', callId: subagentId, output: { status: 'completed', text }, isError: false,
+    } } } };
+
+    if (mode === 'paging') {
+      const read = { ...request, direction: 'newer' as const };
+      await serve([launch, result]);
+      const combined = value(await fixture.callbacks.pageTranscript({ ...read, maxItems: 3 }));
+      expect(combined.items.slice(1)).toMatchObject([settlement, answer]);
+      await serve([launch, result]);
+      const first = value(await fixture.callbacks.pageTranscript({ ...read, maxItems: 2 }));
+      expect(first.items).toEqual(combined.items.slice(0, 2));
+      if (!first.nextCursor) throw new Error('Expected to continue within the child result');
+      await serve([result]);
+      const second = value(await fixture.callbacks.pageTranscript({ ...read, cursor: first.nextCursor, maxItems: 2 }));
+      expect(second.items).toEqual(combined.items.slice(2));
+      expect(second.hasMore).toBe(false);
+    } else {
+      await serve([launch]);
+      const initial = value(await fixture.callbacks.pageTranscript({ ...request, direction: 'older', maxItems: 2 }));
+      expect(initial.items).toMatchObject([{ raw: { content: { data: { type: 'tool-call', callId: subagentId } } } }]);
+      if (!initial.tailCursor) throw new Error('Expected the cursor immediately after launch');
+      await serve([result]);
+      const followed = value(await fixture.callbacks.readAfterTranscript({ ...request, cursor: initial.tailCursor, maxItems: 2 }));
+      expect(followed).toMatchObject({
+        outcome: 'advanced', items: [settlement, answer], hasMore: false,
+      });
+      if (followed.outcome !== 'advanced') throw new Error('Expected to advance beyond the child result');
+      await serve([]);
+      expect(value(await fixture.callbacks.readAfterTranscript({ ...request, cursor: followed.nextCursor, maxItems: 2 })))
+        .toEqual({ outcome: 'already_current' });
+      expect((await fixture.audit(2)).viewPages).toEqual([{ sessionId, cursor: 'child-result' }]);
+    }
   } finally { await fixture.dispose(); }
 });
 

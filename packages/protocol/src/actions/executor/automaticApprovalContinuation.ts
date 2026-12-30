@@ -18,10 +18,6 @@ import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/invocation.js';
 
-function triggerPairKey(ref: Readonly<{ automationId: string; triggerId: string }>): string {
-  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
-}
-
 /** Host-local subject matching stays with selected triggers, outside the structural actor-row reference. */
 function projectActorConsentReferenceV1(reference: ActionAutomationTriggerReferenceV1) {
   const { subject: _subject, ...retained } = reference;
@@ -130,11 +126,11 @@ export function readApprovalAutomaticSelectionV1(request: Readonly<{ automaticCh
   if (!checks) return undefined;
   const consentByKey = new Map<string, typeof checks.consents[number]>();
   for (const consent of checks.consents) {
-    consentByKey.set(triggerPairKey(consent), consent);
+    consentByKey.set(actionAutomationTriggerKeyV1(consent), consent);
   }
   const selected = [];
   for (const row of checks.selected) {
-    const consent = consentByKey.get(triggerPairKey(row));
+    const consent = consentByKey.get(actionAutomationTriggerKeyV1(row));
     if (consent?.decision === 'skip') continue;
     selected.push(consent ? { ...row, consent: { status: consent.actorConsent ? consent.decision === 'allow' ? 'current' as const : 'stale' as const : 'missing' as const,
       ...(consent.review ? { review: consent.review } : {}),
@@ -172,9 +168,9 @@ export function createApprovalAutomaticContinuationV1<Read extends AutomaticAppr
     if (!checks || checks.runs.length === 0) return [];
     const waitingSelected = new Set<string>();
     for (const selected of checks.selected) {
-      if (selected.phase === 'before' && selected.mode !== 'notify') waitingSelected.add(triggerPairKey(selected));
+      if (selected.phase === 'before' && selected.mode !== 'notify') waitingSelected.add(actionAutomationTriggerKeyV1(selected));
     }
-    return checks.runs.filter(run => waitingSelected.has(triggerPairKey(run)));
+    return checks.runs.filter(run => waitingSelected.has(actionAutomationTriggerKeyV1(run)));
   };
   const cancel = async (request: Read, context: ActionExecutorContext, exceptRunId?: string) => {
     await Promise.allSettled(waitingRuns(request).filter(run => run.runId !== exceptRunId)
@@ -207,16 +203,16 @@ export function createApprovalAutomaticContinuationV1<Read extends AutomaticAppr
           { code: 'action_automations_not_checked', reason: started.notEvaluated }] } });
     }
     const waiting = selected.filter(row => row.phase === 'before' && row.mode !== 'notify');
-    const startedRunKeys = new Set(started.runs.map(triggerPairKey));
+    const startedRunKeys = new Set(started.runs.map(actionAutomationTriggerKeyV1));
     const excludedNoticeKeys = new Set<string>();
     for (const notice of started.notices) {
       if (notice.code === 'action_automation_skipped'
         && (notice.reason === 'conditionNotMatched' || notice.reason === 'causeSuppressed')) {
-        excludedNoticeKeys.add(triggerPairKey(notice));
+        excludedNoticeKeys.add(actionAutomationTriggerKeyV1(notice));
       }
     }
     const unavailable = waiting.find(row => {
-      const key = triggerPairKey(row);
+      const key = actionAutomationTriggerKeyV1(row);
       return !startedRunKeys.has(key) && !excludedNoticeKeys.has(key);
     });
     if (unavailable) {
@@ -337,7 +333,7 @@ export function createAutomaticApprovalContinuation(deps: Pick<ActionExecutorDep
       return failure.success ? failure.data : null;
     },
     refusal: (request, updatedAtMs, checks, failure) => ApprovalRequestV2Schema.parse({
-      ...settleApprovalRequestReplayInputs(request), status: 'failed', updatedAtMs, automaticChecks: checks,
+      ...settleApprovalRequestReplayInputs({ ...request, automaticChecks: checks }), status: 'failed', updatedAtMs,
       execution: projectApprovalExecutionFailureV2({ request, executedAtMs: updatedAtMs, effectAttempted: false, failure }),
     }),
     readFailure: readApprovalExecutionFailure,

@@ -1,29 +1,31 @@
-// Round 11 · Browser Preview v1. Copy: the locked Neon Copy Sheet r11/copy/browser.md, verbatim.
-// Accuracy: r11/briefs/browser-complete-inventory.md. Framed as Happier 0.3 preview / development.
-// Pinned Chrome-for-Testing for managed previews, with optional companion extension pairing.
-// Four honest render engines, private loopback tunnels, Antigravity everywhere, zero personal data.
+// Browser: one browser that you and your agents share, beside the conversation. Live scenes (../scenes/browser) open the chapters; what
+// else is true stands under them as short facts, and the app's own panels are in the tabs.
+//
+// What the page may say: the managed browser is a verified Chrome with no open debug port; private previews reach your own devices; the
+// extension works in the Session's tab group or a tab you attach; password fill pauses every view; recordings are silent; Safari sign-ins
+// can't be imported; shared Sessions get the Session's own browser, never a saved profile. Styles: /features/browser.
 import R10_BROWSER from '../engines/diagram/browser.data.js';
-import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
-import { theme } from '../engines/runtime.ts';
+import * as accordion from '../scenes/browser/accordion.js';
+import * as desk from '../scenes/browser/desk.js';
+import * as fog from '../scenes/browser/fog.js';
+import * as frog from '../scenes/browser/frog.js';
+import * as movie from '../scenes/browser/movie.js';
+import * as pin from '../scenes/browser/pin.js';
+import * as robot from '../scenes/browser/robot.js';
+import * as telescope from '../scenes/browser/telescope.js';
+import * as xray from '../scenes/browser/xray.js';
+import { facts } from '../scenes/markup.js';
 import { head as auiHead, say as auiSay, ok as auiOk, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, masked as auiMasked, icon as auiIcon, pop as auiPop } from '../engines/aui.js';
 
-const LOCAL_SERVICES = { lab: 'browser/local-services', size: [2882, 1880] };
 const AGENT_BROWSING = { lab: 'browser/agent-browsing', size: [2880, 1880] };
-const AGENT_BROWSING_390 = { lab: 'browser/agent-browsing-390', size: [780, 1688] };
-const YOU_HAVE_CONTROL = { lab: 'browser/you-have-control', size: [2880, 1880] };
 const MARK_UP = { lab: 'browser/mark-up', size: [2882, 1880] };
 
 // Round 11's own 2x WebP exports in r11/media/browser/ (sidebar with personal draft cropped out cleanly).
 const BROWSER_QUIET = { r11: 'browser/browser-quiet', size: [1880, 1804] };
-const BROWSER_TOOLCARD = { r11: 'browser/browser-toolcard', size: [2100, 1804] };
 const BROWSER_STATES = { r11: 'browser/browser-states', size: [2882, 2360] };
 const SERVICES_SHARE = { r11: 'browser/services-share', size: [2882, 1174] };
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
-  const size = +c.dataset.size;
-  paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: size < 40 ? 1.8 : 2.4, depth: 0.9, accent: 0.5 });
-});
 
 /* ── App recreations for the power tools (strings from the real components' en translations). ───────────────────────── */
 // DevTools drawer (components/browser/diagnostics/BrowserDiagnosticsDrawer): section tabs, the Network list, Attach to chat.
@@ -172,27 +174,24 @@ const BROWSER_MODEL = {
 export default {
   docs: 'https://docs.happier.dev',
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'See what your agent built, and point at what is wrong',
-    lede: 'Your agent starts the dev server, opens it in a browser beside the Session, and tests it like a person. Preview it on your phone, take control for a tricky step, and mark up the exact element to send back.',
-    desk: {
-      real: 'browser.hero',
-      crop: 'win',
-      alt: 'Fieldwork checkout open in Happier Browser Preview beside a coding Session with Attach page in the toolbar.',
-    },
-    phone: {
-      phone: 'browser.session-phone',
-      alt: 'Phone coding Session showing the attached checkout page chip right above the composer.',
-    },
-    cap: 'Your localhost preview beside the session on desktop and phone, with Attach page one tap away.',
-    disc: '0.5,0.14,1.15',
+    title: 'Point at it.<br>Say what should change.',
+    lede: 'Your agent opens the running app in a browser beside the conversation. Press anything on the page, say what you want, and watch it happen.',
+    scene: desk.html,
+    mount: desk.mount,
   },
 
   sections: [
     {
       type: 'ecosystem',
       id: 'ecosystem',
+      title: 'Works with what you already run.',
+      lede: 'Your browsers and their sign-ins, your dev servers, and the coding agents you use every day.',
       aria: 'Works with your dev servers, browser profiles, extensions, and coding agents',
       groups: [
         {
@@ -231,105 +230,162 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'Everything in Browser Preview',
-      title: 'Localhost on your phone, agent browsing, markup, DevTools, and saved logins',
-      lede: 'Click any capability to jump straight to how it works.',
-      items: [
-        { icon: 'server', href: '#local-services', title: 'Auto-discovered Local Services', text: 'Vite, Next.js, Storybook, and declared Project Services appear automatically, with Start recovery.' },
-        { icon: 'phone', href: '#local-services', title: 'Private localhost previews on any device', text: 'Open your local dev server on your phone or another laptop through a private tunnel.' },
-        { icon: 'browser', href: '#how-it-works', title: 'A browser your agent drives', text: 'Its own verified Chrome, separate from yours, that no other app can connect to.' },
-        { icon: 'pointer', href: '#take-control', title: 'Watch live, take control, and hand back', text: 'Watch the agent\'s cursor live, tap Take control to pause it for 2FA or a click, then Hand back.' },
-        { icon: 'devices', href: '#take-control', title: 'Floating viewer on desktop and phone', text: 'Float the live browser over chat on desktop or dock it above the thumb bar on your phone.' },
-        { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, or use the browser extension to send a tab, selected element, or console error to a chosen Session or Side Chat on demand.' },
-        { icon: 'browser', href: '#mark-up', title: 'Start a Session from a tab', text: 'Choose New group from this tab in the browser extension. Pick a Session in Happier, or send a first message from a new draft with the tab attached.' },
-        { icon: 'search', href: '#power-tabs', title: 'DevTools built in', text: 'Console, network, elements, storage and performance, and send a summary straight to chat.' },
-        { icon: 'devices', href: '#power-tabs', title: 'Phone and laptop sizes', text: 'Switch between Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer.' },
-        { icon: 'key', href: '#power-tabs', title: 'Saved logins', text: 'Bring your sign-ins over from Chrome, Firefox, Edge or Brave so the agent starts signed in.' },
-        { icon: 'lock', href: '#power-tabs', title: 'Confidential password fill', text: 'Fill a password from your saved secrets; the agent never sees it and it is never logged.' },
-        { icon: 'apps', href: '#power-tabs', title: 'Chrome extensions', text: 'Install extensions per persistent profile, review permission changes, and open popups in-app.' },
-        { icon: 'capture', href: '#power-tabs', title: 'Record browser flows with cursor and keys', text: 'Record a silent clip with the cursor and keys shown; passwords are left out.' },
-        { icon: 'team', href: '#power-tabs', title: 'Browse together', text: 'Teammates in a shared session can watch or steer, end-to-end encrypted, while your saved logins stay yours.' },
-        { icon: 'cloud', href: '#power-tabs', title: 'Opt-in local preview links', text: 'Share a running dev server with teammates or an expiring QR link when enabled on your Home.' },
-      ],
+      type: 'custom',
+      id: 'local-services',
+      title: 'Laptop at home.<br>Localhost in hand.',
+      lede: 'Open localhost on your phone without forwarding a port. Happier finds the dev servers running on your machines, and one tap opens the page wherever you are.',
+      html: telescope.html + facts([
+        ['Private by default', 'Only your own devices can open it; nothing is exposed to the internet.'],
+        ['Made for your thumb', 'The address on top, and Back, Reload, Mark up and Attach within reach at the bottom.'],
+        ['Any machine', 'Open a server running on another computer without remembering ports or setting up SSH.'],
+        ['Found by itself', 'Vite, Next.js, Storybook and the services your Project declares appear on their own. If one stops, start it again with one tap.'],
+      ]),
+      mount: telescope.mount,
+      bleed: true,
     },
 
     {
-      type: 'diagram',
-      id: 'how-it-works',
-      eyebrow: 'Watch together',
-      title: 'From starting Vite to taking over, marking up, and verifying the fix',
-      lede: 'Watch the agent test what it built, step in whenever you want, and send exact annotated context back to the Session.',
-      model: BROWSER_MODEL,
+      type: 'custom',
+      id: 'sizes',
+      title: 'Play it at every size.',
+      lede: 'Your agent tries the page on a small phone, a tablet, a laptop and a big screen. What breaks at one of them gets fixed there.',
+      html: accordion.html + facts([
+        ['Real device sizes', 'Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer for the room you have.'],
+        ['It sees what a person sees', 'Your agent finds buttons and forms by name and role, the way a screen reader does, and takes screenshots.'],
+        ['A check worth keeping', '<a href="/features/app-testing">Turn a browser check into a test</a>, and run it again on every pull request.'],
+        ['Only one word to change?', 'You don’t need a release for that. <a href="/features/feature-flags#change">Change it on the live site</a>'],
+      ]),
+      mount: accordion.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'take-control',
+      title: '“Are you a robot?”<br>That one is yours.',
+      lede: 'Your agent drives, and you watch it live. When the page wants a person, for a CAPTCHA or a 2FA code, tap Take control, do that one step, and hand back the same page.',
+      html: robot.html + facts([
+        ['Always clear who is in control', 'You see when the agent is stopping, and whether its last click landed.'],
+        ['Watch from the chat', 'Float the live browser over your conversation, or dock it at the top on your phone.'],
+        ['Do anything a person can', 'Upload and download files, answer dialogs, and type with your phone keyboard.'],
+        ['A browser of its own', 'Your agent drives its own verified Chrome, separate from yours, that no other app can connect to.'],
+      ]),
+      mount: robot.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'mark-up',
+      title: 'Draw on the page<br>like on a cold window.',
+      lede: 'Tap Mark up and the page freezes. Circle what is wrong, number the steps, blur what is private. Your agent gets it all in one picture.',
+      html: fog.html + facts([
+        ['The agent knows what you picked', 'Point at a button and it gets the exact element and component, plus a crop.'],
+        ['Say it your way', 'Pick the exact element, number the steps, add notes, draw arrows and boxes, or crop the picture.'],
+        ['Blur that stays blurred', 'Hide emails or tokens before the image leaves your device.'],
+        ['Works with your agents', 'Claude Code, Codex, OpenCode and Antigravity get the picture and your notes. <a href="/use-cases/design-to-code">See Browser Preview in Design-to-Code →</a>'],
+      ]),
+      mount: fog.mount,
+      bleed: true,
     },
 
     {
       type: 'spotlights',
       id: 'spotlights',
-      label: 'Local services, live takeover and markup',
+      label: 'The browser beside the conversation, and your own Chrome',
       items: [
         {
-          id: 'local-services',
-          flip: false,
-          eyebrow: 'Local Services',
-          title: 'Open localhost on your phone without forwarding a port',
-          text: 'Happier finds the dev servers running on your machines. Tap one to open it on your phone or another laptop through a private tunnel, and start it again with one tap if it stops.',
+          id: 'beside',
+          wide: true,
+          title: 'One browser for you<br>and your agents.',
+          text: 'Your agent starts the dev server, opens it beside the Session, and tests it like a person. You look at the same page, on your desk or on your phone, and send back what you see.',
           points: [
-            '<b>Private by default.</b> Only your own devices can open it; nothing is exposed to the internet.',
-            '<b>Made for your thumb.</b> The address on top, and Back, Reload, Mark up and Attach within reach at the bottom.',
-            '<b>Any machine.</b> Open a server running on another computer without remembering ports or setting up SSH.',
+            '<b>Attach page.</b> The page you have open goes into your next message, as one card with a picture.',
+            '<b>Your own Chrome, too.</b> Open the capture menu of the browser extension from the toolbar or its browser shortcut. Send a tab, selected element, or console error to a chosen Session or Side Chat, on demand.',
+            '<b>Your Team decides.</b> Team policy can allow signed-in control, limit it to capture, or block the extension for that Team’s Sessions.',
           ],
           pic: {
-            ...LOCAL_SERVICES,
-            crop: [1500, 40, 1340, 900],
-            alt: 'Local Services panel showing web running at localhost:5173 (Vite, started by Claude), storybook detected, and docs ready to start.',
-          },
-        },
-        {
-          id: 'take-control',
-          flip: true,
-          eyebrow: 'Take control',
-          title: 'Watch the agent browse, and take over in one tap',
-          text: 'Follow every click and form entry as the agent works. Hit a 2FA prompt or a CAPTCHA? Tap Take control to pause it, finish the step yourself, and hand back the same page.',
-          points: [
-            '<b>Always clear who is in control.</b> You see when the agent is stopping, and whether its last click landed.',
-            '<b>Watch from the chat.</b> Float the live browser over your conversation, or dock it at the top on your phone.',
-            '<b>Do anything a person can.</b> Upload and download files, answer dialogs, and type with your phone keyboard.',
-          ],
-          pic: {
-            ...YOU_HAVE_CONTROL,
-            crop: [860, 620, 1240, 1220],
-            alt: 'Managed Browser showing You have control with Claude paused until you tap Hand back.',
-          },
-        },
-        {
-          id: 'mark-up',
-          flip: false,
-          eyebrow: 'Markup',
-          title: 'Point at the exact element instead of describing it',
-          text: 'Tap Mark up to freeze the page, then pick the exact element, number the steps, add notes, draw arrows and boxes, crop, and blur anything private before you attach it.',
-          points: [
-            '<b>The agent knows what you picked.</b> Point at a button and it gets the exact element and component, plus a crop.',
-            '<b>On-demand browser extension capture.</b> Open the capture menu from the toolbar or its browser shortcut. Send a tab, selected element, or console error to a chosen Session or Side Chat. Team policy can allow signed-in control, limit it to capture, or block the extension for that Team’s Sessions.',
-            '<b>Blur that stays blurred.</b> Hide emails or tokens before the image leaves your device.',
-            '<b>Works with your agents.</b> Claude Code, Codex, OpenCode and Antigravity get the picture and your notes. <a href="/use-cases/design-to-code">See Browser Preview in Design-to-Code →</a>',
-          ],
-          pic: {
-            ...MARK_UP,
-            crop: [940, 700, 1120, 1120],
-            alt: 'Browser Markup toolbar with numbered element pins 1 and 2 on Sign in and Email, a note, and Attach.',
+            real: 'browser.hero',
+            crop: [317, 220, 2243, 1316],
+            alt: 'Fieldwork checkout open in Happier Browser Preview, with the address and Attach page in the toolbar.',
+            narrow: { ...MARK_UP, crop: [940, 700, 1120, 1120], alt: 'Browser Markup toolbar with numbered element pins 1 and 2 on Sign in and Email, a note, and Attach.' },
           },
         },
       ],
     },
 
     {
+      type: 'custom',
+      id: 'your-chrome',
+      title: 'Seen it in your Chrome?<br>Got it.',
+      lede: 'Point at something in the browser you use all day, signed in as you are. One element, the whole tab or an error lands in your session.',
+      html: frog.html + facts([
+        ['It only moves when you do', 'Until you press, nothing on the page is touched. Password and one-time-code fields are blanked before anything leaves.'],
+        ['Straight to the right chat', 'Send it to the session you are in, to another one, or to a new Side Chat.'],
+        ['Errors with their reason', 'The request that failed comes along, with secrets removed.'],
+        ['Chrome and Firefox', 'Press the button in the toolbar, or use its shortcut. In Chrome, a session can also work in tabs you hand to it.'],
+      ]),
+      mount: frog.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'devtools',
+      title: 'It looks fine.<br>It has a broken bone.',
+      lede: 'DevTools are built in: console, network, elements and more, for you and your agent. Find the failing request, and hand it over with one press.',
+      html: xray.html + facts([
+        ['Everything is there', 'Console, network with headers and timing, elements, storage, resources, performance and page info.'],
+        ['Follow automation', 'See recent Browser actions and their outcomes in the Diagnostics automation timeline.'],
+        ['Try it on the page', 'Run JavaScript in the live console, or pick an element on the page.'],
+        ['Hand it to your agent', 'Attach a console and network summary to your next message, with secrets removed.'],
+      ]),
+      mount: xray.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'password',
+      title: 'You type.<br>Everybody looks away.',
+      lede: 'When a page wants a password, your agent asks you for it. Its view, the screenshots and the recording pause while you fill it in, and no log ever holds it.',
+      html: pin.html + facts([
+        ['It goes into one field', 'Type it once or pick a Saved Secret, and Happier fills exactly that field.'],
+        ['It is written down nowhere', 'The value never reaches the chat, the page readback or the logs.'],
+        ['Or start signed in', 'Bring the sign-ins for the sites you name from Chrome, Edge, Brave or Firefox. <a href="#power-tabs">See your logins</a>'],
+        ['Yours stay yours', 'In a shared session, teammates watch or steer the browser, and your saved logins stay with you.'],
+      ]),
+      mount: pin.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'diagram',
+      id: 'how-it-works',
+      title: 'One round, from start to fixed.',
+      lede: 'From starting Vite to taking over, marking up, and verifying the fix: watch the agent test what it built, step in whenever you want, and send exact annotated context back to the Session.',
+      model: BROWSER_MODEL,
+    },
+
+    {
+      type: 'custom',
+      id: 'recording',
+      title: 'It broke?<br>Watch the movie.',
+      lede: 'Your agent records what it does in the browser. You see where the pointer went, what it pressed, and the moment it went wrong.',
+      html: movie.html + facts([
+        ['No sound, no limit', 'A silent MP4 or WebM with the cursor, clicks and keystrokes shown, for as long as you need.'],
+        ['Passwords are left out', 'Password and one-time-code fields are hidden automatically.'],
+        ['Ready to attach', 'The clip lands in the session. In the desktop app’s own browser, you capture a screenshot instead.'],
+      ]),
+      mount: movie.mount,
+      bleed: true,
+    },
+
+    {
       type: 'tabs',
       id: 'power-tabs',
-      eyebrow: 'Power tools',
-      title: 'DevTools, your logins, extensions and recordings, inside the browser your agent uses',
-      lede: 'The tools you reach for when you test a web app, built into the same browser your agent drives, so you both look at the same page.',
+      title: 'Everything a browser needs,<br>one press away.',
+      lede: 'DevTools, your logins, extensions and recordings, as they look in the app. They are built into the same browser your agent drives, so you both look at the same page.',
       railLabel: 'Power tools inside the Browser',
       items: [
         {
@@ -384,12 +440,39 @@ export default {
     },
 
     {
+      type: 'gets',
+      id: 'capabilities',
+      title: 'Everything in the browser.',
+      lede: 'Localhost on your phone, agent browsing, markup, DevTools, and saved logins. Pick one to jump to how it works.',
+      items: [
+        { icon: 'server', href: '#local-services', title: 'Auto-discovered Local Services', text: 'Vite, Next.js, Storybook, and declared Project Services appear automatically, with Start recovery.' },
+        { icon: 'phone', href: '#local-services', title: 'Private localhost previews on any device', text: 'Open your local dev server on your phone or another laptop through a private tunnel.' },
+        { icon: 'browser', href: '#how-it-works', title: 'A browser your agent drives', text: 'Its own verified Chrome, separate from yours, that no other app can connect to.' },
+        { icon: 'pointer', href: '#take-control', title: 'Watch live, take control, and hand back', text: 'Watch the agent\'s cursor live, tap Take control to pause it for 2FA or a click, then Hand back.' },
+        { icon: 'devices', href: '#take-control', title: 'Floating viewer on desktop and phone', text: 'Float the live browser over chat on desktop or dock it above the thumb bar on your phone.' },
+        { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, or use the browser extension to send a tab, selected element, or console error to a chosen Session or Side Chat on demand.' },
+        { icon: 'pointer', href: '#your-chrome', title: 'Send it from your own Chrome', text: 'One element, a whole tab or a console error, from the browser you are signed in to.' },
+        { icon: 'browser', href: '#spotlights', title: 'Start a Session from a tab', text: 'Choose New group from this tab in the browser extension. Pick a Session in Happier, or send a first message from a new draft with the tab attached.' },
+        { icon: 'search', href: '#devtools', title: 'DevTools built in', text: 'Console, network, elements, storage and performance, and send a summary straight to chat.' },
+        { icon: 'pointer', href: '#take-control', title: 'Check a link before opening it', text: 'Hover over a link in managed Browser or the desktop App to see its destination in the status bar.' },
+        { icon: 'devices', href: '#sizes', title: 'Phone and laptop sizes', text: 'Switch between Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer.' },
+        { icon: 'key', href: '#power-tabs', title: 'Saved logins', text: 'Bring your sign-ins over from Chrome, Firefox, Edge or Brave so the agent starts signed in.' },
+        { icon: 'lock', href: '#password', title: 'Confidential password fill', text: 'Fill a password from your saved secrets; the agent never sees it and it is never logged.' },
+        { icon: 'apps', href: '#power-tabs', title: 'Chrome extensions', text: 'Install extensions per persistent profile, review permission changes, and open popups in-app.' },
+        { icon: 'capture', href: '#recording', title: 'Record browser flows with cursor and keys', text: 'Record a silent clip with the cursor and keys shown; passwords are left out.' },
+        { icon: 'team', href: '#power-tabs', title: 'Browse together', text: 'Teammates in a shared session can watch or steer, end-to-end encrypted, while your saved logins stay yours.' },
+        { icon: 'cloud', href: '#power-tabs', title: 'Opt-in local preview links', text: 'Share a running dev server with teammates or an expiring QR link when enabled on your Home.' },
+      ],
+    },
+
+    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Browser Preview',
-      title: 'Engineered details for daily frontend and full-stack work',
+      title: 'Small things you’ll notice<br>once they’re gone.',
+      lede: 'More built into Browser Preview: details for daily frontend and full-stack work.',
       items: [
         { icon: 'chat', title: 'Compact browser tool cards in chat', text: 'See "Clicked Sign in" with a ringed thumbnail and a Watch button right in the transcript.' },
+        { icon: 'image', href: '/features/built-as-designed', title: 'Holds the page up against its design', text: 'An agent that builds from a design takes a picture here, compares the two and repairs what you would notice.' },
         { icon: 'browser', title: 'Popups open as Browser tabs', text: 'OAuth popups and new windows open cleanly as tabs and survive pane hides.' },
         { icon: 'pulse', title: 'Picks up after a restart', text: 'Reopen the browser where you were after Happier restarts, and idle browsers are closed to save memory.' },
         { icon: 'search', title: 'Open in your own browser', text: 'Send any page to your usual browser, or open the desktop DevTools, in one click.' },
@@ -407,8 +490,8 @@ export default {
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'What runs the browser, and how your previews stay private',
+      title: 'For the people who<br>read the docs first.',
+      lede: 'What runs the browser, and how your previews stay private.',
       rows: [
         {
           title: 'The managed browser and your paired Chrome',
@@ -482,7 +565,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      title: 'Questions about Browser Preview',
+      title: 'Questions about<br>the browser',
       items: [
         [
           'Which browser does Happier use?',
@@ -517,9 +600,9 @@ export default {
   ],
 
   close: {
-    title: 'See the next change before it ships',
-    text: 'Join the 0.3 alpha to open localhost previews on your phone, mark up exact elements, and watch agents test in managed Chromium.',
-    gaTitle: 'See the next change before it ships',
-    gaText: 'Join the 0.3 alpha to open localhost previews on your phone, mark up exact elements, and watch agents test in managed Chromium.',
+    title: 'Point at the next thing',
+    text: 'See the next change before it ships. Join the 0.3 alpha to open localhost previews on your phone, mark up exact elements, and watch agents test in managed Chromium.',
+    gaTitle: 'Point at the next thing',
+    gaText: 'See the next change before it ships. Join the 0.3 alpha to open localhost previews on your phone, mark up exact elements, and watch agents test in managed Chromium.',
   },
 };

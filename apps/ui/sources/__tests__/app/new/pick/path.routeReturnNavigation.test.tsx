@@ -169,7 +169,7 @@ describe('PathPickerScreen', () => {
             status: 'present', revision: 3, content: { t: 'plain', v: { v: 1, definitions: acpDefinitions } },
         }) });
         const { storage } = await import('@/sync/domains/state/storageStore');
-        await applyPickerFixtureSettings(settingsParse({ ...settingsState.current, usePathPickerSearch: false, favoriteDirectories: [] }));
+        await applyPickerFixtureSettings(settingsParse({ ...settingsState.current, favoriteDirectories: [] }));
         storage.getState().applyMachines([pickerMachine], true, { sourceServerId: scope.serverId });
         const PathPickerScreen = (await import('@/app/(app)/new/pick/path')).default;
         const screen = await renderScreen(React.createElement(PathPickerScreen));

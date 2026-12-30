@@ -7,8 +7,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { usageNightShiftStyles, USAGE_NIGHT_SHIFT_MARK_PX } from './usageBodyReadingRoom';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { useSetting } from '@/sync/domains/state/storage';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { useAccountSettingsScope } from '@/sync/store/settingsReadHooks';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -21,6 +20,7 @@ import { USAGE_SETTINGS } from '../usageSettings';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
+import { UsageWidgetPageAuthorityContext, useUsageAccountSetting } from './usageWidgetPageContext';
 import {
   UsageCoverageLine,
   useUsagePluginTheme,
@@ -49,9 +49,11 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const night = props.slice.howYouWork?.nightShift ?? null;
-  const chosen = useSetting('usageNightHoursV1');
-  const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId });
-  const settingsScope = useAccountSettingsScope();
+  const accountLifetime = React.useContext(UsageWidgetPageAuthorityContext);
+  const chosen = useUsageAccountSetting('usageNightHoursV1');
+  const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId, accountLifetime });
+  const foregroundScope = useAccountSettingsScope(accountLifetime === undefined);
+  const settingsScope = accountLifetime?.scope ?? foregroundScope;
   const [draft, setDraft] = React.useState<{ startHour: number | null; endHour: number | null }>(() => chosen ?? { startHour: null, endHour: null });
   const [open, setOpen] = React.useState<'startHour' | 'endHour' | null>(null);
   React.useEffect(() => { setDraft(chosen ?? { startHour: null, endHour: null }); setOpen(null); }, [chosen, settingsScope]);
@@ -64,11 +66,11 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
       return accepted;
     }
     const next = { ...draft, [endpoint]: Number(id) };
-    setDraft(next);
     if (next.startHour !== null && next.endHour !== null && next.startHour !== next.endHour) {
       return await setSetting(USAGE_SETTINGS.settings.nightHours,
         { startHour: next.startHour, endHour: next.endHour }, { invocation });
     }
+    setDraft(next);
     return true;
   };
   const commands = useCurrentUiContextLocalCommands((['startHour', 'endHour'] as const).flatMap(endpoint => {

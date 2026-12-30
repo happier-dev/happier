@@ -36,6 +36,12 @@ vi.mock('@/storage/db', async () => {
     return { db: createMachineAdmissionPersistenceBoundary('relay-cluster-account').db };
 });
 
+vi.mock('@/storage/prisma', async (importOriginal) => {
+    const sqlite = await importOriginal<typeof import('@/storage/prisma')>();
+    const { db } = await import('@/storage/db');
+    return { ...sqlite, withSqliteReadSnapshot: db.$transaction };
+});
+
 const ACCOUNT_ID = "relay-cluster-account";
 const MACHINE_ID = "relay-cluster-machine";
 const SOCKET_PATH = "/v1/updates";
@@ -714,14 +720,18 @@ describe("peer tunnel relay Redis adapter integration", () => {
     });
 
     it('refuses a changed installation and retains the grant for the proven owner with a silent unrelated peer', async () => {
-        const { nodeB, machine, coordinatorA } = await startSilentPeerCluster();
+        const { nodeA, nodeB, machine, coordinatorA } = await startSilentPeerCluster();
         const machineSocket = nodeB.io.sockets.sockets.get(machine.id!)!;
         const nowMs = Date.now();
         const request = { accountId: ACCOUNT_ID, machineId: MACHINE_ID, expectedInstallationId: TEST_MACHINE_INSTALLATION_ID,
             tunnelKey: 'installation-check', grantId: 'installation-check-grant', nowMs, grantExpiresAt: nowMs + 60_000,
             onMachineEnvelope: () => undefined, onMachineDisconnect: () => undefined };
+        const sendToReplica = vi.spyOn(nodeA.io, 'serverSideEmit');
         machineSocket.data.verifiedMachineInstallationId = 'replaced-installation';
         expect(await coordinatorA.admit(request)).toEqual({ status: 'rejected', reason: 'machine_unavailable' });
+        expect(sendToReplica).toHaveBeenCalledWith('happier:peer-tunnel:attach:v2', expect.objectContaining({
+            machineSocketId: machine.id,
+        }));
         machineSocket.data.verifiedMachineInstallationId = TEST_MACHINE_INSTALLATION_ID;
         expect(await coordinatorA.admit(request)).toEqual({ status: 'attached' });
         expect(await coordinatorA.admit({ ...request, tunnelKey: 'installation-reuse' }))
@@ -816,14 +826,29 @@ describe("peer tunnel relay Redis adapter integration", () => {
     });
 
     it('opens once, streams, refuses grant reuse and settles both exact owners with a silent unrelated peer', async () => {
-        const { user, machine, coordinatorA, coordinatorB } = await startSilentPeerCluster();
+        const { nodeB, user, machine, coordinatorA, coordinatorB } = await startSilentPeerCluster();
+        const adapter = nodeB.io.sockets.adapter;
+        if (!(adapter instanceof ClusterAdapter)) throw new Error('Expected real cluster adapter');
+        const receiver = adapter as unknown as { onMessage(message: ClusterMessage, offset?: string): void };
+        const receive = receiver.onMessage.bind(receiver);
+        const censusRequests: ClusterMessage[] = [];
+        vi.spyOn(receiver, 'onMessage').mockImplementation((message, offset) => {
+            if (message.type === MessageType.FETCH_SOCKETS ||
+                (message.type === MessageType.SERVER_SIDE_EMIT && message.data.packet[0] === 'happier:socket-room:query:v1')) {
+                censusRequests.push(message);
+                return;
+            }
+            receive(message, offset);
+        });
         const machineFrames: PeerTcpTunnelRelayEnvelope[] = [];
         const userFrames: PeerTcpTunnelRelayEnvelope[] = [];
         machine.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, frame => machineFrames.push(frame));
         user.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, frame => userFrames.push(frame));
         const open = async (tunnelId: string, grantId = `grant-${tunnelId}`) => {
             user.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createOpenEnvelope({ tunnelId, grantId, relaySocketId: user.id! }));
-            await waitForCondition(() => machineFrames.some(frame => frame.v === 1 && frame.frame.kind === 'open' && frame.frame.open.tunnelId === tunnelId));
+            await waitForCondition(() => censusRequests.length > 0 || machineFrames.some(frame =>
+                frame.v === 1 && frame.frame.kind === 'open' && frame.frame.open.tunnelId === tunnelId));
+            expect(censusRequests.map(message => message.type)).toEqual([]);
         };
         await open('silent-stream');
         user.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createUserDataEnvelope({ tunnelId: 'silent-stream', payload: 'outbound' }));
@@ -1387,6 +1412,26 @@ describe("peer tunnel relay Redis adapter integration", () => {
         await waitForCondition(() => machineFrames.some((frame) =>
             frame.v === 1 && frame.frame.kind === "open" && frame.frame.open.tunnelId === tunnelId,
         ));
+
+        const adapter = cluster.ioA.sockets.adapter;
+        if (!(adapter instanceof ClusterAdapter)) throw new Error('Expected real cluster adapter');
+        const publisher = adapter as unknown as { doPublish(message: ClusterMessage): Promise<string> };
+        const publish = vi.spyOn(publisher, 'doPublish');
+        user.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createUserDataEnvelope({
+            tunnelId,
+            payload: 'same-replica-outbound',
+        }));
+        await waitForCondition(() => machineFrames.some(frame => isBinaryDataEnvelopeForTunnel(frame, tunnelId)));
+        const outbound = machineFrames.filter(frame => isBinaryDataEnvelopeForTunnel(frame, tunnelId));
+        expect(outbound).toHaveLength(1);
+        expect(new TextDecoder().decode(decodeBinaryDataEnvelope(outbound[0]!)?.payload)).toBe('same-replica-outbound');
+        const relayBroadcasts = publish.mock.calls.filter(([message]) => {
+            if (message.type !== MessageType.BROADCAST) return false;
+            const packet = message.data.packet;
+            return typeof packet === 'object' && packet !== null && 'data' in packet
+                && Array.isArray(packet.data) && packet.data[0] === PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT;
+        });
+        expect(relayBroadcasts).toHaveLength(0);
 
         machine.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createMachineDataEnvelope({
             tunnelId,

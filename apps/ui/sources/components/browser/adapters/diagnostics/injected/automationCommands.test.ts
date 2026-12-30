@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { INJECTED_ELEMENTS_RUNTIME } from '@happier-dev/peer-mediation/browser/collector/elements';
 
@@ -194,6 +194,17 @@ function createHarness(overrides: HarnessOverrides = {}): AutomationHarness {
 }
 
 describe('injected automation command router', () => {
+    let restoreLayout: () => void;
+    beforeEach(() => {
+        // jsdom provides the real DOM and style cascade, but does not lay it out.
+        const layout = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+            const rects = window.getComputedStyle(this).display === 'none' ? [] : [new DOMRect(10, 10, 100, 25)];
+            return Object.assign(rects, { item: (index: number) => rects[index] ?? null });
+        });
+        restoreLayout = () => layout.mockRestore();
+    });
+    afterEach(() => restoreLayout());
+
     it('returns every matched element through the query collector', () => {
         document.body.innerHTML = Array.from({ length: 40 }, (_, index) => `<button id="item-${index}">Item ${index}</button>`).join('');
         const result = createHarness().run('queryElements', { locator: { kind: 'css', value: 'button' } });
@@ -201,9 +212,31 @@ describe('injected automation command router', () => {
         expect(result.data.elementCount).toBe(40);
         expect(result.data.elements).toHaveLength(40);
     });
+    it('watches the visible status and refuses a second visible match in the installed collector', () => {
+        document.body.innerHTML = '<span class="status">12</span>';
+        const harness = createHarness();
+        const wait = (since?: number) => harness.run('waitFor', {
+            locator: { kind: 'css', value: '.status' }, condition: { kind: 'text_changed', since },
+        });
+        const baseline = wait();
+        expect(baseline).toMatchObject({ ok: true, data: { text: '12' } });
+        const revision = baseline.data.revision;
+        if (typeof revision !== 'number') throw new Error('Expected the observed status revision');
+        document.body.innerHTML = '<span class="status" style="display:none">another row</span><span class="status">23</span>';
+        const changed = wait(revision);
+        expect.soft(changed).toMatchObject({ ok: true, data: { text: '23' } });
+        const changeRevision = changed.data.revision;
+        if (typeof changeRevision !== 'number') throw new Error('Expected the changed status revision');
+        document.body.innerHTML = '<span class="status">another visible row</span><span class="status">24</span>';
+        expect.soft(wait(changeRevision)).toMatchObject({ ok: false, errorCode: 'selector_ambiguous', data: {} });
+        document.body.innerHTML = '<span class="status">24</span>';
+        expect(wait(changeRevision)).toMatchObject({ ok: true, data: { text: '24' } });
+    });
     it('publishes normalized element geometry and its accessible label before completing a click', () => {
-        document.body.innerHTML = '<button id="go">Sign in</button>';
+        document.body.innerHTML = '<button id="go">Sign in<span hidden>Delete</span></button>';
         const button = document.querySelector('#go')!;
+        // jsdom has no layout, so it ships no innerText; a page renders only the visible label.
+        Object.defineProperty(button, 'innerText', { value: 'Sign in' });
         const spy = vi.spyOn(button, 'getBoundingClientRect').mockReturnValue({
             x: 100, y: 50, left: 100, top: 50, right: 300, bottom: 150, width: 200, height: 100, toJSON: () => ({}),
         });
@@ -241,6 +274,8 @@ describe('injected automation command router', () => {
 
         const hovered: string[] = [];
         button.addEventListener('mouseover', () => hovered.push('mouseover'));
+        const focused = vi.fn();
+        field.addEventListener('focus', focused);
         const keys: string[] = [];
         field.addEventListener('keydown', (event) => keys.push((event as KeyboardEvent).key));
 
@@ -253,10 +288,79 @@ describe('injected automation command router', () => {
         expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } }))
             .toMatchObject({ ok: true });
         expect(document.activeElement).toBe(field);
+        expect(focused).toHaveBeenCalledOnce();
+        expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } })).toMatchObject({ ok: true });
+        expect(focused).toHaveBeenCalledOnce();
 
         expect(harness.run('press', { locator: { kind: 'css', value: '#field' }, key: 'Enter' }))
             .toMatchObject({ ok: true });
         expect(keys).toEqual(['Enter']);
+    });
+
+    it('delivers focus to the page when the document is unfocused and native focus is silent', () => {
+        document.body.innerHTML = '<input id="field" />';
+        const harness = createHarness();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        // jsdom emits focus on the first call even in a background document.
+        // Pre-focusing models the browser boundary where focus changes without an event.
+        field.focus();
+        const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+        const focused = vi.fn();
+        const bubbled = vi.fn();
+        field.addEventListener('focus', focused);
+        document.addEventListener('focus', bubbled);
+        try {
+            expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } })).toMatchObject({ ok: true });
+            expect(document.activeElement).toBe(field);
+            expect(focused).toHaveBeenCalledOnce();
+            expect(bubbled).toHaveBeenCalledOnce();
+        } finally {
+            hasFocus.mockRestore();
+            document.removeEventListener('focus', bubbled);
+        }
+    });
+
+    it('dispatches both key events with the Action modifiers and clears them for a plain key', () => {
+        document.body.innerHTML = '<input id="field" />';
+        const harness = createHarness();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        field.focus();
+
+        const events: Array<{ type: string; key: string; flags: boolean[] }> = [];
+        const record = (event: KeyboardEvent) => events.push({
+            type: event.type,
+            key: event.key,
+            flags: [event.ctrlKey, event.shiftKey, event.altKey, event.metaKey],
+        });
+        field.addEventListener('keydown', record);
+        field.addEventListener('keyup', record);
+
+        expect(harness.run('press', { key: 'ArrowDown', modifiers: ['control', 'shift'] })).toMatchObject({ ok: true });
+        expect(harness.run('press', { key: 'ArrowDown', modifiers: ['alt', 'meta'] })).toMatchObject({ ok: true });
+        expect(harness.run('press', { key: 'ArrowDown' })).toMatchObject({ ok: true });
+        expect(events).toEqual([
+            { type: 'keydown', key: 'ArrowDown', flags: [true, true, false, false] },
+            { type: 'keyup', key: 'ArrowDown', flags: [true, true, false, false] },
+            { type: 'keydown', key: 'ArrowDown', flags: [false, false, true, true] },
+            { type: 'keyup', key: 'ArrowDown', flags: [false, false, true, true] },
+            { type: 'keydown', key: 'ArrowDown', flags: [false, false, false, false] },
+            { type: 'keyup', key: 'ArrowDown', flags: [false, false, false, false] },
+        ]);
+    });
+
+    it.each([
+        { buttons: '<button hidden>Continue</button><button>Continue</button>', tapped: [1] },
+        { buttons: '<button hidden>Continue</button>', tapped: [], errorCode: 'selector_not_found' },
+        { buttons: '<button>Continue</button><button>Continue</button>', tapped: [], errorCode: 'selector_ambiguous' },
+    ])('taps only a single rendered text match: $buttons', ({ buttons, tapped, errorCode }) => {
+        document.body.innerHTML = buttons;
+        const clicks: number[] = [];
+        document.querySelectorAll('button').forEach((button, index) => {
+            button.addEventListener('click', () => clicks.push(index));
+        });
+        expect(createHarness().run('tap', { locator: { kind: 'text', value: 'Continue' } }))
+            .toMatchObject(tapped.length ? { ok: true } : { ok: false, errorCode });
+        expect(clicks).toEqual(tapped);
     });
 
     it('reports selector_not_found rather than a false success when the locator misses', () => {

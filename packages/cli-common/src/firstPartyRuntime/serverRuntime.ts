@@ -27,13 +27,14 @@ export {
     RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS,
 } from './serverRuntimeContract.js';
 
-export { resolvePersonalHomeRuntimeLayout, resolveHomeIrohEndpointKeyPath } from './personalHome/layout.js';
+export { resolvePersonalHomeRuntimeLayout, resolveServingPersonalHomeRuntimeLayout, resolveHomeIrohEndpointKeyPath } from './personalHome/layout.js';
 export type { PersonalHomeRuntimeLayout } from './personalHome/layout.js';
 export {
     resolveManagedServerLightPathEnvValue,
     resolvePersonalHomePrivateFilesDir,
     resolveServerIdentityRecordPath,
     resolveServerPrivateRuntimeDir,
+    resolveSqliteDatabaseFilePath,
 } from './personalHome/pathResolvers.js';
 export { isSharedDatabaseConsumer, readServerIdentityRecord } from './personalHome/serverIdentityRecord.js';
 export { publishPersonalHomeFileNoClobberDurably, replacePersonalHomeFileDurably } from './personalHome/durableFile.js';

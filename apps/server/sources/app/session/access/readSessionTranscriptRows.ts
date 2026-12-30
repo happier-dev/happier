@@ -15,10 +15,10 @@ export type SessionTranscriptAccessWitness = Readonly<{
 
 export function sessionTranscriptReadDenial(decision: SessionAccessOperationDecision | undefined) {
     return decision?.status === 'authentication_required'
-        ? { status: 403 as const, body: { error: 'team_authentication_required' } }
+        ? { status: 403, body: { error: 'team_authentication_required' } } as const
         : decision?.status === 'authentication_unavailable'
-            ? { status: 503 as const, body: { error: 'team_authentication_unavailable' } }
-            : { status: 404 as const, body: { error: 'Session not found' } };
+            ? { status: 503, body: { error: 'team_authentication_unavailable' } } as const
+            : { status: 404, body: { error: 'Session not found' } } as const;
 }
 
 /** One same-snapshot access/publication row set; content loaders consume only allowed ids. */

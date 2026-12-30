@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { NativeDestinationIdentityContext, useDestinationInstanceFacts, type MountedTemporaryWorkspacePage, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
-import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspaceRouterOperations } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { openWorkspaceHrefOrElse } from '@/components/appShell/workspace/workspaceActionRuntime';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -399,8 +399,9 @@ export function PluginPageLaunchInputScope(props: Readonly<{
 export function usePluginPageExplicitNavigation(): (href: string) => void {
     const scope = React.useContext(PluginPageLaunchInputScopeContext);
     const router = useRouter();
-    const current = React.useRef({ scope, router });
-    current.current = { scope, router };
+    const workspace = useWorkspaceRouterOperations();
+    const current = React.useRef({ scope, router, workspace });
+    current.current = { scope, router, workspace };
     return React.useCallback((href: string) => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         const navigate = () => {
@@ -408,8 +409,13 @@ export function usePluginPageExplicitNavigation(): (href: string) => void {
             // unsaved-edits guard awaited a human decision. Never lend that
             // explicit open to whichever Account is active after the decision.
             if (lifetime && !lifetime.isCurrent()) return;
-            current.current.scope?.stageExplicitHref(href, lifetime);
-            current.current.router.push(admitInternalRouteHref(href));
+            const { scope, router, workspace } = current.current;
+            if (workspace?.read().inputPending) {
+                workspace.deferUntilAdmitted(navigate);
+                return;
+            }
+            scope?.stageExplicitHref(href, lifetime);
+            router.push(admitInternalRouteHref(href));
         };
         if (parsePluginAppPageRoutePath(href)) {
             fireAndForget(Promise.resolve(runGuardedNavigation(navigate)), { tag: 'plugin-page-explicit-navigation' });

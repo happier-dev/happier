@@ -392,6 +392,10 @@ export function designGradientAngle(
   return normalizeDesignAngle((Math.atan2(dx, -dy) * 180) / Math.PI);
 }
 
+/** Stable visual ordering for edited stops, preserving the order of tied colours at a hard edge. */
+export const orderDesignGradientStops = (stops: readonly DesignGradientStop[]) =>
+  [...stops].sort((a, b) => a.at - b.at);
+
 const stopList = (stops: readonly DesignGradientStop[]) =>
   stops.map((stop) => `${stop.color} ${round(stop.at)}%`).join(', ');
 const pct = (fraction: number) => `${round(fraction * 100)}%`;

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -62,7 +62,7 @@ async function serveLabelHomes() {
         return ids.map((id) => {
             const dataKey = new Uint8Array(32).fill(17);
             const randomBytes = (length: number) => new Uint8Array(length).fill(23);
-            const recipientEnvelope = sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: dataKey,
+            const recipientEnvelope = sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey: dataKey,
                 recipientContentPublicKey: home.encryption.contentDataKey, randomBytes });
             const { content } = sealPrivateLabelV1({ mode: 'e2ee', binding: teamGroupNameBinding(id),
                 value: id, dataKey, recipients: [{ accountId: home.accountId, envelope: recipientEnvelope }], randomBytes });

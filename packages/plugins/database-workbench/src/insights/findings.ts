@@ -16,6 +16,7 @@ import {
     type DatabaseFindingsListInputV1,
     type DatabaseOperationResultV1,
     type DatabaseStatsObservationV1,
+    type DatabaseStatsReadV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseActionProducers } from '../actions.js';
 import type { DatabaseOperationAdmission, ExecuteResolvedDatabaseOperation } from '../runtime.js';
@@ -75,13 +76,15 @@ const sourcePoint = {
 
 /** Keys identify native rows within their resolved binding, without retaining
  * an independent finding record. */
-function rowsFor(stats: AvailableStats): FindingRow[] {
+function rowsFor(stats: AvailableStats, request: DatabaseStatsReadV1): FindingRow[] {
     const key = (identity: string) => computeCanonicalDomainSeparatedDigest('happier.database.finding-row.v1', [
         stats.intervalBasis.bindingKey, stats.group, identity,
     ]);
     switch (stats.group) {
         case 'statements': {
-            const listTimeMs = stats.data.reduce((total, row) => total + row.totalTimeMs, 0);
+            const listTimeMs = request.group === 'statements' && request.selection.statementKey === undefined
+                ? stats.data.reduce((total, row) => total + row.totalTimeMs, 0)
+                : undefined;
             return stats.data.map(row => ({ recordKey: row.key,
                 summary: databaseStatementSummary(row),
                 reason: readStatementFindingReason(row, listTimeMs),
@@ -175,11 +178,11 @@ function summaryFor(stats: AvailableStats, rows: readonly FindingRow[]): Summary
 }
 
 /** The native stats completion and finding Actions share this content-free projection. */
-export function projectDatabaseFinding(stats: AvailableStats, sourceScope: DatabaseFindingObservationV1['sourceScope'],
-    context: PluginInvocationContext) {
+export function projectDatabaseFinding(stats: AvailableStats, request: DatabaseStatsReadV1,
+    sourceScope: DatabaseFindingObservationV1['sourceScope'], context: PluginInvocationContext) {
     if (!context.invocationId) throw new PluginError({ code: 'plugin_service_unavailable',
         message: 'Completed database findings require native Action identity.' });
-    const rows = rowsFor(stats);
+    const rows = rowsFor(stats, request);
     const observation = {
         v: 1, sourceRef: { pluginId: context.plugin.id,
             localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1) },
@@ -211,7 +214,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
         if (!result.ok) return result;
         const stats = result.observation;
         if (stats.status === 'unavailable') return { ok: false as const, status: 'unavailable' as const,
-            code: 'database_stats_unavailable', reason: stats.reason };
+            code: 'database_stats_unavailable' as const, reason: stats.reason, observation: stats };
         if (stats.group === 'indexAdvice') return { ok: false as const, status: 'unavailable' as const,
             code: 'database_stats_unavailable', reason: 'unsupported_group' };
         if (!execution.projectFinding) throw new PluginError({ code: 'plugin_service_unavailable',
@@ -226,7 +229,11 @@ export function createDatabaseInsightProducers(options: Readonly<{
                     page: { ...input.request.selection.page, offset: 0 }, activityKey: input.recordKey } }
                 : input.request;
         const result = await read({ ...input, request }, context);
-        if (!result.ok) return result;
+        if (!result.ok) {
+            if (!('observation' in result)) return result;
+            const { observation: _observation, ...failure } = result;
+            return failure;
+        }
         const row = result.rows.find(candidate => candidate.recordKey === input.recordKey);
         if (!row) return { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };
         const { recordKey: _recordKey, reason, ...detail } = row;
@@ -261,12 +268,12 @@ export function createDatabaseInsightProducers(options: Readonly<{
             if (!result.ok) return result;
             const accountId = context.requesterAccount?.accountId;
             const rows = result.rows.flatMap(({ reason, ...row }) => reason ? [{ ...row, reason }] : []);
-            const entry = ({ recordKey, summary, object, reason }: (typeof rows)[number]) => ({
+            const entry = ({ recordKey, summary, object, normalizedShape, reason }: (typeof rows)[number]) => ({
                 recordKey, summary, reason, ...(object === undefined ? {} : { object }),
+                ...(result.stats.group === 'statements' && normalizedShape !== undefined ? { normalizedShape } : {}),
             });
-            if (!accountId || rows.length === 0) {
-                return { ok: true, observation: result.observation, findings: rows.map(entry) };
-            }
+            const page = { ok: true as const, observation: result.observation, completeness: result.stats.completeness };
+            if (!accountId || rows.length === 0) return { ...page, findings: rows.map(entry) };
             const targetKey = workbenchTargetKey(input.target);
             const projected = rows.map(row => {
                 // A person dismisses one problem of one object. Its counters move on every look, so they are not part of it;
@@ -279,7 +286,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
             });
             const keys = projected.map(({ dismissalKey }) => dismissalStorageKey(accountId, targetKey, dismissalKey));
             const dismissed = await context.services.storage.daemon.getMany(keys, { signal: context.signal });
-            return { ok: true, observation: result.observation, findings: projected.filter((_, index) => dismissed[index] !== true) };
+            return { ...page, findings: projected.filter((_, index) => dismissed[index] !== true) };
         },
         async readFinding(input, context) {
             if (!isProductionFindingOperand(input)) return readFinding(input, context);

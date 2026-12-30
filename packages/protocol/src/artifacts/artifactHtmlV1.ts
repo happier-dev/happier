@@ -20,9 +20,15 @@ function defineHtmlBundleSchema(pathSchema: typeof safePath) {
     })),
     /** Saved copies keep their admitted policy independently of viewer settings. */
     requestedCapabilities: z.optional(UiSurfaceCapabilityRequestV1Schema),
+    /** A by-value Snapshot carries no executable bytes or authority. */
+    inert: z.optional(z.literal(true)),
   }).check(z.superRefine((bundle, context) => {
     if (!Object.hasOwn(bundle.files, bundle.entrypoint) || bundle.files[bundle.entrypoint].mime.toLowerCase() !== 'text/html') {
       context.addIssue({ code: 'custom', message: 'HTML entrypoint is unavailable' });
+    }
+    if (bundle.inert && (Object.keys(bundle.files).length !== 1 || bundle.requestedCapabilities?.network !== 'none'
+      || Object.keys(bundle.requestedCapabilities).length !== 1)) {
+      context.addIssue({ code: 'custom', message: 'An inert HTML snapshot is one file with no capabilities' });
     }
   }));
 }

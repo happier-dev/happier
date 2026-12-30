@@ -1,8 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { computeWorkspaceSyncPolicyDigest as computeCanonicalWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncConflictResolutionResultV1, WorkspaceSyncConflictResolutionV1, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, WorkspaceContentPolicyV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncConflictInspectRpcRequestV1, WorkspaceSyncConflictInspectRpcResultV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncRelationshipV1, WorkspaceSyncRelationshipsListRpcRequestV1, WorkspaceSyncRelationshipsListRpcResultV1, WorkspaceSyncStatusV1, HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceRootOwnershipHandle } from './workspaceSyncRootOwnership';
 import type { MachineWorkspaceRefV1, ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { HandoffWorkspaceActionV1, WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { WorkspaceSyncStatusWatchRequestV1, WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
@@ -25,8 +26,20 @@ export type {
   WorkspaceSyncStatusV1,
 } from '@happier-dev/protocol';
 
+/** The two native Handoff choices that preserve destination-only files. */
+export function readInstalledHandoffReplacementChoice(action?: HandoffWorkspaceActionV1): 'copy_once' | 'keep_synced' | undefined {
+  if (action?.kind === 'copy_once') return 'copy_once';
+  if (action?.kind === 'create_relationship' && action.mode === 'keep_synced') return 'keep_synced';
+  return undefined;
+}
+
 export function computeWorkspaceSyncPolicyDigest(policy: Omit<WorkspaceContentPolicyV1, 'policyDigest'>): string {
   return computeCanonicalWorkspaceSyncPolicyDigest(policy);
+}
+
+/** One value per target preparation: its prepare carries it and every request for the copy's files brings it back. */
+export function createWorkspaceSyncSeedRequestKey(): string {
+  return randomBytes(32).toString('hex');
 }
 
 type ManagedSourceSeedReader = Pick<import('@/workspaces/activation/privateProjectSyncEffect').PrivateProjectNativeSync,
@@ -46,14 +59,13 @@ export type WorkspaceSyncRelationshipPreparation = Readonly<{
   targetReplacementApproval?: HandoffTargetReplacementApprovalV1;
   targetReplacementApprovalReceiptId?: string;
   targetReplacementApprovalActionInput?: unknown;
-  /** Present only for an admitted requester's remote TARGET; its prepare takes the signed path. */
+  /** The admitted context carried to target preparation and cleanup. */
   requesterTarget?: WorkspaceSyncRequesterTarget;
 }>;
 
 /**
- * An admitted requester's signed writer → target path for one relationship bootstrap,
- * qualified by one TARGET preflight. In-process only, never serialized; it lives as long
- * as the creation transaction that acquired it.
+ * The admitted path for one relationship bootstrap: a local Handoff or a signed
+ * requester path. Held in-process for the creation transaction.
  */
 export type WorkspaceSyncRequesterTarget = Readonly<{
   /** The admitted ingress context the prepare carries. */
@@ -121,6 +133,7 @@ export interface ManagedWorkspaceSync {
       operationId: string;
       sourceWorkspaceRefId: string;
       targetMachineId: string;
+      seedRequestKey: string;
       contentPolicy: WorkspaceContentPolicyV1;
     }>,
     exportSource: (canonicalSourcePath: string, managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource']) => Promise<T>,
@@ -130,7 +143,8 @@ export interface ManagedWorkspaceSync {
   withSourceSeedAuthorization<T>(
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[],
-    action: () => Promise<T>,
+    /** Receives the value its prepare carries to the receiving computer. */
+    action: (seedRequestKey: string) => Promise<T>,
     endpoints?: WorkspaceSyncSourceSeedEndpoints,
   ): Promise<T>;
 }

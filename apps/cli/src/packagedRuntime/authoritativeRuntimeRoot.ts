@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { projectPathFromModuleUrl } from '@/projectPath';
+import { resolveCliProjectTree } from '@/projectPath';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import { defaultCanImportFirstPartyPluginSource } from './firstPartySourceRuntime';
 import {
@@ -43,6 +43,44 @@ export type RuntimeAuthorityParams = Readonly<{
   currentExecPath?: string;
   processEnv?: NodeJS.ProcessEnv;
 }>;
+
+// The daemon artifact manifest identifies the executing payload and its
+// separately published support artifact.
+export function readStackDaemonArtifact(physicalPayloadRoot: string): Readonly<{
+  artifactsDir: string;
+  artifactFingerprint: string;
+  supportArtifactFingerprint: string | null;
+}> | null {
+  const artifactDir = dirname(physicalPayloadRoot);
+  const componentDir = dirname(artifactDir);
+  const artifactsDir = dirname(componentDir);
+  if (
+    basename(physicalPayloadRoot) !== 'payload'
+    || basename(componentDir) !== 'daemon'
+    || basename(artifactsDir) !== 'artifacts'
+  ) return null;
+
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(artifactDir, 'manifest.json'), 'utf8'));
+    if (
+      !manifest || typeof manifest !== 'object' || Array.isArray(manifest)
+      || !('version' in manifest) || manifest.version !== 1
+      || !('component' in manifest) || manifest.component !== 'daemon'
+      || !('payloadDir' in manifest) || manifest.payloadDir !== 'payload'
+      || !('artifactFingerprint' in manifest) || manifest.artifactFingerprint !== basename(artifactDir)
+    ) return null;
+    return {
+      artifactsDir,
+      artifactFingerprint: manifest.artifactFingerprint,
+      supportArtifactFingerprint: 'daemonSupportArtifactFingerprint' in manifest
+        && typeof manifest.daemonSupportArtifactFingerprint === 'string'
+        ? manifest.daemonSupportArtifactFingerprint
+        : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function isExplicitStackSourceRoot(
   root: string,
@@ -101,12 +139,10 @@ function resolveModuleRuntimeAuthority(
       return resolveRunnerSnapshotRuntimeAuthority(snapshotRoot, processEnv);
     }
 
-    const moduleProjectRoot = projectPathFromModuleUrl(moduleUrl);
-    const normalizedModuleProjectRoot = normalizePathLike(moduleProjectRoot).replace(/\/+$/u, '');
-    const moduleTree = modulePath.startsWith(`${normalizedModuleProjectRoot}/`)
-      ? modulePath.slice(normalizedModuleProjectRoot.length + 1).split('/')[0]
-      : null;
-    if (moduleTree === 'src') {
+    const runtime = resolveCliProjectTree(modulePath);
+    const moduleProjectRoot = runtime?.root;
+    const moduleTree = runtime?.tree;
+    if (moduleProjectRoot && moduleTree === 'src') {
       return {
         projectRoot: moduleProjectRoot,
         runtimeRoot: moduleProjectRoot,
@@ -122,7 +158,7 @@ function resolveModuleRuntimeAuthority(
     // `package-dist` is the copy `build` makes for the npm package. In a checkout
     // it has no plugins of its own beside it, so it is source there as well; the
     // npm package and an installed version carry no `src`.
-    if (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup' || moduleTree === 'package-dist') {
+    if (moduleProjectRoot && (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup' || moduleTree === 'package-dist')) {
       return {
         projectRoot: moduleProjectRoot,
         runtimeRoot: moduleProjectRoot,

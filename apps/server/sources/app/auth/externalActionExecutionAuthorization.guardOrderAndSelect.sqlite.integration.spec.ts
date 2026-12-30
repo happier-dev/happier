@@ -392,10 +392,12 @@ describe('External Action backup HTTP guard order, batching, and contributed rec
         expect(countDeploymentQueries(invalidWorkspaceList.queries)).toHaveLength(0);
 
         // 5. Valid copy-source destination Environment artifact read batches both scopes (1 env + 1 link, 0 Deployment queries).
+        const destEnvArtifactId = destination.environment.contentArtifactId;
+        if (destEnvArtifactId === null) throw new Error('Expected the destination Environment artifact');
         const destEnvArtifact = await verifyRestore({
             method: 'GET',
-            path: `/v1/artifacts/${encodeURIComponent(destination.environment.contentArtifactId)}`,
-            routeInput: { id: destination.environment.contentArtifactId },
+            path: `/v1/artifacts/${encodeURIComponent(destEnvArtifactId)}`,
+            routeInput: { id: destEnvArtifactId },
         });
         expect(destEnvArtifact.result).not.toBeNull();
         expect(destEnvArtifact.result?.deploymentChildArtifactRead).toMatchObject({

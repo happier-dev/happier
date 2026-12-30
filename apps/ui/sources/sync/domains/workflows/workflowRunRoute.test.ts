@@ -34,12 +34,26 @@ describe('workflow Run routes', () => {
             .toBe('/workflows/runs/same-run?target=occurrence&automationId=automation%2F1');
     });
 
-    it('opens a Run row through the reader identified by its held origin', () => {
-        expect(createWorkflowRunListRowRoute({ id: 'run-one', summary: { origin: { kind: 'automation', automationId: 'automatic' } }, automation: null }, 'home-b'))
+    it('keeps the occurrence reader and Home when opening an invocation', () => {
+        expect(createWorkflowInvocationRoute({ kind: 'occurrence', automationId: 'pull/requests', runId: 'occurrence-42' },
+            'map/step', 'home-b')).toBe('/workflows/runs/occurrence-42?target=occurrence&automationId=pull%2Frequests&invocationId=map%2Fstep&serverId=home-b');
+    });
+
+    it('opens the same Automation Run through the viewer’s available reader on its Home', () => {
+        const run = { id: 'run-one', summary: { ownerAccountId: 'owner-b', origin: { kind: 'automation', automationId: 'automatic' } } as const, automation: null };
+        expect(createWorkflowRunListRowRoute(run, 'home-b', 'owner-b'))
             .toBe('/workflows/runs/run-one?target=occurrence&automationId=automatic&serverId=home-b');
-        expect(createWorkflowRunListRowRoute({ id: 'run-one', summary: null, automation: { automationId: 'legacy' } }, 'home-b'))
+        expect(createWorkflowRunListRowRoute(run, 'home-b', 'viewer-b'))
+            .toBe('/workflows/runs/run-one?serverId=home-b');
+        expect(createWorkflowRunListRowRoute(run, 'home-b', 'focused-account-a'))
+            .toBe('/workflows/runs/run-one?serverId=home-b');
+    });
+
+    it('keeps retained occurrence routes and direct managed routes', () => {
+        expect(createWorkflowRunListRowRoute({ id: 'run-one', summary: null, automation: { automationId: 'legacy' } }, 'home-b', 'owner-b'))
             .toBe('/workflows/runs/run-one?target=occurrence&automationId=legacy&serverId=home-b');
-        expect(createWorkflowRunListRowRoute({ id: 'run-one', summary: { origin: { kind: 'direct' } }, automation: null }, 'home-b'))
+        expect(createWorkflowRunListRowRoute({ id: 'run-one', summary: { ownerAccountId: 'owner-b', origin: { kind: 'direct' } },
+            automation: { automationId: 'legacy' } }, 'home-b', 'owner-b'))
             .toBe('/workflows/runs/run-one?serverId=home-b');
     });
 

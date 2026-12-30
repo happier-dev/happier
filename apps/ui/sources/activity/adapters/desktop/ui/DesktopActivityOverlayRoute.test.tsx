@@ -8,6 +8,7 @@ import { collectNodeText, createDeferred, flushHookEffects, invokeTestInstanceHa
 
 import type { BotFaceSnapshot } from '../presentation/notchBotTypes';
 import type {
+    DesktopActivityOverlayMove,
     DesktopActivityOverlayPointer,
     DesktopActivityOverlayPresent,
     DesktopActivityOverlayWindowStatePayload,
@@ -27,6 +28,7 @@ const listenDesktopActivityOverlayWindowStateMock = vi.hoisted(
     () => vi.fn<(handler: (payload: DesktopActivityOverlayWindowStatePayload) => void) => Promise<() => void>>(async () => () => {}),
 );
 const presentDesktopActivityOverlayMock = vi.hoisted(() => vi.fn<(payload: DesktopActivityOverlayPresent) => Promise<void>>(async () => {}));
+const moveDesktopActivityOverlayMock = vi.hoisted(() => vi.fn<(payload: DesktopActivityOverlayMove) => Promise<void>>(async () => {}));
 const pointer = vi.hoisted(() => ({ handler: null as ((event: DesktopActivityOverlayPointer) => void) | null }));
 const presentation = vi.hoisted(() => ({ handler: null as ((request: { state: 'rest' | 'open' | 'pinned'; focus: boolean }) => void) | null }));
 const emitDesktopActivityOverlayInteractionMock = vi.hoisted(
@@ -141,6 +143,7 @@ vi.mock('../runtime/desktopActivityOverlayBridge', () => ({
     listenDesktopActivityOverlayWindowState: (handler: (payload: DesktopActivityOverlayWindowStatePayload) => void) =>
         listenDesktopActivityOverlayWindowStateMock(handler),
     presentDesktopActivityOverlay: (payload: DesktopActivityOverlayPresent) => presentDesktopActivityOverlayMock(payload),
+    moveDesktopActivityOverlay: (payload: DesktopActivityOverlayMove) => moveDesktopActivityOverlayMock(payload),
     listenDesktopActivityOverlayPointer: async (handler: (event: DesktopActivityOverlayPointer) => void) => {
         pointer.handler = handler;
         return () => { pointer.handler = null; };
@@ -264,6 +267,7 @@ describe('DesktopActivityOverlayRoute', () => {
         listenDesktopActivityOverlayWindowStateMock.mockReset();
         reducedMotion.value = false;
         presentDesktopActivityOverlayMock.mockReset();
+        moveDesktopActivityOverlayMock.mockClear();
         emitDesktopActivityOverlayInteractionMock.mockReset();
         alertError.mockClear();
         executeDesktopActivityOverlayInteractionWithResultMock.mockReset();
@@ -336,6 +340,52 @@ describe('DesktopActivityOverlayRoute', () => {
         });
     });
 
+    it.each([
+        ['floating', true, { x: 24, y: 30 }],
+        ['floating', false, { x: 24, y: 30 }],
+        ['top', true, { x: 24, y: 0 }],
+        ['left', true, { x: 0, y: 30 }],
+        ['right', true, { x: 0, y: 30 }],
+    ] as const)('drags the mounted %s notch (standard: %s) and still opens on a short press', async (dock, visible, delta) => {
+        reducedMotion.value = true;
+        vi.useFakeTimers();
+        const base = createWindowState({ visible });
+        const screen = await renderRoute({ ...base, policy: { ...base.policy, dock } });
+        const handle = document.createElement('div');
+        handle.setPointerCapture = vi.fn();
+        handle.hasPointerCapture = () => true;
+        handle.releasePointerCapture = vi.fn();
+        const pointerAt = (screenX: number, screenY: number) => ({
+            button: 0, isPrimary: true, pointerId: 1, screenX, screenY, target: handle, currentTarget: handle,
+            preventDefault: vi.fn(),
+        });
+        const gesture = screen.findByTestId('desktop-activity-overlay-notch')!.props;
+        const pressTarget = `desktop-activity-overlay-${visible ? 'collapsed' : 'notch-tip'}`;
+        await act(async () => {
+            gesture.onPointerDown?.(pointerAt(200, 200));
+            gesture.onPointerMove?.(pointerAt(224, 230));
+            await vi.advanceTimersByTimeAsync(32);
+        });
+        expect(moveDesktopActivityOverlayMock.mock.calls).toEqual([[{ delta, commit: false }]]);
+
+        await act(async () => {
+            gesture.onPointerUp?.(pointerAt(224, 230));
+            screen.pressByTestId(pressTarget);
+            await vi.advanceTimersByTimeAsync(32);
+        });
+        expect(moveDesktopActivityOverlayMock.mock.calls).toEqual([[{ delta, commit: false }], [{ delta: { x: 0, y: 0 }, commit: true }]]);
+        expect(notchForm(screen)).toBe(visible ? 'standard' : 'tip');
+
+        await act(async () => {
+            gesture.onPointerDown?.(pointerAt(200, 200));
+            gesture.onPointerUp?.(pointerAt(201, 201));
+            screen.pressByTestId(pressTarget);
+            await vi.advanceTimersByTimeAsync(32);
+        });
+        expect(moveDesktopActivityOverlayMock).toHaveBeenCalledTimes(2);
+        expect(notchForm(screen)).toBe('open');
+    });
+
     it('lays out expanded and pinned content inside the native input island when the paint envelope is larger', async () => {
         reducedMotion.value = true;
         const base = createWindowState();
@@ -352,6 +402,27 @@ describe('DesktopActivityOverlayRoute', () => {
             expect(notchForm(screen)).toBe('open');
             expect(screen.findByTestId('desktop-activity-overlay-notch')?.props.style)
                 .toMatchObject({ left: 24, top: 140, width: 464, height: 280 });
+        }
+    });
+
+    it.each(['up', 'down'] as const)('keeps the resting Floating notch in the input island when it grows %s', async (y) => {
+        reducedMotion.value = true;
+        const paintInsets = resolveNotchPaintInsets('floating', resolveBoxShadowPaintInsets(buildGlassCastShadow(true)));
+        for (const [visible, width, height] of [[false, 48, 6], [true, 120, 32]] as const) {
+            const islandRect = { x: paintInsets.left, y: paintInsets.top, width, height };
+            const frame = { dock: 'floating' as const, growth: { x: 'right' as const, y }, islandRect,
+                anchorOffset: { x: (paintInsets.left - paintInsets.right) / 2, y: (paintInsets.top - paintInsets.bottom) / 2 } };
+            const screen = await renderRoute(createWindowState({ visible, frame }));
+            expect(notchForm(screen)).toBe(visible ? 'standard' : 'tip');
+            const notch = screen.findByTestId('desktop-activity-overlay-notch')!;
+            expect(notch.props.style).toMatchObject({
+                left: islandRect.x, top: islandRect.y, width, height,
+            });
+            if (!visible) {
+                expect(notch.findAllByProps({ testID: 'desktop-activity-overlay-notch-tip' })).not.toHaveLength(0);
+                expect(presentDesktopActivityOverlayMock.mock.lastCall?.[0].extent.paintInsets).toEqual(paintInsets);
+            }
+            await screen.unmount();
         }
     });
 
@@ -590,6 +661,32 @@ describe('DesktopActivityOverlayRoute', () => {
 
         await openFromKeyboard(screen);
         expect(focus.focusedTestIds.at(-1)).toBe('desktop-activity-overlay-session-row-session-1');
+    });
+
+    it('honors focused pins from hover-open and pinned without focusing a later unfocused open', async () => {
+        vi.useFakeTimers();
+        const focus = createFocusRecorder();
+        const screen = await renderRoute(createWindowState(), { createNodeMock: focus.createNodeMock });
+        const request = async (state: 'rest' | 'open' | 'pinned', shouldFocus: boolean) => {
+            await act(async () => { presentation.handler?.({ state, focus: shouldFocus }); });
+        };
+
+        await act(async () => { pointer.handler?.({ kind: 'enter' }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(notchForm(screen)).toBe('open');
+        expect(focus.focusedTestIds).toEqual([]);
+
+        const firstControl = 'desktop-activity-overlay-session-row-session-1';
+        await request('pinned', true);
+        expect(focus.focusedTestIds).toEqual([firstControl]);
+        await request('pinned', true);
+        expect(focus.focusedTestIds).toEqual([firstControl, firstControl]);
+
+        await request('rest', false);
+        expect(notchForm(screen)).toBe('standard');
+        await request('open', false);
+        expect(notchForm(screen)).toBe('open');
+        expect(focus.focusedTestIds).toEqual([firstControl, firstControl]);
     });
 
     it.each(['overlay', 'window'] as const)('opens a plain Session with the notch conversation preference %s', async (where) => {
@@ -885,9 +982,20 @@ describe('DesktopActivityOverlayRoute', () => {
             const screen = await renderRoute(withBots({}, null));
             expect(screen.findByTestId('desktop-activity-overlay-face-bot-flake')).toBeTruthy();
 
-            await act(async () => { screen.pressByTestId('desktop-activity-overlay-face-bot-flake'); });
+            const face = document.createElement('button');
+            face.setPointerCapture = vi.fn();
+            face.hasPointerCapture = () => false;
+            const gesture = screen.findByTestId('desktop-activity-overlay-notch')!.props;
+            const event = { button: 0, pointerId: 1, screenX: 200, screenY: 200, target: face,
+                currentTarget: document.createElement('div'), preventDefault: vi.fn() };
+            await act(async () => {
+                gesture.onPointerDown?.(event);
+                gesture.onPointerUp?.(event);
+                screen.pressByTestId('desktop-activity-overlay-face-bot-flake');
+            });
             await flushHookEffects();
 
+            expect(face.setPointerCapture).not.toHaveBeenCalled();
             expect(emitted('session.open')).toEqual([{ sessionId: 'bot-flake', serverId: 'server-1', presentation: 'overlay' }]);
             expect(notchForm(screen)).toBe('open');
             expect(screen.findByTestId('desktop-activity-overlay-conversation')).toBeNull();
@@ -1114,7 +1222,7 @@ describe('DesktopActivityOverlayRoute', () => {
                     ],
                     cards: [{
                         id: 'permission:rq-1', kind: 'permission_request', requestId: 'rq-1', sessionId: 'bot-flake', serverId: 'server-1',
-                        title: 'Edit a file', summary: 'Edit', toolLabel: 'Edit', questionText: null, count: 1, risk: 'low',
+                        title: 'Edit a file', summary: 'Edit', toolLabel: 'Edit', questionText: null, count: 1,
                         openActionIdentifier: 'open-session:bot-flake', allowActionIdentifier: 'approve-permission', denyActionIdentifier: 'deny-permission',
                         actions: [
                             { id: 'grant-once', label: 'Allow this edit', actionIdentifier: 'approve-permission', data: permission, tone: 'primary' },
@@ -1169,6 +1277,46 @@ describe('DesktopActivityOverlayRoute', () => {
                 send, send,
             ]);
             expect(screen.findByTestId('desktop-activity-overlay-quick-reply-input')?.props.value).toBe('');
+        });
+
+        it.each([false, true])('preserves a revised reply when send settles (reopened: %s)', async (reopen) => {
+            draftIpc.drafts = { 'bot-flake': 'Continue', 'bot-release': 'Release notes' };
+            let publish!: (state: DesktopActivityOverlayWindowStatePayload) => void;
+            listenDesktopActivityOverlayWindowStateMock.mockImplementation(async listener => {
+                publish = listener;
+                return () => {};
+            });
+            const original = withBots();
+            const screen = await renderRoute(original);
+            await act(async () => { presentation.handler?.({ state: 'pinned', focus: false }); });
+            await flushHookEffects();
+
+            let accept!: () => void;
+            executeDesktopActivityOverlayInteractionWithResultMock.mockImplementationOnce(({ data }) =>
+                new Promise(resolve => {
+                    accept = () => resolve({ requestId: 'reply', ok: true, result: { status: 'accepted', localId: data.localId } });
+                }));
+            await act(async () => { screen.pressByTestId('desktop-activity-overlay-quick-reply-send'); });
+            if (reopen) {
+                await act(async () => { publish(withBots({}, release)); });
+                await flushHookEffects();
+                expect(screen.findByTestId('desktop-activity-overlay-quick-reply-input')?.props.value).toBe('Release notes');
+                await act(async () => { publish(original); });
+                await flushHookEffects();
+            }
+            const input = () => screen.findByTestId('desktop-activity-overlay-quick-reply-input');
+            await act(async () => { invokeTestInstanceHandler(input(), 'onChangeText', 'Continued investigation'); });
+            await flushHookEffects();
+            await act(async () => { accept(); });
+            await flushHookEffects();
+
+            expect(input()?.props.value).toBe('Continued investigation');
+            expect(draftIpc.drafts).toEqual({ 'bot-flake': 'Continued investigation', 'bot-release': 'Release notes' });
+            await act(async () => { publish(withBots({}, release)); });
+            await flushHookEffects();
+            await act(async () => { publish(original); });
+            await flushHookEffects();
+            expect(input()?.props.value).toBe('Continued investigation');
         });
 
         it('goes back to how a pinned Bot is once it no longer asks', async () => {

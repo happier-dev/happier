@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -21,7 +20,7 @@ import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -47,7 +46,14 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     prepareSession = fixture.prepareSessionControl(account, { env: { HAPPIER_CLAUDE_PATH: shim.executablePath } });
   });
 
+  beforeAll(async () => { await prepareSession(); });
+
   afterAll(async () => { await fixture?.stop(); });
+
+  const createFolderSession = async () => {
+    const machine = await prepareSession();
+    return fixture.assertKnownGoodSessionControl(account, machine);
+  };
 
   const person: Execute = (actionId, input) => account.executeReviewed(actionId, input);
   async function invoke(execute: Execute, actionId: ActionId, input: unknown) {
@@ -69,7 +75,7 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
 
   it('reopens the Section and two nested Folders with both Sessions filed by one write', async () => {
     const [first, second] = await Promise.all(
-      Array.from({ length: 2 }, () => createSession(fixture.server.baseUrl, account.auth.token)),
+      Array.from({ length: 2 }, createFolderSession),
     );
     fixture.takeRequestObservations();
     const section = await createFolder(person, 'Release');
@@ -104,7 +110,7 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     const nested = await createFolder(person, 'Completed work', root.folderId);
     const unaffected = await createFolder(person, 'Active work');
     const [rootSession, nestedSession, outsideSession] = await Promise.all(
-      Array.from({ length: 3 }, () => createSession(fixture.server.baseUrl, account.auth.token)),
+      Array.from({ length: 3 }, createFolderSession),
     );
     for (const [{ sessionId }, folderId] of [
       [rootSession, root.folderId], [nestedSession, nested.folderId], [outsideSession, unaffected.folderId],
@@ -122,9 +128,14 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(archived.failures).toEqual([]);
     expect(archived.unknownSessionIds).toEqual([]);
     expect(new Set(archived.archivedSessionIds)).toEqual(new Set(sessionIds));
-    expect(fixture.takeRequestObservations().filter(({ method, path }) =>
+    const archiveRequests = fixture.takeRequestObservations().filter(({ method, path }) =>
       method === 'POST' && /^\/v2\/sessions\/[^/]+\/archive$/.test(path),
-    ).map(({ path }) => path).sort()).toEqual(sessionIds.map(id => `/v2/sessions/${id}/archive`).sort());
+    );
+    const archivePaths = sessionIds.map(id => `/v2/sessions/${id}/archive`).sort();
+    expect([...new Set(archiveRequests.map(({ path }) => path))].sort()).toEqual(archivePaths);
+    // Active Sessions can refuse the first attempt while the CLI stops them.
+    expect(archiveRequests.filter(({ statusCode }) => statusCode === 200).map(({ path }) => path).sort())
+      .toEqual(archivePaths);
     for (const id of sessionIds) {
       expect(await fetchSessionV2(fixture.server.baseUrl, account.auth.token, id))
         .toMatchObject({ archivedAt: expect.any(Number) });
@@ -185,8 +196,8 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     const section = await createFolder(person, 'Native filing requests');
     const child = await createFolder(person, 'Requested folder', section.folderId);
     const neighbor = await createFolder(person, 'Other work', section.folderId);
-    const target = await createSession(fixture.server.baseUrl, account.auth.token);
-    const unaffected = await createSession(fixture.server.baseUrl, account.auth.token);
+    const target = await createFolderSession();
+    const unaffected = await createFolderSession();
     await invoke(person, 'session.folder.set', { sessionIds: [unaffected.sessionId], folderId: neighbor.folderId });
     const native: Execute = (actionId, input) => fixture.executeSessionMcpAction(account,
       { sessionId, logPath: agentLogPath }, actionId, input);

@@ -1,25 +1,24 @@
 import * as React from 'react';
-import type { DeploymentEnvironmentReadDetailV1, DeploymentReceiptReadDetailV1, DeploymentReadControllerV1,
-    DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import { isDeploymentReadDemandActiveV1, type DeploymentEnvironmentReadDetailV1, type DeploymentReceiptReadDetailV1,
+    type DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { hasPublicTelemetryCollectorIngressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
-import { readDeploymentEnvironmentTelemetryRoute } from './deploymentReadTransport';
-import { DeploymentTelemetryPanel, DeploymentTelemetryTabs, type TelemetryTab } from './DeploymentTelemetryPanel';
+import { createDeploymentReadTransport, readDeploymentEnvironmentTelemetryRoute, type PublicCollectorDomainPage } from './deploymentReadTransport';
+import { DeploymentTelemetryPanel, DeploymentTelemetryTabs, type TelemetryTabEntry } from './DeploymentTelemetryPanel';
 import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
-import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
+import { readDeploymentHomeWake } from './deploymentHomeWake';
 
 type PanelProps = React.ComponentProps<typeof DeploymentTelemetryPanel>;
 type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'servicesWithoutOtlp'
     | 'servingDeploymentId' | 'hostedDeploymentPluginId' | 'telemetryApplied' | 'eventsEndpoint' | 'lastDeployAtMs'> & Readonly<{
     detail: DeploymentEnvironmentReadDetailV1;
     servingReceipt: DeploymentReceiptReadDetailV1 | null;
-    controller: DeploymentReadControllerV1 | null;
     demand: DeploymentReadDemandV1;
 }>;
 
@@ -32,7 +31,7 @@ export function DeploymentEnvironmentSourceCapture({ lifetime, environmentId, pr
     environmentId: string;
     projectSourceId?: string;
     active: boolean;
-    initialTelemetryTab?: TelemetryTab;
+    initialTelemetryTab?: TelemetryTabEntry;
     fallback: React.ReactNode;
 }>) {
     const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
@@ -70,23 +69,57 @@ export function DeploymentEnvironmentSourceCapture({ lifetime, environmentId, pr
 }
 
 /** Projects the serving deployment's facts for both native Telemetry entry points. */
-export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvironmentTelemetry({ servingReceipt, controller, demand, ...props }: Props) {
+export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvironmentTelemetry({ servingReceipt, demand, ...props }: Props) {
     const { detail } = props;
     const collectorId = detail.environment.telemetryMachineId;
     const telemetryPlacement = detail.environment.telemetryPlacement;
     const boundEndpoint = React.useMemo(() => readProductEventsEndpoint(detail.content), [detail.content]);
-    const wantsPublicDomain = !boundEndpoint.origin && Boolean(collectorId && detail.content?.telemetry?.events);
-    const domains = useDeploymentEnvironmentDomains(wantsPublicDomain ? controller : null, detail.environment.id, demand);
-    const collectorDomain = wantsPublicDomain ? domains.result.items.find(({ domain, content }) => {
-        if (domain.state !== 'active' || content.target.kind !== 'telemetry') return false;
-        const origin = domain.placements?.find(capture =>
-            capture.desired && capture.listener === 'privateOrigin'
-            && (capture.telemetryCollector?.machineId ?? capture.placement.machineId) === collectorId);
-        return origin !== undefined && hasPublicTelemetryCollectorIngressV1(content, origin.placement,
-            domain.placements?.some(capture => capture.desired && capture.listener === 'public') === true);
-    }) : undefined;
-    const collectorHostname = readDeploymentDomainHostnameV1(collectorDomain?.content.hostname);
-    const collectorOrigin = collectorHostname ? `https://${collectorHostname}` : undefined;
+    const lifetime = props.lifetime;
+    const serverId = detail.environment.serverId;
+    const wantsPublicDomain = !boundEndpoint.origin && detail.content?.telemetry?.events === true
+        && isDeploymentReadDemandActiveV1(demand);
+    const [collectorDomain, setCollectorDomain] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        serverId: string;
+        machineId: string;
+        origin: string | undefined;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!wantsPublicDomain || !lifetime?.isCurrent() || !collectorId) return;
+        const transport = createDeploymentReadTransport(lifetime);
+        let cancellation: AbortController | undefined;
+        let collectorEnvironmentId: string | undefined;
+        const read = async () => {
+            if (!lifetime.isCurrent()) return;
+            cancellation?.abort();
+            cancellation = new AbortController();
+            const { signal } = cancellation;
+            let app: PublicCollectorDomainPage['app'] = null;
+            let cursor: string | undefined;
+            let endpoint: string | undefined;
+            do {
+                const page = await transport.listPublicCollectorDomains(lifetime.scope,
+                    { serverId, machineId: collectorId, app: app ?? undefined, cursor }, { signal });
+                if (signal.aborted) return;
+                if (!page.ok) break;
+                app = page.value.app;
+                collectorEnvironmentId = app?.environmentId;
+                endpoint = page.value.items[0]?.endpoint;
+                cursor = page.value.nextCursor ?? undefined;
+            } while (cursor && !endpoint);
+            setCollectorDomain({ lifetime, serverId, machineId: collectorId,
+                origin: endpoint ? new URL(endpoint).origin : undefined });
+        };
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            const wake = readDeploymentHomeWake(event);
+            if (wake === 'all' || wake?.some(hint => hint.environmentId === collectorEnvironmentId)) void read();
+        }, { serverIds: [lifetime.scope.serverId] });
+        const retire = lifetime.onRetire(() => { cancellation?.abort(); unsubscribe(); });
+        void read();
+        return () => { cancellation?.abort(); unsubscribe(); retire.dispose(); };
+    }, [wantsPublicDomain, lifetime, serverId, collectorId]);
+    const collectorOrigin = wantsPublicDomain && collectorDomain && collectorDomain.lifetime === lifetime && collectorDomain.serverId === serverId
+        && collectorDomain.machineId === collectorId ? collectorDomain.origin : undefined;
     const hostedServerOrigin = React.useMemo(() => {
         if (telemetryPlacement !== 'hosted' || boundEndpoint.origin || !props.lifetime) return undefined;
         const serverUrl = getServerProfileById(props.lifetime.scope.serverId)?.serverUrl;

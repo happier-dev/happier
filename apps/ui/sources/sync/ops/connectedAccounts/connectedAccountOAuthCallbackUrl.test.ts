@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
+import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1, resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
+import { formatBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { MCP_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import {
   captureConnectedAccountOAuthCallbackUrl,
@@ -53,15 +54,25 @@ it('keeps capture repeatable until the matching mounted callback takes custody',
   expect(readCapturedConnectedAccountOAuthCallbackUrl(MCP_OAUTH_CALLBACK_URL_V1)).toBeUndefined();
 });
 
-it('answers a Connected Account callback at the web app origin its Home advertised', () => {
-  const qaCallback = 'http://happier-qa.localhost:19364/oauth/connected-account/callback';
+it.each(['', '/clients/ui'])('recognizes the callback under the web app base %s advertised by Home', base => {
+  const qaCallback = resolveConnectedAccountOAuthCallbackUrlV1({ homeWebappUrl: 'http://happier-qa.localhost:19364' + base });
   const browser = browserAt(`${qaCallback}?code=x&state=attempt.nonce`);
   captureConnectedAccountOAuthCallbackUrl(browser);
   expect(browser.location.search).toBe('');
-  expect(resolveConnectedAccountOAuthCallbackPageUrl('http://happier-qa.localhost:19364')).toBe(qaCallback);
   expect(readCapturedConnectedAccountOAuthCallbackUrl(CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1)).toBeUndefined();
   expect(readCapturedConnectedAccountOAuthCallbackUrl(qaCallback)).toBe(`${qaCallback}?code=x&state=attempt.nonce`);
   releaseCapturedConnectedAccountOAuthCallbackUrl(qaCallback);
+});
+
+it('captures the Broker return fragment before the web router starts', () => {
+  const callback = CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1;
+  const entry = 'A'.repeat(43);
+  const value = 'B'.repeat(42) + 'A';
+  const returned = formatBrokerOAuthAppReturnV1(callback, entry, value);
+  const browser = browserAt(returned);
+  captureConnectedAccountOAuthCallbackUrl(browser);
+  expect(browser.location.href).toBe(callback);
+  expect(readCapturedConnectedAccountOAuthCallbackUrl(callback)).toBe(returned);
 });
 
 it('answers for the hosted web app where there is no browser origin (native universal link)', () => {

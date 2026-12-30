@@ -18,6 +18,7 @@ import type {
  */
 export type SessionCompanionPlacement =
     | Readonly<{ kind: 'hidden' }>
+    | Readonly<{ kind: 'side_panel' }>
     | Readonly<{ kind: 'mobile_control' }>
     | Readonly<{
         kind: 'collapsed_control';
@@ -59,6 +60,7 @@ export type SessionCompanionPlacementInput = Readonly<{
 }>;
 
 const HIDDEN: SessionCompanionPlacement = Object.freeze({ kind: 'hidden' });
+const SIDE_PANEL: SessionCompanionPlacement = Object.freeze({ kind: 'side_panel' });
 const MOBILE_CONTROL: SessionCompanionPlacement = Object.freeze({ kind: 'mobile_control' });
 
 export const SESSION_COMPANION_RAIL_GUTTER_PX = 16;
@@ -102,9 +104,10 @@ export function resolveSessionCompanionPlacement(
     input: SessionCompanionPlacementInput,
 ): SessionCompanionPlacement {
     const { preference, paneLayout } = input;
+    if (input.presentedInSidePanel) {
+        return paneLayout && paneLayout.layout.right !== 'hidden' ? SIDE_PANEL : HIDDEN;
+    }
     if (!preference.visible) return HIDDEN;
-    // One Companion on screen: while the side panel presents it, the main region draws no second copy.
-    if (input.presentedInSidePanel === true) return HIDDEN;
 
     // A pane overlay owns z-order and the focus boundary, and a hidden main region
     // must not keep an inert card mounted behind the active surface.

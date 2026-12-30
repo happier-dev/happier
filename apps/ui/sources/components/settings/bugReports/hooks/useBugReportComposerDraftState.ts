@@ -22,6 +22,7 @@ export function useBugReportComposerDraftState(input: Readonly<{
   profile: Profile | null;
   serverUrlDefault: string;
 }>): {
+  hasEditedText: boolean;
   title: string;
   setTitle: (value: string) => void;
   reporterGithubUsername: string;
@@ -54,8 +55,6 @@ export function useBugReportComposerDraftState(input: Readonly<{
   setServerUrl: (value: string) => void;
   serverVersion: string;
   setServerVersion: (value: string) => void;
-  acceptedPrivacyNotice: boolean;
-  setAcceptedPrivacyNotice: (value: boolean) => void;
   crashReportStatus: 'loading' | 'saved' | 'none' | 'discarded';
   discardSavedCrash: () => Promise<void>;
   copySavedCrash: () => Promise<void>;
@@ -65,7 +64,7 @@ export function useBugReportComposerDraftState(input: Readonly<{
   }>) => BugReportComposerSubmissionInput;
 } {
   const [title, setTitle] = React.useState('');
-  const { reporterGithubUsername, setReporterGithubUsername } = useBugReportReporterGithubUsername(input.profile);
+  const { reporterGithubUsername, setReporterGithubUsername, reporterGithubUsernameEdited } = useBugReportReporterGithubUsername(input.profile);
   const [summary, setSummary] = React.useState('');
   const [currentBehavior, setCurrentBehavior] = React.useState('');
   const [expectedBehavior, setExpectedBehavior] = React.useState('');
@@ -85,15 +84,18 @@ export function useBugReportComposerDraftState(input: Readonly<{
     version: Platform.Version,
     userAgent: typeof navigator === 'undefined' ? null : navigator.userAgent ?? null,
   }));
-  const [deviceModel, setDeviceModel] = React.useState(Constants.deviceName ?? '');
+  const defaultDeviceModel = Constants.deviceName ?? '';
+  const [deviceModel, setDeviceModel] = React.useState(defaultDeviceModel);
   const [serverUrl, setServerUrlState] = React.useState(input.serverUrlDefault);
   const [serverUrlEdited, setServerUrlEdited] = React.useState(false);
   const [serverVersion, setServerVersion] = React.useState('');
 
-  const [acceptedPrivacyNotice, setAcceptedPrivacyNotice] = React.useState(false);
   const [crashReportStatus, setCrashReportStatus] = React.useState<'loading' | 'saved' | 'none' | 'discarded'>('loading');
   const writeClipboard = useClipboardWrite(undefined, { enabled: crashReportStatus === 'saved' });
-  const edited = React.useRef({ title: false, summary: false, currentBehavior: false, appVersion: false, platformValue: false, osVersion: false });
+  const edited = React.useRef({
+    title: false, summary: false, currentBehavior: false,
+    appVersion: false, platformValue: false, osVersion: false,
+  });
 
   React.useEffect(() => {
     let cancelled = false;
@@ -185,10 +187,8 @@ export function useBugReportComposerDraftState(input: Readonly<{
       deploymentType,
       includeDiagnostics: draft.includeDiagnostics,
       diagnosticsKinds: draft.diagnosticsKinds,
-      acceptedPrivacyNotice,
     });
   }, [
-    acceptedPrivacyNotice,
     appVersion,
     currentBehavior,
     deploymentType,
@@ -208,6 +208,8 @@ export function useBugReportComposerDraftState(input: Readonly<{
   ]);
 
   return {
+    hasEditedText: Object.values(edited.current).some(Boolean) || reporterGithubUsernameEdited || serverUrlEdited
+      || deviceModel !== defaultDeviceModel || Boolean(expectedBehavior || reproductionStepsText || whatChangedRecently || serverVersion),
     title,
     setTitle: editTitle,
     reporterGithubUsername,
@@ -240,8 +242,6 @@ export function useBugReportComposerDraftState(input: Readonly<{
     setServerUrl,
     serverVersion,
     setServerVersion,
-    acceptedPrivacyNotice,
-    setAcceptedPrivacyNotice,
     crashReportStatus,
     discardSavedCrash,
     copySavedCrash,

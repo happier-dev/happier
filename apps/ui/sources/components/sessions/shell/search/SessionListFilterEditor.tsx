@@ -12,11 +12,15 @@ import {
     type SelectionListStep,
 } from '@/components/ui/selectionList';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
-import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import {
+    teamGroupDisplayNameKey,
+    useScopedTeamGroupNameProjectionDisplayNames,
+} from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
-import { getTeamGroupsSnapshot } from '@/sync/store/teams/teamsSnapshots';
-import { teamGroupsQueryKeyV1 } from '@happier-dev/protocol/teams';
+import { readTeamGroup, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import type { TeamGroupV1 } from '@happier-dev/protocol/teams';
 
 import {
     buildSessionListFilterEditorModel,
@@ -32,7 +36,6 @@ import {
 } from './sessionListFilterEditorModel';
 import {
     buildQualifiedAudienceSelectionKey,
-    type SessionListFilterDeletedSelections,
     type SessionListViewContext,
     type SessionListViewFilters,
 } from './sessionListViewFilters';
@@ -56,6 +59,7 @@ import {
     buildSessionListConditionModel,
     resolveSessionListBaseConditionFields,
     restoreSessionListConditionToBase,
+    toSessionListConditionFilter,
     type SessionListConditionCopy,
 } from './sessionListConditionFields';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
@@ -117,7 +121,6 @@ export type SessionListFilterEditorProps = Readonly<{
     fixedShow?: SessionListViewFilters['show'][number];
     kinds?: SessionListViewFilters['show'];
     updateFilters(filters: SessionListViewFilters): void;
-    removeAuthoritativelyDeletedSelections(deleted: SessionListFilterDeletedSelections): void;
     setIncludeInactive(includeInactive: boolean): void;
     /** Source is a persisted device preference, so it is written through its own owner. */
     setSource(source: SessionListViewFilters['source']): void;
@@ -172,8 +175,11 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     const teamAudienceEnabled = props.queryEnabled && props.teamAudienceContext !== undefined;
     // The value list presented now (the menu's, or a token's): it demands its own choices, nothing else.
     const [openedFieldId, setOpenedFieldId] = React.useState<string | null>(null);
-    const teamAudienceSelected = [...props.filters.audiences.include, ...props.filters.audiences.exclude]
-        .some((audience) => audience.kind !== 'outside_teams');
+    const savedAudiences = React.useMemo(
+        () => [...props.filters.audiences.include, ...props.filters.audiences.exclude],
+        [props.filters.audiences],
+    );
+    const teamAudienceSelected = savedAudiences.some((audience) => audience.kind !== 'outside_teams');
     // Closed and with no Team condition on, the filter asks the Teams directory for nothing.
     const teamAudienceDemanded = presented && teamAudienceEnabled && (menuOpen || openedFieldId !== null || teamAudienceSelected);
     const directory = useTeamsDirectory({
@@ -193,22 +199,19 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         ? drilledTeamState.address
         : null;
     const selectedGroupTeam = React.useMemo<TeamAddress | null>(() => {
-        const selected = [...props.filters.audiences.include, ...props.filters.audiences.exclude].find((audience) => (
+        const selected = savedAudiences.find((audience) => (
             audience.kind === 'group' && audienceServerIds.includes(audience.serverId)
         ));
         return selected?.kind === 'group'
             ? { serverId: selected.serverId, teamId: selected.teamId }
             : null;
-    }, [audienceServerIds, props.filters.audiences]);
+    }, [audienceServerIds, savedAudiences]);
     const activeTeam = React.useMemo<TeamAddress | null>(() => {
         const context = props.teamAudienceContext;
         if (!context) return null;
         if (context.kind === 'team') return context.team;
         if (drilledTeam && audienceServerIds.includes(drilledTeam.serverId)) return drilledTeam;
-        // A retained Group filter still needs its canonical Group catalog checked
-        // even before the editor drills into that Team. This reuses the editor's
-        // one incumbent Group observer and does not create another filter-lifetime
-        // subscription or catalog.
+        // Read a saved Group's catalog so the Group can show its name.
         return selectedGroupTeam;
     }, [audienceServerIds, drilledTeam, props.teamAudienceContext, selectedGroupTeam]);
     const activeTeamScope = activeTeam
@@ -220,19 +223,31 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         archived: 'active',
         enabled: teamAudienceDemanded && activeTeam !== null,
     });
-    const openedGroupDisplayNames = useTeamGroupDisplayNames({
-        scope: activeTeamScope,
-        groups: groups.rows,
-    });
-    const directoryComplete = teamAudienceDemanded
-        && directory.kind !== 'loading'
-        && !directory.partial
-        && !directory.hasMore;
-    const activeGroupsComplete = teamAudienceDemanded
-        && activeTeam !== null
-        && groups.status === 'ready'
-        && groups.isCurrent
-        && !groups.hasMore;
+    // Reuse already-loaded Group projections, including archived ones, for saved IDs.
+    const savedGroups = React.useMemo(() => teamAudienceDemanded ? savedAudiences.flatMap((audience) => {
+        if (audience.kind !== 'group') return [];
+        const scope = directory.scopes.find((candidate) => candidate.serverId === audience.serverId);
+        return scope ? [{ scope, audience }] : [];
+    }) : [], [directory.scopes, savedAudiences, teamAudienceDemanded]);
+    const subscribeSavedGroups = React.useCallback((listener: () => void) =>
+        subscribeTeamsSnapshots(listener, { scopes: savedGroups.map(({ scope }) => scope), slices: ['groups'] }),
+    [savedGroups]);
+    const readSavedGroups = React.useMemo(() => {
+        let previous: readonly (TeamGroupV1 | null)[] = [];
+        return () => {
+            previous = retainShallow(previous, savedGroups.map(({ scope, audience }) =>
+                readTeamGroup(scope, audience, audience.groupId)));
+            return previous;
+        };
+    }, [savedGroups]);
+    const savedGroupRows = React.useSyncExternalStore(subscribeSavedGroups, readSavedGroups, readSavedGroups);
+    const groupNameInputs = React.useMemo(() => [
+        ...(activeTeamScope ? groups.rows.map(({ id, name }) => ({ scope: activeTeamScope, id, name })) : []),
+        ...savedGroupRows.flatMap((group, index) => group
+            ? [{ scope: savedGroups[index]!.scope, id: group.id, name: group.name }]
+            : []),
+    ], [activeTeamScope, groups.rows, savedGroupRows, savedGroups]);
+    const groupDisplayNames = useScopedTeamGroupNameProjectionDisplayNames(groupNameInputs);
 
     const audiences = React.useMemo<readonly SessionListFilterAudienceOption[]>(() => {
         const context = props.teamAudienceContext;
@@ -242,6 +257,8 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         const qualifyTeamLabel = (name: string, serverId: string) => props.homes.length <= 1
             ? name
             : `${name} · ${homeLabels.get(serverId) ?? serverId}`;
+        // A saved Team the directory doesn't list (archived, or no longer this person's) has no name to show.
+        const unlistedTeamLabel = t(directory.kind === 'loading' ? 'common.loading' : 'common.unavailable');
         const options: SessionListFilterAudienceOption[] = [...props.audiences];
         const rows = context.kind === 'team'
             ? directory.rows.filter((row) => (
@@ -260,11 +277,8 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         const representedTeams = new Set(options.flatMap((option) => option.kind === 'team'
             ? [teamAudienceIdentity(option.serverId, option.teamId)]
             : []));
-        if (context.kind === 'global' && !directoryComplete) {
-            // These rows reify retained filter IDs only. They never claim to be
-            // directory results and disappear once the current directory can
-            // authoritatively prove that the Team no longer exists.
-            for (const selected of [...props.filters.audiences.include, ...props.filters.audiences.exclude]) {
+        if (context.kind === 'global') {
+            for (const selected of savedAudiences) {
                 if (selected.kind === 'outside_teams' || !audienceServerIds.includes(selected.serverId)) continue;
                 const key = teamAudienceIdentity(selected.serverId, selected.teamId);
                 if (representedTeams.has(key)) continue;
@@ -273,7 +287,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
                     serverId: selected.serverId,
                     kind: 'team',
                     teamId: selected.teamId,
-                    label: qualifyTeamLabel(selected.teamId, selected.serverId),
+                    label: qualifyTeamLabel(unlistedTeamLabel, selected.serverId),
                 });
             }
         }
@@ -282,103 +296,46 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
                 serverId: context.team.serverId,
                 kind: 'team',
                 teamId: context.team.teamId,
-                label: context.team.teamId,
+                label: unlistedTeamLabel,
             });
         }
-        if (activeTeam) {
+        if (activeTeam && activeTeamScope) {
             for (const group of groups.rows) {
                 options.push({
                     serverId: activeTeam.serverId,
                     kind: 'group',
                     teamId: activeTeam.teamId,
                     groupId: group.id,
-                    label: openedGroupDisplayNames.get(group.id) ?? t('common.unavailable'),
+                    label: groupDisplayNames.get(teamGroupDisplayNameKey(activeTeamScope, group.id)) ?? t('common.unavailable'),
                 });
             }
-            if (!activeGroupsComplete) {
-                const representedGroups = new Set(groups.rows.map((group) => group.id));
-                for (const selected of [...props.filters.audiences.include, ...props.filters.audiences.exclude]) {
-                    if (selected.kind !== 'group'
-                        || selected.serverId !== activeTeam.serverId
-                        || selected.teamId !== activeTeam.teamId
-                        || representedGroups.has(selected.groupId)) continue;
-                    representedGroups.add(selected.groupId);
-                    options.push({
-                        serverId: activeTeam.serverId,
-                        kind: 'group',
-                        teamId: activeTeam.teamId,
-                        groupId: selected.groupId,
-                        label: selected.groupId,
-                    });
-                }
-            }
+        }
+        const represented = new Set(options.map(buildQualifiedAudienceSelectionKey));
+        for (const selected of savedAudiences) {
+            if (selected.kind !== 'group' || !audienceServerIds.includes(selected.serverId)) continue;
+            const key = buildQualifiedAudienceSelectionKey(selected);
+            if (represented.has(key)) continue;
+            represented.add(key);
+            const scope = directory.scopes.find((candidate) => candidate.serverId === selected.serverId);
+            const label = scope ? groupDisplayNames.get(teamGroupDisplayNameKey(scope, selected.groupId)) : null;
+            options.push({ ...selected, label: label ?? t('common.unavailable') });
         }
         return options;
     }, [
-        activeGroupsComplete,
         activeTeam,
+        activeTeamScope,
         audienceServerIds,
-        directory.rows,
-        directoryComplete,
-        groups.rows,
-        openedGroupDisplayNames,
-        props.audiences,
-        props.filters.audiences,
-        props.homes,
-        props.teamAudienceContext,
-    ]);
-
-    // A complete current owner answer is the only evidence that can remove a
-    // retained ID. Partial, stale, offline and still-paginating reads keep the
-    // selection intact, matching the filter-state lifetime contract.
-    React.useEffect(() => {
-        const context = props.teamAudienceContext;
-        if (!context) return;
-        const currentTeams = directoryComplete
-            ? new Set(directory.rows.map((row) => teamAudienceIdentity(row.address.serverId, row.address.teamId)))
-            : null;
-        const currentGroups = activeGroupsComplete && activeTeam
-            ? new Set(groups.rows.map((group) => group.id))
-            : null;
-        const deletedAudiences = [...props.filters.audiences.include, ...props.filters.audiences.exclude].filter((audience) => {
-            if (audience.kind === 'outside_teams') return false;
-            if (currentTeams && context.kind === 'global'
-                && !currentTeams.has(teamAudienceIdentity(audience.serverId, audience.teamId))) return true;
-            if (audience.kind === 'group') {
-                const address = { serverId: audience.serverId, teamId: audience.teamId };
-                const scope = directory.scopes.find((candidate) => candidate.serverId === audience.serverId) ?? null;
-                const snapshot = getTeamGroupsSnapshot(
-                    scope,
-                    address,
-                    teamGroupsQueryKeyV1({ v: 1, teamId: audience.teamId, archived: 'active' }),
-                );
-                if (
-                    snapshot?.status === 'ready'
-                    && !snapshot.stale
-                    && snapshot.nextCursor === null
-                    && snapshot.data !== null
-                    && !snapshot.data.some((group) => group.id === audience.groupId)
-                ) return true;
-            }
-            return audience.kind === 'group' && currentGroups !== null && activeTeam !== null
-                && audience.serverId === activeTeam.serverId
-                && audience.teamId === activeTeam.teamId
-                && !currentGroups.has(audience.groupId);
-        });
-        if (deletedAudiences.length > 0) {
-            props.removeAuthoritativelyDeletedSelections({ deletedAudiences });
-        }
-    }, [
-        activeGroupsComplete,
-        activeTeam,
+        directory.kind,
         directory.rows,
         directory.scopes,
-        directoryComplete,
+        groupDisplayNames,
         groups.rows,
-        props.filters,
-        props.removeAuthoritativelyDeletedSelections,
+        props.audiences,
+        props.homes,
         props.teamAudienceContext,
+        savedAudiences,
     ]);
+
     const pickerDemanded = presented && (menuOpen || openedFieldId !== null);
     const hasSelectedProjects = props.filters.projects !== undefined;
     const projects = useProjectPickerOptions(presented && (menuOpen || openedFieldId === 'projects' || hasSelectedProjects));
@@ -565,13 +522,15 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         machines,
         fixedShow: props.fixedShow,
         kinds: props.kinds,
+        filter: toSessionListConditionFilter(props.filters, props.includeInactive),
+        ...(library ? { menuFieldIds: LIBRARY_FIELDS } : {}),
         attentionAvailable: props.queryEnabled,
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable !== false,
         sourceAvailable: props.sourceAvailable,
         ...(props.evaluator ? { evaluator: props.evaluator } : {}),
     }), [audiences, conditionLabels, library, localOptions, machines, projects, props]);
     const fixedShow = props.fixedShow;
-    const addableFieldIds = library ? LIBRARY_FIELDS : choices.addableFieldIds;
+    const { addableFieldIds } = choices;
     const heldModel = React.useMemo(
         () => buildSessionListConditionModel(props.filters, props.includeInactive, choices.bindings, props.conditionValueCounts),
         [choices.bindings, props.filters, props.includeInactive, props.conditionValueCounts],
@@ -599,7 +558,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         // Removing a condition returns its field to where the list starts (its space, or nothing).
         const removed = edit.type === 'remove' ? conditionModel.rows.find((row) => row.id === edit.rowId) : undefined;
         if (removed) {
-            restoreSessionListConditionToBase(removed.fieldId, {
+            restoreSessionListConditionToBase(removed, {
                 filters: props.filters,
                 base: baseFilters,
                 baseIncludeInactive,
@@ -691,6 +650,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         hiddenFieldIds,
         lockedFieldIds: library ? LIBRARY_LOCKED_FIELDS : SESSION_LIST_LOCKED_CONDITION_FIELDS,
         addableFieldIds,
+        ...(openedFieldId === null ? {} : { openFieldId: openedFieldId }),
         fieldGroups,
         formatValue: choices.formatValue,
         summarizeValues: (field, values) => field.id === 'show' && values.length === 0
@@ -703,7 +663,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         doneLabel,
         testID: 'session-list-filter-conditions',
     }), [activeCount, addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
-        handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, renderValuePicker]);
+        handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, openedFieldId, renderValuePicker]);
     const describeRows = React.useCallback((rows: typeof heldModel.rows, hiddenFields: ReadonlySet<string>) => rows.flatMap(row => {
         if (hiddenFields.has(row.fieldId)) return [];
         const field = row.operator === 'is_not'

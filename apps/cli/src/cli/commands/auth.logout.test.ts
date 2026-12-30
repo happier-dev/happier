@@ -23,6 +23,8 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { spawnStoppableHttpDaemon, withConfiguredDaemonTestHome, writeDaemonStateFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
+import { applyResolvedServerSelection, resolveServerSelectionFromArgs } from '@/server/serverSelection';
+import { listServerProfiles, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 
@@ -445,6 +447,111 @@ describe('happier auth logout', () => {
         output.restore();
         axios.defaults.adapter = originalAdapter;
       }
+    });
+  });
+
+  describe('after a day, when only the renewal credential still works', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const signInToken = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', session: 'paired', exp,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const expired = signInToken(now - 3_600);
+
+    /** A Home that accepts only the current token and each renewal credential once. */
+    async function openHome(renewable = true) {
+      let current = '';
+      let renewal = 'hpr1.sign-in.0';
+      let renewals = 0;
+      let signedIn = true;
+      const app = fastify();
+      app.get('/v1/features', async () => ({ features: {}, capabilities: {} }));
+      app.post<{ Body: { refreshCredential: string } }>('/v1/auth/refresh-credential', async (request, reply) => {
+        if (!renewable || request.body.refreshCredential !== renewal) return await reply.code(401).send({ error: 'invalid_refresh_credential' });
+        renewals += 1;
+        current = signInToken(now + 86_400 + renewals);
+        renewal = `hpr1.sign-in.${renewals}`;
+        return { token: current, refreshCredential: renewal };
+      });
+      app.addHook('preHandler', async (request, reply) => {
+        if (!request.url.startsWith('/v1/account')) return;
+        if (request.headers.authorization !== `Bearer ${current}`) await reply.code(401).send({ error: 'invalid_token' });
+      });
+      app.get('/v1/account/security', async () => ({ v: 1, encryptionMode: 'e2ee', nativeEmail: null, password: { status: 'enrolled', revision: 1 } }));
+      app.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async (request, reply) => {
+        if (request.headers.authorization !== `Bearer ${current}`) return await reply.code(401).send({ error: 'invalid_token' });
+        signedIn = false;
+        return { status: 'signed_out' };
+      });
+      return { url: await app.listen({ host: '127.0.0.1', port: 0 }), signedIn: () => signedIn, close: () => app.close() };
+    }
+
+    it.each([
+      // The question about the recovery key already renews this sign-in once.
+      { args: [], renewable: true }, { args: ['--yes'], renewable: true }, { args: ['--all', '--yes'], renewable: true },
+      { args: ['--yes'], renewable: false }, { args: ['--all', '--yes'], renewable: false },
+    ])('signs out here, and says the Home did only when it answered so ($args, renewable: $renewable)', async ({ args, renewable }) => {
+      const home = await openHome(renewable);
+      try {
+        await withConfiguredDaemonTestHome({ prefix: 'auth-logout-expired-', env: { HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined } }, async () => {
+          await setServerProfileEndpointsById({ id: 'saved', serverUrl: home.url, webappUrl: home.url, use: true });
+          reloadConfiguration();
+          await writeStoredCredentialsForServerId(configuration.activeServerId, { token: expired, refreshCredential: 'hpr1.sign-in.0',
+            encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+          const keyFile = configuration.privateKeyFile;
+          const output = captureConsoleText();
+          try { await handleAuthCommand(['logout', ...args]); } finally { output.restore(); }
+          expect(terminal.questions).toBe(0);
+          expect(existsSync(keyFile)).toBe(false);
+          expect(home.signedIn()).toBe(!renewable);
+          if (renewable) expect(output.text()).not.toMatch(/could not confirm/iu);
+          else expect(output.text()).toMatch(/signed out locally\. could not confirm/iu);
+        });
+      } finally { await home.close(); }
+    });
+
+    it.each([true, false])('ends an unsaved sign-in after logout-all when its Home is selected and names it otherwise (selected: %s)', async (selected) => {
+      const saved = await openHome();
+      const unsaved = await openHome();
+      try {
+        await withConfiguredDaemonTestHome({ prefix: 'auth-logout-unsaved-home-' }, async () => {
+          await setServerProfileEndpointsById({ id: 'saved', serverUrl: saved.url, webappUrl: saved.url, use: true });
+          await writeStoredCredentialsForServerId('saved', { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          reloadConfiguration();
+          const { selection } = await resolveServerSelectionFromArgs(['--server-url', unsaved.url, '--no-persist', 'auth', 'logout']);
+          if (!selection) throw new Error('Expected an unsaved Home selection');
+          await writeStoredCredentialsForServerId(selection.activeServerId, { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          expect((await listServerProfiles()).map(profile => profile.id)).toEqual(['saved']);
+          if (selected) await applyResolvedServerSelection(selection);
+          const output = captureConsoleText();
+          try { await handleAuthCommand(['logout', '--all', '--yes']); } finally { output.restore(); }
+          expect(saved.signedIn()).toBe(false);
+          expect(unsaved.signedIn()).toBe(!selected);
+          if (selected) expect(output.text()).not.toContain('Could not confirm');
+          else {
+            expect(output.text()).toContain('Could not confirm');
+            expect(output.text()).toContain(selection.activeServerId);
+          }
+        });
+      } finally { await saved.close(); await unsaved.close(); }
+    });
+
+    it('signs out of Homes that are not the active one at the address this computer uses for them', async () => {
+      const active = await openHome();
+      const other = await openHome();
+      try {
+        await withConfiguredDaemonTestHome({ prefix: 'auth-logout-local-address-', env: { HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined } }, async () => {
+          for (const [id, localServerUrl] of [['active', active.url], ['other', other.url], ['gone', 'http://127.0.0.1:9']] as const) {
+            const serverUrl = `https://${id}.example.test`;
+            await setServerProfileEndpointsById({ id, serverUrl, webappUrl: serverUrl, localServerUrl, use: id === 'active' });
+            await writeStoredCredentialsForServerId(id, { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          }
+          reloadConfiguration();
+          const output = captureConsoleText();
+          try { await handleAuthCommand(['logout', '--all', '--yes']); } finally { output.restore(); }
+          expect({ active: active.signedIn(), other: other.signedIn() }).toEqual({ active: false, other: false });
+          expect(output.text()).toContain('(https://gone.example.test)');
+          expect(output.text()).not.toContain('(https://other.example.test)');
+        });
+      } finally { await active.close(); await other.close(); }
     });
   });
 });

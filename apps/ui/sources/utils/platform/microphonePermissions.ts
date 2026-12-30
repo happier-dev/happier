@@ -53,10 +53,13 @@ export function rejectRefusedMicrophone(
   presentDenied?: (canAskAgain: boolean) => void,
 ): void {
   if (permission.granted) return;
-  if (permission.unavailable === true) throw new Error(MICROPHONE_UNAVAILABLE);
+  if (permission.unavailable === true) {
+    throw Object.assign(new Error(MICROPHONE_UNAVAILABLE), { code: MICROPHONE_UNAVAILABLE });
+  }
   if (permission.captureFailure) throw permission.captureFailure.cause;
   presentDenied?.(permission.canAskAgain === true);
-  throw new Error('mic_permission_denied');
+  const code = 'mic_permission_denied';
+  throw Object.assign(new Error(code), { code });
 }
 
 export function isPermissionDeniedMicrophoneError(error: unknown): boolean {

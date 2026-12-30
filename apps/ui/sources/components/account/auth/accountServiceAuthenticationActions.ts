@@ -1,3 +1,12 @@
+import { router } from 'expo-router';
+import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { confirmCertificateAccountCreation } from '@/auth/flows/homeCertificateSignIn';
+import { beginAccountDirectoryCertificateSignIn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
+import { admitInternalRouteHref } from '@/utils/path/routeUtils';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
+import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { HappyError } from '@/utils/errors/errors';
+
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 
 import { accountDirectoryAuthClient, type AccountDirectoryAuthTransport, type AccountDirectoryAuthenticationAction, type AccountDirectoryOAuthStartResult, type VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -8,7 +17,7 @@ import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from '@/auth/
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
-import { describeSignInError, type AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
+import { describeAccountServiceFailure, describeSignInError, type AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import { describeHomeAuthenticationAction, describeOAuthProvider } from './homeAuthenticationActionPresentation';
 
 type OAuthExecution = Extract<AccountDirectoryAuthenticationAction['execution'], { kind: 'oauth' }>;
@@ -39,6 +48,8 @@ async function startAccountServiceOAuthAuthentication(input: Readonly<{
     });
 }
 
+export type AccountServiceBrowserHandoff = OAuthBrowserHandoff & ReturnType<typeof describeOAuthProvider>;
+
 export type AccountServiceOAuthLaunchOutcome =
     | Readonly<{ kind: 'opened' | 'cancelled' }>
     | Readonly<{ kind: 'failed'; presentation: AccountServiceFailurePresentation }>;
@@ -65,7 +76,7 @@ export async function launchAccountServiceOAuthAuthentication(input: Readonly<{
     transport?: AccountDirectoryAuthTransport;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
-    onBrowserHandoff?: (handoff: OAuthBrowserHandoff & ReturnType<typeof describeOAuthProvider>) => void;
+    onBrowserHandoff?: (handoff: AccountServiceBrowserHandoff) => void;
 }>): Promise<AccountServiceOAuthLaunchOutcome> {
     if (input.isCurrent?.() === false) return { kind: 'cancelled' };
     let started: AccountDirectoryOAuthStartResult | null = null;
@@ -97,6 +108,101 @@ export async function launchAccountServiceOAuthAuthentication(input: Readonly<{
     }
 }
 
+export function describeAccountServiceCertificateError(error: unknown): AccountServiceFailurePresentation {
+    const transport = readHomeClientCertificateFailure(error);
+    const transportCopy = transport ? describeHomeCertificateFailure(transport.code) : null;
+    if (transportCopy) return transportCopy;
+    switch (error instanceof HappyError ? error.code : undefined) {
+        case 'method-off':
+        case 'invalid-step-up-request':
+            return { title: t('welcome.certificateOffTitle'), body: t('welcome.certificateOffBody') };
+        case 'not-eligible':
+            return { title: t('homesJourneys.certificate.rejectedTitle'), body: t('homesJourneys.certificate.rejectedBody') };
+        case 'mtls-required':
+            return { title: t('homesJourneys.certificate.requiredTitle'), body: t('welcome.certificateRequiredBody') };
+        case 'invalid-code':
+            return { title: t('welcome.certificateLinkSpentTitle'), body: t('connectedServices.errors.accountAuthenticationRestartRequired') };
+        case 'account-disabled':
+            return describeAccountServiceFailure({ source: 'directory', code: 'account-disabled' });
+        case 'restore-required':
+            return { title: t('welcome.certificateUnlockTitle'), body: t('welcome.certificateUnlockBody') };
+        case 'keyed-authentication-required':
+        case 'e2ee-required':
+            return { title: t('errors.permissionDenied'), body: t('welcome.chooseEncryptionEncrypted') };
+        case 'signup-provider-disabled':
+            return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled') };
+        case 'identity-changed':
+            return describeAccountServiceFailure({ source: 'oauth_callback', code: 'identity_changed' });
+        case 'identity-unavailable':
+            return { title: t('errors.permissionDenied'), body: t('settingsAccount.certificateElsewhereSummary') };
+        case 'terms_acceptance_required':
+            return { title: t('settings.termsOfService'), body: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE };
+        default:
+            return describeSignInError(error);
+    }
+}
+
+export async function launchAccountServiceCertificateAuthentication(input: Readonly<{
+    authority: VerifiedAccountServiceAuthority;
+    execution: Extract<AccountDirectoryAuthenticationAction['execution'], { kind: 'mtls' }>;
+    intent: AccountContinuationIntent;
+    returnTo: string;
+    accountEntryReturnTo?: string;
+    signal?: AbortSignal;
+    automatic?: boolean;
+    isCurrent?: () => boolean;
+    onBrowserHandoff?: (handoff: AccountServiceBrowserHandoff) => void;
+}>): Promise<AccountServiceOAuthLaunchOutcome> {
+    if (input.isCurrent?.() === false || input.signal?.aborted || input.execution.action === 'connect') return { kind: 'cancelled' };
+    let pending: PendingAccountDirectoryAuth | undefined;
+    try {
+        const move = !input.automatic && prepareAccountCredentialJourney({ kind: 'account_directory', request: {
+            service: input.authority, intent: input.intent, returnTo: input.accountEntryReturnTo ?? input.returnTo,
+        } });
+        if (move) { await move(); return { kind: 'opened' }; }
+        const provisioningMode = input.execution.action === 'provision'
+            ? input.execution.mode === 'keyed' ? 'e2ee'
+                : input.execution.mode === 'keyless' ? 'plain' : input.execution.recommendedProvisionMode ?? 'e2ee'
+            : undefined;
+        if (provisioningMode && (input.automatic || !await confirmCertificateAccountCreation(provisioningMode, input.signal))) {
+            return { kind: 'cancelled' };
+        }
+        const result = await beginAccountDirectoryCertificateSignIn({
+            service: input.authority, intent: input.intent, returnTo: input.returnTo, accountEntryReturnTo: input.accountEntryReturnTo,
+            provisioningMode, signal: input.signal, automatic: input.automatic,
+        });
+        if (result.kind === 'browser') pending = result.pending;
+        if (input.signal?.aborted || input.isCurrent?.() === false) {
+            if (pending) await cancelAccountServiceOAuth(pending);
+            return { kind: 'cancelled' };
+        }
+        if (result.kind === 'authenticated') {
+            router.replace(admitInternalRouteHref(result.destination));
+            return { kind: 'opened' };
+        }
+        if (result.kind === 'browser') {
+            const handoff = await openExternalAuthenticationUrl(result.url, result.pending.desktopAttemptId);
+            if (handoff === 'system_browser' && !input.signal?.aborted && input.isCurrent?.() !== false) {
+                const presentation = describeHomeAuthenticationAction({ execution: input.execution, providerName: '' });
+                input.onBrowserHandoff?.({
+                    cancel: () => cancelAccountServiceOAuth(result.pending),
+                    providerName: presentation.title, badgeIconName: presentation.iconName,
+                });
+            }
+            return { kind: 'opened' };
+        }
+        if (result.kind === 'cancelled' || input.automatic) return { kind: 'cancelled' };
+        return { kind: 'failed', presentation: describeAccountServiceFailure({
+            source: 'oauth_callback', code: result.kind === 'failed' && result.code === 'credential-storage-failed'
+                ? 'credential_storage_failed' : 'not_finished',
+        }) };
+    } catch (error) {
+        if (pending) await cancelAccountServiceOAuth(pending);
+        return input.signal?.aborted || input.automatic
+            ? { kind: 'cancelled' } : { kind: 'failed', presentation: describeAccountServiceCertificateError(error) };
+    }
+}
+
 export type AccountServiceAuthenticationActionPresentation = Readonly<{
     /** Stable test-ID suffix: `<method>-<action>-<mode>`. */
     slug: string;
@@ -112,21 +218,19 @@ export function describeAccountServiceAuthenticationAction(
     serviceName: string,
 ): AccountServiceAuthenticationActionPresentation {
     const { method, action, execution } = entry;
-    const { providerName, badgeIconName } = describeOAuthProvider(method.id, method.presentation);
-    const base = describeHomeAuthenticationAction({ execution, providerName });
-    const iconName = execution.kind === 'oauth'
-        ? badgeIconName ?? base.iconName
-        : base.iconName;
+    const { providerName } = describeOAuthProvider(method.id, method.presentation);
+    const base = describeHomeAuthenticationAction({ execution, providerName, providerPresentation: method.presentation });
     const providerTitle = t('welcome.signUpWithProvider', { provider: providerName });
     // Email creation is its own journey (mailbox first), never the generated-key "get started".
     const emailPassword = execution.kind === 'email_password';
+    const providerProvision = action.id === 'provision' && !emailPassword && execution.kind !== 'mtls';
     return {
         slug: `${method.id}-${action.id}-${action.mode}`,
-        title: action.id === 'provision' && !emailPassword ? t('welcome.welcomePrimaryButton') : base.title,
+        title: providerProvision ? t('welcome.welcomePrimaryButton') : base.title,
         subtitle: execution.kind === 'generated_key'
             ? t('welcome.welcomePrimarySubtitle')
-            : action.id === 'provision' && !emailPassword ? providerTitle : serviceName,
-        iconName,
+            : providerProvision ? providerTitle : serviceName,
+        iconName: base.iconName,
         ...(method.presentation?.connectButtonColor ? { accentColor: method.presentation.connectButtonColor } : {}),
     };
 }
@@ -173,6 +277,7 @@ export function projectAccountServiceMethodStrip(
         ?? actions.find(({ action, execution }) => (
             action.id === 'provision' && execution.kind === 'oauth' && loginProviders.has(execution.providerId)
         ))
+        ?? actions.find(({ action, execution }) => action.id === 'provision' && execution.kind === 'mtls')
         ?? null;
     return {
         primary,

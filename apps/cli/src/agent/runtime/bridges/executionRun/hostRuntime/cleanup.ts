@@ -11,6 +11,7 @@ export function withExecutionRunHostRuntimeCleanup(
         readInteraction: () => runtime.interaction,
         readCancelActiveTurn: () => runtime.cancelActiveTurn?.bind(runtime),
         readDirectVoiceTurn: () => runtime.streamDirectVoiceTurn,
+        readVoiceImageDestination: () => runtime.voiceImageDestination,
         readExecuteAction: () => runtime.executeAction?.bind(runtime),
         readToolNormalizationSource: () => runtime.toolNormalizationSource,
         readResumeSupport: (opts) => runtime.readResumeSupport(opts),

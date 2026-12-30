@@ -18,6 +18,7 @@ import {
   getConnectedServiceSetupPresentation,
   getConnectedServiceRegistryIdentityFallback,
   readConnectedServiceDeclaredCapabilities,
+  isConnectedAccountKeyCheckedAtFirstUse,
   getConnectedAccountAuthentication,
   getConnectedAccountNativeLoginConstraints,
   projectConnectedServiceRegistryEntries,
@@ -261,6 +262,26 @@ describe('connectedServiceRegistry', () => {
     expect(getConnectedServiceSetupPresentation(builtIn, { projectedDescriptor: { ...projectedDescriptor,
       pluginId: builtIn.pluginId, ui: { setup: { firstRun: false } },
     } })).toEqual({ firstRun: false });
+  });
+  it('tells a key that was only saved from one its provider checked, by what the connection declares', () => {
+    const [key] = manualAuthentication([{ id: 'token', title: 'Token', secret: true }]).modes;
+    const [path] = manualAuthentication([{ id: 'path', title: 'Folder', secret: false }]).modes;
+    const service = (pluginId: string, capabilities: string[]) => ({
+      id: 'account', serviceId: 'account', pluginId, title: 'Account', provenance: 'external' as const, sourceKind: 'installed',
+      authentication: { defaultModeId: 'manual', modes: [key!, { ...path!, id: 'path' }, { ...key!, id: 'direct', accountDirectSave: true as const },
+        { ...key!, id: 'sets-up', machineSetup: {
+          title: 'Install', recipe: { pluginId: 'acme.recipes', recipeId: 'install', revision: '1' },
+          afterApply: { modeId: 'sets-up', configurationFromInputs: {} } } }] },
+      capabilities, availability: { state: 'available' as const, reason: 'resolved' }, diagnostics: [],
+    });
+    install([service('acme.saves', ['keyCheckedAtFirstUse']), service('acme.checks', [])]);
+    const read = (pluginId: string, mode: string | null) => isConnectedAccountKeyCheckedAtFirstUse({ pluginId, localId: 'account' }, mode);
+    expect(read('acme.saves', 'manual')).toBe(true);
+    expect(read('acme.checks', 'manual')).toBe(false);
+    expect(read('acme.checks', 'direct')).toBe(true);
+    expect(read('acme.saves', 'path')).toBe(false);
+    expect(read('acme.saves', 'sets-up')).toBe(false);
+    expect(read('acme.saves', null)).toBe(false);
   });
   it('reads declared capabilities by qualified identity, including installed services', () => {
     const descriptor = (pluginId: string, capabilities: string[]) => ({

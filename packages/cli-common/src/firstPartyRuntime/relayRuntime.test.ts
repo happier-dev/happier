@@ -1,12 +1,80 @@
+import { readFile } from 'node:fs/promises';
+
 import { describe, expect, it, vi } from 'vitest';
+
+import { renderWindowsScheduledTaskWrapperPs1 } from '../service/windows.js';
 
 import {
   checkRelayRuntimeHealth,
   normalizeRelayRuntimeStatus,
   resolveRelayRuntimeDefaults,
+  resolveLocalRelayRuntimeDefaults,
 } from './relayRuntime';
 
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  readFile: vi.fn(),
+}));
+
+describe('resolveLocalRelayRuntimeDefaults', () => {
+  it('uses the released Windows service layout only while the matching managed service owns it', async () => {
+    const params = { platform: 'win32', mode: 'system', channel: 'preview', homeDir: 'C:/Users/alex' } as const;
+    const wrapperPath = 'C:/ProgramData/happier/services/happier-server-preview.ps1';
+    const reads = vi.mocked(readFile);
+    let wrapper = [
+      '$ErrorActionPreference = "Stop"',
+      'Set-Location -LiteralPath "/opt/happier-preview"',
+      '$ErrorActionPreference = "Continue"',
+      '& "/opt/happier-preview/bin/happier-server.exe"',
+      'exit $LASTEXITCODE',
+    ].join('\n');
+    reads.mockImplementation(async (path) => {
+      switch (String(path).replaceAll('\\', '/')) {
+        // The released scheduled-task wrapper used the Unix-style system root on Windows.
+        case wrapperPath: return wrapper;
+        default: throw new Error('fixture path is absent');
+      }
+    });
+    try {
+      await expect(resolveLocalRelayRuntimeDefaults(params)).resolves.toMatchObject({
+        installRoot: 'C:/opt/happier-preview'.replaceAll('/', '\\'),
+        configDir: 'C:/etc/happier-preview'.replaceAll('/', '\\'),
+        dataDir: 'C:/var/lib/happier-preview'.replaceAll('/', '\\'),
+        serviceName: 'happier-server-preview',
+      });
+      wrapper = renderWindowsScheduledTaskWrapperPs1({
+        programArgs: ['C:/opt/happier-preview/bin/happier-server.exe'],
+        workingDirectory: 'C:/opt/happier-preview',
+      });
+      await expect(resolveLocalRelayRuntimeDefaults(params)).resolves.toMatchObject({
+        installRoot: 'C:/opt/happier-preview'.replaceAll('/', '\\'),
+      });
+      reads.mockRejectedValue(new Error('fixture path is absent'));
+      await expect(resolveLocalRelayRuntimeDefaults(params)).resolves.toEqual(resolveRelayRuntimeDefaults(params));
+    } finally {
+      reads.mockReset();
+    }
+  });
+});
+
 describe('resolveRelayRuntimeDefaults', () => {
+  it.each([
+    { platform: 'linux', homeDir: '/home/alex', alphaHome: '/home/alex/.happier-alpha', pathSep: '/' },
+    { platform: 'darwin', homeDir: '/Users/alex', alphaHome: '/Users/alex/.happier-alpha', pathSep: '/' },
+    { platform: 'win32', homeDir: 'C:\\Users\\alex', alphaHome: 'C:\\Users\\alex\\.happier-alpha', pathSep: '\\' },
+  ] as const)('isolates alpha Home files and the server shim with $platform', ({ platform, homeDir, alphaHome, pathSep }) => {
+    const stable = resolveRelayRuntimeDefaults({ platform, mode: 'user', channel: 'stable', homeDir });
+    const alpha = resolveRelayRuntimeDefaults({ platform, mode: 'user', channel: 'alpha', homeDir });
+    expect(alpha).toMatchObject({
+      installRoot: `${alphaHome}${pathSep}self-host-alpha`,
+      binDir: `${alphaHome}${pathSep}bin`,
+      serviceName: 'happier-server-alpha',
+    });
+    expect(alpha.dataDir).not.toBe(stable.dataDir);
+    expect(resolveRelayRuntimeDefaults({ platform, mode: 'system', channel: 'alpha' }).binDir)
+      .not.toBe(resolveRelayRuntimeDefaults({ platform, mode: 'system', channel: 'stable' }).binDir);
+  });
+
   it('returns cross-platform install roots and service labels for user mode', () => {
     expect(resolveRelayRuntimeDefaults({
       platform: 'darwin',

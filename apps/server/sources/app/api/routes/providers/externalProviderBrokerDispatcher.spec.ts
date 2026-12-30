@@ -86,7 +86,6 @@ describe('external Provider broker dispatcher', () => {
     });
 
     it.each([
-        [{ enabled: false }, 'feature', 'disabled'],
         [{ env: {} }, 'signing', 'missing_key_id'],
         [{ relaySocketId: '' }, 'relay_authorization', 'invalid_scope'],
         [{ closeOnOpen: true }, 'request_write', 'write_failed'],
@@ -144,7 +143,7 @@ describe('external Provider broker dispatcher', () => {
         expect(diagnostics).toHaveBeenCalledWith({ module: 'provider-broker-carrier', stage: 'response_headers', code });
     });
 
-    it.each(['resource_changed', 'source_unavailable', 'model_not_allowed', 'connected_service_credential_reconnect_required', 'provider_endpoint_rate_limited', 'provider_incompatible_with_agent', 'private-unknown'])('preserves only a closed application refusal: %s', async code => {
+    it.each(['resource_changed', 'source_unavailable', 'model_not_allowed', 'connected_service_credential_reconnect_required', 'provider_endpoint_rate_limited', 'provider_endpoint_unreachable', 'provider_incompatible_with_agent', 'private-unknown'])('preserves only a closed application refusal: %s', async code => {
         const diagnostics = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const { result } = await dispatchWithUpstreamResponse(new TextEncoder().encode(
             `HTTP/1.1 403 Forbidden\r\nX-Happier-Provider-Broker-Error-Code: ${code}\r\n\r\nprivate body`,

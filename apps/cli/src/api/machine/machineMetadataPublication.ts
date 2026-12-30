@@ -11,7 +11,11 @@ import { parseMachinePublishedMetadataV1, StoredMachinePublishedMetadataV1Schema
 import { MachineFinitePolicyFieldV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { MachineServiceWatchesFieldV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 
-export type MachineMetadataChange = Readonly<{ serviceWatchesChanged: boolean; finitePolicyChanged: boolean }>;
+export type MachineMetadataChange = Readonly<{
+  serviceWatchesChanged: boolean;
+  finitePolicyChanged: boolean;
+  contentKeyBasisChanged?: boolean;
+}>;
 
 /** Ingress has already admitted both values. Publish the changed field fact
  * once here, retaining unchanged watch identity across unrelated envelopes. */
@@ -131,7 +135,10 @@ export async function publishMachineMetadataOnce(context: MachineMetadataPublica
     await context.retireAndRefreshContent();
     throw new Error('Machine content key mismatch');
   }
-  if (answer.result !== 'success' && answer.result !== 'version-mismatch') throw new Error('Unexpected machine metadata update acknowledgement');
+  if (answer.result === 'error') {
+    throw Object.assign(new Error(`Machine metadata update failed: ${answer.message ?? 'Server rejected the publication'}`),
+      { retryable: false });
+  }
   // A same-key refresh can replace the cache while retaining this admitted codec.
   machine = context.getMachine();
   if (answer.version > machine.metadataVersion || answer.result === 'success' && answer.version === machine.metadataVersion) {

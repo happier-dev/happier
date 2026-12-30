@@ -1,3 +1,4 @@
+import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -12,6 +13,7 @@ import {
 
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { inTx } from "@/storage/inTx";
 import { authRoutes } from "./authRoutes";
@@ -151,9 +153,9 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         authRoutes(app);
         await app.ready();
 
-        // A released claimless CLI still sends only its public key.
+        const { claimSecretHash } = createTerminalPairingClaim();
         const created = await app.inject({
-            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64 },
+            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64, claimSecretHash },
         });
         expect(created.statusCode).toBe(200);
         const row = await db.terminalAuthRequest.findUniqueOrThrow({
@@ -164,16 +166,16 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const originalCreatedAt = new Date(row.createdAt.getTime() - 30_000);
         await db.terminalAuthRequest.update({ where: { id: row.id }, data: { createdAt: originalCreatedAt } });
         const repeated = await app.inject({
-            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64, supportsV2: true },
+            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(repeated.statusCode).toBe(200);
         expect(repeated.json()).toEqual({ state: "requested", expiresAt: originalCreatedAt.getTime() + 240_000 });
         const expired = await db.terminalAuthRequest.create({ data: {
-            publicKey: "unrelated-expired-request", createdAt: new Date(Date.now() - 241_000),
+            publicKey: "unrelated-expired-request", claimSecretHash: createTerminalPairingClaim().claimSecretHash, createdAt: new Date(Date.now() - 241_000),
         } });
         const beforePoll = await db.terminalAuthRequest.findUniqueOrThrow({ where: { id: row.id } });
         const polled = await app.inject({
-            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64, supportsV2: true },
+            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(polled.json()).toEqual(repeated.json());
         const unchanged = await db.terminalAuthRequest.findUniqueOrThrow({ where: { id: row.id } });
@@ -183,6 +185,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
 
     it("returns 410 expired from /v1/auth/request when the request exceeded TTL and deletes it", async () => {
         const { publicKeyBase64 } = createTerminalKeypair();
+        const { claimSecretHash } = createTerminalPairingClaim();
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -191,7 +194,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const createRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(createRes.statusCode).toBe(200);
         expect(createRes.json()).toEqual({ state: "requested", expiresAt: expect.any(Number) });
@@ -209,7 +212,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const expiredRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(expiredRes.statusCode).toBe(410);
         expect(expiredRes.json()).toEqual({ error: "expired" });
@@ -225,11 +228,12 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await db.terminalAuthRequest.createMany({
             data: Array.from({ length: 33 }, (_, index) => ({
                 publicKey: `expired-terminal-auth-${index}`,
+                claimSecretHash: createTerminalPairingClaim().claimSecretHash,
                 createdAt: expiredAt,
             })),
         });
         const live = await db.terminalAuthRequest.create({
-            data: { publicKey: "live-terminal-auth", createdAt: new Date() },
+            data: { publicKey: "live-terminal-auth", claimSecretHash: createTerminalPairingClaim().claimSecretHash, createdAt: new Date() },
         });
         const requester = createTerminalKeypair();
         const app = createTestApp();
@@ -239,7 +243,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const response = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: requester.publicKeyBase64, supportsV2: true },
+            payload: { publicKey: requester.publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash },
         });
 
         expect(response.statusCode).toBe(200);
@@ -257,7 +261,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const createRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash },
         });
         expect(createRes.statusCode).toBe(200);
 
@@ -296,7 +300,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const createRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash },
         });
         expect(createRes.statusCode).toBe(200);
 
@@ -325,6 +329,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         harness.resetEnv({ TERMINAL_AUTH_REQUEST_TTL_SECONDS: "999999" });
 
         const { publicKeyBase64 } = createTerminalKeypair();
+        const { claimSecretHash } = createTerminalPairingClaim();
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -333,7 +338,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const createRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(createRes.statusCode).toBe(200);
 
@@ -351,7 +356,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const expiredRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(expiredRes.statusCode).toBe(410);
         expect(expiredRes.json()).toEqual({ error: "expired" });
@@ -372,10 +377,12 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const claimSecretB64Url = encodeBase64Url(claimSecret);
         const claimSecretHash = sha256Base64Url(claimSecret);
 
+        // The released 0.2.28 CLI also sends supportsTokenOnly.
+        const requestBody = { publicKey: publicKeyBase64, supportsV2: true, supportsTokenOnly: true, claimSecretHash };
         const createRes = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
+            payload: requestBody,
         });
         expect(createRes.statusCode).toBe(200);
         expect(createRes.json()).toEqual({ state: "requested", expiresAt: expect.any(Number) });
@@ -399,6 +406,10 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
         expect(statusRes.statusCode).toBe(200);
         expect(statusRes.json()).toEqual({ status: "authorized", supportsV2: true });
+
+        const poll = await app.inject({ method: "POST", url: "/v1/auth/request", payload: requestBody });
+        expect(poll.statusCode).toBe(200);
+        expect(poll.json()).toEqual({ state: "authorized" });
 
         const claimRes = await app.inject({
             method: "POST",
@@ -433,12 +444,11 @@ describe("authRoutes (terminal auth request) (integration)", () => {
     });
 
     it.each([
-        { claim: true, responseKind: "dataKey", expectMarker: true, managed: false },
-        { claim: true, responseKind: "dataKey", expectMarker: true, managed: true },
-        { claim: true, responseKind: "tokenOnly", expectMarker: false, managed: true },
-        { claim: false, responseKind: "dataKey", expectMarker: false, managed: false },
-        { claim: true, responseKind: "tokenOnly", expectMarker: false, managed: false },
-    ] as const)("preserves the consumed content-pairing proof only for a one-shot claim ($claim, $responseKind, managed $managed)", async ({ claim, responseKind, expectMarker, managed }) => {
+        { responseKind: "dataKey", expectMarker: true, managed: false },
+        { responseKind: "dataKey", expectMarker: true, managed: true },
+        { responseKind: "tokenOnly", expectMarker: false, managed: true },
+        { responseKind: "tokenOnly", expectMarker: false, managed: false },
+    ] as const)("preserves the consumed content-pairing proof for a content-key claim ($responseKind, managed $managed)", async ({ responseKind, expectMarker, managed }) => {
         const app = createTestApp();
         authRoutes(app);
         await app.ready();
@@ -458,7 +468,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             pairingSecret: secret, terminalPublicKey: terminal.publicKeyRaw,
         }) : undefined;
         const request = { publicKey: terminal.publicKeyBase64, supportsV2: true,
-            ...(claim ? { claimSecretHash: sha256Base64Url(secret) } : {}),
+            claimSecretHash: sha256Base64Url(secret),
             ...(candidate ? { installationBindingCandidate: candidate } : {}) };
         expect((await app.inject({ method: "POST", url: "/v1/auth/request", payload: request })).statusCode).toBe(200);
         const approved = await app.inject({
@@ -489,8 +499,8 @@ describe("authRoutes (terminal auth request) (integration)", () => {
                 } }, launch: {}, retention: {}, wakeOnAcceptedMessage: false, allocation: 'bound' } });
         }
         const acquired = await app.inject({
-            method: "POST", url: claim ? "/v1/auth/request/claim" : "/v1/auth/request",
-            payload: claim ? { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(secret) } : request,
+            method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(secret) },
         });
         expect(acquired.statusCode, acquired.body).toBe(200);
         const { token }: { token: string } = acquired.json();
@@ -585,6 +595,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" }),
         ]);
         const { publicKeyRaw, publicKeyBase64 } = createTerminalKeypair();
+        const { claimSecret, claimSecretHash } = createTerminalPairingClaim();
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -593,7 +604,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const request = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(request.statusCode).toBe(200);
         expect(request.json()).toEqual({ state: "requested", expiresAt: expect.any(Number) });
@@ -613,7 +624,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const stillRequested = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash },
         });
         expect(stillRequested.statusCode).toBe(200);
         expect(stillRequested.json()).toEqual({ state: "requested", expiresAt: request.json().expiresAt });
@@ -629,8 +640,8 @@ describe("authRoutes (terminal auth request) (integration)", () => {
 
         const authorized = await app.inject({
             method: "POST",
-            url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true },
+            url: "/v1/auth/request/claim",
+            payload: { publicKey: publicKeyBase64, claimSecret },
         });
         expect(authorized.statusCode).toBe(200);
         expect(authorized.json()).toMatchObject({
@@ -699,7 +710,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         authRoutes(app);
         await app.ready();
         const opened = await app.inject({ method: "POST", url: "/v1/auth/request",
-            payload: { publicKey: publicKeyBase64, supportsV2: true } });
+            payload: { publicKey: publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash } });
         expect(opened.statusCode).toBe(200);
         const approve = () => app.inject({ method: "POST", url: "/v1/auth/response",
             headers: { authorization: `Bearer ${token}` },
@@ -953,7 +964,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         authRoutes(app as any);
         const request = await app.inject({
             method: "POST", url: "/v1/auth/request",
-            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true },
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash },
         });
         expect(request.statusCode, request.body).toBe(200);
         const response = await app.inject({
@@ -983,7 +994,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         try {
             const request = await app.inject({
                 method: "POST", url: "/v1/auth/request",
-                payload: { publicKey: terminal.publicKeyBase64, supportsV2: true },
+                payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash },
             });
             expect(request.statusCode, request.body).toBe(200);
             const response = await app.inject({
@@ -1023,7 +1034,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const request = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
-            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true },
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash },
         });
         expect(request.statusCode).toBe(200);
 
@@ -1341,60 +1352,99 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await app.close();
     });
 
-    it("keeps claim-less polling while requiring a canonical v3 approval response", async () => {
-
+    it("requires an updated terminal to approve a claimless request and leaves its poll pending", async () => {
         const app = createTestApp();
-        authRoutes(app as any);
+        authRoutes(app);
         await app.ready();
 
         const token = await createPlainApproverToken();
-
         const { publicKeyRaw, publicKeyBase64 } = createTerminalKeypair();
-
-        const createRes = await app.inject({
+        const poll = () => app.inject({
             method: "POST",
             url: "/v1/auth/request",
             payload: { publicKey: publicKeyBase64, supportsV2: true },
         });
-        expect(createRes.statusCode).toBe(200);
-        expect(createRes.json()).toEqual({ state: "requested", expiresAt: expect.any(Number) });
+        const created = await poll();
+        expect(created.statusCode).toBe(200);
+        expect(created.json()).toEqual({ state: "requested", expiresAt: expect.any(Number) });
 
-        const createdRow = await db.terminalAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(privacyKit.decodeBase64(publicKeyBase64)) },
-        });
-        expect(createdRow?.claimSecretHash ?? null).toBeNull();
-
-        const response = createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw });
-        const approveRes = await app.inject({
+        const approval = await app.inject({
             method: "POST",
             url: "/v1/auth/response",
             headers: { authorization: `Bearer ${token}` },
             payload: {
                 publicKey: publicKeyBase64,
-                response,
+                response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw }),
                 responseKind: "tokenOnly",
             },
         });
-        expect(approveRes.statusCode).toBe(200);
+        expect(approval.statusCode).toBe(426);
+        expect(approval.json()).toEqual({ error: "terminal_provisioning_update_required" });
 
-        const approvedRow = await db.terminalAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(privacyKit.decodeBase64(publicKeyBase64)) },
+        const polled = await poll();
+        expect(polled.statusCode).toBe(200);
+        expect(polled.json()).toEqual(created.json());
+    });
+
+    it("returns only the state when polling a previously approved claimless request", async () => {
+        const app = createTestApp();
+        authRoutes(app);
+        await app.ready();
+
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const { publicKeyRaw, publicKeyBase64 } = createTerminalKeypair();
+        await inTx(async tx => {
+            const row = await tx.terminalAuthRequest.create({ data: {
+                publicKey: privacyKit.encodeHex(publicKeyRaw),
+                response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw }),
+                responseAccountId: account.id,
+                supportsV2: true,
+            } });
+            await createAccountSignInInTx(tx, { id: row.id, accountId: account.id, kind: "terminal" });
         });
-        expect(approvedRow?.claimSecretHash ?? null).toBeNull();
 
-        const authorizedRes = await app.inject({
+        const polled = await app.inject({
             method: "POST",
             url: "/v1/auth/request",
             payload: { publicKey: publicKeyBase64, supportsV2: true },
         });
-        expect(authorizedRes.statusCode).toBe(200);
-        expect(authorizedRes.json()).toEqual({
-            state: "authorized",
-            token: expect.any(String),
-            response,
-            serverIdentityId,
-        });
+        expect(polled.statusCode).toBe(200);
+        expect(Object.keys(polled.json())).toEqual(["state"]);
+        expect(polled.json().state).toBe("authorized");
+    });
 
+    it.each([true, false])("refuses Full pairing for a Home-provided computer with allocation named: %s", async named => {
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+        const account = await createE2eeAccountWithCurrentContentKey();
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const installationKey = deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey;
+        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
+            installationPublicKey: new Uint8Array(installationKey), metadata: "opaque", accessClass: "restricted" } });
+        const computer = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: account.id,
+            admittedActionRequestId: randomUUID(), admittedInput: {}, enrolledMachineId: machineId, presetId: randomUUID(),
+            launch: { contentEncryptionMode: "plain", content: { t: "plain", v: { funding: { kind: "home" } } }, recipients: [] },
+            retention: {}, wakeOnAcceptedMessage: false } });
+        const terminal = createTerminalKeypair();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(43));
+        const candidate = tagMachineInstallationPairingCandidateV1({
+            candidate: { v: 1, installationId, machineId: randomUUID(), installationEd25519Pk: encodeBase64Url(installationKey),
+                installationXWingPk: encodeBase64Url(xwing) }, pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
+        });
+        const requested = await app.inject({ method: "POST", url: "/v1/auth/request", payload: { publicKey: terminal.publicKeyBase64,
+            supportsV2: true, claimSecretHash: sha256Base64Url(randomBytes(32)), installationBindingCandidate: candidate } });
+        expect(requested.statusCode, requested.body).toBe(200);
+        const response = sealTerminalProvisioningV3Response({ pairingSecret, terminalEphemeralPublicKey: terminal.publicKeyRaw,
+            createdAtMs: 1_000, expiresAtMs: 61_000, randomBytes }, { type: "dataKey", key: randomBytes(32), contentRoot: randomBytes(32) });
+        const answered = await app.inject({ method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
+            payload: { publicKey: terminal.publicKeyBase64, responseKind: "dataKey", response: privacyKit.encodeBase64(response),
+                ...(named ? { admittedManagedMachine: { homeId: serverIdentityId, managedId: computer.id } } : {}) } });
+        expect(answered.statusCode, answered.body).toBe(named ? 403 : 409);
+        expect(answered.json()).toEqual({ error: named ? "present_user_required" : "enrollment_unavailable" });
         await app.close();
     });
 

@@ -1,6 +1,7 @@
 import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   buildAgentProviderAuthDiagnostic,
+  buildAgentResumeStateMissingDiagnostic,
   createCloudTurnRuntime,
   describeCloudInputCustodyUnknown,
   publishAgentSessionInputCustody,
@@ -13,7 +14,7 @@ import {
   KILO_CLOUD_KEY_ENV, KILO_CLOUD_ORIGIN, KILO_CLOUD_PURPOSE, KILO_CLOUD_SELECTED_KEY_ENV,
 } from '../../connectedAccounts/cloudIdentity.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
-import { createKiloCloudCli, isKiloCloudPreSubmitRefusal, readKiloCloudTaskId, type KiloCloudReceipt } from './cloudCli.js';
+import { createKiloCloudCli, isKiloCloudPreSubmitRefusal, isKiloCloudSignInRefusal, readKiloCloudTaskId, type KiloCloudReceipt } from './cloudCli.js';
 import { createKiloCloudTextObserver } from './cloudStream.js';
 
 export const KILO_CLOUD_ORGANIZATION_ENV = 'KILO_ORG_ID';
@@ -27,7 +28,7 @@ function issue(code: string, message: string): PluginDiagnosticData {
 
 /** A missing or refused Kilo sign-in is the person's to repair, so it is reported as one. */
 function refusal(diagnostic: { code: string; message: string }): PluginDiagnosticData {
-  return diagnostic.code === 'credentials_missing' || diagnostic.code === 'agent_unauthorized'
+  return isKiloCloudSignInRefusal(diagnostic.code)
     ? buildAgentProviderAuthDiagnostic(diagnostic.message) : { ...diagnostic, severity: 'error' };
 }
 
@@ -59,9 +60,13 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
     signal.throwIfAborted();
     let keyEnvironment: Readonly<Record<string, string>> = {};
     if (selection.credentialSource === 'connectedAccount') {
+      const binding = selection.binding.target.kind === 'group'
+        ? await connectedAccounts.getBinding(KILO_CLOUD_PURPOSE, { signal })
+        : selection.binding;
+      if (!binding) throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', effectAttempted: false });
       const credential = await connectedAccounts.materialize(KILO_CLOUD_PURPOSE, {
         kind: 'httpHeaders', origin: KILO_CLOUD_ORIGIN, headerNames: ['authorization'],
-      }, { signal, expectedAccount: selection.binding.account });
+      }, { signal, expectedAccount: binding.account });
       const token = credential.kind === 'httpHeaders' ? /^Bearer ([^\s]+)$/iu.exec(credential.headers.authorization ?? '')?.[1] : undefined;
       if (!token) throw new PluginError({ code: 'credential_unavailable', effectAttempted: false });
       // The pinned CLI derives a Gateway override from a URL-prefixed token.
@@ -82,7 +87,10 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
   async function settle(transport: Awaited<ReturnType<typeof cli>>, observation: Observation) {
     if (observation.settled) return observation.settled;
     const result = await transport.result(observation.receipt);
-    if (result && result.status !== 'queued' && result.status !== 'running') observation.settled = result;
+    if (result) {
+      turn.readingAnswered();
+      if (result.status !== 'queued' && result.status !== 'running') observation.settled = result;
+    }
     return result;
   }
 
@@ -105,6 +113,18 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
     return { messages, terminal };
   }
 
+  function reportTaskReadRefusal(error: unknown, observation: Observation, signal: AbortSignal) {
+    if (!isPluginError(error) || (!isKiloCloudSignInRefusal(error.code)
+      && (!isRecord(error.details) || !('httpStatus' in error.details)))) return;
+    const diagnostic = refusal(error);
+    return turn.readingFailed(error, { ...diagnostic, details: diagnostic.details ?? error.details },
+      observation === current && !observation.settled ? {
+        turnId: observation.turnId,
+        agentTurnId: observation.receipt.messageId,
+        finish: () => { current = undefined; },
+      } : undefined, signal);
+  }
+
   /** Asks Kilo how the turn ended and, if it did, publishes the answer and the end. */
   async function finish(transport: Awaited<ReturnType<typeof cli>>, observation: Observation) {
     const result = await settle(transport, observation);
@@ -125,23 +145,24 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
       current = { turnId, receipt: { cloudAgentSessionId: taskId, messageId: agentTurnId } };
       emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
     },
-    async readCloudTranscript({ after, signal, retainedTurn }) {
+    async readCloudTranscript({ after, signal: demand, retainedTurn }) {
       const observation: Observation | undefined = current ?? (retainedTurn && taskId ? { turnId: retainedTurn.turnId,
         receipt: { cloudAgentSessionId: taskId, messageId: retainedTurn.agentTurnId } } : undefined);
       if (!observation || observing || observation.receipt.messageId === after) return { status: 'replay', events: [], nextCursor: after };
+      const signal = turn.signalFor(demand);
       try {
         if (observation === current && !observation.settled) {
-          return await finish(await cli(turn.signalFor(signal)), observation)
+          return await finish(await cli(signal), observation)
             ? { status: 'replay', events: [], nextCursor: after } : { status: 'unavailable', diagnostic: observationUnavailable };
         }
-        const result = observation.settled ?? await settle(await cli(turn.signalFor(signal)), observation);
+        const result = observation.settled ?? await settle(await cli(signal), observation);
         if (!result) return { status: 'unavailable', diagnostic: observationUnavailable };
         if (!observation.settled) return { status: 'replay', events: [], nextCursor: after };
         const { messages, terminal } = terminalEvents(observation, result);
         return { status: 'replay', events: messages.map(message => stamp(message)),
           nextCursor: observation.receipt.messageId, terminalTurn: stamp(terminal) };
       } catch (error) {
-        return { status: 'unavailable', diagnostic: isPluginError(error)
+        return reportTaskReadRefusal(error, observation, signal) ?? { status: 'unavailable', diagnostic: isPluginError(error)
           ? { ...issue(error.code, error.message), details: error.details } : observationUnavailable };
       }
     },
@@ -179,7 +200,9 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
           const response = await transport.send(taskId, input.input.text);
           if (response.receipt) accept(response.receipt);
           else if (response.diagnostic && isKiloCloudPreSubmitRefusal(response.diagnostic)) {
-            return turn.reject(input, refusal(response.diagnostic));
+            return turn.reject(input, response.diagnostic.code === 'agent_not_found'
+              ? buildAgentResumeStateMissingDiagnostic({ providerErrorCode: response.diagnostic.code })
+              : refusal(response.diagnostic));
           } else return unknown(response.diagnostic && { ...response.diagnostic, severity: 'error' });
         } else if (fresh) {
           let stream: ReturnType<typeof createKiloCloudTextObserver> | undefined;
@@ -202,8 +225,11 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
             if (diagnostic && isKiloCloudPreSubmitRefusal(diagnostic)) return turn.reject(input, refusal(diagnostic));
             return unknown(diagnostic && { ...diagnostic, severity: 'error' });
           }
-          if (started.observation === 'ended' && current && !signal.aborted) {
-            await finish(transport, current);
+          const observation = current;
+          if (started.observation === 'ended' && observation && !signal.aborted) {
+            await finish(transport, observation).catch((error: unknown) => {
+              if (!reportTaskReadRefusal(error, observation, signal)) throw error;
+            });
           }
         }
       } catch (error) {

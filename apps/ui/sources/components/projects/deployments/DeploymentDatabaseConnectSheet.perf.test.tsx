@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import * as machineAdminAccess from '@happier-dev/protocol/machines/adminAccessV1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -55,6 +54,7 @@ describe('DeploymentDatabaseConnectSheet performance and refusal copy (Item 6)',
       const detail = createDeploymentEnvironmentDetailV1();
       const source = {
         ...detail,
+        builtInUrls: null, memberVersions: {}, secretRevisions: [],
         environment: {
           ...detail.environment,
           serverId: lifetime.scope.serverId,
@@ -66,16 +66,6 @@ describe('DeploymentDatabaseConnectSheet performance and refusal copy (Item 6)',
         },
       };
 
-      const controller = createDeploymentReadControllerV1({
-        scope: { serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId, projectSourceId: source.environment.projectSourceId },
-        transport: {
-          listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
-          readEnvironment: async () => ({ ok: true, value: source }),
-          listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
-          readReceipt: async () => { throw new Error('unused'); },
-        },
-      });
-
       const useMachineSpy = vi.spyOn(storeHooks, 'useServerScopedMachine');
       const readAdminSpy = vi.spyOn(machineAdminAccess, 'readMachineAdminAccessV1');
 
@@ -83,7 +73,6 @@ describe('DeploymentDatabaseConnectSheet performance and refusal copy (Item 6)',
       const screen = await renderScreen(
         <React.Profiler id="connect-sheet" onRender={() => { renders += 1; }}>
           <DeploymentDatabaseConnectSheet
-            controller={controller}
             source={source}
             data={{ service: 'db', engine: 'postgres', credentials: [] } as never}
             lifetime={lifetime}

@@ -11,7 +11,10 @@ const protocol = TriageSourcesContributionProtocolV1;
 export const REVIEW_DESCRIPTOR_V1: TriageSourceDescriptorV1 = { v: 1, purpose: 'reviews', displayName: 'Reviews', displayNameKey: 'plugins.triage.kind.reviews',
     accountDataInstance: REVIEW_ACCOUNT_DATA_INSTANCE_V1,
     kinds: [{ id: 'review', workflowSubject: 'issue', displayName: 'Review', displayNameKey: 'plugins.triage.kind.review',
-        pluralDisplayName: 'Reviews', pluralDisplayNameKey: 'plugins.triage.kind.reviews' }] };
+        pluralDisplayName: 'Reviews', pluralDisplayNameKey: 'plugins.triage.kind.reviews',
+        // The summary, then what the Review's current round looked at, as a pull request's Review tab shows it.
+        detailTabs: [{ kind: 'shared', id: 'overview', scrollOwner: 'scrollArea' },
+            { kind: 'source', id: 'changes', scrollOwner: 'list', title: 'Changes', titleKey: 'plugins.triage.text.changes' }] }] };
 const read = { surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [], dangerLevel: 'safe',
     execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true }, readOnly: true, returnsContent: 'none' as const } as const;
 export const REVIEW_ACTIONS_V1 = {

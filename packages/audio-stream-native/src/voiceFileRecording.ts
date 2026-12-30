@@ -37,7 +37,7 @@ export function createVoiceFileRecording(
       stopping = (async () => {
         const result = await nativeModule.stopFileRecording({ recordingId: activeRecordingId });
         if (recordingId === activeRecordingId) recordingId = null;
-        return result.uri;
+        return result.uri ?? null;
       })().finally(() => { stopping = null; });
       return stopping;
     },

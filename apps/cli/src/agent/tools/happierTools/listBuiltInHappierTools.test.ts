@@ -442,6 +442,17 @@ describe('listBuiltInHappierTools', () => {
     expect(names).toContain('acme_review_start');
   });
 
+  it('advertises the Voice send arguments with the description for those arguments', async () => {
+    const { describeActionForVoiceTool, getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { listBuiltInHappierTools } = await import('./listBuiltInHappierTools');
+    const spec = getActionSpec('session.message.send');
+    const tool = listBuiltInHappierTools({ surface: 'voice', isServerFeatureEnabled: () => true })
+      .find(candidate => candidate.name === 'session_message_send');
+
+    expect(tool?.description).toBe(describeActionForVoiceTool(spec));
+    expect(tool?.inputSchema).toBe(spec.surfaceBindings?.voice?.inputSchema);
+  });
+
   it('projects only admitted Session read Actions from the exact materialized tool snapshot', async () => {
     const {
       listAdmittedSessionRunReadActionIds,

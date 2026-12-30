@@ -1,5 +1,7 @@
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -40,10 +42,12 @@ import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/proto
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -123,14 +127,14 @@ async function withPublishedAccountDaemon(run: (fixture: Readonly<{
   credentials: Readonly<{ token: string; encryption: null; credentialProvenance: 'stored_session' }>;
   serverId: string;
   serverApiUrl: string;
-  daemonTarget: Readonly<{ pid: number; httpPort: number; controlToken: string; machineId: string; accountId: string }>;
+  daemonTarget: Readonly<{ pid: number; httpPort: number; startedWithCliVersion: string; controlToken: string; machineId: string; accountId: string }>;
   withdrawPublication(): Promise<void>;
 }>) => Promise<void>): Promise<void> {
   if (!patActionEndpoint) throw new Error('Expected the existing Home HTTP fixture');
   const taskDir = await mkdtemp(join(tmpdir(), 'happier-captured-account-daemon-'));
   const originalHomeDir = process.env.HAPPIER_HOME_DIR;
   const serverId = 'cloud';
-  const daemonTarget = { pid: process.pid, httpPort: Number(new URL(patActionEndpoint).port),
+  const daemonTarget = { pid: process.pid, httpPort: Number(new URL(patActionEndpoint).port), startedWithCliVersion: 'test',
     controlToken: testDaemonControlToken, machineId: 'machine-local', accountId: 'account-1' };
   const statePath = join(taskDir, 'servers', serverId, 'daemon.state.json');
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -142,7 +146,7 @@ async function withPublishedAccountDaemon(run: (fixture: Readonly<{
     await mkdir(join(taskDir, 'servers', serverId), { recursive: true });
     // OS publication is the mocked boundary; the actual reader consumes the
     // captured Account/Machine pair rather than a synthesized reader result.
-    await writeFile(statePath, JSON.stringify({ ...daemonTarget, startedAt: Date.now(), startedWithCliVersion: 'test' }), 'utf8');
+    await writeFile(statePath, JSON.stringify({ ...daemonTarget, startedAt: Date.now() }), 'utf8');
     process.env.HAPPIER_HOME_DIR = taskDir;
     reloadConfiguration();
     await updateMachineRegistration(() => ({ machineId: daemonTarget.machineId,
@@ -317,6 +321,18 @@ function apiSuccess(actionId: string, result: unknown): MockActionResponse {
     statusCode: 200,
     body: { v: 1, actionId, execution: { ok: true, result } },
   };
+}
+
+function isTokenSelfRead(input: Parameters<FetchLike>[0]): boolean {
+  return new URL(String(input)).pathname === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1;
+}
+
+/** What Home says about an ordinary token that names no Session or Machine. */
+function unlimitedTokenSelf(): MockActionResponse {
+  return { statusCode: 200, body: {
+    accountId: 'account-1', accountEncryptionMode: 'plain', credentialId: '11111111-1111-4111-8111-111111111111',
+    parentTokenId: null, expiresAt: null, grant: API_TOKEN_FULL_GRANT_V1, embedConfig: null,
+  } };
 }
 
 function apiFailure(actionId: string, errorCode: string, details?: unknown): MockActionResponse {
@@ -980,12 +996,15 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     });
   });
 
-  it('routes persisted transcript reads for an exact inactive Session through the selected machine', async () => {
+  it.each([
+    ['Home describes the token', unlimitedTokenSelf()],
+    ['Home can\'t describe the token right now', { statusCode: 503, body: { error: 'unavailable' } }],
+  ])('routes persisted transcript reads for an exact inactive Session through the selected machine when %s', async (_name, self) => {
     resolveCurrentAccountMachineTarget.mockResolvedValue({
       kind: 'selected',
       target: { machineId: 'machine-remote', machineLabel: 'machine-remote' },
     });
-    const fetch = vi.fn<FetchLike>(() => apiSuccess('session.transcript.get', {
+    const fetch = vi.fn<FetchLike>((input) => isTokenSelfRead(input) ? self : apiSuccess('session.transcript.get', {
       ok: true,
       sessionId: exactSessionId,
       items: [],
@@ -1019,7 +1038,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       token: SYNTHETIC_API_TOKEN,
       requestedMachineId: 'machine-remote',
     });
-    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
       v: 1,
       target: { kind: 'machine', machineId: 'machine-remote' },
       input: { sessionId: exactSessionId, limit: 10 },
@@ -1372,6 +1391,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       if (request.routeOptions.url !== '/ping') receivedBodies.push(request.body);
     });
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: 'machine-daemon-local',
       currentServerId: 'server-daemon-local',
       verifyPat: async () => ({
@@ -1389,12 +1409,6 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
           result: { sessions: [], nextCursor: null, hasNext: false },
         }),
       },
-      resolvePatExecutor: () => ({
-        execute: async () => ({
-          ok: true as const,
-          result: { sessions: [], nextCursor: null, hasNext: false },
-        }),
-      }),
       resolveTarget: async ({ target, currentMachineId }) => {
         receivedTargets.push(target);
         return target ?? { kind: 'machine', machineId: currentMachineId };
@@ -1616,6 +1630,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     });
     const fetch = vi.fn<FetchLike>((input) => {
       const pathname = new URL(String(input)).pathname;
+      if (isTokenSelfRead(input)) return unlimitedTokenSelf();
       if (pathname.endsWith('/v1/actions/session.list')) {
         return apiSuccess('session.list', {
           sessions: [sessionListItem(exactSessionId, 'active-work')],
@@ -1684,14 +1699,14 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       result: { results: [{ key: 'agent:com.acme.agent/acme' }] },
     });
 
-    expect(fetch).toHaveBeenCalledTimes(4);
-    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+    const actionCalls = fetch.mock.calls.filter(([url]) => !isTokenSelfRead(url));
+    expect(actionCalls.map(([url]) => new URL(String(url)).pathname)).toEqual([
       '/v1/actions/session.list',
       '/v1/actions/session.list',
       '/v1/actions/action.options.resolve',
       '/v1/actions/subagents.delegate.start',
     ]);
-    expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body))).toEqual({
+    expect(JSON.parse(String(actionCalls[2]?.[1]?.body))).toEqual({
       v: 1,
       target: { kind: 'machine', machineId: 'machine-selected' },
       input: {
@@ -1702,7 +1717,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         includeDisabled: true,
       },
     });
-    expect(JSON.parse(String(fetch.mock.calls[3]?.[1]?.body))).toEqual({
+    expect(JSON.parse(String(actionCalls[3]?.[1]?.body))).toEqual({
       v: 1,
       requestId: expect.any(String),
       target: { kind: 'machine', machineId: 'machine-selected' },
@@ -1723,7 +1738,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     'subagents.plan.start',
     'voice_agent.start',
   ] as const)('binds the selected machine and exact parent Session for PAT-backed %s', async (actionId) => {
-    const fetch = vi.fn<FetchLike>(() => apiSuccess(actionId, { results: [] }));
+    const fetch = vi.fn<FetchLike>((input) => isTokenSelfRead(input) ? unlimitedTokenSelf() : apiSuccess(actionId, { results: [] }));
     installPatActionTransportMock(fetch);
 
     const executor = createCliActionExecutorFromCredentials({
@@ -1744,8 +1759,8 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       { surface: 'cli', defaultSessionId: exactSessionId },
     )).resolves.toEqual({ ok: true, result: { results: [] } });
 
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    expect(fetch.mock.calls.filter(([url]) => !isTokenSelfRead(url))).toHaveLength(1);
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
       v: 1,
       requestId: expect.any(String),
       target: { kind: 'machine', machineId: 'machine-selected' },
@@ -1816,11 +1831,11 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     }));
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: 'machine-selected',
       currentServerId: 'server-selected',
       verifyPat,
       executor: { execute },
-      resolvePatExecutor: () => ({ execute }),
       resolveTarget: async ({ target }) => target ?? null,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -2132,6 +2147,60 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         },
       },
     });
+  });
+
+  it('returns a sign-in requirement after an API token starts a Session with an ordinary prompt and --wait', async () => {
+    const { handleSessionCommand } = await import('@/cli/commands/session/handleSessionCommand');
+    readSettings.mockResolvedValue({});
+    const spawnRequests: unknown[] = [];
+    const otherRequests: string[] = [];
+    installPatActionTransportMock((url, request) => {
+      const body: unknown = request?.body ? JSON.parse(String(request.body)) : undefined;
+      const pluginAvailability = absentAccountPluginAvailabilityHttpResponse(url.href, body);
+      if (pluginAvailability) return { statusCode: pluginAvailability.status, body: pluginAvailability.data };
+      if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+        return { statusCode: 200, body: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) };
+      }
+      if (url.pathname === '/v1/actions/session.spawn_new') {
+        expect(request?.headers).toMatchObject({ authorization: `Bearer ${SYNTHETIC_API_TOKEN}` });
+        spawnRequests.push(body);
+        return apiSuccess('session.spawn_new', {
+          type: 'success',
+          disposition: 'created',
+          sessionId: exactSessionId,
+          executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-selected' },
+          organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'accepted', localId: 'initial-input-1' },
+        });
+      }
+      otherRequests.push(url.pathname);
+      return { statusCode: 404, body: { error: 'not_found' } };
+    });
+
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(
+        ['create', '--machine-id', 'machine-selected', '--path', '/workspace/pat-project',
+          '--prompt', 'One ordinary prompt', '--wait', '--json'],
+        { readCredentialsFn: async () => ({ token: SYNTHETIC_API_TOKEN, encryption: null, credentialProvenance: 'api_token' }) },
+      );
+
+      expect(spawnRequests, JSON.stringify(output.json())).toEqual([expect.objectContaining({
+        target: { kind: 'machine', machineId: 'machine-selected' },
+        input: expect.objectContaining({ initialInput: { text: 'One ordinary prompt' } }),
+      })]);
+      expect(output.json()).toMatchObject({
+        ok: false,
+        kind: 'session_create',
+        error: { code: 'not_authenticated', sessionId: exactSessionId, message: expect.stringContaining('API token') },
+      });
+      expect(otherRequests).toEqual([]);
+      expect(fetchSessionById).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
   });
 
   it('sends ordinary Machine setup children with the verified PAT through public Actions', async () => {

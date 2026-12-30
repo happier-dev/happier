@@ -145,7 +145,10 @@ describe('native effective security file probes', () => {
         expect(await observeNativeFileProbe('audit', probe, run('-w /etc/passwd -p aw -F key=happier-host-security\n-w /foreign -p wa -k foreign\n')))
             .toMatchObject({ status: 'satisfied' });
         expect(await observeNativeFileProbe('audit', probe, run('-w /etc/passwd -p r -k happier-host-security\n')))
-            .toMatchObject({ status: 'drifted' });
+            .toMatchObject({ status: 'drifted', facts: { present: false } });
+        expect(await observeNativeFileProbe('audit', { ...probe, rules: [...probe.rules, '-w /etc/group -p wa -k happier-host-security'] },
+            run('-w /etc/passwd -p wa -k happier-host-security\n')))
+            .toMatchObject({ status: 'drifted', facts: { present: true } });
         expect(await observeNativeFileProbe('audit', { ...probe, state: 'absent' }, run('No rules\n')))
             .toMatchObject({ status: 'satisfied' });
         expect(await observeNativeFileProbe('audit', { ...probe, state: 'absent' }, run('-w /etc/passwd -p wa -k happier-host-security\n')))

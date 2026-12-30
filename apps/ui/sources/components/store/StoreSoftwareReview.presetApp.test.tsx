@@ -23,7 +23,7 @@ vi.mock('@/components/settings/machines/managed/machineSetupApply', () => ({
   prepareMachineSetupSourcesAdditionApplyInput: vi.fn(),
 }));
 
-const scope = createServerAccountScope('srv-store', 'acct-store');
+const scope = createServerAccountScope('srv-store', 'acct-store')!;
 const binding = { scope, accountId: scope.accountId, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', async (importOriginal) => {
@@ -145,7 +145,7 @@ describe('StoreSoftwareReview bundled Preset optional pinned App composition (P2
                   sourceId: 'builtin.templates',
                   itemId: 'uptime-kuma',
                   version: '1.23.16',
-                  ref: 'sha256:pinned-uptime-kuma',
+                  ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` },
                 },
               },
             },

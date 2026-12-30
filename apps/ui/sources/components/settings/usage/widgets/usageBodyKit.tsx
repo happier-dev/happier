@@ -12,7 +12,7 @@ import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
 import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from './usageWidgetCaption';
 import type { UsageRouteAllowance } from '../usageRouteParams';
 import {
-  canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, needsNewerServer,
+  canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, isUsageQuotaReconnectRequired, needsNewerServer,
   usagePageReadFamily, usageScopeRefusalCode,
 } from '@/sync/api/account/usageReadFailure';
 export { canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven } from '@/sync/api/account/usageReadFailure';
@@ -1072,17 +1072,18 @@ export function readUsagePageFailure(
   const eligible = failures.filter(canRetryUsageCoverageFailure);
   const retryable = eligible.filter(source => !isUsageQuotaOwnershipUnproven(source));
   const ownershipUnproven = failures.some(isUsageQuotaOwnershipUnproven);
+  const reconnectRequired = failures.some(isUsageQuotaReconnectRequired);
   // A settled Work answer with Sessions that failed retryably is partly read: said as what arrived, never as an outage
   // (r226 #61), and the page's one Retry rereads it (ruling 11-25 00:15Z: the header is the one recovery surface).
   const workPartlyRead = readUsagePageWorkRetryable(slices);
-  if (!scopeRefusal && !retryable.length && !ownershipUnproven && !workPartlyRead) return null;
+  if (!scopeRefusal && !retryable.length && !ownershipUnproven && !reconnectRequired && !workPartlyRead) return null;
   // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content. A How you
   // work answer beside unread accounting fills no card (its bodies read accounting first), so it keeps no card (USAGE 346 N1).
-  const pageUnread = retryable.length > 0 && !scopeRefusal && !ownershipUnproven && !workPartlyRead
+  const pageUnread = (retryable.length > 0 || reconnectRequired) && !scopeRefusal && !ownershipUnproven && !workPartlyRead
     && !slices.some(slice => slice.accounting !== undefined || isUsageNoPlansAnswer(slice) || slice.sources.some(source => isUsagePageReadSource(source)
       && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')
       && !usageReadWaitsOnAccounting(slice, usagePageReadFamily(source.source))));
-  const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
+  const quiet = !ownershipUnproven && !reconnectRequired && retryable.every(source => source.source === 'work');
   const answeredQuota = new Set(slices.flatMap(slice => slice.sources.flatMap(source =>
     source.source !== 'quota' && usagePageReadFamily(source.source) === 'quota'
       && (source.status === 'available' || source.status === 'stale' || source.asOfMs !== undefined) ? [source.source] : [])));
@@ -1104,6 +1105,7 @@ export function readUsagePageFailure(
       : t('usage.board.page.coverageFailed', { sources: names })]
       : workPartlyRead ? [t('usage.board.page.coverageWitnessed', { sources: witnessed.join(', ') })] : []),
     ...(ownershipUnproven ? [t('connectedServices.errors.quotaOwnershipUnproven', {})] : []),
+    ...(reconnectRequired ? [t('connectedServices.errors.quotaRefreshNoLogin')] : []),
   ].join(' · ');
   const quotaTimes = retryable.flatMap(source => usagePageReadFamily(source.source) === 'quota' && source.asOfMs !== undefined ? [source.asOfMs] : []);
   return { scopeRefusal, reason, heading, quiet, pageUnread, unreadQuotaAccountCount, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
@@ -1248,18 +1250,25 @@ export function isUsagePeriodUnwitnessed(accounting: UsageQueryResultSlice['acco
   return accounting?.totals.eventCount === 0 && accounting.coverage?.status === 'unknown';
 }
 
-/**
- * A body whose period nothing witnessed has no figure: no headline slot, no stat row and no dash are kept for it
- * (unknown is never shown as 0; C93-3, D308-1). It is one line: why, where the host has no Sources detail (Home, a
- * Board); the quiet "Nothing yet" where the page header already says what was not read. Period summary and the
- * Session's own figures say this one state the same way.
- */
+/** An unwitnessed period has no figure. Say whether its read is pending, failed, or found nothing. */
 export function UsageBodyUnwitnessed(props: Readonly<{ slice: UsageQueryResultSlice; sources: readonly string[];
-  onRetry?: UsageRetryRead; testID: string }>) {
+  onRetry: UsageRetryRead; testID: string }>) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
-  return pageHasDetail ? <UsageBodyNothingYet testID={props.testID} />
-    : <UsageCoverageLine slice={props.slice} sources={props.sources} {...(props.onRetry ? { onRetry: props.onRetry } : {})}
-      testID={`${props.testID}.coverage`} />;
+  if (isUsageReadOutstanding(props.slice, props.sources)) {
+    return <SurfaceFreshnessLine testID={`${props.testID}.loading`} busy reason={t('usage.board.page.loading')} />;
+  }
+  if (readUsageCoverageGaps(props.slice, props.sources).some(isUsageCoverageFailure)) {
+    return <UsageBodyReadFailed {...props} />;
+  }
+  if (pageHasDetail) return <UsageBodyNothingYet testID={props.testID} />;
+  if (isUsageNothingToMiss(props.slice.accounting)) {
+    return <UsageBodyPageLine testID={props.testID} title={t('usage.board.page.noUsageTitle')} />;
+  }
+  if (isUsageNothingFoundYet(props.slice.accounting)) {
+    return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} />;
+  }
+  return <UsageBodyInsufficient title={t('usage.board.page.nothingYetTitle')}
+    reason={usageCoverageSummary(props.slice, props.sources)} testID={props.testID} />;
 }
 
 /** A card's one quiet closing note (a qualifier said once for every figure above it, never under each). */

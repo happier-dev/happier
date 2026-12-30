@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { clearCachedWorkspaceRepositoryDirectoryEntries } from './workspaceRepositoryDirectory';
 import { useWorkspaceFileQuery } from './useWorkspaceFileQuery';
 
 const transport = vi.hoisted(() => ({ list: vi.fn(), directory: vi.fn() }));
@@ -71,7 +73,50 @@ describe('useWorkspaceFileQuery', () => {
         expect(hook.getCurrent().error).toMatchObject({ errorCode: 'ripgrep_failed' });
         expect(hook.getCurrent().coverage).toBe('unavailable');
         expect(hook.getCurrent().items.some((item) => item.fullPath === 'stale.ts')).toBe(false);
+        expect(hook.getCurrent().resultQuery).toBe('third');
         expect(hook.getCurrent().isSearching).toBe(false);
+    });
+
+    it('reports the retained empty result as searching while a new query starts', async () => {
+        transport.list.mockResolvedValue({ ok: true, paths: [], truncated: false });
+        const renders: Array<Readonly<{ inputQuery: string; resultQuery: string | undefined; isSearching: boolean }>> = [];
+        const hook = await renderHook((query: string) => {
+            const result = useWorkspaceFileQuery({ scope, query, mode: 'glob', accountLifetime });
+            renders.push({ inputQuery: query, resultQuery: result.resultQuery, isSearching: result.isSearching });
+            return result;
+        }, { initialProps: 'no-results' });
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(hook.getCurrent().resultQuery).toBe('no-results');
+        expect(hook.getCurrent().isSearching).toBe(false);
+
+        await hook.rerender('new-query');
+
+        expect(renders.find((render) => render.inputQuery === 'new-query' && render.resultQuery === 'no-results')?.isSearching).toBe(true);
+    });
+
+    it('refreshes an open query only when its workspace directory changes', async () => {
+        const revisionScope = { ...scope, rootPath: '/query-revision' };
+        transport.list.mockResolvedValueOnce({ ok: true, paths: ['deleted.ts'], truncated: false });
+        transport.list.mockResolvedValueOnce({ ok: true, paths: [], truncated: false });
+        const hook = await renderHook(() => useWorkspaceFileQuery({
+            scope: revisionScope, query: 'deleted*', mode: 'glob', accountLifetime,
+        }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(hook.getCurrent().items.map(item => item.fullPath)).toEqual(['deleted.ts']);
+
+        await act(async () => {
+            clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: tryBuildWorkspaceCacheKey(scope)! });
+            await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(transport.list).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+            clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: tryBuildWorkspaceCacheKey(revisionScope)! });
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(hook.getCurrent().items).toEqual([]);
+        expect(transport.list).toHaveBeenCalledTimes(2);
     });
 
     it('does no work for a closed query and clears results at a scope change', async () => {

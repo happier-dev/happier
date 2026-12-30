@@ -18,7 +18,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import type { SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
-import { quoteSqliteIdentifier } from './identifiers.js';
+import { quoteSqliteIdentifier, SQLITE_INTERNAL_OBJECT_NAME_GLOB } from './identifiers.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
@@ -215,9 +215,10 @@ function structure(query: SqliteQuery, relation: DatabaseRelationV1, includeInco
         CROSS JOIN pragma_foreign_key_list(source.name,selected.schema_name) fk
         WHERE source.type='table' AND fk."table"=selected.name COLLATE NOCASE` : '';
     const foreign = catalog(query, `WITH selected(name,schema_name) AS (VALUES (?,?))
-        SELECT 0,selected.name,fk.id,fk.seq,fk."table",fk."from",
+        SELECT 0,selected.name,fk.id,fk.seq,coalesce(target.name,fk."table"),fk."from",
             coalesce(fk."to",(SELECT name FROM pragma_table_xinfo(fk."table",selected.schema_name) WHERE pk=fk.seq+1))
         FROM selected CROSS JOIN pragma_foreign_key_list(selected.name,selected.schema_name) fk
+        LEFT JOIN ${master} target ON target.type='table' AND fk."table"=target.name COLLATE NOCASE
         ${incoming}
         ORDER BY 1,2,3,4`, [relation.name, relation.schema]);
     const outgoing = new Map<string, { name: string; target: DatabaseRelationV1; columns: string[]; targetColumns: string[] }>();
@@ -454,7 +455,7 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
         case 'relations.list': {
             const { schema = null, search = null, exactName = null, page } = input;
             const native = catalog(query, `SELECT name,type,schema FROM pragma_table_list(?)
-                WHERE name NOT GLOB 'sqlite_*' AND (? IS NULL OR schema=?)
+                WHERE name NOT GLOB '${SQLITE_INTERNAL_OBJECT_NAME_GLOB}' AND (? IS NULL OR schema=?)
                 AND (? IS NULL OR instr(happier_catalog_lower(name),?)>0) AND (? IS NULL OR name=?)
                 AND (? IS NULL OR (schema,name)>(?,?)) ORDER BY schema,name LIMIT ?`,
                 [exactName, schema, schema, search, search?.toLowerCase() ?? null, exactName, exactName, page.after?.schema ?? null,

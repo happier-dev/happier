@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -123,50 +125,65 @@ describe('ensureDaemonStartupOwnership', () => {
     });
   });
 
-  it('stops the default-following daemon serving this server when the pinned service starts second', async () => {
+  it.each(['stable', 'alpha'] as const)('stops the %s default-following daemon when a pin for the same Home starts second', async (ring) => {
     await withTempDir('happier-daemon-startup-pinned-after-default-', async (homeDir) => {
       const serviceScope = createEnvKeyScope(['HAPPIER_DAEMON_SERVICE_TARGET_MODE']);
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_ACTIVE_SERVER_ID: 'home',
-        HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+        HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'home',
+        HAPPIER_PUBLIC_RELEASE_CHANNEL: ring,
         HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
       });
       serviceScope.patch({ HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned' });
+      let running = true;
+      const server = createServer((request, response) => {
+        request.resume();
+        if (request.method === 'POST' && request.url === '/ping' && running) {
+          response.end(JSON.stringify({ status: 'ok' }));
+        } else if (request.method === 'POST' && request.url === '/stop' && running) {
+          running = false;
+          response.end(JSON.stringify({ status: 'stopping' }));
+        } else {
+          response.writeHead(404).end();
+        }
+      });
       try {
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP daemon control address');
+
         vi.resetModules();
-        const stopDaemonMock = vi.fn(async () => ({ status: 'stopped' }));
-        const { resolveDaemonServiceLaunchdLabel } = await import('@/daemon/service/plan');
-        vi.doMock('@/daemon/ownership/evaluateCurrentDaemonOwner', async (importOriginal) => ({
-          ...await importOriginal<typeof import('@/daemon/ownership/evaluateCurrentDaemonOwner')>(),
-          evaluateCurrentDaemonOwner: vi.fn(async () => ({
-            kind: 'compatible' as const,
-            owner: {
-              status: 'running' as const,
-              source: 'state' as const,
-              state: {
-                pid: 4343,
-                httpPort: 43140,
-                startedAt: Date.now(),
-                startedWithCliVersion: '0.3.0',
-                startupSource: 'background-service' as const,
-                serviceLabel: resolveDaemonServiceLaunchdLabel('default', 'stable', 'default-following'),
-              },
-              currentCliVersion: '0.3.0',
-              currentPublicReleaseChannel: 'stable' as const,
-              versionMatches: true,
-              releaseChannelMatches: true,
-              serviceManaged: true,
-              startupSource: 'background-service' as const,
-            },
-          })),
-        }));
-        // The daemon control socket is the boundary the takeover talks through.
-        vi.doMock('@/daemon/controlClient', async (importOriginal) => ({
-          ...await importOriginal<typeof import('@/daemon/controlClient')>(),
-          stopDaemon: stopDaemonMock,
-        }));
+        const [
+          { configuration },
+          { readDaemonState, writeDaemonState },
+          { resolveComparableCliVersion },
+          { resolveDaemonServiceLaunchdLabel },
+        ] = await Promise.all([
+          import('@/configuration'),
+          import('@/persistence'),
+          import('@/daemon/resolveComparableCliVersion'),
+          import('@/daemon/service/plan'),
+        ]);
+        writeDaemonState({
+          pid: process.pid,
+          httpPort: address.port,
+          startedAt: Date.now(),
+          startedWithCliVersion: resolveComparableCliVersion({ fallbackVersion: configuration.currentCliVersion }),
+          startedWithPublicReleaseChannel: ring,
+          startupSource: 'background-service',
+          serviceLabel: resolveDaemonServiceLaunchdLabel('default', ring, 'default-following'),
+          controlToken: 'test-default-service-control',
+        });
+        // The loopback server publishes control; simulate the incumbent's process exit after it accepts stop.
+        const kill = process.kill;
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+          if (pid !== process.pid) return kill(pid, signal);
+          if (signal === 0 && running) return true;
+          throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+        });
 
         const { ensureDaemonStartupOwnership } = await import('./ensureDaemonStartupOwnership');
         const result = await ensureDaemonStartupOwnership({
@@ -176,11 +193,16 @@ describe('ensureDaemonStartupOwnership', () => {
         });
 
         expect(result).toEqual({ action: 'continue' });
-        expect(stopDaemonMock).toHaveBeenCalledTimes(1);
+        expect(running).toBe(false);
+        expect(await readDaemonState()).toBeNull();
       } finally {
         serviceScope.restore();
-        vi.doUnmock('@/daemon/ownership/evaluateCurrentDaemonOwner');
-        vi.doUnmock('@/daemon/controlClient');
+        if (server.listening) {
+          const closed = once(server, 'close');
+          server.close();
+          server.closeAllConnections();
+          await closed;
+        }
       }
     });
   });

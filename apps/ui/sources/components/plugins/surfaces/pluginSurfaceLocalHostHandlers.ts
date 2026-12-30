@@ -1,7 +1,15 @@
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PortableComposerAttachmentV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { isInternalTaskReferenceV1, readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { createDataViewScheduleRoute } from '@/components/workflows/workflowsRoutes';
+import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
+import { buildComposerEntityReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
+import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
+import { storage } from '@/sync/domains/state/storageStore';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { createPluginDeviceState } from './pluginDeviceState';
 import {
@@ -18,7 +26,6 @@ import {
 import { isApprovalHref } from '@/components/approvals/approvalNavigation';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
-import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
@@ -114,6 +121,64 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
+            if (resource.kind === 'discussion') {
+                if (resource.reportDraft) {
+                    const { accountLifetime } = input;
+                    if (!accountLifetime?.isCurrent() || accountLifetime.scope.serverId !== resource.serverId) {
+                        return unavailable('plugin_surface_resource_open_unavailable');
+                    }
+                    const scope = accountLifetime.scope;
+                    const draft = resource.reportDraft;
+                    const task = PortableComposerAttachmentV1Schema.safeParse(draft.taskAttachment);
+                    const entry = task.success ? readTriageEntryComposerAttachmentRefV1(task.data, scope.accountId) : null;
+                    if (!task.success || entry === null || !isInternalTaskReferenceV1(entry)) {
+                        return invalidPayload('plugin_surface_resource_payload_invalid');
+                    }
+                    const address = { kind: 'discussion', discussionId: resource.discussionId } as const;
+                    const [{ seedDiscussionDraft }, { whenSyncRuntimeReady }] = await Promise.all([
+                        import('@/components/discussions/useDiscussionDraft'), import('@/sync/sync'),
+                    ]);
+                    const { sync } = await whenSyncRuntimeReady();
+                    const current = () => preflight(input, options, 'plugin_surface_resource_open_cancelled') === null;
+                    const hydrated = await sync.prepareSessionDraftSurface(accountLifetime, [address], { demand: 'held', isDemandCurrent: current });
+                    const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                    if (retired) return retired;
+                    if (!hydrated || !accountLifetime.isCurrent()) return unavailable('plugin_surface_resource_open_unavailable');
+                    const state = storage.getState();
+                    const cacheIsScoped = areServerAccountScopesEqual(state.profileScope, scope);
+                    const titles = new Map(draft.artifactIds.map(id => [
+                        id, cacheIsScoped ? readArtifactTitleProjection(state, scope, id) : undefined,
+                    ] as const));
+                    const unread = [...titles.keys()].filter(id => titles.get(id) === undefined);
+                    if (unread.length > 0) {
+                        try {
+                            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                            const account = await captureLazyActionAccountContext(scope.serverId, options?.signal, undefined, scope);
+                            try {
+                                const opened = await account.readArtifactTitles(unread, options?.signal);
+                                for (const [id, title] of opened) titles.set(id, title);
+                            } finally { account.dispose(); }
+                        } catch { /* The composer can still name the document with its untitled label. */ }
+                        const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                        if (retired) return retired;
+                        if (!accountLifetime.isCurrent()) return unavailable('plugin_surface_resource_open_unavailable');
+                    }
+                    let text = draft.text;
+                    const mentions = draft.artifactIds.map(artifactId => {
+                        const label = titles.get(artifactId)?.trim() || t('artifacts.untitled');
+                        const { token, payload } = buildComposerEntityReferenceSelection('artifact', artifactId, label);
+                        if (text) text += '\n';
+                        const start = text.length;
+                        text += token;
+                        return { ...payload, tokenText: token, start, end: text.length };
+                    });
+                    seedDiscussionDraft({ scope, address, text, mentions, attachments: [task.data], appendTaskReport: true });
+                }
+                router.push(buildDiscussionRouteHref({ target: {
+                    kind: 'discussion', address: { serverId: resource.serverId }, discussionId: resource.discussionId,
+                } }) as Href);
+                return null;
+            }
             const anchor = await readHostedResourceAnchor(parsed.anchor, options);
             if (resource.kind === 'expression_pack') {
                 const { accountLifetime, mountSignal } = input;
@@ -145,7 +210,22 @@ export function createPluginSurfaceLocalHostHandlers(
                 showDesignRepoShareSheet(scope, resource, anchor);
                 return null;
             }
-            if (resource.kind === 'artifact' && 'presentation' in resource) {
+            if (resource.kind === 'artifact' && 'presentation' in resource && (resource.presentation === 'schedule' || resource.presentation === 'check')) {
+                // Workflows and checks belong to the active Account; a View of another one would not be there to read.
+                if (!input.deviceScope || !areServerAccountScopesEqual(input.deviceScope, getActiveServerAccountScope())) {
+                    return unavailable('plugin_surface_resource_open_unavailable');
+                }
+                if (resource.presentation === 'schedule') {
+                    router.push(createDataViewScheduleRoute(resource));
+                    return null;
+                }
+                const { showViewCheckSheet } = await import('@/components/workflows/checks/ViewCheckSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                showViewCheckSheet({ artifactId: resource.artifactId, name: resource.name });
+                return null;
+            }
+            if (resource.kind === 'artifact' && 'presentation' in resource && resource.presentation === 'share') {
                 const scope = input.deviceScope;
                 if (!scope || !input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');
                 const { artifactId, projectSourceId } = resource;
@@ -164,7 +244,7 @@ export function createPluginSurfaceLocalHostHandlers(
                 showDocumentShareSheet({
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
                     name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
-                    linkPath: homeShareLinkPath(artifactResourceRoute(resource), scope.serverId),
+                    linkPath: artifactResourceRoute(resource),
                     revision: artifact.data.revision,
                     ...(projectSourceId ? { projectSourceId } : {}),
                     ...(artifact.data.access === 'owner' && typeof projectKey === 'string' ? { projectKey } : {}),

@@ -52,6 +52,14 @@ export type ProjectSourceAddressRefusal =
 /** Why a Source's Save is disabled: an address refusal, or no address yet. */
 export type ProjectSourceSaveDisabledReason = ProjectSourceAddressRefusal | 'projects.sources.saveNeedsAddress';
 
+/** Source Control's current Machine choice, shared by address and visibility reads. */
+export function selectProjectSourceMachine(scope: ServerAccountScope, inventory: ProjectSourceAddressMachines) {
+  if (inventory.inventoryStatus !== 'idle') return undefined;
+  const reachable = inventory.machines.filter(machine => isMachineVisibleForLaunchSelection(machine)
+    && machine.availability?.kind !== 'locked' && isMachineSelectableForFleet(scope, machine));
+  return reachable.find(candidate => candidate.id === inventory.preferredMachineId) ?? reachable[0];
+}
+
 type Execute = (
   actionId: ActionId,
   input: unknown,
@@ -96,16 +104,7 @@ export async function resolveProjectSourceAddress(
       resolution: { kind: 'unavailable', address },
       refusal: 'projects.sources.backendUnavailable',
     };
-  const reachable = params.machines.machines.filter(
-    (machine) =>
-      isMachineVisibleForLaunchSelection(machine) &&
-      machine.availability?.kind !== 'locked' &&
-      isMachineSelectableForFleet(params.scope, machine),
-  );
-  const machine =
-    reachable.find(
-      (candidate) => candidate.id === params.machines.preferredMachineId,
-    ) ?? reachable[0];
+  const machine = selectProjectSourceMachine(params.scope, params.machines);
   const placement = machine ? { machineId: machine.id } : {};
   params.onResolving?.({ kind: 'resolving', address, ...placement });
   let failureCode = 'invalid_response';

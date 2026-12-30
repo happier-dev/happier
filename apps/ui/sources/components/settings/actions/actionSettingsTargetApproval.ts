@@ -1,13 +1,13 @@
 import { pluginActionRequiresPresentUserIntent, pluginActionConfirmationDependsOnInput } from '@happier-dev/protocol/plugins/actions/invocation';
-import { hasInputDependentAgentApprovalDefaultV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { followsSavedApprovalDecisionV1, hasInputDependentAgentApprovalDefaultV1, isApprovalRequiredByActionsSettings, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveProfiledActionsSettingsV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { setActionAudiencePolicy, setApprovalProfileActionPolicyV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { readScopedActionApprovalPreference, setScopedActionApprovalPreference, setActionApprovalOverride,
     actionPolicyAudienceContextV1, type ActionApprovalScopeV1, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 import { scmRemotePreferenceAsks } from '@/sync/domains/settings/actionsSettings';
 import { normalizeScmRemoteConfirmPolicy } from '@/scm/settings/remoteConfirmationPolicy';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
     resolveActionSettingsTargetDefinition,
@@ -17,8 +17,10 @@ import {
     type ActionSettingsTargetId,
 } from './actionSettingsTargetDefinitions';
 
-export function isActionSettingsApprovalAction(actionId: ActionSettingsActionId): boolean {
-    return actionId === 'approval.request.create' || actionId === 'approval.request.decide';
+/** Asking for an approval never asks itself. Deciding one follows a saved choice only where the runtime reads it. */
+export function hasActionSettingsApprovalChoice(actionId: ActionSettingsActionId, surface: ActionSettingsSurface): boolean {
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) return surface !== 'foreign_session_html' && followsSavedApprovalDecisionV1(surface);
+    return actionId !== 'approval.request.create';
 }
 
 export function resolveActionSettingsApprovalSurface(
@@ -122,7 +124,13 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
     const hostId = ActionIdSchema.safeParse(params.actionId);
     const spec = getActionSpec(hostId.success ? hostId.data : 'action.invoke');
     const waivedProfile = profile ? setApprovalProfileActionPolicyV1(accountSettings, profile, params.actionId, surface, 'allowed') : undefined;
+    const decidesForPerson = params.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && followsSavedApprovalDecisionV1(surface);
     const requiredBy = (actionsSettingsV1: ActionsSettingsV1, scmRemoteConfirmPolicy: unknown, previewProfile = profile) => {
+        // The person's own answer needs no choice, so this row is about the callers that answer in their place.
+        if (decidesForPerson) return isApprovalRequiredByActionsSettings(params.actionId, previewProfile
+            ? resolveProfiledActionsSettingsV1(actionsSettingsV1, undefined, { actionId: params.actionId, boundProfile: {
+                profile: previewProfile, resolution: { status: 'available', requestedId: previewProfile.id },
+            } }).settings : actionsSettingsV1, { surface, authority: 'account_automation' });
         const routing = resolveActionApprovalRouting({
             actionId: spec.id, profileActionId: params.actionId, spec, settings: actionsSettingsV1,
             context: previewProfile ? { ...context, approvalProfile: {

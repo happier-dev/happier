@@ -68,11 +68,12 @@ export type ActionOperationReviewContinuation = Readonly<{
 
 export type ActionOperationScope = ActionOperationSnapshotV1['scope'];
 /** Private native-invocation custody, never a public receipt or grant. */
-export type DeploymentTokenOperationOrigin = Readonly<{
-  serverIdentityId: string;
-  credentialId: string;
-  environmentId: string;
-}>;
+export const DeploymentTokenOperationOriginSchema = z.strictObject({
+  serverIdentityId: z.string(),
+  credentialId: z.string(),
+  environmentId: z.string(),
+});
+export type DeploymentTokenOperationOrigin = Readonly<z.infer<typeof DeploymentTokenOperationOriginSchema>>;
 export type ActionOperationQueryScope = Readonly<{
   accountId: string;
   machineId: string;
@@ -89,6 +90,7 @@ export type ResolvedTrackedAction = Readonly<{
 /** Exact existing host-sink updates; private remote continuations consume this owner. */
 export const ActionOperationProgressUpdateSchema = z.strictObject({ label: z.optional(z.string()),
   phase: z.optional(ActionOperationProgressPhaseV1Schema), queueAhead: z.optional(z.number()),
+  review: z.optional(z.strictObject({ title: z.string(), destination: z.string() })),
   current: z.optional(z.number()), total: z.optional(z.number()), steps: z.optional(z.readonly(z.array(ActionOperationProgressStepV1Schema))), approval: z.optional(ActionApprovalRequestCreatedResultSchema) });
 export type ActionOperationProgressUpdate = Readonly<z.infer<typeof ActionOperationProgressUpdateSchema>>;
 
@@ -108,10 +110,10 @@ export interface ActionOperationDomainOwner {
   list(scope: ActionOperationQueryScope): Promise<readonly ActionOperationSnapshotV1[]>;
   get(scope: ActionOperationQueryScope, operationId: string): Promise<ActionOperationSnapshotV1 | null>;
   cancel(scope: ActionOperationQueryScope, operationId: string, context?: ActionOperationCancellationContext): Promise<ActionOperationCancelV1Response | null>;
-  refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string): Promise<void>;
+  refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void>;
   decideSetupReview?(scope: ActionOperationQueryScope, operationId: string,
     workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1,
-    phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
+    phase: 'setup' | 'teardown', decision?: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
   waitForTerminal?(scope: ActionOperationQueryScope, operationId: string, signal?: AbortSignal,
     options?: Readonly<{ includeSetupReview?: true; includeManagedPrompt?: true; sinceRevision?: number }>): Promise<ActionOperationSnapshotV1 | null>;
   subscribe(input: Readonly<{

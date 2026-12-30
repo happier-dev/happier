@@ -4,6 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act } from 'react-test-renderer';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { createSessionFixture, makeToolCall, makeToolViewProps } from '@/dev/testkit';
 import {
@@ -12,6 +14,7 @@ import {
     findTestInstanceByTypeContainingText,
     pressTestInstanceAsync,
     createTestSessionTranscriptSource,
+    renderScreen as renderAppScreen,
     renderWithSessionTranscriptSource,
     standardCleanup,
 } from '@/dev/testkit';
@@ -30,9 +33,11 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HappyError } from '@/utils/errors/errors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { QuestionSendGroup } from './QuestionSendGroup';
+import { InlineQuestionSet, QuestionSendGroup, useInlineQuestionSendGroup } from './QuestionSendGroup';
+import { PresentedQuestionRequest } from './useQuestionForm';
 import { isComposerTrayQuestion } from './askUserQuestionCardState';
 import { listPendingUserActionRequests } from '@/utils/sessions/sessionUtils';
+import { deriveTranscriptInteractionFromSession, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -43,6 +48,10 @@ const sessionAllowWithAnswers = vi.fn();
 type QuestionRpcFailure = Readonly<{ name: 'PluginError'; code: string; message: string; retryable: boolean }>
     | Readonly<{ ok: false; errorCode: string; requestId: string }>;
 let questionRpcFailure: QuestionRpcFailure | null = null;
+let retainQuestionAnswer = false;
+let retainedQuestionAcknowledgement: ReturnType<typeof createDeferred<void>> | undefined;
+const retainedQuestionFrames: unknown[] = [];
+let readTestInteraction: () => TranscriptInteraction = () => ({ canSendMessages: true, canApprovePermissions: true });
 const questionRpcRequests: unknown[] = [];
 const readRequestOutcome = vi.fn<(requestId: string) => Promise<'pending' | 'settled'>>();
 const pluginSettingsRecords = new Map<string, { revision: number; values: Record<string, unknown> }>();
@@ -107,7 +116,7 @@ async function renderScreen(element: React.ReactElement) {
     });
     const source = createTestSessionTranscriptSource({
         sessionId: 's1', serverId: props.serverId ?? read().serverId ?? null,
-        interaction: { canSendMessages: true, canApprovePermissions: true },
+        interaction: readTestInteraction(),
         actions: {
             answerUserAction: (params) => sessionAllowWithAnswers(params),
             respondToPermission: (params) => sessionDeny(params),
@@ -116,15 +125,18 @@ async function renderScreen(element: React.ReactElement) {
         },
         navigate: () => {},
     });
-    return renderWithSessionTranscriptSource(React.createElement(ModalProvider, {
-        children: React.createElement(AppPaneProvider, { children: element }),
-    }), {
+    const wrap = (child: React.ReactElement) => React.createElement(ModalProvider, {
+        children: React.createElement(AppPaneProvider, { children: child }),
+    });
+    const screen = await renderWithSessionTranscriptSource(wrap(element), {
         ...source,
         useAgentState: () => read().agentState,
         useArchivedAt: () => read().archivedAt ?? null,
         usePendingRequests: () => listPendingRequestListsFromSession(read(), []),
         useMetadata: () => readSessionOwnerMetadataView(read()),
     });
+    const update = screen.update;
+    return Object.assign(screen, { update: (next: React.ReactElement) => update(wrap(next)) });
 }
 function createQuestionDaemonProjection() {
     const identities = {
@@ -165,9 +177,15 @@ vi.mock('react-native', async () => {
     // RN Web observes empty-string View children before React's host renderer drops them.
     return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ View });
 });
-vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    const { DEFAULT_THEME_STYLE_SCALES } = await import('@/theme/themeStyleScales');
+    return createUnistylesMock({ theme: { radius: DEFAULT_THEME_STYLE_SCALES.borderRadius } });
+});
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key) => key }));
 // The app owns errors and modal lifetime beneath Radix's DOM boundary.
+vi.mock('@/components/ui/popover/Popover', async original =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
 vi.mock('@/utils/web/radixCjs', async () =>
     (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -187,6 +205,11 @@ installDisconnectedServerSocketBoundary((socket) => {
         const method = raw.method.slice(raw.method.indexOf(':') + 1);
         if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
             questionRpcRequests.push(raw.params);
+            if (retainQuestionAnswer && 'pendingAnswerLocalId' in raw && typeof raw.pendingAnswerLocalId === 'string') {
+                retainedQuestionFrames.push(raw);
+                await retainedQuestionAcknowledgement?.promise;
+                return { ok: true, pendingAnswerLocalId: raw.pendingAnswerLocalId };
+            }
             return { ok: true, result: questionRpcFailure };
         }
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
@@ -315,7 +338,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.getTextContent()).toContain('B');
         expect(screen.getTextContent()).not.toContain('Q1 : -');
         expect(projectAskUserQuestionDisplayText(tool)).toEqual([
-            { id: 'tool-question-0-answer-label', text: 'Q1:', format: 'plain', kind: 'toolBody' },
+            { id: 'tool-question-0-answer-label', text: 'Pick one', format: 'plain', kind: 'toolBody' },
             { id: 'tool-question-0-answer', text: 'B', format: 'plain', kind: 'toolBody' },
         ]);
     });
@@ -439,6 +462,15 @@ describe('AskUserQuestionView', () => {
         ));
     }
 
+    it('shows a question when an empty transcript request gains its options', async () => {
+        const screen = await renderView(makeTool({ input: { questions: [] } }));
+        expect(screen.findAllByProps({ testID: 'ask-user-question' })).toHaveLength(0);
+
+        await screen.update(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool(), { sessionId: 's1' })));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Pick one')).toBeTruthy();
+    });
+
     function findPressableByLabel(screen: Screen, label: string) {
         return findTestInstanceByTypeContainingText(screen, 'TouchableOpacity', label)
             ?? screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('ask-user-question.option:')
@@ -516,6 +548,10 @@ describe('AskUserQuestionView', () => {
         sendMessage.mockReset();
         sessionAllowWithAnswers.mockReset();
         questionRpcFailure = null;
+        retainQuestionAnswer = false;
+        retainedQuestionAcknowledgement = undefined;
+        retainedQuestionFrames.length = 0;
+        readTestInteraction = () => ({ canSendMessages: true, canApprovePermissions: true });
         questionRpcRequests.length = 0;
         readRequestOutcome.mockReset();
         daemonSessionAttachSupported = true;
@@ -556,7 +592,7 @@ describe('AskUserQuestionView', () => {
             },
         }));
 
-        await chooseOptionAndSubmit(screen, 'Trust and proceed');
+        await chooseOptionAndSubmit(screen, 'Trust and proceed, Trust this workspace for this prompt.');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({
             id: 'toolu_1', requestCreatedAt: 1, answers: { claudeUnifiedTerminalTrustFolder: ['trust_once'] },
@@ -650,6 +686,69 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the first App press while the Home accepts the answer for a still-online computer', async () => {
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+        } } });
+        homes.answer(account.serverId, '/v1/features', { body: features });
+        homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
+        resetServerFeaturesClientForTests();
+        const questionInput = { questions: [{ id: 'destination', question: 'Where should the report go?',
+            selection: 'single', required: true, options: [{ id: 'archive', label: 'Archive' }] }] };
+        const request = { id: 'first-app-press', turnId: 'stale-online-turn', createdAt: Date.now(),
+            tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: questionInput,
+            questionV1: { mode: 'wait' as const, lasting: false } };
+        const session = { ...readSessionFixture(), agentStateVersion: 4, agentState: { requests: { [request.id]: request } } };
+        await act(async () => { storage.getState().applySessions([session]); });
+        expect(storage.getState().machines['machine-1']?.active).toBe(true);
+        homes.answer(account.serverId, 'GET /v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(session) });
+        homes.answer(account.serverId, 'GET /v2/sessions/s1/pending', { body: { pendingVersion: 0, pending: [] } });
+
+        // The authenticated Home keeps the answer when the still-online computer does not respond.
+        const receipt = createDeferred<void>();
+        retainQuestionAnswer = true;
+        retainedQuestionAcknowledgement = receipt;
+        const tool = makeTool({ input: questionInput, permission: {
+            id: request.id, status: 'pending', turnId: request.turnId, requestCreatedAt: request.createdAt,
+        } });
+        const screen = await renderAppScreen(React.createElement(ModalProvider, {
+            children: React.createElement(AppPaneProvider, {
+                children: React.createElement(AppSessionTranscriptSourceProvider, {
+                    sessionId: session.id, serverId: account.serverId,
+                    interaction: deriveTranscriptInteractionFromSession(session, 'reachable'),
+                    children: React.createElement(AskUserQuestionView, makeToolViewProps(tool, { sessionId: session.id })),
+                }),
+            }),
+        }));
+        try {
+            // It takes an answer once the Session's queue was read.
+            await vi.waitFor(async () => {
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                expect(choiceState(screen, 'ask-user-question.option:0:0')?.disabled).toBe(false);
+            });
+            await chooseOptionAndSubmit(screen, 'Archive');
+            await vi.waitFor(() => expect(questionRpcRequests, screen.getTextContent()).toEqual([expect.objectContaining({
+                id: request.id, turnId: request.turnId, requestCreatedAt: request.createdAt,
+                approved: true, answers: { destination: ['archive'] },
+            })]));
+            expect(retainedQuestionFrames).toEqual([expect.objectContaining({ timeoutMs: null, pendingAnswerLocalId: expect.any(String) })]);
+            expect(choiceState(screen, 'ask-user-question.option:0:0')).toEqual({ checked: true, disabled: true });
+            expect(screen.findAllHostsByTestId('ask-user-question.answer-waiting')).toHaveLength(0);
+            expectNoAlert(screen);
+
+            await act(async () => { receipt.resolve(); });
+            await vi.waitFor(() => expect(screen.findAllHostsByTestId('ask-user-question.answer-waiting')).toHaveLength(1));
+            expect(screen.getTextContent()).toContain('session.pendingMessages.answerWaitsForComputer');
+            expectNoAlert(screen);
+            expect(questionRpcRequests).toHaveLength(1);
+        } finally {
+            receipt.resolve();
+        }
+    });
+
     it('sends the displayed occurrence through the Session Action and keeps a draft after a stale-request refusal', async () => {
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'same-turn' };
         questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: 'toolu_1' };
@@ -663,6 +762,233 @@ describe('AskUserQuestionView', () => {
             requestCreatedAt: 1, approved: true, answers: { 'Which file should I inspect?': ['Keep this draft'] } })]);
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
         expect(screen.findAllHostsByTestId('ask-user-question.answer-unconfirmed')).toHaveLength(0);
+    });
+
+    it('says that the answer was refused, not kept, when the Home closed the question with its lost process', async () => {
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'lost-turn' };
+        askUserQuestionSessionState.current = { active: false, latestTurnId: 'lost-turn', latestTurnStatus: 'failed',
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', source: 'stream_error', occurredAt: 2 } };
+        readTestInteraction = () => deriveTranscriptInteractionFromSession(readSessionFixture(), 'reachable');
+        questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: 'toolu_1' };
+        serveQuestionSession();
+        const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        sessionAllowWithAnswers.mockImplementationOnce(createAppSessionTranscriptActions('s1', account.serverId).answerUserAction);
+        const screen = await renderView(makeFreeformTool());
+        await fillFreeformAndSubmit(screen, 'Keep this draft');
+
+        expect(questionRpcRequests).toHaveLength(1);
+        expect(screen.findAllByType(WebAlertModal)).toHaveLength(1);
+        expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
+        expect(screen.findAllHostsByTestId('ask-user-question.answer-waiting')).toHaveLength(0);
+    });
+
+    it.each(['sent', 'waitingForComputer', 'replaced', 'notConfirmed', 'failed'] as const)(
+        'sends the page row occurrence and displays %s',
+        async (outcome) => {
+            const { InboxSessionAttentionGroupCard } = await import('@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard');
+            const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+            const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+            const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+            const request = {
+                id: 'tax-request', kind: 'user_action' as const, tool: 'AskUserQuestion',
+                turnId: 'checkout-turn', createdAt: Date.now() - 3_000,
+                questionV1: { mode: 'wait' as const, lasting: false },
+                arguments: { questions: [{ id: 'tax', selection: 'single', required: true,
+                    question: 'Where should tax run?', options: [{ id: 'server', label: 'Server', description: 'Shows the same total.' }] }] },
+            };
+            const session = { ...readSessionFixture(), agentStateVersion: 4,
+                agentState: { requests: { [request.id]: request } } };
+            storage.getState().applySessions([session]);
+            const answerPath = 'GET /v2/sessions/s1';
+            const servePending = () => homes.answer(account.serverId, answerPath, { body: createPlainSessionByIdResponseFixture(session) });
+            servePending();
+            if (outcome === 'waitingForComputer') {
+                const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+                    ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+                } } });
+                homes.answer(account.serverId, '/v1/features', { body: features });
+                homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
+                const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+                resetServerFeaturesClientForTests();
+                retainQuestionAnswer = true;
+            }
+            if (outcome === 'replaced') questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: request.id };
+            if (outcome === 'notConfirmed') questionRpcFailure = { name: 'PluginError',
+                code: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED', message: 'Provider acknowledgment pending', retryable: true };
+            if (outcome === 'failed') homes.answer(account.serverId, answerPath, { status: 503, body: { error: 'service_unavailable' } });
+
+            const screen = await renderScreen(React.createElement(ListPresentationProvider, { value: 'page',
+                children: React.createElement(ItemGroup, { title: 'Needs you' },
+                    React.createElement(InboxSessionAttentionGroupCard, {
+                        session, requestSession: session, serverId: account.serverId, identityDisplay: 'auto',
+                        connected: true, permissionRequests: [], userActionRequests: listPendingUserActionRequests(session, []),
+                    })) }));
+            const base = `inbox.question.${request.id}`;
+            const press = async (control: string) => {
+                await pressTestInstanceAsync(screen.findByProps({ testID: `${base}.${control}` }), control);
+            };
+            const expectOutcome = (phase: string) => vi.waitFor(() => {
+                expect(screen.findByProps({ testID: `${base}.outcome` }).props.children).toBe(`inbox.work.question.${phase}`);
+            });
+
+            await press('choice:0');
+            await expectOutcome(outcome);
+            const exactAnswer = expect.objectContaining({ id: request.id, turnId: request.turnId,
+                requestCreatedAt: request.createdAt, answers: { tax: ['server'] } });
+            expect(questionRpcRequests).toEqual(outcome === 'failed' ? [] : [exactAnswer]);
+            if (outcome === 'failed') {
+                servePending();
+                await press('retry');
+                await expectOutcome('sent');
+                expect(questionRpcRequests).toEqual([exactAnswer]);
+            }
+            if (outcome === 'notConfirmed') {
+                const readsBeforeCheck = homes.requestsFor('/v2/sessions/s1').length;
+                await press('check');
+                await vi.waitFor(() => expect(homes.requestsFor('/v2/sessions/s1')).toHaveLength(readsBeforeCheck + 1));
+                await expectOutcome('notConfirmed');
+                expect(questionRpcRequests).toEqual([exactAnswer]);
+            }
+        },
+    );
+
+    it.each(['lead', 'viewer', 'long'] as const)('leaves the %s request in the full page form', async (kind) => {
+        const { InboxSessionAttentionGroupCard } = await import('@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard');
+        const { UserActionPromptCard } = await import('@/components/tools/shell/userActions/UserActionPromptCard');
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const request = {
+            kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: Date.now(),
+            ...(kind === 'lead' ? { currentHandler: { kind: 'session' as const, sessionId: 'lead' } } : {}),
+            arguments: { questions: [{ question: 'Where should tax run?', header: 'Tax',
+                options: ['Server', 'Browser', 'Both'].slice(0, kind === 'long' ? 3 : 2)
+                    .map(label => ({ label, description: `Run on ${label}` })) }] },
+        };
+        const session = { ...readSessionFixture(), agentState: { requests: { fallback: request } },
+            ...(kind === 'viewer' ? { access: createSessionAccessFixture('view') } : {}) };
+        const screen = await renderScreen(React.createElement(ListPresentationProvider, { value: 'page',
+            children: React.createElement(ItemGroup, { title: 'Needs you' },
+                React.createElement(InboxSessionAttentionGroupCard, {
+                    session, requestSession: session, serverId: account.serverId, identityDisplay: 'auto',
+                    connected: true, permissionRequests: [], userActionRequests: listPendingUserActionRequests(session, []),
+                })) }));
+        expect(screen.findAllByType(UserActionPromptCard)).toHaveLength(1);
+        expect(screen.findByTestId('inbox.question.fallback')).toBeNull();
+    });
+
+    it('saves Show first through the Account settings writer', async () => {
+        const { InboxShowFirstMenu } = await import('@/components/inbox/InboxShowFirstMenu');
+        const { renderScreen: renderMenu } = await import('@/dev/testkit');
+        const screen = await renderMenu(React.createElement(InboxShowFirstMenu, { phone: false }));
+        await screen.pressByTestIdAsync('inbox.view-menu');
+        await screen.pressByTestIdAsync('inbox.view-menu:oldest');
+        await vi.waitFor(() => {
+            expect(storage.getState().settings.inboxShowFirst).toBe('oldest');
+            expect(homes.requestsFor('/v2/account/settings').some(request => request.method === 'POST')).toBe(true);
+        });
+    });
+
+    it('holds the exact Home question through local and remote answers without reading on idle renders', async () => {
+        const { useHomeAttention } = await import('@/hooks/inbox/useHomeAttention');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { renderScreen: renderProbe } = await import('@/dev/testkit');
+        const now = Date.now();
+        const question = (id: string, createdAt: number) => ({
+            kind: 'user_action' as const, tool: 'AskUserQuestion', turnId: `turn-${id}`, createdAt,
+            questionV1: { mode: 'wait' as const, lasting: false },
+            arguments: { questions: [{ id: 'tax', selection: 'single', required: true, question: 'Where should tax run?',
+                options: [{ id: 'server', label: 'Server', description: 'Shows the same total.' }] }] },
+        });
+        const first = question('first', now - 30);
+        const continuing = { mode: 'continue' as const, assumption: 'server totals', lasting: false };
+        const sibling = { ...question('sibling', now - 50), questionV1: continuing };
+        const last = { ...question('last', now - 10), questionV1: continuing };
+        const b = { ...readSessionFixture(), activeAt: now, updatedAt: now, agentStateVersion: 4,
+            pendingUserActionRequestCount: 1, pendingRequestObservedAt: now,
+            agentState: { requests: { first } } };
+        const a = { ...b, id: 'other-session', pendingUserActionRequestCount: 2, agentState: { requests: { sibling, last } } };
+        await act(async () => {
+            storage.getState().applySessions([b, a]);
+            const home = storage.getState().sessions.s1.serverId!;
+            storage.setState({ isDataReady: true,
+                ordinarySessionListMembershipByServerId: { [home]: [b.id, a.id] },
+            });
+        });
+        homes.answer(account.serverId, 'GET /v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(b) });
+        homes.answer(account.serverId, 'GET /v2/sessions/other-session', { body: createPlainSessionByIdResponseFixture(a) });
+
+        let visible: ReturnType<typeof useHomeAttention> | undefined;
+        function Probe({ presented, revision }: { presented: boolean; revision: number }) {
+            visible = useHomeAttention(presented);
+            return React.createElement('Text', null, revision);
+        }
+        const frame = (presented: boolean, revision = 0) => React.createElement(InboxSummaryProvider, {
+            children: React.createElement(Probe, { presented, revision }),
+        });
+        const screen = await renderProbe(frame(true));
+        const currentQuestion = () => visible?.question;
+        await vi.waitFor(() => expect(currentQuestion()?.request.id).toBe('first'));
+        await vi.waitFor(() => expect(visible?.otherCount).toBe(1));
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'oldest' }); });
+        expect(currentQuestion()?.request.id).toBe('sibling');
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'holding_up_work' }); });
+        expect(currentQuestion()?.request.id).toBe('first');
+        const detailReads = () => homes.requests.filter(entry => entry.path.includes('/v2/sessions/')).length;
+        const readsBeforeIdle = detailReads();
+        await screen.update(frame(true, 1));
+        await screen.update(frame(true, 2));
+        expect(detailReads()).toBe(readsBeforeIdle);
+        await act(async () => { await currentQuestion()?.answer(0); });
+        expect(questionRpcRequests).toEqual([expect.objectContaining({ id: 'first', turnId: first.turnId,
+            requestCreatedAt: first.createdAt, answers: { tax: ['server'] } })]);
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'oldest' }); });
+        expect(currentQuestion()).toMatchObject({ request: { id: 'first' }, phase: 'sent' });
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'holding_up_work' }); });
+        const completed = (request: typeof first | typeof sibling) => ({ ...request,
+            status: 'approved' as const, completedAt: now + 1, reason: null });
+        await act(async () => { storage.getState().applySessions([{ ...b, agentStateVersion: 5, seq: b.seq + 1, pendingUserActionRequestCount: 0,
+            agentState: { requests: {}, completedRequests: { first: completed(first) } } }]); });
+        expect(currentQuestion()).toMatchObject({ request: { id: 'first' }, phase: 'sent', answeredElsewhere: false });
+        await screen.update(frame(false));
+        await screen.update(frame(true));
+        expect(currentQuestion()?.request.id).toBe('sibling');
+        await act(async () => { storage.getState().applySessions([{ ...a, agentStateVersion: 5, seq: a.seq + 1, pendingUserActionRequestCount: 1,
+            agentState: { requests: { last }, completedRequests: { sibling: completed(sibling) } } }]); });
+        expect(currentQuestion()).toMatchObject({ request: { id: 'sibling' }, phase: 'sent', answeredElsewhere: true });
+        expect(visible?.otherCount).toBe(1);
+        await screen.update(frame(false));
+        await screen.update(frame(true));
+        expect(currentQuestion()?.request.id).toBe('last');
+        expect(questionRpcRequests).toHaveLength(1);
+
+        const repeated = { ...last, turnId: 'another-turn', createdAt: now + 2 };
+        const reaskedSession = { ...a, agentStateVersion: 6, seq: a.seq + 2, pendingUserActionRequestCount: 1,
+            agentState: { requests: { last: repeated }, completedRequests: { sibling: completed(sibling) } } };
+        await act(async () => { storage.getState().applySessions([reaskedSession]); });
+        expect(currentQuestion()).toMatchObject({ request: { turnId: last.turnId }, phase: 'replaced' });
+        await screen.update(frame(false));
+        await screen.update(frame(true));
+        expect(currentQuestion()).toMatchObject({ request: { id: 'last', turnId: repeated.turnId }, phase: 'idle' });
+
+        const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+        } } });
+        homes.answer(account.serverId, '/v1/features', { body: features });
+        homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
+        resetServerFeaturesClientForTests();
+        homes.answer(account.serverId, 'GET /v2/sessions/other-session', { body: createPlainSessionByIdResponseFixture(reaskedSession) });
+        retainQuestionAnswer = true;
+        await act(async () => { await currentQuestion()?.answer(0); });
+        expect(currentQuestion()).toMatchObject({ phase: 'waiting_for_computer', answeredElsewhere: false });
+        await act(async () => {
+            storage.getState().applyPendingSnapshot(a.id, { messages: [], discarded: [] });
+            storage.getState().applySessions([{ ...reaskedSession, agentStateVersion: 7, seq: a.seq + 3, pendingUserActionRequestCount: 0,
+                agentState: { requests: {}, completedRequests: { last: completed(repeated) } } }]);
+        });
+        expect(currentQuestion()).toMatchObject({ phase: 'sent', answeredElsewhere: false });
     });
 
     it.each([
@@ -790,8 +1116,8 @@ describe('AskUserQuestionView', () => {
         expect(firstChoice.props.accessibilityRole).toBe('checkbox');
         expect(choiceState(screen, 'ask-user-question.option:0:0')).toEqual({ checked: false, disabled: false });
 
-        await pressPressableByLabel(screen, 'API, gateway');
-        await pressPressableByLabel(screen, 'UI');
+        await pressPressableByLabel(screen, 'API, gateway, Update the API gateway.');
+        await pressPressableByLabel(screen, 'UI, Update the UI.');
 
         const submit = findPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(submit).toBeTruthy();
@@ -803,6 +1129,36 @@ describe('AskUserQuestionView', () => {
         } });
     });
 
+    const optionalMultipleChoice = {
+        id: 'extras', question: 'Which extras?', required: false, selection: 'multiple',
+        minSelections: 2, allowCustom: true,
+        options: [{ id: 'logs', label: 'Logs' }, { id: 'metrics', label: 'Metrics' }],
+    };
+
+    it('can send a required answer with the optional multiple choice omitted', async () => {
+        const screen = await renderView(makeTool({ input: { questions: [{
+            id: 'destination', question: 'Where?', required: true, selection: 'single',
+            options: [{ id: 'archive', label: 'Archive' }],
+        }, optionalMultipleChoice] } }));
+        const submit = () => screen.findByProps({ testID: 'ask-user-question.submit' });
+        expect(submit().props.accessibilityState.disabled).toBe(true);
+        await pressPressableByLabel(screen, 'Archive');
+        expect.soft(submit().props.accessibilityState.disabled).toBe(false);
+        await pressPressableByLabel(screen, 'Logs');
+        expect(submit().props.accessibilityState.disabled).toBe(true);
+        await pressPressableByLabel(screen, 'Logs');
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:1:other' }), 'Other');
+        await act(async () => changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:1' }),
+            'A custom extra', 'optional custom answer'));
+        expect(submit().props.accessibilityState.disabled).toBe(true);
+        await act(async () => changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:1' }),
+            '', 'clear optional custom answer'));
+        await pressTestInstanceAsync(submit(), 'send required answer');
+        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({
+            id: 'toolu_1', requestCreatedAt: 1, answers: { destination: ['archive'] },
+        });
+    });
+
     it('requires the declared selected-option count independently of custom text', async () => {
         const screen = await renderView(makeTool({ input: { questions: [{
             id: 'components', question: 'Which components?', required: true, selection: 'multiple',
@@ -810,6 +1166,7 @@ describe('AskUserQuestionView', () => {
             options: [{ id: 'api', label: 'API' }, { id: 'ui', label: 'UI' }, { id: 'cli', label: 'CLI' }],
         }] } }));
         await pressPressableByLabel(screen, 'API');
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await act(async () => { changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:0' }),
             'Custom, other', 'custom question answer'); });
         expect(screen.findByProps({ testID: 'ask-user-question.submit' }).props.accessibilityState.disabled).toBe(true);
@@ -821,6 +1178,32 @@ describe('AskUserQuestionView', () => {
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { components: ['api', 'ui'] },
             answerDetails: { components: { freeText: 'Custom, other' } } });
+    });
+
+    it('shows the title and context of transient choice and text questions', async () => {
+        const input = toStructuredQuestionPermissionInput({
+            questions: [{
+                id: 'confirm',
+                prompt: 'Publish the report?',
+                description: 'Everyone in the workspace can read it.',
+                type: 'singleChoice',
+                required: true,
+                allowCustom: false,
+                choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }],
+            }, {
+                id: 'name',
+                prompt: 'Name the report',
+                description: 'Use the name shown on the cover.',
+                type: 'text',
+                required: true,
+            }],
+        });
+        const screen = await renderView(makeTool({ input }));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Publish the report?')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Name the report')).toBeTruthy();
+        expect.soft(findTestInstanceByTypeContainingText(screen, 'Text', 'Everyone in the workspace can read it.')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Use the name shown on the cover.')).toBeTruthy();
     });
 
     it('honors canonical text presentation and preserves whitespace and commas', async () => {
@@ -901,11 +1284,45 @@ describe('AskUserQuestionView', () => {
             },
         }));
 
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await fillFreeformAndSubmit(screen, 'Custom goal, with commas');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             goal: [],
         }, answerDetails: { goal: { freeText: 'Custom goal, with commas' } } });
+    });
+
+    it('shows saved custom answers and choice labels on the card and in Find after reload', async () => {
+        const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
+        const { parsePlainSessionAgentState } = await import('@/sync/domains/session/parsePlainSessionPayload');
+        const { projectTranscriptFindText } = await import('@/components/sessions/transcript/find/transcriptFindText');
+        const input = {
+            questions: [{
+                id: 'location', question: 'Where should the report go?', selection: 'single',
+                required: true, allowCustom: true, options: [{ id: 'archive', label: 'Archive' }],
+            }, {
+                id: 'format', question: 'What format should it use?', selection: 'single',
+                required: true, allowNote: true, options: [{ id: 'plain', label: 'Plain text' }],
+            }],
+        };
+        const stored = createPlainSessionByIdResponseFixture(createSessionFixture({
+            agentState: { requests: {}, completedRequests: { toolu_1: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: input, createdAt: 1, completedAt: 2,
+                status: 'approved', structuredAnswersV1: { location: [], format: ['plain'] },
+                answerDetails: { location: { freeText: 'Folder B, shelf 2; east.' }, format: { note: 'Keep one copy.' } },
+            } } },
+        }));
+        const agentState = parsePlainSessionAgentState(stored.session.agentState ?? null);
+        const { messages } = reducer(createReducer(), [], agentState, [], { mainHistoryStartLoaded: true });
+        const message = messages.find(message => message.kind === 'tool-call');
+        if (message?.kind !== 'tool-call') throw new Error('Expected the saved question in the transcript');
+        askUserQuestionSessionState.current = { agentState };
+        const screen = await renderView(message.tool);
+        expect.soft(screen.getTextContent()).toContain('Folder B, shelf 2; east.');
+        expect.soft(screen.getTextContent()).toContain('Plain text\nKeep one copy.');
+        const blocks = projectTranscriptFindText(message);
+        expect(blocks.find(block => block.id === 'tool-question-0-answer')?.text).toBe('Folder B, shelf 2; east.');
+        expect(blocks.find(block => block.id === 'tool-question-1-answer')?.text).toBe('Plain text\nKeep one copy.');
     });
 
     it('sends a question\'s optional note beside its answer, and offers the note only where the question allows one', async () => {
@@ -965,6 +1382,7 @@ describe('AskUserQuestionView', () => {
 
         await pressPressableByLabel(screen, 'API, gateway');
         await pressPressableByLabel(screen, 'UI');
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await fillFreeformAndSubmit(screen, 'Custom, other');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
@@ -1014,7 +1432,7 @@ describe('AskUserQuestionView', () => {
                 },
             },
         };
-        const screen = await renderView(makeTool({
+        const tool = makeTool({
             input: {
                 happierDialog: {
                     kind: 'unrecognized',
@@ -1024,7 +1442,8 @@ describe('AskUserQuestionView', () => {
                 },
                 questions: [{ header: 'Claude dialog', question: 'Open terminal?', multiSelect: false, options: [] }],
             },
-        }));
+        });
+        const screen = await renderView(tool);
 
         expect(findTestInstanceByTypeContainingText(
             screen,
@@ -1038,6 +1457,55 @@ describe('AskUserQuestionView', () => {
         )).toBeTruthy();
         // The raw TUI prompt text never reaches the user.
         expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Open terminal?')).toBeUndefined();
+
+        await screen.update(React.createElement(AskUserQuestionView, makeToolViewProps(
+            { ...tool, state: 'completed', permission: { id: 'toolu_1', status: 'approved' } }, { sessionId: 's1' },
+        )));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'tools.askUserQuestion.answered')).toBeTruthy();
+        expect(screen.findAllByProps({ testID: 'ask-user-question.open-attached-terminal' })).toHaveLength(0);
+    });
+
+    it('keeps the provider notice text in a terminal-only card', async () => {
+        publishAttachedTerminalAskUserQuestionDescriptor();
+        askUserQuestionSessionState.current = {
+            serverId: account.serverId,
+            metadataLayoutVersion: 1,
+            ownerMetadataView: {
+                machineId: 'machine-1',
+                runtimeDescriptorV1: { v: 1, agentId: 'acme.terminal', agent: {} },
+            },
+            agentState: {
+                capabilities: { askUserQuestionAnswersInPermission: true },
+                requests: {
+                    toolu_1: {
+                        tool: 'AskUserQuestion',
+                        kind: 'user_action',
+                        arguments: {},
+                        createdAt: 1,
+                    },
+                },
+            },
+        };
+        const screen = await renderView(makeTool({
+            input: {
+                happierDialog: {
+                    kind: 'unrecognized',
+                    mode: 'notice',
+                    dialogId: 'unrecognized_confirmation',
+                    action: 'open_terminal',
+                    notice: 'provider',
+                },
+                questions: [{ header: 'Claude needs you in the terminal', question: "Auto mode can't check actions in this session and needs your choice", multiSelect: false, options: [] }],
+            },
+        }));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Claude needs you in the terminal')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(
+            screen, 'Text', "Auto mode can't check actions in this session and needs your choice",
+        )).toBeTruthy();
+        expect(screen.findByProps({ testID: 'ask-user-question.open-attached-terminal' })).toBeTruthy();
+        expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
     });
 
     it('leaves a terminal-notice prompt that still offers choices on its own copy', async () => {
@@ -1737,6 +2205,17 @@ describe('AskUserQuestionView', () => {
         expectAlert(screen, 'errors.failedToSendMessage');
     });
 
+    it('says that the answer waits for approval, not that it failed', async () => {
+        sessionAllowWithAnswers.mockRejectedValueOnce(new HappyError('approval_request_created', false, { code: 'approval_request_created',
+            details: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.user_action.answer' } }));
+
+        const screen = await renderView(makeTool());
+        await chooseOptionAndSubmit(screen, 'A');
+
+        expect(screen.findAllByType(WebAlertModal).map(node => node.props.config))
+            .toEqual([expect.objectContaining({ type: 'alert', title: 'approvals.status.open' })]);
+    });
+
     it('uses permission approval when answers-in-permission capability is unavailable but the matching request is still active', async () => {
         supportsAnswersInPermission = false;
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action' };
@@ -1948,15 +2427,19 @@ describe('AskUserQuestionView', () => {
         const { SessionPendingPromptCards } = await import('@/components/tools/shell/permissions/SessionPendingPromptCards');
         const { UserActionPromptCard } = await import('@/components/tools/shell/userActions/UserActionPromptCard');
         const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
+        const followUpPrompt = 'Should I include the archived files in the review?';
+        const input = { questions: [...makeFreeformTool().input.questions, {
+            question: followUpPrompt, options: [{ label: 'Include them' }, { label: 'Skip them' }],
+        }] };
         const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const,
-            turnId: 'tray-turn', createdAt: 1, arguments: makeFreeformTool().input };
+            turnId: 'tray-turn', createdAt: 1, arguments: input };
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: request } } };
         const pending = projectPendingTranscriptItems({
             items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages: [], pendingUserActionRequests: [request],
         })[0];
         if (pending?.kind !== 'pending-user-action') throw new Error('Expected an uncommitted question in the transcript');
         const pendingRequest = pending.request;
-        const transcript = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
+        const transcript = makeToolViewProps(makeFreeformTool({ input, permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
         let advance: React.Dispatch<React.SetStateAction<number>> = () => {};
         function SessionScreen() {
             const [phase, setPhase] = React.useState(0);
@@ -1985,11 +2468,13 @@ describe('AskUserQuestionView', () => {
         await act(async () => advance(1));
         expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
         // The folded transcript line keeps what was asked; the tray says that the turn waits on it.
-        expect(screen.findByTestId('ask-user-question.answering-in-tray.question')?.props.children).toBe('Which file should I inspect?');
+        const anchoredPrompts = screen.findAllHostsByTestId('ask-user-question.answering-in-tray.question');
+        expect(anchoredPrompts.map(node => node.props.children)).toEqual(['Which file should I inspect?', followUpPrompt]);
         expect(screen.findByTestId('user-action-prompt-card.waits')).toBeTruthy();
         expect(fields()).toHaveLength(1);
         expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
 
+        await screen.pressByTestIdAsync('ask-user-question.option:1:0');
         await act(async () => advance(2));
         expect(screen.findByTestId('question-group-send')).toBeTruthy();
         expect(fields()).toHaveLength(1);
@@ -1998,6 +2483,34 @@ describe('AskUserQuestionView', () => {
         await act(async () => advance(3));
         expect(fields()).toHaveLength(1);
         expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
+    });
+
+    it('gives back the room of its form in the conversation when the tray takes the question', async () => {
+        const { TranscriptRowLayoutMutationProvider } = await import('@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext');
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'tray-turn', createdAt: 1, arguments: makeFreeformTool().input };
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: request } } };
+        const row = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
+        const heightChanges = vi.fn();
+        let showTray: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+        function SessionScreen() {
+            const [tray, setTray] = React.useState(false);
+            showTray = setTray;
+            return React.createElement(React.Fragment, null,
+                React.createElement(TranscriptRowLayoutMutationProvider, { value: heightChanges }, React.createElement(AskUserQuestionView, row)),
+                tray ? React.createElement(AgentInputPermissionRequests, {
+                    sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests: [request],
+                    permissionLocationsById: new Map(), metadata: null, canApprovePermissions: true, maxHeightPx: 500,
+                    onContentSizeChange: () => {}, onLayout: () => {}, onScroll: () => {},
+                }) : null);
+        }
+        const screen = await renderScreen(React.createElement(SessionScreen));
+        expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeNull();
+        expect(heightChanges).not.toHaveBeenCalled();
+        await act(async () => showTray(true));
+        expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
+        // Without it the row keeps the form's height as an empty space above the next one.
+        expect(heightChanges).toHaveBeenCalledWith(expect.objectContaining({ reason: 'content-change' }));
     });
 
     it('keeps a stale answer as recoverable text without filling the replacement question', async () => {
@@ -2019,6 +2532,61 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).not.toHaveBeenCalled();
         expect(input().props.value).toBe('');
         expect(screen.getTextContent()).toContain('unsent original');
+    });
+
+    it('keeps only ordinary draft text on a replacement while confirmation is open', async () => {
+        const tool = makeTool({ input: toStructuredQuestionPermissionInput({ questions: [
+            { id: 'public', prompt: 'Public answer?', type: 'text', required: true },
+            { id: 'private', prompt: 'Private answer?', type: 'text', required: true, isSecret: true },
+        ] }) });
+        const form = makeToolViewProps(tool, { sessionId: 's1' });
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'old-turn' };
+        let replace: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+        function ReplaceableQuestion() {
+            const [replaced, setReplaced] = React.useState(false);
+            replace = setReplaced;
+            return React.createElement(AskUserQuestionView, replaced ? { ...form, tool: { ...form.tool } } : form);
+        }
+        const approval = createDeferred<void>();
+        sessionAllowWithAnswers.mockImplementationOnce(() => approval.promise);
+        const screen = await renderScreen(React.createElement(ReplaceableQuestion));
+        await act(async () => {
+            changeTextTestInstance(screen.findByTestId('ask-user-question.freeform:0'), 'ordinary draft', 'ordinary field');
+            changeTextTestInstance(screen.findByTestId('ask-user-question.freeform:1'), 'private draft', 'marked field');
+        });
+        expect(screen.findByTestId('ask-user-question.freeform:1')!.props.secureTextEntry).toBe(true);
+        await act(async () => { screen.findByTestId('ask-user-question.submit')!.props.onPress(); });
+        try {
+            expect(sessionAllowWithAnswers).toHaveBeenCalledWith(expect.objectContaining({
+                answers: { public: ['ordinary draft'], private: ['private draft'] },
+            }));
+            activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'new-turn' };
+            await act(async () => { replace(true); });
+            expect(screen.getTextContent()).toContain('ordinary draft');
+            expect(screen.getTextContent()).not.toContain('private draft');
+        } finally {
+            await act(async () => { approval.resolve(); });
+        }
+    });
+
+    it('says that a private answer was given on this device and after reopening, and only then', async () => {
+        const input = toStructuredQuestionPermissionInput({ questions: [
+            { id: 'private', prompt: 'Private answer?', type: 'text', required: true, isSecret: true },
+        ] });
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action' };
+        const asked = await renderScreen(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool({ input }), { sessionId: 's1' })));
+        const field = asked.findByTestId('ask-user-question.freeform:0');
+        expect(field!.props.placeholder).toBe('tools.askUserQuestion.secretPlaceholder');
+        await act(async () => { changeTextTestInstance(field, 'private words', 'marked field'); });
+        await act(async () => { asked.findByTestId('ask-user-question.submit')!.props.onPress(); });
+        expect(asked.getTextContent()).toContain('tools.askUserQuestion.secretGiven');
+        expect(asked.getTextContent()).not.toContain('private words');
+
+        const reopened = async (questionAnswer: object) => (await renderScreen(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool({
+            input, state: 'completed', permission: { id: 'toolu_1', status: 'approved', questionAnswer },
+        } as Parameters<typeof makeTool>[0]), { sessionId: 's1' })))).getTextContent();
+        expect(await reopened({ answers: {}, secretAnsweredQuestionIds: ['private'] })).toContain('tools.askUserQuestion.secretGiven');
+        expect(await reopened({ answers: {} })).not.toContain('tools.askUserQuestion.secretGiven');
     });
 
     it('withdraws a mounted prompt card if the question is replaced in the same turn before the card refreshes', async () => {
@@ -2096,7 +2664,10 @@ describe('AskUserQuestionView', () => {
     it('answers several waiting questions in the composer tray and sends them with its one Send', async () => {
         const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
         // Two waiting needs-you questions, as the agent raises them; the tray's list comes from the composer's own producer.
-        const waiting = (turnId: string) => ({ ...pendingQuestion({}), turnId, arguments: makeFreeformTool().input });
+        const waiting = (turnId: string) => {
+            const input = makeFreeformTool().input as { questions: readonly unknown[] };
+            return { ...pendingQuestion({}), turnId, arguments: { questions: [...input.questions, optionalMultipleChoice] } };
+        };
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: waiting('turn-1'), toolu_2: waiting('turn-2') } } };
         const questionRequests = listPendingUserActionRequests(readSessionFixture()).filter(isComposerTrayQuestion);
         expect(questionRequests.map(({ id }) => id).sort()).toEqual(['toolu_1', 'toolu_2']);
@@ -2192,7 +2763,10 @@ describe('AskUserQuestionView', () => {
                 excluding: null,
                 excludingAnsweredRequests: {
                     address: { serverId: account.serverId, sessionId: 's1' },
-                    requestIds: new Set(['toolu_1', 'toolu_2']),
+                    occurrences: [
+                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_1' }),
+                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_2' }),
+                    ],
                 },
                 afterAnswer: true,
                 openItem: expect.any(Function),
@@ -2213,7 +2787,8 @@ describe('AskUserQuestionView', () => {
             expect(fields()).toHaveLength(1);
             expect(nextPending).not.toHaveBeenCalled();
             await act(async () => { changeTextTestInstance(fields()[0], 'second answer', 'second tray question'); });
-            await screen.pressByTestIdAsync('question-group-send');
+            // The one question left is asked like any single one.
+            await screen.pressByTestIdAsync('ask-user-question.submit');
             await act(async () => {});
             expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();
@@ -2221,6 +2796,30 @@ describe('AskUserQuestionView', () => {
         } finally {
             unregister();
         }
+    });
+
+    it('sends the words typed in the message field as the answer to the one waiting question', async () => {
+        askUserQuestionSessionState.current = { agentState: { requests: {
+            toolu_1: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'turn-1', createdAt: 1, arguments: {} },
+        } } };
+        sessionAllowWithAnswers.mockResolvedValueOnce(undefined);
+        const tray: { current: ReturnType<typeof useInlineQuestionSendGroup> } = { current: null };
+        function Tray({ children }: React.PropsWithChildren) {
+            const group = useInlineQuestionSendGroup(true);
+            tray.current = group;
+            return group ? React.createElement(InlineQuestionSet, { group, single: true, onResults: () => {}, children }) : null;
+        }
+        const shown = { request: { id: 'toolu_1', turnId: 'turn-1', createdAt: 1 }, presentation: 'tray' as const };
+        await renderScreen(React.createElement(Tray, null, React.createElement(PresentedQuestionRequest.Provider, { value: shown },
+            React.createElement(AskUserQuestionView, makeToolViewProps(makeFreeformTool(), { sessionId: 's1' })))));
+        const id = tray.current?.readComposerReplyId();
+        expect(id).toBeTruthy();
+        let result: unknown;
+        await act(async () => { result = await tray.current!.sendComposerReply(id!, 'the parser'); });
+        expect(result).toBe('sent');
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({
+            id: 'toolu_1', turnId: 'turn-1', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['the parser'] },
+        });
     });
 
     it('sends two held answers through their individual turn-qualified actions and reports each result', async () => {
@@ -2251,7 +2850,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('second draft');
     });
 
-    it('supports suggestion questions that allow a typed freeform answer (options + freeform)', async () => {
+    it('offers the person\'s own words as the last choice and sends them in place of the picked one', async () => {
         sessionAllowWithAnswers.mockResolvedValueOnce(undefined);
 
         const screen = await renderView(makeSuggestionsWithFreeformTool());
@@ -2260,6 +2859,15 @@ describe('AskUserQuestionView', () => {
         expect(submitBefore).toBeTruthy();
         expect(submitBefore!.props.disabled).toBe(true);
 
+        // The field stands only once "Other" is chosen, and choosing it lets go of the picked answer.
+        const selected = (option: string) => screen.findByProps({ testID: `ask-user-question.option:0:${option}` }).props.checked;
+        expect(screen.findAllByProps({ testID: 'ask-user-question.freeform:0' })).toHaveLength(0);
+        await pressPressableByLabel(screen, 'Option A');
+        expect(selected('0')).toBe(true);
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
+        expect(selected('0')).toBe(false);
+        expect(selected('other')).toBe(true);
+        expect(findPressableByLabel(screen, 'tools.askUserQuestion.submit')!.props.disabled).toBe(true);
         const input = screen.findByProps({ testID: 'ask-user-question.freeform:0' });
         await act(async () => {
             changeTextTestInstance(input, 'Custom goal, with commas', 'ask-user-question freeform input');

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
@@ -142,6 +143,49 @@ describe("Discussion grant service (SQLite)", () => {
             expect(DiscussionAccessGrantsListResponseV1Schema.parse(readerView.json()).grants)
                 .toEqual([expect.not.objectContaining({ readiness: expect.anything() })]);
             expect((await readGrants(outsider.accountId)).statusCode).toBe(404);
+        });
+    });
+
+    it('wakes the Discussion owner and inviting admin when a direct invitee enrolls their first recipient key', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const admin = await createEnrolledE2eeFixtureAccount();
+        await makeShareEligibleForTest(owner.id, [admin.id]);
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion');
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted', c: 'opaque-title' },
+            creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+            dataEncryptionKey: ownerKey.encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
+            firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-message' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        expect(await setDiscussionGrant({ actorAccountId: owner.id, discussionId, authentication,
+            request: { principal: { kind: 'account', accountId: admin.id }, accessLevel: 'admin' } })).toMatchObject({ ok: true });
+        expect(await commitDiscussionRecipientKeyEnvelopes({ actorAccountId: owner.id, discussionId, authentication,
+            request: { expectedDataEncryptionKey: ownerKey.encryptedDataKey, recipientKeyEnvelopes: [
+                await sealEnrolledRecipientKey(admin.id, dataKey, 'discussion'),
+            ] } })).toMatchObject({ ok: true });
+        const wake = (accountId: string) => db.accountChange.findFirst({ where: {
+            accountId, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        }, select: { cursor: true } });
+        await createRotatedE2eeAccount({
+            beforeEnrollment: async accountId => {
+                await makeShareEligibleForTest(admin.id, [accountId]);
+                expect(await inviteDiscussionParticipant({ actorAccountId: admin.id, discussionId, authentication,
+                    request: { participant: { kind: 'account', accountId } } })).toMatchObject({ ok: true });
+                expect(await getDiscussion({ actorAccountId: accountId, discussionId, authentication }))
+                    .toMatchObject({ ok: true, value: { discussion: { keyReadiness: false } } });
+            },
+            beforeRotation: async () => {
+                // Check the first enrolled key, before a rotation can publish another wake.
+                await vi.waitFor(async () => expect(await wake(owner.id)).not.toBeNull(), { timeout: 5000 });
+                await vi.waitFor(async () => expect(await wake(admin.id)).not.toBeNull(), { timeout: 5000 });
+                expect(await getDiscussion({ actorAccountId: admin.id, discussionId, authentication })).toMatchObject({
+                    ok: true, value: { discussion: { keyReadiness: true, recipientKeyPreparationRequired: true } },
+                });
+            },
         });
     });
 
@@ -606,6 +650,23 @@ describe("Discussion grant service (SQLite)", () => {
         });
         expect(await getDiscussion({ actorAccountId: owner.id, discussionId, authentication }))
             .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: true } } });
+        const lateEnvelope = await sealEnrolledRecipientKey(lateMember.id, dataKey, 'discussion');
+        const commit = (actorAccountId: string, envelope: typeof lateEnvelope) =>
+            commitDiscussionRecipientKeyEnvelopes({ actorAccountId, discussionId, authentication,
+                request: { expectedDataEncryptionKey: ownerEnvelope, recipientKeyEnvelopes: [envelope] } });
+        expect(await commit(member.id, lateEnvelope)).toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [lateMember.id], skippedRecipientAccountIds: [] },
+        });
+        const replacement = await sealEnrolledRecipientKey(lateMember.id, dataKey, 'discussion');
+        expect.soft(await commit(member.id, replacement)).toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [lateMember.id] },
+        });
+        const unchanged = await getDiscussion({ actorAccountId: lateMember.id, discussionId, authentication });
+        expect.soft(unchanged.ok && unchanged.value.discussion.keyReadiness
+            && unchanged.value.discussion.dataEncryptionKey === lateEnvelope.encryptedDataKey).toBe(true);
+        expect(await commit(owner.id, replacement)).toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [lateMember.id], skippedRecipientAccountIds: [] },
+        });
     });
 
     it("rejects a Session-scoped credential even when its Account owns the Discussion", async () => {

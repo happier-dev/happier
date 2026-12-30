@@ -45,11 +45,7 @@ import { selectEmbeddedKeyboardHandlers } from './embeddedKeyboard';
 import { attachModifierHoldHints } from './modifierHoldHints';
 import { receiveStoppedWebTextInputKeyDown } from './webTextInputKeyDown';
 
-type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
-    subscribeToNativeHardwareKeyboardEvents?: (
-        listener: (event: NativeHardwareKeyboardEventLike) => void,
-    ) => { remove(): void } | null;
-}>;
+type NativeKeyboardBridgeModule = Partial<typeof nativeKeyboardBridge>;
 
 type KeyboardShortcutRegistrationContextValue = Readonly<{
     registerGesture: (gesture: KeyboardGesture) => () => void;
@@ -213,6 +209,7 @@ export function useKeyboardShortcutHandlers(
         for (const key of keys) {
             if (isFindKeyboardCommand(key)) next[key] = (event) => latestHandlersRef.current[key]?.(event);
             else if (isActionKeyboardCommand(key)) next[key] = (invocation) => latestHandlersRef.current[key]?.(invocation);
+            else if (key === 'composer.focus') next[key] = (typedCharacter) => latestHandlersRef.current[key]?.(typedCharacter);
             else next[key] = () => latestHandlersRef.current[key]?.();
         }
         return next;
@@ -340,6 +337,11 @@ function getWebKeyboardDispatchOptions(
         ...selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'editor'),
         ...selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'browser'),
     };
+    // A selected list's open commands run before the focused Pressable or staged-move pickup can consume Enter.
+    if ((event.target as Element | null)?.matches?.('[data-session-list-selection-row="true"]')) {
+        const { 'sessions.triage.open': open, 'sessions.triage.openInSideChat': sideChat } = currentOptions.handlers;
+        Object.assign(capturedHandlers, { 'sessions.triage.open': open, 'sessions.triage.openInSideChat': sideChat });
+    }
     const hiddenReviewTarget = captureEmbedded && isKeyboardTargetHidden(event.target);
     if (hiddenReviewTarget) {
         for (const id of Object.keys(currentOptions.handlers) as KeyboardCommandId[]) {
@@ -674,8 +676,17 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const nativeHardwareKeyboardRegistrationRef = React.useRef(nativeHardwareKeyboardRegistration);
     nativeHardwareKeyboardRegistrationRef.current = nativeHardwareKeyboardRegistration;
 
+    const focusComposerForTyping = React.useCallback((event: NormalizedKeyboardEvent, isEditableTarget: boolean, typedCharacter?: string) => {
+        if (!composerTypeToFocusEnabledRef.current || isEditableTarget) return;
+        // A secret's field can go away mid-word (the connection dropped); its rest never lands in a message.
+        if (isPrivateEntryOpen()) return;
+        if (!isComposerTypeToFocusKey({ ...event, key: typedCharacter ?? event.key, altGraph: event.altGraphKey })) return;
+        if (getMaxEscapeKeyBlockerPriority() > ESCAPE_LAYER_PRIORITIES.overlay) return;
+        dispatcherOptionsRef.current.handlers['composer.focus']?.(typedCharacter);
+    }, []);
+
     useEscapeLayer({
-        enabled: Platform.OS === 'web' && findAvailability.open,
+        enabled: findAvailability.open,
         priority: ESCAPE_LAYER_PRIORITIES.find,
         allowEditableTarget: true,
         onEscape: (event) => find.closeFromKeyboard(normalizeKeyboardEvent(event as KeyboardEvent)) === 'handled',
@@ -692,32 +703,16 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             ));
             const normalized = normalizeKeyboardEvent(event);
             if (!dispatcher(normalized)) {
-                if (!captureEmbedded) focusComposerForTyping(event);
+                // Dialogs also trap focus outside Happier's escape stack.
+                if (!captureEmbedded && !(event.target as HTMLElement | null)?.closest?.('[role="dialog"], [aria-modal="true"]')) {
+                    // The browser inserts the character after focus moves, as the default action of this keydown.
+                    focusComposerForTyping(normalized, readKeyboardContextFromEventTarget(event.target).isEditableTarget === true);
+                }
                 return;
             }
             event.preventDefault();
             event.stopPropagation();
             if (captureEmbedded) event.stopImmediatePropagation();
-        };
-        // Unhandled typing outside a text field moves into the current composer. Focus moves during
-        // keydown and the default action stays, so the browser types this first character there.
-        const focusComposerForTyping = (event: KeyboardEvent) => {
-            if (!composerTypeToFocusEnabledRef.current) return;
-            // A secret's field can go away mid-word (the connection dropped); its rest never lands in a message.
-            if (isPrivateEntryOpen()) return;
-            if (!isComposerTypeToFocusKey({
-                key: event.key,
-                ctrlKey: event.ctrlKey,
-                altKey: event.altKey,
-                metaKey: event.metaKey,
-                isComposing: event.isComposing,
-                altGraph: event.getModifierState?.('AltGraph') === true,
-            })) return;
-            if (readKeyboardContextFromEventTarget(event.target).isEditableTarget) return;
-            // Modals trap focus inside their dialog; popovers, menus and Find register on the escape stack.
-            if ((event.target as HTMLElement | null)?.closest?.('[role="dialog"], [aria-modal="true"]')) return;
-            if (getMaxEscapeKeyBlockerPriority() > ESCAPE_LAYER_PRIORITIES.overlay) return;
-            executeCommand('composer.focus');
         };
         // Streamed pages and editors consume their own keydown events before the bubble listener.
         const captureEmbedded = (event: KeyboardEvent) => {
@@ -767,7 +762,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             window.removeEventListener('focusin', recordInteraction);
             window.removeEventListener('focusout', refreshFindAvailability);
         };
-    }, [enabled, executeCommand, find, inspectDeliveredKey]);
+    }, [enabled, find, focusComposerForTyping, inspectDeliveredKey]);
 
     // Hardware-keyboard web and desktop only: a phone has no modifier to hold.
     React.useEffect(() => {
@@ -810,14 +805,18 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
                     isComposing: event.isComposing,
                 }),
             });
-            if (find.closeFromKeyboard(event) !== 'handled') dispatcher(event);
+            if (find.closeFromKeyboard(event) === 'handled' || dispatcher(event)) return;
+            // Older Android payloads used placeholder characters for ordinary shortcuts.
+            if (nativeEvent.characters && (nativeEvent.target === 'activityPrintable' || nativeEvent.target === 'appDelegate')) {
+                focusComposerForTyping(event, nativeEvent.isEditableTarget !== false, nativeEvent.characters);
+            }
         });
 
         return () => {
             subscription?.remove();
             bridge.configureNativeHardwareKeyboardConsumableEventSignatures?.([]);
         };
-    }, [nativeHardwareKeyboardRegistration?.key]);
+    }, [nativeHardwareKeyboardRegistration?.key, focusComposerForTyping]);
 
     return (
         <KeyboardShortcutRegistrationContext.Provider value={registrationContextValue}>

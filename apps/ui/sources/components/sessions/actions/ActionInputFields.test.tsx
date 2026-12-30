@@ -10,7 +10,7 @@ import {
 import {
     getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import type { ReactTestInstance } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { installSessionActionsCommonModuleMocks } from './sessionActionsTestHelpers';
 
@@ -107,6 +107,39 @@ const choiceRow = (screen: Awaited<ReturnType<typeof renderScreen>>, label: stri
 vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal as never) as never);
 describe('ActionInputFields', () => {
+    it('shows the default reading without writing an option into the draft', async () => {
+        const fields = [
+            effectiveField({ path: 'limit', title: 'Limit', widget: 'integer', unsetLabel: 'All items' }),
+            effectiveField({
+                path: 'mode', title: 'Mode', widget: 'select', unsetLabel: 'Automatic',
+                options: [{ label: 'Fast', value: 'fast' }, { label: 'Thorough', value: 'thorough' }],
+            }),
+        ];
+        const onPatch = vi.fn();
+        const screen = await renderScreen(<ActionInputFields fields={fields} input={{}} editable
+            resolveFieldOptions={() => [{ label: 'Fast', value: 'fast' }, { label: 'Thorough', value: 'thorough' }]}
+            onPatch={onPatch} />);
+        expect(screen.findAllByType('TextInput').some(node => node.props.placeholder === 'All items')).toBe(true);
+        expect(screen.getTextContent()).toContain('Automatic');
+        expect(onPatch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['marks the default among a few choices instead of repeating it above them', 'Fast', [], 'Fast'],
+        ['reads the default in the closed list instead of above it', 'High (default)', ['Low', 'Medium', 'High', 'Highest'], undefined],
+    ] as const)('%s', async (_name, unsetLabel, more, marked) => {
+        const options = ['Fast', 'Thorough', ...more].map(label => ({ label, value: label.toLowerCase() }));
+        const onPatch = vi.fn();
+        const screen = await renderScreen(<ActionInputFields input={{}} editable onPatch={onPatch} resolveFieldOptions={() => options}
+            fields={[effectiveField({ path: 'mode', title: 'Mode', widget: 'select', unsetLabel, options })]} />);
+        expect(screen.getTextContent().split(unsetLabel)).toHaveLength(2);
+        const pressables = screen.findAllByType('Pressable');
+        if (marked) expect(pressables.filter(node => node.props['aria-checked'] || node.props.accessibilityState?.checked)
+            .map(node => node.props.accessibilityLabel)).toEqual([marked]);
+        else expect(pressables.map(node => node.props.accessibilityLabel)).toEqual([`Mode: ${unsetLabel}`]);
+        expect(onPatch).not.toHaveBeenCalled();
+    });
+
     it('keeps an absent choice distinct from an unavailable saved choice', async () => {
         const { formatActionInputFieldChoice } = await import('./ActionInputFields');
         const field = effectiveField({ path: 'profileId', title: 'Profile', widget: 'select', optionsSourceId: 'browser.profiles.available' });
@@ -114,6 +147,47 @@ describe('ActionInputFields', () => {
         expect(formatActionInputFieldChoice(field, '', () => [])).toBeNull();
         expect(formatActionInputFieldChoice(field, 'missing-definition', () => [])).not.toBeNull();
         expect(formatActionInputFieldChoice(field, null, () => [{ value: null, label: 'Use default' }])).toBe('Use default');
+    });
+
+    it('names a removed saved query after the choices settle and lets the user replace it', async () => {
+        const field = effectiveField({ path: 'savedQuery', title: 'Saved query', widget: 'select',
+            inputType: { pluginId: 'happier.database', localId: 'saved-query' } });
+        const savedQuery = { ownerAccountId: 'account-1', rowId: 'query-1', revision: 1 };
+        const replacement = { ownerAccountId: 'account-1', rowId: 'query-2', revision: 1 };
+        const missing = 'agentInput.agent.noLongerAvailable';
+        const onPatch = vi.fn();
+        const renderField = (state: import('./inputFieldOptionsStore').InputFieldOptionsState, editable = true) => (
+            <ActionInputFields fields={[field]} input={{ savedQuery }} frame="none" editable={editable}
+                resolveFieldOptions={Object.assign(() => state.options, { state: () => state })}
+                onPatch={onPatch} />
+        );
+        const screen = await renderScreen(renderField({ status: 'ready',
+            options: [{ label: 'Quarterly report', value: { ...savedQuery } }] }));
+        expect(screen.getTextContent()).toContain('Quarterly report');
+
+        for (const state of [
+            { status: 'loading', options: [] },
+            { status: 'failed', options: [], errorCode: 'target_unavailable' },
+            { status: 'ready', options: [], nextCursor: 'another-page' },
+            { status: 'ready', options: [], unlisted: true },
+        ] as const) {
+            await screen.update(renderField(state));
+            expect(screen.getTextContent()).not.toContain(missing);
+        }
+        await screen.update(renderField({ status: 'ready', options: [] }, false));
+        expect(screen.getTextContent()).not.toContain(missing);
+
+        await screen.update(renderField({ status: 'ready', options: [] }));
+        expect(screen.getTextContent()).toContain(missing);
+        expect(onPatch).not.toHaveBeenCalled();
+
+        await screen.update(renderField({ status: 'ready', options: [{ label: 'Monthly report', value: replacement }] }));
+        expect(screen.getTextContent()).toContain(missing);
+        await openChoices(screen, 'Saved query');
+        const next = choiceRow(screen, 'Monthly report');
+        expect(next).toBeDefined();
+        await pressTestInstanceAsync(next);
+        expect(onPatch).toHaveBeenCalledWith({ savedQuery: replacement });
     });
 
     it('holds a dependent choice field closed until the field it reads from is chosen, without a failure line', async () => {
@@ -228,7 +302,7 @@ describe('ActionInputFields', () => {
         expect(connect).toBeDefined();
         await pressTestInstanceAsync(connect);
         // Outside a pane region the opener carries no region to return to.
-        expect(openSurface.mock.calls).toEqual([[{ destination }, undefined, null]]);
+        expect(openSurface.mock.calls).toEqual([[{ destination }, undefined, null, undefined]]);
         expect(onPatch).not.toHaveBeenCalled();
     });
 
@@ -241,7 +315,11 @@ describe('ActionInputFields', () => {
             resolveFieldTestID={() => 'profile-name'} onPatch={onPatch} />);
         await openChoices(screen, 'Profile');
         screen.changeTextByTestId('profile-name', 'new-profile');
-        expect(onPatch).toHaveBeenCalledWith({ profileId: 'new-profile' });
+        // A typed name counts once it is entered, not at every letter.
+        expect(onPatch).not.toHaveBeenCalled();
+        const typed = screen.findAll(node => node.props.testID === 'profile-name' && typeof node.props.onSubmitEditing === 'function')[0];
+        await act(async () => typed!.props.onSubmitEditing());
+        expect(onPatch.mock.calls).toEqual([[{ profileId: 'new-profile' }]]);
     });
     it('chooses Software without replacing prepared target arrays or their other items', async () => {
         const current = { pluginId: 'fixture.software', recipeId: 'fonts', revision: '1' };

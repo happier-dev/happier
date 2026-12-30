@@ -1,6 +1,9 @@
+import { z } from 'zod';
 import {
   MachineInstallationBindingV3Schema, MachineInstallationBindingV2Schema, MachineInstallationPublicFactsV1Schema,
+  MachineInstallationPairingCandidateV1Schema, type MachineInstallationPairingCandidateV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -11,11 +14,21 @@ import {
 import type { HappierJsonExecutor, HappierTextResult } from '../executors/happierJsonExecutor.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedPlainEnrollmentRegistrationV1, ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedPlainEnrollmentRegistrationV1, ManagedHostedRestrictedEnrollmentRegistrationV1, ManagedBrokerSealedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatGuestAuthCarrierFailure, formatRemoteEnrollmentCommandFailure, formatHomeAuthorityMismatchFacts, readGuestCliFailure, readGuestCliFailureOutput,
   type GuestCliFailureFacts } from '@happier-dev/protocol/ssh/commandFailure';
 import { projectRemoteHomeEnrollmentFailure, projectGuestHomeReachabilityFailure, projectRemoteEnrollmentNativeFailureDetails } from './remoteHomeEnrollmentFailure.js';
+
+export const HostedManagedPairingPreparationSchema = z.strictObject({
+  homeId: z.string().min(1),
+  accountId: z.string().min(1),
+  managedId: z.string().min(1),
+  createdAtMs: z.int().nonnegative(),
+  expiresAtMs: z.int(),
+}).refine(value => value.expiresAtMs > value.createdAtMs);
+
+type HostedManagedPairingPreparation = Readonly<z.infer<typeof HostedManagedPairingPreparationSchema>>;
 
 export type RemoteHomeEnrollmentPairingRequest = Readonly<{
   publicKey: string;
@@ -30,6 +43,11 @@ export type RemoteHomeEnrollmentPairingRequest = Readonly<{
   supportsTokenOnly: true;
   pairingRequirement: 'v3';
   remoteProfileId?: string;
+  /** Present only on the private buffered path, which leaves creation to Home. */
+  hostedManagedPairing?: Readonly<{
+    installationBindingCandidate: MachineInstallationPairingCandidateV1;
+    claimSecretHash: string;
+  }>;
 }>;
 
 export type RemoteHomeEnrollmentResult = Readonly<{
@@ -84,7 +102,7 @@ function readOlderEnrollmentError(value: unknown, commandResult?: HappierTextRes
     'Update Happier CLI on the remote machine to connect it to this Home, then retry setup.');
 }
 
-function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest | null {
+function parsePairingRequest(value: unknown, hosted?: HostedManagedPairingPreparation): RemoteHomeEnrollmentPairingRequest | null {
   if (!isRecord(value)
     || value.kind !== 'remote_home_enrollment_pairing_request'
     || value.protocolVersion !== 1
@@ -101,6 +119,7 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
       'supportsTokenOnly',
       'pairingRequirement',
       'remoteProfileId',
+      ...(hosted ? ['hostedManagedPairing'] : []),
     ])) {
     return null;
   }
@@ -129,8 +148,22 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
     || expiresAtMs <= createdAtMs) {
     return null;
   }
+  let hostedManagedPairing: RemoteHomeEnrollmentPairingRequest['hostedManagedPairing'];
+  if (hosted) {
+    const preparation = value.hostedManagedPairing;
+    if (!isRecord(preparation) || !hasOnlyKeys(preparation, ['installationBindingCandidate', 'claimSecretHash'])
+      || typeof preparation.claimSecretHash !== 'string'
+      || !decodeCanonicalBase64UrlFixedLength(preparation.claimSecretHash, 32)
+      || !decodeCanonicalBase64UrlFixedLength(secretB64Url, 32)
+      || createdAtMs !== hosted.createdAtMs || expiresAtMs !== hosted.expiresAtMs) return null;
+    const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(preparation.installationBindingCandidate);
+    if (!candidate.success || candidate.data.supportsRestrictedMachine !== true
+      || candidate.data.machineId !== machineId || candidate.data.installationId !== installationId) return null;
+    hostedManagedPairing = { installationBindingCandidate: candidate.data, claimSecretHash: preparation.claimSecretHash };
+  }
   return {
     publicKey,
+    ...(hostedManagedPairing ? { hostedManagedPairing } : {}),
     ...(machineId === undefined ? {} : { machineId }),
     ...(installationId === undefined ? {} : { installationId }),
     homeServerIdentityId,
@@ -180,7 +213,8 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   executor: HappierJsonExecutor;
   homeTargetInput: HomeTargetInput;
   managedEnrollment: MachineEnrollmentCorrelationV1;
-  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1 | ManagedHostedPlainEnrollmentRegistrationV1;
+  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1
+    | ManagedHostedPlainEnrollmentRegistrationV1 | ManagedBrokerSealedBootstrapRegistrationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   assertCurrent(): Promise<void>;
@@ -198,8 +232,13 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   if (!('managedId' in managedEnrollment) || ('managedId' in registration && managedEnrollment.managedId !== registration.managedId)) {
     throw new SystemTaskExecutionError('enrollment_retired', 'Registration does not name this managed allocation.');
   }
+  const sealed = 'kind' in registration && registration.kind === 'sealed-registration';
+  if (sealed && (registration.homeId !== managedEnrollment.homeId || registration.operationId !== managedEnrollment.requestId)) {
+    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Sealed registration does not match the admitted enrollment.');
+  }
   const plain = 'kind' in registration && registration.kind === 'hosted-plain';
-  const expected = plain ? { ...registration, homeId: managedEnrollment.homeId, installationXWingPk: installation.data.installationXWingPk }
+  const expected = sealed ? registration
+    : plain ? { ...registration, homeId: managedEnrollment.homeId, installationXWingPk: installation.data.installationXWingPk }
     : (() => {
       const binding = 'kind' in registration && registration.kind === 'hosted'
         ? MachineInstallationBindingV2Schema.safeParse(registration.installationBinding)
@@ -210,7 +249,7 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
       }
       return binding.data;
     })();
-  if (registration.token.length === 0 || installation.data.installationId !== expected.installationId
+  if (('token' in registration && registration.token.length === 0) || installation.data.installationId !== expected.installationId
     || installation.data.installationEd25519Pk !== expected.installationEd25519Pk
     || installation.data.installationXWingPk !== expected.installationXWingPk) {
     throw new SystemTaskExecutionError('machine_identity_mismatch', 'Installed guest keys differ from the admitted registration.');
@@ -223,12 +262,18 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
       machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata }),
   });
   signal?.throwIfAborted();
-  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), plain ? 'hostedPlain' : 'restrictedBootstrap') : null;
+  const pairingAuthentication = plain || (sealed && 'kind' in registration.renterTrust)
+    ? 'hostedPlain'
+    : 'restrictedBootstrap';
+  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), pairingAuthentication) : null;
   if (!result || result.homeServerIdentityId !== expected.homeId || result.machineId !== expected.machineId
     || result.encryptionType !== 'tokenOnly') {
-    const unreachable = delivered.status === 0 ? null
-      : projectGuestHomeReachabilityFailure(params.homeTargetInput, readGuestCliFailureOutput(delivered.stdout, delivered.stderr));
-    throw unreachable ?? new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
+    const failure = delivered.status === 0 ? null : readGuestCliFailureOutput(delivered.stdout, delivered.stderr);
+    if (sealed && failure?.guestCliCode === 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH') {
+      throw new SystemTaskExecutionError('machine_identity_mismatch', 'The guest refused the sealed registration for this enrollment.');
+    }
+    throw projectGuestHomeReachabilityFailure(params.homeTargetInput, failure)
+      ?? new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
   }
   return result;
 }
@@ -274,6 +319,8 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
+  /** The pinned provider's guest prepares the request and its Home creates it. */
+  hostedManagedPairing?: HostedManagedPairingPreparation;
   /** Native exec requires only buffered process results, never output observers. */
   processIO?: 'streaming' | 'buffered';
   approvePairingRequest(request: RemoteHomeEnrollmentPairingRequest): Promise<void>;
@@ -324,13 +371,18 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
   const homeTargetInput = parseHomeTargetInput(params.homeTargetInput);
   const managedEnrollment = params.managedEnrollment === undefined ? undefined
     : (await import('@happier-dev/protocol/machines/enrollmentV1')).MachineEnrollmentCorrelationV1Schema.parse(params.managedEnrollment);
-  const { initialAdminAccess } = params;
+  const { initialAdminAccess, hostedManagedPairing } = params;
+  if (hostedManagedPairing && (params.processIO !== 'buffered' || !managedEnrollment || !('managedId' in managedEnrollment)
+    || managedEnrollment.homeId !== hostedManagedPairing.homeId || managedEnrollment.managedId !== hostedManagedPairing.managedId)) {
+    throw new SystemTaskExecutionError('invalid_params', 'Hosted pairing requires its admitted allocation and a buffered guest.');
+  }
   if (initialAdminAccess && (managedEnrollment || params.processIO === 'buffered')) {
     throw new SystemTaskExecutionError('invalid_params', 'Initial administrator access requires standalone SSH enrollment.');
   }
   const enrollmentInput = JSON.stringify(managedEnrollment ? {
     homeTarget: homeTargetInput, managedEnrollment, machineDisplayName: params.machineDisplayName,
     initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
+    ...(hostedManagedPairing ? { hostedManagedPairing } : {}),
   } : initialAdminAccess ? { homeTarget: homeTargetInput, initialAdminAccess } : homeTargetInput);
   if (managedEnrollment && (homeTargetInput.kind !== 'descriptor'
     || homeTargetInput.descriptor.homeServerIdentityId !== managedEnrollment.homeId)) {
@@ -361,8 +413,9 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
             stdoutPresent: Boolean(result.stdout.trim()), stderrPresent: Boolean(result.stderr.trim()),
           }), details ? { details } : undefined);
         }
+        const failurePhase = args[1] === 'wait' ? 'wait' : 'request';
         const readFailure = (value: unknown) => isRecord(value) && value.v === 1 && value.ok === false
-          && value.kind === `auth_${args[1]}` && isRecord(value.error) ? { envelope: value, error: value.error } : null;
+          && value.kind === `auth_${failurePhase}` && isRecord(value.error) ? { envelope: value, error: value.error } : null;
         let failure = readFailure(response);
         let releasedFailure: GuestCliFailureFacts | null = null;
         if (!failure) {
@@ -378,6 +431,7 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
         const unreachable = projectGuestHomeReachabilityFailure(homeTargetInput, guestFailure);
         if (unreachable) throw unreachable;
         const guestCode = guestFailure?.guestCliCode;
+        if (hostedManagedPairing && args[1] === 'wait' && guestCode === 'AUTH_REQUEST_EXPIRED') throw pairingExpired();
         if (guestCode) fields.push(`code ${guestCode}`);
         if (args[1] === 'wait' && fields.length === 1) {
           // Native termination/startup can prevent the CLI envelope entirely.
@@ -433,20 +487,37 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
           ...(homeTargetInput.webappUrl ? ['--webapp-url', homeTargetInput.webappUrl] : [])]
         : [];
     const response = await capture(
-      ['auth', 'request', '--json', '--remote-enrollment', '--home-target-stdin', ...serverArgs, ...(managedEnrollment ? ['--managed-enrollment-stdin'] : [])],
+      // Released guests may ignore flags on auth request, but reject this private subcommand.
+      ['auth', hostedManagedPairing ? 'prepare-hosted-managed-pairing' : 'request', '--json',
+        '--remote-enrollment', '--home-target-stdin', ...serverArgs, ...(managedEnrollment ? ['--managed-enrollment-stdin'] : [])],
       enrollmentInput,
     );
     const olderAuthRequestError = readOlderEnrollmentError(response);
     if (olderAuthRequestError) throw olderAuthRequestError;
-    const request = parsePairingRequest(response);
+    const request = parsePairingRequest(response, hostedManagedPairing);
     if (!request?.remoteProfileId) throw new SystemTaskExecutionError('invalid_cli_response', 'Remote enrollment did not return a pairing request.');
     if (homeTargetInput.kind === 'descriptor' && request.homeServerIdentityId !== homeTargetInput.descriptor.homeServerIdentityId) {
       throw new SystemTaskExecutionError('home_identity_mismatch', 'Remote enrollment request does not match the selected Home identity.');
     }
     await approvePairingRequest(request);
     params.signal?.throwIfAborted();
-    const result = parseResult(await capture(['auth', 'wait', '--json', '--remote-enrollment', '--server', request.remoteProfileId, '--no-persist', '--public-key', request.publicKey]));
-    if (!result) throw new SystemTaskExecutionError('invalid_cli_response', 'Remote enrollment did not return a valid completion result.');
+    const waitArgs = ['auth', 'wait', '--json', '--remote-enrollment', '--server', request.remoteProfileId,
+      '--no-persist', '--public-key', request.publicKey];
+    let result: RemoteHomeEnrollmentResult | null;
+    for (;;) {
+      try {
+        result = parseResult(await capture(waitArgs));
+        break;
+      } catch (error) {
+        if (!hostedManagedPairing) throw error;
+        remainingMs();
+        // A provider can end one process before the Home expires the same pairing request.
+        if (!(error instanceof SystemTaskExecutionError) || error.code !== 'native_command_timeout') throw error;
+      }
+    }
+    if (!result || (hostedManagedPairing && (result.machineId !== request.machineId || result.encryptionType !== 'tokenOnly'))) {
+      throw new SystemTaskExecutionError('invalid_cli_response', 'Remote enrollment did not return a valid completion result.');
+    }
     if (result.homeServerIdentityId !== request.homeServerIdentityId || result.remoteProfileId !== request.remoteProfileId) {
       throw new SystemTaskExecutionError('home_identity_mismatch', 'Remote enrollment changed Home identity during pairing.');
     }

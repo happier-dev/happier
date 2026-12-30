@@ -236,6 +236,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -615,7 +616,11 @@ describe('createDaemonExternalActionContributedInvoker', () => {
             });
             if (!projected) throw new Error('Expected exact Session Account custody');
             const retained = retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: async () => true });
-            return { authorization: rebindRequesterAccountActionContext(retained, retained) };
+            return { authorization: rebindRequesterAccountActionContext(retained, retained),
+              dispose: async () => {
+                if (scenario === 'same-account') throw new Error('Fixture requester teardown failed');
+              },
+            };
           },
           resolvePreparedApprovalExecutionOriginCurrentness: () => source.isApprovalExecutionOriginCurrent,
           acquireRuntimeRegistryLease: async () => lease,
@@ -753,7 +758,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       const sourceFixture = createDeploymentReceiptDetailV1().content.sourceIntent;
       if (sourceFixture.kind !== 'repository') throw new Error('Repository source fixture required');
       const accountId = scenario === 'foreign' ? 'member' : 'owner';
-      const sourceAllowed = scenario === 'custodian' || scenario === 'nested-custodian';
+      const sourceAllowed = scenario === 'custodian' || scenario === 'nested-custodian' || scenario === 'agent';
       const checkout = sourceAllowed
         ? createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'reviewed-action-checkout-' })
         : undefined;
@@ -848,7 +853,14 @@ describe('createDaemonExternalActionContributedInvoker', () => {
             ...(scenario.startsWith('cloned') ? { remediation: { kind: 'retry' } } : {}) },
         });
         expect(acquiredSource).toBe(sourceAllowed);
-        if (!sourceAllowed) { expect(rows).not.toHaveBeenCalled(); expect(sourceReads).not.toHaveBeenCalled(); }
+        if (sourceAllowed) {
+          expect(sourceReads).toHaveBeenCalledWith(expect.objectContaining({
+            headers: expect.objectContaining({ 'x-requester-proof': 'fixture' }),
+          }));
+        } else {
+          expect(rows).not.toHaveBeenCalled();
+          expect(sourceReads).not.toHaveBeenCalled();
+        }
       } finally { withdrawActiveProjectAccountRowsSnapshot(); vi.restoreAllMocks(); }
     });
   afterEach(() => { vi.restoreAllMocks(); });
@@ -1191,6 +1203,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
         privateKey: keyPair.secretKey, installationId, serverHttpBaseUrl: serverApiUrl });
     registerExternalActionRpcHandler(rpc, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-local', currentServerId: 'server-external', currentServerHttpBaseUrl: serverApiUrl,
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => installationId,
       externalActionMachineRequestPrivateKey: keyPair.secretKey,
@@ -2265,7 +2278,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'fixture-control',
-      externalActionApi: { currentServerId: 'server-external', currentAccountId: 'account-1',
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'server-external', currentAccountId: 'account-1',
         verifyPat: async () => { throw new Error('Unexpected PAT'); }, executor,
         resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-local' }),
         // A plugin Action from the terminal goes through Home; Home hands it back to this daemon's executor.
@@ -2862,6 +2875,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const executor = createExternalActionIngressExecutor('session');
 
     await expect(executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.invoke',
       envelope: {
         v: 1,
@@ -2910,6 +2924,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     vi.mocked(axios.get).mockRejectedValue(new Error('Account currentness transport unavailable'));
 
     await expect(executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.invoke',
       envelope: {
         v: 1,
@@ -2940,6 +2955,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     externalActionTargetResolverMocks.fetchSessionById.mockClear();
 
     await expect(executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.invoke',
       envelope: {
         v: 1,
@@ -2974,6 +2990,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const executor = createExternalActionIngressExecutor('global');
 
     await expect(executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.invoke',
       envelope: {
         v: 1,
@@ -3011,6 +3028,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     externalActionTargetResolverMocks.fetchSessionById.mockClear();
 
     await expect(executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.invoke',
       envelope: {
         v: 1,
@@ -3044,6 +3062,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const executor = createExternalActionIngressExecutor('session');
 
     await expect(executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.invoke',
       envelope: {
         v: 1,
@@ -3457,6 +3476,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         }),
       });
       const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: binding.machineId, serverId: 'server-external', serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({
@@ -3616,6 +3636,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
         requestCurrentIntent: request => currentIntent({ ...request, reportUnavailable: reason => { approvalDiagnostics.push(reason); } }) });
       const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: authorization.binding.machineId, serverId: 'server-external', serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: authorization.binding.machineId,
@@ -3773,6 +3794,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       );
 
       await expect(executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId: 'action.invoke',
         envelope: {
           v: 1,

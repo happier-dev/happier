@@ -230,14 +230,20 @@ export function invalidateSavedSecretCatalog(scope: ServerAccountScope): void {
     });
 }
 
+export function readSavedSecretCatalogDeletionRevision(snapshot: SavedSecretCatalogSnapshot | null,
+    resourceId: string): number | undefined {
+    const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+    return readSavedSecretCatalogEntry(snapshot?.scope, ref)?.revision
+        ?? snapshot?.corruptEntries.find(entry => entry.repair?.resourceId === resourceId)?.repair?.expectedRevision;
+}
+
 /** An acknowledged delete is authoritative even when the next catalog read fails. */
 export function removeDeletedSavedSecretCatalogResource(scope: ServerAccountScope, resourceId: string,
     expectedRevision?: number, isCurrent = true): void {
     if (!isCurrent) return;
     const current = getSavedSecretCatalogSnapshot(scope);
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
-    const removedRevision = expectedRevision ?? readSavedSecretCatalogEntry(scope, ref)?.revision
-        ?? current?.corruptEntries.find(entry => entry.repair?.resourceId === resourceId)?.repair?.expectedRevision;
+    const removedRevision = expectedRevision ?? readSavedSecretCatalogDeletionRevision(current, resourceId);
     if (!receiptOrdering.admitRemoval(scope, ref, removedRevision) || !current) return;
     const data = current.data?.filter(entry => entry.ref !== ref) ?? null;
     const corruptEntries = current.corruptEntries.filter(entry => entry.repair?.resourceId !== resourceId);

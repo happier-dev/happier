@@ -10,7 +10,7 @@ import type { CustomModalInjectedProps, ModalCommandBridgeProps } from '@/modal/
 import type { ReviewInputSelection, ReviewInputSelectionProjection } from './useReviewExecutionRunLaunchOptions';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
 import { readReviewLauncherSteps } from './reviewLauncherSelection';
-import { createReviewStartSheetChrome } from './reviewStartSheetChrome';
+import { createReviewStartSheetChrome, type ReviewStartSheetHead } from './reviewStartSheetChrome';
 
 type LaunchSelection = ReviewInputSelection;
 export type ReviewInputSelectionRequest = Readonly<{
@@ -36,11 +36,12 @@ export function ReviewExecutionRunLaunchSelectionModal(props: CustomModalInjecte
     // The start publishes its own footer (Machine, Save as workflow, Cancel, Start review); one stable sheet
     // binding and stable callbacks keep the memoized body from rendering again when the footer lands.
     const [footer, setFooter] = React.useState<React.ReactNode>(null);
+    const [head, setHead] = React.useState<ReviewStartSheetHead | undefined>(undefined);
     const cancel = React.useCallback(() => onResolve(null), [onResolve]);
-    const sheet = React.useMemo(() => ({ onFooterChange: setFooter, onCancel: cancel }), [cancel]);
+    const sheet = React.useMemo(() => ({ onFooterChange: setFooter, onHeadChange: setHead, onCancel: cancel }), [cancel]);
     // The sheet's one focus input is step Focus: drafted instructions seed the first step's Focus there.
     const initialActionInput = React.useMemo(() => seedReviewLauncherFocus(props.draft), [props.draft]);
-    useModalCardChrome(setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(props.anchor), footer }), [footer, props.anchor]));
+    useModalCardChrome(setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(props.anchor, head), footer }), [footer, head, props.anchor]));
     return <View testID="review-execution-run-launch-selection">
         <SessionInteractiveExecutionRunDraftView sessionId={props.sessionId} serverId={props.serverId} workspace={props.workspace}
             intent="review" initialActionInput={initialActionInput} capturedSubjectLabel={props.capturedSubjectLabel}

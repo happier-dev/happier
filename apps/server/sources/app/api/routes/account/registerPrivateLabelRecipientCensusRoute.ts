@@ -11,7 +11,7 @@ import {
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import {
-    readPrivateLabelRecipientEnvelopeCensusInTx,
+    projectPrivateLabelRecipientCensusInTx,
     type PrivateLabelRecipientCensusPurpose,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import {
@@ -21,6 +21,8 @@ import {
     type TeamActorContext,
 } from '@/app/teams/actorContext';
 import { readOwnTeamUsageNamesAudienceInTx } from '@/app/teams/usageNames';
+import { areTeamCredentialAccountGrantSubjectsEligibleInTx } from '@/app/teams/credentials/resourceAccountGrantEligibility';
+import { AccountStatus } from '@/storage/enums.generated';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Fastify } from '../../types';
 
@@ -70,65 +72,70 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
             },
         },
     }, async (request, reply) => {
-        const parsed = PrivateLabelRecipientCensusRequestV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
-        // A Directory credential is intentionally narrower than a Home session:
-        // it can prepare its own Account labels but never enumerate a Team's
-        // audience. The normal path remains the only Team-census entry point.
-        if (input.accountDirectoryOnly && parsed.data.owner.kind !== 'account') {
+        const { owner } = request.body;
+        // Directory credentials can prepare their own Account labels.
+        if (input.accountDirectoryOnly && owner.kind !== 'account') {
             return reply.code(403).send({ error: 'forbidden' });
         }
         const result = await inReadSnapshot(async tx => {
-            if (parsed.data.owner.kind === 'account' && parsed.data.owner.accountId !== request.userId) {
+            if (owner.kind === 'account' && owner.accountId !== request.userId) {
                 return { kind: 'forbidden' } as const;
             }
-            if (parsed.data.owner.kind === 'team') {
+            if (owner.kind === 'team') {
                 const admitted = await admitTeamRecipientCensusReadInTx(tx, {
-                    teamId: parsed.data.owner.teamId,
+                    teamId: owner.teamId,
                     accountId: request.userId,
                     request,
                 });
                 if (!admitted) return { kind: 'forbidden' } as const;
             }
-            const managers = parsed.data.owner.kind === 'team_managers' ? await readOwnTeamUsageNamesAudienceInTx(tx, {
-                teamId: parsed.data.owner.teamId, actorAccountId: request.userId,
+            const managers = owner.kind === 'team_managers' ? await readOwnTeamUsageNamesAudienceInTx(tx, {
+                teamId: owner.teamId, actorAccountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             }) : undefined;
             if (managers === null) return { kind: 'forbidden' } as const;
             const author = await tx.account.findUnique({
                 where: { id: request.userId },
-                select: { encryptionMode: true },
+                select: { encryptionMode: true, status: true },
             });
+            let accountIds = managers;
+            if (owner.kind === 'account_audience') {
+                if (author?.status !== AccountStatus.active) return { kind: 'forbidden' } as const;
+                const existing = await tx.teamCredentialResource.findFirst({
+                    where: { id: owner.resourceId, custodianAccountId: request.userId, teamId: null },
+                    select: { accountGrants: { select: { accountId: true } } },
+                });
+                const eligible = await areTeamCredentialAccountGrantSubjectsEligibleInTx(tx, {
+                    custodianAccountId: request.userId,
+                    accountIds: owner.accountIds,
+                    ...(existing ? { existingAccountGrants: existing.accountGrants } : {}),
+                });
+                if (!eligible) return { kind: 'forbidden' } as const;
+                accountIds = owner.accountIds;
+            }
             const mode = author && resolveEffectiveAccountEncryptionModeFromAccountRow(author);
             if (!mode || mode.status !== 'ready') return { kind: 'encryption_unavailable' } as const;
-            const teamIds = parsed.data.owner.kind === 'team' ? [parsed.data.owner.teamId] : [];
+            const teamIds = owner.kind === 'team' ? [owner.teamId] : [];
             let purpose: PrivateLabelRecipientCensusPurpose = 'classical';
             if (request.query?.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1) {
-                purpose = mode.mode === 'e2ee' && parsed.data.owner.kind !== 'account' ? 'team-seal' : 'seal';
+                purpose = mode.mode === 'e2ee' && owner.kind !== 'account' ? 'team-seal' : 'seal';
             }
-            const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, {
-                ownerAccountId: request.userId, teamIds, purpose, ...(managers ? { accountIds: managers } : {}),
+            const census = await projectPrivateLabelRecipientCensusInTx(tx, {
+                ownerAccountId: request.userId, teamIds, purpose, ...(accountIds ? { accountIds } : {}),
+                ...(owner.kind === 'account_audience' ? { includeUnencryptedAccountIds: true } : {}),
             });
-            return {
-                kind: 'ready' as const,
-                contentEncryptionMode: mode.mode,
-                recipients,
-            };
+            return { kind: 'ready' as const, contentEncryptionMode: mode.mode, census };
         });
         if (result.kind === 'forbidden') return reply.code(403).send({ error: 'forbidden' });
         if (result.kind === 'encryption_unavailable') return reply.code(409).send({ error: 'encryption_unavailable' });
         return reply.send({
             contentEncryptionMode: result.contentEncryptionMode,
-            recipients: result.recipients,
+            ...result.census,
         });
     });
 }
 
-/**
- * The normal Home-facing producer. It derives current Team membership and
- * Account recipient-key readiness from the Saved Secret owner; callers supply
- * neither list nor key material.
- */
+/** Home authorizes the label audience before projecting its current recipient keys. */
 export function registerPrivateLabelRecipientCensusRoute(app: Fastify): void {
     registerRecipientCensusRoute(app, {
         path: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,

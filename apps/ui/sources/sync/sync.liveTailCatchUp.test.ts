@@ -111,7 +111,7 @@ type SyncLiveTailCatchUpTestAccess = {
     sessionMaterializedMaxSeqById: Record<string, number>;
     lastSocketOfflineDurationMs: number | null;
     lastSocketDisconnectedAtMs: number | null;
-    socketOfflineCatchUpConsumedSessionIds: Set<string>;
+    socketOfflineCatchUpConsumedTranscriptKeys: Set<string>;
     retireLocalSession(sessionId: string): void;
 };
 
@@ -281,6 +281,6 @@ describe('sync live-tail catch-up decision (plan B8)', () => {
         expect(storage.getState().sessions[SESSION_ID]).toBeUndefined();
         expect(storage.getState().sessionMessages[SESSION_ID]).toBeUndefined();
         expect(sync.hasDeferredNewerMessages(SESSION_ID)).toBe(false);
-        expect(syncForTest.socketOfflineCatchUpConsumedSessionIds.has(SESSION_ID)).toBe(false);
+        expect(syncForTest.socketOfflineCatchUpConsumedTranscriptKeys.has(SESSION_ID)).toBe(false);
     });
 });

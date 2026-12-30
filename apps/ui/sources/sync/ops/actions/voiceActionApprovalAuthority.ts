@@ -1,4 +1,6 @@
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import {
   APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
   APPROVAL_REQUEST_GET_ACTION_ID_V1,
@@ -6,64 +8,116 @@ import {
   SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { asksDespiteTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 export type VoiceApprovalGuidance = 'tap_required' | 'spoken_decision';
+export const VOICE_SHARE_USE_APPROVAL_PREFIX = 'voice-share-use:';
+export const isVoiceShareUseApprovalId = (id: unknown): id is string =>
+  typeof id === 'string' && id.startsWith(VOICE_SHARE_USE_APPROVAL_PREFIX);
 
 /** Beside an Action's result while its request is open: who decides it, and what Voice asks aloud. */
-export type VoiceApprovalAsk = Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance; voiceApprovalQuestion?: string }>;
+export type VoiceApprovalAsk = Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance; voiceApprovalQuestion?: string; voiceApprovalFormOnCard?: true }>;
 
 export type VoiceSpokenTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
+
+/** `requiresCompletion`: a yes counts only once the question was heard to its end, not from its first word. */
+type VoiceRequestObservation = Readonly<{ created?: boolean; requiresCompletion?: boolean }>;
+type VoiceReadout = Readonly<{ turn: number; lookup?: true }>;
+type VoiceSendRecipientQuestion = Readonly<{ personTurnSeq: number; sessionTitle?: string }>;
 
 export type VoiceSpokenDecisionLedger = Readonly<{
   /** Host-only: advances only when a new person utterance/text turn enters this conversation. */
   beginPersonTurn(): number;
   currentPersonTurnSeq(): number;
-  /** Records a request observed by Voice at the current turn; still unanswerable until playback begins. */
-  recordRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void;
+  /** The person turn in which Voice had to ask who a message is for, until a message has its recipient. */
+  readSendRecipientAskedTurn(): VoiceSendRecipientQuestion | undefined;
+  recordSendRecipientAskedTurn(question: VoiceSendRecipientQuestion | undefined): void;
+  /** Records a request observed by Voice at the current turn; still unanswerable until it is read out. */
+  recordRequestObserved(requestKey: string, options?: VoiceRequestObservation): void;
+  /** Only a lookup that returns one open request can nominate it for the next reply. */
+  recordApprovalLookup(requestKey: string | undefined): void;
   /** Reserves the read-out for host playback, outside ordinary model replies. */
-  reserveReadout(requestKey: string): () => void;
+  reserveReadout(requestKey: string, requiresCompletion?: true): () => void;
   /** Host-only: captures which pending requests exist when a spoken reply starts. */
   snapshotPendingReadout(): ReadonlySet<string>;
   /** Host-only: the spoken reply that reads these out can be heard now. */
   markReadoutBegun(keys?: ReadonlySet<string>): void;
+  /** Host-only: the reply that reads these out was heard to its end, or shows them in full as text. */
+  markReadoutFinished(keys?: ReadonlySet<string>): void;
+  /** Host-only: that end was none. `goesOn`: the reply is heard again, so a turn that came in between keeps its answer. */
+  takeBackReadoutFinished(keys: ReadonlySet<string>, goesOn?: true): void;
   hasObservedRequest(requestKey: string): boolean;
   heardOnlyAnother(requestKey: string, family: string): boolean;
   canAnswerPresentedRequest: (personTurnSeq: number | undefined) => boolean;
+  /** A bare answer can be routed directly only to the sole question heard on the preceding turn. */
+  canAnswerOnlyQuestionJustHeard(requestKey: string, personTurnSeq: number): boolean;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
   consumeDecision(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
 }>;
 
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
+  let sendRecipientAskedTurn: VoiceSendRecipientQuestion | undefined;
+  let lookupReadout: Readonly<{ key: string; turn: number }> | undefined;
   /** Waits for the next spoken reply (the person turn it came in), or for host playback. */
-  const pendingReadout = new Map<string, number | (() => void)>();
-  const presentedAtTurn = new Map<string, number>();
+  const pendingReadout = new Map<string, VoiceReadout | (() => void)>();
+  const presentedAtTurn = new Map<string, VoiceReadout>();
   /** From before a newer request: a yes now is for the newer one, until this one is asked again. */
-  const superseded = new Set<string>();
+  const superseded = new Map<string, VoiceReadout>();
+  const heardToTheEnd = new Set<string>();
   const consumedTurns = new Set<number>();
-  const supersedeReadOut = () => {
-    for (const key of presentedAtTurn.keys()) superseded.add(key);
-    presentedAtTurn.clear();
+  /** Requests of the same reply (`together`) stay answerable beside each other. */
+  const supersedeReadOut = (together?: ReadonlySet<string>) => {
+    for (const [key, request] of presentedAtTurn) {
+      if (together?.has(key)) continue;
+      superseded.set(key, request);
+      presentedAtTurn.delete(key);
+    }
+  };
+  const snapshotPendingReadout = () => new Set([...pendingReadout]
+    // A reply to a later person turn cannot finish an earlier lookup's readout.
+    .filter(([key, request]) => typeof request !== 'function'
+      && (!request.lookup || (key === lookupReadout?.key && lookupReadout.turn === currentTurnSeq)))
+    .map(([key]) => key));
+
+  const markReadOut = (keys: ReadonlySet<string> = snapshotPendingReadout(), finished: boolean) => {
+    const targets = new Map<string, VoiceReadout>();
+    for (const key of keys) {
+      const request = pendingReadout.get(key);
+      if (!request || typeof request === 'function') continue;
+      if (!finished && (request.lookup || heardToTheEnd.has(key))) continue;
+      targets.set(key, request);
+    }
+    if (targets.size === 0) return;
+    supersedeReadOut(keys);
+    for (const [key, request] of targets) {
+      presentedAtTurn.set(key, { ...request, turn: currentTurnSeq });
+      pendingReadout.delete(key);
+    }
   };
 
   const hasObservedRequest = (requestKey: string) => pendingReadout.has(requestKey) || presentedAtTurn.has(requestKey) || superseded.has(requestKey);
+
+  const isCurrentPersonTurn = (
+    origin: VoiceSpokenTurnOrigin | undefined,
+    seq: number | undefined,
+  ): seq is number => origin === 'person' && seq === currentTurnSeq && currentTurnSeq > 0;
 
   const canDecide = (
     requestKey: string,
     turnOrigin: VoiceSpokenTurnOrigin | undefined,
     personTurnSeq: number | undefined,
   ): boolean => {
-    if (!requestKey || turnOrigin !== 'person') return false;
-    if (typeof personTurnSeq !== 'number' || !Number.isInteger(personTurnSeq) || personTurnSeq <= 0) return false;
-    if (personTurnSeq !== currentTurnSeq) return false;
+    if (!requestKey || !isCurrentPersonTurn(turnOrigin, personTurnSeq)) return false;
     if (consumedTurns.has(personTurnSeq)) return false;
     if (pendingReadout.has(requestKey)) return false;
     const presentedAt = presentedAtTurn.get(requestKey);
-    return presentedAt !== undefined && personTurnSeq > presentedAt;
+    return presentedAt !== undefined && personTurnSeq > presentedAt.turn;
   };
 
   return Object.freeze({
@@ -74,63 +128,89 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     currentPersonTurnSeq() {
       return currentTurnSeq;
     },
+    readSendRecipientAskedTurn() {
+      return sendRecipientAskedTurn;
+    },
+    recordSendRecipientAskedTurn(question) {
+      sendRecipientAskedTurn = question;
+    },
     recordRequestObserved(requestKey, options) {
       if (!requestKey) return;
-      // List/get observes the open request without changing which question was asked.
+      if (options?.requiresCompletion) heardToTheEnd.add(requestKey);
       if (options?.created) {
         superseded.delete(requestKey);
         presentedAtTurn.delete(requestKey);
         supersedeReadOut();
         // Cut off before any sound; requests of one sentence stay together.
         for (const [key, turn] of pendingReadout) {
-          if (typeof turn !== 'number' || turn >= currentTurnSeq) continue;
+          if (typeof turn === 'function' || turn.turn >= currentTurnSeq) continue;
           pendingReadout.delete(key);
-          superseded.add(key);
+          superseded.set(key, turn);
         }
-        pendingReadout.set(requestKey, currentTurnSeq);
+        pendingReadout.set(requestKey, { turn: currentTurnSeq });
       } else if (!hasObservedRequest(requestKey)) {
-        pendingReadout.set(requestKey, currentTurnSeq);
+        pendingReadout.set(requestKey, { turn: currentTurnSeq });
       }
     },
-    reserveReadout(requestKey) {
+    recordApprovalLookup(requestKey) {
+      lookupReadout = requestKey ? { key: requestKey, turn: currentTurnSeq } : undefined;
+      if (!requestKey || presentedAtTurn.has(requestKey) || pendingReadout.has(requestKey)) return;
+      const previous = superseded.get(requestKey);
+      if (previous && !previous.lookup) return;
+      superseded.delete(requestKey);
+      pendingReadout.set(requestKey, { turn: currentTurnSeq, lookup: true });
+    },
+    reserveReadout(requestKey, requiresCompletion) {
+      if (requiresCompletion) heardToTheEnd.add(requestKey);
       presentedAtTurn.delete(requestKey);
       superseded.delete(requestKey);
       const heard = () => {
         if (pendingReadout.get(requestKey) !== heard) return;
         supersedeReadOut();
-        presentedAtTurn.set(requestKey, currentTurnSeq);
+        presentedAtTurn.set(requestKey, { turn: currentTurnSeq });
         pendingReadout.delete(requestKey);
       };
       pendingReadout.set(requestKey, heard);
       return heard;
     },
-    snapshotPendingReadout() {
-      return new Set([...pendingReadout.keys()].filter(key => typeof pendingReadout.get(key) === 'number'));
-    },
+    snapshotPendingReadout,
     hasObservedRequest,
     heardOnlyAnother: (requestKey, family) => !presentedAtTurn.has(requestKey) && !superseded.has(requestKey)
-      && [...presentedAtTurn.keys(), ...superseded].some(key => key.startsWith(family)),
-    markReadoutBegun(keys) {
-      if (pendingReadout.size === 0) return;
-      const targets = [...(keys ?? pendingReadout.keys())].filter(key => typeof pendingReadout.get(key) === 'number');
-      if (targets.length === 0) return;
-      supersedeReadOut();
-      for (const key of targets) {
-        presentedAtTurn.set(key, currentTurnSeq);
-        pendingReadout.delete(key);
+      && [...presentedAtTurn.keys(), ...superseded.keys()].some(key => key.startsWith(family)),
+    markReadoutBegun: keys => markReadOut(keys, false),
+    markReadoutFinished: keys => markReadOut(keys, true),
+    takeBackReadoutFinished(keys, goesOn) {
+      for (const key of keys) {
+        const request = presentedAtTurn.get(key);
+        if (!request || (!heardToTheEnd.has(key) && !request.lookup)) continue;
+        if (goesOn && request.turn !== currentTurnSeq) continue;
+        presentedAtTurn.delete(key);
+        pendingReadout.set(key, { ...request, turn: currentTurnSeq });
       }
     },
     canAnswerPresentedRequest: personTurnSeq => {
       for (const key of presentedAtTurn.keys()) {
         if (canDecide(key, 'person', personTurnSeq)) return true;
       }
+      // A question that must be heard to its end is still pending while it is read, and a no counts already.
+      for (const [key, observed] of pendingReadout) {
+        const needsEnd = heardToTheEnd.has(key) || (typeof observed !== 'function' && observed.lookup && key === lookupReadout?.key);
+        if (needsEnd && (typeof observed === 'function' || observed.turn < (personTurnSeq ?? 0))) return true;
+      }
       return false;
     },
+    canAnswerOnlyQuestionJustHeard: (requestKey, personTurnSeq) => presentedAtTurn.size === 1
+      && presentedAtTurn.get(requestKey)?.turn === personTurnSeq - 1
+      && canDecide(requestKey, 'person', personTurnSeq),
     canDecide,
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
       if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
-        // Voice asks it again now, and once that is read out it can be answered.
-        if (superseded.delete(requestKey)) pendingReadout.set(requestKey, currentTurnSeq);
+        // A bare refusal supplies no question. Questions created in Voice can still be asked again.
+        const supersededReadout = superseded.get(requestKey);
+        if (supersededReadout && !supersededReadout.lookup) {
+          superseded.delete(requestKey);
+          pendingReadout.set(requestKey, { ...supersededReadout, turn: currentTurnSeq });
+        }
         return false;
       }
       consumedTurns.add(personTurnSeq!);
@@ -190,15 +270,15 @@ export function readLocalVoiceSpokenDecisionLedger(fallbackOwner?: object): Voic
   return fallbackOwner ? readOrCreateVoiceSpokenDecisionLedger(fallbackOwner) : undefined;
 }
 
-export function recordActiveVoiceSpokenRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void {
+export function recordActiveVoiceSpokenRequestObserved(requestKey: string, options?: VoiceRequestObservation): void {
   if (!requestKey) return;
   for (const ledger of activeVoiceDecisionLedgers.keys()) {
     ledger.recordRequestObserved(requestKey, options);
   }
 }
 
-export function reserveActiveVoiceSpokenRequestReadout(requestKey: string): () => void {
-  const readouts = [...activeVoiceDecisionLedgers.keys()].map(ledger => ledger.reserveReadout(requestKey));
+export function reserveActiveVoiceSpokenRequestReadout(requestKey: string, requiresCompletion?: true): () => void {
+  const readouts = [...activeVoiceDecisionLedgers.keys()].map(ledger => ledger.reserveReadout(requestKey, requiresCompletion));
   return () => { for (const heard of readouts) heard(); };
 }
 
@@ -220,8 +300,14 @@ export function isVoiceSpokenDecisionAction(actionId: ActionId, input: unknown):
   return false;
 }
 
-/** Canonical request key for Voice approvals, permissions, and question answers. */
-export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown): string | null {
+/**
+ * Canonical request key for Voice approvals, permissions, and question answers.
+ * It leaves the Account out: a ledger belongs to one Voice conversation of one Account, and a question can arrive
+ * before the voice agent that names the Account exists. The answering Action checks the Account.
+ */
+export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown,
+  homeId?: string | null,
+): string | null {
   const record = readRecord(input);
   if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
     const artifactId = readTrimmedId(record.artifactId);
@@ -240,7 +326,12 @@ export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: 
   if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1) {
     const sessionId = readTrimmedId(record.sessionId);
     const requestId = readTrimmedId(record.requestId);
-    return sessionId && requestId ? `user_action:${sessionId}:${requestId}` : null;
+    if (!sessionId || !requestId) return null;
+    const turnId = readTrimmedId(record.turnId) || undefined;
+    const requestCreatedAt = typeof record.requestCreatedAt === 'number' && Number.isFinite(record.requestCreatedAt)
+      ? record.requestCreatedAt : undefined;
+    const serverId = homeId ? getServerProfileById(homeId)?.serverIdentityId ?? homeId : undefined;
+    return `user_action:${pendingRequestOccurrenceKey({ serverId, sessionId, requestId, turnId, requestCreatedAt })}`;
   }
   return null;
 }
@@ -255,21 +346,21 @@ export function recordVoiceSpokenDecisionRequestsFromResult(
   const result = readRecord(execution.result);
   if (result.kind === 'approval_request_created') {
     const artifactId = readTrimmedId(result.artifactId);
-    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`, { created: true });
+    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`, { created: true, requiresCompletion: requiresCompletedReadout(result) });
     return;
   }
   if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) {
     const request = readRecord(result.request);
     const id = readTrimmedId(result.artifactId) || readTrimmedId(request.artifactId) || readTrimmedId(request.id);
-    if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`);
+    ledger.recordApprovalLookup(id && request.status === 'open' ? `approval:${id}` : undefined);
     return;
   }
-  if (actionId === APPROVAL_REQUEST_LIST_ACTION_ID_V1 && Array.isArray(result.items)) {
-    for (const entry of result.items) {
-      const request = readRecord(entry);
-      const id = readTrimmedId(request.artifactId) || readTrimmedId(request.id);
-      if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`);
-    }
+  if (actionId === APPROVAL_REQUEST_LIST_ACTION_ID_V1) {
+    const open = Array.isArray(result.items)
+      ? result.items.map(readRecord).filter(request => request.status === 'open')
+      : [];
+    const id = open.length === 1 ? readTrimmedId(open[0]?.artifactId) || readTrimmedId(open[0]?.id) : '';
+    ledger.recordApprovalLookup(id ? `approval:${id}` : undefined);
     return;
   }
   if (actionId === 'session.permission.remote.pending.list' && Array.isArray(result.items)) {
@@ -282,15 +373,23 @@ export function recordVoiceSpokenDecisionRequestsFromResult(
   }
 }
 
+/** A form that sends something, an Action that can't be undone, or one whose question says what is lost or allowed. */
+function requiresCompletedReadout(request: Readonly<Record<string, unknown>>): boolean {
+  const actionId = readTrimmedId(request.actionId);
+  return isVoiceShareUseApprovalId(request.artifactId)
+    || request.browserForm !== undefined || findActionSpec(actionId)?.irreversible === true || asksDespiteTypedCommandV1(actionId);
+}
+
 export function readVoiceApprovalGuidance(value: unknown): VoiceApprovalGuidance | undefined {
   return value === 'tap_required' || value === 'spoken_decision' ? value : undefined;
 }
 
 /** Takes the ask off a result, so the rest is the Action's own. */
 export function splitVoiceApprovalAsk(result: Readonly<Record<string, unknown>>): Readonly<{ ask: VoiceApprovalAsk; body: Record<string, unknown> }> {
-  const { voiceApprovalGuidance: rawGuidance, voiceApprovalQuestion: question, ...body } = result;
+  const { voiceApprovalGuidance: rawGuidance, voiceApprovalQuestion: question, voiceApprovalFormOnCard, ...body } = result;
   const voiceApprovalGuidance = readVoiceApprovalGuidance(rawGuidance);
   return { body, ask: voiceApprovalGuidance ? { voiceApprovalGuidance,
+    ...(voiceApprovalFormOnCard === true ? { voiceApprovalFormOnCard } : {}),
     ...(typeof question === 'string' && question ? { voiceApprovalQuestion: question } : {}) } : {} };
 }
 

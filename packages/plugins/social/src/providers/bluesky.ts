@@ -1,3 +1,4 @@
+import { trimPublicationLink } from '../publicationLink.js';
 import { blueskyConstraints } from '../providerRegistry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
@@ -37,9 +38,7 @@ export async function readBlueskyPostMetrics(postId: string, accountId: string, 
 function linkFacets(text: string) {
     const facets = [];
     for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"\u201C\u201D]+/giu)) {
-        let link = match[0].replace(/[,.!?;:]+$/u, '');
-        if (link.endsWith(')') && !link.includes('(')) link = link.slice(0, -1);
-        if (link.endsWith(']') && !link.includes('[')) link = link.slice(0, -1);
+        const link = trimPublicationLink(match[0]);
         const url = URL.parse(link);
         if (!url || url.username || url.password) continue;
         const byteStart = Buffer.byteLength(text.slice(0, match.index));

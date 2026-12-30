@@ -183,7 +183,6 @@ export function localServiceShareDurationLabel(ttlMs: number): string {
  */
 export function resolveLocalServicePublicPreviewCreateDisabledSubtitle(input: Readonly<{
     state: LocalServicePublicPreviewState;
-    activeExposureCount: number;
     previewId: string | null;
     homeFeatureEnabled?: boolean;
     capabilityDisabledReasons?: readonly string[];
@@ -202,13 +201,7 @@ export function resolveLocalServicePublicPreviewCreateDisabledSubtitle(input: Re
             ? t('localServices.publicPreview.disabledReason.modeUnconfigured')
             : t('localServices.publicPreview.disabledPolicySubtitle');
     }
-    const limit = policy.maxConcurrentExposures;
-    if (typeof limit !== 'number') {
-        return null;
-    }
-    return input.activeExposureCount < limit
-        ? null
-        : t('localServices.publicPreview.disabledLimitSubtitle');
+    return null;
 }
 
 /**

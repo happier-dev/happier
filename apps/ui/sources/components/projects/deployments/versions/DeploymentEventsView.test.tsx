@@ -1,0 +1,52 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createVisitorEvents } from '@/dev/testkit/fixtures/visitorEventsFixtures';
+import { VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { t } from '@/text';
+
+import { DeploymentEventsView } from './DeploymentEventsView';
+
+afterEach(standardCleanup);
+
+it('says when the first one of a waiting event arrives, and offers it to a test', async () => {
+    const useInTest = vi.fn();
+    const events = createVisitorEvents();
+    const page = (items: typeof events) => <DeploymentEventsView events={items} nowMs={VISITOR_VERSIONS_NOW} onUseInTest={useInTest} />;
+    const screen = await renderScreen(page(events));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.countsFromNow'));
+    expect(screen.findByTestId('visitor-events.ask_pressed.use')).toBeNull();
+    await screen.update(page(events.map((event) => event.name === 'ask_pressed' ? { ...event, waitsForFirst: false, total: 1, days: [0, 0, 0, 0, 0, 0, 1], lastArrivedAtMs: VISITOR_VERSIONS_NOW } : event)));
+    expect(screen.findByTestId('visitor-events.ask_pressed.first')).not.toBeNull();
+    // An event that came before this list was opened isn't news.
+    expect(screen.findByTestId('visitor-events.basket_added.first')).toBeNull();
+    await screen.pressByTestIdAsync('visitor-events.ask_pressed.use');
+    expect(useInTest).toHaveBeenCalledTimes(1);
+});
+
+it('opens what counts on an event, and brings many tests together', async () => {
+    const openUse = vi.fn(), openTests = vi.fn(), pointAgain = vi.fn(), inCode = vi.fn();
+    const events = createVisitorEvents();
+    const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} onOpenUse={openUse} onOpenTests={openTests} onPointAgain={pointAgain} onMakePartOfCode={inCode} />);
+    await screen.pressByTestIdAsync('visitor-events.newsletter_signed_up.test.sign-up');
+    expect(openUse).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'test', id: 'sign-up' }));
+    expect(screen.findByTestId('visitor-events.order_placed.test.test-0')).toBeNull();
+    await screen.pressByTestIdAsync('visitor-events.order_placed.tests');
+    expect(openTests).toHaveBeenCalledTimes(1);
+    expect(screen.findByTestId('visitor-events.basket_added.missing')).not.toBeNull();
+    await screen.pressByTestIdAsync('visitor-events.basket_added.again');
+    expect(pointAgain).toHaveBeenCalledWith(events.find((event) => event.name === 'basket_added'));
+    await screen.pressByTestIdAsync('visitor-events.basket_added.code');
+    expect(inCode).toHaveBeenCalledWith(events.find((event) => event.name === 'basket_added'));
+});
+
+it('keeps what arrived when something about it could not be read, with one way to try again', async () => {
+    const retry = vi.fn();
+    const events = createVisitorEvents();
+    const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} incomplete onRetry={retry} />);
+    expect(screen.getTextContent()).toContain(t('visitorVersions.eventsSomeMissing'));
+    expect(screen.findByTestId('visitor-events.newsletter_signed_up')).not.toBeNull();
+    await screen.pressByTestIdAsync('visitor-events.retry');
+    expect(retry).toHaveBeenCalledTimes(1);
+});

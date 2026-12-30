@@ -130,6 +130,14 @@ describe('manual Saved Secret native connection selection', () => {
         expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
             .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'changed' }] }] }] });
         expect(JSON.stringify(write)).not.toContain(secretValue);
+        await Promise.all([read.close(), write.close()]);
+        const reopened = await openDatabaseConnection({
+            databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read',
+        });
+        connections.push(reopened);
+        expect(await reopened.execute({
+            operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] },
+        })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'changed' }] }] }] });
     });
 
     it.skipIf(process.platform === 'win32')('keeps a remote file host from selecting an unrelated local SQLite file', async () => {

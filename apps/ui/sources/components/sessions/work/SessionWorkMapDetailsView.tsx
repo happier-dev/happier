@@ -1,21 +1,39 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { usePageScroller } from '@/components/ui/lists/pageScroller';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 
+import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkMapView } from './SessionWorkMapView';
+import { SessionWorkBoard } from './SessionWorkBoard';
+import { SessionWorkFlow } from './SessionWorkFlow';
+import { SessionWorkOverview } from './SessionWorkOverview';
+import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useSessionWorkMap } from './useSessionWorkMap';
+import { filterWorkProjection } from './workPieces';
+import { useWorkJobPause } from './useWorkJobPause';
+import { useWorkShow } from './WorkShowFilter';
+import { useWorkViewPreference } from './workViewPreference';
+import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
+import { useWorkSelection } from './workSelection';
+import { useWorkStops } from './workStops';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
 export const SESSION_WORK_MAP_DETAILS_TAB_KIND = 'sessionWorkMap';
 
-/** The Work map, expanded into the Details pane (⤢, lab `session-B`). One tab per lead Session. */
+/** Work over the whole width (⤢): the Board, Map, Flow or Timeline beside the pane's List. One tab per lead Session. */
 export function createSessionWorkMapDetailsTab(params: Readonly<{ sessionId: string }>): DetailsTab {
     return {
         key: `${SESSION_WORK_MAP_DETAILS_TAB_KIND}:${params.sessionId}`,
@@ -32,9 +50,18 @@ export function isSessionWorkMapDetailsResource(value: unknown): value is Readon
     return candidate.kind === SESSION_WORK_MAP_DETAILS_TAB_KIND && typeof candidate.sessionId === 'string';
 }
 
+/** Room for two of the Board's columns beside each other, with the start of a third. */
+export const WIDE_WORK_MIN = 640;
+
 const stylesheet = StyleSheet.create(() => ({
+    frame: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
-    content: { padding: 16 },
+    overField: { position: 'absolute', left: 0, right: 0, zIndex: 13 },
+    clearsField: { paddingBottom: WORK_MESSAGE_FIELD_SPACE },
+    content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
+    tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+    more: { marginLeft: 'auto' },
+    timelineTabs: { paddingHorizontal: 16, paddingBottom: 12 },
 }));
 
 export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
@@ -48,25 +75,104 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const projection = sources && sources.sessionId === props.sessionId ? sources.projection : null;
     const presented = useLayoutPresentationActive();
     useWorkReportContentDemand(projection?.sessions, props.serverId, presented);
-    const { map, openItem, canOpenItem } = useSessionWorkMap({
+    const lifetime = useSessionViewerSourceAccountLifetime() ?? null;
+    const [preferred, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId, 'board');
+    const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
+    const view = preferred === 'map' || preferred === 'timeline' || (preferred === 'flow' && hasFlow) ? preferred : 'board';
+    const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
+    const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
+    const pause = useWorkJobPause(presented && projection ? sources : null);
+    const { action: saveWorkAction, line: savedWorkLine } = useSaveWorkAsTasks({
+        sessionId: props.sessionId, serverId: props.serverId,
+        own: session ? readSessionOwnerMetadataView(session) !== null : false, sources: presented && projection ? sources : null, place: 'page',
+    });
+    /** The page's one menu, in the order it is read. */
+    const actions = [...(saveWorkAction ? [saveWorkAction] : []), ...(pause.action ? [pause.action] : [])];
+    const scrollRef = React.useRef<ScrollView>(null);
+    const page = usePageScroller({ presentation: 'page', style: styles.scroll, scrollRef });
+    const { map, leadTitle, leadAgentId, openItem, canOpenItem } = useSessionWorkMap({
         sessionId: props.sessionId,
         serverId: props.serverId,
         scopeId: props.scopeId,
         subagents: sources?.agentActivity.subagents ?? [],
         agentActivity: sources?.agentActivity,
         session,
-        projection,
+        projection: shownWork,
+        active: view === 'map',
     });
-    if (!map || !projection) {
+    // With the chat away, this page carries the line to whoever leads. Who is chosen in the List gets its own bar there.
+    const { theme } = useUnistyles();
+    const chatAway = usePaneMainColumn()?.hidden === true;
+    const { lead: messageTarget } = useWorkStops();
+    const { selecting } = useWorkSelection();
+    const field = chatAway && !selecting && messageTarget && lifetime && presented;
+    const [fieldRise, setFieldRise] = React.useState(0);
+    // Beside an open chat this tab is as narrow as the pane, and its views take the pane's form.
+    const [width, setWidth] = React.useState(0);
+    const wide = width >= WIDE_WORK_MIN;
+    const onWidth = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    const startedAtMs = session?.createdAt ?? null;
+    const lead = React.useMemo(() => ({ key: `session:${props.sessionId}`, title: leadTitle, agentId: leadAgentId, startedAtMs }),
+        [leadAgentId, leadTitle, props.sessionId, startedAtMs]);
+    if (!projection || !shownWork || (view === 'map' && !map)) {
         return (
             <View style={styles.content}>
                 <SurfaceStateCard testID="session-work-map-unavailable" kind="empty" title={t('sessionWork.empty.title')} />
             </View>
         );
     }
-    return (
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-            <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
-        </ScrollView>
+    const tabs = (
+        <View style={styles.tabs}>
+            <SegmentedTabBar
+                testIDPrefix="session-work-wide-view"
+                accessibilityLabel={t('sessionWork.view.a11y')}
+                segmentSizing="content"
+                tabs={[
+                    { id: 'board' as const, label: t('sessionWork.view.board') },
+                    { id: 'map' as const, label: t('sessionWork.view.map') },
+                    ...(hasFlow ? [{ id: 'flow' as const, label: t('sessionWork.view.flow') }] : []),
+                    { id: 'timeline' as const, label: t('sessionWork.view.timeline') },
+                ]}
+                activeTabId={view}
+                onSelectTab={setView}
+            />
+            {view === 'flow' ? null : showFilter}
+            {actions.length > 0 ? <View style={styles.more}>
+                <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" />
+            </View> : null}
+        </View>
     );
+    // One place in the tree for every view, so the line isn't mounted again (and doesn't save again) when the view changes.
+    const framed = (body: React.ReactNode) => (
+        <View style={styles.frame}>
+            {body}
+            <View style={field ? [styles.overField, { bottom: fieldRise }] : null}>{savedWorkLine}</View>
+            {field ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} onRise={setFieldRise} /> : null}
+        </View>
+    );
+    if (view === 'timeline') return framed(
+        <>
+            <View style={styles.timelineTabs}>{tabs}</View>
+            {pause.refused ? pause.line : null}
+            <View testID="session-work-wide-width" onLayout={onWidth} />
+            {width === 0 ? null : <SessionWorkTimeline fills endSpace={field ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
+                sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />}
+        </>,
+    );
+    const { onWheel, ...pageHandlers } = page.handlers;
+    return framed(page.provide(
+        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={field ? [styles.content, styles.clearsField] : styles.content} {...pageHandlers}
+            {...(onWheel ? { onWheel } as object : {})}>
+            {tabs}
+            {pause.refused ? pause.line : null}
+            <View testID="session-work-wide-width" onLayout={onWidth} />
+            {width === 0 && view !== 'map' ? null : view === 'board' ? <>
+                <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} paused={pause.paused} onOpenItem={openItem} />
+                <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
+            </>
+                : view === 'flow' ? <SessionWorkFlow projection={projection} onOpenItem={openItem} />
+                : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts agentsOnly={show === 'agents'} testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                : null}
+        </ScrollView>,
+    ));
 });

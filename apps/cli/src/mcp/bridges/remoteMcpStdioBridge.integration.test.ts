@@ -203,7 +203,11 @@ describe('remoteMcpStdioBridge', () => {
   ] as const)('keeps declared request-auth credentials off a cross-origin %s %i redirect (%s)', async (transport, status, source) => {
     const tls = await createEphemeralTlsServerFixture();
     const forwarded: Array<{ privateCredential: boolean; authorization: boolean; publicHeader: boolean }> = [];
-    const other = createServer((request, response) => {
+    // A different TLS origin exercises header stripping through a permitted redirect.
+    const other = createSecureServer({
+      key: await readFile(tls.privateKeyPath),
+      cert: await readFile(tls.leafCertificatePath),
+    }, (request, response) => {
       if (respondToLocalInventoryProbe(request, response)) return;
       forwarded.push({ privateCredential: request.headers['x-mcp-declared-credential'] !== undefined,
         authorization: request.headers.authorization !== undefined,
@@ -218,7 +222,7 @@ describe('remoteMcpStdioBridge', () => {
     const remote = await startTestMcpHttpServer((request, response) => {
       initialCredentialReceived ||= request.headers['x-mcp-declared-credential'] === 'fixture-mcp-credential';
       request.resume();
-      response.writeHead(status, { Location: `http://127.0.0.1:${otherAddress.port}/target` }).end();
+      response.writeHead(status, { Location: `https://127.0.0.1:${otherAddress.port}/target` }).end();
       return false;
     }, tls);
     const root = await mkdtemp(join(tmpdir(), 'happier-mcp-auth-redirect-'));
@@ -239,6 +243,7 @@ describe('remoteMcpStdioBridge', () => {
       // Streamable HTTP's 307/308 POST body is refused by the shared policy.
       // SSE GETs and HTTP's body-dropping 302 must actually reach the other origin.
       if (transport === 'sse' || status === 302) expect(forwarded.length).toBeGreaterThan(0);
+      else expect(forwarded).toHaveLength(0);
       expect(forwarded.some(request => request.privateCredential)).toBe(false);
       expect(forwarded.every(request => !request.authorization && request.publicHeader)).toBe(true);
     } finally {

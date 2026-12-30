@@ -34,6 +34,16 @@ describe('resolveVerifiedLocalBrowserRecordingCaptureMachineId', () => {
         })).toBe('machine-local');
     });
 
+    it('verifies a Home behind a path with an older origin-only daemon key', () => {
+        const daemonServerUrl = 'https://relay.example.test/a';
+        const input = {
+            ...verifiedInput,
+            daemonStatus: { ...verifiedInput.daemonStatus, daemonServerUrl },
+        };
+        expect(resolveVerifiedLocalBrowserRecordingCaptureMachineId({ ...input, activeRelayUrl: daemonServerUrl })).toBe('machine-local');
+        expect(resolveVerifiedLocalBrowserRecordingCaptureMachineId(input)).toBeNull();
+    });
+
     it('fails closed when daemon ownership does not match the active UI context', () => {
         expect(resolveVerifiedLocalBrowserRecordingCaptureMachineId({
             ...verifiedInput,

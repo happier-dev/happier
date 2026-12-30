@@ -9,6 +9,7 @@ import {
   reviewCommentTransitionTargetsV1,
   reviewCommentTransitionAllowedV1,
 } from './mutation.js';
+import { readReviewCommentSuggestionReasonV1 } from './v1.js';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredReviewCommentV1 } from './content.js';
 import { buildReviewTriageTransitionRequestV1 } from './triageTransition.js';
 import { readReviewFindingDecisionV1 } from '../reviewTriageStatus.js';
@@ -165,14 +166,16 @@ describe('canonical Review Comment structural mutations', () => {
 
     const verifier = { kind: 'workflow' as const, runId: 'workflow-1', executionRunId: 'verify-run-2' };
     const reason = 'The condition is ruled out by the caller.';
+    const suggestionReason = { kind: 'duplicate', commentId: 'earlier-comment' } as const;
     const dispositionKey = 'workflow:workflow-1:executionRun:verify-run-2';
     const verdictInput = { ...scope, commentId: original.comment.id, expectedServerRevision: 1,
-      disposition: 'suggest_ignore', reason, clientMutationId: 'verifier-suggestion' };
+      disposition: 'suggest_ignore', reason, suggestionReason, clientMutationId: 'verifier-suggestion' };
     const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.setDisposition', verdictInput);
     const prepared = deriveReviewCommentStructuralMutationV1({
       mutation, accountId: 'account-1', actor: verifier, current: [created.structural], runtime,
     }).records[0]!;
     expect(JSON.stringify({ mutation, prepared })).not.toContain(reason);
+    expect(JSON.stringify({ mutation, prepared })).not.toContain(suggestionReason.commentId);
     const sensitive = applyReviewCommentPreparedSensitiveMutationV1({
       mutation, input: verdictInput, prepared, previous: original.comment,
     });
@@ -186,6 +189,7 @@ describe('canonical Review Comment structural mutations', () => {
       dispositionNotes: { [dispositionKey]: { reason, by: verifier, at: runtime.now() } },
     } });
     if (reopened.status !== 'available') throw new Error('Review finding with suggestion could not be reopened');
+    expect(readReviewCommentSuggestionReasonV1(reopened.comment, dispositionKey)).toEqual(suggestionReason);
     expect(readReviewFindingDecisionV1(reopened.comment.reviewTriageStatus, reopened.comment.state)).toBe('undecided');
     const redactInput = { ...scope, commentId: reopened.comment.id, expectedServerRevision: 2, clientMutationId: 'redact-verdict' };
     const redact = projectReviewCommentStructuralMutationV1('reviews.comments.redact', redactInput);
@@ -200,6 +204,7 @@ describe('canonical Review Comment structural mutations', () => {
     } });
     expect(reopenedRedacted).toMatchObject({ status: 'available', comment: { flags: { redacted: true }, dispositions: {} } });
     expect(JSON.stringify(reopenedRedacted)).not.toContain(reason);
+    expect(JSON.stringify(reopenedRedacted)).not.toContain(suggestionReason.commentId);
   });
 
   it('requires evidence or reason for delegated and pending-review state changes', () => {

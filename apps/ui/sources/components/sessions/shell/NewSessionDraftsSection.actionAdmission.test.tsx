@@ -119,3 +119,24 @@ it('discards through the waived delete Action without a separate local confirmat
         expect(confirm).not.toHaveBeenCalled();
     } finally { confirm.mockRestore(); standardCleanup(); await account.dispose(); }
 });
+
+it('keeps words typed after the press in a draft that is open elsewhere', async () => {
+    const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.draft.delete': ['ui'] } }),
+    }) });
+    const draftId = '00000000-0000-4000-8000-000000000095';
+    const address = { kind: 'newSession' as const, draftId };
+    writeNewSessionDraft({ scope: account.scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Old words' } });
+    try {
+        const screen = await renderScreen(<FocusReturnProvider><NewSessionDraftsSection /></FocusReturnProvider>);
+        let deleted = true;
+        await act(async () => {
+            const deletion = screen.findByType(NewSessionDraftsSectionView).props.onDelete(draftId, account.scope);
+            writeNewSessionDraft({ scope: account.scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Old words and new ones' } });
+            deleted = await deletion;
+        });
+        expect(deleted).toBe(false);
+        expect(getSessionDraftSnapshot(account.scope, address)?.document).toMatchObject({
+            composer: { text: { value: 'Old words and new ones' } } });
+    } finally { standardCleanup(); await account.dispose(); }
+});

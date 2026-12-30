@@ -113,10 +113,10 @@ export function useEntityDragPointer(runtime: EntityDragDropRuntime = realmRunti
 
 /** Only an open chooser observes destination semantics; pointer frames do not rerender its host. */
 export function useEntityDragDestinations(runtime: EntityDragDropRuntime, sourceId: string, enabled: boolean, query?: EntityDropDestinationQuery) {
-    const [destinations, setDestinations] = useState(EMPTY_DESTINATIONS);
+    const [destinations, setDestinations] = useState<readonly EntityDropDestination[] | undefined>();
     useLayoutEffect(() => {
         if (!enabled) {
-            setDestinations(EMPTY_DESTINATIONS);
+            setDestinations(undefined);
             return;
         }
         const update = () => setDestinations(runtime.getDestinations(sourceId, query));
@@ -187,6 +187,7 @@ export function useEntityDragSource(runtime: EntityDragDropRuntime, source: Enti
         return runtime.registerSource({
             id: source.id, scope: source.scope,
             getItem: () => current.current.getItem(),
+            getEnclosingItem: () => current.current.getEnclosingItem?.() ?? null,
             describe: () => current.current.describe?.() ?? null,
             getBounds: () => current.current.getBounds?.() ?? null,
             isCurrent: () => current.current.id === source.id

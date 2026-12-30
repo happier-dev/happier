@@ -89,17 +89,18 @@ export function parseClaudeSubscriptionConnectedAccountQuotaLimits(
     value: unknown,
 ): Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>['limits'] {
     return parseClaudeSubscriptionUsageMeters(value).map((meter) => {
-        const used = meter.used ?? meter.utilizationPct;
-        const remaining = meter.limit !== null && used !== null
-            ? Math.max(0, meter.limit - used)
-            : meter.utilizationPct !== null ? Math.max(0, 100 - meter.utilizationPct) : null;
+        const used = meter.used;
+        const remaining = meter.remaining ?? (meter.limit !== null && used !== null
+            ? Math.max(0, meter.limit - used) : null);
+        const remainingPct = meter.remainingPct ?? (meter.utilizationPct !== null
+            ? Math.max(0, 100 - meter.utilizationPct) : null);
         return {
             id: meter.meterId,
             providerLimitId: meter.providerLimitId,
             label: meter.label,
             limit: meter.limit,
             unit: meter.unit,
-            remainingPct: meter.remainingPct,
+            remainingPct,
             utilizationPct: meter.utilizationPct,
             status: meter.status,
             isExhausted: meter.isExhausted,
@@ -246,6 +247,8 @@ const USAGE_WINDOW_ID_KEYS = [
     'rateLimitType',
     'type',
 ] as const;
+
+const USAGE_WINDOW_PROVIDER_LIMIT_ID_KEYS = ['provider_limit_id', 'providerLimitId', 'limit_id', 'limitId', 'id'] as const;
 
 const USAGE_WINDOW_WINDOW_KEYS = [
     'group',
@@ -452,6 +455,11 @@ function readPctProperty(record: Record<string, unknown>, keys: readonly string[
     return null;
 }
 
+function resolveUtilizationFromUsedAndLimit(used: number | null, limit: number | null): number | null {
+    if (used === null || limit === null || limit <= 0) return null;
+    return Math.max(0, Math.min(100, (used / limit) * 100));
+}
+
 function resolveUsageWindowUtilizationPct(window: Record<string, unknown> | null): number | null {
     if (!window) return null;
     const utilizationPct = readPctProperty(window, USAGE_WINDOW_UTILIZATION_KEYS);
@@ -460,10 +468,7 @@ function resolveUsageWindowUtilizationPct(window: Record<string, unknown> | null
     if (remainingPct !== null) return Math.max(0, Math.min(100, 100 - remainingPct));
     const used = readFiniteNumberProperty(window, USAGE_WINDOW_USED_KEYS);
     const limit = readFiniteNumberProperty(window, USAGE_WINDOW_LIMIT_KEYS);
-    if (used !== null && limit !== null && limit > 0) {
-        return Math.max(0, Math.min(100, (used / limit) * 100));
-    }
-    return null;
+    return resolveUtilizationFromUsedAndLimit(used, limit);
 }
 
 function resolveUsageWindowResetAtMs(window: Record<string, unknown> | null): number | null {
@@ -514,6 +519,10 @@ function deriveUsageWindowMeterId(
         normalizeUsageWindowSegment(readNonEmptyStringProperty(record, USAGE_WINDOW_WINDOW_KEYS)),
     );
     const modelSegment = normalizeUsageWindowSegment(readScopedUsageWindowModel(record));
+    if (windowSegment === 'seven_day' && record.kind === 'weekly_all' && record.scope == null && !modelSegment) {
+        const providerLimitId = readNonEmptyStringProperty(record, USAGE_WINDOW_PROVIDER_LIMIT_ID_KEYS);
+        if (!providerLimitId || providerLimitId === 'seven_day') return 'seven_day';
+    }
     const explicitSegment = canonicalizeUsageWindowMeterId(
         normalizeUsageWindowSegment(readNonEmptyStringProperty(record, USAGE_WINDOW_ID_KEYS))
             ?? normalizeUsageWindowSegment(fallbackKey),
@@ -563,7 +572,7 @@ function buildUsageWindowMeter(
     return {
         meterId,
         label: resolveConnectedServiceQuotaMeterLabel(meterId),
-        providerLimitId: window ? readNonEmptyStringProperty(window, ['provider_limit_id', 'providerLimitId', 'limit_id', 'limitId', 'id']) ?? meterId : meterId,
+        providerLimitId: window ? readNonEmptyStringProperty(window, USAGE_WINDOW_PROVIDER_LIMIT_ID_KEYS) ?? meterId : meterId,
         ...(meterId === 'seven_day' || meterId.startsWith('seven_day_')
             ? { windowDurationMs: 7 * 24 * 60 * 60 * 1000 }
             : meterId === 'five_hour' || meterId.startsWith('five_hour_')
@@ -652,18 +661,16 @@ export function parseClaudeSubscriptionUsageMeters(
             .map(({ meterId, window }) => buildUsageWindowMeter(meterId, window));
     const extra = isRecord(data.extra_usage) ? data.extra_usage : null;
     if (extra?.is_enabled) {
-        const utilizationPct = normalizePct(extra.utilization);
+        const used = typeof extra.used_credits === 'number' ? readFiniteNumber(extra.used_credits) : null;
+        const limit = typeof extra.monthly_limit === 'number' ? readFiniteNumber(extra.monthly_limit) : null;
+        const utilizationPct = normalizePct(extra.utilization) ?? resolveUtilizationFromUsedAndLimit(used, limit);
         meters.push({
             meterId: 'extra_usage',
             label: 'Extra usage',
             providerLimitId: 'extra_usage',
             modelId: null,
-            used: typeof extra.used_credits === 'number' && Number.isFinite(extra.used_credits)
-                ? extra.used_credits
-                : null,
-            limit: typeof extra.monthly_limit === 'number' && Number.isFinite(extra.monthly_limit)
-                ? extra.monthly_limit
-                : null,
+            used,
+            limit,
             unit: 'credits',
             utilizationPct,
             resetsAt: null,
@@ -796,10 +803,11 @@ export function createClaudeSubscriptionQuotaFetcher(params?: Readonly<{
                     quotaFetchErrorCode: 'auth_failure', recoveryCreditConsumeOutcomeUnknown: false,
                 });
             }
-            return client.consume({ ...request, accessToken: record.oauth.accessToken, now, signal,
+            const result = await client.consume({ ...request, accessToken: record.oauth.accessToken, now, signal,
                 expectedProviderAccountId: record.oauth.providerAccountId,
                 expectedProviderOrganizationId: readClaudeOauthCredentialOrganizationId(record.oauth.raw),
             });
+            return result.status;
         },
         loadQuota: async ({ record, now, signal }) => {
             if (record.kind !== 'oauth') return null;
@@ -973,7 +981,10 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
         readUsage: (input: Input) => get(evaluatedUsageUrl.toString(), input, true),
         readResets,
         readProfileContext,
-        async consume(input: Input & Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[]; expectedProviderAccountId?: string | null; expectedProviderOrganizationId?: string | null }>): Promise<ClaudeResetConsumeStatus> {
+        async consume(input: Input & Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[]; expectedProviderAccountId?: string | null; expectedProviderOrganizationId?: string | null }>): Promise<Readonly<{
+            status: ClaudeResetConsumeStatus;
+            clearedProviderLimitIds?: readonly string[];
+        }>> {
             let selected: ConnectedServiceQuotaRecoveryCreditV1 | undefined;
             let organizationId: string;
             let limitResetAtMs: number | null | undefined;
@@ -981,7 +992,7 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
                 const { inventory, limitResetAtMsByCreditId } = await readResets(input);
                 selected = inventory?.recoveryCredits.credits.find(credit => credit.status === 'available'
                     && (!input.providerCreditId || credit.id === input.providerCreditId));
-                if (!selected?.id) return 'not_available';
+                if (!selected?.id) return { status: 'not_available' };
                 limitResetAtMs = limitResetAtMsByCreditId?.[selected.id];
                 const profile = await readProfileContext(input);
                 organizationId = profile.status === 'accepted' ? profile.metadata.organizationUuid ?? '' : '';
@@ -1026,10 +1037,14 @@ export function createClaudeSubscriptionHttpClient(params: Readonly<{
             try { result = await response.json(); } catch { result = null; }
             if (isRecord(result) && (result.reason === undefined || result.reason === null || typeof result.reason === 'string')
                 && (result.cleared === undefined || (Array.isArray(result.cleared) && result.cleared.every(id => typeof id === 'string')))) {
-                if (result.result === 'reset') return 'consumed';
-                if (result.result === 'already_used') return 'already_consumed';
-                if (result.result === 'not_limited') return 'nothing_to_reset';
-                if (['ineligible', 'unavailable', 'cooldown'].includes(String(result.result))) return 'not_available';
+                if (result.result === 'reset') {
+                    const clearedProviderLimitIds = Array.isArray(result.cleared)
+                        ? [...new Set<string>(result.cleared)].sort() : [];
+                    return clearedProviderLimitIds.length > 0 ? { status: 'consumed', clearedProviderLimitIds } : { status: 'consumed' };
+                }
+                if (result.result === 'already_used') return { status: 'already_consumed' };
+                if (result.result === 'not_limited') return { status: 'nothing_to_reset' };
+                if (['ineligible', 'unavailable', 'cooldown'].includes(String(result.result))) return { status: 'not_available' };
             }
             throw new ConnectedServiceQuotaFetchError('Claude reset returned an unknown outcome.', {
                 quotaFetchErrorCode: 'malformed', recoveryCreditConsumeOutcomeUnknown: true,

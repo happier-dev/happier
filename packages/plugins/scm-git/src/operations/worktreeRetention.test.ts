@@ -225,6 +225,36 @@ describe('worktree retention through the Git backend', () => {
             });
         } finally { release(); await mutation; }
     }, 30_000);
+    it('reports hidden edits among Storage losses and changes the reviewed fingerprint', async () => {
+        const f = await fixture();
+        const registry = createScmBackendRegistry([f.backend]);
+        git(f.root, 'update-index', '--assume-unchanged', 'file');
+        git(f.path, 'update-index', '--skip-worktree', 'file');
+        await runWithRealGitScmRuntime(async () => {
+            const readCheckouts = () => readStorageWorktrees({ cwds: [f.root], registry });
+            const before = await readCheckouts();
+            expect(before.find(worktree => worktree.path === f.path)?.facts?.changeCount).toBe(0);
+            await writeFile(join(f.root, 'file'), 'hidden main edit');
+            await writeFile(join(f.path, 'file'), 'hidden linked edit');
+            expect(git(f.root, 'status', '--porcelain')).toBe('');
+            expect(git(f.path, 'status', '--porcelain')).toBe('');
+            const after = await readCheckouts();
+            for (const path of [f.root, f.path]) {
+                const earlier = before.find(worktree => worktree.path === path);
+                const later = after.find(worktree => worktree.path === path);
+                expect(earlier?.fingerprint).toMatch(/^sha256:/u);
+                expect(later?.fingerprint).toMatch(/^sha256:/u);
+                expect(later?.fingerprint).not.toBe(earlier?.fingerprint);
+                expect(later?.facts?.changeCount).toBe(1);
+            }
+            expect(after.find(worktree => worktree.path === f.root)?.facts?.retention?.losses?.changes).toEqual(expect.arrayContaining([
+                { path: 'file', worktreePath: f.root, untracked: false },
+                { path: 'file', worktreePath: f.path, untracked: false },
+            ]));
+            expect(after.find(worktree => worktree.path === f.root)?.facts?.retention?.losses?.changes).toHaveLength(2);
+        });
+    });
+
     it('keeps a retired worktree registered across prune, restores its files and branch, then discards a locked payload', async () => {
         const f = await fixture();
         await runWithRealGitScmRuntime(async () => {
@@ -286,6 +316,48 @@ describe('worktree retention through the Git backend', () => {
             expect(git(f.root, 'show-ref', '--verify', 'refs/heads/feature')).toContain('refs/heads/feature');
         });
     });
+    it.each(['assume-unchanged', 'skip-worktree'])('requires accepting an edit hidden by %s before deleting a worktree', async flag => {
+        const f = await fixture();
+        git(f.path, 'update-index', `--${flag}`, 'file');
+        await writeFile(join(f.path, 'file'), 'hidden edit');
+        expect(git(f.path, 'status', '--porcelain')).toBe('');
+
+        const request = { worktreePath: f.path, confirmed: true, authorizationToken: 'remove-worktree' };
+        await runWithRealGitScmRuntime(async () => {
+            expect(await f.backend.worktreeRemove({ context: f.context, request }))
+                .toMatchObject({ success: false, errorCode: 'CONFLICTING_WORKTREE', uncommittedChangeCount: 1 });
+            expect(await readFile(join(f.path, 'file'), 'utf8')).toBe('hidden edit');
+            expect(await f.backend.worktreeRemove({ context: f.context, request: { ...request, discardUncommittedChanges: 1 } }))
+                .toMatchObject({ success: true });
+            await expect(lstat(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+    });
+
+    it.each(['assume-unchanged', 'skip-worktree'])('can review and accept a file replacing the parent of an absent %s path', async flag => {
+        const f = await fixture();
+        await mkdir(join(f.path, 'out'));
+        await writeFile(join(f.path, 'out', 'x'), 'tracked');
+        git(f.path, 'add', 'out/x');
+        git(f.path, 'commit', '-m', 'Track a nested file');
+        git(f.path, 'update-index', `--${flag}`, 'out/x');
+        await rm(join(f.path, 'out'), { recursive: true });
+        await writeFile(join(f.path, 'out'), 'untracked replacement');
+        await expect(lstat(join(f.path, 'out', 'x'))).rejects.toMatchObject({ code: 'ENOTDIR' });
+
+        const request = { worktreePath: f.path, confirmed: true, authorizationToken: 'remove-worktree' };
+        await runWithRealGitScmRuntime(async () => {
+            const values = await readStorageWorktrees({ cwds: [f.root], registry: createScmBackendRegistry([f.backend]) });
+            expect(values.find(worktree => worktree.path === f.path)).toMatchObject({
+                fingerprint: expect.stringMatching(/^sha256:/u), facts: { changeCount: 1 },
+            });
+            expect(await f.backend.worktreeRemove({ context: f.context, request }))
+                .toMatchObject({ success: false, errorCode: 'CONFLICTING_WORKTREE', uncommittedChangeCount: 1 });
+            expect(await f.backend.worktreeRemove({ context: f.context, request: { ...request, discardUncommittedChanges: 1 } }))
+                .toMatchObject({ success: true });
+            await expect(lstat(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+    });
+
     it('removes an empty locked worktree registration and preserves the branch', async () => {
         const f = await fixture();
         git(f.path, 'rm', '.gitignore', 'file'); git(f.path, 'commit', '-m', 'empty');

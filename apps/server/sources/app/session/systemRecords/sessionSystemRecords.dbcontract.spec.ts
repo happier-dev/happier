@@ -8,6 +8,7 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { artifactHtmlBundleFromBodyV1 } from "@happier-dev/protocol/artifacts/artifactHtmlV1";
 import { mutateSessionBoard } from "@/app/session/board/service";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
@@ -147,6 +148,86 @@ describe("SessionSystemRecord native CONTRACT database behavior", () => {
             await deleteAccountFixture(account.id);
             await deleteAccountFixture(collaborator.id);
             if (team) await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
+    it('keeps a sole verified Board content writer until a different editor or automation changes the content', async () => {
+        const { account, session } = await createAccountAndSession(`board-writer-${randomUUID()}`);
+        const first = await db.account.create({ data: { publicKey: `board-editor-${randomUUID()}`, encryptionMode: 'plain' } });
+        const second = await db.account.create({ data: { publicKey: `board-editor-${randomUUID()}`, encryptionMode: 'plain' } });
+        try {
+            for (const collaborator of [first, second]) {
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+                    createdByAccountId: account.id, accountId: collaborator.id, accessLevel: 'edit' } });
+            }
+            const person = readSessionAccessAuthenticationFromRequest({
+                authAuthority: 'present_user', authTokenKind: 'account', authTokenLegacy: false,
+            });
+            const agent = readSessionAccessAuthenticationFromRequest({
+                authAuthority: 'account_automation', authTokenKind: 'account', authTokenLegacy: false,
+            });
+            const layout = (width: 'medium' | 'wide') => ({ t: 'plain', v: {
+                v: 1, tabs: [{ id: 'main', title: 'Main', items: [{ itemId: 'visual', width }] }],
+            } });
+            const write = (actorUserId: string, expectedItemRevision: string | null, title: string,
+                options: Readonly<{ authority?: typeof person; placement?: boolean }> = {}) => mutateSessionBoard({
+                actorUserId, sessionId: session.id, authentication: options.authority ?? person,
+                mutation: { operation: 'upsert_item', itemId: 'visual', expectedItemRevision, itemContent: {
+                    t: 'plain', v: { v: 1, title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+                        source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: title } } } },
+                }, ...(options.placement ? { placement: { expectedLayoutRevision: null, layoutContent: layout('medium') } } : {}) },
+            });
+            const item = () => db.sessionSystemRecord.findFirstOrThrow({ where: { sessionId: session.id, kind: 'item.v1' } });
+
+            const created = await write(first.id, null, 'First editor', { placement: true });
+            if (!created.ok || created.result.operation !== 'upsert_item') throw new Error('Expected collaborator content write');
+            expect(await item()).toMatchObject({ accountId: account.id, contentWriterAccountId: first.id });
+            const firstWrite = await write(first.id, created.result.itemRevision, 'First editor’s revision');
+            if (!firstWrite.ok || firstWrite.result.operation !== 'upsert_item') throw new Error('Expected first collaborator content write');
+            expect(await item()).toMatchObject({ accountId: account.id, contentWriterAccountId: first.id });
+            await expect(mutateSessionBoard({ actorUserId: second.id, sessionId: session.id, authentication: person,
+                mutation: { operation: 'update_layout', expectedLayoutRevision: created.result.layoutRevision, layoutContent: layout('wide'),
+                    itemPlacementParticipant: { itemId: 'visual', expectedItemRevision: firstWrite.result.itemRevision } } }))
+                .resolves.toMatchObject({ ok: true, result: { outcome: 'updated' } });
+            expect(await item()).toMatchObject({ contentWriterAccountId: first.id });
+
+            await expect(write(second.id, created.result.itemRevision, 'First editor’s revision'))
+                .resolves.toMatchObject({ ok: true, result: { outcome: 'unchanged', itemRevision: firstWrite.result.itemRevision } });
+            expect(await item()).toMatchObject({ contentWriterAccountId: first.id });
+            const secondWrite = await write(second.id, firstWrite.result.itemRevision, 'Second editor');
+            if (!secondWrite.ok || secondWrite.result.operation !== 'upsert_item') throw new Error('Expected second collaborator content write');
+            expect(await item()).toMatchObject({ accountId: account.id, contentWriterAccountId: null });
+            await expect(mutateSessionBoard({ actorUserId: second.id, sessionId: session.id, authentication: person,
+                mutation: { operation: 'upsert_item', itemId: 'visual', expectedItemRevision: secondWrite.result.itemRevision,
+                    contentWriterAccountId: first.id, itemContent: { t: 'plain', v: { v: 1, title: 'Forged writer',
+                        frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+                        source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Forged' } } } },
+                    } } }))
+                .resolves.toMatchObject({ ok: false, result: { error: 'session_board_invalid' } });
+            expect(await item()).toMatchObject({ contentWriterAccountId: null });
+
+            const secondEdit = await write(second.id, secondWrite.result.itemRevision, 'Second editor again');
+            if (!secondEdit.ok || secondEdit.result.operation !== 'upsert_item') throw new Error('Expected second collaboration edit');
+            expect(await item()).toMatchObject({ contentWriterAccountId: null });
+
+            const writeAnotherItem = (expectedItemRevision: string | null, authentication: typeof person, title: string) => mutateSessionBoard({
+                actorUserId: account.id, sessionId: session.id, authentication,
+                mutation: { operation: 'upsert_item', itemId: 'owner-visual', expectedItemRevision, itemContent: {
+                    t: 'plain', v: { v: 1, title, frame: 'card', destination: 'transcript', height: { mode: 'auto', fallback: 'regular' },
+                        source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: title } } } },
+                } },
+            });
+            const ownerItem = () => db.sessionSystemRecord.findFirstOrThrow({ where: { sessionId: session.id, localId: 'owner-visual' } });
+            const ownerWrite = await writeAnotherItem(null, person, 'Owner content');
+            if (!ownerWrite.ok || ownerWrite.result.operation !== 'upsert_item') throw new Error('Expected owner content write');
+            expect(await ownerItem()).toMatchObject({ contentWriterAccountId: account.id });
+            await expect(writeAnotherItem(ownerWrite.result.itemRevision, agent, 'Agent edit'))
+                .resolves.toMatchObject({ ok: true, result: { outcome: 'updated' } });
+            expect(await ownerItem()).toMatchObject({ contentWriterAccountId: null });
+        } finally {
+            await deleteAccountFixture(account.id);
+            await deleteAccountFixture(first.id);
+            await deleteAccountFixture(second.id);
         }
     });
 

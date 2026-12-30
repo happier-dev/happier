@@ -31,7 +31,7 @@ import { selectBrowserToolbarModel } from '@/sync/domains/browser/shell';
  * on:
  *   - loadingState transitions on a URL-bearing open (B-2 cause-1: client-rendered → `loading`,
  *     daemon-authoritative → already-`ready`),
- *   - onLoadEnd → `ready` / onError → `failed` (B-2 cause-2: the engine lifecycle reaches the
+ *   - loadFinished → `ready` / loadFailed → `failed` (B-2 cause-2: the engine lifecycle reaches the
  *     reducer via {@link browserViewLifecycleEvent}),
  *   - in-place-nav dispatches to the engine (client-local) vs the daemon, and
  *   - the address bar is enabled-with-no-view through the in-place seam (B-1).
@@ -238,7 +238,7 @@ describe('engine × capability × navigation closure', () => {
         });
 
         if (contract.clientRendered) {
-            it(`B-2 cause-2: onLoadEnd→ready and onError→failed reach the reducer for ${engineKind}`, () => {
+            it(`B-2 cause-2: loadFinished→ready and loadFailed→failed reach the reducer for ${engineKind}`, () => {
                 const { state, target } = openView(engineKind, contract);
                 expect(state.viewsById.view_1?.loadingState).toBe('loading');
 

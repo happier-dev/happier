@@ -1,5 +1,5 @@
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
+import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1, type AttentionDeliveryPolicyV1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { DeviceRemoteAlertPolicyV1Schema, readAccountRemoteAlertSettings, type DeviceRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
 import {
@@ -8,6 +8,7 @@ import {
 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { localSettingsParse, type LocalSettings } from '@/sync/domains/settings/localSettings';
 
+import { resolveEffectiveAttentionDeliveryPolicy } from './resolveActivityAttentionDeliveryPlan';
 import { resolveDeviceQuietHoursOverride } from './resolveQuietHoursState';
 
 /**
@@ -52,7 +53,7 @@ function previewCeiling(overrides: AttentionDeviceOverridesV1): DeviceRemoteAler
 }
 
 type DeviceRemoteAlertPreferences = Pick<DeviceRemoteAlertPolicyV1,
-    'enabled' | 'quietHoursOverride' | 'foregroundBehavior' | 'previewCeiling'> & { soundVolume: number | null };
+    'enabled' | 'quietHoursOverride' | 'foregroundBehavior' | 'previewCeiling'> & { soundVolume: number | null; badgeOptOut: boolean };
 
 /** The device preferences that can change remote policy or its prepared native preview. */
 export function readDeviceRemoteAlertPreferences(
@@ -66,7 +67,15 @@ export function readDeviceRemoteAlertPreferences(
         foregroundBehavior: inherits ? 'account' : overrides.foregroundBehavior,
         previewCeiling: previewCeiling(overrides),
         soundVolume: inherits ? null : overrides.sounds.volume,
+        badgeOptOut: !inherits && !(overrides.badge.enabled && overrides.badge.includeUnread
+            && overrides.badge.includePendingPermissionRequests && overrides.badge.includePendingUserActionRequests),
     };
+}
+
+/** The Home counts unread work, permission requests and questions, so its count fits only a badge that shows all three. */
+function showsWholeHomeBadgeCount({ channels: { badge }, events }: AttentionDeliveryPolicyV1): boolean {
+    return badge.enabled !== false && (['ready', 'permission_request', 'user_action_request'] as const)
+        .every(event => events[event]?.enabled !== false && badge.events[event]?.enabled !== false);
 }
 
 /**
@@ -75,9 +84,8 @@ export function readDeviceRemoteAlertPreferences(
  *
  * It is not a second Account policy: it carries only the quiet-hours,
  * foreground, preview-ceiling and volume semantics the existing device-override
- * owner already expresses, plus the explicit per-device opt-in. Local-only
- * controls (`localNotifications.*`, `sounds.enabled`, badges, widgets, Live
- * Activities, desktop overlay) stay local and never become remote switches.
+ * owner already expresses, plus the device opt-in and permission to include a
+ * single-Home badge count. The other local delivery controls stay on this device.
  *
  * While the Account has not opted into limited policy disclosure, a device that
  * is switched off publishes that alone: a Home tells about its own checks unasked.
@@ -90,17 +98,23 @@ export function deriveDeviceRemoteAlertPolicyV1(params: Readonly<{
     accountSettings: Partial<AccountSettings> | Readonly<Record<string, unknown>> | null | undefined;
     localSettings: Partial<LocalSettings> | Readonly<Record<string, unknown>> | null | undefined;
     nativeSupport: DeviceRemoteAlertNativeSupport | null;
+    countsOnlyThisHome?: boolean;
 }>): DeviceRemoteAlertPolicyV1 | null {
     if (!params.nativeSupport) return null;
     const account = readAccountRemoteAlertSettings(params.accountSettings);
     const shared = account.sessionRemoteAlertsEnabled === true || account.machineOfflineAlertsV1.machineIds.length > 0;
-    const chosen = readDeviceRemoteAlertPreferences(localSettingsParse(params.localSettings ?? {}));
+    const localSettings = localSettingsParse(params.localSettings ?? {});
+    const { badgeOptOut: _badgeOptOut, ...chosen } = readDeviceRemoteAlertPreferences(localSettings);
     if (!shared && chosen.enabled) return null;
-    const device: DeviceRemoteAlertPreferences = shared ? chosen : { enabled: false, quietHoursOverride: { mode: 'account' },
+    const device = shared ? chosen : { enabled: false, quietHoursOverride: { mode: 'account' },
         foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: DEFAULT_ATTENTION_DELIVERY_POLICY_V1.sounds.volume };
+    const badgeEnabled = device.enabled && account.sessionRemoteAlertsEnabled === true
+        && params.countsOnlyThisHome === true
+        && showsWholeHomeBadgeCount(resolveEffectiveAttentionDeliveryPolicy({ accountSettings: account, localSettings }));
 
     const parsed = DeviceRemoteAlertPolicyV1Schema.safeParse({
         ...device,
+        ...(badgeEnabled ? { badgeEnabled: true } : {}),
         v: 1,
         nativeConsumer: resolveDeviceRemoteAlertNativeConsumer(params.nativeSupport),
         soundVolume: device.soundVolume ?? account.attentionDeliveryPolicyV1.sounds.volume,
@@ -115,6 +129,7 @@ export function areDeviceRemoteAlertPoliciesEqual(
 ): boolean {
     if (left === null || right === null) return left === right;
     if (left.enabled !== right.enabled) return false;
+    if ((left.badgeEnabled === true) !== (right.badgeEnabled === true)) return false;
     if (left.nativeConsumer !== right.nativeConsumer) return false;
     if (left.foregroundBehavior !== right.foregroundBehavior) return false;
     if (left.previewCeiling !== right.previewCeiling) return false;

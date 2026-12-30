@@ -5,19 +5,20 @@ import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v
 import { configuration } from '@/configuration';
 import { openBrowser } from '@/ui/openBrowser';
 import type { CliActionDepsParams } from './types';
-import { LocalServiceInventoryCountResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema, LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySessionProgramsResultV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
 import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceDomainActionRpcBinding, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
+import { LocalServiceInventorySessionProgramsInputV1Schema, parseLocalServiceDomainActionRpcRequest, resolveLocalServiceDomainActionRpcBinding, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, LocalServicePublicPreviewSnapshotV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
@@ -32,7 +33,7 @@ export type CliLocalServiceHost = Readonly<{
 function destinationUrl(target: BrowserViewTargetV1 | undefined, serverId: string): string | null {
   if (target?.kind === 'externalUrl') return target.url;
   return target?.kind === 'localServicePreview' ? buildLocalServiceDeclarationPreviewLandingUrlV1(configuration.webappUrl,
-    { serverId, machineId: target.machineId, targetId: target.targetId }) : null;
+    { serverId, machineId: target.machineId, targetId: target.targetId, sessionId: target.sessionId }) : null;
 }
 
 export function createCliLocalServiceActionDeps(
@@ -85,7 +86,9 @@ export function createCliLocalServiceActionDeps(
       const start = isStart ? args.input as DaemonLocalServiceLauncherStartRequestV1 : undefined;
       const admittedInput = isStart ? undefined : spec.inputSchema.safeParse(args.input);
       if (admittedInput && !admittedInput.success) return executionRunActionFailure('invalid_parameters');
-      const parsed = start ? { success: true as const, data: start }
+      const sessionPrograms = args.actionId === 'localServices.inventory.list'
+        ? LocalServiceInventorySessionProgramsInputV1Schema.safeParse(admittedInput?.data) : undefined;
+      const parsed = sessionPrograms?.success ? sessionPrograms : start ? { success: true as const, data: start }
         : domainRpc ? parseLocalServiceDomainActionRpcRequest(args.actionId, admittedInput?.data)
         : LocalServiceActionRequestV1Schema.safeParse(admittedInput?.data);
       if (!parsed?.success) return executionRunActionFailure('invalid_parameters');
@@ -93,14 +96,16 @@ export function createCliLocalServiceActionDeps(
       const machineId = 'target' in request ? request.target.machineId : request.machineId;
       const denied = await projectHomeAdmission(start?.workspace?.serverId, args.context);
       if (denied) return denied;
-      const method = spec.bindings?.rpcMethod;
+      const method = sessionPrograms?.success ? RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH : spec.bindings?.rpcMethod;
       if (!method) return executionRunActionFailure('runtime_action_disabled');
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) {
         return executionRunActionFailure('not_authenticated');
       }
       args.context.signal?.throwIfAborted();
       const response = await withProjectHome(() => callMachineAction({ machineId, serverId: projectHomeId,
-        method, request: domainRpc ? request : createTargetedActionRpcRequestV1(request, { kind: 'machine', machineId },
+        method, request: sessionPrograms?.success
+          ? { machineId, sessionProgramSummary: { sessionId: sessionPrograms.data.sessionId, includePrograms: true } }
+          : domainRpc ? request : createTargetedActionRpcRequestV1(request, { kind: 'machine', machineId },
           { defaultSessionId: args.context.defaultSessionId }),
         authority: args.context.authority, authorization: args.context.rpcSessionAuthorization,
         context: args.context, effectActionId: args.actionId, exactMachine: true, timeoutMs: null,
@@ -108,6 +113,12 @@ export function createCliLocalServiceActionDeps(
       }));
       const failure = ActionExecuteFailureSchema.safeParse(response);
       if (failure.success) return failure.data;
+      if (sessionPrograms?.success) {
+        const observed = DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(response);
+        if (!observed.changed) return executionRunActionFailure('request_cancelled');
+        const result = LocalServiceInventorySessionProgramsResultV1Schema.safeParse({ summary: observed.summary });
+        return result.success ? result.data : executionRunActionFailure(RPC_ERROR_CODES.UPDATE_REQUIRED);
+      }
       const countProjection = args.actionId === 'localServices.inventory.list' && 'projection' in request && request.projection === 'count';
       const result = countProjection ? LocalServiceInventoryCountResponseV1Schema.parse(response) : domainRpc && 'snapshotResponseSchema' in domainRpc
         ? domainRpc.snapshotResponseSchema.parse(response).snapshot : response;

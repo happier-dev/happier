@@ -50,6 +50,7 @@ export type PersistSessionMediaInput = Readonly<{
   role: 'input' | 'output';
   category: 'attachment' | 'generated' | 'tool-artifact';
   source: SessionMediaIngestionSource;
+  mediaId?: string;
   origin: SessionMediaOrigin;
   suggestedName?: string;
   createdAtMs?: number;
@@ -241,8 +242,6 @@ export async function persistSessionMedia(params: Readonly<{
       return failure('unauthorized_media_path', uploadTarget.error);
     }
 
-    await params.onIntendedWorkspacePath?.(candidateMediaPath);
-
     const existingStat = await currentWorkspaceSource().stat(uploadTarget.target.destPath).catch(() => null);
     if (existingStat) {
       if (existingStat.isFile() && existingStat.size === sizeBytes) {
@@ -272,6 +271,7 @@ export async function persistSessionMedia(params: Readonly<{
       return failure(budgetFailure.code, budgetFailure.error);
     }
 
+    await params.onIntendedWorkspacePath?.(candidateMediaPath);
     const writeResult = await writePreparedSourceAtomically({
       source: prepared,
       destinationPath: uploadTarget.target.destPath,
@@ -320,7 +320,7 @@ export async function persistSessionMedia(params: Readonly<{
     success: true,
     created,
     item: {
-      id: sha256.slice(0, 16),
+      id: params.input.mediaId ?? sha256.slice(0, 16),
       role: params.input.role,
       category: params.input.category,
       mediaKind,

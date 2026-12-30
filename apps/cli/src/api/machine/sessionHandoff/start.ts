@@ -1,9 +1,11 @@
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
+import { WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { logger } from '@/ui/logger';
 import { isActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveSessionHandoffLocalDirectory } from '../../../session/handoff/paths/sessionHandoffPathNormalization';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionHandoffMetadataV2, SessionHandoffStartRequest, SessionHandoffStatus, TransferEndpointCandidate } from '@happier-dev/protocol';
 import { SessionHandoffStartRequestSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
@@ -117,8 +119,7 @@ export type RegisterSessionHandoffStartRpcHandlerInput = Readonly<{
 }>;
 
 function resolveSessionHandoffTargetPathFromMetadata(metadata: Record<string, unknown>): string | null {
-  const targetPath = typeof metadata.path === 'string' ? metadata.path.trim() : '';
-  return targetPath.length > 0 ? targetPath : null;
+  return readWorkspacePathSpellingV1(metadata.path);
 }
 
 function serializeSessionHandoffSemanticRequest(request: SessionHandoffStartRequest): string {
@@ -357,7 +358,8 @@ export function createSessionHandoffStartActionHandler(
         ...('nativeErrorCode' in failureCause ? { nativeErrorCode: failureCause.nativeErrorCode } : {}),
         ...(context?.transportRequestId ? { requestId: context.transportRequestId } : {}),
       });
-      const errorCode = error !== null && typeof error === 'object' && 'code' in error
+      const errorCode = error instanceof WorkspaceTransferUnsupportedPathError ? error.code
+        : error !== null && typeof error === 'object' && 'code' in error
         && error.code === 'SESSION_DIRECTORY_MISSING' ? error.code : 'source_export_failed';
       const failure = isActionExecuteFailure(error) && error.errorCode === VENDOR_HANDOFF_UNSUPPORTED
         ? { ...error }

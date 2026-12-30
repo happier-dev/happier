@@ -1,15 +1,13 @@
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
-    WORKFLOW_ACTION_IDS_V1,
     parseWorkflowRunStartActionResultReferenceV1,
-    type WorkflowActionIdV1,
     type WorkflowRunActionResultReferenceV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
 
-import type { ToolCall } from "@happier-dev/session-core/messages";
+import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import {
-    createHappierActionToolNameIndex,
-    readHappierActionId,
+    readHappierActionCallId,
     readHappierActionToolResultCandidates,
 } from './happierActionToolResult';
 
@@ -21,10 +19,9 @@ import {
  * recorded tool result *is* the canonical `workflow.run.start` acknowledgement
  * of one exact admitted Run.
  *
- * It reads nothing heuristically. The tool name is matched against the
- * canonical `bindings.mcpToolName` the Action spec owner declares, and the
- * result is validated by the Protocol's own start-result reference parser,
- * which accepts the bare start result and the executor envelope and yields the
+ * The shared Action reader recognizes the dedicated tool binding and the
+ * Action operand of the general tool. The Protocol's start-result parser
+ * accepts the bare start result and the executor envelope and yields the
  * exact `runId` plus the declared origin. Prose, partial JSON, a lookalike tool
  * from a foreign MCP server, a failure envelope, a deferred approval and the
  * read/control Actions whose results also carry a `run` all produce no
@@ -33,19 +30,20 @@ import {
 
 export type TranscriptWorkflowRunReference = WorkflowRunActionResultReferenceV1;
 
-const WORKFLOW_ACTION_ID_BY_TOOL_NAME = createHappierActionToolNameIndex<WorkflowActionIdV1>(WORKFLOW_ACTION_IDS_V1);
+export const TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID = 'tool-workflow-run-title';
 
-export function resolveTranscriptWorkflowRunReference(input: Readonly<{
+export function resolveTranscriptWorkflowRunReference(call: Readonly<{
     toolName: string;
     state: ToolCall['state'];
+    input: unknown;
     result: unknown;
 }>): TranscriptWorkflowRunReference | null {
     // A running, errored or permission-blocked call has admitted nothing. Only a
     // completed call can carry an acknowledgement worth mounting.
-    if (input.state !== 'completed') return null;
-    if (readHappierActionId(input.toolName, WORKFLOW_ACTION_ID_BY_TOOL_NAME) !== 'workflow.run.start') return null;
+    if (call.state !== 'completed') return null;
+    if (readHappierActionCallId(call.toolName, call.input) !== WORKFLOW_RUN_START_ACTION_ID_V1) return null;
 
-    for (const candidate of readHappierActionToolResultCandidates(input.result)) {
+    for (const candidate of readHappierActionToolResultCandidates(call.result, call.input)) {
         const reference = parseWorkflowRunStartActionResultReferenceV1(candidate);
         if (reference) return Object.freeze(reference);
     }

@@ -24,7 +24,8 @@ import type { SessionAttachmentUploadInitRequestV1 } from '@happier-dev/protocol
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { filesystemPathComparisonKey } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { TransferLifecycleDiagnosticContext } from '../rpc/transferLifecycleDiagnostics';
-import { mkdir, unlink } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { join } from 'node:path';
 import { normalizeAttachmentRelativePathV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPathV1';
 
@@ -132,7 +133,7 @@ async function resolveTransferUploadInitTarget(
     if (!messageLocalId) {
       return { success: false, error: 'Invalid messageLocalId' };
     }
-    if (typeof request.fileName !== 'string' || request.fileName.trim().length === 0) {
+    if (typeof request.fileName !== 'string' || request.fileName.length === 0 || (request.relativePath === undefined && request.fileName.trim().length === 0)) {
       return { success: false, error: 'Missing fileName' };
     }
 
@@ -203,12 +204,13 @@ async function resolveTransferUploadInitTarget(
     }
 
     const directoryTargets = directoryPaths;
+    const source = currentWorkspaceSource();
     return {
       success: true,
       ...(directoryTargets === null ? {} : { directoryPaths: directoryTargets }),
       target: directoryTargets === null ? target.target : { ...target.target,
         finalizeUpload: async ({ tempPath }) => {
-          for (const directoryPath of directoryTargets) await mkdir(directoryPath, { recursive: true });
+          for (const directoryPath of directoryTargets) await source.mkdir(directoryPath, { recursive: true });
           await unlink(tempPath);
           return { success: true as const, path, sizeBytes: 0 };
         },

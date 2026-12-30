@@ -1,10 +1,11 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readPublishedMachineRow, readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { hasStoredSessionCredentialProvenance, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, isMachineCliSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
@@ -56,6 +57,7 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
   exactSession?: Readonly<{ sessionId: string; serverId: string; happyHomeDir: string;
     admittedOwnerRead?: AdmittedSessionOwnerRead }>;
   isCurrent(): boolean | Promise<boolean>;
+  captureAutomationGrant?: (grant: ApiTokenGrantV1) => void;
   signal?: AbortSignal;
 }>): Promise<HostRequesterExecutionIdentity> {
   const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'requester_authority_unavailable' });
@@ -74,56 +76,85 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
       // custody owner do not load the SDK client stack (and its Undici transport).
       const { connect } = await import('@happier-dev/sdk');
       const client = connect({ endpoint: input.serverHttpBaseUrl!, token: credentials.token });
-      try { return (await client.apiTokens.self({ signal: input.signal })).accountId; }
+      try {
+        const principal = await client.apiTokens.self({ signal: input.signal });
+        input.captureAutomationGrant?.(principal.grant);
+        return principal.accountId;
+      }
       finally { await client.close(); }
     })() : readAccountIdFromToken(credentials.token);
     if (!accountId || !await input.isCurrent()) return unavailable();
-    const observation = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => input.kind === 'automation'
-      ? { row: await readPublishedMachineRow(input.machineId!, credentials, { signal: input.signal }), legacyOwnerOnly: false }
-      : readPublishedMachineRowWithLegacyOwnerProof(input.machineId!, credentials, { signal: input.signal }));
+    const exactSession = input.exactSession;
+    const serverHttpBaseUrl = input.serverHttpBaseUrl;
+    const machineId = input.machineId;
+    const homeServerIdentityId = input.hostHomeServerIdentityId;
+    const checkLocalCustody = async (target: NonNullable<typeof exactSession>): Promise<boolean> => {
+      if (!target.sessionId || !target.serverId || !target.happyHomeDir) return false;
+      const { readRequesterSessionExecutionCustodyForHost } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+      return await readRequesterSessionExecutionCustodyForHost({ ...target,
+        attribution: { serverId: target.serverId, accountId, machineId, installationId: installation.installationId },
+        credentials, homeServerIdentityId }) !== 'unavailable';
+    };
+    const readExactSession = async (target: NonNullable<typeof exactSession>) => {
+      const admitted = target.admittedOwnerRead;
+      if (admitted && admitted.token === credentials.token
+        && normalizeServerHttpBaseUrl(admitted.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverHttpBaseUrl)
+        && admitted.session.id === target.sessionId) {
+        return { session: admitted.session };
+      }
+      try {
+        const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+        const session = await fetchSessionById({ token: credentials.token, sessionId: target.sessionId,
+          serverUrl: serverHttpBaseUrl, reason: 'requester-binding', signal: input.signal });
+        return { session };
+      } catch (error) {
+        return { error };
+      }
+    };
+
+    // An ordinary stored sign-in can start both authenticated reads after local
+    // custody agrees. Restricted and legacy sign-ins still qualify Machine first.
+    const parallel = exactSession && input.kind === 'agent' && isMachineCliSignIn(credentials);
+    if (parallel && !await checkLocalCustody(exactSession)) return unavailable();
+    input.signal?.throwIfAborted();
+    const machine = runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => input.kind === 'automation'
+      ? { row: await readPublishedMachineRow(machineId, credentials, { signal: input.signal }), legacyOwnerOnly: false }
+      : readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal: input.signal }));
+    const openingSession = parallel ? readExactSession(exactSession) : undefined;
+    const observation = await machine;
     const row = observation?.row;
     const legacyOwnerOnly = input.kind === 'agent' && observation?.legacyOwnerOnly === true;
     input.signal?.throwIfAborted();
     if (!row || !await input.isCurrent() || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId
-      || row.id !== input.machineId || row.installationId !== installation.installationId
+      || row.id !== machineId || row.installationId !== installation.installationId
       || row.revokedAt != null || row.replacedByMachineId != null
       || !legacyOwnerOnly && row.access?.accessState !== 'ready') return unavailable();
     const custodianAccountId = legacyOwnerOnly ? accountId : row.access?.custodian.accountId;
     if (!custodianAccountId) return unavailable();
     const custody = { accountId, machineId: row.id, installationId: installation.installationId, custodianAccountId };
-    if (input.exactSession !== undefined) {
-      const exactSession = input.exactSession;
-      if (!exactSession.sessionId || !exactSession.serverId || !exactSession.happyHomeDir) return unavailable();
-      const { readRequesterSessionExecutionCustodyForHost } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
-      if (await readRequesterSessionExecutionCustodyForHost({ ...exactSession,
-        attribution: { serverId: exactSession.serverId, accountId, machineId: row.id, installationId: installation.installationId },
-        credentials, homeServerIdentityId: input.hostHomeServerIdentityId }) === 'unavailable') return unavailable();
-      const admitted = exactSession.admittedOwnerRead;
-      let session: SessionOwnershipProjection | null;
-      if (admitted && admitted.token === credentials.token
-        && normalizeServerHttpBaseUrl(admitted.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)
-        && admitted.session.id === exactSession.sessionId) {
-        session = admitted.session;
+    if (exactSession) {
+      if (!parallel && !await checkLocalCustody(exactSession)) return unavailable();
+      const sessionRead = await (openingSession ?? readExactSession(exactSession));
+      let session: SessionOwnershipProjection | null = null;
+      if ('error' in sessionRead) {
+        // A temporary Home read failure does not establish Session custody.
+        const { rethrowRequesterHomeReadFailure } = await import('@/daemon/sessionEncryption/requesterCurrentness');
+        rethrowRequesterHomeReadFailure(sessionRead.error);
       } else {
-        const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
-        session = await fetchSessionById({ token: credentials.token, sessionId: exactSession.sessionId,
-          serverUrl: input.serverHttpBaseUrl, reason: 'requester-binding', signal: input.signal }).catch(async error => {
-          // A temporary Home read failure does not establish Session custody.
-          const { rethrowRequesterHomeReadFailure } = await import('@/daemon/sessionEncryption/requesterCurrentness');
-          rethrowRequesterHomeReadFailure(error);
-          return null;
-        });
+        session = sessionRead.session;
       }
       input.signal?.throwIfAborted();
       if (!await input.isCurrent() || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) return unavailable();
       return selectHostAccountExecutionIdentityForSession({ kind: input.kind, token: credentials.token, hostAccount: custody,
-        hostHomeServerIdentityId: input.hostHomeServerIdentityId, sessionId: exactSession.sessionId, session });
+        hostHomeServerIdentityId: homeServerIdentityId, sessionId: exactSession.sessionId, session });
     }
     return selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: input.hostHomeServerIdentityId,
       ...(input.kind === 'automation' ? { hostAccountAutomation: custody } : { hostAccountAgent: custody }) });
   } catch (error) {
     input.signal?.throwIfAborted();
-    if (isPluginError(error) && error.code === 'project_requester_home_unavailable') throw error;
+    const { projectRequesterHomeReadFailure } = await import('@/daemon/sessionEncryption/requesterCurrentness');
+    const failure = projectRequesterHomeReadFailure(error);
+    if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable') throw failure;
     return unavailable();
   }
 }

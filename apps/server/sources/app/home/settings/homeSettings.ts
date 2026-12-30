@@ -1,19 +1,30 @@
+import type { WorkosBrokerPlatformBindingV1 } from '@happier-dev/protocol/teams';
+import { HOME_WORKOS_BROKER_SETTING, readWorkosBrokerHomeConfiguration } from '@/app/integrations/workos/workosPlatform';
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import * as privacyKit from "privacy-kit";
-import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
-import { HOME_CERTIFICATE_SETTING_KEYS, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { IrohError } from "@happier-dev/iroh-native/node";
+import { classifyHomeHttpHostname } from "@happier-dev/protocol/auth/homeApplicationOriginV1";
+import type { HomeAuthenticationPolicyReadV1, HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_CERTIFICATE_SETTING_KEYS, HOME_STORAGE_POLICY_KEY, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
+import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
+import { log } from "@/utils/logging/log";
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
+import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import {
     MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx, reopenGitHubOrganizationChecksInTx,
 } from "@/app/auth/providers/accountIdentityLifecycle";
+import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/github/restrictions";
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { FEATURE_READER_DEFAULTS } from "@/app/features/catalog/featureReaderDefaults";
 import {
     COLLECTION_DEPLOYMENT_LIMIT_KEYS,
     CollectionDeploymentLimitsError,
@@ -22,15 +33,21 @@ import {
     type AuthMtlsFeatureEnv,
 } from "@/app/features/catalog/readFeatureEnv";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
-import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
+import { homeAuthenticationPolicyConfigValues, readHomeAuthenticationLockEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { projectHomeGovernancePolicyRow, readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
+import { canDeploymentAppCheckOrgs } from "@/app/integrations/github/githubDeploymentApp";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
+import {
+    HOME_IROH_RELAY_POLICY_ENV_KEY,
+    HOME_IROH_RELAY_URLS_ENV_KEY,
+    readHomeIrohEndpointConfigFromEnv,
+} from "@/app/iroh/homeIrohEndpointConfig";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { encryptString } from "@/modules/encrypt";
 import { SERVER_SAMPLE_MASTER_SECRET_CODE, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
@@ -67,6 +84,7 @@ export {
     type HomeSettingsRecord,
 };
 import { applyCommittedDiagnosticsFlags } from "./authDiagnosticsFlag";
+import { FIXED_HOME_SIGN_IN_ADDRESS_KEY } from "./homeConfigProvenance";
 
 /**
  * The persisted Home settings (plan `2026-09-26-home-owner-console` §3.1 "Persisted Home settings").
@@ -106,7 +124,8 @@ export function buildHomeConfigEnvFromRecord(
     policyValues: PersistedPolicyValues = {},
 ): ServerConfigEnv {
     const opened: Record<string, string> = {};
-    for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry)))) {
+    const broker = readPrivateDeploymentBrokerOrigin(base);
+    for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry).filter(key => !broker || key !== SERVER_CONFIG.WORKOS_API_KEY.key)))) {
         if (typeof secret === "string") opened[key] = secret;
     }
     return composeLiveHomeConfigEnv({
@@ -114,24 +133,30 @@ export function buildHomeConfigEnvFromRecord(
     }, registry);
 }
 
-/** Project a pending gateway change using the startup overlay, without changing the running view. */
-export function projectHomeEnvAfterCertificateGatewayRestart(
+/**
+ * Project the restart values that decide sign-in (the certificate gateway and the storage policy)
+ * using the startup overlay, without changing the running view. `undefined` when none is pending.
+ */
+export function projectHomeSignInEnvAfterRestart(
     env: ServerConfigEnv,
+    authenticationPolicy: HomeAuthenticationPolicyReadV1,
     registry: ServerConfigRegistry = SERVER_CONFIG_REGISTRY,
 ): ServerConfigEnv | undefined {
     const origin = readHomeConfigEnvOrigin(env);
-    const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
-    const proxy = registry[proxyKey];
-    if (!origin || !proxy) return undefined;
-    const gateway = buildStartupHomeEnv({
-        env: readHomeDeploymentEnv(),
-        stored: { values: origin.settingsValues, secrets: {} },
-        registry: { [proxyKey]: proxy },
+    if (!origin) return undefined;
+    const keys = [API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key, HOME_STORAGE_POLICY_KEY]
+        .filter((key) => hasOwn(registry, key));
+    const policyValues = homeAuthenticationPolicyConfigValues(authenticationPolicy);
+    const startup = buildStartupHomeEnv({
+        env: readHomeAuthenticationLockEnv(env),
+        stored: { values: { ...origin.settingsValues, ...policyValues }, secrets: {} },
+        registry: Object.fromEntries(keys.map((key) => [key, registry[key]!])),
         now: new Date(),
-    }).env[proxyKey];
-    if (gateway === origin.base[proxyKey]) return undefined;
+    }).env;
+    const pending = Object.fromEntries(keys.filter((key) => startup[key] !== origin.base[key]).map((key) => [key, startup[key]]));
+    if (Object.keys(pending).length === 0) return undefined;
     return composeHomeConfigEnv({
-        ...origin, base: { ...origin.base, [proxyKey]: gateway },
+        ...origin, base: { ...origin.base, ...pending }, policyValues,
     }, { registry, snapshot: true });
 }
 
@@ -170,6 +195,26 @@ export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env
     return inReadSnapshot(tx => readHomeConfigSnapshotInTx(tx, base), {
         singleStatementRead: resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres",
     });
+}
+
+function resolveHomeDiagnosticsFlags(
+    { revision, values }: HomeSettingsRecord,
+    base: ServerConfigEnv = readRuntimeHomeBaseEnv() ?? process.env,
+) {
+    const traceEntry = SERVER_CONFIG.HAPPIER_WEB_LATENCY_TRACE;
+    const deploymentTrace = readServerConfigRaw(base, traceEntry);
+    return {
+        revision,
+        authEnabled: readHomeConfigFlag(base, values, SERVER_CONFIG.HAPPIER_AUTH_DECORATOR_DIAGNOSTIC_LOGS),
+        socketEnabled: readHomeConfigFlag(base, values, SERVER_CONFIG.HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS),
+        // The deployment switch has always required the literal `1`.
+        traceEnabled: deploymentTrace ? deploymentTrace.raw === '1' : readHomeConfigFlag(base, values, traceEntry),
+    };
+}
+
+export async function readCommittedHomeDiagnosticsFlags() {
+    const { record, base } = await readHomeConfigSnapshot();
+    return resolveHomeDiagnosticsFlags(record, base);
 }
 
 export async function readHomeConfigSnapshotInTx(
@@ -296,6 +341,7 @@ async function projectRecordInTx(
     const policyValues = await readHomeAuthenticationPolicyValues(tx);
     const startup = readStartupHomeEnv();
     const runtimeEnv = buildHomeConfigEnvFromRecord(process.env, record, registry, policyValues);
+    const workosBroker = readWorkosBrokerHomeConfiguration(runtimeEnv);
     const entries: HomeSettingEntryV1[] = projectHomeSettings({
         registry,
         env: withCloudAdministrationRetentionPolicy(readHomeDeploymentEnv()),
@@ -304,7 +350,15 @@ async function projectRecordInTx(
         persistedSecretKeys: Object.keys(record.sealedSecrets),
         persistedRestartSecrets: openHomeSettingSecrets(record, Object.keys(record.sealedSecrets).filter((key) => registry[key]?.apply === "restart")),
         startup,
-    }).map((row) => ({ ...row }));
+    }).map((row) => {
+        if (workosBroker && row.key === SERVER_CONFIG.WORKOS_API_KEY.key) {
+            return { ...row, secretSet: workosBroker.binding !== null, fixed: false, applied: undefined };
+        }
+        if (workosBroker?.binding && row.key === SERVER_CONFIG.WORKOS_CLIENT_ID.key) {
+            return { ...row, value: workosBroker.binding.clientId, fixed: false, applied: undefined };
+        }
+        return { ...row };
+    });
     // The same overlay a request would read, answered by the canonical feature decision engine.
     const featureDecisions = resolveFeatureDecisionsFromEnv(runtimeEnv);
     // What the owner registers on the GitHub OAuth app: the address its callback route answers at.
@@ -316,6 +370,7 @@ async function projectRecordInTx(
         startedAt: startup?.snapshot.appliedAt ?? null,
         entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key) && !COMPUTE_ROUTED_SETTING_KEYS.has(entry.key)),
         featureDecisions,
+        ...(workosBroker ? { workosBroker } : {}),
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
         ...(usesSampleSecret ? { configurationWarning: SERVER_SAMPLE_MASTER_SECRET_CODE } : {}),
     };
@@ -358,7 +413,8 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
 export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([FEATURE_ENV_KEYS.plansOverrides]);
 export const COMPUTE_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS.key,
-    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key]);
+    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key, SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD.key,
+    SERVER_CONFIG.HAPPIER_COMPUTE_MONTHLY_SPEND_USD.key]);
 
 /** The overlay still consumes saved catalogs from older Homes. Deployment owns new catalogs. */
 function isPlansConfigSettingKey(key: string): boolean {
@@ -368,7 +424,7 @@ function isPlansConfigSettingKey(key: string): boolean {
 export type HomeSettingsSetResult =
     | Readonly<{ status: "mtls_mapping_review"; review: HomeMtlsMappingReviewV1 }>
     | Readonly<{ status: "refused"; code: "account_would_lose_all_login_routes" }>
-    | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
+    | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1; publicAddressChanged?: true }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "revision_conflict" }>
     | Readonly<{ status: "invalid" } & Omit<HomeSettingsInvalidErrorV1, "error">>
@@ -455,6 +511,76 @@ async function writeHomeSettingsRevisionInTx(
     return updated.count === 1;
 }
 
+/** Project the public receipt of a Broker connect or withdrawal into Home settings. */
+export async function publishWorkosBrokerPlatformBindingInTx(
+    tx: Tx, actorAccountId: string, change:
+        | { binding: WorkosBrokerPlatformBindingV1 }
+        | { withdrawn: Pick<WorkosBrokerPlatformBindingV1, 'homeId' | 'brokerId' | 'entryDigest'> },
+): Promise<'applied' | 'forbidden' | 'revision_conflict'> {
+    await lockHomeSettingsRowInTx(tx);
+    const current = await readHomeSettingsInTx(tx);
+    const mode = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
+    const previous = mode?.binding;
+    if ('withdrawn' in change) {
+        const { homeId, brokerId, entryDigest } = change.withdrawn;
+        if (!previous || previous.homeId !== homeId || previous.brokerId !== brokerId || previous.entryDigest !== entryDigest) return 'applied';
+    }
+    if (!mode) return 'forbidden';
+    await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [actorAccountId], intent: 'serializing' });
+    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        actorAccountId, request: { operation: 'manage_home_settings' },
+    });
+    if (authorization.status === 'rejected') return 'forbidden';
+    const values = { ...current.values };
+    if ('binding' in change) {
+        const { binding } = change;
+        if (previous?.entryDigest === binding.entryDigest && previous.permissionDigest === binding.permissionDigest) return 'applied';
+        if (previous && previous.entryDigest !== binding.entryDigest) return 'revision_conflict';
+        values[HOME_WORKOS_BROKER_SETTING] = binding;
+    } else {
+        delete values[HOME_WORKOS_BROKER_SETTING];
+    }
+    if (!await writeHomeSettingsRevisionInTx(tx, current.revision, { values })) return 'revision_conflict';
+    await recordHomeAdministrationEventsBatchInTx(tx, [{
+        actor: { kind: 'account', accountId: actorAccountId },
+        target: { kind: 'setting', id: SERVER_CONFIG.WORKOS_API_KEY.key },
+        detail: { action: 'home.settings.set', summary: {
+            key: SERVER_CONFIG.WORKOS_API_KEY.key, secret: true, from: previous ? 'set' : 'unset', to: 'binding' in change ? 'set' : 'unset',
+        } },
+    }]);
+    await publishHomeGovernanceChangedInTx(tx, { facet: 'settings' });
+    return 'applied';
+}
+
+function saveFirstHomeSignInAddress(
+    values: Record<string, unknown>, candidate: unknown, deploymentEnv: ServerConfigEnv,
+): string | undefined {
+    if (hasOwn(values, FIXED_HOME_SIGN_IN_ADDRESS_KEY) || typeof candidate !== "string"
+        || readServerConfigRaw(deploymentEnv, SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL)
+        || readServerConfigRaw(deploymentEnv, SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL)) return undefined;
+
+    const address = normalizeHttpUrl(candidate);
+    if (!address) return undefined;
+    const url = new URL(address);
+    const host = url.hostname.replace(/\.$/u, "");
+    if (url.protocol !== "https:" || !["tailnet", null].includes(classifyHomeHttpHostname(host))
+        || host.endsWith(".internal") || host === "home.arpa" || host.endsWith(".home.arpa")
+        || host === "0.0.0.0" || host === "[::]") return undefined;
+
+    values[FIXED_HOME_SIGN_IN_ADDRESS_KEY] = address;
+    return address;
+}
+
+export async function backfillHomeSignInAddressAtStartup(deploymentEnv: ServerConfigEnv): Promise<void> {
+    await inTx(async (tx) => {
+        await lockHomeSettingsRowInTx(tx);
+        const { revision, values: stored } = await readHomeSettingsInTx(tx);
+        const values = { ...stored };
+        if (!saveFirstHomeSignInAddress(values, stored[SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key], deploymentEnv)) return;
+        await writeHomeSettingsRevisionInTx(tx, revision, { values });
+    });
+}
+
 /** Record the already-active configuration with the first certificate link in its Serializable transaction. */
 export async function recordFirstMtlsMappingInTx(
     tx: Tx,
@@ -470,6 +596,28 @@ export async function recordFirstMtlsMappingInTx(
         throw new TransactionReplayRequiredError("home-settings-revision-changed");
     }
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
+}
+
+function prepareHomeSettingValues(
+    registry: ServerConfigRegistry,
+    current: HomeSettingsRecord["values"],
+    requested: Readonly<Record<string, ServerConfigValue | null>>,
+): { values: Record<string, unknown>; changes: SettingChange[] } {
+    const values = { ...current };
+    const changes: SettingChange[] = [];
+    for (const [key, requestedValue] of Object.entries(requested)) {
+        const previous = hasOwn(current, key) ? (current[key] as ServerConfigValue) : null;
+        // An unset source with linked identities denotes an inherited mapping. Reset a recorded
+        // source to the explicit default, leaving deployment-locked writes to the existing check.
+        const next = requestedValue === null && key === HOME_CERTIFICATE_SETTING_KEYS.identitySource
+            && typeof previous === "string" && !readServerConfigRaw(readRuntimeHomeBaseEnv() ?? process.env, registry[key]!)
+            ? FEATURE_READER_DEFAULTS.authMtlsIdentitySource.default
+            : requestedValue;
+        if (next === null) delete values[key];
+        else values[key] = next;
+        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push({ secret: false, key, from: previous, to: next });
+    }
+    return { values, changes };
 }
 
 /**
@@ -491,16 +639,27 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
         /** Resolve additional admission after locking the settings row and before locking Accounts. */
-        resolveAdmission?: () => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
+        resolveAdmission?: (
+            readCurrent: () => Promise<HomeSettingsRecord>,
+            valueChanges: readonly SettingChange[],
+        ) => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
-    // One admission before any domain work. The settings row comes first, keeping the Home-wide
+    // The settings row comes first, keeping the Home-wide
     // HomeSettings → Account order of the Session manager fence. The actor and the administrator
     // audience this write publishes to are then locked together and authority is decided once:
     // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
     await lockHomeSettingsRowInTx(tx);
-    const admission = input.resolveAdmission ? await input.resolveAdmission() : undefined;
+    let currentRecord: Promise<HomeSettingsRecord> | undefined;
+    const readCurrent = () => currentRecord ??= readHomeSettingsInTx(tx);
+    // Use the same normalized values for cohort admission and the write. A validation refusal
+    // still reaches the caller only after the settings owner authorizes them.
+    const directValidation = input.resolveAdmission && typeof input.write !== "function" && !input.write.discardPendingRestart
+        ? validateHomeSettingsWrite(registry, input.write) : undefined;
+    const directValues = directValidation?.ok
+        ? prepareHomeSettingValues(registry, (await readCurrent()).values, directValidation.values) : undefined;
+    const admission = await input.resolveAdmission?.(readCurrent, directValues?.changes ?? []);
     await acquireHomeGovernanceAdmissionInTx(tx, {
         accountIds: [...new Set([input.actorAccountId, ...(admission?.accountIds ?? [])])].sort(),
         intent: admission?.intent === "exclusive" ? "exclusive" : "serializing",
@@ -522,10 +681,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         if (Object.keys(write.values).length > 0 || Object.keys(write.secrets ?? {}).length > 0) {
             return { status: "invalid_input" };
         }
-        requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry));
+        requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readCurrent(), registry));
     }
 
-    const validation = validateHomeSettingsWrite(registry, { values: requested.values, secrets: requested.secrets });
+    const validation = directValidation ?? validateHomeSettingsWrite(registry, requested);
     if (!validation.ok) return { status: "invalid", key: validation.key, reason: validation.reason };
     for (const key of [...Object.keys(validation.values), ...Object.keys(validation.secrets)]) {
         if (isGovernanceRoutedEntry(registry[key]!) || key === FEATURE_ENV_KEYS.plansConfig) {
@@ -536,18 +695,19 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
-    const current = await readHomeSettingsInTx(tx);
+    const current = await readCurrent();
     if (write.expectedRevision !== current.revision) return { status: "revision_conflict" };
-
-    const values: Record<string, unknown> = { ...current.values };
-    const sealed: Record<string, string> = { ...current.sealedSecrets };
-    const changes: SettingChange[] = [];
-    for (const [key, next] of Object.entries(validation.values)) {
-        const previous = hasOwn(values, key) ? (values[key] as ServerConfigValue) : null;
-        if (next === null) delete values[key];
-        else values[key] = next;
-        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push({ secret: false, key, from: previous, to: next });
+    const workosBroker = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
+    const workosKey = validation.secrets[SERVER_CONFIG.WORKOS_API_KEY.key];
+    if (workosBroker && (typeof workosKey === 'string' || (workosKey === null && workosBroker.binding))) {
+        return { status: 'invalid', key: SERVER_CONFIG.WORKOS_API_KEY.key, reason: 'not_home_editable' };
     }
+    if (workosBroker?.binding && hasOwn(validation.values, SERVER_CONFIG.WORKOS_CLIENT_ID.key)) {
+        return { status: 'invalid', key: SERVER_CONFIG.WORKOS_CLIENT_ID.key, reason: 'not_home_editable' };
+    }
+
+    const { values, changes } = directValues ?? prepareHomeSettingValues(registry, current.values, validation.values);
+    const sealed: Record<string, string> = { ...current.sealedSecrets };
     for (const [key, next] of Object.entries(validation.secrets)) {
         const wasSet = hasOwn(sealed, key);
         if (next === null) {
@@ -559,11 +719,17 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
+    const firstSignInAddress = discard ? undefined : saveFirstHomeSignInAddress(
+        values, validation.values[SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key], readHomeDeploymentEnv(),
+    );
+    if (firstSignInAddress) {
+        changes.push({ secret: false, key: SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL.key, from: null, to: firstSignInAddress });
+    }
     if (changes.length === 0) {
         if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
             return { status: "revision_conflict" };
         }
-        afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
+        afterTx(tx, () => applyCommittedDiagnosticsFlags(resolveHomeDiagnosticsFlags(current)));
         const projection = await projectRecordInTx(tx, current, registry, authorization.authority.manageHomeSettings);
         return { status: "applied", projection };
     }
@@ -574,7 +740,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const base = readRuntimeHomeBaseEnv() ?? process.env;
         const policyValues = homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication);
         let currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
-        const currentAfterRestartEnv = projectHomeEnvAfterCertificateGatewayRestart(currentEnv, registry);
+        const currentAfterRestartEnv = projectHomeSignInEnvAfterRestart(currentEnv, homeGovernancePolicy.authentication, registry);
         const proposedEnv = buildHomeConfigEnvFromRecord(base, {
             revision: current.revision, values, sealedSecrets: sealed,
         }, registry, policyValues);
@@ -610,7 +776,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
             currentAfterRestartEnv,
-            afterRestartEnv: projectHomeEnvAfterCertificateGatewayRestart(proposedEnv, registry),
+            afterRestartEnv: projectHomeSignInEnvAfterRestart(proposedEnv, homeGovernancePolicy.authentication, registry),
             hasOtherLiveSettingsChanges: changes.some(change => !isMtlsMappingSetting(change.key) && registry[change.key]?.apply === "live"),
             ...(admission === undefined ? {} : { accountIds: admission.accountIds }),
             ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
@@ -633,18 +799,29 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }
 
     const collectionChange = changes.find(change => COLLECTION_DEPLOYMENT_LIMIT_KEYS.has(change.key));
-    if (collectionChange) {
+    const relayChange = changes.find(({ key }) => key === HOME_IROH_RELAY_POLICY_ENV_KEY || key === HOME_IROH_RELAY_URLS_ENV_KEY);
+    if (collectionChange || relayChange) {
         const restart = buildStartupHomeEnv({
             env: readHomeDeploymentEnv(),
             stored: { values, secrets: {} },
             registry,
             now: new Date(),
         });
-        try {
-            readPluginDataCollectionsDeploymentLimits(restart.env);
-        } catch (error) {
-            if (!(error instanceof CollectionDeploymentLimitsError)) throw error;
-            return { status: "invalid", key: collectionChange.key, reason: "out_of_bounds", message: error.message };
+        if (collectionChange) {
+            try {
+                readPluginDataCollectionsDeploymentLimits(restart.env);
+            } catch (error) {
+                if (!(error instanceof CollectionDeploymentLimitsError)) throw error;
+                return { status: "invalid", key: collectionChange.key, reason: "out_of_bounds", message: error.message };
+            }
+        }
+        if (relayChange) {
+            try {
+                readHomeIrohEndpointConfigFromEnv(restart.env);
+            } catch (error) {
+                if (!(error instanceof IrohError) || error.code !== "endpoint_config_conflict") throw error;
+                return { status: "invalid", key: relayChange.key, reason: "out_of_bounds", message: error.message };
+            }
         }
     }
 
@@ -665,9 +842,15 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }
 
     await applyMtlsMapping?.();
-    if (changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key || key === SERVER_CONFIG.AUTH_GITHUB_ORG_MATCH.key)) {
-        const organizations = values[SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key];
-        await reopenGitHubOrganizationChecksInTx(tx, Array.isArray(organizations) && organizations.length > 0);
+    const organizationsChanged = changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key || key === SERVER_CONFIG.AUTH_GITHUB_ORG_MATCH.key);
+    if (organizationsChanged || changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE.key)) {
+        // The organizations in force: the deployment's own come before the saved ones.
+        const env = buildHomeConfigEnv(readRuntimeHomeBaseEnv() ?? process.env, values, registry);
+        const { allowedOrgs, orgMembershipSource } = resolveGitHubAuthRestrictionsFromEnv(env);
+        // The App's credentials wait for a restart; asked before it, everybody would be refused, the owner too.
+        if (organizationsChanged || orgMembershipSource === "oauth_user_token" || canDeploymentAppCheckOrgs(env, allowedOrgs)) {
+            await reopenGitHubOrganizationChecksInTx(tx, allowedOrgs.length > 0);
+        }
     }
 
     // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
@@ -693,7 +876,23 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     };
     const projection = await projectRecordInTx(tx, nextRecord, registry, authorization.authority.manageHomeSettings);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
-    afterTx(tx, () => applyCommittedDiagnosticsFlags(nextRecord));
+    afterTx(tx, () => applyCommittedDiagnosticsFlags(resolveHomeDiagnosticsFlags(nextRecord)));
+    if (changes.some(({ key }) => key === FEATURE_ENV_KEYS.workflowsEnabled)
+        && projection.featureDecisions?.some(decision => decision.featureId === "workflows" && decision.state === "enabled")) {
+        const previousEnv = composeHomeConfigEnv({
+            base: process.env, settingsValues: current.values, policyValues: {}, openedSecrets: {},
+        }, { registry, snapshot: true });
+        const previouslyEnabled = resolveFeatureDecisionsFromEnv(previousEnv)
+            .some(decision => decision.featureId === "workflows" && decision.state === "enabled");
+        if (!previouslyEnabled) afterTx(tx, emitAutomationScheduleWake);
+    }
+    if (firstSignInAddress) return { status: "applied", projection, publicAddressChanged: true };
+    if (changes.some(({ key }) => key === SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key)) {
+        const origin = { base: readRuntimeHomeBaseEnv() ?? process.env, policyValues: {}, openedSecrets: {} };
+        const previousAddress = resolveConfiguredPublicServerUrl(composeLiveHomeConfigEnv({ ...origin, settingsValues: current.values }, registry));
+        const nextAddress = resolveConfiguredPublicServerUrl(composeLiveHomeConfigEnv({ ...origin, settingsValues: nextRecord.values }, registry));
+        if (previousAddress !== nextAddress) return { status: "applied", projection, publicAddressChanged: true };
+    }
     return { status: "applied", projection };
 }
 
@@ -703,20 +902,26 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
  * settled by rereading the winning revision in a fresh transaction for the normal CAS conflict.
  */
 export async function setHomeSettings(
-    input: Readonly<{ actorAccountId: string; write: HomeSettingsSetInputV1; registry?: ServerConfigRegistry }>,
+    input: Readonly<{
+        actorAccountId: string;
+        write: HomeSettingsSetInputV1;
+        registry?: ServerConfigRegistry;
+        homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
+    }>,
 ): Promise<HomeSettingsSetResult> {
     const writesMapping = Object.keys(input.write.values).some(isMtlsMappingSetting);
     const startup = input.write.discardPendingRestart ? readStartupHomeEnv() : null;
     const mayDiscardMapping = startup !== null;
     const attempt = () => inTx(async tx => {
-        let changesMapping = writesMapping;
-        const resolveAdmission = async () => {
+        let changesMapping = false;
+        const resolveAdmission = async (readCurrent: () => Promise<HomeSettingsRecord>, valueChanges: readonly SettingChange[]) => {
+            changesMapping = valueChanges.some(({ key }) => isMtlsMappingSetting(key));
             if (startup) {
                 // Derive the affected restart setting through the same projection used by discard.
                 const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
                 const mappingRegistry = Object.fromEntries(Object.entries(registry)
                     .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
-                const current = await readHomeSettingsInTx(tx);
+                const current = await readCurrent();
                 const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
                 changesMapping ||= Object.keys(pending.values).length > 0;
             }
@@ -741,15 +946,26 @@ export async function setHomeSettings(
             throw error;
         }
     }, { isolationLevel: writesMapping || mayDiscardMapping ? "Serializable" : "ReadCommitted" });
-    try {
-        return await attempt();
-    } catch (error) {
+    const outcome = await attempt().catch(async (error: unknown) => {
         if (error instanceof HomeSettingsMappingConflictError || error instanceof MtlsIdentitySnapshotStaleError
-            || error instanceof ProviderAlreadyLinkedError) return { status: "revision_conflict" };
+            || error instanceof ProviderAlreadyLinkedError) return { status: "revision_conflict" } as const;
         if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
-        if (writesMapping || mayDiscardMapping) return { status: "revision_conflict" };
+        if (writesMapping || mayDiscardMapping) return { status: "revision_conflict" } as const;
         return await attempt();
+    });
+    if (outcome.status === "applied" && outcome.publicAddressChanged && input.homeConnectionDescriptorContinuityStore) {
+        await readHomeConnectionDescriptor({
+            resolveEnv: readHomeConfigEnv,
+            continuityStore: input.homeConnectionDescriptorContinuityStore,
+            visibility: "authenticated",
+        }).catch((error: unknown) => {
+            log({ module: "iroh", level: "warn" }, "Home connection descriptor publication after saving the public address failed", error);
+        });
+        await eventRouter.announceHomePublicAddressChange().catch((error: unknown) => {
+            log({ module: "iroh", level: "warn", error }, "Home public address cluster wake failed");
+        });
     }
+    return outcome;
 }
 
 class HomeSettingsMappingConflictError extends Error {

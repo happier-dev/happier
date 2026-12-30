@@ -1,8 +1,11 @@
-import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { ProjectDefaultsApprovalHistorySchema, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 export { PROJECT_SOURCE_ACTION_IDS_V1 } from './projectSourcesActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { actionInputServerId } from './definition.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { withoutClientActionInput } from '../clientActionInput.js';
 import {
   ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
@@ -15,6 +18,12 @@ import {
 import { ProjectDeploymentDefaultsReadActionInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '../../projects/projectDeploymentDefaultsV1.js';
 import { SourceSetupRequirementsV1Schema } from '../../projects/projectSetupChangeV1.js';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
+
+const ProjectSourceApprovalHistorySchema = lazyZodSchema(() => z.strictObject({
+  serverId: ProjectSourcesUpdateInputV1Schema.shape.serverId,
+  sourceId: ProjectSourcesUpdateInputV1Schema.shape.sourceId,
+  patch: z.strictObject({ sessionDefaults: z.optional(ProjectDefaultsApprovalHistorySchema) }),
+}));
 
 const common = {
   executionPlacement: 'account', placements: [],
@@ -213,8 +222,16 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     // null profile falls back to each person's own Account settings and a left-out one to whatever other defaults apply
     // (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1, F2).
     approvalPresentation: {
-      referenceForField: (path, value, _input, parent) => path === 'patch.sessionDefaults.defaults.[]'
-        ? readReplacedDefaultsApprovalReference(value, parent)
+      retainInputOnSettlement: true,
+      inputSchema: lazyZodSchema(() => z.union([ProjectSourcesUpdateInputV1Schema, ProjectSourceApprovalHistorySchema])),
+      projectInput: (input, context) => {
+        if (!context?.settlement) return input;
+        const { serverId, sourceId, patch } = ProjectSourcesUpdateInputV1Schema.parse(input);
+        return ProjectSourceApprovalHistorySchema.parse({ serverId, sourceId, patch: { sessionDefaults: patch.sessionDefaults } });
+      },
+      referenceForField: (path, value, input, parent) => path === 'patch.sessionDefaults.defaults.[]'
+        ? readReplacedDefaultsApprovalReference(value, readRecord(input).expectedRevision !== undefined ? parent : undefined)
+        : path === 'patch.sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
         : path !== 'patch.sessionDefaults.defaults.approvalProfileId' ? undefined
         : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
         : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined,
@@ -226,6 +243,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
         { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true },
         { path: 'patch.sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' },
+        { path: 'patch.sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
         { path: 'patch.sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' }] },
     },
   },

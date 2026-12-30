@@ -26,15 +26,16 @@ function frame(
 }
 
 describe('machine live-stream metering', () => {
-  it('measures a recorded payload once while accounting its actual bytes', () => {
+  it('meters verified frame bytes without rereading the payload', () => {
     const meter = createMachineLiveStreamMeter({ caps: { maxTotalBytes: 6 }, startedAtMs: 1_000 });
+    const parsed = MachineLiveStreamFrameV1Schema.parse(frame(1, 'image_keyframe', 3));
     let payloadReads = 0;
-    const picture = { ...frame(1, 'image_keyframe', 3), get payloadBase64() {
+    const picture = { ...parsed, get payloadBase64() {
       payloadReads += 1;
-      return 'AQID';
+      return parsed.payloadBase64;
     } };
     expect(meter.recordFrame(picture, 1_000)).toMatchObject({ ok: true, metering: { bytesSent: 3, framesSent: 1 } });
-    expect(payloadReads).toBe(1);
+    expect(payloadReads).toBe(0);
     expect(meter.recordFrame(frame(2, 'image_delta', 4), 1_000)).toMatchObject({
       ok: false, reasonCode: 'max_total_bytes_exceeded', metering: { bytesSent: 3, framesSent: 1 },
     });
@@ -157,26 +158,6 @@ describe('machine live-stream metering', () => {
     });
   });
 
-  it('meters decoded payload bytes instead of advisory frame sizes', () => {
-    const meter = createMachineLiveStreamMeter({
-      caps: {
-        maxBitrateBps: 64_000,
-        maxFramesPerSecond: 12,
-        maxFrameBytes: 4,
-        maxDurationMs: 60_000,
-        maxTotalBytes: 128_000,
-      },
-      startedAtMs: 1_000,
-    });
-
-    expect(meter.recordFrame(
-      frame(1, 'image_keyframe', 1, Buffer.from(new Uint8Array(16)).toString('base64')),
-      1_000,
-    )).toMatchObject({
-      ok: false,
-      reasonCode: 'max_frame_bytes_exceeded',
-    });
-  });
 
   it('drops oldest deltas first while preserving the newest keyframe', () => {
     const result = applyMachineLiveStreamDropPolicy({

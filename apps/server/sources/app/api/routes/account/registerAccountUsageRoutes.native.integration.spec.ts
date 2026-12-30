@@ -8,6 +8,8 @@ import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachi
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import { seedCountedUsageEvents } from '@/app/usage/counted/usageCount.testkit';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 import { registerNativeUsageCoverageRouteTests } from './nativeUsageCoverageRoute.testkit';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -61,6 +63,7 @@ describe('native usage HTTP admission', () => {
             const crossed = await post({ ...event, externalKey: 'crossed-observation',
                 subject: { ...event.subject, accountId: installed.id } });
             expect(crossed.statusCode).toBe(400);
+            await settleUsageCount(requester.id);
             const query = async (accountId: string) => {
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
                     headers: { 'x-test-user-id': accountId }, payload: {
@@ -77,14 +80,70 @@ describe('native usage HTTP admission', () => {
         });
     });
 
+    it('joins eligible Work rows only for a client that accepts the represented count', async () => {
+        const account = await db.account.create({ data: { publicKey: 'usage-joined-work' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'joined-work', metadata: 'ciphertext' } });
+        await seedCountedUsageEvents({ data: [100, 3_600_200, 3_600_250].map(observedAtMs => ({
+            accountId: account.id, sessionId: session.id, observedAt: new Date(observedAtMs),
+            source: 'runtime', scope: 'turn_delta', isCumulative: false, turnId: 'joined-turn', agentId: 'codex',
+            modelId: 'claude-haiku-4-5', inputTokens: 10, totalTokens: 10,
+            metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
+        })) });
+        await settleUsageCount(account.id);
+
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const query = { dateRange: { startMs: 0, endMs: 3_600_300 } };
+            const autopsy = { ...query, filters: { sessionIds: [session.id] } };
+            const request = async (accept?: string) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                    headers: { 'x-test-user-id': account.id, ...(accept ? { accept } : {}) },
+                    payload: { queries: [query, autopsy], contributionQueries: [query, autopsy] } });
+                expect(response.statusCode).toBe(200);
+                const chunks = accept?.startsWith('application/x-ndjson')
+                    ? response.body.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)))
+                    : [UsageAnalyticsQueryBatchResponseSchema.parse(response.json())];
+                const pages = chunks.flatMap(chunk => chunk.contributionPages ?? []);
+                return {
+                    work: pages.find(page => !page.query.filters?.sessionIds?.length),
+                    autopsy: pages.find(page => page.query.filters?.sessionIds?.length === 1),
+                };
+            };
+
+            const [legacy, jsonWork] = await Promise.all([
+                request('application/x-ndjson; contribution-projection=work; contribution-encoding=dictionary'),
+                request('application/json; contribution-projection=work; joined-contributions=1'),
+            ]);
+            expect(legacy.work?.rows.map(row => [row.observedAtMs, row.tokens.total])).toEqual([[100, 10], [3_600_200, 20]]);
+            expect(legacy.work?.rows.every(row => !Object.hasOwn(row, 'representedCount'))).toBe(true);
+            for (const joined of [
+                jsonWork,
+                await request('application/x-ndjson; contribution-projection=work; joined-contributions=1; contribution-encoding=dictionary'),
+                await request('application/x-ndjson; contribution-projection=work; joined-contributions=1; contribution-encoding=dictionary-v2'),
+            ]) {
+                expect.soft(joined.work).toMatchObject({ totalCount: 1, nextOffset: null,
+                    rows: [{ id: legacy.work?.rows[0]?.id, observedAtMs: 3_600_200, representedCount: 2,
+                        tokens: { total: 30 }, eventCount: 3 }] });
+                expect.soft(joined.autopsy?.rows).toEqual(legacy.autopsy?.rows);
+                expect.soft(joined.autopsy?.rows).toHaveLength(2);
+            }
+            const coach = await request('application/x-ndjson; contribution-projection=evidence; joined-contributions=1');
+            const details = await request();
+            for (const response of [coach, details]) {
+                expect(response.work?.rows.map(row => row.tokens.total)).toEqual([10, 20]);
+                expect(response.work?.rows.every(row => !Object.hasOwn(row, 'representedCount'))).toBe(true);
+            }
+        });
+    });
+
     it.each(['json', 'ndjson', 'compact-json', 'compact-ndjson'])('reports duration-only batch phases with unchanged %s results', async format => {
         const account = await db.account.create({ data: { publicKey: `usage-timing-${format}` } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-timing', metadata: 'ciphertext' } });
-        await db.usageEvent.create({ data: { accountId: account.id, sessionId: session.id, observedAt: new Date(100),
+        await seedCountedUsageEvents({ data: { accountId: account.id, sessionId: session.id, observedAt: new Date(100),
             source: 'runtime', scope: 'turn_delta', isCumulative: false, turnId: 'timed-turn', agentId: 'codex',
             modelId: 'claude-haiku-4-5', inputTokens: 10, totalTokens: 10, metadata: {
                 usageAccounting: { path: 'runtime', status: 'available', historyComplete: true },
             } } });
+        await settleUsageCount(account.id);
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': account.id, ...(format.endsWith('ndjson') ? { accept: 'application/x-ndjson' } : {}) },
@@ -109,8 +168,9 @@ describe('native usage HTTP admission', () => {
             if (!format.endsWith('ndjson')) expectedPhases.push('serialize');
             expect(Object.keys(phases)).toEqual(expectedPhases);
             for (const duration of Object.values(phases)) expect(duration).toBeGreaterThanOrEqual(0);
-            for (const phase of expectedPhases.filter(phase => phase !== 'auth' && phase !== 'project')) {
-                expect(phases[phase]).toBeGreaterThan(0);
+            expect(phases.fold, 'folding runs when the usage counter writes the counted rows').toBe(0);
+            for (const phase of expectedPhases.filter(phase => phase === 'read' || phase === 'price' || phase === 'serialize')) {
+                expect(phases[phase], phase).toBeGreaterThan(0);
             }
         });
     });
@@ -155,8 +215,8 @@ describe('native usage HTTP admission', () => {
             } finally {
                 await db.$executeRaw`DROP TRIGGER "reject_usage_fixture"`;
             }
-            // Fail terminal Account Change cursor allocation after UsageEvent insertion.
-            await db.$executeRaw`CREATE TRIGGER "reject_usage_publication" BEFORE UPDATE OF "seq" ON "Account"
+            // Fail the durable counter handoff after UsageEvent insertion.
+            await db.$executeRaw`CREATE TRIGGER "reject_usage_count_handoff" BEFORE INSERT ON "UsageCountedConversation"
                 BEGIN SELECT RAISE(ABORT, 'fixture transaction refused'); END`;
             try {
                 expect((await post([event('rolled-back')])).json()).toEqual({
@@ -164,7 +224,7 @@ describe('native usage HTTP admission', () => {
                 });
                 expect(await keys()).toEqual(['accepted', 'durable', 'sql-prefix', 'sql-tail']);
             } finally {
-                await db.$executeRaw`DROP TRIGGER "reject_usage_publication"`;
+                await db.$executeRaw`DROP TRIGGER "reject_usage_count_handoff"`;
             }
             const events = [event('accepted'), ...Array.from({ length: 64 }, (_, index) => event(`batch-${index}`))];
             const newer = { ...events[1], tokens: { ...events[1].tokens, input: 8, total: 8 }, accounting: { status: 'available', asOfMs: 20 } };
@@ -240,6 +300,7 @@ describe('native usage HTTP admission', () => {
             expect(await readKeys()).toEqual(events.map(({ externalKey }) => ({ externalKey })).sort((left, right) =>
                 left.externalKey.localeCompare(right.externalKey)));
 
+            await settleUsageCount(account.id);
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: {
                 dateRange: { startMs: firstDay, endMs: Date.UTC(2026, 0, 3) }, granularity: 'day',
                 includeSeries: true, breakdowns: ['model'],
@@ -292,6 +353,43 @@ describe('native usage HTTP admission', () => {
         };
     }
 
+    it('only reads requested Runner witnesses and keeps the witnessed conversation out of native sums', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-runner-witness', encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: 'native-runner-witness-machine', accountId: account.id, metadata: '{}' } });
+        const native = { ...nativeEvent(machine.id, 'native-turn'), observedAt: Date.UTC(2026, 11, 27),
+            accounting: { status: 'available', inferenceKey: 'native-reply', nativeSessionKey: 'a'.repeat(64) } };
+        const { agent } = native.subject;
+        const thread = createHash('sha256').update(JSON.stringify([
+            account.id, machine.id, agent.pluginId, agent.localId, native.accounting.nativeSessionKey,
+        ])).digest('hex');
+        await seedCountedUsageEvents({ data: [thread, thread.toUpperCase(), thread + ' ', 'unrelated'].map(nativeSessionKey => ({
+            accountId: account.id, observedAt: new Date(native.observedAt), agentId: 'codex',
+            source: 'runtime', scope: 'turn_delta', totalTokens: 1,
+            metadata: { usageAccounting: { path: 'runtime', nativeSessionKey } },
+        })) });
+        const returnedThreads: unknown[] = [];
+        const stop = observeSqliteRequests({ after({ rawSql }, result) {
+            if (rawSql?.includes('SELECT DISTINCT') && rawSql.includes('nativeSessionKey') && Array.isArray(result)) {
+                returnedThreads.push(...result);
+            }
+        } });
+        try {
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const response = await app.inject({
+                    method: 'POST', url: '/v2/usage-events/batch', headers: { 'x-test-user-id': account.id },
+                    payload: { events: [native] },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json()).acknowledgedCount).toBe(1);
+            });
+        } finally {
+            stop();
+        }
+        expect(returnedThreads).toEqual([{ thread }]);
+        expect(await db.usageEvent.findMany({ where: { accountId: account.id, source: native.source }, select: { externalKey: true } }))
+            .toEqual([{ externalKey: native.externalKey }]);
+    });
+
     it('refuses a late observation when Session teardown removes its Runner before the batch write', async () => {
         const account = await db.account.create({ data: { publicKey: 'runner-owner', encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'runner', metadata: '{}', encryptionMode: 'plain' } });
@@ -342,11 +440,8 @@ describe('native usage HTTP admission', () => {
             const newer = { ...event, observedAt: event.observedAt + 1, tokens: { ...event.tokens, input: 2, total: 2 } };
             expect((await post('/v2/usage-events', newer)).statusCode).toBe(200);
             const response = await beforeBatchWrite(async () => {
-                const deletion = await post('/v2/usage-events/delete-native-history', {
-                    machineId: machine.id, sourceRootKey: event.subject.sourceRootKey,
-                });
-                expect(deletion.statusCode).toBe(200);
-                expect(deletion.json()).toMatchObject({ deletedEventCount: 1 });
+                // This Home's own deletion waits for the import. Another Home process on the same database doesn't.
+                expect(await db.usageEvent.deleteMany({ where: { accountId: account.id } })).toEqual({ count: 1 });
             }, () => post('/v2/usage-events/batch', { events: [event] }));
             expect(response.statusCode).toBe(200);
             expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json())).toEqual({ acknowledgedCount: 1 });
@@ -460,10 +555,12 @@ describe('native usage HTTP admission', () => {
                 expect(read.statusCode).toBe(200);
                 return UsageAnalyticsQueryBatchResponseSchema.parse(read.json()).results.map(row => 'value' in row ? row.value.totals.tokens.total : null);
             };
+            await settleUsageCount(account.id);
             expect(await accounting()).toEqual([12, 12]);
             const copy = { ...event, tokens: { ...event.tokens, input: 11, total: 13 }, accounting: { ...event.accounting, asOfMs: 20 } };
             const replay = await post('/v2/usage-events', copy);
             expect(replay.statusCode).toBe(200);
+            await settleUsageCount(account.id);
             expect(await accounting()).toEqual([13, 13]);
             expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1);
 

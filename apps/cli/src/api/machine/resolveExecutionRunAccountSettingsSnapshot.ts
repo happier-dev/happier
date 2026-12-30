@@ -1,4 +1,13 @@
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { describeWorkflowStepProviderRefusalV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
+import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
+import { isScopedDetachedRunAuthorization } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isAxiosError } from 'axios';
+import { isKeptRunContinuationActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -9,9 +18,11 @@ import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsU
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcpServerCatalog';
+import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { bindDetachedMcpRequestAuth } from '@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 /** No answer, or a server that can't answer now; a refusal of the sign-in is something else. */
@@ -42,6 +53,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     isOwnerCurrent: () => boolean;
     /** Physical host custody only; a Run must still bind its own admitted Account. */
     readHostAgentExecutionContext?: NonNullable<AccountSettingsSnapshotResolver['readAgentExecutionContext']>;
+    installedMcpRequester?: Readonly<{ accountId: string; homeServerIdentityId: Promise<string | null> }>;
+    bindMcpRequestAuth?: (requester: Parameters<typeof bindDetachedMcpRequestAuth>[1]) => ReturnType<typeof bindDetachedMcpRequestAuth>;
     onSettings: (settings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'] | null) => void;
 }>) {
     const machineId = input.machineId.trim();
@@ -56,7 +69,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     });
     let operation: SavedSecretOperationContextV1 | null = null;
     let disposed = false;
-    const resolveSnapshot = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+    const resolveSnapshot: AccountSettingsSnapshotResolver = async demand => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
         demand?.signal?.throwIfAborted();
         const unavailable = (phase: AccountSnapshotRefusalPhase) => {
             input.onSettings(null);
@@ -100,6 +113,14 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         input.onSettings(admitted.settings);
         return admitted;
     });
+    const installed = input.installedMcpRequester;
+    if (installed && input.bindMcpRequestAuth) {
+        Object.defineProperty(resolveSnapshot, 'openMcpRequestAuth', {
+            get: () => operation ? input.bindMcpRequestAuth?.({
+                ...installed, machineId, savedSecretOperationContext: operation,
+            }) : undefined,
+        });
+    }
     const createRequesterSnapshotReader = (source: Readonly<{
         serverHttpBaseUrl: string;
         savedSecretOperationContext: SavedSecretOperationContextV1;
@@ -107,6 +128,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         isCurrent(signal?: AbortSignal): Promise<boolean>;
         readAgentExecutionContext?: AccountSettingsSnapshotResolver['readAgentExecutionContext'];
         readAdmittedSnapshot?: () => ActiveAccountSettingsSnapshot | null;
+        openMcpRequestAuth?: AccountSettingsSnapshotResolver['openMcpRequestAuth'];
     }>): AccountSettingsSnapshotResolver => {
         const read: AccountSettingsSnapshotResolver = async demand => {
             if (source.readAdmittedSnapshot && !demand?.mcpServerCatalog && !demand?.secretReferenceOverlay
@@ -140,7 +162,30 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             return snapshot;
         });
         return Object.assign(read, { readOperationContext: () => source.savedSecretOperationContext,
+            ...(source.openMcpRequestAuth ? { openMcpRequestAuth: source.openMcpRequestAuth } : {}),
             ...(source.readAgentExecutionContext ? { readAgentExecutionContext: source.readAgentExecutionContext } : {}) });
+    };
+    const createScopedRunProviderReader = (
+        signIns: WorkflowRunSignInsV1 | undefined,
+        accountId: string,
+        isCurrent: (signal?: AbortSignal) => Promise<boolean>,
+    ): NonNullable<AccountSettingsSnapshotResolver['readScopedRunProvider']> => async (ref, signal) => {
+        signal?.throwIfAborted();
+        if (!await isCurrent(signal)) throw authorizationChanged('requester_not_current');
+        const selected = selectWorkflowStepProviderV1(signIns,
+            ref && createPersonalSessionModelSelection(ref, 0), { machineId, own: false });
+        if (!selected) return null;
+        if (!selected.ok) throw createExecutionRunCodedError(selected.code, describeWorkflowStepProviderRefusalV1(selected));
+        const scopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+            () => resolveAccountSettingsScopeKeyForAccount(accountId));
+        const grants = listSelectedProviderSessionGrantsV1(selected.provider);
+        return {
+            // Provider authorization inspects the bound references; only the grant map carries their values.
+            snapshot: projectSelectedProviderSnapshot({
+                ...selected.provider, credentials: grants.map(({ ref }) => ({ ref, value: '' })),
+            }, { scopeKey, ownerAccountId: accountId, withoutAccountSignIn: true }),
+            grantedSecrets: new Map(grants.map(({ ref, name }) => [ref, selected.keys[name]!])),
+        };
     };
     const forInvocation = (ingress?: RpcHandlerContext): AccountSettingsSnapshotResolver => {
         const carriedAuthorization = ingress?.localActionContext?.externalActionExecutionAuthorization;
@@ -152,11 +197,24 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             savedSecretOperationContext: bootstrap.savedSecretOperationContext,
             refreshAccountSettings: signal => bootstrap.refreshAccountSettings(undefined, signal),
             isCurrent: async signal => !disposed && input.isOwnerCurrent() && await bootstrap.isCurrent(signal),
+            openMcpRequestAuth: bootstrap.homeServerIdentityId && !bootstrap.settingsWithheld
+                ? input.bindMcpRequestAuth?.({
+                    accountId: bootstrap.attribution.accountId,
+                    machineId: bootstrap.attribution.machineId,
+                    homeServerIdentityId: bootstrap.homeServerIdentityId,
+                    savedSecretOperationContext: bootstrap.savedSecretOperationContext,
+                }) : undefined,
         });
         const admission = ingress?.machineAdmission;
         const binding = authorization?.binding;
         const refuseRequester = async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
         if (!requester || !ingress) {
+            const runSignIns = readScopedRunSignIns(authorization);
+            if (binding?.machineId === machineId && (runSignIns || isScopedDetachedRunAuthorization(authorization))) {
+                const readScopedRunProvider = createScopedRunProviderReader(runSignIns, binding.accountId,
+                    async () => !disposed && input.isOwnerCurrent());
+                return Object.assign(() => refuseRequester(), { readScopedRunProvider });
+            }
             if (binding || admission && admission.actorAccountId !== admission.custodianAccountId) return refuseRequester;
             return resolveSnapshot;
         }
@@ -233,13 +291,21 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                     }
                     return null;
                 };
+                const actionId = custody.authorization.binding.actionId;
+                const runSignIns = (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || isKeptRunContinuationActionIdV1(actionId))
+                    && custody.runSignIns;
                 return {
                     read: hasPrivateSettings ? createRequesterSnapshotReader({ serverHttpBaseUrl: requester.serverHttpBaseUrl,
                         savedSecretOperationContext: custody.savedSecretOperationContext,
                         refreshAccountSettings: custody.refreshAccountSettings, isCurrent: current,
                         readAdmittedSnapshot: () => snapshot,
                         readAgentExecutionContext: readAgentContext,
-                    }) : Object.assign(readWithoutPrivateSettings, { readAgentExecutionContext: readAgentContext }),
+                        openMcpRequestAuth: input.bindMcpRequestAuth?.(custody),
+                    }) : Object.assign(readWithoutPrivateSettings, {
+                        readAgentExecutionContext: readAgentContext,
+                        ...(runSignIns ? { readScopedRunProvider: createScopedRunProviderReader(
+                            runSignIns, requesterBinding.accountId, current) } : {}),
+                    }),
                     authorization: retained.authorization,
                     release: async () => { snapshot = null; await retained.dispose(); },
                 };
@@ -253,6 +319,13 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     return Object.assign(resolveSnapshot, {
         forInvocation,
         readOperationContext: () => operation,
+        refreshDemandedProviderCatalog: async (signal?: AbortSignal) => {
+            const captured = operation;
+            if (captured?.readSnapshot()?.providerConnectionsCatalog === undefined) return;
+            await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
+                refreshActiveProviderConnectionsCatalog({ credentials: captured.credentials, operationContext: captured, signal },
+                    { afterChange: true }));
+        },
         refreshDemandedMcpCatalog: async (signal?: AbortSignal) => {
             const captured = operation;
             if (captured?.readSnapshot()?.mcpServerCatalog === undefined) return;

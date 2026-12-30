@@ -1,5 +1,5 @@
 import { getActionSpec } from '../../actions/actionSpecs.js';
-import { isSimulatorDeviceOperationRuntimeActionIdV1 } from '../../actions/actionIds.js';
+import { isSimulatorDeviceOperationRuntimeActionIdV1, isSimulatorQualityScalarRuntimeActionIdV1 } from '../../actions/actionIds.js';
 import {
   createUnavailableRuntimeActionExecutor,
   resolveRuntimeActionExecutionFamily,
@@ -264,7 +264,7 @@ export function createSimulatorPreviewRuntimeActionExecutorV1(
       return machineUnavailableResult;
     }
 
-    if (isSimulatorDeviceOperationRuntimeActionIdV1(args.actionId)) {
+    if (isSimulatorDeviceOperationRuntimeActionIdV1(args.actionId) || isSimulatorQualityScalarRuntimeActionIdV1(args.actionId)) {
       if (!input.executeOnMachine) return SIMULATOR_ACTION_ROUTE_UNAVAILABLE_RESULT_V1;
       return await input.executeOnMachine({
         ...args,

@@ -25,12 +25,24 @@ function baseInput(
     routeMode: 'pathFallback' as const,
     requestPath: '/assets/index.js',
     security,
-    sourceMaps: { enabled: false },
     ...overrides,
   };
 }
 
 describe('hosted web asset policy', () => {
+  it('serves declared WebAssembly and keeps a missing module out of the HTML fallback', () => {
+    const requestPath = '/assets/engine.wasm';
+    const files = [...baseInput().files, 'hosted-web/preview-web/assets/engine.wasm'];
+    expect(resolveHostedWebAssetPolicy(baseInput({ files, requestPath }))).toMatchObject({
+      ok: true,
+      relativePath: 'hosted-web/preview-web/assets/engine.wasm',
+      contentType: 'application/wasm',
+    });
+    expect(resolveHostedWebAssetPolicy(baseInput({ requestPath }))).toEqual({
+      ok: false, code: 'asset_not_declared', status: 404,
+    });
+  });
+
   it('derives the sole generated-V2 profile from the verified Artifact graph', () => {
     const graph = {
       artifactId: 'panel',
@@ -60,7 +72,6 @@ describe('hosted web asset policy', () => {
       files: graph.files.map((file) => file.relativePath),
       digest: graph.digest,
       routeMode: 'pathFallback',
-      sourceMaps: { enabled: false },
       security: security,
     });
     expect(
@@ -195,21 +206,6 @@ describe('hosted web asset policy', () => {
   });
 
   it('serves declared source maps without a plugin policy gate and applies path fallback only to extensionless routes', () => {
-    expect(
-      resolveHostedWebAssetPolicy(
-        baseInput({
-          requestPath: '/assets/index.js.map',
-          sourceMaps: {
-            enabled: true,
-            allowedDigests: new Set(['sha256:web']),
-          },
-        }),
-      ),
-    ).toMatchObject({
-      ok: true,
-      relativePath: 'hosted-web/preview-web/assets/index.js.map',
-      contentType: 'application/json; charset=utf-8',
-    });
     expect(
       resolveHostedWebAssetPolicy(baseInput({ requestPath: '/settings/team' })),
     ).toMatchObject({

@@ -16,6 +16,7 @@ import {
 import { resolveToolRowPinAction } from '@/components/sessions/transcript/toolCalls/ToolCallPinAction';
 import type { PersistedSessionMessagePinV1 } from "@happier-dev/session-core/pins";
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
+import { isReadOnlyTranscriptPermissionReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
 import { renderGroupedToolCallRowContent } from './groupedToolCallRowContent';
 import { resolveGroupedPreviewSidechainIds } from './groupedToolCallRowRenderDecision';
@@ -92,7 +93,7 @@ export const ToolCallsGroupUnitToolRowWithSessionCommon = React.memo(function To
         routeMessageId: nestedMessageId ?? null,
         pins: props.messagePins,
         pinActionEnabled: props.messageDisplayCommon.transcriptMessagePinActionEnabled,
-        readOnlyContext: props.interaction.permissionDisabledReason === 'readOnly',
+        readOnlyContext: isReadOnlyTranscriptPermissionReason(props.interaction.permissionDisabledReason),
         onTogglePin: props.onToggleToolPin,
         testID: `transcript-tool-call-pin:${message.id}`,
     });

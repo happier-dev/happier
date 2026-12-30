@@ -26,6 +26,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installTranscriptCommonModuleMocks } from './transcriptTestHelpers';
+import type { ChatTranscriptListItem } from './chatListTypes';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
@@ -49,6 +50,7 @@ const { sync } = await import('@/sync/sync');
 const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
 const { useSessionViewShellSession } = await import('../shell/sessionViewStableSession');
 const { ChatList } = await import('./ChatList');
+const { TranscriptFindSurface } = await import('./find/TranscriptFindSurface');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 
 const sessionId = 'opened-session';
@@ -90,7 +92,7 @@ const messages = [
 afterEach(standardCleanup);
 
 describe('Session open → turn projection → mounted transcript', () => {
-    it.each(['cold', 'cached', 'cached-stale-turns', 'cached-running-turn', 'retained-reopen', 'background-in-flight'] as const)('loads turns once for the opened Session (%s), leaving list rows lean', async mode => {
+    it.each(['cold', 'cached', 'cached-stale-turns', 'cached-running-turn', 'retained-reopen', 'background-in-flight', 'find-folded-reply'] as const)('loads turns once for the opened Session (%s), leaving list rows lean', async mode => {
         resetChatListHarness({ platformOs: 'web' });
         const locks = installWebLockManagerMock();
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -109,6 +111,17 @@ describe('Session open → turn projection → mounted transcript', () => {
         const http = createHomeHubArtifactHttpBoundary('reader');
         let currentProjection = projection;
         let currentMessages = messages;
+        if (mode === 'find-folded-reply') {
+            currentMessages = [...messages, wireMessage(4, { role: 'agent', content: { type: 'output', data: {
+                type: 'assistant', uuid: 'later-reply', parentUuid: null, isSidechain: false,
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Continued after verification' }] },
+            } } })];
+            currentProjection = SessionTurnsProjectionV1Schema.parse({
+                ...projection, turns: [projection.turns[0], {
+                    ...projection.turns[1], transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 4 },
+                }],
+            });
+        }
         const currentSession = () => ({ ...wireSession(sessionId), seq: currentMessages.at(-1)!.seq,
             updatedAt: currentProjection.updatedAt, latestTurnId: currentProjection.latestTurnId,
             latestTurnStatusObservedAt: currentProjection.updatedAt });
@@ -185,11 +198,25 @@ describe('Session open → turn projection → mounted transcript', () => {
         await flushHookEffects({ cycles: 40 });
         await act(async () => { await sync.refreshSessionMessages(sessionId); });
         await flushHookEffects({ cycles: 40 });
-        expect(storage.getState().sessions[sessionId]?.sessionTurns).toEqual(projection);
+        expect(storage.getState().sessions[sessionId]?.sessionTurns).toEqual(currentProjection);
         expect(chatListHarnessState.legendListProps?.data).toEqual(expect.arrayContaining([
             expect.objectContaining({ kind: 'turn', workflowRun: { runId: invocation.runId, turnCount: 1 } }),
         ]));
         expect(screen.findHostByTestId(`workflow-run-fold:${invocation.runId}`)).not.toBeNull();
+        if (mode === 'find-folded-reply') {
+            const { model } = screen.findByType(TranscriptFindSurface).props;
+            const hasReply = (id: string) => chatListHarnessState.legendListProps?.data?.some((row: ChatTranscriptListItem) => (
+                row.kind === 'message' && row.messageId === id
+            ));
+            await act(async () => { model.open(); model.setQuery('Continued'); });
+            await flushHookEffects({ cycles: 12 });
+            const { messageIds } = model.getOverview();
+            expect(messageIds).toHaveLength(2);
+            expect(messageIds.map(hasReply)).toEqual([true, true]);
+            await act(async () => { model.close(); });
+            expect(screen.findHostByTestId(`workflow-run-fold:${invocation.runId}`)).not.toBeNull();
+            expect(messageIds.map(hasReply)).toEqual([false, false]);
+        }
         await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, includeTurnsProjection: true });
         expect(requests.filter(path => path.endsWith('/turns'))).toEqual([`/v1/sessions/${sessionId}/turns`]);
         if (mode === 'retained-reopen') {

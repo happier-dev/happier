@@ -1,3 +1,4 @@
+import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readHostAdmittedReviewedChildRoleV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -7,7 +8,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure } from '@hap
 import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, projectLeveledSettingsContextV1, projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import { leavesSessionStartToOwnAccountsV1, prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1, withSessionStartOwnAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -18,18 +19,22 @@ import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/r
 import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { applyDeprecatedSessionStartAliasesForAgent, sessionCreateCliPlanFlag } from '@/cli/sessionStartArgs';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { hasBundledAgentNativeConversationSelector } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
-import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
+import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationAgentTools, sessionCreationLaunchPreset, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { readSessionStartConnectedServiceFacts, readTokenOwnerContext, readUnchosenSessionStartAccounts } from './readSessionStartConnectedServiceFacts';
 import { readSessionStartSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
-import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
+import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection,
+  type SessionCreationAgentConnectedAccounts } from './resolveSessionCreationAgentTarget';
 import { prepareOriginalAccountManagedPresetAcquire } from '@/api/managedPresetOrigination';
 import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -39,11 +44,16 @@ function unavailable(reason: string): never {
     details: { reason }, effectAttempted: false });
 }
 
+type ListConnectedServices = NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
+export type ListSessionSpawnConnectedServices = (
+  ...args: [...Parameters<ListConnectedServices>, selectedAgent?: SessionCreationAgentConnectedAccounts]
+) => ReturnType<ListConnectedServices>;
+
 /** Settle authored launch auth with the inventory transport of the original requester. */
 export async function resolveSessionSpawnConnectedServices(
   input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServicesAuthIntent'>,
   agentId: string,
-  listInventory: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>,
+  listInventory: ListConnectedServices,
   supportedServiceIds: readonly string[] = resolveCatalogAgentConnectedAccountServiceIds(agentId),
 ) {
   const intent = input.connectedServicesAuthIntent;
@@ -59,11 +69,12 @@ export async function resolveSessionSpawnConnectedServices(
 export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home: Readonly<{
   serverId: string; serverHttpBaseUrl: string;
 }>, inventory: Readonly<{
-  spawnConnectedServicesList: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
+  spawnConnectedServicesList: ListSessionSpawnConnectedServices;
   readMachineAgentProjection?: ReadMachineAgentProjection;
 }>): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
-  return async (rawInput, context, requestedDocuments, openProjectStart) => {
+  return async (rawInput, context, requestedDocuments, openProjectStart, openDefaultRoster) => {
     const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
+    const admittedQuietReport = params.sessionSpawnBirthContext?.quietReport;
     if (context.sessionCreationDefaults) {
       // The signed originating Action can supply prepared placement with
       // no authored Agent. The effect admits the actual mapped pool Agent.
@@ -71,8 +82,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!agentTarget) return unavailable('agent_contribution_unavailable');
       const capturedPool = context.sessionCreationDefaults.multiProviderPool;
       const preservePoolAuthoring = capturedPool === undefined ? couldUseMultiProviderPoolOnSessionSpawnV2(request) : capturedPool !== null;
-      const defaults: CliSessionCreationDefaults = preservePoolAuthoring
-        ? { ...context.sessionCreationDefaults, [sessionCreationPoolAuthoring]: request }
+      const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport
+        ? { ...context.sessionCreationDefaults,
+          ...(preservePoolAuthoring ? { [sessionCreationPoolAuthoring]: request } : {}),
+          ...(admittedQuietReport ? { quietReport: admittedQuietReport } : {}),
+        }
         : context.sessionCreationDefaults;
       return { input: projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...request, agentTarget })), defaults };
     }
@@ -84,22 +98,35 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       : { credentials: params.credentials, operation: undefined, settingsWithheld: false, serverHttpBaseUrl: undefined };
     const { settingsWithheld } = custody;
     const requesterServerHttpBaseUrl = custody.serverHttpBaseUrl ?? home.serverHttpBaseUrl;
-    const retained = readSessionSpawnConfigurationSource(
+    const configurationSource = readSessionSpawnConfigurationSource(
       requestedDocuments?.crewId ? { ...request, crewId: requestedDocuments.crewId } : request,
-      isAgentCaller(context) ? context.defaultSessionId : undefined) !== 'defaults';
+      isAgentCaller(context) ? context.defaultSessionId : undefined);
+    const retained = configurationSource !== 'defaults';
     const retainedCouldUsePool = retained && readSessionStartSetupConnectedAccountsV1(request, requestedDocuments) === undefined
       && couldUseMultiProviderPoolOnSessionSpawnV2(request);
     // A full API token stands for its owner on their own computer, so what the start leaves open is filled as after a click.
     // An encrypted Account's Settings stay closed to it, and an Agent's start keeps to what its Session holds.
     const tokenBinding = context.externalActionExecutionAuthorization?.binding;
+    const turn = context.actionRequestAttributionV1;
+    const accountId = readAccountIdFromToken(params.credentials.token);
+    const anotherAccount = (tokenBinding !== undefined && tokenBinding.accountId !== accountId)
+      || isFromAnotherPersonV1(turn, accountId);
+    const isLeadAccount = Boolean(accountId) && !anotherAccount;
+    const requesterMatchesTurn = turn === undefined || isLeadAccount
+      || (tokenBinding !== undefined && tokenBinding.accountId !== accountId && turn.requester?.accountId === tokenBinding.accountId);
+    const takesLeadSetup = configurationSource === 'parent';
+    const readsLeadDefaults = takesLeadSetup && isLeadAccount && context.defaultSessionId === params.sessionId;
+    const policyDefaults = getOrganizationPolicySessionDefaults(configuration.organizationPolicy);
     const tokenOwner = tokenBinding && (!retained || retainedCouldUsePool) && tokenBinding.accountEncryptionMode !== 'e2ee' && !isAgentCaller(context)
       ? await readTokenOwnerContext({ context, credentials: custody.credentials, serverHttpBaseUrl: requesterServerHttpBaseUrl,
         executionMachineId: request.executionTarget?.machineId ?? tokenBinding.machineId,
         externalActionMachineInstallationId: params.externalActionMachineInstallationId,
         externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey }) : null;
     const defaultsReader = tokenOwner ?? context;
-    const needsPrivateMemberSnapshot = (!retained || retainedCouldUsePool) && canReadPrivateSessionDefaults(custody.credentials, defaultsReader);
-    const memberSnapshotPromise = needsPrivateMemberSnapshot && !custody.operation && !settingsWithheld
+    const needsPrivateMemberSnapshot = (!retained || retainedCouldUsePool) && (!takesLeadSetup || requesterMatchesTurn)
+      && canReadPrivateSessionDefaults(custody.credentials, defaultsReader);
+    const readsOwnWorkSettings = readsLeadDefaults && canReadPrivateSessionDefaults(custody.credentials, defaultsReader);
+    const memberSnapshotPromise = (needsPrivateMemberSnapshot || readsOwnWorkSettings) && !custody.operation && !settingsWithheld
       ? runWithServerHttpBaseUrl(requesterServerHttpBaseUrl, () => bootstrapAccountSettingsContext({
         credentials: custody.credentials, mode: 'blocking', publication: 'invocation',
         deps: { applySideEffects: () => undefined }, ...(context.signal ? { signal: context.signal } : {}),
@@ -108,27 +135,35 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         error => ({ ok: false as const, error }),
       )
       : null;
-    const captured = retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined,
-      source: null, teamName: undefined }
-      : await loadManagedSessionDefaultsContextV1({ ...request.projectContext,
-      primaryTeamId: request.primaryTeamId,
-      sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
-        subject.kind === 'account' ? [] : [subject.teamId]))],
-      policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
-    }, createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
+    const defaultsLoader = retained && !(takesLeadSetup && anotherAccount) ? undefined : createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
       serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context: defaultsReader,
       serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
-      ...(context.signal ? { signal: context.signal } : {}) }));
+      ...(context.signal ? { signal: context.signal } : {}) });
+    const leadDefaults = readsLeadDefaults ? await params.readCurrentSessionManagedDefaults?.() : undefined;
+    const captured = leadDefaults || !defaultsLoader
+      ? { context: buildManagedSessionDefaultsContext({ context: leadDefaults, policy: policyDefaults }),
+          unavailableDefaults: undefined, source: null, teamName: undefined }
+      : await loadManagedSessionDefaultsContextV1(takesLeadSetup ? { policyDefaults } : {
+          ...request.projectContext,
+          primaryTeamId: request.primaryTeamId,
+          sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
+            subject.kind === 'account' ? [] : [subject.teamId]))],
+          policyDefaults,
+        }, defaultsLoader);
+    const managed = takesLeadSetup ? projectLeveledSettingsContextV1(captured.context) : captured.context;
     const projectStart = retained ? undefined : await openProjectStart?.(captured.context);
-    const input = projectStart?.input ?? request;
+    let input = projectStart?.input ?? request;
     const documents = projectStart?.documents ?? requestedDocuments;
     const connectedSetup = readSessionStartSetupConnectedAccountsV1(input, documents);
     const couldUsePool = retained ? retainedCouldUsePool : connectedSetup === undefined && couldUseMultiProviderPoolOnSessionSpawnV2(input);
     const fallback = readDefaultSessionAgentTarget();
-    const startFacts = { managed: captured.context, routingFor: () => undefined, deferredRouting: true,
+    const botSettings = context.agentStartContext?.botSettings;
+    const startFacts = { managed,
+      ...(botSettings ? { nearerSettings: [{ source: 'bot' as const, settings: botSettings }] } : {}),
+      routingFor: () => undefined, deferredRouting: true,
       ...(fallback ? { accountTarget: { target: fallback, key: buildBackendTargetKeyV2(fallback) } } : {}) };
-    const selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
+    let selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
     if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
       error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
     const agentTarget = selected.agentTarget;
@@ -158,6 +193,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         ? { serverId: placement.homeId, machineId: bound.input.controller.machineId } : undefined;
     }
     if (!executionTarget) {
+      if (!managedPresetAcquisition && input.discussionParticipant && input.crewId && input.crewRowId) return unavailable('machine_target_unavailable');
       let machineId = params.explicitMachineId ?? params.sessionSpawnDirectTargetTransport?.machineId
         ?? await readRegisteredMachineId(params.serverId ?? configuration.activeServerId,
           readAccountIdFromToken(custody.credentials.token)) ?? await readActiveMachineId();
@@ -192,12 +228,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     void prefetchedAgentPromise?.catch(() => undefined);
     // When multi-provider pool cannot apply, connected-services inventory depends
     // only on the resolved Agent target, not on memberSnapshot; overlap it too.
-    const prefetchedConnectedServicesPromise = prefetchedAgentPromise && input.connectedServicesAuthIntent
+    const prefetchedAuthIntent = input.connectedServicesAuthIntent;
+    const prefetchedConnectedServicesPromise = prefetchedAgentPromise && prefetchedAuthIntent
       ? prefetchedAgentPromise.then((agent) => agent
           ? resolveSessionSpawnConnectedServices(
-              { connectedServicesAuthIntent: input.connectedServicesAuthIntent },
+              { connectedServicesAuthIntent: prefetchedAuthIntent },
               agent.agentId,
-              (args) => inventory.spawnConnectedServicesList(args, context),
+              (args) => inventory.spawnConnectedServicesList(args, context, agent),
               agent.connectedAccountServiceIds,
             )
           : null)
@@ -205,14 +242,15 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     void prefetchedConnectedServicesPromise?.catch(() => undefined);
     const memberDefaultsUnavailable = settingsWithheld && needsPrivateMemberSnapshot
       ? parseActionExecuteFailure(createRequesterSettingsUnavailableError('requester_account_settings')) : null;
-    let memberSnapshot = !needsPrivateMemberSnapshot ? null
-      : custody.operation ? custody.operation.readSnapshot() : null;
+    let snapshot = (needsPrivateMemberSnapshot || readsOwnWorkSettings) && custody.operation
+      ? custody.operation.readSnapshot() : null;
     if (memberSnapshotPromise) {
       const settled = await memberSnapshotPromise;
       if (!settled.ok) throw settled.error;
       // A default can move the start to another computer, where the token doesn't stand for its owner.
-      memberSnapshot = tokenOwner && executionTarget.machineId !== tokenBinding?.machineId ? null : settled.value;
+      snapshot = tokenOwner && executionTarget.machineId !== tokenBinding?.machineId ? null : settled.value;
     }
+    const memberSnapshot = needsPrivateMemberSnapshot ? snapshot : null;
     if ((!retained || couldUsePool) && custody.operation && !memberSnapshot) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false });
     }
@@ -229,12 +267,42 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
             readMachineAgentProjection: inventory.readMachineAgentProjection,
           });
     if (!mayUsePool && !resolvedAgent) return unavailable('agent_contribution_unavailable');
-    const completeContext = buildManagedSessionDefaultsContext({ context: captured.context,
+    if (sessionCreateCliPlanFlag in context) {
+      const mode = applyDeprecatedSessionStartAliasesForAgent({
+        descriptor: resolvedAgent?.sessionModeDescriptor ?? null,
+        permissionMode: request.permissionMode,
+        permissionModeUpdatedAt: undefined,
+        sessionModeId: request.agentModeId,
+        sessionModeUpdatedAt: undefined,
+        credentialProvenance: params.credentials.credentialProvenance,
+        agentShell: hasSessionMcpContext(),
+        hasRequesterSessionCredentialScope: params.credentials.requesterSessionCredentialScope !== undefined,
+        resume: resolvedAgent && input.agentArgs
+          ? hasBundledAgentNativeConversationSelector(resolvedAgent.agentId, input.agentArgs)
+          : false,
+      });
+      if (mode.permissionMode !== request.permissionMode) {
+        input = { ...input, permissionMode: undefined, agentModeId: mode.sessionModeId };
+        // Finish with the resolved Agent and the effective authored fields, so inherited
+        // permissions and their provenance can settle before the request is signed.
+        selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
+        if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
+          error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
+      }
+    }
+    // A Session that takes its lead's setup can still use the requester's own work settings.
+    const ownWorkSettings = (retained && !takesLeadSetup) || memberSnapshot ? undefined : projectStoredAccountLeveledSettingsV1(
+      snapshot?.rawSettings ?? (requesterMatchesTurn
+        ? await readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.readAccountSettings?.(context.signal) ?? undefined
+        : undefined));
+    const completeContext = buildManagedSessionDefaultsContext({
+      context: managed,
       creationMachineApprovalProfileId: memberSnapshot?.settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId],
       ...(memberSnapshot && resolvedAgent ? { memberDefaults: readSessionSpawnMemberDefaults(agentTarget, {
         agentId: resolvedAgent.agentId, sessionSource: readSessionStartSourceV1(input), accountSettings: memberSnapshot.settings,
+        rawAccountSettings: memberSnapshot.rawSettings,
         purposeCatalog: memberSnapshot.connectedPurposeCatalog,
-      }) } : {}),
+      }) } : ownWorkSettings ? { memberDefaults: { settings: ownWorkSettings } } : {}),
     });
     const accountRead = { overrides: input, agentId: resolvedAgent?.agentId ?? '',
       credentials: custody.credentials, operationContext: custody.operation, purposeCatalog: memberSnapshot?.connectedPurposeCatalog,
@@ -243,7 +311,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
       : await readSessionStartConnectedServiceFacts({ ...accountRead, choices: connectedSetup });
-    const completion = { member: {
+    const completion = { admittedQuietReport, member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
     }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } };
     let decision = selected.complete({ ...completion, setupConnectedServiceFacts });
@@ -266,21 +334,24 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ? prefetchedConnectedServicesPromise !== null
         ? await prefetchedConnectedServicesPromise
         : await resolveSessionSpawnConnectedServices({ connectedServicesAuthIntent }, resolvedAgent.agentId,
-          args => inventory.spawnConnectedServicesList(args, context), resolvedAgent.connectedAccountServiceIds)
+          args => inventory.spawnConnectedServicesList(args, context, resolvedAgent), resolvedAgent.connectedAccountServiceIds)
       : null;
     // The reviewed child already names this Machine in executionTarget. Keep
     // its operand intact when defaults only repeat that same explicit choice.
-    const retainsReviewedMachineTarget = selected.placement.source === 'explicit' && !input.sessionPlacement
+    const retainsReviewedMachineTarget = selected.placement.source === 'request' && !input.sessionPlacement
       && readHostAdmittedReviewedChildRoleV1(context, SESSION_SPAWN_NEW_ACTION_ID_V1, input) !== null;
     const exactInput = admitSessionSpawnNewActionInputV2({ ...authoredInput, executionTarget,
-      ...(selected.placement.source === 'explicit' && input.sessionPlacement
+      ...(selected.placement.source === 'request' && input.sessionPlacement
         ? { sessionPlacement: input.sessionPlacement }
         : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),
       ...(connectedServices ? { connectedServices } : {}),
     });
-    const defaults = { context: completeContext, multiProviderPool,
+    const defaults = { context: completeContext, multiProviderPool, startProvenance: decision.provenance,
+      quietReport: decision.quietReport,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),
+      ...(documents?.preset ? { [sessionCreationLaunchPreset]: documents.preset } : {}),
+      ...(resolvedAgent ? { [sessionCreationAgentTools]: { agentId: resolvedAgent.agentId, toolDelivery: resolvedAgent.toolDelivery } } : {}),
       ...(mayUsePool ? { [sessionCreationPoolAuthoring]: (documents?.crewId || input.crewRowId)
         && documents?.row?.capabilitySelection !== undefined
         ? { ...input, capabilitySelection: decision.fields.capabilitySelection ?? undefined } : input } : {}),
@@ -292,11 +363,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       authoredChoices: { ...(input.executionTarget ? { executionTarget: input.executionTarget } : {}),
         ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}),
         ...(input.agentTarget ? { agentTarget: input.agentTarget } : {}) } } satisfies CliSessionCreationDefaults;
-    const defaultSubagentsList = !retained && !context.admittedSessionRolesV1?.crew
-      ? projectDefaultSubagentsListV1(decision.managed.subagentsCrewId, () => memberSnapshot?.settings.defaultSubagentsCrewId, {
-        project: captured.source?.name,
+    if (!retained) openDefaultRoster?.(async () =>
+      projectDefaultSubagentsListV1(decision.managed.subagentsCrewId, () => memberSnapshot?.settings.defaultSubagentsCrewId, {
+        // Your own Project defaults need no shared Source, so the Project's own name says which one it was.
+        project: captured.source?.name ?? (decision.managed.subagentsCrewId.source === 'personal-project' && request.projectContext?.projectRef
+          ? await defaultsLoader?.readProjectTitle?.(request.projectContext.projectRef) : undefined),
         team: captured.teamName,
-      }) : undefined;
-    return { input: projectSessionSpawnNewActionInputV2(exactInput), defaults, defaultSubagentsList };
+      }));
+    return { input: projectSessionSpawnNewActionInputV2(exactInput), defaults };
   };
 }

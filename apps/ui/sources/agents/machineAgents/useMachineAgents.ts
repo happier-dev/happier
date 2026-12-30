@@ -219,9 +219,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
     const readDefinitions = (): ReturnType<typeof projectAcpCatalogForMachineInventory> => {
         if (!needsDefinitions) return {};
         const current = getAcpCatalogSnapshot(lifetime.scope);
-        const inventory = projectAcpCatalogForMachineInventory(current?.catalog, current?.data?.definitions);
-        return { ...inventory, ...(inventory.definitions ? { definitions: inventory.definitions.filter(definition =>
-            !definitionId || definition.definitionId === definitionId) } : {}) };
+        return projectAcpCatalogForMachineInventory(current?.catalog, current?.data?.definitions);
     };
     const admittedDefinitions = catalogRefresh ? undefined : readDefinitions();
     const hasAdmittedInventory = requestedAgents.length > 0 || Boolean(admittedDefinitions?.definitions?.length);
@@ -438,12 +436,13 @@ type MachineAgentsByMachineTarget = Readonly<{
     serverId: string;
     machineIds: readonly string[];
     load?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** The host's own Updates authority, for selection only; never changes inventory presence or refresh eligibility. */
     alwaysOnlineMachineId?: string | null;
 }>;
 
 export type MachineAgentUpdateFact = Pick<MachineAgent,
-    'agentId' | 'definitionId' | 'title' | 'state' | 'installed' | 'version' | 'latestVersion' | 'update' | 'stale'>
+    'agentId' | 'definitionId' | 'title' | 'state' | 'installed' | 'version' | 'latestVersion' | 'updateAvailable' | 'update' | 'stale'>
     & Readonly<{ platform: Readonly<{ supported: boolean }> }>;
 
 /**
@@ -468,6 +467,7 @@ export function selectMachineAgentUpdateFacts(
         if (previous && previous.agentId === agent.agentId && previous.definitionId === agent.definitionId
             && previous.title === agent.title && previous.state === agent.state && previous.installed === agent.installed
             && previous.version === agent.version && previous.latestVersion === agent.latestVersion
+            && previous.updateAvailable === agent.updateAvailable
             && sameUpdate && previous.platform.supported === agent.platform.supported && previous.stale === stale) return previous;
         return {
             agentId: agent.agentId,
@@ -477,6 +477,7 @@ export function selectMachineAgentUpdateFacts(
             installed: agent.installed,
             version: agent.version,
             latestVersion: agent.latestVersion,
+            updateAvailable: agent.updateAvailable,
             update: update ? { supported: update.supported, command: update.command } : null,
             platform: { supported: agent.platform.supported },
             stale,
@@ -495,8 +496,9 @@ export function useMachineAgentsByMachine<T>(
     select?: (snapshot: MachineAgentsSnapshot, previous: T | undefined, online: boolean) => T,
 ): ReadonlyMap<string, T | MachineAgentsSnapshot> {
     const presented = useLayoutPresentationActive();
-    const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
-    const lifetime = binding?.isCurrent() ? binding : null;
+    const { binding } = useServerCredentialAccountScopeBinding(target.accountLifetime === undefined ? target.serverId : null);
+    const accountLifetime = target.accountLifetime === undefined ? binding : target.accountLifetime;
+    const lifetime = accountLifetime?.isCurrent() ? accountLifetime : null;
     const idsKey = JSON.stringify([...new Set(target.machineIds)].sort());
     const machineIds = React.useMemo(() => JSON.parse(idsKey) as string[], [idsKey]);
     React.useEffect(() => {

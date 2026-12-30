@@ -3,6 +3,7 @@
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { storeSoftwareTranslations, type StoreSoftwareTranslation } from './storeSoftwareTranslations';
 import { storeAppTranslations } from './storeAppTranslations';
+import { storeStartHereTranslations, type StoreStartHereTranslation } from './storeStartHereTranslations';
 import { storeBrowserExtensionTranslations, storeBrowserExtensionInstallTranslations, storeBrowserExtensionProfileTranslations,
     type StoreBrowserExtensionInstallTranslation, type StoreBrowserExtensionProfileTranslation } from './storeBrowserExtensionTranslations';
 import { storeAppPageTranslations, type StoreAppPageTranslation } from './storeAppPageTranslations';
@@ -20,7 +21,6 @@ type KindCopy = Readonly<{
 export type StoreTranslation = Readonly<{
   publishedInStore: string;
   /** Plural kind names used within sentences, preserving locale-specific capitalization. */
-  setupFamilyTitle: string;
   checksFamilyTitle: string;
   kindSentenceNames: Readonly<Record<Exclude<keyof StoreTranslation['kindWord'], 'designSystem'> | 'watchedService' | 'setup' | 'configuredCheck', string>>;
   allProjects: string;
@@ -82,6 +82,8 @@ export type StoreTranslation = Readonly<{
   loadMore: string;
   add: string;
   added: string;
+  /** Two versions of an asset pack, compared picture by picture. */
+  packComparison: Readonly<Record<'added' | 'removed' | 'changed' | 'unchanged', string>>;
   retry: string;
   /** One line for several catalogs that didn't answer; the names wait behind Details. */
   sourcesUnreachable: (params: Readonly<{ count: number }>) => string;
@@ -97,6 +99,9 @@ export type StoreTranslation = Readonly<{
   listing: Readonly<{
     removed: string;
     removedBody: string;
+    /** A withdrawn listing is a final state: copies stay, and the Store is the way on. */
+    removedCopies: string;
+    backToStore: string;
     failed: string;
     open: string;
   }>;
@@ -221,7 +226,6 @@ const en: StoreTranslation = {
     software: 'Software',
     starter: REGISTRY_KIND_WORDS_EN.starter,
   },
-  setupFamilyTitle: 'Setup',
   checksFamilyTitle: 'Checks',
   kindSentenceNames: { setup: 'setup', configuredCheck: 'checks', asset: 'asset packs', app: 'apps', browserExtension: 'browser extensions', mcpServer: 'MCP servers', skill: 'skills', agent: 'agents', provider: 'providers', plugin: 'plugins', starter: 'starters', software: 'software', watchedService: 'watched services' },
   startProject: 'Start a project',
@@ -242,6 +246,7 @@ const en: StoreTranslation = {
   loadMore: 'Load more',
   add: 'Add',
   added: 'Added',
+  packComparison: { added: 'Added', removed: 'Removed', changed: 'Changed', unchanged: 'Unchanged' },
   retry: 'Retry',
   sourcesUnreachable: ({ count }) => `Couldn’t reach ${count} sources`,
   sourcesHidden: ({ count }) => count === 1 ? 'Its items are hidden for now; everything else is here.' : 'Their items are hidden for now; everything else is here.',
@@ -253,8 +258,10 @@ const en: StoreTranslation = {
   listingLabel: 'Listing',
   openAsPage: 'Open as page',
   listing: {
-    removed: 'No longer in this catalog',
+    removed: 'No longer in the Store',
     removedBody: 'It may have moved or been withdrawn. Search the Store to find it again.',
+    removedCopies: 'Anything you already added stays with you.',
+    backToStore: 'Back to the Store',
     failed: 'Couldn\'t load this listing',
     open: 'Open',
   },
@@ -302,7 +309,7 @@ const en: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? '1 item couldn’t be checked.' : `${count} items couldn’t be checked.`),
     upToDate: 'Up to date',
     upToDateBody: 'Browser extensions, MCP servers, skills and agents you add show a newer version here when their source publishes one.',
-    notChecked: 'No updates found',
+    notChecked: 'Not checked yet',
     notCheckedBody: 'Check now to ask each source for newer versions.',
     noSources: 'Nothing to update yet',
     noSourcesBody: 'Browser extensions, MCP servers, skills and agents you add from a catalog show here when their source publishes a newer version.',
@@ -313,7 +320,6 @@ const en: StoreTranslation = {
 
 const ca: StoreTranslation = {
   publishedInStore: 'Publicat a la botiga',
-  setupFamilyTitle: 'Configuració',
   checksFamilyTitle: 'Comprovacions',
   kindSentenceNames: { setup: 'configuració', configuredCheck: 'comprovacions', asset: 'paquets de recursos gràfics', app: 'aplicacions', browserExtension: 'extensions del navegador', mcpServer: 'servidors MCP', skill: 'habilitats', agent: 'agents', provider: 'proveïdors', plugin: 'connectors', starter: 'plantilles', software: 'programari', watchedService: 'serveis supervisats' },
   allProjects: "Tots els projectes",
@@ -395,6 +401,7 @@ const ca: StoreTranslation = {
   loadMore: 'Carrega’n més',
   add: 'Afegeix',
   added: 'Afegit',
+  packComparison: { added: 'Afegit', removed: 'Eliminat', changed: 'Canviat', unchanged: 'Sense canvis' },
   retry: 'Torna-ho a provar',
   sourcesUnreachable: ({ count }) => `No es pot contactar amb ${count} fonts`,
   sourcesHidden: () => 'Els seus elements queden amagats de moment; la resta és aquí.',
@@ -406,8 +413,10 @@ const ca: StoreTranslation = {
   listingLabel: 'Fitxa',
   openAsPage: 'Obre com a pàgina',
   listing: {
-    removed: 'Ja no és en aquest catàleg',
+    removed: 'Ja no és a la botiga',
     removedBody: 'Potser s\'ha mogut o retirat. Cerca a la botiga per tornar-lo a trobar.',
+    removedCopies: 'Tot el que ja has afegit continua sent teu.',
+    backToStore: 'Torna a la botiga',
     failed: 'No s\'ha pogut carregar aquesta fitxa',
     open: 'Obre',
   },
@@ -455,7 +464,7 @@ const ca: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? 'No s’ha pogut comprovar 1 element.' : `No s’han pogut comprovar ${count} elements.`),
     upToDate: 'Tot al dia',
     upToDateBody: 'Les extensions del navegador, els servidors MCP, les habilitats i els agents que afegeixis mostren aquí una versió més nova quan el seu origen en publica una.',
-    notChecked: 'No s’ha trobat cap actualització',
+    notChecked: 'Encara no s’ha comprovat',
     notCheckedBody: 'Comprova ara per demanar versions més noves a cada origen.',
     noSources: 'Encara no hi ha res per actualitzar',
     noSourcesBody: 'Les extensions del navegador, els servidors MCP, les habilitats i els agents que afegeixis d’un catàleg apareixen aquí quan el seu origen publica una versió més nova.',
@@ -466,7 +475,6 @@ const ca: StoreTranslation = {
 
 const de: StoreTranslation = {
   publishedInStore: 'Im Store veröffentlicht',
-  setupFamilyTitle: 'Einrichtung',
   checksFamilyTitle: 'Prüfungen',
   kindSentenceNames: { setup: 'Einrichtung', configuredCheck: 'Prüfungen', asset: 'Grafikpakete', app: 'Apps', browserExtension: 'Browser-Erweiterungen', mcpServer: 'MCP-Server', skill: 'Skills', agent: 'Agenten', provider: 'Anbieter', plugin: 'Plugins', starter: 'Vorlagen', software: 'Software', watchedService: 'überwachte Dienste' },
   allProjects: "Alle Projekte",
@@ -547,6 +555,7 @@ const de: StoreTranslation = {
   loadMore: 'Mehr laden',
   add: 'Hinzufügen',
   added: 'Hinzugefügt',
+  packComparison: { added: 'Hinzugefügt', removed: 'Entfernt', changed: 'Geändert', unchanged: 'Unverändert' },
   retry: 'Erneut versuchen',
   sourcesUnreachable: ({ count }) => `${count} Quellen nicht erreichbar`,
   sourcesHidden: () => 'Ihre Einträge sind vorerst ausgeblendet; alles andere ist da.',
@@ -558,8 +567,10 @@ const de: StoreTranslation = {
   listingLabel: 'Eintrag',
   openAsPage: 'Als Seite öffnen',
   listing: {
-    removed: 'Nicht mehr in diesem Katalog',
+    removed: 'Nicht mehr im Store',
     removedBody: 'Vielleicht wurde es verschoben oder zurückgezogen. Suche im Store, um es wiederzufinden.',
+    removedCopies: 'Was du schon hinzugefügt hast, bleibt dir erhalten.',
+    backToStore: 'Zurück zum Store',
     failed: 'Dieser Eintrag konnte nicht geladen werden',
     open: 'Öffnen',
   },
@@ -607,7 +618,7 @@ const de: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? '1 Element konnte nicht geprüft werden.' : `${count} Elemente konnten nicht geprüft werden.`),
     upToDate: 'Alles aktuell',
     upToDateBody: 'Browsererweiterungen, MCP-Server, Skills und Agents, die du hinzufügst, zeigen hier eine neuere Version, sobald ihre Quelle eine veröffentlicht.',
-    notChecked: 'Keine Updates gefunden',
+    notChecked: 'Noch nicht geprüft',
     notCheckedBody: 'Prüfe jetzt, um jede Quelle nach neueren Versionen zu fragen.',
     noSources: 'Noch nichts zu aktualisieren',
     noSourcesBody: 'Browsererweiterungen, MCP-Server, Skills und Agents aus einem Katalog erscheinen hier, sobald ihre Quelle eine neuere Version veröffentlicht.',
@@ -618,7 +629,6 @@ const de: StoreTranslation = {
 
 const es: StoreTranslation = {
   publishedInStore: 'Publicado en la tienda',
-  setupFamilyTitle: 'Configuración',
   checksFamilyTitle: 'Comprobaciones',
   kindSentenceNames: { setup: 'configuración', configuredCheck: 'comprobaciones', asset: 'paquetes de recursos gráficos', app: 'aplicaciones', browserExtension: 'extensiones del navegador', mcpServer: 'servidores MCP', skill: 'habilidades', agent: 'agentes', provider: 'proveedores', plugin: 'complementos', starter: 'plantillas', software: 'software', watchedService: 'servicios supervisados' },
   allProjects: "Todos los proyectos",
@@ -699,6 +709,7 @@ const es: StoreTranslation = {
   loadMore: 'Cargar más',
   add: 'Añadir',
   added: 'Añadido',
+  packComparison: { added: 'Añadido', removed: 'Eliminado', changed: 'Cambiado', unchanged: 'Sin cambios' },
   retry: 'Reintentar',
   sourcesUnreachable: ({ count }) => `${count} fuentes inaccesibles`,
   sourcesHidden: () => 'Sus elementos quedan ocultos por ahora; todo lo demás está aquí.',
@@ -710,8 +721,10 @@ const es: StoreTranslation = {
   listingLabel: 'Ficha',
   openAsPage: 'Abrir como página',
   listing: {
-    removed: 'Ya no está en este catálogo',
+    removed: 'Ya no está en la tienda',
     removedBody: 'Puede que se haya movido o retirado. Busca en la tienda para encontrarlo de nuevo.',
+    removedCopies: 'Lo que ya has añadido se queda contigo.',
+    backToStore: 'Volver a la tienda',
     failed: 'No se pudo cargar esta ficha',
     open: 'Abrir',
   },
@@ -759,7 +772,7 @@ const es: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? 'No se pudo comprobar 1 elemento.' : `No se pudieron comprobar ${count} elementos.`),
     upToDate: 'Todo al día',
     upToDateBody: 'Las extensiones del navegador, los servidores MCP, las habilidades y los agentes que añadas muestran aquí una versión más nueva cuando su origen la publica.',
-    notChecked: 'No se han encontrado actualizaciones',
+    notChecked: 'Aún no se ha comprobado',
     notCheckedBody: 'Comprueba ahora para pedir versiones más nuevas a cada origen.',
     noSources: 'Aún no hay nada que actualizar',
     noSourcesBody: 'Las extensiones del navegador, los servidores MCP, las habilidades y los agentes que añadas de un catálogo aparecen aquí cuando su origen publica una versión más nueva.',
@@ -770,7 +783,6 @@ const es: StoreTranslation = {
 
 const fr: StoreTranslation = {
   publishedInStore: 'Publié dans le Store',
-  setupFamilyTitle: 'Configuration',
   checksFamilyTitle: 'Vérifications',
   kindSentenceNames: { setup: 'configuration', configuredCheck: 'vérifications', asset: 'packs de ressources graphiques', app: 'applications', browserExtension: 'extensions du navigateur', mcpServer: 'serveurs MCP', skill: 'compétences', agent: 'agents', provider: 'fournisseurs', plugin: 'extensions', starter: 'modèles de départ', software: 'logiciels', watchedService: 'services surveillés' },
   allProjects: "Tous les projets",
@@ -852,6 +864,7 @@ const fr: StoreTranslation = {
   loadMore: 'Charger plus',
   add: 'Ajouter',
   added: 'Ajouté',
+  packComparison: { added: 'Ajoutés', removed: 'Retirés', changed: 'Modifiés', unchanged: 'Inchangés' },
   retry: 'Réessayer',
   sourcesUnreachable: ({ count }) => `Impossible de joindre ${count} sources`,
   sourcesHidden: ({ count }) => count === 1 ? 'Ses éléments sont masqués pour l’instant ; tout le reste est là.' : 'Leurs éléments sont masqués pour l’instant ; tout le reste est là.',
@@ -863,8 +876,10 @@ const fr: StoreTranslation = {
   listingLabel: 'Fiche',
   openAsPage: 'Ouvrir en page',
   listing: {
-    removed: 'N\'est plus dans ce catalogue',
+    removed: 'N\'est plus dans le Store',
     removedBody: 'Il a peut-être été déplacé ou retiré. Cherchez dans le Store pour le retrouver.',
+    removedCopies: 'Vous gardez ce que vous avez déjà ajouté.',
+    backToStore: 'Retour au Store',
     failed: 'Impossible de charger cette fiche',
     open: 'Ouvrir',
   },
@@ -912,7 +927,7 @@ const fr: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? '1 élément n’a pas pu être vérifié.' : `${count} éléments n’ont pas pu être vérifiés.`),
     upToDate: 'Tout est à jour',
     upToDateBody: 'Les extensions de navigateur, serveurs MCP, compétences et agents que vous ajoutez affichent ici une nouvelle version quand leur source en publie une.',
-    notChecked: 'Aucune mise à jour trouvée',
+    notChecked: 'Pas encore vérifié',
     notCheckedBody: 'Vérifiez maintenant pour demander les nouvelles versions à chaque source.',
     noSources: 'Rien à mettre à jour pour l’instant',
     noSourcesBody: 'Les extensions de navigateur, serveurs MCP, compétences et agents ajoutés depuis un catalogue apparaissent ici quand leur source publie une nouvelle version.',
@@ -923,7 +938,6 @@ const fr: StoreTranslation = {
 
 const it: StoreTranslation = {
   publishedInStore: 'Pubblicato nello Store',
-  setupFamilyTitle: 'Configurazione',
   checksFamilyTitle: 'Controlli',
   kindSentenceNames: { setup: 'configurazione', configuredCheck: 'controlli', asset: 'pacchetti di risorse grafiche', app: 'app', browserExtension: 'estensioni del browser', mcpServer: 'server MCP', skill: 'skill', agent: 'agenti', provider: 'fornitori', plugin: 'plugin', starter: 'modelli', software: 'software', watchedService: 'servizi monitorati' },
   allProjects: "Tutti i progetti",
@@ -1004,6 +1018,7 @@ const it: StoreTranslation = {
   loadMore: 'Carica altri',
   add: 'Aggiungi',
   added: 'Aggiunto',
+  packComparison: { added: 'Aggiunti', removed: 'Rimossi', changed: 'Modificati', unchanged: 'Invariati' },
   retry: 'Riprova',
   sourcesUnreachable: ({ count }) => `${count} fonti non raggiungibili`,
   sourcesHidden: ({ count }) => count === 1 ? 'I suoi elementi sono nascosti per ora; tutto il resto è qui.' : 'I loro elementi sono nascosti per ora; tutto il resto è qui.',
@@ -1015,8 +1030,10 @@ const it: StoreTranslation = {
   listingLabel: 'Scheda',
   openAsPage: 'Apri come pagina',
   listing: {
-    removed: 'Non è più in questo catalogo',
+    removed: 'Non è più nello Store',
     removedBody: 'Potrebbe essere stato spostato o ritirato. Cerca nello Store per ritrovarlo.',
+    removedCopies: 'Ciò che hai già aggiunto resta tuo.',
+    backToStore: 'Torna allo Store',
     failed: 'Impossibile caricare questa scheda',
     open: 'Apri',
   },
@@ -1064,7 +1081,7 @@ const it: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? 'Impossibile controllare 1 elemento.' : `Impossibile controllare ${count} elementi.`),
     upToDate: 'Tutto aggiornato',
     upToDateBody: 'Le estensioni del browser, i server MCP, le skill e gli agenti che aggiungi mostrano qui una versione più recente quando la loro origine ne pubblica una.',
-    notChecked: 'Nessun aggiornamento trovato',
+    notChecked: 'Non ancora controllato',
     notCheckedBody: 'Controlla ora per chiedere a ogni origine versioni più recenti.',
     noSources: 'Ancora niente da aggiornare',
     noSourcesBody: 'Le estensioni del browser, i server MCP, le skill e gli agenti aggiunti da un catalogo appaiono qui quando la loro origine pubblica una versione più recente.',
@@ -1075,7 +1092,6 @@ const it: StoreTranslation = {
 
 const ja: StoreTranslation = {
   publishedInStore: 'ストアで公開済み',
-  setupFamilyTitle: 'セットアップ',
   checksFamilyTitle: 'チェック',
   kindSentenceNames: { setup: 'セットアップ', configuredCheck: 'チェック', asset: '素材パック', app: 'アプリ', browserExtension: 'ブラウザー拡張機能', mcpServer: 'MCP サーバー', skill: 'スキル', agent: 'エージェント', provider: 'プロバイダー', plugin: 'プラグイン', starter: 'スターター', software: 'ソフトウェア', watchedService: '監視対象サービス' },
   allProjects: "すべてのプロジェクト",
@@ -1155,6 +1171,7 @@ const ja: StoreTranslation = {
   loadMore: 'さらに読み込む',
   add: '追加',
   added: '追加済み',
+  packComparison: { added: '追加', removed: '削除', changed: '変更', unchanged: '変更なし' },
   retry: '再試行',
   sourcesUnreachable: ({ count }) => `${count} 件のソースに接続できません`,
   sourcesHidden: () => 'そのアイテムは一時的に非表示です。それ以外はすべて表示されています。',
@@ -1166,8 +1183,10 @@ const ja: StoreTranslation = {
   listingLabel: '掲載情報',
   openAsPage: 'ページとして開く',
   listing: {
-    removed: 'このカタログにはもうありません',
+    removed: 'ストアにはもうありません',
     removedBody: '移動または取り下げられた可能性があります。ストアで検索して見つけてください。',
+    removedCopies: 'すでに追加したものはそのまま残ります。',
+    backToStore: 'ストアに戻る',
     failed: 'この掲載情報を読み込めませんでした',
     open: '開く',
   },
@@ -1215,7 +1234,7 @@ const ja: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? '1 件を確認できませんでした。' : `${count} 件を確認できませんでした。`),
     upToDate: 'すべて最新です',
     upToDateBody: '追加したブラウザー拡張機能、MCP サーバー、スキル、エージェントは、取得元が新しいバージョンを公開するとここに表示されます。',
-    notChecked: '更新は見つかりませんでした',
+    notChecked: 'まだ確認していません',
     notCheckedBody: '今すぐ確認して、各取得元に新しいバージョンを問い合わせます。',
     noSources: 'まだ更新するものはありません',
     noSourcesBody: 'カタログから追加したブラウザー拡張機能、MCP サーバー、スキル、エージェントは、取得元が新しいバージョンを公開するとここに表示されます。',
@@ -1226,7 +1245,6 @@ const ja: StoreTranslation = {
 
 const pl: StoreTranslation = {
   publishedInStore: 'Opublikowano w sklepie',
-  setupFamilyTitle: 'Konfiguracja',
   checksFamilyTitle: 'Sprawdzenia',
   kindSentenceNames: { setup: 'konfiguracja', configuredCheck: 'sprawdzenia', asset: 'pakiety zasobów graficznych', app: 'aplikacje', browserExtension: 'rozszerzenia przeglądarki', mcpServer: 'serwery MCP', skill: 'umiejętności', agent: 'agenci', provider: 'dostawcy', plugin: 'wtyczki', starter: 'szablony', software: 'oprogramowanie', watchedService: 'monitorowane usługi' },
   allProjects: "Wszystkie projekty",
@@ -1307,6 +1325,7 @@ const pl: StoreTranslation = {
   loadMore: 'Wczytaj więcej',
   add: 'Dodaj',
   added: 'Dodano',
+  packComparison: { added: 'Dodane', removed: 'Usunięte', changed: 'Zmienione', unchanged: 'Bez zmian' },
   retry: 'Spróbuj ponownie',
   sourcesUnreachable: ({ count }) => `Niedostępne źródła: ${count}`,
   sourcesHidden: () => 'Ich elementy są na razie ukryte; cała reszta jest tutaj.',
@@ -1318,8 +1337,10 @@ const pl: StoreTranslation = {
   listingLabel: 'Opis',
   openAsPage: 'Otwórz jako stronę',
   listing: {
-    removed: 'Nie ma go już w tym katalogu',
+    removed: 'Nie ma go już w Sklepie',
     removedBody: 'Mógł zostać przeniesiony lub wycofany. Wyszukaj go w Sklepie.',
+    removedCopies: 'To, co już dodano, zostaje u Ciebie.',
+    backToStore: 'Wróć do Sklepu',
     failed: 'Nie udało się wczytać tej karty',
     open: 'Otwórz',
   },
@@ -1367,7 +1388,7 @@ const pl: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? 'Nie udało się sprawdzić 1 elementu.' : `Nie udało się sprawdzić ${count} elementów.`),
     upToDate: 'Wszystko aktualne',
     upToDateBody: 'Dodane rozszerzenia przeglądarki, serwery MCP, umiejętności i agenci pokażą tu nowszą wersję, gdy ich źródło ją opublikuje.',
-    notChecked: 'Nie znaleziono aktualizacji',
+    notChecked: 'Jeszcze nie sprawdzono',
     notCheckedBody: 'Sprawdź teraz, aby zapytać każde źródło o nowsze wersje.',
     noSources: 'Na razie nic do aktualizacji',
     noSourcesBody: 'Rozszerzenia przeglądarki, serwery MCP, umiejętności i agenci dodani z katalogu pojawią się tutaj, gdy ich źródło opublikuje nowszą wersję.',
@@ -1378,7 +1399,6 @@ const pl: StoreTranslation = {
 
 const pt: StoreTranslation = {
   publishedInStore: 'Publicado na loja',
-  setupFamilyTitle: 'Configuração',
   checksFamilyTitle: 'Verificações',
   kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', asset: 'pacotes de recursos gráficos', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: "habilidades", agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
   allProjects: "Todos os projetos",
@@ -1460,6 +1480,7 @@ const pt: StoreTranslation = {
   loadMore: 'Carregar mais',
   add: 'Adicionar',
   added: 'Adicionado',
+  packComparison: { added: 'Adicionados', removed: 'Removidos', changed: 'Alterados', unchanged: 'Sem alterações' },
   retry: 'Tentar novamente',
   sourcesUnreachable: ({ count }) => `${count} fontes inacessíveis`,
   sourcesHidden: () => 'Os seus itens estão ocultos por agora; todo o resto está aqui.',
@@ -1471,8 +1492,10 @@ const pt: StoreTranslation = {
   listingLabel: 'Ficha',
   openAsPage: 'Abrir como página',
   listing: {
-    removed: 'Já não está neste catálogo',
+    removed: 'Já não está na loja',
     removedBody: 'Pode ter sido movido ou retirado. Pesquise na loja para encontrá-lo de novo.',
+    removedCopies: 'O que já adicionou continua consigo.',
+    backToStore: 'Voltar à loja',
     failed: 'Não foi possível carregar esta ficha',
     open: 'Abrir',
   },
@@ -1520,7 +1543,7 @@ const pt: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? 'Não foi possível verificar 1 item.' : `Não foi possível verificar ${count} itens.`),
     upToDate: 'Tudo atualizado',
     upToDateBody: 'Extensões do navegador, servidores MCP, skills e agentes que você adicionar mostram aqui uma versão mais nova quando a origem publica uma.',
-    notChecked: 'Nenhuma atualização encontrada',
+    notChecked: 'Ainda não verificado',
     notCheckedBody: 'Verifique agora para pedir versões mais novas a cada origem.',
     noSources: 'Nada para atualizar ainda',
     noSourcesBody: 'Extensões do navegador, servidores MCP, skills e agentes que você adicionar de um catálogo aparecem aqui quando a origem publica uma versão mais nova.',
@@ -1531,7 +1554,6 @@ const pt: StoreTranslation = {
 
 const ru: StoreTranslation = {
   publishedInStore: 'Опубликовано в магазине',
-  setupFamilyTitle: 'Настройка',
   checksFamilyTitle: 'Проверки',
   kindSentenceNames: { setup: 'настройка', configuredCheck: 'проверки', asset: 'наборы графики', app: 'приложения', browserExtension: 'расширения браузера', mcpServer: 'MCP-серверы', skill: 'навыки', agent: 'агенты', provider: 'поставщики', plugin: 'плагины', starter: 'шаблоны', software: 'программное обеспечение', watchedService: 'отслеживаемые службы' },
   allProjects: "Все проекты",
@@ -1612,6 +1634,7 @@ const ru: StoreTranslation = {
   loadMore: 'Загрузить ещё',
   add: 'Добавить',
   added: 'Добавлено',
+  packComparison: { added: 'Добавлено', removed: 'Удалено', changed: 'Изменено', unchanged: 'Без изменений' },
   retry: 'Повторить',
   sourcesUnreachable: ({ count }) => `Недоступно источников: ${count}`,
   sourcesHidden: () => 'Их элементы пока скрыты; всё остальное на месте.',
@@ -1623,8 +1646,10 @@ const ru: StoreTranslation = {
   listingLabel: 'Описание',
   openAsPage: 'Открыть страницей',
   listing: {
-    removed: 'Больше нет в этом каталоге',
+    removed: 'Больше нет в магазине',
     removedBody: 'Возможно, его перенесли или отозвали. Найдите его через поиск в магазине.',
+    removedCopies: 'То, что вы уже добавили, останется у вас.',
+    backToStore: 'Назад в магазин',
     failed: 'Не удалось загрузить карточку',
     open: 'Открыть',
   },
@@ -1672,7 +1697,7 @@ const ru: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? 'Не удалось проверить 1 элемент.' : `Не удалось проверить элементов: ${count}.`),
     upToDate: 'Всё актуально',
     upToDateBody: 'Добавленные расширения браузера, MCP-серверы, навыки и агенты покажут здесь новую версию, когда источник её опубликует.',
-    notChecked: 'Обновлений не найдено',
+    notChecked: 'Ещё не проверялось',
     notCheckedBody: 'Проверьте сейчас, чтобы спросить каждый источник о новых версиях.',
     noSources: 'Пока нечего обновлять',
     noSourcesBody: 'Расширения браузера, MCP-серверы, навыки и агенты из каталога появятся здесь, когда источник опубликует новую версию.',
@@ -1683,7 +1708,6 @@ const ru: StoreTranslation = {
 
 const zhHans: StoreTranslation = {
   publishedInStore: '已在商店发布',
-  setupFamilyTitle: '设置',
   checksFamilyTitle: '检查',
   kindSentenceNames: { setup: '设置', configuredCheck: '检查', asset: '素材包', app: '应用', browserExtension: '浏览器扩展', mcpServer: 'MCP 服务器', skill: '技能', agent: '代理', provider: '提供方', plugin: '插件', starter: '入门模板', software: '软件', watchedService: '受监控服务' },
   allProjects: "所有项目",
@@ -1762,6 +1786,7 @@ const zhHans: StoreTranslation = {
   loadMore: '加载更多',
   add: '添加',
   added: '已添加',
+  packComparison: { added: '新增', removed: '移除', changed: '更改', unchanged: '未更改' },
   retry: '重试',
   sourcesUnreachable: ({ count }) => `${count} 个来源无法连接`,
   sourcesHidden: () => '其中的项目暂时隐藏；其他内容都在这里。',
@@ -1773,8 +1798,10 @@ const zhHans: StoreTranslation = {
   listingLabel: '详情',
   openAsPage: '以页面打开',
   listing: {
-    removed: '已不在此目录中',
+    removed: '已不在商店中',
     removedBody: '它可能已被移动或撤下。在商店中搜索即可再次找到。',
+    removedCopies: '你已添加的内容会保留。',
+    backToStore: '返回商店',
     failed: '无法加载此条目',
     open: '打开',
   },
@@ -1822,7 +1849,7 @@ const zhHans: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? '有 1 项无法检查。' : `有 ${count} 项无法检查。`),
     upToDate: '全部为最新',
     upToDateBody: '你添加的浏览器扩展、MCP 服务器、技能和代理，在来源发布新版本后会显示在这里。',
-    notChecked: '未发现更新',
+    notChecked: '尚未检查',
     notCheckedBody: '立即检查，向每个来源询问新版本。',
     noSources: '暂无可更新的内容',
     noSourcesBody: '你从目录中添加的浏览器扩展、MCP 服务器、技能和代理，在来源发布新版本后会显示在这里。',
@@ -1833,7 +1860,6 @@ const zhHans: StoreTranslation = {
 
 const zhHant: StoreTranslation = {
   publishedInStore: '已在商店發布',
-  setupFamilyTitle: '設定',
   checksFamilyTitle: '檢查',
   kindSentenceNames: { setup: '設定', configuredCheck: '檢查', asset: '素材套件', app: '應用程式', browserExtension: '瀏覽器擴充功能', mcpServer: 'MCP 伺服器', skill: '技能', agent: '代理', provider: '提供者', plugin: '外掛', starter: '入門範本', software: '軟體', watchedService: '受監控服務' },
   allProjects: "所有專案",
@@ -1912,6 +1938,7 @@ const zhHant: StoreTranslation = {
   loadMore: '載入更多',
   add: '新增',
   added: '已新增',
+  packComparison: { added: '新增', removed: '移除', changed: '變更', unchanged: '未變更' },
   retry: '重試',
   sourcesUnreachable: ({ count }) => `${count} 個來源無法連線`,
   sourcesHidden: () => '其中的項目暫時隱藏；其他內容都在這裡。',
@@ -1923,8 +1950,10 @@ const zhHant: StoreTranslation = {
   listingLabel: '詳情',
   openAsPage: '以頁面開啟',
   listing: {
-    removed: '已不在此目錄中',
+    removed: '已不在商店中',
     removedBody: '它可能已被移動或撤下。在商店中搜尋即可再次找到。',
+    removedCopies: '你已新增的內容會保留。',
+    backToStore: '返回商店',
     failed: '無法載入此項目',
     open: '開啟',
   },
@@ -1972,7 +2001,7 @@ const zhHant: StoreTranslation = {
     someUnchecked: ({ count }) => (count === 1 ? '有 1 項無法檢查。' : `有 ${count} 項無法檢查。`),
     upToDate: '全部為最新',
     upToDateBody: '你新增的瀏覽器擴充功能、MCP 伺服器、技能和代理，在來源發布新版本後會顯示在這裡。',
-    notChecked: '找不到更新',
+    notChecked: '尚未檢查',
     notCheckedBody: '立即檢查，向每個來源詢問新版本。',
     noSources: '暫無可更新的內容',
     noSourcesBody: '你從目錄中新增的瀏覽器擴充功能、MCP 伺服器、技能和代理，在來源發布新版本後會顯示在這裡。',
@@ -1982,21 +2011,21 @@ const zhHant: StoreTranslation = {
 };
 
 const storeByLocale = {
-  en: { ...en, community: storeCommunityTranslations.en, softwarePage: storeSoftwareTranslations.en, appPage: storeAppPageTranslations.en, browserExtensionInstall: storeBrowserExtensionInstallTranslations.en, browserExtensionProfile: storeBrowserExtensionProfileTranslations.en },
-  ca: { ...ca, community: storeCommunityTranslations.ca, softwarePage: storeSoftwareTranslations.ca, appPage: storeAppPageTranslations.ca, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ca, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ca },
-  de: { ...de, community: storeCommunityTranslations.de, softwarePage: storeSoftwareTranslations.de, appPage: storeAppPageTranslations.de, browserExtensionInstall: storeBrowserExtensionInstallTranslations.de, browserExtensionProfile: storeBrowserExtensionProfileTranslations.de },
-  es: { ...es, community: storeCommunityTranslations.es, softwarePage: storeSoftwareTranslations.es, appPage: storeAppPageTranslations.es, browserExtensionInstall: storeBrowserExtensionInstallTranslations.es, browserExtensionProfile: storeBrowserExtensionProfileTranslations.es },
-  fr: { ...fr, community: storeCommunityTranslations.fr, softwarePage: storeSoftwareTranslations.fr, appPage: storeAppPageTranslations.fr, browserExtensionInstall: storeBrowserExtensionInstallTranslations.fr, browserExtensionProfile: storeBrowserExtensionProfileTranslations.fr },
-  it: { ...it, community: storeCommunityTranslations.it, softwarePage: storeSoftwareTranslations.it, appPage: storeAppPageTranslations.it, browserExtensionInstall: storeBrowserExtensionInstallTranslations.it, browserExtensionProfile: storeBrowserExtensionProfileTranslations.it },
-  ja: { ...ja, community: storeCommunityTranslations.ja, softwarePage: storeSoftwareTranslations.ja, appPage: storeAppPageTranslations.ja, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ja, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ja },
-  pl: { ...pl, community: storeCommunityTranslations.pl, softwarePage: storeSoftwareTranslations.pl, appPage: storeAppPageTranslations.pl, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pl, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pl },
-  pt: { ...pt, community: storeCommunityTranslations.pt, softwarePage: storeSoftwareTranslations.pt, appPage: storeAppPageTranslations.pt, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pt, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pt },
-  ru: { ...ru, community: storeCommunityTranslations.ru, softwarePage: storeSoftwareTranslations.ru, appPage: storeAppPageTranslations.ru, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ru, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ru },
-  zhHans: { ...zhHans, community: storeCommunityTranslations.zhHans, softwarePage: storeSoftwareTranslations.zhHans, appPage: storeAppPageTranslations.zhHans, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHans, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHans },
-  zhHant: { ...zhHant, community: storeCommunityTranslations.zhHant, softwarePage: storeSoftwareTranslations.zhHant, appPage: storeAppPageTranslations.zhHant, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHant, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHant },
-} satisfies Record<string, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation; browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>;
+  en: { ...en, community: storeCommunityTranslations.en, startHere: storeStartHereTranslations.en, softwarePage: storeSoftwareTranslations.en, appPage: storeAppPageTranslations.en, browserExtensionInstall: storeBrowserExtensionInstallTranslations.en, browserExtensionProfile: storeBrowserExtensionProfileTranslations.en },
+  ca: { ...ca, community: storeCommunityTranslations.ca, startHere: storeStartHereTranslations.ca, softwarePage: storeSoftwareTranslations.ca, appPage: storeAppPageTranslations.ca, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ca, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ca },
+  de: { ...de, community: storeCommunityTranslations.de, startHere: storeStartHereTranslations.de, softwarePage: storeSoftwareTranslations.de, appPage: storeAppPageTranslations.de, browserExtensionInstall: storeBrowserExtensionInstallTranslations.de, browserExtensionProfile: storeBrowserExtensionProfileTranslations.de },
+  es: { ...es, community: storeCommunityTranslations.es, startHere: storeStartHereTranslations.es, softwarePage: storeSoftwareTranslations.es, appPage: storeAppPageTranslations.es, browserExtensionInstall: storeBrowserExtensionInstallTranslations.es, browserExtensionProfile: storeBrowserExtensionProfileTranslations.es },
+  fr: { ...fr, community: storeCommunityTranslations.fr, startHere: storeStartHereTranslations.fr, softwarePage: storeSoftwareTranslations.fr, appPage: storeAppPageTranslations.fr, browserExtensionInstall: storeBrowserExtensionInstallTranslations.fr, browserExtensionProfile: storeBrowserExtensionProfileTranslations.fr },
+  it: { ...it, community: storeCommunityTranslations.it, startHere: storeStartHereTranslations.it, softwarePage: storeSoftwareTranslations.it, appPage: storeAppPageTranslations.it, browserExtensionInstall: storeBrowserExtensionInstallTranslations.it, browserExtensionProfile: storeBrowserExtensionProfileTranslations.it },
+  ja: { ...ja, community: storeCommunityTranslations.ja, startHere: storeStartHereTranslations.ja, softwarePage: storeSoftwareTranslations.ja, appPage: storeAppPageTranslations.ja, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ja, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ja },
+  pl: { ...pl, community: storeCommunityTranslations.pl, startHere: storeStartHereTranslations.pl, softwarePage: storeSoftwareTranslations.pl, appPage: storeAppPageTranslations.pl, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pl, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pl },
+  pt: { ...pt, community: storeCommunityTranslations.pt, startHere: storeStartHereTranslations.pt, softwarePage: storeSoftwareTranslations.pt, appPage: storeAppPageTranslations.pt, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pt, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pt },
+  ru: { ...ru, community: storeCommunityTranslations.ru, startHere: storeStartHereTranslations.ru, softwarePage: storeSoftwareTranslations.ru, appPage: storeAppPageTranslations.ru, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ru, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ru },
+  zhHans: { ...zhHans, community: storeCommunityTranslations.zhHans, startHere: storeStartHereTranslations.zhHans, softwarePage: storeSoftwareTranslations.zhHans, appPage: storeAppPageTranslations.zhHans, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHans, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHans },
+  zhHant: { ...zhHant, community: storeCommunityTranslations.zhHant, startHere: storeStartHereTranslations.zhHant, softwarePage: storeSoftwareTranslations.zhHant, appPage: storeAppPageTranslations.zhHant, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHant, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHant },
+} satisfies Record<string, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; startHere: StoreStartHereTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation; browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>;
 
 export const storeTranslations: Readonly<
-  Record<keyof typeof storeByLocale, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation;
+  Record<keyof typeof storeByLocale, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; startHere: StoreStartHereTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation;
     browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>
 > = storeByLocale;

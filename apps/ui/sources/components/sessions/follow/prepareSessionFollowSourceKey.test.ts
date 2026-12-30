@@ -7,6 +7,7 @@ function createDeps(overrides: Partial<Parameters<typeof prepareSessionFollowSou
     return {
         resolveContext: vi.fn(async () => ({
             scope: 'scoped' as const,
+            requestGuest: async () => null,
             serverId: 'home-a',
             accountId: 'account-a',
             release: vi.fn(async () => undefined),
@@ -60,10 +61,17 @@ describe('prepareSessionFollowSourceKey', () => {
         });
     });
 
-    it('does not send keys for a plain source or persistent destination', async () => {
+    it('does not send keys for a plain source or an owned persistent destination', async () => {
         const plainDeps = createDeps({
+            resolveDestination: vi.fn(() => ({
+                machineId: 'machine-a',
+                machine: { kind: 'persistent' as const, active: true,
+                    access: { role: 'use' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+                        custodian: { accountId: 'account-b', displayName: 'Owner' } } },
+            })),
             resolveContext: vi.fn(async () => ({
                 scope: 'scoped' as const,
+                requestGuest: async () => null,
                 serverId: 'home-a', accountId: 'account-a', release: vi.fn(async () => undefined),
                 resolveSourceCrypto: vi.fn(async () => ({ encryptionMode: 'plain' as const, sessionDataKey: null })),
             })),
@@ -76,7 +84,9 @@ describe('prepareSessionFollowSourceKey', () => {
         const persistentDeps = createDeps({
             resolveDestination: vi.fn(() => ({
                 machineId: 'machine-a',
-                machine: { kind: 'persistent' as const, active: true, operationProtocolCapabilities: { sessionFollow: { contextV1: true } } },
+                machine: { kind: 'persistent' as const, active: true, operationProtocolCapabilities: { sessionFollow: { contextV1: true } },
+                    access: { role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+                        custodian: { accountId: 'account-a', displayName: 'Owner' } } },
             })),
         });
         await expect(prepareSessionFollowSourceKey({
@@ -85,10 +95,57 @@ describe('prepareSessionFollowSourceKey', () => {
         expect(persistentDeps.callMachine).not.toHaveBeenCalled();
     });
 
+    it.each(['restricted', 'full'] as const)('asks Home for the current %s guest recipient even while its daemon is offline', async (accessClass) => {
+        const requestGuest = vi.fn(async () => null);
+        const baseDeps = createDeps();
+        const deps = createDeps({
+            resolveContext: async (...args) => ({ ...await baseDeps.resolveContext(...args), requestGuest }),
+            resolveDestination: vi.fn(() => ({
+                machineId: 'machine-a',
+                machine: { kind: 'persistent' as const, active: false, accessClass,
+                    access: { role: 'use' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+                        custodian: { accountId: 'account-b', displayName: 'Owner' } } },
+            })),
+        });
+        await expect(prepareSessionFollowSourceKey({
+            serverId: 'home-a', sourceSessionId: 'source-a', destinationSessionId: 'destination-a',
+        }, deps)).resolves.toEqual({ kind: 'waiting', reason: 'runner_key_unavailable' });
+        expect(deps.callMachine).not.toHaveBeenCalled();
+        expect(requestGuest).toHaveBeenCalledWith({
+            method: 'GET', path: '/v2/sessions/destination-a/follows/source-a/guest-source-key',
+        });
+    });
+
+    it.each([
+        { encryptionMode: 'legacy_fallback', sessionDataKey: null },
+        { encryptionMode: 'e2ee', sessionDataKey: new Uint8Array(32).fill(7), viewerRole: 'recipient' },
+    ] as const)('keeps guest preparation waiting without the owner’s standalone key ($encryptionMode)', async (crypto) => {
+        const baseDeps = createDeps();
+        const requestGuest = vi.fn(async () => ({}));
+        const deps = createDeps({
+            resolveContext: async (...args) => ({
+                ...await baseDeps.resolveContext(...args),
+                requestGuest,
+                resolveSourceCrypto: async () => crypto,
+            }),
+            resolveDestination: () => ({
+                machineId: 'machine-a',
+                machine: { kind: 'persistent', active: true,
+                    access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready',
+                        custodian: { accountId: 'account-b', displayName: 'Owner' } } },
+            }),
+        });
+        await expect(prepareSessionFollowSourceKey({
+            serverId: 'home-a', sourceSessionId: 'source-a', destinationSessionId: 'destination-a',
+        }, deps)).resolves.toEqual({ kind: 'waiting', reason: 'source_key_unavailable' });
+        expect(requestGuest).not.toHaveBeenCalled();
+    });
+
     it('returns explicit retryable waiting reasons without inferring readiness from the edge', async () => {
         const unavailableKey = createDeps({
             resolveContext: vi.fn(async () => ({
                 scope: 'scoped' as const,
+                requestGuest: async () => null,
                 serverId: 'home-a', accountId: 'account-a', release: vi.fn(async () => undefined),
                 resolveSourceCrypto: vi.fn(async () => ({ encryptionMode: 'unknown' as const, sessionDataKey: null })),
             })),
@@ -101,6 +158,7 @@ describe('prepareSessionFollowSourceKey', () => {
         const historicalOwnerReader = createDeps({
             resolveContext: vi.fn(async () => ({
                 scope: 'scoped' as const,
+                requestGuest: async () => null,
                 serverId: 'home-a', accountId: 'account-a', release: vi.fn(async () => undefined),
                 resolveSourceCrypto: vi.fn(async () => ({ encryptionMode: 'legacy_fallback' as const, sessionDataKey: null })),
             })),

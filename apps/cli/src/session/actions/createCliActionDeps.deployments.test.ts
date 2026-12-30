@@ -39,6 +39,7 @@ import { GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src
 import { createStubGithubTransport } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
 import { CONFIGURED_ACCOUNT, stateInput } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { GITHUB_PULL_REQUEST_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 const token = `header.${Buffer.from(JSON.stringify({ sub: 'deployment-account' })).toString('base64url')}.signature`;
@@ -634,6 +635,7 @@ it('admits a same-Account PAT deployments.targets.check for Cloudflare Pages thr
       },
     });
     return executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
       envelope,
       executionAuthorization: authorization,

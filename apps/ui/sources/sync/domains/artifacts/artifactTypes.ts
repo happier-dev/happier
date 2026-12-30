@@ -1,3 +1,5 @@
+import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import type { ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -34,6 +36,9 @@ export interface Artifact {
     access: ArtifactCallerAccessV1;
     encryptionMode: 'plain' | 'e2ee';
     publicAudience?: ArtifactPublicAudienceV1;
+    sharedWithOthers?: boolean;
+    hasOpenDesignPreviewLink?: true;
+    hasOpenLinkedPublication?: true;
     sharedTeamIds?: readonly string[];
     sharedWithTeamScope?: ResourceTeamShareScopeV1;
     header: string;  // Base64 encoded encrypted JSON { "title": string | null }
@@ -56,6 +61,12 @@ export interface Artifact {
 export type ArtifactLockedListItem = ArtifactHttpLockedListItemV1;
 
 export type ArtifactListItem = Artifact | ArtifactLockedListItem;
+
+type LockedArtifact = Extract<DecryptedArtifact, { isDecrypted: false }>;
+
+export function isArtifactWaitingForAccess(artifact: Pick<LockedArtifact, 'availability' | 'access'>): boolean {
+    return artifact.availability.reason === 'key_not_held' && artifact.access !== 'owner';
+}
 
 /**
  * Decrypted artifact header
@@ -116,6 +127,10 @@ export interface DecryptedArtifactBase {
     sharedTeamIds?: readonly string[];
     /** Authenticated exact-read exposure; missing/socket/list facts never establish privacy. */
     publicAudience?: ArtifactPublicAudienceV1;
+    /** Home owner projection. True means another person can open it, false means owner-only. Omission is unknown. */
+    sharedWithOthers?: boolean;
+    hasOpenDesignPreviewLink?: true;
+    hasOpenLinkedPublication?: true;
     id: string;
     header?: ArtifactHeader | null;
     /** Exact opened storage metadata; presentation defaults must never be repersisted. */
@@ -124,11 +139,14 @@ export interface DecryptedArtifactBase {
     sessions?: string[];  // Optional array of session IDs linked to this artifact
     draft?: boolean;      // Optional draft flag - hides artifact from visible list when true
     body?: ArtifactBodyV1 | null;  // Only loaded when viewing full artifact
+    /** Target-bound public read for Session presentation only. */
+    embeddedPublicApproval?: ApprovalRequestPublicRead;
     provenance?: ArtifactRevisionProvenanceV1;
+    bodySavedBy?: ArtifactBodySavedByV1;
     /** The one Account the Home saw write this content. Exact reads only. */
     bodyWrittenBy?: string;
-    /** The exact open-approval revision failed body admission before the body was evicted. */
-    evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts' | 'no_app_continuation';
+    /** What the exact approval revision's body said about its Inbox row before the body was evicted. */
+    evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts' | 'no_app_continuation' | 'told_by_run' | 'own_row';
     headerVersion: number;
     bodyVersion?: number;
     storedSizeBytes?: number;

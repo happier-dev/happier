@@ -205,6 +205,27 @@ describe('resolveVoiceConnectRecoveryTarget', () => {
         })).toEqual({ kind: 'unavailable' });
     });
 
+    it.each([
+        [{ source: 'connected', selection: 'profile', profileId: 'account-session' }, { accountId: 'account-session' }],
+        [{ source: 'connected', selection: 'group', groupId: 'group-session' }, { groupId: 'group-session' }],
+    ])('routes to the selected Session account or group from stored metadata', (selection, focus) => {
+        expect(resolveVoiceConnectRecoveryTarget({
+            agentRuntime: codexAgentRuntime,
+            bindingScope: 'session',
+            runtimeTarget,
+            provider: codexProvider,
+            providerConfig: null,
+            sessionMetadata: { connectedServices: {
+                v: 2,
+                bindingsByServiceId: { 'happier.agent.codex/openai-codex': selection },
+            } },
+            connectedServiceEntries: [connectedServiceEntry],
+        })).toMatchObject({
+            kind: 'exact',
+            route: { params: { ...connectedServiceEntry.service, ...focus } },
+        });
+    });
+
     it('fails direct-session recovery closed when the exact session binding is unavailable', () => {
         expect(resolveVoiceConnectRecoveryTarget({
             agentRuntime: codexAgentRuntime,

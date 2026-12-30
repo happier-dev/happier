@@ -72,7 +72,8 @@ export function createWatchSourceObserver(paths) {
     /** Observed files whose bytes or name changed at or after `sinceMs`; null before anything was read. */
     async readChangedFiles(sinceMs) {
       if (observations.size === 0) return null;
-      const since = BigInt(Math.floor(sinceMs)) * 1_000_000n;
+      // File times advance with the kernel's tick, at most 10 ms behind the clock that gave `sinceMs`.
+      const since = BigInt(Math.floor(sinceMs) - 10) * 1_000_000n;
       const changed = [];
       for (const [path, pending] of [...observations]) {
         const stats = (await pending)?.stats;

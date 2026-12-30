@@ -19,6 +19,7 @@ import type { ConnectedAccountIdentityPresenter } from './maskAccountEmail';
 
 import {
   describeConnectedAccountPurposeTargetEligibility,
+  isAgentPurposeDefaultResource,
   resolveConnectedAccountPurposeTeamResourceEligibility,
   type ConnectedAccountPurposeTargetEligibility,
 } from './connectedAccountPurposeTargetEligibility';
@@ -192,7 +193,7 @@ export function holdsEntitledTeamResourceForService(
 ): boolean {
   if (!teamResources?.length) return false;
   return teamResources.some(resource => {
-    if (resource.sourcePresentation?.kind !== 'connected_service'
+    if (!isAgentPurposeDefaultResource(resource) || resource.sourcePresentation?.kind !== 'connected_service'
       || !sameService(resource.sourcePresentation.service, service)) {
       return false;
     }
@@ -219,7 +220,7 @@ export function buildConnectedAccountPurposeTargetChoices(input: ConnectedAccoun
     { kind: 'account', account: account.ref }, null)!);
   const groups = declaredTargets.groups.map(group => resolvePurposeTargetChoice(input,
     { kind: 'group', service: group.ref.service, groupId: group.ref.groupId }, null)!);
-  const teams = (input.teamResources ?? []).filter(resource => (
+  const teams = (input.teamResources ?? []).filter(isAgentPurposeDefaultResource).filter(resource => (
     resource.sourcePresentation?.kind === 'connected_service'
     && sameService(resource.sourcePresentation.service, input.declaration.service)
   )).flatMap(resource => resource.connectedServiceSelections.flatMap(selection => {

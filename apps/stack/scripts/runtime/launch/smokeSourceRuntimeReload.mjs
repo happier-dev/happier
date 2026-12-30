@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { runQaBrowserSession, runQaBrowserWorker } from '../../utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserWorker } from '../../utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserSession } from '../../utils/dev_targets/qa_browser_session.mjs';
 import { resolveControlledQaBrowserTarget } from '../../utils/dev_targets/service_placement.mjs';
 import { pickNextFreeTcpPort } from '../../utils/net/ports.mjs';
 import { killProcessTree } from '../../utils/proc/proc.mjs';

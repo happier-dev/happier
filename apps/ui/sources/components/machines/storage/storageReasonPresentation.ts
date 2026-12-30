@@ -54,7 +54,20 @@ export function storageReasonLabel(reason: StorageReasonV1): string {
     if (reason.code === 'merged_clean' && reason.detail?.mergedByPatchId === true) {
         return t('sessionGitBranches.mergedByPatchId');
     }
+    if (reason.code === 'changed_since_review' && typeof reason.detail?.paths === 'string') {
+        // Enough to see what changed; the next review lists everything.
+        const paths = reason.detail.paths.split('\n');
+        return [t('machineStorage.reasons.changed_since_review'), ...paths.slice(0, 10), ...(paths.length > 10 ? ['…'] : [])].join('\n');
+    }
     if (reason.code === 'policy_unavailable') return t('machineStorage.reasons.facts_unavailable');
+    if (reason.code === 'facts_unavailable') {
+        switch (reason.detail?.cause) {
+            case 'worktree_use_unavailable': return t('machineStorage.reasons.worktree_use_unavailable');
+            case 'worktree_draft_unavailable': return t('machineStorage.reasons.worktree_draft_unavailable');
+            case 'worktree_pull_request_unavailable': return t('machineStorage.reasons.worktree_pull_request_unavailable');
+            case 'worktree_git_unavailable': return t('machineStorage.reasons.worktree_git_unavailable');
+        }
+    }
     if (reason.code === 'unsupported') {
         if (reason.detail?.cause === 'main_checkout_lifecycle_unsupported') return t('machineStorage.ownerLimitations.mainCheckout');
         const categoryId = reason.detail?.categoryId;

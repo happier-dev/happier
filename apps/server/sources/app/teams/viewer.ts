@@ -5,7 +5,7 @@ import { AccountStatus, TeamMembershipStatus, type TeamRole } from "@/storage/en
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveHomeGovernanceAuthority, type HomeGovernanceAccountFacts } from "@/app/home/governance/homeCapabilities";
 
-import { composeTeamActorContext, countActiveTeamOwnersInTx, resolveTeamActorContextInTx, type TeamActorContext } from "./actorContext";
+import { composeTeamActorContext, countActiveTeamOwnersInTx, type TeamActorContext } from "./actorContext";
 import { TEAM_PROJECTION_SELECT, type TeamRecord } from "./projections";
 
 /**
@@ -55,17 +55,6 @@ export function toTeamViewer(context: TeamActorContext | null): TeamViewer | nul
         capabilities: context.capabilities,
         ownerRequired: context.ownerRequired,
     };
-}
-
-/**
- * Resolves the viewer, or `null` when the Team does not exist or the viewer may
- * not see it.
- */
-export async function resolveTeamViewerInTx(
-    tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string }>,
-): Promise<TeamViewer | null> {
-    return toTeamViewer(await resolveTeamActorContextInTx(tx, input));
 }
 
 /**

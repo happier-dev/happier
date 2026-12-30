@@ -1,13 +1,15 @@
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 
 import { classifyGithubResponseFailure, isGithubSuccessStatus, isGithubWriteResponseAmbiguous } from '../errors.js';
-import { readGithubPullRequest } from '../get.js';
-import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
+import type { GithubRepositoryRouteV1 } from '../locator.js';
 import { toTriageFailure } from '../mapping/protocol.js';
 import { createGithubRepositoryReader } from '../repositories.js';
 import type { GithubTriageEntryLocalRefV1 } from '../types.js';
 import type { GithubPullRequestStateResultV1 } from './contracts.js';
 import {
+  confirmGithubPullRequestMutation,
+  githubPullRequestMutationUrl,
+  readGithubPullRequestForMutation,
   reduceGithubPullRequestMutationRead,
   sendGithubPullRequestMutation,
   type GithubMutationDependenciesV1,
@@ -24,19 +26,18 @@ export async function editGithubPullRequest(
 ): Promise<GithubPullRequestStateResultV1> {
   const repositories = dependencies.repositories
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
-  const read = async () => reduceGithubPullRequestMutationRead(
-    await readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+  const current = reduceGithubPullRequestMutationRead(
+    await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
   );
-  const matches = (current: Awaited<ReturnType<typeof read>>) => current.ok
-    && (input.fields.title === undefined || current.overview?.title === input.fields.title)
-    && (input.fields.body === undefined || (current.overview?.body === null ? '' : current.overview?.body) === input.fields.body)
-    && (input.fields.base === undefined || current.overview?.baseBranch === input.fields.base);
-  const current = await read();
+  const matches = (observed: typeof current) => observed.ok
+    && (input.fields.title === undefined || observed.overview?.title === input.fields.title)
+    && (input.fields.body === undefined || (observed.overview?.body === null ? '' : observed.overview?.body) === input.fields.body)
+    && (input.fields.base === undefined || observed.overview?.baseBranch === input.fields.base);
   if (!current.ok) return { kind: 'failed', failure: current.failure };
   if (matches(current)) return { kind: 'applied', effect: 'alreadySatisfied', observation: current.observation };
 
   const confirm = async () => {
-    const observed = await read();
+    const observed = await confirmGithubPullRequestMutation(input.localRef, current.route, repositories, dependencies);
     if (!observed.ok) return { kind: 'uncertain' as const, failure: observed.failure };
     return matches(observed)
       ? { kind: 'applied' as const, observation: observed.observation }
@@ -44,7 +45,7 @@ export async function editGithubPullRequest(
   };
   const settlement = await settleAtMostOnceProviderWrite({
     dispatch: () => sendGithubPullRequestMutation(dependencies, {
-      url: buildGithubApiUrl(['repos', input.route.owner, input.route.name, 'pulls', input.localRef.entryId]),
+      url: githubPullRequestMutationUrl(current.route, input.localRef.entryId),
       method: 'PATCH', body: input.fields,
     }),
     mayHaveChanged: result => !result.ok || isGithubSuccessStatus(result.response.status)

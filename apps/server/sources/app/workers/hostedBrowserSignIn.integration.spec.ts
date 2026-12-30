@@ -2,14 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { acquireQualifiedConnectedServiceRefreshLease, deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { db } from '@/storage/db';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createBoatWeb } from './hostedBoatWeb.testkit';
 import { homeGuestCliEnv } from './hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from './hostedPresetWorker';
@@ -17,11 +21,11 @@ import { startHostedPresetWorker } from './hostedPresetWorker';
 const homeId = `srv_${'b'.repeat(32)}`;
 const ref = { service: { pluginId: 'happier.machine.boat', localId: 'boat-account' }, accountId: 'my-boat' };
 const initialEnv = snapshotEnv();
-let harness: LightSqliteHarness | undefined;
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>> | undefined;
 let worker: ReturnType<typeof startHostedPresetWorker> | undefined;
 
 beforeEach(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-browser-sign-in-', initAuth: true, initEncrypt: true,
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'hosted-browser-sign-in-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
@@ -121,7 +125,14 @@ async function openPreset() {
         if (read.status !== 'resolved' || read.credential.revisionSemantics !== 'revisioned') throw new Error('Expected the connected account');
         return read.credential;
     };
-    return { account, signIn, web, press, row, signedIn, control, errors, onError, readAccount };
+    const noticeFilter = { accountId: account.id, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) };
+    const readComputerNoticeSources = async () => (await db.artifact.findMany({ where: noticeFilter })).flatMap(notice => {
+        const bytes = openArtifactStoredContentBytes({ accountId: account.id, artifactId: notice.id, field: 'header',
+            mode: 'plain', content: notice.header, dataEncryptionKey: notice.dataEncryptionKey })!;
+        const { source } = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes));
+        return source.kind === 'host' && source.topic === 'managed_computer' ? [source] : [];
+    });
+    return { account, signIn, web, press, row, signedIn, control, errors, onError, readAccount, readComputerNoticeSources };
 }
 
 it('makes, stops, starts and deletes a computer with a browser sign-in that ran out and no device on', async () => {
@@ -155,29 +166,88 @@ it('leaves the sign-in to a device that is refreshing it, and goes on with what 
     expect(signIn.state.refreshes).toBe(0);
 }, 120_000);
 
-it('says "sign in again" for the account when the provider refuses to renew it', async () => {
-    const { account, signIn, web, press, row, signedIn, errors, readAccount } = await openPreset();
+it('reports one refused provider sign-in across two computers using the same connection', async () => {
+    const { account, signIn, web, press, row, signedIn, errors, readAccount, readComputerNoticeSources } = await openPreset();
     signIn.state.refused = true;
-    const id = await press();
-    await vi.waitFor(async () => { expect(JSON.stringify((await row(id)).admittedInput), errors()).toContain('connected_service_credential_reconnect_required'); }, { timeout: 30_000 });
+    const first = await press();
+    const expectRefusal = (id: string) => vi.waitFor(async () => {
+        expect(JSON.stringify((await row(id)).admittedInput), errors()).toContain('connected_service_credential_reconnect_required');
+    }, { timeout: 30_000 });
+    await expectRefusal(first);
+    await storeSignIn(account.id, signIn.issue(), { revision: (await readAccount()).credentialRevision! });
+    const second = await press();
+    expect(second).not.toBe(first);
+    await expectRefusal(second);
     expect(web.state.created).toBe(0);
     expect(await readAccount()).toMatchObject({ health: { status: 'needs_reauth', reconnectRequired: true } });
+    expect(await readComputerNoticeSources()).toEqual([{
+        kind: 'host', topic: 'managed_computer', cause: 'provider_sign_in',
+        target: { kind: 'managed_machine', id: first },
+        reconnect: { kind: 'managed_machine', id: first },
+    }]);
 
-    // The person signed in again.
     signIn.state.refused = false;
     await storeSignIn(account.id, signIn.issue(), { revision: (await readAccount()).credentialRevision! });
     await signedIn(await press());
 }, 120_000);
 
+it('reopens the sign-in notice after an API key recovered the connection and was withdrawn', async () => {
+    const { account, signIn, press, row, signedIn, control, errors, readAccount, readComputerNoticeSources } = await openPreset();
+    const expectRefusal = (id: string) => vi.waitFor(async () => {
+        expect(JSON.stringify((await row(id)).admittedInput), errors()).toContain('connected_service_credential_reconnect_required');
+    }, { timeout: 30_000 });
+    const disconnect = async () => {
+        const { credentialRevision } = await readAccount();
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: account.id, ref,
+            expectedCredentialRevision: credentialRevision!, cleanupGroupReferences: true, emergencyRevoke: true,
+        })).toMatchObject({ status: 'deleted' });
+    };
+
+    signIn.state.refused = true;
+    await expectRefusal(await press());
+    expect(await readComputerNoticeSources()).toHaveLength(1);
+
+    await disconnect();
+    const { token } = signIn.issue();
+    expect(await mutateQualifiedConnectedServiceCredential({ accountId: account.id, ref,
+        expectedCredentialRevision: null, authenticationModeId: 'api-key', metadata: { kind: 'token', scopes: [] },
+        content: { t: 'plain', v: { v: 1, values: { token } } },
+    })).toMatchObject({ status: 'written' });
+    const madeWithKey = await press();
+    await signedIn(madeWithKey);
+    expect(await db.simpleCache.count({ where: { key: { startsWith: `managed-computer-notice:${encodeURIComponent(account.id)}:` } } })).toBe(0);
+
+    await disconnect();
+    await control(madeWithKey, 'delete', { intent: 'delete', reviewedDependencies: true });
+    await vi.waitFor(async () => {
+        expect(await row(madeWithKey), errors()).toMatchObject({ allocation: 'bound',
+            cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } });
+    }, { timeout: 30_000 });
+    expect(await readComputerNoticeSources()).toHaveLength(1);
+
+    await storeSignIn(account.id, signIn.issue());
+    await expectRefusal(await press());
+    expect(await readComputerNoticeSources()).toHaveLength(2);
+}, 120_000);
+
 it('says why a computer could not be deleted, and deletes it once the person signed in again', async () => {
-    const { account, signIn, web, press, row, signedIn, control, errors, readAccount } = await openPreset();
+    const { account, signIn, web, press, row, signedIn, control, errors, readAccount, readComputerNoticeSources } = await openPreset();
     const id = await press();
     await signedIn(id);
     signIn.state.refused = true;
     await storeSignIn(account.id, { token: 'ended', refreshToken: 'withdrawn' }, { revision: (await readAccount()).credentialRevision! });
     await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
-    await vi.waitFor(async () => { expect(await row(id), errors()).toMatchObject({ allocation: 'bound',
-        cleanup: { disposition: 'unavailable', reason: 'connected_service_credential_reconnect_required' } }); }, { timeout: 30_000 });
+    const source = {
+        kind: 'host', topic: 'managed_computer', cause: 'provider_sign_in',
+        target: { kind: 'machine', id: (await row(id)).enrolledMachineId },
+        reconnect: { kind: 'managed_machine', id },
+    };
+    await vi.waitFor(async () => {
+        expect(errors()).toContain('connected_service_credential_reconnect_required');
+        expect(await readComputerNoticeSources()).toEqual([source]);
+    }, { timeout: 30_000 });
+    expect(await readAccount()).toMatchObject({ health: { status: 'needs_reauth', reconnectRequired: true } });
+    expect(await row(id)).toMatchObject({ allocation: 'bound', desired: 'delete' });
     expect(web.sandboxes.size).toBe(1);
 
     signIn.state.refused = false;
@@ -189,6 +259,8 @@ it('says why a computer could not be deleted, and deletes it once the person sig
         expect(await row(id), errors()).toMatchObject({ allocation: 'confirmed-absent' });
     }, { timeout: 30_000 });
     expect(web.sandboxes.size).toBe(0);
+    expect(await db.simpleCache.count({ where: { key: { startsWith: `managed-computer-notice:${encodeURIComponent(account.id)}:` } } })).toBe(0);
+    expect(await readComputerNoticeSources()).toEqual([source]);
 }, 120_000);
 
 it('still tells that a computer is gone when the Home renewed the sign-in after a Delete without an answer', async () => {

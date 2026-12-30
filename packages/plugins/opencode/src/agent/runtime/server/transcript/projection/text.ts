@@ -18,10 +18,19 @@ export function extractOpenCodeProjectedText(
   if (!Array.isArray(parts)) return '';
 
   const chunks: string[] = [];
+  let openStepTextIndex: number | undefined;
   for (const part of parts) {
     const projection = classifyOpenCodePartForProjection(part, opts);
-    if (projection.kind !== 'transcript_text' || !projection.text) continue;
-    chunks.push(projection.text);
+    if (projection.kind === 'ignored_internal') continue;
+    if (projection.partType === 'step-start') {
+      // OpenCode V1 retries append a new step to the same assistant message.
+      if (openStepTextIndex !== undefined) chunks.length = openStepTextIndex;
+      openStepTextIndex = chunks.length;
+    } else if (projection.partType === 'step-finish') {
+      openStepTextIndex = undefined;
+    } else if (projection.kind === 'transcript_text' && projection.text) {
+      chunks.push(projection.text);
+    }
   }
   return chunks.join(OPEN_CODE_TRANSCRIPT_PART_BREAK).trim();
 }

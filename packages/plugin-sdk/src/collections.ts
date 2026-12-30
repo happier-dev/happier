@@ -23,7 +23,7 @@ import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContr
 import type { PluginCollectionBatchAssertV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import type { PluginCollectionSharingIdentityV1, PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 export { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 };
 
@@ -113,6 +113,8 @@ export type PluginCollectionRow<TValue extends Readonly<Record<string, JsonValue
     rowId: string;
     revision: number;
     value: TValue;
+    /** The host opened an encrypted row key copy that the Account did not make. */
+    keyCopyNotAccountMade?: true;
 }>;
 
 /** One item retains its owner's identity when read or edited by a grantee. */
@@ -127,19 +129,23 @@ export type PluginCollectionSharing<
         principal: PrincipalRefV1;
         accessLevel: 'view' | 'edit';
         expectedRevision: number;
-    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
+    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean; revision?: number }>>;
     listGrants(rowId: string, options?: PluginCancellationOptions): Promise<Readonly<{
         ownerAccountId: string;
         access: ResourceCallerAccessV1;
         grants: readonly ResourceAccessGrantRowV1[];
     }>>;
+    revokeTeamGrants(rowIds: readonly string[], options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     revokeGrant(rowId: string, request: Readonly<{ principal: PrincipalRefV1 }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     sharedWithMe(request?: Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
         query?: PluginCollectionQuery<TIndexId | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>;
     }>, options?: PluginCancellationOptions): Promise<Readonly<{
         rows: readonly (PluginSharedCollectionRow<TValue> & Pick<PluginCollectionSharingResourceV1, 'sharedWithTeamScope'>)[];
         nextCursor?: string;
-    } & Pick<PluginCollectionSharingListResponseV1, 'changeCursor'>>>;
+    } & Pick<PluginCollectionSharingListResponseV1, 'changeCursor'> & {
+        /** Admitted Team rows whose bodies were unavailable on this page. */
+        identities?: readonly PluginCollectionSharingIdentityV1[];
+    }>>;
     get(address: Readonly<{ ownerAccountId: string; rowId: string }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
     put(request: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
 }>;
@@ -303,6 +309,7 @@ export interface PluginAccountCollection<
      *
      * `field` must be this collection's row-id field or a field of one declared
      * index; anything else is rejected rather than derived.
+     * Treat the returned tag as opaque and store or pass it through unchanged.
      */
     identityTag(
         request: Readonly<{

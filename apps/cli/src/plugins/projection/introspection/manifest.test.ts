@@ -38,8 +38,7 @@ describe('manifest contribution introspection', () => {
     const field = manifest.contributes.voiceProviders[0]!.settings!.fields[0]!;
     const schema = field.schema;
     let schemaReads = 0;
-    // The real Voice platform projector parses settings and compiles this
-    // schema with AJV. Instrument its admitted input rather than the compiler.
+    // Voice platforms are available from the admitted declaration without reopening its settings schema.
     Object.defineProperty(field, 'schema', {
       get() { schemaReads++; return schema; }, enumerable: true,
     });
@@ -49,15 +48,19 @@ describe('manifest contribution introspection', () => {
         occurredAtMs: generation, diagnostics: [],
       })
     );
-    expect(project(1)).toMatchObject({ generation: 1 });
+    const first = project(1);
+    expect(first.generation).toBe(1);
+    expect(first.contributions).toContainEqual(expect.objectContaining({
+      contribution: expect.objectContaining({ qualifiedId: 'acme.retained/voiceProviders/speech' }),
+      platforms: ['web'],
+    }));
     const firstReads = executionReads;
-    const firstSchemaReads = schemaReads;
     expect(firstReads).toBeGreaterThan(0);
-    expect(firstSchemaReads).toBeGreaterThan(0);
+    expect(schemaReads).toBe(0);
     expect(project(2)).toMatchObject({ generation: 2 });
     expect(project(3)).toMatchObject({ generation: 3 });
     expect(executionReads).toBe(firstReads);
-    expect(schemaReads).toBe(firstSchemaReads);
+    expect(schemaReads).toBe(0);
     project(4, 'development');
     expect(collectManifestContributionIntrospectionCandidates({ manifest, source: 'development' })[0]?.source)
       .toBe('development');

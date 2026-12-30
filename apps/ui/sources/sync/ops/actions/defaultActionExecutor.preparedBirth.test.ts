@@ -3,6 +3,7 @@ import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REC
     ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, openProfileRecordContentV1,
     type ProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -35,6 +36,10 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/c
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { buildBotMemoryUpkeepInitialTriggerV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { createUiWorkflowAction } from './workflowActionDeps';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -160,7 +165,8 @@ it.each([
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'restricted', expected: 'access_denied' },
     { recoveryKey: 'replaced', target: 'persistent', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
-    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
+    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
+    { recoveryKey: 'unenrolled', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
 ] as const)('starts on the person\'s own Machine only in a key format it can open ($recoveryKey/$target/$accessClass)', async ({ recoveryKey, target, accessClass, expected }) => {
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'e2ee' });
@@ -173,10 +179,10 @@ it.each([
     const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
     const locatorFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: {
-        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true,
+        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        ...(recoveryKey !== 'unenrolled' ? { pqEnrollmentAvailable: true, accountScopedWriteV2At: 12 } : {}),
         ...(recoveryKey === 'replaced' ? { signingKeyFingerprint: locatorFingerprint, contentKeyFingerprint: locatorFingerprint,
-            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey),
-            accountScopedWriteV2At: 12 } : {}),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey) } : {}),
     } });
     await homes.switchAccount(serverId, 'recipient', credentials);
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
@@ -222,16 +228,21 @@ it.each([
     { mode: 'plain', outcome: 'accepted' }, { mode: 'plain', outcome: 'lost_response' },
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'unconfirmed_installation' }, { mode: 'e2ee', outcome: 'team' },
-    { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
+    { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_known_folder' },
+    { mode: 'e2ee', outcome: 'own_root_team' }, { mode: 'e2ee', outcome: 'plain_rejoin_receipt' },
+    { mode: 'e2ee', outcome: 'unrelated_key' },
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
     const forbiddenDelivery = outcome === 'restricted' || outcome === 'ephemeral';
     const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || outcome === 'unconfirmed_installation' || forbiddenDelivery);
-    const teamAudience = outcome === 'team' || outcome === 'own_root_team';
+    const teamAudience = outcome === 'team' || outcome === 'own_root_team' || outcome === 'unrelated_key';
     const currentOwner = outcome === 'own_root_current';
-    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
+    const knownOwnFolder = outcome === 'own_root_known_folder';
+    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner || knownOwnFolder
+        || outcome === 'plain_rejoin_receipt';
+    const initialTrigger = buildBotMemoryUpkeepInitialTriggerV1(false);
     const protectedBirth = ownRoot;
     let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
@@ -263,15 +274,20 @@ it.each([
         } });
     }
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-        body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        body: { ...(knownOwnFolder ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            homeId: 'srv_birth', accountId: 'recipient', secret: new Uint8Array(32).fill(9),
+        }) : createAccountEncryptionCurrentnessFixtureForCredentials(credentials)),
             ...(ownRoot ? { pqEnrollmentAvailable: true } : {}),
             ...(currentOwner ? { accountScopedWriteV2At: 1 } : {}) },
     });
+    let sessionId = 'browser-bot';
     let sessionDataEncryptionKey: string | null = null;
     const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
     const sideChatUiRouteV1 = { rendererId: 'side-chat-opener', recordPin: { kind: 'workflow', id: 'release' } };
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
-        executionTarget: { serverId, machineId: 'asleep-machine' }, directory: { kind: 'managed' },
+        executionTarget: { serverId, machineId: 'asleep-machine' },
+        directory: knownOwnFolder ? { kind: 'path', path: '/repo/bot' } : { kind: 'managed' },
+        ...(knownOwnFolder ? { initialTriggers: [initialTrigger] } : {}),
         profileId: 'birth-preset',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         identity: { bot: { kind: 'bot' }, createdAsBot: true }, memoryEnabled: false,
@@ -292,30 +308,86 @@ it.each([
         if (!response) throw new Error('Missing birth snapshot');
         return { status: response.status, body: await response.json() };
     } });
+    const automations = createWorkflowAutomationHttpBoundary();
+    if (knownOwnFolder) {
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(serverId, `GET ${path}`, { body: createRootLayoutFeaturesResponse() });
+        }
+        await getServerFeaturesSnapshot({ serverId, force: true });
+        for (const path of ['/v3/automations', '/v3/automations/query']) {
+            homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
+                const response = await automations.handle(new URL(http.url), http.init);
+                if (!response) throw new Error('Missing Automation boundary');
+                if (path === '/v3/automations') events.push('automation');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+    }
     let audiencePrepared = false;
     const member = teamAudience ? await makeSignedAccountResourceRecipient({
         homeId: 'srv_birth', accountId: 'team-member', recoverySecret: new Uint8Array(32).fill(28),
     }) : null;
-    homes.answer(serverId, 'GET /v2/sessions/browser-bot/data-key/envelopes', { select: () => ({ body: {
-        status: 'required', summary: { prepared: audiencePrepared ? 1 : 0, pending: audiencePrepared ? 0 : 1, invalid: 0, recipientKeyUnavailable: 0 }, nextCursor: null,
-        items: audiencePrepared || !member ? [] : [{ recipientAccountId: 'team-member', envelopeState: 'missing',
-            contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, currentRecipient: member.projection }],
-    } }) });
-    homes.answer(serverId, 'PATCH /v2/sessions/browser-bot/data-key/envelopes', { select: async raw => {
-        if (!raw || typeof raw !== 'object' || !member) throw new Error('Missing Team recipient preparation');
-        const entries = Reflect.get(raw, 'entries');
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const key = sessionDataEncryptionKey
-            ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey, { dataKeyPurpose: 'session' })
-            : null;
-        expect(key).not.toBeNull();
-        expect(entries[0].recipientContentPublicKeyFingerprint).toBe(member.verified.bindingFingerprint);
-        const recipient = await createXWingDraft11Recipient(member.xWingSeed);
-        expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(entries[0].encryptedDataKey, 'base64'),
-            purpose: 'session', kem: await loadXWingDraft11(), recipient })).toEqual(key);
-        audiencePrepared = true;
-        return { body: { appliedCount: 1 } };
-    } });
+    const answerSessionRoutes = () => {
+        homes.answer(serverId, `GET /v2/sessions/${sessionId}/data-key/envelopes`, { select: () => ({ body: {
+            status: 'required', summary: { prepared: audiencePrepared ? 1 : 0, pending: audiencePrepared ? 0 : 1, invalid: 0, recipientKeyUnavailable: 0 }, nextCursor: null,
+            items: audiencePrepared || !member ? [] : [{ recipientAccountId: 'team-member', envelopeState: 'missing',
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, currentRecipient: member.projection }],
+        } }) });
+        homes.answer(serverId, `PATCH /v2/sessions/${sessionId}/data-key/envelopes`, { select: async raw => {
+            if (!raw || typeof raw !== 'object' || !member) throw new Error('Missing Team recipient preparation');
+            const entries = Reflect.get(raw, 'entries');
+            const encryption = await createEncryptionFromAuthCredentials(credentials);
+            const key = sessionDataEncryptionKey
+                ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey, { dataKeyPurpose: 'session' })
+                : null;
+            expect(key).not.toBeNull();
+            expect(entries[0].recipientContentPublicKeyFingerprint).toBe(member.verified.bindingFingerprint);
+            const recipient = await createXWingDraft11Recipient(member.xWingSeed);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(entries[0].encryptedDataKey, 'base64'),
+                purpose: 'session', kem: await loadXWingDraft11(), recipient })).toEqual(key);
+            audiencePrepared = true;
+            return { body: { appliedCount: 1 } };
+        } });
+        homes.answer(serverId, `GET /v1/access-keys/${sessionId}/asleep-machine`, { select: (_raw, http) => {
+            expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+            return { body: { accessKey: machineBound ? { data: 'bound-key' } : null } };
+        } });
+        homes.answer(serverId, `POST /v1/access-keys/${sessionId}/asleep-machine`, { select: (raw, http) => {
+            expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+            expect(raw).toMatchObject({ data: expect.any(String) });
+            machineBound = true;
+            events.push('machine-binding');
+            return { body: { success: true, accessKey: { data: Reflect.get(raw as object, 'data') } } };
+        } });
+        homes.answer(serverId, `/v2/sessions/${sessionId}/pending/template-onboarding`, { select: async (raw, http) => {
+            events.push('onboarding');
+            expect(machineBound).toBe(true);
+            expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+            if (teamAudience) expect(audiencePrepared).toBe(true);
+            const request = raw && typeof raw === 'object' ? Reflect.get(raw, 'request') : null;
+            const sealedBootstrap = request && typeof request === 'object' ? Reflect.get(request, 'requesterBootstrap') : null;
+            postedBootstraps.push({ sealedBootstrap, disposition: expectedDisposition });
+            const body = SessionPendingTemplateOnboardingRequestV1Schema.parse(raw);
+            expect(Object.keys(body)).toEqual(['request']);
+            expect({ targetMachineId: body.request.targetMachineId, requestedAction: body.request.requestedAction })
+                .toEqual({ targetMachineId: 'asleep-machine', requestedAction: { v: 1, kind: 'send_now' } });
+            onboardingTimings.push(Reflect.get(body.request, 'usageTimingV1'));
+            if (mode === 'plain') expect(body.request.content).toMatchObject({ t: 'plain', v: { meta: { happierProvenanceV1: { producer: 'hostOnboarding' } } } });
+            else {
+                expect(body.request.content.t).toBe('encrypted');
+                expect(body.request.requestEqualityEvidenceV1).toMatchObject({ kind: 'e2eeTag' });
+                const encryption = await createEncryptionFromAuthCredentials(credentials);
+                const key = sessionDataEncryptionKey ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey, { dataKeyPurpose: 'session' }) : null;
+                expect(key).not.toBeNull();
+                const codec = await encryption.openEncryption(key);
+                if (body.request.content.t !== 'encrypted') throw new Error('Expected sealed onboarding');
+                const [record] = await codec.decrypt([decodeBase64(body.request.content.c, 'base64')]);
+                expect(record).toMatchObject({ meta: { happierProvenanceV1: { producer: 'hostOnboarding' } } });
+            }
+            if (outcome === 'lost_response') return { dispatchThenFail: true };
+            return { body: { v: 1, result: { status: events.filter(value => value === 'onboarding').length > 1 ? 'alreadyAccepted' : 'accepted', localId: body.request.localId } } };
+        } });
+    };
     homes.answer(serverId, 'POST /v1/sessions', { select: async (raw, http) => {
         events.push('birth');
         expect(raw).toMatchObject({ organizationPlacement: input.organizationPlacement, encryptionMode: mode });
@@ -358,54 +430,38 @@ it.each([
             ...(protectedBirth && targetAccount === 'recipient' ? { installationId: 'test-installation' } : {}),
             profileDigest: projectAutomationSessionLifecycleLaunchProfileId('birth-preset'),
         });
-        const response = boundary.createSessionFromPost('browser-bot', http.init);
+        if (teamAudience && events.length === 1) {
+            const preparedId = Reflect.get(raw, 'preparedFinalSessionId');
+            if (typeof preparedId !== 'string') throw new Error('Missing prepared Session id');
+            sessionId = preparedId;
+        }
+        answerSessionRoutes();
+        const response = boundary.createSessionFromPost(sessionId, http.init);
         if (ownRoot && targetAccount === 'recipient') {
             const postedTag = sessionDataEncryptionKey === null
                 ? null : decodeEncryptedDataKeyEnvelopeV1Base64(sessionDataEncryptionKey)?.[0];
             expect(postedTag === ENCRYPTED_DATA_KEY_SELF_TAG).toBe(protectedBirth);
         }
         const body = await response.json();
+        if (outcome === 'unrelated_key') {
+            const encryption = await createEncryptionFromAuthCredentials(credentials);
+            const { session: other } = await createSessionCreateOrLoad({
+                credentials, accountMode: 'e2ee', encryption,
+                accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
+                tag: 'other', metadata: { name: 'Other Session' }, randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+                request: async (_path, init) => boundary.createSessionFromPost('other', init ?? {}),
+            });
+            body.session.dataEncryptionKey = other.dataEncryptionKey;
+            body.session.metadata = other.metadata;
+        }
+        if (outcome === 'plain_rejoin_receipt') {
+            body.created = false;
+            body.session.encryptionMode = 'plain';
+            body.session.dataEncryptionKey = null;
+            body.session.metadata = JSON.stringify({ v: 1 });
+        }
         sessionDataEncryptionKey = body.session.dataEncryptionKey;
         return { status: response.status, body, headers: Object.fromEntries(response.headers) };
-    } });
-    homes.answer(serverId, 'GET /v1/access-keys/browser-bot/asleep-machine', { select: (_raw, http) => {
-        expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
-        return { body: { accessKey: machineBound ? { data: 'bound-key' } : null } };
-    } });
-    homes.answer(serverId, 'POST /v1/access-keys/browser-bot/asleep-machine', { select: (raw, http) => {
-        expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
-        expect(raw).toMatchObject({ data: expect.any(String) });
-        machineBound = true;
-        events.push('machine-binding');
-        return { body: { success: true, accessKey: { data: Reflect.get(raw as object, 'data') } } };
-    } });
-    homes.answer(serverId, '/v2/sessions/browser-bot/pending/template-onboarding', { select: async (raw, http) => {
-        events.push('onboarding');
-        expect(machineBound).toBe(true);
-        expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
-        if (teamAudience) expect(audiencePrepared).toBe(true);
-        const request = raw && typeof raw === 'object' ? Reflect.get(raw, 'request') : null;
-        const sealedBootstrap = request && typeof request === 'object' ? Reflect.get(request, 'requesterBootstrap') : null;
-        postedBootstraps.push({ sealedBootstrap, disposition: expectedDisposition });
-        const body = SessionPendingTemplateOnboardingRequestV1Schema.parse(raw);
-        expect(Object.keys(body)).toEqual(['request']);
-        expect({ targetMachineId: body.request.targetMachineId, requestedAction: body.request.requestedAction })
-            .toEqual({ targetMachineId: 'asleep-machine', requestedAction: { v: 1, kind: 'send_now' } });
-        onboardingTimings.push(Reflect.get(body.request, 'usageTimingV1'));
-        if (mode === 'plain') expect(body.request.content).toMatchObject({ t: 'plain', v: { meta: { happierProvenanceV1: { producer: 'hostOnboarding' } } } });
-        else {
-            expect(body.request.content.t).toBe('encrypted');
-            expect(body.request.requestEqualityEvidenceV1).toMatchObject({ kind: 'e2eeTag' });
-            const encryption = await createEncryptionFromAuthCredentials(credentials);
-            const key = sessionDataEncryptionKey ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey, { dataKeyPurpose: 'session' }) : null;
-            expect(key).not.toBeNull();
-            const codec = await encryption.openEncryption(key);
-            if (body.request.content.t !== 'encrypted') throw new Error('Expected sealed onboarding');
-            const [record] = await codec.decrypt([decodeBase64(body.request.content.c, 'base64')]);
-            expect(record).toMatchObject({ meta: { happierProvenanceV1: { producer: 'hostOnboarding' } } });
-        }
-        if (outcome === 'lost_response') return { dispatchThenFail: true };
-        return { body: { v: 1, result: { status: events.filter(value => value === 'onboarding').length > 1 ? 'alreadyAccepted' : 'accepted', localId: body.request.localId } } };
     } });
     let expectedDisposition: 'created' | 'rejoined' = 'created';
     // The template owner's internal reviewed child passes this host continuation
@@ -420,11 +476,16 @@ it.each([
             }, { hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' },
                 ...(ordinarySetupBirth ? { machineSetupPlanInput: { homeId: 'srv_birth', machineId: 'asleep-machine' } } : {}),
                 beforeLaunch: async birth => {
-                    expect(birth).toMatchObject({ sessionId: 'browser-bot', disposition: expectedDisposition, metadataRevision: 0 });
+                    expect(birth).toMatchObject({ sessionId: sessionId, disposition: expectedDisposition, metadataRevision: 0 });
                     events.push('content');
                     if (outcome === 'retired') await homes.switchAccount(serverId, 'other-account');
                 },
-            });
+            }, knownOwnFolder ? {
+                start: async () => { throw new Error('Own-content-root birth must not start by Machine RPC'); },
+                workflowAction: request => createUiWorkflowAction({ account })({
+                    ...request, context: { surface: 'ui', authority: 'present_user', serverId: account.serverId, runtimeAccountId: account.accountId },
+                }),
+            } : undefined);
         } finally { account.dispose(); }
     };
     if (mode === 'e2ee' && !forbiddenDelivery) {
@@ -446,25 +507,36 @@ it.each([
         expect(postedBootstraps).toEqual([]);
         return;
     }
+    if (outcome === 'plain_rejoin_receipt') {
+        await expect(run()).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+        expect(events).toEqual(['birth']);
+        return;
+    }
+    if (outcome === 'unrelated_key') {
+        await expect(run()).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
+        expect(audiencePrepared).toBe(false);
+        expect(events).toEqual(['birth', 'machine-binding']);
+        return;
+    }
     if (outcome === 'retired') {
         await expect(run()).rejects.toMatchObject({ code: 'action_account_scope_changed' });
         expect(events).toEqual(['birth', 'machine-binding', 'content']);
     } else {
         const result = await run();
-        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', sessionId: 'browser-bot',
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', sessionId: sessionId,
             initialInput: { status: outcome === 'lost_response' ? 'outcomeUnknown' : 'accepted' } });
-        expect(events).toEqual(['birth', 'machine-binding', 'content', 'onboarding']);
+        expect(events).toEqual(['birth', 'machine-binding', 'content', ...(knownOwnFolder ? ['automation'] : []), 'onboarding']);
         const account = await captureLazyActionAccountContext(serverId);
         try {
-            const owned = await readUiOwnedSessionForAction(account, { serverId, sessionId: 'browser-bot' }, {});
+            const owned = await readUiOwnedSessionForAction(account, { serverId, sessionId: sessionId }, {});
             expect(owned.executionTarget).toEqual({ machineId: 'asleep-machine', agentId: 'codex' });
             // First Pending activation has no provider resume id: its persisted
             // birth must already identify the connected-service materialization.
             expect(readConnectedServiceMaterializationIdentityV1FromMetadata(owned.metadata)).not.toBeNull();
-            expect(buildResumeSessionBaseOptionsFromSession({ sessionId: 'browser-bot',
+            expect(buildResumeSessionBaseOptionsFromSession({ sessionId: sessionId,
                 session: createSessionFixture({ metadata: owned.metadata, active: false }), resumeCapabilityOptions: {},
                 resumeTargetOverride: { machineId: owned.executionTarget?.machineId, directory: '/tmp' },
-            })).toMatchObject({ sessionId: 'browser-bot', machineId: 'asleep-machine', agentTarget: input.agentTarget });
+            })).toMatchObject({ sessionId: sessionId, machineId: 'asleep-machine', agentTarget: input.agentTarget });
         } finally { account.dispose(); }
     }
     expect(onboardingTimings).toEqual(outcome === 'retired' ? [] : [{ v: 1, minMs: null, maxMs: null }]);
@@ -472,8 +544,22 @@ it.each([
         expectedDisposition = 'rejoined';
         const rejoined = await run();
         expect(rejoined, JSON.stringify(rejoined)).toMatchObject({ type: 'success', disposition: 'rejoined',
-            sessionId: 'browser-bot', initialInput: { status: 'alreadyAccepted' } });
+            sessionId: sessionId, initialInput: { status: 'alreadyAccepted' } });
         expect(events).toEqual(['birth', 'machine-binding', 'content', 'onboarding', 'birth', 'content', 'onboarding']);
+    }
+    if (knownOwnFolder) {
+        expect(automations.creates).toHaveLength(1);
+        expect(automations.creates[0]).toMatchObject({
+            scopeSessionId: sessionId,
+            triggers: [{ trigger: { kind: 'schedule', enabled: false, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 0' } } }],
+        });
+        expectedDisposition = 'rejoined';
+        const rejoined = await run();
+        expect(rejoined, JSON.stringify(rejoined)).toMatchObject({ type: 'success', disposition: 'rejoined',
+            sessionId, initialInput: { status: 'alreadyAccepted' } });
+        expect(automations.creates).toHaveLength(1);
+        expect(postedBootstraps).toHaveLength(2);
+        return;
     }
     if (protectedBirth) {
         expect(postedBootstraps).toEqual([{
@@ -499,7 +585,7 @@ it.each([
         expect({ v: requesterContext.v, disposition: requesterContext.disposition,
             sessionId: 'sessionId' in requesterContext ? requesterContext.sessionId : null,
             sessionCreationDisposition: 'sessionCreationDisposition' in requesterContext ? requesterContext.sessionCreationDisposition : null })
-            .toEqual({ v: 1, disposition: 'ordinary_requester', sessionId: 'browser-bot', sessionCreationDisposition: disposition });
+            .toEqual({ v: 1, disposition: 'ordinary_requester', sessionId: sessionId, sessionCreationDisposition: disposition });
         const requesterCredentials = openedBootstrap.requesterBootstrap.credentials;
         // Compare credential bytes as booleans so failed assertions never print sign-in material.
         expect(requesterCredentials.token === credentials.token).toBe(true);
@@ -598,8 +684,11 @@ it('greets with the Session\'s own key where an encrypted Account gives the comp
     } finally { account.dispose(); }
 });
 
-async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
-    refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
+it('aaw-ao-starts a template without a greeting on another Account’s computer', () =>
+    runTemplateCopy({ mode: 'plain', requireApproval: true, scopedCustodian: 'somebody-else', personWillSendFirstInput: true }));
+
+async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian, personWillSendFirstInput }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
+    personWillSendFirstInput?: true; refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true,
         ...(scopedCustodian ? { hostedEscrowEnabled: false } : {}) });
@@ -658,6 +747,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     const catalogMaterial = mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null;
     const presetRows = new Map<string, { id: string; revision: number; content: ProfileRecordContentV1 }>();
     let profileGuard = 0;
+    homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`, { body: { status: 'absent' } });
     homes.answer(serverId, PROFILE_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows: [...presetRows.values()],
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: profileGuard, transferControl: { status: 'absent' } } }) });
     homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { select: () => ({ body: { status: 'ready', revision: profileGuard } }) });
@@ -700,6 +790,44 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         if (!response) throw new Error('Missing Session batch boundary');
         return { status: response.status, body: await response.json() };
     } });
+    let sessionId = 'browser-template-bot';
+    let machineBound = false;
+    const answerSessionRoutes = () => {
+        homes.answer(serverId, `GET /v1/access-keys/${sessionId}/offline-template-machine`, { select: (_raw, http) => {
+            expectBearer(http.init);
+            return { body: { accessKey: machineBound ? { data: 'bound-key' } : null } };
+        } });
+        homes.answer(serverId, `POST /v1/access-keys/${sessionId}/offline-template-machine`, { select: (raw, http) => {
+            expectBearer(http.init);
+            expect(raw).toMatchObject({ data: expect.any(String) });
+            machineBound = true;
+            events.push('machine-binding');
+            return { body: { success: true, accessKey: { data: Reflect.get(raw as object, 'data') } } };
+        } });
+        for (const method of ['GET', 'PATCH']) homes.answer(serverId, `${method} /v2/sessions/${sessionId}`, {
+            select: async (_raw, http) => {
+                expectBearer(http.init);
+                const response = boundary.handle(http.url, http.init);
+                if (!response) throw new Error('Missing Session transport');
+                if (method === 'PATCH') events.push('content');
+                return { status: response.status, body: await response.json() };
+            },
+        });
+        homes.answer(serverId, `GET /v2/sessions/${sessionId}/data-key/envelopes`, { select: (_raw, http) => {
+            expectBearer(http.init);
+            expect(machineBound).toBe(true);
+            events.push('audience');
+            return { body: { status: 'required', items: [], nextCursor: null,
+                summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 } } };
+        } });
+        homes.answer(serverId, `/v2/sessions/${sessionId}/pending/template-onboarding`, { select: async raw => {
+            events.push('onboarding');
+            const request = SessionPendingTemplateOnboardingRequestV1Schema.parse(raw);
+            expect(Object.keys(request)).toEqual(['request']);
+            if (scopedCustodian) expect(request.request).not.toHaveProperty('requesterBootstrap');
+            return { body: { v: 1, result: { status: 'accepted', localId: request.request.localId } } };
+        } });
+    };
     homes.answer(serverId, 'POST /v1/sessions', { select: async (raw, http) => {
         events.push('birth');
         if (!raw || typeof raw !== 'object') throw new Error('Missing birth');
@@ -709,47 +837,19 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         expect(Reflect.has(raw, 'templateRequesterAuthorization')).toBe(false);
         expectBearer(http.init);
         if (!http.init) throw new Error('Expected the Session birth request');
-        const response = boundary.createSessionFromPost('browser-template-bot', http.init);
+        if (mode === 'e2ee') {
+            const preparedId = Reflect.get(raw, 'preparedFinalSessionId');
+            if (typeof preparedId !== 'string') throw new Error('Missing prepared Session id');
+            sessionId = preparedId;
+        }
+        answerSessionRoutes();
+        const response = boundary.createSessionFromPost(sessionId, http.init);
         return { body: await response.json() };
-    } });
-    let machineBound = false;
-    homes.answer(serverId, 'GET /v1/access-keys/browser-template-bot/offline-template-machine', { select: (_raw, http) => {
-        expectBearer(http.init);
-        return { body: { accessKey: machineBound ? { data: 'bound-key' } : null } };
-    } });
-    homes.answer(serverId, 'POST /v1/access-keys/browser-template-bot/offline-template-machine', { select: (raw, http) => {
-        expectBearer(http.init);
-        expect(raw).toMatchObject({ data: expect.any(String) });
-        machineBound = true;
-        events.push('machine-binding');
-        return { body: { success: true, accessKey: { data: Reflect.get(raw as object, 'data') } } };
-    } });
-    for (const method of ['GET', 'PATCH']) homes.answer(serverId, `${method} /v2/sessions/browser-template-bot`, {
-        select: async (_raw, http) => {
-            expectBearer(http.init);
-            const response = boundary.handle(http.url, http.init);
-            if (!response) throw new Error('Missing Session transport');
-            if (method === 'PATCH') events.push('content');
-            return { status: response.status, body: await response.json() };
-        },
-    });
-    homes.answer(serverId, 'GET /v2/sessions/browser-template-bot/data-key/envelopes', { select: (_raw, http) => {
-        expectBearer(http.init);
-        expect(machineBound).toBe(true);
-        events.push('audience');
-        return { body: { status: 'required', items: [], nextCursor: null,
-            summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 } } };
-    } });
-    homes.answer(serverId, '/v2/sessions/browser-template-bot/pending/template-onboarding', { select: async raw => {
-        events.push('onboarding');
-        const request = SessionPendingTemplateOnboardingRequestV1Schema.parse(raw);
-        expect(Object.keys(request)).toEqual(['request']);
-        if (scopedCustodian) expect(request.request).not.toHaveProperty('requesterBootstrap');
-        return { body: { v: 1, result: { status: 'accepted', localId: request.request.localId } } };
     } });
     const automations = createWorkflowAutomationHttpBoundary();
     const startRequests: unknown[] = [];
     if (scopedAccess) {
+        answerSessionRoutes();
         for (const path of ['/v3/automations', '/v3/automations/query']) homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
             const response = await automations.handle(new URL(http.url), http.init);
             if (!response) throw new Error('Missing Automation boundary');
@@ -778,7 +878,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
             }, installationRecipient: { ...installationRecipientAnswerFixture(installationKeys, 'asleep-installation'),
                 ...(actionId === 'session.spawn_new' ? { accessClass: 'restricted' } : {}) } }) };
         } });
-        homes.answer(serverId, 'POST /v1/sessions/browser-template-bot/machine-secret-grants', { body: { ok: true, grants: [] } });
+        homes.answer(serverId, `POST /v1/sessions/${sessionId}/machine-secret-grants`, { body: { ok: true, grants: [] } });
         // The computer commits the Session itself and answers with it, as for every start the person makes there.
         homes.answer(serverId, '/v1/actions/session.spawn_new', { select: async raw => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
@@ -791,8 +891,8 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
                 directory: '/home/bot', accountSettings: {}, materializationIdentity: { v: 1, id: 'born-there', createdAt: 1 } });
             await createSessionCreateOrLoad({ credentials, accountMode: 'plain', encryption: null, accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', credentials),
                 tag: 'born-there', metadata: { ...bornMetadata, profileId: input.profileId }, randomBytes: tweetnacl.randomBytes, recipientHomeId: 'srv_template_birth',
-                request: async (_path, init) => boundary.createSessionFromPost('browser-template-bot', init!), assertCurrent: () => {} });
-            const started = { type: 'success', sessionId: 'browser-template-bot', executionTarget: input.executionTarget,
+                request: async (_path, init) => boundary.createSessionFromPost(sessionId, init!), assertCurrent: () => {} });
+            const started = { type: 'success', sessionId, executionTarget: input.executionTarget,
                 organizationPlacement: { sectionId: null, tagIds: [] }, disposition: startRequests.length > 1 ? 'rejoined' : 'created', initialInput: { status: 'notRequested' } };
             // One computer answers when the Session runs; the other names the committed Session first and says later that it runs.
             const operation = { operationId: 'start-operation', serverId: 'srv_template_birth', machineId: 'offline-template-machine' };
@@ -826,6 +926,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     } });
     const copy = () => executor.execute('template.instantiate', {
         source: { kind: 'artifact', serverId, artifactId: sourceId }, expectedVersion: '1.0.0', expectedRevision: source.revision,
+        ...(personWillSendFirstInput ? { personWillSendFirstInput } : {}),
         setup: { software: [], accounts: [], mcpServers: [{ key: 'docs', selection: { action: 'bind',
             inputs: { topic: { t: 'literal', v: 'guide' } } } }] },
         creation: { creationKey: 'full-browser-template', executionTarget: { serverId, machineId: 'offline-template-machine' },
@@ -843,8 +944,9 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         expect(JSON.stringify(roles.result)).not.toContain('Help carefully.');
         return;
     }
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'browser-template-bot', initialInput: { status: 'accepted' } } });
-    const response = boundary.handle('https://browser-template.test/v2/sessions/browser-template-bot', {});
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId,
+        initialInput: { status: personWillSendFirstInput ? 'notRequested' : 'accepted' } } });
+    const response = boundary.handle(`https://browser-template.test/v2/sessions/${sessionId}`, {});
     const stored = await response!.json();
     const owner = readOwnerMetadata(stored.session.ownerMetadata);
     expect(owner.work?.templateInstance).toMatchObject({ v: 1,
@@ -874,16 +976,21 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     expect(owner.work?.templateInstance).toMatchObject({ skillIds: { guide: selections.skills.forceIncludeSkillIds[0] },
         mcpServerIds: { docs: server.id } });
     expect(events[0]).toBe('birth');
+    if (personWillSendFirstInput) {
+        expect(startRequests).toHaveLength(1);
+        expect(events).toEqual(['birth', 'content', 'content', 'automation']);
+        return;
+    }
     if (scopedCustodian) {
         // Its own steps come after the ordinary start, which knows nothing of the template.
         expect(JSON.stringify(startRequests)).not.toMatch(/template\.instantiate|initialTriggers/);
         expect(startRequests).toHaveLength(1);
         expect(events).toEqual(['birth', ...(scopedCustodian === 'recipient' ? ['machine-binding', 'running'] : []), 'content', 'content', 'automation', 'onboarding']);
         expect(automations.creates).toHaveLength(1);
-        expect(automations.creates[0]).toMatchObject({ scopeSessionId: 'browser-template-bot', triggers: [{ trigger: { kind: 'schedule', enabled: false } }] });
+        expect(automations.creates[0]).toMatchObject({ scopeSessionId: sessionId, triggers: [{ trigger: { kind: 'schedule', enabled: false } }] });
         // The same copy once more finds the same Session and its automation, and saves nothing again.
         const again = await copy();
-        expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId: 'browser-template-bot' } });
+        expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId } });
         expect(startRequests).toHaveLength(2);
         expect(automations.creates).toHaveLength(1);
         expect(presetRows.size).toBe(1);

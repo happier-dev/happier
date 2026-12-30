@@ -12,6 +12,7 @@ import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
 import type { ArtifactCoarseKindV1 } from '../artifacts/artifactKindV1.js';
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../artifacts/artifactListPageV1.js';
 
 export const WORK_BOARD_ARTIFACT_KIND_V1 = 'work-board.v1';
 /** Saved structure only: no resolved memberships, widget inputs or runtime counts. */
@@ -59,6 +60,8 @@ export type WorkBoardArtifactSummaryV1 = Readonly<{
 }>;
 export type WorkBoardArtifactTransportV1 = Readonly<{
     read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<WorkBoardArtifactV1 | null>;
+    /** Ordered selected bodies for listing. The edit path needs the exact read's grant facts. */
+    readMany?(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly PromiseSettledResult<WorkBoardArtifactV1 | null>[]>;
     /** A coarse-kind read returns that kind's complete membership; the Artifact list owner falls back to the full inventory while any row is unclassified. */
     list(options: Readonly<{ limit: number; cursor?: string; coarseKind?: ArtifactCoarseKindV1; signal?: AbortSignal }>): Promise<Readonly<{
         items: readonly Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number;
@@ -196,6 +199,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
         signal?.throwIfAborted();
         if (options.shouldContinue && !options.shouldContinue()) throw new WorkBoardMutationErrorV1('board_scope_retired');
     };
+    const unavailableBody = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'content_unavailable';
     const fetch = async (id: string, signal?: AbortSignal) => {
         check(signal);
         try {
@@ -207,7 +211,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
             check(signal);
             // Undefined is unreadable content; null remains an actually missing Artifact.
             // Transport, auth and Account mode/material failures stay request-wide.
-            if (error instanceof Error && 'code' in error && error.code === 'content_unavailable') return undefined;
+            if (unavailableBody(error)) return undefined;
             throw error;
         }
     };
@@ -217,7 +221,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
         do {
             check(signal);
             // Artifact's canonical page maximum; this is paging, never a Board quota.
-            const page = await transport.list({ limit: 500, coarseKind: 'work_board', ...(cursor ? { cursor } : {}), signal });
+            const page = await transport.list({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, coarseKind: 'work_board', ...(cursor ? { cursor } : {}), signal });
             check(signal);
             for (const item of page.items) {
                 const summary = readWorkBoardArtifactSummaryV1(item.artifactId, item.header);
@@ -226,6 +230,26 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
             cursor = page.nextCursor;
         } while (cursor);
         return summaries;
+    };
+    const readListingArtifacts = async function* (signal?: AbortSignal) {
+        const summaries = await list(signal);
+        if (!transport.readMany) {
+            for (const { id } of summaries) yield { id, artifact: await fetch(id, signal) };
+            return;
+        }
+        // Open at most one inventory page's worth of selected bodies at a time.
+        for (let offset = 0; offset < summaries.length; offset += ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) {
+            const ids = summaries.slice(offset, offset + ARTIFACT_LIST_PAGE_MAX_ITEMS_V1).map(summary => summary.id);
+            check(signal);
+            const bodies = await transport.readMany(ids, { signal });
+            check(signal);
+            for (const [index, result] of bodies.entries()) {
+                const id = ids[index]!;
+                if (result.status === 'fulfilled') yield { id, artifact: result.value };
+                else if (unavailableBody(result.reason)) yield { id, artifact: undefined };
+                else throw result.reason;
+            }
+        }
     };
     const readBoard = async (id: string, signal?: AbortSignal) => {
         const artifact = await fetch(id, signal);
@@ -246,11 +270,10 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
         async read(signal) {
             const boards: WorkBoardV1[] = [];
             const unreadable: unknown[] = [];
-            for (const summary of await list(signal)) {
-                const artifact = await fetch(summary.id, signal);
+            for await (const { id, artifact } of readListingArtifacts(signal)) {
                 if (artifact === undefined) {
-                    unreadable.push({ id: summary.id });
-                    options.onBoard?.(summary.id, null);
+                    unreadable.push({ id });
+                    options.onBoard?.(id, null);
                     continue;
                 }
                 if (!artifact) continue;
@@ -284,11 +307,10 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                 }
                 const basis = board ? { v: 1 as const, boards: [board] } : DEFAULT_WORK_BOARDS_V1;
                 const shared = access?.isShared ?? false;
-                if (fromHeld && !shared) {
-                    // A held basis can predate a share. An edit a shared Board would refuse is decided on a fresh read.
-                    try { applyWorkBoardIntentV1(basis, intent, { shared: true }); } catch { continue; }
-                }
-                const applied = applyWorkBoardIntentV1(basis, intent, { shared });
+                let applied;
+                // A held basis can predate a share. An edit a shared Board would refuse is decided on a fresh read.
+                try { applied = applyWorkBoardIntentV1(basis, intent, { shared: shared || fromHeld }); }
+                catch (error) { if (fromHeld && !shared) continue; throw error; }
                 if (applied.status !== 'applied') throw new WorkBoardMutationErrorV1('board_not_found');
                 const next = applied.boards.boards[0] ?? null;
                 check(signal);

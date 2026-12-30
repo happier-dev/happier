@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentMessage } from '@/agent/core';
+import grokRefusedTool from '@/testkit/engines/recordings/grok-refused-tool.json';
 import { LegacyAcpToolRuntime } from './runtime';
 import { CURSOR_CAPTURED_REPLAY_V1 } from '../testing/cursorCapturedReplayFixture';
 import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '../testing/rawTransitionFixture';
@@ -30,6 +31,73 @@ function createFixture(
 }
 
 describe('LegacyAcpToolRuntime', () => {
+    it('keeps the recorded Grok pending description on the call after approval', () => {
+        const { runtime, messages } = createFixture();
+        const [start, pending] = grokRefusedTool.Session;
+        const update = pending!.params.update;
+        const description = update.content![0]!.content.text;
+        try {
+            runtime.handleRawUpdate(start!.params.update);
+            runtime.handleRawUpdate(update);
+            runtime.markWaitingForPermission(update.toolCallId);
+            runtime.markRunningAfterPermission(update.toolCallId);
+            expect.soft(messages.filter(message => message.type === 'tool-progress')).toEqual([]);
+
+            // Keep the recorded pending content and exercise the approval branch with a raw-only result.
+            runtime.handleRawUpdate({
+                sessionUpdate: 'tool_call_update', toolCallId: update.toolCallId,
+                status: 'completed', rawOutput: 'abc123 Commit subject',
+            });
+            expect.soft(messages.filter(message => message.type === 'tool-call').at(-1)).toMatchObject({
+                args: { _acp: { content: update.content } },
+            });
+            const results = messages.filter(message => message.type === 'tool-result');
+            expect(results).toHaveLength(1);
+            expect.soft(JSON.stringify(results[0]!.result)).not.toContain(description);
+            expect(JSON.stringify(results[0]!.result)).toContain('abc123 Commit subject');
+        } finally {
+            runtime.dispose();
+        }
+    });
+
+    it.each([
+        { status: 'completed', finish: 'without content', content: undefined },
+        { status: 'completed', finish: 'with empty content', content: [] },
+        { status: 'cancelled', finish: 'during approval', content: undefined },
+    ] as const)(
+        'keeps the recorded Grok pending description on the call when $status $finish',
+        ({ status, content }) => {
+            const { runtime, messages } = createFixture();
+            const [start, pending] = grokRefusedTool.Session;
+            const update = pending!.params.update;
+            try {
+                runtime.handleRawUpdate(start!.params.update);
+                runtime.handleRawUpdate(update);
+                runtime.markWaitingForPermission(update.toolCallId);
+                if (status === 'completed') {
+                    runtime.markRunningAfterPermission(update.toolCallId);
+                    runtime.handleRawUpdate({
+                        sessionUpdate: 'tool_call_update', toolCallId: update.toolCallId, status,
+                        ...(content ? { content } : {}),
+                    });
+                } else {
+                    runtime.terminalizeCall(update.toolCallId, status);
+                }
+
+                expect.soft(messages.filter(message => message.type === 'tool-call').at(-1)).toMatchObject({
+                    args: { _acp: { content: update.content } },
+                });
+                const results = messages.filter(message => message.type === 'tool-result');
+                expect(results).toHaveLength(1);
+                expect(results[0]!.isError).toBe(status === 'cancelled');
+                expect.soft(JSON.stringify(results[0]!.result)).not.toContain(update.content![0]!.content.text);
+                if (status === 'completed') expect(results[0]!.result).not.toHaveProperty('output');
+            } finally {
+                runtime.dispose();
+            }
+        },
+    );
+
     it('keeps a long-running tool Running until its real result arrives', () => {
         vi.useFakeTimers();
         const { runtime, messages } = createFixture();
@@ -55,6 +123,43 @@ describe('LegacyAcpToolRuntime', () => {
         } finally {
             runtime.dispose();
             vi.useRealTimers();
+        }
+    });
+
+    it('publishes running command text live, keeps approval content, and revises terminal content under the same result ID', () => {
+        const { runtime, messages } = createFixture();
+        const rawOutput = { stdout: 'raw command output' };
+        const content = (text: string) => [{ type: 'content', content: { type: 'text', text } }];
+        const diff = { type: 'diff', path: 'example.txt', oldText: 'before', newText: 'after' };
+        runtime.handleRawUpdate({
+            sessionUpdate: 'tool_call', toolCallId: 'mixed', kind: 'execute', title: 'Mixed update',
+            status: 'pending', rawInput: { command: 'transform example.txt' }, content: [diff],
+        });
+        expect(messages.at(-1)).toMatchObject({ type: 'tool-call', args: { _acp: { content: [diff] } } });
+        runtime.handleRawUpdate({
+            sessionUpdate: 'tool_call_update', toolCallId: 'mixed', status: 'in_progress',
+            content: content('live command output'),
+        });
+        expect.soft(messages).toContainEqual(expect.objectContaining({
+            type: 'tool-progress', callId: 'mixed', progress: expect.objectContaining({
+                content: [{ type: 'text', text: 'live command output' }],
+            }),
+        }));
+        const complete = {
+            sessionUpdate: 'tool_call_update', toolCallId: 'mixed', status: 'completed', rawOutput,
+            content: content('first terminal text'),
+        };
+        runtime.handleRawUpdate(complete);
+        const first = messages.find(message => message.type === 'tool-result');
+        runtime.handleRawUpdate({ ...complete, content: content('updated terminal text') });
+        runtime.handleRawUpdate({ ...complete, content: content('updated terminal text') });
+        const results = messages.filter(message => message.type === 'tool-result');
+        expect.soft(results).toHaveLength(2);
+        expect.soft(results.at(-1)?.localId).toBe(first?.localId);
+        expect.soft(JSON.stringify(results.at(-1))).toContain('updated terminal text');
+        for (const call of messages.filter(message => message.type === 'tool-call').slice(1)) {
+            expect.soft(JSON.stringify(call.args)).not.toContain('command output');
+            expect.soft(JSON.stringify(call.args)).not.toContain('terminal text');
         }
     });
 

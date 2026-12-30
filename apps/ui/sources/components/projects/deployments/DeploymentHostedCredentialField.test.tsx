@@ -36,6 +36,11 @@ function entry(id: string, name: string, extra: Readonly<Record<string, unknown>
     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true }, ...extra });
 }
 
+function createdTokenEntry(created: SecretSettingsTestHarness['creations'][number], extra?: Readonly<Record<string, unknown>>) {
+  if (created.displayName === undefined) throw new Error('Expected the Home-readable deployment token to have a display name');
+  return entry(created.resourceId, created.displayName, extra);
+}
+
 async function open(listed: () => readonly ReturnType<typeof entry>[],
   intercept?: (path: string, init?: RequestInit) => Promise<Response | null>, mode: 'plain' | 'e2ee' = 'plain') {
   const consentedReads: string[] = [];
@@ -76,7 +81,7 @@ it('offers only the tokens the person let the Home read to deploy, and picks the
 
 it('retries first Cloud secret delegation after a specific Terms tick', async () => {
   const requests: Array<{ termsAcceptance?: { version: string } }> = [];
-  const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName)),
+  const view = await open(() => home!.creations.map(created => createdTokenEntry(created)),
     async (path, init) => {
       if (path !== '/v1/account/saved-secrets/resources' || init?.method !== 'POST') return null;
       const body = JSON.parse(String(init.body)) as { termsAcceptance?: { version: string } };
@@ -114,7 +119,7 @@ it('says the sessions stay end-to-end encrypted on an Account that is', async ()
 });
 
 it('saves a new token readable by the Home only after saying so, and chooses it', async () => {
-  const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName,
+  const view = await open(() => home!.creations.map(created => createdTokenEntry(created,
     { revision: 1, hostedWorkerConsents: [DEPLOY_CONSENT] })));
   try {
     const save = () => view.screen.root.findAll(node => node.props.testID === 'project-deployments.platform.homeToken.save'

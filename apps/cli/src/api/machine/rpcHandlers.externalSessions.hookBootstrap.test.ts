@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { AGENT_EXTERNAL_SESSION_HOOK_LIMITS } from '@happier-dev/plugin-sdk/sessions/external';
 import { AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import axios from 'axios';
 import { afterAll, expect, it, vi } from 'vitest';
 
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -43,7 +44,8 @@ it.each([
   { startup: 'restored', expectedStatus: 200 },
   { startup: 'failed', expectedStatus: 403 },
   { startup: 'disposed', expectedStatus: 403 },
-] as const)('settles the first retained Codex Stop when bootstrap is $startup', async ({ startup, expectedStatus }) => {
+  { startup: 'listener-recovered', expectedStatus: 403 },
+] as const)('settles retained Codex hook operations when bootstrap is $startup', async ({ startup, expectedStatus }) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-hook-bootstrap-'));
   vi.stubEnv('HAPPIER_HOME_DIR', root);
   vi.stubEnv('CODEX_HOME', root);
@@ -135,25 +137,23 @@ it.each([
     const turnId = randomUUID();
     const sendStop = async (secret: string) => {
       const now = Date.now();
-      const response = await fetch(`http://127.0.0.1:${port}${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}`, {
-        method: 'POST',
+      const response = await axios.post(`http://127.0.0.1:${port}${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}`, {
+        eventId: stop.eventId,
+        observedAtMs: now,
+        forwardingStartedAtMs: now,
+        nativePayload: {
+          hook_event_name: 'Stop',
+          session_id: nativeSessionId,
+          turn_id: turnId,
+          stop_hook_active: false,
+          transcript_path: join(root, 'rollout.jsonl'),
+          last_assistant_message: 'Fixture reply',
+        },
+      }, {
         headers: { 'Content-Type': 'application/json', 'x-happier-hook-secret': secret, Connection: 'close' },
         signal: AbortSignal.timeout(AGENT_EXTERNAL_SESSION_HOOK_LIMITS.totalHookDeadlineMs),
-        body: JSON.stringify({
-          eventId: stop.eventId,
-          observedAtMs: now,
-          forwardingStartedAtMs: now,
-          nativePayload: {
-            hook_event_name: 'Stop',
-            session_id: nativeSessionId,
-            turn_id: turnId,
-            stop_hook_active: false,
-            transcript_path: join(root, 'rollout.jsonl'),
-            last_assistant_message: 'Fixture reply',
-          },
-        }),
+        validateStatus: () => true,
       });
-      await response.text();
       return response.status;
     };
     expect(await sendStop(token)).toBe(200);
@@ -170,7 +170,12 @@ it.each([
       }
       return await actualOpen(...args);
     });
-    vi.mocked(createServer).mockImplementation((...args) => {
+    const bindAttemptsBeforeBoot = vi.mocked(createServer).mock.calls.length;
+    if (startup === 'listener-recovered') {
+      vi.mocked(createServer).mockImplementationOnce(() => {
+        throw Object.assign(new Error('Fixture listener bind failed'), { code: 'EACCES' });
+      });
+    } else vi.mocked(createServer).mockImplementation((...args) => {
       const server = actualCreateServer(...args);
       // Hold the real credential read until this request's body has reached the listener.
       server.prependOnceListener('request', (request) => {
@@ -199,7 +204,33 @@ it.each([
       machineId,
       getServerFeaturesSnapshot: () => snapshot,
     });
+    if (startup === 'listener-recovered') {
+      const execute = registration.pluginAdmissionOwner?.hookManagementAction;
+      if (!execute) throw new Error('Expected the hook management owner');
+      const target = { machineId, agent, installationId: hostInstallationId };
+      await expect(execute('plugins.sessionHooks.status.get', { machineId, agent, intent: 'passive_inventory' }))
+        .resolves.toMatchObject({ ok: true, result: { ok: true, rows: [{ agent }] } });
+      await expect(execute('plugins.sessionHooks.uninstall', target))
+        .resolves.toMatchObject({ ok: true, result: { ok: true, status: { state: 'not_installed' } } });
+      expect(vi.mocked(createServer).mock.calls.length - bindAttemptsBeforeBoot).toBe(1);
+
+      const check = () => execute('plugins.sessionHooks.status.get', { machineId, agent, intent: 'install_preview' });
+      await Promise.all([check(), check()]);
+      expect(vi.mocked(createServer).mock.calls.length - bindAttemptsBeforeBoot).toBe(2);
+      const response = await fetch(`http://127.0.0.1:${port}/`, { headers: { Connection: 'close' } });
+      await response.text();
+      expect(response.status).toBe(404);
+      return;
+    }
     await readStarted.promise;
+    if (startup === 'restored') {
+      const challenge = randomBytes(32).toString('base64url');
+      const proof = await fetch(`http://127.0.0.1:${port}${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof`, {
+        headers: { 'x-happier-hook-challenge': challenge, Connection: 'close' },
+      });
+      expect((await proof.text()).split('\n'))
+        .toContain(createHmac('sha256', token).update(`happier-hook-listener:${port}:${challenge}`).digest('base64url'));
+    }
     expect(await sendStop(token)).toBe(expectedStatus);
     if (startup === 'restored') {
       expect(await sendStop(randomBytes(32).toString('base64url'))).toBe(403);

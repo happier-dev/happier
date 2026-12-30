@@ -16,7 +16,7 @@ import type { DatabasePoolStats } from "@/app/monitoring/metrics/databaseDriverM
 
 import { isSqlTelemetryEnabled, recordSqlPhysicalStatement } from "@/utils/sqlTelemetry";
 
-import { retireDisconnectedPostgresCheckout } from "./postgresCheckout";
+import { cancelPostgresCheckout, retireDisconnectedPostgresCheckout } from "./postgresCheckout";
 import { parseSqliteDatabaseUrl, SqliteDriverAdapterFactory } from "./sqliteDriverAdapter";
 
 /**
@@ -126,6 +126,7 @@ const POSTGRES_ISOLATION_LEVELS = new Set([
 export interface PostgresTransactionFrame {
     readonly readOnly: boolean;
     readonly statementTimeoutMs?: number;
+    readonly signal?: AbortSignal;
     claimed: boolean;
     appliedReadOnly: boolean;
     appliedStatementTimeoutMs?: number;
@@ -140,12 +141,13 @@ const postgresTransactionFrameStorage = new AsyncLocalStorage<PostgresTransactio
  * in one PostgreSQL simple-query wire round-trip (100% PgBouncer transaction-mode safe).
  */
 export function runWithPostgresTransactionFrame<T>(
-    options: Readonly<{ readOnly: boolean; statementTimeoutMs?: number }>,
+    options: Readonly<{ readOnly: boolean; statementTimeoutMs?: number; signal?: AbortSignal }>,
     fn: (frame: PostgresTransactionFrame) => Promise<T>,
 ): Promise<T> {
     const frame: PostgresTransactionFrame = {
         readOnly: options.readOnly,
         statementTimeoutMs: options.statementTimeoutMs,
+        signal: options.signal,
         claimed: false,
         appliedReadOnly: false,
     };
@@ -214,6 +216,7 @@ type PendingPostgresBegin = {
 
 type PostgresTransactionCheckout = Readonly<{
     begin: PendingPostgresBegin | null;
+    signal?: AbortSignal;
     connectionLost: AbortController;
 }>;
 
@@ -565,6 +568,7 @@ function deferNetworkDriver(
 }
 
 function createPostgresAdapter(
+    provider: "postgres" | "pglite",
     databaseUrl: string,
     { onDriverStatement, postgresApplicationName, postgresTrace }: Pick<PrismaDriverAdapterOptions, "onDriverStatement" | "postgresApplicationName" | "postgresTrace">,
     sqlTelemetry: boolean,
@@ -583,13 +587,25 @@ function createPostgresAdapter(
         ]);
         // PrismaPg identifies external pools using its own pg.Pool constructor.
         // Pass config so separately loaded copies of pg cannot turn a Pool into startup options.
+        const connectionTimeoutMillis = Math.round(poolTimeoutSeconds * 1000);
+        const connectionConfig = { connectionString: driverUrl.toString(), ...(ssl !== undefined ? { ssl } : {}) };
         const baseFactory = new PrismaPg({
-            connectionString: driverUrl.toString(),
+            ...connectionConfig,
             fallback_application_name: postgresApplicationName,
             max: connectionLimit,
-            connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
-            ...(ssl !== undefined ? { ssl } : {}),
+            connectionTimeoutMillis,
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
+            ...(provider === "postgres" ? {
+                // pg-pool awaits this once per new connection, before handing it to Prisma.
+                async onConnect(client: pg.ClientBase) {
+                    try {
+                        // Connection setup is outside the request's SQL statement accounting.
+                        await pg.Client.prototype.query.bind(client)("SET jit = off");
+                    } catch {
+                        // The setting is best effort. A rejected SET leaves the server default in effect.
+                    }
+                },
+            } : {}),
             Client: createManagedPostgresClient(pg.Client, pg.Query, onDriverStatement, sqlTelemetry, pg.types as unknown as PgTypesLike),
         }, schema ? { schema } : undefined);
         const transactionCheckoutStorage = new AsyncLocalStorage<PostgresTransactionCheckout>();
@@ -612,7 +628,11 @@ function createPostgresAdapter(
                     const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
                     if (!checkout) return connectPromise;
                     return connectPromise.then(conn => {
-                        retireDisconnectedPostgresCheckout(conn, checkout.connectionLost);
+                        retireDisconnectedPostgresCheckout(conn, checkout.connectionLost, checkout.signal && {
+                            signal: checkout.signal,
+                            cancel: () => cancelPostgresCheckout(conn, pg.Client, connectionConfig, connectionTimeoutMillis),
+                        });
+                        checkout.connectionLost.signal.throwIfAborted();
                         if (checkout.begin) {
                             const managed = conn as ManagedPostgresClientInstance;
                             managed.__happierPendingBegin = checkout.begin;
@@ -639,7 +659,8 @@ function createPostgresAdapter(
                             : undefined;
                         const beginSql = formatPostgresBeginStatement(isolationLevel, readOnly, requestedTimeoutMs);
                         const pendingBegin: PendingPostgresBegin | null = beginSql ? { sql: beginSql, applied: false, client: null } : null;
-                        const checkout: PostgresTransactionCheckout = { begin: pendingBegin, connectionLost: new AbortController() };
+                        const checkout: PostgresTransactionCheckout = { begin: pendingBegin, connectionLost: new AbortController(),
+                            signal: claimFrame ? frame.signal : undefined };
                         if (claimFrame) frame.connectionLost = checkout.connectionLost.signal;
                         let tx: Transaction;
                         try {
@@ -781,7 +802,7 @@ export function createPrismaDriverAdapter(
     options: PrismaDriverAdapterOptions,
 ): PrismaDriverAdapter {
     const sqlTelemetry = isSqlTelemetryEnabled();
-    if (provider === "postgres" || provider === "pglite") return createPostgresAdapter(databaseUrl, options, sqlTelemetry);
+    if (provider === "postgres" || provider === "pglite") return createPostgresAdapter(provider, databaseUrl, options, sqlTelemetry);
     if (options.onDriverStatement) throw new Error(`Driver statement observation is not implemented for ${provider}`);
     if (provider === "mysql") return createMysqlAdapter(databaseUrl, sqlTelemetry);
     const existingObserver = options.onSqliteStatementAttempt;

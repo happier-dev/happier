@@ -17,6 +17,7 @@ import {
 } from './targetActivationFacts';
 import type { PluginContributionIntrospectionCandidate, PluginContributionRuntimeFacts } from './types';
 import { isPluginAdmissionExclusion } from '../registry/normalize/admission';
+import { displayPluginArchiveLocator } from '@/plugins/store/install/archiveUrl';
 
 export type PluginCatalogEntryIntrospectionSnapshot = Readonly<{
   pluginId: PluginCatalogEntry['pluginId'];
@@ -134,6 +135,17 @@ function projectCatalogEntryContributions(
     : entry.contributionIntrospection;
 }
 
+function projectShownArchiveInstallation({ source, install }: PluginCatalogEntry): Pick<PluginCatalogEntry, 'source' | 'install'> {
+  const distribution = install.trust?.distribution;
+  return {
+    source: source.kind === 'archive' ? { ...source, locator: displayPluginArchiveLocator(source.locator) } : source,
+    install: install.trust && distribution?.kind === 'archive' && distribution.source.kind === 'remoteUrl'
+      ? { ...install, trust: { ...install.trust, distribution: { ...distribution,
+        source: { kind: 'remoteUrl', canonicalUrl: displayPluginArchiveLocator(distribution.source.canonicalUrl) } } } }
+      : install,
+  };
+}
+
 function projectCatalogEntrySnapshot(
   entry: PluginCatalogEntry,
   contributions: PluginCatalogEntry['contributionIntrospection'],
@@ -147,8 +159,7 @@ function projectCatalogEntrySnapshot(
     version: entry.version,
     enabled: entry.enabled,
     ...(entry.organizationPolicy ? { organizationPolicy: entry.organizationPolicy } : {}),
-    source: entry.source,
-    install: entry.install,
+    ...projectShownArchiveInstallation(entry),
     compatibility: entry.compatibility,
     manifestPath: entry.manifestPath,
     contributions,

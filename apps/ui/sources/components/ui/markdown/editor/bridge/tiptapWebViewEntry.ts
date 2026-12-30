@@ -26,8 +26,10 @@ import {
     readSelectionState,
     runMarkdownEditorCommand,
 } from '../core/tiptap/markdownEditorCommands';
+import { serializeEditedMarkdown } from '../core/tiptap/markdownSerialization';
 import { seedMarkdown } from '../core/tiptap/seedMarkdown';
 import { createTiptapFind } from '../core/tiptap/tiptapFind';
+import { menuTriggerKey } from '../core/tiptap/menuTriggerExtensionTypes';
 import type { MenuTriggerKeyDownEvent, MenuTriggerState } from '../core/tiptap/menuTriggerExtensionTypes';
 import type {
     LinkBubbleState,
@@ -89,6 +91,7 @@ export function parseMarkdownEditorCommandEnvelopePayload(
         case 'toggleOrderedList':
         case 'toggleTaskList':
         case 'toggleBlockquote':
+        case 'clearBlock':
         case 'toggleCodeBlock':
         case 'setHorizontalRule':
         case 'unlink':
@@ -140,12 +143,15 @@ function createRuntime(params: Readonly<{
     let docChangeTimer: ReturnType<typeof setTimeout> | null = null;
     let selectionTimer: ReturnType<typeof setTimeout> | null = null;
     let lastSelectionState: MarkdownSelectionState | null = null;
+    let actionableMenuTriggerKey: string | null = null;
     let lastMenuTriggerState: MenuTriggerState | null = null;
     let lastLinkBubbleState: LinkBubbleState | null = null;
 
+    const readMarkdown = (editor: Editor) => edited ? serializeEditedMarkdown(editor, source) : source;
+
     const emitDocChanged = (editor: Editor) => {
         try {
-            postEnvelope({ v: 1, type: 'docChanged', payload: { doc: editor.getMarkdown() } });
+            postEnvelope({ v: 1, type: 'docChanged', payload: { doc: readMarkdown(editor) } });
         } catch {
             // Ignore serialization errors; the host keeps the last good mirror.
         }
@@ -261,6 +267,10 @@ function createRuntime(params: Readonly<{
             sharedHistory,
             onMenuTriggerChange: emitMenuTriggerChanged,
             onMenuTriggerKeyDown: (event: MenuTriggerKeyDownEvent) => {
+                if (menuTriggerKey(event.trigger) !== actionableMenuTriggerKey) return false;
+                if (event.key === 'Escape' || event.key === 'Enter' || event.key === 'Tab') {
+                    actionableMenuTriggerKey = null;
+                }
                 postEnvelope({ v: 1, type: 'menuTriggerKeyDown', payload: event });
                 return true;
             },
@@ -306,7 +316,7 @@ function createRuntime(params: Readonly<{
     richFind.find.subscribe(() => postEnvelope({ v: 1, type: 'find.status', payload: richFind.find.getSnapshot() }));
 
     const setDoc = (nextDoc: string) => {
-        const current = editor.getMarkdown();
+        const current = readMarkdown(editor);
         if (current === nextDoc) {
             source = nextDoc;
             edited = false;
@@ -346,6 +356,8 @@ function createRuntime(params: Readonly<{
         const payload = (envelope.payload ?? {}) as Record<string, unknown>;
 
         if (envelope.type === 'init') {
+            actionableMenuTriggerKey = null;
+            emitMenuTriggerChanged(null);
             const doc = typeof payload.doc === 'string' ? payload.doc : '';
             const readOnly = payload.readOnly === true;
             cancelPendingDocChange();
@@ -360,6 +372,11 @@ function createRuntime(params: Readonly<{
                 applyingRemote = false;
             }
             seeded = true;
+            return;
+        }
+
+        if (envelope.type === 'menu.actionable') {
+            actionableMenuTriggerKey = typeof payload.triggerKey === 'string' ? payload.triggerKey : null;
             return;
         }
 
@@ -392,7 +409,7 @@ function createRuntime(params: Readonly<{
             let doc = '';
             let readable = true;
             try {
-                doc = edited ? editor.getMarkdown() : source;
+                doc = readMarkdown(editor);
             } catch {
                 readable = false;
             }
@@ -459,7 +476,12 @@ function createRuntime(params: Readonly<{
         if (envelope.type === 'find.set' && typeof payload.query === 'string') {
             const options = asRecord(payload.options);
             if (typeof options.matchCase === 'boolean' && typeof options.regex === 'boolean') {
-                richFind.find.set(payload.query, { matchCase: options.matchCase, regex: options.regex });
+                const { current, total } = asRecord(payload.match);
+                const match = typeof current === 'number' && Number.isSafeInteger(current) && current > 0
+                    && typeof total === 'number' && Number.isSafeInteger(total) && current <= total
+                    ? { current, total }
+                    : undefined;
+                richFind.find.seedMatch(payload.query, { matchCase: options.matchCase, regex: options.regex }, match);
             }
         } else if (envelope.type === 'find.step' && (payload.direction === 1 || payload.direction === -1)) {
             richFind.find.step(payload.direction);

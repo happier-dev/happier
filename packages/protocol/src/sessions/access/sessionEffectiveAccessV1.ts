@@ -26,11 +26,17 @@ export const SessionAccessSourceV1Schema = lazyZodSchema(() => z.discriminatedUn
 ]));
 export type SessionAccessSourceV1 = z.infer<typeof SessionAccessSourceV1Schema>;
 
-/** One safe display identity, not the complete audience or an authorization input. */
-export const SessionAudienceContextV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('group'), teamId: z.string().check(z.minLength(1)), groupId: z.string().check(z.minLength(1)) }),
-]));
+const audienceTeam = { kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) };
+const audienceGroup = { kind: z.literal('group'), teamId: z.string().check(z.minLength(1)), groupId: z.string().check(z.minLength(1)) };
+
+/**
+ * The Team or Group a row names, never an authorization input. `others` holds the further ones that apply to this
+ * person and is absent when there are none, so filters know every Team this person may see on the Session.
+ */
+export const SessionAudienceContextV1Schema = lazyZodSchema(() => {
+  const others = z.optional(z.array(z.discriminatedUnion('kind', [z.strictObject(audienceTeam), z.strictObject(audienceGroup)])));
+  return z.discriminatedUnion('kind', [z.strictObject({ ...audienceTeam, others }), z.strictObject({ ...audienceGroup, others })]);
+});
 export type SessionAudienceContextV1 = z.infer<typeof SessionAudienceContextV1Schema>;
 
 export const SessionEffectiveAccessV1Schema = lazyZodSchema(() => z.strictObject({
@@ -77,8 +83,8 @@ export function readSessionAccessProjectionRoleV1(input: Readonly<{
 }
 
 /**
- * The Home names a Session's computer only to a guest it is shared with. Without that name nothing that runs there,
- * a Run's next message included, can be reached for them. Every surface asks here instead of deciding it again.
+ * A guest needs a computer projection only for actions routed directly to the computer.
+ * Input routed by the Session's Home uses its committed placement.
  */
 export function isSessionMachineNotSharedV1(input: Readonly<{ role: SessionAccessProjectionRoleV1; machineId: string | null | undefined }>): boolean {
   return input.role === 'recipient' && !input.machineId;

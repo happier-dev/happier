@@ -51,7 +51,7 @@ export async function getSessionActivityForVoiceTool(params: Readonly<{
   signal?: AbortSignal;
   view?: SessionActivityViewV1;
   windowSeconds?: number;
-}>) {
+}>, readRecapTranscript?: Parameters<typeof readSessionRecapForAddress>[2]) {
   const sessionId = params.sessionId.trim();
   const fail = (errorCode: string) => ({ ok: false as const, errorCode, errorMessage: errorCode, sessionId });
   if (!sessionId) return fail('invalid_parameters');
@@ -89,7 +89,7 @@ export async function getSessionActivityForVoiceTool(params: Readonly<{
     : findSessionListLookupSession(state, address)?.session;
   if (!session) return fail('invalid_response');
   if (params.view === 'recap') return { view: 'recap' as const, sessionId,
-    ...await readSessionRecapForAddress(address, params.signal) };
+    ...await readSessionRecapForAddress(address, params.signal, readRecapTranscript) };
   const nowMs = Date.now();
   const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, nowMs);
   if (params.view === 'awareness') return awareness;

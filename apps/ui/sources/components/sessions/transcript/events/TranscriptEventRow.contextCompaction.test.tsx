@@ -36,6 +36,26 @@ function inkOf(screen: Screen, testID: string): unknown {
     return StyleSheet.flatten(title?.props.style)?.color;
 }
 
+it('shows the existing failure preview on manual and automatic compaction rows', async () => {
+    for (const trigger of ['manual', 'auto'] as const) {
+        const screen = await renderScreen(<TranscriptEventRow event={compaction({
+            phase: 'failed', trigger, sanitizedErrorPreview: 'HTTP 400',
+        })} />);
+        expect(textOf(screen, 'transcript-event-context-compaction-failed-detail')).toContain('HTTP 400');
+    }
+});
+
+it('localizes a safe empty-summary reason and hides private text from older rows', async () => {
+    const empty = await renderScreen(<TranscriptEventRow event={compaction({
+        phase: 'failed', trigger: 'manual', sanitizedErrorPreview: 'Compaction produced no summary',
+    })} />);
+    expect(textOf(empty, 'transcript-event-context-compaction-failed-detail')).toContain('No output was produced');
+    const privateText = await renderScreen(<TranscriptEventRow event={compaction({
+        phase: 'failed', trigger: 'manual', sanitizedErrorPreview: 'HTTP 400: Private conversation in /home/person',
+    })} />);
+    expect(textOf(privateText, 'transcript-event-context-compaction-failed-detail')).toBe('');
+});
+
 describe('TranscriptEventRow · idle context compaction', () => {
   it('says the conversation was compacted while idle, with measured counts only when both exist', async () => {
     const withCounts = await renderScreen(

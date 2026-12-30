@@ -1,7 +1,6 @@
 import * as React from 'react';
-import type { RelayAccessConfig, RelayAccessProviderId } from '@happier-dev/cli-common/relayAccess/catalog';
-import type { RelayAccessTaskSnapshot } from '@happier-dev/cli-common/systemTasks';
-import type { SystemTaskRunState } from '@/components/systemTasks/types';
+import type { RelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
+import type { RelayAccessControl } from '@/components/settings/server/relayAccess/useRelayAccessControl';
 import { setActiveShareableServerUrl, setServerProfileShareableUrl } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -15,24 +14,14 @@ export type RelayAccessWizardPrimaryState = Readonly<{
 type CreateConfigResult = RelayAccessConfig | null | Promise<RelayAccessConfig | null>;
 
 export type UseRelayAccessWizardConfigStepParams = Readonly<{
-    providerId: RelayAccessProviderId;
     upstreamUrl?: string | null;
     serverProfileId?: string | null;
-    onShareUrlChange?: (shareUrl: string | null) => void;
     onWizardPrimaryChange?: (state: RelayAccessWizardPrimaryState | null) => void;
     onRequestAdvance?: () => void;
     isSaveNeeded: boolean;
     isPrimaryDisabled: boolean;
     createConfig: () => CreateConfigResult;
-    control: Readonly<{
-        configure: (payload: Readonly<{ config: RelayAccessConfig }>) => Promise<string | null>;
-        isBusy: boolean;
-        isUnavailable: boolean;
-        lastErrorMessage?: string | null;
-        activeTaskSnapshot: SystemTaskRunState | null;
-        snapshot: RelayAccessTaskSnapshot | null;
-    }>;
-    matchesConfiguredSnapshot?: (snapshot: RelayAccessTaskSnapshot) => boolean;
+    control: Pick<RelayAccessControl, 'configure' | 'isBusy' | 'isUnavailable' | 'settledAction' | 'snapshot'>;
 }>;
 
 export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfigStepParams) {
@@ -41,21 +30,14 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
         createConfig,
         isPrimaryDisabled,
         isSaveNeeded,
-        matchesConfiguredSnapshot: customMatchesConfiguredSnapshot,
         onRequestAdvance,
         onWizardPrimaryChange,
-        providerId,
         serverProfileId,
-        onShareUrlChange,
         upstreamUrl,
     } = params;
-    const [advanceAfterSaveRequested, setAdvanceAfterSaveRequested] = React.useState(false);
-    const matchesConfiguredSnapshot = React.useCallback((candidate: RelayAccessTaskSnapshot) => {
-        if (customMatchesConfiguredSnapshot) {
-            return customMatchesConfiguredSnapshot(candidate);
-        }
-        return candidate.configured === true && candidate.providerId === providerId;
-    }, [customMatchesConfiguredSnapshot, providerId]);
+    const [requestedTaskId, setRequestedTaskId] = React.useState<string | null>(null);
+    const requestedAction = control.settledAction?.taskId === requestedTaskId ? control.settledAction : null;
+    const snapshot = requestedAction?.configuredSnapshot ?? control.snapshot;
 
     const handlePrimaryPress = React.useCallback(async () => {
         if (!isSaveNeeded) {
@@ -64,17 +46,9 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
         }
 
         const config = await createConfig();
-        if (!config || control.isUnavailable) {
-            setAdvanceAfterSaveRequested(false);
-            return;
-        }
+        if (!config || control.isUnavailable) return;
 
-        const taskId = await control.configure({ config });
-        if (!taskId) {
-            setAdvanceAfterSaveRequested(false);
-            return;
-        }
-        setAdvanceAfterSaveRequested(true);
+        setRequestedTaskId(await control.configure({ config }));
     }, [control, createConfig, isSaveNeeded, onRequestAdvance]);
 
     React.useEffect(() => {
@@ -88,12 +62,10 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
     }, [control.isBusy, control.isUnavailable, handlePrimaryPress, isPrimaryDisabled, onWizardPrimaryChange]);
 
     React.useEffect(() => {
-        const snapshot = control.snapshot;
         if (!snapshot) {
             return;
         }
         const shareUrl = snapshot.status?.shareUrl ?? null;
-        onShareUrlChange?.(shareUrl);
         if (serverProfileId) {
             fireAndForget(setServerProfileShareableUrl(serverProfileId, shareUrl, {
                 validatedAgainstServerUrl: upstreamUrl ?? null,
@@ -103,23 +75,11 @@ export function useRelayAccessWizardConfigStep(params: UseRelayAccessWizardConfi
         fireAndForget(setActiveShareableServerUrl(shareUrl, {
             validatedAgainstServerUrl: upstreamUrl ?? null,
         }), { tag: 'useRelayAccessWizardConfigStep.persistActiveShareableUrl' });
-    }, [control.snapshot, onShareUrlChange, serverProfileId, upstreamUrl]);
+    }, [snapshot, serverProfileId, upstreamUrl]);
 
     React.useEffect(() => {
-        if (!advanceAfterSaveRequested) return;
-        if (control.isBusy) return;
-        if (typeof control.lastErrorMessage === 'string' && control.lastErrorMessage.trim().length > 0) {
-            setAdvanceAfterSaveRequested(false);
-            return;
-        }
-        const snapshot = control.snapshot;
-        if (!snapshot) {
-            return;
-        }
-        if (matchesConfiguredSnapshot(snapshot)) {
-            setAdvanceAfterSaveRequested(false);
-            onRequestAdvance?.();
-            return;
-        }
-    }, [advanceAfterSaveRequested, control.isBusy, control.lastErrorMessage, control.snapshot, matchesConfiguredSnapshot, onRequestAdvance]);
+        if (!requestedAction) return;
+        setRequestedTaskId(null);
+        if (requestedAction.configuredSnapshot) onRequestAdvance?.();
+    }, [onRequestAdvance, requestedAction]);
 }

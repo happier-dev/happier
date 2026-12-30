@@ -130,14 +130,28 @@ export function createAccountRunFollowRoutes(input: Readonly<{
       if (!await current()) return;
       // Preserve the original caller's scope; sharing one fresh transport read
       // does not promote a personal catch-up into Session delivery.
-      for (const demand of selected) if (await current()) {
-        const request = demand.request;
-        if ('original' in request) await Promise.all(demand.contexts.map(context => dispatch?.(request, context)));
-        else if (request.source.kind === 'discussion') await dispatchDiscussion?.(request.source);
-        else {
-          const run: RunRequest = { v: 1, source: request.source,
-            ...('outputRef' in request && request.outputRef ? { outputRef: request.outputRef } : {}) };
-          await Promise.all(demand.contexts.map(context => dispatch?.(run, context)));
+      for (const demand of selected) {
+        try {
+          if (!await current()) continue;
+          const request = demand.request;
+          if ('original' in request) await Promise.all(demand.contexts.map(context => dispatch?.(request, context)));
+          else if (request.source.kind === 'discussion') await dispatchDiscussion?.(request.source);
+          else {
+            const run: RunRequest = { v: 1, source: request.source,
+              ...('outputRef' in request && request.outputRef ? { outputRef: request.outputRef } : {}) };
+            await Promise.all(demand.contexts.map(context => dispatch?.(run, context)));
+          }
+        } catch {
+          if (disposed || input.signal.aborted) return;
+          const key = keyOf(demand.request);
+          const retained = demands.get(key);
+          // A throwing read can release its map slot before dispatch settles.
+          // Preserve the hold unless a newer read already owns that slot.
+          if (!retained || (retained === demand && !demand.pending)) {
+            demand.unavailable = true;
+            demands.set(key, demand);
+          }
+          logger.warn('[Session Follow] Source availability dispatch unavailable');
         }
       }
     })().catch(() => { if (!disposed && !input.signal.aborted) logger.warn('[Session Follow] Source availability dispatch unavailable'); });

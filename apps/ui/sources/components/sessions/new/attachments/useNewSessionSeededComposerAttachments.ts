@@ -45,6 +45,10 @@ export function isNewSessionComposerAttachmentSeedAdmitted(
  * PENDING rather than dropped: the machine selection is still the reader's to
  * change, and discarding it would open a New Session missing entries the reader
  * explicitly chose with nothing said about it.
+ *
+ * The page a draft was opened from is the host's own request and needs no Machine
+ * to become a record. Left pending it would stay on this device, and once that
+ * storage is gone the Home brings the text back without the page it is about.
  */
 export function useNewSessionSeededComposerAttachments(params: Readonly<{
     /** Exact Account + draft address of the app-lifetime pre-admission handoff. */
@@ -62,6 +66,8 @@ export function useNewSessionSeededComposerAttachments(params: Readonly<{
     seeds: readonly NewSessionComposerAttachmentSeedV1[];
     /** Reads only the canonical document, never its pending presentation rows. */
     isSeedAdmitted: (seed: NewSessionComposerAttachmentSeedV1) => boolean;
+    /** Places a request the host itself made; false when only a Machine's projection can admit it. */
+    admitHostSeed?: (seed: NewSessionComposerAttachmentSeedV1) => boolean;
 }>): void {
     const { ref, entriesById } = params;
     const isCurrentRef = React.useRef(params.isCurrent);
@@ -83,11 +89,14 @@ export function useNewSessionSeededComposerAttachments(params: Readonly<{
                 pluginId: seed.pluginId,
                 localId: seed.attachmentLocalId,
             })];
-            // Not admitted here yet. The applier would refuse it anyway; asking
-            // it would only turn "wait for the projection" into "refused".
-            if (!entry) continue;
             if (params.isSeedAdmitted(seed)) {
                 applied.push(seed);
+                continue;
+            }
+            // Not admitted here yet. The applier would refuse it anyway; asking
+            // it would only turn "wait for the projection" into "refused".
+            if (!entry) {
+                if (params.admitHostSeed?.(seed)) applied.push(seed);
                 continue;
             }
             const snapshot = readComposerPresentationSnapshot(ref);
@@ -124,6 +133,7 @@ export function useNewSessionSeededComposerAttachments(params: Readonly<{
         }
     }, [
         entriesById,
+        params.admitHostSeed,
         params.draftId,
         params.isSeedAdmitted,
         params.localize,

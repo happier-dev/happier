@@ -1,7 +1,13 @@
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
+import { lstat, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, lstat: vi.fn(fs.lstat) };
+});
 
 const state = vi.hoisted(() => ({
   listInFlight: 0,
@@ -104,6 +110,47 @@ describe("W76 Daemon provider account settings discovery concurrency cost contra
       expect(state.maxListInFlight).toBe(2);
       expect(state.receivedTargetIds).toEqual(["native", "root-a", "root-b", "anthropic:profile:p1"]);
     } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+  it("reports directory probe errors while discovering provider homes", async () => {
+    const base = await mkdtemp(join(tmpdir(), "provider-settings-"));
+    const root = join(base, "materialized");
+    const selection = join(base, "profile");
+    const denial = Object.assign(new Error("Directory access denied"), { code: "EACCES" });
+    const onUnhandled = vi.fn();
+    const onError = vi.fn();
+    state.roots = [{ name: "materialized", path: root }];
+    state.selections = [{ serviceDirectoryName: "anthropic", kind: "profile", selectionId: "p1", directory: selection }];
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(lstat).mockImplementation(async (path, options) => {
+      if (path === join(root, "claude")) throw denial;
+      if (path === join(selection, "claude", "claude-home")) await setImmediate();
+      return fs.lstat(path, options);
+    });
+    let published: unknown;
+    const runtime = createProviderAccountSettingsController({
+      scopeKey: "acct-1",
+      activeServerDir: base,
+      materializationBaseDir: base,
+      processEnv: { HOME: base },
+      onError,
+      apiMachine: {
+        updateDaemonState: async (fn: (s: unknown) => unknown) => { published = fn({ startedAt: 1 }); },
+      } as never,
+    });
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      await runtime.refresh();
+      expect(published).toMatchObject({
+        providerSettingsV1: { claude: { status: "error", reason: "provider_settings_failed" } },
+      });
+      expect(onError.mock.calls).toEqual([[denial]]);
+      expect(onUnhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      vi.mocked(lstat).mockReset();
+      await runtime.stop();
       await rm(base, { recursive: true, force: true });
     }
   });

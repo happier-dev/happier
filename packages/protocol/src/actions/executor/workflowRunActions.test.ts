@@ -1,12 +1,32 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/workflowStarterOriginV1.js';
+import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
+import {
+  WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+} from '../actionIds.js';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '../actionIdsBrowser.js';
+import { ExternalActionTargetV1Schema } from '../externalActionTargetV1.js';
+import { WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../../artifacts/artifactKindV1.js';
+import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1 } from '../../workflows/workflowLocatorRepairV1.js';
+import { storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
+import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { PluginManifestV2LoadSchema } from '../../plugins/manifest/load.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { projectRequesterRolesV1, readRequesterRoleSourcesV1, readRequesterWorkflowRoleSelectionV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { invokeHostAdmittedSignedReviewedChildV1 } from './deploymentRoleChild.js';
-import { deriveBackupReceiverSetupRunIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
-import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
+import { deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
+import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
+import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../specs/machineVitalsActionIdsV1.js';
 import { projectDeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { normalizeWorkflowActionTextBindingV1 } from '../../workflows/workflowActionTextV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
@@ -24,25 +44,31 @@ import {
   admitHeldWorkflowRunEncryptionV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, type WorkflowRunAccountEncryptionV1,
 } from '../../workflows/workflowRunDataKeyV1.js';
 
+import { bindManagedRunStartV1 } from '../../machines/managed/agentStartV1.js';
+import { prepareWorkflowRunStartV1 } from '../../workflows/workflowStartPreparationV1.js';
+import { preparePrivateWorkflowRunStartV1 } from '../../workflows/workflowPrivateReuseV1.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../../discussions/idsV1.js';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../notificationConfigurationActionIds.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
-import { createWorkflowAccountRunActionOwner, prepareOwnedWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
+import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
-import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../../workflows/workflowRunKeyV1.js';
 import { WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedSnapshotV1 } from '../../workflows/workflowDefinitionV1.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
-import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
+import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
@@ -61,20 +87,28 @@ import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '../decisionAuthority.js';
+import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
 import { prepareApprovalRequest, readDeploymentPreparation } from './approvalPreparation.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { captureWorkflowDefinitionV1 } from './workflowDefinitionCapture.js';
-import { WorkflowDefinitionCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
-import { DiscussionOpenedMessageV1Schema } from '../../discussions/actions.js';
+import { WorkflowDefinitionCaptureResultV1Schema, type WorkflowDefinitionCaptureRequestV1 } from '../../workflows/workflowDiscussionCaptureV1.js';
+import { DiscussionOpenedMessageV1Schema, DiscussionReadInputV1Schema } from '../../discussions/actions.js';
 import { createInMemoryReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.testkit.js';
 import type { ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
 import type { ScmComparisonCaptureOutput } from '../../scm/diffSummary.js';
 import { readReviewStartActionResultV1 } from '../specs/executionRunCompletion.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actionIds.js';
 
 import { createActionAutomationPortV1 } from './actionAutomationAdmission.js';
 import { resolveApprovalRequesterConfirmationV1 } from '../../approvals/approvalRequestV1.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../tasks/entryRefV1.js';
+import {
+  projectTriageEntryAutomationSubjectV1,
+  WorkflowRunTriageSubjectIndexV1Schema,
+  type WorkflowRunTriageSubjectIndexV1,
+} from '../../automations/automationSubjectV1.js';
 
 const runId = '11111111-1111-4111-8111-111111111111';
 it('admits a private Project files default only with the exact host-issued Workflow continuation', async () => {
@@ -115,8 +149,52 @@ it('admits a private Project files default only with the exact host-issued Workf
     envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
   expect(opened).toMatchObject({ kind: 'available', content: { workspaceTarget: {
     sessionPlacement: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.sessionPlacement : undefined,
-    projectFiles: input.managedProjectFiles,
   } } });
+  expect(opened).not.toHaveProperty('content.workspaceTarget.projectFiles');
+});
+
+it.each([
+  { size: 'small', expected: { admission: 'created' } },
+  { size: '2 vCPU', expected: { ok: false, errorCode: 'invalid_input',
+    details: { issues: expect.arrayContaining([expect.objectContaining({ blockId: 'options', path: '/blocks/options/input/size' })]) } } },
+])('starts encrypted saved E2B options with a Report or identifies an invalid size ($size)', async ({ size, expected }) => {
+  const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+    new URL('../../../../../apps/cli/assets/bundled-plugin-manifests/machine-e2b.json', import.meta.url)));
+  const action = manifest.contributes.actions.find(item => item.id === manifest.contributes.machineProvisioners[0]?.actions.options);
+  if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the published E2B options contract');
+  const actionId = formatQualifiedPluginActionId({ pluginId: manifest.id, localId: action.id });
+  const contract = freezeWorkflowActionContractV1({ id: actionId, inputSchema: action.inputSchema, outputSchema: action.resultSchema });
+  if (!contract) throw new Error('Expected a materializable E2B options contract');
+  const checked = validateWorkflowDefinition({ version: 1, blocks: [{ kind: 'action', id: 'options', name: 'Read E2B sandbox options',
+    actionId, input: { templateId: { kind: 'literal', value: 'base' }, size: { kind: 'literal', value: size } } }],
+    finalOutput: { kind: 'result', producer: { blockId: 'options' }, path: ['base'] } });
+  if (!checked.valid || !checked.normalizedDefinition) throw new Error(JSON.stringify(checked.issues));
+  const definition = checked.normalizedDefinition;
+  const { encryption, census } = await currentE2eeRunAccountFixture();
+  const deps = ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get' && operation.prepareAdmission) return { run: null, keyCensus: census };
+    if (operation.operation === 'admit') return { kind: 'created', run: { ...runSnapshot().run, sourceArtifactId: 'def-1' } };
+    throw new Error('unexpected_storage_operation');
+  } });
+  const runs = createWorkflowAccountRunActionOwner({ ...deps,
+    definitions: { get: async input => ({ ...await deps.definitions.get(input), definition }) },
+    resolveEncryption: async () => encryption,
+    randomBytes,
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async id => id === actionId ? contract : null } }),
+    prepareWorkspace: async ({ projectTarget }) => {
+      const { sessionPlacement, ...project } = projectTarget;
+      return { ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory },
+        ...(sessionPlacement === undefined ? {} : { sessionPlacement }) } };
+    },
+  });
+  const executor = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs });
+  const result = await executor({ actionId: 'workflow.run.start',
+    input: { runId, source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } } },
+    context: { surface: 'cli', authority: 'present_user', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/guest/work' } } },
+  });
+  expect(result).toMatchObject(expected);
 });
 
 it('retains validation field paths when admission storage throws a schema error', async () => {
@@ -174,6 +252,78 @@ it.each([false, true])('keeps what the parent Workflow asks for in the admitted 
   } } } });
 });
 
+it('names the new Run where the old inputs named theirs, and keeps the old one where this start points at it', async () => {
+  const repeatedId = '22222222-2222-4222-8222-222222222222';
+  const stored = new Map<string, ReturnType<typeof runSnapshot>>();
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') {
+      const snapshot = stored.get(String(operation.runId));
+      if (!snapshot) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      return snapshot;
+    }
+    if (operation.operation === 'invocations.list') return { invocations: [] };
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    const base = runSnapshot();
+    const id = String(operation.runId);
+    stored.set(id, { ...base, run: { ...base.run, id }, keyCensus: { ...base.keyCensus, runId: id }, acceptedEnvelope: String(operation.acceptedEnvelope) });
+    return { kind: 'created', run: stored.get(id)!.run };
+  } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+  });
+  const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+  const authored = { ...definition, inputs: [{ name: 'card', valueType: 'string' as const, required: true }, { name: 'measured', valueType: 'string' as const, required: true }] };
+  const start = async (id: string, source: Record<string, unknown>, inputs: Record<string, string>) => {
+    await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId: id, source: { kind: 'inline', definition: authored, ...source }, inputs }), context });
+    return WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId: id }, context })).acceptedContext.inputs;
+  };
+  await start(runId, {}, { card: runId, measured: 'nothing yet' });
+  expect(await start(repeatedId, { replay: { runId } }, { card: runId, measured: runId })).toEqual({ card: repeatedId, measured: runId });
+});
+
+it('admits recording answers only on Start with changes from a saved suite', async () => {
+  const savedId = 'c0bf104e-a7f3-490e-ab44-e92f352e9531';
+  const record = { file: 'answers.har', expectedHash: 'absent' };
+  const authored = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [
+    { kind: 'group', id: 'setup', purpose: 'setup', body: [{
+      kind: 'action', id: 'rules', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { rules: { kind: 'literal', value: {
+        v: 1, services: [{ id: 'outside', name: 'Outside', mode: 'passThrough', origins: ['https://outside.test'], record }],
+      } } },
+    }] },
+  ] });
+  let admitted: string | undefined;
+  const deps = ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    admitted = String(operation.acceptedEnvelope);
+    return { ...runSnapshot(), kind: 'created' };
+  } });
+  const owner = createWorkflowAccountRunActionOwner({ ...deps,
+    definitions: { get: async input => {
+      expect(input.definitionId).toBe(savedId);
+      return { definitionId: savedId, revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: { ...authored, blocks: [] }, metadata: { title: 'Saved suite' } };
+    } },
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+  });
+  const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+  const start = (sourceArtifactId?: string) => owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: authored, sourceArtifactId } }), context });
+  await expect(start()).rejects.toMatchObject({ code: 'invalid_input' });
+  await expect(start(savedId)).resolves.toMatchObject({ admission: 'created' });
+  const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(admitted!) });
+  expect(accepted).toMatchObject({ kind: 'available', content: { authoredDefinition: { blocks: [
+    { body: [{ input: { rules: { kind: 'literal', value: { services: [{ record }] } } } }] },
+  ] } } });
+});
+
 it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf through the current Action contract (%s)', async (bindingKind) => {
   const deps = ownerDeps({ execute: async (op) => {
     if (op.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
@@ -196,6 +346,92 @@ it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf t
     callerPermissionMode: 'default', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
   } })).resolves.toMatchObject({ admission: 'created' });
 });
+it.each([
+  { state: 'failed' },
+  { state: 'running' },
+  { state: 'failed', intent: 'another_round' },
+] as const)('starts a full replay on the newly acquired computer only after the source Run ends (%j)', async (scenario) => {
+  const { state } = scenario;
+  const intent = 'intent' in scenario ? scenario.intent : undefined;
+  const newRunId = '22222222-2222-4222-8222-222222222222';
+  const stored = new Map<string, ReturnType<typeof runSnapshot>>();
+  const owner = createWorkflowAccountRunActionOwner({
+    ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        const snapshot = stored.get(operation.runId);
+        if (!snapshot) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        return snapshot;
+      }
+      if (operation.operation === 'invocations.list') return { invocations: [] };
+      if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+      if (stored.has(operation.runId)) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict', status: 409 });
+      const fixture = runSnapshot();
+      const snapshot = {
+        ...fixture,
+        run: WorkflowRunSummaryV1Schema.parse({ ...fixture.run, id: operation.runId, machineId: operation.machineId }),
+        acceptedEnvelope: String(operation.acceptedEnvelope),
+        managedCreationId: WorkflowRunStartRequestV1Schema.shape.managedCreation.parse(operation.managedCreation)?.managedId ?? null,
+        keyCensus: { ...fixture.keyCensus, runId: operation.runId },
+      };
+      stored.set(operation.runId, snapshot);
+      return { kind: 'created', run: snapshot.run };
+    } }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } }),
+    normalizeAbsolutePath: directory => directory === '~' ? '/new/workspace' : directory,
+    prepareWorkspace: async ({ projectTarget: { machineId, directory, sessionPlacement } }) => {
+      const resolved = directory === '~' ? '/new/workspace' : directory;
+      return { ok: true, workspaceTarget: { project: { machineId, directory: resolved, checkoutRootPath: resolved },
+        ...(sessionPlacement === undefined ? {} : { sessionPlacement }) } };
+    },
+  });
+  const start = (placement: ReturnType<typeof bindManagedRunStartV1>) => owner.execute({
+    actionId: 'workflow.run.start', input: placement.input,
+    context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: placement.project.machineId, project: placement.project } },
+  });
+  const first = bindManagedRunStartV1({ ownComputer: true, directory: '/old/workspace',
+    workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
+      inputs: [{ name: 'previousRoundContext', valueType: 'json', required: false }],
+      blocks: [{ kind: 'code', id: 'script', input: [], code: 'throw new Error("SCRIPT-FAIL");' }],
+    } } }),
+  }, { homeId: 'home', managedId: 'deleted-computer', machineId: 'old-guest' });
+  await expect(start(first)).resolves.toMatchObject({ admission: 'created', run: { id: runId, machineId: 'old-guest' } });
+  const prior = stored.get(runId)!;
+  // The storage boundary reports the finished Run after its guest is deleted. Replay opens the envelope from Start.
+  prior.run = { ...prior.run, state, ...(state === 'failed' ? { workflowCustodyState: 'settled', finishedAt: prior.run.updatedAt } : {}) };
+  const oldEnvelope = prior.acceptedEnvelope;
+  const opened = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+    actionId: 'workflow.run.get', input: { runId }, context: { surface: 'ui' },
+  }));
+  const again = prepareWorkflowRunStartV1({
+    definition: opened.definition, acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id, ...(intent === undefined ? {} : { intent }) },
+  });
+  const second = bindManagedRunStartV1({ ownComputer: true,
+    workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId: newRunId, source: again.source, inputs: again.inputs }),
+  }, { homeId: 'home', managedId: 'replacement-computer', machineId: 'new-guest' });
+  const mismatch = { code: 'target_unavailable', details: { reason: 'target_binding_mismatch' } };
+  if (state === 'running') {
+    await expect(start(second)).rejects.toMatchObject(mismatch);
+    await expect(owner.execute({ actionId: 'workflow.run.cancel', input: { runId, expectedRevision: prior.run.revision },
+      context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId: second.project.machineId } },
+    })).rejects.toMatchObject(mismatch);
+    expect(stored.has(newRunId)).toBe(false);
+  } else {
+    await expect(start({ ...second, input: { ...second.input, managedCreation: undefined } })).rejects.toMatchObject(mismatch);
+    await expect(start(second)).resolves.toMatchObject({ admission: 'created', run: { id: newRunId, machineId: 'new-guest' } });
+    const reopened = await owner.execute({ actionId: 'workflow.run.get', input: { runId: newRunId }, context: { surface: 'ui' } });
+    expect(reopened).toMatchObject({
+      authoredDefinition: opened.authoredDefinition,
+      acceptedContext: { workspaceTarget: { project: { machineId: 'new-guest', directory: '/new/workspace', checkoutRootPath: '/new/workspace' } } },
+    });
+    await expect(start(second)).resolves.toMatchObject({ admission: 'existing', run: { id: newRunId } });
+  }
+  expect(stored.get(runId)?.acceptedEnvelope).toBe(oldEnvelope);
+});
+
 it('classifies a readable stored snapshot rejected by the current schema as unreadable history', async () => {
   const snapshot = runSnapshot();
   const envelope = JSON.parse(snapshot.acceptedEnvelope);
@@ -247,6 +483,30 @@ it.each([true, false])('opens the typed input refusal only for the matching Run 
   else expect(outcome).not.toMatchObject({ failureCause: { workflowInputReason: expect.anything() } });
 });
 
+it.each([true, false])('opens the saved item refusal only for the matching Run (%s)', async (matchingRun) => {
+  const automationId = 'automation-1';
+  const errorCode = SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+  const details = { savedContentKind: 'preset' } as const;
+  const failureCause = { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode, httpStatus: null, details } as const;
+  const detail = 'Private detail from the saved item';
+  const envelope = sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain', detail,
+    correspondence: { automationId, runId: matchingRun ? runId : `${runId}-other` }, failureCause });
+  const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => {
+    throw Object.assign(new Error('HTTP 422'), { response: { status: 422, data: { error: errorCode,
+      preExecutionFailure: { automationId, envelope: JSON.stringify(envelope) } } } });
+  } }));
+  const outcome = await createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner })({
+    actionId: 'workflow.run.get', input: { runId }, context: { surface: 'cli' },
+  });
+  expect(outcome).toMatchObject({ ok: false, errorCode });
+  if (matchingRun) expect(outcome).toMatchObject({ error: detail, details, failureCause });
+  else {
+    expect(outcome).not.toHaveProperty('failureCause.details');
+    expect(outcome).not.toHaveProperty('details');
+    expect(outcome).not.toHaveProperty('error', detail);
+  }
+});
+
 it.each([
   { run: { state: 'failed', errorCode: 'provider_unavailable' }, details: { reason: 'ended_before_start', state: 'failed', errorCode: 'provider_unavailable' }, says: 'provider_unavailable' },
   { run: { state: 'cancelled' }, details: { reason: 'ended_before_start', state: 'cancelled' }, says: 'cancelled' },
@@ -268,6 +528,46 @@ it.each([
   else expect(outcome).not.toHaveProperty('details');
 });
 
+it.each([
+  { errorCode: 'source_unavailable', file: 'nightly.yaml' },
+  { errorCode: 'approval_required', file: 'nightly.yaml' },
+  { errorCode: 'invalid_input', file: 'nightly.yaml' },
+  { errorCode: 'source_unavailable', file: null },
+  { errorCode: 'source_unavailable', file: 'nightly.yaml', pullRequest: true },
+] as const)('names the refused repository Run from its exact source, when still saved (%j)', async ({ errorCode, file, ...start }) => {
+  const { run: base, keyCensus } = runSnapshot();
+  const automationId = 'automation-1';
+  const triggerId = 'schedule-1';
+  const at = Date.parse(base.createdAt);
+  const origin = WorkflowRunSummaryV1Schema.shape.origin.parse({
+    kind: 'automation', automationId,
+    cause: { kind: 'trigger', triggerId, triggerRevision: 0, occurredAt: at, occurrenceKey: 'A'.repeat(43),
+      ...('pullRequest' in start ? { triggerKind: 'pluginEvent', evidence: {
+        eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' },
+        sourceSelectorId: 'c0569064-d4f5-4efb-9fee-8cc23c4036ff' } }
+        : { triggerKind: 'schedule', evidence: { scheduledFor: at } }) },
+  });
+  const deps = ownerDeps({ execute: async operation => {
+    if (operation.operation === 'list') return {
+      runs: [{ ...base, origin, state: 'failed', workflowCustodyState: 'settled', errorCode }],
+      acceptedEnvelopesByRunId: {}, keyCensusByRunId: { [runId]: keyCensus },
+    };
+    throw Object.assign(new Error('HTTP 422'), { code: 'content_unavailable', status: 422 });
+  } });
+  const readScheduledRepositoryFiles = vi.fn(async () => file ? [{ automationId, triggerId, file }] : []);
+  const owner = createWorkflowAccountRunActionOwner({ ...deps, readScheduledRepositoryFiles });
+  const action = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner });
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  const page = await action({ actionId: 'workflow.run.list', input: { runId }, context });
+  expect(page).toMatchObject({ runs: [{ id: runId, errorCode }], metadataByRunId: {
+    [runId]: { kind: 'repository_source_refusal', file },
+  } });
+  expect(readScheduledRepositoryFiles).toHaveBeenCalledExactlyOnceWith([{ automationId, triggerId }], undefined);
+  const detail = await action({ actionId: 'workflow.run.get', input: { runId }, context });
+  expect(detail).toMatchObject({ ok: false, details: { reason: 'ended_before_start', errorCode } });
+});
+
 const definition = validateWorkflowDefinition({
   version: 1,
   defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
@@ -285,6 +585,426 @@ const acceptedSnapshotResult = await materializeWorkflowAcceptedSnapshotV1({
   },
   admission: { kind: 'user' },
   effects: { resolveTargetAvailability: async () => true },
+});
+
+const locatorRepairDefinitions = createWorkflowDefinitionActions({
+  artifactStore: {
+    read: async () => { throw new Error('ordinary definition read was not routed'); },
+    update: async () => { throw new Error('ordinary definition write was not routed'); },
+    list: async () => { throw new Error('unexpected definition list'); },
+    create: async () => { throw new Error('unexpected definition create'); },
+    delete: async () => { throw new Error('unexpected definition delete'); },
+  },
+  encodeListCursor: () => { throw new Error('unexpected definition cursor'); },
+});
+
+it('refuses locator repair before the original Run has settled', async () => {
+  const snapshot = runSnapshot();
+  const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+    expect(operation).toMatchObject({ operation: 'get', runId });
+    return snapshot;
+  } }));
+  const executor = createActionExecutor({
+    workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: locatorRepairDefinitions, runs: owner }),
+  });
+  const result = await executor.execute('workflow.run.locator_repair.search', {
+    runId, occurrences: ['22222222-2222-4222-8222-222222222222'],
+  }, { surface: 'cli', authority: 'present_user' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+});
+
+it('refuses locator repair search by another person', async () => {
+  const snapshot = runSnapshot();
+  const owner = createWorkflowAccountRunActionOwner({
+    ...ownerDeps({ execute: async operation => {
+      expect(operation).toMatchObject({ operation: 'get', runId });
+      return { ...snapshot, run: { ...snapshot.run, state: 'failed', workflowCustodyState: 'settled' } };
+    } }),
+    resolveAccountId: async () => 'another-account',
+  });
+  const executor = createActionExecutor({
+    workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: locatorRepairDefinitions, runs: owner }),
+  });
+  expect(await executor.execute('workflow.run.locator_repair.search', {
+    runId, occurrences: ['22222222-2222-4222-8222-222222222222'],
+  }, { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+});
+
+it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' },
+  { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' }] as const)(
+  'reopens the $mode search for repair $scenario', async ({ mode, scenario }) => {
+  const occurrence = '22222222-2222-4222-8222-222222222222';
+  const stepId = '33333333-3333-4333-8333-333333333333';
+  const definitionId = '44444444-4444-4444-8444-444444444444';
+  const childOccurrence = '55555555-5555-4555-8555-555555555555';
+  const childId = '66666666-6666-4666-8666-666666666666';
+  const captureBrowserOpen = scenario === 'captured_browser_open' || scenario === 'captured_browser_profile_only';
+  const duplicateLeaf = scenario === 'duplicate_leaf';
+  const childOnly = scenario === 'child_only';
+  const changedChild = scenario === 'changed_child' || scenario === 'removed_child_execution';
+  const hasChild = scenario === 'group_conflict' || changedChild || childOnly || scenario === 'already_updated_changed_leaf'
+    || scenario === 'suite_engine' || scenario === 'child_engine';
+  const grouped = hasChild || duplicateLeaf;
+  const requestId = 'repair-search-request';
+  const searchId = workflowLocatorRepairSearchRunIdV1(runId);
+  const occurrences = childOnly ? [childOccurrence] : grouped ? [occurrence, childOccurrence] : [occurrence];
+  const oldLocator = 'role=button[name="Save filter"]';
+  const newLocator = 'role=button[name="Keep filter"]';
+  const literalBindings = (input: Record<string, unknown>) => Object.fromEntries(
+    Object.entries(input).map(([name, value]) => [name, { kind: 'literal', value }]));
+  const browserView = { browserSessionId: 'ledger', viewId: 'ledger' };
+  const failedInput = { v: 1, automationRequestId: 'click', ...browserView, navigationGeneration: 0,
+    requestedBy: 'user', requesterRef: { kind: 'user', id: 'account-1' }, actionKind: 'click',
+    payload: { locator: oldLocator, button: 'left' } };
+  function browserInput(actionKind: 'click' | 'check') {
+    return literalBindings({ ...failedInput, actionKind, automationRequestId: actionKind });
+  }
+  const startingAddress = scenario === 'captured_browser_profile_only'
+    ? 'https://user:password@ledger.example.test/settings' : 'https://ledger.example.test/settings';
+  const openTarget = { kind: 'externalUrl', targetId: 'app-under-test', url: startingAddress };
+  const savedProfileId = 'starting-profile';
+  const openInput = { commandId: 'open', kind: 'openView', platform: 'web', ...browserView,
+    target: openTarget, profileId: savedProfileId };
+  const unrelatedOpenInput = { ...openInput, commandId: 'other-open', viewId: 'other-view',
+    target: { ...openTarget, url: 'https://other.example.test/' }, profileId: 'other-profile' };
+  const emulation = { kind: 'preset', presetId: 'phone' };
+  const viewportInput = { commandId: 'viewport', kind: 'setViewport', ...browserView, emulation };
+  const codexTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const codexChoice = { agentTarget: codexTarget, modelSelection: { v: 1, updatedAt: 4,
+    ref: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'chosen-model', providerConnectionId: 'chosen-account' } } };
+  const legacySuiteChoice = { agentTarget: codexTarget, modelSelection: null, teamCredentialBindings: [{
+    v: 1, slot: { kind: 'provider_model' }, teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 1,
+    deliveryMode: 'brokered',
+    providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'chosen-model' },
+  }] };
+  const childChoice = scenario === 'suite_engine'
+    ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }
+    : scenario === 'child_engine' || scenario === 'agent_unavailable' ? codexChoice : undefined;
+  const childAuthored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: childChoice,
+    ...(captureBrowserOpen ? { purpose: 'test', inputs: [{ name: 'app_url', valueType: 'string', required: true }] } : {}),
+    blocks: [
+    ...(captureBrowserOpen ? [
+      { kind: 'action', id: 'open-page', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { ...literalBindings(openInput),
+        target: { kind: 'object', fields: { ...literalBindings(openTarget), url: { kind: 'input', name: 'app_url' } } } } },
+      { kind: 'action', id: 'set-viewport', actionId: 'browser.view.setViewport', input: literalBindings(viewportInput) },
+      { kind: 'action', id: 'open-other', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: literalBindings(unrelatedOpenInput) },
+    ] : []),
+    { kind: 'action', id: 'save-filter', actionId: 'browser.automation.click',
+      execution: { workspace: { kind: 'inherit' } },
+      input: { ...browserInput('click'), payload: { kind: 'literal', value: { locator: oldLocator, button: 'left' } } } },
+    { kind: 'action', id: 'verify-filter', actionId: 'browser.automation.check',
+      input: { ...browserInput('check'), payload: { kind: 'literal', value: { locator: oldLocator, expect: { kind: 'visible' } } } } },
+  ] });
+  const root = duplicateLeaf
+    ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [{ kind: 'loop', id: 'repeat',
+      repetition: { kind: 'items', items: { kind: 'literal', value: [1, 2] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
+      body: childAuthored.blocks }] })
+    : hasChild ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, defaults: scenario === 'suite_engine' ? legacySuiteChoice : {},
+    blocks: [...childAuthored.blocks, { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} }] }) : childAuthored;
+  const authored = scenario === 'input_engine' ? WorkflowDefinitionV1Schema.parse({ ...root,
+    inputs: [{ name: 'engine', valueType: 'json', required: true }],
+    blocks: [{ kind: 'step', id: 'choose-agent', execution: { engine: { kind: 'input', name: 'engine' } },
+      document: { text: 'Prepare the test.', references: [], attachments: [] } }, ...root.blocks] }) : root;
+  const workspaceTarget = { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } };
+  const initialRevision = { headerVersion: 1, bodyVersion: 1 };
+  let saved = { definitionId, revision: initialRevision, definition: authored, metadata: { title: 'Ledger' }, access: 'owner' as const };
+  let savedChild = { ...saved, definitionId: childId, definition: childAuthored };
+  const base = runSnapshot();
+  const { encryption, census } = await currentRunAccountFixture(mode);
+  const keys = new Map<string, Awaited<ReturnType<typeof prepareWorkflowRunDataKeyV1>>>();
+  const snapshots = new Map<string, typeof base>();
+  const recordRun = async (id: string, request: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>, state: 'failed' | 'succeeded') => {
+    const source = request.source.kind === 'inline' ? { kind: 'inline' as const }
+      : { kind: 'saved' as const, definitionId, revision: request.source.kind === 'saved' ? request.source.revision ?? saved.revision : saved.revision, savedBy: null };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: request.source.kind === 'inline' ? request.source.definition : saved.definition,
+      context: { source, inputs: request.inputs ?? {}, machineId: 'machine-a', executionTarget: { kind: 'session' }, workspaceTarget,
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async ({ selection }) => {
+        if (scenario !== 'agent_unavailable' || id !== searchId) return true;
+        expect(selection.agentTarget).toEqual(codexTarget);
+        return { code: 'target_unavailable', reason: 'agent_not_installed', agentId: 'codex' };
+      },
+        readScheduledRoleAgentInventory: async () => [{ target: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, title: 'Codex' }],
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId ? { definition: savedChild.definition, sourceKey: childId } : null,
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+    });
+    if (!accepted.ok) throw createActionExecuteFailureError({ ok: false, errorCode: accepted.error.code,
+      error: accepted.error.code, details: accepted.error, effectAttempted: false });
+    const keyCensus = { ...census, runId: id };
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: keyCensus, randomBytes });
+    keys.set(id, key);
+    const wrapped = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    snapshots.set(id, { ...base, run: { ...base.run, id, state, workflowCustodyState: 'settled' }, keyCensus: { ...keyCensus, callerDataEncryptionKey: wrapped, dataEncryptionKey: wrapped },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id }, acceptedSnapshot: accepted.snapshot,
+      })) });
+  };
+  const recordProgress = (id: string, rowId: string, progressValues: Record<string, unknown>, lifecycle: 'completed' | 'failed',
+    { parentRecordId, sequence, memberOrdinal } = { parentRecordId: null as string | null, sequence: '1', memberOrdinal: '0' }) => {
+    const index = WorkflowRunInvocationIndexV1Schema.parse({ id: rowId, runId: id, sequence, parentRecordId,
+      memberOrdinal, attempt: '0', contentRevision: '0', lifecycle,
+      createdAt: base.run.createdAt, updatedAt: base.run.updatedAt });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      logicalInvocationRecordId: rowId, attempt: '0', ...progressValues });
+    const key = keys.get(id);
+    if (!key) throw new Error('expected_run_key');
+    return { index, parentRevision: 0, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId: id,
+        recordId: rowId, sequence, parentRecordId, memberOrdinal, attempt: '0' }, progress,
+    })) };
+  };
+  await recordRun(runId, WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision: initialRevision },
+    ...(scenario === 'input_engine' ? { inputs: { engine: codexChoice } } : {}),
+    ...(captureBrowserOpen ? { inputs: { app_url: startingAddress } } : {}) }), 'failed');
+  const rootRecordId = '77777777-7777-4777-8777-777777777777';
+  const placement = (sequence: number) => ({
+    parentRecordId: rootRecordId, sequence: String(sequence), memberOrdinal: String(sequence - 1),
+  });
+  const retainedAction = (actionId: string, input: Record<string, unknown>) => ({
+    kind: 'action', actionId, actionRequestId: String(input.commandId ?? input.automationRequestId), localInputId: actionId, input,
+  });
+  const redProgress = recordProgress(runId, occurrence, { blockKind: 'action',
+    invocationPath: { blockId: 'save-filter', scope: duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 0 }] : [] },
+    reason: { code: 'selector_not_found' },
+    ...(captureBrowserOpen ? { execution: retainedAction('browser.automation.click', failedInput) } : {}),
+  }, 'failed', captureBrowserOpen ? placement(4) : undefined);
+  const completedAction = (id: string, blockId: string, sequence: number, actionId: string, input: Record<string, unknown>) =>
+    recordProgress(runId, id, { blockKind: 'action', invocationPath: { blockId, scope: [] },
+      execution: retainedAction(actionId, input),
+      result: { v: 1, commandId: input.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] },
+    }, 'completed', placement(sequence));
+  const retainedBrowserRows = captureBrowserOpen ? [
+    recordProgress(runId, rootRecordId, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }, 'failed',
+      { parentRecordId: null, sequence: '0', memberOrdinal: '0' }),
+    completedAction('88888888-8888-4888-8888-888888888888', 'open-page', 1, BROWSER_VIEW_OPEN_ACTION_ID_V1, openInput),
+    completedAction('99999999-9999-4999-8999-999999999999', 'set-viewport', 2, 'browser.view.setViewport', viewportInput),
+    completedAction('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'open-other', 3, BROWSER_VIEW_OPEN_ACTION_ID_V1, unrelatedOpenInput),
+    redProgress,
+  ] : [];
+
+  const childProgress = grouped ? recordProgress(runId, childOccurrence, { blockKind: 'action',
+    invocationPath: { blockId: 'save-filter', scope: duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 1 }] : [{ kind: 'workflow', blockId: 'child-test' }] },
+    reason: { code: 'selector_ambiguous' } }, 'failed') : undefined;
+
+  const observed: { searchStep?: ReturnType<typeof readWorkflowLocatorRepairSearchStepV1> } = {};
+  let searchProgress: ReturnType<typeof recordProgress>;
+  let rerunId: string | undefined;
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') {
+      const snapshot = snapshots.get(operation.runId);
+      if (snapshot) return snapshot;
+      throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    }
+    if (operation.operation === 'list') {
+      const listed = operation.request.runId ? snapshots.get(operation.request.runId) : undefined;
+      return { runs: listed ? [listed.run] : [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+    }
+    if (operation.operation === 'invocations.get' && operation.runId === runId) return { invocation: operation.invocationId === childOccurrence ? childProgress : redProgress };
+    if (operation.operation === 'invocations.list' && operation.runId === runId && captureBrowserOpen) {
+      return { parentRevision: 0, invocations: retainedBrowserRows.map(row => row.index),
+        progressEnvelopesByInvocationId: Object.fromEntries(retainedBrowserRows.map(row => [row.index.id, row.contentEnvelope])) };
+    }
+    if (operation.operation === 'invocations.list' && operation.runId === searchId) {
+      return { parentRevision: 0, invocations: [searchProgress.index], progressEnvelopesByInvocationId: { [stepId]: searchProgress.contentEnvelope } };
+    }
+    throw new Error('unexpected_storage_operation');
+  } }), resolveEncryption: async () => encryption,
+  });
+  const executor = createActionExecutor({
+    workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: locatorRepairDefinitions, runs: owner }),
+    // The target Machine is an external Action transport. Storage and dispatch above use the Run owner.
+    executeOrdinaryChildAction: async ({ actionId, input, context }) => {
+      // The transport accepts only the public target, never the accepted Run's fuller workspace facts.
+      ExternalActionTargetV1Schema.parse(context.externalActionTarget);
+      if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) return { ok: true, result: 'definitionId' in input && input.definitionId === childId ? savedChild : saved };
+      if (actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1) {
+        const request = WorkflowDefinitionUpdateRequestV1Schema.parse(input);
+        const current = request.definitionId === childId ? savedChild : saved;
+        if (request.expectedRevision.bodyVersion !== current.revision.bodyVersion) {
+          return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
+        }
+        const updated = { ...current, revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 },
+          definition: WorkflowDefinitionV1Schema.parse(request.definition) };
+        if (request.definitionId === childId) savedChild = updated;
+        else saved = updated;
+        return { ok: true, result: updated };
+      }
+      if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) throw new Error('unexpected_child');
+      const request = WorkflowRunStartRequestV1Schema.parse(input);
+      if (!request.runId) throw new Error('expected_run_id');
+      if (request.source.kind === 'inline') {
+        const step = readWorkflowLocatorRepairSearchStepV1(request.source.definition);
+        const previousSearchRunId = step?.marker.previousSearchRunId;
+        expect(request.inputs).toEqual({ repair: { runId, occurrences, ...(previousSearchRunId ? { previousSearchRunId } : {}) } });
+        if (request.runId === searchId) observed.searchStep = step;
+        await recordRun(request.runId, request, 'succeeded');
+      } else {
+        if (rerunId) return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
+        if (request.source.kind !== 'saved' || request.source.definitionId !== definitionId
+          || request.source.revision?.headerVersion !== saved.revision.headerVersion
+          || request.source.revision.bodyVersion !== saved.revision.bodyVersion) {
+          return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
+        }
+        rerunId = request.runId;
+        await recordRun(request.runId, request, 'succeeded');
+        if (scenario === 'start_throws') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+      }
+      return { ok: true, result: { run: { ...base.run, id: request.runId }, admission: 'created' } };
+    },
+  });
+  const context = { surface: 'cli' as const, authority: 'present_user' as const, actionRequestId: requestId };
+  if (changedChild) {
+    savedChild = { ...savedChild, definition: WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [
+      { ...childAuthored.blocks[0], ...(scenario === 'changed_child' ? { onFailure: { then: 'continue' } } : { execution: undefined }) }, childAuthored.blocks[1],
+    ] }) };
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, { runId, occurrences }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    return;
+  }
+  const input = { runId, occurrences };
+  const admitted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { surface: 'cli', authority: 'present_user' });
+  if (scenario === 'agent_unavailable') {
+    expect(admitted).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { reason: 'agent_not_installed', agentId: 'codex' } });
+    expect(snapshots.has(searchId)).toBe(false);
+    return;
+  }
+  if (!admitted.ok) throw new Error(JSON.stringify(admitted));
+  expect(admitted).toMatchObject({
+    ok: true, result: { run: { id: searchId } },
+  });
+  if (scenario === 'accept' && mode === 'plain') {
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context))
+      .resolves.toMatchObject({ ok: true, result: { run: { id: searchId } } });
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { ...context, actionRequestId: 'new-search-request' }))
+      .resolves.toMatchObject({ ok: true, result: { run: { id: searchId }, admission: 'existing' } });
+    const next = { ...input, previousSearchRunId: searchId };
+    const nextId = workflowLocatorRepairSearchRunIdV1(runId, searchId);
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, next, context))
+      .resolves.toMatchObject({ ok: true, result: { run: { id: nextId }, admission: 'created' } });
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, next, { ...context, actionRequestId: 'another-device' }))
+      .resolves.toMatchObject({ ok: true, result: { run: { id: nextId }, admission: 'existing' } });
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, { ...input, previousSearchRunId: runId }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    const reopened = { surface: 'ui' as const, authority: 'present_user' as const };
+    await expect(executor.execute('workflow.run.list', { runId: workflowLocatorRepairSearchRunIdV1(runId) }, reopened))
+      .resolves.toMatchObject({ ok: true, result: { runs: [{ id: searchId }] } });
+    await expect(executor.execute('workflow.run.list', { runId: workflowLocatorRepairSearchRunIdV1(runId, searchId) }, reopened))
+      .resolves.toMatchObject({ ok: true, result: { runs: [{ id: nextId }] } });
+    await expect(executor.execute('workflow.run.list', { runId: workflowLocatorRepairSearchRunIdV1(runId, nextId) }, reopened))
+      .resolves.toMatchObject({ ok: true, result: { runs: [] } });
+  }
+  const searchStep = observed.searchStep;
+  if (!searchStep) throw new Error('expected_search_step');
+  if (captureBrowserOpen) {
+    expect(searchStep.marker.targets).toMatchObject([{ occurrence,
+      browserOpen: { targetId: openTarget.targetId, profileId: savedProfileId,
+        ...(scenario === 'captured_browser_open' ? { url: startingAddress } : {}) },
+      browserViewport: emulation,
+    }]);
+    if (scenario === 'captured_browser_profile_only') expect(searchStep.marker.targets[0]?.browserOpen).not.toHaveProperty('url');
+    return;
+  }
+  if (scenario === 'suite_engine') {
+    expect(searchStep.step.execution).toEqual({ agentTarget: codexTarget, modelSelection: { v: 2, updatedAt: 0, ref: {
+      source: 'team_resource', teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 1,
+      deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'chosen-model',
+    } }, conversation: { kind: 'fresh' }, permissionMode: 'read-only' });
+    return;
+  }
+  if (scenario === 'input_engine' || scenario === 'child_engine') {
+    expect(searchStep.step.execution).toEqual({ ...codexChoice, conversation: { kind: 'fresh' }, permissionMode: 'read-only' });
+    return;
+  }
+  // The Session materializer owns the Browser fact join. Transport it through the ordinary stored progress envelope.
+  searchProgress = recordProgress(searchId, stepId, {
+    blockKind: 'step', invocationPath: { blockId: searchStep.step.id, scope: [] },
+    execution: { kind: 'session', sessionId: 'search-session', localInputId: 'search-input' },
+    result: storeWorkflowStepResult(searchStep.step, { kind: 'locator_repair.v1',
+      repairs: searchStep.marker.targets.map(source => ({
+        kind: 'verified', occurrence: source.occurrence, source,
+        locator: duplicateLeaf && source.occurrence === childOccurrence ? '#other-button' : newLocator, reason: 'Button renamed.',
+      })) }),
+  }, 'completed');
+  if (mode === 'e2ee') {
+    const stored = JSON.stringify([snapshots.get(searchId)?.acceptedEnvelope, searchProgress.contentEnvelope]);
+    expect(stored).not.toContain('Save filter');
+    expect(stored).not.toContain('Keep filter');
+  }
+  if (scenario === 'conflict') saved = { ...saved, revision: { headerVersion: 1, bodyVersion: 3 } };
+  const editedRoot = childOnly ? WorkflowDefinitionV1Schema.parse({ ...authored, blocks: [
+    { ...authored.blocks[0], name: 'Edited root step' }, ...authored.blocks.slice(1),
+  ] }) : authored;
+  if (childOnly) saved = { ...saved, definition: editedRoot, revision: { headerVersion: 2, bodyVersion: 2 }, metadata: { title: 'Edited root' } };
+  if (scenario === 'already_updated_changed_leaf') {
+    savedChild = { ...savedChild, definition: WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [
+      { ...childAuthored.blocks[0], onFailure: { then: 'continue' }, input: { ...browserInput('click'),
+        payload: { kind: 'literal', value: { locator: newLocator, button: 'left' } } } }, childAuthored.blocks[1],
+    ] }) };
+  }
+  if (scenario === 'group_conflict') savedChild = { ...savedChild, revision: { headerVersion: 1, bodyVersion: 3 } };
+  const accept = () => executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, { runId: searchId, occurrences }, context);
+  const result = await accept();
+  if (duplicateLeaf) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'conflicting_locator_proposals', blockId: 'save-filter' } });
+    expect(saved.definition).toEqual(authored);
+    expect(rerunId).toBeUndefined();
+    return;
+  }
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  if (scenario === 'conflict') {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { errorCode: 'currentness_conflict' } }] } });
+    expect(saved.definition).toEqual(authored);
+    expect(rerunId).toBeUndefined();
+  } else if (childOnly) {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ definitionRef: childId, outcome: { kind: 'updated' } }],
+      rerun: { admission: 'created' } } });
+    expect(saved.definition).toEqual(editedRoot);
+  } else if (scenario === 'already_updated_changed_leaf') {
+    expect(result).toMatchObject({ ok: true, result: { writes: [
+      { definitionRef: definitionId, outcome: { kind: 'updated' } },
+      { definitionRef: childId, outcome: { errorCode: 'currentness_conflict' } },
+    ] } });
+    expect(rerunId).toBeUndefined();
+  } else if (grouped) {
+    expect(result).toMatchObject({ ok: true, result: { writes: [
+      { definitionRef: definitionId, outcome: { kind: 'updated' } },
+      { definitionRef: childId, outcome: { errorCode: 'currentness_conflict' } },
+    ] } });
+    expect(saved.definition.blocks).toMatchObject([
+      { input: { payload: { value: { locator: newLocator, button: 'left' } } } }, authored.blocks[1], authored.blocks[2],
+    ]);
+    expect(savedChild.definition).toEqual(childAuthored);
+    expect(rerunId).toBeUndefined();
+
+    savedChild = { ...savedChild, definition: WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [
+      { ...childAuthored.blocks[0], input: { ...browserInput('click'),
+        payload: { kind: 'literal', value: { locator: newLocator, button: 'left' } } } }, childAuthored.blocks[1],
+    ] }) };
+    await expect(accept()).resolves.toMatchObject({ ok: true, result: { writes: [
+      { definitionRef: definitionId, outcome: { kind: 'already_updated' } },
+      { definitionRef: childId, outcome: { kind: 'already_updated' } },
+    ], rerun: { admission: 'created' } } });
+  } else if (scenario === 'start_throws') {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }],
+      rerun: { ok: false, errorCode: 'target_unavailable' } } });
+    saved = { ...saved, revision: { ...saved.revision, headerVersion: 2 }, metadata: { title: 'Retitled after acceptance' } };
+    await expect(accept()).resolves.toMatchObject({ ok: true, result: {
+      writes: [{ outcome: { kind: 'already_updated' } }], rerun: { run: { id: rerunId }, admission: 'existing' },
+    } });
+  } else {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }], rerun: { admission: 'created' } } });
+    expect(saved.definition.blocks).toMatchObject([
+      { input: { payload: { value: { locator: newLocator, button: 'left' } } } },
+      authored.blocks[1],
+    ]);
+    expect(rerunId).toEqual(expect.any(String));
+    expect(rerunId).not.toBe(runId);
+    await expect(accept()).resolves.toMatchObject({ ok: true, result: {
+      writes: [{ outcome: { kind: 'already_updated' } }], rerun: { run: { id: rerunId }, admission: 'existing' },
+    } });
+  }
+  expect(snapshots.get(runId)?.run.state).toBe('failed');
 });
 
 function runSnapshot() {
@@ -338,6 +1058,17 @@ async function currentE2eeRunAccountFixture() {
   }) };
 }
 
+it('prepares a plaintext replay source only for a plain requester', async () => {
+  const snapshot = runSnapshot();
+  const storage = { execute: async () => snapshot };
+  const secret = randomBytes(32);
+  const encryption = runFixtureEncryption({ type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) });
+  const params = { runId, targetMachineId: 'machine-a', storage };
+  await expect(prepareWorkflowReplaySourceV1({ ...params, encryption })).resolves.toBeUndefined();
+  await expect(prepareWorkflowReplaySourceV1({ ...params, encryption: { witness: { mode: 'plain' } } }))
+    .resolves.toMatchObject({ stepActionIds: expect.any(Array) });
+});
+
 it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as const)(
   'sends the accepted sign-ins for a Workflow replay with another %s', async choice => {
   const { encryption, census } = await currentE2eeRunAccountFixture();
@@ -380,7 +1111,7 @@ it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as cons
     ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
     acceptedSnapshot: original.snapshot,
   }));
-  const sent = await prepareOwnedWorkflowReplaySourceV1({ accountId: census.ownerAccountId, runId, targetMachineId: 'machine-a',
+  const sent = await prepareWorkflowReplaySourceV1({ runId, targetMachineId: 'machine-a',
     request: { source: { kind: 'inline', definition, replay: { runId, agentOverride } } },
     storage: { execute: async () => stored }, encryption,
     openOwnerKey: async () => key.runCrypto.mode === 'e2ee' ? key.runCrypto.runDataKey : null,
@@ -430,13 +1161,133 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
   };
 }
 
-it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'available'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
-  const entryRef = { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
+it('starts a new private period from a completed Discussion Run', async () => {
+  const notice = {
+    kind: 'action' as const, id: 'personal-notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+    input: {
+      message: { kind: 'literal' as const, value: 'Finished' },
+      channels: { kind: 'literal' as const, value: ['old-webhook'] },
+      open: { kind: 'literal' as const, value: { kind: 'session', sessionId: 'original-session' } },
+    },
+  };
+  const publish = {
+    kind: 'action' as const, id: 'publish-to-club', name: 'Post the report to the club', actionId: DISCUSSION_CREATE_ACTION_ID_V1,
+    input: {
+      title: { kind: 'literal' as const, value: 'Shared report' },
+      firstMessage: { kind: 'literal' as const, value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
+    },
+  };
+  const sharedDefinition = {
+    ...definition,
+    inputs: [{ name: 'fileEdition', valueType: 'json' as const, required: true }],
+    blocks: [...definition.blocks, {
+      kind: 'action' as const, id: 'read-kept-file', name: 'Read the billing export', actionId: ARTIFACT_GET_ACTION_ID_V1,
+      input: {
+        artifactId: { kind: 'literal' as const, value: 'kept-billing-export' },
+        revision: { kind: 'input' as const, name: 'fileEdition' },
+      },
+    }],
+    alwaysAtEnd: [notice],
+    onRunFailure: [{ kind: 'group' as const, id: 'cleanup', body: [{ ...definition.blocks[0]!, id: 'clean' }, publish] }],
+  };
+  const priorRunId = runId;
+  const nextRunId = 'ec0ba551-6680-4bdb-b7ec-ecaddca15bec';
+  const discussion = { serverId: 'home', discussionId: 'original-discussion' };
+  const admitted: Array<Readonly<Record<string, unknown>>> = [];
+  let previous: ReturnType<typeof runSnapshot> | undefined;
+  let next: ReturnType<typeof runSnapshot> | undefined;
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') {
+      const stored = operation.runId === priorRunId ? previous : next;
+      if (stored) return stored;
+      throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    }
+    if (operation.operation === 'invocations.list') return { invocations: [] };
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    admitted.push(operation);
+    const stored = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope),
+      run: { ...runSnapshot().run, id: String(operation.runId) },
+      keyCensus: { ...runSnapshot().keyCensus, runId: String(operation.runId) } };
+    if (operation.runId === priorRunId) previous = { ...stored, run: { ...stored.run, state: 'succeeded' } };
+    else next = stored;
+    return { kind: 'created', run: stored.run };
+  } }),
+    prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: {
+      ...projectTarget, checkoutRootPath: projectTarget.directory,
+    } } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    resolveDiscussionOrigin: async () => ({ discussion, messageId: 'question', throughSeq: 7 }),
+  });
+  const context = (directory: string) => ({ surface: 'ui' as const, serverId: 'home', authority: 'present_user' as const,
+    callerPermissionMode: 'default' as const,
+    externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory } } });
+  await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
+    runId: priorRunId, source: { kind: 'inline', definition: sharedDefinition }, inputs: { fileEdition: { bodyVersion: 4 } },
+    origin: { kind: 'discussion', discussion, addressingMessageId: 'question' }, onComplete: { kind: 'originating_discussion' },
+  }), context: context('/original') });
+  const { acceptedContext, authoredDefinition } = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+    actionId: 'workflow.run.get', input: { runId: priorRunId }, context: context('/original'),
+  }));
+  if (!acceptedContext) throw new Error('expected_accepted_context');
+  const fileLabel = 'billing/november.csv';
+  const fileToken = '@' + fileLabel;
+  const fileStep = {
+    ...authoredDefinition.blocks[0]!, kind: 'step' as const,
+    document: { text: fileToken, references: [{
+      kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, fileLabel), token: fileToken,
+    }], attachments: [] },
+  };
+  const fileDefinition = WorkflowDefinitionV1Schema.parse({ ...authoredDefinition, blocks: [fileStep] });
+  expect(preparePrivateWorkflowRunStartV1({ definition: fileDefinition, acceptedContext })).toMatchObject({
+    kind: 'unavailable', reason: 'file_edition_unavailable', blockId: fileStep.id, name: fileLabel,
+  });
+
+  const review = preparePrivateWorkflowRunStartV1({ definition: authoredDefinition, acceptedContext });
+  expect(review).toMatchObject({ kind: 'ready' });
+  if (review.kind !== 'ready') throw new Error('expected_private_review');
+  expect(review.omittedBlockIds).toEqual(['publish-to-club']);
+  expect(review).toHaveProperty('omittedBlocks', [{ blockId: 'publish-to-club', name: 'Post the report to the club' }]);
+  const prepared = review.prepared;
+  expect(prepared.inputs).toEqual({ fileEdition: { bodyVersion: 4 } });
+  const request = WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId,
+    source: prepared.source, inputs: prepared.inputs, origin: prepared.origin });
+  await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
+    .resolves.toMatchObject({ admission: 'created', run: { id: nextRunId } });
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    envelope: parseWorkflowStoredContentEnvelopeV1(next!.acceptedEnvelope)!,
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: nextRunId } });
+  expect(opened).toMatchObject({ kind: 'available', content: { origin: { kind: 'direct' } } });
+  expect(opened).not.toHaveProperty('content.origin.discussion');
+  expect(opened).not.toHaveProperty('content.origin.originSessionId');
+  expect(opened).not.toHaveProperty('content.resultDelivery');
+  expect(opened).toHaveProperty('content.authoredDefinition.alwaysAtEnd.0', {
+    kind: 'action', id: 'personal-notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+    input: { message: { kind: 'literal', value: 'Finished' } },
+  });
+  expect(opened).not.toHaveProperty('content.authoredDefinition.onRunFailure.0.body.1');
+  expect(opened).toHaveProperty('content.workspaceTarget.project.directory', '/december');
+  expect(opened).toMatchObject({ content: { materializedLeaves: expect.arrayContaining([expect.objectContaining({
+    blockId: 'read-kept-file', actionInput: { artifactId: 'kept-billing-export', revision: { bodyVersion: 4 } },
+  })]) } });
+  await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
+    .resolves.toMatchObject({ admission: 'existing', run: { id: nextRunId } });
+  expect(admitted).toHaveLength(2);
+});
+
+it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'settings-withheld', 'available', 'personal-task', 'withheld', 'withheld-foreign-ref'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
+  const withheld = result === 'withheld' || result === 'withheld-foreign-ref';
+  const entryRef = result === 'personal-task' || withheld ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') }
+    : { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
   const sourceInstanceId = 'c0bf104e-a7f3-490e-ab44-e92f352e9531';
   const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition }, subject: { entryRef, sourceInstanceId } });
   let admitted: Readonly<Record<string, unknown>> | undefined;
   const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
-    if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    if (operation.operation === 'get') {
+      if (!admitted) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      return { ...runSnapshot(), acceptedEnvelope: admitted.acceptedEnvelope };
+    }
     if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
     admitted = operation;
     return { kind: 'created', run: runSnapshot().run };
@@ -450,12 +1301,22 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
   });
   // The retargeted Account Action is the cross-process Triage read boundary;
   // the Run owner, strict DTO and accepted snapshot encryption remain real.
+  const settingsRefusal = {
+    ok: false as const, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+    details: { requirement: 'requester_account_settings' }, effectAttempted: false,
+    failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode: 'requester_account_material_unavailable',
+      httpStatus: null, nativeErrorReason: 'requester_settings_withheld' },
+  };
   const observe: NonNullable<ActionExecutorContext['executeOrdinaryChildAction']> = async (_actionId, request) => {
     expect(request).toMatchObject({ input: { v: 1, entryRef, sourceInstanceId } });
+    if (result === 'settings-withheld') return settingsRefusal;
     if (result === 'placement-unavailable') {
       return { ok: false, errorCode: 'plugin_action_execution_placement_unavailable',
         error: 'plugin_action_execution_placement_unavailable', effectAttempted: false };
     }
+    if (withheld) return { ok: true, result: { kind: 'present_content_withheld',
+      entryRef: result === 'withheld-foreign-ref' ? { ...entryRef, entryId: 'other-task' } : entryRef,
+      reason: 'resource_encryption_material_unavailable' } };
     const failure = { class: 'authentication', code: 'source-disconnected' };
     return { ok: true, result: result === 'unavailable'
       ? { kind: 'unavailable', failure } : {
@@ -468,21 +1329,25 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
     externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
   const args = { actionId: 'workflow.run.start' as const, input: start, context };
   const execute = () => owner.execute(args);
-  if (result === 'placement-unavailable') {
+  if (result === 'placement-unavailable' || result === 'settings-withheld') {
     const unexpected = (): never => { throw new Error('unexpected_definition_operation'); };
     const definitions = createWorkflowDefinitionActions({
       artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected },
       encodeListCursor: unexpected,
     });
     const dispatch = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: owner });
-    await expect(dispatch(args)).resolves.toMatchObject({
+    const dispatched = await dispatch(args);
+    if (result === 'settings-withheld') {
+      const { error: _code, ...expected } = settingsRefusal;
+      expect(dispatched).toMatchObject(expected);
+    } else expect(dispatched).toMatchObject({
       ok: false, errorCode: 'target_unavailable', effectAttempted: false,
       details: { code: 'target_unavailable', reason: 'action_unavailable', errorCode: 'plugin_action_execution_placement_unavailable' },
     });
     expect(admitted).toBeUndefined();
     return;
   }
-  if (result !== 'available') {
+  if (result !== 'available' && result !== 'personal-task' && result !== 'withheld') {
     await expect(execute()).rejects.toMatchObject({ code: 'source_unavailable', ...(result === 'unavailable' || result === 'unresolved'
       ? { failureCause: { nativeErrorCode: 'source-disconnected', nativeErrorReason: 'authentication' } } : {}) });
     expect(admitted).toBeUndefined();
@@ -495,6 +1360,12 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
     binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
     envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted?.acceptedEnvelope)) });
   expect(opened).toMatchObject({ kind: 'available', content: { subject: entryRef } });
+  const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+    actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context,
+  }));
+  expect(detail.acceptedContext).toMatchObject({
+    subject: result === 'personal-task' || withheld ? { ...entryRef, collisionScope: 'account:account-1' } : entryRef,
+  });
 });
 
 function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspace?: ReturnType<typeof WorkflowProgressEnvelopeV1Schema.parse>['workspace']) {
@@ -512,17 +1383,192 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 
 describe('shared Account workflow run owner', () => {
   it.each([
+    { kind: 'catalog', marked: true, objective: '  Reduce time to first paint  ', expected: 'Reduce time to first paint' },
+    { kind: 'inline', marked: true, objective: 'Improve dashboard throughput', expected: 'Improve dashboard throughput' },
+    { kind: 'inline', marked: true, objective: 'Improve dashboard throughput', title: 'The title I chose', expected: 'The title I chose' },
+    { kind: 'inline', marked: true, objective: '   ', expected: 'work' },
+    { kind: 'inline', marked: false, objective: 'This is an unrelated workflow', expected: 'work' },
+    { kind: 'inline', marked: true, objective: 'Already admitted', legacy: true, expected: 'work' },
+  ] as const)('uses the sealed Run title for $expected in list and detail', async test => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { snapshot } = acceptedSnapshotResult;
+    const starter = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+    const authoredDefinition = test.marked ? { ...snapshot.authoredDefinition, starterOrigin: starter } : snapshot.authoredDefinition;
+    const acceptedSnapshot = {
+      ...snapshot,
+      authoredDefinition,
+      source: test.kind === 'catalog' ? { kind: 'catalog' as const, ref: starter, version: 1 } : { kind: 'inline' as const },
+      inputs: { objective: test.objective },
+      ...('title' in test ? { metadata: { title: test.title } } : {}),
+    };
+    const envelope = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: 'account-1', runId, acceptedSnapshot });
+    const displayEnvelope = 'legacy' in test
+      ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunDisplaySummaryStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'display_summary', accountId: 'account-1', runId },
+        displaySummary: { ...projectWorkflowRunDisplaySummaryV1(acceptedSnapshot), metadata: null },
+      }))
+      : envelope.displayEnvelope;
+    const stored = runSnapshot();
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation === 'list') return { runs: [stored.run],
+        acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayEnvelope }, keyCensusByRunId: { [runId]: stored.keyCensus } };
+      if (operation.operation === 'get') return { ...stored, acceptedEnvelope: envelope.acceptedEnvelope, displayEnvelope };
+      throw new Error('unexpected_storage_operation');
+    } }));
+    const page = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
+    expect.soft(page.metadataByRunId[runId]).toEqual({ kind: 'available', value: { title: test.expected } });
+    const detail = await owner.execute({ actionId: 'workflow.run.get',
+      input: { runId, includeUsage: false, includeDisplayMetadata: true }, context: {} });
+    expect(detail.displayMetadata ?? readWorkflowRunDisplayMetadataV1(detail.acceptedContext, () => detail.authoredDefinition))
+      .toMatchObject({ title: test.expected });
+    expect(detail.acceptedContext.metadata ?? null).toEqual('title' in test ? { title: test.title } : null);
+  });
+
+  it('refuses creating an Environment before an encrypted guest approves Start on a shared computer', async () => {
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const retained = retainedRunKeyFixture(encryption);
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
+      runId, birth: { runDataKey: base64.encodeBase64(retained.runCrypto.runDataKey), dataEncryptionKey: retained.encryptedDataKey,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+    });
+    if (held.kind !== 'available') throw new Error('shared_run_fixture_key_unavailable');
+    const start = (runEncryption: WorkflowRunAccountEncryptionV1, actionId: string, values: Record<string, unknown>) => {
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get' && operation.prepareAdmission) return { run: null, keyCensus: census };
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => runEncryption, randomBytes,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'steering-machine', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }) });
+      const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: 'steering-machine', project: { machineId: 'steering-machine', directory: '/repo' } } };
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
+        blocks: [{ kind: 'action', id: 'release', actionId, input: Object.fromEntries(Object.entries(values)
+          .map(([key, value]) => [key, { kind: 'literal', value }])) }],
+      } } });
+      return owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    };
+    const newEnvironment = { serverId: 'home', requestKey: 'new-app', name: 'Test app', controllerMachineId: 'step-machine',
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      definition: { from: 'image', image: 'docker.io/library/nginx:alpine', port: 80 }, buildMachineId: 'steering-machine',
+      newProject: { name: 'Test app', requestKey: 'new-project', owner: { kind: 'account', accountId: census.ownerAccountId } } };
+    await expect(start(encryption, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, { ...newEnvironment, mode: 'preview' })).resolves.toBeDefined();
+    await expect(start(held, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+      { serverId: 'home', environmentId: 'existing', targetLinkId: 'runtime' })).resolves.toBeDefined();
+    for (const mode of ['preview', 'apply']) {
+      await expect(start(held, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, { ...newEnvironment, mode })).rejects.toMatchObject({
+        code: 'placement_cannot_create_deployment_environment', details: { blockId: 'release' },
+      });
+    }
+  });
+
+  it.each([
+    { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: 'step-machine', sharedStart: 'allowed' },
+    { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, targetMachine: 'steering-machine', sharedStart: 'refused' },
+    { actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, targetMachine: 'step-machine', sharedStart: 'refused' },
+  ])('marks $actionId on $targetMachine as $sharedStart before Start on a Run-only coordinator', async ({ actionId, targetMachine, sharedStart }) => {
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const plain = await currentRunAccountFixture('plain');
+    const retained = retainedRunKeyFixture(encryption);
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
+      runId, birth: { runDataKey: base64.encodeBase64(retained.runCrypto.runDataKey), dataEncryptionKey: retained.encryptedDataKey,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+    });
+    if (held.kind !== 'available') throw new Error('shared_run_fixture_key_unavailable');
+
+    const start = (account: { encryption: WorkflowRunAccountEncryptionV1; census: typeof census },
+      machineId: { kind: string; value?: string; [field: string]: unknown },
+      from?: { inputs?: unknown; blocks?: unknown[]; values?: Record<string, unknown> }) => {
+      const project = { machineId: 'steering-machine', directory: '/repo' };
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (operation.prepareAdmission) return { run: null, keyCensus: account.census };
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => account.encryption, randomBytes,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }) });
+      const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: project.machineId, project } };
+      const fields = actionId === MACHINE_VITALS_GET_ACTION_ID_V1 ? { machineId }
+        : { homeId: { kind: 'literal', value: 'home' }, machineId };
+      const targetId = machineId.kind === 'literal' ? machineId.value : from?.values?.computer;
+      const applyTargets = { kind: 'literal', value: [{ homeId: 'home', machineId: targetId,
+        desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct', setup: {} }],
+      }] };
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId, inputs: from?.values,
+        source: { kind: 'inline', definition: { version: 1, inputs: from?.inputs, blocks: [
+          ...(from?.blocks ?? []),
+          { kind: 'action', id: 'machine-action', actionId, input: { ...fields,
+            ...(actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? { targets: applyTargets } : {}) } },
+        ] } } });
+      return owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    };
+    const shared = { encryption: held, census };
+    const literal = (value: string) => ({ kind: 'literal', value });
+    await expect(start(plain, literal('step-machine'))).resolves.toBeDefined();
+    if (actionId !== MACHINE_SETUP_PLAN_ACTION_ID_V1) {
+      await expect(start(shared, literal('steering-machine'))).resolves.toBeDefined();
+    }
+    if (actionId === MACHINE_VITALS_GET_ACTION_ID_V1) {
+      await expect(start(shared, { kind: 'result', producer: { blockId: 'pick', scope: { kind: 'current' } }, path: [] }, {
+        blocks: [{ kind: 'wait', id: 'pick', document: { text: 'Which computer?' },
+          result: { kind: 'json', schema: { type: 'string' } } }],
+      })).resolves.toBeDefined();
+    }
+    const direct = start(shared, literal(targetMachine));
+    const fromInput = () => start(shared, { kind: 'input', name: 'computer' }, {
+      inputs: [{ name: 'computer', valueType: 'string', required: true }], values: { computer: targetMachine },
+    });
+    if (sharedStart === 'allowed') {
+      await expect(direct).resolves.toBeDefined();
+      await expect(fromInput()).resolves.toBeDefined();
+    } else {
+      const error = { code: 'placement_requires_own_computer', details: { blockId: 'machine-action' } };
+      await expect(direct).rejects.toMatchObject(error);
+      await expect(fromInput()).rejects.toMatchObject(error);
+    }
+  });
+
+  it.each([
     { mode: 'plain', computer: 'own' },
     { mode: 'e2ee', computer: 'own' },
     { mode: 'e2ee', computer: 'shared', lendsSource: false },
     { mode: 'e2ee', computer: 'shared', lendsSource: true },
-  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account (source key: $lendsSource)', async (variant) => {
+    { mode: 'e2ee', computer: 'shared', lendsSource: true, member: true },
+  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account (source key: $lendsSource, member: $member)', async (variant) => {
     const { mode, computer } = variant;
     const lendsSource = 'lendsSource' in variant && variant.lendsSource;
     const { prepareWorkflowRunStartV1 } = await import('../../workflows/workflowStartPreparationV1.js');
     const { encryption, census } = await currentRunAccountFixture(mode);
     const originalKey = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
     const originalKeyEnvelope = originalKey.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const member = 'member' in variant ? 'team-editor' : undefined;
+    const accountId = member ?? census.ownerAccountId;
+    let requesterEncryption = encryption;
+    let requesterCensus = census;
+    let callerDataEncryptionKey = originalKeyEnvelope;
+    if (member) {
+      if (originalKey.runCrypto.mode !== 'e2ee') throw new Error('Expected an encrypted source Run');
+      const recoverySecret = randomBytes(32);
+      requesterEncryption = runFixtureEncryption({ type: 'legacy', secret: recoverySecret,
+        contentRoot: deriveAccountContentRootV2(recoverySecret) });
+      const { binding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: runFixtureHomeId, accountId: member, recoverySecret, randomBytes,
+      });
+      const recipient = projectVerifiedOtherResourceRecipientV1(binding);
+      callerDataEncryptionKey = (await sealAccountRecipientDataKey({ purpose: 'workflow-run',
+        dataKey: originalKey.runCrypto.runDataKey, randomBytes, recipient: { kind: 'other', recipient } })).encryptedDataKey;
+      requesterCensus = { ...census, ownerAccountId: member, ownerAccountCurrentness: requesterEncryption.witness,
+        ownerWriteRecipient: { kind: 'other', publicKey: base64.encodeBase64(recipient.publicKey),
+          bindingFingerprint: recipient.bindingFingerprint } };
+    }
     const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
       definition: { version: 1, defaults: {}, blocks: [
@@ -541,7 +1587,9 @@ describe('shared Account workflow run owner', () => {
     if (!accepted.ok) throw new Error(`trigger_fixture_failed:${accepted.error.code}`);
     const original = runSnapshot();
     original.run.state = 'skipped';
-    original.keyCensus = { ...census, dataEncryptionKey: originalKeyEnvelope, callerDataEncryptionKey: originalKeyEnvelope };
+    original.keyCensus = { ...census, dataEncryptionKey: originalKeyEnvelope, callerDataEncryptionKey,
+      ...(member ? { access: 'edit' as const, visibleTeamId: 'team-a' } : {}) };
+    if (member) original.run.visibleTeamId = 'team-a';
     original.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       ...originalKey.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
       acceptedSnapshot: accepted.snapshot,
@@ -550,16 +1598,19 @@ describe('shared Account workflow run owner', () => {
     const replayRunId = '22222222-2222-4222-8222-222222222222';
     let runEncryption: WorkflowRunAccountEncryptionV1 = encryption;
     if (computer === 'shared') {
-      const contentRoot = 'material' in encryption ? encryption.material.material.contentRoot : undefined;
-      if (!contentRoot || encryption.witness.mode !== 'e2ee') throw new Error('shared_run_fixture_has_no_encrypted_key');
+      const contentRoot = 'material' in requesterEncryption ? requesterEncryption.material.material.contentRoot : undefined;
+      if (!contentRoot || requesterEncryption.witness.mode !== 'e2ee') throw new Error('shared_run_fixture_has_no_encrypted_key');
       const runDataKey = randomBytes(32);
       const dataEncryptionKey = base64.encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
         purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
       }));
       if (originalKey.runCrypto.mode !== 'e2ee') throw new Error('shared_run_source_key_unavailable');
-      const replaySourceKey = { runId, runDataKey: base64.encodeBase64(originalKey.runCrypto.runDataKey) };
-      const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
-        ...(lendsSource ? { replaySourceKey } : {}),
+      const replaySource = lendsSource ? await prepareWorkflowReplaySourceV1({
+        runId, targetMachineId: 'machine-a', encryption: requesterEncryption,
+        storage: { execute: async () => original },
+      }) : undefined;
+      const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: requesterEncryption.witness }, {
+        ...(replaySource ? { replaySourceKey: replaySource.key } : {}),
         runId: replayRunId, birth: { runDataKey: base64.encodeBase64(runDataKey), dataEncryptionKey,
           launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
             allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
@@ -573,18 +1624,20 @@ describe('shared Account workflow run owner', () => {
         if (operation.operation === 'get') {
           if (operation.runId === runId) return original;
           if (replay && operation.runId === replayRunId) return replay;
-          if (operation.prepareAdmission) return { run: null, keyCensus: { ...census, runId: operation.runId } };
+          if (operation.prepareAdmission) return { run: null, keyCensus: { ...requesterCensus, runId: operation.runId } };
         }
-        if (operation.operation === 'run-key.census') return { ...census, runId: operation.runId };
+        if (operation.operation === 'run-key.census') return { ...requesterCensus, runId: operation.runId };
         if (operation.operation === 'admit') {
           const keyEnvelope = operation.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? null;
-          replay = { ...runSnapshot(), run: { ...runSnapshot().run, id: operation.runId },
-            acceptedEnvelope: String(operation.acceptedEnvelope), keyCensus: { ...census, runId: operation.runId,
+          if (member) expect(operation.recipientKeyEnvelopes?.map(envelope => envelope.recipientAccountId)).toEqual([member]);
+          replay = { ...runSnapshot(), run: { ...runSnapshot().run, id: operation.runId, ownerAccountId: accountId },
+            acceptedEnvelope: String(operation.acceptedEnvelope), keyCensus: { ...requesterCensus, runId: operation.runId,
               dataEncryptionKey: keyEnvelope, callerDataEncryptionKey: keyEnvelope } };
           return { kind: 'created', run: replay.run };
         }
         throw new Error(`unexpected_storage_operation:${operation.operation}`);
       } }),
+      resolveAccountId: async () => accountId,
       resolveEncryption: async () => runEncryption, randomBytes,
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
@@ -600,7 +1653,7 @@ describe('shared Account workflow run owner', () => {
       expect(replay).toBeUndefined();
       return;
     }
-    await expect(start).resolves.toMatchObject({ admission: 'created' });
+    await expect(start).resolves.toMatchObject({ admission: 'created', run: { ownerAccountId: accountId } });
     const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get',
       input: { runId: replayRunId, includeUsage: false, includeTriggerEventValues: true }, context }));
     expect(detail.triggerEventValues).toEqual([
@@ -1036,6 +2089,75 @@ describe('shared Account workflow run owner', () => {
     expect(acquireWorkflowPlacement).toHaveBeenCalledWith({ start: input, project, context });
   });
 
+  it('reviews a selected suite test before acquiring its preset computer', async () => {
+    const testId = '11111111-1111-4111-8111-111111111111';
+    const testDefinition = validateWorkflowDefinition({ version: 1, purpose: 'test', defaults: definition.defaults,
+      blocks: [{ kind: 'action', id: 'command', actionId: 'machines.command.run',
+        input: { command: { kind: 'literal', value: 'echo selected' } } }],
+    }).normalizedDefinition!;
+    const suite = validateWorkflowDefinition({ version: 1, purpose: 'suite', defaults: definition.defaults,
+      blocks: [{ kind: 'workflow', id: 'check', workflowRef: testId, input: {} }],
+    }).normalizedDefinition!;
+    const prepareWorkspace = vi.fn();
+    const acquireWorkflowPlacement = vi.fn();
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'admit') throw new Error('approval_must_not_admit_a_run');
+      throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+    } }), prepareWorkspace, acquireWorkflowPlacement,
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: suite, metadata: { title: 'Suite' } }) },
+      resolveMaterializationContext: async () => ({ effects: {
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === testId
+          ? { definition: testDefinition, sourceKey: testId } : null,
+      } }),
+    });
+    const project = { machineId: 'controller', directory: '/repo',
+      sessionPlacement: { kind: 'preset' as const, homeId: 'home', presetId: 'preset' } };
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project } };
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } },
+      testSelection: { kind: 'exact', tests: [{ blockId: 'check' }] },
+    });
+    const approval = await owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    expect(approval).toMatchObject({
+      newComputerRole: 'acquire-workflow-placement',
+      children: [{ action: 'machines.command.run', role: 'command', input: { command: 'echo selected' } }],
+    });
+    expect(prepareWorkspace).not.toHaveBeenCalled();
+    expect(acquireWorkflowPlacement).not.toHaveBeenCalled();
+  });
+
+  it('admits an empty suite from a preset without a new computer or held child', async () => {
+    const suite = validateWorkflowDefinition({ version: 1, purpose: 'suite', defaults: definition.defaults,
+      blocks: [{ kind: 'workflow', id: 'check', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} }] }).normalizedDefinition!;
+    const acquireWorkflowPlacement = vi.fn();
+    const prepareWorkspace = vi.fn();
+    const storage = { execute: async (operation: { operation: string }) => {
+      if (operation.operation === 'admit') return { ...runSnapshot(), kind: 'created' };
+      throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+    } };
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps(storage), acquireWorkflowPlacement, prepareWorkspace,
+      resolveMaterializationContext: async () => ({ effects: {} }),
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: suite, metadata: { title: 'Suite' } }) },
+    });
+    const project = { machineId: 'controller', directory: '/repo',
+      sessionPlacement: { kind: 'preset' as const, homeId: 'home', presetId: 'preset' } };
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: 'home', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project } };
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } },
+      testSelection: { kind: 'exact', tests: [] } });
+    const request = { actionId: 'workflow.run.start' as const, input, context };
+    const prepared = await owner.prepareStartApproval(request, {});
+    expect(prepared.newComputerRole).toBeUndefined();
+    expect(prepared.children).toEqual([]);
+    await expect(prepared.executeAdmittedAction!({ ...request, execute: vi.fn() })).resolves.toMatchObject({ ok: true,
+      result: { testSelection: { tests: [] } } });
+    expect(acquireWorkflowPlacement).not.toHaveBeenCalled();
+    expect(prepareWorkspace).not.toHaveBeenCalled();
+  });
+
   it('refuses lost-start rejoin with a different saved Session placement', async () => {
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => runSnapshot() }));
     const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: {
@@ -1155,6 +2277,91 @@ describe('shared Account workflow run owner', () => {
     await expect(start('~')).resolves.toMatchObject({ admission: 'created' });
     await expect(start('~')).resolves.toMatchObject({ admission: 'existing' });
     await expect(start('/home/daemon/other')).rejects.toMatchObject({ code: 'currentness_conflict' });
+  });
+
+  it('reviews inherited Run again operands from the readable accepted Run', async () => {
+    const authored = validateWorkflowDefinition({ version: 1, inputs: [
+      { name: 'branch', valueType: 'string', required: false, default: 'authored-default' },
+      { name: 'credential', valueType: 'json', required: true },
+    ], blocks: [{ kind: 'wait', id: 'hold', document: { text: 'Continue?' } }] }).normalizedDefinition!;
+    const original = runSnapshot();
+    const workspaceTarget = { project: { machineId: 'machine-a', directory: '/inherited', checkoutRootPath: '/inherited' } };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored,
+      context: { source: { kind: 'inline' }, inputs: { branch: 'accepted-override',
+        credential: { _isSecretValue: true, value: 'private-value' } },
+        machineId: 'machine-a', workspaceTarget, executionTarget: { kind: 'session' },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    original.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      acceptedSnapshot: accepted.snapshot,
+    }));
+    const nextId = '22222222-2222-4222-8222-222222222222';
+    let originalReadable = true;
+    const next: { value?: ReturnType<typeof runSnapshot> } = {};
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (operation.runId === runId) {
+            if (!originalReadable) throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
+            return original;
+          }
+          if (next.value) return next.value;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        next.value = { ...original, run: { ...original.run, id: nextId },
+          keyCensus: { ...original.keyCensus, runId: nextId }, acceptedEnvelope: String(operation.acceptedEnvelope) };
+        return { kind: 'created', run: next.value.run };
+      } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: {
+        project: { ...projectTarget, checkoutRootPath: projectTarget.directory },
+      } }),
+    });
+    const actionId = 'workflow.run.start' as const;
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId: nextId,
+      source: { kind: 'inline', definition: authored, replay: { runId } } });
+    const caller = { kind: 'session' as const, sessionId: 'requester', starterDepth: 0, turnDepth: 0 };
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+      callerPermissionMode: 'default', actionCaller: caller, defaultSessionId: caller.sessionId,
+      runtimeAccountId: 'account-1',
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ permissionCeiling: 'default' }),
+      agentStartContext: { caller,
+        baseline: { machineId: 'machine-a', directory: '/inherited', configuration: { permissionMode: 'default' } },
+        roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+    };
+    const request = { actionId, input, context };
+    const host = await owner.prepareStartApproval(request, {});
+    const review = await prepareApprovalRequest({ ...request, actionArgs: input, deps: {},
+      ...(host.approvalPreview === undefined ? {} : { hostReviewedContent: host.approvalPreview }) });
+    if (!review || 'ok' in review) throw new Error('missing_approval_review');
+    const fields = describeApprovalActionFields({ actionId, ...review });
+    expect(fields.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'inputs', entries: expect.arrayContaining([expect.objectContaining({ value: 'accepted-override' })]) }),
+      expect.objectContaining({ path: 'workspaceTarget.project.machineId', reference: expect.objectContaining({ id: 'machine-a' }) }),
+      expect.objectContaining({ path: 'workspaceTarget.project.directory', value: '/inherited' }),
+      expect.objectContaining({ path: 'executionTarget' }),
+    ]));
+    expect(JSON.stringify(review)).not.toContain('private-value');
+    expect(JSON.stringify(fields)).not.toContain('private-value');
+    expect(JSON.stringify(fields)).not.toContain('authored-default');
+    expect(next.value).toBeUndefined();
+
+    originalReadable = false;
+    await expect(owner.prepareStartApproval(request, {})).rejects.toMatchObject({ code: 'run_access_denied' });
+    originalReadable = true;
+    const later = await owner.prepareStartApproval(request, {});
+    expect(later.approvalPreview).toEqual(host.approvalPreview);
+    await expect(later.executeAdmittedAction!({ ...request,
+      execute: async () => { throw new Error('unexpected_generic_execution'); },
+    })).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+    const stored = next.value && openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: nextId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(next.value.acceptedEnvelope) });
+    expect(stored).toMatchObject({ kind: 'available', content: { inputs: accepted.snapshot.inputs, workspaceTarget } });
   });
 
   it('keeps the carried review valid for a saved Wait with no host consequences', async () => {
@@ -1473,6 +2680,37 @@ definition:
     }).success).toBe(false);
   });
 
+  it('records the real checkout when no repository suite tests were selected', async () => {
+    const checkoutRootPath = '/repo';
+    const directory = '/repo/subfolder';
+    const workflow = 'repo:.happier/workflows/check.yaml';
+    const prepareWorkspace = vi.fn();
+    const captureTrust = vi.fn();
+    let envelope: string | undefined;
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'admit') throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+      envelope = String(operation.acceptedEnvelope);
+      return { ...runSnapshot(), kind: 'created' };
+    } }), prepareWorkspace, resolveMaterializationContext: async () => ({ effects: {} }),
+      admitProjectWorkspace: async () => ({ ok: true, checkoutRootPath, prepareWorkspace,
+      openRepository: async () => ({ captureTrust, get: async () => ({ workflow, path: '.happier/workflows/check.yaml',
+        digest: 'a'.repeat(64), consent: 'review_required', yaml: 'check',
+        document: { kind: 'happier.workflow', version: 1, definition: { version: 1, purpose: 'suite',
+          inputs: [], defaults: definition.defaults, blocks: [{ kind: 'workflow', id: 'check', workflowRef: 'repo:.happier/workflows/test.yaml', input: {} }] } },
+      }) }),
+    }) });
+    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory } } };
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'repo', workflow }, testSelection: { kind: 'exact', tests: [] } });
+    await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'created' });
+    expect(prepareWorkspace).not.toHaveBeenCalled();
+    expect(captureTrust).not.toHaveBeenCalled();
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(envelope!) })).toMatchObject({ kind: 'available',
+      content: { workspaceTarget: { project: { directory, checkoutRootPath } } },
+    });
+  });
+
   it.each([false, true])('starts a trusted repository workflow document and rejoins its frozen source without rereading the file (Discussion=%s)', async fromDiscussion => {
     const stored = new Map<string, ReturnType<typeof runSnapshot>>();
     let fileReads = 0;
@@ -1542,18 +2780,45 @@ definition:
     expect(replay.acceptedContext.source).toEqual(detail.acceptedContext.source);
     expect(fileReads).toBe(1);
     if (fromDiscussion) {
-      const message = DiscussionOpenedMessageV1Schema.parse({ id: 'answer', seq: 2, discussionId: discussion.discussionId,
-        localId: null, authorAccountId: null, accountActor: null, producerV1: { v: 1, kind: 'workflow', runId,
+      const otherRunId = '33333333-3333-4333-8333-333333333333';
+      const otherDefinition = { ...detail.authoredDefinition, blocks: [{ kind: 'wait' as const, id: 'other-answer',
+        document: { text: 'Other work', references: [], attachments: [] } }] };
+      await expect(owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
+        runId: otherRunId, source: { kind: 'inline', definition: otherDefinition },
+        origin: { kind: 'discussion', discussion, addressingMessageId: 'question' },
+      }), context })).resolves.toMatchObject({ admission: 'created' });
+      const answer = (id: string, seq: number, producerRunId: string) => DiscussionOpenedMessageV1Schema.parse({
+        id, seq, discussionId: discussion.discussionId, localId: null, authorAccountId: null, accountActor: null,
+        producerV1: { v: 1, kind: 'workflow', runId: producerRunId,
           invocationRecordId: 'invocation', invocationAttempt: '0', execution: { kind: 'action', actionId: 'plugin:external/check' }, outcome: 'answer' },
-        content: { v: 1, parts: [{ t: 'text', text: 'Result from the repository workflow' }] }, mentionedAccountIds: [], createdAt: 2,
-        messageRef: { kind: 'discussion', discussion, messageId: 'answer' } });
-      const captured = WorkflowDefinitionCaptureResultV1Schema.parse(await captureWorkflowDefinitionV1({ discussion, messageIds: ['answer'] }, context, {
-        discussionAction: async () => ({ v: 1, serverId: 'home', discussionId: discussion.discussionId,
-          messages: [message], hasMoreOlder: false, messageSeq: 2, incomplete: false }),
-        workflowAction: async () => await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context }),
-      }));
-      expect(captured.status).toBe('ready');
-      expect(captured.provenance.workflow?.source).toEqual({ kind: 'repo', ref: workflow });
+        content: { v: 1, parts: [{ t: 'text', text: 'Workflow result' }] }, mentionedAccountIds: [], createdAt: seq,
+        messageRef: { kind: 'discussion', discussion, messageId: id } });
+      const omitted = answer('omitted-answer', 2, otherRunId);
+      const kept = answer('repository-answer', 3, runId);
+      const other = answer('other-answer', 4, otherRunId);
+      const messages = [omitted, kept, other];
+      const choices = [{ messageId: omitted.id, role: 'exclude' as const }];
+      const capture = async (messageIds: WorkflowDefinitionCaptureRequestV1['messageIds']) =>
+        WorkflowDefinitionCaptureResultV1Schema.parse(await captureWorkflowDefinitionV1({ discussion, messageIds, choices }, context, {
+          discussionAction: async ({ input }) => {
+            const { messageId } = DiscussionReadInputV1Schema.parse(input);
+            return { v: 1, serverId: 'home', discussionId: discussion.discussionId,
+              messages: messages.filter(message => message.id === messageId), hasMoreOlder: false, messageSeq: other.seq, incomplete: false };
+          },
+          workflowAction: async ({ input, context }) => owner.execute({ actionId: 'workflow.run.get',
+            input: WorkflowRunGetRequestV1Schema.parse(input), context }),
+        }));
+      const captured = await capture([omitted.id, kept.id]);
+      expect.soft(captured).toMatchObject({ status: 'ready', definition: detail.authoredDefinition,
+        provenance: { workflow: { runId, source: { kind: 'repo', ref: workflow } } } });
+      expect.soft(captured.provenance.messages.map(message => message.source)).toEqual([omitted.messageRef, kept.messageRef]);
+      const excluded = await capture([omitted.id]);
+      expect.soft(excluded).toMatchObject({ status: 'needs_review', definition: null,
+        unresolved: [{ messageId: omitted.id, reason: 'no_steps' }] });
+      expect.soft(excluded.provenance.workflow).toBeUndefined();
+      const ambiguous = await capture([omitted.id, kept.id, other.id]);
+      expect.soft(ambiguous).toMatchObject({ status: 'needs_review', definition: null,
+        unresolved: [{ messageId: kept.id, reason: 'ambiguous_workflow' }] });
     }
   });
 
@@ -1738,16 +3003,39 @@ definition:
     expect(retained.has(requestedRunId)).toBe(state === 'running');
   });
 
-  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'approve-interrupted', 'stop-before-approval'] as const)(
-    'retries stored original input with frozen renderedText through %s', async entry => {
+  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'action-decision-replacement', 'approve-interrupted', 'stop-before-approval', 'code-runtime-probe'] as const)(
+    'retries without changing stored original input through %s', async entry => {
+      const probeRefused = entry === 'code-runtime-probe';
       const stopped = entry === 'stop-before-approval';
       const usesApproval = stopped || entry === 'approve-interrupted';
+      const decision = entry === 'action-decision-replacement';
       const expectedRevision = usesApproval ? 6 : 2;
       const base = runSnapshot();
       base.run = { ...base.run, state: stopped ? 'running' : 'interrupted', revision: stopped ? 5 : expectedRevision };
       const { encryption, census: accountCensus } = await currentRunAccountFixture(entry === 'action-e2ee-retired-field' ? 'e2ee' : 'plain');
       const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
       const crypto = { ...prepared.runCrypto, randomBytes };
+      if (decision) {
+        const acceptedDecision = await materializeWorkflowAcceptedSnapshotV1({
+          definition: { ...definition, blocks: definition.blocks.map(block => block.kind === 'step'
+            ? { ...block, id: 'work', decisionMode: { kind: 'yesno' } } : block) },
+          context: {
+            source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct', originSessionId: 'origin-1' }, authorization: { principal: { kind: 'host' } },
+          },
+          admission: { kind: 'user' },
+          effects: { resolveTargetAvailability: async () => true },
+        });
+        if (!acceptedDecision.ok) throw new Error(JSON.stringify(acceptedDecision.error));
+        expect(acceptedDecision.snapshot.definition.blocks[0]).toMatchObject({
+          kind: 'step', id: 'work', decisionMode: { kind: 'yesno' },
+        });
+        base.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          ...crypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+          acceptedSnapshot: acceptedDecision.snapshot,
+        }));
+      }
       if (prepared.runCrypto.mode === 'e2ee') {
         if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
         base.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...base.keyCensus,
@@ -1757,6 +3045,20 @@ definition:
         base.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
           ...crypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
           acceptedSnapshot: acceptedSnapshotResult.snapshot,
+        }));
+      }
+      if (probeRefused) {
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+          definition: { ...definition, blocks: [{ kind: 'code', id: 'work', input: [], code: 'return {};' }] },
+          context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+          admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+        });
+        if (!accepted.ok) throw new Error('Code snapshot was not admitted');
+        base.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          ...crypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+          acceptedSnapshot: accepted.snapshot,
         }));
       }
       const root = storedRootInvocation(base);
@@ -1776,9 +3078,11 @@ definition:
       const original = { document: { text: 'Authored work', references: [], attachments: [] },
         input: [{ body: 'Admitted origin' }], renderedText: 'Frozen admitted input' };
       const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
-        blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: recordId,
-        execution: { kind: 'session', sessionId: 'stopped-session', localInputId: 'original-input' },
-        input: { ...original, ...(entry.includes('retired-field') ? { retiredProjection: true } : {}) } });
+        invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: recordId,
+        ...(probeRefused ? { blockKind: 'code', reason: { code: 'provider_unavailable', failureCause: {
+          phase: 'workflow.code.runtime_probe', errorClass: 'Error', errorCode: 'provider_unavailable', httpStatus: null,
+        } } } : { blockKind: 'step', execution: { kind: 'session', sessionId: 'stopped-session', localInputId: 'original-input' },
+          input: { ...original, ...(entry.includes('retired-field') ? { retiredProjection: true } : {}) } }) });
       const rows = new Map([[root.index.id, { index: root.index, contentEnvelope: root.contentEnvelope }],
         [recordId, { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
           ...crypto, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
@@ -1822,7 +3126,7 @@ definition:
         } }),
         resolveEncryption: async () => encryption,
         randomBytes,
-        observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }),
+        ...(probeRefused ? {} : { observeRecovery: async () => ({ activity: 'not_active' as const, canReattach: false, canContinueConversation: false }) }),
       });
       const input = { runId, invocation: { recordId }, expectedRevision, causalInvocationIds: [recordId],
         conversation: 'fresh_agent' as const, input: { kind: 'original' as const } };
@@ -1835,6 +3139,12 @@ definition:
         const definitions = createWorkflowDefinitionActions({ encodeListCursor: unexpected, assertDefinitionWriteAllowed: unexpected,
           artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected } });
         const workflowAction = createWorkflowActionExecutor({ definitions, runs: owner, isWorkflowFeatureEnabled: () => true });
+        if (probeRefused) {
+          await expect(createActionExecutor({ workflowAction }).execute('workflow.run.invocations.get', { runId, invocationId: recordId }, context))
+            .resolves.toMatchObject({ ok: true, result: { invocation: {
+              recoveryAvailability: { retry: { kind: 'available', causalInvocationIds: [recordId] } },
+            } } });
+        }
         if (usesApproval) {
           const cliContext = { ...context, surface: 'cli' as const, callerPermissionMode: 'default' as const,
             serverId: 'home', serverIdentityId: 'home-identity', actionCaller: { kind: 'host' as const },
@@ -1878,7 +3188,16 @@ definition:
             .resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: accepted } } });
           expect(approvalStateReads).toBe(1);
         } else {
-          await expect(createActionExecutor({ workflowAction }).execute('workflow.run.invocations.retry', input, context))
+          const actions = createActionExecutor({ workflowAction });
+          if (decision) {
+            const raw = { ...original, document: { ...original.document, text: 'Is {{inputs.status}} ready?' } };
+            await expect(actions.execute('workflow.run.invocations.retry', { ...input, input: { kind: 'replacement', value: raw } }, context))
+              .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+            expect(rows.get(recordId)?.index.lifecycle).toBe('failed');
+            expect(snapshot.run.revision).toBe(expectedRevision);
+          }
+          await expect(actions.execute('workflow.run.invocations.retry', decision
+            ? { ...input, input: { kind: 'replacement', value: original } } : input, context))
             .resolves.toMatchObject({ ok: true, result: accepted });
         }
       }
@@ -1887,11 +3206,15 @@ definition:
       const opened = openWorkflowProgressStoredEnvelopeV1({ ...crypto, envelope,
         binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: replacement.index.id,
           sequence: '2', parentRecordId: root.index.id, memberOrdinal: '0', attempt: '1' } });
-      expect(opened).toMatchObject({ kind: 'available', content: { attempt: '1', previousAttemptRecordId: recordId,
-        input: original, recovery: { conversation: 'fresh_agent', input: { kind: 'replacement', value: original } } } });
+      expect(opened).toMatchObject({ kind: 'available', content: { attempt: '1', previousAttemptRecordId: recordId } });
       if (opened.kind !== 'available') throw new Error('replacement_not_readable');
-      expect(opened.content.input).toEqual(original);
-      expect(opened.content.recovery?.input).toEqual({ kind: 'replacement', value: original });
+      if (probeRefused) {
+        expect(opened.content).toMatchObject({ blockKind: 'code' });
+        expect(opened.content).not.toHaveProperty('reason');
+      } else {
+        expect(opened.content.input).toEqual(original);
+        expect(opened.content.recovery).toMatchObject({ conversation: 'fresh_agent', input: { kind: 'replacement', value: original } });
+      }
       expect(opened.content.execution).toBeUndefined();
       expect(rows.size).toBe(3);
       expect(rows.get(recordId)?.index.lifecycle).toBe('superseded');
@@ -2538,6 +3861,178 @@ definition:
     ]) await expect(prepare(caller)).rejects.toMatchObject({ code: 'approval_required' });
     await expect(prepare(context, false)).rejects.toMatchObject({ code: 'approval_required' });
   });
+  it('reuses one Review continuation across simultaneous starts, a lost reply and another Account', async () => {
+    const snapshots = new Map<string, ReturnType<typeof runSnapshot>>();
+    const records = createInMemoryReviewRecordPortV1();
+    const firstPublished = Promise.withResolvers<void>();
+    const releaseReplies = Promise.withResolvers<void>();
+    const bothArrived = Promise.withResolvers<void>();
+    let simultaneousAdmissions = 0;
+    let holdReplies = false;
+    let loseReply = false;
+    let sharedSourceId: string | undefined;
+    let unreadableSourceId: string | undefined;
+    const client = (accountId: string) => {
+      const storageError = (code: string) => Object.assign(new Error(code), { code });
+      const owner = createWorkflowAccountRunActionOwner({
+        ...ownerDeps({ execute: async operation => {
+          if (operation.operation === 'get') {
+            const snapshot = snapshots.get(operation.runId);
+            if (!snapshot || operation.runId === unreadableSourceId) throw storageError('run_not_found');
+            if (snapshot.run.ownerAccountId === accountId) return snapshot;
+            if (snapshot.run.id !== sharedSourceId) throw storageError('run_not_found');
+            return { ...snapshot, keyCensus: { ...snapshot.keyCensus, access: 'view' } };
+          }
+          if (operation.operation === 'invocations.list') return { invocations: [] };
+          if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+          if (holdReplies) {
+            simultaneousAdmissions += 1;
+            if (simultaneousAdmissions === 2) bothArrived.resolve();
+            await bothArrived.promise;
+          }
+          // Home atomically claims each Run id across Accounts. A different
+          // accepted envelope or owner gets the existing typed conflict.
+          if (snapshots.has(operation.runId)) throw storageError('currentness_conflict');
+          const snapshot = runSnapshot();
+          snapshot.run = { ...snapshot.run, id: operation.runId, ownerAccountId: accountId };
+          snapshot.keyCensus = { ...snapshot.keyCensus, runId: operation.runId, ownerAccountId: accountId };
+          snapshot.acceptedEnvelope = String(operation.acceptedEnvelope);
+          snapshots.set(operation.runId, snapshot);
+          if (holdReplies) {
+            firstPublished.resolve();
+            await releaseReplies.promise;
+          }
+          if (loseReply) {
+            loseReply = false;
+            throw storageError('ETIMEDOUT');
+          }
+          return { kind: 'created', run: snapshot.run };
+        } }),
+        resolveAccountId: async () => accountId,
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+          machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo',
+        } } }),
+        resolveMaterializationContext: async () => ({ effects: {
+          resolveTargetAvailability: async () => true,
+          resolveSessionTarget: async value => ({ address: ActionSessionAddressV1Schema.parse(value), machineId: 'machine-a' }),
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+        } }),
+      });
+      const executor = createActionExecutor({
+        reviewRecords: () => records,
+        artifactAction: async ({ input }) => {
+          const { artifactId, revision } = ArtifactActionInputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(input);
+          const bodyVersion = revision?.bodyVersion ?? 1;
+          return { artifact: {
+            artifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+            header: { v: 1, title: 'Release notes', kind: PROMPT_DOC_ARTIFACT_KIND_V2 },
+            body: JSON.stringify({ v: 1, markdown: `Edition ${bodyVersion}.`, createdAtMs: 1, updatedAtMs: 2 }),
+            revision: { headerVersion: 1, bodyVersion }, seq: 1, createdAt: 1, updatedAt: 2,
+          } };
+        },
+        sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+          active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-a' } }),
+        workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
+      });
+      const context: ActionExecutorContext = {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, callerPermissionMode: 'default',
+        serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+        defaultSessionId: 'origin-1', defaultSessionMachineId: 'machine-a',
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          'review.start': ['cli'], 'review.new_round': ['cli'], 'workflow.run.start': ['cli'],
+        } }),
+      };
+      return { executor, context };
+    };
+    const author = client('account-1');
+    const start = await author.executor.execute('review.start', { sessionId: 'origin-1', cwd: '/repo',
+      scope: 'repository', instructions: 'Review the changes.', reviewers: [
+        { kind: 'engine', engineId: 'codex' }, { kind: 'session', session: { sessionId: 'origin-1', serverId: 'home' } },
+      ],
+    }, author.context);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true });
+    const [source] = snapshots.values();
+    if (!source) throw new Error('source_review_missing');
+    source.run.state = 'succeeded';
+    sharedSourceId = source.run.id;
+    const expectedId = deriveWorkflowReplacementId(['review.new_round', source.run.id]);
+    const read = ({ executor, context }: ReturnType<typeof client>, id: string) =>
+      executor.execute('workflow.run.get', { runId: id, includeUsage: false }, context);
+    const again = ({ executor, context }: ReturnType<typeof client>, id: string, scope?: 'new_commits') =>
+      executor.execute('review.new_round', { runId: id, ...(scope ? { scope } : {}) }, context);
+
+    await expect(read(author, expectedId)).resolves.toMatchObject({ ok: false, errorCode: 'run_not_found' });
+    holdReplies = true;
+    const concurrent = Promise.all([again(author, source.run.id), again(client('account-1'), source.run.id, 'new_commits')]);
+    try {
+      await Promise.race([firstPublished.promise, concurrent]);
+      expect.soft(await read(author, expectedId)).toMatchObject({ ok: true, result: { run: { id: expectedId, state: 'queued' } } });
+    } finally { releaseReplies.resolve(); }
+    const results = await concurrent;
+    holdReplies = false;
+    for (const result of results) expect.soft(result).toMatchObject({ ok: true, result: { run: { id: expectedId } } });
+    expect.soft([...snapshots.keys()]).toEqual([source.run.id, expectedId]);
+
+    const guest = client('guest');
+    await expect(read(guest, source.run.id)).resolves.toMatchObject({ ok: true, result: { run: { id: source.run.id } } });
+    await expect(read(guest, expectedId)).resolves.toMatchObject({ ok: false, errorCode: 'run_not_found' });
+    expect.soft(await again(guest, source.run.id)).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect.soft([...snapshots.keys()]).toEqual([source.run.id, expectedId]);
+
+    const continuation = snapshots.get(expectedId);
+    if (!continuation) throw new Error('derived_continuation_missing');
+    continuation.run.state = 'succeeded';
+    await expect(read(author, expectedId)).resolves.toMatchObject({ ok: true, result: { run: { id: expectedId, state: 'succeeded' } } });
+    await expect(again(client('account-1'), source.run.id)).resolves.toMatchObject({
+      ok: true, result: { run: { id: expectedId, state: 'succeeded' }, admission: 'existing' },
+    });
+    const childId = deriveWorkflowReplacementId(['review.new_round', expectedId]);
+    loseReply = true;
+    await expect(again(author, expectedId)).resolves.toMatchObject({ ok: false, errorCode: 'workflow_outcome_unresolved' });
+    await expect(read(author, childId)).resolves.toMatchObject({ ok: true, result: { run: { id: childId, state: 'queued' } } });
+    unreadableSourceId = expectedId;
+    await expect.soft(again(client('account-1'), expectedId)).resolves.toMatchObject({
+      ok: true, result: { run: { id: childId }, admission: 'existing' },
+    });
+
+    const child = snapshots.get(childId);
+    if (!child) throw new Error('continued_review_missing');
+    child.run.state = 'succeeded';
+    sharedSourceId = childId;
+    const guestFirstId = deriveWorkflowReplacementId(['review.new_round', childId]);
+    await expect(again(guest, childId)).resolves.toMatchObject({
+      ok: true, result: { run: { id: guestFirstId, ownerAccountId: 'guest' }, admission: 'created' },
+    });
+    await expect(again(author, childId)).resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect([...snapshots.keys()]).toEqual([source.run.id, expectedId, childId, guestFirstId]);
+
+    const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 1 };
+    const reviewDocument = (then: 'report' | 'improve') => author.executor.execute('review.start', { sessionId: 'origin-1', cwd: '/repo',
+      scope: 'document', subject, then, instructions: 'Review the Document.', reviewers: [
+        { kind: 'engine', engineId: 'codex' }, { kind: 'session', session: { sessionId: 'origin-1', serverId: 'home' } },
+      ],
+    }, author.context);
+    const refused = await reviewDocument('improve');
+    expect.soft(refused).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect.soft(snapshots.size).toBe(4);
+    const documentStart = await reviewDocument('report');
+    expect(documentStart, JSON.stringify(documentStart)).toMatchObject({ ok: true });
+    const documentRun = [...snapshots.values()].at(-1)!.run;
+    documentRun.state = 'succeeded';
+    const readEdition = async (bodyVersion: number) => {
+      const next = await author.executor.execute('review.new_round',
+        { runId: documentRun.id, subject: { ...subject, bodyVersion } }, author.context);
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      const { run } = WorkflowRunStartResultV1Schema.parse(next.result);
+      expect.soft(snapshots.get(run.id)?.acceptedEnvelope).toContain(`Edition ${bodyVersion}.`);
+      return run.id;
+    };
+    const secondEdition = await readEdition(2);
+    expect(await readEdition(2)).toBe(secondEdition);
+    expect(await readEdition(3)).not.toBe(secondEdition);
+  });
+
   it.each(['person', 'absent', 'forged-projection', 'expired', 'agent'] as const)(
     'retains only the authenticated person through a composed Review for contained approvals (%s)', async caller => {
     let acceptedEnvelope = '';
@@ -2591,8 +4086,10 @@ definition:
       workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
     });
     const result = await executor.execute('review.start', { sessionId: 'origin-1', cwd: '/repo', scope: 'repository',
+      sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { verbosity: { value: 'low', updatedAt: 1 } } },
       instructions: 'Review without modifying files.', reviewers: [
-        { kind: 'engine', engineId: 'codex', modelId: 'first-model' },
+        { kind: 'engine', engineId: 'codex', modelId: 'first-model',
+          sessionConfigOptionOverrides: { v: 1, updatedAt: 2, overrides: { reasoning_effort: { value: 'high', updatedAt: 2 } } } },
         { kind: 'session', session: { sessionId: 'origin-1', serverId: 'home' } },
       ],
     }, { surface: caller === 'agent' ? 'agent' : 'cli',
@@ -2658,10 +4155,28 @@ definition:
         previousRoundContext: { scope: 'new_commits', runId: priorRunId },
       } } });
       const writesBefore = childRunId;
-      await expect(executor.execute('review.new_round', { runId: priorRunId,
+      await expect(executor.execute('review.new_round', { runId: writesBefore,
         reviewers: { 'step-1-reviewer-99': { kind: 'engine', engineId: 'opencode' } } }, roundContext))
         .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
       expect(childRunId).toBe(writesBefore);
+      const kept = await executor.execute('review.new_round', { runId: writesBefore,
+        reviewers: { 'step-1-reviewer-1': { kind: 'options', options: {} } } }, roundContext);
+      expect(kept, JSON.stringify(kept)).toMatchObject({ ok: true });
+      const keptRound = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId } });
+      if (keptRound.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+      const reviewer = keptRound.content.definition.blocks
+        .flatMap(block => block.kind === 'parallel' ? block.branches.flatMap(branch => branch.blocks) : [])
+        .find(block => block.id === 'step-1-reviewer-1');
+      expect(reviewer).toMatchObject({
+        kind: 'action', actionId: 'review.start',
+        input: { reviewers: { kind: 'literal', value: [{
+          engineId: 'codex', sessionConfigOptionOverrides: { overrides: {
+            verbosity: { value: 'low' }, reasoning_effort: { value: 'high' },
+          } },
+        }] } },
+      });
       const changed = await executor.execute('review.new_round', { runId: priorRunId, reviewerIds: ['step-1-reviewer-1'],
         reviewers: { 'step-1-reviewer-1': { kind: 'engine', engineId: 'opencode', modelId: 'second-model' } } }, roundContext);
       expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true });
@@ -2760,20 +4275,46 @@ definition:
     const currentCause = { ...priorCause, requestRef: 'current-input', requester: { serverId: 'home', accountId: 'account-1' } };
     const priorSettings = ActionsSettingsV1Schema.parse({ v: 1 });
     const currentSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'discussion.invite': { approvalRequiredSurfaces: ['ui'] } } });
+    const personalTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') };
+    const expectedTask = { ...personalTask, collisionScope: 'account:prior-requester' };
+    const acceptedRuns = new Map<string, ReturnType<typeof runSnapshot>>();
+    const subjectIndexes = new Map<string, WorkflowRunTriageSubjectIndexV1>();
     prior.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, origin: { kind: 'direct', originSessionId: 'origin-1',
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, ...(caller === 'replay-person' ? { subject: personalTask } : {}),
+        origin: { kind: 'direct', originSessionId: 'origin-1',
         authenticatedStarterV1: { requestRef: 'prior-person', requester: priorCause.requester },
         actionPolicy: { surface: 'cli', authority: 'present_user', actionsSettings: priorSettings },
         actionRequestAttributionV1: priorCause } },
     }));
+    if (replay) acceptedRuns.set(runId, prior);
+    if (caller === 'replay-person') subjectIndexes.set(runId, projectTriageEntryAutomationSubjectV1('home', expectedTask));
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
-        if (replay && operation.operation === 'get' && operation.runId === runId) return prior;
-        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation === 'get') {
+          const stored = acceptedRuns.get(String(operation.runId));
+          if (stored) return stored;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation === 'list') {
+          const index = WorkflowRunTriageSubjectIndexV1Schema.parse(operation.subjectIndex);
+          const runs = [...acceptedRuns.values()].filter(({ run }) => subjectIndexes.get(run.id)?.subjectKey === index.subjectKey);
+          return { runs: runs.map(snapshot => snapshot.run),
+            acceptedEnvelopesByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.acceptedEnvelope])),
+            keyCensusByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.keyCensus])) };
+        }
         if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        const id = String(operation.runId);
+        if (acceptedRuns.has(id)) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
         acceptedEnvelope = String(operation.acceptedEnvelope);
-        return { kind: 'created', run: { ...runSnapshot().run, id: admittedRunId } };
+        const snapshot = runSnapshot();
+        const stored = { ...snapshot, acceptedEnvelope, run: { ...snapshot.run, id },
+          keyCensus: { ...snapshot.keyCensus, runId: id } };
+        acceptedRuns.set(id, stored);
+        if (operation.subjectIndex !== undefined) {
+          subjectIndexes.set(id, WorkflowRunTriageSubjectIndexV1Schema.parse(operation.subjectIndex));
+        }
+        return { kind: 'created', run: stored.run };
       } }),
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
         machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
@@ -2791,12 +4332,17 @@ definition:
       projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
       isCurrent: async () => caller !== 'revoked', readArtifact: async () => null,
     } }) };
-    const result = await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
-      runId: admittedRunId, source: { kind: 'inline', definition, ...(replay ? { replay: { runId } } : {}) },
-    }), context: { surface: 'ui', authority: caller === 'autonomous' || caller === 'replay-autonomous' ? 'account_automation' : 'present_user',
+    const context: ActionExecutorContext = { surface: 'ui',
+      authority: caller === 'autonomous' || caller === 'replay-autonomous' ? 'account_automation' : 'present_user',
       actionCaller: { kind: 'host' }, callerPermissionMode: 'default', externalActionExecutionAuthorization: proof,
       externalActionTarget: proof.binding.target, ...(replay ? { defaultSessionId: 'origin-1', actionsSettings: currentSettings } : {}),
-      ...(caller === 'replay-attributed' ? { actionRequestAttributionV1: currentCause } : {}) } });
+      ...(caller === 'replay-attributed' ? { actionRequestAttributionV1: currentCause } : {}) };
+    const start = (id: string, replayRunId?: string) => owner.execute({
+      actionId: 'workflow.run.start', context, input: WorkflowRunStartRequestV1Schema.parse({
+        runId: id, source: { kind: 'inline', definition, ...(replayRunId ? { replay: { runId: replayRunId } } : {}) },
+      }),
+    });
+    const result = await start(admittedRunId, replay ? runId : undefined);
     expect(result).toMatchObject({ admission: 'created' });
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
@@ -2817,6 +4363,38 @@ definition:
         envelope: parseWorkflowStoredContentEnvelopeV1(prior.acceptedEnvelope),
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } }))
         .toMatchObject({ kind: 'available', content: { origin: { actionRequestAttributionV1: priorCause } } });
+    }
+    if (caller === 'replay-person') {
+      const readSubject = async (id: string) => WorkflowRunGetResultV1Schema.parse(await owner.execute({
+        actionId: 'workflow.run.get', input: { runId: id, includeUsage: false }, context,
+      })).acceptedContext;
+      await expect(readSubject(runId)).resolves.toMatchObject({ subject: expectedTask });
+      await expect(readSubject(admittedRunId)).resolves.toMatchObject({ subject: expectedTask });
+      expect(opened.content.subject).toEqual(expectedTask);
+      await expect(start(admittedRunId, runId)).resolves.toMatchObject({ admission: 'existing' });
+      const repeatedRunId = '33333333-3333-4333-8333-333333333333';
+      await expect(start(repeatedRunId, admittedRunId)).resolves.toMatchObject({ admission: 'created' });
+      await expect(readSubject(repeatedRunId)).resolves.toMatchObject({ subject: expectedTask });
+      const listSubject = async (collisionScope: string) => WorkflowActionOutputSchemasV1['workflow.run.list'].parse(await owner.execute({
+        actionId: 'workflow.run.list', input: WorkflowActionInputSchemasV1['workflow.run.list'].parse({ subject: { ...expectedTask, collisionScope } }), context,
+      })).runs.map(run => run.id).sort();
+      await expect(listSubject(expectedTask.collisionScope)).resolves.toEqual([runId, admittedRunId, repeatedRunId]);
+      await expect(listSubject('personal')).resolves.toEqual([]);
+      await expect(listSubject('account:account-1')).resolves.toEqual([]);
+
+      // Repeating your own Run for your own Task stays in that Task's list.
+      const ownRunId = '44444444-4444-4444-8444-444444444444';
+      const storedReplay = acceptedRuns.get(admittedRunId)!;
+      acceptedRuns.set(ownRunId, { ...storedReplay, run: { ...storedReplay.run, id: ownRunId },
+        keyCensus: { ...storedReplay.keyCensus, runId: ownRunId },
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: ownRunId },
+          acceptedSnapshot: { ...opened.content, subject: personalTask },
+        })) });
+      subjectIndexes.set(ownRunId, projectTriageEntryAutomationSubjectV1('home', { ...personalTask, collisionScope: 'account:account-1' }));
+      const ownRepeatId = '55555555-5555-4555-8555-555555555555';
+      await expect(start(ownRepeatId, ownRunId)).resolves.toMatchObject({ admission: 'created' });
+      await expect(listSubject('personal')).resolves.toEqual([ownRunId, ownRepeatId]);
     }
     expect(WorkflowRunStartRequestV1Schema.safeParse({ runId, source: { kind: 'inline', definition },
       authenticatedStarterV1: { requestRef: 'forged', requester: { serverId: 'home', accountId: 'victim' } } }).success).toBe(false);
@@ -3240,6 +4818,36 @@ definition:
       .toEqual({ ok: true, result: { runId, attentionSeenFailureAt: input.failedAt } });
     expect(operations).toEqual([{ operation: 'read_state.set', ...input }]);
   });
+  it('opens the repository file from the sealed Run display summary only for a full list row', async () => {
+    const snapshot = runSnapshot();
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const workflow = 'repo:.happier/workflows/release.yaml';
+    const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
+      source: { kind: 'repo', workflow, digest: 'a'.repeat(64) },
+    });
+    const displayEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunDisplaySummaryStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'display_summary', accountId: 'account-1', runId },
+      displaySummary: projectWorkflowRunDisplaySummaryV1(accepted),
+    }));
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'list') throw new Error('list_must_not_read_run_detail');
+      return { runs: [snapshot.run], acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayEnvelope },
+        keyCensusByRunId: { [runId]: snapshot.keyCensus } };
+    } }));
+    const full = WorkflowRunListResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }));
+    expect(full.runs).toMatchObject([{ id: runId,
+      sourceWorkflow: { workflow, path: '.happier/workflows/release.yaml', digest: 'a'.repeat(64) },
+      where: { machineId: 'machine-a', directory: '/repo' },
+    }]);
+    expect(full.runs[0]?.sourceWorkflow).not.toHaveProperty('branch');
+    const contaminated = { projection: 'membership', metadataByRunId: {}, runs: full.runs.map(run => ({ ...run, where: undefined, startedBy: undefined,
+      stepProgress: undefined, stepProgressCurrentness: undefined, startWaitReason: undefined, heldStep: undefined })) };
+    expect(WorkflowRunListResultV1Schema.safeParse(contaminated).success).toBe(false);
+    const runs = full.runs.map(projectWorkflowRunMembershipV1);
+    expect(runs[0]).not.toHaveProperty('sourceWorkflow');
+    expect(WorkflowRunListResultV1Schema.parse({ projection: 'membership', metadataByRunId: {}, runs }).runs).toEqual(runs);
+  });
+
   it('keeps membership private facts unrequested and rejects mismatched storage projection modes', async () => {
     const snapshot = runSnapshot();
     let projection: unknown = 'membership';
@@ -3564,6 +5172,16 @@ definition:
     for (const surface of ['agent', 'mcp'] as const) {
       await expect(actions.execute('workflow.run.wait', { runId }, { surface, callerPermissionMode: 'yolo' }))
         .resolves.toMatchObject({ ok: true, result: { observation: 'paused' } });
+    }
+    for (const surface of ['agent', 'mcp'] as const) {
+      await expect(actions.execute('wait', {
+        target: { kind: 'workflow_run', serverId: 'home', runId },
+        condition: { kind: 'terminal' },
+        timeout: { durationMs: 1000 },
+      }, { surface, serverId: 'home', defaultSessionId: scenario, callerPermissionMode: 'yolo' }))
+        .resolves.toMatchObject(scenario === 'self'
+          ? { ok: false, errorCode: 'workflow_wait_self_dependency', details: { runId } }
+          : { ok: true, result: { disposition: 'unsupported_condition' } });
     }
     // A terminal observation returns immediately, even if a retained accepted
     // input names the occupied caller: it cannot wait on a future branch.
@@ -4010,8 +5628,9 @@ definition:
         envelopeUtf8Bytes: new TextEncoder().encode(snapshots[0]!.acceptedEnvelope).byteLength, measurements,
       }));
       expect(measurements.map(({ decodes, encodes }) => ({ decodes, encodes })))
-        .toEqual(Array.from({ length: 3 }, () => ({ decodes: mode === 'e2ee' ? snapshots.length : 0,
-          encodes: mode === 'e2ee' ? snapshots.length : 0 })));
+        .toEqual(Array.from({ length: 3 }, () => ({
+          decodes: mode === 'e2ee' ? snapshots.length : 0, encodes: 0,
+        })));
     } finally { decode.mockRestore(); encode.mockRestore(); }
   });
 
@@ -4149,13 +5768,14 @@ definition:
     { nested: false, waitOnly: false, carrier: 'snapshot' },
     { nested: true, waitOnly: false, carrier: 'snapshot' },
     { nested: false, waitOnly: true, carrier: 'snapshot' },
+    { nested: false, waitOnly: true, carrier: 'snapshot', dated: true },
     // An attention page ships row-sized display summaries; the held step's authored name travels in the summary.
     { nested: false, waitOnly: false, carrier: 'summary' },
     { nested: true, waitOnly: false, carrier: 'summary' },
     { nested: false, waitOnly: true, carrier: 'summary' },
     { nested: true, waitOnly: false, carrier: 'snapshot', endLists: true },
     { nested: true, waitOnly: false, carrier: 'summary', endLists: true },
-  ] as const)('projects held step identity independently of its authored label ($nested, $waitOnly, $carrier, $endLists)', async test => {
+  ] as const)('projects held step identity independently of its authored label ($nested, $waitOnly, $carrier, $endLists, dated: $dated)', async test => {
     const { nested, waitOnly, carrier } = test;
     const endLists = 'endLists' in test;
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
@@ -4188,7 +5808,17 @@ definition:
         invocationPath: { blockId: 'review', scope: [...(nested ? [{ kind: 'workflow' as const, blockId: 'child' }] : []),
           ...(waitOnly ? [] : [{ kind: 'branch' as const, blockId: 'lanes', branchId: 'changelog' }])] } },
     }));
-    let heldFact: unknown = { index, contentEnvelope };
+    const addStoredWaitDate = (encoded: string): string => {
+      const envelope = JSON.parse(encoded);
+      envelope.v.content.wait = { waitEndsAt: new Date(1_798_500_000_000).toISOString() };
+      return JSON.stringify(envelope);
+    };
+    let heldFact: unknown = 'dated' in test
+      ? {
+          index: { ...index, waitEndsAt: 1_798_500_000_000 },
+          contentEnvelope: addStoredWaitDate(contentEnvelope),
+        }
+      : { index, contentEnvelope };
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation === 'get' && carrier === 'snapshot') {
         return { ...snapshot, run: { ...snapshot.run, state: 'waiting_for_review', heldCount }, heldProgress: heldFact };
@@ -4211,7 +5841,7 @@ definition:
     expect(await owner.execute({ actionId: 'workflow.run.list', input: { runIds: [runId] }, context: {} }))
       .toMatchObject({ runs: [{ heldCount, heldStep: expectedHeldStep }] });
     const get = () => owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: {} });
-    if (carrier === 'snapshot') expect(WorkflowRunGetResultV1Schema.parse(await get()).run.heldStep).toEqual(expectedHeldStep);
+    if (carrier === 'snapshot') expect(WorkflowRunGetResultV1Schema.parse(await get()).run.heldStep).toEqual({ ...expectedHeldStep, attempt: index.attempt });
     for (const unavailable of [null, { index: { ...index, lifecycle: 'completed' }, contentEnvelope },
       { index: { ...index, runId: 'other-run' }, contentEnvelope }, { index: { ...index, id: 'other-record' }, contentEnvelope }]) {
       heldFact = unavailable;
@@ -4505,6 +6135,78 @@ definition:
       .resolves.toEqual({ invocations: [], parentRevision: 0, invocationDetails: [] });
   });
 
+  it.each(['plain', 'e2ee'] as const)('opens retained %s Run history only for an Account app display', async storedMode => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const base = runSnapshot();
+    const current = await currentRunAccountFixture(storedMode === 'plain' ? 'e2ee' : 'plain');
+    const oldEncryption = runFixtureEncryption({ type: 'legacy', secret: randomBytes(32) });
+    const retained = retainedRunKeyFixture(oldEncryption);
+    const runCrypto = storedMode === 'plain' ? { mode: 'plain' as const } : retained.runCrypto;
+    const run = { ...base.run, state: 'succeeded', workflowCustodyState: 'settled', finishedAt: base.run.updatedAt };
+    const census = { ...base.keyCensus, encryptionMode: storedMode, ownerAccountCurrentness: current.encryption.witness,
+      callerDataEncryptionKey: storedMode === 'e2ee' ? retained.encryptedDataKey : null };
+    const binding = { v: 1 as const, accountId: base.keyCensus.ownerAccountId, runId };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'accepted_snapshot' },
+      acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    }));
+    const index = WorkflowRunInvocationIndexV1Schema.parse({ id: 'historical-step', runId, sequence: '1',
+      parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed',
+      createdAt: run.createdAt, updatedAt: run.updatedAt });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      attempt: '0', logicalInvocationRecordId: index.id, invocationPath: { blockId: definition.blocks[0]!.id, scope: [] } });
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'invocation_progress', recordId: index.id,
+        sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress,
+    }));
+    const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'final_result' },
+      finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Kept Run result' },
+        producerInvocation: { recordId: index.id } },
+    }));
+    const resolveRetainedRunDataKeyOpener = vi.fn(async () => async (envelope: string) =>
+      envelope === retained.encryptedDataKey ? retained.runCrypto.runDataKey : null);
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'wait') return { observation: 'terminal', matchedCondition: 'terminal',
+          run, resultEnvelope, keyCensus: census };
+        if (operation.operation === 'get' || operation.operation === 'list'
+          || operation.operation === 'invocations.list' || operation.operation === 'invocations.get') {
+          if (!('retainedHistory' in operation) || operation.retainedHistory !== true) {
+            throw Object.assign(new Error('waiting_for_keys'), { code: 'waiting_for_keys' });
+          }
+          if (operation.operation === 'get') return { ...base, run, keyCensus: census, acceptedEnvelope, resultEnvelope };
+          if (operation.operation === 'list') return { runs: [run],
+            acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: census } };
+          if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 1,
+            keyCensus: census, progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
+          return { invocation: { index, contentEnvelope, parentRevision: 1 } };
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => current.encryption, resolveRetainedRunDataKeyOpener,
+    });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user' };
+    await expect(owner.execute({ actionId: 'workflow.run.list', input: {}, context })).resolves.toMatchObject({
+      runs: [{ id: runId, state: 'succeeded' }],
+      metadataByRunId: { [runId]: { kind: 'available' } },
+      supportsAnotherRoundByRunId: { [runId]: false },
+      callerAccessByRunId: { [runId]: { canEdit: false, historyOnly: true } },
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context }))
+      .resolves.toMatchObject({ result: 'Kept Run result', finalOutputInvocationId: index.id,
+        callerAccess: { canEdit: false, historyOnly: true } });
+    const exact = await owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: index.id }, context });
+    expect(exact).toMatchObject({ invocation: { index, progress, parentRevision: 1 } });
+    expect(exact).not.toHaveProperty('invocation.recoveryAvailability');
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context }))
+      .resolves.toMatchObject({ invocationDetails: [{ index, progress }] });
+    await expect(owner.execute({ actionId: 'workflow.run.wait', input: { runId, conditions: ['terminal'] }, context }))
+      .rejects.toMatchObject({ code: 'waiting_for_keys' });
+    await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: { surface: 'agent' } }))
+      .rejects.toMatchObject({ code: 'waiting_for_keys' });
+    expect(resolveRetainedRunDataKeyOpener).toHaveBeenCalledTimes(storedMode === 'e2ee' ? 4 : 0);
+  });
+
   it.each(['history_not_readable', 'encryption_setup_required', 'waiting_for_keys'] as const)(
     'preserves %s through accepted detail, exact invocation, content list and result reads', async reason => {
       const snapshot = runSnapshot();
@@ -4670,6 +6372,67 @@ definition:
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } })).refused).toBe(false);
   });
 
+  it('gives answered reviews only to the signed-in person’s own app', async () => {
+    const snapshot = runSnapshot();
+    const definition = validateWorkflowDefinition({ version: 1, blocks: [{ kind: 'wait', id: 'approval',
+      document: { text: 'Which answer stands?' }, result: { kind: 'text' } }] }).normalizedDefinition!;
+    const index = { id: 'answered-wait', runId, sequence: '1', parentRecordId: null, memberOrdinal: '1',
+      attempt: '0', contentRevision: '1', lifecycle: 'completed' as const,
+      createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt };
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+        recordId: index.id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', invocationPath: { blockId: 'approval', scope: [] },
+        attempt: '0', logicalInvocationRecordId: index.id, result: 'Cup',
+        timing: { startedAt: index.createdAt, finishedAt: index.updatedAt },
+        review: { resultSource: { kind: 'human', accountId: 'account-1' },
+          decision: { kind: 'use_result', requestedFromContentRevision: '0' } } },
+    }));
+    const originSessionId = 'shared';
+    let lists = 0;
+    const attempt = async (context: ActionExecutorContext, facts: unknown = [{ index, contentEnvelope }]) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+          origin: { kind: 'direct', originSessionId }, authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+      if (!accepted.ok) throw new Error(accepted.error.code);
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        acceptedSnapshot: { ...accepted.snapshot, targetSessionIds: ['shared'] },
+      }));
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation !== 'list') throw new Error('unexpected_storage_operation');
+        lists += 1;
+        return { runs: [{ ...snapshot.run, origin: { kind: 'direct', originSessionId } }],
+          acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus },
+          invocationProgressByRunId: { [runId]: facts } };
+      } }), sessionRead: async ({ sessionIds, underSessionId }) => createSessionMembershipReadFixture(sessionIds,
+        underSessionId === 'shared' ? ['shared', 'led'] : []) });
+      return owner.execute({ actionId: 'workflow.run.list', input: { targetSessionId: 'shared', includeAnsweredReviews: true },
+        context: { serverId: 'home', runtimeAccountId: 'account-1', ...context } });
+    };
+    const agent = (accountId: string): ActionExecutorContext => ({ surface: 'agent', authority: 'account_automation', defaultSessionId: 'shared',
+      actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 }, actionRequestAttributionV1: { requestRef: 'turn',
+        requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } });
+    const app: ActionExecutorContext = { surface: 'ui', authority: 'present_user' };
+    const refused: Readonly<Record<string, ActionExecutorContext>> = {
+      guest: agent('guest'),
+      agent: agent('account-1'),
+      run: { ...agent('account-1'), actionCaller: { kind: 'workflowRun', runId,
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } },
+      token: { surface: 'api', authority: 'account_automation',
+        externalActionCredential: { accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1' } },
+    };
+    for (const [who, context] of Object.entries(refused)) {
+      await expect(attempt(context), who).rejects.toMatchObject({ code: 'present_user_required' });
+    }
+    expect(lists).toBe(0);
+    await expect(attempt(app)).resolves.toMatchObject({ answeredReviews: [{ answer: 'Cup' }] });
+    // The Home couldn't fit this Run's reviews into one response: the Run stays listed and the page says so.
+    await expect(attempt(app, null)).resolves.toMatchObject({ runs: [{ id: runId }], answeredReviews: [], answeredReviewsIncomplete: true });
+  });
+
   it('opens only parked waits in the existing Session Run page', async () => {
     const snapshot = runSnapshot();
     const originSessionId = 'origin-1';
@@ -4707,14 +6470,17 @@ definition:
   });
 
   it('opens requested invocation content from the same paged storage response', async () => {
+    const waitEndsAt = '2026-01-02T00:00:00.000Z';
     const ids = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
     const rows = ids.map((id, ordinal) => {
+      const dated = ordinal === 1;
       const index = { id, runId, sequence: String(ordinal), parentRecordId: null, memberOrdinal: String(ordinal),
-        attempt: '0', contentRevision: '1', lifecycle: 'completed' as const,
+        attempt: '0', contentRevision: '1', lifecycle: dated ? 'waiting_for_review' as const : 'completed' as const,
+        ...(dated ? { waitDateOnly: true as const } : {}),
         createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z' };
-      const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const,
+      const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: dated ? 'wait' as const : 'step' as const,
         invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: id,
-        result: { kind: 'value' as const, value: { output: `page-${ordinal}` } } };
+         ...(dated ? { wait: { waitEndsAt, dateOnly: true as const } } : { result: { kind: 'value' as const, value: { output: `page-${ordinal}` } } }) };
       const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
           recordId: id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' }, progress,
@@ -5003,6 +6769,136 @@ definition:
         machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } })).resolves.toMatchObject({ admission: 'created' });
     expect(WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted?.recipientKeyEnvelopes).map(row => row.recipientAccountId))
       .toEqual(['account-1', 'member']);
+  });
+
+  it.each([
+    ['replay', true], ['replay', false], ['test_step', true], ['test_step', false],
+  ] as const)('starts %s on a shared Machine only with source access (%s)', async (kind, canReadSource) => {
+    const { encryption: ownerEncryption, census: ownerCensus } = await currentE2eeRunAccountFixture();
+    const ownerAccountId = ownerCensus.ownerAccountId;
+    const requesterAccountId = 'team-editor';
+    const target = { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-workflow-start',
+      binding: { serverIdentityId: runFixtureHomeId, accountId: requesterAccountId, custodianAccountId: 'machine-owner',
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installed-machine',
+        admittedMachineRole: 'use', actionId: 'workflow.run.start', requestId: 'step-replay', requestEnvelopeDigest: 'd'.repeat(43),
+        accountEncryptionMode: 'e2ee', target },
+    });
+    const recoverySecret = randomBytes(32);
+    const requesterEncryption = runFixtureEncryption({ type: 'legacy', secret: recoverySecret,
+      contentRoot: deriveAccountContentRootV2(recoverySecret) });
+    const { binding: requesterBinding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId: runFixtureHomeId, accountId: requesterAccountId, recoverySecret, randomBytes,
+    });
+    const requesterRecipient = projectVerifiedOtherResourceRecipientV1(requesterBinding);
+    const sourceKey = await prepareWorkflowRunDataKeyV1({
+      accountId: ownerAccountId, encryption: ownerEncryption, census: ownerCensus, randomBytes,
+    });
+    if (sourceKey.runCrypto.mode !== 'e2ee' || !acceptedSnapshotResult.ok) throw new Error('encrypted_source_fixture_unavailable');
+    const { normalizedDefinition: sourceDefinition } = validateWorkflowDefinition({ version: 1, defaults: {}, blocks: [
+      { kind: 'code', id: 'prepare', code: 'return input;' },
+      { kind: 'code', id: 'deliver', code: 'return input;' },
+    ] });
+    if (!sourceDefinition) throw new Error('source_definition_fixture_unavailable');
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: sourceDefinition,
+      context: { ...acceptedSnapshotResult.snapshot, machineId: target.machineId }, admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!materialized.ok) throw new Error(`source_fixture_materialization:${materialized.error.code}`);
+    const source = runSnapshot();
+    source.run = { ...source.run, state: 'failed', sourceArtifactId: 'def-1', visibleTeamId: 'team-a' };
+    source.acceptedEnvelope = sealWorkflowRunAcceptedEnvelopesV1({ ...sourceKey.runCrypto, randomBytes, accountId: ownerAccountId, runId,
+      acceptedSnapshot: { ...materialized.snapshot, visibleTeamId: 'team-a' } }).acceptedEnvelope;
+    source.keyCensus = { ...ownerCensus, access: 'edit', visibleTeamId: 'team-a',
+      dataEncryptionKey: sourceKey.recipientKeyEnvelopes[0]!.encryptedDataKey,
+      callerDataEncryptionKey: canReadSource ? (await sealAccountRecipientDataKey({ purpose: 'workflow-run',
+        dataKey: sourceKey.runCrypto.runDataKey, randomBytes, recipient: { kind: 'other', recipient: requesterRecipient },
+      })).encryptedDataKey : null,
+    };
+    const root = storedRootInvocation(source);
+    const fromOccurrencePath = { scope: [], blockId: 'prepare' };
+    const step = (id: string, blockId: string, sequence: string, memberOrdinal: string, lifecycle: 'completed' | 'failed') => ({
+      index: WorkflowRunInvocationIndexV1Schema.parse({ ...root.index, id, parentRecordId: root.index.id, sequence, memberOrdinal, lifecycle }),
+      progress: WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, blockKind: 'code',
+        invocationPath: { scope: [], blockId }, logicalInvocationRecordId: id }),
+    });
+    const earlier = step('prepare-attempt', fromOccurrencePath.blockId, '1', '0', 'completed');
+    const later = step('deliver-attempt', 'deliver', '2', '1', 'failed');
+    const rows = [root, earlier, later].map(({ index, progress }) => ({ index,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...sourceKey.runCrypto, randomBytes, progress, binding: { v: 1, purpose: 'invocation_progress', accountId: ownerAccountId,
+          runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+          memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      })),
+    }));
+    const nextRunId = '99999999-9999-4999-8999-999999999999';
+    const targetRevision = { headerVersion: 2, bodyVersion: 2 };
+    const input = WorkflowRunStartRequestV1Schema.parse({
+      runId: nextRunId, source: { kind: 'inline', sourceArtifactId: 'def-1', definition: sourceDefinition,
+        ...(kind === 'replay'
+          ? { replay: { runId, intent: 'from_occurrence', fromOccurrencePath, sourceAttemptId: earlier.index.id, targetRevision } }
+          : { testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } } }),
+      },
+    });
+    const replaySource = canReadSource ? await prepareWorkflowReplaySourceV1({
+      runId, targetMachineId: target.machineId, request: input, encryption: requesterEncryption, storage: { execute: async () => source },
+    }) : undefined;
+    if (canReadSource && !replaySource) throw new Error('authorized_source_fixture_unavailable');
+    const destinationKey = retainedRunKeyFixture(requesterEncryption);
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: requesterEncryption.witness }, {
+      runId: nextRunId, ...(replaySource ? { replaySourceKey: replaySource.key } : {}),
+      birth: { runDataKey: base64.encodeBase64(destinationKey.runCrypto.runDataKey), dataEncryptionKey: destinationKey.encryptedDataKey,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+    });
+    if (held.kind !== 'available') throw new Error('destination_key_fixture_unavailable');
+    const destinationCensus = { ...ownerCensus, runId: nextRunId, ownerAccountId: requesterAccountId,
+      ...(kind === 'test_step' ? { visibleTeamId: null } : {}),
+      ownerAccountCurrentness: requesterEncryption.witness, ownerWriteRecipient: { kind: 'other' as const,
+        publicKey: base64.encodeBase64(requesterRecipient.publicKey), bindingFingerprint: requesterRecipient.bindingFingerprint } };
+    const executeStorage = vi.fn<WorkflowAccountRunActionDeps['storage']['execute']>(async operation => {
+      if (operation.operation === 'get') {
+        if (operation.runId === runId) {
+          if (!canReadSource) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+          return source;
+        }
+        if (operation.runId === nextRunId && operation.prepareAdmission) return { run: null, keyCensus: destinationCensus };
+      }
+      if (operation.operation === 'run-key.census') return destinationCensus;
+      if (operation.operation === 'invocations.list') {
+        const ids = Array.isArray(operation.invocationIds) ? new Set(operation.invocationIds) : null;
+        const selected = rows.filter(row => ids === null || ids.has(row.index.id));
+        return { invocations: selected.map(row => row.index), parentRevision: 0, keyCensus: source.keyCensus,
+          progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [row.index.id, row.contentEnvelope])) };
+      }
+      if (operation.operation === 'invocations.get') return { keyCensus: source.keyCensus,
+        invocation: { ...rows.find(row => row.index.id === operation.invocationId)!, parentRevision: 0 } };
+      if (operation.operation === 'admit') return { kind: 'created',
+        run: { ...source.run, id: nextRunId, ownerAccountId: requesterAccountId, state: 'queued' } };
+      throw new Error(`unexpected_storage_operation:${operation.operation}`);
+    });
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: executeStorage }),
+      resolveAccountId: async () => authorization.binding.accountId, resolveEncryption: async () => held,
+      resolveSubjectServerId: async () => runFixtureHomeId, randomBytes,
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: targetRevision, definition: sourceDefinition }) },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: materialized.snapshot.workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const start = owner.execute({ actionId: 'workflow.run.start', input,
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization } });
+    if (canReadSource) {
+      await expect(start).resolves.toMatchObject({ admission: 'created', run: { id: nextRunId, ownerAccountId: requesterAccountId } });
+      if (kind === 'test_step') {
+        const admitted = executeStorage.mock.calls.find(([operation]) => operation.operation === 'admit')?.[0];
+        expect(admitted).toMatchObject({
+          visibleTeamId: null, executionAdmission: { kind: 'test_step', seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } },
+        });
+      }
+    } else {
+      await expect(start).rejects.toMatchObject({ code: 'run_not_found' });
+      expect(executeStorage.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);
+    }
   });
 
   it.each([
@@ -5484,6 +7380,10 @@ definition:
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
         if (operation.operation === 'get' && operation.runId === runId) return source;
+        if (operation.operation === 'get' && operation.runId === destinationRunId && admitted) {
+          return { ...source, run: { ...source.run, id: destinationRunId }, acceptedEnvelope: String(admitted.acceptedEnvelope),
+            keyCensus: { ...source.keyCensus, runId: destinationRunId } };
+        }
         if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
         if (operation.operation === 'invocations.list') return { invocations: [root.index, index], parentRevision: 0,
           ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId: { [root.index.id]: root.contentEnvelope, [id]: envelope } } : {}) };
@@ -5524,6 +7424,13 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: destinationRunId },
       envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted?.acceptedEnvelope)),
     })).toMatchObject({ kind: 'available', content: { origin: { originSessionId: 'source-session' }, workspaceTarget } });
+    const reopened = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get',
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default' },
+      input: WorkflowRunGetRequestV1Schema.parse({ runId: destinationRunId, includeUsage: false }),
+    }));
+    expect(reopened).toMatchObject({
+      testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: id } },
+    });
   });
 
   it('refuses a Test step container or failure handler before admitting a Run', async () => {
@@ -5631,7 +7538,7 @@ definition:
       .rejects.toMatchObject({ code: 'currentness_conflict' });
   });
   it.each(([undefined, false, true] as const).flatMap(consent => (['plain', 'e2ee'] as const).map(mode => ({ consent, mode }))))(
-    'carries fresh paid consent separately from retained options for direct Another round ($consent, $mode)', async ({ consent, mode }) => {
+    'accepts legacy consent without writing it into Another round ($consent, $mode)', async ({ consent, mode }) => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const { encryption, census } = await currentRunAccountFixture(mode);
     const priorKey = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census, randomBytes });
@@ -5695,8 +7602,75 @@ definition:
       envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
     expect(opened).toMatchObject({ kind: 'available', content: { metadata: { title: 'Code review · Repository' }, inputs: { reviewInput,
       runPointer: { references: [request.input.runId, 'stable'] },
-      previousRoundContext: { runId, costConsent: consent === true },
+      previousRoundContext: { runId },
     } } });
+    if (opened.kind !== 'available') throw new Error('admitted_snapshot_unavailable');
+    expect(opened.content.inputs.previousRoundContext).not.toHaveProperty('costConsent');
+  });
+  it('admits a new Document round using the current edition opened by the requester', async () => {
+    const oldSubject = { kind: 'document' as const, artifactId: 'notes', bodyVersion: 1 };
+    const newSubject = { ...oldSubject, bodyVersion: 3 };
+    const oldEdition = { ref: { kind: 'doc' as const, artifactId: oldSubject.artifactId, serverId: 'home' },
+      revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Release notes', markdown: 'Previous text.' };
+    const newEdition = { ...oldEdition, revision: { headerVersion: 1, bodyVersion: 3 }, markdown: 'Current text.' };
+    const program = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+      scope: 'document', subject: oldSubject, instructions: 'Review.', reviewers: [
+        { kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'opencode' },
+      ],
+    }), { reviewId: 'document-review', roundOrdinal: 1 }, undefined, undefined, undefined, oldEdition.title, oldEdition);
+    const effects = {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: program.definition, admission: { kind: 'user' }, effects,
+      context: {
+        source: { kind: 'inline' }, inputs: program.inputs, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId: 'origin-1', reviewRoundAdmitted: true },
+        authorization: { principal: { kind: 'host' } },
+      },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const original = { ...runSnapshot(), run: { ...runSnapshot().run, state: 'succeeded' },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted.snapshot,
+      })) };
+    let admitted = '';
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        if (operation.runId === runId) return original;
+        throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      }
+      if (operation.operation === 'invocations.list') return { invocations: [] };
+      if (operation.operation === 'admit') {
+        admitted = String(operation.acceptedEnvelope);
+        return { ...runSnapshot(), kind: 'created' };
+      }
+      throw new Error('unexpected_storage_operation');
+    } }),
+      resolveMaterializationContext: async () => ({ effects }),
+      prepareWorkspace: async ({ projectTarget: { sessionPlacement, ...project } }) => ({
+        ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory }, ...(sessionPlacement ? { sessionPlacement } : {}) },
+      }),
+    });
+    const request = { actionId: 'workflow.run.start' as const, input: WorkflowRunStartRequestV1Schema.parse({
+      runId: '22222222-2222-4222-8222-222222222222', source: { kind: 'inline', definition: program.definition,
+        replay: { runId, intent: 'another_round' } },
+    }), context: { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'default', serverId: 'home',
+      externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a' } },
+      readReviewDocumentEdition: async (request: Readonly<{ artifactId: string; bodyVersion?: number }>) => {
+        expect(request).toEqual({ artifactId: oldSubject.artifactId });
+        return { ok: true as const, subject: newSubject, edition: newEdition };
+      },
+    };
+    await expect(owner.execute(request)).resolves.toMatchObject({ admission: 'created' });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: request.input.runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
+    expect(opened).toMatchObject({ kind: 'available', content: { inputs: { reviewInput: { subject: newSubject } } } });
+    expect(JSON.stringify(opened)).toContain(newEdition.markdown);
+    expect(JSON.stringify(opened)).not.toContain(oldEdition.markdown);
   });
   it('reuses accepted placement for a Machine-only reviewer retry and carries the selected reviewers', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
@@ -5748,7 +7722,7 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: request.input.runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
     expect(opened).toMatchObject({ kind: 'available', content: { workspaceTarget: accepted.workspaceTarget, inputs: { reviewInput,
-      previousRoundContext: { costConsent: false, reviewerIds: [definition.blocks[0]!.id] },
+      previousRoundContext: { reviewerIds: [definition.blocks[0]!.id] },
     } } });
   });
   it.each(['succeeded', 'cancelled', 'interrupted'] as const)('starts Another round from a %s source with accepted inputs and durable outcomes, and rejoins the same new Run', async state => {
@@ -6120,6 +8094,8 @@ definition:
     { surface: 'agent', authority: 'account_automation', originSessionId: 'origin-1', explicit: false, delivery: true },
     { surface: 'agent', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false },
     { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false },
+    { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: true, approvedSessionId: 'origin-1' },
+    { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false, approvedSessionId: 'another-session' },
     { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: true, delivery: true },
     { surface: 'agent', authority: 'account_automation', originSessionId: undefined, explicit: false, delivery: false },
     // A Workflow's step starts as an Agent too, but the Session's own Agent didn't ask for it.
@@ -6154,6 +8130,10 @@ definition:
       input: { runId, source: { kind: 'inline' as const, definition },
         ...(scenario.explicit ? { onComplete: { kind: 'originating_session' as const } } : {}) },
       context: { surface: scenario.surface, authority: scenario.authority, callerPermissionMode: 'safe-yolo',
+        ...('approvedSessionId' in scenario ? { approvedActionReplay: { origin: {
+          authority: 'account_automation' as const, surface: 'agent' as const, accountId: 'account-1',
+          caller: { kind: 'session' as const, sessionId: scenario.approvedSessionId },
+        } } } : {}),
         ...('step' in scenario ? { actionCaller: { kind: 'workflowRun' as const, runId: 'parent-run', authorization: {
           principal: { kind: 'host' as const }, admittedPermissionCeiling: 'safe-yolo' as const } } } : {}),
         ...(scenario.originSessionId ? { defaultSessionId: scenario.originSessionId } : {}),
@@ -6163,8 +8143,8 @@ definition:
       envelope: parseWorkflowStoredContentEnvelopeV1(committed!.acceptedEnvelope)!,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
     if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
-    // These requests have the canonical host caller even on the agent transport.
-    expect(opened.content).toMatchObject({ startedBy: 'step' in scenario ? 'agent' : 'user' });
+    expect(opened.content).toMatchObject({ startedBy: 'step' in scenario
+      || ('approvedSessionId' in scenario && scenario.delivery) ? 'agent' : 'user' });
     const acceptedDelivery = 'resultDelivery' in opened.content ? opened.content.resultDelivery : undefined;
     expect(acceptedDelivery).toEqual(scenario.delivery
       ? { kind: 'originating_session', originSessionId: scenario.originSessionId, reportPolicy: { preset: 'quiet' } } : undefined);
@@ -6497,12 +8477,13 @@ definition:
     const rows = [root, { index, contentEnvelope }, ...('stale' in scenario ? [{ index: latestIndex, contentEnvelope: latestEnvelope }] : []), ...history];
     const reads = { exact: 0, indexPages: 0, contentPages: 0 };
     let reattachments = 0;
+    const reattachedRun = { ...snapshot.run, revision: 3, state: 'running' as const };
     let replacements = 0;
     let observations = 0;
     let restorations = 0;
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async (operation) => {
-        if (operation.operation === 'get') return snapshot;
+        if (operation.operation === 'get') return reattachments ? { ...snapshot, run: reattachedRun } : snapshot;
         if (operation.operation === 'invocations.get') {
           reads.exact++;
           return { invocation: { ...rows.find(row => row.index.id === operation.invocationId), parentRevision: 2 } };
@@ -6556,6 +8537,7 @@ definition:
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo',
           externalActionTarget: { kind: 'machine', machineId: 'machine-a' } } })).rejects.toMatchObject({
         code: 'noExecution' in scenario ? 'workflow_workspace_restore_failed' : 'workflow_outcome_unresolved',
+        ...('noExecution' in scenario ? {} : { message: expect.stringContaining('acknowledgeUncertainPriorEffects') }),
       });
       expect(restorations).toBe('noExecution' in scenario ? 1 : 0);
       if ('noExecution' in scenario) expect(observations).toBe(0);
@@ -6576,9 +8558,10 @@ definition:
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo' } })).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
     }
     if (scenario.reattach) {
-      await owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
+      const result = await owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
         invocations: [{ kind: 'reattach', invocation: { recordId } }] }, context: {} });
       expect(reattachments).toBe(1);
+      expect(result).toMatchObject({ run: reattachedRun, intent: 'recovery_required' });
     }
     expect(replacements).toBe(0);
   });
@@ -7022,6 +9005,7 @@ definition:
         recordId: rootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
       content: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
         blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId,
+        outsideServiceOrigins: ['https://outside.example:8443'],
         stepProgress: { completed: 1, total: 3, currentLoop: { completed: 1, total: 4 } } },
     } });
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async (operation) => {
@@ -7039,15 +9023,38 @@ definition:
     expect(result).toMatchObject({ runs: [{ id: runId,
       where: { machineId: 'machine-a', directory: '/repo',
         ...(sessionPlacement === undefined ? {} : { sessionPlacement }) }, startedBy: 'user',
+      outsideServiceOrigins: ['https://outside.example:8443'],
       stepProgressCurrentness: { recordId: rootId, attempt: '0', contentRevision: '4' },
       stepProgress: { completed: 1, total: 3, currentLoop: { completed: 1, total: 4 } } },
-      { id: unreadableId, where: null, startedBy: null, stepProgress: null, stepProgressCurrentness: null }],
+      { id: unreadableId, where: null, startedBy: null, stepProgress: null, stepProgressCurrentness: null, outsideServiceOrigins: null }],
       metadataByRunId: { [unreadableId]: { kind: 'unavailable', reason: 'content_unavailable' } } });
     // FIN M3: a readable unnamed snapshot uses its frozen step, while Where remains available.
     expect(result.metadataByRunId[runId]).toMatchObject({ kind: 'available', value: { title: 'work' } });
     const detail = await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} });
+    expect(detail.run.outsideServiceOrigins).toEqual(['https://outside.example:8443']);
     expect(detail.run.stepProgress).toEqual(result.runs[0]?.stepProgress);
     expect(detail.run.stepProgressCurrentness).toEqual(result.runs[0]?.stepProgressCurrentness);
+  });
+
+  it('returns a failed Run’s saved item cause from its existing root read', async () => {
+    const snapshot = runSnapshot();
+    const root = storedRootInvocation(snapshot);
+    const errorCode = SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+    const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode, httpStatus: null,
+      details: { savedContentKind: 'preset' } } as const;
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, reason: { code: errorCode, failureCause } });
+    const rootProgress = { index: { ...root.index, lifecycle: 'failed' }, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+      sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
+        v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+        recordId: root.index.id, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+      }, progress })) };
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'get') throw new Error('unexpected_storage_read');
+      return { ...snapshot, run: { ...snapshot.run, state: 'failed', errorCode, finishedAt: snapshot.run.updatedAt }, rootProgress };
+    } }));
+    const read = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner });
+    await expect(read({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: { surface: 'cli' } }))
+      .resolves.toMatchObject({ run: { state: 'failed', errorCode }, failureCause });
   });
 
   it.each(['plain', 'e2ee'] as const)('projects only the no-work summary from the existing %s root read', async mode => {
@@ -7147,6 +9154,165 @@ definition:
       .rejects.toMatchObject({ code: 'target_unavailable' });
   });
 
+  it.each(['plain', 'e2ee'] as const)('reads addressed suite results from one retained page (%s)', async mode => {
+    const stored = runSnapshot();
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const envelope = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const keyCensus = { ...census, dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };
+    const childRefs = ['builtin:bad', 'builtin:unavailable', 'builtin:good', 'builtin:unreached'];
+    const suite = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, purpose: 'suite', blocks: childRefs.map((workflowRef, position) => ({
+        kind: 'workflow', id: `test-${position}`, workflowRef, input: {}, onFailure: { then: 'continue' },
+      })) },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async workflowRef => ({ definition: { ...definition, purpose: 'test' }, sourceKey: workflowRef }) },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!suite.ok) throw new Error(JSON.stringify(suite.error));
+    const runCrypto = { ...key.runCrypto, randomBytes };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: suite.snapshot,
+    }));
+    const root = storedRootInvocation(stored);
+    const invocation = (index: typeof root.index, progress: typeof root.progress) => ({
+      index,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...runCrypto, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId,
+          recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+          memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress,
+      })),
+    });
+    const rootProgress = invocation({ ...root.index, lifecycle: 'failed' },
+      { ...root.progress, reason: { code: 'workflow_tests_failed' } });
+    const members = ['failed', 'failed', 'completed'] as const;
+    const memberRows = members.map((lifecycle, position) => {
+      const id = `member-${position}`;
+      return invocation({ ...root.index, id, lifecycle, parentRecordId: root.index.id,
+        sequence: String(position + 1), memberOrdinal: String(position) },
+      { ...root.progress, logicalInvocationRecordId: id, blockKind: 'workflow',
+        invocationPath: { blockId: `test-${position}`, scope: [] },
+        ...(position === 1 ? { reason: { code: 'workflow_not_set_up' } } : {}) });
+    });
+    const reads: string[] = [];
+    const run = { ...stored.run, state: 'failed' as const, finishedAt: stored.run.updatedAt };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        reads.push(operation.operation);
+        return { runs: [run], acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope },
+          keyCensusByRunId: { [runId]: keyCensus }, rootProgressByRunId: { [runId]: rootProgress },
+          invocationProgressByRunId: { [runId]: [rootProgress, ...memberRows] } };
+      } }),
+      resolveEncryption: async () => encryption, randomBytes,
+    });
+    const input = WorkflowRunSummariesRequestV1Schema.parse({ runIds: [runId] });
+    expect(await owner.execute({ actionId: 'workflow.run.summaries', input, context: {} })).toEqual({
+      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed', at: run.finishedAt,
+        memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
+          workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
+          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up' } : {}),
+          ...(outcome === 'not_run' ? {} : { invocationId: `member-${position}` }),
+        })),
+      }],
+    });
+    expect(reads).toEqual(['summaries']);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('names the control a failed test missed, and keeps it from the Home (%s)', async mode => {
+    const stored = runSnapshot();
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const locator = 'role=button[name="Save filter"]';
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const click = { kind: 'action', id: 'save', name: 'Save the filter', actionId: 'browser.automation.click', input: {
+      v: literal(1), automationRequestId: literal('click'), browserSessionId: literal('ledger'), viewId: literal('ledger'),
+      navigationGeneration: literal(0), requestedBy: literal('user'), requesterRef: literal({ kind: 'user', id: census.ownerAccountId }),
+      actionKind: literal('click'), payload: literal({ locator, button: 'left' }) } };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, purpose: 'test', blocks: [click] }, admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true, readActionContract: async actionId =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const finishedAt = stored.run.updatedAt;
+    const reasons = ['selector_not_found', 'selector_ambiguous', 'navigation_failed'];
+    const origin = { kind: 'automation', automationId: 'automation-1' } as const;
+    const page = { runs: [] as unknown[], acceptedEnvelopesByRunId: {} as Record<string, unknown>, keyCensusByRunId: {} as Record<string, unknown>,
+      rootProgressByRunId: {} as Record<string, unknown>, invocationProgressByRunId: {} as Record<string, unknown> };
+    for (const id of reasons) {
+      const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census: { ...census, runId: id }, randomBytes });
+      const wrapped = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+      const row = (rowId: string, parentRecordId: string | null, sequence: string, progress: object) => {
+        const index = WorkflowRunInvocationIndexV1Schema.parse({ id: rowId, runId: id, sequence, parentRecordId, memberOrdinal: '0',
+          attempt: '0', contentRevision: '0', lifecycle: 'failed', createdAt: finishedAt, updatedAt: finishedAt });
+        return { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId: id,
+            recordId: rowId, sequence, parentRecordId, memberOrdinal: '0', attempt: '0' },
+          progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: '0', logicalInvocationRecordId: rowId, ...progress }),
+        })) };
+      };
+      const root = row(`${id}-root`, null, '0', { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, reason: { code: 'workflow_tests_failed' } });
+      page.runs.push({ ...stored.run, id, state: 'failed', finishedAt, ...(id === 'navigation_failed' ? { origin } : {}) });
+      page.acceptedEnvelopesByRunId[id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId: id },
+        acceptedSnapshot: accepted.snapshot }));
+      page.keyCensusByRunId[id] = { ...census, runId: id, dataEncryptionKey: wrapped, callerDataEncryptionKey: wrapped };
+      page.rootProgressByRunId[id] = root;
+      page.invocationProgressByRunId[id] = [root, row(`${id}-step`, `${id}-root`, '1', { blockKind: 'action',
+        invocationPath: { blockId: 'save', scope: [] }, reason: { code: id } })];
+    }
+    const requests: unknown[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => { requests.push(operation); return page; } }),
+      resolveEncryption: async () => encryption, randomBytes,
+    });
+    const failed = { purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: 'Save the filter', at: finishedAt };
+    expect(await owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: reasons }, context: {} })).toEqual({ runSummaries: [
+      { runId: 'selector_not_found', ...failed, failedStepInvocationId: 'selector_not_found-step', missingControl: { locator, ambiguous: false } },
+      { runId: 'selector_ambiguous', ...failed, failedStepInvocationId: 'selector_ambiguous-step', missingControl: { locator, ambiguous: true } },
+      { runId: 'navigation_failed', ...failed, failedStepInvocationId: 'navigation_failed-step', origin, ownerAccountId: census.ownerAccountId },
+    ] });
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests)).not.toContain('Save filter');
+    if (mode === 'e2ee') expect(JSON.stringify(page)).not.toContain('Save filter');
+  });
+
+  it.each(['plain', 'e2ee', 'e2ee without its key material'] as const)('finds the newest Run of named repository files without naming them to the Home (%s)', async mode => {
+    const { encryption } = await currentRunAccountFixture(mode === 'plain' ? 'plain' : 'e2ee');
+    const file = (name: string, branch: string | null = 'feature-coupon') => ({ projectIdentity: 'acme/shop', branch, normalizedRef: `repo:.happier/workflows/${name}.yaml` });
+    const [cart, coupon, detached] = [file('cart'), file('coupon'), file('cart', null)];
+    const red = { runId: 'run-coupon', state: 'failed', errorCode: 'workflow_tests_failed' };
+    const requests: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        requests.push(JSON.stringify(operation));
+        if (operation.operation !== 'summaries' || !('repositoryWorkflowLookupKeys' in operation.request)) throw new Error('unexpected_storage_operation');
+        // One answer per page: the reader follows what is left. The second file asked is the red one.
+        const [first, ...rest] = operation.request.repositoryWorkflowLookupKeys;
+        return { repositorySummaries: [{ repositoryWorkflowLookupKey: first, lastRun: rest.length === 0 ? red : null }],
+          remainingRepositoryWorkflowLookupKeys: rest };
+      } }),
+      resolveEncryption: async () => mode === 'e2ee without its key material' ? { kind: 'available', witness: encryption.witness } : encryption,
+    });
+    const read = (context: ActionExecutorContext) => owner.execute({ actionId: 'workflow.run.summaries', input: { repositoryWorkflows: [cart, detached, coupon] }, context });
+    const locked = mode === 'e2ee without its key material';
+    expect(await read({ serverIdentityId: runFixtureHomeId })).toEqual({ repositoryWorkflowSummaries: [
+      { ...cart, lastRun: null }, { ...detached, lastRun: null }, { ...coupon, lastRun: locked ? null : red } ] });
+    expect(requests).toHaveLength(locked ? 0 : 2);
+    for (const request of requests) expect(request).not.toMatch(/acme|coupon|cart/);
+
+    requests.length = 0;
+    expect(await read({})).toMatchObject({ repositoryWorkflowSummaries: [{ lastRun: null }, { lastRun: null }, { lastRun: null }] });
+    expect(requests).toEqual([]);
+    expect(WorkflowRunSummariesRequestV1Schema.safeParse({ repositoryWorkflows: [cart] }).success).toBe(false);
+  });
+
   it('allows host-owned Workflow Runs to read automation summaries while keeping API-restricted targets refused', async () => {
     const emptyResult = { automationSummaries: [], remainingAutomationIds: [] };
     const nonEmptyResult = { automationSummaries: [{ automationId: 'auto-1', lastRun: null }], remainingAutomationIds: [] };
@@ -7236,7 +9402,7 @@ definition:
     expect(writes).toBe(0);
   });
 
-  it('NDP-04: memoizes observeRecovery once per causal step and runs invocations.get alongside openAccepted', async () => {
+  it.each([false, true])('NDP-04: reads each causal leaf once and blocks group Retry with an active Action child (%s)', async (activeActionChild) => {
     const parallelId = '22222222-2222-4222-8222-222222222222';
     const causalSteps = [
       { id: '33333333-3333-4333-8333-333333333333', ordinal: '0', seq: '2', lifecycle: 'failed' as const, blockId: 'a' },
@@ -7259,19 +9425,29 @@ definition:
         reason: { code: `container_fail_stop:${parallelId}` } },
     }));
     const leafRows = causalSteps.map((step) => {
+      const actionChild = activeActionChild && step.blockId === 'c';
       const index = {
         id: step.id, runId, sequence: step.seq, parentRecordId: parallelId, memberOrdinal: step.ordinal, attempt: '0', contentRevision: '0',
-        lifecycle: step.lifecycle, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
+        lifecycle: actionChild ? 'failed' as const : step.lifecycle, createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt,
       };
       const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: step.id,
           sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: '0' },
         progress: {
           kind: 'happier.workflow-progress.v1', invocationPath: { blockId: step.blockId, scope: [{ kind: 'branch', blockId: 'group', branchId: `br-${step.blockId}` }] },
-          blockKind: 'step', attempt: '0', logicalInvocationRecordId: step.id,
-          execution: { kind: 'session', sessionId: `sess-${step.blockId}`, localInputId: `input-${step.blockId}` },
-          recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: { document: { text: 'retry', references: [], attachments: [] }, input: [] } } },
-          ...(step.lifecycle === 'needs_attention' ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
+          attempt: '0', logicalInvocationRecordId: step.id,
+          ...(actionChild ? {
+            blockKind: 'action' as const,
+            execution: { kind: 'action' as const, actionId: EXECUTION_RUN_START_ACTION_ID_V1, actionRequestId: 'start-child',
+              localInputId: 'start-child', input: { waitForCompletion: true } },
+            reason: { code: 'observation_timeout' },
+          } : {
+            blockKind: 'step' as const,
+            execution: { kind: 'session' as const, sessionId: `sess-${step.blockId}`, localInputId: `input-${step.blockId}` },
+            recovery: { conversation: 'same_conversation' as const, input: { kind: 'replacement' as const,
+              value: { document: { text: 'retry', references: [], attachments: [] }, input: [] } } },
+            ...(step.lifecycle === 'needs_attention' ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
+          }),
           ...(step.lifecycle === 'cancelled' ? { reason: { code: `container_fail_stop:${parallelId}` } } : {}),
         },
       }));
@@ -7308,6 +9484,7 @@ definition:
       } }),
       observeRecovery: async ({ index }) => {
         observeCalls.set(index.id, (observeCalls.get(index.id) ?? 0) + 1);
+        if (activeActionChild && index.id === causalSteps[2]!.id) return { activity: 'active', canReattach: false, canContinueConversation: false };
         return { activity: 'not_active', canReattach: false, canContinueConversation: true };
       },
     });
@@ -7324,8 +9501,9 @@ definition:
     expect(result).toMatchObject({
       invocation: {
         recoveryAvailability: {
-          retry: { kind: 'available', causalInvocationIds: expect.arrayContaining(causalSteps.map(s => s.id)) },
-          continueSameConversation: { kind: 'available' },
+          retry: activeActionChild ? { kind: 'unavailable', reason: 'invocation_not_recoverable' }
+            : { kind: 'available', causalInvocationIds: expect.arrayContaining(causalSteps.map(s => s.id)) },
+          continueSameConversation: { kind: activeActionChild ? 'unavailable' : 'available' },
         },
       },
     });
@@ -7877,7 +10055,7 @@ definition:
       result: progress.result,
     }))).toEqual(expect.arrayContaining([
       { runId: replayBId, parentRecordId: null, blockId: '$root', result: undefined },
-      { runId: replayBId, parentRecordId: rootBIndex.id, blockId: prepare!.id, result: 'prepare-from-A' },
+      { runId, parentRecordId: rootBIndex.id, blockId: prepare!.id, result: 'prepare-from-A' },
       { runId: replayBId, parentRecordId: rootBIndex.id, blockId: evaluate!.id, result: 'evaluate-from-B' },
       { runId: replayBId, parentRecordId: rootBIndex.id, blockId: report!.id, result: undefined },
     ]));

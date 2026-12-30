@@ -155,10 +155,10 @@ it.each(['plain', 'e2ee', 'retired'] as const)('hydrates a never-opened scoped p
         await act(async () => { release.resolve(); });
         if (mode === 'retired') {
             await vi.waitFor(() => expect(capturedLifetime.isCurrent()).toBe(false));
-            expect(values.every(value => value.oldestPendingRequest === null)).toBe(true);
+            expect(values.every(value => value.firstPendingRequest === null)).toBe(true);
             expect(storage.getState().sessions[sessionId]).toBeUndefined();
         } else {
-            await vi.waitFor(() => expect(values.map(value => value.oldestPendingRequest?.id)).toEqual(['exec-cold', 'exec-cold']));
+            await vi.waitFor(() => expect(values.map(value => value.firstPendingRequest?.id)).toEqual(['exec-cold', 'exec-cold']));
             expect(values[0].awareness?.operational.primary).toBe('permission_required');
             expect(isSessionListRowVisible(sessionId, serverId)).toBe(true);
             expect(observed.filter(isSnapshotRead)).toHaveLength(1);
@@ -174,7 +174,7 @@ it.each(['plain', 'e2ee', 'retired'] as const)('hydrates a never-opened scoped p
                         pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
                         agentState: { version: 2, value: settledValue } } });
             });
-            await vi.waitFor(() => expect(values.every(value => value.oldestPendingRequest === null)).toBe(true));
+            await vi.waitFor(() => expect(values.every(value => value.firstPendingRequest === null)).toBe(true));
             expect(observed.some(({ pathname }) => pathname.includes(`/sessions/${sessionId}/messages`))).toBe(false);
             const nextState = { ...settledState, requests: { 'exec-next': { ...request, createdAt: now + 2 } } };
             const nextValue = writer ? await writer.getSessionEncryption(sessionId)!.encryptRaw(nextState) : JSON.stringify(nextState);
@@ -184,14 +184,14 @@ it.each(['plain', 'e2ee', 'retired'] as const)('hydrates a never-opened scoped p
                         pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
                         agentState: { version: 3, value: nextValue } } });
             });
-            await vi.waitFor(() => expect(values.map(value => value.oldestPendingRequest?.id)).toEqual(['exec-next', 'exec-next']));
+            await vi.waitFor(() => expect(values.map(value => value.firstPendingRequest?.id)).toEqual(['exec-next', 'exec-next']));
             expect(observed.some(({ pathname }) => pathname.includes(`/sessions/${sessionId}/messages`))).toBe(false);
             await act(async () => { clearSessionSurfaceVisibilityForServerScopeReset(); });
             expect(isSessionListRowVisible(sessionId, serverId)).toBe(true);
             enabled = false;
             await rerender();
             expect(isSessionListRowVisible(sessionId, serverId)).toBe(false);
-            expect(values.every(value => value.oldestPendingRequest === null)).toBe(true);
+            expect(values.every(value => value.firstPendingRequest === null)).toBe(true);
         }
     } finally {
         stopObserving();

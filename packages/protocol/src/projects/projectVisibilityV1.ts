@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
+import { isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 import { ProjectAccountOrganizationActionViewV1Schema, ProjectAccountRowExpectedRevisionV1Schema, projectProjectAccountOrganizationActionViewV1 } from './projectAccountRowsV1.js';
 import { captureProjectContextAccountScopeV1, ProjectContextTargetV1Schema, type ProjectContextActionOwnerDepsV1 } from './projectContextV1.js';
 
@@ -45,7 +45,7 @@ export async function setProjectVisibilityV1(
     return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision };
   } catch (error) {
     const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-    if (isActionOutcomeUnknownErrorCodeV1(code)) throw error;
+    if (isActionExecuteFailure(error) || isActionOutcomeUnknownErrorCodeV1(code)) throw error;
     options?.signal?.throwIfAborted();
     return { ok: false, errorCode: code === 'project_visibility_access_denied'
       ? 'project_visibility_access_denied' : 'project_visibility_unavailable' };

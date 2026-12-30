@@ -1,16 +1,16 @@
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { InputFieldOptionsRequest } from '@/components/sessions/actions/useInputFieldOptions';
 import { findWorkflowActionSpec, type WorkflowActionSpec } from './workflowActionCatalog';
 
 /** The shared option demand for an editor or frozen Run document, grouped by its existing source owner. */
 export function readWorkflowActionFieldRequests(
-    document: Pick<WorkflowDefinitionV1, 'blocks'> | null,
+    document: Pick<WorkflowDefinitionV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'> | null,
     catalog?: readonly WorkflowActionSpec[],
 ) {
-    const blocks = document === null ? [] : walkWorkflowBlocks(document.blocks);
+    const blocks = document === null ? [] : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(document));
     return {
         hasActionBlocks: blocks.some((block) => block.kind === 'action'),
         requests: blocks.flatMap((block) => {

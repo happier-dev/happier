@@ -70,26 +70,26 @@ describe('generated shell completion hands Happier exact argv words', () => {
 
   function recordedArgv(): readonly string[] {
     const raw = readFileSync(argvFile, 'utf8');
-    return raw.split('\0').filter((value) => value.length > 0);
+    return raw.split('\0').slice(0, -1);
   }
 
-  it('preserves a word containing spaces through the bash integration', async () => {
+  it.each(['hello world', ''])('uses only the command through the Bash cursor (%j)', async (prefix) => {
     const script = await readCompletionScript('bash');
     const scriptPath = join(workspace, 'completion.bash');
     writeFileSync(scriptPath, script, 'utf8');
 
     const result = execFileSync('bash', ['-c', [
       `source ${JSON.stringify(scriptPath)}`,
-      'COMP_WORDS=(happier session send "sess 1" "hello world")',
+      `COMP_WORDS=(happier session send "sess 1" ${quoteForPosixShell(prefix)} --json)`,
       'COMP_CWORD=4',
-      '_happier_completion',
+      `_happier_completion happier ${quoteForPosixShell(prefix)} "sess 1"`,
       'printf "%s\\n" "${COMPREPLY[@]}"',
     ].join('\n')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, HAPPIER_ARGV_FILE: argvFile },
     });
 
-    expect(recordedArgv()).toEqual(['completion', 'candidates', '--', 'session', 'send', 'sess 1', 'hello world']);
+    expect(recordedArgv()).toEqual(['completion', 'candidates', '--', 'session', 'send', 'sess 1', prefix]);
     expect(result.trim().split('\n')).toEqual(['send session', '*']);
   });
 
@@ -104,13 +104,13 @@ describe('generated shell completion hands Happier exact argv words', () => {
       `source ${JSON.stringify(scriptPath)}`,
       `COMP_WORDS=(happier session send ${quoteForPosixShell(literal)} ${quoteForPosixShell('--not-a-flag')})`,
       'COMP_CWORD=3',
-      '_happier_completion',
+      '_happier_completion happier "${COMP_WORDS[3]}" send',
     ].join('\n')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, HAPPIER_ARGV_FILE: argvFile },
     });
 
-    expect(recordedArgv().slice(-2)).toEqual([literal, '--not-a-flag']);
+    expect(recordedArgv()).toEqual(['completion', 'candidates', '--', 'session', 'send', literal]);
     // Happier never re-evaluates shell syntax: the sentinel must not exist.
     expect(() => readFileSync(sentinel)).toThrow();
   });
@@ -123,7 +123,8 @@ describe('generated shell completion hands Happier exact argv words', () => {
 
     execFileSync('zsh', ['-c', [
       `source ${JSON.stringify(scriptPath)}`,
-      `words=(happier session send ${quoteForPosixShell('sess 1')} ${quoteForPosixShell('slash\\🙂 中文')} -- ${quoteForPosixShell('--not-a-flag')})`,
+      `words=(happier session send ${quoteForPosixShell('sess 1')} ${quoteForPosixShell('slash\\🙂 中文')} -- ${quoteForPosixShell('--not-a-flag')} later)`,
+      'CURRENT=7',
       'compadd() { :; }',
       '_happier_completion',
     ].join('\n')], {
@@ -143,34 +144,42 @@ describe('generated shell completion hands Happier exact argv words', () => {
 
     execFileSync('fish', ['-c', [
       `source ${JSON.stringify(scriptPath)}`,
-      'commandline -r \'happier session send "sess 1" "slash\\\\🙂 中文" -- "--not-a-flag" \'',
-      '__happier_completion',
+      'complete -C \'happier session send "sess 1" "slash\\\\🙂 中文" -- "--not-a-flag" \'',
     ].join('\n')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, HAPPIER_ARGV_FILE: argvFile },
     });
 
     expect(recordedArgv()).toEqual([
-      'completion', 'candidates', '--', 'session', 'send', 'sess 1', 'slash\\🙂 中文', '--', '--not-a-flag',
+      'completion', 'candidates', '--', 'session', 'send', 'sess 1', 'slash\\🙂 中文', '--', '--not-a-flag', '',
     ]);
   });
 
-  it.skipIf(shellAvailable('pwsh') === false)('preserves a word containing spaces through the PowerShell integration', async () => {
+  it.skipIf(shellAvailable('pwsh') === false).each([
+    {
+      line: 'happier session send "sess 1" \'slash\\🙂 中文\' -- \'--not-a-flag\' ',
+      cursor: '$line.Length',
+      words: ['session', 'send', 'sess 1', 'slash\\🙂 中文', '--', '--not-a-flag', ''],
+    },
+    {
+      line: 'happier session send "sess 1" wat "later word"',
+      cursor: "$line.IndexOf('wat') + 3",
+      words: ['session', 'send', 'sess 1', 'wat'],
+    },
+  ])('passes decoded words and the active prefix through PowerShell ($line)', async ({ line, cursor, words }) => {
     const script = await readCompletionScript('powershell');
     const scriptPath = join(workspace, 'completion.ps1');
     writeFileSync(scriptPath, script, 'utf8');
 
     execFileSync('pwsh', ['-NoProfile', '-Command', [
       `. ${JSON.stringify(scriptPath)}`,
-      `$line = 'happier session send "sess 1" ''slash\\🙂 中文'' -- ''--not-a-flag'' '`,
-      'TabExpansion2 $line $line.Length | Out-Null',
+      `$line = '${line.replaceAll("'", "''")}'`,
+      `TabExpansion2 $line (${cursor}) | Out-Null`,
     ].join('\n')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, HAPPIER_ARGV_FILE: argvFile },
     });
 
-    expect(recordedArgv()).toEqual([
-      'completion', 'candidates', '--', 'session', 'send', 'sess 1', 'slash\\🙂 中文', '--', '--not-a-flag',
-    ]);
+    expect(recordedArgv()).toEqual(['completion', 'candidates', '--', ...words]);
   });
 });

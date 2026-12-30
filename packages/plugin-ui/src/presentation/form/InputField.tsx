@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -104,10 +104,21 @@ function sameTextList(left: unknown, right: unknown): boolean {
 export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): ReactElement {
   const { field, theme } = props;
   const presentation = resolveHappierActionFieldPresentation<Value>(field, props.value, props.selection);
-  // A list's value has no place for the separator just typed, so the text stays as typed while it still means that value.
-  const [typedList, setTypedList] = useState<string | null>(null);
-  const keepsTypedList = typedList !== null && presentation.kind === 'text' && field.widget === 'text_list'
-    && sameTextList(presentation.parseText(typedList), presentation.parseText(presentation.value));
+  const keepsTypedText = field.widget === 'text_list' || field.widget === 'json' || field.widget === 'number'
+    || (field.widget === 'integer' && field.unit !== undefined);
+  const [typedEdit, setTypedEdit] = useState<{ text: string; value: unknown } | null>(null);
+  // Preserve the person's spelling while the controlled value still describes that edit.
+  const activeEdit = typedEdit !== null && keepsTypedText && presentation.kind === 'text' && (
+    Object.is(typedEdit.value, props.value)
+    || (field.widget === 'text_list'
+      ? sameTextList(typedEdit.value, presentation.parseText(presentation.value))
+      : field.widget === 'json'
+        ? typeof typedEdit.value === 'object' && typedEdit.value !== null
+          && typeof props.value === 'object' && props.value !== null
+          && resolveHappierActionFieldPresentation(field, typedEdit.value).value === presentation.value
+        : typeof props.value === 'string' && Object.is(typedEdit.value, presentation.parseText(presentation.value)))
+  ) ? typedEdit : null;
+  if (typedEdit !== null && activeEdit === null) setTypedEdit(null);
   const title = field.prompt ?? field.title;
   const label = presentation.kind === 'text' && presentation.unitLabel ? `${title} (${presentation.unitLabel})` : title;
   const spokenLabel = props.accessibilityReading === undefined ? label : `${label}: ${props.accessibilityReading}`;
@@ -158,6 +169,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   const renderPicker = (render: (open: () => Promise<void>) => ReactNode) => props.renderPicker && picker.affordance
     ? props.renderPicker({ label: picker.affordance.label, disabled: disabled || !optionsSettled, open: picker.open, render })
     : render(picker.open);
+  const focusScopeRef = useRef<View | null>(null);
   let control: ReactNode;
   if (presentation.kind === 'structured') {
     const Field = presentation.widget === 'date_range' ? HappierDateRangeField : HappierDatabaseValuesField;
@@ -174,7 +186,8 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         disabled={disabled}
         theme={theme}
         testID={props.controlTestID}
-        onChange={props.onChange}
+        // A switch whose options leave out one side has no value for it: that side empties the field.
+        onChange={next => props.onChange(!field.options || field.options.some(option => option.value === next) ? next : undefined)}
       />
     );
   } else if (presentation.kind === 'select' && !allowsCustomValue && props.choiceFooterAction === undefined
@@ -258,7 +271,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         {...(props.valueLabel === undefined ? {} : { reading: props.valueLabel })}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
         triggerTestID={allowsCustomValue ? undefined : props.controlTestID}
-        {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest })}
+        {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest, focusScopeRef })}
         {...(props.renderChoiceControls === undefined ? {} : { renderControls: props.renderChoiceControls })}
         {...(props.choiceFooterAction === undefined ? {} : { footerAction: props.choiceFooterAction })}
         disabled={disabled || !allowsCustomValue && (!optionsSettled || noChoices)}
@@ -280,14 +293,16 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         placeholder={field.placeholder}
         required={field.required}
         disabled={disabled}
-        value={keepsTypedList ? typedList : presentation.value}
+        value={activeEdit?.text ?? presentation.value}
+        onBlur={keepsTypedText ? () => setTypedEdit(null) : undefined}
         secure={presentation.secure}
         keyboardType={presentation.keyboardType}
         multiline={presentation.multiline}
         theme={theme}
         onChangeText={(text) => {
-          if (field.widget === 'text_list') setTypedList(text);
-          props.onChange(presentation.parseText(text));
+          const value = presentation.parseText(text);
+          if (keepsTypedText) setTypedEdit({ text, value });
+          props.onChange(value);
         }}
       />
     );
@@ -303,7 +318,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   ));
   if (props.frame === 'none') {
     return (
-      <View testID={props.testID} style={[{ gap: theme.spacing.small }, props.style]}>
+      <View ref={focusScopeRef} testID={props.testID} style={[{ gap: theme.spacing.small }, props.style]}>
         {props.leading}
         {control}
         {optionsNotice}
@@ -316,6 +331,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   }
   return (
     <HappierField
+      viewRef={focusScopeRef}
       label={label}
       description={field.description}
       required={field.required}

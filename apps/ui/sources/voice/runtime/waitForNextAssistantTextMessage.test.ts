@@ -130,6 +130,10 @@ describe('waitForNextAssistantTextMessage', () => {
     ).then(value => { settled = true; return value; });
     try {
       const user = { id: 'user', kind: 'user-text', text: 'hello', seq: 17, localId: 'voice-input', createdAt: 1 } satisfies Message;
+      const withdrawn = {
+        id: 'withdrawn', kind: 'agent-text', text: '', seq: 18, localId: 'native-half', createdAt: 2,
+        meta: { runtimeEventKind: 'transcript-message-retracted' },
+      } satisfies Message;
       const project = (userSeq: number) => {
         const session = storage.getState().sessions.s1!;
         storage.setState({ sessions: { ...storage.getState().sessions, s1: { ...session,
@@ -140,7 +144,7 @@ describe('waitForNextAssistantTextMessage', () => {
         } } });
       };
       storage.setState({ sessionMessages: { s1: createSessionMessagesFixture({
-        messageIdsOldestFirst: [user.id], messagesById: { [user.id]: user },
+        messageIdsOldestFirst: [user.id, withdrawn.id], messagesById: { [user.id]: user, [withdrawn.id]: withdrawn },
       }) } });
       project(16);
       await Promise.resolve();

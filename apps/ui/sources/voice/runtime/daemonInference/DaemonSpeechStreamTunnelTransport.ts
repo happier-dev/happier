@@ -6,7 +6,6 @@ import type {
   DaemonVoiceInferenceSttStreamStartResponse,
 } from '@happier-dev/protocol';
 import type { PeerTcpTunnelFrame } from '@happier-dev/peer-transport/duplexFrames';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonVoiceInferenceSttStreamChunkResponseSchema as SttStreamChunkResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import {
   MACHINE_STREAM_KEY_BYTES_V1,
@@ -19,6 +18,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 import type { PeerTcpTunnelClientStream } from '@/sync/domains/machines/peer/mediation/tunnel';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
 import { DaemonSpeechRelayDisconnectedError } from './DaemonSpeechRelayDisconnectedError';
 import type { DaemonSpeechStreamRelayEncryptionFailure } from './daemonSpeechStreamDiagnostics';
 
@@ -182,9 +182,9 @@ export function createDaemonSpeechStreamTunnelTransport(
         return terminalDisconnect;
       }
       const aborted = new Error(`daemon_voice_inference_substream_aborted:${frame.reasonCode}`);
-      // The Home reports only that the computer's connection ended, so nobody knows what it still did.
+      // The Home itself says that the computer's connection ended.
       return frame.reasonCode === 'relay_socket_disconnected'
-        ? Object.assign(aborted, { code: RPC_ERROR_CODES.OUTCOME_UNKNOWN }) : aborted;
+        ? new VoiceMachineFailure('provider_error', 'machine_offline', aborted) : aborted;
     }
     if (frame.kind === 'close' && frame.halfClose !== true) {
       return new Error(`daemon_voice_inference_substream_closed:${frame.reasonCode}`);
@@ -243,8 +243,11 @@ export function createDaemonSpeechStreamTunnelTransport(
   };
 
   const retire = () => {
-    detachListeners();
+    for (const waiter of pendingWaiters.values()) {
+      waiter.resolve({ ok: false, errorCode: 'cancelled', error: 'daemon_voice_inference_stream_cancelled' });
+    }
     pendingWaiters.clear();
+    detachListeners();
     terminalDisconnect = undefined;
     terminalFailure = null;
     started?.key?.bytes.fill(0);
@@ -436,7 +439,7 @@ export function createDaemonSpeechStreamTunnelTransport(
         if (response.ok) options.onRelayAuthenticatedEvidence?.({ phase: 'data', ackSeq: response.ackSeq });
         return response;
       } catch (error) {
-        if (error instanceof DaemonSpeechRelayDisconnectedError) throw error;
+        if (terminalFailure && error === terminalFailure) throw error;
         return relayFailure(step, error);
       }
     },

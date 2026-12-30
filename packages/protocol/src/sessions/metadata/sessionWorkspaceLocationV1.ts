@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '../external/linkedSessionMetadata.js';
 
 export const SESSION_WORKSPACE_LOCATION_METADATA_KEY = 'sessionWorkspaceLocationV1' as const;
 
@@ -41,6 +42,19 @@ export function readSessionWorkspaceLocationFromMetadata(params: Readonly<{
   if (value == null) return null;
   const parsed = SessionWorkspaceLocationV1Schema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+/** The explicit Machine carried by a Session's Files metadata. */
+export function readSessionFilesMachineId(
+  metadata: unknown,
+  readLinkedMachineId = (value: unknown) => readNonAuthoritativeLinkedExternalSessionV1FromMetadata(value)?.machineId,
+): string | null {
+  if (!metadata || typeof metadata !== 'object') return null;
+  const direct = (metadata as { machineId?: unknown }).machineId;
+  return (typeof direct === 'string' ? direct.trim() : '')
+    || readSessionWorkspaceLocationFromMetadata({ metadata })?.machineId
+    || readLinkedMachineId(metadata)?.trim()
+    || null;
 }
 
 /**

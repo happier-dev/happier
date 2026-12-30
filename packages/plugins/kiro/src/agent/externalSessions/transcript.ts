@@ -5,6 +5,7 @@ import {
   createExternalSessionUnsupportedTranscriptItem,
   readJsonlFileForwardLines,
   scanJsonlTranscriptWindow,
+  type JsonlForwardLine,
   type JsonlSourceDiagnostic,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
@@ -138,6 +139,12 @@ function decodeKiroRecordLine(
   return { rows, partial, missingToolUse };
 }
 
+function isPendingTail(line: JsonlForwardLine, fileSize: number): boolean {
+  // The forward scanner exposes an unterminated record at EOF. Match the
+  // backward scanner's complete-prefix rule and leave those bytes unconsumed.
+  return line.endOffsetBytes === fileSize && line.value === null && line.rawLine !== 'null';
+}
+
 /** The v1 chat-store projection is deliberately independent of the ACP runtime.
  * Tool arguments and private reasoning never become searchable text. */
 export async function readKiroTranscript(
@@ -157,13 +164,14 @@ export async function readKiroTranscript(
   }
   // Native metadata can precede the first turn. Search remains partial until
   // the body file exists; transcript admission must not claim complete history.
-  if (!confined) return { metadata, rows: [] as KiroVisibleRow[], partial: true, missing: true as const, snapshot: null, diagnostics: undefined };
+  if (!confined) return { metadata, rows: [] as KiroVisibleRow[], partial: true, missing: true as const, snapshot: null, tailOffsetBytes: 0, diagnostics: undefined };
   const filePath = confined.physical;
   const snapshot = kiroFileSnapshot(filePath, confined.info);
   const tools = new Map<string, string>();
   const rows: KiroVisibleRow[] = [];
   let partial = false;
   const fallbackTime = parseTimestampMs(metadata.record.created_at) ?? 0;
+  let tailOffsetBytes = snapshot.size;
   const scan = await readJsonlFileForwardLines({
     filePath, offsetBytes: 0,
     maxBytes: Math.max(1, snapshot.size), maxItems: Math.max(1, snapshot.size),
@@ -172,6 +180,10 @@ export async function readKiroTranscript(
     onDiagnostic() { partial = true; },
     onLine(line) {
       signal.throwIfAborted();
+      if (isPendingTail(line, snapshot.size)) {
+        tailOffsetBytes = line.startOffsetBytes;
+        return;
+      }
       const decoded = decodeKiroRecordLine(id, line.value, line.startOffsetBytes, line.endOffsetBytes, fallbackTime, tools, false);
       if (decoded.partial) partial = true;
       for (const row of decoded.rows) rows.push(row);
@@ -179,7 +191,7 @@ export async function readKiroTranscript(
   });
   signal.throwIfAborted();
   if (!scan.reachedEnd || scan.truncated || scan.diagnostics?.length) partial = true;
-  return { metadata, rows, partial, missing: false as const, snapshot, diagnostics: scan.diagnostics };
+  return { metadata, rows, partial, missing: false as const, snapshot, tailOffsetBytes, diagnostics: scan.diagnostics };
 }
 
 /** Bounded backward window scan for pageTranscript(direction='older').
@@ -198,6 +210,7 @@ export async function readKiroBackwardWindow(params: Readonly<{
   rows: KiroVisibleRow[];
   partial: boolean;
   reachedStart: boolean;
+  tailOffsetBytes: number;
   diagnostics?: readonly JsonlSourceDiagnostic[];
 }> | null> {
   const { filePath, id, fallbackTime, maxItems, maxSerializedBytes, signal } = params;
@@ -260,10 +273,14 @@ export async function readKiroBackwardWindow(params: Readonly<{
     for (const row of slice) rows.push(row);
   }
 
+  // A window of hidden rows cannot supply a cursor to reach older visible rows.
+  if (!reachedStart && rows.length === 0) return null;
+
   return {
     rows,
     partial: partial || diagnostics.length > 0,
     reachedStart,
+    tailOffsetBytes: scan.tailOffsetBytes ?? params.endOffsetBytes,
     ...(diagnostics.length ? { diagnostics } : {}),
   };
 }
@@ -297,7 +314,7 @@ export async function readKiroForwardWindow(params: Readonly<{
     maxSerializedBytes: maxSerializedBytes * 2, requireCompleteDiagnostics: params.requireCompleteDiagnostics, signal,
     needsMore: () => !missingToolUse && (rows.length < maxItems + 1 || params.requireCompleteDiagnostics === true),
     onLine(line) {
-      if (missingToolUse) return;
+      if (missingToolUse || isPendingTail(line, fileSize)) return;
       signal.throwIfAborted();
       const decoded = decodeKiroRecordLine(
         id, line.value, line.startOffsetBytes, line.endOffsetBytes, fallbackTime, tools, params.startOffsetBytes > 0,

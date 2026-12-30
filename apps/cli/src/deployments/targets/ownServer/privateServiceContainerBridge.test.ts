@@ -1,6 +1,7 @@
-import { stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { connect, createServer, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it as test } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
@@ -74,6 +75,35 @@ it('closes an active socket and removes the relay when owner custody is cancelle
     await closed;
     await bridge.close();
     expect(fixture.hasRelay(bridge.host)).toBe(false);
+});
+
+it('retains the installed HTTP origin through repeated host shutdown and removes it on explicit teardown', async () => {
+    const host = new AbortController();
+    const input = { docker: fixture.docker, engine, networkId, route };
+    let retained = false;
+    const initial = await acquirePrivateServiceContainerBridge({ ...input, signal: host.signal,
+        forward: await destination(), preserveHttpOrigin: true, isRetained: () => retained });
+    const directory = fixture.directory(initial.host);
+    cleanup.push(() => rm(directory, { recursive: true, force: true }), initial.close);
+    retained = true;
+    host.abort();
+    await initial.close();
+    expect(fixture.hasRelay(initial.host)).toBe(true);
+    await expect(stat(join(directory, 'forward.sock'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const restarting = new AbortController();
+    const recovered = await acquirePrivateServiceContainerBridge({ ...input, signal: restarting.signal, restoreHttpOrigin: true });
+    cleanup.push(recovered.close);
+    expect((await stat(fixture.socketPath(initial.host))).isSocket()).toBe(true);
+    restarting.abort();
+    await recovered.close();
+    expect(fixture.hasRelay(initial.host)).toBe(true);
+
+    const current = await acquirePrivateServiceContainerBridge({ ...input, restoreHttpOrigin: true });
+    cleanup.push(current.close);
+    await current.close();
+    expect(fixture.hasRelay(initial.host)).toBe(false);
+    await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('drains the complete response before closing a client that applies backpressure', async () => {

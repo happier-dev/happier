@@ -3,6 +3,7 @@ import nacl from 'tweetnacl';
 import { prepareExternalActionResponseV2, openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { AccountSignInForOtherComputerInputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -16,6 +17,11 @@ import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/cre
 import type { SessionForkPoint } from '@happier-dev/protocol/sessions/forkPoint';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -23,7 +29,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -39,6 +45,7 @@ import { executeSessionHandoffAction } from '@/sync/domains/sessionHandoff/execu
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { t } from '@/text';
 
 const steps: string[] = [];
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown;
@@ -55,6 +62,7 @@ const originalState = storage.getState();
 const HOME = 'srv_move';
 const SESSION = 'moved-session';
 const BENS = 'machine-ben';
+const GRACES = 'machine-grace';
 const INSTALLATION = 'installation-ben';
 const bytes = (value: number) => new Uint8Array(32).fill(value);
 
@@ -97,9 +105,9 @@ describe("an encrypted Session moves to another person's computer", () => {
     vi.restoreAllMocks();
   });
 
-  async function world(options: Readonly<{ onBens?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
-    sessionMode?: 'plain' | 'e2ee'; guestCanOnlyUse?: boolean;
-    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }> }> = {}) {
+  async function world(options: Readonly<{ onBens?: boolean; fromGraces?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
+    sessionMode?: 'plain' | 'e2ee'; alreadyPlaced?: boolean; answerDuringStop?: boolean; guestCanOnlyUse?: boolean; restricted?: boolean; presetSource?: 'named' | 'crew';
+    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }>; conflictingTranscriptLinks?: boolean }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
       steps.push('question');
@@ -115,10 +123,46 @@ describe("an encrypted Session moves to another person's computer", () => {
     homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
     homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
 
-    const runsOn = options.onBens ? BENS : 'machine-own';
-    const openedMetadata = { path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
+    const runsOn = options.fromGraces ? GRACES : options.onBens ? BENS : 'machine-own';
+    const presetId = 'repository-environment';
+    if (options.presetSource) {
+      const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Repository environment',
+          createdAt: 1, updatedAt: 1, extraEnvironmentVariables: [{ name: 'BUILD_CHANNEL', value: 'preview' }] } } });
+      const codec = { mode: 'e2ee' as const, material: { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
+      const content = sealProfileRecordContentV1({ ...codec, record });
+      const transfer = sealProfileTransferContentV1({ ...codec,
+        record: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } });
+      homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
+        row: { status: 'present', revision: 1, content }, transferControl: { status: 'present', revision: 1, content: transfer },
+      } });
+    }
+    const admittedPreset = options.presetSource === 'crew' ? {
+      sessionCreationCorrespondenceV1: SessionCreationCorrespondenceV1Schema.parse({ v: 1,
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'test:crew', creationKey: SESSION }),
+        recipe: { execution: { machineId: runsOn, directory: { kind: 'path', path: '/home/ada/app' } },
+          organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          modelSelection: null, profileId: null, admittedPresetSecretBindingsV1: { presetId, requirements: [], bindings: {} },
+          requestedPermissionMode: 'default', agentModeId: null, configuration: null, connectedServices: null,
+          capabilitySelection: null, transcriptStorage: 'persisted', terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
+      }),
+    } : options.presetSource === 'named' ? { profileId: presetId } : {};
+    const openedMetadata = { ...admittedPreset, path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
       flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
-    const [metadata] = await new AES256Encryption(dataKey).encrypt([openedMetadata]);
+    const linkedTranscript = {
+      v: 1, agentId: 'codex', machineId: runsOn, remoteSessionId: 'native-conversation',
+      source: { kind: 'codexHome', home: 'user' },
+    };
+    const storedMetadata = options.conflictingTranscriptLinks ? {
+      ...openedMetadata,
+      externalSessionV1: linkedTranscript,
+      directSessionV1: {
+        v: 1, providerId: 'codex', machineId: runsOn, remoteSessionId: 'different-conversation',
+        source: linkedTranscript.source,
+      },
+    } : openedMetadata;
+    const [metadata] = await new AES256Encryption(dataKey).encrypt([storedMetadata]);
     const plainSession = createPlainSessionCurrentProjectionRecordFixture({
       id: SESSION, active: true, metadata: openedMetadata,
     });
@@ -134,11 +178,12 @@ describe("an encrypted Session moves to another person's computer", () => {
       }),
     } : { ...plainRow, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0 as const, metadata: encodeBase64(metadata!, 'base64'),
       dataEncryptionKey: encodeBase64(await (await Encryption.create(secret)).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') };
+    let transcriptHead = 1;
     const sessions = createSessionMetadataHttpBoundary(() => ({}));
     sessions.replaceSession(SESSION, row);
 
     const ben = await bensInstallation();
-    const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: 'full' as const, installationId: INSTALLATION,
+    const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: options.restricted ? 'restricted' as const : 'full' as const, installationId: INSTALLATION,
       installationPublicKey: ben.installationRecipient.installationPublicKey,
       access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: options.guestCanOnlyUse ? 'use' as const : 'manage' as const, resourceMode: 'plain' as const,
         accessState: 'ready' as const, sessionStart: 'scoped' as const } };
@@ -150,24 +195,35 @@ describe("an encrypted Session moves to another person's computer", () => {
     const ownerMachine = { ...own, dataEncryptionKey: null, metadata: await adasMachine.encryptRaw(createMachineFixture().metadata),
       access: { ...own.access, resourceMode: 'e2ee' as const } };
     const ownTarget = 'machine-own-second';
-    const rows = [ownerMachine, { ...ownerMachine, id: ownTarget }, bensRow];
+    const graces = createPlainMachineRowFixture({ id: GRACES, accountId: 'grace' });
+    const gracesRow = { ...graces, installationId: 'installation-grace', accessClass: 'full' as const,
+      access: { ...graces.access, role: 'manage' as const, sessionStart: 'scoped' as const } };
+    const rows = [ownerMachine, { ...ownerMachine, id: ownTarget }, bensRow, ...(options.fromGraces ? [gracesRow] : [])];
     homes.answer(serverId, '/v1/machines', { body: rows });
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
       body: await createMachineReadBatchResponseFixture(body, id => rows.find(machine => machine.id === id) ?? null).json() }) });
     for (const machine of rows) homes.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine } });
-    homes.answer(serverId, `GET /v1/machines/${BENS}/access`, { body: { machineId: BENS, custodian: bensRow.access.custodian, access: bensRow.access,
+    homes.answer(serverId, `GET /v1/machines/${BENS}/access`, { body: { machineId: BENS, custodian: bensRow.access.custodian,
+      access: { ...bensRow.access, effectiveAccessClass: bensRow.accessClass },
       canManage: !options.guestCanOnlyUse, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
 
+    const signInRequests: { machineId: string; fromApp: boolean }[] = [];
     connection = await restoreServerAccountForTest({ serverUrl: 'https://move.test', accountId: 'ada', serverIdentityId: HOME, credentials,
       request: createSessionReadBatchFetchBoundary(async (url, init) => {
         const target = new URL(String(url));
         const opensSession = target.pathname.endsWith(`/sessions/${SESSION}`);
         if (opensSession && options.readRefused) return Response.json({ error: 'forbidden' }, { status: 403 });
-        return answerOtherComputerSignInForTests(target, init, 'ada')
-          ?? (opensSession ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
+        const signIn = answerOtherComputerSignInForTests(target, init, 'ada');
+        if (signIn) {
+          const { machineId } = AccountSignInForOtherComputerInputSchema.parse(JSON.parse(String(init?.body)));
+          signInRequests.push({ machineId, fromApp: new Headers(init?.headers).get('authorization') === `Bearer ${credentials.token}` });
+          return signIn;
+        }
+        return (opensSession ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
       }) });
     storage.getState().activateProfileScope({ serverId, accountId: 'ada' });
-    const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: ownTarget }), createMachineFixture({ id: BENS, access: bensRow.access })];
+    const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: ownTarget }), createMachineFixture({ id: BENS, access: bensRow.access, ...(options.restricted ? { accessClass: 'restricted' as const } : {}) }),
+      ...(options.fromGraces ? [createMachineFixture({ id: GRACES, access: gracesRow.access, accessClass: 'full' })] : [])];
     storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])), machineListByServerId: { [serverId]: machines } });
     installSessionActionFixture({ homes, storage, serverId, session: { id: SESSION, active: true, encryptionMode: options.sessionMode ?? 'e2ee', metadata: openedMetadata } });
 
@@ -183,12 +239,26 @@ describe("an encrypted Session moves to another person's computer", () => {
         steps.push('folder');
         return { ok: true, directory: '/home/ben/app', directoryKind: 'path', directoryCreationRequired: options.folderThere === false, checkout: null };
       }
+      if (request.method === `${ownTarget}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+        steps.push('folder');
+        const transport = { mode: 'e2ee' as const, cipher: adasMachine };
+        const { callId } = await socketRpcCodec.decodeRequestParams(transport, request.params, request.method);
+        return socketRpcCodec.encodeResponse(transport, {
+          ok: true, directory: '/home/ben/app', directoryKind: 'path', directoryCreationRequired: false, checkout: null,
+        }, callId);
+      }
       if (request.method === `machine-own:${RPC_METHODS.STOP_SESSION}`) {
         steps.push('stop');
         const transport = { mode: 'e2ee' as const, cipher: adasMachine };
         const { callId } = await socketRpcCodec.decodeRequestParams(transport, request.params, request.method);
-        sessions.replaceSession(SESSION, { ...row, active: false });
+        if (options.answerDuringStop) transcriptHead += 1;
+        sessions.replaceSession(SESSION, { ...row, active: false, seq: transcriptHead });
         return socketRpcCodec.encodeResponse(transport, { status: 'stopped' }, callId);
+      }
+      if (request.method === `${GRACES}:${RPC_METHODS.STOP_SESSION}`) {
+        steps.push('stop-grace');
+        sessions.replaceSession(SESSION, { ...row, active: false });
+        return { status: 'stopped' };
       }
       throw new Error(`Unexpected daemon request ${request.method}`);
     };
@@ -201,7 +271,7 @@ describe("an encrypted Session moves to another person's computer", () => {
       const box = openManagedControllerActionCodecV1({ authorization, machineId: BENS, installationId: INSTALLATION, serverIdentityId: HOME,
         includeInvocation: true, installationXWing: { recipient: ben.machineXWing, kem } });
       if (!box?.restrictedSessionBirth) throw new Error('Expected a Session in the box');
-      return { envelope, box, birth: box.restrictedSessionBirth, input: openExternalActionRequestV2({ envelope, binding: root(envelope.requestId), material: box.material,
+      return { envelope, box, atSeq: authorization.binding.movesSession?.atSeq, birth: box.restrictedSessionBirth, input: openExternalActionRequestV2({ envelope, binding: root(envelope.requestId), material: box.material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input };
     };
     const kem = await loadXWingDraft11();
@@ -210,9 +280,15 @@ describe("an encrypted Session moves to another person's computer", () => {
       const { envelope, movesSessionId, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       return { body: { v: 1, token: 'signed-move', binding: { ...root(envelope.requestId!), machineId: BENS, installationId: INSTALLATION, custodianAccountId: 'ben',
         accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true, restrictedSpawnBeforeActionSelection,
-        ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 1 } } : {}),
+        ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: options.alreadyPlaced ? BENS : runsOn,
+          fromInstallationId: options.alreadyPlaced ? INSTALLATION : options.fromGraces ? gracesRow.installationId : 'installation-own', atSeq: transcriptHead } } : {}),
         machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
         installationRecipient: ben.installationRecipient } };
+    } });
+    // The Home signs the native move to somebody else's computer before the source hears of it.
+    homes.answer(serverId, 'POST /v1/actions/session.handoff/execution-authorization', { select: () => {
+      steps.push('native');
+      return { status: 403, body: { error: 'forbidden' } };
     } });
     homes.answer(serverId, 'POST /v1/actions/session.spawn_new', { select: body => {
       steps.push('start');
@@ -230,7 +306,12 @@ describe("an encrypted Session moves to another person's computer", () => {
       .execute('session.fork', { sessionId: SESSION, serverId, forkPoint, strategy, requestId: 'fork-1' }, { surface: 'ui', authority: 'present_user', serverId });
     const openOwnerMetadata = (envelope: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, envelope });
     const context = { surface: 'ui', authority: 'present_user', serverId } as const;
-    return { dataKey, started, fork, openOwnerMetadata, executor, context,
+    return { dataKey, started, signInRequests, fork, openOwnerMetadata, executor, context,
+      readPublishedMetadata: async () => {
+        const response = sessions.handle(new URL(`https://test.invalid/v2/sessions/${SESSION}`));
+        if (!response?.ok) throw new Error('Expected to read the published Session');
+        return openOwnerMetadata((await response.json()).session.ownerMetadata);
+      },
       move: (targetMachineId = BENS) => executor.execute('session.handoff', { sessionId: SESSION, targetMachineId,
         ...(options.withoutFolder ? {} : { targetPath: '/home/ben/app' }) }, context) };
   }
@@ -239,11 +320,67 @@ describe("an encrypted Session moves to another person's computer", () => {
     const { started, dataKey, move } = await world({ withoutFolder });
     const result = await move();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
-    // The folder and the person's answer come while the Session still runs; the Home signs after its last message.
-    expect(steps).toEqual([...(withoutFolder ? [] : ['folder']), 'question', 'stop', 'sign', 'start']);
+    // Home confirms the source before the App stops it.
+    expect(steps).toEqual([...(withoutFolder ? [] : ['folder']), 'question', 'sign', 'stop', 'start']);
     expect(started[0]?.birth.sessionId).toBe(SESSION);
     expect(decodeBase64(started[0]!.birth.sessionDataKey)).toEqual(dataKey);
     expect(started[0]?.input).toMatchObject({ directory: withoutFolder ? { kind: 'managed' } : { kind: 'path', path: '/home/ben/app' } });
+  });
+
+  it('keeps a Session running on the shared computer when its transcript links disagree', async () => {
+    const { move, started } = await world({ conflictingTranscriptLinks: true, fromGraces: true });
+    const result = await move('machine-own-second');
+    expect.soft(result, JSON.stringify(result)).toMatchObject({
+      ok: false, errorCode: 'linked_session_reconciliation_required', effectAttempted: false,
+      details: { reason: 'identity_conflict' },
+    });
+    expect(presentWorkspaceSyncFailure(result, undefined, 'Generic fallback')).toMatchObject({
+      message: t('session.agentContinuation.handedOver.unavailableSource'),
+    });
+    expect(steps).toEqual([]);
+    expect(started).toHaveLength(0);
+  });
+
+  it('finishes publishing the destination after Home accepted the move and the App lost its response', async () => {
+    const { move, started, readPublishedMetadata } = await world({ alreadyPlaced: true, withoutFolder: true });
+    const result = await move();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+    expect(steps).toEqual(['question', 'sign']);
+    expect(started).toHaveLength(0);
+    expect(await readPublishedMetadata()).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId: BENS } } });
+  });
+
+  it('includes the source’s last answer in the recap cutoff when it answers during Stop', async () => {
+    const { move, started } = await world({ answerDuringStop: true, withoutFolder: true });
+    expect(await move()).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+    expect(started.map(start => start.atSeq)).toEqual([2]);
+  });
+
+  it('uses the App’s sign-in to move Ada’s Session from Grace’s computer to Ben’s', async () => {
+    const { move, started, signInRequests } = await world({ fromGraces: true, withoutFolder: true });
+    expect(await move()).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+    expect(steps).toContain('stop-grace');
+    expect(signInRequests).toEqual([{ machineId: BENS, fromApp: true }]);
+    expect(started[0]?.birth.sessionId).toBe(SESSION);
+    expect(started[0]?.birth.credentials?.token === createOtherComputerSignInTokenForTests('ada', BENS)).toBe(true);
+  });
+
+  it('starts on the other computer with the same environment whether the Session named it or received it from its Crew', async () => {
+    const readMovedEnvironment = async (presetSource: 'named' | 'crew') => {
+      const { started, move } = await world({ presetSource });
+      const result = await move();
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+      const profile = started[0]?.box.startValues?.launchProfile;
+      return profile && 'extraEnvironmentVariables' in profile ? profile.extraEnvironmentVariables : undefined;
+    };
+
+    const named = await readMovedEnvironment('named');
+    expect(named).toEqual([{ name: 'BUILD_CHANNEL', value: 'preview' }]);
+    await connection?.dispose();
+    connection = undefined;
+    await homes.reset();
+    storage.setState(originalState, true);
+    expect(await readMovedEnvironment('crew')).toEqual(named);
   });
 
   it('and keeps running where it is when the folder is missing there', async () => {
@@ -257,6 +394,12 @@ describe("an encrypted Session moves to another person's computer", () => {
     const result = await move();
     expect(result).toMatchObject({ ok: false, errorCode: 'account_encryption_mode_mismatch' });
     expect(steps).toEqual(['question']);
+  });
+
+  it.each([true, false])('never sends the Agent\u2019s own conversation of a plain Session to a Restricted computer (restricted: %s)', async restricted => {
+    const { move } = await world({ sessionMode: 'plain', withoutFolder: true, restricted });
+    await move();
+    expect(steps.includes('native')).toBe(!restricted);
   });
 
   it('moves a plain Session between the Account’s own computers when the Account is encrypted', async () => {

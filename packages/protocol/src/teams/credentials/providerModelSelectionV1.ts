@@ -7,7 +7,7 @@ import { TeamCredentialRouteV1Schema, SessionTeamCredentialNativeDeliveryV1Schem
 export const TeamCredentialProviderModelSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('team_credential_provider_model'),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
-  teamId: z.string().check(z.minLength(1)),
+  teamId: z.nullable(z.string().check(z.minLength(1))),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   agentTargetKey: ProviderAgentTargetKeySchema,
   modelId: ProviderModelIdSchema,

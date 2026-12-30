@@ -1,3 +1,7 @@
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
+import { readDeclaredHostedRetentionForProvider } from '@/app/workers/hostedMachineProvisionerTargets';
+import { resolveWorkflowRunPresetMachine } from './managedMachineProjection';
 import { randomBytes } from 'node:crypto';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { openHostedArmedWorkflowPresetCopyInTx } from '@/app/automations/automationArmingGrant';
@@ -6,11 +10,17 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
-import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1, type ManagedPresetAcquireInputWithoutRevisionV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { homeComputerContent, loadHomeCompute, reserveHomeComputerInTx, selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ManagedBrokerRentalRefusal, requireManagedBrokerRentalPress, submitManagedBrokerRental } from './managedBrokerRental';
+import { readManualBrokerRentalWorkflowInTx } from '@/app/automations/manualBrokerRentalWorkflow';
+import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
+import { homeComputerContent, loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -35,6 +45,7 @@ import {
     storeOpaquePresetLaunch,
     acquireManagedMachinePublicationAccountsInTx,
     readManagedProjectionFactsInTx,
+    resolveManagedDeclarationInTx,
 } from "./managedRows";
 import { requireMachinePoolPresetPlaceInTx } from '../pools/machinePoolPresetMembers';
 import { hasMachinePresetAcquireCapacityInTx, requireCapturedMachinePresetAccessInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
@@ -48,12 +59,13 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
+import { AUTOMATION_RUN_RELEASED_STATES } from '@/app/automations/automationTypes';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readManagedAcquireRunStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { bindManagedCreationScopeRetentionInTx } from './managedCreationBirth';
 import { workerLeaseActiveWhere } from '@/app/workers/workerLeaseContract';
-import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
+import { readServerGuestCliChannel, readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
 /** Admission evidence comes from the write owner, never an absent-row read. */
 export class ExternalActionAdmissionUnexpectedError extends Error {
@@ -68,12 +80,10 @@ type OpaquePresetContent = ManagedAdmissionPresetContentV1;
 type ManagedAcquireAdmissionResult = ManagedAdmissionOutputV1;
 
 type PresetAcquireInput = Extract<ManagedAdmissionInputV1['input'], { selection: { kind: 'preset' } }>;
-type HostedPresetAcquireInput = Omit<PresetAcquireInput, 'selection'> & {
-    selection: Omit<PresetAcquireInput['selection'], 'revision'> & { revision?: never };
-};
-type AcquireInput = ManagedAdmissionInputV1['input'] | HostedPresetAcquireInput;
+type AcquireInput = ManagedAdmissionInputV1['input'] | ManagedPresetAcquireInputWithoutRevisionV1;
+type AdmissionInputWithoutPresetRevision = Omit<ManagedAdmissionInputV1, 'input'> & { input: ManagedPresetAcquireInputWithoutRevisionV1 };
 
-function isPresetAcquire(input: AcquireInput): input is PresetAcquireInput | HostedPresetAcquireInput {
+function isPresetAcquire(input: AcquireInput): input is PresetAcquireInput | ManagedPresetAcquireInputWithoutRevisionV1 {
     return input.selection.kind === 'preset';
 }
 
@@ -97,12 +107,24 @@ type ReusableManagedRequesterScope = Readonly<{
     requesterAccountId: string;
 }>;
 
-function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope): Prisma.ManagedMachineWhereInput {
-    return {
+function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope & Readonly<{ pressedWorkflow?: Prisma.AutomationRunWhereInput }>): Prisma.ManagedMachineWhereInput {
+    const criteria: Prisma.ManagedMachineWhereInput = {
         homeId: input.homeId, custodianAccountId: input.custodianAccountId,
         presetId: input.presetId, presetConfigurationRevision: input.presetConfigurationRevision,
-        allocation: 'bound', creationState: 'active', archivedAt: null, desired: 'start',
+        creationState: 'active', archivedAt: null, desired: 'start',
         birthSessions: { none: { archivedAt: null } },
+    };
+    if (input.pressedWorkflow) return {
+        ...criteria, allocation: { in: ['unsubmitted', 'may-exist', 'bound'] },
+        birthRuns: { none: input.pressedWorkflow },
+        AND: [{ admittedInput: jsonPathEquals(['computeInput', 'reuse'], true) },
+            { admittedInput: jsonPathEquals(['enrollmentAccountId'], input.requesterAccountId) }],
+        OR: [{ enrolledMachineId: null }, { enrolledMachine: { accountId: input.requesterAccountId,
+            accessClass: 'restricted', active: true, revokedAt: null, replacedByMachineId: null, managedActivityKind: 'idle',
+            automationClaimedRuns: { none: input.pressedWorkflow } } }],
+    };
+    return {
+        ...criteria, allocation: 'bound',
         OR: [{ lastSessionStartedAt: { not: null } },
             { birthSessions: { some: { archivedAt: { not: null } } } },
             { admittedInput: jsonPathEquals(['resourceBoundSessionEnded'], true) }],
@@ -115,12 +137,15 @@ function reusableManagedRequesterWhere(input: ReusableManagedRequesterScope): Pr
 
 /** The shared-kept admission reuses the oldest requester-bound idle row on the exact installation. */
 export async function findReusableManagedRequesterTargetInTx(tx: Tx,
-    input: ReusableManagedRequesterScope & Readonly<{ controller: ManagedControllerV1 }>) {
-    return await tx.managedMachine.findFirst({
+    input: ReusableManagedRequesterScope & Readonly<{ controller: ManagedControllerV1; pressedWorkflow?: Prisma.AutomationRunWhereInput }>) {
+    const rows = await tx.managedMachine.findMany({
         where: { ...reusableManagedRequesterWhere(input),
             controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId },
+        select: { id: true, admittedInput: true },
         orderBy: { createdAt: 'asc' },
     });
+    const selected = rows.find(row => !readManagedAdmissionState(row.admittedInput).workflowRunId);
+    return selected ? await tx.managedMachine.findUnique({ where: { id: selected.id } }) : null;
 }
 
 /** Pool locality reads that same idle-row scope for its qualified controllers without allocating. */
@@ -132,11 +157,12 @@ export async function findReusableManagedRequesterTargetsInTx(tx: Tx,
     for (const ids of portableQueryChunks({ values: [...installationByMachine.keys()], bindingsPerValue: 1, fixedBindings: 24 })) {
         const rows = await tx.managedMachine.findMany({
             where: { ...reusableManagedRequesterWhere(input), controllerMachineId: { in: [...ids] } },
-            select: { id: true, controllerMachineId: true, controllerInstallationId: true },
+            select: { id: true, controllerMachineId: true, controllerInstallationId: true, admittedInput: true },
             orderBy: { createdAt: 'asc' },
         });
         for (const row of rows) {
-            if (row.controllerMachineId && row.controllerInstallationId === installationByMachine.get(row.controllerMachineId)
+            if (!readManagedAdmissionState(row.admittedInput).workflowRunId
+                && row.controllerMachineId && row.controllerInstallationId === installationByMachine.get(row.controllerMachineId)
                 && !result.has(row.controllerMachineId)) {
                 result.set(row.controllerMachineId, row.id);
             }
@@ -156,9 +182,11 @@ export function workflowRunSandboxClaimWhere(runId: string, requesterAccountId: 
         workflowAcceptedSnapshotEnvelope: { not: null } };
 }
 
-export async function admitManagedAcquire(params: Readonly<{
+type ManagedAcquireParams = Readonly<{
     custodianAccountId: string;
     requesterAccountId: string;
+    /** Exact Start from the verified App root. */
+    personStartDigest?: string;
     /** Verified Home binding; fresh delegated admission cannot inherit Session-source authority. */
     managedAcquireDelegation?: true;
     /** Exact scope consumed from a verified reviewed Session child, never request input. */
@@ -167,23 +195,112 @@ export async function admitManagedAcquire(params: Readonly<{
     machinePolicySandbox?: true;
     workflowRunControllerId?: string;
     authentication?: TeamOperationAuthenticationContext;
-    requestEnvelopeDigest: string;
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
     /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself, and waits for this computer. */
-    homeCreation?: Readonly<{ agentStart?: ManagedAcquireStartV1; required?: true }>;
+    homeCreation?: Readonly<{ agentStart?: ManagedAcquireStartV1; required?: true; keepReady?: true }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
-    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
-Promise<ManagedAcquireAdmissionResult> {
+    | Readonly<{ input: AdmissionInputWithoutPresetRevision; hostedPreset?: false; homeCreation: Readonly<{ required: true; keepReady: true }> }>
+    | Readonly<{ input: AdmissionInputWithoutPresetRevision; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string;
+        hostedWorkflowComputer?: NonNullable<ReturnType<typeof resolveWorkflowRunPresetMachine>>;
+        hostedPresetRevision?: number; fundingTransaction?: Tx }>);
+
+export type ResolvedManagedAcquirePreset = Extract<Awaited<ReturnType<typeof resolveMachinePresetForAcquireInTx>>, { kind: 'ready' }>;
+
+type ManagedBrokerRentalPressContext = Readonly<{
+    signal: AbortSignal;
+    resolveHomeConnectionDescriptor?(): Promise<HomeConnectionDescriptorV1 | undefined>;
+}>;
+
+export async function admitManagedAcquire(params: ManagedAcquireParams & Readonly<{
+    requestEnvelopeDigest: string; brokerRentalPress?: ManagedBrokerRentalPressContext;
+}>) {
+    return await admitManagedAcquireWithScope(params);
+}
+
+function requireControllerPresetFunding(content: OpaquePresetContent['content']): void {
+    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(content).data;
+    if (stored?.t === 'plain' && stored.v.funding?.kind === 'home') {
+        throw new ManagedMachineError('acquisition_disabled');
+    }
+}
+
+function requirePresetAcquirePolicy(retention: ReturnType<typeof resolveManagedAcquireReviewV1>['retention'],
+    wakeOnAcceptedMessage: boolean | undefined, delegated: boolean) {
+    if (retention === undefined || wakeOnAcceptedMessage === undefined) {
+        throw new ManagedMachineError(delegated ? 'permission_denied' : 'invalid_request');
+    }
+    return { retention, wakeOnAcceptedMessage };
+}
+
+/** A saved trigger has the Preset's policy and no controller-authored fallback before allocation. */
+export async function assertScheduledManagedPresetSetupInTx(tx: Tx, input: Readonly<{
+    selected: ResolvedManagedAcquirePreset; accountId: string;
+}>): Promise<void> {
+    const { selected, accountId } = input;
+    requireControllerPresetFunding(selected.presetContent.content);
+    requirePresetAcquirePolicy(selected.preset.retention, selected.preset.wakeOnAcceptedMessage, selected.delegated);
+    await requireScheduledManagedPresetEnrollmentInTx(tx, {
+        custodianAccountId: selected.custodianAccountId, enrollmentAccountId: accountId,
+    });
+}
+
+/** The saved occurrence needs the ordinary guest to sign in unattended with Full access. */
+async function requireScheduledManagedPresetEnrollmentInTx(tx: Tx, input: Readonly<{
+    custodianAccountId: string; enrollmentAccountId: string;
+}>): Promise<void> {
+    const access = await readManagedEnrollmentAccessInTx(tx, { kind: 'controllerPreset', ...input });
+    if (access.accessClass !== 'full' || access.unattendedSignIn !== 'full') {
+        throw new ManagedMachineError('full_access_required');
+    }
+}
+
+/** A saved occurrence uses its admitted Preset and the same allocation as a press. */
+export async function admitScheduledManagedPresetInTx(tx: Tx, input: Readonly<{ accountId: string; runId: string;
+    selected: ResolvedManagedAcquirePreset; poolId?: string }>): Promise<string> {
+    const { selected, poolId } = input;
+    const { homeId, id, revision, controller } = selected.preset;
+    if (!controller) throw new ManagedMachineError('controller_unavailable');
+    const result = await admitManagedAcquireWithScope({
+        requesterAccountId: input.accountId,
+        custodianAccountId: selected.custodianAccountId,
+        managedAcquireDelegation: true,
+        input: { requestId: input.runId, continuationPresent: false,
+            input: { selection: { kind: 'preset', homeId, id, revision, ...(poolId ? { poolId } : {}) },
+                controller } },
+    }, { tx, selected });
+    return result.machine.id;
+}
+
+async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Readonly<{
+    requestEnvelopeDigest?: string; brokerRentalPress?: ManagedBrokerRentalPressContext;
+}>,
+    scheduled?: Readonly<{ tx: Tx; selected: ResolvedManagedAcquirePreset }>): Promise<ManagedAcquireAdmissionResult> {
     let transactionStarted = false;
     try {
         const request = params.input;
+        const brokerRental = isPresetAcquire(request.input) ? request.input.brokerRental : undefined;
+        if (brokerRental && (!params.brokerRentalPress || scheduled || params.hostedPreset)) {
+            throw new ManagedMachineError('acquisition_disabled');
+        }
+        const keepReady = params.homeCreation?.keepReady;
+        if ('keepReady' in request.input && request.input.keepReady
+            && (!keepReady || request.continuationPresent || request.reuseIdle || request.acquisitionMode || 'reuse' in request.input)) {
+            throw new ManagedMachineError('invalid_request');
+        }
         const review = params.hostedPreset ? { homeId: params.input.input.selection.homeId, controller: undefined,
             retention: undefined, wakeOnAcceptedMessage: undefined } : resolveManagedAcquireReviewV1(params.input.input);
         const admittedSessionPreset = params.sessionPresetAcquisition !== undefined
             && sameManagedInput(params.sessionPresetAcquisition.selection, request.input.selection)
             && sameManagedInput(readSessionPresetControllerV1(params.sessionPresetAcquisition), review.controller);
         const crossAccount = params.custodianAccountId !== params.requesterAccountId;
+        const ownControllerStart = !crossAccount && review.controller ? params.personStartDigest : undefined;
+        if (ownControllerStart && ownControllerStart !== computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, {
+            input: request.input, continuationPresent: request.continuationPresent,
+        })) {
+            throw new ManagedMachineError('request_conflict');
+        }
+        if (brokerRental && (crossAccount || review.controller)) throw new ManagedMachineError('permission_denied');
         const attaching = request.input.selection.kind === 'one-off' && request.input.selection.attachWorkspace === true;
         const prepared = request.preparedAttachment;
         if (attaching ? !prepared || !review.controller || request.continuationPresent
@@ -199,7 +316,7 @@ Promise<ManagedAcquireAdmissionResult> {
         // retry comparison; an E2EE transport remains ciphertext at Home.
         const admittedInputIdentity = (presetRevision: number | null = null) => ({
             computeInput: projectNativeJsonValueForTransport(projectManagedAcquisitionComputeInput(withSelectedPresetRevision(request.input, presetRevision))),
-            continuation: request.continuationPresent ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
+            continuation: request.continuationPresent && params.requestEnvelopeDigest ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
                 ...(params.workflowRoot ? { workflowRoot: projectNativeJsonValueForTransport(params.workflowRoot) } : {}) } : null,
             ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
             ...(request.reuseIdle ? { reuseIdle: true as const } : {}) });
@@ -235,7 +352,7 @@ Promise<ManagedAcquireAdmissionResult> {
                 || ((retainedDigest || hostedEscrowArmingGrantId || privateAllocationId) && retainedDigest !== params.requestEnvelopeDigest)) {
                 throw new ManagedMachineError("request_conflict");
             }
-            await openHostedEscrowCopy(tx);
+            if (!retainedAdmission.workflowRunId) await openHostedEscrowCopy(tx);
             if (isStoredOpaquePresetMachine(existing)) {
                 const presetContent = readManagedOpaquePresetContent(existing);
                 const machine = projectManagedMachineOpaque(existing);
@@ -249,21 +366,29 @@ Promise<ManagedAcquireAdmissionResult> {
         // Home may already have retained custody before dispatching to the controller.
         // Re-admission is a read, so unrelated publication must not prevent the
         // controller from accepting an operation for that durable allocation.
-        const retained = await db.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } }, select: { id: true } });
+        const fundingTransaction = params.hostedPreset ? params.fundingTransaction : undefined;
+        const retained = scheduled || fundingTransaction ? undefined : await db.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } }, select: { id: true, ...(brokerRental ? { admittedInput: true } : {}) } });
         const replay = () => inReadSnapshot(async tx => {
             await requireManagedHomeInTx(tx, review.homeId);
             const existing = await existingAdmission(tx);
             if (!existing) throw new ManagedMachineError("managed_not_found");
             return existing;
         }, { transactionClass: 'managed-machine-acquire-replay' });
-        if (retained) return replay();
+        if (retained) {
+            if (!brokerRental || readManagedAdmissionState(retained.admittedInput).brokerRentalAnswer) return replay();
+            await replay();
+        } else if (brokerRental && isPresetAcquire(request.input)) {
+            await requireManagedBrokerRentalPress({ job: brokerRental, homeId: review.homeId, accountId: params.requesterAccountId,
+                requestId: request.requestId, funding: request.input.homeFunding,
+                resolveHomeConnectionDescriptor: params.brokerRentalPress?.resolveHomeConnectionDescriptor });
+        }
         // Serialize capacity and cursor publication without excluding ordinary
         // KEY SHARE content admission (including provider-usage record work).
         // Account authority changes still take the conflicting exclusive intent.
-        const homeCompute = params.hostedPreset || params.homeCreation ? await loadHomeCompute() : undefined;
+        const homeCompute = !brokerRental && !privateAllocationId && (params.hostedPreset || params.homeCreation) ? await loadHomeCompute(undefined, true) : undefined;
         // The preset's funding is resolved inside admission. Share reservation isolation whenever this transaction can place a Home hold.
-        const reservesHomeCompute = !privateAllocationId && (homeCompute?.providers.length ?? 0) > 0;
-        const execute = () => inTx(async (tx) => {
+        const reservesHomeCompute = homeCompute !== undefined;
+        const execute = async (tx: Tx, brokerRentalManagedId?: string): Promise<ManagedAcquireAdmissionResult> => {
             const declarationInput = isPresetAcquire(request.input) ? undefined
                 : { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller,
                     provider: request.input.selection.launch.provider };
@@ -271,19 +396,26 @@ Promise<ManagedAcquireAdmissionResult> {
             const attachmentDeclaration = attaching && declarationInput ? projection?.declarationFor(declarationInput) : undefined;
             await acquireManagedMachinePublicationAccountsInTx(tx, { controllerMachineId: review.controller?.machineId },
                 { intent: 'serializing', additionalAccountIds: [params.requesterAccountId, params.custodianAccountId] });
-            await requireManagedControllerInTx(tx, { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller });
+            if (!scheduled) await requireManagedControllerInTx(tx, { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller });
             const existing = await existingAdmission(tx);
-            if (existing) return existing;
-            // This enrolling admission captures Home's producer, never a
-            // requester descriptor. Retained admissions return above unchanged.
-            const guestCli = attaching || request.acquisitionMode === 'resource-bound' ? undefined : readServerGuestCliIdentity();
+            if (existing) {
+                if (brokerRentalManagedId) {
+                    if (existing.machine.id !== brokerRentalManagedId) throw new ManagedMachineError('request_conflict');
+                    if (existing.machine.creationState !== 'active') throw new ManagedMachineError('enrollment_retired');
+                }
+                return existing;
+            }
+            // Capture the Home's guest release for enrollment and for deferred alpha installs.
+            const guestCli = !attaching && (request.acquisitionMode !== 'resource-bound' || readServerGuestCliChannel() === 'alpha')
+                ? readServerGuestCliIdentity()
+                : undefined;
             if (isPresetAcquire(request.input)) {
                 const escrowCopy = await openHostedEscrowCopy(tx);
-                const reuse = !params.hostedPreset && params.input.input.selection.kind === 'preset' && 'reuse' in params.input.input;
+                const requestedReuse = !params.hostedPreset && params.input.input.selection.kind === 'preset' && 'reuse' in params.input.input;
                 const snapshot = admittedSessionPreset ? params.sessionPresetAcquisition?.admission : undefined;
                 if (snapshot) await requireCapturedMachinePresetAccessInTx(tx, { accountId: params.requesterAccountId,
                     custodianAccountId: params.custodianAccountId, preset: snapshot.preset, delegated: snapshot.delegated });
-                const selected = snapshot ? { kind: 'ready' as const,
+                const selected = scheduled?.selected ?? (snapshot ? { kind: 'ready' as const,
                     preset: ManagedMachinePresetV1Schema.parse({ ...snapshot.preset, ...snapshot.presetContent }),
                     presetContent: snapshot.presetContent, custodianAccountId: params.custodianAccountId,
                     delegated: snapshot.delegated,
@@ -291,12 +423,26 @@ Promise<ManagedAcquireAdmissionResult> {
                     ...(custodianPolicyPreset || escrowCopy || privateAllocationId ? { accountId: params.custodianAccountId, accountOwned: true }
                         : { accountId: params.requesterAccountId, authentication: params.authentication }),
                     ...request.input.selection, boundController: review.controller,
+                    ...(params.hostedPreset && params.hostedPresetRevision !== undefined ? { revision: params.hostedPresetRevision } : {}),
                     ...(params.hostedPreset && !escrowCopy && !privateAllocationId ? { hosted: true } : {}),
-                    ...(request.reuseIdle || reuse ? { checkCapacity: false } : {}) });
+                    ...(request.reuseIdle || requestedReuse || keepReady ? { checkCapacity: false } : {}) }));
                 if (selected.kind === "conflict") throw new ManagedMachineError("request_conflict");
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);
                 if (selected.delegated && params.managedAcquireDelegation !== true && !admittedSessionPreset) throw new ManagedMachineError('permission_denied');
-                if (snapshot && !request.reuseIdle && !await hasMachinePresetAcquireCapacityInTx(tx, {
+                const machinePoolId = request.input.selection.poolId;
+                const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
+                const handRunId = request.input.workflowRunId;
+                if (handRunId && (machinePoolId || keepReady || claim
+                    || (runStart ? runStart.workflowRun.runId !== handRunId : request.continuationPresent))) throw new ManagedMachineError('invalid_request');
+                const workflowComputer = params.hostedPreset ? params.hostedWorkflowComputer
+                    : resolveWorkflowRunPresetMachine(selected.preset, machinePoolId || keepReady || claim
+                        ? undefined : scheduled ? request.requestId : handRunId ?? runStart?.workflowRun.runId);
+                if (workflowComputer && handRunId && request.requestId !== deriveWorkflowReplacementId([
+                    'workflow.run.computer', handRunId, JSON.stringify(['preset', review.homeId, selected.preset.id]),
+                ])) throw new ManagedMachineError('request_conflict');
+                const reuse = requestedReuse && !workflowComputer;
+                if (((scheduled || snapshot) && !request.reuseIdle && !keepReady
+                    || workflowComputer && (request.reuseIdle || requestedReuse)) && !await hasMachinePresetAcquireCapacityInTx(tx, {
                     homeId: review.homeId, id: selected.preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null,
                 })) throw new ManagedMachineError('preset_limit_reached');
                 const controller = selected.preset.controller ?? (request.acquisitionMode ? review.controller : undefined);
@@ -305,6 +451,15 @@ Promise<ManagedAcquireAdmissionResult> {
                 const preset = { id: selected.preset.id, revision: selected.preset.revision,
                     setupRevision: selected.preset.setupRevision ?? 0,
                     configurationRevision: selected.preset.configurationRevision ?? 0 } as const;
+                if (keepReady) {
+                    if (!machinePoolId) throw new ManagedMachineError('invalid_request');
+                    await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
+                        poolId: machinePoolId, presetId: preset.id, keepReady });
+                    if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId,
+                        id: preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null })) {
+                        throw new ManagedMachineError('preset_limit_reached');
+                    }
+                }
                 let presetContent = ManagedAdmissionPresetContentV1Schema.parse(selected.presetContent);
                 if (privateAllocationId && selected.preset.contentEncryptionMode !== 'e2ee') {
                     throw new ManagedMachineError('automation_rearm_required');
@@ -313,6 +468,10 @@ Promise<ManagedAcquireAdmissionResult> {
                     if (selected.preset.contentEncryptionMode !== 'e2ee' || escrowCopy.revision !== preset.revision
                         || escrowCopy.setupRevision !== preset.setupRevision) {
                         throw new ManagedMachineError('automation_rearm_required');
+                    }
+                    const identity = escrowCopy.content.enrollmentIdentity;
+                    if (identity?.kind === 'dedicatedDaemonUser' && identity.adminAccessAtCreation === 'ask') {
+                        throw new ManagedMachineError('admission_unavailable');
                     }
                     const census = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                         ownerAccountId: selected.custodianAccountId,
@@ -327,19 +486,48 @@ Promise<ManagedAcquireAdmissionResult> {
                         copyDataKey.fill(0);
                     }
                 }
-                const requester = params.hostedPreset || params.homeCreation ? await tx.account.findUnique({
+                const requester = params.hostedPreset || params.homeCreation || workflowComputer ? await tx.account.findUnique({
                     where: { id: params.requesterAccountId }, select: { status: true, encryptionMode: true } }) : null;
+                if (brokerRental?.input.workflow && !await readManualBrokerRentalWorkflowInTx(tx, {
+                    workflow: brokerRental.input.workflow, accountId: params.requesterAccountId, homeId: review.homeId,
+                    brokerId: brokerRental.press.request.brokerId, presetId: selected.preset.id,
+                })) throw new ManagedMachineError('request_conflict');
+                const homeFunding = request.input.homeFunding;
+                if (workflowComputer && requester?.encryptionMode === 'e2ee') {
+                    if (crossAccount) throw new ManagedMachineError(WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER);
+                    if (homeFunding || escrowCopy?.content.funding?.kind === 'home') throw new ManagedMachineError('acquisition_disabled');
+                }
+                const signedPlainRental = brokerRental !== undefined && brokerRental.input.renterEncryptionPublicKey === undefined
+                    && requester?.encryptionMode === 'plain' && presetContent.content.t === 'plain';
+                if (homeFunding && (!params.homeCreation || params.homeCreation.required || params.hostedPreset
+                    || params.homeCreation.agentStart || request.continuationPresent || request.acquisitionMode || request.reuseIdle
+                    || controller || selected.preset.controllerPoolId || reuse
+                    || selected.preset.owner.kind !== 'account' || selected.custodianAccountId !== params.requesterAccountId
+                    || (!signedPlainRental && (requester?.encryptionMode !== 'e2ee' || presetContent.content.t !== 'encrypted'))
+                    || request.input.presetContentOverride || request.input.retention !== undefined
+                    || request.input.wakeOnAcceptedMessage !== undefined || request.input.creationScopeRetention !== undefined)) {
+                    throw new ManagedMachineError('acquisition_disabled');
+                }
                 const plainContent = (params.hostedPreset || params.homeCreation) && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
-                const homeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
+                if (signedPlainRental && (!homeFunding || plainContent?.t !== 'plain'
+                    || !sameManagedInput(plainContent.v.funding, homeFunding))) throw new ManagedMachineError('request_conflict');
+                const plainHomeCreation = !brokerRental && !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
                     ? { pending: true as const, ...(params.homeCreation.agentStart
-                        ? { agentStart: projectNativeJsonValueForTransport(params.homeCreation.agentStart) } : {}) } : undefined;
+                        ? { agentStart: projectNativeJsonValueForTransport(workflowComputer && runStart
+                            ? { ...runStart, ownComputer: true } : params.homeCreation.agentStart) } : {}) } : undefined;
+                const homeCreation = homeFunding && !brokerRental ? { pending: true as const } : plainHomeCreation;
                 // A computer waits for this one, so one that nobody would make is refused instead of kept.
-                const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
                 if ((params.homeCreation?.required || runStart) && (!homeCreation || !isHomeManagedPreset(selected.preset))) throw new ManagedMachineError('controller_unavailable');
-                if (reuse) {
-                    // Only the Home's own computers are shared this way.
+                const restrictedTeamWorkflowPreset = reuse && !homeCreation && !homeFunding
+                    && !machinePoolId && !request.acquisitionMode && !request.continuationPresent && !scheduled
+                    && !selected.preset.controllerPoolId && selected.preset.owner.kind === 'team' && selected.delegated && controller
+                    && (await readManagedEnrollmentAccessInTx(tx, { kind: 'controllerPreset',
+                        custodianAccountId: selected.custodianAccountId, enrollmentAccountId: params.requesterAccountId,
+                    })).unattendedSignIn === 'restricted';
+                if (reuse && !restrictedTeamWorkflowPreset) {
+                    // The Home's own computers are shared by the hosted allocation owner.
                     if (!homeCreation) throw new ManagedMachineError('invalid_request');
                     const free = await findReusableHostedPresetMachineCandidateInTx(tx, { homeId: review.homeId,
                         requesterAccountId: params.requesterAccountId, presetId: preset.id, runId: request.requestId });
@@ -365,17 +553,12 @@ Promise<ManagedAcquireAdmissionResult> {
                     if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId, id: preset.id,
                         maximum: selected.preset.simultaneousLimit?.maximum ?? null })) throw new ManagedMachineError('preset_limit_reached');
                 }
-                const hostedContent = params.hostedPreset || homeCreation ? plainContent : undefined;
+                const hostedContent = params.hostedPreset || plainHomeCreation ? plainContent : undefined;
                 // Nobody else makes a computer the Home provides, and it can't finish one for an encrypted Account.
-                const unmadeContent = hostedContent ? undefined : ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content).data;
-                if (unmadeContent?.t === 'plain' && unmadeContent.v.funding?.kind === 'home') {
-                    throw new ManagedMachineError('acquisition_disabled');
-                }
+                if (!hostedContent && !brokerRental) requireControllerPresetFunding(presetContent.content);
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
-                const homeProvided = !privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined;
-                if (homeProvided && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
-                const homeProvider = homeProvided ? await selectHomeComputeProviderInTx(tx, homeCompute!, {
-                    size: homeProvided.size, now: new Date() }) : undefined;
+                const homeProvided = homeFunding ?? (!privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined);
+                if (homeProvided && !homeFunding && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', additionalContexts: ['cloud_machine'],
@@ -394,35 +577,70 @@ Promise<ManagedAcquireAdmissionResult> {
                     }
                     presetContent = { ...presetContent, content: named };
                 }
-                if (homeProvider) {
+                const homeStart = homeProvided && !brokerRental ? await requireHomeComputerStartInTx(tx, homeCompute!, {
+                    accountId: params.requesterAccountId, ...homeProvided, now: new Date(),
+                    encryptedStart: homeFunding !== undefined }) : undefined;
+                if (workflowComputer && workflowComputer.effect !== 'keep') {
+                    const content = ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content);
+                    const provider = homeStart?.provider.launch.provider ?? hostedPresetFacts?.launch?.provider
+                        ?? (content.t === 'plain' ? content.v.launch?.provider : undefined);
+                    // The keyholding host checks an opaque BYO preset before native submission.
+                    if (provider || content.t === 'plain') {
+                        const capabilities = controller && provider ? (await resolveManagedDeclarationInTx(tx, {
+                            homeId: review.homeId, custodianAccountId: selected.custodianAccountId, controller, provider,
+                        }))?.retention
+                            : await readDeclaredHostedRetentionForProvider(provider);
+                        if (!resolveMachineRetentionNativeIntentV1(workflowComputer.effect, capabilities?.supportedIntents ?? [])) {
+                            throw new ManagedMachineError('native_intent_unsupported');
+                        }
+                    }
+                }
+                if (homeStart && !homeFunding) {
                     const chosen = ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content);
                     if (chosen.t !== 'plain') throw new ManagedMachineError('account_mode_mismatch');
-                    presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeProvider.launch) };
+                    presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeStart.provider.launch) };
                 }
                 const presetContentOverride = escrowCopy ? { content: presetContent.content } : homeCreation ? undefined : requestedOverride;
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
                 const sharedKeptRetention = params.machinePolicySandbox && (request.reuseIdle || params.workflowRunControllerId)
                     && review.retention?.kind === 'until-delete' ? review.retention : undefined;
-                const configuredRetention = sharedKeptRetention ?? selected.preset.retention
+                // New Session can review a different policy for this computer. Scheduled starts
+                // use the preset, and an admitted delegate cannot replace its custodian's rule.
+                const reviewedSessionPolicy = request.continuationPresent && !params.workflowRoot && !params.workflowRunControllerId
+                    && !crossAccount && !selected.delegated && selected.preset.owner.kind === 'account'
+                    && selected.preset.owner.accountId === params.requesterAccountId ? review : undefined;
+                const configuredRetention = sharedKeptRetention ?? reviewedSessionPolicy?.retention ?? selected.preset.retention
                     ?? (selected.delegated ? request.presetPolicy?.retention : review.retention ?? request.presetPolicy?.retention);
                 // The hosted sweep consumes the retention admitted on the Machine.
                 // What a person chose for this computer comes before the Preset's own quiet stop.
-                const retention = params.hostedPreset || homeCreation
+                const projectedRetention = params.hostedPreset || homeCreation || brokerRental
                     ? resolveHomeMadeMachineRetentionV1(configuredRetention, params.hostedPreset || reuse || !configuredRetention ? selected.preset.stopWhenQuiet : undefined)
                     : configuredRetention;
-                const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
+                const projectedWake = reviewedSessionPolicy?.wakeOnAcceptedMessage ?? selected.preset.wakeOnAcceptedMessage
                     ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage)
-                    ?? ((params.hostedPreset || homeCreation) && retention !== undefined ? isMachineRetainedWakeEligibleV1(retention) : undefined);
-                if (retention === undefined || wakeOnAcceptedMessage === undefined) {
-                    throw new ManagedMachineError(selected.delegated ? 'permission_denied' : 'invalid_request');
-                }
+                    ?? ((params.hostedPreset || homeCreation || brokerRental) && projectedRetention !== undefined ? isMachineRetainedWakeEligibleV1(projectedRetention) : undefined);
+                const { retention, wakeOnAcceptedMessage } = requirePresetAcquirePolicy(projectedRetention, projectedWake, selected.delegated);
                 if (selected.delegated && ((review.retention !== undefined && !sameManagedInput(review.retention, retention))
                     || (review.wakeOnAcceptedMessage !== undefined && review.wakeOnAcceptedMessage !== wakeOnAcceptedMessage))) {
                     throw new ManagedMachineError('permission_denied');
                 }
                 if (request.presetPolicy && (!sameManagedInput(request.presetPolicy.retention, retention)
                     || request.presetPolicy.wakeOnAcceptedMessage !== wakeOnAcceptedMessage)) throw new ManagedMachineError('permission_denied');
-                if (request.reuseIdle) {
+                if (restrictedTeamWorkflowPreset) {
+                    const activeRun = { state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] } };
+                    const idle = await findReusableManagedRequesterTargetInTx(tx, {
+                        homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
+                        controller, presetId: preset.id, presetConfigurationRevision: preset.configurationRevision,
+                        requesterAccountId: params.requesterAccountId, pressedWorkflow: activeRun,
+                    });
+                    if (idle) return { machine: { ...projectManagedMachineOpaque(idle), creationRequestId: idle.admittedActionRequestId },
+                        presetContent: readManagedOpaquePresetContent(idle), replayed: true };
+                    if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId,
+                        id: preset.id, maximum: selected.preset.simultaneousLimit?.maximum ?? null })) {
+                        throw new ManagedMachineError('preset_limit_reached');
+                    }
+                }
+                if (request.reuseIdle && !workflowComputer) {
                     if (retention.kind !== 'until-delete' || request.input.creationScopeRetention) throw new ManagedMachineError('invalid_request');
                     // Selection is optimistic. Session birth locks this exact row and
                     // excludes an incumbent nonarchived Session before guest execution.
@@ -447,28 +665,38 @@ Promise<ManagedAcquireAdmissionResult> {
                         throw new ManagedMachineError('preset_limit_reached');
                     }
                 }
-                const machinePoolId = (request.input.selection as PresetAcquireInput['selection']).poolId;
-                if (machinePoolId) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
+                if (machinePoolId && !keepReady) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
                     poolId: machinePoolId, presetId: preset.id });
-                if (params.hostedPreset || homeCreation) {
+                if (params.hostedPreset || homeCreation || brokerRental) {
                     if (requester?.status !== 'active') throw new ManagedMachineError('permission_denied');
                     await acceptHostedTermsOptInInTx(tx, { accountId: params.requesterAccountId, context: 'cloud_machine', env: process.env });
                 }
-                const scopeChoice = request.input.creationScopeRetention;
-                const creationScopeRetention = scopeChoice ? { ...scopeChoice } : undefined;
+                if (scheduled) await requireScheduledManagedPresetEnrollmentInTx(tx, {
+                    custodianAccountId: selected.custodianAccountId, enrollmentAccountId: params.requesterAccountId,
+                });
+                const creationScopeRetention = workflowComputer
+                    ? workflowComputer.effect === 'keep' ? undefined : { effect: workflowComputer.effect, source: {
+                        kind: 'run' as const, source: { kind: 'workflow_run' as const, runId: workflowComputer.runId },
+                    } }
+                    : request.input.creationScopeRetention;
                 const admittedInput = { ...admittedInputIdentity(preset.revision),
+                    ...(ownControllerStart && !selected.delegated && selected.preset.owner.kind === 'account'
+                        && selected.preset.owner.accountId === params.requesterAccountId && !homeProvided && !homeCreation
+                        ? { controllerFullEnrollment: true as const } : {}),
                     ...(guestCli ? { guestCli } : {}),
                     enrollmentAccountId: params.requesterAccountId,
+                    ...(workflowComputer ? { workflowRunId: workflowComputer.runId } : {}),
                     ...(creationScopeRetention ? { creationScopeRetention } : {}),
-                    requestEnvelopeDigest: params.requestEnvelopeDigest,
+                    ...(params.requestEnvelopeDigest ? { requestEnvelopeDigest: params.requestEnvelopeDigest } : {}),
                     ...(presetContentOverride ? { presetContentOverride } : {}),
                     ...(homeCreation ? { homeCreation } : {}),
+                    ...(homeFunding ? { homeFunding } : {}),
                 };
                 // The key it is made with, which the Home compares with later.
                 const currentKey = hostedProviderSecretRef ? await tx.savedSecretResource.findUnique({
                     where: { id: hostedProviderSecretRef.resourceId }, select: { revision: true } }) : null;
                 let row = await tx.managedMachine.create({ data: {
-                    ...(privateAllocationId ? { id: privateAllocationId } : {}),
+                    ...((privateAllocationId || brokerRentalManagedId) ? { id: privateAllocationId ?? brokerRentalManagedId } : {}),
                     homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
                     controllerMachineId: controller?.machineId ?? null, controllerInstallationId: controller?.installationId ?? null,
                     admittedActionRequestId: request.requestId, admittedInput,
@@ -493,12 +721,18 @@ Promise<ManagedAcquireAdmissionResult> {
                     if (linked.count !== 1) throw new ManagedMachineError('permission_denied');
                     await bindManagedCreationScopeRetentionInTx(tx, row, { kind: 'run', source: { kind: 'workflow_run', runId: request.requestId } });
                 }
-                // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
-                if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart)
+                if (params.hostedPreset && workflowComputer) {
+                    const linked = await tx.automationRun.updateMany({
+                        where: { id: workflowComputer.runId, accountId: params.requesterAccountId, state: 'queued',
+                            managedCreationId: null, claimedByMachineId: null, assignments: { none: {} } },
+                        data: { managedCreationId: row.id },
+                    });
+                    if (linked.count !== 1) throw new ManagedMachineError('request_conflict');
+                }
+                // A pressed Home rental can belong to a Pool, but Restricted enrollment cannot take its later work.
+                if (!params.hostedPreset && (runStart || (reuse && !restrictedTeamWorkflowPreset || (machinePoolId && !homeFunding && !scheduled)) && !request.continuationPresent && !plainHomeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
-                if (homeProvider) await reserveHomeComputerInTx(tx, { accountId: params.requesterAccountId, managedMachineId: row.id,
-                    provider: homeProvider.id, size: homeProvided!.size, now: new Date(),
-                    ...(homeProvided!.teamId ? { teamId: homeProvided!.teamId } : {}) });
+                if (homeStart) await reserveHomeComputerInTx(tx, row.id, homeStart);
                 if (escrowCopy) {
                     const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
                     try {
@@ -610,13 +844,14 @@ Promise<ManagedAcquireAdmissionResult> {
                 homeId: canonical.homeId, custodianAccountId: canonical.custodianAccountId,
                 controllerMachineId: canonical.controller?.machineId ?? null, controllerInstallationId: canonical.controller?.installationId ?? null,
                 admittedActionRequestId: request.requestId, admittedInput: { ...admittedInputIdentity(),
+                    ...(ownControllerStart ? { controllerFullEnrollment: true as const } : {}),
                     ...(guestCli ? { guestCli } : {}),
                     ...(!canonical.reviewedFacts ? { acquireProvisioner: {
                         provisioner: declaration.provisioner, accountAcquire: declaration.accountAcquire,
                     } } : {}),
                     enrollmentAccountId: params.requesterAccountId,
                     ...(creationScopeRetention ? { creationScopeRetention } : {}),
-                    requestEnvelopeDigest: params.requestEnvelopeDigest,
+                    ...(params.requestEnvelopeDigest ? { requestEnvelopeDigest: params.requestEnvelopeDigest } : {}),
                     ...(canonical.workspaceAttachment ? { workspaceAttachment: canonical.workspaceAttachment } : {}),
                     },
                 launch: canonical.launch, retention: canonical.retention, wakeOnAcceptedMessage: canonical.wakeOnAcceptedMessage,
@@ -627,12 +862,28 @@ Promise<ManagedAcquireAdmissionResult> {
             await invalidateManagedMachineInTx(tx, row);
             const machine = projectManagedMachineFull(row);
             return { machine, replayed: false };
-        }, reservesHomeCompute ? sandboxReserveTx : { transactionClass: 'managed-machine-acquire' });
+        };
+        if (brokerRental && params.brokerRentalPress) {
+            transactionStarted = true;
+            await submitManagedBrokerRental({ job: brokerRental, homeId: review.homeId, accountId: params.requesterAccountId,
+                requestId: request.requestId, signal: params.brokerRentalPress.signal,
+                admitInTx: async (tx, managedId) => { await execute(tx, managedId); } });
+            const result = await replay();
+            return { ...result, replayed: Boolean(retained) };
+        }
+        const callerTransaction = scheduled?.tx ?? fundingTransaction;
+        if (callerTransaction) {
+            transactionStarted = true;
+            return await execute(callerTransaction);
+        }
         // Entering this owner can submit a write even if Prisma later rejects its
         // COMMIT acknowledgement. Its rollback attempt may also fail silently.
         transactionStarted = true;
-        try { return await execute(); }
+        try {
+            return await inTx(execute, reservesHomeCompute ? sandboxReserveTx : { transactionClass: 'managed-machine-acquire' });
+        }
         catch (error) {
+            reportRefusedComputeSpendingLimit(review.homeId, error);
             // A concurrent retry may win the database correlation. Readmit the
             // retained canonical input through the same read-only replay owner.
             if (!isPrismaUniqueConstraintError(error)) throw error;
@@ -643,7 +894,7 @@ Promise<ManagedAcquireAdmissionResult> {
     } catch (error) {
         // Preserve the transaction/domain error owners and their proven rollback
         // classifications. Only this pre-write path adds admission evidence.
-        if (transactionStarted || error instanceof ManagedMachineError) throw error;
+        if (transactionStarted || error instanceof ManagedMachineError || error instanceof ManagedBrokerRentalRefusal) throw error;
         throw new ExternalActionAdmissionUnexpectedError(error, false);
     }
 }

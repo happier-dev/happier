@@ -79,9 +79,14 @@ export function splitPushDataForEncryptionV1(data: Readonly<Record<string, unkno
   const clear: Record<string, unknown> = {};
   const sealed: Record<string, unknown> = {};
   const routeKeys = readPushTapRouteKeysV1(data.topic);
+  const hasRequestRoute = (data.kind === 'permission' || data.kind === 'user_action')
+    && typeof data.requestId === 'string' && data.requestId.length > 0
+    && typeof data.turnId === 'string' && data.turnId.length > 0;
   for (const [key, value] of Object.entries(data)) {
     if (value === undefined) continue;
-    (PUSH_CLEAR_KEYS_V1.has(key) || routeKeys?.has(key) ? clear : sealed)[key] = value;
+    (PUSH_CLEAR_KEYS_V1.has(key) || routeKeys?.has(key)
+      || (key === 'requestCreatedAt' && hasRequestRoute && typeof value === 'number' && Number.isFinite(value))
+      ? clear : sealed)[key] = value;
   }
   return { clear, sealed };
 }

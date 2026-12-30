@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { JSDOM } from 'jsdom';
 
 import { renderScreen } from '@/dev/testkit';
 
@@ -62,6 +63,33 @@ describe('PluginHostedArtifactDesktopViewHost', () => {
     afterEach(() => {
         invokeDesktopHost.mockReset();
         listenDesktopHostEvent.mockReset();
+    });
+
+    it.each([
+        ['refuses', () => Promise.resolve({ kind: 'unavailable', code: 'desktop_hosted_artifact_registration_unavailable' }), 'desktop_hosted_artifact_registration_unavailable'],
+        ['rejects', () => Promise.reject(new Error('Bridge command failed')), 'desktop_hosted_artifact_view_unavailable'],
+    ] as const)('reports a typed load failure when native open %s', async (_outcome, open, code) => {
+        listenDesktopHostEvent.mockResolvedValue(() => {});
+        invokeDesktopHost.mockImplementation(async (command: string) => {
+            if (command === 'desktop_hosted_artifact_open_view') return open();
+            return { kind: 'ok' };
+        });
+        const onNativeArtifactLoadError = vi.fn();
+        const onNativeArtifactUnavailable = vi.fn();
+        const { PluginHostedArtifactDesktopViewHost } = await import('./PluginHostedArtifactDesktopViewHost');
+        const screen = await renderScreen(<PluginHostedArtifactDesktopViewHost
+            title="Preview"
+            artifact={{ artifactHandleToken: 'hpat_test_token', initialPathAndQuery: '/' }}
+            onNativeArtifactLoadError={onNativeArtifactLoadError}
+            onNativeArtifactUnavailable={onNativeArtifactUnavailable}
+            testID="plugin-hosted-web-frame"
+        />);
+        try {
+            expect(onNativeArtifactLoadError).toHaveBeenCalledExactlyOnceWith({ nativeEvent: { code } });
+            expect(onNativeArtifactUnavailable).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('opens one token-bound child and relays only strict host and exact-frame bridge messages', async () => {
@@ -169,6 +197,91 @@ describe('PluginHostedArtifactDesktopViewHost', () => {
                 token: 'hpat_test_token',
             },
         });
+    });
+
+    it('moves a visible desktop child once per frame when its ancestor scrolls', async () => {
+        const { window } = new JSDOM('<div id="board"><div id="slot"></div></div><div id="other"></div>');
+        const board = window.document.getElementById('board')!;
+        const slot = window.document.getElementById('slot')!;
+        const other = window.document.getElementById('other')!;
+        let y = 60;
+        const readBounds = vi.spyOn(slot, 'getBoundingClientRect')
+            .mockImplementation(() => window.DOMRect.fromRect({ x: 10, y, width: 300, height: 200 }));
+        const frames = new Map<number, FrameRequestCallback>();
+        let frameId = 0;
+        listenDesktopHostEvent.mockResolvedValue(() => {});
+        invokeDesktopHost.mockImplementation(async (command: string) => (
+            command === 'desktop_hosted_artifact_open_view' ? { kind: 'opened' } : { kind: 'ok' }
+        ));
+        const { PluginHostedArtifactDesktopViewHost } = await import('./PluginHostedArtifactDesktopViewHost');
+        const screen = await renderScreen(<></>);
+        vi.stubGlobal('window', window);
+        vi.stubGlobal('document', window.document);
+        vi.stubGlobal('Node', window.Node);
+        vi.stubGlobal('addEventListener', window.addEventListener.bind(window));
+        vi.stubGlobal('removeEventListener', window.removeEventListener.bind(window));
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+            frames.set(++frameId, callback);
+            return frameId;
+        });
+        vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+        const flushFrame = () => {
+            const callbacks = Array.from(frames.values());
+            frames.clear();
+            for (const callback of callbacks) callback(0);
+        };
+        try {
+            // The test renderer supplies the browser's real layout node for the wrapping view.
+            const view = await renderScreen(<PluginHostedArtifactDesktopViewHost
+                title="Preview"
+                artifact={{ artifactHandleToken: 'hpat_test_token', initialPathAndQuery: '/' }}
+                nativeArtifactLoadState="ready"
+                testID="plugin-hosted-web-frame"
+            />, {
+                flushOptions: { frames: 0 },
+                createNodeMock: (node) => (node.props as Readonly<{ testID?: string }>).testID === 'plugin-hosted-web-frame'
+                    ? slot
+                    : {},
+            });
+            try {
+                await act(async () => flushFrame());
+                const moves = () => invokeDesktopHost.mock.calls.filter(([command]) =>
+                    command === 'desktop_hosted_artifact_set_bounds');
+                expect(moves()).toEqual([[
+                    'desktop_hosted_artifact_set_bounds',
+                    { request: expect.objectContaining({ bounds: { x: 10, y: 60, width: 300, height: 200 }, visible: true }) },
+                ]]);
+
+                y = 35;
+                await act(async () => {
+                    board.dispatchEvent(new window.Event('scroll'));
+                    board.dispatchEvent(new window.Event('scroll'));
+                    flushFrame();
+                });
+                expect(moves()).toHaveLength(2);
+                expect(moves()[1]?.[1]).toMatchObject({
+                    request: { bounds: { x: 10, y: 35, width: 300, height: 200 }, visible: true },
+                });
+                expect(readBounds).toHaveBeenCalledTimes(2);
+
+                await act(async () => {
+                    other.dispatchEvent(new window.Event('scroll'));
+                    flushFrame();
+                });
+                expect(readBounds).toHaveBeenCalledTimes(2);
+                await act(async () => {
+                    board.dispatchEvent(new window.Event('scroll'));
+                    flushFrame();
+                });
+                expect(moves()).toHaveLength(2);
+            } finally {
+                await view.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            window.close();
+            await screen.unmount();
+        }
     });
 
     it('keeps the native child mounted but hides it when presentation becomes ineligible', async () => {

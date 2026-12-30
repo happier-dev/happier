@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { getAgentStaticModels, type AgentId } from '@happier-dev/agents';
 import type { ActionIdFamilyV1} from '@happier-dev/protocol/actions/actionIds';
+import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 
@@ -204,7 +205,7 @@ export function useApiTokenGrantNames(readAutomations = false): ApiTokenGrantNam
         const automationNames = new Map(automations.map((automation) => [automation.id, automation.name] as const));
         return {
             familyName: (family) => t(actionIdFamilyTitleKey(family)),
-            actionName: (actionId) => readApiTokenGrantActionCatalog().byId.get(actionId)?.title ?? null,
+            actionName: (actionId) => actionId === DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 ? t('visitorVersions.appKey') : readApiTokenGrantActionCatalog().byId.get(actionId)?.title ?? null,
             modelName: (ref) => modelNames.get(apiTokenGrantModelKey(ref)) ?? null,
             automationName: (automationId) => automationNames.get(automationId) || null,
         };

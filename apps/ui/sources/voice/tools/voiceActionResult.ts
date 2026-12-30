@@ -52,41 +52,57 @@ function jsonOkFromUnknown(value: unknown): string {
   return jsonOk({ result: value });
 }
 
-function getNestedActionFailure(actionId: ActionId, value: unknown): { errorCode: string; errorMessage: string; details?: unknown } | null {
+export function readVoiceActionNestedFailure(actionId: ActionId, value: unknown): Extract<ActionExecuteResult, { ok: false }> | null {
+  const carrier = isRecord(value) ? value : {};
+  if (carrier.ok === false && carrier.status === 'partial') return null;
   const computerSchema = actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema
     : actionId === COMPUTER_CAPTURE_ACTION_ID ? ComputerCaptureResponseV1Schema
     : actionId === COMPUTER_QUERY_ACTION_ID ? ComputerQueryResponseV1Schema : undefined;
   const computer = computerSchema?.safeParse(value);
   if (computer?.success) {
     const settlement = computer.data;
-    if (settlement.status === 'failed') return { errorCode: settlement.code, errorMessage: settlement.code };
+    if (settlement.status === 'failed') return { ok: false, errorCode: settlement.code, error: settlement.code };
     if (settlement.status === 'target_selection_required') {
-      return { errorCode: settlement.status, errorMessage: settlement.status };
+      return { ok: false, errorCode: settlement.status, error: settlement.status };
     }
     if (settlement.status === 'interrupted') {
-      const errorCode = settlement.completion === 'unknown' ? 'outcome_unknown' : settlement.code ?? 'tool_cancelled';
-      return { errorCode, errorMessage: errorCode };
+      const errorCode = settlement.completion === 'unknown'
+        ? 'outcome_unknown'
+        : settlement.interruptionCause ?? settlement.code ?? 'tool_cancelled';
+      const inputResult = 'inputResult' in settlement ? settlement.inputResult : undefined;
+      return {
+        ok: false,
+        errorCode,
+        error: errorCode,
+        ...(settlement.code === undefined && inputResult === undefined
+          ? {}
+          : { details: {
+              ...(settlement.code === undefined ? {} : { code: settlement.code }),
+              ...(inputResult === undefined ? {} : { inputResult }),
+            } }),
+      };
     }
   }
   if (actionId === 'session.message.reply') {
     const reply = SessionMessageReplyMutationResultV1Schema.safeParse(value);
     if (reply.success && !reply.data.ok) {
-      return { errorCode: reply.data.error, errorMessage: reply.data.error };
+      return { ok: false, errorCode: reply.data.error, error: reply.data.error };
     }
   }
-  const carrier = isRecord(value) ? value : {};
   if (carrier.success === false) {
     const errorCode = String(carrier.errorCode ?? carrier.code ?? 'unknown_error');
     return {
+      ok: false,
       errorCode,
-      errorMessage: errorCode,
+      error: errorCode,
       ...(carrier.details === undefined ? {} : { details: carrier.details }),
     };
   }
   if (carrier.ok !== false) return null;
   return {
+    ok: false,
     errorCode: String(carrier.errorCode ?? 'unknown_error'),
-    errorMessage: String(carrier.errorMessage ?? carrier.errorCode ?? 'unknown_error'),
+    error: String(carrier.errorMessage ?? carrier.errorCode ?? 'unknown_error'),
     ...(carrier.details === undefined ? {} : { details: carrier.details }),
   };
 }
@@ -153,13 +169,10 @@ export function serializeVoiceActionExecuteResult(
     return JSON.stringify(options?.canonicalResult ? result : domainResult);
   }
 
-  const nestedFailure = getNestedActionFailure(actionId, result.result);
+  const nestedFailure = readVoiceActionNestedFailure(actionId, result.result);
   if (nestedFailure) {
-    if (options?.canonicalResult) return JSON.stringify({
-      ok: false, errorCode: nestedFailure.errorCode, error: nestedFailure.errorMessage,
-      ...(nestedFailure.details === undefined ? {} : { details: nestedFailure.details }),
-    } satisfies ActionExecuteResult);
-    return jsonError(nestedFailure.errorCode, nestedFailure.errorMessage, {
+    if (options?.canonicalResult) return JSON.stringify(nestedFailure);
+    return jsonError(nestedFailure.errorCode, nestedFailure.error, {
       actionId,
       ...(nestedFailure.details === undefined ? {} : { details: nestedFailure.details }),
       ...(options?.failurePayload ?? {}),
@@ -170,7 +183,12 @@ export function serializeVoiceActionExecuteResult(
     const observed = { ...domainResult, session: options.spawnObservedSession };
     return options.canonicalResult ? JSON.stringify({ ...result, result: observed }) : jsonOk(observed);
   }
-  if (options?.canonicalResult) return JSON.stringify(result);
+  if (options?.canonicalResult) {
+    const executedPayload = options.executedPayload;
+    const pending = result.voiceApprovalGuidance !== undefined
+      || (executedPayload !== undefined && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success);
+    return JSON.stringify(executedPayload && !pending ? { ...result, result: executedPayload } : result);
+  }
   if (result.voiceApprovalGuidance !== undefined) {
     return jsonOk({ ...domainResult, ...splitVoiceApprovalAsk(result).ask });
   }

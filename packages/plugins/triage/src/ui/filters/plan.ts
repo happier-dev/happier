@@ -8,7 +8,7 @@ import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStor
 import { sameTriageFilterValueV1, type TriageFilterFacetValueV1 } from '../state/surface.js';
 import type { TriageTextResolverV1 } from '../shell/windowState.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1, type TriageListViewInventoryV1 } from '../list/viewInventory.js';
-import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { sameTriageSourceIdentity as sameSource } from '../../corpus/identity/components.js';
 
 /** Source membership of the active view, before state, attention or text matches individual rows. */
@@ -192,7 +192,7 @@ function instanceLabel(
   sourceIndex: ConfiguredSourceIndexV1,
   readSourceName?: ReadSourceNameV1,
 ): string {
-  if (value.sourceInstanceId === undefined) return sourceLabel(value.source, sourceIndex, readSourceName);
+  if (value.sourceInstanceId === undefined || sameSource(value.source, INTERNAL_TASK_SOURCE_V1)) return sourceLabel(value.source, sourceIndex, readSourceName);
   const summary = sourceIndex.byInstanceKey.get(configuredInstanceKey(value.source, value.sourceInstanceId));
   const label = summary?.displayLabel || `${value.source.pluginId}/${value.source.localId}`;
   const matchingInstances = sourceIndex.instanceIdsByLabel.get(label);
@@ -205,7 +205,7 @@ function selectedIn(
   filters: SurfaceFilterSelectionV1,
   selection: TriageFilterFacetValueV1,
 ): boolean {
-  if (selection.facet === 'ready') return filters.ready === true;
+  if (selection.facet === 'ready') return filters.ready === true || filters.ready === 'unstarted';
   const current = (filters[selection.facet] ?? []) as readonly TriageFilterFacetValueV1['value'][];
   return current.some((candidate) => sameTriageFilterValueV1(
     { facet: selection.facet, value: candidate } as TriageFilterFacetValueV1,
@@ -276,8 +276,8 @@ function planScopeFacet(input: Readonly<{
     if (values.has(key)) return;
     // Task ownership is projected by the source, independently of assignment or edit access.
     const taskLabel = sameSource(value.source, INTERNAL_TASK_SOURCE_V1)
-      ? value.unitId === 'shared' ? text('plugins.triage.internal.sharedWithYou', 'Shared with you')
-        : value.unitId === 'mine' ? text('plugins.triage.internal.ownedByYou', 'Owned by you') : undefined
+      ? value.unitId === INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared ? text('plugins.triage.internal.sharedWithYou', 'Shared with you')
+        : value.unitId === INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine ? text('plugins.triage.internal.ownedByYou', 'Owned by you') : undefined
       : undefined;
     values.set(key, { value, label: taskLabel ?? label });
     if (value.collisionScope !== undefined) {

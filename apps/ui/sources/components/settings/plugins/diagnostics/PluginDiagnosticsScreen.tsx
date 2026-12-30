@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -23,8 +22,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
  * the same canonical screen-state owner as the rest of the plugin surfaces.
  */
 export const PluginDiagnosticsScreen = React.memo(function PluginDiagnosticsScreen() {
-    const isFocused = useIsFocused();
-    const state = usePluginSettingsScreenState({ focused: isFocused, projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
+    const state = usePluginSettingsScreenState({ projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
 
     const notice = resolvePluginChipPageNotice(state.readOnlySnapshotNotice);
     // No machine chosen is not a disconnect: the chip above asks for one, unless the Home has none to choose.

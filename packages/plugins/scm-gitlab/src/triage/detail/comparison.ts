@@ -5,14 +5,14 @@ import type { GitlabAdmittedInvocation } from '../admission.js';
 import { GITLAB_PLUGIN_ID, GITLAB_TRIAGE_DETAIL_ACTION_IDS } from '../contribution.js';
 import type { GitlabConfiguredOrigin } from '../origin.js';
 import { projectGitlabSourceFailure } from '../sourceFailure.js';
-import type { GitlabComparisonEndpoints } from '../mapping/mergeRequestHead.js';
+import { readGitlabComparisonPresentation, type GitlabComparisonEndpoints } from '../mapping/mergeRequestHead.js';
 import { buildGitlabComparisonRepositoryKey } from '../identity.js';
 import type { GitlabChangesInputV1, GitlabChangesResultV1, GitlabComparisonFileV1 } from './contracts.js';
 import { decodeGitlabDetailContinuation, encodeGitlabDetailContinuation, type GitlabDetailContinuationProvenanceV1 } from './continuation.js';
-import { listGitlabDiffVersions, readGitlabDiffVersionFiles } from './diffVersions.js';
+import { findPinnedGitlabDiffVersion, readGitlabDiffVersionFiles } from './diffVersions.js';
 import { GITLAB_DETAIL_BOUNDS_V1, projectGitlabChangedFileRows } from './projection.js';
 import { GITLAB_CHANGES_PAGE_SIZE_V1 } from './routes.js';
-import { readGitlabChangesPage, readGitlabComparisonMetadata, type GitlabDetailPagePositionV1 } from './reads.js';
+import { readGitlabChangesPage, readGitlabComparisonItem, readGitlabComparisonMetadata, type GitlabDetailPagePositionV1 } from './reads.js';
 
 /** The comparison a Review captures through this source's own changes read. */
 export function buildGitlabComparisonSource(input: Readonly<{
@@ -49,14 +49,14 @@ async function readPinnedComparison(
   pinned: Readonly<{ baseOid: string; headOid: string }>,
   admitted: Extract<GitlabAdmittedInvocation, { ok: true }>,
   locator: ComparisonPage['comparison']['locator'],
-  mergeRequest: GitlabComparisonEndpoints,
+  mergeRequest: ReturnType<typeof readGitlabComparisonPresentation>,
 ): Promise<GitlabChangesResultV1> {
   const moved = { kind: 'unavailable' as const,
     failure: { class: 'unsupportedContract' as const, code: 'gitlab-comparison-version-unavailable' } };
-  const versions = await listGitlabDiffVersions(admitted.route, admitted.dependencies);
-  if (!versions.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(versions.failure) };
-  const version = versions.value.find(candidate => candidate.baseOid === pinned.baseOid && candidate.headOid === pinned.headOid);
-  if (version === undefined) return moved;
+  const match = await findPinnedGitlabDiffVersion(admitted.route, pinned, admitted.dependencies);
+  if (!match.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(match.failure) };
+  const version = match.value;
+  if (version === null) return moved;
   const read = await readGitlabDiffVersionFiles(admitted.route, version, admitted.dependencies);
   if (!read.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(read.failure) };
   if (read.value === null) return moved;
@@ -70,7 +70,7 @@ async function readPinnedComparison(
   const shape = (rows: readonly GitlabComparisonFileV1[], omitted: number, textOmitted: boolean): ComparisonPage => ({
     kind: 'changedFiles', rows: [...rows], omittedRowCount: page.omittedRowCount + omitted,
     projectionTruncated: page.projectionTruncated || omitted > 0,
-    comparison: { locator, ...(mergeRequest.url ? { url: mergeRequest.url } : {}), ...(mergeRequest.title ? { title: mergeRequest.title } : {}),
+    comparison: { locator, ...mergeRequest,
       beforeOid: version.baseOid, baseOid: version.baseOid, headOid: version.headOid, totalFileCount,
       enumeratedFileCount: rows.length, freshness: 'current',
       inventory: reasons.length || omitted ? 'incomplete' : 'complete',
@@ -97,16 +97,20 @@ export async function readGitlabComparisonPage(
   if (request.continuation !== undefined && (request.comparison !== true || previous === undefined)) return { kind: 'unavailable',
     failure: { class: 'unsupportedContract', code: 'gitlab-detail-continuation-unreadable' } };
 
-  const captured = await readGitlabComparisonMetadata(admitted.route, request.localRef.collisionScope, admitted.dependencies);
-  if (!captured.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(captured.failure) };
-  const endpoints = previous ?? captured.value;
   const number = Number(admitted.route.iid);
   if (!Number.isSafeInteger(number)) return { kind: 'unavailable',
     failure: { class: 'unsupportedContract', code: 'gitlab-detail-input-invalid' } };
   const locator = { providerId: 'gitlab' as const,
     repository: buildGitlabComparisonRepositoryKey(admitted.route.origin, admitted.route.repositoryKey), number };
+  if (typeof request.comparison === 'object') {
+    const item = await readGitlabComparisonItem(admitted.route, request.localRef.collisionScope, admitted.dependencies);
+    if (!item.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(item.failure) };
+    return readPinnedComparison(request.comparison, admitted, locator, readGitlabComparisonPresentation(item.value.row));
+  }
+  const captured = await readGitlabComparisonMetadata(admitted.route, request.localRef.collisionScope, admitted.dependencies);
+  if (!captured.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(captured.failure) };
   if (request.comparison === 'head') return { kind: 'pullRequestHead', locator, headOid: captured.value.headOid };
-  if (typeof request.comparison === 'object') return readPinnedComparison(request.comparison, admitted, locator, captured.value);
+  const endpoints = previous ?? captured.value;
   const base: ComparisonPage = { kind: 'changedFiles', rows: [], omittedRowCount: 0, projectionTruncated: false,
     comparison: { locator, ...(captured.value.url ? { url: captured.value.url } : {}),
       ...(captured.value.title ? { title: captured.value.title } : {}),

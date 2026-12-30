@@ -19,7 +19,7 @@ import {
   AutomationIdV1Schema,
 } from './automationIdV1.js';
 
-import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionFailureCauseV1 } from '../actions/actionFailureCauseV1.js';
 
 const utf8Encoder = new TextEncoder();
 
@@ -236,8 +236,10 @@ export const AutomationRunPreExecutionFailureV1Schema = lazyZodSchema(() => z.st
 }));
 export type AutomationRunPreExecutionFailureV1 = z.infer<typeof AutomationRunPreExecutionFailureV1Schema>;
 
-export function isAutomationRunPreExecutionFailureDetailCodeV1(code: unknown): code is 'target_unavailable' | 'invalid_input' {
-  return code === 'target_unavailable' || code === 'invalid_input';
+export type AutomationRunPreExecutionFailureDetailCodeV1 = 'target_unavailable' | 'invalid_input' | typeof SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+
+export function isAutomationRunPreExecutionFailureDetailCodeV1(code: unknown): code is AutomationRunPreExecutionFailureDetailCodeV1 {
+  return code === 'target_unavailable' || code === 'invalid_input' || code === SAVED_CONTENT_AUTHORSHIP_REQUIRED;
 }
 
 /** Parses one stored string before mode/purpose validation at a reader boundary. */

@@ -9,7 +9,7 @@ import { isJsonObject, normalizeStrictJsonValue } from '@happier-dev/protocol/js
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { createSessionFixture, createSessionViewerFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, createSessionViewerFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -272,12 +272,26 @@ describe('mounted current-context descendant commands', () => {
             { turnOrigin: 'person' }));
         expect(listed).toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ anchor: setting.anchor })]) } });
         expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
-            .toMatchObject({ ok: true, revealed: true });
+            .toEqual({ ok: true, opening: true });
         expect(push).toHaveBeenCalledExactlyOnceWith(`/settings/voice/conversations?setting=${encodeURIComponent(setting.anchor)}`);
         expect(storage.getState().settings).toEqual(before);
         expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: 'nowhere.unknown' }, { turnOrigin: 'person' })))
             .toMatchObject({ ok: false });
         expect(push).toHaveBeenCalledTimes(1);
+
+        let modalId = '';
+        await act(async () => { modalId = Modal.show({ component: () => <View /> }); });
+        try {
+            expect(observed.port?.readCurrentUiContext()?.navigation.area).toBe('modal');
+            expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+                .toMatchObject({ ok: false });
+            expect(push).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => { Modal.hide(modalId); });
+        }
+        expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+            .toEqual({ ok: true, opening: true });
+        expect(push).toHaveBeenCalledTimes(2);
     });
 
     it('names the open terminal to Voice and points at it without focusing its input', async () => {
@@ -419,10 +433,11 @@ describe('mounted current-context descendant commands', () => {
         }
     });
 
-    it.each(['home', 'session', 'header', 'info', 'cancel', 'unavailable', 'missing', 'leave', 'same-id-different-home'] as const)('chooses another scoped Session for an Ask command from %s and invokes only its mounted presenter', async origin => {
+    it.each(['home', 'session', 'header', 'header-log', 'header-machine', 'info', 'cancel', 'unavailable', 'missing', 'leave', 'same-id-different-home'] as const)('chooses another scoped Session for an Ask command from %s and invokes only its mounted presenter', async origin => {
+        const isHeader = origin === 'header' || origin === 'header-log' || origin === 'header-machine';
         const headerMetadata = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
         const sessionReads = createSessionReadBatchHttpBoundary(request => {
-            if (origin === 'header') {
+            if (isHeader) {
                 const response = headerMetadata.handle(request.url, { method: request.method });
                 if (response) return response;
             }
@@ -449,15 +464,22 @@ describe('mounted current-context descendant commands', () => {
             import('@/components/sessions/info/SessionInfoDeveloperSection'), import('@/utils/sessions/sessionUtils'),
         ]);
         if (origin === 'info') getStorage().getState().applyLocalSettings({ devModeEnabled: true });
-        const commandId = origin === 'info' ? 'session.action:session.info.session-log' : 'session.action:ui.session.mark-unread';
+        const { SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } = await import('@/components/sessions/actions/sessionActionIds');
+        const commandId = origin === 'info' || origin === 'header-log' ? `session.action:${SESSION_INFO_SESSION_LOG_ACTION_ID}`
+            : origin === 'header-machine' ? `session.action:${SESSION_INFO_MACHINE_ACTION_ID}` : 'session.action:ui.session.mark-unread';
         const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
         const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
         const { sessionAddressKey } = await import('@/sync/domains/session/sessionAddress');
         const { SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu');
         const { deriveSessionReadState } = await import('@/sync/domains/session/readState/sessionReadState');
-        if (origin === 'header') {
+        if (isHeader) {
+            getStorage().getState().applyLocalSettings({ devModeEnabled: false });
+            getStorage().getState().applyMachines(['session-a', 'session-b'].map(id =>
+                createMachineFixture({ id: `machine-${id}`, activeAt: Date.now(), presenceProtocolVersion: 1 })),
+            false, { sourceServerId: server.id });
             getStorage().getState().applySessions(['session-a', 'session-b'].map(id =>
                 createSessionFixture({ id, serverId: server.id, encryptionMode: 'plain', seq: 1, lastViewedSessionSeq: 1,
+                    metadata: { machineId: `machine-${id}`, path: '/repo', host: 'local' },
                     // The list row states what this person has read through its viewer projection, as every Home sends it.
                     viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null } }) })));
             for (const sessionId of ['session-a', 'session-b']) {
@@ -492,7 +514,7 @@ describe('mounted current-context descendant commands', () => {
                 providerDisplayName="Agent" status={getSessionStatus(session)} />;
         }
         function SessionPresenter(props: Readonly<{ sessionId: string }>) {
-            useCurrentUiContextLocalCommands(origin === 'info' || origin === 'header' ? [] : buildSessionMenuCommands({
+            useCurrentUiContextLocalCommands(origin === 'info' || isHeader ? [] : buildSessionMenuCommands({
                 items: origin === 'unavailable' && props.sessionId === 'session-b'
                     ? [{ id: 'ui.session.rename', title: 'Rename' }]
                     : [{ id: 'ui.session.mark-unread', title: 'Mark as unread' }],
@@ -501,7 +523,7 @@ describe('mounted current-context descendant commands', () => {
             if (origin === 'info') {
                 return <DirectInfoPresenter sessionId={props.sessionId} />;
             }
-            if (origin === 'header') return <SessionHeaderActionMenu sessionId={props.sessionId}
+            if (isHeader) return <SessionHeaderActionMenu sessionId={props.sessionId}
                 session={getStorage().getState().sessions[props.sessionId]!} />;
             return null;
         }
@@ -582,13 +604,18 @@ describe('mounted current-context descendant commands', () => {
         }
         await screen.update(tree('session-b'));
         expect(reader!.readCurrentSessionAddress?.()).toEqual({ serverId: server.id, sessionId: 'session-b' });
-        if (origin !== 'missing' && origin !== 'unavailable' && origin !== 'header') expect(reader!.readCurrentUiContext()?.commands.map(descriptor =>
+        if (origin !== 'missing' && origin !== 'unavailable' && !isHeader) expect(reader!.readCurrentUiContext()?.commands.map(descriptor =>
             reader!.resolveCurrentUiCommand(descriptor.id)?.command).filter(command => command?.kind === 'hostLocal')
             .map(command => command?.kind === 'hostLocal' ? command.key : null)).toContain(
             origin === 'info' ? 'session.info.session-log' : commandId);
         await vi.waitFor(() => expect(settled).toBe(true));
         await act(async () => { await pending; });
-        if (origin === 'info') {
+        if (origin === 'header-machine') {
+            const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+            expect(router.push).toHaveBeenCalledWith(machinePageHref({ door: 'rail', target: { machineId: 'machine-session-b', serverId: server.id } }));
+            return;
+        }
+        if (origin === 'info' || origin === 'header-log') {
             expect(router.push).toHaveBeenCalledWith(`/session/session-b/log?serverId=${server.id}`);
             return;
         }
@@ -603,6 +630,101 @@ describe('mounted current-context descendant commands', () => {
         }
         expect(changes).toEqual(origin === 'unavailable' || origin === 'missing' ? [] : ['session-b']);
     });
+    it('opens the highlighted occurrence and keeps the selected Sessions available for triage', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://list-open.test', accountId: 'account-a', currentAccount: true }],
+            route: request => {
+                if (request.path !== '/v2/session-organization/batch') return undefined;
+                const body = request.body as { sessionIds: string[]; op: { request: { remindAt: number } } };
+                const sessionId = body.sessionIds[0]!;
+                return Response.json({ results: [sessionId === 'highlighted'
+                    ? { sessionId, ok: false, error: 'session_attention_changed' }
+                    : { sessionId, ok: true, result: { standing: {
+                        sessionId, standing: false, updatedAt: 1, remindAt: body.op.request.remindAt,
+                    } } }] });
+            } });
+        const serverId = home.homes.a!.id;
+        const { useSessionListActionCommands } = await import('@/components/sessions/shell/selection/useSessionListActionCommands');
+        const { readFocusedSessionActionCommandSource } = await import('@/components/sessions/actions/focusedSessionActionTargets');
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT, HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        const { buildVisibleSessionNavigationEntries } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+        const sessions = ['first', 'highlighted'].map((id, index) => createSessionFixture({
+            id, serverId, encryptionMode: 'plain', agentStateVersion: 7 + index,
+        }));
+        getStorage().setState({
+            sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+            sessionListRowsByServerId: {
+                [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])),
+            },
+        });
+        const items = sessions.map(session => ({ type: 'session' as const, serverId, sessionId: session.id }));
+        const entries = buildVisibleSessionNavigationEntries(items);
+        const navigate = vi.fn();
+        const selection = { ...HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT, selectedKeys: new Set(entries.map(entry => entry.sessionKey)) };
+        const pinnedKeys = new Set<string>();
+        const sideChat = { serverId, open: vi.fn(), openDraft: () => false, toggleSwitcher: () => {} };
+        function List({ present }: { present: boolean }) {
+            return useSessionListActionCommands({
+                focused: true, entries, items, selection, pinnedKeys, navigate,
+                visibleEntries: present ? entries : entries.slice(0, 1),
+                currentKey: entries[1]!.occurrenceKey ?? null, currentUserId: 'account-a', hideInactiveSessions: false,
+            });
+        }
+        const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><ModalProvider><List present={present} /></ModalProvider></SideChatContext.Provider>;
+        const screen = await renderScreen(tree(true));
+        const presentation = createSideChatPresentation(serverId, true);
+        const open = vi.fn(async (_target: { serverId: string; sessionId: string }) => ({ status: 'applied' as const }));
+        const release = registerSideChatActionOwner({
+            lifetime: { scope: { serverId, accountId: 'account-a' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation, isWindowPresented: () => true, open, close: presentation.close,
+        });
+        const alert = vi.spyOn(Modal, 'alert');
+        try {
+            const source = () => readFocusedSessionActionCommandSource()!;
+            expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
+            source().keyboardCommands?.['sessions.triage.open']?.();
+            expect(navigate.mock.calls).toEqual([[entries[1]]]);
+            await act(async () => {
+                source().keyboardCommands?.['sessions.triage.openInSideChat']?.();
+                await vi.waitFor(() => expect(open.mock.calls.map(([target]) => target)).toEqual([{ serverId, sessionId: 'highlighted' }]));
+            });
+
+            await act(async () => { void source().keyboardCommands?.['sessions.triage.snooze']?.(); });
+            const cards = () => screen.findAllByType(HappierRadioChoiceList).filter(node => node.props.testIDPrefix === 'later-choices');
+            await vi.waitFor(() => expect(cards()).toHaveLength(1));
+            const chosen = cards()[0]!.props.options[0].id;
+            await act(async () => { await cards()[0]!.props.onChange(chosen); });
+            const writes = home.requests.filter(request => request.path === '/v2/session-organization/batch');
+            expect(writes.map(request => request.body)).toEqual([
+                { sessionIds: ['first'], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number), expectedAgentStateVersion: 7 } } },
+                { sessionIds: ['highlighted'], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number), expectedAgentStateVersion: 8 } } },
+            ]);
+            expect(screen.findAllByType(CustomModal).filter(node => node.props.visible
+                && node.props.config.chrome?.testID === 'later-choices-modal')).toHaveLength(0);
+            const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(details).toBeDefined();
+            await act(async () => { details?.onPress?.(); });
+            expect(alert.mock.calls.at(-1)?.[1]).toContain('session_attention_changed');
+            await act(async () => { Modal.hideAll(); });
+
+            await screen.update(tree(false));
+            navigate.mockClear();
+            source().keyboardCommands?.['sessions.triage.open']?.();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(source().keyboardCommands?.['sessions.triage.openInSideChat']).toBeUndefined();
+            expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
+        } finally {
+            alert.mockRestore();
+            release();
+            await screen.unmount();
+        }
+    });
+
     it('retains the highlighted list target while Search takes focus before its Session hydrates', async () => {
         const hydration = createDeferred<void>();
         let session: ReturnType<typeof createSessionFixture> | undefined;
@@ -671,6 +793,67 @@ describe('mounted current-context descendant commands', () => {
             await screen.update(tree(false));
             expect(readFocusedSessionActionTargetSource()).toBeNull();
         } finally { hydration.resolve(); }
+    });
+
+    it.each(['header', 'list'] as const)('sets and clears the Tool calls override from the %s palette', async origin => {
+        const boundary = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
+        const sessionReads = createSessionReadBatchHttpBoundary(request => boundary.handle(request.url, {
+            method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        }) ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined));
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://tool-calls-palette.test', accountId: 'account-a', currentAccount: true }],
+            route: sessionReads.handle });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const [{ useSessionListActionCommands }, { buildSessionListRenderableFromSession }, { buildVisibleSessionNavigationEntries },
+            { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT }, { buildSessionCommands }, { SessionHeaderActionMenu },
+            { SESSION_ACTION_RENAME_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID, SESSION_TOOL_CALLS_MENU_CHOICES },
+            { readSessionOwnerMetadataView, readSessionOwnerMetadataViewPreferences }, { createDefaultActionExecutor }] = await Promise.all([
+            import('@/components/sessions/shell/selection/useSessionListActionCommands'),
+            import('@/sync/domains/session/listing/sessionListRenderable'),
+            import('@/sync/domains/session/navigation/sessionNavigationOrder'),
+            import('@happier-dev/plugin-ui/presentation'), import('../commandPalette/sessionCommands'),
+            import('@/components/sessions/actions/SessionHeaderActionMenu'), import('@/components/sessions/actions/sessionActionIds'),
+            import('@/sync/domains/session/readSessionOwnerMetadataView'), import('@/sync/ops/actions/defaultActionExecutor'),
+        ]);
+        const session = createSessionFixture({ id: 'tool-calls', serverId: server.id, encryptionMode: 'plain', active: false });
+        getStorage().getState().applySessions([session]);
+        getStorage().setState({ sessionListRowsByServerId: {
+            [server.id]: { [session.id]: buildSessionListRenderableFromSession(session) },
+        } });
+        const items = [{ type: 'session' as const, sessionId: session.id, serverId: server.id }];
+        const entries = buildVisibleSessionNavigationEntries(items);
+        const pinnedKeys = new Set<string>();
+        function ListCommands() {
+            return useSessionListActionCommands({ focused: true, items, entries, selection: HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT,
+                currentKey: entries[0]!.sessionKey, currentUserId: 'account-a', pinnedKeys, hideInactiveSessions: false, navigate: () => {} });
+        }
+        routeState.pathname = origin === 'header' ? `/session/${session.id}` : '/';
+        routeState.segments = origin === 'header' ? ['(app)', 'session', '[id]'] : ['(app)'];
+        routeState.params = origin === 'header' ? { id: session.id, serverId: server.id } : {};
+        await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost /><ObserveReader />
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    {origin === 'header' ? <SessionHeaderActionMenu sessionId={session.id} session={session} /> : <ListCommands />}
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const executor = createDefaultActionExecutor();
+        const commands = () => buildSessionCommands({ reader, execute: (actionId, input) => executor.execute(actionId, input, { surface: 'ui' }) });
+        await vi.waitFor(() => expect(commands().map(command => command.id)).toContain(`session.action:${SESSION_ACTION_RENAME_ID}`));
+        const toolCalls = () => readSessionOwnerMetadataViewPreferences(
+            readSessionOwnerMetadataView(getStorage().getState().sessions[session.id]!),
+        )?.toolCalls;
+        for (const value of ['hidden', null] as const) {
+            const choice = SESSION_TOOL_CALLS_MENU_CHOICES.find(candidate => candidate.toolCalls === value)!;
+            const command = commands().find(candidate => candidate.id === `session.action:${choice.id}`);
+            expect(command, 'The palette should expose the Tool calls choice').toBeDefined();
+            await act(async () => { await command!.action(); });
+            expect(toolCalls()).toBe(value ?? undefined);
+        }
+        expect(commands().map(command => command.id)).not.toContain(`session.action:${SESSION_ACTION_TOOL_CALLS_MENU_ID}`);
     });
 
     it('keeps the mounted Session menu out of another requested Session on the same Home', async () => {
@@ -1379,6 +1562,39 @@ describe('mounted current-context descendant commands', () => {
         await screen.pressByTestIdAsync(slot);
         expect(screen.findByTestId(`${slot}:peek`)).toBeNull();
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: second.id }, { surface: 'agent' })).toMatchObject({ ok: false });
+    });
+    it('shows a rail preview its status without a Review it cannot open, and offers Review on the full surface', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://peek-preview.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        // A preview is on screen and may take the keyboard, but it is never the page's current surface (AppShellPeekLayer).
+        const tree = (current: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <Publication />
+                    <PluginSurfaceFocusEligibilityProvider active presentationActive currentUiContextActive={current}>
+                        <CollectionRequestPeek request={{ kind: 'permission', serverId: server.id,
+                            sessionId: 'session', requestId: 'request', turnId: 'turn' }} testID="preview-slot">
+                            <View testID="preview-status" />
+                        </CollectionRequestPeek>
+                    </PluginSurfaceFocusEligibilityProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(false));
+        const review = () => screen.tree.findAll(node => node.props.accessibilityLabel === t('sessionsList.reviewRequest'));
+        expect(screen.findByTestId('preview-status')).not.toBeNull();
+        expect(review()).toHaveLength(0);
+        await screen.pressByTestIdAsync('preview-slot');
+        expect(screen.findByTestId('preview-slot:peek')).toBeNull();
+
+        await screen.update(tree(true));
+        expect(review().length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('preview-slot');
+        expect(screen.findByTestId('preview-slot:peek')).not.toBeNull();
     });
     it.each(['press', 'hover'] as const)('retires a %s request peek on replacement, hiding and scope loss, then permits a fresh open', async (entry) => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://peek-lifetime.test', accountId: 'account-a' }],

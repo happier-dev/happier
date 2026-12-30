@@ -24,7 +24,7 @@ describe('retained File-page code intelligence holder', () => {
             onRetire: () => ({ dispose() {} }),
         };
         const scope = { serverId: 'holder-home', machineId: 'machine', rootPath: '/repo',
-            workspace: { kind: 'managed' as const, controller: { machineId: 'machine', installationId: 'installation-1' }, managedId: 'managed-1', rootPath: '/repo' } };
+            workspace: { v: 2 as const, kind: 'managed' as const, serverId: 'holder-home', workspaceId: 'workspace-1', controller: { machineId: 'machine', installationId: 'installation-1' }, managedId: 'managed-1', rootPath: '/repo' } };
         const liveValue = { get: () => '# Heading' };
         const hook = await renderHook(() => useCodeIntelligence({ scope, path: 'a.md', languageId: 'markdown', active: true, editing: true,
             liveValue, accountLifetime, openLocation() {} }));

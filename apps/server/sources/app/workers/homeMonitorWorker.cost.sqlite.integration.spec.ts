@@ -22,6 +22,7 @@ afterAll(async () => {
 
 describe("homeMonitorWorker batch drain & self-hosted admission cost contract", () => {
     it("reads heartbeat and Machine observations once per due wave", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED", "1");
         const now = Date.now();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: {
@@ -77,6 +78,7 @@ describe("homeMonitorWorker batch drain & self-hosted admission cost contract", 
         } finally {
             await worker.stop();
             stopObserving();
+            vi.unstubAllEnvs();
             await db.automationTrigger.updateMany({ where: { id: { in: triggerIds } }, data: { enabled: false, scheduledAt: null } });
         }
     });

@@ -1,3 +1,5 @@
+import type { SleepingComputer } from '@/components/sessions/model/useSessionMachineReachability';
+import type { WaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import type { TranscriptEventEmphasisByMessageId } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { SessionToolOutputRead, SessionToolOutputReadTarget } from '@/sync/api/session/sessionToolOutput';
 import type { Message, TranscriptOlderPageLoadResult, UserTextMessage } from '@happier-dev/session-core/messages';
@@ -5,7 +7,7 @@ import type { ReviewFollowUpEntry } from '@/sync/store/reviewFollowUps';
 import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
-import type { SessionPendingRequestLists } from '@happier-dev/session-core/pending';
+import type { PendingRequestOccurrenceFacts, SessionPendingRequestLists } from '@happier-dev/session-core/pending';
 import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -14,6 +16,7 @@ import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRu
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { sync } from '@/sync/sync';
+import type { RetainedSessionAnswer, SessionAnswerRequest } from '@/sync/engine/pending/readWaitingSessionAnswer';
 
 export type TranscriptTargetWindowRequest = Parameters<typeof sync.loadTargetWindowMessages>[1];
 export type TranscriptHistoryState = Readonly<{
@@ -22,18 +25,25 @@ export type TranscriptHistoryState = Readonly<{
     isLoadingOlder: boolean;
     hasNewer?: boolean;
     isLoadingNewer?: boolean;
-    targetWindow?: Readonly<{ windowId: string; targetSeq: number; olderCursor: number | null; newerCursor: number | null }> | null;
+    targetWindow?: Readonly<{
+        windowId: string;
+        targetSeq: number;
+        olderCursor: number | null;
+        newerCursor: number | null;
+        hasMoreOlder: boolean | null;
+    }> | null;
 }>;
 export type SessionTranscriptSubmitOptions = Pick<NonNullable<Parameters<typeof sync.submitMessage>[4]>, 'callerSurface'> & Readonly<{
     permissionModeOverride?: import('@/sync/domains/permissions/permissionTypes').PermissionMode;
 }>;
 export type SessionRequestReadOutcome = 'pending' | 'settled';
 export type SessionTranscriptActions = Readonly<{
-    respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void>;
-    answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt'> & (
-        | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never })
+    /** 'waiting': the Home keeps the answer until the computer is back; `useWaitingAnswer` shows it. */
+    respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void | 'waiting'>;
+    answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt' | 'handoverLocalId'> & (
+        | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never; liveQuestionAnswer?: true })
         | { decision: 'reject'; answers?: never }
-    )): Promise<void>;
+    )): Promise<void | 'waiting'>;
     abort(): Promise<void>;
     /**
      * Reads the exact Session on its own Home and says whether the request is still waiting for an answer
@@ -41,7 +51,7 @@ export type SessionTranscriptActions = Readonly<{
      * Rejects when the read fails, cannot tell, or the Account it was bound to is no longer current; absent where the
      * source has no authority to read.
      */
-    readRequestOutcome?(requestId: string): Promise<SessionRequestReadOutcome>;
+    readRequestOutcome?(requestId: string, occurrence?: PendingRequestOccurrenceFacts): Promise<SessionRequestReadOutcome>;
     submitMessage(text: string, options?: SessionTranscriptSubmitOptions): Promise<void>;
 }>;
 
@@ -78,6 +88,8 @@ export type SessionTranscriptSource = Readonly<{
     useAgentStateSelection<T>(select: (agentState: AgentState | null) => T): T;
     useArchivedAt?(): number | null;
     useSessionTurns?(): readonly SessionTurnV1[] | null;
+    /** The Home's answer for this exact card, including a terminal delivery refusal. */
+    useRetainedAnswer?(request: SessionAnswerRequest | null): RetainedSessionAnswer | null;
     useWorkspacePath(): string | null;
     useForkSupportSource(): SessionForkSupportSource | null;
     useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
@@ -86,6 +98,21 @@ export type SessionTranscriptSource = Readonly<{
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
     usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
+    /** The kept answer, or 'loading' while the scoped queue cannot yet identify its request. */
+    useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): WaitingSessionAnswer | null;
+    /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */
+    useWaitingAnswerIds?(requests: readonly Readonly<{ id: string; turnId?: string }>[]): readonly string[];
+    /** Reads the kept answers once while a shown card's request waits for its computer: another device may have answered it. */
+    useWaitingAnswersRead?(enabled: boolean): void;
+    /**
+     * True while an open request can't be answered yet: until the Session's queue was read once, which this asks for, an
+     * answer given elsewhere may be kept there. A failed read ends it too, and it never comes back on a mounted card.
+     */
+    useAnswersHeld?(enabled: boolean): boolean;
+    useRemainingNativeRequestCount?(kind: 'permission' | 'userAction' | 'all'): number | undefined;
+
+    /** The Session's computer while it sleeps, for a request that waits for an answer; null when it doesn't or `enabled` is false. */
+    useSleepingComputer?(enabled: boolean): SleepingComputer | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';
     history: Readonly<{
         useState(): TranscriptHistoryState;

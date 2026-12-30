@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -113,7 +113,7 @@ for (const unavailable of ['unreachable', 'throws']) test(`identity reload repor
       default: return { status: 'running' };
     }
   } });
-  const restored = await restartStackIdentityDaemons({ identities, skipped, failures, stackBaseDir: root }, {
+  const restored = await restartStackIdentityDaemons({ identities, failures }, {
     startIdentityDaemonImpl: async identity => {
       assert.equal(identity, 'healthy');
       return { started: true };
@@ -131,23 +131,15 @@ for (const unavailable of ['unreachable', 'throws']) test(`identity reload repor
   ]);
 });
 
-for (const thrown of [false, true]) test(`reload publishes exactly one outcome per named identity (throws=${thrown})`, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'identity-outcomes-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'source-runtime'), { recursive: true });
-  if (thrown) await writeFile(join(root, 'source-runtime/reload.json'), JSON.stringify({ status: 'ready', logPath: '/existing-log' }));
+for (const thrown of [false, true]) test(`a refresh says one outcome per named identity (throws=${thrown})`, async (t) => {
   const lines = [];
-  const log = console.log, warn = console.warn;
-  console.log = console.warn = line => lines.push(line);
-  t.after(() => { console.log = log; console.warn = warn; });
-  const skipped = [];
+  for (const method of ['log', 'warn']) t.mock.method(console, method, line => lines.push(line));
   const identities = await readRunningStackIdentityDaemons({
-    runtimeState: { daemon: { desiredStateByIdentity: { current: 'running', restored: 'running', refused: 'running', stopped: 'stopped' } } },
-    cliHomeDir: join(root, 'cli'), stackName: 'outcomes', env: {}, skipped,
+    runtimeState: { daemon: { desiredStateByIdentity: { restored: 'running', refused: 'running', stopped: 'stopped' } } },
+    cliHomeDir: '/tmp/outcomes/cli', stackName: 'outcomes', env: {},
   }, { checkDaemonStateImpl: async () => ({ status: 'running' }) });
-  const result = await restartStackIdentityDaemons({ stackName: 'outcomes', identities, skipped, stackBaseDir: root }, {
+  const result = await restartStackIdentityDaemons({ stackName: 'outcomes', identities }, {
     startIdentityDaemonImpl: async identity => {
-      if (identity === 'current') return { ok: true, started: false, reason: 'already_selected' };
       if (identity === 'restored') return { started: true };
       const refusal = { ok: false, code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', reason: 'closure_changed' };
       if (thrown) throw Object.assign(new Error('private diagnostic'), refusal);
@@ -155,27 +147,16 @@ for (const thrown of [false, true]) test(`reload publishes exactly one outcome p
     },
   });
   assert.deepEqual(result.failures, [{ identity: 'refused', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', reason: 'closure_changed' }]);
-  for (const identity of ['current', 'restored', 'refused', 'stopped']) {
-    assert.equal(lines.filter(line => line.includes(`identity daemon ${identity} `)).length, 1);
-  }
+  assert.equal(lines.length, 3);
   assert.match(lines.find(line => line.includes('identity daemon restored ')), /restored/);
   assert.match(lines.find(line => line.includes('identity daemon stopped ')), /skipped.*owner_stopped/);
   assert.match(lines.find(line => line.includes('identity daemon refused ')), /refused.*SOURCE_RUNTIME_RELOAD_REQUIRED.*closure_changed/);
   assert.doesNotMatch(lines.join('\n'), /private diagnostic/);
-  const status = JSON.parse(await readFile(join(root, 'source-runtime/reload.json'), 'utf8'));
-  assert.equal(status.status, thrown ? 'ready' : undefined);
-  assert.equal(status.logPath, thrown ? '/existing-log' : undefined);
-  assert.deepEqual(status.identityRestore.failures, result.failures);
-  assert.deepEqual(status.identityRestore.skipped, [
-    { identity: 'stopped', reason: 'owner_stopped' },
-    { identity: 'current', reason: 'already_selected' },
-  ]);
 });
 
 test('a daemon start that did not start is never reported restored', async () => {
-  const result = await restartStackIdentityDaemons({ identities: ['stopped', 'failed'] }, {
-    startIdentityDaemonImpl: async identity => identity === 'stopped'
-      ? { ok: true, started: false, reason: 'daemon-stopped-by-owner' } : { started: false },
+  const result = await restartStackIdentityDaemons({ identities: ['failed'] }, {
+    startIdentityDaemonImpl: async () => ({ started: false }),
   });
   assert.deepEqual(result.started, []);
   assert.deepEqual(result.failures, [{ identity: 'failed', reason: 'daemon_start_failed' }]);
@@ -197,56 +178,4 @@ test('reload reports the redacted cause when a named identity cannot restart', a
   assert.match(lines[0], /refused.*daemon_start_failed.*Daemon status read failed Bearer <redacted>/);
   assert.doesNotMatch(lines[0], /fake-auth-value/);
   assert.match(lines[1], /threw.*daemon_start_failed.*Replacement daemon could not be verified/);
-});
-
-test('a reload stops a daemon that ran no work for six hours of reloads, and keeps every other one', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'identity-unused-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const observed = {
-    unused: { startupSource: 'self-restart', workObserved: false },
-    worked: { startupSource: 'self-restart', workObserved: true },
-    'started-by-owner': { startupSource: 'manual', workObserved: false },
-    'older-version': { startupSource: 'self-restart', workObserved: null },
-  };
-  const reload = async nowMs => {
-    const skipped = [];
-    const identities = await readRunningStackIdentityDaemons({
-      runtimeState: { daemon: { desiredStateByIdentity: Object.fromEntries(Object.keys(observed).map(id => [id, 'running'])) } },
-      cliHomeDir: join(root, 'cli'), stackName: 'identity-reload', env: {}, skipped,
-    }, {
-      checkDaemonStateImpl: async (_home, { env }) => ({ status: 'running', ...observed[env.HAPPIER_STACK_CLI_IDENTITY] }),
-    });
-    const stopped = [];
-    const result = await restartStackIdentityDaemons({ stackName: 'identity-reload', identities, skipped, stackBaseDir: root, env: {} }, {
-      startIdentityDaemonImpl: async () => ({ ok: true }),
-      stopIdentityDaemonImpl: async identity => { stopped.push(identity); return { ok: true }; },
-      now: () => nowMs,
-    });
-    assert.deepEqual(result.failures, []);
-    return { started: result.started.sort(), stopped, skipped };
-  };
-  await mkdir(join(root, 'source-runtime'));
-  const hour = 3_600_000;
-  const everyone = { started: ['older-version', 'started-by-owner', 'unused', 'worked'], stopped: [], skipped: [] };
-  assert.deepEqual(await reload(0), everyone);
-  assert.deepEqual(await reload(5 * hour), everyone);
-  observed.unused.workObserved = true;
-  assert.deepEqual(await reload(5.5 * hour), everyone);
-  observed.unused.workObserved = false;
-  assert.deepEqual(await reload(7 * hour), everyone, 'work in between starts the time again');
-  assert.deepEqual(await reload(13 * hour), { started: ['older-version', 'started-by-owner', 'worked'],
-    stopped: ['unused'], skipped: [{ identity: 'unused', reason: 'unused_since_reload' }] });
-});
-
-test('an unused daemon that could not be stopped is reported, and the others still restart', async (t) => {
-  const stackBaseDir = await mkdtemp(join(tmpdir(), 'identity-unstoppable-'));
-  t.after(() => rm(stackBaseDir, { recursive: true, force: true }));
-  await mkdir(join(stackBaseDir, 'source-runtime'));
-  await writeFile(join(stackBaseDir, 'source-runtime/reload.json'), JSON.stringify({ identityRestore: { unusedSince: { unused: 1 } } }));
-  const result = await restartStackIdentityDaemons({ stackName: 'identity-reload', identities: ['worked'], stackBaseDir,
-    skipped: [{ identity: 'unused', reason: 'unused_since_reload' }], env: {} }, {
-    startIdentityDaemonImpl: async () => ({ ok: true }),
-    stopIdentityDaemonImpl: async () => { throw Object.assign(new Error('private diagnostic'), { code: 'STOP_FAILED' }); },
-  });
-  assert.deepEqual(result, { started: ['worked'], failures: [{ identity: 'unused', code: 'STOP_FAILED', reason: 'STOP_FAILED' }] });
 });

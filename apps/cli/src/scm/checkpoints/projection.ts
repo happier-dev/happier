@@ -29,12 +29,15 @@ export function projectRepositoryCheckpointTurnChangeSet(params: Readonly<{
     scopeId: string;
     startRef?: string;
     finalRef?: string;
+    /** Last commit added to the Session checkout’s HEAD reflog during the turn. */
+    turnCommitSha?: string;
 }>): TurnChangeSet {
     const repositoryCheckpoint: TurnRepositoryCheckpoint = {
         version: 1,
         scopeId: params.scopeId,
         ...(params.startRef ? { startRef: params.startRef } : {}),
         ...(params.finalRef ? { finalRef: params.finalRef } : {}),
+        ...(params.turnCommitSha ? { turnCommitSha: params.turnCommitSha } : {}),
         baseRefSource: params.checkpointDiff.success
             ? params.checkpointDiff.baseRefSource
             : params.checkpointDiff.baseRefSource,

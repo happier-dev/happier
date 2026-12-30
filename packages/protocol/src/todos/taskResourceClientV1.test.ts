@@ -2,19 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
-import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, type TaskResourceV1 } from './taskResourceV1.js';
+import { createTaskResourceClientV1, createTaskResourceSessionLinkPortV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
+import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, TaskResourceDeleteRequestV1Schema, TaskResourceContentV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
-import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { packSessionDataKeyBundle, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
-import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
-import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { applyTodoSessionLinkV1, createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
+import { InternalTaskEditInputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { listOwedResourceRecipientsV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ResourceAccessGrantRowV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -38,7 +38,7 @@ async function recipient(accountId: string) {
 }
 async function seal(value: unknown, key: Uint8Array): Promise<string> {
   const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, nonce);
-  return encodeBase64(packSessionDataKeyBundleV0({ nonce, ciphertext: Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]), authTag: cipher.getAuthTag() }));
+  return encodeBase64(packSessionDataKeyBundle({ version: 0, nonce, ciphertext: Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]), authTag: cipher.getAuthTag() }));
 }
 async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   const parsed = readSessionDataKeyBundleV0(decodeBase64(ciphertext));
@@ -46,16 +46,17 @@ async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   const cipher = createDecipheriv('aes-256-gcm', key, parsed.nonce); cipher.setAuthTag(parsed.authTag);
   return JSON.parse(Buffer.concat([cipher.update(parsed.ciphertext), cipher.final()]).toString());
 }
-function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current') {
+function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current', storedExtensions?: object) {
   const accounts = mode === 'e2ee' ? Promise.all([recipient('owner'), recipient('peer'), recipient('listed')]) : null;
   const accountKey = randomBytes(32);
   const todo = createTodoItemV1({ id: 'task', title: 'Original', notes: 'Private notes', links: [{ url: 'https://example.com' }] }, 1);
+  const storedTodo = { ...todo, ...storedExtensions };
   const writes: { method: string; body: unknown }[] = [];
   const requests: string[] = [];
   const envelopes = new Map<string, string>();
   let row: TaskResourceV1, revoked = false;
   const initialized = (async () => { row = TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: 'task', version: 1,
-    content: mode === 'plain' ? { t: 'plain', v: todo } : { t: 'encrypted', c: await seal(todo, accountKey) },
+    content: mode === 'plain' ? { t: 'plain', v: storedTodo } : { t: 'encrypted', c: await seal(storedTodo, accountKey) },
     access: 'owner', encryptionMode: mode, encryptedDataKey: null }); })();
   const options = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => ({ accountId, readHomeId: () => homeId, requireCurrent: () => {},
     crypto: { randomBytes, seal, open, readOwnXWingPublicKey: async () => (await accounts!)[accountId === 'owner' ? 0 : 1].recipient.publicKey,
@@ -115,6 +116,127 @@ const chosen = (audience: Partial<ItemShareAudienceV1> = { accountIds: ['peer'] 
 };
 
 describe('resource-aware task operations', () => {
+  it.each(['plain', 'e2ee'] as const)('preserves stored fields and redacts inherited pauses when deleting a %s phase', async mode => {
+    const ownerAccountId = 'owner';
+    const [owner, peer] = await Promise.all([recipient(ownerAccountId), recipient('peer')]);
+    const kem = await loadXWingDraft11();
+    const accountKey = randomBytes(32);
+    const childKey = randomBytes(32);
+    const wrap = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'task', suite: 'other', kem, dataKey: childKey, recipientPublicKey, randomBytes,
+    }));
+    const peerEnvelope = wrap(peer.recipient.publicKey);
+    const hold = { at: 1, by: { kind: 'session' as const, sessionId: 'private-session' }, reason: 'Private reason' };
+    const task = (id: string, parentId?: string) => createTodoItemV1({ id, title: id, parentId }, 1);
+    const ownExtension = { futureField: { label: 'Owner only' } };
+    const sharedExtension = { futureField: { label: 'Visible to peer' } };
+    const rows = new Map<string, TaskResourceV1>();
+    for (const [id, todo] of [['phase', { ...task('phase'), hold, blockedBy: ['private-blocker'], group: true }],
+      ['private-blocker', task('private-blocker')], ['child', { ...task('child', 'phase'), ...sharedExtension }],
+      ['own-child', { ...task('own-child', 'phase'), ...ownExtension }]] as const) {
+      rows.set(id, { taskId: id, ownerAccountId, version: 0, encryptionMode: mode, access: 'owner',
+        encryptedDataKey: mode === 'e2ee' && id === 'child' ? wrap(owner.recipient.publicKey) : null,
+        content: mode === 'plain' ? { t: 'plain', v: todo }
+          : id === 'child' ? { t: 'encrypted', k: 'task', c: await seal(todo, childKey) }
+            : { t: 'encrypted', c: await seal(todo, accountKey) } });
+    }
+    const run = (isOwner: boolean, actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown,
+      claimant?: { sessionId: string }) => {
+      const accountId = isOwner ? ownerAccountId : 'peer';
+      const visible = (row: TaskResourceV1) => isOwner ? row
+        : { ...row, access: 'view' as const, encryptedDataKey: mode === 'e2ee' ? peerEnvelope : null };
+      return executeInternalTaskAction({
+        actionId, input, claimant, scope: { serverId: homeId, accountId }, requireCurrent() {}, createId: () => 'unused',
+        port: { read: async () => ({ value: null, version: -1 }), async list() { throw new Error('Unexpected KV list'); },
+          async mutate() { throw new Error('Unexpected KV mutation'); } },
+        resources: { accountId, requireCurrent() {}, crypto: {
+          randomBytes, seal, open,
+          openAccount: async c => ({ value: await open(c, isOwner ? accountKey : randomBytes(32)) }),
+          sealAccount: value => seal(value, accountKey),
+          openKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'task', kem,
+            recipient: (isOwner ? owner : peer).recipient }),
+        }, request: async request => {
+          if (isOwner && request.method === 'DELETE') {
+            for (const change of TaskResourceDeleteRequestV1Schema.parse(request.body).changes) {
+              const row = rows.get(change.taskId)!;
+              rows.set(change.taskId, { ...row, version: row.version + 1, content: change.content });
+            }
+            rows.delete('phase');
+            return { status: 200, body: { deleted: true } };
+          }
+          if (request.path.startsWith('/v1/tasks?') || request.path === '/v1/tasks') {
+            const query = new URL(request.path, 'https://tasks.example').searchParams.get('selection');
+            const selection: { tasks?: { taskId: string }[] } = query ? JSON.parse(query) : {};
+            const tasks = [...rows.values()].filter(row => (isOwner || row.taskId === 'child')
+              && (!selection.tasks || selection.tasks.some(address => address.taskId === row.taskId))).map(visible);
+            return { status: 200, body: { tasks, selectionApplied: true } };
+          }
+          const id = request.path.split('/').at(-1)!;
+          const row = rows.get(id);
+          if (!row || (!isOwner && id !== 'child')) return { status: 404, body: { error: 'task_not_found' } };
+          if (request.method === 'PUT') {
+            const content = TaskResourceContentV1Schema.parse((request.body as { content: unknown }).content);
+            const saved = { ...row, version: row.version + 1, content };
+            rows.set(id, saved);
+            return { status: 200, body: saved };
+          }
+          return { status: 200, body: visible(row) };
+        } },
+      });
+    };
+    const readChild = () => run(false, 'tasks.internal.read', { ownerAccountId, taskId: 'child' });
+    const peerKey = await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(peerEnvelope), purpose: 'task', kem,
+      recipient: peer.recipient });
+    const absent = await run(false, 'tasks.internal.read', { ownerAccountId, taskId: 'missing' });
+    expect(absent).toEqual({ status: 'refused', reason: 'task_not_found' });
+    expect(await run(false, 'tasks.internal.read', { ownerAccountId, taskId: 'phase' })).toEqual(absent);
+    expect(await run(false, 'tasks.internal.read', {
+      ownerAccountId, taskId: 'phase', preview: { kind: 'delete' },
+    })).toEqual(absent);
+    expect(await run(true, 'tasks.internal.delete', { taskId: 'phase' }, { sessionId: hold.by.sessionId }))
+      .toMatchObject({ status: 'deleted' });
+    expect(await readChild()).toMatchObject({ status: 'applied', todo: { readiness: { reason: 'on_hold', taskId: 'child' } } });
+    expect(await run(true, 'tasks.internal.read', { taskId: 'own-child' })).toMatchObject({
+      status: 'applied', todo: { readiness: { reason: 'on_hold', taskId: 'own-child' } },
+    });
+    if (!peerKey) throw new Error('Invalid child recipient key');
+    const reopenStored = async (id: string, key: Uint8Array) => {
+      const content = rows.get(id)!.content;
+      return content.t === 'plain' ? content.v : await open(content.c, key);
+    };
+    const inherited = { at: expect.any(Number), by: { kind: 'person', accountId: ownerAccountId } };
+    const reopened = [await reopenStored('own-child', accountKey), await reopenStored('child', peerKey)];
+    for (const stored of reopened) {
+      expect(stored).not.toHaveProperty('parentId');
+      expect.soft(stored).toHaveProperty('hold', inherited);
+      expect(stored).not.toHaveProperty('hold.at', hold.at);
+    }
+    expect.soft(reopened).toMatchObject([ownExtension, sharedExtension]);
+    expect(await run(true, 'tasks.internal.edit', { taskId: 'child', expectedVersion: 1, fields: { hold: null } })).toMatchObject({ status: 'applied' });
+    expect(await readChild()).toMatchObject({ status: 'applied', todo: { readiness: { ready: false, reason: 'blocker_unreadable' } } });
+  });
+
+  it('reports an admitted encrypted row without its content only on the exact read', async () => {
+    const state = fixture('e2ee');
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const options = state.options('owner');
+    const exactOptions: TaskResourceClientOptionsV1 = { ...options, contentKeyWithheld: true, crypto: {
+      ...options.crypto, openAccount: async () => { throw Object.assign(new Error('No local key'), { code: 'resource_encryption_material_unavailable' }); },
+    } };
+    const withoutKey = createTaskResourceClientV1(exactOptions);
+    await expect(withoutKey.readExact(address)).resolves.toEqual({
+      kind: 'present_content_withheld', address, reason: 'resource_encryption_material_unavailable',
+    });
+    await expect(withoutKey.list()).resolves.toMatchObject({
+      tasks: [], unavailableTasks: [{ ...address, reason: 'resource_encryption_material_unavailable' }],
+    });
+    await expect(withoutKey.readExact({ ...address, taskId: 'another-task' })).rejects.toMatchObject({ code: 'task_content_invalid' });
+    for (const [status, error] of [[404, 'task_not_found'], [403, 'task_access_forbidden']] as const) {
+      const refusal = createTaskResourceClientV1({ ...exactOptions, request: async () => ({ status, body: { error } }) });
+      await expect(refusal.readExact(address)).rejects.toMatchObject({ code: error });
+    }
+  });
+
   it('gives a Task key to the people the owner chose, not to an Account that only the Home lists', async () => {
     const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };
@@ -160,11 +282,17 @@ describe('resource-aware task operations', () => {
     expect([...state.envelopes.keys()].sort()).toEqual(['owner', 'peer']);
   });
 
-  it('makes a Task ready for a comment thread without a key for anybody else', async () => {
-    const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
+  it('keeps newer content when preparing a Task for a comment thread without granting another Account a key', async () => {
+    const extension = { futureDiscussion: { id: 'thread-newer' } };
+    const state = fixture('e2ee', 'current', extension);
+    const options = state.options('owner');
+    const owner = createTaskResourceClientV1(options);
     const { promotion } = await owner.preparePromotion(await owner.read({ ownerAccountId: 'owner', taskId: 'task' }));
     expect(promotion.ownerKeyEnvelope.recipientAccountId).toBe('owner');
     expect(promotion.recipientKeyEnvelopes).toEqual([]);
+    const taskKey = await options.crypto.openKey(promotion.ownerKeyEnvelope.encryptedDataKey);
+    if (!taskKey) throw new Error('Expected the owner to open the promoted Task');
+    expect(await options.crypto.open(promotion.content.c, taskKey)).toMatchObject(extension);
   });
 
   it('seals and sends nothing when the Home names a key for the owner that this device does not hold', async () => {
@@ -235,7 +363,7 @@ describe('resource-aware task operations', () => {
         mutate: async () => { throw new Error('Read cannot write'); },
       } });
     expect(InternalTaskReadOutputSchema.parse(result)).toEqual({ status: 'applied', scope: { serverId: 'home', accountId: 'peer' }, todo: {
-      ...state.todo, version: row.version, state: 'unstarted', ownerAccountId: 'owner', access: 'view', sharedByName: true, labelColors: [],
+      ...state.todo, version: row.version, state: 'unstarted', ownerAccountId: 'owner', access: 'view', sharedByName: true, labelColors: [], readiness: { ready: true },
       ...(ownerDisplayName === undefined ? {} : { ownerDisplayName }),
     } });
     expect(requests).toEqual(['/v1/tasks/owner/task']);
@@ -246,8 +374,12 @@ describe('resource-aware task operations', () => {
     const source = { pluginId: 'happier.triage', localId: 'internal' };
     const parent = { source, kindId: 'task', collisionScope: 'account:viewer', entryId: 'parent' };
     const rows = new Map<string, { value: unknown; version: number }>();
+    let creating = true;
     const port = { read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
-      list: async () => { throw new Error('A write cannot open unrelated Task bodies'); },
+      list: async () => {
+        if (creating) throw new Error('A new Task cannot open unrelated Task bodies');
+        return [...rows].map(([key, row]) => ({ key, ...row }));
+      },
       mutate: async (mutations: readonly { key: string; value: unknown; version: number }[]) => {
         for (const row of mutations) rows.set(row.key, { value: row.value, version: row.version + 1 });
         return { success: true as const, results: mutations.map(row => ({ key: row.key, version: row.version + 1 })) };
@@ -255,13 +387,24 @@ describe('resource-aware task operations', () => {
     const host = { scope, port, requireCurrent: () => {}, createId: () => 'created' };
     const done = state === 'completed' || state === 'canceled';
     expect(await executeInternalTaskAction({ ...host, actionId: 'tasks.internal.create', input: {
-      fields: { title: 'Explicit author', createdBy: 'original-author', parentId: parent, ...(state === undefined ? {} : { state }) },
+      fields: { title: 'Explicit author', owner: 'peer', createdBy: 'original-author', parentId: parent, ...(state === undefined ? {} : { state }) },
     } })).toMatchObject({ status: 'applied', scope, todo: { createdBy: 'original-author', parentId: 'parent', state: state ?? 'unstarted', done,
       ...(done ? { completedAt: expect.any(Number) } : {}) } });
+    expect(rows.get('todo.created')?.value).toMatchObject({ owner: 'peer' });
+    expect(rows.get('todo.created')?.value).not.toHaveProperty('ask');
     expect(rows.get('todo.index')?.value).toEqual({ undoneOrder: done ? [] : ['created'], completedOrder: done ? ['created'] : [] });
-    expect(await executeInternalTaskAction({ ...host, actionId: 'tasks.internal.edit', input: {
+    creating = false;
+    const stored = rows.get('todo.created');
+    const edited = await executeInternalTaskAction({ ...host, actionId: 'tasks.internal.edit', input: {
       ownerAccountId: scope.accountId, taskId: 'created', fields: { parentId: { ...parent, collisionScope: 'personal' }, blockedBy: [parent] },
-    } })).toMatchObject({ status: 'applied', scope, todo: { createdBy: 'original-author', parentId: 'parent', blockedBy: ['parent'] } });
+    } });
+    if (done || state === 'started') {
+      // Work that has begun takes no new condition.
+      expect(edited).toEqual({ status: 'refused', reason: 'task_blocker_added_after_start' });
+      expect(rows.get('todo.created')).toEqual(stored);
+      return;
+    }
+    expect(edited).toMatchObject({ status: 'applied', scope, todo: { createdBy: 'original-author', parentId: 'parent', blockedBy: ['parent'] } });
     expect(rows.get('todo.created')?.value).toMatchObject({ parentId: 'parent', blockedBy: ['parent'], createdBy: 'original-author' });
   });
   it('uses authenticated write scope and normalizes owner-relative relations without opening an inventory', async () => {
@@ -274,10 +417,13 @@ describe('resource-aware task operations', () => {
         list: async () => { throw new Error('An addressed write cannot open an inventory'); },
         mutate: async () => { throw new Error('A shared edit cannot write the viewer Account'); },
       } });
-    expect(await run({ ownerAccountId: 'owner', taskId: 'task', fields: { title: 'Shared edit',
-      parentId: ref('account:owner', 'parent'), blockedBy: [ref('personal', 'mine'), ref('account:owner', 'peer')] } }))
-      .toMatchObject({ status: 'applied', scope, todo: { ownerAccountId: 'owner', title: 'Shared edit', parentId: 'parent',
-        blockedBy: [ref('account:peer', 'mine'), 'peer'] } });
+    const edited = await run({ ownerAccountId: 'owner', taskId: 'task', fields: { title: 'Shared edit',
+      parentId: ref('account:owner', 'parent'), blockedBy: [ref('personal', 'mine'), ref('account:owner', 'peer')] } });
+    const saved = { title: 'Shared edit', blockedBy: [ref('account:peer', 'mine'), 'peer'] };
+    expect(edited).toMatchObject({ status: 'applied', scope, todo: { ownerAccountId: 'owner', ...saved } });
+    // The peer can't open the parent, so the answer leaves it out; the Task itself keeps it.
+    expect(edited).not.toHaveProperty('todo.parentId');
+    expect(state.writes[0]?.body).toMatchObject({ content: { t: 'plain', v: { ...saved, parentId: 'parent' } } });
     expect(await run({ ownerAccountId: 'owner', taskId: 'task', fields: { parentId: ref('personal', 'mine') } }))
       .toEqual({ status: 'refused', reason: 'unsupportedField' });
     expect(await run({ scope: { ...scope, accountId: 'other' }, ownerAccountId: 'owner', taskId: 'task', fields: { title: 'Wrong Account' } }))
@@ -308,6 +454,128 @@ describe('resource-aware task operations', () => {
     ] });
     withdrawOnOpen = true;
     await expect(client.list()).rejects.toThrow('account_currentness_unavailable');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('keeps newer %s Task content through promotion, edit, link and claim', async mode => {
+    const future = { futureTask: { by: 'owner' }, links: [{ url: 'https://example.com', futureLabel: 'reference' }] };
+    const state = fixture(mode, 'current', future);
+    const resources = state.options('owner');
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const client = createTaskResourceClientV1(resources);
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const readStored = async () => {
+      const current = await client.read(address);
+      const content = current.resource.content;
+      return content.t === 'plain' ? content.v : 'k' in content
+        ? resources.crypto.open(content.c, current.dataKey!) : (await resources.crypto.openAccount(content.c)).value;
+    };
+    expect(await readStored()).toMatchObject(future);
+    if (mode === 'e2ee') {
+      await client.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
+      expect.soft(await readStored()).toMatchObject(future);
+    }
+    const invoke = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, resources, requireCurrent: () => {}, createId: () => 'unused',
+        port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
+          mutate: async () => { throw new Error('Versioned edits use the resource'); } } });
+    const edited = await invoke('tasks.internal.edit', { taskId: 'task', expectedVersion: (await client.read(address)).resource.version,
+      fields: { title: 'Edited by older App', notes: null } });
+    expect(edited).toMatchObject({ status: 'applied', todo: { title: 'Edited by older App', links: [{ url: 'https://example.com' }] } });
+    if (edited.status !== 'applied' || !('todo' in edited)) throw new Error('Task edit did not apply');
+    expect(edited.todo).not.toHaveProperty('futureTask');
+    expect(edited.todo.links?.[0]).not.toHaveProperty('futureLabel');
+    const session = { ...scope, sessionId: 'worker' };
+    await applyTodoSessionLinkV1({ taskId: 'task', scope, session }, createTaskResourceSessionLinkPortV1(client, address),
+      { requireCurrent: () => {} });
+    expect(await invoke('tasks.internal.transition', { taskId: 'task', expectedVersion: (await client.read(address)).resource.version,
+      state: 'started', claim: { kind: 'take', attemptBinding: { sessionId: 'worker' } } }))
+      .toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId: 'worker' } } });
+    const reopened = await readStored();
+    expect(reopened).toMatchObject({ ...future, title: 'Edited by older App', attemptBinding: { sessionId: 'worker' },
+      linkedSessions: expect.any(Object) });
+    expect(reopened).not.toHaveProperty('notes');
+  });
+
+  const linkA = { url: 'https://example.com' };
+  const linkB = { url: 'https://example.org' };
+  const newerA = { ...linkA, futureLabel: 'first' };
+  const newerB = { ...linkB, futureLabel: 'second' };
+  const duplicateA = { ...linkA, futureLabel: 'duplicate' };
+  const editedA = { ...linkA, title: 'Edited title' };
+  it.each([
+    { edit: 'appends a link', stored: [newerA], edited: [linkA, linkB], saved: [newerA, linkB] },
+    { edit: 'removes a link', stored: [newerA, newerB], edited: [linkB], saved: [newerB] },
+    { edit: 'reorders links', stored: [newerA, newerB], edited: [linkB, linkA], saved: [newerB, newerA] },
+    { edit: 'keeps equal links', stored: [newerA, newerB, duplicateA], edited: [linkA, linkA, linkA], saved: [newerA, duplicateA, linkA] },
+    { edit: 'changes one link', stored: [newerA, newerB], edited: [editedA, linkB], saved: [editedA, newerB] },
+  ])('keeps extensions on matching links when an older editor $edit', async ({ stored, edited, saved }) => {
+    const state = fixture('plain', 'current', { links: stored });
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const options = state.options('owner');
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.edit',
+      input: { taskId: 'task', expectedVersion: 1, fields: { links: edited } },
+      scope: { serverId: 'home', accountId: 'owner' }, resources: options, requireCurrent: () => {}, createId: () => 'unused',
+      port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
+        mutate: async () => { throw new Error('Versioned edits use the resource'); } } });
+    expect(result).toMatchObject({ status: 'applied', todo: { links: edited } });
+    const reopened = await createTaskResourceClientV1(options).read(address);
+    expect(reopened.resource.content).toMatchObject({ t: 'plain' });
+    if (reopened.resource.content.t !== 'plain') throw new Error('Expected the Plain Task');
+    expect(reopened.storedTodo).toHaveProperty('links', saved);
+  });
+
+  it('merges a Session link after a CAS conflict against the newer raw Task', async () => {
+    const state = fixture('plain', 'current', { futureDiscussion: { id: 'old-thread' } });
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const options = state.options('owner');
+    let inserted = false;
+    const client = createTaskResourceClientV1({ ...options, request: async request => {
+      if (request.method === 'PUT' && !inserted) {
+        inserted = true;
+        await options.request({ ...request, body: { expectedVersion: 1, content: {
+          t: 'plain', v: { ...state.todo, title: 'Concurrent title', futureDiscussion: { id: 'new-thread' } },
+        } } });
+      }
+      return options.request(request);
+    } });
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const session = { ...scope, sessionId: 'worker' };
+    await applyTodoSessionLinkV1({ taskId: 'task', scope, session },
+      createTaskResourceSessionLinkPortV1(client, address), { requireCurrent: () => {} });
+    const reopened = await client.read(address);
+    expect(reopened.resource.content).toMatchObject({ t: 'plain', v: {
+      title: 'Concurrent title', futureDiscussion: { id: 'new-thread' },
+    } });
+    expect(Object.values(reopened.todo.linkedSessions ?? {})).toMatchObject([{ session }]);
+  });
+
+  it('derives title-free Inbox events from ordinary edits and answers, and keeps unrelated edits quiet', async () => {
+    const state = fixture('plain');
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const seen: unknown[] = [];
+    const run = (accountId: 'owner' | 'peer', input: unknown) => {
+      const options = state.options(accountId);
+      return executeInternalTaskAction({ actionId: 'tasks.internal.edit', input,
+        scope: { serverId: 'home', accountId }, requireCurrent: () => {}, createId: () => 'unused',
+        port: { read: async () => { throw new Error('Inbox changes must use the Task resource'); }, list: async () => [],
+          mutate: async () => { throw new Error('Inbox changes must use the Task resource'); } },
+        resources: { ...options, request: async request => {
+          if (request.method === 'PUT') {
+            const ask = (request.body as { ask?: unknown }).ask;
+            seen.push(ask);
+          }
+          return options.request(request);
+        } },
+      });
+    };
+    expect(await run('owner', { ...address, fields: { owner: 'peer' } }))
+      .toMatchObject({ status: 'applied', todo: { version: 2 } });
+    expect(await run('peer', { ...address, expectedVersion: 2, fields: { title: 'Edited' } }))
+      .toMatchObject({ status: 'applied', todo: { version: 3 } });
+    expect(await run('peer', { ...address, expectedVersion: 3, ask: 'not_now' }))
+      .toMatchObject({ status: 'applied', todo: { version: 4, owner: 'owner' } });
+    expect(seen).toEqual([{ kind: 'asked', accountId: 'peer' },
+      undefined, { kind: 'not_now', accountId: 'owner' }]);
   });
 
   it('does not replay a write whose server response cannot establish acceptance', async () => {
@@ -347,6 +615,56 @@ describe('resource-aware task operations', () => {
       } };
     expect(await executeInternalTaskReorder(args)).toEqual({ status: 'applied' });
     expect(writes).toEqual([{ key: 'todo.index', version: 1, value: { undoneOrder: ['task', 'other'], completedOrder: [] } }]);
+  });
+
+  it('moves a Task a collaborator reopened, or another beside it, from the order the owner sees', async () => {
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const run = async (sourceId: string, position: { anchorId: string | null; placement: 'before' | 'after' }, finishDuringDrag = false) => {
+      const state = fixture('plain');
+      const others = ['a', 'b', 'late'].map((id, order) => TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: id, version: 1,
+        content: { t: 'plain', v: createTodoItemV1({ id, title: id }, order + 1) }, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null }));
+      const optionsFor = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => {
+        const options = state.options(accountId);
+        return { ...options, request: async request => {
+          const other = others.find(task => request.path.endsWith(`/owner/${task.taskId}`));
+          if (other) { state.requests.push(`${request.method} ${request.path}`); return { status: 200, body: other }; }
+          const response = await options.request(request);
+          return request.path === '/v1/tasks' ? { status: 200, body: { tasks: [...(response.body as { tasks: TaskResourceV1[] }).tasks, ...others] } } : response;
+        } };
+      };
+      let stored = { value: { undoneOrder: ['a', 'b'], completedOrder: ['task', 'older'] } as unknown, version: 3 };
+      let writes = 0;
+      const port = { read: async (key: string) => key === 'todo.index' ? stored : { value: null, version: -1 },
+        list: async () => { throw new Error('Managed tasks have no raw list'); },
+        mutate: async (mutations: readonly { key: string; value: unknown; version: number }[]) => {
+          expect(mutations).toMatchObject([{ key: 'todo.index', version: stored.version }]);
+          writes += 1; stored = { value: mutations[0]!.value, version: stored.version + 1 };
+          return { success: true as const, results: [{ key: 'todo.index', version: stored.version }] };
+        } };
+      const owner = createTaskResourceClientV1(optionsFor('owner'));
+      const finished = await owner.read({ ownerAccountId: 'owner', taskId: 'task' });
+      await owner.save(finished, transitionTodoItemV1(finished.todo, 'completed', 10));
+      const byPeer = (next: 'unstarted' | 'completed') => executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+        input: { scope: { ...scope, accountId: 'peer' }, ownerAccountId: 'owner', taskId: 'task', state: next }, scope: { ...scope, accountId: 'peer' },
+        requireCurrent: () => {}, createId: () => 'new', resources: optionsFor('peer'), port });
+      expect(await byPeer('unstarted')).toMatchObject({ status: 'applied', todo: { done: false } });
+      const seen = async () => {
+        const list = await executeInternalTaskAction({ actionId: 'tasks.internal.list', input: {}, scope, requireCurrent: () => {}, createId: () => 'new', resources: optionsFor('owner'), port });
+        return 'undoneOrder' in list ? list.undoneOrder : list;
+      };
+      expect(await seen()).toEqual(['a', 'b', 'task', 'late']);
+      if (finishDuringDrag) await byPeer('completed');
+      const from = state.requests.length;
+      const outcome = await executeInternalTaskReorder({ input: { scope, sourceId, position }, scope, requireCurrent: () => {}, resources: optionsFor('owner'), port });
+      return { outcome, requests: state.requests.slice(from), seen: await seen(), stored: stored.value, writes };
+    };
+    expect(await run('task', { anchorId: 'b', placement: 'before' })).toEqual({ outcome: { status: 'applied' }, requests: ['GET /v1/tasks'], writes: 1,
+      seen: ['a', 'task', 'b', 'late'], stored: { undoneOrder: ['a', 'task', 'b', 'late'], completedOrder: ['older'] } });
+    // A Task moved behind a later reopened one must not push the earlier one aside.
+    expect(await run('a', { anchorId: 'late', placement: 'after' })).toMatchObject({ outcome: { status: 'applied' }, seen: ['b', 'task', 'late', 'a'] });
+    expect(await run('a', { anchorId: null, placement: 'after' })).toMatchObject({ outcome: { status: 'applied' }, requests: ['GET /v1/tasks'], seen: ['b', 'task', 'late', 'a'] });
+    expect(await run('task', { anchorId: 'b', placement: 'before' }, true)).toMatchObject({ outcome: { status: 'refused', reason: 'todo_reorder_stale' },
+      writes: 0, stored: { undoneOrder: ['a', 'b'], completedOrder: ['task', 'older'] } });
   });
 
   it.each(['unknown-route', 'denied', 'malformed-404'] as const)('uses personal compatibility fallback only for exact %s', async kind => {
@@ -457,4 +775,104 @@ describe('resource-aware task operations', () => {
     expect(InternalTaskListOutputSchema.parse(result)).toEqual(result);
     expect(calls).toEqual([TODO_LABEL_CATALOG_KEY_V1, '/v1/tasks', 'todo.index']);
   });
+});
+
+it('retains the Ask through an encrypted exact resource edit', async () => {
+    const ask = { to: 'peer', by: 'owner', at: 20 };
+    const f = fixture('e2ee', 'current', { owner: 'peer', ask });
+    const client = createTaskResourceClientV1(f.options('owner'));
+    const current = await client.read({ ownerAccountId: 'owner', taskId: 'task' });
+    expect(current.todo.ask).toEqual(ask);
+    await client.save(current, { ...current.todo, title: 'Edited' });
+    expect((await client.read({ ownerAccountId: 'owner', taskId: 'task' })).todo).toMatchObject({
+        owner: 'peer', title: 'Edited', ask,
+    });
+});
+
+it('gives a Task to a viewer without an Ask and refuses an explicit Ask at the same revision', async () => {
+  const f = fixture('plain');
+  const options = f.options('owner');
+  const puts: ReturnType<typeof TaskResourceMutateRequestV1Schema.parse>[] = [];
+  const edit = (input: Pick<Exclude<ReturnType<typeof InternalTaskEditInputSchema.parse>, { expectedLeadSessionId: string }>, 'fields' | 'ask'>) =>
+    executeInternalTaskAction({ actionId: 'tasks.internal.edit', input: { taskId: 'task', expectedVersion: 1, ...input },
+      scope: { serverId: 'home', accountId: 'owner' }, requireCurrent() {}, createId: () => 'unused',
+      resources: { ...options, request: async request => {
+        if (request.method === 'PUT') {
+          const body = TaskResourceMutateRequestV1Schema.parse(request.body);
+          puts.push(body);
+          if (body.ask?.kind === 'asked') return { status: 409, body: { error: 'task_share_required' } };
+        }
+        return options.request(request);
+      } },
+      port: {
+        read: async () => { throw new Error('addressed resource owns the read'); },
+        list: async () => { throw new Error('no inventory'); },
+        mutate: async () => { throw new Error('addressed resource owns the write'); },
+      },
+    });
+
+  expect(await edit({ ask: { ask: 'peer' } })).toEqual({ status: 'refused', reason: 'task_share_required' });
+  expect(await f.getRow()).toMatchObject({ version: 1 });
+  expect(f.writes).toHaveLength(0);
+  expect(await edit({ fields: { owner: 'peer', title: 'Still edited' } })).toMatchObject({
+    status: 'applied', todo: { owner: 'peer', title: 'Still edited', version: 2 },
+  });
+  expect(await f.getRow()).toMatchObject({ version: 2, content: { t: 'plain', v: { owner: 'peer', title: 'Still edited' } } });
+  expect((await createTaskResourceClientV1(options).read({ ownerAccountId: 'owner', taskId: 'task' })).todo.ask).toBeUndefined();
+  expect(puts.map(({ expectedVersion, ask }) => [expectedVersion, ask?.kind])).toEqual([[1, 'asked'], [1, 'asked'], [1, undefined]]);
+});
+
+it.each(['take', 'not_now'] as const)('checks the revision before settling %s after take_back, without writing other fields', async answer => {
+  const f = fixture('plain', 'current', { owner: 'peer', ask: { to: 'peer', by: 'owner', at: 1 } });
+  const edit = (accountId: 'owner' | 'peer', expectedVersion: number, ask: string, fields?: { title: string }) =>
+    executeInternalTaskAction({ actionId: 'tasks.internal.edit', input: {
+      ownerAccountId: 'owner', taskId: 'task', expectedVersion, ask, ...(fields && { fields }),
+    }, scope: { serverId: 'home', accountId }, resources: f.options(accountId), requireCurrent() {}, createId: () => 'unused',
+    port: {
+      read: async () => { throw new Error('addressed resource owns the read'); },
+      list: async () => { throw new Error('no inventory'); },
+      mutate: async () => { throw new Error('addressed resource owns the write'); },
+    } });
+  expect(await edit('owner', 1, 'take_back')).toMatchObject({ status: 'applied', todo: { owner: 'owner', version: 2 } });
+  expect(await edit('peer', 1, answer, { title: 'Do not write' })).toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
+  expect(await edit('peer', 2, answer, { title: 'Do not write' })).toEqual({ status: 'refused', reason: 'task_ask_not_open' });
+  const saved = await createTaskResourceClientV1(f.options('owner')).read({ ownerAccountId: 'owner', taskId: 'task' });
+  expect(saved).toMatchObject({ resource: { version: 2 }, todo: { owner: 'owner', title: 'Original' } });
+  expect(saved.todo.ask).toBeUndefined();
+});
+
+it('answers an encrypted Ask in a single guarded edit and returns the new revision', async () => {
+  const f = fixture('e2ee', 'current', { owner: 'owner', ask: { to: 'owner', by: 'peer', at: 1 } });
+  const result = await executeInternalTaskAction({ actionId: 'tasks.internal.edit',
+    input: { taskId: 'task', expectedVersion: 1, ask: 'take' },
+    scope: { serverId: 'home', accountId: 'owner' }, resources: f.options('owner'), requireCurrent() {}, createId: () => 'unused',
+    port: {
+      read: async () => { throw new Error('addressed resource owns the read'); },
+      list: async () => { throw new Error('no inventory'); },
+      mutate: async () => { throw new Error('addressed resource owns the write'); },
+    },
+  });
+  expect(result).toMatchObject({ status: 'applied', todo: {
+    owner: 'owner', state: 'started', version: 2, ask: { to: 'owner', by: 'peer', at: 1, answer: 'taken' },
+  } });
+  expect(f.writes).toHaveLength(1);
+});
+
+it.each(['started', 'ready_for_review', 'completed'] as const)('settles an unanswered Ask when its recipient moves the Task to %s', async state => {
+  const accountId = 'owner';
+  const ask = { to: accountId, by: 'peer', at: 1 };
+  const f = fixture('plain', 'current', { owner: 'peer', ask, state: 'unstarted' });
+  const result = await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+    input: { taskId: 'task', expectedVersion: 1, state },
+    scope: { serverId: 'home', accountId }, resources: f.options(accountId), requireCurrent() {}, createId: () => 'unused',
+    port: {
+      read: async () => { throw new Error('addressed resource owns the read'); },
+      list: async () => { throw new Error('no inventory'); },
+      mutate: async () => { throw new Error('addressed resource owns the write'); },
+    },
+  });
+  expect(result).toMatchObject({ status: 'applied', todo: {
+    owner: accountId, state, version: 2, ask: { ...ask, answer: 'taken' },
+  } });
+  expect(f.writes).toMatchObject([{ method: 'PUT', body: { expectedVersion: 1, ask: { kind: 'taken', accountId: 'peer' } } }]);
 });

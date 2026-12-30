@@ -20,12 +20,12 @@ export function workbenchReadRefusal(error: unknown): ReadRefusal | undefined {
 
 /** Present the same recovery when an initial read or a held connection's reopen is refused. */
 export function useWorkbenchReadRecovery(
-  target: DatabaseTargetV1, refusal: ReadRefusal | undefined, retry: () => void, dismissRefusal?: () => void,
+  target: DatabaseTargetV1, refusal: ReadRefusal | undefined, retry: (() => void) | undefined, dismissRefusal?: () => void,
 ) {
   const instance = useOptionalWorkbenchInstance();
   const configured = () => {
     if (instance) instance.releaseTargetReads(workbenchTargetKey(target));
-    else retry();
+    else retry?.();
     dismissRefusal?.();
   };
   const { code, details } = refusal ?? {};
@@ -39,7 +39,7 @@ export function useWorkbenchReadRecovery(
   }, [worktreeService]);
   const latestRetry = useRef(retry);
   latestRetry.current = retry;
-  const serviceChanged = useCallback(() => latestRetry.current(), []);
+  const serviceChanged = useCallback(() => latestRetry.current?.(), []);
   // Only a stopped service waits on membership; a subscribing host reports a service already running, so nothing is missed.
   host?.useWorktreeTargetChanges?.(code === 'database_service_stopped' ? serviceScope : null, serviceChanged);
 
@@ -68,17 +68,20 @@ export function useWorkbenchReadRecovery(
     if (code === 'database_target_unavailable' || code === 'saved_secret_unavailable') {
       const savedSecret = code === 'saved_secret_unavailable';
       const checkoutFile = !savedSecret && target.kind === 'worktree' && target.source.kind === 'sqlite_file' ? target : null;
+      const fileUnavailable = !savedSecret && (target.kind === 'session_file' || checkoutFile !== null);
       return <SurfaceState kind="unavailable" icon="database" size={size}
         title={savedSecret ? t('plugins.database.savedSecretUnavailable.title', 'The Saved Secret for this database is unavailable')
-          : checkoutFile ? t('plugins.database.fileUnavailable.title', 'This SQLite file can’t be opened')
+          : fileUnavailable ? t('plugins.database.fileUnavailable.title', 'This SQLite file can’t be opened')
           : t('plugins.database.targetUnavailable.title', 'The database isn’t answering')}
         description={savedSecret ? t('plugins.database.savedSecretUnavailable.body', 'Check the connection in Saved Secrets, then try again.')
-          : checkoutFile ? t('plugins.database.fileUnavailable.body', 'It may have been moved, renamed or deleted. Check the path or open another file.')
+          : fileUnavailable ? t('plugins.database.fileUnavailable.body', 'It may have been moved, renamed or deleted. Check the path or open another file.')
           : t('plugins.database.targetUnavailable.body', 'Check that it’s running and reachable, then try again.')}
         body={checkoutFile ? <SQLiteFileConnection scope={checkoutFile} /> : undefined}
-        note={railNamesIt ? undefined : display?.label}
-        action={{ label: retryLabel ?? t('plugins.database.retry', 'Try again'), onPress: retry }} />;
+        details={fileUnavailable ? code : undefined}
+        note={retry ? railNamesIt ? undefined : display?.label : t('plugins.database.oneTimeForgotten.title', 'Connect this database again')}
+        action={retry ? { label: retryLabel ?? t('plugins.database.retry', 'Try again'), onPress: retry } : undefined} />;
     }
+    if (!retry) return null;
     if (target.kind === 'managed_deployment' && readDatabaseProviderReadRecoveryDetailsV1(code, details)) {
       const setup = host?.renderProviderReadSetup?.({ target, onConfigured: configured });
       if (setup != null) return <SurfaceState kind="unavailable" icon="database" size={size}

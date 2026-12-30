@@ -4,10 +4,27 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectReviewRunnerOptionContextV1, readReviewEngineOptionsV1, ReviewEngineInputSchema, ReviewEngineInputsSchema,
+    ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema,
+    ReviewStepV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ExecutionRunProfileOptionFields, ExecutionRunProfileOptionsDisclosure } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
+import { readReviewInventoryItemForReviewer, readReviewInventoryOptionsProfile } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
+import { useReviewEngineInventory } from '@/components/sessions/runs/launcher/useReviewEngineInventory';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { Item } from '@/components/ui/lists/Item';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DatabaseConnectionTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -15,7 +32,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 
 import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
-import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
+import { findWorkflowActionSpec, type WorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -31,23 +48,31 @@ import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowKindCard } from './WorkflowKindCard';
+import { workflowValueHoldsSeveral } from './workflowConditionValueOptions';
 import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
-import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
+import { WorkflowActionFieldTextValue, WorkflowBindingRow, type WorkflowBindingRowHandle, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
 import { readNotificationSendTo, writeNotificationSendTo, type NotificationSendTo } from '../triggers/sessionTriggerForm';
 import { formatNotificationSendTo, useNotificationSendToChoice } from '../triggers/useNotificationSendToChoice';
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
+import { WorkflowDataViewValue } from './WorkflowDataViewValue';
+import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
+const readDataViewActionId = formatQualifiedPluginActionId({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read });
 
 /** Typed words, so values can sit inside them: a text, URL or long-text field a command does not take literally. */
 function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolean): boolean {
     return !literalOnly && hint !== null && (hint.widget === 'text' || hint.widget === 'url' || hint.widget === 'textarea');
 }
 
-/** The literal a newly set field starts from: an empty selection for a multi-select, empty text otherwise. */
+/** Widgets that take exactly one value. A host long-text widget can also edit structured JSON. */
+const ONE_VALUE_WIDGETS: ReadonlySet<EffectiveActionInputField['widget']> = new Set(['text', 'url', 'number', 'integer', 'boolean']);
+
+/** The literal a newly set field starts from: a switch's only value or off, an empty selection for a multi-select, empty text otherwise. */
 function initialActionFieldLiteral(hint: EffectiveActionInputField | null): WorkflowActionFieldBindingV1 {
+    if (hint?.widget === 'boolean') return { kind: 'literal', value: hint.options?.[0]?.value ?? false };
     return { kind: 'literal', value: hint?.widget === 'multiselect' ? [] : '' };
 }
 
@@ -98,7 +123,11 @@ type ActionFieldRow = Readonly<{
  * optional field. Previously bound input without a current declaration stays visible,
  * and so does an optional group that names list items: fields cannot edit a list in place.
  */
-function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], input: WorkflowActionLeafV1['input']): readonly ActionFieldRow[] {
+function resolveActionFieldRows(
+    fields: readonly EffectiveActionInputField[],
+    input: WorkflowActionLeafV1['input'],
+    hints: WorkflowActionSpec['inputHints'],
+): readonly ActionFieldRow[] {
     const rows: ActionFieldRow[] = [];
     const seen = new Set<string>();
     const nested = new Map<string, EffectiveActionInputField[]>();
@@ -127,12 +156,78 @@ function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], in
         seen.add(key);
         rows.push({ key, label: formatWorkflowFieldLabel(key), required, hint: null, nestedFields: group });
     }
+    const fixedPaths = new Set(hints?.fields.filter(isAutoCompletedFixedInputField).map(field => field.path));
     for (const key of Object.keys(input)) {
-        if (seen.has(key)) continue;
+        if (seen.has(key) || fixedPaths.has(key)) continue;
         seen.add(key);
         rows.push({ key, label: formatWorkflowFieldLabel(key), required: false, hint: null });
     }
     return rows;
+}
+
+/** Which Session, request or turn the step is about, already answered by what started the Run: nothing left to ask the person. */
+function isFilledByTrigger(block: WorkflowActionLeafV1, key: string): boolean {
+    const kind = block.input[key]?.kind;
+    if (kind !== 'origin_session_id' && kind !== 'trigger_event') return false;
+    return key === 'sessionId' || findActionSpec(block.actionId)?.approvalPresentation?.technicalInputPaths?.includes(key) === true;
+}
+
+function WorkflowReviewOptionFields({ block, scope, editable, onChange }: Readonly<{
+    block: WorkflowActionLeafV1;
+    scope: ReturnType<typeof useWorkflowActionCatalogScope>;
+    editable: boolean;
+    onChange: (block: WorkflowActionLeafV1) => void;
+}>) {
+    const { reviewers, steps } = block.input;
+    const draft = React.useMemo(() => {
+        if (steps !== undefined && steps.kind !== 'literal') return null;
+        const staged = steps?.kind === 'literal' && Array.isArray(steps.value) ? steps.value.map(step => ReviewStepV1Schema.safeParse(step)) : null;
+        if (staged?.some(step => !step.success)) return null;
+        if (staged) return { steps: staged.flatMap(step => step.success ? [step.data] : []),
+            reviewers: undefined };
+        if (reviewers?.kind !== 'literal' || !Array.isArray(reviewers.value)) return null;
+        const flat = reviewers.value.map(reviewer => ReviewReviewerSelectionV1Schema.safeParse(reviewer));
+        return flat.every(reviewer => reviewer.success) ? { reviewers: flat.map(reviewer => reviewer.data) } : null;
+    }, [reviewers, steps]);
+    const serverId = scope.serverId ?? null;
+    const { binding } = useServerCredentialAccountScopeBinding(draft ? serverId : null);
+    const inventory = useReviewEngineInventory({ enabled: draft !== null, actionInput: draft ?? undefined,
+        sessionId: scope.sessionId, machineId: scope.machineId ?? undefined, serverId,
+        accountBinding: binding, includeExecutionRunProfiles: true });
+    if (inventory.status !== 'ready' || !draft) return null;
+    const engineBinding = block.input.engines;
+    const sharedOptions = ReviewEngineInputsSchema.safeParse(engineBinding?.kind === 'literal' ? engineBinding.value : undefined);
+    const runnerBinding = block.input.runnerAgentTarget;
+    const sharedRunner = ReviewEngineReviewerSelectionV1Schema.shape.runnerAgentTarget.safeParse(
+        runnerBinding?.kind === 'literal' ? runnerBinding.value : undefined);
+    const stages = draft.steps?.map(step => step.reviewers) ?? [draft.reviewers ?? []];
+    return <>{stages.flatMap((roster, stageIndex) => roster.map((reviewer, reviewerIndex) => {
+        if (reviewer.kind !== 'engine') return null;
+        const item = readReviewInventoryItemForReviewer(inventory.inventory, reviewer);
+        const profile = readReviewInventoryOptionsProfile(inventory.inventory, item);
+        if (!item || !profile?.optionsInputHints?.fields.length) return null;
+        const key = readBackendTargetKeyV2(item.value);
+        const target = key ? parseBackendTargetKeyV2(key) : undefined;
+        const options = readReviewEngineOptionsV1({ reviewers: [reviewer], engines: sharedOptions.success ? sharedOptions.data : {} }) ?? {};
+        const runnerAgentTarget = reviewer.runnerAgentTarget ?? (sharedRunner.success ? sharedRunner.data : undefined);
+        const patchOptions = (patch: Record<string, unknown>) => {
+            const next = Object.assign({}, reviewer, { options: ReviewEngineInputSchema.parse(projectNativeJsonValueForTransport({ ...options, ...patch })) });
+            const nextRoster = roster.map((current, index) => index === reviewerIndex ? next : current);
+            const literal = (value: unknown) => ({ kind: 'literal' as const, value: projectNativeJsonValueForTransport(value) });
+            const nextInput = draft.steps ? { ...block.input,
+                steps: literal(draft.steps.map((step, index) => index === stageIndex ? { ...step, reviewers: nextRoster } : step)),
+                ...(stageIndex === 0 && reviewers?.kind === 'literal' ? { reviewers: literal(nextRoster) } : {}),
+            } : { ...block.input, reviewers: literal(nextRoster) };
+            onChange({ ...block, input: nextInput });
+        };
+        const rowId = `${stageIndex}:${reviewerIndex}`;
+        return <ExecutionRunProfileOptionsDisclosure key={rowId} testID={`workflow-review-options:${rowId}`}
+            header={({ headerProps }) => <Item {...headerProps} testID={`workflow-review-options:${rowId}:header`} title={item.label} />}>
+            <ExecutionRunProfileOptionFields profile={profile} options={options} editable={editable}
+                predicateContext={projectReviewRunnerOptionContextV1({ ...reviewer, runnerAgentTarget },
+                    !item.runnerAgents?.length && target && 'identity' in target ? target.identity : undefined)} onPatch={patchOptions} />
+        </ExecutionRunProfileOptionsDisclosure>;
+    }))}</>;
 }
 
 /**
@@ -194,10 +289,16 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const sendToBinding = React.useMemo<WorkflowActionFieldBindingV1 | undefined>(() => sendTo === null || sendTo.length === 0 ? undefined
         : { kind: 'literal', value: sendTo.map(({ channelId }) => channelId) }, [sendTo]);
     const choosesSeriesView = choosesWorkflowSeriesView(block);
+    const readsSavedView = spec !== null && block.actionId === readDataViewActionId && block.input.definition === undefined;
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
-        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
-        const rows = choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
+        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints);
+        const viewRow: ActionFieldRow = { key: 'artifactId', label: t('workflows.triggers.hosted.view'), required: true, hint: null };
+        const statementTyped = block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+            && block.input.savedQuery === undefined && (block.input.statement ?? block.input.statements) !== undefined;
+        const rows = readsSavedView ? [viewRow, ...allRows.filter(row => row.key !== viewRow.key)]
+            : statementTyped ? allRows.filter(row => row.key !== 'savedQuery')
+            : choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
             : sendTo !== null ? allRows.filter(row => row.key !== 'channelDestinations') : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {
             if (!row.nestedFields) return [row.key];
@@ -206,7 +307,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 .map(field => field.path);
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
-    }, [block, choosesSeriesView, sendTo, spec, props.selected, shownInput]);
+    }, [block, choosesSeriesView, readsSavedView, sendTo, spec, props.selected, shownInput]);
     const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
@@ -242,16 +343,37 @@ export function WorkflowActionBlockEditor(props: Readonly<{
 
     // Keep meaningful values, declared defaults and fields that need attention in view.
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
+    const isDatabaseTargetField = (row: ActionFieldRow) => row.key === 'target' && isDatabaseActionIdV1(block.actionId);
+    const isSavedQueryField = (key: string) => key === 'savedQuery' && block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1;
     const [allSettingsShown, setAllSettingsShown] = React.useState(false);
     const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
-        shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required && props.fieldIssues?.[row.key] === undefined);
+        !isSavedQueryField(row.key) &&
+        shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required
+        && !isDatabaseTargetField(row) && props.fieldIssues?.[row.key] === undefined
+        || isFilledByTrigger(block, row.key) && props.fieldIssues?.[row.key] === undefined);
     const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
     const moreSettingsShown = quietRows.length > 0 && props.selected === true;
+    // Taking focus leads to the first field to fix; a step with none takes it on its name.
+    const issueFieldKey = shownRows.find((row) => props.fieldIssues?.[row.key] !== undefined)?.key;
+    const issueFieldRef = React.useRef<WorkflowBindingRowHandle>(null);
+    const { focusRegistration } = props;
+    const registerFocus = React.useMemo(() => focusRegistration === undefined ? undefined : (focusName: (() => void) | null) =>
+        focusRegistration(focusName === null ? null : () => (issueFieldRef.current?.focus ?? focusName)()), [focusRegistration]);
 
     const setBinding = (key: string, binding: WorkflowActionFieldBindingV1 | undefined) => {
         // Send to is one field over two inputs: clearing or binding it leaves no recipients of an earlier choice behind.
         const replaced = key === 'channels' && sendTo !== null ? [key, 'channelDestinations'] : [key];
         const rest = Object.fromEntries(Object.entries(block.input).filter(([name]) => !replaced.includes(name)));
+        if (isSavedQueryField(key)) {
+            const { parameters, ...input } = rest;
+            // A saved query brings its own database, so it replaces one chosen before. Imported operands stay intact until edited.
+            const { target: _target, ...kept } = input;
+            props.onChangeBlock({ ...block, input: binding === undefined ? input : {
+                ...kept, [key]: binding, mode: { kind: 'literal', value: 'read' },
+                parameters: parameters ?? { kind: 'literal', value: [] },
+            } });
+            return;
+        }
         props.onChangeBlock({ ...block, input: binding === undefined ? rest : { ...rest, [key]: binding } });
     };
     const setGroupOpen = (key: string, open: boolean) => setOpenGroups(current => {
@@ -278,7 +400,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 selected={props.selected}
                 unnamed={resolveWorkflowUnnamedHeading(block)}
                 visibleOrdinal={props.visibleOrdinal ?? null}
-                {...(props.focusRegistration === undefined ? {} : { focusRegistration: props.focusRegistration })}
+                {...(registerFocus === undefined ? {} : { focusRegistration: registerFocus })}
                 displayName={displayName}
                 {...(headingCarriesCard && actionSource !== undefined ? { sourceLabel: actionSource } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
@@ -315,15 +437,35 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const initialLiteral = spec?.initialInput?.[row.key] ?? (row.nestedFields === undefined ? undefined : EMPTY_GROUP.value);
                 const optionalGroup = row.required ? undefined : row.nestedFields;
                 const fieldId = `${rowPrefix}-field-${row.key}`;
+                const choosesSavedView = readsSavedView && row.key === 'artifactId';
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
-                const typed = binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
-                const unsetLabel = row.hint?.unsetLabel;
+                const databaseTarget = isDatabaseTargetField(row);
+                const fixedConnection = databaseTarget && binding?.kind === 'literal'
+                    && DatabaseConnectionTargetV1Schema.safeParse(binding.value).success;
+                const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
+                    || (binding.kind === 'literal' && binding.value === ''));
+                const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
+                const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined
+                    && (ONE_VALUE_WIDGETS.has(row.hint.widget) || row.hint.widget === 'textarea'
+                        && (isPluginAction || spec?.stringTextareaFields?.has(row.key) === true));
+                const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
+                    && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
+                const unsetLabel = (choosesConnection || choosesSavedView || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
-                const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
+                // A switch that can only be on is no longer set once it is off.
+                const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, row.hint?.widget === 'boolean' && next === undefined || unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
                     ? undefined : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
                 // The field's own control for a literal. Unset, a field with a declared default reads that default as its
                 // value; a chosen value never does, so one whose choices are still loading never reads as the default.
                 const literalField = (readsDefault: boolean) => {
+                    if (choosesConnection) return (value: unknown, onChange: (next: unknown) => void) => (
+                        <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId}
+                            picker={{ testID: `${fieldId}-connection`, onChange }} />
+                    );
+                    if (choosesSavedView) return (value: unknown, onChange: (next: unknown) => void) => (
+                        <WorkflowDataViewValue artifactId={typeof value === 'string' && value !== '' ? value : null}
+                            picker={{ testID: `${fieldId}-literal`, access: 'readable', onChange }} />
+                    );
                     const hint = row.hint;
                     const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [
                         readsDefault && unsetLabel !== undefined ? { ...hint, placeholder: unsetLabel }
@@ -350,13 +492,14 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 return (
                     <WorkflowBindingRow
                         key={row.key}
+                        {...(row.key === issueFieldKey ? { focusRef: issueFieldRef } : {})}
                         testID={fieldId}
                         label={row.label}
                         required={row.required}
                         structured={row.hint?.widget === 'json'}
                         {...(literalOnly ? { note: t('workflows.actionTitles.commandValuesInEnv') } : {})}
                         binding={binding}
-                        {...(row.hint?.unsetLabel === undefined ? {} : { defaultLabel: row.hint.unsetLabel })}
+                        {...(unsetLabel === undefined ? {} : { defaultLabel: unsetLabel })}
                         referenceLabels={props.referenceLabels?.[row.key]}
                         draft={props.draft}
                         fieldName={row.key}
@@ -364,8 +507,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         editing={props.selected === true}
                         onEdit={props.onSelect}
                         {...(choosesSendTo && sendToChoice.recipientsUnavailable ? { issue: t('workflows.bi.scheduledDestinationUnavailable') }
-                            : props.fieldIssues?.[row.key] === undefined ? {} : { issue: props.fieldIssues[row.key] })}
+                            : props.fieldIssues?.[row.key] !== undefined ? { issue: props.fieldIssues[row.key] }
+                                : holdsSeveral ? { issue: t('workflows.page.blocks.oneValueOnly') } : {})}
                         formatLiteral={(value) => {
+                            if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
+                            if (choosesSavedView && typeof value === 'string') return <WorkflowDataViewValue artifactId={value} />;
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
                             const execution = formatWorkflowExecutionLiteral(value, row.key);
@@ -479,6 +625,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 </HappierPressable>
             )}</>}
             </WorkflowKindCard>
+            {props.selected === true && block.actionId === REVIEW_START_ACTION_ID_V1 ? <WorkflowReviewOptionFields block={block} scope={catalogScope}
+                editable={editable} onChange={props.onChangeBlock} /> : null}
             {props.slots?.reviewedCard ?? null}
             {props.slots?.footer ?? null}
         </View>

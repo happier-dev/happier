@@ -1,5 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -26,7 +27,7 @@ import { readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
   verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as executionAuthorizationOwner from './externalActionExecutionAuthorization';
-import { prepareInstalledWorkflowActionAuthorization } from './installedWorkflowActionAuthorization';
+import { prepareInstalledWorkflowActionAuthorizationResult } from './installedWorkflowActionAuthorization';
 import { createSessionListActionDeps } from '@/session/actions/sessionListActionDependency';
 import { openExternalActionRequestV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectDeploymentReadAdmissionV1, projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -61,6 +62,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -972,14 +974,14 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       input: { sessionId: sessionTarget.sessionId, notes: 'Admitted notes' }, target: sessionTarget,
       machineId: 'publisher', serverId: 'bob-profile', serverIdentityId: 'srv_bob_home',
       serverHttpBaseUrl: 'https://home.test', installationId: 'publisher-installation', privateKey: keys.secretKey };
-    expect(await prepareInstalledWorkflowActionAuthorization(request))
-      .toMatchObject({ binding: { target: sessionTarget, workflowActionOrigin: { runId: 'run', requestId } } });
+    expect(await prepareInstalledWorkflowActionAuthorizationResult(request))
+      .toMatchObject({ authorization: { binding: { target: sessionTarget, workflowActionOrigin: { runId: 'run', requestId } } } });
     expect(get).toHaveBeenCalledTimes(1);
     expect(mints).toBe(1);
-    expect(await prepareInstalledWorkflowActionAuthorization({ ...request,
+    expect(await prepareInstalledWorkflowActionAuthorizationResult({ ...request,
       context: { ...context, agentStartContext: { ...start, baseline: { ...start.baseline, machineId: 'another-publisher' } } },
     })).toBeNull();
-    expect(await prepareInstalledWorkflowActionAuthorization({ ...request,
+    expect(await prepareInstalledWorkflowActionAuthorizationResult({ ...request,
       context: { ...context, executionRunWorkflowRunId: 'another-run' },
     })).toBeNull();
     expect(get).toHaveBeenCalledTimes(1);
@@ -1237,7 +1239,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         } };
         const receiving = { installationId: 'controller-installation', privateKey: keys.secretKey,
           serverHttpBaseUrl: 'https://home.test' };
-        const received = await executeExternalAction({ actionId, envelope: request.envelope, principal: {
+        const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: request.envelope, principal: {
           accountId: 'bob', authentication, authority: 'account_automation', workflowActionOrigin: { runId, requestId },
         }, currentMachineId: controller.machineId, currentAccountId: 'bob',
         currentServerId: 'srv_bob_home', currentServerHttpBaseUrl: receiving.serverHttpBaseUrl,
@@ -1276,12 +1278,13 @@ describe('requester HTTP authority on the existing external Action carrier', () 
 
   // Owner ruling 2026-11-23 "tell once, never block": a Workflow leaf on a Machine
   // another person holds seals to Home's verified destination like any other use.
-  it.each(['sealed', 'installation', 'custodian', 'account_automation', 'api_token'] as const)(
+  it.each(['sealed', 'shared_publisher', 'installation', 'custodian', 'account_automation', 'api_token'] as const)(
     'seals a Workflow leaf on another person\'s Machine to the Home-verified installation only (%s)', async variant => {
     // Both CLI sign-ins carry the requester's identity; the automation authority travels with them.
     const authentication = variant === 'account_automation' || variant === 'api_token' ? { kind: 'account' as const, tokenEpoch: 7 }
-      : { kind: 'terminal' as const, tokenEpoch: 9 };
+      : { kind: 'terminal' as const, tokenEpoch: variant === 'shared_publisher' ? 0 : 9 };
     const token = variant === 'account_automation' || variant === 'api_token' ? accountToken
+      : variant === 'shared_publisher' ? createOtherComputerSignInToken('bob', 'publisher')
       : `${encodeTokenPart({ alg: 'none' })}.${encodeTokenPart({ sub: 'bob', tokenEpoch: 9,
         provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })}.signature`;
     const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
@@ -1310,8 +1313,21 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     let minted = 0;
     let delivered: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
     vi.spyOn(axios, 'post').mockImplementation(async (url, raw, config) => {
-      const otherComputerSignIn = answerOtherComputerSignIn(String(url), raw, config);
-      if (otherComputerSignIn) return otherComputerSignIn;
+      const headers = Object.fromEntries(Object.entries(config?.headers ?? {}));
+      const otherComputerSignIn = answerOtherComputerSignIn(String(url), raw, { headers });
+      if (otherComputerSignIn) {
+        if (variant !== 'shared_publisher') return otherComputerSignIn;
+        const path = ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+        const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+        const authorized = config?.headers?.Authorization === `Bearer ${token}`
+          && config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'foreign-leaf-root'
+          && typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+            authorizationToken: 'foreign-leaf-root', effectActionId: actionId, target: controller,
+            installationId: 'publisher-installation', requestId, method: 'POST', path, body: raw,
+            publicKey: keys.publicKey, signature,
+          });
+        return authorized ? otherComputerSignIn : { status: 403, data: { error: 'present_user_required' } };
+      }
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(raw)));
       if (String(url).endsWith('/execution-authorization')) {
         minted += 1;
@@ -1480,7 +1496,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       authorization: received, target, serverId: args.serverId, serverIdentityId: args.serverIdentityId,
       serverHttpBaseUrl: args.serverHttpBaseUrl, installationId: args.installationId, privateKey: keys.secretKey,
     })).rejects.toMatchObject({ failure: { errorCode: 'action_forbidden',
-      error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)' } });
+      error: expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./) } });
     expect(post).toHaveBeenCalledTimes(2);
   });
 
@@ -1560,7 +1576,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     await expect(verifyExternalActionExecutionAuthorizationCurrent({ authorization: nativeAuthorization, effectActionId: nativeAuthorization.binding.actionId,
       target, privateKey: keys.secretKey, installationId: authorization.binding.installationId,
       serverHttpBaseUrl: 'https://home.test' })).rejects.toMatchObject({
-      ok: false, errorCode: code, error: `action_forbidden (home_signed_authorization_rejected:${phase})`,
+      ok: false, errorCode: code, error: phase === 'verification_purpose' ? expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./)
+          : `action_forbidden (home_signed_authorization_rejected:${phase})`,
       failureCause: { phase: `home.authorization.${phase}`, httpStatus: status },
     });
     expect(post).toHaveBeenCalledTimes(1);
@@ -1589,6 +1606,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: payload });
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: machineId, currentServerId: 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN',
       verifyPat: createDaemonPatVerifier({ accountId: 'bob', introspect: async () => ({ ok: true, ...principal, expiresAt: null }) }),
       executor: createActionExecutor(createUnavailableActionTransportDeps()),
@@ -1647,6 +1665,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: refusal.statusCode, data: refusal.payload });
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: target.machineId, currentServerId: 'bob-profile',
       verifyPat: createDaemonPatVerifier({ accountId: 'bob', introspect: async () => ({
         ok: true, ...principal, expiresAt: null,
@@ -1677,6 +1696,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const sessionSpawnNew = vi.fn(async () => ({ type: 'pending' as const, retryWithSameCreationKey: true, outcome: 'accepted' as const }));
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: target.machineId, currentServerId: 'bob-profile',
       verifyPat: createDaemonPatVerifier({ accountId: 'bob', introspect: async () => ({ ok: true, ...principal, expiresAt: null }) }),
       executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -1884,7 +1904,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       error: 'invalid_token', authorizationRefusal: 'verification_purpose',
     } });
     await expect(prepare(input)).rejects.toMatchObject({
-      errorCode: 'action_forbidden', error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)',
+      errorCode: 'action_forbidden', error: expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./),
       failureCause: { phase: 'home.authorization.verification_purpose', httpStatus: 401 },
     });
     expect(post).toHaveBeenCalledTimes(1);
@@ -2182,7 +2202,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         return { attemptedChannels: 1, deliveredChannels: valid ? 1 : 0 };
       },
     });
-    const result = await executeExternalAction({ actionId: 'notifications.notify_me', envelope, principal,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'notifications.notify_me', envelope, principal,
       currentMachineId: target.machineId, currentServerId: 'bob-profile', currentServerHttpBaseUrl: 'https://bob-home.test',
       currentInstallationId: 'alice-installation', executionAuthorization: authorization,
       externalActionMachineRequestPrivateKey: keys.secretKey,
@@ -2243,7 +2263,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         return { attemptedChannels: 1, deliveredChannels: 0 };
       },
     });
-    await executeExternalAction({ actionId: 'notifications.notify_me', envelope, principal,
+    await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'notifications.notify_me', envelope, principal,
       currentMachineId: target.machineId, currentServerId: 'bob-profile', currentServerHttpBaseUrl: 'https://bob-home.test',
       currentInstallationId: 'alice-installation', executionAuthorization: authorization,
       externalActionMachineRequestPrivateKey: keys.secretKey,

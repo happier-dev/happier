@@ -44,7 +44,11 @@ export type {
     TriageListScopeUnitsInputV1,
     TriageListScopeUnitsResultV1,
 } from './scopeSelection.js';
-export { buildTriageEntryPageV1, buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1 } from './entryRoute.js';
+export {
+    buildTriageEntryPageV1, buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
+    buildTriageLabelledTaskQueuePageV1, buildTriageScopeUnitRouteSegmentV1, buildTriageLabelRouteSegmentV1,
+    buildTriageReadyRouteSegmentV1, TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1,
+} from './entryRoute.js';
 export {
     triageTaskStatusCategoryV1,
     TriageEntryRelationsV1Schema, TriageTaskFieldV1Schema,
@@ -56,6 +60,7 @@ export {
     TriageAssigneeIdsV1Schema, TriageTaskFieldChoicesV1Schema, TriageTaskFieldsV1Schema, TriageTaskCreateFieldsV1Schema,
     TriageTaskCreateInputV1Schema, TriageTaskEditInputV1Schema, TriageTaskTransitionInputV1Schema,
     TriageTaskCreateConnectedAccountInputV1Schema, TriageTaskEditConnectedAccountInputV1Schema,
+    TriageTaskVersionedEditConnectedAccountInputV1Schema,
     TriageTaskTransitionConnectedAccountInputV1Schema, TriageTaskWriteResultV1Schema, TriageTaskWriteInvocationFailureV1Schema,
     TriageTaskTransitionFieldValuesV1Schema, TriageTaskVersionV1Schema,
 } from './tasks.js';
@@ -63,6 +68,10 @@ export type { TriageTaskFieldChoicesV1, TriageTaskFieldsV1, TriageTaskCreateFiel
 export type { TriageTaskWriteRefusedV1, TriageTaskWriteInvocationFailureV1 } from './tasks.js';
 export {
     INTERNAL_TASK_SOURCE_V1,
+    INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+    TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1,
+    INTERNAL_TASK_OWNERSHIP_SCOPE_V1,
     internalTaskLocalRefV1,
     internalTaskOwnerAccountIdV1,
     isInternalTaskReferenceV1,
@@ -133,7 +142,10 @@ export {
 
 export { readTriageResponseHeaderV1 } from './httpHeaders.js';
 
-export { TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1, TriageSourceFailureV1Schema } from './diagnostics.js';
+export {
+    isTriageSourceSortFallbackV1, TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1,
+    TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1, TriageSourceFailureV1Schema,
+} from './diagnostics.js';
 export type { TriageSourceFailureV1 } from './diagnostics.js';
 
 export {
@@ -290,6 +302,7 @@ export type {
 } from './observations.js';
 
 export {
+    TriageExactReadContentWithheldReasonV1Schema,
     TriageGetInputV1Schema,
     triageGetInputFieldsV1,
     TriageGetResultV1Schema,
@@ -495,3 +508,5 @@ export {
     triageReviewPublicationPlanInputDescriptionV1,
     triageReviewPublicationVerdictConfirmationFieldV1,
 } from './entryActionInputHints.js';
+
+export * from './resolveResource.js';

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
@@ -62,7 +63,8 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
     targetSelection?: MachineAdministrationTargetSelectionV1; initialMachineTarget?: MachineAdministrationTargetV1 | null;
     machineChoices?: boolean;
     /** A focused setup flow reads only its service before joining accounts, pools and labels. */
-    serviceKey?: string }>) {
+    serviceKey?: string;
+    accountInventory?: Readonly<AccountProfile['connectedAccountsV4']> }>) {
     const presented = useLayoutPresentationActive();
     const { scope, targetSelection, appShellProjection, daemonAgentProjection, agentEntries, agentsKnown, agentUses }
         = useConnectedServicesAgentUses(options);
@@ -136,8 +138,9 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
     // Slot assignments and saved Agent defaults describe configuration, not live usage.
     // Reuse the catalog's targetability decision; contribution containers have no target key.
     // Naming a consumer never requests a Machine.
+    const gatewayServerId = gatewayCatalog?.scope.serverId;
     const gateways = React.useMemo((): readonly ConnectedServicesGatewayRow[] | null => {
-        if (!gatewayRows) return null;
+        if (!gatewayRows || !gatewayServerId) return null;
         const agentsByConnectionId = new Map<string, Array<Readonly<{ agentId: string; title: string }>>>();
         for (const agent of agentEntries) {
             const key = agent.backendTargetKey;
@@ -154,12 +157,12 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
             const consumers = agentsByConnectionId.get(row.connectionId) ?? [];
             const agents = consumers.map(agent => agent.title).join(' · ');
             return {
-                ...row, agents: consumers, detailRoute: buildConnectedServicesGatewayRoute({ connectionId: row.connectionId }),
+                ...row, agents: consumers, detailRoute: buildConnectedServicesGatewayRoute({ connectionId: row.connectionId, serverId: gatewayServerId }),
                 // Off says so first (lab Providers rail "Off · ChatGPT"); serving claims are for a gateway that is on.
                 summary: presentProviderGatewayServiceSummary({ enabled: row.enabled, services, agents }),
             };
         });
-    }, [gatewayRows, agentEntries, settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    }, [gatewayRows, gatewayServerId, agentEntries, settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
         registrySnapshot, localizePluginText, locale]);
 
     const legacyServices = useProfile(profile => options.serviceKey === undefined ? profile.connectedServicesV2
@@ -167,10 +170,12 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
             const entry = getLegacyConnectedServiceRegistryEntry(service.serviceId);
             return entry.service && buildQualifiedPluginContributionKey(entry.service) === options.serviceKey;
         }), ['connectedServicesV2']);
-    const qualifiedAccounts = useProfile(profile => transport !== 'advertised-v4' ? NO_ACCOUNTS
-        : options.serviceKey === undefined ? profile.connectedAccountsV4
-            : profile.connectedAccountsV4.filter(account => buildQualifiedPluginContributionKey(account.ref.service) === options.serviceKey),
-        transport === 'advertised-v4' ? ['connectedAccountsV4'] : []);
+    const qualifiedAccounts = useProfile(profile => {
+        if (transport !== 'advertised-v4') return NO_ACCOUNTS;
+        const inventory = options.accountInventory ?? profile.connectedAccountsV4;
+        return options.serviceKey === undefined ? inventory
+            : inventory.filter(account => buildQualifiedPluginContributionKey(account.ref.service) === options.serviceKey);
+    }, transport === 'advertised-v4' && options.accountInventory === undefined ? ['connectedAccountsV4'] : []);
     const qualifiedGroups = useProfile(profile => transport !== 'advertised-v4' ? NO_ACCOUNTS
         : options.serviceKey === undefined ? profile.connectedAccountGroupsV4
             : profile.connectedAccountGroupsV4.filter(group => buildQualifiedPluginContributionKey(group.ref.service) === options.serviceKey),

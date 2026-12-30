@@ -52,8 +52,8 @@ describe('activateInactiveUsageLimitResume', () => {
   it('admits the ready native backoff continuation instead of spawning an empty runtime', async () => {
     await expect(activateInactiveUsageLimitResume(params)).resolves.toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
-      expect.objectContaining({ deliveryMode: 'continuation_if_no_queued_user_input',
-        requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+    expect(http.post.mock.calls.find(([url]) => url.endsWith(`/v2/sessions/${sessionId}/pending`))?.[1]).not.toHaveProperty('deliveryMode');
     expect(http.post).toHaveBeenCalledOnce();
   });
 
@@ -70,8 +70,8 @@ describe('activateInactiveUsageLimitResume', () => {
     const checkedMetadata = (checked as { metadata: Record<string, unknown> }).metadata;
     await expect(activateInactiveUsageLimitResume({ ...params, metadata: checkedMetadata })).resolves.toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
-      expect.objectContaining({ deliveryMode: 'continuation_if_no_queued_user_input',
-        requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+    expect(http.post.mock.calls.find(([url]) => url.endsWith(`/v2/sessions/${sessionId}/pending`))?.[1]).not.toHaveProperty('deliveryMode');
   });
 
   it('continues the same untimed failure after a native quota observation supplies its reset time', async () => {
@@ -86,8 +86,8 @@ describe('activateInactiveUsageLimitResume', () => {
     await expect(activateInactiveUsageLimitResume({ ...params,
       rawSession: observedSession, metadata: observedMetadata })).resolves.toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
-      expect.objectContaining({ deliveryMode: 'continuation_if_no_queued_user_input',
-        requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+    expect(http.post.mock.calls.find(([url]) => url.endsWith(`/v2/sessions/${sessionId}/pending`))?.[1]).not.toHaveProperty('deliveryMode');
     expect(observedSession.lastRuntimeIssue.usageLimit?.resetAtMs).toBeNull();
     expect(observedRecovery.issueFingerprint).toBe(buildUsageLimitIssueFingerprint(untimedIssue));
   });

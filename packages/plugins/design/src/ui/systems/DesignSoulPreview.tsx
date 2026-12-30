@@ -13,6 +13,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
+import { chooseDesignArtifactFolder, designArtifactFolderName, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { DesignOwnerRow } from '../DesignOwnerRow.js';
 import { chooseDesignArtifactOwner, type DesignOwnerSelection, type DesignTeamOwner } from '../designArtifactWrites.js';
 import { SourceMark } from './SourceMark.js';
@@ -47,10 +48,12 @@ export type DesignSoulPreviewProps = Readonly<{
     onBack?(): void;
     onShare?(): Promise<unknown>;
     onDuplicate?(): Promise<void>;
+    onComment?(): void;
     /** The standalone draft lets its author choose an owner. A Project supplies its own owner. */
     ownership?: DesignSystemOwnerChoice;
     /** Absent for a saved system, which the preview only shows. */
-    onSave?(outcome: DesignBlendOutcome, owner?: DesignTeamOwner): Promise<void>;
+    onSave?(outcome: DesignBlendOutcome, owner?: DesignTeamOwner, folderId?: string): Promise<void>;
+    folderHost?: DesignArtifactFolderHost;
     /**
      * Ask an agent to adjust the soul, through the host's Session handoff; returns the owner’s delivery result so refused input remains editable.
      * Absent where no handoff is offered: the composer is not drawn.
@@ -109,6 +112,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const [menu, setMenu] = useState<DesignAspectV1 | null>(props.initialMenu ?? null);
     const [busy, setBusy] = useState(false);
     const [ownerSelection, setOwnerSelection] = useState(props.ownership?.initial);
+    const [folder, setFolder] = useState<{ id: string; label?: string }>();
     const [duplicating, setDuplicating] = useState(false);
     const [message, setMessage] = useState<string>();
     const [target, setTarget] = useState<(typeof PREVIEW_TARGETS)[number][0]>('app');
@@ -155,10 +159,23 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             setMessage(await failureText(error, say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.'), props.presentFailure, props.signal));
         } finally { setBusy(false); }
     };
+    const chooseFolder = async () => {
+        if (!props.folderHost) return;
+        setBusy(true);
+        setMessage(undefined);
+        try {
+            const id = await chooseDesignArtifactFolder(props.folderHost, props.signal, folder?.id ?? null);
+            if (id === undefined) return;
+            const label = id ? await designArtifactFolderName(props.folderHost, id, props.signal) : undefined;
+            setFolder(id ? { id, label } : undefined);
+        } catch (error) {
+            setMessage(await failureText(error, say('plugins.design.ui.theFolderPickerCouldNot', 'The folder picker could not open.'), props.presentFailure, props.signal));
+        } finally { setBusy(false); }
+    };
     const save = () => {
         setBusy(true);
         setMessage(undefined);
-        void props.onSave?.(outcome, ownerSelection?.owner ?? undefined).catch(async error =>
+        void props.onSave?.(outcome, ownerSelection?.owner ?? undefined, folder?.id).catch(async error =>
             setMessage(await failureText(error, say('plugins.design.ui.theDesignSystemCouldNotBe', 'The design system could not be saved.'), props.presentFailure, props.signal))).finally(() => setBusy(false));
     };
 
@@ -254,20 +271,33 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         </div>
     );
 
+    const ownerControl = props.ownership ? <div className="dss-owner">
+        <PluginUiProvider hostApi={props.ownership.hostApi} context={props.ownership.surface}>
+            <DesignOwnerRow compact label={ownerSelection?.label} disabled={busy} onPress={() => void chooseOwner()} />
+        </PluginUiProvider>
+    </div> : null;
+    const folderControl = props.onSave && props.folderHost?.selectActionInput ? <button
+        type="button" className="dce-btn secondary dss-save-folder" disabled={busy}
+        onClick={() => void chooseFolder()} title={folder?.label}
+    >
+        <span>{folder?.label ?? say('plugins.design.ui.folder', 'Folder')}</span>
+    </button> : null;
+    const showSaveOptionsBelowHeader = phone && folderControl !== null;
+
     return (
         <div className="dss-pv">
             <header className="dss-pvbar">
                 {props.onBack ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.back', 'Back')} onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <h1 className="dss-wt">{props.title}</h1>
-                {props.ownership ? <div className="dss-owner">
-                    <PluginUiProvider hostApi={props.ownership.hostApi} context={props.ownership.surface}>
-                        <DesignOwnerRow compact label={ownerSelection?.label} disabled={busy} onPress={() => void chooseOwner()} />
-                    </PluginUiProvider>
-                </div> : null}
+                {showSaveOptionsBelowHeader ? null : ownerControl}
                 {phone || props.mainPage || !references.length ? null : badge}
                 {history.length && !phone && !props.mainPage ? <span className="dss-edits">{sayCount(history.length, ['plugins.design.ui.1Change', '1 change'], ['plugins.design.ui.changes', '{count} changes'])}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />{say('plugins.design.ui.undo', 'Undo')}</button></span> : null}
                 <span className="sp" />
                 {phone || props.mainPage ? null : specimenModeControl}
+                {props.onComment ? <button type="button" className="dce-btn secondary"
+                    aria-label={say('plugins.design.ui.comment', 'Comment')} onClick={props.onComment}>
+                    <DesignIcon name="comment" />{phone ? null : say('plugins.design.ui.comment', 'Comment')}
+                </button> : null}
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />{say('plugins.design.ui.refineWithAgent', 'Refine with agent')}</button> : null}
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
                     void props.onShare?.().catch(error => setMessage(errorMessage(error, say('plugins.design.ui.sharingCouldNotBeOpened', 'Sharing could not be opened.'))));
@@ -278,8 +308,10 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                     void props.onDuplicate!().catch(error => setMessage(errorMessage(error, say('plugins.design.ui.thisDesignSystemCouldNot', 'This design system could not be duplicated.'))))
                         .finally(() => setDuplicating(false));
                 }}><DesignIcon name="copy" />{say('plugins.design.ui.copyTo', 'Copy to')}</button> : null}
+                {showSaveOptionsBelowHeader ? null : folderControl}
                 {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? say('plugins.design.ui.save', 'Save') : props.saveLabel}</button> : null}
             </header>
+            {showSaveOptionsBelowHeader ? <div className="dss-save-options">{ownerControl}{folderControl}</div> : null}
             {props.notice}
             {props.mainPage ?? <>
             {phone && references.length > 0 ? <div className="dss-phhd">{badge}</div> : null}

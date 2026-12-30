@@ -1,3 +1,5 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountHappierSession } from './index.js';
 import type { EmbedOptions } from './index.js';
@@ -19,7 +21,7 @@ class Port {
   receive(data: unknown) { this.onmessage?.({ data }); }
 }
 const channels: { port1: Port; port2: Port }[] = [];
-const publicKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const publicKey = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url');
 const credential = { token: 'hap_v1_test', expiresAt: '2030-01-01T00:00:00.000Z' };
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
 
@@ -248,6 +250,39 @@ describe('embed host', () => {
     expect(reloaded.onError).toHaveBeenCalledExactlyOnceWith('session_key_not_transferable');
     reloaded.handle.destroy();
   });
+  it('restores the loading and error presentation when an already-ready guest restarts', async () => {
+    const m = mount('A');
+    const placeholder = m.container.querySelector('[role="status"]');
+    m.ready(); await flush();
+    m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 1);
+    expect(m.container.querySelector('[role="status"]')).toBeNull();
+
+    m.getCredential.mockRejectedValueOnce(new Error('session_key_not_transferable'));
+    m.ready();
+    expect(m.container.querySelector('[role="status"]')).toBe(placeholder);
+    await flush();
+    expect(m.container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(m.frame.style.opacity).toBe('0');
+    expect(m.onStateChange).toHaveBeenLastCalledWith({
+      sessionId: 'A', phase: 'error', error: 'session_key_not_transferable',
+    });
+
+    m.ready(); await flush();
+    expect(m.container.querySelector('[role="status"]')).toBe(placeholder);
+    expect(m.container.querySelector('[role="alert"]')).toBeNull();
+    m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 0);
+    expect(m.container.querySelector('[role="status"]')).toBeNull();
+    expect(m.frame.style.opacity).toBe('1');
+    m.handle.destroy();
+  });
+
+  it('tells the host when new chats are off', async () => {
+    const m = mount();
+    m.getCredential.mockRejectedValueOnce({ code: 'new_chat_disabled' });
+    m.ready(); await flush();
+    expect(m.onError).toHaveBeenCalledExactlyOnceWith('new_chat_disabled');
+    m.handle.destroy();
+  });
   it('admits only the exact source, origin and identity; delivers init only to the exact origin', async () => {
     const m = mount('A');
     m.ready({ origin: 'https://evil.example' });
@@ -329,7 +364,7 @@ describe('embed host', () => {
     const m = mount('A'); m.ready(); await flush();
     m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 100);
     const queued = channels[0].port1.onmessage;
-    const freshPublicKey = 'AQ' + 'A'.repeat(41);
+    const freshPublicKey = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(1), 'base64url');
     m.ready({}, { kind: 'ready', bridgeVersion: 1, identity: m.identity, embedPublicKey: freshPublicKey }); await flush();
     expect(channels[0].port1.close).toHaveBeenCalled();
     m.receive({ kind: 'credential.request', sessionId: 'A', embedPublicKey: freshPublicKey, reason: 'expiring' }, 0);

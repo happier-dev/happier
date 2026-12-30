@@ -1,5 +1,6 @@
 import type { RelayAccessExecutionContext } from '@happier-dev/cli-common/relayAccess';
 import {
+  isTailscaleExecutableMissing,
   resolveTailscaleInstallStrategy,
   runTailscaleLogin,
   runTailscaleStatusJson,
@@ -7,7 +8,6 @@ import {
 } from '@happier-dev/cli-common/tailscale';
 
 import type { TailscaleReadinessInspectionOptions, TailscaleReadinessState } from './tailscaleReadinessFlow.js';
-import { isUnavailableTailscaleError } from './tailscaleReadinessFlow.js';
 
 type TailscaleInstallPrompt = Readonly<{
   platform: NodeJS.Platform;
@@ -42,7 +42,7 @@ export async function inspectTailscaleReadinessStateForExecutionContext(
       shareableHttpsUrl: null,
     };
   } catch (error) {
-    if (isUnavailableTailscaleError(error)) {
+    if (isTailscaleExecutableMissing(error)) {
       return {
         installed: false,
         loggedIn: false,

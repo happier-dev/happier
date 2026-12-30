@@ -1,8 +1,11 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { Collection, type CollectionAnatomy } from '../../components/Collection.js';
+import { resolveHappierCollectionGridGeometry } from '../collection/collectionTable.js';
 import { useHappierCollection } from '../collection/useCollection.js';
+import { useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { useHappierTextPresentation } from '../text/Text.js';
 import type { RegistrySourcesUnavailableProps } from './RegistrySourcesUnavailable.js';
 
 /** Three cards across the homepage column (lab hs A2/A3, hm A2). */
@@ -77,14 +80,18 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
     [],
   );
   const gutter = HAPPIER_PAGE_METRICS.sheetInsetPx;
-  // The cards fill the row at any column width (never an extra, empty slot), down to the card's minimum.
-  const room = width - 2 * gutter;
-  const paged = !props.showAll && room > 0 && room < 2 * SHELF_CARD_MIN_WIDTH_PX + gutter;
-  // One row holds as many cards as fit at their minimum (three on a wide column, two on a narrower one).
-  const fits = room > 0 && !paged
-    ? Math.max(1, Math.floor((room + gutter) / (SHELF_CARD_MIN_WIDTH_PX + gutter)))
-    : Number.POSITIVE_INFINITY;
-  const perRow = Math.min(props.perRow ?? SHELF_SIZE, fits);
+  const gridGutter = useHappierColumnEdgeRemainder(gutter);
+  const gap = HAPPIER_PAGE_METRICS.cardGapPx;
+  const { metricScale: textScale } = useHappierTextPresentation({});
+  const room = width - 2 * gridGutter;
+  const geometry = room > 0 ? resolveHappierCollectionGridGeometry({
+    width: room,
+    minCardWidth: SHELF_CARD_MIN_WIDTH_PX * textScale,
+    gap,
+  }) : null;
+  const paged = !props.showAll && geometry?.columns === 1;
+  const maxCards = props.perRow ?? SHELF_SIZE;
+  const perRow = geometry && !paged ? Math.min(maxCards, geometry.columns) : maxCards;
   const cards = React.useMemo(
     () => (props.showAll ? props.items : props.items.slice(0, perRow)),
     [props.items, perRow, props.showAll],
@@ -103,15 +110,13 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
     openKey: null,
     onOpenChange,
   });
+  // Widths fitted to this row are already at the reader's text size. Collection scales its input.
   const minCardWidth = paged
     ? SHELF_CARD_MIN_WIDTH_PX
     : perRow === 1
-      // A single-card full-width shelf (e.g. Featured) must stay 1 column from frame 0, before onLayout measures width.
-      ? Math.max(SHELF_CARD_MIN_WIDTH_PX, room > 0 ? room : 10_000)
-      : Math.max(
-          SHELF_CARD_MIN_WIDTH_PX,
-          Math.floor((room - (perRow - 1) * gutter) / perRow) - 1,
-        );
+      // Keep Featured at one column before onLayout measures its width.
+      ? Math.max(SHELF_CARD_MIN_WIDTH_PX, geometry ? room / textScale : 10_000)
+      : Math.max(SHELF_CARD_MIN_WIDTH_PX, (Math.floor((room - (perRow - 1) * gap) / perRow) - 1) / textScale);
   const { where, glyph, action, columnTitle, testID, headerRight } = props;
   const anatomy = React.useMemo(
     (): CollectionAnatomy<Item> => ({

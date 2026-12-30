@@ -53,12 +53,14 @@ it.each(['plain', 'e2ee'] as const)('retains the relay failure diagnostic withou
 
 it.each([
   { effectAttempted: false, errorCode: 'target_unavailable', disposition: 'notSent' },
+  { effectAttempted: false, errorCode: 'database_connection_unavailable', disposition: 'notSent' },
+  { effectAttempted: undefined, errorCode: 'database_connection_unavailable', disposition: 'outcomeUnknown' },
   // An older Home does not say; the start may have run.
   { effectAttempted: undefined, errorCode: 'target_unavailable', disposition: 'outcomeUnknown' },
   { effectAttempted: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, disposition: 'outcomeUnknown' },
 ])('settles $errorCode with effectAttempted $effectAttempted as $disposition', async ({ effectAttempted, errorCode, disposition }) => {
   const socket = { emit() {}, timeout: () => ({ emitWithAck: async () => ({ ok: false,
-    error: 'RPC target unavailable', errorCode, effectAttempted }) }) };
+    error: errorCode, errorCode, ...(effectAttempted === undefined ? {} : { effectAttempted }) }) }) };
   const failure = await callSocketRpc({ socket, target: { kind: 'session', id: 'guest' }, method: 'execution.run.start',
     params: {}, content: { mode: 'plain' }, timeoutMs: 30_000 }).catch((error: unknown) => error);
   expect(readRpcRequestDisposition(failure)).toBe(disposition);

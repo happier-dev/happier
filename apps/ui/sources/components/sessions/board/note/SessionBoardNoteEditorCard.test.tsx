@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { JSDOM } from 'jsdom';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,8 @@ import { realBoardActions } from '../sessionBoardActionsTestkit';
 
 import { SessionBoardNoteEditorCard } from './SessionBoardNoteEditorCard';
 import { resolveSessionBoardFailurePresentation } from '../sessionBoardFailurePresentation';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const navigationHarness = vi.hoisted(() => ({
     dispatch: vi.fn(),
@@ -198,6 +201,51 @@ describe('SessionBoardNoteEditorCard', () => {
             : null).toBe('Body with final keystroke');
     });
 
+    it.each(['title', 'body'] as const)('leaves the composer shortcut alone and saves from the note %s', async (field) => {
+        const dom = new JSDOM('<textarea id="composer"></textarea><input id="title"><div id="body"><textarea></textarea></div>');
+        vi.stubGlobal('window', dom.window);
+        const document: Document = dom.window.document;
+        const submitted = vi.fn();
+        const savingActions = realBoardActions(async (_path, init) => {
+            if (init?.method !== 'PUT') return Response.json({ record: null });
+            submitted();
+            return Response.json({ operation: 'upsert_item', itemId: 'note-1', outcome: 'created', itemRevision: revision1, layoutRevision: revision1 });
+        }, undefined, { serverId: 'home-1', sessionId: 'session-1' });
+        try {
+            const screen = await renderScreen(<SessionBoardNoteEditorCard
+                sessionId="session-1" itemId="note-1" expectedItemRevision={null}
+                placement={{ tabId: 'overview', tabTitle: 'Overview', width: 'medium' }}
+                initialTitle="Release" initialBody="Body" reachable actions={savingActions} onCancel={vi.fn()}
+            />, {
+                createNodeMock: ({ props }) => props.testID === 'session-board-note-editor-title'
+                    ? document.getElementById('title')
+                    : props.testID === 'session-board-note-editor-body-field' ? document.getElementById('body') : null,
+            });
+            const composer = document.getElementById('composer')!;
+            const send = vi.fn();
+            composer.addEventListener('keydown', send);
+            const press = async (target: Element) => {
+                await act(async () => {
+                    target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                        key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
+                    }));
+                });
+            };
+            await press(composer);
+            expect(send).toHaveBeenCalledOnce();
+            expect(submitted).not.toHaveBeenCalled();
+            editorHarness.value = 'Updated note';
+            await press(document.querySelector(field === 'title' ? '#title' : '#body textarea')!);
+            await vi.waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+            expect(send).toHaveBeenCalledOnce();
+            await screen.unmount();
+        } finally {
+            standardCleanup();
+            dom.window.close();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps the draft visible and explains when Save is awaiting approval', async () => {
         const approvalsCreate = vi.fn(async () => ({ artifactId: 'approval-1' }));
         const approvalActions = realBoardActions(async (_path, init) => {
@@ -241,17 +289,22 @@ describe('SessionBoardNoteEditorCard', () => {
         expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(true);
     });
 
-    it('does not offer review or render an empty latest note before the conflict refresh settles', async () => {
+    it('shows the renamed note beside the draft once the conflict refresh settles', async () => {
         const requestRecoveryRefresh = vi.fn();
-        const screen = await renderScreen(
+        const latestItem = SessionSurfaceItemV1Schema.parse({
+            v: 1, title: 'Release checklist', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: createSessionSurfaceNoteDocumentV1('Body') },
+        });
+        const renderEditor = (refreshed: boolean) => (
             <SessionBoardNoteEditorCard
                 sessionId="session-1"
                 itemId="note-1"
                 expectedItemRevision={revision1}
                 initialTitle="Release"
                 initialBody="Body"
-                latestRevision={null}
-                latestBody={null}
+                latestRevision={refreshed ? revision2 : null}
+                latestBody={refreshed ? 'Body' : null}
+                recoveryObservation={{ state: 'settled', revision: refreshed ? revision2 : null, item: refreshed ? latestItem : null }}
                 reachable
                 actions={realBoardActions(async (path, init) => {
                     if (init?.method === 'PUT') throw new Error('Stale editor must not write');
@@ -260,18 +313,17 @@ describe('SessionBoardNoteEditorCard', () => {
                     return Response.json({ record: {
                         id: 'note-row',
                         address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'note-1' },
-                        content: { t: 'plain', v: {
-                            v: 1, title: 'Release', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
-                            source: { kind: 'declarative', document: createSessionSurfaceNoteDocumentV1('New body') },
-                        } },
+                        content: { t: 'plain', v: latestItem },
                         revision: revision2,
                         createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
                     } });
                 }, undefined, { serverId: 'home-1', sessionId: 'session-1' })}
                 requestRecoveryRefresh={requestRecoveryRefresh}
                 onCancel={vi.fn()}
-            />,
+            />
         );
+        const screen = await renderScreen(renderEditor(false));
+        editorHarness.value = 'Local draft body';
 
         await act(async () => {
             screen.findByTestId('session-board-note-editor-save')?.props.onPress();
@@ -287,6 +339,11 @@ describe('SessionBoardNoteEditorCard', () => {
         });
         expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('session-board-note-editor-review')).toBeNull();
+
+        await screen.update(renderEditor(true));
+        expect(screen.findByTestId('session-board-note-editor-title')?.props.value).toBe('Release');
+        expect(screen.getTextContent()).toContain('Release checklist');
+        expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(false);
     });
 
     it('routes Escape from an editable body through the same unsaved guard', async () => {

@@ -78,7 +78,7 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, runHref, showK
 }>) {
     const router = useRouter();
     const { item, scope } = review;
-    const waits = useReviewWaits(scope)(item);
+    const waits = useReviewWaits(scope)(item) === true;
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
     const href = reviewViewRoute(item.reviewId, { serverId: scope.serverId });
@@ -204,7 +204,7 @@ export function projectMyWorkReviewLinks(
     return joined.map(({ review, run }) => {
         if (run === null) return { review, run };
         const row = rowsByScope.get(serverAccountScopeKeySuffix(review.scope))?.get(run.runId);
-        const runHref = row ? createWorkflowRunListRowRoute(row, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
+        const runHref = row ? createWorkflowRunListRowRoute(row, run.serverId, review.scope.accountId) : createWorkflowRunRoute(run.runId, run.serverId);
         return { review, run, runHref };
     });
 }
@@ -221,7 +221,7 @@ export function projectMyWorkSourceEntries(input: Readonly<{
             node: { kind: 'my_work_source', id: JSON.stringify(['review', review.serverId, review.item.reviewId]),
                 sourceRow: <ReviewWorkRow review={review} runHref={entry.run === null ? null : entry.runHref} showKindMark={input.showKindMarks} /> },
             updatedAt: review.item.updatedAt,
-            attention: run === null && review.item.needsYou.needsYou,
+            attention: review.item.needsYou.needsYou,
             replaces: run ? buildSessionListIndexNodeId(run) : undefined,
         });
     }

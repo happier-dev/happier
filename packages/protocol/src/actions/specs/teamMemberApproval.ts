@@ -5,7 +5,8 @@ import { TeamInvitationCreateInputV1Schema } from '../../teams/invitation.js';
 import { TeamMemberAddInputV1Schema, TeamMemberReactivateInputV1Schema, TeamMemberRoleSetInputV1Schema } from '../../teams/membership.js';
 import { TEAM_SEATS_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamSummaryV1Schema } from '../../teams/projections.js';
-import { readNextTeamSeatChargeV1, TeamSeatRequestDecisionInputV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
+import type { TeamRefInputV1 } from '../../teams/team.js';
+import { readNextTeamSeatChargeV1, readTeamInvitationSeatPurchaseV1, TeamSeatRequestDecisionInputV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 
 /** Recipient-safe names captured by the exact Home's authorized Team/picker readers. */
@@ -15,8 +16,8 @@ export type TeamMemberApprovalPresentation = Readonly<{
 
 /** What the seat costs the Team, read when the question was asked. */
 export type TeamMemberSeatApproval = Readonly<{ teamId: string; priceUnknown: true }>
-  | Readonly<{ teamId: string; priceUnknown?: undefined; monthlyMinor: number; currency: string; dueNowMinor?: number; renewsPlan: boolean;
-    /** An invited person's seat: charged when they join, or asked about again then because the plan is set to end. */
+  | Readonly<{ teamId: string; priceUnknown?: undefined; monthlyMinor: number; currency: string; dueNowMinor?: number; renewsPlan: boolean; purchaseShown?: string;
+    /** An invited person's seat: charged when they join if no paid seat is free, or asked about again then because the plan is set to end. */
     onJoin?: 'charged' | 'asked' }>;
 
 /** The person may not decide seats, or the Home sells none: approving here buys nothing. */
@@ -30,11 +31,12 @@ function approvesSeat(input: unknown): boolean {
 
 /** A price belongs only to a question that approves a seat of the Team it was read from. */
 export function readTeamMemberSeatApproval(preview: unknown, input: unknown): TeamMemberSeatApproval | null {
-  const { teamId, priceUnknown, monthlyMinor, currency, dueNowMinor, renewsPlan, onJoin } = readRecord(readRecord(preview).teamMemberSeat);
+  const { teamId, priceUnknown, monthlyMinor, currency, dueNowMinor, renewsPlan, purchaseShown, onJoin } = readRecord(readRecord(preview).teamMemberSeat);
   if (!approvesSeat(input) || typeof teamId !== 'string' || teamId !== readRecord(input).teamId) return null;
   if (priceUnknown === true) return { teamId, priceUnknown };
   if (typeof monthlyMinor !== 'number' || typeof currency !== 'string') return null;
   return { teamId, monthlyMinor, currency, ...(typeof dueNowMinor === 'number' ? { dueNowMinor } : {}), renewsPlan: renewsPlan === true,
+    ...(typeof purchaseShown === 'string' && purchaseShown ? { purchaseShown } : {}),
     ...(onJoin === 'charged' || onJoin === 'asked' ? { onJoin } : {}) };
 }
 
@@ -60,16 +62,34 @@ export async function prepareTeamMemberSeatApproval(params: Readonly<{
     const { nextSeatDueNowMinor, monthlyPrice } = seats.data;
     const price = { teamId, monthlyMinor: monthlyPrice.amountMinor, currency: monthlyPrice.currency };
     // An invited person is charged for when they join, and joining never renews an ending plan.
-    if (invitation) return { ...price, renewsPlan: false,
-      onJoin: seats.data.billingActions?.cancellationScheduled ? 'asked' : 'charged' };
-    const { buysSeat, renewsPlan } = readNextTeamSeatChargeV1(seats.data);
+    if (invitation) {
+      if (seats.data.billingActions?.cancellationScheduled) return { ...price, renewsPlan: false, onJoin: 'asked' };
+      const purchaseShown = readTeamInvitationSeatPurchaseV1(seats.data);
+      return purchaseShown ? { ...price, renewsPlan: false, onJoin: 'charged', purchaseShown }
+        : { teamId, priceUnknown: true };
+    }
+    const { buysSeat, renewsPlan, purchaseShown } = readNextTeamSeatChargeV1(seats.data);
     // The approval's "nothing today" is for a seat already paid for.
     const dueNowMinor = buysSeat && nextSeatDueNowMinor === 0 ? undefined : nextSeatDueNowMinor;
-    return { ...price, dueNowMinor, renewsPlan };
+    return { ...price, dueNowMinor, renewsPlan, ...(purchaseShown ? { purchaseShown } : {}) };
   } catch {
     params.context.signal?.throwIfAborted();
     return { teamId, priceUnknown: true };
   }
+}
+
+/** Bind the purchase and renewal to the price the person saw. */
+export function bindTeamSeatPriceShown(actionArgs: unknown, seat: TeamMemberSeatApproval | null): unknown {
+  if (!approvesSeat(actionArgs)) return actionArgs;
+  const { renewalShown: _claimedRenewal, purchaseShown: _claimedPurchase, ...asked } = readRecord(actionArgs);
+  const invitation = TeamInvitationCreateInputV1Schema.safeParse(asked).success;
+  if (invitation && (!seat || seat.priceUnknown || !seat.purchaseShown)) {
+    const { approveSeat: _unpricedApproval, ...unpriced } = asked;
+    return unpriced;
+  }
+  if (!seat || seat.priceUnknown) return asked;
+  return { ...asked, ...(seat.renewsPlan ? { renewalShown: true } : {}),
+    ...(seat.purchaseShown ? { purchaseShown: seat.purchaseShown } : {}) };
 }
 
 export function describeTeamMemberSeatApproval(seat: TeamMemberSeatApproval): string {
@@ -78,7 +98,7 @@ export function describeTeamMemberSeatApproval(seat: TeamMemberSeatApproval): st
     minimumFractionDigits: minor % 100 === 0 ? 0 : 2 }).format(minor / 100);
   const today = seat.dueNowMinor === undefined ? '' : seat.dueNowMinor === 0 ? ', nothing today' : `, about ${amount(seat.dueNowMinor)} today before tax`;
   if (seat.onJoin) return `The seat costs the Team ${amount(seat.monthlyMinor)} a month${seat.onJoin === 'charged'
-    ? ', charged when they join.' : '. The plan is set to end, so an owner is asked again when they join.'}`;
+    ? ', charged when they join unless a paid seat is free.' : '. The plan is set to end, so an owner is asked again when they join.'}`;
   return `The seat costs the Team ${amount(seat.monthlyMinor)} a month${today}.${seat.renewsPlan ? ' The plan is set to end and renews again.' : ''}`;
 }
 
@@ -102,7 +122,7 @@ export async function prepareTeamMemberApprovalPresentation(params: Readonly<{
   if (!input.success || !read) return null;
   try {
     const [teamValue, accountsValue] = await Promise.all([
-      read({ actionId: 'teams.get', input: { teamId: input.data.teamId }, context: params.context, signal: params.context.signal }),
+      read({ actionId: 'teams.get', input: { v: 1, teamId: input.data.teamId } satisfies TeamRefInputV1, context: params.context, signal: params.context.signal }),
       read({ actionId: 'home.accounts.search', input: { query: input.data.accountId,
         scope: { kind: 'team', teamId: input.data.teamId } }, context: params.context, signal: params.context.signal }),
     ]);

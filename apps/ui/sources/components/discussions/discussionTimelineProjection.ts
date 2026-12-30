@@ -1,3 +1,4 @@
+import type { DiscussionCrewInvitation } from './projectDiscussionCrewInvitations';
 import {
   type DiscussionExternalSourceV1,
   DiscussionSelectionSourceV1Schema,
@@ -5,6 +6,7 @@ import {
   readDiscussionMentionedParticipantIdsV1,
   readDiscussionMessageExpressionV1,
   readDiscussionMessagePartsV1,
+  readDiscussionReturnedTask,
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
@@ -34,6 +36,12 @@ import { projectMessageAttachmentReference, projectMessageMentionReference, read
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
+type DiscussionParticipantLabels = Readonly<{
+  account?: (id: string) => string | null;
+  session?: (id: string) => string | null;
+  isSessionVisible?: (id: string) => boolean;
+}>;
+
 type DiscussionMessageReference = InlineMessageReference &
   Readonly<{
     participant?: Extract<
@@ -61,10 +69,11 @@ export function readDiscussionAttachmentImageNumbers(attachments: readonly Store
 /** Typed Discussion parts feed the same Markdown inline seam as Session references. */
 export function projectDiscussionMessageReferences(
   content: NonNullable<DiscussionOpenedMessageV1['content']>,
-  labels: Readonly<{
-    account?: (id: string) => string | null;
-    session?: (id: string) => string | null;
+  labels: DiscussionParticipantLabels & Readonly<{
     task?: (entry: TriageEntryRefV1) => string | null;
+    omitTask?: (entry: TriageEntryRefV1) => boolean;
+    taskText?: (entry: TriageEntryRefV1) => string | undefined;
+    omitTextAt?: number;
   }> = {},
   mode?: Parameters<typeof readDiscussionMessagePartsV1>[1],
   /** A thread row draws its files below the body (the Session's tiles and chips), so only authored chips stay inline. */
@@ -89,7 +98,7 @@ export function projectDiscussionMessageReferences(
     : readDiscussionAttachmentImageNumbers(messageParts.flatMap(part => part.t === 'attachment' ? [part.attachment] : []));
   const sourceParts = messageParts.map(
     (part, position): string | DiscussionMessageReference => {
-      if (part.t === 'text') return part.text;
+      if (part.t === 'text') return position === labels.omitTextAt ? '' : part.text;
       if (part.t === 'reference' || part.t === 'expression') {
         const expression = readDiscussionMessageExpressionV1(part);
         const standalone = part.t === 'expression' && part.attachment.presentation.expressionItemType !== 'emoji';
@@ -130,6 +139,9 @@ export function projectDiscussionMessageReferences(
         return '';
       }
       if (part.t === 'triage_entry') {
+        if (labels.omitTask?.(part.entry)) return '';
+        const taskText = labels.taskText?.(part.entry);
+        if (taskText !== undefined) return taskText;
         const label = labels.task?.(part.entry) ?? (isInternalTaskReferenceV1(part.entry)
           ? t('session.collaboration.discussion.quote.task') : 'Triage');
         entries.push({
@@ -143,9 +155,10 @@ export function projectDiscussionMessageReferences(
         part.participant.kind === 'account'
           ? part.participant.accountId
           : part.participant.sessionId;
-      const label =
-        (account ? labels.account?.(id) : labels.session?.(id)) ??
-        t(
+      const sessionVisible = account ? undefined : labels.isSessionVisible?.(id);
+      const sessionLabel = account || sessionVisible === false ? null
+        : (sessionVisible === true ? part.label : undefined) ?? labels.session?.(id);
+      const label = (account ? labels.account?.(id) : sessionLabel) ?? t(
           account
             ? 'session.collaboration.discussion.collaborator'
             : 'session.collaboration.discussion.heldParticipant',
@@ -322,10 +335,7 @@ export function readDiscussionQuotedAnswer(
 /** Readable message content as one preview line; unknown mentions never expose raw ids. */
 export function readDiscussionMessagePreview(
   content: DiscussionOpenedMessageV1['content'],
-  labels: Readonly<{
-    account?: (accountId: string) => string | null;
-    session?: (sessionId: string) => string | null;
-  }> = {},
+  labels: DiscussionParticipantLabels = {},
 ): string | null {
   if (!content) return null;
   const { inline, parts, readableText } = projectDiscussionMessageReferences(content, labels, 'preview');
@@ -406,25 +416,35 @@ export function resolveDiscussionMessageSpeakerKind(
  * The external conversation a reply would leave Happier for: replies under an inbound channel message, at any
  * depth, are sent out to that conversation by its connection.
  */
+type DiscussionOutwardReply =
+  | { kind: 'local' }
+  | { kind: 'outward'; source: DiscussionExternalSourceV1 }
+  | { kind: 'missing'; messageId: string }
+  | { kind: 'unavailable' };
+
 export function resolveDiscussionOutwardReply(
   messageId: string | null,
   messageById: ReadonlyMap<string, DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'replyTarget'>>>,
-): DiscussionExternalSourceV1 | null {
+): DiscussionOutwardReply {
   const visited = new Set<string>();
-  for (let id = messageId; id !== null && !visited.has(id);) {
+  for (let id = messageId; id !== null;) {
+    if (visited.has(id)) return { kind: 'unavailable' };
     visited.add(id);
     const message = messageById.get(id);
-    if (!message) return null;
+    if (!message) return { kind: 'missing', messageId: id };
+    if (!message.content) return { kind: 'unavailable' };
     const source = readDiscussionExternalSource(message);
-    if (source) return source;
+    if (source) return { kind: 'outward', source };
     id = message.replyTarget?.kind === 'message' ? message.replyTarget.messageId : null;
   }
-  return null;
+  return { kind: 'local' };
 }
 
 export type DiscussionMessageSpeakerLabelResolvers = Readonly<{
   account?: (accountId: string) => string | null;
   session: (sessionId: string) => string | null;
+  /** Which Agent speaks for a Session the reader can see. */
+  agent?: (sessionId: string) => string | null;
   workflowRun: (runId: string) => string | null;
 }>;
 
@@ -443,10 +463,11 @@ export function resolveDiscussionMessageSpeakerLabel(
 ): string {
   const producer = message.producerV1;
   if (producer?.kind === 'agent') {
-    return (
-      labels.session(producer.sessionId) ??
-      t('session.collaboration.discussion.heldParticipant')
-    );
+    const returned = readDiscussionReturnedTask(message) !== null;
+    // A Task's result is its agent's word: the card names the Task, so the Session's title would only repeat it.
+    const speaker = (returned ? labels.agent?.(producer.sessionId) : null) ?? labels.session(producer.sessionId);
+    // It was posted by a person: who can't see the Session behind it reads that person's name.
+    if (speaker !== null || !returned) return speaker ?? t('session.collaboration.discussion.heldParticipant');
   }
   if (producer?.kind === 'workflow') {
     return labels.workflowRun(producer.runId) ?? t('workflows.run.untitled');
@@ -468,13 +489,14 @@ export function resolveDiscussionMessageSpeakerLabel(
  * name comes only from the sanitized projection for that exact Account; an unprojected or mismatched requester stays "another person", never the Bot's owner or poster. No
  * person cause (autonomous or older replies) says nothing. "Using <account>" is not offered: the reply
  * custody carries no exact outward-operation actor. A readable question quoted above the answer already
- * shows who asked, so the line says it only when that isn't the person who asked.
+ * shows who asked, so the line says it only when that isn't the person who asked. An Agent's question was
+ * asked by its Session, also when a person approved it: the quote names that Session, or this line does.
  */
 export function resolveDiscussionReplyAttributionLine(
   message: Pick<DiscussionOpenedMessageV1, 'producerV1'> &
     Partial<Pick<DiscussionOpenedMessageV1, 'requesterAccountActor'>>,
   viewer: Readonly<{ serverId: string; accountId: string }>,
-  labels?: Pick<DiscussionMessageSpeakerLabelResolvers, 'account'>,
+  labels?: Partial<Pick<DiscussionMessageSpeakerLabelResolvers, 'account' | 'session'>>,
   question?: Pick<DiscussionOpenedMessageV1, 'producerV1' | 'authorAccountId' | 'content'> | null,
 ): string | null {
   const producer = message.producerV1;
@@ -484,6 +506,11 @@ export function resolveDiscussionReplyAttributionLine(
       : undefined;
   if (!requester) return null;
   if (question?.content && question.producerV1 === null && question.authorAccountId === requester.accountId) return null;
+  if (question?.producerV1?.kind === 'agent') {
+    return question.content ? null : t('session.collaboration.discussion.attribution.askedBy', {
+      requester: labels?.session?.(question.producerV1.sessionId) ?? t('session.collaboration.discussion.heldParticipant'),
+    });
+  }
   const actor = message.requesterAccountActor;
   const name =
     requester.accountId === viewer.accountId &&
@@ -937,7 +964,19 @@ export type DiscussionTimelineItem<
       /** The quiet end row after a finished run's last published reply here (lab T4 FD). */
       kind: 'workflow_run_end';
       run: WorkflowRunSummaryV1;
+    }>
+  | Readonly<{
+      /** A Task this viewer made here; nobody else sees the row. */
+      kind: 'made_task';
+      task: DiscussionMadeTask;
+    }>
+  | Readonly<{
+      /** Somebody invited a Crew's members here; read from who takes part, never a message of its own. */
+      kind: 'crew_invitation';
+      invitation: DiscussionCrewInvitation;
     }>;
+
+export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; fromMessages?: number; resultKept?: boolean }>;
 
 type AgentActivityReference = Extract<
   DiscussionTimelineItem,
@@ -992,7 +1031,8 @@ export function buildDiscussionTimelineItems<
   const previousParticipants = new Map<string, Extract<DiscussionTimelineItem<TMessage>, { kind: 'participant_reply' }>>();
   const participantKey = (messageId: string, sessionId: string) => `${messageId.length}:${messageId}:${sessionId}`;
   for (const item of previous) {
-    if (item.kind === 'human_message') previousMessages.set(item.message.id, item);
+    if (item.kind === 'agent_activity_reference') previousReferences.set(item.entry.runId ?? item.subagent.id, item);
+    else if (item.kind === 'human_message') previousMessages.set(item.message.id, item);
     else if (item.kind === 'workflow_run') previousRuns.set(item.run.id, item);
     else if (item.kind === 'workflow_run_end') previousRunEnds.set(item.run.id, item);
     else if (item.kind === 'participant_reply') previousParticipants.set(participantKey(item.message.id, item.sessionId), item);
@@ -1000,7 +1040,6 @@ export function buildDiscussionTimelineItems<
       for (const row of item.rows) previousMessages.set(row.message.id, row);
       previousRounds.set(roundKey(item.round.runId, item.round.index, item.rows[0]!.message.id), item);
     }
-    else previousReferences.set(item.entry.runId ?? item.subagent.id, item);
   }
   const messageById = new Map(
     params.messages.map((message) => [message.id, message]),
@@ -1186,6 +1225,45 @@ export function buildDiscussionTimelineItems<
       ? known : { kind: 'workflow_round', round, rows });
   }
   return grouped.length === previous.length && grouped.every((item, index) => item === previous[index]) ? previous : grouped;
+}
+
+/** Each Task stands under the last message that was there when it was made. One older than the loaded messages waits for them. */
+export function placeDiscussionMadeTasks<TMessage extends DiscussionTimelineMessage & Pick<DiscussionOpenedMessageV1, 'createdAt'>>(
+  items: readonly DiscussionTimelineItem<TMessage>[],
+  tasks: readonly DiscussionMadeTask[],
+): readonly DiscussionTimelineItem<TMessage>[] {
+  if (tasks.length === 0) return items;
+  const after = new Map<number, DiscussionMadeTask[]>();
+  for (const task of [...tasks].sort((left, right) => left.createdAt - right.createdAt)) {
+    let index = items.length - 1;
+    for (; index >= 0; index -= 1) {
+      const item = items[index]!;
+      const message = item.kind === 'human_message' ? item.message : item.kind === 'workflow_round' ? item.rows[item.rows.length - 1]?.message : undefined;
+      if (message !== undefined && message.createdAt > 0 && message.createdAt <= task.createdAt) break;
+    }
+    if (index >= 0) after.set(index, [...after.get(index) ?? [], task]);
+  }
+  if (after.size === 0) return items;
+  return items.flatMap((item, index) => [item, ...(after.get(index) ?? []).map(task => ({ kind: 'made_task' as const, task }))]);
+}
+
+/** Each joint invitation stands under the last message that was there before it; one before every message leads the thread. */
+export function placeDiscussionCrewInvitations<TMessage extends DiscussionTimelineMessage>(
+  items: readonly DiscussionTimelineItem<TMessage>[],
+  invitations: readonly DiscussionCrewInvitation[],
+): readonly DiscussionTimelineItem<TMessage>[] {
+  if (invitations.length === 0) return items;
+  const after = new Map<number, DiscussionCrewInvitation[]>();
+  for (const invitation of invitations) {
+    const seq = invitation.afterMessageSeq;
+    let index = -1;
+    if (seq !== null) items.forEach((item, at) => {
+      if (item.kind === 'human_message' ? item.message.seq === seq : item.kind === 'workflow_round' && item.rows.some(row => row.message.seq === seq)) index = at;
+    });
+    after.set(index, [...after.get(index) ?? [], invitation]);
+  }
+  const rows = (index: number) => (after.get(index) ?? []).map(invitation => ({ kind: 'crew_invitation' as const, invitation }));
+  return [...rows(-1), ...items.flatMap((item, index) => [item, ...rows(index)])];
 }
 
 /**

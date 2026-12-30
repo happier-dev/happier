@@ -29,7 +29,6 @@ export const FEATURES_SETTINGS = defineSettingsPage({
             titleKey: 'settingsFeatures.generalTitle',
             settings: {
                 machinePickerSearch: {},
-                pathPickerSearch: {},
             },
         },
         optionalFeatures: {
@@ -58,12 +57,17 @@ export function resolveFeatureToggleSetting(featureId: FeatureId): SettingRef | 
  * off. An experimental toggle is only rendered under the Experiments switch, so while experiments are
  * off the link lands on that switch first. `undefined` when this build does not show the toggle.
  */
-export function resolveFeatureToggleHref(featureId: FeatureId, experimentsEnabled: boolean): string | undefined {
+export function resolveFeatureToggleHref(
+    featureId: FeatureId,
+    experimentsEnabled: boolean,
+    serverId?: string,
+): string | undefined {
     featureId = getCanonicalFeatureId(featureId);
     const toggle = resolveFeatureToggleSetting(featureId);
     if (!toggle) return undefined;
     const target = getUiFeatureDefinition(featureId).settingsToggle?.isExperimental === true && !experimentsEnabled
         ? FEATURES_SETTINGS.settings.experimentalFeatures
         : toggle;
-    return buildSettingHref(SETTINGS_ROUTES.features, target);
+    const route = serverId ? `${SETTINGS_ROUTES.features}?serverId=${encodeURIComponent(serverId)}` : SETTINGS_ROUTES.features;
+    return buildSettingHref(route, target);
 }

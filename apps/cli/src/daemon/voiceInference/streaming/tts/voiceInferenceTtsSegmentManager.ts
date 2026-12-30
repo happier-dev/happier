@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 
 import type {
   DaemonVoiceInferenceAudioOutput,
@@ -17,7 +16,6 @@ import type {
 
 import { configuration } from '@/configuration';
 import { toVoiceInferenceError } from '@/api/machine/voiceInferenceRpcResponses';
-import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
 import { createVoiceLatencyTrace } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 
 import { segmentTextForDaemonTts, type VoiceInferenceTtsTextSegment } from './voiceInferenceTtsSegmenter';
@@ -45,12 +43,6 @@ export type VoiceInferenceTtsSegmentWorker = Readonly<{
 }>;
 
 export type VoiceInferenceTtsSegmentManager = Readonly<{
-  /**
-   * Daemon-owned temp root for this manager's streams. Exposed so a caller that
-   * must stage stream-scoped bytes on disk (segmented TTS diagnostics) uses the
-   * same resolved root instead of re-deriving the default.
-   */
-  streamRoot: string;
   start: (input: DaemonVoiceInferenceTtsStreamStartRequest) => Promise<DaemonVoiceInferenceTtsStreamStartResponse>;
   next: (input: DaemonVoiceInferenceTtsStreamNextRequest) => Promise<DaemonVoiceInferenceTtsStreamNextResponse>;
   ack: (input: DaemonVoiceInferenceTtsStreamAckRequest) => Promise<DaemonVoiceInferenceTtsStreamAckResponse>;
@@ -62,7 +54,6 @@ export type VoiceInferenceTtsStreamClosedOutcome = 'completed' | 'discarded';
 
 export type CreateVoiceInferenceTtsSegmentManagerOptions = Readonly<{
   voiceInferenceWorker: VoiceInferenceTtsSegmentWorker;
-  streamRoot?: string;
   prefetchDepth?: number;
   ackTimeoutMs?: number;
   /**
@@ -140,7 +131,6 @@ function notify(session: TtsStreamSession): void {
 export function createVoiceInferenceTtsSegmentManager(
   options: CreateVoiceInferenceTtsSegmentManagerOptions,
 ): VoiceInferenceTtsSegmentManager {
-  const streamRoot = options.streamRoot ?? join(resolveVoiceInferencePaths().tempDir, 'tts-streams');
   const sessions = new Map<string, TtsStreamSession>();
   const defaultTtlMs = Number.isFinite(configuration.filesTransferSessionTtlMs)
     ? Math.max(1_000, Math.trunc(configuration.filesTransferSessionTtlMs))
@@ -163,21 +153,15 @@ export function createVoiceInferenceTtsSegmentManager(
     ).length;
   }
 
-  /**
-   * The stream is abandoned when the client stops driving it. Armed from start —
-   * before any segment is delivered — because a client that vanishes right after
-   * start has no delivered segment and therefore no per-segment ack deadline,
-   * and its prefetched audio, staged diagnostics and in-flight synthesis would
-   * otherwise be held for the daemon's whole lifetime.
-   */
-  function refreshAbandonDeadline(session: TtsStreamSession): void {
+  function clearAbandonDeadline(session: TtsStreamSession): void {
     if (session.abandonTimer) {
       clearTimeout(session.abandonTimer);
       session.abandonTimer = null;
     }
-    if (session.state === 'closed') {
-      return;
-    }
+  }
+
+  // Idle clients have no segment ACK deadline to retire their staged work.
+  function armAbandonDeadline(session: TtsStreamSession): void {
     session.abandonTimer = setTimeout(() => {
       session.abandonTimer = null;
       // A pending next() is active demand, even when native synthesis is slow.
@@ -198,10 +182,7 @@ export function createVoiceInferenceTtsSegmentManager(
     }
     session.state = 'closed';
     sessions.delete(session.streamId);
-    if (session.abandonTimer) {
-      clearTimeout(session.abandonTimer);
-      session.abandonTimer = null;
-    }
+    clearAbandonDeadline(session);
     for (const segment of session.segments) {
       if (segment.ackTimer) {
         clearTimeout(segment.ackTimer);
@@ -345,6 +326,7 @@ export function createVoiceInferenceTtsSegmentManager(
     const event = readySegment.event;
     readySegment.delivered = true;
     readySegment.status = 'delivered';
+    clearAbandonDeadline(session);
     // The caller now owns the returned bytes. Drop daemon residency and refill
     // the synthesis window immediately; remote playback ACK remains completion
     // truth but is not an audio-prefetch pacing signal.
@@ -358,7 +340,6 @@ export function createVoiceInferenceTtsSegmentManager(
   }
 
   const manager: VoiceInferenceTtsSegmentManager = {
-    streamRoot,
     start: async (input) => {
       try {
         const segments = segmentTextForDaemonTts(input.text);
@@ -390,7 +371,7 @@ export function createVoiceInferenceTtsSegmentManager(
           abandonTimer: null,
         };
         sessions.set(streamId, session);
-        refreshAbandonDeadline(session);
+        armAbandonDeadline(session);
         scheduleMore(session, input.prefetchDepth ?? defaultPrefetchDepth);
         return {
           ok: true,
@@ -409,7 +390,6 @@ export function createVoiceInferenceTtsSegmentManager(
       if (!session) {
         return streamError('stream_not_found', 'daemon_voice_inference_tts_stream_not_found');
       }
-      refreshAbandonDeadline(session);
       const ready = nextReadyEvent(session);
       if (ready) {
         return {
@@ -459,10 +439,11 @@ export function createVoiceInferenceTtsSegmentManager(
       segment.status = 'acked';
       segment.event = null;
       scheduleMore(session);
-      refreshAbandonDeadline(session);
       const complete = session.segments.every((candidate) => candidate.status === 'acked');
       if (complete) {
         await closeSession(session, { outcome: 'completed' });
+      } else if (!session.segments.some((candidate) => candidate.status === 'delivered')) {
+        armAbandonDeadline(session);
       }
       return {
         ok: true,

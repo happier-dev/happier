@@ -2,7 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { getConversationAttachmentIdRepresentationsV1, readConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 import { simpleParser } from 'mailparser';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 as management } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_PLUGIN, CHANNELS_PROVIDER_POINT_REF } from '../../channels/src/manifest.js';
+import { CHANNEL_STATE_COLLECTION } from '../../channels/src/collections.js';
+import { MemoryCollection } from '../../channels/src/testkit/memoryCollection.js';
+import { channelsTargetedContributionServices } from '../../channels/src/testkit/operationOnlyTargetedContributionsFixture.js';
 import { EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
 import { ConversationAttachmentFetchResultV1Schema, ConversationPollResultV1Schema,
   MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
@@ -11,6 +17,70 @@ import { ConversationAttachmentFetchResultV1Schema, ConversationPollResultV1Sche
 import { createEmailTransportFixture as fixture, mailbox, incoming, config, connection, thread, delivery } from '../testkit/emailTransportFixture.js';
 
 describe('email core with an external contributed raw transport', () => {
+  it.each<{ name: string; extra: Readonly<Record<string, JsonValue>> }>([
+    { name: 'the inactive sender-check value', extra: { trustStrategy: { ...config.trustStrategy, authSource: 'old.exchange.test' } } },
+    { name: 'a cleared optional receiving address', extra: { resendReceivingAddress: '' } },
+  ])('rejoins a saved connection after omitting $name', async ({ extra }) => {
+    const f = await fixture();
+    const state = new MemoryCollection();
+    const storage = { account: { collection(definition: { id: string }) {
+      if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error('Unexpected Account collection');
+      return state;
+    } } } as unknown as PluginServices['storage'];
+    const core = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest, module: CHANNELS_PLUGIN,
+      services: { storage }, targetedContributionContributors: [f.email] });
+    try {
+      const snapshot = core.readTargetedContributionFixture(CHANNELS_PROVIDER_POINT_REF);
+      const { pluginId, contributionId, sourceCustody } = snapshot.contributions[0]!.contributor;
+      const providerSelection = {
+        target: { pluginId: CHANNELS_PROVIDER_POINT_REF.targetPluginId, sourceCustody: snapshot.sourceCustody },
+        point: { pointId: CHANNELS_PROVIDER_POINT_REF.id, protocol: CHANNELS_PROVIDER_POINT_REF.protocol },
+        contributor: { pluginId, contributionId, sourceCustody },
+      };
+      const credentialRef = { service: { pluginId: 'acme.email.fixture', localId: 'mail' }, accountId: mailbox };
+      const settings = { ...config, credentialRef };
+      const input = { providerSelection, credentialRef, selectedTransport: 'checkpointedPull' };
+      const context = { surface: 'ui' as const, services: channelsTargetedContributionServices(core) };
+      const created = await core.invokeAction(management.connectionCreate, { ...input, providerSetupInput: { ...settings, ...extra } }, context);
+      expect(created).toMatchObject({ kind: 'created' });
+      if (created === null || typeof created !== 'object' || !('connectionId' in created) || typeof created.connectionId !== 'string') {
+        throw new Error('Expected Channels to create the Email connection.');
+      }
+      const previous = await state.get(created.connectionId);
+      expect.soft(previous?.value.payload).toMatchObject({ providerConfig: config, configurationRevision: 1, authorityEpoch: 1 });
+      expect.soft((previous?.value.payload as { providerSetupInput?: unknown } | undefined)?.providerSetupInput).toEqual(settings);
+      const repeated = await core.invokeAction(management.connectionTransfer, {
+        ...input, connectionId: created.connectionId, expectedRevision: 1, providerSetupInput: settings,
+      }, context);
+      expect.soft(repeated).toMatchObject({ kind: 'rejoined', revision: 1, authorityEpoch: 1 });
+      expect(await state.get(created.connectionId)).toEqual(previous);
+
+      // Older connections may still have the raw input, with the same
+      // effective config. Saving again must leave that row in place too.
+      const legacy = { ...previous!.value, payload: { ...(previous!.value.payload as object),
+        providerSetupInput: { ...settings, ...extra } } };
+      await state.put(legacy, { expectedRevision: previous!.revision });
+      const legacyRow = await state.get(created.connectionId);
+      await expect(core.invokeAction(management.connectionTransfer, {
+        ...input, connectionId: created.connectionId, expectedRevision: 1, providerSetupInput: settings,
+      }, context)).resolves.toMatchObject({ kind: 'rejoined', revision: 1, authorityEpoch: 1 });
+      expect(await state.get(created.connectionId)).toEqual(legacyRow);
+
+      const trustStrategy = { kind: 'exchangeOrganization', authSource: 'new.exchange.test' };
+      await expect(core.invokeAction(management.connectionTransfer, {
+        ...input, connectionId: created.connectionId, expectedRevision: 1,
+        providerSetupInput: { ...settings, trustStrategy: { ...trustStrategy, authservId: 'old.example.test' } },
+      }, context)).resolves.toMatchObject({ kind: 'transferred', revision: 2, authorityEpoch: 2 });
+      expect((await state.get(created.connectionId))?.value.payload).toMatchObject({
+        configurationRevision: 2, authorityEpoch: 2, providerSetupInput: { ...settings, trustStrategy },
+        providerConfig: { ...config, trustStrategy },
+      });
+      const changed = await state.get(created.connectionId);
+      expect((changed?.value.payload as { providerSetupInput?: unknown } | undefined)?.providerSetupInput)
+        .toEqual({ ...settings, trustStrategy });
+    } finally { await core.dispose(); await f.dispose(); }
+  });
+
   it.each(['prepare', 'submit'] as const)('retains a safe %s cause without changing effect truth or resubmitting', async phase => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic: vi.fn() };
     const privateDetails = 'private-email-and-credentials';
@@ -220,6 +290,20 @@ describe('email core with an external contributed raw transport', () => {
       expect(setup).toMatchObject({ providerConnectionKey: `email:${mailbox}` });
       // The mailbox was just read with these settings: no step is left to show.
       expect(setup).not.toHaveProperty('setupGuidance');
+    } finally { await f.dispose(); }
+  });
+
+  it.each<{ active: { kind: string } & Record<string, string>; inactive: Record<string, string> }>([
+    { active: { kind: 'exchangeOrganization', authSource: 'exchange.example.com' }, inactive: { authservId: 'stale.example.com' } },
+    { active: { kind: 'authenticationResults', authservId: 'mx.example.com' }, inactive: { authSource: 'stale.example.com' } },
+  ])('uses the selected $active.kind trust strategy after switching the setup form', async ({ active, inactive }) => {
+    const f = await fixture();
+    try {
+      const setup = { ...config, credentialRef: { service: { pluginId: 'acme.email.fixture', localId: 'mail' }, accountId: mailbox } };
+      await expect(f.invoke(ids.setup, { ...setup, trustStrategy: { ...inactive, kind: active.kind } }))
+        .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+      await expect(f.invoke(ids.setup, { ...setup, trustStrategy: { ...inactive, ...active } }))
+        .resolves.toHaveProperty('providerConfig.trustStrategy', active);
     } finally { await f.dispose(); }
   });
 

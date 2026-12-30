@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   presentMachineAuthorityV1,
   type MachineAuthorityInputV1,
@@ -10,11 +10,14 @@ import { ActionOperationFailureV1Schema } from '@happier-dev/protocol/actions/op
 import { findTestInstanceByTypeWithProps, renderScreen } from '@/dev/testkit';
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import * as text from '@/text';
 import { t } from '@/text';
+import { english } from '@/text/translations/machineDetailPageTranslations.shared';
 
 import {
   buildAdminAccessSetInput,
@@ -32,6 +35,31 @@ import { settleAdminAccessSave } from './useMachineAdminAccessSave';
 import { settleAdminAccessInspect } from './useMachineAdminAccessInspect';
 
 installMachinesSettingsCommonModuleMocks();
+beforeEach(() => {
+  const admin = english.machineDetailPage.security.admin;
+  vi.spyOn(text, 't').mockImplementation((key, ...args) => {
+    const [params]: readonly unknown[] = args;
+    const data = params && typeof params === 'object' ? params : {};
+    const values = { machine: String('machine' in data ? data.machine : ''),
+      choice: String('choice' in data ? data.choice : '') };
+    switch (key) {
+      case 'machineDetailPage.security.checkAgain': return english.machineDetailPage.security.checkAgain;
+      case 'machineDetailPage.security.admin.ask': return admin.ask;
+      case 'machineDetailPage.security.admin.askSetupCommand': return admin.askSetupCommand(values);
+      case 'machineDetailPage.security.admin.askSetupFallback': return admin.askSetupFallback(values);
+      case 'machineDetailPage.security.admin.headlineAskSelected': return admin.headlineAskSelected(values);
+      case 'machineDetailPage.security.admin.passwordRejected': return admin.passwordRejected({
+        username: String('username' in data ? data.username : ''),
+        checkAgain: String('checkAgain' in data ? data.checkAgain : ''),
+      });
+      case 'machineDetailPage.security.admin.withdrawalConsoleFile': return admin.withdrawalConsoleFile({
+        path: String('path' in data ? data.path : ''),
+      });
+      default: return key;
+    }
+  });
+});
+afterEach(() => vi.restoreAllMocks());
 
 type Observation = MachineAdminAccessObservationV1;
 const observation = (overrides: Partial<Observation> = {}): Observation => ({
@@ -108,6 +136,73 @@ const segmented = (screen: Awaited<ReturnType<typeof render>>) =>
   });
 
 describe('Machine → Security → Administrator power', () => {
+  it('lets a manager check saved Ask from a freshly opened page and keeps it read-only for a Use grantee', async () => {
+    const model = authority({ observation: observation(), desiredAdminAccess: ask });
+    const onPress = vi.fn();
+    for (const canManage of [true, false]) {
+      const screen = await render(model, { canManage, control: controls({
+        onAskCheck: onPress,
+      }) });
+      const check = findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-admin-ask-check' });
+      expect(Boolean(check)).toBe(canManage);
+      check?.props.onPress();
+    }
+    expect(onPress).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('shows the Ask command only to a manager (canManage: %s)', async canManage => {
+    const command = 'sudo sh -c fixture';
+    const effect = MachineElevatedResultV1Schema.parse({
+      outcome: 'not_applied', reasonCode: 'native_check_unavailable',
+      failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
+        requiredFact: 'managedAskSudoersInstallation', remedy: command },
+    });
+    if (effect.outcome !== 'not_applied') throw new Error('Expected a refused native effect');
+    const receipt = MachineAdminAccessMutationResultV1Schema.parse({
+      status: 'applied', policy: ask, metadataVersion: 8,
+      effect,
+    });
+    const failure = ActionOperationFailureV1Schema.parse({ errorCode: effect.reasonCode, error: effect.reasonCode,
+      details: { kind: 'machineSetup', failure: effect.failure } });
+    const model = authority({ observation: observation({ rootEquivalentGroups: [] }), desiredAdminAccess: ask });
+    for (const result of [{ ok: true as const, result: receipt }, { ok: false as const, ...failure }]) {
+      const onCheck = vi.fn();
+      const screen = await render(model, {
+        canManage, control: controls({ save: settleAdminAccessSave(result),
+          onAskCheck: onCheck }),
+      });
+      const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-ask-setup' });
+      const block = findTestInstanceByTypeWithProps(screen, CodeBlockView, { code: command, showCopyButton: true });
+      expect(Boolean(card)).toBe(canManage);
+      expect(Boolean(block)).toBe(canManage);
+      expect(screen.findAllByTestId('machine-security-admin-result')).toHaveLength(0);
+      if (canManage) {
+        expect(card?.props.title).toContain('shop-prod');
+        expect(card?.props.title).toContain(t('machineDetailPage.security.admin.ask'));
+        expect(card?.props.action?.label).toBe(t('machineDetailPage.security.checkAgain'));
+        card?.props.action?.onPress();
+        expect(onCheck).toHaveBeenCalledOnce();
+      }
+    }
+    expect(describeAdminPowerHeadline(model, 'shop-prod').statement)
+      .toBe(t('machineDetailPage.security.admin.headlineAskSelected', {
+        machine: 'shop-prod', choice: t('machineDetailPage.security.admin.ask'),
+      }));
+  });
+
+  it('explains Ask setup without a command from an older daemon', async () => {
+    const result = MachineAdminAccessMutationResultV1Schema.parse({ status: 'applied', policy: ask,
+      metadataVersion: 8, effect: { outcome: 'not_applied', reasonCode: 'not_preauthorized' } });
+    const screen = await render(authority({ observation: observation(), desiredAdminAccess: ask }), {
+      control: controls({ save: settleAdminAccessSave({ ok: true, result }) }),
+    });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-ask-setup' });
+    expect(card?.props.title).toContain('shop-prod');
+    expect(card?.props.title).toContain(t('machineDetailPage.security.admin.ask'));
+    expect(screen.findAllByTestId('machine-security-admin-ask-command')).toHaveLength(0);
+    expect(screen.findAllByTestId('machine-security-admin-result')).toHaveLength(0);
+  });
+
   it('offers console recovery when Preauthorized was saved but its native effect was refused', async () => {
     const policy = { version: 1, mode: 'preauthorized' } as const;
     const result = MachineAdminAccessMutationResultV1Schema.parse({
@@ -151,18 +246,38 @@ describe('Machine → Security → Administrator power', () => {
 
   it('shows console recovery when cancellation leaves None saved', async () => {
     const policy = { version: 1, mode: 'none' } as const;
+    const path = '/etc/sudoers.d/90-happier-daemon-7161746573746572';
     const receipt = MachineAdminAccessMutationResultV1Schema.parse({
       status: 'applied', policy, metadataVersion: 8,
       effect: { outcome: 'not_applied', reasonCode: 'cancelled',
-        failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal' } },
+        failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal',
+          remedy: path } },
     });
     const screen = await render(authority({ observation: observation({ managedDropIn: 'valid' }), desiredAdminAccess: policy }), {
       control: controls({ save: settleAdminAccessSave({ ok: true, result: receipt }) }),
     });
     const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-result' });
     expect(card?.props.kind).toBe('warning');
-    expect(card?.props.reason).toBe('machineDetailPage.security.admin.withdrawalConsole');
+    expect(card?.props.reason).toContain(path);
     expect(card?.props.action).toBeUndefined();
+  });
+
+  it('names the administrator when sudo rejects the password and offers Check again', async () => {
+    const receipt = MachineAdminAccessMutationResultV1Schema.parse({
+      status: 'applied', policy: ask, metadataVersion: 8,
+      effect: { outcome: 'not_applied', reasonCode: 'native_check_unavailable',
+        failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable',
+          requiredFact: 'administratorPasswordRejected' } },
+    });
+    const onAskCheck = vi.fn();
+    const screen = await render(authority({ observation: observation(), desiredAdminAccess: ask }), {
+      control: controls({ onAskCheck, save: settleAdminAccessSave({ ok: true, result: receipt }) }),
+    });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-result' });
+    expect(card?.props.reason).toContain(ask.administratorUsername);
+    expect(card?.props.reason).toContain('Check again');
+    findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-admin-ask-check' })?.props.onPress();
+    expect(onAskCheck).toHaveBeenCalledOnce();
   });
 
   it('shows native recovery when the desired policy was saved and its native effect is uncertain', async () => {

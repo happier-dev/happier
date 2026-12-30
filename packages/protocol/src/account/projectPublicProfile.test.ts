@@ -85,8 +85,10 @@ describe('public-profile disclosure projection', () => {
       expect(facts.sourceSplit?.map(row => row.share)).toEqual([.244, .756]);
       expect(facts.weeklyAgentMix?.[0]?.mix.map(row => row.share)).toEqual([.244, .756]);
       expect(facts.machineKinds?.[0]?.agentTimeShare).toBe(.244);
-      expect(facts.dayNightActivity).toMatchObject({ dayShare: .244, nightShare: .756 });
     }
+    expect(projected.facts.dayNightActivity).toMatchObject({ dayShare: .244, nightShare: .756 });
+    // The hours are recorded for all sources together, also in facts saved earlier.
+    expect(projected.lenses![0]!.facts).not.toHaveProperty('dayNightActivity');
   });
   it('omits unattributed Agent rows from every public collection and source lens, retaining named shares and totals', () => {
     const rows = ['codex', 'unknown', 'legacy', 'custom-acp'].map(agentId => ({ agentId, share: .25, tokens: 10, coverage }));
@@ -124,6 +126,18 @@ describe('public-profile disclosure projection', () => {
     expect(preview(false)?.layout.items).toEqual([]);
     // Existing contexts without the optional presentation result remain valid.
     expect(PublicProfileContextV1Schema.parse({ ...context, identity: { name: 'Ada' } }).identity).toEqual({ name: 'Ada' });
+  });
+  it('projects the selected photo or planet in preview and withholds both when avatar sharing is off', () => {
+    const avatarUrl = 'https://photos.example.test/ada.png';
+    const context = { handle: 'ada', identity: { avatarUrl }, service: null, urls: null };
+    const preview = (kind: 'account' | 'planet', avatar = true) => projectPublicProfilePreview({
+      context, metadata: { avatar: { kind } }, snapshot, layout: { v: 1, items: [] },
+      appearance: { theme: 'auto', atmosphere: { source: 'none' } },
+      policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, avatar } },
+    })?.identity;
+    expect(preview('account')).toEqual({ avatarUrl });
+    expect(preview('planet')).toEqual({ avatar: { kind: 'planet' } });
+    expect(preview('account', false)).toEqual({});
   });
   it('admits one snapshot for many placements and policy edits while retaining strict ingress and revocation', () => {
     let visits = 0;

@@ -14,6 +14,7 @@ import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystem
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { storage } from '@/sync/domains/state/storageStore';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { SystemTaskJsonObject } from '@happier-dev/protocol/system/tasks/spec';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 (
@@ -108,7 +109,13 @@ describe('LocalDaemonControlSection', () => {
 
     afterEach(() => { standardCleanup(); publishAppliedActiveServerRuntimeAvailability(false); vi.unstubAllGlobals(); });
 
-    it('loads daemon status on mount and starts the local daemon service from the control row', async () => {
+    it.each([
+        { serviceTargetMode: 'pinned', serviceServerId: 'pin', appManaged: true },
+        { serviceTargetMode: 'default-following', serviceServerId: null, appManaged: true },
+        { serviceTargetMode: 'pinned', serviceServerId: 'pin', appManaged: false },
+    ] as const)('uses the selected service Start operation ($serviceTargetMode, managed: $appManaged)', async ({
+        serviceTargetMode, serviceServerId, appManaged,
+    }) => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
 
@@ -162,6 +169,14 @@ describe('LocalDaemonControlSection', () => {
                     needsAuth: false,
                     machineId: 'machine-local-1',
                     daemonServerUrl: 'https://relay.example.test',
+                    serviceTargetMode,
+                    serviceServerId,
+                    serviceRows: [
+                        { relayUrl: 'https://other.example.test', state: 'offline', appManaged: true,
+                            serviceTargetMode: 'pinned', serviceServerId: 'other', actions: ['start'] },
+                        { relayUrl: 'https://relay.example.test', state: 'offline', appManaged, serviceTargetMode,
+                            ...(serviceServerId ? { serviceServerId } : {}), actions: appManaged ? ['start'] : [] },
+                    ],
                 },
             });
         });
@@ -170,6 +185,8 @@ describe('LocalDaemonControlSection', () => {
             .toBe(localizedText('machine.thisComputer.description.daemon_not_running', { home: 'Home A' }));
         expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings.localDaemonControl.machineId' })?.props.subtitle).toBe('machine-local-1');
 
+        expect(screen.findHostByTestId('settings.localDaemonControl.start')?.props.disabled).toBe(!appManaged);
+        if (!appManaged) return;
         await screen.pressByTestIdAsync('settings.localDaemonControl.start');
 
         expect(starts.find((entry) => (entry as { kind?: unknown }).kind === 'daemon.service.start.v1'))
@@ -244,6 +261,46 @@ describe('LocalDaemonControlSection', () => {
 
     // R17: Settings › This computer names the CLI version and offers exactly one Update when the
     // CLI's own check reports a newer managed build; a CLI the app did not install shows its origin.
+    it('shows and cancels Start and CLI Update after a completed Repair', async () => {
+        const { SystemTaskProgressCard } = await import('@/components/systemTasks');
+        const { LocalDaemonControlSection } = await import('./LocalDaemonControlSection');
+        const manual = createManualSystemTaskRunner();
+        const screen = await renderScreen(<LocalDaemonControlSection runner={manual.runner} />);
+        const stopped = {
+            serviceInstalled: true, daemonRunning: false, needsAuth: false, machineId: 'machine-local',
+            daemonServerUrl: 'https://relay.example.test', daemonAccountId: 'acct_app',
+            cliUpdate: { currentVersion: '0.3.0', latestVersion: '0.3.1', updateAvailable: true, managed: true },
+        };
+        const deliver = async (index: number, data: SystemTaskJsonObject = {}) => {
+            await vi.waitFor(() => expect(manual.bridge.start.mock.results.length).toBeGreaterThan(index));
+            const taskId = await manual.bridge.start.mock.results[index]!.value;
+            await renderer.act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data }));
+            return taskId;
+        };
+        await deliver(0, stopped);
+        await screen.pressByTestIdAsync('settings.localDaemonControl.repair');
+        await deliver(1);
+        await deliver(2, stopped);
+
+        await screen.pressByTestIdAsync('settings.localDaemonControl.start');
+        await vi.waitFor(() => expect(manual.bridge.start.mock.calls[3]?.[0].kind).toBe('daemon.service.start.v1'));
+        const serviceId = await manual.bridge.start.mock.results[3]!.value;
+        const serviceCard = screen.findAllByType(SystemTaskProgressCard)[0];
+        expect(serviceCard?.props).toMatchObject({ title: 'machine.daemon', snapshot: { taskId: serviceId } });
+        await renderer.act(async () => serviceCard?.props.onCancel());
+        await vi.waitFor(() => expect(manual.bridge.cancel).toHaveBeenCalledWith(serviceId));
+        await deliver(3);
+        await deliver(4, stopped);
+
+        await screen.pressByTestIdAsync('settings.localDaemonControl.cliUpdate');
+        await vi.waitFor(() => expect(manual.bridge.start.mock.calls[5]?.[0].kind).toBe('cli.update.v1'));
+        const updateId = await manual.bridge.start.mock.results[5]!.value;
+        const updateCard = screen.findAllByType(SystemTaskProgressCard)[0];
+        expect(updateCard?.props).toMatchObject({ title: 'machine.thisComputer.cli.progressTitle', snapshot: { taskId: updateId } });
+        await renderer.act(async () => updateCard?.props.onCancel());
+        await vi.waitFor(() => expect(manual.bridge.cancel.mock.calls).toEqual([[serviceId], [updateId]]));
+    });
+
     it('offers one CLI update for a managed CLI and names the origin of one it did not install', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
@@ -756,6 +813,44 @@ describe('LocalDaemonControlSection', () => {
             input: { publicKey: 'pub-key-b64', responseKind: 'tokenOnly' } }]);
     });
 
+    it('keeps the popover recovery link after the first native status failure and clears it after refresh', async () => {
+        const { LocalDaemonControlSection } = await import('./LocalDaemonControlSection');
+        const { ThisComputerServersMenuSection } = await import('./ThisComputerServersMenuSection');
+        const manual = createManualSystemTaskRunner();
+        const onClose = vi.fn();
+        const screen = await renderScreen(<>
+            <LocalDaemonControlSection runner={manual.runner} />
+            <ThisComputerServersMenuSection runner={manual.runner} onClose={onClose} />
+        </>);
+        const readId = await manual.bridge.start.mock.results[0]!.value;
+        const failureId = 'connection-popover-this-computer-servers-failed';
+        expect(screen.findHostByTestId(failureId)).toBeNull();
+
+        await renderer.act(async () => manual.emitResult(readId, {
+            protocolVersion: 1, taskId: readId, ok: false,
+            error: { code: 'service_inventory_unavailable', message: 'Inventory unavailable' },
+        }));
+
+        expect(screen.findHostByTestId(failureId)).not.toBeNull();
+        await screen.pressByTestIdAsync(failureId);
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(manual.bridge.start).toHaveBeenCalledTimes(1);
+
+        await screen.pressByTestIdAsync('settings.localDaemonControl.refresh');
+        await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledTimes(2));
+        const retryId = await manual.bridge.start.mock.results[1]!.value;
+        await renderer.act(async () => manual.emitResult(retryId, {
+            protocolVersion: 1, taskId: retryId, ok: true,
+            data: {
+                serviceInstalled: true, daemonRunning: true, needsAuth: false, serviceRowsComplete: true,
+                serviceRows: [{ relayUrl: 'https://relay.example.test', state: 'connected', appManaged: true,
+                    serviceTargetMode: 'pinned', actions: ['restart', 'stop'] }],
+            },
+        }));
+        await vi.waitFor(() => expect(screen.findHostByTestId('connection-popover-this-computer-server-0')).not.toBeNull());
+        expect(screen.findHostByTestId(failureId)).toBeNull();
+    });
+
     it('surfaces a recoverable status error without disabling daemon repair', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const startMock = vi.fn(async () => {
@@ -819,6 +914,14 @@ describe('LocalDaemonControlSection', () => {
             await selectHome('https://relay-updated.example.test', 'Home B');
         });
 
+        expect(manual.bridge.start).toHaveBeenLastCalledWith(expect.objectContaining({
+            kind: 'daemon.service.status.v1', params: expect.objectContaining({ relayUrl: 'https://relay-updated.example.test' }),
+        }));
+        await renderer.act(async () => manual.emitResult('personal-home-task-2', {
+            protocolVersion: 1, taskId: 'personal-home-task-2', ok: true,
+            data: { serviceInstalled: false, daemonRunning: false, needsAuth: false, machineId: null },
+        }));
+
         await screen.pressByTestIdAsync('settings.localDaemonControl.repair');
 
         expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({
@@ -831,6 +934,11 @@ describe('LocalDaemonControlSection', () => {
     // R15 d / R13C-F4: the section lists every Home this computer serves from the status it already
     // read (the executor's rows), with no second read of this computer's services.
     it('lists every Home this computer serves with its state from the one status read', async () => {
+        const appRelayUrl = 'https://company.example.test';
+        const peerRelayUrl = 'https://personal.example.test';
+        await selectHome(appRelayUrl, appRelayUrl);
+        const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        await upsertServerProfile({ serverUrl: peerRelayUrl, name: peerRelayUrl });
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
         let nextTaskId = 1;
@@ -868,12 +976,12 @@ describe('LocalDaemonControlSection', () => {
                     daemonRunning: true,
                     needsAuth: false,
                     machineId: 'machine-local-1',
-                    daemonAccountId: 'acct_company',
-                    daemonServerUrl: 'https://relay.example.test',
+                    daemonAccountId: 'acct_app',
+                    daemonServerUrl: appRelayUrl,
                     serviceRowsComplete: true,
                     serviceRows: [
-                        row('https://company.example.test', 'connected'),
-                        row('https://personal.example.test', 'offline'),
+                        row(appRelayUrl, 'connected'),
+                        row(peerRelayUrl, 'offline'),
                         row('https://broken.example.test', 'needs_attention'),
                     ],
                 },
@@ -881,6 +989,8 @@ describe('LocalDaemonControlSection', () => {
         });
 
         expect(starts.map((start) => start.kind)).toEqual(['daemon.service.status.v1']);
+        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings.localDaemonControl.servers.1' })?.props.title)
+            .toBe(peerRelayUrl);
         expect([0, 1, 2].map((index) => findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.localDaemonControl.servers.${index}` })?.props.subtitle)).toEqual([
             localizedText('machine.thisComputer.servers.connected'),
             localizedText('machine.thisComputer.servers.offline'),

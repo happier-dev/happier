@@ -52,7 +52,7 @@ const GROUP_KEYS = {
 /**
  * Suggestions (plan 40 STO-9, lab `rs` S / Sp): only what the machine has verified, grouped Can be
  * rebuilt · Old and unused · Outside Happier (the last only after a whole-disk scan), each with its
- * evidence, size and verdict. Ticking collects; "Collect all" takes a group's Safe and Caution items.
+ * evidence, size and verdict. Ticking collects; "Collect all" takes a group's available Safe items.
  *
  * A machine can have thousands of verified suggestions and the page lists every one, so it is one
  * virtualized sequence: each group's sheet is cut into segments of rows and only the segments near the
@@ -352,9 +352,7 @@ function describeGroupHeader(
   }>,
 ) {
   const { collect } = props;
-  const sweep = props.items.filter(
-    (item) => collect.stateOf(item) === 'available',
-  ).length;
+  const sweep = collect.groupOf(props.items)?.availableCount ?? 0;
   const bytes = props.items.reduce(
     (sum, item) => sum + item.size.freesBytes,
     0,

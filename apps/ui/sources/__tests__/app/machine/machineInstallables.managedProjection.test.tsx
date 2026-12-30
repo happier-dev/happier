@@ -8,6 +8,7 @@ import { arrangeMachineDetailsHomeForTests, initializeMachineDetailsRuntimeForTe
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { CHECKLIST_IDS } from '@happier-dev/protocol/checklists';
+import { AZ_DEP_ID, AZ_INSTALLABLE_DESCRIPTOR, projectInstallableContribution } from '@happier-dev/protocol/installables';
 
 const testState = vi.hoisted(() => ({
     alert: vi.fn(),
@@ -276,6 +277,127 @@ describe('machine managed installables projection', () => {
         } finally {
             installedResponse.resolve();
             await screen.unmount();
+        }
+    });
+
+    it('offers the JSON language server update after one version check and sends an upgrade', async () => {
+        const id = 'dep.web-json-language-server';
+        const projection = testState.projection as {
+            familiesById: { managedDependencies: { entriesById: Record<string, object> } };
+        };
+        projection.familiesById.managedDependencies.entriesById = { [id]: {
+            id, key: id, capabilityId: id, pluginId: 'happier.language.web', sourceKind: 'managed_package',
+            display: { name: 'JSON language server' },
+            defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'off' },
+        } };
+        let installedVersion = '1.2.3';
+        const release = createDeferred<void>();
+        const needsLatestVersion = (request: { requests?: Array<{ id: string; params?: { includeLatestVersion?: boolean } }> }) =>
+            request.requests?.some(entry => entry.id === id && entry.params?.includeLatestVersion === true);
+        testState.detect.mockImplementation(async request => {
+            const includeLatestVersion = needsLatestVersion(request);
+            if (includeLatestVersion) await release.promise;
+            return { protocolVersion: 1, results: { [id]: {
+                ok: true, checkedAt: Date.now(), data: {
+                    installed: true, installedVersion, sourceKind: 'managed_package',
+                    ...(includeLatestVersion ? { latestVersionCheck: { ok: true, latestVersion: '1.3.0', label: 'latest' } } : {}),
+                },
+            } } };
+        });
+        testState.invoke.mockImplementation(async () => {
+            installedVersion = '1.3.0';
+            return { supported: true, response: { ok: true, result: {} } };
+        });
+
+        const MachineInstallablesScreen = await loadMachineInstallablesSection();
+        const screen = await renderSettingsView(home!.element(MachineInstallablesScreen));
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findRowByTitle('JSON language server')?.props.titleAccessory?.props.children).toBe('1.2.3');
+                expect(testState.detect.mock.calls.some(([request]) => needsLatestVersion(request))).toBe(true);
+            });
+            expect(screen.findRowByTitle('common.update')).toBeNull();
+
+            await act(async () => release.resolve());
+            await vi.waitFor(() => expect(screen.findRowByTitle('common.update')).not.toBeNull());
+            expect(testState.detect.mock.calls.filter(([request]) => needsLatestVersion(request))).toHaveLength(1);
+
+            await screen.pressByTestIdAsync(`machine-tool-${id}.action`);
+            await vi.waitFor(() => {
+                expect(testState.invoke).toHaveBeenCalledWith('machine-1', { id, method: 'upgrade' });
+                expect(screen.findRowByTitle('JSON language server')?.props.titleAccessory?.props.children).toBe('1.3.0');
+                expect(screen.findRowByTitle('common.update')).toBeNull();
+            });
+        } finally {
+            release.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it('refreshes Azure CLI inventory in Tools without requesting an update check', async () => {
+        const { buildMachineUpdateFactsRequest, CAPABILITIES_REQUEST_MACHINE_DETAILS } = await import('@/capabilities/requests');
+        const { prefetchMachineCapabilities } = await import('@/hooks/server/useMachineCapabilitiesCache');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { readUpdatableInstallables } = await import('@/updates/buildMachineUpdateGroups');
+        const projection = testState.projection as {
+            familiesById: { managedDependencies: { entriesById: Record<string, object> } };
+        };
+        projection.familiesById.managedDependencies.entriesById[AZ_DEP_ID] = projectInstallableContribution({
+            owner: { provenance: 'built_in', ownerId: 'happier.core' },
+            descriptor: AZ_INSTALLABLE_DESCRIPTOR,
+        });
+        let installedVersion = '2.80.0';
+        const updateCheck = createDeferred<Record<string, never>>();
+        testState.detect.mockImplementation((request: { checklistId?: string; requests?: Array<{ id: string }> }) => {
+            if (request.requests?.some(({ id }) => id === AZ_DEP_ID)) return updateCheck.promise;
+            if (request.checklistId !== CHECKLIST_IDS.MACHINE_DETAILS) return capabilityResponse;
+            return {
+                protocolVersion: 1,
+                results: {
+                    ...capabilityResponse.results,
+                    [AZ_DEP_ID]: {
+                        ok: true,
+                        checkedAt: Date.now(),
+                        data: {
+                            installed: true,
+                            installedVersion,
+                            sourceKind: 'manual_only',
+                            lastInstallLogPath: null,
+                            lastBackgroundUpdateCheckAtMs: null,
+                        },
+                    },
+                },
+            };
+        });
+
+        const MachineInstallablesScreen = await loadMachineInstallablesSection();
+        const screen = await renderSettingsView(home!.element(MachineInstallablesScreen));
+        const version = () => screen.findRowByTitle(AZ_INSTALLABLE_DESCRIPTOR.display.name)?.props.titleAccessory?.props.children;
+        try {
+            await vi.waitFor(() => expect(version()).toBe(installedVersion));
+            expect(testState.detect.mock.calls.filter(([request]) => request.requests?.some(
+                ({ id }: { id: string }) => id === AZ_DEP_ID,
+            ))).toHaveLength(0);
+
+            installedVersion = '2.81.0';
+            const binding = await resolveServerCredentialAccountScope(home!.home.id);
+            if (binding.kind !== 'bound') throw new Error('Expected the Home credential binding');
+            await act(async () => prefetchMachineCapabilities({
+                machineId: machine.id,
+                serverId: home!.home.id,
+                accountLifetime: captureServerCredentialAccountScopeLifetime(binding),
+                request: CAPABILITIES_REQUEST_MACHINE_DETAILS,
+                fresh: true,
+            }));
+            await vi.waitFor(() => expect(version()).toBe(installedVersion));
+            expect(testState.detect.mock.calls.filter(([request]) => request.requests?.some(
+                ({ id }: { id: string }) => id === AZ_DEP_ID,
+            ))).toHaveLength(0);
+            expect(buildMachineUpdateFactsRequest().requests?.map(({ id }) => id)).not.toContain(AZ_DEP_ID);
+            expect(readUpdatableInstallables().map(({ capabilityId }) => capabilityId)).not.toContain(AZ_DEP_ID);
+        } finally {
+            await screen.unmount();
+            updateCheck.resolve({});
         }
     });
 

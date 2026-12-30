@@ -15,13 +15,85 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import type { Metadata } from '@/api/types';
+import { logger } from '@/ui/logger';
 
 import { runSessionLoopLifecycle } from './lifecycle';
 import { createLifecycleParams, createMetadata } from './lifecycle.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
-it('reports a rejected native interrupt and lets a retry settle the same active turn', async () => {
+it.each([true, false])('keeps the original lifecycle failure when the prompt failed: %s', async promptFailed => {
+  const promptFailure = new Error('Prompt failed');
+  const disposalFailure = new Error('Native runtime disposal failed');
+  const params = createLifecycleParams({
+    runPermissionModePromptLoopFn: async () => { if (promptFailed) throw promptFailure; },
+  });
+  const dispose = vi.fn();
+  const warning = vi.spyOn(logger, 'warn');
+  vi.mocked(params.runtime.resetOrDisposeRuntime).mockRejectedValue(disposalFailure);
+
+  await expect(runSessionLoopLifecycle({
+    ...params,
+    config: { ...params.config, onDispose: dispose },
+    deps: { ...params.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources },
+  })).rejects.toBe(promptFailed ? promptFailure : disposalFailure);
+
+  expect(dispose).toHaveBeenCalledOnce();
+  if (promptFailed) expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining('Session teardown failed'), expect.objectContaining({ errorClass: 'Error' }),
+  );
+});
+
+it('finishes the Home turn and stops the runner while the daemon start marker is pending', async () => {
+  const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  let releaseStart!: () => void;
+  const startPending = new Promise<void>(resolve => { releaseStart = resolve; });
+  const markerEvents: string[] = [];
+  const stopped = { kind: 'signal', signal: 'SIGTERM', stoppedByPerson: true } as const;
+  let termination: RunnerTerminationHandlerRegistration | undefined;
+  const run = runSessionLoopLifecycle({
+    ...base, opts: { ...base.opts, startedBy: 'daemon' },
+    config: { ...base.config, startRuntimeBeforeFirstPrompt: true,
+      lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+    deps: { ...base.deps,
+      notifyDaemonConnectedServiceTurnLifecycleFn: async ({ event, turnId }) => {
+        markerEvents.push(event);
+        if (event === 'task_started') await startPending;
+        return { status: 'continue', turnCustody: { status: 'recorded', activeTurnId: turnId ?? null } };
+      },
+      registerRunnerTerminationHandlersFn: options => {
+        termination = registerRunnerTerminationHandlers({ ...options, process: new EventEmitter(), exit() {}, sessionExitReport: null });
+        return termination;
+      },
+    },
+  });
+  try {
+    const subscription = vi.mocked(base.runtime.subscribeRuntimeEvents!);
+    await vi.waitFor(() => expect(subscription).toHaveBeenCalled());
+    const [emit] = subscription.mock.calls[0]!;
+    const facts = { sessionId: base.session.sessionId, emittedAtMs: Date.now(), turnId: 'pending-marker' };
+    emit(AgentSessionRuntimeEventV1Schema.parse({ ...facts, sequence: 1, kind: 'turn-start', startedBy: 'provider' }));
+    await vi.waitFor(() => expect(markerEvents).toEqual(['task_started']));
+    emit(AgentSessionRuntimeEventV1Schema.parse({ ...facts, sequence: 2, kind: 'turn-complete' }));
+    termination!.requestTermination(stopped);
+    await vi.waitFor(() => {
+      const actions = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation.action);
+      expect(actions).toEqual(['begin', 'complete']);
+      expect(base.session.endSessionAndClose).toHaveBeenCalledOnce();
+    });
+    expect(markerEvents.filter(event => event !== 'foreground_stop_requested')).toEqual(['task_started']);
+    releaseStart();
+    await vi.waitFor(() => expect(markerEvents).toContain('assistant_message_end'));
+  } finally {
+    releaseStart();
+    termination?.requestTermination(stopped);
+    await run;
+    restoreHttp();
+  }
+});
+
+it.each(['immediate', 'host fallback', 'observer outcome'] as const)('settles a retried Stop through %s', async settlement => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   const sessionId = base.session.sessionId;
@@ -51,14 +123,24 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
     capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
     cancellation: { declared: true, cancel: async request => {
       expect(request.turnId).toBe(turnId);
-      if (rejectInterrupt) return { status: 'unavailable' };
-      emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
-      return { status: 'requested', turnId };
+      if (rejectInterrupt) return { status: 'unavailable', diagnostic: {
+        severity: 'error', code: 'cursor_cloud_target_unavailable', message: 'The Cloud Agent could not be found.',
+        details: { httpStatus: 404 },
+      } };
+      if (settlement === 'immediate') emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+      return {
+        status: 'requested', turnId,
+        ...(settlement === 'observer outcome' ? { outcomeReportedByRuntime: true as const }
+          : settlement === 'host fallback' ? { providerStopAccepted: true as const } : {}),
+      };
     } },
     configuration: { declared: false }, compaction: { capability: null },
   });
   let termination: RunnerTerminationHandlerRegistration | undefined;
-  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
+  const metadata = settlement !== 'immediate' ? { ...base.runtimeMetadata,
+    runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { source: 'cloud' } },
+  } satisfies Metadata : base.runtimeMetadata;
+  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime, runtimeMetadata: metadata,
     config: { ...base.config, startRuntimeBeforeFirstPrompt: true,
       lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
     deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
@@ -75,14 +157,29 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
     await vi.waitFor(() => expect(mutations()).toContainEqual(expect.objectContaining({ action: 'begin', turnId })));
     expect(runtime.canStartNewTurn?.()).toBe(false);
 
-    expect(await abort()).toMatchObject({ errorCode: 'runtime_cancel_failed' });
+    expect(await abort()).toMatchObject({
+      errorCode: 'cursor_cloud_target_unavailable', error: 'The Cloud Agent could not be found.',
+      failureCause: { phase: 'session.turn.cancel', errorCode: 'cursor_cloud_target_unavailable', httpStatus: 404 },
+    });
     expect(runtime.canStartNewTurn?.()).toBe(false);
     expect(cancellations()).toEqual([]);
 
     rejectInterrupt = false;
     expect(await abort()).toBeUndefined();
-    await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
-    expect(runtime.canStartNewTurn?.()).toBe(true);
+    if (settlement === 'observer outcome') {
+      expect(session.settleExplicitStopTurn).not.toHaveBeenCalled();
+      expect(cancellations()).toEqual([]);
+      emit({ kind: 'turn-failed', turnId, diagnostic: {
+        severity: 'error', code: 'outcome_unknown', message: 'Check the turn in Codex.',
+      } });
+      await vi.waitFor(() => expect(mutations()).toContainEqual(expect.objectContaining({ action: 'fail', turnId })));
+      expect(cancellations()).toEqual([]);
+    } else {
+      expect(session.settleExplicitStopTurn).toHaveBeenCalledWith(turnId, expect.any(Number));
+      if (settlement === 'host fallback') expect(cancellations()).toEqual([]);
+      else await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
+    }
+    if (settlement !== 'host fallback') expect(runtime.canStartNewTurn?.()).toBe(true);
   } finally {
     termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
     await run;
@@ -91,7 +188,69 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
 });
 
 describe('host process-terminal metadata publication', () => {
-  it.each<{ event: RunnerTerminationEvent; stopped: boolean; runtimeEndCause?: 'providerEnded' | 'connectionLost'; terminalExitCode?: number }>([
+  it('shows streamed and commit-only answers in Logs only without repeating the streamed answer', async () => {
+    const base = createLifecycleParams();
+    const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+    let sequence = 0;
+    const emit = (event: Readonly<Record<string, unknown>>) => {
+      const listener = vi.mocked(base.runtime.subscribeRuntimeEvents!).mock.calls[0]?.[0];
+      if (!listener) throw new Error('Runtime event subscription was unavailable');
+      listener(AgentSessionRuntimeEventV1Schema.parse({ sessionId: base.session.sessionId, emittedAtMs: 1,
+        sequence: ++sequence, ...(event.kind === 'turn-start' ? { startedBy: 'provider' } : {}), ...event }));
+    };
+    const terminalAnswers = () => base.messageBuffer.getMessages().filter(message => message.type === 'assistant')
+      .map(message => message.content);
+    const ttyDescriptors = [process.stdin, process.stdout].map(stream => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
+    for (const stream of [process.stdin, process.stdout]) {
+      Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+    }
+    const renderFn = vi.fn(() => ({
+      rerender: vi.fn(),
+      unmount: vi.fn(),
+      waitUntilExit: async () => undefined,
+      waitUntilRenderFlush: async () => undefined,
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+    }));
+    try {
+      await runSessionLoopLifecycle({ ...base,
+        config: { ...base.config, shouldRenderTerminalDisplay: () => true },
+        opts: { ...base.opts, startedBy: 'terminal' },
+        deps: { ...base.deps, remoteOnlyTerminalDisplayComponent: () => null,
+          renderFn,
+          runPermissionModePromptLoopFn: async () => {
+            expect(renderFn).toHaveBeenCalledOnce();
+            emit({ kind: 'turn-start', turnId: 'first' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'reasoning', text: 'Internal reasoning.' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'assistant', text: 'First' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'assistant', text: ' ' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'assistant', text: 'answer.' });
+            expect(terminalAnswers()).toEqual(['First answer.']);
+            emit({ kind: 'transcript-message-committed', turnId: 'first', role: 'assistant', messageId: 'first-answer', text: 'First answer.' });
+            emit({ kind: 'turn-complete', turnId: 'first' });
+            emit({ kind: 'turn-start', turnId: 'second' });
+            emit({ kind: 'message-delta', turnId: 'second', channel: 'assistant', messageId: 'retry-answer', text: 'Failed attempt.' });
+            emit({ kind: 'transcript-message-committed', turnId: 'second', role: 'assistant', messageId: 'retry-answer', text: 'Failed attempt.' });
+            expect(terminalAnswers()).toEqual(['First answer.', 'Failed attempt.']);
+            emit({ kind: 'transcript-message-retracted', turnId: 'second', messageIds: ['retry-answer'] });
+            expect(terminalAnswers()).toEqual(['First answer.']);
+            emit({ kind: 'transcript-message-committed', turnId: 'second', role: 'assistant', messageId: 'second-answer', text: 'Second answer.' });
+            emit({ kind: 'turn-complete', turnId: 'second' });
+          },
+        },
+      });
+      expect(terminalAnswers()).toEqual(['First answer.', 'Second answer.']);
+    } finally {
+      restoreHttp();
+      for (const [index, stream] of [process.stdin, process.stdout].entries()) {
+        const descriptor = ttyDescriptors[index];
+        if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      }
+    }
+  });
+
+  it.each<{ event: RunnerTerminationEvent; stopped: boolean; runtimeEndCause?: 'processExited' | 'providerEnded' | 'connectionLost'; terminalExitCode?: number }>([
     { event: { kind: 'killSession' }, stopped: true },
     { event: { kind: 'exit', code: 0 }, stopped: true },
     { event: { kind: 'signal', signal: 'SIGTERM' }, stopped: true },
@@ -99,11 +258,12 @@ describe('host process-terminal metadata publication', () => {
     { event: { kind: 'signal', signal: 'SIGTERM', lifecycleStateReason: 'machine_access_withdrawn' }, stopped: true },
     { event: { kind: 'uncaughtException', error: new Error('native crash') }, stopped: false },
     { event: { kind: 'exit', code: 1 }, stopped: false },
+    { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'processExited' },
     // Codex's unexpected native exit currently arrives as providerEnded too.
     { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'providerEnded' },
     { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'connectionLost' },
     { event: { kind: 'exit', code: 0 }, stopped: true, terminalExitCode: 0 },
-    { event: { kind: 'exit', code: 1 }, stopped: false, terminalExitCode: 1 },
+    { event: { kind: 'exit', code: 7 }, stopped: false, terminalExitCode: 7 },
   ])(
     'publishes stopped=$stopped for $event.kind/$runtimeEndCause/$terminalExitCode only after native disposal', async ({ event, stopped, runtimeEndCause, terminalExitCode }) => {
       const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
@@ -174,8 +334,9 @@ describe('host process-terminal metadata publication', () => {
           } else termination!.requestTermination(event);
           await termination!.whenTerminated;
         }
-        await run;
+        const commandExitCode = await run;
         runSettled = true;
+        expect(commandExitCode).toBe(terminalExitCode);
         expect(disposed).toBe(true);
         expect(ended.metadata?.lifecycleState).toBe(stopped ? 'stopped' : 'running');
         if (stopped) expect(ended.metadata?.lifecycleStateSince).toBeGreaterThanOrEqual(startedAt);

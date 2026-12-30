@@ -22,10 +22,12 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { TEAM_IDENTITY_CONNECTION_SETTINGS as TEAM_CONNECTION_SETTINGS, HOME_IDENTITY_CONNECTION_SETTINGS, TEAM_AUTHENTICATION_SETTINGS } from './teamAuthenticationSettings';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { identityAdministrationFailure, identityAdministrationFailureMessage, identityAdministrationFailureRecoveryLabel } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
@@ -61,7 +63,7 @@ import {
     type RevisionedSettingsDraftOrigin,
 } from '@/components/settings/identity/revisionedSettingsDraft';
 import { Icon } from '@/components/ui/icons/Icon';
-import { homeAdministrationIdentityConnectionPath, homeAdministrationPoliciesPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { homeAdministrationIdentityConnectionPath, homeAdministrationPoliciesPath, homeAdministrationSignInProvidersPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 const TEAM_IDENTITY_CONNECTION_SETTINGS = TEAM_CONNECTION_SETTINGS;
 
@@ -145,6 +147,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
     teamId: string | null;
     teamPolicy?: TeamPolicyV1;
     connectionId: string;
+    archived?: boolean;
     mutationsAvailable: boolean;
     requestApproval?: (registration: ActionApprovalRegistration) => void;
     testReturn?: Readonly<{ purpose: string | null; resultHandle: string | null; error: string | null }>;
@@ -218,8 +221,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         setSettingsDirty(true);
         setOrganizationLogin(value);
     }, []);
-    const reloadConnectionSettings = React.useCallback(() => {
-        if (!connection) return;
+    const adoptConnectionSettings = React.useCallback((connection: IdentityConnectionV1) => {
         setSettingsOrigin({ resourceId: connection.id, revision: connection.revision });
         setSettingsDirty(false);
         setSettingsConflict(false);
@@ -233,7 +235,21 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         } else if (connection.settings.kind === 'github_app_identity') {
             setOrganizationLogin(connection.settings.organizationLogin);
         }
-    }, [connection]);
+    }, []);
+    const reloadConnectionSettings = React.useCallback(() => {
+        if (connection) adoptConnectionSettings(connection);
+    }, [adoptConnectionSettings, connection]);
+    const acknowledgeConnectionSettings = useEventCallback((saved: IdentityConnectionV1, submitted: OidcConnectionSettingsDraft | string) => {
+        if (saved.id !== props.connectionId) return;
+        const current = typeof submitted === 'string' ? organizationLogin : oidcSettings;
+        if (current === submitted) {
+            adoptConnectionSettings(saved);
+        } else {
+            // The Home saved this revision while the editor moved on to the next draft.
+            setSettingsOrigin({ resourceId: saved.id, revision: saved.revision });
+            setSettingsConflict(false);
+        }
+    });
     React.useEffect(() => {
         if (!connection) return;
         const next = { resourceId: connection.id, revision: connection.revision };
@@ -397,6 +413,8 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
     const projectionCurrent = !state.refreshing && !state.stale;
     const workosReturnRefreshing = workosReturn === 'portal'
         || (workosReturn === 'route' && connection !== null && isWorkosSetupAwaitingCheck(connection));
+    // A reread never takes over typed settings: a newer revision becomes a conflict, and Save waits for the reads.
+    const settingsEditable = !props.archived && can('teams.identity.connections.settings.update');
     const mutationBusy = pending !== null || workosReturnRefreshing || !projectionCurrent;
     const settle = (result: IdentityAdministrationActionResult<unknown>) => {
         if (result.ok) {
@@ -430,11 +448,11 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 ? { v: 1 as const, kind: 'github_app_identity' as const, organizationLogin: organizationLogin.trim() }
                 : null;
         if (!settings) { reportActionFailure('invalid_parameters'); return; }
+        const submitted = settings.kind === 'oidc' ? oidcSettings : organizationLogin;
         setPending('settings'); setActionFailure(null);
         try {
-            const applySettingsSuccess = () => {
-                setSettingsDirty(false);
-                setSettingsConflict(false);
+            const applySettingsSuccess = (value: TeamIdentityActionOutput<'teams.identity.connections.settings.update'>) => {
+                acknowledgeConnectionSettings(value.connection, submitted);
                 refresh();
             };
             const result = await client.execute('teams.identity.connections.settings.update', {
@@ -455,7 +473,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                     refresh();
                 }
             }
-            else applySettingsSuccess();
+            else applySettingsSuccess(result.value);
         } finally { setPending(null); }
     };
 
@@ -491,9 +509,9 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 if (!isHttps || !await openExternalUrl(value.url)) reportActionFailure('workos_portal_open_failed');
                 else portalReturnController.markOpened();
             };
-            const result = await client.execute(
-                'teams.identity.workos.adminPortalLink.create',
+            const result = await client.executeWorkosAdminPortal(
                 { v: 1, teamId: props.teamId, connectionId: connection.id, intent },
+                { binding: connection.workosBroker, displayName: connection.provider.displayName },
                 { onApprovalSucceeded: continuePortal, onApprovalFailed: reportActionFailure },
             );
             if (!result.ok) {
@@ -518,7 +536,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             const result = await client.execute(
                 'teams.identity.workos.connection.set',
                 { v: 1, teamId: props.teamId, connectionId: connection.id, expectedRevision: connection.revision, workosConnectionId },
-                { onApprovalSucceeded: applyConnection, onApprovalFailed: reportActionFailure },
+                { workosBinding: connection.workosBroker, onApprovalSucceeded: applyConnection, onApprovalFailed: reportActionFailure },
             );
             if (!result.ok) {
                 if ('approvalPending' in result) return;
@@ -551,15 +569,20 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             const finishRemoval = async (value: TeamIdentityActionOutput<'teams.identity.connections.remove'>) => {
                 if (value.outcome === 'disabled_pending_completion') {
                     refresh();
-                    await Modal.alertAsync(t('identityAdministration.disabled'), t('identityAdministration.removalPending'));
+                    await Modal.alertAsync(t('identityAdministration.disabled'), t(value.reason === 'workos_platform_unavailable' ? 'identityAdministration.removalPendingWorkos' : 'identityAdministration.removalPending'));
                     return;
                 }
-                router.back();
+                safeRouterBack({ router, fallbackHref: props.teamId === null
+                    ? homeAdministrationSignInProvidersPath(props.scope.serverId)
+                    : teamAuthenticationPath({ serverId: props.scope.serverId, teamId: props.teamId }) });
             };
+            const { externalReference, workosBroker } = preflight.value.connection;
             const result = await client.execute(
                 'teams.identity.connections.remove',
                 { v: 1, teamId: props.teamId, connectionId: connection.id, expectedRevision: preflight.value.connection.revision },
-                { signal, onApprovalSucceeded: finishRemoval, onApprovalFailed: reportActionFailure },
+                { signal, workosBinding: workosBroker,
+                    workosRemovalConnectionId: externalReference.kind === 'workos_sso' ? externalReference.connectionId ?? undefined : undefined,
+                    onApprovalSucceeded: finishRemoval, onApprovalFailed: reportActionFailure },
             );
             if (signal.aborted) return;
             if (!result.ok) {
@@ -782,17 +805,17 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             accessibilitySemantics="alert"
         /></ItemGroup> : null}
         {connection.settings.kind === 'oidc' ? <ItemGroup title={t('teams.authentication.detail.restrictions')}>
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedUsers} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-users" accessibilityLabel={t('teams.authentication.detail.allowedUsers')} value={oidcSettings.allowedUsers} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline onChangeText={(value) => editOidcSettings({ allowedUsers: value })} />} />
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedDomains} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-domains" accessibilityLabel={t('teams.authentication.detail.allowedDomains')} value={oidcSettings.allowedEmailDomains} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline autoCapitalize="none" onChangeText={(value) => editOidcSettings({ allowedEmailDomains: value })} />} />
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAny} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={oidcSettings.groupsAny} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline onChangeText={(value) => editOidcSettings({ groupsAny: value })} />} />
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAll} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={oidcSettings.groupsAll} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline onChangeText={(value) => editOidcSettings({ groupsAll: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedUsers} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-users" accessibilityLabel={t('teams.authentication.detail.allowedUsers')} value={oidcSettings.allowedUsers} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ allowedUsers: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedDomains} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-domains" accessibilityLabel={t('teams.authentication.detail.allowedDomains')} value={oidcSettings.allowedEmailDomains} editable={settingsEditable} multiline autoCapitalize="none" onChangeText={(value) => editOidcSettings({ allowedEmailDomains: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAny} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={oidcSettings.groupsAny} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ groupsAny: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAll} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={oidcSettings.groupsAll} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ groupsAll: value })} />} />
             {can('teams.identity.connections.settings.update') ? <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.save} testID="identity-settings-save" loading={pending === 'settings'} disabled={mutationBusy || settingsConflict || !settingsDirty || !props.mutationsAvailable} onPress={() => void saveSettings()} showChevron={false} /> : null}
         </ItemGroup> : null}
         {connection.settings.kind === 'github_app_identity' ? <ItemGroup title={t('teams.authentication.detail.configuration')}>
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.organization} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-organization" accessibilityLabel={t('teams.authentication.detail.organization')} value={organizationLogin} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} autoCapitalize="none" onChangeText={editOrganizationLogin} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.organization} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-organization" accessibilityLabel={t('teams.authentication.detail.organization')} value={organizationLogin} editable={settingsEditable} autoCapitalize="none" onChangeText={editOrganizationLogin} />} />
             {can('teams.identity.connections.settings.update') ? <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.save} testID="identity-settings-save" loading={pending === 'settings'} disabled={mutationBusy || settingsConflict || !settingsDirty || !props.mutationsAvailable} onPress={() => void saveSettings()} showChevron={false} /> : null}
         </ItemGroup> : null}
-        {props.teamId !== null && props.requestApproval && (connection.provider.kind === 'oidc' || connection.provider.kind === 'github_app_identity') ? <IdentityConnectionGroupMappings scope={props.scope} address={{ serverId: props.scope.serverId, teamId: props.teamId }} connectionId={connection.id} mutationsAvailable={props.mutationsAvailable && projectionCurrent} requestApproval={props.requestApproval} /> : null}
+        {props.teamId !== null && props.requestApproval && (connection.provider.kind === 'oidc' || connection.provider.kind === 'github_app_identity') ? <IdentityConnectionGroupMappings scope={props.scope} address={{ serverId: props.scope.serverId, teamId: props.teamId }} connectionId={connection.id} archived={props.archived} mutationsAvailable={props.mutationsAvailable} requestApproval={props.requestApproval} /> : null}
         {setupSteps ? null : candidatePicker}
         {actionFailure ? <ItemGroup><SurfaceStateCard testID="identity-connection-failure" kind="error" size="line" title={actionFailure} accessibilitySemantics="alert" /></ItemGroup> : null}
         <SettingSection section={TEAM_IDENTITY_CONNECTION_SETTINGS.sectionRefs.actions}>{isWorkos ? <>
@@ -849,7 +872,7 @@ export const IdentityConnectionDetailScreen = React.memo(function IdentityConnec
     return (
         <TeamSection serverId={props.serverId} teamId={props.teamId} title={t('teams.authentication.detail.connection')} childRendersHeader>
             {({ team, scope, canMutate, requestApproval }, conditionBanners) => team.capabilities.manageAuthentication ? (
-                <IdentityConnectionDetailContent key={props.connectionId} scope={scope} teamId={team.id} teamPolicy={team.policy} connectionId={props.connectionId} mutationsAvailable={canMutate} requestApproval={requestApproval} testReturn={props.testReturn} workosPortalReturn={props.workosPortalReturn} conditionBanners={conditionBanners} />
+                <IdentityConnectionDetailContent key={props.connectionId} scope={scope} teamId={team.id} teamPolicy={team.policy} connectionId={props.connectionId} archived={team.archivedAt !== null} mutationsAvailable={canMutate} requestApproval={requestApproval} testReturn={props.testReturn} workosPortalReturn={props.workosPortalReturn} conditionBanners={conditionBanners} />
             ) : (
                 <><PageHeader title={t('teams.authentication.detail.connection')} />{conditionBanners}
                 <SettingSection section={TEAM_IDENTITY_CONNECTION_SETTINGS.sectionRefs.actions} answersFor={Object.values(TEAM_IDENTITY_CONNECTION_SETTINGS.sectionRefs)}>

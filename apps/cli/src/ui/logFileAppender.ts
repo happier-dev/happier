@@ -66,8 +66,8 @@ export class BufferedFileAppender {
             const retried = this.retrySyncAfterEnoent(error, chunk, reportsWriteErrors);
             if (!retried && reportsWriteErrors) this.reportWriteError(error);
         }
-        // A synchronous drain may race an in-flight async append; trimming waits for the next async flush.
-        this.noteAppended(chunk);
+        // An in-flight writer checks the combined size once its append settles.
+        if (this.noteAppended(chunk) && !this.flushInFlight) this.trimToTailWindow(reportsWriteErrors);
     }
 
     private scheduleFlush(): void {

@@ -173,37 +173,6 @@ describe('buildReviewEngineInventoryItems', () => {
     expect(items.map(item => item.engineId)).toEqual(agents.slice(0, limit).map(agent => agent.id));
   });
 
-  it('projects optional start consent from the selected profile option without deciding whether it is required', async () => {
-    const agent = projectManifestAgentContribution({
-      pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
-      definition: PluginAgentContributionV2Schema.parse({ id: 'reviewer', title: 'Reviewer',
-        primary: 'executionRuns', runtime: { kind: 'custom' },
-        capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
-    });
-    const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'cost-profile', installSource: 'archive' } as const;
-    const profileCatalog = buildExecutionRunProfileCatalog(['costly', 'ordinary'].map(id => ({
-      pluginId: 'acme.review', sourceCustody: profileSourceCustody,
-      definition: { id, intent: 'review' as const, title: id, promptAsset: 'prompt', compatibleAgents: ['reviewer'],
-        defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
-        ...(id === 'costly' ? {
-          metadata: { reviewCostConsentOption: 'acceptCost' },
-          optionsSchema: { type: 'object' as const, additionalProperties: false as const, properties: {
-            acceptCost: { type: 'boolean' as const, title: 'Accept estimate', description: 'This review may be expensive.' },
-          } },
-        } : {}),
-      },
-    })), { resolveAgentIdentity: id => id === agent.id ? agent.identity ?? null : null });
-    const inventory = await buildReviewEngineInventory({
-      acpCatalogSnapshot: emptyCatalog, profileCatalog,
-      registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
-      profileSelections: [{ engineId: agent.id, profileId: 'acme.review/ordinary', profileSourceCustody }],
-    });
-    expect(inventory.items[0]).toHaveProperty('costConsent', {
-      optionKey: 'acceptCost', title: 'Accept estimate', description: 'This review may be expensive.',
-    });
-    expect(inventory.selectionItems?.[0]).not.toHaveProperty('costConsent');
-  });
-
   it('preserves repository-only profiles and generic repository reviewers through inventory selection', async () => {
     const agents = ['generic', 'clawpatch'].map(id => projectManifestAgentContribution({
       pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
@@ -248,7 +217,8 @@ describe('buildReviewEngineInventoryItems', () => {
     const profileCatalog = buildExecutionRunProfileCatalog(['native-cli', 'text-review'].map(id => ({
       pluginId: 'acme.review', sourceCustody: profileSourceCustody,
       definition: { id, intent: 'review' as const, title: id, promptAsset: 'prompt', compatibleAgents: ['reviewer'],
-        defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
+        defaults: { retention: id === 'native-cli' ? 'ephemeral' as const : 'resumable' as const,
+          runClass: 'bounded' as const, io: 'streaming' as const },
         ...(id === 'native-cli' ? { metadata: { reviewInstructionsInput: 'unsupported', reviewScopes: ['worktree'], savedReviewImport: true } } : {}) },
     })), { resolveAgentIdentity: id => id === agent.id ? agent.identity ?? null : null });
     const inventoryInput = {
@@ -263,10 +233,18 @@ describe('buildReviewEngineInventoryItems', () => {
     });
     if (!action.ok) throw new Error(action.errorCode);
     expect(action).toMatchObject({ ok: true, result: {
-      items: [{ profileId: 'acme.review/native-cli', capabilities: { sessionTranscript: false, savedReviewImport: true } }],
-      selectionItems: [{ profileId: 'acme.review/text-review', capabilities: { sessionTranscript: true } }],
+      items: [{ profileId: 'acme.review/native-cli',
+        capabilities: { sessionTranscript: false, savedReviewImport: true, structuredNarration: false } }],
+      selectionItems: [{ profileId: 'acme.review/text-review',
+        capabilities: { sessionTranscript: true, structuredNarration: true } }],
     } });
     expect(action.result).not.toHaveProperty('selectionItems.0.capabilities.savedReviewImport');
+    const withoutNarration = await executor.execute('review.engines.list', {
+      sessionId: 'review-session', profileSelections: inventoryInput.profileSelections, includeNarrationCapabilities: false,
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(withoutNarration).toMatchObject({ ok: true, result: {
+      selectionItems: [{ profileId: 'acme.review/text-review', capabilities: { structuredNarration: false } }],
+    } });
     const stale = { engineId: agent.id, profileId: 'acme.review/text-review',
       profileSourceCustody: { ...profileSourceCustody, immutableGenerationId: 'previous-generation' } };
     const mixed = await executor.execute('review.engines.list', {
@@ -398,6 +376,14 @@ describe('buildReviewEngineInventoryItems', () => {
         kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.deepsec,
       }), label: 'DeepSec' }),
     ]);
+  });
+
+  it('finds a saved reviewer whose engine was stored under an equivalent name', async () => {
+    const inventory = await buildReviewEngineInventory({ engineIds: ['agent:claude'], includeDisabled: true,
+      profileSelections: [{ engineId: 'agent:claude', profileId: 'happier.agent.claude/missing' }] });
+    expect(inventory.items.map(item => item.engineId)).toEqual(['claude']);
+    expect(inventory.selectionItems).toEqual([expect.objectContaining({ engineId: 'claude' })]);
+    expect(await buildReviewEngineInventoryItems({ engineIds: ['acme.review/claude'], includeDisabled: true })).toEqual([]);
   });
 
   it('admits enabled Agents with execution-run create support regardless of provenance or primary runtime', async () => {

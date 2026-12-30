@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { buildSessionInputForgeEvidenceAttachmentValueV1 } from '@happier-dev/plugin-sdk/sessions';
+import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { requestReleaseNotesAssistanceV1 } from '../ui/releases/assistance.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginActionContributionV2Schema, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol';
 import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from '../actions/hostingActionIds.js';
@@ -41,7 +46,7 @@ describe('registered release Actions through real GitHub admission', () => {
     const stub = createStubGithubTransport({ nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
       respond: request => new URL(request.url).pathname.endsWith('/releases/latest')
         ? { status: 200, body: release(7, { draft: false, published_at: stamp }) }
-        : { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true,
+        : { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true, visibility: 'private',
           html_url: 'https://github.com/acme/widgets', clone_url: 'https://github.com/acme/widgets.git', default_branch: 'develop' } } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: stub.context.services.http, connectedAccounts: stub.context.services.connectedAccounts,
@@ -54,7 +59,7 @@ describe('registered release Actions through real GitHub admission', () => {
       paths.push(path);
       return new Response(JSON.stringify(path.endsWith('/releases/latest')
         ? release(7, { draft: false, published_at: stamp })
-        : { id: 42, full_name: 'acme/widgets', private: true,
+        : { id: 42, full_name: 'acme/widgets', private: true, visibility: 'private',
           html_url: 'https://github.com/acme/widgets', clone_url: 'https://github.com/acme/widgets.git', default_branch: 'develop' }), { status: 200 });
     });
     try {
@@ -94,6 +99,47 @@ describe('registered release Actions through real GitHub admission', () => {
       expect(transport.materializations.map(request => request.account)).toEqual([GITHUB_TEST_ACCOUNT, GITHUB_TEST_ACCOUNT]);
     } finally { await plugin.dispose(); }
   });
+  it.each([
+    { length: 10 * 1024, edited: false, fits: true },
+    { length: 10 * 1024, edited: true, fits: true },
+    { length: 16 * 1024, edited: false, fits: false },
+  ])('carries release notes once in the attachment (length=$length, edited=$edited)', async ({ length, edited, fits }) => {
+    const body = 'a'.repeat(length);
+    const editedBody = 'b'.repeat(length);
+    const { plugin } = await harness(request => new URL(request.url).pathname.endsWith('/releases/7')
+      ? { status: 200, body: release(7, { body }) } : undefined);
+    const proposals: { valid: boolean; contextText: string; proposedNotes: string | undefined }[] = [];
+    const host = { async executeAction(ref: { localId: string }, input: JsonValue): Promise<JsonValue> {
+      if (ref.localId === GITHUB_RELEASE_ACTION_IDS_V1.readNotesContext) {
+        return await plugin.invokeAction(ref.localId, input) as JsonValue;
+      }
+      const handoff = TriageSessionHandoffInputV1Schema.parse((input as { handoff: unknown }).handoff);
+      const evidence = handoff.evidence[0];
+      if (evidence?.kind !== 'releaseNotes') throw new Error('Expected release notes evidence');
+      const attachment = buildSessionInputForgeEvidenceAttachmentValueV1({ v: 1, items: [{
+        source: { kind: 'releaseNotes', label: repository.repository }, author: { kind: 'unknown' },
+        text: JSON.stringify(evidence),
+      }] });
+      proposals.push({
+        valid: ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success,
+        contextText: evidence.contextText,
+        proposedNotes: evidence.proposedNotes,
+      });
+      return { v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } };
+    } };
+    try {
+      await requestReleaseNotesAssistanceV1(host, {
+        target, selector: { kind: 'existingDraft', releaseId: '7' },
+        ...(edited ? { proposedNotes: editedBody } : {}), configuredActionId: 'fix',
+        sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'compose',
+      });
+      expect(proposals.map(proposal => proposal.valid)).toEqual([fits]);
+      const [proposal] = proposals;
+      expect(proposal?.proposedNotes === (edited ? editedBody : body)).toBe(true);
+      if (fits) expect(JSON.parse(proposal!.contextText)).not.toHaveProperty('body');
+    } finally { await plugin.dispose(); }
+  });
+
   it('declares person-direct Save, irreversible Publish and dangerous automated writes', () => {
     const actions = new Map(PLUGIN_MANIFEST.contributes.actions?.map(action => [action.id, action]));
     for (const id of ['github/releases/draft-create', 'github/releases/draft-edit']) {

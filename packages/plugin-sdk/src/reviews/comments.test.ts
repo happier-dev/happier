@@ -344,12 +344,14 @@ describe('review comment helpers', () => {
 
     it('redacts diagnostic secrets from review comment text', () => {
         const redacted = redactReviewCommentSensitiveText(
-            'AUTH_TOKEN=abc123 --api-key live-secret custom-secret',
+            'AUTH_TOKEN=abc123 --api-key live-secret custom-secret tokenCount=8 author=alice maxTokens=4096 AUTHOR_TOKEN=def456 AUTHORIZATION=ghi789 TOKENS=12-jkl',
             { redactedValues: ['custom-secret'] },
         );
 
         expect(redacted).toContain('AUTH_TOKEN=[REDACTED]');
         expect(redacted).toContain('--api-key [REDACTED]');
+        expect(redacted).toContain('tokenCount=8 author=alice maxTokens=4096');
+        expect(redacted).not.toMatch(/def456|ghi789|jkl/u);
         expect(redacted).not.toContain('abc123');
         expect(redacted).not.toContain('live-secret');
         expect(redacted).not.toContain('custom-secret');

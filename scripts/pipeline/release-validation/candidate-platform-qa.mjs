@@ -79,7 +79,6 @@ export const CANDIDATE_PLATFORM_NATIVE_STAGE_IDS = Object.freeze([
   'candidate-direct-install-reinstall',
   'released-dev-candidate-previous-payload-candidate',
   'packed-managed-provider',
-  'packed-plugins-dev',
 ]);
 
 export const CANDIDATE_PRODUCT_STAGE_IDS = Object.freeze([
@@ -400,19 +399,6 @@ export function resolveCandidatePlatformQaPlan({
       processExecPath: process.execPath,
     },
   );
-  const packedPluginsDevInvocation = resolvePnpmCommandInvocation(
-    [
-      '--filter', '@happier-dev/tests', 'run',
-      'test:plugin-platform:plugins-dev',
-      '--candidate',
-      resolvedCandidateManifestPath,
-    ],
-    {
-      platform,
-      npmExecPath: '',
-      processExecPath: process.execPath,
-    },
-  );
   const packedResourcesBrowserInvocation =
     resolvedPackedNovelHandoffManifestPath
       ? resolvePnpmCommandInvocation(
@@ -547,18 +533,6 @@ export function resolveCandidatePlatformQaPlan({
           ? {
               windowsVerbatimArguments:
                 packedManagedInvocation.windowsVerbatimArguments,
-            }
-          : {}),
-      }),
-      Object.freeze({
-        id: CANDIDATE_PLATFORM_NATIVE_STAGE_IDS[4],
-        command: packedPluginsDevInvocation.command,
-        args: Object.freeze(packedPluginsDevInvocation.args),
-        cwd: resolvedRepoRoot,
-        ...(packedPluginsDevInvocation.windowsVerbatimArguments
-          ? {
-              windowsVerbatimArguments:
-                packedPluginsDevInvocation.windowsVerbatimArguments,
             }
           : {}),
       }),

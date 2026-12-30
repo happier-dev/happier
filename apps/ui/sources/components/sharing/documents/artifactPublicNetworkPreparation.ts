@@ -1,9 +1,9 @@
-import { ArtifactActionOutputSchemasV1, ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { readArtifactPublicNetworkPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { UiSurfaceNetworkPolicyV1, UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
-import { WidgetDefinitionV1Schema, readWidgetDefinitionArtifactV1, buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
+import { WidgetDefinitionV1Schema, readWidgetDefinitionArtifactV1 } from '@happier-dev/protocol/widgets';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -88,7 +88,6 @@ export async function writeArtifactNetworkPolicy(input: ArtifactNetworkWriteInpu
         const next = WidgetDefinitionV1Schema.parse({ ...definition, networkOverride: network,
             ...(definition.body.kind === 'html' ? { body: { ...definition.body,
                 requestedCapabilities: (({ network: _network, networkOrigins: _origins, ...rest }) => ({ ...rest, ...network }))(definition.body.requestedCapabilities ?? {}) } } : {}) });
-        header = ArtifactHeaderMetadataV1Schema.parse(buildWidgetDefinitionArtifactHeaderV1(next));
         body = JSON.stringify(next);
     } else throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
     // The request preserves ordinary Action approval; null is custody, not a write receipt.

@@ -8,7 +8,8 @@ export type TeamCredentialUsageRouteCapability = Readonly<{
         | 'agent_runtime_attached_execution_run'
         | 'agent_runtime_detached_execution_run'
         | 'external_provider_terminal'
-        | 'resource_test';
+        | 'resource_test'
+        | 'brokered_action';
     /** `not_applicable` marks a non-inference route that never consumes a
      * token or cost ceiling and therefore cannot withhold one. */
     tokenObservation: 'complete' | 'unavailable' | 'not_applicable';
@@ -85,8 +86,8 @@ export function resolveTeamCredentialUsageCapabilities(input: Readonly<{
  *   resource-wide token ceiling dishonest, so the row stays closed while the
  *   per-request `measurement` stays truthful.
  *
- * The resource test is a bounded probe, not inference: it never draws on a
- * token or cost ceiling, so it neither proves nor withholds one.
+ * Resource tests and brokered Actions consume request counts. Neither draws
+ * on a token or cost ceiling.
  * Claude and Codex have Agent-local pricing estimators, but their runtime
  * owners deliberately withhold those estimates for arbitrary Provider-bound
  * models. They therefore do not establish complete exact price coverage for a
@@ -123,27 +124,40 @@ export const CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES = Object.freeze([
         exactPrice: false,
         personalUseOnly: false,
     }),
+    Object.freeze({
+        id: 'brokered_action',
+        tokenObservation: 'not_applicable',
+        exactPrice: false,
+        personalUseOnly: false,
+    }),
 ] satisfies readonly TeamCredentialUsageRouteCapability[]);
 
 export function resolveCurrentTeamCredentialUsageCapabilitiesForRoute(
     routeId: TeamCredentialUsageRouteId,
-): TeamCredentialUsageCapabilitiesV1 {
+): TeamCredentialUsageCapabilitiesV1 & Readonly<{
+    tokenObservation: TeamCredentialUsageRouteCapability['tokenObservation'];
+}> {
     const route = CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES.find((candidate) => candidate.id === routeId);
-    return resolveTeamCredentialUsageCapabilities({ routes: route ? [route] : [] });
+    return {
+        ...resolveTeamCredentialUsageCapabilities({ routes: route ? [route] : [] }),
+        tokenObservation: route?.tokenObservation ?? 'unavailable',
+    };
 }
 
 export const CURRENT_TEAM_CREDENTIAL_USAGE_CAPABILITIES = resolveTeamCredentialUsageCapabilities({
     // This projection describes the whole enabled product surface. Filtering
     // to the routes that already observe tokens would advertise a partial
     // ceiling as complete and let administration create a limit that later
-    // fails when a detached Run, external request, or resource test uses it.
+    // fails when a detached Run or an external request uses it.
     routes: CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES,
 });
 
 type ResourceUsageRouteFacts = Readonly<{
+    teamId?: string | null;
     allMembersDeliveryMode: unknown;
     groupGrants: readonly Readonly<{ deliveryMode: unknown }>[];
     memberGrants: readonly Readonly<{ deliveryMode: unknown }>[];
+    accountGrants?: readonly Readonly<{ deliveryMode: unknown }>[];
     sessionUsePolicy: unknown;
 }>;
 
@@ -154,7 +168,8 @@ type ResourceUsageRouteFacts = Readonly<{
  * Sessions and their attached Runs, whose Agent observations are complete, so
  * its token ceiling covers every path; a `personal_allowed` resource can also
  * be spent by a detached Run or the external API and stays request-count-only
- * (§11.3). Missing or malformed facts fail closed; a direct-only resource never
+ * (§11.3). Account shares can be spent in a recipient's own Session or an
+ * attached Run. Missing or malformed facts fail closed; a direct-only resource never
  * inherits broker capabilities from an unrelated resource. */
 export function resolveCurrentTeamCredentialUsageCapabilitiesForResource(
     resource: ResourceUsageRouteFacts,
@@ -163,6 +178,7 @@ export function resolveCurrentTeamCredentialUsageCapabilitiesForResource(
         ...(resource.allMembersDeliveryMode === null ? [] : [resource.allMembersDeliveryMode]),
         ...resource.groupGrants.map((grant) => grant.deliveryMode),
         ...resource.memberGrants.map((grant) => grant.deliveryMode),
+        ...(resource.accountGrants ?? []).map((grant) => grant.deliveryMode),
     ];
     const modes = values.map(value => typeof value === 'string'
         ? readTeamCredentialAllowedRoutes(value) : TeamCredentialAllowedRoutesV1Schema.safeParse(value));
@@ -175,7 +191,7 @@ export function resolveCurrentTeamCredentialUsageCapabilitiesForResource(
     return resolveTeamCredentialUsageCapabilities({
         routes: hasBrokeredRoute
             ? CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES.filter((route) => (
-                !route.personalUseOnly || sessionUsePolicy.data === 'personal_allowed'
+                !route.personalUseOnly || (resource.teamId !== null && sessionUsePolicy.data === 'personal_allowed')
             ))
             : [],
     });

@@ -257,6 +257,7 @@ export function parsePage(html: string, url: string) {
     const canonicals = [...new Set(edges.flatMap(edge => edge.kind === 'canonical' ? [edge.targetUrl] : []))];
     const hreflang = edges.flatMap(edge => edge.kind === 'hreflang' ? [{ language: edge.language, url: edge.targetUrl }] : []);
     const meta = (name: string) => $(`meta[name="${name}" i]`).first().attr('content');
+    const robotsMeta = $('meta[name="robots" i]').map((_, tag) => $(tag).attr('content')).get().join(', ') || null;
     const og = (property: string) => $(`meta[property="og:${property}" i]`).first().attr('content');
     const image = og('image');
     const schema = structuredData($);
@@ -280,7 +281,7 @@ export function parsePage(html: string, url: string) {
             emptyShell: !content && hasScript && $('body img, body video, body svg, body iframe, body canvas').length === 0 },
         title: normalizedText($('title').first().text()), metaDescription: normalizedText(meta('description')),
         canonicalUrl: canonicals.at(0) ?? null,
-        h1: normalizedText($('h1').first().text()), robotsMeta: meta('robots') ?? null,
+        h1: normalizedText($('h1').first().text()), robotsMeta,
         ogTitle: normalizedText(og('title')), ogDescription: normalizedText(og('description')),
         ogImage: image?.trim() ? httpUrl(image, documentUrl)?.href ?? null : null,
         schemaTypes: schema.schemaTypes, jsonLd: schema.jsonLd,

@@ -76,26 +76,43 @@ export type VoiceHistoryActionPorts = Readonly<{
 
 type VoiceHistoryActionRequest = { [Id in VoiceHistoryActionId]: Readonly<{ actionId: Id; input: PublicActionInputById[Id] }> }[VoiceHistoryActionId];
 
+function readHistoryActionFailure(error: unknown) {
+  const errorCode = isVoiceHistoryOperationSupersededError(error) ? 'voice_history_operation_superseded'
+    : isVoiceHistoryLoadFailedError(error) ? VOICE_HISTORY_LOAD_FAILED_CODE : null;
+  if (!errorCode) throw error;
+  return { ok: false as const, errorCode, error: errorCode };
+}
+
+export async function executeVoiceHistorySearchAction(
+  consumer: VoiceHistoryConsumer, isCurrent: () => boolean,
+  input?: PublicActionInputById['ui.voice_global.history.search'],
+) {
+  try {
+    if (!isCurrent()) throw new VoiceHistoryOperationSupersededError();
+    const result = await consumer.search(input?.query, input?.refresh);
+    const readState = consumer.getReadState();
+    if (!isCurrent() || readState === 'superseded') throw new VoiceHistoryOperationSupersededError();
+    if (readState === 'loading' || readState === 'error') {
+      const errorCode = readState === 'loading' ? VOICE_HISTORY_LOADING_CODE : VOICE_HISTORY_LOAD_FAILED_CODE;
+      return { ok: false as const, errorCode, error: errorCode };
+    }
+    return result;
+  } catch (error) {
+    return readHistoryActionFailure(error);
+  }
+}
+
 /** Input has already passed the Protocol executor's exact Action schema. */
 export async function executeVoiceHistoryAction(request: VoiceHistoryActionRequest,
   ports: VoiceHistoryActionPorts, isCurrent: () => boolean,
   deleteSession: (sessionId: string) => Promise<void>) {
   const assertCurrent = () => { if (!isCurrent()) throw new VoiceHistoryOperationSupersededError(); };
+  if (request.actionId === 'ui.voice_global.history.search') {
+    return executeVoiceHistorySearchAction(ports.consumer, isCurrent, request.input);
+  }
   try {
     assertCurrent();
     switch (request.actionId) {
-      case 'ui.voice_global.history.search': {
-        const value = request.input;
-        const result = await ports.consumer.search(value.query, value.refresh);
-        assertCurrent();
-        const readState = ports.consumer.getReadState();
-        if (readState === 'loading' || readState === 'error') {
-          const errorCode = readState === 'loading' ? VOICE_HISTORY_LOADING_CODE : VOICE_HISTORY_LOAD_FAILED_CODE;
-          return { ok: false as const, errorCode, error: errorCode };
-        }
-        if (readState === 'superseded') throw new VoiceHistoryOperationSupersededError();
-        return result;
-      }
       case 'ui.voice_global.history.load_older': {
         const value = request.input;
         await ports.consumer.search();
@@ -122,18 +139,6 @@ export async function executeVoiceHistoryAction(request: VoiceHistoryActionReque
       }
     }
   } catch (error) {
-    // Preserve the consumer's typed retirement reason across the Action result
-    // boundary so every caller can present the existing Account recovery state.
-    if (isVoiceHistoryOperationSupersededError(error)) return {
-      ok: false as const,
-      errorCode: 'voice_history_operation_superseded',
-      error: 'voice_history_operation_superseded',
-    };
-    if (isVoiceHistoryLoadFailedError(error)) return {
-      ok: false as const,
-      errorCode: VOICE_HISTORY_LOAD_FAILED_CODE,
-      error: VOICE_HISTORY_LOAD_FAILED_CODE,
-    };
-    throw error;
+    return readHistoryActionFailure(error);
   }
 }

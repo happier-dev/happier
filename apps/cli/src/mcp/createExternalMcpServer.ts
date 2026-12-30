@@ -1,8 +1,9 @@
-import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { asksAgentButNotConnectedAssistantByDefaultV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveVoiceConversationListSessionScopeFailure } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { getActionSpec, hasDeclaredActionDaemonIngress, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -12,12 +13,17 @@ import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionSessionSelectionV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { readDaemonState, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { applyAccountSettingsV2Update, refreshActiveAccountSettingsFromServer } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { normalizeAccountSettingsVersionHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
 import { assembleExternalMcpServer, createExternalPatMcpServer } from './createExternalPatMcpServer';
 import { executeAgentShellAction, readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
@@ -28,7 +34,8 @@ import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, rea
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { readCliActionBoundSessionId, resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { readCliActionBoundSessionId } from '@/session/actions/cliActionBoundSession';
+import { resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveReviewCommentAgentActor, type ReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { createDaemonPluginActionExecutor, readsDaemonNotificationCatalog, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
@@ -108,20 +115,12 @@ export function createExternalMcpServer(params: Readonly<{
   const pluginToolCatalog = params.pluginToolCatalog;
   const actionsSettingsProvider = createMcpActionSettingsProvider({ credentials: params.credentials });
 
-  let defaultSessionAddress: Readonly<{ serverId: string; sessionId: string }> | null = (() => {
-    const sessionId = normalizeId(params.defaultSessionId);
-    return sessionId ? { serverId, sessionId } : null;
-  })();
-  // The stdio caller acts as an Agent of its bound Session. The caller-Session
-  // owner admits that binding once per Session with this Account's credentials;
-  // a Session it cannot open yields no Agent, so Review dispatch refuses.
+  const startupSessionId = normalizeId(params.defaultSessionId);
+  const startupSessionAddress = startupSessionId ? { serverId, sessionId: startupSessionId } : null;
+  let defaultSessionAddress: Readonly<{ serverId: string; sessionId: string }> | null = startupSessionAddress;
+  // Every Action call asks for its Session's Agent, so each Session is admitted once and held.
   const admittedReviewActors = new Map<string, Promise<ReviewCommentAgentActor | null>>();
-  const resolveReviewCommentActor = () => {
-    const sessionId = defaultSessionAddress?.sessionId;
-    if (!sessionId) return null;
-    const held = admittedReviewActors.get(sessionId);
-    if (held) return held;
-    const admitted = resolveCliActionCallerSession({
+  const admitReviewActor = (sessionId: string) => resolveCliActionCallerSession({
       context: { defaultSessionId: sessionId }, credentials: params.credentials, boundSessionId: sessionId,
       resolveTransportForSession: (idOrPrefix, signal) => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () =>
         resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials, idOrPrefix, exact: true,
@@ -131,6 +130,12 @@ export function createExternalMcpServer(params: Readonly<{
         sessionId, code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown' });
       return null;
     });
+  const resolveReviewCommentActor = (defaultSessionId: string | undefined) => {
+    const sessionId = readCliActionBoundSessionId(defaultSessionId ?? '');
+    if (!sessionId) return null;
+    const held = admittedReviewActors.get(sessionId);
+    if (held) return held;
+    const admitted = admitReviewActor(sessionId);
     admittedReviewActors.set(sessionId, admitted);
     // Only an admitted Agent is held; a refused or failed binding is admitted again on the next call.
     void admitted.then(actor => { if (!actor) admittedReviewActors.delete(sessionId); });
@@ -328,7 +333,7 @@ export function createExternalMcpServer(params: Readonly<{
                   workspace: sourceWrite.workspace, serverId,
                   ...(serverIdentityId ? { serverIdentityId } : {}), serverApiUrl: serverHttpBaseUrl,
                   ...(context?.signal ? { signal: context.signal } : {}) });
-              if (!source.ok) return { ok: false as const, errorCode: source.code, error: source.code };
+              if (!source.ok) return source;
               const target = context?.externalActionTarget;
               if (target && (target.kind !== 'machine' || target.machineId !== source.machineId)) {
                 return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
@@ -351,8 +356,10 @@ export function createExternalMcpServer(params: Readonly<{
             }) : null;
             if (placement && !placement.ok) return placement;
             const executionPlacement = placement?.placement ?? null;
-            // The linked source's daemon owns the Agent source-key resolver.
-            const linkedSourceSession = builtInSpec?.originalExecution?.sessionReceiver === 'linked_source_machine';
+            // A linked Session's source daemon owns the Agent source-key resolver. A read that names only the Machine goes to that Machine.
+            const linkedSourceSession = builtInActionId.success && builtInSpec?.originalExecution?.sessionReceiver === 'linked_source_machine'
+              && (executionPlacement !== 'machine' || context?.externalActionTarget?.kind === 'session'
+                || readExternalActionSessionSelectionV1(builtInActionId.data, readRecord(input)).kind !== 'none');
             const workflowActionId = WorkflowActionIdV1Schema.safeParse(actionId);
             const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, input);
             const controlControllerTarget = await resolveManagedControlControllerTarget({ actionId, rawInput: input,
@@ -387,17 +394,16 @@ export function createExternalMcpServer(params: Readonly<{
             )) {
               return await pluginExecutor.execute(actionId, input, {
                 ...context,
-                // Review comments tell a caller without a Session from an Agent that wasn't admitted, so a server started
-                // without one passes none on instead of the placeholder its tools need. One started for a Session's
-                // Agent stays that Agent's, even after its target is cleared.
-                ...(ReviewCommentActionIdV1Schema.safeParse(actionId).success && !normalizeId(params.defaultSessionId)
-                  ? { defaultSessionId: sessionId ?? undefined } : {}),
                 authority: context?.authority ?? 'account_automation',
                 actionRequestId: context?.actionRequestId ?? randomUUID(),
                 ...(actionId === 'machines.command.run' && requestedTarget
                   ? { externalActionTarget: requestedTarget } : {}),
               });
             }
+            // The local MCP Session scope ends at the daemon relay.
+            const scopeRefusal = resolveVoiceConversationListSessionScopeFailure(actionId, input, startupSessionAddress
+              ? { sessionListAccess: 'current_session', defaultSessionId: startupSessionAddress.sessionId } : context);
+            if (scopeRefusal) return scopeRefusal;
             // Delegate before local admission: this exact Home's daemon owns
             // client delivery and the admitted plugin registry occurrence.
             if (daemonControlTarget === null) return daemonRelayUnavailable(actionId, 'target_absent');
@@ -447,6 +453,33 @@ export function createExternalMcpServer(params: Readonly<{
           },
         };
       })();
+  const accountId = readAccountIdFromToken(params.credentials.token);
+  const observation = accountId ? acquireRequesterAccountEncryptionCurrentness({
+    accountId,
+    token: params.credentials.token,
+    serverBaseUrl: serverHttpBaseUrl,
+  }) : null;
+  const settingsLifetime = new AbortController();
+  const shouldCommit = () => !settingsLifetime.signal.aborted;
+  observation?.subscribeAccountSettings(event => {
+    if (event.kind === 'disconnected') return;
+    const update = event.kind === 'settings' ? AccountSettingsV2GetResponseSchema.safeParse(event.update) : null;
+    void runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      if (update?.success) {
+        await applyAccountSettingsV2Update({ credentials: params.credentials, update: update.data, shouldCommit });
+      } else {
+        await refreshActiveAccountSettingsFromServer({
+          credentials: params.credentials,
+          minSettingsVersion: event.kind === 'hint' ? normalizeAccountSettingsVersionHint(event.version) : null,
+          signal: settingsLifetime.signal,
+          shouldCommit,
+        });
+      }
+    }).catch(() => {
+      if (shouldCommit()) logger.warnLocalFile('[happierMCP] Account settings update failed');
+    });
+  });
+
   return assembleExternalMcpServer({
     credentials: params.credentials,
     machineId: params.machineId,
@@ -457,6 +490,11 @@ export function createExternalMcpServer(params: Readonly<{
     usesApiToken: false,
     executor,
     getDefaultSessionAddress: () => defaultSessionAddress,
+    reviewCommentSessionId: startupSessionAddress?.sessionId,
     resolveReviewCommentActor,
+    onClose: async () => {
+      settingsLifetime.abort();
+      await observation?.dispose();
+    },
   });
 }

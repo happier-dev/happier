@@ -12,9 +12,11 @@ import { createTwoFilesPatch } from 'diff';
 
 import { hydratePartialDiff, parseDiffFromFile, parsePatchFiles, VirtualizedFileDiff, Virtualizer as PierreVirtualizer } from '@pierre/diffs';
 import { applyHunks, parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
 import type { DiffLineAnnotation, FileDiffMetadata, FileDiffOptions, OnDiffLineClickProps, FileDiff as PierreFileDiffInstance, SelectedLineRange } from '@pierre/diffs';
 import { FileDiff, Virtualizer, VirtualizerContext, WorkerPoolContext, useVirtualizer } from '@pierre/diffs/react';
 import { usePierreEnclosingScrollRoot, usePierreScrollRootVirtualizer } from './PierreScrollRootVirtualizerProvider.web';
+import type { CodeLineCommentTarget } from '@/components/ui/code/model/codeLineTypes';
 import { readPierreDomLine } from './pierreDomLine';
 import { PIERRE_LEADING_LANE_UNSAFE_CSS, PIERRE_LEADING_LANE_WIDTH_VAR, PierreLeadingLane, readPierreLeadingLaneRows, samePierreLeadingLaneRows, type PierreLeadingLaneRow } from './PierreLeadingLane.web';
 import { localizePierreSeparatorText } from './pierreSeparatorText.web';
@@ -23,7 +25,7 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
 import { looksLikeUnifiedDiff } from '@/scm/diff/looksLikeUnifiedDiff';
-import { extractUnifiedDiffForSingleFile } from '@/scm/diff/extractUnifiedDiffForSingleFile';
+import { diffHeaderNames, extractUnifiedDiffForSingleFile } from '@/scm/diff/extractUnifiedDiffForSingleFile';
 
 import type { DiffViewerProps } from '../diffViewerTypes';
 import { ensureHappierPierreThemeRegistered, resolveHappierPierreThemeIds } from './pierreThemeRegistry.web';
@@ -289,6 +291,10 @@ function PierreReviewCommentHoverAffordance(props: {
     );
 }
 
+function commentTarget(line: CodeLine, side: 'additions' | 'deletions'): CodeLineCommentTarget {
+    return line.kind === 'context' ? { ...line, diffSide: side === 'deletions' ? 'before' : 'after' } : line;
+}
+
 function resolveClickedSideFromNumberElement(numberElement: unknown): 'additions' | 'deletions' | null {
     const el: any = numberElement as any;
     if (!el) return null;
@@ -314,6 +320,11 @@ function resolveClickedSideFromNumberElement(numberElement: unknown): 'additions
     const lineType = getAttr(row, 'data-line-type') ?? getAttr(el, 'data-line-type');
     if (lineType === 'change-deletion') return 'deletions';
     if (lineType === 'change-addition') return 'additions';
+
+    if (closest(el, '[data-code]')) {
+        const position = readPierreDomLine(el);
+        if (position) return position.oldLine !== null ? 'deletions' : 'additions';
+    }
 
     // Explicit column-side attributes (used by some Pierre renderers/themes).
     const explicitColumnSide = getAttr(el, 'data-column-side')
@@ -353,6 +364,7 @@ function resolvePierreDiffLineFromPressEvent(event: unknown): (Pick<OnDiffLineCl
     let lineNumber: number | null = null;
     let lineType: OnDiffLineClickProps['lineType'] | undefined;
     let numberElement: OnDiffLineClickProps['numberElement'] | undefined;
+    let contentSide: 'additions' | 'deletions' | undefined;
 
     for (const candidate of path) {
         const el = candidate as any;
@@ -367,11 +379,11 @@ function resolvePierreDiffLineFromPressEvent(event: unknown): (Pick<OnDiffLineCl
             }
         }
 
-        const lineNumberAttr = el.getAttribute('data-line') as string | null;
-        if (lineNumberAttr && lineNumber == null) {
-            const parsed = Number.parseInt(lineNumberAttr, 10);
-            if (Number.isFinite(parsed) && parsed > 0) {
-                lineNumber = parsed;
+        if (lineNumber == null && el.getAttribute('data-line')) {
+            const position = readPierreDomLine(el);
+            if (position) {
+                lineNumber = position.oldLine ?? position.newLine;
+                contentSide = position.oldLine !== null ? 'deletions' : 'additions';
             }
         }
 
@@ -392,7 +404,7 @@ function resolvePierreDiffLineFromPressEvent(event: unknown): (Pick<OnDiffLineCl
         ? 'deletions'
         : lineType === 'change-addition'
             ? 'additions'
-            : (resolveClickedSideFromNumberElement(numberElement) ?? 'additions');
+            : (contentSide ?? resolveClickedSideFromNumberElement(numberElement) ?? 'additions');
 
     return {
         annotationSide,
@@ -447,95 +459,31 @@ function withFileHeader(patch: string, filePath: string | null | undefined): str
     return `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n${patch}`;
 }
 
-function extractFirstDiffSegment(patch: string): string {
-    if (typeof patch !== 'string') return '';
-    const text = patch;
-
-    const indices: number[] = [];
-    const re = /^diff[ \t]/gm;
-    let match: RegExpExecArray | null = null;
-    while ((match = re.exec(text)) !== null) {
-        if (typeof match.index === 'number') {
-            indices.push(match.index);
-            if (indices.length >= 2) break;
-        }
-    }
-    if (indices.length >= 2) {
-        const first = indices[0]!;
-        const second = indices[1]!;
-        return text.slice(first, second).replace(/\n+$/, '') + '\n';
-    }
-
-    // Some SCMs emit unified diffs without `diff ...` headers. Fall back to splitting on `---` preludes.
-    const preludeIndices: number[] = [];
-    const preludeRe = /^---[ \t]/gm;
-    while ((match = preludeRe.exec(text)) !== null) {
-        if (typeof match.index === 'number') {
-            preludeIndices.push(match.index);
-            if (preludeIndices.length >= 2) break;
-        }
-    }
-    if (preludeIndices.length >= 2) {
-        const first = preludeIndices[0]!;
-        const second = preludeIndices[1]!;
-        return text.slice(first, second).replace(/\n+$/, '') + '\n';
-    }
-
-    return patch;
-}
-
-function sanitizeUnifiedPatchForPierre(patch: string): string {
-    if (typeof patch !== 'string') return '';
+function sanitizeUnifiedPatchForPierre(patch: string, filePath: string | null | undefined): string {
+    if (typeof patch !== 'string' || !patch.trim()) return '';
     if (startsAtHunk(patch)) return patch.replace(/\n+$/, '') + '\n';
-    const firstSegment = extractFirstDiffSegment(patch);
-    if (!firstSegment) return '';
 
-    // Preserve git-style `diff --git` headers when present. Some upstream logic (language inference,
-    // selection id stability) relies on the canonical git prelude.
-    if (/^diff --git[ \t]/m.test(firstSegment)) {
-        return firstSegment.replace(/\n+$/, '') + '\n';
+    let segment: string;
+    if (/^diff --git /m.test(patch)) {
+        const blocks = splitUnifiedDiffByFile(patch, { preserveText: true });
+        const requested = filePath && blocks.length > 1
+            ? extractUnifiedDiffForSingleFile({ patch, path: filePath })
+            : patch;
+        segment = requested === patch ? blocks[0]! : requested;
+    } else {
+        const blocks = splitUnifiedDiffByFile(patch, { preserveText: true });
+        const path = filePath?.replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
+        const find = (suffix: boolean) => path && blocks.length > 1
+            ? blocks.find(block => block.split('\n', 2).some(line => diffHeaderNames(line, path, { suffix })))
+            : undefined;
+        // The exact path first; a path given from a subfolder only names the end of the one in the header.
+        segment = find(false) ?? find(true) ?? blocks[0]!;
+        // A block ends where the next file's `---` begins, after the line of a non-Git command (e.g. diff -r).
+        const nextCommand = segment.search(/^diff[ \t]/m);
+        if (nextCommand > 0) segment = segment.slice(0, nextCommand);
     }
 
-    // For non-git diff headers (e.g. `diff -r ...`), strip to the unified `---/+++` prelude.
-    const preludeIndex = firstSegment.search(/^---[ \t]/m);
-    const withoutHeaders = preludeIndex > 0 ? firstSegment.slice(preludeIndex) : firstSegment;
-    return withoutHeaders.replace(/\n+$/, '') + '\n';
-}
-
-function normalizeDiffPath(value: string): string {
-    return String(value ?? '').replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
-}
-
-function extractUnifiedPreludeDiffForSingleFile(params: Readonly<{ patch: string; filePath: string }>): string {
-    const patch = typeof params.patch === 'string' ? params.patch : '';
-    const normalizedPath = normalizeDiffPath(params.filePath);
-    if (!patch || !normalizedPath) return patch;
-
-    const normalizedPatch = patch.replace(/\r\n/g, '\n');
-    const preludeMatches = normalizedPatch.match(/^---[ \t]/gm) ?? [];
-    if (preludeMatches.length <= 1) return patch;
-
-    const lines = normalizedPatch.split('\n');
-    const preludeIndices: number[] = [];
-    for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i] ?? '';
-        if (line.startsWith('--- ')) preludeIndices.push(i);
-    }
-    if (preludeIndices.length <= 1) return patch;
-
-    const needles = [`a/${normalizedPath}`, normalizedPath];
-    for (let i = 0; i < preludeIndices.length; i += 1) {
-        const start = preludeIndices[i]!;
-        const end = preludeIndices[i + 1] ?? lines.length;
-        const headerLine = lines[start] ?? '';
-
-        if (!needles.some((needle) => headerLine.includes(needle))) continue;
-
-        const segment = lines.slice(start, end).join('\n');
-        return patch.includes('\r\n') ? segment.replace(/\n/g, '\r\n') : segment;
-    }
-
-    return patch;
+    return segment.replace(/\n+$/, '') + '\n';
 }
 
 export function resolvePierreTypographyStyle(): React.CSSProperties & Readonly<{
@@ -682,25 +630,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
 
     const sanitizedPatch = React.useMemo(() => {
         if (props.mode !== 'unified') return patch;
-        let candidate = patch;
-        const filePath = typeof props.filePath === 'string' ? props.filePath : null;
-        if (filePath && typeof candidate === 'string') {
-            const diffHeaderCount = (candidate.match(/^diff --git /gm) ?? []).length;
-            if (diffHeaderCount > 1) {
-                candidate = extractUnifiedDiffForSingleFile({ patch: candidate, path: filePath });
-            } else {
-                const preludeCount = (candidate.match(/^---[ \t]/gm) ?? []).length;
-                // Only apply prelude-based extraction when the patch truly has no `diff ...` headers.
-                // For non-git `diff -r ...` formats, our existing sanitizer handles header trimming
-                // by splitting at `diff` boundaries; prelude-only extraction can accidentally keep
-                // the next file's `diff ...` line as a trailing "invalid" row.
-                const hasAnyDiffHeader = /^diff[ \t]/m.test(candidate);
-                if (!hasAnyDiffHeader && preludeCount > 1) {
-                    candidate = extractUnifiedPreludeDiffForSingleFile({ patch: candidate, filePath });
-                }
-            }
-        }
-        return sanitizeUnifiedPatchForPierre(candidate);
+        return sanitizeUnifiedPatchForPierre(patch, props.filePath);
     }, [patch, props.filePath, props.mode]);
 
     const subscribePool = React.useCallback((listener: () => void) => subscribePierreDiffWorkerPool(diffStyle, listener), [diffStyle]);
@@ -755,6 +685,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         || props.renderLeadingLane
         || (props.selectedLineIds && props.selectedLineIds.size > 0)
         || props.scrollToLineId
+        || props.onRememberReadingAnchor
         || props.highlightLineId
         || (props.highlightLineIds && props.highlightLineIds.size > 0)
         || props.findRangesByLineId?.size
@@ -837,7 +768,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return map;
     }, [codeLines]);
 
-    const mapPierreDiffLineToCodeLine = React.useCallback((event: Pick<OnDiffLineClickProps, 'annotationSide' | 'lineNumber'> & Partial<Pick<OnDiffLineClickProps, 'lineType' | 'numberElement'>>): CodeLine | null => {
+    const mapPierreDiffLineToCodeLine = React.useCallback((event: Pick<OnDiffLineClickProps, 'annotationSide' | 'lineNumber'> & Partial<Pick<OnDiffLineClickProps, 'lineType' | 'numberElement'>>): CodeLineCommentTarget | null => {
         const lineNumber = event.lineNumber;
         if (typeof lineNumber !== 'number' || lineNumber <= 0) return null;
         const lineType = event.lineType;
@@ -850,19 +781,24 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             const deletionIsContext = deletionCandidate?.kind === 'context';
             const additionIsContext = additionCandidate?.kind === 'context';
 
-            if (deletionIsContext && !additionIsContext) return deletionCandidate;
-            if (additionIsContext && !deletionIsContext) return additionCandidate;
+            if (deletionIsContext && !additionIsContext) return commentTarget(deletionCandidate, 'deletions');
+            if (additionIsContext && !deletionIsContext) return commentTarget(additionCandidate, 'additions');
 
             const domSide = resolveClickedSideFromNumberElement(event.numberElement);
             const preferredSide = domSide ?? event.annotationSide;
-            if (preferredSide === 'deletions') return deletionCandidate ?? additionCandidate ?? null;
-            return additionCandidate ?? deletionCandidate ?? null;
+            if (preferredSide === 'deletions') return deletionCandidate ? commentTarget(deletionCandidate, 'deletions') : additionCandidate;
+            return additionCandidate ? commentTarget(additionCandidate, 'additions') : deletionCandidate;
         }
-        if (event.annotationSide === 'deletions') return codeLinesByDeletionLine?.get(lineNumber) ?? null;
-        return codeLinesByAdditionLine?.get(lineNumber) ?? null;
+        const line = (event.annotationSide === 'deletions' ? codeLinesByDeletionLine : codeLinesByAdditionLine)?.get(lineNumber);
+        return line ? commentTarget(line, event.annotationSide) : null;
     }, [codeLinesByAdditionLine, codeLinesByDeletionLine]);
 
-    const rangeSelectionEnabled = (props.interactionMode ?? 'read') !== 'read' && Boolean(props.onPressLineRange);
+    const commitSelection = props.interactionMode === 'commitSelection';
+    const hasPressAddComment = !commitSelection && Boolean(props.onPressAddComment);
+    // Pierre's controlled range can consume a repeated gutter click as a null range.
+    // In commit selection, let the line toggle own the gutter until Range is active.
+    const rangeSelectionEnabled = (props.interactionMode ?? 'read') !== 'read'
+        && Boolean(props.onPressLineRange) && (!commitSelection || props.rangeSelectionActive === true);
     const selectedLines = React.useMemo<SelectedLineRange | null>(() => {
         const selected = codeLines?.filter(line => !line.renderIsHeaderLine && props.selectedLineIds?.has(line.id));
         const first = selected?.[0];
@@ -878,13 +814,23 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return start != null && end != null ? { start, side, end, endSide } : null;
     }, [codeLines, props.selectedLineIds]);
 
-    const onLineSelected = useEventCallback((range: SelectedLineRange | null) => {
+    const handleSelectedRange = useEventCallback((range: SelectedLineRange | null) => {
         if (!range || !codeLines || !rangeSelectionEnabled) return;
         const start = mapPierreDiffLineToCodeLine({ lineNumber: range.start, annotationSide: range.side ?? 'additions' });
         const end = mapPierreDiffLineToCodeLine({ lineNumber: range.end, annotationSide: range.endSide ?? range.side ?? 'additions' });
         if (!start || !end) return;
+        if (props.interactionMode === 'comment' && props.onPressAddComment && range.start === range.end
+            && (range.endSide ?? range.side) === range.side && start.id === end.id) {
+            props.onPressAddComment(commentTarget(start, range.side ?? 'additions'));
+            return;
+        }
         const lines = resolveCodeLineRangeSelection({ lines: codeLines, startLineId: start.id, endLineId: end.id });
-        if (lines.length) props.onPressLineRange?.(lines);
+        if (!lines.length) return;
+        if (props.interactionMode === 'comment' && range.side && (range.endSide ?? range.side) === range.side) {
+            props.onPressLineRange?.(lines, range.side === 'deletions' ? 'before' : 'after');
+        } else {
+            props.onPressLineRange?.(lines);
+        }
     });
 
     // The band over the region Find opened sits after the last row before it, or above the first row of the file.
@@ -934,7 +880,8 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 continue;
             }
             if (!anchor) continue;
-            const side = anchor.kind === 'remove' ? 'deletions' : 'additions';
+            const side = anchor.kind === 'remove' || (diffStyle === 'split' && anchor.kind === 'context'
+                && props.isCommentActive?.(anchor, 'before')) ? 'deletions' : 'additions';
             const lineNumber = side === 'deletions' ? anchor.oldLine : anchor.newLine;
             if (typeof lineNumber !== 'number' || lineNumber <= 0) continue;
 
@@ -948,7 +895,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             out.set(key, { side: findOpenedAnchor.side, lineNumber: findOpenedAnchor.lineNumber, metadata: previous ? <>{previous.metadata}{band}</> : band });
         }
         return out.size > 0 ? { byPosition: out, afterLine } : undefined;
-    }, [codeLines, findOpenedAnchor, props.renderAfterLine, refoldFind]);
+    }, [codeLines, diffStyle, findOpenedAnchor, props.isCommentActive, props.renderAfterLine, refoldFind]);
 
     // Pierre treats a new nonempty array as a structural repaint, even when only React content changed.
     // Its existing slots render current content independently; retain only unchanged ordered positions.
@@ -1086,7 +1033,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return `${[...lineSelectors, ...numberSelectors].join(',\n')} {\n  box-shadow: inset 0 0 0 100vmax ${band};\n}\n`;
     }, [codeLines, props.highlightLineId, props.highlightLineIds, theme.colors.accent.blue]);
 
-    const reviewCommentHoverSlotUnsafeCSS = props.onPressAddComment
+    const reviewCommentHoverSlotUnsafeCSS = hasPressAddComment
         ? PIERRE_REVIEW_COMMENT_HOVER_SLOT_UNSAFE_CSS
         : '';
 
@@ -1151,7 +1098,6 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         pressAddCommentForPierreLine(event);
     });
     const hasPressLine = Boolean(props.onPressLine);
-    const hasPressAddComment = Boolean(props.onPressAddComment);
     const interactiveOptions = React.useMemo(() => {
         if (!needsCodeLines) return null;
 
@@ -1160,14 +1106,18 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             enableGutterUtility: hasPressAddComment,
             enableLineSelection: rangeSelectionEnabled,
             controlledSelection: rangeSelectionEnabled,
-            onLineSelected,
+            // Pierre also calls onLineSelected when the controlled highlight is repainted.
+            onLineSelected: commitSelection ? undefined : handleSelectedRange,
+            onLineSelectionEnd: commitSelection ? handleSelectedRange : undefined,
             lineHoverHighlight: hasPressAddComment ? 'line' : options.lineHoverHighlight,
             onLineClick: hasPressLine ? onLineClick : undefined,
-            onLineNumberClick: hasPressAddComment && !rangeSelectionEnabled ? onLineNumberClick : undefined,
+            onLineNumberClick: rangeSelectionEnabled ? undefined
+                : hasPressAddComment ? onLineNumberClick
+                : commitSelection && hasPressLine ? onLineClick : undefined,
         };
 
         return withClicks;
-    }, [hasPressAddComment, hasPressLine, needsCodeLines, onLineClick, onLineNumberClick, onLineSelected, options, rangeSelectionEnabled]);
+    }, [commitSelection, hasPressAddComment, hasPressLine, needsCodeLines, onLineClick, onLineNumberClick, handleSelectedRange, options, rangeSelectionEnabled]);
 
     const renderGutterUtility = React.useCallback((getHoveredLine: () => { lineNumber: number; side: 'additions' | 'deletions' } | undefined) => {
         if (!props.onPressAddComment) return null;
@@ -1177,7 +1127,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             : null;
 
         const active = mapped && !mapped.renderIsHeaderLine && props.isCommentActive
-            ? props.isCommentActive(mapped)
+            ? props.isCommentActive(mapped, mapped.diffSide)
             : false;
 
         return (
@@ -1224,7 +1174,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             lastScrolledLineIdRef.current = { key: targetKey, filePath: props.filePath };
             if (el && !annotation) {
                 stopRetainedLanding.current?.();
-                stopRetainedLanding.current = retainCodeLineLanding(el);
+                stopRetainedLanding.current = retainCodeLineLanding(el, props.scrollToLineAlignment);
             }
         };
         // Header-start review units use their first code line as the portable reveal target.
@@ -1242,7 +1192,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             // A row that is already mounted is landed on directly, in whichever element scrolls it, a third of the way
             // down (clear of the sticky file header and the Find bar). Pierre's offset for rows it has not measured (wrapped
             // lines on a phone) can be far off, so the offset scroll below only brings an unmounted row into view.
-            if (!annotation && scrollCodeLineIntoView(el)) {
+            if (!annotation && scrollCodeLineIntoView(el, props.scrollToLineAlignment)) {
                 completeLanding();
                 return;
             }
@@ -1260,7 +1210,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             if (annotation ? !annotationRect || annotationRect.height <= 0 : !el) return;
         } else {
             const node = annotationNode ?? el;
-            if (!scrollCodeLineIntoView(node, annotationNode ? 'start' : 'reading')) return;
+            if (!scrollCodeLineIntoView(node, annotationNode ? 'start' : props.scrollToLineAlignment)) return;
         }
         completeLanding();
     };
@@ -1285,7 +1235,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             if (landed()) return;
             landScrollTarget(paint, target, targetKey);
         });
-    }, [annotationContent, codeLines, props.filePath, props.findActive, props.hunks, props.scrollToLineId, scrollTargetKey]);
+    }, [annotationContent, codeLines, props.filePath, props.findActive, props.hunks, props.scrollToLineAlignment, props.scrollToLineId, scrollTargetKey]);
 
     // The flag's mark, drawn by CSS on the ink plate in the surface colour (as View's `AgentIcon color`).
     const agentMarkId = props.agentPresence?.agentId ?? null;
@@ -1491,7 +1441,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                     options={interactiveOptions ?? options}
                     lineAnnotations={lineAnnotations}
                     renderAnnotation={lineAnnotations ? renderAnnotation : undefined}
-                    renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
+                    renderGutterUtility={hasPressAddComment ? renderGutterUtility : undefined}
                     style={{ display: 'block', width: '100%' }}
                 />
                 {leadingLane}
@@ -1509,7 +1459,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 options={interactiveOptions ?? options}
                 lineAnnotations={lineAnnotations}
                 renderAnnotation={lineAnnotations.length > 0 ? renderAnnotation : undefined}
-                renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
+                renderGutterUtility={hasPressAddComment ? renderGutterUtility : undefined}
                 style={{ display: 'block', width: '100%' }}
             />
             {leadingLane}
@@ -1559,7 +1509,19 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             <VirtualizerContext.Provider value={sharedVirtualizer}>
                 <WorkerPoolContext.Provider value={pool ?? undefined}>
                     <PierreDiffErrorBoundary resetKey={sanitizedPatch} fallback={fallbackNode}>
-                        <PierreDiffScrollAnchor patch={sanitizedPatch} filePath={props.filePath} scrollTargetKey={scrollTargetKey ?? undefined} containerRef={containerRef}>
+                        <PierreDiffScrollAnchor
+                            patch={sanitizedPatch}
+                            filePath={props.filePath}
+                            scrollTargetKey={scrollTargetKey ?? undefined}
+                            containerRef={containerRef}
+                            getPaintedHost={() => paintRef.current?.node}
+                            onRememberVisibleRow={props.onRememberReadingAnchor && ((row) => {
+                                const position = readPierreDomLine(row);
+                                const line = position?.newLine ? codeLinesByAdditionLine?.get(position.newLine)
+                                    : position?.oldLine ? codeLinesByDeletionLine?.get(position.oldLine) : undefined;
+                                if (line) props.onRememberReadingAnchor?.(line.id);
+                            })}
+                        >
                             {body}
                         </PierreDiffScrollAnchor>
                     </PierreDiffErrorBoundary>

@@ -3,7 +3,8 @@ import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOw
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams';
 
 import { teamsDirectoryHomeReason } from '@/components/settings/teams/teamsDirectoryViewState';
-import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import { readCompleteActiveMemberTeamsDirectory, useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 export type ArtifactTeamOwner = Extract<ArtifactOwnerV1, { kind: 'team' }>;
@@ -12,11 +13,20 @@ export function canCreateTeamOwnedArtifact(team: Pick<TeamSummaryV1, 'capabiliti
     return team.capabilities.manageSettings;
 }
 
+function personalChoice() {
+    return { id: 'yours', title: t('projects.sources.groupYours') };
+}
+
+export function readSoleArtifactOwnerChoice(scope: ServerAccountScope) {
+    const teams = readCompleteActiveMemberTeamsDirectory(scope);
+    return teams && !teams.some(canCreateTeamOwnedArtifact) ? personalChoice() : null;
+}
+
 export function useArtifactOwnerChoices(serverId: string | null, enabled: boolean) {
     const serverIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
     const directory = useTeamsDirectory({ serverIds, enabled: enabled && serverId !== null });
     const choices = React.useMemo(() => [
-        { id: 'yours', title: t('projects.sources.groupYours') },
+        personalChoice(),
         ...directory.rows.filter(({ team }) => canCreateTeamOwnedArtifact(team))
             .map(({ team }) => ({ id: team.id, title: team.name })),
     ], [directory.rows]);

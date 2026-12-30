@@ -15,6 +15,7 @@ export type KeyboardAwareScreenProps = ViewProps & Readonly<{
     contentContainerStyle?: StyleProp<ViewStyle>;
     keyboardVerticalOffset?: number;
     enabled?: boolean;
+    automaticOffset?: boolean;
 }>;
 
 function renderContent(children: React.ReactNode, contentContainerStyle: StyleProp<ViewStyle> | undefined) {
@@ -33,6 +34,7 @@ export const KeyboardAwareScreen = React.forwardRef<View, KeyboardAwareScreenPro
             contentContainerStyle,
             keyboardVerticalOffset,
             enabled,
+            automaticOffset,
             ...props
         },
         ref,
@@ -57,6 +59,7 @@ export const KeyboardAwareScreen = React.forwardRef<View, KeyboardAwareScreenPro
                 behavior={defaults.behavior}
                 enabled={enabled ?? defaults.enabled}
                 keyboardVerticalOffset={defaults.keyboardVerticalOffset}
+                automaticOffset={automaticOffset}
                 {...props}
             >
                 {renderContent(children, contentContainerStyle)}

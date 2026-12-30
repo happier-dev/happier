@@ -1,0 +1,425 @@
+import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
+import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { preparePageEditorPage } from '@/sync/domains/browser/pageEdits/publication';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import type { DeploymentReadTransportV1 } from '@happier-dev/deployments';
+import { useLayoutEffect, type PropsWithChildren } from 'react';
+import { act } from 'react-test-renderer';
+import { expect, it, vi } from 'vitest';
+
+import { renderHook } from '@/dev/testkit';
+import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
+import { createPageEditorRecord, type PageEditorRecordDraft, type PageEditorRecordSnapshot } from '@/sync/domains/browser/pageEdits/record';
+import type { PageEditorEventRule, PageEditorPart } from '@/sync/domains/browser/pageEdits/types';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+import { openPageEditor, type OpenPageEditorRequest } from './openPageEditor';
+import { readCountedPagePart, usePageEditorHost, type PageEditorHostInput } from './usePageEditorHost';
+
+const transport = vi.hoisted(() => ({
+    listEnvironments: vi.fn<DeploymentReadTransportV1['listEnvironments']>(),
+    readEnvironment: vi.fn<DeploymentReadTransportV1['readEnvironment']>(),
+    execute: vi.fn(),
+}));
+
+vi.mock('@/components/projects/deployments/deploymentReadTransport', () => ({ createDeploymentReadTransport: () => transport }));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+    createFrontDoorActionExecute: () => transport.execute,
+}));
+
+const request = {
+    projectSourceId: 'site', environmentId: 'production', address: 'https://site.test/shop',
+    event: { key: 'purchased', name: 'Purchase' },
+} as const;
+transport.readEnvironment.mockResolvedValue({ ok: false, failure: { code: 'not_found', retryable: false } });
+
+const view = {
+    browserSessionId: 'managed-browser', viewId: 'shop-view', navigationGeneration: 1,
+    adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web',
+    target: { kind: 'externalUrl', url: request.address }, currentUrl: request.address, pendingUrl: null,
+} as const;
+const lifetime: ServerAccountScopeLifetime = {
+    scope: { serverId: 'home', accountId: 'requester' }, isCurrent: () => true,
+    onRetire: () => ({ dispose() {} }),
+};
+const target = { kind: 'id', id: 'buy', matchCount: 1 } as const;
+const part: PageEditorPart = {
+    kind: 'button', tag: 'button', partName: 'Buy', target,
+    words: 'Buy', styles: {}, rect: { x: 2, y: 3, width: 10, height: 12 }, fallback: null,
+    matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 0,
+};
+
+async function show(request: OpenPageEditorRequest) {
+    await openPageEditor(request, { lifetime, open: async (_target, { onOpened }) => {
+        onOpened(view);
+        return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+            events: [], outcome: 'workspaceTab' } };
+    } });
+}
+
+it('opens the requested event draft in its exact view and leaves the editor on external navigation', async () => {
+    const draft: PageEditorRecordDraft = { name: 'Purchase', where: 'thisPage', pageAddress: request.address,
+        versions: [{ id: 'b', entries: [{ id: 'purchase-rule', hidden: false, by: { kind: 'person' },
+            device: 'both', partKind: 'button', partName: 'Buy', payload: { kind: 'event', rule: {
+                kind: 'press', name: 'purchase', targets: [target],
+            } } }] }] };
+    const published: { key: string; share: number | null; audience: string }[] = [];
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async ({ key }) => ({ ok: true, result: key === 'purchased'
+                ? { draft, revision: 3, publication: { audience: 'everybody', revision: 3 } } : null }),
+            publish: async ({ key, share, audience }) => {
+                published.push({ key, share, audience });
+                return { ok: true, result: { revision: 4 } };
+            },
+        }),
+    });
+    let browser: PageEditorHostInput['view'] = { ...view, viewId: 'another-tab' };
+    const diagnostics = { picker: { pick: async () => ({ kind: 'picked' as const, part }) } };
+    await show(request);
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record: binding, diagnostics }));
+    try {
+        expect(hook.getCurrent().active).toBeNull();
+        browser = view;
+        await hook.rerender();
+        const active = hook.getCurrent().active;
+        expect(active).toMatchObject({ mode: 'count', request, editor: { activeVersionId: 'today', versions: [] } });
+        expect(active?.editor.draft.entries).toMatchObject([{ id: 'purchase-rule' }]);
+        await act(async () => { await hook.getCurrent().onPagePress?.({ x: 3, y: 4 }); });
+        expect(hook.getCurrent().active?.editor.selectedPart).toBe(part);
+        await act(async () => { expect(await hook.getCurrent().active?.publishEvent('Purchase')).toEqual({ kind: 'ok' }); });
+        expect(published).toEqual([{ key: 'purchased', share: null, audience: 'everybody' }]);
+
+        browser = { ...view, currentUrl: 'https://site.test/cart', navigationGeneration: 2 };
+        await hook.rerender();
+        expect(hook.getCurrent().active?.editor.selectedPart).toBeNull();
+        expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'purchase-rule' }]);
+
+        browser = { ...view, currentUrl: 'https://unrelated.test/', navigationGeneration: 3 };
+        await hook.rerender();
+        expect(hook.getCurrent().active).toBeNull();
+        expect(hook.getCurrent().onPagePress).toBeUndefined();
+        browser = view;
+        await hook.rerender();
+        expect(hook.getCurrent().active).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('writes on the second press and carries the signed-in author only in the private draft', async () => {
+    await show({ ...request, event: undefined });
+    const { promise, resolve } = Promise.withResolvers<{ kind: 'written'; text: string }>();
+    const diagnostics = { picker: {
+        pick: async () => ({ kind: 'picked' as const, part }),
+        write: (_point: unknown, onStarted: () => void) => { onStarted(); return promise; },
+    } };
+    let saved: PageEditorRecordDraft | undefined;
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            save: async ({ draft }) => { saved = draft; return { ok: true, result: { revision: 1 } }; },
+        }),
+    });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, diagnostics, record: binding }));
+    try {
+        const point = { x: 3, y: 4 };
+        await act(async () => { await hook.getCurrent().onPagePress?.(point); });
+        expect(hook.getCurrent().active?.editor.selectedPart).toEqual(part);
+        expect(hook.getCurrent().active?.editor.writing).toBe(false);
+        const press = hook.getCurrent().onPagePress!;
+        expect(press.writing).toBe(false);
+        let writing: Promise<unknown> | undefined;
+        await act(async () => { writing = hook.getCurrent().onPagePress?.(point); });
+        expect(hook.getCurrent().active?.editor.writing).toBe(true);
+        expect(press.writing).toBe(true);
+        await act(async () => { resolve({ kind: 'written', text: 'Buy now' }); await writing; });
+        const editor = hook.getCurrent().active!.editor;
+        expect(editor.writing).toBe(false);
+        expect(press.writing).toBe(false);
+        expect(editor.draft.entries).toMatchObject([{ by: { kind: 'person', accountId: 'requester' },
+            payload: { kind: 'text', target, text: 'Buy now' } }]);
+        await act(async () => { await editor.save(); });
+        expect(saved).toBeDefined();
+        const privateDraft = saved!;
+        const stored = DeploymentVersionDraftV1Schema.parse({ title: null, sentence: null, choices: [], pageEditor: { pageAddress: privateDraft.pageAddress, where: privateDraft.where, versions: privateDraft.versions } });
+        expect(stored.pageEditor?.versions[0]?.entries[0]?.by).toEqual({ kind: 'person', accountId: 'requester' });
+        const visitor = preparePageEditorPage({ homeUrl: 'https://home.test', environmentId: 'production',
+            draft: privateDraft, versionId: privateDraft.versions[0]!.id });
+        expect(visitor?.pageFiles[0]?.draft.revision.edits).toEqual([
+            { id: editor.draft.entries[0]!.id, kind: 'text', target, text: 'Buy now' },
+        ]);
+    } finally { await hook.unmount(); }
+});
+
+it('matches only shipped rules to the part and reports the measured week', () => {
+    const rules = [{ kind: 'press', name: 'purchase', targets: [target] }] satisfies PageEditorEventRule[];
+    const counts = [{ name: 'purchase', days: [1, 0, 3, 0, 1, 1, 1] }, { name: 'draft-only', days: [10] }];
+    expect(readCountedPagePart(part, rules, counts)).toEqual({ name: 'purchase', perWeek: 7 });
+    expect(readCountedPagePart({ ...part, target: { ...target, id: 'draft-only' } }, rules, counts)).toBeNull();
+    expect(readCountedPagePart(part, rules, [])).toEqual({ name: 'purchase', perWeek: 0 });
+});
+
+it('keeps the active row revision when an earlier draft reopen settles late', async () => {
+    const snapshot: PageEditorRecordSnapshot = {
+        draft: { name: 'Purchase', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'b', entries: [] }] },
+        revision: 3, publication: { audience: 'everybody', revision: 3 },
+    };
+    let finishOldRead!: (value: PageEditorRecordSnapshot) => void;
+    const oldRead = new Promise<PageEditorRecordSnapshot>(resolve => { finishOldRead = resolve; });
+    const revisions: (number | null)[] = [];
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async ({ key }) => ({ ok: true, result: key === 'old-row' ? await oldRead : snapshot }),
+            publish: async ({ expectedRevision }) => {
+                revisions.push(expectedRevision);
+                return { ok: true, result: { revision: 4 } };
+            },
+        }),
+    });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, record: binding }));
+    try {
+        await act(async () => { await show({ ...request, event: { key: 'old-row' } }); });
+        await act(async () => { await show(request); });
+        expect(hook.getCurrent().active?.request.event?.key).toBe('purchased');
+        await act(async () => { finishOldRead({ ...snapshot, revision: 10 }); });
+        await act(async () => { await hook.getCurrent().active?.publishEvent('Purchase'); });
+        expect(revisions).toEqual([3]);
+    } finally { await hook.unmount(); }
+});
+
+it('shows a saved change as a visitor outside gets it first, and never takes a press', async () => {
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async () => ({ ok: true, result: { revision: 3, publication: { audience: 'onlyUs', revision: 3 }, draft: {
+                name: 'Teapot', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b', entries: [] }],
+            } } }),
+        }),
+    });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, record: binding, diagnostics: { picker: async () => ({ kind: 'noElement' }) } }));
+    try {
+        await act(async () => { await show({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId,
+            key: 'teapot', look: { versionId: 'b', us: true, names: [], share: 0 } }); });
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'look', opened: { kind: 'ok' }, sessionAuthoring: null });
+        expect(hook.getCurrent().active?.editor.activeVersionId).toBe('today');
+        expect(hook.getCurrent().onPagePress).toBeUndefined();
+        await act(async () => { hook.getCurrent().active?.editor.selectVersion('b'); });
+        expect(hook.getCurrent().active?.editor.activeVersionId).toBe('b');
+    } finally { await hook.unmount(); }
+});
+
+it('copies the specified version into a new row when opening from a saved change', async () => {
+    const calls: string[] = [];
+    const saved: { key: string; expectedRevision: number | null }[] = [];
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async ({ key }) => {
+                calls.push(key);
+                return { ok: true, result: { revision: 3, publication: null, draft: {
+                    name: 'Source change', where: 'thisPage', pageAddress: request.address,
+                    versions: [{ id: 'a', entries: [] }, { id: 'b', entries: [{
+                        id: 'copied-rule', hidden: false, by: { kind: 'person' },
+                        device: 'both', partKind: 'button', partName: 'Buy',
+                        payload: { kind: 'event', rule: { kind: 'press', name: 'purchase', targets: [target] } },
+                    }] }],
+                } } };
+            },
+            save: async ({ key, expectedRevision }) => {
+                saved.push({ key, expectedRevision });
+                return { ok: true, result: { revision: 1 } };
+            },
+        }),
+    });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, record: binding }));
+    try {
+        await act(async () => { await show({
+            address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId,
+            from: { key: 'source-row', versionId: 'b' },
+        }); });
+        const editor = hook.getCurrent().active?.editor;
+        expect(calls).toEqual(['source-row']);
+        expect(editor?.draft.entries).toMatchObject([{ id: 'copied-rule' }]);
+        await act(async () => { await editor?.save(); });
+        expect(saved[0]?.key).toBeTruthy();
+        expect(saved[0]?.key).not.toBe('source-row');
+        expect(saved[0]?.expectedRevision).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('starts on the Environment whose public address matches the current Browser page', async () => {
+    transport.listEnvironments.mockResolvedValue({ ok: true, value: {
+        items: [
+            { environment: createDeploymentEnvironmentHeaderV1({ id: 'preview', projectSourceId: 'other' }), title: 'Preview',
+                liveAddress: 'https://preview.site.test' },
+            { environment: createDeploymentEnvironmentHeaderV1({ id: 'production', projectSourceId: 'site' }), title: 'Production',
+                liveAddress: 'https://site.test/' },
+        ],
+        nextCursor: null,
+    } });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view }));
+    try {
+        expect(hook.getCurrent().active).toBeNull();
+        await act(async () => { hook.getCurrent().start('count'); });
+        expect(hook.getCurrent().active).toMatchObject({
+            mode: 'count', request: { address: 'https://site.test/shop', projectSourceId: 'site', environmentId: 'production' },
+        });
+        await act(async () => { hook.getCurrent().active?.close(); });
+        expect(hook.getCurrent().active).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('opens the current connected Chrome page in managed Browser after same-site navigation', async () => {
+    transport.execute.mockResolvedValue({ ok: false, errorCode: 'not_available' });
+    function ActivateWorkspace({ children }: PropsWithChildren) {
+        const dispatch = useAppPaneContext(value => value.dispatch);
+        useLayoutEffect(() => { dispatch({ type: 'activateScope', scopeId: 'site-workspace' }); }, [dispatch]);
+        return children;
+    }
+    let browser: PageEditorHostInput['view'] = { ...view, adapterKind: 'userBrowserExtension' };
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }), {
+        wrapper: ({ children }) => <AppPaneProvider><ActivateWorkspace>{children}</ActivateWorkspace></AppPaneProvider>,
+    });
+    try {
+        transport.listEnvironments.mockResolvedValue({ ok: true, value: {
+            items: [{ environment: createDeploymentEnvironmentHeaderV1({ id: 'production', projectSourceId: 'site' }),
+                title: 'Production', liveAddress: 'https://site.test/' }], nextCursor: null,
+        } });
+        await act(async () => { hook.getCurrent().start('count'); });
+        expect(hook.getCurrent().pending).toMatchObject({ kind: 'connectedChrome', mode: 'count' });
+        browser = { ...browser, currentUrl: 'https://site.test/cart', navigationGeneration: 2 };
+        await hook.rerender();
+        await act(async () => { await hook.getCurrent().pending?.openManaged(); });
+        expect(transport.execute).toHaveBeenCalledWith('browser.workspace.open', expect.objectContaining({
+            target: expect.objectContaining({ kind: 'externalUrl', url: 'https://site.test/cart' }), engineOverride: 'managed',
+        }), expect.anything());
+    } finally { await hook.unmount(); }
+});
+
+it('answers while discovering the Environment and lets the person dismiss a missing Environment', async () => {
+    type Result = Awaited<ReturnType<DeploymentReadTransportV1['listEnvironments']>>;
+    let finish!: (result: Result) => void;
+    transport.listEnvironments.mockReturnValue(new Promise<Result>(resolve => { finish = resolve; }));
+    const emptyAccount = { ...lifetime, scope: { ...lifetime.scope, accountId: 'without-environments' } };
+    const hook = await renderHook(() => usePageEditorHost({ lifetime: emptyAccount, view }));
+    try {
+        await act(async () => { hook.getCurrent().start('change'); });
+        expect(hook.getCurrent().pending).toMatchObject({ mode: 'change', kind: 'opening' });
+        await act(async () => { finish({ ok: true, value: { items: [], nextCursor: null } }); });
+        expect(hook.getCurrent().pending).toMatchObject({ mode: 'change', kind: 'noEnvironment' });
+        expect(hook.getCurrent().active).toBeNull();
+        await act(async () => { hook.getCurrent().pending?.close(); });
+        expect(hook.getCurrent().pending).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
+it('answers when the target or Account cannot open an editor', async () => {
+    const hook = await renderHook(({ account, page }) => usePageEditorHost({ lifetime: account, view: page }), {
+        initialProps: { account: lifetime as ServerAccountScopeLifetime | null, page: null as PageEditorHostInput['view'] },
+    });
+    try {
+        await act(async () => { hook.getCurrent().start('count'); });
+        expect(hook.getCurrent().pending?.kind).toBe('unsupportedTarget');
+        await hook.rerender({ account: null, page: view });
+        expect(hook.getCurrent().pending).toBeNull();
+        await act(async () => { hook.getCurrent().start('change'); });
+        expect(hook.getCurrent().pending?.kind).toBe('unavailable');
+    } finally { await hook.unmount(); }
+});
+
+it('offers only covering running variants and keeps both places on one published event', async () => {
+    const home = await upsertServerProfile({ serverUrl: 'https://count-preview.test' });
+    const owner = { ...lifetime, scope: { ...lifetime.scope, serverId: home.id } };
+    const firstTarget = { kind: 'selector', selector: '#buy', matchCount: 1 } as const;
+    const secondTarget = { ...firstTarget, selector: '#buy-on-b' };
+    const files = new Map<string, unknown>();
+    function published(id: 'a' | 'b' | 'c' | 'd', path: string, text: string) {
+        const page = preparePageEditorPage({ homeUrl: home.serverUrl, environmentId: request.environmentId, versionId: id,
+            draft: { name: id, where: 'thisPage', pageAddress: new URL(path, request.address).href,
+                versions: [{ id, entries: [{ id: text, hidden: false, by: { kind: 'person' }, device: 'both',
+                    partKind: 'button', partName: 'Buy', payload: { kind: 'text', target, text } }] }] } });
+        const address = page!.prepared.address;
+        files.set(address, page!.pageFiles[0]!.draft.revision);
+        return { id, value: { kind: 'page', address } };
+    }
+    const versions = [published('a', '/shop', 'Original'), published('b', '/shop', 'Variant'),
+        published('c', '/cart', 'Other page'), published('d', '/shop', 'Outside the test')];
+    const serving = {
+        versions, originalVersionId: 'a', allowedOrigins: ['https://site.test'],
+        rules: [{ id: 'everyone', kind: 'everyone', versionId: 'd', off: false }],
+        test: { id: 'running', ruleId: 'everyone', state: 'running', allocationRevision: 1, round: 1, startedAtMs: 1,
+            endedAtMs: null, keptVersionId: null, newVisitorsUntilMs: null, resultOnMs: null,
+            shares: [{ versionId: 'a', percent: 40 }, { versionId: 'b', percent: 40 }, { versionId: 'c', percent: 20 }] },
+    };
+    const running = { environmentId: request.environmentId, environmentName: 'Production', production: true,
+        key: 'running', revision: 1, mayChange: true, changedAtMs: 1, lastAskedOnDay: null, content: null, serving };
+    const stopped = { ...running, key: 'stopped', serving: { ...serving,
+        test: { ...serving.test, state: 'stopped', shares: [{ versionId: 'a', percent: 50 }, { versionId: 'd', percent: 50 }] } } };
+    transport.execute.mockImplementation(async (id: string) => id === DEPLOYMENT_VERSION_LIST_ACTION_ID_V1
+        ? { ok: true, result: { items: [stopped, running] } }
+        : { ok: false, errorCode: 'not_available' });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => files.has(url)
+        ? new Response(JSON.stringify(files.get(url))) : new Response(null, { status: 404 })));
+    let lastPick = false;
+    const visual: unknown[] = [];
+    const diagnostics: PageEditorHostInput['diagnostics'] = { preview: { loaderSource: '/* preview */',
+        execute: async (_id, raw) => {
+            const input = raw as BrowserDiagnosticsEvalRequestV1;
+            const encoded = /document, (\{[^\n]*\})/u.exec(input.expression)?.[1];
+            const command = JSON.parse(encoded ?? '{}');
+            if (command.kind === 'apply') visual.push(command);
+            const reply = command.kind === 'pick'
+                ? { kind: 'picked', part: { ...part, sameParts: 1, target: lastPick ? secondTarget : firstTarget } }
+                : command.kind === 'follow' ? { kind: 'selectionRect', rect: null } : { kind: 'applied' };
+            return { ok: true, result: BrowserDiagnosticsEvalResultV1Schema.parse({
+                v: 1, evalRequestId: input.evalRequestId, viewId: input.viewId, navigationGeneration: input.navigationGeneration,
+                status: 'completed', tier: 'cdp', audited: true, result: { type: 'string', value: JSON.stringify(reply) },
+            }) };
+        } } };
+    const publishedRules: PageEditorEventRule[] = [];
+    const record: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            publish: async ({ draft, versionId }) => {
+                const page = preparePageEditorPage({ homeUrl: home.serverUrl, environmentId: request.environmentId, draft, versionId });
+                publishedRules.push(...page!.pageFiles[0]!.draft.revision.events);
+                return { ok: true, result: { revision: 1 } };
+            },
+        }),
+    });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime: owner, view, diagnostics, record }));
+    const editor = () => hook.getCurrent().active!.editor;
+    try {
+        await act(async () => { await openPageEditor({ ...request, event: {} }, { lifetime: owner, open: async (_target, { onOpened }) => {
+            onOpened(view);
+            return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+                events: [], outcome: 'workspaceTab' } };
+        } }); });
+        expect(editor().activeVersionId).toBe('today');
+        await vi.waitFor(() => expect(editor().versions.map(version => version.id)).toEqual(['b']));
+        const places: PageEditorPart['target'][] = [];
+        async function point() {
+            const result = await hook.getCurrent().onPagePress!({ x: 3, y: 4 });
+            expect(result).toMatchObject({ kind: 'picked' });
+            if (result.kind !== 'picked') return;
+            places.push(result.part.target);
+            editor().change({ kind: 'put', entry: { id: 'purchase-rule', hidden: false, device: 'both', partKind: 'button',
+                partName: 'Buy', payload: { kind: 'event', rule: { kind: 'press', name: 'purchase', targets: [...places] } } } });
+        }
+        await act(point);
+        await act(async () => { editor().selectVersion('b'); editor().addVersion(); });
+        expect(editor().activeVersionId).toBe('b');
+        expect(editor().versions.map(version => version.id)).toEqual(['b']);
+        expect(visual.at(-1)).toMatchObject({ publishedPage: { revision: { edits: [{ kind: 'text', text: 'Variant' }] } } });
+        lastPick = true;
+        await act(point);
+        expect(editor().draft.entries).toMatchObject([{ id: 'purchase-rule', payload: { rule: { targets: [firstTarget, secondTarget] } } }]);
+        await act(async () => { expect(await hook.getCurrent().active!.publishEvent('Purchase')).toEqual({ kind: 'ok' }); });
+        expect(publishedRules).toEqual([{ id: 'purchase-rule', kind: 'press', name: 'purchase', targets: [firstTarget, secondTarget] }]);
+        await act(async () => { editor().selectVersion('today'); });
+        expect(visual.at(-1)).toMatchObject({ edits: [] });
+        expect(visual.at(-1)).not.toHaveProperty('publishedPage');
+    } finally {
+        await hook.unmount();
+        vi.unstubAllGlobals();
+        transport.execute.mockReset();
+    }
+});

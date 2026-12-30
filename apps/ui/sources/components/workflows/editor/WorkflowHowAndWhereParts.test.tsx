@@ -4,8 +4,9 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowInputDefinitionSchema, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { WorkflowInputsEditor } from './WorkflowInputsEditor';
@@ -68,6 +69,28 @@ function textInput(
 }
 
 describe('Workflow inputs table', () => {
+  it('reopens JSON strings quoted and keeps their type when editing whitespace', async () => {
+    const inputs: WorkflowInputDefinition[] = [
+      { name: 'payload', valueType: 'json', required: false, default: 'false' },
+      { name: 'flag', valueType: 'json', required: false, default: false },
+      { name: 'blank', valueType: 'json', required: false, default: '' },
+      { name: 'message', valueType: 'string', required: false, default: 'false' },
+    ];
+    let draft: WorkflowEditorDraft = { ...createWorkflowEditorDraft({ draftId: 'defaults' }), inputs };
+    const open = () => renderScreen(<InputsHost initial={draft} onDraft={(updated) => { draft = updated; }} />);
+    let screen = await open();
+    // Enter the value as authored text before closing the editor.
+    await act(async () => screen.changeTextByTestId('wf-input-0-default', '"false"'));
+    await screen.unmount();
+
+    screen = await open();
+    const displayed = inputs.map((_, index) => textInput(screen, `wf-input-${index}-default`).props.value);
+    expect.soft(displayed).toEqual(['"false"', 'false', '""', 'false']);
+    await act(async () => screen.changeTextByTestId('wf-input-0-default', `${displayed[0]} `));
+    expect(draft.inputs.map(input => input.default)).toEqual(['false', false, '', 'false']);
+    await screen.unmount();
+  });
+
   it('edits each cell in place and round-trips through the inputs owner', async () => {
     const branch: WorkflowInputDefinition = {
       name: 'branch',
@@ -132,6 +155,32 @@ describe('Workflow inputs table', () => {
     expect(drafts.at(-1)?.inputs.map((input) => input.name)).toEqual(['base']);
     await screen.unmount();
   });
+});
+
+it('takes an input from the month before the start, and gives it back', async () => {
+  const drafts: WorkflowEditorDraft[] = [];
+  const initial = { ...createWorkflowEditorDraft({ draftId: 'month' }), inputs: [
+    { name: 'period', valueType: 'string' as const, required: false, default: 'May' },
+    { name: 'tone', valueType: 'string' as const, required: false, enum: ['warm', 'plain'] },
+  ] };
+  const screen = await renderScreen(<InputsHost initial={initial} onDraft={(draft) => drafts.push(draft)} />);
+  // A choice keeps its own options.
+  expect(screen.findByTestId('wf-input-1-default-from-trigger')).toBeNull();
+  await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'wf-input-0-default-from')!.props.onSelect('previousMonth'); });
+  const period = drafts.at(-1)!.inputs[0]!;
+  expect(WorkflowInputDefinitionSchema.parse(JSON.parse(JSON.stringify(period)))).toMatchObject({ name: 'period', valueType: 'json',
+    required: true, defaultFrom: { kind: 'previous_calendar_month', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+  expect(screen.findByTestId('wf-input-0-default')).toBeNull();
+  expect(screen.getTextContent()).toContain('Previous month');
+
+  await act(async () => {
+    screen.root.find((node) => node.props?.testID === 'wf-input-0-required' && typeof node.props?.onValueChange === 'function')
+      .props.onValueChange(false);
+  });
+  const plain = drafts.at(-1)!.inputs[0]!;
+  expect(WorkflowInputDefinitionSchema.parse(JSON.parse(JSON.stringify(plain)))).toEqual({ name: 'period', valueType: 'json', required: false });
+  expect(textInput(screen, 'wf-input-0-default').props.value).toBe('');
+  await screen.unmount();
 });
 
 describe('More settings', () => {
@@ -259,12 +308,15 @@ describe('Workflow observation fingerprint authoring', () => {
     await screen.unmount();
   });
 
-  it('chooses, replaces and clears a typed binding through the definition draft owner', async () => {
+  it('chooses, replaces and clears a text, number or boolean observation', async () => {
     const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+    const { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } =
+      await import('@/sync/domains/workflows/workflowAuthoring');
     const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
     const store = createWorkflowEditorReadable<WorkflowEditorDraft>({ ...createWorkflowEditorDraft({ draftId: 'fingerprint', blocks: [] }), inputs: [
       { name: 'revision', valueType: 'string' as const, required: true },
-      { name: 'head', valueType: 'string' as const, required: true },
+      { name: 'count', valueType: 'number' as const, required: true },
+      { name: 'enabled', valueType: 'boolean' as const, required: true },
     ] });
     const screen = await renderScreen(<WorkflowMoreSettings draftStore={store} onChange={next => store.set(next)}
       documentEditable authoringFacts={undefined} testIDPrefix="wf" />);
@@ -278,8 +330,12 @@ describe('Workflow observation fingerprint authoring', () => {
     };
     await choose('revision');
     expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'revision' });
-    await choose('head');
-    expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'head' });
+    await choose('count');
+    expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'count' });
+    await choose('enabled');
+    const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: 'reopened', name: 'Skip unchanged',
+      definition: buildWorkflowDefinitionCandidate(store.get()) });
+    expect(reopened.observationFingerprint).toEqual({ kind: 'input', name: 'enabled' });
     await screen.pressByTestIdAsync('wf-more-settings-observation-clear');
     expect(Object.hasOwn(store.get(), 'observationFingerprint')).toBe(false);
     await screen.unmount();

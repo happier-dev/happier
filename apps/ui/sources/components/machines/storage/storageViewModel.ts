@@ -1,5 +1,6 @@
 import type { HappierStorageCategoryIdV1, HappierStorageSummaryV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { isRpcMachineAdmissionUnavailable, MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageState } from '@/sync/domains/machines/storage/machineStorageStore';
@@ -62,13 +63,23 @@ export function selectStorageTabView(input: Readonly<{
 }
 
 /** Human recovery stays separate from the daemon's secret-free diagnostic fields. */
-export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'> | undefined, options?: Readonly<{ closedCopyOnly?: boolean }>) {
+export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'> | undefined, options?: Readonly<{ closedCopyOnly?: boolean; machine?: string }>) {
     const cause = failure?.failureCause;
+    const code = failure?.errorCode;
+    const notAnswering = code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
+        || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE
+        || code === MACHINE_RPC_TIMEOUT_ERROR_CODE || isRpcMachineAdmissionUnavailable(code, cause);
     return {
         ...(failure?.reason === 'permission_denied' ? {
             reason: `${t('machineStorage.states.permissionDeniedReason')} ${t('machineStorage.states.permissionDeniedRemedy')}`,
+        } : code === RPC_ERROR_CODES.FORBIDDEN ? {
+            reason: t('machineStorage.states.machineAccessDenied'),
         } : failure?.reason === 'policy_unavailable' ? {
             reason: t('machineStorage.states.policyUnavailableReason'),
+        } : options?.machine && failure?.reason === 'older_happier' ? {
+            reason: t('machineStorage.states.notReported', { machine: options.machine }),
+        } : options?.machine && notAnswering ? {
+            reason: t('machineDetailPage.startUnavailable.notAnswering', { machine: options.machine }),
         } : !options?.closedCopyOnly && failure?.error ? { reason: failure.error } : {}),
         diagnosticCode: failure?.errorCode,
         diagnosticDetail: cause ? [cause.phase, cause.errorClass, cause.errorCode, cause.httpStatus].filter(value => value !== null).join(' · ') : undefined,
@@ -94,23 +105,6 @@ export function selectStorageHeadlineVolume(summary: StorageSummary): StorageVol
         if (!best || volume.happierBytes > best.happierBytes) best = volume;
     }
     return best;
-}
-
-/** A single projection is meaningful only when every operand resolves to the same disk. */
-export function selectStorageVolumeForPaths(volumes: readonly StorageVolume[], paths: readonly string[]): StorageVolume | null {
-    const mounts = volumes.map(volume => ({ volume, path: volume.volume.mountPath.replaceAll('\\', '/').replace(/\/+$/u, '') || '/' }));
-    let shared: StorageVolume | null = null;
-    for (const rawPath of paths) {
-        const path = rawPath.replaceAll('\\', '/');
-        let best: (typeof mounts)[number] | undefined;
-        for (const mount of mounts) {
-            const prefix = mount.path === '/' ? '/' : `${mount.path}/`;
-            if ((path === mount.path || path.startsWith(prefix)) && (!best || mount.path.length > best.path.length)) best = mount;
-        }
-        if (!best || (shared && shared !== best.volume)) return null;
-        shared = best.volume;
-    }
-    return shared;
 }
 
 export type StorageSentenceFacts = Readonly<{
@@ -236,8 +230,8 @@ export function resolveStorageVolumeParts(volume: StorageVolume): StorageVolumeP
         trash,
         free,
         purgeable,
-        afterCleanupFree: pile > 0 && volume.pileFreesBytes !== undefined
-            ? free + Math.min(pile, Math.max(0, volume.pileFreesBytes)) : null,
+        afterCleanupFree: volume.pileBytes > 0 && volume.pileFreesBytes !== undefined
+            ? Math.min(total, free + Math.max(0, volume.pileFreesBytes)) : null,
         afterTrashFree: trash > 0 && volume.trashFreesBytes !== undefined
             ? free + Math.min(trash, Math.max(0, volume.trashFreesBytes)) : null,
     };

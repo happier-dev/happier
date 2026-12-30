@@ -66,7 +66,8 @@ export function parseOauthAuthorizationResponse(params: Readonly<{
   if (params.redirectUri !== undefined && !redirect) return { kind: 'invalid' };
 
   const absoluteUrl = parseUrl(input);
-  const embeddedUrl = input.match(/https?:\/\/\S+/i)?.[0];
+  const bareQuery = params.allowQueryString && (input.startsWith('?') || /^[^/?#\\\s=]+=/.test(input));
+  const embeddedUrl = bareQuery ? undefined : input.match(/https?:\/\/\S+/i)?.[0];
   const extractedUrl = embeddedUrl ? parseUrl(embeddedUrl.replace(/[)\].,;:'"]+$/, '')) : null;
   let url = absoluteUrl ?? extractedUrl;
   if (!url) {
@@ -82,7 +83,7 @@ export function parseOauthAuthorizationResponse(params: Readonly<{
     }
     // A callback path containing a query is still a URL; do not reconstruct it
     // against the expected origin just because one of its parameters is code.
-    if (params.allowQueryString && (input.startsWith('?') || /^[^/?#\\\s=]+=/.test(input))) {
+    if (bareQuery) {
       const query = input.startsWith('?') ? input : `?${input.replace(/^\?+/, '')}`;
       url = parseUrl(query, redirect ?? new URL('http://localhost/callback'));
     } else if (redirect) {

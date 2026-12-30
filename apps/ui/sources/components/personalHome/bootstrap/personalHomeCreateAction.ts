@@ -3,7 +3,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { buildRemoteSshBootstrapFormStateFromSshConfig, resolveRemoteSshBootstrapFormState } from '@/components/onboarding/checklists/remoteSsh/resolveRemoteSshBootstrapFormState';
 import { startAdmittedRemoteHostSystemTask } from '@/components/settings/remoteHosts/remoteHostTaskOperations';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
-import { resolveRemoteRelayCompletionUrl, startRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
+import { adoptCreatedPersonalHome, startRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 import { createSshSystemTaskPromptContinuation } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import type { RemoteSshBootstrapFormState } from '@/components/systemTasks/remoteSshBootstrap/useRemoteSshBootstrapTask';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
@@ -41,12 +41,12 @@ export function createPersonalHomeCreateAction(account: LazyActionAccountContext
         if (!canSetUpPersonalHomeOverSsh()) return fail('personal_home_setup_unavailable');
         const runner = runnerOverride ?? getSystemTasksRunner();
         if (runner.mode !== 'tauri') return fail('personal_home_setup_unavailable');
+        const mountedChecklist = sshDraftSecrets !== undefined && context.surface === 'ui' && context.authority === 'present_user';
         const start = (form: RemoteSshBootstrapFormState, assertTargetCurrent = assertCurrent) => startRemoteSshBootstrapTask({
-            runner, relayUrl: account.endpointUrl, intent: 'personalHome.create',
+            runner, relayUrl: account.endpointUrl, intent: 'personalHome.create', signInInvokingApp: mountedChecklist,
             startSpec: async spec => (await startAdmittedRemoteHostSystemTask({ runner, assertCurrent: assertTargetCurrent, assertAccountCurrent: assertCurrent,
                 signal: context.signal, accountScope: lifetime.scope }, spec)).taskId,
         }, form);
-        const mountedChecklist = sshDraftSecrets !== undefined && context.surface === 'ui' && context.authority === 'present_user';
         const secrets = mountedChecklist ? sshDraftSecrets : undefined;
         const taskId = 'savedHostId' in input
             ? await withRemoteHostSshConfig(account, { hostId: input.savedHostId, expectedRevision: input.expectedHostRevision },
@@ -66,6 +66,8 @@ export function createPersonalHomeCreateAction(account: LazyActionAccountContext
         if (settled.status === 'unavailable') return fail(settled.reason);
         if (settled.status !== 'completed') return settled;
         if (!settled.result.ok) return fail(settled.result.error.code);
-        return { status: 'created', address: resolveRemoteRelayCompletionUrl(settled.result) };
+        await adoptCreatedPersonalHome(settled.result, 'host' in input ? input.host : undefined);
+        // The Home's main address is its server's own loopback: nothing to hand out.
+        return { status: 'created', address: null };
     };
 }

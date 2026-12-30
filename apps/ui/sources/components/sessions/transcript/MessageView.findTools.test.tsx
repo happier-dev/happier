@@ -7,6 +7,7 @@ import { buildMessageRouteId } from '@happier-dev/session-core/messages';
 import { createSessionFixture, createSessionMessagesFixture, createTestSessionTranscriptSource, makeToolCall, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createAgentTransitionDividerMessageFixture } from '../../../../../../packages/session-core/src/testkit/sessionAgentTransitionFixtures.js';
 import { TranscriptFindProvider } from './find/TranscriptFindContext';
 import { installMessageViewCommonModuleMocks, revealTranscriptMessageActions } from './messageViewTestHelpers';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
@@ -28,6 +29,8 @@ await loadSyncSingletonForTests();
 const { getStorage, useSessionPendingMessages } = await import('@/sync/domains/state/storage');
 const { createTranscriptFindModel } = await import('./find/useTranscriptFind');
 const { MessageView } = await import('./MessageView');
+const { ChatList } = await import('./ChatList');
+const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
 const { ToolCallsGroupUnitToolRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitToolRow');
 const { ToolCallsGroupUnitHeaderRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitHeaderRow');
 const { ToolCallsGroupViewWithSessionCommon } = await import('./turns/toolCalls/ToolCallsGroupView');
@@ -46,6 +49,101 @@ beforeEach(async () => { environment = await restoreServerAccountForTest({ serve
 afterEach(async () => { standardCleanup(); await environment.dispose(); });
 
 describe('MessageView tool Find identity', () => {
+    it('uses the origin Session for Timeline and Find when a replay fork reuses a sequence', async () => {
+        const sessionId = 'fork-attribution-child';
+        const parentSessionId = 'fork-attribution-parent';
+        const serverId = environment.home.id;
+        const metadata = { path: '/workspace', host: 'runner', flavor: 'codex', permissionMode: 'read-only' } as const;
+        const session = createSessionFixture({ id: sessionId, serverId, metadata: { ...metadata,
+            forkV1: { v: 1, parentSessionId, parentCutoffSeqInclusive: 30, createdAtMs: 40, strategy: 'replay' },
+        } });
+        const denied = (id: string, createdAt: number): ToolCallMessage => ({
+            kind: 'tool-call', id, realID: id, seq: 4, localId: null, createdAt, children: [],
+            tool: makeToolCall({ id, name: 'Bash', state: 'error', input: { command: 'pwd' },
+                permission: { id, status: 'denied' } }),
+        });
+        const parentTool = denied('parent-denied', 4);
+        const childTool = denied('child-denied', 44);
+        const divider = createAgentTransitionDividerMessageFixture({ id: 'parent-divider', seq: 30, createdAt: 30 });
+        const transcript = (messages: Message[]) => createSessionMessagesFixture({
+            messageIdsOldestFirst: messages.map(message => message.id),
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            isLoaded: true,
+        });
+        const store = getStorage();
+        store.getState().applySessions([createSessionFixture({ id: parentSessionId, serverId, metadata }), session]);
+        store.setState(state => ({
+            settings: { ...state.settings, transcriptGroupingMode: 'linear', transcriptToolCalls: 'shown',
+                transcriptGroupToolCalls: false, toolViewTimelineChromeMode: 'activity_feed',
+                toolViewTimelineFeedDefaultExpanded: true },
+            sessionMessagesHistoryStartLoaded: { ...state.sessionMessagesHistoryStartLoaded, [sessionId]: true },
+            sessionMessages: { ...state.sessionMessages,
+                [parentSessionId]: transcript([parentTool, divider]), [sessionId]: transcript([childTool]),
+            },
+        }));
+
+        const screen = await renderScreen(<AppPaneProvider>
+            <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+                <ChatList session={session} sessionSurfaceKey="fork-attribution" />
+            </AppSessionTranscriptSourceProvider>
+        </AppPaneProvider>);
+        try {
+            const readOnlyDenial = 'errors.permissionDeniedReadOnlyMode';
+            const timelineLabels = new Map(screen.findAllByType(ToolTimelineRow).map(row => [
+                row.props.tool.id,
+                row.findAll(node => typeof node.type === 'string' && (
+                    node.props.testID === 'tool-timeline-row-permission-blocked'
+                )).map(node => node.props.accessibilityLabel),
+            ]));
+            expect.soft(timelineLabels.get(parentTool.id)).toEqual(['errors.permissionDenied']);
+            expect.soft(timelineLabels.get(childTool.id)).toEqual([readOnlyDenial]);
+            const { model } = screen.findByType(TranscriptFindSurface).props;
+            await act(async () => { model.open(); model.setQuery(readOnlyDenial); await model.settled(); });
+            expect(model.getOverview()).toMatchObject({ messageIds: [childTool.id], currentMessageId: childTool.id });
+        } finally { await screen.unmount(); }
+    });
+
+    it('highlights a completed Read in hidden tool steps while the other turn stays hidden', async () => {
+        const sessionId = 'find-hidden-tools';
+        const serverId = environment.home.id;
+        const session = createSessionFixture({ id: sessionId, serverId });
+        const read = (id: string, seq: number, path: string): ToolCallMessage => ({
+            kind: 'tool-call', id, realID: id, localId: null, seq, createdAt: seq, children: [],
+            tool: makeToolCall({ id, name: 'Read', state: 'completed', input: { file_path: path }, result: 'contents' }),
+        });
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'hidden-first-prompt', localId: null, seq: 1, createdAt: 1, text: 'Read the first file' },
+            read('hidden-first-read', 2, '/workspace/first-file.txt'),
+            { kind: 'user-text', id: 'hidden-second-prompt', localId: null, seq: 3, createdAt: 3, text: 'Read the second file' },
+            read('hidden-second-read', 4, '/workspace/unique-find-file.txt'),
+        ];
+        const store = getStorage();
+        store.getState().applySessions([session]);
+        store.setState(state => ({
+            settings: { ...state.settings, transcriptToolCalls: 'hidden', toolViewTimelineChromeMode: 'activity_feed' },
+            sessionMessages: { ...state.sessionMessages, [sessionId]: createSessionMessagesFixture({
+                messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                isLoaded: true,
+            }) },
+        }));
+
+        const screen = await renderScreen(<AppPaneProvider>
+            <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+                <ChatList session={session} sessionSurfaceKey="find-hidden-tools" />
+            </AppSessionTranscriptSourceProvider>
+        </AppPaneProvider>);
+        try {
+            const { model } = screen.findByType(TranscriptFindSurface).props;
+            const shownTools = () => screen.findAllByType(ToolCallsGroupUnitToolRowWithSessionCommon).map(row => row.props.message.id);
+            expect(shownTools()).toEqual([]);
+            await act(async () => { model.open(); model.setQuery('unique-find-file.txt'); });
+            expect(model.getOverview()).toMatchObject({ messageIds: ['hidden-second-read'], currentMessageId: 'hidden-second-read' });
+            await vi.waitFor(() => expect(shownTools()).toEqual(['hidden-second-read']));
+            expect(screen.findHostByTestId('find-match-current')).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps actionable requests and produced results visible in a Hidden transcript and reveals only one turn', async () => {
         getStorage().setState(state => ({ settings: { ...state.settings,
             transcriptToolCalls: 'shown', transcriptGroupingMode: 'linear',

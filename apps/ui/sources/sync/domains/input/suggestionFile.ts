@@ -14,7 +14,7 @@
  * composer's addressing and the cache-invalidation bridge.
  */
 import type { FileSearchItem } from '@/sync/domains/fileSystem/fileSearchItem';
-import { searchWorkspaceFiles, workspaceFileSearchCache, type WorkspaceFileSearchPage } from '@/sync/domains/workspaces/files/workspaceFileSearch';
+import { searchWorkspaceFileSuggestions, workspaceFileSearchCache, type WorkspaceFileSearchPage } from '@/sync/domains/workspaces/files/workspaceFileSearch';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import { registerSuggestionFileSearchCacheClearer } from '@/sync/domains/input/suggestionFileCacheInvalidation';
 import {
@@ -74,11 +74,10 @@ export async function searchFiles(
     const normalized = normalizeWorkspaceScopeBase(scope);
     if (!normalized) return { items: [], corpusTruncated: false, hasMore: false };
 
-    return await searchWorkspaceFiles({
+    return await searchWorkspaceFileSuggestions({
         scope: normalized,
         query,
         limit: options.limit,
-        includeCoverage: true,
         ...(options.signal ? { signal: options.signal } : {}),
     });
 }

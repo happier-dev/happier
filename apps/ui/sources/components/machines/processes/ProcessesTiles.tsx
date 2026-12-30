@@ -299,7 +299,8 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
           <VitalsValue
             value={happierParts.value}
             unit={happierParts.unit}
-            phrase={t('machineProcesses.tiles.inProcesses', {
+            // A phone row has room for the name and one count: what was left behind, or else the processes.
+            phrase={props.compact && props.leftBehindCount > 0 ? undefined : t('machineProcesses.tiles.inProcesses', {
               count: props.happierCount,
             })}
           />

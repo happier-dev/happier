@@ -14,7 +14,8 @@ or through the server environment.
 
 When a Home deletes aged Usage events, it keeps a compact checkpoint for each eligible imported
 history stream or live Session usage stream. Usage can use the checkpoint to count only the tokens
-added after the cutoff. Periods that overlap deleted activity show incomplete history.
+added after the cutoff. Team credential limits also count only the surviving usage.
+Periods that overlap deleted activity show incomplete history.
 
 Public share access logs are kept for 90 days by default. This rule runs even when the global
 retention switch is off; set `HAPPIER_SERVER_RETENTION__PUBLIC_SHARE_ACCESS_LOGS__MODE=keep_forever`
@@ -56,6 +57,9 @@ The session rule does not prune individual messages inside an otherwise-kept ses
 sidechain transcript policy can remove old subagent and other sidechain transcripts while preserving
 the session's main transcript.
 
+A helper can stay listed after its messages are cleared by the history retention policy. Its details
+show an empty conversation, which can also happen if the helper never saved messages.
+
 ## How sidechain transcript retention works
 
 Set a shorter sidechain policy when users should retain old main sessions but do not need every old
@@ -66,17 +70,26 @@ HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE=delete_older_than
 HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS=7
 ```
 
-The server deletes a sidechain only when its newest stored message is older than the cutoff. A
-sidechain with any newer message is preserved in full. Main transcript messages, whose `sidechainId`
-is empty, are never selected by this rule. The worker scans and deletes in bounded batches using the
-existing transcript index, so it does not need to inspect or decrypt message content or monopolize the
-database for one unbounded scan.
+Before each deletion, the server checks that the newest stored message is older than the cutoff. A
+sidechain with a newer message keeps all of its remaining messages. If an expired sidechain fits
+within the full sweep limit, cleanup starts only when the current sweep has enough budget left to
+remove it. Otherwise, it waits untouched for a later sweep. Cleanup removes the oldest messages
+first in separate transactions of up to 10,000 messages each, or 5,000 on MySQL. A sidechain that
+exceeds the full sweep limit takes multiple sweeps. Readers can see the remaining messages between
+transactions or until cleanup resumes after a restart. This rule leaves the main transcript alone.
 
 ## How tool output retention works
 
 Detached tool output bodies use `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE` and
 `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS`. Expiry leaves the surrounding transcript
-messages and tool metadata in place. Pins protect the main transcript from inactivity retention.
+messages and tool metadata in place. For commands recorded with detached output, the transcript
+keeps the terminal state and a short, one-line reason for reported failures. The App loads output
+when an open command body is mounted near the viewport, including when display settings open it,
+or when you choose **Open details**. Hidden, collapsed, title-only, and compact rows skip the read.
+Find searches failure reasons and already-loaded output. After expiry the failure reason remains,
+and the open body and details show that output expired and give the applied retention period.
+A public link shows the stored transcript, including the short failure reason, which can contain a path or a host name.
+Pins protect the main transcript from inactivity retention.
 Subagent transcripts and detached outputs age out on their own schedules, including in pinned sessions.
 Named plans can set each of the three periods independently.
 
@@ -90,9 +103,10 @@ Reviews default to `keep_forever`. To expire completed Review history, configure
 `HAPPIER_SERVER_RETENTION__REVIEWS__MODE=delete_older_than` and
 `HAPPIER_SERVER_RETENTION__REVIEWS__DAYS` policy and enable operator retention.
 
-Only Reviews with a terminal `finishedAt` older than the configured cutoff are eligible. Unfinished
-Reviews remain available. Deletion uses the Artifact lifecycle, removes the associated Review graph,
-and publishes the removal to its recipients. Expiring a linked execution run leaves the Review intact.
+The same cutoff applies to completed Reviews owned by Accounts and Teams. Preview counts Reviews
+whose latest round finished before that cutoff. Unfinished Reviews and Reviews with a reopened round
+remain available. Deletion uses the Artifact lifecycle, removes the associated Review graph, and
+publishes the removal to its readers. Expiring a linked execution run leaves the Review intact.
 
 ## Default behavior
 
@@ -133,6 +147,14 @@ them and selects eligible detail for deletion without opening their content. Cha
 `keep_forever` to preserve detail, or change `DAYS` to choose a different detail window. These options
 also appear in the existing Home data and retention settings.
 
+## Account Settings history (0.3 development)
+
+Home applies the Account Settings history limit on the next Settings save for
+each Account. Set it in Home Administration or through
+`HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT`. The limit includes the current
+version when history is enabled. Set it to zero to clear that Account's
+history on its next save.
+
 ## Global retention env vars
 
 These env vars control the retention worker itself:
@@ -160,7 +182,7 @@ HAPPIER_SERVER_RETENTION__DRY_RUN=1
   - hard cap per rule for actual deletions in one sweep
   - default: `100000`
 - `HAPPIER_SERVER_RETENTION__MAX_CANDIDATES_PER_RULE_PER_RUN`
-  - hard cap on candidate records examined by one rule in one sweep
+  - hard cap on candidates examined by one rule in one sweep. For a provider account's usage history a candidate is one stored day, not one reading
   - default: `10000`
 - `HAPPIER_SERVER_RETENTION__SWEEP_TIME_BUDGET_MS`
   - wall-time budget shared by the complete sweep
@@ -223,6 +245,9 @@ again, the server's existing bounded RepeatKey sweep still reclaims the row afte
 Keep-forever continues to preserve RepeatKeys whose intrinsic expiry is still in the future; it does
 not extend an expired authentication transaction's validity or physical lifetime. The API bounds each
 attempt row's payload size and lifetime but does not impose an arbitrary per-account count quota.
+
+Device pairing sessions work the same way: each one is deleted after its own expiry. The
+`AUTH_PAIRING_SESSIONS` and `REPEAT_KEYS` keys are kept for older clients and change nothing.
 
 Example:
 
@@ -287,6 +312,7 @@ cannot represent cloud-copy removal, message-level, or usage-event policies. Hap
 - Sidechain transcript retention uses server ingestion timestamps and deletes only wholly expired sidechains; it does not decrypt message content.
 - Account change retention can advance the server `changesFloor`. After old account changes are pruned, very old `/v2/changes` cursors can become invalid and return `410 cursor-gone`.
 - Retention deletes are permanent. There is no built-in quarantine or archive stage before deletion.
+- A computer made for a session then follows its own Stop or Delete setting.
 - Like any timestamp-based cleanup system, retention depends on accurate server time and correct stored timestamps. If you manually corrupt timestamps in the database or run with a badly wrong system clock, the policy can make wrong decisions.
 
 ## Keep-forever example

@@ -6,7 +6,12 @@ import { announceAccessibilityMessage } from '@/components/ui/accessibility/anno
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { Icon } from '@/components/ui/icons/Icon';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { Text } from '@/components/ui/text/Text';
 
 let nextItemKey = 0;
 function createItemKey(): string {
@@ -39,7 +44,12 @@ export const StringListField = React.memo(function StringListField(props: Readon
     /** Why one entry is refused, said under its own field (`<testID>.item.<i>.error`). */
     itemError?: (index: number) => string | null;
     disabled?: boolean;
-    /** Test id prefix: `<testID>.item.<i>`, `<testID>.remove.<i>`, `<testID>.add`. */
+    /**
+     * A flow sheet's framed rows: a value reads as a row under `icon`, a press on it types it again, and an empty or
+     * refused one stays a field. `note` says once, under the last value, what the list means; "add" stands at its end.
+     */
+    rows?: Readonly<{ icon: IconName; note: string }>;
+    /** Test id prefix: `<testID>.item.<i>` (its row at rest: `<testID>.item.<i>.row`), `<testID>.remove.<i>`, `<testID>.add`. */
     testID: string;
 }>) {
     const { theme } = useUnistyles();
@@ -51,6 +61,8 @@ export const StringListField = React.memo(function StringListField(props: Readon
         keysRef.current = values.map((_, index) => keysRef.current[index] ?? createItemKey());
     }
     const [focusKey, setFocusKey] = React.useState<string | null>(null);
+    // `rows` only: the value being typed keeps its field until the focus leaves it.
+    const [typedKey, setTypedKey] = React.useState<string | null>(null);
     type Direction = 'up' | 'down';
     const moveControls = React.useRef(new Map<string, { focus: () => void }>());
     const movedControl = React.useRef<string | null>(null);
@@ -90,6 +102,45 @@ export const StringListField = React.memo(function StringListField(props: Readon
         props.onCommit?.();
         announceAccessibilityMessage(reorder.positionLabel(next + 1, values.length));
     };
+
+    if (props.rows) {
+        const { icon, note } = props.rows;
+        const glyph = <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />;
+        const addLink = <View><TextLinkButton testID={`${props.testID}.add`} size="meta" tone="strong" label={props.addLabel} disabled={props.disabled} onPress={add} /></View>;
+        return (
+            <ItemGroup header="none" surface="choices" constrainToContentWidth={false}>
+                {values.length === 0 ? <Item title={note} titleLines={0} icon={glyph} mode="info" showChevron={false} rightElement={addLink} /> : null}
+                {values.map((value, index) => {
+                    const key = keysRef.current[index]!;
+                    const last = index === values.length - 1;
+                    const end = (
+                        <View style={styles.item}>
+                            {values.length > 1 ? <IconButton testID={`${props.testID}.remove.${index}`} iconName="x" variant="plain" accessibilityLabel={props.removeLabel(index + 1)}
+                                tooltip={props.removeLabel(index + 1)} disabled={props.disabled} onPress={() => remove(index)} /> : null}
+                            {last ? addLink : null}
+                        </View>
+                    );
+                    if (value.trim() !== '' && typedKey !== key && !props.itemError?.(index)) {
+                        return <Item key={key} testID={`${props.testID}.item.${index}.row`} title={value} titleLines={2} {...(last ? { subtitle: note, subtitleLines: 0 } : {})}
+                            icon={glyph} showChevron={false} disabled={props.disabled} rightElement={end}
+                            onPress={() => { setFocusKey(key); setTypedKey(key); }} />;
+                    }
+                    return (
+                        <SectionContentRow key={key} leading={glyph}>
+                            <View style={styles.item}>
+                                <FieldTextInput testID={`${props.testID}.item.${index}`} value={value} onChangeText={text => { setTypedKey(key); update(index, text); }}
+                                    onFocus={() => setTypedKey(key)} onBlur={() => { setTypedKey(current => current === key ? null : current); props.onCommit?.(); }}
+                                    error={typedKey === key ? null : props.itemError?.(index) ?? null} editable={props.disabled !== true} accessibilityLabel={props.itemLabel(index + 1)}
+                                    accessibilityHint={note} placeholder={props.itemPlaceholder} monospace={props.monospace} autoFocus={focusKey === key} style={styles.field} />
+                                {end}
+                            </View>
+                            {last ? <Text variant="meta" style={styles.note}>{note}</Text> : null}
+                        </SectionContentRow>
+                    );
+                })}
+            </ItemGroup>
+        );
+    }
 
     return (
         <View style={styles.list}>
@@ -159,7 +210,7 @@ export const StringListField = React.memo(function StringListField(props: Readon
     );
 });
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     list: {
         gap: 6,
     },
@@ -171,6 +222,10 @@ const stylesheet = StyleSheet.create(() => ({
     field: {
         flex: 1,
         minWidth: 0,
+    },
+    note: {
+        marginTop: theme.space.s4,
+        color: theme.colors.text.secondary,
     },
     addRow: {
         flexDirection: 'row',

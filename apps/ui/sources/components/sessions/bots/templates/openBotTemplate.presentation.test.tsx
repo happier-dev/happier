@@ -100,7 +100,25 @@ function TemplateCommandProbe(props: React.ComponentProps<typeof SessionTemplate
     return null;
 }
 
+function draftTool(artifactId: string, sourceSessionRef: Readonly<{ serverId: string; sessionId: string }>): ToolCall {
+    return { id: 'template-draft', name: 'happier_action_execute', state: 'completed',
+        input: { actionId: 'template.draft', input: {} }, result: { ok: true, result: {
+            draftArtifactId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, sourceSessionRef,
+            summary: { identity: { name: 'Garden', description: '' },
+                includes: { memoryRules: 0, skills: 0, software: 0, connectedAccounts: 0, mcpServers: 0 },
+                leftOut: { memoryRules: 0, skills: 0 } },
+        } }, createdAt: 0, startedAt: 0, completedAt: 0, description: null };
+}
+
 describe('Template opening from Info', () => {
+    it('says a template of an unknown Home is unavailable instead of loading it without end', async () => {
+        const screen = await renderScreen(<ModalProvider><AppPaneProvider>
+            <BotTemplateEditor artifactId="20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d" serverId="env_other-computer" />
+        </AppPaneProvider></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('botTemplates.unavailable')));
+        await screen.unmount();
+    });
+
     it.each(['giveCopy', 'recreate', 'review'])('shows the Action refusal from the %s control', async control => {
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
             'template.open': { disabledSurfaces: ['ui'] }, 'template.draft': { disabledSurfaces: ['ui'] },
@@ -118,13 +136,7 @@ describe('Template opening from Info', () => {
                 path: '/garden', host: 'author', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId, artifactId } },
             } });
             storage.getState().applySessions([session]);
-            const tool: ToolCall = { id: 'template-draft', name: 'happier_action_execute', state: 'completed',
-                input: { actionId: 'template.draft', input: {} }, result: { ok: true, result: {
-                    draftArtifactId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, sourceSessionRef,
-                    summary: { identity: { name: 'Garden', description: '' },
-                        includes: { memoryRules: 0, skills: 0, software: 0, connectedAccounts: 0, mcpServers: 0 },
-                        leftOut: { memoryRules: 0, skills: 0 } },
-                } }, createdAt: 0, startedAt: 0, completedAt: 0, description: null };
+            const tool = draftTool(artifactId, sourceSessionRef);
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ModalProvider>
                 <AppPaneProvider>{control === 'recreate'
@@ -152,9 +164,12 @@ describe('Template opening from Info', () => {
 
     it.each([
         { phone: false, pane: false }, { phone: true, pane: false }, { phone: false, pane: true },
-    ])('opens the private editor and reveals Publish after navigation (phone=$phone, pane=$pane)', async ({ phone, pane }) => {
+        // An Agent's draft can carry the name only the computer that wrote it uses for this Home.
+        { phone: false, pane: true, storedServerId: 'env_other-computer' },
+        { phone: false, pane: true, storedServerId: 'env_other-computer', card: true },
+    ])('opens the private editor and reveals Publish after navigation (phone=$phone, pane=$pane, stored=$storedServerId, card=$card)', async ({ phone, pane, storedServerId, card }) => {
         viewport.width = phone ? 390 : 1440;
-        const serverUrl = `https://template-info-${phone ? 'phone' : pane ? 'pane' : 'desktop'}.test`;
+        const serverUrl = `https://template-info-${phone ? 'phone' : pane ? 'pane' : 'desktop'}${storedServerId ? '-stored' : ''}${card ? '-card' : ''}.test`;
         let sourceResponse: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
         const sourceReads = createSessionReadBatchFetchBoundary(async input =>
             new URL(String(input)).pathname === '/v2/sessions/source' && sourceResponse ? Response.json(sourceResponse) : null);
@@ -168,12 +183,13 @@ describe('Template opening from Info', () => {
             const serverId = home.home.id;
             const artifactId = '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d';
             const session = createSessionFixture({ id: 'source', serverId, metadata: {
-                path: '/garden', host: 'author', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId, artifactId } },
+                path: '/garden', host: 'author', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId: storedServerId ?? serverId, artifactId } },
             } });
+            const storedSourceRef = { serverId: storedServerId ?? serverId, sessionId: session.id };
             sourceResponse = createPlainSessionByIdResponseFixture(session);
             // Info has already loaded this Session; Details reads the same canonical store.
             storage.getState().applySessions([session]);
-            const draft = BotTemplateDraftV1Schema.parse({ v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: session.id },
+            const draft = BotTemplateDraftV1Schema.parse({ v: 1, state: 'draft', sourceSessionRef: storedSourceRef,
                 releaseArtifactId: '5bdb3f40-e1b4-4e6b-b079-3ae53c6f1db4',
                 content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for the herbs'), runsAs: { kind: 'session' as const },
@@ -199,11 +215,12 @@ describe('Template opening from Info', () => {
                     pathname={`/session/${session.id}${pane ? '' : '/info'}`} focused visible phone={phone}
                     navigation={{ ...router, pushRetainingCurrent: router.push }}>
                     <TemplateCommandProbe session={session} serverId={serverId} capture={invoke => { retiredCommand = invoke; }} />
+                    {card ? <BotTemplateDraftCard tool={draftTool(artifactId, storedSourceRef)} serverId={serverId} /> : null}
                     {pane ? <SessionPane session={session} serverId={serverId} /> : <SessionTemplateSection session={session} serverId={serverId} />}
                 </DestinationInstanceHost>
             </AppPaneProvider></ModalProvider></CurrentUiContextCommandsProvider></InjectedAuthProvider>);
             expect(screen.findByTestId('bot-template-editor')).toBeNull();
-            await screen.pressByTestIdAsync('bot-template-author-row');
+            await screen.pressByTestIdAsync(card ? 'bot-template-draft-review' : 'bot-template-author-row');
             await waitForHomeGovernance(async () => {
                 await act(async () => {});
                 expect(screen.findByTestId('bot-template-editor')).not.toBeNull();

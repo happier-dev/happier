@@ -48,21 +48,29 @@ it('projects an admitted external runtime target and withdraws it with its suppl
     const definition = { id: 'runtime', role: 'runtime', targetKind: 'example', title: 'Example runtime', icon: 'server-outline',
         targetSchema: closed, linkSchema: closed, nativeSelectorSchema: closed,
         actions: { inspect: 'inspect', link: 'link', deploy: 'deploy', observe: 'observe' } };
+    const legacyDefinition = { ...definition, actions: { ...definition.actions,
+        previews: { read: 'legacy-preview-read', remove: 'legacy-preview-remove' } } };
     const manifest = normalizePluginManifestV2({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Example target',
-        entrypoints: { daemon: './daemon.mjs' }, contributes: { deploymentTargets: [definition],
-            actions: (['inspect', 'link', 'deploy', 'observe'] as const).map(id => ({ id, title: id, scopes: ['global'], surfaces: ['plugin'],
-                execution: { target: 'daemon' }, inputSchema: deploymentTargetRoleWithNativeSelectorV1(
-                    id === 'inspect' || id === 'link' ? DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema
+        entrypoints: { daemon: './daemon.mjs' }, contributes: { deploymentTargets: [legacyDefinition],
+            actions: (['inspect', 'link', 'deploy', 'observe', 'legacy-preview-read', 'legacy-preview-remove'] as const).map(id => ({ id, title: id, scopes: ['global'], surfaces: ['plugin'],
+                execution: { target: 'daemon' }, inputSchema: id === 'legacy-preview-read' || id === 'legacy-preview-remove' ? closed
+                    : deploymentTargetRoleWithNativeSelectorV1(id === 'inspect' || id === 'link'
+                        ? DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema
                         : DeploymentTargetRoleInputProtocolSchemasV1[id].jsonSchema, closed),
                 resultSchema: id === 'deploy' || id === 'observe' ? DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema : closed,
-                dangerLevel: id === 'inspect' || id === 'observe' ? 'safe' : 'writesLocal' })) } });
+                dangerLevel: id === 'inspect' || id === 'observe' || id === 'legacy-preview-read' ? 'safe' : 'writesLocal' })) } });
     const loaded: LoadedPlugin = { pluginId, pluginRootPath: '/plugins/example', manifestPath: '/plugins/example/plugin.json',
         daemonEntryPath: '/plugins/example/daemon.mjs', devDaemonEntryPath: null,
         sourceSpec: { kind: 'package', locator: pluginId, trustPolicy: 'local_trusted', installPolicy: 'copy' }, manifest };
     const inputs = projectLoadedPluginContributes({ loadResult: { loadedPlugins: [loaded], diagnosticsByPluginId: {} }, provenance: 'external' });
     const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
     const registry = createResolvedContributionRegistry({ ...inputs, occurrenceIdsByPluginId: { [pluginId]: occurrenceId } });
+    expect(registry.actions.find(action => action.identity?.localId === 'legacy-preview-read')).toBeDefined();
+    expect(registry.actions.find(action => action.identity?.localId === 'legacy-preview-read')?.admittedTarget?.deploymentTargetRoles ?? [])
+        .toEqual([]);
     const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+    expect(projection.familiesById.deploymentTargets?.entriesById[`${pluginId}/runtime`]?.definition)
+        .not.toHaveProperty('actions.previews');
     expect(projection.familiesById).toMatchObject({ deploymentTargets: { family: 'deploymentTargets', entriesById: {
         [`${pluginId}/runtime`]: { pluginId, pluginVersion: '1.0.0', occurrenceId, definition },
     } } });

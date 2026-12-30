@@ -106,6 +106,46 @@ describe('useFileBlame', () => {
         ]);
     });
 
+    it.each(['shared_worktree', 'unknown'] as const)('moves prior blame across a %s checkpoint without crediting its additions', async (attributionScope) => {
+        storage.setState(state => {
+            const checkpoint = createToolCallMessageFixture({ id: 'later-checkpoint', seq: 5, createdAt: 5, tool: {
+                name: 'Diff', state: 'completed', input: {
+                    files: [{ file_path: 'a.ts', change_kind: 'modified',
+                        unified_diff: '@@ -1,2 +1,3 @@\n+new\n new\n human\n' }],
+                    _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'Diff', canonicalToolName: 'Diff',
+                        sessionChangeScope: 'turn', turnId: 'later', sessionId: 's', source: 'scm_checkpoint', confidence: 'exact',
+                        turnStatus: 'completed', seqRange: { startSeqInclusive: 4, endSeqInclusive: 5 },
+                        repositoryCheckpoint: { version: 1, scopeId: 's:/repo', baseRefSource: 'turn_start',
+                            contentConfidence: 'exact', attributionScope, receipts: [] } },
+                },
+            } });
+            const previous = state.sessionMessages[session.id]!;
+            return { sessionMessages: { ...state.sessionMessages, [session.id]: createSessionMessagesFixture({
+                messageIdsOldestFirst: ['u', 'diff', checkpoint.id],
+                messagesById: { ...previous.messagesById, [checkpoint.id]: checkpoint },
+                isLoaded: true,
+            }) } };
+        });
+        blame.mockResolvedValue({ success: true, commits: [], ranges: [{ startLine: 1, lineCount: 3, commitIndex: null }] });
+        const hook = await renderHook(useFileBlame, {
+            initialProps: { ...input, content: { text: 'new\nnew\nhuman\n', hash: 'b'.repeat(64) } },
+        });
+        expect(hook.getCurrent().runs).toMatchObject([
+            { kind: 'uncommitted', startLine: 1, lineCount: 1 },
+            { kind: 'session', startLine: 2, lineCount: 1, turn: { turnId: 't' } },
+            { kind: 'uncommitted', startLine: 3, lineCount: 1 },
+        ]);
+    });
+
+    it('reports the Machine refusal for an unsupported saved file without inventing blame', async () => {
+        blame.mockResolvedValue({ success: false, errorCode: 'unsupported_path', error: 'File is not UTF-8' });
+        const hook = await renderHook(useFileBlame, { initialProps: input });
+
+        expect(hook.getCurrent()).toMatchObject({
+            errorCode: 'unsupported_path', error: 'File is not UTF-8', noHistory: false, runs: [],
+        });
+    });
+
     it('ignores a prior hash response and asks again for the displayed saved bytes', async () => {
         const pending = createDeferred<ScmBlameFileResponse>();
         blame.mockReturnValueOnce(pending.promise);

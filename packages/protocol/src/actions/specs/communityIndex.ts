@@ -1,3 +1,4 @@
+import { PROFILE_CREATE_ACTION_ID_V1 } from '../../profiles/profileActionIdsV1.js';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids, STORE_ADOPT_ACTION_ID_V1 } from '../actionIds.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { StoreAdoptInputV1Schema, StoreAdoptResultV1Schema } from '../../registries/registryStoreCopyV1.js';
@@ -18,12 +19,14 @@ import {
   CommunityIndexMetadataPatchV1Schema,
   CommunityIndexMineV1Schema,
   CommunityIndexModerateInputV1Schema,
+  CommunityIndexVerificationGrantInputV1Schema,
   CommunityIndexModerationReceiptV1Schema,
   CommunityIndexPurgeInputV1Schema,
   CommunityIndexPresentUserReportInputV1Schema,
   CommunityIndexReportDetailsInputV1Schema,
   CommunityIndexReportParamsV1Schema,
   CommunityIndexReportReceiptV1Schema,
+  CommunityIndexReportsQueryV1Schema,
   CommunityIndexReportsV1Schema,
   CommunityIndexPublishInputV1Schema,
   CommunityIndexPublishReceiptV1Schema,
@@ -97,7 +100,7 @@ function publisherActionRow<T extends PreNormalizedActionSpec>(row: T, inputSche
 const adoptStoreItem = {
   id: STORE_ADOPT_ACTION_ID_V1,
   title: 'Copy Store item',
-  executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, ids.use],
+  executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, PROFILE_CREATE_ACTION_ID_V1, ids.use],
   description: 'Copy one pinned Store item into the requesting Account, or update an earlier copy of it to that version.',
   safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', returnsContent: 'none',
   approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
@@ -192,7 +195,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
   homeDomainActionRow({ id: ids.reports, title: 'List Store reports',
     description: 'Read open reports about this Home’s Store listings as a Home operator.', inputHints: { description: 'Read open reports about this Home’s Store listings as a Home operator.', fields: [], }, cliPath: ['operator', 'community-index', 'reports', 'list'],
     approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false, mcp: true,
-    method: 'GET', path: `${operator}/reports`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexReportsV1Schema }),
+    method: 'GET', path: `${operator}/reports`, inputSchema: CommunityIndexReportsQueryV1Schema, outputSchema: CommunityIndexReportsV1Schema }),
   homeDomainActionRow({ ...moderation, id: ids.restrict, title: 'Restrict Store listing',
     description: 'Remove a Community listing from discovery and direct reads with an audited reason.',
     inputHints: { description: 'Remove a Community listing from discovery and direct reads with an audited reason.', fields: [], },
@@ -203,8 +206,16 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     cliPath: ['operator', 'community-index', 'listing', 'restore'], path: `${operator}/listings/:slug/restore`, inputSchema: listingModerationInput }),
   homeDomainActionRow({ ...moderation, agent: true, id: ids.verificationGrant, title: 'Verify Store listing',
     description: 'Grant operator-reviewed verification to a Community listing with an audited reason.',
+    approvalPresentation: { ...listingApproval, inputHints: { fields: [
+      { path: 'slug', title: 'Listing', widget: 'text' },
+      { path: 'reason', title: 'Reason', widget: 'text' },
+      { path: 'reviewedPublication.version', title: 'Version', widget: 'text' },
+      { path: 'reviewedPublication.publisherByline', title: 'Publisher byline', widget: 'text' },
+    ] } },
     cliPath: ['operator', 'community-index', 'listing', 'verification', 'grant'],
-    path: `${operator}/listings/:slug/verification/grant`, inputSchema: listingModerationInput }),
+    path: `${operator}/listings/:slug/verification/grant`, inputSchema: lazyZodSchema(() => z.strictObject({
+      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexVerificationGrantInputV1Schema.shape,
+    })) }),
   homeDomainActionRow({ ...moderation, agent: true, id: ids.verificationRevoke, title: 'Revoke Store listing verification',
     description: 'Withdraw operator-reviewed verification from a Community listing with an audited reason.',
     cliPath: ['operator', 'community-index', 'listing', 'verification', 'revoke'],

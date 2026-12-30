@@ -156,17 +156,47 @@ describe('separating a checkout after its Home learns its identity', () => {
     });
 });
 
+it.each(['ref', 'second'])('keeps %s listed as its own Project after separating and reopening the list', async (id) => {
+    const rowsForGroup = ['ref', 'second'].map((id, index) => {
+        const key = { kind: 'workspace-ref' as const, serverId, id };
+        return { key, revision: 1, content: { t: 'plain' as const, v: {
+            key, value: { id, serverId, machineId: 'machine', rootPath: '/repo-' + id, projectKey: 'ref', createdAtMs: index + 1 },
+        } } };
+    });
+    const key = { kind: 'project-organization' as const, serverId, projectKey: 'ref' };
+    rows = [...rowsForGroup, { key, revision: 0, content: { t: 'plain', v: { key, value: { hidden: true } } } }];
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    const hook = await renderHook(() => useProjectsListModel());
+    try {
+        const group = hook.getCurrent().groups.hiddenProjectGroups.find(group => group.projectKey.projectKey === 'ref');
+        expect(group?.items.map(ref => ref.id).sort()).toEqual(['ref', 'second']);
+        const outgoing = group!.items.find(ref => ref.id === id)!;
+        await act(async () => { await hook.getCurrent().groupCheckouts([outgoing], 'self'); });
+    } finally { await hook.unmount(); }
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    const reopened = await renderHook(() => useProjectsListModel());
+    try {
+        expect(reopened.getCurrent().groups.projectGroups.map(group => group.items.map(ref => ref.id))).toEqual([[id]]);
+        expect(reopened.getCurrent().groups.hiddenProjectGroups.map(group => group.items.map(ref => ref.id)))
+            .toEqual([[id === 'ref' ? 'second' : 'ref']]);
+    } finally { await reopened.unmount(); }
+});
+
 describe('"From your sessions" (TL-A 11-08)', () => {
     it('offers every folder a Session ran in that no checkout covers, on any Machine, and adds one through Project Open', async () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });
-        const ran = (id: string, machineId: string, path: string, updatedAt: number) =>
-            createSessionListRenderableSessionFixture({ id, updatedAt, metadata: { machineId, path } });
+        const ran = (id: string, machineId: string, path: string, updatedAt: number,
+            overrides: Parameters<typeof createSessionListRenderableSessionFixture>[0] = {}) =>
+            createSessionListRenderableSessionFixture({ id, updatedAt, metadata: { machineId, path }, ...overrides });
         await act(async () => {
             storage.setState({ sessionListRowsByServerId: { [serverId]: {
                 // Inside the person's checkout /repo: already their Project.
-                inside: ran('inside', 'machine', '/repo/packages/app', 30),
+                inside: ran('inside', 'machine', '/repo/packages/app', 30, { metadataLayoutVersion: 1 }),
                 // No SCM, so no automatic checkout: the folder alone.
-                scratch: ran('scratch', 'machine', '/tmp/forge-qa-scratch', 20),
+                scratch: ran('scratch', 'machine', '/tmp/forge-qa-scratch', 20, { metadataLayoutVersion: 1 }),
+                unavailable: ran('unavailable', 'machine', '/tmp/withdrawn', 25, { metadataLayoutVersion: 1, metadataUnavailable: true }),
+                recipient: ran('recipient', 'machine', '/tmp/shared', 24, { metadataLayoutVersion: 1, accessLevel: 'view' }),
                 // A Machine this Home no longer lists still names its folder.
                 elsewhere: ran('elsewhere', 'gone-machine', '/srv/notes', 10),
             } } });
@@ -184,6 +214,32 @@ describe('"From your sessions" (TL-A 11-08)', () => {
         expect(vi.mocked(Modal.show).mock.calls.at(-1)![0]).toMatchObject({ props: { routeParams: { serverId } } });
         await hook.unmount();
     });
+});
+
+it('lists a Project only a Session brought when the person picks it under Add project, and leaves plain opening alone', async () => {
+    storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });
+    const key = { kind: 'workspace-ref' as const, serverId, id: 'from-session' };
+    rows = [...rows, { key, revision: 0, content: { t: 'plain', v: {
+        key, value: { id: 'from-session', serverId, machineId: 'machine', rootPath: '/from-session', projectKey: 'from-session', createdAtMs: 2 },
+    } } }];
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    const { Modal } = await import('@/modal');
+    const hook = await renderHook(() => useProjectsListModel());
+    const listed = () => hook.getCurrent().groups.projectGroups.flatMap(group => group.items).map(item => item.id).sort();
+    try {
+        const [ref] = hook.getCurrent().groups.unlistedProjectGroups.flatMap(group => group.items);
+        expect(ref?.id).toBe('from-session');
+        await act(async () => { await hook.getCurrent().openWorkspace(ref!); });
+        expect(listed()).toEqual(['ref']);
+
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { void hook.getCurrent().addProjectToMachine('machine'); });
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
+        const picker = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as { props: { onOpenExistingProject(ref: unknown): void } };
+        await act(async () => { picker.props.onOpenExistingProject(ref); });
+        await vi.waitFor(() => expect(listed()).toEqual(['from-session', 'ref']));
+    } finally { await hook.unmount(); }
 });
 
 describe('PF3 real Projects model → tree cost', () => {
@@ -780,6 +836,70 @@ describe('Projects model Action admission', () => {
             await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().treeProjects.map(project => project.name)).toContain('Tide tables'), { timeout: 10_000 }); });
             expect(hook.getCurrent().deployOnlyCount).toBe(1);
             expect(hook.getCurrent().saved?.items.map(item => item.title)).toEqual(['Seed library']);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
+    it.each(['deployed', 'route-only'])('keeps a hidden %s Project out of the list and count while its route stays open', async scenario => {
+        const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
+        const deployed = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+        const standalone = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+            serverId, id: 'standalone-env', contentArtifactId: 'standalone-doc', projectSourceId: 'standalone-source',
+        }) });
+        const source = { id: deployed.environment.projectSourceId, revision: 1, name: 'Deployed checkout',
+            owner: { kind: 'account' as const, accountId: 'account-a' }, createdByAccountId: 'account-a', audience: [] };
+        const checkoutKey = { kind: 'workspace-ref' as const, serverId, id: 'ref' };
+        rows[0] = { key: checkoutKey, revision: 1, content: { t: 'plain', v: { key: checkoutKey, value: {
+            id: 'ref', serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision },
+        } } } };
+        const visibleKey = { kind: 'workspace-ref' as const, serverId, id: 'visible' };
+        rows.push({ key: visibleKey, revision: 1, content: { t: 'plain', v: { key: visibleKey, value: {
+            id: 'visible', serverId, machineId: 'machine', rootPath: '/visible', projectKey: 'visible', createdAtMs: 2,
+        } } } });
+        const visibleOrganization = { kind: 'project-organization' as const, serverId, projectKey: 'visible' };
+        rows.push({ key: visibleOrganization, revision: 1, content: { t: 'plain', v: {
+            key: visibleOrganization, value: { hidden: false },
+        } } });
+        homes.answer(serverId, `/v1/projects/sources/${source.id}`, { body: { ok: true, source, canManage: true } });
+        homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, {
+            body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } },
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        for (const deployment of [deployed, standalone]) await account.createArtifactDocument({
+            artifactId: deployment.environment.contentArtifactId,
+            header: { kind: 'deployment-environment.v1', title: 'Production' }, body: JSON.stringify(deployment.content),
+        });
+        homes.answer(serverId, '/v1/deployments/environments', { body: DeploymentEnvironmentListResultV1Schema.parse({ ok: true,
+            items: scenario === 'deployed' ? [deployed.environment, standalone.environment] : [standalone.environment],
+            currentDeployments: [], runtimeTargetLinks: [], nextCursor: null,
+            projectSources: [{ id: source.id, name: source.name }, { id: standalone.environment.projectSourceId, name: 'Deploys only' }],
+        }) });
+        const { sync } = await import('@/sync/sync');
+        expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+        const hook = await renderHook(() => useProjectsListModel(), { wrapper: ({ children }) => (
+            <CurrentRouteLocationProvider value={{ pathname: '/projects/source', params: { serverId, projectSourceId: source.id } }}>
+                {children}
+            </CurrentRouteLocationProvider>
+        ) });
+        try {
+            await act(async () => { await hook.getCurrent().sourceCreation.controller.load(); });
+            await vi.waitFor(() => {
+                expect(hook.getCurrent().projectCount).toBe(3);
+                expect(hook.getCurrent().treeProjects.find(project => project.key === 'anchor')?.environments ?? [])
+                    .toHaveLength(scenario === 'deployed' ? 1 : 0);
+            });
+            const ref = hook.getCurrent().groups.projectGroups.find(group => group.projectKey.projectKey === 'anchor')!.items[0]!;
+            await act(async () => { await hook.getCurrent().setProjectHidden(ref, true); });
+            expect(hook.getCurrent().treeProjects.map(project => project.name)).toContain('Deploys only');
+            expect(hook.getCurrent().treeProjects.some(project => project.key === 'visible')).toBe(true);
+            expect(hook.getCurrent().projectCount).toBe(2);
+            expect(hook.getCurrent().deployOnlyCount).toBe(1);
+            await act(async () => { await hook.getCurrent().setProjectHidden(ref, false); });
+            expect(hook.getCurrent().projectCount).toBe(3);
+            expect(hook.getCurrent().treeProjects.find(project => project.key === 'anchor')?.environments ?? [])
+                .toHaveLength(scenario === 'deployed' ? 1 : 0);
         } finally { await hook.unmount(); account.dispose(); }
     });
 

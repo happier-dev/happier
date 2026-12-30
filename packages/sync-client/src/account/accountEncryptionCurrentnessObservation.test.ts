@@ -433,6 +433,20 @@ describe('Account mode downgrade pin', () => {
         } finally { observation.dispose(); }
     });
 
+    it('confirms again on the next demand when the fresh read after a pushed plain fact fails for a moment', async () => {
+        const failure = Object.assign(new Error('temporary currentness failure'), { canTryAgain: true });
+        const readFresh = vi.fn().mockResolvedValueOnce(encrypted).mockRejectedValueOnce(failure).mockResolvedValue(encrypted);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'active', readFresh, unavailable });
+        try {
+            observation.connected();
+            await observation.read();
+            observation.update(update({ ...plain, version: 3, updatedAt: 3 }));
+            await expect(observation.read()).rejects.toBe(failure);
+            await expect(observation.read()).resolves.toMatchObject({ mode: 'e2ee' });
+            expect(readFresh).toHaveBeenCalledTimes(3);
+        } finally { observation.dispose(); }
+    });
+
     it('refuses a refreshed plain fact while this device holds active Account E2EE material', async () => {
         const readFresh = vi.fn(async () => plain);
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'active', readFresh, unavailable });

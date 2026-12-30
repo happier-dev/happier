@@ -8,6 +8,8 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { createPermissionRequestCoordinator } from '@/agent/permissions/permissionRequestCoordinator';
 import { HAPPIER_ACTION_REQUEST_SOURCE } from '@/agent/permissions/requestKind';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { logger } from '@/ui/logger';
 import { deepEqual, hashObject } from '@/utils/deterministicJson';
 
 const RESPONSE_TARGET_KIND = 'happier_action_confirmation_v1';
@@ -27,8 +29,7 @@ export type SessionActionConfirmationRuntimeBinding = Readonly<{
     run?: Readonly<{ runId: string; occurrenceId: string; sidechainId: string }>;
 }>;
 
-/** A process restart cannot restore an in-memory Action continuation. */
-export function retireRecoveredSessionActionConfirmations(store: AgentStateRequestStore): Promise<void> {
+function cancelSessionActionConfirmations(store: AgentStateRequestStore): Promise<void> {
     return store.cancelRequestsBySource({
         source: HAPPIER_ACTION_REQUEST_SOURCE,
         reason: 'Action continuation unavailable; retry the operation explicitly',
@@ -37,19 +38,32 @@ export function retireRecoveredSessionActionConfirmations(store: AgentStateReque
     });
 }
 
+/** A process restart cannot restore an in-memory Action continuation. */
+export function createSessionActionConfirmationRecovery(store: AgentStateRequestStore): () => Promise<void> {
+    let retirement: Promise<void> | undefined;
+    // Confirmation waits for this operation before creating any new continuation.
+    const recover = () => retirement ??= cancelSessionActionConfirmations(store).catch(error => {
+        retirement = undefined;
+        throw error;
+    });
+    void recover().catch(error => {
+        logger.debug('[API] Failed to retire recovered Action confirmations', { error: serializeAxiosErrorForLog(error) });
+    });
+    return recover;
+}
+
 /** One adapter per SessionClient lifetime; the permission store remains the decision owner. */
 export function createSessionActionConfirmationAdapter(params: Readonly<{
     sessionId: string;
     store: AgentStateRequestStore;
     sessionSignal: AbortSignal;
     getAuthenticatedAccountId: () => Promise<string | null>;
+    recover?: () => Promise<void>;
 }>) {
     const coordinator = createPermissionRequestCoordinator<Decision>({ store: params.store });
     let disposed = false;
 
-    // A newly constructed owner has no restorable in-process Action continuation.
-    // Completed response redelivery below never creates or executes one.
-    const recoveredRequestsRetired = retireRecoveredSessionActionConfirmations(params.store);
+    const recover = params.recover ?? createSessionActionConfirmationRecovery(params.store);
     const unregister = params.store.registerResponseTargetHandler(RESPONSE_TARGET_KIND, async (dispatch) => {
         const target = SessionActionResponseTargetSchema.safeParse(dispatch.responseTarget);
         const context = coordinator.getResponseContext(dispatch.requestId);
@@ -88,7 +102,7 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
             request: ConfirmationRequest,
             binding: SessionActionConfirmationRuntimeBinding | null,
         ): ReturnType<Confirmation> {
-            await recoveredRequestsRetired;
+            await recover();
             const unavailable = { decision: 'canceled' as const, isCurrent: () => false };
             const source = SessionInputSourceSessionV1Schema.safeParse(request.context.sessionInputSource);
             if (
@@ -142,15 +156,11 @@ export function createSessionActionConfirmationAdapter(params: Readonly<{
             if (disposed) return;
             disposed = true;
             unregister();
-            await recoveredRequestsRetired;
-            await params.store.cancelRequestsBySource({
-                source: HAPPIER_ACTION_REQUEST_SOURCE,
-                reason: 'Action continuation unavailable; retry the operation explicitly',
-                decision: 'abort',
-                requestIds: [],
-            });
-            for (const context of coordinator.listResponseContexts()) {
-                if (context.source === HAPPIER_ACTION_REQUEST_SOURCE) {
+            try {
+                await recover();
+                await cancelSessionActionConfirmations(params.store);
+            } finally {
+                for (const context of coordinator.listResponseContexts()) {
                     coordinator.cancelRequest(context.requestId, 'Action continuation unavailable');
                 }
             }

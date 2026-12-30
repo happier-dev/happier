@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { applySessionCompanionHumanIntent, showSessionCompanionItem } from './presentation/sessionCompanionHumanAction';
 import { buildSessionPresentationNoticeKeyPrefix } from './presentation/sessionCompanionPresentationAdapter';
-import { useSessionVisualPresentationActive } from '@/components/sessions/board/useSessionVisualPresentationActive';
+import { useSessionOverviewDemand } from './overview/useSessionOverviewDemand';
+import { SessionOverviewGroups } from './overview/SessionOverviewGroups';
 import { Dimensions, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -66,6 +67,7 @@ import {
     SessionSummaryFreshnessLine,
     type SessionSummaryDestinationHandlers,
 } from './summary/SessionSummaryCard';
+import { resolveSessionSummaryDetailRows } from './summary/sessionSummaryProjection';
 import { SessionSummaryStatusTitle } from './summary/SessionSummaryStatusLine';
 import { SessionAgentPlanCard, type SessionAgentPlanActivity } from './plan/SessionAgentPlanCard';
 import { VoiceCompanionSection } from '@/components/voice/presence/VoiceCompanionSection';
@@ -270,8 +272,8 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     const { controller } = props;
     const contentAddress = React.useMemo(() => normalizeSessionAddress(props.serverId ?? null, props.session.id), [props.serverId, props.session.id]);
     const acquireBoardContent = useMountedSessionBoardController(contentAddress)?.acquireContent;
-    const presented = useSessionVisualPresentationActive();
-    const needsBoardItems = presented && !props.measurementOnly && controller.preference.items.some(item => item.kind === 'widget');
+    const readEnabled = useSessionOverviewDemand(contentAddress) && !props.measurementOnly;
+    const needsBoardItems = readEnabled && controller.preference.items.some(item => item.kind === 'widget');
     React.useEffect(() => {
         if (!needsBoardItems) return;
         return acquireBoardContent?.();
@@ -283,10 +285,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
         serverId: props.serverId ?? null,
         sessionId: props.session.id,
         enabled: board?.reachability === 'reachable',
-        isFromAnotherPerson: itemId => {
-            const state = boardItemsById?.get(itemId)?.state;
-            return state?.kind === 'ready' && state.item.fromAnotherPerson === true;
-        },
+        readItem: itemId => boardItemsById?.get(itemId),
     });
     const items = React.useMemo(() => resolveSessionCompanionContentItems({
         refs: controller.preference.items,
@@ -359,9 +358,11 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     const resolveSourceAvailability = props.resolveSourceAvailability
         ?? defaultSessionBoardSourceAvailability;
 
-    const summary = useSessionSummaryModel({ session: props.session, serverId: props.serverId ?? null });
+    const summary = useSessionSummaryModel({ session: props.session, serverId: props.serverId ?? null, readEnabled });
     const sessionId = props.session.id;
     const summaryExact = summary.scope === 'exact' && summary.availability !== 'locked';
+    // The page leads with what happened; the narrow column beside the chat keeps only the person's own items.
+    const overview = full && summaryExact && !props.measurementOnly;
     const planActivity: SessionAgentPlanActivity = summary.needsYou
         ? 'held'
         : summary.status?.state === 'thinking' ? 'working' : 'idle';
@@ -400,7 +401,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
             item: entry.ref,
         });
     }, [mutateCompanion]);
-    const machineName = useSessionMachineName(props.session.id, props.serverId ?? null);
+    const machineName = useSessionMachineName(props.session.id, props.serverId ?? null, readEnabled);
     const [pickerRequest, setPickerRequest] = React.useState(0);
     const addItem = React.useCallback(async (ref: SessionCompanionAddBinding['refs'][number]) => {
         const outcome = await mutateCompanion({
@@ -481,14 +482,19 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
         if (entry.kind === 'summary') {
             // The status block (lab crows B): the shared widget frame with the status as its title, the
             // sentence as its source line, and the ask and remaining rows as its body.
-            const summaryWhat = summaryExact ? resolveSessionSummaryWhatLine(summary) : null;
+            // The groups above list what waits and which helpers work; a second heading would only say it again.
+            const statusAbove = overview && (summary.needsYou !== null
+                || (summary.status?.state === 'background_active' && summary.statusProgress !== undefined));
+            const summaryWhat = !summaryExact ? null : statusAbove ? summary.nowLine ?? null : resolveSessionSummaryWhatLine(summary);
+            if (statusAbove && !summaryWhat && summary.availability !== 'partial'
+                && resolveSessionSummaryDetailRows(summary, { kind: 'full' }).rows.every(row => row.kind === 'approvals')) return null;
             return (
                 <WidgetFrame
                     testID={`${testID}-status`}
                     frameStyle={frameStyle}
                     placement="companion"
                     leadsArea={leadsArea}
-                    title={summaryExact ? (
+                    title={summaryExact && !statusAbove ? (
                         <SessionSummaryStatusTitle
                             words={summary.needsYou ? t('sessionCompanion.status.waitingForYou')
                                 : summary.status?.statusText ?? summary.agentLabel ?? t('sessionBoard.companion.summary.title')}
@@ -502,6 +508,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                     body={{ kind: 'content', children: (
                 <SessionSummaryCard
                     statusInFrame
+                    needsYouAbove={overview}
                     model={summary}
                     session={props.session}
                     serverId={props.serverId}
@@ -528,7 +535,9 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                     frameStyle={frameStyle}
                     headerAccessory={headerAccessory}
                     {...(instanceView ? { instanceView } : {})}
-                    bodyPresented={bodyPresented}
+                    bodyPresented={bodyPresented && readEnabled}
+                    readEnabled={readEnabled}
+                    workAbove={overview}
                     measurementOnly={props.measurementOnly === true}
                     testID={`${testID}-glance-${companionItemMeasurementKey(entry)}`}
                 />
@@ -607,7 +616,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                 frame="section"
                 frameStyle={frameStyle}
                 headerAccessory={headerAccessory}
-                bodyActive={!props.measurementOnly}
+                bodyActive={readEnabled}
                 actionBinding={resolveActionBinding(entry.item.itemId)}
                 density={full ? 'full' : 'compact'}
                 expanded={full}
@@ -615,7 +624,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                 // Companion keeps a reference and offers only its own actions.
                 canEdit={false}
                 heightBounds={{ min: SESSION_COMPANION_WIDGET_BODY_MIN_HEIGHT_PX, max: 520 }}
-                {...(bodyPresented ? {} : { deferBody: true })}
+                {...(bodyPresented && (readEnabled || props.measurementOnly) ? {} : { deferBody: true })}
                 resolveSourceAvailability={resolveSourceAvailability}
                 {...(pluginRuntime ? { pluginRuntime } : {})}
                 {...(!props.measurementOnly && props.callerHostedHtmlRuntime
@@ -738,6 +747,10 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
             {summaryExact && summary.stale ? (
                 <SessionSummaryFreshnessLine model={summary} session={props.session} serverId={props.serverId ?? null}
                     machineName={machineName} presentation="chip" testID={`${testID}-freshness`} />
+            ) : null}
+            {overview && contentAddress ? (
+                <SessionOverviewGroups address={contentAddress} session={props.session} summary={summary}
+                    {...(summaryDestinations ? { summaryDestinations } : {})} demanded={readEnabled} testID={`${testID}-overview`} />
             ) : null}
             {items.length === 0 ? (
                 <SurfaceStateCard

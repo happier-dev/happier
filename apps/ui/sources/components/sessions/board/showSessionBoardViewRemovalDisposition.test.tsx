@@ -41,7 +41,7 @@ async function renderShownChooser() {
     const config = shownConfig();
     return await renderScreen(React.createElement(config.component, {
         ...(config.props ?? {}),
-        onClose: () => undefined,
+        onClose: () => config.onRequestClose?.(),
     }));
 }
 
@@ -55,7 +55,10 @@ describe('showSessionBoardViewRemovalDisposition', () => {
         modalHideMock.mockClear();
     });
 
-    it('offers each exact destination and explicit unpin as mutually exclusive choices', async () => {
+    it.each([
+        ['move:ship', { kind: 'move', viewId: 'ship' }],
+        ['unpin', { kind: 'unpin' }],
+    ] as const)('settles %s before synchronous modal dismissal', async (optionId, disposition) => {
         const pending = showSessionBoardViewRemovalDisposition({
             source: REQUEST.source,
             eligibleDestinations: [
@@ -72,8 +75,8 @@ describe('showSessionBoardViewRemovalDisposition', () => {
             'unpin',
         ]);
 
-        list?.props.onSelect('move:ship');
-        await expect(pending).resolves.toEqual({ kind: 'move', viewId: 'ship' } satisfies SessionBoardViewRemovalDisposition);
+        list?.props.onSelect(optionId);
+        await expect(pending).resolves.toEqual(disposition satisfies SessionBoardViewRemovalDisposition);
     });
 
     it('settles shared dismissal and host removal as cancellation without a write choice', async () => {

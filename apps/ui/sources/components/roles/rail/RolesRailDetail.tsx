@@ -24,8 +24,6 @@ export type RolesRailDetailProps = Readonly<{
     /** Session detail is read only while this rail is open. */
     sessionId?: string;
     onChange: (roleId: string) => void;
-    /** A launch author can choose a different Agent from the Role default. */
-    allowEngineOverride?: boolean;
     /**
      * The one consequence a caller knows and the rail does not — in a live session, a role on
      * another agent "Starts a new session". Null when choosing it changes nothing else.
@@ -48,13 +46,11 @@ export function RolesRailDetail(props: RolesRailDetailProps) {
 }
 
 export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ roles: ReadonlyArray<RoleRailItem>; status?: 'loading' | 'ready' | 'failed' }>) {
-    const { allowEngineOverride, describeConsequence, onChange, onManageRoles, roles, value } = props;
+    const { describeConsequence, onChange, onManageRoles, roles, sessionId, value } = props;
     const { theme } = useUnistyles();
     const options = React.useMemo<ReadonlyArray<OptionPickerOption>>(() => roles.map((item) => {
-        // A role that cannot be chosen as it stands keeps its place and says why, with its way out:
-        // an engine this Account has not enabled is chosen in Manage roles; a role no layer resolves
-        // any more has none here.
-        const engineUnavailable = item.unavailable === 'engine' && !allowEngineOverride;
+        // A Role's default Agent matters when starting a Session. A running Session keeps its Agent.
+        const engineUnavailable = item.unavailable === 'engine' && sessionId === undefined;
         const reason = item.unavailable === 'role' ? t('roles.rail.unavailableRole')
             : engineUnavailable ? t('roles.rail.chooseEngine') : null;
         const consequence = reason ?? describeConsequence?.(item) ?? null;
@@ -72,7 +68,7 @@ export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ rol
             ),
             ...(recover ? { onActivate: recover } : reason ? { disabled: true } : {}),
         };
-    }), [allowEngineOverride, describeConsequence, onManageRoles, roles]);
+    }), [describeConsequence, onManageRoles, roles, sessionId]);
     const selected = value === null ? null : roles.find((item) => item.roleId === value) ?? null;
     // The role in use and its model, once (07 §2.3 item 18: "Uses {role} · {model}").
     const summary = selected

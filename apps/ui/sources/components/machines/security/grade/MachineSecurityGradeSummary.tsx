@@ -73,7 +73,7 @@ export function machineSecurityGradeView(
     const { checkedAt } = security;
     if (security.updates === undefined) return { kind: 'ready', result: security.projection, checkedAt };
     const projectedRows = security.projection.rows.map((row) =>
-      projectOsUpdatesRowWithLiveUpdates(row, security.updates!.observation, {
+      projectUpdateRowWithLiveObservation(row, security.updates!.observation, {
         machineId: options?.machineId,
         canManage: options?.canManage ?? false,
       }),
@@ -106,12 +106,13 @@ export function machineSecurityGradeSays(view: MachineSecurityGradeView): Machin
 
 const SECTION_ORDER = ['fail', 'unread', 'pass', 'inapplicable'] as const;
 
-function projectOsUpdatesRowWithLiveUpdates(
+function projectUpdateRowWithLiveObservation(
   row: Row,
   updates: MachineUpdatesObservation | null,
   options: Readonly<{ machineId?: string; canManage: boolean }>,
 ): Row {
-  return row.check === 'osUpdates' ? projectMachineSecurityUpdateV1('osUpdates', updates, options) : row;
+  if (row.check !== 'osUpdates' && row.check !== 'rebootRequired') return row;
+  return projectMachineSecurityUpdateV1(row.check, updates, options);
 }
 
 /**
@@ -144,7 +145,7 @@ export function MachineSecurityGradeSummary(
   }
   const projectedRows = view.gradeStale !== undefined
     ? view.result.rows
-    : view.result.rows.map((row) => projectOsUpdatesRowWithLiveUpdates(row, props.updates, {
+    : view.result.rows.map((row) => projectUpdateRowWithLiveObservation(row, props.updates, {
       machineId: props.machineId,
       canManage: props.fix.canFix,
     }));
@@ -330,7 +331,9 @@ function GradeCard(
                 }),
                 describeCheck(failing[0]!, props.updates ?? null).title,
               ]
-            : [t('machineDetailPage.security.grade.nothingToFix'), null];
+            : unread > 0
+              ? [t('machineDetailPage.security.grade.incomplete'), null]
+              : [t('machineDetailPage.security.grade.nothingToFix'), null];
   const counts = [
     passed > 0
       ? t('machineDetailPage.security.grade.passed', { count: passed })

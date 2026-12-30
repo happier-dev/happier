@@ -72,7 +72,6 @@ describe('route-supplied Home connection', () => {
     function input(url: string) {
         return {
             enabled: true, address: url, url, source: 'url' as const,
-            confirmInsecureHttp: vi.fn(async () => true),
             confirmCanonicalUrl: vi.fn(async () => true),
             // Existing callers used a second readiness decision. This sentinel must become unused.
             validateServerReachable: vi.fn(async () => true),
@@ -80,15 +79,16 @@ describe('route-supplied Home connection', () => {
         };
     }
 
-    it('does not persist or finish an insecure route address when confirmation is declined', async () => {
-        const before = snapshot(profiles.listServerProfiles());
+    it('connects a private HTTP address from the link without a question', async () => {
+        const address = 'http://192.168.1.20:3005';
+        vi.stubGlobal('location', { protocol: 'http:' });
         const beforeActiveId = profiles.getActiveServerId();
-        const props = input('http://home.example.test');
-        props.confirmInsecureHttp.mockResolvedValue(false);
-        const state = await connectFromRoute(props);
-        expect(snapshot(profiles.listServerProfiles())).toEqual(before);
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear();
+        const state = await connectFromRoute({ enabled: true, address, source: 'url' });
+        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(state.result).toMatchObject({ kind: 'connected', profile: { addressSelection: { enteredUrl: address } } });
         expect(profiles.getActiveServerId()).toBe(beforeActiveId);
-        expect(state).toEqual({ isConnecting: false, result: { kind: 'declined' }, error: null });
     });
 
     it('uses the address in the link without asking when the Home names another one', async () => {

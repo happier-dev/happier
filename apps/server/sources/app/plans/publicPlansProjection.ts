@@ -68,11 +68,12 @@ export function projectPublicPlansV1(
     })) ?? [] : [];
     const alwaysOnOffer = readAlwaysOnMonthlyOffer(limits.config);
     const extraManagedServer = alwaysOnOffer
-        ? { ...catalogAddOns.extraManagedServer, amountMinor: alwaysOnOffer.addOns.managedServers.amountMinor }
+        ? { ...catalogAddOns.extraManagedServer, amountMinor: alwaysOnOffer.addOns.managedServers.amountMinor,
+            currency: alwaysOnOffer.price.currency }
         : null;
     const extraServerMonitors = polar?.webhookSecret
-        && limits.config?.alwaysOn?.serverMonitors.amountMinor === catalogAddOns.extraServerMonitors.amountMinor
-        ? catalogAddOns.extraServerMonitors : null;
+        && alwaysOnOffer?.addOns.serverMonitors.amountMinor === catalogAddOns.extraServerMonitors.amountMinor
+        ? { ...catalogAddOns.extraServerMonitors, currency: alwaysOnOffer.price.currency } : null;
     const addOns = extraManagedServer || extraServerMonitors || voicePack || backupVault.length > 0
         ? { extraManagedServer, extraServerMonitors, voicePack, backupVault } : null;
     return { v: 1, baseLimits: limits.base, graceDays: limits.graceDays, plans, teams, addOns };

@@ -22,6 +22,32 @@ describe('createChangedFilesReviewDiffStateSource', () => {
         expect(source.getSnapshot()).toBe(snapshot);
     });
 
+    it.each([2, 20])('copies no snapshot entries for %s writes until an aggregate read', (count) => {
+        const source = createChangedFilesReviewDiffStateSource();
+        const iterate = Map.prototype[Symbol.iterator];
+        let entries = 0;
+        const spy = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (this: Map<unknown, unknown>) {
+            const iterator = iterate.call(this);
+            const next = iterator.next.bind(iterator);
+            iterator.next = () => {
+                const entry = next();
+                if (!entry.done && typeof entry.value[0] === 'string' && entry.value[0].startsWith('fixture/')) entries++;
+                return entry;
+            };
+            return iterator;
+        });
+        try {
+            for (let index = 0; index < count; index++) {
+                source.setDiffState(`fixture/${index}`, { status: 'loaded', diff: 'patch', error: null });
+            }
+            expect(entries).toBe(0);
+            const first = source.getSnapshot();
+            expect(first.size).toBe(count);
+            expect(source.getSnapshot()).toBe(first);
+            expect(entries).toBe(count);
+        } finally { spy.mockRestore(); }
+    });
+
     it('still publishes when the diff text changes', () => {
         const source = createChangedFilesReviewDiffStateSource();
         source.setDiffState('a.ts', { status: 'loaded', diff: 'one', error: null });

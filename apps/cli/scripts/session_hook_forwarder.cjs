@@ -9,6 +9,7 @@
  */
 
 const http = require('http');
+const { createHmac, randomBytes } = require('node:crypto');
 const fs = require('fs');
 const { performance } = require('node:perf_hooks');
 
@@ -107,6 +108,33 @@ async function readSecret(args) {
     }
 }
 
+// The remembered port can belong to another person's program while the daemon is off.
+// The listener shows that it knows the secret before the secret or the event leaves this process.
+// The port is part of the proof, so a proof for another port can't be passed on.
+function listenerKnowsSecret(token) {
+    const challenge = randomBytes(32).toString('base64url');
+    const expected = createHmac('sha256', token).update(`happier-hook-listener:${port}:${challenge}`).digest('base64url');
+    return new Promise((resolve) => {
+        request = http.get({
+            host: '127.0.0.1',
+            port,
+            path: `${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof`,
+            headers: { 'x-happier-hook-challenge': challenge },
+        }, (res) => {
+            const reply = [];
+            res.on('data', (chunk) => reply.push(chunk));
+            res.on('end', () => resolve(Buffer.concat(reply).toString('utf8').split('\n').includes(expected)));
+            res.on('aborted', finish);
+            res.on('error', finish);
+        });
+        request.on('error', (error) => {
+            if (settled) return;
+            reportFailure('Hook request failed', error);
+            finish();
+        });
+    });
+}
+
 const secret = readSecret(flags);
 
 if (!port || isNaN(port)) {
@@ -171,6 +199,16 @@ process.stdin.on('end', async () => {
     };
     const resolvedSecret = await secret;
     if (settled) return;
+    if (qualifiedExternalSession) {
+        const failure = resolvedSecret.length === 0 ? 'Hook secret unavailable'
+            : await listenerKnowsSecret(resolvedSecret) ? null : 'Hook listener is not this Happier';
+        if (settled) return;
+        if (failure) {
+            reportFailure(failure);
+            finish();
+            return;
+        }
+    }
     if (resolvedSecret.length > 0) {
         headers['x-happier-hook-secret'] = resolvedSecret;
     }

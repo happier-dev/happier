@@ -591,6 +591,8 @@ describe('installModelPackWithHost (shared core)', () => {
 
   it.each([
     [['models', 'models/encoder.onnx'], 'model_pack_path_file_directory_conflict'],
+    [['models', 'models-extra', 'models/encoder.onnx'], 'model_pack_path_file_directory_conflict'],
+    [['pack.json/encoder.onnx'], 'model_pack_reserved_path'],
     [['models/encoder.onnx', 'models/Encoder.onnx'], 'model_pack_path_alias'],
     [['models/encoder.onnx:alternate-stream'], 'model_pack_invalid_path'],
     [['models/S.txt', 'models/ſ.txt'], 'model_pack_invalid_path'],

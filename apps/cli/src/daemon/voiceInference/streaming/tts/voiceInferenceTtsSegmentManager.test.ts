@@ -101,7 +101,6 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
   it('emits the first ready segment before later text is synthesized and keeps prefetch bounded', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
     const log = vi.spyOn(logger, 'debugLocalFile');
-    const root = await createTempDir();
     const synths: Array<Deferred<Uint8Array> & Readonly<{ text: string; requestId: string }>> = [];
     let active = 0;
     let maxActive = 0;
@@ -123,7 +122,6 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     nativeRuntime = { ...nativeRuntime, synthesizeTts };
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 2,
     });
     managers.push(manager);
@@ -182,7 +180,6 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
   });
 
   it('cleans up active and ready segments on cancel and rejects stale completions', async () => {
-    const root = await createTempDir();
     const pending = deferred<Uint8Array>();
     const cancelTts = vi.spyOn(worker, 'cancelTts');
     const workerSynthesize = vi.spyOn(worker, 'synthesizeTts');
@@ -192,7 +189,6 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     nativeRuntime = { ...nativeRuntime, synthesizeTts: nativeSynthesize };
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 1,
     });
     managers.push(manager);
@@ -228,10 +224,8 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
 
   it('times out delivered segments that are never playback-acked', async () => {
     vi.useFakeTimers();
-    const root = await createTempDir();
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 1,
       ackTimeoutMs: 100,
     });
@@ -260,7 +254,6 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
 
   it('retires a stream whose client never asks for its prefetched segments', async () => {
     vi.useFakeTimers();
-    const root = await createTempDir();
     const pending = deferred<void>();
     const cancelTts = vi.spyOn(worker, 'cancelTts');
     let synthesizedCount = 0;
@@ -272,7 +265,6 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     } };
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 2,
       ackTimeoutMs: 100,
     });
@@ -301,45 +293,52 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     pending.resolve();
   });
 
-  it('keeps pending client demand alive through native synthesis beyond the abandonment deadline', async () => {
-    const root = await createTempDir();
+  it.each([80, 300])('keeps the delivered segment playable after %i ms of pending synthesis', async synthesisMs => {
     const pending = deferred<Uint8Array>();
+    const synthesisStarted = deferred<void>();
     const cancelTts = vi.spyOn(worker, 'cancelTts');
-    const nativeSynthesize = vi.fn<VoiceInferenceRuntime['synthesizeTts']>((input) => pending.promise.then(bytes => ({
-      output: input.output, bytes, name: 'segment.wav',
-    })));
+    const nativeSynthesize = vi.fn<VoiceInferenceRuntime['synthesizeTts']>(async input => {
+      synthesisStarted.resolve();
+      return { output: input.output, bytes: await pending.promise, name: 'segment.wav' };
+    });
     nativeRuntime = { ...nativeRuntime, synthesizeTts: nativeSynthesize };
     vi.useFakeTimers();
+    const onStreamClosed = vi.fn();
     const manager = createVoiceInferenceTtsSegmentManager({
-      voiceInferenceWorker: worker, streamRoot: root, prefetchDepth: 1, ackTimeoutMs: 100,
+      voiceInferenceWorker: worker, prefetchDepth: 1, ackTimeoutMs: 100, onStreamClosed,
     });
     managers.push(manager);
     const started = await manager.start({
-      requestId: 'tts-stream-waiting', text: 'A slow native reply.',
+      requestId: 'tts-stream-waiting', text: 'First sentence. Second sentence. Third sentence.',
       packId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: null, speed: null,
       output: { codec: 'wav', mimeType: 'audio/wav' },
     });
     if (!started.ok) throw new Error('start failed');
     const waiting = manager.next({ streamId: started.streamId, generation: started.generation });
-    await vi.waitFor(() => expect(nativeSynthesize).toHaveBeenCalledOnce());
-    await vi.advanceTimersByTimeAsync(300);
+    await synthesisStarted.promise;
+    await vi.advanceTimersByTimeAsync(synthesisMs);
     pending.resolve(Buffer.from('slow-audio'));
-    await expect(waiting).resolves.toMatchObject({ ok: true, event: { type: 'segment', segmentIndex: 0 } });
-    expect(cancelTts).not.toHaveBeenCalled();
+    const delivered = await waiting;
+    if (!delivered.ok || delivered.event.type !== 'segment') throw new Error('expected a delivered segment');
+    await vi.advanceTimersByTimeAsync(60);
     await expect(manager.ack({
       streamId: started.streamId, generation: started.generation,
-      segmentId: `${started.streamId}:0`, segmentIndex: 0,
-    })).resolves.toMatchObject({ ok: true, complete: true });
+      segmentId: delivered.event.segmentId, segmentIndex: delivered.event.segmentIndex,
+    })).resolves.toMatchObject({ ok: true, complete: false });
+    expect(cancelTts).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(onStreamClosed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onStreamClosed).toHaveBeenCalledWith({ streamId: started.streamId, outcome: 'discarded' });
   });
 
   it('keeps a client-driven stream alive well past the abandonment deadline', async () => {
     vi.useFakeTimers();
-    const root = await createTempDir();
     const cancelTts = vi.spyOn(worker, 'cancelTts');
     const manager = createVoiceInferenceTtsSegmentManager({
       // The real worker stages a distinct file for every native result.
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 1,
       ackTimeoutMs: 100,
     });
@@ -378,10 +377,8 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
   });
 
   it('rejects an acknowledgement before the matching segment is delivered', async () => {
-    const root = await createTempDir();
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 1,
     });
     managers.push(manager);
@@ -413,10 +410,8 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
   });
 
   it('does not emit done before the delivered segment is playback-acked', async () => {
-    const root = await createTempDir();
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 1,
     });
     managers.push(manager);
@@ -456,7 +451,7 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     { error: Object.assign(new Error('private file path'), { code: 'EACCES' }), errorClass: 'Error', errorCode: 'EACCES' },
   ])('preserves native synthesis causes in the parsed stream event ($errorClass)', async ({ error, errorClass, errorCode }) => {
     nativeRuntime = { ...nativeRuntime, synthesizeTts: async () => { throw error; } };
-    const manager = createVoiceInferenceTtsSegmentManager({ voiceInferenceWorker: worker, streamRoot: await createTempDir() });
+    const manager = createVoiceInferenceTtsSegmentManager({ voiceInferenceWorker: worker });
     managers.push(manager);
     const started = await manager.start({ requestId: 'cause', text: 'hello', packId: 'kokoro-82m-v1.0-onnx-q8-wasm',
       voiceId: null, speed: null, output: { codec: 'wav', mimeType: 'audio/wav' } });
@@ -469,10 +464,8 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
   });
 
   it('uses the canonical public normalizer for runtime-family synthesis failures', async () => {
-    const root = await createTempDir();
     const manager = createVoiceInferenceTtsSegmentManager({
       voiceInferenceWorker: worker,
-      streamRoot: root,
       prefetchDepth: 1,
     });
     managers.push(manager);

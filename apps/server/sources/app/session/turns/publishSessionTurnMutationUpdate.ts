@@ -3,7 +3,6 @@ import {
     type ClientConnection,
     eventRouter,
 } from "@/app/events/eventRouter";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { projectSessionTranscriptPublicationRealtimeProjection } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { log } from "@/utils/logging/log";
@@ -62,10 +61,6 @@ export async function publishSessionTurnMutationUpdate(params: {
             });
         }));
     }
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: params.result.badgeAttentionChanged,
-        sessionId: params.sessionId,
-    });
 }
 
 /**

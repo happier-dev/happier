@@ -49,16 +49,12 @@ export async function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowE
 }
 
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
-  create: (input: Parameters<WorkflowDefinitionArtifactOperations['create']>[0]) => Promise<Readonly<{
+  create: (input: Omit<Parameters<WorkflowDefinitionArtifactOperations['create']>[0], 'artifactId'> & Readonly<{ artifactId?: string }>) => Promise<Readonly<{
     artifactId: string; revision: WorkflowArtifactRevisionV1;
     acknowledged?: NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>;
   }>>;
 }>;
 
-/** Reuses the generic host store while obtaining the committed create receipt. */
-export function createRoleArtifactStoreV1(operations: RoleArtifactStoreV1): RoleArtifactStoreV1 {
-  return operations;
-}
 export type RoleSourceInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
   entries: readonly RoleActionEntryV1[];
@@ -318,8 +314,11 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
   mutateAccountRoleOverrides?: (mutation: RoleOverrideMutationV1, context: ActionExecutorContext) => Promise<void>;
 }>): NonNullable<ActionExecutorDeps['roleActionExecute']> {
   const listEntries = params.readRoleSources ?? createRoleSourceReaderV1(params);
-  const readWithOverrides = async (signal?: AbortSignal, options?: Parameters<RoleSourceReaderV1>[1]) => {
+  const readWithOverrides = async (signal?: AbortSignal, options?: Parameters<RoleSourceReaderV1>[1], requireOverrides?: true) => {
     const [source, overrides] = await Promise.all([listEntries(signal, options), params.readSettingsOverrides?.(signal)]);
+    if (requireOverrides && overrides?.status === 'unavailable') {
+      throw new RoleActionRefusalV1('account_role_overrides_unavailable', { reason: overrides.reason });
+    }
     if (overrides?.status !== 'ready') return source;
     return { ...source, entries: source.entries.map(entry => {
       const override = overrides.overrides[entry.roleId];
@@ -335,18 +334,17 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     await retainLegacyRoleArtifactsV1({ rawSettings, accountId: params.accountId, artifactStore: params.artifactStore,
       ...(savedBy ? { savedBy } : {}), ...(signal ? { signal } : {}),
     });
-    return rawSettings;
   };
-  return async ({ actionId, input, context }) => {
+  return async ({ actionId, input, context, requireOverrides }) => {
     context.signal?.throwIfAborted();
     RoleActionInputSchemasV1[actionId].parse(input);
     if (actionId === 'roles.list') {
-      const { entries, diagnostics, lockedArtifactIds } = await readWithOverrides(context.signal);
-      return { items: entries, diagnostics, ...(lockedArtifactIds ? { lockedArtifactIds } : {}) };
+      const { entries, diagnostics, lockedArtifactIds, status } = await readWithOverrides(context.signal);
+      return { items: entries, diagnostics, sourceStatus: status, ...(lockedArtifactIds ? { lockedArtifactIds } : {}) };
     }
     if (actionId === 'roles.get') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      const source = await readWithOverrides(context.signal, { roleIds: [request.roleId] });
+      const source = await readWithOverrides(context.signal, { roleIds: [request.roleId] }, requireOverrides);
       const entry = source.entries.find((item) => item.roleId === request.roleId);
       const roleLeftOut = entry ? undefined : listRolesLeftOutV1(source).find(item => item.roleId === request.roleId);
       if (roleLeftOut) throw new RoleActionRefusalV1('role_target_unavailable', { roleLeftOut });
@@ -365,16 +363,13 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     if (!params.artifactStore) refuse('not_authenticated');
     const request = RoleActionInputSchemasV1[actionId].parse(input);
     if ('roleId' in request && request.roleId && (Object.hasOwn(BUILT_IN_ROLES_V1, request.roleId) || request.roleId.startsWith('plugin:'))) refuse('role_read_only');
-    // Deletion requires the retained target, not an import of every neighboring
-    // guidance entry. Incomplete unrelated payloads must not prevent its removal.
-    const retainedRawSettings = actionId === 'roles.delete' && params.accountId && params.readRawAccountSettings
-      ? await params.readRawAccountSettings() : await retainLegacy(context);
+    if (actionId !== 'roles.delete') await retainLegacy(context);
     if (actionId === 'roles.create') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      const roleId = request.roleId ?? params.generateId();
-      if (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:')) refuse('role_read_only');
+      const roleId = request.roleId;
+      if (roleId !== undefined && (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:'))) refuse('role_read_only');
       try {
-        const created = await params.artifactStore.create({ artifactId: roleId, ...(request.owner ? { owner: request.owner } : {}),
+        const created = await params.artifactStore.create({ ...(roleId === undefined ? {} : { artifactId: roleId }), ...(request.owner ? { owner: request.owner } : {}),
           header: buildRoleArtifactHeaderV1(request.role), body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
         return { roleId: created.artifactId, revision: created.revision };
       } catch (error) {
@@ -388,8 +383,9 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
       if (!existing || existing.header.kind !== ROLE_ARTIFACT_KIND_V1) refuse('role_target_unavailable');
       if (existing.revision.headerVersion !== request.expectedRevision.headerVersion
         || existing.revision.bodyVersion !== request.expectedRevision.bodyVersion) refuse('currentness_conflict');
-      if (retainedRawSettings && params.accountId) await prepareAccountRoleArtifactDeletionV1({
-        artifactId: request.roleId, readTargetArtifactKind: () => ROLE_ARTIFACT_KIND_V1, accountId: params.accountId, rawSettings: retainedRawSettings,
+      if (params.accountId && params.readRawAccountSettings) await prepareAccountRoleArtifactDeletionV1({
+        artifactId: request.roleId, readTargetArtifactKind: () => ROLE_ARTIFACT_KIND_V1, admittedArtifactKind: ROLE_ARTIFACT_KIND_V1,
+        accountId: params.accountId, rawSettings: params.readRawAccountSettings,
         expectedRevision: request.expectedRevision, readTargetArtifactRevision: () => existing.revision,
         mutateRawAccountSettings: params.mutateRawAccountSettings,
         signal: context.signal,

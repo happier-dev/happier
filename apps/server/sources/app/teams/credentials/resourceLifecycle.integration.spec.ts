@@ -7,7 +7,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountServiceDigest } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 import { createTeamCredentialResourceInTx } from "./resourceCreate";
 import { deleteTeamCredentialResourceInTx } from "./resourceDelete";
-import { updateTeamCredentialResourceInTx } from "./resourceUpdate";
+import { type UpdateTeamCredentialResourceInput, updateTeamCredentialResourceInTx } from "./resourceUpdate";
 import { readTeamCredentialSourceResourceAdministrationInTx } from "./resourceRead";
 import { deleteMachinePool } from "@/app/machines/pools/machinePoolService";
 import { TeamCredentialSessionUsePolicyV1Schema } from "@happier-dev/protocol/teams/credentials/resourceV1";
@@ -225,6 +225,10 @@ describe("Team credential resource lifecycle", () => {
             sourceBindingJson: JSON.stringify(input.source),
         });
         await expect(create()).resolves.toEqual({ ok: true, resourceId: input.resourceId, revision: 0 });
+        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...input, quotaVisible: true })))
+            .resolves.toEqual({ ok: true, resourceId: input.resourceId, revision: 0 });
+        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...input, quotaVisible: false })))
+            .resolves.toEqual({ ok: false, error: "resource_changed" });
         const stored = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: input.resourceId } });
         const annotatedSource = { ...TeamCredentialSourceBindingV1Schema.parse(JSON.parse(stored.sourceBindingJson)),
             retiredDisplay: { label: 'retained source annotation' } };
@@ -569,7 +573,13 @@ describe("Team credential resource lifecycle", () => {
         }))).resolves.toEqual({ ok: false, error: "resource_forbidden" });
     });
 
-    it.each(["revoked_machine", "deleted_machine", "deleted_pool"] as const)("lets a source custodian withdraw through a %s broker placement", async (placementState) => {
+    it.each([
+        { placementState: "revoked_machine", request: "flat without placement" },
+        { placementState: "revoked_machine", request: "flat with saved placement" },
+        { placementState: "revoked_machine", request: "replacement with saved placement" },
+        { placementState: "deleted_machine", request: "flat without placement" },
+        { placementState: "deleted_pool", request: "flat without placement" },
+    ] as const)("lets a source custodian withdraw through a $placementState broker placement ($request)", async ({ placementState, request }) => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const team = await db.team.create({ data: { name: "Broken broker withdrawal" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "member" } });
@@ -583,14 +593,15 @@ describe("Team credential resource lifecycle", () => {
             id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Withdrawn broker Pool"),
             members: { create: { machineId: broker.id, priorityTier: 0, enabled: true } },
         } }) : null;
+        const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: "provider_connection", connectionId: "connection",
+            connectionSecurityFingerprint: "connection-security:v1:test:broken-broker", credentialSlotId: "apiKey" });
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: custodian.id, displayName: "Brokered source",
             disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed",
             allMembersDeliveryMode: "both",
             brokerMachineId: pool ? null : broker.id,
             brokerPoolId: pool?.id ?? null,
-            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "connection",
-                connectionSecurityFingerprint: "connection-security:v1:test:broken-broker", credentialSlotId: "apiKey" }),
+            sourceBindingJson: JSON.stringify(source),
         } });
         if (pool) await expect(deleteMachinePool({
             accountId: custodian.id,
@@ -601,12 +612,20 @@ describe("Team credential resource lifecycle", () => {
         else await db.machine.update({ where: { id: broker.id }, data: { revokedAt: new Date() } });
         const { revision } = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
 
-        // Disabling and narrowing take authority away from exactly the Machine
-        // that is gone, so its unusability must not block the withdrawal.
+        const brokerPlacement = { kind: "machine", machineId: broker.id } as const;
+        const withdrawal: Omit<UpdateTeamCredentialResourceInput, "resourceId" | "expectedRevision"> = request === "replacement with saved placement" ? {
+            replacement: { enabled: false, custodian: {
+                source, deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] }, brokerPlacement,
+            } },
+        } : {
+            enabled: false,
+            ...(request === "flat with saved placement" ? { brokerPlacement } : {}),
+        };
+        // Withdrawal still applies when the request echoes the unavailable Machine.
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
-            patch: { resourceId: resource.id, expectedRevision: revision, enabled: false },
+            patch: { resourceId: resource.id, expectedRevision: revision, ...withdrawal },
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: revision + 1 });
         // A manager cannot combine narrowing with re-enabling a broken broker.
         await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: custodian.id }, data: { role: "owner" } });

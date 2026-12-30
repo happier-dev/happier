@@ -1,11 +1,12 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as tar from 'tar';
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH } from '../authoring/daemonOutputManifest';
+import { inspectPluginDevelopmentSource } from '../authoring/sourceObserver';
 import { createTestNpmTarball, sriSha512 } from '../distribution/testkit/npmTarball';
 import { createTestPluginSdkTarball } from '../distribution/testkit/pluginSdkTarball';
 import { createPluginManifestV2Fixture } from '../testkit/manifestV2Fixture';
@@ -245,6 +246,28 @@ async function writeBundledFirstPartyDescriptorPackFixture(repoRoot: string): Pr
 }
 
 describe('packLocalPlugin', () => {
+  it('develops and packs the published descriptor-only example', async () => {
+    const example = fileURLToPath(new URL('../../../../../packages/plugin-sdk/examples/descriptor-only/', import.meta.url));
+    const parent = await mkdtemp(join(tmpdir(), 'happier-descriptor-example-pack-'));
+    try {
+      const root = join(parent, 'example');
+      await cp(example, root, { recursive: true });
+      const development = await inspectPluginDevelopmentSource({ projectRoot: root });
+      expect(development, JSON.stringify(development)).toMatchObject({
+        ok: true, authoringKind: 'manifest', request: { kind: 'development', pluginId: 'examples.descriptor-only' },
+      });
+      const archivePath = join(parent, 'example.tgz');
+      const result = await packLocalPlugin({ locator: root, outPath: archivePath });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, pluginId: 'examples.descriptor-only' });
+      expect(await readPackedManifest(archivePath)).toMatchObject({
+        id: 'examples.descriptor-only',
+        contributes: { ui: { settingsPages: [expect.objectContaining({ renderer: 'settings-form' })] } },
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('packs the generated runtime closure and authored hosted-web source without either ownership marker', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'happier-relocated-pack-'));
     const root = join(parent, 'plugin');

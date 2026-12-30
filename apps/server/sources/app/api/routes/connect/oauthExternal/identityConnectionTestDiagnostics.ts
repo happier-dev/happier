@@ -58,7 +58,7 @@ async function previewMappedGroups(
     if (context.kind !== "team" || !connection) return [];
 
     const bindings = await db.teamExternalGroupBinding.findMany({
-        where: { teamId: context.teamId, teamIdentityConnectionId: connection.id },
+        where: { teamId: context.teamId, teamIdentityConnectionId: connection.id, group: { archivedAt: null } },
         orderBy: { id: "asc" },
         select: { externalGroupId: true, group: { select: { id: true, name: true } } },
     });

@@ -1,15 +1,21 @@
-import type { RequestedSecretAnswerV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { RequestPluginCollectionQueryV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { RequestedSecretAnswerV1, RestrictedReviewBirthV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { StoredCredentials } from '@/persistence';
+import { logger } from '@/ui/logger';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
@@ -21,8 +27,21 @@ import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accou
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
+import { readPressedWorkflowMaterial, retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import type { RequesterEnvironmentAccessObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+
+/** Report teardown alongside the admitted result and let its other owners finish. */
+export async function settleRequesterActionCleanup(
+  phase: string,
+  cleanup: () => void | Promise<void> | undefined,
+): Promise<void> {
+  try {
+    await cleanup();
+  } catch (error) {
+    logger.warnLocalFile('[Requester Action] Cleanup failed', { phase, errorClass: error instanceof Error ? error.name : 'unknown' });
+  }
+}
 
 export type RetainedRequesterAccountCustody = Readonly<{
   isCurrent(): Promise<boolean>;
@@ -46,6 +65,8 @@ export type RequesterAccountActionContext = Readonly<{
   credentials: StoredCredentials;
   /** The key of the one Discussion this Review request writes to, when the person's Account is encrypted. */
   reviewRunKey?: ReviewRunKeyV1;
+  reviewRoles?: RequesterRolesV1;
+  machineSetupPreset?: import('@happier-dev/protocol/machines/managed/actionsV1').MachineSetupRequesterPresetV1;
   /** The value a guest's App sent beside this one decision; only that decision's own call reads it. */
   secretAnswer?: RequestedSecretAnswerV1;
   /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
@@ -80,28 +101,148 @@ export type RequesterAccountActionContext = Readonly<{
   dispose(): Promise<void>;
 }>;
 
-/** Private, admitted Review custody: no Account content key or sign-in. */
-export type RequesterReviewKey = Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
-const requesterReviewKeys = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey>();
+/** Private custody for the admitted Review and its scoped runner inputs. */
+export type RequesterReviewKey = Readonly<{
+  dataKey: Uint8Array;
+  dataEncryptionKey: string;
+  recipientFingerprint: string;
+  documentEdition?: RestrictedReviewBirthV1['documentEdition'];
+  /** Present only on the admitted, initial Review start. */
+  runSignIns?: WorkflowRunSignInsV1;
+  reviewRoles?: RequesterRolesV1;
+}>;
+export function projectRequesterReviewKey(birth: RestrictedReviewBirthV1): RequesterReviewKey {
+  return { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey,
+    recipientFingerprint: birth.recipientFingerprint, documentEdition: birth.documentEdition };
+}
+type ScopedRunStartValues = Readonly<{ runSignIns: WorkflowRunSignInsV1 }>;
+const requesterRunStartValues = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey | ScopedRunStartValues>();
 export function retainRequesterReviewKey(authorization: ExternalActionExecutionAuthorizationV1, key: RequesterReviewKey): void {
-  requesterReviewKeys.set(authorization, key);
+  requesterRunStartValues.set(authorization, key);
 }
 export function readRequesterReviewKey(authorization?: ExternalActionExecutionAuthorizationV1): RequesterReviewKey | undefined {
-  return authorization ? requesterReviewKeys.get(authorization) : undefined;
+  const values = authorization && requesterRunStartValues.get(authorization);
+  return values && 'dataKey' in values ? values : undefined;
 }
 
-const codecWorkspaceSyncRows = new WeakMap<ExternalActionExecutionAuthorizationV1, WorkspaceSyncRequestRowsV1>();
+export function retainScopedRunSignIns(authorization: ExternalActionExecutionAuthorizationV1, runSignIns: WorkflowRunSignInsV1): void {
+  requesterRunStartValues.set(authorization, { runSignIns });
+}
+
+export function readScopedRunSignIns(authorization?: ExternalActionExecutionAuthorizationV1): WorkflowRunSignInsV1 | undefined {
+  return authorization && requesterRunStartValues.get(authorization)?.runSignIns;
+}
+
+export function readRequesterReviewRoles(authorization?: ExternalActionExecutionAuthorizationV1): RequesterRolesV1 | undefined {
+  return readRequesterReviewKey(authorization)?.reviewRoles ?? readRequesterAccountActionContext(authorization)?.reviewRoles;
+}
+
+type RestrictedCopySourceRecipient = NonNullable<ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').openRestrictedProjectCopySourceV1>>['receivingInstallation'];
+type RestrictedCopySourceSeal = NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountContext']>;
+type RestrictedCopyProjectRows = NonNullable<ExternalActionRequesterAccountProjectionV1['projectRequestRows']>;
+const codecWorkspaceSyncRows = new WeakMap<ExternalActionExecutionAuthorizationV1, {
+  rows: WorkspaceSyncRequestRowsV1;
+  sourceSeal?: RestrictedCopySourceSeal;
+  projectRows?: RestrictedCopyProjectRows;
+  receivingInstallation?: RestrictedCopySourceRecipient;
+}>();
 /** Pause, resume, flush and Stop send no sign-in, so their rows stay beside the admitted authorization. */
-export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionExecutionAuthorizationV1, rows: WorkspaceSyncRequestRowsV1): void {
-  codecWorkspaceSyncRows.set(authorization, rows);
+export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionExecutionAuthorizationV1,
+  rows: WorkspaceSyncRequestRowsV1, restrictedCopy?: { sourceSeal: RestrictedCopySourceSeal }): void {
+  const sourceWorkspaceRefId = authorization.binding.workspaceSyncAdmission?.sourceWorkspaceRefId;
+  const workspaceRefs = restrictedCopy ? rows.workspaceRefs.map(({ lastOpenedAtMs: _recency, ...ref }) => ref) : [];
+  codecWorkspaceSyncRows.set(authorization, restrictedCopy ? { rows, ...restrictedCopy,
+    projectRows: { sent: { workspaceRefs: workspaceRefs.filter(row => row.id === sourceWorkspaceRefId) }, current: workspaceRefs },
+  } : { rows });
+}
+export function readRestrictedProjectCopySourceSeal(authorization?: ExternalActionExecutionAuthorizationV1): RestrictedCopySourceSeal | undefined {
+  return authorization && codecWorkspaceSyncRows.get(authorization)?.sourceSeal;
+}
+export function readRestrictedProjectCopyRequestRows(authorization?: ExternalActionExecutionAuthorizationV1):
+  RestrictedCopyProjectRows | undefined {
+  return authorization && codecWorkspaceSyncRows.get(authorization)?.projectRows;
+}
+export function retainRestrictedProjectCopySourceRecipient(authorization: ExternalActionExecutionAuthorizationV1,
+  receivingInstallation: RestrictedCopySourceRecipient): void {
+  const carrier = codecWorkspaceSyncRows.get(authorization);
+  if (carrier) carrier.receivingInstallation = receivingInstallation;
+}
+export function readRestrictedProjectCopySourceRecipient(authorization?: ExternalActionExecutionAuthorizationV1): RestrictedCopySourceRecipient | undefined {
+  return authorization && codecWorkspaceSyncRows.get(authorization)?.receivingInstallation;
 }
 export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExecutionAuthorizationV1): WorkspaceSyncRequestRowsV1 | undefined {
-  return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization));
+  return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization)?.rows);
 }
 
 type ApprovedAskRequester = ExternalActionExecutionAuthorizationV1 | AdmittedRequesterSessionBootstrap;
 
-const approvedAskPluginData = new WeakMap<ApprovedAskRequester, readonly RequestPluginDataV1[]>();
+type RequestPluginCollectionQuery = (operation: RequestPluginCollectionQueryV1) => Promise<unknown>;
+
+export function retainRequestPluginCollectionQuery(
+  authorization: ExternalActionExecutionAuthorizationV1,
+  query: RequestPluginCollectionQuery,
+): () => void {
+  const request: ApprovedAskPluginData = { data: readRequestPluginData(authorization), query: async operation => {
+    try {
+      return await query(operation);
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
+      throw new PluginError({ code: 'requester_account_material_unavailable', message: 'Requester Account data is unavailable' });
+    }
+  } };
+  approvedAskPluginData.set(authorization, request);
+  // A Session may borrow this port for an approved call. The same port ends for every borrower.
+  return () => { delete request.query; };
+}
+
+type ApprovedAskPluginData = {
+  readonly data: readonly RequestPluginDataV1[];
+  query?: RequestPluginCollectionQuery;
+};
+const approvedAskPluginData = new WeakMap<ApprovedAskRequester, ApprovedAskPluginData>();
+
+/** Keep the same App-owned continuation when its verified root gains an HTTP projection. */
+export function rebindRequestPluginCollectionQuery(
+  previous: ExternalActionExecutionAuthorizationV1,
+  authorization: ExternalActionExecutionAuthorizationV1,
+): void {
+  const request = approvedAskPluginData.get(previous);
+  if (request?.query) approvedAskPluginData.set(authorization, request);
+}
+
+export type ApprovedAskCollectionData = Readonly<{
+  collections: readonly RequestPluginDataV1[];
+  query?: RequestPluginCollectionQuery;
+}>;
+
+type AskCollectionOrigin = Readonly<{ accountId?: string; serverIdentityId?: string }> | undefined;
+
+function readRequestPluginCollectionApproval(
+  decider: ExternalActionExecutionAuthorizationV1,
+  origin: AskCollectionOrigin,
+): ApprovedAskPluginData | undefined {
+  const { accountId, serverIdentityId, accountEncryptionMode } = decider.binding;
+  if (accountEncryptionMode !== 'e2ee' || origin?.accountId !== accountId || origin.serverIdentityId !== serverIdentityId) return undefined;
+  const request = approvedAskPluginData.get(decider);
+  return request?.query && request.data.some(data => data.queries?.length) ? request : undefined;
+}
+
+export function hasRequestPluginCollectionApproval(decider: ExternalActionExecutionAuthorizationV1, origin: AskCollectionOrigin): boolean {
+  return readRequestPluginCollectionApproval(decider, origin) !== undefined;
+}
+
+/** The guest's App can open Collections for this one admitted Action. */
+export function readApprovedAskCollectionData(
+  origin: AskCollectionOrigin,
+  decider: ExternalActionExecutionAuthorizationV1,
+): ApprovedAskCollectionData | undefined {
+  const request = readRequestPluginCollectionApproval(decider, origin);
+  if (!request) return undefined;
+  return {
+    collections: request.data.filter(data => data.queries?.length).map(({ pluginId, queries }) => ({ pluginId, kv: [], queries })),
+    get query() { return request.query; },
+  };
+}
 /** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
 export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided: ExternalActionExecutionAuthorizationV1): void {
   const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;
@@ -109,7 +250,11 @@ export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided
   if (accountId === decided.binding.accountId && homeId === decided.binding.serverIdentityId) {
     const sent = readRequestPluginData(decided);
     // A yes that brings nothing leaves what the asking request brought itself.
-    if (sent.length) approvedAskPluginData.set(asked, sent);
+    const decision = approvedAskPluginData.get(decided);
+    if (sent.length || decision?.query) approvedAskPluginData.set(asked, {
+      data: sent.length ? sent : readRequestPluginData('binding' in asked ? asked : undefined, 'binding' in asked ? undefined : asked),
+      get query() { return decision?.query; },
+    });
   }
 }
 
@@ -118,9 +263,17 @@ export function readRequestPluginData(
   authorization?: ExternalActionExecutionAuthorizationV1,
   bootstrap?: AdmittedRequesterSessionBootstrap,
 ): readonly RequestPluginDataV1[] {
-  return (authorization && approvedAskPluginData.get(authorization))
-    ?? (bootstrap && approvedAskPluginData.get(bootstrap))
+  return (authorization && approvedAskPluginData.get(authorization)?.data)
+    ?? (bootstrap && approvedAskPluginData.get(bootstrap)?.data)
     ?? readRequesterAccountActionContext(authorization)?.invocation?.requesterPolicy?.pluginData ?? [];
+}
+
+export function readRequestPluginCollectionQuery(
+  authorization?: ExternalActionExecutionAuthorizationV1,
+  bootstrap?: AdmittedRequesterSessionBootstrap,
+): RequestPluginCollectionQuery | undefined {
+  return (authorization && approvedAskPluginData.get(authorization)?.query)
+    ?? (bootstrap && approvedAskPluginData.get(bootstrap)?.query);
 }
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');
@@ -138,7 +291,7 @@ export function createRequesterAccountContextRetiredError(effectAttempted?: fals
 
 /** Session issuers already own Account custody without an ingress settings lifetime. */
 export type RequesterAccountActionTransportContext = Pick<RequesterAccountActionContext,
-  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption' | 'reviewRunKey' | 'runSignIns'> & Readonly<{
+  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption' | 'reviewRunKey' | 'runSignIns' | 'machineSetupPreset'> & Readonly<{
     /** Present only when the issuing Session holds its Account's private Settings. */
     readAccountSettings?(signal?: AbortSignal): Promise<Readonly<Record<string, unknown>> | null>;
   }>;
@@ -200,6 +353,10 @@ export function resolvePluginInvocationSecretCustody(context?: Pick<RpcActionExe
 ): Readonly<{ requesterAccount?: SavedSecretOperationContextV1; requesterSavedSecretCustodyWithheld?: true }> {
   const signedAccount = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
   if (signedAccount) return { requesterAccount: signedAccount };
+  const binding = authorization?.binding;
+  if (binding && (isScopedDetachedRunBindingV1(binding) || isScopedReviewStartBindingV1(binding))) {
+    return { requesterSavedSecretCustodyWithheld: true };
+  }
   const requester = resolveReceivedSessionRequester({
     requesterSessionBootstrap: context?.requesterSessionBootstrap,
     machineAdmission: context?.machineAdmission,
@@ -243,9 +400,13 @@ export function resolveRequesterSavedSecretActionCustody(input: Readonly<{
   credentials: StoredCredentials;
   operationContext?: SavedSecretOperationContextV1;
   ownAccountSessionBind?: true;
+  settingsRequirement?: 'requester_account_settings';
 }>): Readonly<{ credentials: StoredCredentials; operation: SavedSecretOperationContextV1 | undefined }> {
   const requester = readRequesterAccountActionContext(input.authorization);
-  if (requester && !requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('saved_secret');
+  if (requester && !requester.accountSettingsContext) {
+    throw createRequesterSettingsUnavailableError(input.settingsRequirement ?? 'saved_secret',
+      input.settingsRequirement ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);
+  }
   const binding = input.authorization?.binding;
   const ownCustody = input.ownAccountSessionBind === true;
   const operation = requester?.savedSecretOperationContext
@@ -289,13 +450,16 @@ export function rebindRequesterAccountActionContext(
     requesterAccountProjection: { value: projection, enumerable: false },
   });
   const verifiedRequester = readRetainedVerifiedExternalActionRequester(previous);
-  // Enriching private Account ports keeps the admitted root's proof. A copied
-  // descriptor, a different token or a changed signed binding cannot confer it.
-  const bound = verifiedRequester && authorization.token === previous.token
-    && sameStrictJsonValue(authorization.binding, previous.binding)
-    ? retainVerifiedExternalActionRequester({ authorization: carrier, isCurrent: verifiedRequester.isCurrent,
-      ...(verifiedRequester.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}) })
+  const approvedData = approvedAskPluginData.get(previous);
+  const pressedMaterial = readPressedWorkflowMaterial(previous);
+  // Only enrich the same signed root with its admitted private data.
+  const sameRoot = (verifiedRequester || approvedData || pressedMaterial) && authorization.token === previous.token
+    && sameStrictJsonValue(authorization.binding, previous.binding);
+  const bound = verifiedRequester && sameRoot
+    ? retainVerifiedExternalActionRequester({ ...verifiedRequester, authorization: carrier })
     : carrier;
+  if (approvedData && sameRoot) approvedAskPluginData.set(bound, approvedData);
+  if (pressedMaterial && sameRoot) retainPressedWorkflowMaterial(bound, pressedMaterial);
   Object.defineProperty(projection, requesterActionContext, {
     value: Object.freeze({ ...context, authorization: bound }), enumerable: false,
   });

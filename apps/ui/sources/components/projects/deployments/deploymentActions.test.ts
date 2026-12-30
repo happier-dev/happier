@@ -4,13 +4,15 @@ import { Platform } from 'react-native';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1,
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentCancelTransitionInputV1Schema,
     DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -36,6 +38,7 @@ import type { DeploymentPreviewTemplateV1 } from '@happier-dev/protocol/deployme
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { runDeploymentAction } from './deploymentActionOutcome';
@@ -115,6 +118,33 @@ describe('deployment UI Action callbacks', () => {
         expect(removed).toBe(1);
         expect(nativeReview.shown).toHaveLength(1);
     });
+
+    it.each([['stops a deploy whose receipt moved on since it was shown', 2], ['keeps the refusal of a receipt that did not move', 1]] as const)(
+        '%s', async (_name, recorded) => {
+            const serverId = await homes.addHome({ name: 'Cancel', serverUrl: 'https://cancel.test',
+                serverIdentityId: `srv_${'c'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+            const environment = createDeploymentEnvironmentHeaderV1({ serverId, controllerMachineId: null, buildMachineId: undefined });
+            const deployment = createDeploymentReceiptHeaderV1({ id: 'started', environmentId: environment.id, state: 'running',
+                revision: recorded, settledAtMs: undefined });
+            homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
+                body: { ok: true, environment, targetLinks: [] } });
+            homes.answer(serverId, `GET /v1/deployments/receipts/${deployment.id}`, { body: { ok: true, deployment, cancellable: true } });
+            const revisions: number[] = [];
+            homes.answer(serverId, `POST /v1/deployments/environments/${environment.id}/deployments/${deployment.id}/transitions`, { select: raw => {
+                const { expectedReceiptRevision } = DeploymentCancelTransitionInputV1Schema.parse(raw);
+                revisions.push(expectedReceiptRevision);
+                return expectedReceiptRevision === 1 ? { status: 409, body: { ok: false, error: 'deployment_conflict' } }
+                    : { body: { ok: true, environmentId: environment.id, revision: environment.revision,
+                        deploymentId: deployment.id, deploymentRevision: 3, state: 'outcome_unknown' } };
+            } });
+            const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
+                isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+            const outcome = await runDeploymentAction(() => createDeploymentActions(lifetime).cancel({
+                environmentId: environment.id, deploymentId: deployment.id, expectedReceiptRevision: 1 }));
+            expect(outcome).toMatchObject(recorded === 2 ? { kind: 'receipt', deploymentId: deployment.id }
+                : { kind: 'refused', code: 'deployment_conflict' });
+            expect(revisions).toEqual(recorded === 2 ? [1, 2] : [1]);
+        });
 
     it('sends the selected DNS placement through the reviewed Domain Action without authoring record values', async () => {
         const serverId = await homes.addHome({ name: 'Domain DNS', serverUrl: 'https://domain-dns.test',
@@ -224,7 +254,10 @@ describe('deployment UI Action callbacks', () => {
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
-        const environment = createDeploymentEnvironmentHeaderV1({ serverId });
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+            serverId: homeId, contentArtifactId: 'backup-environment-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+        }) });
+        const { environment } = detail;
         homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
             body: { ok: true, environment, targetLinks: [] },
         });
@@ -236,6 +269,12 @@ describe('deployment UI Action callbacks', () => {
             destinationRef: { pluginId: 'example.backups', localId: 's3' }, config: { bucket: 'backups' }, credentialBindings: [],
             retention: { kind: 'keepEverything' }, sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }],
             ownership: { environmentId: environment.id, prefix: '' } });
+        homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+            id: 'backup-environment-content', isDecrypted: true, title: detail.content.name,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+            body: JSON.stringify({ ...detail.content, backup: configuration }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.accountId));
         const effects: string[] = [];
         const agentRequests: string[] = [];
         // The controller's own policy and consent binding stay real; only its deployment owner answers here.
@@ -407,7 +446,7 @@ describe('deployment UI Action callbacks', () => {
         const recipe = row.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
         const { actionApprovals: _stored, ...asking } = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
-        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: asking } } });
+        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: PluginJsonValueV2Schema.parse(projectNativeJsonValueForTransport(asking)) } } });
         await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('0 6 * * *') });
         expect(stored()).toMatchObject({ schedule: { scheduleExpr: '0 6 * * *' }, enabled: true, automatic: false });
         expect(automations.rows.size).toBe(1);
@@ -1167,8 +1206,10 @@ describe('deployment UI Action callbacks', () => {
     });
 
     const rolloutReviewCases = (['deploy', 'image', 'rebuild', 'rollback'] as const).flatMap(action =>
-        (['own-server', 'platform'] as const).flatMap(target => (['confirms', 'changes'] as const).map(choice =>
-            ({ action, target, choice, mode: 'plain' as const }))));
+        (['own-server', 'platform'] as const).flatMap(target =>
+            // Going back asks only when it replaces data, which a platform rollback never does.
+            (['confirms', 'changes'] as const).map(choice =>
+                ({ action, target, choice, mode: 'plain' as const }))));
     it.each([
         ...rolloutReviewCases,
         { action: 'deploy', target: 'own-server', mode: 'e2ee', choice: 'confirms' },
@@ -1252,7 +1293,7 @@ describe('deployment UI Action callbacks', () => {
                     ? { ...controllerReview, revision: { kind: 'repository', sha: 'c'.repeat(40) } } : controllerReview;
                 return { input: retained ? input : preparations === 1 ? prepared : { ...prepared,
                     requestKey: `controller-prepared-request-${preparations}`, contentArtifactId: `artifact-candidate-${preparations}` },
-                    preview: currentReview, ...(platform ? {
+                    preview: projectNativeJsonValueForTransport(currentReview), ...(platform ? {
                         hostReviewedChildren: { children: [{ action: providerAction, role: providerRole }] },
                     } : {}) };
             },

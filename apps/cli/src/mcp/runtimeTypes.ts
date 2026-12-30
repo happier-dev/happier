@@ -1,5 +1,6 @@
 import type { McpDiscoveredEndpoint as PluginMcpDiscoveredEndpoint } from '@happier-dev/plugin-sdk/mcp';
 import type { DaemonMcpServersDetectWarningV1, DetectedMcpServerV1 } from '@happier-dev/protocol';
+import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 export type HostedMcpRuntimeEndpoint =
     | Readonly<{ kind: 'registryOnly' }>
@@ -33,7 +34,7 @@ export type ResolvedSessionMcpScope = Readonly<{
 
 export type ResolvedSessionMcpTransport =
     | Readonly<{ kind: 'hosted' }>
-    | Readonly<{ kind: 'stdio' }>
+    | Readonly<{ kind: 'stdio'; config?: McpServerCatalogEntryV1['stdio']; env?: Readonly<Record<string, string>> }>
     | Readonly<{ kind: 'http' | 'sse'; url: string; headers?: Readonly<Record<string, string>> }>;
 
 export type ResolvedSessionMcpServer = Readonly<{

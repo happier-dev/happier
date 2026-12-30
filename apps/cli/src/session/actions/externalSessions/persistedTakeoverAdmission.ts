@@ -8,6 +8,7 @@ import type {
   PersistedTakeoverAdmissionContext,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
 import type { ExternalSessionAgentStatusReader } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
+import { waitForPendingAcceptedSessionWorkspace } from '@/daemon/sessions/registerAcceptedSessionWorkspace';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
   resolveExternalTakeoverSpawnOptions,
@@ -32,6 +33,7 @@ import type {
 import {
   ExternalSessionPersistedTakeoverPreflightError,
   externalSessionTakeoverRefusalError,
+  ExternalSessionTakeoverHomeRefusal,
   ExternalSessionTakeoverLaunchRefusal,
   TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
 } from './persistedTakeoverPreflightError';
@@ -429,11 +431,10 @@ function isCurrentHostedTarget(
   linked: LoadedLinkedExternalSession,
 ): boolean {
   const raw = linked.rawSession as Readonly<Record<string, unknown>>;
+  // Publishing Retry progress can advance the committed Session's metadata.
   return linked.machineId === record.request.source.machineId
     && linked.remoteSessionId === record.request.source.remoteSessionId
     && linked.linkGeneration === record.request.source.linkGeneration
-    && raw.metadataVersion
-      === record.canonicalOwnerEvidence.linkedSessionRevision + 1
     && isHostedIdleTarget(raw);
 }
 
@@ -571,7 +572,8 @@ function assertExternalLinkedAdmissionRecord(
     || raw.request.sessionId !== input.sessionId
     || raw.operationId !== input.operationId
     || raw.status !== 'running'
-    || raw.phase !== 'admitting'
+    || (raw.phase !== 'admitting'
+      && !(raw.phase === 'spawning' && raw.priorStableStorage.state === 'snapshot_complete'))
     || raw.fence.kind !== 'none'
     || raw.checkpoint.requiredItemFailures.total !== 0
     || raw.canonicalOwnerEvidence.disagreement !== undefined
@@ -986,7 +988,9 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         input.operationId,
         input.context?.accountScope,
       );
-      if (isExternalLinkedLocallyConverged(record, input)) return;
+      // A replacement for a published snapshot still needs Home admission for its own attempt.
+      if (isExternalLinkedLocallyConverged(record, input)
+        && record.priorStableStorage.state === 'machine_only') return;
       assertExternalLinkedAdmissionRecord(record, input);
       if (!dependencies.isFollowSuspended({
         sessionId: input.sessionId,
@@ -994,19 +998,36 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
       })) {
         throw new Error('external_linked_takeover_admission_follow_not_suspended');
       }
-      const context = await refreshAdmissionContext(record, input.context);
+      const context = input.context;
       const provisionalTargetTrackingKey = dependencies.admissionWaiter.getRegistration?.(correlation)
         ?.provisionalTargetMarker?.read(input.sessionId);
       const current = await loadExternalLinkedCurrent(
         record,
         context?.linked ? { linked: context.linked } : undefined,
-        input.context?.credentials,
+        context?.credentials,
         provisionalTargetTrackingKey,
         dependencies.readAgentStatus,
       );
+      assertExternalLinkedCurrentAuthority(record, current, publisherPrecondition);
+
+      const finalCurrent = await loadExternalLinkedCurrent(
+        record,
+        { linked: current.linked },
+        context?.credentials,
+        provisionalTargetTrackingKey,
+        dependencies.readAgentStatus,
+      );
+      // The startup report can still be publishing the accepted workspace to
+      // this Session. Read the Home revision after that writer has settled.
+      const pendingWorkspace = waitForPendingAcceptedSessionWorkspace(input.sessionId, input.signal);
+      if (pendingWorkspace) await pendingWorkspace;
+      const currentContext = await refreshAdmissionContext(
+        record,
+        context && { ...context, linked: finalCurrent.linked },
+      );
       const authority = assertExternalLinkedCurrentAuthority(
         record,
-        current,
+        { ...finalCurrent, linked: currentContext?.linked ?? finalCurrent.linked },
         publisherPrecondition,
       );
       const prepared = await mutateExternalSessionOperationRecordAtRevision(
@@ -1040,14 +1061,6 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         throw new Error(`external_linked_takeover_admission_prepare_${prepared.code}`);
       }
       const authorityRecord = prepared.record as ExternalLinkedTakeoverAdmissionRecord;
-      const finalCurrent = await loadExternalLinkedCurrent(
-        authorityRecord, { linked: current.linked }, input.context?.credentials, provisionalTargetTrackingKey, dependencies.readAgentStatus,
-      );
-      const finalAuthority = assertExternalLinkedCurrentAuthority(
-        authorityRecord,
-        finalCurrent,
-        publisherPrecondition,
-      );
       const command: Extract<
         ExternalSessionOperationSocketCommandV1,
         { kind: 'admit_persisted_takeover'; mode: 'external_linked' }
@@ -1063,8 +1076,8 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         expectedRevision: authorityRecord.revision,
         attemptId: input.attemptId,
         publisherPrecondition,
-        expectedSessionMetadataVersion: finalAuthority.metadataVersion,
-        expectedSessionSeq: finalAuthority.seq,
+        expectedSessionMetadataVersion: authority.metadataVersion,
+        expectedSessionSeq: authority.seq,
         expectedPriorStableStorage: authorityRecord.priorStableStorage,
       };
       let response: ExternalSessionOperationSocketResponseV1;
@@ -1080,6 +1093,9 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           );
         }
       }
+      if (response.kind === 'error') {
+        throw new ExternalSessionTakeoverHomeRefusal(response.errorCode, `external_linked_takeover_admission_${response.errorCode}`);
+      }
       if (
         response.kind !== 'takeover_admitted'
         || response.mode !== 'external_linked'
@@ -1090,11 +1106,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         || response.claim.operationClaimId
           !== authorityRecord.bindings.operationClaimId
       ) {
-        throw new Error(
-          response.kind === 'error'
-            ? `external_linked_takeover_admission_${response.errorCode}`
-            : 'external_linked_takeover_admission_response_mismatch',
-        );
+        throw new Error('external_linked_takeover_admission_response_mismatch');
       }
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const latest = await readExternalSessionOperationRecord(
@@ -1208,15 +1220,16 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             attemptId: input.attemptId,
             publisherPrecondition: input.publisherPrecondition,
           });
+          if (response.kind === 'error') {
+            throw new ExternalSessionTakeoverHomeRefusal(response.errorCode, `external_linked_takeover_runtime_bound_${response.errorCode}`);
+          }
           if (response.kind !== 'takeover_bound'
             || response.revision !== initial.revision
             || response.attemptId !== input.attemptId
             || response.claim.sessionId !== claim.sessionId
             || response.claim.operationId !== claim.operationId
             || response.claim.operationClaimId !== claim.operationClaimId) {
-            throw new Error(response.kind === 'error'
-              ? `external_linked_takeover_runtime_bound_${response.errorCode}`
-              : 'external_linked_takeover_runtime_bound_response_mismatch');
+            throw new Error('external_linked_takeover_runtime_bound_response_mismatch');
           }
         }
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1599,6 +1612,9 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             return await owner.admit(input);
           }
         }
+        if (response.kind === 'error') {
+          throw new ExternalSessionTakeoverHomeRefusal(response.errorCode, `persisted_takeover_admission_${response.errorCode}`);
+        }
         if (
           response.kind !== 'takeover_admitted'
           || response.mode !== 'persisted'
@@ -1609,11 +1625,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           || response.claim.operationClaimId
             !== authorityRecord.bindings.operationClaimId
         ) {
-          throw new Error(
-            response.kind === 'error'
-              ? `persisted_takeover_admission_${response.errorCode}`
-              : 'persisted_takeover_admission_response_mismatch',
-          );
+          throw new Error('persisted_takeover_admission_response_mismatch');
         }
 
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1654,7 +1666,14 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           }
         }
 
-        await dependencies.reconcilePassiveFollowSession?.(input.sessionId);
+        try {
+          await dependencies.reconcilePassiveFollowSession?.(input.sessionId);
+        } catch (error) {
+          logExternalSessionsInternalError(
+            'external_session.persisted_takeover_passive_retirement',
+            error,
+          );
+        }
 
         if (!dependencies.admissionWaiter.isPending(correlation)) {
           await markHostedOffline(input);

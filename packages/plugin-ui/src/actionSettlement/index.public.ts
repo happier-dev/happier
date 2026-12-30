@@ -1,3 +1,4 @@
+export { isPluginUiAccessDeniedCode } from './accessDenied.js';
 export {
   isPluginActionConfirmationDeclined,
   projectPluginActionControlExecutionV1,

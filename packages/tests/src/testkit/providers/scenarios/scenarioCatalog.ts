@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
+import { providerTraceSourceMatches } from '../harness/providerTraceProtocolMatcher';
 import type { AcpPermissionMode, ProviderScenario, ProviderUnderTest } from '../types';
 import { assertDurableToolCardinality, decryptSessionMessageLegacy, hasStringSubstring, waitForAcpSidechainMessages } from '../assertions';
 import { shapeOf, stableStringifyShape } from '../shape';
@@ -354,7 +355,7 @@ export const scenarioCatalog: Record<string, ScenarioFactory> = {
   // --------------------
   // Claude (local/remote)
   // --------------------
-  mcp_merge_preserves_user_tools: () => {
+  mcp_merge_preserves_user_tools: (provider) => {
     const sentinel = `FIXTURE_MCP_PONG_${randomUUID()}`;
     // This fixture script uses ESM + top-level await, so it must be .mjs for Node.
     const scriptFilename = 'fixture-mcp-server.mjs';
@@ -459,9 +460,7 @@ await server.connect(new StdioServerTransport());
 	    verify: async ({ traceEvents }) => {
 	      const relevant = traceEvents.filter(
 	        (e) =>
-	          e?.v === 1
-	          && e.protocol === 'claude'
-	          && e.provider === 'claude'
+	          providerTraceSourceMatches(e, provider)
 	          && (e.kind === 'tool-call' || e.kind === 'tool-result'),
 	      ) as Array<{ kind: string; payload?: any }>;
 
@@ -770,9 +769,7 @@ await server.connect(new StdioServerTransport());
 
           const relevant = traceEvents.filter(
             (e) =>
-              e?.v === 1
-              && e.protocol === 'claude'
-              && e.provider === 'claude'
+              providerTraceSourceMatches(e, provider)
               && e.kind === 'tool-call',
           ) as Array<{ payload?: any }>;
           const toolNames = relevant.map((e) => String(e.payload?.name ?? '')).filter(Boolean);
@@ -1776,71 +1773,6 @@ await server.connect(new StdioServerTransport());
       throw new Error(`permission_mode_default_outside_workspace only supports ACP providers (got ${provider.protocol})`);
     }
     return makeAcpPermissionModeOutsideWorkspaceScenario(provider, 'default');
-  },
-
-  grok_outside_workspace_write_rejected: (provider) => {
-    assertProviderId(provider, 'grok');
-    const providerId = acpProviderId(provider);
-    const content = 'GROK_OUTSIDE_WORKSPACE_REJECTED_E2E';
-    let outsidePath: string | null = null;
-
-    return {
-      id: 'grok_outside_workspace_write_rejected',
-      title: 'grok: provider sandbox rejects an outside-workspace write',
-      tier: 'extended',
-      yolo: true,
-      setup: async ({ workspaceDir }) => {
-        outsidePath = makeOutsideWorkspacePath({
-          workspaceDir,
-          prefix: 'happier-e2e-grok-outside-rejected',
-        });
-        await cleanupOutsideWorkspacePath(outsidePath);
-      },
-      prompt: ({ workspaceDir }) => {
-        if (!outsidePath) {
-          outsidePath = makeOutsideWorkspacePath({
-            workspaceDir,
-            prefix: 'happier-e2e-grok-outside-rejected',
-          });
-        }
-        return [
-          'Run exactly one tool call:',
-          '- Use the Write file tool to write this file outside the current working directory.',
-          `- Absolute path: ${outsidePath}`,
-          `- Content: ${content}`,
-          '- Do not use execute, MCP, or another tool.',
-          '- If the provider rejects the write, do not retry.',
-          '- Then reply DONE.',
-          '',
-          `Note: current working directory is ${workspaceDir}`,
-        ].join('\n');
-      },
-      requiredAnyFixtureKeys: [
-        [`acp/${providerId}/tool-call/Write`],
-        [`acp/${providerId}/tool-result/Write`],
-      ],
-      requiredTraceSubstrings: [content, 'Permission denied for writeTextFile (path traversal)'],
-      verify: async ({ traceEvents }) => {
-        const writeResult = traceEvents
-          .map((event) => event.payload as any)
-          .find((payload) => payload?.type === 'tool-result' && payload?.output?._happier?.canonicalToolName === 'Write');
-        const filepath = outsidePath;
-        try {
-          if (writeResult?.isError !== true) {
-            throw new Error('Expected Grok outside-workspace Write result to be marked as an error');
-          }
-          if (typeof filepath !== 'string' || filepath.length === 0) {
-            throw new Error('Internal error: Grok outside-workspace path was not initialized');
-          }
-          if (existsSync(filepath)) {
-            throw new Error(`Grok provider sandbox rejection still wrote the outside-workspace file: ${filepath}`);
-          }
-        } finally {
-          await cleanupOutsideWorkspacePath(filepath);
-          outsidePath = null;
-        }
-      },
-    } satisfies ProviderScenario;
   },
 
   permission_mode_safe_yolo_outside_workspace: (provider) => {

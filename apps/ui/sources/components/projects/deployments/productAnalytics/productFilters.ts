@@ -6,6 +6,10 @@ import type {
 } from '@happier-dev/plugin-ui/components';
 import { t } from '@/text';
 
+import type { DeploymentChangeView } from '../versions/deploymentVersionViews';
+import { testVersionChoices } from '../versions/testVersionChoices';
+import { changeTitle, versionLetter } from '../versions/versionWords';
+
 import {
   PRODUCT_FILTER_DIMENSIONS,
   readProductPropertySelection,
@@ -40,6 +44,39 @@ function optionsOf(
   return [...seen.values()];
 }
 
+export function productTestFilterOptions(
+  changes: readonly DeploymentChangeView[],
+  environmentId: string,
+  filters: readonly ProductFilter[],
+): Readonly<Record<'test' | 'version', CollectionConditionValueOption[]>> {
+  const tests = new Map<string, { change: DeploymentChangeView; choices: DeploymentChangeView['environments'][number]['choices'] }>();
+  for (const change of changes) {
+    const environment = change.environments.find(version => version.environmentId === environmentId);
+    if (!environment) continue;
+    const readings = environment.countedRounds ?? [];
+    for (const { comparison } of readings) {
+      tests.set(comparison.testId, { change, choices: testVersionChoices(environment.choices,
+        comparison.versions.map(row => row.version)) });
+    }
+    const test = environment.test;
+    if (test) {
+      const reading = test.reading;
+      const choices = reading ? testVersionChoices(environment.choices,
+        reading.comparison.versions.map(row => row.version)) : environment.choices;
+      tests.set(test.id, { change, choices });
+    }
+  }
+  const owningTest = filters.find(filter => filter.dimension === 'test' && filter.operator === 'is');
+  return {
+    test: [...tests].map(([value, { change }]) => ({ value, label: changeTitle(change) })),
+    version: owningTest ? (tests.get(String(owningTest.value))?.choices ?? []).map((choice, index) => ({
+      value: choice.id, label: choice.original ? t('visitorVersions.today') : versionLetter(index),
+    })) : [],
+  };
+}
+
+export type ProductTestFields = Readonly<Partial<Record<'test' | 'version', { label: string; options: CollectionConditionValueOption[] }>>>;
+
 /**
  * The page's filters as the shared condition model: a property per dimension, `is` / `is not`, and only values the
  * store returned as filter facts. A value that is filtered on but no longer in the window still reads as itself.
@@ -47,10 +84,12 @@ function optionsOf(
 export function buildProductConditionModel(
   data: Pick<ProductAnalyticsData, 'breakdowns' | 'releases' | 'surfaces'> | null,
   filters: readonly ProductFilter[],
+  shown: Partial<Record<ProductFilterDimension, ProductBreakdownList>> = {},
+  testFields: ProductTestFields = {},
 ): CollectionConditionModel {
   const b = data?.breakdowns;
   const values: Readonly<
-    Record<ProductFilterDimension, CollectionConditionValueOption[]>
+    Record<Exclude<ProductFilterDimension, 'test' | 'version'>, CollectionConditionValueOption[]>
   > = {
     page: b ? optionsOf(b.pages.top, b.pages.entry, b.pages.exit) : [],
     source: b ? optionsOf(b.sources.referrers) : [],
@@ -74,7 +113,10 @@ export function buildProductConditionModel(
   };
   const fields = PRODUCT_FILTER_DIMENSIONS.map(
     (dimension): CollectionConditionField => {
-      const options = values[dimension];
+      const list = shown[dimension];
+      const testField = dimension === 'test' || dimension === 'version' ? testFields[dimension] : undefined;
+      const options = dimension === 'test' || dimension === 'version' ? testField?.options ?? []
+        : list ? optionsOf(list) : values[dimension];
       const active = filters.find((filter) => filter.dimension === dimension);
       const kept =
         active && !options.some((option) => option.value === active.value)
@@ -82,7 +124,8 @@ export function buildProductConditionModel(
           : options;
       return {
         id: dimension,
-        label: t(`deploymentTelemetry.product.filter.dimensions.${dimension}`),
+        label: dimension === 'test' || dimension === 'version' ? testField?.label ?? dimension
+          : t(`deploymentTelemetry.product.filter.dimensions.${dimension}`),
         kind: 'domain',
         operators: ['is', 'is_not'],
         valueOptions: kept,
@@ -102,7 +145,10 @@ export function buildProductConditionModel(
   });
   const byId = new Map(fields.map((field) => [field.id, field]));
   return {
-    availableFields: fields,
+    availableFields: fields.filter(field =>
+      field.id === 'test' ? !!testFields.test : field.id === 'version'
+        ? !!testFields.version && filters.some(filter => filter.dimension === 'test' && filter.operator === 'is')
+        : true),
     rows: filters.map((filter) => ({
       id: rowIdOf(filter.dimension, filter.operator),
       fieldId: filter.dimension,

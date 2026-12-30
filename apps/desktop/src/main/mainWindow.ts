@@ -5,7 +5,7 @@ import { PRELOAD_SCRIPT_PATH } from './paths';
 import { readDesktopWindowState } from './windowState';
 import type { DesktopWindowChrome } from './windowChrome';
 import { BUNDLE_ORIGIN } from './renderer/bundleProtocol';
-import { isExternalWebUrl, isRendererOrigin } from './renderer/security';
+import { isExternalUrl, isRendererOrigin } from './renderer/security';
 
 /**
  * Shape declared for the Tauri target's `main` window in `apps/ui/src-tauri/tauri.conf.json`,
@@ -49,7 +49,7 @@ export function createMainWindow(
         if (event.isMainFrame && !isRendererOrigin(event.url, rendererUrl)) event.preventDefault();
     });
     window.webContents.setWindowOpenHandler(({ url }) => {
-        if (isExternalWebUrl(url)) {
+        if (isExternalUrl(url)) {
             void shell.openExternal(url).catch(() => console.error('[window] external link could not be opened'));
         }
         return { action: 'deny' };

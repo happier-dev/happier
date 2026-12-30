@@ -161,10 +161,47 @@ describe('Team credential watcher reads', () => {
       openBroker.mockResolvedValueOnce({ ok: false, reasonCode: 'resource_unavailable' });
       await expect(read.adapter.request({ url: first, redirect: 'error' }, opts)).rejects.toMatchObject({ code: 'resource_unavailable' });
       expect(fetchImpl).toHaveBeenCalledTimes(6);
-      await read.dispose();
-      await expect(read.adapter.request({ url: first, redirect: 'error' }, opts)).rejects.toMatchObject({ name: 'AbortError' });
-      expect(openBroker).toHaveBeenCalledTimes(3);
+
+      const later = renewed.authority.payload.expiresAt + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel + 1;
+      clock.mockReturnValue(later);
+      const replacementEndpoint = 'c'.repeat(64);
+      const replacement = { ...brokerOpen,
+        authority: { ...renewed.authority, payload: { ...renewed.authority.payload,
+          grantId: 'replacement-grant', issuedAt: later, expiresAt: later + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
+          target: { ...renewed.authority.payload.target, machineId: 'replacement', endpointId: replacementEndpoint },
+        } },
+        target: { ...brokerOpen.target, brokerMachineId: 'replacement', endpointId: replacementEndpoint,
+          endpoint: { endpointId: replacementEndpoint } },
+      };
+      const replacementClose = vi.fn(async () => {});
+      openBroker.mockImplementation(async request => 'refreshAuthority' in request
+        ? { ok: false, reasonCode: 'resource_forbidden' }
+        : replacement);
+      openTunnel.mockResolvedValueOnce({ localPort: 5678, localCapability: 'replacement-only', observedPath: 'direct',
+        close: replacementClose, retire: replacementClose });
+      fetchImpl.mockImplementation(async (url, init) => {
+        const headers = new Headers(init?.headers);
+        const reachedReplacement = String(url).startsWith('http://127.0.0.1:5678/')
+          && headers.get('authorization') === `Bearer ${encodeProviderBrokerAuthorityV1(replacement.authority)}`
+          && headers.get(MACHINE_HTTP_LOCAL_CAPABILITY_HEADER) === 'replacement-only';
+        return new Response('[]', { status: reachedReplacement ? 200 : 403 });
+      });
+
+      const afterIdle = await Promise.all([
+        read.adapter.request({ url: first, redirect: 'error' }, opts),
+        read.adapter.request({ url: second, redirect: 'error' }, opts),
+      ]);
+      expect(afterIdle.map(result => result.status)).toEqual([200, 200]);
+      expect(openBroker.mock.calls.slice(3).map(([request]) => request)).toEqual([
+        { ...openBroker.mock.calls[0]?.[0], refreshAuthority: renewed.authority },
+        openBroker.mock.calls[0]?.[0],
+      ]);
+      expect(openTunnel.mock.calls.at(-1)?.[0].brokerOpen).toEqual(replacement);
       expect(close).toHaveBeenCalledTimes(2);
+      await read.dispose();
+      expect(replacementClose).toHaveBeenCalledOnce();
+      await expect(read.adapter.request({ url: first, redirect: 'error' }, opts)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(openBroker).toHaveBeenCalledTimes(5);
     } finally {
       clock.mockRestore();
       await read.dispose();

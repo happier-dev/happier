@@ -345,6 +345,14 @@ export async function prepareDevTargetOpenSsh({ targets, mutagenDir, env }) {
   };
 }
 
+/** The controller's connection to targets that receive their whole source and own no mirror. */
+export function resolveDevTargetSourceConnection({ stackBaseDir, sourceDir, env }) {
+  const { HAPPIER_STACK_PROCESS_KIND: _stackProcessKind, ...controlEnv } = env;
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env: controlEnv });
+  return { ...runtime, openSsh: { sshArgs: ['-F', join(runtime.opensshDir, 'config')], mutagenEnv: runtime.env },
+    unhealthyTargets: new Map(), projectCreated: false, release: async () => {} };
+}
+
 async function ensureDevTargetSyncProjectUnlocked(
   {
     stackBaseDir,

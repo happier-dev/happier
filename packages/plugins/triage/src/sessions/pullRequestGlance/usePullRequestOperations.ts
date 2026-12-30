@@ -61,7 +61,7 @@ export function usePullRequestOperationsV1(sessionId: string | null, bindingId: 
     const displayedOperations = scopedNative && scopedNative.kind !== 'unavailable' && scope?.entry
         ? scopedNative.value.operations : undefined;
     const { primaryWrite } = useTriagePullRequestPrimaryWriteV1({ operations: displayedOperations, nativeStatus: scopedNative,
-        ...(binding === null ? { unavailableReason: text('plugins.triage.prGlance.readFailed',
+        ...(operations === undefined ? { unavailableReason: text('plugins.triage.prGlance.readFailed',
             'Couldn’t read this session’s pull request') } : {}),
         execute, signal: request.signal, refresh });
     return React.useMemo(() => ({ operations, primaryWrite, execute }), [operations, primaryWrite, execute]);

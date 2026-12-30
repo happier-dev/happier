@@ -134,7 +134,6 @@ export async function runBoundSessionSetup(input: Readonly<{
         }
         signal.throwIfAborted();
         if (!result.ok) throw new ManagedMachineControllerError(result.errorCode, undefined, undefined, result.failureCause, result);
-        await input.report('succeeded', sourceFacts, undefined);
     } catch (error) {
         if (!outcomeUnconfirmed && !signal.aborted) {
             try {
@@ -148,4 +147,5 @@ export async function runBoundSessionSetup(input: Readonly<{
     } finally {
         secrets?.dispose();
     }
+    await input.report('succeeded', sourceFacts, undefined);
 }

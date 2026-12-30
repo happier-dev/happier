@@ -12,10 +12,7 @@ describe("machine-installation publisher proof", () => {
     const keyPair = tweetnacl.sign.keyPair();
     const encoded = signPluginInstallationPublisherHeader({
       identity: {
-        version: 1,
         installationId: "installation-1",
-        createdAt: 1,
-        publicKey: encodeBase64(keyPair.publicKey, "base64url"),
         privateKey: encodeBase64(keyPair.secretKey, "base64url"),
       },
       machineId: "machine-1",

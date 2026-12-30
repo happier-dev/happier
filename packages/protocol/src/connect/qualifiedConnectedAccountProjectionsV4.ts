@@ -17,6 +17,7 @@ import { SealedProviderAccountUsageRecoveryCreditDetailsV1Schema } from './provi
 import {
   ConnectedServiceAuthGroupIdSchema,
   ConnectedServiceAuthGroupMemberStateV1Schema,
+  ConnectedServiceAuthGroupPolicyPatchV2Schema,
   ConnectedServiceAuthGroupPolicyV2Schema,
   ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema,
   ConnectedServiceAuthGroupStateV1Schema,
@@ -33,6 +34,7 @@ import {
 } from './qualifiedConnectedAccountPersistence.js';
 import { ConnectedAccountDirectExportProjectionV1Schema, requiresConnectedAccountConfigurationRevisionV1 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { readQuotaRefusal } from './connectedServiceComparableQuota.js';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from './qualifiedConnectedAccountsV4.js';
 
 export const QualifiedConnectedAccountConfigurationRevisionV4Schema = lazyZodSchema(() => z
@@ -145,6 +147,7 @@ export const QualifiedConnectedAccountPresentationMetadataV4Schema = lazyZodSche
   includesApiKey: z.optional(z.literal(true)),
   displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   scopes: QualifiedConnectedAccountScopesV4Schema,
+  secretLocation: z.optional(z.literal('broker')),
   /** Provider resources discovered by this credential during Account setup. */
   scopeSelection: z.optional(z.strictObject({
     scopes: z.array(z.strictObject({ id: z.string().check(z.minLength(1)),
@@ -253,6 +256,10 @@ const groupMemberBorrowedSelector = () => ({
   memberKey: z.string().check(z.minLength(1)),
 });
 
+const TeamCredentialPoolMemberRefV1Schema = lazyZodSchema(() => z.extend(TeamCredentialResourceRefV1Schema, {
+  teamId: TeamCredentialResourceRefV1Schema.shape.teamId._zod.def.innerType,
+}));
+
 export const QualifiedConnectedAccountGroupBorrowedMemberSelectorV4Schema = lazyZodSchema(() => z.strictObject(groupMemberBorrowedSelector()));
 
 export const QualifiedConnectedAccountGroupMemberSelectorV4Schema = lazyZodSchema(() => z.union([
@@ -301,7 +308,7 @@ export const QualifiedConnectedAccountGroupMemberV4Schema = lazyZodSchema(() => 
     z.strictObject({
       ...shape,
       ...groupMemberBorrowedSelector(),
-      teamCredential: TeamCredentialResourceRefV1Schema,
+      teamCredential: TeamCredentialPoolMemberRefV1Schema,
     }),
   ]);
 });
@@ -316,8 +323,11 @@ export function isOwnedQualifiedConnectedAccountGroupMemberV4(
 
 /** Until when the vendor refuses the pool's own accounts, from each member's state. */
 export function readQualifiedConnectedAccountGroupQuotaRefusalsV4(members: readonly QualifiedConnectedAccountGroupMemberV4[]) {
-  return members.flatMap(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.state.quotaExhaustedUntilMs
-    ? [{ accountId: member.connectedAccountId, untilMs: member.state.quotaExhaustedUntilMs }] : []);
+  return members.flatMap(member => {
+    if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return [];
+    const refusal = readQuotaRefusal(member.state);
+    return refusal ? [{ accountId: member.connectedAccountId, ...refusal }] : [];
+  });
 }
 
 export const QualifiedConnectedAccountGroupStateV4Schema = lazyZodSchema(() => z._default(
@@ -382,7 +392,7 @@ export const QualifiedConnectedAccountGroupPatchV4Schema = lazyZodSchema(() => z
     z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
   displayName: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),
   state: zMini.optional(QualifiedConnectedAccountGroupStateV4Schema._zod.def.innerType),
-  policy: zMini.optional(ConnectedServiceAuthGroupPolicyV2Schema),
+  policy: zMini.optional(ConnectedServiceAuthGroupPolicyPatchV2Schema),
   expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
   overrideRuntimeCooldown: z.optional(z.boolean()),
 }));
@@ -421,7 +431,7 @@ function groupMemberAddSchema(includeState: boolean) {
   const fields = groupMemberMutationFields(includeState);
   return z.union([
     z.strictObject({ ...fields, ...groupMemberOwnedSelector() }),
-    z.strictObject({ ...fields, teamCredential: TeamCredentialResourceRefV1Schema }),
+    z.strictObject({ ...fields, teamCredential: TeamCredentialPoolMemberRefV1Schema }),
   ]);
 }
 

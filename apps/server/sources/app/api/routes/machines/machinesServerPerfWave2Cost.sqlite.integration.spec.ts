@@ -552,10 +552,11 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
         }
     });
 
-    it('opens Machine census rows without selecting internal sign-in or plugin materialization facts', async () => {
+    it('opens Machine census rows once without selecting plugin materialization or returning the sign-in ID', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { id: signInId } = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(), signInId,
             metadata: encodePlainMachineStoredContent({ host: 'census-host' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });
@@ -569,6 +570,7 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
             } }));
             expect(measured.value.statusCode).toBe(200);
             expect(measured.value.json()).toEqual([expect.objectContaining({ id: machine.id, metadata: machine.metadata })]);
+            expect(measured.value.body).not.toContain(signInId);
             const openings = measured.requests.filter(request => {
                 if (request.model !== 'Machine' || request.action !== 'findMany') return false;
                 const args = request.args as { select?: { metadata?: boolean }; include?: unknown };
@@ -576,7 +578,6 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
             });
             expect(openings).toHaveLength(1);
             expect(openings[0]?.args).toMatchObject({ select: { metadata: true, daemonState: true, dataEncryptionKey: true } });
-            expect(openings[0]?.args).not.toMatchObject({ select: { signInId: true } });
             expect(openings[0]?.args).not.toMatchObject({ select: { pluginMaterializationRevision: true } });
         } finally { await app.close(); }
     });

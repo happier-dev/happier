@@ -66,8 +66,8 @@ export const resolveGlassComposerPaint = (theme: Theme, baseTheme: Theme): Theme
 };
 
 // An edge ink the profile set explicitly is kept as set; otherwise it follows the profile's own text ink.
-export const resolveRaisedEdgeInkPaint = (theme: Theme, baseTheme: Theme): ThemePaint => (
-    theme.colors.effect.surfaceHighlight !== baseTheme.colors.effect.surfaceHighlight
+export const resolveRaisedEdgeInkPaint = (theme: Theme, baseTheme: Theme, explicitlySet = false): ThemePaint => (
+    explicitlySet || theme.colors.effect.surfaceHighlight !== baseTheme.colors.effect.surfaceHighlight
         ? tokenThemePaint(theme, 'effect.surfaceHighlight')
         : deriveThemePaint([tokenThemePaint(theme, 'text.primary')], ink => deriveRaisedEdgeInk(ink, theme.dark))
 );
@@ -96,7 +96,7 @@ export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverri
 
 export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
     explicitOverrides: ReadonlySet<string> = new Set()): Readonly<{ theme: Theme; paint: ResolvedThemePaints }> {
-    const raisedEdgeInk = resolveRaisedEdgeInkPaint(theme, baseTheme);
+    const raisedEdgeInk = resolveRaisedEdgeInkPaint(theme, baseTheme, explicitOverrides.has('effect.surfaceHighlight'));
     const finishInk = explicitOverrides.has('effect.surfaceFinish')
         ? tokenThemePaint(theme, 'effect.surfaceFinish')
         : resolveSurfaceFinishPaint(theme.colors, theme.dark);

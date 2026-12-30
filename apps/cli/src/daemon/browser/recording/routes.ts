@@ -1,8 +1,10 @@
 import { DaemonBrowserRecordingCancelInputV1Schema, DaemonBrowserRecordingCleanupInputV1Schema, DaemonBrowserRecordingCleanupResultV1Schema, DaemonBrowserRecordingListInputV1Schema, DaemonBrowserRecordingListResponseV1Schema, DaemonBrowserRecordingStartInputV1Schema, DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStatusInputV1Schema, DaemonBrowserRecordingStatusResponseV1Schema, DaemonBrowserRecordingStopInputV1Schema, DaemonBrowserRecordingStopResultV1Schema, DaemonBrowserRecordingTerminalResultV1Schema } from '@happier-dev/protocol/browser/recording/v1';
+import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserRecordingCapabilities, BrowserRecordingSessionV1, DaemonBrowserRecordingCancelInputV1, DaemonBrowserRecordingCleanupInputV1, DaemonBrowserRecordingCleanupResultV1, DaemonBrowserRecordingListInputV1, DaemonBrowserRecordingStartInputV1, DaemonBrowserRecordingStartResultV1, DaemonBrowserRecordingStatusInputV1, DaemonBrowserRecordingStopInputV1, DaemonBrowserRecordingStopResultV1, DaemonBrowserRecordingTerminalResultV1 } from '@happier-dev/protocol';
 
 import type { RecordingStopContext, BrowserRecordingDaemonService } from '../../recording/service';
 import type { RecordingOperationContext } from '../../recording/sessionMediaHost';
+import { deriveSessionBrowserProfileId } from '../profiles/store';
 
 export type BrowserRecordingStartContext = Readonly<{
   browserRecordingEnabled: boolean;
@@ -44,6 +46,7 @@ export function createBrowserRecordingRoutes(input: Readonly<{
       const startContext = await input.resolveStartContext(startInput);
       const result = await input.service.startRecording({
         ...startInput,
+        profileId: startInput.profileId ?? deriveSessionBrowserProfileId(startInput.browserSessionId),
         ...(startContext.outputMimeType ? { mimeType: startContext.outputMimeType } : {}),
         browserRecordingEnabled: startContext.browserRecordingEnabled,
         recordingCapabilities: startContext.recordingCapabilities,
@@ -54,7 +57,11 @@ export function createBrowserRecordingRoutes(input: Readonly<{
 
     async stopRecording(rawStopInput, context) {
       const stopInput = DaemonBrowserRecordingStopInputV1Schema.parse(rawStopInput);
-      const result = await input.service.stopRecording(stopInput, context);
+      const { expectedView, ...stop } = stopInput;
+      const result = await input.service.stopRecording({
+        ...stop,
+        ...(expectedView ? { expectedTargetKey: browserViewKey(expectedView) } : {}),
+      }, context);
       return DaemonBrowserRecordingStopResultV1Schema.parse(result);
     },
 

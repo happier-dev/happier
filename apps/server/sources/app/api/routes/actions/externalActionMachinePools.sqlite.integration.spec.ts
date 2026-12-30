@@ -209,6 +209,58 @@ describe("External Action Machine Pool Home-domain dispatch (SQLite)", () => {
         }
     });
 
+    it("keeps live finite worker selection with the caller, refuses service placement and allows Session placement", async () => {
+        const owner = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}", active: true } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: {
+            id: poolId, accountId: owner.id, name: storedPlainPrivateLabel("Build Workers"),
+            members: { create: [{ machineId, priorityTier: 0, enabled: true }] },
+        } });
+        const pat = await auth.createApiToken({
+            accountId: owner.id, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(owner.id, "Pool resolve PAT"),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: ["machines.pools.resolve"] }, targets: null,
+            }),
+        });
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async () => ({ kind: "placement_error", code: "target_required" }));
+        const app = createTestApp(dispatch, presenceOf(owner.id, [machineId]));
+        try {
+            for (const purpose of ["finite", "service-start"] as const) {
+                const response = await app.inject({
+                    method: "POST", url: "/v1/actions/machines.pools.resolve",
+                    headers: { authorization: `Bearer ${pat.token}` },
+                    payload: { v: 1, requestId: purpose, input: { poolId, requestKey: purpose, purpose,
+                        workspace: { serverId: "home", refId: "checkout" } } },
+                });
+                expect(response.statusCode).toBe(200);
+                const execution = parseExternalActionResponseEnvelopeV1(response.json())?.execution;
+                if (purpose === "finite") {
+                    expect(execution).toMatchObject({
+                        ok: true, result: { kind: "unavailable", poolId, reason: "no_available_machine" },
+                    });
+                } else {
+                    expect(execution).toMatchObject({ ok: false, errorCode: "unsupported_action" });
+                }
+            }
+            const response = await app.inject({
+                method: "POST", url: "/v1/actions/machines.pools.resolve",
+                headers: { authorization: `Bearer ${pat.token}` },
+                payload: { v: 1, requestId: "session", input: { poolId, requestKey: "session", purpose: "session" } },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(parseExternalActionResponseEnvelopeV1(response.json())?.execution).toMatchObject({
+                ok: true, result: { kind: "resolved", poolId, machineId },
+            });
+            expect(dispatch).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
     it("supports admitted Home-domain PAT create (sealed plain label), custodian-only delete, and cross-Team / non-member PAT get isolation", async () => {
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
         const teammate = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });

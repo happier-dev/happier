@@ -6,8 +6,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import { renderSettingsView as renderBaseSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import 'fake-indexeddb/auto';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -30,9 +30,7 @@ async function renderSettingsView(element: React.ReactElement) {
         settings: settingsParse({ mobileWorkspaceExperienceV1: 'cockpit' }), sharedEnabled: false,
     });
     storage.setState({ localSettings: localSettingsParse({ uiMultiPanePanelsEnabled: true }) });
-    const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
-    return renderBaseSettingsView(element, { wrapper });
+    return renderWithBoundAccountSettings(renderBaseSettingsView, element, account);
 }
 const translation = vi.hoisted(() => ({ prefix: 'en' }));
 

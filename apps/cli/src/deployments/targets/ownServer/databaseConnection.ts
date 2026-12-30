@@ -12,7 +12,7 @@ import type { PostgresqlConnection } from '@happier-dev/databases/connection/pos
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { MACHINE_NATIVE_DATA_READ_KIND, machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
-import type { DatabaseConnectionOperationRunner } from '@happier-dev/databases/connection';
+import { withDatabaseConnectionLogin, type DatabaseConnectionOperationRunner } from '@happier-dev/databases/connection';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -79,15 +79,16 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
             const seed = await readOrCreateInstallationXWingSeed(installation);
             const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: target.environment.environmentId,
                 machineId: host.machineId, installationId: input.installationId, installationXWingSeed: seed,
-                bindings: scope.environment.content.bindings, grants: admission.grants, use: scope.use, assertCurrent: admission.assertCurrent })
+                bindings: scope.environment.content.bindings, grants: admission.grants, requiredGrantAnchor: admission.requiredGrantAnchor, use: scope.use, assertCurrent: admission.assertCurrent })
                 .finally(() => seed.fill(0));
             try {
                 const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));
                 if (!password) return refuse(write ? 'write_role_setup_required' : 'read_role_setup_required');
                 const url = new URL(`${scope.definition.engine}://127.0.0.1`);
                 url.hostname = endpoint?.host === '::1' ? '[::1]' : '127.0.0.1';
-                url.port = String(endpoint?.port ?? containerPort); url.username = write ? 'happier_rw' : 'happier_ro'; url.password = password;
+                url.port = String(endpoint?.port ?? containerPort);
                 url.pathname = `/${encodeURIComponent(scope.definition.database)}`;
+                const connectionString = withDatabaseConnectionLogin(url.toString(), write ? 'happier_rw' : 'happier_ro', password);
                 // postgres:17 and mysql:8.4 ship Bash and cat. This relay has
                 // no listener, SQL parser or credential in argv. Driver
                 // cancellation borrows it under the admitted generation's
@@ -98,7 +99,7 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
                         + 'cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; '
                         + 'wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait',
                     ], scope.handle.retirementSignal).then(stream => ({ ...stream, peer: 'container-loopback' as const })) };
-                return await machineNativeEffectAdmission.runStage(effect, () => openConnection(url.toString(), signal, {
+                return await machineNativeEffectAdmission.runStage(effect, () => openConnection(connectionString, signal, {
                     ...transport, runOperation,
                     ...(isPostgresql ? write ? { writeRoleSetupSql: postgresqlWriteRoleSetupSql }
                         : { access: 'read', sessionGuardSql: ownServerReadOnlyRoleGuardSql('postgresql') } : {}),

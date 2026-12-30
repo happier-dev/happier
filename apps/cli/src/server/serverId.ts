@@ -3,6 +3,10 @@ import { createServerAddressComparableKey } from '@happier-dev/protocol/server/u
 import { isServerIdFilesystemSafe } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 export { isServerIdFilesystemSafe };
 
+export function describeServerSelectionRetry(hasEnvironmentSelection: boolean): string {
+  return hasEnvironmentSelection ? 'Unset HAPPIER_ACTIVE_SERVER_ID, then run' : 'Run';
+}
+
 export function sanitizeServerIdForFilesystem(raw: string, fallback = 'cloud'): string {
   const value = String(raw ?? '').trim();
   if (isServerIdFilesystemSafe(value)) return value;

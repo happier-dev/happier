@@ -12,6 +12,7 @@ export type WelcomePlanetState = 'welcome' | 'welcomeDim' | 'deep' | 'deeper' | 
 export type WelcomePlanetGeometry = GlyphPlanetGeometry & Readonly<{ limb: number; spin: number }>;
 export function horizonPlanetGeometry(pane: HomePane, options?: Readonly<{ phone?: boolean; composerTop?: number; limb?: number; radius?: number }>): GlyphPlanetGeometry & { limb: number };
 export function projectPlanetGeometry(pane: HomePane, options?: Readonly<{ phone?: boolean }>): GlyphPlanetGeometry;
-export function welcomePlanetPose(state: WelcomePlanetState, pane: HomePane, options?: Readonly<{ phone?: boolean }>): WelcomePlanetGeometry;
+/** `minLimb` is the highest place, in the pane, where the planet's upper edge may stand: below the content over it. */
+export function welcomePlanetPose(state: WelcomePlanetState, pane: HomePane, options?: Readonly<{ phone?: boolean; minLimb?: number }>): WelcomePlanetGeometry;
 /** The two poses share one coordinate space. Progress is eased by the caller's timeline. */
 export function interpolatePlanetPose<Pose extends GlyphPlanetGeometry>(from: GlyphPlanetGeometry, to: Pose, progress: number): Pose;

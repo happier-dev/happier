@@ -316,7 +316,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
         ? { selection: previous.selection, intent: null }
         : await readCurrentMountedAccountPluginExecutionSelectionWithIntent({ pluginId,
           runtime: { credentials, serverHttpBaseUrl, isCurrent: isDiscoveryCurrent },
-          ...(params.context?.signal ? { signal: params.context.signal } : {}) })
+          ...(params.context?.signal ? { signal: params.context.signal } : {}) }, 'local-action-placement')
           .catch(unavailableSource);
       const selection = selectionRead?.selection ?? null;
       if (!await isDiscoveryCurrent()) return { matched: true, result: { ok: false,
@@ -617,10 +617,14 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     invokeContributedAction: createAccountActionInvoker({ registry, purposeRuntime }, {
       ...(params.inheritedInvocation ? { inheritedInvocation: params.inheritedInvocation } : {}),
       requestCurrentIntent: workflowInvocation && approvalHold && approvalHold.actionRequestId === origin?.actionRequestId
-        ? request => requestCurrentIntent({ ...request, onLiveApprovalRequested: async artifactId => {
-          await approvalHold.onRequested(artifactId);
-          await request.onLiveApprovalRequested?.(artifactId);
-        } })
+        ? async request => {
+          const decision = await requestCurrentIntent({ ...request, onLiveApprovalRequested: async artifactId => {
+            await approvalHold.onRequested(artifactId);
+            await request.onLiveApprovalRequested?.(artifactId);
+          } });
+          if (decision.status === 'approved') approvalHold.onApproved?.();
+          return decision;
+        }
         : requestCurrentIntent,
     }),
   });

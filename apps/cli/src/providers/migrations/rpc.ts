@@ -1,14 +1,13 @@
 import type { StoredCredentials } from '@/persistence';
 import { ProfileAccountTransportError } from '@/settings/profiles/profileStore';
 import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { LegacyProfileMigrationSourceNotFoundError } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
-import type { DaemonProviderProfileMigrationPrepareSourceRequestV1, DaemonProviderProfileMigrationPrepareSourceResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { DaemonProviderProfileMigrationConfirmRequestV1, DaemonProviderProfileMigrationConfirmResponseV1, DaemonProviderProfileMigrationPreviewRequestV1, DaemonProviderProfileMigrationPreviewResponseV1, DaemonProviderProfileMigrationConflictConfirmRequestV1, DaemonProviderProfileMigrationConflictConfirmResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import { ProviderSettingsMigrationError } from '../settings/migration';
-import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration } from './runtime';
+import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration, previewLegacyProfileMigrationConflict } from './runtime';
 
 export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId?: string): ProviderErrorV1 {
   if (error instanceof ProfileAccountTransportError) {
@@ -52,6 +51,8 @@ export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId
       return createProviderErrorV1('provider_settings_limit_exceeded', { sourceProfileId });
     }
   }
+  const refusal = ProviderErrorV1Schema.safeParse(error);
+  if (refusal.success) return { ...refusal.data, sourceProfileId };
   return createProviderErrorV1('provider_settings_invalid', { sourceProfileId });
 }
 
@@ -59,9 +60,9 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
   credentials: StoredCredentials;
   now?: () => number;
 }>): Readonly<{
-  prepareProfileMigrationSource(request: DaemonProviderProfileMigrationPrepareSourceRequestV1, signal?: AbortSignal): Promise<DaemonProviderProfileMigrationPrepareSourceResponseV1>;
   previewProfileMigration(
     request: DaemonProviderProfileMigrationPreviewRequestV1,
+    signal?: AbortSignal,
   ): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
   confirmProfileMigration(
     request: DaemonProviderProfileMigrationConfirmRequestV1,
@@ -71,10 +72,18 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
   ): Promise<DaemonProviderProfileMigrationConflictConfirmResponseV1>;
 }> {
   return Object.freeze({
-    prepareProfileMigrationSource: async () => ({ status: 'error' as const,
-      error: createProviderErrorV1('provider_profile_migration_source_not_found') }),
-    previewProfileMigration: async (request) => {
+    previewProfileMigration: async (request, signal) => {
       try {
+        if (!request.reviewedMapping) {
+          const conflict = await previewLegacyProfileMigrationConflict({
+            credentials: input.credentials,
+            machineId: request.machineId,
+            sourceProfileId: request.sourceProfileId,
+            migratedAt: (input.now ?? Date.now)(),
+            signal,
+          });
+          return { status: 'success', sourceProfileId: request.sourceProfileId, conflict };
+        }
         const result = await previewLegacyProfileMigration({
           credentials: input.credentials,
           sourceProfileId: request.sourceProfileId,

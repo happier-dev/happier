@@ -5,14 +5,14 @@ import tweetnacl from 'tweetnacl';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture } from '@/testkit/accountEncryption';
 import { sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol';
-import type { AccountEncryptionMigrateCollectionStageItem } from '@happier-dev/protocol/account/encryptionMigrate';
+import type { AccountEncryptionMigrateCollectionRowReplacement } from '@happier-dev/protocol/account/encryptionMigrate';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
-import { applyPluginCollectionAccountEncryptionTransitionInTx } from './accountEncryptionTransition';
+import { applyPluginCollectionAccountEncryptionMigrationInTx } from './accountEncryptionTransition';
 import { materializePluginCollectionContractsFromManifestTx, preparePluginCollectionWritableContractsTx } from './contracts';
 import { listSharedCollectionResources } from './sharingResourceService';
 import { backfillPluginCollectionUsageTotalsInTx } from './usageTotals';
@@ -204,7 +204,7 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
         expect(summary.sqlCount).toBeLessThanOrEqual(16);
     });
 
-    it('batches row, projection, relation, index-entry, and key-envelope writes in applyPluginCollectionAccountEncryptionTransitionInTx', async () => {
+    it('batches row, projection, relation, index-entry, and key-envelope writes in the Account migration writer', async () => {
         const pluginId = `example.transition.cost.${randomUUID().slice(0, 8)}`;
         const collectionId = 'tasks';
         const manifest = {
@@ -271,7 +271,7 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
 
         const rowCount = 16;
         const sharedCount = 4;
-        const items: AccountEncryptionMigrateCollectionStageItem[] = [];
+        const items: AccountEncryptionMigrateCollectionRowReplacement[] = [];
         const createdRowIds: string[] = [];
         for (let i = 0; i < rowCount; i += 1) {
             const rowId = `row-${String(i).padStart(2, '0')}`;
@@ -359,7 +359,6 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                     collectionId,
                     rowId,
                     expectedRevision: 1,
-                    sourceEnvelope: { t: 'plain' as const, v: {} },
                     targetEnvelope: {
                         t: 'encrypted' as const,
                         k: 'collection' as const,
@@ -381,7 +380,6 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                     collectionId,
                     rowId,
                     expectedRevision: 1,
-                    sourceEnvelope: { t: 'plain' as const, v: {} },
                     targetEnvelope: {
                         t: 'encrypted' as const,
                         c: sealPluginCollectionPrivatePayloadV1({
@@ -400,15 +398,14 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
 
         const measured = await captureSqlTelemetry(() =>
             inTx((tx) =>
-                applyPluginCollectionAccountEncryptionTransitionInTx({
+                applyPluginCollectionAccountEncryptionMigrationInTx({
                     tx,
                     accountId: ownerId,
                     fromMode: 'plain',
                     toMode: 'e2ee',
                     ownerContentPublicKeyFingerprint: ownerIdentity.recipient.bindingFingerprint,
                     targetRecipient: ownerIdentity.recipient,
-                    limits: { participantLimit: 64, encodedByteLimit: 4n * 1024n * 1024n },
-                    directive: { action: 'migrate', items },
+                    items,
                 }),
             ),
         );

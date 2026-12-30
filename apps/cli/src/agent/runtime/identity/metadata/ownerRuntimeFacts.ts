@@ -1,13 +1,23 @@
+import { SessionGoalAdmittedPersonAnswerV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { z } from 'zod/mini';
 
-import { SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
+
+import { SessionGoalConditionMutationV1Schema, SessionGoalExpectedRevisionV1Schema, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionModesMetadata, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { applySessionControlsMetadata } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCapabilityAgentFactsV1Schema } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { SessionStateAcpConfigOptionValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/acpConfigOption';
 import {
+  SessionGoalApplicationFailureV1Schema,
+  SessionGoalControlFailureV1Schema,
+  SessionWorkStateIdentifierV1Schema,
   SessionWorkStateItemKindV1Schema,
   SessionWorkStateItemV1Schema,
   SessionWorkStateTruncationV1Schema,
@@ -22,13 +32,16 @@ import { SessionLifecycleStateReasonSchema } from '@happier-dev/protocol/session
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import {
+  applyAcpSessionModeIntentSessionMetadata,
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
+  applyAcpConfigOptionIntentSessionMetadata,
+  clearModelIntentSessionMetadata,
   createModelIntentMetadataCasCandidate,
   createModelIntentV2MetadataCasCandidate,
 } from '@happier-dev/agents/session/state/metadataWriters';
 
-import { readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMetadata, readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
@@ -73,13 +86,33 @@ import {
 } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 
 const runtime = SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape;
+export const SessionGoalConditionsWriteResultSchema = z.union([
+  asHostProtocolZod(SessionWorkStateGetResponseV1Schema),
+  z.strictObject({ ok: z.literal(false), errorCode: z.enum([SESSION_GOAL_REVISION_CONFLICT, 'goal_objective_required', 'invalid_parameters']) }),
+]);
+export type SessionGoalConditionsWriteResult = z.infer<typeof SessionGoalConditionsWriteResultSchema>;
+
 export const SessionOwnerRuntimeFactsSchema = z.strictObject({
+  goalConditions: z.optional(z.union([
+    z.strictObject({
+      completeByPerson: z.literal(true),
+      expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
+    }),
+    z.strictObject({ conditionAnswer: asHostProtocolZod(SessionGoalAdmittedPersonAnswerV1Schema) }),
+    z.strictObject({
+      conditions: z.optional(asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditions)),
+      conditionChangeReason: z.optional(asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditionChangeReason)),
+      expectedRevision: z.optional(asHostProtocolZod(SessionGoalExpectedRevisionV1Schema)),
+    }),
+  ])),
   /** The same facts an owner-capable runner writes through applyActiveModelFacts. */
   activeModel: z.optional(z.strictObject({
     modelId: z.string().check(z.minLength(1)),
     activeSelectionV1: z.nullable(asHostProtocolZod(SessionActiveModelSelectionSchema)),
     sessionBindingMetadata: z.nullable(asHostProtocolZod(SessionProviderBindingMetadataV1Schema)),
   })),
+  /** The exact effort intent the new Provider model could not carry. */
+  discardedReasoningEffort: z.optional(asHostProtocolZod(z.pick(SessionStateAcpConfigOptionValueSchema, { value: true, updatedAt: true }))),
   /** Native observations are merged against the retained owner catalog at the writer. */
   nativeModes: z.optional(z.strictObject({
     agentId: asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.agentId),
@@ -102,6 +135,7 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   workState: z.optional(z.strictObject({
     sourceKey: z.string().check(z.minLength(1)),
     sourceFamily: z.string().check(z.minLength(1)),
+    goalControl: z.optional(z.enum(['set', 'clear'])),
     itemKinds: z.readonly(z.array(asHostProtocolZod(SessionWorkStateItemKindV1Schema)).check(z.minLength(1))),
     agentId: z.string().check(z.minLength(1)),
     observedAtMs: z.number().check(z.int(), z.nonnegative()),
@@ -109,6 +143,14 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     primaryItemId: z.nullable(z.string().check(z.minLength(1))),
     truncation: z.optional(asHostProtocolZod(SessionWorkStateTruncationV1Schema)),
     transcriptSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
+  })),
+  /** A refused attempt to apply the persisted native Goal, keyed to its saved revision. */
+  deferredGoalRefusal: z.optional(z.strictObject({
+    goalId: asHostProtocolZod(SessionWorkStateItemV1Schema.shape.id),
+    revision: z.optional(asHostProtocolZod(SessionWorkStateIdentifierV1Schema)),
+    errorCode: asHostProtocolZod(SessionGoalApplicationFailureV1Schema.shape.errorCode),
+    goalControlFailure: z.optional(asHostProtocolZod(SessionGoalControlFailureV1Schema)),
+    updatedAt: z.number().check(z.int(), z.nonnegative()),
   })),
   /** The wait this runner's limit started, or the new turn that ends one; the daemon keeps the wait. */
   usageLimitRecovery: z.optional(z.discriminatedUnion('kind', [
@@ -156,18 +198,22 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   nativeResumeIdentity: z.optional(z.strictObject({
     providerSessionId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
   })),
-  /** The person's permission-mode choice, as the runner received it. */
+  /** The person's permission choice, completion of their matching Mode, or both. */
   permissionModeIntent: z.optional(z.strictObject({
-    permissionMode: z.enum(PERMISSION_INTENTS),
+    permissionMode: z.optional(z.enum(PERMISSION_INTENTS)),
     updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
-  })),
+    completedMode: z.optional(z.strictObject({
+      modeId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
+      updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
+    })),
+  }).check(z.refine(fact => fact.permissionMode !== undefined || fact.completedMode !== undefined))),
   /** A changed Role of the Session: one edit, or the configuration a lead copied to it. */
   sessionRoles: z.optional(z.union([
     z.strictObject({ edit: asHostProtocolZod(SessionRoleEditSchema) }),
     z.strictObject({ configuration: asHostProtocolZod(SessionRoleConfigurationV1Schema) }),
   ])),
   /** A model-intent write's input; its compare-and-set runs where the owner metadata is read. */
-  modelIntent: z.optional(z.strictObject({
+  modelIntent: z.optional(z.union([z.strictObject({
     selection: asHostProtocolZod(SessionModelRefSchema),
     expected: z.optional(z.strictObject({
       selection: asHostProtocolZod(ProviderBoundModelRefSchema),
@@ -176,17 +222,27 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     requiredBefore: z.optional(asHostProtocolZod(ProviderBoundModelRefSchema)),
     /** One past this runner's last accepted intent, so its own writes stay ordered. */
     notBefore: z.number().check(z.int(), z.nonnegative()),
-  })),
+  }), z.strictObject({
+    selection: z.null(),
+    expected: z.strictObject({
+      selection: asHostProtocolZod(ProviderBoundModelRefSchema),
+      updatedAt: z.number().check(z.nonnegative()),
+    }),
+    notBefore: z.number().check(z.int(), z.nonnegative()),
+  })])),
   /** The Off and Ask choices the person's own App or terminal sent; the daemon keeps them for all their Sessions here. */
   actionChoices: z.optional(asHostProtocolZod(RequesterActionChoicesV1Schema)),
   approvalProfile: z.optional(z.nullable(asHostProtocolZod(SessionApprovalProfilePolicyV1Schema))),
+  automaticUsageLimitWait: z.optional(z.boolean()),
 });
 
 /** The work state is the merge input itself, so a runner hands over its readonly publication unchanged. */
 export type SessionOwnerRuntimeFacts = Omit<z.infer<typeof SessionOwnerRuntimeFactsSchema>, 'workState'>
   & Readonly<{ workState?: SessionWorkStateSourcePublication | undefined }>;
-/** What the daemon reports back: only whether a model intent was accepted, and its order. */
-export type SessionOwnerRuntimeFactsReceipt = Readonly<{ modelIntent?: Readonly<{ accepted: boolean; updatedAt: number | null }> }>;
+export type SessionOwnerRuntimeFactsReceipt = Readonly<{
+  modelIntent?: Readonly<{ accepted: boolean; updatedAt: number | null }>;
+  goalConditions?: SessionGoalConditionsWriteResult;
+}>;
 export type PublishSessionOwnerRuntimeFacts = (facts: SessionOwnerRuntimeFacts) => Promise<SessionOwnerRuntimeFactsReceipt | void>;
 
 type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadataCasCandidate>[0]['ownerScope']>;
@@ -195,13 +251,26 @@ type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadat
  * The one model-intent compare-and-set, built from the runner's input by the runner when it holds
  * the owner key and by its daemon otherwise; the scope is the writer's own Account and Session.
  */
+type SessionModelIntentWrite = NonNullable<SessionOwnerRuntimeFacts['modelIntent']>;
+type SessionModelIntentCandidate = ReturnType<typeof createModelIntentMetadataCasCandidate>;
+
 export function createSessionModelIntentCandidate(
-  input: NonNullable<SessionOwnerRuntimeFacts['modelIntent']>,
+  input: SessionModelIntentWrite,
   ownerScope: ModelMutationScope | undefined,
-) {
+): SessionModelIntentCandidate {
   const nowMs = () => Math.max(Date.now(), input.notBefore);
-  const { selection, expected, requiredBefore } = input;
-  const candidate = 'source' in selection
+  const { selection, expected } = input;
+  const requiredBefore = 'requiredBefore' in input ? input.requiredBefore : undefined;
+  const candidate: SessionModelIntentCandidate = selection === null
+    ? {
+      update: <TMetadata extends Parameters<SessionModelIntentCandidate['update']>[0]>(metadata: TMetadata): TMetadata => {
+        const cleared = clearModelIntentSessionMetadata(metadata);
+        const { modelSelectionIntentV2: _previous, ...rest } = cleared;
+        return rest as TMetadata;
+      },
+      readState: () => ({ accepted: true, updatedAt: null }),
+    }
+    : 'source' in selection
     ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: selection }, nowMs })
     : createModelIntentMetadataCasCandidate({
       selection,
@@ -214,7 +283,7 @@ export function createSessionModelIntentCandidate(
   // replace, whichever of the two saved forms (personal or account-bound) either choice has.
   let current = false;
   return Object.freeze({
-    update<TMetadata extends Parameters<typeof candidate.update>[0]>(metadata: TMetadata): TMetadata {
+    update<TMetadata extends Parameters<SessionModelIntentCandidate['update']>[0]>(metadata: TMetadata): TMetadata {
       current = readModelIntentUpdatedAtFromMetadata(metadata) === expected.updatedAt;
       return current ? candidate.update(metadata) : metadata;
     },
@@ -226,6 +295,31 @@ export function createSessionModelIntentCandidate(
 export function createPermissionModeIntentFact(permissionMode: string, updatedAt: number): SessionOwnerRuntimeFacts['permissionModeIntent'] | null {
   const intent = parsePermissionIntentAlias(permissionMode);
   return intent ? { permissionMode: intent, updatedAt } : null;
+}
+
+/** Save a native approval's permission and matching Mode completion in the same owner update. */
+export function applySessionPermissionModeIntent(
+  metadata: Metadata,
+  fact: NonNullable<SessionOwnerRuntimeFacts['permissionModeIntent']>,
+): Metadata {
+  const next = fact.permissionMode === undefined ? metadata : applyPermissionModeIntentSessionMetadata(metadata, {
+    v: 1, permissionMode: fact.permissionMode, updatedAt: fact.updatedAt,
+  });
+  if (!fact.completedMode || (fact.permissionMode !== undefined && next === metadata)) return next;
+  return releaseSessionModeIntent(next, fact.completedMode, fact.updatedAt);
+}
+
+/** Release only the Mode selection the person answered. Run inside the Session owner update. */
+export function releaseSessionModeIntent(
+  metadata: Metadata,
+  expected: Readonly<{ modeId: string; updatedAt: number }>,
+  updatedAt: number,
+): Metadata {
+  const mode = readAcpSessionModeIntentFromMetadata(metadata);
+  if (mode?.modeId !== expected.modeId || mode.updatedAt !== expected.updatedAt) return metadata;
+  return applyAcpSessionModeIntentSessionMetadata(metadata, {
+    v: 1, modeId: null, updatedAt: Math.max(updatedAt, readSessionModesMetadata(metadata)?.updatedAt ?? 0),
+  });
 }
 
 /** One merge for a clean exit, run by the runner when it holds the owner key and by its daemon otherwise. */
@@ -314,10 +408,11 @@ export function applySessionOwnerRuntimeFacts(
   publishedTurn?: PublishedTurn,
 ): Metadata {
   let metadata = current;
+  if (facts.discardedReasoningEffort) metadata = resetDiscardedSessionReasoningEffort(metadata, facts.discardedReasoningEffort);
   if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
   if (facts.terminalRetirement) metadata = applySessionTerminalRetirement(metadata, facts.terminalRetirement);
-  if (facts.permissionModeIntent) metadata = applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...facts.permissionModeIntent });
+  if (facts.permissionModeIntent) metadata = applySessionPermissionModeIntent(metadata, facts.permissionModeIntent);
   if (facts.sessionRoles) metadata = applySessionRoleChange(metadata, facts.sessionRoles);
   const { agentRuntimeCapabilitiesV1, agentRuntimeFacetsV1, ...retained } = metadata;
   const capabilities = facts.agentRuntimeCapabilitiesV1 === undefined
@@ -337,6 +432,7 @@ export function applySessionOwnerRuntimeFacts(
   if (sessionConfigOptionsV1) next = applySessionControlsMetadata(next, { sessionConfigOptionsState: sessionConfigOptionsV1 });
   if (facts.nativeModes) next = applySessionRuntimeModes(next, facts.nativeModes.agentId, facts.nativeModes);
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
+  if (facts.deferredGoalRefusal) next = refuseDeferredNativeGoal(next, facts.deferredGoalRefusal);
   if (facts.usageLimitRecovery) next = applyUsageLimitRecoveryFact(next, facts.usageLimitRecovery, publishedTurn);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
   if (facts.activityHeadline || facts.runHelperActivity) {
@@ -344,6 +440,18 @@ export function applySessionOwnerRuntimeFacts(
   }
   if (facts.capabilitySelectionApply) next = applyCapabilitySelectionApply(next, facts.capabilitySelectionApply);
   return next;
+}
+
+export function resetDiscardedSessionReasoningEffort(
+  metadata: Metadata,
+  intent: NonNullable<SessionOwnerRuntimeFacts['discardedReasoningEffort']>,
+): Metadata {
+  const configId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+  const current = readAcpConfigOptionIntentFromMetadata(metadata, configId);
+  if (current?.updatedAt !== intent.updatedAt || current.value !== intent.value) return metadata;
+  return applyAcpConfigOptionIntentSessionMetadata(metadata, {
+    v: 1, configId, value: null, updatedAt: Math.max(intent.updatedAt + 1, readModelIntentUpdatedAtFromMetadata(metadata)),
+  });
 }
 
 /**

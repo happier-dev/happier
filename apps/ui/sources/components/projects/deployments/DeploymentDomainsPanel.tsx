@@ -4,7 +4,7 @@ import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/ma
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { DeploymentEnvironmentHeaderV1, OwnServerDeploymentRuntimeProjectionV1 } from '@happier-dev/deployments/contracts/v1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { DeploymentDomainHealthCheckV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
+import { DeploymentDomainHealthCheckV1Schema, readDeploymentDomainDefaultHealthCheckPathV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 import type { DeploymentDomainCloudflareRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { View } from 'react-native';
@@ -39,7 +39,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
-import type { createDeploymentActions } from './deploymentActions';
+import { domainOperands, type createDeploymentActions } from './deploymentActions';
 import {
   DeployOutcomeBanner,
   type DeploymentReviewHandle,
@@ -49,10 +49,11 @@ import { useDeploymentDomainIngressFields, type DomainIngressInspection } from '
 import { DeploymentTabState } from './DeploymentTabState';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
-import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
+import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, selectDeploymentEnvironmentIngressV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
 import { isProviderDomainSettingUp } from './deploymentDomainAttention';
-import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById, useMachineField } from '@/sync/store/hooks';
+import { readBuiltinRelayAccessProviderId } from '@happier-dev/cli-common/relayAccess/catalog';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
@@ -161,6 +162,7 @@ export type DeploymentDomainEditing = Readonly<{
 export function DeploymentDomainsPanel(
   props: Readonly<{
     controller: DeploymentReadControllerV1;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     environmentId: string;
     environment: Pick<DeploymentEnvironmentHeaderV1, 'capabilities' | 'runtimeTargetLinkId' | 'ingress' | 'controllerMachineId'>;
     demand: DeploymentReadDemandV1;
@@ -198,7 +200,11 @@ export function DeploymentDomainsPanel(
   const draftKey = inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains');
   const [addRequested, setAdding] = useInlineAddDraftField(draftKey, INLINE_ADD_OPEN, false);
   const adding = canAdd && addRequested;
-  const [dnsFor, setDnsFor] = React.useState<DomainItem | null>(null);
+  const [dnsDomainId, setDnsDomainId] = React.useState<string | null>(null);
+  const dnsFor = items.find(item => item.domain.id === dnsDomainId);
+  React.useEffect(() => {
+    if (dnsDomainId !== null && !dnsFor && domains.snapshot.status === 'ready') setDnsDomainId(null);
+  }, [dnsDomainId, dnsFor, domains.snapshot.status]);
   const [checkSetup, setCheckSetup] = React.useState<Readonly<{ item: DomainItem }> | null>(null);
   const refresh = domains.refresh;
   const onSettled = React.useCallback(() => {
@@ -207,7 +213,7 @@ export function DeploymentDomainsPanel(
   }, [editing, refresh]);
   const observeSetup = useEventCallback(async (item: DomainItem, signal: AbortSignal) => {
     if (!editing) return;
-    const result = await editing.actions.verifyDomain(domainOperands(props.environmentId, editing, item), { signal });
+    const result = await editing.actions.verifyDomain(domainOperands(props.environmentId, editing.environmentRevision, item.domain), { signal });
     if (!signal.aborted && result.ok && result.domain.revision !== item.domain.revision) onSettled();
   });
   const observeSetupOnOpen = deploy && editing !== null && editing !== undefined && isDeploymentReadDemandActiveV1(props.demand);
@@ -233,6 +239,9 @@ export function DeploymentDomainsPanel(
   }, [observeSetup, observeSetupOnOpen, props.controller, props.environmentId, rowItems]);
   const change = useDeploymentChangePress(editing?.review ?? null, onSettled);
   const { running, outcome, press, cleanupWarnings } = change;
+  // Repeating a refused revision can only be refused again: the latest changes are read, and an open form keeps what was typed.
+  const banner = outcome?.kind === 'refused' && outcome.code === 'deployment_conflict'
+    ? { ...change.banner, retry: async () => { change.dismissOutcome(); onSettled(); } } : change.banner;
   const cleanupMachineIds = React.useMemo(() => cleanupWarnings.map(warning => warning.machineId), [cleanupWarnings]);
   const cleanupMachineNames = useMachineDisplayNamesById(cleanupMachineIds, { serverId: props.controller.scope.serverId });
   const content = editing?.content ?? null;
@@ -292,7 +301,7 @@ export function DeploymentDomainsPanel(
   // Row actions keep one identity across renders, so the list's rows re-render only for their own facts.
   const verify = useEventCallback(async (item: DomainItem) => {
     if (!editing) return;
-    const input = domainOperands(props.environmentId, editing, item);
+    const input = domainOperands(props.environmentId, editing.environmentRevision, item.domain);
     if (item.content.hostname !== null || readDeploymentDomainTemporaryMachineIdV1(item.content)) {
       let evidence: { revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined;
       await press(async () => {
@@ -311,26 +320,21 @@ export function DeploymentDomainsPanel(
   const checkHealth = deploy ? editing?.actions.checkDomainHealth : undefined;
   const checkAgain = useEventCallback((item: DomainItem) => {
     if (!checkHealth || !editing) return;
-    void press(async () => {
-      const checked = await checkHealth({ environmentId: props.environmentId,
-        domainId: item.domain.id, targetLinkId: item.domain.targetLinkId,
-        preferCertificate: item.health?.needsYou?.cause === 'certificate' });
-      // No saved check covers this Domain (a Named Tunnel route is never enrolled): its own check answers.
-      return checked.ok ? checked : editing.actions.verifyDomain(domainOperands(props.environmentId, editing, item));
-    });
+    void press(() => checkHealth({ ...domainOperands(props.environmentId, editing.environmentRevision, item.domain),
+      targetLinkId: item.domain.targetLinkId, preferCertificate: item.health?.needsYou?.cause === 'certificate' }));
   });
   const remove = useEventCallback(async (item: DomainItem, address: string) => {
     if (!editing) return;
     const confirmed = await Modal.confirm(t('projects.deployments.domainRemove'), address, {
       confirmText: t('common.remove'), destructive: true,
     });
-    if (confirmed) await press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing, item), { confirmed: true }));
+    if (confirmed) await press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing.environmentRevision, item.domain), { confirmed: true }));
   });
   const adopt = useEventCallback((item: DomainItem, recovery: DeploymentDomainCloudflareRecoveryV1) => {
     if (!editing?.targetLink) return;
     const targetLink = editing.targetLink;
     void press(() => {
-      const input = { ...domainOperands(props.environmentId, editing, item), targetLinkId: targetLink.id,
+      const input = { ...domainOperands(props.environmentId, editing.environmentRevision, item.domain), targetLinkId: targetLink.id,
         expectedTargetLinkRevision: targetLink.revision };
       // Prepared content already owns the connector facts; the host resumes that exact tunnel.
       if (item.content.cloudflarePreparation) {
@@ -356,7 +360,7 @@ export function DeploymentDomainsPanel(
   const canBind = setBindings !== undefined && content !== null;
   const missingFor = React.useCallback((item: DomainItem) => missingCredentials(item, bound), [bound]);
   const canCheck = manage && !!editing && !!props.healthSetup;
-  const addDnsRecords = useEventCallback((item: DomainItem) => setDnsFor(item));
+  const addDnsRecords = useEventCallback((item: DomainItem) => setDnsDomainId(item.domain.id));
   const canWriteDns = manage && !!editing?.actions.createDomainDns && !!editing.actions.inspectPlatformTarget;
   const canVerify = deploy && !!editing;
   const canRemove = manage && !!editing;
@@ -368,7 +372,7 @@ export function DeploymentDomainsPanel(
   } : null, [addDnsRecords, adopt, canAdd, canBind, canCheck, canRemove, canVerify, canWriteDns, checkAgain, checkHealth, choose, configureChecks, missingFor, remove, verify]);
   // An add's outcome shows inside the open form, beside the Add domain the person pressed.
   const addOutcome = adding && change.outcomeAt === ADD_AT;
-  const dnsOutcome = dnsFor !== null && change.outcomeAt === DNS_AT;
+  const dnsOutcome = dnsFor !== undefined && change.outcomeAt === DNS_AT;
   const addAction = canAdd && !adding ? (
     <SectionActionButton
       testID="project-deployments.environment.domains.add"
@@ -419,19 +423,21 @@ export function DeploymentDomainsPanel(
       ) : null}
       {outcome && editing && !addOutcome && !dnsOutcome ? (
         <DeployOutcomeBanner
-          controller={change.banner}
+          controller={banner}
           machine={editing.machine}
           copy="domain"
         />
       ) : null}
       {adding && editing?.targetLink ? (
         <DomainAddForm
+          accountLifetime={props.accountLifetime}
           draftKey={draftKey}
           phone={props.phone === true}
           busy={running}
           taken={items.flatMap(item => item.content.hostname ? [item.content.hostname] : [])}
           generatedDomains={editing.generatedDomains === true}
-          recordedIngress={content?.ingress}
+          recordedIngress={selectDeploymentEnvironmentIngressV1(props.environment, content?.ingress)}
+          serverId={serverId}
           provider={editing.targetLink.provider}
           inspect={editing.actions.inspectPlatformTarget}
           services={services}
@@ -440,7 +446,7 @@ export function DeploymentDomainsPanel(
           routeExports={routeExports}
           credentials={setBindings !== undefined}
           notice={addOutcome && outcome ? (
-            <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainAdd" placement="inline" />
+            <DeployOutcomeBanner controller={banner} machine={editing.machine} copy="domainAdd" placement="inline" />
           ) : null}
           onCancel={() => setAdding(false)}
           checkDns={editing.actions.previewDomainDns ? async (content) => {
@@ -491,22 +497,23 @@ export function DeploymentDomainsPanel(
       /> : null}
       {canWriteDns && dnsFor?.content.hostname && editing?.actions.createDomainDns && editing.actions.inspectPlatformTarget ? (
         <DomainDnsRecordsForm
+          accountLifetime={props.accountLifetime}
           key={dnsFor.domain.id}
           hostname={dnsFor.content.hostname}
           busy={running}
           inspect={editing.actions.inspectPlatformTarget}
           notice={dnsOutcome && outcome ? (
             <>
-              <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainDns" placement="inline" />
+              <DeployOutcomeBanner controller={banner} machine={editing.machine} copy="domainDns" placement="inline" />
               {outcome.kind === 'refused' ? <DomainDnsRecordOutcomes details={outcome.failure?.details} /> : null}
             </>
           ) : null}
-          onCancel={() => setDnsFor(null)}
+          onCancel={() => setDnsDomainId(null)}
           onCreate={async (dns) => {
             const created = await press(async () => settleDomainDnsRecords(await editing.actions.createDomainDns!({
               environmentId: props.environmentId, expectedRevision: editing.environmentRevision, domainId: dnsFor.domain.id,
               expectedDomainRevision: dnsFor.domain.revision, dns })), DNS_AT);
-            if (created) setDnsFor(null);
+            if (created) setDnsDomainId(null);
           }}
         />
       ) : null}
@@ -583,22 +590,13 @@ function missingCredentials(item: DomainItem, bound: ReadonlySet<string>): reado
   return needed.filter(role => !bound.has(credentialKey(item.domain.id, role)));
 }
 
-/** The exact address and the revisions a Remove or Check again is admitted against. */
-function domainOperands(environmentId: string, editing: DeploymentDomainEditing, item: DomainItem) {
-  return {
-    environmentId,
-    domainId: item.domain.id,
-    expectedRevision: editing.environmentRevision,
-    expectedDomainRevision: item.domain.revision,
-  };
-}
-
 /**
  * Add a domain (lab r3 `domains/add`): the address, then where it leads — service, container port and path on one
  * line on wide screens — then the page Happier checks from outside. Add domain stays off until the address can work.
  */
 function DomainAddForm(
   props: Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Where this form keeps what was typed while it is open (`useInlineAddDraftField`). */
     draftKey: string | null;
     phone: boolean;
@@ -606,6 +604,7 @@ function DomainAddForm(
     taken: readonly string[];
     generatedDomains: boolean;
     recordedIngress?: DeploymentEnvironmentContentV1['ingress'];
+    serverId: string;
     provider?: DeploymentTargetLinkContentV1 | null;
     inspect?: DomainIngressInspection;
     /** The definition's selected Compose services; empty means Service is typed. */
@@ -656,10 +655,11 @@ function DomainAddForm(
   const assigned = chosen === 'assigned';
   const [hostname, setHostname] = useInlineAddDraftField(props.draftKey, 'hostname', '');
   const [selectedOffer, setSelectedOffer] = useInlineAddDraftField<DomainAddressChoice | null>(props.draftKey, 'selectedAddressOffer', null);
+  const resetAddress = () => { setHostname(''); setSelectedOffer(null); setCommittedHostname(''); };
   // A name typed for your own domain and a generated one never carry across choices.
   const setChoice = (next: AddressChoice) => {
     if (next === chosen) return;
-    if (generated || next === 'free' || next === 'wildcard') { setHostname(''); setSelectedOffer(null); }
+    if (generated || next === 'free' || next === 'wildcard') resetAddress();
     setChoiceDraft(next);
   };
   const [wildcardSuffix, setWildcardSuffix] = useInlineAddDraftField(props.draftKey, 'wildcardSuffix', '');
@@ -699,14 +699,24 @@ function DomainAddForm(
   const typedPort = target.enteredPort?.service === null;
   const port = target.enteredPort && (typedPort || target.enteredPort.service === service) ? target.enteredPort.value
     : servicePorts.length === 1 ? String(servicePorts[0]) : '';
-  const [ingressMode, setIngressMode] = useInlineAddDraftField<IngressMode>(props.draftKey, 'ingressMode', props.recordedIngress?.kind === 'cloudflareTunnel' ? 'cloudflare' : 'environment');
+  const [chosenIngressMode, setIngressMode] = useInlineAddDraftField<IngressMode | null>(props.draftKey, 'ingressMode', null);
+  const servingMachineId = workloads?.length === 1 ? workloads[0]?.id : undefined;
+  const posture = useMachineField(servingMachineId ?? '', 'metadata', 'reachabilityPosture', {
+    serverId: props.serverId,
+    enabled: servingMachineId !== undefined && chosen === 'own' && !provider && !props.recordedIngress && chosenIngressMode === null,
+  });
+  const defaultIngress = posture?.defaultServiceIngress;
+  const namedTunnelDefault = defaultIngress?.kind === 'provider'
+    && readBuiltinRelayAccessProviderId(defaultIngress.selection.provider) === 'cloudflareNamed';
+  const ingressMode = chosenIngressMode
+    ?? (props.recordedIngress?.kind === 'cloudflareTunnel' || namedTunnelDefault ? 'cloudflare' : 'environment');
   const needsZone = props.provider?.providerEnvironment?.selection.kind === 'script';
   const principal = props.provider?.credentialPrincipal;
   const linkedZone = needsZone ? principal?.kind === 'account' && principal.target.kind === 'account'
     && props.provider?.providerIdentity ? { credentialRef: principal.target.account, accountId: props.provider.providerIdentity.providerAccountId } : null : undefined;
   const needsSelection = chosen === 'own' && !provider && (props.recordedIngress?.kind === 'cloudflareTunnel' || ingressMode === 'cloudflare');
   const { selection: ingress, zone, fields: ingressFields, advancedFields: ingressAdvanced, prerequisite: ingressPrerequisite } = useDeploymentDomainIngressFields({
-    hostname: host, committedHostname, busy: props.busy, inspect: props.inspect, enabled: needsSelection || needsZone, linkedZone,
+    accountLifetime: props.accountLifetime, hostname: host, committedHostname, busy: props.busy, inspect: props.inspect, enabled: needsSelection || needsZone, linkedZone,
   });
   const containerPort = Number(port);
   const portValid = /^\d+$/.test(port) && containerPort >= 1 && containerPort <= 65535;
@@ -745,10 +755,10 @@ function DomainAddForm(
     if (offer.status === 'available' && current.current?.key === temporaryKey) void current.current.onAdd(temporaryDraft);
   };
   const routePath = path.trim();
-  // The outside check is optional: left empty, the Domain owner checks / and accepts any answer below 500.
+  const defaultCheckPath = readDeploymentDomainDefaultHealthCheckPathV1(routePath || undefined);
   const checkPathText = checkPath.trim();
   const checkStatusText = checkStatus.trim();
-  const healthCheck = checkPathText || checkStatusText ? DeploymentDomainHealthCheckV1Schema.safeParse({ path: checkPathText || '/',
+  const healthCheck = checkPathText || checkStatusText ? DeploymentDomainHealthCheckV1Schema.safeParse({ path: checkPathText || defaultCheckPath,
     ...(checkStatusText ? { expectStatus: Number(checkStatusText) } : {}) }) : null;
   const checkValid = healthCheck === null || healthCheck.success && (!checkStatusText || /^\d+$/.test(checkStatusText));
   const duplicate = props.taken.includes(host);
@@ -926,7 +936,10 @@ function DomainAddForm(
           {chosen === 'wildcard' ? <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
             <FieldTextInput testID="project-deployments.environment.domains.add.wildcard-suffix"
               accessibilityLabel={t('projects.deployments.editors.domainWildcardSuffix')} placeholder="preview.example.com"
-              autoCapitalize="none" value={wildcardSuffix} onChangeText={setWildcardSuffix} />
+              autoCapitalize="none" value={wildcardSuffix} onChangeText={next => {
+                if (next.trim() !== suffix) resetAddress();
+                setWildcardSuffix(next);
+              }} />
           </FieldItem> : null}
           {selectedOffer && host === selectedOffer.hostname ? <SurfaceStateCard testID="project-deployments.environment.domains.add.chosen"
             size="line" kind="success" title={host}
@@ -1009,7 +1022,7 @@ function DomainAddForm(
         <View style={props.phone ? styles.stack : styles.route}>
           <FieldItem
             label={t('projects.deployments.domainFieldCheck')}
-            supportingText={t('projects.deployments.domainCheckHint')}
+            supportingText={t('projects.deployments.domainCheckHint', { path: defaultCheckPath })}
             style={props.phone ? undefined : styles.routeService}
           >
             <FieldTextInput
@@ -1019,10 +1032,11 @@ function DomainAddForm(
               monospace
               autoCapitalize="none"
               accessibilityLabel={t('projects.deployments.domainFieldCheck')}
-              placeholder="/"
+              placeholder={defaultCheckPath}
             />
           </FieldItem>
-          <FieldItem label={t('projects.deployments.domainFieldCheckStatus')} style={props.phone ? undefined : styles.routePort}>
+          <FieldItem label={t('projects.deployments.domainFieldCheckStatus')} style={props.phone ? undefined : styles.routePort}
+            supportingText={props.credentials && user ? t('projects.deployments.domainCheckPrivateAuthHint') : undefined}>
             <FieldTextInput
               testID="project-deployments.environment.domains.add.checkStatus"
               value={checkStatus}
@@ -1062,6 +1076,7 @@ type DomainDnsPlacement = NonNullable<ReturnType<typeof useDeploymentDomainIngre
  * `deployments.domains.dns.create` press. The records themselves come from the provider; nothing is typed here.
  */
 function DomainDnsRecordsForm(props: Readonly<{
+  accountLifetime?: ServerAccountScopeLifetime | null;
   hostname: string;
   busy: boolean;
   inspect: DomainIngressInspection;
@@ -1069,7 +1084,8 @@ function DomainDnsRecordsForm(props: Readonly<{
   onCancel: () => void;
   onCreate: (dns: DomainDnsPlacement) => void | Promise<void>;
 }>) {
-  const { dns, fields } = useDeploymentDomainIngressFields({ hostname: props.hostname, busy: props.busy,
+  const { dns, fields } = useDeploymentDomainIngressFields({
+    accountLifetime: props.accountLifetime, hostname: props.hostname, busy: props.busy,
     inspect: props.inspect, enabled: true, dnsRecordsOnly: true });
   return (
     <View testID="project-deployments.environment.domains.dns.form">
@@ -1131,6 +1147,13 @@ function DomainDnsCheck(props: Readonly<{
   const state = current?.status === 'failed' ? 'unavailable' : current?.readiness.state ?? 'not_checked';
   const comparison = current?.status === 'checked' ? current.comparison : undefined;
   const mismatch = current?.status === 'checked' && current.readiness.reason === 'dns_mismatch';
+  // Caddy answers the connection test and starts with the first address: until then the record itself is what is known.
+  const records = current?.status === 'checked' && current.readiness.reason === 'dns_public_listener_unavailable'
+    ? [...(comparison?.answered.A ?? []), ...(comparison?.answered.AAAA ?? [])] : [];
+  if (records.length > 0)
+    return <SurfaceStateCard testID={`${testID}.resolves`} kind="empty" size="line"
+      title={t('projects.deployments.domainDnsResolves', { host, records: records.join(', ') })}
+      reason={t('projects.deployments.domainDnsResolvesBody', { machine: props.machine })} action={again} />;
   const comparisonDetails = mismatch || comparison?.expectedIpv4 === null
     ? <DomainDnsComparison mismatch={mismatch} comparison={comparison} generated={content.addressKind === 'generatedCaddy'} />
     : null;

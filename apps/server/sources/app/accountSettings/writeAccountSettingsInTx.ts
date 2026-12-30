@@ -95,6 +95,7 @@ export type AccountSettingsWriteInTxInput = Readonly<{
     expectedVersion: number;
     authenticatedTokenEpoch?: number;
     expectedProfileTransferRevision?: number | 'absent';
+    homeEnv?: NodeJS.ProcessEnv;
     next:
         | Readonly<{ kind: "v1"; settings: string | null }>
         | Readonly<{
@@ -438,6 +439,7 @@ export async function writeAccountSettingsInTx(
         // Keep history and pruning in this same transaction/publication order.
         await recordAccountSettingsSnapshotsForWrite({
             tx,
+            env: input.homeEnv,
             previous: {
                 accountId: input.accountId,
                 version: input.expectedVersion,

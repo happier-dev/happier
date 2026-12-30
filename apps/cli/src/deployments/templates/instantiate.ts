@@ -98,6 +98,7 @@ type SavedSecrets = Extract<DeploymentTemplateInstantiateResultV1, { kind: 'appl
 type TemplateCreateEnvironment = Extract<DeploymentTemplateInstantiateInputV1['environment'], { kind: 'create' }>;
 type TemplatePreparationInput = Omit<DeploymentTemplateInstantiateInputV1, 'environment' | 'target'> & Readonly<{
     target?: DeploymentTemplateInstantiateInputV1['target'];
+    healthObserverMachineId?: string;
     environment: Exclude<DeploymentTemplateInstantiateInputV1['environment'], { kind: 'create' }>
         | Omit<TemplateCreateEnvironment, 'controllerMachineId'> & { controllerMachineId?: string };
 }>;
@@ -355,7 +356,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         // No new collection, timer, freshness budget or Docker-filesystem guess.
         const sample = template.minimumResources?.memoryBytes !== undefined && input.target && input.machineId === host.machineId
             ? host.readMachineVitals?.() : undefined;
-        const prepareInput = { template, templateRef: input.templateRef, source: sourceDocument, intent: input.intent,
+        const prepareInput = { template, templateRef: input.templateRef, source: sourceDocument, intent: input.intent, deploy: deployIntent,
             ...(sample ? { targetResources: { sampledAt: sample.sampledAt,
                 ...(sample.memory.reported ? { memoryBytes: sample.memory.totalBytes } : {}) } } : {}),
             ...(currentInput ? { current: { ...currentInput, ...(baseline ? { baseline } : {}) } } : {}),
@@ -391,7 +392,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         const content = DeploymentEnvironmentContentV1Schema.parse(current ? { ...current.content, definition }
             : { name, retainPreviousDeployments: defaults.values.retainPreviousDeployments, definition, bindings: [],
                 ...(defaults.values.telemetry ? { telemetry: defaults.values.telemetry } : {}),
-                ownServer: createOwnServerEnvironmentConfigurationV1() });
+                ownServer: createOwnServerEnvironmentConfigurationV1(),
+                ...(input.healthObserverMachineId ? { healthObserverMachineId: input.healthObserverMachineId } : {}) });
         for (const secret of prepared.generatedSecrets) validateDeploymentTemplateGeneratedSecretProfileForHost({ name: `${name} · ${secret.name}`, profile: secret.profile });
         context.signal?.throwIfAborted();
         const review: DeploymentTemplateInstantiationReviewV1 = { templateRef: input.templateRef,
@@ -435,6 +437,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         const { templateRef, appMappingCorrection } = input.definition;
         return { mode: input.mode ?? 'apply', serverId: input.serverId, machineId: target?.machineId ?? host.machineId,
             managedRetention: input.managedRetention,
+            ...(target && input.healthObserverMachineId && input.healthObserverMachineId !== target.machineId
+                ? { healthObserverMachineId: input.healthObserverMachineId } : {}),
             projectSourceId: input.projectSourceId, newProject: input.newProject, templateRef,
             ...(appMappingCorrection === undefined ? {} : { appMappingCorrection }),
             environment: { kind: 'create', name: input.name, requestKey: input.requestKey,
@@ -635,7 +639,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 const result = await host.deploy({ serverId: input.serverId, environmentId: environmentId!, targetLinkId: targetLinkId ?? refuse('target_mismatch'),
                     requestKey: input.deploy.requestKey, sourceIntent: plan.definition }, context, source);
                 if ('ok' in result && !result.ok && 'errorCode' in result) {
-                    const retained = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(result.details);
+                    const retained = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse('details' in result ? result.details : undefined);
                     if (retained.success) {
                         deployment = projectDeploymentReceiptSettlementAcceptedResultV1(retained.data);
                         revision = deployment.revision;

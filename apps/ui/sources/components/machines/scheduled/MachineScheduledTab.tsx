@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useMachinePagePresenceOnline } from '@/components/machines/page/machinePagePresence';
 import type { MachinePageTabBodyProps } from '@/components/machines/page/machinePageTabQuery';
 import {
   machineScheduledStore,
@@ -25,10 +26,11 @@ const NO_SUBSCRIPTION = () => () => {};
  * The schedules are the computer owner's own: on somebody else's computer the section isn't there and nothing is read.
  */
 export function MachineScheduledTab(props: MachinePageTabBodyProps) {
-  const { key: { serverId }, accountBinding: binding, enabled, offline } = useMachineDaemonReadTarget({
+  const online = useMachinePagePresenceOnline(props.online);
+  const { key: { serverId }, accountBinding: binding, enabled, presenceOffline, retry } = useMachineDaemonReadTarget({
     serverId: props.serverId,
     machineId: props.machineId,
-    online: props.online,
+    online,
     observeDaemonStateVersion: false,
   });
   const shared = useServerScopedMachine(props.serverId, props.machineId, machine => machine?.isShared === true);
@@ -62,7 +64,8 @@ export function MachineScheduledTab(props: MachinePageTabBodyProps) {
   }, [enabled, key]);
   const refresh = React.useCallback(() => {
     if (key && enabled) void machineScheduledStore.refresh(key);
-  }, [enabled, key]);
+    else retry();
+  }, [enabled, key, retry]);
   const more = React.useCallback(() => {
     if (enabled) setPageSize((rows) => rows + PAGE_ROWS);
   }, [enabled]);
@@ -71,7 +74,7 @@ export function MachineScheduledTab(props: MachinePageTabBodyProps) {
     <MachineScheduledList
       machineName={props.machineName}
       state={state}
-      offline={offline}
+      offline={presenceOffline}
       onRefresh={refresh}
       onMore={more}
     />

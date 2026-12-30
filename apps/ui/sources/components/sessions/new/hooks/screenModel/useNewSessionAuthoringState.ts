@@ -91,6 +91,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     backendTarget: BackendTargetRefV2 | null;
     agentTarget: AgentExecutionTargetV1 | null;
     transcriptStorage: BuildResolvedInputs['transcriptStorage'];
+    hasUserSelectedTranscriptStorageRef?: React.RefObject<boolean>;
     selectedProfileId: string | null;
     authoredAgentChoice?: BuildResolvedInputs['authoredAgentChoice'];
     keepRunningAsBot?: true;
@@ -202,7 +203,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         primaryTeamId: params.primaryTeamId,
         projectContext: params.projectContext,
         teamCredentialBindings: params.teamCredentialBindings,
-        initialTriggers: agentEnvironment ? undefined : params.initialTriggers,
+        initialTriggers: params.initialTriggers,
         prompt: sessionPrompt,
         displayText: sessionPrompt,
         agentTarget: params.agentTarget,
@@ -315,6 +316,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         // Rebuild from the live composer text rather than the last-rendered draft: the model
         // no longer re-renders per keystroke, so `currentAuthoringDraft` can lag the input.
         let draft = buildCurrentAuthoringDraft(agentEnvironment ? params.automationDraft : effectiveAutomationDraft);
+        if (params.hasUserSelectedTranscriptStorageRef?.current === false) draft = { ...draft, transcriptStorage: null };
         // An automation that is off is written too, so removing it clears the saved one.
         if (params.automationDraft.creationMode === 'composer' || !params.automationDraft.enabled) {
             draft = { ...draft, automation: params.automationDraft };
@@ -415,6 +417,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.getManagedMachineAcquisition,
         params.modelSelectionForPersistence,
         params.accessForPersistence,
+        params.hasUserSelectedTranscriptStorageRef,
         params.engineOptionsInherited,
         params.permissionModeForPersistence,
         params.permissionModeExplicit,

@@ -5,7 +5,8 @@ import { DeploymentTargetLinkProviderContentV1Schema } from '../plugins/contribu
 import { DeploymentTargetLinkMetadataV1Schema } from './deploymentTargetLinkHeaderV1.js';
 import { deploymentStoredContentV1Schema } from './deploymentStoredContentV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
-import { readDeploymentArtifactContentV1, type RetainedDeploymentArtifactContentReferenceV1,
+import { DeploymentTelemetryInstallationPinV1Schema } from './deploymentTelemetryV1.js';
+import { readDeploymentArtifactHeaderV1, readDeploymentArtifactContentV1, type RetainedDeploymentArtifactContentReferenceV1,
     type DeploymentArtifactDocumentV1, type DeploymentArtifactReadResultV1 } from './deploymentArtifactContentReferenceV1.js';
 
 /** Target-host capture only; Machine and installation identity stay on link membership. */
@@ -31,6 +32,20 @@ export type DeploymentTargetLinkContentV1 = z.infer<typeof DeploymentTargetLinkC
 
 export function readDeploymentTargetLinkArtifactV1(reference: RetainedDeploymentArtifactContentReferenceV1, artifact: DeploymentArtifactDocumentV1 | null): DeploymentArtifactReadResultV1<z.infer<typeof DeploymentTargetLinkContentV1Schema>> {
     return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DeploymentTargetLinkContentV1Schema);
+}
+
+/** Private header extension. Older clients still open the same strict Link body. */
+export const DeploymentRuntimeLinkCollectorPinV1Schema = lazyZodSchema(() => z.strictObject({
+    environmentId: id,
+    collector: DeploymentTelemetryInstallationPinV1Schema,
+}));
+export type DeploymentRuntimeLinkCollectorPinV1 = z.infer<typeof DeploymentRuntimeLinkCollectorPinV1Schema>;
+
+export function readDeploymentRuntimeLinkCollectorPinV1(reference: RetainedDeploymentArtifactContentReferenceV1,
+    artifact: DeploymentArtifactDocumentV1, environmentId: string): DeploymentRuntimeLinkCollectorPinV1['collector'] | undefined {
+    if (!readDeploymentArtifactHeaderV1(reference, artifact, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1).ok) return undefined;
+    const pin = DeploymentRuntimeLinkCollectorPinV1Schema.safeParse(artifact.header.telemetryCollectorPin);
+    return pin.success && pin.data.environmentId === environmentId ? pin.data.collector : undefined;
 }
 
 export const DeploymentTargetLinkStoredContentV1Schema = lazyZodSchema(() => deploymentStoredContentV1Schema(DeploymentTargetLinkContentV1Schema));

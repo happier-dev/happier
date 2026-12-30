@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
@@ -106,7 +106,10 @@ describe("authenticated billing sessions", () => {
                     applied = edit.statusCode === 200;
                 };
                 const route = entry === "upgrade"
-                    ? { url: BILLING_PLAN_CHANGE_PATH_V1, payload: { offerId: "plus" } }
+                    ? { url: BILLING_PLAN_CHANGE_PATH_V1, payload: { offerId: "plus", reviewedSource: {
+                        subscriptionId: subscription.id, planId: "entry", interval: "month",
+                        endsAt: Date.parse(subscription.current_period_end), renews: true,
+                    } } }
                     : { url: "/v1/billing/checkout", payload: { product: "plan:plus:month" } };
                 const result = await app.inject({ method: "POST", headers: { "x-test-user-id": buyer.id }, ...route });
                 expect(applied).toBe(true);
@@ -375,11 +378,12 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it.each([false, true])("reconciles an approved plan change without a webhook (provider read interrupted: %s)", async (interruptRead) => {
+    it.each(["normal", "interrupted read", "second-client cancellation"] as const)("reconciles a confirmed plan change and respects cancellation (%s)", async (scenario) => {
+        const interruptRead = scenario === "interrupted read";
         const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
         const periodEnd = new Date(Date.now() + 86_400_000);
         const member = await db.account.create({ data: {
-            publicKey: `active-plan-switch-${interruptRead}`, plan: "entry", planSource: "polar", planEndsAt: periodEnd,
+            publicKey: `active-plan-switch-${scenario}`, plan: "entry", planSource: "polar", planEndsAt: periodEnd,
         } });
         const memberHeaders = { "x-test-user-id": member.id };
         const switchEnv = {
@@ -403,21 +407,29 @@ describe("authenticated billing sessions", () => {
         let currentProductId = entryProductId;
         let currentAmount = 299;
         let failOrderRead = interruptRead;
+        let ending = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
                     items: [{
                         id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month", amount: currentAmount,
-                        current_period_end: periodEnd.toISOString(), metadata: { reference_id: member.id },
+                        current_period_end: periodEnd.toISOString(), cancel_at_period_end: ending, metadata: { reference_id: member.id },
                         customer: { external_id: member.id },
                     }],
                     pagination: { total_count: 1, max_page: 1 },
                 });
             }
             if (url.pathname === "/v1/subscriptions/sub-live-entry" && init?.method === "PATCH") {
-                currentProductId = JSON.parse(String(init.body)).product_id;
-                return Response.json({ id: "sub-live-entry", status: "active", product_id: currentProductId });
+                const update = JSON.parse(String(init.body));
+                if (typeof update.cancel_at_period_end === "boolean") {
+                    ending = update.cancel_at_period_end;
+                } else if (ending) {
+                    return new Response("{}", { status: 422 });
+                } else {
+                    currentProductId = update.product_id;
+                }
+                return Response.json({ id: "sub-live-entry", status: "active", product_id: currentProductId, cancel_at_period_end: ending });
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) return new Response("{}", { status: 503 });
@@ -434,9 +446,45 @@ describe("authenticated billing sessions", () => {
             expect.soft(result.json()).toEqual({ error: "polar_subscription_active" });
             expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
             expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
-            const changePlan = () => app.inject({
-                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders, payload: { offerId: "plus" },
+            const shownSource = { subscriptionId: "sub-live-entry", planId: "entry", interval: "month",
+                endsAt: periodEnd.getTime(), renews: true };
+            const changePlan = (reviewedSource = shownSource) => app.inject({
+                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders,
+                payload: { offerId: "plus", reviewedSource },
             });
+            if (scenario === "second-client cancellation") {
+                const shown = await app.inject({
+                    method: "GET", url: "/v1/billing/plan-switch/estimate?product=plan%3Aplus%3Amonth", headers: memberHeaders,
+                });
+                expect(shown.statusCode).toBe(200);
+                const cancellation = await app.inject({
+                    method: "POST", url: BILLING_PLAN_CANCEL_PATH_V1, headers: memberHeaders, payload: { subscriptionId: "sub-live-entry" },
+                });
+                expect(cancellation.json()).toEqual({ status: "scheduled" });
+                const stale = await changePlan();
+                expect(stale.statusCode, stale.body).toBe(409);
+                expect(stale.json()).toEqual({ error: "plan_changed" });
+                const providerUpdates = () => fetchImpl.mock.calls
+                    .filter(([, init]) => init?.method === "PATCH")
+                    .map(([, init]) => JSON.parse(String(init?.body)));
+                expect(providerUpdates()).toEqual([{ cancel_at_period_end: true }]);
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } }))
+                    .toMatchObject({ plan: "entry", planRenews: false });
+
+                const confirmed = await app.inject({
+                    method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders,
+                    payload: { offerId: "plus", renewalShown: true, reviewedSource: { ...shownSource, renews: false } },
+                });
+                expect(confirmed.statusCode, confirmed.body).toBe(200);
+                expect(confirmed.json()).toEqual({ status: "changed" });
+                expect(providerUpdates()).toEqual([
+                    { cancel_at_period_end: true }, { cancel_at_period_end: false },
+                    { product_id: productId, proration_behavior: "invoice" },
+                ]);
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } }))
+                    .toMatchObject({ plan: "plus", planRenews: true });
+                return;
+            }
             const first = await changePlan();
             if (interruptRead) {
                 // Polar made the change; a failed read afterwards must not send the person to buy again.
@@ -445,7 +493,12 @@ describe("authenticated billing sessions", () => {
                 expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
                 failOrderRead = false;
             }
-            const change = interruptRead ? await changePlan() : first;
+            if (interruptRead) {
+                const stale = await changePlan();
+                expect(stale.statusCode, stale.body).toBe(409);
+                expect(stale.json()).toEqual({ error: "plan_changed" });
+            }
+            const change = interruptRead ? await changePlan({ ...shownSource, planId: "plus" }) : first;
             expect(change.statusCode, change.body).toBe(200);
             expect(BillingPlanChangeResultV1Schema.parse(change.json())).toEqual({ status: interruptRead ? "unchanged" : "changed" });
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
@@ -456,7 +509,8 @@ describe("authenticated billing sessions", () => {
             // Polar reports the amount after a referral credit; the smaller plan is still the smaller one.
             currentAmount = 199;
             const smaller = await app.inject({
-                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders, payload: { offerId: "entry" },
+                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders,
+                payload: { offerId: "entry", reviewedSource: { ...shownSource, planId: "plus" } },
             });
             expect(smaller.statusCode, smaller.body).toBe(200);
             const [, last] = fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").at(-1) ?? [];

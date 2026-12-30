@@ -8,7 +8,10 @@ import { MachinesAgentsListOutputSchema } from '../../../capabilities/machineAge
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '../../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../../actions/executor/types.js';
 import { mapAcpRegistryAgentToDefinitionV1 } from './mapAcpRegistryAgentV1.js';
-import { AgentsAcpBackendsInstallFromRegistryOutputV1Schema, type AgentsAcpBackendsInstallFromRegistryInputV1 } from './registryInstallActionV1.js';
+import {
+  AgentsAcpBackendsInstallFromRegistryOutputV1Schema, AgentsAcpBackendsInstallFromRegistryPartialV1Schema,
+  type AgentsAcpBackendsInstallFromRegistryInputV1, type RegistryAgentInstallFailureV1,
+} from './registryInstallActionV1.js';
 
 /** One confirmed admission: the registry owns reading, the ACP mutation/CAS owns writing, and the daemon owns acquisition. */
 export async function installAcpRegistryAgentV1(input: AgentsAcpBackendsInstallFromRegistryInputV1,
@@ -83,7 +86,7 @@ export async function installAcpRegistryAgentV1(input: AgentsAcpBackendsInstallF
   const selection = buildConfiguredAcpAgentSelectionV1(definitionId);
   const reviewedVersion = definition.launch.version;
   const jobs: Array<{ machineId: string; jobId: string }> = [];
-  const failures: Array<{ machineId: string; errorCode: string }> = [];
+  const failures: RegistryAgentInstallFailureV1[] = [];
   for (const machineId of input.installOn ?? []) {
     try {
       context.signal?.throwIfAborted();
@@ -104,13 +107,18 @@ export async function installAcpRegistryAgentV1(input: AgentsAcpBackendsInstallF
         ...(context.serverId ? { serverId: context.serverId } : {}), ...(context.signal ? { signal: context.signal } : {}),
       }));
       if (result.ok) jobs.push({ machineId, jobId: result.jobId });
-      else failures.push({ machineId, errorCode: result.errorCode });
+      else failures.push({
+        machineId, errorCode: result.errorCode,
+        ...('reason' in result && result.reason ? { reason: result.reason } : {}),
+        ...('details' in result && 'agentIsolationRefusal' in result.details ? { details: result.details } : {}),
+      });
     } catch {
       failures.push({ machineId, errorCode: context.signal?.aborted ? 'cancelled' : 'install_outcome_unknown' });
     }
   }
-  const result = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse({ definition, jobs });
-  // The durable definition and accepted jobs are receipts even if a later machine refuses or loses its response.
-  return failures.length ? { ok: false, errorCode: 'agent_install_partial', error: 'agent_install_partial', details: { ...result, failures } }
-    : { ok: true, result };
+  const result = { definitionId, jobs };
+  // The saved definition id and accepted jobs stay available if another machine refuses.
+  return failures.length ? { ok: false, errorCode: 'agent_install_partial', error: 'agent_install_partial',
+    details: AgentsAcpBackendsInstallFromRegistryPartialV1Schema.parse({ ...result, failures }) }
+    : { ok: true, result: AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(result) };
 }

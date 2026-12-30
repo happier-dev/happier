@@ -110,15 +110,16 @@ export function useDiffHunkReadingLine(
     [],
   );
 
-  const measure = React.useCallback(() => {
+  const measure = React.useCallback((atGestureStart = false) => {
     if (!latest.current.enabled || !reading.current || pending.current) return;
     pending.current = true;
+    const revealKey = latest.current.revealKey;
     const settle = (
       viewport: Rect | null,
       measured: readonly ({ key: string; index: number; top: number } | null)[],
     ) => {
       pending.current = false;
-      if (!viewport || viewport.height <= 0) return;
+      if (!reading.current || latest.current.revealKey !== revealKey || !viewport || viewport.height <= 0) return;
       const key = pickReadingLineHunk(
         measured.filter((row) => row !== null),
         viewport.top + viewport.height * READING_LINE,
@@ -135,7 +136,7 @@ export function useDiffHunkReadingLine(
     };
     const entries = [...rows.current.entries()];
     if (Platform.OS === 'web') {
-      requestAnimationFrame(() => {
+      const readRects = () => {
         const root = webRect(latest.current.rootRef.current);
         const first = entries[0]?.[1].node as unknown;
         const scroller =
@@ -159,7 +160,9 @@ export function useDiffHunkReadingLine(
               : null;
           }),
         );
-      });
+      };
+      if (atGestureStart) readRects();
+      else requestAnimationFrame(readRects);
       return;
     }
     void Promise.all([
@@ -176,6 +179,12 @@ export function useDiffHunkReadingLine(
       ),
     );
   }, []);
+
+  const onTouchStart = React.useCallback(() => {
+    if (reading.current) return;
+    reading.current = true;
+    measure(true);
+  }, [measure]);
 
   // The diff arriving at a restored scroll position: read where it opened.
   React.useEffect(() => {
@@ -200,7 +209,7 @@ export function useDiffHunkReadingLine(
       );
     };
     const onUser = (event: Event) => {
-      if (inRoot(event.target)) reading.current = true;
+      if (inRoot(event.target)) onTouchStart();
     };
     const onScroll = (event: Event) => {
       const root = latest.current.rootRef.current as unknown;
@@ -223,15 +232,13 @@ export function useDiffHunkReadingLine(
       window.removeEventListener('wheel', onUser, { capture: true });
       window.removeEventListener('scroll', onScroll, { capture: true });
     };
-  }, [params.enabled, measure]);
+  }, [params.enabled, measure, onTouchStart]);
 
   return {
     registry,
     /** Native: the diff's scroll events (the page's scroller), measured once per event batch. */
-    onScroll: measure,
+    onScroll: React.useCallback(() => measure(), [measure]),
     /** Native: a touch inside the diff starts reading. */
-    onTouchStart: React.useCallback(() => {
-      reading.current = true;
-    }, []),
+    onTouchStart,
   };
 }

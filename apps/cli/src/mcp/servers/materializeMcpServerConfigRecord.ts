@@ -1,4 +1,5 @@
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
+import { logger } from '@/ui/logger';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { parseConnectedAccountRequestAuthCapabilityDocument } from '@happier-dev/agents/request-auth';
@@ -40,7 +41,8 @@ import { isPackageRunnerCommand, normalizePackageRunnerInvocation } from '@/pack
 import { resolveValueRefPlaintext, type SavedSecretValueReader } from '@/settings/valueRefs/resolveValueRefPlaintext';
 import { isSharedSavedSecretReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SavedSecretOperationReferenceV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { McpRequestAuthCapability, McpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
+import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
+import { readMcpRequestAuthFailureCode, type McpRequestAuthCapability, type McpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { createProviderRedactionLease, type ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
@@ -282,6 +284,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
   processEnv?: ProcessEnvInput;
   /** What `${NAME}` in a definition may read; defaults to `processEnv`. Never the Machine's for another person. */
   expansionEnv?: ProcessEnvInput;
+  expandLiteralValues?: boolean;
   tmpDir: string | null;
   strictMode?: boolean;
   signal?: AbortSignal;
@@ -290,17 +293,28 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
   requestAuthByServerId?: Readonly<Record<string, McpRequestAuthCapability>>;
   requestAuthFailuresByServerId?: Readonly<Record<string, McpRequestAuthFailureCode>>;
   agentLaunchTarget?: AgentLaunchMaterializationTarget;
-  /** Host-only capture. Named servers have no native launch configuration. */
+  /** Capture the requested connections for the host. */
   sessionConnections?: Readonly<{
     hostOnlyNames: ReadonlySet<string>;
+    /** A remote probe needs a child process when the saved server has a launch environment. */
+    bridgeRemoteLaunchEnvironment?: boolean;
     /** Non-strict host-only servers whose stdio launcher / OAuth capability open lazily on first pool use. */
     lazyNames?: ReadonlySet<string>;
     openLazyRequestAuth?: OpenLazyMcpRequestAuth;
+    /** The Run owns eagerly opened auth. The pool owns auth opened on demand. */
+    runRequestAuth?: Readonly<{
+      open: OpenLazyMcpRequestAuth;
+      retain: (opened: Awaited<ReturnType<OpenLazyMcpRequestAuth>>) => void;
+    }>;
   }>;
 }>): Promise<MaterializeMcpServerConfigRecordResult> {
   const strictMode = params.strictMode ?? params.resolved.strictMode;
   const processEnv = params.processEnv ?? process.env;
-  const expansionEnv = params.expansionEnv ?? processEnv;
+  const valueRefContext = {
+    savedSecretMaterializer: params.savedSecretMaterializer,
+    processEnv: params.expansionEnv ?? processEnv,
+    expandLiteralValues: params.expandLiteralValues,
+  };
   const rawDeps: Deps = params.deps ?? {};
   let stdioLauncherCommandPromise: Promise<Readonly<{ command: string; args: string[]; env?: Record<string, string> }>> | undefined;
   let remoteBridgeCommandPromise: Promise<Readonly<{ command: string; args: string[]; env?: Record<string, string> }>> | undefined;
@@ -361,9 +375,8 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
 
     for (const [envKey, valueRef] of Object.entries(server.env)) {
       const resolved = resolveValueRefPlaintext({
+        ...valueRefContext,
         valueRef,
-        savedSecretMaterializer: params.savedSecretMaterializer,
-        processEnv: expansionEnv,
         onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
       });
       if (
@@ -398,7 +411,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     }
 
     if (server.transport === 'stdio') {
-      if (isOnDemandHostOnly && !strictMode) {
+      if (isOnDemandHostOnly && !strictMode && !localAgentLaunchMaterials) {
         if (!server.stdio) {
           return {
             serverName,
@@ -491,9 +504,8 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     const urlRedactionValues: string[] = [];
     if (server.remote.urlTemplate) {
       const resolved = resolveValueRefPlaintext({
+        ...valueRefContext,
         valueRef: server.remote.urlTemplate,
-        savedSecretMaterializer: params.savedSecretMaterializer,
-        processEnv: expansionEnv,
         onResolvedValue: value => {
           if (value) { diagnosticRedaction.add([value]); urlRedactionValues.push(value); }
         },
@@ -518,9 +530,8 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     const resolvedHeaders: Record<string, string> = {};
     for (const [headerKey, valueRef] of Object.entries(server.remote.headers)) {
       const resolved = resolveValueRefPlaintext({
+        ...valueRefContext,
         valueRef,
-        savedSecretMaterializer: params.savedSecretMaterializer,
-        processEnv: expansionEnv,
         session: params.session,
         onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
       });
@@ -557,44 +568,46 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       return { serverName, warning, writtenPaths: localWrittenPaths, selectedMaterials: [] };
     }
 
-    const openLazyRequestAuth = params.sessionConnections?.openLazyRequestAuth;
-    if (server.remote.auth?.kind === 'oauth' && isOnDemandHostOnly && openLazyRequestAuth) {
-      const baseRemote: RemoteBridgeConfig = {
-        transport: server.transport,
-        url: resolvedUrl,
-        headers: resolvedHeaders,
-        redactionValues: urlRedactionValues,
+    const runRequestAuth = params.sessionConnections?.runRequestAuth;
+    const openRequestAuth = runRequestAuth?.open
+      ?? (isOnDemandHostOnly ? params.sessionConnections?.openLazyRequestAuth : undefined);
+    if (server.remote.auth?.kind === 'oauth' && isHostOnly && openRequestAuth) {
+      const remote: RemoteBridgeConfig = {
+        transport: server.transport, url: resolvedUrl, headers: resolvedHeaders, redactionValues: urlRedactionValues,
       };
-      return {
-        serverName,
-        sessionConnection: {
-          kind: 'lazy',
-          resolve: async (signal) => {
-            signal.throwIfAborted();
-            const opened = await openLazyRequestAuth({
-              serverId: server.id,
-              serverName,
-              resolvedUrl,
-              signal,
-            });
-            let resourceMatches = false;
-            try {
-              resourceMatches = canonicalMcpOAuthResourceUrlV1(opened.capability.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
-            } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
-            if (!resourceMatches) {
-              await opened.dispose().catch(() => undefined);
-              throw Object.assign(new Error('mcp_resource_mismatch'), { code: 'mcp_resource_mismatch' });
-            }
-            return {
-              kind: 'remote',
-              config: { ...baseRemote, auth: opened.capability },
-              dispose: opened.dispose,
-            };
-          },
-        },
-        writtenPaths: localWrittenPaths,
-        selectedMaterials: [],
+      const openRemote = async (signal: AbortSignal, retain?: NonNullable<typeof runRequestAuth>['retain']) => {
+        signal.throwIfAborted();
+        const opened = await openRequestAuth({ serverId: server.id, serverName, resolvedUrl, signal });
+        let resourceMatches = false;
+        try {
+          resourceMatches = canonicalMcpOAuthResourceUrlV1(opened.capability.resource) === canonicalMcpOAuthResourceUrlV1(resolvedUrl);
+        } catch { /* Invalid private URLs refuse auth without disclosing resolved values in parser errors. */ }
+        if (!resourceMatches) {
+          await opened.dispose().catch(() => undefined);
+          throw Object.assign(new Error('mcp_resource_mismatch'), { code: 'mcp_resource_mismatch' });
+        }
+        const config = { ...remote, auth: opened.capability };
+        if (retain) {
+          retain(opened);
+          return { kind: 'remote' as const, config };
+        }
+        return { kind: 'remote' as const, config, dispose: opened.dispose };
       };
+      const resolve = (signal: AbortSignal) => openRemote(signal);
+      const outcome = (sessionConnection: SessionCustomMcpConnection): PerServerMaterializationOutcome =>
+        ({ serverName, sessionConnection, writtenPaths: localWrittenPaths, selectedMaterials: [] });
+      if (isOnDemandHostOnly) return outcome({ kind: 'lazy', resolve });
+      try {
+        return outcome(await openRemote(params.signal ?? new AbortController().signal, runRequestAuth?.retain));
+      } catch (error) {
+        if (strictMode || params.signal?.aborted) throw error;
+        const failureCode = readMcpRequestAuthFailureCode(error);
+        if (error instanceof RemoteMcpAuthenticationRequiredError || failureCode === 'mcp_request_auth_unavailable') {
+          return outcome({ kind: 'lazy', resolve });
+        }
+        return { serverName, warning: { serverName, code: 'invalid_server', detail: failureCode },
+          writtenPaths: localWrittenPaths, selectedMaterials: [] };
+      }
     }
 
     let requestAuth = server.remote.auth?.kind === 'oauth' ? params.requestAuthByServerId?.[server.id] : undefined;
@@ -617,7 +630,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       redactionValues: urlRedactionValues,
       ...(requestAuth ? { auth: requestAuth } : {}),
     };
-    if (isHostOnly) {
+    if (isHostOnly && (!params.sessionConnections?.bridgeRemoteLaunchEnvironment || Object.keys(resolvedEnv).length === 0)) {
       return {
         serverName,
         ...(sessionConnections ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
@@ -653,7 +666,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
     return {
       serverName,
       mcpServer: remoteCfg,
-      ...(sessionConnections ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
+      ...(sessionConnections && !isHostOnly ? { sessionConnection: { kind: 'remote' as const, config: hostRemote } } : {}),
       writtenPaths: localWrittenPaths,
       selectedMaterials: localAgentLaunchMaterials?.selectedMaterials ?? [],
     };
@@ -682,7 +695,8 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       ...(params.agentLaunchTarget ? { selectedMaterials: Object.freeze([...selectedMaterialsOut]) } : {}),
       createDiagnosticStreamingSanitizer: diagnosticRedaction.createStreamingSanitizer };
   } catch (error) {
-    cleanup();
+    try { cleanup(); }
+    catch { logger.debug('[mcp] Refused MCP material cleanup failed'); }
     throw error;
   }
 }

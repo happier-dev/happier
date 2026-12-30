@@ -12,6 +12,8 @@ const EXPO_PUSH_CHUNK_CONCURRENCY = 4;
 export type AccountPushSendResult = Readonly<{
     acceptedCount: number;
     failedCount: number;
+    /** Failed deliveries whose unregistered token was retired. */
+    retiredCount: number;
     invalidCredentials: boolean;
     /** The deliveries whose Expo ticket was `ok`. */
     accepted: ReadonlySet<AccountPushDelivery>;
@@ -51,6 +53,7 @@ export async function sendAccountExpoPushMessages(
     logModule: string,
 ): Promise<AccountPushSendResult> {
     let acceptedCount = 0;
+    let retiredCount = 0;
     let invalidCredentials = false;
     const accepted = new Set<AccountPushDelivery>();
     const validDeliveries = deliveries.filter((delivery) => Expo.isExpoPushToken(delivery.message.to));
@@ -89,6 +92,7 @@ export async function sendAccountExpoPushMessages(
                     for (const delivery of chunkDeliveries) {
                         if (!invalidTokens.has(delivery.token)) continue;
                         invalidDeliveries.set(`${delivery.accountId}:${delivery.token}`, delivery);
+                        if (!accepted.has(delivery) && delivery.message.to === delivery.token) retiredCount += 1;
                     }
                 }
             } catch (error) {
@@ -100,5 +104,5 @@ export async function sendAccountExpoPushMessages(
     await deleteInvalidAccountPushTokens([...invalidDeliveries.values()]);
     const failedCount = deliveries.length - acceptedCount;
     if (failedCount > 0) log({ module: logModule, level: 'warn', acceptedCount, failedCount }, 'Expo push service acceptance was not confirmed for every recipient');
-    return { acceptedCount, failedCount, invalidCredentials, accepted };
+    return { acceptedCount, failedCount, retiredCount, invalidCredentials, accepted };
 }

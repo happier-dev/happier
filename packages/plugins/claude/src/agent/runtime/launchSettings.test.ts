@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -7,6 +7,7 @@ import {
   resolveClaudeLaunchSettingsOverlayArgs,
   resolveClaudeNativeBaseLaunchEnvironment,
   resolveClaudeNativeLaunchSettings,
+  resolveClaudeSessionLaunchSettingsOverlayArgs,
 } from './launchSettings.js';
 
 describe('resolveClaudeNativeLaunchSettings', () => {
@@ -17,6 +18,14 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
     expect(settings.sandbox).toEqual({ enabled: false, excludedCommands: ['trusted-tool'] });
     expect(settings.permissions.defaultMode).toBe('default');
+  });
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('brings command questions in plan mode to Happier for %s launches', interactionKind => {
+    // The mode can change while Claude runs, so every start with a chosen mode carries the setting.
+    for (const permissionMode of ['default', 'plan', 'auto', 'bypassPermissions']) {
+      const args = resolveClaudeLaunchSettingsOverlayArgs({ args: ['--settings', JSON.stringify({ useAutoModeDuringPlan: true })],
+        interactionKind, permissionMode, launchSettings: {} });
+      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}').useAutoModeDuringPlan).toBe(false);
+    }
   });
   it('reads explicit settings files relative to the actual child working directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'claude-relative-settings-'));
@@ -104,6 +113,50 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         expect(settings.cleanupPeriodDays).toBe(expected);
         expect(settings.env).toEqual(userSettings.env);
       }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('shares the physical memory folder across worktrees while preserving an explicit choice', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'claude-shared-memory-')));
+    try {
+      const native = join(root, 'native');
+      const active = join(root, 'connected');
+      const main = join(root, 'main');
+      const checkout = join(root, 'checkout');
+      const cwd = join(checkout, 'src');
+      const gitdir = join(main, '.git', 'worktrees', 'checkout');
+      await mkdir(join(native, 'projects'), { recursive: true });
+      await mkdir(active);
+      await symlink(join(native, 'projects'), join(active, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
+      await mkdir(cwd, { recursive: true });
+      await mkdir(gitdir, { recursive: true });
+      await writeFile(join(checkout, '.git'), `gitdir: ${gitdir}\n`);
+      await writeFile(join(gitdir, 'commondir'), '../..\n');
+      await writeFile(join(gitdir, 'gitdir'), `${join(checkout, '.git')}\n`);
+
+      const input = {
+        args: [], cwd, interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {},
+        launchEnv: { CLAUDE_CONFIG_DIR: active, HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: native },
+      } as const;
+      const settings = (args: readonly string[]) => args.includes('--settings')
+        ? JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}') : {};
+      expect(settings(await resolveClaudeSessionLaunchSettingsOverlayArgs(input))).toEqual({
+        autoMemoryDirectory: join(native, 'projects', main.replace(/[^a-zA-Z0-9]/g, '-'), 'memory'),
+      });
+      expect(resolveClaudeLaunchSettingsOverlayArgs(input)).toEqual([]);
+      expect(await resolveClaudeSessionLaunchSettingsOverlayArgs({
+        ...input, launchEnv: { ...input.launchEnv, CLAUDE_CODE_PROJECT_DIR_NAME: 'my-project' },
+      })).toEqual([]);
+      const explicit = ['--settings', JSON.stringify({ autoMemoryDirectory: join(root, 'custom-memory') })];
+      expect(await resolveClaudeSessionLaunchSettingsOverlayArgs({ ...input, args: explicit })).toEqual(explicit);
+      const privateSettings = join(root, 'private-settings.json');
+      await writeFile(privateSettings, JSON.stringify({ env: { PRIVATE_FILE_VALUE: 'file-only' } }));
+      expect(await resolveClaudeSessionLaunchSettingsOverlayArgs({ ...input, args: ['--settings', privateSettings] }))
+        .toEqual(['--settings', privateSettings]);
+
+      await mkdir(join(main, '.claude'));
+      await writeFile(join(main, '.claude', 'settings.local.json'), '{"autoMemory\\u0044irectory":"~/my-memory"}');
+      expect(await resolveClaudeSessionLaunchSettingsOverlayArgs(input)).toEqual([]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -458,7 +511,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       interactionKind: 'noninteractive_sdk',
       permissionMode: 'bypassPermissions',
       launchSettings: {},
-    })).toEqual(['--model', 'sonnet']);
+    }).slice(3)).toEqual([JSON.stringify({ useAutoModeDuringPlan: false })]);
   });
 
   it('merges the interactive acknowledgement into the single existing launch overlay', () => {

@@ -44,6 +44,8 @@ import { DeploymentEnvironmentMark, DeploymentEnvironmentStateMark } from './row
 
 import { deploymentEnvironmentFields, type DeploymentEnvironmentColumn } from './deploymentEnvironmentColumns';
 import { useAppShellPluginUiDeclarationSources, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { renderServiceColumnRowPresentation, ServiceColumnResources } from './ServiceColumnResources';
 import { ServiceBylineFact, ServiceColumnCell } from './ServiceColumnCell';
 export { deploymentEnvironmentColumns } from './deploymentEnvironmentColumns';
@@ -97,6 +99,8 @@ type DeploymentEnvironmentRowsProps = Readonly<{
   hereMachine?: boolean;
   /** Explicitly opt in to the Services Apps columns. Machine rows leave this unset. */
   columns?: DeploymentEnvironmentColumnsBinding;
+  /** The page's primary collection acquires declarations on behalf of its sibling lists. */
+  demandColumnProjection?: boolean;
 }>;
 
 /**
@@ -117,7 +121,11 @@ function DeploymentEnvironmentRowsWithColumns(props: DeploymentEnvironmentRowsPr
     [hereMachine, projection, localize]);
   const lifetime = areServerAccountScopesEqual(props.lifetime?.scope, accountLifetime?.scope) ? accountLifetime : null;
   const body = <DeploymentEnvironmentRowsBody {...props} contributed={contributed} />;
-  return lifetime ? <ServiceColumnResources projection={projection} lifetime={lifetime}>{body}</ServiceColumnResources> : body;
+  return <>
+    {props.lifetime && props.demandColumnProjection ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope}
+      sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
+    {lifetime ? <ServiceColumnResources projection={projection} lifetime={lifetime}>{body}</ServiceColumnResources> : body}
+  </>;
 }
 
 /** Formats a running step's elapsed time as `m:ss` (lab f-a1 "Build · 0:52"). */
@@ -254,7 +262,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
   const actions = React.useMemo(() => ({
     testID,
     openCheck: (check: DeploymentSavedCheckSummaryV1) => router.push(buildServiceCheckHref({
-      automationId: check.automationId, triggerId: check.triggerId, checkId: check.checkId,
+      serverId, automationId: check.automationId, triggerId: check.triggerId, checkId: check.checkId,
     }) as never),
     openTab: (row: Row, tab: EnvironmentRowMenuTab) => router.push(deploymentEnvironmentRoute({
       serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId, tab,
@@ -286,12 +294,12 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
       const author = deploying && row.author === t('projects.deployments.byYou') ? `started ${row.author}` : row.author;
-      const showState = !layout?.hiddenColumnKeys?.has('state');
-      const cause = !columns && showState ? row.state?.causeTitle ?? null : null;
+      const separateCause = !columns || layout?.hiddenColumnKeys?.has('state');
+      const cause = separateCause ? row.state?.causeTitle ?? null : null;
       const lineRow = caption === row.stepCaption ? row : { ...row, stepCaption: caption };
       const lastDeploy = foldsColumn('lastDeploy');
       const line = deploymentEnvironmentRowLine(lineRow, author, {
-        cause: showState && cause === null,
+        cause: !separateCause,
         runsOn: !hereMachine && foldsColumn('runsOn'),
         lastDeploy,
       });
@@ -370,7 +378,9 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
       const presentation = presentations[index];
       const author = deploymentActorIsViewer(part.actor, accountId) ? t('projects.deployments.byYou')
         : presentation ? deploymentActorLabel(presentation, part.actor, accountId) : null;
-      const collectorMachineId = items[index]!.environment.telemetryMachineId ?? null;
+      const { environment } = items[index]!;
+      // A shared app's issues are readable; the redacted Environment's traffic is not.
+      const collectorMachineId = environment.contentRedacted === true ? null : environment.telemetryMachineId ?? null;
       const known = authored.current.get(part);
       if (known && known.author === author && known.collectorMachineId === collectorMachineId) return known;
       const row = { ...part, author, collectorMachineId };
@@ -491,6 +501,8 @@ export function ServicesPageList<Item>(props: Readonly<{
   groupAction?: (groupKey: string) => CollectionGroupAction | null;
   /** A row's ⋯ (Collection `useRowActions`: one stable module-level hook). */
   useRowActions?: (item: Item) => CollectionRowActions;
+  /** The ⋯ stands at rest beside the last column (Collection `rowActionsAtRest`: Monitoring's short list). */
+  rowActionsAtRest?: boolean;
   /** A row's current facts at the row boundary (Collection `useRowItem`: one stable module-level hook). */
   useRowItem?: (item: Item) => Item;
   /** Rows by default; Monitoring can show its checks as the Collection's cards. */
@@ -525,6 +537,7 @@ export function ServicesPageList<Item>(props: Readonly<{
         preferredListRatio={1}
         {...(props.groupAction ? { groupAction: props.groupAction } : {})}
         {...(props.useRowActions ? { useRowActions: props.useRowActions } : {})}
+        {...(props.rowActionsAtRest ? { rowActionsAtRest: true } : {})}
         {...(props.useRowItem ? { useRowItem: props.useRowItem } : {})}
         {...(props.columns ? { columns: { collectionId: props.columns.collectionId } } : {})}
         {...(props.onColumnsFit ? { onColumnsFit: props.onColumnsFit } : {})}

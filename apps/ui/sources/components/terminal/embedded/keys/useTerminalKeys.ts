@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Keyboard, Platform } from 'react-native';
+import type { EmbeddedTerminalRendererHandle } from '../embeddedTerminalRendererHandle';
 
 import {
     applyTerminalKeyModifiers,
@@ -26,13 +27,17 @@ function dismissTerminalKeyboard(): void {
 export function useTerminalKeys(input: Readonly<{
     onInput: (data: string) => void;
     focusRenderer: () => void;
+    terminalRef?: React.RefObject<EmbeddedTerminalRendererHandle | null>;
 }>) {
     const [modifiers, setModifiers] = React.useState<TerminalKeyModifiers>(NO_TERMINAL_KEY_MODIFIERS);
     const latest = React.useRef({ ...input, modifiers });
     latest.current = { ...input, modifiers };
 
     const release = React.useCallback(() => {
-        if (latest.current.modifiers.ctrl || latest.current.modifiers.alt) setModifiers(NO_TERMINAL_KEY_MODIFIERS);
+        if (latest.current.modifiers.ctrl || latest.current.modifiers.alt) {
+            latest.current.modifiers = NO_TERMINAL_KEY_MODIFIERS;
+            setModifiers(NO_TERMINAL_KEY_MODIFIERS);
+        }
     }, []);
 
     /** The renderer's own input (soft keyboard, paste) with any latched modifier applied once. */
@@ -59,8 +64,11 @@ export function useTerminalKeys(input: Readonly<{
 
     const pressArrow = React.useCallback((direction: TerminalArrowDirection) => {
         const current = latest.current;
-        current.onInput(terminalArrowSequence(direction, current.modifiers));
+        const modifiers = current.modifiers;
+        const sendArrow = current.terminalRef?.current?.sendArrow;
         release();
+        if (sendArrow) sendArrow(direction, modifiers);
+        else current.onInput(terminalArrowSequence(direction, modifiers));
     }, [release]);
 
     return { modifiers, onInput, pressRailKey, pressArrow };

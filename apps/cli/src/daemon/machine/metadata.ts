@@ -13,6 +13,15 @@ export async function getPreferredHostName(): Promise<string> {
   return await readPreferredHostName();
 }
 
+function readDaemonUsername(): string | undefined {
+  try {
+    return os.userInfo().username;
+  } catch {
+    // An OS without a resolvable local account can still register the Machine.
+    return undefined;
+  }
+}
+
 type CurrentDaemonMachineMetadataFields = Pick<
   MachineMetadata,
   'host' | 'platform' | 'happyCliVersion' | 'homeDir' | 'happyHomeDir' | 'happyLibDir'
@@ -30,9 +39,13 @@ export function refreshMachineMetadataForCurrentDaemon(
   fields: CurrentDaemonMachineMetadataFields,
 ): MachineMetadata {
   const { cliUpdate, ...ownedFields } = fields;
+  const { username: _previousUsername, ...previousFields } = current;
+  // Sync compares the daemon's own native account with the provider's observation.
+  const username = readDaemonUsername();
   const next: MachineMetadata = {
-    ...current,
+    ...previousFields,
     ...ownedFields,
+    ...(username ? { username } : {}),
     ...(cliUpdate ? { cliUpdate } : {}),
     daemonTerminalSessionAttachSupported: true,
     daemonSessionGoalControlsSupported: true,

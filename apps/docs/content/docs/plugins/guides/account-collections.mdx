@@ -17,6 +17,8 @@ static manifest identity (`id`, source version, target version, and migration
 id) into the cold manifest, while the migration callback stays candidate-local.
 Do not hand-author a second manifest migration list or a separate callback map.
 
+The Home can read the fields named in `serverReadable`, also for an encrypted Account. Keep them to ids, states and times.
+
 ```ts
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
@@ -37,7 +39,7 @@ const reviewStatuses = defineAccountCollection({
   },
   rowIdField: 'id',
   identityFields: [],
-  serverReadable: ['title', 'status'],
+  serverReadable: ['status'],
   indexes: [{
     id: 'by-status',
     fields: [{ field: 'status', direction: 'asc' }],
@@ -94,6 +96,11 @@ row. It does not select an Account, Collection, storage writer, or retry loop.
 The host may invoke it more than once while preparing or retrying a candidate,
 until that exact staged output is accepted. Keep the callback pure and
 idempotent, and do not perform external writes or other side effects from it.
+
+During a release change, a Collection with the same contract needs no
+preparation. For a changed contract, the host uses the migration chain for live
+rows that still need preparation. An empty Collection or one containing only
+deleted rows can move to the new contract without running callbacks.
 
 Candidate preparation completes before the new plugin occurrence becomes
 current. The server stages the exact migrated rows and promotes the complete

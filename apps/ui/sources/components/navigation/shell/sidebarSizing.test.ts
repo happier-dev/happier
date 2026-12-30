@@ -46,10 +46,11 @@ describe('resolveFoldAlignedSidebarWidthPx', () => {
         verticalBarEdge: null,
         divisions,
     });
-    const sidebarStartPx = 84 + APP_RAIL_WIDTH_PX;
+    const rail = { horizontalSafeArea: { left: 84, right: 0, padded: false }, railWidthPx: APP_RAIL_WIDTH_PX };
+    const sidebarStartPx = rail.horizontalSafeArea.left + rail.railWidthPx;
     const resolveAtCrease = (x: number) => resolveFoldAlignedSidebarWidthPx({
         foldMetrics: windowMetrics([{ x, y: 0, width: 0, height: 800 }]),
-        sidebarStartPx,
+        ...rail,
     });
 
     it('ends the whole rail and navigation column at the crease after the leading safe inset', () => {
@@ -65,7 +66,7 @@ describe('resolveFoldAlignedSidebarWidthPx', () => {
     });
 
     it('falls back when there is no single vertical full-height division', () => {
-        expect(resolveFoldAlignedSidebarWidthPx({ foldMetrics: null, sidebarStartPx })).toBeNull();
+        expect(resolveFoldAlignedSidebarWidthPx({ foldMetrics: null, ...rail })).toBeNull();
         for (const divisions of [
             [],
             [{ x: 0, y: 400, width: 1000, height: 0 }],
@@ -73,14 +74,14 @@ describe('resolveFoldAlignedSidebarWidthPx', () => {
             [{ x: 500, y: 0, width: 0, height: 700 }],
             [{ x: 500, y: 0, width: 0, height: 800 }, { x: 700, y: 0, width: 0, height: 800 }],
         ]) {
-            expect(resolveFoldAlignedSidebarWidthPx({ foldMetrics: windowMetrics(divisions), sidebarStartPx })).toBeNull();
+            expect(resolveFoldAlignedSidebarWidthPx({ foldMetrics: windowMetrics(divisions), ...rail })).toBeNull();
         }
     });
 
     it('compares native floating point height at whole-point precision', () => {
         expect(resolveFoldAlignedSidebarWidthPx({
             foldMetrics: windowMetrics([{ x: 500, y: 0.1, width: 0, height: 799.8 }]),
-            sidebarStartPx,
+            ...rail,
         })).toBe(500 - sidebarStartPx);
     });
 });

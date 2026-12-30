@@ -54,11 +54,12 @@ export function projectWorkflowPaidWorkResult(actionId: string | undefined, inpu
   const { sourceBillingOperand, ...projected } = authorDetails ?? result;
   if (projected.ok === false) {
     const { cost, ...publicFailure } = projected;
+    if (cost === undefined) return undefined;
     const failure = DatabaseOperationResultV1Schema.safeParse(publicFailure);
     if (!failure.success || failure.data.ok) return undefined;
     const billing = readWorkflowPaidWorkSourceUsage(cost, effect.kind === 'statement' ? effect.input : sourceBillingOperand);
     const publicDetails = authorDetails ? { ...result, details: failure.data } : failure.data;
-    return cost === undefined ? undefined : { kind: 'failure' as const, failure: failure.data, publicDetails, billing };
+    return { kind: 'failure' as const, failure: failure.data, publicDetails, billing };
   }
   const nestedStatement = isWorkflowJsonObject(projected.result) ? projected.result : undefined;
   const cost = effect.kind === 'statement' ? projected.cost : projected.sourceCost ?? nestedStatement?.cost;

@@ -232,7 +232,7 @@ describe('W26-I Desktop Tauri host performance cost contracts', () => {
         hostInvokeMock.mockResolvedValue(liveState);
 
         const { GlassMaterialRuntime, useGlassRuntimeEnvironment } = await import('@/components/ui/glass/GlassMaterialRuntime');
-        let observedReduceTransparency = false;
+        let observedReduceTransparency: boolean | undefined = false;
         function Probe() {
             const env = useGlassRuntimeEnvironment();
             observedReduceTransparency = env.reduceTransparency;

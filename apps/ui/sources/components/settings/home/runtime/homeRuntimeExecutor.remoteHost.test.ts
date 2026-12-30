@@ -1,5 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as React from 'react';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSystemTaskRegistry, executeSystemTask } from '@happier-dev/cli-common/systemTasks';
+import { coordinatePersonalHomeRelocation, inspectPersonalHomeRelocationSourceRecovery } from '../../../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/relocationCoordinator';
+import type { PersonalHomeRelocationDestinationFacts } from '../../../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/relocationDestination';
+import { createExecutionRunnerFromKind } from '../../../../../../../packages/cli-common/src/systemTasks/createExecutionRunnerFromKind';
+import { createRemoteSshManageHostTaskKind } from '../../../../../../../packages/cli-common/src/systemTasks/kinds/remoteSshManageHostKind';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
@@ -39,7 +47,8 @@ installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'tauri');
 const nativeTasks = createManualSystemTaskRunner();
-desktop.bridge = nativeTasks.bridge;
+const respondToNativeTask = vi.fn<SystemTaskBridge['respond']>(async () => {});
+desktop.bridge = { ...nativeTasks.bridge, respond: respondToNativeTask };
 await loadSyncSingletonForTests();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 
@@ -99,6 +108,121 @@ async function prepareHome() {
     const manual = { ...nativeTasks, runner: runtime.getSystemTasksRunner() };
     return { serverId, scope, host, manual, restartHomeRuntime };
 }
+
+it.each(['finish_move', 'return_to_source', 'cancel'] as const)('converges the published Home after activation fails (%s)', async (choice) => {
+    const { serverId, host, manual } = await prepareHome();
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createUiHomeRuntimeActionExecute } = await import('@/sync/ops/actions/homeRuntimeActionDeps');
+    const { canCancelPersonalHomeOperationProgress } = await import('@/components/settings/server/localControl/personalHomeOperationCancellation');
+    const sourceDescriptor = {
+        v: 1 as const, homeServerIdentityId: 'srv_move_home', canonicalServerUrl: 'https://source.test', revision: 4,
+        endpoints: [{ kind: 'https' as const, url: 'https://source.test' }],
+    };
+    const source = await profiles.adoptPersonalHomeProfileAndComplete({
+        descriptor: sourceDescriptor, source: 'desktop-personal-home', descriptorAuthority: 'current_connection_observation',
+    });
+    const publishedDescriptor = {
+        ...sourceDescriptor, canonicalServerUrl: 'https://destination.test', revision: 5,
+        endpoints: [{ kind: 'https' as const, url: 'https://destination.test' }],
+    };
+    const input = {
+        hostId: host.id, expectedRevision: 4, sourceServerId: profiles.resolveServerProfileScopeId(source),
+        operationId: 'move-home', sourceDescriptorRevision: sourceDescriptor.revision,
+    };
+    const facts: PersonalHomeRelocationDestinationFacts = {
+        operationId: input.operationId, status: 'quarantined', bundleSha256: 'a'.repeat(64),
+        expectedHomeServerIdentityId: sourceDescriptor.homeServerIdentityId,
+        expectedCanonicalServerUrl: sourceDescriptor.canonicalServerUrl,
+        homeServerIdentityId: sourceDescriptor.homeServerIdentityId, sourceDescriptorRevision: sourceDescriptor.revision,
+        connectionDescriptor: publishedDescriptor, authenticated: true, accountCount: 1, sessionCount: 0,
+    };
+    const account = await captureLazyActionAccountContext(serverId);
+    const sourceDataDir = await mkdtemp(join(tmpdir(), 'home-move-'));
+    try {
+        let destinationStatus: 'absent' | 'quarantined' = 'absent';
+        let sourceRunning = true;
+        const stopSource = vi.fn(async () => { sourceRunning = false; return { wasRunning: true }; });
+        const activateSource = vi.fn(async () => { sourceRunning = true; });
+        const destination = {
+            status: async (operationId: string) => destinationStatus === 'absent' ? { operationId, status: 'absent' as const } : facts,
+            stage: vi.fn(async () => { destinationStatus = 'quarantined'; return facts; }),
+            commit: vi.fn<() => Promise<PersonalHomeRelocationDestinationFacts>>()
+                .mockRejectedValueOnce(new Error('Destination activation stopped'))
+                .mockResolvedValue({ ...facts, status: 'active' }),
+            abort: vi.fn(async () => ({ ...facts, status: 'aborted' as const })),
+        };
+        const kind = createRemoteSshManageHostTaskKind({
+            resolveHostTrust: async () => ({ status: 'trusted' }), testConnection: async () => {},
+            installRemoteCli: async () => {}, runDaemonServiceCommand: async () => {}, runRelayRuntimeCommand: async () => {},
+            runPersonalHomeRelocation: async (move) => coordinatePersonalHomeRelocation({
+                ...move, sourceDataDir, homeServerIdentityId: sourceDescriptor.homeServerIdentityId,
+                sourceCanonicalServerUrl: sourceDescriptor.canonicalServerUrl,
+                stopSource, activateSource, quarantineSource: async () => {},
+                readSourceServiceStatus: async () => ({ running: sourceRunning, quarantined: !sourceRunning }),
+                createFinalBackup: async () => ({ archivePath: join(sourceDataDir, 'backup.tar'), bundleSha256: facts.bundleSha256 }),
+                destination,
+            }),
+        });
+        const registry = createSystemTaskRegistry([{ kind: 'remote.ssh.manageHost.v1', handler: createExecutionRunnerFromKind(kind) }]);
+        const execute = createUiHomeRuntimeActionExecute(account, manual.runner);
+        const invoke = async (overrides: Partial<typeof input> & { recoveryAction?: 'finish_move' | 'return_to_source' } = {}, cancel = false) => {
+            const controller = new AbortController();
+            let answer: (value: unknown) => void = () => { throw new Error('No prompt is awaiting a response'); };
+            respondToNativeTask.mockImplementation(async (_taskId, value) => answer(value));
+            const starts = manual.bridge.start.mock.calls.length;
+            const action = execute({ actionId: 'relay.runtime.personal_home.relocate', input: { ...input, ...overrides } }, { surface: 'cli' });
+            let settled = false;
+            void action.then(() => { settled = true; }, () => { settled = true; });
+            await waitForHomeGovernance(() => expect(settled || (manual.runner.listPromptContinuations?.().length ?? 0) > 0).toBe(true));
+            if (!settled) {
+                const taskId = manual.runner.listPromptContinuations!()[0].taskId;
+                const result = await executeSystemTask({
+                    spec: manual.bridge.start.mock.calls[starts][0], taskId, registry, signal: controller.signal,
+                    emitEvent(event) {
+                        if (cancel && event.stepId === 'personal_home.publishing_destination') controller.abort();
+                        manual.emitEvent(taskId, event);
+                    },
+                    readPromptAnswer: () => new Promise(resolve => { answer = resolve; }),
+                });
+                manual.emitResult(taskId, result);
+            }
+            return await action;
+        };
+
+        await expect(invoke()).resolves.toMatchObject({ ok: true, result: { status: 'completed', result: { ok: false,
+            error: { message: 'Destination activation stopped' } } } });
+        expect(profiles.getServerProfileById(source.id)?.homeConnectionDescriptor).toEqual(publishedDescriptor);
+        const recovery = await inspectPersonalHomeRelocationSourceRecovery(sourceDataDir);
+        expect(recovery).toMatchObject({ status: 'recovery_available', primaryAction: 'finish_move' });
+        if (recovery.status !== 'recovery_available') throw new Error('Expected recovery from the interrupted move');
+        expect(recovery.secondaryAction).toBeUndefined();
+        expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'personal_home.finishing_move', {
+            action: 'personalHome.relocate',
+        })).toBe(false);
+        await expect(invoke({ operationId: 'new-move' })).resolves.toMatchObject({
+            ok: true, result: { status: 'unavailable', reason: 'personal_home_source_changed' },
+        });
+        await expect(invoke({
+            operationId: recovery.operationId, sourceDescriptorRevision: recovery.sourceDescriptorRevision,
+            recoveryAction: choice === 'return_to_source' ? choice : recovery.primaryAction,
+        }, choice === 'cancel')).resolves.toMatchObject({ ok: true, result: { status: 'completed', result: {
+            ok: true, data: { personalHome: { status: 'committed', publishedDescriptor } },
+        } } });
+        await expect(invoke({ operationId: 'different-move', recoveryAction: 'finish_move' })).resolves.toMatchObject({
+            ok: true, result: { status: 'completed', result: { ok: false, error: { code: 'execution_failed' } } },
+        });
+        expect(destination.stage).toHaveBeenCalledOnce();
+        expect(destination.commit).toHaveBeenCalledTimes(2);
+        expect(destination.abort).not.toHaveBeenCalled();
+        expect(stopSource).toHaveBeenCalledOnce();
+        expect(activateSource).not.toHaveBeenCalled();
+        expect(sourceRunning).toBe(false);
+    } finally {
+        account.dispose();
+        await rm(sourceDataDir, { recursive: true, force: true });
+    }
+});
 
 it.each([true, false, 'reject', 'cancel', 'observation_failed'] as const)('joins the native SSH review and real task lifecycle before accepting runtime health (%s)', async (healthy) => {
     const { serverId, scope, host, manual, restartHomeRuntime } = await prepareHome();

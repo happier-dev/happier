@@ -71,7 +71,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
   const commandBridge = useCurrentUiContextCommandBridge();
   const { model } = props;
   const { text, setText, reason, setReason, expiry, setExpiry, nowMs, expiryDraft, setExpiryDraft,
-    review, choice, setChoice, candidateId, setCandidateId, notice, busy, canSave, save, sessionSource,
+    review, conflictReview, choice, setChoice, candidateId, setCandidateId, notice, busy, canSave, save, sessionSource,
     creationReceipt, selectedTarget, targets, targetStatus } = model;
   // The decision is persisted but its Context did not take it: the sheet turns to that recovery.
   const unattached = creationReceipt?.attachment === 'conflict' ? creationReceipt : null;
@@ -82,7 +82,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
   // A saved fact the review is looking at, in place of the form; everything typed and chosen stays.
   const [viewingFactId, setViewingFactId] = React.useState<string | null>(null);
   const viewing = review && review.candidates.some((entry) => entry.factId === viewingFactId) ? viewingFactId : null;
-  const { binding: reviewScope } = useServerCredentialAccountScopeBinding(review?.ref.serverId);
+  const { binding: reviewScope } = useServerCredentialAccountScopeBinding(conflictReview?.ref.serverId);
   // What Save answers stands above the fields: somebody who saved from the end of the form is taken there.
   const scroll = React.useRef<React.ElementRef<typeof ScrollView> | null>(null);
   const answered = review !== null || notice !== null || unattached !== null;
@@ -142,12 +142,12 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             testID="save-memory-decision.conflict"
             tone="warning"
             reason={t('memoryContext.memory.sheetConflict')}
-            action={review?.ref.serverId && reviewScope ? { label: t('memoryContext.memory.reviewChange'),
+            action={conflictReview?.ref.serverId && reviewScope ? { label: t('memoryContext.memory.reviewChange'),
               testID: 'save-memory-decision.conflict-action', onPress: () => showArtifactHistorySheet({
               commandBridge,
-              artifactId: review.ref.artifactId,
+              artifactId: conflictReview.ref.artifactId,
               canRestore: false,
-              compareFromBodyVersion: review.revision.bodyVersion,
+              compareFromBodyVersion: conflictReview.revision.bodyVersion,
               client: createArtifactActionsClient(reviewScope),
             }) } : undefined}
           />
@@ -162,6 +162,12 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             testID="save-memory-decision.sourceUnavailable"
             tone="warning"
             reason={t('memoryContext.memory.sheetSourceUnavailable')}
+          />
+        ) : notice === 'sessionMemoryOff' ? (
+          <SurfaceFreshnessLine
+            testID="save-memory-decision.sessionMemoryOff"
+            tone="warning"
+            reason={t('memoryContext.memory.sheetSessionMemoryOff')}
           />
         ) : notice === 'refused' ? (
           <SurfaceFreshnessLine

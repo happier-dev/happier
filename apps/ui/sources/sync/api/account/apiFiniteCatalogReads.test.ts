@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -12,6 +12,10 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
 it.each(['prompts', 'notifications'] as const)('reads the %s catalog from its rows without starting retained history', async domain => {
+    // A device looks once through each Account's earlier Settings for the tags 0.2 left there, at opening.
+    // That look comes first and finds nothing; what is counted below belongs to the catalog read.
+    let deviceLooked = false;
+    let counting = false;
     let historyStarted = false;
     let releaseHistory!: () => void;
     const history = new Promise<void>(resolve => { releaseHistory = resolve; });
@@ -30,12 +34,15 @@ it.each(['prompts', 'notifications'] as const)('reads the %s catalog from its ro
             if (path === '/v1/account/entity-rows/notification-channels') return Response.json({ status: 'present', revision: 4,
                 content: { t: 'plain', v: { v: 1, channels: [] } } });
             if (path === '/v2/account/settings/history') {
+                if (!counting) { deviceLooked = true; return Response.json({ snapshots: [] }); }
                 historyStarted = true;
                 await history;
                 return Response.json({ snapshots: [] });
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         } });
+    await vi.waitFor(() => expect(deviceLooked).toBe(true));
+    counting = true;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(account.home.id);
     let reading: Promise<unknown> | undefined;

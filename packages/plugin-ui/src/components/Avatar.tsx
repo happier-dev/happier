@@ -6,8 +6,10 @@ import { HappierText } from '../presentation/text/Text.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 
 export type AvatarProps = Readonly<{
-  /** The person's display name. It is the mark's accessible name and the seed of its colour. */
+  /** The person's accessible name and the seed of a name-based mark. */
   name: string;
+  /** A known Account on the surface's Home. The host can resolve its existing face. */
+  accountId?: string;
   /** `small` (16) beside a verb in a sentence, `medium` (20) at the end of a row. */
   size?: 'small' | 'medium';
   /** The signed Account presentation carries consent to display the ring. */
@@ -24,15 +26,15 @@ function monogram(name: string): string {
 
 /**
  * One person's mark — a pull request's author, a reviewer, an assignee — drawn by Happier's own avatar
- * owner, so people look the same in a plugin as everywhere else. It takes a name, never an image URL:
- * a plugin cannot make the app fetch a remote picture.
+ * owner from a display name and, when known, an Account on this Home.
  */
 export function Avatar(props: AvatarProps): ReactElement {
   const host = useOptionalPluginUiPresentationHost();
   const theme = usePluginTheme();
   const size = AVATAR_SIZE_PX[props.size ?? 'medium'];
   if (host?.renderAvatar) {
-    return <>{host.renderAvatar({ name: props.name, size, supporter: props.supporter, testID: props.testID })}</>;
+    return <>{host.renderAvatar({ name: props.name, size, supporter: props.supporter, testID: props.testID,
+      ...(props.accountId === undefined ? {} : { accountId: props.accountId }) })}</>;
   }
   return (
     <View

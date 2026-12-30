@@ -3,14 +3,15 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { renderScreen } from '@/dev/testkit';
+import { createCapturingLegendListMock, renderScreen } from '@/dev/testkit';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
+import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import type { AppTextProps, AppTextInputProps } from '@/components/ui/text/Text';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
 import { installSessionOpsNetworkBoundary, type SessionOpsRpcRequest } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirectoryResponseSchema,
@@ -21,6 +22,8 @@ import { DaemonWorkspaceFileListRequestSchema, type DaemonWorkspaceFileListReque
     type DaemonWorkspaceFileListResponse } from '@happier-dev/protocol/machines/workspaceFiles';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { t } from '@/text';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { SELECTION_LIST_VIRTUALIZATION_THRESHOLD } from '@/components/ui/selectionList/_constants';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -33,6 +36,13 @@ installNewSessionComponentsCommonModuleMocks({
 // The Account Action HTTP reply is the network boundary; sorting, caching,
 // Home/Account admission and the picker lifecycle remain real.
 const openMachinePathBrowserModalMock = vi.hoisted(() => vi.fn());
+
+const { module: projectPageRecycler } = createCapturingLegendListMock({ renderItems: true });
+vi.mock('@legendapp/list/react-native', async importOriginal => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    LegendList: React.forwardRef<unknown, Record<string, unknown>>((props, ref) =>
+        React.createElement(projectPageRecycler.LegendList, { ...props, ref })),
+}));
 type DirectoryReply = (Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'ok' | 'entries'>
     & Partial<Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'truncated'>>)
     | Extract<DaemonFilesystemListDirectoryResponse, { ok: false }>;
@@ -192,8 +202,9 @@ async function flushPathSelectionDynamicResolver() {
 }
 
 describe('PathSelectionList', () => {
-    it.each(['~', '~\\projects/child', ''])('keeps authored home intent %s through folder Enter and target preflight', async (intent) => {
-        const expectedIntent = intent || '~';
+    it.each(['~', '~\\projects/child', '', '/member/project '])('commits authored path %j through folder Enter and target preflight', async (intent) => {
+        const expectedIntent = intent.trim() || '~';
+        const onChangeDraftPath = vi.fn();
         const { PathSelectionList } = await import('./PathSelectionList');
         const { useNewSessionDirectoryPreflight } = await import('../hooks/screenModel/useNewSessionDirectoryPreflight');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -218,7 +229,7 @@ describe('PathSelectionList', () => {
             return <>
                 <PathSelectionList initialValue="" initialSuggestionMode="history" favorites={[]} recents={[]}
                     machineHomeDir="/home/happier.guest" machineId="member-machine" serverId={serverId}
-                    machinePlatform="unix" onCommit={setPath} onRequestClose={() => {}} />
+                    machinePlatform="unix" onCommit={setPath} onChangeDraftPath={onChangeDraftPath} onRequestClose={() => {}} />
                 <Text>{path && preflight.ready ? 'folder-ready' : 'folder-pending'}</Text>
             </>;
         }
@@ -236,6 +247,7 @@ describe('PathSelectionList', () => {
             await act(async () => {
                 screen.changeTextByTestId('path-selection-list:header:input', intent);
             });
+            if (intent) expect(onChangeDraftPath).toHaveBeenLastCalledWith(intent.trim());
             await act(async () => {
                 inputTarget.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
             });
@@ -391,6 +403,64 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it('commits a folder once when picked from the New Session popover', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const setSelectedPath = vi.fn();
+        const requestClose = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: null, targetServerId: null, selectedPath: '',
+                setSelectedPath, recentPaths: ['/work'],
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            await screen.pressByTestIdAsync('path-selection-list:path-root:option:recent:/work');
+            expect(setSelectedPath.mock.calls).toEqual([['/work']]);
+            expect(requestClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
+    it('browses and selects a rooted Windows folder from the New Session popover', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const parent = '\\work\\';
+        const folder = `${parent}repo`;
+        const machine = createMachineFixture({ id: 'm-1', metadata: createMachineMetadataFixture({
+            platform: 'win32', homeDir: 'C:\\Users\\tester', happyHomeDir: 'C:\\Users\\tester\\.happy-dev',
+        }) });
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ payload }) => ({
+            ok: true,
+            entries: DaemonFilesystemListDirectoryRequestSchema.parse(payload).path === parent
+                ? [{ type: 'directory', name: 'repo', path: folder }]
+                : [],
+        }));
+        const setSelectedPath = vi.fn();
+        const setDraftSelectedPath = vi.fn();
+        const requestClose = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: machine, targetServerId: 'srv_1', selectedPath: 'C:\\Users\\tester',
+                setSelectedPath, setDraftSelectedPath,
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', `${parent}re`); });
+            await flushPathSelectionDynamicResolver();
+            const rowId = `path-selection-list:path-root:option:in-folder:${folder}`;
+            expect(screen.findByTestId(rowId)).not.toBeNull();
+            await screen.pressByTestIdAsync(rowId);
+            expect(setDraftSelectedPath).toHaveBeenLastCalledWith(folder);
+            expect(setSelectedPath).toHaveBeenCalledWith(folder);
+        } finally { await screen.unmount(); }
+    });
+
     it('names and finds saved Projects on this computer before any Session uses them', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
@@ -403,6 +473,7 @@ describe('PathSelectionList', () => {
             checkout('used', 'm-1', '/Users/leeroy/used'), checkout('elsewhere', 'm-2', '/Users/leeroy/elsewhere'),
         ], relationships: [], organizations: [{
             key: { kind: 'project-organization', serverId: scope.serverId, projectKey: 'shop' },
+            revision: 1,
             value: { label: 'Maple Studio' },
         }], revisionsByPhysicalKey: {} } });
         const onChangeSelectedPath = vi.fn();
@@ -411,7 +482,6 @@ describe('PathSelectionList', () => {
                 machineHomeDir="/Users/leeroy" selectedPath="~" initialSuggestionMode="history"
                 onChangeSelectedPath={onChangeSelectedPath}
                 recentPaths={['/Users/leeroy/used']} favoriteDirectories={['~/starred']} onChangeFavoriteDirectories={() => {}}
-                usePickerSearch={false} searchQuery="" onChangeSearchQuery={() => {}}
                 machineBrowse={{ enabled: true, machineId: 'm-1', serverId: scope.serverId }}
             />,
         );
@@ -590,10 +660,13 @@ describe('PathSelectionList', () => {
 
         await flushPathSelectionDynamicResolver();
 
-        const rows = screen.tree.root.findAll(node => typeof node.type === 'string'
+        const rows = () => screen.tree.root.findAll(node => typeof node.type === 'string'
             && /^path-selection-list:path-root:option:in-folder:[^:]+$/.test(String(node.props.testID ?? '')))
             .map(node => String(node.props.testID).split(':').at(-1));
-        expect([...new Set(rows)]).toEqual(['/Users/leeroy/harbour-notes', '/Users/leeroy/.npm']);
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            expect([...new Set(rows())]).toEqual(['/Users/leeroy/harbour-notes', '/Users/leeroy/.npm']);
+        }, { timeout: 5_000 });
         act(() => screen.tree.unmount());
     });
 
@@ -686,6 +759,35 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it.each([
+        { machinePlatform: 'windows', root: 'C:\\', machineHomeDir: 'D:\\Users\\me' },
+        { machinePlatform: 'unix', root: '/', machineHomeDir: '/home/me' },
+        { machinePlatform: 'unix', root: '/', machineHomeDir: '/Users/me' },
+    ] as const)('searches a capped $root from $machineHomeDir using the absolute root', async ({ machinePlatform, root, machineHomeDir }) => {
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,
+            entries: [{ type: 'directory', name: 'first', path: root + 'first' }] });
+        listWorkspaceFilesMock.mockImplementation(async ({ rootPath }) => ({
+            ok: true, paths: rootPath === root ? ['target/'] : [], truncated: false,
+        }));
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList initialValue={root} initialSuggestionMode="browse" favorites={[]} recents={[]}
+                machineHomeDir={machineHomeDir} machineId="m-1" serverId="srv_1" machinePlatform={machinePlatform}
+                onCommit={() => {}} onRequestClose={() => {}} />,
+        );
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', root); });
+            await flushPathSelectionDynamicResolver();
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', root + 'tar'); });
+            await vi.waitFor(async () => {
+                await flushPathSelectionDynamicResolver();
+                expect(screen.findByTestId('path-selection-list:path-root:option:in-folder:' + root + 'target')).not.toBeNull();
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('finds a typed name past the first listing page of a capped folder by asking the Machine (QA-BREADTH Q11)', async () => {
         // `/tmp` lists more folders than one page carries (`truncated`); the typed one is not on the page.
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,
@@ -740,7 +842,14 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('tells the person that Enter uses a typed folder that does not exist yet, instead of a bare "No matches"', async () => {
+    it.each([
+        ['Enter uses it at a keyboard', true, 'newSession.pathPicker.emptyNewFolder'],
+        ['it can be used, without a word about Enter, on touch', false, 'newSession.pathPicker.emptyNewFolderTouch'],
+    ] as const)('says for a typed folder that does not exist yet, instead of a bare "No matches", that %s', async (_case, keyboard, key) => {
+        // The device's pointer decides whether a keyboard is there; `matchMedia` is the browser's own answer.
+        vi.stubGlobal('window', Object.assign(Object.create(globalThis.window ?? null), {
+            matchMedia: () => ({ matches: keyboard, addEventListener: () => {}, removeEventListener: () => {} }),
+        }));
         // Live 2026-10-16 (PLUGVIS r2k/r2l): typing a new folder name showed only "No matches".
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({
             ok: true,
@@ -768,9 +877,10 @@ describe('PathSelectionList', () => {
         await flushPathSelectionDynamicResolver();
 
         const { t } = await import('@/text');
-        expect(screen.getTextContent()).toContain(t('newSession.pathPicker.emptyNewFolder'));
+        expect(screen.getTextContent()).toContain(t(key));
         expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
         act(() => screen.tree.unmount());
+        vi.unstubAllGlobals();
     });
 
     it('opens the machine path browser modal with the authored home intent as initialPath', async () => {
@@ -960,6 +1070,49 @@ describe('PathSelectionList', () => {
         const prefixSlot = screen.findByTestId('path-selection-list:header:input-prefix');
         expect(prefixSlot).toBeNull();
         act(() => screen.tree.unmount());
+    });
+
+    it('finds saved Projects by name and carries that search into More while browsing the held folder', async ({ onTestFinished }) => {
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { createSavedProjectPlacementSection } = await import('../newSessionPlacementSelectionStep');
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const scope = getStorage().getState().profileScope!;
+        const initialValue = '/home/maya/current';
+        const names = ['Archive', ...Array.from({ length: SELECTION_LIST_VIRTUALIZATION_THRESHOLD + 1 },
+            (_, index) => `Maple ${String(index).padStart(2, '0')}`)];
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: names.map((label, index) => ({
+            id: `project-${index}`, serverId: scope.serverId, machineId: 'm-1',
+            rootPath: `/srv/projects/${String(index).padStart(3, '0')}`, label, createdAtMs: index,
+        })) });
+        const onSelect = vi.fn();
+        const screen = await renderScreen(<PathSelectionList initialValue={initialValue} initialSuggestionMode="history"
+            favorites={[]} recents={[]} machineHomeDir="/home/maya" machineId="m-1" serverId={scope.serverId} machinePlatform="unix"
+            onCommit={() => {}} onRequestClose={() => {}}
+            leadingSections={[createSavedProjectPlacementSection({ query: { kind: 'saved' }, scope, onSelect })]} />);
+        onTestFinished(() => screen.unmount());
+        const lastProject = `Maple ${SELECTION_LIST_VIRTUALIZATION_THRESHOLD}`;
+        await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', lastProject); });
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            await measureMountedCollections(screen);
+            expect(screen.getTextContent()).toContain(lastProject);
+            expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalledWith(
+                expect.objectContaining({ payload: expect.objectContaining({ path: initialValue }) }));
+        });
+        expect(screen.getTextContent()).not.toContain('Archive');
+        await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', 'Maple'); });
+        const more = `path-selection-list:path-root:option:new-session-saved-projects-more:${SELECTION_LIST_VIRTUALIZATION_THRESHOLD}`;
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            await measureMountedCollections(screen, { width: 1200, height: 3200 });
+            expect(screen.findByTestId(more)).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync(more);
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`path-selection-list:new-session-saved-projects:${SELECTION_LIST_VIRTUALIZATION_THRESHOLD}:option:new-session-seeded-placement:0`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(lastProject);
+        });
+        expect(screen.getTextContent()).not.toContain('Archive');
     });
 
     it('renders the header path value with start ellipsis', async () => {
@@ -1298,6 +1451,32 @@ describe('PathSelectionList', () => {
             act(() => screen.tree.unmount());
         });
 
+        it('preserves both favorite spellings for another Machine when a person stars an unrelated row', async () => {
+            const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
+            let persisted = ['~/work', '/home/alex/work'];
+            const props = {
+                selectedPath: '',
+                onChangeSelectedPath: vi.fn(),
+                recentPaths: ['/other'],
+                onChangeFavoriteDirectories: (paths: string[]) => { persisted = paths; },
+            };
+            const screenA = await renderScreen(
+                <NewSessionPathSelectionContent {...props} machineHomeDir="/home/alex" favoriteDirectories={persisted} />,
+            );
+            expect(screenA.findByTestId('path-selection-list:path-root:option:favorite:/home/alex/work')).not.toBeNull();
+            await screenA.pressByTestIdAsync('path-selection-list:path-root:option:recent:/other:favorite-toggle');
+
+            expect(persisted).toEqual(['~/work', '/home/alex/work', '/other']);
+            act(() => screenA.tree.unmount());
+
+            const screenB = await renderScreen(
+                <NewSessionPathSelectionContent {...props} machineHomeDir="/home/blair" favoriteDirectories={persisted} />,
+            );
+            expect(screenB.findByTestId('path-selection-list:path-root:option:favorite:/home/alex/work')).not.toBeNull();
+            expect(screenB.findByTestId('path-selection-list:path-root:option:favorite:/home/blair/work')).not.toBeNull();
+            act(() => screenB.tree.unmount());
+        });
+
         it('updates an IN THIS FOLDER favorite-toggle immediately after press while the directory rows stay cached', async () => {
             const onCommit = vi.fn();
             listMachineFileBrowserDirectoryEntriesMock.mockResolvedValueOnce({
@@ -1506,6 +1685,49 @@ describe('PathSelectionList', () => {
             )).toBeNull();
             act(() => screen.tree.unmount());
         });
+    });
+
+    it('keeps saved directories scrollable after a large folder gives way to a missing parent', async () => {
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ payload }) => {
+            const { path } = DaemonFilesystemListDirectoryRequestSchema.parse(payload);
+            if (path === '/missing' || path === '/missing/') return { ok: false, error: 'ENOENT: no such file or directory' };
+            return {
+                ok: true,
+                entries: Array.from({ length: SELECTION_LIST_VIRTUALIZATION_THRESHOLD + 1 }, (_, index) => {
+                    const name = `folder-${String(index).padStart(3, '0')}`;
+                    return { type: 'directory' as const, name, path: `/tmp/${name}` };
+                }),
+            };
+        });
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList initialValue="/tmp/" initialSuggestionMode="browse"
+                favorites={[{ path: '/saved/starred' }]} recents={[{ path: '/saved/last', lastUsedAt: 1 }]}
+                machineHomeDir="/home/me" machineId="m-1" serverId="srv_1" machinePlatform="unix"
+                onCommit={() => {}} onRequestClose={() => {}} />,
+        );
+        try {
+            const typePath = async (path: string) => {
+                await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', path); });
+                await flushPathSelectionDynamicResolver();
+            };
+            await typePath('/tmp/folder-');
+            const directoryScroller = 'path-selection-list:section:in-this-folder:virtualized';
+            expect(screen.findByTestId(directoryScroller)).not.toBeNull();
+
+            await typePath('/tmp/folder-050');
+            expect(screen.findByTestId(directoryScroller)).not.toBeNull();
+
+            await typePath('/missing/name');
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('path-selection-list:path-root:option:recent:/saved/last')).not.toBeNull();
+            });
+            const scroller = screen.findByTestId('path-selection-list:bodyVirtualizedList');
+            expect(scroller?.findAll(node =>
+                node.props.testID === 'path-selection-list:path-root:option:recent:/saved/last').length ?? 0).toBeGreaterThan(0);
+        } finally {
+            act(() => screen.tree.unmount());
+        }
     });
 
     /**

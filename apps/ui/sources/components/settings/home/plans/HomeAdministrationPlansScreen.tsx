@@ -101,19 +101,20 @@ function PlansEditor(
   props: Readonly<{ serverId: string; binding: HomeAdministrationBinding }>,
 ) {
   const { binding } = props;
-  const features = useHomeConsoleFeatures(props.serverId);
   usePreferredLanguage();
   const locale = getAppFormattingLocale();
   const governance =
     binding.kind === 'bound' && binding.state.kind === 'ready'
       ? binding.state
       : null;
+  const scope = binding.kind === 'bound' ? binding.scope : null;
+  const features = useHomeConsoleFeatures(props.serverId, scope, governance?.projection ?? null);
   const available =
     governance !== null &&
     isHomeConsoleDestinationAvailable('plans', governance.projection, features);
   const { snapshot, refresh, adopt } = useHomeAdministrationRead(
     available ? homePlansEditorRead : null,
-    binding.kind === 'bound' ? binding.scope : null,
+    scope,
   );
   const read = snapshot?.data ?? null;
   const fields = React.useMemo(
@@ -346,6 +347,7 @@ function PlansEditor(
     >
       {(context) => {
         const isOwner = context.projection.capabilities.manageHomeSettings;
+        if (isOwner && features.hasPlanCatalogue === null) return <PlansPlaceholder />;
         if (!available) {
           return (
             <ItemGroup>

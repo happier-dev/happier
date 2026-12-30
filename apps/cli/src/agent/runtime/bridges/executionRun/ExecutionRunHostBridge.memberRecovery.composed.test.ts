@@ -16,6 +16,7 @@ import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/b
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { buildExecutionRunProfileStartParams, runWithScmExecutionRunAccountScope } from './profileStart';
@@ -405,7 +406,14 @@ it.each([
           readNativeOfferedModel.mockRejectedValueOnce(Object.assign(new Error('Selected source is unavailable.'), {
             code: 'provider_catalog_unavailable',
           }));
-          expect(await executeRound()).toMatchObject({ ok: false, errorCode: 'provider_catalog_unavailable' });
+          // A Review starts without a readable model list.
+          const withoutCatalog = ExecutionRunActionResponseSchema.parse(await executeRound());
+          expect(withoutCatalog).toMatchObject({ ok: true, result: { runId: expect.any(String),
+            reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 3 } } });
+          if (!withoutCatalog.ok) return;
+          const { runId } = withoutCatalog.result as { runId: string };
+          await fixture.bridge!.stop(runId);
+          await fixture.bridge!.waitForTerminal(runId);
           const unavailable = () => machineActions.execute('execution.run.action', request, {
             ...buildActionExecutorContextForRpc({ actionId: 'execution.run.action', serverId: requester.serverId,
               callerAuthority: 'present_user', callerInputAuthorization: authorization, localActionContext: { surface: 'rpc', actionAutomationPort } }),
@@ -437,6 +445,157 @@ it.each([
       }
     } });
   } finally {
+    await rm(repository.rootPath, { recursive: true, force: true });
+  }
+});
+
+it('refuses a shared Review round before reading the Session owner’s Preset vault', async () => {
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-preset-vault-' });
+  const bobAccountId = 'guest-account';
+  const bobToken = 'fixture-bob';
+  const reviewId = 'c14fb2ec-5aa8-4744-998d-57500c3c0d0f';
+  let vaultValue = 'fixture-alice-initial';
+  const acquire = vi.fn(async () => ({ ok: true as const, value: vaultValue }));
+  const vault = await createSecretSourceHostFixture({ runtime: { acquire } });
+  let ownerRecords: ReviewRecordPortV1;
+  const reviewComments = createReviewRunCommentService({ cwd: repository.rootPath,
+    scope: { workspace: { machineId: 'admitted-machine', path: repository.rootPath } },
+    reviewRecords: {
+      start: input => ownerRecords.start(input),
+      settle: input => ownerRecords.settle(input),
+      linkExecutionRun: input => ownerRecords.linkExecutionRun(input),
+    },
+    execute: async () => { throw new Error('Unexpected comment publication'); },
+  });
+  const secretReferenceOverlay = { v: 1 as const, bindings: {
+    PRESET_TOKEN: { ref: 'happier:shared-secret:v1:preset-vault', revision: 1 },
+  } };
+  try {
+    await withAdmittedSessionRun({
+      directOwner: true, sessionDirectory: repository.rootPath, reviewComments,
+      runtimePluginIds: ['happier.scm.backend.git'],
+      replayTranscript: { guestToken: bobToken, rows: [], observeRead() {} },
+      sessionSavedSecrets: {
+        sources: vault.host,
+        resources: accountId => [{
+          resourceId: 'preset-vault', ownerAccountId: accountId, relationship: 'owner', displayName: 'Preset field',
+          kind: 'token', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+          storedContent: { t: 'plain', v: { v: 2, name: 'Preset field', kind: 'token',
+            source: { kind: 'external', contribution: vault.contribution, account: 'alice-vault', reference: 'op://vault/item/field' },
+          } },
+        }],
+      },
+      registerArtifactHome(home, { accountId }) {
+        const artifacts = registerPlainArtifactRoutes(home, accountId);
+        const reviewPath = `/v1/artifacts/${reviewId}`;
+        home.addHook('onRequest', async (request, reply) => {
+          if (!request.url.startsWith('/v1/artifacts') || request.headers.authorization !== `Bearer ${bobToken}`) return;
+          if (request.url === '/v1/artifacts/read') return;
+          if (request.url !== reviewPath) return reply.code(403).send();
+        });
+        home.addHook('preSerialization', async (request, _reply, payload) => {
+          if (request.url !== reviewPath) return payload;
+          const row = artifacts.read(reviewId);
+          if (!row) return payload;
+          if (request.method === 'GET' && request.headers.authorization === `Bearer ${bobToken}`) {
+            return { ...row, access: 'edit' };
+          }
+          // Home stores provenance for the new body revision, clearing it when omitted.
+          if (request.method === 'POST' && payload && typeof payload === 'object'
+            && 'success' in payload && payload.success === true
+            && request.body && typeof request.body === 'object' && !('provenance' in request.body)) {
+            delete row.provenance;
+          }
+          return payload;
+        });
+      },
+      async run(fixture) {
+        const sawVaultValue = () => [...fixture.nativeOpen.mock.calls, ...fixture.nativeDetachedOpen.mock.calls]
+          .some(([request]) => request.launchEnvironment?.values.PRESET_TOKEN === vaultValue);
+        const owner = fixture.requesterWorkAttributionV1;
+        const sessionId = fixture.session.sessionId;
+        const bridge = fixture.bridge!;
+        const agentId = `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}`;
+        const backendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId });
+        const role = resolveRoleSelectionV1({ roleId: 'reviewer' });
+        if (!role.ok) throw new Error('Fixture reviewer is unavailable');
+        const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+          createCredentialedAccountArtifactStore(fixture.credentials)));
+        ownerRecords = {
+          read: (...args) => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.read(...args)),
+          start: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.start(input)),
+          settle: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.settle(input)),
+          linkExecutionRun: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.linkExecutionRun(input)),
+        };
+        const { reviewRound } = await ownerRecords.start({ reviewId, title: 'Shared Review', subjectKind: 'repository',
+          sourceKind: 'direct', reviewerIds: ['reviewer-1'], startedAt: 1 });
+        const started = await fixture.start({ sessionId, intent: 'review', cwd: repository.rootPath,
+          requesterWorkAttributionV1: owner, roleId: role.selection.roleId, resolvedRole: role.selection, secretReferenceOverlay,
+          intentInput: { instructions: 'Inspect.', scope: 'repository',
+            reviewers: [{ kind: 'engine', engineId: agentId }], reviewRound, reviewReviewerId: 'reviewer-1' } });
+        await vi.waitFor(() => expect(sawVaultValue(), JSON.stringify(bridge.get(started.runId)?.error)).toBe(true));
+        expect(acquire).toHaveBeenCalledTimes(1);
+        await bridge.stop(started.runId);
+        await bridge.waitForTerminal(started.runId);
+
+        const bob = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-bob', binding: {
+          accountId: bobAccountId, custodianAccountId: owner.accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'plain', serverIdentityId: 'srv_admitted_home', machineId: owner.machineId,
+          installationId: owner.installationId, actionId: 'execution.run.action', requestId: 'bob-round',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: owner.machineId },
+        } });
+        const custody = await admitRequesterAccountActionContext({ authorization: bob, credentials: { token: bobToken, encryption: null },
+          serverId: owner.serverId, serverIdentityId: 'srv_admitted_home', serverHttpBaseUrl: fixture.serverHttpBaseUrl, isCurrent: async () => true });
+        if (!custody) throw new Error('Bob’s admitted Account context is unavailable');
+        const actionAutomationPort = createActionAutomationPortV1({ accountId: bobAccountId,
+          seed: async () => ({ v: 1, rows: [] }), settle: async () => {},
+        });
+        try {
+          const rpc = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, localMachineId: owner.machineId,
+            encryptionMode: 'plain', authorizeRequest: async () => ({ ok: true }) });
+          const executor = createExecutionRunRpcActionExecutor({ manager: bridge, policy: resolveExecutionRunPolicy(),
+            isExecutionRunsEnabled: () => true, context: { sessionId, cwd: repository.rootPath, serverId: owner.serverId,
+              runtimeAccountId: owner.accountId,
+              resolveAgentStartContext: async context => resolveCliAgentStartContextV1({ sessionId, machineId: owner.machineId,
+                directory: repository.rootPath, metadata: {}, roles: { [role.selection.roleId]: role.selection },
+                backendTarget, callerPermissionMode: context.callerPermissionMode ?? 'read-only',
+                starterDepth: 0, turnDepth: 0, settings: null }),
+            } });
+          registerExecutionRunActionRpcHandlers(rpc, { executor, defaultSessionId: sessionId,
+            machineId: owner.machineId, serverId: owner.serverId, runtimeAccountId: owner.accountId });
+          const request = { runId: started.runId, actionId: 'review.new_round', input: { fresh: true } };
+          vaultValue = 'fixture-alice-next-round';
+          const bobRound = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, {
+            rpcContext: { callerAuthority: 'present_user', callerInputAuthorization: custody.authorization },
+            admissionResult: { ok: true },
+            localActionContext: { surface: 'rpc', actionAutomationPort },
+          });
+          expect({ response: bobRound, vaultReads: acquire.mock.calls.length }, JSON.stringify(bobRound)).toMatchObject({
+            vaultReads: 1,
+            response: { ok: false, errorCode: 'provider_secret_unavailable' },
+          });
+          const ownerRound = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, {
+            verifiedPeerAuthority: 'present_user',
+            admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
+          });
+          const admitted = ExecutionRunActionResponseSchema.parse(ownerRound);
+          if (!admitted.ok || !admitted.result || typeof admitted.result !== 'object'
+            || !('runId' in admitted.result) || typeof admitted.result.runId !== 'string') {
+            throw new Error(`The owner’s round did not return a Run: ${JSON.stringify(ownerRound)}`);
+          }
+          const { runId } = admitted.result;
+          await vi.waitFor(() => expect(sawVaultValue(), JSON.stringify(bridge.get(runId)?.error)).toBe(true));
+          expect(acquire).toHaveBeenCalledTimes(2);
+          await bridge.stop(runId);
+          await bridge.waitForTerminal(runId);
+        } finally {
+          actionAutomationPort.dispose();
+          await custody.dispose();
+        }
+      },
+    });
+  } finally {
+    await vault.dispose();
     await rm(repository.rootPath, { recursive: true, force: true });
   }
 });

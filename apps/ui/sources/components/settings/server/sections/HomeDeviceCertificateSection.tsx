@@ -12,7 +12,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useHomeClientCertificate, type HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { resolveAdditionalSavedHomeCertificateAddress, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -29,7 +29,16 @@ export function HomeDeviceCertificateSection(props: Readonly<{
     testID: string;
 }>) {
     const address = resolveHomeConnectionAddress(props.home);
-    const certificate = useHomeClientCertificate({ address, mode: 'saved', enabled: true });
+    const gateway = resolveAdditionalSavedHomeCertificateAddress(props.home);
+    return <>
+        <HomeDeviceCertificateCard address={address} homeId={props.home.id} testID={props.testID} />
+        {gateway && <HomeDeviceCertificateCard address={gateway} homeId={props.home.id} testID={`${props.testID}.gateway`} />}
+    </>;
+}
+
+function HomeDeviceCertificateCard(props: Readonly<{ address: string; homeId: string; testID: string }>) {
+    const { address, homeId } = props;
+    const certificate = useHomeClientCertificate({ address, targetProfileId: homeId, mode: 'saved', enabled: true });
     const { choose, remove, origin } = certificate;
     const onChoose = React.useCallback(() => {
         fireAndForget(choose(), { tag: 'HomeDeviceCertificateSection.replace' });
@@ -52,8 +61,8 @@ export function HomeDeviceCertificateSection(props: Readonly<{
                     <HomeAddressCertificatePanel certificate={certificate} onChoose={onChoose} onRemove={onRemove} testID={props.testID} />
                 </SectionContentRow>
                 {certificate.binding && origin ? (
-                    <CertificateDetails key={`${props.home.id}:${origin}`} certificate={certificate}
-                        homeId={props.home.id} origin={origin} testID={`${props.testID}.details`} />
+                    <CertificateDetails key={`${homeId}:${origin}`} certificate={certificate}
+                        homeId={homeId} origin={origin} testID={`${props.testID}.details`} />
                 ) : null}
             </ItemGroup>
         </Reanimated.View>

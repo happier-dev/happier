@@ -20,13 +20,7 @@ Code running for one Session reads `sessionProcessEnvironment()` and the Session
 
 ## Commands and validation
 
-Use pnpm and the package scripts. TypeScript changes require:
-
-```bash
-pnpm --filter @happier-dev/cli run typecheck
-```
-
-Use the smallest relevant test slice while iterating and broaden before handoff. CLI unit tests must not force a full CLI `dist` build.
+Follow [Testing and landing](../../docs/testing.md) for focused checks and landed typecheck results. CLI unit tests must not force a full CLI `dist` build.
 
 ## TypeScript, logging, and secrets
 
@@ -55,6 +49,7 @@ Details: [Agent catalog](../../docs/agents-catalog.md), [Providers](../../docs/p
 - `../ui/sources/text/bundledPluginTranslationKeys.generated.ts`
 - `../ui/sources/text/bundledPluginTranslations/<locale>.generated.ts`
 - `../ui/sources/voice/registry/generatedBundledVoiceEntries.ts`
+- `../ui/sources/voice/registry/generatedBundledVoiceDirectSpeech.ts`
 - `../ui/sources/voice/registry/generatedBundledVoiceRuntimeEntries.ts`
 
 Voice runtime `.ios.ts` / `.android.ts` siblings are emitted only when manifest-declared platform membership differs from the common file. Platform package exports select each plugin implementation; equal host projections share one file.
@@ -62,7 +57,7 @@ Voice runtime `.ios.ts` / `.android.ts` siblings are emitted only when manifest-
 The normalized CLI manifest projections in `assets/bundled-plugin-manifests/*.json` are the tracked clean-checkout declaration source. The generated TypeScript locator module carries paths and metadata only; catalog consumers read declarations lazily through the bundled manifest reader. `packages/plugins/*/.happier-plugin/plugin.json` is an on-demand package artifact, produced alongside the runtime for distribution; some copies remain tracked. Source Agent preparation consumes the tracked JSON projections without requiring packaged artifacts. A `--workspace` write validates selected packages from current source and uses the last published catalog declarations for peers. Cross-plugin identity, reference and targeted-contribution checks involving the selection still apply; package artifacts are prepared only for selected packages. Unscoped writes and every `--mode check` continue to validate all current source.
 
 - Change the generator, never an emitted file. A hand edit to any emitted artifact is erased by the next run and is a review finding; the real defect is in the generator, in a bundled plugin's manifest, or in the bundled-plugin membership list.
-- Regeneration is the **last** step of a batch and runs **once**. Adding, renaming or re-manifesting a bundled plugin invalidates every emitted artifact, and several programs do this concurrently. Land every manifest/membership source change first, then run one regeneration:
+- Use the publisher to refresh the bundled projections consumed by the live runtime when source changes would leave them stale. For loadability and landing, follow [root Git safety](../../AGENTS.md#multi-agent-and-git-safety).
 
   ```bash
   node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/build-owned/generateBundledPluginEntries.ts --mode write
@@ -73,7 +68,6 @@ The normalized CLI manifest projections in `assets/bundled-plugin-manifests/*.js
   - The same check compares every present packaged `plugin.json`, including tracked copies, against its normalized authored declaration and runner registrations. Missing ignored package artifacts are not required for a clean source checkout. A drift error includes the exact scoped `--mode write --package-artifacts --workspace <package>` regeneration command.
   - Byte equality across a shared-dependency rebuild is not a plugin-projection contract; only the semantic projection drift check is wired.
   - `--scope projections` is check-only; `--mode write` always publishes the full scope.
-- **The producer and its tracked projections are one publication closure; land them in one commit.** The closure is the build-owned generator plus its helpers and test in `scripts/build-owned/` and **every tracked projection** it emits (not only the ones listed above). Installed `packages/plugins/*/.happier-plugin/**` bytes are materialized from those sources at publication; tracked `plugin.json` copies are part of the closure. Pack-time publication compares the current source package tree directly with the prepared package tree before replacement; there is no committed byte ledger or compatibility generator entrypoint. Establish tracked membership from `git ls-tree -r --name-only HEAD <path>` at the moment you commit — never from a filename or from an earlier note in this file.
 
 ## Terminal and integrations
 

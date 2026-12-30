@@ -43,7 +43,6 @@ type TakeoverSemanticRequest = Extract<
 >;
 type TakeoverStartIntent = ExternalSessionTakeoverStartInputV1['request'];
 const TAKEOVER_SOURCE_CAPTURE_MAX_BYTES = 512 * 1024;
-const TAKEOVER_SOURCE_CAPTURE_MAX_ITEMS = 1;
 
 export async function captureExternalSessionTakeoverSourceSnapshot(
   readPage: () => Promise<Partial<Pick<ExternalSessionTranscriptPage, 'tailCursor' | 'diagnostics'>>>,
@@ -275,7 +274,6 @@ export function createDefaultExternalSessionTakeoverStartActionExecutor(
           remoteSessionId: loaded.session.remoteSessionId,
           direction: 'older',
           maxBytes: TAKEOVER_SOURCE_CAPTURE_MAX_BYTES,
-          maxItems: TAKEOVER_SOURCE_CAPTURE_MAX_ITEMS,
         }),
       );
       return {
@@ -307,9 +305,9 @@ function classifyStartFailure(error: unknown): ExternalSessionOperationActionRes
   }
   const code = error instanceof Error ? error.message : '';
   if (error instanceof ExternalSessionOperationRecordAdmissionError) {
-    return error.reason === 'conflicting_operation'
-      ? failure('operation_conflict', 'Another external-session operation is active.')
-      : failure('internal_error', 'Takeover operation inventory could not be read.');
+    if (error.reason === 'session_operation_active') return activeOperationFailure();
+    if (error.reason === 'conflicting_operation') return idempotencyConflictFailure();
+    return failure('internal_error', 'Takeover operation inventory could not be read.');
   }
   if (code === 'external_session_takeover_start_source_changed') {
     return failure('source_changed', 'Linked external session identity changed.');
@@ -324,7 +322,7 @@ function classifyStartFailure(error: unknown): ExternalSessionOperationActionRes
     );
   }
   if (code === 'external_session_operation_projection_conflict') {
-    return failure('operation_conflict', 'Another external-session operation is active.');
+    return activeOperationFailure();
   }
   return failure('internal_error', 'Takeover operation could not be started.');
 }
@@ -334,6 +332,14 @@ function failure(
   message: string,
 ): Extract<ExternalSessionOperationActionResponseV1, { ok: false }> {
   return { ok: false, error: { code, message } };
+}
+
+function activeOperationFailure() {
+  return failure('operation_conflict', 'Another external-session operation is active.');
+}
+
+function idempotencyConflictFailure() {
+  return failure('operation_conflict', 'Takeover idempotency request changed.');
 }
 
 function settledTakeoverReplayFailure() {
@@ -384,7 +390,7 @@ async function readConvergedTakeoverOperation(
 ): Promise<
   | Readonly<{ status: 'record'; record: ExternalSessionOperationRecordV1 }>
   | Readonly<{ status: 'terminal_receipt' }>
-  | Readonly<{ status: 'conflict' }>
+  | Readonly<{ status: 'conflict' | 'session_operation_active' }>
   | Readonly<{ status: 'retry_acquire' }>
   | Readonly<{ status: 'failed' }>
 > {
@@ -403,7 +409,9 @@ async function readConvergedTakeoverOperation(
   if (published.kind === 'terminal_receipt') {
     return { status: 'terminal_receipt' };
   }
-  if (published.kind === 'conflict') return { status: 'conflict' };
+  if (published.kind === 'conflict' || published.kind === 'session_operation_active') {
+    return { status: published.kind };
+  }
   if (published.kind === 'legacy_unavailable') return { status: 'failed' };
   if (!waitForRelease) return { status: 'failed' };
   let waited: Awaited<ReturnType<NonNullable<typeof waitForRelease>>>;
@@ -420,7 +428,9 @@ async function readConvergedTakeoverOperation(
   if (afterWait.kind === 'terminal_receipt') {
     return { status: 'terminal_receipt' };
   }
-  if (afterWait.kind === 'conflict') return { status: 'conflict' };
+  if (afterWait.kind === 'conflict' || afterWait.kind === 'session_operation_active') {
+    return { status: afterWait.kind };
+  }
   if (afterWait.kind === 'legacy_unavailable') return { status: 'failed' };
   return { status: 'retry_acquire' };
 }
@@ -468,12 +478,8 @@ export function createExternalSessionTakeoverStartActionExecutor(
         }
         throw error;
       }
-      if (admission.kind === 'conflict') {
-        return failure(
-          'operation_conflict',
-          'Takeover idempotency request changed.',
-        );
-      }
+      if (admission.kind === 'session_operation_active') return activeOperationFailure();
+      if (admission.kind === 'conflict') return idempotencyConflictFailure();
       if (admission.kind === 'legacy_unavailable') {
         return failure(
           'source_unavailable',
@@ -493,7 +499,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
             projectExternalSessionTakeoverIdempotencyIntent(intent),
           )
         ) {
-          return failure('operation_conflict', 'Takeover idempotency request changed.');
+          return idempotencyConflictFailure();
         }
         try {
           const converged = dependencies.convergeProgress
@@ -587,12 +593,8 @@ export function createExternalSessionTakeoverStartActionExecutor(
         if (converged.status === 'terminal_receipt') {
           return settledTakeoverReplayFailure();
         }
-        if (converged.status === 'conflict') {
-          return failure(
-            'operation_conflict',
-            'Takeover idempotency request changed.',
-          );
-        }
+        if (converged.status === 'session_operation_active') return activeOperationFailure();
+        if (converged.status === 'conflict') return idempotencyConflictFailure();
         if (converged.status === 'record') {
           const convergedRecord = converged.record;
           if (
@@ -605,10 +607,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
               projectExternalSessionTakeoverIdempotencyIntent(intent),
             )
           ) {
-            return failure(
-              'operation_conflict',
-              'Takeover idempotency request changed.',
-            );
+            return idempotencyConflictFailure();
           }
           try {
             const published = dependencies.convergeProgress
@@ -635,7 +634,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
         }
       }
       if (acquired.status !== 'acquired') {
-        return failure('operation_conflict', 'Takeover operation is already active.');
+        return activeOperationFailure();
       }
 
       let record: ExternalSessionOperationRecordV1;

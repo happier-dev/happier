@@ -1,3 +1,4 @@
+import { computeSessionKeyDigestV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -64,6 +65,19 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     expect(JSON.stringify(Reflect.get(fields, 'usageTimingV1'))).not.toContain('Private');
     expect(JSON.stringify(Reflect.get(fields, 'usageTimingV1'))).not.toContain('privateRequestId');
     expect(fields.ownerMetadata.t).toBe('encrypted');
+  });
+
+  it.each(['dataKey', 'legacy'] as const)('binds a named encrypted Session using %s custody', encryptionVariant => {
+    const sessionId = 'created-session';
+    const encryptionKey = new Uint8Array(32).fill(19);
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', metadata, agentState: null,
+      preparedFinalSessionId: sessionId, encryptionKey, encryptionVariant,
+    });
+    expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: fields }))
+      .toMatchObject({ ownerMetadata: { sessionId,
+        sessionKeyDigest: computeSessionKeyDigestV1(sessionId, encryptionVariant === 'dataKey' ? encryptionKey : null) } });
   });
 
   it('creates and opens a current layout-1 tuple with only post-rotation content custody', () => {

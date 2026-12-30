@@ -86,6 +86,7 @@ export async function requireRequesterLinkedExternalSession(
     });
     const lookup = await resolveExternalSessionIndexedTagLookup({ ...identity, source, tagCandidates,
         credentials: scope.credentials, accountEncryptionMode: scope.accountEncryptionCurrentness.mode,
+        admittedCurrentness: scope.accountEncryptionCurrentness,
         resolveSourceKey: sourceKeyOwner.resolveSourceKey, signal: scope.signal,
     });
     if (lookup.state === 'available' && lookup.existing?.kind === 'external_link'

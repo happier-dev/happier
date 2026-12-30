@@ -22,6 +22,7 @@ import type {
   ScmPullRequestSummary,
   ScmRepositoryCloneTarget,
 } from '@happier-dev/plugin-sdk/scm';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { isRecord, readTrimmedString as readString } from '@happier-dev/plugin-sdk';
 
 import { bitbucketHostingProviderAdapter } from '../adapter.js';
@@ -47,6 +48,7 @@ import {
   matchesBitbucketBranchHeadContext,
 } from './branchHeadContext.js';
 import {
+  BitbucketApiAdapterError,
   createBitbucketAuthRequiredError,
   createBitbucketCommandFailedError,
   createBitbucketInvalidRequestError,
@@ -278,6 +280,12 @@ export function createBitbucketApiAdapter(params?: Readonly<{
   }
 
   async function createPullRequest(input: ScmHostingProviderPullRequestCreateInput): Promise<ScmPullRequestSummary> {
+    if (input.draft === true) {
+      throw Object.assign(
+        new BitbucketApiAdapterError('Draft pull request creation is unsupported', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED),
+        { effectNotApplied: true },
+      );
+    }
     const coordinates = readBitbucketRepositoryCoordinates(input.provider);
     const auth = await withAuth(input);
     const raw = await requestBitbucketJson({
@@ -315,28 +323,29 @@ export function createBitbucketApiAdapter(params?: Readonly<{
     const coordinates = readBitbucketOriginCoordinates(input.provider);
     const owner = normalizeOwner(input.owner);
     const repositoryName = normalizeRepositoryName(input.repositoryName);
-    const raw = await requestBitbucketJson({
-      provider: input.provider,
-      fetcher,
-      auth,
-      url: bitbucketRepositoryApiUrl({
-        coordinates: { ...coordinates, workspace: owner, repository: repositoryName },
-      }),
-      init: { method: 'GET' },
-      signal: input.signal,
-    }).catch((error) => {
+    try {
+      const raw = await requestBitbucketJson({
+        provider: input.provider,
+        fetcher,
+        auth,
+        url: bitbucketRepositoryApiUrl({
+          coordinates: { ...coordinates, workspace: owner, repository: repositoryName },
+        }),
+        init: { method: 'GET' },
+        signal: input.signal,
+      });
+      const mapped = mapBitbucketRepositorySummary({
+        provider: input.provider,
+        raw,
+        owner,
+        repositoryName,
+      });
+      if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
+      return mapped;
+    } catch (error) {
       if (isBitbucketNotFoundError(error)) return null;
       throw error;
-    });
-    if (!raw) return null;
-    const mapped = mapBitbucketRepositorySummary({
-      provider: input.provider,
-      raw,
-      owner,
-      repositoryName,
-    });
-    if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
-    return mapped;
+    }
   }
 
   return Object.freeze({

@@ -1,7 +1,7 @@
 import { act } from 'react-test-renderer';
 import { createElement, Profiler, useLayoutEffect, type ProfilerOnRenderCallback, type PropsWithChildren } from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { MachineAgentInventoryItem} from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -19,6 +19,8 @@ import { resolveMachineAgentPickerPlacement, resolveMachineAgentStatus } from '@
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
+import { teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 
 // Socket.IO is hoisted to the harness boundary: the static imports above load scoped-RPC consumers,
@@ -150,8 +152,8 @@ describe('machine inventory lifecycle boundary', () => {
                 artifactDataKeys: new Map(), applySessions: () => {}, fetchSessions: () => {}, applyMessages: () => {},
                 onSessionVisible: () => {}, isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0,
                 markSessionMaterializedMaxSeq: () => {}, onMessageGapDetected: () => {}, assumeUsers: async () => {},
-                applyTodoSocketUpdates: async () => {}, invalidateMachines, invalidateSessions: () => {}, invalidateArtifacts: () => {},
-                invalidateFriends: () => {}, invalidateFeed: () => {}, invalidateAutomations: () => {}, invalidateTodos: () => {}, log: { log: () => {} },
+                invalidateMachines, invalidateSessions: () => {}, invalidateArtifacts: () => {},
+                invalidateFriends: () => {}, invalidateFeed: () => {}, invalidateAutomations: () => {}, log: { log: () => {} },
             }));
         };
         try {
@@ -728,8 +730,9 @@ describe('machine inventory lifecycle boundary', () => {
         const { useNewSessionBackendTargetState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState');
         const { createResolvedAgentCatalogEntryFixture } = await import('@/dev/testkit/fixtures/agentCatalogFixtures');
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
-        const server = await network.addHome('https://fresh-composer-account.example.test', 'fresh-composer-account');
-        const scope = { serverId: server.id, accountId: 'fresh-composer-account' };
+        const accountId = `fresh-composer-${selectionSource}`;
+        const server = await network.addHome(`https://${accountId}.example.test`, accountId);
+        const scope = { serverId: server.id, accountId };
         const machine = createMachineFixture({ id: 'fresh-composer-machine', active: true, activeAt: Date.now() });
         const service = { pluginId: 'happier.agent.codex', localId: 'account' };
         const identity = { pluginId: 'happier.agent.codex', localId: 'codex' };
@@ -1123,7 +1126,7 @@ describe('machine inventory lifecycle boundary', () => {
         } finally { purposeReply.resolve(); resetServerFeaturesClientForTests(); }
     });
 
-    it('hydrates the selected Codex pool credential beside a successful signed-out native probe', async () => {
+    it('resolves personal and active Team pools in both machine inventory readers', async () => {
         const server = await network.addHome('https://codex-pool-readiness.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: 'codex-pool-machine', active: true, activeAt: Date.now() });
@@ -1210,6 +1213,77 @@ describe('machine inventory lifecycle boundary', () => {
             });
             await vi.waitFor(() => { for (const row of rows()) expect(row).toMatchObject({ state: 'needsSignIn',
                 signIn: { status: 'signedOut', connectedAccountFailure: { code: 'connected_service_credential_reconnect_required', profileId: 'work' } } }); });
+            const teamId = 'team-one';
+            const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+                id: 'shared-codex', teamId, displayName: teamCredentialDisplayNameFixture('Shared account'), resourceRevision: 1,
+                readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+                directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+                connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared-codex', deliveryMode: 'brokered' }],
+                sourcePresentation: { kind: 'connected_service', service }, providerModels: [],
+            });
+            network.setHttpResponder(async (request, init) => {
+                const path = new URL(String(request)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/teams/list') return Response.json({
+                    items: ['team-one', 'team-two'].map(id => teamSummaryFixture({ id })), nextCursor: null,
+                });
+                if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+                    const { teamIds } = TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
+                    return Response.json({ resources: teamIds.includes(teamId) ? [resource] : [], nextCursor: null, failures: [] });
+                }
+                return null;
+            });
+            const features = { connectedServices: { enabled: true, accountGroups: { enabled: true } },
+                teams: { enabled: true, credentialResources: { enabled: true } } };
+            const selectSharedPool = (teamId: string) => {
+                const sharedGroup = QualifiedConnectedAccountGroupV4Schema.parse({ ...group, activeConnectedAccountId: null,
+                    activeTeamCredentialMemberKey: 'borrowed', members: [{ v: 1, memberKey: 'borrowed',
+                        teamCredential: { teamId, resourceId: resource.id }, priority: 0, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] });
+                storage.setState({ profile: { ...storage.getState().profile, connectedAccountGroupsV4: [sharedGroup] } });
+            };
+            const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+            const { readMachineAgentAuthentication } = await import('./machineAgentAuthentication');
+            const { projectMachineAgent } = await import('./machineAgentModel');
+            const cached = readCachedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: server.id,
+                sections: ['agentsById', 'familiesById.connectedAccounts'] });
+            if (cached?.kind !== 'ready') throw new Error('Expected the held Machine projection');
+            const heldRead = () => {
+                const authentication = readMachineAgentAuthentication({ scope, machine: { machineId: machine.id, isShared: false },
+                    projection: { phase: 'ready', inputs: cached.inputs } });
+                return projectMachineAgent({ agentId: 'codex', title: 'Codex', checking: false, stale: false, job: null,
+                    facts: { ...item, agentId: 'codex', title: 'Codex', signIn: { status: 'signedOut', loginSupport: 'login_terminal' } },
+                    connectedServices: authentication.connectedServicesByAgentId?.codex ?? [],
+                    credentialSelection: authentication.credentialSelectionsByAgentId?.codex });
+            };
+            await act(async () => {
+                primeServerFeaturesSnapshot({ serverId: server.id, snapshot: { status: 'ready',
+                    features: FeaturesResponseSchema.parse({ features, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }) } });
+                selectSharedPool('team-one');
+            });
+            await vi.waitFor(() => {
+                for (const [reader, row] of [['inventory', rows()[0]], ['fleet', rows()[1]], ['held', heldRead()]] as const) expect(row?.signIn, reader).toMatchObject({
+                    status: 'signedIn', via: { kind: 'connected', profileLabel: 'Codex pool' },
+                });
+            });
+            const { MachineAgentRow } = await import('@/components/machines/agents/MachineAgentRow');
+            const renderRow = () => {
+                const agent = hook.getCurrent().inventory.agents[0];
+                if (!agent) throw new Error('Expected the projected Codex inventory row');
+                return createElement(MachineAgentRow, { agent, mark: null, testID: 'codex-pool', onAction: vi.fn() });
+            };
+            const screen = await renderScreen(renderRow());
+            try {
+                expect(screen.getTextContent()).toContain('Codex pool');
+                expect(screen.findByTestId('codex-pool.action.signIn')).toBeNull();
+                await act(async () => selectSharedPool('team-two'));
+                await vi.waitFor(() => {
+                    for (const row of [...rows(), heldRead()]) expect(row?.signIn).toMatchObject({ status: 'signedOut', via: null });
+                });
+                await screen.update(renderRow());
+                expect(screen.findByTestId('codex-pool.action.signIn')).not.toBeNull();
+            } finally {
+                await screen.unmount();
+            }
             expect(network.requests.filter(request => request.method === 'capabilities.detect')).toHaveLength(detects);
         } finally { await hook.unmount(); resetServerFeaturesClientForTests(); }
     });
@@ -1438,7 +1512,7 @@ describe('machine inventory lifecycle boundary', () => {
         } finally { probe.resolve({ protocolVersion: 1, results: {} }); await hook.unmount(); }
     });
 
-    it('detects caller catalog definitions separately and clears them only for a ready-empty catalog', async () => {
+    it('refreshes both Custom ACP installations when checking one and clears them for a ready-empty catalog', async () => {
         const server = await network.addHome('https://definition-inventory.example.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -1450,12 +1524,15 @@ describe('machine inventory lifecycle boundary', () => {
             env: { TOKEN: { t: 'literal', v: 'never-sent-secret' } }, createdAt: 1, updatedAt: 1,
         })) });
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record }, true);
+        let checkedAt = 24;
+        let requestedDefinitions: string[] = [];
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { requests?: { id: string; params?: { definitions?: { definitionId: string; title: string }[] } }[] } }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection: emptyProjection };
             if (method === 'capabilities.detect') {
                 expect(JSON.stringify(payload)).not.toContain('never-sent-secret');
                 const definitions = payload?.requests?.find(request => request.id === 'tool.acpAgentInventory')?.params?.definitions ?? [];
-                return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 24, data: {
+                requestedDefinitions = definitions.map(({ definitionId }) => definitionId);
+                return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt, data: {
                     items: definitions.map(definition => ({ ...item, agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId, definitionId: definition.definitionId, title: definition.title,
                         managed: true, fit: { kind: 'can_run', via: 'npm' }, version: definition.definitionId === 'first' ? '1.0' : '2.0' })),
                 } } } };
@@ -1465,6 +1542,23 @@ describe('machine inventory lifecycle boundary', () => {
         await refreshMachineAgents({ serverId: server.id, machineId: machine.id, accountLifetime: lifetime });
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         expect(machineAgentInventoryStore.read(key).agents.map(agent => [agent.definitionId, agent.version])).toEqual([['first', '1.0'], ['second', '2.0']]);
+        // A selected setup checks the same roster served to the full inventory.
+        network.setHttpResponder(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({
+                status: 'present', revision: 1, content: { t: 'plain', v: record },
+            });
+            return null;
+        });
+        rpc.mockClear();
+        checkedAt++;
+        await refreshMachineAgents({ serverId: server.id, machineId: machine.id, accountLifetime: lifetime,
+            agentId: buildConfiguredAcpAgentSelectionV1('first').agentId, definitionId: 'first', force: true });
+        expect(requestedDefinitions).toEqual(['first', 'second']);
+        expect(rpc.mock.calls.filter(([request]) => request.method === 'capabilities.detect')).toHaveLength(1);
+        expect(machineAgentInventoryStore.read(key).agents.map(agent => [agent.definitionId, agent.version, agent.stale]))
+            .toEqual([['first', '1.0', false], ['second', '2.0', false]]);
         const hook = await renderHook(() => useMachineAgents({ serverId: server.id, machineId: machine.id, load: false }));
         try {
             await act(async () => applyAcpCatalogSnapshot(scope, { status: 'unavailable', reason: 'unreachable' }, true));
@@ -2319,7 +2413,11 @@ describe('machine inventory lifecycle boundary', () => {
         const projection = createDeferred<unknown>();
         rpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
             ? { protocolVersion: 1, projection: await projection.promise } : { jobs: [] });
-        const hook = await renderHook(() => useAgentCollection({ executionTarget: { serverId: server.id, machine }, agentEntries: [] } as never, ''));
+        const hook = await renderHook(() => useAgentCollection({
+            machineOnline: true,
+            projectionScope: { serverId: server.id, machineId: machine.id },
+            agentEntries: [],
+        }, ''));
         try {
             // No read has said which agents this Machine has, so a surface holds the places of what will arrive.
             expect(hook.getCurrent().detecting).toBe(true);

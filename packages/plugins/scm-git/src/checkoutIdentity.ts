@@ -1,7 +1,7 @@
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { readCurrentBackendRuntimeServices, type BackendRuntimeContext } from '@happier-dev/plugin-sdk/scm/backend';
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
-import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
+import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute, repositoryPathApi,
     repositoryJoin as join, repositoryResolve as resolve } from './repositoryPath.js';
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from './runtime.js';
@@ -214,7 +214,7 @@ async function readRegisteredWorktreePath(input: Readonly<{
     }
 }
 
-export function resolveGitAdminPath(cwd: string, rawGitFileContents: string): string | null {
+export function resolveGitAdminPath(cwd: string, rawGitFileContents: string, path = repositoryPathApi()): string | null {
     const gitdirPrefix = 'gitdir:';
     if (!rawGitFileContents.startsWith(gitdirPrefix)) {
         return null;
@@ -225,7 +225,13 @@ export function resolveGitAdminPath(cwd: string, rawGitFileContents: string): st
         return null;
     }
 
-    return isAbsolute(gitDirValue) ? gitDirValue : resolve(cwd, gitDirValue);
+    return path.isAbsolute(gitDirValue) ? gitDirValue : path.resolve(cwd, gitDirValue);
+}
+
+export function resolveGitCommonDirPath(gitDirPath: string, rawCommonDir: string, path = repositoryPathApi()): string {
+    const value = rawCommonDir.trim();
+    if (!value) return gitDirPath;
+    return path.isAbsolute(value) ? value : path.resolve(gitDirPath, value);
 }
 
 async function inspectGitCheckoutPathsFromAdminFiles(cwd: string): Promise<GitCheckoutPaths | null> {
@@ -237,10 +243,7 @@ async function inspectGitCheckoutPathsFromAdminFiles(cwd: string): Promise<GitCh
             return null;
         }
 
-        const commonDirValue = (await readGitAdminFile(join(gitDirPath, 'commondir'))).trim();
-        const commonDirPath = commonDirValue
-            ? (isAbsolute(commonDirValue) ? commonDirValue : resolve(gitDirPath, commonDirValue))
-            : gitDirPath;
+        const commonDirPath = resolveGitCommonDirPath(gitDirPath, await readGitAdminFile(join(gitDirPath, 'commondir')));
         const registeredWorktreePath = await readRegisteredWorktreePath({
             gitDirPath,
             commonDirPath,

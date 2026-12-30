@@ -6,6 +6,7 @@ describe('generateMemoryHintsShard', () => {
   it('generates a validated summary shard from recent transcript rows', async () => {
     const { generateMemoryHintsShard } = await import('./generateMemoryHintsShard');
 
+    const startedAt = Date.now();
     const rows: DecryptedTranscriptRow[] = [
       { seq: 1, createdAtMs: 1000, role: 'user', content: { type: 'text', text: 'Do you remember OpenClaw?' } },
       { seq: 2, createdAtMs: 2000, role: 'agent', content: { type: 'text', text: 'Yes, memory search hints.' } },
@@ -38,12 +39,15 @@ describe('generateMemoryHintsShard', () => {
             entities: [],
             decisions: [],
           },
-          synopsis: null,
+          synopsis: { v: 1, seqTo: 99, updatedAtMs: 4_102_444_800_000, synopsis: 'The current context.' },
         }),
     });
 
     expect(out.ok).toBe(true);
     if (!out.ok) return;
+    expect(out.synopsis?.payload).toMatchObject({ seqTo: 2, synopsis: 'The current context.' });
+    expect(out.synopsis!.payload.updatedAtMs).toBeGreaterThanOrEqual(startedAt);
+    expect(out.synopsis!.payload.updatedAtMs).toBeLessThanOrEqual(Date.now());
     expect(out.shard.sessionId).toBe('sess-1');
     expect(out.shard.payload.seqFrom).toBe(1);
     expect(out.shard.payload.summary).toContain('OpenClaw');

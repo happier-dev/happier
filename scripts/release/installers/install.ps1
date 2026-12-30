@@ -91,6 +91,31 @@ if ($Token) {
 }
 $InstallDir = if ($env:HAPPIER_INSTALL_DIR) { $env:HAPPIER_INSTALL_DIR } elseif ($env:HAPPIER_HOME_DIR) { $env:HAPPIER_HOME_DIR } else { Join-Path $env:USERPROFILE ".happier" }
 $DaemonServiceStateHomeDir = if ($env:HAPPIER_HOME_DIR) { $env:HAPPIER_HOME_DIR } else { $InstallDir }
+if ($Channel -eq "alpha") {
+  # Stable persists its stock state path in the user's environment.
+  $stableDefaultHome = Join-Path $env:USERPROFILE ".happier"
+  # A folder of the person's own choice is stable's too when another Happier uses it
+  # (same signs as readHappierHomeDirOverride in cli-common).
+  $anotherHappierUsesHome = $false
+  if ($env:HAPPIER_HOME_DIR) {
+    foreach ($otherRoot in @("cli", "cli-preview", "cli-dev")) {
+      if (Test-Path -LiteralPath (Join-Path (Join-Path $env:HAPPIER_HOME_DIR $otherRoot) "current")) { $anotherHappierUsesHome = $true }
+    }
+    $otherSettings = Join-Path $env:HAPPIER_HOME_DIR "settings.json"
+    if ((Test-Path -LiteralPath $otherSettings) -and (Select-String -LiteralPath $otherSettings -SimpleMatch '"machineIdByServerId' -Quiet)) {
+      $anotherHappierUsesHome = $true
+    }
+  }
+  if (-not $env:HAPPIER_HOME_DIR -or $anotherHappierUsesHome -or $env:HAPPIER_HOME_DIR.Trim().Replace('/', '\').TrimEnd([char]92) -eq $stableDefaultHome.Replace('/', '\')) {
+    if (-not $env:HAPPIER_INSTALL_DIR) {
+      $InstallDir = Join-Path $env:USERPROFILE ".happier-alpha"
+    }
+    $DaemonServiceStateHomeDir = $InstallDir
+    if ($anotherHappierUsesHome -and $InstallerAction -eq "install") {
+      Write-Host "Another Happier uses $($env:HAPPIER_HOME_DIR). The alpha keeps its own data in $InstallDir."
+    }
+  }
+}
 $LegacyBinDir = Join-Path $env:USERPROFILE ".local\bin"
 $BinDir = Join-Path $InstallDir "bin"
 if ($env:HAPPIER_BIN_DIR) {
@@ -384,6 +409,7 @@ function Restore-InstallerCliPayloadReversionPublications {
 }
 
 function Test-InstallerDefaultChannelMatchesSelectedChannel {
+  if ($Channel -eq "alpha") { return $false }
   $statePath = Join-Path $InstallDir "default-cli-release-channel.json"
   if (Test-Path $statePath -PathType Leaf) {
     $raw = Get-Content -Path $statePath -Raw -ErrorAction SilentlyContinue
@@ -600,13 +626,19 @@ function ConvertTo-InstallerBoolean {
 }
 
 function Get-DefaultBackgroundServiceChoice {
+  param (
+    [Parameter()] [bool] $HasExistingServices = $false
+  )
+
   if ($Noninteractive -eq "1") {
     return "0"
   }
-  if ($Channel -eq "stable") {
-    return "1"
+  # Beside an installed service only stable suggests changing what starts automatically.
+  # Alpha's service is always its own, so it never replaces another one.
+  if ($HasExistingServices -and $Channel -ne "stable") {
+    return "0"
   }
-  return "0"
+  return "1"
 }
 
 function Test-InteractiveInstallerPromptAvailable {
@@ -868,8 +900,8 @@ function Resolve-WithDaemonPreference {
     return ConvertTo-InstallerBoolean -Raw ([string]$WithDaemonPreference)
   }
 
-  $defaultChoice = Get-DefaultBackgroundServiceChoice
   $hasExistingServices = $Entries.Count -gt 0
+  $defaultChoice = Get-DefaultBackgroundServiceChoice -HasExistingServices $hasExistingServices
   if ($Noninteractive -eq "1") {
     if ($hasExistingServices) {
       return "1"
@@ -888,7 +920,8 @@ function Invoke-InstallerCommandWithDaemonServiceContext {
   param (
     [Parameter(Mandatory = $true)] [string] $CliPath,
     [Parameter(Mandatory = $true)] [string[]] $CommandArgs,
-    [Parameter(Mandatory = $true)] [string] $HomeDir
+    [Parameter(Mandatory = $true)] [string] $HomeDir,
+    [string] $DaemonServiceStrategy
   )
 
   $previousHomeDir = $env:HAPPIER_HOME_DIR
@@ -909,8 +942,8 @@ function Invoke-InstallerCommandWithDaemonServiceContext {
     }
     $env:HAPPIER_PUBLIC_RELEASE_CHANNEL = $channelLabel
     $env:HAPPIER_DAEMON_SERVICE_CHANNEL = $channelLabel
-    if ($env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY) {
-      $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY = $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY
+    if ($DaemonServiceStrategy) {
+      $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY = $DaemonServiceStrategy
     }
     & $CliPath @CommandArgs
     # Native non-zero exits do not throw under Windows PowerShell 5.1, even
@@ -1383,11 +1416,12 @@ function Invoke-BackgroundServiceInstallCompatibly {
 
 function Invoke-DoctorRepairIfSupported {
   param (
-    [Parameter(Mandatory = $true)] [string] $CliPath
+    [Parameter(Mandatory = $true)] [string] $CliPath,
+    [string] $DaemonServiceStrategy
   )
 
   $repairResult = Invoke-NativeCommandCapturingOutput {
-    Invoke-InstallerCommandWithDaemonServiceContext -CliPath $CliPath -CommandArgs @("doctor", "repair", "--yes") -HomeDir $DaemonServiceStateHomeDir
+    Invoke-InstallerCommandWithDaemonServiceContext -CliPath $CliPath -CommandArgs @("doctor", "repair", "--yes") -HomeDir $DaemonServiceStateHomeDir -DaemonServiceStrategy $DaemonServiceStrategy
   }
   if ($repairResult.ExitCode -eq 0) {
     return @{
@@ -1589,6 +1623,22 @@ function Test-ShouldHandOffToGuidedSetup {
   return (Test-InstalledCliSupportsCommandSurface -CliPath $CliPath -requiredSubcommand "setup")
 }
 
+# Guided setup chooses the Home and then installs the background service for it. Until then the service has no Home
+# to serve and the CLI refuses it. A service that is already here keeps its own update path.
+function Test-GuidedSetupInstallsBackgroundService {
+  param (
+    [Parameter(Mandatory = $true)] [string] $CliPath,
+    [Parameter(Mandatory = $false)] [object[]] $Entries = @()
+  )
+
+  if ($Entries.Count -gt 0) { return $false }
+  $script:PostInstallMachineIsConfigured = Test-InstalledCliReportsConfiguredMachine -CliPath $CliPath
+  if ($script:PostInstallMachineIsConfigured) { return $false }
+  if ($Run) { return (([string]$Run).Trim().ToLowerInvariant() -eq "setup") }
+  if ($SetupRelay) { return $false }
+  return (Test-ShouldHandOffToGuidedSetup -CliPath $CliPath)
+}
+
 # The one-liner must never end on a version string. Name the commands that take
 # the user forward from wherever this install actually left them -- and never
 # point an already-configured machine back at setup.
@@ -1731,7 +1781,7 @@ function Sync-InstallerPath {
         $pathEntries = @(
           $userPath -split ';' |
             ForEach-Object { $_.Trim() } |
-            Where-Object { $_ -and $_ -ne $LegacyBinDir -and $_ -ne $BinDir }
+            Where-Object { $_ -and ($Channel -eq "alpha" -or $_ -ne $LegacyBinDir) -and $_ -ne $BinDir }
         )
       }
       $updatedPathEntries = @($BinDir) + $pathEntries
@@ -1795,7 +1845,7 @@ function Invoke-InstallerCliUninstall {
     if ($removesDefault) {
       $markerPath = Join-Path $InstallDir "default-cli-release-channel.json"
       $fallbackChannel = $null
-      foreach ($candidate in @("stable", "preview", "publicdev", "alpha")) {
+      foreach ($candidate in @("stable", "preview", "publicdev")) {
         $candidateRoot = Join-Path $InstallDir (Resolve-CliInstallRootName -ReleaseChannel $candidate)
         $candidateBinary = Join-Path $candidateRoot "current\happier.exe"
         if (Test-Path -LiteralPath $candidateBinary -PathType Leaf) {
@@ -2419,21 +2469,17 @@ function Get-InstallerLockHygieneMatchNeedles {
   $managedBinDir = Join-Path $InstallHomeDir "bin"
   $shimName = Resolve-CliShimName
 
-  $candidates = if ($Channel -eq "alpha") { @(
-    $cliInstallRoot
-    (Join-Path $managedBinDir "$shimName.exe")
-    (Join-Path $managedBinDir "$shimName")
-  ) } else { @(
-    $InstallHomeDir
+  $candidates = @(
     $cliInstallRoot
     $versionsRoot
-    $managedBinDir
-    (Join-Path $managedBinDir "$shimName.exe")
-    (Join-Path $managedBinDir "$shimName")
-    (Join-Path $managedBinDir "happier.exe")
-    (Join-Path $managedBinDir "hprev.exe")
-    (Join-Path $managedBinDir "hdev.exe")
-  ) }
+    if ($shimName -ne "happier") {
+      Join-Path $managedBinDir "$shimName.exe"
+      Join-Path $managedBinDir "$shimName"
+    }
+    if ($Channel -ne "alpha" -and (Test-InstallerDefaultChannelMatchesSelectedChannel)) {
+      Join-Path $managedBinDir "happier.exe"
+    }
+  )
 
   $needles = New-Object System.Collections.Generic.List[string]
   foreach ($candidate in $candidates) {
@@ -2653,7 +2699,7 @@ function Invoke-InstallerPreInstallLockHygiene {
     $preInstallCommandTimeoutMs = Resolve-InstallerPreInstallCommandTimeoutMs
     foreach ($commandArgs in @(
         @("service", "stop", "--transfer-managed-local-services", "--json"),
-        @("daemon", "stop", "--all", "--transfer-managed-local-services", "--json")
+        @("daemon", "stop", "--all", "--ring", $Channel, "--transfer-managed-local-services", "--json")
       )) {
       try {
         $commandResult = Invoke-InstallerCommandWithDaemonServiceContextCapturingOutputWithTimeout -CliPath $existingInvoker -CommandArgs $commandArgs -HomeDir $InstallHomeDir -TimeoutMs $preInstallCommandTimeoutMs
@@ -2746,9 +2792,11 @@ function Invoke-InstallerPayloadPromotionWithTimeout {
     [Parameter(Mandatory = $true)] [string] $PayloadRoot,
     [Parameter(Mandatory = $true)] [string] $Version,
     [Parameter(Mandatory = $true)] [string] $ChannelValue,
-    [Parameter(Mandatory = $true)] [string] $InstallHomeDir
+    [Parameter(Mandatory = $true)] [string] $InstallHomeDir,
+    [switch] $VersionExplicit
   )
 
+  $versionIntentFlag = if ($VersionExplicit) { "--version-explicit" } else { "" }
   $timeoutMs = Resolve-InstallerPayloadPromotionTimeoutMs
   $runToken = [System.Guid]::NewGuid().ToString("N")
   $runnerBinaryPath = Join-Path $InstallerTempDir "happier-payload-promotion-$runToken.exe"
@@ -2774,7 +2822,7 @@ try {
   # The copied Node runtime loads the original payload's graph. Older compiled
   # CLIs ignore this variable and keep their existing argument contract.
   `$env:HAPPIER_CLI_PACKAGE_ROOT = '$(& $escapeSingleQuotedLiteral $PayloadRoot)'
-  & '$(& $escapeSingleQuotedLiteral $runnerBinaryPath)' self __install-payload --component happier-cli --payload-root '$(& $escapeSingleQuotedLiteral $PayloadRoot)' --version '$(& $escapeSingleQuotedLiteral $Version)' --channel '$(& $escapeSingleQuotedLiteral $ChannelValue)'
+  & '$(& $escapeSingleQuotedLiteral $runnerBinaryPath)' self __install-payload --component happier-cli --payload-root '$(& $escapeSingleQuotedLiteral $PayloadRoot)' --version '$(& $escapeSingleQuotedLiteral $Version)' --channel '$(& $escapeSingleQuotedLiteral $ChannelValue)' $versionIntentFlag
   `$exitCode = `$LASTEXITCODE
   if (`$null -eq `$exitCode) {
     `$exitCode = 1
@@ -3044,6 +3092,7 @@ try {
   New-Item -ItemType Directory -Path $extractDir | Out-Null
   $tarPath = Resolve-TarExecutablePath
   & $tarPath -xzf $archivePath -C $extractDir
+  $versionExplicit = -not [string]::IsNullOrWhiteSpace($Version)
   $version = $resolvedVersion
   $payloadRoot = Join-Path $extractDir "happier-v$version-windows-x64"
   if (-not (Test-Path $payloadRoot)) {
@@ -3058,7 +3107,7 @@ try {
   $target = Join-Path $BinDir "$((Resolve-CliShimName)).exe"
 
   Invoke-InstallerPreInstallLockHygiene -InstallHomeDir $InstallDir
-  $promotionResult = Invoke-InstallerPayloadPromotionWithTimeout -BinaryPath $binary -PayloadRoot $payloadRoot -Version $version -ChannelValue $Channel -InstallHomeDir $InstallDir
+  $promotionResult = Invoke-InstallerPayloadPromotionWithTimeout -BinaryPath $binary -PayloadRoot $payloadRoot -Version $version -ChannelValue $Channel -InstallHomeDir $InstallDir -VersionExplicit:$versionExplicit
   if ($promotionResult.ExitCode -ne 0) {
     $promotionOutput = if ($promotionResult.Output) { $promotionResult.Output.Trim() } else { "" }
     if ($promotionResult.TimedOut) {
@@ -3091,13 +3140,16 @@ try {
       throw "Payload promotion failed."
     }
   }
+  elseif ($promotionResult.Output) {
+    Write-Host ($promotionResult.Output.Trim())
+  }
   # Explicit terminal installation takes responsibility even when the payload
   # predates Desktop ownership tracking and used the legacy direct-copy fallback.
   $desktopOwnershipPath = Join-Path $InstallDir "$((Resolve-CliInstallRootName)).desktop-ownership.json"
   if (Test-Path -LiteralPath $desktopOwnershipPath) {
     Remove-Item -LiteralPath $desktopOwnershipPath -Force
   }
-  if ($LegacyBinDir -ne $BinDir) {
+  if ($Channel -ne "alpha" -and $LegacyBinDir -ne $BinDir) {
     Remove-Item -Path (Join-Path $LegacyBinDir "happier.exe") -Force -ErrorAction SilentlyContinue
   }
 
@@ -3124,13 +3176,14 @@ try {
   $displayShimDir = Split-Path -Parent $displayShimPath
   $displayShimBasename = [System.IO.Path]::GetFileNameWithoutExtension($displayShimPath)
   $displayBinaryPath = $invoker
+  $versionResult = Invoke-NativeCommandCapturingOutput { & $invoker --version }
+  $displayVersion = if ($versionResult.ExitCode -eq 0 -and $versionResult.Output) { $versionResult.Output.Trim() } else { $version }
   Write-Host ""
   Write-Host "Happier CLI installed:"
   Write-Host "  binary: $displayBinaryPath"
   Write-Host "  shim:   $displayShimPath"
-  Write-Host "  version: $version"
+  Write-Host "  version: $displayVersion"
   Write-Host ""
-  $null = Invoke-NativeCommandCapturingOutput { & $invoker --version }
 
   $backgroundServiceInventory = @{
     Supported = $false
@@ -3138,6 +3191,10 @@ try {
   }
   $shouldInspectBackgroundServices = $true
   if ($WithDaemonExplicit -and (ConvertTo-InstallerBoolean -Raw ([string]$WithDaemonPreference)) -eq "0") {
+    $shouldInspectBackgroundServices = $false
+  }
+  elseif ($Channel -eq "alpha") {
+    # The unscoped legacy inventory cannot drive setup for alpha's own service.
     $shouldInspectBackgroundServices = $false
   }
   if ($shouldInspectBackgroundServices) {
@@ -3163,12 +3220,23 @@ try {
   }
 
   $resolvedWithDaemon = Resolve-WithDaemonPreference -Entries $backgroundServiceInventory.Entries -DefaultFollowingMatchesSelectedReleaseChannel $backgroundServiceInventory.DefaultFollowingMatchesSelectedReleaseChannel
+  if ($resolvedWithDaemon -ne "0" -and (Test-GuidedSetupInstallsBackgroundService -CliPath $invoker -Entries $backgroundServiceInventory.Entries)) {
+    $resolvedWithDaemon = "0"
+  }
   if ($resolvedWithDaemon -ne "0") {
-    if ($backgroundServiceInventory.Supported) {
+    if ($Channel -eq "alpha") {
+      Write-Host "Setting up automatic startup (user-mode)..."
+      $installResult = Invoke-BackgroundServiceInstallCompatibly -CliPath $invoker
+      if (-not $installResult.Ok) {
+        $installCommand = Get-BackgroundServiceInstallManualCommand -CliPath $invoker
+        Write-Warning "background service install failed. You can retry manually: `"$installCommand`""
+      }
+    }
+    elseif ($backgroundServiceInventory.Supported) {
       $installStrategy = Resolve-ExistingBackgroundServiceInstallStrategy -Entries $backgroundServiceInventory.Entries -DefaultFollowingMatchesSelectedReleaseChannel $backgroundServiceInventory.DefaultFollowingMatchesSelectedReleaseChannel
       $installCommand = Get-BackgroundServiceInstallManualCommand -CliPath $invoker
       if ($installStrategy -eq "replace-all") {
-        $repairResult = Invoke-DoctorRepairIfSupported -CliPath $invoker
+        $repairResult = Invoke-DoctorRepairIfSupported -CliPath $invoker -DaemonServiceStrategy $installStrategy
         if ($repairResult.Status -eq 'applied') {
           Write-Host "Updating automatic startup to this release channel..."
         }

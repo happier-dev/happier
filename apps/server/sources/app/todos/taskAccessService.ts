@@ -135,8 +135,7 @@ function projectTaskRecipientCensusFromFacts(input: Readonly<{
     const ownerKey = ownerEnvelope?.encryptedDataKey ?? new Uint8Array();
     const caller = projectedAccounts.find(item => item.account.id === actorAccountId);
     const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
-    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient,
-        'ordinary_read') : null;
+    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient) : null;
     if (access.encryptionMode === 'e2ee' && classification.domain !== 'generic'
         && classification.representation !== 'current_resource_encrypted' && access.level === 'owner') {
         return { ok: true, value: { ownerAccountId: access.ownerAccountId, taskId,
@@ -351,22 +350,10 @@ export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskAct
             }
         },
     };
-    return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, lockedAdapter,
-        { resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId }) };
-}
-
-/**
- * The owner's owed census (`GET /v1/tasks/recipients/owed`), read on the Team-change wake: all owned Tasks with
- * grants are loaded in one query, their audiences resolved in memory from the loaded grant graph, and recipient
- * readiness rows + key envelopes fetched in two batched queries regardless of N.
- */
-const owedTaskCandidateFilter = { ...taskRowsWhere, grants: { some: {} } } as const;
-
-export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
-    return (await tx.userKVStore.findFirst({
-        where: { accountId, account: { encryptionMode: { not: 'plain' } }, ...owedTaskCandidateFilter },
-        select: { id: true },
-    })) !== null;
+    return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, lockedAdapter, {
+        resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId,
+        readRecipientCensusInTx: async () => census.recipients,
+    }) };
 }
 
 const taskRecipientCensusRowSelect = () => ({ ...taskCredentialFactsSelect(), key: true, value: true } as const);
@@ -515,7 +502,12 @@ export async function readTaskRecipientCensusesByRowIdsInTx(
 
 export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {
     const candidates = await tx.userKVStore.findMany({
-        where: { accountId: actorAccountId, ...owedTaskCandidateFilter },
+        where: {
+            ...taskRowsWhere,
+            accountId: actorAccountId,
+            account: { encryptionMode: 'e2ee' },
+            keyEnvelopes: { some: { recipientAccountId: actorAccountId } },
+        },
         orderBy: { id: 'asc' },
         select: taskRecipientCensusRowSelect(),
     });
@@ -535,6 +527,10 @@ export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: 
         if (owed.length) items.push({ ...census.value, recipients: owed });
     }
     return { items, nextCursor: null };
+}
+
+export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await listOwedTaskRecipientCensusesInTx(tx, accountId)).items.length > 0;
 }
 
 export const listTaskGrants = (input: TaskActorInput) => inReadSnapshot(tx => listTaskGrantsInTx(tx, input));

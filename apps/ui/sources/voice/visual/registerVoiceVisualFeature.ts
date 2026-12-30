@@ -1,10 +1,13 @@
-import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { VoiceWatchSummary } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
 import { isRunningComputerRecording, readAnsweredComputerRecording } from '@/sync/domains/computer/computerRecording';
-import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
+import { readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
+import type { VoiceAgentSpokenPicture } from '@/voice/agent/types';
 import { prepareVoicePicture } from './prepareVoicePicture';
 import { readVoiceVisualPreferences } from './readVoiceVisualPreferences';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -13,12 +16,13 @@ import { readRegisteredBrowserContextAnnotationAdapter } from '@/sync/domains/br
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceBrowserAutomationOperandsV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { ComputerActionResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
-import type { ImageMarksDocumentV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { getVoiceActionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import {
     connectDesktopNativeOverlayPort,
     createDesktopNativeOverlayPort,
@@ -31,6 +35,7 @@ import type {
     DesktopOverlayPort,
     VoiceVisualFeatureHost,
     VoiceVisualFeatureModule,
+    VoiceVisualBrowserPictures,
     VoiceVisualComputerBinding,
     VoiceVisualBrowserActionDispatch,
     VoiceVisualBrowserCall,
@@ -56,11 +61,15 @@ import { presentVoiceCard } from '@/components/voice/presence/voiceCompanionSect
 import type { ComputerWatchStream } from '@/components/computer/ComputerScreenStreamScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
+import { t } from '@/text';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { isVoiceShareUseApprovalId, VOICE_SHARE_USE_APPROVAL_PREFIX, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
-import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
-import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
+import { createVoiceWaitingRequests, settleAskedAction, type AskVoiceApproval, type VoiceWaitingRequests } from './voiceWaitingRequest';
+import { continueVoiceVisualTurnWithShareUse } from './voiceVisualTurn';
+import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork, type VoiceBrowserWorkCall } from './voiceBrowserWork';
 import { resolveOpenRequestOutcome } from '@/voice/context/spokenActionOutcome';
 
 export type {
@@ -73,6 +82,18 @@ export type {
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 const executeSharedComputerAction = createFrontDoorActionExecute();
+
+function buildPictureDrawingGuidance(captureRef?: string): string {
+    const tool = getVoiceActionToolName(getActionSpec('media.annotation.apply'));
+    const target = { kind: 'capture', captureRef: captureRef ?? '<current capture ID>' };
+    return [
+        `Use ${tool} when asked for a mark or to locate something in the picture. When asked where something is, point to it. For other questions, answer in words and leave the picture unchanged. Use target ${JSON.stringify(target)}.`,
+        'Use the current capture ID and estimate the position from the picture. X goes from 0 at the left to 1000 at the right. Y goes from 0 at the top to 1000 at the bottom. Put the arrow tip at the target.',
+        'To draw or move, each entry in operations has exactly two keys: kind and mark. Draw with {"kind":"mark.add","mark":{…}} (use ellipse for a circle). Move with {"kind":"mark.update","mark":{"id":"<existing mark ID>",…}} and keep the whole mark and its kind. Remove with {"kind":"mark.remove","id":"…"}. If the person doesn’t say which, remove only the newest.',
+    ].join('\n');
+}
+
+const nativeSharedActionGuidance = `Use ${VOICE_ACTION_FUNCTION_NAME}, with the listed Action id in t and its input object in args.`;
 
 /** What the Voice schema of one Browser Action admitted. A page Action has a payload and a deadline; a view Action has its own fields. */
 type VoiceBrowserOperands = Readonly<Record<string, unknown>> & Partial<VoiceBrowserAutomationOperandsV1>;
@@ -89,6 +110,13 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         (id: string, input: unknown, requestId: string, signal?: AbortSignal, stopSignal?: AbortSignal) => Promise<VoiceBrowserActionResult>;
     /** The requests of this call that wait for the person's own tap. */
     waitingRequests: VoiceWaitingRequests;
+    offerShareUse(selection: VoiceVisualSelection | VoiceVisualComputerBinding, request: Readonly<{
+        actionId: ActionId;
+        input: unknown;
+        ledger: VoiceSpokenDecisionLedger;
+        signal?: AbortSignal;
+        stopSignal?: AbortSignal;
+    }>): Promise<VoiceBrowserActionResult> | null;
     /** What Voice is doing in the shared tab: steps, a hold, the reviewed draft and what the page showed after Send. */
     browserWork: VoiceBrowserWork;
     canStopSharedWork(): boolean;
@@ -96,6 +124,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         control: Exclude<DirectedVoicePlaybackControl, 'hang_up' | 'stop_speaking'>,
         options?: Readonly<{ continueOnlyIfHeld: boolean }>,
     ): Promise<boolean | void>;
+    readWatches(): VoiceWatchSummary[];
+    stopWatch(id: string): boolean;
     stopWatching(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     stopSharing(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     publishComputerControlResult(selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>): void;
@@ -105,11 +135,12 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     followComputerRecording(selection: VoiceVisualComputerBinding, answer: unknown, durationMs?: unknown): void;
     /** What an open viewer's own Record, Stop or Discard answered. */
     publishComputerRecording(recording: ComputerRecordingSessionV1): void;
-    readComputerRecording(): ComputerRecordingSessionV1 | null;
+    readComputerRecording(selection?: VoiceVisualComputerBinding | null): ComputerRecordingSessionV1 | null;
     /** The person's own Stop, also pressed for them once nobody is left who asked for this recording. */
     stopComputerRecording(selection: VoiceVisualComputerBinding, recording: ComputerRecordingSessionV1): Promise<void>;
     browserWatch: Readonly<{
         read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
+        isActive(selection: VoiceVisualSelection): boolean;
         subscribe(listener: () => void): () => void;
         readSpoken(): boolean;
         start(selection: VoiceVisualSelection, input: VoiceBrowserAutomationOperandsV1, requestId: string,
@@ -132,13 +163,13 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         subscribe(listener: () => void): () => void;
         start(binding: VoiceVisualComputerBinding,
             frames: VoiceVisualComputerFrameSubscription,
-            stream?: ComputerWatchStream, continuing?: boolean): void;
+            stream?: ComputerWatchStream, continuing?: boolean): Promise<string | null>;
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
         /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
-        offer(binding: VoiceVisualComputerBinding, start: (continuing: boolean) => void): void;
+        offer(binding: VoiceVisualComputerBinding, start: (continuing?: boolean) => Promise<string | null>): void;
         /** Start watching the current share: what the person marked there, else all of it. A code says why it could not. */
-        startShared(continuing: boolean): 'voice_watch_share_required' | 'voice_watch_unavailable' | null;
+        startShared(continuing?: boolean): Promise<string | null>;
     }>;
     /** What Voice may look at now. It says so too when that is nothing, so a missing window, picture or clip is never a guess. */
     readSharedContext(mode?: 'text_only'): string;
@@ -146,16 +177,19 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     recordComputerPoint(binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1): boolean;
     subscribeSharedContext(listener: () => void): () => void;
     /** The picture a turn may carry, typed or spoken: only what is shared now, under the person's Visual observation choice. */
-    readSharedObservation(label: string, delivery?: 'session_attachment'): SharedVoiceObservation | null;
-    prepareSharedSpokenTurn(turnId: string, destination: string, signal: AbortSignal, requireDisclosedDestination?: boolean):
-        Promise<VoiceVisualMediaResult<Readonly<{ images: readonly VoiceMediaImagePart[]; source: SharedVoiceObservation }>> | null>;
+    readSharedObservation(label: string, delivery?: SharedPictureDelivery): SharedVoiceObservation | null;
+    prepareSharedSpokenTurn(
+        turnId: string, destination: string, signal: AbortSignal, requireDisclosedDestination?: boolean, reason?: 'reconnect',
+    ):
+        Promise<VoiceVisualMediaResult<VoiceAgentSpokenPicture & Readonly<{ source: SharedVoiceObservation }>> | null>;
     readHeldComputerObservation(
         label: string,
         capture?: (selection: VoiceVisualComputerBinding, signal: AbortSignal) => Promise<boolean>,
         requireMarks?: boolean,
         addressed?: Readonly<{ selection: VoiceVisualComputerBinding; captureId: string }>,
-        sessionAttachment?: boolean,
-    ): VoiceVisualMediaSource | null;
+        delivery?: SharedPictureDelivery,
+        once?: boolean,
+    ): SharedVoiceObservation | null;
     showDesktopGuidance(source: VoiceVisualGuidancePresentationSource, presentation: VoiceVisualOverlayPresentation):
         Promise<VoiceVisualGuidancePresentationResult>;
     showComputerDesktopGuidance(binding: VoiceVisualComputerBinding, picture: ComputerGuidancePicturePort, signal: AbortSignal):
@@ -163,6 +197,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
 }>;
 
 type SharedVoiceObservation = VoiceVisualMediaSource & Readonly<{ didSendImage?(): void }>;
+type SharedPictureDelivery = 'session_attachment' | 'local_voice' | 'reconnect';
 
 function readSharedBrowserDraft(selection: VoiceVisualSelection) {
     return readRegisteredBrowserContextAnnotationAdapter({ ...selection.target, scope: selection.accountScope })
@@ -172,25 +207,45 @@ function readSharedBrowserDraft(selection: VoiceVisualSelection) {
 function readSharedBrowserObservation(
     selection: VoiceVisualSelection, label: string, snapshot: boolean,
     readPictureConcealment: OptionalVoiceVisualModule['readComputerPictureConcealment'],
-    sentDrawings?: WeakSet<ImageMarksDocumentV1>,
-    sessionAttachment = false,
+    sentDrawings?: WeakSet<object>,
+    delivery?: SharedPictureDelivery,
+    held?: VoiceVisualBrowserPictures | null,
 ): SharedVoiceObservation | null {
     const { accountScope, machineId, signal: shareSignal } = selection;
     const privateEntry = readPrivateEntryMediaSignal();
     const draft = readSharedBrowserDraft(selection);
     const concealment = draft && readPictureConcealment(draft.document);
-    if (concealment === 'blur' && !sessionAttachment) return null;
-    const marked = draft && (draft.document.crop || draft.document.marks.length) && !sentDrawings?.has(draft.document) ? draft : null;
-    if (!marked && (!snapshot || concealment === 'crop')) return null;
+    const localVoice = delivery === 'local_voice';
+    const sessionAttachment = delivery === 'session_attachment';
+    const flatten = sessionAttachment || concealment === 'blur' || (localVoice && !!concealment);
+    const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
+    const marked = draft && (draft.document.crop || draft.document.marks.length) && !sentToConnection?.has(draft.document) ? draft : null;
+    const heldGuidance = draft && sentDrawings && held?.readGuidance(draft);
+    const guidance = heldGuidance && (marked || !sentToConnection?.has(heldGuidance)) ? heldGuidance : null;
+    if (!marked && !guidance && (!snapshot || concealment)) return null;
     let isCapturedPageCurrent: (() => boolean) | undefined;
     const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted
         && (isCapturedPageCurrent?.() ?? true)
-        && (readSharedBrowserDraft(selection)?.document ?? null) === (draft?.document ?? null);
+        && (readSharedBrowserDraft(selection)?.document ?? null) === (draft?.document ?? null)
+        && (!guidance || (!!draft && held?.readGuidance(draft) === guidance));
+    async function preparePicture(
+        image: VoiceMediaImagePart, size: ImageMarksImageV1, navigation: number, signal: AbortSignal, sourceUri?: string,
+    ) {
+        const picture = await prepareVoicePicture(image);
+        if (signal.aborted || !isCurrent()) return null;
+        // The person sees the page's own pixels. Voice counts in thousandths, so a smaller encoding names the same places.
+        const target = guidance?.picture ?? { id: randomUUID(), image: size,
+            uri: sourceUri ?? `data:${image.mimeType};base64,${encodeBase64(image.bytes)}` };
+        return held?.present(target, navigation) ? { ...picture, captureId: target.id } : picture;
+    }
     return {
         label,
         signal: shareSignal,
         isCurrent,
-        ...(marked && sentDrawings ? { didSendImage: () => { sentDrawings.add(marked.document); } } : {}),
+        ...(sentDrawings && (marked || guidance) ? { didSendImage() {
+            if (draft) sentDrawings.add(draft.document);
+            if (guidance) sentDrawings.add(guidance);
+        } } : {}),
         async readImage(signal) {
             const { readSharedBrowserView } = await import('./sharedBrowserView');
             const { browserSessionId, viewId } = selection.target;
@@ -198,23 +253,37 @@ function readSharedBrowserObservation(
             const view = readView();
             if (signal.aborted || !isCurrent() || !view) return null;
             // The page this shared tab shows now, and still shows when the picture is ready.
-            const target = { browserSessionId, viewId, navigationGeneration: marked?.navigationGeneration ?? view.navigationGeneration };
+            const drawing = marked || (guidance && draft);
+            const target = { browserSessionId, viewId, navigationGeneration: drawing?.navigationGeneration ?? view.navigationGeneration };
             isCapturedPageCurrent ??= () => readView()?.navigationGeneration === target.navigationGeneration;
-            if (marked) {
+            const prefix = 'data:image/png;base64,';
+            if (drawing) {
                 if (!isCurrent()) return null;
-                const [{ flattenAnnotatedImage }, { focusMarkedImage, omitCoveredWords }] = await Promise.all([
+                const { source, document } = drawing;
+                const { uri, width, height, scale } = source;
+                if (localVoice && !concealment && uri.startsWith(prefix)) {
+                    return preparePicture({
+                        kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)), marks: document,
+                        ...(guidance ? { voiceMarks: guidance.voice } : {}),
+                    }, { width, height, scale }, target.navigationGeneration, signal);
+                }
+                const [{ flattenAnnotatedImage }, { omitCoveredWords }] = await Promise.all([
                     import('@/components/ui/media/annotation/flattenImage'),
                     import('@/components/ui/media/annotation/imageMarkDisclosure'),
                 ]);
-                const result = await flattenAnnotatedImage(
-                    marked.source, sessionAttachment ? omitCoveredWords(marked.document) : focusMarkedImage(marked.document),
-                    { opaqueRedaction: sessionAttachment },
-                );
+                const composite = guidance ? { ...document, marks: [...document.marks, ...guidance.voice.marks] } : document;
+                const result = await flattenAnnotatedImage(source, flatten ? omitCoveredWords(composite) : composite, { opaqueRedaction: flatten });
                 if (!result.ok || signal.aborted || !isCurrent()) return null;
                 const image = { kind: 'image', mimeType: 'image/png', bytes: result.png } as const;
-                if (sessionAttachment) return image;
-                const picture = await prepareVoicePicture(image);
-                return signal.aborted || !isCurrent() ? null : picture;
+                if (flatten) return image;
+                return preparePicture(image, { width: result.width, height: result.height, scale },
+                    target.navigationGeneration, signal, concealment ? undefined : uri);
+            }
+            if (!sessionAttachment && draft?.navigationGeneration === view.navigationGeneration
+                && !draft.document.crop && !draft.document.marks.length && draft.source.uri.startsWith(prefix)) {
+                const { width, height, scale } = draft.source;
+                const image = { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(draft.source.uri.slice(prefix.length)) } as const;
+                return preparePicture(image, { width, height, scale }, target.navigationGeneration, signal);
             }
             const [{ createManagedChromiumBrowserAnnotationCaptureProvider }, { storage }] = await Promise.all([
                 import('@/sync/domains/browser/context/managedChromiumAnnotationProvider'),
@@ -231,13 +300,11 @@ function readSharedBrowserObservation(
             const outcome = await provider.captureViewport({ ...target, capturedAtMs: Date.now(),
                 adapterKind: view.adapterKind, browserTarget: view.target });
             if (signal.aborted || !isCurrent() || outcome.status !== 'captured') return null;
-            const prefix = 'data:image/png;base64,';
-            const { uri } = outcome.source;
+            const { uri, ...size } = outcome.source;
             if (!uri.startsWith(prefix)) return null;
             const image = { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)) } as const;
             if (sessionAttachment) return image.bytes.length ? image : null;
-            const picture = await prepareVoicePicture(image);
-            return signal.aborted || !isCurrent() ? null : picture;
+            return image.bytes.length ? preparePicture(image, size, target.navigationGeneration, signal) : null;
         },
     };
 }
@@ -285,6 +352,7 @@ type VoiceVisualAttemptHost = Pick<VoiceVisualFeatureHost, 'attemptId' | 'signal
 type OptionalVoiceVisualModule = Readonly<{
     createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule;
     readComputerPictureConcealment(document: ImageMarksDocumentV1): 'blur' | 'crop' | null;
+    shouldReuseComputerPicture(document: ImageMarksDocumentV1, automatic: boolean): boolean;
     recordComputerPicturePoint(binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1, makeMarkId: () => string): boolean;
     presentDesktopGuidance(
         open: (source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation) => Promise<VoiceVisualGuidanceResult>,
@@ -343,6 +411,7 @@ export async function registerVoiceVisualFeature(
     const waitingRequests = createVoiceWaitingRequests({
         signal: attempt.signal,
         present: presentVoiceCard,
+        beginSessionReply: voiceHooks.onSessionReplyAwaited,
         tell(end) {
             voiceHooks.onWatchReport(() => {
                 const continues = end.continues();
@@ -377,10 +446,16 @@ export async function registerVoiceVisualFeature(
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
     const report = (message: string | null, isWanted: () => boolean) =>
         !!message && !attempt.signal.aborted && voiceHooks.onWatchReport(message, isWanted);
-    // Ending a watch replaces its value here, which also takes back a result that still waits to be said.
+    // An unqualified Stop also takes back reports that are still waiting to be said.
     let runReports = {};
     let regionReports = {};
-    let browserReports = {};
+    let browserReports = new AbortController();
+    let browserReportSignal: AbortSignal | undefined;
+    function retireBrowserReports() {
+        browserReports.abort();
+        browserReports = new AbortController();
+        browserReportSignal = undefined;
+    }
     const hasConcealedBrowserDraft = (selection: VoiceVisualSelection) => {
         const draft = readSharedBrowserDraft(selection);
         return !!draft && !!feature.readComputerPictureConcealment(draft.document);
@@ -390,19 +465,13 @@ export async function registerVoiceVisualFeature(
         accountScopesEqual: areServerAccountScopesEqual,
         createBrowserViewId: randomUUID,
         hasConcealedBrowserDraft,
+        browserPictures: {
+            readNavigation: selection => readSharedBrowserView(selection)?.navigationGeneration,
+            readDraft: selection => readSharedBrowserDraft(selection) ?? null,
+            subscribe: subscribeRegisteredBrowserViews,
+        },
         mergeSignals: mergeAbortSignals,
     });
-    const createReportingWatch: typeof registered.createVoiceWatch = (publish, reportCleanupError, signal) =>
-        registered.createVoiceWatch(state => {
-            // A new watch replaces even a finished watch whose result is still waiting for speech.
-            if (state.status === 'watching') {
-                const reports = {};
-                runReports = reports;
-                regionReports = reports;
-                browserReports = reports;
-            }
-            publish(state);
-        }, reportCleanupError, signal);
     function settleBrowserResult(result: ActionExecuteResult): ActionExecuteResult {
         if (!result.ok) return result;
         const engine = BrowserAutomationActionResultV1Schema.safeParse(result.result);
@@ -423,6 +492,54 @@ export async function registerVoiceVisualFeature(
             observedNavigationGeneration: stayOnObservedPage ? selection?.target.navigationGeneration : undefined },
             async (id, request, context) => settleBrowserResult(await execute(id, request, context)));
     const executeBrowserControl = createFrontDoorActionExecute();
+    const offerShareUse: RegisteredVoiceVisualFeature['offerShareUse'] = (selection, request) => {
+        const privateEntry = readPrivateEntryMediaSignal();
+        const review = privateEntry.aborted ? null : registered.reviewUseOfShare(selection);
+        if (!review) return null;
+        const open = waitingRequests.read().find(item => isVoiceShareUseApprovalId(item.artifactId));
+        const asked = open && waitingRequests.readAsked(open.artifactId);
+        if (asked) return Promise.resolve(asked);
+        const artifactId = `${VOICE_SHARE_USE_APPROVAL_PREFIX}${randomUUID()}`;
+        const source = review.title || t('marks' in selection ? 'computerUse.presentation.tabFallback' : 'computerUse.presentation.sourceBrowser');
+        const title = `${source}: ${t('computerUse.picker.accessValue')}?`;
+        const destination = t(selection.imageDestination ? 'computerUse.picker.voiceShareScreenshots' : 'computerUse.picker.voiceShareTextOnly',
+            { agent: review.destination });
+        const body = `${destination} ${t('computerUse.picker.voiceShareUse')}`;
+        const lifetime = mergeAbortSignals([selection.signal, privateEntry]);
+        const { settings } = getStorage().getState();
+        const spoken = selectVoiceCanApproveRequests(settings) && readVoiceSpokenReplies(settings.voice) !== 'off';
+        return waitingRequests.follow({ ...request, subject: lifetime.signal, cardKey: VOICE_SHARE_USE_APPROVAL_PREFIX,
+            run: ({ ask }) => new Promise<ActionExecuteResult>(resolve => {
+                ask(artifactId, selection.accountScope, spoken ? { full: `${title} ${body}`, short: title } : undefined, {
+                    title, body,
+                    async decide(decision) {
+                        let result: ActionExecuteResult;
+                        if (decision !== 'approve') {
+                            result = { ok: false, errorCode: decision === 'cancel' ? 'approval_canceled' : 'approval_rejected',
+                                error: decision === 'cancel' ? 'approval_canceled' : 'approval_rejected' };
+                        } else {
+                            try {
+                                const next = lifetime.signal.aborted ? null : await review.share();
+                                if (!next) {
+                                    result = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+                                } else {
+                                    continueVoiceVisualTurnWithShareUse(request.ledger, selection, next);
+                                    result = { ok: true, result: { artifactId, status: 'executed',
+                                        nextStep: 'Use was granted for this share. Look at the same source again, then retry only the step that needed Use. Do not replay earlier steps.' } };
+                                }
+                            } catch {
+                                result = { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+                            }
+                        }
+                        lifetime.dispose();
+                        resolve(result);
+                        return !result.ok && result.errorCode === 'approval_rejected'
+                            ? { ok: true, result: { artifactId, status: 'rejected' } } : result;
+                    },
+                });
+            }),
+        });
+    };
     const controlBrowser: Parameters<typeof createVoiceBrowserWork>[0]['control'] =
         (kind, { target: { browserSessionId, viewId }, accountScope, machineId, signal }) =>
             executeBrowserControl(`browser.control.${kind}`, { kind, commandId: randomUUID(), browserSessionId, viewId }, {
@@ -442,6 +559,7 @@ export async function registerVoiceVisualFeature(
         readController: selection => readSharedBrowserView(selection)?.automationController,
         subscribeController: subscribeRegisteredBrowserViews,
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
+        repliesAreOff: () => readVoiceSpokenReplies(getStorage().getState().settings.voice) === 'off',
         announceReview(question, signal, isWanted, heard, readByModel, shownOnCard) {
             const text = resolveOpenRequestOutcome(question);
             if (text) voiceHooks.onWatchReport(Object.assign(() => ({ text, continuesPersonTurn: false }), {
@@ -473,9 +591,49 @@ export async function registerVoiceVisualFeature(
                 return bindBrowserActions(selection, executeAndSettle, observation)(actionId, operands, actionRequestId, signal);
             }
             const { timeoutMs } = operands;
-            const call = (id: string, payload: Readonly<Record<string, unknown>>, stayOnObservedPage?: boolean) => runAutomation(id, randomUUID(),
-                { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, readBrowserVoiceActionBindingV1(id)?.kind === 'click' ? send : execute,
-                undefined, stayOnObservedPage);
+            const settle = (result: ActionExecuteResult, id: ActionId, requestId: string, input: VoiceBrowserOperands,
+                ask: AskVoiceApproval, onAsked: (artifactId: string) => void, onAnswered: () => void) => {
+                const settings = getStorage().getState().settings;
+                return settleAskedAction({
+                    result, actionId: id, requestId, scope: selection.accountScope, onAnswered,
+                    ask(artifactId, scope, question) {
+                        const observation = ask(artifactId, scope, question);
+                        onAsked(artifactId);
+                        return observation;
+                    },
+                    ...(selectVoiceCanApproveRequests(settings) ? {
+                        readSpokenQuestion: async (artifactId, account) => {
+                            const { readSpokenApprovalQuestion } = await import('@/voice/context/spokenApprovalQuestion');
+                            return readSpokenApprovalQuestion({
+                                artifactId, account, input, prefs: readVoicePrivacySettings(settings),
+                            });
+                        },
+                    } : {}),
+                });
+            };
+            const call: VoiceBrowserWorkCall = (id, payload, stayOnObservedPage, formRead) => {
+                const requestId = randomUUID();
+                const dispatch = (dispatchAction: VoiceVisualBrowserActionDispatch<ActionExecuteResult>, running?: AbortSignal) =>
+                    runAutomation(id, requestId, { ...payload, ...(timeoutMs ? { timeoutMs } : {}) },
+                        selection, dispatchAction, running, stayOnObservedPage);
+                const step = readBrowserVoiceActionBindingV1(id);
+                if (!formRead || !step) return dispatch(step?.kind === 'click' ? send : execute);
+                return waitingRequests.follow({
+                    actionId: step.id, input: { payload }, signal: formRead.signal, stopSignal, subject: selection.signal, once: true,
+                    onEnd(end) {
+                        if (!end.result.ok || end.continues()) formRead.onEnd(end.result);
+                    },
+                    async run({ signal: running, ask }) {
+                        try {
+                            const result = await dispatch(execute, running);
+                            return settleBrowserResult(await settle(result, step.id, requestId, { payload }, ask,
+                                formRead.onAsked, formRead.onAnswered));
+                        } finally {
+                            formRead.onAnswered();
+                        }
+                    },
+                });
+            };
             // Enter Browser work only after the share owner has admitted the Action.
             return bindBrowserActions(selection, (id, request, context) => {
                 if (binding.kind === 'click') {
@@ -489,22 +647,7 @@ export async function registerVoiceVisualFeature(
                         try {
                             if (lifetime.signal.aborted) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
                             const result = await execute(id, request, { ...context, signal: lifetime.signal });
-                            const settings = getStorage().getState().settings;
-                            return settleBrowserResult(await settleAskedAction({
-                                result, actionId: id, requestId: actionRequestId, scope: selection.accountScope, onAnswered,
-                                ask(artifactId, scope, question) {
-                                    ask(artifactId, scope, question);
-                                    onAsked(artifactId);
-                                },
-                                ...(selectVoiceCanApproveRequests(settings) ? {
-                                    readSpokenQuestion: async (artifactId, account) => {
-                                        const { readSpokenApprovalQuestion } = await import('@/voice/context/spokenApprovalQuestion');
-                                        return readSpokenApprovalQuestion({
-                                            artifactId, account, input: operands, prefs: readVoicePrivacySettings(settings),
-                                        });
-                                    },
-                                } : {}),
-                            }));
+                            return settleBrowserResult(await settle(result, id, actionRequestId, operands, ask, onAsked, onAnswered));
                         } finally {
                             lifetime.dispose();
                         }
@@ -535,44 +678,54 @@ export async function registerVoiceVisualFeature(
             return registered.executeBrowserAction({ actionId, actionRequestId, operands: { ...payload, timeoutMs }, selection, signal, ...observation }, execute);
         };
     const runWatchListeners = new Set<() => void>();
-    let watchedRun: string | null = null;
-    let runWatchState: VoiceRunWatchState | null = null;
-    let watchedSession: VoiceWatchedSession | null = null;
-    let runWatchSpoken = false;
-    const runWatch = createReportingWatch(state => {
-        const name = watchedSession && !watchedSession.runId ? voiceHooks.readSessionName(watchedSession.address) : undefined;
-        runWatchState = name === undefined ? state : { ...state, sessionName: name };
-        if (watchedSession) {
-            const { address, runId } = watchedSession;
-            if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId ? { runId } : 'watching');
-            else if (state.status !== 'finished') voiceHooks.onSessionWatch(address, null);
-            // The Session of a Run answers its end next. Nothing else is going on there, so the watch has that covered too.
-            else if (!runId || !voiceHooks.isSessionWorking(address)) voiceHooks.onSessionWatch(address, 'told');
-        }
-        const reports = runReports;
-        runWatchSpoken = report(resolveVoiceRunWatchMessage(runWatchState), () => runReports === reports);
-        for (const listener of runWatchListeners) listener();
-    }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
-    /** The person no longer wants to hear about it, so the general notices don't say it either. */
-    const stopRunWatch = () => {
-        if (runWatchState?.status !== 'watching') return;
-        runWatch.stop();
-        if (watchedSession && !watchedSession.runId) voiceHooks.onSessionWatch(watchedSession.address, 'told');
-    };
+    const activeRunWatches = new Map<string, {
+        watch: ReturnType<typeof registered.createVoiceWatch>;
+        about: VoiceWatchedSession | undefined;
+        state: VoiceRunWatchState | null;
+    }>();
+    let lastRunWatch: Readonly<{ key: string; state: VoiceRunWatchState; spoken: boolean }> | null = null;
+
+    function startRunWatch(key: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchedSession) {
+        if (attempt.signal.aborted || activeRunWatches.has(key)) return;
+        const watch = registered.createVoiceWatch(state => {
+            const name = about && !about.runId ? voiceHooks.readSessionName(about.address, 'requested') : undefined;
+            const visibleState = name === undefined ? state : { ...state, sessionName: name };
+            entry.state = visibleState;
+            if (state.status !== 'watching') activeRunWatches.delete(key);
+            if (about) {
+                const { address, runId } = about;
+                if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId, 'watching');
+                else if (state.status === 'stopped' && !runId) voiceHooks.onSessionWatch(address, runId, 'told');
+                else if (state.status !== 'finished') voiceHooks.onSessionWatch(address, runId, null);
+                // The Session can answer its Run's end with a later message. Its notices own that transition.
+                else if (!runId || !voiceHooks.isSessionWorking(address)) voiceHooks.onSessionWatch(address, runId, 'told');
+            }
+            const reports = runReports;
+            const spoken = report(resolveVoiceRunWatchMessage(visibleState), () => runReports === reports);
+            lastRunWatch = { key, state: visibleState, spoken };
+            for (const listener of runWatchListeners) listener();
+        }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
+        const entry = { watch, about, state: null as VoiceRunWatchState | null };
+        activeRunWatches.set(key, entry);
+        watch.start(registered.createRunWatchSource(attempt.signal, wait));
+    }
     const browserWatchListeners = new Set<() => void>();
     let watchedBrowser: VoiceVisualSelection | null = null;
     let browserWatchState: VoiceVisualWatchState | null = null;
     let browserWatchSpoken = false;
-    const browserWatch = createReportingWatch(state => {
+    const browserWatch = registered.createVoiceWatch(state => {
         browserWatchState = state;
-        if (state.status === 'stopped') browserReports = {};
-        const reports = browserReports;
+        if (state.status === 'stopped' || state.status === 'watching') retireBrowserReports();
         const selection = watchedBrowser;
+        if (state.status === 'watching' && selection) {
+            browserReportSignal = mergeAbortSignals([browserReports.signal, selection.signal]).signal;
+        }
+        const reports = browserReports.signal;
         const message = resolveVoiceBrowserWatchMessage(state);
-        const isWanted = () => browserReports === reports && selection?.signal.aborted === false;
-        browserWatchSpoken = state.kind === 'browser' && state.status === 'changed' && selection && message
+        const isWanted = () => !reports.aborted && (state.status === 'unavailable' || selection?.signal.aborted === false);
+        browserWatchSpoken = state.kind === 'browser' && state.status === 'changed' && browserReportSignal && message
             ? voiceHooks.onWatchReport(Object.assign(() => ({ text: message, continuesPersonTurn: false }), {
-                exact: { signal: selection.signal },
+                exact: { signal: browserReportSignal },
             }), isWanted)
             : report(message, isWanted);
         for (const listener of browserWatchListeners) listener();
@@ -655,14 +808,17 @@ export async function registerVoiceVisualFeature(
     } | null = null;
     let regionWatchState: RegionWatchState | null = null;
     let regionWatchSpoken = false;
-    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing: boolean) => void }> | null = null;
+    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing?: boolean) => Promise<string | null> }> | null = null;
     const publishRegion = (state: RegionWatchState) => {
         regionWatchState = state;
+        if (state.status === 'unavailable') regionReports = {};
         const reports = regionReports;
-        regionWatchSpoken = report(resolveComputerRegionWatchMessage(state), () => regionReports === reports);
+        const binding = watchedRegion?.binding;
+        regionWatchSpoken = report(resolveComputerRegionWatchMessage(state),
+            () => regionReports === reports && (state.status === 'unavailable' || binding?.signal.aborted === false));
         for (const listener of regionWatchListeners) listener();
     };
-    const regionWatch = createReportingWatch(state => {
+    const regionWatch = registered.createVoiceWatch(state => {
         const watched = watchedRegion;
         if (state.status === 'changed' && watched?.continuing) {
             publishRegion({ kind: 'region', status: 'watching', changes: ++watched.changes });
@@ -693,47 +849,52 @@ export async function registerVoiceVisualFeature(
     };
     let computerRecording: ComputerRecordingSessionV1 | null = null;
     let followedRecording: Readonly<{ recording: ComputerRecordingSessionV1; release: () => void }> | null = null;
-    const publishComputerRecording: RegisteredVoiceVisualFeature['publishComputerRecording'] = next => {
+    const sameRecordingSource = (recording: ComputerRecordingSessionV1, machineId: string, sourceId: string) =>
+        recording.machineId === machineId && recording.sourceId === sourceId;
+    const isSharedRecording = (recording: ComputerRecordingSessionV1, share: VoiceVisualComputerBinding | null) =>
+        share !== null && sameRecordingSource(recording, share.source.machineId, share.sourceId);
+    const sameRecording = (a: ComputerRecordingSessionV1, b: ComputerRecordingSessionV1) =>
+        sameRecordingSource(a, b.machineId, b.sourceId) && a.recordingId === b.recordingId;
+    const publishComputerRecording = (next: ComputerRecordingSessionV1) => {
         const running = isRunningComputerRecording(next);
         if (followedRecording) {
             const { recording, release } = followedRecording;
             // A Machine admits only one recording at a time for a source.
-            const sameClip = recording.recordingId === next.recordingId;
-            const sameSource = recording.machineId === next.machineId && recording.sourceId === next.sourceId;
-            if (sameClip ? !running : running && sameSource) release();
+            if (sameRecordingSource(recording, next.machineId, next.sourceId)) {
+                if (running ? recording.recordingId !== next.recordingId : recording.recordingId === next.recordingId) release();
+            }
         }
         // A Stop answer updates only the draft for the clip that stopped.
-        if (!running && computerRecording && computerRecording.recordingId !== next.recordingId) return;
+        if (!running && computerRecording && !sameRecording(computerRecording, next)) return;
         computerRecording = next;
         for (const listener of computerControlListeners) listener();
     };
-    const stopComputerRecording: RegisteredVoiceVisualFeature['stopComputerRecording'] = async (
-        { accountScope: { serverId, accountId } }, { machineId, sourceId, recordingId },
-    ) => {
+    const stopComputerRecording: RegisteredVoiceVisualFeature['stopComputerRecording'] = async (selection, targetRecording) => {
+        const { serverId, accountId } = selection.accountScope;
+        const { machineId, sourceId, recordingId } = targetRecording;
         const result = await executeSharedComputerAction(recordingIds.stop, { machineId, sourceId, recordingId }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
             externalActionTarget: { kind: 'machine', machineId },
         });
-        if (!result.ok) return presentBrowserRecordingActionFailure('stop', result);
+        if (!result.ok) {
+            return presentBrowserRecordingActionFailure('stop', result, () =>
+                fireAndForget(stopComputerRecording(selection, targetRecording), { tag: 'VoiceComputer.recording.stop' }));
+        }
         const recording = readAnsweredComputerRecording(result.result);
         // No recording in the answer: the person had already discarded it.
         if (!recording) return;
         publishComputerRecording(recording);
         presentRecordingStopOutcome(result.result);
     };
-    // Drawings remain open in the Browser. The call carries each unchanged document with one Voice turn.
-    const sentBrowserDrawings = new WeakSet<ImageMarksDocumentV1>();
-    const computerWorkIsHeld = (computer: VoiceVisualComputerBinding) => {
-        const last = mounted.readComputerControlResult(computer);
-        return last?.ok === true && last.value.status === 'interrupted';
-    };
+    // The call carries each unchanged drawing with one Voice turn.
+    const sentDrawings = new WeakSet<object>();
     const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
         canStopSharedWork() {
             if (waitingRequests.read().length) return true;
             const computer = registered.readComputerShare();
             if (computer) {
-                return !computer.signal.aborted && computer.access === 'use' && !computerWorkIsHeld(computer);
+                return !computer.signal.aborted && computer.access === 'use';
             }
             return browserWork.work.canStop();
         },
@@ -744,7 +905,6 @@ export async function registerVoiceVisualFeature(
             const computer = registered.readComputerShare();
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
-                if (control === 'continue' && options?.continueOnlyIfHeld && !computerWorkIsHeld(computer)) return false;
                 const { accountScope, source: { machineId, target, provider }, sourceId, signal } = computer;
                 const client = createComputerControlClient({
                     serverId: accountScope.serverId, machineId,
@@ -754,6 +914,11 @@ export async function registerVoiceVisualFeature(
                     externalActionTarget: { kind: 'machine', machineId }, signal,
                 }));
                 const identity = { target, provider, sourceId };
+                if (control === 'continue' && options?.continueOnlyIfHeld) {
+                    // The person can take or return the window on another device, so only its Machine knows who holds it.
+                    const status = await client.status(identity);
+                    if (!status.ok || status.value.controller !== 'human') return false;
+                }
                 const outcome = await (control === 'continue' ? client.handBack(identity) : client.interrupt(identity));
                 publishComputerControlResult(computer, outcome);
                 return control === 'continue' ? true : undefined;
@@ -765,9 +930,33 @@ export async function registerVoiceVisualFeature(
                 case 'stop': return browserWork.work.cancel();
             }
         },
+        readWatches() {
+            const watches: VoiceWatchSummary[] = [];
+            for (const [id, { about }] of activeRunWatches) {
+                const session = about && about.runId === undefined;
+                // A Run is known by the Session it belongs to; its ID is never read aloud.
+                watches.push({ id, kind: session ? 'session' : 'run',
+                    ...(about ? { label: voiceHooks.readSessionName(about.address, 'requested') } : {}) });
+            }
+            if (watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
+                watches.push({ id: 'browser', kind: 'browser' });
+            }
+            if (regionWatchState?.status === 'watching' && regionWatch.isActive()) {
+                watches.push({ id: 'marked_region', kind: 'marked_region' });
+            }
+            return watches;
+        },
+        stopWatch(id) {
+            const run = activeRunWatches.get(id);
+            if (run) run.watch.stop();
+            else if (id === 'browser' && watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) mounted.stopWatching(watchedBrowser);
+            else if (id === 'marked_region' && watchedRegion && regionWatch.isActive()) mounted.stopWatching(watchedRegion.binding);
+            else return false;
+            return true;
+        },
         stopWatching(selection) {
             if (!selection || selection === watchedBrowser) {
-                browserReports = {};
+                retireBrowserReports();
                 browserWatch.stop();
             }
             if (!selection || selection === watchedRegion?.binding) {
@@ -776,7 +965,7 @@ export async function registerVoiceVisualFeature(
             }
             if (!selection) {
                 runReports = {};
-                stopRunWatch();
+                for (const { watch } of activeRunWatches.values()) watch.stop();
             }
         },
         stopSharing(selection) {
@@ -809,7 +998,7 @@ export async function registerVoiceVisualFeature(
                 stop();
                 return;
             }
-            if (followedRecording?.recording.recordingId === recording.recordingId) return;
+            if (followedRecording && sameRecording(followedRecording.recording, recording)) return;
             followedRecording?.release();
             // The Machine ends a timed recording itself; Stop at that moment only joins it and answers with the clip.
             // Past the longest delay a client timer can hold, the person's own Stop answers with the clip.
@@ -827,31 +1016,39 @@ export async function registerVoiceVisualFeature(
             signal.addEventListener('abort', onAbort, { once: true });
             publishComputerRecording(recording);
         },
-        publishComputerRecording,
-        readComputerRecording: () => computerRecording,
+        publishComputerRecording(recording) {
+            if (isRunningComputerRecording(recording)
+                ? !isSharedRecording(recording, registered.readComputerShare())
+                : !computerRecording) return;
+            publishComputerRecording(recording);
+        },
+        readComputerRecording: selection => computerRecording
+            && (selection === undefined || isSharedRecording(computerRecording, selection)) ? computerRecording : null,
         stopComputerRecording,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';
-            const seeOnly = ' If asked to change something, or if you need to change it, explain in one plain sentence that you can only look and offer to have the person share it again with See and use. Do not attempt changes in See. A share_use_required result means you made no change. Do not repeat the offer for the same share. After the person shares with Use, look again and resume the requested work.';
+            const draw = textOnly ? '' : ` ${buildPictureDrawingGuidance()}`;
+            const actionTool = textOnly ? nativeSharedActionGuidance : `Use ${VOICE_ACTION_EXECUTE_TOOL_NAME} for the Browser and computer controls below.`;
+            const seeOnly = ' In See, try the requested step on the current share. If it asks to switch to Use, read the supplied question fully and wait for the person. A share_use_required refusal means sharing did not change. After Use is granted, look again and retry only the step that needed Use.';
             const computer = registered.readComputerShare();
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, click, type or send a form in, no marked picture and no recording to send. When asked for one, also as "this page" or "this form", say so and that it can be shared from the Voice card; ask for no Session and start none for it. Never send a message about a picture or recording without it.';
                 const input = browser.access === 'see' ? seeOnly
-                    : ' Use browser.automation.tap for links and ordinary buttons. Fill fields one at a time with browser.automation.setValue and report success only after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.';
-                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload.${input} Use these Actions for this tab without delegating to a coding session.`;
+                    : ' To click a link or ordinary button, call browser.automation.tap with input {"payload":{"locator":"<selector>"}}. Prefer the snapshot’s returned selector for the intended control or row. Use a role and name only when the name is unique and the list is complete. Fill independent known fields together in one answer, with one browser.automation.setValue call per field in order. If a change can rebuild the form or change the next field’s options, make that change, then read the updated page before choosing the next field. Read again after navigation or a stale target. On a refusal or takeover, say which fields succeeded, what stopped the work, and which fields were not started. Wait for explicit handback and read again before filling more. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again. Example: for a known name and city, one reply holds two calls, {"actionId":"browser.automation.setValue","input":{"payload":{"locator":"#a","value":"…"}}} and {"actionId":"browser.automation.setValue","input":{"payload":{"locator":"#b","value":"…"}}}, both before you wait for a result.';
+                const held = draw ? `${draw} The person sees the exact held picture when you draw. A new image comes only with the person's next words. If a mark is refused, ask them to say it again.` : '';
+                return `A Browser tab is shared in ${browser.access} mode. ${actionTool} Read field and button names and selectors with browser.automation.semanticSnapshot using {} as input. getActionSpec gives each Action's payload.${input}${held} Use these Actions for this tab without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = textOnly
-                ? 'Read accessibility text through action_execute with computer.query.'
-                : 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
+                ? 'Read accessibility text with computer.query.'
+                : 'Use computer.capture for an image or computer.query for accessibility.';
             const input = computer.access === 'use'
-                ? ` Use computer.input through action_execute for requested input${textOnly ? '' : ' against the current capture'}.`
+                ? ` Use computer.input for requested input${textOnly ? '' : ' against the current capture'}.`
                 : seeOnly;
-            const draw = textOnly ? '' : ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
-            const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
-            const send = ` Only when the person asks to send ${textOnly ? '' : 'the marked picture or '}the recording, send a message to the existing Session they name, with heldItem. ${textOnly ? 'No' : 'Words about the picture do not send it, and no'} new Session is needed. Every other message goes without heldItem.`;
-            return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${draw}${record}${send} Handle requests about this source here without delegating to a coding session.`;
+            const record = ' When asked to record, use computer.recording.start, with durationMs only for a requested length, and computer.recording.stop to stop it.';
+            const send = ` Only when the person asks to send ${textOnly ? '' : 'a picture they asked you to take or marked, or '}the recording, send a message to the existing Session they name, with heldItem. ${textOnly ? 'No' : 'Words about the picture do not send it, and no'} new Session is needed. Every other message goes without heldItem.`;
+            return `A ${source} is shared in ${computer.access} mode. ${actionTool} ${observe}${input}${draw}${record}${send} Handle requests about this source here without delegating to a coding session.`;
         },
         readAccountScope: attempt.readAccountScope,
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()
@@ -865,10 +1062,10 @@ export async function registerVoiceVisualFeature(
             const scope = computer?.accountScope ?? browser?.accountScope;
             if (!scope) return null;
             const { observationMode } = readVoiceVisualPreferences(scope);
-            const snapshot = observationMode === 'turn_snapshot' || observationMode === 'auto';
+            const snapshot = observationMode === 'auto';
             if (!computer) return browser ? readSharedBrowserObservation(
-                browser, label, snapshot, feature.readComputerPictureConcealment, sessionAttachment ? undefined : sentBrowserDrawings,
-                sessionAttachment,
+                browser, label, snapshot, feature.readComputerPictureConcealment, sessionAttachment ? undefined : sentDrawings,
+                delivery, sessionAttachment ? null : registered.readBrowserPictures(browser.accountScope, browser.target),
             ) : null;
             return mounted.readHeldComputerObservation(label, snapshot ? async (selection, signal) => {
                 const result = await registered.executeComputerAction('computer.capture', {}, scope,
@@ -876,18 +1073,18 @@ export async function registerVoiceVisualFeature(
                         surface: 'ui', authority: 'present_user', defaultSessionId: null,
                         runtimeAccountId: account.accountId, expectedAccountId: account.accountId, serverId: account.serverId,
                         externalActionTarget: { kind: 'machine', machineId }, signal: captureSignal,
-                    }), signal, selection);
+                    }), signal, selection, 'automatic');
                 return result.ok && !selection.signal.aborted;
-            } : undefined, !snapshot, undefined, sessionAttachment);
+            } : undefined, !snapshot, undefined, delivery, !sessionAttachment);
         },
-        async prepareSharedSpokenTurn(turnId, destination, signal, requireDisclosedDestination) {
+        async prepareSharedSpokenTurn(turnId, destination, signal, requireDisclosedDestination, reason) {
             if (requireDisclosedDestination) {
                 const share = registered.readComputerShare() ?? registered.readVoiceVisualSelection(attempt.attemptId);
                 if (share?.imageDestination !== destination) return null;
             }
             const accountScope = attempt.readAccountScope();
             const source = accountScope && mounted.readSharedObservation(
-                'Shared visual source', requireDisclosedDestination ? 'session_attachment' : undefined,
+                'Shared visual source', requireDisclosedDestination ? 'local_voice' : reason,
             );
             if (!accountScope || !source || signal.aborted) return null;
             const lifetime = mergeAbortSignals([source.signal, signal, readPrivateEntryMediaSignal()]);
@@ -896,9 +1093,13 @@ export async function registerVoiceVisualFeature(
                     turnId, text: '', accountScope, source: { ...source, signal: lifetime.signal },
                 }, { native: destination, prepare: media => media?.parts.filter(part => part.kind === 'image') ?? [] });
                 if (observation.status === 'refused') return observation;
-                const images = requireDisclosedDestination
-                    ? await Promise.all(observation.result.map(prepareVoicePicture))
-                    : observation.result;
+                const images = await Promise.all(observation.result.map(async image => {
+                    const picture = requireDisclosedDestination ? await prepareVoicePicture(image) : image;
+                    return picture.captureId ? { ...picture, annotation: {
+                        captureId: picture.captureId, guidance: buildPictureDrawingGuidance(picture.captureId),
+                        marks: picture.marks, voiceMarks: picture.voiceMarks,
+                    } } : picture;
+                }));
                 return images.length ? { status: 'sent', result: { images, source } }
                     : { status: 'refused', code: 'observation_unavailable' };
             } finally {
@@ -906,9 +1107,12 @@ export async function registerVoiceVisualFeature(
             }
         },
         bindMountedBrowserTools,
+        offerShareUse,
         browserWork: browserWork.work,
         waitingRequests,
-        readHeldComputerObservation(label, capture, requireMarks = false, addressed, sessionAttachment = false) {
+        readHeldComputerObservation(label, capture, requireMarks = false, addressed, delivery, once = false) {
+            const sessionAttachment = delivery === 'session_attachment';
+            const localVoice = delivery === 'local_voice';
             const privateEntry = readPrivateEntryMediaSignal();
             const selection = addressed?.selection ?? registered.readComputerShare();
             if (!selection || selection.signal.aborted || privateEntry.aborted) return null;
@@ -917,26 +1121,37 @@ export async function registerVoiceVisualFeature(
             if (addressed && (initial?.picture.id !== addressed.captureId || initial.person.crop)) return null;
             const annotated = !!(initial?.person.marks.length || initial?.person.crop || initial?.voice.marks.length);
             if ((!capture && !initial?.picture.uri) || (requireMarks && !annotated)) return null;
-            let disclosed: ImageMarksDocumentV1 | undefined;
+            const reuse = !!initial && (!capture || feature.shouldReuseComputerPicture(initial.person, true));
+            // A replacement connection has never received the still-shared drawing.
+            const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
+            if (once && initial && reuse && sentToConnection?.has(initial)) return null;
+            let drawing: typeof initial = null;
+            let disclosed: typeof initial = null;
             const isCurrent = () => !privateEntry.aborted && !selection.signal.aborted
-                && disclosed !== undefined && selection.marks.read()?.person === disclosed;
+                && disclosed !== null && selection.marks.read() === disclosed;
             return {
                 label,
                 signal: selection.signal,
                 isCurrent,
+                ...(once ? { didSendImage: () => { if (drawing) sentDrawings.add(drawing); } } : {}),
                 async readImage(signal) {
                     if (signal.aborted || selection.signal.aborted || privateEntry.aborted) return null;
                     let held = initial;
-                    if (capture && !annotated) {
+                    if (capture && !reuse) {
                         if (!await capture(selection, signal)) return null;
                         held = selection.marks.read();
                     }
                     const uri = held?.picture.uri;
                     if (!held || !uri) return null;
-                    disclosed = held.person;
+                    const hasDrawing = !!(held.person.marks.length || held.person.crop || held.voice.marks.length);
+                    if (once && hasDrawing) {
+                        if (held !== initial && sentToConnection?.has(held)) return null;
+                        drawing = held;
+                    }
+                    disclosed = held;
                     if (signal.aborted || !isCurrent()) return null;
                     const concealment = feature.readComputerPictureConcealment(held.person);
-                    if (sessionAttachment && annotated) {
+                    if ((sessionAttachment || (localVoice && concealment)) && hasDrawing) {
                         const { renderHeldComputerAttachment } = await import('./heldItemSend');
                         if (signal.aborted || !isCurrent()) return null;
                         const image = await renderHeldComputerAttachment(held, uri);
@@ -966,30 +1181,27 @@ export async function registerVoiceVisualFeature(
                     if (!bytes.length) return null;
                     if (sessionAttachment) return { kind: 'image', mimeType: `image/${data[1]}`, bytes };
                     const picture = await prepareVoicePicture({ kind: 'image', mimeType: `image/${data[1]}`, bytes, captureId: held.picture.id,
-                        ...(held.person.marks.length ? { marks: held.person } : {}) });
+                        ...(held.person.marks.length ? { marks: held.person } : {}),
+                        ...(held.voice.marks.length || (!localVoice && held.person.marks.length) ? { voiceMarks: held.voice } : {}) });
                     return !signal.aborted && isCurrent() ? picture : null;
                 },
             };
         },
         runWatch: {
-            read: key => key === undefined || key === watchedRun ? runWatchState : null,
+            read: key => key === undefined
+                ? lastRunWatch?.state ?? null
+                : activeRunWatches.get(key)?.state ?? (key === lastRunWatch?.key ? lastRunWatch.state : null),
             subscribe(listener) {
                 runWatchListeners.add(listener);
                 return () => { runWatchListeners.delete(listener); };
             },
-            readSpoken: () => runWatchSpoken,
-            start(key, wait, about) {
-                if (attempt.signal.aborted) return;
-                // A new watch replaces a running one, whose Session the general notices report again.
-                if (watchedSession && runWatchState?.status === 'watching') voiceHooks.onSessionWatch(watchedSession.address, null);
-                watchedSession = about ?? null;
-                watchedRun = key;
-                runWatch.start(registered.createRunWatchSource(attempt.signal, wait));
-            },
-            stop(key) { if (key === watchedRun) stopRunWatch(); },
+            readSpoken: () => lastRunWatch?.spoken ?? false,
+            start: startRunWatch,
+            stop(key) { activeRunWatches.get(key)?.watch.stop(); },
         },
         browserWatch: {
             read: selection => selection === watchedBrowser ? browserWatchState : null,
+            isActive: selection => selection === watchedBrowser && browserWatch.isActive(),
             readSpoken: () => browserWatchSpoken,
             subscribe(listener) {
                 browserWatchListeners.add(listener);
@@ -1005,7 +1217,7 @@ export async function registerVoiceVisualFeature(
         },
         regionWatch: {
             read: binding => !binding || binding === watchedRegion?.binding ? regionWatchState : null,
-            readStream: binding => regionWatchState?.status === 'watching' && (!binding || binding === watchedRegion?.binding)
+            readStream: binding => regionWatch.isActive() && (!binding || binding === watchedRegion?.binding)
                 ? watchedRegion?.stream ?? null : null,
             subscribe(listener) {
                 regionWatchListeners.add(listener);
@@ -1013,25 +1225,25 @@ export async function registerVoiceVisualFeature(
             },
             readSpoken: () => regionWatchSpoken,
             offer(binding, start) { offeredRegionWatch = { binding, start }; },
-            startShared(continuing) {
+            async startShared(continuing) {
                 const share = registered.readComputerShare();
                 if (!share || share.signal.aborted) return 'voice_watch_share_required';
                 if (offeredRegionWatch?.binding !== share) return 'voice_watch_unavailable';
-                offeredRegionWatch.start(continuing);
-                return null;
+                return offeredRegionWatch.start(continuing);
             },
-            start(binding, frames, stream, continueOnChange) {
-                if (attempt.signal.aborted || binding !== registered.readComputerShare()) return;
+            async start(binding, frames, stream, continueOnChange) {
+                if (attempt.signal.aborted || binding !== registered.readComputerShare()) return 'tool_cancelled';
                 const continuing = continueOnChange ?? readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
                 const source = registered.createComputerRegionWatchSource(binding, frames, continuing);
-                if (source) {
-                    watchedRegion = { binding, stream, continuing, changes: 0 };
-                    regionWatch.start(source);
-                } else {
-                    regionWatch.stop();
-                    watchedRegion = { binding, continuing, changes: 0 };
-                    publishRegion({ kind: 'region', status: 'unavailable', code: 'target_unavailable' });
-                }
+                if (!source) return 'target_unavailable';
+                watchedRegion = { binding, stream, continuing, changes: 0 };
+                regionWatchState = null;
+                regionReports = {};
+                return new Promise(resolve => {
+                    regionWatch.start(source, resolve);
+                    // Mount the call's relay while the first frame is still pending.
+                    if (regionWatchState === null) for (const listener of regionWatchListeners) listener();
+                });
             },
         },
         showDesktopGuidance,
@@ -1057,5 +1269,9 @@ export async function registerVoiceVisualFeature(
             }
         },
     };
+    if (!attempt.signal.aborted) {
+        const unsubscribePrivateEntry = subscribeToPrivateEntry(() => mounted.stopSharing());
+        attempt.signal.addEventListener('abort', unsubscribePrivateEntry, { once: true });
+    }
     return mounted;
 }

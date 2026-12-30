@@ -7,8 +7,11 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
@@ -67,6 +70,63 @@ it.each([neonPlugin, supabasePlugin])('offers first-connection recovery with no 
     // Connect is the sheet's one action until the provider is connected.
     expect(screen.findAllByType(RoundButton).some(node => node.props.testID === 'managed-data.run')).toBe(false);
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
+});
+
+it('opens Connect in Add database and the empty environment copy with only a Team credential', async () => {
+  const manifest = neonPlugin.manifest;
+  const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors![0]!.id };
+  const serverId = await homes.addHome({ name: 'Team managed data', serverUrl: 'https://team-managed-data.test',
+    accountId: 'team-member', currentAccount: true, teamsEnabled: true, credentialResourcesEnabled: true });
+  const teamId = 'team-databases';
+  const resourceId = 'team-database-credential';
+  const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: resourceId, teamId, displayName: teamCredentialDisplayNameFixture('Shared database credential'),
+    resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+    connectedServiceSelections: [{ source: 'team_resource', resourceId, deliveryMode: 'brokered' }],
+    sourcePresentation: { kind: 'connected_service', service }, providerModels: [],
+  });
+  homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: teamId })], nextCursor: null } });
+  homes.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
+    body: { resources: [resource], nextCursor: null, failures: [] },
+  });
+  const account = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest,
+    activate: api => neonPlugin.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activateAccount' }),
+    accountLifetime: account.accountLifetime, publishProjection: true });
+  const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+  storage.setState({ profileScope: account.accountLifetime.scope, profile: AccountProfileSchema.parse({ id: 'team-member' }) });
+  const { Modal } = await import('@/modal');
+  const { useHomeTeamCredentialModelCatalog } = await import('@/hooks/teams/useHomeTeamCredentialModelCatalog');
+  const { DeploymentManagedDataProvisionEditor } = await import('./DeploymentManagedData');
+  const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+  const catalog = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true }));
+  try {
+    await waitForHomeGovernance(() => {
+      expect(catalog.getCurrent().current).toBe(true);
+      expect(catalog.getCurrent().resources).toEqual([resource]);
+    });
+    const target = { pluginId: manifest.id, localId: manifest.contributes.deploymentTargets![0]!.id };
+    const editors = [
+      <DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+        actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={() => {}} />,
+      <DeploymentManagedDataProvisionEditor lifetime={account.accountLifetime} contribution={target} onChange={() => {}} />,
+    ];
+    for (const editor of editors) {
+      const screen = await renderScreen(editor);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-data.connect.add')).toBeTruthy());
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { screen.pressByTestId('managed-data.connect.add'); });
+        const presentation = vi.mocked(Modal.show).mock.lastCall?.[0];
+        expect(presentation).toMatchObject({
+          chrome: { testID: 'connect-sheet' },
+          props: { request: { scope: account.accountLifetime.scope, service, intent: 'add' } },
+        });
+        await act(async () => { presentation?.onRequestClose?.(); });
+      } finally { await screen.unmount(); }
+    }
+  } finally { await catalog.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
 it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and region reads with the selected organization', async plugin => {
@@ -188,7 +248,8 @@ it.each([false, true])('defaults the saved organization, retains recovery and re
     environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
-    execute: input => { bindings.push(input); return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 }; } });
+    execute: input => { bindings.push(input); return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+      ...(existing ? { secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] } : {}) }; } });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
@@ -235,6 +296,8 @@ it.each([false, true])('defaults the saved organization, retains recovery and re
       cards: screen.findAllByType(SurfaceStateCard).map(node => ({ title: node.props.title, code: node.props.diagnosticCode })),
       requests: homes.requests.map(request => `${request.method} ${request.path.split('?')[0]}`),
     })).toHaveLength(1); });
+    if (existing) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.'));
+    else expect(screen.getTextContent()).not.toContain('Secrets were sent to a computer of Ada.');
     expect(bindings[0]).toMatchObject({ environmentId: detail.environment.id, set: [
       { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', source: { kind: 'secret', ref: pooledRef, resourceRevision: 3 } },
       { purpose: 'variable', phase: 'runtime', name: 'DIRECT_URL', source: { kind: 'secret', ref: directRef, resourceRevision: 4 } },
@@ -339,12 +402,13 @@ it('reviews native creation options, retains an ambiguous create and continues t
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
-it('shows creation destination names while handing adoption the exact coordinates', async () => {
+it.each(['create', 'duplicate'] as const)('hands adoption the exact service scope after %s', async entry => {
   const pluginId = 'com.example.workflow-database';
   const service = { pluginId: 'com.example.workflow-account', localId: 'account' };
   const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
   const string = { type: 'string', minLength: 1 } as const;
   const scope = { workspaceId: 'workspace-id', providerAccountId: 'project-id', railwayEnvironmentId: 'preview-id' };
+  const receipt = { status: 'adoption_required' as const, workflowId: 'workflow-123', ...scope, projectName: 'Shipping project', environmentName: 'Preview branch' };
   const scopeFields = [
     { path: 'workspaceId', title: 'Workspace', widget: 'text', required: true },
     { path: 'providerAccountId', title: 'Project', widget: 'text', required: true },
@@ -399,11 +463,13 @@ it('shows creation destination names while handing adoption the exact coordinate
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
       calls.push({ action: invocation.action.localId, input: invocation.input });
-      if (invocation.action.localId === 'create') return { status: 'adoption_required', workflowId: 'workflow-123', ...scope, projectName: 'Shipping project', environmentName: 'Preview branch' };
+      if (invocation.action.localId === 'create') return receipt;
       return { engine: 'postgresql', providerIdentity, providerEnvironment };
     } });
   const onClose = vi.fn();
   const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+    initialAdoption={entry === 'duplicate' ? { contribution: { pluginId, localId: 'database' },
+      credentialRef: { service, accountId: 'management-token' }, receipt } : undefined}
     actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={onClose} />);
   try {
     const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
@@ -412,14 +478,18 @@ it('shows creation destination names while handing adoption the exact coordinate
     const run = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'managed-data.run');
     const link = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'managed-data.link');
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(run()).toBeDefined(); });
-    await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account: { service, accountId: 'management-token' } }));
-    for (const [path, value] of Object.entries(scope)) await act(async () => field(path)!.props.onPatch({ [path]: value }));
-    expect(run()!.props.disabled).toBe(false);
-    await act(async () => run()!.props.onPress());
-    await waitForHomeGovernance(async () => { await act(async () => {});
-      expect(calls).toEqual([expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) })]);
-      expect(run()!.props.loading).toBe(false);
-    });
+    if (entry === 'create') {
+      await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account: { service, accountId: 'management-token' } }));
+      for (const [path, value] of Object.entries(scope)) await act(async () => field(path)!.props.onPatch({ [path]: value }));
+      expect(run()!.props.disabled).toBe(false);
+      await act(async () => run()!.props.onPress());
+      await waitForHomeGovernance(async () => { await act(async () => {});
+        expect(calls).toEqual([expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) })]);
+        expect(run()!.props.loading).toBe(false);
+      });
+    } else {
+      expect(calls).toEqual([]);
+    }
     expect(links).toEqual([]);
     expect(link()).toBeUndefined();
     expect(screen.getTextContent()).toContain('workflow-123');
@@ -435,7 +505,7 @@ it('shows creation destination names while handing adoption the exact coordinate
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(link()).toBeDefined(); });
     expect(calls).toEqual([
-      expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) }),
+      ...(entry === 'create' ? [expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) })] : []),
       expect.objectContaining({ action: 'inspect', input: expect.objectContaining({ ...scope, serviceId: 'database-new' }) }),
     ]);
     expect(links).toEqual([]);
@@ -483,9 +553,13 @@ it('pages native branches and creates from a linked target with recorded custody
     targetLinks: [{ targetLink, content: { providerIdentity: { providerAccountId: 'organization',
       providerResourceId: 'project', providerEnvironment: 'main' }, providerEnvironment: { kind: 'native', selection: { branchId: 'main' } }, credentialPrincipal: principal } }] });
   const inputs: Record<string, unknown>[] = [];
+  const moduleLoadFailure = { errorCode: 'plugin_daemon_module_load_failed', error: 'plugin_daemon_module_load_failed' };
+  let failRead = true;
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
-    actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
+    actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+    failure: result => result === moduleLoadFailure ? moduleLoadFailure : null, execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
+      if (invocation.action.localId === 'branches' && failRead) return moduleLoadFailure;
       const value = invocation.input as Record<string, unknown>;
       inputs.push(value);
       expect(value).toMatchObject({ credentialPrincipal: principal, targetLinkId: targetLink.id,
@@ -507,6 +581,15 @@ it('pages native branches and creates from a linked target with recorded custody
     const page = (direction: string) => screen.findAllByType(Item).find(node => node.props.testID === `managed-data.page.${direction}`);
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(run()).toBeDefined(); });
     expect(inputs).toHaveLength(0);
+    await act(async () => run()!.props.onPress());
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      const failure = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-data.failed');
+      expect(failure?.props).toMatchObject({
+        diagnosticCode: moduleLoadFailure.errorCode, reason: t('deploymentRecovery.remedy.deployment_read_failed'),
+      });
+    });
+    failRead = false;
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(page('next')).toBeDefined(); });
     await act(async () => page('next')!.props.onPress());
@@ -613,6 +696,89 @@ it('authors duplicate provisioning with an editable saved organization without e
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
+it('looks up a manually entered Neon project and its branches only after the project is confirmed', async () => {
+  const { HappierChoiceField, HappierPressable, HappierTextField } = await import('@happier-dev/plugin-ui/presentation');
+  const { createPluginHttpFixture, createTestResourceInvocationContext } = await import('@happier-dev/plugin-sdk/testing');
+  const { dataInputResources } = await import('../../../../../../packages/plugins/deployment-neon/src/data/inputs');
+  const { projects, api } = await import('../../../../../../packages/plugins/deployment-neon/src/data/provider');
+  const { projectListInput, readInput } = await import('../../../../../../packages/plugins/deployment-neon/src/data/schemas');
+  const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+  const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+  const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+  const manifest = neonPlugin.manifest;
+  const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors![0]!.id };
+  const serverId = await homes.addHome({ name: 'Neon picker', serverUrl: 'https://neon-picker.test',
+    serverIdentityId: 'srv_neon_picker', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest,
+    activate: runtime => neonPlugin.activateAccount(runtime, { artifactId: 'account-runtime', exportName: 'activateAccount' }),
+    accountLifetime: account.accountLifetime, publishProjection: true });
+  const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+  storage.setState({ profileScope: account.accountLifetime.scope, profile: { ...storage.getState().profile,
+    connectedAccountsV4: [connectedProfile(service, 'management-token', 'organization')] } });
+  const projectId = 'project-orders';
+  const vendorReads: string[] = [];
+  const http = createPluginHttpFixture({
+    async request({ url }) {
+      const path = url.slice(api.length);
+      vendorReads.push(path);
+      const project = { id: projectId, org_id: 'organization', name: 'Orders', region_id: 'us-east-1' };
+      const body = path === '/projects?org_id=organization' ? { projects: [] }
+        : path === `/projects/${projectId}` ? { project }
+          : path === `/projects/${projectId}/branches` ? { branches: [{ id: 'main', project_id: projectId, name: 'Main',
+            current_state: 'ready', default: true, protected: false }] } : null;
+      return { status: body ? 200 : 404, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(body ?? { message: 'Project not found' })) };
+    },
+  });
+  const options = createTestResourceInvocationContext({
+    context: { kind: 'global' },
+    async readAction(_ref, input, cancellation) {
+      const result = await projects(readInput(projectListInput, input), {
+        signal: cancellation?.signal ?? new AbortController().signal,
+        services: { http },
+      });
+      return { ok: true, result };
+    },
+  });
+  await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
+    actionId: 'action.options.resolve', tokenEpoch: 0, execute: async raw => {
+      const request = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+      const bytes = await dataInputResources['input-options'].runtime.read({ ...options, query: {
+        fieldPath: request.fieldPath, draftInput: request.draftInput,
+      } });
+      return { ...JSON.parse(String(bytes)), fieldPath: request.fieldPath ?? null,
+        optionsSourceId: request.optionsSourceId ?? null, actionId: request.actionId ?? null };
+    } });
+  const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+    actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={() => {}} />);
+  try {
+    const operation = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'managed-data.operation');
+    const field = (path: string) => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    await waitForHomeGovernance(() => expect(operation()).toBeDefined());
+    await act(async () => operation()!.props.onChange('projects.link'));
+    await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({
+      kind: 'account', account: { service, accountId: 'management-token' },
+    }));
+    await waitForHomeGovernance(() => expect(vendorReads).toEqual(['/projects?org_id=organization']));
+    const choice = field('projectId')!.findByType(HappierChoiceField);
+    await act(async () => { choice.findAllByType(HappierPressable)[0]!.props.onPress!(); });
+    const input = () => screen.findAllByType(HappierTextField).find(node => node.props.testID === 'managed-data.field:projectId')!;
+    for (const prefix of ['p', 'project-', projectId]) {
+      await act(async () => input().props.onChangeText(prefix));
+    }
+    expect(vendorReads).toEqual(['/projects?org_id=organization']);
+    expect(field('projectId')!.props.input.projectId).toBeUndefined();
+    await act(async () => input().props.onSubmitEditing());
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(field('branchId')!.props.resolveFieldOptions(field('branchId')!.props.fields[0])).toEqual([{ value: 'main', label: 'Main' }]);
+    });
+    expect([...vendorReads].sort()).toEqual(['/projects?org_id=organization', `/projects/${projectId}`, `/projects/${projectId}`,
+      `/projects/${projectId}/branches`].sort());
+  } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
+});
+
 it('auto-selects the sole connected Railway account on open and across PostgreSQL/MySQL target switches so picker options load without manual account selection', async () => {
   const service = { pluginId: 'happier.machine.railway', localId: 'railway-account' };
   const serverId = await homes.addHome({ name: 'Railway picker', serverUrl: 'https://railway-picker.test',
@@ -631,13 +797,19 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
   const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
   const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
   storage.setState({ profileScope: account.accountLifetime.scope,
-    profile: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [connectedProfile(service, 'railway-account')] }) });
-  const optionCalls: Array<{ actionId?: string; fieldPath?: string; credentialRef?: unknown }> = [];
+    profile: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [connectedProfile(service, 'railway-account', 'oauth-workspace')] }) });
+  const optionCalls: Array<{ actionId?: string; fieldPath?: string; credentialRef?: unknown; projectId?: unknown }> = [];
+  const workspaces = [{ value: 'ws-1', label: 'Primary Workspace' }, { value: 'ws-2', label: 'Second Workspace' }];
+  const project = (workspaceId: unknown) => ({ value: workspaceId === 'ws-1' ? 'project-1' : 'project-2', label: 'Database Project' });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'action.options.resolve', tokenEpoch: 0, execute: raw => {
       const request = getActionSpec('action.options.resolve').inputSchema.parse(raw);
-      optionCalls.push({ actionId: request.actionId, fieldPath: request.fieldPath, credentialRef: request.draftInput?.credentialRef });
-      return { options: [{ value: 'ws-1', label: 'Primary Workspace' }],
+      optionCalls.push({ actionId: request.actionId, fieldPath: request.fieldPath,
+        credentialRef: request.draftInput?.credentialRef, projectId: request.draftInput?.providerAccountId });
+      const options = request.fieldPath === 'workspaceId' ? workspaces
+        : request.fieldPath === 'providerAccountId' ? [project(request.draftInput?.workspaceId)]
+        : [{ value: 'production', label: 'Production' }];
+      return { options,
         fieldPath: request.fieldPath ?? null, optionsSourceId: request.optionsSourceId ?? null, actionId: request.actionId ?? null };
     } });
   const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
@@ -650,7 +822,11 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
     const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0];
     const provider = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'managed-data.provider');
     const operation = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'managed-data.operation');
-    const workspaceField = () => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'workspaceId');
+    const field = (path: string) => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    const workspaceField = () => field('workspaceId');
+    const projectField = () => field('providerAccountId');
+    const environmentField = () => field('railwayEnvironmentId');
+    const environmentRequests = () => optionCalls.filter(call => call.fieldPath === 'railwayEnvironmentId').map(call => call.projectId);
     await waitForHomeGovernance(async () => {
       await act(async () => {});
       expect(chooser()?.props.value).toEqual({ kind: 'account', account: { service, accountId: 'railway-account' } });
@@ -658,13 +834,27 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
     await act(async () => operation()!.props.onChange('projects.list'));
     await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual([{ value: 'ws-1', label: 'Primary Workspace' }]);
+      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual(workspaces);
     });
     expect(optionCalls).toContainEqual(expect.objectContaining({
       actionId: 'happier.deploy.railway-data/actions/postgresql-list',
       fieldPath: 'workspaceId',
       credentialRef: { service, accountId: 'railway-account' },
     }));
+    for (const [index, workspace] of workspaces.entries()) {
+      await act(async () => workspaceField()!.props.onPatch({ workspaceId: workspace.value }));
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(projectField()?.props.resolveFieldOptions(projectField()!.props.fields[0])).toEqual([project(workspace.value)]);
+      });
+      expect(environmentRequests()).toEqual(index === 0 ? [] : ['project-1']);
+      expect(environmentField()).toBeUndefined();
+      await act(async () => projectField()!.props.onPatch({ providerAccountId: project(workspace.value).value }));
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(environmentRequests()).toEqual(index === 0 ? ['project-1'] : ['project-1', 'project-2']);
+      });
+    }
     // Switching from Railway PostgreSQL to Railway MySQL resets account state; the chooser must re-select the sole eligible account.
     await act(async () => provider()!.props.onChange('happier.deploy.railway-data/mysql'));
     await waitForHomeGovernance(async () => {
@@ -674,7 +864,7 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
     await act(async () => operation()!.props.onChange('projects.list'));
     await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual([{ value: 'ws-1', label: 'Primary Workspace' }]);
+      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual(workspaces);
     });
     expect(optionCalls).toContainEqual(expect.objectContaining({
       actionId: 'happier.deploy.railway-data/actions/mysql-list',

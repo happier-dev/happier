@@ -7,7 +7,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RefreshControl, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
@@ -21,49 +20,29 @@ import { StepTransitionFrame } from '@/components/ui/motion';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 
-import type { ApiTokenSettingsController, ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
+import type { ApiTokenSettingsController, ApiTokenSettingsToken } from './apiTokenSettingsController';
 import {
     resolveApiTokenListPresentation,
     resolveApiTokenOperationErrorMessageKey,
 } from './apiTokenSettingsPresentation';
+import { ApiTokenOperationFeedback } from './ApiTokenOperationFeedback';
 import { ApiTokenRow } from './ApiTokenRow';
+import { ApiTokenListRetry } from './ApiTokenListRetry';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref } from './collection/apiTokensCollection';
-import { ApiTokenSettingsScope, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
+import { ApiTokenSettingsScope, useApiTokenSettingsNow, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from './useApiTokenOperations';
-import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { API_TOKEN_SETTINGS } from './apiTokensSettings';
 
-function resolveOperationNotice(notice: 'revoked' | 'revokedAll'): string {
-    return notice === 'revoked' ? t('settingsApiTokens.notices.revoked') : t('settingsApiTokens.notices.revokedAll');
-}
-
 const stylesheet = StyleSheet.create((theme) => ({
     refreshing: {
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
-    },
-    feedback: {
-        ...Typography.variant('body'),
-    },
-    error: {
-        color: theme.colors.state.danger.textForeground,
-    },
-    notice: {
-        color: theme.colors.state.success.textForeground,
-    },
-    listErrorContainer: {
-        paddingVertical: theme.space.s20,
-    },
-    retryAction: {
-        alignItems: 'center',
-        marginTop: theme.space.s12,
     },
     tokenListTransition: {
         overflow: 'visible',
@@ -81,45 +60,6 @@ function SkeletonRows() {
                 lines={2}
                 accessibilityLabel={t('settingsApiTokens.tokens')}
             />
-        </ItemGroup>
-    );
-}
-
-function ApiTokenListRetry(props: Readonly<{
-    controller: ApiTokenSettingsController;
-    error: ApiTokenSettingsErrorCode | null;
-    testID: string;
-    retryTestID: string;
-    disabled: boolean;
-}>) {
-    const styles = stylesheet;
-    return (
-        <ItemGroup>
-            <View
-                testID={props.testID}
-                style={styles.listErrorContainer}
-                accessibilityRole="alert"
-                accessibilityLiveRegion="assertive"
-                role="alert"
-                aria-live="assertive"
-            >
-                <SurfaceStateCard
-                    kind="error"
-                    size="page"
-                    title={t('settingsApiTokens.errors.listTitle')}
-                    reason={t(resolveApiTokenOperationErrorMessageKey(props.error))}
-                    diagnosticCode={props.error}
-                />
-                <View style={styles.retryAction}>
-                    <RoundButton
-                        size="normal"
-                        title={t('common.retry')}
-                        testID={props.retryTestID}
-                        disabled={props.disabled}
-                        action={props.controller.refresh}
-                    />
-                </View>
-            </View>
         </ItemGroup>
     );
 }
@@ -143,11 +83,12 @@ export const ApiTokensSettingsScreen = React.memo(function ApiTokensSettingsScre
 
 function ScopedApiTokensListPage() {
     const controller = useOptionalApiTokenSettingsScopeController();
-    return controller ? <ApiTokensListPage controller={controller} /> : null;
+    return controller ? <ApiTokensListPage controller={controller} standalone /> : null;
 }
 
 const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<{
     controller: ApiTokenSettingsController;
+    standalone?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -156,7 +97,6 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const state = useApiTokenSettingsControllerState(controller);
     const selection = useApiTokenListSelection(state.tokens);
     const presentation = resolveApiTokenListPresentation(state);
-    const hostActivelyViewed = useHostActivelyViewed();
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
     const operations = useApiTokenOperations(controller);
@@ -164,26 +104,11 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const showsTokenList = presentation === 'list' || presentation === 'listWithRetry';
     const showsEmptyState = presentation === 'empty' || presentation === 'emptyWithRetry';
     const showsRefreshRetry = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
-    const nowMs = useApiTokenSettingsClock(state.tokens, hostActivelyViewed && showsTokenList);
+    const nowMs = useApiTokenSettingsNow();
     const actionsPending = state.phase === 'loading'
         || state.isRefreshing
         || state.createPending
         || state.operation !== null;
-    const announcedOperationNoticeRef = React.useRef<typeof state.operationNotice | null>(null);
-
-    React.useEffect(() => {
-        const previousNotice = announcedOperationNoticeRef.current;
-        announcedOperationNoticeRef.current = state.operationNotice;
-        if (!state.operationNotice || state.operationNotice === previousNotice) return;
-        announceAccessibilityMessage(resolveOperationNotice(state.operationNotice));
-    }, [state.operationNotice]);
-
-    React.useEffect(() => {
-        if (!state.operationError && !state.operationNotice) return undefined;
-        const timeout = setTimeout(() => controller.clearOperationFeedback(), 5_000);
-        return () => clearTimeout(timeout);
-    }, [controller, state.operationError, state.operationNotice]);
-
     const revokeAll = operations.revokeAll;
     const openCreate = operations.create;
     usePublishPageCreateAction(actionsPending ? null : { label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-create', onPress: openCreate });
@@ -314,26 +239,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                 />
             ) : null}
 
-            {state.operationError || state.operationNotice ? (
-                <ItemGroup>
-                    <Item
-                        mode="info"
-                        title={state.operationError
-                            ? t(resolveApiTokenOperationErrorMessageKey(state.operationError))
-                            : resolveOperationNotice(state.operationNotice!)}
-                        titleStyle={[styles.feedback, state.operationError ? styles.error : styles.notice]}
-                        accessibilityRole={state.operationError ? 'alert' : undefined}
-                        accessibilityLiveRegion={state.operationError ? 'assertive' : 'none'}
-                        webRole={state.operationError ? 'alert' : undefined}
-                        icon={<Icon
-                            name={state.operationError ? 'warning' : 'check-circle'}
-                            size={22}
-                            color={state.operationError ? theme.colors.state.danger.foreground : theme.colors.state.success.foreground}
-                        />}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
+            {props.standalone ? <ApiTokenOperationFeedback controller={controller} selectedTokenId={null} /> : null}
 
             {/* Leaving and destroying close the page as a quiet button row, and only when there is
                 something to revoke (a control over an empty set is not offered). */}

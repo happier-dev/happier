@@ -4,7 +4,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1 } from '@happier-dev/database-protocol';
 import { encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, type JsonValue } from '@happier-dev/protocol';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema, HostedDataViewPublishSuccessV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewPublishInputV1Schema, HostedDataViewPublishSuccessV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
@@ -257,7 +257,7 @@ it('settles signed hosted query consent after Workbench edits and deletion', asy
         const deletedView = await schedule(deletedCurrent);
         const deletedHistoricalView = await schedule(deletedHistorical, { scheduledAt: historicalDue });
         const otherView = await schedule(otherQuery, { owner: other });
-        await save('SELECT 9', retained, 'Renamed orders');
+        const renamedRetained = await save('SELECT 9', retained, 'Renamed orders');
         const renamed = await save('SELECT 2', current, 'Renamed orders');
         const saved = await save('SELECT 3', renamed, 'Renamed orders');
         expect(saved.status).toBe('draft');
@@ -284,7 +284,10 @@ it('settles signed hosted query consent after Workbench edits and deletion', asy
             expect(url.href).toBe(new URL(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, brokerOrigin).href);
             const request = PrivateBrokerDataViewRunV1Schema.parse(JSON.parse(String(init?.body)));
             submitted.push(request.dataViewId);
-            return Response.json({ ok: true, result: { kind: 'database_query', rowCount: 0, projection: { columns: [], rows: [], completeness: { complete: true } } } });
+            return Response.json({ ok: true, result: {
+                kind: 'database_query', rowCount: 0, projection: { columns: [], rows: [], completeness: { complete: true } },
+                ...(request.dataViewId === metadataOnlyView.viewId ? { sourceRevision: retained.revision } : {}),
+            } });
         });
         async function admit(now: Date, label: string, expected: { lifecycle: number; tombstones: number }) {
             admissionReads.length = 0;
@@ -340,6 +343,24 @@ it('settles signed hosted query consent after Workbench edits and deletion', asy
             expect.soft(await settled(automationId), label).toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
             expect.soft(submitted, label).not.toContain(viewId);
         }
+
+        const editedAfterRun = await save('SELECT 90', renamedRetained, 'Orders edited after the Run');
+        expect(editedAfterRun.revision).toBeGreaterThan(retained.revision);
+        const headers = { authorization: `Bearer ${await auth.createToken(owner.accountId, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user',
+        })}` };
+        async function readResult(automationId: string) {
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, select: { id: true } });
+            const response = await signedApp.inject({
+                method: 'GET', url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id), headers,
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        }
+        expect(await readResult(metadataOnlyView.automationId)).toMatchObject({ ok: true, sourceRevision: retained.revision });
+        const legacyResult = await readResult(historicalView.automationId);
+        expect(legacyResult).toMatchObject({ ok: true, rowCount: 0 });
+        expect(legacyResult).not.toHaveProperty('sourceRevision');
 
         const invalidated = await publish(directEditView.publication);
         expect(invalidated.statusCode).toBe(409);

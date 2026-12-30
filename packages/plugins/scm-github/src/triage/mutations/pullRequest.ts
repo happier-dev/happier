@@ -40,7 +40,7 @@ import {
   type GithubPullRequestFactsV1,
   type GithubPullRequestReadV1,
 } from '../get.js';
-import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
+import { buildGithubApiUrl, parseGithubRoutingToken, type GithubRepositoryRouteV1 } from '../locator.js';
 import { toTriageFailure, toTriageObservation } from '../mapping/protocol.js';
 import {
   createGithubRepositoryReader,
@@ -195,16 +195,20 @@ type Current =
     facts: GithubPullRequestFactsV1;
     observation: ProjectedObservation;
     overview: GithubPullRequestReadV1['overview'];
+    route: GithubRepositoryRouteV1;
   }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
 function reduce(read: GithubPullRequestReadV1): Current {
   if (read.observation.kind === 'present' && read.facts !== null) {
+    const route = parseGithubRoutingToken(read.observation.locator.routingToken);
+    if (route === null) return Object.freeze({ ok: false as const, failure: ENTRY_NOT_OBSERVED_FAILURE });
     return Object.freeze({
       ok: true as const,
       facts: read.facts,
       observation: toTriageObservation(read.observation),
       overview: read.overview,
+      route,
     });
   }
   if (read.observation.kind === 'unresolved') {
@@ -216,6 +220,16 @@ function reduce(read: GithubPullRequestReadV1): Current {
     ok: false as const,
     failure: read.observation.kind === 'absent' ? ENTRY_ABSENT_FAILURE : ENTRY_NOT_OBSERVED_FAILURE,
   });
+}
+
+/** Admit writes through the same repository ID and return GitHub's verified route. */
+export function readGithubPullRequestForMutation(
+  localRef: GithubTriageEntryLocalRefV1,
+  route: GithubRepositoryRouteV1,
+  repositories: GithubRepositoryReaderV1,
+  dependencies: GithubMutationDependenciesV1,
+): Promise<GithubPullRequestReadV1> {
+  return readGithubPullRequest(localRef, route, repositories, dependencies, undefined, { followRepositoryRename: true });
 }
 
 function pullRequestUrl(route: GithubRepositoryRouteV1, entryNumber: string): string {
@@ -269,7 +283,12 @@ function alreadySatisfied(current: Current & Readonly<{ ok: true }>): Applied {
 }
 
 // Sibling PR content edits share the same read reduction and wire writer.
-export { reduce as reduceGithubPullRequestMutationRead, send as sendGithubPullRequestMutation };
+export {
+  confirm as confirmGithubPullRequestMutation,
+  pullRequestUrl as githubPullRequestMutationUrl,
+  reduce as reduceGithubPullRequestMutationRead,
+  send as sendGithubPullRequestMutation,
+};
 
 function openResolver(dependencies: GithubMutationDependenciesV1): GithubRepositoryReaderV1 {
   return dependencies.repositories
@@ -404,7 +423,7 @@ export async function publishGithubPullRequestReview(
   }
   const repositories = openResolver(dependencies);
   const [currentRead, capability] = await Promise.all([
-    readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
     preflightGithubPublicationCapability({ localRef: input.localRef, route: input.route,
       operation: 'pullRequestSubmitReview' }, dependencies),
   ]);
@@ -496,7 +515,7 @@ export async function publishGithubPullRequestReview(
     claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) ? [{ entry, index }] : []);
   const found = await readTriageReviewPublicationThreadsV1<TriageSourceFailureV1>(claim, placing.map(({ index }) => index), async () => {
     const { comments, failure } = await readGithubPullRequestReviewCommentRecords({
-      route: input.route, number: input.localRef.entryId,
+      route: current.route, number: input.localRef.entryId,
       repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
     }, dependencies);
     return failure !== null ? { failure: toTriageFailure(failure) }
@@ -504,7 +523,7 @@ export async function publishGithubPullRequestReview(
   });
   const threads: ReadonlyMap<number, string> = found.failure === undefined ? found.threads : new Map();
   const anchorProof = found.failure !== undefined ? found
-    : await proveGithubPublicationAnchors(input, placing.filter(({ index }) => !threads.has(index)), dependencies);
+    : await proveGithubPublicationAnchors({ ...input, route: current.route }, placing.filter(({ index }) => !threads.has(index)), dependencies);
   if (anchorProof.failure !== undefined) {
     const { failure } = anchorProof;
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
@@ -567,14 +586,14 @@ export async function publishGithubPullRequestReview(
       : verdictMarker === null && verdictSummaryEntryIndexes.size === 0
       ? Object.freeze({ reviews: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewPublicationRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId,
       }, dependencies),
       (canUseResponseShortcut ? comments.length === 0 && threads.size === 0 : entryMarkers.length === 0)
       ? Object.freeze({ comments: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewCommentRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId,
       }, dependencies),
@@ -642,7 +661,7 @@ export async function publishGithubPullRequestReview(
     );
     const [settlementFailure, confirmedPullRequest] = await Promise.all([
       recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication),
-      confirm(input.localRef, input.route, repositories, dependencies),
+      confirm(input.localRef, current.route, repositories, dependencies),
     ]);
     const readFailure = reviewRead.failure !== null
       ? toTriageFailure(reviewRead.failure)
@@ -669,10 +688,11 @@ export async function publishGithubPullRequestReview(
     return await reconcile();
   }
 
+  const firstInlineCorrelation = orderedCorrelations[projectedComments.findIndex((comment) => comment != null)];
   // Only answers are left to send: a second review around them would say nothing new.
   const written = claim.instructions.verdict !== 'dispatch' && comments.length === 0 && dispatchSummaryIndexes.length === 0
     ? null : await send(dependencies, {
-    url: `${pullRequestUrl(input.route, input.localRef.entryId)}/reviews`,
+    url: `${pullRequestUrl(current.route, input.localRef.entryId)}/reviews`,
     method: 'POST',
     body: {
       commit_id: input.publicationPlan.headRevision,
@@ -680,22 +700,17 @@ export async function publishGithubPullRequestReview(
         ? GITHUB_REVIEW_EVENT_BY_VERDICT[input.publicationPlan.verdict?.kind ?? 'comment']
         : GITHUB_REVIEW_EVENT_BY_VERDICT.comment,
       body: [
-        input.publicationPlan.verdict.body,
+        ...(claim.instructions.verdict === 'dispatch' ? [input.publicationPlan.verdict.body] : []),
         ...dispatchSummaryIndexes.map((index) => {
           const entry = input.publicationPlan.entries[index]!;
           const correlation = correlationByCommentId.get(entry.happierCommentId)!;
           return `${summaryBodies.get(index) ?? entry.body}\n\n${formatReviewCommentPublicationMarkerV1('entry', correlation)}`;
         }),
         ...(claim.instructions.verdict === 'dispatch' && verdictMarker !== null ? [verdictMarker] : []),
-        // A partial retry can post new inline entries with an already settled
-        // verdict. Mark that new review body with its dispatched entries, never
-        // the settled verdict's marker, so both intake and reconciliation keep
-        // their existing canonical publication identities.
-        ...(claim.instructions.verdict === 'dispatch' ? [] : input.publicationPlan.entries.flatMap((entry, index) => (
-          claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) && !threads.has(index)
-            ? [formatReviewCommentPublicationMarkerV1('entry', correlationByCommentId.get(entry.happierCommentId)!)]
-            : []
-        ))),
+        // An inline-only retry still needs an intake marker on its enclosing
+        // review. Give the review its own marker, distinct from both effects.
+        ...(claim.instructions.verdict !== 'dispatch' && dispatchSummaryIndexes.length === 0 && firstInlineCorrelation !== undefined
+          ? [formatReviewCommentPublicationMarkerV1('verdict', firstInlineCorrelation)] : []),
       ].join('\n\n'),
       comments,
     },
@@ -713,7 +728,7 @@ export async function publishGithubPullRequestReview(
   for (const [index, commentId] of threads) {
     const entry = input.publicationPlan.entries[index]!;
     const answer = await send(dependencies, {
-      url: `${pullRequestUrl(input.route, input.localRef.entryId)}/comments/${encodeURIComponent(commentId)}/replies`,
+      url: `${pullRequestUrl(current.route, input.localRef.entryId)}/comments/${encodeURIComponent(commentId)}/replies`,
       method: 'POST',
       body: { body: `${entry.body}\n\n${entryMarkers[index]!.marker}` },
     });
@@ -750,11 +765,11 @@ export async function publishGithubPullRequestComment(
 ): Promise<GithubPullRequestReviewPublicationOutcomeV1> {
   const repositories = openResolver(dependencies);
   const [currentRead, capability, thread] = await Promise.all([
-    readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
     preflightGithubPublicationCapability({ localRef: input.localRef, route: input.route,
       operation: input.mode === 'create' ? 'pullRequestReviewCommentCreate' : 'pullRequestThreadReply' }, dependencies),
     input.mode === 'reply' && input.threadId !== undefined
-      ? preflightGithubReviewThread({ localRef: input.localRef, route: input.route, threadId: input.threadId }, dependencies)
+      ? preflightGithubReviewThread({ localRef: input.localRef, threadId: input.threadId }, dependencies)
       : Promise.resolve({ ok: true as const }),
   ]);
   const current = reduce(currentRead);
@@ -838,7 +853,7 @@ export async function publishGithubPullRequestComment(
   const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
   let projected: Readonly<Record<string, unknown>> | null = null;
   if (input.mode === 'create' && claim.instructions.entries[0] === 'dispatch') {
-    const anchorProof = await proveGithubPublicationAnchors(input, [{ entry, index: 0 }], dependencies);
+    const anchorProof = await proveGithubPublicationAnchors({ ...input, route: current.route }, [{ entry, index: 0 }], dependencies);
     projected = anchorProof.failure === undefined && !anchorProof.unplaced.has(0)
       ? githubReviewComment(entry, correlation.publicationCorrelationId) ?? null
       : null;
@@ -874,11 +889,11 @@ export async function publishGithubPullRequestComment(
       : input.mode === 'reply'
       ? await readGithubReviewThreadReplyPublicationRecords({
         localRef: input.localRef,
-        route: input.route,
+        route: current.route,
         threadId: input.threadId!,
       }, dependencies)
       : await readGithubPullRequestReviewCommentRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
       }, dependencies);
@@ -910,7 +925,7 @@ export async function publishGithubPullRequestComment(
     );
     const [settlementFailure, confirmed] = await Promise.all([
       recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication),
-      confirm(input.localRef, input.route, repositories, dependencies),
+      confirm(input.localRef, current.route, repositories, dependencies),
     ]);
     return Object.freeze({
       kind: 'settled' as const,
@@ -947,7 +962,7 @@ export async function publishGithubPullRequestComment(
     // A definite provider rejection is the reported failure even when the internal
     // settlement also fails: nothing was published, so the rejection is the outcome.
     await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
     return Object.freeze({
       kind: 'settled' as const,
       publication,
@@ -959,9 +974,7 @@ export async function publishGithubPullRequestComment(
   if (claim.disposition === 'reconcile') return await reconcile();
   if (input.mode === 'create') {
     const written = await send(dependencies, {
-      url: buildGithubApiUrl([
-        'repos', input.route.owner, input.route.name, 'pulls', input.localRef.entryId, 'comments',
-      ]),
+      url: `${pullRequestUrl(current.route, input.localRef.entryId)}/comments`,
       method: 'POST',
       body: { ...projected!, commit_id: input.publicationPlan.headRevision! },
     });
@@ -1019,7 +1032,7 @@ export async function mergeGithubPullRequest(
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubPullRequestMergeOutcomeV1> {
   const repositories = openResolver(dependencies);
-  const freshRead = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
+  const freshRead = await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies);
   const current = reduce(freshRead);
   if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
 
@@ -1038,7 +1051,7 @@ export async function mergeGithubPullRequest(
   // middle one is knowable here without a second guess, and it refuses ONLY on an
   // explicit `false` — GitHub omits `allow_*` for some credentials, and reading
   // silence as a prohibition would refuse a merge the repository allows.
-  const repository = await repositories.read(input.route);
+  const repository = await repositories.read(current.route);
   if (repository.kind === 'readable' && repository.mergeSettings[input.mergeMethod] === false) {
     return Object.freeze({
       kind: 'refused' as const,
@@ -1048,7 +1061,7 @@ export async function mergeGithubPullRequest(
   }
 
   const status = await readGithubPullRequestStatusForAdmittedEntry({
-    localRef: input.localRef, route: input.route, client: dependencies.client, signal: dependencies.signal,
+    localRef: input.localRef, route: current.route, client: dependencies.client, signal: dependencies.signal,
   }, freshRead, { includeBranchRules: input.intent === 'withoutWaiting' });
   dependencies.signal.throwIfAborted();
   if (status.kind === 'unavailable') {
@@ -1087,7 +1100,7 @@ export async function mergeGithubPullRequest(
     if (input.preparedMessage !== undefined) {
       ({ commitTitle, commitMessage } = input.preparedMessage);
     } else if (!hasExplicitMergeMessage(input)) {
-      const defaults = await readGithubDefaultMergeMessage(input, dependencies);
+      const defaults = await readGithubDefaultMergeMessage({ ...input, route: current.route }, dependencies);
       if (defaults.kind === 'unavailable') return { kind: 'failed', failure: defaults.failure };
       if (defaults.kind === 'headAdvanced') return { kind: 'refused', reason: 'head_advanced' };
       ({ commitTitle, commitMessage } = defaults.message);
@@ -1100,7 +1113,7 @@ export async function mergeGithubPullRequest(
   }
 
   const written = await send(dependencies, {
-    url: `${pullRequestUrl(input.route, input.localRef.entryId)}/merge`,
+    url: `${pullRequestUrl(current.route, input.localRef.entryId)}/merge`,
     method: 'PUT',
     body: {
       // GitHub's own precondition, carrying the user's pinned head verbatim.
@@ -1112,7 +1125,7 @@ export async function mergeGithubPullRequest(
   });
   if (!written.ok) {
     return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
+      await confirm(input.localRef, current.route, repositories, dependencies),
       (facts) => facts.merged,
     );
   }
@@ -1120,13 +1133,13 @@ export async function mergeGithubPullRequest(
   const response = written.response;
   if (isGithubWriteResponseAmbiguous(response)) {
     return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
+      await confirm(input.localRef, current.route, repositories, dependencies),
       (facts) => facts.merged,
     );
   }
   if (isGithubSuccessStatus(response.status)) {
     return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
+      await confirm(input.localRef, current.route, repositories, dependencies),
       (facts) => facts.merged,
     );
   }
@@ -1134,7 +1147,7 @@ export async function mergeGithubPullRequest(
   // the precondition". Both perform only the same confirming read, and neither
   // blindly retries the write.
   if (response.status === 405 || response.status === 409) {
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
     const reason: GithubMergeRefusalReasonV1 = response.status === 409
       ? 'head_advanced'
       : 'not_mergeable';
@@ -1181,7 +1194,7 @@ async function transitionGithubNativeMerge(
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubPullRequestNativeMergeResultV1> {
   const repositories = openResolver(dependencies);
-  const freshRead = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
+  const freshRead = await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies);
   const current = reduce(freshRead);
   if (!current.ok) return { kind: 'failed', failure: current.failure };
   if ('expectedHeadSha' in transition && current.facts.headRevision !== transition.expectedHeadSha) {
@@ -1189,7 +1202,7 @@ async function transitionGithubNativeMerge(
   }
   if (transition.kind === 'autoMerge' && transition.enabled && current.facts.merged) return alreadySatisfied(current);
   const status = await readGithubPullRequestStatusForAdmittedEntry({
-    ...input, client: dependencies.client, signal: dependencies.signal,
+    ...input, route: current.route, client: dependencies.client, signal: dependencies.signal,
   }, freshRead);
   dependencies.signal.throwIfAborted();
   if (status.kind !== 'status') return { kind: 'failed', failure: status.failure };
@@ -1215,7 +1228,7 @@ async function transitionGithubNativeMerge(
     return { kind: 'refused', reason: 'operation_not_allowed', observation: current.observation };
   }
   if (transition.kind === 'autoMerge' && transition.enabled && merge.queueRequired !== true) {
-    const repository = await repositories.read(input.route);
+    const repository = await repositories.read(current.route);
     if (repository.kind === 'readable' && repository.mergeSettings[transition.mergeMethod ?? 'merge'] === false) {
       return { kind: 'refused', reason: 'merge_method_not_allowed', observation: current.observation };
     }
@@ -1242,14 +1255,14 @@ async function transitionGithubNativeMerge(
   }, dependencies);
   if (!written.ok && !written.mayHaveChanged) return { kind: 'failed', failure: written.failure };
 
-  const confirmedRead = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
+  const confirmedRead = await readGithubPullRequest(input.localRef, current.route, repositories, dependencies);
   const confirmed = reduce(confirmedRead);
   if (!confirmed.ok) return { kind: 'uncertain', failure: confirmed.failure };
   if (transition.kind === 'autoMerge' && transition.enabled && confirmed.facts.merged) {
     return { kind: 'applied', effect: 'changed', observation: confirmed.observation };
   }
   const confirmedStatus = await readGithubPullRequestStatusForAdmittedEntry({
-    ...input, client: dependencies.client, signal: dependencies.signal,
+    ...input, route: confirmed.route, client: dependencies.client, signal: dependencies.signal,
   }, confirmedRead);
   return confirmedStatus.kind === 'status' && nativeMergeTransitionSatisfied(transition, confirmedStatus, confirmed.facts)
     ? { kind: 'applied', effect: 'changed', observation: confirmed.observation }
@@ -1302,7 +1315,8 @@ const CONVERT_TO_DRAFT_MUTATION = 'mutation ConvertToDraft($pullRequestId: ID!) 
   + ' { pullRequest { id isDraft } } }';
 
 async function writeGithubPullRequestDraftStatus(
-  input: Readonly<{ localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1 }>,
+  localRef: GithubTriageEntryLocalRefV1,
+  route: GithubRepositoryRouteV1,
   nodeId: string,
   draft: boolean,
   repositories: GithubRepositoryReaderV1,
@@ -1315,7 +1329,7 @@ async function writeGithubPullRequestDraftStatus(
   if (!written.ok && !written.mayHaveChanged) return { kind: 'failed', failure: written.failure };
   // Confirm the resulting entity once whenever GitHub could have applied the write.
   return settle(
-    await confirm(input.localRef, input.route, repositories, dependencies),
+    await confirm(localRef, route, repositories, dependencies),
     facts => facts.draft === draft,
     written.ok ? undefined : written.failure,
   );
@@ -1327,14 +1341,14 @@ export async function convertGithubPullRequestToDraft(
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubPullRequestStateOutcomeV1> {
   const repositories = openResolver(dependencies);
-  const current = reduce(await readGithubPullRequest(input.localRef, input.route, repositories, dependencies));
+  const current = reduce(await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies));
   if (!current.ok) return { kind: 'failed', failure: current.failure };
   if (current.facts.draft) return alreadySatisfied(current);
   if (current.facts.state !== 'open' || current.facts.merged) {
     return { kind: 'refused', reason: 'state_changed', observation: current.observation };
   }
   if (current.facts.nodeId === null) return { kind: 'failed', failure: ENTITY_ID_UNAVAILABLE_FAILURE };
-  return writeGithubPullRequestDraftStatus(input, current.facts.nodeId, true, repositories, dependencies);
+  return writeGithubPullRequestDraftStatus(input.localRef, current.route, current.facts.nodeId, true, repositories, dependencies);
 }
 
 /** The confirming read observed the entity, but it carried no GraphQL node id. */
@@ -1365,7 +1379,7 @@ export async function markGithubPullRequestReady(
 ): Promise<GithubPullRequestMarkReadyOutcomeV1> {
   const repositories = openResolver(dependencies);
   const current = reduce(
-    await readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
   );
   if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
 
@@ -1394,7 +1408,7 @@ export async function markGithubPullRequestReady(
     return Object.freeze({ kind: 'failed' as const, failure: ENTITY_ID_UNAVAILABLE_FAILURE });
   }
 
-  return writeGithubPullRequestDraftStatus(input, current.facts.nodeId, false, repositories, dependencies);
+  return writeGithubPullRequestDraftStatus(input.localRef, current.route, current.facts.nodeId, false, repositories, dependencies);
 }
 
 /* -------------------------------------------------------------- update branch */
@@ -1429,7 +1443,7 @@ export async function updateGithubPullRequestBranch(
 ): Promise<GithubPullRequestUpdateBranchOutcomeV1> {
   const repositories = openResolver(dependencies);
   const current = reduce(
-    await readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
   );
   if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
 
@@ -1459,7 +1473,7 @@ export async function updateGithubPullRequestBranch(
 
   const settlement = await settleAtMostOnceProviderWrite({
     dispatch: () => send(dependencies, {
-      url: `${pullRequestUrl(input.route, input.localRef.entryId)}/update-branch`,
+      url: `${pullRequestUrl(current.route, input.localRef.entryId)}/update-branch`,
       method: 'PUT',
       body: { expected_head_sha: input.headRevision },
     }),
@@ -1469,7 +1483,7 @@ export async function updateGithubPullRequestBranch(
       ? isGithubWriteResponseAmbiguous(result.response)
       : true,
     confirm: async (dispatched) => {
-      const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+      const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
       if (!confirmed.ok) {
         return Object.freeze({ kind: 'uncertain' as const, failure: confirmed.failure });
       }
@@ -1506,7 +1520,7 @@ export async function updateGithubPullRequestBranch(
 
   const response = written.response;
   if (isGithubSuccessStatus(response.status)) {
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
     if (!confirmed.ok) {
       return Object.freeze({ kind: 'uncertain' as const, failure: confirmed.failure });
     }
@@ -1526,7 +1540,7 @@ export async function updateGithubPullRequestBranch(
     // confirming read is performed, and the write is never reissued: a head that
     // moved is a refusal the user must re-decide, and anything else is the
     // classified provider failure.
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
     if (confirmed.ok && confirmed.facts.headRevision !== input.headRevision) {
       return Object.freeze({
         kind: 'refused' as const,
@@ -1561,7 +1575,7 @@ async function transitionGithubPullRequestState(
 ): Promise<GithubPullRequestStateOutcomeV1> {
   const repositories = openResolver(dependencies);
   const current = reduce(
-    await readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
   );
   if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
 
@@ -1598,13 +1612,13 @@ async function transitionGithubPullRequestState(
   }
 
   const written = await send(dependencies, {
-    url: pullRequestUrl(input.route, input.localRef.entryId),
+    url: pullRequestUrl(current.route, input.localRef.entryId),
     method: 'PATCH',
     body: { state: transition.target },
   });
   if (!written.ok) {
     return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
+      await confirm(input.localRef, current.route, repositories, dependencies),
       isTarget,
     );
   }
@@ -1612,7 +1626,7 @@ async function transitionGithubPullRequestState(
   const response = written.response;
   if (isGithubWriteResponseAmbiguous(response)) {
     return settle(
-      await confirm(input.localRef, input.route, repositories, dependencies),
+      await confirm(input.localRef, current.route, repositories, dependencies),
       isTarget,
     );
   }
@@ -1623,7 +1637,7 @@ async function transitionGithubPullRequestState(
     });
   }
   return settle(
-    await confirm(input.localRef, input.route, repositories, dependencies),
+    await confirm(input.localRef, current.route, repositories, dependencies),
     isTarget,
   );
 }

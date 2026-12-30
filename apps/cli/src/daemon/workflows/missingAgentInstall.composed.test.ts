@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import axios from 'axios';
@@ -9,6 +9,7 @@ import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol
 import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { managedMachineActionEndpointPathV1, ManagedListInputV1Schema, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -23,6 +24,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import { logger } from '@/ui/logger';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 
 const mocks = vi.hoisted(() => ({ io: vi.fn(), answerCurrentness: vi.fn() }));
@@ -64,6 +66,7 @@ type Scenario = Readonly<{
   /** What the Home answers for this computer; null is a refused read. */
   machines?: readonly unknown[] | null;
   recipe?: 'works' | 'fails' | 'hangs';
+  existingInstall?: true;
   runtime?: 'own' | 'requester';
   /** An encrypted Account's first start: this computer holds no sign-in that reads the Home's record. */
   firstStart?: 'homeDelegated';
@@ -102,9 +105,11 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     const bin = join(root, 'bin');
     await mkdir(bin);
     const command = join(bin, agentId);
+    const releaseFile = join(root, 'release-install');
     const recipe = { works: `printf '#!/bin/sh\\necho "fixture 1.0.0"\\n' > '${command}' && chmod 755 '${command}'`,
       fails: 'exit 7', hangs: 'exec sleep 60' }[scenario.recipe ?? 'works'];
-    const step = [{ cmd: '/bin/sh', args: ['-c', recipe] }];
+    const step = [{ cmd: '/bin/sh', args: ['-c', scenario.existingInstall
+      ? `while [ ! -f '${releaseFile}' ]; do sleep 0.02; done; ${recipe}` : recipe] }];
     const runtimeSpec: AgentCliRuntimeDescriptor = { id: agentId, title: 'Fixture', binaryName: agentId,
       sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: 'vendor_recipe',
       manualInstallRecipes: { linux: step, darwin: step }, acceptsJavaScriptFileOverride: false };
@@ -116,6 +121,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     registerMachineAgentInstallJobRpcHandlers({ owner,
       rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler as RpcHandler); } } });
     const installs: unknown[] = [];
+    const installResponses: unknown[] = [];
 
     mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null,
       contentKeyFingerprint: null, updatedAt: 1 });
@@ -134,6 +140,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     const accepted: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
       const path = new URL(String(url)).pathname;
+      if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return projectAccountRowsReadHttpResponse([], path, body);
       if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
         expect(ManagedListInputV1Schema.parse(body)).toEqual({ homeId, enrolledMachineId: machineId });
         if (!scenario.machines) throw Object.assign(new Error('Home read refused'), { response: { status: 403, data: {} } });
@@ -190,12 +197,15 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
         return await answerMachineRead(method);
       }
       installs.push(request);
-      return await handler(request, { signal: options?.signal ?? new AbortController().signal,
+      const response = await handler(request, { signal: options?.signal ?? new AbortController().signal,
         machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
           installationId: 'installation-1', role: 'manage', encryptionMode: 'plain' },
         verifyMachineAdmissionCurrent: async () => true });
+      installResponses.push(response);
+      return response;
     };
-    return { root, owner, installs, accepted, transport: { machineId, invoke } };
+    return { root, owner, installs, installResponses, accepted, transport: { machineId, invoke },
+      releaseInstall: () => writeFile(releaseFile, '') };
   }
 
   /** What a schedule does: the Home's claim reaches this computer's daemon. */
@@ -240,7 +250,10 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
 
   /** What "Run now" does: this computer's daemon receives the person's own start. */
   async function runNow(scenario: Scenario) {
-    const { root, owner, installs, accepted, transport } = await openComputer(scenario);
+    const { root, owner, installs, installResponses, accepted, transport, releaseInstall } = await openComputer(scenario);
+    const existing = scenario.existingInstall
+      ? await transport.invoke(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, { agentId, intent: 'install', consent: { vendorRecipe: true } })
+      : undefined;
     const stop = new AbortController();
     const finished = createCliActionExecutorFromCredentials({
       credentials: { token: personToken(scenario.startedBy ?? accountId), encryption: null, credentialProvenance: 'stored_session' },
@@ -253,7 +266,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       ...(scenario.asks ? { surface: 'mcp', authority: 'account_automation' } : { surface: 'ui', authority: 'present_user' }), signal: stop.signal,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: root } },
     });
-    return { finished, stop, owner, installs, accepted };
+    return { finished, stop, owner, installs, installResponses, accepted, existing, releaseInstall };
   }
 
   it('installs it for the person who presses "Run now" as for a schedule, then starts', async () => {
@@ -329,6 +342,25 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     await run.finished.catch(() => undefined);
     expect(run.accepted).toEqual([]);
     await vi.waitFor(() => expect(run.owner.list(accountId)).toMatchObject({ jobs: [{ outcome: { code: 'cancelled' } }] }));
+  });
+
+  it('lets a Machine install finish after a Workflow stops waiting for it', async () => {
+    const run = await runNow({ machines: [managedRecord()], existingInstall: true });
+    try {
+      expect(run.existing, JSON.stringify(run.existing)).toMatchObject({ ok: true, jobId: expect.any(String) });
+      await vi.waitFor(() => expect(run.installs).toEqual([
+        expect.objectContaining({ agentId, intent: 'install' }),
+        expect.objectContaining({ agentId, intent: 'install', waitForTerminal: true }),
+      ]));
+      run.stop.abort();
+      await run.finished.catch(() => undefined);
+      await vi.waitFor(() => expect(run.installResponses).toContainEqual(expect.objectContaining({ ok: false, errorCode: 'cancelled' })));
+      expect(run.accepted).toEqual([]);
+      expect(run.owner.list(accountId)).toMatchObject({ jobs: [{ done: false }] });
+    } finally {
+      await run.releaseInstall();
+    }
+    await vi.waitFor(() => expect(run.owner.list(accountId)).toMatchObject({ jobs: [{ outcome: { kind: 'succeeded' } }] }));
   });
 
   it.each<[string, Scenario]>([

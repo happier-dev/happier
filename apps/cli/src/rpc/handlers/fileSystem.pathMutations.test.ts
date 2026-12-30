@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { statSync } from 'node:fs';
@@ -13,6 +13,8 @@ import { createFilesystemOwnerRpcContext, registerOwnerFilesystemRpcHandlers as 
 import { registerWriteFileHandler } from './fileSystem/writeFileHandler';
 import { writeFileForRpc } from './fileSystem/writeFileForRpc';
 import { executeFilesystemMutationAction, type FilesystemMutationDeps } from './fileSystem/pathMutationHandlers';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { FILESYSTEM_MUTATION_ACTION_IDS, FilesystemWriteFileInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -787,6 +789,125 @@ describe('filesystem path mutations', () => {
       expect(nestedRename).toMatchObject({ success: true });
       expect(statSync(join(workspace, 'nested', 'to.txt')).isFile()).toBe(true);
     } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['same entry', 'free destination', 'distinct hard link'] as const)(
+    'renames only the capitalization when appropriate (%s)', async (shape) => {
+      const workspace = mkdtempSync(join(tmpdir(), 'happier-files-rename-case-'));
+      const from = join(workspace, 'notes');
+      const to = join(workspace, 'Notes');
+      try {
+        if (shape === 'distinct hard link') {
+          writeFileSync(from, 'original');
+          // A case-sensitive volume can have two entries for the same inode.
+          if (existsSync(to)) return;
+          linkSync(from, to);
+        } else {
+          mkdirSync(from);
+          writeFileSync(join(from, 'draft'), 'original');
+        }
+        // Supply the lookup fact of a case-insensitive filesystem while keeping
+        // the directory listing and rename effect on real entries.
+        const source = shape === 'same entry' ? {
+          ...localWorkspaceSource,
+          lstat: (path: string) => localWorkspaceSource.lstat(path === to ? from : path),
+        } : localWorkspaceSource;
+        const rename = () => executeFilesystemMutationAction({
+          ...mutationDeps(workspace), actionId: 'daemon.filesystem.rename',
+          input: { rootPath: workspace, from: 'notes', to: 'Notes', overwrite: false },
+        });
+        const result = await runWithWorkspaceSource(source, rename);
+        if (shape === 'distinct hard link') {
+          expect(result).toMatchObject({ success: false });
+          expect(readdirSync(workspace).sort()).toEqual(['Notes', 'notes']);
+          expect(readFileSync(to, 'utf8')).toBe('original');
+        } else {
+          expect(result).toEqual({ success: true });
+          expect(readdirSync(workspace)).toEqual(['Notes']);
+          expect(readFileSync(join(to, 'draft'), 'utf8')).toBe('original');
+        }
+      } finally { rmSync(workspace, { recursive: true, force: true }); }
+    });
+
+  it.each(['file over file', 'folder over folder', 'file over folder', 'folder over file'] as const)(
+    'keeps source and destination when a rename over an existing entry fails, then replaces it (%s)', async shape => {
+      const workspace = mkdtempSync(join(tmpdir(), 'happier-files-rename-failure-'));
+      const [sourceKind, destinationKind] = shape.split(' over ');
+      const put = (kind: string | undefined, path: string, content: string) => {
+        if (kind === 'folder') mkdirSync(path);
+        writeFileSync(kind === 'folder' ? join(path, 'child') : path, content);
+        return () => readFileSync(kind === 'folder' ? join(path, 'child') : path, 'utf8');
+      };
+      const from = join(workspace, 'from');
+      const to = join(workspace, 'to');
+      const readSource = put(sourceKind, from, 'new');
+      const readDestination = put(destinationKind, to, 'old');
+      const input = { rootPath: workspace, from: 'from', to: 'to', overwrite: true };
+      // The operating system refuses only the step that would put the source in place.
+      const failing: WorkspaceSource = { ...localWorkspaceSource, rename: async (source, destination) => {
+        if (source === from) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        await localWorkspaceSource.rename(source, destination);
+      } };
+      try {
+        await expect(runWithWorkspaceSource(failing, () => executeFilesystemMutationAction({
+          ...mutationDeps(workspace), actionId: 'daemon.filesystem.rename', input })))
+          .resolves.toMatchObject({ success: false, error: 'EACCES: permission denied' });
+        expect([readSource(), readDestination(), readdirSync(workspace).sort()]).toEqual(['new', 'old', ['from', 'to']]);
+
+        await expect(executeFilesystemMutationAction({ ...mutationDeps(workspace), actionId: 'daemon.filesystem.rename', input }))
+          .resolves.toEqual({ success: true });
+        expect(readdirSync(workspace)).toEqual(['to']);
+        expect(readFileSync(sourceKind === 'folder' ? join(to, 'child') : to, 'utf8')).toBe('new');
+      } finally { rmSync(workspace, { recursive: true, force: true }); }
+    });
+
+  it('names the cause and where the previous entry is when it cannot be put back either', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-rename-restore-'));
+    mkdirSync(join(workspace, 'from'));
+    mkdirSync(join(workspace, 'to'));
+    writeFileSync(join(workspace, 'to', 'child'), 'old');
+    const failing: WorkspaceSource = { ...localWorkspaceSource, rename: async (source, destination) => {
+      if (destination === join(workspace, 'to')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      await localWorkspaceSource.rename(source, destination);
+    } };
+    try {
+      const result = await runWithWorkspaceSource(failing, () => executeFilesystemMutationAction({ ...mutationDeps(workspace),
+        actionId: 'daemon.filesystem.rename', input: { rootPath: workspace, from: 'from', to: 'to', overwrite: true } }));
+      const kept = readdirSync(workspace).find(name => name !== 'from');
+      if (!kept) throw new Error('The previous entry is gone');
+      expect(readFileSync(join(workspace, kept, 'child'), 'utf8')).toBe('old');
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining('EACCES: permission denied') });
+      expect(result).toMatchObject({ error: expect.stringContaining(join(workspace, kept)) });
+    } finally { rmSync(workspace, { recursive: true, force: true }); }
+  });
+
+  // Windows has no owner-only permission bits.
+  it.skipIf(process.platform === 'win32')('keeps the permissions of copied files and folders', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-copy-mode-'));
+    const mode = (path: string) => statSync(join(workspace, path)).mode & 0o777;
+    try {
+      writeFileSync(join(workspace, '.env'), 'private');
+      chmodSync(join(workspace, '.env'), 0o600);
+      mkdirSync(join(workspace, 'keys'));
+      writeFileSync(join(workspace, 'keys', 'id'), 'private');
+      writeFileSync(join(workspace, 'keys', 'run'), 'tool');
+      chmodSync(join(workspace, 'keys', 'id'), 0o400);
+      chmodSync(join(workspace, 'keys', 'run'), 0o750);
+      chmodSync(join(workspace, 'keys'), 0o500);
+      const copy = (from: string, to: string) => executeFilesystemMutationAction({ ...mutationDeps(workspace),
+        actionId: 'daemon.filesystem.copy', input: { rootPath: workspace, from, to, overwrite: false, recursive: true } });
+      for (const target of ['.env.copy', 'missing/.env']) {
+        await expect(copy('.env', target)).resolves.toEqual({ success: true });
+        expect(mode(target)).toBe(0o600);
+      }
+      for (const target of ['keys-copy', 'missing/keys']) {
+        await expect(copy('keys', target)).resolves.toEqual({ success: true });
+        expect([mode(target), mode(`${target}/id`), mode(`${target}/run`)]).toEqual([0o700, 0o400, 0o750]);
+      }
+    } finally {
+      for (const path of ['keys', 'keys-copy', 'missing/keys']) if (existsSync(join(workspace, path))) chmodSync(join(workspace, path), 0o700);
       rmSync(workspace, { recursive: true, force: true });
     }
   });

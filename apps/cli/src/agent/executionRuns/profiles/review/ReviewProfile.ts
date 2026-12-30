@@ -1,18 +1,21 @@
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
 import { readSavedReviewDocument } from './savedReviewDocument';
 import { SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewDocumentSubjectV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import { ScmDiffSummaryModelOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryReviewProvenance } from '@happier-dev/protocol';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
-import { buildReviewGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
-import { normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
+import { buildReviewRepairGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
+import { completeInterruptedReviewOutput, normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
 import { buildMissingResultPrompt } from '../shared/invalidResultOutput';
 import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 import { resolveReviewScmScope } from '../../../reviews/scope/resolve';
@@ -41,8 +44,8 @@ function readIntentInputRecord(value: unknown): Record<string, unknown> {
 }
 
 const REVIEW_OUTPUT_KEYS = [
-  'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
-  'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits', '$schema',
+  ...Object.keys(ReviewModelOutputV1Schema.shape),
+  'status', 'answerMarkdown', 'updatedFindings', 'proposedComments', 'limits', '$schema',
   ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
 ];
 
@@ -65,6 +68,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     delete existing.metadata;
     delete existing.resultGenerator;
     delete existing.resultBaseRevision;
+    if (ReviewDocumentSubjectV1Schema.safeParse(existing.subject).success) return { intentInput: existing };
     // The comparison identity is the sole caller selector; reread its machine evidence.
     let captured = typeof existing.comparisonId === 'string'
       ? await readCapturedScmComparison({ cwd, comparisonId: existing.comparisonId, ...(sessionId ? { sessionId } : {}) }) : null;
@@ -72,7 +76,8 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     if (scmReviewScope && captured) {
       // The prepared round owns path selection; the Run observes its checkout at launch.
       const { checkout } = await resolveScope({ cwd,
-        intentInput: { comparisonId: captured.comparison.id, comparison: captured.comparison } });
+        intentInput: { comparisonId: captured.comparison.id, comparison: captured.comparison,
+          selectedPaths: scmReviewScope.selectedPaths } });
       scmReviewScope = { ...scmReviewScope, checkout };
     }
     scmReviewScope ??= await resolveScope({ cwd,
@@ -80,10 +85,11 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     if (!captured && scmReviewScope.comparison) {
       captured = await readCapturedScmComparison({ cwd, comparisonId: scmReviewScope.comparison.id, ...(sessionId ? { sessionId } : {}) });
     }
+    const diagnostic = scmReviewScope.diagnostics[0];
     if (scmReviewScope.status === 'unsupported'
       && (existing.comparisonId !== undefined || existing[SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY] !== undefined
-        || existing.selectedPaths !== undefined || existing.selectedFiles !== undefined)) {
-      const diagnostic = scmReviewScope.diagnostics[0];
+        || existing.selectedPaths !== undefined || existing.selectedFiles !== undefined
+        || (existing.scope !== 'repository' && existing.changeType === 'committed' && diagnostic?.code === 'scm_status_unavailable'))) {
       throw Object.assign(new Error(diagnostic?.message ?? 'The selected review scope is unavailable.'), {
         code: diagnostic?.code ?? 'scm_status_unavailable',
       });
@@ -183,23 +189,20 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     const rawText = params.rawText?.trim();
     if (!rawText) return null;
 
-    let candidate = rawText;
-    if (rawText.startsWith('{"findings":[')) {
-      // The reviewer can leave its findings array open, with each entry already complete.
-      const summary = params.status === 'cancelled' ? 'Cancelled' : params.diagnostic?.message ?? 'Review ended early';
-      const closed = rawText + '],"reviewOutcome":"partial","summary":' + JSON.stringify(summary) + '}';
-      try {
-        JSON.parse(closed);
-        candidate = closed;
-      } catch {
-        // A whole document can still be read by the normalizer.
-      }
-    }
-    const normalized = normalizeStrictJsonReviewOutput({ ...params.start, rawText: candidate, finishedAtMs: params.finishedAtMs });
+    const summary = params.status === 'cancelled' ? 'Cancelled' : params.diagnostic?.message ?? 'Review ended early';
+    const normalized = normalizeStrictJsonReviewOutput({ ...params.start,
+      rawText: completeInterruptedReviewOutput(rawText, summary), finishedAtMs: params.finishedAtMs });
     const meta = normalized.structuredMeta;
     if (meta?.kind !== 'review_findings.v2' || !isRecord(meta.payload) || !Array.isArray(meta.payload.findings)
       || meta.payload.findings.length === 0 || !isRecord(normalized.toolResultOutput)) return null;
     const { error: _documentError, ...output } = normalized.toolResultOutput;
+    if (params.status === 'failed' && params.diagnostic?.code === AGENT_TURN_OUTPUT_LIMIT && normalized.status === 'succeeded') {
+      return {
+        status: 'succeeded',
+        structuredMeta: { ...meta, payload: { ...meta.payload, reviewOutcome: 'partial' } },
+        toolResultOutput: { ...output, reviewOutcome: 'partial', backendTarget: params.start.backendTarget },
+      };
+    }
     return {
       structuredMeta: meta,
       toolResultOutput: { ...output, status: params.status, backendTarget: params.start.backendTarget },
@@ -207,7 +210,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   },
   createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, REVIEW_OUTPUT_KEYS),
-  buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildReviewGuidanceBlock(), rawText),
+  buildInvalidOutputRepairPrompt: ({ start, rawText }) => buildMissingResultPrompt(buildReviewRepairGuidanceBlock(start.intentInput), rawText),
   listAvailableActionIds: ({ structuredMeta, start }) => {
     const findings = readRetainedReviewFindings({ ...start, structuredMeta: structuredMeta ?? undefined });
     if (!findings) return [];

@@ -6,6 +6,7 @@ import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { Modal } from '@/modal';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { t } from '@/text';
@@ -35,7 +36,8 @@ async function open(currentPlanId: string | null, onConfirm = vi.fn(async (): Pr
     const target = columns.find((column) => column.id === 'pro')!;
     const screen = await renderScreen(
         <ModalChromeHost>{(setChrome) => (
-            <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
+            <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target} billedBy={null}
+                intent={Platform.OS === 'web' && currentPlanId ? 'change' : 'purchase'} onConfirm={onConfirm} />
         )}</ModalChromeHost>,
     );
     return { screen, onConfirm, onClose };
@@ -81,7 +83,7 @@ describe('PlanUpgradeSheet', () => {
         const screen = await renderScreen(
             <SheetDismissProvider isBottomSheet onDismiss={null}>
                 <ModalChromeHost onChrome={(chrome) => { published.chrome = chrome; }}>{(setChrome) => (
-                    <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} billedBy={null} onConfirm={async () => 'opened'}
+                    <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} billedBy={null} intent="purchase" onConfirm={async () => 'opened'}
                         current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!} />
                 )}</ModalChromeHost>
             </SheetDismissProvider>,
@@ -111,6 +113,19 @@ describe('PlanUpgradeSheet', () => {
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
     });
 
+    it.each([
+        ['plan_ending', 'planSurface.planEnding'],
+        ['plan_changed', 'planInterval.planChanged'],
+    ] as const)('closes the confirmation after %s', async (outcome, message) => {
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const { screen, onClose } = await open('plus', vi.fn(async (): Promise<CheckoutOpenResult> => outcome));
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(alert).toHaveBeenCalledWith(t(message));
+        alert.mockRestore();
+        await screen.unmount();
+    });
+
     it('announces when Plus fills after the applicant opens the checkout sheet', async () => {
         const columns = ladder(null);
         const current = columns.find((column) => column.current)!;
@@ -120,7 +135,7 @@ describe('PlanUpgradeSheet', () => {
         const screen = await renderScreen(
             <ModalChromeHost onChrome={(chrome) => { published.chrome = chrome; }}>{(setChrome) => (
                 <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target}
-                    billedBy="Polar" onConfirm={async () => 'plan_capacity_reached'} />
+                    billedBy="Polar" intent="purchase" onConfirm={async () => 'plan_capacity_reached'} />
             )}</ModalChromeHost>,
         );
 
@@ -145,7 +160,7 @@ describe('PlanUpgradeSheet', () => {
         const billing = { loadSwitchEstimate: async () => ({ amountMinor: 321, currency: 'eur' }) };
         const screen = await renderScreen(
             <PlanUpgradeSheet checkout={checkout} current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
-                {...billing} billedBy="Polar" onClose={vi.fn()} onConfirm={async () => 'opened'} />,
+                {...billing} billedBy="Polar" intent="change" onClose={vi.fn()} onConfirm={async () => 'opened'} />,
         );
         await act(async () => { await Promise.resolve(); });
         expect(screen.findHostByTestId('plan-upgrade-due-today')).not.toBeNull();
@@ -180,7 +195,7 @@ describe('PlanUpgradeSheet', () => {
         const columns = ladder('plus');
         const screen = await renderScreen(
             <PlanUpgradeSheet checkout={checkout} current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
-                loadStorePrice={async () => 'CA$23.99'} billedBy={os === 'ios' ? 'App Store' : 'Google Play'}
+                intent="purchase" loadStorePrice={async () => 'CA$23.99'} billedBy={os === 'ios' ? 'App Store' : 'Google Play'}
                 onClose={vi.fn()} onConfirm={async () => 'opened'} />,
         );
         try {
@@ -198,7 +213,7 @@ describe('PlanUpgradeSheet', () => {
         });
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null}
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null} intent="purchase"
                     onConfirm={async (): Promise<CheckoutOpenResult> => 'opened'} />
             )}</ModalChromeHost>,
         );
@@ -293,7 +308,7 @@ describe('PlanUpgradeSheet billing period', () => {
         const onClose = vi.fn();
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} billedBy="Polar" onConfirm={onConfirm}
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} billedBy="Polar" intent={currentPlanId ? 'change' : 'purchase'} onConfirm={onConfirm}
                     current={ladderColumns.find((column) => column.current)!} target={ladderColumns.find((column) => column.id === targetId)!} {...extra} />
             )}</ModalChromeHost>,
         );
@@ -351,6 +366,15 @@ describe('PlanUpgradeSheet billing period', () => {
         await screen.unmount();
     });
 
+    it('says until when a dearer plan is charged today, and what every month costs after that', async () => {
+        const { screen } = await openWith('plus', 'pro', {
+            periodEnds: 'Jan 2, 2027', loadSwitchEstimate: async () => ({ amountMinor: 840, currency: 'usd' }),
+        });
+        expect(screen.getTextContent()).toContain('$8.40');
+        expect(screen.getTextContent()).toContain('Prorated to Jan 2, 2027, then $19 every month.');
+        await screen.unmount();
+    });
+
     it('moves a plan to yearly only after showing what it costs today', async () => {
         let answer: (value: Estimate | null) => void = () => {};
         const loadSwitchEstimate = vi.fn(() => new Promise<Estimate | null>((resolve) => { answer = resolve; }));
@@ -392,12 +416,14 @@ describe('PlanUpgradeSheet billing period', () => {
     it('says a dearer plan is charged today when the amount is unknown, and that an ending plan renews again', async () => {
         let answer: (value: Estimate | null) => void = () => {};
         const loadSwitchEstimate = () => new Promise<Estimate | null>((resolve) => { answer = resolve; });
-        const { screen } = await openWith('plus', 'pro', { loadSwitchEstimate, ending: true });
+        const { screen, onConfirm } = await openWith('plus', 'pro', { loadSwitchEstimate, ending: true });
         expect(primary(screen).disabled).toBe(true);
         await act(async () => { answer(null); });
         expect(primary(screen).disabled).toBeFalsy();
         expect(screen.getTextContent()).toContain('charged today');
         expect(screen.getTextContent()).toContain('renews again');
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onConfirm).toHaveBeenCalledWith('month', undefined, true);
         await screen.unmount();
     });
 

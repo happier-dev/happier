@@ -37,7 +37,8 @@ credential presence alone does not establish a successful remote test.
 
 The result distinguishes `ok`, `needsReauth`, `networkUnavailable` and
 `unsupported`, with secret-free reasons. A service or credential mode without a
-characterized no-usage probe returns `unsupported`. ProviderConnection catalog
+characterized no-usage probe returns `unsupported`. Connected account details
+explain when the service offers no such test. ProviderConnection catalog
 tests and Channel transport tests retain their distinct resource owners.
 
 In 0.3 development, Devin Cloud validates the saved service-user key with
@@ -75,12 +76,14 @@ their existing protection. The App does not receive the stored copy back.
 An API caller that posts a start directly sends its prompt to Home before Home
 can refuse it for missing consent.
 
-Withdrawing consent, replacing the credential or its held Saved Secret,
-disconnecting the Connected Account, or switching the Account to plain mode
-erases the copy in the same write. A new recovery key re-seals the original
-credential at the same revision and leaves the consent in effect. Withdrawal
-blocks new key acquisitions. Revoke or rotate the old key at the vendor to
-invalidate it there.
+Replacing the static key for the same Connected Account erases the old Home copy
+in the same write and keeps Cloud Sessions consent. When the owner saves the
+replacement in the App, it refreshes the copy under that consent. A different
+Connected Account needs its own consent. Withdrawal, an independent edit to the
+held Saved Secret, disconnection, and switching to plain mode erase the copy
+and remove consent. A new recovery key re-seals the original credential at the
+same revision and leaves the consent in effect. Withdrawal blocks new key
+acquisitions. Revoke or rotate the old key at the vendor to invalidate it there.
 
 ### Passive managed gateway families (0.3 development)
 
@@ -267,8 +270,13 @@ proxy vendor tokens. Paste, callback and recovery remain addressed to the origin
 attempt's Machine, retaining that owner's state and PKCE; transport failures
 surface through the existing typed results without automatic retries.
 
-OpenAI stages its API key locally. OpenRouter verifies its inference key from
-the browser or the native HTTP host. Anthropic verifies the API key with
+OpenAI stages its API key locally. OpenRouter can exchange a browser sign-in
+code for an inference key using PKCE and the Home callback. The exchange issues
+an API key and, when available, the OpenRouter account ID. The existing Reconnect
+owner compares account IDs when both browser sign-ins supply them. A pasted key
+is verified at `/api/v1/key`. Both methods use the same direct credential
+delivery policy, and Reconnect uses the saved account's sign-in method.
+Anthropic verifies the API key with
 `GET /v1/models`. The request requires the native HTTP host or a supported Machine
 because the Anthropic endpoint rejects the browser preflight for the required
 headers. These verification callbacks also serve the daemon.
@@ -499,11 +507,14 @@ News, or a person opening or refreshing the Session, starts the pace anew.
 Reading ends with the turn or the Session. Without a usable sign-in it waits for
 a person's next look.
 
-A stream that ends says nothing about the run. Cursor streams a run and then
-asks for it (`GET` of that run). While the run hasn't ended, or Cursor gives no
-answer, the same readings go on. Kilo streams only the first message of a task
-and needs them for every follow-up. Neither vendor documents an interval; 10 s
-is our choice. While a stream is open, a reading calls nobody.
+Cursor streams the exact run, including when Home takes up an existing turn.
+It reconnects with Cursor's last event ID when the stream has made progress.
+If the stream ends or is refused, Happier reads that exact run until it ends.
+While the stream stays open, the existing interval checks the run when the
+stream has made no progress since the previous check.
+Kilo streams the first message of a task. On follow-ups, Happier reads the
+result for the exact message. Neither vendor documents a fallback interval.
+The initial 10-second interval is a Happier default.
 
 A turn ends only with its own end:
 
@@ -518,28 +529,49 @@ A turn ends only with its own end:
   denied at the vendor. The Session can accept the next message after that
   failure, including when a Stop was requested. Factory can briefly report 404
   just after accepting the first turn in a new Session. Happier keeps that turn
-  open while waiting for the first evidence of its activity.
+  open while waiting for the first evidence of its activity. If the vendor
+  refuses a follow-up because the retained task is missing, Happier asks the
+  person to start a new Session.
 - When Devin or Factory refuses a message with HTTP 429, Happier reports a
   request limit and retains any Retry-After value. An unexplained refusal
   shows its HTTP number. Factory’s HTTP 402 still identifies spent allowance.
 
 Stop reaches the vendor where it documents one: Cursor's run cancel, Devin's
 `sleep` and Factory's `interrupt` (which Factory enables for some organizations
-only). The turn ends when the vendor reports it. When Devin or Factory doesn't
-confirm, the Session says so and names where to check, and closing the Session
-still works. Kilo and Codex Cloud offer no stop: closing the Session only
-disconnects Happier, and the vendor goes on. When a person closes such a Session
-while its turn runs, the Session says so. `settleExplicitlyStoppedTurn` in the
-CLI's `session/loop/lifecycle.ts` writes that line for every runtime that
-declares `explicitTurnCancellationSupported: false`; the close doesn't wait for it.
+only). Concurrent Stop requests share one publisher operation. The Home Session
+can close while the vendor request is in flight. On Resume, Devin and Factory
+take up any unfinished turn and hold new messages until the vendor reports
+that turn has ended. Cursor cancels one run at a time, so Resume can send to
+a new run while the old one is ending. When Happier disconnects a turn whose
+Stop could not be confirmed, it warns that work may still be running.
+
+On macOS and Linux, Codex Cloud's foreground Stop sends Ctrl-C to its active
+`codex exec --cloud` child. Codex CLI 0.180.0 forwards `turn/interrupt` for the
+current task. If the observer exits without a terminal event, Happier records
+an unknown outcome and directs the person to Codex for the turn's status.
+
+For Kilo and for Codex Cloud on Windows, stop the turn in the vendor view.
+Closing the Session disconnects Happier, and the vendor can keep working.
+`settleExplicitlyStoppedTurn` in the CLI's `session/loop/lifecycle.ts` writes
+the disconnect notice for runtimes that declare
+`explicitTurnCancellationSupported: false`.
+
+After a paired computer restarts, it can resume reading an accepted Cursor,
+Devin, Factory or Kilo turn with its Session view closed. The computer uses the
+turn starter's retained access and starts the Session runner only when Pending
+is empty. If a message is waiting, Resume starts the runner when the person
+chooses. A saved Stop prevents automatic recovery.
 
 When a vendor limits an account, `readCloudTranscript` returns `retryAfterMs`:
 the vendor's `Retry-After`, or null without one. Every Session on that Connected
 Account in the same process then waits, a person's look included. Without a
 number the wait is the reading Session's next gap. Only where a vendor documents
 requests a minute does the runtime also set `cloudTranscriptReadingSpacingMs`,
-which spreads the account's readings (Factory: 100 requests a minute, three per
-reading, so 1.8 s). Devin documents none.
+which spreads the account's readings (Factory documents 100 requests a minute
+and a tail reading uses up to three, so 1.8 s). Devin documents none. Factory
+reads all available message pages in one observation, then reads from the last
+page's cursor to pick up new messages. If a page request fails, the same reader
+resumes from that page on the next observation.
 
 While a reading gets no answer, `createCloudTurnRuntime` reports it once per
 reason through the ordinary `turn-progress` retry, and clears it with the next
@@ -665,7 +697,9 @@ supplies both the authenticated hosted model inventory and the credential for
 the Kilo Cloud CLI. The Cloud inventory uses the authenticated personal gateway
 catalog and preserves only models eligible for Cloud Start. An unselected
 purpose uses the paired controller's eligible native Kilo profile for Cloud
-execution. Local Agent launch and sign-in use their own declared purposes.
+execution. If the purpose uses a pool, Kilo Cloud reads the current member
+when dispatching work for an open Session. Local Agent launch and sign-in use
+their own declared purposes.
 
 ### Cloudflare AI Gateway (0.3 development)
 
@@ -815,7 +849,7 @@ Secret binding for an Account-scoped public connection. A Machine-scoped
 refresh reaches the selected Machine's admitted Provider HTTP client. Both
 paths return existing Provider Account Usage snapshots per source. No
 background polling, Session ledger or Account-settings observation writer is added.
-Kilo's credits source declares `requiresMachineInBrowser: true` because its endpoint disallows browser reads.
+Kilo and Ollama Cloud declare `requiresMachineInBrowser: true` because their endpoints disallow browser reads. Z.AI's Coding Plan endpoint accepts browser reads.
 The shared Action classifies this as a safe read on every surface, without default
 approval. Explicit approval preferences still apply to a person's Refresh action.
 
@@ -832,6 +866,16 @@ and any reset time. Ollama Cloud reads the included balance and purchased credit
 with its saved key. Legacy plans report separate session and weekly windows.
 [Z.AI Usage Query Plugin](https://docs.z.ai/devpack/extension/usage-query-plugin) ·
 [Ollama Cloud balance](https://docs.ollama.com/api/balance)
+
+Usage Coach ranks projected unused allowance using quota readings observed
+since the selected period began. A reading from before Today cannot hide a
+plan with a usable reading from Today.
+
+While an allowance finding is visible, Coach checks unfinished Sessions on the
+page's Home, starting with those waiting for you. It shows up to three Sessions
+bound to the plan's connected Account. Coach shares batched reads of missing
+Session owner metadata across findings and skips unreadable Sessions. The reads
+omit transcripts and stop when Coach closes or the Account or Home changes.
 
 A source can declare an optional separate `billingCredential`, including a Saved
 Secret slot and permitted transport. Account and Machine binding writers validate
@@ -874,8 +918,8 @@ bound OpenRouter API key Connected Account. The existing Provider catalog
 observation supplies eligible model IDs from `/api/v1/models/user` for that
 binding. The wrapper translates its Messages and Responses endpoints to OpenAI
 Chat Completions upstream and uses the existing per-request credential lease
-for OpenRouter. Connected Accounts verifies the inference key at `/api/v1/key`
-and only materializes its Authorization header for `https://openrouter.ai`.
+for OpenRouter. Connected Accounts only materializes the inference key's
+Authorization header for `https://openrouter.ai`.
 Team sharing uses the existing brokered and direct delivery policies.
 
 OpenRouter's Chat Completions, Responses and Messages endpoints declare optional
@@ -912,7 +956,12 @@ for compatible agents. The API accepts the same scoped bearer as Chat
 Completions and requires clients to send the conversation history on each turn.
 The Responses reasoning control offers **Off** alongside the model’s enabled
 effort levels. Codex carries the saved Session choice as `reasoning.effort`
-with value `none`. [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+with value `none`. DeepSeek also exposes thinking controls on Chat Completions
+and Anthropic Messages. On Chat Completions, Pi sends the selected thinking mode
+and carries the returned `reasoning_content` into the next request when a tool
+runs. Anthropic Messages uses `thinking.type` and signed thinking blocks.
+[DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) ·
+[DeepSeek Anthropic API](https://api-docs.deepseek.com/guides/anthropic_api/)
 
 DeepSeek contributes `/user/balance` through the same admitted GET and
 plugin-parser path. Each `balance_infos` entry produces a separate balance
@@ -934,8 +983,10 @@ A Provider model may list no effort levels. The Agent's optional
 `sendsUnlistedReasoningEffort` declaration says which of these models still get
 the chosen effort: `any_model` (Claude, Codex, Oh My Pi) or `reasoning_models`,
 those the Provider reports as reasoning (CodeBuddy, Pi). Otherwise start
-admission returns `provider_model_config_option_unsupported`. A reopened, reset
-or forked Session that already carries such an effort opens without it.
+admission returns `provider_model_config_option_unsupported`. When reopening,
+resetting or forking with the same model, an admitted choice for that model
+still applies. When the Session changes models, an earlier effort carries
+forward only if the new model lists it.
 
 `ProviderConnectionDetailScreen` mounts `ProviderConnectionUsageSection` for
 connections with declared usage sources. The section groups money rows by
@@ -976,7 +1027,10 @@ decoder, which reads `usage.cost` and ignores `cost_details.upstream_inference_c
 The admitted terminal DTO carries optional `reportedCostUsd` to the existing Team
 usage writer with `costSource: 'provider_reported'`, USD and no stored estimate.
 Its immutable request admission retains actor/resource/group attribution and
-idempotency. Ordinary Session Agent observations remain their accounting owner;
+idempotency. Replaying identical terminal facts returns the original observation.
+Changing those facts returns `terminal_usage_mismatch`. Concurrent conflicting
+database writes use Home’s existing transaction retry. Ordinary Session Agent
+observations remain their accounting owner;
 the external observer does not book their requests a second time. Existing
 price estimation and cost-mode projections remain authoritative for estimates
 and selection between cost facts.
@@ -1101,6 +1155,12 @@ as a selectable model using that identifier and the instance's configured contex
 window when reported. Each Agent determines which effort values its transport can
 apply. [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list) ·
 [Custom instance identifiers](https://lmstudio.ai/docs/cli/local-models/load)
+
+LM Studio’s Mac app offers a reasoning-token budget for supported Splash
+models. Its Agent-facing HTTP APIs document reasoning effort or total output
+limits. Happier exposes the effort tiers supplied by the catalog.
+[LM Studio changelog](https://lmstudio.ai/changelog/lmstudio) ·
+[OpenAI Responses API](https://lmstudio.ai/docs/developer/openai-compat/responses)
 
 The Machine-scoped Models inventory (`providers.models.list`) reports
 `unloadInstanceId` for each exact loaded instance when local model management
@@ -1233,7 +1293,7 @@ source, with rendered and real-model acceptance owned by the editor UI boundary.
 - optional legacy-profile migration descriptors.
 
 In 0.3 development, the broker looks up `quotaTelemetry.errorFields` by the upstream
-error type or numeric error code. Field names can identify a top-level property
+error type or error code. Field names can identify a top-level property
 or a nested path such as `metadata.headers`. OpenRouter declares the rate-limit
 details in its 429 body and the credit details in its 402 body. Recipients with
 hidden quota still receive the error code and `metadata.limit_source`.
@@ -1766,12 +1826,13 @@ authorized. That selection feeds the child's start only and is never published a
 observed; the proof of an earlier runner does not count. A parent launched without a
 chosen model leaves a same-Agent child on the Agent's default. Explicit native,
 Provider, Team, Workflow and role choices retain precedence. An explicit native
-reset is distinct from omission.
+reset is distinct from omission. A Run that names a Connected Account pool without
+a model uses the selected Agent and pool member to resolve its model. It can start
+while the parent Session is still initializing or when the parent uses another Agent.
 
 A same-Agent child that inherits a brokered Team model uses the parent's
-applied resource, delivery route and model. A fresh broker open uses the
-current catalog revision, and Home checks the requester's current grant. To use
-a different model, the caller supplies an explicit credential route. An exact Team
+applied resource and delivery route. A fresh broker open uses the
+current catalog revision, and Home checks the requester's current grant. An exact Team
 model replaces the Agent's competing optional model credentials. Saved additive
 purposes, including GitHub CLI, still use the requester's own Account choices.
 If the purpose catalog cannot be read, the exact Team route still launches and
@@ -1793,7 +1854,8 @@ into that same admission. When that model runs on a different Agent, the child
 also inherits bindings for services declared by the child Agent. For Vercel AI
 Gateway, the broker uses the configured
 team from the account it opens for the child. A directly shared Team key
-requires a child credential choice. An explicit Account-default Run starts
+stays with a child on the Session's own Agent and model; any other child
+requires a credential choice. An explicit Account-default Run starts
 without reading the parent's selection.
 
 A different Agent must admit the inherited source and model through its
@@ -1903,8 +1965,28 @@ id, a Provider-bound reference, or a Team credential selection. Chat sources are
 remain accepted for existing callers. Agent changes replay the canonical Agent
 selection against current settings, clearing the previous Agent’s model routing
 while preserving unrelated concurrent edits.
-Automatic child inheritance retains its existing refusal of direct Team custody;
-the caller must make an explicit supported credential choice.
+A Run in a Session that runs on a directly shared Team model inherits that exact
+model when it uses the same Agent. In a guest's Session on another person's
+computer it opens with the key the guest's device lent to the Session, and only
+while the sharing stands. Every other child still needs an explicit credential
+choice, such as another Agent, a Workflow or a new Session.
+An open Run asks again before each message that gets its own turn, about the
+model that Run uses. After a withdrawal it refuses that message as the Session
+does (`access_removed`); the running turn and a steer into it go on. This also
+holds after the Session changed to another model, and for a Run without a Session,
+where the Run's own requester asks. When a Session with Restricted access leaves a
+directly shared model, the Home drops the sealed key and keeps the grant's row, so
+its installed read still names that sharing with its state. A directly shared model
+that this read doesn't name was deleted, or was opened with a sign-in that this
+computer holds. That sign-in is then asked; without one it counts as withdrawn.
+A key that was
+already opened works at the vendor until its owner replaces it there. A message
+refused this way reads as not sent. Once a share was withdrawn and given back, an
+open Run goes on, but not after its computer restarted: its key was lent for the
+share as it was. Start a new Run then; in a Session, choose the model again.
+Once a Session has opened on a model that isn't shared, the shared one it used
+before decides about nothing any more: its messages and its next start go on, also
+when that sharing ends. A change that couldn't open keeps the earlier model's rules.
 Agent-native child definitions retain their Agent's own model rules.
 
 In 0.3 development, a Voice Start refusal retains the typed Provider error through
@@ -1941,8 +2023,8 @@ account or Machine login.
 
 A daemon-bound native Session requests Review engine inventory through its
 admitted daemon capability, including when the Session holds Account credentials.
-Review Start uses that inventory for selection and cost checks before starting
-the Run through the bound Session.
+Review Start uses that inventory for selection before starting the Run through
+the bound Session.
 It asks for narration capabilities only when a walkthrough is requested.
 
 The runner's launch declaration also clears competing ambient authentication
@@ -1954,9 +2036,11 @@ clawpatch receives the native runner and model arguments, Codex's `CODEX_HOME`,
 and Claude's host authentication context with its materialized home or token.
 An admitted Thinking level is passed to the native map and review commands.
 roborev receives a separate `ROBOREV_DATA_DIR` for each Run. Codex consumes its
-native home/configuration; Claude uses native login or the native
-`<model>@<base_url>` proxy route with `ROBOREV_CLAUDE_PROXY_TOKEN`. Repository
-panels that share one daemon environment cannot represent independently selected
+native home/configuration. Claude uses native login, a connected Anthropic
+API key, or the native `<model>@<base_url>` proxy route with
+`ROBOREV_CLAUDE_PROXY_TOKEN`. The connected Anthropic key uses a private
+temporary data directory and configuration that the adapter cleans up on exit.
+Repository panels that share one daemon environment cannot represent independently selected
 accounts; use separate members of the Review roster for those selections.
 
 DeepSec uses the same host materialization. Its native Codex harness accepts
@@ -2087,6 +2171,13 @@ failure; the prompt is not dispatched through the previous model.
 Kilo uses its existing OpenAI model namespace policy for both initial and later
 model choices.
 
+In 0.3 development, the Copilot model picker includes the Auto routing tiers
+that the selected GitHub Copilot account advertises as enabled and visible.
+New and resumed Sessions pass the chosen tier to Copilot CLI at launch.
+An open Session uses the existing restart-on-next-prompt flow. The current model
+reports a tier when Copilot confirms it. Account-specific tiers use the
+[Copilot CLI 1.0.124 launch contract](https://github.com/github/copilot-cli/releases/tag/v1.0.124).
+
 The Claude, Codex, Kilo, Droid, Copilot, FX and CodeBuddy plugins consume Kimi
 Code keys through their existing native serializers. Kilo, Droid, Copilot, FX and
 CodeBuddy also consume paid xAI keys. Codex, Kilo, Droid, Copilot, FX, CodeBuddy
@@ -2188,6 +2279,15 @@ the current model if their Session access allows sending. The shared Session
 keeps the gateway's model name, catalog, connection and credentials private.
 `session send --model` gives the same explanation when a guest requests a model.
 
+In 0.3 development, a colleague with **Can edit** can start an attached Agent
+Run on the Session computer. The Run inherits the Session's Agent, model,
+reasoning effort and sign-in. The Session's permission mode and the computer's
+Restricted policy apply. The card shows the colleague who started it, and the
+Agent works with the same limits as when answering that colleague's Session
+message. Reopening retains both the Session Account's custody and the
+colleague's attribution. Home asks for a computer update if the running
+daemon lacks requester execution isolation support.
+
 Other native purposes consume producer-exported service identities and service
 materializations. Kimi Code key delivery preserves the selected region, and
 Vertex delivery preserves opaque service-account JSON in a private file with its
@@ -2228,12 +2328,13 @@ its unavailable result. Unbound native launches retain OpenCode's own default
 selection.
 
 A Session that goes from a Provider's model to the Agent's own default reopens
-its native conversation without the Provider. OpenCode, Kilo and Claude keep the
-conversation's last model, so their owners replace it while no model is chosen:
-OpenCode and Kilo recognize the private `happier_<id>` provider key and select the
-model a new conversation gets, and Claude launches with the person's `model`
-setting or `default` when the last answer came from a model without a Claude
-name. A Claude model name offered by a Provider is kept. An Agent without any own
+its native conversation without the Provider. OpenCode and Kilo recognize the private
+`happier_<id>` provider key and select the model a new conversation gets. Claude also
+keeps the conversation's last model by default. An explicit choice of **Use my agent's
+own default** takes precedence over that history, including when the last answer came
+from a Claude model. Happier passes the configured default selector to Claude on resume.
+With no explicit choice, the existing fallback still replaces an unrecognized Provider
+model when the person's own connection would otherwise inherit it. An Agent without any own
 model refuses with `agent_own_model_unavailable`, which keeps the Session on its
 Provider. Codex continues in a fork; Pi and Grok select their own model
 themselves. An Agent that declares `conversationStaysWithProvider` (FX) can't open such
@@ -2306,6 +2407,10 @@ stored or checked, for a person, a typed command or an Agent. If the vendor refu
 the model, the Session shows that refusal. Confirmations that older 0.3 builds saved
 in `experimentalBindingConfirmations` are accepted and dropped when settings are read.
 
+After a vendor refuses a model on an external Provider connection, a Session or
+Run can add guidance from a model list observed at the bound address. If that
+address has no observation, the vendor's refusal stands on its own.
+
 Provider plugins may declare narrow compatibility overrides for known endpoint quirks. Generic host code must not branch on provider ids.
 
 Compatibility and Connected Account suppression use the qualified contributed identity, not a
@@ -2327,6 +2432,21 @@ are preserved.
 Codex integrations use the OpenAI Responses protocol unless a separately tested adapter is introduced. Emitted Codex `model_providers` fields are allowlisted for the verified Codex version; unsupported or newly documented fields are never emitted accidentally.
 
 ## Credentials and endpoint safety
+
+In 0.3 development, a custom address-only Claude connection can use an existing
+Claude sign-in when the launch uses the computer owner's ordinary Claude home.
+This includes migrated Anthropic address-only Profiles. Private Claude homes
+and other keyless connections keep the startup token. A connection with a
+selected API key uses that key.
+
+In 0.3 development, the OpenCode adapter supports keyless Chat Completions
+and Responses connections. Its Responses driver gets a placeholder bearer
+value in the configuration for the connection's base URL. Where both
+protocols are equally compatible, the shared resolver prefers Chat Completions
+for keyless OpenCode connections, including older Ollama and LM Studio servers.
+The New Session picker uses the resolver's reasons for unavailable saved models.
+Connection details can project reasons from the requesting Account's saved
+connection and Agent declarations.
 
 In 0.3 development, `providers/connections/effectiveEndpointV1.ts` is the
 canonical owner for endpoint address and public-policy inheritance. Template,
@@ -2432,7 +2552,7 @@ admission to obtain the addresses for its pinned HTTP transport. Connection or
 declaration changes affect the next admission, not an already admitted finite
 personal operation.
 
-A catalog probe carries its containing operation's cancellation and any supplied deadline through pre-dispatch resolution, request establishment and the complete response body across redirects. A managed probe uses its service's supervised request handle. Provider code adds no separate wall, idle, or response-size policy.
+A catalog probe carries its containing operation's cancellation and any supplied deadline through pre-dispatch resolution, request establishment and the complete response body across redirects. A managed probe uses its service's supervised request handle. A catalog read ends as unreachable when the source sends nothing for 30 seconds; a catalog that keeps arriving has no total limit.
 In 0.3 development, agents and UI hosts can call `providers.binding.status` with
 `{machineId, sessionId}`. The authenticated owner-only Session reader supplies the
 persisted launch binding and model intent to the daemon pairing owner. The
@@ -2524,6 +2644,13 @@ remains usable. When admission excludes the current member, a replacement with
 fresh positive quota can restore admission even below that threshold. The quota
 precheck and switch pipeline use the same selector. Outside an incomplete probe,
 failure-driven usage-limit recovery still allows unknown quota evidence.
+The daemon skips a precautionary switch for a Session while recovery is handling
+a refusal from that Session's current pool member. A later eligible quota
+reading may request the switch after recovery releases that attempt.
+Codex quota observations carry an explicit block on ordinary included meters when
+none of them measures as exhausted; otherwise each window keeps its own measurement.
+Pool selection uses the shared meter exhaustion reader, while usage percentages
+retain the provider's measurement and the credit meter determines paid capacity.
 In 0.3 development source, Claude reads request account identity from the
 effective launch home. The durable Session issue carries the request's measured
 quota windows so recovery can follow the exact allowance. A rejection naming an
@@ -2557,6 +2684,9 @@ holds for an account that has no usage reading, such as a Claude setup token.
 A running Session follows its pool when its Agent declares `connected_to_connected` or `same_connected_group`
 in `switchContinuity`: it goes on with the new account in the same conversation. An Agent that needs
 shared conversation storage for a change of account needs it here too.
+A manual Codex subscription account change waits for the
+current answer to finish. The latest choice takes effect before the next message,
+including a message already in the queue. An idle Session changes accounts immediately.
 When the Agent explicitly refuses a queued message before accepting it because
 the account ran out of allowance, the Home releases that same message after the
 pool moves to a usable account. It keeps its place in the queue, its sender, and
@@ -2568,8 +2698,11 @@ Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvi
 as an ordinary answer whose last paragraph is its notice; Cursor shows that notice for other limits too, so
 the pool moves only when the account's usage reading confirms it, and an API key, which has none, stays.
 The same holds for a pool picked as the model source, directly or through a managed gateway,
-and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
-account (`memberPools` names the pool it came from); the next request uses the new member. A gateway
+and for a pool shared with a Team, in Sessions and Runs. In 0.3 development,
+opening an owned pool as a model source reads each enabled account's model list once.
+A cold reopen rebuilds that evidence for the saved model. Warm Session reopens and
+later turns reuse the opening's evidence. Unreadable lists leave accounts eligible.
+An admitted request keeps its account (`memberPools` names the pool it came from); the next request uses the new member. A gateway
 started for a Team pool's previous account stays until its last answer ends. The same holds when a share
 ends: the running answer finishes and the next request is refused. An account that was removed or turned
 off ends its answers at once.
@@ -2721,6 +2854,13 @@ do not establish an endpoint outage or invalid saved configuration.
 Public provider connections can be enabled account-wide. Loopback and private-network endpoints are machine-scoped by default because `localhost` and RFC1918 addresses identify different services on different machines.
 
 There is no saved "off for one machine" beside an account-wide grant. `providers.connections.enabled.set` with scope `machine` therefore changes only that machine's own grant; where the account-wide grant is what covers the machine, it changes nothing and refuses with `provider_account_scope_required`. The command line, Agents and the app read that refusal or the machine view's `scope`; none of them decides it again.
+
+In 0.3 development, a guest can enable an eligible saved Provider for a lent
+Restricted machine from Settings > Providers or their own signed-in CLI.
+The requester's device saves the grant in their Account catalog after Home
+admits use of the target machine. From a Restricted Session, use the app
+or run `happier providers enable <connection-id> --machine <machine-id>`
+on your own computer.
 
 In 0.3 development, a managed gateway that is on for the Account is on for every
 one of the person's own machines: creating it was the yes, and no machine asks
@@ -2992,15 +3132,32 @@ On the 0.3 development branch, a custom external Provider connection can publish
 Direct material from a single static API-key slot under its current Account or
 Machine grant. The custodian uses the same Provider resolution and Saved Secret
 admission as contribution-backed sources and seals for the recipient's current
-Account mode. A custom connection has no plugin definition to match to a Team
-Agent application. The custodian's Direct reconciliation reports typed source
-and Home refusals in its pass log.
+Account mode. The sealed material also carries the connection template and its
+manual model list. A recipient can choose those models in New Session with a
+compatible Agent, including while the source computer is offline. The recipient
+computer uses the sealed endpoint and key. Home and the picker receive model facts
+and an opaque material reference. The existing Team model and Session policies
+apply to the selection.
+For a Restricted Session, the daemon reads the stored model grant whenever the
+Agent reopens the Direct binding, including after `/clear`. If the member's
+device has yet to publish replacement material for that Session, the daemon
+continues with the grant it already opened.
+Home's accepted binding names the exact Direct or brokered model. A stopped Session on another
+person's computer resumes on that model; its kept start may still name an earlier one.
 These checks add no idle timer or release retry loop.
+
+In 0.3 development, Home checks access to the Session's accepted Team model
+when it first claims a Pending input. For Sessions running on a Machine, it
+checks the Session's owning Account, including when an invited person sent the
+input. For Sessions running on Home, it checks the admitted requester. If
+access was withdrawn, Pending records `team_access_removed` with its runtime
+issue before handing out the input. Reconnecting can still recover an earlier
+handoff. After access returns, a new input can proceed under the current grant.
 
 In 0.3 development, Home's new-Turn credential-binding refusal retains its code
 and reason through socket and HTTP publication. The CLI publication owner exposes
 that refusal as a typed runtime failure cause. If Home refuses Turn publication
-after native acceptance because a Team grant was withdrawn, Pending records
+after native acceptance because a Direct Team grant was withdrawn, Pending records
 `team_access_removed`. Native acceptance leaves the provider effect uncertain.
 Sending the same input ID again returns `session_input_turn_outcome_unknown`.
 Confirmed **Send as new** archives the original and enqueues a new input ID.
@@ -3008,6 +3165,13 @@ A committed user row proves transcript custody, and waiting Send still observes
 Pending until delivery settles. The runner wakes the next input after releasing
 local custody and reopens the runtime through the existing binding admission
 after the typed Team refusal. Fresh input can advance after access returns.
+
+When the Agent accepts a message on the Session's saved Brokered selection
+and Home's broker refuses a paused or withdrawn share, Home records the
+accepted input and failed Turn. The input clears Pending, and the Session
+offers another model. A removed recipient gets the same generic broker refusal
+as an unknown share. If the grant is removed before Pending claims the input,
+the input stays in Pending as **Not sent**.
 
 Home checks an admitted Run through its existing daemon attestation on the next
 request. It has no Run-end publication to the broker custodian: Home does not
@@ -3129,13 +3293,15 @@ Its total duration is not a native stream timeout measurement.
 
 The development managed-runtime declaration can opt into
 `sharing: 'connectionMachine'`. The daemon's existing managed-services owner
-then owns one subscription gateway per admitted Home, Account, connection and
-execution machine. Sessions, catalog probes and an explicit Start retain
-separate consumer claims; they do not transfer the process to a Session runner.
-Each consumer receives opaque access bound to its exact Connected Account
-request-auth capability and qualified purposes. A physical management bearer
-cannot authorize inference. Releasing one consumer withdraws only its access;
-the final consumer and its in-flight requests must settle before idle stop.
+then owns one managed process per admitted Home, Account, connection and
+execution machine. Sessions, Runs, catalog probes and an explicit Start retain
+separate consumer claims. Connected Account consumers receive opaque access bound
+to their exact request-auth capability and qualified purposes. A physical management
+bearer cannot authorize inference. A keyless source such as Ollama uses the same
+daemon custody. Its Agent uses a dedicated loopback relay with the Provider's
+usual base path and no credential. The relay follows the current managed
+endpoint and closes with its consumer. The daemon stops the process after the
+final consumer and its requests settle.
 
 A managed CLIProxyAPI child checks readiness at startup. While idle it relies
 on the process exit signal. A refused or broken connection marks that exact
@@ -3156,9 +3322,16 @@ access and later requests keep their own admission boundaries.
 Account-connection broker open prepares the actual Machine custodian and
 endpoint identities for presence discovery, then authorizes in the final
 transaction that signs admission. A foreign initiator's custodian remains
-distinct from the requesting Account and its private hub. In development,
-Execution Run consumers reuse that signed admission for later carrier streams
-until the existing grant expiry; acquiring its replacement is a new admission.
+distinct from the requesting Account and its private hub. For an encrypted
+Account, the caller makes one Account key proof covering the Home, source,
+consumer, application and both Machine and endpoint identities. The gateway
+verifies the proof before opening a V2 source and returns
+`resource_forbidden` for a missing or invalid proof. The daemons use the
+held Account mode through local admission without a Home request for the
+mode per stream while connected. Plain Accounts and release requests need no proof.
+In development, Execution Run consumers reuse that signed admission for
+later carrier streams until the existing grant expiry. Acquiring its
+replacement is a new admission.
 Home verifies the signed Run proof and current Account credential on subsequent
 admit calls without repeating Run-authority RPCs or Machine/presence discovery.
 New streams retain the carrier's expiry and authenticated endpoint checks;
@@ -3477,6 +3650,13 @@ also requires signing out at the provider. The descriptor does not declare remot
 revocation support, so this notice accompanies every removal. Successful local
 removal does not show a remote-sign-out alert.
 
+The retained V2 (E2EE) and V3 (plaintext) DELETE routes return the same
+`managed_resources_review_required` HTTP 409 and dependency list as V4 when
+managed resources still depend on the credential. The older 0.2 App treats the
+409 as a failed removal and keeps its local preferences. Its fallback message
+can say the account was already removed even though the credential remains.
+The current App can present the review for those dependencies.
+
 Removing an account also cleans up Saved Secrets created by its connect form.
 The Home records those resource IDs when it commits the secret and credential
 together. After revocation, the shared Action passes them to the Saved Secret
@@ -3532,6 +3712,20 @@ the Provider Connections its daemon can offer. The editor keeps the Home's
 other computers available for selection and uses the chosen offer's exact
 Machine when reading its model catalog.
 
+In unreleased 0.3, a `TeamCredentialResource` with a null `teamId` belongs to
+its source custodian and has `TeamCredentialAccountGrant` entries for eligible
+Accounts. The grant writer checks new recipients through the shared eligibility
+owner and reserves Account grants for resources without a Team. Team audiences
+and external Team API keys require a Team-owned resource. The credential access
+owner uses the stored grants for recipient catalog reads, broker admission and
+Direct acquisition. Ending a friendship leaves its existing grant in effect.
+Withdrawal takes effect at the next request or acquisition. Copies already
+received remain usable outside Happier.
+
+Team resources retain their existing Team association and grants. Once a Home
+stores its first resource without a Team, it cannot roll back to a server that
+requires a Team on every resource.
+
 The custodian controls whether recipients can see quota for a Team resource. A change
 applies at the next brokered inference request, including requests made with a Team
 external API key. Home returns the disclosure decision with admission. The broker uses
@@ -3569,6 +3763,10 @@ and applies each result through its existing profile admission and polling
 schedule. A confirmed missing route or unsupported daemon quota arm uses the
 scalar reader. An authorization refusal keeps its typed result. The signed
 batch requires a matching 0.3 Home and CLI cut.
+
+In 0.3 development, Usage for a selected Session shows approved Team quota even
+when personal usage needs a new sign-in. Usage reports the personal reconnect
+separately so the Team allowance stays visible.
 
 For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit
@@ -3858,6 +4056,11 @@ The managed HTTP Responses gateway recognizes the native app-server's
 `happier_cli` originator and User-Agent so the embedded SDK applies its existing
 Codex tool schema rules. The Meta executor sends its own User-Agent to Muse.
 
+In 0.3 development, the managed Meta transport promotes functions discovered
+by Claude's ToolSearch into the top-level Muse `tools` catalog as callable
+definitions. The ToolSearch result remains a `function_call_output`. For
+reasoning replay, the transport omits `content` when its value is null.
+
 On the managed Muse HTTP Responses route, the 0.3 development wrapper uses the
 function schema sent upstream to emit whole-number values within the native
 64-bit integer range as integer JSON tokens for top-level parameters declared
@@ -3985,6 +4188,25 @@ custodian. The execution Machine qualifies the chosen endpoint against its Agent
 adapter and opens that entry of the Direct material. An incompatible application reaches
 Session launch as `provider_incompatible_with_agent`.
 
+In 0.3 development, fresh Direct Session and Run opens send the chosen model
+with the existing Home catalog read. Home returns `model_not_allowed` when the
+share policy excludes it. A batched discovery keeps other offers and identifies
+a personal share's refusal by resource ID. Replay uses the existing Direct grant.
+
+At Session start and on a model change, Home accepts the selected Direct
+application when one is named. Otherwise the execution Machine matches the
+sealed endpoints to the Agent within the protocols the share allows. When the
+share limits reasoning effort, Home admits the requested value or the share's
+default if the member leaves it unset. The first request uses that effort and
+the sealed key without contacting the lender or probing the model again.
+
+When a Session changes Provider models, its Thinking choice carries forward if
+the new model offers it. Otherwise the Session saves Default for Thinking and
+the Agent uses the newly bound model’s default, including the share’s default
+for a Team model. When the App selects a Team model from its catalog, it saves
+the model and the reset together so the next message and other devices use the
+same choice. The default also applies when opening another Agent runtime.
+
 After Direct delivery, the running Session uses its execution Machine's accepted
 source context and existing in-session model publication path. An Agent's model
 observation replaces the prior declared list in the Session picker, including a
@@ -3995,18 +4217,22 @@ their authorized Provider catalog owner, rather than borrowing a native
 Account's list. There is no additional pre-launch discovery seam. These are
 development-source contracts, not loaded-runtime certification.
 
-In development source, a Connected Account authentication mode may explicitly
-declare access-only Direct delivery with a finite future expiry and declared
-non-secret metadata. Muse declares brokered-only sharing for all connection
-methods. Its opaque account token has no knowable expiry, and the incumbent
-Team snapshot opener does not re-acquire from the custodian on vendor rejection.
-Codex/Claude runtime rejection recovery refreshes the current Account's own
-stored credential; it does not provide recovery for delivered Team snapshots.
-No new recovery mechanism or synthetic expiry is added. Existing Muse accounts
-pick up the current export declaration at registry publication and natural
-credential acquisition; reconnecting does not enable native sharing.
-Brokered-only Muse selections still follow the existing early native Agent
-compatibility refusal.
+In 0.3 development source, a Connected Account authentication mode can declare
+access-only Direct delivery. With the owner’s consent, the recipient gets the
+access token, its expiry when recorded, and declared non-secret metadata. A
+recorded expiry must be valid and in the future. Refresh credentials stay with
+the owner. Muse native OAuth connections can use this path even when their
+account token has no recorded expiry. The first share uses the declared export
+contract. The custodian checks the current credential before delivery. A profile
+lookup that confirms an account mismatch requires reconnection before export.
+If the vendor rejects the token, the
+owner can reconnect the account so existing Direct reconciliation can publish
+fresh material. The Team snapshot opener does not re-acquire from the custodian
+on vendor rejection.
+At the next Direct open, the Home returns
+`connected_service_credential_reconnect_required` to an entitled recipient
+when the selected source needs reconnection. A Session start identifies the
+selected share so the recipient can ask its owner to reconnect.
 
 Team-share explanations use the same Agent declaration fact as the brokered
 source picker: a resolved Agent without Provider requirements needs its own
@@ -4027,7 +4253,8 @@ contains both the delivered access token and the member's derived inference key.
 
 Brokered usage limits block brokered choices only. Current Direct model rows
 remain selectable under that limit; reconnect, withdrawal and missing or stale
-Direct material still refuse selection. UI and CLI consume the same Protocol
+Direct material still refuse selection. A recipient with a current Direct-only Provider
+share can see that the resource is available without choosing an application or broker Machine. UI and CLI consume the same Protocol
 delivery-readiness rule. Experimental compatibility stays separate.
 The actual worker's admitted adapter computes compatibility at selection and
 launch. Source-reported compatibility is not worker authority.
@@ -4059,12 +4286,17 @@ Run or mismatched authority still receives its existing refusal.
 The daemon uses the saved Run marker to reach its live owner. For a detached Run,
 that owner checks the requester Account recorded at Run admission. This covers
 standalone and Workflow Runs on shared Machines. An unattributed Run uses the
-installed Account's scope. The live owner also decides whether the occurrence
-is current, including while a retained Run resumes before its updated activity
-marker is written.
+installed Account's scope. When a guest uses the App to resume a detached Run
+on a Full shared Machine, the guest lends the named personal Provider selected
+by that Run through the existing Machine grant. The live owner also decides
+whether the occurrence is current, including while a retained Run resumes
+before its updated activity marker is written.
 In unreleased 0.3, a verified Session broker refresh reports `access_removed`
 when the member loses brokered access or the custodian deletes the share. A
 request on an already admitted job also reports `access_removed` after deletion.
+For an encrypted Account, the sharer's device removes its recorded permission
+before requesting deletion. A definite refusal restores that entry if the slot
+is still empty. If the result is unknown, the permission stays removed.
 Home checks entitlement before comparing
 the requested resource revision. An entitled member using an old revision gets
 `resource_changed`. A fresh Open keeps the generic resource refusal when access
@@ -4150,7 +4382,10 @@ New Session credential readiness uses the selected current Team model's binding
 facts and the Agent's admitted authentication-isolation declaration, as Account
 Provider selections do. When that binding replaces native authentication, native
 sign-in is not a launch prerequisite; installation and worker compatibility
-remain required.
+remain required. When a Session starts on another person's Machine, a name or
+policy edit can leave its prepared Direct material at an older revision. The
+Session grant binds the current admitted revision, and the worker matches the
+material by Team, resource, source version, and source member.
 
 In 0.3 development, `session.status.get` uses fresh Session runtime evidence
 for conversation readiness when the caller can submit Agent input and the
@@ -4182,7 +4417,8 @@ merger. An application refusal outranks generic available discovery with no
 models. A completed broker model read with no models settles as the existing
 `broker_unavailable` / `catalog_empty` refusal and offers Retry; generic
 credential discovery and current Direct material remain independent of broker
-model availability.
+model availability. A paid Team recipient with an exact grant who needs a seat
+receives `team_seat_required` when opening Direct material.
 Native Connected Account purposes remain limited to the Agent's declared
 services. A resource from another service can still supply Provider models when
 their complete application matches an application supported by that Agent;
@@ -4304,8 +4540,9 @@ Resource access therefore has three distinct delivery/privacy contracts:
 
 - **Brokered** access keeps usable credential material on one exact broker Machine. A custodian
   can configure that Machine directly or choose a personal Machine Pool. For a genuinely new
-  Pool-backed open, the source-owning daemons return only current eligibility status, the Home
-  applies the canonical Pool selector once, and the ordinary exact-Machine broker path continues.
+  Pool-backed private model open, the Home considers connected Machines with a usable peer
+  endpoint and model broker protocol before asking the source-owning daemons for current
+  eligibility. The Home ranks those eligible Machines and continues with the exact broker.
   In 0.3 development, the worker may use its own Machine as the broker, including
   through a Pool. The native carrier uses that endpoint's active local Machine
   admission instead of an unsupported Iroh self-connection. Fresh signed authority,
@@ -4389,7 +4626,10 @@ resource pinned to this Machine" — a Pool placement never pins. Saving a Pool 
 mirrors the saved exact-Machine rule: the Pool must be the custodian's and carry at least
 one enabled member that is a compatible persistent broker. Presence is not required to save,
 because an offline Pool is repairable while an empty or incompatible one is simply not a
-broker location.
+broker location. Credential Edit can withdraw delivery consent or disable a resource
+while keeping its saved source and broker placement, including when that broker has been
+revoked. Expanding broker authority or selecting a different placement still validates
+the placement. New Direct reads use the remaining grants after the save.
 
 The resource `revision` is an **authority** revision, not a row version. Every durable Session
 binding and signed broker open compares it, so `resourceUpdate.ts` advances it only when an
@@ -4398,9 +4638,16 @@ Session use policy, request policy, audience, or usage limits. A presentation-on
 display-name change — keeps the current revision, so renaming a resource does not invalidate
 live bindings. The optimistic-concurrency precondition is independent of that: `expectedRevision`
 is still required and a stale value still answers `resource_changed`, whichever kind of edit it
-was. Direct delivery tracks its own narrower authority set and clears stored direct source
+was. Restoring a brokered audience checks enabled limits against the saved Session use
+policy before changing the audience or advancing the resource revision.
+Direct delivery tracks its own narrower authority set and clears stored direct source
 versions when the source, the disclosure ceiling, or the direct audience changes, or when the
-resource is disabled.
+resource is disabled. A custodian Computer with a missing or stale Machine grant, or an
+unavailable Provider catalog, leaves the current Direct publication available. Account-wide
+disablement and changing or removing the connection still withdraw its publication.
+
+After disabling an incompatible usage limit and changing the Session use policy, managers can
+still see and remove the disabled limit in Limits alongside current request limits.
 
 For normal Sessions and execution runs, the runtime admission owner supplies the authenticated
 accountable Account independently of message authorship. Background work must not guess that
@@ -4422,6 +4669,9 @@ summaries to repair authentication, without source or audience internals.
 
 Recipient catalogs expose only selection and recovery facts. Source identity, broker placement,
 grant internals, revisions, limits, and encrypted material remain manager/source-owner data.
+When a shared credential limits request protocols, the catalog only offers brokered models
+for applications using an allowed protocol. With no protocol allowlist, all otherwise eligible models
+remain available.
 Readiness and failures use the typed Team-credential result unions; clients must preserve the
 reported recovery action and must not silently fall back to a personal connection or from direct
 to brokered delivery.
@@ -4487,10 +4737,17 @@ current empty catalog with bounded `broker_unavailable.reason` values. These
 failures do not become an unexplained empty model list reported as available.
 Usable rows from another evaluated candidate retain their availability; a
 configured usage limit or structural resource failure still takes precedence.
+Saved-resource Test counts one brokered request per admitted probe and respects request ceilings.
+Token and cost ceilings apply to inference and do not block these probes.
 Request-policy support, administration and saved-resource Test share one
 broker-refusal interpreter. A Pool-wide application or model refusal requires
 every candidate to agree; mixed, missing or malformed observations remain
 `broker_unavailable`.
+A brokered GitHub Automation watcher shares its current authority across deliveries.
+If Home refuses renewal of the previous witness, the watcher closes that carrier
+and requests fresh admission for the same adopted source. Home checks the current
+assignment and Team entitlement before any read uses the new carrier.
+
 A Restricted Machine is never an eligible broker: its sign-in is refused at the
 admission routes a broker calls for every request, and it holds no Account key.
 The Team source list reads live presence once for the eligible broker Machines.
@@ -4511,7 +4768,7 @@ Muse through the Team broker, select the custodian's Muse Connected Account
 Saved-resource Test connection failures also leave content-free `stage` and
 `code` records in the server logger: `team-credential-resource-test` identifies
 placement, candidate, dispatch and response-body failures; `provider-broker-carrier`
-identifies feature, signing, authorization, initial write, incomplete or invalid
+identifies signing, authorization, initial write, incomplete or invalid
 response headers and application refusals. Application-response records include
 the HTTP status and only a schema-admitted broker code; unknown headers become a
 constant diagnostic. The daemon logs source-open/currentness and application
@@ -4589,11 +4846,14 @@ exact admitted application refusal or the carrier's public failure classificatio
 `source_unavailable` alone does not establish an absent or expired credential.
 A trusted broker update refusal retains the existing `incompatible` readiness reason.
 
-The development Temporary-computer flow resolves its Team credential before a Session exists. It
+The development Temporary-computer flow resolves its brokered Team or personally shared credential before a Session exists. It
 authorizes the named resource through the planned-Session admission owner before it discovers any
 broker, because Pool selection reads the custodian's Machine presence and asks their daemon whether
 it can run the source. A caller who is not entitled to the resource reaches neither step and cannot
 tell a resource that does not exist from one they may not use: both refuse with the same reason.
+The Home binds the Team identity and label, or the sharing Account identity and label, into the
+consent review. Personal shares use the existing **Let them use it** grant for the named recipient.
+Withdrawal applies at the next broker request, and the lender’s Usage identifies the recipient.
 The reviewed `RunnerCredentialSelectionBindingV1` pins the exact resource, broker Machine, resource
 revision, Provider application binding, and source/catalog revision. For direct placement that is
 the configured Machine. For Pool placement, the server intersects current generic Pool availability
@@ -4623,6 +4883,11 @@ development Protocol and daemon readers. On earlier development daemons, the
 signed Model List falls back to native preflight if the projection is
 unavailable. Saved model selections keep their existing format.
 
+When a selected Connected Account catalog refresh fails, `agents.models.list`
+retains the last observed native models and reports `probeObservation.refreshError`.
+Structured Run admission can use those observed models. An unlisted model returns
+`model_catalog_unavailable` until the catalog can be read again.
+
 In 0.3 development, the open app model picker can ask the Machine for saved
 Provider connections and the selected Agent's managed sources in one
 projection. Each section retains its typed result. Rows from an available
@@ -4631,6 +4896,11 @@ from the Machine satisfies the initial Home arrival only when the revisions
 match. The closed launcher reads the exact saved source required by its
 selected model. Use matching 0.3 App and daemon builds for the combined
 projection.
+
+A successful empty catalog still identifies the saved Provider connection on
+the Machine. A reopened Session can use its saved model ID when both the
+connection and Agent allow unlisted models. A catalog-only connection reports
+the model as missing from the catalog.
 
 In 0.3 development, a managed guest can use its controller's Connected Account
 catalog when Home's exact enrollment names a controller under the same Account.
@@ -4672,7 +4942,11 @@ purpose launch uses the catalog that admitted its selected model.
 
 Refreshing saved Provider usage (`providers.usage.refresh`) reads current
 spend and credits at the connection's requested scope using the shared read
-approval defaults. The operation has no Provider configuration or credential effects.
+approval defaults. For Account scope, the CLI and MCP can read a public Provider
+balance without selecting a Machine. The CLI opens the admitted Saved Secret
+only for the vendor request. A Session on another person's Machine must use the
+Machine-scoped usage route, for a saved connection. The operation has no Provider configuration or
+credential effects.
 
 In 0.3 development, the Connected Account detail can read Vercel AI Gateway
 credits through the same App usage reader. The Account action opens the exact
@@ -5094,6 +5368,8 @@ In development 0.3, remembered profile evidence comes from the Account authoring
 - Gemini API-key and Vertex profiles remain Agent-auth configurations, not generic model-provider connections;
 - ambiguous user-created routing profiles remain visible and enter a guided migration flow rather than being guessed or deleted.
 
+When guided conversion preview or confirmation cannot read the Profile or Provider catalog temporarily, the response identifies the affected Profile and offers Retry. Confirmation refuses before submitting the conversion.
+
 In development 0.3, retained 0.2 Profiles preserve `defaultBackendTargetKey` at the legacy boundary. Current logical Profiles use `preferredAgentTargetKey`; the shared Profile preference owner also derives an Agent from a native model-only preference. Explicit Session target choices remain authoritative. Exact qualified or configured-definition compatibility overrides win; custom and native Profiles otherwise remain permissive, while historical built-ins remain restrictive. Released configured-container compatibility is read only on its retained legacy shape.
 
 Provider conversion counts an Agent default as a real preference, so a default-only Profile survives conversion. A matching Provider model and Agent preference are retained together. A conflicting initial mapping returns the existing `migration_conflict` refusal before any write, preserving both inputs for a coherent guided mapping. The RPC exposes this as `provider_profile_migration_conflict` with the existing retryable error presentation. Machine-login prerequisites and legacy configured-container wildcard compatibility retain their V1 definition because V2 cannot represent those contracts.
@@ -5143,7 +5419,9 @@ field. The daemon and Claude plugin load together for this change.
 
 In development 0.3, that continuity hook can also inspect a native Session through
 `nativeInspection.withDeclaredJsonRpcClient`, using the already-prepared launch
-environment and existing probe lifetime. Returning `{ ok: true, proof: 'native_session' }`
+environment and existing probe lifetime. Gemini uses the declared command runner
+in that same environment to select its ACP flag from CLI help before requesting
+`session/load`. Returning `{ ok: true, proof: 'native_session' }`
 proves resume reachability only. It supplies no file path or import authority;
 the file-copy path omits native inspection and requires a host-verified declared
 path for the legacy `{ ok: true }` result. Muse uses this protocol path to read

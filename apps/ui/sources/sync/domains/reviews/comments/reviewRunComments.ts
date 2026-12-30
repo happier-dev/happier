@@ -12,6 +12,7 @@ import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainAc
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { findLast } from '@/utils/findLast';
 
 import type { ReviewCommentUiActionExecutor } from './api';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
@@ -158,18 +159,15 @@ function publish(entry: Entry, next: ReviewRunCommentsSnapshot): void {
     for (const listener of entry.listeners) listener();
 }
 
-function upsert(entry: Entry, comment: ReviewCommentV1): void {
-    if (entry.visibilityWithdrawn) return;
-    const current = entry.snapshot.comments;
-    const index = current.findIndex((item) => item.id === comment.id);
-    if (index >= 0 && current[index] === comment) return;
-    // An older echo never replaces a newer revision another surface already confirmed.
-    if (index >= 0 && current[index]!.serverRevision > comment.serverRevision) return;
-    const comments = index >= 0 ? current.map((item, i) => (i === index ? comment : item)) : [...current, comment];
-    publish(entry, { ...entry.snapshot, comments });
+function reconcileComment(held: ReviewCommentV1, returned: ReviewCommentV1): ReviewCommentV1 {
+    const current = held.serverRevision > returned.serverRevision ? held : returned;
+    const other = current === held ? returned : held;
+    // These are complete, append-only snapshots, independent of the body and decision revision.
+    if ((other.appearances?.length ?? 0) <= (current.appearances?.length ?? 0)) return current;
+    return { ...current, appearances: other.appearances };
 }
 
-/** Reconciles confirmed server revisions across loaded runs holding the same canonical comment. */
+/** Reconciles confirmed comment content and appearances across loaded runs. */
 export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], scope: ServerAccountScope): void {
     if (comments.length === 0) return;
 
@@ -186,15 +184,13 @@ export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], s
 
     for (const comment of comments) {
         let latest = comment;
-        const matching = [];
         for (const window of windows) {
             const held = window.byId.get(comment.id);
-            if (!held && !matchesReviewCommentListFilters(comment, window.filters)) continue;
-            matching.push(window);
-            if (held && held.serverRevision > latest.serverRevision) latest = held;
+            if (held) latest = reconcileComment(held, latest);
         }
-        for (const window of matching) {
-            if (window.byId.get(latest.id) === latest) continue;
+        for (const window of windows) {
+            const held = window.byId.get(latest.id);
+            if (held === latest || (!held && !matchesReviewCommentListFilters(latest, window.filters))) continue;
             window.byId.set(latest.id, latest);
             window.changed = true;
         }
@@ -306,20 +302,33 @@ export function loadReviewRunComments(params: LoadParams): Promise<void> {
     return loadReviewRunCommentsPage(params);
 }
 
-/** Explicit continuation reads one candidate page, retaining its cursor on failure. */
+/** Continue the window, or replace it when its first-page data needs recovery. */
 export function loadMoreReviewRunComments(params: LoadParams): Promise<void> {
     const entry = entryFor(params);
     if (entry.inFlight) return entry.inFlight;
+    if (entry.snapshot.status === 'failed') return loadReviewRunCommentsPage(params);
     return entry.snapshot.cursor ? loadReviewRunCommentsPage(params, entry.snapshot.cursor) : Promise.resolve();
 }
 
-function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise<void> {
+/** Keep using the shared cursor while the full Findings page is presented. */
+export async function loadRemainingReviewRunComments(params: LoadParams, signal?: AbortSignal): Promise<void> {
+    const entry = entryFor(params);
+    while (!signal?.aborted) {
+        if (entry.inFlight) await entry.inFlight;
+        if (signal?.aborted || entry.snapshot.status !== 'loaded' || !entry.snapshot.cursor || entry.snapshot.loadMoreFailed) return;
+        await loadReviewRunCommentsPage(params, entry.snapshot.cursor, signal);
+    }
+}
+
+function loadReviewRunCommentsPage(params: LoadParams, cursor?: string, signal?: AbortSignal): Promise<void> {
     const entry = entryFor(params);
     if (entry.inFlight) return params.commentIds?.length
         ? entry.inFlight.then(() => ensureReviewRunComments(params))
         : entry.inFlight;
     const execute = resolveReviewCommentExecutor(params.scope, params.execute);
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
     entry.controller = controller;
     const revisionsBeforeRead = new Map(entry.snapshot.comments.map((comment) => [comment.id, comment.serverRevision]));
     if (entry.snapshot.status === 'idle' || entry.snapshot.status === 'failed') publish(entry, { ...entry.snapshot, status: 'loading' });
@@ -354,8 +363,9 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             const latest = new Map(comments.map((comment) => [comment.id, comment]));
             for (const confirmed of entry.snapshot.comments) {
                 const returned = latest.get(confirmed.id);
-                if (returned ? confirmed.serverRevision > returned.serverRevision
-                    : confirmed.serverRevision > (revisionsBeforeRead.get(confirmed.id) ?? 0)) {
+                if (returned) {
+                    latest.set(confirmed.id, reconcileComment(confirmed, returned));
+                } else if (confirmed.serverRevision > (revisionsBeforeRead.get(confirmed.id) ?? 0)) {
                     latest.set(confirmed.id, confirmed);
                 }
             }
@@ -376,9 +386,13 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             if (failure) throw createActionExecuteFailureError(failure);
             throw new Error('review_run_comments_unavailable', { cause });
         } finally {
+            signal?.removeEventListener('abort', abort);
             if (entry.controller === controller) {
                 entry.controller = null;
                 entry.inFlight = null;
+                if (controller.signal.aborted && entry.snapshot.loadingMore) {
+                    publish(entry, { ...entry.snapshot, loadingMore: false });
+                }
             }
         }
     })();
@@ -407,16 +421,49 @@ export function ensureReviewRunComments(params: ReviewRunCommentsTarget & Readon
     return loadReviewRunComments(params);
 }
 
+const UNDO_DECISION_MUTATION_PREFIX = 'review-finding-decision-undo:';
+
+type ReviewFindingDecisionWriteTarget = ReviewRunCommentsTarget & Readonly<{
+    commentId: string;
+    execute?: ReviewCommentUiActionExecutor;
+}>;
+
+type ReviewFindingDecisionWrite = ReviewFindingDecisionWriteTarget & Readonly<{ decision: ReviewTriageStatus }>;
+
+/** The latest explicit decision can be undone by its author while that revision is still current. */
+export function readOwnReviewFindingDecisionUndo(comment: ReviewCommentV1, accountId: string):
+    Readonly<{ serverRevision: number; decision: ReviewTriageStatus }> | null {
+    if (!comment.findingIdentity || comment.parentCommentId || comment.flags.redacted || comment.tombstone
+        || comment.state === 'resolved') return null;
+    const latestIndex = comment.transitions.length - 1;
+    const latest = comment.transitions[latestIndex];
+    if (!latest || latest.transitionedBy.kind !== 'user' || latest.transitionedBy.userId !== accountId
+        || !latest.reviewTriageStatus || latest.reviewTriageStatus === 'needs_refinement'
+        || latest.clientMutationId?.startsWith(UNDO_DECISION_MUTATION_PREFIX)) return null;
+    const previous = findLast(comment.transitions, (transition, index) => index < latestIndex && transition.reviewTriageStatus !== undefined);
+    const decision = readReviewFindingDecisionV1(previous?.reviewTriageStatus, latest.fromState);
+    return { serverRevision: comment.serverRevision, decision: decision === 'undecided' ? 'needs_refinement' : decision };
+}
+
+export function undoReviewRunFindingDecision(params: ReviewFindingDecisionWriteTarget & Readonly<{
+    expectedServerRevision: number;
+}>): Promise<boolean> {
+    const comment = readReviewRunComments(params).comments.find(item => item.id === params.commentId);
+    if (!comment || comment.serverRevision !== params.expectedServerRevision) return Promise.resolve(false);
+    const undo = readOwnReviewFindingDecisionUndo(comment, params.scope.accountId);
+    return undo ? writeReviewRunFindingDecision({ ...params, decision: undo.decision }, undo.serverRevision) : Promise.resolve(false);
+}
+
 /**
  * Records a finding's decision on its comment. Resolves `true` once the server confirms it; on a
  * conflict or failure the comments are reloaded (so the latest decision shows), then the original
  * failure reaches the caller. The write queue remains available for its next decision.
  */
-export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonly<{
-    commentId: string;
-    decision: ReviewTriageStatus;
-    execute?: ReviewCommentUiActionExecutor;
-}>): Promise<boolean> {
+export function decideReviewRunFinding(params: ReviewFindingDecisionWrite): Promise<boolean> {
+    return writeReviewRunFindingDecision(params);
+}
+
+function writeReviewRunFindingDecision(params: ReviewFindingDecisionWrite, undoRevision?: number): Promise<boolean> {
     const entry = entryFor(params);
     const execute = resolveReviewCommentExecutor(params.scope, params.execute);
     const writeKey = commentWriteKey(params.scope, params.commentId);
@@ -427,20 +474,20 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     const write = previous.then(async () => {
         const comment = entry.snapshot.comments.find((item) => item.id === params.commentId);
         try {
+            // A queued undo still addresses the choice the person saw, even when a newer write has settled.
+            if (undoRevision !== undefined && comment?.serverRevision !== undoRevision) return false;
             if (!comment) throw new Error('review_comment_reference_unavailable');
             const request = buildReviewTriageTransitionRequestV1({
                 comment,
                 decision: params.decision,
-                clientMutationId: `review-finding-decision:${randomUUID()}`,
+                clientMutationId: `${undoRevision === undefined ? 'review-finding-decision:' : UNDO_DECISION_MUTATION_PREFIX}${randomUUID()}`,
             });
             const sameDecision = readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state) === params.decision
                 || (params.decision === 'needs_refinement' && comment.reviewTriageStatus === params.decision);
-            if (sameDecision && request.toState === comment.state) {
-                return;
-            }
+            if (sameDecision && request.toState === comment.state) return true;
             const response = await execute('reviews.comments.transition', request) as ReviewCommentTransitionResponseV1;
-            upsert(entry, response.comment);
             recordReviewCommentWrites([response.comment], params.scope);
+            return true;
         } catch (error) {
             if (entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
             throw error;
@@ -453,14 +500,40 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
         }
     });
     // Failed writes settle this caller, while later decisions still enter the same queue.
-    chain.write = write.catch(() => undefined);
-    return write.then(() => true);
+    chain.write = write.then(() => undefined, () => undefined);
+    return write;
+}
+
+export type ReviewCommentReplyIdentity = Readonly<{ parentCommentId: string; clientMutationId: string }>;
+
+export function createReviewCommentReplyMutationId(): string {
+    return `review-reply:${randomUUID()}`;
+}
+
+export function isReviewCommentReplyForMutation(comment: ReviewCommentV1, reply: ReviewCommentReplyIdentity): boolean {
+    return comment.parentCommentId === reply.parentCommentId
+        && comment.transitions.some(transition => transition.clientMutationId === reply.clientMutationId);
+}
+
+/** Reconcile the exact reply against the same comment history shown in the window. */
+export async function refreshReviewCommentReply(params: LoadParams & ReviewCommentReplyIdentity): Promise<'saved' | 'absent' | 'unknown'> {
+    const entry = entryFor(params);
+    const hasReply = () => entry.snapshot.comments.some(comment => isReviewCommentReplyForMutation(comment, params));
+    // A read already in flight may have started before the attempted write.
+    await entry.inFlight?.catch(() => undefined);
+    await loadReviewRunComments(params);
+    if (hasReply()) return 'saved';
+    if (entry.snapshot.cursor) await loadRemainingReviewRunComments(params);
+    if (hasReply()) return 'saved';
+    return entry.snapshot.status === 'loaded' && entry.snapshot.cursor === null
+        && entry.snapshot.comments.some(comment => comment.id === params.parentCommentId) ? 'absent' : 'unknown';
 }
 
 /** Saves the person's own reply to a comment they have open, after the decisions already on their way to it. */
 export async function replyToReviewComment(params: ReviewRunCommentsTarget & Readonly<{
     commentId: string;
     body: string;
+    clientMutationId?: string;
     execute?: ReviewCommentUiActionExecutor;
 }>): Promise<void> {
     await writeChains.get(commentWriteKey(params.scope, params.commentId))?.write;
@@ -473,7 +546,7 @@ export async function replyToReviewComment(params: ReviewRunCommentsTarget & Rea
         ...(comment.workspace ? { workspace: comment.workspace } : {}),
         expectedParentServerRevision: comment.serverRevision,
         body: params.body,
-        clientMutationId: `review-reply:${randomUUID()}`,
+        clientMutationId: params.clientMutationId ?? createReviewCommentReplyMutationId(),
     }) as ReviewCommentReplyResponseV1;
     recordReviewCommentWrites([response.parent, response.comment], params.scope);
 }

@@ -1,0 +1,225 @@
+import { assertFiringWorkflowTriggerCurrent, type FiringWorkflowTriggerForSession } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+  KEEP_GOING_CHECK_PROMPT, KEEP_GOING_CHECK_STEP_ID, KEEP_GOING_OPINION_PENDING,
+  KEEP_GOING_SCOPE_CHANGED_FIELD, KEEP_GOING_OPINION_PROMPT, KEEP_GOING_OPINION_STEP_ID, KEEP_GOING_GOAL_SOURCES_BLOCK_ID,
+  KeepGoingGoalSourceSnapshotV1Schema,
+} from '@happier-dev/protocol/workflows/builtins/keepGoing';
+import { WorkflowGoalCheckConditionAnswerV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { evaluateWorkflowGoalV1, type WorkflowGoalEvaluationInputV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
+import { withCheckedCondition, type SessionGoalCheckBatchV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { isKeepGoingTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
+import type { WorkflowGoalCheckPublication } from '@/session/goalControls/publishWorkflowGoalCheck';
+import { logger } from '@/ui/logger';
+import { resolveWorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
+import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
+
+export type PublishWorkflowGoalCheck = (input: Readonly<{
+  originSessionId: string;
+  batch: SessionGoalCheckBatchV1;
+  signal?: AbortSignal;
+}>) => Promise<WorkflowGoalCheckPublication>;
+
+export async function readWorkflowGoalCheckBatchForTrigger(
+  batch: SessionGoalCheckBatchV1,
+  firing: FiringWorkflowTriggerForSession,
+  read: (id: string) => Promise<AutomationDefinitionDetail | null>,
+): Promise<SessionGoalCheckBatchV1> {
+  const row = await read(firing.automationId);
+  try {
+    assertFiringWorkflowTriggerCurrent(row, firing);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'currentness_conflict') {
+      return { ...batch, triggerChanged: true };
+    }
+    throw error;
+  }
+  return batch;
+}
+
+function asObject(value: WorkflowJsonValue | undefined) {
+  return isWorkflowJsonObject(value) ? value : undefined;
+}
+
+function readGoal(value: WorkflowJsonValue | undefined) {
+  const snapshot = WorkflowSessionContextV1Schema.safeParse(value);
+  return snapshot.success ? snapshot.data.goal : undefined;
+}
+
+function address(row: WorkflowCoordinatorInvocation) {
+  return { runId: row.runId, invocationRecordId: row.recordId, invocationAttempt: String(row.attempt) };
+}
+
+function readAnswers(value: WorkflowJsonValue | undefined) {
+  const answers = Array.isArray(value) ? value.flatMap(item => {
+    const parsed = WorkflowGoalCheckConditionAnswerV1Schema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  }) : [];
+  const byCondition = new Map(answers.map(answer => [answer.conditionId, answer]));
+  if (byCondition.size !== answers.length) {
+    // Conflicting duplicate answers do not establish that condition.
+    const seen = new Set<string>();
+    for (const answer of answers) {
+      if (seen.has(answer.conditionId)) byCondition.delete(answer.conditionId);
+      seen.add(answer.conditionId);
+    }
+  }
+  return byCondition;
+}
+
+export function createWorkflowGoalCheckSettlement(
+  publish: PublishWorkflowGoalCheck,
+  store: Pick<WorkflowCoordinatorStore, 'readCurrent'>,
+): NonNullable<WorkflowCoordinatorDependencies['settleStepResult']> {
+  return async ({ step, invocation, execution, result }) => {
+    const checker = step.id === KEEP_GOING_CHECK_STEP_ID && step.document.text === KEEP_GOING_CHECK_PROMPT;
+    const second = step.id === KEEP_GOING_OPINION_STEP_ID && step.document.text === KEEP_GOING_OPINION_PROMPT;
+    const output = asObject(result);
+    const originSessionId = execution.originSessionId;
+    if ((!checker && !second) || !output || !originSessionId || execution.sourceKey !== '$root'
+      || execution.executionTarget.kind !== 'detached_run' || execution.execution.permissionMode !== 'read-only'
+      || step.input[0]?.kind !== 'session_context') return result;
+    if (execution.source?.kind !== 'catalog'
+      || !isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: execution.source.ref })) return result;
+    const seenGoal = readGoal(execution.input.values[0]);
+
+    const retained = second ? await execution.producerBinding?.resolveWithBlock({
+      blockId: KEEP_GOING_CHECK_STEP_ID, scope: { kind: 'outer', levels: 1 },
+    }) : undefined;
+    if (second && (retained?.row?.lifecycle !== 'completed' || !retained.block || !('kind' in retained.block) || retained.block.kind !== 'step'
+      || retained.block.document.text !== KEEP_GOING_CHECK_PROMPT)) return result;
+    const check = retained?.row ?? invocation;
+    const checkedOutput = second ? asObject(check.result) : output;
+    if (!checkedOutput || (second && checkedOutput.verdict !== KEEP_GOING_OPINION_PENDING)) return result;
+    const observedGoal = second ? readGoal(check.input?.input[0]) : seenGoal;
+    const sourceSnapshot = execution.source?.kind === 'catalog' && execution.source.ref === 'builtin:keep-going'
+      ? KeepGoingGoalSourceSnapshotV1Schema.safeParse(second ? check.input?.input[1] : execution.input.values[1])
+      : undefined;
+    const admitted = sourceSnapshot?.success ? sourceSnapshot.data : undefined;
+    const sourceGroup = admitted ? await execution.producerBinding?.resolveWithBlock({
+      blockId: KEEP_GOING_GOAL_SOURCES_BLOCK_ID, scope: second ? { kind: 'outer', levels: 1 } : { kind: 'current' },
+    }) : undefined;
+    const sourceRow = sourceGroup?.row;
+    const evaluatedSources = admitted && sourceRow?.container?.kind === 'if' && sourceRow.container.selected === 'then'
+      ? await Promise.all(admitted.sources.map(async (selected, index) => ({
+          selected,
+          row: await store.readCurrent({ runId: check.runId, blockId: selected.blockId, scope: sourceRow.path.scope,
+            parentKey: sourceRow.key, memberOrdinal: String(index) }),
+        })))
+      : [];
+    const sourceByCondition = new Map(evaluatedSources.map(item => [item.selected.conditionId, item]));
+    const editedAfterRead = admitted && evaluatedSources.length > 0
+      && (observedGoal?.id !== admitted.goalId || observedGoal.revision !== admitted.revision);
+    const goal = editedAfterRead
+      ? { id: admitted.goalId, revision: admitted.revision, conditions: admitted.conditions, conditionAnswers: undefined }
+      : observedGoal;
+    if (checker && !goal?.conditions?.length && evaluatedSources.length === 0) return result;
+    if (!goal?.conditions?.length || !goal.revision) {
+      return checker && output.verdict === 'done' ? { ...output, verdict: 'progress' } : result;
+    }
+    const checkAddress = address(check);
+    const opinionAddress = second && seenGoal?.id === goal.id && seenGoal.revision === goal.revision
+      ? address(invocation) : undefined;
+    const answers = readAnswers(checkedOutput.conditionAnswers);
+    const basis = { revision: goal.revision,
+      environment: execution.workspace.machineId, runner: check.runId };
+    const source = { ...basis, invocation: checkAddress };
+    const evidence: WorkflowGoalEvaluationInputV1['evidence'][number][] = [];
+    const selections: WorkflowGoalEvaluationInputV1['expected']['selections'] = goal.conditions.map(condition => {
+      const answer = answers.get(condition.id);
+      if (condition.kind === 'qualitative' && condition.proof === 'self' && answer && answer.verdict !== 'not_known') {
+        evidence.push({ revision: goal.revision!, conditionId: condition.id,
+          observation: { source, passed: answer.verdict === 'met' } });
+      }
+      const opinion = condition.proof === 'independent' && (condition.kind === 'measure' || answer?.verdict === 'met')
+        ? opinionAddress : undefined;
+      if (opinion && (output.verdict === 'agree' || output.verdict === 'disagree')) {
+        evidence.push({ revision: goal.revision!, conditionId: condition.id,
+          opinion: { source: { ...basis, invocation: opinion }, verdict: output.verdict } });
+      }
+      const receipt = goal.conditionAnswers?.find(item =>
+        'person' in item && item.conditionId === condition.id && item.revision === goal.revision);
+      const person = receipt && 'person' in receipt ? receipt.person : undefined;
+      if (person) evidence.push({ revision: goal.revision!, conditionId: condition.id, person });
+      const proof = { ...(person ? { person } : {}), ...(opinion ? { opinion } : {}) };
+      if (condition.kind !== 'measure') return { conditionId: condition.id, invocation: checkAddress, ...proof };
+      const measured = sourceByCondition.get(condition.id);
+      if (!measured?.row) return { conditionId: condition.id, ...proof };
+      const readingAddress = address(measured.row);
+      const addressed = measured.row.reading;
+      if (measured.row.lifecycle === 'failed' || !addressed) {
+        evidence.push({ revision: goal.revision!, conditionId: condition.id,
+          sourceFailure: { invocation: readingAddress, code: measured.row.reason ?? 'missing_report' } });
+        return { conditionId: condition.id, invocation: readingAddress, ...proof };
+      }
+      const reading = addressed.reading;
+      const period = measured.selected.reading?.range ?? (reading.kind === 'unavailable' ? undefined : reading.period);
+      const value = measured.selected.reading
+        ? resolveWorkflowReadingV1(reading, measured.selected.reading, measured.selected.reading.range)
+        : reading;
+      evidence.push({ revision: goal.revision!, conditionId: condition.id, reading: { ...addressed, reading: value } });
+      const selection = { conditionId: condition.id, invocation: readingAddress, ...(period ? { period } : {}), ...proof };
+      if (measured.selected.reading) return { ...selection, readingCatalogAction: measured.selected.reading.action };
+      if ('kind' in addressed.source) return selection;
+      const { revision, environment, runner } = addressed.source;
+      return { ...selection, readingBasis: { revision, environment, runner } };
+    });
+    const judged = evaluateWorkflowGoalV1({ conditions: goal.conditions,
+      expected: { revision: goal.revision, basis, selections }, evidence });
+    const awaitsIndependent = checker && output.verdict === 'done' && goal.conditions.some(condition => condition.proof === 'independent')
+      && judged.conditions.every((verdict, index) => {
+        const condition = goal.conditions![index]!;
+        if (verdict.status === 'met') return true;
+        if (condition.proof !== 'independent' || condition.caseIds) return false;
+        return condition.kind === 'measure'
+          ? verdict.reason === 'proof_missing' && verdict.value !== undefined
+          : answers.get(condition.id)?.verdict === 'met';
+      });
+    if (awaitsIndependent) return { ...output, verdict: KEEP_GOING_OPINION_PENDING };
+    const receipts = judged.conditions.map((verdict, index) => {
+      const condition = goal.conditions![index]!;
+      const period = selections[index]?.period;
+      const reason = condition.kind === 'qualitative' && condition.proof === 'self' && !condition.caseIds
+        ? answers.get(condition.id)?.reason ?? 'The check could not establish this condition.'
+        : condition.kind === 'measure' ? (verdict.value === undefined
+            ? 'No selected measurement establishes this condition.' : 'The selected measurement was compared with the target.')
+          : condition.proof === 'person' ? (verdict.status === 'not_known'
+            ? 'A person still needs to assess this condition.' : 'A person answered this condition.')
+            : condition.proof === 'independent' && second && opinionAddress ? (verdict.status === 'met'
+              ? 'The separate checker independently agreed.' : 'The separate checker did not establish this condition.')
+              : 'The available check did not establish all the required evidence.';
+      return withCheckedCondition({ conditionId: condition.id, revision: goal.revision!, invocation: checkAddress,
+        verdict: verdict.status, reason,
+        ...(verdict.reason ? { evidenceReason: verdict.reason } : {}),
+        ...(verdict.sourceFailure ? { sourceFailure: verdict.sourceFailure } : {}),
+        ...(condition.kind === 'measure' && verdict.value !== undefined && period
+          ? { value: { value: verdict.value, unit: condition.unit, period } } : {}),
+        ...(verdict.coverage ? { coverage: verdict.coverage } : {}),
+        ...(verdict.evidence ? { evidence: verdict.evidence } : {}),
+      }, condition);
+    });
+    let publication: WorkflowGoalCheckPublication = 'unavailable';
+    try {
+      publication = await publish({ originSessionId, signal: execution.signal, batch: {
+        goalId: goal.id, revision: goal.revision, answers: receipts,
+      } });
+    } catch (error) {
+      if (execution.signal?.aborted) throw error;
+      logger.warnLocalFile('[WORKFLOW] Goal check evidence publication failed', { invocation: checkAddress }, error);
+    }
+    if (publication === 'changed') {
+      return { ...output, [KEEP_GOING_SCOPE_CHANGED_FIELD]: true,
+        ...(checker ? { verdict: 'progress' } : {}) };
+    }
+    // A Goal that was reached while this check worked needs no further round, whatever the check found.
+    if (publication === 'reached') {
+      if (checker) return { ...output, verdict: 'done' };
+      return output.verdict === 'agree' ? result : { ...output, [KEEP_GOING_SCOPE_CHANGED_FIELD]: true };
+    }
+    const met = publication === 'current' && judged.status === 'met';
+    if (second) return output.verdict === 'agree' && !met ? { ...output, verdict: 'uncertain' } : result;
+    return output.verdict === 'done' && !met ? { ...output, verdict: 'progress' } : result;
+  };
+}

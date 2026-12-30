@@ -27,6 +27,7 @@ async function writeVoiceAgentRunMetadata(
     backendTarget: BackendTargetRefV1;
     resumeHandle: ExecutionRunResumeHandle | null;
     updatedAtMs: number;
+    transcriptEpoch?: number;
     welcomedEpoch?: number;
     accountLifetime?: ServerAccountScopeLifetime;
   }>,
@@ -44,6 +45,7 @@ async function writeVoiceAgentRunMetadata(
       backendTarget: params.backendTarget,
       resumeHandle: params.resumeHandle ?? null,
       updatedAtMs: params.updatedAtMs,
+      transcriptEpoch: params.transcriptEpoch,
       ...(typeof welcomedEpoch === 'number' ? { welcomedEpoch } : {}),
       previous,
     });
@@ -73,6 +75,7 @@ export async function writeVoiceAgentRunMetadataToSession(
     backendTarget: BackendTargetRefV1;
     resumeHandle: ExecutionRunResumeHandle | null;
     updatedAtMs: number;
+    transcriptEpoch?: number;
     welcomedEpoch?: number;
     accountLifetime?: ServerAccountScopeLifetime;
   }>,

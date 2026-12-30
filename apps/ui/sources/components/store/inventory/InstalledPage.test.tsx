@@ -151,13 +151,13 @@ it('keeps the active Machine filter clearable when only an included skill remain
     const empty = { rows: [], coverage: 'available' } as const;
     const navigation = { hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {} };
     const rows = [{ kind: 'skill' as const, key: 'included', scope, reach: [],
-        native: createSkillsSurfaceItem('bundled', { provenance: { kind: 'first_party' } }) }];
+        native: createSkillsSurfaceItem('happier:hatch-pet', { name: 'hatch-pet', provenance: { kind: 'first_party' } }) }];
     const inventory: import('./useManagedInventory').ManagedInventoryView = {
         rows, attention: [], noticeSource: null, coverage: 'complete', loading: false,
         families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
             asset: { ...empty, appliesToScope: true }, browserExtension: empty, mcpServer: empty, agent: empty,
             provider: empty, plugin: empty, software: empty, skill: { ...empty, rows } },
-        operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty,
+        operationalFamilies: { watchedService: empty, configuredCheck: empty,
             configuredBackup: { ...empty, navigation } },
     };
     function FilteredPage() {
@@ -177,7 +177,12 @@ it('keeps the active Machine filter clearable when only an included skill remain
     const noMatch = page.findAllByTestId('store.installed.noMatch').find(node => 'primaryAction' in node.props);
     expect(noMatch?.props.primaryAction.label).toBe(t('storeInstalled.clear'));
     await act(async () => noMatch!.props.primaryAction.onPress());
-    expect(page.findByTestId('store.installed.empty')).not.toBeNull();
+    expect(page.findByTestId('store.installed.empty')).toBeNull();
+    expect(page.findByTestId('store.installed.search')).not.toBeNull();
+    // Its section says where it comes from; the row says what it is, by a name a person reads.
+    const row = page.findAllByTestId('store.installed.section.included.row.included').find(node => 'qualifier' in node.props);
+    expect(row?.props).toMatchObject({ title: t('builtInSkills.names.hatchPet'), qualifier: t('capabilities.store.kindWord.skill') });
+    expect(page.getTextContent()).not.toContain('hatch-pet');
 });
 
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {
@@ -366,6 +371,8 @@ it.each([
     { count: 2, outcome: 'approval', grouped: false },
     { count: 2, outcome: 'approval', grouped: true },
     { count: 1, outcome: 'cancel', grouped: false },
+    { count: 1, outcome: 'refused selection change', grouped: false },
+    { count: 1, outcome: 'failed selection change', grouped: false },
     { count: 1, outcome: 'password before the receipt', grouped: false },
 ])('reviews removal of one explicit installed Software Machine ($count installations, $outcome, grouped=$grouped)', async ({ count, outcome, grouped }) => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
@@ -423,11 +430,15 @@ it.each([
         startCombined: async () => { throw new Error('Review must not start a Run'); }, waitForRun: async () => { throw new Error('Review must not await a Run'); },
         readInvocations: async () => { throw new Error('Review must not read Run invocations'); } });
     const executor = createActionExecutor({ ...deps, machineSetupPlan: combined.machineSetupPlan });
+    let failReplan = false;
     account.home.answer(home.serverId, '/v1/actions/machines.setup.plan', { select: async input => {
         const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : input);
-        return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId,
-            execution: await executor.execute('machines.setup.plan', envelope.input, { surface: 'ui', authority: 'present_user' }) } };
+        if (failReplan && outcome === 'failed selection change') throw new Error('Home request failed');
+        const execution = failReplan && outcome === 'refused selection change'
+            ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+            : await executor.execute('machines.setup.plan', envelope.input, { surface: 'ui', authority: 'present_user' });
+        return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution } };
     } });
     const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
     const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
@@ -571,14 +582,34 @@ it.each([
         expect(removals[0]).not.toHaveProperty('targets');
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(modal.findByTestId('store.software.review.waiting')).not.toBeNull(); });
     } else {
+        const failedSelectionChange = outcome === 'refused selection change' || outcome === 'failed selection change';
+        failReplan = failedSelectionChange;
         await act(async () => { modal.findByTestId(switchId)!.props.onValueChange(false); });
+        if (failedSelectionChange) {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(modal.findByTestId('store.software.review.error')).not.toBeNull();
+            });
+            expect(modal.findByTestId('store.software.review.remove')).toBeNull();
+            expect(removals).toEqual([]);
+
+            failReplan = false;
+            await modal.pressByTestIdAsync('store.software.review.retry');
+        }
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(modal.findByType(MachineSetupPlanReview).props.prepared.input).toMatchObject({ removeItemKeys: [], removalPlans: [] });
         });
-        await modal.pressByTestIdAsync('store.software.review.cancel');
-        expect(close).toHaveBeenCalledOnce();
-        expect(removals).toEqual([]);
+        if (failedSelectionChange) {
+            await modal.pressByTestIdAsync('store.software.review.remove');
+            await waitForHomeGovernance(() => {
+                expect(removals).toEqual([expect.objectContaining({ removeItemKeys: [], removalPlans: [] })]);
+            });
+        } else {
+            await modal.pressByTestIdAsync('store.software.review.cancel');
+            expect(close).toHaveBeenCalledOnce();
+            expect(removals).toEqual([]);
+        }
     }
 });
 
@@ -709,7 +740,63 @@ it('moves the App family by its native pages and keeps each Environment home rea
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
 });
 
-it('lists what is installed and leaves saved Checks and Backups to their own homes', async () => {
+it('opens backup history from the configured Team App row while keeping the owning Account row unchanged', async () => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const home = await account.restore({ serverIdentityId: 'srv_installed_shared_backups', machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const shared = createDeploymentEnvironmentHeaderV1({
+        id: 'team-app', contentArtifactId: 'team-app-content', serverId: scope.serverId,
+        owner: { kind: 'team', teamId: 'team' },
+        capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
+            manageBindings: false, manageTargets: false, delete: false },
+    });
+    const owned = createDeploymentEnvironmentHeaderV1({
+        id: 'own-app', contentArtifactId: 'own-app-content', serverId: scope.serverId,
+        owner: { kind: 'account', accountId: scope.accountId },
+    });
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    onTestFinished(() => context.dispose());
+    for (const environment of [shared, owned]) {
+        const { content } = createDeploymentEnvironmentDetailV1({ environment });
+        await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id },
+            body: JSON.stringify({ ...content, backup: {
+                configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'open' },
+                occurrenceId: 'destination', config: {}, credentialBindings: [],
+                sources: [{ kind: 'volume', sourceId: 'files', service: 'app', volume: 'files', consistency: 'stopDuringCopy' }],
+                ownership: { environmentId: environment.id, prefix: 'backups' }, retention: { kind: 'keepEverything' },
+            } }),
+        });
+    }
+    account.home.answer(home.serverId, '/v1/deployments/environments', { body: {
+        ok: true, items: [shared, owned], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null,
+    } });
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    const rowId = (id: string) => `store.installed.section.app.row.${serverAccountScopedResourceKey(scope, 'app', id)}`;
+    const description = (id: string) => page.findAllByTestId(rowId(id)).find(node => 'description' in node.props)?.props.description;
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(rowId(owned.id))).not.toBeNull());
+    expect(description(shared.id)).toBe('Backup configured');
+    expect(page.getTextContent()).toContain('Backup configured');
+    expect(page.getTextContent()).toContain(t('projects.deployments.databaseHistoryTitle'));
+    expect(description(owned.id)).toBeNull();
+    expect(page.findByTestId(`${rowId(owned.id)}.backupHistory`)).toBeNull();
+    expect(page.findByTestId('store.installed.section.configuredBackup')).toBeNull();
+
+    await page.pressByTestIdAsync(`${rowId(shared.id)}.backupHistory`);
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: shared.serverId,
+        projectSourceId: shared.projectSourceId, environmentId: shared.id, tab: 'settings', section: 'backups' }));
+    await page.pressByTestIdAsync(rowId(shared.id));
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: shared.serverId,
+        projectSourceId: shared.projectSourceId, environmentId: shared.id }));
+    await page.pressByTestIdAsync(rowId(owned.id));
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: owned.serverId,
+        projectSourceId: owned.projectSourceId, environmentId: owned.id }));
+});
+
+it('lists what is installed and leaves saved Checks, Backups and Setups to their own homes', async () => {
     const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -754,7 +841,7 @@ it('lists what is installed and leaves saved Checks and Backups to their own hom
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body: JSON.stringify(detail.content) });
     account.home.answer(home.serverId, '/v1/deployments/environments', { body: {
         ok: true, items: [environment], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null } });
-    // Only used, not managed: its Setup tab names no preset to this person, so Installed keeps listing it.
+    // Its Setup page names the attached preset, also to a person who only uses it.
     const admitted = storage.getState().machines[machine.id]!;
     await act(async () => {
         storage.getState().applyMachines([{ ...admitted, access: { role: 'use', custodian: { accountId: 'other-person', displayName: 'Other' },
@@ -762,15 +849,13 @@ it('lists what is installed and leaves saved Checks and Backups to their own hom
         storage.setState({ isDataReady: true });
     });
     const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
-    await waitForHomeGovernance(() => {
-        expect(page.findHostByTestId('store.installed.section.app')).not.toBeNull();
-        expect(page.findHostByTestId('store.installed.section.setup')).not.toBeNull();
-    });
+    await waitForHomeGovernance(() => expect(page.findHostByTestId('store.installed.section.app')).not.toBeNull());
     await flushHookEffects();
     const inventory = page.findAllByType(FilteredManagedInventorySections)[0]!.props.inventory as ReturnType<typeof useManagedInventory>;
     expect(inventory.families.app.rows[0]?.native.backupConfigured).toBe(true);
     // Rows feed the groups, the header count and the filter's Kind values alike.
-    expect(inventory.rows.map(row => row.kind).sort()).toEqual(['app', 'setup']);
+    expect(inventory.rows.map(row => row.kind).sort()).toEqual(['app']);
+    expect(page.findHostByTestId('store.installed.section.setup')).toBeNull();
     expect(page.findHostByTestId('store.installed.section.configuredBackup')).toBeNull();
     expect(page.findHostByTestId('store.installed.section.configuredCheck')).toBeNull();
     expect(account.home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toEqual([]);

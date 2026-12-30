@@ -3,8 +3,8 @@ import type { PermissionMode } from '@/api/types';
 import type {
   SecretReferenceOverlayV1,
 } from '@happier-dev/protocol';
-import type { AgentId } from '@happier-dev/agents';
-import { getAgentSessionModesKind } from '@happier-dev/agents/permissions';
+import type { AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import type { CredentialProvenance } from '@/persistence';
 
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
 
@@ -63,63 +63,38 @@ export function readOptionalFlagValueFromAliases(args: string[], flags: readonly
   return resolved;
 }
 
-export function applyDeprecatedSessionStartAliasesForAgent(params: {
-  agentId: AgentId;
-  startedBy: 'daemon' | 'terminal' | undefined;
-  permissionMode: PermissionMode | undefined;
-  permissionModeUpdatedAt: number | undefined;
-  sessionModeId: string | undefined;
-  sessionModeUpdatedAt: number | undefined;
-  modelId: string | undefined;
-  providerConnectionId?: string | undefined;
-  modelUpdatedAt: number | undefined;
-  modelSelection: SessionModelSelection | undefined;
-}): {
-  startedBy: 'daemon' | 'terminal' | undefined;
-  permissionMode: PermissionMode | undefined;
-  permissionModeUpdatedAt: number | undefined;
-  sessionModeId: string | undefined;
-  sessionModeUpdatedAt: number | undefined;
-  modelId: string | undefined;
-  providerConnectionId: string | undefined;
-  modelUpdatedAt: number | undefined;
-  modelSelection: SessionModelSelection | undefined;
-  warnings: string[];
-} {
-  const warnings: string[] = [];
+// Marks authored `session create` argv in the local Action executor context.
+export const sessionCreateCliPlanFlag = Symbol('sessionCreateCliPlanFlag');
 
-  let permissionMode = params.permissionMode;
-  let permissionModeUpdatedAt = params.permissionModeUpdatedAt;
-  let sessionModeId = params.sessionModeId;
-  let sessionModeUpdatedAt = params.sessionModeUpdatedAt;
-  const modelId = params.modelId;
-  const providerConnectionId = params.providerConnectionId;
-  const modelUpdatedAt = params.modelUpdatedAt;
-  const modelSelection = params.modelSelection;
+type SessionStartModeArgs = Pick<ParsedSessionStartArgs,
+  'permissionMode' | 'permissionModeUpdatedAt' | 'sessionModeId' | 'sessionModeUpdatedAt'>;
+type SessionStartAuthority = Readonly<{
+  credentialProvenance?: CredentialProvenance | undefined;
+  agentShell?: boolean;
+  hasRequesterSessionCredentialScope?: boolean;
+  startedBy?: ParsedSessionStartArgs['startedBy'];
+  existingSessionId?: string;
+  resume?: string | boolean | undefined;
+  nativeFork?: boolean;
+}>;
 
-  // Back-compat: historically "plan" was treated as a permission mode in some CLIs.
-  // For agents where "plan" is an agent/session mode (e.g. OpenCode plan/build, Claude plan/build), map it to --agent-mode.
-  const sessionModesKind = getAgentSessionModesKind(params.agentId);
-  const supportsAgentModeAlias = sessionModesKind === 'acpAgentModes' || sessionModesKind === 'staticAgentModes';
-  if (supportsAgentModeAlias && !sessionModeId && permissionMode === 'plan') {
-    warnings.push(`Deprecated: use --agent-mode plan instead of --permission-mode plan for ${params.agentId}.`);
-    sessionModeId = 'plan';
-    sessionModeUpdatedAt = sessionModeUpdatedAt ?? permissionModeUpdatedAt;
-    // "plan" is no longer a permission intent. Treat it as read-only for safety.
-    permissionMode = 'read-only';
-    // permissionModeUpdatedAt is preserved: it still serves as a monotonic seed for arbitration.
+export function applyDeprecatedSessionStartAliasesForAgent(
+  params: SessionStartModeArgs & SessionStartAuthority & {
+    descriptor?: Pick<AgentSessionModeDescriptor, 'planModeId'> | null;
+  },
+): SessionStartModeArgs {
+  const { permissionMode, permissionModeUpdatedAt, sessionModeId, sessionModeUpdatedAt } = params;
+  const planModeId = params.descriptor?.planModeId;
+  if (permissionMode !== 'plan' || !planModeId || (sessionModeId && sessionModeId !== planModeId)
+    || params.credentialProvenance !== 'stored_session'
+    || params.agentShell || params.hasRequesterSessionCredentialScope
+    || params.startedBy === 'daemon' || params.existingSessionId || params.resume || params.nativeFork) {
+    return { permissionMode, permissionModeUpdatedAt, sessionModeId, sessionModeUpdatedAt };
   }
-
   return {
-    startedBy: params.startedBy,
-    permissionMode,
-    permissionModeUpdatedAt,
-    sessionModeId,
-    sessionModeUpdatedAt,
-    modelId,
-    providerConnectionId,
-    modelUpdatedAt,
-    modelSelection,
-    warnings,
+    permissionMode: undefined,
+    permissionModeUpdatedAt: undefined,
+    sessionModeId: sessionModeId ?? planModeId,
+    sessionModeUpdatedAt: sessionModeUpdatedAt ?? (sessionModeId ? undefined : permissionModeUpdatedAt),
   };
 }

@@ -1,4 +1,4 @@
-import { resolveObservedReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
+import { observeReversePairingHome, resolveObservedReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerId, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -27,6 +27,13 @@ export function resolveReverseQrTargetProfileId(selectedProfileId?: string): str
  */
 export function resolveRequestedQrTargetProfileId(): string | null {
     return getServerProfileById(getActiveServerId())?.id ?? null;
+}
+
+/** Whether the active Home can't show a code because it names another address than the one opened here. */
+export function activeHomeNamesAnotherAddress(): boolean {
+    const profile = getServerProfileById(getActiveServerId());
+    const admission = profile && observeReversePairingHome(profile);
+    return !!admission && 'reason' in admission && admission.reason === 'address_mismatch';
 }
 
 /**

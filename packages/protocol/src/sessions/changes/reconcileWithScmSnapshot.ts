@@ -105,76 +105,102 @@ export function normalizeRepositoryFilePath(filePath: string, repoRootPath?: str
   return deriveRepositoryRelativePath({ filePath, repoRootPath }) || normalizeRepositoryPathToken(filePath);
 }
 
-function buildRepositoryPathCandidates(
-  filePath: string,
-  previousFilePath: string | null | undefined,
-  repoRootPath: string | null | undefined,
-): string[] {
-  const rawCandidates = [filePath, previousFilePath ?? null]
-    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
-  const candidates = rawCandidates.flatMap((value) => {
-    const normalized = normalizeRepositoryPathToken(value);
-    const relative = deriveRepositoryRelativePath({ filePath: value, repoRootPath });
-    return [value.trim(), normalized, relative].filter((candidate): candidate is string => Boolean(candidate));
-  });
-  return Array.from(new Set(candidates));
+function buildRepositoryPathCandidates(filePath: string | null | undefined, repoRootPath?: string | null): string[] {
+  if (!filePath?.trim()) return [];
+  const normalized = normalizeRepositoryPathToken(filePath);
+  const relative = deriveRepositoryRelativePath({ filePath, repoRootPath });
+  return [...new Set([filePath.trim(), normalized, relative].filter((path): path is string => Boolean(path)))];
 }
+
+type PathMatches = {
+  current?: number;
+  rows: number[];
+  next: number;
+};
 
 export function reconcileWithScmSnapshot(params: Readonly<{
   sessionChangeSet: SessionChangeSet;
   snapshot: ScmWorkingSnapshot | null;
 }>): SessionWorkingTreeProjection {
-  const entries = params.snapshot?.entries ?? [];
-  const consumedPaths = new Set<string>();
-  const matchedFiles: Array<SessionWorkingTreeProjection['matchedFiles'][number]> = [];
-  const unmatchedSessionFiles: Array<SessionWorkingTreeProjection['unmatchedSessionFiles'][number]> = [];
-  const orderedSessionFiles = params.sessionChangeSet.files
-    .map((file, index) => ({
-      file,
-      index,
-      hasExactCurrentPathMatch: entries.some((entry) => buildRepositoryPathCandidates(
-        file.filePath,
-        null,
-        params.snapshot?.repo.rootPath,
-      ).includes(entry.path)),
-    }))
-    .sort((left, right) => Number(right.hasExactCurrentPathMatch) - Number(left.hasExactCurrentPathMatch)
-      || left.index - right.index);
+  const repoRootPath = params.snapshot?.repo.rootPath;
+  const entries = (params.snapshot?.entries ?? []).map(({ path, previousPath, kind }) => ({ path, previousPath, kind }));
+  const paths = new Map<string, PathMatches>();
+  function pathMatches(path: string): PathMatches {
+    const existing = paths.get(path);
+    if (existing) return existing;
+    const matches: PathMatches = { rows: [], next: 0 };
+    paths.set(path, matches);
+    return matches;
+  }
+  entries.forEach(({ path, previousPath }, index) => {
+    const matches = pathMatches(path);
+    matches.current ??= index;
+    matches.rows.push(index);
+    if (previousPath && previousPath !== path) pathMatches(previousPath).rows.push(index);
+  });
 
-  for (const { file: sessionFile } of orderedSessionFiles) {
-    const candidates = buildRepositoryPathCandidates(
-      sessionFile.filePath,
-      sessionFile.previousFilePath,
-      params.snapshot?.repo.rootPath,
-    );
-    const match = entries.find((entry) => (
-      !consumedPaths.has(entry.path)
-      && (candidates.includes(entry.path) || (entry.previousPath ? candidates.includes(entry.previousPath) : false))
-    ));
-    if (!match) {
-      unmatchedSessionFiles.push(sessionFile);
-      continue;
+  const consumedPaths = new Set<string>();
+  type SessionFile = SessionChangeSet['files'][number];
+  type PendingMatch = { file: SessionFile; currentPaths: string[]; row?: number };
+  const exact: PendingMatch[] = [];
+  const fallback: PendingMatch[] = [];
+
+  // Reserve all current-to-current matches before allowing rename aliases to claim rows.
+  for (const file of params.sessionChangeSet.files) {
+    const currentPaths = buildRepositoryPathCandidates(file.filePath, repoRootPath);
+    let first = Infinity;
+    let hasCurrentMatch = false;
+    for (const path of currentPaths) {
+      const row = paths.get(path)?.current;
+      if (row === undefined) continue;
+      hasCurrentMatch = true;
+      if (!consumedPaths.has(path)) first = Math.min(first, row);
     }
-    consumedPaths.add(match.path);
-    matchedFiles.push({
-      filePath: sessionFile.filePath,
-      repositoryPath: match.path,
-      sessionChange: sessionFile,
-      repositoryEntry: {
-        path: match.path,
-        previousPath: match.previousPath,
-        kind: match.kind,
-      },
-    });
+    const match: PendingMatch = { file, currentPaths };
+    if (first < Infinity) {
+      consumedPaths.add(entries[first].path);
+      match.row = first;
+    }
+    (hasCurrentMatch ? exact : fallback).push(match);
   }
 
-  const repositoryOnlyFiles = entries
-    .filter((entry) => !consumedPaths.has(entry.path))
-    .map((entry) => ({
-      path: entry.path,
-      previousPath: entry.previousPath,
-      kind: entry.kind,
-    }));
+  const orderedMatches = [...exact, ...fallback];
+  for (const match of orderedMatches) {
+    if (match.row !== undefined) continue;
+    const previousPaths = buildRepositoryPathCandidates(match.file.previousFilePath, repoRootPath);
+    let first = Infinity;
+    for (const path of new Set([...match.currentPaths, ...previousPaths])) {
+      const matches = paths.get(path);
+      if (!matches) continue;
+      // Each bucket is in snapshot order. A cursor only advances past rows already claimed.
+      while (matches.next < matches.rows.length && consumedPaths.has(entries[matches.rows[matches.next]].path)) {
+        matches.next++;
+      }
+      const row = matches.rows[matches.next];
+      if (row !== undefined) first = Math.min(first, row);
+    }
+    if (first < Infinity) {
+      consumedPaths.add(entries[first].path);
+      match.row = first;
+    }
+  }
+
+  const matchedFiles: Array<SessionWorkingTreeProjection['matchedFiles'][number]> = [];
+  const unmatchedSessionFiles: Array<SessionWorkingTreeProjection['unmatchedSessionFiles'][number]> = [];
+  for (const { file, row } of orderedMatches) {
+    if (row === undefined) {
+      unmatchedSessionFiles.push(file);
+      continue;
+    }
+    const entry = entries[row];
+    matchedFiles.push({
+      filePath: file.filePath,
+      repositoryPath: entry.path,
+      sessionChange: file,
+      repositoryEntry: entry,
+    });
+  }
+  const repositoryOnlyFiles = entries.filter((entry) => !consumedPaths.has(entry.path));
 
   return {
     sessionId: params.sessionChangeSet.sessionId,

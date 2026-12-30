@@ -1,6 +1,10 @@
 import type { HolderReplayPosition, HolderReplayRange } from '../sessionHolderReplayPosition.js';
 
-export type CommittedHolderReplayRow = Readonly<{ meta?: unknown; seq?: unknown }>;
+import type { StreamedTranscriptCheckpoint } from './types.js';
+
+export type CommittedHolderReplayStream = StreamedTranscriptCheckpoint;
+
+export type CommittedHolderReplayRow = Readonly<{ meta?: unknown; seq?: unknown; openStream?: CommittedHolderReplayStream }>;
 
 export const HOLDER_REPLAY_METADATA_KEY = 'happierHolderReplayV1';
 
@@ -113,6 +117,18 @@ function findLastIndexStartingAtOrBefore(
     }
   }
   return result;
+}
+
+export function readCommittedHolderReplayStream(
+  rows: readonly CommittedHolderReplayRow[],
+  localId: string,
+  holderInstanceId: string,
+) {
+  const row = rows.find(candidate => candidate.openStream?.localId === localId);
+  if (!row?.openStream || !row.meta || typeof row.meta !== 'object') return undefined;
+  const ranges = parseReplayMetadataRanges(Reflect.get(row.meta, HOLDER_REPLAY_METADATA_KEY));
+  if (!ranges?.some(range => range.holderInstanceId === holderInstanceId)) return undefined;
+  return { ...row.openStream, ranges };
 }
 
 /** Coverage comes from the existing committed transcript rows at adoption. */

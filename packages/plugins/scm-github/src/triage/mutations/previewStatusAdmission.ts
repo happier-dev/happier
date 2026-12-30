@@ -34,7 +34,8 @@ type PreviewDeployment = (Refusal | Readonly<{ kind: 'deployment'; environment: 
   machineId?: string; health?: 'healthy' | 'unhealthy'; services?: readonly string[]; }>) & Pick<Environment, 'controller'>;
 
 export function readGithubPreviewPublicationStatus(preview: Extract<PreviewDeployment, { kind: 'deployment' }>): Request['status'] | null {
-  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl, preview.provenance.domainless);
+  const { domainless, domainFailed } = preview.provenance;
+  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl, domainless, domainFailed);
 }
 
 export function classifyGithubPreviewReadFailure(fallbackCode: string, requestId?: string, cause?: unknown): TriageSourceFailureV1 {
@@ -142,7 +143,8 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
 export async function readGithubStillServingPreview(preview: Extract<PreviewDeployment, { kind: 'deployment' }>,
   context: GithubTriageInvocationContext): Promise<Readonly<{ sha: string; targetUrl: string }> | null> {
   const { activeDeploymentId, deployment, environment } = preview;
-  if (preview.state !== 'failed' && preview.state !== 'deploying' || deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
+  if (preview.state !== 'failed' && preview.state !== 'deploying' && preview.state !== 'outcome_unknown') return null;
+  if (deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
   const receipt = await context.services.actions.execute('deployments.receipts.get', { serverId: environment.serverId,
     environmentId: environment.id, deploymentId: activeDeploymentId, projection: 'previewStatus' }, { signal: context.signal });
   if (isPluginActionApprovalRequestCreated(receipt) || !receipt.ok || !receipt.previewStatus?.targetUrl) return null;
@@ -214,6 +216,6 @@ async function publishAdmittedPreview(request: Pick<Request, 'serverId' | 'envir
   if (request.targetUrl !== null && request.targetUrl !== preview.targetUrl) return { kind: 'refused', reason: 'preview_url_unavailable' };
   return publishGithubPullRequestPreviewStatus({ ...request, targetUrl: request.status === 'ready' ? preview.targetUrl : null,
     localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId,
-    pullRequestId: preview.provenance.pullRequestId },
+    pullRequestId: preview.provenance.pullRequestId, domainFailed: preview.provenance.domainFailed },
   { client: admitted.client, now: Date.now, signal: admitted.signal });
 }

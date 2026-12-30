@@ -9,25 +9,32 @@ This page is the “source of truth” for:
 
 - which artifacts update automatically vs manually
 - what commands to run for each install method
-- how stable/preview/dev channels map to rolling release tags
+- how update channels map to rolling release tags
 - where “embedded UI” comes from in self-hosted deployments
 
 ## Update channels
 
 The preview channel no longer receives updates. [Switch to stable (recommended) or dev](/releases#switching-from-preview). The retirement notice and CLI service follow-up are upcoming 0.2 changes; installing the chosen channel directly remains available.
 
-Stable and dev receive updates; preview is retained for existing installations:
+Stable, dev, and alpha receive updates. Preview is retained for existing installations.
 
 - `stable` (production)
 - `preview` (retired; receives no new releases)
 - `dev` (rolling nightly / newest public `dev` branch builds)
+- `alpha` (standalone preview of 0.3, installed beside other channels)
 
-Only those three names are part of the public user contract.
 Internal release-ring ids are implementation details used by the pipeline/config layer and should not appear in user commands or public docs.
 
 Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Active stable/dev tags move to the newest version. Preview tags remain frozen, except the Docker `:preview` compatibility tag follows stable after the next stable publication.
 
-Availability still depends on the artifact. For example, some assets expose all three public rings (`stable`, `preview`, `dev`), while others may currently expose only a subset.
+Availability still depends on the artifact. For example, the standalone alpha publishes `cli-alpha`, `stack-alpha`, and `server-alpha`. The alpha installer places `halpha` in its own install home, `~/.happier-alpha`. Run `halpha self update` to update it from alpha.
+
+## From 0.2 to 0.3
+
+Update your Home first, then the app and every computer, all on the same day. There
+is no way back to 0.2 afterwards. Read
+[Upgrading from 0.2 to 0.3](/self-hosting/docker#upgrading-from-02-to-03) before you
+start. It applies to every way of running a Home, not only Docker.
 
 ## Update matrix (everything we ship)
 
@@ -60,7 +67,7 @@ other providers, Happier reports `guest_update_not_supported` and keeps the
 installed CLI. Development Homes use their own guest payload. Released Homes
 select the newest signed public CLI on their
 release line, such as `0.3.x`, and channel, then install that exact version. Stable
-Homes use stable releases; preview and dev Homes use only their own channel.
+Homes use stable releases. Preview, dev, and alpha Homes use their own channel.
 Updates refuse to cross release lines or replace an installed CLI with an older version.
 If initial setup failed after an SSH guest registered, Retry resumes service setup
 on the same guest using its installed CLI and existing enrollment.

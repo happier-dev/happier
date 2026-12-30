@@ -1,3 +1,4 @@
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64 } from '@/encryption/base64';
@@ -14,6 +15,10 @@ export type ServedSessionKeyRow = Readonly<{
     dataEncryptionKey?: unknown;
     metadata?: unknown;
     metadataLayoutVersion?: unknown;
+    effectiveAccess?: unknown;
+    share?: unknown;
+    /** Only the Session's owner is served this. */
+    ownerMetadata?: unknown;
 }>;
 
 /**
@@ -63,6 +68,8 @@ export async function readTransferableSessionKey(params: Readonly<{
     return sharedMetadata ? { envelope, dataKey: key, sharedMetadata } : null;
 }
 
-export async function readTransferableSessionDataKey(params: Parameters<typeof readTransferableSessionKey>[0]): Promise<Uint8Array | null> {
-    return (await readTransferableSessionKey(params))?.dataKey ?? null;
+/** Provenance of an envelope that has opened successfully. */
+export function readOpenedSessionKeyAuthorship(envelope: unknown): 'account' | undefined {
+    return typeof envelope === 'string' && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG
+        ? 'account' : undefined;
 }

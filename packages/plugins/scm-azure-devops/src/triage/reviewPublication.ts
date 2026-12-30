@@ -28,12 +28,13 @@ import {
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../azureDevopsContracts.js';
+import { isDeletedAzureThreadEntry } from './detail/projection.js';
 import { AZURE_CHANGES_PAGE_SIZE_V1 } from './detail/reads.js';
-import { readAzureChangeEntryRows, readAzureCollectionRows } from './decode.js';
+import { readAzureChangeEntryRows, readAzureCollectionRows, readCommitId } from './decode.js';
 import { AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID } from './descriptor.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { isAzureDevOpsAmbiguousWriteFailure } from './failures.js';
-import { readAzureIterationObservation } from './iterationRead.js';
+import { readAzureIterationObservation, selectAzureComparisonIteration } from './iterationRead.js';
 import {
   admitAzureMutation,
   observeAzureMutation,
@@ -121,14 +122,14 @@ async function readThreadInventory(
   const replyParentIds = new Set<number>();
   for (const rawThread of rows) {
     const thread = record(rawThread);
-    if (thread?.isDeleted === true) continue;
+    if (isDeletedAzureThreadEntry(thread)) continue;
     const threadId = positiveInteger(thread?.id);
     if (threadId === null || !Array.isArray(thread?.comments)) {
       return { ok: false, failure: projectAzureSourceFailure(malformed('Azure DevOps returned an incomplete thread while reconciling publication markers.')) };
     }
     for (const rawComment of thread.comments) {
       const comment = record(rawComment);
-      if (comment?.isDeleted === true) continue;
+      if (isDeletedAzureThreadEntry(comment)) continue;
       const id = positiveInteger(comment?.id);
       const content = typeof comment?.content === 'string' ? comment.content : null;
       if (id === null || content === null) {
@@ -205,15 +206,21 @@ type CurrentChangedFiles = Readonly<{
   rows: readonly RawChangedFile[];
 }>;
 
-async function readCurrentChangedFiles(
+async function readPublicationChangedFiles(
   mutation: AzureMutationContext,
-): Promise<Readonly<{ ok: true } & CurrentChangedFiles> | Readonly<{ ok: false; failure: AzureDevOpsFailure }>> {
+  revision?: Readonly<{ baseOid: string; headOid: string }>,
+): Promise<Readonly<{ ok: true } & CurrentChangedFiles> | Readonly<{ ok: false; failure: AzureDevOpsFailure }> | null> {
   const observation = await readAzureIterationObservation(mutation.address, mutation);
   if (!observation.ok) return observation;
   if (observation.value.omittedRowCount > 0) {
     return { ok: false, failure: malformed('Azure DevOps returned an incomplete iteration row.') };
   }
-  const iteration = observation.value.current;
+  const pinned = revision === undefined ? undefined : selectAzureComparisonIteration(observation.value.rows, revision);
+  if (revision !== undefined && pinned === undefined) return null;
+  const iteration = pinned === undefined ? observation.value.current : {
+    id: pinned.id,
+    comparison: { base: readCommitId(pinned.raw.commonRefCommit), head: readCommitId(pinned.raw.sourceRefCommit) },
+  };
   if (iteration === null) return { ok: false, failure: malformed('Azure DevOps returned no current pull-request iteration.') };
   const iterationId = iteration.id;
 
@@ -282,10 +289,11 @@ type HeadAnchorCandidate = Readonly<{ anchor: TriageReviewPublicationHeadAnchorV
 function readHeadAnchorCandidates(
   plan: ReviewCommentPublicationPlanV1,
   changed: ChangedFileIndex,
+  summaryEntryIndexes: ReadonlySet<number>,
 ): ReadonlyMap<number, HeadAnchorCandidate> {
   const anchors = new Map<number, HeadAnchorCandidate>();
   plan.entries.forEach((entry, index) => {
-    if (snapshotMatchesPlan(entry, plan)) return;
+    if (summaryEntryIndexes.has(index) || snapshotMatchesPlan(entry, plan)) return;
     const anchor = readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
     if (anchor === null) return;
     const file = changed.byCanonicalPath.get(canonicalAzurePath(anchor.path));
@@ -417,12 +425,11 @@ function normalizeWrite(written: AzureWriteOutcomeV1): PublicationWrite {
     : { kind: 'failed', failure: written.failure };
 }
 
-function failureOutcome(failure: AzureDevOpsFailure) {
-  const projected = projectAzureSourceFailure(failure);
+function failureOutcome(failure: TriageSourceFailureV1) {
   return Object.freeze({
     kind: 'failed' as const,
-    code: projected.code,
-    ...(projected.detail === undefined ? {} : { message: projected.detail }),
+    code: failure.code,
+    ...(failure.detail === undefined ? {} : { message: failure.detail }),
   });
 }
 
@@ -463,13 +470,22 @@ function reconcileEntry(
   });
 }
 
-function revisionsMatch(
+function rejectPublicationRead(
+  observation: Awaited<ReturnType<typeof observeAzureMutation>>['observation'],
+): AzureReviewPublicationResultV1 {
+  return Object.freeze({
+    kind: 'rejected', reason: 'admission-failed',
+    ...(observation.kind === 'unresolved' ? { failure: observation.failure } : {}),
+  });
+}
+
+function changedRevision(
   plan: ReviewCommentPublicationPlanV1,
-  current: Awaited<ReturnType<typeof observeAzureMutation>>,
-): boolean {
-  return current.row !== null
-    && (plan.baseRevision === null || current.row.lastMergeTargetCommitId === plan.baseRevision)
-    && (plan.headRevision === null || current.row.lastMergeSourceCommitId === plan.headRevision);
+  row: NonNullable<Awaited<ReturnType<typeof observeAzureMutation>>['row']>,
+): 'base-advanced' | 'head-advanced' | null {
+  if (plan.baseRevision !== null && row.lastMergeTargetCommitId !== plan.baseRevision) return 'base-advanced';
+  if (plan.headRevision !== null && row.lastMergeSourceCommitId !== plan.headRevision) return 'head-advanced';
+  return null;
 }
 
 /**
@@ -498,22 +514,19 @@ async function executePublication(input: Readonly<{
   context: PluginAccountActionContext;
 }>): Promise<AzureReviewPublicationResultV1> {
   const current = await observeAzureMutation(input.mutation);
-  if (current.row === null) {
-    return Object.freeze({
-      kind: 'rejected', reason: 'admission-failed',
-      ...(current.observation.kind === 'unresolved' ? { failure: current.observation.failure } : {}),
-    });
-  }
+  if (current.row === null) return rejectPublicationRead(current.observation);
   if (current.row.status !== 'active') {
     return Object.freeze({ kind: 'rejected', reason: 'state-changed', observation: current.observation });
   }
-  if (input.plan.baseRevision !== null
-    && current.row.lastMergeTargetCommitId !== input.plan.baseRevision) {
-    return Object.freeze({ kind: 'rejected', reason: 'base-advanced', observation: current.observation });
-  }
-  if (input.plan.headRevision !== null
-    && current.row.lastMergeSourceCommitId !== input.plan.headRevision) {
-    return Object.freeze({ kind: 'rejected', reason: 'head-advanced', observation: current.observation });
+  const changedAtAdmission = changedRevision(input.plan, current.row);
+  // Only an inline comment with a native iteration can address an older comparison.
+  const historicalRevision = changedAtAdmission !== null && input.plan.verdict === null
+    && input.mode.kind !== 'reply' && current.row.supportsIterations === true
+    && input.plan.baseRevision !== null && input.plan.headRevision !== null
+    ? { baseOid: input.plan.baseRevision, headOid: input.plan.headRevision }
+    : undefined;
+  if (changedAtAdmission !== null && historicalRevision === undefined) {
+    return Object.freeze({ kind: 'rejected', reason: changedAtAdmission, observation: current.observation });
   }
   const routing = input.mode.kind === 'submit'
     ? preflightReviewCommentPublicationRoutingV1(input.plan)
@@ -530,13 +543,16 @@ async function executePublication(input: Readonly<{
   let headSpans: ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[] | null> = new Map();
   let ranMultiPageReads = false;
   if (input.mode.kind !== 'reply') {
-    const needsInline = input.plan.entries.some((entry) => (
+    const needsInline = routing?.kind === 'ready' ? routing.inlineEntryIndexes.length > 0 : input.plan.entries.some((entry) => (
       entry.anchor.kind === 'file' || entry.anchor.kind === 'line' || entry.anchor.kind === 'range'
     ));
     let changedIndex: ChangedFileIndex | null = null;
     if (needsInline && current.row.supportsIterations === true) {
       ranMultiPageReads = true;
-      const changed = await readCurrentChangedFiles(input.mutation);
+      const changed = await readPublicationChangedFiles(input.mutation, historicalRevision);
+      if (changed === null) {
+        return Object.freeze({ kind: 'rejected', reason: changedAtAdmission!, observation: current.observation });
+      }
       if (!changed.ok) {
         projectionFailure = changed.failure;
       } else {
@@ -544,7 +560,7 @@ async function executePublication(input: Readonly<{
         const { base, head } = changed.comparison;
         // The equal-iteration thread context selects this exact common-commit to source-commit diff.
         if (base !== null && head !== null && head === input.plan.headRevision) {
-          headCandidates = readHeadAnchorCandidates(input.plan, changedIndex);
+          headCandidates = readHeadAnchorCandidates(input.plan, changedIndex, summaryEntryIndexSet);
           if (headCandidates.size > 0) {
             const files = new Map(Array.from(headCandidates.values(), ({ file }) => [file.path, file] as const));
             const evidence = await readAzurePublicationHeadEvidence(input.mutation, base, head, files);
@@ -555,6 +571,7 @@ async function executePublication(input: Readonly<{
       }
     }
     const resolved = input.plan.entries.map((entry, index): PublicationContext | null => {
+      if (summaryEntryIndexSet.has(index)) return Object.freeze({});
       if (entry.anchor.kind === 'file' || entry.anchor.kind === 'line' || entry.anchor.kind === 'range') {
         if (current.row!.supportsIterations === false) return legacyInlineContext(entry, input.plan);
         if (changedIndex === null) return null;
@@ -563,13 +580,24 @@ async function executePublication(input: Readonly<{
           && isTriageReviewPublicationHeadAnchorCoveredV1(candidate.anchor, headSpans.get(candidate.file.path) ?? []);
         return inlineContext(entry, input.plan, changedIndex, proven);
       }
-      if (summaryEntryIndexSet.has(index)
-        || (input.mode.kind !== 'submit' && reviewCommentPublicationEntryIsDiffLessV1(entry))) {
+      if (input.mode.kind !== 'submit' && reviewCommentPublicationEntryIsDiffLessV1(entry)) {
         return Object.freeze({});
       }
       return null;
     });
     contexts = resolved;
+    if (historicalRevision !== undefined) {
+      const failure = projectionFailure ?? headEvidenceFailure;
+      if (failure !== undefined) {
+        return Object.freeze({
+          kind: 'rejected', reason: 'admission-failed', observation: current.observation,
+          failure: projectAzureSourceFailure(failure),
+        });
+      }
+      if (contexts.length === 0 || contexts.some(context => context?.pullRequestThreadContext === undefined)) {
+        return Object.freeze({ kind: 'rejected', reason: 'unsupported-anchor', observation: current.observation });
+      }
+    }
   }
 
   type InventoryRead = Awaited<ReturnType<typeof readThreadInventory>>;
@@ -593,13 +621,11 @@ async function executePublication(input: Readonly<{
   // Anchor/inventory reads may span several native pages. Recheck the exact target after those
   // reads and before consuming the durable claim.
   const preclaim = ranMultiPageReads ? await observeAzureMutation(input.mutation) : current;
-  if (!revisionsMatch(input.plan, preclaim) || preclaim.row?.status !== 'active') {
-    const reason = preclaim.row === null || preclaim.row.status !== 'active'
-      ? 'state-changed'
-      : preclaim.row.lastMergeTargetCommitId !== input.plan.baseRevision
-        ? 'base-advanced'
-        : 'head-advanced';
-    return Object.freeze({ kind: 'rejected', reason, observation: preclaim.observation });
+  if (preclaim.row === null) return rejectPublicationRead(preclaim.observation);
+  const preclaimRefusal = preclaim.row.status !== 'active' ? 'state-changed'
+    : historicalRevision === undefined ? changedRevision(input.plan, preclaim.row) : null;
+  if (preclaimRefusal !== null) {
+    return Object.freeze({ kind: 'rejected', reason: preclaimRefusal, observation: preclaim.observation });
   }
 
   let claim: ReviewCommentClaimPublicationDispatchResponseV1;
@@ -679,6 +705,7 @@ async function executePublication(input: Readonly<{
     const reported = settlementFailure ?? failure;
     return Object.freeze({
       kind: 'settled', publication, ...exact,
+      ...(settlementFailure === undefined ? {} : { settlement: 'unrecorded' as const }),
       ...(reported === undefined ? {} : { failure: reported }),
     });
   };
@@ -747,27 +774,28 @@ async function executePublication(input: Readonly<{
       });
       continue;
     }
+    if (summaryEntryIndexSet.has(index)) continue;
     if (contexts[index] === null) {
       const failure = readFailureFor(index);
+      const projected = failure === undefined ? undefined : projectAzureSourceFailure(failure);
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
         publicationCorrelationId: correlation.publicationCorrelationId,
-        outcome: failure === undefined
+        outcome: projected === undefined
           ? { kind: 'failed' as const, code: 'anchor_unresolvable' }
-          : failureOutcome(failure),
+          : failureOutcome(projected),
       });
-      if (failure !== undefined) firstFailure ??= projectAzureSourceFailure(failure);
+      firstFailure ??= projected;
       stopped = true;
       continue;
     }
-    if (summaryEntryIndexSet.has(index)) continue;
     const exactMarker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
     const before = await getInitialInventory();
     if (!before.ok) {
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
         publicationCorrelationId: correlation.publicationCorrelationId,
-        outcome: { kind: 'uncertain' as const },
+        outcome: failureOutcome(before.failure),
       });
       stopped = true;
       firstFailure ??= before.failure;
@@ -819,7 +847,7 @@ async function executePublication(input: Readonly<{
         : confirmation?.kind === 'duplicate'
           ? { kind: 'uncertain' as const }
           : written.kind === 'failed'
-            ? failureOutcome(written.failure)
+            ? failureOutcome(projectAzureSourceFailure(written.failure))
             : { kind: 'uncertain' as const };
       if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
     }
@@ -863,7 +891,10 @@ async function executePublication(input: Readonly<{
     const markerState = before.ok ? before.value.matchMarker(exactMarker) : null;
     const existing = markerState?.kind === 'unique' ? markerState : undefined;
     let summaryOutcome: Exclude<ReviewCommentPublicationResultV1['verdict'], { kind: 'notRequested' }>['outcome'];
-    if (!before.ok || markerState?.kind === 'duplicate') {
+    if (!before.ok) {
+      summaryOutcome = failureOutcome(before.failure);
+      firstFailure ??= before.failure;
+    } else if (markerState?.kind === 'duplicate') {
       summaryOutcome = { kind: 'uncertain' };
     } else if (existing !== undefined) {
       summaryOutcome = { kind: 'published', externalRef: existing.externalRef };
@@ -893,7 +924,7 @@ async function executePublication(input: Readonly<{
           : confirmation?.kind === 'duplicate'
             ? { kind: 'uncertain' }
             : written.kind === 'failed'
-              ? failureOutcome(written.failure)
+              ? failureOutcome(projectAzureSourceFailure(written.failure))
               : { kind: 'uncertain' };
         if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
       }
@@ -922,7 +953,7 @@ async function executePublication(input: Readonly<{
       outcome = written.kind === 'accepted'
         ? summaryOutcome
         : written.kind === 'failed'
-          ? { ...failureOutcome(written.failure), ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) }
+          ? { ...failureOutcome(projectAzureSourceFailure(written.failure)), ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) }
           : { kind: 'uncertain', ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) };
       if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
     }

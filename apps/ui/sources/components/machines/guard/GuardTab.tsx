@@ -115,7 +115,7 @@ function GuardRules(props: Readonly<{
     // Only the Activity list can establish emptiness. The Guard view's recentActivity covers today,
     // whereas this preview and the detail page share the same default history and retained store entry.
     const recent = activity.list?.entries.slice(0, RECENT_ACTIVITY) ?? [];
-    const activityLine = activity.list ? { id: 'empty', kind: 'empty' as const, iconName: 'clock' as const, title: t('machineGuard.activity.empty', { machine: props.machineName }) }
+    const activityLine = activity.list ? { id: 'empty', kind: 'empty' as const, iconName: 'clock' as const, title: t(`machineGuard.activity.emptyTitle.${DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY.range}`, { machine: props.machineName }) }
         : activity.offline ? { id: 'offline', kind: 'unavailable' as const, iconName: undefined, title: t('machineGuard.states.offlineReason') }
             : activity.status === 'error' || activity.status === 'not_reported' ? { id: 'error', kind: 'unavailable' as const, iconName: undefined, title: t('machineGuard.activity.error') }
                 : { id: 'loading', kind: 'loading' as const, iconName: undefined, title: t('machineGuard.activity.loading') };
@@ -147,7 +147,7 @@ function GuardRules(props: Readonly<{
             </ItemGroup> : null}
             <AgentToolsSection settings={guard.settings} editable={editable} machineName={props.machineName} />
             <ItemGroup title={t('machineGuard.activity.title')}
-                action={recent.length > 0 ? <TextLinkButton testID="machine-guard-all-activity" label={t('machineGuard.activity.all')} onPress={props.onOpenActivity} /> : undefined}>
+                action={activity.list ? <TextLinkButton testID="machine-guard-all-activity" label={t('machineGuard.activity.all')} onPress={props.onOpenActivity} /> : undefined}>
                 {recent.length > 0 ? recent.map((entry, index) => (
                     <MachineActivityRow key={entry.id} entry={entry} machineName={props.machineName} pendingId={wayBack.pendingId} onWayBack={wayBack.run}
                         readOnly={activity.offline} recipient={facts.recipient} showDivider={index < recent.length - 1} />

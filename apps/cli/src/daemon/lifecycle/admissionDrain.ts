@@ -12,11 +12,13 @@ type AdmissionDecision = 'wait' | DaemonAdmissionRefusalCode | undefined;
 
 export type DaemonAdmissionDrain = Readonly<{
     readSessionSpawnAdmission(): AdmissionDecision;
+    readDaemonWorkAdmission(neededForSessionEnd?: boolean): AdmissionDecision;
     isQuiescing(): boolean;
     isFinalShutdown(): boolean;
+    shutdownSignal: AbortSignal;
     isPublicationQuiescing(): boolean;
     /** Release withdraws only this caller's contribution and is idempotent. */
-    beginTemporaryDrain(): () => void;
+    beginTemporaryDrain(endsSessions?: boolean): () => void;
     /** Retain drain refusal permanently after an irreversible lifecycle effect (e.g. reboot dispatch). */
     beginRetainedDrain(): void;
     beginUnusedStopDrain(): void;
@@ -31,35 +33,44 @@ export function createDaemonAdmissionDrain(params: Readonly<{
     isPluginHandoffQuiescing?: () => boolean;
     isShutdownRequested?: () => boolean;
 }> = {}): DaemonAdmissionDrain {
-    let shuttingDown = false;
+    const shutdown = new AbortController();
     let temporaryDrains = 0;
+    let sessionEndDrains = 0;
     let retainedDrain = false;
     let unusedStop = false;
     const listeners = new Set<() => void>();
-    const isFinalShutdown = () => shuttingDown || params.isShutdownRequested?.() === true;
+    const isFinalShutdown = () => shutdown.signal.aborted || params.isShutdownRequested?.() === true;
     const isPublicationQuiescing = () => isFinalShutdown() || params.isPluginHandoffQuiescing?.() === true;
     const isQuiescing = () => retainedDrain || unusedStop || temporaryDrains > 0 || isPublicationQuiescing();
     const notify = () => { for (const listener of listeners) listener(); };
     return {
         isQuiescing,
         isFinalShutdown,
+        shutdownSignal: shutdown.signal,
         isPublicationQuiescing,
+        readDaemonWorkAdmission: neededForSessionEnd => {
+            if (isFinalShutdown() || (neededForSessionEnd && sessionEndDrains > 0)) return 'daemon_shutting_down';
+            return isQuiescing() ? 'wait' : undefined;
+        },
         readSessionSpawnAdmission: () => {
             if (isFinalShutdown()) return 'daemon_shutting_down';
             if (retainedDrain || unusedStop) return 'daemon_draining';
             if (temporaryDrains > 0 || params.isPluginHandoffQuiescing?.() === true) return 'wait';
             return undefined;
         },
-        beginTemporaryDrain: () => {
+        beginTemporaryDrain: endsSessions => {
             if (isFinalShutdown()) return () => {};
             const wasQuiescing = isQuiescing();
+            const startsEndingSessions = endsSessions && sessionEndDrains === 0;
             temporaryDrains += 1;
-            if (!wasQuiescing) notify();
+            if (endsSessions) sessionEndDrains += 1;
+            if (!wasQuiescing || startsEndingSessions) notify();
             let released = false;
             return () => {
                 if (released) return;
                 released = true;
                 temporaryDrains -= 1;
+                if (endsSessions) sessionEndDrains -= 1;
                 if (!isQuiescing()) notify();
             };
         },
@@ -79,8 +90,8 @@ export function createDaemonAdmissionDrain(params: Readonly<{
             for (const listener of listeners) listener();
         },
         beginShutdown: () => {
-            if (shuttingDown) return;
-            shuttingDown = true;
+            if (shutdown.signal.aborted) return;
+            shutdown.abort();
             notify();
         },
         notifyPluginHandoffChanged: () => { for (const listener of listeners) listener(); },
@@ -109,11 +120,15 @@ function waitForAdmissionDecision(drain: DaemonAdmissionDrain, read: () => Admis
 
 /** Park new claimed leaf starts without releasing their incumbent custody. */
 export async function waitForDaemonAdmission(drain: DaemonAdmissionDrain, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    if (!drain.isQuiescing()) return;
-    const refusal = await waitForAdmissionDecision(drain,
-        () => drain.isFinalShutdown() ? 'daemon_shutting_down' : drain.isQuiescing() ? 'wait' : undefined, signal);
+    const refusal = await waitForDaemonWorkAdmission(drain, signal);
     if (refusal) throw Object.assign(new Error('Daemon is shutting down'), { code: refusal });
+}
+
+export async function waitForDaemonWorkAdmission(drain: DaemonAdmissionDrain, signal?: AbortSignal, neededForSessionEnd?: boolean) {
+    signal?.throwIfAborted();
+    const read = () => drain.readDaemonWorkAdmission(neededForSessionEnd);
+    const decision = read();
+    return decision === 'wait' ? await waitForAdmissionDecision(drain, read, signal) : decision;
 }
 
 /** A reversible read can finish normally. A committed Stop owns the guest until explicit reopen. */

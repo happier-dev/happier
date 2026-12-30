@@ -230,18 +230,37 @@ describe('Walkthrough saved-result controls', () => {
         expect(calls).toHaveLength(1);
     });
 
-    it('merges exact adjacent stops while preserving the manually edited title', async () => {
+    it('keeps both explanations in the editor after merging adjacent stops', async () => {
         const calls: unknown[] = [];
+        const [first, selected, next, ...remaining] = SPECIMEN_WALKTHROUGH.stops;
+        const title = 'My explanation title';
+        const prose = `${selected!.explanationMarkdown}\n\n${next!.explanationMarkdown}`;
+        const merged = { ...selected!, title, explanationMarkdown: prose,
+            changeRefs: [...selected!.changeRefs, ...next!.changeRefs] };
+        const revisedProse = `${prose}\n\nOne more detail.`;
         const operations = createScmDiffSummaryResultOperations({ sessionId: 'session', shouldContinue: () => true,
-            rpc: async (method, input) => { calls.push({ method, input }); return { success: true, result: withRevision(5) }; } });
+            rpc: async (method, input) => {
+                calls.push({ method, input });
+                const result = withRevision(calls.length === 1 ? 5 : 6);
+                return { success: true, result: ScmDiffSummaryResultSchema.parse({ ...result, output: { ...result.output,
+                    outputs: { walkthrough: { state: 'complete', value: { ...SPECIMEN_WALKTHROUGH,
+                        stops: [first, { ...merged, explanationMarkdown: calls.length === 1 ? prose : revisedProse }, ...remaining] } } },
+                } }) };
+            } });
         const screen = await renderScreen(<BoundActions operations={operations} />);
         await choose(screen, 'walkthrough-saved-edit');
         await screen.pressByTestIdAsync('walkthrough-saved-stop-key');
-        await act(async () => screen.changeTextByTestId('walkthrough-saved-stop-title', 'My explanation title'));
+        await act(async () => screen.changeTextByTestId('walkthrough-saved-stop-title', title));
         await screen.pressByTestIdAsync('walkthrough-saved-merge-next');
         expect(calls).toEqual([{ method: 'scm.diffSummary.result.edit', input: { cwd: '/repo', resultId: 'saved', expectedRevision: 4,
-            edit: { kind: 'mergeStops', stopIds: ['key', 'sheet'], targetStopId: 'key', title: 'My explanation title',
-                explanationMarkdown: `${SPECIMEN_WALKTHROUGH.stops[1]!.explanationMarkdown}\n\n${SPECIMEN_WALKTHROUGH.stops[2]!.explanationMarkdown}` } } }]);
+            edit: { kind: 'mergeStops', stopIds: ['key', 'sheet'], targetStopId: 'key', title, explanationMarkdown: prose } } }]);
+        expect(screen.findByTestId('walkthrough-saved-prose')?.props.value).toBe(prose);
+        await screen.pressByTestIdAsync('walkthrough-saved-prose-save');
+        expect(calls).toHaveLength(1);
+        await act(async () => screen.changeTextByTestId('walkthrough-saved-prose', revisedProse));
+        await screen.pressByTestIdAsync('walkthrough-saved-prose-save');
+        expect(calls[1]).toEqual({ method: 'scm.diffSummary.result.edit', input: { cwd: '/repo', resultId: 'saved', expectedRevision: 5,
+            edit: { kind: 'editStop', stopId: 'key', explanationMarkdown: revisedProse } } });
     });
 
     it('does not replace a newer observed result with an older successful response', async () => {

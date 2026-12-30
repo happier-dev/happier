@@ -17,12 +17,12 @@ const roots: string[] = [];
 const expected = (bytes: Buffer) => ({ success: true, contentBase64: bytes.toString('base64'), sizeBytes: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex') });
 
-async function read(request: Omit<ScmFileAtRevisionRequest, 'cwd'>, cwd = root) {
+async function read(request: Omit<ScmFileAtRevisionRequest, 'cwd'>, cwd = root, options?: { repoRoot: string; fetchMissingCommit?: true }) {
     const handler = createGitScmBackendRuntimeRegistration().handlers.read?.fileAtRevision;
     expect(handler, 'Git must register a real base-revision byte reader').toBeTypeOf('function');
     if (!handler) throw new Error('Missing base-revision byte reader');
     return runWithRealGitScmRuntime(() => handler({ context: { cwd, projectKey: root,
-        detection: { isRepo: true, rootPath: root, mode: '.git' } }, request: { ...request, cwd }, signal: new AbortController().signal }));
+        detection: { isRepo: true, rootPath: options?.repoRoot ?? root, mode: '.git' } }, request: { ...request, cwd }, fetchMissingCommit: options?.fetchMissingCommit, signal: new AbortController().signal }));
 }
 
 describe('Git file-at-revision bytes through backend registration and the real process boundary', () => {
@@ -87,6 +87,29 @@ describe('Git file-at-revision bytes through backend registration and the real p
         await writeFile(join(root, 'file.bin'), 'working tree');
         const request = ScmFileAtRevisionRequestSchema.parse({ path: 'file.bin', selector: { commit } });
         expect(await read(request)).toEqual(expected(Buffer.from('first')));
+    });
+
+    it('can fetch a newer base commit without moving the clone HEAD or remote-tracking ref', async () => {
+        await writeFile(join(root, 'suite.yaml'), 'old');
+        git(root, ['add', 'suite.yaml']);
+        git(root, ['commit', '--quiet', '-m', 'old']);
+        const old = git(root, ['rev-parse', 'HEAD']);
+        const branch = git(root, ['symbolic-ref', '--short', 'HEAD']);
+        const cloneParent = await mkdtemp(join(tmpdir(), 'happier-file-at-revision-clone-'));
+        roots.push(cloneParent);
+        const clone = join(cloneParent, 'checkout');
+        git(cloneParent, ['clone', '--quiet', '--no-local', root, clone]);
+
+        await writeFile(join(root, 'suite.yaml'), 'newer base');
+        git(root, ['add', 'suite.yaml']);
+        git(root, ['commit', '--quiet', '-m', 'newer base']);
+        const commit = git(root, ['rev-parse', 'HEAD']);
+        const request = { path: 'suite.yaml', selector: { commit } };
+
+        expect(await read(request, clone, { repoRoot: clone })).toMatchObject({ success: false, errorCode: 'blob_unavailable' });
+        expect(await read(request, clone, { repoRoot: clone, fetchMissingCommit: true })).toEqual(expected(Buffer.from('newer base')));
+        expect(git(clone, ['rev-parse', 'HEAD'])).toBe(old);
+        expect(git(clone, ['rev-parse', `refs/remotes/origin/${branch}`])).toBe(old);
     });
 
     it('keeps HEAD replacement selection separate from a pinned immutable blob read', async () => {

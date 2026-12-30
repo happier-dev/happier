@@ -11,6 +11,8 @@ import { writeExecutableShim } from '../../testkit/fs/executableShim';
 import { createTempDir, removeTempDir } from '../../testkit/fs/tempDir';
 import { probeResolvedAgentCliVersion } from '@/capabilities/snapshots/cliSnapshot';
 import { requireAgentCliLaunchSpec } from './requireAgentCliLaunchSpec';
+import { buildAgentCliLaunchSpecFromResolutionAsync } from './agentCliLaunchSpecAsync';
+import { buildAgentCliLaunchSpecFromResolution } from './agentCliLaunchSpec';
 import { resolveAgentCliManagedCommandPath } from './agentCliResolution';
 
 const envKeys = [
@@ -97,6 +99,23 @@ describe('requireAgentCliLaunchSpec', () => {
       args: [expect.stringMatching(/agent_cli_windows_shim_runner\.cjs$/u), shimPath],
     });
     expect(Reflect.get(launch, 'providerExitOwnership')).toBeUndefined();
+  });
+
+  it('resolves a relative runtime for each hosted Windows Agent shim', async () => {
+    const root = await createTempDir('happier-agent-shim-session-runtime-', tmpdir());
+    tempDirs.add(root);
+    for (const name of ['first', 'second']) {
+      const directory = join(root, name);
+      const agent = await createExecutable(directory, 'claude.cmd', '@echo off\r\n');
+      const runtime = await createExecutable(join(directory, 'runtime'), 'node.exe', 'runtime fixture');
+      const env = { PATH: '', HAPPIER_JS_RUNTIME_PATH: './runtime/node.exe' };
+      await runAddedHostedSession({ environment: env, workingDirectory: directory, end: () => {} }, async () => {
+        const resolution = { command: agent, source: 'override' } as const;
+        const options = { platform: 'win32', processEnv: env } as const;
+        expect.soft(buildAgentCliLaunchSpecFromResolution(resolution, options)).toMatchObject({ command: runtime });
+        expect.soft(await buildAgentCliLaunchSpecFromResolutionAsync(resolution, options)).toMatchObject({ command: runtime });
+      });
+    }
   });
 
   it('resolves a managed JS runtime .cmd wrapper to the direct runtime binary on Windows', async () => {

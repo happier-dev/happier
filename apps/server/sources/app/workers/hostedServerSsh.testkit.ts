@@ -7,7 +7,7 @@ import { createManagedBootstrapSshKeyPair, readManagedBootstrapSshPublicKey } fr
 import { createMachineSetupEffectPlan, type MachineSetupStepObservationV1 } from '@happier-dev/cli-common/machineSetup';
 import { MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { randomBytes } from 'node:crypto';
-import { createHostedPlainGuest } from './hostedPlainGuest.testkit';
+import { createHostedPlainGuest, type HostedGuestRegistrationTransport } from './hostedPlainGuest.testkit';
 
 type SshRequest = Readonly<{ program: 'ssh' | 'ssh-keyscan' | 'scp'; args: readonly string[]; files: readonly string[]; stdin: string }>;
 type SshAnswer = Readonly<{ status: number; stdout?: string; stderr?: string }>;
@@ -51,7 +51,8 @@ fetch('http://127.0.0.1:${address.port}', { method: 'POST', body: JSON.stringify
 }
 
 /** Debian servers as the provider makes them: reachable over SSH with the keys from their creation, and nothing else. */
-export async function createHostedSshServers(homeId: string, find: (address: string) => Readonly<{ id: number; userData: string; power: 'on' | 'off' }> | undefined) {
+export async function createHostedSshServers(homeId: string, find: (address: string) => Readonly<{ id: number; userData: string; power: 'on' | 'off' }> | undefined,
+    sendGuestRegistration?: HostedGuestRegistrationTransport) {
     const guests = new Map<number, ReturnType<typeof createHostedPlainGuest> & { service: boolean }>();
     const state = {
         /** Answers the host key scan with another server's key. */
@@ -62,24 +63,32 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         /** The provider runs it, but nothing ever answers at its address. */
         unreachable: false,
         /** What it answers instead, or nothing when the command goes ahead. */
-        onCommand: undefined as undefined | ((step: string) => Promise<SshAnswer | void> | SshAnswer | void),
+        onCommand: undefined as undefined | ((step: string, serverId: number) => Promise<SshAnswer | void> | SshAnswer | void),
     };
     const steps: string[] = [];
+    const connections: string[] = [];
+    const removedLoginKey = new Map<number, string>();
+    const authorizedKeys = (server: Readonly<{ id: number; userData: string }>) =>
+        readCloudInit(server.userData).login.ssh_authorized_keys.filter(key => key !== removedLoginKey.get(server.id));
     const commands: string[] = [];
     const guestOf = (id: number) => {
         const known = guests.get(id);
         if (known) return known;
-        const made = { ...createHostedPlainGuest(homeId), service: false };
+        const made = { ...createHostedPlainGuest(homeId, undefined, undefined, sendGuestRegistration), service: false };
         guests.set(id, made);
         return made;
     };
     async function runCommand(id: number, command: string, stdin: string): Promise<SshAnswer> {
-        const step = ['effect-internal', 'installation-public-key', 'enroll-remote', 'useradd', 'os-release', 'uname -s'].find(name => command.includes(name))
+        const step = ['authorized_keys', 'effect-internal', 'installation-public-key', 'enroll-remote', 'useradd', 'os-release', 'uname -s'].find(name => command.includes(name))
             ?? (/service.*install/.test(command) ? 'service' : command.includes('mktemp -d') ? 'stage' : command.includes('id -u happier\'') ? 'uid' : 'other');
         steps.push(step);
         commands.push(command);
-        const answered = await state.onCommand?.(step);
+        const answered = await state.onCommand?.(step, id);
         if (answered) return answered;
+        if (step === 'authorized_keys') {
+            removedLoginKey.set(id, stdin.trim());
+            return { status: 0 };
+        }
         const guest = guestOf(id);
         if (step === 'useradd') return state.unsupported ? { status: 1, stdout: 'dedicated_identity_unsupported\n' } : { status: 0 };
         if (step === 'os-release') return { status: 0, stdout: 'debian\n' };
@@ -98,6 +107,7 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         return { status: 0, stdout: step === 'other' ? '' : await guest.run(step, stdin) };
     }
     const programs = await installSshPrograms(async ({ program, args, files, stdin }) => {
+        connections.push(program);
         const target = args.find(arg => arg.includes('@')) ?? args.at(-1)!;
         const address = target.slice(target.indexOf('@') + 1).split(':')[0]!;
         const server = find(address);
@@ -106,12 +116,12 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         const presented = state.impostor ? createManagedBootstrapSshKeyPair({ randomBytes }).publicKey : hostKey.publicKey;
         if (program === 'ssh-keyscan') return { status: 0, stdout: `${address} ${presented.split(' ').slice(0, 2).join(' ')}\n` };
         const mayLogIn = target.startsWith(`${login.name}@`)
-            && files.some(file => file.includes('PRIVATE KEY') && login.ssh_authorized_keys.includes(readManagedBootstrapSshPublicKey(file)));
+            && files.some(file => file.includes('PRIVATE KEY') && authorizedKeys(server).includes(readManagedBootstrapSshPublicKey(file)));
         const trusted = files.some(file => file.includes(presented.split(' ')[1]!));
         if (!trusted) return { status: 255, stderr: 'Host key verification failed.' };
         if (!mayLogIn) return { status: 255, stderr: 'Permission denied (publickey).' };
         if (program === 'scp') { steps.push('scp'); commands.push('scp'); return { status: 0 }; }
         return await runCommand(server.id, args.at(-1)!, stdin);
     });
-    return { state, steps, commands, guests, directory: programs.directory, readCloudInit, close: programs.close };
+    return { state, steps, commands, connections, authorizedKeys, guests, directory: programs.directory, readCloudInit, close: programs.close };
 }

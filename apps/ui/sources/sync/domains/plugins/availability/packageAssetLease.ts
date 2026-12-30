@@ -78,14 +78,14 @@ function cloneIdentity(
     });
 }
 
-function sameIdentity(
-    identity: PluginSelectedPackageAssetIdentity,
-    admission: PluginAccountAvailabilityPackageAssetAdmission,
+export function sameSelectedPackageAsset(
+    left: PluginSelectedPackageAssetIdentity | null,
+    right: PluginSelectedPackageAssetIdentity | null,
 ): boolean {
-    return admission.kind === 'available'
-        && identity.pluginId === admission.packageAsset.pluginId
-        && identity.releaseVersion === admission.packageAsset.releaseVersion
-        && sameDescriptor(identity.descriptor, admission.packageAsset.descriptor);
+    return left === right || (left !== null && right !== null
+        && left.pluginId === right.pluginId
+        && left.releaseVersion === right.releaseVersion
+        && sameDescriptor(left.descriptor, right.descriptor));
 }
 
 function copyBytes(bytes: Uint8Array): Uint8Array {
@@ -153,7 +153,8 @@ export async function acquirePluginSelectedPackageAssetLease(input: Readonly<{
     };
     const isCurrent = () => {
         if (revoked) return false;
-        if (!sameIdentity(identity, input.reader.readCurrentPackageAsset({ pluginId: input.pluginId }))) {
+        const current = input.reader.readCurrentPackageAsset({ pluginId: input.pluginId });
+        if (current.kind !== 'available' || !sameSelectedPackageAsset(identity, current.packageAsset)) {
             revoke();
             return false;
         }

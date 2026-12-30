@@ -13,6 +13,7 @@ import type {
 
 type RenderWindowSegmentableItem = TranscriptTargetWindowDisplayItem & {
     kind: string;
+    childSessionId?: string;
     messageId?: string;
     toolMessageIds?: readonly string[];
     turn?: {
@@ -73,6 +74,7 @@ export function resolveTranscriptRenderWindowProjection<TItem extends RenderWind
 }>): TranscriptRenderWindowProjection<TItem> {
     const targetWindow = resolveTranscriptTargetWindowHostFacts({
         items: params.items,
+        isInheritedBoundary: item => item.kind === 'fork-divider' && item.childSessionId === params.sessionId,
         isSeqLoaded: params.isSeqLoaded,
         isSeqRangeLoaded: params.isSeqRangeLoaded,
         resolveSeq: params.resolveSeq,

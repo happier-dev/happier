@@ -55,30 +55,33 @@ export function createGoalActionChip(params: Readonly<{
         ? presentSessionGoalLabelV1(objective)
         : t('session.workState.goal.set');
 
+    const renderContent = (requestClose: () => void, anchorRef?: React.ComponentProps<typeof SessionWorkStateContent>['anchorRef']) => (
+        <SessionWorkStateContent
+            open
+            anchorRef={anchorRef}
+            snapshot={params.snapshot}
+            editableGoal={params.editableGoal}
+            goalActionCapabilityProfile={params.goalActionCapabilityProfile ?? null}
+            requestClose={requestClose}
+            onSetGoal={params.onSetGoal}
+            onClearGoal={params.onClearGoal}
+            continuation={params.continuation ?? null}
+        />
+    );
+
     return {
         key: SESSION_GOAL_CHIP_KEY,
         controlId: 'goal',
         placement: { id: 'goal', title: t('session.workState.goal.title'), icon: 'target', defaultPlacement: 'overflow', pending: hasGoal },
         labelPolicy: 'auto-hide',
         collapsedContentPopover: {
+            openOnHover: false,
             title: t('session.workState.goal.title'),
             label,
             icon: (tint: string) => normalizeNodeForView(<Icon name="target" color={tint} size={AGENT_INPUT_MENU_ICON_SIZE_PX} />),
-            maxWidthCap: 420,
-            maxHeightCap: 520,
-            renderContent: ({ requestClose }) => (
-                <SessionWorkStateContent
-                    open
-                    snapshot={params.snapshot}
-                    editableGoal={params.editableGoal}
-                    goalActionCapabilityProfile={params.goalActionCapabilityProfile ?? null}
-                    requestClose={requestClose}
-                    onSetGoal={params.onSetGoal}
-                    onClearGoal={params.onClearGoal}
-                    continuation={params.continuation ?? null}
-                />
-            ),
+            renderContent: ({ requestClose }) => renderContent(requestClose),
         },
+        renderCollapsedPopover: ({ anchorRef, onRequestClose }) => renderContent(onRequestClose, anchorRef),
         render: ({ chipStyle, iconColor, chipAnchorRef, toggleCollapsedPopover }) => (
             <AgentInputRailChip
                 ref={chipAnchorRef}

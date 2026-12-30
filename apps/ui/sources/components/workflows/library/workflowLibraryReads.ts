@@ -617,6 +617,7 @@ export type WorkflowDefinitionLibrary = Readonly<{
     deletedDefinitionId: string | null;
     deletedDefinitionTitle: string | null;
     hasMore: boolean;
+    hasMoreSavedDefinitions: boolean;
     loadingMore: boolean;
     loadMoreFailed: boolean;
     retry: () => void;
@@ -635,7 +636,7 @@ const readInactiveDefinitions = () => INITIAL_DEFINITIONS;
 const INACTIVE_DEFINITION_LIBRARY: WorkflowDefinitionLibrary = Object.freeze({
     status: 'loading', failure: null,
     definitions: INITIAL_DEFINITIONS.definitions, pluginWorkflows: INITIAL_DEFINITIONS.pluginWorkflows,
-    hasMore: false, loadingMore: false, loadMoreFailed: false,
+    hasMore: false, hasMoreSavedDefinitions: false, loadingMore: false, loadMoreFailed: false,
     deletedDefinitionId: null,
     deletedDefinitionTitle: null,
     retry: retryDefinitions, loadMore: requestMoreDefinitions,
@@ -692,6 +693,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
     const deletedDefinitionId = owned ? state.deletedDefinitionId : null;
     const deletedDefinitionTitle = owned ? state.deletedDefinitionTitle : null;
     const hasMore = owned && state.nextCursor !== null;
+    const hasMoreSavedDefinitions = hasMore && workflowDefinitionListCursorPhaseV1(state.nextCursor) === 'artifacts';
     const loadingMore = owned && state.loadingMore;
     const loadMoreFailed = owned && state.loadMoreFailed;
     const library = React.useMemo((): WorkflowDefinitionLibrary => ({
@@ -702,6 +704,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         deletedDefinitionId,
         deletedDefinitionTitle,
         hasMore,
+        hasMoreSavedDefinitions,
         loadingMore,
         loadMoreFailed,
         retry: reader.retry,
@@ -712,6 +715,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         failure,
         filteredDefinitions,
         hasMore,
+        hasMoreSavedDefinitions,
         loadMoreFailed,
         loadingMore,
         pluginWorkflows,
@@ -727,6 +731,7 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
 export function useWorkflowPluginSource(workflow: string | null, enabled = true, accountLifetime?: ServerAccountScopeLifetime | null): Readonly<{
     source: WorkflowPluginSourceV1 | null;
     status: 'idle' | 'loading' | 'failed' | 'missing' | 'ready';
+    failure?: WorkflowActionError;
     retry: () => void;
 }> {
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
@@ -743,7 +748,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     }, [enabled, workflow, lifetime, reader, scopeKey]);
     const known = React.useSyncExternalStore(enabled && workflow !== null ? reader.cell.subscribe : subscribeInactiveDefinitions, getKnown, getKnown);
     const machineScope = enabled && workflow !== null && lifetime?.isCurrent() ? lifetime.scope : null;
-    useAccountInventoryDemand(['machines'], known === null && machineScope !== null, machineScope);
+    useAccountInventoryDemand(['machines'], known === null && machineScope !== null, lifetime);
     const inventorySettled = useIsMachineListSettled(machineScope?.serverId);
     const inventoryStatus = useMachineListStatusForServer(inventorySettled ? '' : machineScope?.serverId ?? '');
     const [attempt, setAttempt] = React.useState(0);
@@ -758,7 +763,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     }, [machineScope, inventorySettled, invalidate]);
     const [read, setRead] = React.useState<Readonly<{
         workflow: string; lifetime: ServerAccountScopeLifetime; attempt: number;
-        source: WorkflowPluginSourceV1 | null; status: 'ready' | 'missing' | 'failed';
+        source: WorkflowPluginSourceV1 | null; status: 'ready' | 'missing' | 'failed'; failure?: WorkflowActionError;
     }> | null>(null);
     React.useEffect(() => {
         if (!enabled || workflow === null || !lifetime?.isCurrent()) return;
@@ -779,8 +784,10 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
             if (controller.signal.aborted || !lifetime.isCurrent()) return;
             const source = result.pluginWorkflows?.[0] ?? null;
             setRead({ workflow, lifetime, attempt, source, status: source === null ? 'missing' : 'ready' });
-        }).catch(() => {
-            if (!controller.signal.aborted && lifetime.isCurrent()) setRead({ workflow, lifetime, attempt, source: null, status: 'failed' });
+        }).catch((failure) => {
+            if (controller.signal.aborted || !lifetime.isCurrent()) return;
+            setRead({ workflow, lifetime, attempt, source: null, status: 'failed',
+                ...(failure instanceof WorkflowActionError ? { failure } : {}) });
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, workflow, lifetime, accountLifetime, inventorySettled, known, attempt]);
@@ -791,7 +798,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     }
     const current = read?.workflow === workflow && read.lifetime === lifetime && read.attempt === attempt ? read : null;
     return { source: current?.source ?? (current === null ? known : null),
-        status: current?.status ?? (known === null ? 'loading' : 'ready'), retry };
+        status: current?.status ?? (known === null ? 'loading' : 'ready'), failure: current?.failure, retry };
 }
 
 // ---- Run windows ------------------------------------------------------------------------------
@@ -826,7 +833,7 @@ function runWindowReader(windowId: WorkflowRunListWindowId, lifetime: ActiveServ
  */
 function observesWhileClosed(windowId: WorkflowRunListWindowId): boolean {
     return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
-        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:') && !windowId.startsWith('machine:');
+        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:') && !windowId.startsWith('source:') && !windowId.startsWith('machine:') && !windowId.startsWith('machine-history:');
 }
 
 /** Two pending changes share one read; a coarse change (no named Runs or sources) supersedes them. */
@@ -917,7 +924,6 @@ export function refreshRunWindow(
     invalidate = false,
     accountLifetime?: ServerAccountScopeLifetime | null,
     change?: WorkflowRunListInvalidation,
-    options?: Readonly<{ preserveFailed?: boolean }>,
 ): Promise<SessionListFailure | undefined> {
     // No selection means the producer requested a coarse reset (for example reconnect).
     if (!change?.runIds && !change?.sourceArtifactIds) change = undefined;
@@ -949,17 +955,18 @@ export function refreshRunWindow(
     // Latest Runs restates its fixed first page. Its cursor reports coverage to Home.
     const loadedBoundary = windowId === 'automationLatest' ? undefined
         : previousWindow?.frontier ?? (previousTail ? workflowRunListFrontier(previousTail) : undefined);
-    const keepFailedOnRetry = options?.preserveFailed === true && ownedBefore && previous.status === 'failed';
+    // A materialized update may need no read. Only a successful read can clear the failure.
+    const keepFailedOnRetry = ownedBefore && previous.status === 'failed';
     if (!keepFailedOnRetry && (!ownedBefore || promoting || previous.knownAt === null)) setRunWindowStatus(storeId, { ...INITIAL_RUN_STATUS, scopeKey,
         knownAt: ownedBefore ? previous.knownAt : null });
-    else if (!keepFailedOnRetry && (previous.status === 'failed' || previous.loadingMore || previous.loadMoreFailed)) setRunWindowStatus(storeId, {
-        ...previous, status: previous.status === 'failed' ? 'loading' : previous.status,
+    else if (!keepFailedOnRetry && (previous.loadingMore || previous.loadMoreFailed)) setRunWindowStatus(storeId, {
+        ...previous,
         failure: null, loadingMore: false, loadMoreFailed: false, listFailure: undefined,
     });
     const readRunWindow = async (): Promise<SessionListFailure | undefined> => {
         let continuing = false;
         try {
-            if (windowId !== 'automationAttention' && windowId !== 'automationLatest' && previousWindow && !promoting && (change?.runIds || change?.sourceArtifactIds)) {
+            if (windowId !== 'answered-reviews' && windowId !== 'automationAttention' && windowId !== 'automationLatest' && previousWindow && !promoting && (change?.runIds || change?.sourceArtifactIds)) {
                 const membership = await refreshWorkflowRunWindowChanges(windowId, change, lifetime, controller.signal, projection);
                 if (!lifetime.isCurrent() || controller.signal.aborted) return;
                 if (membership === 'current') return;
@@ -981,6 +988,8 @@ export function refreshRunWindow(
                 const automationRuns = [...page.automationRuns];
                 const metadataByRunId = { ...page.metadataByRunId };
                 const activeWaits = page.activeWaits === undefined ? undefined : [...page.activeWaits];
+                const answeredReviews = page.answeredReviews === undefined ? undefined : [...page.answeredReviews];
+                let { answeredReviewsIncomplete } = page;
                 const triggerDispositions = page.triggerDispositions;
                 const supportsAnotherRoundByRunId = { ...page.supportsAnotherRoundByRunId };
                 const callerAccessByRunId = { ...page.callerAccessByRunId };
@@ -1000,12 +1009,16 @@ export function refreshRunWindow(
                     runs.push(...page.runs);
                     automationRuns.push(...page.automationRuns);
                     if (page.activeWaits) activeWaits?.push(...page.activeWaits);
+                    if (page.answeredReviews) answeredReviews?.push(...page.answeredReviews);
+                    answeredReviewsIncomplete ||= page.answeredReviewsIncomplete;
                     Object.assign(metadataByRunId, page.metadataByRunId);
                     Object.assign(supportsAnotherRoundByRunId, page.supportsAnotherRoundByRunId);
                     Object.assign(callerAccessByRunId, page.callerAccessByRunId);
                 }
                 page = { runs, automationRuns, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId,
                     ...(activeWaits === undefined ? {} : { activeWaits }),
+                    ...(answeredReviews === undefined ? {} : { answeredReviews }),
+                    ...(answeredReviewsIncomplete ? { answeredReviewsIncomplete } : {}),
                     triggerDispositions,
                     ...(projection === undefined ? {} : { projection }), nextCursor: page.nextCursor };
             }
@@ -1020,6 +1033,8 @@ export function refreshRunWindow(
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
                 activeWaits: page.activeWaits,
+                answeredReviews: page.answeredReviews,
+                answeredReviewsIncomplete: page.answeredReviewsIncomplete,
                 triggerDispositions: page.triggerDispositions,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'replace',
@@ -1063,7 +1078,7 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
     const cursor = window?.nextCursor ?? null;
     if (status.scopeKey !== scopeKey || status.status !== 'loaded' || cursor === null || status.loadingMore) return;
     const retirement = lifetime.onRetire(() => controller.abort());
-    setRunWindowStatus(storeId, { ...status, loadingMore: true, loadMoreFailed: false });
+    setRunWindowStatus(storeId, { ...status, loadingMore: true, loadMoreFailed: false, listFailure: undefined });
     const readMore = async (): Promise<SessionListFailure | undefined> => {
         try {
             const page = await readRunWindowPage(windowId, cursor, projection, reader.completeReaders > 0 ? 'complete' : undefined, controller.signal, lifetime);
@@ -1078,14 +1093,17 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
                 activeWaits: page.activeWaits,
+                answeredReviews: page.answeredReviews,
+                answeredReviewsIncomplete: page.answeredReviewsIncomplete,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'append',
             });
             setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false });
         } catch (error) {
             if (!lifetime.isCurrent() || controller.signal.aborted) return;
-            setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false, loadMoreFailed: true });
-            return classifySessionListFailure(error);
+            const listFailure = classifySessionListFailure(error);
+            setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false, loadMoreFailed: true, listFailure });
+            return listFailure;
         } finally {
             retirement.dispose();
             finishRunWindowRead(windowId, lifetime, promise, () => lifetime.isCurrent());
@@ -1123,8 +1141,8 @@ export type WorkflowRunWindow = Readonly<{
 }>;
 
 function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAccountScopeLifetime, {
-    membershipOnly = false, complete = false, reopeningRetained = false, retainWhileClosed = true,
-}: Readonly<{ membershipOnly?: boolean; complete?: boolean; reopeningRetained?: boolean; retainWhileClosed?: boolean }> = {}): () => void {
+    membershipOnly = false, complete = false, retainWhileClosed = true,
+}: Readonly<{ membershipOnly?: boolean; complete?: boolean; retainWhileClosed?: boolean }> = {}): () => void {
     const storeId = workflowRunListWindowStoreKey(windowId, lifetime.scope);
     const releaseDemand = membershipOnly || windowId === 'automationAttention' || windowId === 'automationLatest'
         ? () => {}
@@ -1146,8 +1164,8 @@ function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAcco
             windowId,
             false,
             lifetime,
-            stale === false || stale === 'all' ? undefined : stale,
-            reopeningRetained ? { preserveFailed: true } : undefined,
+            // One changed row can't settle a list that failed; opening it reads the list again.
+            stale === false || stale === 'all' || known.status === 'failed' ? undefined : stale,
         );
     }
     reader.unsubscribe ??= subscribeVisibleWorkflowRunListInvalidation({
@@ -1198,6 +1216,9 @@ export type AddressedWorkflowRunWindow = Readonly<{
     loadingMore: boolean;
     loadMoreFailed: boolean;
     rows: readonly WorkflowRunListRow[];
+    answeredReviews?: readonly NonNullable<RunWindowPage['answeredReviews']>[number][];
+    answeredReviewsIncomplete?: true;
+    failure?: SessionListFailure;
 }>;
 
 /** Observe addressed pages in the same Run store used by the single-Home window. */
@@ -1234,7 +1255,7 @@ export function useAddressedWorkflowRunWindows(
             if (!lifetime.isCurrent() || status.scopeKey !== serverAccountScopeKeySuffix(lifetime.scope)) {
                 return { lifetime, status: 'loading', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
-            if (status.listFailure?.reason === 'unsupported') {
+            if (status.knownAt === null && status.listFailure?.reason === 'unsupported') {
                 return { lifetime, status: 'unsupported', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
             return {
@@ -1244,6 +1265,9 @@ export function useAddressedWorkflowRunWindows(
                 loadingMore: status.loadingMore,
                 loadMoreFailed: status.loadMoreFailed,
                 rows: status.knownAt === null ? [] : bodies,
+                answeredReviews: status.knownAt === null ? undefined : windows[index]?.answeredReviews,
+                answeredReviewsIncomplete: status.knownAt === null ? undefined : windows[index]?.answeredReviewsIncomplete,
+                failure: status.listFailure,
             };
         });
     }, [rows, runKeysByTarget, statuses, targets, windows]);
@@ -1291,8 +1315,18 @@ export function useAddressedWorkflowRunWindows(
  * Complete readers demand the whole relation through that owner's response-byte continuations.
  * `enabled: false` holds no subscription and issues no read. `demanded: false`
  * retains observation of known rows/status while releasing network demand.
+ * An opened-content predicate selects rows inside the local store query and keeps the Home's continuation.
  */
-export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; enabled?: boolean; demanded?: boolean; demandSignal?: LayoutPresentationSignal; projection?: 'membership'; readMode?: 'complete'; includeFailureDetails?: boolean }> = {}): WorkflowRunWindow {
+export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options: Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    enabled?: boolean;
+    demanded?: boolean;
+    demandSignal?: LayoutPresentationSignal;
+    projection?: 'membership';
+    readMode?: 'complete';
+    includeFailureDetails?: boolean;
+    includeRow?: (row: WorkflowRunListRow) => boolean;
+}> = {}): WorkflowRunWindow {
     const enabled = options.enabled !== false;
     const demanded = enabled && options.demanded !== false;
     const demandSignal = options.demandSignal;
@@ -1334,18 +1368,15 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     const unsupported = owned && status.listFailure?.reason === 'unsupported';
     const runIds = enabled && owned && !unsupported && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
     const failureNewsRunIds = runIds === EMPTY_RUN_IDS ? EMPTY_RUN_IDS : storedFailureNewsIds ?? EMPTY_RUN_IDS;
-    const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, scope);
+    const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, {
+        scope, includeRow: options.includeRow,
+    });
     const needsPromotion = !membershipOnly && storedProjection === 'membership';
     const knownAt = owned && !needsPromotion ? status.knownAt : null;
 
     React.useEffect(() => {
         if (!demanded || !current || lifetime === null) return;
-        let hasActivatedOnce = false;
-        const startDemand = () => {
-            const reopeningRetained = hasActivatedOnce;
-            hasActivatedOnce = true;
-            return retainRunWindow(windowId, lifetime, { membershipOnly, complete, reopeningRetained });
-        };
+        const startDemand = () => retainRunWindow(windowId, lifetime, { membershipOnly, complete });
         if (demandSignal) {
             return followSignal(demandSignal, active => active ? startDemand() : undefined);
         }

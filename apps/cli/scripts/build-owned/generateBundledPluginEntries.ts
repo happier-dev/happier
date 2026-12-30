@@ -17,6 +17,7 @@
  *   - apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts
  *   - apps/ui/sources/text/bundledPluginTranslations/<locale>.generated.ts
  *   - apps/ui/sources/voice/registry/generatedBundledVoiceEntries.ts
+ *   - apps/ui/sources/voice/registry/generatedBundledVoiceDirectSpeech.ts
  *   - apps/ui/sources/voice/registry/generatedBundledVoiceRuntimeEntries.ts
  *     (platform siblings only when manifest-declared membership differs)
  *   - packages/agents/src/generated/** and packages/protocol/src/agents/generated/**
@@ -58,6 +59,7 @@
  * `apps/cli/AGENTS.md` ("Generated bundled-plugin artifacts") owns this rule;
  * this note points at it rather than restating a second copy.
  */
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readIndexedBundledDeclarationManifest } from '../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import '../../../../packages/cli-common/registerSourceRuntime.mjs';
 import { createHash } from 'node:crypto';
@@ -69,7 +71,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { AgentId } from '@happier-dev/agents';
 import { createCliSourceLoader } from '../../../../packages/cli-common/cliSourceLoader.mjs';
-import { resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { resolveBundledDaemonEntryPath, resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys.ts';
 import { projectPackedSessionRunnerModulePath } from '../../src/plugins/authoring/projectPackedSessionRunnerModulePath.ts';
 import { isPluginTestSupportPath, parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
@@ -164,8 +166,9 @@ import {
 import { renderRetainedUiBundledPluginEntriesTs } from './bundledPlugins/retainedUi.ts';
 import { renderBundledBrandAssetsTs } from './bundledPlugins/brandAssets.ts';
 import {
+  renderBundledVoiceDirectSpeechTs,
   renderBundledVoiceEntriesTs,
-  renderRetainedBundledVoiceEntriesTs,
+  readPublishedBundledVoicePresentations,
   renderBundledVoiceSelectionOptionsTs,
   renderBundledVoiceRuntimeEntriesTs,
 } from './bundledPlugins/voice.ts';
@@ -173,7 +176,6 @@ import {
   isJsonObject,
   isRecord,
   manifestDeclaresDaemonEntrypoint,
-  readJsonArrayProperty,
   readJsonObjectProperty,
   readManifestContributionArray,
   readOptionalJsonStringProperty,
@@ -243,7 +245,6 @@ type AgentsDefinitionsWorkspaceModule = typeof import('@happier-dev/agents/defin
 type AgentsCliRuntimeWorkspaceModule = typeof import('@happier-dev/agents/cli/runtime');
 type CliCommonWorkspacesModule = typeof import('@happier-dev/cli-common/workspaces');
 type ProtocolWorkspaceModule = typeof import('@happier-dev/protocol');
-type ProtocolBackendSurfaceWorkspaceModule = typeof import('@happier-dev/protocol/plugins/backend-surface-declaration');
 type ProtocolConnectedServiceWorkspaceModule = typeof import('@happier-dev/protocol/connect/connected-service-bindings');
 type ProtocolContributionIdentityWorkspaceModule = typeof import('@happier-dev/protocol/plugins/contribution-identity');
 type ProtocolManifestWorkspaceModule = typeof import('@happier-dev/protocol/plugins/manifest');
@@ -265,8 +266,6 @@ type GeneratorWorkspaceDependencies = Readonly<{
     | 'AGENT_IDS'
     | 'CANONICAL_AGENTS_CORE'
     | 'getAllAgentDefinitionContracts'
-    | 'getAllBackendCatalogDefinitions'
-    | 'getAllBackendDefinitionContracts'
     | 'getAgentCatalogDefinition'
     | 'getAgentCliRuntimeSpec'
   >> & Pick<AgentIdsWorkspaceModule, 'BUNDLED_AGENT_CONTRIBUTION_IDENTITIES'>;
@@ -277,7 +276,6 @@ type GeneratorWorkspaceDependencies = Readonly<{
   >>;
   protocol: Readonly<Pick<
     ProtocolWorkspaceModule,
-    | 'BackendSurfaceOperationCatalogV1'
     | 'ConnectedServiceIdSchema'
     | 'buildQualifiedPluginContributionKey'
     | 'derivePluginDaemonContributionRegistrationRights'
@@ -342,7 +340,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     agentsDefinitions,
     agentsCliRuntime,
     cliCommonWorkspaces,
-    protocolBackendSurface,
     protocolConnectedService,
     protocolContributionIdentity,
     protocolManifest,
@@ -353,7 +350,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     importCanonicalWorkspaceModule('@happier-dev/agents', 'definitions'),
     importCanonicalWorkspaceModule('@happier-dev/agents', 'cli/runtime'),
     importCanonicalWorkspaceModule('@happier-dev/cli-common', 'workspaces'),
-    importCanonicalWorkspaceModule('@happier-dev/protocol', 'plugins/backend-surface-declaration'),
     importCanonicalWorkspaceModule('@happier-dev/protocol', 'connect/connected-service-bindings'),
     importCanonicalWorkspaceModule('@happier-dev/protocol', 'plugins/contribution-identity'),
     importCanonicalWorkspaceModule('@happier-dev/protocol', 'plugins/manifest'),
@@ -364,7 +360,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     AgentsDefinitionsWorkspaceModule,
     AgentsCliRuntimeWorkspaceModule,
     CliCommonWorkspacesModule,
-    ProtocolBackendSurfaceWorkspaceModule,
     ProtocolConnectedServiceWorkspaceModule,
     ProtocolContributionIdentityWorkspaceModule,
     ProtocolManifestWorkspaceModule,
@@ -376,8 +371,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
       BUNDLED_AGENT_CONTRIBUTION_IDENTITIES: agentIds.BUNDLED_AGENT_CONTRIBUTION_IDENTITIES,
       CANONICAL_AGENTS_CORE: agentsManifest.CANONICAL_AGENTS_CORE,
       getAllAgentDefinitionContracts: agentsDefinitions.getAllAgentDefinitionContracts,
-      getAllBackendCatalogDefinitions: agentsDefinitions.getAllBackendCatalogDefinitions,
-      getAllBackendDefinitionContracts: agentsDefinitions.getAllBackendDefinitionContracts,
       getAgentCatalogDefinition: agentsDefinitions.getAgentCatalogDefinition,
       getAgentCliRuntimeSpec: agentsCliRuntime.getAgentCliRuntimeSpec,
     }),
@@ -386,7 +379,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
       resolveWorkspaceBundlesFromPackageJson: cliCommonWorkspaces.resolveWorkspaceBundlesFromPackageJson,
     }),
     protocol: Object.freeze({
-      BackendSurfaceOperationCatalogV1: protocolBackendSurface.BackendSurfaceOperationCatalogV1,
       ConnectedServiceIdSchema: protocolConnectedService.ConnectedServiceIdSchema,
       PluginBackendExternalSessionSourceDeclarationV1Schema: protocolManifest.PluginBackendExternalSessionSourceDeclarationV1Schema,
       PluginBackendExternalSessionSourceInstanceV1Schema: protocolManifest.PluginBackendExternalSessionSourceInstanceV1Schema,
@@ -445,10 +437,15 @@ let pluginDaemonOutputManifestPromise: Promise<PluginDaemonOutputManifestModule>
 let pluginAuthorRuntimeSupportModulesPromise: Promise<PluginAuthorRuntimeSupportModules> | null = null;
 
 let generatorSourceLoader: Promise<import('tsx/esm/api').NamespacedUnregister> | undefined;
+const isGeneratorCli = import.meta.url === pathToFileURL(process.argv[1] ?? '').href;
+let importFromGeneratorProcess = false;
 
 export async function importPluginAuthorRuntimeModules<T>(
   operation: (sourceImport: (specifier: string, parent: string) => Promise<unknown>) => Promise<T>,
 ): Promise<T> {
+  if (importFromGeneratorProcess) {
+    return await operation((specifier, parent) => import(new URL(specifier, parent).href));
+  }
   // All dependencies and authoring modules share one invocation's source graph.
   // tsImport() creates a new namespace per call, duplicating that graph.
   generatorSourceLoader ??= createCliSourceLoader('happier-bundled-plugin-generator');
@@ -559,12 +556,6 @@ type BuiltInProviderContributionSource = Readonly<{
   vendorResumeSupport: string;
   commandSurface?: AgentCommandSurfaceSource;
   commandPolicy?: AgentCommandPolicySource;
-}>;
-type BuiltInBackendContributionSource = Readonly<{
-  id: string;
-  agentId: string;
-  definition: JsonValue;
-  runtimeKind: string;
 }>;
 
 const BUNDLED_FIRST_PARTY_VOICE_PLUGIN_IDS: Readonly<Record<BundledFirstPartyVoicePackageId, string>> = Object.freeze({
@@ -735,31 +726,6 @@ function assertUniqueBundledContributionIds(
     }
     seen.set(contribution.id, contribution);
   }
-}
-
-function hasTerminalRuntimeLaunchSurfaceContribution(
-  definition: JsonValue,
-  dependencies: GeneratorWorkspaceDependencies,
-): boolean {
-  return readJsonArrayProperty(definition, 'surfaceHandlers').some((surfaceHandler) => (
-    isJsonObject(surfaceHandler)
-    && surfaceHandler.kind === 'terminalRuntime'
-    && surfaceHandler.operation === dependencies.protocol.BackendSurfaceOperationCatalogV1.terminalRuntime.launch
-  ));
-}
-
-function isProviderlessReviewExecutionRunBackendContribution(
-  definition: JsonValue,
-  dependencies: GeneratorWorkspaceDependencies,
-): boolean {
-  const capabilities = readJsonObjectProperty(definition, 'capabilities');
-  const session = capabilities ? readJsonObjectProperty(capabilities, 'session') : null;
-  const executionRun = capabilities ? readJsonObjectProperty(capabilities, 'executionRun') : null;
-  return session?.supported === false
-    && executionRun !== null
-    && executionRun.supported !== false
-    && isJsonObject(executionRun.review)
-    && !hasTerminalRuntimeLaunchSurfaceContribution(definition, dependencies);
 }
 
 function readOptionalString(record: Record<string, unknown>, key: string, path: string): string | undefined {
@@ -1036,6 +1002,7 @@ function normalizeAgentUiDescriptor(value: unknown, descriptorPath: string): Age
       nameKey,
       subtitleKey: readRequiredString(display, 'subtitleKey', `${descriptorPath}.display`),
       permissionModeI18nPrefix: readRequiredString(display, 'permissionModeI18nPrefix', `${descriptorPath}.display`),
+      ...(display.ownDefaultMayBeAuto === true ? { ownDefaultMayBeAuto: true as const } : {}),
       availability: {
         experimental: readRequiredBoolean(availability, 'experimental', `${descriptorPath}.display.availability`),
       },
@@ -1675,28 +1642,6 @@ function projectNativeCliMetadataToRuntimeSpec(
   };
 }
 
-function collectBuiltInBackendContributionSources(
-  dependencies: GeneratorWorkspaceDependencies,
-): readonly BuiltInBackendContributionSource[] {
-  const backendCatalogDefinitionsById = new Map(
-    dependencies.agents.getAllBackendCatalogDefinitions()
-      .map((definition) => [definition.id, definition] as const),
-  );
-  return dependencies.agents.getAllBackendDefinitionContracts().map((definition) => {
-    const backendId = definition.id as AgentId;
-    const richDefinition = backendCatalogDefinitionsById.get(backendId);
-    if (!richDefinition) {
-      throw new Error(`Missing built-in backend catalog definition '${definition.id}'`);
-    }
-    return {
-      id: definition.id,
-      agentId: definition.agentId,
-      definition: readJsonSerializableValue(definition, `backend.${definition.id}.definition`),
-      runtimeKind: richDefinition.engine?.defaultRuntimeKind ?? 'native',
-    };
-  });
-}
-
 async function loadPluginAgentUiDescriptor(
   repoRoot: string,
   pluginPackageId: string,
@@ -1915,12 +1860,9 @@ export async function prepareBundledPluginUiManifestForWorkspaceBuild(params: Re
   packageName: string;
   heldLockValue?: string;
   env?: NodeJS.ProcessEnv;
-}>): Promise<boolean> {
-  if (!readBundledPluginPackageNames(params.repoRoot).includes(params.packageName)) return false;
+}>): Promise<void> {
   const pluginPackageId = pluginPackageNameToPackageId(params.packageName);
   const packageRoot = resolve(params.repoRoot, 'packages/plugins', pluginPackageId);
-  const packageJson = readJson(resolve(packageRoot, 'package.json')) as { scripts?: Record<string, unknown> };
-  if (typeof packageJson.scripts?.['build:ui'] !== 'string' || !packageJson.scripts['build:ui'].trim()) return false;
   await withWorkspaceBundleLock(async () => {
     await withTypescriptModuleInspectionSession(async () => {
       // The manifest and its Protocol validator are inputs from the same captured workspace.
@@ -1935,23 +1877,6 @@ export async function prepareBundledPluginUiManifestForWorkspaceBuild(params: Re
     env: params.env,
     errorLabel: 'bundled plugin manifest preparation',
   });
-  return true;
-}
-
-function manifestDeclaresAgentRuntime(
-  manifest: JsonValue,
-  dependencies: GeneratorWorkspaceDependencies,
-): boolean {
-  if (!isRecord(manifest)) return false;
-
-  const contributes = manifest.contributes;
-  if (!isRecord(contributes)) return false;
-  return Array.isArray(contributes.agents) && contributes.agents.some(
-    (definition) => !isProviderlessReviewExecutionRunBackendContribution(
-      definition as JsonValue,
-      dependencies,
-    ),
-  );
 }
 
 function manifestRequiresSessionRunnerFactory(
@@ -2255,10 +2180,10 @@ async function stageBundledPluginDaemonRuntime(params: Readonly<{
     pluginId: params.manifest.id,
     daemonRelativePath,
   });
-  const sourceEntryPath = resolve(params.packageRoot, 'src', 'index.ts');
+  const sourceEntryPath = resolveBundledDaemonEntryPath(params.packageRoot, 'source');
   if (!existsSync(sourceEntryPath) || !lstatSync(sourceEntryPath).isFile()) {
     throw new Error(
-      `Bundled executable package '${params.manifest.id}' must provide src/index.ts for canonical runtime staging`,
+      `Bundled executable package '${params.manifest.id}' must provide a source daemon entry for canonical runtime staging`,
     );
   }
 
@@ -2615,7 +2540,6 @@ async function readSourceProjectionFacts(params: Readonly<{
   pluginPackageId: string;
   packageName: string;
   manifest: PluginManifestJson;
-  dependencies: GeneratorWorkspaceDependencies;
 }>): Promise<BundledPluginSourceProjectionFacts> {
   const definitionPath = resolve(
     params.repoRoot,
@@ -2623,8 +2547,8 @@ async function readSourceProjectionFacts(params: Readonly<{
     params.pluginPackageId,
     'src/agent/definition.ts',
   );
-  const loadedAgentFacts = readManifestContributionArray(params.manifest, 'agents').length > 0
-    && existsSync(definitionPath)
+  const declaresAgentRuntime = readManifestContributionArray(params.manifest, 'agents').length > 0;
+  const loadedAgentFacts = declaresAgentRuntime && existsSync(definitionPath)
     ? await loadPluginAgentDefinitionFacts(params.repoRoot, params.pluginPackageId)
     : undefined;
   const agentDefinition = loadedAgentFacts
@@ -2658,7 +2582,7 @@ async function readSourceProjectionFacts(params: Readonly<{
       params.repoRoot,
       params.pluginPackageId,
     );
-  if (!agentDefinition && manifestDeclaresAgentRuntime(params.manifest, params.dependencies)) {
+  if (!agentDefinition && declaresAgentRuntime) {
     throw new Error(
       `Missing required agent definition for agent-capable plugin package ${params.pluginPackageId}: ${definitionPath}`,
     );
@@ -3002,7 +2926,6 @@ async function collectBundledPluginSourcePackages(
         pluginPackageId,
         packageName,
         manifest,
-        dependencies: await params.dependencies,
       });
 
       return Object.freeze({ sourcePluginPackage: Object.freeze({
@@ -3746,13 +3669,16 @@ function renderBundledVoiceRuntimeProjectionOutputs(
     out: renderBundledVoiceRuntimeEntriesTs(sources, platform, excludedPackageNames),
   }));
   const common = outputs[0]!.out;
-  return outputs.flatMap(({ platform, ...output }) => {
+  return [{
+    outPath: resolveGeneratorHostProjectionOutPaths(rootDir).uiVoiceDirectSpeechOutPath,
+    out: renderBundledVoiceDirectSpeechTs(sources, excludedPackageNames),
+  }, ...outputs.flatMap(({ platform, ...output }) => {
     if (platform !== 'web' && output.out === common) {
       removeRetiredGeneratedOutput(output.outPath, mode);
       return [];
     }
     return [output];
-  });
+  })];
 }
 
 function syncBundledVoiceUiPackageDependencies(params: Readonly<{
@@ -3846,7 +3772,7 @@ export async function publishBundledPluginSemanticProjection(
   );
   const { renderCliBundledPluginManifestEntriesTs, renderCliBundledActionCliHelpAssets } =
     await import('./bundledPlugins/registry.ts');
-  const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
+  const { renderCliBundledPluginManifestAssets, renderHomeBundledPluginCollectionDeclarations } = await import('./bundledPlugins/manifestAssets.ts');
   const cliManifestOut = renderCliBundledPluginManifestEntriesTs({ pluginPackages });
   // Retained peers keep their published bytes. Re-admitting them here would
   // make a scoped publication depend on unrelated peers' current schema validity.
@@ -3864,9 +3790,27 @@ export async function publishBundledPluginSemanticProjection(
         ? resolveSelectedBundledPluginPackageNames(bundledPluginPackageNames, options.workspaceNames)
         : undefined,
   );
+  const { homeCollectionDeclarationsOutPath, uiOutPath, uiVoiceEntriesOutPath } = resolveGeneratorHostProjectionOutPaths(options.rootDir);
+  const homeCollectionDeclarationsOutput = {
+    outPath: homeCollectionDeclarationsOutPath,
+    out: renderHomeBundledPluginCollectionDeclarations(pluginPackages.map(entry => entry.manifest)),
+  };
+  const retainedVoice = !options.targetOwnedOnly && existsSync(uiVoiceEntriesOutPath)
+    ? readPublishedBundledVoicePresentations(readFileSync(uiVoiceEntriesOutPath, 'utf8'), uiVoiceEntriesOutPath)
+    : undefined;
+  // Full publication admits new UI providers together with their presentation.
+  // Scoped and aggregate writes can refresh the already-published providers.
+  const voicePackages = options.targetOwnedOnly ? [] : pluginPackages.map(entry => {
+    if (!isBundledFirstPartyVoicePackageId(entry.pluginPackageId)) return entry;
+    const { contributes } = entry.manifest;
+    const voiceProviders = contributes.voiceProviders.filter(provider => retainedVoice?.providerIds.has(
+      buildQualifiedPluginContributionKey({ pluginId: entry.pluginId, localId: provider.id }),
+    ));
+    return { ...entry, manifest: { ...entry.manifest, contributes: { ...contributes, voiceProviders } } };
+  });
   const voiceProjection = options.targetOwnedOnly ? { sources: [] } : await collectBundledFirstPartyVoiceProjectionSources(
     options.rootDir,
-    pluginPackages.filter((entry) => !runtimeFailures.some((failure) => failure.packageName === entry.packageName)),
+    voicePackages.filter((entry) => !runtimeFailures.some((failure) => failure.packageName === entry.packageName)),
     false,
     new Set(),
     selectedPackageNames,
@@ -3874,7 +3818,6 @@ export async function publishBundledPluginSemanticProjection(
   const voiceRuntimeOutputs = options.targetOwnedOnly ? [] : renderBundledVoiceRuntimeProjectionOutputs(
     options.rootDir, voiceProjection.sources, runtimeFailures, options.mode,
   );
-  const { uiOutPath, uiVoiceEntriesOutPath } = resolveGeneratorHostProjectionOutPaths(options.rootDir);
   const uiTranslationOutputs = options.targetOwnedOnly ? [] : renderBundledPluginTranslationOutputs(pluginPackages, options.rootDir);
   const uiDeclarationOutputs = [];
   if (!options.targetOwnedOnly && existsSync(uiOutPath)) {
@@ -3882,19 +3825,20 @@ export async function publishBundledPluginSemanticProjection(
       readFileSync(uiOutPath, 'utf8'), pluginPackages, uiOutPath,
     ) });
   }
-  if (!options.targetOwnedOnly && existsSync(uiVoiceEntriesOutPath)) {
+  if (retainedVoice) {
     // Runtime failures do not withdraw admitted semantic membership. Presentation
     // leaves and Protocol selection options remain the last published facts.
-    const voiceDeclarations = pluginPackages.flatMap(entry => isBundledFirstPartyVoicePackageId(entry.pluginPackageId)
+    const voiceDeclarations = voicePackages.flatMap(entry => isBundledFirstPartyVoicePackageId(entry.pluginPackageId)
       ? [{ manifest: entry.manifest, pluginPackageId: entry.pluginPackageId, presentations: [] }]
       : []);
-    uiDeclarationOutputs.push({ outPath: uiVoiceEntriesOutPath, out: renderRetainedBundledVoiceEntriesTs(
-      readFileSync(uiVoiceEntriesOutPath, 'utf8'), voiceDeclarations, uiVoiceEntriesOutPath,
+    uiDeclarationOutputs.push({ outPath: uiVoiceEntriesOutPath, out: renderBundledVoiceEntriesTs(
+      voiceDeclarations, retainedVoice.statement,
     ) });
   }
 
   if (options.mode === 'check') {
     assertGeneratedOutputMatches(cliManifestOutPath, cliManifestOut);
+    assertGeneratedOutputMatches(homeCollectionDeclarationsOutput.outPath, homeCollectionDeclarationsOutput.out);
     for (const output of cliManifestAssetOutputs) assertGeneratedOutputMatches(output.outPath, output.out);
     for (const output of [...additionalOutputs, ...voiceRuntimeOutputs, ...uiDeclarationOutputs, ...uiTranslationOutputs]) {
       assertGeneratedOutputMatches(output.outPath, output.out);
@@ -3904,7 +3848,7 @@ export async function publishBundledPluginSemanticProjection(
 
   publishCoherentProjectionOutputs(options.rootDir, [
     ...(!options.targetOwnedOnly
-      ? [{ outPath: cliManifestOutPath, out: cliManifestOut }, ...cliManifestAssetOutputs]
+      ? [{ outPath: cliManifestOutPath, out: cliManifestOut }, homeCollectionDeclarationsOutput, ...cliManifestAssetOutputs]
       : []),
     ...additionalOutputs,
     ...voiceRuntimeOutputs,
@@ -4752,7 +4696,7 @@ async function generateBundledPluginEntries(
   const generatedAgentIds = collectGeneratedAgentIds(bundledAgentDefinitionIds);
   const agentDefinitionsById = bundledAgentDefinitionProjection.agentDefinitionsById;
 
-  const { cliOutPath, cliManifestOutPath, uiOutPath, agentLogoSvgOutPath, agentPresentationOutPath, uiVoiceEntriesOutPath, protocolVoiceSelectionOptionsOutPath,
+  const { cliOutPath, cliManifestOutPath, homeCollectionDeclarationsOutPath, uiOutPath, agentLogoSvgOutPath, agentPresentationOutPath, uiVoiceEntriesOutPath, protocolVoiceSelectionOptionsOutPath,
     uiBehaviorOverridesOutPath, sessionAgentBehaviorsOutPath, visibleMessageResolversOutPath,
     retiredAgentSettingsOutPath } = resolveGeneratorHostProjectionOutPaths(options.rootDir);
   const retiredPromptAssetPluginDescriptorsOutPath = resolve(
@@ -4810,13 +4754,17 @@ async function generateBundledPluginEntries(
 
   const { renderCliBundledPluginEntriesTs, renderCliBundledPluginManifestEntriesTs, renderCliBundledActionCliHelpAssets } =
     await import('./bundledPlugins/registry.ts');
-  const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
+  const { renderCliBundledPluginManifestAssets, renderHomeBundledPluginCollectionDeclarations } = await import('./bundledPlugins/manifestAssets.ts');
   const cliOut = renderCliBundledPluginEntriesTs({ pluginPackages });
   const cliManifestOut = renderCliBundledPluginManifestEntriesTs({ pluginPackages });
   const cliManifestAssetOutputs = [...renderCliBundledPluginManifestAssets({ pluginPackages, publishedManifestBaseline: options.publishedManifestBaseline }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })].map((asset) => ({
     outPath: resolve(options.rootDir, 'apps/cli', asset.relativePath), out: asset.out,
   }));
 
+  const homeCollectionDeclarationsOutput = {
+    outPath: homeCollectionDeclarationsOutPath,
+    out: renderHomeBundledPluginCollectionDeclarations(pluginPackages.map(entry => entry.manifest)),
+  };
   const agentsOut = renderBundledAgentDefinitionsTs({
     agentIds: bundledAgentDefinitionIds,
     agentDefinitionsById,
@@ -4879,6 +4827,7 @@ async function generateBundledPluginEntries(
   if (options.mode === 'check') {
     assertGeneratedOutputMatches(cliOutPath, cliOut);
     assertGeneratedOutputMatches(cliManifestOutPath, cliManifestOut);
+    assertGeneratedOutputMatches(homeCollectionDeclarationsOutput.outPath, homeCollectionDeclarationsOutput.out);
     for (const output of cliManifestAssetOutputs) assertGeneratedOutputMatches(output.outPath, output.out);
     assertGeneratedOutputMatches(agentsOutPath, agentsOut);
     for (const output of protocolCodexNativeHomeCompatibilityOutputs) {
@@ -4920,6 +4869,7 @@ async function generateBundledPluginEntries(
   publishCoherentProjectionOutputs(options.rootDir, [
     { outPath: cliOutPath, out: cliOut },
     { outPath: cliManifestOutPath, out: cliManifestOut },
+    homeCollectionDeclarationsOutput,
     ...cliManifestAssetOutputs,
     { outPath: agentsOutPath, out: agentsOut },
     ...protocolCodexNativeHomeCompatibilityOutputs,
@@ -4977,8 +4927,12 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     }
     // The caller owns this private captured build output. No checkout
     // publication or workspace writer lock participates in source derivation.
+    if (isGeneratorCli) {
+      // The generator child can use the process's source graph for derivation.
+      await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
+      importFromGeneratorProcess = true;
+    }
     const dependencies = await loadBundledPluginManifestDependencies();
-    await loadPluginAuthorRuntimeForScope('manifest');
     await generateDaemonProjections(options, dependencies);
     timing.phase('daemon-source-derivation');
     return;
@@ -5091,7 +5045,7 @@ export async function runBundledPluginGeneratorCli(
   return process.env.HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE === 'artifact' && result.failures.length > 0 ? 1 : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isGeneratorCli) {
   try {
     const status = await runBundledPluginGeneratorCli(process.argv.slice(2), console.log);
     if (status !== 0) process.exitCode = status;

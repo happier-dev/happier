@@ -1,3 +1,4 @@
+import type { Message } from '@happier-dev/session-core/messages';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { expect, vi } from 'vitest';
@@ -31,6 +32,8 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createFrontDoorActionExecute, prepareFrontDoorDeploymentCreate, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
+import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { machinePluginStructuredMessageActionExecute } from '@/sync/ops/machineContributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -127,13 +130,16 @@ export async function mountUiWorkflowEnginePicker(params: Readonly<{
     const [React, { renderHook }, { renderScreen }, { waitForTestEvent },
         { useSessionAuthoringEnginePicker }, { getResolvedBackendCatalogEntries },
         { resolveBundledAgentIdFromContributionIdentity }, { buildBackendTargetKeyV2 },
-        { sessionModelSelectionKey }] = await Promise.all([
+        { sessionModelSelectionKey }, { InjectedAuthProvider }] = await Promise.all([
         import('react'), import('./hooks/renderHook'), import('./render/renderScreen'), import('./hooks/waitForTestEvent'),
         import('@/components/sessions/authoring/controls/useSessionAuthoringEnginePicker'),
         import('@/agents/backendCatalog/getResolvedBackendCatalogEntries'), import('@/agents/catalog/catalog'),
         import('@happier-dev/protocol/backends/targets/backendTargetRefV2'),
         import('@/components/sessions/modelPicker/sessionModelSelectionKey'),
+        import('@/auth/context/AuthContext'),
     ]);
+    // The picker reads the signed-in Account's remaining usage, as it does inside the App.
+    const credentials = await TokenStorage.getCredentials();
     const target = params.values.agentTarget;
     const agentId = target?.kind === 'agent' ? resolveBundledAgentIdFromContributionIdentity(target.identity) : null;
     if (!target || !agentId) throw new Error('Workflow picker journey requires a bundled Agent target');
@@ -158,7 +164,7 @@ export async function mountUiWorkflowEnginePicker(params: Readonly<{
         const detail = picker.options.find(option => option.id === entry.backendTargetKey)
             ?.renderDetailContent?.({ onRequestClose: () => {} });
         if (!React.isValidElement(detail)) throw new Error('Workflow picker did not render its Agent detail');
-        return detail;
+        return React.createElement(InjectedAuthProvider, { credentials, children: detail });
     };
     let screen: Awaited<ReturnType<typeof renderScreen>>;
     try {
@@ -496,7 +502,8 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
             executePresented: confirmed,
             /** `file` goes to the Session first and the message names it, as when the person attaches one. */
             async submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>,
-                recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1) {
+                recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
+                metaOverrides?: Record<string, unknown>) {
                 const [{ submitAppSessionComposerMessage }, { createSyncBackedSubmitPort },
                     { captureActiveServerAccountScopeLifetime }, { getPermissionModeOverrideForSpawn }] = await Promise.all([
                     import('@/components/sessions/transcript/source/appSessionTranscriptActions'),
@@ -525,6 +532,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     });
                     return { localId: messageLocalId, metaOverrides: buildSessionAttachmentIngressMeta(uploaded) };
                 };
+                const attachment = await readFileMeta();
                 return await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
                     sessionId, session, text, serverId, accountLifetime,
                     configuredMode: settings.sessionMessageSendMode,
@@ -534,14 +542,23 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     permissionOverride: getPermissionModeOverrideForSpawn(session),
                     callerSurface: 'session_composer',
                     ...(recipient ? { recipient } : {}),
-                    ...await readFileMeta(),
+                    ...attachment,
+                    ...(metaOverrides ? { metaOverrides: { ...attachment.metaOverrides, ...metaOverrides } } : {}),
                 });
             },
             /** The person opens the Session; the App reads its conversation wherever that is kept. */
             async openSession(sessionId: string) {
                 const sync = getSyncSingleton();
-                const visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
-                if (visible.kind !== 'available') throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                const { readHydratedRouteSnapshot } = await import('@/hooks/session/routeHydrationSnapshot');
+                let visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
+                // The page can use a newer snapshot, or the person can retry a read superseded by Sync.
+                if (visible.kind === 'awaiting_push' && !readHydratedRouteSnapshot(sessionId, serverId)) {
+                    visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
+                }
+                if (visible.kind !== 'available'
+                    && !(visible.kind === 'awaiting_push' && readHydratedRouteSnapshot(sessionId, serverId))) {
+                    throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                }
                 // As the page does: only a Session on the screen gets its whole conversation read.
                 const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
                 markSessionSurfaceVisible(sessionId, serverId);
@@ -572,11 +589,40 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
                     },
+                    /** The chosen answer shown on the exact question's settled transcript card. */
+                    settledQuestion: async (request: Readonly<{ id: string; createdAt: number }>) => {
+                        const { resolveRecordedAskUserQuestionSubtitle } = await import('@/components/tools/renderers/workflow/askUserQuestionContent');
+                        const readChoice = (messages: readonly Message[]): string | null => {
+                            for (const message of messages) {
+                                if (message.kind !== 'tool-call') continue;
+                                const permission = message.tool.permission;
+                                if (permission?.id === request.id && permission.requestCreatedAt === request.createdAt) {
+                                    const choice = resolveRecordedAskUserQuestionSubtitle(message.tool);
+                                    if (choice !== null) return choice;
+                                }
+                                const nestedChoice = readChoice(message.children);
+                                if (nestedChoice !== null) return nestedChoice;
+                            }
+                            return null;
+                        };
+                        return readChoice(Object.values(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {}));
+                    },
+                    requestCreatedAt: (requestId: string, turnId?: string) => {
+                        const request = storage.getState().sessions[sessionId]?.agentState?.requests?.[requestId];
+                        return request?.turnId === turnId ? request?.createdAt : undefined;
+                    },
                     /** The Agent's questions that the page waits on. */
                     questions: async () => {
                         const { listPendingUserActionRequestsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
                         const session = storage.getState().sessions[sessionId];
                         return session ? listPendingUserActionRequestsFromSession(session) : [];
+                    },
+                    /** As Give in the question's menu does, message to the other person included. */
+                    giveQuestion: async (input: Omit<Parameters<typeof import('@/sync/ops/questions/questionHandover')['giveQuestion']>[0], 'scope' | 'sessionId'>) => {
+                        const scope = getActiveServerAccountScope();
+                        if (!scope) throw new Error('No signed-in Account gives this question');
+                        const { giveQuestion } = await import('@/sync/ops/questions/questionHandover');
+                        return giveQuestion({ ...input, scope, sessionId });
                     },
                     /** Pressing a file of the conversation: its text as the file page reads it, or `null` while no message has that file. */
                     openFile: async (name: string) => {
@@ -622,6 +668,17 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 });
                 if (!saved.ok) throw new Error(`Saved Secret creation refused (${saved.reason})`);
                 return { kind: 'secret' as const, ref: saved.resourceRef, resourceRevision: saved.revision };
+            },
+            async readDeploymentEnvironment(environmentId: string) {
+                const [{ captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'),
+                    import('@/components/projects/deployments/deploymentReadTransport'),
+                ]);
+                const account = await captureLazyActionAccountContext(serverId);
+                try {
+                    return await createDeploymentReadTransport(account.accountLifetime).readEnvironment(
+                        account.accountLifetime.scope, environmentId, { signal: new AbortController().signal });
+                } finally { account.dispose(); }
             },
             async readDeploymentReceipt(environmentId: string, deploymentId: string) {
                 const [{ captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
@@ -800,13 +857,11 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
         });
         unmount = shell.unmount;
         if (params.withAccountLifecycle !== false) await joinMountedUiAccountLifecycle(accountCredentials);
-        if (params.presentedMachineAction) {
-            const { action, target } = params.presentedMachineAction;
-            // Join the real projection reader before simulating the press. A
-            // Machine control can be ready before AppShell has acquired its Actions.
-            await readUiMachineProjection({ serverId: client.serverId,
-                machineId: target.machineId, sections: pluginUiSections(action.pluginId) });
-        }
+        const presented = params.presentedMachineAction;
+        const machineProjection = presented && { serverId: client.serverId, machineId: presented.target.machineId,
+            sections: pluginUiSections(presented.action.pluginId) };
+        const { readObservedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        if (machineProjection) await readUiMachineProjection(machineProjection);
         const waitForRegistry = async (actionId: string, input: unknown) => {
             if (REGISTRY_ACTION_IDS_V1.some(id => id === actionId)) {
                 // Foreground bootstrap need not acquire optional Availability;
@@ -831,13 +886,29 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             await waitForRegistry(args[0], args[1]);
             return client.executePresented(...args);
         }, { prepare: client.executePresented.prepare, confirmed: client.executePresented.confirmed });
-        const isPresentedMachineActionReady = (): boolean => {
-            const presentation = params.presentedMachineAction;
-            if (!presentation || !scope) return false;
-            const action = resolveCurrentContributedAction(
-                () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }), presentation.action);
-            return action?.kind === 'machine' && action.origin.machineId === presentation.target.machineId;
+        const readPresentedMachineAction = () => {
+            if (!presented || !scope || !machineProjection) return null;
+            // A mounted daemon Action comes from the addressed Machine's projection.
+            // AppShell's addressed Action projection serves client Actions only.
+            const admitted = readObservedDaemonMergedProjectionCacheEntry(machineProjection);
+            const projection = admitted?.kind === 'ready' ? admitted.inputs.pluginUiProjection : null;
+            const declaration = createPluginUiProjectedActionResolver(projection?.actionsById)(presented.action);
+            if (declaration?.execution.target === 'daemon') {
+                const { executionOrigin, occurrenceId } = declaration;
+                const installed = projection?.installedPackagesById[presented.action.pluginId];
+                if (!isPluginProjectedActionExecutable(declaration) || !declaration.surfaces.includes('ui')
+                    || !executionOrigin || getPluginMachineExecutionOriginRef(executionOrigin).machineId !== machineProjection.machineId
+                    || installed?.occurrenceId !== occurrenceId || !installed.sourceCustody) return null;
+                return { occurrenceId, sourceCustody: installed.sourceCustody, executionOrigin };
+            }
+            const machineAction = { machineId: machineProjection.machineId, identity: presented.action };
+            const current = resolveCurrentContributedAction(
+                () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true, machineAction }), presented.action);
+            return current?.kind === 'machine'
+                ? readPluginUiContributionSupplies(current.action).find(supply => supply.machineId === machineAction.machineId) ?? null
+                : null;
         };
+        const isPresentedMachineActionReady = (): boolean => readPresentedMachineAction() !== null;
         return { ...client, execute, executeConfirmed, executePresented, isPresentedMachineActionReady,
             async readStoredApproval(artifactId: string) {
                 const { createApprovalArtifactAccess } = await import('@/sync/ops/actions/approvalReading');
@@ -849,13 +920,10 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             async pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown> {
                 const presentation = params.presentedMachineAction;
                 const accountLifetime = captureActiveServerAccountScopeLifetime();
-                const current = presentation && scope ? resolveCurrentContributedAction(
-                    () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }), presentation.action) : null;
-                if (!presentation || !accountLifetime || !current) throw new Error('The page has no Action to press');
+                if (!presentation || !accountLifetime) throw new Error('The page has no Action to press');
                 const { pluginId, localId } = presentation.action;
-                // The page and its Action come from the same installed copy, so the page's caller facts are the Action's.
-                const supply = readPluginUiContributionSupplies(current.action)
-                    .find(item => item.machineId === presentation.target.machineId);
+                // The page and its Action come from the same installed copy.
+                const supply = readPresentedMachineAction();
                 if (!supply?.occurrenceId || !supply.sourceCustody || !supply.executionOrigin) throw new Error('The page has no installed copy');
                 const { occurrenceId, sourceCustody, executionOrigin } = supply;
                 const response = await machinePluginStructuredMessageActionExecute(presentation.target.machineId, {
@@ -983,6 +1051,11 @@ export async function connectFreshVercelThroughDeploymentUi(params: Readonly<{
             onApproval: () => {}, initialTargetKey: 'happier.deploy.vercel/runtime' }));
         await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId('project-deployments.platform.connect.add'), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync('project-deployments.platform.connect.add');
+        // The Home can lead with browser sign-in. This journey supplies a Vercel access token.
+        const tokenMethod = 'connected-service-setup:method:token';
+        await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId(tokenMethod)
+            ?? screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        if (screen.findHostByTestId(tokenMethod)) await screen.pressByTestIdAsync(tokenMethod);
         await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId('connected-account-configuration:teamId'), screen.getTextContent()).not.toBeNull());
         await act(async () => {
             screen.changeTextByTestId('connected-account-configuration:teamId', params.teamId);
@@ -998,10 +1071,11 @@ export async function connectFreshVercelThroughDeploymentUi(params: Readonly<{
             const selected = screen.findAllByType(ConnectedAccountPurposeTargetChooser).map(node => node.props.value)
                 .find(value => value?.kind === 'account');
             expect(selected, screen.getTextContent()).toBeDefined();
+            // The modal commits the footer after the editor publishes the selected account.
+            expect(screen.findHostByTestId('project-deployments.platform.check'), screen.getTextContent()).not.toBeNull();
             connected = QualifiedConnectedAccountRefSchema.parse(selected.account);
         });
         expect(screen.findHostByTestId('project-deployments.platform.connect')).toBeNull();
-        expect(screen.findHostByTestId('project-deployments.platform.check')).not.toBeNull();
         if (!connected) throw new Error('Platform editor did not retain the connected credential');
         return connected;
     } finally {
@@ -1031,22 +1105,34 @@ export async function mountUiTriageDispatchComposer(input: Parameters<typeof imp
     return await (await import('./triageComposeJourneyTestkit')).mountUiTriageDispatchComposer(input);
 }
 
-export async function submitUiSessionSpawnNew(params: Readonly<{
-    serverUrl: string;
-    addressAnchorUrl?: string;
-    accountSecret: Uint8Array;
+type UiSessionSpawnNewSubmission = Readonly<{
     input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
     machineHomeDir: string;
     userAttemptId: string;
-}>) {
+}>;
+
+export async function submitUiSessionSpawnNew(params: UiPersonSignIn & UiSessionSpawnNewSubmission) {
+    return await withUiSessionSpawnNew(params, submit => submit(params));
+}
+
+export async function withUiSessionSpawnNew<T>(
+    signIn: UiPersonSignIn,
+    run: (submit: (params: UiSessionSpawnNewSubmission) => Promise<import('@/sync/ops/actions/sessionSpawnNewAction').SessionSpawnNewActionResult>) => Promise<T>,
+): Promise<T> {
     const [{ getActiveServerAccountScope }, {
         buildManualSessionCreationKey, completeManualSessionSpawnNewActionCustody, executeManualSessionSpawnNewAction,
-    }] = await Promise.all([
+        projectManualSessionSpawnOperationResult,
+    }, { awaitManualSessionSpawnOperation }] = await Promise.all([
         import('@/sync/domains/scope/activeServerAccountScope'),
         import('@/sync/ops/actions/sessionSpawnNewAction'),
+        import('@/sync/domains/session/spawn/manualSessionSpawnOperation'),
     ]);
-    const ui = await connectUiPersonActionClient(params);
+    const ui = await connectUiPersonActionClient(signIn);
     try {
+        return await run(submit);
+    } finally { await ui.close(); }
+
+    async function submit(params: UiSessionSpawnNewSubmission) {
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('New Session Account scope unavailable');
         const result = await executeManualSessionSpawnNewAction({
@@ -1057,7 +1143,15 @@ export async function submitUiSessionSpawnNew(params: Readonly<{
             scope, machineHomeDir: params.machineHomeDir, userAttemptId: params.userAttemptId,
         });
         if (result.status !== 'executed') throw new Error(`New Session submission: ${result.reason}`);
-        await completeManualSessionSpawnNewActionCustody(result.custody);
-        return result.action;
-    } finally { await ui.close(); }
+        let action = result.action;
+        if (action.ok && action.result.type === 'pending' && action.result.outcome === 'accepted') {
+            const operation = await awaitManualSessionSpawnOperation(scope, params.userAttemptId,
+                new AbortController().signal, params.input.executionTarget.machineId);
+            if (operation) action = 'type' in operation
+                ? { ok: true, result: operation }
+                : projectManualSessionSpawnOperationResult(operation, { ...params.input.executionTarget, serverId: scope.serverId });
+        }
+        if (!action.ok || action.result.type !== 'pending') await completeManualSessionSpawnNewActionCustody(result.custody);
+        return action;
+    }
 }

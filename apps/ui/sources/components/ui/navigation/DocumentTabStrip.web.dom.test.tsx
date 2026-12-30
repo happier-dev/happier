@@ -85,6 +85,45 @@ it.each(['strip', 'bar', 'rail'] as const)('closes a %s tab through onClose on m
     }
 });
 
+it('uses the pinned-first visual order for Home and ArrowRight in the document bar', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const tabs = [
+        { key: 'a', title: 'A', isPinned: false, isPreview: false },
+        { key: 'b', title: 'B', isPinned: true, isPreview: false },
+        { key: 'c', title: 'C', isPinned: false, isPreview: false },
+    ];
+    function Bar() {
+        const [active, activate] = React.useState('a');
+        return <DocumentTabStrip variant="bar" tabs={tabs} activeTabKey={active}
+            accessibilityLabel="Documents" onActivate={activate} onPin={() => {}} onUnpin={() => {}} onClose={() => {}}
+            renderLeadingIcon={() => null} tabNativeId={id => `tab-${id}`} panelNativeId={id => `panel-${id}`} />;
+    }
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<Bar />));
+        const tab = (id: string) => document.getElementById(`tab-${id}`)!;
+        expect([...host.querySelectorAll('[role="tab"]')].map(node => node.id)).toEqual(['tab-b', 'tab-a', 'tab-c']);
+        const pressFromA = async (key: string) => {
+            await act(async () => {
+                tab('a').focus();
+                tab('a').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            });
+        };
+        await pressFromA('Home');
+        expect(tab('b').getAttribute('aria-selected')).toBe('true');
+        expect(document.activeElement).toBe(tab('b'));
+        await pressFromA('ArrowRight');
+        expect(tab('c').getAttribute('aria-selected')).toBe('true');
+        expect(document.activeElement).toBe(tab('c'));
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('keeps a real tab carry and resized target bounded through DOM feedback commits', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let width = 300;

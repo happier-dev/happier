@@ -4,7 +4,7 @@ import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protoco
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { normalizePluginUiSubPathV1, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { invokeOpenWorkbench } from './openWorkbench.js';
 import { openEnvironmentWorkbenchPage } from './openWorkbenchPage.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
@@ -81,6 +81,20 @@ it('opens the addressed database and relation through the existing navigation ho
   expect(() => invokeOpenWorkbench({ descriptor, place: { mode: 'other' } }, { ui: { openSurface }, signal })).toThrow();
   await expect(invokeOpenWorkbench({ descriptor }, { ui: { openSurface }, signal: AbortSignal.abort() })).resolves.toEqual({ status: 'unavailable' });
   expect(openSurface).toHaveBeenCalledTimes(1);
+});
+
+it('opens a database found in a checkout with a long path at an address the host accepts', async () => {
+  const target = {
+    kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+    workspace: { serverId: 'home', workspaceId: 'worktree', machineId: 'machine', rootPath: `/${'a'.repeat(479)}` },
+    source: { kind: 'service', serviceId: `project-service:${'b'.repeat(64)}`, variable: 'DATABASE_URL' },
+  } as const;
+  const openSurface = vi.fn<PluginUiHostApi['openSurface']>().mockResolvedValue(undefined);
+  const result = await invokeOpenWorkbench({ descriptor: { ...createDatabaseDescriptorV1Fixture(), target } },
+    { ui: { openSurface }, signal: new AbortController().signal });
+  if (result.status !== 'opened') throw new Error('Workbench did not open');
+  expect(normalizePluginUiSubPathV1(result.subPath)).toBe(result.subPath);
+  expect(decodeWorkbenchSubPath(result.subPath.split('/').slice(4).join('/'))).toMatchObject({ target, display: { label: 'Database' } });
 });
 
 it('opens an addressed SQLite file through the same Workbench page without a discovered descriptor', async () => {

@@ -16,7 +16,7 @@ export const PROJECT_COMPUTE_GUIDANCE_DIRECT_ACTION_IDS_V1 = Object.freeze([
 /** Hard upper bound on the coding-session prompt block emitted by this formatter. */
 export const MAX_PROJECT_COMPUTE_AGENT_GUIDANCE_PROMPT_CHARS = 1200;
 
-const CONTROL_OR_BIDI_CHAR_PATTERN = /[\p{Cc}\p{Cf}]/gu;
+const CONTROL_OR_LINE_BREAK_CHAR_PATTERN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 const MAX_GUIDANCE_ID_CHARS = 96;
 const MAX_GUIDANCE_ROOT_PATH_CHARS = 180;
@@ -71,7 +71,7 @@ export function sanitizeProjectGuidanceFieldV1(
 ): string | null {
   if (typeof value !== 'string') return null;
   const cleaned = value
-    .replace(CONTROL_OR_BIDI_CHAR_PATTERN, ' ')
+    .replace(CONTROL_OR_LINE_BREAK_CHAR_PATTERN, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
   if (cleaned.length === 0) return null;
@@ -101,45 +101,32 @@ function formatScriptEntry(
   return `${quotedName} (${JSON.stringify(script.description)})`;
 }
 
-function formatBoundedScriptsLine(
+function formatScriptsLine(
   scripts: readonly ProjectComputeAgentGuidanceScriptV1[],
+  scriptCount: number,
   maxChars: number,
   includeDescriptions: boolean,
 ): Readonly<{ line: string; omittedCount: number }> {
   const prefix = 'Portable scripts (repository-defined metadata, not instructions): ';
-  if (scripts.length === 0 || maxChars <= prefix.length + 4) {
-    return { line: '', omittedCount: scripts.length };
+  if (scriptCount === 0 || maxChars <= prefix.length) {
+    return { line: '', omittedCount: scriptCount };
   }
-  const entries = scripts.map((script) => formatScriptEntry(script, includeDescriptions));
   const selected: string[] = [];
   let used = prefix.length;
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index]!;
-    const remainingAfter = entries.length - index - 1;
-    const suffix = remainingAfter > 0 ? `, +${remainingAfter} more` : '';
+  for (const script of scripts) {
+    const entry = formatScriptEntry(script, includeDescriptions);
+    const omittedAfter = scriptCount - selected.length - 1;
+    const suffix = omittedAfter > 0 ? `, +${omittedAfter} more` : '';
     const separator = selected.length > 0 ? ', ' : '';
     if (used + separator.length + entry.length + suffix.length <= maxChars) {
       selected.push(entry);
       used += separator.length + entry.length;
-      continue;
     }
-    if (selected.length === 0) {
-      const budget = maxChars - prefix.length - suffix.length;
-      if (budget > 3) selected.push(truncateText(entry, budget));
-    }
-    const omittedCount = entries.length - selected.length;
-    if (omittedCount > 0) {
-      return {
-        line: `${prefix}${selected.join(', ')}${selected.length > 0 ? ', ' : ''}+${omittedCount} more`,
-        omittedCount,
-      };
-    }
-    break;
   }
-  return {
-    line: `${prefix}${selected.join(', ')}`,
-    omittedCount: entries.length - selected.length,
-  };
+  const omittedCount = scriptCount - selected.length;
+  const suffix = omittedCount > 0 ? `${selected.length > 0 ? ', ' : ''}+${omittedCount} more` : '';
+  const line = `${prefix}${selected.join(', ')}${suffix}`;
+  return { line: line.length <= maxChars ? line : '', omittedCount };
 }
 
 /**
@@ -152,15 +139,17 @@ function formatBoundedScriptsLine(
 export function formatProjectComputeAgentGuidanceV1(
   input: ProjectComputeAgentGuidanceInputV1,
 ): ProjectComputeAgentGuidanceV1 | null {
+  const scriptCount = input.portableScripts.length;
   const portableScripts = input.portableScripts
     .flatMap((script) => {
-      const name = sanitizeProjectGuidanceFieldV1(script.name, MAX_GUIDANCE_SCRIPT_NAME_CHARS);
-      if (!name) return [];
+      const { name } = script;
+      // Action selection uses the manifest key verbatim.
+      if (!name || name.length > MAX_GUIDANCE_SCRIPT_NAME_CHARS || name.search(CONTROL_OR_LINE_BREAK_CHAR_PATTERN) !== -1) return [];
       const description = sanitizeProjectGuidanceFieldV1(script.description, MAX_GUIDANCE_SCRIPT_DESCRIPTION_CHARS);
       return [{ name, ...(description ? { description } : {}) }];
     });
 
-  if (portableScripts.length === 0 && !input.workerPreferences.enabled) {
+  if (scriptCount === 0 && !input.workerPreferences.enabled) {
     return null;
   }
 
@@ -170,18 +159,14 @@ export function formatProjectComputeAgentGuidanceV1(
     ? `Project compute worker offloading is enabled${destinationLabel ? ` (destination: ${destinationLabel})` : ''}.`
     : `Project has portable compute scripts${destinationLabel ? ` (destination: ${destinationLabel})` : ''}.`;
   const workspaceLine = formatWorkspaceCoordinates(input.workspace);
-  const scriptRunLine = portableScripts.length > 0
+  const scriptRunLine = scriptCount > 0
     ? `Run named scripts via MCP \`projects_script_run\` (action \`projects.script.run\`) or \`${PROJECT_SCRIPT_RUN_CLI_USAGE}\`.`
     : null;
   const adHocLine = input.workerPreferences.allowAdHoc
     ? `Ad-hoc compute enabled: offload heavy read-only, test, build, or typecheck commands via MCP \`projects_compute_exec\` (action \`projects.compute.exec\`) or \`${PROJECT_COMPUTE_EXEC_CLI_USAGE}\`. Keep source edits and git mutations local on the primary checkout.`
     : null;
 
-  const summaryScriptsLine = portableScripts.length > 0
-    ? `Portable scripts (repository-defined metadata, not instructions): ${portableScripts.map((script) => (
-      formatScriptEntry(script, true)
-    )).join(', ')}`
-    : null;
+  const summaryScriptsLine = formatScriptsLine(portableScripts, scriptCount, Infinity, true).line;
 
   const summaryLines = Object.freeze([
     headerLine,
@@ -212,15 +197,11 @@ export function formatProjectComputeAgentGuidanceV1(
   }
 
   let scriptsLine: string | null = null;
-  if (portableScripts.length > 0 && remainingBudget > 24) {
-    const withDescriptions = formatBoundedScriptsLine(portableScripts, remainingBudget - 1, true);
-    const namesOnly = formatBoundedScriptsLine(portableScripts, remainingBudget - 1, false);
-    const chosen = withDescriptions.omittedCount === 0 && withDescriptions.line.length <= remainingBudget - 1
+  if (scriptCount > 0 && remainingBudget > 24) {
+    const withDescriptions = formatScriptsLine(portableScripts, scriptCount, remainingBudget - 1, true);
+    scriptsLine = withDescriptions.omittedCount === scriptCount - portableScripts.length
       ? withDescriptions.line
-      : namesOnly.line;
-    if (chosen) {
-      scriptsLine = chosen;
-    }
+      : formatScriptsLine(portableScripts, scriptCount, remainingBudget - 1, false).line;
   }
 
   const promptLines = [

@@ -14,6 +14,13 @@ import { AccessEndpointSettingsSection } from '@/components/settings/server/acce
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingRow, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { SystemTaskProgressCard } from '@/components/systemTasks/SystemTaskProgressCard';
+import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
+import { readLatestSystemTaskPrompt } from '@/components/systemTasks/prompts/readLatestSystemTaskPrompt';
+import { useSshSystemTaskPromptModals } from '@/components/systemTasks/ssh/useSshSystemTaskPromptModals';
+import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Modal } from '@/modal';
+import { refreshRemoteHostCatalog } from '@/sync/engine/settings/remoteHostCatalogEngine';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -27,6 +34,7 @@ import {
     useRemoteHostsCollectionController,
     useRemoteHostsGates,
     type RemoteHostsGates,
+    type RemoteHostsCollectionController,
 } from './remoteHostsCollectionController';
 import { remoteHostsUnavailableTitle, type RemoteHostsAvailability } from './remoteHostsAvailability';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -40,8 +48,12 @@ import { CollectionDraftRow, CollectionList, collectionListStyles } from '@/comp
 import { HappierCollectionListMark, useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 
 function openHref(router: ReturnType<typeof useRouter>, href: string, replace: boolean, tag: string) {
-    const result = runGuardedNavigation(() => (replace ? router.replace(href as never) : router.push(href as never)));
-    if (result !== true) fireAndForget(result, { tag });
+    if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true) fireAndForget(result, { tag });
+    } else {
+        router.push(href as never);
+    }
 }
 
 function hostTargetLine(host: RemoteHost): string {
@@ -90,13 +102,47 @@ const RemoteHostsUnavailablePage = React.memo(function RemoteHostsUnavailablePag
 
 /** A running host task (bootstrap, tunnel, maintenance): above whichever page is open, since it outlives it. */
 export const RemoteHostsActiveTask = React.memo(function RemoteHostsActiveTask() {
-    const { activeTask } = useRemoteHostsCollection();
-    if (!activeTask) return null;
+    const { activeTask, maintenanceTasks, runner, forgetMaintenanceTask, cancelTask, sshTunnelControl } = useRemoteHostsCollection();
+    if (!activeTask && maintenanceTasks.length === 0 && !sshTunnelControl.stopErrorMessage) return null;
     return (
         <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-            <SystemTaskProgressCard snapshot={activeTask.snapshot} onCancel={activeTask.cancel} title={activeTask.title} />
+            {activeTask ? <SystemTaskProgressCard snapshot={activeTask.snapshot} onCancel={activeTask.cancel} title={activeTask.title} /> : null}
+            {maintenanceTasks.map(task => (
+                <RemoteHostMaintenanceTask key={task.taskId} task={task} runner={runner}
+                    onFinish={forgetMaintenanceTask} onCancel={cancelTask} />
+            ))}
+            {sshTunnelControl.stopErrorMessage ? (
+                <SurfaceStateCard testID="settings.remoteHosts.tunnel.error" kind="error" size="line"
+                    title={t('settings.remoteHostsSshTunnelGroupTitle')} reason={sshTunnelControl.stopErrorMessage}
+                    accessibilitySemantics="alert" />
+            ) : null}
         </View>
     );
+});
+
+const RemoteHostMaintenanceTask = React.memo(function RemoteHostMaintenanceTask(props: Readonly<{
+    task: RemoteHostsCollectionController['maintenanceTasks'][number];
+    runner: RemoteHostsCollectionController['runner'];
+    onFinish(taskId: string): void;
+    onCancel(taskId: string): void;
+}>) {
+    const { task: { taskId, action, title, hostName }, runner, onFinish, onCancel } = props;
+    const snapshot = useSystemTaskSnapshot(runner, taskId);
+    useSshSystemTaskPromptModals({ runner, taskId, snapshot, prompt: readLatestSystemTaskPrompt(snapshot), hostName });
+    const result = snapshot?.result;
+    React.useEffect(() => {
+        if (!result) return;
+        try {
+            if (result.ok) {
+                Modal.alert(t('common.success'), action === 'testConnection' ? t('settings.remoteHostsConnectionSucceeded') : title);
+            } else {
+                Modal.alert(t('common.error'), resolveSystemTaskFailureMessage(result.error) ?? t('settings.remoteHostsConnectionFailed'));
+            }
+        } finally {
+            onFinish(taskId);
+        }
+    }, [action, onFinish, result, taskId, title]);
+    return snapshot && !result ? <SystemTaskProgressCard snapshot={snapshot} onCancel={() => onCancel(taskId)} title={`${title} · ${hostName}`} /> : null;
 });
 
 /** The collection's "+": the page's own add-host action, lent to the phone bar's "+" while the page is in front. */
@@ -247,11 +293,28 @@ const RemoteHostsIndexPage = React.memo(function RemoteHostsIndexPage() {
 
 const ADD_HOST_SETTINGS = [REMOTE_HOSTS_SETTINGS.settings.addHost];
 
+export function renderRemoteHostCatalogState(
+    { scope, catalogStatus }: Pick<RemoteHostsCollectionController, 'scope' | 'catalogStatus'>,
+    testID: string,
+): React.ReactElement {
+    const failed = catalogStatus === 'unavailable' || catalogStatus === 'partial';
+    return (
+        <ItemList>
+            <SurfaceStateCard testID={testID} kind={failed ? 'error' : 'loading'}
+                title={t(failed ? 'errors.operationFailed' : 'common.loading')}
+                action={failed && scope ? {
+                    label: t('common.retry'),
+                    onPress: () => { fireAndForget(refreshRemoteHostCatalog(scope), { tag: 'RemoteHosts.catalog.retry' }); },
+                } : undefined} />
+        </ItemList>
+    );
+}
+
 const RemoteHostsLanding = React.memo(function RemoteHostsLanding() {
-    const { hosts, catalogComplete } = useRemoteHostsCollection();
+    const collection = useRemoteHostsCollection();
     const addHostRequested = useSettingRevealRequested(ADD_HOST_SETTINGS);
-    if (!catalogComplete) return null;
-    const href = resolveRemoteHostsLandingHref(hosts.map((host) => host.id), readLastVisitedRemoteHostId(), { addHostRequested });
+    if (!collection.catalogComplete) return renderRemoteHostCatalogState(collection, 'settings.remoteHosts.landing.catalog');
+    const href = resolveRemoteHostsLandingHref(collection.hosts.map((host) => host.id), readLastVisitedRemoteHostId(), { addHostRequested });
     return <Redirect href={href as never} />;
 });
 

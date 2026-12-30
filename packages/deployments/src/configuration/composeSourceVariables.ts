@@ -1,24 +1,10 @@
-/** Compose's escaped $$ is literal; default/required expressions still name an input. */
-export function* composeInterpolationReferences(value: string): Generator<Readonly<{ name: string; optional: boolean }>> {
-    for (const token of value.matchAll(/\$\$|\$(?:\{([_a-zA-Z][_a-zA-Z0-9]*)(:?[-+])?|([_a-zA-Z][_a-zA-Z0-9]*))/gu)) {
-        const name = token[1] ?? token[3];
-        // `${NAME:-default}` and `${NAME:+alternative}` say what happens without a value.
-        if (name) yield { name, optional: token[2] !== undefined };
-    }
-}
+import { composeInterpolationReferences } from '@happier-dev/protocol/deployments/composeInterpolationV1';
+import { composeEnvironmentEntriesV1 } from '@happier-dev/protocol/deployments/composeEnvironmentV1';
+
+export { composeInterpolationReferences };
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
     value !== null && typeof value === 'object' && !Array.isArray(value);
-
-/** Compose keeps the author's form: `["NAME", "NAME=value"]` stays a list, `{ NAME: value }` a map where null is bare. */
-function environmentEntries(value: unknown): readonly Readonly<{ name: string; bare: boolean }>[] {
-    if (Array.isArray(value)) return value.flatMap(entry => {
-        if (typeof entry !== 'string') return [];
-        const end = entry.indexOf('=');
-        return [{ name: end < 0 ? entry : entry.slice(0, end), bare: end < 0 }];
-    });
-    return isRecord(value) ? Object.entries(value).map(([name, entry]) => ({ name, bare: entry === null })) : [];
-}
 
 export type ComposeSourceVariables = Readonly<{
     /** Names the Compose file reads or passes on; null when an env file may read others, which no model shows. */
@@ -53,12 +39,14 @@ export function composeSourceVariables(model: Readonly<Record<string, unknown>>)
         if (!isRecord(service)) continue;
         // Happier gives a service every bound name its environment lists, also one the file sets itself. A bare name
         // (`environment: [NAME]`) takes its value from outside.
-        for (const { name, bare } of environmentEntries(service.environment)) {
+        for (const [name, value] of composeEnvironmentEntriesV1(service.environment)) {
             used.add(name);
-            if (bare) withoutDefault.add(name);
+            if (value === null) withoutDefault.add(name);
         }
         // A bare build argument takes the bound value too; whether its Dockerfile has a default is not known here.
-        for (const { name, bare } of environmentEntries(isRecord(service.build) ? service.build.args : undefined)) if (bare) used.add(name);
+        for (const [name, value] of composeEnvironmentEntriesV1(isRecord(service.build) ? service.build.args : undefined)) {
+            if (value === null) used.add(name);
+        }
         readsEnvironmentFile ||= Array.isArray(service.env_file) ? service.env_file.length > 0 : service.env_file !== undefined;
     }
     for (const kind of [model.secrets, model.configs]) for (const source of isRecord(kind) ? Object.values(kind) : []) {

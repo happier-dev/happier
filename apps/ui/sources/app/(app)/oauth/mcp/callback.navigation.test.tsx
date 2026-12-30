@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -51,6 +52,15 @@ const callbacks = [
   { path: '/oauth/connected-account/callback', Route: ConnectedAccountCallback, prefix: 'connected-account-oauth-callback', canonical: `${window.location.origin}/oauth/connected-account/callback` },
   { path: '/oauth/mcp/callback', Route: McpCallback, prefix: 'mcp-oauth-callback', canonical: 'https://cloud.happier.dev/oauth/mcp/callback' },
 ];
+const prefixedBase = '/clients/ui';
+const coldCallbacks = [
+  ...callbacks.map(callback => ({ ...callback, base: '' })),
+  {
+    ...callbacks[0]!,
+    base: prefixedBase,
+    canonical: resolveConnectedAccountOAuthCallbackUrlV1({ homeWebappUrl: window.location.origin + prefixedBase }),
+  },
+];
 const clipboard = vi.fn(async (_value: string) => {});
 let locks: ReturnType<typeof installWebLockManagerMock>;
 beforeEach(() => {
@@ -62,13 +72,16 @@ beforeEach(() => {
 afterEach(async () => {
   await standardCleanup();
   locks.restore();
-  for (const callback of callbacks) releaseCapturedConnectedAccountOAuthCallbackUrl(callback.canonical);
+  for (const callback of coldCallbacks) releaseCapturedConnectedAccountOAuthCallbackUrl(callback.canonical);
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-it.each(callbacks)('keeps $path query-free through lazy route hydration and Copy code', async ({ path, Route, prefix, canonical }) => {
+it.each(coldCallbacks)('keeps $base $path query-free through lazy route hydration and Copy code', async ({ base, path, Route, prefix, canonical }) => {
+  vi.stubEnv('EXPO_BASE_URL', base);
+  expect(window.opener).toBeFalsy();
   const original = `${canonical}${query}&provider_extra=private`;
-  window.history.replaceState(null, '', `${path}${query}&provider_extra=private`);
+  window.history.replaceState(null, '', `${base}${path}${query}&provider_extra=private`);
   const replace = vi.spyOn(window.history, 'replaceState');
   const push = vi.spyOn(window.history, 'pushState');
   captureConnectedAccountOAuthCallbackUrl();
@@ -97,7 +110,7 @@ it.each(callbacks)('keeps $path query-free through lazy route hydration and Copy
   await screen.pressByTestIdAsync(`${prefix}:copy`);
   expect(clipboard).toHaveBeenCalledWith(original);
   expect(new Set(keys)).toEqual(new Set([initialKey]));
-  expect(window.location.pathname).toBe(path);
+  expect(window.location.pathname).toBe(base + path);
   expect(window.location.search).toBe('');
   expect([...replace.mock.calls, ...push.mock.calls].every(([, , href]) => new URL(String(href), window.location.origin).search === '')).toBe(true);
   expect(readCapturedConnectedAccountOAuthCallbackUrl(canonical)).toBeUndefined();

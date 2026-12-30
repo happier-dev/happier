@@ -94,6 +94,6 @@ export function validateManagedIdentityProviderDraft(
 }
 
 // This is field syntax only. Eligibility comparison/normalization stays with the provider owner.
-function splitAllowEntries(value: string): string[] {
+export function splitAllowEntries(value: string): string[] {
     return value.split(/\r?\n/u).map((entry) => entry.trim()).filter(Boolean);
 }

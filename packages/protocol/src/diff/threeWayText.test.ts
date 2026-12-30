@@ -22,4 +22,21 @@ describe('three-way text review', () => {
     expect(compareThreeWayTextV1('a\nb\n', 'same\nb\n', 'same\nb\n').text).toBe('same\nb\n');
     expect(compareThreeWayTextV1('', 'mine', 'author').text).toBe('mine');
   });
+  it('keeps both unterminated alternatives on lines of their own', () => {
+    for (const [base, separator] of [['', '\n'], ['intro\r\n', '\r\n']] as const) {
+      const comparison = compareThreeWayTextV1(base, `${base}Keep notes`, `${base}Run tests.`);
+      const conflict = comparison.segments.find(segment => segment.kind === 'conflict')!;
+      expect(resolveThreeWayTextV1(comparison, { [conflict.index]: 'both' })).toBe(`${base}Keep notes${separator}Run tests.`);
+    }
+  });
+  it('asks when one side takes the last line end away and the other appends after it', () => {
+    for (const eol of ['\n', '\r\n']) {
+      const comparison = compareThreeWayTextV1(`Keep notes${eol}`, 'Keep notes', `Keep notes${eol}Run tests.`);
+      const conflict = comparison.segments.find(segment => segment.kind === 'conflict')!;
+      expect(conflict).toMatchObject({ mine: 'Keep notes', theirs: `Keep notes${eol}Run tests.` });
+      expect(resolveThreeWayTextV1(comparison, { [conflict.index]: 'theirs' })).toBe(`Keep notes${eol}Run tests.`);
+      expect(compareThreeWayTextV1(`Keep notes${eol}`, `Keep notes${eol}Run tests.`, 'Keep notes').segments.some(segment => segment.kind === 'conflict')).toBe(true);
+      expect(compareThreeWayTextV1(`Keep notes${eol}`, `Keep my notes${eol}`, `Keep notes${eol}Run tests.`).text).toBe(`Keep my notes${eol}Run tests.`);
+    }
+  });
 });

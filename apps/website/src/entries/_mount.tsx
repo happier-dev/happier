@@ -78,11 +78,13 @@ export function mount(locale: Locale, { analytics = true } = {}): void {
      * LocaleSuggestion renders nothing on the server — it decides from
      * navigator.language, which the build does not have — so unlike every other
      * island it has no prerendered container to hydrate. It gets a root of its
-     * own, appended rather than matched.
+     * own, placed before the page: the offer comes first in document and
+     * keyboard order, where App puts it too, and not after the footer. The offer
+     * is out of flow, so its late arrival moves nothing.
      */
     const suggestion = document.createElement('div');
     suggestion.style.display = 'contents';
-    document.body.appendChild(suggestion);
+    document.body.prepend(suggestion);
     createRoot(suggestion).render(
         <StrictMode>
             <LocaleProvider locale={locale} path={window.location.pathname} availableLocales={availableLocales}>

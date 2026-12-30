@@ -6,7 +6,7 @@ import {
 } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/sessions/transcript/events/runtimeIssueMessage';
 
-import { withCursorEngine } from './acp';
+import { withCursorEngine, withCustomAcpEngine } from './acp';
 import { openSession, startRun } from './host';
 
 const chunk = (text: string) => ({
@@ -63,6 +63,43 @@ describe.each([
       } finally {
         await conversation.dispose();
       }
+    });
+  });
+});
+
+describe.each([
+  ['Session', openSession],
+  ['Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true })],
+] as const)('ACP error data in a %s', (_surface, start) => {
+  it('keeps the recorded Cursor startup reason from the structured error', async () => {
+    await withCursorEngine(async engine => {
+      const reason = 'Failed to open browser for login.';
+      engine.vendor.refuseStart('Invalid params', -32602, {
+        message: `${reason} Please visit: https://cursor.com/loginDeepControl?challenge=X`,
+      });
+      const conversation = await start(engine, 'First message').catch((error: unknown) => error as Error);
+      if (conversation instanceof Error) {
+        expect(conversation.message).toContain(reason);
+      } else {
+        try {
+          expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+        } finally { await conversation.dispose(); }
+      }
+    });
+  });
+
+  it('keeps the recorded Goose prompt reason from the plain error data', async () => {
+    await withCustomAcpEngine(async engine => {
+      const conversation = await start(engine, 'Continue after stopping.');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+        const reason = 'session already has active run';
+        await engine.vendor.replay!([{
+          id: '$prompt', error: { code: -32602, message: 'Invalid params',
+            data: reason + ' `run_recording`; use _goose/unstable/session/steer' },
+        }]);
+        expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+      } finally { await conversation.dispose(); }
     });
   });
 });

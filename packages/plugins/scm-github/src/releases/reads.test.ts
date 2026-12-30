@@ -64,6 +64,30 @@ describe('release producer semantic and request cost contracts', () => {
     cold.dispose();
   });
 
+  it('starts fresh when a release reopens before its cancelled read settles', async () => {
+    const release = createForgeReleaseV1Fixture();
+    const input = { repository: release.repository, repositoryId: release.repositoryId, releaseId: release.releaseId };
+    const cancelled = new AbortController();
+    let finishCancelled!: () => void;
+    const pending = new Promise<void>(resolve => { finishCancelled = resolve; });
+    let calls = 0;
+    const reads = createGithubReleaseReadsV1({ invoke: async () => {
+      if (++calls === 1) await pending;
+      return { kind: 'value', value: release };
+    } });
+    const first = reads.read('readRelease', input, cancelled.signal);
+    cancelled.abort();
+    await expect(first).resolves.toMatchObject({ kind: 'unavailable', failure: { code: 'github_release_read_cancelled' } });
+    const reopened = reads.read('readRelease', input);
+    const simultaneous = reads.read('readRelease', input);
+    finishCancelled();
+    const [a, b] = await Promise.all([reopened, simultaneous]);
+    expect(a).toEqual({ kind: 'value', value: release });
+    expect(b).toBe(a);
+    expect(calls).toBe(2);
+    reads.dispose();
+  });
+
   it('retracts retained private values on authority retirement', async () => {
     const release = createForgeReleaseV1Fixture({ repositoryVisibility: 'private' });
     const reads = createGithubReleaseReadsV1({ invoke: async () => ({ kind: 'value', value: release }) });

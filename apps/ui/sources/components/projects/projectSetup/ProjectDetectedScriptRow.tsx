@@ -1,3 +1,4 @@
+import type { ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -10,6 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -31,6 +33,7 @@ export const DetectedRow = React.memo(function DetectedRow(props: Readonly<{
   operationLifetime: ProjectScriptsController['operationLifetime'];
   pending: boolean;
   failureCode: string | null;
+  packageManagerVersion?: ProjectPackageManagerVersionV1;
   run: ProjectScriptsController['run'];
   compact: boolean;
   showDivider: boolean;
@@ -56,7 +59,7 @@ export const DetectedRow = React.memo(function DetectedRow(props: Readonly<{
   return <ProjectScriptRow testID={props.testID} workspace={props.workspace}
     name={source.target} badge={null} command={describeProjectCommandSource(source).command}
     nativeSource={source} accountId={props.accountId} portable={false} operation={operation}
-    idleText="" pending={props.pending} failureCode={props.failureCode} compact={props.compact}
+    idleText="" pending={props.pending} failureCode={props.failureCode} packageManagerVersion={props.packageManagerVersion} compact={props.compact}
     showDivider={props.showDivider} onRun={onRun} />;
 });
 
@@ -104,7 +107,32 @@ function FoundNativeReferenceRow(props: Omit<React.ComponentProps<typeof Item>, 
   </ExpandableItem>;
 }
 
+/** Keep the initial Found page bounded while leaving later references reachable. */
+const FOUND_PAGE_ROWS = 120;
+
+export function useFoundRowPage() {
+  const [rows, setRows] = React.useState(FOUND_PAGE_ROWS);
+  const more = React.useCallback(() => setRows((current) => current + FOUND_PAGE_ROWS), []);
+  return { rows, more };
+}
+
+/** The way to the next page of found references, under the rows it continues. */
+export function FoundShowMore(props: Readonly<{ testID: string; hidden: number; onPress: () => void }>) {
+  return (
+    <View style={styles.showMore}>
+      <RoundButton
+        testID={props.testID}
+        size="small"
+        display="secondary"
+        title={t('projects.scripts.showMore', { count: Math.min(props.hidden, FOUND_PAGE_ROWS) })}
+        onPress={props.onPress}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  showMore: { flexDirection: 'row', paddingHorizontal: PAGE_LIST_METRICS.pageTextInsetPx, paddingTop: theme.space.s8 },
   setupTail: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
   mono: { ...Typography.mono() },
   badge: { marginLeft: theme.space.s8 },

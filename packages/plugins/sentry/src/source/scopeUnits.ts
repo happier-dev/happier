@@ -12,6 +12,7 @@ import {
 
 import { createSentryApiClient } from '../api/sentryApiClient.js';
 import { classifySentryFailure } from '../api/sentryFailure.js';
+import { decodeSentryResponse } from '../api/sentryResponse.js';
 import { readSentryNextPageRelation } from '../api/sentryLinkHeader.js';
 import { isSentryNumericId } from '../instances/sentryCollisionScope.js';
 import { decodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
@@ -60,16 +61,12 @@ export async function listSentryScopeUnits(
   const outcome = await client.request({ url: url.toString(), operation: 'projects' });
   if (outcome.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(outcome.failure) };
   const { response } = outcome;
-  if (response.status !== 200) {
-    return { kind: 'failed', failure: toTriageFailure(classifySentryFailure({
-      kind: 'status', operation: 'projects', response, nowMs: Date.now(),
-    })) };
+  const decoded = decodeSentryResponse(response, 'projects', Date.now());
+  if (!decoded.ok) return { kind: 'failed', failure: toTriageFailure(decoded.failure) };
+  const { body } = decoded;
+  if (!Array.isArray(body)) {
+    return { kind: 'failed', failure: toTriageFailure(classifySentryFailure({ kind: 'unparseable', operation: 'projects', response })) };
   }
-  let body: unknown;
-  try { body = JSON.parse(response.bodyText); } catch {
-    return { kind: 'failed', failure: sourceFailure(SENTRY_FAILURE_CODES.responseUnparseable) };
-  }
-  if (!Array.isArray(body)) return { kind: 'failed', failure: sourceFailure(SENTRY_FAILURE_CODES.responseUnparseable) };
   const byId = new Map<string, TriageSourceScopeUnitV1>();
   let failure: TriageSourceFailureV1 | undefined;
   const rows: readonly unknown[] = body;

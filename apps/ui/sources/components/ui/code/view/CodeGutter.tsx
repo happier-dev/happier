@@ -15,7 +15,9 @@ function NumberColumn(props: { value: string; digits: number; current?: boolean 
 }
 
 /** `current`: the line carries the current-line band, so its number reads in ink (files lab `.ln.cur .n`). */
-export function CodeGutter(props: { line: CodeLine; showLineNumbers?: boolean; lineNumberDigits?: number; current?: boolean }) {
+export function CodeGutter(props: { line: CodeLine; showLineNumbers?: boolean; lineNumberDigits?: number; current?: boolean;
+    /** One number for each line, the one it has now, as a page of a few lines reads. */
+    singleLineNumber?: boolean }) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { line } = props;
@@ -29,14 +31,14 @@ export function CodeGutter(props: { line: CodeLine; showLineNumbers?: boolean; l
     }
 
     const left = line.oldLine ? String(line.oldLine) : '';
-    const right = line.newLine ? String(line.newLine) : '';
+    const right = line.newLine ? String(line.newLine) : props.singleLineNumber ? left : '';
     const digits = Math.max(props.lineNumberDigits ?? 1, left.length, right.length);
 
     // Diff lines keep two right-aligned number columns (old, new) so "7 8" never reads as "78";
     // a file view has only its own line number.
     return (
         <View style={styles.gutter}>
-            {line.kind === 'file' ? null : <NumberColumn value={left} digits={digits} current={props.current} />}
+            {line.kind === 'file' || props.singleLineNumber ? null : <NumberColumn value={left} digits={digits} current={props.current} />}
             <NumberColumn value={right} digits={digits} current={props.current} />
         </View>
     );

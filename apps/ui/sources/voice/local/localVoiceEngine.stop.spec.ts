@@ -3,12 +3,19 @@ import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { describe, expect, it, vi } from 'vitest';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
-import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import {
+  ExecutionRunTurnStreamReadRequestSchema,
+  ExecutionRunTurnStreamReadResponseSchema,
+  ExecutionRunTurnStreamStartV2RequestSchema,
+} from '@happier-dev/protocol/execution/runs/streaming';
+import { runtimeFailureDiagnosticLocalId, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
   localVoiceAgentRpc,
+  machineRpcWithServerScope,
   emitSpeechRecEvent,
   expoSpeechSpeak,
   expoSpeechStop,
@@ -37,7 +44,7 @@ afterAll(() => restoreHarnessModuleLoader());
 describe('local voice engine stop', () => {
   registerLocalVoiceEngineHarnessHooks();
 
-  it('completes public Start, a captured Agent turn and End, releasing the Run and microphone', async () => {
+  it.each(['control', 'voice'] as const)('completes public Start, a captured Agent turn and End by %s, releasing the Run and microphone', async end => {
     const storage = await getStorage();
     const voice = storage.getState().settings.voice;
     const local = readLocalConversationVoiceSettings(voice);
@@ -70,10 +77,21 @@ describe('local voice engine stop', () => {
     const respond = sessionRpcWithServerScope.getMockImplementation();
     if (!respond) throw new Error('Missing external daemon Socket responder');
     let replyPublished = false;
+    let voiceEndReply: 'none' | 'pending' | 'sent' = 'none';
     // The external daemon publishes its reply through Home's Socket/HTTP
     // boundary; Sync, projection and rendered message state stay real.
     sessionRpcWithServerScope.mockImplementation(async request => {
       const result = await respond(request);
+      if (voiceEndReply !== 'none' && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        const { streamId } = ExecutionRunTurnStreamReadResponseSchema.parse(result);
+        const events = voiceEndReply === 'pending' ? [
+          { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
+            effectId: 'close-the-call', action: { t: 'endVoiceCall', args: {} } } },
+          { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text: '' } },
+        ] : [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 0, text: '' } }];
+        voiceEndReply = 'sent';
+        return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
+      }
       if (!replyPublished && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
         const done = ExecutionRunTurnStreamReadResponseSchema.parse(result).events.find(event => event.t === 'done');
         if (done?.t === 'done') {
@@ -107,9 +125,21 @@ describe('local voice engine stop', () => {
         expect.objectContaining({ kind: 'user-text', text: 'Read the project instructions.' }),
         expect.objectContaining({ kind: 'agent-text', text: 'Daemon reply' }),
       ]));
-      expect(await executeVoiceConversationAction('ui.voice_global.end', {
-        expectedAttempt: getVoiceSessionPresentedAttemptId(),
-      }, { navigate() {} })).toMatchObject({ status: 'completed' });
+      if (end === 'voice') {
+        const { getVoiceActionFunctionTools } = await import('@happier-dev/protocol/voice/actions');
+        expect(getVoiceActionFunctionTools().some(tool => tool.name === 'endVoiceCall')).toBe(true);
+        voiceEndReply = 'pending';
+        await lifecycle.bargeIn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
+        const stoppedBeforeEnd = speechRecStop.mock.calls.length;
+        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: "That's all, bye.", confidence: 0.9 }] });
+        await lifecycle.commitInput(VOICE_AGENT_GLOBAL_SESSION_ID);
+        expect(speechRecStop.mock.calls.length).toBeGreaterThan(stoppedBeforeEnd);
+      } else {
+        expect(await executeVoiceConversationAction('ui.voice_global.end', {
+          expectedAttempt: getVoiceSessionPresentedAttemptId(),
+        }, { navigate() {} })).toMatchObject({ status: 'completed' });
+      }
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
       expect(lifecycle.getSnapshot().errorMessage).toBeUndefined();
       expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(false);
@@ -179,7 +209,7 @@ describe('local voice engine stop', () => {
       const cancelling = executeVoiceConversationAction('ui.voice_global.turn_control', {
         expectedAttempt, control: 'cancel',
       }, { navigate() {} });
-      // Cancel leaves Thinking at once, then joins the submission it cannot unsend.
+      // Cancel leaves Thinking and the admitted submission continues.
       await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.mode !== 'thinking');
       acknowledgeEnqueue.resolve();
       expect(await cancelling).toMatchObject({ status: 'completed' });
@@ -188,6 +218,112 @@ describe('local voice engine stop', () => {
     } finally {
       acknowledgeEnqueue.resolve();
       await lifecycle.stop(target.sessionId);
+      unsubscribe();
+    }
+  });
+
+  it('reopens Local input after Cancel reply while the admitted Session send still awaits Home', async () => {
+    const storage = await getStorage();
+    const voice = storage.getState().settings.voice;
+    const local = readLocalConversationVoiceSettings(voice);
+    storage.__setState({ settings: { ...storage.getState().settings, voice: {
+      ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+      providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+        ...local, conversationMode: 'agent', handsFree: { ...local.handsFree, enabled: false },
+        agent: { ...local.agent, prewarmOnConnect: false,
+          transcript: { ...local.agent.transcript, persistenceMode: 'persistent' } },
+        stt: { ...local.stt, provider: 'device' }, tts: { ...local.tts, provider: 'device', autoSpeakReplies: true },
+      } } },
+    } } });
+    speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+    speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+    await loadLocalVoiceEngineWithCompatState();
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+    const { getVoiceSessionPresentedAttemptId, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+    const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+    const { localVoiceHomeId } = await import('./localVoiceEngine.testHarness');
+    const reachedHome = createDeferred<void>();
+    const acknowledgeHome = createDeferred<void>();
+    const reachedWeather = createDeferred<void>();
+    const answerWeather = createDeferred<void>();
+    const enqueue = localVoicePendingEnqueue.getMockImplementation();
+    const respond = sessionRpcWithServerScope.getMockImplementation();
+    if (!enqueue || !respond) throw new Error('Missing external Home or Daemon fixture');
+    localVoicePendingEnqueue.mockImplementation(async request => {
+      if (request.sessionId !== 's1') return enqueue(request);
+      reachedHome.resolve();
+      await acknowledgeHome.promise;
+      return acknowledgeLocalVoicePendingEnqueue(request);
+    });
+    const modelInputs: string[] = [];
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
+        modelInputs.push(ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload).message);
+        return { streamId: `local-turn-${modelInputs.length}` };
+      }
+      if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) return respond(request);
+      const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
+      if (streamId === 'local-turn-2') {
+        reachedWeather.resolve();
+        await answerWeather.promise;
+      }
+      const answer = streamId === 'local-turn-2' ? 'It is sunny.' : 'The build request was queued.';
+      const events = streamId === 'local-turn-1' ? [
+        { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
+          effectId: 'held-send', action: { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Check the build.', reply: 'none' } } } },
+        { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text: '' } },
+      ] : [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 0, text: answer } }];
+      return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
+    });
+    const lifecycle = createVoiceSessionLifecycleController();
+    setVoiceSessionLifecycleController(lifecycle);
+    acknowledgeVoiceSessionRuntimeReady(true);
+    const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+    lifecycle.setConfiguredProviderId('local_conversation');
+    const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+    let running: Promise<unknown> | undefined;
+    let cancelling: Promise<unknown> | undefined;
+    let weather: Promise<unknown> | undefined;
+    try {
+      await lifecycle.toggle(target);
+      const { canCommitInput } = lifecycle.getSnapshot();
+      expect(canCommitInput).toBe(true);
+      const expectedAttempt = getVoiceSessionPresentedAttemptId();
+      const control = (control: 'commit_input' | 'cancel') => executeVoiceConversationAction('ui.voice_global.turn_control', {
+        expectedAttempt, control,
+      }, { navigate() {} });
+      emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Tell this Session to check the build.', confidence: 0.9 }] });
+      running = control('commit_input');
+      await reachedHome.promise;
+      cancelling = control('cancel');
+      await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', canCommitInput: true }));
+      expect(await cancelling).toMatchObject({ status: 'completed' });
+
+      emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'What is the weather like?', confidence: 0.9 }] });
+      weather = control('commit_input');
+      await reachedWeather.promise;
+      acknowledgeHome.resolve();
+      await running;
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'thinking' });
+      expect(expoSpeechSpeak).not.toHaveBeenCalled();
+      answerWeather.resolve();
+      expect(await weather).toMatchObject({ status: 'completed' });
+
+      emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Was the build request sent?', confidence: 0.9 }] });
+      expect(await control('commit_input')).toMatchObject({ status: 'completed' });
+      expect(modelInputs).toHaveLength(3);
+      expect(modelInputs[1]).toContain('What is the weather like?');
+      expect(modelInputs[2]).toContain('Was the build request sent?');
+      expect(modelInputs[2]).not.toContain('"interruptedEffectId"');
+      expect(modelInputs[2]?.match(/"status":"accepted"/g)).toHaveLength(1);
+      expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['It is sunny.', 'The build request was queued.']);
+      expect(localVoicePendingEnqueue.mock.calls.filter(([request]) => request.sessionId === 's1')).toHaveLength(1);
+    } finally {
+      acknowledgeHome.resolve();
+      answerWeather.resolve();
+      await Promise.allSettled([running, cancelling, weather]);
+      await lifecycle.dispose();
       unsubscribe();
     }
   });
@@ -238,6 +374,8 @@ describe('local voice engine stop', () => {
       if (!previousRun || !retained) throw new Error('Expected admitted Voice Run and carrier');
       const primaryTerminal = ['terminal_run', 'inactive_terminal_carrier', 'terminal_with_duplicate', 'terminal_inventory_unreachable'].includes(targetState);
       if (primaryTerminal) previousRun.status = 'failed';
+      // With an ended Run and others still running, the turn moves to one of those; End then stops that one.
+      const primaryStopRefused = targetState !== 'sweep_terminal_member' && targetState !== 'terminal_with_duplicate';
       if (targetState === 'inactive_carrier' || targetState === 'inactive_terminal_carrier') {
         const carrier = storage.getState().sessions[retained.metadataSessionId];
         if (!carrier) throw new Error('Expected hydrated carrier');
@@ -266,9 +404,16 @@ describe('local voice engine stop', () => {
         if ((request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP && targetState !== 'sweep_terminal_member')
           || (targetState === 'terminal_inventory_unreachable' && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST)
           || ((targetState === 'unreachable' || targetState === 'inactive_carrier' || targetState === 'unreachable_with_duplicate') && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)
+          || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+          || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1
           || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
           refusedRequests.push(request.method);
-          return { ok: false, errorCode: 'target_unavailable', error: 'Target unavailable' };
+          const refusal = { ok: false, errorCode: 'target_unavailable', error: 'Target unavailable' };
+          if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START) {
+            // This also backs the signed Action fixture, which refused before creating a Run.
+            return { ...refusal, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+          }
+          return refusal;
         }
         return responder(request);
       });
@@ -290,14 +435,14 @@ describe('local voice engine stop', () => {
       expect(end.status).toBe('completed');
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
       expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(false);
-      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(targetState === 'sweep_terminal_member' ? 0 : 1);
+      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(primaryStopRefused ? 1 : 0);
       const endRequests = sessionRpcWithServerScope.mock.calls.slice(callsBeforeEnd).map(([request]) => request);
       // Only a refused primary Stop needs its exact Run observation. A lost
       // Session read retries that same observation through the retained Action.
       const readRouteUnavailable = targetState === 'inactive_carrier' || targetState === 'unreachable'
         || targetState === 'unreachable_with_duplicate';
       const endReads = endRequests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET);
-      expect(endReads).toHaveLength(targetState === 'sweep_terminal_member' ? 0 : readRouteUnavailable ? 2 : 1);
+      expect(endReads).toHaveLength(!primaryStopRefused ? 0 : readRouteUnavailable ? 2 : 1);
       expect(endReads.every(request => (request.payload as { runId?: string }).runId === previousRun.runId)).toBe(true);
       if (duplicateRuns.length) expect(duplicateRuns.map(run => run.status)).toEqual(
         targetState === 'sweep_terminal_member' ? ['failed', 'cancelled'] : ['cancelled', 'cancelled'],
@@ -339,7 +484,7 @@ describe('local voice engine stop', () => {
       else expect(freshDaemon.readRetainedRun()?.runId).toBe('after-unavailable-end');
       expect(freshDaemon.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(0);
       expect(previousRun.status).toBe(primaryTerminal ? 'failed' : 'running');
-      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(targetState === 'sweep_terminal_member' ? 0 : 1);
+      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(primaryStopRefused ? 1 : 0);
     } finally {
       warnings.mockRestore();
       sessionRpcWithServerScope.mockImplementation(targetState === 'unreachable_with_duplicate'
@@ -436,12 +581,18 @@ describe('local voice engine stop', () => {
       stopped.status = 'cancelled';
       const admissions = localVoiceAgentRpc.requests.filter(request => request.method.includes('ensure')).length;
       const { sendLocalVoiceAgentTextTurn } = await import('./localVoiceEngine');
+      const { INPUT_STOPPED_BEFORE_READ } = await import('@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason');
+      const { t } = await import('@/text');
       const ordinary = { localId: 'ordinary-terminal-input', deliveryCommand: 'interrupt_and_send' as const };
       await expect(sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'Ordinary input', ordinary))
-        .rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+        .rejects.toMatchObject({ rpcErrorCode: INPUT_STOPPED_BEFORE_READ });
       expect(localVoiceAgentRpc.requests.filter(request => request.method.includes('ensure'))).toHaveLength(admissions);
       expect(stopped.status).toBe('cancelled');
-      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', errorMessage: 'execution_run_not_allowed' });
+      await expect(executeVoiceConversationAction('ui.voice_global.get', {}, { navigate() {} }))
+        .resolves.toMatchObject({
+          status: 'completed',
+          voice: { status: 'disconnected', presentation: { failureMessage: t('session.runtimeFailure.inputStopped') } },
+        });
       const expectedAttempt = getVoiceSessionPresentedAttemptId();
       expect(expectedAttempt).toEqual(expect.any(String));
       await expect(executeVoiceConversationAction('ui.voice_global.end', { expectedAttempt: 'stale-attempt' }, { navigate() {} }))
@@ -631,6 +782,104 @@ describe('local voice engine stop', () => {
     }
   });
 
+  it('starts the same conversation again when its computer went away before End and came back', async () => {
+    const storage = await getStorage();
+    const { settings, machines } = storage.getState();
+    const local = readLocalConversationVoiceSettings(settings.voice);
+    const machine = machines['machine-1'];
+    const publishPresence = (active: boolean) => storage.__setState({ machines: { ...storage.getState().machines,
+      'machine-1': { ...machine, active, presenceProtocolVersion: 1 } } });
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+        ...local, conversationMode: 'agent', agent: { ...local.agent, prewarmOnConnect: true },
+        tts: { ...local.tts, autoSpeakReplies: false },
+      } } },
+    } } });
+    await loadLocalVoiceEngineWithCompatState();
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { localVoiceHomeId } = await import('./localVoiceEngine.testHarness');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId('local_conversation');
+    const respond = sessionRpcWithServerScope.getMockImplementation()!;
+    let away = false;
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (away) throw Object.assign(new Error('target unavailable'), { rpcErrorCode: 'target_unavailable' });
+      return respond(request);
+    });
+    try {
+      await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' });
+      await waitForLocalVoiceBoundaryEvent('agent-start');
+      const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
+      await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+      away = true;
+      publishPresence(false);
+      await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID).catch(() => undefined);
+      const failed = lifecycle.getSnapshot();
+      expect(failed).toMatchObject({ canStop: false, errorMessage: 'machine_offline', errorRecoveryAction: 'retry' });
+      away = false;
+      publishPresence(true);
+      await lifecycle.retry(failed.sessionId ?? '');
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+      expect(lifecycle.getAttemptTargetSessionAddress()).toEqual({ serverId: localVoiceHomeId, sessionId: 's1' });
+    } finally {
+      away = false;
+      await lifecycle.dispose();
+    }
+  });
+
+  it('Retry starts again while the failed first Start still waits for its conversation', async () => {
+    const storage = await getStorage();
+    const { settings } = storage.getState();
+    const local = readLocalConversationVoiceSettings(settings.voice);
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+      executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+        ...local, conversationMode: 'agent',
+        tts: { ...local.tts, provider: 'local_neural', autoSpeakReplies: true, localNeural: { model: 'kokoro',
+          assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
+      } } },
+    } } });
+    await loadLocalVoiceEngineWithCompatState();
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { localVoiceHomeId } = await import('./localVoiceEngine.testHarness');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId('local_conversation');
+    let connected = false;
+    const answer = createDeferred<void>();
+    setLocalVoiceHttpResponder(async request => {
+      if (!connected && request.path === '/v1/sessions' && request.method === 'POST') await answer.promise;
+      return undefined;
+    });
+    const machineRpc = machineRpcWithServerScope.getMockImplementation()!;
+    machineRpcWithServerScope.mockImplementation(async request => {
+      if (request.method !== RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return machineRpc(request);
+      if (!connected) throw new Error('socket has been disconnected');
+      return { ok: true, models: [] };
+    });
+    const first = lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }).catch(() => undefined);
+    try {
+      await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.errorRecoveryAction === 'retry');
+      connected = true;
+      await lifecycle.retry(lifecycle.getSnapshot().sessionId ?? '');
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+      expect(lifecycle.getSnapshot().errorCode).toBeUndefined();
+      answer.resolve();
+      await first;
+      // The late answer to the first Start changes nothing about the running call.
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+    } finally {
+      answer.resolve();
+      setLocalVoiceHttpResponder(null);
+      await lifecycle.dispose();
+    }
+  });
+
   it('stops Say before acquiring a fresh conversation microphone', async () => {
     const localVoiceEngine = await loadLocalVoiceEngineWithCompatState();
     const storage = await getStorage();
@@ -666,7 +915,10 @@ describe('local voice engine stop', () => {
     }
   });
 
-  it.each(['recorded', 'device', 'device-committed', 'recorded-starting', 'recorded-starting-finite', 'recorded-starting-replace', 'recorded-stop-failed', 'recorded-starting-stop-failed', 'recorded-muted'] as const)('discards %s conversation input before Say and keeps the conversation idle', async capture => {
+  it.each([
+    'recorded', 'device', 'device-committed', 'recorded-starting', 'recorded-starting-finite', 'recorded-starting-replace',
+    'recorded-stop-failed', 'recorded-starting-stop-failed', 'recorded-muted', 'recorded-reset', 'recorded-reset-then-end',
+  ] as const)('discards %s conversation input before Say and leaves the microphone idle', async capture => {
     const storage = await getStorage();
     const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
     storage.__setState({ settings: { ...storage.getState().settings, voice: {
@@ -781,6 +1033,18 @@ describe('local voice engine stop', () => {
       }
       await starting;
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
+      if (capture === 'recorded-reset' || capture === 'recorded-reset-then-end') {
+        // The iOS media server already discarded the recorder, so native can acknowledge the stop without a file.
+        const recorder = localVoiceSpeechOutputBoundary.fileRecording;
+        recorder.stop.mockResolvedValueOnce({});
+        if (capture === 'recorded-reset-then-end') await lifecycle.stop(target.sessionId);
+        expect(await executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Read after the audio reset.' }))
+          .toEqual({ status: 'completed' });
+        expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Read after the audio reset.']);
+        expect(recorder.stop.mock.calls).toEqual([[{ recordingId: 'local-engine-recording' }]]);
+        expect(localVoiceSpeechTranscription).not.toHaveBeenCalled();
+        return;
+      }
       if (capture === 'device-committed') {
         const enqueueEntered = createDeferred<void>();
         const acknowledgeEnqueue = createDeferred<void>();
@@ -1213,7 +1477,7 @@ describe('local voice engine stop', () => {
     });
   });
 
-  it('cancels an in-flight turn while keeping the conversation connected', async () => {
+  it.each(['cancel', 'input rejection'] as const)('settles an in-flight Direct turn on %s and stays connected', async outcome => {
     const storage = await getStorage();
     storage.__setState({
       settings: {
@@ -1259,14 +1523,31 @@ describe('local voice engine stop', () => {
     const observedStates: string[] = [];
     const unsubscribe = useVoiceConversationRuntimeStore.subscribe(({ snapshot }) => observedStates.push(snapshot.state));
     try {
-      const abortPromise = abortLocalVoiceTurn('s1');
-      expect(getVoiceConversationRuntimeSnapshot()).toMatchObject({
-        controlSessionId: 's1',
-        state: 'connected',
-        error: null,
-      });
-
-      await abortPromise;
+      if (outcome === 'input rejection') {
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        const { readRuntimeIssueMessageMeta } = await import('@/components/sessions/transcript/events/runtimeIssueMessage');
+        const inputId = localVoicePendingEnqueue.mock.lastCall?.[0].body.localId;
+        if (typeof inputId !== 'string') throw new Error('Expected an acknowledged Voice input id');
+        const issue = SessionRuntimeIssueV1Schema.parse({
+          v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+          code: 'plugin_mcp_preparation_unavailable', occurredAt: 1, inputRejected: true,
+        });
+        const publishRejection = (id: string) => publishLocalVoiceAssistantMessage({
+          sessionId: 's1', id, localId: runtimeFailureDiagnosticLocalId(id),
+          text: 'The Agent rejected the input.', meta: { source: 'runtime', runtimeIssueV1: issue },
+        });
+        await publishRejection('another-input');
+        await vi.waitFor(() => expect(readStoredSessionMessages(storage.getState(), 's1')
+          .some(row => row.localId === runtimeFailureDiagnosticLocalId('another-input'))).toBe(true));
+        expect(getVoiceConversationRuntimeSnapshot().state).toBe('thinking');
+        await publishRejection(inputId);
+        await vi.waitFor(() => expect(getVoiceConversationRuntimeSnapshot().state).toBe('connected'));
+        const row = readStoredSessionMessages(storage.getState(), 's1').find(message => message.localId === runtimeFailureDiagnosticLocalId(inputId));
+        expect(readRuntimeIssueMessageMeta(row?.meta)).toEqual(issue);
+        expect(expoSpeechSpeak).not.toHaveBeenCalled();
+      } else {
+        await abortLocalVoiceTurn('s1');
+      }
       await stopPromise;
 
       expect(getVoiceConversationRuntimeSnapshot()).toMatchObject({
@@ -1278,6 +1559,8 @@ describe('local voice engine stop', () => {
       expect(observedStates).not.toContain('disconnected');
     } finally {
       unsubscribe();
+      await abortLocalVoiceTurn('s1');
+      await stopPromise;
     }
   });
 

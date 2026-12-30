@@ -11,7 +11,7 @@ describe('Replay summary settings to Run Action', () => {
     it.each([
         { target: { kind: 'builtInAgent', agentId: 'claude' }, modelId: 'default' },
         { target: { kind: 'configuredAcpBackend', backendId: 'review-bot' }, modelId: 'custom/model' },
-    ])('runs predecessor $target.kind selection through the real start-and-wait Action with canonical model identity', async ({ target, modelId }) => {
+    ])('summarizes a stopped predecessor using the selected $target.kind model', async ({ target, modelId }) => {
         const runner = LlmTaskRunnerConfigV1Schema.parse({ v: 1, backendTarget: target, modelId, permissionMode: 'no_tools' });
         const requests: ExecutionRunStartRequest[] = [];
         // The answering Run host is the external process boundary. Schema, Action admission,
@@ -20,7 +20,9 @@ describe('Replay summary settings to Run Action', () => {
             ...createUnavailableActionTransportDeps(),
             executionRunCheckProtocolV2: async () => ({ ok: true }),
             executionRunStart: async (sessionId, input) => {
-                expect(sessionId).toBe('sess_parent');
+                if (sessionId === 'sess_parent') {
+                    return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
+                }
                 requests.push(ExecutionRunStartRequestSchema.parse(input));
                 return { runId: 'summary-run', callId: 'summary-call', sidechainId: 'summary-call' };
             },
@@ -31,7 +33,7 @@ describe('Replay summary settings to Run Action', () => {
                 latestToolResult: ' SUMMARY_OK ',
             } }),
         });
-        expect(await runReplaySummaryForDialog({ parentSessionId: 'sess_parent', choice: runner,
+        expect(await runReplaySummaryForDialog({ parentSessionId: 'sess_parent', sessionId: null, choice: runner,
             dialog: [{ role: 'User', createdAt: 1, text: 'hello' }, { role: 'Assistant', createdAt: 2, text: 'world' }],
             deps: { executeStart: (input, context) => executor.execute('execution.run.start', input, context),
                 // The machine's Agent catalog; an explicit choice must not depend on it.
@@ -46,5 +48,6 @@ describe('Replay summary settings to Run Action', () => {
         expect(request).toMatchObject({ intent: 'task', intentInput: { taskId: 'session_replay_summary' }, permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded' });
         expect(request.instructions).toContain('User: hello');
         expect(request.instructions).toContain('Assistant: world');
+        expect(request.instructions).toContain('Previous session id: sess_parent');
     });
 });

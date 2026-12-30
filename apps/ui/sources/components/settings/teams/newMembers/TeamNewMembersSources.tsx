@@ -68,12 +68,13 @@ export function TeamNewMembersSources(
   const retry = React.useCallback(() => controller.load(), [controller]);
   const settled = references.state.hasLoaded || rows.length > 0;
   const keySources = React.useMemo(() => rows.map((row) => row.source), [rows]);
+  const readFailed = status === 'offline' || status === 'refused';
   const loading =
-    !settled &&
+    !readFailed && !settled &&
     (resolution.kind === 'resolving' ||
       status === 'initial' ||
       status === 'loading');
-  const failed = !settled && !loading;
+  const failed = readFailed || (!settled && !loading);
 
   return (
     <TeamNewMembersSourcesView
@@ -113,8 +114,8 @@ export function TeamNewMembersSourcesView(
   const router = useRouter();
   const authoring = props.onSetSuggestedTask !== undefined;
   const openSource = React.useCallback(
-    (sourceId: string) => router.push(projectSourceRoute(sourceId) as never),
-    [router],
+    (sourceId: string) => router.push(projectSourceRoute(sourceId, props.homeServerId) as never),
+    [router, props.homeServerId],
   );
   return (
     <>

@@ -10,7 +10,7 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
     writeFileSync(state, JSON.stringify({ present: false, failure: false, allocations: 0, foreignPresent: true }));
     writeFileSync(join(directory, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) { return specifier === 'modal' ? { url: ${JSON.stringify(new URL('./modalSdk.mjs', import.meta.url).href)}, shortCircuit: true } : nextResolve(specifier, context); }`);
     // Compile the current private worker; its real roles/native client are bundled unchanged.
-    buildSync({ entryPoints: [new URL('../src/machine/sdkWorker.ts', import.meta.url).pathname], outfile: entry, bundle: true, platform: 'node', format: 'esm', external: ['modal'],
+    buildSync({ entryPoints: [new URL('../src/machine/sdkWorker.ts', import.meta.url).pathname], outfile: entry, bundle: true, platform: 'node', format: 'esm', conditions: ['happier-source'], external: ['modal'],
         banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
     writeFileSync(preload, `import { register } from 'node:module'; Object.assign(process.env, ${JSON.stringify(world.guestEnvironment)}); register(new URL('./loader.mjs', import.meta.url));`);
     const read = () => JSON.parse(readFileSync(state, 'utf8')) as { present: boolean; foreignPresent: boolean; allocations: number };

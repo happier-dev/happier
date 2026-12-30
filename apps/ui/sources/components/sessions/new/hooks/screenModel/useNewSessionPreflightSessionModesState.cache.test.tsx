@@ -64,6 +64,35 @@ describe('useNewSessionPreflightSessionModesState (cache)', () => {
     expect(machineCapabilitiesInvokeMock).toHaveBeenCalledTimes(1);
   });
 
+    it('keeps discovered modes when Engine closes and reads only the current computer', async () => {
+        machineCapabilitiesInvokeMock.mockClear();
+        const { useNewSessionPreflightSessionModesState } = await import('./useNewSessionPreflightSessionModesState');
+        let latest: ReturnType<typeof useNewSessionPreflightSessionModesState> | undefined;
+        function Harness({ machineId, enabled }: { machineId: string; enabled: boolean }) {
+            latest = useNewSessionPreflightSessionModesState({
+                backendTarget: { kind: 'backend', backendId: 'opencode' },
+                selectedMachineId: machineId,
+                capabilityServerId: preflight.serverId,
+                cwd: '/repo',
+                enabled,
+                canProbeWhenOpened: true,
+            });
+            return null;
+        }
+        const screen = await renderScreen(<Harness machineId="machine-1" enabled />);
+        await waitForHomeGovernance(() => {
+            expect(latest?.modeOptions.map(mode => mode.id)).toContain('plan');
+        });
+        await screen.update(<Harness machineId="machine-1" enabled={false} />);
+        expect.soft(latest?.modeOptions.map(mode => mode.id)).toContain('plan');
+        await screen.update(<Harness machineId="machine-2" enabled={false} />);
+        expect(latest?.modeOptions.map(mode => mode.id)).not.toContain('plan');
+        expect(machineCapabilitiesInvokeMock).toHaveBeenCalledTimes(1);
+        await act(async () => latest?.probe.onOpen?.());
+        await waitForHomeGovernance(() => expect(latest?.modeOptions.map(mode => mode.id)).toContain('plan'));
+        expect(machineCapabilitiesInvokeMock).toHaveBeenCalledTimes(2);
+    });
+
     it('does not attempt dynamic session-mode probing for plugin backend targets', async () => {
     machineCapabilitiesInvokeMock.mockClear();
     resetDynamicSessionModeProbeCacheForTests();

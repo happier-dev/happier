@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { IrohError } from '@happier-dev/iroh-native';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { createDirectoryHttpFixture, toAccountDirectoryHomeWire } from './accountDirectoryTestFixtures';
 import { provisionAuthenticatedHomeLink, revokeAuthenticatedHomeLink } from './provisionAuthenticatedHomeLink';
@@ -51,6 +53,7 @@ describe('provisionAuthenticatedHomeLink', () => {
         });
     });
     afterEach(() => {
+        resetRuntimeFetch();
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
     });
@@ -59,15 +62,61 @@ describe('provisionAuthenticatedHomeLink', () => {
         issuerServerIdentityId: fixture.service.serverIdentityId, capability: fixture.service.capability,
     });
 
-    it('publishes the Home trust link before its Directory entry', async () => {
+    it('prepares the Directory entry before writing Home trust, then publishes it', async () => {
         expect(await provisionAuthenticatedHomeLink(input())).toEqual({ kind: 'linked', homeServerIdentityId: fixture.home.homeServerIdentityId });
         expect(boundary.request.mock.calls.map(([path]) => path)).toEqual([
             '/v1/account-directory/me',
-            '/v1/account/directory-links/' + fixture.service.serverIdentityId,
             '/v1/account-directory/me',
             '/v1/account-directory/private-labels/recipient-census',
+            '/v1/account/directory-links/' + fixture.service.serverIdentityId,
             '/v1/account-directory/homes/' + fixture.home.homeServerIdentityId,
         ]);
+    });
+
+    it('asks for Home credentials when the stored sign-in is refused during transport admission', async () => {
+        const applicationUrl = 'https://declared-home.test';
+        const descriptor = {
+            ...fixture.home.connectionDescriptor,
+            revision: 2,
+            endpoints: [
+                { kind: 'iroh' as const, endpointId: 'c'.repeat(64) },
+                { kind: 'https' as const, url: applicationUrl },
+            ],
+        };
+        await adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
+        boundary.acquire.mockRejectedValue(new IrohError('home_unreachable', 'Relay unavailable'));
+        let signInStatus = 200;
+        const readinessRequests = vi.fn();
+        const requestsToAccountServiceOrHome = boundary.request.getMockImplementation()!;
+        boundary.request.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path === '/v1/features') {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: fixture.home.homeServerIdentityId } } });
+            }
+            return requestsToAccountServiceOrHome(path, init);
+        });
+        setRuntimeFetch(async (url, init) => {
+            if (String(url) === applicationUrl + '/v1/auth/ping') {
+                readinessRequests(new Headers(init?.headers).get('Authorization'));
+                return json(signInStatus === 401 ? { error: 'invalid_token' } : {}, signInStatus);
+            }
+            throw new Error(`Unexpected Home request ${String(url)}`);
+        });
+
+        expect(await provisionAuthenticatedHomeLink(input())).toEqual({ kind: 'linked', homeServerIdentityId: fixture.home.homeServerIdentityId });
+        boundary.request.mockClear();
+        readinessRequests.mockClear();
+        signInStatus = 401;
+
+        const result = await provisionAuthenticatedHomeLink(input());
+        expect(readinessRequests).toHaveBeenCalledWith(`Bearer ${fixture.token}`);
+        expect(boundary.request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+        expect(result).toEqual({ kind: 'unavailable', reason: 'home_credentials_unavailable' });
+
+        readinessRequests.mockClear();
+        const revocation = await revokeAuthenticatedHomeLink(input());
+        expect(readinessRequests).toHaveBeenCalledWith(`Bearer ${fixture.token}`);
+        expect(boundary.request.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+        expect(revocation).toEqual({ kind: 'unavailable', reason: 'home_credentials_unavailable' });
     });
 
     it('refuses a different selected issuer before contacting either authority', async () => {
@@ -129,7 +178,7 @@ describe('provisionAuthenticatedHomeLink', () => {
         );
         release();
         expect(await result).toMatchObject({ kind: 'failed' });
-        expect(boundary.request.mock.calls.map(([path]) => path)).toEqual(['/v1/account-directory/me']);
+        expect(boundary.request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
         expect(boundary.release).toHaveBeenCalledOnce();
     });
 });

@@ -1,7 +1,7 @@
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
+import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1, type TeamSharedResourceCollectionRefV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { DetailsPaneHost, type DetailsPaneContent } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -28,13 +28,13 @@ import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { directorySourcePresentationState } from './identity/directoryAdministrationPresentation';
 import { useDirectoryAdministration } from './identity/useDirectoryAdministration';
 import { TeamSection } from './TeamSection';
-import { TeamSharedResourcesSection, teamSharedOverviewRowKey, type TeamSharedOverviewRow } from './TeamSharedResourcesSection';
+import { renderTeamUsageSharingWithdrawal } from './usage/TeamUsageSharingScreen';
+import { TeamSharedResourcesSection, teamSharedOverviewRowKey, type TeamSharedBeside, type TeamSharedOverviewRow } from './TeamSharedResourcesSection';
 import { TeamSharedKindBody, TeamSharedKindNewAction, TeamSharedKindShareAction, useTeamSharedPresetScroll } from './shared/TeamSharedKindScreen';
-import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind } from './shared/teamSharedKindPresentation';
+import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind, teamSharedKindSubtitle } from './shared/teamSharedKindPresentation';
 import type { TeamSectionContext } from './teamSectionContext';
 import { isTeamViewerSuspended, teamRoleLabel, teamViewerStandingLabel } from './teamLabels';
 import type { TeamMembershipV1, TeamSeatsV1, TeamSummaryV1 } from '@happier-dev/protocol/teams';
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -49,6 +49,7 @@ import {
   teamDirectorySourcePath,
   teamGroupsPath,
   teamInvitationsPath,
+  teamComputePath,
   teamMembersPath,
   teamSeatsPath,
   teamSetupPath,
@@ -73,7 +74,8 @@ import { readTeamUsageSharing } from '@/sync/ops/teams/teamUsageSharingOperation
 import { renderTeamSeatReviewButton, seatRequestRoleWords, seatRequestSubject } from './plan/TeamSeatReviewSheet';
 import { teamUsageSharingLabel } from './usage/teamSharedUsageModel';
 import { TeamPaymentOverdueRow } from './plan/TeamBillingControls';
-import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
+import { readTeamSeatCost } from './plan/TeamSeatReceipt';
+import { teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
 import { useTeamPlanRead } from './plan/useTeamPlanRead';
 
 /** The size of an entity mark at the head of its page. */
@@ -257,12 +259,12 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
   const { address } = props.context;
   if (props.items.length === 0) return null;
   const seats = props.seats;
-  const price = shownTeamSeatPrice(seats);
-  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getAppFormattingLocale()) : null;
+  const hasSeatRequests = props.items.some((item) => item.kind === 'seat_request');
+  const monthlyIncrease = seats && hasSeatRequests ? readTeamSeatCost(seats, getAppFormattingLocale()).monthlyIncrease : null;
   return (
     <ItemGroup
       title={t('homeGovernance.overviewPage.attention')}
-      description={props.items.some((item) => item.kind === 'seat_request') ? t('teams.billing.attentionDescription') : undefined}
+      description={hasSeatRequests ? t('teams.billing.attentionDescription') : undefined}
     >
       {props.items.map((item) =>
         item.kind === 'seat_request' ? (() => {
@@ -281,7 +283,7 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
                 />
               }
               title={t('teams.billing.attentionTitle', { name: subject.name })}
-              subtitle={t('teams.billing.attentionBody', { role: seatRequestRoleWords(item.requestedRole), price: seatPrice })}
+              subtitle={t('teams.billing.attentionBody', { role: seatRequestRoleWords(item.requestedRole), price: monthlyIncrease })}
               subtitleLines={0}
               mode="info"
               showChevron={false}
@@ -390,7 +392,7 @@ function TeamOverviewUsageSharing({ context }: Readonly<{ context: TeamSectionCo
  * row rather than guessed.
  */
 const TeamOverviewBody = React.memo(function TeamOverviewBody(
-  props: Readonly<{ context: TeamSectionContext; sharedBeside?: SharedBeside; trailing: React.ReactNode }>,
+  props: Readonly<{ context: TeamSectionContext; sharedBeside?: TeamSharedBeside; trailing: React.ReactNode }>,
 ) {
   const router = useRouter();
   const { context } = props;
@@ -459,21 +461,22 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   ).length;
   const directoryNames = sources.map((source) => source.displayName);
   const faces = roster.rows.slice(0, MEMBER_PREVIEW_COUNT);
-  // The Team section is the Team's own: it is drawn from the Team at once. The shared section above it holds its
-  // last-known kinds, or the empty card's box when never seen, so the summary's answer moves nothing below it.
-  const sharing = setupSteps === null;
-  const sharedSummary = useTeamSharedResourcesSummary({ scope: context.scope, address, enabled: sharing });
+  const sharedSummary = useTeamSharedResourcesSummary({ scope: context.scope, address, enabled: true });
+  const showSharedResources = setupSteps === null || sharedSummary.kinds.some(
+    (row) => row.kind === 'sessions' && row.status === 'available' && row.count > 0,
+  );
 
   const usageSummary = usage.value ? teamUsageOverviewSummary(usage.value.quota, locale) : null;
 
-  // A just-created Team's page is its setup: only the destinations the steps lead to stay, and its plan (Seats,
-  // Usage), which is the Team's from the start (lab `ts2Overview-A`).
+  // A just-created Team's page is its setup: only the destinations the steps lead to stay, and what is the Team's
+  // from the start: its plan (Seats, Usage) and its own cloud computers (lab `ts2Overview-A`).
   const shown = (id: (typeof destinations)[number]) =>
     destinations.includes(id) &&
     (setupSteps === null ||
       id === 'members' ||
       id === 'seats' ||
       id === 'usage' ||
+      id === 'compute' ||
       id === 'authentication' ||
       id === 'settings');
 
@@ -495,11 +498,10 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
         onSeatDecided={seats.reload}
       />
 
-      {setupSteps ? (
-        <TeamSetupSection context={context} steps={setupSteps} />
-      ) : (
+      {setupSteps ? <TeamSetupSection context={context} steps={setupSteps} /> : null}
+      {showSharedResources ? (
         <TeamSharedResourcesSection context={context} summary={sharedSummary} besidePage={props.sharedBeside} />
-      )}
+      ) : null}
 
       <ItemGroup
         title={t('teams.overview.teamSection')}
@@ -572,6 +574,15 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
               ? { subtitleLeading: <StatusDot size={6} color={theme.colors.state.warning.foreground} /> }
               : {})}
             onPress={() => router.push(teamUsagePath(address))}
+          />
+        ) : null}
+        {shown('compute') ? (
+          <Item
+            testID="team-overview-compute"
+            icon={<Icon name="cloud" />}
+            title={t('homeGovernance.compute.title')}
+            subtitle={t('teams.compute.overview')}
+            onPress={() => router.push(teamComputePath(address))}
           />
         ) : null}
         {offersSharing ? <TeamOverviewUsageSharing context={context} /> : null}
@@ -702,29 +713,43 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
   // The open kind belongs to the Team it was opened on; another Team on the same route body starts closed.
   const teamKey = `${props.serverId}\u0000${props.teamId}`;
   const [opened, setOpened] = React.useState<Readonly<{
-    teamKey: string; teamName: string; row: TeamSharedOverviewRow;
+    teamKey: string;
+    teamName: string;
+    address: TeamAddress;
+    scope: ServerAccountScope;
+    key: string;
+    kind: TeamSharedOverviewRow['kind'];
+    collection: TeamSharedResourceCollectionRefV1 | null;
   }> | null>(null);
   const current = opened?.teamKey === teamKey ? opened : null;
-  const openShared = current?.row ?? null;
   const closeShared = React.useCallback(() => setOpened(null), []);
-  const openSharedRow = React.useCallback((row: TeamSharedOverviewRow, teamName: string) =>
-    setOpened({ teamKey, teamName, row }), [teamKey]);
-  const sharedBeside = React.useMemo<SharedBeside | undefined>(() => besidePage ? {
-    openKey: openShared ? teamSharedOverviewRowKey(openShared) : null,
+  const openSharedRow = React.useCallback<TeamSharedBeside['onOpen']>((row, team) =>
+    setOpened({
+      teamKey,
+      ...team,
+      key: teamSharedOverviewRowKey(row),
+      kind: row.kind,
+      collection: row.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 ? row.collection : null,
+    }), [teamKey]);
+  const sharedBeside = React.useMemo<TeamSharedBeside | undefined>(() => besidePage ? {
+    openKey: current?.key ?? null,
     onOpen: openSharedRow,
-  } : undefined, [besidePage, openShared, openSharedRow]);
+  } : undefined, [besidePage, current, openSharedRow]);
+  const summary = useTeamSharedResourcesSummary({
+    scope: current?.scope ?? null,
+    address: current?.address ?? null,
+    enabled: besidePage && current !== null && !TEAM_SHARED_KIND_PRESENTATION[current.kind].description,
+  });
   const router = useRouter();
-  const details = React.useMemo<DetailsPaneContent | null>(() => current && openShared ? {
+  const details = React.useMemo<DetailsPaneContent | null>(() => current ? {
     header: {
-      title: sharedKindTitle(openShared),
-      subtitle: sharedKindDescription(openShared) ?? (openShared.status === 'available'
-        ? t('teams.overview.summary.credentialsShared', { count: openShared.count })
-        : undefined),
-      lineTrailing: <TeamSharedKindShareAction kind={openShared.kind} teamName={current.teamName}
+      title: current.collection?.collectionId ?? t(TEAM_SHARED_KIND_PRESENTATION[current.kind].title),
+      subtitle: teamSharedKindSubtitle(current.kind, current.collection, summary.kinds),
+      lineTrailing: <TeamSharedKindShareAction kind={current.kind} teamName={current.teamName}
         testID="team-overview-shared-pane-share" onOpen={(href) => router.push(href as never)} />,
     },
-    content: <TeamSharedKindPane serverId={props.serverId} teamId={props.teamId} row={openShared} />,
-  } : null, [current, openShared, props.serverId, props.teamId, router]);
+    content: <TeamSharedKindPane address={current.address} selectedKind={current.kind} collection={current.collection} />,
+  } : null, [current, router, summary.kinds]);
   return (
     <DetailsPaneHost
       testID="team-overview-shared-pane"
@@ -734,6 +759,7 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
     <TeamSection
       serverId={props.serverId}
       teamId={props.teamId}
+      renderNotFound={renderTeamUsageSharingWithdrawal}
       renderHeader={(context) => <TeamOverviewHeader context={context} />}
       renderLoadingHeader={(known) => (
         <TeamOverviewLoadingHeader address={createTeamAddress(props.serverId, props.teamId)} homeName={known.homeName} scope={known.scope} />
@@ -763,33 +789,21 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
   );
 });
 
-type SharedBeside = Readonly<{ openKey: string | null; onOpen: (row: TeamSharedOverviewRow, teamName: string) => void }>;
 
-function sharedKindTitle(row: TeamSharedOverviewRow): string {
-  return row.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1
-    ? row.collection.collectionId
-    : t(TEAM_SHARED_KIND_PRESENTATION[row.kind].title);
-}
-
-function sharedKindDescription(row: TeamSharedOverviewRow): string | undefined {
-  const description = TEAM_SHARED_KIND_PRESENTATION[row.kind].description;
-  return description ? t(description) : undefined;
-}
 
 /** One shared kind's list in the overview's details pane; the pane header names the kind and its count. */
 const TeamSharedKindPane = React.memo(function TeamSharedKindPane(props: Readonly<{
-  serverId: string;
-  teamId: string;
-  row: TeamSharedOverviewRow;
+  address: TeamAddress;
+  selectedKind: TeamSharedOverviewRow['kind'];
+  collection: TeamSharedResourceCollectionRefV1 | null;
 }>) {
-  const { row } = props;
-  const collection = row.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 ? row.collection : null;
-  const kind = collection ? TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 : readTeamSharedListKind(row.kind);
+  const { address, collection, selectedKind } = props;
+  const kind = collection ? TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 : readTeamSharedListKind(selectedKind);
   const { continuation, listScroll } = useTeamSharedPresetScroll(kind === 'machinePresets');
   if (!kind) return null;
   return (
     <ItemList testID="team-overview-shared-pane-list" {...listScroll}>
-      <TeamSection serverId={props.serverId} teamId={props.teamId} presentation="embedded">
+      <TeamSection serverId={address.serverId} teamId={address.teamId} presentation="embedded">
         {(context) => <>
           <TeamSharedKindNewAction context={context} kind={kind} testID="team-overview-shared-pane-new" />
           <TeamSharedKindBody context={context} kind={kind} collection={collection} presetScrollContinuation={continuation} besideOverview />

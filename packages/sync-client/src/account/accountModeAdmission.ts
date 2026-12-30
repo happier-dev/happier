@@ -1,3 +1,4 @@
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 
 export { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
@@ -15,7 +16,10 @@ export class AccountModeDowngradeUnverifiedError extends Error {
     readonly canTryAgain = false;
     readonly retryable = false;
 
-    constructor(message = 'The Home reports this Account as unencrypted while this device holds its active encryption keys') {
+    constructor(
+        message = 'The Home reports this Account as unencrypted while this device holds its active encryption keys',
+        readonly details?: Readonly<{ resourceKind: 'session' }>,
+    ) {
         super(message);
         this.name = 'AccountModeDowngradeUnverifiedError';
     }
@@ -40,19 +44,38 @@ export function admitReportedAccountMode<Mode extends 'plain' | 'e2ee'>(input: R
     return input.reported;
 }
 
+/** An ordinary item owned by this Account follows the Account's active encryption custody. */
+export function admitOwnItemPlainMode(input: Readonly<{
+    own: boolean;
+    custody: AccountE2eeCustody;
+}>): void {
+    if (input.own) admitReportedAccountMode({ reported: 'plain', custody: input.custody });
+}
+
 /**
  * Persisted Session mode never transitions. A Home-reported `plain` is refused
  * when this device has admitted the Session as E2EE, or when the row itself
- * carries an E2EE data-key envelope. Genuinely plain Sessions stay plain.
+ * carries an E2EE data-key envelope or an authenticated owner record with
+ * a key digest. A plain owner envelope is never evidence for this decision.
  */
 export function admitReportedSessionMode<Mode extends 'plain' | 'e2ee'>(input: Readonly<{
     reported: Mode;
     dataEncryptionKey: unknown;
     admittedE2ee: boolean;
+    /** Metadata opened from the sealed owner envelope for this exact Session. */
+    openedOwnerRecord: Readonly<{
+        sessionId: string;
+        metadata: Pick<SessionOwnerMetadataV1, 'sessionId' | 'sessionKeyDigest'>;
+    }> | null;
 }>): Mode {
+    const record = input.openedOwnerRecord;
     if (input.reported === 'plain' && (input.admittedE2ee
-        || (typeof input.dataEncryptionKey === 'string' && input.dataEncryptionKey.length > 0))) {
-        throw new AccountModeDowngradeUnverifiedError('The Home reports this end-to-end encrypted Session as unencrypted');
+        || (typeof input.dataEncryptionKey === 'string' && input.dataEncryptionKey.length > 0)
+        || (record && record.metadata.sessionKeyDigest !== undefined
+            && (record.metadata.sessionId === undefined || record.metadata.sessionId === record.sessionId)))) {
+        throw new AccountModeDowngradeUnverifiedError(
+            'The Home reports this end-to-end encrypted Session as unencrypted', { resourceKind: 'session' },
+        );
     }
     return input.reported;
 }

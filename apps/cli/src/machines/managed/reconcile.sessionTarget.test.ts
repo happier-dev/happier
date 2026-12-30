@@ -1,5 +1,6 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { logger } from '@/ui/logger';
+import * as persistence from '@/persistence';
 import { encodeStoredCredentials } from '@/persistence';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -7,7 +8,7 @@ import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/manage
 import axios from '@/api/client/credentialAxios';
 import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -23,6 +24,8 @@ import type { ManagedMachineAcquisitionDriverInput } from './acquire';
 import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
 import { UpdateSchema, type Update } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
+import { readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
+import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createManagedNativeInvocation, reconcileManagedMachine } from './reconcile';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient } from './acquire';
 import { ensureAcceptedManagedWorkspaceTarget, registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -71,10 +74,6 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { configuration } from '@/configuration';
 import { AccountProfileSchema } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineControllerError } from './controllerErrors';
@@ -86,6 +85,9 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { PLUGIN_MANIFEST as githubManifest } from '@happier-dev/plugins-scm-github/manifest';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -160,14 +162,16 @@ function harness(options: Readonly<{ streamRole?: boolean; holdStream?: boolean;
     return { calls, inputs, native, input };
 }
 
-async function installableGuestCliPayload() {
+async function installableGuestCliPayload(alpha = false) {
     const root = await mkdtemp(join(tmpdir(), 'bound-session-cli-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const guestHome = join(root, 'guest'), payload = join(root, 'payload');
-    const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', remoteHomeDir: join(guestHome, '.happier'),
-        channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label });
+    const version = alpha ? '0.3.0-alpha.218' : '0.3.0-dev';
+    const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli',
+        remoteHomeDir: join(guestHome, alpha ? '.happier-alpha' : '.happier'),
+        channel: alpha ? 'alpha' : resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label });
     await Promise.all([mkdir(guestHome), mkdir(payload)]);
-    await writeFile(join(payload, 'package.json'), JSON.stringify({ version: '0.3.0-dev' }));
+    await writeFile(join(payload, 'package.json'), JSON.stringify({ version }));
     // The guest executable is an explicit operator fixture. Its self-install
     // delegates to the canonical installation owner, rather than simulating promotion.
     const installer = `import { installVersionedPayload } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('@happier-dev/cli-common/firstPartyRuntime')).href)};
@@ -180,20 +184,19 @@ if [ "$1 $2" = 'self __install-payload' ]; then
     printf 'promoted\n' >> "$HOME/cli-promotions"
   exit $?
 fi
-if [ "$1" = '--version' ]; then printf '%s\n' '0.3.0-dev'; exit 0; fi
+if [ "$1" = '--version' ]; then printf '%s\n' '${version}'; exit 0; fi
 exit 91
 `);
     await chmod(join(payload, 'happier'), 0o755);
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload);
     vi.stubGlobal('fetch', async () => Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } } }));
     onTestFinished(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-    return { guestHome, binaryPath, guestEnvironment: createLinuxGuestEnvironment(guestHome) };
+    return { guestHome, binaryPath, version, guestEnvironment: createLinuxGuestEnvironment(guestHome) };
 }
 
 describe('Session-target authority for managed provider channel roles', () => {
     it.each(['manager', 'member', 'same-cli', 'default', 'configuration-changed', 'codec-only',
-        'latest-configuration-changed', 'optin-removed', 'deferred-approval', 'latest-already-rebuilt',
-        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale',
+        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale', 'update-overlap', 'startup-rebuild',
         'lima-first-use', 'lima-ready', 'lima-missing-base', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
         'lima-no-manage', 'lima-revision-drift', 'lume-missing-base', 'lume-ambiguous-clone', 'declared-background'] as const)(
       'selects prepared or cold launch through first acquisition (%s)', async scenario => {
@@ -202,17 +205,19 @@ describe('Session-target authority for managed provider channel roles', () => {
             const lima = scenario.startsWith('lima-');
             const lume = scenario.startsWith('lume-');
             const background = lima || scenario === 'declared-background';
-            const nativeFixtureAcquires = background || lume;
+            const overlap = scenario === 'update-overlap';
+            const startup = scenario === 'startup-rebuild';
+            const nativeFixtureAcquires = background || lume || overlap;
             const detaches = scenario === 'lima-first-use';
             const allowIdentityRead = createDeferred();
-            const schedules = background && scenario !== 'lima-ready' && scenario !== 'lima-off';
+            const schedules = startup || overlap || background && scenario !== 'lima-ready' && scenario !== 'lima-off';
             const homeRefusesPrepare = scenario === 'lima-no-manage' || scenario === 'lima-revision-drift';
             const shutdown = new AbortController();
             const prepareStarted = createDeferred();
             const releasePrepare = createDeferred();
             const prepareFinished = createDeferred();
             let observedPrepareAbort = false;
-            const warn = background ? vi.spyOn(logger, 'warnLocalFile') : undefined;
+            const warn = schedules ? vi.spyOn(logger, 'warnLocalFile') : undefined;
             if (warn) onTestFinished(() => { warn.mockRestore(); });
             onTestFinished(() => { shutdown.abort(); allowIdentityRead.resolve(); releasePrepare.resolve(); });
             const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
@@ -298,7 +303,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 await installableGuestCliPayload();
                 const localPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT!;
                 vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: localPayloadRoot, identity: 'a'.repeat(64) }));
-                const currentCli = nativeFixtureAcquires || scenario === 'same-cli' || scenario.endsWith('-image');
+                const currentCli = nativeFixtureAcquires && !overlap || scenario === 'same-cli' || scenario.endsWith('-image');
                 builtCliIdentity = `home-payload:${(currentCli ? 'a' : 'b').repeat(64)}`;
             }
             const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
@@ -315,32 +320,21 @@ describe('Session-target authority for managed provider channel roles', () => {
                 ...(!background || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: retainedArtifact, cliBinaryPath: '/prepared/happier',
                     binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale' || scenario === 'lima-stale'
                         ? { ...launch, choices: { name: 'other-configuration' } } : launch }, credentialConfigurations: [],
-                        machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
+                        machineId: startup || overlap ? machine.controller!.machineId : 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
+            const concurrentRows = new Map<string, typeof row>();
             let current = row;
             let submittedContent: typeof content | undefined;
-            let presetContent = scenario === 'latest-configuration-changed'
-                ? { ...content, v: { ...content.v, launch: { ...launch, choices: { name: 'later-configuration' } } } }
-                : scenario === 'optin-removed'
-                    ? { ...content, v: { ...content.v, preparation: { enabled: true, whenHappierUpdates: 'update-at-start' as const } } }
-                    : content;
-            let presetRevision = scenario === 'latest-configuration-changed' || scenario === 'optin-removed'
-                || scenario === 'latest-already-rebuilt' ? 2 : 1;
+            const submittedWarmStarts: unknown[] = [];
+            let presetContent = content;
+            let presetRevision = 1;
             let prepareCalls = 0;
             const prepareAdmissions: number[] = [];
+            const preparedPresetIds: string[] = [];
             let presetReads = 0;
-            let approvalReads = 0;
-            let recordedApproval: ReturnType<typeof StoredApprovalRequestSchema.parse> | undefined;
-            const progress: unknown[] = [];
-            if (scenario === 'latest-already-rebuilt') {
-                retainedArtifact = artifact('new-image');
-                const prepared = content.v.prepared;
-                if (!prepared) throw new Error('Expected the prepared artifact fixture');
-                presetContent = { ...content, v: { ...content.v, prepared: { ...prepared,
-                    artifact: retainedArtifact, binding: createManagedMachinePresetPreparationBindingV1({ content: { launch },
-                        credentialConfigurations: [], machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } } };
-            }
             const operations = createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
-                resolveAccountId: async () => 'owner', generateOperationId: () => 'new-image-operation' });
+                resolveAccountId: async () => 'owner', generateOperationId: () => startup ? `startup-image-${prepareCalls}` : 'new-image-operation' });
+            const installationKeys = nacl.sign.keyPair();
+            const installationId = machine.controller!.installationId;
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
                 const path = new URL(String(url)).pathname;
                 if (path.endsWith('/presets/get')) { presetReads++; return { status: 200, data: { kind: 'found', preset: {
@@ -356,10 +350,13 @@ describe('Session-target authority for managed provider channel roles', () => {
                     const { expectedRevision } = envelope.input as { expectedRevision: number };
                     prepareAdmissions.push(expectedRevision);
                     if (scenario === 'lima-revision-drift') presetRevision++;
-                    if (scenario === 'member' || scenario === 'lima-no-manage' || expectedRevision !== presetRevision) {
+                    if (scenario === 'member' || scenario === 'lima-no-manage'
+                        || startup && (envelope.input as { id: string }).id === 'team-read-only'
+                        || expectedRevision !== (startup ? 1 : presetRevision)) {
                         return { status: 403, data: { error: 'credential_scope_denied' } };
                     }
-                    return { status: 200, data: { v: 1, token: 'fresh-prepare-root', binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    return { status: 200, data: { v: 1, token: 'fresh-prepare-root-' + envelope.requestId,
+                        installationRecipient: installationRecipientAnswerFixture(installationKeys, installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: homeId,
                         ...machine.controller, actionId: 'machines.presets.prepare', requestId: envelope.requestId,
                         target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -368,6 +365,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 if (path === '/v1/actions/machines.presets.prepare') {
                     prepareCalls++;
                     const request = body as { envelope: { requestId: string; input: unknown }; executionAuthorization?: unknown };
+                    preparedPresetIds.push((request.envelope.input as { id: string }).id);
                     const build = async (operation: Pick<ActionExecutorContext, 'operationAcceptance' | 'operationOwnerUpdate'>) => {
                         const accepted = { status: 'accepted' as const, operationId: operation.operationAcceptance!.operationId,
                             machineId: machine.controller!.machineId };
@@ -397,7 +395,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     };
                     const result = await operations.observeExecution({ actionId: 'machines.presets.prepare', input: request.envelope.input,
                         actionRequestId: request.envelope.requestId, execute: async operation => {
-                            if (!lima) return await build(operation);
+                            if (!lima && !startup && !overlap) return await build(operation);
                             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(request.executionAuthorization);
                             const executor = createActionExecutor({
                                 actionAutomations: createActionAutomationPortV1({ accountId: authorization.binding.accountId,
@@ -415,23 +413,23 @@ describe('Session-target authority for managed provider channel roles', () => {
                                 actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
                             });
                         } });
-                    if (scenario === 'deferred-approval') {
-                        // Home's recorded Artifact is the persistence boundary. The real observer
-                        // consumes the exact child origin and its recorded ordinary execution.
-                        recordedApproval = StoredApprovalRequestSchema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
-                            decision: { kind: 'approve', decidedAtMs: 2 },
-                            createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: 'machines.presets.prepare',
-                            actionArgs: request.envelope.input, summary: 'Build a prepared image; charges may apply.',
-                            approval: { flow: 'deferred', result: 'required' },
-                            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
-                                serverId: configuration.activeServerId, serverIdentityId: homeId, accountId: 'owner',
-                                machineId: machine.controller!.machineId, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId },
-                            execution: { executedAtMs: 2, ok: true, result: result.ok ? result.result : null } });
-                        return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId,
-                            execution: { ok: true, result: { kind: 'approval_request_created', artifactId: 'prepare-approval',
-                                actionId: 'machines.presets.prepare' } } } };
-                    }
                     return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId, execution: result } };
+                }
+                if (overlap && typeof body === 'object' && body !== null && 'managedId' in body) {
+                    const id = String(body.managedId);
+                    const started = concurrentRows.get(id);
+                    if (started) {
+                        if (path.endsWith('/submit')) {
+                            const { presetContent: submittedPreset } = ManagedControllerSubmitInputV1Schema.parse(body);
+                            if (submittedPreset?.t !== 'plain') throw new Error('Expected plain preset content in the warm Start submission');
+                            submittedWarmStarts.push(ManagedMachinePresetContentV1Schema.parse(submittedPreset.v).preparationExecution);
+                            const submitted = { ...started, allocation: 'may-exist' as const };
+                            concurrentRows.set(id, submitted);
+                            return { status: 200, data: { submitted: true, machine: submitted } };
+                        }
+                        if (path.endsWith('/report')) concurrentRows.set(id, { ...started, allocation: 'bound' });
+                        return { status: 200, data: { machine: concurrentRows.get(id) } };
+                    }
                 }
                 if (nativeFixtureAcquires && path.endsWith('/report')) {
                     const { result, presetContent: reportedContent } = body as { result: { kind: string }; presetContent: typeof content };
@@ -462,16 +460,8 @@ describe('Session-target authority for managed provider channel roles', () => {
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }) };
                 if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
                 if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-                if (path === '/v1/artifacts/prepare-approval' && recordedApproval) {
-                    approvalReads++;
-                    return { status: 200, data: { id: 'prepare-approval', ownerAccountId: 'owner', access: 'owner',
-                        encryptionMode: 'plain', publicAudience: 'none',
-                        header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(recordedApproval)),
-                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(recordedApproval) }),
-                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 } };
-                }
                 const publication = { id: machine.controller!.machineId, kind: 'persistent', active: true, revokedAt: null,
-                    replacedByMachineId: null, installationId: machine.controller!.installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'),
+                    replacedByMachineId: null, installationId, ...machineRowKeysFixture(installationKeys, installationId),
                     storageMode: 'plain', access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
                 return { status: 200, data: path === '/v1/machines' ? [publication] : { machine: publication } };
             });
@@ -493,13 +483,12 @@ describe('Session-target authority for managed provider channel roles', () => {
                 target: { kind: 'machine', machineId: machine.controller!.machineId } } });
             const base = { authorization: source, serverId: configuration.activeServerId,
                 serverIdentityId: homeId, serverHttpBaseUrl: h.input.serverUrl, isCurrent: async () => true };
-            const installationKeys = nacl.sign.keyPair();
             const parentInvocation = { surface: 'cli', authority: 'present_user', caller: { kind: 'host' },
                 sessionCreationDefaults: { context: {}, authoredChoices: {} } } as const;
             const requester = detaches ? await prepareRequesterAccountActionContext({ ...base,
                 authorization: sealExternalActionRequesterAccountContextV1({ authorization: source,
                     credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' }, invocation: parentInvocation,
-                    ...installationRecipientFixture(installationKeys), randomBytes: nacl.randomBytes }),
+                    ...installationRecipientFixture(installationKeys, installationId), randomBytes: nacl.randomBytes }),
                 purpose: { kind: 'external_action' }, ownCredentials: credentials, ...machine.controller!,
                 installationPrivateKey: installationKeys.secretKey, isRetainedCustodyCurrent: async () => true,
                 createExecutor: () => createActionExecutor({}),
@@ -507,15 +496,12 @@ describe('Session-target authority for managed provider channel roles', () => {
             if (!requester) throw new Error('Expected admitted starter custody');
             onTestFinished(() => requester.dispose());
             const requesterAuthorization = requester.authorization;
-            const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+            const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: installationKeys.secretKey,
                 waitForActionOperationCompletion: operations.runner.waitForCompletion,
                 ...(detaches ? { guestCliFetch: (async (url, init) => {
                     await allowIdentityRead.promise;
                     return await fetch(url, init);
-                }) satisfies typeof fetch } : {}),
-                ...(scenario === 'deferred-approval' ? { observeRecordedApprovalExecution: createCliActionExecutorHarness({ token, credentials,
-                    sessionId: '', mode: 'plain', ctx: null, serverId: configuration.activeServerId,
-                    serverHttpBaseUrl: h.input.serverUrl }).observeRecordedApprovalExecution } : {}) };
+                }) satisfies typeof fetch } : {}) };
             const hydrator = createManagedPresetHydrator(input);
             const acquisitionCustody: { requester?: ReturnType<typeof readRequesterAccountActionContext> } = {};
             const executor = createActionExecutor({
@@ -523,31 +509,96 @@ describe('Session-target authority for managed provider channel roles', () => {
                 actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
                     seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
                 managedMachineAction: async ({ context }) => {
-                    const opened = await hydrator.open(row, { content: background ? presetContent : content, recipients: [] });
-                    const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: background, context, signal: context.signal };
+                    const selectedRow = concurrentRows.get(context.actionRequestId!) ?? row;
+                    const opened = await hydrator.open(selectedRow, { content: background ? presetContent : content, recipients: [] });
+                    const options = { requestId: context.actionRequestId!, acquisitionMode: 'resource-bound' as const, freshSession: background, context, signal: context.signal };
                     if (context.operationAcceptance) {
                         acquisitionCustody.requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
                     }
                     await reconcileManagedMachine({ input, options, hydrator, machine: opened, action: 'machines.managed.acquire',
                         client: createManagedMachineControllerClient(input, options, 'machines.managed.acquire', hydrator) });
-                } });
-                    return nativeFixtureAcquires ? { managedId: row.id } : {};
-            const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation']) => {
+                    return nativeFixtureAcquires ? { managedId: selectedRow.id } : {};
+                },
+            });
+            const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation'], requestId = 'first-use') => {
+                const requestEnvelope = overlap ? { ...originalActionEnvelope, requestId } : originalActionEnvelope;
+                let authorization = scenario === 'codec-only' ? source : requesterAuthorization;
+                if (overlap) {
+                    concurrentRows.set(requestId, { ...row, id: requestId });
+                    const admitted = await admitRequesterAccountActionContext({ ...base, credentials,
+                        authorization: { ...source, binding: { ...source.binding, requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(requestEnvelope) } } });
+                    if (!admitted) throw new Error('Expected the start’s own requester custody');
+                    onTestFinished(() => admitted.dispose());
+                    authorization = admitted.authorization;
+                }
                 current = row;
                 submittedContent = undefined;
                 return executor.execute('machines.managed.acquire', acquisition, {
-                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'first-use',
-                runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requesterAuthorization,
+                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: requestId,
+                runtimeAccountId: 'owner', externalActionExecutionAuthorization: authorization,
+                operationOwnerUpdate: { update() {} },
                 ...(detaches ? { sessionCreationDefaults: parentInvocation.sessionCreationDefaults } : {}),
                 signal: new AbortController().signal,
-                externalActionTarget: source.binding.target, originalActionEnvelope,
+                externalActionTarget: source.binding.target, originalActionEnvelope: requestEnvelope,
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['cli'] } }),
-                operationOwnerUpdate: { update(value) { progress.push(value.progress); } },
                 ...(runActionOperation ? { runActionOperation } : {}) });
             };
             const originalOpened = await hydrator.open(row, { content, recipients: [] });
             const acquisitionOperations = detaches ? createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
                 resolveAccountId: async () => 'owner', generateOperationId: () => 'cold-acquisition' }) : undefined;
+            if (startup) {
+                const { rebuildManagedPresetsAfterUpdate } = await import('./presetPreparationRebuild');
+                const preset = { id: 'one', homeId, revision: 1, owner: { kind: 'account' as const, accountId: 'owner' },
+                    contentEncryptionMode: 'plain' as const, controller: machine.controller, content, recipients: [] };
+                const rebuilding = rebuildManagedPresetsAfterUpdate({
+                    credentials, accountId: 'owner', installationId: machine.controller.installationId, homeId,
+                    machineId: machine.controller.machineId, serverId: configuration.activeServerId, serverUrl: input.serverUrl,
+                    signal: shutdown.signal, readMachine: async () => null, waitForCompletion: operations.runner.waitForCompletion,
+                    list: async () => ({ kind: 'listed', presets: [
+                        preset,
+                        { ...preset, id: 'archived', archivedAt: 1 },
+                        { ...preset, id: 'at-start', content: { ...content, v: {
+                            ...content.v, preparation: { enabled: true, whenHappierUpdates: 'update-at-start' },
+                        } } },
+                        { ...preset, id: 'disabled', content: { ...content, v: { ...content.v, preparation: { enabled: false } } } },
+                        { ...preset, id: 'team-read-only', owner: { kind: 'team' as const, teamId: 'team' } },
+                        { ...preset, id: 'two' },
+                    ] }),
+                });
+                await Promise.race([prepareStarted.promise, rebuilding.then(() => {
+                    throw new Error('Online builder settled without starting Prepare: ' + JSON.stringify({ prepareAdmissions, warnings: warn?.mock.calls }));
+                })]);
+                try {
+                    expect(preparedPresetIds).toEqual(['one']);
+                    expect(acquired).toHaveLength(0);
+                } finally {
+                    releasePrepare.resolve();
+                }
+                await rebuilding;
+                expect(preparedPresetIds).toEqual(['one', 'two']);
+                expect(prepareAdmissions).toHaveLength(3);
+                expect(warn?.mock.calls.filter(([, details]) =>
+                    (details as { presetId?: string } | undefined)?.presetId === 'team-read-only')).toEqual([]);
+                return;
+            }
+            if (overlap) {
+                const starts = Promise.all([acquire(undefined, 'first-use-one'), acquire(undefined, 'first-use-two')]);
+                try {
+                    await vi.waitFor(() => expect(acquired).toHaveLength(2), { timeout: 8000 });
+                    await vi.waitFor(() => expect(prepareCalls, JSON.stringify(warn?.mock.calls)).toBe(1));
+                    await prepareStarted.promise;
+                    const outcomes = await starts;
+                    expect(outcomes.every(start => start.ok), JSON.stringify(outcomes)).toBe(true);
+                    expect(acquired).toEqual(['old-image', 'old-image'].map(name => expect.objectContaining({ launch: { name } })));
+                    expect(submittedWarmStarts).toEqual([1, 2].map(() => expect.objectContaining({ updateCli: true })));
+                    expect(prepareCalls).toBe(1);
+                } finally {
+                    releasePrepare.resolve();
+                }
+                await prepareFinished.promise;
+                return;
+            }
             const result = await acquire(acquisitionOperations?.runActionOperation);
             expect(preparationInspectCalls).toBe(0);
             if (detaches) {
@@ -617,24 +668,16 @@ describe('Session-target authority for managed provider channel roles', () => {
                 return;
             }
             expect(acquired, JSON.stringify(result)).toHaveLength(1);
-            expect(prepareCalls).toBe(scenario === 'manager' || scenario === 'deferred-approval' ? 1 : 0);
-            expect(prepareAdmissions).toEqual(
-                ['manager', 'member', 'latest-configuration-changed', 'optin-removed', 'deferred-approval',
-                    'latest-already-rebuilt'].includes(scenario) ? [1] : []);
-            expect(presetReads).toBe(scenario === 'manager' || scenario === 'deferred-approval' ? 1 : 0);
-            // A refused rebuild leaves the admitted artifact and the deferred CLI update in use.
-            expect(acquired).toMatchObject([{ managedId: row.id, launch: { name: scenario === 'manager'
-                || scenario === 'deferred-approval' ? 'new-image'
-                : scenario === 'configuration-changed' || scenario === 'cloud-stale' ? 'local' : 'old-image' } }]);
-            expect(approvalReads).toBe(scenario === 'deferred-approval' ? 1 : 0);
-            if (scenario === 'deferred-approval') expect(progress).toContainEqual({ phase: 'waiting_for_approval',
-                label: 'Waiting for approval', approval: { kind: 'approval_request_created', artifactId: 'prepare-approval',
-                    actionId: 'machines.presets.prepare' } });
+            expect(prepareCalls).toBe(0);
+            expect(prepareAdmissions).toHaveLength(0);
+            expect(presetReads).toBe(0);
+            expect(acquired).toMatchObject([{ managedId: row.id, launch: {
+                name: scenario === 'configuration-changed' || scenario === 'cloud-stale' ? 'local' : 'old-image',
+            } }]);
             expect(hydrator.readPresetDefinition(originalOpened)?.name).toBe('Admitted name');
             expect(hydrator.readPresetDefinition(originalOpened)?.preparationExecution?.updateCli).toBe(
-                scenario === 'member' || scenario === 'default' || scenario === 'codec-only'
-                    || scenario === 'latest-configuration-changed' || scenario === 'optin-removed'
-                    || scenario === 'latest-already-rebuilt' || scenario === 'cloud-new-cli' ? true : undefined);
+                scenario === 'manager' || scenario === 'member' || scenario === 'default'
+                    || scenario === 'codec-only' || scenario === 'cloud-new-cli' ? true : undefined);
         });
     });
     it.each([false, true])('uses the author digest for a cold source without preparation guest metadata (Prepare %s)', async enabled => {
@@ -777,8 +820,11 @@ describe('Session placement on a managed target (driver)', () => {
     const holder = { version: 'v1', resolveArtifacts: async () => ({ holder: { bytes: new Uint8Array([1]), sha256: 'a'.repeat(64) },
         helper: { bytes: new Uint8Array([2]), sha256: 'b'.repeat(64) } }) };
 
-    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-        'places, executes and opens the holder as the dedicated guest user on a Project attach', async () => {
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+        { channel: undefined, stateDir: '.happier' },
+        { channel: 'alpha', stateDir: '.happier-alpha' },
+    ] as const)(
+        'places, executes and opens the holder as the dedicated guest user on a Project attach ($stateDir)', async ({ channel, stateDir }) => {
             const root = await mkdtemp(join(tmpdir(), 'dedicated-project-holder-'));
             const bootstrapHome = join(root, 'happier-bootstrap');
             const dedicatedHome = join(root, 'happier');
@@ -836,9 +882,10 @@ describe('Session placement on a managed target (driver)', () => {
                 finally { await channel.dispose(); }
             } });
             const artifact = (bytes: Buffer) => ({ bytes, sha256: createHash('sha256').update(bytes).digest('hex') });
-            const holderArtifact = artifact(Buffer.from('#!/bin/sh\nprintf "%s:%s\\n" "$USER" "$HOME"\n'));
+            const holderArtifact = artifact(Buffer.from('#!/bin/sh\nprintf "%s:%s:%s\\n" "$USER" "$HOME" "$HAPPIER_HOME_DIR"\n'));
             const helperArtifact = artifact(Buffer.from([0, 0xff, 13, 10]));
             const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true,
+                ...(channel ? { guestCli: { source: 'public-release', line: '0.3', channel } } : {}),
                 enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
                     role: 'server', adminAccessAtCreation: 'none' } });
             const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
@@ -851,7 +898,7 @@ describe('Session placement on a managed target (driver)', () => {
                 helperPath: join(placed, holder.version, 'happier-process-custody'), socketDirectory: join(placed, 'run') });
             expect(await readFile(target.helperPath!)).toEqual(helperArtifact.bytes);
             expect((await stat(target.socketDirectory!)).mode & 0o777).toBe(0o700);
-            const identity = `happier:${dedicatedHome}\n`;
+            const identity = `happier:${dedicatedHome}:${join(dedicatedHome, stateDir)}\n`;
             expect(await target.exec(`exec ${safeBashSingleQuote(target.holderPath!)}`, lifetime.signal)).toMatchObject({ status: 0, stdout: identity });
             const holderChannel = target.openChannel([target.holderPath!], lifetime.signal);
             holderChannel.end();
@@ -862,19 +909,24 @@ describe('Session placement on a managed target (driver)', () => {
     );
 
     it.each([
-        { name: 'returns a confirmed guest exit', termination: { observed: { kind: 'exit', exitCode: 7 }, requestedBy: { kind: 'none' } },
+        { name: 'returns a confirmed guest exit with alpha daemon state', alpha: true, termination: { observed: { kind: 'exit', exitCode: 7 }, requestedBy: { kind: 'none' } },
             result: { ok: true, result: { exitCode: 7, stdout: 'guest output', stderr: 'guest error', stdoutTruncated: true, stderrTruncated: false } } },
-        { name: 'keeps a stopped transport uncertain', termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
+        { name: 'keeps a stopped transport uncertain', alpha: false, termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
             result: { ok: false, errorCode: 'action_outcome_unknown' } },
-    ] as const)('$name through the finite managed command Action executor without starting a guest daemon', async ({ termination, result: expected }) => {
+    ] as const)('$name through the finite managed command Action executor without starting a guest daemon', async ({ alpha, termination, result: expected }) => {
         const h = harness({ targetExec: async () => ({
             termination,
             stdoutBase64: Buffer.from('guest output').toString('base64'),
             stderrBase64: Buffer.from('guest error').toString('base64'),
             stdoutTruncated: true, stderrTruncated: false,
         }) });
+        const row = alpha ? ManagedMachineFullV1Schema.parse({ ...machine,
+            guestCli: { source: 'public-release', line: '0.3', channel: 'alpha' },
+            enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+                role: 'server', adminAccessAtCreation: 'none' },
+        }) : machine;
         const driver = createManagedMachineAcquisitionDriver({ ...h.input,
-            readPolicyCurrent: async () => machine,
+            readPolicyCurrent: async () => row,
         });
         const executor = createActionExecutor({ managedMachineAction: async ({ actionId, input, context, signal }) =>
             driver.execute(actionId, input, { requestId: 'run-on-retained-target', context, signal }) });
@@ -896,6 +948,9 @@ describe('Session placement on a managed target (driver)', () => {
         expect(result, JSON.stringify(result)).toMatchObject(expected);
         expect(h.calls).toEqual(['exec']);
         expect(h.inputs).toEqual([expect.objectContaining({ resource: own, argv: ['sh', '-s'], allowWake: false, timeoutMs: null })]);
+        const script = Buffer.from((h.inputs[0] as { inputBase64: string }).inputBase64, 'base64').toString('utf8');
+        if (alpha) expect(script).toContain('HAPPIER_HOME_DIR="$happier_home/.happier-alpha"');
+        else expect(script).toBe("exec 'printf' '%s' 'literal $HOME'\n");
     });
 
     it.each([
@@ -1268,9 +1323,14 @@ describe('Session placement on a managed target (driver)', () => {
         await expect(target.exec('true', new AbortController().signal)).rejects.toMatchObject({ code: 'intent_changed' });
     });
 
-    it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report'] as const)(
+    it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report', 'alpha Home'] as const)(
       'settles verified Workspace Sync CLI installs across independent target admissions (%s)', async scenario => {
-        const { guestHome, binaryPath, guestEnvironment } = await installableGuestCliPayload();
+        const alpha = scenario === 'alpha Home';
+        const { guestHome, binaryPath, guestEnvironment, version } = await installableGuestCliPayload(alpha);
+        if (alpha) {
+            await mkdir(join(guestHome, '.happier'));
+            await writeFile(join(guestHome, '.happier', 'stable-data'), 'stable');
+        }
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
         const timing = vi.spyOn(logger, 'infoFile');
@@ -1299,7 +1359,7 @@ describe('Session placement on a managed target (driver)', () => {
         const launch = machine.launch!;
         const provisioner = h.native.manifest.contributes.machineProvisioners[0]!;
         const updateCli = scenario === 'required update';
-        const presetContent = scenario === 'reuse' || updateCli ? {
+        const presetContent = scenario === 'reuse' || updateCli || alpha ? {
             content: { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({
                 v: 1, name: launch.name, launch,
                 nativeResult: { kind: 'bound', resource: machine.resource },
@@ -1312,6 +1372,7 @@ describe('Session placement on a managed target (driver)', () => {
             ? ManagedOpaquePresetMachineV1Schema.parse({ ...machine,
                 preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
                 launch: undefined, resource: undefined, enrollmentIdentity: undefined, acquisitionMode: 'resource-bound',
+                ...(alpha ? { guestCli: { source: 'home-payload', line: '0.3', channel: 'alpha' } } : {}),
                 ...(updateCli ? { bootstrapInstalled: true } : {}) })
             : machine;
         const keys = nacl.sign.keyPair();
@@ -1349,11 +1410,15 @@ describe('Session placement on a managed target (driver)', () => {
             failDelivery = false;
         }
         const installed = await target.ensureWorkspaceRuntime();
+        if (alpha) {
+            expect(installed.binaryPath).toBe(binaryPath);
+            expect(await readFile(join(guestHome, '.happier', 'stable-data'), 'utf8')).toBe('stable');
+        }
         expect(await readFile(binaryPath, 'utf8')).toContain('self __install-payload');
         // The same positional shell invocation as the native workspace worker.
         await expect(promisify(execFile)('/bin/sh', ['-c', 'cd "$1" && exec "$2" --version',
             'workspace-sync', guestHome, installed.binaryPath], { env: { ...process.env, HOME: guestHome } }))
-            .resolves.toMatchObject({ stdout: '0.3.0-dev\n' });
+            .resolves.toMatchObject({ stdout: version + '\n' });
         await expect(open('denied-copy', 'stranger')).rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
         const next = await open('another-copy', 'owner');
         await expect(next.ensureWorkspaceRuntime()).resolves.toEqual(installed);
@@ -1856,6 +1921,13 @@ describe('Session placement on a managed target (driver)', () => {
     });
 
     it('answers a repository presence request through the installed controller adapter', async () => {
+        const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [githubManifest.id],
+                accountStorageDependencies: { readCredentials: async () => null } } });
+        onTestFinished(async () => {
+            try { await runtime.dispose(); }
+            finally { await pluginReloadController.shutdown(); }
+        });
         await withConfiguredDaemonTestHome({ prefix: 'repository-presence-' }, async () => {
             await seedTestServerProfile({ id: configuration.activeServerId, homeId, serverUrl: 'https://home.example' });
             const base = fixture({ credentialPurposes: [] }).manifest;
@@ -2010,6 +2082,97 @@ describe('Session placement on a managed target (driver)', () => {
         expect(reads).toEqual([...admissions, ...admissions.slice(1)]);
     });
 
+    it.each(['connection reset', 503, 401, 403, 404, 409, 410, 429, 'unchanged'] as const)(
+        'settles a target policy read with %s without losing the next Account changes page',
+        async failure => {
+            const h = harness({ holdStream: true, guest: true });
+            const client = new ApiMachineClient(h.input.token, { id: h.input.controller.machineId, encryptionMode: 'plain',
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+            const feed = client as unknown as {
+                startChangesSyncWithRetry(demand: { reason: 'live'; requestedCursor: number }): void;
+            };
+            const session = new AbortController();
+            onTestFinished(async () => { session.abort(); await client.shutdown(); });
+            const otherRow = { ...machine, id: 'other-target' };
+            const retryable = failure === 'connection reset' || failure === 503;
+            const keepsChannel = failure === 'unchanged' || failure === 429;
+            let storedCursor = 0;
+            let availableCursor = 0;
+            const requestedCursors: number[] = [];
+            const policyReads: string[] = [];
+            vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => storedCursor);
+            vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_account, cursor) => { storedCursor = cursor; });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const route = new URL(url);
+                if (route.pathname === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+                if (route.pathname !== '/v2/changes') throw new Error(`Unexpected Home read ${url}`);
+                const after = Number(route.searchParams.get('after'));
+                requestedCursors.push(after);
+                const changes = [machine, otherRow].flatMap((row, index) => {
+                    const cursor = index + 1;
+                    return cursor > after && cursor <= availableCursor
+                        ? [{ cursor, kind: 'account', entityId: row.id, changedAt: cursor, hint: { managedMachinePolicy: true } }]
+                        : [];
+                });
+                return { status: 200, data: { changes, nextCursor: changes.at(-1)?.cursor ?? after } };
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                if (!url.endsWith('/v1/machines/managed/controller/policies')) throw new Error(`Unexpected Home write ${url}`);
+                const { managedId, target } = ManagedPolicyCensusInputV1Schema.parse(body);
+                const row = managedId === machine.id ? machine : otherRow;
+                if (availableCursor > 0) policyReads.push(row.id);
+                if (availableCursor > 0 && row === machine && policyReads.length === 1) {
+                    if (failure === 'connection reset') throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+                    if (typeof failure === 'number') {
+                        const data = failure === 403 ? { code: 'permission_denied' }
+                            : failure === 404 ? { code: 'managed_not_found' }
+                                : failure === 409 ? { code: 'controller_retired' } : {};
+                        return { status: failure, data };
+                    }
+                }
+                return { status: 200, data: { machines: [row], targets: [], targetAdmitted: row === machine
+                    ? target?.requesterAccountId === 'team-member' && (availableCursor === 0 || failure === 'unchanged')
+                    : target?.requesterAccountId === 'owner' } };
+            });
+            const privateKey = nacl.sign.keyPair().secretKey;
+            const driver = createManagedMachineAcquisitionDriver({ ...h.input,
+                subscribeManagedMachineChanges: listener => client.onManagedMachinePolicyInvalidated(listener),
+                readTargetCurrent: async (managedId, target, signal) => {
+                    const { machines: [row], targetAdmitted } = await readManagedMachinePolicyCensus({
+                        ...h.input, custodianAccountId: 'owner', privateKey, managedId, target, signal });
+                    return row && targetAdmitted !== undefined ? { machine: row, admitted: targetAdmitted } : null;
+                },
+            });
+            const open = async (id: string, requesterAccountId: string) => {
+                const target = await driver.openSessionTarget({ managedId: id, sessionId: id, requesterAccountId,
+                    lifetime: session.signal, holder });
+                const channel = target.openChannel(['holder', 'attach'], session.signal);
+                channel.resume();
+                return { target, channel };
+            };
+            const member = await open(machine.id, 'team-member');
+            const owner = await open(otherRow.id, 'owner');
+            await expect.poll(() => h.calls.filter(role => role === 'stream')).toHaveLength(2);
+
+            availableCursor = 1;
+            feed.startChangesSyncWithRetry({ reason: 'live', requestedCursor: 1 });
+            await vi.waitFor(() => expect(storedCursor).toBe(1), { timeout: 3500 });
+            expect(requestedCursors).toEqual(retryable ? [0, 0] : [0]);
+            expect(policyReads).toEqual(retryable ? [machine.id, machine.id] : [machine.id]);
+            expect(member.target.lifetime.aborted).toBe(!keepsChannel);
+            if (keepsChannel) expect(member.channel.destroyed).toBe(false);
+            else await expect.poll(() => member.channel.closed).toBe(true);
+            expect(owner.channel.destroyed).toBe(false);
+
+            availableCursor = 2;
+            feed.startChangesSyncWithRetry({ reason: 'live', requestedCursor: 2 });
+            await vi.waitFor(() => expect(storedCursor).toBe(2));
+            expect(requestedCursors.at(-1)).toBe(1);
+            expect(policyReads.at(-1)).toBe(otherRow.id);
+            expect(owner.channel.destroyed).toBe(false);
+        },
+    );
+
     it('keeps an admitted owner Session transport available for Stop after Forget archives its attachment', async () => {
         const h = harness({ holdStream: true, guest: true });
         const session = new AbortController();
@@ -2154,7 +2317,7 @@ describe('Session placement on a managed target (driver)', () => {
         expect(await selectByDirectory()).toBe(oldSource); // A revoked-only root must still refuse through the target.
         const live = await place(replacement.id, 'live-session');
         await expect(live.target.exec('true', live.session.signal)).resolves.toMatchObject({ status: 0 });
-        const liveScope = { authorization: { kind: 'session.write', sessionId: 'live-session' } };
+        const liveScope = { authorization: { kind: 'session.write', sessionId: 'live-session' } } as const;
         const liveSource = await admission.selectWorkspaceSource(liveScope, { cwd: root });
         expect(liveSource.id).toBe('managed:replacement-target:live-session');
         expect(await selectByDirectory()).toBe(liveSource);

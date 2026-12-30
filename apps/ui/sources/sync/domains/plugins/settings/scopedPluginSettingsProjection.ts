@@ -1,9 +1,12 @@
 import * as React from 'react';
 import { DaemonPluginSettingsMutationSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import { isOptionalJsonObjectText } from '@happier-dev/protocol/json/isOptionalJsonObjectText';
+
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readReleasedFlatPluginSettingValue } from '@/sync/domains/settings/releasedFlatPluginSettings';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 
 import {
     projectSafeScopedPluginSettingsValues,
@@ -380,7 +383,7 @@ function formatDeclaredFieldDraft(
 function parseDeclaredFieldDraft(
     field: PluginProjectionEditableSettingField,
     draft: unknown,
-): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false }> {
+): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; errorCode?: string }> {
     if (field.control === 'switch') {
         return typeof draft === 'boolean' ? { ok: true, value: draft } : { ok: false };
     }
@@ -394,15 +397,22 @@ function parseDeclaredFieldDraft(
         }
         const value = Number(draft);
         if (!Number.isFinite(value) || (field.valueType === 'integer' && !Number.isInteger(value))) {
-            return { ok: false };
+            return { ok: false, errorCode: field.valueType === 'integer' ? 'whole_number_required' : 'number_required' };
         }
         return { ok: true, value };
+    }
+    if (field.control === 'json' && field.valueType === 'string') {
+        const { maxLength } = field.valueSchema;
+        if ((maxLength !== undefined && draft.trim().length > maxLength) || !isOptionalJsonObjectText(draft)) {
+            return { ok: false };
+        }
+        return { ok: true, value: draft };
     }
     if (field.control === 'json' || ['object', 'array', 'null'].includes(field.valueType)) {
         try {
             return { ok: true, value: JSON.parse(draft) };
         } catch {
-            return { ok: false };
+            return { ok: false, errorCode: 'json_required' };
         }
     }
     return { ok: true, value: draft };
@@ -855,6 +865,20 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
         retireCurrentRecord();
     };
 
+    const invalidateRecord = () => {
+        if (!isRecordCurrent()) {
+            retireRecord();
+            return;
+        }
+        // If a notification races a current read, keep one owner-local reread.
+        if (currentRead) {
+            refreshAfterCurrentRead = true;
+            readCancellation?.abort();
+            return;
+        }
+        void refresh();
+    };
+
     const reconcileWatch = () => {
         if (!isRecordCurrent()) {
             retireRecord();
@@ -867,6 +891,7 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
         if (watch || !params.adapter.watch) return;
         const generation = watchGeneration + 1;
         watchGeneration = generation;
+        const daemonTarget = params.target.kind === 'daemon' ? params.target : null;
         try {
             const registered = params.adapter.watch({
                 pluginId: params.pluginId,
@@ -875,20 +900,25 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
                 ...(params.target.kind === 'account' && params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
                 onInvalidated: () => {
                     if (watchGeneration !== generation || subscribers.size === 0) return;
+                    invalidateRecord();
+                },
+                ...(daemonTarget ? { onTerminated: () => {
+                    if (watchGeneration !== generation || subscribers.size === 0) return;
+                    disposeWatch();
                     if (!isRecordCurrent()) {
                         retireRecord();
                         return;
                     }
-                    // AccountChange is level-triggered. If its notification
-                    // races a current read, retain one owner-local reread
-                    // after that response instead of losing the newer fact.
-                    if (currentRead) {
-                        refreshAfterCurrentRead = true;
-                        readCancellation?.abort();
-                        return;
-                    }
-                    void refresh();
-                },
+                    watch = { dispose: subscribeMachineRpcRecovery({
+                        machineId: daemonTarget.machineId,
+                        serverId: daemonTarget.serverId,
+                        expectedAccountId: params.accountLifetime?.scope.accountId,
+                    }, () => {
+                        disposeWatch();
+                        reconcileWatch();
+                        invalidateRecord();
+                    }) };
+                } } : {}),
             });
             watch = registered ?? null;
         } catch {
@@ -1416,6 +1446,7 @@ function useScopedPluginSettingsFieldModels(
                     declarationIdentity: identity,
                     draftVersion: activeDraft.version,
                     status: 'failed',
+                    ...(parsed.errorCode ? { errorCode: parsed.errorCode } : {}),
                 };
                 const next: FieldModelErrors = { ...previous, [field.key]: entry };
                 return next;

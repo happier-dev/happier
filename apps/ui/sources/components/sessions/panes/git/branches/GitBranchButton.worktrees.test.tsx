@@ -9,6 +9,7 @@ import {
     ScmWorktreeRemoveRequestSchema,
 } from '@happier-dev/protocol/scm/worktrees';
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../../sessionDetailsPanelTestHelpers';
@@ -78,11 +79,11 @@ function snapshot(worktrees: ScmWorkingSnapshot['repo']['worktrees'] = [
     };
 }
 
-function publishSession(path = '/repo', machineAvailable = true) {
+function publishSession(path = '/repo') {
     storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true,
-        metadata: { path, host: 'test-machine', ...(machineAvailable ? { machineId: 'machine-1' } : {}) },
+        metadata: { path, host: 'test-machine', machineId: 'machine-1' },
     })]);
-    storage.getState().applyMachines(machineAvailable ? [createMachineFixture({ storageMode: 'plain', activeAt: Date.now() })] : [],
+    storage.getState().applyMachines([createMachineFixture({ storageMode: 'plain', activeAt: Date.now() })],
         true, { sourceServerId: runtime.serverId });
 }
 
@@ -99,10 +100,10 @@ beforeEach(() => {
         featureToggles: { ...storage.getState().settings.featureToggles, 'scm.writeOperations': true } });
 });
 
-async function openMenu(value = snapshot()) {
+async function openMenu(value = snapshot(), sessionId = 's1') {
     const { GitBranchButton } = await import('./GitBranchButton');
     const screen = await renderScreen(<runtime.Wrapper>
-        <GitBranchButton sessionId="s1" serverId={runtime.serverId} snapshot={value} />
+        <GitBranchButton sessionId={sessionId} serverId={runtime.serverId} snapshot={value} />
     </runtime.Wrapper>);
     await screen.pressByTestIdAsync('scm-branch-menu-trigger');
     expect(screen.findHostByTestId('workspace-scm-branch-popover-search')).not.toBeNull();
@@ -153,16 +154,41 @@ describe('GitBranchButton worktrees', () => {
         ]);
     });
 
-    it('surfaces sibling worktrees and opens a new session in the selected worktree', async () => {
-        publishSession('/repo', false);
+    it('surfaces sibling worktrees and stages a directory when the Session has no known Machine', async () => {
+        const sessionId = 'unbound-session';
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: runtime.serverId, active: true,
+            metadata: { path: '/repo', host: 'unknown-machine' },
+        })]);
         const screen = await openMenu(snapshot([
             { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
             { path: '/repo/.worktrees/feature-auth', branch: 'feature/auth', isCurrent: false, mergeStatus: 'merged_patch_id' },
-        ]));
+        ]), sessionId);
         expect(screen.findHostByTestId('workspace-worktree-merged-patch-id:/repo/.worktrees/feature-auth')).not.toBeNull();
         expect(screen.findHostByTestId('workspace-worktree-merged-patch-id:/repo')).toBeNull();
         await screen.pressByTestIdAsync('dropdown-option-worktree_open__repo__worktrees_feature-auth');
         await assertDraft({ selectedPath: '/repo/.worktrees/feature-auth', selectedMachineId: null });
+    });
+
+    it.each([
+        { option: 'open__repo__worktrees_feature-auth', selectedPath: '/repo/.worktrees/feature-auth' },
+        { option: 'create-from-another-branch', selectedPath: '/repo', worktree: 'new' as const },
+    ])('keeps the original Machine when staging a worktree draft offline ($option)', async ({ option, selectedPath, worktree }) => {
+        const original = createMachineFixture({ id: 'machine-1', storageMode: 'plain', presenceProtocolVersion: 1, active: false, activeAt: 1 });
+        const recent = createMachineFixture({ id: 'machine-2', storageMode: 'plain', presenceProtocolVersion: 1, active: true, activeAt: Date.now() });
+        const scope = runtime.accountScope;
+        if (!scope) throw new Error('Expected the active draft Account');
+        await publishMachineInventoryForTest(scope, [original, recent]);
+        storage.getState().applyMachineActivityUpdates([{ id: original.id, active: false, activeAt: Date.now() + 1 }], {
+            sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
+        });
+        const screen = await openMenu(snapshot([
+            { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
+            { path: '/repo/.worktrees/feature-auth', branch: 'feature/auth', isCurrent: false },
+        ]));
+        expect(screen.findHostByTestId('dropdown-option-worktree_create-current-branch')?.props.accessibilityState?.disabled).toBe(true);
+        await screen.pressByTestIdAsync(`dropdown-option-worktree_${option}`);
+        await assertDraft({ selectedPath, selectedMachineId: original.id, worktree });
+        expect(requests(RPC_METHODS.SCM_WORKTREE_CREATE)).toHaveLength(0);
     });
 
     it('creates a worktree session from the current branch through the shared repo worktree service', async () => {

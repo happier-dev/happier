@@ -1,10 +1,24 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import type { Message, ToolCall } from '@happier-dev/session-core/messages';
+import { createTranscriptFindModel } from '@/components/sessions/transcript/find/useTranscriptFind';
 import { collectHostText, collectNodeText, makeToolViewProps, renderScreen } from '@/dev/testkit';
 import { makeCompletedTool } from '../core/truncationView.testHelpers';
 import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
 import { buildCodeLinesFromTextDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
+
+function findInToolDiff(tool: ToolCall) {
+    const message: Message = { kind: 'tool-call', id: 'message', createdAt: 1, localId: null, children: [], tool };
+    const model = createTranscriptFindModel({
+        readCorpus: () => ({ messages: [message], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
+        loadPage: null,
+        jumpToTarget: async () => ({ status: 'not-found', reason: 'unsupported' }),
+        reveal: async () => {},
+    });
+    return { message, model };
+}
 
 // Load the renderer graph during collection, outside interaction deadlines.
 const { ReadView, projectReadDisplayText } = await import('./ReadView');
@@ -59,16 +73,99 @@ describe('file-operation display text', () => {
         expect(screen.findAllHostsByTestId('find-match-current').flatMap(collectNodeText).join('')).toBe('result 31');
     });
 
-    it('projects unchanged diff context once and reveals a current match inside a collapsed file', async () => {
+    it('reveals the last result in a collapsed file when advancing within the same diff', async () => {
         const { DiffView, projectDiffDisplayText } = await import('./DiffView');
-        const tool = makeCompletedTool('Diff', { files: [{ file_path: 'src/example.ts', oldText: 'shared\nold', newText: 'shared\nnew', secret: 'hidden' }], secret: 'hidden' }, {});
+        const tool = makeCompletedTool('Diff', { files: [
+            { file_path: 'first.ts', oldText: 'shared\nold', newText: 'shared\nneedle-first', secret: 'hidden' },
+            { file_path: 'last.ts', oldText: 'before', newText: 'context\nneedle-last' },
+        ], secret: 'hidden' }, {});
         const blocks = projectDiffDisplayText(tool);
         expect(blocks.filter((block) => block.text === 'shared')).toHaveLength(1);
         expect(blocks.map((block) => block.text).join(' ')).not.toContain('hidden');
-        const target = blocks.find((block) => block.text === 'new')!;
-        const store = createTranscriptFindRowStore();
-        store.publish(new Map([['message', { blocks: [{ id: target.id, sourceRanges: [{ start: 0, end: 3, current: true }] }], reveal: { blockId: target.id, requestId: 1 } }]]));
-        const screen = await renderScreen(<TranscriptFindProvider store={store}><DiffView {...makeToolViewProps(tool, { messageId: 'message' })} /></TranscriptFindProvider>);
-        expect(screen.findAllHostsByTestId('find-match-current').flatMap(collectNodeText).join('')).toBe('new');
+
+        const { message, model } = findInToolDiff(tool);
+        const screen = await renderScreen(<TranscriptFindProvider store={model.rowStore}>
+            <DiffView {...makeToolViewProps(tool, { messageId: message.id })} />
+        </TranscriptFindProvider>);
+        const scrollTo = vi.fn<(id: string) => void>();
+        vi.stubGlobal('document', {
+            getElementById: (id: string) => ({ scrollIntoView: () => scrollTo(id) }),
+        });
+        try {
+            await act(async () => {
+                model.setQuery('@@');
+                await model.settled();
+            });
+            expect(model.status).toMatchObject({ kind: 'results', total: 0 });
+            await act(async () => {
+                model.setOptions({ matchCase: false, regex: true });
+                model.setQuery('needle-(first|last)');
+                await model.settled();
+            });
+            expect(screen.findAllHostsByTestId('find-match-current').flatMap(collectNodeText).join('')).toBe('needle-first');
+            expect(collectHostText(screen.tree).join(' ')).not.toContain('needle-last');
+
+            scrollTo.mockClear();
+            await act(async () => { model.step(1); await model.settled(); });
+
+            const [mark] = screen.findAllHostsByTestId('find-match-current');
+            expect(mark).toBeDefined();
+            expect(collectNodeText(mark!).join('')).toBe('needle-last');
+            let line = mark!.parent;
+            while (line && typeof line.props.nativeID !== 'string') line = line.parent;
+            expect(line).not.toBeNull();
+            expect(scrollTo).toHaveBeenCalledWith(line!.props.nativeID);
+        } finally {
+            vi.unstubAllGlobals();
+            await screen.unmount();
+            model.dispose();
+        }
     });
+});
+
+it.each([400, 4_000])('prepares highlights with linear work for %i matching diff lines', async (lineCount) => {
+    const { DiffView } = await import('./DiffView');
+    const tool = makeCompletedTool('Diff', { files: [
+        { file_path: 'first.ts', unified_diff: '@@ -0,0 +1,2 @@\n+needle 1\n+needle 2' },
+        {
+            file_path: 'rest.ts',
+            unified_diff: [`@@ -0,0 +1,${lineCount - 2} @@`,
+                ...Array.from({ length: lineCount - 2 }, (_, index) => `+needle ${index + 3}`)].join('\n'),
+        },
+    ] }, {});
+    const { message, model } = findInToolDiff(tool);
+
+    // Count each visit to a matched block ID while keeping the real publication and renderer.
+    let blockIdReads = 0;
+    const publish = model.rowStore.publish;
+    vi.spyOn(model.rowStore, 'publish').mockImplementation((rows) => publish(new Map(
+        [...rows].map(([id, row]) => [id, {
+            ...row,
+            blocks: row.blocks.map(({ id: blockId, sourceRanges }) => ({
+                get id() { blockIdReads += 1; return blockId; },
+                sourceRanges,
+            })),
+        }]),
+    )));
+    const screen = await renderScreen(<TranscriptFindProvider store={model.rowStore}>
+        <DiffView {...makeToolViewProps(tool, { messageId: message.id })} />
+    </TranscriptFindProvider>);
+    try {
+        await act(async () => { model.open(); model.setQuery('needle'); await model.settled(); });
+        expect(model.status).toMatchObject({ current: 1, total: lineCount });
+        expect(screen.findAllHostsByTestId('find-match-current')).not.toHaveLength(0);
+        const openReads = blockIdReads;
+
+        await act(async () => { model.step(1); await model.settled(); });
+        expect(model.status).toMatchObject({ current: 2, total: lineCount });
+        expect(model.getOverview().currentMessageId).toBe(message.id);
+        expect(screen.findAllHostsByTestId('find-match-current')).not.toHaveLength(0);
+
+        // A publication can inspect matches to reconcile the row and prepare its ranges.
+        expect(openReads).toBeLessThanOrEqual(2 * lineCount);
+        expect(blockIdReads - openReads).toBeLessThanOrEqual(2 * lineCount);
+    } finally {
+        await screen.unmount();
+        model.dispose();
+    }
 });

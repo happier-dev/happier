@@ -1,12 +1,16 @@
 import type { HomeGovernanceActionIdV1 } from '@happier-dev/protocol/home/governance';
 import type { CommunityIndexOperatorActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import type { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { classifyHomeActionOutcome, type HomeActionFailure, type HomeActionOutcome } from './homeActionOutcome';
 
-/** The Community Index operator Actions are Home governance too: the Home authorizes and audits them. */
-export type HomeOperatorActionId = HomeGovernanceActionIdV1 | CommunityIndexOperatorActionIdV1;
+/**
+ * The Community Index operator Actions are Home governance too: the Home authorizes and audits them. So is deleting a
+ * computer that only the owner's compute provider still knows.
+ */
+export type HomeOperatorActionId = HomeGovernanceActionIdV1 | CommunityIndexOperatorActionIdV1 | typeof MANAGED_DELETE_ACTION_ID_V1;
 
 export type HomeGovernanceQueryOutcome<TValue> =
     | Readonly<{ kind: 'succeeded'; value: TValue }>

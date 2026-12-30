@@ -1,0 +1,77 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { FileIcon } from '@/components/ui/media/FileIcon';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { BaseModal } from '@/modal/components/BaseModal';
+import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+
+import { ConnectedEditorFrame } from './ConnectedEditorFrame';
+import type { ConnectedEditorFrameProps } from './connectedEditorFrameTypes';
+import { connectedEditorHost, type ConnectedEditorIdentity, type ConnectedEditorStage } from './connectedEditorView';
+
+export type ConnectedEditorStageViewProps = Readonly<{
+    fileName: string;
+    editor: ConnectedEditorIdentity;
+    stage: ConnectedEditorStage;
+    onClose: () => void;
+    /** A phone's Back: leaves the page; what is open there still gets saved. */
+    onLeave: () => void;
+    onFrameEvent: ConnectedEditorFrameProps['onEvent'];
+}>;
+
+/** The file's place while the person's own editor has it: one head, and the editor under it. A phone gives it the whole screen. */
+export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
+    const deviceType = useDeviceType();
+    // Kept until the document closes: another place on the page would load the editor again.
+    const [phone] = React.useState(deviceType === 'phone');
+    const { stage, editor } = props;
+    const host = connectedEditorHost(editor.destination);
+    const view = (
+        <View testID="connected-editor" style={styles.root}>
+            <PaneHeader
+                testID="connected-editor-head"
+                size="band"
+                title={props.fileName}
+                leading={phone ? undefined : <FileIcon fileName={props.fileName} size={18} appearance="line" />}
+                line={{ segments: editor.title === host ? [host] : [{ text: editor.title, emphasis: true }, host] }}
+                navigation={phone ? { onBack: props.onLeave, includeTopInset: true } : undefined}
+                actions={stage.kind === 'closing' ? undefined
+                    : <ToolbarButton testID="connected-editor-close" label={t('common.close')} onPress={props.onClose} />}
+            />
+            <View style={styles.seat}>
+                {stage.kind === 'open' ? (
+                    <ConnectedEditorFrame testID="connected-editor-frame" launch={stage.launch}
+                        title={t('files.pane.page.connectedEditorFrame', { name: props.fileName, editor: editor.title })}
+                        onEvent={props.onFrameEvent} onClose={props.onClose} />
+                ) : (
+                    <SurfaceStateCard
+                        testID={`connected-editor-${stage.kind}`}
+                        kind="loading"
+                        title={stage.kind === 'opening'
+                            ? t('files.pane.page.connectedEditorOpening', { editor: editor.title })
+                            : t('files.pane.page.connectedEditorSaving')}
+                        reason={stage.kind === 'closing' ? t('files.pane.page.connectedEditorSavingLeave') : undefined}
+                        accessibilitySemantics="status"
+                    />
+                )}
+            </View>
+        </View>
+    );
+    return phone
+        ? <BaseModal visible placement="fullscreen" motion="none" scrollHost="body" showBackdrop={false} closeOnBackdrop={false} onClose={props.onLeave}>
+            {/* The page's Side Chat launcher lies under this screen, so its head keeps no room for it. */}
+            <SideChatLauncherReserveContext.Provider value={0}>{view}</SideChatLauncherReserveContext.Provider>
+        </BaseModal>
+        : view;
+}
+
+const styles = StyleSheet.create((theme) => ({
+    root: { flex: 1, minHeight: 0, minWidth: 0, alignSelf: 'stretch', backgroundColor: theme.colors.surface.base },
+    seat: { flex: 1, minHeight: 0, minWidth: 0 },
+}));

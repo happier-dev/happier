@@ -20,6 +20,7 @@ import { describeProjectCommandSource } from './projectScriptPresentation';
 import {
   listReviewedSetupCommands,
   readProjectSetupReviewPresentation,
+  readReviewedSetupLifecycle,
   type ProjectSetupReviewPresentation,
 } from './projectSetupEffectPresentation';
 
@@ -44,14 +45,14 @@ type EffectLine = Readonly<{
   binding?: ProjectSetupReviewPresentation['bindings'][number];
 }>;
 
-/** The exact declared setup effect, in run order (lab `s-scripts` SETUP: Tools, Step N, Values). */
+/** The exact setup effect, in run order: tools, steps, the services it starts, then cleanup and values (lab `s-scripts` SETUP). */
 export function listProjectSetupEffect(
   manifest: ProjectManifestV1,
   reviewedEffect?: unknown,
   options: Readonly<{
     /** Names each line's layer; omitted where the review shows one file. */
     layerOf?: (path: readonly string[]) => string | null;
-    /** The update review also lists the dev servers the setup starts. */
+    /** Without a reviewed effect, the update review lists every declared service, not only the ones setup starts. */
     services?: boolean;
   }> = {},
 ): readonly EffectLine[] {
@@ -74,28 +75,27 @@ export function listProjectSetupEffect(
   }
   // The producer's resolved effect (B9 `reviewedEffect`) wins over the declared anatomy when present:
   // exact executable + args per step, never secret values.
-  const resolved = listReviewedSetupCommands(reviewedEffect);
-  if (resolved) {
-    resolved.forEach((command, index) => {
-      lines.push({ key: `step:${index}`, label: t('projects.scripts.setup.step', { n: index + 1 }), value: command, mono: true,
-        ...(layerOf ? { origin: layerOf(['workspace', 'setup']) } : {}) });
-    });
-  } else (manifest.workspace?.setup ?? []).forEach((source, index) => {
-    lines.push({
-      key: `step:${index}`,
-      label: t('projects.scripts.setup.step', { n: index + 1 }),
-      value: describeProjectCommandSource(source).reference,
-      mono: true,
-      ...(layerOf ? { origin: layerOf(['workspace', 'setup']) } : {}),
-    });
+  const lifecycle = readReviewedSetupLifecycle(reviewedEffect);
+  const steps = (phase: 'setup' | 'teardown') => lifecycle?.[phase]
+    ?? (phase === 'setup' ? listReviewedSetupCommands(reviewedEffect) : null)
+    ?? (manifest.workspace?.[phase] ?? []).map(source => describeProjectCommandSource(source).reference);
+  steps('setup').forEach((value, index) => {
+    lines.push({ key: `step:${index}`, label: t('projects.scripts.setup.step', { n: index + 1 }), value, mono: true,
+      ...(layerOf ? { origin: layerOf(['workspace', 'setup']) } : {}) });
   });
-  if (options.services) {
-    for (const [name, service] of Object.entries(manifest.services ?? {})) {
-      lines.push({ key: `service:${name}`, label: t('projects.scripts.setup.service'), value: name, mono: true,
-        note: describeProjectCommandSource(service.source).reference,
-        ...(layerOf ? { origin: layerOf(['services', name]) } : {}) });
-    }
+  // The setup starts these once its steps are done; the update review also lists the ones it leaves off.
+  const services = lifecycle?.services ?? Object.entries(manifest.services ?? {})
+    .filter(([, service]) => options.services || service.runtime?.autostart === true)
+    .map(([name, service]) => ({ name, commands: [describeProjectCommandSource(service.source).reference] }));
+  for (const { name, commands } of services) {
+    lines.push({ key: `service:${name}`, label: t('projects.scripts.setup.service'), value: name, mono: true,
+      note: commands.join(' · '),
+      ...(layerOf ? { origin: layerOf(['services', name]) } : {}) });
   }
+  steps('teardown').forEach((value, index) => {
+    lines.push({ key: `teardown:${index}`, label: t('projects.scripts.sharedUpdate.teardownStep', { n: index + 1 }), value, mono: true,
+      ...(layerOf ? { origin: layerOf(['workspace', 'teardown']) } : {}) });
+  });
   const presentation = readProjectSetupReviewPresentation(reviewedEffect);
   if (presentation) {
     for (const binding of presentation.bindings) {
@@ -164,6 +164,8 @@ export const ProjectSetupEffectLines = React.memo(function ProjectSetupEffectLin
   const { theme } = useUnistyles();
   // A phone keeps the command's width: the layer word moves under it instead of taking a column.
   const phone = useDeviceType() === 'phone';
+  // "Cleanup step 1" needs more room than "Step 1"; the values stay on one edge.
+  const wideLabels = props.lines.some(line => line.key.startsWith('teardown:'));
   return (
       <View style={props.framed ? styles.effectSheet : styles.effect}>
         {props.lines.map((line, index) => (
@@ -175,6 +177,7 @@ export const ProjectSetupEffectLines = React.memo(function ProjectSetupEffectLin
             <Text
               style={[
                 styles.effectLabel,
+                wideLabels ? styles.effectLabelWide : null,
                 { color: theme.colors.text.tertiary },
               ]}
             >
@@ -407,7 +410,7 @@ export const ProjectSetupReviewActions = React.memo(function ProjectSetupReviewA
     machineName: string;
     sharedRunAs: string | null;
     pending: boolean;
-    onRun: (scope: ProjectSetupScope) => void;
+    onRun: ((scope: ProjectSetupScope) => void) | null;
     onNotNow: () => void;
     fill?: boolean;
   }>,
@@ -422,16 +425,17 @@ export const ProjectSetupReviewActions = React.memo(function ProjectSetupReviewA
       onPress={props.onNotNow}
     />
   );
-  const run = (
+  const onRun = props.onRun;
+  const run = onRun ? (
     <RoundButton
       size={size}
       title={props.scope === 'skip' ? t('common.skip') : projectSetupRunLabel(props.machineName, props.sharedRunAs)}
       testID={`${props.testID}.run`}
       loading={props.pending}
       disabled={props.pending}
-      onPress={() => props.onRun(props.scope)}
+      onPress={() => onRun(props.scope)}
     />
-  );
+  ) : null;
   return props.fill ? (
     <View style={styles.actionsFill}>{run}{notNow}</View>
   ) : (
@@ -448,7 +452,7 @@ export const ProjectSetupReview = React.memo(function ProjectSetupReview(
     sharedRunAs: string | null;
     sharedTrustDetail?: string | null;
     pending: boolean;
-    onRun: (scope: ProjectSetupScope) => void;
+    onRun: ((scope: ProjectSetupScope) => void) | null;
     reviewedEffect?: unknown;
     layerOf?: ((path: readonly string[]) => string | null) | null;
     sharedSetupName?: string | null;
@@ -503,6 +507,7 @@ const styles = StyleSheet.create((theme) => ({
     ...happierPageTextMetrics('meta'),
     width: 56,
   },
+  effectLabelWide: { width: 104 },
   effectValue: {
     ...Typography.default(),
     ...happierPageTextMetrics('rowDescription'),

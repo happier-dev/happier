@@ -1,6 +1,5 @@
 import { ManagedDeleteInputV1Schema, ManagedMachineActionOutputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { MachineReferenceCensusV1Schema, type MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { hasProjectedActiveTurnV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
@@ -9,7 +8,7 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { storage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { randomUUID } from '@/platform/randomUUID';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -17,39 +16,50 @@ import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { readManagedMachineSelectionName, type ManagedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { t } from '@/text';
-import { managedMachineSandboxController } from './hostMachineSandboxes';
+import { isManagedMachineDefinitelyAbsent } from './managedCreationPresentation';
+import { describeRetainedWorkspaceComputer } from './managedRetentionPresentation';
 
 export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadSnapshotV1; census: MachineReferenceCensusV1 }>;
 
 /** What Delete removes, by its own name. Files that stay behind are named with the computer they stay on. */
 export function describeManagedMachineDeleteEffect(
-    serverId: string, machine: ManagedMachineReadSnapshotV1, name: string, retention: RetentionCapabilitiesV1 | undefined,
+    machine: ManagedMachineReadSnapshotV1, name: string, workspaceComputer: string | undefined,
 ): string {
-    if (machine.allocation === 'confirmed-absent') return t('managedMachines.dependencies.helpEnded');
-    // A Session's folder is copied into its sandbox, not into the volume a provider keeps, so it goes with it.
-    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help', { name });
-    return t('managedMachines.dependencies.helpKeepsWorkspace', { name, computer:
-        getMachineSentenceName(resolveServerScopedMachine(storage.getState(), serverId, machine.controller.machineId)) });
+    if (isManagedMachineDefinitelyAbsent(machine)) return workspaceComputer
+        ? t('managedMachines.dependencies.helpEndedKeepsWorkspace', { computer: workspaceComputer })
+        : t('managedMachines.dependencies.helpEnded');
+    return workspaceComputer ? t('managedMachines.dependencies.helpKeepsWorkspace', { name, computer: workspaceComputer })
+        : t('managedMachines.dependencies.help', { name });
 }
 
 /** Only Sessions already visible to the exact Account opening this review. */
-function readManagedMachineSessions(scope: ServerAccountScope, machineId: string) {
+function readManagedMachineSessions(scope: ServerAccountScope, machineIds: readonly string[]) {
+    if (machineIds.length === 0) return [];
+    const ids = new Set(machineIds);
     const state = storage.getState();
     const current = state.profileScope;
     const rows = current?.accountId === scope.accountId && areServerProfileIdentifiersEquivalent(current.serverId, scope.serverId)
         ? readSessionListRowsForServerId(state.sessionListRowsByServerId, scope.serverId) : null;
-    return Object.values(rows ?? {}).filter(row => row.archivedAt == null && resolveSessionMachineId(row.metadata) === machineId);
+    return Object.values(rows ?? {}).filter(row => {
+        if (row.archivedAt != null) return false;
+        const machineId = resolveSessionMachineId(row.metadata);
+        return machineId !== null && ids.has(machineId);
+    });
 }
 
 /** What a yes to Delete was about: the Machine it had joined as, with the Sessions there. */
 export function readManagedMachineDeleteSubject(scope: ServerAccountScope, machine: ManagedMachineReadSnapshotV1) {
     const { enrolledMachineId } = machine;
-    return { enrolledMachineId, sessionIds: enrolledMachineId ? readManagedMachineSessions(scope, enrolledMachineId).map(row => row.id) : [] };
+    return { enrolledMachineId, sessionIds: enrolledMachineId ? readManagedMachineSessions(scope, [enrolledMachineId]).map(row => row.id) : [] };
+}
+
+export function readManagedMachineWorkingSessionNames(scope: ServerAccountScope, machineIds: readonly string[]): readonly string[] {
+    return readManagedMachineSessions(scope, machineIds).flatMap(row => hasProjectedActiveTurnV1(row.latestTurnStatus)
+        ? [getSessionName(row, scope.serverId, { snapshotOnly: true })] : []);
 }
 
 export function describeManagedMachineDeleteWork(scope: ServerAccountScope, machineId: string): string {
-    const names = readManagedMachineSessions(scope, machineId).flatMap(row => hasProjectedActiveTurnV1(row.latestTurnStatus)
-        ? [getSessionName(row, scope.serverId, { snapshotOnly: true })] : []);
+    const names = readManagedMachineWorkingSessionNames(scope, [machineId]);
     return names.length > 0
         ? t('managedMachines.dependencies.busySessions', { sessions: names.join(', ') })
         : t('managedMachines.dependencies.activeSessions');
@@ -127,10 +137,12 @@ export function confirmManagedMachineDeleteReview(
     draft: ManagedMachineCreationIntent, scope: ServerAccountScope, census: MachineReferenceCensusV1, machine: ManagedMachineReadSnapshotV1,
 ): Promise<boolean> {
     const name = readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine');
+    const workspaceComputer = describeRetainedWorkspaceComputer(machine,
+        ('receipt' in draft ? draft.receipt : machine.reviewedFacts)?.retentionCapabilities,
+        id => getSettledMachineDisplayName(resolveServerScopedMachine(storage.getState(), scope.serverId, id)));
     return Modal.confirm(t('managedMachines.actions.deleteMachine'), [
         name,
-        describeManagedMachineDeleteEffect(scope.serverId, machine, name,
-            ('receipt' in draft ? draft.receipt : machine.reviewedFacts)?.retentionCapabilities),
+        describeManagedMachineDeleteEffect(machine, name, workspaceComputer),
         ...(census.machineId ? [describeManagedMachineDeleteWork(scope, census.machineId)] : []),
         ...(census.references.length ? [t('managedMachines.dependencies.title'), census.references.map(reference => reference.name || reference.id).join('\n'),
             t('managedMachines.dependencies.unchanged')] : []),

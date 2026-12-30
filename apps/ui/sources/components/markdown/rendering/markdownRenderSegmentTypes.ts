@@ -9,6 +9,9 @@ type MarkdownRenderSegmentBase = Readonly<{
     sourceHash: string;
     sourceRange: MarkdownSourceRange;
     markdown: string;
+    /** Original text and absolute offsets when normalization edited this segment's text. */
+    sourceMarkdown?: string;
+    sourceOffset?: (renderOffset: number) => number;
     first: boolean;
     last: boolean;
 }>;

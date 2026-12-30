@@ -233,14 +233,15 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
       if (host !== 'credentialed_host') {
         const bootstrap = prepared?.admitted;
         const requester = bootstrap ? { bootstrap, isCurrent: bootstrap.isCurrent,
+          resolveExactSessionEncryptionMaterial: () => null,
           readAccountSettingsSnapshot: () => {
             const snapshot = bootstrap.savedSecretOperationContext.readSnapshot();
             if (!snapshot) throw new Error('Requester snapshot unavailable');
             return snapshot;
           },
         } : null;
-        // Only bootstrap/currentness/settings are consumed by this Action;
-        // unrelated runtime services remain unmounted and throw if reached.
+        // Session keys come from the Account in this fixture. Unrelated runtime
+        // services remain unmounted and throw if reached.
         const requesterRuntime = requester ? new Proxy(requester, { get: (target, key) => key in target
           ? Reflect.get(target, key) : unmounted(String(key)) }) as RequesterSessionRuntimeContext : null;
         const createExternal = createDaemonExternalActionExecution({

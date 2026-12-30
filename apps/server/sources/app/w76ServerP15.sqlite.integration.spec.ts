@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 
@@ -38,7 +36,6 @@ import * as effectiveHomeAuthMethodsModule from "@/app/auth/methods/effectiveHom
 import * as emailDeliveryModule from "@/app/auth/email/resolveAuthEmailDelivery";
 import * as descriptorPubModule from "@/app/features/homeConnectionDescriptorPublication";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
-import { liveActivityRemoteUpdateRoutes } from "@/app/api/routes/activity/liveActivityRemoteUpdateRoutes";
 
 function toPrismaJson(value: unknown): Prisma.InputJsonValue {
     return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
@@ -520,80 +517,6 @@ describe("W76-SERVER-P15 SQLite WAL cost contracts (O(N^2)->O(N), Parallel IO & 
         });
         expect(allowed.status).toBe("allowed");
         expect(tracker.getMaxInFlight()).toBe(2);
-    });
-
-    it("Pillar 2D (liveActivityRemoteUpdateRoutes): skips readRequestHomeEnv on invalid 400 body and overlaps env + target reads on valid body", async () => {
-        const tracker = createDelayedTracker(20);
-        const envSpy = vi.spyOn(requestHomeEnvModule, "readRequestHomeEnv").mockImplementation(async () =>
-            tracker.track(() => ({ ...process.env }) as never),
-        );
-        const targetFindSpy = vi.spyOn(db.accountLiveActivityTarget, "findMany").mockImplementation((async () =>
-            tracker.track(() => [])
-        ) as never);
-
-        const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        const typed = app.withTypeProvider<ZodTypeProvider>() as any;
-        typed.authenticate = async (request: any) => {
-            request.userId = "acc-1";
-        };
-        liveActivityRemoteUpdateRoutes(typed);
-
-        try {
-            const invalid = await app.inject({
-                method: "POST",
-                url: "/v1/live-activity-remote-updates",
-                payload: { invalid: true },
-            });
-            expect(invalid.statusCode).toBe(400);
-            expect(envSpy).not.toHaveBeenCalled();
-
-            const valid = await app.inject({
-                method: "POST",
-                url: "/v1/live-activity-remote-updates",
-                payload: {
-                    v: 1,
-                    requestId: "req-w76-1",
-                    createdAt: 1_800_000_000_000,
-                    transportMode: "hosted_happier_relay",
-                    activityKey: {
-                        serverId: "server-1",
-                        sessionId: "session-1",
-                        activityName: "HappierFocusLiveActivity",
-                    },
-                    snapshotFingerprint: "fp-1",
-                    event: "update",
-                    contentState: {
-                        version: 1,
-                        generatedAt: 1_800_000_000_000,
-                        staleAt: 1_800_000_030_000,
-                        sessionId: "session-1",
-                        title: "Working",
-                        subtitle: null,
-                        previewText: null,
-                        statusText: "Thinking",
-                        attentionState: "thinking",
-                        defaultTarget: "happier://inbox",
-                        sessionTarget: "happier://session/server-1/session-1",
-                        overflowCount: 0,
-                        totalAttentionCount: 1,
-                        allowActionButtons: false,
-                        labels: {
-                            title: "Happier",
-                            openLabel: "Open",
-                            inboxLabel: "Inbox",
-                            attentionLabel: "Attention",
-                        },
-                    },
-                },
-            });
-            expect(valid.statusCode).toBe(200);
-            expect(targetFindSpy).toHaveBeenCalledTimes(1);
-            expect(tracker.getMaxInFlight()).toBe(2);
-        } finally {
-            await app.close();
-        }
     });
 
     it("Pillar 3B (sessionAccessTransitionEffects): eliminates per-account JSON.stringify and Object.entries across 40 accounts", async () => {

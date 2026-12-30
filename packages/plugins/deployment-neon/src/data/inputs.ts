@@ -54,7 +54,7 @@ export const dataInputTypes = {
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;
 export const dataInputHints = {
   account: { path: 'providerAccountId', title: { key: 'bundledPlugins.shared.organizationId', fallback: 'Organization ID' }, widget: 'text', required: true },
-  project: { path: 'projectId', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' }, widget: 'select', required: true, inputType: { pluginId, localId: 'project' } },
+  project: { path: 'projectId', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' }, widget: 'select', required: true, allowCustomValue: true, inputType: { pluginId, localId: 'project' } },
   branch: { path: 'branchId', title: { key: 'bundledPlugins.deploymentNeon.text.branch', fallback: 'Branch' }, widget: 'select', required: true, inputType: { pluginId, localId: 'branch' } },
   region: { path: 'regionId', title: { key: 'bundledPlugins.shared.region', fallback: 'Region' }, widget: 'select', required: true, inputType: { pluginId, localId: 'region' } },
   name: { path: 'name', title: { key: 'bundledPlugins.deploymentNeon.text.name', fallback: 'Name' }, widget: 'text', required: true },

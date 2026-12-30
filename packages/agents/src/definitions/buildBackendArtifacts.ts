@@ -2,7 +2,6 @@ import { AGENT_IDS, type AgentId } from '../types.js';
 import type { BackendCatalogDefinition, BackendDefinitionContractV1 } from './types.js';
 import { AGENT_ARTIFACTS } from './buildAgentArtifacts.js';
 import { isConcreteBackendDefinitionAgentId } from './resolveBackendOwnership.js';
-import { buildEngineSpecFromRuntimeKindsManifest } from '../runtime/engine/contracts.js';
 
 export const BACKEND_DEFINITION_AGENT_IDS: readonly AgentId[] = AGENT_IDS.filter(isConcreteBackendDefinitionAgentId);
 
@@ -16,10 +15,6 @@ function createBackendDefinition(agentId: AgentId): BackendCatalogDefinition {
     id: agentId,
     agentId,
     agent,
-    engine: buildEngineSpecFromRuntimeKindsManifest({
-      engineId: agentId,
-      runtimeKindsManifest: agent.core.runtimeKinds ?? null,
-    }),
     runtimeKinds: agent.core.runtimeKinds ?? null,
   };
 }

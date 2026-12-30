@@ -29,7 +29,7 @@ describe('registerScmHandlers status snapshot coalescing', () => {
     vi.restoreAllMocks();
   });
 
-  it('passes the central RPC lifetime signal into SCM route dispatch', async () => {
+  it('keeps an unshared preflight bound to the central RPC lifetime', async () => {
     process.env.HAPPIER_SCM_STATUS_SNAPSHOT_CACHE_TTL_MS = '0';
     const handlers = new Map<string, RpcHandler>();
     const registrar: RpcHandlerRegistrar = {
@@ -43,7 +43,7 @@ describe('registerScmHandlers status snapshot coalescing', () => {
     const controller = new AbortController();
     runScmRouteMock.mockResolvedValue({ success: true });
 
-    await handler({ cwd: '.' }, { signal: controller.signal });
+    await handler({ cwd: '.', mayWrite: [] }, { signal: controller.signal });
 
     expect(runScmRouteMock).toHaveBeenCalledWith(expect.objectContaining({
       signal: controller.signal,

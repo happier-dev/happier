@@ -10,6 +10,7 @@ import type { CrewRowV1, CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { addCreatedRoles } from '@/components/roles/catalog/useRoleCatalog';
 import { randomUUID } from '@/platform/randomUUID';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -23,6 +24,7 @@ export type PreparedPortableCrewDraft = Readonly<{
     presets: readonly LaunchProfileV2[];
     storeCopy?: CrewStoreCopyV1;
     save: CrewDraftSave;
+    readSavedDestination: () => Readonly<{ owner?: ArtifactTeamOwner }> | null;
 }>;
 
 /** The copied Roles and Presets still used by the edited Crew. */
@@ -42,56 +44,91 @@ export function readCrewDraftAccount(scope: ServerAccountScope): ServerAccountSc
     return lifetime?.isCurrent() && areServerAccountScopesEqual(lifetime.scope, scope) ? lifetime : null;
 }
 
-export function preparePortableCrewDraft(
+export async function preparePortableCrewDraft(
     copy: PortableCrewV1,
     scope: ServerAccountScope,
     prepared?: Readonly<{ artifactId: string; storeCopy: CrewStoreCopyV1 }>,
-): PreparedPortableCrewDraft {
-    const crewId = prepared?.artifactId ?? randomUUID();
-    const { crew, roles, presets } = materializePortableCrewV1(copy, randomUUID, Date.now());
+): Promise<PreparedPortableCrewDraft> {
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const count = copy.roles.length + copy.presets.length + (prepared ? 0 : 1);
+    const ids = await Promise.all(Array.from({ length: count }, () => account.allocateLibraryArtifactId()))
+        .finally(() => account.dispose());
+    let index = 0;
+    const takeId = () => ids[index++]!;
+    const crewId = prepared?.artifactId ?? takeId();
+    const { crew, roles, presets } = materializePortableCrewV1(copy, takeId, Date.now());
     const rolesToSave = new Map(roles.map(entry => [entry.roleId, entry]));
     const presetsById = new Map(presets.map(profile => [profile.id, profile]));
     const savedPresetIds = new Set<string>();
     const execute = scopedHomeActionExecutor(scope);
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 
-    async function save(editedCrew: CrewArtifactV1, owner?: ArtifactTeamOwner): Promise<ActionExecuteResult> {
+    let savedDestination: ReturnType<PreparedPortableCrewDraft['readSavedDestination']> = null;
+    const teamIds = new Map<string, Map<string, string>>();
+
+    async function save(editedCrew: CrewArtifactV1, selectedOwner?: ArtifactTeamOwner): Promise<ActionExecuteResult> {
+        const owner = savedDestination ? savedDestination.owner : selectedOwner;
         // What the crew points at belongs to the same Team, or its members could not open it.
         const ownedBy = owner ? { owner } : {};
         // The page the draft was opened from is usually closed by now; only the Account has to be the same.
         if (!readCrewDraftAccount(scope)) return failure('account_scope_changed');
         const { roleIds, presetIds } = crewCopiesInUse(editedCrew, presetsById.values());
+        // A Team owns its copies. Keep their IDs stable on retry without giving them a personal tag.
+        let destinationIds = owner ? teamIds.get(owner.teamId) : undefined;
+        if (owner && !destinationIds) {
+            destinationIds = new Map([crewId, ...roles.map(entry => entry.roleId), ...presets.map(preset => preset.id)]
+                .map(id => [id, randomUUID()]));
+            teamIds.set(owner.teamId, destinationIds);
+        }
+        const copiedId = (id: string) => destinationIds?.get(id) ?? id;
 
         const roleResults = await Promise.all([...rolesToSave.values()].filter(({ roleId }) => roleIds.has(roleId)).map(async entry => {
-            const result = await execute.confirmed('roles.create', { ...entry, ...ownedBy }, context);
+            const roleId = copiedId(entry.roleId);
+            const result = await execute.confirmed('roles.create', { ...entry, roleId, ...ownedBy }, context);
             if (!result.ok) return result;
-            if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== entry.roleId) return failure('invalid_action_output');
+            if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== roleId) return failure('invalid_action_output');
+            savedDestination ??= { owner };
             rolesToSave.delete(entry.roleId);
             return null;
         }));
         const refused = roleResults.find(result => result !== null);
         if (refused) return refused;
-        const created = roles.filter(({ roleId }) => roleIds.has(roleId));
+        const created = roles.filter(({ roleId }) => roleIds.has(roleId)).map(entry => ({ ...entry, roleId: copiedId(entry.roleId) }));
         if (created.length) addCreatedRoles(scope, created);
-        for (const id of presetIds) {
+        async function savePresetCopy(id: string) {
             const profile = presetsById.get(id);
-            if (!profile || savedPresetIds.has(id)) continue;
-            const result = await savePreset(profile, owner);
+            if (!profile || savedPresetIds.has(id)) return null;
+            const result = await savePreset({ ...profile, id: copiedId(id),
+                ...(profile.startsAs?.kind === 'role' ? { startsAs: { ...profile.startsAs, roleId: copiedId(profile.startsAs.roleId) } } : {}),
+            }, owner);
             if (!result.ok) return result;
-            presetsById.set(id, result.profile);
+            presetsById.set(id, { ...profile, name: result.profile.name });
+            savedDestination ??= { owner };
             savedPresetIds.add(id);
+            return null;
         }
-        const useSavedPresetName = (row: CrewRowV1): CrewRowV1 => {
-            if (row.setup?.kind !== 'preset') return row;
-            const preset = presetsById.get(row.setup.presetId);
-            return preset && preset.name !== row.setup.presetName
-                ? { ...row, setup: { ...row.setup, presetName: preset.name } } : row;
-        };
+        // Team copies create independent Artifacts. Personal copies share the catalog that assigns duplicate names.
+        if (owner) {
+            const presetResults = await Promise.all([...presetIds].map(savePresetCopy));
+            const refusedPreset = presetResults.find(result => result !== null);
+            if (refusedPreset) return refusedPreset;
+        } else {
+            for (const id of presetIds) {
+                const refusedPreset = await savePresetCopy(id);
+                if (refusedPreset) return refusedPreset;
+            }
+        }
+        const materializeRow = (row: CrewRowV1): CrewRowV1 => ({
+            ...row,
+            ...(row.roleId ? { roleId: copiedId(row.roleId) } : {}),
+            ...(row.setup?.kind !== 'preset' ? {} : { setup: { ...row.setup, presetId: copiedId(row.setup.presetId),
+                presetName: presetsById.get(row.setup.presetId)?.name ?? row.setup.presetName } }),
+        });
         const crew = {
-            ...editedCrew, members: editedCrew.members.map(useSavedPresetName),
-            ...(editedCrew.lead ? { lead: useSavedPresetName(editedCrew.lead) } : {}),
+            ...editedCrew, members: editedCrew.members.map(materializeRow),
+            ...(editedCrew.lead ? { lead: materializeRow(editedCrew.lead) } : {}),
         };
-        return execute(CREW_CREATE_ACTION_ID_V1, { crewId, crew, ...ownedBy,
+        return execute(CREW_CREATE_ACTION_ID_V1, { crewId: copiedId(crewId), crew, ...ownedBy,
             ...(prepared ? { storeCopy: prepared.storeCopy } : {}) }, context);
     }
 
@@ -110,7 +147,8 @@ export function preparePortableCrewDraft(
             return { ok: true as const, profile };
         }
     }
-    return { crew, crewId, roles, presets, ...(prepared ? { storeCopy: prepared.storeCopy } : {}), save };
+    return { crew, crewId, roles, presets, ...(prepared ? { storeCopy: prepared.storeCopy } : {}), save,
+        readSavedDestination: () => savedDestination };
 }
 
 function failure(code: string): Extract<ActionExecuteResult, { ok: false }> {

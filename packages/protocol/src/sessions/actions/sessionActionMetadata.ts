@@ -49,7 +49,7 @@ export const SESSION_ACTION_METADATA = {
     [SESSION_ACTION_RAIL_UNPIN_ID]: { titleKey: 'bots.unpin', icon: 'push-pin', group: 'session' },
     [SESSION_ACTION_MAKE_BOT_ID]: { titleKey: 'bots.promote', subtitleKey: 'bots.menu.promoteSubtitle', icon: 'robot', group: 'behavior' },
     [SESSION_ACTION_MAKE_REGULAR_ID]: { titleKey: 'bots.demote', subtitleKey: 'bots.menu.demoteSubtitle', icon: 'robot', group: 'behavior' },
-    [SESSION_ACTION_TOOL_CALLS_MENU_ID]: { titleKey: 'session.toolCallActions.title', icon: 'list-bullets', group: 'display' },
+    [SESSION_ACTION_TOOL_CALLS_MENU_ID]: { titleKey: 'session.toolCallActions.title', icon: 'list-bullets', group: 'display', menuOnly: true },
     [SESSION_ACTION_CLEAR_STATUS_ID]: { titleKey: 'session.clearStatus', icon: 'x', group: 'session' },
     [SESSION_ACTION_FOLLOW_ID]: {
         titleKey: 'session.follow.editor.title',

@@ -65,7 +65,7 @@ async function retainAndEnrichInTx(tx: Tx, params: Readonly<{
         ...(admitted ? { surfaceItemReference: admitted } : {}),
     };
     const enriched = stored && admitted ? await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, {
-        sessionId: params.sessionId, sessionEncryptionMode: mode, stored, surfaceItemReference: admitted,
+        stored, admitted,
     }) : null;
     if (enriched) await markSessionProjectionRecipientsChanged({ tx, sessionId: params.sessionId,
         hint: { updatedMessageId: enriched.id, updatedMessageSeq: enriched.seq,

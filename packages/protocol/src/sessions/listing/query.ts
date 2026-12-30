@@ -59,7 +59,7 @@ const FolderIdsSchema = lazyZodSchema(() => z.pipe(z.array(SelectorIdSchema).che
 
 const ProjectKeysSchema = lazyZodSchema(() => z.pipe(z.array(SelectorIdSchema).check(z.refine((values) => new Set(values).size === values.length, { message: 'Duplicate Project selectors' })), z.transform((values) => values.sort())));
 
-const CursorSchema = lazyZodSchema(() => z.string().check(z.refine((value) => decodeV2SessionListCursorV2(value) !== null || decodeV2SessionListCursorV1(value) !== null, { message: 'Invalid cursor format' })));
+export const SessionListCursorV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => decodeV2SessionListCursorV2(value) !== null || decodeV2SessionListCursorV1(value) !== null, { message: 'Invalid cursor format' })));
 
 /** Existing structural selectors, reused by the smart branch of Space membership. */
 const structuralFields = () => ({
@@ -107,8 +107,8 @@ export const SessionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   bot: z.optional(SessionBotFilterV1Schema),
   /** The saved structural lens and explicit membership share one paged corpus. */
   membership: z.optional(SessionListMembershipV1Schema),
-  cursor: z.optional(CursorSchema),
-  attentionCursor: z.optional(CursorSchema),
+  cursor: z.optional(SessionListCursorV1Schema),
+  attentionCursor: z.optional(SessionListCursorV1Schema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_LIST_PAGE_MAX_LIMIT))),
   includeAttention: z.optional(z.boolean()),
   /** Coarse Account Follow candidates for local rule evaluation on Activity. */

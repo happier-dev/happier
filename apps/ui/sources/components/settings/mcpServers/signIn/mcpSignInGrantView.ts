@@ -14,6 +14,7 @@ export type McpSignInView =
   | Readonly<{ state: 'checking' }>
   | Readonly<{ state: 'revoked' }>
   | Readonly<{ state: 'did_not_finish'; diagnosticCode?: string }>
+  | Readonly<{ state: 'https_address_required' }>
   | Readonly<{ state: 'no_machine_online' }>
   | Readonly<{ state: 'client_refused' }>
   | Readonly<{ state: 'invalid_client' }>

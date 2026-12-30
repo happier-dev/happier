@@ -3,7 +3,7 @@ import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/app
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { AttentionBanner, type AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -29,6 +29,11 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     const { controller, token } = props;
     const scope = useActiveServerAccountScope();
     const { failure, state } = useApiTokenProfileState(token);
+    const connection = token.grant.oauth;
+    const withoutProof = connection !== undefined && connection !== null && connection.encryptedContentProof === undefined;
+    const mode = useAccountEncryptionMode({
+        enabled: withoutProof && (state.status === 'out_of_date' || state.status === 'unavailable'),
+    });
     const [applying, setApplying] = React.useState(false);
     const [chosenFailure, setChosenFailure] = React.useState<ApprovalProfileApplyFailure | null>(null);
 
@@ -57,11 +62,16 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     }
     const reason = chosenFailure ?? failure;
     const reasonText = reason ? describeApplyFailure(reason) : null;
+    // A profile change on an encrypted connection needs a proof. Saving access can sign the new grant.
+    const needsProof = reason === 'connection_proof_required' || (withoutProof && mode === 'e2ee');
+    const editAccess: AttentionBannerAction | undefined = needsProof
+        ? { label: t('settingsApiTokens.detail.editAccess'), testID: `${TEST_ID}.edit-access`, display: 'default', onPress: props.onEditAccess }
+        : undefined;
     // A profile someone else can edit can't be retried into use; a choice brings the key back, this profile included once
     // the Home accepts it again.
     if (state.status === 'out_of_date' && reason !== 'not_owner_exclusive') {
         return <OutOfDateNotice token={token} stopped={state.stopped} alert={reason !== null} reasonText={reasonText}
-            onEditAccess={props.onEditAccess} onRetry={() => { void apply(state.profileId, true); }} />;
+            editAccess={editAccess} onRetry={() => { void apply(state.profileId, true); }} />;
     }
     const shared = state.status === 'unavailable' ? state.reason === 'shared' : reason === 'not_owner_exclusive';
     return (
@@ -70,22 +80,20 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
             iconName="warning-circle"
             announce={chosenFailure ? 'alert' : undefined}
             title={t(shared ? 'approvalProfileConnections.sharedTitle' : 'approvalProfileConnections.deletedTitle', { label: token.label })}
-            description={[
+            description={editAccess ? t('apiTokenRecord.saveAccessForComputerCalls') : [
                 t(shared ? 'approvalProfileConnections.sharedBody' : 'approvalProfileConnections.deletedBody'),
                 chosenFailure ? reasonText : null,
             ].filter(Boolean).join(' ')}
-            control={<ChooseProfile deletedId={shared ? null : state.profileId} onChoose={(profileId) => { void apply(profileId); }} />}
+            action={editAccess}
+            control={editAccess ? undefined
+                : <ChooseProfile deletedId={shared ? null : state.profileId} onChoose={(profileId) => { void apply(profileId); }} />}
         />
     );
 });
 
 /** Out of date, with Retry, or Edit access where a retry is always refused. Which profile changed is read only here, so a working key's page reads no profile name. */
-function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; onEditAccess: () => void; onRetry: () => void }>) {
+function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; editAccess?: AttentionBannerAction; onRetry: () => void }>) {
     const profileName = useApiTokenGrantProfileName(props.token.grant);
-    const connection = props.token.grant.oauth;
-    // On an encrypted Account the Home refuses every retry for a connection without a proof; saving its access makes one.
-    const withoutProof = connection !== undefined && connection !== null && connection.encryptedContentProof === undefined;
-    const needsProof = useAccountEncryptionMode({ enabled: withoutProof }) === 'e2ee' && withoutProof;
     return (
         <AttentionBanner
             testID={TEST_ID}
@@ -95,11 +103,9 @@ function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped
             description={[
                 profileName ? t('approvalProfileConnections.outOfDateChanged', { profile: profileName }) : null,
                 t(props.stopped ? 'approvalProfileConnections.outOfDateStoppedBody' : 'approvalProfileConnections.outOfDateBody'),
-                needsProof ? t('apiTokenRecord.saveAccessForComputerCalls') : props.reasonText,
+                props.editAccess ? t('apiTokenRecord.saveAccessForComputerCalls') : props.reasonText,
             ].filter(Boolean).join(' ')}
-            action={needsProof
-                ? { label: t('settingsApiTokens.detail.editAccess'), testID: `${TEST_ID}.edit-access`, display: 'default', onPress: props.onEditAccess }
-                : { label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: props.onRetry }}
+            action={props.editAccess ?? { label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: props.onRetry }}
         />
     );
 }

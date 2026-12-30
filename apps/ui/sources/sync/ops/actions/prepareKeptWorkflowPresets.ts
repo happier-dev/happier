@@ -24,14 +24,14 @@ export async function prepareKeptWorkflowPresets(account: LazyActionAccountConte
         read: ref => workflowCopy.children[ref]?.definition }) : [];
     for (const selection of selections) {
         const { profileId } = selection;
-        if (!profileId) continue;
         const record = (version: string | null, secretVersions?: ReadonlyMap<string, number | null>) => {
+            if (!profileId) return;
             const secrets = new Map(versions.get(profileId)?.secrets.map(({ ref, revision }) => [ref, revision]));
             for (const [ref, revision] of secretVersions ?? []) secrets.set(ref, revision);
             versions.set(profileId, { profileId, version, secrets: Array.from(secrets, ([ref, revision]) => ({ ref, revision })) });
         };
         let selectionUnavailable = false;
-        const launch = await prepareForeignRunLaunch(account, selection, signal, cache, undefined, renewal ? {
+        const launch = await prepareForeignRunLaunch(account, selection, signal, cache, undefined, renewal && profileId ? {
             readSecretRevisions,
             onUnavailable: (version, secretVersions) => {
                 selectionUnavailable = true;
@@ -43,7 +43,7 @@ export async function prepareKeptWorkflowPresets(account: LazyActionAccountConte
             if (selectionUnavailable) continue;
             throw createActionExecuteFailureError(launch);
         }
-        if (launch.launchProfile) profiles.set(profileId, launch.launchProfile);
+        if (launch.launchProfile) profiles.set(launch.launchProfile.id, launch.launchProfile);
         if (Object.keys(launch.values).length) startEnvironments.push({ selection: launch.selection, values: launch.values });
         record(launch.version, launch.secretVersions);
     }

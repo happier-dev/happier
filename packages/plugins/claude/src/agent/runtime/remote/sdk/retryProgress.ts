@@ -1,3 +1,5 @@
+import { addSafeEpochMilliseconds } from '@happier-dev/plugin-sdk/connected-accounts';
+
 import { isClaudeSidechainRuntimeEvidence } from '../../../hooks/sidechain.js';
 import type { SDKMessage } from '../../../sdk/types.js';
 import type { ClaudeProviderEvent } from '../../providerEvents.js';
@@ -26,8 +28,12 @@ export function createClaudeAgentSdkRetryProgress() {
         if (retry) {
             retryPending = true;
             retryNotificationCount += 1;
-            return { kind: 'turn-progress', sessionId, turnId, emittedAtMs: Date.now(),
-                retry: { ...retry, attempt: retry.attempt ?? retryNotificationCount } };
+            const { retryAfterMs, attempt, reason } = retry;
+            const emittedAtMs = Date.now();
+            const nextRetryAtMs = retryAfterMs === null ? null : addSafeEpochMilliseconds(emittedAtMs, retryAfterMs);
+            return { kind: 'turn-progress', sessionId, turnId, emittedAtMs,
+                retry: { attempt: attempt ?? retryNotificationCount, reason,
+                    ...(nextRetryAtMs === null ? {} : { nextRetryAtMs }) } };
         }
         if (!retryPending || !isRealProgress(message)) return null;
         retryPending = false;

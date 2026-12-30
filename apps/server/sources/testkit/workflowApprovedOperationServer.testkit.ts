@@ -104,6 +104,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     installedMachine?: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
     deploymentTeamOwned?: boolean;
     requireE2ee?: boolean;
+    secondMachineOwner?: 'e2ee' | 'plain';
     readInstallationXWingPublicKey?(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>;
     /** The owning client supplies codecs; Home stores only opaque Machine content. */
     e2ee?: Readonly<({ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string }
@@ -344,7 +345,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             teamId: deploymentTeam.id, accountId: account.id, role: 'owner',
         } });
         const createFixtureMachine = async (name: string, accountId: string,
-            installed?: typeof input.installedMachine, e2ee?: typeof input.e2ee) => {
+            installed?: typeof input.installedMachine, e2ee?: typeof input.e2ee, ownerEnrollment = enrolled) => {
+            const ownerContentPublicKey = ownerEnrollment?.content.publicKey ?? contentPublicKey;
             const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
             if (!signInId) throw new Error('Workflow Machine fixture requires a Sign-in');
@@ -365,9 +367,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 ?? (installed ? undefined : installationXWingPublicKeyFixture(keys.publicKey));
             const machine = await db.machine.create({ data: { id: machineId, accountId,
                 metadata: contentKey && e2ee ? e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
-                dataEncryptionKey: contentKey && contentPublicKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: enrolled ? 'machine' : 'workflow-run', suite: 'legacy', dataKey: contentKey,
-                    recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes }))
+                dataEncryptionKey: contentKey && ownerContentPublicKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: ownerEnrollment ? 'machine' : 'workflow-run', suite: 'legacy', dataKey: contentKey,
+                    recipientPublicKey: ownerContentPublicKey, randomBytes: tweetnacl.randomBytes }))
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
@@ -375,18 +377,23 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 ...(installationXWingPublicKey ? { installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey),
                     installationXWingKeySignature: Uint8Array.from(decodeBase64(signMachineInstallationXWingKeyV1({ installationId,
                         installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') }, keys.secretKey), 'base64url')) } : {}),
-                ...(enrolled && installationXWingPublicKey ? {
+                ...(ownerEnrollment && installationXWingPublicKey ? {
                     installationKeySelfBindingV1: Uint8Array.from(decodeBase64(sealMachineInstallationKeySelfBindingV1({
-                        contentRoot: enrolled.cliEncryption.contentRoot, randomBytes: tweetnacl.randomBytes,
-                        target: { homeId: enrolled.homeId, accountId, machineId, installationId,
+                        contentRoot: ownerEnrollment.cliEncryption.contentRoot, randomBytes: tweetnacl.randomBytes,
+                        target: { homeId: ownerEnrollment.homeId, accountId, machineId, installationId,
                             installationPublicKey, installationXWingPublicKey },
                     }))),
                 } : {}),
                 signInId } });
-            return { id: machine.id, installationId: machine.installationId!, keys, contentKey, token: machineToken };
+            return { id: machine.id, accountId, installationId: machine.installationId!, keys, contentKey, token: machineToken };
         };
+        const secondOwner = input.secondMachineOwner === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : null;
+        const secondOwnerId = secondOwner?.id ?? (input.secondMachineOwner === 'plain'
+            ? (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } })).id : null);
         const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second'])
-            .map(name => createFixtureMachine(name, account.id, input.installedMachine, input.e2ee)));
+            .map((name, index) => secondOwnerId && index === 1
+                ? createFixtureMachine(name, secondOwnerId, undefined, input.e2ee, secondOwner)
+                : createFixtureMachine(name, account.id, input.installedMachine, input.e2ee)));
         const installedToken = input.installedMachine ? (machines[0]?.token ?? null) : null;
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         if (deploymentTeam) await db.machineGrant.createMany({ data: machines.map(machine => ({ principalKind: 'team',

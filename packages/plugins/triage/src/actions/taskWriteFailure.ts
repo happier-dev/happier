@@ -1,12 +1,21 @@
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
-import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageTaskWriteInvocationFailureV1, TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 
 /** Translate only failures received from the host Action transport, which owns dispatch evidence. */
 export function triageTaskWriteInvocationFailureV1(
     error: unknown,
-): Extract<TriageTaskWriteResultV1, { kind: 'refused' | 'uncertain' }> {
+): Exclude<TriageTaskWriteResultV1, { kind: 'applied' }> {
+    const result = triageTaskLinkInvocationFailureV1(error);
+    // The App's Action admission reports this code when the Home could not answer.
+    if (result.kind !== 'refused' || result.reason !== 'server_unreachable') return result;
+    return { kind: 'failed', failure: { class: 'transient', code: result.reason,
+        ...(result.requestId === undefined ? {} : { requestId: result.requestId }) } };
+}
+
+/** Relationship repairs use the link settlement envelope after the Task itself has landed. */
+export function triageTaskLinkInvocationFailureV1(error: unknown): TriageTaskWriteInvocationFailureV1 {
     if (!isPluginError(error)) return { kind: 'uncertain' };
     const requestId = readPluginErrorRequestIdV1(error);
     const details = error.details;

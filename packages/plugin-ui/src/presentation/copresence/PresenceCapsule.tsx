@@ -90,6 +90,8 @@ export type HappierPresenceCapsuleProps = Readonly<{
    * void and report their answer through `presence` as before; accepted never asserts human control.
    */
   onTakeControl?: () => void | HappierPresenceTakeControlResult | Promise<HappierPresenceTakeControlResult>;
+  /** The keycap of a key that takes control too ("Esc"), drawn inside the labelled button. */
+  takeControlKeyHint?: ReactNode;
   /** Absent when the owner offers no hand back from this surface. */
   onHandBack?: () => void;
   /** A fresh look at the surface, which is what confirms an unconfirmed stop. */
@@ -416,6 +418,7 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
             title={copy.takeControl}
             loading={human && heldElsewhere && request?.status === 'pending' && request.controlEpoch === presence.controlEpoch}
             leading={strip ? undefined : host.renderGlyph('hand', colors.text, LEADING_GLYPH_SIZE)}
+            trailing={narrow || heldElsewhere ? undefined : props.takeControlKeyHint}
             iconOnly={narrow}
             onPress={takeControl}
             testID={`${testID}-take-control`}

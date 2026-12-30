@@ -1,11 +1,43 @@
 import { createServer } from 'node:http';
 import { afterEach, expect, it } from 'vitest';
 import { configuration } from '@/configuration';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { deliverExternalActionRequest } from './externalActionExecutionAuthorization';
+import { formatOfflineActionMachineMessage } from './machine/formatOfflineActionMachineMessage';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 const originalBudget = configuration.sessionControlHttpTimeoutMs;
 afterEach(() => Object.assign(configuration, { sessionControlHttpTimeoutMs: originalBudget }));
+
+it.each([
+  { receiverName: undefined, expected: 'The computer' },
+  { receiverName: 'Office Linux', expected: 'Office Linux' },
+])('explains a Home delivery refusal for an offline computer on another Action as $expected', async ({ receiverName, expected }) => {
+  const envelope = { v: 1 as const, requestId: 'offline-action-receiver', input: {} };
+  const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+  const server = createServer((_request, response) => {
+    response.writeHead(409, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId, diagnostic }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing test listener');
+  try {
+    const result = await deliverExternalActionRequest({
+      actionId: ACTION_INVOKE_ACTION_ID_V1,
+      serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+      headers: {}, body: envelope, envelope, isCurrent: async () => true,
+      ...(receiverName ? { describeOfflineReceiver: async () => formatOfflineActionMachineMessage(receiverName) } : {}),
+    });
+    const failure = normalizeActionExecuteResult(result);
+    expect(failure).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
+    if (failure.ok) throw new Error('Expected the Home to refuse delivery');
+    expect(formatCliActionFailureText(undefined, failure)).toContain(`${expected} isn’t answering. Try again once it’s back online.`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
 
 it('ends an issued contributed Action wait when Home closes the original response', async () => {
   let dispatches = 0;
@@ -120,6 +152,7 @@ it('preserves caller cancellation without reporting the delivery deadline', asyn
 });
 
 it.each([
+  { status: 431, body: '', expectedCode: 'request_headers_too_large' },
   { status: 524, body: '<html>Cloudflare 524 Origin Timeout</html>', expectedCode: 'outcome_unknown' },
   { status: 504, body: '<html>504 Gateway Time-out</html>', expectedCode: 'outcome_unknown' },
   { status: 502, body: '', expectedCode: 'outcome_unknown' },

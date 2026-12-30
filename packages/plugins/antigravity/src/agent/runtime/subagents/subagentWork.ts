@@ -142,6 +142,7 @@ type Assignment = Readonly<{
 /** One sub-agent card: the parent call that handed children work, open until they all stop. */
 type Card = {
   readonly callId: string;
+  readonly restored: boolean;
   readonly startedAtMs: number;
   readonly boardSeqAtStart: number;
   readonly post: boolean;
@@ -167,19 +168,20 @@ export type AntigravitySubagentWork = Readonly<{
    */
   reviseToolUpdate<T extends object>(update: T): T;
   /** Whether a card is held open for children that still work. */
-  hasWorkingSubagents(): boolean;
+  hasWorkingSubagents(scope?: 'foreground' | 'continuation'): boolean;
   /** Read agy's records and return the terminal updates of cards whose children all stopped. */
-  reconcile(): AntigravitySessionUpdate[];
+  reconcile(scope?: 'foreground' | 'continuation'): AntigravitySessionUpdate[];
   /**
    * After attaching in a new process: reopen the cards of children agy's records show still at work,
    * which an earlier process held open. Each returned update carries the call's identity, since this
    * process never saw the call. Children agy stopped later close through `reconcile` as usual.
    */
   resumeRecordedWork(): AntigravitySessionUpdate[];
+  /** These calls can be shown and retained, but this process never witnessed their admission. */
+  isRestored(callId: string): boolean;
+  retainedRestoredCallIds(): readonly string[];
   /** Stop following cards whose calls the host abandoned (a cancelled prompt). */
   release(callIds: readonly string[]): void;
-  /** Whether agy's records can change what this session shows: a card held open for working children. */
-  needsRecordsRead(): boolean;
 }>;
 
 /**
@@ -329,8 +331,10 @@ export function createAntigravitySubagentWork(options: Readonly<{ now?: () => nu
     };
   };
 
-  const hasWorkingSubagents = (): boolean => {
-    for (const card of cards.values()) if (card.launchCompleted && !card.settled) return true;
+  const hasWorkingSubagents = (scope: 'foreground' | 'continuation' = 'foreground'): boolean => {
+    for (const card of cards.values()) {
+      if (card.launchCompleted && !card.settled && (scope === 'foreground' || !card.restored)) return true;
+    }
     return false;
   };
 
@@ -356,7 +360,7 @@ export function createAntigravitySubagentWork(options: Readonly<{ now?: () => nu
       const callId = readString(update.toolCallId);
       if (!callId || cards.has(callId) || !isAntigravitySubagentWork(update)) return;
       cards.set(callId, {
-        callId, startedAtMs: now(), boardSeqAtStart: lastBoardSeq(), post: readString(update.title) === POST_MESSAGE_TITLE,
+        callId, restored: false, startedAtMs: now(), boardSeqAtStart: lastBoardSeq(), post: readString(update.title) === POST_MESSAGE_TITLE,
         boardSeqAtFinish: null, children: new Map(), launchCompleted: false, settled: false,
       });
     },
@@ -377,14 +381,17 @@ export function createAntigravitySubagentWork(options: Readonly<{ now?: () => nu
       return { ...open, status: 'in_progress' } as unknown as typeof revised;
     },
     hasWorkingSubagents,
+    isRestored: callId => cards.get(callId)?.restored === true,
+    retainedRestoredCallIds() {
+      return Array.from(cards.values()).filter(card => card.restored && !card.settled).map(card => card.callId);
+    },
     release(callIds) {
       for (const callId of callIds) {
         const card = cards.get(callId);
         if (card) card.settled = true;
       }
     },
-    needsRecordsRead: hasWorkingSubagents,
-    reconcile() {
+    reconcile(scope = 'foreground') {
       const parent = parentId;
       const earliest = followedSinceMs();
       if (!parent || earliest === null) return [];
@@ -395,7 +402,7 @@ export function createAntigravitySubagentWork(options: Readonly<{ now?: () => nu
       for (const message of parentInbox?.readNew(notBeforeMs) ?? []) applyParentMessage(message);
       const settled: AntigravitySessionUpdate[] = [];
       for (const card of cards.values()) {
-        if (card.settled || !card.launchCompleted) continue;
+        if (card.settled || !card.launchCompleted || (scope === 'continuation' && card.restored)) continue;
         // A card whose children cannot be found in agy's records cannot be followed: release it as agy reported it.
         if (card.children.size === 0) {
           card.settled = true;
@@ -437,7 +444,7 @@ export function createAntigravitySubagentWork(options: Readonly<{ now?: () => nu
         let card = cards.get(latest.call.id);
         if (!card) {
           card = {
-            callId: latest.call.id, startedAtMs: latest.atMs, boardSeqAtStart: assignment.boardSeq, post: false,
+            callId: latest.call.id, restored: true, startedAtMs: latest.atMs, boardSeqAtStart: assignment.boardSeq, post: false,
             boardSeqAtFinish: null, children: new Map(), launchCompleted: true, settled: false,
           };
           cards.set(card.callId, card);

@@ -9,7 +9,6 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
-import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -35,7 +34,8 @@ import {
     usePluginSurfaceDestinationNavigationBinding,
     usePluginSurfaceDestinationNavigationBindingForScope,
     useRegisterPluginSurfaceDestinationNavigationOwner,
-    usePluginSurfacePaneLaunch,
+    useRightSidebarTabPaneLaunch,
+    useAppPluginSurfacePaneLaunchScope,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/PluginReactNativeUnavailable';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
@@ -82,11 +82,6 @@ import { resolveSessionTerminalDockLocation } from '@/components/sessions/termin
 import { openEmbeddedToolInDockLocation, toggleEmbeddedTerminalInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
 
 type ProjectRightTabId = string;
-
-const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
-    pluginId: '',
-    localId: '',
-});
 
 const PROJECT_RIGHT_PANEL_PROJECTION_SECTIONS = Object.freeze([
     'familiesById.pluginUi',
@@ -271,14 +266,13 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         pluginProjection.machineId,
         pluginProjection.serverId,
     ]);
-    const activePaneLaunch = usePluginSurfacePaneLaunch({
+    const appLaunchStore = useAppPluginSurfacePaneLaunchScope()?.store;
+    const activePaneLaunch = useRightSidebarTabPaneLaunch({
         store: paneLaunchStore,
         placement: activePluginPlacement,
         targetKind: 'project',
-        container: 'rightSidebarTab',
         accountLifetime,
         scopedLaunchFacts,
-        destination: activePluginPlacement?.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
     const setActiveTab = controller.setActiveTab;
@@ -287,6 +281,7 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         if (!tab || tab.disabledReason) {
             return;
         }
+        appLaunchStore?.retire();
         if (tab.id === 'terminal') {
             terminal.onPress();
             return;
@@ -301,7 +296,7 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         }
         setActiveTab(tabId);
         paneLaunchStore.retire();
-    }, [pane, paneLaunchStore, rightPanelTabs, setActiveTab, terminal]);
+    }, [appLaunchStore, pane, paneLaunchStore, rightPanelTabs, setActiveTab, terminal]);
     React.useEffect(() => {
         const retirement = accountLifetime?.onRetire(() => {
             paneLaunchStore.retire();
@@ -320,7 +315,10 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         });
         return { ok: true as const };
     }, [pane, paneLaunchStore]);
-    const targetNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
+    const inheritedNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
+    const targetNavigationBinding = inheritedNavigationBinding?.targetKind === 'project'
+        ? inheritedNavigationBinding
+        : null;
     const fallbackNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: pluginProjection.pluginUiProjection,
         placements: pluginProjection.pluginUiProjection
@@ -331,6 +329,7 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         scopedLaunchFacts,
         runtimeAdmission,
         policyContext: projectContext.policyContext,
+        enclosingOpenSurface: inheritedNavigationBinding?.openSurface ?? null,
     });
     const navigationBinding = targetNavigationBinding ?? fallbackNavigationBinding;
     const sidebarOwner = React.useMemo(() => ({
@@ -398,7 +397,7 @@ export function ProjectRightSidebarRail(): React.ReactElement | null {
     const readSide = (): ShellColumnActionOwner => {
         const owner = readProjectRightSidebarColumn(model);
         return { ...owner, selectTab: id => {
-            if (hiddenByDetails) model.pane.closeDetails();
+            if (hiddenByDetails === true) model.pane.closeDetails();
             owner.selectTab?.(id);
         } };
     };
@@ -423,7 +422,7 @@ export function ProjectRightSidebarRail(): React.ReactElement | null {
                 }, projectId: model.projectId, ...(tab.placement.binding.targetKind === 'project' && model.projectContext.target
                     ? { target: readPluginProjectTarget(model.projectContext.target) } : {}),
                     mountInstanceKey: model.activeTab === tab.id ? model.activeInstanceKey : undefined,
-                    launchInput: model.activeTab === tab.id && tab.placement.binding.targetKind !== 'app' ? model.activePaneLaunch?.input : undefined,
+                    launchInput: model.activeTab === tab.id ? model.activePaneLaunch?.input : undefined,
                 } : undefined,
                 hasContent: !hiddenByDetails && model.pane.scopeState.isOpen === true && model.activeTab === tab.id
                     ? true : tab.owner === 'builtin' ? tab.readContent?.(contentFacts) : null,
@@ -660,6 +659,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                                         <AppRightSidebarTabSurface
                                             placement={tab.placement}
                                             binding={activeTab === tab.id ? pluginBinding : undefined}
+                                            launchInput={activeTab === tab.id ? activePaneLaunch?.input : undefined}
                                             mountInstanceKey={activeTab === tab.id ? activeInstanceKey : undefined}
                                         />
                                     ) : <PluginSurfacePlacementHost

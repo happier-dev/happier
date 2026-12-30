@@ -127,19 +127,15 @@ export function AgentTransitionHandedOverContextModal(
      * The one sentence this card is currently saying about its own progress,
      * whichever state produced it.
      *
-     * `empty` is the answer that has to be read against the divider's recorded
-     * cutoff: above zero, context DID cross this boundary, so an empty rebuild
-     * today is retention or a rollback taking it out of reach — not a fact
-     * about the past. Only a recorded cutoff of `0` means nothing was carried.
+     * The recorded cutoff can't tell why a rebuild is empty: a switch without
+     * earlier conversation records one too. So `empty` only says what is there.
      */
     const statusText = state.kind === 'loading'
         ? t('session.agentContinuation.handedOver.loading')
         : state.kind === 'unreachable'
             ? t('session.agentContinuation.handedOver.unreachable')
             : state.preview.type === 'empty'
-                ? (sourceCutoffSeqInclusive > 0
-                    ? t('session.agentContinuation.handedOver.notRebuildable')
-                    : t('session.agentContinuation.handedOver.empty'))
+                ? t('session.agentContinuation.handedOver.empty')
                 : state.preview.type === 'unavailable'
                     ? (state.preview.reason === 'operation_unavailable'
                         ? t('session.agentContinuation.handedOver.unavailableOperation')
@@ -245,7 +241,9 @@ export function AgentTransitionHandedOverContextModal(
                     >
                         <Icon name="arrow-down" size={14} color={theme.colors.text.link} />
                         <Text style={[styles.actionText, { color: theme.colors.text.link }]}>
-                            {t('session.agentContinuation.handedOver.jumpAction')}
+                            {state.kind === 'answered' && state.preview.type === 'empty'
+                                ? t('session.agentContinuation.handedOver.jumpBoundaryAction')
+                                : t('session.agentContinuation.handedOver.jumpAction')}
                         </Text>
                     </HappierPressable>
                 ) : null}

@@ -26,26 +26,84 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision(key!, 'person', turn1)).toBe(false);
   });
 
+  it('keeps an unknown approval ineligible after a refusal and a finished reply', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    const key = 'approval:unknown';
+    expect(ledger.consumeDecision(key, 'person', ledger.beginPersonTurn())).toBe(false);
+    ledger.markReadoutBegun(ledger.snapshotPendingReadout());
+    expect(ledger.consumeDecision(key, 'person', ledger.beginPersonTurn())).toBe(false);
+    ledger.markReadoutFinished(ledger.snapshotPendingReadout());
+    const after = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision(key, 'person', after)).toBe(false);
+    expect(ledger.canAnswerPresentedRequest(after)).toBe(false);
+  });
+
   it('refuses decision until spoken read-out finishes, then allows on the subsequent person turn', () => {
     const ledger = createVoiceSpokenDecisionLedger();
-    const turn1 = ledger.beginPersonTurn();
+    ledger.beginPersonTurn();
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
       ok: true,
-      result: { artifactId: 'ask-2', request: { status: 'open' } },
+      result: { artifactId: 'ask-2', request: { status: 'open', summary: 'Start Atlas.' } },
     });
 
-    // Interrupted or incomplete read-out: even if turn 2 arrives, un-read-out request stays refused.
+    const reply = ledger.snapshotPendingReadout();
+    ledger.markReadoutBegun(reply);
+    // Incomplete read-out: even if turn 2 arrives, un-read-out request stays refused.
     const turn2BeforeReadout = ledger.beginPersonTurn();
     expect(ledger.canDecide('approval:ask-2', 'person', turn2BeforeReadout)).toBe(false);
 
     // Once read-out completes at turn 2, turn 2 itself still cannot approve; turn 3 can.
-    ledger.markReadoutBegun();
+    ledger.markReadoutFinished(reply);
     expect(ledger.canDecide('approval:ask-2', 'person', turn2BeforeReadout)).toBe(false);
 
     const turn3 = ledger.beginPersonTurn();
     expect(ledger.canDecide('approval:ask-2', 'person', turn3)).toBe(true);
     expect(ledger.consumeDecision('approval:ask-2', 'person', turn3)).toBe(true);
     expect(ledger.canDecide('approval:ask-2', 'person', turn3)).toBe(false);
+  });
+
+  it('takes a yes to what cannot be undone only after the whole question, beside an ordinary request of the same reply', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    for (const [artifactId, actionId] of [['ordinary', 'session.spawn_new'], ['final', 'scm.stash.drop']] as const) {
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, actionId, {
+        ok: true, result: { kind: 'approval_request_created', artifactId, actionId },
+      });
+    }
+    const reply = ledger.snapshotPendingReadout();
+    ledger.markReadoutBegun(reply);
+    const during = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:ordinary', 'person', during)).toBe(true);
+    expect(ledger.canDecide('approval:final', 'person', during)).toBe(false);
+    expect(ledger.consumeDecision('approval:ordinary', 'person', during)).toBe(true);
+
+    ledger.markReadoutFinished(reply);
+    expect(ledger.canDecide('approval:final', 'person', ledger.currentPersonTurnSeq())).toBe(false);
+    const after = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision('approval:final', 'person', after)).toBe(true);
+    expect(ledger.consumeDecision('approval:final', 'person', after)).toBe(false);
+  });
+
+  it.each(['reply', 'announcement'] as const)('takes a no over the question that is still being read as an answer, not a listening noise (%s)', from => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    const asked = ledger.beginPersonTurn();
+    if (from === 'reply') ledger.recordRequestObserved('approval:final', { created: true, requiresCompletion: true });
+    else ledger.reserveReadout('approval:final', true);
+    ledger.markReadoutBegun();
+    if (from === 'reply') expect(ledger.canAnswerPresentedRequest(asked)).toBe(false);
+    const during = ledger.beginPersonTurn();
+    expect(ledger.canAnswerPresentedRequest(during)).toBe(true);
+    expect(ledger.canDecide('approval:final', 'person', during)).toBe(false);
+  });
+
+  it.each([['scm.change.discard', false], ['scm.commit.create', true]] as const)('takes a yes during the question of %s: %s', (actionId, counts) => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, actionId, { ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'asked', actionId } });
+    const reply = ledger.snapshotPendingReadout();
+    ledger.markReadoutBegun(reply);
+    expect(ledger.canDecide('approval:asked', 'person', ledger.beginPersonTurn())).toBe(counts);
+    ledger.markReadoutFinished(reply);
+    expect(ledger.canDecide('approval:asked', 'person', ledger.beginPersonTurn())).toBe(true);
   });
 
   it('requires the refreshed question to drain even after its previous version was heard', () => {
@@ -87,22 +145,36 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision('approval:ask-inflight', 'person', turn3)).toBe(true);
   });
 
-  it('enforces one yes, one request across two open requests', () => {
+  it('reads several listed requests as separate questions after looking up each one', () => {
     const ledger = createVoiceSpokenDecisionLedger();
-    const _turn1 = ledger.beginPersonTurn();
+    ledger.beginPersonTurn();
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
       ok: true,
-      result: { items: [{ artifactId: 'ask-a', status: 'open' }, { artifactId: 'ask-b', status: 'open' }] },
+      result: { items: [{ artifactId: 'ask-a', status: 'open', summary: 'Start Atlas.' },
+        { artifactId: 'ask-b', status: 'open', summary: 'Start Birch.' }] },
     });
-    ledger.markReadoutBegun();
+    ledger.markReadoutFinished(ledger.snapshotPendingReadout());
+    expect(ledger.canDecide('approval:ask-a', 'person', ledger.beginPersonTurn())).toBe(false);
+    expect(ledger.canDecide('approval:ask-b', 'person', ledger.currentPersonTurnSeq())).toBe(false);
+    expect(ledger.canAnswerPresentedRequest(ledger.currentPersonTurnSeq())).toBe(false);
 
-    const turn2 = ledger.beginPersonTurn();
-    expect(ledger.consumeDecision('approval:ask-a', 'person', turn2)).toBe(true);
-    expect(ledger.canDecide('approval:ask-b', 'person', turn2)).toBe(false);
-    expect(ledger.consumeDecision('approval:ask-b', 'person', turn2)).toBe(false);
+    for (const [artifactId, other] of [['ask-a', 'ask-b'], ['ask-b', 'ask-a']]) {
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+        ok: true,
+        result: { artifactId, request: { status: 'open' } },
+      });
+      const reply = ledger.snapshotPendingReadout();
+      ledger.markReadoutBegun(reply);
+      const during = ledger.beginPersonTurn();
+      expect(ledger.canDecide(`approval:${artifactId}`, 'person', during)).toBe(false);
+      expect(ledger.canAnswerPresentedRequest(during)).toBe(true);
+      ledger.markReadoutFinished(reply);
+      expect(ledger.canDecide(`approval:${artifactId}`, 'person', during)).toBe(false);
 
-    const turn3 = ledger.beginPersonTurn();
-    expect(ledger.consumeDecision('approval:ask-b', 'person', turn3)).toBe(true);
+      const yes = ledger.beginPersonTurn();
+      expect(ledger.canDecide(`approval:${other}`, 'person', yes)).toBe(false);
+      expect(ledger.consumeDecision(`approval:${artifactId}`, 'person', yes)).toBe(true);
+    }
   });
 
   it('takes a yes for the request asked last, and an earlier one only after it was asked again', () => {
@@ -142,7 +214,17 @@ describe('VoiceSpokenDecisionLedger', () => {
 
     expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe(true);
     expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'reject' })).toBe(false);
-    expect(resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe('user_action:s1:plan-1');
+    const answer = { sessionId: 's1', requestId: 'plan-1', decision: 'approve', turnId: 'turn-1', requestCreatedAt: 10 };
+    const resolve = (input = answer, homeId = 'home-1') => resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', input, homeId)!;
+    const ledger = createVoiceSpokenDecisionLedger();
+    ledger.beginPersonTurn();
+    ledger.recordRequestObserved(resolve());
+    ledger.markReadoutBegun();
+    const yes = ledger.beginPersonTurn();
+    expect(ledger.canDecide(resolve(), 'person', yes)).toBe(true);
+    expect(ledger.canDecide(resolve(answer, 'home-2'), 'person', yes)).toBe(false);
+    expect(ledger.canDecide(resolve({ ...answer, requestCreatedAt: 11 }), 'person', yes)).toBe(false);
+    expect(ledger.canDecide(resolve({ ...answer, turnId: 'turn-2' }), 'person', yes)).toBe(false);
   });
 
   it('records active Voice session permissions via host observation and requires completed read-out before next-turn decision', () => {
@@ -171,7 +253,7 @@ describe('VoiceSpokenDecisionLedger', () => {
     ledger.beginPersonTurn();
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
       ok: true,
-      result: { artifactId: 'ask-early', request: { status: 'open' } },
+      result: { artifactId: 'ask-early', request: { status: 'open', summary: 'Start Atlas.' } },
     });
 
     // Reply starts: snapshot captures ask-early only.
@@ -179,11 +261,11 @@ describe('VoiceSpokenDecisionLedger', () => {
     // Another request arrives mid-reply.
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
       ok: true,
-      result: { artifactId: 'ask-late', request: { status: 'open' } },
+      result: { artifactId: 'ask-late', request: { status: 'open', summary: 'Start Birch.' } },
     });
 
     // Reply finishes audio playback: only ask-early is marked read out.
-    ledger.markReadoutBegun(snapshot);
+    ledger.markReadoutFinished(snapshot);
 
     // Next person turn re-reads ask-early via list/get before deciding; must NOT reset it.
     const turn2 = ledger.beginPersonTurn();

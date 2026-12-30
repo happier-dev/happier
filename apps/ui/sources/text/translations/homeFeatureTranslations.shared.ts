@@ -117,9 +117,14 @@ export const en = {
         },
     },
     attachments: {
+        group: 'Attachments',
         uploads: {
             title: 'Attachments',
             description: 'Send files and images to agents in a session.',
+        },
+        homeSessionPictures: {
+            title: 'Pictures in Home sessions',
+            description: 'Send pictures to agents in sessions that use this Home for messages.',
         },
     },
     sharing: {
@@ -127,6 +132,10 @@ export const en = {
         session: {
             title: 'Session sharing',
             description: 'Share a session with someone on this Home.',
+        },
+        sessionMinimumView: {
+            title: 'Share when you ask',
+            description: 'Let someone view a session when you ask them its question.',
         },
         public: {
             title: 'Public links',
@@ -206,6 +215,10 @@ export const en = {
         title: 'Machines',
         description: 'Connecting to your machines.',
         group: 'Machines',
+        sessionHelperAccountLoans: {
+            title: 'Helpers use your accounts',
+            description: 'On a computer shared with you, let agents your session starts use your own AI accounts.',
+        },
         pools: {
             title: 'Machine pools',
             description: 'Fall back to the next machine when one is offline.',
@@ -560,10 +573,6 @@ export const en = {
         HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_BYTES: {
             title: 'Largest transfer through this Home',
             description: 'Largest file a transfer through this Home carries, in bytes.',
-        },
-        HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET: {
-            title: 'Transfers at once per connection',
-            description: 'Most transfers through this Home one connection runs at once.',
         },
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: {
             title: 'Data per tunnel',

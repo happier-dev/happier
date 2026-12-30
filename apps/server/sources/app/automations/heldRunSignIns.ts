@@ -23,6 +23,7 @@ async function readHeldAccountInTx(tx: Tx, grant: HostedRestrictedRunDeliveryV2,
     if (account.status === 'unsupported_format'
         || account.status === 'resolved' && deriveConnectedServiceCredentialStatus(account.credential) === 'needs_reauth') return signInAgain;
     const selection = await readOwnedHomeCloudCredentialSelectionInTx(tx, { ownerAccountId: accountId, ref, accountEncryptionMode: 'e2ee' });
+    if (selection && 'error' in selection) return { refusal: selection.error, ...label };
     const use = selection && mintHeldRunSecretUseInTx(tx, { grant, selection });
     const material = use ? await readHostedWorkerMaterialInTx(tx, use) : null;
     if (material?.ok && 'ref' in material.value) {
@@ -33,6 +34,7 @@ async function readHeldAccountInTx(tx: Tx, grant: HostedRestrictedRunDeliveryV2,
             refresh: async () => { throw new Error('A held copy is never refreshed'); } });
         if (opened.ok) return { kind: 'connectedService', authenticationModeId: opened.value.authenticationModeId,
             credentialRevision: opened.credentialRevision, payload: { v: 1, values: opened.value.values } };
+        if (opened.error === 'broker_operation_unavailable') return { refusal: opened.error, ...label };
         if (opened.error === 'reauth_required') return signInAgain;
     }
     return { refusal: 'hosted_worker_use_not_allowed', ...label };
@@ -44,9 +46,10 @@ async function readHeldProviderKeyInTx(tx: Tx, grant: HostedRestrictedRunDeliver
     const saved = await tx.savedSecretResource.findUnique({ where: { id: resourceId, ownerAccountId: accountId }, select: { displayName: true } });
     if (!saved) return { refusal: 'provider_secret_unavailable' };
     const pin = await readOwnedHostedCredentialPinInTx(tx, { requesterAccountId: accountId, resourceId, purpose: 'cloud_session' });
+    if (!pin.ok && pin.error === 'broker_operation_unavailable') return { refusal: pin.error };
     const material = pin.ok ? await readHostedWorkerMaterialInTx(tx, mintHeldRunSecretUseInTx(tx, { grant, selection: pin.value })) : null;
     return material?.ok && 'secretValue' in material.value ? { value: material.value.secretValue }
-        : { refusal: 'hosted_worker_use_not_allowed', label: saved.displayName };
+        : { refusal: 'hosted_worker_use_not_allowed', ...(saved.displayName ? { label: saved.displayName } : {}) };
 }
 
 /** The accounts and Provider keys the Run's signed start names, sealed to the computer that holds this Run now. */

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { DeploymentTargetVariablesSyncResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -660,6 +661,35 @@ it.each([true, false])('opens all Worker secrets before provider I/O (custody re
       expect(writtenNames).toEqual(['SECRET_A', 'SECRET_B', 'SECRET_C', 'SECRET_D']);
       expect(result).toMatchObject({ owned: writtenNames.map(key => ({ key, providerId: key, desiredRevision: 2 })), failures: [] });
     }
+  } finally { await kit.dispose(); }
+});
+
+it('sends an own __proto__ Pages variable through set and removal in separate syncs', async () => {
+  const env = new Map<string, unknown>();
+  const writes: Record<string, unknown>[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === 'PATCH') {
+      const patch = JSON.parse(new TextDecoder().decode(request.body)).deployment_configs.production.env_vars;
+      writes.push(patch);
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null) env.delete(key);
+        else env.set(key, value);
+      }
+    }
+    return response({ id: 'project-exact', name: 'my-project', deployment_configs: {
+      production: { env_vars: Object.fromEntries(env) },
+    } });
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    const created = await kit.invokeAction('pages-variables-sync', { ...sync, owned: [],
+      set: [binding('__proto__', 'a'), binding('NORMAL', 'b')], remove: [] });
+    expect(writes[0]).toEqual({ ['__proto__']: { type: 'plain_text', value: 'a' }, NORMAL: { type: 'plain_text', value: 'b' } });
+    const { owned: retained } = DeploymentTargetVariablesSyncResultV1ProtocolSchema.parse(created);
+    await expect(kit.invokeAction('pages-variables-sync', { ...sync, desiredRevision: 3, owned: retained,
+      set: [binding('NORMAL', 'updated')], remove: ['__proto__'] })).resolves.toMatchObject({ failures: [] });
+    expect(writes[1]).toEqual({ ['__proto__']: null, NORMAL: { type: 'plain_text', value: 'updated' } });
+    expect(Array.from(env.entries())).toEqual([['NORMAL', { type: 'plain_text', value: 'updated' }]]);
   } finally { await kit.dispose(); }
 });
 

@@ -6,12 +6,10 @@ export function resolveVoiceFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelt
     const featureConfig = readVoiceFeatureEnv(env);
     const voiceEnabledByEnv = featureConfig.enabled;
     const configured = createHostedRealtimeBridge(env) !== null;
-    const enabled = voiceEnabledByEnv;
-    const happierVoiceEnabled = voiceEnabledByEnv && configured;
 
     return {
         features: {
-            voice: { enabled, happierVoice: { enabled: happierVoiceEnabled } },
+            voice: { enabled: voiceEnabledByEnv, happierVoice: { enabled: configured } },
         },
         capabilities: {
             voice: {

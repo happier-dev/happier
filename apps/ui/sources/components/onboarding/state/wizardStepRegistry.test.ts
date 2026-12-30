@@ -8,6 +8,7 @@ describe('wizardStepRegistry', () => {
         const context: WizardContext = {
             mode: 'onboarding', platform: 'desktop',
             canRunSystemTasks: true,
+            allowRelaySelection: true,
             relaySelection: { choiceId: 'thisComputer', serverUrl: 'https://relay.local.test', locked: false },
             relayAccessProviderId: 'lan',
             authIntent: 'standard',

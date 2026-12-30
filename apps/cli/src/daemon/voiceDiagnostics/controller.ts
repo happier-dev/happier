@@ -96,7 +96,7 @@ export function createVoiceDiagnosticsController(input: Readonly<{
         markCleanupRequired('cleanup_failed', inspection.ownedEntryCount);
       } else {
         if (options.acknowledgeOperationalCleanup === 'delete_all'
-          || (options.acknowledgeOperationalCleanup === 'retention'
+          || ((options.acknowledgeOperationalCleanup === 'retention' || inspection.removedExpired)
             && operationalCleanupFailure?.code === 'cleanup_failed')) {
           operationalCleanupFailure = null;
         }
@@ -189,8 +189,12 @@ export function createVoiceDiagnosticsController(input: Readonly<{
     resolveArtifactForExport: (artifactId) => enqueue(async () => {
       try {
         return await store.resolveArtifactForExport(artifactId);
-      } catch {
-        markCleanupRequired('catalog_unreadable', null);
+      } catch (error) {
+        if (error instanceof VoiceDiagnosticCleanupError) {
+          latchOperationalCleanupFailure('cleanup_failed', null);
+        } else {
+          markCleanupRequired('catalog_unreadable', null);
+        }
         return null;
       }
     }),

@@ -86,8 +86,6 @@ export function fitted(p: AnyRec | null | undefined): string {
     return `<div class="ed-fit"${mWrap}>${s.html}</div>`;
 }
 
-export const labTag = (_p: AnyRec | null | undefined) => '';
-
 function codeHTML(c: AnyRec) {
     return `<div class="ed-code"><div class="ed-code__bar"><span>${esc(c.title)}</span>${
         c.copy ? `<button type="button" data-copy="${esc(c.copy)}" aria-label="Copy ${esc(c.title)}"><span class="label">Copy</span></button>` : ''
@@ -114,7 +112,7 @@ function heroHTML(slug: string, F: AnyRec, D: AnyRec, localeHref?: (p: string) =
             : `<div class="ed-hero__words" data-quiet>${crumb}<div class="ed-hero__split"><h1>${H.title}</h1><div><p class="ed-hero__lede">${H.lede}</p><div class="ed-acts">${acts}</div></div></div></div>`;
     return `<header class="ed-hero ed-hero--${esc(H.layout)}" data-sky="${esc(F.sky)}"><div class="wrap">
     ${words}
-    ${heroFigureHTML(H, F)}
+    ${typeof H.scene === 'string' ? `<div class="ed-hero__scene" data-hero-stage>${H.scene}</div>` : heroFigureHTML(H, F)}
   </div></header>`;
 }
 
@@ -152,7 +150,7 @@ export function heroFigureHTML(H: AnyRec, F: AnyRec) {
     }
     return `<figure class="ed-hero__fig">
       <div class="ed-plate ed-hero__plate${plateCls}"${plateStyle} ${plateAttrs(F.palette, H.disc || '0.5,0.12,1.1')}>${art}${media}</div>
-      ${H.cap ? `<figcaption class="ed-cap"><span>${esc(H.cap)}</span>${labTag(H.desk)}</figcaption>` : ''}
+      ${H.cap ? `<figcaption class="ed-cap"><span>${esc(H.cap)}</span></figcaption>` : ''}
     </figure>`;
 }
 
@@ -227,9 +225,9 @@ function ecosystemHTML(s: AnyRec, F: AnyRec) {
                   )
                   .join('')
             : `<ul class="ed-eco__wall">${figs(s.items)}</ul>`;
-        return `<section class="ed-sec ed-sec--eco ed-sec--wall" id="${esc(s.id || 'ecosystem')}" data-sky="${esc(s.sky || F.sky)}" aria-label="${esc(
-            s.aria || s.label || 'Works with',
-        )}"><div class="wrap"><div class="ed-eco ed-eco--wall${s.groups ? ' ed-eco--groups' : ''}" data-quiet>${
+        return `<section class="ed-sec ed-sec--eco ed-sec--wall" id="${esc(s.id || 'ecosystem')}" data-sky="${esc(s.sky || F.sky)}" ${
+            s.title ? `aria-labelledby="${esc(s.id || 'ecosystem')}-h"` : `aria-label="${esc(s.aria || s.label || 'Works with')}"`
+        }><div class="wrap">${s.title ? headHTML(s, s.id || 'ecosystem') : ''}<div class="ed-eco ed-eco--wall${s.groups ? ' ed-eco--groups' : ''}" data-quiet>${
             s.label ? `<p class="ed-eco__label">${esc(s.label)}</p>` : ''
         }${body}</div></div></section>`;
     }
@@ -259,16 +257,18 @@ function getsHTML(s: AnyRec, F: AnyRec) {
 }
 
 function customHTML(s: AnyRec, F: AnyRec) {
+    // `bleed`: the scene leaves the page's column and runs from edge to edge under its heading (shared/scenes.css).
     const open = s.title
-        ? secOpen(s, F, 'ed-sec--custom')
+        ? secOpen(s, F, `ed-sec--custom${s.bleed ? ' ed-sec--bleed' : ''}`)
         : `<section class="ed-sec ed-sec--custom" id="${esc(s.id)}" data-sky="${esc(s.sky || F.sky)}" aria-label="${esc(s.label || s.eyebrow || 'Demo')}"><div class="wrap">${
               s.eyebrow ? `<div class="ed-head" data-quiet>${eyebrowHTML(s.eyebrow)}</div>` : ''
           }`;
-    return `${open}${s.html || ''}</div></section>`;
+    return s.bleed ? `${open}</div><div class="ed-edge">${s.html}</div></section>` : `${open}${s.html || ''}</div></section>`;
 }
 
 /** Spotlights: one idea each, words then picture, the picture side alternating on wide screens. Exported for pages that
- *  compose their own sections (/enterprise, every use case).
+ *  compose their own sections (/enterprise, every use case). `wide: true` on an item puts its picture across the page, words
+ *  above it and points in columns below.
  *  `ordered: true` draws the same spotlights as a how-to: a titled section (`title`, `eyebrow`, `lede`) over one ordered
  *  list, each item a numbered step (its heading leads with "Step N") and its link a quiet "feature →" line. On phones the
  *  heading and words sit directly above the picture, as every spotlight does. */
@@ -287,12 +287,12 @@ export function spotlightsHTML(s: AnyRec, F: AnyRec) {
                 ? `<a class="ed-quiet${ordered ? ' ed-howto__link' : ''}" href="${esc(rewriteHref(it.link.href))}">${esc(it.link.label)}${ordered ? ` ${ARROW}` : ''}</a>`
                 : '';
             const n = ordered ? `<span class="ed-howto__n">Step ${i + 1}</span>` : '';
-            return `<${tag} class="ed-spot${ordered ? ' ed-howto__step' : ''}${flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
-      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${n}${it.title}</h3><p>${it.text}</p>${pts}${marks}${fact}${more}</div>
+            return `<${tag} class="ed-spot${ordered ? ' ed-howto__step' : ''}${it.wide ? ' ed-spot--wide' : flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
+      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${n}${it.title}</h3><p>${it.text}</p>${it.wide ? '' : pts}${marks}${fact}${more}</div>
       <figure class="ed-spot__fig">
         <div class="ed-plate ed-spot__stage" ${plateAttrs(it.palette || F.palette, it.disc || '0.5,0.2,1')}>${art}<div class="ed-spot__pic">${fitted(pic)}</div></div>
-        ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span>${labTag(it.pic)}</figcaption>` : ''}
-      </figure>
+        ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span></figcaption>` : ''}
+      </figure>${it.wide ? pts : ''}
     </${tag}>`;
         })
         .join('');
@@ -325,7 +325,7 @@ export function tabsBlockHTML(s: AnyRec, F: AnyRec) {
       <div class="ed-tabs__info" data-quiet><h3>${it.title}</h3><p>${it.text}</p>${pts}${marks}</div>
       <figure class="ed-tabs__visual">
         <div class="ed-plate ed-tabs__plate" ${plateAttrs(it.palette || F.palette, it.disc || '0.5,0.2,1')}>${art}<div class="ed-tabs__pic">${fitted(it.pic)}</div></div>
-        ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span>${labTag(it.pic)}</figcaption>` : ''}
+        ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span></figcaption>` : ''}
       </figure>
     </div>`;
         })
@@ -404,7 +404,7 @@ function barsHTML(s: AnyRec, F: AnyRec) {
         .join('');
     const pic = s.pic
         ? `<figure class="ed-bars__fig"><div class="ed-frame" ${plateAttrs(s.palette || F.palette, '0.5,0.2,1')}>${art}<div class="ed-layer" data-on>${fitted(s.pic)}</div></div>${
-              s.cap ? `<figcaption class="ed-cap"><span>${esc(s.cap)}</span>${labTag(s.pic)}</figcaption>` : ''
+              s.cap ? `<figcaption class="ed-cap"><span>${esc(s.cap)}</span></figcaption>` : ''
           }</figure>`
         : '';
     return `${secOpen(s, F, 'ed-sec--bars')}<div class="ed-bars${s.pic ? ' ed-bars--pic' : ''}">
@@ -554,7 +554,7 @@ export function walkHTML(s: AnyRec, F: AnyRec) {
             .map(
                 (b: AnyRec, i: number) =>
                     `<div class="ed-walk__cap" role="tabpanel" id="${stepTabIds(id, b, i).panel}" aria-labelledby="${stepTabIds(id, b, i).tab}"${i === 0 ? ' data-on' : ''} data-wc="${i}">
-          <p class="ed-walk__n">${b.time ? `<time class="tnum">${esc(b.time)}</time>` : ''}${labTag(b.pic)}</p>
+          <p class="ed-walk__n">${b.time ? `<time class="tnum">${esc(b.time)}</time>` : ''}</p>
           <h3>${b.title}</h3><p class="ed-walk__p">${b.text}</p>${
               b.link ? `<a class="ed-quiet ed-walk__link" href="${esc(b.link.href)}">${esc(b.link.label)} ${ARROW}</a>` : ''
           }</div>`,
@@ -602,20 +602,20 @@ function ledgerHTML(s: AnyRec, F: AnyRec) {
       <h3 class="ed-lg__h"><button type="button" id="${esc(s.id)}-r${i}" aria-expanded="${i === 0}" aria-controls="${esc(s.id)}-b${i}"><span class="ed-lg__t">${esc(r.title)}</span><span class="ed-lg__c">${esc(
                 r.claim,
             )}</span><span class="ed-lg__x" aria-hidden="true">${PLUS}</span></button></h3>
-      <div class="ed-lg__body" id="${esc(s.id)}-b${i}" role="region" aria-labelledby="${esc(s.id)}-r${i}"><div class="ed-lg__in">
+      <div class="ed-lg__body"${i === 0 ? '' : ' inert'} id="${esc(s.id)}-b${i}" role="region" aria-labelledby="${esc(s.id)}-r${i}"><div class="ed-lg__in">
         <p class="ed-lg__p">${r.body}</p>
         ${r.specs ? `<dl class="ed-specs">${r.specs.map(([k, v]: [string, string]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''}
         <figure class="ed-lg__fig"><div class="ed-frame" ${plateAttrs(F.palette, '0.5,0.2,1')}>${art}<div class="ed-layer" data-on>${fitted(r.pic || { code: r.code })}</div></div><figcaption class="ed-cap"><span>${esc(
                 r.cap,
-            )}</span>${labTag(r.pic)}</figcaption></figure>
+            )}</span></figcaption></figure>
       </div></div>
     </li>`,
         )
         .join('');
-    const proof = `<div class="ed-lg__proof" aria-hidden="true"><div class="ed-frame" ${plateAttrs(F.palette, '0.62,0.18,1.05')}>${art}${s.rows
+    const proof = `<div class="ed-lg__proof"><div class="ed-frame" ${plateAttrs(F.palette, '0.62,0.18,1.05')}>${art}${s.rows
         .map((r: AnyRec, i: number) => `<div class="ed-layer"${i === 0 ? ' data-on' : ''} data-lp="${i}">${fitted(r.pic || { code: r.code })}</div>`)
         .join('')}</div>
-      <p class="ed-cap"><span data-lp-cap>${esc(s.rows[0].cap)}</span><span data-lp-tag>${labTag(s.rows[0].pic)}</span></p></div>`;
+      <p class="ed-cap"><span data-lp-cap>${esc(s.rows[0].cap)}</span></p></div>`;
     return `${secOpen(s, F, 'ed-sec--ledger')}<div class="ed-lg" data-ledger><ol class="ed-lg__rows">${rows}</ol>${proof}</div></div></section>`;
 }
 
@@ -641,7 +641,8 @@ function closeHTML(slug: string, F: AnyRec, D: AnyRec) {
 }
 
 export function renderEditorialHtml(slug: string, D: AnyRec): string {
-    const F = (FEATURES as AnyRec)[slug] || { icon: 'apps', label: slug, sky: 'daybreak', palette: 'daybreak' };
+    // A page outside the features catalogue (/security) brings its own name, icon and sky as `feature`.
+    const F = (FEATURES as AnyRec)[slug] || D.feature || { icon: 'apps', label: slug, sky: 'daybreak', palette: 'daybreak' };
     const renderers: Record<string, (s: AnyRec, f: AnyRec) => string> = {
         benefits: benefitsHTML,
         ecosystem: ecosystemHTML,
@@ -661,7 +662,8 @@ export function renderEditorialHtml(slug: string, D: AnyRec): string {
         tabs: tabsHTML,
     };
     const body = D.sections.map((s: AnyRec) => renderers[s.type]?.(s, F) || '').join('');
-    return `<div class="ed ed--${esc(slug)}" data-r11-feature="${esc(slug)}">${heroHTML(slug, F, D)}${body}${closeHTML(slug, F, D)}</div>`;
+    // `look: 'scenes'` is the quiet look around live scenes (public/r11/styles/shared/scenes.css); a page takes it on when its words fit it.
+    return `<div class="ed ed--${esc(slug)}${D.look ? ` ed--${esc(D.look)}` : ''}" data-r11-feature="${esc(slug)}">${heroHTML(slug, F, D)}${body}${closeHTML(slug, F, D)}</div>`;
 }
 
 export { featureHrefFor };

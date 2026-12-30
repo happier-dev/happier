@@ -1,0 +1,57 @@
+/* Typing in the file itself. The card is the page's own (.office-card). */
+.office-top { flex: none; box-sizing: border-box; min-height: 45px; display: flex; align-items: center; border-bottom: 1px solid var(--o-line); }
+.office-top > .office-parts { flex: 1; min-width: 0; border-bottom: 0; }
+.office-typing-actions { flex: none; margin-left: auto; padding: 0 14px; display: flex; align-items: center; gap: 8px; }
+
+.office-typing-in-place {
+    position: absolute; z-index: 9; box-sizing: border-box; margin: 0; padding: 0; border: 2px solid var(--happier-plugin-color-focus); border-radius: 0; outline: 0;
+    /* It lies on the paper; on a dark sheet it is turned with it (office.css). */
+    background: #fff; color: #17191d; color-scheme: light; font: 14px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; resize: none;
+}
+.office-typing-in-place[data-input=number] { text-align: right; }
+.office-typing-in-place[data-input=lines] { padding: 4px 8px; font-size: 15px; line-height: 1.5; field-sizing: content; overflow: hidden; overflow-wrap: anywhere; }
+
+.office-typing-notice {
+    flex: none; display: flex; align-items: center; gap: 10px; margin: 6px 14px; padding: 12px 14px; border-radius: 12px;
+    background: color-mix(in srgb, var(--o-need) 14%, var(--o-canvas)); font-size: 14px; line-height: 20px;
+}
+.office-typing-notice b { font-weight: 600; }
+
+.office-card[data-typing=hint] { padding: 10px 16px; }
+.office-card-line[data-need] { color: var(--o-need); }
+.office-card[data-typing=which] { flex-wrap: wrap; width: 460px; padding: 14px; gap: 10px; }
+.office-card[data-typing=which] .office-card-line { flex: 1 0 100%; margin: 0; }
+.office-card[data-typing=which] .office-card-answers { flex: 1 0 100%; justify-content: flex-end; }
+.office-which { flex: 1 0 100%; min-width: 0; display: grid; gap: 4px; }
+.office-which-places { flex: 1 0 100%; display: grid; gap: 12px; max-height: 40dvh; overflow: auto; padding: 1px; }
+.office-which-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.office-which-two[data-long] { grid-template-columns: 1fr; }
+.office-which-two > * {
+    min-width: 0; padding: 10px 14px; border: 0; border-radius: 10px; background: var(--o-canvas); box-shadow: 0 0 0 1px var(--o-edge);
+    color: inherit; font: inherit; text-align: start;
+}
+.office-which-two > button { cursor: pointer; }
+.office-which-two > button:hover { background: var(--o-control); }
+.office-which-two > button:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 2px; }
+.office-which-two b { display: block; font-size: 20px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.office-which-two[data-long] b { font-size: 14px; line-height: 20px; font-weight: 400; }
+
+/* On a phone the value is typed under the file, where the thumb and the keyboard are. */
+.office-typing-seat { flex: none; display: grid; gap: 10px; padding: 12px 12px 14px; border-top: 1px solid var(--o-line); background: var(--o-canvas); }
+.office-typing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.office-typing-row > label { flex: 1; min-width: 0; }
+.office-typing-row b { display: block; font-weight: 600; }
+.office-typing-row small { color: var(--o-quiet); }
+.office-typing-value {
+    box-sizing: border-box; width: 152px; height: 48px; padding: 0 12px; border: 1px solid var(--o-edge); border-radius: 10px;
+    background: var(--o-canvas); color: var(--o-text); font: 20px/26px system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+.office-typing-value[data-input=number] { text-align: right; }
+.office-typing-value[data-input=lines] { width: 100%; height: auto; min-height: 48px; max-height: 32dvh; padding: 10px 12px; font-size: 16px; line-height: 24px; field-sizing: content; resize: none; }
+.office-typing-value:focus { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 1px; }
+@media (max-width: 480px) {
+    .office-typing-notice { margin: 6px 10px; }
+    .office-card[data-typing=which] { width: auto; }
+    .office-card[data-typing=which] .office-card-answers { flex-wrap: wrap; }
+    .office-card[data-typing=which] .office-card-answers > :first-child:not(:last-child) { order: 1; flex: 1 0 100%; }
+}

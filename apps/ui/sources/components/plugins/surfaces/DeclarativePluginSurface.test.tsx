@@ -9,6 +9,8 @@ import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-de
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { t } from '@/text';
+import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { createWidgetSnapshotCaptureSlot, WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 
@@ -287,7 +289,9 @@ describe('DeclarativePluginSurface Account secrets', () => {
 });
 
 describe('DeclarativePluginSurface ordinary Settings', () => {
-    it('keeps a replaced-source draft visible but inert until the replacement source edits it', async () => {
+    it.each(['source replacement', 'invalid integer'] as const)('handles a settings draft during %s', async scenario => {
+        const numeric = scenario === 'invalid integer';
+        const schema = Object.freeze({ type: numeric ? 'integer' : 'string' });
         ordinarySettingsBoundary.read
             .mockResolvedValueOnce({
                 status: 'ready',
@@ -295,7 +299,7 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                     scope: { kind: 'account' },
                     target: ACCOUNT_TARGET,
                     revision: { kind: 'account', value: 1 },
-                    values: { endpoint: 'Source A' },
+                    values: { endpoint: numeric ? 2 : 'Source A' },
                     secretStates: {},
                 },
             })
@@ -317,10 +321,10 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
             qualifiedId: 'acme.ordinary-settings/endpoint',
             descriptor: Object.freeze({
                 id: 'endpoint',
-                title: 'Endpoint',
+                title: numeric ? 'Activity interval' : 'Endpoint',
                 target: Object.freeze({ kind: 'plugin' }),
                 scope: 'account',
-                schema: Object.freeze({ type: 'string' }),
+                schema,
             }),
         });
         const modelForOccurrence = (occurrenceId: string) => Object.freeze({
@@ -339,7 +343,7 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                     pluginId: 'acme.ordinary-settings',
                     id: 'endpoint',
                     qualifiedId: 'acme.ordinary-settings/endpoint',
-                    schema: Object.freeze({ type: 'string' }),
+                    schema,
                     secret: false,
                     setting: ordinaryInventorySetting,
                 })]),
@@ -353,8 +357,8 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                     kind: 'field',
                     path: 'root.children[0]',
                     order: 0,
-                    label: 'Endpoint',
-                    control: Object.freeze({ kind: 'text', settingId: 'endpoint' }),
+                    label: numeric ? 'Activity interval' : 'Endpoint',
+                    control: Object.freeze({ kind: numeric ? 'number' : 'text', settingId: 'endpoint' }),
                     setting: ordinaryInventorySetting,
                 })]),
             }),
@@ -377,6 +381,32 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
 
         const screen = await renderScreen(renderModel('source-a'));
         await vi.waitFor(() => expect(ordinarySettingsBoundary.read).toHaveBeenCalledTimes(1));
+        if (numeric) {
+            const fieldId = 'plugin-declarative-field:root.children[0]';
+            const saveId = 'plugin-declarative-field-save:root.children[0]';
+            const errorId = `${fieldId}:error`;
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId(fieldId)?.props.value).toBe('2'));
+                await act(async () => { screen.changeTextByTestId(fieldId, '2.5'); });
+                await act(async () => { screen.pressByTestId(saveId); });
+                expect(ordinarySettingsBoundary.write).not.toHaveBeenCalled();
+                expect(screen.findByTestId(errorId)).not.toBeNull();
+                expect(screen.getTextContent()).toContain('Enter a whole number.');
+                expect(screen.findByTestId(fieldId)?.props.value).toBe('2.5');
+
+                ordinarySettingsBoundary.write.mockResolvedValueOnce({ status: 'ready', snapshot: {
+                    scope: { kind: 'account' }, target: ACCOUNT_TARGET, revision: { kind: 'account', value: 2 },
+                    values: { endpoint: 3 }, secretStates: {},
+                } });
+                await act(async () => { screen.changeTextByTestId(fieldId, '3'); });
+                expect(screen.findByTestId(errorId)).toBeNull();
+                await act(async () => { screen.pressByTestId(saveId); });
+                expect(ordinarySettingsBoundary.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    mutation: { kind: 'set', value: 3 },
+                }));
+            } finally { await screen.unmount(); }
+            return;
+        }
         await act(async () => {
             screen.changeTextByTestId('plugin-declarative-field:root.children[0]', 'Source A draft');
         });
@@ -445,6 +475,9 @@ describe('DeclarativePluginSurface action controls', () => {
             { message: 'This view is locked.' })), 1],
         ['their own No to the question it asked', createPluginSurfaceActionFailurePayload(
             actionDeclinedFailure(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)!), 0],
+        ['a secret nobody chose yet, with the way to its setting', createPluginSurfaceActionFailurePayload(createPluginSurfaceActionFailure(
+            'plugin_secret_missing', 'plugin_secret_missing', { message: "Plugin secret 'room-key' is not configured",
+                remediation: { kind: 'openSettings', path: '/settings/plugins/acme.refused?setting=room-key' } })), 1],
         ['a success', { saved: true }, 0],
     ] as const)('tells the person who pressed about %s', async (_case, result, alerts) => {
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
@@ -465,7 +498,11 @@ describe('DeclarativePluginSurface action controls', () => {
         await act(async () => { screen.pressByTestId(testID); });
         await vi.waitFor(() => expect(screen.findByTestId(testID)?.props.disabled).toBe(false));
         await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(alerts));
-        if (alerts) expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+        if (_case === 'a refusal') expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+        else if (alerts) {
+            expect(alert.mock.calls[0]?.[1]).toBe(t('pluginRuntime.secretMissing'));
+            expect(alert.mock.calls[0]?.[2]?.map(button => button.text)).toContain(t('modals.openSettings'));
+        }
     });
     it('withdraws a live Action when its host publishes read-only access and restores it for Manage', async () => {
         const action = { identity: { pluginId: 'acme.manage', localId: 'save' },
@@ -533,23 +570,33 @@ describe('DeclarativePluginSurface document source feedback', () => {
         declarativeInventory: { actions: [], destinations: [], settings: [], uiQueries: [] },
         root: { kind: 'text', path: 'root', order: 0, text: 'Last value 3' },
     });
-    const render = (state: 'loading' | 'refreshing' | 'stale' | 'unavailable' | 'failedRetry', onRetry = vi.fn()) => renderScreen(
-        <DeclarativePluginSurface
-            pluginId="acme.counter"
-            model={textModel}
-            interactionEnabled={true}
-            daemonInteractionEnabled={false}
-            dispatchAction={dispatchAction}
-            actionAvailable={false}
-            openSurface={openSurface}
-            openSurfaceAvailable={false}
-            accountLifetime={createAccountLifetime()}
-            documentSourcePresentation={{
-                presentation: resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true }),
-                action: { label: 'Retry', onPress: onRetry },
-            }}
-        />,
-    );
+    const render = (
+        state: 'available' | 'loading' | 'refreshing' | 'stale' | 'unavailable' | 'failedRetry',
+        onRetry = vi.fn(),
+        model = textModel,
+        captureSlot = createWidgetSnapshotCaptureSlot(),
+    ) => {
+        const presentation = resolvePluginSurfaceStatePresentation({ state, hasRetainedContent: true });
+        return renderScreen(
+            <WidgetSnapshotCaptureContext.Provider value={captureSlot}>
+                <DeclarativePluginSurface
+                    pluginId="acme.counter"
+                    model={model}
+                    interactionEnabled={true}
+                    daemonInteractionEnabled={false}
+                    dispatchAction={dispatchAction}
+                    actionAvailable={false}
+                    openSurface={openSurface}
+                    openSurfaceAvailable={false}
+                    accountLifetime={createAccountLifetime()}
+                    documentSourcePresentation={{
+                        presentation,
+                        action: resolvePluginSurfaceStateAction({ recoveryAction: presentation.recoveryAction, onRetry }),
+                    }}
+                />
+            </WidgetSnapshotCaptureContext.Provider>,
+        );
+    };
 
     it('keeps the last body and says nothing while a refresh runs, but still reports a stale source', async () => {
         const refreshing = await render('refreshing');
@@ -558,6 +605,24 @@ describe('DeclarativePluginSurface document source feedback', () => {
         const stale = await render('stale');
         expect(stale.getTextContent()).toContain('Last value 3');
         expect(stale.findByTestId('plugin-declarative-document-source-status:stale')).toBeTruthy();
+    });
+
+    it('offers the Resource Retry while keeping the rest of a live error document mounted', async () => {
+        const errorModel = PluginDeclarativeProjectedModelV1Schema.parse({
+            ...textModel,
+            root: { kind: 'stack', path: 'root', order: 0, children: [
+                { kind: 'state', path: 'root.0', order: 1, state: 'error', title: 'Query failed' },
+                { kind: 'text', path: 'root.1', order: 2, text: 'Saved query details' },
+            ] },
+        });
+        const onRetry = vi.fn();
+        const captureSlot = createWidgetSnapshotCaptureSlot();
+        const screen = await render('available', onRetry, errorModel, captureSlot);
+        expect(captureSlot.capture()?.current).toBe(false);
+        expect(screen.getTextContent()).toContain('Query failed');
+        expect(screen.getTextContent()).toContain('Saved query details');
+        await screen.pressByTestIdAsync('plugin-declarative-document-source-retry');
+        expect(onRetry).toHaveBeenCalledOnce();
     });
 
     it('keeps loading and unavailable quiet, with one recovery, and uses an alert for a failed document', async () => {

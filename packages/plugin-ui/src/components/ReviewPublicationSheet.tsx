@@ -25,6 +25,8 @@ export { reviewPublicationFindingTitle } from './ReviewPublicationFindings.js';
 export type ReviewPublicationSheetProps = Readonly<{
   /** The forge's name as the person knows it ("GitHub", "GitLab"). */
   forgeName: string;
+  /** The account the plan posts with, as the forge names it ("@octocat"); left out while the forge did not say. */
+  accountName?: string;
   verdict: Readonly<{
     options: readonly Readonly<{ value: string; label: string }>[];
     value: string;
@@ -77,6 +79,7 @@ export type ReviewPublicationBlockedCause =
   | 'revisionUnknown'
   | 'reviewMoved'
   | 'reviewHeadUnknown'
+  | 'reviewRoundUnavailable'
   | 'selectionUnavailable'
   | 'nothingToPublish'
   | 'noFindingChecked'
@@ -110,6 +113,7 @@ export function reviewPublicationBlockedReason(text: PluginTranslate, cause: Rev
     case 'revisionUnknown': return text('happier.plugin-ui.reviewPublication.blocked.revisionUnknown', 'Publishing waits until {forge} reports the latest commit.', { forge });
     case 'reviewMoved': return text('happier.plugin-ui.reviewPublication.blocked.reviewMoved', 'The pull request has new commits. Review the current commit before publishing this verdict.');
     case 'reviewHeadUnknown': return text('happier.plugin-ui.reviewPublication.blocked.reviewHeadUnknown', 'Publishing waits until the review’s commit can be verified.');
+    case 'reviewRoundUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.reviewRoundUnavailable', 'This review round is not ready to publish.');
     case 'selectionUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.selectionUnavailable', 'A checked finding is no longer open for publishing. Check the findings again.');
     case 'nothingToPublish': return text('happier.plugin-ui.reviewPublication.blocked.nothingToPublish', 'Choose a review type or check a finding to publish.');
     case 'noFindingChecked': return text('happier.plugin-ui.reviewPublication.blocked.noFindingChecked', 'Check at least one finding to publish.');
@@ -218,7 +222,10 @@ export function ReviewPublicationSheet(
       <Stack gap="small">
         <Heading level={2} value={text('happier.plugin-ui.reviewPublication.title', 'Publish review')} />
         <Text variant="meta" tone="secondary"
-          value={text('happier.plugin-ui.reviewPublication.lead', 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })} />
+          value={props.accountName === undefined
+            ? text('happier.plugin-ui.reviewPublication.lead', 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })
+            : text('happier.plugin-ui.reviewPublication.leadAs', 'Posts on {forge} as {account}. Nothing is posted until you press Publish.',
+              { forge: props.forgeName, account: props.accountName })} />
         {props.description ? <Text variant="meta" tone="secondary" value={props.description} /> : null}
       </Stack>
       <Field label={text('happier.plugin-ui.reviewPublication.reviewType', 'Review type')}>

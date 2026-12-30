@@ -16,13 +16,14 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountArtifactStore } from './accountArtifactStore';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { StrictJsonValueSchema } from '@happier-dev/protocol';
 
@@ -44,7 +45,7 @@ const token = (accountId: string) => `e30.${Buffer.from(JSON.stringify({ sub: ac
 async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string | null = 'bob') {
   const ownerKey = new Uint8Array(randomBytes(32));
   const requesterKey = new Uint8Array(randomBytes(32));
-  const publicKey = libsodiumPublicKeyFromSecretKey(requesterKey);
+  const publicKey = deriveBoxPublicKeyFromSeed(requesterKey);
   const signingSeed = new Uint8Array(randomBytes(32));
   const signingPublicKey = ed25519.getPublicKey(signingSeed);
   const signingSecretKey = new Uint8Array([...signingSeed, ...signingPublicKey]);

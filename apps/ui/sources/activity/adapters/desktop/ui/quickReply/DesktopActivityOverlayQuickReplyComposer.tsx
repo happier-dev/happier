@@ -50,10 +50,11 @@ export function DesktopActivityOverlayQuickReplyComposer(props: Readonly<{
     inputRef?: DesktopActivityOverlayFocusTargetRef;
     onSend: (message: string, localId: string) => Promise<DesktopActivityOverlayActionOutcome>;
     onDraftChange?: (draft: string) => void;
+    prepareDraftClear?: (submitted: string) => (() => void) | undefined;
     onDismissKey?: () => void;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const { onDismissKey, onDraftChange, onSend } = props;
+    const { onDismissKey, onDraftChange, onSend, prepareDraftClear } = props;
     const [localDraft, setLocalDraft] = React.useState('');
     const controlledDraft = props.draft;
     const draft = controlledDraft ?? localDraft;
@@ -89,6 +90,10 @@ export function DesktopActivityOverlayQuickReplyComposer(props: Readonly<{
         if (!trimmedMessage || sendingRef.current) {
             return;
         }
+        const submitted = draftRef.current;
+        const clear = source === 'draft' && submitted.trim() === trimmedMessage
+            ? prepareDraftClear?.(submitted)
+            : undefined;
         sendingRef.current = true;
         // The owner may have admitted a reply whose result was lost. Retry that same Session input.
         const localId = failure?.message === trimmedMessage && failure.source === source ? failure.localId : randomUUID();
@@ -107,18 +112,15 @@ export function DesktopActivityOverlayQuickReplyComposer(props: Readonly<{
             setFailure({ message: trimmedMessage, source, localId, errorCode: outcome.errorCode });
             return;
         }
-        if (source === 'phrase') return;
-        const current = draftRef.current;
-        const remaining = current.trim() === trimmedMessage ? ''
-            : current.trimStart().startsWith(trimmedMessage) ? current.trimStart().slice(trimmedMessage.length).trimStart()
-                : current;
-        if (remaining === current) return;
-        draftRef.current = remaining;
-        if (controlledDraft === undefined) {
-            setLocalDraft(remaining);
+        if (prepareDraftClear) {
+            clear?.();
+            return;
         }
-        onDraftChange?.(remaining);
-    }, [controlledDraft, failure, onDraftChange, onSend]);
+        if (source !== 'draft' || submitted.trim() !== trimmedMessage || draftRef.current !== submitted) return;
+        draftRef.current = '';
+        if (controlledDraft === undefined) setLocalDraft('');
+        onDraftChange?.('');
+    }, [controlledDraft, failure, onDraftChange, onSend, prepareDraftClear]);
 
     const handleChangeText = React.useCallback((nextDraft: string) => {
         draftRef.current = nextDraft;

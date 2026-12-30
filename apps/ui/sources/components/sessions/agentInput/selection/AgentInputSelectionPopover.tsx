@@ -17,6 +17,7 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     boundaryRef?: React.RefObject<any> | null;
     clearanceRef?: React.RefObject<any>;
     onRequestClose: () => void;
+    onRequestDismiss?: () => void;
     maxHeightCap?: number;
     maxWidthCap?: number;
     /** `shift`: keeps its whole content height and slides inside the window when no side of its anchor holds it (`Popover`'s `fit`). */
@@ -36,6 +37,8 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     phonePresentation?: 'panel' | 'sheet';
     /** `none`: an undimmed phone sheet about the screen, which stays readable above it (`Popover`'s `sheetBackdrop`). */
     sheetBackdrop?: 'scrim' | 'none';
+    /** See `Popover`'s `sheetHeightFraction`. */
+    sheetHeightFraction?: number;
     /** A pushed view's name: the title beside its Back (default) or `none` when the content draws its own. */
     sheetHeader?: 'band' | 'none';
     sheetSubtitle?: string;
@@ -77,19 +80,19 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
     // outside press, the sheet's close) return to the menu; a choice made in the content (its own
     // `onRequestClose`) closes both.
     const submenu = React.useContext(AgentInputActionMenuSubmenuContext);
-    const { onRequestClose, anchorRef } = props;
-    const requestPopoverClose = React.useMemo(() => submenu ? () => {
+    const { onRequestClose, onRequestDismiss, anchorRef } = props;
+    const requestPopoverClose = React.useMemo(() => onRequestDismiss ?? (submenu ? () => {
         submenu.returnToMenu();
         onRequestClose();
-    } : onRequestClose, [onRequestClose, submenu]);
+    } : onRequestClose), [onRequestClose, onRequestDismiss, submenu]);
     // Left from inside the submenu returns to its row, unless the content used the key (a field's caret,
     // a list stepping back).
     const handleSubmenuKeyDown = React.useCallback((event: unknown) => {
         handleSubmenuBackKey(event, () => {
             requestPopoverClose();
-            anchorRef.current?.focus?.();
+            if (!onRequestDismiss) anchorRef.current?.focus?.();
         });
-    }, [anchorRef, requestPopoverClose]);
+    }, [anchorRef, onRequestDismiss, requestPopoverClose]);
     // The picker's own surface: a menu opened inside it (Filter, then its Kind submenu) opens on the side with
     // room within the picker's width, never past its edge (machine-pick-1204 p-menu); the window sets its height.
     const surfaceRef = React.useRef<View>(null);
@@ -118,6 +121,7 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             // picker pushes inside the menu, where there is no room beside it.
             phonePresentation={props.phonePresentation ?? 'panel'}
             sheetBackdrop={props.sheetBackdrop}
+            sheetHeightFraction={props.sheetHeightFraction}
             sheetHeader={props.sheetHeader}
             sheetSubtitle={props.sheetSubtitle}
             onSheetHeightChange={props.onSheetHeightChange}
@@ -130,14 +134,13 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             // Let Popover pick the best target (screen-local modal host from PopoverPortalTargetProvider).
             portal={popoverLayout.portal}
             onRequestClose={requestPopoverClose}
-            consumeOutsidePointerDown={false}
-            // On web, agent input popovers must NOT block outside pointer events: users should be
-            // able to switch between chips in one click (no "click outside to close first").
-            // Click-through prevention is handled at the selection layer by deferring popover
-            // closure until after the click event completes.
+            onRequestDismiss={onRequestDismiss}
+            consumeOutsidePointerDown={onRequestDismiss !== undefined}
+            // Ordinary pickers let a single click switch between chips. The editor must settle
+            // its own dismissal before another control can take its place.
             backdrop={{
                 style: { backgroundColor: 'transparent' },
-                blockOutsidePointerEvents: Platform.OS === 'web' ? false : 'above-anchor',
+                blockOutsidePointerEvents: onRequestDismiss ? true : Platform.OS === 'web' ? false : 'above-anchor',
             }}
             containerStyle={{ paddingHorizontal: 0 }}
             keyboardBottomInset={popoverLayout.keyboardBottomInset}

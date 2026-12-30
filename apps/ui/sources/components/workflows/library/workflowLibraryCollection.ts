@@ -1,17 +1,17 @@
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerUnavailableAccountSourceV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME, workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
-import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
+import { describeLegacyTriggerSet, describeTriggerSteps, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import type { WorkflowLibraryDefinition } from './workflowLibraryReads';
 import type { WorkflowAutomationRunSummary, WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
 import { t } from '@/text';
+import { readWorkflowLibraryActiveRunState } from './workflowRunStrip';
 
 export type AccountWorkflowOpenTarget = Readonly<{
     kind: 'accountTrigger';
@@ -19,6 +19,8 @@ export type AccountWorkflowOpenTarget = Readonly<{
     triggerId: WorkflowTriggerSetV1['triggers'][number]['id'] | null;
 }>;
 export type WorkflowLibraryOpenTarget = Readonly<{ kind: 'definition'; definitionId: string; href: string }> | AccountWorkflowOpenTarget;
+
+export type WorkflowLibraryRecordRowState = ReturnType<typeof readWorkflowLibraryDefinitionState>;
 
 type LibraryRecordFacts = Readonly<{
     key: string;
@@ -32,10 +34,14 @@ export type WorkflowLibraryRecordRow = LibraryRecordFacts & (Readonly<{
     openTarget: Extract<WorkflowLibraryOpenTarget, { kind: 'definition' }>;
     /** Undefined means unread; a present summary with lastRun:null means no run. */
     lastRunSummary: WorkflowLibraryRunSummary | undefined;
+    state: WorkflowLibraryRecordRowState;
 }> | Readonly<{
     group: 'library'; accountTrigger: WorkflowTriggerSetV1;
     openTarget: AccountWorkflowOpenTarget;
     lastRunSummary: WorkflowAutomationRunSummary | undefined;
+    state: WorkflowLibraryRecordRowState;
+    triggerSetOff: boolean;
+    reviewRequired: boolean;
     /** All existing settings editors remain reachable when a Workflow has several triggers. */
     triggerOpenTargets: readonly AccountWorkflowOpenTarget[];
 }>);
@@ -44,6 +50,18 @@ export type WorkflowLibraryRecordRow = LibraryRecordFacts & (Readonly<{
 export function isWorkflowLibraryTriggerSetOff(set: WorkflowTriggerSetV1): boolean {
     if (set.turnOffPending) return false;
     return !set.enabled || (set.triggers.length > 0 && set.triggers.every(trigger => !trigger.enabled));
+}
+
+/** It is on, but starts an older version until the person saves it again. */
+function startsOlderWorkflowVersion(set: WorkflowTriggerSetV1, triggerSetOff?: boolean): boolean {
+    return (set.armedWorkflowOutdated || set.armedRolesOutdated) === true && !(triggerSetOff ?? isWorkflowLibraryTriggerSetOff(set));
+}
+
+function readWorkflowLibraryDefinitionState(definition: WorkflowLibraryDefinition, summary: WorkflowLibraryRunSummary | undefined, startsOlder: boolean) {
+    if (definition.contentStatus !== 'available') return 'unavailable';
+    if (summary?.needsYouRunId || startsOlder) return 'needsYou';
+    return readWorkflowLibraryActiveRunState(summary)
+        ?? (definition.triggers.length > 0 && definition.triggers.every(trigger => trigger.enabled === false) ? 'off' : null);
 }
 
 function readStoredHostedViewTitle(name: string | undefined) {
@@ -56,11 +74,10 @@ export function readHostedViewTitleArtifactId(set: WorkflowTriggerSetV1) {
 
 export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, hostedViewTitles?: ReadonlyMap<string, string>) {
     const sourceGone = isWorkflowTriggerSourceGone(set);
-    const inline = set.target?.kind === 'inline' ? set.target.definition.blocks : null;
-    const standaloneAction = inline?.length === 1 && inline[0]?.kind === 'action' ? inline[0] : undefined;
+    const triggerSetOff = isWorkflowLibraryTriggerSetOff(set);
     const summary = formatTriggerSetSummary(set.triggers, {
-        offSaidElsewhere: isWorkflowLibraryTriggerSetOff(set),
-        ...(inline === null ? {} : { form: 'clause' }),
+        offSaidElsewhere: triggerSetOff,
+        ...(set.target?.kind !== 'inline' ? {} : { form: 'clause' }),
     });
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const triggerSummary = set.turnOffPending ? joinHappierFacts(t('workflows.triggers.custody.turnOffPending.title'), summary)
@@ -75,9 +92,8 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
             ?? (hostedViewArtifactId === undefined ? undefined : hostedViewTitles?.get(hostedViewArtifactId))
             ?? t('workflows.triggers.hosted.view')
         : named ?? describeLegacyTriggerSet(set)?.title
-            ?? (standaloneAction ? workflowBlockReferenceLabel(standaloneAction)
-                : set.observationOnly ? summary : describeTriggerTarget(set.target, () => null));
-    return { name, sourceGone, triggerSummary };
+            ?? (set.observationOnly ? summary : describeTriggerSteps(set.target));
+    return { name, sourceGone, triggerSummary, triggerSetOff };
 }
 
 /**
@@ -113,27 +129,33 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
             }
         }
     }
-    const summarizeDefinitionTriggers = (definition: WorkflowLibraryDefinition) => {
+    const startingOlder = new Set(input.accountTriggers.flatMap(set => set.target?.kind === 'workflow' && startsOlderWorkflowVersion(set) ? [set.target.ref] : []));
+    const summarizeDefinitionTriggers = (definition: WorkflowLibraryDefinition, offSaidElsewhere: boolean) => {
         if (definition.triggerSummaryErrorCode !== undefined) return t('common.unavailable');
         const first = definition.triggers[0];
         if (first?.kind === 'schedule' && first.schedule.kind === 'once' && first.triggerId !== undefined) {
             const occurrence = occurrenceByTrigger.get(first.triggerId);
             if (occurrence && occurrence.automationId === first.automationId && occurrence.scheduledAt === first.schedule.scheduledAt) {
-                return formatTriggerSetSummary([occurrence.trigger, ...definition.triggers.slice(1)], { offSaidElsewhere: true });
+                return formatTriggerSetSummary([occurrence.trigger, ...definition.triggers.slice(1)], { offSaidElsewhere });
             }
         }
-        return formatTriggerSetSummary(definition.triggers, { offSaidElsewhere: true });
+        return formatTriggerSetSummary(definition.triggers, { offSaidElsewhere });
     };
-    const projectDefinition = (definition: WorkflowLibraryDefinition, group: 'library' | 'sharedWithYou'): WorkflowLibraryRecordRow => ({
-        key: definition.definitionId,
-        group,
-        definition,
-        name: formatWorkflowDefinitionLibraryTitle(definition),
-        triggerSummary: summarizeDefinitionTriggers(definition),
-        updatedAt: definition.updatedAt ?? 0,
-        lastRunSummary: input.summaries?.get(definition.definitionId),
-        openTarget: { kind: 'definition', definitionId: definition.definitionId, href: createWorkflowDefinitionRoute(definition.definitionId, input.serverId) },
-    });
+    const projectDefinition = (definition: WorkflowLibraryDefinition, group: 'library' | 'sharedWithYou'): WorkflowLibraryRecordRow => {
+        const lastRunSummary = input.summaries?.get(definition.definitionId);
+        const state = readWorkflowLibraryDefinitionState(definition, lastRunSummary, startingOlder.has(definition.definitionId));
+        return {
+            key: definition.definitionId,
+            group,
+            definition,
+            name: formatWorkflowDefinitionLibraryTitle(definition),
+            triggerSummary: summarizeDefinitionTriggers(definition, state === 'off'),
+            updatedAt: definition.updatedAt ?? 0,
+            lastRunSummary,
+            state,
+            openTarget: { kind: 'definition', definitionId: definition.definitionId, href: createWorkflowDefinitionRoute(definition.definitionId, input.serverId) },
+        };
+    };
     const definitions = [
         ...input.definitions.library.map(definition => projectDefinition(definition, 'library')),
         ...input.definitions.sharedWithYou.map(definition => projectDefinition(definition, 'sharedWithYou')),
@@ -142,10 +164,18 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
     const triggers = input.accountTriggers.flatMap((set): WorkflowLibraryRecordRow[] => {
         if (set.scopeSessionId) return [];
         const definitionRef = set.target?.kind === 'workflow' ? set.target.ref : null;
+        const unavailable = isWorkflowTriggerUnavailableAccountSourceV1(set);
         if (definitionRef !== null && (representedDefinitions.has(definitionRef)
-            || (input.savedLibraryIncomplete && !isWorkflowTriggerSourceGone(set)))) return [];
+            || (input.savedLibraryIncomplete && !unavailable))) return [];
         const lastRunSummary = input.automationSummaries?.get(set.automationId);
-        const { name, sourceGone, triggerSummary } = describeAccountWorkflowLibraryRecord(set, input.hostedViewTitles);
+        const { name, sourceGone, triggerSummary, triggerSetOff } = describeAccountWorkflowLibraryRecord(set, input.hostedViewTitles);
+        const lastRun = lastRunSummary?.lastRun ?? null;
+        const reviewRequired = set.legacy?.lockedReason === 'review_required';
+        const state = unavailable ? 'unavailable'
+            : reviewRequired || lastRun?.invocationAttentionRequired === true || startsOlderWorkflowVersion(set, triggerSetOff)
+                ? 'needsYou'
+                : readWorkflowLibraryActiveRunState(lastRun === null ? undefined : { recent: [{ ...lastRun, runId: lastRun.id }] })
+                    ?? (triggerSetOff ? 'off' : null);
         // Nothing of a gone source is editable, so its row is one press: remove the retained set.
         const triggerOpenTargets = (set.triggers.length && !sourceGone ? set.triggers.map(trigger => trigger.id) : [null]).map(triggerId => ({
             kind: 'accountTrigger' as const, automationId: set.automationId, triggerId,
@@ -153,7 +183,12 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
         return [{
             key: `account-trigger:${set.automationId}`, group: 'library', accountTrigger: set,
             name,
-            triggerSummary,
+            triggerSummary: triggerSetOff && state !== 'off'
+                ? joinHappierFacts(t('workflows.triggers.row.off'), set.triggers.length > 0 ? triggerSummary : null)
+                : triggerSummary,
+            state,
+            triggerSetOff,
+            reviewRequired,
             updatedAt: set.updatedAt ?? 0,
             lastRunSummary,
             openTarget: triggerOpenTargets[0]!, triggerOpenTargets,
@@ -169,7 +204,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
     const ordered = [...recordsByKey.values()].map(row => {
         const previous = previousByKey.get(row.key);
         if (!previous || previous.group !== row.group || previous.lastRunSummary !== row.lastRunSummary
-            || previous.name !== row.name || previous.triggerSummary !== row.triggerSummary || previous.updatedAt !== row.updatedAt) return row;
+            || previous.state !== row.state || previous.name !== row.name || previous.triggerSummary !== row.triggerSummary || previous.updatedAt !== row.updatedAt) return row;
         const unchangedRecord = 'definition' in row
             ? 'definition' in previous && previous.definition === row.definition
             : 'accountTrigger' in previous && previous.accountTrigger === row.accountTrigger;

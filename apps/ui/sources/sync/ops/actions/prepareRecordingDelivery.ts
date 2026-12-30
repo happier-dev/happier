@@ -1,7 +1,8 @@
-import { formatStepNotes, isEmptyEdit } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { isEmptyEdit } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
+import { formatFlattenedStepNotes } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import { withVideoFrameSource, type MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { projectRecordingDocument, readRecordingFrameDocument, toRecordingTimeMs, type RecordingDocument, type RecordingSelectedFrame } from '@/components/screenCapture/recording/recordingDocument';
@@ -9,23 +10,21 @@ import { loadNativeRecordingDocument, prepareNativeRecording, readCaptureResult,
     readNativeCaptureWindowText, trimNativeRecording, type NativeCaptureResult, type NativeCaptureWindowText,
     type NativePreparedRecording } from '@/desktop/capture/nativeCapture';
 import { leafFolderName } from '@/utils/path/pathUtils';
-import type { SavedAttachmentFile } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
 export type RecordingDeliverySource = Readonly<{
     result: NativeCaptureResult; document?: RecordingDocument; prepared?: NativePreparedRecording | null;
 }>;
 export type PreparedRecordingDelivery = Readonly<{
-    images: readonly Readonly<{ name: string; bytes: Uint8Array; note: string; savedFile: SavedAttachmentFile }>[];
-    video?: Readonly<{ name: string; bytes: Uint8Array; mimeType: string; savedFile: SavedAttachmentFile }>;
+    images: readonly Readonly<{ name: string; bytes: Uint8Array; note: string }>[];
+    video?: Readonly<{ name: string; bytes: Uint8Array; mimeType: string }>;
     windowText?: NativeCaptureWindowText;
     summary: Readonly<{ frameCount: number; durationMs: number; byteSize: number; includeVideo: boolean }>;
 }>;
 
-function frameNote(frame: RecordingSelectedFrame, pinned: boolean): string {
+function frameNote(frame: RecordingSelectedFrame, pinned: boolean, steps: string | null): string {
     const milliseconds = String(Math.floor(frame.clipTimeMs % 1000)).padStart(3, '0');
     const timestamp = `${formatPlaybackTime(frame.clipTimeMs / 1000)}.${milliseconds}`;
     // A marked frame's numbered comments follow its line, numbered as on the frame; they replace the kind list.
-    const steps = frame.document ? formatStepNotes(frame.document) : null;
     const additions = [
         ...(pinned ? ['pin'] : []),
         ...frame.notes.map(note => `note: ${JSON.stringify(note.text)}`),
@@ -45,14 +44,16 @@ async function drawFrames(source: RecordingDeliverySource, selected: readonly Re
             signal?.throwIfAborted();
             const decoded = await player.readFrame({ timeSeconds: frame.sourceTimeMs / 1000, signal });
             let bytes: Uint8Array;
+            let steps: string | null = null;
             if (frame.document && !isEmptyEdit(frame.document)) {
-                const flattened = await flattenAnnotatedImage({ uri: decoded.uri, width: decoded.width, height: decoded.height,
-                    scale: frame.document.image.scale }, frame.document);
+                const image = { uri: decoded.uri, width: decoded.width, height: decoded.height, scale: frame.document.image.scale };
+                const flattened = await flattenAnnotatedImage(image, frame.document);
                 if (!flattened.ok) return { ok: false as const, errorCode: flattened.reason, error: flattened.reason };
                 bytes = flattened.png;
+                steps = formatFlattenedStepNotes(frame.document, { image });
             } else bytes = decodeBase64(decoded.uri.slice('data:image/png;base64,'.length));
             signal?.throwIfAborted();
-            frames.push({ timeMs: frame.clipTimeMs, bytes, note: frameNote(frame, pins.has(frame.sourceTimeMs)), width: decoded.width, height: decoded.height });
+            frames.push({ timeMs: frame.clipTimeMs, bytes, note: frameNote(frame, pins.has(frame.sourceTimeMs), steps), width: decoded.width, height: decoded.height });
         }
         return frames;
     };
@@ -62,6 +63,11 @@ async function drawFrames(source: RecordingDeliverySource, selected: readonly Re
     const uri = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: source.result.mimeType }));
     try { return await withVideoFrameSource(uri, draw, signal); }
     finally { URL.revokeObjectURL(uri); }
+}
+
+function selectAddressedRecordingFrame(document: RecordingDocument, sourceTimeMs: number): RecordingSelectedFrame {
+    return { sourceTimeMs, clipTimeMs: Math.max(0, sourceTimeMs - document.trim.startMs),
+        document: readRecordingFrameDocument(document, sourceTimeMs), notes: [] };
 }
 
 type RecordingPreparationOptions = Readonly<{
@@ -75,8 +81,7 @@ export async function prepareNativeRecordingDelivery(source: RecordingDeliverySo
     const document = source.document ?? await loadNativeRecordingDocument(source.result.captureRef);
     const projection = projectRecordingDocument(document);
     const selected = options.frameAtMs === undefined ? (options.imageOnly ? projection.frames.slice(0, 1) : projection.frames)
-        : [{ sourceTimeMs: options.frameAtMs, clipTimeMs: options.frameAtMs - document.trim.startMs,
-            document: readRecordingFrameDocument(document, options.frameAtMs), notes: [] }];
+        : [selectAddressedRecordingFrame(document, options.frameAtMs)];
     const pins = new Set(document.pins);
     if (projection.defaultPinMs !== null) pins.add(projection.defaultPinMs);
     const frames = await drawFrames(source, selected, options.signal, options.controls, pins);
@@ -106,13 +111,12 @@ export async function readPreparedRecordingDelivery(source: RecordingDeliverySou
     const document = source.document ?? await loadNativeRecordingDocument(source.result.captureRef);
     const imagesPromise = Promise.all(prepared.frames.map(async frame => ({
         name: `Frame-${frame.timeMs}.png`, bytes: await readPreparedCapturePng(frame.frameRef), note: frame.note ?? '',
-        savedFile: { kind: 'capture' as const, captureRef: frame.frameRef, content: 'prepared' as const },
     })));
     const videoPromise = (async (): Promise<PreparedRecordingDelivery['video']> => {
         if (!prepared.videoRef) return undefined;
         const video = prepared.videoRef === source.result.captureRef ? source.result : await readCaptureResult(prepared.videoRef);
         return { name: leafFolderName(video.path) ?? 'Recording.mp4', mimeType: video.mimeType,
-            bytes: await readCaptureSource(prepared.videoRef), savedFile: { kind: 'capture', captureRef: prepared.videoRef, content: 'source' } };
+            bytes: await readCaptureSource(prepared.videoRef) };
     })();
     const windowTextPromise = !options.imageOnly && document.windowTextDisclosure.included
         ? readNativeCaptureWindowText(source.result.captureRef) : undefined;
@@ -138,8 +142,7 @@ export async function readRecordingDeliveryFrame(captureRef: string, sourceTimeM
     signal?.throwIfAborted();
     sourceTimeMs = toRecordingTimeMs(sourceTimeMs);
     const [result, document] = await Promise.all([readCaptureResult(captureRef), loadNativeRecordingDocument(captureRef)]);
-    const selected = { sourceTimeMs, clipTimeMs: sourceTimeMs - document.trim.startMs,
-        document: readRecordingFrameDocument(document, sourceTimeMs), notes: [] };
+    const selected = selectAddressedRecordingFrame(document, sourceTimeMs);
     const frames = await drawFrames({ result, document }, [selected], signal);
     if ('ok' in frames) return frames;
     const [frame] = frames;

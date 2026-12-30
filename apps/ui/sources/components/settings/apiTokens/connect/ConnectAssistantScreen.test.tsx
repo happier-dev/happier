@@ -105,10 +105,13 @@ describe('ConnectAssistantScreen', () => {
         const screen = await renderConnect();
         await waitForHomeGovernance(() => expect(screen.findByTestId('connect-assistant.problem')).toBeTruthy());
         expect(screen.findByTestId('connect-assistant.address')).toBeNull();
+        // No assistant can be connected without the address, so none opens its steps.
+        expect(screen.findByTestId('connect-assistant.claude')?.props.disabled).toBe(true);
         harness.answer(home.serverId, ENDPOINT, { body: endpointBody('https://older.example') });
         await screen.pressByTestIdAsync('connect-assistant.retry');
         await waitForHomeGovernance(() => expect(shownAddress(screen)).toBe('https://older.example/mcp'));
         expect(screen.findByTestId('connect-assistant.problem')).toBeNull();
+        expect(screen.findByTestId('connect-assistant.claude')?.props.disabled).toBeFalsy();
     });
 
     it('holds back the assistants that call from outside when the address is private, and leads an administrator to this Home’s Reach', async () => {
@@ -122,6 +125,7 @@ describe('ConnectAssistantScreen', () => {
         await refreshHomeGovernanceSnapshot(home.scope);
         const screen = await renderConnect();
         await waitForHomeGovernance(() => expect(screen.findByTestId('connect-assistant.reach:network')).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain('connectAssistant.addressHint');
         await screen.pressByTestIdAsync('connect-assistant.claude');
         expect(screen.findByTestId('connect-assistant.claude.handoff')?.props.disabled).toBe(true);
         await screen.pressByTestIdAsync('connect-assistant.codex');

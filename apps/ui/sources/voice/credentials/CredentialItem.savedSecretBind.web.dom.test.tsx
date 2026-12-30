@@ -255,7 +255,7 @@ async function enterNewKey(value: string): Promise<void> {
 
 async function renderRow(options: Readonly<{
     mode?: 'plain' | 'e2ee';
-    connectedPurposes?: ConnectedPurposeCatalogV1;
+    connectedPurposes?: ConnectedPurposeCatalogV1 | 'absent';
     credentialSourcePurpose?: string;
     initialRawSettings?: Record<string, unknown>;
     multiSource?: boolean;
@@ -431,8 +431,8 @@ await import('@/sync/domains/settings/settings');
 const CASE_TIMEOUT_MS = 180_000;
 
 describe('Voice credential row → Connect → account-settings write', () => {
-    it.each(['not-required', 'executed', 'canceled'] as const)('saves a new dormant binding without changing the Connected Account source (approval: %s)', async approval => {
-        const approvalRequired = approval !== 'not-required';
+    it.each(['saved', 'not-required', 'executed', 'canceled'] as const)('updates a dormant binding without changing the Connected Account source (%s)', async approval => {
+        const approvalRequired = approval === 'executed' || approval === 'canceled';
         const onChanged = vi.fn();
         const purpose: ConnectedPurposeCatalogV1 = {
             v: 1,
@@ -454,7 +454,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
             connectedPurposes: purpose,
             multiSource: true,
             initialRawSettings: {
-                secrets: [],
+                secrets: approval === 'saved' ? [SECRETS[1]!] : [],
                 voiceSettingsV1: {
                     credentialBindings: [{
                         contribution: CONTRIBUTION,
@@ -465,7 +465,13 @@ describe('Voice credential row → Connect → account-settings write', () => {
                 },
             },
         });
-        await enterNewKey('fixture-new-dormant-key');
+        const operation = vi.spyOn(await import('@/voice/settings/voiceSavedSecretSettingsOperation'), 'invokeVoiceSavedSecretSettingsOperation');
+        if (approval === 'saved') {
+            await openSavedKeys();
+            await selectSavedSecret(importedSecretRef(SECRETS[1]!.id));
+        } else {
+            await enterNewKey('fixture-new-dormant-key');
+        }
         if (approvalRequired) {
             await waitForTestEvent(subscribeDomMutations,
                 () => query('actions.confirmation-review.decision-approve'), node => node !== null);
@@ -505,8 +511,11 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(binding).toMatchObject({ credentialSource: { kind: 'connectedAccount' } });
         const refs = binding?.credentialBindings as { account?: Record<string, string> } | undefined;
         expect(refs?.account?.['api-key'], voiceCredentialGestureRecords().join('\n'))
-            .toEqual(expect.stringMatching(/^happier:shared-secret:v1:/));
+            .toEqual(approval === 'saved' ? importedSecretRef(SECRETS[1]!.id) : expect.stringMatching(/^happier:shared-secret:v1:/));
         expect(account!.settingsWrites).toHaveLength(1);
+        // Whoever asked for the key learns that the Connected Account is still the one in use.
+        expect(await operation.mock.results.at(-1)!.value).toMatchObject({ value: { status: 'applied', selection: { kind: 'connectedAccount' } } });
+        operation.mockRestore();
         expect(account!.purposes!.value).toEqual(purpose);
         expect(account!.purposes!.writes).toHaveLength(0);
         expect(account!.persistedSettings.secrets.some((secret) => secret.encryptedValue.value === 'fixture-new-dormant-key')).toBe(false);
@@ -529,8 +538,8 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(appliedVoiceBinding()).toMatchObject({ credentialBindings: { account: { 'api-key': resourceRef } } });
     }, CASE_TIMEOUT_MS);
 
-    it('writes the selected SavedSecret after a real Saved row click and explicit Use', async () => {
-        await renderRow({ credentialSourcePurpose: 'voice.client-auth' });
+    it.each(['existing', 'new'] as const)('writes the selected SavedSecret after a real Saved row click and explicit Use (%s Account)', async kind => {
+        await renderRow({ credentialSourcePurpose: 'voice.client-auth', ...(kind === 'new' ? { connectedPurposes: 'absent' as const } : {}) });
         await openSavedKeys();
 
         // The picker is open and lists the account's stored records.
@@ -603,7 +612,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(JSON.stringify(account!.settingsWrites)).not.toContain('fixture-live-key');
     }, CASE_TIMEOUT_MS);
 
-    it('links the selected own secret without a second recipient-contract approval', async () => {
+    it('links and removes a Voice binding without another prompt or losing the saved key', async () => {
         await renderRow({ credentialSourcePurpose: 'voice.client-auth', withRecipientContract: true });
         await openSavedKeys();
         await selectSavedSecret(importedSecretRef(SECRETS[1]!.id));
@@ -619,6 +628,19 @@ describe('Voice credential row → Connect → account-settings write', () => {
         });
         expect(account!.settingsWrites).toHaveLength(1);
         expect(credentialDetail()).toContain(t('settingsVoice.local.voiceCredential.setOnAccount'));
+
+        const resource = account!.resources.find(({ entry }) => 'ref' in entry && entry.ref === importedSecretRef(SECRETS[1]!.id));
+        expect(resource).toBeDefined();
+        const row = requireNode('voice-credential');
+        const trigger = row.querySelector<HTMLElement>('[tabindex="0"],[role="button"],button') ?? row;
+        await act(async () => { pressWithPointer(trigger); });
+        const remove = await waitForTestEvent(subscribeDomMutations, () => query('dropdown-option-remove'), node => node !== null);
+        await act(async () => { pressWithPointer(remove!); });
+        await flush();
+        expect(query('web-modal-confirm')).toBeNull();
+        await waitForTestEvent(subscribeDomMutations, credentialDetail, detail => detail.includes(t('settingsVoice.local.notSet')));
+        expect(account!.settingsWrites).toHaveLength(2);
+        expect(account!.resources).toContain(resource);
     }, CASE_TIMEOUT_MS);
 
     it('records one bounded failure when the Home refuses the settings compare-and-set', async () => {
@@ -633,7 +655,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(account!.settingsWrites).toHaveLength(1);
         expect(account!.persistedSettings.voiceSettingsV1).toEqual(before);
         expect(appliedVoiceBinding()).toBeNull();
-        expect(credentialDetail()).toContain(t('settingsVoice.local.voiceCredential.notSetOnAccount'));
+        expect(credentialDetail()).toContain(t('settingsVoice.local.notSet'));
         expect(voiceCredentialGestureRecords()).toHaveLength(1);
         expect(voiceCredentialGestureRecords()[0]).toContain('voice_credential_source_conflict');
         expect(voiceCredentialGestureRecords()[0]).toContain('"outcome":"failed"');

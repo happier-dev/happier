@@ -8,6 +8,8 @@ import {
   selectWorkflowAnnouncement,
   type WorkflowAnnouncement,
   type WorkflowAnnouncementState,
+  type WorkflowAnnouncementTerminalKind,
+  type WorkflowStructuralEdit,
 } from './workflowAnnouncementSelection';
 
 /**
@@ -17,6 +19,12 @@ import {
  * then delegates delivery to the canonical accessibility transport. It adds no
  * timer, no elapsed-time window and no second live region.
  */
+
+function terminalWord(terminal: WorkflowAnnouncementTerminalKind): string {
+  if (terminal === 'not_set_up') return t('workflowSuites.word.notSetUp');
+  if (terminal === 'tests_failed') return t('workflowSuites.word.testsFailed');
+  return t(`workflows.runState.${terminal}`);
+}
 
 export function formatWorkflowAnnouncement(
   announcement: WorkflowAnnouncement,
@@ -28,10 +36,10 @@ export function formatWorkflowAnnouncement(
       // the person, so the exact count is withheld and only the state is said.
       return announcement.attentionCount > 0 && announcement.attentionHasMore !== true
         ? t('workflows.a11y.terminalWithAttention', {
-          state: t(`workflows.runState.${announcement.terminal}`),
+          state: terminalWord(announcement.terminal),
           count: announcement.attentionCount,
         })
-        : t('workflows.a11y.terminal', { state: t(`workflows.runState.${announcement.terminal}`) });
+        : t('workflows.a11y.terminal', { state: terminalWord(announcement.terminal) });
     case 'attention':
       // Same construction the visible needs-you header uses: loaded rows are
       // stated as loaded so a reader never mistakes them for the total.
@@ -57,7 +65,7 @@ export function formatWorkflowAnnouncement(
       });
     case 'removed':
       return t('workflows.a11y.removed', {
-        block: resolveBlockLabel(announcement.blockId),
+        block: announcement.label ?? resolveBlockLabel(announcement.blockId),
         total: announcement.total,
       });
     case 'reordered':
@@ -103,6 +111,7 @@ export function useWorkflowAnnouncements(params: Readonly<{
   state: WorkflowAnnouncementState;
   resolveBlockLabel: (blockId: string) => string;
   enabled?: boolean;
+  takeStructuralEdit?: () => WorkflowStructuralEdit | undefined;
 }>): void {
   const previousRef = React.useRef<WorkflowAnnouncementState>(EMPTY_WORKFLOW_ANNOUNCEMENT_STATE);
   /**
@@ -118,7 +127,7 @@ export function useWorkflowAnnouncements(params: Readonly<{
   const resolveLabelRef = React.useRef(params.resolveBlockLabel);
   const resolveBlockLabel = params.resolveBlockLabel;
   const enabled = params.enabled ?? true;
-  const state = params.state;
+  const { state, takeStructuralEdit } = params;
 
   React.useEffect(() => {
     const previous = previousRef.current;
@@ -127,12 +136,13 @@ export function useWorkflowAnnouncements(params: Readonly<{
     previousRef.current = state;
     resolveLabelRef.current = resolveBlockLabel;
     baselineObservedRef.current = true;
+    const edit = previous.blockIds === state.blockIds ? undefined : takeStructuralEdit?.();
     if (!hadBaseline || !enabled) return;
-    const announcement = selectWorkflowAnnouncement(previous, state);
+    const announcement = selectWorkflowAnnouncement(previous, state, edit);
     if (announcement === null) return;
     // Removal resolves against the last committed document, where the block
     // still exists. All other transitions read the current canonical labels.
     announceAccessibilityMessage(formatWorkflowAnnouncement(announcement,
       announcement.kind === 'removed' ? previousLabel : resolveBlockLabel));
-  }, [enabled, state, resolveBlockLabel]);
+  }, [enabled, state, resolveBlockLabel, takeStructuralEdit]);
 }

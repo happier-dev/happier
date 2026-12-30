@@ -7,13 +7,18 @@ describe('theme profile contrast warnings', () => {
     it('warns when the editable accent seed is too close to the editable page seed', () => {
         const profile: ThemeProfileV1 = {
             schemaVersion: 1, id: 'seeds', name: 'Seeds', createdAt: '', updatedAt: '',
-            base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} },
-            seeds: { canvas: '#F4EFE6', accent: '#EBD9C6' },
+            base: { light: 'light', dark: 'dark' },
+            overrides: { light: { 'control.button.primary.background': '#ffffff' }, dark: {} },
+            seeds: { canvas: '#101010', accent: '#151515' },
         };
 
         const draft = resolveThemeProfileEditorDraft(profile, 'light');
         expect(draft.seeds.accent.warnings).toEqual(['seed.canvas']);
-        expect(draft.seeds.accent.fix).not.toBeNull();
+        const fix = draft.seeds.accent.fix;
+        expect(fix).not.toBeNull();
+        const repaired = resolveThemeProfileEditorDraft({ ...profile, seeds: { ...profile.seeds!, accent: fix! } }, 'light');
+        expect(repaired.seeds.accent.warnings).toEqual([]);
+        expect(repaired.theme.colors.button.primary.background).toBe('#ffffff');
     });
 
     it('warns when an editable link colour is unreadable on the page', () => {

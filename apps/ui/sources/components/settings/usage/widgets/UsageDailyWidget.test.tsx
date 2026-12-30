@@ -30,6 +30,8 @@ import { ScrubLens } from '../UsageScrubLens';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { resetPlayedEntrancesForTests } from '../usageEntrance';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
+import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { usageCostKindPhrase } from '../usageCostPresentation';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -80,6 +82,72 @@ function fixture(values: readonly (number | null)[], endMs: number, byAgent = tr
 }
 
 describe('Daily period chart', () => {
+  it.each(['reported', 'api_equivalent', 'mixed'] as const)('names the %s cost basis in the Wide Home headline', async kind => {
+    const now = start + 29 * day + 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const props = fixture(Array.from({ length: 30 }, () => 10), now, true, 'day', ['codex', 'claude'],
+      false, { relative: '30days' });
+    const query = normalizeUsageQuery({ ...props.query, metric: 'cost' });
+    const accounting = props.slice.accounting!;
+    const reported = { reportedUsd: 2, estimatedUsd: null, currency: 'USD' };
+    const equivalent = { reportedUsd: null, estimatedUsd: null, currency: 'USD', apiEquivalentUsd: 1, pricingSource: 'catalog' } as const;
+    const costs = [kind === 'api_equivalent' ? equivalent : reported, kind === 'reported' ? reported : equivalent];
+    const compact = (rows: readonly UsageObservationCost[]) => serializeUsageCostBasis(aggregateUsageContributionCosts(rows.map(cost => ({ cost })), 'auto'), 'auto');
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {
+      ...accounting, totals: { ...accounting.totals, cost: compact(costs) },
+      series: accounting.series?.map(bucket => ({ ...bucket, cost: compact(costs) })),
+      engineTimeline: accounting.engineTimeline?.map(bucket => ({ ...bucket,
+        leaders: bucket.leaders.map((leader, index) => ({ ...leader, cost: compact([costs[index]!]), sources: undefined })),
+      })),
+    } }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
+      geometry: { width: 900, height: 240 } }}>
+      <UsageDailyWidget {...props} query={query} slice={slice} />
+    </WidgetPresentationProvider>);
+    const headline = screen.findByType(WidgetSummary).props.unit;
+    expect(headline).toContain(usageCostKindPhrase(kind));
+    expect(headline).toContain(t('usage.today'));
+  });
+
+  it('keeps partially priced Agent rows in the lens and shows a total only after full pricing', async () => {
+    const endMs = start + 2 * day;
+    const props = fixture([10, 20], endMs, true, 'day', ['codex', 'claude']);
+    const query = normalizeUsageQuery({ ...props.query, metric: 'cost', costBasis: 'reported' });
+    const accounting = props.slice.accounting!;
+    const price = (reportedUsd: number | null) => ({ reportedUsd, estimatedUsd: null, currency: 'USD',
+      ...(reportedUsd === null ? {} : { costSource: 'provider_reported' as const }) });
+    const compact = (prices: readonly (number | null)[]) => serializeUsageCostBasis(
+      aggregateUsageContributionCosts(prices.map(amount => ({ cost: price(amount) })), 'reported'), 'reported');
+    const render = (complete: boolean) => {
+      const costs = complete ? [[2, 0], [1]] : [[2, null], [1]];
+      const dayPrices = costs.flat();
+      const periodPrices = accounting.series?.flatMap(() => dayPrices) ?? [];
+      const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {
+        ...accounting, totals: { ...accounting.totals, eventCount: periodPrices.length, cost: compact(periodPrices) },
+        series: accounting.series?.map(bucket => ({ ...bucket, eventCount: dayPrices.length, cost: compact(dayPrices) })),
+        engineTimeline: accounting.engineTimeline?.map(bucket => ({ ...bucket, leaders: bucket.leaders.map((leader, index) => ({
+          ...leader, cost: compact(costs[index]!), eventCount: costs[index]!.length, sources: undefined,
+        })) })),
+      } }] }, bundledUsageModelPriceCatalog).results[0]!;
+      return <UsageDailyWidget {...props} query={query} slice={slice} />;
+    };
+    const screen = await renderScreen(render(false));
+    await act(async () => {
+      screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
+    });
+    const lens = () => {
+      const scrub = screen.findByType(ScrubLens);
+      return scrub.props.resolveContent(0);
+    };
+    expect(lens().rows.map((row: { value: string }) => row.value)).toEqual([
+      '$2', '$1',
+    ]);
+    expect.soft(lens().total).toBeUndefined();
+    await screen.update(render(true));
+    expect(lens().total).toBe('$3');
+  });
+
   it('draws the recorded 30-day Home skyline and distinguishes the running Usage day', async () => {
     const now = start + 29 * day + 3_600_000;
     vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -472,7 +540,7 @@ describe('Daily period chart', () => {
       })),
     } }] }, bundledUsageModelPriceCatalog).results[0]!;
     const widget = <UsageDailyWidget {...props} query={query} slice={slice} />;
-    const screen = byAgent ? await renderControls(widget) : await renderScreen(widget);
+    const screen = await renderControls(widget);
     const bucketId = (index: number) => String((start + index * day) / (byAgent ? 1 : 1_000));
     const chart = screen.findByType(StackedSeriesChart);
     expect(chart.props.series[0].points.map((point: { y: number | null }) => point.y)).toEqual([null, null, null, 3, 4, 1.5]);
@@ -482,18 +550,22 @@ describe('Daily period chart', () => {
     expect(screen.findHostByTestId('daily.chart-gap-key')).toBeTruthy();
     expect.soft(chart.props.reference?.value).toBe(1.5);
     expect.soft(screen.findHostByTestId('daily.chart-peak')).toBeNull();
+    await act(async () => {
+      screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
+    });
+    const scrub = screen.findByType(ScrubLens);
+    const x = scrub.props.layout.centers[2];
+    const gesture: { gestures: [{ __handlers: { onBegin(event: { x: number }): void } }, { gestures: [{ __handlers: { onBegin(event: { x: number }): void } }, { __handlers: { onEnd(event: { x: number }): void } }] }] } =
+      screen.findByType(GestureDetector).props.gesture;
+    const hint = t('usage.board.page.agentFilterHint');
+    await act(async () => { gesture.gestures[0].__handlers.onBegin({ x }); });
+    expect(screen.getTextContent()).not.toContain(hint);
+    await act(async () => { gesture.gestures[1].gestures[1].__handlers.onEnd({ x }); });
+    const lens = screen.findByTestId('daily.lens-lens');
+    expect(lens).toBeTruthy();
+    const labels = lens!.findAllByType(Text).map(node => node.props.children);
+    expect(labels.includes(hint)).toBe(byAgent);
     if (byAgent) {
-      await act(async () => {
-        screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
-      });
-      const scrub = screen.findByType(ScrubLens);
-      const x = scrub.props.layout.centers[2];
-      const gesture: { gestures: [unknown, { gestures: [unknown, { __handlers: { onEnd(event: { x: number }): void } }] }] } =
-        screen.findByType(GestureDetector).props.gesture;
-      await act(async () => { gesture.gestures[1].gestures[1].__handlers.onEnd({ x }); });
-      const lens = screen.findByTestId('daily.lens-lens');
-      expect(lens).toBeTruthy();
-      const labels = lens!.findAllByType(Text).map(node => node.props.children);
       expect(labels).toContain([
         t('usage.board.page.executionHappier'), usageSourceTitle('runtime'), t('usage.board.page.costBasisUnavailable'),
       ].join(' · '));

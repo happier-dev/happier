@@ -276,7 +276,7 @@ describe('useLocalRelayRuntimeControl Personal Home operations', () => {
         });
     });
 
-    it('preserves completed-restore cleanup diagnostics without exposing restore choices', async () => {
+    it('recovers a completed restore and refreshes the Home inspection', async () => {
         const harness = createScriptedRunnerHarness();
         const { getCurrent } = await renderHook(() => useLocalRelayRuntimeControl({ runner: harness.runner }));
         const inspect = await harness.start(() => getCurrent().refreshInspection());
@@ -286,12 +286,11 @@ describe('useLocalRelayRuntimeControl Personal Home operations', () => {
             restoreRecovery: { status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
         } });
         expect(getCurrent().inspection?.restoreRecovery).toEqual({ status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] });
-        expect('finalizePersonalHomeRestore' in getCurrent()).toBe(false);
-
-        await act(async () => {
-            expect(await getCurrent().recoverPersonalHomeRestore()).toBeNull();
-        });
-        expect(harness.startedSpecs.every((spec) => spec.kind !== 'relay.runtime.personal_home.restore.v1')).toBe(true);
+        const recover = await harness.start(() => getCurrent().recoverPersonalHomeRestore());
+        expect(recover.taskId).toContain('relay.runtime.personal_home.restore.v1');
+        await expect(harness.settle(recover, true, { data: { outcome: 'restored' } }))
+            .resolves.toMatchObject({ outcome: 'restored' });
+        expect(harness.startedSpecs.at(-1)?.kind).toBe('relay.runtime.personal_home.inspect.v1');
     });
 
     it('starts erase without a caller-owned confirmation fact and retains its terminal result', async () => {

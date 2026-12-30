@@ -5,10 +5,11 @@ import { createTodoItemV1 } from './todoSessionLinkV1.js';
 import { executeInternalTaskAction } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { encodeBase64 } from '../crypto/base64.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 
 describe('Task resource selected reads', () => {
-  it('returns only an admitted parent’s children and retains unreadable coverage for its owner', async () => {
+  it.each([true, false])('lists children only when the parent is readable and retains unreadable coverage (readable=%s)', async parentReadable => {
     const parent = { ownerAccountId: 'owner', taskId: 'parent' };
     const todos = new Map<string, ReturnType<typeof createTodoItemV1>>([
       ['child', { ...createTodoItemV1({ id: 'child', title: 'Child' }, 1), parentId: parent.taskId }],
@@ -19,6 +20,7 @@ describe('Task resource selected reads', () => {
       }),
     ]);
     const envelope = encodeBase64(new Uint8Array(SESSION_DATA_KEY_ENVELOPE_BYTES_V1));
+    if (parentReadable) todos.set(parent.taskId, createTodoItemV1({ id: parent.taskId, title: 'Phase' }, 1));
     const tasks = Array.from(todos.keys(), taskId => ({
       ownerAccountId: taskId === 'others-child' ? 'other' : 'owner', taskId,
       content: { t: 'encrypted', k: 'task', c: taskId }, version: 1, access: 'view',
@@ -39,7 +41,9 @@ describe('Task resource selected reads', () => {
       },
       resources: {
         accountId: 'reader', requireCurrent() {},
-        request: async () => ({ status: 200, body: { tasks, unavailableTasks } }),
+        request: async ({ path }) => new URL(path, 'http://home').searchParams.has('selection')
+          ? { status: 200, body: { tasks: tasks.filter(task => task.taskId === parent.taskId), selectionApplied: true } }
+          : { status: 200, body: { tasks, unavailableTasks } },
         crypto: {
           randomBytes: () => new Uint8Array(32), openKey: async () => new Uint8Array(32),
           open: async taskId => { opened.push(taskId); return todos.get(taskId); },
@@ -49,11 +53,62 @@ describe('Task resource selected reads', () => {
         },
       },
     });
-    expect(result).toMatchObject({ status: 'ok', todos: [{ id: 'child', ownerAccountId: 'owner' }],
+    expect(result).toMatchObject({ status: 'ok',
+      todos: parentReadable ? [{ id: 'child', ownerAccountId: 'owner', parentId: parent.taskId }] : [],
       unavailableTasks: [unavailableTasks[0]] });
-    expect(opened).toHaveLength(999);
+    expect(opened).toHaveLength(parentReadable ? 1_000 : 999);
     expect(opened).not.toContain('others-child');
     expect(reads).toEqual([TODO_LABEL_CATALOG_KEY_V1]);
+  });
+
+  it('reports incomplete shared descendants without identifying hidden or unopened rows', async () => {
+    const descendantsOf = { ownerAccountId: 'owner', taskId: 'job' };
+    const task = (id: string, fields: Partial<Parameters<typeof createTodoItemV1>[0]> = {}, ownerAccountId = 'owner') => ({
+      ownerAccountId, taskId: id, version: 1, access: 'view', encryptionMode: 'plain', encryptedDataKey: null,
+      content: { t: 'plain', v: createTodoItemV1({ id, title: id, ...fields }, 1) },
+    });
+    const tasks = [
+      task('job', { group: true }),
+      task('phase', { group: true, parentId: 'job' }),
+      task('free', { parentId: 'phase', blockedBy: [{
+        source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('foreign-prerequisite', 'other-owner'),
+      }] }),
+      task('foreign-prerequisite', { state: 'completed' }, 'other-owner'),
+      task('known-child-with-hidden-parent', { parentId: 'private-phase' }),
+      task('other-owner-child', { parentId: 'phase' }, 'other-owner'),
+    ];
+    const unavailableTasks = [{ ownerAccountId: 'owner', taskId: 'unopened', error: 'task_content_unavailable', reason: 'recipient_key_pending' }];
+    const paths: string[] = [];
+    const list = (taskId: string) => executeInternalTaskAction({
+      actionId: 'tasks.internal.list', input: { descendantsOf: { ...descendantsOf, taskId }, ready: true },
+      scope: { serverId: 'home', accountId: 'reader' }, createId: () => 'unused', requireCurrent() {},
+      port: {
+        read: async () => ({ value: null, version: 0 }),
+        list: async () => { throw new Error('The resource Action owns this inventory'); },
+        mutate: async () => { throw new Error('A read must not write'); },
+      },
+      resources: {
+        accountId: 'reader', requireCurrent() {},
+        request: async ({ path }) => {
+          paths.push(path);
+          return { status: 200, body: { tasks, unavailableTasks } };
+        },
+        crypto: {
+          randomBytes: () => new Uint8Array(32),
+          openKey: async () => null, open: async () => null, openAccount: async () => null,
+          seal: async () => { throw new Error('A read must not seal'); },
+          sealAccount: async () => { throw new Error('A read must not seal'); },
+        },
+      },
+    });
+    const result = await list('job');
+    expect(result).toMatchObject({ status: 'ok', descendantsOf: { ...descendantsOf, complete: false }, todos: [{ id: 'free', ownerAccountId: 'owner' }] });
+    expect(result).not.toHaveProperty('unavailableTasks');
+    expect(result).not.toHaveProperty('notReadyTasks');
+    expect(paths).toEqual(['/v1/tasks']);
+    for (const inaccessible of ['private-phase', 'unopened', 'not-there']) {
+      expect(await list(inaccessible)).toEqual({ status: 'unavailable' });
+    }
   });
 
   it('selects exact owner-qualified ids before opening bodies in a 1,000-Task Account', async () => {
@@ -88,5 +143,40 @@ describe('Task resource selected reads', () => {
     // Omission preserves the incumbent list contract with older servers.
     expect((await oldServer.list()).tasks).toHaveLength(1_000);
     expect(opened).toHaveLength(1_001);
+  });
+
+  it.each([true, false])('reads only the blockers of an exact Task to say whether it is blocked (readable=%s)', async readable => {
+    const todos = new Map([
+      ['task', createTodoItemV1({ id: 'task', title: 'Waits', blockedBy: ['blocker'] }, 1)],
+      ['blocker', createTodoItemV1({ id: 'blocker', title: 'Open' }, 1)],
+    ]);
+    const resource = (taskId: string) => ({ ownerAccountId: 'owner', taskId, content: { t: 'encrypted', c: taskId },
+      version: 1, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null });
+    const opened: string[] = [];
+    const result = await executeInternalTaskAction({
+      actionId: 'tasks.internal.read', input: { taskId: 'task' }, scope: { serverId: 'home', accountId: 'owner' },
+      createId: () => 'unused', requireCurrent() {},
+      port: {
+        read: async () => ({ value: null, version: 0 }),
+        list: async () => { throw new Error('The resource Action owns this inventory'); },
+        mutate: async () => { throw new Error('A read must not write'); },
+      },
+      resources: {
+        accountId: 'owner', requireCurrent() {},
+        request: async request => new URL(request.path, 'http://home').searchParams.has('selection')
+          ? readable ? { status: 200, body: { tasks: [resource('blocker')], selectionApplied: true } } : { status: 503, body: null }
+          : { status: 200, body: resource('task') },
+        crypto: {
+          randomBytes: () => new Uint8Array(32), openKey: async () => null,
+          open: async () => { throw new Error('Account ciphertext uses Account crypto'); },
+          openAccount: async ciphertext => { opened.push(ciphertext); return { value: todos.get(ciphertext) }; },
+          seal: async () => { throw new Error('A read must not seal'); },
+          sealAccount: async () => { throw new Error('A read must not seal'); },
+        },
+      },
+    });
+    expect(result).toMatchObject({ status: 'applied', todo: { id: 'task',
+      readiness: { ready: false, reason: readable ? 'blocker_not_terminal' : 'blocker_unreadable' } } });
+    expect(opened).toEqual(readable ? ['task', 'blocker'] : ['task']);
   });
 });

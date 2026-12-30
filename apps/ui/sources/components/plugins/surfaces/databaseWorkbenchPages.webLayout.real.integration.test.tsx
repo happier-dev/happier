@@ -50,11 +50,12 @@ async function answer({ action }: PluginUiTestkitExecuteActionInput) {
         indexes: names('index', 8).map(name => ({ name, unique: false, primary: false, columns: [{ kind: 'column', column: 'column_2' }] })) } });
     if (is(DATABASE_ROWS_READ_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: { columns,
         rows: names('row', 60).map(row => ({ cells: columns.map(column => ({ type: 'text', value: `${row} ${column.name}` })) })), estimate: '60', completeness: complete } });
-    if (is(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true,
+    if (is(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, completeness: complete,
         observation: { v: 1, sourceRef: { pluginId: 'happier.database', localId: action },
             sourceScope: { machineId: workspace.machineId, serverId: workspace.serverId }, evidenceIdentity: 'observation-a', kind: 'statements',
             observedWindow: { fromMs: 1_797_000_000_000, toMs: 1_797_000_000_000 }, coverage: { status: 'complete' }, summary: { records: 24 } },
-        findings: names('finding', 24).map((recordKey, index) => ({ recordKey, reason: 'slow', summary: { records: 1, calls: String(1001 + index), totalTimeMs: 225 } })) });
+        findings: names('f', 24).map((recordKey, index) => ({ recordKey, reason: 'slow',
+            normalizedShape: `TABLE ${recordKey}`, summary: { records: 1, calls: String(1001 + index), totalTimeMs: 225_000 } })) });
     throw new PluginError({ code: 'database_target_unavailable' });
 }
 
@@ -101,10 +102,10 @@ const PAGES = [
     { page: 'Structure', subPath: 'structure/public/invoices', last: /^index_8$/u },
     // These already scroll their own rows: the page must not put a second scroller around them.
     { page: 'Browse', subPath: 'data/public/invoices', last: /^row_\d+ column_1$/u },
-    { page: 'Findings', subPath: 'insights', tab: 'Findings', last: /^1,?0\d\d calls$/u },
+    { page: 'Findings', subPath: 'insights', tab: 'Findings', first: /^TABLE f_1$/u, last: /^TABLE f_24$/u },
 ];
 
-it.each(PAGES.flatMap(page => SIZES.map(size => ({ ...page, ...size }))))('reaches the last row of $page at $width px with one scroll', async ({ page, subPath, tab, last, width, height }) => {
+it.each(PAGES.flatMap(page => SIZES.map(size => ({ ...page, ...size }))))('reaches the last row of $page at $width px with one scroll', async ({ page, subPath, tab, first, last, width, height }) => {
     const opened = await openPage(subPath, { width, height });
     try {
         const settle = async () => { for (let tick = 0; tick < 12; tick += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); };
@@ -116,6 +117,18 @@ it.each(PAGES.flatMap(page => SIZES.map(size => ({ ...page, ...size }))))('reach
         await settle();
         if (tab !== undefined) { await opened.press(await opened.getByRole('tab', { name: tab })); await settle(); }
         await measure();
+        if (first && !lastWithText(last)) {
+            // Findings can mount just the current window. Scroll its measured container to reach the last row.
+            let scroller = lastWithText(first)?.parentElement;
+            while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+            expect(scroller).toBeTruthy();
+            await act(async () => {
+                scroller!.scrollTop = scroller!.scrollHeight - scroller!.offsetHeight;
+                scroller!.dispatchEvent(new Event('scroll'));
+            });
+            await settle();
+            await measure();
+        }
         const row = lastWithText(last);
         expect(row, document.body.textContent?.slice(0, 1500)).toBeDefined();
         const around = overflowingAround(row!);

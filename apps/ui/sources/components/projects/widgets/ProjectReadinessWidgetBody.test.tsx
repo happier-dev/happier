@@ -34,7 +34,7 @@ const { SelectionListFilterChip } = await import('@/components/ui/selectionList/
 const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
-const { ProjectReadinessWidgetBody } = await import('./ProjectReadinessWidgetBody');
+const { ProjectBuiltinWidgetBody } = await import('./ProjectBuiltinWidgetBody');
 let portal: ReturnType<typeof installReactDomPortalBoundaryForTests> | undefined;
 beforeEach(() => { portal = installReactDomPortalBoundaryForTests(); });
 afterEach(async () => {
@@ -46,14 +46,21 @@ afterEach(async () => {
 });
 
 async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (children: React.ReactNode) => React.ReactNode = children => children,
-  failure?: () => Readonly<{ errorCode: string; error: string }> | null, controllerMachineId: string | null = 'controller') {
+  failure?: () => Readonly<{ errorCode: string; error: string }> | null, controllerMachineId: string | null = 'controller',
+  anotherHomeFocused = false) {
   await homes.reset();
   const identity = `srv_${'8'.repeat(32)}`;
-  const serverId = await homes.addHome({ name: 'Readiness', serverUrl: 'https://readiness-render.test',
-    serverIdentityId: identity, accountId: 'alice', currentAccount: true });
+  const widgetUrl = 'https://readiness-render.test';
+  const focusedUrl = anotherHomeFocused ? 'https://readiness-other.test' : widgetUrl;
+  const focusedIdentity = `srv_${'9'.repeat(32)}`;
+  const focusedServerId = anotherHomeFocused ? await homes.addHome({
+    name: 'Other Home', serverUrl: focusedUrl, serverIdentityId: focusedIdentity, accountId: 'bob', currentAccount: true,
+  }) : null;
+  const serverId = await homes.addHome({ name: 'Readiness', serverUrl: widgetUrl,
+    serverIdentityId: identity, accountId: 'alice', currentAccount: true, active: !anotherHomeFocused });
   await loadSyncSingletonForTests();
   const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-  await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://readiness-render.test')!.token! });
+  await restoreConnectionToActiveServer({ token: homes.findByServerUrl(focusedUrl)!.token! });
   const initial = createDeploymentEnvironmentDetailV1();
   const environment = { ...initial.environment, serverId: identity, id: 'staging', projectSourceId: 'project',
     controllerMachineId, revision: 8 };
@@ -63,14 +70,18 @@ async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (
     await publishMachineInventoryForTest(account.accountLifetime.scope,
       [createMachineFixture({ id: 'controller', activeAt: Date.now() })]);
   } finally { account.dispose(); }
-  homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: environment.contentArtifactId,
-    isDecrypted: true, title: 'Staging', header: { kind: 'deployment-environment.v1', title: 'Staging' },
-    body: JSON.stringify({ ...initial.content, name: 'Staging' }), headerVersion: environment.contentHeaderVersion,
-    bodyVersion: environment.contentBodyVersion, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice'));
-  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
+  function seedEnvironment(homeId: string, accountId: string, title: string, details: typeof environment) {
+    homes.artifacts(homeId).replaceStoredRow(createPlainArtifactHttpFixture({ id: details.contentArtifactId,
+      isDecrypted: true, title, header: { kind: 'deployment-environment.v1', title },
+      body: JSON.stringify({ ...initial.content, name: title }), headerVersion: details.contentHeaderVersion,
+      bodyVersion: details.contentBodyVersion, seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+    homes.answer(homeId, '/v1/deployments/environments', { body: { ok: true, items: [details], nextCursor: null } });
+  }
+  seedEnvironment(serverId, 'alice', 'Staging', environment);
+  if (focusedServerId) seedEnvironment(focusedServerId, 'bob', 'Other staging', { ...environment, serverId: focusedIdentity });
   const reads: unknown[] = [];
   await answerExternalActionAccountForHome(homes, serverId, { machineId: 'controller', actionId: 'projects.readiness.read',
-    requesterInvocation: 'none', tokenEpoch: 0, failure, execute: raw => {
+    requesterInvocation: 'required', tokenEpoch: 0, failure, execute: raw => {
       const input = ProjectReadinessReadInputV1Schema.parse(raw);
       reads.push(input);
       return { serverId: identity, projectId: 'project', status: 'actionNeeded', facts };
@@ -79,13 +90,14 @@ async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (
     source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' },
       audience: [], createdByAccountId: 'alice' }) } };
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>{wrap(
-    <ProjectReadinessWidgetBody target={target} testID="readiness" />
+    <ProjectBuiltinWidgetBody id="project_readiness" target={target} serverId={serverId} testID="readiness" />
   )}</AccountNoticeInvestigationBoundary>);
   expect(reads).toEqual([]);
   await vi.waitFor(() => expect(screen.findByType(SelectionListFilterChip).props.filter.options, JSON.stringify({
     requests: homes.requests.map(request => ({ method: request.method, path: request.path })),
     states: screen.findAllByType(SurfaceStateCard).map(card => ({ kind: card.props.kind, diagnosticCode: card.props.diagnosticCode })),
   })).toHaveLength(1));
+  expect(screen.findByType(SelectionListFilterChip).props.filter.options).toEqual([{ id: 'staging', label: 'Staging' }]);
   await act(async () => screen.pressByTestId('readiness.environment'));
   await vi.waitFor(() => expect(screen.findByTestId('readiness.environment:staging')).toBeTruthy());
   await act(async () => screen.pressByTestId('readiness.environment:staging'));
@@ -119,13 +131,29 @@ it('selects the saved Environment and renders its source evidence without a Sess
     await act(async () => screen.pressByTestId('readiness.ready.header'));
     await vi.waitFor(() => expect(screen.findByTestId('readiness.health')).toBeTruthy());
     expect(reads).toEqual([{ serverId: identity, machineId: 'controller', projectId: 'project',
-      environments: [{ environmentId: 'staging', expectedRevision: 8 }] }]);
+      environments: [{ environmentId: 'staging', expectedRevision: 8 }], observeHealthChecks: true }]);
     expect(screen.findHostByTestId('readiness.health.evidence')?.children.join('')).toContain('saved-source:4');
     expect(screen.findHostByTestId('readiness.health.evidence')?.children.join('')).toContain(formatAsOfTime(1_800_000_000_000));
     expect(screen.findHostByTestId('readiness.secrets.evidence')?.children.join('')).toContain('3');
     expect(screen.findHostByTestId('readiness.secrets.evidence')?.children.join('')).toContain('1');
     expect(screen.findHostByTestId('readiness.alerts.evidence')?.children.join('')).toContain('saved-source:4');
     expect(homes.requests.filter(request => request.method === 'POST' && new URL(request.path, 'https://home.test').pathname === '/v1/sessions')).toEqual([]);
+  } finally { await screen.unmount(); }
+});
+
+it('reads readiness and opens the Source on the Project Home while another Home stays focused', async () => {
+  const { screen, reads, identity } = await readinessScreen([
+    { kind: 'ci', owner: 'forgeCI', status: 'actionNeeded', reason: 'project_repository_required' },
+  ], undefined, undefined, 'controller', true);
+  try {
+    expect(reads).toEqual([{ serverId: identity, machineId: 'controller', projectId: 'project',
+      environments: [{ environmentId: 'staging', expectedRevision: 8 }], observeHealthChecks: true }]);
+    expect(homes.requests.filter(request => request.path.startsWith('/v1/deployments/environments'))
+      .map(request => request.serverUrl)).toEqual(['https://readiness-render.test']);
+    await vi.waitFor(() => expect(screen.findByTestId('readiness.ci.fix')).toBeTruthy());
+    await act(async () => screen.pressByTestId('readiness.ci.fix'));
+    expect(navigation.push).toHaveBeenCalledWith(`/projects/sources?source=project&serverId=${identity}`);
+    expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('bob');
   } finally { await screen.unmount(); }
 });
 
@@ -161,7 +189,7 @@ it('keeps the chosen Environment when the person comes back from a Fix', async (
   // Fix leaves the Project page; Back mounts its widget again.
   await screen.unmount();
   const back = await renderScreen(<AccountNoticeInvestigationBoundary>
-    <ProjectReadinessWidgetBody target={target} testID="readiness" />
+    <ProjectBuiltinWidgetBody id="project_readiness" target={target} serverId={target.source.serverId} testID="readiness" />
   </AccountNoticeInvestigationBoundary>);
   try {
     await vi.waitFor(() => expect(back.findByType(SelectionListFilterChip).props.filter.selectedId).toBe('staging'));
@@ -187,11 +215,11 @@ it('shows the owner refusal and recovers through explicit Refresh', async () => 
 });
 
 it('opens the saved Source editor when the Project has no repository selection', async () => {
-  const { screen } = await readinessScreen([{ kind: 'ci', owner: 'forgeCI', status: 'actionNeeded', reason: 'project_repository_required' }]);
+  const { screen, identity } = await readinessScreen([{ kind: 'ci', owner: 'forgeCI', status: 'actionNeeded', reason: 'project_repository_required' }]);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('readiness.ci.fix')).toBeTruthy());
     await act(async () => screen.pressByTestId('readiness.ci.fix'));
-    expect(navigation.push).toHaveBeenCalledWith('/projects/sources?source=project');
+    expect(navigation.push).toHaveBeenCalledWith(`/projects/sources?source=project&serverId=${identity}`);
     expect(homes.requests.filter(request => request.method === 'POST' && new URL(request.path, 'https://home.test').pathname === '/v1/sessions')).toEqual([]);
   } finally { await screen.unmount(); }
 });
@@ -257,7 +285,7 @@ it('says the Environments could not be read, never also that there are none', as
     source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' },
       audience: [], createdByAccountId: 'alice' }) } };
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
-    <ProjectReadinessWidgetBody target={target} testID="readiness" />
+    <ProjectBuiltinWidgetBody id="project_readiness" target={target} serverId={target.source.serverId} testID="readiness" />
   </AccountNoticeInvestigationBoundary>);
   await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).map(card => card.props.kind)).toContain('unavailable'), { timeout: 20000 });
   expect(screen.findAllByType(SurfaceStateCard).map(card => card.props.kind)).toEqual(['unavailable']);
@@ -276,7 +304,7 @@ it('says a Project with no Environments as one state with Add, never a chooser a
     source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' },
       audience: [], createdByAccountId: 'alice' }) } };
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
-    <ProjectReadinessWidgetBody target={target} testID="readiness" />
+    <ProjectBuiltinWidgetBody id="project_readiness" target={target} serverId={target.source.serverId} testID="readiness" />
   </AccountNoticeInvestigationBoundary>);
   // P1: the state is the primary line, its hint quieter beneath it, Add at the end; never one joined sentence.
   const { t } = await import('@/text');

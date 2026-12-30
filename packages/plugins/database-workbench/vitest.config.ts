@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution';
+import { createWorkspaceHostSourceAlias, createWorkspacePackageSourcesPlugin, readHostWorkspacePackageSpecs } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const requireUiDependency = createRequire(new URL('../../../apps/ui/package.json', import.meta.url));
 // Surface tests load the same React/RNW instances as the UI package's RNW project (inspector's recipe).
 const reactNativeWebAliases = [
+    createWorkspaceHostSourceAlias(resolve(root, '../../..'), resolve(root, '../../../apps/cli/src')),
     { find: /^react$/u, replacement: requireUiDependency.resolve('react') },
     { find: /^react\/jsx-runtime$/u, replacement: requireUiDependency.resolve('react/jsx-runtime') },
     { find: /^react\/jsx-dev-runtime$/u, replacement: requireUiDependency.resolve('react/jsx-dev-runtime') },
@@ -73,6 +74,10 @@ export default defineConfig({
         ...['databases', 'database-protocol', 'protocol', 'plugin-sdk', 'plugin-ui', 'triage-protocol', 'triage-sources'].map(name => ({
             packageName: `@happier-dev/${name}`, packageSourceRoot: resolve(root, '../..', name, 'src'),
         })),
+        // One surface test reads through the daemon's own Resource owner.
+        ...readHostWorkspacePackageSpecs(resolve(root, '../../..'), resolve(root, '../../../apps/cli')),
     ])],
-    test: { ...resolveVitestWorkers(), environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'] },
+    test: { ...resolveVitestWorkers(), environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+        // Surface tests load the plugin host and mount whole pages, as in the neighbouring plugins.
+        testTimeout: 15_000 },
 });

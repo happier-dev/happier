@@ -26,6 +26,7 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     beginGitHubAppInstallationVerification,
+    createGitHubAppRegistration,
     createHomeGitHubAppRegistration,
 } from "@/app/integrations/github/githubManagedAppLifecycle";
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
@@ -33,8 +34,11 @@ import { createExternalAuthorizeUrl } from "./createExternalAuthorizeUrl";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import {
     beginGitHubAppManifestSetup,
+    consumeGitHubAppManifestLaunch,
     managedGitHubAppUserAuthorizationCallbackUrl,
 } from "@/app/integrations/github/githubManagedAppManifest";
+import { inferTailscaleServePublicServerUrl } from "@/app/integrations/tailscale/tailscaleServePublicUrlInference";
+import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { auth } from "@/app/auth/auth";
@@ -92,6 +96,7 @@ describe("OAuth callback GitHub App installation verification", () => {
     afterEach(async () => {
         harness.resetEnv();
         await db.repeatKey.deleteMany();
+        await db.homeSettings.deleteMany();
         // Verifying an installation also materializes its managed identity provider, and that
         // reference is `onDelete: Restrict` so the installation stays immutable while consumed.
         // Tear down in dependency order rather than weakening the constraint.
@@ -172,6 +177,74 @@ describe("OAuth callback GitHub App installation verification", () => {
         expect(transport.close).toHaveBeenCalled();
     });
 
+    it.each(["before the callback", "while GitHub answers"])("says the Team wants another sign-in when its requirement changes %s", async (moment) => {
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_WEBAPP_URL: "https://app.example.test",
+        });
+        const account = await db.account.create({
+            data: { publicKey: "github-app-team-admin", homeRole: "member", status: "active" },
+            select: { id: true },
+        });
+        const team = await db.team.create({ data: { name: "App owner" }, select: { id: true } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
+        const actor = {
+            actorAccountId: account.id,
+            owner: { kind: "team" as const, teamId: team.id },
+            authenticationAuthority: "present_user" as const,
+            authenticationEvidence: [ACCEPTED_EMAIL_PASSWORD],
+        };
+        const created = await createGitHubAppRegistration({
+            ...actor,
+            input: {
+                githubHost: "https://github.com",
+                githubAppId: 44n,
+                githubClientId: "Iv1.client",
+                secrets: { v: 1, clientSecret: "client-secret", privateKey: "private-key" },
+            },
+        });
+        if (created.status !== "created") throw new Error(`unexpected registration: ${created.status}`);
+        const started = await beginGitHubAppInstallationVerification({
+            ...actor,
+            registrationId: created.registration.id,
+            expectedRegistrationRevision: created.registration.revision,
+            expectedInstallationRevision: 0,
+            githubInstallationId: 301n,
+            githubOrganizationId: 401n,
+            env: process.env,
+        });
+        if (started.status !== "ready") throw new Error(`unexpected start: ${started.status}`);
+        const requireAnotherSignIn = async () => {
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+                v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+            } } });
+        };
+        transport.fetch
+            .mockImplementationOnce(async () => {
+                if (moment === "while GitHub answers") await requireAnotherSignIn();
+                return new Response(JSON.stringify({ access_token: "ephemeral-user-token" }), { status: 200 });
+            })
+            .mockResolvedValueOnce(new Response(JSON.stringify({ id: 501, login: "github-admin-1" }), { status: 200 }));
+        if (moment === "before the callback") await requireAnotherSignIn();
+
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
+        const callback = new URL(managedGitHubAppUserAuthorizationCallbackUrl("https://home.example.test"));
+        callback.searchParams.set("state", new URL(started.authorizeUrl).searchParams.get("state")!);
+        callback.searchParams.set("code", "one-time-code");
+        const response = await app.inject({ method: "GET", url: callback.pathname + callback.search });
+        await app.close();
+
+        expect(response.statusCode).toBe(302);
+        const redirect = new URL(response.headers.location as string);
+        expect(redirect.searchParams.get("error")).toBe("team_authentication_required");
+        expect(redirect.searchParams.get("registrationId")).toBe(created.registration.id);
+        expect(redirect.searchParams.get("verified")).toBeNull();
+        expect(await db.gitHubAppInstallation.count()).toBe(0);
+    });
+
     it("refuses an invalid GitHub App verification callback locally on an API-only Home", async () => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
@@ -193,6 +266,39 @@ describe("OAuth callback GitHub App installation verification", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it.each(["/", "/home"])("uses a discovered and saved Tailscale address at mount %s for the GitHub App callback", async mount => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: undefined });
+        const account = await db.account.create({
+            data: { publicKey: "manifest-tailscale-address", homeRole: "owner", status: "active" },
+        });
+        const discovered = await inferTailscaleServePublicServerUrl({ PORT: "3005" }, {
+            runTailscaleServeStatus: async () => `https://home.tailnet.ts.net\n|-- ${mount} proxy http://localhost:3005`,
+        });
+        const address = mount === "/" ? "https://home.tailnet.ts.net" : "https://home.tailnet.ts.net/home";
+        expect(discovered).toBe(address);
+        const saved = await setHomeSettings({
+            actorAccountId: account.id,
+            write: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: discovered! } },
+        });
+        expect(saved.status).toBe("applied");
+
+        const callbackFrom = async (env: NodeJS.ProcessEnv) => {
+            const started = await beginGitHubAppManifestSetup({
+                actorAccountId: account.id, owner: { kind: "home" }, appName: "Happier App",
+                githubOwner: { kind: "account" }, env,
+            });
+            if (started.status !== "ready") throw new Error(started.status);
+            const handle = new URL(started.authorizeUrl).searchParams.get("handle") ?? "";
+            const launch = await consumeGitHubAppManifestLaunch(handle);
+            if (!launch) throw new Error("Missing GitHub App launch");
+            return JSON.parse(launch.manifest).redirect_url;
+        };
+        expect(await callbackFrom(await readHomeConfigEnv({}))).toBe(`${address}/v1/oauth/github/callback`);
+        const explicit = "https://explicit.example.test/custom";
+        expect(await callbackFrom(await readHomeConfigEnv({ HAPPIER_PUBLIC_SERVER_URL: explicit })))
+            .toBe(`${explicit}/v1/oauth/github/callback`);
     });
 
     it("keeps a GitHub App manifest callback with an unreadable stored attempt on the Home", async () => {

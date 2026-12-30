@@ -1,10 +1,19 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { TeamPolicySetInputV1Schema, buildManagedSessionDefaultsContext, resolveLeveledSettingV1 } from "@happier-dev/protocol/teams";
+import type { LeveledSettingChoicesV1 } from "@happier-dev/protocol/teams/leveledSettingsV1";
 
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { inTx } from "@/storage/inTx";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createDisabledAuthEmailDelivery } from "@/app/auth/email/authEmailAdapters";
+import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
+import { acceptTeamInvitationInTx } from "./invitations/accept";
+import { createTeamInvitationForActorInTx } from "./invitations/invitationService";
+import { registerTeamInvitationRoutes } from "./invitations/registerTeamInvitationRoutes";
+import { createTeamInvitationPostAuthContinuationInTx } from "./invitations/postAuthContinuation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { createTeamInTx, readTeamSummaryForActorInTx } from "./lifecycle";
@@ -116,7 +125,7 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         const updated = await inTx(tx => setTeamPolicyInTx(tx, patch));
         expect(updated.ok).toBe(true);
         expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
-            .toEqual({ team: {}, groups: { [second.id]: {} } });
+            .toEqual({ team: {}, groups: { [second.id]: {} }, managedDefaultsRevision: 2 });
         const directoryPatch = { actorAccountId: owner.id, teamId,
             managedGroupDefaults: { teamGroupId: second.id, defaults: {} } };
         expect((await inTx(tx => setTeamPolicyInTx(tx, directoryPatch))).ok).toBe(true);
@@ -143,7 +152,7 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
             managedGroupDefaults: { teamGroupId: first.id, defaults: null } }));
         expect(clear.ok).toBe(true);
         expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
-            .toEqual({ team: { placement }, groups: { [sibling.id]: {} } });
+            .toEqual({ team: { placement }, groups: { [sibling.id]: {} }, managedDefaultsRevision: 2 });
         const changed = await inTx(tx => setTeamPolicyInTx(tx, { actorAccountId: owner.id, teamId,
             managedGroupDefaults: { teamGroupId: first.id, defaults: { placement } } }));
         expect(changed).toEqual({ ok: false, error: "managed_default_machine_not_member_usable" });
@@ -194,7 +203,9 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         }));
         expect(result.ok).toBe(true);
         expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
-            .toEqual(layer === "team" ? { team: defaults, groups: {} } : { team: {}, groups: { [group.id]: defaults } });
+            .toEqual(layer === "team"
+                ? { team: defaults, groups: {}, managedDefaultsRevision: 1 }
+                : { team: {}, groups: { [group.id]: defaults }, managedDefaultsRevision: 1 });
     });
 
     it("keeps budgets, Session defaults and the browser setting apart in the one policy document", async () => {
@@ -216,7 +227,7 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         expect(await save(owner.id, { usageBudgets: [forTeam] })).toMatchObject({ ok: true, team: { policy: { managedDefaults: defaults, userBrowserExtension: "deny" } } });
         // Another admin's amount joins the first one instead of replacing it.
         const second = await save(admin!, { usageBudgets: [forMember, { subject: harbor, monthlyUsd: 500 }] });
-        expect(await stored()).toEqual({ ...defaults, userBrowserExtension: "deny", usageBudgets: [forTeam, forMember, { subject: harbor, monthlyUsd: 500 }] });
+        expect(await stored()).toEqual({ ...defaults, managedDefaultsRevision: 1, userBrowserExtension: "deny", usageBudgets: [forTeam, forMember, { subject: harbor, monthlyUsd: 500 }] });
         // Every member receives the Team's policy; amounts are for owners and admins.
         expect(JSON.stringify(second)).not.toMatch(/udget|3000/);
 
@@ -228,7 +239,127 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         expect(await save(member!, { usageBudgets: [forTeam] })).toEqual({ ok: false, error: "team_forbidden" });
         // Clearing the defaults leaves the amounts, and the emptied document still reads as "no defaults".
         expect(await save(owner.id, { managedDefaults: null })).toMatchObject({ ok: true, team: { policy: { managedDefaults: null, managedDefaultsStatus: "available" } } });
-        expect(await stored()).toEqual({ userBrowserExtension: "deny", usageBudgets: [forMember, grown] });
+        expect(await stored()).toEqual({ managedDefaultsRevision: 2, userBrowserExtension: "deny", usageBudgets: [forMember, grown] });
+    });
+
+    it("writes a fixed Team choice through the revisioned Team policy and projects it to members", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const member = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        await db.teamMembership.create({ data: { teamId, accountId: member.id, role: "member" } });
+        const settingId = "coordinationHelperQuietReport";
+        const update = TeamPolicySetInputV1Schema.parse({ v: 1, teamId, managedFixedSetting: {
+            settingId, mode: "fixed", value: { afterMinutes: 1 }, expectedRevision: 0,
+        } });
+        const save = (actorAccountId: string, patch: Partial<Parameters<typeof setTeamPolicyInTx>[1]>) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId, teamId, ...patch }));
+        expect(await save(member.id, update)).toEqual({ ok: false, error: "team_forbidden" });
+        expect(await save(owner.id, update)).toMatchObject({ ok: true, team: { policy: { managedDefaultsRevision: 1,
+            managedDefaults: { team: { fixedSettings: { [settingId]: { afterMinutes: 1 } } } },
+        } } });
+        const read = await inTx(tx => readTeamSummaryForActorInTx(tx, { actorAccountId: member.id, teamId }));
+        if (!read.ok) throw new Error(read.error);
+        const context = buildManagedSessionDefaultsContext({ team: read.team, primaryTeamId: teamId,
+            projectSourceDefaults: { sourceId: "source", owner: { kind: "team", teamId },
+                defaults: { settings: { [settingId]: { afterMinutes: 5 } } } },
+        });
+        expect(resolveLeveledSettingV1({ ...context, id: settingId, memberDefaults: { settings: { [settingId]: { afterMinutes: 2 } } } }))
+            .toMatchObject({ status: "available", source: "team", value: { afterMinutes: 1 }, lock: { organization: read.team.name } });
+        // Team defaults never reach a guest, so a fixed one must not stop the guest's own starts.
+        const guest = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        await db.teamMembership.create({ data: { teamId, accountId: guest.id, role: "guest" } });
+        expect(await inTx(tx => readTeamSummaryForActorInTx(tx, { actorAccountId: guest.id, teamId })))
+            .toMatchObject({ ok: true, team: { policy: { managedDefaults: null, managedDefaultsStatus: "available" } } });
+        expect(await save(owner.id, { managedFixedSetting: { settingId, mode: "member_choice", expectedRevision: 0 } }))
+            .toEqual({ ok: false, error: "team_conflict" });
+        expect(await save(owner.id, { managedFixedSetting: { settingId, mode: "member_choice", expectedRevision: 1 } }))
+            .toMatchObject({ ok: true, team: { policy: { managedDefaultsRevision: 2, managedDefaultsStatus: "available" } } });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
+            .not.toMatchObject({ team: { fixedSettings: expect.anything() } });
+    });
+
+    it("keeps one value per Team setting while it is fixed, changed, freed and taken out", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const settingId = "coordinationHelperQuietReport";
+        const newer = { settingFromANewerRelease: { on: true } };
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: { team: { settings: newer, fixedSettings: newer }, groups: {} } } });
+        const save = (patch: Partial<Parameters<typeof setTeamPolicyInTx>[1]>) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId: owner.id, teamId, ...patch }));
+        const start = async () => {
+            const read = await inTx(tx => readTeamSummaryForActorInTx(tx, { actorAccountId: owner.id, teamId }));
+            if (!read.ok) throw new Error(read.error);
+            return resolveLeveledSettingV1({ ...buildManagedSessionDefaultsContext({ team: read.team, primaryTeamId: teamId }), id: settingId });
+        };
+        const choose = (settings: LeveledSettingChoicesV1, expectedRevision: number) =>
+            save({ managedSettings: { target: { kind: "team" }, settings: { ...newer, ...settings }, expectedRevision } });
+
+        expect(await save({ managedFixedSetting: { settingId, mode: "fixed", value: { afterMinutes: 20 }, expectedRevision: 0 } })).toMatchObject({ ok: true });
+        expect(await start()).toMatchObject({ value: { afterMinutes: 20 }, source: "team", lock: expect.anything() });
+        expect(await choose({ [settingId]: { afterMinutes: 5 } }, 1)).toMatchObject({ ok: true });
+        expect(await start()).toMatchObject({ value: { afterMinutes: 5 }, source: "team", lock: expect.anything() });
+
+        // Freed, the newest value goes on as a suggestion.
+        expect(await save({ managedFixedSetting: { settingId, mode: "member_choice", expectedRevision: 2 } })).toMatchObject({ ok: true });
+        expect(await start()).toMatchObject({ value: { afterMinutes: 5 }, source: "team", lock: null });
+
+        expect(await save({ managedFixedSetting: { settingId, mode: "fixed", value: { afterMinutes: null }, expectedRevision: 3 } })).toMatchObject({ ok: true });
+        expect(await choose({}, 4)).toMatchObject({ ok: true });
+        expect(await start()).toMatchObject({ source: "default", lock: null });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
+            .toMatchObject({ team: { settings: newer, fixedSettings: newer } });
+    });
+
+    it("keeps newer Team and Group choices and opaque Team policy fields during legacy replacements", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const group = await db.teamGroup.create({ data: { teamId, name: "Defaults" } });
+        const save = (patch: Partial<Parameters<typeof setTeamPolicyInTx>[1]>) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId: owner.id, teamId, ...patch }));
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null }, futureSetting: { value: "retain" } };
+        const fixedSettings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const initial = {
+            team: { settings, fixedSettings, approvalProfileId: null },
+            groups: { [group.id]: { settings, approvalProfileId: null } },
+        };
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: initial } });
+        const defaults = { subagentsCrewId: "crew" };
+        const assertDecision = async (needsRepair: boolean) => {
+            const read = await inTx(tx => readTeamSummaryForActorInTx(tx, { actorAccountId: owner.id, teamId }));
+            expect(read).toMatchObject({ ok: true, team: { policy: { managedDefaultsStatus: needsRepair ? "repair_required" : "available" } } });
+            if (!read.ok) throw new Error(read.error);
+            for (const projectDefault of [{ afterMinutes: 5 }, undefined]) {
+                const context = buildManagedSessionDefaultsContext({ team: read.team, primaryTeamId: teamId,
+                    projectSourceDefaults: { sourceId: "source", owner: { kind: "team", teamId },
+                        defaults: projectDefault ? { settings: { coordinationHelperQuietReport: projectDefault } } : null },
+                });
+                expect(resolveLeveledSettingV1({ ...context, id: "coordinationHelperQuietReport" }))
+                    .toMatchObject(needsRepair ? { status: "repair_required", source: "team", value: undefined }
+                        : { status: "available", source: "team", value: { afterMinutes: null }, lock: { organization: read.team.name } });
+            }
+        };
+        await assertDecision(false);
+        expect(await save({ managedTeamDefaults: defaults })).toMatchObject({ ok: true, team: { policy: { managedDefaultsStatus: "available" } } });
+        expect(await save({ managedGroupDefaults: { teamGroupId: group.id, defaults } })).toMatchObject({ ok: true });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({
+            team: { ...defaults, settings, fixedSettings }, groups: { [group.id]: { ...defaults, settings } }, managedDefaultsRevision: 2,
+        });
+        expect(await save({ managedDefaults: { team: {}, groups: {} } })).toMatchObject({ ok: true });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({
+            team: { settings, fixedSettings }, groups: { [group.id]: { settings } }, managedDefaultsRevision: 3,
+        });
+        await assertDecision(false);
+
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: {
+            team: { settings }, groups: { [group.id]: { fixedSettings } },
+        } } });
+        await assertDecision(true);
+        for (const target of [{ kind: "team" }, { kind: "group", groupId: group.id }] as const) {
+            expect(await save({ managedSettings: { target, expectedRevision: 0,
+                settings: { coordinationHelperQuietReport: { afterMinutes: 5 } },
+            } })).toEqual({ ok: false, error: "invalid_team_input" });
+        }
+        expect(await save({ managedGroupDefaults: { teamGroupId: group.id, defaults } })).toMatchObject({ ok: true });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
+            .toMatchObject({ groups: { [group.id]: { ...defaults, fixedSettings } } });
+        await assertDecision(true);
     });
 
     it("leaves a Team without budgets as it was before them, and unreadable Session defaults to their own repair", async () => {
@@ -261,21 +392,55 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toBeNull();
     });
 
+    it("refuses an enrolled Group member before disclosing the policy revision or target", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const member = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const membership = await db.teamMembership.create({ data: { teamId, accountId: member.id, role: "member" } });
+        const manager = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId, accountId: manager.id, role: "admin" } });
+        const group = await db.teamGroup.create({ data: { teamId, name: storedPlainPrivateLabel("Group") } });
+        await db.teamGroupMembership.create({ data: { teamId, teamGroupId: group.id, teamMembershipId: membership.id,
+            nativeContribution: true, sessionAccessStartsAt: new Date() } });
+        const set = (actorAccountId: string, expectedRevision: number, settings: LeveledSettingChoicesV1, groupId = group.id) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId, teamId,
+                managedSettings: { target: { kind: "group", groupId }, expectedRevision, settings } }));
+        const read = () => db.team.findUniqueOrThrow({ where: { id: teamId }, select: { managedDefaults: true } });
+        const accountSeq = () => db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+        const settings = { coordinationHelperQuietReport: { afterMinutes: 12 } };
+        expect(await set(manager.id, 0, settings)).toMatchObject({ ok: true, team: { policy: { managedDefaultsRevision: 1 } } });
+        const before = await read();
+        const beforeSeq = await accountSeq();
+
+        for (const revision of [1, 0]) {
+            expect(await set(member.id, revision, {})).toEqual({ ok: false, error: "team_forbidden" });
+        }
+        expect(await set(member.id, 1, {}, crypto.randomUUID())).toEqual({ ok: false, error: "team_forbidden" });
+        expect(await read()).toEqual(before);
+        expect(await accountSeq()).toEqual(beforeSeq);
+        expect(await set(manager.id, 1, {})).toMatchObject({ ok: true, team: { policy: {
+            managedDefaultsRevision: 2, managedDefaults: { groups: { [group.id]: { settings: {} } } },
+        } } });
+    });
+
     it("retains unchanged archived Group defaults when the Team layer changes, but refuses archived edits", async () => {
         const { owner, teamId } = await ownedTeam();
         const group = await db.teamGroup.create({ data: { teamId, name: storedPlainPrivateLabel("Retained") } });
         const groupDefaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" as const } };
-        const initial = { actorAccountId: owner.id, teamId, managedDefaults: { team: {}, groups: { [group.id]: groupDefaults } } };
+        const retainedGroupDefaults = { ...groupDefaults, settings: { coordinationHelperQuietReport: { afterMinutes: 12 } } };
+        const initial = { actorAccountId: owner.id, teamId,
+            managedDefaults: { team: {}, groups: { [group.id]: retainedGroupDefaults } } };
         expect((await inTx(tx => setTeamPolicyInTx(tx, initial))).ok).toBe(true);
         await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
         const teamDefaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "safe-yolo" as const } };
         const replacement = { actorAccountId: owner.id, teamId,
             managedDefaults: { team: teamDefaults, groups: { [group.id]: groupDefaults } } };
-        expect((await inTx(tx => setTeamPolicyInTx(tx, replacement))).ok).toBe(true);
+        expect(await inTx(tx => setTeamPolicyInTx(tx, replacement))).toMatchObject({ ok: true });
         const changed = { actorAccountId: owner.id, teamId,
-            managedDefaults: { team: teamDefaults, groups: { [group.id]: {} } } };
-        expect((await inTx(tx => setTeamPolicyInTx(tx, changed))).ok).toBe(false);
-        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual(replacement.managedDefaults);
+            managedDefaults: { team: teamDefaults, groups: { [group.id]: { ...groupDefaults, settings: {} } } } };
+        expect(await inTx(tx => setTeamPolicyInTx(tx, changed))).toEqual({ ok: false, error: 'group_archived' });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({
+            team: teamDefaults, groups: { [group.id]: retainedGroupDefaults }, managedDefaultsRevision: 2,
+        });
     });
 
     it("projects only the member's effective Group defaults and exposes malformed storage for repair", async () => {
@@ -354,6 +519,63 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         });
         return { provider, connection, source };
     }
+
+    it("withdraws bearer and held invitation offers while first sign-in owns admission", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_TEAMS__ENABLED: "1" });
+        const app = createAuthenticatedTestApp();
+        registerTeamInvitationRoutes(app, {
+            resolveJoinLinkTarget: async () => ({ applicationOrigin: "https://app.example.test", homeTarget: "test-home" }),
+            resolveJoinScreenHomeIdentity: async () => ({ serverId: "test-home", displayName: "Test Home", storageMode: "plain", hosting: null }),
+            email: { delivery: createDisabledAuthEmailDelivery(), isDeliveryReady: () => false },
+        });
+        try {
+            const { owner, teamId } = await ownedTeam();
+            await addCurrentWorkosAdmissionEvidence(teamId);
+            const entrant = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+            const created = await inTx(tx => createTeamInvitationForActorInTx(tx, {
+                teamId, actorAccountId: owner.id, role: "member", historyAccess: "from_membership",
+                recipientEmailNormalized: null, requestKey: crypto.randomUUID(),
+                emailDeliveryAvailable: false, linkDeliveryAvailable: true,
+            }));
+            if (!created.ok || !created.value.token) throw new Error("Invitation fixture did not issue a link");
+            const token = created.value.token;
+            const invitation = await db.teamInvitation.findUniqueOrThrow({ where: { id: created.value.invitation.id } });
+            const continuation = await inTx(tx => createTeamInvitationPostAuthContinuationInTx(tx, {
+                accountId: entrant.id, teamId, invitationId: invitation.id,
+                tokenHash: Buffer.from(invitation.tokenHash).toString("hex"), expiresAt: invitation.expiresAt,
+            }));
+            const preview = async () => {
+                const response = await app.inject({ method: "POST", url: "/v1/team-invitations/preview", payload: { v: 1, token } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const bearerEntry = (accountId: string) => resolveAuthEntry(
+                { v: 1, scope: { kind: "invitation", token } }, { env: process.env, principal: { accountId } },
+            );
+            const heldEntry = () => resolveAuthEntry(
+                { v: 1, scope: { kind: "invitation", continuation } }, { env: process.env, principal: { accountId: entrant.id } },
+            );
+            const setMode = (admissionMode: "jit" | "invite_only") =>
+                inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: owner.id, admissionMode }));
+            const accept = () => inTx(tx => acceptTeamInvitationInTx(tx, { token, accountId: entrant.id }));
+
+            expect(await preview()).toMatchObject({ outcome: "ok" });
+            expect(await setMode("jit")).toMatchObject({ ok: true });
+            expect(await accept()).toEqual({ outcome: "not_found" });
+            const unavailable = { state: "unavailable", reason: "invitation_unavailable" };
+            expect({
+                preview: await preview(), bearer: await bearerEntry(entrant.id), held: await heldEntry(),
+            }).toMatchObject({ preview: { outcome: "unavailable" }, bearer: unavailable, held: unavailable });
+            expect(await bearerEntry(owner.id)).toMatchObject({ state: "already_member", team: { teamId } });
+            expect(await setMode("invite_only")).toMatchObject({ ok: true });
+            expect(await preview()).toMatchObject({ outcome: "ok" });
+            expect(await heldEntry()).toMatchObject({ state: "admission_required", preview: { state: "active" } });
+            expect(await accept()).toMatchObject({ outcome: "joined", teamId });
+        } finally {
+            await app.close();
+            harness.restoreEnv();
+        }
+    });
 
     it("refuses a selection naming a connection this Home does not have", async () => {
         const { owner, teamId } = await ownedTeam();

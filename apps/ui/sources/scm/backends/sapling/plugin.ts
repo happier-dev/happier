@@ -3,7 +3,6 @@ import type { ScmUiBackendPlugin } from '@/scm/registry/scmUiBackendPlugin';
 import {
     resolveScmCommitSelectionPolicy,
     resolveScmUiPolicy,
-    resolveSupportedDiffAreas,
 } from '@/scm/registry/scmUiBackendPlugin';
 import { inferScmRemoteTarget } from '@happier-dev/protocol/scm';
 
@@ -13,15 +12,8 @@ export const saplingScmUiPlugin: ScmUiBackendPlugin = {
     mapCapabilitiesToUiPolicy(snapshot) {
         return resolveScmUiPolicy(snapshot?.capabilities);
     },
-    diffModeConfig(snapshot) {
-        const availableModes = snapshot?.capabilities
-            ? resolveSupportedDiffAreas(snapshot.capabilities)
-            : (['pending'] as const);
-        return {
-            defaultMode: 'pending',
-            availableModes: [...availableModes],
-        };
-    },
+    // Sapling has no staging area: Combined would show the same working copy a second time.
+    diffModeConfig: () => ({ defaultMode: 'pending', availableModes: ['pending'] }),
     commitActionConfig(snapshot) {
         return {
             label: snapshot?.capabilities?.operationLabels?.commit ?? 'Commit changes',

@@ -19,6 +19,7 @@ import { t } from '@/text';
 
 import type {
   CodeHoverContent,
+  CodeReferencesPresentation,
   LanguageStateNote,
 } from './codeIntelligencePresentation';
 import { CodeIntelligencePaneTab } from './CodeIntelligencePaneTab';
@@ -95,12 +96,7 @@ export type CodeIntelligenceCardModel = Readonly<{
   /** "TypeScript · NLDW3"; absent when no server answered (name search). */
   sourceLabel: string | null;
   /** Phones: references grow out of the card in the same sheet (L3 `ls2-R`). */
-  references: Readonly<{
-    rows: readonly CodeReferenceRow[];
-    textMatches: boolean;
-    partial: boolean;
-    searching: boolean;
-  }> | null;
+  references: CodeReferencesPresentation | null;
 }>;
 
 export type CodeIntelligenceCardProps = Readonly<{

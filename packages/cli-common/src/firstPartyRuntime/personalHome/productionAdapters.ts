@@ -7,7 +7,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { resolveRelayRuntimeDefaults } from '../relayRuntime.js';
 import { applyEnvOverridesToEnvText, parseEnvText } from '../selfHostServerEnv.js';
 import { readSqliteMigrationCatalog, type SqliteMigrationCatalogEntry } from '../sqliteMigrationCatalog.js';
-import { resolvePersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
+import { readConfiguredPersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
 import {
   createPersonalHomeOperations,
   PersonalHomeOperationsError,
@@ -28,7 +28,8 @@ import { removePathDurably, replacePersonalHomeFileDurably, syncPersonalHomeFile
 import {
   assertRestoredPersonalHomeAllowlistedFilesReadable,
   finalizePersonalHomeRestoreWithLease,
-  hasMeaningfulPersonalHomeData,
+  hasInitializedPersonalHome,
+  hasPersonalHomeRestoreDestinationData,
   inspectPersonalHomeRestoreRecovery,
   PersonalHomeRestoreError,
   recoverPersonalHomeRestoreWithLease,
@@ -54,7 +55,7 @@ import {
   resolveInstalledPersonalHomeSqliteMigrationPaths,
   type PersonalHomeMigrationProcessRunner,
 } from './stagedMigrationFrontier.js';
-import { openPersonalHomeSqliteDatabase } from './sqlite.js';
+import { openPersonalHomeSqliteDatabase, type PersonalHomeSqliteDatabase } from './sqlite.js';
 
 function pathApi(platform: NodeJS.Platform) {
   return platform === 'win32' ? win32 : posix;
@@ -165,15 +166,14 @@ export async function resolveCanonicalPersonalHomeRuntimeLayout(params: Readonly
   platform?: NodeJS.Platform;
   mode?: 'user' | 'system';
   channel?: PublicReleaseRingId;
+  /** A computer without a runtime has no configuration yet; its Home would use the default locations. */
+  allowMissingConfiguration?: boolean;
 }>): Promise<PersonalHomeRuntimeLayout> {
   const platform = params.platform ?? process.platform;
   const mode = params.mode ?? 'user';
   const channel = params.channel ?? 'stable';
   const defaults = resolveRelayRuntimeDefaults({ platform, mode, channel, homeDir: params.homeDir });
-  const envPath = join(defaults.configDir, 'server.env');
-  const envText = await readFile(envPath, 'utf8');
-  const persisted = parseEnvText(envText);
-  const layout = resolvePersonalHomeRuntimeLayout({ env: persisted, homeDir: params.homeDir, platform, mode, channel });
+  const layout = await readConfiguredPersonalHomeRuntimeLayout({ ...params, platform, defaults });
   await validateCanonicalPersonalHomeLayout(layout, { ...defaults, homeDir: params.homeDir });
   return layout;
 }
@@ -204,12 +204,47 @@ export async function createPersonalHomeSqliteMaintenance(databasePath: string):
   };
 }
 
+function readPersonalHomeIdentityRow(database: PersonalHomeSqliteDatabase) {
+  return database.prepare('SELECT value FROM SimpleCache WHERE key = ?').get('server.identity.v1') as
+    | Readonly<{ value?: unknown }>
+    | null
+    | undefined;
+}
+
+function readPersonalHomeAccountCount(database: PersonalHomeSqliteDatabase): number {
+  const account = database.prepare('SELECT COUNT(*) AS count FROM "Account"').get() as Readonly<{ count?: unknown }> | undefined;
+  const accountCount = Number(account?.count);
+  if (!Number.isSafeInteger(accountCount) || accountCount < 0) {
+    throw new Error('Personal Home account count is invalid');
+  }
+  return accountCount;
+}
+
+export async function readPersonalHomeInitializationFromSqlite(databasePath: string): Promise<Readonly<{
+  accountCount: number;
+  identityPresent: boolean;
+}>> {
+  const database = openPersonalHomeSqliteDatabase(databasePath, { readOnly: true });
+  try {
+    const schema = database.prepare("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all() as Readonly<{ name: string }>[];
+    // The light server can commit an empty ledger before the baseline transaction commits.
+    if (schema.length === 0 || (schema.length === 1 && schema[0]?.name === '_prisma_migrations'
+      && database.prepare('SELECT 1 FROM _prisma_migrations LIMIT 1').get() == null)) {
+      return { accountCount: 0, identityPresent: false };
+    }
+    return {
+      accountCount: readPersonalHomeAccountCount(database),
+      identityPresent: readPersonalHomeIdentityRow(database) != null,
+    };
+  } finally {
+    database.close();
+  }
+}
+
 export async function readPersonalHomeIdentityValueFromSqlite(databasePath: string): Promise<Pick<PersonalHomeIdentityFacts, 'homeServerIdentityId'>> {
   const database = openPersonalHomeSqliteDatabase(databasePath, { readOnly: true });
   try {
-    const identity = database.prepare('SELECT value FROM SimpleCache WHERE key = ?').get('server.identity.v1') as
-      | Readonly<{ value?: unknown }>
-      | undefined;
+    const identity = readPersonalHomeIdentityRow(database);
     if (typeof identity?.value !== 'string' || !identity.value) throw new Error('Personal Home identity is unavailable');
     return { homeServerIdentityId: identity.value };
   } finally {
@@ -220,11 +255,10 @@ export async function readPersonalHomeIdentityValueFromSqlite(databasePath: stri
 export async function readPersonalHomeDataCountsFromSqlite(databasePath: string): Promise<Readonly<{ accountCount: number; sessionCount: number }>> {
   const database = openPersonalHomeSqliteDatabase(databasePath, { readOnly: true });
   try {
-    const account = database.prepare('SELECT COUNT(*) AS count FROM "Account"').get() as Readonly<{ count?: unknown }> | undefined;
+    const accountCount = readPersonalHomeAccountCount(database);
     const session = database.prepare('SELECT COUNT(*) AS count FROM "Session"').get() as Readonly<{ count?: unknown }> | undefined;
-    const accountCount = Number(account?.count);
     const sessionCount = Number(session?.count);
-    if (!Number.isSafeInteger(accountCount) || accountCount < 0 || !Number.isSafeInteger(sessionCount) || sessionCount < 0) {
+    if (!Number.isSafeInteger(sessionCount) || sessionCount < 0) {
       throw new Error('Personal Home account/session counts are invalid');
     }
     return { accountCount, sessionCount };
@@ -244,13 +278,30 @@ export async function readPersonalHomeIdentityFromSqlite(
   return { ...identity, schemaVersion: frontier.schemaVersion };
 }
 
-async function readInstalledMigrationCatalog(layout: PersonalHomeRuntimeLayout): Promise<readonly SqliteMigrationCatalogEntry[]> {
+async function readInstalledMigrationCatalog(
+  layout: PersonalHomeRuntimeLayout,
+  preparedPayloadRoot?: string,
+): Promise<readonly SqliteMigrationCatalogEntry[]> {
   const paths = resolveInstalledPersonalHomeSqliteMigrationPaths({ installRoot: layout.installRoot, platform: layout.platform });
+  if (preparedPayloadRoot) {
+    // Uninstall retains the database but removes the installed migration catalog.
+    try {
+      await lstat(paths.migrationsDir);
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') throw error;
+      const preparedPaths = resolveInstalledPersonalHomeSqliteMigrationPaths({ installRoot: preparedPayloadRoot, platform: layout.platform });
+      return readSqliteMigrationCatalog(preparedPaths.migrationsDir);
+    }
+  }
   return readSqliteMigrationCatalog(paths.migrationsDir);
 }
 
-export async function readCanonicalPersonalHomeIdentity(layout: PersonalHomeRuntimeLayout, databasePath = layout.databasePath): Promise<PersonalHomeIdentityFacts> {
-  return readPersonalHomeIdentityFromSqlite(databasePath, await readInstalledMigrationCatalog(layout));
+export async function readCanonicalPersonalHomeIdentity(
+  layout: PersonalHomeRuntimeLayout,
+  databasePath = layout.databasePath,
+  options?: Readonly<{ preparedPayloadRoot: string }>,
+): Promise<PersonalHomeIdentityFacts> {
+  return readPersonalHomeIdentityFromSqlite(databasePath, await readInstalledMigrationCatalog(layout, options?.preparedPayloadRoot));
 }
 
 export async function readPersonalHomeSanitizedConfiguration(
@@ -294,11 +345,14 @@ export async function applyPersonalHomeSanitizedConfiguration(
   return { rollback: prepared.rollback };
 }
 
+type PersonalHomeSanitizedConfigurationOptions = Parameters<typeof personalHomeRestorableConfigurationEnvOverrides>[1];
+
 export async function preparePersonalHomeSanitizedConfiguration(
   layout: PersonalHomeRuntimeLayout,
   configuration: PersonalHomeRestorableConfigurationV1,
+  options?: PersonalHomeSanitizedConfigurationOptions,
 ): Promise<Readonly<{ rollbackArtifact: string; apply(): Promise<void>; rollback(): Promise<void> }>> {
-  const { envPath, previous, next } = await renderPersonalHomeSanitizedConfiguration(layout, configuration);
+  const { envPath, previous, next } = await renderPersonalHomeSanitizedConfiguration(layout, configuration, options);
   const id = randomUUID();
   const temporary = `${envPath}.${id}.restore.tmp`;
   const rollbackArtifact = `${envPath}.${id}.restore-rollback`;
@@ -333,10 +387,13 @@ function removeEnvironmentAssignment(envText: string, key: string): string {
   return next.endsWith('\n') ? next : `${next}\n`;
 }
 
-async function renderPersonalHomeSanitizedConfiguration(layout: PersonalHomeRuntimeLayout, configuration: PersonalHomeRestorableConfigurationV1): Promise<Readonly<{ envPath: string; previous: Buffer; next: string }>> {
+async function renderPersonalHomeSanitizedConfiguration(
+  layout: PersonalHomeRuntimeLayout,
+  configuration: PersonalHomeRestorableConfigurationV1,
+  options?: PersonalHomeSanitizedConfigurationOptions,
+): Promise<Readonly<{ envPath: string; previous: Buffer; next: string }>> {
   const envPath = join(layout.configDir, 'server.env'); const previous = await readFile(envPath);
-  const validated = parsePersonalHomeRestorableConfigurationV1(configuration);
-  const overrides = personalHomeRestorableConfigurationEnvOverrides(validated);
+  const overrides = personalHomeRestorableConfigurationEnvOverrides(configuration, options);
   const previousWithoutIrohRelayPolicy = removeEnvironmentAssignment(
     previous.toString('utf8'),
     PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.irohRelayPolicy,
@@ -349,8 +406,12 @@ async function renderPersonalHomeSanitizedConfiguration(layout: PersonalHomeRunt
   return { envPath, previous, next };
 }
 
-export async function inspectPersonalHomeSanitizedConfigurationStorage(layout: PersonalHomeRuntimeLayout, configuration: PersonalHomeRestorableConfigurationV1): Promise<Readonly<{ targetPath: string; incomingBytes: number; rollbackBytes: number }>> {
-  const rendered = await renderPersonalHomeSanitizedConfiguration(layout, configuration);
+export async function inspectPersonalHomeSanitizedConfigurationStorage(
+  layout: PersonalHomeRuntimeLayout,
+  configuration: PersonalHomeRestorableConfigurationV1,
+  options?: PersonalHomeSanitizedConfigurationOptions,
+): Promise<Readonly<{ targetPath: string; incomingBytes: number; rollbackBytes: number }>> {
+  const rendered = await renderPersonalHomeSanitizedConfiguration(layout, configuration, options);
   return { targetPath: rendered.envPath, incomingBytes: Buffer.byteLength(rendered.next), rollbackBytes: rendered.previous.byteLength };
 }
 
@@ -462,6 +523,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
     platform,
     mode,
     channel,
+    allowMissingConfiguration: true,
   });
   const resolveAttestedLayout = async (): Promise<PersonalHomeRuntimeLayout> => {
     const layout = await resolveCanonicalPersonalHomeRuntimeLayout({
@@ -469,6 +531,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
       platform,
       mode,
       channel,
+      allowMissingConfiguration: true,
     });
     await validateCanonicalPersonalHomeLayout(layout, { ...defaults, homeDir: params.homeDir });
     if (JSON.stringify(layout) !== JSON.stringify(initialLayout)) {
@@ -481,17 +544,24 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
     dataDir: initialLayout.dataDir,
     readValidatedTarget: async () => {
       const layout = await resolveAttestedLayout();
-      const configuration = await readPersonalHomeSanitizedConfiguration(layout);
+      const configuration = await readPersonalHomeSanitizedConfiguration(layout)
+        .catch((error: NodeJS.ErrnoException): Record<string, unknown> => {
+          if (error.code !== 'ENOENT') throw error;
+          return {};
+        });
       const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
       return {
         layout,
         canonicalServerUrl: typeof configuration.canonicalServerUrl === 'string' ? configuration.canonicalServerUrl : null,
-        homeServerIdentityId: database ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
+        homeServerIdentityId: database && await hasInitializedPersonalHome(layout, readPersonalHomeDataCountsFromSqlite) ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
       };
     },
     preflightDestination: async () => {
       const layout = await resolveAttestedLayout();
-      if (await hasMeaningfulPersonalHomeData(layout)) {
+      if ((await inspectPersonalHomeRestoreRecovery(layout)).status !== 'none') {
+        throw new PersonalHomeRestoreError('recovery_required', 'Relocation destination has an unfinished Personal Home restore');
+      }
+      if (await hasPersonalHomeRestoreDestinationData(layout, readPersonalHomeDataCountsFromSqlite)) {
         throw new PersonalHomeRestoreError(
           'destination_not_empty',
           'Relocation destination contains unrelated Personal Home data',
@@ -509,7 +579,6 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
         archivePath: input.archivePath,
         operationLeaseHeld: true,
         expectedHomeServerIdentityId: input.expectedHomeServerIdentityId,
-        confirmOverwrite: false,
         isSchemaSupported: async (schemaVersion) => (await readInstalledMigrationCatalog(layout)).some((entry) => entry.name === schemaVersion),
         isHomeRunning: async () => (await params.readServiceStatus()).running,
         stopHome: params.quarantine,
@@ -563,7 +632,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
           reason: `the canonical restore journal is ${recovery.status}${recovery.phase ? ` (${recovery.phase})` : ''}`,
         };
       }
-      if (recovery.status === 'none' && !(await hasMeaningfulPersonalHomeData(layout))) {
+      if (recovery.status === 'none' && !(await hasPersonalHomeRestoreDestinationData(layout, readPersonalHomeDataCountsFromSqlite))) {
         return { outcome: 'absent' };
       }
 
@@ -624,6 +693,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
         stopHome: params.quarantine,
         startHome: async () => { throw new Error('A relocation destination abort must not activate the destination.'); },
         healthCheck: async () => false,
+        readDataCountsFromDatabase: readPersonalHomeDataCountsFromSqlite,
         recoverConfiguration: (artifact) => recoverPersonalHomeSanitizedConfiguration(layout, artifact),
       });
       if (recovery.outcome !== 'rolled_back') {
@@ -654,6 +724,7 @@ export async function attestPersonalHomeRelocationDestinationWithServerCommand(p
   const { stdout } = await execFileWithDeadline(params.serverBinary, [
     '--attest-personal-home-readiness',
   ], {
+    cwd: params.layout.installRoot,
     env: {
       ...(params.processEnv ?? process.env),
       ...parseEnvText(envText),
@@ -695,6 +766,7 @@ export async function materializePersonalHomeRelocationEndpointWithServerCommand
     '--materialize-iroh-endpoint-descriptor',
     `--source-descriptor-revision=${params.sourceDescriptorRevision}`,
   ], {
+    cwd: params.layout.installRoot,
     env: {
       ...(params.processEnv ?? process.env),
       ...parseEnvText(envText),
@@ -743,6 +815,7 @@ export async function claimPersonalHomeOwnerWithServerCommand(params: Readonly<{
     ({ stdout, stderr } = await execFileWithDeadline(params.serverBinary, [
       `${HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1}=${params.targetAccountId}`,
     ], {
+      cwd: params.layout.installRoot,
       env: {
         ...(params.processEnv ?? process.env),
         ...parseEnvText(envText),

@@ -235,14 +235,27 @@ describe('resolvePoolManualSwitchSuggestion', () => {
         { accountId: 'lab', enabled: true, priority: 300 },
         { accountId: 'off', enabled: false, priority: 400 },
     ];
-    const room = { work: { room: 'room' }, personal: { room: 'room' }, lab: { room: 'room' }, off: { room: 'room' } } as const;
+    const connected = { credentialStatus: 'connected', room: 'room' } as const;
+    const room = { work: connected, personal: connected, lab: connected, off: connected };
 
     it('skips the current, disabled and waiting members', () => {
-        expect(resolvePoolManualSwitchSuggestion({ activeAccountId: 'work', members, memberByAccountId: { ...room, personal: { room: 'waiting' } } })).toBe('lab');
+        expect(resolvePoolManualSwitchSuggestion({ activeAccountId: 'work', members, memberByAccountId: { ...room, personal: { ...connected, room: 'waiting' } } })).toBe('lab');
     });
 
     it('suggests the first available member in user order, without ranking quota', () => {
         expect(resolvePoolManualSwitchSuggestion({ activeAccountId: 'work', members, memberByAccountId: room })).toBe('personal');
+    });
+
+    it('suggests a connected backup with unreported quota and skips signed-out members', () => {
+        const memberByAccountId = derivePoolUsage({ now: NOW, members: members.map(member => ({
+            ...member,
+            credentialStatus: member.accountId === 'personal' ? 'needs_reauth' : 'connected',
+            meters: null,
+        })) }).memberByAccountId;
+        expect(resolvePoolManualSwitchSuggestion({ activeAccountId: 'work', members, memberByAccountId })).toBe('lab');
+        expect(resolvePoolManualSwitchSuggestion({
+            activeAccountId: 'work', members: members.filter(member => member.accountId !== 'lab'), memberByAccountId,
+        })).toBeNull();
     });
 
     it('nothing when no other member is on', () => {

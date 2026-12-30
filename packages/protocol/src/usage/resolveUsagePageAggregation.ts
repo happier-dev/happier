@@ -6,7 +6,7 @@ import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQu
 import { hasUsageAccountingCalendarDemand, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
 import { allocateUsageOutcomes, resolveUsageMergedOutcomePeriod, summarizeUsageMergedOutcomes, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
-import { hasUsagePullRequestRead, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
+import { hasUsagePullRequestRead, isUsageWorkReadFailureCode, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
 import type { ScmBranchWorkEvidence } from '../scm/branches.js';
 import { resolveUsageHowYouWork, type UsageHowYouWorkDetailInput, type UsageSessionEvidenceCoverage } from './resolveUsageHowYouWork.js';
 import type { UsageWorkIntervalsInput } from './usageWorkIntervals.js';
@@ -37,6 +37,7 @@ export { canRetainUsageReadFailure, readUsageAuthorityRefusalCode, readUsageOlde
   UsageQueryResultSliceSchema, UsageQuerySourceStateSchema, UsageQuerySourceStatusSchema } from './projectUsageQueryDelivery.js';
 export type { UsagePoolSourceSnapshot, UsageQueryBatchResult, UsageQueryPoolSnapshot, UsageQueryResultSlice,
   UsageQuerySourceState, UsageSharedQuota } from './projectUsageQueryDelivery.js';
+export { isUsageWorkReadFailureCode } from './usageWorkSources.js';
 export { projectUsagePoolHeadline, projectUsagePoolRoster } from './usagePoolHeadline.js';
 export { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from './usagePlanInsights.js';
 export type { UsagePlanInsights } from './usagePlanInsights.js';
@@ -486,6 +487,7 @@ export type UsageSharedQuotaRead =
   | Readonly<{ kind: 'error'; errorCode: string }>;
 
 export const USAGE_SHARED_QUOTA_READ_SOURCE = 'quota:shared';
+export const USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE = 'connected_account_needs_reauth';
 
 /** Deduplicate the finite Home read without mixing the authority of distinct Session filters. */
 export async function readUsageSharedQuotaByQuery(queries: readonly UsageQuery[],
@@ -516,8 +518,13 @@ export function mergeUsageSharedQuota(owned: UsageQuotaSourceSnapshot | undefine
     if (read.kind === 'error') errorCode ??= read.errorCode;
   }
   if (shared.size === 0 && !errorCode) return owned;
-  const sources: UsageQuerySourceState[] = [...(owned?.sources ?? []), { source: USAGE_SHARED_QUOTA_READ_SOURCE,
-    status: errorCode ? (shared.size > 0 ? 'partial' : 'error') : 'available', ...(errorCode ? { errorCode } : {}) }];
+  const sources: UsageQuerySourceState[] = [...(owned?.sources ?? [])];
+  if (owned?.status === 'error' && sources.length === 0) {
+    const { value: _value, sharedQuota: _shared, sources: _sources, ...failure } = owned;
+    sources.push({ source: 'quota:personal', ...failure });
+  }
+  sources.push({ source: USAGE_SHARED_QUOTA_READ_SOURCE,
+    status: errorCode ? (shared.size > 0 ? 'partial' : 'error') : 'available', ...(errorCode ? { errorCode } : {}) });
   if (shared.size === 0 && !owned?.value?.length) return { status: 'error', errorCode, sources };
   const ownedComplete = !owned || owned.status === 'unsupported' || owned.status === 'available';
   return { status: ownedComplete && !errorCode ? 'available' : 'partial', sources,
@@ -563,7 +570,7 @@ export function projectUsageQuotaAccountSources<Account extends Readonly<{
     }
     const eligible = capable.filter(({ status }) => !isConnectedServiceCredentialHealthStatusReconnectRequired(status));
     return eligible.length > 0 ? { accounts: eligible }
-        : { accounts: [], unavailable: { status: 'error', errorCode: 'connected_account_needs_reauth' } };
+        : { accounts: [], unavailable: { status: 'error', errorCode: USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE } };
 }
 
 export type UsageQuotaCoverageRead = Readonly<{
@@ -922,7 +929,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       && snapshot?.value !== undefined && !readUsageWorkSessionTurns(snapshot.value)?.length;
     // A pending reread carries readable witnesses and their date, while its
     // status describes the replacement. An identical settled failure can reuse its state.
-    const workSource: UsageQuerySourceState = awaitingWorkMembership || priorWorkSource?.errorCode === 'work_evidence_failed'
+    const workSource: UsageQuerySourceState = awaitingWorkMembership || priorWorkSource !== undefined && isUsageWorkReadFailureCode(priorWorkSource.errorCode)
       && failedWork && priorWorkSource.status === 'stale'
       && workSnapshot.errorCode === priorWorkSource.errorCode
       && workSnapshot.updateRequired === priorWorkSource.updateRequired
@@ -1000,7 +1007,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     // A rolling period always reaches now; a chosen range that is over has no reset ahead of it.
     const readAllowance = query.includeSessionEvidence && query.includeCoach !== false
       && ('relative' in query.period || (coachAsOfMs !== null && coachEndMs !== null && coachAsOfMs <= coachEndMs))
-      ? projectUsageCoachUnusedAllowance(quotaFields.quota, coachAsOfMs) : undefined;
+      ? projectUsageCoachUnusedAllowance(quotaFields.quota, coachAsOfMs, startMs) : undefined;
     const admittedAllowance = admitted?.coach.inputs.unusedAllowance as typeof readAllowance;
     const unusedAllowance = readAllowance && admittedAllowance && sameStrictJsonValue(readAllowance, admittedAllowance)
       ? admittedAllowance : readAllowance;
@@ -1172,10 +1179,10 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const planInsights = projectAdmittedUsageInputs(admitted?.planInsights, {
       accounting: snapshot?.value, asOfMs: snapshot?.asOfMs, startMs: period.startMs, endMs: period.endMs,
       howYouWork: detailProjection, nowMs: input.nowMs,
-      quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined,
+      quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined, pools,
     }, () => projectUsagePlanInsights({ query: { ...query, period }, nowMs: input.nowMs, accounting: snapshot?.value, accountingAsOfMs: snapshot?.asOfMs,
       howYouWork: detailProjection,
-      quota: query.includeQuota !== false && quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? quota.value : undefined }));
+      quota: query.includeQuota !== false ? quotaFields.quota : undefined }));
     const costFactTotals = projectAdmittedUsageInputs(admitted?.costFactTotals, { facts: snapshot?.value?.costFacts, available: snapshot?.value !== undefined },
       () => snapshot?.value === undefined ? undefined : projectUsageCostFactTotals(snapshot.value.costFacts ?? []));
     const projectSlice = (coachFacts: UsagePageProjections['coach']): ProjectedUsageSlice => {

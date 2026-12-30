@@ -9,6 +9,25 @@ import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } f
 
 export const MACHINES_COLLECTION_ROOT = '/settings/machines';
 export const MACHINES_RAIL_ROOT = '/machines';
+export const machineLegacyInstallablesTab = { id: 'setup', page: 'tools' } as const;
+
+/**
+ * Where a 0.2 `/machine/<id>[/installables]` link leads: the same machine in the rail door, keeping its Home and the
+ * tab the link names (`?tab=security&page=network`), or the tab that now holds a moved page (Tools: Setup › Tools).
+ */
+export function machineLegacyRouteHref(params: Readonly<Record<string, string | string[] | undefined>>, tab?: MachinePageTabParams): string {
+    const machineId = typeof params.id === 'string' ? params.id : '';
+    if (!machineId) return '/machines';
+    const serverId = typeof params.serverId === 'string' && params.serverId.trim() ? params.serverId.trim() : undefined;
+    const href = machinePageHref({ door: 'rail', target: { machineId, serverId }, tab });
+    if (tab) return href;
+    // The page reads its own tab params tolerantly, so the link's query is carried as it is.
+    const rest = Object.entries(params).filter((entry): entry is [string, string] =>
+        entry[0] !== 'id' && entry[0] !== 'serverId' && typeof entry[1] === 'string');
+    if (rest.length === 0) return href;
+    const query = rest.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
+    return `${href}${href.includes('?') ? '&' : '?'}${query}`;
+}
 
 export function machinesIndexHref(door: MachinesDoor): typeof MACHINES_RAIL_ROOT | typeof MACHINES_COLLECTION_ROOT {
     return door === 'rail' ? MACHINES_RAIL_ROOT : MACHINES_COLLECTION_ROOT;
@@ -19,7 +38,7 @@ export function machinesIndexHref(door: MachinesDoor): typeof MACHINES_RAIL_ROOT
  * opened them (UI refinements RULING 2026-11-14 20:24Z): Settings → Machines leads there too, never into a Settings
  * copy of the page.
  */
-export function machineFleetPageHref(page: 'updates' | 'activity' | 'presets'): string {
+export function machineFleetPageHref(page: 'updates' | 'activity' | 'presets'): `/machines/${string}` {
     return `${MACHINES_RAIL_ROOT}/${page}`;
 }
 
@@ -31,12 +50,17 @@ export function machineVitalsStepTab(step: MachineVitalsNavigationStepV1, kind: 
     return { id: 'processes', sort: kind === 'cpu_busy' ? 'cpu' : 'memory' };
 }
 
-export function machineResourceAlertTab(kind: MachineVitalsNotificationV1['kind'], volumeId?: string | null): MachinePageTabParams {
+export function machineResourceAlertTab(
+    kind: MachineVitalsNotificationV1['kind'], phase: MachineVitalsNotificationV1['phase'] | undefined, volumeId?: string | null,
+): MachinePageTabParams {
+    if (kind === 'disk_nearly_full' && phase !== 'started') {
+        return volumeId ? { id: 'storage', volumeId } : { id: 'storage' };
+    }
     return machineVitalsStepTab(resolveMachineVitalsNextStepsV1({ kind })[0], kind, volumeId);
 }
 
 export function machineVitalsNoticeTab(notice: MachineVitalsNotificationV1): MachinePageTabParams {
-    return machineResourceAlertTab(notice.kind, notice.kind === 'disk_nearly_full' ? notice.volumeId : null);
+    return machineResourceAlertTab(notice.kind, notice.phase, notice.kind === 'disk_nearly_full' ? notice.volumeId : null);
 }
 
 /** Notice rows, generic Inbox details and push links share the Machine page's tab selection. */

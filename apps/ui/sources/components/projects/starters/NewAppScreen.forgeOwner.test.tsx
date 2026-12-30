@@ -208,6 +208,25 @@ it('returns to the name when the repository already exists and creates with the 
   }
 });
 
+it('shows the checkout folder and offers no retry when starter clone readback was unconfirmed', async () => {
+  const directory = '/home/alice/src/rye-orders';
+  const { fixture, screen, createdInputs, repositoryRow } = await openDescribeWithTargets(
+    'https://new-app-unconfirmed-checkout.test', [PERSONAL_TARGET], undefined, undefined,
+    { kind: 'failed', phase: 'checkout', code: 'COMMAND_OUTCOME_UNKNOWN', directory },
+  );
+  try {
+    await waitForHomeGovernance(() => expect(repositoryRow()?.props.subtitle).toContain('alice/rye-orders'));
+    await screen.pressByTestIdAsync('newApp.create');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.unknown')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(directory);
+    expect(screen.findByTestId('newApp.retry')).toBeNull();
+    expect(createdInputs).toHaveLength(1);
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
 it('omits the owner chooser when describePublishTargets returns a single target and submits that owner', async () => {
   const { fixture, screen, createdInputs, repositoryRow, ownerSelect } = await openDescribeWithTargets(
     'https://new-app-forge-owner-single.test',

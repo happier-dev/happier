@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 import { whenLaunchUsable } from '@/boot/launchCurtain';
@@ -30,8 +31,9 @@ import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domain
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { fetchAndApplySessionById, type SessionByIdContentDemand, type SessionByIdEncryption, type SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
-import { fetchOperationAccountEncryptionIdentity, fetchAccountEncryptionIdentity, captureAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
+import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createOperationAccountIdentitySource } from '@/sync/api/account/operationAccountCurrentness';
+import { readSessionDetailAccessProjectionVersion, resolveSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { bindCurrentAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
 import {
@@ -48,7 +50,7 @@ import {
 } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
-import { sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 type AppliedSession = Omit<Session, 'presence'> & { presence?: 'online' | number };
 
@@ -58,90 +60,33 @@ export type SessionMetadataTupleWriterContext = Readonly<{
     encryptPayload: (payload: unknown) => Promise<string>;
     encodeOwnerMetadata: (
         ownerMetadata: SessionOwnerMetadataV1,
+        retainedOwnerMetadata?: SessionOwnerMetadataV1,
     ) => SessionOwnerMetadataEnvelopeV1;
     ownerMigrationCurrentness?:
         SessionMetadataOwnerMigrationCurrentnessV1;
 }>;
 
-/**
- * Exact HTTP witness retained only for this finite operation's metadata/key
- * correspondence. Its Account/Settings cursors must never come from a socket
- * encryption-identity observation, even when that socket remains connected.
- */
-export function createOperationAccountCurrentnessSource(params: Readonly<{
-    credentials: AuthCredentials;
-    request: (path: string, init: RequestInit) => Promise<Response>;
-    readTransport?: CapturedServerReadTransport;
-    initial?: AccountEncryptionIdentity;
-    serverId?: string | null;
-}>) {
-    let currentness = params.initial;
-    let expected = params.initial;
-    let inFlight: Promise<AccountEncryptionIdentity> | null = null;
+/** Retains the material proof derived from this operation's admitted Account identity. */
+export function createOperationAccountCurrentnessSource(params: Parameters<typeof createOperationAccountIdentitySource>[0]) {
+    const source = createOperationAccountIdentitySource(params);
     let proof: Readonly<{ accountCurrentness: AccountEncryptionIdentity; snapshot: ReturnType<typeof resolveCurrentAccountOwnerMetadataMaterialSnapshot> }> | undefined;
-    let readWithdrawn = false;
-    const observation = captureAccountEncryptionCurrentness(params.serverId, () => {
-        currentness = undefined;
-        // Finish a pending read before starting its replacement; concurrent
-        // borrowers still share one HTTP read through this finite owner.
-        if (inFlight) readWithdrawn = true;
-    });
-    const isCurrent = observation.isCurrent;
-    const assertCurrent = () => {
-        if (!isCurrent()) throw Object.assign(new Error('Account encryption currentness changed'),
-            { code: 'account_encryption_currentness_changed' });
-    };
-    // One proof for this finite operation, however many of its steps need the Account's material.
     const readAccountMaterialProof = (accountCurrentness: AccountEncryptionIdentity) => {
-        assertCurrent();
+        source.assertCurrent();
         if (!proof || proof.accountCurrentness !== accountCurrentness) {
             proof = { accountCurrentness, snapshot: resolveCurrentAccountOwnerMetadataMaterialSnapshot({
                 credentials: params.credentials, accountCurrentness }) };
         }
         return proof.snapshot;
     };
-    const read = async (): Promise<AccountEncryptionIdentity> => {
-        assertCurrent();
-        if (currentness) return currentness;
-        if (!inFlight) {
-            readWithdrawn = false;
-            inFlight = fetchOperationAccountEncryptionIdentity(params.credentials, {
-                request: params.request,
-                ...(params.readTransport ? { readTransport: params.readTransport } : {}),
-            });
-        }
-        const pending = inFlight;
-        const observed = await pending;
-        assertCurrent();
-        if (pending !== inFlight) return await read();
-        inFlight = null;
-        if (readWithdrawn) return await read();
-        if (expected && !sameAccountEncryptionIdentity(expected, observed)) {
-            observation.dispose();
-            assertCurrent();
-        }
-        expected ??= observed;
-        currentness = observed;
-        return observed;
-    };
     return {
-        isCurrent,
-        assertCurrent,
-        dispose: observation.dispose,
-        peek: () => { assertCurrent(); return currentness; },
+        ...source,
         readAccountMaterial: () => {
-            assertCurrent();
+            const currentness = source.peek();
             if (!currentness) return null;
             try { return readAccountMaterialProof(currentness).material; }
             catch { return null; }
         },
         readAccountMaterialProof,
-        ensureCurrent: async () => {
-            assertCurrent();
-            if (expected && !currentness) await read();
-            assertCurrent();
-        },
-        read,
     };
 }
 
@@ -184,6 +129,8 @@ function resolveCurrentAccountOwnerMetadataMaterialSnapshot(params: Readonly<{
 
 export function getScopedSessionByIdEncryption(context: Readonly<{
     decryptEncryptionKey: SessionByIdEncryption['decryptEncryptionKey'];
+    copyCurrentAccountContentRoot?: SessionByIdEncryption['copyCurrentAccountContentRoot'];
+    createAccountContentHistoryReader?: SessionByIdEncryption['createAccountContentHistoryReader'];
     borrowAdmittedRotatedContentRoot?: SessionByIdEncryption['borrowAdmittedRotatedContentRoot'];
     beginSessionRecoveryHistoryRead?: SessionByIdEncryption['beginSessionRecoveryHistoryRead'];
     readAdmittedAccountResealHistory?: SessionByIdEncryption['readAdmittedAccountResealHistory'];
@@ -202,6 +149,12 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
     }
     return {
         decryptEncryptionKey: (value, options) => context.decryptEncryptionKey(value, options),
+        ...(context.copyCurrentAccountContentRoot ? {
+            copyCurrentAccountContentRoot: () => context.copyCurrentAccountContentRoot!(),
+        } : {}),
+        ...(context.createAccountContentHistoryReader ? {
+            createAccountContentHistoryReader: signal => context.createAccountContentHistoryReader!(signal),
+        } : {}),
         ...(context.borrowAdmittedRotatedContentRoot ? {
             borrowAdmittedRotatedContentRoot: fingerprint => context.borrowAdmittedRotatedContentRoot!(fingerprint),
         } : {}),
@@ -424,14 +377,15 @@ async function withMetadataTupleWriterContext<T extends Awaited<
                 return ownerMigrationCurrentness;
             },
             encryptPayload,
-            encodeOwnerMetadata: (ownerMetadata) => {
+            encodeOwnerMetadata: (ownerMetadata, retainedOwnerMetadata) => {
                 params.accountCurrentnessSource.assertCurrent();
                 return ownerMetadataMode === 'plain'
-                    ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
+                    ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata, retainedOwnerMetadata)
                     : sealSessionOwnerMetadataEnvelopeV1({
                         material: ownerWriteMaterial ?? params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material,
                         writePolicy,
                         ownerMetadata,
+                        retainedOwnerMetadata,
                         randomBytes: getRandomBytes,
                     });
             },
@@ -508,7 +462,7 @@ async function maintainAuthorizedFullRead(params: Readonly<{
             },
             tupleCrypto: {
                 encryptPayload: payload => writer().encryptPayload(payload),
-                encodeOwnerMetadata: metadata => writer().encodeOwnerMetadata(metadata),
+                encodeOwnerMetadata: (metadata, retained) => writer().encodeOwnerMetadata(metadata, retained),
                 encodeSharedDisplay: display => writer().encodeSharedDisplay(display),
                 encodeOwnerDisplay: display => writer().encodeOwnerDisplay(display),
             },
@@ -551,14 +505,30 @@ async function claimLockedStepSession(params: Parameters<typeof maintainAuthoriz
 }
 
 /** Ordinary reads publish immediately; explicit maintenance keeps its containing work budget. */
-async function completeAuthorizedFullRead(input: Parameters<typeof maintainAuthorizedFullRead>[0] & Readonly<{
+async function completeAuthorizedFullRead(input: Omit<Parameters<typeof maintainAuthorizedFullRead>[0], 'result'> & Readonly<{
     awaitDisplayProjectionMaintenance?: true;
+    claimUnopenedStepSession?: false;
 }>): Promise<CapturedTupleRead> {
-    let params = input;
-    if (input.result.unclaimedStepSession) {
+    let { readParams } = input;
+    const unclaimedStepSession = input.claimUnopenedStepSession === false ? {} : { returnUnclaimedStepSession: true as const };
+    let result = await fetchAndApplySessionById({ ...readParams, ...unclaimedStepSession });
+    if (!result.ok && result.errorCode === 'not_found' && !readParams.prefetched
+        && readParams.accessProjectionVersion === undefined && readParams.serverId
+        && (readParams.contentDemand === undefined || readParams.contentDemand === 'session')
+        && !readParams.signal?.aborted && readParams.isCurrent?.() !== false) {
+        // A legacy 404 cannot answer for a Team-only Session until we know the Home's sharing decision.
+        const version = await resolveSessionDetailAccessProjectionVersion(readParams.serverId, readParams.signal);
+        if (version === 1) {
+            readParams = { ...readParams, accessProjectionVersion: version };
+            result = await fetchAndApplySessionById({ ...readParams, ...unclaimedStepSession });
+        }
+    }
+
+    let params = { ...input, readParams, result };
+    if (result.unclaimedStepSession) {
         // Nothing is shown before the claim is settled. This read publishes the Session, open or locked.
-        await claimLockedStepSession(input);
-        params = { ...input, result: await fetchAndApplySessionById({ ...input.readParams, prefetched: undefined, fresh: true }) };
+        await claimLockedStepSession(params);
+        params = { ...params, result: await fetchAndApplySessionById({ ...readParams, prefetched: undefined, fresh: true }) };
     }
     if (params.requestedTuple || params.awaitDisplayProjectionMaintenance) return maintainAuthorizedFullRead(params);
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
@@ -636,6 +606,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     serverId?: string | null;
     activeCredentials: AuthCredentials;
     sessionKey?: string | null;
+    admittedE2ee?: true;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
     accountMode?: 'plain' | 'e2ee';
@@ -656,6 +627,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     initialTranscript?: 'main';
     fresh?: boolean;
     scheduleSessionOpening?: Parameters<typeof fetchAndApplySessionById>[0]['scheduleSessionOpening'];
+    claimUnopenedStepSession?: false;
     /** Explicit list maintenance awaits its CAS inside the containing concurrency budget. */
     awaitDisplayProjectionMaintenance?: true;
     authority?: ServerAccountRequestAuthority;
@@ -681,7 +653,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             sessionId: params.sessionId, serverId: params.serverId,
             prefetched: params.prefetched,
             contentDemand: params.contentDemand,
-            credentials: params.activeCredentials, sessionKey: params.sessionKey,
+            credentials: params.activeCredentials, sessionKey: params.sessionKey, admittedE2ee: params.admittedE2ee,
             composerOptionsInput: params.composerOptionsInput ?? null,
             composerOptionsGrant: params.composerOptionsGrant ?? null,
             accountMode: params.accountMode,
@@ -701,9 +673,6 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     // Ordinary reads collect the tuple for optional maintenance. Only a
     // requested writer capture or explicit recovery needs a new acquisition.
     const fresh = params.fresh ?? params.includeMetadataTupleMutationSnapshot === true;
-    // A person's write may open their own Session through recovery history; writing then refreshes their key copy.
-    const isHistoricalSessionDemandCurrent = params.isHistoricalSessionDemandCurrent
-        ?? (params.includeMetadataTupleMutationSnapshot === true ? () => true : undefined);
     const currentSettings = storage.getState().settings;
     // An unqualified request cannot establish a Home from mutable focus.
     // Keep unknown provenance conservative instead of inventing authority.
@@ -750,7 +719,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             sessionId: params.sessionId,
             prefetched: params.prefetched,
             contentDemand: params.contentDemand,
-            isHistoricalSessionDemandCurrent,
+            isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
             serverId: params.serverId ?? null,
             credentials: params.activeCredentials,
             accountCurrentness: accountCurrentnessSource.peek(),
@@ -766,6 +735,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             applySessions: params.applySessions,
             applySessionListRows: params.applySessionListRows,
             getExistingSession: params.getExistingSession,
+            admittedE2ee: params.admittedE2ee,
             ownerMetadataProjectionBaseline: params.ownerMetadataProjectionBaseline,
             getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
             log: params.log,
@@ -783,11 +753,10 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
             clientEncryptionRequirement,
         } satisfies Parameters<typeof fetchAndApplySessionById>[0];
-        const result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
         return await completeAuthorizedFullRead({
-            result,
             readParams,
             awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
+            claimUnopenedStepSession: params.claimUnopenedStepSession,
             requestedTuple: params.includeMetadataTupleMutationSnapshot === true,
             credentials: params.activeCredentials,
             accountCurrentnessSource,
@@ -838,7 +807,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         sessionId: params.sessionId,
         prefetched: params.prefetched,
         contentDemand: params.contentDemand,
-        isHistoricalSessionDemandCurrent,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         serverId: context.targetServerId,
         credentials: context.credentials,
         accountCurrentness: accountCurrentnessSource.peek(),
@@ -854,6 +823,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         applySessions: params.applySessions,
         applySessionListRows: params.applySessionListRows,
         getExistingSession: params.getExistingSession,
+        admittedE2ee: params.admittedE2ee,
         ownerMetadataProjectionBaseline: params.ownerMetadataProjectionBaseline,
         getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
         log: params.log,
@@ -870,11 +840,10 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),
         clientEncryptionRequirement: scopedClientEncryptionRequirement,
     } satisfies Parameters<typeof fetchAndApplySessionById>[0];
-    const result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
     return await completeAuthorizedFullRead({
-        result,
         readParams,
         awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
+        claimUnopenedStepSession: params.claimUnopenedStepSession,
         requestedTuple: params.includeMetadataTupleMutationSnapshot === true,
         credentials: context.credentials,
         accountCurrentnessSource,
@@ -886,6 +855,6 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     });
     } finally {
         ownedAccountCurrentnessSource?.dispose();
-        if (ownsContext && context.scope === 'scoped') await context.release?.();
+        if (ownsContext && context.scope === 'scoped') await releaseCompletedServerRequest(context);
     }
 }

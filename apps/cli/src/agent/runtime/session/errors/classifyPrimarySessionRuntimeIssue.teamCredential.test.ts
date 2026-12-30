@@ -80,6 +80,26 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
     expect(published.sanitizedPreview).toBe('The person who shared this account has to share it again. Choose another model.');
   });
 
+  it('explains that a previously opened Team model was updated', () => {
+    const issue = classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error',
+      error: { error: { type: 'permission_error', code: 'resource_changed' } },
+    });
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published.failureCause?.code).toBe('resource_changed');
+    expect(published.sanitizedPreview).toBe('The Team’s shared model was updated. Choose it again for a new Session.');
+  });
+
+  it.each(['disabled', 'shared_connection_off'] as const)('keeps the cause of a stopped shared connection out of the Session history (%s)', code => {
+    const published = projectRuntimeIssueForServer(classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error',
+      error: { error: { type: 'permission_error', code, resourceId: 'resource-xyz' } },
+    }));
+    expect(published.code).toBe('resource_forbidden');
+    expect(published.sanitizedPreview).toBe('You no longer have access to this Team model. Choose another model.');
+    expect(JSON.stringify(published)).not.toMatch(/turned off|resource-xyz|shared_connection_off|disabled/);
+  });
+
   it('names a structural refusal that carries no allowance facts', () => {
     const issue = classifyPrimarySessionRuntimeIssue({
       cause: 'status_error',

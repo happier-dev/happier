@@ -306,7 +306,7 @@ describe('UI/testing public type contract', () => {
         expectTypeOf<PluginDeclarativeCollectionListNodeV2>()
             .branded.toEqualTypeOf<CanonicalDeclarativeNodeOfKind<'collectionList'>>();
         expectTypeOf<PluginDeclarativeComposerApplyEffectV1>()
-            .toEqualTypeOf<NonNullable<CanonicalDeclarativeNodeOfKind<'action'>['effect']>>();
+            .branded.toEqualTypeOf<NonNullable<CanonicalDeclarativeNodeOfKind<'action'>['effect']>>();
         expectTypeOf<PluginDeclarativeControlV2>()
             .toEqualTypeOf<CanonicalDeclarativeNodeOfKind<'field'>['control']>();
         expectTypeOf<PluginDeclarativeItemNodeV2>()

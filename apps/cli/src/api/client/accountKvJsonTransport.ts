@@ -1,3 +1,5 @@
+import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
+import { createResourceDataKeyRead, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKeyRead';
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -13,7 +15,7 @@ import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSessionDataKeyCipher } from '@/api/encryption';
-import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
@@ -97,18 +99,18 @@ export async function readCliAccountPredecessorHistory(
 }
 
 /**
- * Runs one read operation with its lazy recovery-history lease: nothing is read until a record current custody
- * cannot open asks for it, at most one read happens, and the lease ends with the operation. Nothing it opens writes.
+ * Runs an operation with its lazy recovery-history lease: nothing is read until a record current custody
+ * cannot open asks for it, at most one read happens, and the lease ends with the operation.
  */
 export async function withCliReadRecoveryHistory<T>(
   params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{
     /** Resolve the operation's Home authorization only if a record needs history. */
     resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null;
   }>,
-  use: (history: Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>) => Promise<T>,
+  use: (history: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   const { resolveAuthorizationHeaders, ...read } = params;
-  const history = createRecoverySelectedResealHistoryReader(async () => {
+  const history = createResourceDataKeyRead(async () => {
     const authorizationHeaders = resolveAuthorizationHeaders ? resolveAuthorizationHeaders() : read.authorizationHeaders;
     if (authorizationHeaders === null) return null;
     return await readCliAccountPredecessorHistory({ ...read, authorizationHeaders });
@@ -297,7 +299,7 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   const snapshot = (() => {
     try {
       return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
-        ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) });
+        ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) }, deriveCliX25519PublicKey);
     } catch {
       throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is invalid');
     }

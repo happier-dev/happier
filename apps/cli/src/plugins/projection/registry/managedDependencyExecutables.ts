@@ -1,23 +1,25 @@
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables/descriptor';
 import type { InstallableDependencyDescriptor, InstallableRegistryContribution, InstallablesRegistry } from '@happier-dev/protocol/installables';
 import { resolveInstallablesRegistry } from '@happier-dev/protocol/installables/registry';
-import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
+import { PluginManagedDependencyContributionV2Schema, supportsManagedDependencyArchitectureV2 } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginManagedDependencyContributionV2 } from '@happier-dev/protocol';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { supportsManagedDependencyReleaseHost } from '@happier-dev/cli-common/agents/managedDependencyRelease';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { ResolvedAgentContribution, ResolvedInstallableContribution } from './types';
 
-/** Process grants permit alternate modes; only the selected transport requires its executable for setup. */
+/** Read the executable required for Agent setup from its runtime declaration. */
 export function resolveAgentRuntimeManagedDependencyId(
     agent: Pick<ResolvedAgentContribution, 'pluginId' | 'richDefinition'>,
 ): string | null {
     const definition = agent.richDefinition?.definition;
     const runtime = definition && 'runtime' in definition ? definition.runtime : undefined;
-    if (runtime?.kind !== 'acp' || runtime.transport.kind !== 'stdio'
-        || runtime.transport.executable.kind !== 'managedDependency') return null;
-    const reference = runtime.transport.executable.id;
+    const reference = runtime?.kind === 'custom' ? runtime.managedDependency
+        : runtime?.transport.kind === 'stdio' && runtime.transport.executable.kind === 'managedDependency'
+            ? runtime.transport.executable.id : undefined;
+    if (!reference) return null;
     if (typeof reference !== 'string') return buildQualifiedPluginContributionKey(reference);
     return agent.pluginId
         ? buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(reference, agent.pluginId))
@@ -60,6 +62,14 @@ type PinnedArchiveProjectionInput = ManagedDependencyProjectionInput<PinnedArchi
 
 type ManagedJavaScriptPackageSourceV2 = Extract<PluginManagedDependencyContributionV2['sources'][number], { kind: 'managedJavaScriptPackage' }>;
 
+export function projectManagedJavaScriptPackageSource(source: ManagedJavaScriptPackageSourceV2) {
+    return {
+        kind: 'managed_package' as const, packageManager: 'managed_js_runtime' as const,
+        packageName: source.packageName, version: source.version,
+        ...(source.dependencyPins === undefined ? {} : { dependencyPins: source.dependencyPins }),
+    };
+}
+
 export function projectManagedJavaScriptPackageInstallableDescriptor(
     input: ManagedDependencyProjectionInput<ManagedJavaScriptPackageSourceV2>,
 ): InstallableDependencyDescriptor | null {
@@ -68,7 +78,7 @@ export function projectManagedJavaScriptPackageInstallableDescriptor(
     return InstallableDependencyDescriptorSchema.parse({
         id: input.source.installId, key: input.source.installId, kind: 'dep', version: '1', capabilityId: input.source.installId,
         display: { name: gate.title }, description: gate.description,
-        source: { kind: 'managed_package', packageManager: 'managed_js_runtime', packageName: input.source.packageName, version: input.source.version },
+        source: projectManagedJavaScriptPackageSource(input.source),
         binary: { commands: [gate.executable], systemFirst: false, managedFallback: true },
         defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'off' },
         consent: { install: 'not_required', update: 'required' }, stability: { experimental: true, supported: true },
@@ -86,6 +96,10 @@ export function projectGitHubReleaseBinaryInstallableDescriptor(
     const gate = resolveManagedDependencyProjectionGate(input);
     if (!gate) return null;
     const { kind: _kind, installId, ...source } = input.source;
+    // Without named targets the installer picks a file by the names in the release.
+    if (source.assetNamePrefix && source.targetByPlatform && !supportsManagedDependencyReleaseHost(
+        source.targetByPlatform, input.host && { platform: input.host.platform, arch: input.host.architecture },
+    )) return null;
     const key = installId.slice('dep.'.length);
     const parsed = InstallableDependencyDescriptorSchema.safeParse({
         id: key, key, kind: 'dep', version: '1', capabilityId: installId,
@@ -142,7 +156,7 @@ function resolveManagedDependencyProjectionGate(
         || !platform
         || !platformKey
         || (input.definition.platforms && !input.definition.platforms.includes(platform))
-        || (input.definition.architectures && !input.definition.architectures.includes(host.architecture))
+        || !supportsManagedDependencyArchitectureV2(input.definition.architectures, host.architecture)
     ) {
         return null;
     }
@@ -154,7 +168,7 @@ function resolveManagedDependencyProjectionGate(
         title,
         executable,
         // Tools shows this as the row's line: say what Happier does with it, never the plugin and dependency ids.
-        description: localizedFallback(input.definition.description) ?? 'Installed and kept up to date by Happier.',
+        description: localizedFallback(input.definition.description) ?? 'Installed by Happier.',
     };
 }
 
@@ -305,6 +319,32 @@ export function selectExecutableManagedDependencies(
         }
     }
     return Object.freeze(executable);
+}
+
+/**
+ * Install keys are shared between plugins. Only the executables that won theirs in the installables registry
+ * may be offered or acquired; the winner's bytes are never the installation of another declaration.
+ */
+export function resolveInstallableManagedDependencies(
+    contributions: readonly ResolvedInstallableContribution[],
+    host?: ManagedDependencyProjectionHost,
+): Readonly<{ installablesRegistry: InstallablesRegistry; dependencies: readonly ResolvedExecutableManagedDependency[] }> {
+    const candidates = selectExecutableManagedDependencies(contributions, host);
+    const installablesRegistry = resolveExecutableManagedDependenciesRegistry(candidates, host);
+    return {
+        installablesRegistry,
+        dependencies: candidates.filter(({ definition }) => installablesRegistry.descriptorsByKey[definition.key]?.descriptor === definition),
+    };
+}
+
+/** The name another declaration refers to it by; an install source id is not that name. */
+export function isManagedDependencyDeclaration(
+    candidate: ResolvedInstallableContribution | ResolvedExecutableManagedDependency,
+    qualifiedId: string | null,
+): boolean {
+    const identity = ('managedDependency' in candidate ? candidate.managedDependency : undefined)
+        ?? (candidate.pluginId ? { pluginId: candidate.pluginId, localId: candidate.definition.id } : null);
+    return identity !== null && buildQualifiedPluginContributionKey(identity) === qualifiedId;
 }
 
 export function isHostOwnedManagedDependency(candidate: ResolvedInstallableContribution): boolean {

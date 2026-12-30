@@ -11,6 +11,10 @@ This page is both the release summary and the upgrade path. If you script
 against the CLI, read [the last section](#the-cli-change-that-breaks-scripts)
 first — it is the only change here that can break something you already have.
 
+If you run your own Home, update it first, then the app and every computer. Read
+[Upgrading from 0.2 to 0.3](/self-hosting/docker#upgrading-from-02-to-03) before
+you start: there is no way back to 0.2 afterwards.
+
 ## Almost everything is a plugin now
 
 The single structural change: coding agents, model providers, voice engines,
@@ -133,6 +137,14 @@ way to check a change to an unattended setup script before you deploy it.
   work for a relay you named explicitly and stops before sign-in, because
   sign-in needs a human on another device.
 </Callout>
+
+## A Home setting that is gone
+
+`HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET`
+no longer exists. In 0.2 it limited how many transfers between computers could
+run at once per connection (128 when it wasn't set). 0.3 has no such limit: a
+Home that still sets it starts as before and ignores it, so you can remove the
+line whenever you like.
 
 ## Related
 

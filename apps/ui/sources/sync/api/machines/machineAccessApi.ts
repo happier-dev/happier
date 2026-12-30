@@ -48,7 +48,7 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
             check();
             return owner.prepareMachineDataKeyEnvelopesDetachedForScope({ scope: params.scope,
                 machineId: target.machineId, isCurrent, signal,
-                ...(automatic ? { settleOnEmptyFirstPage: true } : {}) });
+                ...(automatic ? { settleOnEmptyFirstPage: true } : {}) }, { startAfterInFlight: automatic });
         };
         if (actionId === 'machines.access.prepareKeys') return prepare(false);
         const bound = bindMachineAccessActionHttpRequestV1(actionId, input);
@@ -105,6 +105,7 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
         // successful grant into a retryable permission failure, nor fabricate readiness.
         if (actionId === 'machines.access.grant.set' && value && typeof value === 'object'
             && 'kind' in value && value.kind === 'saved' && 'canPrepareKeys' in value && value.canPrepareKeys === true) {
+            // An in-flight census may have read the audience before the signed share was published.
             await prepare(true).catch(() => undefined);
         }
         return value;

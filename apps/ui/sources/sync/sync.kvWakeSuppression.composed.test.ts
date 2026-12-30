@@ -21,7 +21,7 @@ afterEach(async () => { await disposeHome?.(); disposeHome = undefined; });
 
 type WakeHarness = {
     handleUpdate: (update: unknown) => Promise<void>;
-    changesCursor: number;
+    changesCursor: string | null;
 };
 
 describe('syncEngine KV account-change wake suppression (B1 Root 2)', () => {
@@ -169,4 +169,126 @@ describe('syncEngine KV account-change wake suppression (B1 Root 2)', () => {
             unsubscribe();
         }
     });
+});
+
+it('reconciles 99, 100 and 101 Task keys with or without the value-bearing socket batch', async () => {
+    const { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const { CHANGES_AFTER_CURSOR_HTTP_HEADER } = await import('@happier-dev/protocol/changes');
+    const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { registerActivePluginAccountDataChangeWatch } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+    const { createTodoAccountKvTransport } = await import('@/sync/domains/todos/todoAccountKvTransport');
+    const { createServerFetchForActiveServer } = await import('@/sync/http/client');
+
+    const accountId = 'task-kv-catch-up';
+    const rows = new Map<string, { key: string; value: string; version: number }>();
+    const row = (key: string, value: unknown, version: number) => ({
+        key, value: Buffer.from(JSON.stringify({ t: 'plain', v: value })).toString('base64'), version,
+    });
+    rows.set('todo.keep', row('todo.keep', createTodoItemV1({ id: 'keep', title: 'Unchanged' }, 1), 0));
+    rows.set('todo.index', row('todo.index', { undoneOrder: ['keep'], completedOrder: [] }, 0));
+    let change: { kind: 'kv'; cursor: number; entityId: string; changedAt: number; hint: { keys: string[] } | { full: true } } | undefined;
+    let fallbackPages = 0;
+    let responseBytes = 0;
+    const restored = await restoreServerAccountForTest({
+        serverUrl: 'https://task-kv-catch-up.test',
+        accountId,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            const path = url.pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (path === '/v2/cursor') return Response.json({ cursor: 5, changesFloor: 0 });
+            if (path === '/v2/changes') {
+                const after = Number(new Headers(init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER) ?? url.searchParams.get('after') ?? 5);
+                return Response.json(change && change.cursor > after
+                    ? { changes: [change], nextCursor: change.cursor } : { changes: [], nextCursor: after });
+            }
+            if (path === '/v1/kv/bulk') {
+                const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+                return Response.json({ values: keys.flatMap(key => rows.get(key) ?? []) });
+            }
+            if (path === '/v1/kv' && url.searchParams.get('prefix') === 'todo.') {
+                fallbackPages++;
+                const body = JSON.stringify({ items: [...rows.values()] });
+                responseBytes += Buffer.byteLength(body);
+                return new Response(body, { headers: { 'Content-Type': 'application/json' } });
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    disposeHome = restored.dispose;
+    const { sync } = await import('./syncEngine');
+    await sync.awaitBootstrapForegroundAcquisition();
+    const runtime = sync as unknown as WakeHarness;
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected restored Task Account');
+    const requireCurrent = () => { if (!lifetime.isCurrent()) throw new Error('Task Account changed'); };
+    const port = createTodoAccountKvTransport({ credentials: restored.credentials, request: createServerFetchForActiveServer(),
+        requireCurrent, serverId: lifetime.scope.serverId });
+    const readList = () => executeInternalTaskAction({ actionId: 'tasks.internal.list', input: {}, scope: lifetime.scope,
+        requireCurrent, createId: () => { throw new Error('Listing Tasks cannot assign IDs'); }, port });
+    const observe = vi.fn((_change: import('@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1').PluginAccountDataChangeV1 | undefined) => readList());
+    const expectedOrder = ['keep'];
+    const assertList = (result: Awaited<ReturnType<typeof readList>>) => {
+        expect(result).toMatchObject({ status: 'ok', undoneOrder: expectedOrder,
+            todos: expect.arrayContaining([expect.objectContaining({ id: 'keep', title: 'Unchanged', version: 0 })]) });
+        if (result.status !== 'ok') throw new Error('Expected Task list');
+        expect(result.todos.map(todo => todo.id).sort()).toEqual(expectedOrder.slice().sort());
+    };
+    assertList(await readList());
+    const scenarios = [
+        { keyCount: 101, delivered: true, demanding: false },
+        ...[99, 100, 101].flatMap(keyCount => [true, false].map(delivered => ({ keyCount, delivered, demanding: true }))),
+        { keyCount: 21, delivered: false, demanding: true },
+        { keyCount: 251, delivered: false, demanding: true },
+    ];
+    for (const [index, { keyCount, delivered, demanding }] of scenarios.entries()) {
+        const cursor = 20 + index;
+        const tasks = Array.from({ length: keyCount - 1 }, (_, step) => {
+            const id = `task-${index}-${step}`;
+            expectedOrder.push(id);
+            return row(`todo.${id}`, createTodoItemV1({ id, title: `Task ${step}` }, cursor), 0);
+        });
+        const mutations = [...tasks, row('todo.index', { undoneOrder: [...expectedOrder], completedOrder: [] }, index + 1)];
+        for (const mutation of mutations) rows.set(mutation.key, mutation);
+        change = { kind: 'kv', cursor, entityId: 'self', changedAt: cursor,
+            hint: keyCount <= 100 ? { keys: mutations.map(mutation => mutation.key) } : { full: true } };
+        const beforePages = fallbackPages;
+        const beforeBytes = responseBytes;
+        observe.mockClear();
+        const watch = demanding ? registerActivePluginAccountDataChangeWatch({ pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+            selection: { kind: 'internalTasks' }, lifetime, onInvalidated: change => { void observe(change); } }) : undefined;
+        try {
+            if (delivered) await runtime.handleUpdate({ id: `batch-${cursor}`, seq: cursor, createdAt: cursor,
+                body: { t: 'kv-batch-update', changes: mutations } });
+            await runtime.handleUpdate({ id: `wake-${cursor}`, seq: cursor, createdAt: cursor,
+                body: { t: 'account-change', changeKinds: ['kv'], entityIds: ['self'] } });
+            await waitForHomeGovernance(() => {
+                expect(runtime.changesCursor).toBe(String(cursor));
+                expect(observe).toHaveBeenCalledTimes(demanding ? 1 : 0);
+            });
+            if (demanding) {
+                expect(observe).toHaveBeenCalledWith(keyCount <= 100
+                    ? { kind: 'internalTasks', accountId, tasks: tasks.map(task => task.key.slice('todo.'.length)).sort()
+                        .map(taskId => ({ ownerAccountId: accountId, taskId })) }
+                    : undefined);
+                assertList(await observe.mock.results[0]!.value);
+                expect(fallbackPages - beforePages).toBe(1);
+            } else {
+                expect(fallbackPages - beforePages).toBe(0);
+            }
+            console.info('Task list catch-up', { keys: keyCount, delivered, demanding, fallbackPages: fallbackPages - beforePages,
+                responseBytes: responseBytes - beforeBytes });
+        } finally {
+            watch?.dispose();
+        }
+    }
+    assertList(await readList());
 });

@@ -85,19 +85,75 @@ describe('client encryption requirement through the Settings Action', () => {
     });
 
     it.each([false, true])('retains the local minimum after a rejected upload (already required: %s), then recovers', async required => {
-        const account = await createSecretSettingsTestHarness({ mode: 'e2ee', serverIdentityId: 'srv_client_encryption_requirement', features: features(), rejectSettingsWrites: true,
+        // A fresh Account has its own Settings history, independent of the earlier cases on this Home.
+        const account = await createSecretSettingsTestHarness({
+            accountId: required ? 'requirement-already-required' : 'requirement-not-yet-required',
+            mode: 'e2ee', serverIdentityId: 'srv_client_encryption_requirement', features: features(), rejectSettingsWrites: true,
             settings: settingsParse({ actionsSettingsV1: allowed,
-                clientEncryptionRequirementV1: required ? 'require_e2ee' : 'follow_account' }) });
+                clientEncryptionRequirementV1: required ? 'require_e2ee' : 'follow_account' }),
+        });
         storage.getState().applySettingsLocal({ clientEncryptionRequirementLocalV1: required ? 'require_e2ee' : 'follow_account' });
         const probe = await renderHook(() => useSettingActionWriter());
         try {
             await vi.waitFor(() => expect(probe.getCurrent().ready).toBe(true));
-            await act(async () => { expect(await probe.getCurrent()({ anchor }, !required)).toMatchObject({ ok: false }); });
-            expect(storage.getState().settings.clientEncryptionRequirementLocalV1).toBe('require_e2ee');
-            expect(account.persistedSettings.clientEncryptionRequirementV1).toBe(required ? 'require_e2ee' : 'follow_account');
+            const initial = required ? 'require_e2ee' : 'follow_account';
+            const requested = required ? 'follow_account' : 'require_e2ee';
+            expect(account.persistedSettings.clientEncryptionRequirementV1).toBe(initial);
+            expect(effective()).toBe(initial);
+            const writesBefore = account.settingsWrites.length;
+            await act(async () => {
+                const result = await probe.getCurrent()({ anchor }, !required);
+                expect({
+                    ok: result.ok,
+                    attemptedWrite: account.settingsWrites.length > writesBefore,
+                    localMinimum: storage.getState().settings.clientEncryptionRequirementLocalV1,
+                    savedRequirement: account.persistedSettings.clientEncryptionRequirementV1,
+                    effective: effective(),
+                }).toEqual({
+                    ok: false,
+                    attemptedWrite: true,
+                    localMinimum: 'require_e2ee',
+                    savedRequirement: initial,
+                    effective: 'require_e2ee',
+                });
+            });
             account.setRejectSettingsWrites(false);
             await act(async () => { expect(await probe.getCurrent()({ anchor }, !required)).toMatchObject({ ok: true }); });
-            expect(effective()).toBe(required ? 'follow_account' : 'require_e2ee');
+            expect(account.persistedSettings.clientEncryptionRequirementV1).toBe(requested);
+            expect(storage.getState().settings.clientEncryptionRequirementLocalV1).toBe(requested);
+            expect(effective()).toBe(requested);
+        } finally { await probe.unmount(); await account.dispose(); }
+    });
+
+    it('keeps the saved memory preference when the Home rejects an upload, then recovers', async () => {
+        const settingsVersion = 1;
+        const account = await createSecretSettingsTestHarness({
+            accountId: 'memory-preference', mode: 'e2ee', serverIdentityId: 'srv_client_encryption_requirement',
+            features: features(), rejectSettingsWrites: true, settingsVersion,
+            settings: settingsParse({ actionsSettingsV1: allowed, memoryUseInNewSessions: true }),
+        });
+        const probe = await renderHook(() => useSettingActionWriter());
+        try {
+            await vi.waitFor(() => expect(probe.getCurrent().ready).toBe(true));
+            const input = { anchor: 'prompts.context.memoryUseInNewSessions' } as const;
+            // A versioned edit uses the one-shot Account Settings writer.
+            const operation = { expectedSettingsVersion: settingsVersion };
+            expect(account.persistedSettings.memoryUseInNewSessions).toBe(true);
+            expect(storage.getState().settings.memoryUseInNewSessions).toBe(true);
+            const writesBefore = account.settingsWrites.length;
+            await act(async () => {
+                expect(await probe.getCurrent()(input, false, operation)).toMatchObject({
+                    ok: false, errorCode: 'account_settings_mutation_conflict',
+                });
+            });
+            expect(account.settingsWrites.length).toBeGreaterThan(writesBefore);
+            expect(account.persistedSettings.memoryUseInNewSessions).toBe(true);
+            expect(storage.getState().settings.memoryUseInNewSessions).toBe(true);
+
+            account.setRejectSettingsWrites(false);
+            await act(async () => { expect(await probe.getCurrent()(input, false, operation)).toMatchObject({ ok: true }); });
+            expect(account.persistedSettings.memoryUseInNewSessions).toBe(false);
+            expect(storage.getState().settings.memoryUseInNewSessions).toBe(false);
         } finally { await probe.unmount(); await account.dispose(); }
     });
 

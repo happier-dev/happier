@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { SessionUsageLimitRecoveryV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from './sessionMetadataSchemasV1.js';
 
 const recovery = {
@@ -32,5 +34,11 @@ it('keeps the wait when a writer without the owner part changes something else',
 
 it('does not share a retry whose id, written before an update, still names the account or its pool', () => {
   const issueFingerprint = 'temporary-throttle:claude-subscription:private-group:private-profile:origin:turn-1';
-  expect(projectSessionSharedMetadataV1({ metadata: { sessionUsageLimitRecoveryV1: { ...recovery, issueFingerprint } } })).toEqual({ v: 1 });
+  const admission = vi.spyOn(createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)._zod, 'run');
+  try {
+    expect(projectSessionSharedMetadataV1({ metadata: { sessionUsageLimitRecoveryV1: { ...recovery, issueFingerprint } } })).toEqual({ v: 1 });
+    expect(admission).toHaveBeenCalledTimes(1);
+  } finally {
+    admission.mockRestore();
+  }
 });

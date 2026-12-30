@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { doesPluginCollectionContractMatchRefV1, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -225,7 +226,7 @@ export function createPluginAccountCollectionContractBootstrap(
                     return false;
                 } finally {
                     retirement.dispose();
-                    await authority?.release?.();
+                    await releaseCompletedServerRequest(authority);
                 }
             })();
             pending.set(key, { lifetime: input.accountLifetime, promise: operation });

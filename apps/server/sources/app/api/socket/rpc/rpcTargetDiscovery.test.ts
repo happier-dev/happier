@@ -57,9 +57,9 @@ it('isolates unadmitted Machine discovery and forwarding by Account while resolv
         // own Account. This reaches the Account-scoped DB and Machine room.
         expect(await readMachineRpcTargetPresence({ io, userId: 'account-a', method: 'machine-a:missing' })).toBe('method-absent');
         expect(await readMachineRpcTargetPresence({ io, userId: 'account-a', method: 'machine-b:missing' })).toBe('unknown');
-        expect(await forwardRpcCall({ io, targetUserId: 'account-a', method: 'machine-a:read', callParams: {} }))
+        expect(await forwardRpcCall({ scope: 'machine', io, targetUserId: 'account-a', method: 'machine-a:read', callParams: {} }))
             .toMatchObject({ ok: true, result: { machineId: 'machine-a' } });
-        expect(await forwardRpcCall({ io, targetUserId: 'account-a', method: 'machine-b:read', callParams: {} }))
+        expect(await forwardRpcCall({ scope: 'machine', io, targetUserId: 'account-a', method: 'machine-b:read', callParams: {} }))
             .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         expect(received).toEqual(['machine-a']);
     } finally {

@@ -1,5 +1,6 @@
 import type { CliProbeDependencies, CliProbeRequestContext } from '@/capabilities/probes/agentPreflight';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { parseCapabilityId, readCapabilityInvokeFailure, type CapabilitiesDescribeRequest, type InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { createCapabilityChecklists } from '@/capabilities/checklists';
@@ -400,14 +401,13 @@ function createGenericCliCapability(
             return buildCliCapabilityData({ request, entry, agentInstallExecutionScope: context.agentInstallExecutionScope,
                 askedByGuest: context.askedByGuest });
         },
-        invoke: async ({ method, params, signal, machineSystemTaskResponse }) => {
+        invoke: async ({ method, params, signal, machineAdmission }) => {
             const sharedResult = await invokeCliProbeOrInstallMethod(
                 agentId,
                 method,
                 params,
                 dependencies,
-                { ...(signal ? { signal } : {}),
-                  ...(machineSystemTaskResponse ? { machineAdmission: machineSystemTaskResponse.admission } : {}) },
+                { signal, machineAdmission },
             );
             if (sharedResult) return sharedResult;
             return { ok: false, error: { message: `Unsupported method: ${method}`, code: 'unsupported-method' } };
@@ -481,7 +481,7 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
     isAgentRegistryCurrent?: () => boolean;
     resolveNativeCatalogTarget?: CliProbeDependencies['resolveNativeCatalogTarget'];
     hasSessionAgentTransition?: () => boolean;
-}> = {}): Promise<ReturnType<typeof createCapabilitiesService>> {
+}> = {}, signal?: AbortSignal): Promise<ReturnType<typeof createCapabilitiesService>> {
     const environment = sessionProcessEnvironment();
     const cwd = sessionWorkingDirectory();
     // The applied runtime already owns Account and Machine enablement. Consume
@@ -489,10 +489,13 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
     // Standalone callers without an applied runtime resolve their own snapshot.
     const registryLease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
     const resolvedContributionRegistry = registryLease?.registry.contributes ?? (
-        await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir }).catch(() => undefined)
+        await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir, signal }).catch(() => {
+            signal?.throwIfAborted();
+        })
     ) ?? getResolvedContributionRegistry();
     const snapshotReloadGeneration = readPluginReloadGeneration();
     await registryLease?.release();
+    signal?.throwIfAborted();
     const cliProbeDependencies: CliProbeDependencies = {
         ...dependencies,
         agentRegistrySnapshot: resolvedContributionRegistry,
@@ -526,6 +529,7 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
             dependencies.readPluginCatalog ?? (async () => await readCurrentDaemonPluginCatalog({
                 happyHomeDir: configuration.happyHomeDir,
                 reloadController: pluginReloadController,
+                includeRequiredRefusals: true,
             })),
         ),
         ghDepCapability,
@@ -584,10 +588,10 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
             let lease: ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease> | undefined;
             return { ...context, ...(dependencies.agentInstallExecutionScope
                 ? { agentInstallExecutionScope: dependencies.agentInstallExecutionScope } : {}),
-                async readManagedDependencyStatus(dependency) {
+                async readManagedDependencyStatus(dependency, includeLatestVersion) {
                     const host = standaloneDependencies ?? (await (lease ??= acquireAuthoritativePluginRuntimeRegistryLease())).registry.managedDependencies;
-                    const service = host?.bind(dependency.pluginId) ?? createUnavailableManagedServices().dependencies;
-                    return await service.status(dependency.localId);
+                    if (host) return await host.bind(dependency.pluginId).status(dependency.localId, { includeLatestVersion });
+                    return await createUnavailableManagedServices().dependencies.status(dependency.localId);
                 },
                 async dispose() {
                     // Each requested status has already surfaced a failed acquisition.
@@ -617,12 +621,13 @@ export function registerCapabilitiesHandlers(
     }> = {},
 ): Pick<import('@/capabilities/service').CapabilitiesService, 'invoke'> & Readonly<{
     invokeRpc: (request: CapabilitiesInvokeRequest, context?: RpcHandlerContext) => Promise<CapabilitiesInvokeResponse>;
+    stopWarmup: () => Promise<void>;
 }> {
     const admission = dependencies.filesystemEffectAdmission ?? createFilesystemEffectAdmission();
     let servicePromise: Promise<ReturnType<typeof createCapabilitiesService>> | null = null;
     let servicePluginReloadGeneration: number | null = null;
 
-    const getService = (): Promise<ReturnType<typeof createCapabilitiesService>> => {
+    const getService = (signal?: AbortSignal): Promise<ReturnType<typeof createCapabilitiesService>> => {
         const currentGeneration = readPluginReloadGeneration();
         if (servicePromise && servicePluginReloadGeneration === currentGeneration) return servicePromise;
         servicePromise = null;
@@ -630,7 +635,7 @@ export function registerCapabilitiesHandlers(
         const pending = createCliCapabilitiesService({
             ...dependencies,
             isAgentRegistryCurrent: () => readPluginReloadGeneration() === currentGeneration,
-        }).catch((error) => {
+        }, signal).catch((error) => {
             if (servicePromise === pending) {
                 servicePromise = null;
                 if (servicePluginReloadGeneration === currentGeneration) {
@@ -645,7 +650,10 @@ export function registerCapabilitiesHandlers(
 
     // Warm capability loaders at daemon boot to avoid late dynamic-import failures
     // if the local CLI dist is rebuilt while the daemon process is already running.
-    if (dependencies.warmOnRegister === true) void getService().catch(() => undefined);
+    const warmupStop = dependencies.warmOnRegister === true ? new AbortController() : undefined;
+    const warmup = warmupStop
+        ? getService(warmupStop.signal).then(() => undefined, () => undefined)
+        : undefined;
 
     rpcHandlerManager.registerHandler<unknown, SavedSecretVaultInvocationResultV1>(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE, async (data, context) => {
         const parsed = SavedSecretVaultInvocationV1Schema.safeParse(data);
@@ -667,11 +675,8 @@ export function registerCapabilitiesHandlers(
         // Their own vault sign-in can't be reached from here, and this Account's must not stand in for it.
         if (foreign) return { ok: false, code: 'source_unavailable', repair: 'configure' };
         if (input.operation === 'list') {
-            return sources.listFields(input.source.contribution, {
-                account: input.source.account,
-                ...(input.source.vaultId ? { vaultId: input.source.vaultId } : {}),
-                ...(input.source.itemId ? { itemId: input.source.itemId } : {}),
-            }, options);
+            const { contribution, ...source } = input.source;
+            return sources.listFields(contribution, source, options);
         }
         return sources.store(input.target.contribution, {
             account: input.target.account, vaultId: input.target.vaultId,
@@ -689,7 +694,7 @@ export function registerCapabilitiesHandlers(
         try {
             const admission = ingress?.machineAdmission;
             const response = await service.detect(data, { accountId: admission?.actorAccountId,
-                askedByGuest: admission !== undefined && admission.actorAccountId !== admission.custodianAccountId,
+                askedByGuest: admission !== undefined && !isCustodianMachineAdmission(admission),
                 executeEffects: effectExecution(RPC_METHODS.CAPABILITIES_DETECT, data, ingress) });
             if (ingress?.machineAdmission?.role !== 'use') return response;
             return { ...response, results: Object.fromEntries(Object.entries(response.results).map(([id, result]) => [id,
@@ -715,7 +720,7 @@ export function registerCapabilitiesHandlers(
         const managed = ManagedInstallationServerOriginV1Schema.safeParse(context?.authorization);
         const response = await service.invoke(
             data,
-            { ...(context?.signal ? { signal: context.signal } : {}),
+            { signal: context?.signal, machineAdmission: context?.machineAdmission,
                 executeEffects: effectExecution(RPC_METHODS.CAPABILITIES_INVOKE, data, context),
                 ...(context?.machineAdmission && context.verifyMachineAdmissionCurrent ? {
                     machineSystemTaskResponse: { admission: context.machineAdmission,
@@ -789,6 +794,13 @@ export function registerCapabilitiesHandlers(
             return await execute();
         };
     }
-    return { invokeRpc, invoke: async (request, context) => (await getService()).invoke(request, context) };
+    return {
+        invokeRpc,
+        invoke: async (request, context) => (await getService()).invoke(request, context),
+        stopWarmup: async () => {
+            warmupStop?.abort();
+            await warmup;
+        },
+    };
 
 }

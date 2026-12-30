@@ -132,6 +132,7 @@ export function resolveRightSidebarPluginTabs(
                 mobileSurfaces: Object.freeze({ session: 'plugin' }),
             } : {}),
             ...(destination.disabledReason ? { disabledReason: destination.disabledReason } : {}),
+            ...(destination.disabledReasonCode ? { disabledReasonCode: destination.disabledReasonCode } : {}),
             placement: destination.placement,
             plugin: Object.freeze({
                 pluginId: destination.placement.binding.destination.pluginId,

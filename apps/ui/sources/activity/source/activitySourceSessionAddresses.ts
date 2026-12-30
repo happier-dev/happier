@@ -5,7 +5,7 @@ import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/v
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { readActivityPersonalRuleSnapshot } from './readActivitySessionRulePolicies';
+import { hasActiveActivityFollowChoice, readActivityPersonalRuleSnapshot } from './readActivitySessionRulePolicies';
 
 function createAddressAdmission(source: ActivityAttentionSource) {
     const personal = new Map(Object.entries(source.personalSessionListMembershipByServerId ?? {}).map(([serverId, ids]) => [serverId, new Set(ids)]));
@@ -19,7 +19,7 @@ function createAddressAdmission(source: ActivityAttentionSource) {
         const snapshot = readActivityPersonalRuleSnapshot(ruleSource, serverId);
         const scope = source.audienceScopes?.get(serverId);
         if (snapshot?.status !== 'ready' || scope && snapshot.accountId !== scope.accountId
-            || !snapshot.rules.some(candidate => candidate.receiver.kind === 'account' && candidate.definition.enabled)) return [];
+            || !hasActiveActivityFollowChoice(snapshot)) return [];
         return [[serverId, new Set(ids)] as const];
     }));
     const ordinaryRuleFallbackByServerId = new Map<string, boolean>();
@@ -28,8 +28,8 @@ function createAddressAdmission(source: ActivityAttentionSource) {
         const cached = ordinaryRuleFallbackByServerId.get(address.serverId);
         if (cached !== undefined) return cached;
         const rules = readActivityPersonalRuleSnapshot(ruleSource, address.serverId);
-        const admitted = rules?.status === 'ready' && (rules.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled)
-            || Object.values(rules.defaultPreferences ?? {}).some(Boolean));
+        const admitted = hasActiveActivityFollowChoice(rules)
+            || (rules?.status === 'ready' && rules.defaultPreferences?.assigned === true);
         ordinaryRuleFallbackByServerId.set(address.serverId, admitted);
         return admitted;
     };

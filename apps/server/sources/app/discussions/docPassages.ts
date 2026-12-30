@@ -1,6 +1,6 @@
 import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { readCommentedArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
@@ -10,6 +10,8 @@ import { mayInjectResourceContextInTx, type ContextDisclosureResource } from '@/
 import { readArtifactForCallerInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
 import type { Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/db';
+import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
@@ -19,6 +21,32 @@ import { discussionJsonText, discussionSqlName as name } from './readSql';
 export type DiscussionDocSource = DiscussionDocPassageReplyTargetV1['doc'];
 export type DiscussionArtifactSource = (DiscussionDocSource & { kind?: never })
     | (DiscussionCanvasNodeReplyTargetV1['canvas'] & { kind: 'canvas' });
+
+/** Suggestions on one Doc replace each other, including when a later one is settled. */
+export function isDiscussionDocSource(source: DiscussionArtifactSource | null | undefined): source is DiscussionDocSource {
+    return source != null && source.kind !== 'canvas';
+}
+
+export async function readCurrentDiscussionDocProposalsInTx(tx: Tx, discussionIds: readonly string[]) {
+    const rows = new Map<string, { id: string; seq: number; replyTargetV1: unknown }[]>();
+    for (const discussionId of discussionIds) rows.set(discussionId, []);
+    for (const ids of portableQueryChunks({ values: discussionIds, bindingsPerValue: 1 })) {
+        const proposals = await tx.discussionMessage.findMany({
+            where: { discussionId: { in: [...ids] }, docEditProposalDispositionV1: { not: getActivePrismaRuntime().DbNull } },
+            select: { id: true, discussionId: true, seq: true, replyTargetV1: true },
+        });
+        for (const proposal of proposals) rows.get(proposal.discussionId)!.push(proposal);
+    }
+    const sources = await resolveDiscussionDocSourcesBatchInTx(tx, [...rows].map(([discussionId, messages]) => ({ discussionId, messages })));
+    if (!sources.ok) return sources;
+    return discussionSuccess(new Map([...rows].map(([discussionId, messages]) => {
+        const proposals = messages.flatMap(({ id, seq }) => {
+            const source = sources.value.get(discussionId)?.get(id);
+            return isDiscussionDocSource(source) ? [{ id, seq, docArtifactId: source.ref.artifactId }] : [];
+        });
+        return [discussionId, selectCurrentDocEditProposalsV1(proposals, row => row.docArtifactId)] as const;
+    })));
+}
 
 export function discussionArtifactSource(target?: DiscussionReplyTargetV1 | null): DiscussionArtifactSource | null {
     if (target?.kind === 'doc_passage') return target.doc;
@@ -230,6 +258,7 @@ export function validateDiscussionDocContentSource(input: Readonly<{
     const parsed = DiscussionMessageContentV1StoredSchema.safeParse(input.content.v);
     if (!parsed.success) return false;
     const value = parsed.data;
+    if (!('kind' in value) && value.canvasBuildPicture) return input.root && input.source?.kind === 'canvas';
     if ('kind' in value && (value.kind === 'canvas_node_comment' || value.kind === 'canvas_edit_proposal')) {
         const node = value.kind === 'canvas_node_comment' ? value.node : value.proposal.target;
         return input.source?.kind === 'canvas' && node.ref.artifactId === input.source.ref.artifactId
@@ -275,8 +304,8 @@ async function readDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     if (input.requireEdit && !hasResourceAccessLevelV1(read.artifact.access, 'edit')) {
         return discussionFailure('discussion_publication_read_only');
     }
-    if (input.source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1
-        && read.artifact.kindHint !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+    if (input.source.kind === 'canvas' && (!isDesignArtifactKindV1(read.artifact.kindHint)
+        || (input.requireEdit && read.artifact.kindHint === DESIGN_SYSTEM_ARTIFACT_KIND_V1))) {
         return discussionFailure('discussion_invalid_reply_target');
     }
     return discussionSuccess({ encryptionMode: read.artifact.encryptionMode });

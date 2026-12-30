@@ -59,7 +59,8 @@ describe('Project deployment defaults', () => {
         const { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema } = await import('@happier-dev/protocol/projects/projectDeploymentDefaultsV1');
         let metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'source-app', sourceRevision: 1, revision: 0, content: null });
         const serverIdentityId = `srv_${'a'.repeat(32)}`;
-        const baseline = settingsParse({ deploymentDefaultsV1: { buildMachineId: 'account-builder', controllerMachineId: 'account-controller', retainPreviousDeployments: 7 },
+        const baseline = settingsParse({ deploymentDefaultsV1: { buildMachineId: 'account-builder', controllerMachineId: 'account-controller', retainPreviousDeployments: 7,
+            backupRetention: { kind: 'keep', daily: 7, weekly: 4 } },
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'artifact.create': ['ui'], 'projects.deploymentDefaults.set': ['ui'] } } });
         const account = await createSecretSettingsTestHarness({ mode, serverIdentityId, settings: baseline, handleRequest: async (path, init) => {
             if (path.startsWith('/v1/deployments/environments')) return Response.json({ ok: true, items: [], nextCursor: null, artifacts: [] });
@@ -97,14 +98,16 @@ describe('Project deployment defaults', () => {
             await screen.pressByTestIdAsync('project-deployments.empty.settings');
             const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')!;
             await vi.waitFor(() => expect(retention()?.props.placeholder).toBe('7'));
-            await act(async () => retention().props.onCommit('0'));
-            await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeTruthy());
             const readPreferences = async () => {
                 if (!metadata.ok || !metadata.content) return {};
                 const artifact = await context.readArtifactContent(metadata.content.contentArtifactId);
                 return JSON.parse(String(artifact?.body)).deploymentDefaults;
             };
-            expect(await readPreferences()).toEqual({ retainPreviousDeployments: 0 });
+            await screen.pressByTestIdAsync(`deployment-defaults.retention.input.${mode === 'plain' ? 'increment' : 'decrement'}`);
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ retainPreviousDeployments: mode === 'plain' ? 8 : 6 }));
+            await vi.waitFor(() => expect(retention().props.disabled).toBe(false));
+            await act(async () => retention().props.onCommit('0'));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ retainPreviousDeployments: 0 }));
             const controllerChoice = () => screen.findAllByType(SessionMachineField).find(row => row.props.testID === 'deployment-defaults.controller')!;
             await vi.waitFor(() => expect(controllerChoice().props.disabled).toBe(false));
             await act(async () => controllerChoice().props.onSelectMachine(createMachineFixture({ id: 'project-controller' })));
@@ -122,6 +125,20 @@ describe('Project deployment defaults', () => {
             await vi.waitFor(() => expect(controllerChoice().props.disabled).toBe(false));
             await act(async () => controllerChoice().props.defaultChoice!.onChoose());
             await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeNull());
+            const dailyId = 'deployment-defaults.backupRetention.daily';
+            const weeklyId = 'deployment-defaults.backupRetention.weekly';
+            const field = (id: string) => screen.findAllByType(FieldValueItem).find(row => row.props.testID === id)!;
+            await vi.waitFor(() => expect(field(dailyId).props.placeholder).toBe('7'));
+            await screen.pressByTestIdAsync(`${dailyId}.input.${mode === 'plain' ? 'increment' : 'decrement'}`);
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({
+                backupRetention: { kind: 'keep', daily: mode === 'plain' ? 8 : 6, weekly: 4 },
+            }));
+            await vi.waitFor(() => expect(field(dailyId).props.disabled).toBe(false));
+            await act(async () => field(dailyId).props.onCommit('0'));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ backupRetention: { kind: 'keep', weekly: 4 } }));
+            await vi.waitFor(() => expect(field(weeklyId).props.disabled).toBe(false));
+            await act(async () => field(weeklyId).props.onCommit(''));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ backupRetention: { kind: 'keepEverything' } }));
             expect(account.persistedSettings.deploymentDefaultsV1).toEqual(baseline.deploymentDefaultsV1);
         } finally { standardCleanup(); controller.retire(); context.dispose(); await account.dispose(); }
     });
@@ -247,6 +264,43 @@ describe('Project deployment defaults', () => {
             expect((await context.readArtifactContent(metadata.content.contentArtifactId))?.header.projectSource)
                 .toEqual({ id: 'own-source' });
         } finally { standardCleanup(); context.dispose(); await account.dispose(); }
+    });
+
+    it('keeps the newer Team manager decision when the older Source answer finishes last', async () => {
+        const { createDeferred } = await import('@/dev/testkit');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const older = createDeferred<Response>();
+        const source = { id: 'source-team', revision: 1, name: 'Team app', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'owner' };
+        const answer = (canManage: boolean) => Response.json({ ok: true, source, canManage });
+        let sourceReads = 0;
+        let oldSignal: AbortSignal | null | undefined;
+        const account = await createSecretSettingsTestHarness({ handleRequest: async (path, init) => {
+            if (path.startsWith('/v1/projects/sources/source-team')) {
+                if (++sourceReads === 2) { oldSignal = init?.signal; return older.promise; }
+                return answer(sourceReads === 1);
+            }
+            if (path.startsWith('/v1/projects/source-team/deployment-defaults')) return Response.json({ ok: true,
+                projectSourceId: source.id, sourceRevision: source.revision, revision: 0, content: null });
+            return null;
+        } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectDeploymentDefaultsSettings } = await import('./ProjectDeploymentDefaultsSettings');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId={source.id} demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention');
+            const wake = () => publishHomeAccountChange(account.scope.serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] });
+            await vi.waitFor(() => expect(retention()?.props.disabled).toBe(false));
+            await act(async () => wake());
+            await vi.waitFor(() => expect(sourceReads).toBe(2));
+            await act(async () => wake());
+            await vi.waitFor(() => expect(retention()?.props.disabled).toBe(true));
+            await act(async () => { older.resolve(answer(true)); });
+            expect(oldSignal?.aborted).toBe(true);
+            expect(retention()?.props.disabled).toBe(true);
+        } finally { older.resolve(answer(true)); standardCleanup(); context.dispose(); await account.dispose(); }
     });
 
     it('shows Team builtins without borrowing the viewer’s Account preferences and prevents viewer writes', async () => {

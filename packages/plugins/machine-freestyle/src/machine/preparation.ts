@@ -22,6 +22,7 @@ type BuildResult = ReturnType<typeof PREPARATION_SCHEMAS.buildResult.parse>;
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const snapshotSchema = defineProtocolObject({ id: text, slug: text, sourceVmId: text.nullable().optional(),
   public: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional() }, { policy: 'additive-open/drop' });
+const isDefiniteRefusal = (error: NativeError) => isMachineProvisionerCreateRefusal(error.status, [409]);
 const captureSchema = defineProtocolObject({ snapshotId: text, snapshot: snapshotSchema }, { policy: 'additive-open/drop' });
 
 async function operationFor(operationId: string): Promise<Operation> {
@@ -42,8 +43,7 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
   function failure(error: unknown, operation: Operation, fallback: string) {
     return projectMachineProvisionerActionFailure(error, (): Extract<BuildResult, { kind: 'refused' | 'unknown' }> => {
       const cause = error instanceof NativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {};
-      if (error instanceof NativeError && (error.code.endsWith('_identity_mismatch')
-        || isMachineProvisionerCreateRefusal(error.status, [409]))) {
+      if (error instanceof NativeError && (isDefiniteRefusal(error) || error.code.endsWith('_identity_mismatch'))) {
         return { kind: 'refused', code: error.code, ...cause };
       }
       return { kind: 'unknown', code: error instanceof NativeError ? error.code : fallback, nativeOperationRef: reference(operation), ...cause };
@@ -82,14 +82,11 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
     catch (error) { if (!(error instanceof NativeError && error.status === 404)) throw error; }
     return await readBuilder(retained) === null ? null : retained;
   }
-  async function finish(native: ProtocolSchemaOutput<typeof snapshotSchema>, operation: Operation, builder?: FreestyleResource | null): Promise<Extract<InspectResult, { kind: 'ready' | 'pending' }>> {
-    const vmId = operation.vmId ?? native.sourceVmId;
-    const retained = { ...operation, snapshotId: native.id, ...(vmId ? { vmId } : {}) };
-    if (await deleteBuilder(retained, builder)) return { kind: 'pending', nativeOperationRef: reference(retained) };
-    // sourceVmId may disappear after deleting the builder. The exact private
-    // operation-owned slug remains the native snapshot's recovery identity.
-    return { kind: 'ready', artifact: reference({ name: retained.name, managedId: retained.managedId,
-      ...(vmId ? { vmId } : {}), snapshotId: native.id, launch: { snapshotId: native.id } }) };
+  function ready(operation: Operation & { snapshotId: string }): Extract<InspectResult, { kind: 'ready' }> {
+    const { name, managedId, vmId, snapshotId } = operation;
+    // The operation-owned slug remains available if sourceVmId disappears.
+    return { kind: 'ready', artifact: reference({ name, managedId, ...(vmId ? { vmId } : {}), snapshotId,
+      launch: { snapshotId } }) };
   }
   async function build(input: { operationId: string; input: BuildInput }): Promise<BuildResult> {
     const definition = FreestylePreparationInputSchema.parse(input.input);
@@ -120,12 +117,22 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
       // The supplier owns both scripts; no credential selection/composition here.
       const install = buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory, setupScript: definition.setupScript });
       await execute(['sh', '-c', install + 'cd /\nrm -rf -- ' + quote(directory) + '\n'], 'freestyle_preparation_setup_failed', true);
+      let response: unknown;
+      try {
+        response = await http(FREESTYLE_API + '/vms/' + encodeURIComponent(builder.vmId) + '/snapshot', 'POST', { slug: operation.name });
+      } catch (error) {
+        if (!(error instanceof NativeError && isDefiniteRefusal(error))) operation = { ...operation, captureRequested: true };
+        throw error;
+      }
       operation = { ...operation, captureRequested: true };
-      const parsed = captureSchema.safeParse(await http(FREESTYLE_API + '/vms/' + encodeURIComponent(builder.vmId) + '/snapshot', 'POST', { slug: operation.name }));
+      const parsed = captureSchema.safeParse(response);
       if (!parsed.success) throw new NativeError('freestyle_snapshot_invalid_response');
       const captured = parsed.data;
       if (captured.snapshotId !== captured.snapshot.id) throw new NativeError('freestyle_snapshot_identity_mismatch');
-      return await finish(snapshot(captured.snapshot, operation), operation, builder);
+      const retained = { ...operation, snapshotId: snapshot(captured.snapshot, operation).id };
+      operation = retained;
+      if (await deleteBuilder(retained, builder)) return { kind: 'pending', nativeOperationRef: reference(retained) };
+      return ready(retained);
     } catch (error) {
       // Once a build effect may exist, retain its identity even on a later
       // 4xx/identity refusal so the owning operation can clean it up.
@@ -144,7 +151,12 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
       const builder = await readBuilder(operation);
       if (builder) operation = { ...operation, vmId: builder.vmId };
       const native = await readSnapshot(operation);
-      if (native) return await finish(native, operation, builder);
+      if (native) {
+        const vmId = operation.vmId ?? native.sourceVmId;
+        const retained = { ...operation, snapshotId: native.id, ...(vmId ? { vmId } : {}) };
+        return builder ? { kind: 'failed', code: 'freestyle_preparation_cleanup_required', nativeOperationRef: reference(retained) }
+          : ready(retained);
+      }
       if (unresolved(operation)) return unconfirmed(operation);
       return builder === null ? { kind: 'absent' } : { kind: 'failed', code: 'freestyle_preparation_interrupted', nativeOperationRef: reference(operation) };
     } catch (error) {
@@ -158,6 +170,10 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
     let operation: Operation = artifact ? { name: artifact.name, managedId: artifact.managedId, vmId: artifact.vmId, snapshotId: artifact.snapshotId }
       : FreestylePreparationOperationSchema.parse(input.nativeOperation);
     try {
+      if (operation.snapshotId === undefined && !unresolved(operation)) {
+        const retained = await deleteBuilder(operation);
+        return retained ? { kind: 'pending', nativeOperationRef: reference(retained) } : { kind: 'confirmed' };
+      }
       const builder = await readBuilder(operation);
       if (builder) operation = { ...operation, vmId: builder.vmId };
       const native = await readSnapshot(operation);

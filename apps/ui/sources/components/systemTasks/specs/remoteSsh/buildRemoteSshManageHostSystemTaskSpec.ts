@@ -34,8 +34,8 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
         channel?: PublicReleaseRingLabel;
         mode?: 'user' | 'system';
     }>;
-    pairDevice?: boolean;
     enrollInvokingClient?: boolean;
+    signInInvokingApp?: boolean;
     personalHomeRelocation?: Readonly<{
         operationId: string;
         destinationMachineId: string;
@@ -52,7 +52,7 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
         host,
     });
     const port = portText ? Number.parseInt(portText, 10) : Number.NaN;
-    const password = String(params.sshPassword ?? '').trim();
+    const password = params.sshPassword ?? '';
     const identityPrivateKey = String(params.identityPrivateKey ?? '').trim();
     const identityFile = String(params.identityFilePath ?? '').trim();
 
@@ -88,10 +88,10 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
                     },
                 }
                 : {}),
-            ...(params.pairDevice !== undefined ? { pairDevice: params.pairDevice } : {}),
             ...(params.enrollInvokingClient !== undefined
                 ? { enrollInvokingClient: params.enrollInvokingClient }
                 : {}),
+            ...(params.signInInvokingApp ? { signInInvokingApp: true } : {}),
             ...(params.personalHomeRelocation
                 ? {
                     personalHomeRelocation: {

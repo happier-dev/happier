@@ -28,14 +28,20 @@ describe('workflow authoring starters through Actions', () => {
     if (!resolved.ok) throw new Error('Restart starter must resolve');
     const example = readyExample(resolved.result);
     expect(example.trigger).toMatchObject({ kind: 'schedule', enabled: false });
+    const rebootNeeded = {
+      kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } },
+      path: ['updates', 'observation', 'rebootNeeded'],
+    };
     expect(example.definition.blocks).toMatchObject([
       { kind: 'action', id: 'check', actionId: 'machines.setup.plan', input: {
         homeId: { kind: 'input', name: 'serverId' }, machineId: { kind: 'input', name: 'machineId' },
         mode: { kind: 'literal', value: 'check' }, updates: { kind: 'literal', value: { scope: 'all' } },
       } },
       { kind: 'action', actionId: 'machines.reboot', onlyWhen: {
-        kind: 'compare', operator: 'eq', left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } },
-          path: ['updates', 'observation', 'rebootNeeded'] }, right: { kind: 'literal', value: true },
+        kind: 'all', conditions: [
+          { kind: 'exists', value: rebootNeeded },
+          { kind: 'compare', operator: 'eq', left: rebootNeeded, right: { kind: 'literal', value: true } },
+        ],
       }, input: { expectedInstallationId: { kind: 'input', name: 'expectedInstallationId' } } },
     ]);
     expect(example).not.toHaveProperty('sessionTarget');

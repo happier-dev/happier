@@ -5,7 +5,8 @@ import { ConfiguredSshHostsV1Schema } from '@happier-dev/protocol/remoteHosts/re
 import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
 import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
-import { buildConfiguredSshHostsSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
+import { buildConfiguredSshHostsSystemTaskSpec, supportsConfiguredSshHostDiscovery } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
+import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 import type { SshConfiguredHostSuggestion } from './filterConfiguredSshHostSuggestions';
@@ -25,7 +26,7 @@ export function useConfiguredSshHostSuggestions(params: Readonly<{
 }> = {}): ConfiguredSshHostSuggestionsState {
     const runner = params.runner ?? getDefaultSystemTaskRunner();
     const enabled = params.enabled ?? true;
-    const unsupported = !enabled || runner.mode === 'unavailable';
+    const unsupported = !enabled || !supportsConfiguredSshHostDiscovery(runner.mode);
     const [suggestions, setSuggestions] = React.useState<readonly SshConfiguredHostSuggestion[]>([]);
     const [taskId, setTaskId] = React.useState<string | null>(null);
     const [error, setError] = React.useState<Error | null>(null);
@@ -62,7 +63,10 @@ export function useConfiguredSshHostSuggestions(params: Readonly<{
             if (parsed.success) {
                 setSuggestions(parsed.data);
                 setError(null);
-            } else setError(parsed.error);
+            } else {
+                console.warn('[ssh] Invalid configured host list.', parsed.error);
+                setError(new Error(t('errors.tryAgain')));
+            }
         } else {
             setError(new Error(result.error.message));
         }

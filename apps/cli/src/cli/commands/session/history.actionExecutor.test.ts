@@ -53,8 +53,8 @@ describe('happier session history (action executor)', () => {
 
       execute.mockResolvedValueOnce(refusal);
       await expect(handleSessionCommand(argv, deps)).rejects.toHaveProperty('message', withDiagnostics
-        ? expect.stringMatching(/target_unavailable.*\n.*execution_authorization.*custodian_only.*refusal-request-1125.*No effect attempted/u)
-        : 'target_unavailable');
+        ? expect.stringMatching(/target refused\n.*target_unavailable[\s\S]*execution_authorization.*custodian_only.*refusal-request-1125.*No effect attempted/u)
+        : 'target refused');
     } finally {
       output.restore();
       process.exitCode = previousExitCode;
@@ -922,7 +922,6 @@ describe('happier session history (action executor)', () => {
           includeEvents: true,
           includeRaw: true,
           maxRawPayloadChars: null,
-          includeMeta: true,
           includeStructuredPayload: true,
         },
         { surface: 'cli', defaultSessionId: null },

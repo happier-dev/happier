@@ -1130,7 +1130,7 @@ describe('settings', () => {
                 favoriteModelSelectionsV1: retainedFavoriteSelections,
             });
 
-            const afterUnrelatedMutation = applySettings(parsed, { useProfiles: true });
+            const afterUnrelatedMutation = applySettings(parsed, { wrapChatCodeBlocks: true });
             expect(afterUnrelatedMutation).not.toHaveProperty('lastEngineSelectionsByScopeV1');
             expect(readRetainedFavoriteModelSelectionsV1(afterUnrelatedMutation))
                 .toEqual(retainedFavoriteSelections);

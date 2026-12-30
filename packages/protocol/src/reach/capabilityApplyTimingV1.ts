@@ -22,6 +22,10 @@ export type CapabilityApplyTimingInputV1 = Readonly<{
   agent: Readonly<{ vendorResume: PluginAgentVendorResumeSupportV2; skillsLiveReload: 'supported' | 'unsupported' }>;
   launchRestart: CapabilityLaunchRestartV1;
 }>;
+export type CapabilityApplyTimingSessionInputV1 =
+  | Readonly<{ sessionRunning: false }>
+  | Omit<CapabilityApplyTimingInputV1, 'kind'>;
+
 /** Host-published facts for the actual admitted Agent runtime; safe to read while its Machine is offline. */
 export const SessionCapabilityAgentFactsV1Schema = lazyZodSchema(() => z.strictObject({
   vendorResume: z.enum(['supported', 'experimental', 'unsupported']),
@@ -54,7 +58,9 @@ export function readCapabilityLaunchRestartFromMetadataV1(metadata: unknown): Ca
   return refused === 'windows_hosted_runner' || refused === 'not_daemon_started' || refused === 'not_remote_started'
     ? { refused } : 'automatic';
 }
-export function resolveCapabilityApplyTimingV1(input: CapabilityApplyTimingInputV1): CapabilityApplyTimingV1 {
+export function resolveCapabilityApplyTimingV1(
+  input: CapabilityApplyTimingSessionInputV1 & Pick<CapabilityApplyTimingInputV1, 'kind'>,
+): CapabilityApplyTimingV1 {
   if (!input.sessionRunning) return { t: 'session_not_running' };
   if (input.kind === 'skill' && input.agent.skillsLiveReload === 'supported') return { t: 'applied_now' };
   if (input.agent.vendorResume === 'unsupported') return { t: 'new_sessions_only' };

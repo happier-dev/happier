@@ -3,6 +3,12 @@ import type { DesktopWindowActionResult } from '@/utils/platform/desktopWindowAc
 import type { CapturePillState } from './CaptureDeliveryPill';
 import type { CaptureDelivery, CaptureDeliveryOutcome } from './CaptureWindowScreen';
 
+export function readCaptureDeliveryDetails(details: unknown) {
+    const delivered = details && typeof details === 'object' && 'delivered' in details ? details.delivered : null;
+    const staged = Boolean(details && typeof details === 'object' && 'captureStaged' in details && details.captureStaged === true);
+    return { staged, delivered: delivered !== null && typeof delivered === 'object' ? delivered : null };
+}
+
 /** The two editors project the main owner's settled delivery through the same receipt. */
 export function resolveCaptureDeliveryOutcome(input: Readonly<{
     delivery: CaptureDelivery;
@@ -12,11 +18,9 @@ export function resolveCaptureDeliveryOutcome(input: Readonly<{
     result: DesktopWindowActionResult | null;
 }>): CaptureDeliveryOutcome {
     const { delivery, session, detail, result } = input;
-    const details = result?.details;
-    const delivered = details && typeof details === 'object' && 'delivered' in details ? details.delivered : null;
-    const applied = delivered !== null && typeof delivered === 'object';
-    if (!result?.ok && !applied) return { ok: false, phase: 'delivery',
-        cause: result?.error ?? result?.errorCode ?? t('common.error') };
+    const { delivered, staged } = readCaptureDeliveryDetails(result?.details);
+    if (!result?.ok && !delivered) return { ok: false, phase: 'delivery',
+        cause: result?.error ?? result?.errorCode ?? t('common.error'), ...(staged ? { staged: true } : {}) };
     const receipt = result?.ok ? result.result : delivered;
     const imageNumber = receipt && typeof receipt === 'object' && 'imageNumber' in receipt && typeof receipt.imageNumber === 'number'
         ? receipt.imageNumber : 1;

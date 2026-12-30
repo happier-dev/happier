@@ -83,12 +83,17 @@ const SELF_HOSTED_ORIGIN_FIELD = {
   secret: false as const,
 };
 
+const TOKEN_SCOPE_CHECKLIST_STEP = {
+  key: 'plugins.sentry.text.giveTheTokenOrgReadAndEvent',
+  fallback: 'Give the token org:read and event:read. Issue updates also need event:write. Looking up assignees also needs project:read.',
+};
+
 const TOKEN_FIELD = {
   id: 'token',
   title: { key: 'plugins.sentry.auth.token.title', fallback: 'Sentry auth token' },
   description: {
     key: 'plugins.sentry.auth.token.description',
-    fallback: 'An internal-integration or personal token with org:read and event:read. Issue writes additionally need event:write.',
+    fallback: 'An internal-integration or personal token with org:read and event:read. Issue writes additionally need event:write. Looking up assignees also needs project:read.',
   },
   schema: { type: 'string' as const, minLength: 1 },
   secret: true as const,
@@ -370,7 +375,7 @@ export const SENTRY_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://sentry.io',
-              checklist: [{ key: 'plugins.sentry.text.inYourSentryOrganizationSettingsCreateAn', fallback: 'In your Sentry organization settings, create an internal integration and its auth token, or use a personal auth token.' }, { key: 'plugins.sentry.text.giveTheTokenOrgReadAndEvent', fallback: 'Give the token org:read and event:read; issue updates also need event:write.' }, { key: 'plugins.sentry.text.copyTheTokenAndSelectTheRegion', fallback: 'Copy the token and select the region that stores your organization data.' }],
+              checklist: [{ key: 'plugins.sentry.text.inYourSentryOrganizationSettingsCreateAn', fallback: 'In your Sentry organization settings, create an internal integration and its auth token, or use a personal auth token.' }, TOKEN_SCOPE_CHECKLIST_STEP, { key: 'plugins.sentry.text.copyTheTokenAndSelectTheRegion', fallback: 'Copy the token and select the region that stores your organization data.' }],
               createKeyTitle: { key: 'plugins.sentry.text.openSentry', fallback: 'Open Sentry' },
             },
             credentialOrigin: 'authentication',
@@ -393,7 +398,7 @@ export const SENTRY_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://docs.sentry.io/api/auth/',
-              checklist: [{ key: 'plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth', fallback: 'Create an internal-integration or personal auth token on your own Sentry deployment.' }, { key: 'plugins.sentry.text.giveTheTokenOrgReadAndEvent', fallback: 'Give the token org:read and event:read; issue updates also need event:write.' }, { key: 'plugins.sentry.text.pasteTheTokenAndEnterTheUrl', fallback: 'Paste the token and enter the URL of that same deployment.' }],
+              checklist: [{ key: 'plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth', fallback: 'Create an internal-integration or personal auth token on your own Sentry deployment.' }, TOKEN_SCOPE_CHECKLIST_STEP, { key: 'plugins.sentry.text.pasteTheTokenAndEnterTheUrl', fallback: 'Paste the token and enter the URL of that same deployment.' }],
               createKeyTitle: { key: 'plugins.sentry.text.readSentryAuthenticationInstructions', fallback: 'Read Sentry authentication instructions' },
             },
             credentialOrigin: 'authentication',

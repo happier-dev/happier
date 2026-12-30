@@ -242,6 +242,28 @@ describe('Cloudflare Pages findPreview role (PF-02)', () => {
       .toBe('https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages/deployments?page=2');
   });
 
+  it.each(['unique', 'duplicate', 'no progress'] as const)('settles %s only after reading page 21', async scenario => {
+    const row = {
+      id: 'early-preview', environment: 'preview', url: 'https://early.existing-pages.pages.dev',
+      deployment_trigger: { type: 'ad_hoc', metadata: { branch: 'feat/cf-preview', commit_hash: headSha } },
+      latest_stage: { name: 'deploy', status: 'success' },
+    };
+    const seen: number[] = [];
+    const http = createPluginHttpFixture({ async request(input) {
+      const page = Number(new URL(input.url).searchParams.get('page') ?? '1');
+      seen.push(page);
+      const result = page === 1 ? [row] : page === 21 && scenario === 'duplicate' ? [{ ...row, id: 'late-preview' }] : [{ ...row, id: 'unrelated', environment: 'production' }];
+      const resultInfo = { page: page === 21 && scenario === 'no progress' ? 20 : page,
+        total_pages: scenario === 'no progress' ? 22 : 21 };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result, result_info: resultInfo })) };
+    } });
+    const signal = new AbortController().signal;
+    expect(await findPagesPreviewDeployment(findInput, { http, signal, now: () => 123 })).toMatchObject(scenario === 'unique'
+      ? { kind: 'matched', providerDeploymentId: 'early-preview' }
+      : { kind: 'unmatched' });
+    expect(seen).toEqual(Array.from({ length: 21 }, (_, index) => index + 1));
+  });
+
   it('batches N=4 visible PRs into exactly 1 Cloudflare Pages list read and correlates each PR locally (C9)', async () => {
     const sha41 = '1'.repeat(40);
     const sha42 = '2'.repeat(40);

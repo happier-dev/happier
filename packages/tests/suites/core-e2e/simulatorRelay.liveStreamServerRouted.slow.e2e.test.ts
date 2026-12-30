@@ -1,18 +1,29 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { io as socketIo, type Socket as SocketIoClient } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 
 import {
+  buildMachineScopedSocketAuth,
   MACHINE_LIVE_STREAM_SOCKET_EVENT,
   MachineLiveStreamRelayAuthorizationV1Schema,
   type MachineLiveStreamRelayAuthorizationV1,
 } from '@happier-dev/protocol';
+import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
+import type {
+  MachineLiveStreamRelayEnvelopeV1,
+  MachineLiveStreamWireEnvelopeV1,
+} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createMachineContentCodec } from '../../../../apps/cli/src/api/machine/machineStoredContent';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+
+import { createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import {
+  buildMachineInstallationProof,
   createMachineInstallationIdentityFixture,
   registerMachineIdentity,
 } from '../../src/testkit/machineIdentity';
@@ -38,27 +49,13 @@ function toBase64Url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url');
 }
 
-type RelayEnvelope = {
-  v: 1;
-  sourceMachineId: string;
-  targetMachineId: string;
-  viewerSocketId?: string;
-  message: unknown;
-};
-
 async function connectRawSocket(params: Readonly<{
   baseUrl: string;
-  token: string;
-  clientType: 'user-scoped' | 'machine-scoped';
-  machineId?: string;
+  auth: Record<string, unknown>;
 }>): Promise<SocketIoClient> {
   const socket = socketIo(params.baseUrl, {
     path: '/v1/updates/',
-    auth: {
-      token: params.token,
-      clientType: params.clientType,
-      ...(params.machineId ? { machineId: params.machineId } : {}),
-    },
+    auth: params.auth,
     transports: ['websocket'],
     reconnection: false,
     autoConnect: false,
@@ -66,7 +63,7 @@ async function connectRawSocket(params: Readonly<{
   socket.connect();
   await waitFor(() => socket.connected === true, {
     timeoutMs: 20_000,
-    context: `${params.clientType} socket connected`,
+    context: `${String(params.auth.clientType)} socket connected`,
   });
   return socket;
 }
@@ -76,9 +73,8 @@ function liveStreamFrameEnvelope(params: Readonly<{
   targetMachineId: string;
   viewerSocketId: string;
   streamId: string;
-  sequence: number;
-}>): RelayEnvelope {
-  const payloadBase64 = Buffer.from(new Uint8Array([1, 2, 3])).toString('base64');
+}>): MachineLiveStreamRelayEnvelopeV1 {
+  const payload = Buffer.from([1, 2, 3]);
   return {
     v: 1,
     sourceMachineId: params.sourceMachineId,
@@ -89,12 +85,12 @@ function liveStreamFrameEnvelope(params: Readonly<{
       frame: {
         v: 1,
         streamId: params.streamId,
-        sequence: params.sequence,
-        timestampMs: 2_000 + params.sequence,
-        payloadKind: params.sequence === 1 ? 'image_keyframe' : 'image_delta',
+        sequence: 1,
+        timestampMs: Date.now(),
+        payloadKind: 'image_keyframe',
         payloadEncoding: 'binary_base64',
-        payloadBase64,
-        payloadSizeBytes: 3,
+        payloadBase64: payload.toString('base64'),
+        payloadSizeBytes: payload.byteLength,
       },
     },
   };
@@ -139,34 +135,34 @@ describe('core layer: simulator live-stream relay server routing', () => {
     const auth = await createTestAuth(server.baseUrl);
     const attacker = await createTestAuth(server.baseUrl);
 
-    // Two real owned machines: the source (running the simulator) and the relay target.
-    const installation = createMachineInstallationIdentityFixture();
-    const sourceMachineId = `machine_${randomUUID()}`;
-    const targetMachineId = `machine_${randomUUID()}`;
-    expect((await registerMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: sourceMachineId, installation })).status).toBe(200);
-    expect((await registerMachineIdentity({ baseUrl: server.baseUrl, token: auth.token, machineId: targetMachineId })).status).toBe(200);
-    const attackerSourceMachineId = `machine_${randomUUID()}`;
-    const attackerTargetMachineId = `machine_${randomUUID()}`;
-    expect((await registerMachineIdentity({ baseUrl: server.baseUrl, token: attacker.token, machineId: attackerSourceMachineId })).status).toBe(200);
-    expect((await registerMachineIdentity({ baseUrl: server.baseUrl, token: attacker.token, machineId: attackerTargetMachineId })).status).toBe(200);
+    const baseUrl = server.baseUrl;
+    const registerInstalledMachine = async (account: typeof auth) => {
+      const terminal = await createTestTerminalAuth(baseUrl, account);
+      const installation = createMachineInstallationIdentityFixture();
+      const { machineId, status } = await registerMachineIdentity({ baseUrl, token: terminal.token, installation });
+      expect(status).toBe(200);
+      return { machineId, terminal, installation };
+    };
+    const sourceMachine = await registerInstalledMachine(auth);
+    const sourceMachineId = sourceMachine.machineId;
+    const { machineId: targetMachineId } = await registerInstalledMachine(auth);
+    const { machineId: attackerSourceMachineId } = await registerInstalledMachine(attacker);
+    const { machineId: attackerTargetMachineId } = await registerInstalledMachine(attacker);
 
     // Two browser tabs (user-scoped sockets) of the same account.
-    const viewerTab1 = await connectRawSocket({ baseUrl: server.baseUrl, token: auth.token, clientType: 'user-scoped' });
-    const viewerTab2 = await connectRawSocket({ baseUrl: server.baseUrl, token: auth.token, clientType: 'user-scoped' });
+    const viewerAuth = { token: auth.token, clientType: 'user-scoped' };
+    const viewerTab1 = await connectRawSocket({ baseUrl, auth: viewerAuth });
+    const viewerTab2 = await connectRawSocket({ baseUrl, auth: viewerAuth });
     sockets.push(viewerTab1, viewerTab2);
     expect(typeof viewerTab1.id).toBe('string');
 
-    const tab1Frames: RelayEnvelope[] = [];
-    const tab2Frames: RelayEnvelope[] = [];
-    const isFrame = (payload: RelayEnvelope): boolean =>
-      typeof payload?.message === 'object'
-      && payload.message !== null
-      && (payload.message as { kind?: unknown }).kind === 'frame';
-    viewerTab1.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (payload: RelayEnvelope) => {
-      if (isFrame(payload)) tab1Frames.push(payload);
+    const tab1Frames: MachineLiveStreamWireEnvelopeV1[] = [];
+    const tab2Frames: MachineLiveStreamWireEnvelopeV1[] = [];
+    viewerTab1.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (payload: MachineLiveStreamWireEnvelopeV1) => {
+      if (payload.message.kind === 'frame') tab1Frames.push(payload);
     });
-    viewerTab2.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (payload: RelayEnvelope) => {
-      if (isFrame(payload)) tab2Frames.push(payload);
+    viewerTab2.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (payload: MachineLiveStreamWireEnvelopeV1) => {
+      if (payload.message.kind === 'frame') tab2Frames.push(payload);
     });
 
     const streamId = `stream_${randomUUID()}`;
@@ -231,23 +227,44 @@ describe('core layer: simulator live-stream relay server routing', () => {
         timeoutMs: 20_000,
       },
     );
-    expect(mintResponse.data.ok).toBe(true);
-    const parsed = MachineLiveStreamRelayAuthorizationV1Schema.safeParse(mintResponse.data.relayAuthorization);
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) {
-      throw new Error(`mint failed: ${JSON.stringify(mintResponse.data)}`);
-    }
-    const authorization: MachineLiveStreamRelayAuthorizationV1 = parsed.data;
+    expect(mintResponse.data.ok, mintResponse.data.reasonCode).toBe(true);
+    const authorization: MachineLiveStreamRelayAuthorizationV1 =
+      MachineLiveStreamRelayAuthorizationV1Schema.parse(mintResponse.data.relayAuthorization);
     expect(authorization.payload.viewerSocketId).toBe(viewerSocketId);
 
     // The source daemon connects as a machine-scoped socket and starts the stream.
+    const { terminal, installation } = sourceMachine;
     const source = await connectRawSocket({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      clientType: 'machine-scoped',
-      machineId: sourceMachineId,
+      baseUrl,
+      auth: buildMachineScopedSocketAuth({
+        token: terminal.token,
+        machineId: sourceMachineId,
+        installationId: installation.installationId,
+        installationPublicKey: installation.publicKeyBase64,
+        installationProof: buildMachineInstallationProof({
+          installationId: installation.installationId,
+          machineId: sourceMachineId,
+          privateKeyBase64: installation.privateKeyBase64,
+          accountId: readAccountIdFromToken(terminal.token),
+        }),
+      }),
     });
     sockets.push(source);
+
+    const codec = createMachineContentCodec({ encryptionKey: randomBytes(32), encryptionVariant: 'dataKey' });
+    if (codec.mode !== 'e2ee') throw new Error('Expected an encrypted Machine stream fixture');
+    const sealed = await sealMachineLiveStreamEnvelopeV1(
+      liveStreamFrameEnvelope({ sourceMachineId, targetMachineId, viewerSocketId, streamId }),
+      { mode: codec.mode, cipher: { encryptRaw: codec.encodeRpc, decryptRaw: codec.decodeRpc } },
+    );
+    if (!sealed.ok) throw new Error(sealed.code);
+
+    let relayError: string | undefined;
+    source.on(SOCKET_RPC_EVENTS.ERROR, (event: { type?: unknown; error?: unknown }) => {
+      if (event.type === 'machine-live-stream' && typeof event.error === 'string' && /^[a-z][a-z0-9_]*$/.test(event.error)) {
+        relayError = event.error;
+      }
+    });
 
     source.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, {
       v: 1,
@@ -274,23 +291,15 @@ describe('core layer: simulator live-stream relay server routing', () => {
       },
     });
 
-    // Push frames until the bound tab observes one (start processing is async on the server).
-    let sequence = 0;
-    await waitFor(() => {
-      sequence += 1;
-      source.emit(
-        MACHINE_LIVE_STREAM_SOCKET_EVENT,
-        liveStreamFrameEnvelope({ sourceMachineId, targetMachineId, viewerSocketId, streamId, sequence: Math.max(1, sequence) }),
-      );
-      return tab1Frames.length > 0;
-    }, {
+    // The relay serializes the first frame behind the pending START admission.
+    source.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, sealed.value);
+    await waitFor(() => tab1Frames.length > 0 || relayError !== undefined, {
       timeoutMs: 30_000,
-      intervalMs: 250,
       context: 'viewer tab 1 receives a server-relayed live-stream frame',
     });
 
-    expect(tab1Frames.length).toBeGreaterThan(0);
-    expect((tab1Frames[0].message as { frame?: { streamId?: string } }).frame?.streamId).toBe(streamId);
+    expect(relayError).toBeUndefined();
+    expect(tab1Frames[0].message).toMatchObject({ kind: 'frame', frame: { streamId, payload: { t: 'encrypted' } } });
 
     // Give the server a beat to (incorrectly) fan out before asserting tab 2 isolation.
     await sleep(750);

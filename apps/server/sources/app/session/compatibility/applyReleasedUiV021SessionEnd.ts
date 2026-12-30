@@ -1,6 +1,4 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
@@ -12,13 +10,13 @@ import {
     type ClientConnection,
     eventRouter,
 } from "@/app/events/eventRouter";
-import { activityCache } from "@/app/presence/sessionCache";
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
     applyLatestSessionTurnEndInTx,
     writeSessionRuntimeActivityObserverLossInTx,
 } from "@/app/session/sessionWriteService";
+import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
 import { assertSessionOwnerInTx } from '@/app/session/access/sessionAccess';
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
@@ -73,6 +71,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                 archivedAt: true,
                 active: true,
                 lastActiveAt: true,
+                publisherGenerationLastActiveAt: true,
                 ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                 pendingCount: true,
                 pendingBlockedCount: true,
@@ -124,22 +123,28 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             throw new Error(`Released UI Stop could not clear Runtime Activity: ${activity.reason}`);
         }
 
-        if (session.active) {
+        // This is a Stop, also when the runner was already gone.
+        await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.sessionId, accountId: params.accountId });
+        const retiresPublisher = session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime();
+        if (session.active || retiresPublisher) {
             await tx.session.update({
                 where: { id: params.sessionId },
                 data: {
-                    active: false,
-                    lastActiveAt: new Date(params.observedAt),
-                    thinking: false,
-                    thinkingAt: new Date(params.observedAt),
+                    ...(session.active ? {
+                        active: false,
+                        lastActiveAt: new Date(params.observedAt),
+                        thinking: false,
+                        thinkingAt: new Date(params.observedAt),
+                    } : {}),
+                    ...(retiresPublisher ? { publisherGenerationLastActiveAt: null } : {}),
                 },
                 select: { id: true },
             });
-            await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
+            if (session.active) await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
         }
 
         const turnApplied = turn?.ok === true && turn.didApply;
-        const didApply = session.active || turnApplied || activity.status === "applied";
+        const didApply = session.active || retiresPublisher || turnApplied || activity.status === "applied";
         if (!didApply) return { status: "unchanged" as const };
 
         const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId: params.sessionId, usageAccountingChanged: false });
@@ -153,19 +158,9 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
         const lastRuntimeIssue = turn?.ok
             ? turn.lastRuntimeIssue
             : parseStoredRuntimeIssue(session.lastRuntimeIssue);
-        const nextStoredRuntimeIssue = turn?.ok
-            ? (turn.lastRuntimeIssue ? JSON.stringify(turn.lastRuntimeIssue) : null)
-            : session.lastRuntimeIssue;
-        const badgeAttentionChanged = didSessionActivityBadgeSignalChange(session, {
-            ...session,
-            active: false,
-            latestTurnStatus,
-            lastRuntimeIssue: nextStoredRuntimeIssue,
-        });
         return transactionResult(() => ({
             status: "applied" as const,
             recipientCursors: resolveSessionAccountChangePublications(recipientCursors),
-            badgeAttentionChanged,
             activeChanged: session.active,
             activeAt: params.observedAt,
             activityChanged: activity.status === "applied",
@@ -180,9 +175,6 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
 
     if (result.status !== "applied") return result;
     const skipSenderConnection = resolveSessionTurnUpdateSkipSenderConnection(params.connection);
-    if (result.activeChanged) {
-        activityCache.markSessionInactive(params.sessionId, params.accountId, params.observedAt);
-    }
     const session = await loadSessionTranscriptPublicationRecipientProjection(params.sessionId);
     if (session) {
         await Promise.all(result.recipientCursors.map(async ({ accountId, cursor }) => {
@@ -218,10 +210,6 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             });
         }));
     }
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: result.badgeAttentionChanged,
-        sessionId: params.sessionId,
-    });
     if (result.activeChanged) {
         eventRouter.emitEphemeral({
             userId: params.accountId,

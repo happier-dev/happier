@@ -98,7 +98,7 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
     const drafting = pathname === '/settings/teams/new' && collection.showCreateTeam;
     const total = collection.activeRows.length;
     const searchable = collection.searchable;
-    const noMatches = total > 0 && collection.visibleActiveRows.length === 0;
+    const { searchEmptyKey } = collection;
 
     const rows: CollectionRailRow[] = [];
     const add = (key: string, render: () => React.ReactElement, estimatedHeightPx?: number) => rows.push({ key, render, estimatedHeightPx });
@@ -125,9 +125,9 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
         </View>);
     }
     // An empty collection is said once, by its page beside the rail (DR-19); the rail adds no line.
-    if (noMatches) {
+    if (searchEmptyKey) {
         add('search-empty', () => <Item testID="teams-directory-search-empty"
-            title={t(collection.activeIncomplete ? 'teams.directory.noLoadedMatches' : 'teams.directory.noMatches')}
+            title={t(searchEmptyKey)}
             mode="info" density="compact" />);
     }
     addTeams('active', collection.visibleActiveRows);
@@ -140,7 +140,7 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
     // the rail to report failures of the active list.
     const directoryPageReportsFailure = props.isDirectoryIndex === true;
     if (!directoryPageReportsFailure && unavailableHomes.length > 0) {
-        add('unavailable-homes', () => <UnavailableHomesRail homes={unavailableHomes} onRetry={active.refresh} />);
+        add('unavailable-homes', () => <UnavailableHomesRail homes={unavailableHomes} onRetry={active.refreshHome} />);
     }
     if (collection.offerArchived && !activeUnknown) {
         add('toggle-archived', () => (
@@ -164,9 +164,9 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
                 add('archived-empty', () => <Item testID="teams-directory-archived-empty" title={t('teams.directory.archivedEmpty')}
                     mode="info" density="compact" />);
             }
-            if (!directoryPageReportsFailure && collection.showArchived && !collection.archivedPending && collection.archived.unavailableHomes.length > 0) {
+            if (collection.showArchived && !collection.archivedPending && collection.archived.unavailableHomes.length > 0) {
                 add('archived-unavailable', () => <UnavailableHomesRail homes={collection.archived.unavailableHomes}
-                    onRetry={collection.archived.refresh} testIDPrefix="teams-archived-home-unavailable" />);
+                    onRetry={collection.archived.refreshHome} testIDPrefix="teams-archived-home-unavailable" />);
             }
             if (collection.showArchived && collection.archived.hasMore) {
                 add('archived-load-more', () => <Item testID="teams-directory-archived-load-more" title={t('homeGovernance.loadMore')}
@@ -213,7 +213,7 @@ const RAIL_CONTENT_CONTAINER_STYLE = { paddingBottom: 16 } as const;
 
 const UnavailableHomesRail = React.memo(function UnavailableHomesRail(props: Readonly<{
     homes: readonly TeamsDirectoryUnavailableHome[];
-    onRetry: () => void;
+    onRetry: (serverId: string) => void;
     testIDPrefix?: string;
 }>) {
     const router = useRouter();

@@ -5,6 +5,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ManagedMachinePresetListInputV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginSettingSetupObservation } from '@/components/settings/plugins/model/pluginSettingSetupObservation';
 import type { StorePresetChoice } from './StoreAddToPreset';
@@ -195,6 +196,107 @@ it.each(['press', 'command'] as const)('opens the setup row and both recipe choi
     });
 });
 
+it('keeps a shared preset visible until its recipient key arrives', async () => {
+    const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+    const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } =
+        await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { getRandomBytes } = await import('@/platform/cryptoRandom');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { StorePresetsShelf } = await import('./StorePresetsShelf');
+    const { t } = await import('@/text');
+    const accountId = 'member';
+    const homeId = 'srv_shared_tools';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(43), 'base64url') };
+    const { serverId, currentness } = await addSealingAccountHomeForTests(home, { name: 'Team presets',
+        serverUrl: 'https://shared-tools.test', serverIdentityId: homeId, accountId, currentAccount: true, credentials });
+    await act(async () => { await storage.getState().activateSettingsScope({ serverId, accountId }); });
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const id = 'shared-tools';
+    const setup = { scripts: [{ body: 'echo ready' }] };
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId, encryption, preset: {
+        presetId: id, teamId: 'team', content: { v: 1, name: 'Shared tools', setup }, randomBytes: getRandomBytes,
+        recipientCensus: [createManagedPresetRecipientCensusFixture({
+            accountId, currentness, contentPublicKey: encryption.contentDataKey,
+        })],
+    } });
+    const ready = createPlainManagedMachinePresetFixture({ id: 'personal', homeId, name: 'Personal tools',
+        revision: 1, owner: { kind: 'account', accountId }, setup });
+    const shared = { id, homeId, revision: 1, owner: { kind: 'team', teamId: 'team' },
+        contentEncryptionMode: 'e2ee', ...sealed };
+    let listed: readonly (typeof shared | typeof ready)[] = [{ ...shared, recipients: [] }];
+    home.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'listed', presets: listed } }) });
+    async function publishList(presets: typeof listed) {
+        listed = presets;
+        await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { source: 'socket', changeKinds: ['account'] }));
+    }
+
+    const onChoose = vi.fn();
+    const screen = await renderScreen(<>
+        <StorePresetsShelf presented query="" />
+        <StoreAddToPresetButton serverId={serverId} item={item} name="Google Chrome" onChoose={onChoose} testID="shared-door" />
+    </>);
+    await screen.pressByTestIdAsync('shared-door');
+    const row = `store.kind.software.row.preset:${serverId}:${id}`;
+    const choice = `shared-door.preset.${id}`;
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.software.presets.empty')).toBeNull();
+        const shelfRow = screen.findHostByTestId(row);
+        expect(shelfRow).not.toBeNull();
+        const props = shelfRow!.props;
+        const disabled = props.disabled ?? props.accessibilityState?.disabled ?? props['aria-disabled'];
+        expect(disabled === true || typeof props.onPress !== 'function').toBe(true);
+        expect(screen.getTextContent(screen.findByTestId(row)!)).toContain(t('machinePresets.keyPendingReason'));
+        expect(screen.findByTestId(choice)?.props.disabled).toBe(true);
+    });
+
+    await publishList([ready, ...listed]);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('shared-door.preset.personal')).not.toBeNull();
+        expect(screen.findByTestId(choice)?.props.disabled).toBe(true);
+    });
+    await publishList([ready, shared]);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(choice)).not.toBeNull();
+        expect(screen.findByTestId(choice)?.props.disabled).not.toBe(true);
+    });
+    await screen.pressByTestIdAsync(choice);
+    expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ serverId, preset: expect.objectContaining({ id, name: 'Shared tools' }) }));
+    routerPush.mockClear();
+    await screen.pressByTestIdAsync(row);
+    expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(id));
+});
+
+it('keeps preset Retry visible when the Software search has no matched preset', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { StorePresetsShelf } = await import('./StorePresetsShelf');
+    const { t } = await import('@/text');
+    const accountId = 'owner';
+    const serverId = await home.addHome({ name: 'Presets', serverUrl: 'https://filtered-presets.test',
+        serverIdentityId: 'srv_filtered_presets', accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    await act(async () => { await storage.getState().activateSettingsScope({ serverId, accountId }); });
+    let available = false;
+    const path = '/v1/machines/presets/list';
+    home.answer(serverId, path, { select: () => available ? { body: { kind: 'listed', presets: [] } }
+        : { status: 503, body: { error: 'unavailable' } } });
+    const screen = await renderScreen(<StorePresetsShelf presented query="no such preset" />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.presets.state')).not.toBeNull());
+    available = true;
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const failure = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'store.software.presets.state');
+    expect(failure?.props.action?.label).toBe(t('common.retry'));
+    await act(async () => { await failure?.props.action?.onPress(); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.presets')).toBeNull());
+    expect(home.requestsFor(path).length).toBeGreaterThan(1);
+});
+
 it('reads one of two preset pages on open and keeps both pages after Load more', async () => {
     const homeId = 'srv_picker_pages';
     const accountId = 'owner';
@@ -205,10 +307,12 @@ it('reads one of two preset pages on open and keeps both pages after Load more',
         setup: { scripts: [{ body: 'echo ready' }] },
     }));
     home.answer(serverId, '/v1/machines/presets/list', { select: raw => {
-        const { cursor } = raw as { cursor?: string };
-        return { body: cursor === 'next'
-            ? { kind: 'listed', presets: presets.slice(50) }
-            : { kind: 'listed', presets: presets.slice(0, 50), cursor: 'next' } };
+        // The Home pages only a list that names a limit.
+        const { cursor, limit } = ManagedMachinePresetListInputV1Schema.parse(raw);
+        const rest = cursor === 'next' ? presets.slice(50) : presets;
+        return { body: limit === undefined || rest.length <= limit
+            ? { kind: 'listed', presets: rest }
+            : { kind: 'listed', presets: rest.slice(0, limit), cursor: 'next' } };
     } });
     const onChoose = vi.fn();
     const screen = await renderScreen(<StoreAddToPresetButton serverId={serverId} item={item} name="Google Chrome"
@@ -235,6 +339,20 @@ it('reads one of two preset pages on open and keeps both pages after Load more',
     await act(async () => menu().props.onOpenChange(true));
     expect(requests()).toHaveLength(2);
     expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-50' }));
+
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { flushHookEffects } = await import('@/dev/testkit');
+    await act(async () => menu().props.onOpenChange(false));
+    presets[0] = createPlainManagedMachinePresetFixture({ id: 'preset-0', homeId, owner: { kind: 'account', accountId },
+        name: 'Updated preset', revision: 2, setup: { scripts: [{ body: 'echo ready' }] } });
+    await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+        { source: 'socket', changeKinds: ['account'] }));
+    await flushHookEffects();
+    expect(requests()).toHaveLength(2);
+    await act(async () => menu().props.onOpenChange(true));
+    await waitForHomeGovernance(() => expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-0', title: 'Updated preset' })));
 });
 
 it('says why its presets could not be read, with Retry, instead of an empty menu', async () => {

@@ -28,6 +28,8 @@ export function CapabilityDetailHeader(props: Readonly<{
     status?: CapabilityStatus | null;
     /** Rare operations behind ⋯ (Duplicate, Copy install link). */
     menuItems?: readonly PageHeaderMenuAction[];
+    /** A Store listing: on a phone page its ⋯ stands in the bar, beside the listing's name (lab store `h:detail`). */
+    menuInPhoneBar?: boolean;
     /** An identifier under the facts, in mono (a registry id). */
     mono?: string;
     /** The registry verified the publisher of that identifier: a shield leads it. */
@@ -61,7 +63,7 @@ export function CapabilityDetailHeader(props: Readonly<{
             menu={props.menuItems && props.menuItems.length > 0
                 ? <PageHeaderMenu testID={`${props.testID}.menu`} actions={props.menuItems} />
                 : undefined}
-            actionsPlacement="page"
+            {...(props.menuInPhoneBar ? {} : { actionsPlacement: 'page' as const })}
             primaryAction={props.primaryAction}
             cancelAction={props.cancelAction}
             {...(props.details ? { details: props.details, detailsPlacement: 'column' as const } : {})}

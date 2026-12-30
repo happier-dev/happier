@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -50,6 +49,19 @@ test('source guest payload defaults to the current native target without a confi
     { HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: '   ' }]) {
     assert.deepEqual(readSourceGuestPayloadTargets(env), [{ target, relativeDir: '' }]);
   }
+});
+
+test('x64 source guest packaging refuses an ARM64 executable before staging', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-guest-foreign-target-' });
+  const target = CLI_BINARY_TARGETS.find(candidate => candidate.os === 'linux' && candidate.arch === 'arm64');
+  const outputDir = fixture.path('output');
+  await assert.rejects(buildSourceGuestPayload({
+    repoDir: fixture.path('missing-source'), sourceRepoDir: fixture.path('missing-source'), outputDir,
+    targets: [{ target, relativeDir: 'linux-arm64' }], sourceCapture: {}, env: {},
+  }), /requires a native builder.*linux-arm64.*archive/i);
+  assert.equal(existsSync(outputDir), false);
 });
 
 test('registered archive for a locally rebuilt target logs why it is skipped', () => {
@@ -240,7 +252,7 @@ test('guest payload builds from a pin that predates consumed-source reporting', 
   assert.equal((await import(pathToFileURL(join(payload.root, 'package-dist/index.mjs')))).snapshot, 'captured');
 });
 
-test('retained guest payloads skip CLI code preparation on warm single and multi-target requests', compilerFixtureOptions, async t => {
+test('retained guest payloads skip CLI code preparation on warm flat and target-directory requests', compilerFixtureOptions, async t => {
   const { fixture, repoDir, cliDir, env, target } = await createGuestPayloadFixture(t, { admission: false });
   const projection = join(cliDir, 'scripts/build-owned/generateBundledPluginEntries.ts');
   const calls = fixture.path('guest-code-preparations');
@@ -250,44 +262,34 @@ test('retained guest payloads skip CLI code preparation on warm single and multi
     import {appendFileSync as recordPreparation} from 'node:fs';
     recordPreparation(${JSON.stringify(calls)}, 'build\\n');
   `);
-  const crossTarget = target.os === 'linux' && target.arch === 'x64'
-    ? CLI_BINARY_TARGETS.find(candidate => candidate.os === 'linux' && candidate.arch === 'arm64') : undefined;
-  const requests = [[{ target, relativeDir: '' }], ...(crossTarget ? [[{ target, relativeDir: '' },
-    { target: crossTarget, relativeDir: 'linux-arm64' }]] : [])];
-  for (const targets of requests) await t.test(targets.length === 1 ? 'single target' : 'multi-target layout', async () => {
+  for (const relativeDir of ['', `${target.os}-${target.arch}`]) await t.test(relativeDir || 'flat layout', async () => {
+    const layout = relativeDir || 'flat';
     const build = async name => {
       const outputDir = fixture.path('output', name);
       await mkdir(outputDir, { recursive: true });
       const { payload } = await runFixtureGuestPackage({ repoDir, sourceRepoDir: repoDir, dependencyRootDir: repoDir,
-        outputDir, targets,
+        outputDir, targets: [{ target, relativeDir }],
         retention: { baseDir: fixture.path('trees', createHash('sha256').update(name).digest('hex')), supportFingerprint: 'fixture-support' },
       }, { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' });
       return payload;
     };
-    const first = await build(`${targets.length}-cold`);
+    const first = await build(`${layout}-cold`);
     const prepared = await readFile(calls, 'utf8');
     assert.ok(prepared, 'the cold request crosses the real code preparation boundary');
-    await writeFile(join(cliDir, 'src/guest-only.ts'), `export const guest = "${targets.length} unused";`);
-    const warm = await build(`${targets.length}-warm`);
+    await writeFile(join(cliDir, 'src/guest-only.ts'), `export const guest = "${layout} unused";`);
+    const warm = await build(`${layout}-warm`);
     assert.equal(await readFile(calls, 'utf8'), prepared, 'warm reuse does zero CLI code preparation');
     assert.equal(warm.identity, first.identity);
     assert.deepEqual(warm.targetIdentities, first.targetIdentities);
     const tarPath = createRequire(join(repoDir, 'packages/cli-common/package.json')).resolve('tar');
     const { list } = await import(pathToFileURL(tarPath));
-    for (const [index, { target, relativeDir }] of targets.entries()) {
-      const archive = warm.archives.find(entry => entry.target.os === target.os && entry.target.arch === target.arch);
-      assert.equal(archive.sha256, first.archives[index].sha256);
-      const entries = [];
-      await list({ file: archive.archivePath, onReadEntry: entry => entries.push(entry.path) });
-      assert.ok(entries.includes(`${relativeDir || 'guest-payload'}/package-dist/index.mjs`));
-      for (const other of targets) {
-        if (other.relativeDir && other !== targets[index]) {
-          assert.ok(!entries.some(path => path.startsWith(`guest-payload/${other.relativeDir}/`)));
-        }
-      }
-      assert.equal((await import(pathToFileURL(join(warm.root, relativeDir, 'package-dist/index.mjs')))).snapshot, 'captured');
-    }
-    if (targets.length === 1) {
+    const [archive] = warm.archives;
+    assert.equal(archive.sha256, first.archives[0].sha256);
+    const entries = [];
+    await list({ file: archive.archivePath, onReadEntry: entry => entries.push(entry.path) });
+    assert.ok(entries.includes(`${relativeDir || 'guest-payload'}/package-dist/index.mjs`));
+    assert.equal((await import(pathToFileURL(join(warm.root, relativeDir, 'package-dist/index.mjs')))).snapshot, 'captured');
+    if (!relativeDir) {
       const index = join(cliDir, 'src/index.ts');
       await writeFile(index, 'export const snapshot = "new captured CLI entry";');
       try {
@@ -389,8 +391,8 @@ test('guest payload retains host and target holders and includes native support 
   assert.equal(cliDistBuildManifest.readCliDistBuildManifest(join(payloadDir, 'package-dist/index.mjs')).manifest.fingerprint,
     codeIdentity, 'support-only changes leave the authored CLI graph unchanged');
   assert.notEqual(changed.identity, first.identity, 'payload identity must include changed native support bytes');
-  // The host and guest compile the same captured crates. A second cold target
-  // here holds every other source-bundle waiter behind the same producer.
+  // The guest package takes the native programs that its Home build made from
+  // the same captured crates: each of them is compiled once.
   await mkdir(join(iroh, 'src'), { recursive: true });
   await writeFile(join(iroh, 'src/nodeNative.ts'), 'export const marker = import.meta.url;');
   await writeFile(join(cliDir, 'src/index.ts'), "export { marker } from '../../../packages/iroh-native/src/nodeNative';");
@@ -399,12 +401,12 @@ test('guest payload retains host and target holders and includes native support 
   const runtime = await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('runtime'), component: 'daemon', env });
   assert.ok(runtime.guestPayload);
   const dirs = (await readFile(targets, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.ok(dirs.length >= 2 * nativeFiles.length);
-  assert.deepEqual([...new Set(dirs)], [dirs[0]], 'guest must reuse the daemon Cargo target for the same captured sources');
+  assert.equal(dirs.length, nativeFiles.length, 'the guest must not compile a program again that its Home build made');
+  assert.deepEqual([...new Set(dirs)], [dirs[0]], 'one Cargo target serves the same captured sources');
   await writeFile(join(cliDir, 'package.json'), JSON.stringify(hostManifest));
 });
 
-test('source Home registers a Mac-native archive alongside its own payload without cross-building', compilerFixtureOptions, async t => {
+test('source Home registers native archives alongside its own payload without cross-building', compilerFixtureOptions, async t => {
   const { fixture, repoDir, native, env, target } = await createGuestPayloadFixture(t);
   if (target.os !== 'linux') return t.skip('Linux Home registration of a Mac-native archive');
   const build = native?.build ?? buildSourceRuntimeBundle;
@@ -420,22 +422,34 @@ test('source Home registers a Mac-native archive alongside its own payload witho
   await writeFile(archivePath, bytes);
   const mac = { target: { os: 'darwin', arch: 'arm64' },
     sha256: createHash('sha256').update(bytes).digest('hex'), archivePath };
+  const archives = [mac];
+  if (target.arch === 'x64') {
+    const armArchive = fixture.path('linux-arm64.tar.gz');
+    const armBytes = Buffer.from('archive emitted by the native Linux ARM64 compiler boundary');
+    await writeFile(armArchive, armBytes);
+    archives.push({ target: { os: 'linux', arch: 'arm64' },
+      sha256: createHash('sha256').update(armBytes).digest('hex'), archivePath: armArchive });
+  }
   const registeredEnv = { ...options.env,
-    HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({ archives: [mac] }) };
+    HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({ archives }) };
   assert.deepEqual(projectRemoteGuestCliPayloadEnvironment(registeredEnv), {
     HAPPIER_DEV_GUEST_CLI_EXPORT: '1', HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: registeredEnv.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA,
   }, 'remote reload forwards the archive registration even without an unpacked-root override');
   const registered = await build({ ...options, stackBaseDir: fixture.path('stacks/export-consumer'),
     env: { ...registeredEnv, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'guest' } });
-  const retained = registered.guestPayload.archives.find(archive => archive.target.os === 'darwin' && archive.target.arch === 'arm64');
-  assert.ok(retained, 'Linux preparation must retain the registered native Mac archive');
-  assert.notEqual(retained.archivePath, archivePath);
-  assert.equal(retained.sha256, mac.sha256);
-  assert.deepEqual(await readFile(retained.archivePath), bytes);
+  for (const imported of archives) {
+    const retained = registered.guestPayload.archives.find(archive =>
+      archive.target.os === imported.target.os && archive.target.arch === imported.target.arch);
+    assert.ok(retained, 'Linux preparation must retain the registered native archive');
+    assert.notEqual(retained.archivePath, imported.archivePath);
+    assert.equal(retained.sha256, imported.sha256);
+    assert.deepEqual(await readFile(retained.archivePath), await readFile(imported.archivePath));
+  }
   assert.deepEqual(JSON.parse(registered.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA).archives, registered.guestPayload.archives);
   assert.equal(registered.guestPayload.archives.some(archive => archive.target.os === 'darwin' && archive.target.arch === 'x64'), false);
+  const retainedMac = registered.guestPayload.archives.find(archive => archive.target.os === 'darwin' && archive.target.arch === 'arm64');
   await writeFile(archivePath, 'changed transfer bytes');
-  assert.deepEqual(await readFile(retained.archivePath), bytes, 'retention owns a copy independent of the imported file');
+  assert.deepEqual(await readFile(retainedMac.archivePath), bytes, 'retention owns a copy independent of the imported file');
   const removed = await build({ ...options, stackBaseDir: fixture.path('stacks/export-consumer'),
     env: { ...options.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'guest' } });
   assert.equal(removed.guestPayload.archives.some(archive => archive.target.os === 'darwin'), false,
@@ -541,11 +555,9 @@ test('guest payload and daemon retain the same captured source after live edits 
     await writeFile(join(mixedRoot, 'tools/unpacked/.happier-tools-manifest.json'),
       JSON.stringify({ platformDir: resolveCliToolsPlatformDir(target), tools: {} }));
     await mkdir(join(mixedRoot, crossId));
-    const mixed = await build({ ...options, env: { ...env, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: mixedRoot } });
-    assert.deepEqual(Object.keys(mixed.guestPayload.targetIdentities).sort(), [targetId, crossId].sort());
-    assert.equal((await import(pathToFileURL(join(mixed.guestPayload.root, 'package-dist/index.mjs')))).snapshot, 'captured');
-    assert.equal((await import(pathToFileURL(join(mixed.guestPayload.root, crossId, 'package-dist/index.mjs')))).snapshot, 'captured',
-      'the flat fallback must be built before exact target directories so both remain retained');
+    await assert.rejects(build({ ...options, env: { ...env, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: mixedRoot } }),
+      { code: 'source_runtime_producer_failed', phase: 'source-producer' },
+      'a mixed root may not silently publish just its native target');
   }
   const foreign = CLI_BINARY_TARGETS.find(candidate => candidate.os !== target.os);
   await mkdir(join(collection, `${foreign.os}-${foreign.arch}`));

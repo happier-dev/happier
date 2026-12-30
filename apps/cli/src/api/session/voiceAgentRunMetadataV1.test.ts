@@ -44,8 +44,27 @@ describe('mergeVoiceAgentRunMetadataFromExecutionRun', () => {
         },
         updatedAtMs: 123,
         transcriptContractVersion: VOICE_AGENT_RUN_TRANSCRIPT_CONTRACT_VERSION,
+        transcriptEpoch: 11,
       },
     });
+  });
+
+  it('keeps the new conversation pointer when an earlier Run settles after Forget', () => {
+    const newRun = {
+      runId: 'run_after_forget', callId: 'call_after_forget', sidechainId: 'side_after_forget',
+      intent: 'voice_agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 200, transcript: { persistenceMode: 'persistent', epoch: 2 },
+    } as const;
+    const metadata = mergeVoiceAgentRunMetadataFromExecutionRun({ metadata: {}, run: newRun, nowMs: 200 });
+
+    const afterStop = mergeVoiceAgentRunMetadataFromExecutionRun({ metadata, run: {
+      ...newRun, runId: 'run_before_forget', callId: 'call_before_forget', sidechainId: 'side_before_forget',
+      status: 'cancelled', startedAtMs: 100, finishedAtMs: 300, transcript: { persistenceMode: 'persistent', epoch: 1 },
+    }, nowMs: 300 });
+
+    expect(afterStop).toEqual(metadata);
+    expect(afterStop).toMatchObject({ voiceAgentRunV1: { runId: newRun.runId, transcriptEpoch: 2 } });
   });
 
   it('preserves existing welcomedEpoch and never re-emits a legacy streamId', () => {
@@ -152,6 +171,7 @@ describe('mergeVoiceAgentRunMetadataFromExecutionRun', () => {
         },
         updatedAtMs: 123,
         transcriptContractVersion: 2,
+        transcriptEpoch: 11,
         welcomedEpoch: 11,
       },
       },

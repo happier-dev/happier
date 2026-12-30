@@ -28,7 +28,7 @@ export type HoverPreviewScope = Readonly<{
     dispose: () => void;
 }>;
 
-type HoverPreviewMember = { close: () => void };
+type HoverPreviewMember = { close: () => void; mode: HoverPreviewMode };
 
 export function createHoverPreviewScope(openDelayMs: number): HoverPreviewScope {
     let reopenTimer: ReturnType<typeof setTimeout> | null = null;
@@ -119,11 +119,12 @@ export function useHoverPreviewPopover<T = true>(params: Readonly<{
 
     // This preview as a member of its scope: showing, it closes the one that showed before it; another
     // member opening closes it at once, without its leave grace.
-    const [member] = React.useState<HoverPreviewMember>(() => ({ close: () => {} }));
+    const [member] = React.useState<HoverPreviewMember>(() => ({ close: () => {}, mode: 'closed' }));
     member.close = () => {
         clearTimer();
         setState(closed);
     };
+    member.mode = state.mode;
     const shown = state.mode !== 'closed';
     React.useEffect(() => {
         if (!shown) return;
@@ -137,6 +138,7 @@ export function useHoverPreviewPopover<T = true>(params: Readonly<{
 
     const enterTrigger = React.useCallback((target: T) => {
         clearTimer();
+        if (state.mode === 'open' || scope.showing.current?.mode === 'open') return;
         if (state.mode === 'closed') {
             const another = scope.showing.current !== null && scope.showing.current !== member;
             if (another || scope.warm()) {
@@ -145,7 +147,10 @@ export function useHoverPreviewPopover<T = true>(params: Readonly<{
                 return;
             }
             timerRef.current = setTimeout(
-                () => setState((current) => (current.mode === 'closed' ? { mode: 'preview', target } : current)),
+                () => {
+                    if (scope.showing.current?.mode === 'open') return;
+                    setState((current) => (current.mode === 'closed' ? { mode: 'preview', target } : current));
+                },
                 scope.openDelayMs,
             );
             return;

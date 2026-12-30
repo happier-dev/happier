@@ -29,7 +29,7 @@ import {
   usePluginHostApi,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
-import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from '../consoleParameters.js';
+import { parameterInput, readConsoleParameter, type ConsoleParameterInputs } from '../consoleParameters.js';
 import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 
@@ -53,7 +53,12 @@ function describeChartRefusal(reason: unknown, t: ReturnType<typeof usePluginTra
 
 function projectViewReadFailure(error: unknown, t: ReturnType<typeof usePluginTranslation>): PluginActionExecution {
   const failure = projectPluginActionRejectionV1(error, t);
-  if (failure.status !== 'error' || failure.code !== 'analytics_view_invalid_source_result') return failure;
+  if (failure.status !== 'error') return failure;
+  if (failure.code === 'database_engine_error') {
+    const message = t('happier.plugin-ui.state.dataViewQueryFailed', 'The database refused the query. Check the saved query, its columns and what the saved login may read.');
+    return { ...failure, message, authoredMessage: message };
+  }
+  if (failure.code !== 'analytics_view_invalid_source_result') return failure;
   const details = failure.details;
   if (!details || typeof details !== 'object' || !('reason' in details)) return failure;
   const message = describeChartRefusal(details.reason, t);
@@ -156,7 +161,7 @@ function SavedQueryViewEdit({ edit, cloudAccess, onUnsavedEdits, onDone }: Reado
   const [attempt, setAttempt] = useState(0);
   const { ownerAccountId, rowId, revision } = edit.source.savedQuery;
   const read = useCallback((signal?: AbortSignal) =>
-    execute({ ownerAccountId, rowId, revision }, { signal }), [execute, ownerAccountId, rowId, revision]);
+    execute({ preferLatestVerifiedFor: { ownerAccountId, rowId, revision } }, { signal }), [execute, ownerAccountId, rowId, revision]);
   useEffect(() => {
     const request = new AbortController();
     void read(request.signal);
@@ -182,7 +187,7 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
   const host = usePluginHostApi();
   const { edit, cloudAccess, onUnsavedEdits, query } = props;
   const [kind, setKind] = useState<'table' | 'chart'>(edit ? 'chart' : 'table');
-  const [draftParameters, setDraftParameters] = useState<readonly ConsoleParameterInput[] | null>(null);
+  const [draftParameters, setDraftParameters] = useState<ConsoleParameterInputs | null>(null);
   const [columns, setColumns] = useState<readonly string[]>([]);
   const [mapping, setMapping] = useState<AnalyticsViewSeriesMappingV1>(() => edit?.presentation.series ?? {
     periodColumn: '', measureColumn: '', granularity: 'day',
@@ -201,18 +206,24 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
     onUnsavedEdits?.(unsaved);
   }, [onUnsavedEdits, unsaved]);
 
+  const upgrading = edit !== undefined && query.revision > edit.source.savedQuery.revision;
   const slots = query.parameters.map(({ name, defaultValue }, index) => {
-    const value = edit?.parameters?.[index] ?? defaultValue;
+    const source = upgrading ? query.chartParameterSources?.[index] : index;
+    const value = (source == null ? undefined : edit?.parameters?.[source]) ?? defaultValue;
     return { index: index + 1, placeholder: name, defaultInput: value === undefined ? blankParameter : parameterInput(value) };
   });
-  const inputs = draftParameters ?? slots.map(slot => slot.defaultInput);
-  const values = inputs.map(input => input === blankParameter ? undefined : readConsoleParameter(input));
+  const inputs = draftParameters ?? [];
+  const values = slots.map(slot => {
+    const input = inputs[slot.index - 1] ?? slot.defaultInput;
+    return input === blankParameter ? undefined : readConsoleParameter(input);
+  });
   const parameters = values.filter((value): value is DatabaseValueV1 => value !== undefined);
   const invalidParameters = parameters.length !== values.length;
-  const submittedParameters = draftParameters === null ? edit?.parameters : parameters;
+  const submittedParameters = draftParameters !== null || (upgrading && edit?.parameters !== undefined)
+    ? parameters : edit?.parameters;
   const table = {
     title: edit?.title ?? query.label,
-    source: edit?.source ?? { kind: 'database-query', savedQuery: savedQueryRef(query) },
+    source: { kind: 'database-query', savedQuery: savedQueryRef(query) },
     ...(submittedParameters === undefined ? {} : { parameters: submittedParameters }),
     presentation: { kind: 'table' },
   } satisfies AnalyticsViewDefinitionInputV1;

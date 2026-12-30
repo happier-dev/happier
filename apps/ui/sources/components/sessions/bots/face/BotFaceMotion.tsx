@@ -121,8 +121,9 @@ export function BotFaceMotion(props: Readonly<{
   const frameRef = React.useRef<ReturnType<typeof useFrameCallback> | null>(null);
   const brainMode = activityEligible && (props.mode === 'lively' || props.mode === 'reactions') ? props.mode : null;
   const [heldBrainState, setBrainLook] = React.useState<BotFaceLook | 'loop'>(BOT_FACE_LOOK_REST);
-  // Without a brain the face rests; the held look is the next brain's to replace, so releasing one is not a render.
-  const brainState = brainMode ? heldBrainState : BOT_FACE_LOOK_REST;
+  // Only Lively owns a looping look. Reactions can still draw the look from a new gesture.
+  const brainState = brainMode === 'lively' || (brainMode === 'reactions' && heldBrainState !== 'loop')
+    ? heldBrainState : BOT_FACE_LOOK_REST;
   const looping = brainState === 'loop';
   const seed = props.identity ?? 0;
   const turns = props.turns;
@@ -246,12 +247,20 @@ export function BotFaceMotion(props: Readonly<{
     if (reaction.get() === null) {
       const before = displayedMouth.current;
       displayedMouth.current = props.mood;
-      if (mouths.from !== before || mouths.to !== props.mood) setMouths({ from: before, to: props.mood });
       const fade = presented && viewed && before !== props.mood;
       restingFade.set(fade ? 0 : 1);
-      if (fade) restingFade.set(withTiming(1, { duration: botFaceMotionTokens.stillCrossFadeMs }));
+      if (fade) {
+        const transition = { from: before, to: props.mood };
+        setMouths(transition);
+        const settle = () => setMouths(current => current === transition ? restMouths(current) : current);
+        restingFade.set(withTiming(1, { duration: botFaceMotionTokens.stillCrossFadeMs }, finished => {
+          if (finished) runOnJS(settle)();
+        }));
+      } else if (mouths.from !== props.mood || mouths.to !== props.mood) {
+        setMouths(restMouths);
+      }
     }
-  }, [activityEligible, id, observe, presented, props.completedAt, props.failedAt, props.mood, reaction, restingFade, start]);
+  }, [activityEligible, id, observe, presented, props.completedAt, props.failedAt, props.mood, reaction, restMouths, restingFade, start]);
   React.useEffect(() => () => { cancelAnimation(restingFade); }, [restingFade]);
   /**
    * R10 A: an eligible Lively or Reactions-only face registers its brain with the shared attention clock while it is
@@ -261,6 +270,7 @@ export function BotFaceMotion(props: Readonly<{
   const brain = React.useRef<BotFaceBrainHandle | null>(null);
   React.useEffect(() => {
     if (!brainMode) return;
+    if (brainMode === 'reactions') setBrainLook(BOT_FACE_LOOK_REST);
     const handle = registerBotFaceBrain({
       seed, mode: brainMode, turns, mood: restingMouth.current,
       onLook: setBrainLook,

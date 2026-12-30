@@ -1,6 +1,11 @@
 import { EventEmitter } from 'node:events';
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { AgentState } from '@/api/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -85,6 +90,82 @@ const managerAnswerContext: RpcHandlerContext = { ...origin, callerAuthority: 'a
 const form = { type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision?' }] };
 
 describe('needs-you at the registered question owner', () => {
+    it.each(['answered', 'canceled', 'passed back then answered', 'secret answer refused after yield'] as const)('shows a raised question once and settles it in the shared transcript when %s', async outcome => {
+        const transcript: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const published: ACPMessageData[] = [];
+        const session = Object.assign(new QuestionSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, data: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                published.push(data);
+                const seq = transcript.length + 1;
+                const row = normalizeRawMessage(`message-${seq}`, options.localId, options.createdAt ?? 0, {
+                    role: 'agent', content: { type: 'acp', agentId, data },
+                }, { seq });
+                if (!row) throw new Error('Question transcript row did not normalize');
+                transcript.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        new QuestionHandler(session as never);
+        const facts = { sessionId: session.sessionId, active: true, agentState: null, permissionRelationship: 'sharedApprover' as const,
+            actionConfirmations: null, presentationCompletedRequests: null, projected: { permissionCount: 0, userActionCount: 1, observedAt: null } };
+        const privateValue = 'private-test-prefill';
+        const privateAnswer = 'private-test-answer';
+        const secret = outcome !== 'passed back then answered';
+        const questions = secret ? [...form.questions, {
+            id: 'secret', type: 'text', prompt: 'Private note?', required: false, isSecret: true, initialValue: privateValue,
+        }] : form.questions;
+        await expect(session.call({ ...form, questions, mode: 'wait', questionKind: 'pictures' }, origin)).resolves.toMatchObject({ ok: true });
+        const requestId = origin.sessionActionOrigin!.requestId;
+        const request = session.state.requests![requestId]!;
+        const shown = { id: requestId, kind: 'user_action', arguments: { questions: [
+            { question: 'Which revision?' }, ...(secret ? [{ question: 'Private note?', isSecret: true }] : []),
+        ] } };
+        const messages = () => reducer(createReducer(), transcript).messages;
+        expect(transcript).toHaveLength(1);
+        expect(listPendingRequests(facts, messages())).toMatchObject([shown]);
+        const ownerState = AgentStateSchema.parse(session.state);
+        const ownerView = createReducer();
+        reducer(ownerView, [], ownerState);
+        reducer(ownerView, transcript, ownerState);
+        const ownerRows = [...ownerView.messages.values()];
+        expect(ownerRows.filter(row => row.tool?.permission?.id === requestId)).toHaveLength(1);
+        expect(listPendingRequests({ ...facts, agentState: ownerState, permissionRelationship: 'owner' }, messages())).toMatchObject([shown]);
+        expect(listPendingRequests({ ...facts, active: false }, messages())).toEqual([]);
+
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+        const authorization = { kind: 'session.permission.respond' as const, sessionId: session.sessionId,
+            actor: { kind: 'accountUser' as const, accountId: 'account', relationship: 'owner' as const } };
+        const owner = { signal: new AbortController().signal, callerAuthority: 'present_user' as const, authorization };
+        const occurrence = { id: requestId, turnId: request.turnId, requestCreatedAt: request.createdAt };
+        if (outcome === 'passed back then answered') {
+            expect(await answer({ ...occurrence, disposition: 'hand_over', handover: {
+                to: { kind: 'session', sessionId: 'manager' }, message: { localId: 'sent-to-manager' },
+            } }, owner)).toBeUndefined();
+            expect(await answer({ id: requestId, disposition: 'pass_up', handoverLocalId: 'sent-to-manager' },
+                { ...managerAnswerContext, authorization })).toBeUndefined();
+            expect(listPendingRequests(facts, messages())).toMatchObject([shown]);
+        }
+        const secretRefused = outcome === 'secret answer refused after yield';
+        if (outcome === 'canceled') {
+            await expect(session.call({ requestId, withdraw: 'Already resolved' }, origin)).resolves.toMatchObject({ ok: true });
+        } else {
+            const answers = { revision: [privateAnswer], ...(secretRefused ? { secret: [privateValue] } : {}) };
+            const response = await answer({ ...occurrence, approved: true, answers }, owner);
+            if (secretRefused) expect(response).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+            else expect(response).toBeUndefined();
+        }
+        // Hold attention constant to prove the settlement row closes the prompt.
+        const settled = messages();
+        expect(listPendingRequests(facts, settled)).toEqual([]);
+        expect(settled).toMatchObject([{ kind: 'tool-call', tool: {
+            input: shown.arguments, permission: { id: requestId, status: outcome === 'canceled' || secretRefused ? 'canceled' : 'approved' },
+        } }]);
+        expect(transcript).toHaveLength(2);
+        const data = JSON.stringify(published);
+        expect(data).not.toContain(privateValue);
+        expect(data).not.toContain(privateAnswer);
+        expect(data).not.toContain('sent-to-manager');
+    });
     it.each([undefined, 3])('refuses wait before publication on a Home with wire version %s while keeping continue usable', async version => {
         const session = new QuestionSession();
         session.wireProtocolVersion = version;
@@ -121,6 +202,61 @@ describe('needs-you at the registered question owner', () => {
             unregister();
         }
     });
+    it('persists a recorded kind on both rows without breaking an older phone’s request decoder', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        // Earlier v0.3 used a tolerant request row surrounding a strict question context.
+        const oldQuestion = z.strictObject({
+            mode: z.enum(['wait', 'continue']), type: z.enum(['decision', 'blocked']).optional(),
+            lasting: z.boolean(), assumption: z.string().optional(), recommendation: z.string().optional(),
+            reason: z.string().optional(),
+        });
+        const oldRow = z.object({ tool: z.string(), questionV1: oldQuestion.optional() });
+        const oldState = z.object({ requests: z.record(z.string(), oldRow),
+            completedRequests: z.record(z.string(), oldRow.loose()) });
+        await expect(session.call({ ...form, mode: 'wait', questionKind: 'wording' }, origin))
+            .resolves.toMatchObject({ ok: true });
+        const pending = { ...session.state, requests: { unrelated: { tool: 'Bash' }, ...session.state.requests } };
+        expect(Object.keys(oldState.parse(JSON.parse(JSON.stringify(pending))).requests)).toEqual(['unrelated', 'action']);
+        expect(AgentStateSchema.parse(pending).requests?.action).toMatchObject({ questionKind: 'wording' });
+        await expect(session.call({ requestId: 'action', withdraw: 'Already resolved' }, origin))
+            .resolves.toMatchObject({ ok: true });
+        expect(oldState.parse(JSON.parse(JSON.stringify(session.state))).completedRequests.action?.questionV1)
+            .toMatchObject({ mode: 'wait' });
+        expect(AgentStateSchema.parse(session.state).completedRequests?.action).toMatchObject({ questionKind: 'wording' });
+    });
+
+    it.each([
+        { questionKind: undefined, refusal: 'question_kind_unknown' },
+        { questionKind: 'money', refusal: 'question_money' },
+        { questionKind: 'customer_message', refusal: 'question_customer_message' },
+    ] as const)('leaves $refusal questions with the person and refuses a verified Workflow', async ({ questionKind, refusal }) => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        await expect(session.call({ ...form, mode: 'wait', questionKind }, origin)).resolves.toMatchObject({ ok: true });
+        expect(session.state.requests?.action?.currentHandler).toEqual({ kind: 'person' });
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+        await expect(answer({ id: 'action', approved: true, answers: { revision: ['main'] } }, {
+            signal: new AbortController().signal,
+            callerAuthority: 'account_automation',
+            localActionContext: {
+                authority: 'account_automation',
+                actionCaller: {
+                    kind: 'workflowRun', runId: 'earlier-run', workflowId: 'saved-starter',
+                    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+                },
+            },
+            authorization: {
+                kind: 'session.permission.respond', sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'account', relationship: 'owner' },
+            },
+        } satisfies RpcHandlerContext)).resolves.toMatchObject({
+            ok: false, errorCode: 'present_user_required', failureCause: { errorCode: refusal },
+        });
+        expect(session.state.requests?.action).toBeDefined();
+        expect(session.state.completedRequests?.action).toBeUndefined();
+    });
+
     it('replays an explicit Ask Action identity before and after settlement in the same turn', async () => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
@@ -140,7 +276,23 @@ describe('needs-you at the registered question owner', () => {
         expect(session.state.requests?.[requestId]).toBeUndefined();
         expect(session.state.completedRequests?.[requestId]).toEqual(completed);
     });
-    it.each(['native', 'action'] as const)('does not publish a %s question after Stop during initial handler facts', async (path) => {
+    it('keeps a marked question with the person when an online manager could answer its recorded kind', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        const id = origin.sessionActionOrigin!.requestId;
+        expect(await session.call({ ...form, mode: 'wait', questionKind: 'wording',
+            questions: [...form.questions, { id: 'private-note', type: 'text', prompt: 'Private note?', required: false, isSecret: true }],
+        }, origin)).toMatchObject({ ok: true, requestId: id });
+        expect(session.state.requests?.[id]?.currentHandler).toEqual({ kind: 'person' });
+
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+        const answers = { revision: ['Revision 3'] };
+        await expect(answer({ id, approved: true, answers })).resolves.toBeUndefined();
+        expect(session.state.requests?.[id]).toBeUndefined();
+        expect(session.state.completedRequests?.[id]).toMatchObject({ status: 'approved', structuredAnswersV1: answers });
+    });
+
+    it('does not publish a classified Ask question after Stop during initial handler facts', async () => {
         let releaseFacts!: (snapshot: QuestionSessionSnapshot | null) => void;
         let factsEntered!: () => void;
         const entered = new Promise<void>(resolve => { factsEntered = resolve; });
@@ -153,15 +305,13 @@ describe('needs-you at the registered question owner', () => {
         }
         const session = new PreparingSession();
         const handler = new QuestionHandler(session as never);
-        const pending = path === 'native' ? handler.request('preparing-native')
-            : session.call({ ...form, mode: 'continue', assumption: 'Revision 3' }, origin);
+        const pending = session.call({ ...form, mode: 'continue', questionKind: 'wording', assumption: 'Revision 3' }, origin);
         // Attach the rejection observer before Stop can reject the preparation.
         const outcome = pending.then(value => ({ value }), error => ({ error }));
         await entered;
         await handler.abortPendingRequestsAndFlush('Explicit person Stop');
         releaseFacts(null);
-        // Drain the released facts without waiting on a wrongly published
-        // native waiter, so the missing behavior fails as state, not timeout.
+        // Drain the released facts so the failure is visible in the persisted state.
         await new Promise<void>(resolve => setImmediate(resolve));
         const requestsAfterStop = { ...session.state.requests };
         await handler.abortPendingRequestsAndFlush('Test cleanup');
@@ -174,12 +324,13 @@ describe('needs-you at the registered question owner', () => {
     it.each(['wait', 'continue'] as const)('returns one durable %s request and ends only a wait turn', async (mode) => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
-        const result = await session.call({ ...form, mode, ...(mode === 'continue' ? { assumption: 'Revision 3' } : {}) }, origin);
+        const result = await session.call({ ...form, mode, questionKind: 'wording', ...(mode === 'continue' ? { assumption: 'Revision 3' } : {}) }, origin);
         expect(result).toMatchObject({ ok: true, mode, requestId: expect.any(String) });
         const entries = Object.entries(session.state.requests ?? {});
         expect(entries).toHaveLength(1);
         expect(entries[0]![1]).toMatchObject({ tool: 'AskUserQuestion', kind: 'user_action',
-            questionV1: { mode, lasting: false, type: 'decision' }, currentHandler: { kind: 'session', sessionId: 'manager' },
+            questionV1: { mode, lasting: false, type: 'decision' },
+            currentHandler: mode === 'wait' ? { kind: 'session', sessionId: 'manager' } : { kind: 'person' },
             responseTarget: { kind: 'session_question_answer', sessionId: 'worker', sourceTurnId: 'turn', sourceInputId: 'bob-input' },
             arguments: { questions: [{ id: 'revision', question: 'Which revision?', selection: 'text' }] } });
         expect(session.yielded).toEqual(mode === 'wait' ? ['turn'] : []);
@@ -335,7 +486,7 @@ describe('needs-you at the registered question owner', () => {
     it.each(['workflow first', 'human first'] as const)('FD3-1/FD3-2: settles a verified Workflow answer when %s', async (first) => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
-        const raised = await session.call({ ...form, mode: 'wait' }, origin);
+        const raised = await session.call({ ...form, mode: 'wait', questionKind: 'wording' }, origin);
         expect(raised).toMatchObject({ ok: true });
         const requestId = Object.keys(session.state.requests ?? {})[0]!;
         const request = session.state.requests![requestId]!;
@@ -351,6 +502,7 @@ describe('needs-you at the registered question owner', () => {
             id: requestId,
             approved: true,
             answers: { revision: ['main'] },
+            reason: 'Matches the approved revision',
             turnId: request.turnId,
             requestCreatedAt: request.createdAt,
             automationAttribution: {
@@ -405,6 +557,7 @@ describe('needs-you at the registered question owner', () => {
         expect(result).toBeUndefined();
         expect(session.state.completedRequests?.[requestId]).toMatchObject({
             status: 'approved',
+            reason: 'Matches the approved revision',
             permissionDecisionActorV1: {
                 kind: 'automation',
                 accountId: 'acct-owner',
@@ -436,7 +589,7 @@ describe('needs-you at the registered question owner', () => {
         }
         const session = new ReplacingSession();
         new QuestionHandler(session as never);
-        expect(await session.call({ ...form, mode: 'wait' }, origin)).toMatchObject({ ok: true });
+        expect(await session.call({ ...form, mode: 'wait', questionKind: 'wording' }, origin)).toMatchObject({ ok: true });
         const requestId = origin.sessionActionOrigin!.requestId;
         const original = session.requestStore.readOutstandingRequest(requestId)!;
         const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;

@@ -30,7 +30,7 @@ it('mounts semantic finding selection, filter, tab and open commands against the
     accountId: 'alice', state: 'open', reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: '5'.repeat(64),
     finding: { id: 'semantic-accepted-finding', title: 'Accepted finding', summary: 'Already accepted', severity: 'high', category: 'correctness' } });
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://semantic-review-controls.test', request: async url => {
-    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [root, accepted].map(storePlainReviewCommentFixture), cursor: 'next-comments' });
+    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [root, accepted].map(storePlainReviewCommentFixture), cursor: null });
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Semantic controls', isDecrypted: true,
@@ -58,14 +58,11 @@ it('mounts semantic finding selection, filter, tab and open commands against the
   };
   try {
     await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
-    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).toBeNull();
     await invoke('Select canonical finding roots', { rowIds: [root.id] });
     expect(screen.findHostByTestId(`review-findings:select:${root.id}`)?.props.accessibilityState.checked).toBe(true);
     await invoke('Filter findings', { filter: 'accept' });
-    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).not.toBeNull();
     expect(screen.findAllByType(ReviewFindingRow).map(row => row.props.rowId)).toEqual([accepted.id]);
     await invoke('Filter findings', { filter: 'all' });
-    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).toBeNull();
     await invoke('Open a finding', { commentId: root.id });
     expect(screen.findAllByType(ReviewFindingRow).find(row => row.props.rowId === root.id)?.props.expanded).toBe(true);
     await invoke('Open a Review tab', { tab: 'activity' });
@@ -104,7 +101,7 @@ it('leads with one Implement primary while findings await, and keeps selection b
     expect(screen.findHostByTestId('review-detail:implement')).toBeNull();
     // At rest each finding shows its status glyph only; Select reveals the checkboxes.
     expect(screen.findHostByTestId('review-findings:select:pending-root')).toBeNull();
-    await screen.pressByTestIdAsync('happier-list-selection-mode');
+    await screen.pressByTestIdAsync('review-findings:select-mode');
     expect(screen.findHostByTestId('review-findings:select:pending-root')?.props.accessibilityState.checked).toBe(false);
     const selectingView = screen.findByType(ReviewDetailView).props;
     await screen.pressByTestIdAsync('review-findings:select:pending-root');
@@ -121,14 +118,16 @@ it('leads with one Implement primary while findings await, and keeps selection b
 });
 
 it.each([
-  { name: 'shows a fixed finding as Fixed, counts it on its chip and never offers to implement it again', paginated: false },
+  { name: 'shows the implementation commit as history without a Fixed filter or another implementation', paginated: false },
   { name: 'keeps New round in the menu', paginated: true },
-])('$name', async ({ paginated }) => {
+])('recorded implementation history - $name', async ({ paginated }) => {
   const reviewId = paginated ? 'paged-decision-review' : 'fixed-finding-review';
   const roundSummary = 'Captured round verification';
+  const implementationCommit = 'a'.repeat(40);
   const fixed = buildReviewCommentFixture({ id: 'fixed-root', threadId: 'fixed-root', reviewId,
     accountId: 'alice', state: 'resolved', reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: '8'.repeat(64),
-    finding: { id: 'fixed-finding', title: 'Fixed finding', summary: 'Already fixed', severity: 'high', category: 'correctness' } });
+    finding: { id: 'fixed-finding', title: 'Fixed finding', summary: 'Already fixed', severity: 'high', category: 'correctness' },
+    evidence: [{ kind: 'commit', sha: implementationCommit }] });
   const pending = buildReviewCommentFixture({ id: 'still-pending', threadId: 'still-pending', reviewId,
     accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: '9'.repeat(64),
     finding: { id: 'still-pending-finding', title: 'Pending finding', summary: 'Waiting', severity: 'medium', category: 'correctness' } });
@@ -173,16 +172,11 @@ it.each([
   try {
     const rows = () => screen.findAllByType(ReviewFindingRow).map(row => row.props.rowId);
     await vi.waitFor(() => {
-      if (paginated) {
-        expect(rows()).toEqual([fixed.id]);
-        expect(screen.findByType(ReviewDetailView).props.detailPending).toBe(false);
-      } else {
-        expect(rows()).toHaveLength(2);
-      }
+      expect(rows()).toHaveLength(2);
+      if (paginated) expect(screen.findByType(ReviewDetailView).props.detailPending).toBe(false);
     });
     if (paginated) {
-      expect(commentCursors).toContain(null);
-      expect(commentCursors).not.toContain('next-page');
+      expect(commentCursors).toEqual([null, 'next-page']);
       const view = screen.findByType(ReviewDetailView);
       expect.soft(view.props.primaryAction ?? null, 'the Review reports one finding still awaiting a decision').toBeNull();
       expect.soft(view.props.menu.some((item: { id: string }) => item.id === 'new-round')).toBe(true);
@@ -202,8 +196,7 @@ it.each([
       return;
     }
     const row = screen.findAllByType(ReviewFindingRow).find(item => item.props.rowId === fixed.id)!;
-    // The fixed row reads Fixed and offers no decision (Implement) control.
-    expect(row.props.resolution).toBe(t('reviewWalkthrough.detail.fixed'));
+    expect(row.props.resolution).toBe(t('reviewWalkthrough.detail.fixedIn', { sha: implementationCommit.slice(0, 7) }));
     expect(row.props.decisionEditable).toBe(false);
     // Nothing is left to implement and one finding still waits: no header primary, no Implement anywhere.
     const view = screen.findByType(ReviewDetailView);
@@ -211,7 +204,7 @@ it.each([
     expect(view.props.menu.some((item: { id: string }) => item.id === 'implement')).toBe(false);
     // Totals belong to the filter chips; the shared glance keeps the verdict followed by the round's facts.
     expect(screen.findHostByTestId('review-findings:filter:all')?.props.accessibilityLabel).toBe(`${t('common.all')} 2`);
-    expect(screen.findHostByTestId('review-findings:filter:fixed')?.props.accessibilityLabel).toBe(`${t('reviewWalkthrough.detail.fixed')} 1`);
+    expect(screen.findHostByTestId('review-findings:filter:fixed')).toBeNull();
     const facts = screen.findHostByTestId('review-detail:facts');
     expect(facts?.children).toEqual([roundSummary]);
     const verdict = screen.findHostByTestId('review-detail:glance');
@@ -421,22 +414,38 @@ it.each([
   { name: 'has View and was not asked', access: 'view', asked: false, offered: false },
 ] as const)('keeps Submit review in "…" for a person who $name ($offered), so the next step can lead', async ({ access, asked, offered }) => {
   const reviewId = `answered-review-${access}`;
-  const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1,
-    requests: asked ? [{ id: 'me', roundOrdinal: 1, principal: { kind: 'account', accountId: 'alice' }, required: true, needsAccess: false }] : [],
-    verdicts: asked ? [{ accountId: 'alice', roundOrdinal: 1, verdict: 'approve', submittedAt: 1, revision: 1 }] : [],
-    needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+  const verdicts = [
+    { accountId: 'alice', roundOrdinal: 1, verdict: 'approve', body: 'Earlier review' },
+    { accountId: 'bob', roundOrdinal: 2, verdict: 'comment', body: 'A different review' },
+    { accountId: 'alice', roundOrdinal: 2, verdict: 'request_changes', body: 'Please add coverage' },
+  ] as const;
+  const writes: unknown[] = [];
+  let human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 2,
+    requests: asked ? [{ id: 'me', roundOrdinal: 2, principal: { kind: 'account', accountId: 'alice' }, required: true, needsAccess: false }] : [],
+    verdicts: asked ? verdicts.map(({ body, ...verdict }) => ({ ...verdict, submittedAt: 1, revision: 1,
+      content: { t: 'plain', v: { reviewId, roundOrdinal: verdict.roundOrdinal, accountId: verdict.accountId, revision: 1, body } },
+    })) : [],
+    needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
       pendingDecisions: false, canSubmitVerdict: asked } };
-  fixture = await createSessionFilesViewFixture({ serverUrl: `https://answered-review-${access}.test`, request: async url => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://answered-review-${access}.test`, request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (path === `/v1/reviews/${reviewId}/verdicts`) {
+      const input = JSON.parse(String(init?.body));
+      writes.push(input);
+      human = { ...human, verdicts: human.verdicts.map(row => row.accountId === 'alice' && row.roundOrdinal === 2
+        ? { ...row, verdict: input.verdict, revision: row.revision + 1, content: input.content } : row) };
+      return Response.json(human);
+    }
     if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
-      sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+      sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
       counts: { total: 0, needsDecision: 0 } }, human });
     if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Answered', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Answered' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
+      { ordinal: 2, state: 'completed', startedAt: 2, finishedAt: 3, reviewerIds: [], runs: [] } ] }),
     ownerAccountId: access === 'owner' ? 'alice' : 'bob', access, storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
@@ -457,6 +466,128 @@ it.each([
     expect(view().primaryAction?.title).not.toBe(submit);
     await act(async () => { entry().onSelect(); });
     expect(view().submit, 'a changed mind still opens the same form').not.toBeNull();
+    if (asked) {
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-submit:body')?.props.value).toBe('Please add coverage'));
+      await act(async () => { screen.changeTextByTestId('review-submit:body', 'Please add boundary coverage'); });
+      await screen.pressByTestIdAsync('review-submit:send');
+      await vi.waitFor(() => expect(writes).toEqual([expect.objectContaining({ verdict: 'request_changes',
+        content: { t: 'plain', v: expect.objectContaining({ body: 'Please add boundary coverage' }) } })]));
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-submit:body')).toBeNull());
+      await act(async () => { publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
+        artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true }); });
+      await vi.waitFor(() => expect(view().rounds[1].groups.find((group: { id: string }) => group.id === 'people')
+        .participants.some((person: { body?: string }) => person.body === 'Please add boundary coverage')).toBe(true));
+      await act(async () => { entry().onSelect(); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-submit:body')?.props.value).toBe('Please add boundary coverage'));
+      await screen.pressByTestIdAsync('review-submit:verdict:approve');
+      await screen.pressByTestIdAsync('review-submit:send');
+      await vi.waitFor(() => expect(writes[1]).toEqual(expect.objectContaining({ verdict: 'approve',
+        content: { t: 'plain', v: expect.objectContaining({ body: 'Please add boundary coverage' }) } })));
+    }
+  } finally { await screen.unmount(); }
+});
+
+it.each(['clear', 'conflict', 'round advances'] as const)('keeps verdict submission consistent when %s', async (scenario) => {
+  const reviewId = 'verdict-draft';
+  const original = { accountId: 'alice', roundOrdinal: 1, verdict: 'request_changes', submittedAt: 1, revision: 1,
+    content: { t: 'plain', v: { reviewId, roundOrdinal: 1, accountId: 'alice', revision: 1, body: 'Saved summary' } } } as const;
+  let verdict: ReviewHumanStateV1['verdicts'][number] = original;
+  let roundOrdinal = 1;
+  let metadataReads = 0;
+  const writes: Array<{ roundOrdinal: number; expectedRevision?: number; verdict: typeof verdict.verdict; content?: typeof verdict.content }> = [];
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://verdict-draft.test', request: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const human = () => ({ reviewId, roundOrdinal, requests: [], verdicts: [verdict],
+      needsYou: { reviewId, roundOrdinal, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+        pendingDecisions: false, canSubmitVerdict: false } });
+    if (path === `/v1/reviews/${reviewId}/verdicts`) {
+      const input = JSON.parse(String(init?.body)) as typeof writes[number];
+      writes.push(input);
+      if (input.roundOrdinal !== roundOrdinal) return Response.json({ error: 'review_round_not_admitted' }, { status: 409 });
+      if (input.expectedRevision !== undefined && input.expectedRevision !== verdict.revision) {
+        return Response.json({ error: 'review_verdict_revision_mismatch' }, { status: 409 });
+      }
+      if (input.verdict !== verdict.verdict || input.content !== undefined) {
+        verdict = { ...verdict, verdict: input.verdict, revision: verdict.revision + 1, content: input.content };
+      }
+      return Response.json(human());
+    }
+    if (path === '/v1/reviews/get') {
+      metadataReads += 1;
+      return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
+        sourceKind: 'direct', state: 'completed', currentRoundOrdinal: roundOrdinal, startedAt: 1, finishedAt: 2,
+        createdAt: 1, updatedAt: roundOrdinal, counts: { total: 0, needsDecision: 0 } }, human: human() });
+    }
+    if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Review draft', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Review draft' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  const publish = () => publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
+    artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true });
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { ReviewSubmitPanel } = await import('./ReviewSubmitPanel');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const view = () => screen.findByType(ReviewDetailView).props;
+  const entry = () => view().menu.find((item: { id: string }) => item.id === 'submit');
+  const draft = () => screen.findHostByTestId('review-submit:body')?.props.value;
+  const open = async (initial: string) => {
+    await vi.waitFor(() => expect(entry()).toBeDefined());
+    await act(async () => { entry().onSelect(); });
+    await vi.waitFor(() => expect(draft()).toBe(initial));
+  };
+  try {
+    await open('Saved summary');
+    await act(async () => { screen.changeTextByTestId('review-submit:body', scenario === 'clear' ? '' : 'My draft'); });
+    if (scenario === 'clear') {
+      await screen.pressByTestIdAsync('review-submit:send');
+      await vi.waitFor(() => expect(draft()).toBeUndefined());
+      expect(writes[0]).toMatchObject({ expectedRevision: 1, verdict: 'request_changes',
+        content: { t: 'plain', v: { body: '', revision: 2 } } });
+      await act(async () => { publish(); });
+      await vi.waitFor(() => expect(metadataReads).toBeGreaterThan(1));
+      await open('');
+      await screen.pressByTestIdAsync('review-submit:send');
+      await vi.waitFor(() => expect(draft()).toBeUndefined());
+      expect(writes[1]).toEqual(expect.objectContaining({ expectedRevision: 2, verdict: 'request_changes' }));
+      expect(writes[1]).not.toHaveProperty('content');
+      expect(verdict.revision).toBe(2);
+    } else if (scenario === 'conflict') {
+      verdict = { ...original, verdict: 'approve', revision: 2,
+        content: { t: 'plain', v: { ...original.content.v, revision: 2, body: 'From another device' } } };
+      await act(async () => { publish(); });
+      await vi.waitFor(() => expect(view().rounds[0].groups.find((group: { id: string }) => group.id === 'people')
+        .participants.some((person: { body?: string }) => person.body === 'From another device')).toBe(true));
+      const readsBeforeSubmit = metadataReads;
+      await screen.pressByTestIdAsync('review-submit:send');
+      await vi.waitFor(() => expect(writes[0]?.expectedRevision).toBe(1));
+      expect(verdict).toMatchObject({ verdict: 'approve', revision: 2 });
+      expect(draft()).toBe('My draft');
+      await vi.waitFor(() => expect(metadataReads).toBeGreaterThan(readsBeforeSubmit));
+      const { t } = await import('@/text');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('approvals.databaseConflictFailure')));
+      await screen.pressByTestIdAsync('review-submit:send');
+      await vi.waitFor(() => expect(verdict).toMatchObject({ verdict: 'request_changes', revision: 3,
+        content: { t: 'plain', v: { body: 'My draft' } } }));
+    } else {
+      roundOrdinal = 2;
+      const updated = { ...artifact, bodyVersion: 2, seq: 2, updatedAt: 2, body: JSON.stringify({ v: 1, rounds: [
+        { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
+        { ordinal: 2, state: 'completed', startedAt: 2, finishedAt: 3, reviewerIds: [], runs: [] },
+      ] }) };
+      fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(updated, 'alice'));
+      await screen.update(fixture.wrap(<ReviewDetailHost artifact={updated} bodyState="ready" onRetry={() => {}} />));
+      await act(async () => { publish(); });
+      await vi.waitFor(() => expect(view().selectedRound).toBe(2));
+      expect(draft()).toBe('My draft');
+      expect(screen.findByType(ReviewSubmitPanel).props.roundOrdinal).toBe(1);
+      expect(screen.findHostByTestId('review-submit:send')?.props.accessibilityState.disabled).toBe(true);
+      expect(writes).toEqual([]);
+    }
   } finally { await screen.unmount(); }
 });
 
@@ -532,7 +663,7 @@ it.each([
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
-    await screen.pressByTestIdAsync('happier-list-selection-mode');
+    await screen.pressByTestIdAsync('review-findings:select-mode');
     await screen.pressByTestIdAsync('review-findings:select:selected');
     await screen.pressByTestIdAsync(`review-detail:bulk:${decision}`);
     await vi.waitFor(() => expect(stored.get('selected')!.structural.state).toBe('open'));

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isTokenOnlyAuthCredentials, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { storage } from '@/sync/domains/state/storage';
@@ -77,7 +78,7 @@ export async function fetchSessionListQueryPageForServerAccountScope(params: Rea
         });
         const { prefetchedFullSessionReads: _fullReads, ...page } = result;
         return page;
-    } finally { await authority.release(); }
+    } finally { await releaseCompletedServerRequest(authority); }
 }
 
 export type SessionMetadataInventoryAccountLifetime = Readonly<{
@@ -125,7 +126,7 @@ export async function hydrateSessionListAgentTargetsForServerAccountScope(params
         })));
         if (unavailable) throw new SessionSnapshotReadError('agent_target_unavailable');
     } finally {
-        await authority.release();
+        await releaseCompletedServerRequest(authority);
     }
 }
 
@@ -333,7 +334,7 @@ async function runSessionMetadataInventory(params: Readonly<{
             fullPublicationBaseline,
         });
     } finally {
-        await authority?.release();
+        await releaseCompletedServerRequest(authority);
     }
 }
 

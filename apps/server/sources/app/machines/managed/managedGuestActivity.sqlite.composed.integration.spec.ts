@@ -1,3 +1,7 @@
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { eventRouter } from '@/app/events/connectionEventRouter';
+import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -106,7 +110,8 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
         await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: { currentAdmission: { kind: 'control',
             request: { action: actionId, requestId, input: controlInput } } } } });
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
-            targets: { sessions: [], machines: [controller.id] } };
+            // A token for the managing computer alone may not change the computers it manages.
+            targets: null };
         const pat = kind === 'pat' ? await auth.createApiToken({ accountId: requester.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(requester.id, 'Managed effect'), grant }) : null;
         const actor = accountExecutor ? owner : requester;
         const signer = accountExecutor === 'guest' ? guest : controller;
@@ -388,6 +393,68 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
             .toMatchObject({ result: 'error' });
         expect(await publish({ status: 'running', pid: 2 }, 1)).toMatchObject({ result: 'success', version: 2 });
         expect(await count()).toBe(1);
+    });
+
+    it('publishes neither a managed change nor new reads for repeated busy presence', async () => {
+        const test = await setup('account', 'machines.managed.power.set', 'e2ee', false, false, 'guest');
+        const publisher = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped',
+            machineId: test.guest.id, verifiedMachineInstallationId: test.guest.installationId } });
+        qualifyCurrentAccountStoredContentSocket(publisher);
+        const beat = (managedActivity: { kind: 'busy' } | { kind: 'idle'; since: number }, managedActivityChanged?: true) =>
+            observeMachineAliveFromSocket({ userId: test.owner.id, socket: publisher as unknown as Socket,
+                timestamp: Date.now(), continuingBeat: true, managedActivity, managedActivityChanged });
+        const app = createAuthenticatedTestApp();
+        changesRoutes(app);
+        registerManagedMachineRoutes(app);
+        const headers = { 'x-test-user-id': test.owner.id, ...currentAccountStoredContentCompatibilityHeaders };
+        const path = '/v1/machines/managed/actions/get';
+        const lookups: unknown[] = [];
+        const pages: number[] = [];
+        let read = Promise.resolve();
+        const socket = createAuthenticatedFakeSocket({ data: { authAuthority: 'present_user' }, emit: vi.fn((_event, payload) => {
+            if (payload.body?.t !== 'account-change' || !payload.body.entityIds?.includes(test.row.id)) return;
+            read = read.then(async () => {
+                const cursor = pages.at(-1) ?? before;
+                const changePage = await app.inject({ method: 'GET', url: `/v2/changes?after=${cursor}`, headers });
+                expect(changePage.statusCode, changePage.body).toBe(200);
+                const page = changePage.json();
+                pages.push(page.nextCursor);
+                if (!page.changes.some((change: { kind: string; entityId: string; hint?: { managedMachinePolicy?: unknown } }) =>
+                    change.kind === 'account' && change.entityId === test.row.id && change.hint?.managedMachinePolicy)) return;
+                const managed = await app.inject({ method: 'POST', url: path, headers, payload: { homeId, managedId: test.row.id } });
+                expect(managed.statusCode, managed.body).toBe(200);
+                lookups.push(managed.json());
+            });
+        }) });
+        qualifyCurrentAccountStoredContentSocket(socket);
+        const connection: ClientConnection = { connectionType: 'user-scoped', userId: test.owner.id, socket: socket as unknown as Socket };
+        const seq = async () => (await db.account.findUniqueOrThrow({ where: { id: test.owner.id } })).seq;
+        await beat({ kind: 'busy' });
+        const before = await seq();
+        await app.ready();
+        eventRouter.addConnection(test.owner.id, connection);
+        try {
+            for (let n = 0; n < 8; n++) {
+                await beat({ kind: 'busy' }, true);
+                await read;
+            }
+            const quiet = { marks: await seq() - before, feedReads: pages.length, managedReads: lookups.length };
+            const since = Date.now() - 3_000;
+            await beat({ kind: 'idle', since }, true);
+            await read;
+            expect({ quiet, changed: { marks: await seq() - before - quiet.marks,
+                feedReads: pages.length - quiet.feedReads, managedReads: lookups.length - quiet.managedReads } })
+                .toEqual({ quiet: { marks: 0, feedReads: 0, managedReads: 0 }, changed: { marks: 1, feedReads: 1, managedReads: 1 } });
+            const idleAnchor = (await db.machine.findUniqueOrThrow({ where: { id: test.guest.id } })).managedActivityIdleSince;
+            await beat({ kind: 'idle', since: since - 1_000 }, true);
+            await read;
+            expect({ marks: await seq() - before, feedReads: pages.length, managedReads: lookups.length,
+                anchor: (await db.machine.findUniqueOrThrow({ where: { id: test.guest.id } })).managedActivityIdleSince })
+                .toEqual({ marks: 1, feedReads: 1, managedReads: 1, anchor: idleAnchor });
+        } finally {
+            eventRouter.removeConnection(test.owner.id, connection);
+            await app.close();
+        }
     });
 
     it('pushes new requester guest handler readiness through the existing managed resource feed once', async () => {

@@ -59,6 +59,14 @@ describe('hasForbiddenGitRefName', () => {
         expect(hasForbiddenGitRefName('feature/@')).toBe(true);
     });
 
+    it('reserves bare HEAD for existing refs and allows it in qualified names', () => {
+        expect(hasForbiddenGitRefName(' HEAD ')).toBe(true);
+        expect(hasForbiddenGitRefName('HEAD', 'existing')).toBe(false);
+        expect(hasForbiddenGitRefName('feature/HEAD')).toBe(false);
+        expect(hasForbiddenGitRefName('feature/@', 'existing')).toBe(true);
+        expect(hasForbiddenGitRefName('feature.lock', 'existing')).toBe(true);
+    });
+
     it('allows ordinary names', () => {
         expect(hasForbiddenGitRefName('feature-auth')).toBe(false);
         expect(hasForbiddenGitRefName('feature/auth')).toBe(false);

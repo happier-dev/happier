@@ -7,9 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createTerminalLaunchSpec } from './launchSpec';
 import { logger } from '@/ui/logger';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 
 describe('terminal native startup receipt', () => {
   it.each(['spawned', 'failed'] as const)('reports %s only from a real native executable outcome without an IPC parent', async (expected) => {
+    const launcher = await createBundledTerminalLauncher();
     const launch = await createTerminalLaunchSpec({
       workingDirectory: process.cwd(),
       spawnArgv: expected === 'spawned' ? [process.execPath, '-e', 'process.exit(0)'] : ['/missing/native-fixture'],
@@ -19,7 +21,7 @@ describe('terminal native startup receipt', () => {
     try {
       expect(await readFile(receipt, 'utf8')).toBe(JSON.stringify({ status: 'pending' }));
       expect(launch.awaitNativeSpawnResult).toBeTypeOf('function');
-      const execution = promisify(execFile)(launch.argv[0]!, [...launch.argv.slice(1)]);
+      const execution = promisify(execFile)(launch.argv[0]!, [launcher.path, ...launch.argv.slice(2)]);
       if (expected === 'spawned') await execution;
       else await expect(execution).rejects.toMatchObject({ code: 127 });
       await expect(launch.awaitNativeSpawnResult!(Date.now() + 10_000, 25)).resolves.toBe(expected);
@@ -30,6 +32,23 @@ describe('terminal native startup receipt', () => {
       await launch.discard();
       await launch.discard();
       await expect(stat(dirname(launch.specPath))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await launch.discard();
+      await launcher.dispose();
+    }
+  });
+
+  it('only carries positive integer PIDs from a spawned receipt', async () => {
+    const launch = await createTerminalLaunchSpec({ workingDirectory: process.cwd(),
+      spawnArgv: [process.execPath], spawnEnv: {}, envPassthroughKeys: [], reportNativeSpawn: true });
+    const receipt = join(dirname(launch.specPath), 'native-startup.json');
+    try {
+      for (const pid of [undefined, '123', 0, -1, 1.5, 123]) {
+        await writeFile(receipt, JSON.stringify({ status: 'spawned', pid }));
+        await expect(launch.awaitNativeSpawnReceipt!(Date.now())).resolves.toEqual(
+          pid === 123 ? { status: 'spawned', pid: 123 } : { status: 'spawned' },
+        );
+      }
     } finally { await launch.discard(); }
   });
 
@@ -53,6 +72,10 @@ describe('terminal native startup receipt', () => {
       await unlink(receipt);
       let settled = false;
       const waiting = launch.awaitNativeSpawnResult!(Date.now() + 10_000, 5).then((result) => { settled = true; return result; });
+      await delay(25);
+      expect(settled).toBe(false);
+      // The launcher writes the file in place, so a reader can meet it while it is still empty.
+      await writeFile(receipt, '');
       await delay(25);
       expect(settled).toBe(false);
       await writeFile(receipt, JSON.stringify({ status: 'spawned' }));

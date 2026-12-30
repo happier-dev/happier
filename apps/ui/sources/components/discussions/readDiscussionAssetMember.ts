@@ -4,7 +4,7 @@ import {
     HAPPIER_COMMUNITY_SOURCE_ID, isCommunityIndexCatalogUrlV1,
     readRegistryPublishedAssetMemberAddressV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
     decodeRegistryAssetPackBodyV1, readRegistryAssetArtifactVersionV1, readRegistryAssetMemberBytesV1,
-    parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema,
+    parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema, RegistryFetchErrorV1,
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 
@@ -19,6 +19,7 @@ import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExe
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { createUiRegistryHttpV1 } from '@/registries/registryHttpV1';
 import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
+import { readRegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { captureActionAccountTransport, captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 async function readPrivatePack(scope: ServerAccountScope, packId: string, version: string, signal?: AbortSignal) {
@@ -66,7 +67,12 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
                 const actionId = 'registries.items.read';
                 const read = await scopedHomeActionExecutor(scope)(actionId, { kind: 'asset', sourceId: publication.sourceId,
                     itemId: publication.itemId, version: publication.version }, { surface: 'ui', authority: 'present_user', signal });
-                if (!read.ok || signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
+                if (signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
+                if (!read.ok) {
+                    const status = readRegistryFailureStatus(read.details, read.errorCode);
+                    if (status?.state === 'unreachable') throw new RegistryFetchErrorV1(status);
+                    return null;
+                }
                 const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(read.result);
                 return item.payload.kind === 'asset' ? readRegistryAssetMemberBytesV1(item.payload, reference) : null;
             }
@@ -85,6 +91,7 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
             // Existing short slugs address the message's own Home.
             response = await transport.request(path, { signal }, { includeAuth: false });
         }
+        if (response.status === 503) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         if (!response.ok) return null;
         const mediaType = RegistryAssetMediaTypeV1Schema.safeParse(response.headers.get('content-type')?.split(';', 1)[0]);
         if (!mediaType.success) return null;
@@ -132,10 +139,12 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
                     url => publicCatalogs.run(url, async catalogSignal => {
                         const http = createUiRegistryHttpV1((input, init) => runtimeFetch(input, { ...init, redirect: 'error' }), catalogSignal);
                         const result = await http.getJson(url);
-                        return result.ok ? { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt } : null;
+                        if (!result.ok) throw new RegistryFetchErrorV1(result.status);
+                        return { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt };
                     }, { scope: lifetime, signal: shared }), shared), options).catch(error => {
                     // A publication answer always wins. The Account's copy is only an offline fallback.
-                    if (cancellation.signal.aborted || !readServerUnreachableFetchCode(error)) return null;
+                    const catalogUnavailable = error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable';
+                    if (cancellation.signal.aborted || (!catalogUnavailable && !readServerUnreachableFetchCode(error))) return null;
                     installed ??= readLoadedInstalledAssetPacks(lifetime, new Set(references.map(item => item.packId)));
                     for (const entry of installed) {
                         if (entry.publishedPackId !== reference.packId) continue;

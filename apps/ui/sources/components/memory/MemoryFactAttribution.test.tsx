@@ -82,7 +82,7 @@ function FactSurfaces({ fact, documentServerId = serverId }: Readonly<{ fact: Me
         <ItemList><MemoryDocumentBody testID="memory-row" source={source} serverId={serverId}
             composing={false} onComposingChange={() => undefined} emptyText="" readOnly viewerAccountId="reader" /></ItemList>
         <MemoryFactDetail testID="memory-detail" fact={fact} documentRef={source.view!.ref} serverId={serverId}
-            viewerAccountId="reader" archived={false} />
+            viewerAccountId="reader" archived={false} topic={source.view?.topic?.title} />
     </>;
 }
 

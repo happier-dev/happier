@@ -131,7 +131,7 @@ it('refuses the legacy raw CLI Delete at the native owner for a guest own manage
     machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'requester', machineId: f.machineId,
       installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' },
     verifyMachineAdmissionCurrent: async () => true };
-  const native = createNativeSessionDeleteAction({ ingress,
+  const native = createNativeSessionDeleteAction({ machineId: f.machineId, ingress,
     resolveRuntime: async context => await f.machine.resolveProjectFiniteRuntime(context) ?? null,
     isSessionActive: async () => false, retireRequesterCustody: async () => true,
     nativeOperationRuntime: { readMemberFolderOwner: async () => null,

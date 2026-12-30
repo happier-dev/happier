@@ -9,6 +9,7 @@ import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessio
   type AgentExternalSessionsListCandidatesRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { prepareOpenedDroidTranscriptSource } from './source.js';
 
 // Permission failures are a genuine OS boundary. Native parsing, source
 // admission and transcript continuation remain real beneath it.
@@ -140,6 +141,70 @@ describe('Droid public native-session reader', () => {
     expect(Number.isSafeInteger(result.value.candidates[0]!.updatedAtMs)).toBe(true);
     const { ExternalSessionsCandidatesListResponseSchema } = await import('@happier-dev/protocol/sessions/external/daemonRpcV1');
     expect(ExternalSessionsCandidatesListResponseSchema.safeParse({ ok: true, ...result.value }).success).toBe(true);
+  });
+
+  it.each(['older', 'newer'] as const)('finishes %s paging within the original window after a native append', async direction => {
+    const remoteSessionId = 'd0710955-8a29-499d-a48f-aaf311cc6bad';
+    const { contribution, request, path, body } = await fixture('droid-1.30.0-initial.jsonl', remoteSessionId);
+    const append = await readFile(new URL('./__fixtures__/droid-1.30.0-append.jsonl', import.meta.url), 'utf8');
+    const pageRequest = { ...request, remoteSessionId, direction, maxItems: 1 };
+    const first = await contribution.pageTranscript(pageRequest);
+    if (!first.ok || !first.value.nextCursor || !first.value.tailCursor) throw new Error('Expected the first page and both cursors');
+    const next = { ...pageRequest, cursor: first.value.nextCursor };
+
+    await appendFile(path, append);
+    const second = await contribution.pageTranscript(next);
+    expect(second).toMatchObject({ ok: true, value: {
+      items: [{ raw: { role: direction === 'older' ? 'user' : 'agent' } }], nextCursor: null, hasMore: false,
+    } });
+    if (!second.ok || !second.value.tailCursor) throw new Error('Expected the second page and its current tail');
+
+    // Memory keeps the first page's tail until its older-page backfill finishes.
+    const followRequest = { ...request, remoteSessionId };
+    const follow = await contribution.readAfterTranscript({ ...followRequest, cursor: first.value.tailCursor });
+    if (!follow.ok || follow.value.outcome !== 'advanced') throw new Error('Expected the appended turn');
+    expect(follow.value.items).toHaveLength(2);
+    expect(JSON.stringify(follow.value.items)).toContain('EXTERNAL_READER_REPLY_SECOND');
+    for (const cursor of [follow.value.nextCursor, second.value.tailCursor]) {
+      expect(await contribution.readAfterTranscript({ ...followRequest, cursor }))
+        .toEqual({ ok: true, value: { outcome: 'already_current' } });
+    }
+
+    await writeFile(path, body.replace('EXTERNAL_READER_REPLY_FIRST', 'REWRITTEN_REPLY') + append);
+    expect(await contribution.pageTranscript(next)).toMatchObject({ ok: false, code: 'unavailable' });
+  });
+
+  it('reads the recorded launch home while refusing that root from a Browse caller', async () => {
+    const { contribution, request, home, path, body } = await fixture();
+    const daemonHome = await mkdtemp(join(tmpdir(), 'happier-droid-daemon-'));
+    roots.push(daemonHome);
+    const daemonSessions = join(daemonHome, '.factory', 'sessions');
+    await mkdir(daemonSessions, { recursive: true });
+    await writeFile(join(daemonSessions, 'daemon-session.jsonl'), body.replace('"session-fixture"', '"daemon-session"'));
+    vi.stubEnv('HOME', daemonHome);
+    vi.stubEnv('USERPROFILE', daemonHome);
+    const source = prepareOpenedDroidTranscriptSource({ HOME: home, USERPROFILE: home })();
+    const remoteSessionId = 'session-fixture';
+    const recorded = { ...request, source, remoteSessionId, recordedNativeSource: true as const };
+    expect(await contribution.resolveSource({ ...recorded, includeAccountingSource: false }))
+      .toEqual({ ok: true, value: { source } });
+
+    const link = await contribution.resolveLinkIdentity(recorded);
+    if (!link.ok) throw new Error(link.code);
+    const linked = { ...recorded, ...link.value };
+    expect(await contribution.resolveLinkedIdentity(linked)).toEqual(link);
+    const page = await contribution.pageTranscript({ ...linked, direction: 'older' });
+    if (!page.ok || !page.value.tailCursor) throw new Error('Expected the recorded transcript and its tail');
+    expect(page.value.items).toContainEqual(expect.objectContaining({ raw: expect.objectContaining({ role: 'user' }) }));
+    await appendFile(path, JSON.stringify(message('isolated-append', 'assistant-active', 'New reply')) + '\n');
+    expect(await contribution.readAfterTranscript({ ...linked, cursor: page.value.tailCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', items: [{ raw: { role: 'agent' } }] } });
+
+    expect(await contribution.listCandidates({ ...request, source })).toMatchObject({ ok: false, code: 'source_invalid' });
+    expect(await contribution.listCandidates({ ...request, source: { kind: 'droidFactoryDir' } }))
+      .toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: 'daemon-session' }] } });
+    expect(await contribution.resolveLinkedIdentity({ ...request, source: { kind: 'droidFactoryDir' },
+      remoteSessionId, linkData: { sessionFilePath: path } })).toMatchObject({ ok: false, code: 'source_invalid' });
   });
   it('uses the active native parent chain and excludes hidden context, reasoning, abandoned branches and tool metadata', async () => {
     const { contribution, request } = await fixture();

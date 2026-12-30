@@ -25,7 +25,7 @@ import { Modal } from '@/modal';
 import { alertApprovalFailure, ApprovalExecutionError, type ApprovalDecisionOptions } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import type { ApprovalAutomaticChecksPresentation } from './useApprovalAutomaticChecksPresentation';
 import { useApprovalAutomaticCheckDetails } from './useApprovalAutomaticCheckDetails';
-import { ApprovalCheckReviewSteps } from './ApprovalCheckReviewSteps';
+import { ApprovalCheckReviewSteps, ApprovalCheckChildReviewSteps } from './ApprovalCheckReviewSteps';
 import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -35,6 +35,8 @@ import { formatAutomaticCheckSkipNotice, formatAutomationsNotCheckedNotice } fro
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
+
+const NO_CHANGED_BLOCKS: ReadonlySet<string> = new Set();
 
 type PresentedApprovalAutomaticChecks = Omit<ApprovalAutomaticChecksV1, 'phase'> & {
   phase: ApprovalAutomaticChecksV1['phase'] | null;
@@ -235,14 +237,6 @@ export const ApprovalAutomaticChecks = React.memo(
     // Decision sentences can still refer to a check whose name is unavailable.
     const nameOf = (ref: Parameters<typeof knownNameOf>[0], position: 'lead' | 'inline' = 'lead') =>
       knownNameOf(ref) ?? t(position === 'lead' ? 'workflows.triggers.checks.aCheckLead' : 'workflows.triggers.checks.aCheck');
-    const runOf = (
-      ref: Readonly<{ automationId: string; triggerId: string }>,
-    ) =>
-      checks.runs.find(
-        (run) =>
-          actionAutomationTriggerKeyV1(run) ===
-          actionAutomationTriggerKeyV1(ref),
-      )?.runId ?? null;
     const pending =
       checks.phase === 'consent'
         ? (checks.consents.find((consent) => consent.decision === 'pending') ??
@@ -264,8 +258,6 @@ export const ApprovalAutomaticChecks = React.memo(
     const skippedNotices: ApprovalAutomaticChecksPresentation['automaticCheckSkips'] = props.automaticCheckSkips ?? checks.notices.flatMap((notice) =>
       notice.code === 'action_automation_skipped' ? [{ notice, reason: null }] : [],
     );
-    const checkingRun = checks.phase === 'checking'
-      ? (checks.selected.find((row) => runOf(row) !== null) ?? checks.selected[0] ?? null) : null;
     const pendingSelection = pending ? selectedByKey.get(actionAutomationTriggerKeyV1(pending)) ?? null : null;
     const pendingWorkflowId = pendingSelection?.workflowId ?? null;
     const reviewKey = pendingSelection ? JSON.stringify([actionAutomationTriggerKeyV1(pendingSelection),
@@ -275,17 +267,28 @@ export const ApprovalAutomaticChecks = React.memo(
     const reviewOpen = pendingWorkflowId !== null && (reviewToggled?.key === reviewKey
       ? reviewToggled.open : pending?.review?.reason === 'steps');
     const disclosure = useCoreDisclosureToggleBinding();
-    const changedBlockIds = React.useMemo(() => new Set(pending?.review?.changedSteps?.map((step) => step.blockId) ?? []),
-      [pending?.review?.changedSteps]);
+    const changedBlocksBySource = React.useMemo(() => {
+      const sources = new Map<string, Set<string>>();
+      for (const { sourceKey, blockId } of pending?.review?.changedSteps ?? []) {
+        const ids = sources.get(sourceKey);
+        if (ids) ids.add(blockId);
+        else sources.set(sourceKey, new Set([blockId]));
+      }
+      return sources;
+    }, [pending?.review?.changedSteps]);
     const passedChecks = React.useMemo(() => checks.phase === 'passed'
       ? checks.results.filter(result => result.outcome === 'passed') : [], [checks.phase, checks.results]);
-    const checkingRunId = checkingRun ? runOf(checkingRun) : null;
-    const runIds = React.useMemo(() => checkingRunId ? [checkingRunId] : passedChecks.map(result => result.runId),
-      [checkingRunId, passedChecks]);
-    const { progress: checkingProgress, summaries, review } = useApprovalAutomaticCheckDetails({
+    const checkingRuns = React.useMemo(() => checks.phase === 'checking' ? checks.runs.filter(run => {
+      const selection = selectedByKey.get(actionAutomationTriggerKeyV1(run));
+      return selection?.phase === 'before' && selection.mode !== 'notify';
+    }) : [], [checks.phase, checks.runs, selectedByKey]);
+    const runIds = React.useMemo(() => checks.phase === 'checking' ? checkingRuns.map(run => run.runId)
+      : passedChecks.map(result => result.runId), [checks.phase, checkingRuns, passedChecks]);
+    const { outstandingRunId, progress: checkingProgress, summaries, review, binding } = useApprovalAutomaticCheckDetails({
       runIds, serverId: props.serverId, reviewWorkflowId: reviewOpen ? pendingWorkflowId : null,
     });
-    const checkingRunSummary = checkingRunId ? summaries.get(checkingRunId) : null;
+    const checkingRun = checkingRuns.find(run => run.runId === outstandingRunId);
+    const checkingRunSummary = checkingRun ? summaries.get(checkingRun.runId) : null;
     const checkingStartedMs = checkingRunSummary?.state === 'running' ? Date.parse(checkingRunSummary.createdAt) : Number.NaN;
     // A queued check names its offline Machine (R12 M3): the Run's assigned Machine and that one Machine's pushed presence.
     const checkingMachine = useMachinePresenceSummary(props.serverId,
@@ -349,8 +352,15 @@ export const ApprovalAutomaticChecks = React.memo(
             />
           ) : null}
           {reviewOpen ? (
-            <ApprovalCheckReviewSteps review={review} changedBlockIds={changedBlockIds} serverId={props.serverId}
-              testID={props.testID ? `${props.testID}:review-steps` : undefined} />
+            <>
+              <ApprovalCheckReviewSteps review={review} changedBlockIds={changedBlocksBySource.get('$root') ?? NO_CHANGED_BLOCKS}
+                serverId={props.serverId} testID={props.testID ? `${props.testID}:review-steps` : undefined} />
+              {Array.from(changedBlocksBySource, ([sourceKey, blockIds]) => sourceKey === '$root' ? null : (
+                <ApprovalCheckChildReviewSteps key={sourceKey} sourceKey={sourceKey} changedBlockIds={blockIds}
+                  accountLifetime={binding} serverId={props.serverId}
+                  testID={props.testID ? `${props.testID}:review-steps:child:${sourceKey}` : undefined} />
+              ))}
+            </>
           ) : null}
           <Text variant="meta" style={styles.secondary}>
             {guidance}
@@ -384,7 +394,7 @@ export const ApprovalAutomaticChecks = React.memo(
                   : checkingProgress ? `${nameOf(running)} · ${checkingProgress}` : nameOf(running)}
                 {Number.isFinite(checkingStartedMs) ? <>{' · '}<CheckElapsed fromMs={checkingStartedMs} /></> : null}
               </Text>
-              {openRun(runOf(running))}
+              {openRun(running.runId)}
             </View>
           ) : null}
         </View>

@@ -135,7 +135,7 @@ export type MuseMspProcessAudit = Readonly<{
     /** Fixture-only native inputs, never a production diagnostic/log carrier. */
     turnInputs: readonly (readonly JsonValue[])[];
     commandTargets: readonly Readonly<{ method: string; commandId: string; sessionId?: string; providerId?: string;
-        modelId?: string; approvalMode?: string; mode?: string; permissionProfile?: string; profileId?: string; reasoningEffort?: string; turnId?: string; expectedTurnId?: string; lastTurnId?: string }>[];
+        modelId?: string; approvalMode?: string; mode?: string; permissionProfile?: string; profileId?: string; reasoningEffort?: string; turnId?: string; expectedTurnId?: string; lastTurnId?: string; choiceId?: string }>[];
     modelSelections: readonly Readonly<{ providerId?: string | null; modelId?: string }>[];
     modelListSessionIds: readonly (string | null)[];
     viewPages: readonly Readonly<{ sessionId: string | null; cursor: string | null }>[];
@@ -220,7 +220,13 @@ for (const step of playbackSteps || []) {
     remainingSteps.set(method, queue);
 }
 const rows = recording.rows.filter(row => row.message && typeof row.message === 'object');
-const send = value => process.stdout.write(JSON.stringify(value) + '\n');
+const outgoing = [];
+const send = value => outgoing.push(JSON.stringify(value) + '\n');
+function flush() {
+    // The audit describes this native step before its frames can release a test waiter.
+    writeAudit();
+    for (const frame of outgoing.splice(0)) process.stdout.write(frame);
+}
 const notificationPath = process.env.MUSE_TEST_NOTIFICATION_PATH;
 let readinessState = process.env.MUSE_TEST_READINESS_GUARD === '1' ? 'busy' : 'ready';
 let earlyTurnCount = 0;
@@ -239,7 +245,7 @@ const notificationWatcher = notificationPath ? require('node:fs').watch(require(
                 for (const queuedTurn of queuedTurns.splice(0)) emitTurnNotifications(queuedTurn);
             }
         }
-        writeAudit();
+        flush();
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }) : undefined;
 const decisionAckPath = process.env.MUSE_TEST_DECISION_ACK_PATH;
@@ -248,7 +254,7 @@ const decisionAckWatcher = decisionAckPath ? require('node:fs').watch(require('n
     try {
         require('node:fs').unlinkSync(decisionAckPath);
         for (const acknowledgement of decisionPlayback.releaseAcknowledgements()) send(acknowledgement);
-        writeAudit();
+        flush();
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }) : undefined;
 let initialized = false;
@@ -270,12 +276,13 @@ function writeAudit() {
     if (!process.env.MUSE_TEST_AUDIT_PATH) return;
     const path = process.env.MUSE_TEST_AUDIT_PATH;
     const fs = require('node:fs');
-    fs.writeFileSync(path + '.tmp', JSON.stringify({ initializeCount, initializedCount, methods: requests,
+    // Several stand-ins share one audit; each prepares its own bytes.
+    fs.writeFileSync(path + '.' + process.pid + '.tmp', JSON.stringify({ initializeCount, initializedCount, methods: requests,
         commandCount: commands.length, commandTargets, turnInputs, modelSelections, modelListSessionIds, viewPages, sessionReads, earlyTurnCount, readinessState, cwd: process.cwd(), args: process.argv.slice(1),
         autoUpdate: process.env.MUSE_NO_AUTO_UPDATE, selectedHome: process.env.MUSE_TEST_SELECTED_HOME,
         nativeResponseCount: receipts.length,
         ...(decisionPlayback?.inspect() ?? { receiptCount: receipts.length, decisionCount: 0, released: false, decisionAckPending: false }) }));
-    fs.renameSync(path + '.tmp', path);
+    fs.renameSync(path + '.' + process.pid + '.tmp', path);
 }
 function remap(value) {
     if (typeof value === 'string') return commandIds.get(value) || value;
@@ -297,8 +304,7 @@ function emitTurnNotifications(message) {
         if (row.direction === 'recv' && row.message.method && row.message.method !== 'session/closed') send(remap(row.message));
     }
 }
-readline.createInterface({ input: process.stdin }).on('line', line => {
-    const message = JSON.parse(line);
+function handleMessage(message) {
     if (message.method) requests.push(message.method);
     if (message.method === 'initialize') {
         initializeCount++;
@@ -326,7 +332,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     } else if (!message.method) {
         receipts.push(message);
         decisionPlayback?.handle(message);
-        writeAudit();
         if (message.id === 'native-approval') send({ jsonrpc: '2.0', id: approvalRequestId, result: {} });
     } else if (!initialized) {
         send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Not initialized' } });
@@ -354,7 +359,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         if (message.method === 'hook/list' && message.params?.sessionId !== resultFor('session/start')?.session?.sessionId) {
             send({ jsonrpc: '2.0', id: message.id, error: { code: -32602,
                 message: 'Invalid hook/list Session', data: { kind: 'invalidParams', retryable: false } } });
-            writeAudit();
             return;
         }
         if ((message.method === 'session/start' || message.method === 'session/resume') && process.env.MUSE_TEST_EXPECTED_MCP) {
@@ -363,7 +367,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
             if (!Object.entries(expected).every(([name, value]) => require('node:util').isDeepStrictEqual(received?.[name], value))) {
                 send({ jsonrpc: '2.0', id: message.id, error: { code: -32602,
                     message: 'Native MCP fixture binding did not match', data: { kind: 'invalidParams', fixtureSchemaDerived: true } } });
-                writeAudit();
                 return;
             }
         }
@@ -381,7 +384,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         if (message.params?.commandId) {
             commands.push(message.params.commandId);
             const target = { method: message.method, commandId: message.params.commandId };
-            for (const key of ['sessionId', 'providerId', 'modelId', 'approvalMode', 'mode', 'permissionProfile', 'profileId', 'reasoningEffort', 'turnId', 'expectedTurnId']) {
+            for (const key of ['sessionId', 'providerId', 'modelId', 'approvalMode', 'mode', 'permissionProfile', 'profileId', 'reasoningEffort', 'turnId', 'expectedTurnId', 'choiceId']) {
                 if (typeof message.params[key] === 'string') target[key] = message.params[key];
             }
             if (typeof message.params.model?.modelId === 'string') target.modelId = message.params.model.modelId;
@@ -403,7 +406,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
                         profileId: profileResult.profileId ?? message.params.profileId, reviewerAuthority: 'human', reviewerAttached: true,
                     } } });
             }
-            writeAudit();
             return;
         }
         if (message.method === 'turn/start' && process.env.MUSE_TEST_READINESS_GUARD === '1' && readinessState === 'busy') {
@@ -414,7 +416,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
             send({ jsonrpc: '2.0', id: message.id, result: {
                 ...remap(result), disposition: 'queued', startedNewTurn: false,
             } });
-            writeAudit();
             return;
         }
         const turnFailure = process.env.MUSE_TEST_TURN_FAILURE;
@@ -429,9 +430,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
                     data: { kind: 'commandRejected', commandId: message.params.commandId, reason: 'fixtureForcedRefusal',
                         retryable: false, details: { fixtureSchemaDerived: true } } } });
             }
-            writeAudit();
-            if (turnFailure.endsWith('eof')) process.stdout.write('', () => process.exit(0));
-            return;
+            return turnFailure.endsWith('eof');
         }
         if (playbackSteps && message.method !== 'session/setApprovalMode') {
             if (!step) {
@@ -445,13 +444,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
                     send(!value.method && value.id === recordedRequest.id ? { ...value, id: message.id } : value);
                 }
             }
-            writeAudit();
             return;
         }
         const scenarioMessages = decisionPlayback?.handle(message);
         if (scenarioMessages !== undefined) {
             for (const value of scenarioMessages) send(value);
-            writeAudit();
             return;
         }
         if (result !== undefined) {
@@ -465,14 +462,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
             }
             if (message.method === 'turn/start') emitTurnNotifications(message);
             send({ jsonrpc: '2.0', id: message.id, result: remap(result) });
-            writeAudit();
         } else send({ jsonrpc: '2.0', id: message.id, result: {} });
     }
+}
+readline.createInterface({ input: process.stdin }).on('line', line => {
+    const exitAfterReply = handleMessage(JSON.parse(line));
+    flush();
+    if (exitAfterReply) process.stdout.write('', () => process.exit(0));
 }).on('close', () => {
     notificationWatcher?.close();
     decisionAckWatcher?.close();
-    writeAudit();
     const closed = rows.find(row => row.message.method === 'session/closed');
     if (closed) send(closed.message);
+    flush();
 });
 `;

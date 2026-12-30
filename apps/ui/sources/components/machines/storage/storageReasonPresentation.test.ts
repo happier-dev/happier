@@ -4,7 +4,7 @@ import { StorageEvidenceCodeV1Schema } from '@happier-dev/protocol/storage/stora
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { machineDetailPageTranslations } from '@/text/translations/machineDetailPageTranslations';
 
-import { describeStorageLosses, storageEvidenceLabel } from './storageReasonPresentation';
+import { describeStorageLosses, storageEvidenceLabel, storageReasonLabel } from './storageReasonPresentation';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
 
@@ -37,6 +37,13 @@ describe('storage evidence presentation', () => {
 });
 
 describe('storage losses', () => {
+    it('names the files that changed after the review without filling the page', () => {
+        const label = (count: number) => storageReasonLabel({ code: 'changed_since_review',
+            detail: { paths: Array.from({ length: count }, (_, index) => `file-${index}.txt`).join('\n') } }).split('\n');
+        expect(label(1)).toEqual([t('machineStorage.reasons.changed_since_review'), 'file-0.txt']);
+        expect(label(200)).toHaveLength(12);
+    });
+
     it('names the file, not a folder, when the item in use is one file', () => {
         expect(describeStorageLosses([{ code: 'in_use' }])).toContain('folder');
         const file = describeStorageLosses([{ code: 'in_use' }], { file: true });

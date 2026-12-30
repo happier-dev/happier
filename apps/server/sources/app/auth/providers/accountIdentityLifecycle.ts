@@ -18,6 +18,7 @@ import { readSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
 import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from '@/app/home/settings/homeSettings';
 import type { PreparedAccountAvatarBootstrap } from '@/app/account/profile/accountAvatar';
+import { acceptsMtlsIdentityBinding, type MtlsIdentity } from './mtls/mtlsIdentity';
 
 export type IdentityManagementDeniedReason = 'required_by_team' | 'last_login_method' | 'management_unavailable';
 
@@ -66,6 +67,8 @@ export interface IdentityLinkIntent {
      */
     eligibility?: Pick<Prisma.AccountIdentityUncheckedCreateInput,
         'eligibilityStatus' | 'eligibilityReason' | 'eligibilityCheckedAt' | 'eligibilityNextCheckAt'>;
+    /** A provider that stores refresh grants must supply a new one to recover a denied identity. */
+    requireRefreshTokenToRecoverEligibility?: true;
     presentation?: {
         username?: string | null;
         name?: string | null;
@@ -126,16 +129,27 @@ async function publishIdentityChange(tx: Tx, accountId: string): Promise<void> {
     await publishIdentityChanges(tx, [accountId]);
 }
 
-async function checkLink(reader: Pick<Tx, 'accountIdentity'>, intent: Pick<IdentityLinkIntent, 'accountId' | 'provider' | 'providerUserId' | 'transferFromAccountId'>) {
+async function checkLink(
+    reader: Pick<Tx, 'accountIdentity'>,
+    intent: Pick<IdentityLinkIntent, 'accountId' | 'provider' | 'providerUserId' | 'transferFromAccountId'
+        | 'requireRefreshTokenToRecoverEligibility' | 'token'>,
+) {
     const collision = await reader.accountIdentity.findFirst({
         where: { provider: intent.provider, providerUserId: intent.providerUserId, NOT: { accountId: intent.accountId } },
         select: { id: true, accountId: true },
     });
     if (collision && collision.accountId !== intent.transferFromAccountId) throw new ProviderAlreadyLinkedError();
-    return await reader.accountIdentity.findFirst({
+    const existing = await reader.accountIdentity.findFirst({
         where: { accountId: intent.accountId, provider: intent.provider },
         select: { id: true, providerUserId: true, showOnProfile: true, eligibilityStatus: true },
     });
+    if (intent.requireRefreshTokenToRecoverEligibility
+        && !intent.token
+        && existing?.providerUserId === intent.providerUserId
+        && existing.eligibilityStatus === 'ineligible') {
+        throw new Error('not-eligible');
+    }
+    return existing;
 }
 
 export async function preflightIdentityLink(intent: Pick<IdentityLinkIntent, 'accountId' | 'provider' | 'providerUserId' | 'transferFromAccountId'>): Promise<boolean> {
@@ -146,7 +160,21 @@ export async function preflightIdentityLink(intent: Pick<IdentityLinkIntent, 'ac
 /** Prepare outside the transaction; repeat collision checks at the actual mutation boundary. */
 export async function prepareIdentityLink(intent: IdentityLinkIntent): Promise<PreparedIdentityConnection> {
     await checkLink(db, intent);
-    return { connectInTx: (tx) => linkIdentityInTx(tx, intent) };
+    return {
+        connectInTx: (tx) => linkIdentityInTx(tx, intent),
+        discardUncommitted: intent.avatarBootstrap?.discardUncommitted,
+    };
+}
+
+export async function withPreparedIdentityConnection<T>(
+    prepared: PreparedIdentityConnection,
+    link: () => Promise<T>,
+): Promise<T> {
+    try {
+        return await link();
+    } finally {
+        await prepared.discardUncommitted?.();
+    }
 }
 
 export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Promise<void> {
@@ -154,7 +182,6 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
         [intent.accountId, ...(intent.transferFromAccountId ? [intent.transferFromAccountId] : [])], "exclusive");
     const existing = await checkLink(tx, intent);
     if (existing?.providerUserId === intent.providerUserId && intent.sameSubject === 'unchanged') {
-        intent.avatarBootstrap?.discardAfterCommitInTx(tx);
         if (intent.token) {
             // The stored token may be missing or no longer accepted, so a refusal that rested on it is due for a check
             // with this one. Until the provider answers it stays a refusal, also for keys that only read this row.
@@ -426,24 +453,31 @@ async function writeVerifiedMtlsIdentityChangesInTx(
     return changed.map(({ current }) => current.accountId).sort();
 }
 
-export async function readMtlsIdentityForAccountInTx(tx: Tx, accountId: string): Promise<MtlsIdentityChange['current'] | null> {
+export async function readMtlsIdentityForAccountInTx(tx: Tx, accountId: string) {
     return await tx.accountIdentity.findUnique({
         where: { accountId_provider: { accountId, provider: 'mtls' } },
-        select: mtlsIdentitySnapshotSelect,
+        select: { ...mtlsIdentitySnapshotSelect, eligibilityStatus: true },
     });
 }
 
 export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
     accountId: string;
     expectedIdentityId: string | null;
-    identity: MtlsIdentityChange['next'];
-}>): Promise<void> {
+    identity: MtlsIdentity;
+    teamConnectEnv?: NodeJS.ProcessEnv;
+}>): Promise<boolean> {
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], 'exclusive');
     const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
     if ((current?.id ?? null) !== input.expectedIdentityId) throw new MtlsIdentitySnapshotStaleError();
+    if (current && input.teamConnectEnv) {
+        if (current.providerUserId !== input.identity.providerUserId) throw new ProviderAlreadyLinkedError();
+        if (!acceptsMtlsIdentityBinding(input.teamConnectEnv, current, input.identity)) return false;
+    }
     if (current?.providerUserId === input.identity.providerUserId) {
-        await applyMtlsIdentityChangesInTx(tx, [{ current, next: input.identity }]);
-        return;
+        if (!sameMtlsIdentityEvidence(current, input.identity)) {
+            await updateMtlsIdentityEvidenceInTx(tx, [{ current, next: input.identity }]);
+        }
+        return true;
     }
     await linkIdentityInTx(tx, {
         accountId: input.accountId,
@@ -451,6 +485,7 @@ export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
         ...input.identity,
         showOnProfile: false,
     });
+    return true;
 }
 
 export async function unlinkIdentityInTx(tx: Tx, input: { accountId: string; provider: string; clearMatchingUsername?: string | null }): Promise<void> {
@@ -514,7 +549,7 @@ export async function publishProviderLinkedIdentityChangesInTx(
 }
 
 /**
- * GitHub's stored answers belong to the organizations it was asked about. After those change, each
+ * GitHub's stored answers belong to the organizations it was asked about and to how it was asked. After a change, each
  * linked Account is asked about again at its next request; one refused before stays refused until then,
  * unless no organization is required any more.
  */
@@ -583,8 +618,9 @@ export async function readIdentityEligibilityStatus(identityId: string): Promise
     return row?.eligibilityStatus ?? null;
 }
 
-export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: string; provider: string; showOnProfile: boolean }): Promise<boolean> {
-    if (input.provider === 'mtls' || !isAccountIdentityEligibleForGenericPresentation(process.env, input.provider)) return false;
+export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: string; provider: string; showOnProfile: boolean }): Promise<"ok" | "not-connected" | "unsupported-provider"> {
+    if (!isAccountIdentityEligibleForGenericPresentation(process.env, input.provider)) return 'unsupported-provider';
+    if (input.provider === 'mtls') return 'not-connected';
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], "content");
     const management = await readIdentityManagementInTx(tx, input);
     if (management && !management.canPublishProfile) {
@@ -596,9 +632,9 @@ export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: stri
     });
     if (count > 0) {
         await publishIdentityChange(tx, input.accountId);
-        return true;
+        return 'ok';
     }
-    return await tx.accountIdentity.findFirst({ where: identity, select: { id: true } }) !== null;
+    return await tx.accountIdentity.findFirst({ where: identity, select: { id: true } }) ? 'ok' : 'not-connected';
 }
 
 /** Called inside the provider instance's revision-checked delete transaction. */

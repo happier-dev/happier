@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, type BigIntStats } from 'node:fs';
-import { rm, stat, type FileHandle } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Transform } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createZstdDecompress } from 'node:zlib';
 import { createHappierTempDir } from '@happier-dev/plugin-sdk/fs';
@@ -14,12 +14,11 @@ import {
 } from '../../surfaces/sessions/external/invocationBounds.js';
 /** Metadata readers decode only their existing uncompressed probe allowance. */
 export async function readCodexCompressedRolloutPrefix(
-  handle: FileHandle,
+  file: Readable,
   maxBytes: number,
   bounds: CodexExternalSessionInvocationBounds,
   stopByte?: number,
 ): Promise<Buffer> {
-  const file = handle.createReadStream({ autoClose: false, signal: bounds.signal });
   const decoder = createZstdDecompress();
   file.on('error', error => decoder.destroy(error));
   file.pipe(decoder);

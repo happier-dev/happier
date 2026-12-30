@@ -1,11 +1,14 @@
 import * as React from 'react';
-import { Animated, FlatList, Pressable, View } from 'react-native';
+import { Animated, Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { Text } from '@/components/ui/text/Text';
+import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
+import { useSelectionListVirtualizedFocusReveal } from '@/components/ui/selectionList/useSelectionListVirtualizedFocusReveal';
 import { Typography } from '@/constants/Typography';
 import {
     useSessionListRuntimeDeadlineNowMs,
@@ -71,6 +74,7 @@ export type TranscriptNavigationEntryListProps = Readonly<{
     /** The turns on screen in the transcript right now (the "you are here" band). */
     visibleEntryIds?: readonly string[];
     /** What the session is doing with its newest turn, from the canonical awareness owner. */
+    newestEntryId: string | null;
     newestTurn?: TranscriptNavigationNewestTurnState;
     /** Show each turn's approval outcomes inline (the Approvals filter). */
     showApprovals?: boolean;
@@ -498,7 +502,7 @@ const ApprovalOutcomes = React.memo((props: Readonly<{ approvals: readonly Trans
 
 type TimelineEntryRowProps = Readonly<{
     entry: TranscriptNavigationEntry;
-    entryIndex: number;
+    nativeID?: string;
     isActive: boolean;
     isFocused: boolean;
     isFirstRow: boolean;
@@ -508,7 +512,7 @@ type TimelineEntryRowProps = Readonly<{
     inViewAbove: boolean;
     inViewBelow: boolean;
     newestTurn: TranscriptNavigationNewestTurnState;
-    onFocusIndex: (entryIndex: number) => void;
+    onFocusEntry: (entryId: string) => void;
     onPress: (entry: TranscriptNavigationEntry) => void;
     pressState: EntryPressState | null;
     reducedMotion: boolean;
@@ -566,7 +570,8 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
                 <Pressable
                     testID={`${props.testIDPrefix}-entry:${entry.id}`}
                     onPress={() => props.onPress(entry)}
-                    onFocus={() => props.onFocusIndex(props.entryIndex)}
+                    nativeID={props.nativeID}
+                    onFocus={() => props.onFocusEntry(entry.id)}
                     style={[
                         styles.body,
                         props.inView ? styles.bodyInView : null,
@@ -721,7 +726,9 @@ const SessionStartRow = React.memo((props: Readonly<{
 
 export const TranscriptNavigationEntryList = React.memo((props: TranscriptNavigationEntryListProps) => {
     const styles = stylesheet;
-    const [focusedIndex, setFocusedIndex] = React.useState(0);
+    const [focusedEntryId, setFocusedEntryId] = React.useState<string | null>(null);
+    const listDomId = React.useId();
+    const listRef = React.useRef<VirtualizedListRef | null>(null);
     const [pressStates, setPressStates] = React.useState<ReadonlyMap<string, EntryPressState>>(() => new Map());
     const [pressTokensRef] = React.useState(() => ({ current: new Map<string, number>() }));
     const mountedRef = React.useRef(true);
@@ -748,11 +755,38 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         () => buildTranscriptNavigationTimelineRows(entries, { sessionStart: sessionStart !== null }),
         [entries, sessionStart],
     );
-    const displayEntries = React.useMemo(
-        () => rows.flatMap((row) => (row.kind === 'entry' ? [row.entry] : [])),
-        [rows],
-    );
-    const newestEntryId = entries[entries.length - 1]?.id ?? null;
+    const { displayEntries, rowIndexByEntryId } = React.useMemo(() => {
+        const displayEntries: TranscriptNavigationEntry[] = [];
+        const rowIndexByEntryId = new Map<string, number>();
+        rows.forEach((row, index) => {
+            if (row.kind === 'entry') {
+                displayEntries.push(row.entry);
+                rowIndexByEntryId.set(row.entry.id, index);
+            }
+        });
+        return { displayEntries, rowIndexByEntryId };
+    }, [rows]);
+    const focusedRowIndex = focusedEntryId === null ? -1 : (rowIndexByEntryId.get(focusedEntryId) ?? -1);
+    const focusedRow = rows[focusedRowIndex];
+    const focusedIndex = focusedRow?.kind === 'entry' ? focusedRow.entryIndex : 0;
+    const focusedRowDomId = Platform.OS === 'web' && focusedRow?.kind === 'entry'
+        ? `${listDomId}-${focusedRow.entry.id}`
+        : null;
+    const focusRevealedRow = React.useCallback((cell: HTMLElement) => {
+        const activeElement = document.activeElement;
+        if (document.getElementById(listDomId)?.contains(activeElement) && !cell.contains(activeElement)) {
+            cell.focus({ preventScroll: true });
+        }
+    }, [listDomId]);
+    const { onViewportLayout } = useSelectionListVirtualizedFocusReveal({
+        listRef,
+        focusedItemIndex: Platform.OS === 'web' ? focusedRowIndex : -1,
+        focusedKey: focusedEntryId,
+        focusedCellDomId: focusedRowDomId,
+        onWebCellRevealed: focusRevealedRow,
+        reducedMotion,
+    });
+    const newestEntryId = props.newestEntryId;
     const visibleSet = React.useMemo(() => new Set(visibleEntryIds), [visibleEntryIds]);
 
     React.useEffect(() => {
@@ -761,13 +795,6 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
             mountedRef.current = false;
         };
     }, []);
-
-    React.useEffect(() => {
-        setFocusedIndex((current) => {
-            if (displayEntries.length === 0) return 0;
-            return Math.min(current, displayEntries.length - 1);
-        });
-    }, [displayEntries]);
 
     const setEntryPressState = React.useCallback((entryId: string, state: EntryPressState | null) => {
         if (!mountedRef.current) return;
@@ -821,6 +848,16 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         if (entry) handleEntryPress(entry);
     }, [displayEntries, focusedIndex, handleEntryPress]);
 
+    const focusEntry = React.useCallback((index: number) => {
+        const entry = displayEntries[index];
+        if (!entry) return;
+        if (Platform.OS === 'web' && !document.getElementById(`${listDomId}-${entry.id}`)) {
+            // Hold focus in the list while the recycler brings in the destination row.
+            document.getElementById(listDomId)?.focus({ preventScroll: true });
+        }
+        setFocusedEntryId(entry.id);
+    }, [displayEntries, listDomId]);
+
     const handleKeyDown = React.useCallback((event: KeyboardEventLike) => {
         const key = normalizeKey(event);
         if (!key) return;
@@ -837,29 +874,31 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
 
         if (key === 'ArrowDown') {
             event.preventDefault?.();
-            setFocusedIndex((current) => Math.min(displayEntries.length - 1, current + 1));
+            focusEntry(Math.min(displayEntries.length - 1, focusedIndex + 1));
             return;
         }
         if (key === 'ArrowUp') {
             event.preventDefault?.();
-            setFocusedIndex((current) => Math.max(0, current - 1));
+            focusEntry(Math.max(0, focusedIndex - 1));
             return;
         }
         if (key === 'Home') {
             event.preventDefault?.();
-            setFocusedIndex(0);
+            focusEntry(0);
             return;
         }
         if (key === 'End') {
             event.preventDefault?.();
-            setFocusedIndex(displayEntries.length - 1);
+            focusEntry(displayEntries.length - 1);
             return;
         }
         if (key === 'Enter' || key === ' ') {
             event.preventDefault?.();
-            activateFocusedEntry();
+            if (focusedRowDomId === null || document.getElementById(focusedRowDomId)) {
+                activateFocusedEntry();
+            }
         }
-    }, [activateFocusedEntry, displayEntries.length, onRequestClose]);
+    }, [activateFocusedEntry, displayEntries.length, focusEntry, focusedIndex, focusedRowDomId, onRequestClose]);
 
     const renderRow = React.useCallback(({ item, index }: Readonly<{ item: TranscriptNavigationTimelineRow; index: number }>) => {
         const isFirstRow = index === 0;
@@ -885,7 +924,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         return (
             <TimelineEntryRow
                 entry={item.entry}
-                entryIndex={item.entryIndex}
+                nativeID={Platform.OS === 'web' ? `${listDomId}-${item.entry.id}` : undefined}
                 isActive={item.entry.id === activeEntryId}
                 isFocused={item.entryIndex === focusedIndex}
                 isFirstRow={isFirstRow}
@@ -895,7 +934,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 inViewAbove={inView && above?.kind === 'entry' && visibleSet.has(above.entry.id)}
                 inViewBelow={inView && below?.kind === 'entry' && visibleSet.has(below.entry.id)}
                 newestTurn={isNewestEntry ? newestTurn : null}
-                onFocusIndex={setFocusedIndex}
+                onFocusEntry={setFocusedEntryId}
                 onPress={handleEntryPress}
                 pressState={pressStates.get(item.entry.id) ?? null}
                 reducedMotion={reducedMotion}
@@ -908,6 +947,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         activeEntryId,
         focusedIndex,
         handleEntryPress,
+        listDomId,
         newestEntryId,
         newestTurn,
         nowMs,
@@ -925,12 +965,14 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
     return (
         <KeyboardView
             testID={`${testIDPrefix}-entry-list`}
+            nativeID={Platform.OS === 'web' ? listDomId : undefined}
             style={styles.root}
             onKeyDown={handleKeyDown}
             tabIndex={0}
             accessibilityRole="list"
         >
-            <FlatList
+            <VirtualizedList
+                ref={listRef}
                 data={rows}
                 extraData={renderRow}
                 keyExtractor={keyExtractor}
@@ -938,9 +980,8 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 style={styles.root}
                 contentContainerStyle={styles.content}
                 keyboardShouldPersistTaps="handled"
-                initialNumToRender={16}
-                windowSize={7}
-                removeClippedSubviews={false}
+                maintainVisibleContentPosition={false}
+                onLayout={onViewportLayout}
                 ListFooterComponent={footer}
             />
         </KeyboardView>

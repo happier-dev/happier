@@ -1,17 +1,19 @@
+import { AccountSettingsSavedSecretMutationError } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
-import { Modal } from '@/modal';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { sync } from '@/sync/sync';
-import { t } from '@/text';
 import {
+    bindAccountVoiceCredentialSavedSecret,
     createAccountVoiceCredentialBindingMutation,
     mutateScopedAccountVoiceCredentialSource,
     removeAccountVoiceCredential,
+    resolveAccountVoiceCredentialSourceSelection,
     resolveExactAccountVoiceCredentialSecretId,
+    shouldUseVoiceCredentialSourceMutationForSavedSecret,
 } from '@/voice/credentials/accountVoiceCredential';
 import type { VoiceProviderRegistry, VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
 
@@ -58,6 +60,33 @@ export async function invokeVoiceSavedSecretSettingsOperation(
     const binding = { contribution, credentialSlotId: input.credentialSlotId, machineId: input.machineId,
         secretId: selectedId, expectedSecretId: input.expectedSecretId, expectedSecretUpdatedAt: input.expectedSecretUpdatedAt };
     if (input.operation === 'bind') {
+        if (declaration.credentials.sources.some(source => source.kind === 'connectedAccount')) {
+            const connectedPurposes = await context.services?.readConnectedAccountPurposes?.(context.signal);
+            if (!context.isCurrent() || context.signal?.aborted) return { status: 'cancelled' };
+            if (!connectedPurposes) return { status: 'unavailable', reason: 'connected_purpose_catalog_unavailable' };
+            let keptSource: ReturnType<typeof resolveAccountVoiceCredentialSourceSelection>['selection'] | null = null;
+            try {
+                const { selection } = resolveAccountVoiceCredentialSourceSelection({ settings, connectedPurposes,
+                    contribution, credentialSlotId: input.credentialSlotId, machineId: input.machineId,
+                    purpose: { consumer: contribution, purpose: declaration.credentials.slot.purpose } });
+                if (!shouldUseVoiceCredentialSourceMutationForSavedSecret(selection)) keptSource = selection;
+            } catch (error) {
+                // A reference without a valid matching purpose can be repaired by binding the selected Saved Secret.
+                if (!(error instanceof AccountSettingsSavedSecretMutationError) || error.code !== 'saved_secret_reference_invalid') throw error;
+            }
+            if (keptSource) {
+                const selection = keptSource;
+                const result = await sync.mutateAccountSettingsOnce({ expectedSettingsScope: scope,
+                    expectedSettingsVersion: input.expectedSettingsVersion,
+                    mutate: raw => ({
+                        settings: bindAccountVoiceCredentialSavedSecret({ ...binding, settings: settingsParse(raw) }).accountSettings,
+                        value: undefined,
+                    }),
+                });
+                const { value: _value, ...receipt } = result.status === 'applied' ? { ...result, selection } : { ...result, value: undefined };
+                return { status: 'completed', value: SettingsDeclarationValueV1Schema.parse(receipt) };
+            }
+        }
         const result = await mutateScopedAccountVoiceCredentialSource({ scope,
             mutation: { ...sourceMutation, savedSecretMutation: createAccountVoiceCredentialBindingMutation(binding) },
             resolveCurrentDeclaration: () => {
@@ -67,9 +96,6 @@ export async function invokeVoiceSavedSecretSettingsOperation(
         });
         return { status: 'completed', value: SettingsDeclarationValueV1Schema.parse(result) };
     }
-    const confirmed = await Modal.confirm(t('settingsVoice.local.voiceCredential.deleteTitle'), t('settingsVoice.local.voiceCredential.deleteAccountBody'),
-        { destructive: true, confirmText: t('common.remove') });
-    if (!confirmed) return { status: 'cancelled' };
     const result = await sync.mutateAccountSettingsOnce({ expectedSettingsScope: scope, expectedSettingsVersion: input.expectedSettingsVersion,
         rebaseOnConflict: true,
         mutate: raw => {

@@ -220,6 +220,8 @@ export type AgentProviderCliAttachDeclarationV1 = Readonly<{
   }>): AgentProviderCliAttachTargetResolutionV1;
   /** Optional provider-owned argv used by the host to read the exact selected CLI version. */
   cliVersionArgs?: readonly string[];
+  /** Non-secret values from the admitted Session launch for this Agent's attached CLI. */
+  nonSecretLaunchEnvironmentKeys?: readonly string[];
   /** Static destinations for exact host-owned managed-service access. */
   managedServiceAccess?: Readonly<{
     /** Primary environment destination used to request the host-owned credential. */
@@ -511,8 +513,10 @@ export type AgentConnectedAccountStateSharingDescriptorV1 = Readonly<{
     supported: boolean;
     modes: readonly ('isolated' | 'shared')[];
     entries: readonly AgentConnectedAccountStateSharingDescriptorEntryV1[];
-    /** Shared mode uses this source environment root or the native source home; isolated mode always uses the materialized home. */
+    /** Shared mode uses the native source's configured root; isolated mode uses the materialized home. */
     rootEnvironmentKey?: string;
+    /** A top-level TOML path taking precedence over the environment root in shared mode. Relative values are based at the config file. */
+    rootConfig?: Readonly<{ entry: string; key: string }>;
     sharedStatePrivacyRiskAcknowledgementRequired?: boolean;
     symlinkUnavailableDegradePolicy: 'block_continuity' | 'degrade_to_isolated';
     unavailableReason?: 'not_implemented' | 'dynamic_diagnostics_required';
@@ -626,6 +630,8 @@ export type AgentPreflightSessionControlsCommandV1 = AgentPreflightExecutableSel
   args: readonly string[];
   /** Static native launch values, selected through the same declared environment policy. */
   environment?: Readonly<Record<string, string>>;
+  /** JSON-RPC framing for this declared stdio peer. The default is JSON Lines. */
+  jsonRpcFraming?: 'jsonLines' | 'contentLength';
   /** Static native protocol input; the host writes UTF-8 and closes stdin. */
   stdin?: string;
   /** Host materializes prepared arguments; the declared tool and environment policy remain authoritative. */
@@ -670,6 +676,8 @@ export type AgentPreflightJsonRpcRequestClientV1 = Readonly<{
 }>;
 
 export type AgentPreflightSessionControlsProbeInputV1 = Readonly<{
+  /** Identity and saved profile of the request Home, in preference order. Absent for managed placement. */
+  homeServerIds?: readonly string[];
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   /** Supported 0.2 preflight wire input; interpretation belongs to the Agent. */
   runtimeKindOverride?: string;
@@ -846,14 +854,21 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     modelScopedOptionsDiscovery?: 'select_each_model';
     /** The model selector the Agent's opened Sessions declare (`AgentAcpRuntimeOptions.definition.modelConfigOptionId`). */
     modelConfigOptionId?: string;
-    /** The opened Session's observed-only permission option, excluded from draft controls. */
+    /**
+     * Project the host-selected profile into the same environment and arguments used by a Session.
+     * Receives scoped launch values after Profile and Connected Account materialization.
+     */
+    projectLaunchProfile?(environment: Readonly<Record<string, string>>): Readonly<{
+      launchEnvironment: AgentLaunchEnvironment;
+      commandArgsSuffix: readonly string[];
+    }>;
     /** Provider-owned selection from the native handshake and host-selected probe facts. */
     selectAuthentication?(input: Readonly<{
       initializeResult: JsonValue;
       probe: AgentPreflightSessionControlsProbeInputV1;
     }>): Readonly<{ methodId: string; metadata?: JsonValue }> | null;
     /** Project an Agent-specific ACP session/new rejection to its existing typed startup failure. */
-    projectSessionOpenError?(evidence: Readonly<{ code: number | null; data: unknown }>): Error | null;
+    projectSessionOpenError?(evidence: Readonly<{ code: number | null; message: string; data: unknown }>): Error | null;
   }>) & AgentSettingsSelectedSystemToolV1;
   probeCatalogs?: (context: AgentPreflightSessionControlsProbeContextV1) => unknown | Promise<unknown>;
   jsonRpcCommands?: readonly AgentPreflightSessionControlsCommandV1[];
@@ -863,6 +878,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
   observesConfiguredDefaultModel?: true;
   probeModels?: (
     context: AgentPreflightSessionControlsProbeContextV1,
+    /** Keep a usable partial model list if supplemental discovery reaches the probe deadline. */
+    observePartialModels?: (models: unknown) => void,
   ) => Promise<unknown | null> | unknown | null;
   probeModes?: (
     context: AgentPreflightSessionControlsProbeContextV1,

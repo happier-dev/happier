@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
-import { validateWorkflowDefinition, type WorkflowBlock } from '@happier-dev/protocol/workflows';
+import { validateWorkflowDefinition, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows';
 import { compareProductRegression, compareWindows, inconclusiveRegression } from '../../../../../packages/plugins/telemetry/src/regressionComparison';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from '../../../../../packages/plugins/telemetry/src/regressionWorkflow';
-import { evaluateWorkflowCondition, resolveWorkflowValueReference, type WorkflowValueResolutionRuntime } from './input';
+import { evaluateWorkflowCondition, materializeWorkflowStepInput, resolveWorkflowValueReference,
+  WorkflowInputResolutionError, type WorkflowValueResolutionRuntime } from './input';
 
 const basis = { liveDeploymentId: 'live', previousDeploymentId: 'previous' };
 const windows = [{ since: 0, until: 1000 }, { since: 1000, until: 2000 }] as const;
@@ -17,6 +18,7 @@ async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', b
   };
   return compareProductRegression({
     resolved: { basis, windows }, kind, invokedAtMs: 2000, funnelRequested: kind === 'funnelConversion',
+    signal: new AbortController().signal,
     readTrend: async window => trend(window),
     readEventBreakdown: async window => breakdown(window),
     readProductWindow: async window => ({ trend: trend(window),
@@ -124,4 +126,27 @@ it.each([
   const result = await compare();
   expect(result).toMatchObject({ status: 'comparable', changePercent: null, worsePercent: null });
   expect(await blocksRunFor(result)).toEqual(expected);
+});
+
+it.each([true, false])('materializes the diagnosis prompt with settlement available=%s', async available => {
+  const block = walkWorkflowBlocks(TELEMETRY_REGRESSION_WORKFLOW_V1.definition.blocks as readonly WorkflowBlock[]).find(({ id }) => id === 'diagnose');
+  if (block?.kind !== 'step') throw new Error('Missing diagnosis step');
+  const comparison = { status: 'comparable', changePercent: -40 };
+  const settlement = { incidents: [{ taskId: 'incident-for-this-deployment' }] };
+  const prompt = await materializeWorkflowStepInput({
+    document: block.document,
+    references: block.input,
+    runtime: {
+      inputs: {},
+      resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }),
+      resolveResult: async ({ blockId }) => {
+        if (blockId === 'compare') return comparison;
+        if (blockId !== 'settle-incidents-regression') throw new Error(`Unexpected result producer ${blockId}`);
+        if (!available) throw new WorkflowInputResolutionError('referenced_step_did_not_run');
+        return settlement;
+      },
+    },
+  });
+  expect(prompt.values).toEqual(available ? [comparison, settlement] : [comparison]);
+  if (available) expect(prompt.text).toContain('incident-for-this-deployment');
 });

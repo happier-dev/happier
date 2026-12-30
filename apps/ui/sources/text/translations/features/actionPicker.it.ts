@@ -24,6 +24,7 @@ export const actionPicker = createActionPickerTranslations({
     unlisted: "Non elencate qui",
     accountOff: "Disattivata nelle impostazioni dell’account",
     accountAsks: "L’account ti chiede prima",
+    outsideLimit: "Non con sessioni o computer scelti",
     askCount: "{count} chiedono prima",
     showOnly: "Mostra solo",
     showAll: "Tutto",

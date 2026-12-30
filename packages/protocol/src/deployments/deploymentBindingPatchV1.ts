@@ -196,11 +196,25 @@ function isUnphasedPlainBinding(binding: BindingPatchSetEntry): binding is z.inf
     return binding.purpose === 'variable' && !('phase' in binding);
 }
 
-/** Applies a settled patch and gives a new variable one opaque Machine-grant reference per phase. */
-export function applyEnvironmentSecretBindingsPatchV1(bindings: readonly EnvironmentSecretBindingV1[], patch: Readonly<{
+type BindingPatch = Readonly<{
     set: readonly BindingPatchSetEntry[];
     remove: readonly EnvironmentSecretBindingIdentityV1[];
-}>, createVariableGrantReference: () => string, options: BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: boolean }> = {}): EnvironmentSecretBindingV1[] {
+}>;
+type BindingPatchOptions = BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: boolean }>;
+
+/** Applies a settled patch and gives a new variable one opaque Machine-grant reference per phase. */
+export function applyEnvironmentSecretBindingsPatchV1(
+    bindings: readonly EnvironmentSecretBindingV1[], patch: BindingPatch, createVariableGrantReference: () => string,
+    options?: BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: true }>,
+): z.infer<typeof EnvironmentSecretBindingV1Schema>[];
+export function applyEnvironmentSecretBindingsPatchV1(
+    bindings: readonly EnvironmentSecretBindingV1[], patch: BindingPatch, createVariableGrantReference: () => string,
+    options: BindingPatchOptions,
+): EnvironmentSecretBindingV1[];
+export function applyEnvironmentSecretBindingsPatchV1(
+    bindings: readonly EnvironmentSecretBindingV1[], patch: BindingPatch, createVariableGrantReference: () => string,
+    options: BindingPatchOptions = {},
+): EnvironmentSecretBindingV1[] {
     const current = new Map(bindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
     const removed = new Set(patch.remove.map(environmentSecretBindingIdentityV1));
     const explicit = new Map<string, EnvironmentSecretBindingInputV1>();
@@ -275,6 +289,16 @@ export const DeploymentBindingsPatchInputV1Schema = lazyZodSchema(() => z.strict
 }).check(z.refine(uniqueBindingPatchIdentities, { message: 'Each binding identity may occur once in a patch.' })));
 export type DeploymentBindingsPatchInputV1 = z.infer<typeof DeploymentBindingsPatchInputV1Schema>;
 
+/** The hosted writer changes platform Variables only. Other binding purposes and telemetry keep their placement. */
+export function isDeploymentVariableOnlyBindingPatchV1(input: unknown): boolean {
+    const parsed = DeploymentBindingsPatchInputV1Schema.safeParse(input);
+    if (!parsed.success) return false;
+    const { set, remove, telemetry, telemetryMachineId, telemetryCollector, eventsPublicKey } = parsed.data;
+    return telemetry === undefined && telemetryMachineId === undefined && telemetryCollector === undefined
+        && eventsPublicKey === undefined && set.every(binding => binding.purpose === 'variable')
+        && remove.every(binding => binding.purpose === 'variable');
+}
+
 /** Prepared callers retain the complete Artifact/capture contract. */
 export const DeploymentBindingsPreparedInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...DeploymentEnvironmentContentCasV1Schema.shape,
@@ -308,4 +332,21 @@ export function isManagedDeploymentDataRoleBindingPatchV1(input: DeploymentBindi
         && input.telemetryMachineId === undefined && input.telemetryCollector === undefined
         && input.set.length + input.remove.length > 0
         && input.set.every(isManagedDeploymentDataRoleBindingV1) && input.remove.every(isManagedDeploymentDataRoleBindingV1);
+}
+
+/** Keep theirs drops the local desired value while the provider keeps its own value. */
+export function keepsAuthoredDeploymentVariableBindingV1(binding: EnvironmentSecretBindingV1, keepTheirs: ReadonlySet<string>) {
+    return binding.purpose !== 'variable' || !keepTheirs.has(binding.name);
+}
+
+/** A rejected removal keeps the authored row available for the next conflict choice. */
+export function readConflictedDeploymentVariableRemovalNamesV1(
+    failures: readonly { key: string; code: string }[],
+    removedNames: readonly string[],
+    remainingBindings: readonly EnvironmentSecretBindingV1[],
+): ReadonlySet<string> {
+    const removed = new Set(removedNames);
+    const remaining = new Set(remainingBindings.filter(binding => binding.purpose === 'variable').map(binding => binding.name));
+    return new Set(failures.filter(({ code, key }) => code === 'deployment_conflict' && removed.has(key) && !remaining.has(key))
+        .map(({ key }) => key));
 }

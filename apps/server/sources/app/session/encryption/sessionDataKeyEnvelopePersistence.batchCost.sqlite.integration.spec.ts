@@ -78,6 +78,52 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         };
     }
 
+    it.each(['insert', 'replacement'])('repairs one recipient envelope by %s with no existence read', async (operation) => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await createEnrolledE2eeFixtureAccount();
+        const session = await db.session.create({
+            data: {
+                accountId: owner.id,
+                tag: `env-single-${randomUUID()}`,
+                encryptionMode: 'e2ee',
+                metadata: JSON.stringify({}),
+                currentStorageState: 'hosted',
+            },
+            select: { id: true },
+        });
+        if (operation === 'replacement') {
+            await db.sessionDataKeyEnvelope.create({
+                data: {
+                    sessionId: session.id,
+                    recipientAccountId: recipient.id,
+                    ...await sealFor(recipient.id, new Uint8Array(32).fill(1)),
+                },
+            });
+        }
+        const envelope = await sealFor(recipient.id, new Uint8Array(32).fill(2));
+
+        const { result, summary } = await captureSqlTelemetry(() =>
+            inTx((tx) => writeSessionDataKeyEnvelopePageInTx(tx, {
+                sessionId: session.id,
+                ownerAccountId: owner.id,
+                entries: [{ recipientAccountId: recipient.id, ...envelope }],
+            })),
+        );
+        expect(result).toEqual({ ok: true, appliedCount: 1 });
+        const reads = countTableVerb(summary!, 'SELECT', 'SessionDataKeyEnvelope');
+        const writes = countTableVerb(summary!, 'INSERT', 'SessionDataKeyEnvelope')
+            + countTableVerb(summary!, 'UPDATE', 'SessionDataKeyEnvelope');
+        const diag = `operation=${operation} envelopeReads=${reads} envelopeWrites=${writes}`;
+        expect(reads, diag).toBe(0);
+        expect(writes, diag).toBe(1);
+
+        const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({
+            where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: recipient.id } },
+        });
+        expect(stored.encryptedDataKey).toEqual(envelope.encryptedDataKey);
+        expect(stored.recipientContentPublicKeyFingerprint).toBe(envelope.recipientContentPublicKeyFingerprint);
+    });
+
     it('batches 16 recipient envelopes (mixed new + overwrite) in O(1) SQL instead of 4N upserts & per-row changes', async () => {
         const owner = await createEnrolledE2eeFixtureAccount();
         const recipients = await Promise.all(Array.from({ length: 16 }, () => createEnrolledE2eeFixtureAccount()));

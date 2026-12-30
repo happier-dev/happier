@@ -67,13 +67,16 @@ describe('GitTimelineSection (Git lab A/HI/S)', () => {
         expect(screen.findHostByTestId('session-git-timeline-error-action')).not.toBeNull();
     });
 
-    it('puts origin right after the commits only this machine has', async () => {
-        expect((await readOrder({ ahead: 2 })).ids).toEqual(['aaaaaaa', 'bbbbbbb', 'origin', 'ccccccc']);
-        expect((await readOrder({ ahead: 0 })).ids).toEqual(['origin', 'aaaaaaa', 'bbbbbbb', 'ccccccc']);
+    it('puts origin at its actual commit when another local commit follows it', async () => {
+        const { ids, screen } = await readOrder({
+            ahead: 2, upstreamOid: SHARED.sha, entries: [LOCAL_A, SHARED, LOCAL_B],
+        });
+        expect(ids).toEqual(['aaaaaaa', 'origin', 'ccccccc', 'bbbbbbb']);
+        await screen.unmount();
     });
 
     it('draws what origin has above the branch, marked to pull, with origin at its tip', async () => {
-        const { ids, screen } = await readOrder({ behind: 1, incoming: [INCOMING] });
+        const { ids, screen } = await readOrder({ behind: 1, upstreamOid: INCOMING.sha, incoming: [INCOMING] });
         expect(ids).toEqual(['origin', 'ddddddd', 'aaaaaaa', 'bbbbbbb', 'ccccccc']);
         expect(screen.root.findAll((node) => node.props.testID === `scm-commit-entry-${INCOMING.sha}-tag-to-pull`).length).toBeGreaterThan(0);
     });

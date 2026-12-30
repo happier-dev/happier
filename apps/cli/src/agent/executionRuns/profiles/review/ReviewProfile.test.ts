@@ -8,6 +8,7 @@ import type { ExecutionRunStartRequest } from '@happier-dev/protocol';
 import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
 import { resolveScmPullRequestReviewScope, ScmComparisonSchema, ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { ReviewProfile } from './ReviewProfile';
 import { createExecutionRunSidechainStreamText } from '@/agent/runtime/bridges/executionRun/sidechainStreamText';
@@ -106,6 +107,25 @@ describe('ReviewProfile', () => {
       questions: [{ id: 'question' }], assumptions: [{ id: 'assumption' }],
     });
   });
+  it.each([
+    ['{"findings":[', ',{"id":"unfinished","summary":"Cut off'],
+    ['{\n  "summary": "Inspected the changed paths.",\n  "findings": [', ', {"id":"unfinished","summary":"Cut off'],
+    ['{"findings":[', '],"questions":[{"id":"unfinished","text":"Cut off'],
+  ])('retains the finished finding when the Review hits its output limit (%s)', async (before, after) => {
+    const finding = { id: 'checked', title: 'Unclosed resource', summary: 'Close it before returning `"}`.',
+      severity: 'high', category: 'correctness' };
+    const finished = await ReviewProfile.onTerminal!({
+      start: { sessionId: null, runId: 'native', callId: 'native', sidechainId: 'native', intent: 'review',
+        backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 },
+      rawText: before + JSON.stringify(finding) + after, finishedAtMs: 2, status: 'failed',
+      diagnostic: { code: AGENT_TURN_OUTPUT_LIMIT, message: 'Output limit reached.' },
+    });
+    expect(finished).toMatchObject({
+      status: 'succeeded',
+      structuredMeta: { kind: 'review_findings.v2', payload: { reviewOutcome: 'partial', findings: [finding] } },
+    });
+  });
   it.each(['selectedPaths', 'selectedFiles'])('refuses unsupported repository %s before preparing an engine Run', async key =>
     runWithScmAccountScope(`review-conflicting-${key}`, async () => {
       await expect(ReviewProfile.prepareStartParams!({ cwd: '/repo', request: {
@@ -160,6 +180,86 @@ describe('ReviewProfile', () => {
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
   }));
+  it('uses the retained worktree diff for a prompt Review while the index is unmerged', async () =>
+    runWithScmAccountScope('review-unmerged-checkout', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-unmerged-checkout-' });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+      const tracked = join(fixture.rootPath, fixture.trackedPath);
+      const registry = createDeploymentGitRegistry();
+      const capture = () => captureScmComparison({ cwd: fixture.rootPath, registry, source: { kind: 'workingTree' } });
+      const comparisonIds = new Set<string>();
+      try {
+        await writeFile(tracked, 'Retained change for review.\n');
+        const { comparison } = await capture();
+        comparisonIds.add(comparison.id);
+        expect(comparison.inventory.state).toBe('complete');
+        const prepare = () => ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath,
+          resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }), request: {
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review.',
+            permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+            intentInput: { comparisonId: comparison.id },
+          } });
+        expect((await prepare())?.intentInput).toMatchObject({ scmReviewScope: { checkout: { status: 'working_tree' } } });
+
+        git('add', fixture.trackedPath); git('commit', '-m', 'Current worktree becomes a commit');
+        git('switch', '-c', 'conflicting-change', fixture.headCommit);
+        await writeFile(tracked, 'Different change from the other branch.\n');
+        git('add', fixture.trackedPath); git('commit', '-m', 'Other branch changes the same line');
+        git('switch', fixture.branchName);
+        expect(() => git('merge', 'conflicting-change')).toThrow();
+        expect(git('ls-files', '--unmerged')).toContain(fixture.trackedPath);
+
+        const patch = await prepare();
+        expect(patch?.intentInput).toMatchObject({ scmReviewScope: {
+          status: 'supported', checkout: { status: 'mismatch' }, selectedPaths: [fixture.trackedPath],
+        } });
+        const prompt = ReviewProfile.buildPrompt({ sessionId: null, runId: 'captured', callId: 'captured', sidechainId: 'captured',
+          intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          startedAtMs: 1, instructions: 'Review the retained diff.', intentInput: patch?.intentInput });
+        expect(prompt).toContain('+Retained change for review.');
+        expect(prompt).not.toContain('Different change from the other branch.');
+
+        const fresh = await capture();
+        comparisonIds.add(fresh.comparison.id);
+        expect(fresh.comparison.inventory).toMatchObject({ state: 'unavailable', files: [] });
+      } finally {
+        for (const comparisonId of comparisonIds) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    })));
+
+  it('observes only the chosen files of a prepared round in the checkout', async () =>
+    runWithScmAccountScope('review-prepared-selection', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-prepared-selection-' });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+      let comparisonId: string | undefined;
+      try {
+        await writeFile(join(fixture.rootPath, 'selected.ts'), 'selected();\n');
+        await writeFile(join(fixture.rootPath, 'other.ts'), 'other();\n');
+        git('add', 'selected.ts', 'other.ts'); git('commit', '-m', 'Two files');
+        const registry = createDeploymentGitRegistry();
+        const { comparison } = await captureScmComparison({ cwd: fixture.rootPath, registry,
+          source: { kind: 'revisionRange', baseOid: fixture.headCommit, headOid: git('rev-parse', 'HEAD') } });
+        comparisonId = comparison.id;
+        const preparedReviewScmScope = await resolveReviewScmScope({ cwd: fixture.rootPath, registry,
+          intentInput: { comparisonId, comparison, selectedPaths: ['selected.ts'] } });
+        const checkout = async () => (await ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath, preparedReviewScmScope,
+          resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }), request: {
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review.',
+            permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+            intentInput: { comparisonId } } }))?.intentInput;
+        await writeFile(join(fixture.rootPath, 'other.ts'), 'editedOther();\n');
+        expect(await checkout()).toMatchObject({ scmReviewScope: { selectedPaths: ['selected.ts'],
+          checkout: { status: 'committed', hasTrackedChanges: false } } });
+        await writeFile(join(fixture.rootPath, 'selected.ts'), 'editedSelected();\n');
+        expect(await checkout()).toMatchObject({ scmReviewScope: { checkout: { status: 'committed', hasTrackedChanges: true } } });
+      } finally {
+        if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    })));
+
   it('retains the saved-result refusal when preparing a walkthrough from published findings', async () =>
     runWithScmAccountScope('review-walkthrough-missing', () => runWithRealGitScmRuntime(async () => {
       const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-walkthrough-missing-' });
@@ -228,6 +328,17 @@ describe('ReviewProfile', () => {
     expect(ReviewProfile.computeSidechainStreamText?.({ fullText: 'The config uses {"allow":true} exactly.' }))
       .toBe('The config uses {"allow":true} exactly.');
     });
+  });
+  it('hides quality-first Review output while retaining unrelated prose JSON', () => {
+    const project = createExecutionRunSidechainStreamText(ReviewProfile);
+    const prose = 'The config uses {"allow":true} exactly.';
+    let fullText = prose + '\n';
+    for (const chunk of ['{"qua', 'lity":', '{"status":"partial"}', ',"summary":"Review complete","findings":[]}']) {
+      const previousLength = fullText.length;
+      fullText += chunk;
+      expect(project(fullText, previousLength)).toBe(prose);
+    }
+    expect(ReviewProfile.computeSidechainStreamText?.({ fullText })).toBe(prose);
   });
   it('does not slice the growing structured suffix on Review stream appends', () => {
     const project = createExecutionRunSidechainStreamText(ReviewProfile);

@@ -56,8 +56,21 @@ export const SIMULATOR_STATICALLY_BACKED_ACTION_IDS_V1 = [
   'devices.simulator.sideband.request',
 ] as const;
 export const SIMULATOR_STATICALLY_UNBACKED_ACTION_IDS_V1 = ['devices.simulator.input.orientation'] as const;
+export const SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1 = {
+  fps: 'devices.simulator.stream.fps.set',
+  scale: 'devices.simulator.stream.scale.set',
+} as const;
+
+export type SimulatorQualityScalarRuntimeActionIdV1 =
+  typeof SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1[keyof typeof SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1];
+
+export function isSimulatorQualityScalarRuntimeActionIdV1(actionId: string): actionId is SimulatorQualityScalarRuntimeActionIdV1 {
+  return actionId === SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps
+    || actionId === SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale;
+}
+
 export const SIMULATOR_RESOURCE_GATED_ACTION_IDS_V1 = [
   'devices.simulator.input.pinch', 'devices.simulator.input.rotate', 'devices.simulator.stream.keyframe',
-  'devices.simulator.stream.quality.set', 'devices.simulator.stream.fps.set', 'devices.simulator.stream.scale.set',
+  'devices.simulator.stream.quality.set', ...Object.values(SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1),
   ...Object.values(SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1), SIMULATOR_SCREENSHOT_LEGACY_ACTION_ID_V1,
 ] as const;

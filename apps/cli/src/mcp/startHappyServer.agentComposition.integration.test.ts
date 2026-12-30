@@ -602,7 +602,6 @@ async function runComposedTurn(params: Readonly<{
     updateSessionRuntimeConfig: vi.fn(async () => undefined),
     compactContext: vi.fn(async () => undefined),
     resetOrDisposeRuntime: vi.fn(async () => undefined),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
   } satisfies PermissionModePromptLoopTurnOperations;
   let shouldExit = false;
   const loopOptions = {

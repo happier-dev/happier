@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, getActionSpec, V2SessionRecordSchema } from '@happier-dev/protocol';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { createCliActionDeps } from './createCliActionDeps';
 
 const boundary = vi.hoisted(() => ({ get: vi.fn(), callSessionRpc: vi.fn() }));
@@ -62,13 +63,19 @@ describe('CLI model transition Actions through the real dependency', () => {
     expect(getActionSpec('session.model.unarm').outputSchema?.parse(result.result)).toEqual(output);
   });
 
-  it('preserves the runner refusal rather than reporting a projection exception', async () => {
+  it.each(['session.model.unarm', 'session.model.set'] as const)('reports the runner refusal from %s', async (actionId) => {
     const output = SessionModelTransitionResultV1Schema.parse({
       ok: false, status: 'owner_unavailable', activeSelection: null, requestedSelection: activeSelection,
       reason: 'runner unavailable',
     });
     boundary.callSessionRpc.mockResolvedValue(output);
-    expect(await executor().execute('session.model.unarm', { sessionId }, { surface: 'cli' }))
-      .toEqual({ ok: true, result: output, automationNotices });
+    const result = await executor().execute(actionId, {
+      sessionId,
+      ...(actionId === 'session.model.set' ? { modelId: activeSelection.modelId } : {}),
+    }, { surface: 'cli' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'owner_unavailable', details: output, automationNotices });
+    expect(normalizeActionExecuteResult(result)).toMatchObject({
+      ok: false, errorCode: 'owner_unavailable', errorMessage: 'runner unavailable',
+    });
   });
 });

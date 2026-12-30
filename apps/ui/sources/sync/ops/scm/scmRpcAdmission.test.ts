@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, ScmStatusSnapshotResponseSchema, type ScmStatusSnapshotTransportResponse } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { runScmRpcWithAdmission } from './scmRpcAdmission';
 import { snapshotToScmStatusFiles } from '@/scm/scmStatusFiles';
 import { mapProtocolSnapshotToUiSnapshot } from '@/scm/core/snapshotMappers';
@@ -100,6 +101,23 @@ describe('SCM producer policy admission', () => {
         call.mockClear();
         await runScmRpcWithAdmission({ method: RPC_METHODS.SCM_COMMIT_CREATE, request: { cwd: '/selected-repo' }, call });
         expect(call.mock.calls).toEqual([[RPC_METHODS.SCM_COMMIT_CREATE, { cwd: '/selected-repo' }]]);
+    });
+
+    it.each([
+        { reason: 'timeout', input: undefined, expected: { success: false, errorCode: 'COMMAND_TIMEOUT' } },
+        { reason: 'Action refusal', input: { ok: false, errorCode: 'permission_denied', error: 'Access denied' },
+            expected: { ok: false, errorCode: 'permission_denied', error: 'Access denied' } },
+        { reason: 'SCM refusal', input: { success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Checkout cannot be reached', actionErrorCode: 'holder_disconnected' },
+            expected: { success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Checkout cannot be reached', actionErrorCode: 'holder_disconnected' } },
+    ])('keeps the Describe $reason without dispatching Undo', async ({ input, expected }) => {
+        const request = { cwd: '/selected-repo', expectedHeadOid: 'a'.repeat(40) };
+        const call = vi.fn(async () => {
+            if (input === undefined) throw Object.assign(new Error('Machine RPC timed out'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+            return input;
+        });
+        expect(await runScmRpcWithAdmission({ method: RPC_METHODS.SCM_COMMIT_UNDO_LAST, request, call }))
+            .toMatchObject(expected);
+        expect(call.mock.calls).toEqual([[RPC_METHODS.SCM_BACKEND_DESCRIBE, { cwd: '/selected-repo' }]]);
     });
 
     it('dispatches undo only with the exact target capability and keeps the HEAD guard', async () => {

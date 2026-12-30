@@ -163,7 +163,7 @@ export function isRequesterScmCommandRunnerSelected(): boolean {
  * Without a policy port the command runs as the daemon user (an admitted Manage requester). */
 export function createHostScmCommandRunner(input: Readonly<{
     agentIsolation?: HostAgentIsolationLaunchContext;
-    isCurrent(): boolean;
+    isCurrent(signal: AbortSignal): boolean;
     assertLaunchCurrent?(signal: AbortSignal): Promise<void>;
 }>): ScmCommandRunner {
     return async command => {
@@ -176,9 +176,10 @@ export function createHostScmCommandRunner(input: Readonly<{
         const { createStablePluginExecService } = await import('@/plugins/runtime/invocation/services/exec');
         const environment = Object.fromEntries(Object.entries({ ...sessionEnvironment, ...command.env })
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+        const signal = command.signal ?? new AbortController().signal;
         const exec = createStablePluginExecService({
-            environment, signal: command.signal ?? new AbortController().signal,
-            isOccurrenceCurrent: input.isCurrent, agentIsolation: input.agentIsolation,
+            environment, signal,
+            isOccurrenceCurrent: () => input.isCurrent(signal), agentIsolation: input.agentIsolation,
             assertLaunchCurrent: input.assertLaunchCurrent,
             async resolvePath() { throw new Error('SCM requires an absolute working directory'); },
             async resolveExecutable() { throw new Error('SCM requires a resolved system tool'); },
@@ -482,12 +483,11 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
     }
 
     if (input.pipeTo) {
-        if (source.kind === 'target') return Promise.resolve({ success: false, stdout: '',
-            stderr: 'SCM pipeline requires a local workspace', exitCode: -1 });
         const consumerArgs = [...input.pipeTo];
         return runScmCommandPipeline({ ...input, maxOutputBytes: resolveScmMaxOutputBytes(input.maxOutputBytes), start(stage, output) {
             const args = stage === 'producer' ? input.args : consumerArgs;
-            const child = source.spawn({ command: resolvedBinPath, args: scmProcessArgs({ ...input, args }), cwd: input.cwd, env: execEnv });
+            const child = source.spawn({ command: resolvedBinPath, args: scmProcessArgs({ ...input, args }), cwd: input.cwd,
+                env: source.kind === 'target' ? input.env : execEnv });
             const wait = new Promise<{ exitCode: number; stderr?: string; signal?: string; workingDirectoryMissing?: true }>(resolve => {
                 child.once('error', error => resolve({ exitCode: -1, stderr: error.message,
                     ...(workingDirectoryMissing() ? { workingDirectoryMissing: true as const } : {}) }));

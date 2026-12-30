@@ -1,0 +1,62 @@
+/* Home, the Store: jars of sourdough on a kitchen shelf, and yours below. */
+.sc--store { --wood: #7a5230; --wood-2: #5c3c22; --j: 118px; --goo: #f3e2bd; --air: #dcc394; padding-bottom: clamp(52px, 8vh, 96px); }
+:root[data-theme="light"] .sc--store { --wood: #c99a66; --wood-2: #a87b49; --goo: #efd49a; --air: #d6b16c; }
+.sc--store .sds { position: relative; margin-top: 44px; }
+.sc--store .sdj__eyes { transition: transform .08s; }
+.sc--store [data-blink] .sdj__eyes { transform: scaleY(.12); }
+.sc--store button[data-on] .sdj__face { translate: 0 6px; }
+.sc--store ul { position: relative; z-index: 1; display: flex; justify-content: center; gap: clamp(10px, 3.4vw, 86px); margin: 0; padding: 0 16px; list-style: none; }
+.sc--store li { width: 142px; }
+.sc--store li > * { position: relative; display: block; width: 100%; padding: 0 0 12px; text-align: center; }
+.sc--store .sdj { display: block; width: var(--j); height: auto; margin: 0 auto; overflow: visible; color: #dfeaf2; }
+:root[data-theme="light"] .sc--store .sdj { color: #6c8796; }
+.sc--store .sdj__cloth { transform-origin: 104px 34px; transition: transform .35s cubic-bezier(.3, 1.5, .5, 1); }
+.sc--store button[data-on] .sdj__cloth { transform: rotate(58deg) translate(8px, -14px); }
+.sc--store button:hover .sdj { transform: translateY(-5px) rotate(-1.5deg); }
+.sc--store button .sdj { transition: transform .25s cubic-bezier(.3, 1.5, .5, 1); }
+/* The board runs from one side of the kitchen to the other; what a jar is stands on its edge. */
+.sc--store .sds__board { position: absolute; left: 0; right: 0; top: calc(var(--j) * 1.185); height: 72px; background: var(--wood); box-shadow: inset 0 6px 0 rgba(255, 255, 255, .13), inset 0 -8px 0 var(--wood-2); }
+.sc--store .sds__t { position: relative; display: block; margin-top: 12px; color: #fff7ea; font-size: 15px; line-height: 1.3; }
+:root[data-theme="light"] .sc--store .sds__t { color: #2b1a0a; }
+.sc--store .sds__t b { display: block; font-weight: 600; }
+.sc--store .sds__t i { font-style: normal; font-size: 13.5px; opacity: .92; }
+.sc--store .sds__free .sds__t, .sc--store .sds__given { opacity: 0; }
+.sc--store .sds__free .sds__room { position: absolute; left: 0; right: 0; top: calc(var(--j) * 1.25 + 21px); margin: 0; opacity: .85; transition: opacity .2s; }
+.sc--store .sds__free[data-on] .sds__room { opacity: 0; }
+.sc--store .sds__free[data-on] .sds__given { opacity: 1; }
+.sc--store .sds__free[data-on] .sds__t:not(.sds__room) { opacity: 1; transition: opacity .3s .5s; }
+.sc--store .sds__mine { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: center; gap: 34px; margin-top: 60px; padding-bottom: 20px; }
+.sc--store .sds__pot { flex: none; width: var(--j); }
+.sc--store .sds__pot .sdj__cloth { opacity: 0; }
+.sc--store .sds__mine p { order: 3; width: 210px; margin: 0; padding-bottom: 26px; opacity: 0; transition: opacity .3s; }
+.sc--store .sds[data-baked] .sds__mine p { opacity: 1; }
+.sc--store .sds__mine b { display: block; font-size: 19px; font-weight: 600; line-height: 1.3; }
+.sc--store .sds__mine p span { font-size: 17px; line-height: 1.4; color: var(--fg-2); }
+.sc--store .sds__plate { position: relative; width: 210px; height: 124px; }
+.sc--store .sds__bread { position: absolute; left: 5px; bottom: 0; width: 200px; transform-origin: 50% 100%; }
+.sc--store .sds__board--2 { top: auto; bottom: 0; height: 24px; }
+.sc--store .sds__run { position: absolute; z-index: 3; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.sc--store .sds__spoon { position: absolute; z-index: 4; left: 0; top: 0; width: 38px; overflow: visible; pointer-events: none; }
+.sc--store :is(.sds__my, .sds__bread:not(:first-child)) { opacity: 0; }
+.sc--store .sds__load { transform-box: fill-box; transform-origin: 50% 50%; }
+.sc--store .sds__other { left: calc(50% - 34px); top: 0; z-index: -1; opacity: 0; }
+.sc--store .sds__other + .sds__other { left: calc(50% + 2px); }
+.sc--store .sds__do { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 30px; padding: 0 20px; }
+.sc--store .sds__do button { min-width: 226px; height: 46px; padding: 0 22px; border-radius: 13px; font-size: 15.5px; font-weight: 500; }
+.sc--store .sds__do p { margin: 0; font-size: 15px; color: var(--fg-2); text-align: center; text-wrap: balance; }
+@media (max-width: 819px) {
+  .sc--store { --j: 82px; }
+  .sc--store ul { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px 4px; padding: 0 10px; }
+  .sc--store li { width: auto; }
+  .sc--store li > * { padding-bottom: 8px; }
+  .sc--store .sds__t { font-size: 14px; margin-top: 10px; }
+  .sc--store .sds__t i { font-size: 12.5px; }
+  .sc--store ul::before { content: ""; position: absolute; z-index: -1; left: 0; right: 0; top: calc(50% + 13px + var(--j) * 1.185); height: 66px; background: var(--wood); box-shadow: inset 0 6px 0 rgba(255, 255, 255, .13), inset 0 -8px 0 var(--wood-2); }
+  .sc--store .sds__mine { gap: 14px; margin-top: 60px; }
+  .sc--store .sds__plate { width: 142px; }
+  .sc--store .sds__bread { width: 142px; left: 0; }
+  .sc--store .sds__mine p { width: 112px; padding-bottom: 6px; }
+  .sc--store .sds__mine b { font-size: 16px; }
+  .sc--store .sds__mine p span { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) { .sc--store .sds * { transition: none; } }

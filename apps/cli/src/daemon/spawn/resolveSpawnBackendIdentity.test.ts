@@ -470,6 +470,38 @@ describe('resolveSpawnBackendIdentity reopening a Session', () => {
     credentials: createPlainCredentials('live-token'), ...input,
   });
 
+  it.each([null, { accessLevel: 'edit', canApprovePermissions: false }] as const)(
+    'refuses a plain row for a Session known to be encrypted with sharing %s',
+    async share => {
+      setPlainMetadata({ path: '/tmp/source', flavor: 'claude' });
+      session = { ...session, share };
+      const resumeIntent = { resume: 'original-conversation', sessionEncryptionMode: 'e2ee' as const };
+      await expect(reopen(resumeIntent)).resolves.toMatchObject({
+        ok: false, error: { errorDetail: { code: 'account_mode_downgrade_unverified' } },
+      });
+    },
+  );
+
+  it('resumes a plaintext Session when the request predates Session mode', async () => {
+    setPlainMetadata({ path: '/tmp/source', flavor: 'claude' });
+    await expect(reopen({ resume: 'original-conversation' })).resolves.toMatchObject({
+      ok: true, sessionAttachPayload: { encryptionMode: 'plain' },
+    });
+  });
+
+  it.each(['e2ee', 'plain'] as const)('uses the admitted %s mode when replacing a runner', async (sessionEncryptionMode) => {
+    setPlainMetadata({ path: '/tmp/source', flavor: 'claude' });
+    const defaults = { directory: '/tmp/source', backendTarget: claude };
+    const tracked = { ...defaults, sessionEncryptionMode };
+    const replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId: 'sess-reopen', spawnOptions: tracked, defaultOptions: defaults,
+      vendorResumeId: 'original-conversation', readPersistedSessionMetadata: async () => null,
+    });
+    await expect(reopen(replacement)).resolves.toMatchObject(sessionEncryptionMode === 'e2ee'
+      ? { ok: false, error: { errorDetail: { code: 'account_mode_downgrade_unverified' } } }
+      : { ok: true, sessionAttachPayload: { encryptionMode: 'plain' } });
+  });
+
   it.each([
     [404, 'INVALID_REQUEST', 'Existing session not found or access denied for resume.'],
     [500, 'UNEXPECTED', 'Failed to fetch existing session for resume.'],

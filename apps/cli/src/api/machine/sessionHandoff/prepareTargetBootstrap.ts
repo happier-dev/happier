@@ -16,6 +16,7 @@ import {
   isTerminalHandoffStatus,
   readPersistedPrepareJob,
 } from './prepareTargetState';
+import { logger } from '@/ui/logger';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { privateProjectCheckoutRefusal } from '@/workspaces/activation/privateProjectCheckout';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
@@ -251,15 +252,32 @@ export async function resumePersistedPrepareTarget(
     record: SessionHandoffPrepareTargetJobRecordV2;
   }>,
 ): Promise<void> {
-  if (!input.record.prepareTargetRequest) {
+  const { record } = input;
+  if (!record.prepareTargetRequest) {
     throw new Error('Interrupted prepare-target job has no persisted request');
   }
-  if (input.record.prepareTargetRequest.handoffId !== input.record.handoffId) {
+  if (record.prepareTargetRequest.handoffId !== record.handoffId) {
     throw new Error('Interrupted prepare-target job identity disagrees with its persisted request');
   }
-  await resolvePrepareTargetBootstrap({
+  const result = await resolvePrepareTargetBootstrap({
     ...input,
-    request: input.record.prepareTargetRequest,
-    acceptedResumeJobId: input.record.jobId,
+    request: record.prepareTargetRequest,
+    acceptedResumeJobId: record.jobId,
+  }).catch((error: unknown): SessionHandoffPrepareTargetBootstrapResponse => {
+    logger.warn('[session-handoff] Resumed target preparation failed before its worker started', { handoffId: record.handoffId, error });
+    return { kind: 'response', response: { ok: false, errorCode: 'failed' } };
   });
+  if (result.kind !== 'response' || 'handoffId' in result.response) return;
+
+  const failedAtMs = Date.now();
+  await input.prepareJobStore.write(buildPrepareJobRecord({
+    jobId: record.jobId,
+    handoffId: record.handoffId,
+    createdAtMs: record.createdAtMs,
+    updatedAtMs: failedAtMs,
+    failedAtMs,
+    status: { ...record.status, status: 'failed', recoveryActions: [] },
+    lastErrorCode: result.response.errorCode,
+    lastErrorMessage: result.response.error,
+  }), 'prepare');
 }

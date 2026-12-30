@@ -3,7 +3,7 @@ import { MachineProvisionerCleanupObservationV1Schema, MachineProvisionerDestroy
 import type { ManagedActivityBridgeResultV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedDeleteTailnetWarningV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -16,13 +16,13 @@ import { createManagedGuestActivityTransport } from './managedActivityTransport'
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from './managedRetentionPolicy';
 import { assertManagedDeleteNativeResult, canObserveAcceptedManagedDelete, observeAcceptedManagedDelete } from './deleteObservation';
-import { buildSubmittedManagedIntentCorrelation, createManagedNativeObservationWait, executeManagedMachinePowerIntent, executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, withManagedDeleteConnections, reconcileManagedBoundNativeIntent, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
+import { buildSubmittedManagedIntentCorrelation, createManagedNativeObservationWait, executeManagedMachinePowerIntent, executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, withManagedControlConnections, reconcileManagedBoundNativeIntent, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import type { MachineProvisionerRenewResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { retireManagedMachineProviderState } from './retireManagedMachineProviderState';
 import { logoutManagedDeleteGuest } from './deleteGuestTailnet';
-import { resolveManagedDeleteConnections } from './accountNative';
+import { resolveManagedControlConnections } from './accountNative';
 
 /** In-process host receipt settlement, never part of the plugin or wire context. */
 export type ManagedNativeOperationSettlement = Readonly<{
@@ -405,7 +405,11 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
         // Asking takes a resource or a handle. Without either, one that is submitted was never asked for.
         if (machine.submittedNativeEffect && (machine.resource || machine.nativeOperationRef || machine.submittedNativeEffect.intent !== 'delete')) return;
         try {
-            if (!machine.submittedNativeEffect) machine = (await client.submitIntent(machine)).machine;
+            if (!machine.submittedNativeEffect) {
+                const submission = await client.submitIntent(machine);
+                if (!submission.submitted) return;
+                machine = submission.machine;
+            }
             if (machine.submittedNativeEffect) await reportIntent({ ...buildSubmittedManagedIntentCorrelation(machine, machine.submittedNativeEffect), result: { kind: 'refused', code } });
         } catch (error) {
             logger.warn('[MANAGED MACHINE] Home did not record that a Delete ended', projectActionFailureCauseV1(error, params.action));
@@ -425,8 +429,8 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
             if (nativeOwner) return nativeOwner;
             const created = createManagedNativeInvocation({ ...params,
                 options: { ...options, get context() { return effectContext; } } }, () => machine);
-            return nativeOwner = params.action !== MANAGED_DELETE_ACTION_ID_V1 ? created : { ...created,
-                invoke: withManagedDeleteConnections(created.invoke, () => machine, resolveManagedDeleteConnections(machine,
+            return nativeOwner = params.action !== MANAGED_DELETE_ACTION_ID_V1 && params.action !== MANAGED_POWER_SET_ACTION_ID_V1 ? created : { ...created,
+                invoke: withManagedControlConnections(created.invoke, () => machine, resolveManagedControlConnections(machine,
                     { credentials: params.input.credentials, serverUrl: params.input.serverUrl, context: options.context })) };
         };
         // Home's Delete admission can replace the cleanup diagnostic without releasing native ownership.
@@ -472,8 +476,9 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                 }));
                 let result: ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse> = observed.kind === 'confirmed'
                     ? { kind: 'confirmed' } : { kind: 'unknown', code: observed.kind === 'unknown' ? observed.code : 'native_cleanup_unconfirmed' };
-                const continuesCleanup = observed.kind === 'retryable' && params.action === 'machines.managed.delete'
-                    && outstanding.intentRevision === machine.intentRevision && machine.desired === 'delete';
+                const continuesCleanup = observed.kind === 'retryable' && params.action === MANAGED_DELETE_ACTION_ID_V1
+                    && machine.desired === 'delete' && (outstanding.intentRevision === machine.intentRevision
+                        || (!options.policyPurpose && machine.desiredWhen === 'now'));
                 if (continuesCleanup) {
                     // The leaf qualified an exact idempotent continuation from
                     // fresh native facts. Reuse the original current submission;
@@ -538,10 +543,11 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
             || !native().contribution.definition.actions.rebuild)) {
             throw new ManagedMachineControllerError('admission_unavailable');
         }
-        const unusedPolicy = options.policyPurpose?.kind === 'retention' && machine.retention.kind === 'unused';
-        const needsIdle = machine.desiredWhen === 'after-idle' || unusedPolicy && !hasEndedBoundSessionDeletion(machine);
-        const idleDuration = unusedPolicy && machine.retention.kind === 'unused'
-            ? machine.retention.afterMs : machine.desiredAfterMs ?? 0;
+        const retentionPolicy = options.policyPurpose?.kind === 'retention' || (options.policyPurpose?.kind === 'creation-cleanup'
+            && options.retentionContinuationRequestId === options.requestId);
+        const unusedPolicy = retentionPolicy && machine.retention.kind === 'unused' ? machine.retention : undefined;
+        const needsIdle = machine.desiredWhen === 'after-idle' || (unusedPolicy !== undefined && !hasEndedBoundSessionDeletion(machine));
+        const idleDuration = unusedPolicy?.afterMs ?? machine.desiredAfterMs ?? 0;
         for (;;) {
             if (needsIdle && !machine.submittedNativeEffect) {
                 if (!machine.enrolledMachineId || !['stop', 'suspend', 'delete'].includes(machine.desired)) {
@@ -551,8 +557,9 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                     phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine',
                 } });
                 bridge ??= createManagedGuestActivityTransport(params.input, options, machine);
-                await waitForIdle({ machine, bridge, duration: idleDuration, signal: options.signal,
-                    isCurrent: async () => await client.readCurrent(machine) !== null,
+                const idleSignal = options.deleteStop?.waitSignal ?? options.signal;
+                await waitForIdle({ machine, bridge, duration: idleDuration, signal: idleSignal,
+                    isCurrent: async () => await client.readCurrent(machine, undefined, idleSignal) !== null,
                     onActivity: kind => publishActivity(options, machine, kind) });
             }
             let waitingForGuestWork = false;

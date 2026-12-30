@@ -1,8 +1,11 @@
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -135,6 +138,27 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     expect(observed.launches, JSON.stringify(observed)).toEqual([]);
     expect(result, JSON.stringify(observed)).toMatchObject({ ok: false,
       errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
+    expect(credentialReads).toBe(0);
+  });
+
+  it('keeps foreign encrypted Full Run history readable after restart and refuses Resume without live custody', async () => {
+    const context = (actionId: ActionId) => buildActionExecutorContextForRpc({ serverId: 'home', callerAuthority: 'present_user',
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-full-run-action', binding: {
+        actionId, authentication: { kind: 'account', tokenEpoch: 0 }, accountId: 'bob', custodianAccountId: 'alice',
+        accountEncryptionMode: 'e2ee', serverIdentityId: 'srv_resume_home', machineId: 'machine', installationId: 'installation',
+        admittedMachineRole: 'use', requestId: randomUUID(), requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } }),
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
+        installationId: 'installation', role: 'use', encryptionMode: 'e2ee' },
+    });
+    await manager.recoverRetainedRuns();
+    const runId = 'bob-long_lived';
+    expect(await manager.captureRequester(runId)).toBeNull();
+    await expect(call('execution.run.get', { runId }, context('execution.run.get')))
+      .resolves.toMatchObject({ ok: true, result: { run: { runId, status: 'succeeded' } } });
+    await expect(call('execution.run.send', { runId, message: 'Continue', localInputId: 'foreign-full-resume', resume: true }, context('execution.run.send')))
+      .resolves.toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
+    expect(launches).toEqual([]);
     expect(credentialReads).toBe(0);
   });
 
@@ -292,12 +316,46 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     expect(credentialReads).toBe(0);
   });
 
-  it('retains the signed guest requester for the cold launch and releases it on a launch refusal', async () => {
+  it.each([
+    { kind: 'explicit resume', resume: true, ongoing: false },
+    { kind: 'ordinary send after restart', resume: undefined, ongoing: true },
+  ])('retains the signed guest requester for $kind and releases it on a launch refusal', async ({ resume, ongoing }) => {
     const home = await createProjectSessionRuntimeFixture({ accountId: 'bob', serverId: 'home',
       homeServerIdentityId: 'srv_resume_home', serverUrl: 'https://home.test',
       machineAccess: { custodianAccountId: 'alice', role: 'use' } });
-    await retainExecutionRunState({ ...retained('bob-long_lived', 'bob', 'long_lived'),
-      requesterWorkAttributionV1: { ...attribution('bob'), installationId: home.installation.installationId } });
+    const checkpoint = { ...retained('bob-long_lived', 'bob', 'long_lived'),
+      requesterWorkAttributionV1: { ...attribution('bob'), installationId: home.installation.installationId } };
+    if (ongoing) {
+      const fixture = new URL('../../../agent/runtime/bridges/executionRun/testkit/retainedRunHost.fixture.ts', import.meta.url);
+      const host = fork(fileURLToPath(fixture), {
+        execArgv: ['--import', fileURLToPath(new URL('../../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url))],
+        env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../../tsconfig.runtime.json', import.meta.url)) },
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      });
+      const stopHost = async () => {
+        if (host.exitCode !== null || host.signalCode !== null) return;
+        const exited = once(host, 'exit');
+        host.kill('SIGKILL');
+        await exited;
+      };
+      onTestFinished(stopHost);
+      const waitForHost = () => Promise.race([
+        once(host, 'message').then(([message]) => message),
+        once(host, 'exit').then(() => { throw new Error('Retained host exited before checkpointing'); }),
+      ]);
+      try {
+        expect(await waitForHost()).toBe('ready');
+        const retained = waitForHost();
+        host.send({ ...checkpoint, status: 'running', finishedAtMs: undefined, turnInFlight: false,
+          inputTurns: { occurrenceId: 'earlier-host', last: { turnId: 'first-turn', inputIds: ['first-input'], state: 'completed' } },
+        });
+        expect(await retained).toBe('retained');
+      } finally {
+        await stopHost();
+      }
+    } else {
+      await retainExecutionRunState(checkpoint);
+    }
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'resume-root', binding: {
       accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'srv_resume_home', machineId: 'machine',
@@ -318,13 +376,26 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
       signal: ingress.signal, isCurrent: current, isCustodyCurrent: current, isRetainedCustodyCurrent: current,
       createExecutor: () => ({ execute: async () => { throw new Error('No requester Action expected'); } }) });
     if (!requester) throw new Error('Missing signed requester fixture');
-    const rpcContext = { signal: ingress.signal, callerInputAuthorization: requester.authorization,
+    const rpcContext = { signal: ingress.signal,
+      ...(ongoing
+        ? { localActionContext: { surface: 'rpc' as const, externalActionExecutionAuthorization: requester.authorization } }
+        : { callerInputAuthorization: requester.authorization }),
       machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
         installationId: home.installation.installationId, role: 'use', encryptionMode: 'plain' } as const };
     try {
-      const result = await executor({ ingress: rpcContext, isCurrent: current,
-        resolveRuntime: async () => { throw new Error('Launch intercepted before Project open'); } }).execute('execution.run.send',
-        { sessionId: null, runId: 'bob-long_lived', message: 'Signed resume', localInputId: 'signed-resume', resume: true },
+      const receiver = createExecutionRunRpcActionExecutor({
+        manager, context: { sessionId: null, cwd: directory, serverId: 'home',
+          resolveProjectLaunchContext: async context => ({
+            ingress: { ...context, localActionContext: context }, isCurrent: current,
+            resolveRuntime: async () => { throw new Error('Launch intercepted before Project open'); },
+          }),
+        },
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        isExecutionRunsEnabled: () => true,
+      });
+      const result = await receiver.execute('execution.run.send',
+        { sessionId: null, runId: 'bob-long_lived', message: 'Signed resume', localInputId: 'signed-resume',
+          ...(resume === undefined ? {} : { resume }) },
         buildActionExecutorContextForRpc({ ...rpcContext, serverId: 'home', callerAuthority: 'present_user' }));
       expect(result).toMatchObject({ ok: false, error: 'launch boundary observed' });
       expect(launches).toHaveLength(1);
@@ -337,6 +408,6 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     } finally {
       await requester.dispose();
     }
-  });
+  }, 90_000);
 
 });

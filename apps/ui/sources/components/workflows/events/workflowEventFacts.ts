@@ -49,7 +49,8 @@ export function readWorkflowPrivateEventFacts({ eventRef, payload }: AutomationP
     if (github !== null) {
       fields.repository = isJsonObject(payload.repository) ? payload.repository.nameWithOwner : undefined;
       if (github === 'pull_request' && isJsonObject(payload.pullRequest)) {
-        const { author, headRef, baseRef } = payload.pullRequest;
+        const { author, headRef, baseRef, number, title } = payload.pullRequest;
+        fields.pullRequest = typeof number !== 'number' ? undefined : typeof title === 'string' ? `#${number} ${title}` : `#${number}`;
         fields.author = isJsonObject(author) ? author.login : undefined;
         fields.branch = headRef;
         fields.baseBranch = baseRef;

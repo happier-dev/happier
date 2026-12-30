@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   archiveSha256IntegrityFromDigest,
   normalizeArchiveSha256Integrity,
-  resolveArchiveExpectedIntegrity,
+  resolveArchiveInstallSource,
 } from './integrity';
 
 const roots: string[] = [];
@@ -30,12 +30,12 @@ describe('archive SHA-256 integrity', () => {
     const digest = '12'.repeat(32);
     await writeFile(`${archivePath}.sha256`, `sha256:${digest}  ${basename(archivePath)}\n`, 'utf8');
 
-    await expect(resolveArchiveExpectedIntegrity({ locator: archivePath }))
-      .resolves.toBe(`sha256-${Buffer.from(digest, 'hex').toString('base64')}`);
-    await expect(resolveArchiveExpectedIntegrity({ locator: join(root, 'ordinary.tgz') }))
-      .resolves.toBeUndefined();
-    await expect(resolveArchiveExpectedIntegrity({ locator: 'https://example.test/plugin.tgz' }))
-      .resolves.toBeUndefined();
+    await expect(resolveArchiveInstallSource({ locator: archivePath }))
+      .resolves.toEqual({ locator: archivePath, expectedIntegrity: `sha256-${Buffer.from(digest, 'hex').toString('base64')}` });
+    await expect(resolveArchiveInstallSource({ locator: join(root, 'ordinary.tgz') }))
+      .resolves.toEqual({ locator: join(root, 'ordinary.tgz') });
+    await expect(resolveArchiveInstallSource({ locator: 'https://example.test/plugin.tgz' }))
+      .resolves.toEqual({ locator: 'https://example.test/plugin.tgz' });
   });
 
   it('rejects a noncanonical explicit SRI and a sidecar for another archive', async () => {
@@ -45,7 +45,7 @@ describe('archive SHA-256 integrity', () => {
     roots.push(root);
     const archivePath = join(root, 'plugin.tgz');
     await writeFile(`${archivePath}.sha256`, `sha256:${'34'.repeat(32)}  another.tgz\n`, 'utf8');
-    await expect(resolveArchiveExpectedIntegrity({ locator: archivePath }))
+    await expect(resolveArchiveInstallSource({ locator: archivePath }))
       .rejects.toThrow(/Invalid archive SHA-256 sidecar/);
   });
 });

@@ -1,5 +1,5 @@
 import { DaemonPluginInvocationLogReadRequestV1Schema, DaemonPluginInvocationLogReadResponseV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { DaemonPluginInvocationLogReadResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -174,6 +174,6 @@ export async function readPluginInvocationLogsOnMachine(params: Readonly<{
     if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
       return { kind: 'unavailable', code: 'daemon_plugin_log_read_unsupported' };
     }
-    return { kind: 'unavailable', code: 'daemon_plugin_log_read_unavailable' };
+    return { kind: 'unavailable', code: readRpcErrorCode(error) ?? 'daemon_plugin_log_read_unavailable' };
   }
 }

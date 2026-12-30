@@ -5,10 +5,13 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { SessionSetupApprovalNotice } from '@/components/sessions/work/SessionSetupApprovalNotice';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MemoryDocumentBody } from '@/components/memory/MemoryDocumentBody';
 import { MemorySearchPanel } from '@/components/memory/MemorySearchPanel';
 import { useMemoryDocument } from '@/components/memory/useMemoryDocument';
 import { useMemoryCreationReceipt } from '@/components/memory/useMemoryCreationReceipt';
+import { isPromptStackEntryUnavailable } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
 import { SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
@@ -67,7 +70,7 @@ export function selectSessionMemory(layers: SessionContextLayers, serverId: stri
         account: { status: accountStatus, ref: refOf(layers.account) },
     });
     const status = layers.isBot && own?.presentationStatus === 'loading' ? 'loading'
-        : layers.isBot && own?.presentationStatus === 'unavailable' ? 'unavailable'
+        : layers.isBot && own && isPromptStackEntryUnavailable(own.presentationStatus) ? 'unavailable'
             : selection.resolving && selection.scope === 'project' ? projectStatus === 'unavailable' ? 'unavailable' : 'loading'
                 : selection.resolving && selection.scope === 'account' ? accountStatus === 'unavailable' ? 'unavailable' : 'loading'
                     : 'ready';
@@ -133,7 +136,8 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
         [serverId, session.id, session.metadataVersion],
     );
 
-    const attachment = useSessionContextUpdate(sessionTarget);
+    const { execute, approval } = useMountedActionExecution(serverId);
+    const attachment = useSessionContextUpdate(sessionTarget, execute);
     const heldAttachment = attachment.held;
     const detachMemory = botMemory ? () => attachment.update({ kind: 'detach', entryId: botMemory.entry.id }) : undefined;
 
@@ -148,7 +152,7 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
         setHeldChoice(null);
         fireAndForget((async () => {
             try {
-                const outcome = readMemoryActionOutcome(await memoryDocumentActions.setSessionMemory(sessionTarget, next));
+                const outcome = readMemoryActionOutcome(await execute('session.memory.set', { ...sessionTarget, enabled: next }));
                 if (outcome === 'conflict') setHeldChoice(next);
                 else if (outcome === 'refused') setRefused(true);
             } catch {
@@ -157,7 +161,7 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                 setPendingChoice(null);
             }
         })(), { tag: 'SessionMemorySection.setEnabled' });
-    }, [pendingChoice, sessionTarget]);
+    }, [execute, pendingChoice, sessionTarget]);
 
     const shownEnabled = pendingChoice ?? enabled;
     const factCount = displayedSource.view?.facts?.length ?? 0;
@@ -208,6 +212,7 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                 </View>
             ) : null}
         >
+            <SessionSetupApprovalNotice testID="session-work-memory.approval" approval={approval} />
             {heldChoice !== null ? (
                 <SessionIntentConflictLine
                     testID="session-work-memory.conflict"
@@ -254,7 +259,7 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                     lead="budget"
                     on={botMemory.on}
                     loading={botMemory.presentationStatus === 'loading' || attachment.saving}
-                    unavailable={botMemory.presentationStatus === 'unavailable'}
+                    unavailable={isPromptStackEntryUnavailable(botMemory.presentationStatus)}
                     disabled={attachment.saving}
                     showDivider={false}
                     onRemove={detachMemory}

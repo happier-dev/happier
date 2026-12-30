@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
 
@@ -39,6 +39,8 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
     notice: PluginReadOnlySnapshotNoticeState;
     /** What choosing a machine gets on this page ("manage this plugin on it"); the plugin list's sentence otherwise. */
     noTargetDescription?: string;
+    /** The Home has no Machine: what adding one is for, where any Machine would not do. */
+    noMachineDescription?: string;
     onRetry?: () => void;
 }>) {
     const { reason } = props.notice;
@@ -47,7 +49,7 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
     if (reason === 'refreshing') return null;
     // No Machine in the Home: there is nothing to choose, so the notice leads to adding one.
     if (props.notice.reason === 'noTarget' && props.notice.need.kind === 'noMachine') {
-        return <PluginNoMachineNotice testID={props.testID} />;
+        return <PluginNoMachineNotice testID={props.testID} description={props.noMachineDescription} />;
     }
     // Only failed reads from a reachable machine can be retried here.
     const onRetry = reason === 'projectionUnavailable' || reason === 'installationUnavailable' ? props.onRetry : undefined;
@@ -64,16 +66,16 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
 });
 
 /** No Machine to choose yet: the chooser above is empty, so the notice names the need and opens Add a machine. */
-function PluginNoMachineNotice(props: Readonly<{ testID: string }>) {
-    const addMachine = useAddMachineAction(useRouter());
+function PluginNoMachineNotice(props: Readonly<{ testID: string; description?: string }>) {
+    const router = useRouter();
     return (
         <AttentionBanner
             testID={props.testID}
             tone="warning"
             title={t('widgetGlances.needsMachineTitle')}
-            description={t('settingsPlugins.targetSelection.noMachine')}
+            description={props.description ?? t('settingsPlugins.targetSelection.noMachine')}
             accessibilityLiveRegion="polite"
-            action={addMachine}
+            action={{ label: t('settings.addMachine'), onPress: () => router.push(MACHINES_ADD_ROUTE) }}
         />
     );
 }

@@ -16,6 +16,7 @@ export function useSkillPlaces(serverId?: string | null) {
         machineId: machine.machineId,
         name: machine.name ?? machine.machineId,
         online: machine.online,
+        acceptsAgent: (agentId: string) => skillPlanOnMachine(machine, agentId) !== 'none',
       })),
     [machines],
   );
@@ -24,19 +25,5 @@ export function useSkillPlaces(serverId?: string | null) {
     machines: machineNames,
     serverId: serverId ?? scope?.serverId ?? null,
   });
-  // IR-80: an Agent takes skills when some machine's plan for it is not `none`.
-  const agentTakes = React.useCallback(
-    (agentId: string): 'full' | 'index' | 'none' => {
-      let seen = false;
-      for (const machine of machines) {
-        if (!machine.agentIds.includes(agentId)) continue;
-        seen = true;
-        const kind = skillPlanOnMachine(machine, agentId);
-        if (kind !== 'none') return kind === 'session_dir' ? 'full' : kind;
-      }
-      return seen ? 'none' : 'full';
-    },
-    [machines],
-  );
-  return { machines, placeMachines, projects, workspaceRefs, agentIds, names, agentTakes } as const;
+  return { machines, placeMachines, projects, workspaceRefs, agentIds, names } as const;
 }

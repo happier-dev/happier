@@ -8,6 +8,7 @@ import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJs
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareExternalActionRequesterAccountAuthorizationResult, resolveSessionTelemetryCollectorMachineId } from '@/api/externalActionExecutionAuthorization';
 import { projectSessionActionIssuerRefusal, REVIEW_NEW_ROUND_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
+import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
@@ -21,12 +22,15 @@ import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/ac
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import { WorkflowRunSourceV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { resolveExternalActionMachineTarget } from '../externalActions/reconcileExternalActionTarget';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
 import type { createDaemonSessionAccountActionExecutor, SessionAccountCatalogPreparation } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -97,7 +101,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
   params: SessionAccountActionAuthorizationParams,
 ): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
   const { credentials, requesterRuntime, serverHttpBaseUrl } = params;
-  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, admittedSessionBirth, targetMachineId, workflowTarget,
+  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, admittedSessionBirth, targetMachineId, needsGuestStopRoute, workflowTarget,
     pluginInvocation }) => {
     const refused = (phase: ExternalActionIssuerRefusal['phase'], requiredFact: string) =>
       projectSessionActionIssuerRefusal({ ok: false, phase, requiredFact }, params.machineId, authority.signal);
@@ -128,11 +132,12 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     // final publication retain their independent, fresh isCurrent fences.
     if (!await isCallerCurrent()) return refused('preparation', 'active_session_action');
     // An encrypted person's Session on somebody else's computer: their sign-in is here, their Account key isn't.
-    // This computer seals such a request to itself, for the person's own turn only.
     const ownRequester = requesterRuntime && !isUnapprovedWorkForAnotherPersonV1({ actionCaller: sessionActionOrigin.caller,
         actionRequestAttributionV1: sessionActionOrigin.actionRequestAttributionV1,
         runtimeAccountId: requesterRuntime.bootstrap.attribution.accountId });
-    const keyless = ownRequester && requesterRuntime.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null;
+    // A command in this Session can use the same local-only authorization for a collaborator's admitted turn.
+    const keyless = requesterRuntime && (ownRequester || operation.actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1)
+      && requesterRuntime.bootstrap.accountEncryptionMode === 'e2ee' && credentials.encryption === null;
     const [profile, encryption] = await runWithServerHttpBaseUrl(
       serverHttpBaseUrl,
       () => Promise.all([
@@ -233,18 +238,33 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         surface: operation.surface ?? 'agent', actionCaller: sessionActionOrigin.caller,
         defaultSessionId: sessionActionOrigin.caller.sessionId,
       }) : null;
-    const target: ExternalActionTargetV1 = addressedDrive?.target.kind === 'session' ? addressedDrive.target
+    const resultTarget = operation.actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
+      || needsGuestStopRoute
+      ? resolveExternalActionTargetFromInputV1(operation.actionId, operation.input, {
+        surface: operation.surface ?? 'agent', actionCaller: sessionActionOrigin.caller,
+      }) : undefined;
+    const target: ExternalActionTargetV1 = resultTarget?.kind === 'session' ? resultTarget
+      : addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
-    // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
-    if (keyless && operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId) return { requesterAppStart: target };
-    // The guest's running Session does not hold the launch values for its child's picks.
-    // An Ask leaves those values to the guest's App, before minting an effect for this Agent.
-    if (ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId
-      && operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.kind === 'machine' && target.machineId === params.machineId) {
+    if (operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && encryption.mode === 'e2ee'
+      && target.kind === 'machine' && target.machineId !== params.machineId
+      && (presetCustodianId === undefined || presetCustodianId === profile.id)
+      && await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => isAnotherPersonsMachine({
+        credentials, machineId: target.machineId, signal: authority.signal,
+      }))) {
+      return { scopedRequesterStart: target, sourceMachineId: params.machineId, requiresRequesterDevice: !encryption.material };
+    }
+    const ownGuestRequester = ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId;
+    if (operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId
+      && (keyless || ownGuestRequester && WorkflowRunSourceV1Schema.safeParse(readRecord(operation.input).source).data?.kind === 'saved')) {
+      return { requesterAppStart: target };
+    }
+    // The requesting guest's App holds their Account key and resolves the child's selected Skills and MCP servers.
+    if (ownGuestRequester && operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.kind === 'machine' && target.machineId === params.machineId) {
       const start = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input);
       const picks = start.data?.capabilitySelection;
-      if (picks?.skills?.forceIncludeSkillIds?.length || picks?.mcp?.forceIncludeServerIds?.length) {
+      if (keyless || picks?.skills?.forceIncludeSkillIds?.length || picks?.mcp?.forceIncludeServerIds?.length) {
         return { requesterAppStart: target };
       }
     }

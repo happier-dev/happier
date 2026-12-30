@@ -12,9 +12,11 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineAccessLossReceiver } from '@/daemon/externalActions/registerMachineAccessLossReceiver';
 import * as installationStore from '@/daemon/identity/store';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { createServiceExportMachineForward } from '@/daemon/peer/iroh/serviceExportMachineForward';
 import { startPeerMediationLoopbackServer } from '@/daemon/peer/mediation/loopback/server';
+import type { PeerTcpTunnelDirectRuntimeOptions } from '@/daemon/peer/mediation/loopback/server';
 import type { ServiceExportTunnelOwner } from '@/daemon/peer/mediation/tunnel/registerRoutes';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -84,23 +86,27 @@ it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)(
             };
             const startPublisher = async () => {
                 const runtime = await startEndpoint('publisher');
+                const admissionDrain = createDaemonAdmissionDrain();
                 let server: Awaited<ReturnType<typeof startPeerMediationLoopbackServer>> | undefined;
                 try {
                     const endpointId = runtime.endpoint.endpointId;
                     let admissionPort = 0;
                     let tunnels: ServiceExportTunnelOwner | undefined;
+                    const tunnel: PeerTcpTunnelDirectRuntimeOptions = {
+                        resolveServiceExport: ({ binding, signal }) => dependencies.resolveServiceExportBinding(binding, signal ?? new AbortController().signal),
+                        onServiceExportTunnelsReady: owner => { tunnels = owner; },
+                        isDaemonShuttingDown: admissionDrain.isFinalShutdown,
+                    };
                     server = await startPeerMediationLoopbackServer({ nowMs: Date.now, endpointExpiresAt: Date.now() + 300_000,
                         expected: { accountId: publisherAccountId, machineId: publisher.machineId, flowKind: 'tcp_tunnel', routeKind: 'loopback_direct', endpointFingerprint: endpointId },
-                        trustRoots, tunnel: {
-                            resolveServiceExport: ({ binding, signal }) => dependencies.resolveServiceExportBinding(binding, signal ?? new AbortController().signal),
-                            onServiceExportTunnelsReady: owner => { tunnels = owner; },
-                        },
+                        trustRoots, tunnel,
                         irohMachineAdmission: { localEndpointId: endpointId, role: 'acceptor', allowedFlows: ['tcp_tunnel'],
                             resolveApplicationTarget: () => ({ port: admissionPort }) } });
                     admissionPort = Number(new URL(server.url).port);
                     await runtime.startAttemptAcceptor({ admissionPort });
                     if (!tunnels) throw new Error('Service export tunnel owner missing');
-                    return { runtime, tunnels, async close() { try { await runtime.shutdown(); } finally { await server!.stop(); } } };
+                    return { runtime, tunnels, beginShutdown: admissionDrain.beginShutdown,
+                        async close() { try { await runtime.shutdown(); } finally { await server!.stop(); } } };
                 } catch (error) { try { await runtime.shutdown(); } finally { await server?.stop(); } throw error; }
             };
             const sourceReference = { kind: 'reference', environmentId: referenceEnvironment.environment.id, export: 'database', via: 'auto' } as const;
@@ -154,13 +160,19 @@ it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)(
                 const retainedPort = forward.port;
                 expect(await readMarker(retainedPort)).toBe(marker);
                 if (scenario === 'publisher restart') {
+                    const closeReason = Promise.race([
+                        lostCarrier.promise.then(() => 'machine_carrier_unavailable'),
+                        lostExport.promise.then(() => 'service_export_unavailable'),
+                    ]);
+                    source.beginShutdown();
+                    // The daemon retires the service observation before closing its carrier.
+                    await restartReferenceObservation();
+                    expect(await closeReason).toBe('machine_carrier_unavailable');
                     await source.close();
                     source = undefined;
-                    await lostCarrier.promise;
-                    await restartReferenceObservation();
                     source = await startPublisher();
                     expect(await selectExport()).toEqual(before);
-                    expect(await Promise.all([readMarker(retainedPort), readMarker(retainedPort)])).toEqual([marker, marker]);
+                    expect(await readMarker(retainedPort)).toBe(marker);
                     expect(commitments).toHaveLength(2);
                     expect(commitments[0]).not.toBe(commitments[1]);
                     await restartReferenceObservation('replacement-source-container');

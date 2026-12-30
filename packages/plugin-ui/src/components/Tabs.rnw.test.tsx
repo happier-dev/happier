@@ -91,6 +91,27 @@ describe('controlled Tabs', () => {
       expect(mount.container.querySelector('[role="tablist"]')?.contains(trailing)).toBe(false);
     } finally { mount.unmount(); }
   });
+  it.each(['shared', 'individual'] as const)('names the %s panel when its tab is in overflow', (kind) => {
+    const theme = createSurfaceContext().theme;
+    function TabDescriptor(_props: HappierTabDescriptor) { return null; }
+    const files = <NativeText>Changed files</NativeText>;
+    const mounted = mountThroughReactNativeWeb(
+      <HappierTabs theme={theme} value="files" onValueChange={() => {}} ariaLabel="Issue sections"
+        stripValues={['overview']} sharedPanel={kind === 'shared' ? files : undefined}>
+        <TabDescriptor value="overview" title="Overview" />
+        <TabDescriptor value="files" title="Files">{files}</TabDescriptor>
+      </HappierTabs>,
+    );
+    try {
+      expect(mounted.container.querySelector('[role="tab"][aria-label="Files"]')).toBeNull();
+      const panel = mounted.container.querySelector('[role="tabpanel"]:not([aria-hidden="true"])');
+      expect(panel?.getAttribute('aria-label')).toBe('Files');
+      expect(panel?.hasAttribute('aria-labelledby')).toBe(false);
+      expect(panel?.getAttribute('tabindex')).toBe('0');
+      expect(panel?.textContent).toBe('Changed files');
+    } finally { mounted.unmount(); }
+  });
+
   it('renders and switches core tabs with an explicit theme and no plugin environment', async () => {
     const theme = createSurfaceContext().theme;
     function TabDescriptor(_props: HappierTabDescriptor) { return null; }

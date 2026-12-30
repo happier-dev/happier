@@ -15,6 +15,7 @@ export const en = {
         findingHomes: 'Finding your Homes',
         waitingApproval: 'Waiting for Home approval',
     },
+    keylessDisabled: 'This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.',
     errors: {
         notFinished: { title: 'Sign-in didn’t finish', body: 'Try again.' },
         provider: { title: 'The provider did not complete sign-in', body: 'Start the sign-in again.' },
@@ -25,7 +26,7 @@ export const en = {
         storage: { title: 'Sign-in could not be saved', body: 'Your existing Home credentials are unchanged. Start the sign-in again.' },
         homeLink: { title: 'Signed in, but this Home could not be linked', body: 'Your sign-in is saved. Try linking this Home again.' },
         directoryRefresh: { title: 'Signed in, but we couldn’t refresh your Home list', body: 'Your sign-in service connection is ready. Try refreshing your Home list again.' },
-        homeEnrollment: { title: 'Signed in, but your Personal Home was not added', body: 'Your sign-in is saved. Try adding the Home again.' },
+        homeEnrollment: { title: 'Signed in, but this Home could not be added', body: 'Your sign-in is saved. Try adding the Home again.' },
         invalid: { title: 'This sign-in request is no longer valid', body: 'Start the sign-in again.' }, notAllowed: { title: 'This account isn’t allowed here', body: 'The sign-in worked, but this account isn’t among the allowed ones. Ask the administrator to allow it, or start again with another account.' },
         accountDisabled: { title: 'This account is disabled', body: 'Contact the administrator of your sign-in service. Your existing Homes are unchanged.' },
     },

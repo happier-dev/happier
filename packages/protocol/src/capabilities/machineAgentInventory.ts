@@ -7,10 +7,10 @@ import type { PluginProjectionV2 } from '../daemon/contributionRegistryProjectio
 import { AcpBackendDefinitionV1Schema, AcpBackendLaunchV1Schema, readConfiguredAcpLoginSupportV1, type AcpBackendDefinitionV1, type AcpCatalogAuthSupportV1 } from '../acp/catalog/settingsV1.js';
 import type { AcpCatalogSnapshotV1 } from '../acp/catalog/catalogRowsV1.js';
 import { AcpPlatformFitV1Schema } from '../acp/catalog/registry/acpPlatformFitV1.js';
-import { isNewerVersion } from '../updates/versionComparison.js';
+import { compareSemVerToStableRelease } from '../updates/semverComparison.js';
 import { buildConfiguredAcpAgentSelectionV1, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
 import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
-import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
+import { buildQualifiedPluginContributionKey, resolveBundledAgentRoutingIdForContributionIdentityV1 } from '../plugins/contributionKey.js';
 
 /** Caller-owned executable facts only. Inventory never carries environment or secret material. */
 export const MachineAcpInventoryDefinitionSchema = lazyZodSchema(() => z.strictObject({
@@ -100,13 +100,19 @@ export const MachineAgentInventoryItemSchema = lazyZodSchema(() => (<T extends z
 })));
 export type MachineAgentInventoryItem = z.output<typeof MachineAgentInventoryItemSchema>;
 
+/** Compare the observed Agent with the stable update target, independently of its installer. */
+export function compareMachineAgentToStableVersionV1(input: Pick<MachineAgentInventoryItem,
+  'version' | 'latestVersion'>): -1 | 0 | 1 | null {
+  return input.version && input.latestVersion ? compareSemVerToStableRelease(input.version, input.latestVersion) : null;
+}
+
 /** Unknown or non-comparable versions preserve an already installed executable. */
 export function resolveMachineAgentAcquireIntentV1(input: Pick<MachineAgentInventoryItem,
   'installed' | 'version' | 'latestVersion'> & Readonly<{
     update?: Readonly<Pick<MachineAgentInventoryItem['update'], 'supported'>> | null;
   }>): 'install' | 'update' | null {
   if (!input.installed) return 'install';
-  return input.update?.supported && isNewerVersion(input.version, input.latestVersion) ? 'update' : null;
+  return input.update?.supported && compareMachineAgentToStableVersionV1(input) === -1 ? 'update' : null;
 }
 
 /** Shared installation/authentication prerequisite, before UI update/job presentation. */
@@ -168,17 +174,42 @@ export type MachineAgentInventoryTargetV1 =
   | Readonly<{ kind: 'agent'; identity: PluginContributionIdentityV1; definitionId?: string }>
   | Readonly<{ kind: 'backend'; backendId: string; configuredBackendId?: string }>;
 
-/** The inventory row a target runs as; a plugin Agent may be keyed by its local or qualified id. */
+type ExactMachineAgentInventorySelectionV1 = Readonly<{ agentId: string; definitionId?: string }>;
+
+/** Select one Agent executable or one of its Account-configured definitions. */
+export function buildExactMachineAgentInventorySelectionV1(
+  target: MachineAgentInventoryTargetV1,
+): ExactMachineAgentInventorySelectionV1 {
+  const definitionId = target.kind === 'agent' ? target.definitionId : target.configuredBackendId;
+  if (definitionId) return { agentId: buildConfiguredAcpAgentSelectionV1(definitionId).agentId, definitionId };
+  return { agentId: target.kind === 'agent' ? readMachineInventoryRoutingId(target.identity) : target.backendId };
+}
+
+function readMachineInventoryRoutingId(
+  identity: PluginContributionIdentityV1,
+  qualifiedId = buildQualifiedPluginContributionKey(identity),
+): string {
+  return resolveBundledAgentRoutingIdForContributionIdentityV1(identity) ?? qualifiedId;
+}
+
+/** Find the inventory row by qualified identity or its exact bundled routing alias. */
 export function findMachineAgentInventoryItemForTargetV1<T extends Readonly<{ agentId: string; definitionId?: string }>>(
   items: readonly T[],
   target: MachineAgentInventoryTargetV1,
 ): T | undefined {
-  const keys = new Set(target.kind === 'agent'
-    ? [target.identity.localId, buildQualifiedPluginContributionKey(target.identity)].map(agentId => buildMachineAgentInventoryKey({
-      agentId, ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }) }))
-    : [buildMachineAgentInventoryKey({ agentId: target.backendId,
-      ...(target.configuredBackendId === undefined ? {} : { definitionId: target.configuredBackendId }) })]);
-  return items.find(item => keys.has(buildMachineAgentInventoryKey(item)));
+  if (target.kind === 'backend') {
+    const key = buildMachineAgentInventoryKey({ agentId: target.backendId, definitionId: target.configuredBackendId });
+    return items.find(item => buildMachineAgentInventoryKey(item) === key);
+  }
+  const { identity, definitionId } = target;
+  const qualifiedId = buildQualifiedPluginContributionKey(identity);
+  const key = buildMachineAgentInventoryKey({ agentId: qualifiedId, definitionId });
+  const routingId = readMachineInventoryRoutingId(identity, qualifiedId);
+  const aliasKey = routingId === qualifiedId ? null : buildMachineAgentInventoryKey({ agentId: routingId, definitionId });
+  return items.find(item => {
+    const itemKey = buildMachineAgentInventoryKey(item);
+    return itemKey === key || itemKey === aliasKey;
+  });
 }
 
 /** A failed probe carries no installation or readiness facts. */

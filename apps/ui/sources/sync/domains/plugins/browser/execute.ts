@@ -85,7 +85,7 @@ export async function executePluginBrowserAction(params: Readonly<{
     /** Admitted UI projection; resolves declared confirmation wording. */
     pluginUiProjection?: PluginUiProjectionModel | null;
 }>): Promise<
-    PluginSurfaceActionDispatchOutcome
+    PluginSurfaceActionDispatchOutcome & Readonly<{ operationOwnsPresentation?: true }>
 > {
     const machineId = normalizeMachineId(params.machineId);
     if (
@@ -144,5 +144,7 @@ export async function executePluginBrowserAction(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}),
         isCurrent,
     });
-    return launched.outcome;
+    return launched.operationOwnsPresentation
+        ? { ...launched.outcome, operationOwnsPresentation: true }
+        : launched.outcome;
 }

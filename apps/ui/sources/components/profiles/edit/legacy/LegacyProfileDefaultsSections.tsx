@@ -6,7 +6,7 @@ import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getRes
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAuthoring, normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { SessionTranscriptStorageMode } from '@/sync/domains/session/transcriptStorageDefaults';
 import { t } from '@/text';
@@ -40,17 +40,19 @@ export function LegacyProfileDefaultsSections(props: Readonly<{
     setDefaultTranscriptStorageMode: (targetKey: string, mode: SessionTranscriptStorageMode | null) => void;
 }>) {
     const { theme } = useUnistyles();
-    const compatibleEntries = props.resolvedBackendEntries.filter((entry) =>
-        props.compatibilityByTargetKey[resolveProfileBackendTargetKeyForEntry(entry)] === true
-        && getPermissionModeOptionsForAgentType(props.getPermissionAgentId(entry)).length > 0);
+    const compatibleEntries = props.resolvedBackendEntries.flatMap((entry) => {
+        const targetKey = resolveProfileBackendTargetKeyForEntry(entry);
+        if (props.compatibilityByTargetKey[targetKey] !== true) return [];
+        const agentId = props.getPermissionAgentId(entry);
+        const options = getPermissionModeOptionsForAuthoring(agentId, entry.kind === 'configuredBackend');
+        return options.length > 0 ? [{ entry, targetKey, agentId, options }] : [];
+    });
     const compatibleDirectEntries = props.supportedDirectBackendEntries.filter((entry) =>
         props.compatibilityByTargetKey[resolveProfileBackendTargetKeyForEntry(entry)] === true);
 
     return <>
         {compatibleEntries.length > 0 ? <ItemGroup title={t('profiles.defaultPermissions.title')} description={t('profiles.defaultPermissions.footer')}>
-            {compatibleEntries.map((entry, index) => {
-                const targetKey = resolveProfileBackendTargetKeyForEntry(entry);
-                const agentId = props.getPermissionAgentId(entry);
+            {compatibleEntries.map(({ entry, targetKey, agentId, options }, index) => {
                 const override = props.defaultPermissionModesByTargetKey[targetKey];
                 const accountDefault = normalizePermissionModeForAgentType(
                     props.sessionDefaultPermissionModeByTargetKey[targetKey]
@@ -99,7 +101,7 @@ export function LegacyProfileDefaultsSections(props: Readonly<{
                                 <Icon name="sliders-horizontal" size={20} color={theme.colors.text.secondary} />
                             </View>,
                         },
-                        ...getPermissionModeOptionsForAgentType(agentId).map((option) => ({
+                        ...options.map((option) => ({
                             id: option.value,
                             title: option.label,
                             subtitle: option.description,

@@ -6,7 +6,7 @@ import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 
 import { GEMINI_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { GEMINI_ACP_COMMAND, GEMINI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/catalogs.js';
+import { GEMINI_PREFLIGHT_SESSION_CONTROLS, resolveGeminiDeclaredAcpCommand } from './agent/preflight/catalogs.js';
 import { geminiConnectedServiceStateSharingDescriptor } from './agent/connectedServices/descriptor.js';
 import { findGeminiChatSessionFile, resolveGeminiDirForEnv } from './agent/connectedServices/chatSessionFiles.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from './agent/connectedServices/runtimeAuthAdapter.js';
@@ -67,7 +67,7 @@ export const GEMINI_PLUGIN = definePlugin({
             fields: [{
               id: 'token',
               title: { key: 'plugins.gemini.text.geminiApiKey', fallback: 'Gemini API key' },
-              schema: { type: 'string', minLength: 1 },
+              schema: { type: 'string', minLength: 1, pattern: '\\S' },
               secret: true,
             }],
           }, {
@@ -209,7 +209,7 @@ export const GEMINI_PLUGIN = definePlugin({
         continuity: {
           generationApplicationScope: 'per_session_runtime',
           runtimeAuthAdapter: createGeminiConnectedServiceRuntimeAuthAdapter(),
-          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(GEMINI_ACP_COMMAND, {
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(resolveGeminiDeclaredAcpCommand, {
             inspectionUnavailable: 'gemini_resume_inspection_unavailable',
             unreachable: 'gemini_resume_unreachable',
           }),

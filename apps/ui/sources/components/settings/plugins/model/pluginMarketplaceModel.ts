@@ -128,12 +128,9 @@ export function readAccountInstalledPluginDeclaration(
     return plugin?.installations.find(installation => installation.declaration)?.declaration ?? null;
 }
 
-/**
- * The same recorded installation presentation for cross-kind inventory and Plugins management.
- * The Home records no declaration for a plugin a computer installed from Git, so its computer's `liveDisplayName` names it.
- */
+/** The same recorded installation presentation for cross-kind inventory and Plugins management. */
 export function projectAccountInstalledPlugin(
-    plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number], liveDisplayName?: string,
+    plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number],
 ): InstalledPluginEntry {
         const first = plugin.installations[0]!;
         const declaration = readAccountInstalledPluginDeclaration(plugin);
@@ -145,7 +142,7 @@ export function projectAccountInstalledPlugin(
             : undefined;
         return Object.freeze({
             pluginId: plugin.pluginId,
-            title: resolvePluginSettingsTitle(plugin.pluginId, declaration?.displayName, liveDisplayName || plugin.pluginId),
+            title: resolvePluginSettingsTitle(plugin.pluginId, declaration?.displayName),
             description: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.description }) || null,
             version: versions.length === 1 ? versions[0]! : '',
             enabled: plugin.installations.some((installation) => installation.materialization.enabled),
@@ -202,7 +199,7 @@ export function projectInstalledPluginLifecycleCapabilities(
         canRollback: userManaged && !blocked && installed.rollbackAvailability === 'available',
         canUninstall: userManaged && !required,
         canForgetTrust: userManaged && trusted && !required,
-        canUpdate: userManaged && trusted && !blocked,
+        canUpdate: userManaged && trusted && !blocked && !isRequiredPluginMissing(installed),
     });
 }
 
@@ -238,6 +235,8 @@ export type PluginMarketplaceActionRequest = Readonly<{
     method: 'install' | 'update' | 'setUpdatePolicy' | 'rollback' | 'uninstall' | 'forgetTrust' | 'enable' | 'disable';
     pluginId: string;
     sourceId?: string;
+    itemId?: string;
+    version?: string;
     policy?: PluginUpdatePolicyV1;
     scope?: 'account' | 'machine';
 }>;
@@ -538,6 +537,11 @@ export function readPendingPluginChangeReview(
     return readPluginInstallationReviewChange(value.change, expectedPluginId);
 }
 
+/** The organization requires it, but it isn't on this Machine yet: the Machine lists it only to say why. */
+function isRequiredPluginMissing(entry: InstalledPluginEntry): boolean {
+    return entry.organizationPolicy?.rule === 'required' && !entry.enabled && entry.install.installedPath === null;
+}
+
 /** Join a Git listing to the installed identity recorded by the selected Machine. */
 export function indexInstalledPluginIdsByCatalogEntry(installedById: ReadonlyMap<string, InstalledPluginEntry>) {
     const installedByGitCatalogItem = new Map<string, string>();
@@ -547,9 +551,13 @@ export function indexInstalledPluginIdsByCatalogEntry(installedById: ReadonlyMap
             installedByGitCatalogItem.set(JSON.stringify([distribution.catalog.sourceId, distribution.catalog.itemId]), pluginId);
         }
     }
-    return (entry: PluginMarketplaceCatalogEntry): string | null => entry.gitCatalogItemId
-        ? installedByGitCatalogItem.get(JSON.stringify([entry.sourceId, entry.gitCatalogItemId])) ?? null
-        : installedById.has(entry.id) ? entry.id : null;
+    return (entry: PluginMarketplaceCatalogEntry): string | null => {
+        if (entry.gitCatalogItemId) {
+            return installedByGitCatalogItem.get(JSON.stringify([entry.sourceId, entry.gitCatalogItemId])) ?? null;
+        }
+        const installed = installedById.get(entry.id);
+        return installed && !isRequiredPluginMissing(installed) ? entry.id : null;
+    };
 }
 
 export type PluginMutationResult = Readonly<{

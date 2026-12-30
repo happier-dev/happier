@@ -4,6 +4,11 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol';
+import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { resolveConnectedAccountUsageModelFamily } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createConnectedAccountEstablishedRuntimeDispatcher } from '../../../../cli-common/src/connectedAccounts/establishedRuntimeDispatcher.js';
+
 import type { ConnectedAccountRuntime as PluginConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
@@ -812,11 +817,12 @@ describe('Claude Subscription Connected Account', () => {
       ['scopes', JSON.stringify(['user:inference', 'user:sessions:claude_code'])],
     ]));
 
-    await expect(runtime.quota?.({
+    const quota = await runtime.quota!({
       ...context,
       signal,
       services: { exec: { agentCli: { async checkReadiness() { return { launchable: [{ agentId: 'claude', version: '2.1.296' }] }; } } }, http: { request } },
-    })).resolves.toMatchObject({
+    });
+    expect(quota).toMatchObject({
       observedAtMs: expect.any(Number),
       planLabel: 'Claude Max',
       limits: expect.arrayContaining([
@@ -826,14 +832,14 @@ describe('Claude Subscription Connected Account', () => {
           windowDurationMs: 18_000_000,
           unit: 'unknown',
           status: 'ok',
-          used: 10,
-          remaining: 90,
+          utilizationPct: 10,
+          remainingPct: 90,
           resetsAtMs: Date.parse('2026-02-16T00:00:00Z'),
         },
         {
           id: 'seven_day',
-          used: 25,
-          remaining: 75,
+          utilizationPct: 25,
+          remainingPct: 75,
           resetsAtMs: Date.parse('2026-02-23T00:00:00Z'),
         },
         {
@@ -850,6 +856,15 @@ describe('Claude Subscription Connected Account', () => {
           remaining: 80,
         },
       ].map((limit) => expect.objectContaining(limit))),
+    });
+    const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
+      profile: { ref: context.account, displayName: 'Work' }, quota, staleAfterMs: 300_000,
+    });
+    expect(snapshot.meters.find(meter => meter.meterId === 'five_hour')).toMatchObject({
+      used: null, remaining: null, limit: null, usedPct: 10, remainingPct: 90, isExhausted: false,
+    });
+    expect(snapshot.meters.find(meter => meter.meterId === 'extra_usage')).toMatchObject({
+      used: 20, remaining: 80, limit: 100, unit: 'credits',
     });
     expect(request).toHaveBeenCalledWith({
       url: 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1',
@@ -877,6 +892,83 @@ describe('Claude Subscription Connected Account', () => {
         methods: ['GET'],
       },
     });
+  });
+
+  it('combines quota and recovery inventory from one usage request per refresh', async () => {
+    const runtime = await activateConnectedAccountRuntime();
+    const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(value => value.id === 'claude-subscription')!;
+    const context = readContext('oauth', new Map([
+      ['accessToken', 'synthetic-access'],
+      ['scopes', JSON.stringify(['user:inference', 'user:sessions:claude_code'])],
+    ]));
+    const validInventory = {
+      eligible: true, next_grant_id: 'promo', grants: [{
+        id: 'promo', resets_left: 2, resets_total: 3, usable_now: true, paused: false, clears: ['five_hour'],
+      }],
+    };
+    let payload: Record<string, unknown> = { five_hour: { utilization: 20 }, cedar_ember: validInventory };
+    const request = vi.fn(async () => ({
+      status: 200, finalUrl: 'https://api.anthropic.com/api/oauth/usage', headers: {},
+      body: new TextEncoder().encode(JSON.stringify(payload)),
+    }));
+    const checkReadiness = vi.fn(async () => ({ launchable: [{ agentId: 'claude', version: '2.1.296' }] }));
+    const runtimeContext = { ...context, services: { exec: { agentCli: { checkReadiness } }, http: { request } } };
+    const dispatcher = createConnectedAccountEstablishedRuntimeDispatcher();
+    const invoke = (kind: 'quota' | 'recoveryCredits.read') => dispatcher.invokeEstablishedRuntime(runtime, descriptor, runtimeContext, {
+      operation: { kind }, context: runtimeContext,
+      target: { account: context.account, expectedCredentialRevision: '1', expectedRuntimeConfigurationRevision: context.configuration.revision },
+      isConfigurationCurrent: () => true, isCredentialRevisionCurrent: () => true,
+    }, () => {}, async () => {});
+
+    expect(await invoke('quota')).toMatchObject({
+      limits: expect.arrayContaining([expect.objectContaining({ id: 'five_hour', utilizationPct: 20 })]),
+      recoveryCredits: { availableCount: 2, credits: [expect.objectContaining({ id: 'promo', status: 'available' })] },
+    });
+    expect(checkReadiness).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    payload = { five_hour: { utilization: 35 }, cedar_ember: { eligible: 'malformed' } };
+    const next = await invoke('quota');
+    expect(next).toMatchObject({
+      limits: expect.arrayContaining([expect.objectContaining({ id: 'five_hour', utilizationPct: 35 })]),
+    });
+    expect(next).not.toHaveProperty('recoveryCredits');
+    expect(checkReadiness).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    payload = { five_hour: { utilization: 45 }, cedar_ember: validInventory };
+    expect(await invoke('recoveryCredits.read')).toMatchObject({ availableCount: 2 });
+    expect(await runtime.quota!(runtimeContext)).toMatchObject({
+      limits: expect.arrayContaining([expect.objectContaining({ id: 'five_hour', utilizationPct: 45 })]),
+    });
+    expect(checkReadiness).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['claude-haiku-4-5', false], ['claude-sonnet-4-6', false], ['claude-opus-4-6', true], ['default', true],
+  ] as const)('applies the exhausted Opus allowance to %s only when applicable', async (modelId, expected) => {
+    const runtime = await activateConnectedAccountRuntime();
+    const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(value => value.id === 'claude-subscription')!;
+    const context = readContext('oauth', new Map([
+      ['accessToken', 'synthetic-access'],
+      ['scopes', JSON.stringify(['user:inference', 'user:sessions:claude_code'])],
+    ]));
+    const quota = await runtime.quota!({
+      ...context,
+      services: { ...context.services, http: { async request() {
+        return {
+          status: 200, finalUrl: 'https://api.anthropic.com/api/oauth/usage', headers: {},
+          body: new TextEncoder().encode(JSON.stringify({ seven_day_opus: { utilization: 100 } })),
+        };
+      } } },
+    });
+    const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
+      profile: { ref: context.account, displayName: 'Work' }, quota, staleAfterMs: 300_000,
+    });
+    const opus = snapshot.meters.find(meter => meter.meterId === 'seven_day_opus');
+    expect(opus?.isExhausted).toBe(true);
+    const modelFamily = resolveConnectedAccountUsageModelFamily(descriptor.metadata, modelId);
+    expect(isConnectedServiceQuotaMeterApplicableToModel(opus!, { modelId, modelFamily })).toBe(expected);
   });
 
   it('does not claim exact quota support for setup-token credentials', async () => {

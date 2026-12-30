@@ -110,7 +110,8 @@ describe('ordinary preview data teardown composition', () => {
                 configurationReady: true, configurationRevision, kind: 'token', expiresAt: null,
                 displayName: 'Original Supabase', scopes: [] });
             const providerRequests: { method: string; pathname: string; authorization: string | null }[] = [];
-            let projectRecovery = false;
+            let retrying = false;
+            let observationDenied = false;
             const materializations: unknown[] = [];
             let establishedRuntime: ReturnType<typeof createQualifiedConnectedAccountEstablishedRuntimeOwner>;
             const materializeSelectedAccount = createConnectedAccountPurposeMaterializer({
@@ -136,18 +137,19 @@ describe('ordinary preview data teardown composition', () => {
                 providerRequests.push({ method: init?.method ?? 'GET', pathname: parsed.pathname,
                     authorization: new Headers(init?.headers).get('authorization') });
                 if (projectDeletion && init?.method === 'DELETE' && parsed.pathname === '/v1/projects/parent-project-A')
-                    return scenario === 'project delete refusal' ? Response.json({ message: 'forbidden' }, { status: 403 })
+                    return scenario === 'project delete refusal' && !retrying ? Response.json({ message: 'forbidden' }, { status: 403 })
                         : scenario === 'project delete recovery' ? Response.json({ message: 'upstream unavailable' }, { status: 503 })
                         : new Response(null, { status: 204 });
                 if (projectDeletion && (init?.method ?? 'GET') === 'GET' && parsed.pathname === '/v1/projects/parent-project-A')
-                    return scenario === 'project delete recovery' && !projectRecovery
+                    return scenario === 'project delete recovery' && !retrying
                         ? Response.json({ message: 'upstream unavailable' }, { status: 503 })
+                        : observationDenied ? Response.json({ message: 'forbidden' }, { status: 403 })
                         : Response.json({ message: 'not found' }, { status: 404 });
                 if ((init?.method ?? 'GET') === 'GET' && parsed.pathname === '/v1/projects/parent-project-A/branches')
                     return Response.json([{ id: 'branch-A', name: 'pr-17', project_ref: 'child-project-A',
                         parent_project_ref: 'parent-project-A', persistent: false }]);
                 if (init?.method === 'DELETE' && parsed.pathname === '/v1/branches/child-project-A')
-                    return providerRefusal ? Response.json({ message: 'forbidden' }, { status: 403 })
+                    return providerRefusal && !retrying ? Response.json({ message: 'forbidden' }, { status: 403 })
                         : Response.json({ message: 'ok' });
                 throw new Error(`Unexpected Supabase request ${init?.method ?? 'GET'} ${parsed.pathname}`);
             };
@@ -332,6 +334,11 @@ describe('ordinary preview data teardown composition', () => {
                     presentUserConfirmation: { actionId: 'deployments.teardown' },
                     operationAcceptance: { operationId: 'close-operation', accept() {} } } satisfies import('@happier-dev/protocol').ActionExecutorContext;
                 const execute = () => executor.execute('deployments.teardown', teardownInput, context);
+                const retry = (surface: typeof context.surface | 'ui', attempt = 1) => {
+                    retrying = true;
+                    return executor.execute('deployments.teardown', teardownInput, { ...context, surface,
+                        actionRequestId: `project-removal-retry-${attempt}`, operationAcceptance: { operationId: `close-operation-retry-${attempt}`, accept() {} } });
+                };
                 const result = await execute();
                 if (branchReview) {
                     expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
@@ -385,15 +392,20 @@ describe('ordinary preview data teardown composition', () => {
                     if (scenario === 'project delete recovery') {
                         expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
                         expect(receipt.state).toBe('outcome_unknown');
-                        projectRecovery = true;
-                        const recovered = await execute();
+                        observationDenied = true;
+                        expect(await retry('ui')).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+                            failureCause: { httpStatus: 403 } });
+                        expect(receipt.state).toBe('outcome_unknown');
+                        observationDenied = false;
+                        const recovered = await retry('ui', 2);
                         expect(recovered, JSON.stringify({ recovered, childResults, providerRequests }))
                             .toMatchObject({ ok: true, result: { state: 'succeeded', deploymentId: receipt.id } });
-                        expect(providerRequests.map(request => request.method)).toEqual(['DELETE', 'GET', 'GET']);
+                        expect(providerRequests.map(request => request.method)).toEqual(['DELETE', 'GET', 'GET', 'GET']);
                         expect(providerRequests.every(request => request.pathname === '/v1/projects/parent-project-A'
                             && request.authorization === 'Bearer original-A')).toBe(true);
                         expect(transitions).toEqual([
                             expect.objectContaining({ state: 'outcome_unknown' }),
+                            expect.objectContaining({ state: 'running' }),
                             expect.objectContaining({ state: 'succeeded', teardownProof: expect.objectContaining({ retainedProviderResource: false }) }),
                         ]);
                         return;
@@ -411,6 +423,13 @@ describe('ordinary preview data teardown composition', () => {
                     } else if (scenario === 'project delete refusal') {
                         expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_access_denied', failureCause: { httpStatus: 403 } });
                         expect(providerRequests).toEqual([{ method: 'DELETE', pathname: '/v1/projects/parent-project-A', authorization: 'Bearer original-A' }]);
+                        expect(receipt.state).toBe('failed');
+                        const recovered = await retry('ui');
+                        expect(recovered, JSON.stringify({ recovered, childResults, providerRequests }))
+                            .toMatchObject({ ok: true, result: { state: 'succeeded', deploymentId: receipt.id } });
+                        expect(providerRequests.map(request => request.method)).toEqual(['DELETE', 'DELETE', 'GET']);
+                        expect(providerRequests.every(request => request.pathname === '/v1/projects/parent-project-A'
+                            && request.authorization === 'Bearer original-A')).toBe(true);
                     } else {
                         expect(result, diagnostic).toMatchObject({ ok: true, result: { state: 'succeeded' } });
                         expect(providerRequests).toEqual([
@@ -447,6 +466,16 @@ describe('ordinary preview data teardown composition', () => {
                     expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'deployment_access_denied',
                         failureCause: content.failure?.failureCause, details: { serverId: 'home', environmentId: environment.id,
                             targetLinkId: link.id, deploymentId: receipt.id, failure: content.failure } });
+                    if (scenario === 'provider refusal') {
+                        expect(receipt.state).toBe('failed');
+                        const recovered = await retry('cli');
+                        expect(recovered, JSON.stringify({ recovered, childResults, providerRequests }))
+                            .toMatchObject({ ok: true, result: { state: 'succeeded', deploymentId: receipt.id } });
+                        expect(providerRequests.filter(request => request.method === 'DELETE')).toEqual([
+                            { method: 'DELETE', pathname: '/v1/branches/child-project-A', authorization: 'Bearer original-A' },
+                            { method: 'DELETE', pathname: '/v1/branches/child-project-A', authorization: 'Bearer original-A' },
+                        ]);
+                    }
                     return;
                 }
                 if (scenario !== 'retained A' && scenario !== 'encrypted retained A') {

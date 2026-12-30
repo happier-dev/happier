@@ -33,6 +33,7 @@ installHomeGovernanceBoundaries(incomingHomes);
 const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
 // Install the real translation boundary before the store and approval runtime capture it.
 const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text/i18n');
+await import('@/sync/syncEngine');
 const { readOpenApprovalInboxEntry } = await import('@/sync/domains/artifacts/approvalArtifactAdmission');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
@@ -332,7 +333,7 @@ describe('ApprovalInboxCard', () => {
       ...createApprovalArtifact(),
       header: {
         ...APPROVAL_ARTIFACT_HEADER,
-        title: 'Respond to user-action request',
+        title: 'Answer the question',
       },
     } satisfies DecryptedArtifact;
     const screen = await renderScreen(
@@ -342,7 +343,7 @@ describe('ApprovalInboxCard', () => {
       />,
     );
     const text = screen.getTextContent();
-    expect(text.split('Respond to user-action request')).toHaveLength(2);
+    expect(text.split('Answer the question')).toHaveLength(2);
     // The session that asked tells this row from its siblings; "needs your approval" is not repeated.
     expect(text).toContain('Repo session');
     expect(text).not.toContain(t('inbox.work.rows.approvalNeeded'));
@@ -424,6 +425,30 @@ describe('ApprovalInboxCard', () => {
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.allow_once`)).toBeFalsy();
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.review`)).toBeTruthy();
   });
+  it('opens the comparison before deciding a Keep Both Sync request', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const onPress = vi.fn();
+    const source = { workspaceRefId: 'ref-studio', expected: { kind: 'file', digest: 'a'.repeat(40), executable: true, size: 12 } };
+    const target = { workspaceRefId: 'ref-laptop', expected: { kind: 'file', digest: 'b'.repeat(40), executable: false, size: 29 } };
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'workspace.sync.conflict.resolve', summary: 'Keep both versions',
+      actionArgs: { strategy: 'keep_both', controllerMachineId: 'machine-secondary', hubWorkspaceRefId: source.workspaceRefId,
+        path: 'docs/note.txt', source, targets: [target], relationshipIds: ['link-1'],
+        alternatives: [{ source: target, destination: { workspaceRefId: source.workspaceRefId,
+          path: 'docs/note.happier-conflict.b.txt', expected: { kind: 'missing' } },
+          consequence: { propagatingToWorkspaceRefIds: [target.workspaceRefId] } }] },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        serverId: serverIdB, machineId: 'machine-secondary', actionId: 'workspace.sync.conflict.resolve', requestId: 'keep-both' } });
+    const artifact = { ...createApprovalArtifact(), header: buildApprovalRequestArtifactHeaderV1(request),
+      body: JSON.stringify(request) } satisfies DecryptedArtifact;
+    const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={onPress} />);
+    const prefix = `inbox.approval.${artifact.id}`;
+    expect(screen.findHostByTestId(`${prefix}.allow_once`)).toBeFalsy();
+    expect(screen.findHostByTestId(`${prefix}.deny`)).toBeFalsy();
+    await screen.pressByTestIdAsync(`${prefix}.review`);
+    expect(onPress).toHaveBeenCalledOnce();
+  });
+
   it('opens Browser steps for review so the person can choose Session consent', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const onPress = vi.fn();
@@ -451,11 +476,13 @@ describe('ApprovalInboxCard', () => {
     const published = createWorkflowPublicationApprovalArtifact({ id: 'artifact-1', runId: 'run-1', scope: { serverId: serverIdB, accountId: 'alice' } });
     const base = JSON.parse(published.body);
     const request = ApprovalRequestV2Schema.parse({ ...base, actionArgs: { ...base.actionArgs,
-      content: { ...base.actionArgs.content, parts: [{ t: 'text', text: '**Verdict: yes.**\n\nThe rest.' }] } } });
+      content: { ...base.actionArgs.content, parts: [
+        { t: 'mention', participant: { kind: 'session', sessionId: 'session-1' } },
+        { t: 'text', text: ' **Verdict: yes.**\n\nThe rest.' }] } } });
     const artifact = { ...published, body: JSON.stringify(request) } satisfies DecryptedArtifact;
     const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={() => {}} />);
     const text = screen.getTextContent();
-    expect(text).toContain('Verdict: yes.');
+    expect(text).toContain('@Secondary Home session Verdict: yes.');
     expect(text).not.toContain('**');
     expect(text).not.toContain('The rest.');
     expect(text).toContain(t('session.collaboration.discussion.draftReview.post'));
@@ -651,6 +678,43 @@ describe('ApprovalInboxCard', () => {
     expect(screen.getTextContent()).toContain('Home B');
   });
 
+  it.each([true, false])('distinguishes identical Workflow approvals by Home, including accessible names (named peer: %s)', async (named) => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const serverUrl = 'https://home-a.example.test';
+    await upsertServerProfile({ serverUrl, name: named ? 'Home A' : serverUrl });
+    const profile = await setServerProfileIdentityForUrl('https://home-a.example.test', 'srv_approval_home_a');
+    if (!profile) throw new Error('Expected the second approval Home profile');
+    try {
+      const row = (serverId: string) => {
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+          createdBy: { surface: 'system' }, actionId: 'machines.command.run', summary: getActionSpec('machines.command.run').title,
+          actionArgs: { command: 'list-files' },
+          executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', serverId,
+            requestId: 'step-1', actionId: 'machines.command.run', caller: { kind: 'workflowRun',
+              runId: '00000000-0000-4000-8000-000000000001',
+              authorization: { principal: { kind: 'api', accountId: 'account', principalId: 'account', credentialId: 'workflow-pat' },
+                admittedPermissionCeiling: 'default' } } } });
+        return <ApprovalInboxCard artifact={{ ...createApprovalArtifact(), id: serverId,
+          header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} onPress={() => {}} showHome />;
+      };
+      const screen = await renderScreen(<>{row(profile.id)}{row(serverIdB)}</>);
+      // An unnamed Home by its address without the scheme, which a phone row would otherwise spend its width on.
+      const peerLabel = named ? 'Home A' : 'home-a.example.test';
+      for (const [serverId, name, other] of [[profile.id, peerLabel, 'Home B'], [serverIdB, 'Home B', peerLabel]]) {
+        const rowId = `inbox.approval.${serverId}`;
+        const factsNode = screen.findHostByTestId(`${rowId}.summary:facts`);
+        expect(factsNode).not.toBeNull();
+        const facts = factsNode ? screen.getTextContent(factsNode) : '';
+        const label = screen.findByTestId(rowId)?.props.accessibilityLabel;
+        expect.soft(facts).toContain(name);
+        expect.soft(label).toContain(name);
+        expect.soft(facts).not.toContain(other);
+        expect.soft(facts).not.toContain('https://');
+        expect.soft(label).not.toContain(other);
+      }
+    } finally { await removeServerProfile(profile.id); }
+  });
+
   it('says which file a Sync conflict answer replaces, on which machine, and which program asks', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
@@ -665,9 +729,9 @@ describe('ApprovalInboxCard', () => {
           workspaceRefs: [folder('ref-studio', 'machine-studio', '/work/app'), folder('ref-laptop', 'machine-laptop', '/me/app'),
             folder('ref-laptop-copy', 'machine-laptop', '/me/app-copy')] } });
       const file = (digit: string) => ({ kind: 'file', digest: digit.repeat(40), executable: false, size: 7 });
-      const rowText = async (source: string, target: string) => {
+      const rowText = async (source: string, target: string, expected: ReturnType<typeof file> | { kind: 'missing' } = file('a')) => {
         const actionArgs = { strategy: 'use_source', controllerMachineId: 'machine-studio', hubWorkspaceRefId: 'ref-studio', path: 'docs/note.txt',
-          source: { workspaceRefId: source, expected: file('a') }, targets: [{ workspaceRefId: target, expected: file('b') }], relationshipIds: ['link-1'] };
+          source: { workspaceRefId: source, expected }, targets: [{ workspaceRefId: target, expected: file('b') }], relationshipIds: ['link-1'] };
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
           createdBy: { surface: 'mcp', sessionId: 'cli-global' }, requestedSurface: 'mcp', actionId: 'workspace.sync.conflict.resolve', actionArgs,
           summary: getActionSpec('workspace.sync.conflict.resolve').title,
@@ -683,6 +747,9 @@ describe('ApprovalInboxCard', () => {
       expect(named).toContain(t('workspaceSync.resolve.approvalConsequence', { source: 'Studio', targets: 'Laptop' }));
       expect(named).toContain(t('detailPages.approval.origin.mcp'));
       expect(named).not.toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+      const removal = await rowText('ref-studio', 'ref-laptop', { kind: 'missing' });
+      expect(removal).toContain('The file on Laptop will be removed.');
+      expect(removal).not.toContain('The version from Studio replaces');
       // A folder this device doesn't know is never read by its id.
       const unknown = await rowText('ref-unknown', 'ref-laptop');
       expect(unknown).toContain(t('workspaceSync.resolve.approvalConsequence', { source: null, targets: 'Laptop' }));
@@ -704,11 +771,15 @@ describe('ApprovalInboxCard', () => {
       },
     } satisfies DecryptedArtifact;
     const screen = await renderScreen(
-      <ApprovalInboxCard artifact={artifact} onPress={() => {}} />,
+      <ApprovalInboxCard artifact={artifact} onPress={() => {}} showHome />,
     );
 
     const text = screen.getTextContent();
     expect(text).toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+    expect(text.split('Home B')).toHaveLength(2);
+    const label = String(screen.findByTestId(`inbox.approval.${artifact.id}`)?.props.accessibilityLabel);
+    expect(label).toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+    expect(label.split('Home B')).toHaveLength(2);
     expect(text).not.toContain('cmv06zc2b003itmv4tsr5fin7');
     expect(text).not.toContain('home-b.example.test');
     expect(text).not.toContain(t('inbox.work.rows.approvalNeeded'));
@@ -735,7 +806,7 @@ describe('ApprovalInboxCard', () => {
 
   it('names the Home of a session this device cannot list when that Home has no name of its own', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
-    // A saved Home known only by its address: this device is signed in to it, so the session is on this Home.
+    // A saved Home known only by its address, while another Home is in front: "this Home" would name the wrong one.
     await upsertServerProfile({ serverUrl: 'https://home-c.example.test', name: 'home-c.example.test' });
     const profile = await setServerProfileIdentityForUrl('https://home-c.example.test', 'srv_approval_home_c');
     if (!profile) throw new Error('Expected the unnamed Home profile');
@@ -746,7 +817,8 @@ describe('ApprovalInboxCard', () => {
         header: { ...APPROVAL_ARTIFACT_HEADER, serverId: profile.id, sessionId: 'cmv06zc2b003itmv4tsr5fin7' },
       } satisfies DecryptedArtifact} />);
       const text = screen.getTextContent();
-      expect(text).toContain(t('detailPages.approval.sessionOnHome', { home: t('settingsAccount.thisHome') }));
+      expect(text).toContain('home-c.example.test');
+      expect(text).not.toContain(t('settingsAccount.thisHome'));
       expect(text).not.toContain(t('detailPages.approval.sessionElsewhere'));
     } finally {
       await removeServerProfile(profile.id);

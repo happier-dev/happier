@@ -1090,7 +1090,6 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
         })).toEqual({ sessionConfigOptionOverrides: {
             v: 1, updatedAt: 123, overrides: {
                 opencodeBackendMode: { value: 'acp', updatedAt: 123 },
-                opencodeServerBaseUrl: { value: 'http://127.0.0.1:4096/', updatedAt: 123 },
             },
         } });
         expect(behavior.payload?.buildResumeSessionExtras?.({

@@ -3,8 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     DEFAULT_SIMULATOR_STREAM_CONTROLS_V1,
     type MachineLiveStreamInputControlKindV1,
+    type MachineLiveStreamReceiptV1,
     type SimulatorDeviceResourceV1,
 } from '@happier-dev/protocol';
+import { createDaemonMachineLiveStreamCaptureAdapter } from '../../../peer/mediation/stream/captureAdapter';
+import { createMachineLiveStreamCaptureRegistry } from '../../../peer/mediation/stream/captureRegistry';
+import { createSimulatorFrameProducerCaptureAdapter } from '../capture/adapter';
+import { createSimulatorCaptureRegistryReconciler } from '../captureRegistration';
 import type { AndroidScrcpyControlSender } from '../android/control';
 import type { AndroidToolRunner } from '../android/tooling';
 
@@ -827,7 +832,7 @@ describe('Android emulator platform adapter', () => {
         })]);
     });
 
-    it('advertises and dispatches scrcpy-only controls only for resources backed by the tunnel owner', async () => {
+    it('advertises and dispatches scrcpy-only controls when the tunnel becomes available without retiring the preview', async () => {
         const mod = await import('./android').catch((error: unknown) => ({ importError: error }));
 
         expect(mod).toHaveProperty('createAndroidSimulatorPlatformAdapter');
@@ -846,10 +851,12 @@ describe('Android emulator platform adapter', () => {
                 sourceId: 'simulator:android:emulator-5556:screen',
             },
         };
+        let tunnelAvailable = false;
+        let localDeviceAvailable = true;
         const adapter = mod.createAndroidSimulatorPlatformAdapter({
             discoverResources: async () => ({
                 refreshState: 'idle',
-                resources: [androidControlResource, otherResource],
+                resources: localDeviceAvailable ? [androidControlResource, otherResource] : [otherResource],
                 diagnostics: [],
                 health: {
                     v: 1,
@@ -862,7 +869,7 @@ describe('Android emulator platform adapter', () => {
                     clipboardSyncDefault: 'disabled',
                 },
             }),
-            resolveScrcpyControl: ({ serial }: { serial: string }) => serial === 'emulator-5554'
+            resolveScrcpyControl: ({ serial }: { serial: string }) => tunnelAvailable && serial === 'emulator-5554'
                 ? {
                     displaySize: { widthPx: 1080, heightPx: 1920 },
                     sendScrcpyControl,
@@ -870,7 +877,41 @@ describe('Android emulator platform adapter', () => {
                 : null,
         });
 
-        await expect(adapter.listResources().then((result) => result.resources)).resolves.toEqual([
+        const sourceId = androidControlResource.capture.sourceId;
+        const registry = createMachineLiveStreamCaptureRegistry();
+        let sendFrame: (bytes: string) => void = () => { throw new Error('Preview capture unavailable'); };
+        const reconciler = createSimulatorCaptureRegistryReconciler({
+            registry,
+            createAdapter: resource => {
+                if (resource.capture.status === 'unavailable' || !resource.capture.sourceId) throw new Error('Expected available Android capture');
+                return createSimulatorFrameProducerCaptureAdapter({
+                    sourceId: resource.capture.sourceId, sourceCodecs: ['h264.avcc'],
+                    producer: { async start({ emitFrame }) {
+                        tunnelAvailable = true;
+                        sendFrame = bytes => { emitFrame({ codecId: 'h264.avcc', payload: Buffer.from(bytes), keyframe: true }); };
+                        return { stop: async () => {} };
+                    } },
+                });
+            },
+        });
+        using cleanup = { [Symbol.dispose]: () => reconciler.stop() };
+        reconciler.reconcile(await adapter.listResources());
+        const original = registry.resolve({ sourceId });
+        if (!original.ok) throw new Error('Preview capture unavailable');
+        const streamId = 'stream-1';
+        const startRequest = { v: 1, streamId, sourceId, streamFamily: original.source.streamFamily, codecId: 'h264.avcc',
+            sourceMachineId: 'machine', targetMachineId: 'viewer', routeKind: 'loopback_direct' } as const;
+        const received: string[] = [];
+        const receipts: MachineLiveStreamReceiptV1[] = [];
+        const started = await createDaemonMachineLiveStreamCaptureAdapter(registry).start({
+            ...startRequest, startRequest, caps: startRequest, startedAtMs: Date.now(), expiresAtMs: Infinity, nowMs: Date.now,
+            offerFrame: frame => { received.push(Buffer.from(frame.payloadBase64, 'base64').toString()); return { ok: true }; },
+            applyControl: () => ({ ok: true }), emitReceipt: receipt => { receipts.push(receipt); },
+        });
+        expect(started).toMatchObject({ ok: true });
+        sendFrame('first-picture');
+        const discovered = await adapter.listResources();
+        expect(discovered.resources).toEqual([
             expect.objectContaining({
                 deviceId: 'emulator-5554',
                 capture: expect.objectContaining({
@@ -885,8 +926,16 @@ describe('Android emulator platform adapter', () => {
             }),
         ]);
 
+        reconciler.reconcile(discovered);
+        expect(original.source.retirementSignal?.aborted).toBe(false);
+        expect(registry.resolve({ sourceId })).toMatchObject({
+            ok: true, source: { sourceOccurrenceId: original.source.sourceOccurrenceId },
+        });
+        sendFrame('second-picture');
+        expect(received).toEqual(['first-picture', 'second-picture']);
+
         await expect(adapter.dispatchAction({
-            resource: withSupportedInputKinds(androidControlResource, ['tap', 'pinch', 'rotate']),
+            resource: discovered.resources.find(resource => resource.deviceId === androidControlResource.deviceId)!,
             event: {
                 type: 'simulator.control.send',
                 control: {
@@ -927,5 +976,10 @@ describe('Android emulator platform adapter', () => {
             reasonCode: 'android_simulator_control_unsupported',
         });
         expect(sendScrcpyControl).toHaveBeenCalledTimes(1);
+
+        localDeviceAvailable = false;
+        reconciler.reconcile(await adapter.listResources());
+        expect(original.source.retirementSignal?.aborted).toBe(true);
+        expect(receipts).toContainEqual(expect.objectContaining({ terminal: true, reasonCode: 'capture_source_unavailable' }));
     });
 });

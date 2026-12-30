@@ -89,9 +89,7 @@ export async function resolveSessionProjectComputeGuidance(params: Readonly<{
     : params.signal ?? timeoutSignal;
 
   const [manifestResult, preferenceResult] = await Promise.all([
-    directory
-      ? readProjectManifest({ root: directory }).catch(() => null)
-      : Promise.resolve(null),
+    readProjectManifest({ root: rootPath }).catch(() => null),
     workspaceId ? readPreference(workspaceId) : Promise.resolve(null),
   ]);
 

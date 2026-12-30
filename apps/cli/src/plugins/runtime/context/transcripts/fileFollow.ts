@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 
 import type {
     AgentTranscriptFileFollowHandle,
@@ -144,16 +145,20 @@ export function createPluginTranscriptFileFollowService(params?: Readonly<{
                 startAtEnd: input.startAt === 'end',
                 policy: normalizePluginFileFollowPolicy(input.policy, params?.policy),
                 watchFile: params?.watchFile,
-                onLine: async (line) => {
-                    if (closed && !allowFinalDrainDelivery) {
-                        return;
-                    }
-                    if (authorizedPath.pendingAtFollow
-                        && await resolveTranscriptFileFollowRealPath(followFilePath) !== followFilePath) {
+                authorizeNativeOpen: authorizedPath.pendingAtFollow ? async (file) => {
+                    const pathEntry = await lstat(followFilePath).catch(() => null);
+                    const opened = await file.stat();
+                    if (!pathEntry?.isFile() || opened.dev !== pathEntry.dev || opened.ino !== pathEntry.ino
+                        || await resolveTranscriptFileFollowRealPath(followFilePath) !== followFilePath) {
                         throw new PluginContextServiceError(
                             'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_PATH_DENIED',
                             'ctx.transcripts.fileFollow.follow path is not granted',
                         );
+                    }
+                } : undefined,
+                onLine: async (line) => {
+                    if (closed && !allowFinalDrainDelivery) {
+                        return;
                     }
                     sequence += 1;
                     lineHandlerCallDepth += 1;
@@ -188,14 +193,17 @@ export function createPluginTranscriptFileFollowService(params?: Readonly<{
                 input.signal?.removeEventListener('abort', abortListener);
                 const finalDrain = options?.finalDrain === true && lineHandlerCallDepth === 0;
                 allowFinalDrainDelivery = finalDrain;
+                const ended = options?.onEndedDrain !== undefined && finalDrain;
                 closePromise = withOptionalTimeout(
-                    controller.dispose({ finalDrain }),
+                    controller.dispose({ finalDrain, ...(ended ? { ended: true } : {}) }),
                     options?.drainTimeoutMs,
                     'ctx.transcripts.fileFollow.close timed out',
-                ).finally(() => {
+                ).then(complete => {
+                    if (ended) options?.onEndedDrain?.(complete === true);
+                }).finally(() => {
                     allowFinalDrainDelivery = false;
                 });
-                await closePromise;
+                return await closePromise;
             };
 
             const abortListener = () => {
@@ -238,7 +246,7 @@ export function createPluginTranscriptFileFollowService(params?: Readonly<{
                 throw error;
             }
             params?.addDisposable?.(Object.freeze({
-                dispose: () => close(),
+                dispose: async () => { await close(); },
             }));
             return handle;
         },

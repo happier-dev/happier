@@ -140,7 +140,7 @@ describe('fork connected-service child materialization identity', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     updatedCanonicalMetadata = null;
-    mocks.cleanupForkChildBestEffort.mockResolvedValue(undefined);
+    mocks.cleanupForkChildBestEffort.mockResolvedValue({ status: 'stopped' });
     mocks.archiveSessionBestEffort.mockResolvedValue(undefined);
     mocks.fetchForkChildSessionOrThrow.mockResolvedValue({ id: 'child-session', metadata: '{}' });
     mocks.updateSessionMetadataWithRetry.mockImplementation(async (params: {
@@ -178,7 +178,7 @@ describe('fork connected-service child materialization identity', () => {
         ownerMetadata: result.value.ownerMetadata,
       });
     });
-    mocks.materializeConfiguredAcpEnvironment.mockReturnValue({});
+    mocks.materializeConfiguredAcpEnvironment.mockReturnValue({ env: {}, secretValues: [] });
   });
 
   it('adds a fresh child identity to provider-native fork spawn options and metadata', async () => {

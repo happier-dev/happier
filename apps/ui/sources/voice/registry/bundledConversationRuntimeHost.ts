@@ -1,29 +1,26 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { Platform } from 'react-native';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
-import { readDeliveredAnswerSessionId } from '@/voice/context/spokenActionOutcome';
+import { readDeliveredAnswerSessionAddress } from '@/voice/context/spokenActionOutcome';
 import type {
   BundledAdmittedCanonicalTranscriptPersistenceEvent,
   BundledDirectMediaBindingOwnership,
   BundledRealtimeProviderRuntimeHost,
   BundledRetiringDirectMediaTranscriptDrain,
 } from './bundledConversationRuntimeContract';
-import { AgentSessionRealtimeInspectResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { AgentSessionRealtimeInspectResultV1Schema, CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
-import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
-import { resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
-import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { describeActionForVoiceTool, getVoiceActionToolName } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
+import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec, projectVoiceActionToolParameters, projectVoiceToolParameters } from '@happier-dev/protocol/actions/actionSpecs';
 import { decodeVoiceToolInput, resolveVoiceActionExecution, VoiceActionExecuteInputSchema, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
-import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
-import { projectActionSchemaForToolAdvertisement } from '@happier-dev/protocol/actions/actionSpecSections';
 import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
@@ -36,7 +33,7 @@ import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync
 import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { storage } from '@/sync/domains/state/storage';
-import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
+import { invalidateHostedVoiceBalance, recordHostedVoiceCompletion } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import {
   readLocalConversationVoiceSettings,
   readVoiceSettingsInput,
@@ -58,6 +55,9 @@ import {
   captureServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import { applyVoiceSessionTargetSelection } from '@/voice/binding/applyVoiceSessionTargetSelection';
 import { resolveToolSessionAddress } from '@/voice/tools/resolveToolSessionId';
@@ -118,7 +118,7 @@ import {
 import { acquireBundledConversationRuntimeGeneration } from './bundledConversationRuntimeGeneration';
 import { createDefaultRealtimeToolBarrier } from '@/voice/tools/defaultRealtimeToolBarrier';
 import { hasRequiredVoiceCurrentUiPort } from '@/voice/tools/handlers';
-import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
+import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import {
   isVoiceActionAvailableInState,
@@ -126,6 +126,7 @@ import {
 } from '@/voice/tools/resolveDisabledVoiceActionIds';
 import {
   readVoiceProviderConversationMetadata,
+  type VoiceProviderConversationReference,
   writeVoiceProviderConversationMetadata,
 } from '@/voice/persistence/voiceProviderConversationMetadata';
 import {
@@ -196,8 +197,10 @@ const OPEN_LEASE_KEY = 'voice-hosted-open-lease-v1';
 export function createBundledHostedConversationService(input: Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
+  attemptSignal?: AbortSignal;
   purpose?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['purpose'];
   personaId?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['personaId'];
+  onWithdraw?: () => Promise<void>;
 }>): VoiceHostedConversationService {
   const controller = new AbortController();
   let state: 'idle' | 'starting' | 'started' | 'terminal' = 'idle';
@@ -230,7 +233,6 @@ export function createBundledHostedConversationService(input: Readonly<{
     state = 'terminal';
     if (getPersistenceStorage().getString(OPEN_LEASE_KEY) === leaseId) getPersistenceStorage().delete(OPEN_LEASE_KEY);
     leaseId = null;
-    invalidateHostedVoiceBalance(admittedBalanceAccount);
   };
 
   const complete: VoiceHostedConversationService['complete'] = async (request) => {
@@ -251,7 +253,10 @@ export function createBundledHostedConversationService(input: Readonly<{
     settlementPromise = completeHappierVoiceSession(admittedCredentials, {
       leaseId: completingLeaseId,
       providerConversationId,
-    }, { request: admittedRequest }).then(markSettled).finally(() => { settlementPromise = null; });
+    }, { request: admittedRequest }).then((fundingSplit) => {
+      markSettled();
+      recordHostedVoiceCompletion(admittedBalanceAccount, fundingSplit);
+    }).finally(() => { settlementPromise = null; });
     await settlementPromise;
   };
 
@@ -268,7 +273,10 @@ export function createBundledHostedConversationService(input: Readonly<{
     if (settlementPromise) return await settlementPromise;
     if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
     settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
-      .then(markSettled)
+      .then(() => {
+        markSettled();
+        invalidateHostedVoiceBalance(admittedBalanceAccount);
+      })
       .catch(error => {
         if (input.purpose !== 'dictation') {
           recordVoiceRuntimeFailure(HAPPIER_HOSTED_VOICE_PROVIDER_ID, 'provider_error', 'provider_error', 'hosted_conversation_release_failed');
@@ -303,7 +311,10 @@ export function createBundledHostedConversationService(input: Readonly<{
           state = 'idle';
           return Object.freeze({ allowed: false as const, reason: 'authentication_required' });
         }
-        if (!await ensureHostedVoiceDisclosure(controller.signal)) {
+        if (!await ensureHostedVoiceDisclosure(controller.signal, {
+          attemptSignal: input.attemptSignal ?? input.signal,
+          onWithdraw: input.onWithdraw,
+        })) {
           state = 'idle';
           detachUpstreamAbort();
           return Object.freeze({ allowed: false as const, reason: 'voice_hosted_processing_disclosure_required' });
@@ -441,12 +452,16 @@ function readCandidateAgentSessionBasis(sessionAddress: SessionAddress): Candida
 }
 
 const AGENT_REALTIME_SESSION_AVAILABLE = Object.freeze({ available: true as const });
+const AGENT_REALTIME_SESSION_MACHINE_OFFLINE = Object.freeze({
+  available: false as const, code: 'VOICE_AGENT_TARGET_MACHINE_OFFLINE' as const,
+});
 
 async function readAgentRealtimeSessionCandidacy(
   sessionAddress: SessionAddress,
   agent: ContributionRef,
   signal?: AbortSignal,
-): Promise<AgentRealtimeSessionAvailability> {
+): Promise<Exclude<AgentRealtimeSessionAvailability, { available: true }>
+  | Readonly<{ available: true; machineId: string | null }>> {
   const reading = readCandidateAgentSessionBasis(sessionAddress);
   if (!reading.candidate) return Object.freeze({ available: false as const, code: reading.code });
   const expectedTarget = await resolveQualifiedAgentBackendTargetForMachine({
@@ -465,7 +480,7 @@ async function readAgentRealtimeSessionCandidacy(
     return Object.freeze({ available: false as const, code: 'session_unavailable' as const });
   }
   return expectedTarget?.backendId === live.basis.backendId
-    ? AGENT_REALTIME_SESSION_AVAILABLE
+    ? Object.freeze({ available: true as const, machineId: live.basis.machineId })
     : Object.freeze({ available: false as const, code: 'feature_unavailable' as const });
 }
 
@@ -483,13 +498,22 @@ async function inspectAgentRealtimeSession(input: Readonly<{
   // below proves the exact qualified Agent ref through the daemon's normalized projection.
   const candidacy = await readAgentRealtimeSessionCandidacy(input.sessionAddress, input.agent, input.signal);
   if (!candidacy.available) return candidacy;
+  const { serverId, sessionId } = input.sessionAddress;
+  const isOffline = () => {
+    if (!candidacy.machineId) return false;
+    const state = storage.getState();
+    const machine = resolveMachineForActiveServerFromState(state, candidacy.machineId, { serverId });
+    const scope = selectActiveServerAccountScopeForServer(state.profileScope, serverId);
+    return machine !== null && resolveMachineReachability(scope, machine) === 'unreachable';
+  };
+  if (isOffline()) return AGENT_REALTIME_SESSION_MACHINE_OFFLINE;
   try {
     const raw = await sessionRpcWithServerScope({
-      sessionId: input.sessionAddress.sessionId,
+      sessionId,
       // The session's own server, not whichever server happens to be active:
       // an Account/server switch mid-inspect would otherwise ask server B
       // about a server-A session and read the miss as unavailability.
-      serverId: input.sessionAddress.serverId,
+      serverId,
       method: SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_INSPECT,
       signal: input.signal,
       payload: { v: 1, provider: input.provider },
@@ -497,23 +521,25 @@ async function inspectAgentRealtimeSession(input: Readonly<{
     const parsed = AgentSessionRealtimeInspectResultV1Schema.safeParse(raw);
     if (!parsed.success) return Object.freeze({ available: false as const, code: null });
     if (parsed.data.ok) return AGENT_REALTIME_SESSION_AVAILABLE;
-    // The daemon's `reason` is the one typed answer it publishes; its `code` and
-    // `message` are provider-shaped diagnostics and stay out of the projection.
-    // An unclassified refusal has no typed reason to carry, and inventing one
-    // here would be worse than the honest unknown-failure fallback.
-    return Object.freeze({ available: false as const, code: parsed.data.reason ?? null });
+    const { reason, code } = parsed.data;
+    const refusal = reason === 'feature_unavailable' && code === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE
+      ? code : reason ?? null;
+    return Object.freeze({ available: false as const, code: refusal });
   } catch {
-    return Object.freeze({ available: false as const, code: null });
+    input.signal.throwIfAborted();
+    return isOffline() ? AGENT_REALTIME_SESSION_MACHINE_OFFLINE : Object.freeze({ available: false as const, code: null });
   }
 }
 
 function createRealtimeClientToolParameters(
-  inputSchema: Parameters<typeof zodSchemaToJsonSchemaObject>[0],
+  schema: ReturnType<typeof projectVoiceToolParameters>,
 ): Readonly<Record<string, VoiceRealtimeJsonValue>> {
+  // The schema's own address says nothing to a voice service, and every call would carry it once per tool.
+  const { $schema: _dialect, ...parameters } = schema;
   // Action schemas are host-generated strict JSON metadata. The realtime
   // argument/result bounds apply to live provider values, not to the depth of
   // this canonical schema description.
-  const value = StrictJsonValueSchema.parse(projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' })));
+  const value = StrictJsonValueSchema.parse(parameters);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('voice_client_tool_parameters_invalid');
   }
@@ -567,7 +593,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     const publishCurrentSnapshot = (): void => {
       generation.runIfCurrent(() => {
         if (currentUiContextSubscription !== subscription) return;
-        const snapshot = describeVoiceCurrentUi(port, port.readCurrentUiContext());
+        const snapshot = port.readCurrentUiContext(undefined, undefined, false, 'voice');
         voiceHooks.onCurrentUiContextChanged(sessionId, snapshot, automaticUpdateProjector);
       });
     };
@@ -687,7 +713,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       // disclosure policy above already authorized.
       const actionSpecs = exposure === 'current_ui_only'
         ? enabledSpecs.filter((spec) => isCurrentUiContextActionId(spec.id))
-        : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec)
+        : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec) || spec.prompting?.voiceToolSchema === 'inline'
           || spec.id === ACTION_SPEC_SEARCH_ACTION_ID_V1 || spec.id === ACTION_SPEC_GET_ACTION_ID_V1);
       // A direct SDK callback has no response/call identity. It therefore
       // remains strictly read-only; effects use canonical `tool_calls` below.
@@ -700,15 +726,15 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         ...(input.currentUiContext ? { currentUiContext: input.currentUiContext } : {}),
       });
       const definitions = actionSpecs.flatMap((spec) => {
-        const name = String(spec.bindings?.voiceClientToolName ?? '').trim();
+        const name = getVoiceActionToolName(spec)?.trim();
+        if (!name || !hasRequiredVoiceCurrentUiPort(spec.id, input.currentUiContext)) return [];
         const isReadOnly = isVoiceSdkSafeActionSpec(spec);
         const handler = directHandlers[name];
-        if (!name || !hasRequiredVoiceCurrentUiPort(spec.id, input.currentUiContext)
-          || (isReadOnly && typeof handler !== 'function')) return [];
+        if (isReadOnly && typeof handler !== 'function') return [];
         return [Object.freeze({
           name,
           description: describeActionForVoiceTool(spec),
-          parameters: createRealtimeClientToolParameters(resolveActionCatalogSurfaceProjection(spec, 'voice').inputSchema),
+          parameters: createRealtimeClientToolParameters(projectVoiceActionToolParameters(spec)),
           async execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue> {
             if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
             if (!isVoiceActionAvailableInState(storage.getState(), spec.id as ActionId)) {
@@ -737,7 +763,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         definitions.push(Object.freeze({
           name: VOICE_ACTION_EXECUTE_TOOL_NAME,
           description: 'Execute a built-in Voice Action by actionId and input discovered with searchActionSpecs and getActionSpec. Returns {ok:true,result} or {ok:false,errorCode,error}. Contributed plugin Actions use invokeAction instead.',
-          parameters: createRealtimeClientToolParameters(VoiceActionExecuteInputSchema),
+          parameters: createRealtimeClientToolParameters(projectVoiceToolParameters(VoiceActionExecuteInputSchema)),
           async execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue> {
             if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
             const admitted = decodeVoiceToolInput(VOICE_ACTION_EXECUTE_TOOL_NAME, parameters);
@@ -849,6 +875,10 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       const readBinding = () => voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId, adapterId });
       const binding = readBinding();
       const serverId = binding?.conversationSessionAddress.serverId;
+      const noteDeliveredAnswer = (output: unknown) => {
+        const address = readDeliveredAnswerSessionAddress(output);
+        if (address) voiceHooks.onSessionAnswerDelivered(address);
+      };
       return createDefaultRealtimeToolBarrier({
         ...deps,
         voiceSessionBinding: binding,
@@ -856,13 +886,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           await deps.submitResults(responseId, results, signal);
           if (signal.aborted || !generation.isCurrent()) return;
           for (const result of results) {
-            if (result.status !== 'success') continue;
-            const sessionId = readDeliveredAnswerSessionId(result.output);
-            if (!sessionId) continue;
-            const address = normalizeSessionAddress(resolvePreferredServerIdForSessionId(sessionId) ?? serverId, sessionId);
-            if (address) voiceHooks.onSessionAnswerDelivered(address);
+            if (result.status === 'success') noteDeliveredAnswer(result.output);
           }
         },
+        queueSessionReply: deps.queueSessionReply && (readResult => {
+          deps.queueSessionReply?.(() => generation.isCurrent() ? readResult() : null);
+        }),
+        beginSessionReply: deps.queueSessionReply && (address => {
+          const settle = voiceHooks.onSessionReplyAwaited(address);
+          if (!settle) return;
+          return result => settle(result.status === 'success' ? result.output : undefined);
+        }),
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();
           return liveBinding ? resolveToolSessionAddress({ binding: liveBinding }) : null;
@@ -1226,16 +1260,12 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       if (!canPersistProviderConversationState(input)) return null;
       const session = storage.getState().sessions[input.conversationSessionId] ?? null;
       const metadata = session ? readSessionOwnerMetadataView(session) : null;
-      const state = readVoiceProviderConversationMetadata(metadata, input.providerId);
-      return state ? Object.freeze({
-        conversationId: state.conversationId,
-        updatedAt: state.updatedAt,
-      }) : null;
+      return readVoiceProviderConversationMetadata(metadata, input.providerId);
     },
     async writeProviderConversationState(input: Readonly<{
       providerId: string;
       conversationSessionId: string;
-      state: Readonly<{ conversationId: string }> | null;
+      state: VoiceProviderConversationReference | null;
     }>) {
       const session = storage.getState().sessions[input.conversationSessionId] ?? null;
       if (
@@ -1322,7 +1352,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         });
         await fixedCarrierAttempt.forget();
         } finally {
-          await authority.release?.();
+          await releaseCompletedServerRequest(authority);
         }
       });
     },

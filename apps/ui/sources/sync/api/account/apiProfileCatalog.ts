@@ -1,4 +1,3 @@
-import { createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { RetainedProfileAttachmentConversionV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import {
@@ -44,7 +43,11 @@ import {
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
 
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+
 const PROFILE_ROWS_CACHE_NAMESPACE = 'profile-rows';
+const profileResourceReads = createScopedResolutionSingleFlight<unknown>();
 
 export type ProfileRowMutationResponseV1 = ReturnType<typeof ProfileRowMutationResponseV1Schema.parse>;
 
@@ -82,51 +85,64 @@ export async function withProfileAccount<T>(scope: ServerAccountScope, signal: A
     }
 }
 
-async function readResponse(context: ProfileAccountContext, path: string, signal?: AbortSignal): Promise<unknown> {
-    const scope = resolveHttpConditionalScope({
-        namespace: PROFILE_ROWS_CACHE_NAMESPACE,
-        token: context.credentials.token,
-        credentials: context.credentials,
-        serverId: context.serverId,
-        accountId: context.accountId,
-        endpointUrl: context.endpointUrl,
-        request: context.request,
+function readResponse(context: ProfileAccountContext, path: string, signal?: AbortSignal): Promise<unknown> {
+    return withActionAccountRequestSignal(context, signal, async signal => {
+        context.assertCurrent();
+        throwIfAborted(signal);
+        const transport = context.readTransport;
+        const binding = transport?.key;
+        const scope = resolveHttpConditionalScope({
+            namespace: PROFILE_ROWS_CACHE_NAMESPACE,
+            token: context.credentials.token,
+            credentials: context.credentials,
+            serverId: context.serverId,
+            accountId: context.accountId,
+            endpointUrl: context.endpointUrl,
+            request: transport ?? context.request,
+        });
+        const cacheKey = buildHttpConditionalCacheKey(scope, path);
+        const read = (
+            send: (init: RequestInit, consume: (response: Response) => Promise<unknown>) => Promise<unknown>,
+            signal?: AbortSignal,
+        ) => runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent) => {
+            const cached = readConditionalHttpCache<unknown>(cacheKey);
+            return send({
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+            }, async response => {
+                if (response.status === 304 && cached) return cached.value;
+                if (response.status === 401 || response.status === 403 || response.status === 404) {
+                    if (isRequestCurrent()) deleteConditionalHttpCacheEntry(cacheKey);
+                    throw new ProfileRowOperationError(response.status === 401 ? 'unauthorized'
+                        : response.status === 403 ? 'forbidden' : 'unsupported');
+                }
+                if (response.status >= 500 || response.status === 408 || response.status === 429) throw new ProfileRowOperationError('unreachable');
+                const json: unknown = await response.json();
+                if (isRequestCurrent()) {
+                    const etag = response.headers?.get?.('etag')?.trim();
+                    writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: json } : null);
+                }
+                return json;
+            });
+        }, signal);
+        const pending = transport && binding
+            ? profileResourceReads.run(path, sharedSignal => read(
+                (init, consume) => transport.read(path, init, { retry: 'none' }, consume), sharedSignal,
+            ), { scope: transport.scope ? [transport.scope, binding] : binding, signal })
+            : read(async (init, consume) => consume(await context.request(path, init, { retry: 'none' })), signal);
+        const value = await pending.catch(error => {
+            if (signal?.aborted) context.assertCurrent();
+            throw error;
+        });
+        context.assertCurrent();
+        throwIfAborted(signal);
+        return value;
     });
-    const cacheKey = buildHttpConditionalCacheKey(scope, path);
-    const value = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
-        const cached = readConditionalHttpCache<unknown>(cacheKey);
-        const response = await context.request(path, {
-            method: 'GET',
-            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
-            signal: sharedSignal,
-        }, { retry: 'none' });
-        if (response.status === 304 && cached) {
-            return cached.value;
-        }
-        if (response.status === 401) {
-            deleteConditionalHttpCacheEntry(cacheKey);
-            throw new ProfileRowOperationError('unauthorized');
-        }
-        if (response.status === 403) {
-            deleteConditionalHttpCacheEntry(cacheKey);
-            throw new ProfileRowOperationError('forbidden');
-        }
-        if (response.status === 404) {
-            deleteConditionalHttpCacheEntry(cacheKey);
-            throw new ProfileRowOperationError('unsupported');
-        }
-        if (response.status >= 500 || response.status === 408 || response.status === 429) throw new ProfileRowOperationError('unreachable');
-        const json: unknown = await response.json();
-        const etag = response.headers?.get?.('etag')?.trim();
-        writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: json } : null);
-        return json;
-    }, signal);
-    context.assertCurrent();
-    return value;
 }
 
 function prepareProfileAttachmentConversion(context: ProfileAccountContext, signal?: AbortSignal): RetainedProfileAttachmentConversionV1 {
-    return { accountId: context.accountId, artifactStore: createRoleArtifactStoreV1(context.workflowArtifacts), signal,
+    return { accountId: context.accountId, artifactStore: context.workflowArtifacts, signal,
         readArtifactHeaders: refs => readCatalogStackSkillHeaders(context, refs, signal),
     };
 }
@@ -349,9 +365,7 @@ export async function captureAddressedActiveProfileRecordInContext(context: Prof
         const opened = await openActiveProfileCatalogRecordV1({ id, mode, material, readPredecessorHistory,
             capture: ProfileRowReadWithTransferV1Schema.parse(await response.json()) });
         captured.assertCurrent();
-        if (opened.status === 'catalog-required') return null;
-        if (opened.status === 'opened' && opened.row.record.promptStack.some(entry => entry.enabled && entry.skillMigrationV1 !== true)) return null;
-        return opened;
+        return opened.status === 'catalog-required' ? null : opened;
     }, 'identity');
 }
 
@@ -400,6 +414,7 @@ export function mutateProfileRowInContext(context: ProfileAccountContext, mutati
 
 type ProfileWriteInput = Readonly<{ record: ProfileRecordV1; expectedRevision: number | 'absent'; operation: Exclude<ProfileRowMutationV1['operation'], 'remove' | 'import'>;
     expectedArtifactRevision?: ArtifactRevisionV1;
+    acknowledgedDefinition?: ArtifactSharingResourceV1;
     savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileRowMutationV1['legacyCloneSource']; }>;
 type ProfileSealInput = Omit<ProfileWriteInput, 'operation'> & Readonly<{
     operation: Exclude<ProfileRowMutationV1['operation'], 'remove'>;
@@ -451,9 +466,11 @@ async function writeCapturedProfileRecord(context: ProfileAccountContext, mode: 
         if (mode === 'e2ee' && !material) throw new ProfileRowOperationError('encryption-material-unavailable');
         settingsCleanup = sealAccountSettingsCleanup(mode, material, writePolicy, baseline.version, prepared.nextSettings);
     }
-    const artifactsById = record.definition.kind === 'artifact'
-        ? await loadAiLaunchProfileArtifacts([record], { read: (id, options) => context.workflowArtifacts.read(id, options) }, signal)
-        : new Map<string, ArtifactSharingResourceV1>();
+    const acknowledged = input.acknowledgedDefinition;
+    const artifactsById = acknowledged ? new Map([[acknowledged.artifactId, acknowledged]])
+        : record.definition.kind === 'artifact'
+            ? await loadAiLaunchProfileArtifacts([record], { read: (id, options) => context.workflowArtifacts.read(id, options) }, signal)
+            : new Map<string, ArtifactSharingResourceV1>();
     context.assertCurrent();
     const references = readProfileMutationReferences(record, artifactsById);
     if (input.expectedArtifactRevision && (!references.artifactRevision

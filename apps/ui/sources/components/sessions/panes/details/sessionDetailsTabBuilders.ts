@@ -97,7 +97,7 @@ export function createSessionCommitDetailsTab(sha: string) {
  */
 export type SessionScmReviewComparison = import('@/sync/domains/scm/diffSummary/selection').ScmReviewComparisonSelector;
 
-export type SessionScmReviewTurnEvidence = 'agent_reported' | 'checkpoint';
+export type SessionScmReviewTurnEvidence = NonNullable<Extract<SessionScmReviewComparison, { kind: 'turnCheckpoint' }>['evidence']>;
 
 /** The views of one comparison: Files, Walkthrough, and Commits (pending changes only). */
 export type SessionScmReviewView = ScmComparisonView;
@@ -113,7 +113,9 @@ export type SessionScmReviewTarget = Readonly<{
 
 export function resolveSessionScmReviewComparisonLabel(comparison: SessionScmReviewComparison): string {
     switch (comparison.kind) {
-        case 'workingTree': return t('scmComparison.scope.workingTree');
+        case 'workingTree': return comparison.area === 'included'
+            ? t('files.toolbar.selectedForCommitView')
+            : t('scmComparison.scope.workingTree');
         case 'session': return t('scmComparison.scope.session');
         case 'turnCheckpoint': return t('scmComparison.scope.turn');
         case 'branch': return t('scmComparison.scope.branch', { head: comparison.head, base: comparison.base });

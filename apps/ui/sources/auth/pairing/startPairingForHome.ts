@@ -53,7 +53,10 @@ export async function startPairingForHome(params: Readonly<{
         const observed = await resolveHomeEnrollmentTransport(retainedDescriptor, transportOptions);
         if (!observed.ok) return failed('home_unreachable');
         ownedTransport = observed.transport;
-        const authenticatedSnapshot = await observeAuthenticatedServerFeaturesFresh({ request: ownedTransport.createRequest({ serverId: retainedDescriptor.homeServerIdentityId, credentials }) });
+        const authenticatedSnapshot = await observeAuthenticatedServerFeaturesFresh({
+            request: ownedTransport.createRequest({ serverId: retainedDescriptor.homeServerIdentityId, credentials }),
+            signal: params.signal,
+        });
         if (!isCurrent()) return { kind: 'cancelled' };
         if (authenticatedSnapshot.status !== 'ready') return failed('home_unreachable');
         const authenticatedIdentity = String(authenticatedSnapshot.serverIdentityId ?? '').trim();

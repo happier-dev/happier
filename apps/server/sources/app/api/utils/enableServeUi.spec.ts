@@ -116,6 +116,27 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
+  it.each([true, false])('serves packaged workers as JavaScript with mountRoot=%s', async mountRoot => {
+    await withTempDir('happier-ui-workers-', async dir => {
+      await writeFile(join(dir, 'index.html'), '<html>app</html>');
+      const source = 'self.postMessage("ready");';
+      const workers = ['happier-password-kdf-worker.js', 'happier-crypto-worker.js', 'happier-atmosphere-worker.js'];
+      for (const worker of workers) await writeFile(join(dir, worker), source);
+
+      await withApp(async app => {
+        enableServeUi(app, { dir, prefix: mountRoot ? '/' : '/ui', mountRoot, required: false });
+        for (const worker of workers) {
+          for (const prefix of mountRoot ? [''] : ['', '/ui']) {
+            const response = await app.inject({ method: 'GET', url: `${prefix}/${worker}` });
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['content-type']).toBe('text/javascript; charset=utf-8');
+            expect(response.body).toBe(source);
+          }
+        }
+      });
+    });
+  });
+
   it('preserves escaped path characters when redirecting legacy UI links', async () => {
     await withTempDir('happier-ui-redirect-', async (dir) => {
       await withApp(async (app) => {
@@ -306,6 +327,31 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
+  it.each([true, false])('serves the Office launcher as a dedicated document with mountRoot=%s', async mountRoot => {
+    await withTempDir('happier-ui-office-launch-csp-', async dir => {
+      await writeFile(join(dir, 'index.html'), '<html>app</html>');
+      const pathname = '/document-editor-start.html';
+      const launcher = '<html><script>window.launcher = true;</script></html>';
+      const hash = createHash('sha256').update('window.launcher = true;').digest('base64');
+      await writeFile(join(dir, pathname.slice(1)), launcher);
+      await withApp(async app => {
+        enableServeUi(app, { dir, prefix: '/ui', mountRoot, required: false });
+        const response = await app.inject({ method: 'GET', url: pathname + '?guest=1' });
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toBe(launcher);
+        expect(response.headers['content-security-policy']).toBe(
+          `default-src 'none'; script-src 'sha256-${hash}'; form-action https:; frame-ancestors 'self'; base-uri 'none'`,
+        );
+        expect(response.headers['content-security-policy-report-only']).toBeUndefined();
+        if (!mountRoot) {
+          await rm(join(dir, pathname.slice(1)));
+          const missing = await app.inject({ method: 'GET', url: '/ui' + pathname });
+          expect(missing.statusCode).toBe(404);
+        }
+      });
+    });
+  });
+
   it('serves an opaque no-store deployment identity and stays silent when it is absent', async () => {
     await withTempDir('happier-ui-deployment-', async (dir) => {
       await writeFile(join(dir, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf-8');
@@ -477,7 +523,7 @@ describe('enableServeUi (mountRoot)', () => {
     // routing and HTTP transport all use their real owners.
     const { exportWebPayloadToArtifactPayloadDir }: {
       exportWebPayloadToArtifactPayloadDir(options: {
-        uiDir: string; payloadDir: string; env: NodeJS.ProcessEnv;
+        uiDir: string; payloadDir: string; env: Record<string, string | undefined>;
         expoExecImpl(options: { args: string[] }): Promise<void>;
       }): Promise<string>;
     } = await import(new URL('../../../../../stack/scripts/build/build_web_artifact.mjs', import.meta.url).href);
@@ -600,6 +646,50 @@ describe('enableServeUi (mountRoot)', () => {
         };
         if (gateway) await withUiGateway(backend, check);
         else await check(backend);
+      });
+    });
+  });
+
+  it('serves a prefixed export’s public assets at both paths while preserving the server routes', async () => {
+    await withTempDir('happier-prefixed-export-', async (root) => {
+      const dir = join(root, 'export');
+      const assets = [
+        ['monaco/vs/loader.js', 'text/javascript'],
+        ['pierre-diff-worker.1.0.0.js', 'text/javascript'],
+        ['launch-planet-light.png', 'image/png'],
+        ['vendor/iroh/worker.mjs', 'text/javascript'],
+      ] as const;
+      await mkdir(dir);
+      await writeFile(join(dir, 'index.html'), '<html>Export entry</html>');
+      await writeFile(join(dir, 'index.html.br'), 'export entry sidecar');
+      for (const [path] of assets) {
+        const parent = path.slice(0, path.lastIndexOf('/'));
+        if (parent) await mkdir(join(dir, parent), { recursive: true });
+        await writeFile(join(dir, path), path);
+      }
+      await mkdir(join(dir, 'v1'));
+      await writeFile(join(dir, 'v1', 'missing.json'), 'export asset');
+      await writeFile(join(dir, 'health'), 'export asset');
+      await withApp(async (app) => {
+        app.get('/health', async () => ({ healthy: true }));
+        app.setNotFoundHandler(async (request, reply) => reply.code(404).send({ path: request.url }));
+        enableServeUi(app, { dir, prefix: '/ui', mountRoot: false, required: true });
+        for (const [path, contentType] of assets) {
+          for (const prefix of ['', '/ui']) {
+            const response = await app.inject(`${prefix}/${path}`);
+            expect(response.statusCode, `${prefix}/${path}`).toBe(200);
+            expect(response.body).toBe(path);
+            expect(response.headers['content-type']).toContain(contentType);
+            expect(response.headers['cache-control']).toContain('immutable');
+          }
+        }
+        expect((await app.inject('/health')).json()).toEqual({ healthy: true });
+        const missing = await app.inject('/v1/missing.json');
+        expect(missing.statusCode).toBe(404);
+        expect(missing.json()).toEqual({ path: '/v1/missing.json' });
+        for (const path of ['/', '/index.html', '/index.html.br', '/vendor/iroh/missing.mjs']) {
+          expect((await app.inject(path)).statusCode, path).toBe(404);
+        }
       });
     });
   });

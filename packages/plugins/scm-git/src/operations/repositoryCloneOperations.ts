@@ -1,6 +1,7 @@
 import {
   SCM_OPERATION_ERROR_CODES,
   normalizeScmOperationOutcome,
+  parseScmRemoteUrl,
   type ScmHostingRepositoryAuthSummary,
   type ScmHostingRepositorySummary,
   type ScmOperationErrorCode,
@@ -40,7 +41,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute, repositoryResolve as resolve } from '../repositoryPath.js';
 import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
 import { materializeGitWorkspaceCheckoutAtPath } from './materializeGitWorkspaceCheckout.js';
-import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { readCurrentBackendRuntimeServices, readGitScmSshFailure } from '@happier-dev/plugin-sdk/scm/backend';
 import { GIT_INSTALLABLE_DEP_ID } from '../installables/gitInstallable.js';
 
 const GIT_REPOSITORY_CLONE_TIMEOUT_MS = 120_000;
@@ -172,6 +173,18 @@ function validateCloneTargetUrl(input: Readonly<{
         };
     }
 
+    if (input.target.protocol === 'ssh') {
+        const parsed = parseScmRemoteUrl(input.target.url);
+        if (parsed && (parsed.syntax === 'scp' || parsed.protocol === 'ssh:')) return { ok: true };
+        return {
+            ok: false,
+            response: errorResponse(
+                'Repository clone target URL is invalid.',
+                SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
+            ),
+        };
+    }
+
     try {
         const parsed = new URL(input.target.url);
         const allowedSchemes = input.provider.urlSafety?.allowedSchemes?.length
@@ -186,7 +199,7 @@ function validateCloneTargetUrl(input: Readonly<{
                 ),
             };
         }
-        if (parsed.password || (input.target.protocol !== 'ssh' && parsed.username)) {
+        if (parsed.password || parsed.username) {
             return {
                 ok: false,
                 response: errorResponse(
@@ -197,7 +210,6 @@ function validateCloneTargetUrl(input: Readonly<{
         }
         return { ok: true };
     } catch {
-        if (input.target.protocol === 'ssh') return { ok: true };
         return {
             ok: false,
             response: errorResponse(
@@ -371,13 +383,18 @@ function isFailureResponse(value: ScmWorkingSnapshot | ScmRepositoryCloneOutput)
 
 function mapCloneCommandFailure(result: ScmExecResult, privateOutput = false): ScmRepositoryCloneOutput {
     const errorCode = mapGitErrorCode(result.stderr);
+    const nativeErrorReason = privateOutput ? undefined : readGitScmSshFailure(result.stderr);
+    const authRequired = errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
     return errorResponse(
         privateOutput ? 'Authenticated repository clone failed.' : result.stderr || 'Failed to clone repository.',
         errorCode,
         {
             ...(!privateOutput ? { stdout: result.stdout, stderr: result.stderr } : {}),
-            ...(errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? {
-                failureCause: { phase: 'scm.repository_auth.git', errorClass: 'Error' as const, errorCode: null, httpStatus: null },
+            ...(nativeErrorReason || authRequired ? {
+                failureCause: { phase: 'scm.repository_auth.git', errorClass: 'Error' as const, errorCode: null, httpStatus: null,
+                    ...(nativeErrorReason ? { nativeErrorReason } : {}) },
+            } : {}),
+            ...(authRequired ? {
                 remediation: { kind: 'auth_required' as const,
                     label: 'Git could not authenticate the clone. Connect a Git account with repository access, or check the selected machine’s Git credential helper or SSH login.' },
             } : {}),
@@ -395,195 +412,208 @@ export function createGitRepositoryCloneOperation(
         return response.success ? response.snapshot ?? null : null;
     });
 
-    return Object.freeze({
-        async clone({ context, request, signal }) {
-            if (request.managedCheckout) {
-                const managed = request.managedCheckout;
-                const destination = await preflightDestination(request, { allowExistingDirectory: true });
-                if (!destination.ok) return destination.response;
-                const repositoryRoot = destination.destinationPath;
-                if (!isAbsolute(managed.targetPath) || resolve(managed.targetPath) !== managed.targetPath
-                    || managed.targetPath === repositoryRoot) return errorResponse(
-                    'Managed checkout target is invalid.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
-                const fs = readRepositoryFileSystem();
-                const exists = await fs.lstat(repositoryRoot).then(() => true, error => {
-                    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
-                    throw error;
-                });
-                let cloned: Extract<ScmRepositoryCloneOutput, { success: true }> | undefined;
-                if (!exists) {
-                    const ordinary = await createGitRepositoryCloneOperation(deps).clone({ context,
-                        request: { ...request, managedCheckout: undefined }, signal });
-                    if (!ordinary.success) return ordinary;
-                    cloned = ordinary;
-                }
-                const selected = await describeCloneTargets({ request, deps });
-                if (!selected.ok) return selected.response;
-                const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
-                if (selected.relay && !transport) return errorResponse(
-                    'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
-                const origin = await runCommand({ bin: 'git', cwd: repositoryRoot, args: ['remote', 'get-url', 'origin'],
-                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
-                if (!origin.success || origin.stdout.trim() !== selected.target.url) return errorResponse(
-                    'The managed repository path belongs to a different source.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
-                // Archiving removes a clean checkout and keeps its branch: the Session gets that branch back, even when
-                // the branch it started from no longer exists.
-                const sessionBranch = await runCommand({ bin: 'git', cwd: repositoryRoot,
-                    args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${managed.sessionBranchName}^{commit}`],
-                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
-                const branch = managed.branch.replace(/^refs\/heads\//, '');
-                const command = { command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID, cwd: repositoryRoot,
-                    args: ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--',
-                        selected.target.url, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
-                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal };
-                if (!sessionBranch.success) {
-                    const fetched = selected.relay && transport
-                        ? await transport.run({ repositories: [{ url: selected.target.url, ...selected.relay }], command })
-                        : await runCommand({ ...command, bin: 'git' });
-                    if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.relay));
-                }
-                const revision = sessionBranch.success ? sessionBranch : await runCommand({ bin: 'git', cwd: repositoryRoot,
-                    args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${branch}^{commit}`],
-                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
-                if (!revision.success) return errorResponse('Selected branch is unavailable.', SCM_OPERATION_ERROR_CODES.NOT_FOUND);
-                const targetExists = await fs.lstat(managed.targetPath).then(() => true, error => {
-                    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
-                    throw error;
-                });
-                if (targetExists) {
-                    const [rootIdentity, targetIdentity] = await Promise.all([
-                        inspectGitCheckoutIdentity({ cwd: repositoryRoot }), inspectGitCheckoutIdentity({ cwd: managed.targetPath }),
-                    ]);
-                    const targetBranch = await runCommand({ bin: 'git', cwd: managed.targetPath,
-                        args: ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
-                        env: buildScmNonInteractiveEnv(), signal });
-                    if (!rootIdentity || !targetIdentity || targetIdentity.commonDirPath !== rootIdentity.commonDirPath
-                        || !targetBranch.success || targetBranch.stdout.trim() !== managed.sessionBranchName) return errorResponse(
-                        'Managed checkout target is already occupied.', SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE);
-                } else await fs.mkdir(dirname(managed.targetPath), { recursive: true });
-                const worktree = await materializeGitWorkspaceCheckoutAtPath({ repoRoot: repositoryRoot,
-                    targetPath: managed.targetPath, displayName: managed.sessionBranchName,
-                    baseRef: revision.stdout.trim(), branchMode: sessionBranch.success ? 'existing' : 'new' });
-                const snapshot = await readSnapshot({ context: { ...context, cwd: worktree.targetPath,
-                    detection: { ...context.detection, isRepo: true, rootPath: worktree.targetPath } } });
-                return { success: true, destinationPath: worktree.targetPath, cloneProtocol: selected.target.protocol,
-                    cloneUrl: selected.target.url, repository: selected.repository,
-                    ...(snapshot ? { snapshot } : {}), repositoryReused: !cloned, worktreeReused: worktree.reused };
-            }
-            try { readRepositoryFileSystem(); } catch {
-                return errorResponse('SCM workspace filesystem is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
-            }
-            const destination = await preflightDestination(request);
-            if (!destination.ok) return unpublishedCloneFailure(destination.response);
-
-            const cloneTarget = await describeCloneTargets({
-                request,
-                deps,
+    const runClone = async (
+        { context, request, signal }: Parameters<GitRepositoryCloneOperation['clone']>[0],
+        selection?: Extract<CloneTargetSelectionResult, { ok: true }>,
+    ): Promise<ScmRepositoryCloneOutput> => {
+        if (request.managedCheckout) {
+            const managed = request.managedCheckout;
+            const destination = await preflightDestination(request, { allowExistingDirectory: true });
+            if (!destination.ok) return destination.response;
+            const repositoryRoot = destination.destinationPath;
+            if (!isAbsolute(managed.targetPath) || resolve(managed.targetPath) !== managed.targetPath
+                || managed.targetPath === repositoryRoot) return errorResponse(
+                'Managed checkout target is invalid.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
+            const fs = readRepositoryFileSystem();
+            const exists = await fs.lstat(repositoryRoot).then(() => true, error => {
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
+                throw error;
             });
-            if (!cloneTarget.ok) return cloneTarget.response;
+            const selected = await describeCloneTargets({ request, deps });
+            if (!selected.ok) return selected.response;
+            if (!exists) {
+                const ordinary = await runClone({ context, request: { ...request, managedCheckout: undefined }, signal }, selected);
+                if (!ordinary.success) return ordinary;
+            }
             const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
-            if (cloneTarget.relay && !transport) return errorResponse(
+            if (selected.relay && !transport) return errorResponse(
                 'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
+            const originCommand = { bin: 'git' as const, cwd: repositoryRoot, timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
+                env: buildScmNonInteractiveEnv(), signal };
+            const [origin, selectedUrl] = await Promise.all([
+                runCommand({ ...originCommand, args: ['remote', 'get-url', 'origin'] }),
+                runCommand({ ...originCommand, args: ['ls-remote', '--get-url', '--', selected.target.url] }),
+            ]);
+            if (!origin.success || !selectedUrl.success || origin.stdout.trim() !== selectedUrl.stdout.trim()) return errorResponse(
+                'The managed repository path belongs to a different source.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
+            // Archiving removes a clean checkout and keeps its branch: the Session gets that branch back, even when
+            // the branch it started from no longer exists.
+            const sessionBranch = await runCommand({ bin: 'git', cwd: repositoryRoot,
+                args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${managed.sessionBranchName}^{commit}`],
+                timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
+            const branch = managed.branch.replace(/^refs\/heads\//, '');
+            const command = { command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID, cwd: repositoryRoot,
+                args: ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--',
+                    selected.target.url, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+                timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal };
+            if (!sessionBranch.success) {
+                const fetched = selected.relay && transport
+                    ? await transport.run({ repositories: [{ url: selected.target.url, ...selected.relay }], command })
+                    : await runCommand({ ...command, bin: 'git' });
+                if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.relay));
+            }
+            const revision = sessionBranch.success ? sessionBranch : await runCommand({ bin: 'git', cwd: repositoryRoot,
+                args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${branch}^{commit}`],
+                timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
+            if (!revision.success) return errorResponse('Selected branch is unavailable.', SCM_OPERATION_ERROR_CODES.NOT_FOUND);
+            const targetExists = await fs.lstat(managed.targetPath).then(() => true, error => {
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
+                throw error;
+            });
+            if (targetExists) {
+                const [rootIdentity, targetIdentity] = await Promise.all([
+                    inspectGitCheckoutIdentity({ cwd: repositoryRoot }), inspectGitCheckoutIdentity({ cwd: managed.targetPath }),
+                ]);
+                const targetBranch = await runCommand({ bin: 'git', cwd: managed.targetPath,
+                    args: ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
+                    env: buildScmNonInteractiveEnv(), signal });
+                if (!rootIdentity || !targetIdentity || targetIdentity.commonDirPath !== rootIdentity.commonDirPath
+                    || !targetBranch.success || targetBranch.stdout.trim() !== managed.sessionBranchName) return errorResponse(
+                    'Managed checkout target is already occupied.', SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE);
+            } else await fs.mkdir(dirname(managed.targetPath), { recursive: true });
+            const worktree = await materializeGitWorkspaceCheckoutAtPath({ repoRoot: repositoryRoot,
+                targetPath: managed.targetPath, displayName: managed.sessionBranchName,
+                baseRef: revision.stdout.trim(), branchMode: sessionBranch.success ? 'existing' : 'new' });
+            const snapshot = await readSnapshot({ context: { ...context, cwd: worktree.targetPath,
+                detection: { ...context.detection, isRepo: true, rootPath: worktree.targetPath } } });
+            return { success: true, destinationPath: worktree.targetPath, cloneProtocol: selected.target.protocol,
+                cloneUrl: selected.target.url, repository: selected.repository,
+                ...(snapshot ? { snapshot } : {}), repositoryReused: exists, worktreeReused: worktree.reused };
+        }
+        try { readRepositoryFileSystem(); } catch {
+            return errorResponse('SCM workspace filesystem is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
+        }
+        const destination = await preflightDestination(request);
+        if (!destination.ok) return unpublishedCloneFailure(destination.response);
 
-            const finalDestination = await preflightDestination(request);
-            if (!finalDestination.ok) return unpublishedCloneFailure(finalDestination.response);
-            const reservedDestination = await reserveCloneDestination(finalDestination);
-            if (!reservedDestination.ok) return unpublishedCloneFailure(reservedDestination.response);
+        const cloneTarget = selection ?? await describeCloneTargets({
+            request,
+            deps,
+        });
+        if (!cloneTarget.ok) return cloneTarget.response;
+        const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
+        if (cloneTarget.relay && !transport) return errorResponse(
+            'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
 
-            const runOriginCommand = (cwd: string, args: string[]) => {
-                const command = {
-                    cwd,
-                    args,
-                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
-                    env: buildScmNonInteractiveEnv(), signal,
-                };
-                return cloneTarget.relay && transport
-                    ? transport.run({ repositories: [{ url: cloneTarget.target.url, ...cloneTarget.relay }],
-                        command: { ...command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } })
-                    : runCommand({ ...command, bin: 'git' });
+        const finalDestination = await preflightDestination(request);
+        if (!finalDestination.ok) return unpublishedCloneFailure(finalDestination.response);
+        const reservedDestination = await reserveCloneDestination(finalDestination);
+        if (!reservedDestination.ok) return unpublishedCloneFailure(reservedDestination.response);
+
+        const runOriginCommand = (cwd: string, args: string[]) => {
+            const command = {
+                cwd,
+                args,
+                timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
+                env: buildScmNonInteractiveEnv(), signal,
             };
-            let clone;
+            return cloneTarget.relay && transport
+                ? transport.run({ repositories: [{ url: cloneTarget.target.url, ...cloneTarget.relay }],
+                    command: { ...command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } })
+                : runCommand({ ...command, bin: 'git' });
+        };
+        const requested = request.initialCheckout;
+        const publishStarter = requested && 'revision' in requested;
+        let clone;
+        try {
+            clone = await runOriginCommand(reservedDestination.parentPath,
+                ['clone', ...(publishStarter ? ['--origin', 'origin'] : []), '--', cloneTarget.target.url, reservedDestination.cloneDestinationPath]);
+        } catch (error) {
+            await reservedDestination.privateTempHandle.close();
+            if (cloneTarget.relay) return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
+            throw error;
+        }
+        if (!clone.success) {
+            await reservedDestination.privateTempHandle.close();
+            await cleanupPrivateCloneDestination({
+                path: reservedDestination.privateTempPath,
+                identity: reservedDestination.privateTempIdentity,
+            });
+            return mapCloneCommandFailure(clone, Boolean(cloneTarget.relay));
+        }
+
+        if (cloneTarget.initialCheckout) {
+            let checkout: ScmExecResult;
+            let originFetchFailed = false;
             try {
-                clone = await runOriginCommand(reservedDestination.parentPath,
-                    ['clone', '--', cloneTarget.target.url, reservedDestination.cloneDestinationPath]);
+                const path = reservedDestination.cloneDestinationPath;
+                const initial = { ...cloneTarget.initialCheckout, path, runCommand, signal, timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS };
+                checkout = await checkoutInitialClone(initial);
+                if (checkout.success && publishStarter) {
+                    // This checkout will publish to a new origin. Drop the starter origin
+                    // and its tracking before handing the private clone to publication.
+                    checkout = await runCommand({
+                        bin: 'git', cwd: path, args: ['remote', 'remove', 'origin'],
+                        timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal,
+                    });
+                }
+                if (!checkout.success && !getScmCommandIndeterminateErrorCode(checkout) && requested && 'commit' in requested) {
+                    signal?.throwIfAborted();
+                    const present = await runCommand({ bin: 'git', cwd: path, args: ['cat-file', '-e', `${requested.commit}^{commit}`],
+                        timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
+                    // A normal clone can omit a reviewed commit that the same origin still serves by object ID.
+                    if (!present.success && !getScmCommandIndeterminateErrorCode(present)) {
+                        signal?.throwIfAborted();
+                        originFetchFailed = true;
+                        const acquired = await runOriginCommand(path, ['fetch', '--no-tags', '--no-write-fetch-head',
+                            '--no-recurse-submodules', '--', cloneTarget.target.url, requested.commit]);
+                        originFetchFailed = !acquired.success;
+                        checkout = acquired.success ? await checkoutInitialClone(initial) : acquired;
+                    }
+                }
             } catch (error) {
                 await reservedDestination.privateTempHandle.close();
-                if (cloneTarget.relay) return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
+                await cleanupPrivateCloneDestination({ path: reservedDestination.privateTempPath, identity: reservedDestination.privateTempIdentity });
+                signal?.throwIfAborted();
+                if (originFetchFailed && cloneTarget.relay) {
+                    return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
+                }
                 throw error;
             }
-            if (!clone.success) {
+            if (!checkout.success) {
                 await reservedDestination.privateTempHandle.close();
                 await cleanupPrivateCloneDestination({
                     path: reservedDestination.privateTempPath,
                     identity: reservedDestination.privateTempIdentity,
                 });
-                return mapCloneCommandFailure(clone, Boolean(cloneTarget.relay));
+                return mapCloneCommandFailure(checkout, originFetchFailed && Boolean(cloneTarget.relay));
             }
+        }
 
-            if (cloneTarget.initialCheckout) {
-                let checkout: ScmExecResult;
-                let originFetchFailed = false;
-                try {
-                    const path = reservedDestination.cloneDestinationPath;
-                    const initial = { ...cloneTarget.initialCheckout, path, runCommand, signal, timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS };
-                    checkout = await checkoutInitialClone(initial);
-                    const requested = request.initialCheckout;
-                    if (!checkout.success && !getScmCommandIndeterminateErrorCode(checkout) && requested && 'commit' in requested) {
-                        signal?.throwIfAborted();
-                        const present = await runCommand({ bin: 'git', cwd: path, args: ['cat-file', '-e', `${requested.commit}^{commit}`],
-                            timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
-                        // A normal clone can omit a reviewed commit that the same origin still serves by object ID.
-                        if (!present.success && !getScmCommandIndeterminateErrorCode(present)) {
-                            signal?.throwIfAborted();
-                            originFetchFailed = true;
-                            const acquired = await runOriginCommand(path, ['fetch', '--no-tags', '--no-write-fetch-head',
-                                '--no-recurse-submodules', '--', cloneTarget.target.url, requested.commit]);
-                            originFetchFailed = !acquired.success;
-                            checkout = acquired.success ? await checkoutInitialClone(initial) : acquired;
-                        }
-                    }
-                } catch (error) {
-                    await reservedDestination.privateTempHandle.close();
-                    await cleanupPrivateCloneDestination({ path: reservedDestination.privateTempPath, identity: reservedDestination.privateTempIdentity });
-                    signal?.throwIfAborted();
-                    if (originFetchFailed && cloneTarget.relay) {
-                        return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
-                    }
-                    throw error;
-                }
-                if (!checkout.success) {
-                    await reservedDestination.privateTempHandle.close();
-                    await cleanupPrivateCloneDestination({
-                        path: reservedDestination.privateTempPath,
-                        identity: reservedDestination.privateTempIdentity,
-                    });
-                    return mapCloneCommandFailure(checkout, originFetchFailed && Boolean(cloneTarget.relay));
-                }
-            }
+        const publishResult = await publishPrivateCloneDestination(reservedDestination);
+        if (!publishResult.ok) return unconfirmedPublishedClone(publishResult.response, reservedDestination.finalDestinationPath);
 
-            const publishResult = await publishPrivateCloneDestination(reservedDestination);
-            if (!publishResult.ok) return unconfirmedPublishedClone(publishResult.response, reservedDestination.finalDestinationPath);
+        const snapshot = await readClonedSnapshot({
+            context,
+            destinationPath: reservedDestination.finalDestinationPath,
+            destinationIdentity: publishResult.destinationIdentity,
+            detectRepo,
+            readSnapshot,
+        });
+        if (isFailureResponse(snapshot)) return unconfirmedPublishedClone(snapshot, reservedDestination.finalDestinationPath);
 
-            const snapshot = await readClonedSnapshot({
-                context,
-                destinationPath: reservedDestination.finalDestinationPath,
-                destinationIdentity: publishResult.destinationIdentity,
-                detectRepo,
-                readSnapshot,
-            });
-            if (isFailureResponse(snapshot)) return unconfirmedPublishedClone(snapshot, reservedDestination.finalDestinationPath);
+        return {
+            success: true,
+            destinationPath: reservedDestination.finalDestinationPath,
+            cloneProtocol: cloneTarget.target.protocol,
+            cloneUrl: cloneTarget.target.url,
+            repository: cloneTarget.repository,
+            snapshot,
+            ...(!cloneTarget.relay ? { stdout: clone.stdout, stderr: clone.stderr } : {}),
+        };
+    };
 
-            return {
-                success: true,
-                destinationPath: reservedDestination.finalDestinationPath,
-                cloneProtocol: cloneTarget.target.protocol,
-                cloneUrl: cloneTarget.target.url,
-                repository: cloneTarget.repository,
-                snapshot,
-                ...(!cloneTarget.relay ? { stdout: clone.stdout, stderr: clone.stderr } : {}),
-            };
-        },
-    });
+    return Object.freeze<GitRepositoryCloneOperation>({ clone: input => runClone(input) });
 }
 
 export const gitRepositoryClone = createGitRepositoryCloneOperation().clone;

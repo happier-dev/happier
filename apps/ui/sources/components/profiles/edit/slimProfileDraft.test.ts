@@ -274,6 +274,31 @@ describe('a Preset and the Setup inside it', () => {
         expect(rebaseSlimProfileDraft(opened, opened, elsewhere)).toEqual({ name: 'Renamed elsewhere', description: '', extraEnvironmentVariables: [] });
     });
 
+    it('keeps a newer approval choice on a storage-only retry and applies an explicit approval clear', () => {
+        const agent = 'agent:happier.agent.codex/codex';
+        const profile = { ...base, preferredAgentTargetKey: agent, approvalProfileId: 'original-approval' };
+        const opened = { name: profile.name, description: '', extraEnvironmentVariables: [],
+            ...presetSetupDraft(readPresetSetup(profile)) };
+        const latest = { ...profile, approvalProfileId: 'newer-approval' };
+        const storage = { [agent]: 'direct' } as const;
+        const storageEdit = { ...opened, defaultPersistenceModeByTargetKey: storage };
+
+        expect(buildSlimProfileSave(latest, rebaseSlimProfileDraft(opened, storageEdit, latest))).toMatchObject({
+            status: 'success', profile: { approvalProfileId: 'newer-approval', defaultPersistenceModeByTargetKey: storage },
+        });
+        expect(buildSlimProfileSave(latest, rebaseSlimProfileDraft(opened, { ...storageEdit, approvalProfileId: null }, latest)))
+            .toMatchObject({ status: 'success', profile: { approvalProfileId: null, defaultPersistenceModeByTargetKey: storage } });
+    });
+
+    it('keeps a work setting added elsewhere when the person only chose another Agent', () => {
+        const opened = { name: base.name, description: '', extraEnvironmentVariables: [], ...presetSetupDraft(readPresetSetup(base)) };
+        const elsewhere = { ...base, settings: { coordinationHelperQuietReport: { afterMinutes: 30 } } };
+        const agentEdit = { ...opened, preferredAgentTargetKey: 'agent:happier.agent.claude/claude' };
+
+        expect(buildSlimProfileSave(elsewhere, rebaseSlimProfileDraft(opened, agentEdit, elsewhere)))
+            .toMatchObject({ status: 'success', profile: { settings: elsewhere.settings } });
+    });
+
     it('removes a choice from the saved Preset once the edited Setup no longer has it', () => {
         const profile = { ...base, preferredAgentTargetKey: 'agent:happier.agent.codex/codex', approvalProfileId: 'careful',
             defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'plan' } } satisfies AiLaunchProfile;

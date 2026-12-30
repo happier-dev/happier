@@ -6,7 +6,7 @@ import type { WidgetPublicSnapshotPresentationV1 } from './widgetPublicSnapshotV
 import type { WidgetDefinitionV1 } from './widgetDefinitionV1.js';
 import type { PLUGIN_UI_INLINE_SURFACE_SLOTS_V1 } from '../plugins/contributions/ui/surfaceRegistry.js';
 export { WidgetConnectedAccountPurposeBindingV1Schema, type WidgetConnectedAccountPurposeBindingV1 } from './widgetConnectedAccountPurposeBindingV1.js';
-import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, type PluginJsonSchemaValidator } from '../plugins/actions/jsonSchemaValidation.js';
+import { compilePluginJsonSchema, describePluginJsonSchemaValueIssues, isValidPluginJsonSchemaValue, type PluginJsonSchemaValidator } from '../plugins/actions/jsonSchemaValidation.js';
 import { resolveWidgetBindingsV1, type WidgetInputBindingsV1, type WidgetBindingResolutionInputV1, type WidgetBindingResolutionV1, type WidgetInstanceV1 } from './widgetInstanceV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { WorkspaceRefV1Schema, type WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
@@ -97,8 +97,20 @@ export function resolveConfiguredWidgetInputs(options: ConfiguredWidgetInputsV1)
         validators.set(schema, validate);
     }
     if (isValidPluginJsonSchemaValue(validate, resolved.input)) return resolved;
-    return { status: 'invalid', fields: (options.descriptor.inputs?.fields ?? []).map(field => ({
-        path: field.path, status: 'invalid', reasonCode: 'widget_input_schema_invalid',
+    const fields = (options.descriptor.inputs?.fields ?? []).map(({ path }) => ({
+        path, pointer: '/' + path.split('.').map(segment => segment.replace(/~/g, '~0').replace(/\//g, '~1')).join('/'),
+    }));
+    const paths = new Set<string>();
+    for (const { pointer } of describePluginJsonSchemaValueIssues(validate)) {
+        const owner = fields.reduce<typeof fields[number] | undefined>((closest, field) =>
+            (pointer === field.pointer || pointer.startsWith(field.pointer + '/'))
+                && (!closest || field.pointer.length > closest.pointer.length) ? field : closest, undefined);
+        if (owner) paths.add(owner.path);
+    }
+    // A root or unowned error blocks the form without accusing an unrelated input.
+    if (paths.size === 0) paths.add('');
+    return { status: 'invalid', fields: [...paths].map(path => ({
+        path, status: 'invalid', reasonCode: 'widget_input_schema_invalid',
     })) };
 }
 

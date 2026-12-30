@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
+import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useStore } from 'zustand';
@@ -13,6 +13,9 @@ import {
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { useAuthoringDraftExitGuard } from '@/utils/navigation/useAuthoringDraftExitGuard';
+import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import { CapabilityBlockingBanner } from '@/components/capabilities/detail/CapabilityBlockingBanner';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import {
@@ -27,7 +30,7 @@ import {
 import {
   WhereItsOnControl,
 } from '@/components/capabilities/where/WhereItsOnControl';
-import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
+import { useFoundSkills } from '@/sync/domains/skills/useFoundSkills';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -59,12 +62,14 @@ import {
   skillHref,
   skillSource,
   skillDisplayDescription,
+  skillDisplayName,
 } from '../skillsCollectionModel';
 import { skillStatus } from '../status/skillStatus';
 import { SkillDetailsDisclosure } from './SkillDetailsDisclosure';
 import { SkillFilesSection, readSkillFileText } from './SkillFilesSection';
 import {
   SkillInstructionsSection,
+  type SkillTextEditorHandle,
 } from './SkillInstructionsSection';
 import { SkillSourceSection } from './SkillSourceSection';
 import { useSkillSourceNames } from '../useSkillSourceNames';
@@ -95,7 +100,7 @@ const SKILL_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
 });
 
 const SKILL_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
 });
 
@@ -129,7 +134,7 @@ export const SkillDetailScreen = React.memo(function SkillDetailScreen(
   return props.skillId === null ? (
     <SkillDraft fromTeam={props.fromTeam} />
   ) : (
-    <SavedSkill skillId={props.skillId} />
+    <SavedSkill key={props.skillId} skillId={props.skillId} />
   );
 });
 
@@ -144,23 +149,25 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
   const sourceNameFor = useSkillSourceNames();
   const router = useRouter();
+  const navigation = useNavigation();
   const detail = useSkillDetail(skillId);
+  const { adopt, readLatest, setHold, update } = detail;
   const places = useSkillPlaces();
-  const foundCache = useFoundSkillsCache(
-    React.useMemo(() => places.placeMachines.map((machine) => machine.machineId), [places.placeMachines]),
-  );
-  // Where Happier's own copies of this skill sit, per machine (the Found scan's receipts).
+  const onlineMachines = React.useMemo(() => places.placeMachines.filter((machine) => machine.online), [places.placeMachines]);
+  const { scans, scan } = useFoundSkills(React.useMemo(() => onlineMachines.map((machine) => machine.machineId), [onlineMachines]));
+  const refreshInstalledPaths = React.useCallback(() => {
+    for (const machine of onlineMachines) void scan(machine.machineId);
+  }, [onlineMachines, scan]);
   const installedPaths = React.useMemo(
-    () =>
-      Object.fromEntries(
-        Object.entries(foundCache).map(([machineId, result]) => [
-          machineId,
-          (result?.items ?? [])
-            .filter((item) => item.inLibrary === skillId && item.happierInstalled)
-            .map((item) => item.path),
-        ]),
-      ),
-    [foundCache, skillId],
+    () => Object.fromEntries(scans.map(({ machineId, result }) => [
+      machineId,
+      (result?.items ?? []).filter((item) => item.managedSkillId === skillId).map((item) => item.path),
+    ])),
+    [scans, skillId],
+  );
+  const scanningMachines = React.useMemo(
+    () => new Set(scans.filter((entry) => entry.scanning).map((entry) => entry.machineId)),
+    [scans],
   );
   const reach = useReachRules('skill', skillId);
   const projection = useReachProjection('skill', skillId);
@@ -191,6 +198,75 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const canEdit = !hostOwned && access.canEdit;
   const canShare = read !== null && read !== undefined && !hostOwned && access.canShare;
   const canRemove = !hostOwned && (read?.owner?.kind !== 'team' || access.canManage);
+  const instructionsEditor = React.useRef<SkillTextEditorHandle | null>(null);
+  const openInstructionsEditor = React.useRef<(() => void) | null>(null);
+  const openInstructions = React.useCallback(() => openInstructionsEditor.current?.(), []);
+  const fileEditor = React.useRef<SkillTextEditorHandle | null>(null);
+  const [openEditors, setOpenEditors] = React.useState({ instructions: false, file: false });
+  const attachInstructions = React.useCallback((editor: SkillTextEditorHandle | null) => {
+    instructionsEditor.current = editor;
+    setOpenEditors(current => ({ ...current, instructions: editor !== null }));
+  }, []);
+  const attachFile = React.useCallback((editor: SkillTextEditorHandle | null) => {
+    fileEditor.current = editor;
+    setOpenEditors(current => ({ ...current, file: editor !== null }));
+  }, []);
+  const dirtyRef = React.useRef(false);
+  const instructionsDirty = React.useRef(false);
+  const fileDirty = React.useRef(false);
+  const holdInstructions = React.useCallback((dirty: boolean) => {
+    instructionsDirty.current = dirty;
+    dirtyRef.current = dirty || fileDirty.current;
+    setHold(dirtyRef.current);
+  }, [setHold]);
+  const holdFile = React.useCallback((dirty: boolean) => {
+    fileDirty.current = dirty;
+    dirtyRef.current = dirty || instructionsDirty.current;
+    setHold(dirtyRef.current);
+  }, [setHold]);
+
+  const ignoreRef = React.useRef(false);
+  const readDirty = React.useCallback(() =>
+    Boolean(instructionsEditor.current?.readDirty() || fileEditor.current?.readDirty()), []);
+  const settleEditors = React.useCallback(async () => {
+    do {
+      const results = await Promise.all([instructionsEditor.current?.settle(), fileEditor.current?.settle()]);
+      if (results.includes(false)) return false;
+    } while ((instructionsEditor.current && instructionsDirty.current) || (fileEditor.current && fileDirty.current));
+    return true;
+  }, []);
+  const prepareGuard = React.useCallback(async () => {
+    dirtyRef.current = !(await settleEditors());
+  }, [settleEditors]);
+  const requestDecision = React.useCallback(() => promptUnsavedChangesAlert(
+    (title, message, buttons) => Modal.alert(title, message, buttons), {
+      title: t('common.discardChanges'),
+      message: t('common.unsavedChangesWarning'),
+      discardText: t('common.discard'),
+      saveText: t('common.save'),
+      keepEditingText: t('common.keepEditing'),
+    }), []);
+  const discard = React.useCallback(() => { ignoreRef.current = true; }, []);
+  const continueNavigation = React.useCallback((action: unknown) => {
+    const dispatch = (navigation as Readonly<{ dispatch?: (action: unknown) => void }>).dispatch;
+    if (action && typeof dispatch === 'function') dispatch(action);
+    else safeRouterBack({ router, fallbackHref: SKILLS_COLLECTION_ROUTE });
+  }, [navigation, router]);
+  useUnsavedChangesBeforeRemoveGuard({
+    enabled: canEdit && Boolean(read),
+    isDirty: false,
+    isDirtyRef: dirtyRef,
+    ignoreRef,
+    prepareGuard,
+    readDirtyOnUnload: readDirty,
+    interceptWhenClean: openEditors.instructions || openEditors.file,
+    onSave: settleEditors,
+    onDiscard: discard,
+    requestDecision,
+    onContinue: continueNavigation,
+    tag: 'SavedSkill.beforeRemove',
+  });
+
   const [removing, setRemoving] = React.useState(false);
   const [copy, setCopy] = React.useState<Readonly<{ sourceId: string; receipt: SkillInstallAcknowledgment }> | null>(null);
   const pendingCopy = copy?.sourceId === skillId ? copy.receipt : null;
@@ -198,7 +274,8 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const [repairingCopy, setRepairingCopy] = React.useState(false);
 
   // Never a raw id: until the library answers, the title stays empty (its space is kept).
-  const name = read?.name ?? listItem?.name ?? '';
+  const storedName = read?.name ?? listItem?.name;
+  const name = storedName ? skillDisplayName(storedName, skillId) : '';
   // A folded YAML description keeps its source newlines; the header reads it as one sentence.
   const purpose = (
     (listItem && skillDisplayDescription(listItem)) ??
@@ -238,7 +315,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
         opensChooser: true,
         onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => showDocumentShareSheet({
           artifactId: skillId, kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, kindLabel: t('capabilities.store.kindWord.skill'), name,
-          linkPath: detail.library.scope ? homeShareLinkPath(skillHref(skillId), detail.library.scope.serverId) : skillHref(skillId),
+          linkPath: skillHref(skillId),
           ...(detail.library.scope ? { scope: detail.library.scope } : {}), ...(intent?.anchor ? { anchor: intent.anchor } : {}),
         }),
       }] : []),
@@ -343,44 +420,50 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const remove = React.useCallback(async () => {
     setRemoving(true);
     try {
+      // A save on its way ends first, so it can't meet the deletion. A refused one holds nothing back.
+      await settleEditors();
       const removed = await detail.remove();
-      if (removed === true) router.replace(SKILLS_COLLECTION_ROUTE as never);
+      if (removed === true) {
+        ignoreRef.current = true;
+        router.replace(SKILLS_COLLECTION_ROUTE as never);
+      }
     } catch (error) {
       Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('errors.operationFailed')));
     } finally {
       setRemoving(false);
     }
-  }, [detail, router]);
+  }, [detail, router, settleEditors]);
 
   const unavailable =
     detail.status === 'unavailable' || detail.library.status === 'unavailable';
   const readTheirs = React.useCallback(async () => {
-    const latest = await detail.readLatest();
-    return latest ? { text: latest.skillMd, revision: latest.revision } : null;
-  }, [detail]);
-  const adoptTheirs = React.useCallback(async () => {
-    const latest = await detail.readLatest();
-    if (latest) detail.adopt(latest);
-  }, [detail]);
+    const latest = await readLatest();
+    return latest ? { text: latest.skillMd, read: latest, adopt: () => adopt(latest) } : null;
+  }, [adopt, readLatest]);
+  const readFileTheirs = React.useCallback(async (path: string) => {
+    const latest = await readLatest(path);
+    const text = readSkillFileText(latest?.file);
+    return latest && text !== null ? { text, read: latest, adopt: () => adopt(latest) } : null;
+  }, [adopt, readLatest]);
   const saveInstructions = React.useCallback(
-    (text: string) => {
-      const unixMode = read?.files.find(
+    (text: string, reviewed?: NonNullable<typeof read>) => {
+      const unixMode = (reviewed ?? read)?.files.find(
         (file) => file.path === 'SKILL.md',
       )?.unixMode;
-      return detail.update({
+      return update({
         files: [
           { kind: 'upsert', file: skillTextFile('SKILL.md', text, unixMode) },
         ],
-      });
+      }, reviewed);
     },
-    [detail, read?.files],
+    [read?.files, update],
   );
   const readFile = React.useCallback(
     async (path: string) => {
-      const latest = await detail.readLatest(path);
+      const latest = await readLatest(path);
       return { text: readSkillFileText(latest?.file) };
     },
-    [detail],
+    [readLatest],
   );
 
   if (detail.locked) {
@@ -394,6 +477,19 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           title={detail.locked.title}
           reason={detail.locked.body}
           action={{ label: t('common.retry'), onPress: detail.retry }}
+        />
+      </ItemList>
+    );
+  }
+
+  if (detail.status === 'not_found' && !read) {
+    return (
+      <ItemList>
+        <PageHeader testID="skill.detail.header" title={t('capabilities.store.kindWord.skill')} />
+        <ArtifactNotFound
+          testID="skill.detail.notFound"
+          ownPage={false}
+          action={{ label: t('common.back'), onPress: () => router.replace(SKILLS_COLLECTION_ROUTE) }}
         />
       </ItemList>
     );
@@ -441,7 +537,6 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           machines: places.placeMachines,
           projects: places.projects,
         }}
-        agentTakes={places.agentTakes}
         onChange={reach.change}
         onUndo={async () => {
           await reach.undoLast();
@@ -455,9 +550,10 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
             skillMd={read.skillMd}
             readOnly={!canEdit ? { note: hostOwned ? hostOwnedNote(read.provenance) : t('crews.viewOnly') } : false}
             onSave={saveInstructions}
-            onDirtyChange={detail.setHold}
+            onDirtyChange={holdInstructions}
             readTheirs={readTheirs}
-            adoptTheirs={adoptTheirs}
+            settlementRef={attachInstructions}
+            openEditorRef={openInstructionsEditor}
           />
           <SkillFilesSection
             testID="skill.detail.files"
@@ -465,6 +561,10 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
             readOnly={!canEdit}
             update={detail.update}
             readFile={readFile}
+            readTheirs={readFileTheirs}
+            openInstructions={openInstructions}
+            onDirtyChange={holdFile}
+            settlementRef={attachFile}
           />
           <SkillSourceSection
             testID="skill.detail.source"
@@ -515,10 +615,10 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           skillId={skillId}
           revision={read.revision}
           allowInstall={!hostOwned}
-          onlineMachines={places.placeMachines.filter(
-            (machine) => machine.online,
-          )}
+          onlineMachines={onlineMachines}
           installedPaths={installedPaths}
+          scanningMachines={scanningMachines}
+          onOpen={refreshInstalledPaths}
           execute={detail.execute}
         />
       ) : null}

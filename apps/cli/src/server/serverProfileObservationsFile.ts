@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { readHomeHttpsOrigin } from './homeClientCertificateFiles';
 import { isLocalishServerUrl } from './serverUrlClassification';
 
 export type SavedProfileObservation = Readonly<{
@@ -11,6 +13,8 @@ export type SavedProfileObservation = Readonly<{
   tailscaleServe?: Readonly<{ localUrl: string; publicUrl: string }>;
   /** Home that accepted this sign-in over plain http without publishing a descriptor. A descriptor supersedes it. */
   homeServerIdentityId?: string;
+  /** Canonical address of a sign-in whose Home has no saved profile. */
+  credentialHomeAddress?: string;
 }>;
 
 export type SavedProfileObservations = Readonly<Record<string, SavedProfileObservation>>;
@@ -46,7 +50,10 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
         const homeServerIdentityId = 'homeServerIdentityId' in value && typeof value.homeServerIdentityId === 'string'
           ? value.homeServerIdentityId.trim() : '';
         return [[id, { ...readLegacyProfileObservation(value), ...(tailscaleServe ? { tailscaleServe } : {}),
-          ...(homeServerIdentityId ? { homeServerIdentityId } : {}) }]];
+          ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
+          ...('credentialHomeAddress' in value && typeof value.credentialHomeAddress === 'string'
+            ? { credentialHomeAddress: value.credentialHomeAddress }
+            : {}) }]];
       }
       const lastUsedAt = readLastUsedAt(value);
       return lastUsedAt === undefined ? [] : [[id, { lastUsedAt }]];
@@ -57,21 +64,31 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
   }
 }
 
-/** Resolve the observed canonical URL and the saved explicit or legacy carrier. */
+/** The entered HTTPS route survives an exact observation of a private HTTP address. */
+export function resolveRetainedHttpsProfileUrl(serverUrl: string, canonicalServerUrl: string): string | undefined {
+  return isHomeApplicationTransportDowngrade(serverUrl, canonicalServerUrl) ? serverUrl : undefined;
+}
+
+/** Resolve the saved address and the chosen carrier. */
 export function resolveObservedServerProfileUrls(
   profile: Readonly<Record<string, unknown>>,
   descriptor: HomeConnectionDescriptorV1 | undefined,
   normalize = (value: string) => value.trim(),
-): Readonly<{ serverUrl: string; localServerUrl?: string }> {
+): Readonly<{ serverUrl: string; localServerUrl?: string; keptApplicationUrl?: string }> {
   const asUrl = (value: unknown) => typeof value === 'string' ? normalize(value) : '';
   const savedServerUrl = asUrl(profile.serverUrl);
   const publicServerUrl = asUrl(profile.publicServerUrl);
   const legacyCarrier = publicServerUrl && publicServerUrl !== savedServerUrl && isLocalishServerUrl(savedServerUrl)
     ? savedServerUrl : '';
   const localServerUrl = asUrl(profile.localServerUrl) || legacyCarrier;
+  const canonicalServerUrl = asUrl(descriptor?.canonicalServerUrl);
+  const keptApplicationUrl = profile.homeConnectionDescriptorAuthority !== 'advisory'
+    && publicServerUrl === savedServerUrl && readHomeHttpsOrigin(savedServerUrl) ? savedServerUrl : undefined;
   return {
-    serverUrl: publicServerUrl || asUrl(descriptor?.canonicalServerUrl) || savedServerUrl,
+    serverUrl: publicServerUrl || keptApplicationUrl || resolveRetainedHttpsProfileUrl(savedServerUrl, canonicalServerUrl)
+      || canonicalServerUrl || savedServerUrl,
     ...(localServerUrl ? { localServerUrl } : {}),
+    ...(keptApplicationUrl ? { keptApplicationUrl } : {}),
   };
 }
 
@@ -81,7 +98,7 @@ export function projectServerProfileObservation(
   profile: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   if (!observation) return profile;
-  const { lastUsedAt, tailscaleServe, homeServerIdentityId: _homeServerIdentityId, ...descriptor } = observation;
+  const { lastUsedAt, tailscaleServe, homeServerIdentityId: _homeServerIdentityId, credentialHomeAddress: _credentialHomeAddress, ...descriptor } = observation;
   const inferred = tailscaleServe && !profile.publicServerUrl && !descriptor.homeConnectionDescriptor
     && !profile.homeConnectionDescriptor && tailscaleServe.localUrl === profile.serverUrl
     ? tailscaleServe.publicUrl : undefined;

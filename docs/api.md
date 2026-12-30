@@ -108,14 +108,40 @@ selections. Ready previews and acknowledged Publish/Update Action results carry
 `omittedPrivateProjectCount` when any were left out. That feedback stays local to
 the Action result, outside the public view, HTTP body and stored edition;
 unknown visibility or a failed repository read still refuses preparation.
+The App uses an explicit Machine or the Session’s Machine when supplied.
+Otherwise each operation uses the current Source Control Machine choice from
+the captured Home. Without a Machine, Preview, Publish and Apply need one to
+admit new Projects. Refresh and Resume check saved selections. A definitive
+withdrawal identifies the previously admitted URL and Home removes every
+current selector and link for that URL in the facts write. An inconclusive read
+keeps the existing link on Refresh. On Resume it returns `repository_unavailable`
+with the unchecked selection for the owner and keeps the edition paused.
+An Apply that removes selected projects while paused can pass the retained
+selectors without replacement links. Home keeps only the matching pairs from
+its current edition. The forge read supplies visibility and the App address
+parser supplies the locator.
+An empty Public Profile Action query period uses the rolling `all` period.
+For metadata-only profiles, Preview and Publish resolve that period without
+reading Usage facts. Explicit relative and absolute periods keep their meaning.
 The server lifecycle keeps consent and snapshot
 writes in one `AccountPublicProfile` row. Ordinary mutations condition their
 writes on the admitted row and use the canonical transaction replay on a
 conflict, so a late refresh cannot revive a paused or withdrawn page or restore
 hidden fields. Initial Publish still excludes concurrent identity release while
-admitting the handle and creating the row. An Update that needs new facts
+admitting the handle and creating the row. `PUT /v1/account/public-profile/policy`
+accepts an optional `policy` with selected `fields` booleans and/or an `indexable`
+boolean. The Home merges supplied values into the current row on each
+transaction attempt. A full policy sets every choice. First Publish still
+requires a full policy, and unknown fields are rejected. An Update that needs new facts
 commits its prepared snapshot in that same write. A policy hide prunes stored facts even
-when Usage is offline; layout-only updates preserve current consent. Refresh
+when Usage is offline. Undo can supply previously published values using
+`restoreMetadata` in a policy write. It fills missing metadata in the current
+edition before the normal consent projection, including on transaction replay.
+Metadata already present in the current edition takes precedence. The Action
+uses `restoreMetadataSelection` to prepare any restored repository selections
+through the existing host check. Each restore input is exclusive with its full
+metadata replacement counterpart. Older 0.3 Homes reject the additive wire input.
+Layout-only updates preserve current consent. Refresh
 replaces permitted facts only for an already published record and cannot publish,
 resume, change policy, apply a draft layout or remove an operator restriction.
 Pause retains the owner's edition; unpublish removes it and preserves only an
@@ -401,6 +427,10 @@ canonical `legacy-inference-openai-key` source identity and removes only that ra
 Settings root. It does not create a personal SavedSecret wrapper or a replacement
 inference consumer.
 
+Use `POST /v1/account/encryption/migrate` to change the Account encryption mode.
+`PATCH /v1/account/encryption` accepts `operation` requests for Account key
+enrollment. A body containing only `mode` returns HTTP 400.
+
 `GET /v1/account/encryption/migrate/settings-history/inventory` pages recorded
 Settings envelopes for the existing authorized client conversion. Optional
 `beforeVersion` selects older versions; the closed response is `{items,
@@ -423,7 +453,8 @@ resource revision. A whole-root removal claim does not authorize credential loss
 Plain normalization checks the actual recorded document; an authorized client
 opens and reseals E2EE history without server decryption. Unknown credential shapes
 remain in that version. The upgrade above sends the same mutations in its own
-transaction. Explicit purge addresses only the requested retained version.
+transaction. Single and batch purge can delete older retained versions. A purge
+of the live Settings version returns `conflict` for that version.
 
 Restoring a snapshot uses the ordinary current Settings CAS writer after the
 classification-aware merge. Historical preferences first pass through their
@@ -732,6 +763,16 @@ enrolls the Account's post-quantum keys and acknowledges them for this computer,
 as `happier auth recovery-key login` does. Both need the recovery key, and
 Sessions cannot start on this computer without them.
 
+When the App cannot read the gateway its verified Home declares, because the
+gateway answers only a browser that has the certificate, a confirmed sign-in
+adds `expectedHomeServerIdentityId` to `/v1/auth/mtls/start`. The Home compares
+it with its own identity before it creates the attempt and otherwise returns
+`error=different-home`. The code is still claimed at the address the person kept.
+
+In 0.3 development, the Team and Account preparations at
+`POST /v1/auth/mtls/start` return `startUrl` as a path and query relative to
+the selected Home base, including its port and mount path.
+
 In 0.3 development, signed-in certificate Connect and Replace also use this
 handoff. The authenticated `POST /v1/auth/mtls/start` binds the Account, link
 intent, current link, initiating proof hash, Home and allowlisted return URL.
@@ -855,12 +896,15 @@ proof. What a client refuses depends on what it already knows about the Home:
   stored 0.2 sign-in, quiet renewal, the repair of a missing content key and a
   computer's upgrade. A proof for the Account directory always names an address.
   The client refuses the null when the Home's current
-  feature answer reports `capabilities.server.canonicalServerUrl`. An address
-  that Tailscale inferred, the client connected to or a profile saved does not
-  count, so it can appear, change or go away between two sign-ins. Nothing in the
-  proof names the address the person selected, so a dishonest Home could pass on
-  a sign-in to a Home without an address while it happens. Setting
-  `HAPPIER_CANONICAL_SERVER_URL` closes that.
+  feature answer reports `capabilities.server.canonicalServerUrl`. Home sign-in
+  invariant I1 uses the deployment’s canonical URL, then its public URL, then the
+  first eligible public HTTPS URL an administrator saves under Administration > Reach.
+  The Home stores that URL once with the settings revision. Later ingress changes,
+  addresses inferred by the hosting computer, and addresses saved in a client
+  profile cannot move the sign-in audience. Startup keeps a previously saved eligible
+  Reach address when no deployment override exists. An existing Account token
+  remains valid. A challenge opened before the address was fixed needs a new attempt.
+  With no sign-in address, a dishonest Home could pass on a sign-in while it happens.
 - Identity pinning itself stays trust-on-first-use in the feature probe, and a
   later identity change for the same address is refused rather than relearned.
 
@@ -877,6 +921,10 @@ Account Service key login uses the same canonical v2 encoding through the
 dedicated `POST /v1/auth/account-directory/challenge` and
 `POST /v1/auth/account-directory` endpoints. These routes need a configured
 canonical URL and mint only the restricted `account_directory` credential kind.
+A password sign-in names `credentialTarget: "account_directory"` at the unlock and
+redeems the `directoryChallenge` it returns. This also works while key login is switched
+off: the challenge endpoint is then absent, and `POST /v1/auth/account-directory`
+accepts only a challenge from a password unlock.
 
 In 0.3 development source, deliberate Directory-purpose key or OAuth authentication
 on a deployment configured with `HAPPIER_AUTH_SIGN_IN_SERVICE_MODE=self` also ensures
@@ -907,16 +955,20 @@ offer this challenge, so a current client makes no new key sign-in there.
 ### Terminal and account-link auth
 
 - `POST /v1/auth/request`
-  - Body: `{ publicKey, supportsV2? }`
+  - Body: `{ publicKey, supportsV2?, claimSecretHash? }`
   - Creates or returns a terminal auth request.
-  - Response: `{ state: "requested", expiresAt }` or `{ state: "authorized", token, response }`.
+  - Response: `{ state: "requested", expiresAt }` or `{ state: "authorized" }`. It never carries the sign-in itself.
   - Development correction for #403: `expiresAt` is Unix time in milliseconds, computed from the persisted request creation time and effective server TTL. Repeating a pending request does not renew it. Older clients ignore this additive field; older servers omit it.
   - Current development CLIs cap pairing crypto validity by this deadline. `auth request --json` reports the effective `expiresAtMs` and `expiryNotice`; if the server omits expiry, `expiresAtMs` is `null` and the notice advises prompt approval and rerunning after failure. The nested `pairing.expiresAtMs` remains the crypto binding deadline, not a promise of server acceptance.
 
 - `GET /v1/auth/request/status?publicKey=...`
   - Response: `{ status: "not_found" | "pending" | "authorized", supportsV2, installationBindingCandidate? }`. The candidate is relayed from the pairing transcript unverified.
 
+- `POST /v1/auth/request/claim`
+  - Body: `{ publicKey, claimSecret }`. The Home gives the token and response of an approved request once, to the holder of the secret behind `claimSecretHash`. A second claim receives 410 `consumed`.
+
 - `POST /v1/auth/response`
+  - Approving a request without `claimSecretHash` receives 426 `terminal_provisioning_update_required`.
   - Requires a present-user bearer. The current request body is `{ response, publicKey, responseKind, authorizeUnattendedTeamAccess?, accessClass?, installationBinding? }`. Admission runs inside the completing transaction; an approver that is not a present user receives 403 `present_user_required`.
   - The response is `{ success: true }`. When the request stored a verified installation binding, it also includes `installationBinding: "stored"` and the bound `machineId`, so the approving client can follow that Machine without guessing from the list. When unattended Team access was requested and the approving credential provided no current sign-in evidence, the success response includes `unattendedTeamAccess: "authentication_evidence_unavailable"`. The terminal connects and can do independently authorized work. Teams that require a specific sign-in still evaluate the terminal credential against their own policy.
 
@@ -1654,6 +1706,15 @@ document revisions, metadata layout, storage mode and viewer key envelope.
 Agent-state tombstone without confusing it with an omitted owner document.
 Detail, lookup-by-tag and snapshot-batch reads retain the full record contract.
 
+The 0.3 fluent SDK joins exact `session.list` lookups for tokens granting
+named Sessions and no computers on E2EE Accounts. Its optional
+`unavailableSources` field pairs each failed grant ID with the SDK's typed
+refusal. A `session_not_found` outcome and an empty matching page contribute
+zero rows. If no lookup returns a page and a refusal remains, the SDK throws
+that refusal. The join reports source continuation and client-side truncation
+through `hasNext`. Its cursor is null. Callers can increase or omit `limit`
+to request a wider result. This field belongs to the fluent SDK result.
+
 The 0.3 development cold-display extension adds nullable `displayProjectionV1` on
 that same Session row: `{v: 1, sourceMetadataVersion, metadataLayoutVersion: 1,
 shared, owner?}`. The shared leaf uses the Session's explicit content mode; the
@@ -1812,7 +1873,12 @@ Account-mode content validation. Ordinary GET and POST lists omit private
 recipes and trigger envelopes. Trigger census and startup backfill readers
 consume private pages directly instead of fetching each listed row separately.
 Structured selections use the same query owner through authenticated,
-present-user `POST /v3/automations/query`. A managed-target request carries
+present-user `POST /v3/automations/query`. A `{ proposedSchedule }` request previews a
+schedule without saving it. The ready result includes `nextRunAt`; with
+`?schedulePreviewV2=1`, it also includes `nextRunAts` with up to three upcoming
+instants, including the first. A one-time schedule has one instant. Clients using
+the query option accept a response with only `nextRunAt` from older servers.
+A managed-target request carries
 `{ managedTarget: { homeId, managedId } }`. It selects only Account-owned,
 non-deleted definitions for that exact relationship. The temporary
 `includeUnindexedManagedTargets: true` option also admits rows whose relationship
@@ -2253,7 +2319,7 @@ loaded entries. An exact response's continuation pages only that id, not the glo
 
 `discussions/changes.ts` publishes first-class `AccountChange` hints to the current resource
 audience after commit. Private cursor changes invalidate and refresh the acting Account only.
-Badge refresh delegates to the Account activity owner. These invalidation facts do not establish
+These invalidation facts do not establish
 agent delivery, push delivery or a second Discussion notification engine; the later addressed
 delivery integration consumes the shared Follow/delivery owner.
 
@@ -2716,6 +2782,15 @@ Foreign workspace
 references and direct workflow-step publication are refused; workflow steps use
 their existing draft/review path. Persistence does not establish follower delivery.
 
+A managed Session can name a material change in its update with optional
+`reportsOccurrence`. A returned question answer identifies its original request,
+Turn when available, and creation time. A steer identifies its original input
+local id. The publishing host binds the occurrence to the current lead. Follow
+carries that bound occurrence on the delivered update for the same original
+report and destination. The App reads the delivered lead transcript on the
+same Home. A matching report withdraws that occurrence's unopened offer for
+that lead. Missing transcript evidence leaves the report state unknown.
+
 The Session-to-Session Follow hydrator projects protected original human ingress as a notice
 with the original source/message reference, without copying its text. Other
 Session messages retain their admitted projection. Account Voice uses its own
@@ -3072,6 +3147,8 @@ its existing full inventory rather than receiving the ordinary discovery subset.
 Exact owner reads retain revoked rows. Managed Machine listing explicitly
 includes revoked owned controllers so retained resources, cleanup, and archived
 history remain visible.
+A token limited to chosen targets lists only the Machines in its grant, with its own bearer request and
+through an Action. A token limited to Sessions or Environments gets an empty list from its own request.
 
 #### Managed Machine sign-in occurrences (0.3 development)
 
@@ -3179,12 +3256,32 @@ An existing unavailable member can be reordered, disabled, or removed while the
 Pool is edited. Adding or re-enabling a member requires current eligibility;
 changing its priority never makes an unavailable Machine selectable.
 
+A Pool may set `maximumCpuBusyPercent` or `minimumFreeMemoryPercent` to an integer
+from 1 to 100. Update omission preserves each limit and `null` clears it. Opt into
+these fields on list, get, create or update with
+`Accept: application/json; happier-pool-load-limits=1`. An opted-in definition
+list includes `loadLimitsSupported: true`, even when empty.
+For a Session start from the App, fresh CPU or free-memory readings above or below
+the respective limit make another computer preferable through the existing Guard
+busy hint. The App sends only computer IDs. Missing, stale or failed readings give
+no load hint. If all computers are busy, the usual placement applies. Keep ready
+still counts those computers. Schedules and Workflows running without the App
+do not use these live limits.
+
 Resolve accepts `{ poolId, requestKey }`. For a Session it goes tier by tier: an own
 Machine that is available, then a computer started from a preset that has room, then
 a stopped one that can wake, then a new one. Among equals it prefers the repository
 (below), then the fewest active Sessions, or the most with `fill_first`, then a
 deterministic hash of `[requestKey, machineId]`. Own Machines have no Session limit.
 A Session that is placed but not active yet isn't counted.
+
+Use `purpose: 'workflow'`, `'run'` or `'review'` for a manual start. The
+same placement owner limits the existing candidates to Machines where the
+requester has Use or Manage and checks whether the requester can wake a sleeping
+candidate. Team Pool membership alone supplies no Machine grant. With no eligible
+candidate, the Pool returns `reason: 'no_available_machine'`. A custodian can still
+start a Workflow from their
+own Pool's eligible preset.
 
 When a new computer is needed the result is `{ kind: 'start_preset', preset:
 { homeId, id, revision } }`. Resolve starts nothing: the caller creates the Session
@@ -3196,7 +3293,7 @@ Pool target, the Home asks the same resolver at each admission, for the Automati
 own Account only: an existing computer becomes the Run's Machine, a new one is
 acquired for the Run with `poolId`, and a refusal is recorded as a failed Run with its
 code. On an encrypted Account it never offers a new computer, because nobody is there
-to hand it the Account's keys. Project jobs don't start a computer from a Pool. When every computer is full and no other may start, Resolve returns the least
+to hand it the Account's keys. When every computer is full and no other may start, Resolve returns the least
 busy one with `overfull: true`; with none running it returns `maximum_reached`, or
 `no_available_machine` with `code: 'preset_limit_reached'` when the preset's own
 limit is what is full.
@@ -3217,6 +3314,15 @@ policy and declared memory demand. An eligible finite worker that must wait can
 still be selected and queue the request. Service starts use their own admission
 policy. A missing `canStartNow` supplies no immediate-start preference. The
 resolved Machine rechecks admission when the caller dispatches the work.
+
+When no Pool member is connected, a finite Project job asks the Home to choose an
+existing sleeping computer in the requester's Pool using the scheduled Run order.
+The computer must have waking enabled and the requester must still have wake
+access, including the applicable Team Preset access. Resolve returns the exact
+computer. Dispatch wakes it through the existing
+managed Action wake. The guest checks for the Project folder after wake. If the
+folder is missing, the job reports that refusal and the computer follows its
+ordinary retention policy. The Home does not provision new capacity for this job.
 
 Session resolution optionally accepts `repository` and `localRepositoryMachineIds`.
 Clients derive the hint from already decrypted workspace entries using
@@ -3641,13 +3747,17 @@ fallback. These stored-content links do not require enabling public local-servic
 exposure or its audit/lifetime policy.
 
 - `POST /v1/public-shares` takes `{subject:{kind:'session'|'artifact',id},lookupId,keyDerivation:'fragment_v1',encryptedDataKey?,expiresAt?,maxUses?,isConsentRequired?,networkOff?}`.
-- `GET /v1/public-shares?subjectKind=...&subjectId=...` lists the authorized subject's safe publication settings.
+- `GET /v1/public-shares?subjectKind=...&subjectId=...` lists the authorized subject's safe publication settings. In 0.3 development, signed-in clients can repeat `subjectId` with `subjectKind=artifact`. The list omits missing and inaccessible Artifacts.
+- In 0.3 development, `GET /v1/account-directory/design-preview-publications/:artifactId` accepts repeated `additionalArtifactId` parameters for publication summaries. It returns the first accessible publication in request order, starting with the path ID, or 404 when none is accessible. The batch cannot request revision bodies.
 - `DELETE /v1/public-shares/:shareId` revokes the publication.
 - `GET /v1/public-shares/:shareId/access-log` returns owner-authorized visit records.
 - `GET /v1/public-shares/:lookupId/content` reads admitted stored content without Account credentials on the publication's isolated origin. Consent and Session pagination use the existing publication-use/access-grant policy.
 - `GET /v1/public-shares/:lookupId/visual/:messageId?referenceIndex=0` lazily reads one member of an admitted message's authenticated visual association collection. The nonnegative index defaults to zero; it selects only an already-admitted member, never a caller-supplied item id. The route requires the existing `x-public-share-messages-access-token` and rechecks consent and the current transcript cutoff. It neither consumes another viewing use nor logs another visit. Expiry, revocation, mode mismatch, a missing member, and a deleted/recreated record refuse the read.
 - `GET /s/:lookupId` serves the isolated viewer, including paged Session text and visible acknowledged visuals; its wrapping secret is carried in `#k=...`, not in an HTTP field.
 - `GET /v2/sessions/metadata-upgrades` returns authenticated owner-only Session ids needing the existing privacy-layout upgrade, including archived shared Sessions; it returns no metadata or key material. An Account profile requested with `includeRepairCandidates=1` may include `repairCandidates.sessionMetadataUpgrades`. A `false` value certifies that bootstrap has no candidates. An absent value preserves discovery on older Homes, and a subsequent sharing change can still trigger discovery.
+
+Use matching 0.3 development App and Home or Account Service builds for Design's
+batched publication discovery. Single-subject requests retain their existing contract.
 
 In 0.3 development, public landings and `GET /s/:lookupId/viewer.js` use the
 configured viewer host and serve generic static bytes with HTTP 200 regardless
@@ -3693,6 +3803,12 @@ or narrower capabilities keep the reversible default. Explicit per-Action
 choices still apply. Changing the Account preference does not rewrite an
 existing item's effective policy. The classifier uses admitted current
 capabilities and revision, without creator attribution or a setting snapshot.
+In 0.3 development source, `widgets.definition.saveFromSession` uses the Board
+read's `fromAnotherPerson` attribution when saving HTML. A copy of another
+person's HTML starts with a `none` network override on the new Account-owned
+definition and retains the HTML declaration, including its Actions. Placement captures that override. The copy's existing
+`widgets.item.network.set` Action can change the placement's network access.
+
 Installed-plugin widgets retain their manifest/grant admission when no instance
 override is declared; an explicit override can only narrow that ceiling. Switching
 an existing widget's network policy uses `widgets.item.network.set`: unchanged
@@ -3842,35 +3958,25 @@ inputs consume this inventory; the client Project display-key owner folds unname
 anchors and absent Project usage into the same “No project name” group as the
 Work ledger. Inventory stays summary-only, without per-event contributions.
 
-The 0.3 development query owner captures coherent `UsageEvent` and retained
-`UsageReport` facts for the direct service, v1, v2 and batch routes. Ordinary
-PostgreSQL batches use one accounting statement, without an interactive
-transaction. Bounded queries capture thin pre-end history and a conservative set
-of complete candidate histories; unbounded queries capture full history. SQL
-uses raw storage hints only to overselect candidates. Metadata admission, replay
-and body projection run after the read, and the replay owner alone decides
-historical subject membership. Tariff configuration and catalog bytes are read
-independently of accounting, using the Home configuration snapshot owner and a
-direct catalog read. Transcript publication/message counts use a separate short
-snapshot only when requested; Session access is admitted before capture.
-Historical identity and coverage evidence preserve legacy
-suppression and global replay order. Only accounting subjects that can contribute
-to the requested windows and Session or dimension filters enter body projection,
-including unattributed snapshot residuals. Each selected subject keeps its pre-range
-counter baselines and replay witnesses, and historical source coverage remains
-unpruned. On PostgreSQL, independent out-of-window coverage is grouped by
-the existing filter dimensions and query ends. Candidate bodies are read
-by ID. Compact Activity uses the same accounting capture for its calendar
-and any requested Session membership.
+The unreleased 0.3 accounting reader uses a rebuildable projection of
+`UsageEvent` and retained `UsageReport` data. The counter reconciles a
+conversation and writes quarter-hour contributions by turn and description.
+The first count of retained history resumes after restart. Coverage reports
+incomplete history while an Account's first count is underway. A filtered
+period admits a counted contribution by its first observation. Session
+admission happens before capture. Transcript counts stay with the
+publication and message reader and use Sessions found in counted usage.
 
-Development pages and CLI/agent Usage Actions acquire their distinct
-accounting slices through `POST /v2/usage/query-batch`. The server admits each
-selection once and captures ordinary PostgreSQL accounting inputs in one
-statement, with independent tariff and publication/count reads as described
-above. All reads finish before aggregation, pricing, projection and
-serialization. Identical queries are returned once. One ordinary capture supplies the common accounting
-population, and the batch shares captured tariff inputs; each query keeps its own range, filters, publication-bounded message
-counts and Session access admission. An unreadable Session selection returns
+Development pages and CLI/agent Usage Actions acquire accounting slices
+through `POST /v2/usage/query-batch`. Each admitted selection captures a
+consistent counted snapshot and shares the tariff catalog within the batch.
+The database rolls up descriptions for totals and filter inventories, and
+time buckets for requested charts. Coverage reads grouped counted evidence
+and native coverage status. Recap adds model switches observed within each
+conversation, so concurrent conversations using different models do not
+count as switches. The server returns identical queries once. Each selection
+keeps its own range, filters, publication-bounded message counts and Session
+access admission. An unreadable Session selection returns
 `{ query, error: 'not_found' }` without withholding readable siblings.
 In 0.3 development, identical overlapping batch requests from the same Account
 share running capture and projection through `queryUsageAnalyticsBatch`.
@@ -3881,25 +3987,29 @@ to each reader. Closing one reader leaves other readers running; closing all
 readers releases the entry and stops work at the next cooperative boundary.
 Success and failure both release the entry, so a later request captures fresh
 facts rather than reusing a finished response.
-Accounting totals and series buckets reuse the event counts from reconciliation
-and yield within long projections so other Home requests can make progress.
-Replay releases captured history after the last conversation and report lookup.
-Contribution pages and totals use the folded operands from that point on.
-Ordered contribution detail finishes each quarter-hour join before moving to the
-next quarter, preserving the read's time-zone boundaries.
-History visits normalize the stored accounting identity and project each full
-event directly from its database row. Repeated native subjects share the
-request's admitted identity.
-Raw contributions default to omitted. Presence of `contributionQueries` opts into
-compact slice delivery: an empty list requests no raw rows; a subset of `queries`
+Accounting totals and series use counted event totals. Context comes from
+the newest matching reading for each requested card or series bucket.
+Detail, evidence and export read individual counted contributions, at the
+quarter-hour and turn granularity. Pricing and projection yield within long
+operations so other Home requests can make progress.
+The response omits contribution rows by default. Presence of `contributionQueries` opts into
+compact slice delivery: an empty list requests no rows; a subset of `queries`
 requests detail only for those slices. Each compact result retains its rendered
 aggregates, rankings and requested series, preserving the producer's exact prices
 rather than contribution identities. Summary `observationRange` retains exact
 first/last observation bounds for all-time presentation without event rows.
-For detail pages, the optional `contribution-projection=evidence` media parameter
-keeps private accounting and Coach source witnesses and exact monetary operands.
-Per-event context and cost-breakdown fields remain available to full detail
-readers. The existing `work` projection additionally omits account attribution.
+For Coach detail pages, the optional NDJSON `contribution-projection=evidence`
+media parameter delivers only counted rows with both a Session and a turn. Those
+rows retain the exact operands for matching cache evidence and compared requests.
+The grouped summary carries outside-execution tokens and exact Cache Economics
+input, cache-read and cache-write totals and buckets on the requested time grid.
+An unmeasured part leaves its aggregate category unknown. Context Bloat can
+confirm an absence of findings when history is complete, the delivered turns
+are measured, and the summary accounts for all measured usage in those turns.
+The Home can publish the settled summary before opening the detail cursor on
+the same captured snapshot.
+Full detail readers retain per-event context and cost-breakdown fields. The
+existing `work` projection omits account attribution.
 Named All queries carry only an end bound. Their accounting calendar starts on
 the first observed local day in the selected population; an empty population
 has no calendar history. Explicit start bounds, including epoch zero, keep their
@@ -3930,10 +4040,13 @@ Previous-period comparison defaults to available for explicit queries; the
 host-only `includeComparison: false` omits that read for consumers that do not
 render it, including public-profile preparation and exports.
 Omitting `contributionQueries` retains the existing `includeContributions` behavior.
-Work-only detail requests add `contribution-projection=work` to the NDJSON Accept
-header. Its row pages omit context windows and connected-account/connection
-decorations, retaining allocation identities, historical membership and exact
-pricing operands. Older Homes may ignore this parameter and return full rows.
+Work-only detail requests add `contribution-projection=work` to the NDJSON
+Accept header. Work readers may also advertise `joined-contributions=1`.
+The Home can then combine rows with the same allocation identities and
+compatible pricing. The optional `representedCount` carries the number of
+contributions and the row's observation time is the latest in the group.
+An omitted count represents one contribution. A single Session query and
+Coach evidence keep individual rows. Older Homes ignore the new parameter.
 Clients also opt into `contribution-encoding=dictionary` on the NDJSON Accept
 header. Each contribution page then carries `rows: { fields, values, indices }`:
 `fields` names the contribution members, `values` holds page-local JSON values,
@@ -3952,6 +4065,8 @@ both dictionary representations.
 Scalar v2 and retained v1 readers continue through the same accounting owner.
 Finite NDJSON batch responses participate in the API owner's existing Brotli/gzip
 negotiation; decoding preserves the same batch members and contribution pages.
+The UI accounting reader yields between frames during long NDJSON deliveries.
+This applies to both streamed and buffered responses and preserves admission order.
 
 Private accounting can request full filter identities through
 `scopeKeyDimensions`. This demand is independent of ranked `breakdowns` and
@@ -4005,7 +4120,11 @@ source roots remain intact; it is not vendor-log cleanup. The 0.3
 selected pending records on the Machine. If Home refuses deletion or its
 acknowledgement is lost, the failure carries that code and the completed local
 effects in `details.consent` and `details.discardedPendingCount` while the
-requester's scope is current.
+requester's scope is current. Within a Home process, deletion waits for an
+import writing to the same Account, Machine and source root. An import that
+disconnects while waiting for that source is discarded before it writes.
+Separate Home processes on the same PostgreSQL database can overlap an insert
+with deletion.
 
 `usage.sources.importCoverage` reads accepted native Usage records through
 `POST /v2/usage/sources/import-coverage` on matching 0.3 Homes. The Account read
@@ -4223,6 +4342,12 @@ status }, tokens }` with each row's nullable `remoteAlerts` device policy; a Hom
 answers the released shape and the client then registers no policy. `POST /v1/push-tokens` accepts an
 optional `remoteAlerts: { registrationId, policy }`, which updates only that exact existing row
 (`404 push_token_not_found` otherwise) and never creates or enrolls a registration.
+The device policy's optional `badgeEnabled: true` lets the Home attach the Account's
+activity count to a remote session alert on that registration. The app opts in
+only when its badge shows unread work, permission requests and questions and
+it counts a single Home. The Home omits the push
+`badge` field if the policy field is absent or false. Badge changes alone send
+no push.
 
 In v0.3 development, `attentionDeliveryPolicyV1.mutePhoneWhenComputerFocused` is
 opt-in and defaults off. Each authenticated Home sync socket publishes `ui-focus`

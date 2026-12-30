@@ -11,7 +11,7 @@ import {
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 const EMPTY_MACHINES: readonly Machine[] = [];
 
@@ -60,7 +60,7 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
     ]);
 
     const showMachinesGroupedByServer = visibleMachineServerIds.length > 1;
-    const bindings = useServerCredentialAccountScopeBindings(visibleMachineServerIds);
+    const credentials = useServerCredentialAccountScopeStates(visibleMachineServerIds);
 
     const visibleMachineGroups = React.useMemo(() => {
         const serverNameById = new Map<string, string>();
@@ -71,7 +71,8 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
             serverNameById.set(resolveServerProfileScopeId(server), label);
         }
         return visibleMachineServerIds.map((serverId) => {
-            const binding = bindings.get(resolveServerProfileScopeIdForIdentifier(serverId));
+            const credential = credentials.get(resolveServerProfileScopeIdForIdentifier(serverId));
+            const binding = credential?.binding;
             const inventory = resolveServerScopedMachineInventory({
                 serverId,
                 activeServerId: params.activeServerSnapshot.serverId,
@@ -79,7 +80,7 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
                 machineListByServerId: params.visibleMachineListByServerId,
                 machineListStatusByServerId: params.machineListStatusByServerId,
             });
-            const status = inventory.status ?? 'loading';
+            const status = credential?.resolution.kind === 'signed_out' ? 'signedOut' : inventory.status ?? 'loading';
             return {
                 serverId,
                 accountScope: binding?.isCurrent() ? binding.scope : null,
@@ -95,7 +96,7 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
         params.machineListStatusByServerId,
         params.serverProfiles,
         visibleMachineServerIds,
-        bindings,
+        credentials,
     ]);
 
     const hasAnyVisibleMachines = visibleMachineGroups.some((group) => group.machines.length > 0);

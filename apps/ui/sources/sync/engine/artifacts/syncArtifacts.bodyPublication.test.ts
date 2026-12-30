@@ -322,7 +322,7 @@ describe('Artifact body hydration publications', () => {
                 applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, source === 'inventory' ? startedWith : undefined) });
         };
         store.setState({ isDataReady: true, artifacts: {}, artifactsLoaded: true });
-        const admit = vi.spyOn(approvalAdmission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(approvalAdmission, 'readApprovalArtifactAdmissionV1');
         let publications = 0;
         const hook = await renderHook(() => {
             const selected = useOpenApprovalArtifactsForSession(target);

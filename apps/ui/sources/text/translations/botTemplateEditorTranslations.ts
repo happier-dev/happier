@@ -2,6 +2,21 @@ import type { SupportedLanguage } from '../_all';
 
 type Count = { count: number };
 
+const releaseVersionRequired = {
+    en: 'Use a higher version number to share this template.',
+    fr: 'Utilisez un numéro de version supérieur pour partager ce modèle.',
+    de: 'Verwende eine höhere Versionsnummer, um diese Vorlage zu teilen.',
+    es: 'Usa un número de versión superior para compartir esta plantilla.',
+    it: 'Usa un numero di versione più alto per condividere questo modello.',
+    pt: 'Usa um número de versão superior para partilhar este modelo.',
+    ca: 'Fes servir un número de versió superior per compartir aquesta plantilla.',
+    ja: 'このテンプレートを共有するには、より大きいバージョン番号を指定してください。',
+    ru: 'Чтобы поделиться шаблоном, укажите более высокий номер версии.',
+    pl: 'Użyj wyższego numeru wersji, aby udostępnić ten szablon.',
+    'zh-Hans': '请使用更高的版本号来分享此模板。',
+    'zh-Hant': '請使用更高的版本號碼來分享此範本。',
+} satisfies Record<SupportedLanguage, string>;
+
 const personalFacts = {
     en: ({ count }: Count) => `${count} ${count === 1 ? 'fact' : 'facts'} about you`,
     fr: ({ count }: Count) => `${count} ${count === 1 ? 'fait' : 'faits'} vous concernant`,
@@ -65,13 +80,30 @@ const sourceComparisons = {
     'zh-Hant': { instructionLinesDiffer: ({ count }: Count) => `與原版有 ${count} 行不同`, skillWithdrawn: ({ name }: Name) => `商店已下架 ${name}`, leaveOutSkill: '不包含' },
 } satisfies Record<SupportedLanguage, Record<string, string | ((params: never) => string)>>;
 
+const invalidSkillName = {
+    en: ({ name }: Name) => `Add a valid name to SKILL.md for “${name}”.`,
+    fr: ({ name }: Name) => `Ajoute un nom valide dans le fichier SKILL.md de « ${name} ».`,
+    de: ({ name }: Name) => `Gib in der Datei SKILL.md für „${name}“ einen gültigen Namen an.`,
+    es: ({ name }: Name) => `Añade un nombre válido en el archivo SKILL.md de «${name}».`,
+    it: ({ name }: Name) => `Aggiungi un nome valido nel file SKILL.md di «${name}».`,
+    pt: ({ name }: Name) => `Adiciona um nome válido ao ficheiro SKILL.md de «${name}».`,
+    ca: ({ name }: Name) => `Afegeix un nom vàlid al fitxer SKILL.md de «${name}».`,
+    ja: ({ name }: Name) => `「${name}」の SKILL.md に有効な名前を追加してください。`,
+    ru: ({ name }: Name) => `Добавьте допустимое имя в файл SKILL.md для «${name}».`,
+    pl: ({ name }: Name) => `Dodaj prawidłową nazwę w pliku SKILL.md dla „${name}”.`,
+    'zh-Hans': ({ name }: Name) => `请在“${name}”的 SKILL.md 中添加有效名称。`,
+    'zh-Hant': ({ name }: Name) => `請在「${name}」的 SKILL.md 中新增有效名稱。`,
+} satisfies Record<SupportedLanguage, (params: Name) => string>;
+
 function copy(words: readonly string[], language: SupportedLanguage) {
     // One shape for every language. Spreading the tables' unions would make the compiler write out every
     // language pair, which exceeds what it can serialize (TS7056).
     const starts: typeof startsAs.en = startsAs[language];
     const comparisons: typeof sourceComparisons.en = sourceComparisons[language];
     const facts: typeof personalFacts.en = personalFacts[language];
-    return { ...starts, ...comparisons, personalFacts: facts, needsCatalogUnavailable: catalogs[language][0], needsCatalogEmpty: catalogs[language][1],
+    return { ...starts, ...comparisons, releaseVersionRequired: releaseVersionRequired[language],
+        invalidSkillName: invalidSkillName[language], personalFacts: facts,
+        needsCatalogUnavailable: catalogs[language][0], needsCatalogEmpty: catalogs[language][1],
         fromMemory: words[0]!, memoryDescription: words[1]!, personalFact: words[2]!,
         skillsDescription: words[3]!, keepPrivate: words[4]!, asIs: words[5]!, generalCopy: words[6]!, reviewFiles: words[7]!,
         binaryKept: words[8]!, noMemory: words[9]!, noSkills: words[10]!, needsDescription: words[11]!, noNeeds: words[12]!,

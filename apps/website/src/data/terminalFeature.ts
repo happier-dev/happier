@@ -10,7 +10,7 @@
  *   local vs remote control      apps/docs/content/docs/features/attach-to-session.mdx:142-152
  *   which agents                 packages/agents/src/manifest.ts — `localControl`
  *                                  claude  { supported, topology: 'exclusive', attachStrategy: 'tmux' }
- *                                  codex   { supported, topology: 'exclusive', attachStrategy: 'tmux' }
+ *                                  codex   { supported, topology: 'shared',    attachStrategy: 'provider_attach' }
  *                                  opencode{ supported, topology: 'shared',    attachStrategy: 'provider_attach' }
  *   pending queue behaviour      apps/docs/content/docs/features/pending-queue.mdx:86-92
  *   permission bridge default    apps/docs/content/docs/providers/claude.mdx:207
@@ -82,9 +82,9 @@ export const CONTROL_ROWS: ReadonlyArray<ControlRow> = [
     {
         id: 'codex',
         agent: 'Codex',
-        topology: 'One at a time',
-        attach: 'tmux',
-        note: 'Same exclusivity. Happier waits for the local turn to finish, abort, or exit before it takes the session back and delivers whatever you queued.',
+        topology: 'Both at once',
+        attach: 'Codex App Server socket',
+        note: 'Codex CLI 0.131.0 or later on macOS and Linux. The terminal and Happier share one App Server session. You can send messages and approve requests from the app while attached. New messages wait for the active turn to finish.',
     },
     {
         id: 'opencode',
@@ -122,7 +122,7 @@ export const TERMINAL_MOVES: ReadonlyArray<{ id: string; title: string; body: st
     {
         id: 'terminal-first',
         title: 'Start in the terminal',
-        body: 'Run `happier` in a repository and you get the default agent with the app attached. `happier codex`, `happier opencode`, `happier antigravity` and the rest of the registry are the same thing pointed at a different CLI. You are in your own terminal, in your own shell, with your own aliases; the app is watching.',
+        body: 'Run `happier` in a repository and you get the default agent with the app attached. Use `happier codex` or `happier opencode` to work in those agents’ terminals and follow the session in the app. You can also start and follow managed sessions in Happier with agents such as Kimi Code or Antigravity.',
     },
     {
         id: 'app-first',
@@ -141,23 +141,12 @@ export const TERMINAL_MOVES: ReadonlyArray<{ id: string; title: string; body: st
     },
 ];
 
-/**
- * What attaching needs. Every feature page needs this section and this is the
- * honest version: tmux has to be on BEFORE the session starts, which is the
- * single most common way this workflow disappoints someone on their first try.
- *
- * The heading used to be "The catch", which told a reader arriving cold that
- * something was wrong without telling them what — a framing where a description
- * belongs. The three requirements are the description: tmux enabled first, the
- * same computer and account, and a daemon that is running for the embedded
- * terminal. Naming them is also the only version of this heading that anyone
- * searches for.
- */
+/** Requirements for local attachment and the embedded terminal. */
 export const TERMINAL_CATCH: ReadonlyArray<string> = [
-    'The one that catches people: on macOS and Linux, attaching to a Claude Code or Codex session started from the app needs tmux integration enabled before that session starts. Turn it on after the fact and the session already running is not attachable — it was never launched inside tmux to begin with. You also have to attach from the same computer that owns the session and the same account that started it.',
+    'Attach from the same computer and account that started the session. Claude Code uses a terminal host on macOS and Linux, so set it up before starting the session. Codex App Server sessions attach through Codex’s own socket without tmux. Earlier Codex versions and Windows can still run remote App Server sessions without local attachment. ACP sessions do not offer local attachment.',
     'Windows does not use tmux. A session there is launched Hidden, in Windows Terminal, or in a console, and `happier attach` focuses the host that already exists instead of reattaching to a multiplexer. That is a per-machine and per-session choice, not a global one.',
     'The embedded terminal needs your daemon running and connected for the computer you are targeting. If the daemon is offline, Happier shows an error state rather than a shell that silently does nothing.',
 ];
 
 /** The one link this page makes into the docs, labelled as a configuration reference. */
-export const TERMINAL_DOCS_URL = 'https://docs.happier.dev/features/attach-to-session';
+export const TERMINAL_DOCS_URL = 'https://docs.happier.dev/sessions/attach-to-session';

@@ -31,6 +31,7 @@ import {
     acquireCanonicalExternalSessionFollowLease,
     canAttemptCanonicalExternalSessionLiveFollow,
 } from './acquireCanonicalExternalSessionFollowLease';
+import { createExternalSessionFollowLeaseManager } from './createExternalSessionFollowLeaseManager';
 import type { ExternalSessionObservationLinkInput } from './resolveExternalSessionObservationLinkInput';
 
 const credentials = {
@@ -235,7 +236,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
             hasMore: false,
             truncated: false,
         })),
-        lifetime: Readonly<{ retirementSignal?: AbortSignal; initialCursor?: string | null }> = {},
+        lifetime: Readonly<{ retirementSignal?: AbortSignal; signal?: AbortSignal; initialCursor?: string | null }> = {},
     ) {
         const loaded = await loadLinkedExternalSession({
             credentials,
@@ -255,6 +256,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
                     pageTranscript,
                     readAfterTranscript,
                 },
+                signal: lifetime.signal,
                 initialCursor: lifetime.initialCursor === undefined ? 'cursor-accepted' : lifetime.initialCursor,
                 maxBytes: 64_000,
                 maxItems: 200,
@@ -266,6 +268,64 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
             pageTranscript,
         };
     }
+
+    it('advances the background observer after its original scoped reader leaves', async () => {
+        const manager = createExternalSessionFollowLeaseManager();
+        const reader = new AbortController();
+        const readAfterTranscript = vi.fn(async () => ({
+            outcome: 'advanced' as const,
+            items: [transcriptItem('reply-after-detach', 31)],
+            nextCursor: 'cursor-after-detach',
+            boundary: 'reply-after-detach',
+            hasMore: false,
+        }));
+        const acquireFollowLease = async () => (
+            await acquire(readAfterTranscript, undefined, { signal: reader.signal })
+        ).lease;
+        const link = { sessionId: rawSession.id, resource, acquireFollowLease };
+        const scopedRefresh = vi.fn(async () => ({ outcome: 'already_current' as const }));
+        try {
+            const scoped = await manager.attachScoped({
+                ...link,
+                acceptedTailCursor: 'cursor-accepted',
+                requestTranscriptRefresh: scopedRefresh,
+            });
+            await manager.setBackgroundFollowEnabled({ ...link, enabled: true });
+            reader.abort();
+            await scoped.release();
+            await manager.requestTranscriptRefresh(link);
+
+            expect(scopedRefresh).not.toHaveBeenCalled();
+            expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(readPersistedMetadata()))
+                .toMatchObject({ lastKnownActivityAtMs: 31 });
+        } finally {
+            await manager.dispose();
+        }
+    });
+
+    it.each(['cursor-accepted', null])('reports and recovers from a transient link read with cursor %s', async initialCursor => {
+        const pageTranscript = vi.fn(async () => ({
+            items: [], nextCursor: null, tailCursor: null as string | null, hasMore: false, truncated: false,
+        }));
+        const readAfterTranscript = vi.fn(async () => ({ outcome: 'already_current' as const }));
+        const { lease } = await acquire(readAfterTranscript, pageTranscript, { initialCursor });
+        try {
+            beforeSessionResponse = async () => { throw new Error('Temporary session store outage'); };
+            await expect(lease.requestTranscriptRefresh?.()).resolves.toMatchObject({ outcome: 'read_failed' });
+            expect(lease.readAcceptedCursor?.()).toBe(initialCursor);
+
+            if (initialCursor === null) {
+                pageTranscript.mockResolvedValueOnce({
+                    items: [], nextCursor: null, tailCursor: 'restored-tail', hasMore: false, truncated: false,
+                });
+            }
+            await lease.requestTranscriptRefresh?.();
+            if (initialCursor === null) expect(lease.readAcceptedCursor?.()).toBe('restored-tail');
+            else expect(readAfterTranscript).toHaveBeenCalledWith(expect.objectContaining({ cursor: initialCursor }));
+        } finally {
+            await lease.release();
+        }
+    });
 
     it('retains the accepted cursor until one bounded authoritative gap resync succeeds', async () => {
         const requestedCursors: string[] = [];
@@ -685,7 +745,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
         expect(sessionReads).toBe(1);
         expect(patchSpy).toHaveBeenCalledOnce();
 
-        await expect(lease.requestTranscriptRefresh?.()).resolves.toBeUndefined();
+        await expect(lease.requestTranscriptRefresh?.()).resolves.toEqual({ outcome: 'read_failed' });
         expect(lease.readAcceptedCursor?.()).toBe('cursor-admitted-source');
         expect(patchSpy).toHaveBeenCalledOnce();
         await lease.release();
@@ -819,7 +879,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
         },
     );
 
-    it('releases transcript demand when canonical observer admission is unavailable', async () => {
+    it.each([false, true])('preserves the canonical observer refusal when releasing transcript demand (cleanup rejects: %s)', async (cleanupRejects) => {
         const loaded = await loadLinkedExternalSession({
             credentials,
             sessionId: rawSession.id,
@@ -844,6 +904,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
             observationProjection: {
                 reconcileTranscriptDemand: async (input) => {
                     demanded.push(input.demanded);
+                    if (!input.demanded && cleanupRejects) throw new Error('observer disposal failed');
                     return input.demanded
                         ? { state: 'reconcile-only' }
                         : { state: 'not-demanded' };

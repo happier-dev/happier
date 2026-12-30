@@ -255,7 +255,7 @@ export async function restoreSessionTargetRelay(input: SessionTargetAuthorityReq
         if (!target) return null;
         const controllerWorkspace = input.controllerWorkspace;
         await serveSessionTargetRelay({ operations: target, lifetime: lifetime.signal, readTrustedCallerPid: input.readTrustedCallerPid,
-            socketPath: input.socketPath, ...(controllerWorkspace
+            socketPath: input.socketPath, reclaimStaleUnixSocket: true, ...(controllerWorkspace
                 ? { workspaceOnly: { holderPath: target.holderPath, rootPath: controllerWorkspace.rootPath } } : {}) });
         if (controllerWorkspace && input.requesterAccountId) {
             registerManagedWorkspaceTarget({ workspace: controllerWorkspace, requesterAccountId: input.requesterAccountId, target });
@@ -515,7 +515,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
             ...(overlapAgentHome ? [prepareEmptyAgentHome()] : []),
         ] as const;
         try {
-            [workspace, executablePath] = await Promise.all(work);
+            [{ workspace }, executablePath] = await Promise.all(work);
         } catch (error) {
             // Cancel the transfers and wait for the already-issued mkdir before Session cleanup.
             stop.abort(error);
@@ -525,7 +525,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
             throw error;
         }
     } else {
-        workspace = await prepareSessionTargetWorkspace(input, signal);
+        ({ workspace } = await prepareSessionTargetWorkspace(input, signal));
     }
     signal.throwIfAborted();
 
@@ -608,9 +608,10 @@ async function startsInHomeFolderOnly(files: NonNullable<Parameters<typeof deliv
 export async function prepareSessionTargetWorkspace(
     input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles' | 'sessionKey'>,
     signal: AbortSignal,
-): Promise<NonNullable<SessionTargetLaunch['workspace']>> {
+): Promise<Readonly<{ workspace: NonNullable<SessionTargetLaunch['workspace']>; directory: string }>> {
     signal.throwIfAborted();
     let workspace = input.workspace;
+    let copiedDirectory: string | undefined;
     if (input.projectFiles && input.projectFiles.selection?.kind !== 'none'
         && !await startsInHomeFolderOnly(input.projectFiles, workspace.hostRoot)) {
         if (input.projectFiles.selection?.kind === 'sync' && !input.projectFiles.prepareSync) {
@@ -652,7 +653,7 @@ export async function prepareSessionTargetWorkspace(
                 .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: keptRoot, signal }) === 'reused') {
                 workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: keptRoot };
                 assertSessionTargetWorkspaceUnambiguous(workspace);
-                return workspace;
+                return { workspace, directory: workspace.targetRoot };
             }
             workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: targetRootPath };
             // The SOURCE owner carries admitted original-Machine bytes; the
@@ -677,6 +678,7 @@ export async function prepareSessionTargetWorkspace(
                 ...(input.projectFiles.selection && 'contentPolicy' in input.projectFiles.selection
                     && input.projectFiles.selection.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
             workspace = materialized.workspace;
+            if (input.projectFiles.selection?.kind !== 'sync') copiedDirectory = materialized.targetRoot;
             if (materialized.outcome === 'copied') input.projectFiles.onWorkspaceSeed?.(materialized.baseline ?? null);
         }
         if (input.projectFiles.selection?.kind === 'sync') {
@@ -690,7 +692,7 @@ export async function prepareSessionTargetWorkspace(
         }
     }
     assertSessionTargetWorkspaceUnambiguous(workspace);
-    return workspace;
+    return { workspace, directory: copiedDirectory ?? workspace.targetRoot };
 }
 
 type AgentCliRelease = Readonly<{ root: string; files: ReadonlyArray<string>; command: string }>;

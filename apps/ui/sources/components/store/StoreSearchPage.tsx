@@ -17,10 +17,11 @@ import { SoftwareMachineSelect, SoftwareTargetsDraftProvider, softwareMachineNam
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import {
+  buildPluginDetailRoute,
   buildPluginListingRoute,
   buildPluginsHomeRoute,
 } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResult';
+import { StoreBrowserExtensionInstallResult } from './StoreBrowserExtensionLinkResult';
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
@@ -56,6 +57,7 @@ import {
   type DirectoryList,
   type DirectoryRow,
 } from './StoreKindPage';
+import { useBundledCrewRows, useBundledWorkflowRows, useIncludedPluginRows } from './storeFromHappierRows';
 import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useCopyAdded } from './catalog/storeAdded';
 import { StoreDirectory, type StoreSearchState } from './StoreSearch';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
@@ -154,18 +156,15 @@ function SearchListing(props: Readonly<{ state: StoreSearchState; presented: boo
   </StoreRegistryIdentityProvider>;
 }
 
-function useGo(
-  tag: string,
-): (
+function useGo(): (
   href: string | Parameters<ReturnType<typeof useRouter>['push']>[0],
 ) => void {
   const router = useRouter();
   return React.useCallback(
     (href) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag });
+      router.push(href as never);
     },
-    [router, tag],
+    [router],
   );
 }
 
@@ -186,7 +185,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const openRegistry = useOpenRegistryItem();
   const addRegistry = useAddRegistryItem();
   const openListing = useOpenStoreListing();
-  const go = useGo('StoreSearchPage.plugin');
+  const go = useGo();
   const { sources, sourceTitle } = state.catalog;
   const pick = <Item,>(items: readonly Item[] | undefined): readonly Item[] =>
     (items ?? []).filter((item) => visible.has(item));
@@ -311,6 +310,13 @@ function useStoreSearchSections(props: SearchSectionsInput) {
     mark: <SoftwareMark item={item} pixelSize={ROW_MARK_PX} />,
   })), [lists.software?.items, visible, props.softwareTarget, openListing]);
 
+  // What ships with the App is found here too, ahead of its kind's catalog rows; a condition other than the kind asks for catalog rows.
+  const unfiltered = Object.keys(filter.filters).every(field => field === 'kind');
+  const openIncluded = React.useCallback((pluginId: string) => go(buildPluginDetailRoute('app', pluginId)), [go]);
+  const bundledWorkflows = useBundledWorkflowRows(state.query, unfiltered && lists.workflow !== undefined);
+  const bundledCrews = useBundledCrewRows(state.query, unfiltered && lists.crew !== undefined, 'slot');
+  const includedPlugins = useIncludedPluginRows(state.query, unfiltered && lists.plugin !== undefined, openIncluded);
+
   const byKind: Readonly<Record<typeof KIND_ORDER[number], readonly DirectoryRow[]>> =
     React.useMemo(
       () => ({
@@ -319,7 +325,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
         pet: rankByTitleMatch(pets, state.query),
         designTemplate: rankByTitleMatch(designTemplates.rows, state.query),
         designSystem: rankByTitleMatch(designSystems.rows, state.query),
-        workflow: rankByTitleMatch(workflows.rows, state.query),
+        workflow: rankByTitleMatch([...bundledWorkflows, ...workflows.rows], state.query),
         asset: rankByTitleMatch(assets.rows, state.query),
         starter: rankByTitleMatch(starter, state.query),
         browserExtension: rankByTitleMatch(browserExtension.rows, state.query),
@@ -327,12 +333,13 @@ function useStoreSearchSections(props: SearchSectionsInput) {
         skill: rankByTitleMatch(skill.rows, state.query),
         agent: rankByTitleMatch([...builtIn, ...agent.rows], state.query),
         provider: rankByTitleMatch(providers, state.query),
-        plugin: rankByTitleMatch(plugins, state.query),
+        plugin: rankByTitleMatch([...includedPlugins, ...plugins], state.query),
         software: rankByTitleMatch(software, state.query),
         ...Object.fromEntries(STORE_LIBRARY_KINDS.map(kind => [kind,
-          rankByTitleMatch(library.rows.filter(row => row.item?.kind === kind), state.query)])) as Record<StoreLibraryKind, readonly DirectoryRow[]>,
+          rankByTitleMatch([...(kind === 'crew' ? bundledCrews : []),
+            ...library.rows.filter(row => row.item?.kind === kind)], state.query)])) as Record<StoreLibraryKind, readonly DirectoryRow[]>,
       }),
-      [app.rows, themes.rows, pets, designTemplates.rows, designSystems.rows, workflows.rows, assets.rows, starter, browserExtension.rows, agent.rows, builtIn, mcp.rows, plugins, providers, skill.rows, software, library.rows, state.query],
+      [app.rows, themes.rows, pets, designTemplates.rows, designSystems.rows, workflows.rows, bundledWorkflows, bundledCrews, includedPlugins, assets.rows, starter, browserExtension.rows, agent.rows, builtIn, mcp.rows, plugins, providers, skill.rows, software, library.rows, state.query],
     );
   const sections = KIND_ORDER.filter((kind) => byKind[kind].length > 0);
   const selectedKind =
@@ -516,6 +523,7 @@ function SearchResults(
     groupAction, list, loading, count, sourceTitle } = useStoreSearchSections(props);
   const phone = !useAppShellColumn().columnVisible;
   const query = state.query.trim();
+  const extensionId = lists.browserExtension ? readWebStoreExtensionId(query) : null;
   // A warm read changes activity, not what the held rows cover or the page's height.
   const partial = filter.result.coverage === 'partial' && count > 0;
   const { setQuery } = state;
@@ -557,7 +565,7 @@ function SearchResults(
         {lists.software && (selectedKind === 'software' || lists.software.items.length > 0 || !!lists.software.error)
           ? <SoftwareSource list={lists.software} target={props.softwareTarget} /> : null}
         {/* A pasted Chrome Web Store link or ID is one result: install that extension. */}
-        {selectedKind === 'all' || selectedKind === 'browserExtension' ? <StoreBrowserExtensionLinkResult query={query} /> : null}
+        {extensionId ? <StoreBrowserExtensionInstallResult extensionId={extensionId} /> : null}
         <SearchDirectory
           kind="search"
           label={t('capabilities.store.discover.title')}
@@ -568,7 +576,7 @@ function SearchResults(
           onClear={clearAll}
           moreNote={partial ? t('capabilities.store.search.partial') : null}
           sourceTitle={sourceTitle}
-          showEmptyState={contributedKinds.length === 0 && readWebStoreExtensionId(query) === null}
+          showEmptyState={contributedKinds.length === 0 && extensionId === null}
           {...(preview ? { groupAction } : {})}
         />
         <ContributedStoreKindSections kinds={contributedKinds} mode="search" presented={props.presented} query={query} filters={filter.filters} />

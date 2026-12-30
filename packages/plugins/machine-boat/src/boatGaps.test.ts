@@ -170,11 +170,11 @@ describe('Boat documented contract gaps', () => {
     } finally { await host.dispose(); }
   });
 
-  it('surfaces degraded health and cannot bootstrap a hung VM as healthy', async () => {
+  it('reports the exact degraded sandbox as present while refusing to bootstrap it', async () => {
     const { host, requests } = await fixture({ health: 'degraded' });
     try {
       expect(MachineProvisionerObservationV1Schema.parse(await host.invokeAction('inspect', { resource: { sandboxId: 'bx_23456789' } })))
-        .toMatchObject({ availability: 'unavailable', power: 'unknown', reason: 'native_resource_degraded' });
+        .toMatchObject({ availability: 'present', power: 'unknown', reason: 'native_resource_degraded' });
       await expect(host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' } }))
         .rejects.toMatchObject({ code: 'native_resource_unavailable' });
       expect(requests.every(request => request.method === 'GET')).toBe(true);

@@ -120,6 +120,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                     code: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
                 });
             },
+            readPublicPageFile: context.services.deploymentTelemetry.readPublicPageFile,
             readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
             onAssignmentsReconciled(assignments) {

@@ -1,11 +1,12 @@
+import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import type { HappierCapabilityFactsInput } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
 import { StoreCatalogChips } from './StoreCatalogChips';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
-import { storeCommunityFacts, storeVerificationLabel } from './catalog/storeCommunityFacts';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified, storeCommunityFacts, storeVerificationLabel } from './catalog/storeCommunityFacts';
 import { storeCuratedRegistryCategories, storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
@@ -30,6 +31,9 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { storeEditorialGroupKey } from './catalog/storeEditorialIdentity';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -44,7 +48,7 @@ import { useStoreOpenReference, useOpenStoreCategory } from './catalog/useStoreO
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { hydrateStoreRegistryIdentity, StoreRegistryIdentityProvider } from './catalog/StoreRegistryIdentity';
 import { StoreListingPaneHost, StoreListingPaneOpenContext, useOpenStoreListing, useStoreListingSelection } from './StoreListing';
-import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResult';
+import { StoreBrowserExtensionInstallResult, StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResult';
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
@@ -64,6 +68,9 @@ import type { SettingsCollectionFilter } from '@/components/settings/shell/setti
 import { StoreDiscover } from './StoreDiscover';
 import { StoreDiscoverItemMark } from './discover/StoreDirectorySection';
 import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
+import { StoreFromHappierSection } from './StoreFromHappierSection';
+import { useBundledCrewRows, useBundledWorkflowRows } from './storeFromHappierRows';
+import { isInvitedStoreKind, StoreKindInvitation } from './StoreKindInvitation';
 import { kindCopy } from './catalog/storeKindCopy';
 export { kindCopy } from './catalog/storeKindCopy';
 import { projectStoreThemeCard, storeThemeSummary, themeSummaryMatchesMode, type StoreThemeItem } from './catalog/storeThemes';
@@ -108,6 +115,7 @@ export type DirectoryRow = Readonly<{
   facts?: HappierCapabilityFactsInput;
   /** Opens its listing (the pane beside the page, or its own page on a phone). */
   open: () => void;
+  disabled?: boolean;
   /** The + : the kind's own Add owner at this exact item. Defaults to `open` (rows whose home is a page). */
   add?: () => void;
   /** Native action wording for a mixed-kind directory. */
@@ -200,7 +208,12 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
   const provider = useVisibleKindList(state.lists.provider, visible, null);
   const library = useVisibleKindList(isStoreLibraryKind(props.kind) ? state.lists[props.kind] : undefined, visible, null);
   const { sourceTitle } = state.catalog;
-  const browsing = !state.query.trim() && Object.keys(filter.filters).length === 0;
+  const unfiltered = Object.keys(filter.filters).length === 0;
+  const browsing = !state.query.trim() && unfiltered;
+  // What ships with the App leads its kind's page whatever any catalog answers; a condition asks for catalog rows.
+  const bundledWorkflows = useBundledWorkflowRows(state.query, props.kind === 'workflow' && unfiltered);
+  const bundledCrews = useBundledCrewRows(state.query, props.kind === 'crew' && unfiltered);
+  const catalogsSpeakForEmpty = bundledWorkflows.length + bundledCrews.length === 0;
   // Which modes a theme covers narrows the Themes page from its filter row, beside the catalog (lab C1).
   const [themeMode, setThemeMode] = React.useState<ThemeProfileMode | null>(null);
   // Only a Community Index counts uses, and it answers whole, so ranking the loaded rows ranks all of them.
@@ -223,31 +236,35 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       filter={filter}
       {...(condition ? { condition } : {})}
     >
+      {props.kind === 'workflow' ? <StoreFromHappierSection kind="workflow" rows={bundledWorkflows} query={state.query}
+        description={t('capabilities.store.startHere.fromHappier.workflow')} /> : null}
+      {props.kind === 'crew' ? <StoreFromHappierSection kind="crew" rows={bundledCrews} query={state.query}
+        description={t('crews.startersDescription')} /> : null}
       {body}
     </StoreKindFrame>
     </StoreRegistryIdentityProvider>
   );
-  // Browsing stays held only while its editorial positions first arrive. A failed cold curation hides nothing: the
-  // kind's own catalogs and built-ins list below, with the curated source's outage line above them (J03).
-  // A retry after a settled failure is not a first arrival: the rows already shown stay (never flash back to loading).
+  // Other browse pages keep their initial editorial wait. A settled curation
+  // failure or a retry leaves the directory's own catalogs visible.
   const curationSettled = React.useRef(false);
   if (!props.curationRead.loading) curationSettled.current = true;
-  if (!(props.kind === 'theme' && state.lists.theme?.items.some(item => item.kind === 'pluginTheme'))
-    && kindPageWaitsForCuration({ browsing, kind: props.kind, curationRead: props.curationRead, settled: curationSettled.current })) return frame(
+  if (kindPageWaitsForCuration({ browsing, kind: props.kind, curationRead: props.curationRead, settled: curationSettled.current })) return frame(
     <SkeletonRows testID={`store.kind.${props.kind}.loading`} rows={5} accessibilityLabel={t('common.loading')} />);
   switch (props.kind) {
-    case 'browserExtension':
+    case 'browserExtension': {
       // A pasted Chrome Web Store link or ID installs that extension, whether or not the catalog lists it or is reachable.
-      return frame(<><StoreBrowserExtensionLinkResult query={state.query} />{browserExtension
+      const extensionId = readWebStoreExtensionId(state.query);
+      return frame(<>{extensionId ? <StoreBrowserExtensionInstallResult extensionId={extensionId} /> : null}{browserExtension
         ? <RegistryDirectory kind="browserExtension" list={browserExtension} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId}
-          showEmptyState={readWebStoreExtensionId(state.query) === null} />
+          showEmptyState={extensionId === null} />
         : <Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle}
-          showEmptyState={readWebStoreExtensionId(state.query) === null} />}</>);
+          showEmptyState={extensionId === null} />}</>);
+    }
     case 'designTemplate':
     case 'designSystem':
     case 'workflow': {
       const list = { designTemplate, designSystem, workflow }[props.kind];
-      if (list) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (list) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} showEmptyState={catalogsSpeakForEmpty} />);
       break;
     }
     case 'asset':
@@ -281,9 +298,10 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       if (provider) return frame(<ProviderDirectory list={provider} query={state.query} presented={props.presented} />);
       break;
     default:
-      if (library) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
+      if (library) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} showEmptyState={catalogsSpeakForEmpty} />);
   }
-  return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle} />);
+  return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle}
+    showEmptyState={catalogsSpeakForEmpty} />);
 }
 
 type KindListEditorial = Readonly<{ curation: readonly unknown[]; sourceFailures: readonly unknown[] }>;
@@ -309,8 +327,9 @@ type KindListParts = Readonly<{ items: readonly unknown[] | undefined; curation:
 /** The one decision on whether a kind page waits for curated positions: only while a cold curation is arriving. */
 export function kindPageWaitsForCuration(input: Readonly<{ browsing: boolean; kind: StoreDirectoryKind;
   curationRead: Readonly<{ hasValue: boolean; loading: boolean }>; settled?: boolean }>): boolean {
-  return input.browsing && input.kind !== 'provider' && !input.curationRead.hasValue && input.curationRead.loading
-    && input.settled !== true;
+  // Themes and Asset packs get their sections from their own list pages.
+  if (input.kind === 'theme' || input.kind === 'asset' || input.kind === 'provider') return false;
+  return input.browsing && !input.curationRead.hasValue && input.curationRead.loading && input.settled !== true;
 }
 
 /** A kind page's frame: header, search with its one condition beside it, the directory, and the listing pane. */
@@ -483,10 +502,12 @@ export function previewSourceSections<Row extends Readonly<{ group: string }>>(i
   });
   if (preview.length === rows.length) return { rows, capped: false };
   const groupAction = (groupKey: string): CollectionGroupAction | null => {
-    const count = counts.get(groupKey) ?? 0;
-    if (count <= STORE_SECTION_PREVIEW_ROWS || !groupKey.startsWith(SOURCE_GROUP_PREFIX)) return null;
+    if (!groupKey.startsWith(SOURCE_GROUP_PREFIX)) return null;
     const sourceId = groupKey.slice(SOURCE_GROUP_PREFIX.length);
-    const known = pages.find(page => page.sourceId === sourceId)?.nextCursor == null && pages.some(page => page.sourceId === sourceId);
+    const count = counts.get(groupKey) ?? 0;
+    const page = pages.find(candidate => candidate.sourceId === sourceId);
+    if (count <= STORE_SECTION_PREVIEW_ROWS && page?.nextCursor == null) return null;
+    const known = page?.nextCursor === null;
     return { label: known ? t('capabilities.store.search.allOf', { count }) : t('capabilities.store.search.all'),
       onPress: () => onSeeSource(sourceId), kind: 'link' };
   };
@@ -838,19 +859,36 @@ function RegistryDirectory(
     return category ? { label: t('capabilities.store.search.allOf', { count: category.total }), kind: 'link',
       onPress: () => openCategory(category.categoryId, category.catalogSourceId) } : preview.groupAction?.(groupKey) ?? null;
   }, [props.query, groups, openCategory, preview.groupAction]);
+  const deferredCategories = React.useMemo(() => props.query.trim() ? [] : props.list.curation.flatMap(page =>
+    page.discovery.categories.flatMap(category => category.deferred ? [{ sourceId: page.sourceId, ...category }] : [])),
+  [props.query, props.list.curation]);
   return (
-    <Directory
-      kind={props.kind}
-      mostUsed={props.mostUsed}
-      {...(props.addLabel ? { addLabel: props.addLabel } : {})}
-      rows={preview.rows}
-      groups={groups}
-      list={preview.list}
-      query={props.query}
-      sourceTitle={sourceTitle}
-      showEmptyState={props.showEmptyState}
-      groupAction={groupAction}
-    />
+    <>
+      <Directory
+        kind={props.kind}
+        mostUsed={props.mostUsed}
+        {...(props.addLabel ? { addLabel: props.addLabel } : {})}
+        rows={preview.rows}
+        groups={groups}
+        list={preview.list}
+        query={props.query}
+        sourceTitle={sourceTitle}
+        showEmptyState={deferredCategories.length ? false : props.showEmptyState}
+        groupAction={groupAction}
+      />
+      {deferredCategories.length ? (
+        <ItemGroup surface="none">
+          {deferredCategories.map(category => (
+            <Item key={storeEditorialGroupKey(category.sourceId, category.id)}
+              testID={`store.kind.${props.kind}.category.${category.id}`}
+              title={category.title}
+              rowRole="catalogRow"
+              onPress={() => openCategory(category.id, category.sourceId)}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
+    </>
   );
 }
 
@@ -940,6 +978,7 @@ export function useAddRegistryItem(): (item: RegistryCatalogItemSummary) => void
 
 /** The directory key of the selected listing, so the row its pane shows reads selected. */
 export function directoryKeyOf(reference: StoreListingReference | null): string | null {
+  if (reference?.type === 'software') return actionInputOptionValueKey(reference.value);
   if (reference?.type === 'pluginTheme') return JSON.stringify(['pluginTheme', reference.reference.pluginId, reference.reference.contributionId]);
   if (reference?.type === 'builtInPet') return `pet|builtIn|${reference.petId}`;
   return reference?.type === 'registryItem' ? `${reference.kind}|${reference.sourceId}|${reference.itemId}` : null;
@@ -1125,10 +1164,12 @@ export type DirectoryList = Readonly<{
 
 const keyOf = (row: DirectoryRow) => row.key;
 
+const directorySelection = { isItemActivatable: (row: DirectoryRow) => !row.disabled };
+
 export function Directory<Row extends DirectoryRow = DirectoryRow>(
   props: Readonly<{
     /** The kind page it belongs to, or `search` for the all-kind results. */
-    kind: StoreDirectoryKind | 'search' | 'software' | 'bot';
+    kind: StoreDirectoryKind | 'search' | 'software' | 'bot' | 'plugin';
     /** The row + verb when it is not Add (Software: Install on…). */
     addLabel?: string;
     /** The open row, for a page that holds its own listing (Software); otherwise the route's selection. */
@@ -1178,7 +1219,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const catalogId = narrowed?.include.length === 1 && narrowed.exclude.length === 0 ? narrowed.include[0]! : null;
   const onClear = props.onClear ?? (() => clearQuery(''));
   const onOpenChange = React.useCallback(
-    (key: string | null) => rows.find((row) => row.key === key)?.open(),
+    (key: string | null) => rows.find((row) => row.key === key && !row.disabled)?.open(),
     [rows],
   );
   // A section titled by its page has no groups of its own.
@@ -1197,7 +1238,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const onwardColor = useUnistyles().theme.colors.text.secondary;
   // One description line keeps a desktop list's rows one height, beside a listing too; a phone row has room for two.
   const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
-  const anatomy = React.useMemo(
+  const rowAnatomy = React.useMemo(
     (): CollectionAnatomy<Row> =>
       ({
         ...buildCapabilityCollectionAnatomy<Row>({
@@ -1210,7 +1251,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           // A row with nothing to add opens its own page: it points onward, as a navigation row does.
           actionContentEndInset: row => row.addable === false ? 0
             : registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
-          action: (row) => row.addable === false ? (
+          action: (row) => row.disabled ? null : row.addable === false ? (
             <Icon name="caret-right" size={ITEM_CHEVRON_SIZE.comfortable} color={onwardColor} />
           ) : (
             <RegistryShelfAddControl
@@ -1226,10 +1267,17 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           accessibilityLabel: row => [row.title, storeVerificationLabel(row.item?.publisher)].filter(Boolean).join(', '),
           testID: row => `store.kind.${props.kind}.row.${row.key}`,
         }),
-        titleMeta: row => <StoreVerifiedBadge publisher={row.item?.publisher} testID={`store.kind.${props.kind}.verified.${row.key}`} />,
       }),
     [addLabel, descriptionLines, onwardColor, props.kind],
   );
+  // The facts line opens with the creator's name; a verified creator's check stands directly after it.
+  const anatomy = React.useMemo((): CollectionAnatomy<Row> => ({
+    ...rowAnatomy,
+    byline: (row, layout) => isStorePublisherVerified(row.item?.publisher)
+      ? storePublisherLine(row.item?.publisher, (row.facts?.extra ?? []).map(fact => typeof fact === 'string' ? fact : fact.text).join(' · '),
+        `store.kind.${props.kind}.verified.${row.key}`)
+      : rowAnatomy.byline?.(row, layout),
+  }), [rowAnatomy, props.kind]);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const loadMore = props.list.nextPage;
   const onLoadMore = React.useCallback(async () => {
@@ -1265,6 +1313,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const catalogTitle = props.sourceTitle ?? ownCatalog.sourceTitle;
   const empty = !props.list.loading && rows.length === 0;
   const section = props.emptyState !== undefined;
+  // Nothing else stands on this page: the outage is its state, and "everything else is here" would be untrue.
+  const outageIsPage = empty && !section && props.showEmptyState !== false;
   return (
     <View style={styles.body}>
       {/* Said once above the results (lab h:unreachable, as Discover does), so rows arriving later only ever land under it.
@@ -1273,7 +1323,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
       {failures.length === 0 ? null : <View style={!section && props.kind !== 'search' ? styles.pageStatus : null}>
       <RegistrySourcesUnavailable
         testID={`store.kind.${props.kind}.failure`}
-        size="line"
+        size={outageIsPage ? 'page' : 'line'}
+        showHiddenNote={!empty || props.showEmptyState === false}
         // One owner for the words: "Couldn't reach {source}" (the failing catalog, else the one this page is
         // narrowed to, else the catalogs), with what the source said behind Details (the Plugins pattern).
         failures={failures.map((failure) => ({
@@ -1285,7 +1336,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
         }))}
       />
       </View>}
-      {empty && props.showEmptyState === false ? null : empty && props.query ? (
+      {empty && (failures.length > 0 || props.showEmptyState === false) ? null : empty && props.query ? (
         // The same inline no-match state Installed uses: what found nothing, and the way to clear it.
         <EmptyState
           testID={`store.kind.${props.kind}.empty`}
@@ -1294,15 +1345,15 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           title={t('capabilities.store.noMatch', { query: props.query })}
           primaryAction={{ label: t('capabilities.store.clear'), onPress: onClear }}
         />
-      ) : empty && section ? props.emptyState : empty ? (
-        // Nothing around it: the page's own state, not a line waiting for rows that aren't there. Under an outage line
-        // the line says why it is empty, so the state does not also say no catalog has been added.
+      ) : empty && section ? props.emptyState : empty && isInvitedStoreKind(props.kind) && Object.keys(directoryState.state?.filters ?? {}).length === 0 ? (
+        <StoreKindInvitation kind={props.kind} />
+      ) : empty ? (
         <EmptyState
           testID={`store.kind.${props.kind}.empty`}
           layout="page"
           scene="noPlugins"
           title={t('capabilities.store.emptyTitle')}
-          {...(failures.length === 0 ? { subtitle: t('capabilities.store.emptyBody') } : {})}
+          subtitle={t('capabilities.store.emptyBody')}
         />
       ) : (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
@@ -1310,6 +1361,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
             testID={`store.kind.${props.kind}.list`}
             model={model}
             anatomy={props.anatomy ?? anatomy}
+            selection={directorySelection}
             accessibilityLabel={
               props.label ?? (props.kind === 'search' ? '' : kindCopy(props.kind).title)
             }

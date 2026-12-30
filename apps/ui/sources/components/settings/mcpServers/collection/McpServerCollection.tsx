@@ -75,8 +75,12 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     const rail = props.variant === 'rail';
     const navigate = React.useCallback((href: string) => {
         // Beside a detail, choosing another item replaces the shown detail instead of stacking history.
-        const result = runGuardedNavigation(() => (rail ? router.replace(href as never) : router.push(href as never)));
-        if (result !== true) fireAndForget(result, { tag: 'McpServerCollection.navigate' });
+        if (rail) {
+            const result = runGuardedNavigation(() => router.replace(href as never));
+            if (result !== true) fireAndForget(result, { tag: 'McpServerCollection.navigate' });
+        } else {
+            router.push(href as never);
+        }
     }, [rail, router]);
     const { settings, serverCount, scope, snapshot, loading, unavailable, reload } = useMcpServersSettings();
     const [query, setQuery] = React.useState('');
@@ -163,7 +167,8 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                     extra: [row.server.transport === 'stdio' ? t('capabilities.mcp.local') : t('capabilities.mcp.remote')],
                 }}
                 status={status}
-                count={toolCount === undefined ? null : t('capabilities.facts.toolCount', { count: toolCount, shown: String(toolCount) })}
+                // A problem says only its status; the tool count speaks for a server that works.
+                count={status || toolCount === undefined ? null : t('capabilities.facts.toolCount', { count: toolCount, shown: String(toolCount) })}
                 density={rail ? 'rail' : 'page'}
                 selected={rail ? selected : undefined}
                 onPress={() => navigate(mcpServerRoute(row.server.id))}
@@ -209,8 +214,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
             showChevron
             {...(rail ? { pressableStyle: collectionListStyles.row } : {})}
             onPress={() => {
-                const result = runGuardedNavigation(() => router.push(SETTINGS_ROUTES.actions as never));
-                if (result !== true) fireAndForget(result, { tag: 'McpServerCollection.builtIn' });
+                router.push(SETTINGS_ROUTES.actions as never);
             }}
         />
     );
@@ -287,7 +291,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
             conditions={filter.tokenRow}
             search={searchable ? { ...search, trailing: filter.filterButton } : null}
             // Two views of one column (P8): the servers you added, and what other agents already run.
-            filters={rail || total > 0 ? {
+            filters={rail || total > 0 || reachMachines.length > 0 ? {
                 targetCount: Math.max(total, 1),
                 content: (
                     <CollectionViewSwitch

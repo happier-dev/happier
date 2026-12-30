@@ -17,8 +17,6 @@ export type MachinesSettingsViewModel = {
     activeServerId: string;
     allMachines: ReturnType<typeof useActiveMachineFacts>;
     hasMachines: boolean;
-    isLoadingMachines: boolean;
-    managedFirstAnswerPending: boolean;
     showMachinesGroupedByServer: boolean;
     visibleMachineGroups: ReturnType<typeof useActiveSelectionMachineGroups>['visibleMachineGroups'];
     managedByServerId: ReturnType<typeof useManagedMachineInventory>['machinesByServerId'];
@@ -67,7 +65,6 @@ export function useMachinesSettingsGroups(readInventory = true) {
     return {
         ...activeSelectionMachineGroups,
         activeServerId: activeServerSnapshot.serverId,
-        activeMachineListStatus: machineListStatusByServerId[activeServerSnapshot.serverId] ?? 'loading',
         allMachines,
     };
 }
@@ -82,18 +79,13 @@ export function useMachinesSettingsInventory() {
 
 export function useMachinesSettingsViewModel(): MachinesSettingsViewModel {
     const inventory = useMachinesSettingsInventory();
-    const { activeServerId, activeMachineListStatus, allMachines, visibleMachineGroups,
+    const { activeServerId, allMachines, visibleMachineGroups,
         showMachinesGroupedByServer, managedInventory, managedByServerId, visibleServerIds } = inventory;
-    const isLoadingMachines = allMachines.length === 0 && (activeMachineListStatus === 'loading' || managedInventory.loading);
-
-    const managedFirstAnswerPending = managedInventory.firstAnswerPending;
 
     return {
         activeServerId,
         allMachines,
         hasMachines: inventory.hasAnyVisibleMachines || Object.values(managedByServerId).some(rows => rows.length > 0),
-        isLoadingMachines,
-        managedFirstAnswerPending,
         showMachinesGroupedByServer,
         visibleMachineGroups,
         managedByServerId,

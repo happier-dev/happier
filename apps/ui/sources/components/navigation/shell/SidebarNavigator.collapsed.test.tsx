@@ -27,11 +27,18 @@ installDisconnectedServerSocketBoundary();
 
 const hoistedState = vi.hoisted(() => ({
     mockPlatformOS: 'web' as 'web' | 'ios',
+    mockIsPad: false,
+    impactAsync: vi.fn(async (_style: string) => {}),
     mockWindowDimensions: { width: 1000, height: 800 },
     mockPathname: '/' as string,
     mockSegments: ['(app)'] as string[],
     routerReplaceMock: vi.fn(),
     dimensionListeners: new Set<() => void>(),
+}));
+
+vi.mock('expo-haptics', () => ({
+    impactAsync: hoistedState.impactAsync,
+    ImpactFeedbackStyle: { Light: 'light' },
 }));
 
 installNavigationShellCommonModuleMocks({
@@ -62,6 +69,7 @@ installNavigationShellCommonModuleMocks({
             () => hoistedState.mockWindowDimensions,
         ),
         Platform: {
+            get isPad() { return hoistedState.mockIsPad; },
             get OS() {
                 return hoistedState.mockPlatformOS;
             },
@@ -143,7 +151,8 @@ vi.mock('@/auth/context/AuthContext', () => ({
   useOptionalAuth: () => ({ isAuthenticated: true }),
 }));
 
-vi.mock('./appRail/AppRail', () => ({
+vi.mock('./appRail/AppRail', async importOriginal => ({
+  ...await importOriginal<typeof import('./appRail/AppRail')>(),
   AppRail: () => React.createElement('AppRail', { testID: 'app-rail' }, null),
 }));
 
@@ -194,6 +203,32 @@ function installResizePointerBoundary() {
 }
 
 describe('SidebarNavigator (collapsed sidebar)', () => {
+  it('gives light feedback once when an iPad resize arms collapse, and respects haptics off', async () => {
+    hoistedState.mockPlatformOS = 'ios';
+    hoistedState.mockIsPad = true;
+    hoistedState.impactAsync.mockClear();
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    try {
+      storage.getState().applyLocalSettings({ hapticsEnabled: true }, { source: 'ui' });
+      const screen = await renderScreen(<SidebarNavigator />);
+      const handle = getResizableSidebarPane(screen.tree).findByProps({ accessibilityRole: 'adjustable' });
+      const move = (dx: number) => act(async () => { handle.props.onPanResponderMove({}, { dx, dy: 0 }); });
+      await act(async () => { handle.props.onPanResponderGrant(); });
+      await move(-80);
+      expect(hoistedState.impactAsync).not.toHaveBeenCalled();
+      await move(-240);
+      await move(-250);
+      expect(hoistedState.impactAsync.mock.calls).toEqual([['light']]);
+      await move(-80);
+      await act(async () => { storage.getState().applyLocalSettings({ hapticsEnabled: false }, { source: 'ui' }); });
+      await move(-240);
+      expect(hoistedState.impactAsync.mock.calls).toEqual([['light']]);
+      await act(async () => { handle.props.onPanResponderTerminate(); });
+    } finally {
+      hoistedState.mockIsPad = false;
+    }
+  });
+
   it('does not save a fold width when the crease appears during an active resize', async () => {
     hoistedState.mockPlatformOS = 'ios';
     const { SidebarNavigator } = await import('./SidebarNavigator');
@@ -379,6 +414,73 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     }
   });
 
+  it('gives the Settings page the column space back when its navigation sidebar is disabled', async () => {
+    hoistedState.mockPathname = '/settings/appearance';
+    hoistedState.mockSegments = ['(app)', 'settings', 'appearance'];
+    storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: true }, { source: 'ui' });
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+    const { Stack } = await import('expo-router');
+    const screen = await renderScreen(<SidebarNavigator />);
+    const navigator = screen.tree.findByType(Stack);
+    const pageLeft = () => screen.tree.findByType(AppShellMaterialFrame).props.leftOffsetPx;
+
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(pageLeft()).toBe(APP_RAIL_WIDTH_PX + 320);
+
+    await act(async () => {
+      storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: false }, { source: 'ui' });
+    });
+    expect(columnPresented(screen.tree)).toBe(false);
+    expect(pageLeft()).toBe(APP_RAIL_WIDTH_PX);
+    expect(screen.tree.findByType(Stack) === navigator).toBe(true);
+
+    await act(async () => {
+      storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: true }, { source: 'ui' });
+    });
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(pageLeft()).toBe(APP_RAIL_WIDTH_PX + 320);
+  });
+
+  it.each([
+    ['sidebarTop', 'app-sidebar-nav:sessions'],
+    ['sidebarBottom', 'app-rail:sessions'],
+  ] as const)('keeps Sessions and the destinations in the column with Settings sidebar disabled in %s', async (presentation, sessionsDestinationId) => {
+    hoistedState.mockPathname = '/settings/appearance';
+    hoistedState.mockSegments = ['(app)', 'settings', 'appearance'];
+    storage.getState().applyLocalSettings({
+      navigationPresentation: presentation,
+      settingsNavSidebarEnabled: true,
+    }, { source: 'ui' });
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+    const { AppShellColumn } = await import('./appRail/AppShellColumn');
+    const screen = await renderScreen(<SidebarNavigator />);
+    const pageLeft = () => screen.tree.findByType(AppShellMaterialFrame).props.leftOffsetPx;
+
+    expect(getSidebar(screen.tree).findAllByType(AppShellColumn).map((node) => node.props.column))
+      .toContainEqual({ kind: 'builtin', id: 'settings' });
+    expect(pageLeft()).toBe(320);
+
+    await act(async () => {
+      storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: false }, { source: 'ui' });
+    });
+
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(pageLeft()).toBe(320);
+    expect(getSidebar(screen.tree).findByType(AppShellColumn).props.column).toEqual({ kind: 'builtin', id: 'sessions' });
+    expect(screen.findByTestId(sessionsDestinationId)).toBeTruthy();
+    expect(screen.findByTestId('app-rail')).toBeNull();
+  });
+
+  it('keeps the Sessions column available with the Settings sidebar disabled', async () => {
+    storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: false }, { source: 'ui' });
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const screen = await renderScreen(<SidebarNavigator />);
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(widthOf(getSidebar(screen.tree))).toBe(320);
+  });
+
   it('keeps public setup routes free of sidebar chrome', async () => {
     hoistedState.mockPathname = '/setup';
     hoistedState.mockSegments = ['(app)', 'setup'];
@@ -521,7 +623,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     tree = (await renderActionSidebar(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
-    await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
+    await act(async () => { handle.props.onPointerDown({ clientX: 320 }); });
     await act(async () => { pointer('pointermove', Math.floor(SIDEBAR_DOCK_MIN_WIDTH_PX / 2) - 1); });
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     await act(async () => { pointer('pointerup', 0); });
@@ -682,7 +784,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     tree = (await renderScreen(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
-    await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
+    await act(async () => { handle.props.onPointerDown({ clientX: 320 }); });
     await act(async () => { pointer('pointermove', 0); });
     await act(async () => { pointer('pointermove', SIDEBAR_DOCK_MIN_WIDTH_PX - 1); });
     await act(async () => { pointer('pointerup', SIDEBAR_DOCK_MIN_WIDTH_PX - 1); });

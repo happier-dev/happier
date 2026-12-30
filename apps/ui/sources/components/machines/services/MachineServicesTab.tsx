@@ -10,7 +10,6 @@ import {
 import { isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import type {
   MachineServiceRowV1,
-  ManagedServiceUnavailableReasonV1,
 } from '@happier-dev/protocol';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -35,7 +34,7 @@ import { deploymentEnvironmentRoute } from '@/components/projects/deployments/de
 import { DeploymentEnvironmentCatalogMark } from '@/components/projects/deployments/rows/DeploymentEnvironmentRow';
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
 import { t } from '@/text';
-import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { MachineServicesListFailure, readMachineServicesListFailure } from './MachineServicesListFailure';
 
 import {
   compareMachineServices,
@@ -45,6 +44,7 @@ import {
   machineServiceIcon,
   machineServiceGroupOf,
   machineServiceStateSpeaks,
+  machineServiceStateLabel,
   machineServiceExpectedStop,
   machineServiceReadFreshness,
 } from './machineServicesPresentation';
@@ -53,10 +53,7 @@ import { MachineDeploymentRolesSection, machineDeploymentRoleRows } from './Mach
 import { MachineServicePage } from './MachineServicePage';
 import { MachineServiceStateWord, machineServiceBylineLead, machineServiceByline, machineServiceColumnFields, renderMachineServicePort } from './machineServiceColumns';
 import { MachineServiceWatchMenu } from './MachineServiceWatchMenu';
-import {
-  useMachineServicesList,
-  type MachineServicesListState,
-} from './useMachineServices';
+import { useMachineServicesList } from './useMachineServices';
 
 type ServicesParams = Extract<MachinePageTabParams, { id: 'services' }>;
 
@@ -80,6 +77,8 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
     serverId: props.serverId,
     machineId: props.machineId,
     active: presented,
+    environmentId: params.environmentId,
+    includeUsage: true,
   });
   const setParams = props.setParams;
   const open = React.useCallback(
@@ -123,8 +122,7 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
 function MachineServicesList(
   props: MachinePageTabBodyProps &
     Readonly<{
-      list: MachineServicesListState &
-        Readonly<{ refresh: () => Promise<void> }>;
+      list: ReturnType<typeof useMachineServicesList>;
       active: boolean;
       onOpen: (serviceId: string | null) => void;
     }>,
@@ -280,21 +278,25 @@ function MachineServicesList(
       byline: (item, layout) => item.kind === 'environment'
         ? t('machineServices.environmentRow.services', { count: item.rows.length })
         : machineServiceByline(item.row, layout?.fieldColumns === true,
-            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined),
-      bylineLead: (item) => item.kind === 'environment' ? environmentLead(item.rows) : machineServiceBylineLead(item.row),
+            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined,
+            list.usageFor(item.row.serviceId)),
+      bylineLead: (item) => {
+        if (item.kind === 'service') return machineServiceBylineLead(item.row);
+        return environments.headers.has(item.environmentId) ? environmentLead(item.rows) : null;
+      },
       // The port it listens on: a mono chip in the row's end column on a phone, the Ports column on a wide page.
       titleMeta: (item) => item.kind === 'service' ? renderMachineServicePort(item.row) : null,
       titleMetaAlign: 'row',
       // Ports, Memory and Up line up in tabular columns (lab `services/list`); the shared list drops them on a phone.
-      fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null),
+      fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null, list.usageFor),
       accessibilityLabel: (item) => item.kind === 'environment'
         ? `${environmentTitle(item.environmentId)}, ${t('machineServices.environmentRow.services', { count: item.rows.length })}`
-        : `${machineServiceDisplayName(item.row)}, ${t(`machineServices.state.${item.row.state}`)}`,
+        : `${machineServiceDisplayName(item.row)}, ${machineServiceStateLabel(item.row)}`,
       testID: (item) => item.kind === 'environment'
         ? `machine-services-environment-${item.environmentId}` : `machine-service-${item.row.serviceId}`,
       columnTitles: { title: t('machineServices.columns.service'), titleMeta: t('machineServices.columns.port') },
     }),
-    [closedEnvironments, environmentLink, environmentTitle, environments.headers, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
+    [closedEnvironments, environmentLink, environmentTitle, environments.headers, list.usageFor, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
       toggleEnvironment],
   );
 
@@ -315,7 +317,7 @@ function MachineServicesList(
     />
   ) : null;
 
-  const state = readListState(list, props.online);
+  const state = readMachineServicesListFailure(list, props.online);
   // Adding here is Manage's: someone who only uses this Machine reads why, where the controls would be.
   const { recipient } = useMachineTabFacts(props.serverId, machineId);
   const recipientLine = <SurfaceFreshnessLine testID="machine-services-recipient" glyph="lock" reason={t('machines.widgets.body.common.recipient')} />;
@@ -326,9 +328,10 @@ function MachineServicesList(
   // only repeat it.
   const answeredEmpty = list.rows !== null && list.rows.length === 0 && !stale;
   // Nothing can be deployed to or watched on a Machine that isn't answering (lab `services/offline`).
+  const canAdd = props.online !== false && !recipient;
   const head = answeredEmpty ? null : (
     <ItemGroup surface="none" description={description} testID="machine-services-lede" actionLayout="adaptive"
-      action={props.online === false || recipient ? undefined : (
+      action={!canAdd ? undefined : (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
           <DeployHereButton onPress={deployHere} />
           <MachineServiceWatchMenu serverId={props.serverId} machineId={machineId} machineName={machineName} rows={rows} />
@@ -345,13 +348,13 @@ function MachineServicesList(
       <ListPresentationProvider value="page" pageInsets="contained">
         <ItemGroup header="none" surface="none">
           {state ? (
-            <StateCard state={state} machineName={machineName} onRetry={() => { void list.refresh(); }} />
+            <MachineServicesListFailure state={state} machineName={machineName} testIDPrefix="machine-services" onRetry={() => { void list.refresh(); }} />
           ) : list.rows?.length === 0 ? (
             // The Services catalogue scene (as the Services page's own empty states), with its two ways to add as one group (B4).
             <SurfaceStateCard testID="machine-services-empty" kind="empty" iconName="hard-drives" scene="nothingListening"
-              title={t('machineServices.empty.title', { machine: machineName })}
-              reason={t('machineServices.empty.body')}
-              {...(recipient ? {} : { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } })}
+              title={recipient ? t('machineServices.noVisibleServices') : t('machineServices.empty.title', { machine: machineName })}
+              reason={recipient ? undefined : t('machineServices.empty.body')}
+              {...(canAdd ? { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } } : {})}
               // With the sentence gone (answered empty) its two ways to add stand here, so the first Watch starts here too (lab `services/empty`).
               {...(answeredEmpty ? { actionFooter: recipient ? recipientLine
                 : <MachineServiceWatchMenu serverId={props.serverId} machineId={machineId} machineName={machineName} rows={rows} /> } : {})} />
@@ -434,80 +437,6 @@ function MachineDeploymentRolesPage(props: MachinePageTabBodyProps & Readonly<{ 
 function environmentLead(rows: readonly MachineServiceRowV1[]): React.ReactNode {
   const speaking = rows.find((row) => machineServiceExpectedStop(row) === null && machineServiceStateSpeaks(row.state));
   return speaking ? <MachineServiceStateWord row={speaking} /> : null;
-}
-
-type ListState =
-  | Readonly<{ kind: 'offline' }>
-  | Readonly<{ kind: 'unavailable'; reason: ManagedServiceUnavailableReasonV1 }>
-  | (Readonly<{ kind: 'error' }> & NonNullable<MachineServicesListState['error']>);
-
-/** A state replaces the table only when there are no rows to keep showing. */
-function readListState(
-  list: MachineServicesListState,
-  online: boolean | null,
-): ListState | null {
-  // A retry shows its progress where the rows will be (the skeleton), not the failure it is replacing.
-  if (list.rows || list.pending) return null;
-  if (list.unavailable)
-    return { kind: 'unavailable', reason: list.unavailable };
-  if (list.error)
-    return online === false
-      ? { kind: 'offline' }
-      : { kind: 'error', ...list.error };
-  return null;
-}
-
-function StateCard(
-  props: Readonly<{
-    state: ListState;
-    machineName: string;
-    onRetry: () => void;
-  }>,
-) {
-  const { state, machineName } = props;
-  const retry = {
-    label: t('common.retry'),
-    onPress: props.onRetry,
-    testID: 'machine-services-retry',
-  };
-  if (state.kind === 'offline') {
-    return (
-      <SurfaceStateCard
-        testID="machine-services-offline"
-        kind="unavailable" iconName="wifi-slash"
-        title={t('machineServices.offline.title', { machine: machineName })}
-        reason={t('machineServices.offline.body')}
-      />
-    );
-  }
-  if (state.kind === 'unavailable') {
-    return (
-      <SurfaceStateCard
-        testID={`machine-services-unavailable-${state.reason}`}
-        kind="unavailable"
-        title={t('machineServices.unavailable.title', { machine: machineName })}
-        reason={
-          state.reason === 'unsupported'
-            ? t('machineServices.unavailable.unsupported')
-            : t('machineServices.unavailable.body')
-        }
-        diagnosticCode={state.reason}
-        {...(state.reason === 'unsupported' ? {} : { action: retry })}
-      />
-    );
-  }
-  const failure = presentActionExecutionFailure({ ok: false, errorCode: state.code, details: state.details }, undefined, { closedCodesOnly: true });
-  return (
-    <SurfaceStateCard
-      testID="machine-services-error"
-      kind="error"
-      title={t('machineServices.error.title')}
-      reason={failure.reason}
-      diagnosticDetail={failure.technicalDetails.filter(detail => detail.key !== 'code').map(detail => `${detail.label}: ${detail.value}`).join('\n')}
-      diagnosticCode={state.code}
-      action={state.retryable === false || describeActionExecutionPrerequisite(state.code) ? undefined : retry}
-    />
-  );
 }
 
 const NO_ROWS: readonly MachineServiceRowV1[] = [];

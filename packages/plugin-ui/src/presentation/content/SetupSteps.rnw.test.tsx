@@ -1,6 +1,8 @@
 import { Text } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
+import { HappierUiEnvironmentProvider } from '../../environment/context.js';
+import { projectHappierUiEnvironment } from '../../environment/projectEnvironment.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 import { HappierSetupSteps, type HappierSetupStep } from './SetupSteps.js';
@@ -141,6 +143,34 @@ describe('setup steps as ordered progress', () => {
     expect(query(view, 'step:verify')?.textContent).not.toContain(
       'Not shown in a line',
     );
+  });
+
+  it('exposes each compact build status beside its title even after recovery without times', () => {
+    const context = createSurfaceContext({ translations: { 'happier.plugin-ui.setupSteps.done': 'Terminé' } });
+    const steps = [
+      { key: 'create', title: 'Create VM', state: 'done' },
+      { key: 'install', title: 'Install Happier', state: 'running' },
+      { key: 'sign-in', title: 'Sign in', state: 'waiting' },
+      { key: 'join', title: 'Join Personal Home', state: 'upcoming' },
+      { key: 'verify', title: 'Verify', state: 'failed' },
+      { key: 'cleanup', title: 'Clean up', state: 'cancelled' },
+    ] as const;
+    const view = mountThroughReactNativeWeb(
+      <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(context)}>
+        <HappierSetupSteps theme={context.theme} variant="compact" renderStateGlyph={renderStateGlyph}
+          steps={steps.map(step => ({ ...step, testID: step.key }))} />
+      </HappierUiEnvironmentProvider>,
+    );
+    try {
+      expect(steps.map(step => {
+        const row = query(view, step.key);
+        const mark = row?.querySelector('[role="img"]');
+        expect(row?.textContent).toContain(step.title);
+        expect(mark?.closest('[aria-hidden="true"]')).toBeNull();
+        return mark?.getAttribute('aria-label');
+      })).toEqual(['Terminé', 'Running', 'Waiting for input', 'Pending', 'Failed', 'Cancelled']);
+      expect(query(view, 'install')?.getAttribute('aria-busy')).toBe('true');
+    } finally { view.unmount(); }
   });
 
   it('places a step\'s one operation at the end of the step, beside its words, apart from the content beneath', () => {

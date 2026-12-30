@@ -141,6 +141,7 @@ const PROVIDER_TYPE_ADDITIONS = [
 ] as const;
 const PROVIDER_RUNTIME_ADDITIONS = [
     'ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1',
+    'HAPPIER_PROVIDER_ATTRIBUTION_HEADERS',
     'OPENAI_RESPONSES_BEARER_TRANSPORT_V1',
     'ProviderBatchJobSchema',
     'ProviderBatchResultSchema',
@@ -153,6 +154,7 @@ const PROVIDER_RUNTIME_ADDITIONS = [
     'formatProviderRequestRoutingV1',
     'PROVIDER_REQUEST_ROUTING_FORMATS_V1',
     'formatReasoningEffortTierLabel',
+    'isHappierProviderAttributionHeader',
     'isLiteralInlineConfigCredential',
     'isOpenAIResponsesBearerDestinationV1',
     'isProviderThinkingSwitchValue',

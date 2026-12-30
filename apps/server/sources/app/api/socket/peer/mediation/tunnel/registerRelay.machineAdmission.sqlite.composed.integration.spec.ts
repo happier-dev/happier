@@ -96,6 +96,7 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
             rooms: new Set([`machine:${machine.id}:${owner.id}`]),
         });
         const forwarded: unknown[] = [];
+        machineSocket.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, (envelope: unknown) => { forwarded.push(envelope); });
         const to = (_room: string) => ({ emit: (_event: string, envelope: unknown) => { forwarded.push(envelope); } });
         const io = Object.assign(new EventEmitter(), { to, local: { to }, sockets: {
             sockets: new Map([[machineSocket.id, machineSocket]]),

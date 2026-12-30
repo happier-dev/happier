@@ -2,6 +2,7 @@ import fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, ExternalActionExecutionAuthorizationV1Schema, SessionInputRequestV1Schema, type ApprovalRequest } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { clientActionAmbiguous } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -30,6 +31,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { createCliActionDeps } from './createCliActionDeps';
 import { SessionMessageSendResultV1Schema, SessionInputRequestV2Schema, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn() }));
@@ -619,7 +621,8 @@ describe('CLI host Message admission', () => {
     const admittedCaller = { kind: 'session' as const, sessionId: sourceSessionId, starterDepth: 0, turnDepth: 0 };
     const source = { sourceSessionId, sourceTurnId: 'ended-turn', sourceInputId: 'run-input', via: 'action' as const,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } };
-    const replay = { artifactId: 'approval-artifact', origin: { surface: 'agent' as const, caller: admittedCaller } };
+    const replay = { artifactId: 'approval-artifact',
+      origin: { authority: 'account_automation' as const, surface: 'agent' as const, caller: admittedCaller } };
     const send = (actionCaller: typeof admittedCaller, approvedActionReplay?: typeof replay) => deps.sessionSendMessage({
       sessionId: receiverSessionId, message: 'Apply the accepted findings', localId: 'approved-replay',
       sessionInputSource: source, context: { surface: 'agent', runtimeRunId: 'run-id', ...(approvedActionReplay ? { approvedActionReplay } : {}) },
@@ -677,7 +680,7 @@ describe('CLI host Message admission', () => {
     expect(content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: { replyIntent: { mode: 'wait' } } } } });
   });
 
-  it.each(['refusal', 'stalled-release', 'approval', 'allow-no-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
+  it.each(['refusal', 'stalled-release', 'approval', 'allow-no-client', 'ambiguous-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
     const sessionId = 'cmv3hostadmissionaaaaaaaaa';
     const localId = 'original-pending-wait';
     const createdAt = Date.now();
@@ -688,9 +691,11 @@ describe('CLI host Message admission', () => {
     const observations: unknown[] = [];
     const approval = { kind: 'approval_request_created', actionId: 'session.pending.sendNow', artifactId: 'guest-approval' } as const;
     const refusalCode = scenario === 'allow-no-client' ? 'client_not_connected'
+      : scenario === 'ambiguous-client' ? 'client_ambiguous'
       : scenario === 'allow-held' ? 'held_by_person'
       : scenario === 'allow-offline' ? 'machine_unavailable' : 'permission_exceeds_ceiling';
-    const result = scenario === 'approval' ? approval : { errorCode: refusalCode, error: refusalCode };
+    const result = scenario === 'approval' ? approval
+      : scenario === 'ambiguous-client' ? clientActionAmbiguous() : { errorCode: refusalCode, error: refusalCode };
     const toolCaches = {
       toolCallCanonicalNameByProviderAndId: new Map<string, { rawToolName: string; canonicalToolName: string }>(),
       permissionToolCallRawInputByProviderAndId: new Map<string, unknown>(),
@@ -1040,6 +1045,7 @@ describe('CLI host Message admission', () => {
     });
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: machineId,
       currentServerId: configuration.activeServerId,
       resolveInstallationId: () => 'api-installation',

@@ -8,12 +8,13 @@ import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema, proje
 import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { leavesConversationWithProvider, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { readTeamCredentialProviderModelSelection, resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -39,7 +40,10 @@ import {
   resolveSessionTransportContext,
   type ResolveSessionTransportContextResult,
 } from './resolveSessionTransportContext';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
+import { prepareDirectTeamModelChange } from './prepareDirectTeamModelChange';
 
 type SetSessionModelLookupFailure = Readonly<Extract<
   ResolveSessionTransportContextResult,
@@ -168,6 +172,7 @@ async function saveModelIntentAsRequester(params: Readonly<{
   credentials: StoredCredentials;
   sessionTarget: ResolvedSessionTransportContext;
   resolveAuthorizationHeaders?: Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders'];
+  commitDirectTeamModel?: Parameters<typeof updateSessionMetadataWithRetry>[0]['commitDirectTeamModel'];
 }>, selection: SessionModelRef, notBefore: number): Promise<void> {
   await updateSessionMetadataWithRetry({
     token: params.credentials.token, credentials: params.credentials,
@@ -175,6 +180,7 @@ async function saveModelIntentAsRequester(params: Readonly<{
     sessionId: params.sessionTarget.sessionId, rawSession: params.sessionTarget.rawSession,
     accountEncryptionCurrentness: params.sessionTarget.accountEncryptionCurrentness,
     updater: createSessionModelIntentCandidate({ selection, notBefore }, undefined).update,
+    commitDirectTeamModel: params.commitDirectTeamModel,
   });
 }
 
@@ -277,6 +283,8 @@ export async function setSessionModel(params: Readonly<{
   /** Retained for caller compatibility; ordering is assigned by the owning CAS/RPC. */
   updatedAt?: number;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
+  context?: ActionExecutorContext;
   callerInputConstraints?: CallerInputConstraintsV1;
   externalAction?: Parameters<typeof callSessionRpc>[0]['externalAction'];
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -289,6 +297,7 @@ export async function setSessionModel(params: Readonly<{
     reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
   });
@@ -300,6 +309,28 @@ export async function setSessionModel(params: Readonly<{
     };
   }
 
+  /** A directly shared model reaches the Session's computer only together with its sealed value. */
+  const prepareDirectCommit = async (requested: TeamCredentialProviderModelSelectionV1,
+    teamCredentialBindings: SessionTeamCredentialBindingIntentListV1, ownMachineId: unknown) => {
+    const machineId = params.externalAction?.context.externalActionExecutionAuthorization?.binding.machineId
+      ?? sessionTarget.rawSession.computerMachineBinding?.machineId
+      ?? ownMachineId;
+    return requested.deliveryMode === 'direct' && typeof machineId === 'string' && machineId
+      && sessionTarget.rawSession.runtimePlacement?.kind !== 'home'
+      ? await prepareDirectTeamModelChange({
+          credentials: params.credentials, serverId: mutationServerId,
+          homeIdentityId: params.context?.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(params.serverFeaturesSnapshot),
+          session: sessionTarget, machineId, selection: requested, teamCredentialBindings,
+          context: params.context ?? params.externalAction?.context,
+          resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
+        })
+      : undefined;
+  };
+  const readOwnerMetadata = () => tryDecryptSessionOwnerMetadataView({
+    credentials: params.credentials, rawSession: sessionTarget.rawSession,
+    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+  });
+
   if (params.unarm) {
     if (sessionTarget.rawSession.active !== true) return { ok: false, code: 'unsupported' };
     const { unsavedIntent, ...result } = SessionModelTransitionResultV1Schema.parse(await callSessionRpc({
@@ -310,15 +341,25 @@ export async function setSessionModel(params: Readonly<{
     }));
     if (unsavedIntent) {
       if (!ownsSession(sessionTarget)) return result.ok ? modelNotSaved(sessionTarget) : { ...result, sessionId: sessionTarget.sessionId };
-      await saveModelIntentAsRequester({ ...params, sessionTarget }, unsavedIntent.ref, unsavedIntent.updatedAt);
+      const { ref, updatedAt } = unsavedIntent;
+      const selection = 'source' in ref ? { v: 2 as const, updatedAt, ref } : null;
+      const shared = readTeamCredentialProviderModelSelection({ modelSelection: selection });
+      try {
+        const commitDirectTeamModel = selection && shared ? await prepareDirectCommit(shared,
+          [sessionModelSelectionV2TeamBindingIntent(selection)], readOwnerMetadata()?.machineId) : undefined;
+        await saveModelIntentAsRequester({ ...params, sessionTarget, commitDirectTeamModel }, ref, updatedAt);
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'session_team_credential_binding_rejected') throw error;
+        // The computer is back on this model already, but the Home keeps the cancelled one until it is chosen again.
+        const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(ref);
+        return { ok: false, status: 'publication_failed_rolled_back', sessionId: sessionTarget.sessionId,
+          activeSelection: result.activeSelection ?? requestedSelection, requestedSelection, reason: projectPluginFailureText(error) };
+      }
     }
     return { ...result, sessionId: sessionTarget.sessionId };
   }
 
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials, rawSession: sessionTarget.rawSession,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-  });
+  const metadata = readOwnerMetadata();
   const teamCredentialModel = params.teamCredentialModel ?? (
     params.modelSelection || params.modelId === undefined || Object.prototype.hasOwnProperty.call(params, 'providerConnectionId') ? null
       : resolveAmbientTeamCredentialModelForModelIntent(metadata, params.modelId)
@@ -336,22 +377,33 @@ export async function setSessionModel(params: Readonly<{
       throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
     }
     const observedActive = sessionTarget.rawSession.active === true;
-    const candidate = createModelIntentV2MetadataCasCandidate({
-      selection: SessionModelSelectionV2Schema.parse({
-        v: 2,
-        updatedAt: 0,
-        ref: {
-          source: 'team_resource',
-          resourceId: requested.resourceId,
-          teamId: requested.teamId,
-          expectedResourceRevision: requested.expectedResourceRevision,
-          deliveryMode: requested.deliveryMode,
-          agentTargetKey: requested.agentTargetKey,
-          modelId: requested.modelId,
-          ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
-        },
-      }),
+    const selection = SessionModelSelectionV2Schema.parse({
+      v: 2,
+      updatedAt: 0,
+      ref: {
+        source: 'team_resource',
+        resourceId: requested.resourceId,
+        teamId: requested.teamId,
+        expectedResourceRevision: requested.expectedResourceRevision,
+        deliveryMode: requested.deliveryMode,
+        agentTargetKey: requested.agentTargetKey,
+        modelId: requested.modelId,
+        ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
+      },
     });
+    const candidate = createModelIntentV2MetadataCasCandidate({ selection });
+    const teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 = [
+      requested.deliveryMode !== 'vendor-native' ? sessionModelSelectionV2TeamBindingIntent(selection) : {
+        v: 1,
+        slot: { kind: 'provider_model' },
+        resourceId: requested.resourceId,
+        expectedResourceRevision: requested.expectedResourceRevision,
+        deliveryMode: requested.deliveryMode,
+        teamId: requested.teamId,
+        ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
+      },
+    ];
+    const commitDirectTeamModel = await prepareDirectCommit(requested, teamCredentialBindings, metadata.machineId);
     try {
       const result = await updateSessionMetadataWithRetry({
         token: params.credentials.token,
@@ -362,15 +414,8 @@ export async function setSessionModel(params: Readonly<{
         accountEncryptionCurrentness: sessionTarget.accountEncryptionCurrentness,
         updater: candidate.update,
         sessionExpectation: observedActive ? undefined : { kind: 'inactive_model_intent' },
-        teamCredentialBindings: [{
-          v: 1,
-          slot: { kind: 'provider_model' },
-          resourceId: requested.resourceId,
-          expectedResourceRevision: requested.expectedResourceRevision,
-          deliveryMode: requested.deliveryMode,
-          teamId: requested.teamId,
-          ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
-        }],
+        teamCredentialBindings,
+        commitDirectTeamModel,
         teamVisibilityGrantConsent: params.teamVisibilityGrantConsent,
       });
       const state = candidate.readState();
@@ -382,9 +427,12 @@ export async function setSessionModel(params: Readonly<{
           reason: 'session_activated_before_team_resource_commit',
         };
       }
-      const appliesOnNextPrompt = params.teamCredentialModel === undefined
-        && requested.deliveryMode === 'brokered'
-        && params.applyTiming === 'next_prompt';
+      const retainedTeamModel = resolveAmbientTeamCredentialModelForModelIntent(metadata, requested.modelId);
+      const appliesOnNextPrompt = (requested.deliveryMode === 'direct' && params.applyTiming !== 'immediate'
+        && (commitDirectTeamModel !== undefined || (retainedTeamModel?.agentTargetKey === requested.agentTargetKey
+          && resolveRetainedTeamProviderBindingRevisionV1(retainedTeamModel, requested) !== null)))
+        || (params.teamCredentialModel === undefined && requested.deliveryMode === 'brokered'
+          && params.applyTiming === 'next_prompt');
       if (observedActive && !appliesOnNextPrompt) {
         return {
           ok: false,

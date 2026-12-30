@@ -89,8 +89,12 @@ not loaded-platform or release availability.
 ## Send from an invoked handler
 
 ```ts
+const clientRequestId = context.invocationId;
+if (!clientRequestId) {
+  throw new PluginError({ code: 'request_id_missing', message: 'This Action needs a host request id.' });
+}
 await context.services.notifications.send({
-  clientRequestId: 'document-review-ready',
+  clientRequestId,
   categoryId: 'document-review-ready',
   title: 'Document review ready',
 }, { signal: context.signal });
@@ -99,7 +103,9 @@ await context.services.notifications.send({
 `context.services.notifications.send` accepts only categories the plugin
 declares, and only channels that category declares. `clientRequestId` is the
 idempotency key: repeating it with the same content replays the recorded
-result instead of dispatching twice. The service also exposes `listCategories`,
+result instead of dispatching twice. In an Action, use `context.invocationId`:
+it stays the same when an approved request is replayed, and each new request gets
+its own. A fixed value would send only once. The service also exposes `listCategories`,
 `listChannels`, `preferences`, and `watchPreferences`.
 
 Use `context.ui.notify(...)` instead when the intent belongs to the current

@@ -13,7 +13,8 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { readAccountChangesCursors, readServerProfileObservations, readSettings, readStoredCredentials } from '@/persistence';
 import { readBugReportLogTail } from '@/diagnostics/bugReportMachineDiagnostics';
 import { collectBugReportMachineDiagnosticsOnHost } from '@/diagnostics/bugReportMachineDiagnosticsLocalDaemon';
-import { normalizeBaseUrl, withAbortTimeout } from '@/diagnostics/httpClient';
+import { withAbortTimeout } from '@/diagnostics/httpClient';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
@@ -24,6 +25,7 @@ export type CollectBugReportDiagnosticsArtifactsInput = {
   contextWindowMs?: number;
   serverUrl: string;
   activeServerId: string;
+  unboundHomeAddress?: true;
   rawArgs: string[];
   sessionId?: string;
   logSelection?: Partial<BugReportLogSelection>;
@@ -139,7 +141,7 @@ export async function collectBugReportDiagnosticsArtifacts(
   }> = [];
 
   const [credentialsOutcome, settingsBundleOutcome] = await Promise.all([
-    readStoredCredentials().catch(() => null),
+    readStoredCredentials({ serverId: input.unboundHomeAddress ? null : input.activeServerId }).catch(() => null),
     Promise.all([
       readSettings(),
       readServerProfileObservations(),
@@ -205,7 +207,7 @@ export async function collectBugReportDiagnosticsArtifacts(
             session: logSelection.session && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.session),
             provider: logSelection.provider && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.provider),
           },
-        }, { maxArtifactBytes: input.maxArtifactBytes });
+        }, { credentials: credentialsOutcome, maxArtifactBytes: input.maxArtifactBytes });
         return { ok: true as const, snapshot };
       } catch (error) {
         return { ok: false as const, error };
@@ -221,7 +223,7 @@ export async function collectBugReportDiagnosticsArtifacts(
       try {
         const lines = resolveBugReportServerDiagnosticsLines(input.contextWindowMs);
         return await withAbortTimeout(6_000, async (signal) => {
-          const response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(input.serverUrl)}/v1/diagnostics/bug-report-snapshot?lines=${lines}`, {
+          const response = await fetchWithCredentialRedirectRefusal(`${resolveServerHttpBaseUrl()}/v1/diagnostics/bug-report-snapshot?lines=${lines}`, {
             method: 'GET',
             headers: {
               ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

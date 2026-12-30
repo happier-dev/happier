@@ -376,6 +376,8 @@ export function HappierSurfaceState(props: HappierSurfaceStateProps) {
         fullWidth
           ? {
               flexDirection: 'column',
+              // A wrapping column is only as wide as its buttons, so one alone would hug the start edge.
+              flexWrap: 'nowrap',
               alignItems: 'stretch',
               alignSelf: 'stretch',
             }
@@ -578,6 +580,9 @@ export function HappierSurfaceState(props: HappierSurfaceStateProps) {
   );
 }
 
+/** In a row beside other controls the line still ends at its container's edge, so its sentence wraps instead of leaving the page. */
+const LINE_BOUNDS = { minWidth: 0, maxWidth: '100%' } as const;
+
 /**
  * One error, empty or waiting line (final-acceptance 10, owner 11-06): the cause on the leading edge and its
  * recovery on the trailing edge of the same row. A failure that carries Details is a small block instead (owner
@@ -621,9 +626,9 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   const openedDetails = details && detailsOpen ? bindings.renderDetailsCode?.(details, 'start') ?? (
     <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable>{details}</HappierText>
   ) : null;
-  // Beside a lone disclosure toggle, the diagnostic uses the space already allocated to that row.
+  // A one-line diagnostic uses the room beside a lone disclosure toggle; a list of facts opens under it, at full width.
   const hasActions = actions.some(Boolean);
-  const detailsBesideToggle = openedDetails && !hasActions && !props.actionSlot;
+  const detailsBesideToggle = openedDetails && !details?.includes('\n') && !hasActions && !props.actionSlot;
   const roundAction = !cause && props.lineActionGlyph && props.action && !details && bindings.renderRoundAction
     ? bindings.renderRoundAction({
       action: props.action,
@@ -678,12 +683,20 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   ) : (
     props.actionSlot
   ));
+  const sentenceRegion = details && props.accessibilitySemantics ? liveRegionProps : undefined;
+  const blockRegion = sentenceRegion ? undefined : liveRegionProps;
   if (cause) {
+    const sentence = (
+      <>
+        {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
+        {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+      </>
+    );
     return (
-      <View>
+      <View style={LINE_BOUNDS}>
         <View
           testID={props.testID}
-          {...liveRegionProps}
+          {...blockRegion}
           style={{
             backgroundColor: bindings.causeFill,
             borderRadius: CAUSE_BLOCK_METRICS.radiusPx,
@@ -692,8 +705,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
             gap: CAUSE_BLOCK_METRICS.gapPx,
           }}
         >
-          {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
-          {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+          {sentenceRegion ? <View {...sentenceRegion} style={{ gap: CAUSE_BLOCK_METRICS.gapPx }}>{sentence}</View> : sentence}
           {lineActions}
           {detailsBesideToggle ? null : openedDetails}
         </View>
@@ -705,11 +717,11 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
     <View
       style={
         props.fillsContainer
-          ? { flexGrow: 1, justifyContent: 'center' }
-          : undefined
+          ? { ...LINE_BOUNDS, flexGrow: 1, justifyContent: 'center' }
+          : LINE_BOUNDS
       }
     >
-      <View {...liveRegionProps}>
+      <View {...blockRegion}>
         <HappierStateLine
           testID={props.testID}
           icon={props.glyph}
@@ -722,15 +734,15 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
           below={detailsBesideToggle ? undefined : openedDetails}
         >
           {props.lineSubtitle != null ? (
-            <View>
+            <View {...sentenceRegion}>
               {bindings.renderText({ role: 'lineTitle', metrics: textMetrics, children: props.lineText })}
               {bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle })}
             </View>
-          ) : bindings.renderText({
-            role: 'line',
-            metrics: textMetrics,
-            children: props.lineText,
-          })}
+          ) : sentenceRegion ? (
+            <View {...sentenceRegion}>
+              {bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineText })}
+            </View>
+          ) : bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineText })}
         </HappierStateLine>
       </View>
       {/* With Details offered the toggle is the QA handle; the code stays out of the tree until opened. */}

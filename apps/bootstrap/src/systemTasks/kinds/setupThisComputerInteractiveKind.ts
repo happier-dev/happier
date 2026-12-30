@@ -375,7 +375,7 @@ export type SetupThisComputerInteractiveDeps = Readonly<{
    */
   upgradeCliForTokenOnlyPairing: (params: FirstPartyAcquisitionOptions & Readonly<{ releaseChannel?: PublicReleaseRingId }>) => Promise<boolean>;
   /** Makes `happier` resolve in a new terminal. Ancillary: never gates readiness (see `run`). */
-  exposeHappierCliOnPath: () => Promise<HappierCliPathExposureResult>;
+  exposeHappierCliOnPath: (releaseRing?: PublicReleaseRingId) => Promise<HappierCliPathExposureResult>;
 }>;
 
 /**
@@ -409,7 +409,7 @@ export function createSetupThisComputerInteractiveTaskKind(
       const parsed = parseSetupThisComputerInteractiveParams(ctx.params);
       const releaseRing = parsed.channel ? normalizeBootstrapChannel(parsed.channel).releaseChannel : undefined;
       // R12: the first step, before anything is acquired or written.
-      const answeredCliChoice = deps.cliChoice
+      const answeredCliChoice = deps.cliChoice && releaseRing !== 'alpha'
         ? await askCliChoice(ctx, deps.cliChoice, {
           reconsider: parsed.reconsiderCli === true,
           reapplyRecorded: parsed.convergeCliChoice === true,
@@ -551,7 +551,7 @@ export function createSetupThisComputerInteractiveTaskKind(
       // the result when it has settled by then (the common case, against seconds of pairing and
       // service work); machine settings › Terminal owns reading and repairing PATH either way,
       // through the `cli.pathExposure.*` kinds.
-      const pathExposure = observePathExposure(deps.exposeHappierCliOnPath());
+      const pathExposure = observePathExposure(deps.exposeHappierCliOnPath(releaseRing));
 
       const settledGuidance = guidance;
 
@@ -970,7 +970,7 @@ export function createProductionSetupThisComputerInteractiveDeps(): Pick<
     },
     createFlowExecutor: createLocalSetupFlowExecutor,
     upgradeCliForTokenOnlyPairing: async ({ releaseChannel, signal, onProgress }) => {
-      const fact = readLocalCliUpdateFact({ ...(releaseChannel ? { releaseRing: releaseChannel } : {}) });
+      const fact = await readLocalCliUpdateFact({ ...(releaseChannel ? { releaseRing: releaseChannel } : {}) });
       if (!fact?.managed || !fact.updateAvailable) return false;
       const updated = await updateManagedLocalFirstPartyComponent({
         componentId: 'happier-cli',
@@ -1007,13 +1007,13 @@ export function createProductionSetupThisComputerInteractiveDeps(): Pick<
         // The resolver answers with the chosen CLI, so its own `service install` rewrites each launcher.
         executor: createLocalHappierJsonExecutor({ releaseRing, signal }),
         services,
-        happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env),
+        happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, releaseRing),
         releaseRing,
         exclude,
       }),
     },
-    exposeHappierCliOnPath: async () => await ensureHappierCliPathExposure({
-      binDir: resolveManagedCliBinDir(process.env),
+    exposeHappierCliOnPath: async (releaseRing) => await ensureHappierCliPathExposure({
+      binDir: resolveManagedCliBinDir(process.env, releaseRing),
       processEnv: process.env,
     }),
   };

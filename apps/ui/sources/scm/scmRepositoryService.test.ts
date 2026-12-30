@@ -13,6 +13,7 @@ import { storage } from '@/sync/domains/state/storage';
 import type { ScmWorkingSnapshot as UiScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { EMPTY_SCM_CAPABILITIES } from './core/snapshotMappers';
 import { ScmRepositoryService, snapshotToScmStatus } from './scmRepositoryService';
+import { selectScmChangedFiles } from './scmStatusFiles';
 
 type ScmTransportRequest = Readonly<{
     machineId: string;
@@ -268,7 +269,7 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(2));
     });
 
-    it('re-reads a held full list by its revision and keeps the held snapshot when the Machine answers unchanged', async () => {
+    it('refreshes the Session observation and retains its file rows when the full list is unchanged', async () => {
         setScmState({ sessions: { session_1: createSessionFixture({ id: 'session_1',
             metadata: { machineId: 'machine-a', path: '/repo', host: 'tester.local' } }) } });
         const listed = makeScmSnapshot({ listRevision: 'rev-1' });
@@ -278,7 +279,11 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         expect(statusRpcMock.mock.calls[0]?.[0].payload.knownListRevision).toBeUndefined();
 
         statusRpcMock.mockResolvedValueOnce({ success: true, unchanged: true });
-        await expect(service.fetchSnapshotForSession('session_1')).resolves.toBe(held);
+        const observed = await service.fetchSnapshotForSession('session_1');
+        expect(observed!.fetchedAt).toBeGreaterThan(held!.fetchedAt);
+        expect(observed?.entries).toBe(held?.entries);
+        expect(selectScmChangedFiles(observed!)).toBe(selectScmChangedFiles(held!));
+        expect(service.readCachedSnapshotForSession('session_1')).toBe(observed);
         expect(statusRpcMock.mock.calls[1]?.[0].payload.knownListRevision).toBe('rev-1');
         // A poorer delivery is another answer: it never offers the full list's revision.
         statusRpcMock.mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ detail: 'summary', entries: [] }) });
@@ -686,6 +691,24 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         })).toEqual(result);
     });
 
+    it.each(['/', 'c:/'])('reads a cached snapshot at %s from a subdirectory', async rootPath => {
+        statusRpcMock.mockResolvedValue({
+            success: true,
+            snapshot: makeScmSnapshot({
+                projectKey: '',
+                repo: { isRepo: true, rootPath, backendId: 'git', mode: '.git', worktrees: [] },
+            }),
+        });
+
+        const service = new ScmRepositoryService();
+        const result = await service.fetchSnapshotForMachinePath({ machineId: 'machine-a', path: rootPath });
+
+        expect(result?.projectKey).toBe(`machine-a:${rootPath}`);
+        expect(service.readCachedSnapshotForMachinePath({
+            machineId: 'machine-a', path: `${rootPath}subdir`,
+        })).toEqual(result);
+    });
+
     it('defaults missing capabilities to fully disabled regardless of backend id', async () => {
         setScmState({
             sessions: {
@@ -716,40 +739,42 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
 });
 
 describe('ScmRepositoryService.fetchWorktreesEnrichment', () => {
-    it('uses the dedicated worktrees enrichment rpc and caches the result by machine path', async () => {
+    it.each(['/repo', '/', 'c:/'])('uses the dedicated enrichment RPC and caches worktrees under %s', async rootPath => {
+        const prefix = rootPath.endsWith('/') ? rootPath : `${rootPath}/`;
+        const featurePath = `${prefix}.worktrees/feature`;
         enrichmentRpcMock.mockResolvedValue({
             success: true,
             worktrees: [
-                { path: '/repo', changeCount: 4, lastActivityAt: 1_700_000_000_000 },
-                { path: '/repo/.worktrees/feature', changeCount: 0, lastActivityAt: 1_699_000_000_000 },
+                { path: rootPath, changeCount: 4, lastActivityAt: 1_700_000_000_000 },
+                { path: featurePath, changeCount: 0, lastActivityAt: 1_699_000_000_000 },
             ],
         });
 
         const service = new ScmRepositoryService();
         const result = await service.fetchWorktreesEnrichment({
             machineId: 'machine-a',
-            path: '/repo',
-            worktreePaths: ['/repo', '/repo/.worktrees/feature'],
+            path: rootPath,
+            worktreePaths: [rootPath, featurePath],
         });
 
         expect(enrichmentRpcMock).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-a', method: RPC_METHODS.SCM_WORKTREES_ENRICHMENT,
             payload: expect.objectContaining({
-                cwd: '/repo',
-                worktreePaths: ['/repo', '/repo/.worktrees/feature'],
+                cwd: rootPath,
+                worktreePaths: [rootPath, featurePath],
                 outcomeVersion: 1,
             }),
         }));
         expect(result).toEqual([
-            { path: '/repo', changeCount: 4, lastActivityAt: 1_700_000_000_000 },
-            { path: '/repo/.worktrees/feature', changeCount: 0, lastActivityAt: 1_699_000_000_000 },
+            { path: rootPath, changeCount: 4, lastActivityAt: 1_700_000_000_000 },
+            { path: featurePath, changeCount: 0, lastActivityAt: 1_699_000_000_000 },
         ]);
         expect(service.readCachedWorktreesEnrichment({
             machineId: 'machine-a',
-            path: '/repo/subdir',
-            worktreePaths: ['/repo/.worktrees/feature'],
+            path: `${prefix}subdir`,
+            worktreePaths: [featurePath],
         })).toEqual([
-            { path: '/repo/.worktrees/feature', changeCount: 0, lastActivityAt: 1_699_000_000_000 },
+            { path: featurePath, changeCount: 0, lastActivityAt: 1_699_000_000_000 },
         ]);
     });
 
@@ -907,15 +932,17 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         expect(statusRpcMock.mock.calls[3]?.[0].payload.entriesPage).toEqual({ limit: 1, cursor: 1, path: 'second.ts' });
     });
 
-    it('re-reads a held machine-path full list by its revision and keeps the held snapshot when unchanged', async () => {
+    it('refreshes the machine-path observation and retains its file rows when the full list is unchanged', async () => {
         statusRpcMock.mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ projectKey: '', repo: { rootPath: '/Users/tester/repo' }, listRevision: 'rev-1' }) });
         const service = new ScmRepositoryService();
         const target = { machineId: 'machine-a', path: '~/repo' };
         const held = await service.fetchSnapshotForMachinePath(target);
         statusRpcMock.mockResolvedValueOnce({ success: true, unchanged: true });
-        await expect(service.fetchSnapshotForMachinePath(target)).resolves.toBe(held);
+        const observed = await service.fetchSnapshotForMachinePath(target);
+        expect(observed!.fetchedAt).toBeGreaterThan(held!.fetchedAt);
+        expect(observed?.entries).toBe(held?.entries);
         expect(statusRpcMock.mock.calls[1]?.[0].payload.knownListRevision).toBe('rev-1');
-        expect(service.readCachedSnapshotForMachinePath(target)).toBe(held);
+        expect(service.readCachedSnapshotForMachinePath(target)).toBe(observed);
     });
 
     it('does not retain a standalone page as a complete snapshot', async () => {
@@ -995,13 +1022,17 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
     });
 
     it('keeps facts cached separately for sibling directories with literal whitespace', async () => {
-        statusRpcMock.mockImplementation(async ({ payload }) => ({
-            success: true,
-            snapshot: makeScmSnapshot({
-                repo: { rootPath: payload.cwd },
-                branch: { head: payload.cwd === '/repo ' ? 'selected' : 'sibling' },
-            }),
-        }));
+        statusRpcMock.mockImplementation(async ({ payload }) => {
+            const { cwd } = payload;
+            if (typeof cwd !== 'string') throw new Error('Expected the status request to include a working directory');
+            return {
+                success: true,
+                snapshot: makeScmSnapshot({
+                    repo: { rootPath: cwd },
+                    branch: { head: cwd === '/repo ' ? 'selected' : 'sibling' },
+                }),
+            };
+        });
         const service = new ScmRepositoryService();
         const sibling = { machineId: 'machine-a', path: '/repo', detail: 'facts' } as const;
         const selected = { ...sibling, path: '/repo ' };

@@ -7,6 +7,8 @@ import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const routerBack = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 const announce = vi.hoisted(() => vi.fn());
@@ -15,7 +17,7 @@ const focusedItems = vi.hoisted(() => [] as string[]);
 const scrollToIndex = vi.hoisted(() => vi.fn());
 const virtualWindow = vi.hoisted(() => ({ enabled: false }));
 const platform = vi.hoisted(() => ({ OS: 'ios' }));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBack, push: routerPush }, params: () => routeParams.current }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBack, push: routerPush, replace: routerReplace, canGoBack: () => history.canGoBack }, params: () => routeParams.current }).module);
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock, createFocusablePressableMock } = await import('@/dev/testkit/mocks/reactNative');
     const native = await createReactNativeWebMock();
@@ -103,7 +105,7 @@ beforeEach(async () => {
     focusedItems.length = 0;
     scrollToIndex.mockClear();
     announce.mockClear();
-    routerBack.mockReset();
+    routerBack.mockReset(); routerReplace.mockReset(); history.canGoBack = true;
     routerPush.mockReset();
     openedUrl.mockReset().mockResolvedValue(true);
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
@@ -213,12 +215,24 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
     it.each([
         ['remove', 'team-directory-source-remove'],
         ['searchGroups', 'directory-groups-search'],
+        ['pause', 'team-directory-source-pause'],
+        ['resume', 'team-directory-source-resume'],
+        ['workosSetup', 'team-directory-source-open-workos'],
     ] as const)('reveals the virtual %s search anchor after the source read settles', async (setting, controlId) => {
         const anchor = DIRECTORY_SOURCE_SETTINGS.settings[setting].anchor;
         routeParams.current = { setting: anchor };
         virtualWindow.enabled = true;
         const held = createDeferred<void>();
-        harness.answer(serverId, sourcePath, { body: teamDirectorySourceFixture({ allowedActions: ['teams.directory.sources.remove'] }), respondAfter: held.promise });
+        harness.answer(serverId, sourcePath, {
+            body: teamDirectorySourceFixture({
+                state: setting === 'resume' ? 'paused' : 'active',
+                allowedActions: setting === 'resume'
+                    ? ['teams.directory.sources.resume']
+                    : ['teams.directory.sources.remove', 'teams.directory.sources.pause'],
+                workosAdminPortalConnectionId: 'connection-1',
+            }),
+            respondAfter: held.promise,
+        });
         answerGroups(Array.from({ length: 30 }, (_, index) => directoryGroup(`external-group-${index}`)));
         const screen = await renderDetail('team-directory-source-loading');
         expect(screen.findByTestId(controlId)).toBeNull();
@@ -253,6 +267,15 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await wakeTeams();
         await waitForHomeGovernance(() => expect(textOf(screen, 'directory-group:external-group-1')).toContain('identityAdministration.mappedTo: identityAdministration.mappedGroupNotVisible'));
         expect(textOf(screen, 'directory-group:external-group-1')).not.toContain('Retained hidden name');
+    });
+    it('keeps projected Directory Group counts, including a known zero', async () => {
+        answerGroups([directoryGroup(), { ...directoryGroup('unknown-group'), memberCount: null, boundAccountCount: null, unboundPeopleCount: null }]);
+        const screen = await renderDetail('directory-group:external-group-1');
+        const known = textOf(screen, 'directory-group:external-group-1');
+        expect(known).toContain('teams.groups.memberCount(count=4)');
+        expect(known).toContain('teams.authentication.directory.people.boundAccountCount(count=4)');
+        expect(known).toContain('teams.authentication.directory.people.unboundPeopleCount(count=0)');
+        expect(textOf(screen, 'directory-group:unknown-group')).not.toContain('Count');
     });
     it('opens a full directory page of mapping labels without point-reading every Group', async () => {
         answerGroups(Array.from({ length: 50 }, (_, index) => directoryGroup(`external-group-${index}`, { state: 'bound', mode: 'native_target', bindingId: `binding-${index}`, teamGroupId: `group-${index}`, teamGroupName: teamGroupFixture({ name: `Team Group ${index}` }).name })));
@@ -315,6 +338,24 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await screen.pressByTestIdAsync('team-directory-source-sync');
         await waitForHomeGovernance(() => expect(requestsAt(`${sourcePath}/sync`)).toHaveLength(1));
     });
+    it('distinguishes a linked Account from a Team member', async () => {
+        const person = {
+            v: 1, sourceId: 'source-1', displayName: 'Directory person', email: null,
+            externalLogin: null, state: 'active', sourceLabel: 'Example directory',
+        };
+        harness.answer(serverId, `${sourcePath}/people`, { body: TeamDirectoryPeoplePageV1Schema.parse({
+            items: [
+                { ...person, id: 'linked', externalUserId: 'external-linked', accountBinding: { state: 'bound', accountId: 'account-2', teamMembershipId: null } },
+                { ...person, id: 'member', externalUserId: 'external-member', accountBinding: { state: 'bound', accountId: 'account-3', teamMembershipId: 'membership-1' } },
+                { ...person, id: 'unbound', externalUserId: 'external-unbound', accountBinding: { state: 'unbound' } },
+            ],
+            nextCursor: null,
+        }) });
+        const screen = await renderDetail('directory-person:linked');
+        expect(textOf(screen, 'directory-person:member')).toContain('teams.authentication.directory.people.member');
+        expect(textOf(screen, 'directory-person:unbound')).toContain('teams.authentication.directory.people.provisioned');
+        expect(textOf(screen, 'directory-person:linked')).toContain('teams.authentication.directory.people.accountLinked');
+    });
     it('does not substitute Group administration for authentication authority', async () => {
         answerTeam({ manageAuthentication: false, manageGroups: true });
         const screen = await renderDetail('team-directory-source-forbidden');
@@ -332,6 +373,23 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         harness.answer(serverId, `${sourcePath}/sync`, { status: 409, body: { error: 'directory_sync_needs_attention' } });
         await screen.pressByTestIdAsync('team-directory-source-sync');
         await waitForHomeGovernance(() => expect(textOf(screen, 'team-directory-source-action-error')).toBe('identityAdministration.errorSyncPaused'));
+    });
+    it.each(['requested', 'coalesced'] as const)('presents the %s Sync receipt before another source read arrives', async (status) => {
+        if (status === 'coalesced') await harness.requireUiApproval(serverId, 'teams.directory.sources.sync');
+        const screen = await renderDetail();
+        const held = createDeferred<void>();
+        harness.answer(serverId, sourcePath, { body: teamDirectorySourceFixture(), respondAfter: held.promise });
+        harness.answer(serverId, `${sourcePath}/sync`, { body: {
+            v: 1, status, source: teamDirectorySourceFixture(),
+        } });
+        try {
+            await screen.pressByTestIdAsync('team-directory-source-sync');
+            const receipt = `teams.authentication.directory.syncReceipt.${status}`;
+            await waitForHomeGovernance(() => expect(textOf(screen, 'team-directory-source-sync-receipt')).toBe(receipt));
+            expect(announce).toHaveBeenCalledWith(receipt);
+        } finally {
+            await act(async () => held.resolve());
+        }
     });
     it('uses Sync as Retry and restores its ordinary label after recovery', async () => {
         harness.answer(serverId, sourcePath, { body: teamDirectorySourceFixture({ state: 'needs_attention', allowedActions: ['teams.directory.sources.sync'], error: { code: 'directory_source_permission_lost', retryable: false } }) });
@@ -362,11 +420,13 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await waitForHomeGovernance(() => expect(requestsAt(sourcePath).length).toBeGreaterThan(before));
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
-    it('removes a source once after real preflight and native Ask', async () => {
+    it.each([true, false])('removes a source once after real preflight and native Ask (page before it: %s)', async (canGoBack) => {
+        history.canGoBack = canGoBack;
         await harness.requireUiApproval(serverId, 'teams.directory.sources.remove');
         const screen = await renderDetail();
         await screen.pressByTestIdAsync('team-directory-source-remove');
-        await waitForHomeGovernance(() => expect(routerBack).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(canGoBack ? routerBack : routerReplace).toHaveBeenCalledOnce());
+        expect(routerReplace.mock.calls).toEqual(canGoBack ? [] : [[`/settings/teams/${encodeURIComponent(serverId)}/team-1/authentication/directory`]]);
         // The page checks the source first; the confirmation then reads what the removal would lock.
         expect(requestsAt(`${sourcePath}/removal-impact`)).toHaveLength(2);
         expect(Modal.confirm).toHaveBeenCalledOnce();
@@ -420,6 +480,21 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await act(async () => screen.findByTestId('directory-group-map-create')?.props.onKeyDown({ key: 'Escape' }));
         expect(screen.findByTestId('directory-group-map-create')).toBeNull();
         expect(focusedItems.at(-1)).toBe('directory-group:external-group-0');
+    });
+    it('does not offer mapping controls for a deleted Directory Group', async () => {
+        const mapped = directoryGroup('deleted-mapped-group', {
+            state: 'bound', mode: 'native_target', bindingId: 'binding-1', teamGroupId: 'team-group-1', teamGroupName: null,
+        });
+        answerGroups([directoryGroup(), { ...directoryGroup('deleted-group'), state: 'deleted' }, { ...mapped, state: 'deleted' }]);
+        const screen = await renderDetail('directory-group:deleted-group');
+        expect(screen.findByTestId('directory-group:external-group-1')?.props.disabled).not.toBe(true);
+        expect(screen.findByTestId('directory-group:deleted-group')?.props.disabled).toBe(true);
+        expect(textOf(screen, 'directory-group:deleted-group')).toContain('teams.authentication.directory.people.state.deleted');
+
+        await screen.pressByTestIdAsync('directory-group:deleted-mapped-group');
+        expect(screen.findByTestId('directory-group-map-create')).toBeNull();
+        expect(screen.findByTestId('directory-group-remove-mapping')?.props.disabled).not.toBe(true);
+        expect(screen.findByTestId('directory-group-remove-mapping')).not.toBeNull();
     });
     it('shows existing Groups directly and closes the chooser with Cancel', async () => {
         answerNativeGroups([teamGroupFixture({ id: 'team-group-1', name: 'Platform Engineering' })]);

@@ -71,7 +71,7 @@ export async function discoverScmRepositories(input: Readonly<{
         },
       );
 
-      const hasCandidates = markerOutcomes.some((outcome) => outcome.kind === 'candidate');
+      const candidateCount = markerOutcomes.filter((outcome) => outcome.kind === 'candidate').length;
       const resolveCandidates = async (registry?: ScmHostingAddressRegistry) => {
         return await mapWithConcurrency(
           markerOutcomes,
@@ -86,12 +86,13 @@ export async function discoverScmRepositories(input: Readonly<{
             const { rootPath } = outcome;
             try {
               const origin = await runScmCommand({ bin: 'git', cwd: rootPath,
-                args: ['config', '--local', '--get', 'remote.origin.url'], signal: input.signal });
+                args: ['remote', 'get-url', 'origin'], signal: input.signal });
               input.signal?.throwIfAborted();
-              // Git's exit 1 with no diagnostic means this repository has no origin.
               if (!origin.success) {
-                if (origin.exitCode === 1 && !origin.stderr.trim()) return {};
-                return { skipped: { rootPath, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                // git remote exits 2 when the named remote is absent.
+                if (origin.exitCode === 2) return {};
+                return { skipped: { rootPath, errorCode: origin.executableMissing
+                  ? SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
                   error: origin.stderr || 'Repository origin is unavailable.' } };
               }
               const address = await resolveScmHostingRepositoryAddress({
@@ -118,7 +119,7 @@ export async function discoverScmRepositories(input: Readonly<{
         );
       };
 
-      const settled = hasCandidates
+      const settled = candidateCount > 0
         ? await withScmHostingProviderRegistry(
           { registry: input.hostingProviderRegistry, signal: input.signal },
           (registry) => resolveCandidates(registry),
@@ -130,6 +131,12 @@ export async function discoverScmRepositories(input: Readonly<{
       for (const item of settled) {
         if (item.match) matches.push(item.match);
         if (item.skipped) skipped.push(item.skipped);
+      }
+      const gitMissing = skipped.filter(item => 'errorCode' in item
+        && item.errorCode === SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED);
+      // No checkout could be asked for its origin: that is a missing tool, not an empty folder.
+      if (candidateCount > 0 && gitMissing.length === candidateCount) {
+        return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED, error: 'Git is not installed' };
       }
       return { success: true, matches, skipped };
     } catch (error) {

@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -84,6 +86,8 @@ function createIngressHarness() {
         disable: (principalRef: string) => transition(principalRef, 'disabled'),
         revoke,
         handleAuthenticatedEvent,
+        proveListener: async (challenge: string) => [...principals.values()].map(({ token }) =>
+            createHmac('sha256', token).update(`happier-hook-listener:${challenge}`).digest('base64url')),
     } satisfies QualifiedExternalSessionHookTransportIngress;
     return { ingress, principals, createPrincipal, handleAuthenticatedEvent };
 }
@@ -496,11 +500,11 @@ describe('qualified External Session hook transport', () => {
             secretFile: rotated.secretFile,
             payload: { session_id: 'successor-native-session' },
         });
+        // The hook with the replaced secret gets no proof, so its event never leaves it.
+        expect(restartedHarness.handleAuthenticatedEvent.mock.calls.map(([event]) => event.nativePayload))
+            .toEqual([{ session_id: 'successor-native-session' }]);
         await expect(
             restartedHarness.handleAuthenticatedEvent.mock.results[0]?.value,
-        ).resolves.toEqual({ state: 'rejected' });
-        await expect(
-            restartedHarness.handleAuthenticatedEvent.mock.results[1]?.value,
         ).resolves.toEqual({ state: 'admitted', facts: 0 });
 
         await restarted.revokeDurableCredential({
@@ -876,7 +880,36 @@ describe('qualified External Session hook transport', () => {
             payload: { session_id: 'must-not-reach-handler' },
         });
 
-        expect(result).toMatchObject({ code: 0, stdout: '', stderr: '[happier hook] Hook server returned HTTP 403\n' });
+        expect(result).toMatchObject({ code: 0, stdout: '', stderr: '[happier hook] Hook secret unavailable\n' });
         expect(harness.handleAuthenticatedEvent).not.toHaveBeenCalled();
+    });
+
+    it('sends neither its secret nor the answer to a listener that cannot prove it knows the secret', async () => {
+        const { listener } = await createListener();
+        const credential = await listener.createOrReuseCredential(credentialInput);
+        const token = (await readFile(credential.secretFile, 'utf8')).trim();
+        await listener.stop();
+        const received: string[] = [];
+        const stranger = createHttpServer(async (request, response) => {
+            received.push(`${request.url} ${JSON.stringify(request.headers)}`);
+            for await (const chunk of request) received.push(String(chunk));
+            response.writeHead(200).end(`${'a'.repeat(43)}\n`);
+        });
+        stranger.listen(listener.port, '127.0.0.1');
+        await once(stranger, 'listening');
+        try {
+            const result = await runForwarder({
+                port: listener.port,
+                eventId: credential.eventId,
+                secretFile: credential.secretFile,
+                payload: { last_assistant_message: 'private-last-answer' },
+            });
+            expect(result).toMatchObject({ code: 0, stdout: '', stderr: '[happier hook] Hook listener is not this Happier\n' });
+            expect(received).toHaveLength(1);
+            expect(received.join()).not.toContain(token);
+            expect(received.join()).not.toContain('private-last-answer');
+        } finally {
+            stranger.close();
+        }
     });
 });

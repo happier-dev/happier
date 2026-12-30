@@ -1,9 +1,10 @@
+import { WORKSPACE_FILE_UNSUPPORTED } from '../workspaces/manifestSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { WorkflowAuthoredProducerRefSchema } from './workflowReferenceV1.js';
+import { WorkflowAuthoredProducerRefSchema, WorkflowAuthoredResultReferenceSchema } from './workflowReferenceV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/selectionOriginV1.js';
 import { SessionPlacementSelectionV1Schema, SessionPresetPlacementV1Schema, SessionProjectFilesSourceV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 
@@ -50,11 +51,16 @@ export const WorkflowWorkspaceSelectionSchema = lazyZodSchema(() => z.discrimina
   z.strictObject({ kind: z.literal('new_worktree'), source: WorkflowWorktreeSourceSchema,
     displayName: z.optional(z.string().check(z.trim(), z.minLength(1))),
     baseRef: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+    /** An absent optional result uses the ordinary configured base. A present result must be a committed revision. */
+    baseRevision: z.optional(WorkflowAuthoredResultReferenceSchema),
   }),
 ]));
 export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelectionSchema>;
 
 const WorkflowWorkspacePathSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+/** A terminal Workflow result may publish the committed revision for a replay on another computer. */
+export const WORKFLOW_CONTINUATION_REVISION_RESULT_V1 = 'continuationRevision';
+
 export const WorkflowCommittedRevisionV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{40,64}$/)));
 
 /**
@@ -136,7 +142,8 @@ export type WorkflowRunsOnTargetV1 = z.infer<typeof WorkflowRunsOnTargetV1Schema
 export function placeWorkflowPoolRunV1(target: Readonly<{ serverId: string; machineId: string }>,
   { projectFiles, projectFilesSource }: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'>): WorkflowProjectTargetV1 {
   return { machineId: target.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1,
-    ...(projectFiles ? { sessionPlacement: { kind: 'machine', target: { serverId: target.serverId, machineId: target.machineId }, projectFiles,
+    ...(projectFiles || projectFilesSource ? { sessionPlacement: { kind: 'machine', target: { serverId: target.serverId, machineId: target.machineId },
+      ...(projectFiles ? { projectFiles } : {}),
       ...(projectFilesSource ? { projectFilesSource } : {}) } } : {}) };
 }
 
@@ -169,9 +176,28 @@ export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.str
   expectedHeadSha: z.optional(WorkflowCommittedRevisionV1Schema),
 }));
 export type WorkflowAcceptedWorkspaceTargetV1 = z.infer<typeof WorkflowAcceptedWorkspaceTargetV1Schema>;
+export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 = 'project_files_copy_unavailable';
+export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 = 'project_files_copy_source_offline';
+export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1 = 'project_files_copy_source_unreadable';
+
+export const WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1 = [
+  WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
+  WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
+  WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
+  'machines_unreachable',
+  'machines_unreachable_no_relay',
+] as const;
+type WorkflowProjectFilesCopyRefusalV1 = typeof WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1[number];
+
+export function isWorkflowProjectFilesCopyRefusalV1(code: string | undefined): code is WorkflowProjectFilesCopyRefusalV1 {
+  return WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1.some(refusal => refusal === code);
+}
+
 export type WorkflowAcceptedWorkspaceTargetPreparation =
   | Readonly<{ ok: true; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1 }>
-  | Readonly<{ ok: false; code: 'workspace_unavailable' | 'workspace_conflict' | 'committed_revision_unavailable' | 'workflow_in_place_not_available' | 'agent_isolation_unavailable' }>;
+  | Readonly<{ ok: false; code: 'workspace_unavailable' | 'workspace_conflict' | 'committed_revision_unavailable' | 'workflow_in_place_not_available' | 'agent_isolation_unavailable' | WorkflowProjectFilesCopyRefusalV1
+    | 'automation_rearm_required' }>
+  | Readonly<{ ok: false; code: typeof WORKSPACE_FILE_UNSUPPORTED; message?: string }>;
 
 export const WorkflowWorkspaceCreationIntentV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_worktree'),

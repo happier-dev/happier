@@ -15,8 +15,6 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { mutateNotificationChannelCatalog, readNotificationChannelCatalogInTx } from './channelRows';
 
-const internal = z.strictObject({ error: z.literal('internal') });
-
 const notificationChannelsEntityTagOnSend = createScopedHttpEntityTagOnSend({
   varyHeaders: ['Authorization'],
   resolveScopeKey: (request) => {
@@ -41,28 +39,27 @@ const notificationChannelsEntityTagOnSend = createScopedHttpEntityTagOnSend({
 export function registerNotificationChannelRoutes(app: Fastify): void {
   const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
   app.get(NOTIFICATION_CHANNELS_ROUTE_V1, { preHandler: app.authenticate, onSend: notificationChannelsEntityTagOnSend, config,
-    schema: { response: { 200: asServerProtocolZod(NotificationChannelCatalogReadResponseV1Schema), 304: z.undefined(), 500: internal } },
+    schema: { response: { 200: asServerProtocolZod(NotificationChannelCatalogReadResponseV1Schema), 304: z.undefined() } },
   }, async (request, reply) => {
-    try { return reply.send(await inReadSnapshot(tx => readNotificationChannelCatalogInTx(tx, { accountId: request.userId }), { singleStatementRead: true })); }
-    catch { return reply.code(500).send({ error: 'internal' }); }
+    return reply.send(await inReadSnapshot(tx => readNotificationChannelCatalogInTx(tx, { accountId: request.userId }), { singleStatementRead: true }));
   });
   app.post(NOTIFICATION_CHANNELS_ROUTE_V1, { preHandler: app.authenticate, config,
     schema: { body: asServerProtocolZod(NotificationChannelCatalogMutationV1Schema),
       response: { 200: asServerProtocolZod(NotificationChannelCatalogMutationResponseV1Schema),
-        403: PresentUserRequiredResponseSchema, 426: AccountStoredContentUpgradeRequiredV1Schema, 500: internal } },
+        403: PresentUserRequiredResponseSchema, 426: AccountStoredContentUpgradeRequiredV1Schema } },
   }, async (request, reply) => {
     let settingsMutation = request.body.settingsMutation;
+    let homeEnv: NodeJS.ProcessEnv | undefined;
     if (settingsMutation) {
       await requirePresentUser(request, reply);
       if (reply.sent || !await enforceProfilePreservingSettingsWriterCompatibilityForHttpRequest(request, reply)) return;
-      const requestHomeEnv = await readRequestHomeEnv(request);
-      if (!isServerFeatureEnabledForRequest('sessions.following', requestHomeEnv)) {
+      homeEnv = await readRequestHomeEnv(request);
+      if (!isServerFeatureEnabledForRequest('sessions.following', homeEnv)) {
         const { remoteAlertPolicy: _suppressedPolicy, ...admitted } = settingsMutation;
         settingsMutation = admitted;
       }
     }
-    try { return reply.send(await mutateNotificationChannelCatalog({ accountId: request.userId,
-      authentication: readTeamOperationAuthenticationFromRequest(request), ...request.body, settingsMutation })); }
-    catch { return reply.code(500).send({ error: 'internal' }); }
+    return reply.send(await mutateNotificationChannelCatalog({ accountId: request.userId,
+      authentication: readTeamOperationAuthenticationFromRequest(request), ...request.body, settingsMutation, homeEnv }));
   });
 }

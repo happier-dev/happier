@@ -1,6 +1,8 @@
 import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { db } from '@/storage/db';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { isArtifactDesignBuildBlobInTx } from './artifactDesignBuildReferences';
 import { inTx } from '@/storage/inTx';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { artifactBlobCandidateStorageKey as artifactConversionBlobKey, artifactBlobConversionUploadPrefix, artifactBlobRejectedUploadReuseKey, completeArtifactBlobCandidateCustodyInTx, openArtifactBlobBytes, prepareArtifactBlobWrite, discardArtifactBlobCandidate, type ArtifactBlobRow, type PreparedArtifactBlobWrite } from './artifactBlobService';
@@ -23,11 +25,15 @@ export async function stageArtifactBlobAccountEncryptionConversion(input: Readon
     accountId: string; artifactId: string; blobId: string; content: PrivateBinaryContentInput;
 }>): Promise<ArtifactBlobAccountEncryptionStageV1> {
     const source = await db.artifactBlob.findFirst({ where: { id: input.blobId, artifactId: input.artifactId,
-        artifact: { accountId: input.accountId } }, include: { artifact: { select: { currentBlobId: true,
+        artifact: { accountId: input.accountId, deletedAt: null } }, include: { artifact: { select: { currentBlobId: true, kind: true,
             account: { select: { encryptionMode: true } }, revisions: { select: { blobId: true } } } } } });
     const targetMode = input.content.t === 'plain' ? 'plain' : 'e2ee';
-    if (!source || source.encryptionMode !== source.artifact.account?.encryptionMode || source.encryptionMode === targetMode
-        || (source.artifact.currentBlobId !== source.id && !source.artifact.revisions.some(row => row.blobId === source.id))) {
+    if (!source || source.encryptionMode !== source.artifact.account?.encryptionMode || source.encryptionMode === targetMode) {
+        throw new Error('Artifact conversion source is unavailable');
+    }
+    const selected = source.artifact.currentBlobId === source.id || source.artifact.revisions.some(row => row.blobId === source.id);
+    if (!selected && (decodeArtifactKindV1(source.artifact.kind).kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1
+        || !await isArtifactDesignBuildBlobInTx(db, input.artifactId, source.id))) {
         throw new Error('Artifact conversion source is unavailable');
     }
     const candidate = await prepareArtifactBlobWrite({ ...input, blob: { blobId: input.blobId, content: input.content } });

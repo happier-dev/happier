@@ -24,7 +24,10 @@ export type SaveFileAsArtifactDialogProps = CustomModalInjectedProps & Readonly<
     /** Where the copy comes from, in one quiet line ("docs › specs · 1.8 MB · from MacBook Pro"). */
     sourceFacts: string;
     /** Opens the created Artifact. */
-    onOpenArtifact?: (artifactId: string) => void;
+    onOpenArtifact?: (artifactId: string) => void | Promise<void>;
+    onOpenLatest?: () => void;
+    /** The copy is kept to be shared: the window says so, and the share window that follows asks who gets it. */
+    share?: boolean;
 }>;
 
 /**
@@ -54,16 +57,21 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
     // Once the copy exists it can be opened, even when sharing it with the Team then failed or waits for approval.
     const savedId = model.receipt?.artifactId ?? null;
     const close = () => { model.dismiss(); props.onClose(); };
+    const [sharing, setSharing] = React.useState(false);
+    const openKept = async (artifactId: string) => {
+        if (!props.onOpenArtifact) return;
+        if (!props.share) { props.onClose(); void props.onOpenArtifact(artifactId); return; }
+        // The share window reads the kept copy first. This one stays, busy, until that one stands.
+        setSharing(true);
+        try { await props.onOpenArtifact(artifactId); } finally { props.onClose(); }
+    };
     const submit = async () => {
         const artifactId = await model.submit();
-        if (artifactId && props.onOpenArtifact) {
-            props.onClose();
-            props.onOpenArtifact(artifactId);
-        }
+        if (artifactId) await openKept(artifactId);
     };
     // Who can see it: the source's Team when it has one. While that is read the choice keeps its place with
     // Only you; when it can't be read the copy stays private and the line says why (never a guessed Team).
-    const audience = model.team ? [
+    const audience = props.share ? null : model.team ? [
         { id: 'private' as const, label: t('files.pane.page.artifactOnlyYou') },
         { id: 'team' as const, label: model.team.name },
     ] : model.audienceLoading || model.audienceUnavailable ? [
@@ -71,32 +79,37 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
     ] : null;
     const shareFailed = status.kind === 'failed' && status.receipt !== undefined && model.team !== null;
     const quota = status.kind === 'failed' && !status.receipt ? status.failure.quota : undefined;
-    const statusLine = shareFailed && model.team ? t('files.pane.page.artifactShareFailed', { team: model.team.name })
+    const statusLine = model.sourceChanged ? null
+        : shareFailed && model.team ? t('files.pane.page.artifactShareFailed', { team: model.team.name })
         : status.kind === 'failed' && !quota ? t('files.pane.page.artifactFailed')
         : status.kind === 'approval' ? t('files.pane.page.artifactApproval') : null;
     return (
         <ModalCardFrame
             testID="save-as-artifact-dialog"
-            title={t('files.pane.page.artifactTitle')}
-            subtitle={model.folder ? t('files.pane.page.artifactFolderDescription') : t('files.pane.page.artifactDescription')}
+            title={t(props.share ? 'files.pane.page.artifactShareTitle' : 'files.pane.page.artifactTitle')}
+            subtitle={model.folder ? t('files.pane.page.artifactFolderDescription')
+                : t(props.share ? 'files.pane.page.artifactShareDescription' : 'files.pane.page.artifactDescription')}
             onClose={close}
             dimensions={{ width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, size: 'dialog' }}
             footer={(
                 <View style={styles.footer}>
                     {statusLine ? <Text testID="save-as-artifact-status" style={[styles.status, status.kind === 'failed' ? { color: theme.colors.state.danger.textForeground } : null]}>{statusLine}</Text> : null}
                     <RoundButton testID="save-as-artifact-cancel" display="inverted" title={t('common.cancel')} onPress={close} />
-                    {savedId && props.onOpenArtifact ? (
+                    {savedId && props.onOpenArtifact && !sharing ? (
                         // The copy exists: Open it; when only sharing failed, sharing again is the one primary.
                         <RoundButton testID="save-as-artifact-open" title={t('files.pane.page.artifactOpen')}
                             display={shareFailed ? 'inverted' : undefined}
-                            onPress={() => { props.onClose(); props.onOpenArtifact?.(savedId); }} />
+                            onPress={() => { void openKept(savedId); }} />
                     ) : null}
-                    {shareFailed ? (
+                    {model.sourceChanged ? (props.onOpenLatest ? (
+                        <RoundButton testID="save-as-artifact-open-latest" title={t('files.pane.page.artifactOpenLatest')}
+                            onPress={() => { close(); props.onOpenLatest?.(); }} />
+                    ) : null) : shareFailed ? (
                         <RoundButton testID="save-as-artifact-retry-share" title={t('common.retry')}
                             disabled={!model.canSubmit} loading={model.busy} onPress={() => { void submit(); }} />
-                    ) : savedId && props.onOpenArtifact ? null : (
-                        <RoundButton testID="save-as-artifact-save" title={t('files.pane.page.artifactSave')}
-                            disabled={!model.canSubmit} loading={model.busy} onPress={() => { void submit(); }} />
+                    ) : savedId && props.onOpenArtifact && !sharing ? null : (
+                        <RoundButton testID="save-as-artifact-save" title={t(props.share ? 'common.continue' : 'files.pane.page.artifactSave')}
+                            disabled={!model.canSubmit || sharing} loading={model.busy || sharing} onPress={() => { void submit(); }} />
                     )}
                 </View>
             )}
@@ -111,6 +124,10 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
                         {props.sourceFacts ? <Text style={styles.sourceFacts} numberOfLines={1}>{props.sourceFacts}</Text> : null}
                     </View>
                 </View>
+                {model.sourceChanged ? (
+                    // Said beside the file it is about: a whole sentence doesn't fit next to the buttons on a phone.
+                    <Text testID="save-as-artifact-source-changed" accessibilityRole="alert" style={styles.changed}>{t('files.pane.page.artifactSourceChanged')}</Text>
+                ) : null}
                 <View style={styles.field}>
                     <Text nativeID="save-as-artifact-title-label" style={styles.label}>{t('files.pane.page.artifactTitleLabel')}</Text>
                     <FieldTextInput testID="save-as-artifact-title" value={model.title} onChangeText={model.setTitle}
@@ -176,6 +193,10 @@ const styles = StyleSheet.create((theme) => ({
     sourceFacts: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+    },
+    changed: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.primary,
     },
     field: {
         gap: theme.space.s6,

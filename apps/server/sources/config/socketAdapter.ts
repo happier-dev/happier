@@ -1,16 +1,18 @@
+import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { SERVER_RUNTIME_SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries";
 import type { RedisStreamsAdapterOptions } from "@socket.io/redis-streams-adapter";
 import { Adapter, ClusterAdapter, type BroadcastOptions } from "socket.io-adapter";
 
 import { getSocketAdapterFromEnv, isRedisStreamsEnabled, type SocketAdapter } from "./backends";
-import { parseIntEnv } from "./env";
 import {
     REDIS_SOCKET_BLOCK_RESPONSE_GRACE_MS,
     REDIS_SOCKET_STALL_TIMEOUT_MS,
     REDIS_SOCKET_STALE_TIMER_GRACE_MS,
 } from "./socketClusterRedis";
 
-export const DEFAULT_REDIS_STREAMS_ADAPTER_MAX_LEN = 200_000;
-export const DEFAULT_REDIS_STREAMS_ADAPTER_READ_COUNT = 2_000;
+const { HAPPIER_SOCKET_ADAPTER_MAXLEN, HAPPIER_SOCKET_ADAPTER_READ_COUNT } = SERVER_RUNTIME_SERVER_CONFIG;
+export const DEFAULT_REDIS_STREAMS_ADAPTER_MAX_LEN = HAPPIER_SOCKET_ADAPTER_MAXLEN.default;
+export const DEFAULT_REDIS_STREAMS_ADAPTER_READ_COUNT = HAPPIER_SOCKET_ADAPTER_READ_COUNT.default;
 
 /**
  * A healthy blocking read must return before the dedicated client's silent
@@ -61,16 +63,8 @@ export function readRedisStreamsAdapterOptionsFromEnv(
         // Sharded Pub/Sub would require Redis 7 shard-channel commands and ACL
         // surface with no current consumer.
         useShardedPubSub: false,
-        maxLen: parseIntEnv(
-            env.HAPPIER_SOCKET_ADAPTER_MAXLEN ?? env.HAPPY_SOCKET_ADAPTER_MAXLEN,
-            DEFAULT_REDIS_STREAMS_ADAPTER_MAX_LEN,
-            { min: 1 },
-        ),
-        readCount: parseIntEnv(
-            env.HAPPIER_SOCKET_ADAPTER_READ_COUNT ?? env.HAPPY_SOCKET_ADAPTER_READ_COUNT,
-            DEFAULT_REDIS_STREAMS_ADAPTER_READ_COUNT,
-            { min: 1 },
-        ),
+        maxLen: readServerConfig(env, HAPPIER_SOCKET_ADAPTER_MAXLEN),
+        readCount: readServerConfig(env, HAPPIER_SOCKET_ADAPTER_READ_COUNT),
         blockTimeInMs: REDIS_STREAMS_ADAPTER_BLOCK_TIME_MS,
         // The RPC/tunnel/event/transfer corridor can carry Buffer, ArrayBuffer,
         // and typed-array payloads, so binary detection must stay on.

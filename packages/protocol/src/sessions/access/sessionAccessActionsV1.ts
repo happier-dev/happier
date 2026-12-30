@@ -33,6 +33,7 @@ export const SessionAccessGrantSetActionInputV1Schema = lazyZodSchema(() => z.st
   subject: PrincipalRefV1Schema,
   accessLevel: SessionAccessLevelV1Schema,
   canApprovePermissions: z.boolean(),
+  atLeastView: SessionGrantIntentV1Schema._zod.def.options[0].shape.atLeastView,
   requiredTeamCredential: z.optional(RequiredSessionTeamCredentialV1Schema),
 }).check(z.superRefine(({ sessionId: _sessionId, requiredTeamCredential: _requiredTeamCredential, ...grant }, context) => {
   const parsed = SessionGrantIntentV1Schema.safeParse(grant);

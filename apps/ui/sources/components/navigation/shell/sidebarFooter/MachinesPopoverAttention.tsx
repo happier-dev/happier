@@ -5,6 +5,7 @@ import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/mac
 import { HAPPIER_COLLECTION_LIST_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { reportGuardWayBackFailure } from '@/components/machines/guard/activity/useGuardWayBack';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
 import {
     describeAutomaticAction,
@@ -24,6 +25,7 @@ import { Item, ItemTitleQualifier } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { machineGuardStore } from '@/sync/domains/machines/guard/machineGuardStore';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
@@ -207,19 +209,34 @@ export const MachinesSinceYouLastLooked = React.memo(function MachinesSinceYouLa
     );
 });
 
-const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>) {
+export const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>) {
+    const execution = useMountedActionExecution(props.entry.serverId);
+    return <GuardReceipt key={JSON.stringify([props.entry.serverId, props.entry.machineId, props.action.entryId])}
+        {...props} execution={execution} />;
+});
+
+function GuardReceipt(props: Readonly<{
+    entry: MachineAttentionEntry;
+    action: MachineResourceAutomaticActionV1;
+    execution: ReturnType<typeof useMountedActionExecution>;
+}>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const execution = useMountedActionExecution(props.entry.serverId);
+    const { execution } = props;
     const [undoing, setUndoing] = React.useState(false);
     const [undone, setUndone] = React.useState(false);
     const undo = async () => {
         setUndoing(true);
         try {
-            const result = await execution.execute('machines.guard.activity.undo', {
-                serverId: props.entry.serverId, machineId: props.entry.machineId, entryId: props.action.entryId,
+            const { serverId, machineId } = props.entry;
+            const expectedAccountId = execution.binding?.scope.accountId ?? null;
+            const result = await execution.executeForPresentation('machines.guard.activity.undo', {
+                serverId, machineId, entryId: props.action.entryId,
             });
+            if (!result) return;
+            machineGuardStore.refreshMachine({ serverId, machineId, expectedAccountId });
             if (result.ok) setUndone(true);
+            else reportGuardWayBackFailure(result);
         } finally {
             setUndoing(false);
         }
@@ -241,7 +258,7 @@ const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entr
             ) : null}
         </View>
     );
-});
+}
 
 // The group stands on the collection column's geometry (its rows' text edge, glyph column and glyph gap), so a machine
 // that needs you shares its mark, name and readings edges with the machine rows below it.

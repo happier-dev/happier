@@ -28,7 +28,7 @@ export const diagnosticFailure = { ok: false, errorCode: 'action_failed', error:
 
 // Real Unix HTTP + MCP SDK server is the CLI's network boundary. It deliberately
 // binds one owner independently of the untrusted CLI --session-id argument.
-export async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: Pick<ReturnType<typeof createActionExecutor>, 'execute'>) {
+export async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: Pick<ReturnType<typeof createActionExecutor>, 'execute'>, options?: { includeDirectTools?: boolean }) {
   const root = await mkdtemp(join(tmpdir(), 'happier-agent-tools-'));
   const socketPath = join(root, 'mcp.sock');
   const bearer = 's'.repeat(43);
@@ -47,6 +47,7 @@ export async function openSessionMcpBoundary(useHappierOwner = false, actionExec
       : new Server({ name: 'owning-session', version: '1' }, { capabilities: { tools: {} } });
     if (actionExecutor && mcp instanceof McpServer) {
       const bridge = createActionToolExecutorBridge({ surface: 'agent', actionsSettings: deploymentSettings, defaultSessionMachineId: 'runtime-machine',
+        prepareContributedToolInputAtExecution: true,
         executor: { execute: (actionId, input, context) => actionExecutor.execute(actionId, input, {
           ...context, serverId: 'home', runtimeAccountId: 'owner',
           actionCaller: { kind: 'session', sessionId: actionSessionId, starterDepth: 0, turnDepth: 0 },
@@ -56,7 +57,7 @@ export async function openSessionMcpBoundary(useHappierOwner = false, actionExec
       const inventory = createHappierToolInventory({ surface: 'agent' });
       registerHappierMcpBuiltInTools(mcp, { sessionId: actionSessionId, surface: 'agent',
         toolInventory: prepareHappierMcpToolInventory({ sessionId: actionSessionId, inventory: {
-          ...inventory, tools: inventory.tools.filter(tool => tool.name === 'action_execute'),
+          ...inventory, tools: inventory.tools.filter(tool => options?.includeDirectTools || tool.name === 'action_execute'),
         } }), deps: { ...bridge, changeTitle: async () => ({ success: true }),
           resolveActionOptions: args => bridge.resolveActionOptions(args, actionSessionId) },
       });
@@ -69,7 +70,10 @@ export async function openSessionMcpBoundary(useHappierOwner = false, actionExec
     mcp.setRequestHandler('tools/call', async request => {
       calls.push(request.params);
       if (request.params._meta?.['happier/tool-source'] === 'selected-custom') {
-        const result = { content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }] };
+        const result = {
+          content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }],
+          ...(request.params.arguments?.refuse === true ? { isError: true, structuredContent: { retryable: false } } : {}),
+        };
         return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, result }) }], structuredContent: { ok: true, result } };
       }
       if (request.params.name === 'action_execute') {

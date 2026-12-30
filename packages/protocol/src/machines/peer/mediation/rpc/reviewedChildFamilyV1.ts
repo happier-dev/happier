@@ -106,7 +106,7 @@ export function readReviewedMachineRpcChildFamilyV1(input: Readonly<{
   if (isFleetVitalsSummaryChildRootV1(binding) && method === RPC_METHODS.MACHINES_VITALS_GET
     && fits(MACHINE_VITALS_GET_ACTION_ID_V1)) return 'fleet_vitals';
   if (binding.deploymentChildRoot === true && method === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD
-    && fits(deploymentChildEffectActionIdForRootV1(root, binding.deploymentPreparationAdmission, effect))) return 'deployment';
+    && fits(deploymentChildEffectActionIdForRootV1(root, binding.deploymentPreparationAdmission, effect ?? root))) return 'deployment';
   return null;
 }
 

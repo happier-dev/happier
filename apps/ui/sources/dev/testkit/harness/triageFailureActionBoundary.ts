@@ -5,7 +5,7 @@ import type { AccountKvEntry } from '@happier-dev/plugin-sdk/storage';
 import { createPluginClientTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 import { activate } from '@happier-dev/plugins-triage/happier-plugin-ui/triage-mounted-ui-action-native';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { getActionSpec, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../../../../packages/plugins/triage/src/settings/actions';
@@ -73,7 +73,14 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
         const context = { plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
             signal: request.signal ?? new AbortController().signal, ephemeralSharedScope: await readShared(),
             ui: { ...ui, context: async () => ({ accountScope: { serverId: request.context.serverId, accountId: request.context.expectedAccountId } }),
-                executeAction: async (_actionId: string, payload: Readonly<{ action: typeof request.action; input: unknown }>) => {
+                executeAction: async (actionId: string, payload: Readonly<{ action: typeof request.action; input: unknown }>) => {
+                    if (actionId === 'session.open') {
+                        const { serverId, sessionId, presentation, tabId, destination } = getActionSpec('session.open').inputSchema.parse(payload);
+                        if (!boundary.sessionOpen || !serverId || typeof sessionId !== 'string') {
+                            throw new Error('Expected a Session open boundary and exact Session address');
+                        }
+                        return boundary.sessionOpen({ serverId, sessionId, presentation, tabId, destination }, request.context);
+                    }
                     if (!boundary.invokeContributedAction) throw new Error('Unexpected contributed Action');
                     const answer = await boundary.invokeContributedAction({ ...request, action: payload.action, input: payload.input });
                     if (!answer.ok) throw new PluginError({ code: answer.errorCode ?? 'action_failed', message: answer.error,

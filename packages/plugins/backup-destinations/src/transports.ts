@@ -3,15 +3,17 @@ import { joinNativePath, joinPosixPath, isWindowsAbsolutePath } from '@happier-d
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString,
   defineProtocolUnion, defineProtocolUniqueArray, ProtocolValidationError } from '@happier-dev/plugin-sdk/protocol';
 
-export function assertExactDestinationPrefix(prefix: string, path: string): void {
-  if (prefix && prefix.split('/').some(part => !part || part === '.' || part === '..')) {
-    throw new ProtocolValidationError([{ path: [path], code: 'invalid_value',
-      message: 'Use an exact repository prefix without empty or dot path segments.' }]);
-  }
-}
+// Restic cleans these segments, which would silently change the repository identity.
+const exactPrefixSegment = '(?!\\.{1,2}(?:/|$))[^/]+';
+export const ExactDestinationPrefixSchema = defineProtocolString({
+  pattern: `^(?:${exactPrefixSegment}(?:/${exactPrefixSegment})*)?$`,
+});
 
 export function assertDestinationOwnershipPrefix(prefix: string): void {
-  assertExactDestinationPrefix(prefix, 'ownershipPrefix');
+  if (!ExactDestinationPrefixSchema.safeParse(prefix).success) {
+    throw new ProtocolValidationError([{ path: ['ownershipPrefix'], code: 'invalid_value',
+      message: 'Use an exact repository prefix without empty or dot path segments.' }]);
+  }
   if (/[\\\u0000-\u001F\u007F]/.test(prefix) || isWindowsAbsolutePath(prefix)) {
     throw new ProtocolValidationError([{ path: ['ownershipPrefix'], code: 'invalid_value',
       message: 'Use a relative repository prefix with forward slashes and no control characters.' }]);
@@ -45,9 +47,12 @@ export function prepareLocalDestination(input: unknown, roles: readonly string[]
   const config = LocalDestinationConfigSchema.parse(input);
   LocalDestinationRolesSchema.parse(roles);
   assertDestinationOwnershipPrefix(ownershipPrefix);
-  // Host expansion/canonicalization and mount admission belong to the executing daemon.
+  // Host expansion/canonicalization and mount admission belong to the executing daemon, so a home path keeps its
+  // spelling: joining would resolve `..` against `~` itself.
+  const ownedPath = /^~[\\/]/u.test(config.path) ? `${config.path.replace(/[\\/]+$/u, '')}/${ownershipPrefix}`
+    : joinNativePath(config.path, ownershipPrefix);
   return { repository: ownershipPrefix ? joinPosixPath('/run/happier/backup/repository', ownershipPrefix) : '/run/happier/backup/repository',
-    local: ownershipPrefix ? { path: joinNativePath(config.path, ownershipPrefix), mountPath: config.path } : config,
+    local: ownershipPrefix ? { path: ownedPath, mountPath: config.path } : config,
     credentialBindings: localRoles.map(binding) };
 }
 

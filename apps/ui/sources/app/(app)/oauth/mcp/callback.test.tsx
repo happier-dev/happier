@@ -6,6 +6,12 @@ import {
 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 
 import { act } from 'react-test-renderer';
+import { resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
+import { subscribeToConnectedAccountOAuthSettlement } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
+import {
+  captureConnectedAccountOAuthCallbackUrl,
+  releaseCapturedConnectedAccountOAuthCallbackUrl,
+} from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readMcpOAuthOpenerMessage } from '@/sync/ops/connectedAccounts/mcpOAuthCallback';
@@ -257,8 +263,13 @@ describe('/oauth/mcp/callback', () => {
       expect.anything(),
       expect.anything(),
     );
-    if (invalidClient) expect(boundary.replace).not.toHaveBeenCalled();
-    else expect(boundary.replace).toHaveBeenCalledWith('/settings/mcp/server-1');
+    if (invalidClient) {
+      expect(screen.findHostByTestId('mcp-oauth-callback:answer')).toBeNull();
+      expect(screen.findHostByTestId('mcp-oauth-callback:copy')).toBeNull();
+      expect(boundary.replace).not.toHaveBeenCalled();
+    } else {
+      expect(boundary.replace).toHaveBeenCalledWith('/settings/mcp/server-1');
+    }
   });
 });
 
@@ -274,6 +285,53 @@ describe('/oauth/connected-account/callback', () => {
   it('admits both public callback leaves before sign-in', () => {
     expect(isPublicRouteForUnauthenticated(['(app)', 'oauth', 'connected-account', 'callback'])).toBe(true);
     expect(isPublicRouteForUnauthenticated(['(app)', 'oauth', 'mcp', 'callback'])).toBe(true);
+  });
+
+  it.each(['', '/clients/ui'])('relays a captured callback under App base %s to the waiting tab without an opener', async base => {
+    install();
+    signIn();
+    const callbackUrl = resolveConnectedAccountOAuthCallbackUrlV1({ homeWebappUrl: 'https://self-hosted.example' + base });
+    const authorization = new URL('https://issuer.example/authorize');
+    authorization.searchParams.set('redirect_uri', callbackUrl);
+    const state = 'attempt-1.nonce';
+    authorization.searchParams.set('state', state);
+    browser.location = new URL(callbackUrl + query);
+    browser.history = {
+      state: null,
+      replaceState: (_data: unknown, _unused: string, pathname: string) => {
+        browser.location = new URL(pathname, callbackUrl);
+      },
+    };
+    vi.stubGlobal('window', globalThis);
+    const settled = {
+      status: 'configurationRequired',
+      attemptId: 'attempt-1',
+      target: { kind: 'attempt', service: { pluginId: 'example.accounts', localId: 'api' }, modeId: 'oauth', attemptId: 'attempt-1' },
+      missingFieldIds: ['projectId'],
+    };
+    boundary.execute.mockImplementation(async (action: string, input: { completion?: { callbackUrl: string; state: string } }) => {
+      if (action === 'connectedServices.authentication.read') return { ok: true, result: {
+        status: 'awaitingOAuth', attemptId: 'attempt-1', callbackUrl: authorization.searchParams.get('redirect_uri'),
+        authorizationUrl: authorization.href, expiresAtMs: Date.now() + 60_000,
+      } };
+      expect(action).toBe('connectedServices.authentication.completeOAuth');
+      expect(input.completion).toMatchObject({ callbackUrl, state });
+      return { ok: true, result: settled };
+    });
+    const received = vi.fn();
+    const stop = subscribeToConnectedAccountOAuthSettlement(
+      { serverId: 'home', expectedAccountId: 'account' }, authorization.href, received,
+    );
+    try {
+      captureConnectedAccountOAuthCallbackUrl();
+      const screen = await renderScreen(<ConnectedAccountOAuthCallbackRoute />);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledWith(settled));
+      expect(screen.findAllByTestId('connected-account-oauth-callback:copy')).toHaveLength(0);
+      expect(browser.location).toMatchObject({ pathname: new URL(callbackUrl).pathname, search: '' });
+    } finally {
+      stop?.();
+      releaseCapturedConnectedAccountOAuthCallbackUrl(callbackUrl);
+    }
   });
 
   it('shows the code it copies: code#state when the callback carries no issuer', async () => {
@@ -370,7 +428,7 @@ describe('/oauth/connected-account/callback', () => {
     expect(boundary.clipboard).toHaveBeenCalledWith(`${genericCallbackUrl}${query}`);
   });
 
-  it.each(['connected', 'rejected', 'alreadyConnected'] as const)('reads the exact same-Account attempt through read/complete Action parsing: %s', async status => {
+  it.each(['connected', 'rejected', 'alreadyConnected', 'unconfirmed'] as const)('reads the exact same-Account attempt through read/complete Action parsing: %s', async status => {
     install();
     signIn();
     const calls: Array<{ actionId: string; input: Record<string, unknown> }> = [];
@@ -386,28 +444,32 @@ describe('/oauth/connected-account/callback', () => {
           authorizationUrl: 'https://issuer.example/authorize', expiresAtMs: Date.now() + 60_000,
         } };
       }
-      if (actionId === 'connectedServices.authentication.completeOAuth') return { ok: true, result: status === 'connected'
-        ? { status, attemptId: 'attempt-1', account: { service: { pluginId: 'example.accounts', localId: 'api' }, accountId: 'remote' } }
-        : { status, attemptId: 'attempt-1', code: 'invalid_state' } };
+      if (actionId === 'connectedServices.authentication.completeOAuth') {
+        if (status === 'unconfirmed') throw new Error('machine_unavailable');
+        return { ok: true, result: status === 'connected'
+          ? { status, attemptId: 'attempt-1', account: { service: { pluginId: 'example.accounts', localId: 'api' }, accountId: 'remote' } }
+          : { status, attemptId: 'attempt-1', code: 'invalid_state' } };
+      }
       throw new Error(`unexpected Action ${actionId}`);
     });
     const screen = await renderScreen(<ConnectedAccountOAuthCallbackRoute />);
-    await settle(screen, `connected-account-oauth-callback:${status === 'rejected' ? 'unfinished' : 'connected'}`);
+    const outcome = status === 'rejected' ? 'unfinished' : status === 'unconfirmed' ? 'invalid' : 'connected';
+    await settle(screen, `connected-account-oauth-callback:${outcome}`);
     expect(calls).toEqual([
       { actionId: 'connectedServices.authentication.read', input: { attemptId: 'attempt-1' } },
       ...(status === 'alreadyConnected' ? [] : [{ actionId: 'connectedServices.authentication.completeOAuth', input: { attemptId: 'attempt-1', completion: {
         code: 'code-1', state: 'attempt-1.nonce', callbackUrl: genericCallbackUrl, iss: 'https://issuer.example',
       } } }]),
     ]);
-    if (status !== 'rejected') expect(boundary.replace).toHaveBeenCalledWith('/settings/connected-services');
+    if (outcome === 'connected') expect(boundary.replace).toHaveBeenCalledWith('/settings/connected-services');
     else {
       expect(boundary.replace).not.toHaveBeenCalled();
-      await screen.pressByTestIdAsync('connected-account-oauth-callback:copy');
-      expect(boundary.clipboard).toHaveBeenCalledWith(`${genericCallbackUrl}${query}`);
+      expect(screen.findHostByTestId('connected-account-oauth-callback:answer')).toBeNull();
+      expect(screen.findHostByTestId('connected-account-oauth-callback:copy')).toBeNull();
     }
   });
 
-  it.each(['wrongAccount', 'unreachable', 'retired', 'retiredAfterRead', 'wrongCallback'] as const)('keeps the full callback available without exchanging under %s custody', async failure => {
+  it.each(['wrongAccount', 'unreachable', 'retired', 'retiredAfterRead', 'wrongCallback'] as const)('does not exchange under %s custody and offers cross-device paste when the attempt cannot be read', async failure => {
     install();
     signIn();
     if (failure === 'retired') boundary.current = false;
@@ -417,14 +479,19 @@ describe('/oauth/connected-account/callback', () => {
       return { ok: true, result: failure === 'wrongCallback' || failure === 'retiredAfterRead'
         ? { status: 'awaitingOAuth', attemptId: 'attempt-1', callbackUrl: MCP_OAUTH_CALLBACK_URL_V1,
           authorizationUrl: 'https://issuer.example/authorize', expiresAtMs: Date.now() + 60_000 }
-        : { status: 'rejected', attemptId: 'attempt-1', code: 'attempt_not_found' } };
+        : { status: 'unavailable', attemptId: 'attempt-1', code: 'connected_account_attempt_not_found' } };
     });
     const screen = await renderScreen(<ConnectedAccountOAuthCallbackRoute />);
-    await settle(screen, `connected-account-oauth-callback:${failure === 'wrongAccount' || failure === 'wrongCallback' ? 'unfinished' : 'paste'}`);
+    await settle(screen, `connected-account-oauth-callback:${failure === 'wrongCallback' ? 'unfinished' : 'paste'}`);
     expect(boundary.execute.mock.calls.every(([id]) => id === 'connectedServices.authentication.read')).toBe(true);
     if (failure === 'retired') expect(boundary.execute).not.toHaveBeenCalled();
-    await screen.pressByTestIdAsync('connected-account-oauth-callback:copy');
-    expect(boundary.clipboard).toHaveBeenCalledWith(`${genericCallbackUrl}${query}`);
+    if (failure === 'wrongCallback') {
+      expect(screen.findHostByTestId('connected-account-oauth-callback:answer')).toBeNull();
+      expect(screen.findHostByTestId('connected-account-oauth-callback:copy')).toBeNull();
+    } else {
+      await screen.pressByTestIdAsync('connected-account-oauth-callback:copy');
+      expect(boundary.clipboard).toHaveBeenCalledWith(`${genericCallbackUrl}${query}`);
+    }
   });
 
   it('uses generic denial copy for an unverified signed-out callback', async () => {

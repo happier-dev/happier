@@ -4,9 +4,15 @@ import type {
 } from '@happier-dev/protocol/machines/languageIntelligence';
 import { diffToSingleEdit } from './diffToSingleEdit';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
+import type { RpcRequestDisposition } from '@happier-dev/sync-client';
+
+/** Local transport evidence, separate from the Machine's typed reply. */
+export type CodeIntelligenceTransportFailure = Extract<LanguageIntelligenceQueryResult, { status: 'unavailable' }>
+    & Readonly<{ requestDisposition?: RpcRequestDisposition }>;
+type SyncResult = LanguageIntelligenceSyncResult | CodeIntelligenceTransportFailure;
 
 export type CodeIntelligenceServerPort = Readonly<{
-    sync(input: LanguageIntelligenceSyncInput, signal?: AbortSignal): Promise<LanguageIntelligenceSyncResult>;
+    sync(input: LanguageIntelligenceSyncInput, signal?: AbortSignal): Promise<SyncResult>;
     query(input: LanguageIntelligenceQueryInput, signal: AbortSignal): Promise<LanguageIntelligenceQueryResult>;
     watch(input: LanguageIntelligenceWatchInput, signal: AbortSignal): Promise<LanguageIntelligenceWatchResult>;
     /** Supplied by the app Action executor, never a direct UI restart RPC. */
@@ -27,8 +33,8 @@ export function createCodeIntelligenceDocument(input: Readonly<{
 }>) {
     let activated = false;
     let disposed = false;
-    let opening: Promise<LanguageIntelligenceSyncResult> | null = null;
-    let lastResult: LanguageIntelligenceSyncResult | null = null;
+    let opening: Promise<SyncResult> | null = null;
+    let lastResult: SyncResult | null = null;
     let acknowledged: { text: string; unsaved: boolean; version: number; generation: string } | null = null;
     let queue: Promise<unknown> = Promise.resolve();
     const watchAbort = new AbortController();
@@ -110,16 +116,16 @@ export function createCodeIntelligenceDocument(input: Readonly<{
             if (current() && acknowledged && controller.signal.aborted && !watchAbort.signal.aborted) void watch();
         }
     }
-    function synchronize(activate = false): Promise<LanguageIntelligenceSyncResult | null> {
+    function synchronize(activate = false): Promise<SyncResult | null> {
         if (!current() || (!activated && !activate)) return Promise.resolve(null);
         input.onSynchronize?.();
         if (!activated) {
             activated = true;
-            void enqueue(async (): Promise<LanguageIntelligenceSyncResult> => {
+            void enqueue(async (): Promise<SyncResult> => {
                 if (!current()) return { status: 'unavailable', reason: 'session_unavailable' };
                 const text = input.getText(); const unsaved = input.getUnsaved();
                 try {
-                    // Non-null means an open was actually sent, not merely queued.
+                    // An attempted open retains custody until the transport proves it never reached the Machine.
                     opening = input.port.sync({ rootPath: input.rootPath, op: {
                         op: 'open', path: input.path, languageId: input.languageId, version: 1, text, unsaved,
                     } }, watchAbort.signal);
@@ -129,7 +135,13 @@ export function createCodeIntelligenceDocument(input: Readonly<{
                     const result = await opening;
                     accept(result, text, unsaved, 1);
                     if (result.status === 'ok') void watch();
-                    else activeWatch?.abort();
+                    else {
+                        activeWatch?.abort();
+                        if ('requestDisposition' in result && result.requestDisposition === 'notSent') {
+                            opening = null;
+                            activated = false;
+                        }
+                    }
                     return result;
                 } catch (error) {
                     activeWatch?.abort();
@@ -179,7 +191,7 @@ export function createCodeIntelligenceDocument(input: Readonly<{
         getAcknowledged: () => acknowledged,
         synchronize,
         async query(kind: LanguageIntelligenceQueryInput['kind'], position: LanguageIntelligenceQueryInput['position'], callerSignal: AbortSignal,
-            activate = true, options: CodeIntelligenceQueryOptions = {}): Promise<LanguageIntelligenceQueryResult | null> {
+            activate = true, options: CodeIntelligenceQueryOptions = {}): Promise<LanguageIntelligenceQueryResult | CodeIntelligenceTransportFailure | null> {
             const cancellation = mergeAbortSignals([callerSignal, watchAbort.signal]);
             const signal = cancellation.signal;
             try {

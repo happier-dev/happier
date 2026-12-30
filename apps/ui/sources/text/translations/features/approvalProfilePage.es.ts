@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Un perfil decide qué pueden hacer las sesiones que lo usan.",
     offDescription: "Solo pueden ejecutarse las acciones de esta lista. Todo lo demás está desactivado.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} funciona como los ajustes de tu cuenta hasta que añadas acciones.",
     defaultTitle: "Valor para las demás acciones",
     defaultOff: "Desactivadas (solo lo que añada)",
-    defaultOffDescription: "Todo lo que no está en la lista está desactivado, también las acciones que se añadan después.",
+    defaultOffDescription: fillCount('es', { other: "Todo lo que no está en la lista ({count}) está desactivado, también las acciones que se añadan después." }),
     defaultInherit: "Heredar los ajustes de mi cuenta",
     defaultInheritDescription: "Todo lo que no está en la lista funciona según los ajustes de tu cuenta.",
     remove: "Quitar de este perfil",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Este perfil cambió en otro lugar",
     conflictBody: "Tus cambios no pueden guardarse encima. Cancélalos para ver el perfil actual y vuelve a hacerlos.",
     widenTitle: "¿Permitir más?",
+    widenTitleCount: fillCount('es', { one: "¿Permitir {count} acción más?", other: "¿Permitir {count} acciones más?" }),
+    widenConnectionsNamed: "Usan este perfil: {names}. Para esas conexiones siguen valiendo los ajustes de tu cuenta y los límites de cada clave.",
     widenBody: "{names}: podrá hacer más donde se use {profile}, incluso donde los ajustes de tu cuenta te preguntan antes.",
     widenNamesMore: "{names} y {count} más",
     widenDefault: "Las acciones que no están en la lista seguirán los ajustes de tu cuenta en lugar de estar desactivadas.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Copiar de",
     affects: "conexiones afectadas: {count}",
     stopsEmbeds: "Las claves de inserción creadas con {names} dejan de funcionar al guardar ({count}). Crea otras nuevas después en Inserciones. Las conexiones se mantienen.",
+    stopsEmbedsTitle: fillCount('es', { one: "Al guardar deja de funcionar {count} clave de inserción creada con {names}.", other: "Al guardar dejan de funcionar {count} claves de inserción creadas con {names}." }),
+    stopsEmbedsAfter: "Crea otras nuevas después en Inserciones.",
+    staysConnected: fillCount('es', { one: "{names} sigue conectado.", other: "{names} siguen conectados." }),
     stopsEmbedsUnknown: "No se pudieron leer tus conexiones. Las claves de inserción de las que usan este perfil dejan de funcionar al guardar; crea otras nuevas después en Inserciones.",
     widenConnections: "Para las conexiones siguen valiendo los ajustes de tu cuenta y los límites de cada clave.",
     saveAsTitle: "Guardar como perfil",

@@ -22,7 +22,6 @@ import { useFloatingComposerEntrance } from './useFloatingComposerEntrance';
 import { useNewSessionFloatingComposer } from '@/components/sessions/new/navigation/useNewSessionFloatingComposer';
 import { NewSessionComposerCloseButton } from '@/components/sessions/new/components/NewSessionComposerCloseButton';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
-import { blurActiveElementOnWeb } from '@/utils/platform/deferOnWeb';
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { AgentInputExtraActionPresentation } from '@/components/sessions/agentInput/agentInputContracts';
@@ -149,9 +148,14 @@ export type NewSessionSimplePanelProps = Readonly<{
     intro?: React.ReactNode;
     /** What the empty composer asks for; defaults to the ordinary session prompt. */
     inputPlaceholder?: string;
+    /** What this draft still needs, along the top of its card (a Bot made from a template). */
+    composerCardNotice?: React.ReactNode;
+    /** The Session starts first and the message follows it, so a failed delivery keeps the words and files here. */
+    firstMessageRequiresSession?: boolean;
     /** Below the composer card (a seeded draft's provenance footnote). */
     composerBottomContent?: React.ReactNode;
     statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];
+    trailingActionMenuActions?: React.ComponentProps<typeof AgentInput>['trailingActionMenuActions'];
     /** `null`: the Home has no machine yet, and the chip asks where to run ("Run on…"). */
     machineName: string | null | undefined;
     machinePopover?: React.ComponentProps<typeof AgentInput>['machinePopover'];
@@ -247,10 +251,6 @@ export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.
     const [isDismissing, setIsDismissing] = React.useState(false);
 
     // A tap on the empty region above a non-floating composer lowers the keyboard alone.
-    const handleDismissKeyboard = React.useCallback(() => {
-        blurActiveElementOnWeb();
-        dismissKeyboard();
-    }, []);
 
     // Dismissal is deliberately NOT `dismissKeyboard()` + a fade. Dismissing the keyboard here
     // retracts it over its own ~250ms, and the keyboard seat drags the whole composer — including
@@ -452,7 +452,7 @@ export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.
                     <Pressable
                         accessible={false}
                         style={{ flex: 1, width: '100%', minHeight: minimumTopGap }}
-                        onPress={isFloatingComposer && !props.isCreating ? handleDismissScreen : handleDismissKeyboard}
+                        onPress={isFloatingComposer && !props.isCreating ? handleDismissScreen : dismissKeyboard}
                     />
                 ) : null}
                 {shouldBottomAnchor ? props.intro : null}

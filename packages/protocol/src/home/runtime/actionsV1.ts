@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { MachineDaemonPublicReleaseChannelLabelSchema } from '../../machines/ownership/daemonOwnership.js';
 import { RelayAccessConfigV1Schema } from '../../system/tasks/relayAccessConfigV1.js';
 import { SystemTaskResultSchema } from '../../system/tasks/spec.js';
 import { ServerReleaseCapabilitiesSchema } from '../../features/payload/capabilities/serverReleaseCapabilities.js';
@@ -10,7 +11,7 @@ export { HOME_RUNTIME_ACTION_IDS_V1, isHomeRuntimeActionIdV1, type HomeRuntimeAc
 const Id = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const Empty = lazyZodSchema(() => z.strictObject({}));
 const RuntimeTarget = lazyZodSchema(() => z.strictObject({
-  channel: z.enum(['stable', 'preview', 'dev']), mode: z.enum(['user', 'system']),
+  channel: MachineDaemonPublicReleaseChannelLabelSchema, mode: z.enum(['user', 'system']),
 }));
 const PersonalHomePurpose = lazyZodSchema(() => z.strictObject({
   kind: z.literal('personal-home'), canonicalServerUrl: z.string().check(z.trim(), z.url()),
@@ -36,7 +37,7 @@ const Completed = lazyZodSchema(() => z.union([
 ]));
 const Picked = lazyZodSchema(() => z.union([z.strictObject({ path: z.nullable(Id) }), Unavailable]));
 export const HomeRuntimeRestartInputV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: Id, channel: z.optional(z.enum(['stable', 'preview', 'dev'])), mode: z.optional(z.enum(['user', 'system'])),
+  machineId: Id, channel: z.optional(MachineDaemonPublicReleaseChannelLabelSchema), mode: z.optional(z.enum(['user', 'system'])),
 }));
 export const HomeRuntimeRestartOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('completed'), taskId: Id, result: SystemTaskResultSchema }),
@@ -53,7 +54,9 @@ export const HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1 = {
   })),
   'relay.access.disable': Empty,
   'relay.runtime.status': RuntimeInput,
-  'relay.runtime.install_or_update': RuntimeInput,
+  'relay.runtime.install_or_update': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RuntimeInput, {
+    goBackToPreviousVersion: z.optional(z.literal(true)),
+  }))),
   'relay.runtime.start': RuntimeInput,
   'relay.runtime.stop': RuntimeInput,
   'relay.runtime.restart': RuntimeInput,
@@ -114,32 +117,3 @@ export type HomeRuntimeActionInputByIdV1 = {
 export type HomeRuntimeActionRequestV1 = {
   [Id in HomeRuntimeActionIdV1]: Readonly<{ actionId: Id; input: HomeRuntimeActionInputByIdV1[Id] }>;
 }[HomeRuntimeActionIdV1];
-
-export function parseHomeRuntimeActionRequestV1(actionId: HomeRuntimeActionIdV1, input: unknown): HomeRuntimeActionRequestV1 {
-  switch (actionId) {
-    case 'relay.access.status': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.access.configure': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.access.disable': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.status': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.install_or_update': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.start': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.stop': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.restart': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.uninstall': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.inspect': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.backup': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.verify_backup': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.restore': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.recover_restore': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.erase': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.claim': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.relocate': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.choose_archive': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.personal_home.choose_backup_destination': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.open_path': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.reveal_output': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'relay.runtime.task.cancel': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'home.runtime.get': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'home.runtime.restart': return { actionId, input: HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-  }
-}

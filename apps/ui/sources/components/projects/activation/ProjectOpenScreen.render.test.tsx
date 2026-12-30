@@ -137,6 +137,27 @@ async function addProjectOpenHome() {
 }
 
 describe('Project Open rendered choices', () => {
+    it('explains trust when choosing a shared computer for the Project', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const { machine } = await seedOpenDraft(draftId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const shared = createMachineFixture({
+            id: 'shared', activeAt: Date.now(), isShared: true, metadata: { ...machine.metadata!, host: 'sharedbox' },
+        });
+        publishMachineActivityForTest([machine, shared]);
+        storage.setState({ machines: { [machine.id]: machine, [shared.id]: shared }, machineListByServerId: { home: [machine, shared] } });
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).not.toBeNull());
+            const choice = () => screen.findAll(node => node.type === DropdownMenu && node.props.testID === 'projects.open.where')[0]!;
+            const notice = t('machines.sharing.recipientTrustLead', { machine: 'sharedbox' });
+            await act(async () => choice().props.onSelect(machine.id));
+            expect(screen.getTextContent()).not.toContain(notice);
+            await act(async () => choice().props.onSelect(shared.id));
+            expect(screen.getTextContent().split(notice)).toHaveLength(2);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps unrelated Home reachability out of the mounted Open screen', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const scope = { serverId: 'home', accountId: 'account' };
@@ -614,6 +635,121 @@ describe('Project Open rendered choices', () => {
         expect(seeded.read().selection.value?.machineId).toBe(first.id);
     });
 
+    /** Copy once into a folder that already has files, in the real sheet, confirmed and refused once. */
+    async function renderRefusedCopy(options: Readonly<{ role?: 'manage' | 'use'; managedSource?: boolean; linkedSource?: boolean }> = {}) {
+        const { serverId } = await addProjectOpenHome();
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId, accountId: 'account' };
+        const seeded = await seedOpenDraft(draftId, scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { computeWorkspaceSyncPolicyDigest } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
+        const source = seeded.read().selection.value!.source!;
+        if (source.kind !== 'source') throw new Error('Expected Source');
+        const destination = { ...seeded.machine, access: { custodian: { accountId: options.role === 'use' ? 'colleague' : scope.accountId, displayName: 'Owner' },
+            role: options.role ?? 'manage', resourceMode: 'plain' as const, accessState: 'ready' as const } };
+        storage.setState({ machines: { [destination.id]: destination }, machineListByServerId: { [serverId]: [destination] } });
+        const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+        const sourceRef = { id: 'source-checkout', serverId, rootPath: '/source', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision },
+            ...(options.managedSource
+                ? { v: 2 as const, kind: 'managed' as const, managedId: 'guest', controller: { machineId: 'source-machine', installationId: 'install' } }
+                : { machineId: 'source-machine' }) };
+        if (options.linkedSource) {
+            const sourceMachines = [
+                { id: 'source-machine', displayName: 'Selected computer' },
+                { id: 'hub-machine', displayName: 'Sync hub' },
+            ].map(({ id, displayName }) => ({
+                ...destination, id, metadata: { ...destination.metadata!, displayName },
+            }));
+            storage.getState().applyMachines(sourceMachines, false, { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        }
+        const checkout = workspaceAddressFromRefV2(sourceRef);
+        const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+        const hub = { id: 'existing-hub', serverId, machineId: 'hub-machine', rootPath: '/hub-checkout', createdAtMs: 1 };
+        const link = { v: 1 as const, relationshipId: 'existing-link', controllerMachineId: hub.machineId,
+            alphaWorkspaceRefId: hub.id, betaWorkspaceRefId: sourceRef.id, mode: 'keep_both_in_sync' as const,
+            contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+            enabled: true, createdAtMs: 1, updatedAtMs: 1 };
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: options.linkedSource ? [sourceRef, hub] : [sourceRef],
+            relationships: options.linkedSource ? [link] : [], organizations: [], revisionsByPhysicalKey: {} });
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: seeded.machine.id,
+            source: { ...source, checkout }, materialization: { kind: 'sync', targetPath: '/occupied',
+                workspaceAction: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } } } });
+
+        const selected = vi.fn();
+        function Sheet() {
+            const [footer, setFooter] = React.useState<React.ReactNode>(null);
+            const setChrome = React.useCallback<NonNullable<React.ComponentProps<typeof ProjectOpenScreen>['setChrome']>>(
+                chrome => setFooter(chrome?.kind === 'card' ? chrome.footer : null), []);
+            return <><ProjectOpenScreen routeParams={{ draftId, serverId }} setChrome={setChrome} onSelected={selected} onClose={() => {}} />{footer}</>;
+        }
+        projectOpenAccountActionBoundary.capture = true;
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code: 'approval_stale', effectAttempted: false,
+            failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
+                errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: 'approval_absent' } };
+        const revealed: string[] = [];
+        // The scroll boundary: the folder's field reports itself when the sheet scrolls it into view.
+        const screen = await renderScreen(<Sheet />, { createNodeMock: element => {
+            const { testID } = element.props as { testID?: unknown };
+            return testID === 'projects.open.destination.field' ? { scrollIntoView: () => { revealed.push(testID); } } : null;
+        } });
+        const submit = () => screen.findByTestId('projects.open.submit');
+        await vi.waitFor(() => expect(submit()?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('projects.open.submit');
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(1);
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const folder = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.destination');
+        await vi.waitFor(() => expect(folder()?.props.error).toBeTruthy());
+        return { screen, submit, folder, serverId, destination, selected, revealed };
+    }
+
+    it('keeps the Copy once sheet editable after the selected folder is refused', async () => {
+        const { screen, submit, folder, revealed } = await renderRefusedCopy();
+        expect(folder()?.props.error).toBe(t('projects.open.copyDestinationOccupied'));
+        // On a phone the folder is below the fold, under the button that was just pressed.
+        expect(revealed).toEqual(['projects.open.destination.field']);
+        expect(screen.findByTestId('projects.open.unknown')).toBeNull();
+        expect(screen.findByTestId('projects.open.refused')).toBeNull();
+        // Whoever empties that folder can press again without touching the path.
+        expect(submit()?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('projects.open.submit');
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(2);
+        await vi.waitFor(() => expect(folder()?.props.error).toBeTruthy());
+
+        await act(async () => { folder()!.props.onDraftChange('/another-folder'); });
+        expect(folder()?.props.value).toBe('/another-folder');
+        expect(folder()?.props.error).toBeFalsy();
+        expect(screen.findByTestId('projects.open.destination.addMachine')).toBeNull();
+        expect(submit()?.props.disabled).toBe(false);
+    });
+
+    it('starts Copy once from a linked checkout without creating a persistent link', async () => {
+        const { screen, folder, serverId, destination, selected } = await renderRefusedCopy({ linkedSource: true });
+        expect(screen.findByTestId('projects.open.destination.addMachine')).toBeNull();
+
+        await act(async () => { folder()!.props.onDraftChange('/empty-folder'); });
+        projectOpenAccountActionBoundary.opened = { kind: 'opened', directory: '/empty-folder', setup: 'notRequired',
+            workspace: { serverId, machineId: destination.id, workspaceId: 'target-checkout', rootPath: '/empty-folder' } };
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(selected).toHaveBeenCalledExactlyOnceWith(projectOpenAccountActionBoundary.opened));
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(2);
+        expect(projectOpenAccountActionBoundary.calls[1]).toMatchObject({ actionId: 'projects.open', input: {
+            machineId: destination.id, source: { checkout: { workspaceId: 'source-checkout', machineId: 'source-machine', rootPath: '/source' } },
+            materialization: { kind: 'sync', targetPath: '/empty-folder', workspaceAction: { kind: 'copy_once' } },
+        } });
+    });
+
+    it.each([
+        ['a colleague’s computer that can only be used', { role: 'use' as const }],
+        ['a source folder on a server', { managedSource: true }],
+    ])('keeps Copy once editable after an occupied-folder refusal: %s', async (_case, options) => {
+        const { screen, folder } = await renderRefusedCopy(options);
+        expect(folder()?.props.error).toBe(t('projects.open.copyDestinationOccupied'));
+        expect(screen.findByTestId('projects.open.destination.addMachine')).toBeNull();
+    });
+
     it('edits Source subdirectory and Sync policy without replacing a retained link or saved Source defaults', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const seeded = await seedOpenDraft(draftId);
@@ -629,8 +765,11 @@ describe('Project Open rendered choices', () => {
             workspaceRefs: [{ id: checkout.workspaceId, serverId: checkout.serverId, machineId: checkout.machineId,
                 rootPath: checkout.rootPath, createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } }],
             relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+        const { computeWorkspaceSyncPolicyDigest } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
+        const gitPolicy = buildWorkspaceContentPolicy({ contentSelection: 'git_worktree', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] });
+        const savedPolicy = { ...gitPolicy, selection: 'all_files' as const };
         const workspaceAction = { kind: 'create_relationship' as const, mode: 'keep_synced' as const, flushBeforeCommit: true as const,
-            contentPolicy: buildWorkspaceContentPolicy({ contentSelection: 'all_files', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] }) };
+            contentPolicy: { ...savedPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(savedPolicy) } };
         writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId: 'home', machineId: seeded.machine.id,
             source: { ...source, subdir: 'saved/default', checkout }, materialization: { kind: 'sync', targetPath: '/target', workspaceAction } } } });
         const screen = await renderScreen(<ProjectOpenScreen />);
@@ -655,8 +794,11 @@ describe('Project Open rendered choices', () => {
         expect(files).toBeDefined();
         await act(async () => { files!.props.onPress(); });
         const content = screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'projects.open-content-selection-trigger');
+        const ignored = () => screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'projects.open-ignored-mode-trigger');
         expect(content).toBeDefined();
+        expect(ignored()).toBeUndefined();
         await act(async () => { content!.props.onSelect('git_worktree'); });
+        expect(ignored()?.props.selectedId).toBe('include_selected');
         expect(seeded.read().selection.value?.materialization).toMatchObject({ workspaceAction: { contentPolicy: { selection: 'git_worktree', extraIncludePatterns: ['.env.local'] } } });
     });
     it('presents an offline admission failure with its phase and request id', async () => {
@@ -877,6 +1019,23 @@ describe('Project Open rendered choices', () => {
         expect(banner?.props.details).toContain('REMOTE_RATE_LIMITED');
         expect(banner?.props.action?.label).toBe(connect ? t('files.sourceControlOperations.update.publishRepository.remediation.connectGitHub') : undefined);
     });
+    it('names the hosting service and says to try again when it gives no time for a rate limit', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const write = (patch: Parameters<typeof writeProjectOpenDraft>[0]['patch']) =>
+            writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch });
+        write({ selection: { serverId: 'home', source: { kind: 'source', id: 'source', revision: 1, defaultRef: 'main',
+            selector: { provider: { id: 'forge', kind: 'gitlab', displayName: 'Company GitLab', baseUrl: 'https://gitlab.test' },
+                repository: { nameWithOwner: 'group/repo', cloneUrl: 'https://gitlab.test/group/repo' }, protocol: 'https' } } } });
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        await act(async () => { write({ result: { kind: 'refused', code: 'REMOTE_RATE_LIMITED', remediation: { kind: 'retry' } } }); });
+        const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        expect(banner?.props.title).toContain('Company GitLab');
+        expect(banner?.props.description).toBe(t('session.providerEndpointFailure.rateLimited'));
+    });
     it('selects a Machine and renders the named Use group without materializing a checkout', async () => {
         // The platform, router and applied Home are boundaries; the store, draft,
         // controller, chooser and shared radio-group presentation stay real.
@@ -955,7 +1114,12 @@ describe('Project Open rendered choices', () => {
         ]);
     });
 
-    it('submits the shown clone destination and renders missing clone support through the real projects.open Action path', async () => {
+    it.each([
+        { code: 'FEATURE_UNSUPPORTED', expectedTitle: () => t('projects.open.cloneUnsupported') },
+        { code: 'invalid_materialization', expectedTitle: () => 'Review the source and checkout options, then try opening the project again.' },
+        { code: 'COMMAND_FAILED', sshUrl: 'git@github.com:octocat/Hello-World.git',
+            expectedTitle: () => t('errors.scmSshHostUnknownNamed', { host: 'github.com' }) },
+    ])('presents $code after submitting the shown clone destination through projects.open', async ({ code, expectedTitle, sshUrl }) => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
             await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -969,9 +1133,11 @@ describe('Project Open rendered choices', () => {
         const seeded = await seedOpenDraft(draftId, scope);
         const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const source = seeded.read().selection.value!.source!;
-        if (source.kind !== 'source') throw new Error('Expected Source');
+        if (source.kind !== 'source' || !source.selector) throw new Error('Expected a repository Source');
+        const selector = sshUrl ? { ...source.selector, protocol: 'ssh' as const,
+            repository: { ...source.selector.repository, sshUrl } } : source.selector;
         writeProjectOpenDraft({ scope, draftId, patch: { selection: {
-            serverId, source: { kind: 'repository', selector: source.selector },
+            serverId, source: { kind: 'repository', selector },
         } } });
         const { Item } = await import('@/components/ui/lists/Item');
         const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
@@ -982,6 +1148,10 @@ describe('Project Open rendered choices', () => {
             .toBe(t('projects.open.cloneDetail', { path: '~/src/Hello-World' }));
         expect(screen.findByTestId('projects.open.submit')!.props.disabled).toBe(false);
 
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code, ...(sshUrl ? { failureCause: {
+            phase: 'scm.repository_auth.git', errorClass: 'Error', errorCode: null, httpStatus: null,
+            nativeErrorReason: 'ssh_host_key_unverified',
+        } } : {}) };
         projectOpenAccountActionBoundary.capture = true;
         await screen.pressByTestIdAsync('projects.open.submit');
         await vi.waitFor(() => expect(projectOpenAccountActionBoundary.calls).toHaveLength(1));
@@ -994,11 +1164,10 @@ describe('Project Open rendered choices', () => {
             },
         });
         const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
-        await vi.waitFor(() => {
-            const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
-            expect(banner?.props.title).toBe(t('projects.open.cloneUnsupported'));
-            expect(banner?.props.details).toEqual(['FEATURE_UNSUPPORTED']);
-        });
+        const refusal = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        await vi.waitFor(() => expect(refusal()?.props.details).toEqual(sshUrl ? [code, 'Error', 'ssh_host_key_unverified'] : [code]));
+        if (sshUrl) expect(refusal()?.props.description).toContain('ssh -T git@github.com');
+        expect(refusal()?.props.title).toBe(expectedTitle());
     });
 
     it('starts a clone with no repository chosen at a repository address field that asks the Machine to read it', async () => {
@@ -1040,6 +1209,54 @@ describe('Project Open rendered choices', () => {
         // Correcting the address withdraws the refusal for the old one while the person is still typing (QA D3).
         await act(async () => { address()!.props.onDraftChange('github.com/github/gitignore'); });
         expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
+    });
+
+    it.each([
+        ['REMOTE_NOT_FOUND', /repository wasn’t found.*check the address.*git account.*access/iu],
+        ['REMOTE_NETWORK_FAILED', t('errors.networkError')],
+        ['NOT_REPOSITORY', t('files.sourceControlOperations.preflightReasons.notRepository')],
+    ] as const)('explains %s after opening a typed SSH repository address', async (code, expected) => {
+        const { serverId } = await addProjectOpenHome();
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId, accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId, scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId,
+            materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } } } });
+        const setMachines = (machines: typeof machine[]) => {
+            storage.setState({ machines: Object.fromEntries(machines.map(row => [row.id, row])),
+                machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        };
+        // GitHub's built-in address resolver can identify the SSH selector before a Machine is available.
+        setMachines([]);
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
+        const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
+        await vi.waitFor(() => expect(address()).toBeDefined());
+        const sshUrl = 'git@github.com:example-owner/missing-repository.git';
+        await act(async () => { address()!.props.onCommit(sshUrl); });
+        await vi.waitFor(() => expect(address()).toBeUndefined());
+        await act(async () => { setMachines([machine]); });
+        const where = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
+        await vi.waitFor(() => expect(where()).toBeDefined());
+        await act(async () => { where()!.props.onSelect(machine.id); });
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(false));
+
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code };
+        projectOpenAccountActionBoundary.capture = true;
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.refused.details')).not.toBeNull());
+        await screen.pressByTestIdAsync('projects.open.refused.details');
+        expect(screen.findByTestId('projects.open.refused.detailsContent')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(code);
+        expect(projectOpenAccountActionBoundary.calls).toEqual([expect.objectContaining({
+            machineId: machine.id,
+            input: expect.objectContaining({ source: { kind: 'repository', selector: expect.objectContaining({
+                protocol: 'ssh', repository: expect.objectContaining({ sshUrl }),
+            }) } }),
+        })]);
+        expect(screen.getTextContent()).toMatch(expected);
     });
 
     it('says which Machine is reading the repository address while that Machine has not answered', async () => {

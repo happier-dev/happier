@@ -59,6 +59,16 @@ describe('resolveTranscriptComputerActionReference', () => {
             { status: 'interrupted', completion: 'unknown', target, sourceId: 's' })).toMatchObject({ verb: 'press', key: 'Return', outcome: 'mayHaveLanded' });
     });
 
+    it('finds the stored window capture in the same MCP result as its preview', () => {
+        const preview = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+        const receipt = { status: 'captured', target, sourceId: 's', captureId: 'c', geometry, media };
+        const input = { machineId: 'machine_1' };
+        expect(call('computer.capture', input, {
+            content: [{ type: 'text', text: JSON.stringify(receipt) }, preview], isError: false,
+        })).toMatchObject({ kind: 'action', verb: 'capture', media });
+        expect(call('computer.capture', input, { content: [preview], isError: false })).toBeNull();
+    });
+
     it('reads nothing from another server’s tool', () => {
         expect(resolveTranscriptComputerActionReference({
             toolName: 'mcp__othervendor__action_execute', state: 'completed', input: { actionId: 'computer.capture', input: { machineId: 'machine_1' } },

@@ -115,7 +115,7 @@ describe('personal live stream source admission RPC', () => {
         try {
             for (const browserSessionId of ['owner-session', 'guest-session', 'unattributed-session']) {
                 const opened = await browser.dispatchCommand({ kind: 'openView', commandId: browserSessionId, browserSessionId,
-                    viewId: 'view', platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://fixture.test/' } });
+                    viewId: 'view', platform: 'web', focus: false, target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://fixture.test/' } });
                 expect(opened, JSON.stringify(opened)).toMatchObject({ status: 'dispatched' });
             }
             for (const level of ['view', 'edit'] as const) {
@@ -138,7 +138,7 @@ describe('personal live stream source admission RPC', () => {
                 expect(browser.listViews('owner-session', actionContext)
                     .filter(view => !view.events.some(event => event.kind === 'viewClosed'))).toHaveLength(level === 'view' ? 1 : 0);
                 expect(await browser.dispatchCommand({ kind: 'openView', commandId: `reopen-${level}`,
-                    browserSessionId: 'owner-session', viewId: 'view', platform: 'web',
+                    browserSessionId: 'owner-session', viewId: 'view', platform: 'web', focus: false,
                     target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://fixture.test/' } }))
                     .toMatchObject({ status: 'dispatched' });
                 expect(await handlers.get(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT)?.({
@@ -150,7 +150,7 @@ describe('personal live stream source admission RPC', () => {
                 expect(await browser.dispatchCommand({ kind: 'closeView', commandId: `close-ephemeral-${level}`,
                     browserSessionId: persistentSession, viewId: 'view' })).toMatchObject({ status: 'dispatched' });
                 const persistentOpened = await browser.dispatchCommand({ kind: 'openView', commandId: persistentSession,
-                    browserSessionId: persistentSession, viewId: 'view', profileId: `persistent-${level}`, platform: 'web',
+                    browserSessionId: persistentSession, viewId: 'view', profileId: `persistent-${level}`, platform: 'web', focus: false,
                     target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://fixture.test/' } });
                 expect(persistentOpened, JSON.stringify(persistentOpened)).toMatchObject({ status: 'dispatched' });
                 if (shared.authorization?.kind !== 'session.browser') throw new Error('expected Session authority');
@@ -162,7 +162,7 @@ describe('personal live stream source admission RPC', () => {
                 expect(await browser.dispatchCommand({ kind: 'closeView', commandId: `close-persistent-${level}`,
                     browserSessionId: persistentSession, viewId: 'view' })).toMatchObject({ status: 'dispatched' });
                 expect(await browser.dispatchCommand({ kind: 'openView', commandId: `reopen-ephemeral-${level}`,
-                    browserSessionId: persistentSession, viewId: 'view', platform: 'web',
+                    browserSessionId: persistentSession, viewId: 'view', platform: 'web', focus: false,
                     target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://fixture.test/' } }))
                     .toMatchObject({ status: 'dispatched' });
             }

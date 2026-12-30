@@ -18,6 +18,13 @@ export type MachinesWidgetPresetMachine = Readonly<{
   serverId: string;
   machineId: string;
 }>;
+export type MachinesWidgetPresetFleet = Readonly<{
+  thisComputer: MachinesWidgetPresetMachine | null;
+  firstOnline: MachinesWidgetPresetMachine | null;
+  first: MachinesWidgetPresetMachine | null;
+  /** A qualified key is JSON.stringify([serverId, machineId]). */
+  onlineKeys: readonly string[];
+}>;
 
 /**
  * The preset's health group is pinned to the first machine that needs the
@@ -28,29 +35,22 @@ export type MachinesWidgetPresetMachine = Readonly<{
  * away, so "reports" never outranks "is online".
  */
 export function selectMachinesPresetMachine(input: Readonly<{
-  serverId: string | null;
   presenceLoaded: boolean;
   needsYou: readonly Readonly<{ serverId?: string | null; machineId: string }>[];
-  thisComputerMachineId: string | null;
   /** `JSON.stringify([serverId, machineId])`, as the fleet attention owner publishes them. */
   reportingMachineKeys: readonly string[];
-  /**
-   * The fleet as the page lists it: its first online machine, its first machine, and which are online
-   * (`JSON.stringify([serverId, machineId])`).
-   */
-  fleet?: Readonly<{ firstOnline: MachinesWidgetPresetMachine | null; first: MachinesWidgetPresetMachine | null; onlineKeys?: readonly string[] }>;
+  fleet: MachinesWidgetPresetFleet;
 }>): MachinesWidgetPresetMachine | null {
   const first = input.needsYou[0];
   if (first?.serverId) return { serverId: first.serverId, machineId: first.machineId };
   // This computer leads only while it can report: offline, it would pin the group to "last seen" three times over
   // while another machine is online.
-  const thisComputerAway = Boolean(input.fleet?.firstOnline && input.fleet.onlineKeys
-    && !input.fleet.onlineKeys.includes(JSON.stringify([input.serverId, input.thisComputerMachineId])));
-  if (input.thisComputerMachineId && input.serverId && !thisComputerAway
-    && (input.presenceLoaded || input.fleet?.onlineKeys?.includes(JSON.stringify([input.serverId, input.thisComputerMachineId])))) {
-    return { serverId: input.serverId, machineId: input.thisComputerMachineId };
+  const { thisComputer, firstOnline, onlineKeys } = input.fleet;
+  if (thisComputer && (onlineKeys.includes(JSON.stringify([thisComputer.serverId, thisComputer.machineId]))
+    || (input.presenceLoaded && !firstOnline))) {
+    return thisComputer;
   }
-  if (input.fleet?.firstOnline) return input.fleet.firstOnline;
+  if (firstOnline) return firstOnline;
   if (!input.presenceLoaded) return null;
   for (const key of input.reportingMachineKeys) {
     const parsed: unknown = JSON.parse(key);
@@ -58,7 +58,7 @@ export function selectMachinesPresetMachine(input: Readonly<{
       return { serverId: parsed[0], machineId: parsed[1] };
     }
   }
-  return input.fleet?.first ?? null;
+  return input.fleet.first;
 }
 
 const widget = (

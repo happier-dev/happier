@@ -13,17 +13,6 @@ export const TERMINAL_STREAM_MAX_ENCODED_BYTES =
 export const TerminalStreamBytesEncodingSchema = lazyZodSchema(() => z.literal('base64'));
 export type TerminalStreamBytesEncoding = z.infer<typeof TerminalStreamBytesEncodingSchema>;
 
-function readStrictBase64DecodedLength(input: string): number | null {
-  return readCanonicalPaddedBase64DecodedLength(input);
-}
-
-function decodeStrictBase64(input: string): Uint8Array {
-  if (readStrictBase64DecodedLength(input) === null) {
-    throw new Error('Invalid terminal stream base64 payload');
-  }
-  return toByteArray(input);
-}
-
 export function encodeTerminalStreamBytes(bytes: Uint8Array): string {
   return fromByteArray(bytes);
 }
@@ -41,7 +30,7 @@ export const TerminalStreamBytesFrameSchema = lazyZodSchema(() => z.strictObject
     encoding: TerminalStreamBytesEncodingSchema,
     data: z.string().check(z.maxLength(TERMINAL_STREAM_MAX_ENCODED_BYTES)),
   }).check(z.superRefine((frame, ctx) => {
-    const decodedLength = readStrictBase64DecodedLength(frame.data);
+    const decodedLength = readCanonicalPaddedBase64DecodedLength(frame.data);
     if (decodedLength === null) {
       ctx.addIssue({
         code: 'custom',
@@ -61,8 +50,7 @@ export const TerminalStreamBytesFrameSchema = lazyZodSchema(() => z.strictObject
 export type TerminalStreamBytesFrame = z.infer<typeof TerminalStreamBytesFrameSchema>;
 
 export function decodeTerminalStreamBytesFrame(frame: TerminalStreamBytesFrame): Uint8Array {
-  const parsed = TerminalStreamBytesFrameSchema.parse(frame);
-  return decodeStrictBase64(parsed.data);
+  return toByteArray(TerminalStreamBytesFrameSchema.parse(frame).data);
 }
 
 export const TerminalStreamControlFrameSchema = lazyZodSchema(() => z
@@ -88,6 +76,8 @@ export const TerminalStreamControlFrameSchema = lazyZodSchema(() => z
       byteOffset: ByteOffsetSchema,
       exitCode: z.nullable(z.number().check(z.int())),
       signal: z.nullable(z.number().check(z.int())),
+      /** The person left the shell; it keeps running where it was opened. */
+      detached: z.optional(z.literal(true)),
     }),
     z.strictObject({
       t: z.literal('legacyOnly'),

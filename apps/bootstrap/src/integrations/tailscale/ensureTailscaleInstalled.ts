@@ -125,41 +125,6 @@ export async function ensureTailscaleInstalled(
       runCommand: deps.runCommand ?? runCommandCapture,
     });
 
-    const installedBin = await waitForTailscaleBin({
-      env,
-      resolveTailscaleBin: resolveBin,
-      timeoutMs: strategy.waitForCliTimeoutMs,
-      pollIntervalMs: strategy.pollIntervalMs,
-      signal: params.signal,
-      sleep: deps.sleep ?? defaultSleep,
-      now: deps.now ?? Date.now,
-    });
-    if (!installedBin) {
-      return {
-        outcome: 'prompt',
-        installerLaunched: true,
-        prompt: {
-          platform,
-          url: strategy.docsUrl,
-          reason: 'install_incomplete',
-        },
-      };
-    }
-
-    if (platform === 'darwin' && strategy.postInstallAppLaunch) {
-      await launchMacApp({
-        appName: strategy.postInstallAppLaunch,
-        env,
-        runCommand: deps.runCommand ?? runCommandCapture,
-      });
-    }
-
-    return {
-      outcome: 'ready',
-      installedNow: true,
-      installerLaunched: true,
-      tailscaleBin: installedBin,
-    };
   } catch {
     return {
       outcome: 'prompt',
@@ -171,6 +136,42 @@ export async function ensureTailscaleInstalled(
       },
     };
   }
+
+  const installedBin = await waitForTailscaleBin({
+    env,
+    resolveTailscaleBin: resolveBin,
+    timeoutMs: strategy.waitForCliTimeoutMs,
+    pollIntervalMs: strategy.pollIntervalMs,
+    signal: params.signal,
+    sleep: deps.sleep ?? defaultSleep,
+    now: deps.now ?? Date.now,
+  });
+  if (!installedBin) {
+    return {
+      outcome: 'prompt',
+      installerLaunched: true,
+      prompt: {
+        platform,
+        url: strategy.docsUrl,
+        reason: 'install_incomplete',
+      },
+    };
+  }
+
+  if (platform === 'darwin' && strategy.postInstallAppLaunch) {
+    await launchMacApp({
+      appName: strategy.postInstallAppLaunch,
+      env,
+      runCommand: deps.runCommand ?? runCommandCapture,
+    });
+  }
+
+  return {
+    outcome: 'ready',
+    installedNow: true,
+    installerLaunched: true,
+    tailscaleBin: installedBin,
+  };
 }
 
 async function tryResolveTailscaleBin(params: Readonly<{

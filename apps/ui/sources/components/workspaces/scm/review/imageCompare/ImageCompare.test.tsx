@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { Platform } from 'react-native';
 import { ImageCompare } from './ImageCompare';
 import { ImageWell } from '@/components/ui/media/ImageWell';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -42,6 +43,32 @@ describe('ImageCompare dimension reporting', () => {
             await act(async () => {});
             expect(decoder.renders).toBe(settled);
         } finally { await screen.unmount(); }
+    });
+
+    it('takes keyboard input on the web Swipe divider', async () => {
+        const originalPlatform = Platform.OS;
+        Object.assign(Platform, { OS: 'web' });
+        const preview = { enabled: true, source: { kind: 'uri' as const, uri: 'blob:image' } };
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <ImageCompare filePath="logo.png" kind="image" alphaCapable={false}
+                    before={{ kind: 'present', uri: 'blob:before', sizeBytes: 10 }}
+                    after={{ kind: 'present', uri: 'blob:after', sizeBytes: 20 }}
+                    beforePreviewInput={preview} afterPreviewInput={preview} />
+            </InjectedAuthProvider>);
+            try {
+                await act(async () => screen.pressByTestId('image-compare-mode:swipe'));
+                const frame = screen.findAll((node) => typeof node.props.onLayout === 'function').at(-1);
+                await act(async () => frame?.props.onLayout({ nativeEvent: { layout: { width: 400 } } }));
+                const divider = screen.findAll((node) => node.props.accessibilityRole === 'adjustable').at(-1);
+                expect(divider?.props.focusable).toBe(true);
+                const preventDefault = vi.fn();
+                await act(async () => divider?.props.onKeyDown({ key: 'ArrowRight', preventDefault }));
+                expect(preventDefault).toHaveBeenCalledOnce();
+                const dividerStyles = divider?.props.style;
+                expect(dividerStyles.at(-1).transform[0].translateX.__getValue()).toBeCloseTo(220);
+            } finally { await screen.unmount(); }
+        } finally { Object.assign(Platform, { OS: originalPlatform }); }
     });
 
     it('says an interrupted read failed and retries that side, while an unreadable revision offers no retry', async () => {

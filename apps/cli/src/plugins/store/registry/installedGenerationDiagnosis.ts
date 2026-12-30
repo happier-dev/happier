@@ -6,7 +6,7 @@ import type { PluginStorePaths } from '../paths';
 import {
   ContainedGenerationFileError,
   assertContainedRegularGenerationFile,
-  readCurrentCommittedPluginGenerations,
+  inspectCurrentCommittedPluginGenerations,
   type CurrentCommittedPluginGeneration,
 } from './generationStore';
 
@@ -146,9 +146,7 @@ export async function diagnoseInstalledPluginGenerations(input: Readonly<{
   paths: PluginStorePaths;
   pluginId?: string;
 }>): Promise<InstalledPluginGenerationDiagnosisResult> {
-  const current = await readCurrentCommittedPluginGenerations(input.paths, {
-    isolateInvalidInstalledGenerations: true,
-  });
+  const current = await inspectCurrentCommittedPluginGenerations(input.paths);
   const committedPluginIds = Object.keys(current?.commit?.pluginOccurrenceIds ?? {})
     .filter((pluginId) => input.pluginId === undefined || input.pluginId === pluginId)
     .sort();

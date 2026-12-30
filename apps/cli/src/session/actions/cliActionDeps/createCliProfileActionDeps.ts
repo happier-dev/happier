@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { LastUsedProfileSchema } from '@happier-dev/protocol/account/authoringMemory';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import type { z } from 'zod/mini';
@@ -22,6 +22,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -54,6 +55,28 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
     if (context.serverId && !await isServerProfileHomeIdentity(params.serverId, context.serverId)) {
       return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
     }
+    const authorization = context.externalActionExecutionAuthorization;
+    if ('artifact' in request && authorization) {
+      const custody = requireSignedRequesterAccountContentCredentials(authorization);
+      if (!custody.ok) return custody;
+      const signed = authorization.requesterHttpProjection;
+      if (!signed || signed.accountId !== authorization.binding.accountId
+        || signed.serverHttpBaseUrl.replace(/\/+$/, '') !== params.serverHttpBaseUrl.replace(/\/+$/, '')) {
+        return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+      }
+      const { registerCliSignedStorePresetV1 } = await import('@/settings/profiles/profileStore');
+      try {
+        const result = await registerCliSignedStorePresetV1({ ...request.artifact, credentials: custody.credentials, signed, signal: context.signal });
+        return { ok: true, result: mutationResult(request.artifact.artifactId, result) };
+      } catch (error) {
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return refusal;
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'outcome_unknown') {
+          return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+        }
+        throw error;
+      }
+    }
     let store: CliProfileStore | undefined;
     const [{ getActiveAccountSettingsSnapshot }, { refreshActiveProfileCatalog }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/profiles/hydrateProfileCatalog")]);
     const readSnapshot = () => params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
@@ -73,12 +96,11 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
         const snapshot = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force',
           publication: 'invocation', honorAccountSettingsModeEnv: false, signal: context.signal });
-        if (snapshot.source !== 'network' || !await operation.replaceAccountSettings(snapshot, context.signal)) {
-          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+        if (snapshot.source === 'network') {
+          await operation.replaceAccountSettings(snapshot, context.signal);
         }
-      } catch (error) {
-        // Cancellation can retire the refresh after Home has acknowledged the write.
-        if (!context.signal?.aborted) throw error;
+      } catch {
+        // Home has already settled the preference. Refreshing the invocation snapshot is best effort.
       }
     };
     const requestLegacyRpc = async <TSchema extends z.ZodMiniType>(schema: TSchema, operation: 'read' | 'mutation',

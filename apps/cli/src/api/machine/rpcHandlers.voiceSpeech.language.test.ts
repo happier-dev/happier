@@ -53,6 +53,7 @@ describe('registered speech recognition language at the real daemon/plugin bound
   it('sends independent recognition languages and applies changes at the next request without writing provider settings', async () => {
     let current = snapshot('de');
     const bodies: string[] = [];
+    let transcript = 'recognized';
     let changeLanguageDuringRequest = false;
     const publishLanguage = (language: string | null) => {
       current = snapshot(language, current.settingsVersion + 1);
@@ -65,7 +66,7 @@ describe('registered speech recognition language at the real daemon/plugin bound
       if (!(init?.body instanceof Uint8Array)) throw new Error('expected actual multipart bytes');
       bodies.push(new TextDecoder().decode(init.body));
       if (changeLanguageDuringRequest) publishLanguage('it');
-      return Response.json({ text: 'recognized' });
+      return Response.json({ text: transcript });
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(fetchBoundary);
     // Node uses Undici fetch; Bun uses the global Fetch surface.
@@ -106,6 +107,10 @@ describe('registered speech recognition language at the real daemon/plugin bound
       changeLanguageDuringRequest = false;
       await expect(invoke('dictation')).resolves.toEqual({ ok: true, requestId: 'language-request', text: 'recognized' });
       expect(bodies[4]).toContain('name="language"\r\n\r\nit\r\n');
+      for (const text of [' ', '']) {
+        transcript = text;
+        await expect(invoke('dictation')).resolves.toEqual({ ok: true, requestId: 'language-request', text });
+      }
     } finally {
       await registration.dispose();
       await fixture.dispose();

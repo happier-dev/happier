@@ -85,6 +85,23 @@ beforeEach(async () => {
 });
 
 describe('Team-managed provider editor observation', () => {
+    it('replaces only the secret on the Team-owned provider at its original revision', async () => {
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [provider()], unreadableCount: 0 } });
+        harness.answer(serverId, providerSecretPath, { body: { ...provider(5), securityRevision: 4 } });
+        const screen = await renderScreen(<TeamManagedIdentityProviderEditorScreen
+            serverId={serverId} teamId="team-1" connectionId="connection-1" providerId="provider-1"
+        />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')?.props.value).toBe(provider().displayName));
+        await act(async () => screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret'));
+        await screen.pressByTestIdAsync('identity-provider-save');
+        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledOnce());
+
+        expect(harness.requestsFor(providerUpdatePath)).toHaveLength(0);
+        expect(harness.requestsFor(providerSecretPath).map((request) => request.input)).toEqual([
+            { owner: { kind: 'team', teamId: 'team-1' }, id: 'provider-1', expectedRevision: 4, clientSecret: 'replacement-secret' },
+        ]);
+    });
+
     it.each([
         { status: 400, code: 'identity_provider_invalid', message: 'homeGovernance.invalidRead', signIn: false },
         { status: 403, code: 'identity_provider_forbidden', message: 'teams.errors.forbidden', signIn: false },
@@ -195,6 +212,19 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
         expect(screen.findByTestId('team-oidc-create')?.props.disabled).toBe(true);
     });
 
+    it('closes every field, the Team restrictions included, while the provider is being created', async () => {
+        const held = createDeferred<void>();
+        harness.answer(serverId, providerCreatePath, { body: provider(), respondAfter: held.promise });
+        const screen = await renderSetup();
+        await fillOidc(screen);
+        const saving = screen.pressByTestIdAsync('team-oidc-create');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(providerCreatePath)).toHaveLength(1));
+        expect(screen.findByTestId('team-oidc-name')?.props.editable).toBe(false);
+        expect(screen.findByTestId('team-oidc-allowed-users')?.props.editable).toBe(false);
+        await act(async () => held.resolve());
+        await saving;
+    });
+
     it('does not carry a provider draft across an exact Team route change', async () => {
         const screen = await renderSetup();
         await fillOidc(screen);
@@ -215,16 +245,23 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
     it('creates the Team-owned OIDC provider and attaches that exact provider to the Team', async () => {
         const screen = await renderSetup();
         await fillOidc(screen);
+        await act(async () => {
+            screen.changeTextByTestId('team-oidc-groups-any', 'Platform, Infra, Core\nProduct');
+            screen.changeTextByTestId('team-oidc-groups-all', 'Ops, On-call, East\nEmployees');
+        });
         await screen.pressByTestIdAsync('team-oidc-create');
         expect(harness.requestsFor(providerCreatePath)).toHaveLength(1);
         expect(harness.requestsFor(providerCreatePath)[0]?.input).toMatchObject({ owner: { kind: 'team', teamId: 'team-1' } });
         expect(TeamIdentityConnectionCreateInputV1Schema.parse(harness.requestsFor(connectionCreatePath)[0]?.input))
-            .toMatchObject({ teamId: 'team-1', providerInstanceId: 'provider-1' });
+            .toMatchObject({ teamId: 'team-1', providerInstanceId: 'provider-1', settings: {
+                groupsAny: ['Platform, Infra, Core', 'Product'],
+                groupsAll: ['Ops, On-call, East', 'Employees'],
+            } });
         expect(routerReplaceMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/connection-1`);
     });
 
     it.each([
-        ['at once', () => undefined],
+        ['at once', (): void => undefined],
         ['after an Ask', () => harness.requireUiApproval(serverId, 'teams.identity.connections.create')],
     ] as const)('opens the saved connection %s without asking about unsaved changes', async (_when, prepare) => {
         await prepare();

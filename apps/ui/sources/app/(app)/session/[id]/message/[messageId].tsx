@@ -5,7 +5,7 @@ import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace
 import { View } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import { storage, useMessage, useTranscriptApprovalArtifactsForSession, useResolvedSessionMessageRouteId, useSession, useSessionTranscriptLoaded } from "@/sync/domains/state/storage";
-import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
+import { resolveSessionMessageRouteId, type ToolCall } from '@happier-dev/session-core/messages';
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/ui/forms/Deferred";
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
@@ -36,9 +36,9 @@ import {
     SessionMessageDetailsView,
 } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
+import { OlderLoadRetryOverlay } from '@/components/sessions/transcript/OlderLoadRetryOverlay';
 
 const SessionDestinationBody = retryableLazy<NonNullable<React.ComponentProps<typeof import('@/components/sessions/shell/SessionDestinationBody')['SessionDestinationBody']>>>(
     () => import('@/components/sessions/shell/SessionDestinationBody').then(module => ({ default: module.SessionDestinationBody })),
@@ -73,6 +73,8 @@ type MessageRouteParams = Readonly<{
 
 const MESSAGE_ROUTE_BACKFILL_RETRY_DELAY_MS = 100;
 
+type MessageBackfillStatus = 'searching' | 'exhausted' | 'retryable_error';
+
 function normalizeRouteParam(value: unknown): string {
     if (typeof value === 'string') return value.trim();
     if (Array.isArray(value)) {
@@ -98,20 +100,20 @@ export const WorkspaceRouteBody = React.memo(function SessionMessageRoute() {
 
 function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string; jumpChildId: string | null; routeScope: ReturnType<typeof createSessionRouteServerScope> }) {
     const router = useRouter();
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const session = useSession(props.sessionId);
     const messagesLoaded = useSessionTranscriptLoaded(props.sessionId);
     const resolvedMessageId = useResolvedSessionMessageRouteId(props.sessionId, props.messageId);
     const resolvedJumpChildId = useResolvedSessionMessageRouteId(props.sessionId, props.jumpChildId ?? '');
     const jumpChildId = props.jumpChildId ? (resolvedJumpChildId ?? props.jumpChildId) : null;
-    const message = useMessage(props.sessionId, resolvedMessageId ?? props.messageId);
+    const message = useMessage(props.sessionId, resolvedMessageId ?? props.messageId, { includeSidechainTool: true });
     const messageTarget = React.useMemo(() => message && message.kind !== 'tool-call'
         && typeof message.seq === 'number' && Number.isFinite(message.seq)
         ? { routeMessageId: props.messageId, seq: message.seq }
         : undefined, [message, props.messageId]);
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageRouteStyles(theme), [theme]);
-    const [messageBackfillComplete, setMessageBackfillComplete] = React.useState(false);
+    const [messageBackfillStatus, setMessageBackfillStatus] = React.useState<MessageBackfillStatus>('searching');
+    const retryMessageBackfill = React.useCallback(() => setMessageBackfillStatus('searching'), []);
 
     const tool = message?.kind === 'tool-call' ? message.tool : null;
     useDestinationPageTitle(tool ? resolveToolHeaderTextPresentation({ tool: normalizeToolCallForRendering(tool), metadata: null }).title
@@ -134,9 +136,9 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     const declinedApproval = tool
         ? readDeclinedApprovalAtToolCall({ requests: approvalRequests, sessionId: props.sessionId, messageId: message?.id, tool })
         : null;
-    const toolPageHeader = React.useMemo(
-        () => tool ? <ToolDetailsPageHeader tool={tool} metadata={ownerMetadata} askedBy={askedBy} declinedApproval={declinedApproval} /> : null,
-        [askedBy, declinedApproval, ownerMetadata, tool],
+    const toolPageHeader = React.useCallback(
+        (projectedTool: ToolCall) => <ToolDetailsPageHeader tool={projectedTool} metadata={ownerMetadata} askedBy={askedBy} declinedApproval={declinedApproval} />,
+        [askedBy, declinedApproval, ownerMetadata],
     );
 
     // A call's page is opened from its Session: Back returns there, even on a deep link with no history. A hosted
@@ -160,7 +162,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     useSessionRealtimeTranscriptConsumer(props.sessionId);
 
     React.useEffect(() => {
-        setMessageBackfillComplete(false);
+        setMessageBackfillStatus('searching');
     }, [props.messageId, props.sessionId]);
 
     // Best-effort hydration for deep links / hard refreshes: sessions list is paginated, and message fetch
@@ -172,47 +174,45 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     );
     const sessionMissingAfterHydration = isSessionRouteHydrationMissing(routeHydrationState);
 
-    // Message deep links may target messages older than the initial `/messages` page. If we can't find
-    // the message after the initial load, try paging older messages until we either find it or run out.
+    // Message deep links can target older pages. Walk history until the
+    // message is found, the history is exhausted, or a failed page needs Retry.
     React.useEffect(() => {
         let canceled = false;
-        if (sessionMissingAfterHydration || !messagesLoaded || message || messageBackfillComplete) return;
+        if (sessionMissingAfterHydration || !messagesLoaded || message || messageBackfillStatus !== 'searching') return;
 
         fireAndForget((async () => {
-            let exhausted = false;
             try {
-                try {
-                    await sync.ensureSessionVisibleForMessageRoute(props.sessionId, props.routeScope.hydrationOptions);
-                } catch {
-                    // best-effort only
+                await sync.ensureSessionVisibleForMessageRoute(props.sessionId, props.routeScope.hydrationOptions);
+            } catch {
+                // best-effort only
+            }
+            while (!canceled) {
+                const transcript = storage.getState().sessionMessages[props.sessionId];
+                const currentId = transcript ? resolveSessionMessageRouteId({
+                    routeMessageId: props.messageId, messagesById: transcript.messagesById, reducerState: transcript.reducerState,
+                }) : null;
+                if (currentId && transcript?.messagesById[currentId]) return;
+                const result = await sync.loadOlderMessages(props.sessionId, { routeMessageId: props.messageId });
+                if (canceled) return;
+
+                if (result.status === 'retryable_error') {
+                    setMessageBackfillStatus(result.status);
+                    return;
                 }
-                while (!canceled) {
-                    const transcript = storage.getState().sessionMessages[props.sessionId];
-                    const currentId = transcript ? resolveSessionMessageRouteId({
-                        routeMessageId: props.messageId, messagesById: transcript.messagesById, reducerState: transcript.reducerState,
-                    }) : null;
-                    if (currentId && transcript?.messagesById[currentId]) return;
-                    const result = await sync.loadOlderMessages(props.sessionId);
-                    if (canceled) return;
 
-                    if (result.status === 'not_ready' || result.status === 'in_flight') {
-                        await new Promise((r) => setTimeout(r, MESSAGE_ROUTE_BACKFILL_RETRY_DELAY_MS));
-                        continue;
-                    }
-
-                    if (result.status === 'no_more' || result.hasMore === false) {
-                        exhausted = true;
-                        break;
-                    }
-
-                    if (result.loaded <= 0) {
-                        // A page with no display rows is not proof of absence.
-                        await new Promise((r) => setTimeout(r, MESSAGE_ROUTE_BACKFILL_RETRY_DELAY_MS));
-                    }
+                if (result.status === 'not_ready' || result.status === 'in_flight') {
+                    await new Promise((r) => setTimeout(r, MESSAGE_ROUTE_BACKFILL_RETRY_DELAY_MS));
+                    continue;
                 }
-            } finally {
-                if (!canceled && exhausted) {
-                    setMessageBackfillComplete(true);
+
+                if (result.status === 'no_more' || result.hasMore === false) {
+                    setMessageBackfillStatus('exhausted');
+                    return;
+                }
+
+                if (result.loaded <= 0) {
+                    // A page with no display rows is not proof of absence.
+                    await new Promise((r) => setTimeout(r, MESSAGE_ROUTE_BACKFILL_RETRY_DELAY_MS));
                 }
             }
         })(), { tag: 'MessageRoute.loadOlderMessages' });
@@ -220,7 +220,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
         return () => {
             canceled = true;
         };
-    }, [message, messageBackfillComplete, messagesLoaded, props.messageId, props.routeScope.hydrationOptions, props.sessionId, resolvedMessageId, sessionMissingAfterHydration]);
+    }, [message, messageBackfillStatus, messagesLoaded, props.messageId, props.routeScope.hydrationOptions, props.sessionId, resolvedMessageId, sessionMissingAfterHydration]);
 
     // Show loader while waiting for session and messages to load
     if (sessionMissingAfterHydration) {
@@ -238,7 +238,8 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     // Only the exhausted history frontier establishes a missing message. Keep
     // that result on this route; a timed Back must not discard a source open.
     if (!message) {
-        if (messageBackfillComplete) return <SessionInvalidLinkFallback />;
+        if (messageBackfillStatus === 'exhausted') return <SessionInvalidLinkFallback />;
+        if (messageBackfillStatus === 'retryable_error') return <OlderLoadRetryOverlay onRetry={retryMessageBackfill} />;
         return (
             <View style={styles.loadingContainer}>
                 <ActivitySpinner size="small" color={theme.colors.text.secondary} />
@@ -258,7 +259,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     
     return (
         <>
-            <View style={{ ...styles.routeContent, paddingBottom: bottomChromeHeight }}>
+            <View style={styles.routeContent}>
                 <NavigationBackChromeProvider control={hosted ? pageBack : inheritedBack}>
                     <DetailsStartSheetHost><Deferred>
                         <SessionMessageDetailsView

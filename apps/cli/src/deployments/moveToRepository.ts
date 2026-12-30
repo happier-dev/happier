@@ -80,6 +80,11 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
       if (current.content.definition.kind !== 'stored') return { kind: 'conflict', reason: 'definition_changed' };
       const definition = current.content.definition;
       const coldContinuation = input.pullRequestReference !== undefined;
+      const resumedRepository = input.createRepository ? input.continuation?.provisionedRepository : undefined;
+      if (resumedRepository) {
+        const { createRepository: _create, ...existing } = input;
+        input = { ...existing, ...resumedRepository };
+      }
       if (!input.continuation && !coldContinuation && !isDeepStrictEqual(pinOf(definition), input.definition)) return { kind: 'conflict', reason: 'definition_changed' };
       await admitStoredComposeDefinition(definition, 'repository');
       const files = [{ path: input.path, content: definition.document }, ...(definition.publicFiles ?? [])
@@ -131,7 +136,7 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
           ? { projectSourceId: source.id, sourceRevision: source.revision, repository: input.repository } : undefined);
       if (!('kind' in placed) || placed.kind !== 'resolved') return placed;
       const workspace = placed.workspace;
-      if (workspace.machineId !== host.machineId || (!created && workspace.source?.sourceId !== source.id)) return fail('target_mismatch');
+      if (workspace.machineId !== host.machineId || (!created && !resumedRepository && workspace.source?.sourceId !== source.id)) return fail('target_mismatch');
       const filesHost = host.repositoryFiles(workspace.rootPath, context);
       const validated = created ? { kind: 'validated' as const, source } : await validateAdmittedRepositoryWorkspace({ workspace, projectSourceId: source.id, sourceRevision: source.revision,
         repository: input.repository, ...(!input.continuation && !coldContinuation ? { baseCommit: input.baseCommit } : {}), context, readSource: host.readSource,
@@ -178,14 +183,16 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
         selectors, files: review.files.map(({ path, before, content }) => ({ path, before, content })) } };
       const opened = await openRepositoryFilesPullRequest(review, filesHost, input.repositoryWork);
       if (opened.kind === 'partial') return { kind: 'partial', errorCode: opened.errorCode, phase: opened.stage, repositoryWork: opened };
-      const continuation = { pullRequest: opened.pullRequest, headCommit: opened.headCommit,
+      const continuation: MoveContinuation = { pullRequest: opened.pullRequest, headCommit: opened.headCommit,
         document: definition.document, definition: input.definition, source: { id: source.id, revision: source.revision },
         path: input.path, selectors, ...(definition.publicFiles ? { publicFiles: definition.publicFiles } : {}) };
       const attached = attachRepository ? await attachRepository(continuation) : continuation;
-      if ('kind' in attached) return attached;
-      return { kind: 'pullRequest', continuation: attached, ...(created ? { repository: {
-        repository: created.repository, baseCommit: created.baseCommit, baseBranch: created.baseBranch, workspace: input.workspace,
-      } } : {}) };
+      if (!created) return 'kind' in attached ? attached : { kind: 'pullRequest', continuation: attached };
+      const { repository: identity, baseCommit, baseBranch, sourceRepository } = created;
+      const resolved = { repository: identity, baseCommit, baseBranch };
+      if ('kind' in attached) return { ...attached,
+        continuation: { ...(attached.continuation ?? continuation), provisionedRepository: { ...resolved, sourceRepository } } };
+      return { kind: 'pullRequest', continuation: attached, repository: { ...resolved, workspace: input.workspace } };
     } catch (error) {
       if (context.signal?.aborted) return fail('cancelled');
       const failure = projectDeploymentException(error);

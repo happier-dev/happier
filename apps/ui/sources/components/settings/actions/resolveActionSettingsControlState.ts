@@ -14,7 +14,7 @@ import { getActionSettingsTargetPreferenceSelected } from './actionSettingsTarge
 import {
     getActionTargetApprovalOverride,
     getActionTargetApprovalPolicy,
-    isActionSettingsApprovalAction,
+    hasActionSettingsApprovalChoice,
     resolveActionSettingsApprovalSurface,
     setActionTargetApprovalRequired,
     type ActionApprovalProfilePreview,
@@ -127,10 +127,11 @@ function resolveApprovalControlSurface(params: Readonly<{
     target?: ActionSettingsTargetDefinition;
     available: boolean;
 }>): ActionPolicyAudienceV1 | null {
-    if (!params.available || isActionSettingsApprovalAction(params.actionId) || params.actionId === 'capture.view') {
+    if (!params.available || params.actionId === 'capture.view') {
         return null;
     }
-    return resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
+    const surface = resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
+    return surface && hasActionSettingsApprovalChoice(params.actionId, surface) ? surface : null;
 }
 
 export function resolveActionSettingsTargetControlState(
@@ -231,9 +232,10 @@ export function resolveActionSettingsTargetPolicyInput(params: ApplyActionSettin
             : { ...params, settings: setActionTargetApprovalRequired({ ...params, approvalRequired: null }) });
         // Choosing a constant inherited answer restores inheritance, including after a waiver.
         // An explicit choice for an input-dependent default stays explicit, and so does every choice beside Voice's own default.
-        // For Agents and plugins Ask first stays too: a step of the person's own Workflow drops the default question, never theirs.
-        const asksInOwnWorkflow = value === 'ask_first' && (surface === 'agent' || surface === 'plugin');
-        if (!asksInOwnWorkflow && inheritedPolicy.spokenDefault === undefined && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
+        // Ask first stays too where the default question can be dropped: by a button of the App, a step of the person's own Workflow, or a key with Approve.
+        const keepsAskFirst = value === 'ask_first' && (surface === 'ui' || surface === 'agent' || surface === 'plugin'
+            || surface === 'api' || surface === 'mcp');
+        if (!keepsAskFirst && inheritedPolicy.spokenDefault === undefined && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
             && inheritedPolicy.approvalAskedForInput !== true) value = 'default';
     }
     const target = resolveActionSettingsTargetDefinition(params);

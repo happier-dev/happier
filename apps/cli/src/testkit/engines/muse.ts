@@ -18,15 +18,32 @@ const ANSWERS: Readonly<Record<string, VendorAnswer>> = { allow_once: 'allowed',
 
 type Message = Readonly<{ id?: number | string; method?: string; params?: any }>;
 
+type TaskOptions = Readonly<{
+  executionMode: 'foreground' | 'background';
+  kept?: true;
+  unlisted?: true;
+  refusalCode?: number;
+}>;
+
 /** Muse's `serve` process, which speaks MSP (JSON-RPC lines on stdio). The process only relays its bytes to this test. */
 export const withMuseEngine = (run: (engine: SimulatedEngine & {
-  vendor: SimulatedEngine['vendor'] & { finishAcrossGap(text: string): void; emitStdout(line: string): void };
+  vendor: SimulatedEngine['vendor'] & {
+    finishAcrossGap(text: string): void;
+    emitStdout(line: string): void;
+    startTask(tool: 'bash' | 'monitor', options: TaskOptions): string;
+    holdTaskList(until: Promise<void>): void;
+    readRunningTasks(): string[];
+    taskRequests: readonly { method: string; taskId?: string }[];
+  };
 }) => Promise<void>) => withTempDir('happier-engine-muse-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const conversations = new Map<string, { model: string; effort: string }>();
   const approvals = new Map<string, (choiceId: string) => void>();
   const recoveredHistory = new Map<string, { item: object; terminal: object }>();
+  const tasks = new Map<string, { item: object; row: object; sessionId: string; options: TaskOptions }>();
+  const taskRequests: { method: string; taskId?: string }[] = [];
+  let taskListHold = Promise.resolve();
   const sockets = new Set<Socket>();
   let stops = 0;
   let calls = 0;
@@ -91,6 +108,27 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
         notify('turn/started', { commandId, turnId: commandId });
       } else if (method === 'turn/steer') { steers.push(readText(params.input)); accept({ turnId: params.expectedTurnId }); }
       else if (method === 'turn/interrupt') { accept({ turnId: params.turnId }); if (live) { stops += 1; endTurn({ terminal: 'cancelled' }); } }
+      // These item, task/list and task/stop shapes come from Muse 1.5.5's generated MSP schema, not a recording.
+      else if (method.startsWith('task/')) {
+        const { taskId } = params;
+        taskRequests.push({ method, ...(taskId === undefined ? {} : { taskId }) });
+        if (method === 'task/list') {
+          void taskListHold.then(() => {
+            const rows = [...tasks.values()].filter(task => task.sessionId === sessionId && !task.options.unlisted);
+            write(socket, { id, result: { tasks: rows.map(task => task.row) } });
+          });
+        } else {
+          const task = tasks.get(taskId);
+          if (method !== 'task/stop' || !task || task.sessionId !== sessionId || task.options.refusalCode !== undefined) {
+            write(socket, { id, error: { code: task?.options.refusalCode ?? -32602, message: 'Task stop refused' } });
+          } else {
+            accept({ taskId });
+            tasks.delete(taskId);
+            write(socket, { method: 'item/completed', params: { sessionId,
+              item: { ...task.item, revision: 2, status: 'cancelled' } } });
+          }
+        }
+      }
       else if (method === 'approval/decide') {
         accept({ approvalId: params.approvalId, terminal: true });
         approvals.get(params.approvalId)?.(params.choiceId);
@@ -119,6 +157,23 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
       grantableTool: { name: 'network', input: { command: 'curl https://example.test' } },
       services: { exec, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } }, vendor: {
         prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
+        taskRequests,
+        holdTaskList(until) { taskListHold = until; },
+        readRunningTasks: () => [...tasks.keys()],
+        startTask(tool, options) {
+          const { sessionId, turnId } = readLive();
+          const taskId = `task-${++calls}`;
+          const background = options.executionMode === 'background';
+          const backgroundInitiator = options.kept ? { backgroundInitiator: 'user' } : {};
+          const item = { itemId: taskId, callId: `call-${calls}`, kind: 'toolCall', turnId, tool, revision: 1,
+            status: 'inProgress', background, ...backgroundInitiator };
+          const row = { taskId, kind: `tool.${tool}`, status: 'inProgress', tool, executionMode: options.executionMode, ...backgroundInitiator };
+          tasks.set(taskId, { item, row, sessionId, options });
+          notify('item/started', { item });
+          if (tool === 'monitor') notify('item/started', { item: { kind: 'monitorFeed', itemId: `feed-${calls}`, revision: 1,
+            turnId: null, monitorId: taskId, status: 'inProgress' } });
+          return taskId;
+        },
         emitStdout(line) { readLive().socket.write(line + '\n'); },
         async say(text) {
           const item = { itemId: `message-${++calls}`, kind: 'agentMessage', turnId: readLive().turnId };

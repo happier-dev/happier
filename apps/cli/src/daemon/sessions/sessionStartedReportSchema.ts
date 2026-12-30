@@ -3,6 +3,8 @@ import type { Metadata } from '@/api/types';
 import { SessionCreationOutcomeSchema } from '@/session/shared/spawnSessionContract';
 import { SessionMetadataPublisherPreconditionV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
+export const SESSION_STARTUP_RECONCILIATION_FAILED = 'session_startup_reconciliation_failed';
+
 // Keep the established report's permissive API metadata bag. Its correlation
 // owner validates the process and placement fields it consumes.
 export const SessionStartedSuccessReportSchema = z.strictObject({

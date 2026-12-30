@@ -9,6 +9,7 @@ import {
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
+    type MachineInstallationBindingV2,
     type MachineInstallationPairingCandidateV1,
     type MachineInstallationPublicFactsV1,
     type MachineInstallationStoredBinding,
@@ -17,7 +18,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, deriveAccountMlDsa65PublicKey } fro
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import { ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
@@ -49,12 +50,15 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
     homeServerIdentityId: string;
     /** This terminal can also start with a restricted sign-in, which carries no Account key. */
     supportsRestrictedMachine?: true;
+    hostedAllocation?: Readonly<{ accountId: string; managedId: string }>;
 }>): Promise<MachineInstallationPairingCandidateV1> {
     const installation = await readOrCreateInstallationIdentity();
-    const registration = await readMachineRegistration();
-    const previousAccount = registration.accountId?.trim();
-    const previousMachineId = previousAccount ? keptMachineIdForAccount(registration, previousAccount) : null;
-    const machineId = previousAccount ? randomUUID() : registration.machineId?.trim() || randomUUID();
+    const registration = params.hostedAllocation ? undefined : await readMachineRegistration();
+    const previousAccount = registration?.accountId?.trim();
+    const previousMachineId = registration && previousAccount ? keptMachineIdForAccount(registration, previousAccount) : null;
+    const machineId = params.hostedAllocation ? deriveManagedRestrictedMachineIdV1({
+        ...params.hostedAllocation, homeId: params.homeServerIdentityId, installationId: installation.installationId,
+    }) : previousAccount ? randomUUID() : registration?.machineId?.trim() || randomUUID();
     return tagMachineInstallationPairingCandidateV1({
         candidate: {
             v: 1,
@@ -154,7 +158,7 @@ export async function recordPairedInstallationBinding(params: Readonly<{
 }
 
 /**
- * A recovery-key re-pair holds the Account signing key, so this installation signs the binding an approving
+ * A recovery-key sign-in holds the Account signing key, so this installation signs the binding an approving
  * device otherwise supplies. A binding signed before a key replacement no longer verifies at the Home.
  */
 export async function signOwnInstallationBinding(params: Readonly<{
@@ -163,19 +167,22 @@ export async function signOwnInstallationBinding(params: Readonly<{
     token: string;
     homeServerIdentityId: string;
     recoverySecret: Uint8Array;
+    expectedAccountMlDsa65Pk?: string;
 }>): Promise<boolean> {
-    const { installation, machineId, token, homeServerIdentityId, recoverySecret } = params;
+    const { installation, machineId, token, homeServerIdentityId, recoverySecret, expectedAccountMlDsa65Pk } = params;
     const accountId = readAccountIdFromToken(token);
     if (!accountId) return false;
     const seed = deriveAccountSigningSeedV2(recoverySecret);
     try {
         const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(seed);
+        const accountMlDsa65Pk = encodeCanonicalBase64Url(accountMlDsa65PublicKey);
+        if (expectedAccountMlDsa65Pk !== undefined && expectedAccountMlDsa65Pk !== accountMlDsa65Pk) return false;
         const binding = await signMachineInstallationBindingV1({
             payload: {
                 v: 1, homeId: homeServerIdentityId, accountId, machineId, installationId: installation.installationId,
                 installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation),
             },
-            recoverySecret, accountMlDsa65Pk: encodeCanonicalBase64Url(accountMlDsa65PublicKey), randomBytes,
+            recoverySecret, accountMlDsa65Pk, randomBytes,
         });
         return binding !== null && await recordPairedInstallationBinding({ binding, token, homeServerIdentityId, accountMlDsa65PublicKey });
     } finally {
@@ -246,8 +253,9 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
     installation: MachineInstallationIdentityV1;
 }> & (
     | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
+        hostedInstallationBinding: MachineInstallationBindingV2;
         installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
-    | Readonly<{ hostedDelegation?: never }>
+    | Readonly<{ hostedDelegation?: never; hostedInstallationBinding?: never }>
 ) | null> {
     const { scope } = params;
     const confirmed = await readHomeConfirmedInstallation(params);
@@ -279,12 +287,12 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
                 delegated: { scope: { ...runScope, ...installationPublicFacts },
                     currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
                     presetId: facts.delegation.presetId, delegate } });
-            return verified ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
+            return verified ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
         }
         return managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
-            ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
+            ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
     }
     if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({

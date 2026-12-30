@@ -1,22 +1,31 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect } from 'vitest';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { TeamSetupFFixture } from './teamSetupF';
 import { attachMachineEventTrigger } from './automationsEverywhereGuardStop';
-import { createConnectedServiceProfile, createQualifiedConnectedAccountGroup, readQualifiedConnectedServiceCredential,
+import { CLAUDE_CODE_E2E_OAUTH_SCOPE, createConnectedServiceProfile, createQualifiedConnectedAccountGroup, readQualifiedConnectedServiceCredential,
   resolveQualifiedConnectedAccountServiceForLegacyServiceId } from './connectedServicesRecovery';
 import { startFakeTokenServer } from './connectedServicesCodexDaemon';
+import { repoRootDir } from './paths';
+import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
 import { waitFor } from './timing';
 
-/** Only the external OAuth token endpoint is fake. Credential persistence,
+/** Only the external provider endpoints are fake. Credential persistence,
  * native refresh, host publication, source admission and Run causes stay real. */
 export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixture) {
   const secret = 'F6_PRIVATE_REFRESH_TOKEN_NEVER_IN_EVENT_CAUSE';
   let utilization = 10;
   const resetsAt = new Date(Date.now() + 60 * 60_000).toISOString();
-  const provider = await startFakeTokenServer({ respond: request => request.method === 'GET'
-    ? { status: 200, body: { five_hour: { utilization, resets_at: resetsAt } } }
-    : { status: 400, body: { error: 'invalid_grant', error_description: secret } } });
+  const provider = await startFakeTokenServer({ respond: ({ method, path }) => method !== 'GET'
+    ? { status: 400, body: { error: 'invalid_grant', error_description: secret } }
+    : path === '/api/oauth/usage' ? { status: 200, body: { five_hour: { utilization, resets_at: resetsAt } } }
+      : path === '/api/oauth/profile' ? { status: 200, body: {
+        account: { uuid: 'acct-quota-profile', email_address: 'quota@example.invalid', has_claude_max: true },
+        organization: { uuid: 'org-quota-profile', organization_type: 'claude_max' },
+      } } : { status: 503, body: {} } });
+  const usageReads = () => provider.requests().filter(request => request.path === '/api/oauth/usage').length;
   try {
     const actor = await fixture.createAccount('credential-attention-owner');
     const machine = await fixture.enrollDaemon(actor, { env: {
@@ -25,7 +34,10 @@ export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixt
       HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1',
       HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
       HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
-      HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL: provider.tokenUrl,
+      // Renewal, profile, usage and models use fixed vendor addresses; the preload sends them to the stand-in.
+      NODE_OPTIONS: `${withWorkspaceSourceRuntime(process.env).NODE_OPTIONS} --import ${pathToFileURL(
+        resolve(repoRootDir(), 'packages/tests/src/fixtures/fake-claude-oauth-profile.mjs')).href}`,
+      HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL: new URL('/api/oauth/usage', provider.tokenUrl).href,
       HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: provider.tokenUrl,
       HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID: 'happier-e2e-claude-client',
     } });
@@ -53,11 +65,16 @@ export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixt
           [buildQualifiedPluginContributionKey(service)]: selection,
         } }, terminal: { mode: 'plain' },
       });
+      if (!('selection' in selection)) {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: {
+          type: 'error', code: 'spawn_failed',
+          launchError: { kind: 'launch_error', code: 'connected_service_credential_reconnect_required' },
+        } });
+        return;
+      }
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) throw new Error(`Credential spawn Action refused (${result.errorCode})`);
-      const parsed = SessionSpawnNewActionResultV1Schema.parse(result.result);
-      expect(parsed).toMatchObject('selection' in selection ? { type: 'success' } : { type: 'error', code: 'spawn_failed' });
-      return parsed;
+      expect(SessionSpawnNewActionResultV1Schema.parse(result.result)).toMatchObject({ type: 'success' });
     };
     await spawn();
     await waitFor(async () => {
@@ -84,6 +101,7 @@ export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixt
     await createConnectedServiceProfile({ fixture: credentialFixture, serviceId: 'claude-subscription', profileId: quotaProfileId,
       providerEmail: 'quota@example.invalid',
       accessToken: 'F6_PRIVATE_QUOTA_ACCESS_TOKEN', refreshToken: 'F6_PRIVATE_QUOTA_REFRESH_TOKEN',
+      scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer', providerOrganizationId: 'org-quota-profile',
       idToken: null, expiresAt: Date.now() + 60 * 60_000 });
     const groupId = 'f6-quota-group';
     await createQualifiedConnectedAccountGroup({ serverBaseUrl: fixture.server.baseUrl, authToken: actor.credentials.token,
@@ -102,21 +120,21 @@ export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixt
     // The owner retains its normal minute probe policy; no fixture-only owner
     // clock or runtime timer replaces it.
     const quotaWait = { timeoutMs: 90_000, intervalMs: 500, failFast: true } as const;
-    await waitFor(async () => provider.requests().some(request => request.method === 'GET'),
+    await waitFor(async () => usageReads() > 0,
       { ...quotaWait, context: 'Native quota owner observes healthy usage' });
     expect(await quota.readRuns()).toEqual([]);
     utilization = 100;
-    const beforeBlocked = provider.requests().filter(request => request.method === 'GET').length;
+    const beforeBlocked = usageReads();
     await refreshQuota();
     await waitFor(async () => {
       const observed = await quota.readRuns();
       expect(observed.length).toBeLessThanOrEqual(1);
       return observed.length === 1 && typeof observed[0]!.producedSessionId === 'string';
     }, { ...quotaWait, context: 'One native group quota edge starts one Run for two recipients' });
-    expect(provider.requests().filter(request => request.method === 'GET').length).toBeGreaterThan(beforeBlocked);
-    const beforeRepeated = provider.requests().filter(request => request.method === 'GET').length;
+    expect(usageReads()).toBeGreaterThan(beforeBlocked);
+    const beforeRepeated = usageReads();
     await refreshQuota();
-    await waitFor(async () => provider.requests().filter(request => request.method === 'GET').length > beforeRepeated,
+    await waitFor(async () => usageReads() > beforeRepeated,
       { ...quotaWait, context: 'The owner observes the repeated equal blocked quota' });
     const quotaRuns = await quota.readRuns();
     expect(quotaRuns).toHaveLength(1);

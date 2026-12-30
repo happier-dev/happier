@@ -1,4 +1,4 @@
-import { executeManagedMachineAcquire, reconcileManagedMachine, createManagedNativeBootstrapIO,
+import { canInspectManagedMachineWithoutProvider, executeManagedMachineAcquire, reconcileManagedMachine, createManagedNativeBootstrapIO,
     createManagedNativeObservationWait, hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetAcquireV1,
     prepareManagedOpaquePresetReportV1, qualifyManagedOpaquePresetProvisionerV1, readManagedGuestDiagnostics,
     readManagedOpaquePresetNativeControlResultV1,
@@ -7,26 +7,34 @@ import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import { readManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { hasUnsupportedMachineSetupScriptCheckV1, readPrivateCreationSetupRefusalV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedControllerContextOutputV1Schema, ManagedControllerIntentReportV1Schema,
     projectManagedOpaquePresetAcquireResultV1, projectManagedOpaquePresetIntentResultV1,
     projectManagedOpaquePresetResizeResultV1, type ManagedAcquireInputV1, type ManagedControllerResizeReportV1,
-    isManagedPresetAcquireInputV1, type ManagedAdmissionOutputV1,
+    isManagedPresetAcquireInputV1, ManagedBrokerRentalJobV1Schema, type ManagedAdmissionOutputV1,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedConfigurationFactsV1Schema, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineV1, type ManagedMachineFullV1,
     type ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetStoredContentV1Schema, projectManagedMachinePresetForRecipientV1,
-    readManagedMachinePresetContentOverrideForModeV1, resolveManagedMachinePresetResizeOverrideV1, withManagedMachinePresetRecipientDataKeyV1,
+    readManagedMachinePresetContentOverrideForModeV1, resolveManagedMachinePresetAcquireOverrideV1,
+    resolveManagedMachinePresetResizeOverrideV1, withManagedMachinePresetRecipientDataKeyV1,
     type ManagedMachinePresetNativeControlResultV1, type ManagedMachinePresetStoredContentCarrierV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema, projectManagedOpaquePresetObservationV1,
     ProviderObservationV1Schema, type AcquireResultV1, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineProvisionerResizeResultV1Schema, type MachineProvisionerContributionV1,
     type MachineProvisionerSizeV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { requireTerminalRecoveryDeviceForRental } from '@/auth/terminal/resolveProvisioningMaterial';
+import { readAccountResourceSealCurrentness } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -36,17 +44,20 @@ import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runt
 import { resolveDefaultNativeSshSystemTaskCapability } from '@/components/systemTasks/bridges/native';
 import { createUiManagedAccountCredential } from './managedMachineAccountCredential';
 import { readUiManagedProvisioners } from '@/sync/ops/actions/managedProvisionerAction';
-import { captureManagedMachinePresetCustodyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
-import { createUiManagedAccountNative, readUiManagedAccountAdmission, type UiManagedAccountNativeAdmission,
+import { captureManagedMachinePresetCustodyV1, type ManagedMachinePresetCustodyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
+import { readManagedMachinePresetAuthorshipRefusal } from '@/sync/ops/machines/managedMachineReadBasis';
+import { createUiManagedAccountNative, readUiManagedAccountAdmission, readUiManagedAccountControlAdmission, type UiManagedAccountNativeAdmission,
 } from './managedMachineAccountNative';
 import { admitUiManagedAccountHome, createUiManagedAccountHome, createUiManagedAccountHomeRequest, normalizeUiManagedAccountMachine,
     type ManagedAcquireResponseRecovery, type UiManagedAccountMachineNormalizer } from './managedMachineAccountHome';
 import { completeUiManagedAccountGuest } from './managedMachineAccountGuest';
 import { runUiManagedMachineEnrollment, readUiManagedMachineEnrollmentCapabilities,
     type UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
-import { createMachinePresetActionClient } from './managedMachinePresets';
+import { createMachinePresetActionClient, MachinePresetActionError } from './managedMachinePresets';
 import { createUiManagedHostedSsh, usesUiManagedHostedSsh } from './managedMachineHostedSsh';
 import { appManagedCreationSetupRefusal, readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
+import { readManagedCreationSetupSecrets } from './readManagedCreationSetupSecrets';
+import { prepareUiBrokerRentalStart } from './brokerRentalAccountStart';
 
 type UiManagedAccountRecipeParams = Readonly<{
     account: LazyActionAccountContext;
@@ -92,6 +103,14 @@ function matchesUiManagedOpaquePresetSnapshot(machine: ManagedMachineV1, carrier
 
 type UiManagedOpaquePresetSnapshot = Pick<ManagedMachinePresetV1, 'id' | 'contentEncryptionMode' | 'content' | 'recipients'>;
 
+function openUiManagedOpaquePreset(custody: ManagedMachinePresetCustodyV1, snapshot: UiManagedOpaquePresetSnapshot,
+    content: ManagedMachinePresetStoredContentCarrierV1) {
+    return custody.open({
+        presetId: snapshot.id, mode: snapshot.contentEncryptionMode,
+        projection: projectManagedMachinePresetForRecipientV1({ content, recipients: snapshot.recipients, recipientAccountId: custody.accountId }),
+    });
+}
+
 async function prepareUiManagedOpaquePreset(params: Readonly<{
     account: LazyActionAccountContext;
     preset: UiManagedOpaquePresetSnapshot;
@@ -101,10 +120,8 @@ async function prepareUiManagedOpaquePreset(params: Readonly<{
         resourceMode: params.preset.contentEncryptionMode, signal: params.signal });
     if (!custody) throw new ManagedMachineControllerError('content_unavailable');
     try {
-        const open = (content: ManagedMachinePresetStoredContentCarrierV1, snapshot: UiManagedOpaquePresetSnapshot) => custody.open({
-            presetId: snapshot.id, mode: snapshot.contentEncryptionMode,
-            projection: projectManagedMachinePresetForRecipientV1({ content, recipients: snapshot.recipients, recipientAccountId: custody.accountId }),
-        });
+        const open = (content: ManagedMachinePresetStoredContentCarrierV1, snapshot: UiManagedOpaquePresetSnapshot) =>
+            openUiManagedOpaquePreset(custody, snapshot, content);
         const base = ManagedMachinePresetStoredContentV1Schema.safeParse(params.preset.content);
         if (!base.success) throw new ManagedMachineControllerError('content_unavailable');
         const baseOpened = await open(base.data, params.preset);
@@ -304,15 +321,118 @@ function homeCreatesFromPreset(preset: ManagedMachinePresetV1 | undefined): bool
     return content.success && content.data.t === 'plain' && canHomeCreateFromPresetContentV1(content.data.v);
 }
 
-/** The person's own press on a Preset their Home can create from: the Home makes the computer, so this device needs neither a provider key nor to stay on. */
-async function admitUiHomeCreation(params: Parameters<typeof executeUiManagedAccountAcquire>[0]): Promise<Readonly<{ managedId: string }> | null> {
+type UiManagedAcquireParams = Parameters<typeof executeUiManagedAccountAcquire>[0];
+type UiManagedPresetAcquireInput = Extract<ManagedAcquireInputV1, { selection: { kind: 'preset' } }>;
+
+async function readUiManagedAcquirePreset(params: UiManagedAcquireParams, selection: UiManagedPresetAcquireInput['selection']) {
+    let preset = params.presetSnapshot;
+    if (!preset) {
+        try {
+            const read = await createMachinePresetActionClient({ request: params.account.request }).execute('machines.presets.get', {
+                homeId: selection.homeId, id: selection.id,
+            }, { signal: params.signal });
+            if (read.kind !== 'found') throw new ManagedMachineControllerError(read.code);
+            preset = read.preset;
+        } catch (error) {
+            if (error instanceof MachinePresetActionError) throw new ManagedMachineControllerError(error.errorCode, error.status, undefined, undefined, error);
+            throw error;
+        }
+    }
+    if (preset.homeId !== selection.homeId || preset.id !== selection.id || preset.revision !== selection.revision) {
+        throw new ManagedMachineControllerError('request_conflict');
+    }
+    return preset;
+}
+
+async function requireUiPrivateCreationSetup(params: UiManagedAcquireParams, input: UiManagedPresetAcquireInput, preset: ManagedMachinePresetV1) {
+    const { account, signal } = params;
+    if (preset.contentEncryptionMode !== 'e2ee' || preset.content.t !== 'encrypted') throw new ManagedMachineControllerError('account_mode_mismatch');
+    const custody = await captureManagedMachinePresetCustodyV1({ account, resourceMode: preset.contentEncryptionMode, signal });
+    if (!custody) throw new ManagedMachineControllerError('content_unavailable');
+    try {
+        const base = await openUiManagedOpaquePreset(custody, preset, preset.content);
+        if (!base) throw new ManagedMachineControllerError('content_unavailable');
+        // What it names runs on the Home's computer with this person's secrets, so the Home must not be able to have written it.
+        const unproven = readManagedMachinePresetAuthorshipRefusal(projectManagedMachinePresetForRecipientV1({
+            content: preset.content, recipients: preset.recipients, recipientAccountId: account.accountId }));
+        if (unproven) throw new ManagedMachineControllerError(unproven.errorCode, undefined, undefined, undefined, unproven);
+        if (input.presetContentOverride !== undefined) {
+            const override = readManagedMachinePresetContentOverrideForModeV1({
+                mode: preset.contentEncryptionMode, override: input.presetContentOverride,
+            });
+            if (override?.content.t !== 'encrypted') throw new ManagedMachineControllerError('content_unavailable');
+            if (override.content.c !== preset.content.c) {
+                const opened = await openUiManagedOpaquePreset(custody, preset, override.content);
+                if (!resolveManagedMachinePresetAcquireOverrideV1({ baseContent: base, overrideContent: opened })) {
+                    throw new ManagedMachineControllerError('content_unavailable');
+                }
+            }
+        }
+        // The private setup carrier belongs to Session birth. A standalone Workflow cannot execute it.
+        const workflowSetupRefusal = params.context.workflowComputerStart && readAppManagedPresetSetupRefusal(base.setup);
+        if (workflowSetupRefusal) throw new ManagedMachineControllerError(workflowSetupRefusal.errorCode, undefined, undefined, undefined, workflowSetupRefusal);
+        const refusal = readPrivateCreationSetupRefusalV1(base.setup);
+        if (refusal) throw new ManagedMachineControllerError(refusal);
+        if (base.setup) {
+            if (hasUnsupportedMachineSetupScriptCheckV1([base.setup])) throw new ManagedMachineControllerError('machine_setup_script_check_unsupported');
+            const secrets = await readManagedCreationSetupSecrets(account, base.setup, signal);
+            signal?.throwIfAborted();
+            account.assertCurrent();
+            if (!secrets.ok) throw new ManagedMachineControllerError(secrets.errorCode, undefined, undefined, undefined, secrets);
+        }
+        return base.launch;
+    } finally {
+        custody.dispose();
+    }
+}
+
+/** The Home makes the computer. For an encrypted rental the pressing device approves the Restricted sign-in. */
+async function admitUiHomeCreation(params: UiManagedAcquireParams): Promise<Readonly<{ managedId: string }> | null> {
     const { input, context } = params;
     if (!isManagedPresetAcquireInputV1(input) || context.externalActionExecutionAuthorization) return null;
-    if (context.managedPresetOrigin ? !context.managedPresetOrigin.homeCreates : !homeCreatesFromPreset(params.presetSnapshot)) return null;
-    const originalActionEnvelope = context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: params.requestId, input });
-    const { machine } = await admitUiManagedAccountHome(params, input, computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), { originalActionEnvelope });
+    if (!input.homeFunding && (context.managedPresetOrigin ? !context.managedPresetOrigin.homeCreates : !homeCreatesFromPreset(params.presetSnapshot))) return null;
+    let pressedInput = input;
+    if (input.homeFunding) {
+        const { account, signal } = params;
+        const preset = await readUiManagedAcquirePreset(params, input.selection);
+        const plain = preset.contentEncryptionMode === 'plain';
+        let renterEncryptionPublicKey: string | undefined;
+        try {
+            if (!plain) {
+                renterEncryptionPublicKey = (await requireTerminalRecoveryDeviceForRental({
+                    credentials: account.credentials, homeId: input.selection.homeId,
+                    readCurrentness: () => readAccountResourceSealCurrentness({
+                        request: account.request, homeId: input.selection.homeId, accountId: account.accountId, signal,
+                        assertCurrent: account.assertCurrent,
+                    }),
+                })).xWingDraft11Pk;
+            }
+        } catch (error) {
+            if (error instanceof AccountRecipientKeyUnavailableError || error instanceof PairingContentRelinkRequiredError
+                || error instanceof AccountEncryptionMaterialUnavailableError) {
+                throw new ManagedMachineControllerError(error.code, undefined, undefined, undefined, error);
+            }
+            throw error;
+        }
+        const launch = plain ? undefined : await requireUiPrivateCreationSetup(params, input, preset);
+        if (!input.brokerRental && context.surface === 'ui' && isPresentUserHostInvocation(context)) {
+            const job = await prepareUiBrokerRentalStart({ account, funding: input.homeFunding, operationId: params.requestId, renterEncryptionPublicKey, signal, launch });
+            if (job) pressedInput = { ...input, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) };
+        }
+        if (plain && pressedInput.brokerRental?.input.renterEncryptionPublicKey) throw new ManagedMachineControllerError('account_mode_mismatch');
+        if (plain && !pressedInput.brokerRental) throw new ManagedMachineControllerError('provider_unavailable');
+        signal?.throwIfAborted();
+        account.assertCurrent();
+    }
+    const originalActionEnvelope = !pressedInput.brokerRental && context.originalActionEnvelope
+        ? context.originalActionEnvelope
+        : ExternalActionRequestEnvelopeV1Schema.parse({
+            ...context.originalActionEnvelope, v: 1, requestId: params.requestId, input: pressedInput,
+        });
+    const { machine } = await admitUiManagedAccountHome(params, pressedInput,
+        computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), { originalActionEnvelope });
     // A Home that did not take it over made no computer either: this device would have to, with a key it does not hold.
-    if (!machine.homeCreation && !(input.reuse && machine.enrolledMachineId)) throw new ManagedMachineControllerError('managed_response_invalid');
+    if (!pressedInput.brokerRental && !machine.homeCreation && !(input.reuse && machine.enrolledMachineId)) throw new ManagedMachineControllerError('managed_response_invalid');
     return { managedId: machine.id };
 }
 
@@ -358,15 +478,7 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
         if (qualifyPolicy && params.context.externalActionExecutionAuthorization && !params.context.originalActionEnvelope) {
             throw new ManagedMachineControllerError('admission_unavailable');
         }
-        let preset = params.presetSnapshot;
-        if (!preset) {
-            const read = await createMachinePresetActionClient({ request: params.account.request }).execute('machines.presets.get', {
-                homeId: params.input.selection.homeId, id: params.input.selection.id,
-            }, { signal: params.signal });
-            if (read.kind !== 'found') throw new ManagedMachineControllerError(read.code);
-            preset = read.preset;
-        }
-        if (preset.revision !== params.input.selection.revision) throw new ManagedMachineControllerError('request_conflict');
+        const preset = await readUiManagedAcquirePreset(params, params.input.selection);
         preparation = await prepareUiManagedOpaquePreset({ account: params.account, preset, signal: params.signal });
         if (host === 'browser' || qualifyPolicy) {
             const availability = readMachineProvisionerHostAvailability({ host, provisioner: preparation.provisioner });
@@ -431,12 +543,17 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         homeId: params.machine.homeId, managedId: params.machine.id,
         expectedIntentRevision: 'expectedIntentRevision' in params.input ? params.input.expectedIntentRevision : params.machine.intentRevision,
     }, ManagedControllerContextOutputV1Schema);
+    if (params.action === MANAGED_INSPECT_ACTION_ID_V1
+        && !('includeGuestDiagnostics' in params.input && params.input.includeGuestDiagnostics)
+        && canInspectManagedMachineWithoutProvider(retained.machine)) {
+        return { machine: retained.machine };
+    }
     const recipe = { ...params, requestId: retained.requestId, retryGuestCli: retained.guestCli };
     const opaque = isUiManagedOpaquePresetCarrier(retained)
         ? await hydrateUiManagedOpaquePreset({ account: params.account, carrier: retained, signal: params.signal }) : null;
     try {
         const retainedMachine = opaque?.machine ?? normalizeUiManagedAccountMachine(undefined, retained.machine);
-        const admitted = opaque?.admission ?? readUiManagedAccountAdmission(params.context, retainedMachine);
+        const admitted = opaque?.admission ?? readUiManagedAccountControlAdmission(params.account, retainedMachine);
         const client = createUiManagedAccountHome({ ...recipe, provisioner: admitted.provisioner,
             ...(opaque ? { normalizer: opaque.normalizer } : {}) });
         const machine = await runUiManagedAccountRecipe(recipe, admitted, client, retainedMachine, params.action,
@@ -447,12 +564,12 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         if (!('includeGuestDiagnostics' in params.input) || !params.input.includeGuestDiagnostics) return { machine: structural };
         const guestDiagnostics = await readManagedGuestDiagnostics({ machine, requesterAccountId: params.account.accountId,
             requestId: retained.requestId,
-            transport: admitted.provisioner.bootstrapTransport, signal: params.signal,
-            native: { exec: request => {
+            signal: params.signal,
+            native: admitted.provisioner.bootstrapTransport?.kind === 'native' ? { exec: request => {
                 const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
                 const native = createUiManagedAccountNative(recipe, admitted, () => machine, () => undefined, credential);
                 return createManagedNativeBootstrapIO({ resource: machine.resource! }, native.invoke).exec(request);
-            } },
+            } } : undefined,
         });
         return { machine: structural, guestDiagnostics };
     } finally {
@@ -471,7 +588,7 @@ host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
         ? createUiManagedHostedSsh(params.account, params.signal) : undefined;
     return reconcileManagedMachine({
             machine, action, requestId: params.requestId, signal: params.signal,
-            provisioner: admitted.provisioner, home: client.home,
+            provisioner: admitted.provisioner, home: client.home, replacementGuestCli: params.retryGuestCli,
             // A creation goes on from the computer it made; for a Retry the installation is all there is.
             settleBootstrapFailure: action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? undefined : retained => retained,
             createNative: (readMachine, readRevision) => createUiManagedAccountNative(params, admitted, readMachine, readRevision, credential),

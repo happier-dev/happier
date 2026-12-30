@@ -4,6 +4,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { PanResponder, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { BaseModal } from './BaseModal';
@@ -40,6 +41,43 @@ vi.mock('react-native-keyboard-controller', async () => {
 });
 
 describe('BaseModal web pointer-events ownership', () => {
+    it('lets a swipe in the dialog reach the real React Native Web responder on first touch', async () => {
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const onSwipe = vi.fn();
+        const gesture = PanResponder.create({
+            onMoveShouldSetPanResponder: (_event, { dx }) => dx < -8,
+            onPanResponderRelease: (_event, { dx }) => onSwipe(dx),
+        });
+        try {
+            await act(async () => root.render(
+                <BaseModal visible motion="none" showBackdrop={false} closeOnBackdrop={false}>
+                    <View testID="swipe-content" {...gesture.panHandlers} />
+                </BaseModal>,
+            ));
+            const surface = document.querySelector<HTMLElement>('[data-testid="swipe-content"]')!;
+            const touch = (type: 'touchstart' | 'touchmove' | 'touchend', x: number, timeStamp: number) => {
+                const contact = { identifier: 0, target: surface, clientX: x, clientY: 40, pageX: x, pageY: 40 };
+                const event = Object.assign(new Event(type, { bubbles: true }), {
+                    changedTouches: [contact],
+                    touches: type === 'touchend' ? [] : [contact],
+                });
+                Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+                surface.dispatchEvent(event);
+            };
+            await act(async () => {
+                touch('touchstart', 210, 100);
+                touch('touchmove', 190, 120);
+                touch('touchmove', 100, 140);
+                touch('touchend', 100, 160);
+            });
+            expect(onSwipe).toHaveBeenCalledWith(-90);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it('keeps the real-RNW modal interactive without using the deprecated prop', () => {
         const container = document.createElement('div');
         document.body.appendChild(container);

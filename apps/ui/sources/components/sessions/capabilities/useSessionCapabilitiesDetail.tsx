@@ -32,15 +32,16 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { StorageState } from '@/sync/store/types';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
-import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { skillHref, useSkillsDestination } from '@/components/settings/skills/skillsCollectionModel';
 import { useReachRulesLookup } from '@/sync/store/useReachRulesCatalog';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import type { SessionCapabilitiesLastKnown, SessionCapabilitiesModelInput } from './sessionCapabilitiesModel';
 import type { NewSessionCapabilitiesDraft } from './useSessionCapabilitiesPopover';
 
-export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectScope' | 'mcpStatus' | 'skillStatus' | 'names' | 'context' | 'nativeSkills' | 'cost'>;
+export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectScope' | 'mcpStatus' | 'pendingMcpSignIn' | 'skillStatus' | 'names' | 'context' | 'nativeSkills' | 'cost'>;
 export type SheetTarget = Readonly<{ sessionId?: string; metadata?: unknown; draft?: Pick<NewSessionCapabilitiesDraft, 'machineId' | 'directory' | 'agentId' | 'projectKey'> }>;
-export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk'>;
+export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk' | 'accountPreview'>;
 const EMPTY_NOTICES: readonly SessionCapabilityNoticeV1[] = Object.freeze([]);
 const EMPTY_MACHINE_IDS: readonly string[] = Object.freeze([]);
 const GRANTS_STORAGE_SCOPE = Object.freeze({ profile: true as const, profileScope: true as const });
@@ -91,6 +92,10 @@ export function useSessionCapabilitiesDetail(
     serverId ?? active.serverId,
   );
   const scope = binding?.scope ?? null;
+  const destination = useSkillsDestination(scope);
+  const openSettings = React.useCallback((kind: 'skills' | 'mcp') => {
+    if (destination.available) router.push((kind === 'skills' ? SETTINGS_ROUTES.skills : SETTINGS_ROUTES.mcp) as never);
+  }, [destination.available, router]);
   const { rules, skillRules, skillRulesRevision, mcpCatalog, mcpCatalogRevision, mcpBrandMarks } = useReachRulesLookup(scope);
   const pluginAvailability = usePluginAccountAvailabilityReader(scope, undefined, {
     enabled: kind !== 'skills' && modelInput.view?.mcp.items.some(item => item.source === 'plugin') === true,
@@ -254,8 +259,9 @@ export function useSessionCapabilitiesDetail(
     libraryFactsKey,
   ]);
   const { names, workspaceRefs } = useSkillPlaces(scope?.serverId ?? serverId);
+  const accountOnly = modelInput.accountPreview !== undefined;
   const context = React.useMemo(() => {
-    if (!machineId || !scope) return undefined;
+    if (accountOnly || !machineId || !scope) return undefined;
     const candidatePath = target.draft?.directory ?? metadata?.path ?? '';
     const directory = metadata ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath : candidatePath;
     const project = resolveSessionProjectKeyV1(metadata ?? {}, scope.serverId, workspaceRefs,
@@ -265,8 +271,8 @@ export function useSessionCapabilitiesDetail(
     const projectKey = project.kind === 'resolved' ? project.projectKey.projectKey : null;
     return { machineId, machinePlatform: modelInput.view && 'machinePlatform' in modelInput.view ? modelInput.view.machinePlatform : machine?.platform ?? null,
       directory: directory || null, projectKey, agentId };
-  }, [machineId, target.draft?.directory, target.draft?.projectKey, metadata, scope, workspaceRefs, modelInput.view, machine?.platform, agentId]);
-  const sharedNativeSource = modelInput.bulk?.sharedNativeSource !== false;
+  }, [accountOnly, machineId, target.draft?.directory, target.draft?.projectKey, metadata, scope, workspaceRefs, modelInput.view, machine?.platform, agentId]);
+  const sharedNativeSource = !accountOnly && modelInput.bulk?.sharedNativeSource !== false;
   const ids = React.useMemo(
     () => kind !== 'mcp' && machineId && sharedNativeSource ? [machineId] : EMPTY_MACHINE_IDS,
     [kind, machineId, sharedNativeSource],
@@ -357,7 +363,8 @@ export function useSessionCapabilitiesDetail(
   startSignIn.current = signIn.start;
   React.useEffect(() => { if (signInRequest) void startSignIn.current({ stepUp: signInRequest.stepUp }); }, [signInRequest]);
   // A draft previews configured delivery. An existing Session has no observed delivery reading here.
-  const previewConfiguredLoading = useFeatureEnabled('sessions.codeMode') && target.draft !== undefined;
+  const codeModeEnabled = useFeatureEnabled('sessions.codeMode');
+  const isDraft = target.draft !== undefined;
   const freshCost = React.useCallback((kind: 'skill' | 'mcp_server', id: string): CapabilityCost | null => {
     if (kind === 'skill') {
       const cost = skills.get(id)?.cost;
@@ -377,10 +384,11 @@ export function useSessionCapabilitiesDetail(
       toolCount += 1;
       baselineTokens += tool.tokens;
     }
-    if (!previewConfiguredLoading) return { toolCount, tokensPerTurn: baselineTokens };
-    const delivery = projectMcpToolPromptDeliveryV1(resolveMcpToolLoadingV1(entry.tools), baselineTokens);
+    const loading = codeModeEnabled ? resolveMcpToolLoadingV1(entry.tools) : 'every_turn';
+    if (!isDraft || !codeModeEnabled) return loading === 'on_demand' ? { toolCount } : { toolCount, tokensPerTurn: baselineTokens };
+    const delivery = projectMcpToolPromptDeliveryV1(loading, baselineTokens);
     return { onDemand: delivery.loading === 'on_demand', toolCount, tokensPerTurn: delivery.effectivePromptTokens ?? undefined };
-  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, previewConfiguredLoading]);
+  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, codeModeEnabled, isDraft]);
   const detail = React.useMemo<Detail>(
     () => ({
       rules,
@@ -396,12 +404,15 @@ export function useSessionCapabilitiesDetail(
       skillStatus: (skillId) => {
         const item = skills.get(skillId);
         return skillStatus(item ?? null, undefined, { skillId, plan: modelInput.view?.skills.plan ?? null, notices, machineName,
-          onFix: () => router.push(skillHref(skillId) as never) });
+          onFix: destination.available ? () => router.push(skillHref(skillId) as never) : undefined });
       },
+      pendingMcpSignIn: signInRequest && signIn.view?.state === 'signing'
+        ? { serverId: signInRequest.id, authorizationUrl: signIn.view.authorizationUrl, cancel: signIn.cancel }
+        : undefined,
       mcpStatus: (serverId) => {
         const entry = servers.get(serverId);
         if (!entry) return NO_STATUSES;
-        const open = () => router.push(mcpServerRoute(serverId) as never);
+        const open = destination.available ? () => router.push(mcpServerRoute(serverId) as never) : undefined;
         return mcpServerStatus({
           entry,
           signIn: signInRequest?.id === serverId ? signIn.fact : mcpSignInFact(
@@ -427,8 +438,8 @@ export function useSessionCapabilitiesDetail(
         });
       },
     }),
-    [context, nativeSkills, freshCost, lastKnownCosts, notices, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact,
-      signInMachines, diagnostics, rules, pluginAvailability, names, skills, servers, savedSecretCatalog, grants, machineOnline, router],
+    [context, nativeSkills, freshCost, lastKnownCosts, notices, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact, signIn.view, signIn.cancel,
+      signInMachines, diagnostics, rules, pluginAvailability, names, skills, servers, savedSecretCatalog, grants, machineOnline, destination.available, router],
   );
   const renderMark = React.useCallback(
     (id: string) => (
@@ -439,6 +450,6 @@ export function useSessionCapabilitiesDetail(
     ),
     [servers, mcpBrandMarks],
   );
-  return { detail, renderMark, library };
+  return { detail, renderMark, library, destination, openSettings };
 }
 

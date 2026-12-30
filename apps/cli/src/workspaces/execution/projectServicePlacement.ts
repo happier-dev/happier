@@ -1,6 +1,9 @@
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import type { ProjectServicePlacementReadResultV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 
+export const PROJECT_SERVICE_PLACEMENT_UNAVAILABLE = 'project_service_placement_unavailable';
+export const PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE = 'Happier couldn’t read where this Project’s services run.';
+
 export type ProjectServiceStartChoice = Readonly<{
   status: 'resolved';
   choice: ProjectExecutionChoiceV1;

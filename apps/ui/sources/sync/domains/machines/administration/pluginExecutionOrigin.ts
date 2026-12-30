@@ -537,6 +537,8 @@ function rankPluginMachineExecutionOriginCandidates(
     };
     // Where a person may only use the Machine, most Actions are refused: a Machine they manage comes first.
     const manages = (candidate: PluginExecutionOriginCandidateV1) => readActivity(candidate)?.managed === true;
+    const compareManagement = (left: PluginExecutionOriginCandidateV1, right: PluginExecutionOriginCandidateV1) =>
+        Number(manages(right)) - Number(manages(left));
     if (incumbent && readActivity(incumbent)?.managed === false && compatible.some(manages)) incumbent = null;
     // Replace only with a known strict superset, preserving every observed
     // native-ready contributor. Unknown-zero coverage cannot prove a subset.
@@ -564,15 +566,16 @@ function rankPluginMachineExecutionOriginCandidates(
     };
     const activity = (candidate: PluginExecutionOriginCandidateV1) => readActivity(candidate)?.activeAt ?? 0;
     const isDefault = (candidate: PluginExecutionOriginCandidateV1) => params.declaredDefaultOrigins?.some(origin => candidateMatchesOrigin(candidate, origin)) === true;
-    // A reinstalled or re-registered Machine leaves a same-named record behind. The most recently seen one
-    // stands for that name. A running Auto choice already returned above, so the choice never flips between them.
+    // A reinstalled or re-registered Machine leaves a same-named record behind. Prefer a managed Machine,
+    // then the most recently seen record. An eligible running Auto choice already returned above.
     const nameKey = (candidate: PluginExecutionOriginCandidateV1) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
         const name = readActivity(candidate)?.name;
         return name ? `${origin.serverIdentityId}\u0000${name}` : null;
     };
     const standing = new Map<string, PluginExecutionOriginCandidateV1>();
-    for (const candidate of [...alternatives].sort((left, right) => activity(right) - activity(left) || compareCandidates(left, right))) {
+    for (const candidate of [...alternatives].sort((left, right) =>
+        compareManagement(left, right) || activity(right) - activity(left) || compareCandidates(left, right))) {
         const key = nameKey(candidate);
         if (key && !standing.has(key)) standing.set(key, candidate);
     }
@@ -581,7 +584,7 @@ function rankPluginMachineExecutionOriginCandidates(
         return !key || standing.get(key) === candidate;
     });
     const [candidate] = named.sort((left, right) =>
-        Number(manages(right)) - Number(manages(left))
+        compareManagement(left, right)
         || compareCoverage(left, right)
         || Number(matchesTarget(right, params.lastUsedTarget)) - Number(matchesTarget(left, params.lastUsedTarget))
         || Number(matchesTarget(right, params.localMachineTarget)) - Number(matchesTarget(left, params.localMachineTarget))

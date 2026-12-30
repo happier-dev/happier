@@ -202,6 +202,7 @@ describe('bundled Azure DevOps SCM hosting provider plugin', () => {
   it.each([
     ['https://dev.azure.com/happier-dev/_git/happier', 'https://dev.azure.com/happier-dev'],
     ['https://happier-dev@dev.azure.com/happier-dev/_git/happier', 'https://dev.azure.com/happier-dev'],
+    ['https://someone@dev.azure.com/happier-dev/_git/happier', 'https://dev.azure.com/happier-dev'],
     ['https://happier-dev.visualstudio.com/_git/happier', 'https://happier-dev.visualstudio.com'],
   ])('reads the short address of a repository named like its project: %s', async (remoteUrl, baseUrl) => {
     const { azureDevopsHostingProviderAdapter } = await import('./detection/adapter.js');

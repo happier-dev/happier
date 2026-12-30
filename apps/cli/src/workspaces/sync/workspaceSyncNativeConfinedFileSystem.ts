@@ -5,6 +5,7 @@ import { Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
 
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES, WorkspaceSyncEntryExpectationV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
 
@@ -398,6 +399,7 @@ async function runExchange<T>(input: Readonly<{
         try {
           await input.assertCurrentAuthority?.();
         } catch (error) {
+          if (settled) return;
           child.stdin.end(`${JSON.stringify({ v: 1, decision: 'abort' })}\n`);
           if (input.targetStage) {
             // Let the helper release its guest staging before the holder is released.
@@ -408,6 +410,7 @@ async function runExchange<T>(input: Readonly<{
           }
           return;
         }
+        if (settled) return;
         phase = 'result';
         child.stdin.end(`${JSON.stringify({ v: 1, decision: 'commit' })}\n`);
         return;
@@ -447,7 +450,10 @@ async function runExchange<T>(input: Readonly<{
       stderr += stderrDecoder.write(bytes);
     });
     child.stdin.on('error', (error: Error) => { if (phase === 'closing') return; finishReject(unsafe('native workspace confinement input failed', error)); });
-    child.on('error', (error: Error) => finishReject(unsafe('native workspace confinement process failed', error), false));
+    child.on('error', (error: Error) => {
+      if (result && 'error' in result) finishReject(result.error, false);
+      else finishReject(error instanceof PluginError ? error : unsafe('native workspace confinement process failed', error), false);
+    });
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
       stdoutBuffer += stdoutDecoder.end();
       stderr += stderrDecoder.end();

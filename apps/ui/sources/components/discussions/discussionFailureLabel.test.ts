@@ -6,6 +6,14 @@ describe('discussionFailureLabel', () => {
     it.each(['database_connection_unavailable', 'database_transaction_timeout', 'database_transaction_conflict_exhausted'])('names %s on a safely repeatable Discussion operation', code => {
         expect(discussionFailureLabel(code)).toBe(t('approvals.transientFailureTitle'));
     });
+    it('explains that the target Discussion is unavailable when it cannot be found', () => {
+        expect(discussionFailureLabel('discussion_not_found')).toBe(t('session.collaboration.discussion.unavailable'));
+    });
+
+    it.each(['endpoint_offline', 'server_unreachable', 'transport_unavailable'])('says the Home can’t be reached for %s', code => {
+        expect(discussionFailureLabel(code)).toBe(t('session.collaboration.discussion.offline'));
+    });
+
     it('presents an access refusal as permission denied', () => {
         expect(discussionFailureLabel('discussion_access_forbidden')).toBe(t('errors.permissionDenied'));
     });

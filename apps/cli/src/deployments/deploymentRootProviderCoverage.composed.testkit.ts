@@ -58,13 +58,15 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
             metadata: { displayName: 'Root coverage Vercel', scopes: [],
                 providerIdentity: { accountId: null, email: null, organizationId: providerAccountId } },
         } }));
-    const requests: { method: string; path: string }[] = [];
+    const requests: { method: string; path: string; rollbackInfo?: string }[] = [];
+    let deploymentSubmitted = false;
     const nativeFetch = globalThis.fetch;
     const providerHttp = stubUndiciFetch(async (url: string | URL | Request, init?: RequestInit) => {
         const parsed = new URL(typeof url === 'object' && 'url' in url ? url.url : String(url));
         if (parsed.origin !== 'https://api.vercel.com') return nativeFetch(url, init);
         const method = init?.method ?? 'GET';
-        requests.push({ method, path: parsed.pathname });
+        const rollbackInfo = parsed.searchParams.get('rollbackInfo');
+        requests.push({ method, path: parsed.pathname, ...(rollbackInfo === null ? {} : { rollbackInfo }) });
         expect(new Headers(init?.headers).get('authorization') === `Bearer ${token}`).toBe(true);
         expect(parsed.searchParams.get('teamId')).toBe(providerAccountId);
         let body: unknown;
@@ -72,13 +74,16 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
             body = { environments: [] };
         } else if (method === 'GET' && parsed.pathname === `/v9/projects/${projectId}`) {
             body = { id: projectId, accountId: providerAccountId, name: 'root-coverage',
-                link: { type: 'github', org: 's0', repo: 'app', repoId: '123', productionBranch: 'main' } };
+                link: { type: 'github', org: 's0', repo: 'app', repoId: '123', productionBranch: 'main' },
+                ...(rollbackInfo === 'true' && deploymentSubmitted
+                    ? { targets: { production: { id: providerDeploymentId, aliasAssigned: true } } } : {}) };
         } else if (method === 'GET' && parsed.pathname === '/v1/integrations/search-repo') {
             body = { repos: [{ id: '123', provider: 'github', namespace: 's0', slug: 'app' }] };
         } else if (method === 'POST' && parsed.pathname === '/v13/deployments') {
             if (!(init?.body instanceof Uint8Array)) throw new Error('The provider deployment must send its reviewed source');
             expect(JSON.parse(new TextDecoder().decode(init.body))).toMatchObject({ project: projectId, target: 'production',
                 gitSource: { type: 'github', repoId: '123', ref: sourceIntent.sha, sha: sourceIntent.sha } });
+            deploymentSubmitted = true;
             body = { id: providerDeploymentId, projectId, readyState: 'BUILDING' };
         } else if (method === 'GET' && parsed.pathname === `/v13/deployments/${providerDeploymentId}`) {
             body = { id: providerDeploymentId, projectId, readyState: 'READY', url: 'root-coverage.vercel.app' };
@@ -148,8 +153,12 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
             { method: 'GET', path: `/v9/projects/${projectId}/custom-environments` },
             { method: 'GET', path: `/v9/projects/${projectId}` },
             { method: 'GET', path: '/v1/integrations/search-repo' },
+            // Deploy reads the current traffic before creating the release to detect a rollback.
+            { method: 'GET', path: `/v9/projects/${projectId}`, rollbackInfo: 'true' },
             { method: 'POST', path: '/v13/deployments' },
+            // The pending operation observes the ready build and confirms that it serves.
             { method: 'GET', path: `/v13/deployments/${providerDeploymentId}` },
+            { method: 'GET', path: `/v9/projects/${projectId}`, rollbackInfo: 'true' },
         ]);
         expect(JSON.stringify({ observed, observation, retained })).not.toContain(token);
         const environment = DeploymentEnvironmentGetResultV1Schema.parse(await resultOf('deployments.environments.get', address));

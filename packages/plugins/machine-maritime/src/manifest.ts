@@ -9,7 +9,7 @@ import {   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckRe
   observeMachineProvisionerNativeRead, type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, connectedAccountPortableRuntime } from './account.js';
-import { nativeFetch } from './machine/credentials.js';
+import { MARITIME_API_ORIGIN, MARITIME_SANDBOX_HOST_SUFFIX, nativeFetch } from './machine/credentials.js';
 import { createMaritimeNativeClient } from './machine/nativeClient.js';
 import { BILLING, BILLING_BY_KIND, RETENTION, BOX_RETENTION, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, MaritimeLaunchSchema, MaritimeOptionsSchema, MaritimeResourceSchema, MaritimeOperationSchema } from './machine/schemas.js';
 import { SANDBOX_CONTRIBUTION, SANDBOX_HOME, SANDBOX_BILLING, SANDBOX_RETENTION, SandboxLaunchSchema, SandboxOptionsSchema, SandboxResourceSchema, SandboxOperationSchema, SANDBOX_ROLES, SANDBOX_RECONCILIATION } from './sandbox/schemas.js';
@@ -17,7 +17,8 @@ import { createMaritimeSandboxClient } from './sandbox/native.js';
 import { createMaritimePreparationClient, SandboxPreparationInputSchema, SandboxPreparedArtifactSchema, SandboxPreparationOperationSchema, SANDBOX_PREPARATION } from './sandbox/preparation.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
-const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 const confirmation = { title: { key: 'plugins.machineMaritime.text.manageThisMaritimeMachineQuestion', fallback: 'Manage this Maritime machine?' }, body: { key: 'plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills', fallback: 'Maritime may sleep idle machines and bills retained storage. Delete permanently removes the machine and its disk.' } };
@@ -87,7 +88,7 @@ export const PLUGIN = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage Maritime machines and install the portable guest runtime.',
-      scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.maritime.sh' }], methods: ['GET', 'POST', 'PUT', 'DELETE'] } },
+      scope: { targets: [{ kind: 'fixedOrigin', origin: MARITIME_API_ORIGIN }, { kind: 'httpsHostSuffix', hostSuffix: MARITIME_SANDBOX_HOST_SUFFIX }], methods: ['GET', 'POST', 'PUT', 'DELETE'] } },
     { id: ACCOUNT_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected Maritime API key.',
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders'] } },
   ], optional: [] },

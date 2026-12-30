@@ -5,7 +5,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { storage } from '@/sync/domains/state/storage';
 import { canApplySupporterCode, loadSupporterStorePackages, supportsHostedCheckout, supportsStoreCheckout } from '@/sync/domains/purchases/purchaseFlow';
 
-import { OfferSheet } from './OfferSheet';
+import { OfferSheet, type OfferSheetProps } from './OfferSheet';
 
 /** Whether this device can pay for the Supporter offer: hosted checkout, or a store offering on native. */
 export function canPurchaseSupporterOffer(offer: SupporterOfferV1): boolean {
@@ -18,6 +18,7 @@ export function canPurchaseSupporterOffer(offer: SupporterOfferV1): boolean {
  */
 export function showSupporterOfferSheet(params: Readonly<{
     offer: SupporterOfferV1;
+    actions?: OfferSheetProps['actions'];
     prefilledCode?: string | null;
     initialInterval?: 'monthly' | 'once';
     initialAmountMinor?: number;
@@ -32,6 +33,7 @@ export function showSupporterOfferSheet(params: Readonly<{
         props: {
             offer: params.offer,
             scope,
+            actions: params.actions,
             ...(supportsHostedCheckout() ? {} : {
                 loadStorePackages: () => loadSupporterStorePackages(params.offer, scope.scope.accountId),
             }),

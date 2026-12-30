@@ -1,8 +1,7 @@
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { isActionMachineRevokedAtHome } from '@/sync/api/externalActionAccountTransport';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -10,7 +9,7 @@ import { completeOfflineSessionDelete } from '@happier-dev/protocol/actions/exec
 import { createUiAccountAction, resolveUiAccountActionReceiverMachineId } from './accountActionDeps';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
-/** Resolve the Session once; known-offline Machines leave their managed files in Storage. */
+/** Resolve the Session once; unreachable Machines leave their managed files in Storage. */
 export function createUiSessionDeleteAction(account: LazyActionAccountContext | undefined): NonNullable<ActionExecutorDeps['sessionDelete']> {
     const execute = account ? createUiAccountAction({ account }) : null;
     return async ({ input, context, deleteFromHome }) => {
@@ -42,10 +41,6 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
             if (target && (target.kind !== 'machine' || target.machineId !== machineId)) {
                 return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
             }
-            // That Machine runs the Session without the person's sign-in, so the delete doesn't go there. Files it made for the Session stay.
-            if (isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), account.serverId, machineId))) {
-                return completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata);
-            }
             const args = { actionId: 'session.delete' as const, input, context: { ...context,
                 serverId: account.serverId, runtimeAccountId: account.accountId,
                 externalActionTarget: { kind: 'machine' as const, machineId }, signal } };
@@ -54,7 +49,12 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
                 return receiver.errorCode === 'machine_unreachable'
                     ? completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata) : receiver;
             }
-            return execute(args);
+            const result = await execute(args) as ActionExecuteResult;
+            if (!result.ok && result.effectAttempted === false
+                && (isActionRefusedWithoutRequesterSignInV1(result) || isActionMachineRevokedAtHome(result))) {
+                return completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata);
+            }
+            return result;
         });
     };
 }

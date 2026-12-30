@@ -1,12 +1,12 @@
 import type { Tx } from '@/storage/inTx';
-import { readKnownVoicePackOrderIds, readKnownVoicePackOrderIdsByAccount, readVoicePackBalanceInTx, reconcileVoicePackOrdersInTx,
+import { readAccountIdsWithUnexpiredVoicePackPurchases, readKnownVoicePackOrderIds, readKnownVoicePackOrderIdsByAccount, readVoicePackBalanceInTx, reconcileVoicePackOrdersInTx,
     type PolarVoicePackOrder } from '@/app/voice/voicePackLedger';
 import { readSettledSandboxPurchasedBalanceInTx, recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 
 export type PrepaidCreditMeter = 'voice_seconds' | 'sandbox_credits';
 
 /** Billing order reconciliation remains owned by the voice pack ledger. */
-export { readKnownVoicePackOrderIds, readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx, type PolarVoicePackOrder };
+export { readAccountIdsWithUnexpiredVoicePackPurchases, readKnownVoicePackOrderIds, readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx, type PolarVoicePackOrder };
 
 interface PrepaidCreditInput {
     meter: PrepaidCreditMeter;

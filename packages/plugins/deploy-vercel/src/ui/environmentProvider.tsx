@@ -1,5 +1,5 @@
 import {
-  EmptyState, ErrorState, LoadingState, Metadata, defineUiSurface,
+  ContentInset, EmptyState, ErrorState, LoadingState, Metadata, Stack, defineUiSurface,
   useLivePluginResourceProjection, usePluginTranslation, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
@@ -21,7 +21,8 @@ const environmentResource = {
 
 export const renderSurface: RenderSurface = defineUiSurface(function EnvironmentProvider() {
   const { target } = useSurfaceContext();
-  return target?.kind === 'deploymentEnvironment' ? <VercelProject target={target} /> : null;
+  return target?.kind === 'deploymentEnvironment'
+    ? <Stack style={{ paddingVertical: 8 }}><ContentInset><VercelProject target={target} /></ContentInset></Stack> : null;
 });
 
 function VercelProject({ target }: {

@@ -97,13 +97,20 @@ export function shouldRetryServerStart(params: {
   return isAddrInUseError(params.error);
 }
 
-function isHealthTimeoutDuringAuthInit(params: { error: unknown; stdoutTail: string }): boolean {
+function isHealthTimeoutDuringServerInit(params: { error: unknown; stdoutTail: string }): boolean {
   const message = params.error instanceof Error ? params.error.message : String(params.error ?? '');
-  if (!message.includes('Timed out waiting for /health')) {
-    return false;
-  }
+  if (!message.includes('Timed out waiting for /health')) return false;
+
   const stdoutTail = params.stdoutTail;
-  return stdoutTail.includes('Initializing auth module...') && !stdoutTail.includes('Auth module initialized');
+  if (stdoutTail.includes('Initializing auth module...') && !stdoutTail.includes('Auth module initialized')) {
+    return true;
+  }
+  // Source-loaded Home can spend the rest of the window importing API modules
+  // after metrics setup, before the HTTP listener exists.
+  const latestLog = stdoutTail.trimEnd().split(/\r?\n/).at(-1);
+  return message.includes('lastStatus=none')
+    && message.includes('lastError=fetch failed')
+    && latestLog?.split(' | ', 1)[0].endsWith('INFO: Metrics server disabled') === true;
 }
 
 function isSilentHealthTimeoutDuringStartup(params: { error: unknown; stderrTail: string; stdoutTail: string }): boolean {
@@ -262,7 +269,7 @@ export function shouldRetryServerStartFromFailureContext(params: {
   });
   if (
     params.attempt < params.maxAttempts
-    && isHealthTimeoutDuringAuthInit({ error: contextualError, stdoutTail: params.stdoutTail })
+    && isHealthTimeoutDuringServerInit({ error: contextualError, stdoutTail: params.stdoutTail })
   ) {
     return true;
   }
@@ -503,6 +510,9 @@ async function runServerMigrationCommand(params: {
   }
 }
 
+/** Every migration from an empty database, on a shared test host: over a minute alone, several under load. */
+const SERVER_MIGRATION_TIMEOUT_MS = 420_000;
+
 async function prepareServerLightDataDir(params: {
   rootDir: string;
   testDir: string;
@@ -525,7 +535,7 @@ async function prepareServerLightDataDir(params: {
       },
       stdoutPath: resolve(params.testDir, 'server.migrate.stdout.log'),
       stderrPath: resolve(params.testDir, 'server.migrate.stderr.log'),
-      timeoutMs: 180_000,
+      timeoutMs: SERVER_MIGRATION_TIMEOUT_MS,
     });
     return;
   }
@@ -561,7 +571,7 @@ async function prepareServerLightDataDir(params: {
         },
         stdoutPath: resolve(params.testDir, 'server.template.migrate.stdout.log'),
         stderrPath: resolve(params.testDir, 'server.template.migrate.stderr.log'),
-        timeoutMs: 420_000,
+        timeoutMs: SERVER_MIGRATION_TIMEOUT_MS,
       });
     },
   });
@@ -797,7 +807,9 @@ export async function startServerLight(params: {
   }
 
   let preparedSourceLaunch: ServerStartLaunchSpec | undefined;
-  if (shouldUseServerSourceEntrypoint(baseEnv) && baseEnv.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+  // A test that supplies its own guest executable can launch the server directly from source.
+  if (shouldUseServerSourceEntrypoint(baseEnv) && baseEnv.HAPPIER_DEV_GUEST_CLI_EXPORT === '1'
+    && !baseEnv.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA) {
     const rootDir = repoRootDir();
     const [producer, launcher] = await Promise.all([
       import(/* @vite-ignore */ pathToFileURL(resolve(rootDir, 'apps/stack/scripts/build/build_source_runtime.mjs')).href),

@@ -17,8 +17,8 @@ export function createProjectSourceTeamMovePreparation(account: LazyActionAccoun
         isSameHome: areServerProfileIdentifiersEquivalent,
         readDefaults: (sourceId, context) => readUiProjectDeploymentDefaults(account, sourceId, context),
         readArtifactContents: (ids, context) => account.readArtifactContents(ids, { signal: context.signal }),
-        readApiTokens: async (environmentIds, context) => {
-            const response = await readProjectSourceTeamApiTokens({ account, environmentIds, context });
+        readApiTokens: async context => {
+            const response = await readProjectSourceTeamApiTokens({ account, context });
             return 'errorCode' in response ? response : response.tokens;
         },
     });

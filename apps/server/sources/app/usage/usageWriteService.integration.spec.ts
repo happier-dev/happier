@@ -9,7 +9,9 @@ import { recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
 import { UsageEventIngestRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
-import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from './usageQueryService';
+import { noteUsageWritten } from './counted/noteUsageWritten';
+import { usageCountEventIdentitySelect } from './counted/usageCountedSubject';
+import { finishUsageCountDiscovery, querySettledUsage, seedCountedUsageEvents, seedCountedUsageReport } from './counted/usageCount.testkit';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 
@@ -43,6 +45,7 @@ describe("usageWriteService", () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-usage-write-", initAuth: false });
+        await finishUsageCountDiscovery();
     }, 120_000);
 
     afterAll(async () => {
@@ -161,13 +164,9 @@ describe("usageWriteService", () => {
         expect(stored.metadata).toMatchObject({ usageAccounting: { runtimeEventOrder: { runtimeIncarnationId: 'runtime-A', sequence: 2 } } });
         const query = UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] },
             includeSeries: true, includeActivity: true, includeInsights: true, includeModelTimeline: true, includePriceCatalog: true });
-        const maintained = await queryUsageAnalytics(account.id, query);
-        const scalar = await inTx(async tx => {
-            const captured = await captureUsageAnalyticsInTx(tx, account.id, query);
-            const rows = await tx.usageEvent.findMany({ where: { accountId: account.id }, orderBy: { observedAt: 'asc' } });
-            return projectUsageAnalytics({ ...captured, rows }, query);
-        }, { readOnly: true, isolationLevel: 'Serializable' });
-        expect(maintained).toEqual(scalar);
+        const maintained = await querySettledUsage(account.id, query);
+        expect(maintained.totals.tokens.total).toBe(6);
+        expect(maintained.totals.eventCount).toBe(2);
     });
 
     it('removes retained usage from the persisted accounting result when the retention rule deletes its event', async () => {
@@ -181,7 +180,7 @@ describe("usageWriteService", () => {
         expect(await recordUsageEvent(account.id, event('old', Date.parse('2025-01-01T00:00:00.000Z'), 3))).toMatchObject({ ok: true });
         expect(await recordUsageEvent(account.id, event('recent', Date.parse('2025-01-07T00:00:00.000Z'), 7))).toMatchObject({ ok: true });
         const request = UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } });
-        expect((await queryUsageAnalytics(account.id, request)).totals.tokens.total).toBe(10);
+        expect((await querySettledUsage(account.id, request)).totals.tokens.total).toBe(10);
 
         const basePolicy = readRetentionPolicyFromEnv({});
         const result = await createUsageEventRetentionRule().run({
@@ -191,7 +190,7 @@ describe("usageWriteService", () => {
             now: new Date('2025-01-08T00:00:00.000Z'),
         });
         expect(result.deleted).toBe(1);
-        expect((await queryUsageAnalytics(account.id, request)).totals.tokens.total).toBe(7);
+        expect((await querySettledUsage(account.id, request)).totals.tokens.total).toBe(7);
         expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1);
     });
 
@@ -264,7 +263,7 @@ describe("usageWriteService", () => {
                     usageAttribution: { v: 1, turnId, source: { kind: 'native', connectedAccount: { service, accountId: 'forged' } } } },
             }))).toMatchObject({ ok: true });
         }
-        const result = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', filters: { sessionIds: [session.id] } }));
+        const result = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', filters: { sessionIds: [session.id] } }));
         expect(result.contributions).toEqual(expect.arrayContaining([
             expect.objectContaining({ turnId: 'a', connectedAccount: { service, accountId: 'account-a' }, providerSource: 'native', providerAttribution: 'known' }),
             expect.objectContaining({ turnId: 'b', connectedAccount: { service, accountId: 'account-b' }, providerSource: 'native', providerAttribution: 'known' }),
@@ -330,11 +329,15 @@ describe("usageWriteService", () => {
         const installed = { ...request, subject: { ...request.subject!, agent: { pluginId: 'acme.agent', localId: 'codex' } } };
         expect(await recordUsageEvent(account.id, { ...installed, agentId: 'acme.agent/codex' })).toMatchObject({ ok: true });
         expect(await recordUsageEvent(account.id, { ...installed, agentId: 'codex' })).toEqual({ ok: false, error: 'invalid-params' });
-        const query = (agentId: string) => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
+        const query = (agentId: string) => querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({
             filters: { agentIds: [agentId] },
         }));
         expect((await query('happier.agent.codex/codex')).contributions?.map(row => row.agentId)).toEqual(['codex']);
-        await db.usageEvent.update({ where: { id: bundled.id }, data: { agentId: 'happier.agent.codex/codex' } });
+        await inTx(async tx => {
+            const current = await tx.usageEvent.update({ where: { id: bundled.id },
+                data: { agentId: 'happier.agent.codex/codex' }, select: usageCountEventIdentitySelect });
+            await noteUsageWritten(tx, account.id, [bundled, current]);
+        });
         expect((await query('codex')).contributions?.map(row => row.agentId)).toEqual(['codex']);
     });
 
@@ -382,7 +385,7 @@ describe("usageWriteService", () => {
             tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
             cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' },
         });
-        const query = () => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', includeSeries: true }));
+        const query = () => querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', includeSeries: true }));
         const counters = [8, 10, 16];
         const ingested = [];
         for (const [step, total] of counters.entries()) {
@@ -392,7 +395,7 @@ describe("usageWriteService", () => {
         }
         expect((await query()).totals.tokens.total).toBe(16);
         for (const [step, total] of counters.entries()) {
-            expect(await recordUsageEvent(account.id, measure(step, total, 'restarted-runtime'))).toEqual(ingested[step]);
+            expect(await recordUsageEvent(account.id, measure(step, total, 'restarted-runtime'))).toEqual({ ...ingested[step], newSessionUsage: undefined });
         }
         expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(3);
         expect((await query()).totals.tokens.total).toBe(16);
@@ -422,7 +425,7 @@ describe("usageWriteService", () => {
         expect(runtime.ok && native.ok).toBe(true);
         const rows = await db.usageEvent.findMany({ where: { accountId: account.id } });
         expect(rows.map((row) => row.sessionId).sort()).toEqual([null, session.id].sort());
-        const query = (filters: UsageAnalyticsQueryRequest['filters'] = {}) => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters, granularity: 'day', includeSeries: true, breakdowns: ['session', 'model', 'machine', 'source'] }));
+        const query = (filters: UsageAnalyticsQueryRequest['filters'] = {}) => querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters, granularity: 'day', includeSeries: true, breakdowns: ['session', 'model', 'machine', 'source'] }));
         for (const filters of [{}, { sessionIds: [session.id] }, { sources: ['runtime'] }, { modelIds: ['A'] }]) {
             const result = await query(filters);
             expect(result.totals.tokens.total).toBe(30);
@@ -431,7 +434,7 @@ describe("usageWriteService", () => {
             expect(result.breakdowns?.session?.map((entry) => [entry.key, entry.tokens.total])).toEqual([[session.id, 30]]);
         }
         expect((await query({ sources: ['claude-native'] })).totals.tokens.total).toBe(0);
-        expect((await queryUsageAnalytics(otherAccount.id, UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total).toBe(0);
+        expect((await querySettledUsage(otherAccount.id, UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total).toBe(0);
 
         for (const extra of [
             { subject: { ...subject, sourceRootKey: 'other-root' }, modelId: 'A', total: 40, inference: 'opaque-inference-one' },
@@ -536,9 +539,13 @@ describe("usageWriteService", () => {
         if (!created.ok || !created.usageEventId) throw new Error('Expected the real initial bridge');
         if (stringMetadata) {
             const row = await db.usageEvent.findUniqueOrThrow({ where: { id: created.usageEventId } });
-            await db.usageEvent.update({ where: { id: row.id }, data: { metadata: JSON.stringify(row.metadata) } });
+            await inTx(async tx => {
+                const current = await tx.usageEvent.update({ where: { id: row.id }, data: { metadata: JSON.stringify(row.metadata) },
+                    select: usageCountEventIdentitySelect });
+                await noteUsageWritten(tx, account.id, [row, current]);
+            });
         }
-        await db.usageEvent.createMany({ data: Array.from({ length: 20 }, (_, index) => ({
+        await seedCountedUsageEvents({ data: Array.from({ length: 20 }, (_, index) => ({
             accountId: account.id, observedAt: new Date(index + 1), agentId: 'legacy',
             source: 'legacy_usage_report', scope: 'unknown', metadata: { legacyKey: `other-${index}` },
         })) });
@@ -566,7 +573,7 @@ describe("usageWriteService", () => {
             db.$transaction = originalTransaction;
         }
         const query = UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' });
-        expect((await queryUsageAnalytics(account.id, query)).totals.tokens.total).toBe(15);
+        expect((await querySettledUsage(account.id, query)).totals.tokens.total).toBe(15);
         expect(await db.usageEvent.count({ where: { accountId: account.id, source: 'legacy_usage_report' } })).toBe(22);
         expect(metadataRows).toBe(stringMetadata ? 1 : 0);
     });
@@ -630,7 +637,7 @@ describe("usageWriteService", () => {
             },
             select: { id: true },
         });
-        await db.usageEvent.create({
+        await seedCountedUsageEvents({
             data: {
                 accountId: account.id,
                 sessionId: session.id,
@@ -652,12 +659,17 @@ describe("usageWriteService", () => {
         });
 
         expect(result).toMatchObject({ ok: true, changed: true, usageEventId: expect.any(String) });
-        expect((await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
+        expect((await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({
             filters: { sessionIds: [session.id] },
         }))).totals.tokens.total).toBe(9);
         // Removing the native witness must not reveal a hole in retained evidence.
-        await db.usageEvent.deleteMany({ where: { accountId: account.id, source: "codex_app_server" } });
-        expect((await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
+        await inTx(async tx => {
+            const where = { accountId: account.id, source: "codex_app_server" };
+            const removed = await tx.usageEvent.findMany({ where, select: usageCountEventIdentitySelect });
+            await tx.usageEvent.deleteMany({ where });
+            await noteUsageWritten(tx, account.id, removed);
+        });
+        expect((await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({
             filters: { sessionIds: [session.id] },
         }))).totals.tokens.total).toBe(9);
     });
@@ -667,7 +679,7 @@ describe("usageWriteService", () => {
             data: { publicKey: "pk-usage-service-account-dedup" },
             select: { id: true },
         });
-        await db.usageReport.create({
+        await seedCountedUsageReport({
             data: {
                 accountId: account.id,
                 sessionId: null,
@@ -675,7 +687,7 @@ describe("usageWriteService", () => {
                 data: { tokens: { total: 1, input: 1 }, cost: { total: 0.01 } },
             },
         });
-        await db.usageReport.create({
+        await seedCountedUsageReport({
             data: {
                 accountId: account.id,
                 sessionId: null,
@@ -684,7 +696,7 @@ describe("usageWriteService", () => {
             },
         });
 
-        const retained = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' }));
+        const retained = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' }));
         expect(retained.totals.tokens.total).toBe(2);
         expect(retained.costFacts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'reported', amountUsd: expect.closeTo(0.02) })]));
 
@@ -729,7 +741,7 @@ describe("usageWriteService", () => {
                 reportedCostUsd: 0.05,
             },
         ]));
-        const query = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' }));
+        const query = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' }));
         expect(query.totals.tokens.total).toBe(7);
         expect(query.costFacts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'reported', amountUsd: expect.closeTo(0.07) })]));
     });
@@ -865,7 +877,7 @@ describe("usageWriteService", () => {
         expect(rows[0]?.idempotencyKey).not.toContain(externalKey);
     });
 
-    it("avoids upsert and Team credential counter groupBy for personal non-cumulative turn_delta events", async () => {
+    it.each(['keyed', 'unkeyed'] as const)("notes a %s personal turn without Team credential counter work", async key => {
         const account = await db.account.create({
             data: { publicKey: "pk-usage-service-personal-turn-delta-cost" },
             select: { id: true },
@@ -906,7 +918,7 @@ describe("usageWriteService", () => {
                 machineId: null,
                 source: "claude_sdk",
                 scope: "turn_delta",
-                externalKey: "vendor-turn-cost-check",
+                ...(key === "keyed" && { externalKey: "vendor-turn-cost-check" }),
                 turnId: null,
                 isCumulative: false,
                 tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
@@ -919,7 +931,11 @@ describe("usageWriteService", () => {
         }
         expect(actions).not.toContain("groupBy");
         expect(actions).not.toContain("upsert");
-        expect(actions).toEqual(["findUnique", "createOne"]);
+        expect(actions).toEqual(key === "keyed" ? ["findUnique", "createOne"] : ["createOne"]);
+        expect(await db.usageCountedConversation.findFirst({ where: { accountId: account.id } }))
+            .toMatchObject({ written: 1, counted: 0 });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } });
+        expect((await querySettledUsage(account.id, query)).totals.tokens.total).toBe(12);
     });
 
     it("persists invoice, billing context, and cost source on usage events", async () => {

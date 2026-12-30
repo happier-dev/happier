@@ -119,7 +119,7 @@ export function readAutomationHistoryGapRecoveryStatus(
 export function resolveAutomationHistoryGapRecoveryExecutionOrigin(params: Readonly<{
     automation: AutomationDefinitionListItem | null;
     triggerId: string;
-}> & Pick<Parameters<typeof resolveFreshPluginMachineExecutionOrigin>[0], 'reader' | 'classifyRelease' | 'sourceCandidates' | 'machineRejections'>): FreshPluginMachineExecutionOriginV1 | null {
+}> & Pick<Parameters<typeof resolveFreshPluginMachineExecutionOrigin>[0], 'accountLifetime' | 'reader' | 'classifyRelease' | 'sourceCandidates' | 'machineRejections'>): FreshPluginMachineExecutionOriginV1 | null {
     const status = readAutomationHistoryGapRecoveryStatus(params.automation, params.triggerId);
     if (!status) return null;
     const inputs = { ...params, pluginId: status.eventRef.pluginId, origin: null };

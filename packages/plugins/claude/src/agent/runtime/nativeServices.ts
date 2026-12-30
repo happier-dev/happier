@@ -25,6 +25,7 @@ import {
   createClaudeWorkflowSystemRecordBridge,
 } from '../workflowRecords/workflowRuntime.js';
 import { isClaudeSidechainRuntimeEvidence } from '../hooks/sidechain.js';
+import type { ClaudeGoalPublicationReceipt } from './goalControl/nativeControl.js';
 import { extractToolUseBlocksFromSdkMessage } from './remote/sdk/streamEvents.js';
 import type {
   ClaudeAgentSdkContext,
@@ -129,25 +130,27 @@ export function createClaudeTodoWriteObserver(
 
 export function createClaudeNativeGoalWorkStatePublisher(
   context: AgentSessionRuntimeContext,
-): (snapshot: SessionWorkStateV1) => Promise<void> {
+): (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => Promise<ClaudeGoalPublicationReceipt> {
   const publisher = context.workState.publisher('goals');
   let sourceSequence = 0;
-  return async (snapshot) => {
+  return async (snapshot, goalControl) => {
     const items = snapshot.items
       .map(toNativeGoalWorkStateItem)
       .filter((item): item is WorkStateItem => item !== null);
     const primaryLocalId = items.some((item) => item.localId === snapshot.primaryItemId)
       ? snapshot.primaryItemId
       : null;
-    await publisher.publish({
+    return await publisher.publish({
       sourceSequence: ++sourceSequence,
       observedAtMs: snapshot.updatedAt,
+      ...(goalControl === undefined ? {} : { goalControl }),
       items,
       primaryLocalId,
     }).then((result) => {
       if (result.status !== 'applied' && result.status !== 'unchanged') {
         throw new Error('diagnostic' in result ? result.diagnostic.code : 'agent_work_state_publication_unconfirmed');
       }
+      return { status: result.status, revision: result.revision };
     }).catch((error) => {
       context.services.logger.warn('[Claude] native goal work-state publication failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -170,17 +173,21 @@ function createNativePermissionDecisionAdapter(context: AgentSessionRuntimeConte
     ): Promise<ClaudePermissionDecision> {
       const toolName = typeof request.toolName === 'string' ? request.toolName.trim() : '';
       if (!toolName) return { decision: 'denied', rationale: 'Claude supplied an invalid tool request.' };
-      if (isAskUserQuestionToolName(toolName) || request.nativeChoices && options?.acknowledgeDecisionApplication) {
+      const isQuestion = isAskUserQuestionToolName(toolName);
+      if (isQuestion || request.nativeChoices && options?.acknowledgeDecisionApplication) {
         const permissions = context.services.sessions.current?.permissions;
         if (!permissions) return unavailable('native dialog permission scope');
         // Runtime-authored terminal dialogs retain their source, presentation,
         // cancellation and apply-before-answer acknowledgement at the rich host seam.
-        return await permissions.requestDecision({ ...request, source: request.source ?? CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE }, options);
+        return await permissions.requestDecision({
+          ...request, ...(isQuestion ? { source: request.source ?? CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE } : {}),
+        }, options);
       }
       const requestId = typeof request.requestId === 'string' ? request.requestId : null;
       const toolUseId = typeof request.toolCallId === 'string' ? request.toolCallId : null;
       const decision = await requestClaudeNativePermissionDecision(context, toolName, request.input, {
         requestId, toolUseId, signal: options?.signal,
+        ...(options?.buildNativeChoices?.acceptsListedToolApproval ? { preToolUse: true } : {}),
       });
       return decision;
     },
@@ -289,6 +296,9 @@ export function createClaudeNativeAgentSdkContext(
           await workflowSystemRecords.write(request);
         },
         workflowActivity: {
+          ...(services.workflowActivity?.initialHeadlines
+            ? { initialHeadlines: services.workflowActivity.initialHeadlines }
+            : {}),
           async publishHeadlines(bundle) {
             // Fail closed on the whole bundle: publishing one key of a pair meant to describe the
             // same snapshots would leave the two disagreeing about what exists.
@@ -315,6 +325,7 @@ export function createClaudeNativeExecutionRunAgentSdkContext(
     agentRuntime: {
       exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       fileFollow: services.fileFollow,
+      ...(services.publishRunNotice ? { publishRunNotice: services.publishRunNotice } : {}),
       hooks: services.hooks,
       toolExecution: services.toolExecution,
       ...(services.inputFiles ? { inputFiles: services.inputFiles } : {}),

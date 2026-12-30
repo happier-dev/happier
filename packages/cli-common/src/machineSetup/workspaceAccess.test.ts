@@ -1,10 +1,48 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachineSetupNativeBackend, type MachineRecipeStepV1 } from './index.js';
 
+const hasAclTools = process.platform === 'linux'
+    && ['getfacl', 'setfacl'].every(tool => spawnSync(tool, ['--version']).status === 0);
+
 describe('reviewed workspace access at the setup interpreter', () => {
+    it.skipIf(!hasAclTools)('lets the Agent through a folder without letting anybody back in whom the owner shut out', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-traversal-mask-'));
+        try {
+            // Only the account lookup stands in: the access lists are the real ones of a real folder.
+            const native = (executable: string, args: readonly string[]) => {
+                const result = spawnSync(executable, [...args], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+                return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+            };
+            const backend = createMachineSetupNativeBackend({ run: async ({ executable, args }) => executable === 'getent'
+                ? { code: 0, stdout: 'member:x:65534:65534::/nonexistent:/usr/sbin/nologin\n', stderr: '' } : native(executable, args) });
+            const basis = { kind: 'agentIsolation' as const, machineId: 'machine', enabled: true, expectedPolicy: { enabled: false } };
+            const letThrough = async (path: string) => {
+                const step: MachineRecipeStepV1 = { id: 'member-traversal', kind: 'pathTraversal', path, agentUsername: 'member' };
+                return await applyMachineSetupEffectPlan({ plan: await checkMachineSetupEffectPlan({ basis, steps: [step], backend }), backend });
+            };
+            const entries = (path: string) => native('getfacl', ['-n', '-c', '-p', path]).stdout.trim().split('\n').sort();
+            for (const [mode, group, mask] of [[0o755, 'r-x', 'r-x'], [0o750, 'r-x', 'r-x'], [0o740, 'r--', 'r-x'], [0o700, '---', '--x']] as const) {
+                const path = join(root, mode.toString(8));
+                await mkdir(path); await chmod(path, mode);
+                for (const _time of ['first', 'again']) {
+                    expect(await letThrough(path)).toMatchObject({ status: 'applied' });
+                    expect(entries(path)).toEqual([`group::${group}`, `mask::${mask}`, `other::${mode & 1 ? 'r-x' : '---'}`, 'user:65534:--x', 'user::rwx']);
+                }
+            }
+            const path = join(root, '750');
+            await chmod(path, 0o700);
+            const locked = entries(path);
+            expect(locked).toContain('mask::---');
+            expect(await letThrough(path)).toMatchObject({ status: 'failed', reason: 'foreign_effect_conflict',
+                failure: { requiredFact: 'pathTraversal', remedy: expect.stringMatching(new RegExp(`${path}.*\\(group::r-x\\)`, 'u')) } });
+            expect(entries(path)).toEqual(locked);
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it.skipIf(process.platform !== 'linux').each(['getfacl', 'setfacl'] as const)(
         'retains the install-acl repair when %s is missing at the native effect boundary', async missing => {
         const root = await mkdtemp(join(tmpdir(), 'happier-missing-acl-'));
@@ -172,6 +210,8 @@ describe('reviewed workspace access at the setup interpreter', () => {
             await writeFile(join(checkout, 'script'), 'selected'); await chmod(join(checkout, 'script'), 0o4700);
             await writeFile(join(outside, 'private'), 'outside'); await chmod(join(outside, 'private'), 0o600);
             await symlink(outside, join(checkout, 'outside'));
+            // A package manager's store file and a local clone's object are the same file outside.
+            await link(join(outside, 'private'), join(checkout, 'linked'));
             let sharedGit = false, trusted = false, agentUid = process.getuid!();
             const run = async (input: { executable: string; args: readonly string[] }) => {
                 const { executable, args } = input;

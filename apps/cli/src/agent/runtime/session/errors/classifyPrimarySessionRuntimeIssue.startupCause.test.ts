@@ -26,7 +26,7 @@ describe('native startup failure cause retention', () => {
       const code = 'project_setup_step_failed';
       const error = new PluginError({ code, message: 'Setup failed', details: {
         kind: 'finiteCommand', phase: 'setup', step: 0, ...outcome,
-      }, failureCause: { phase: 'dispatch', errorClass: 'PluginError', errorCode: code, httpStatus: null } });
+      }, failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } });
       const issue = classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', startupPhase: 'client_start', error,
       });
@@ -253,6 +253,15 @@ it.each(['scope-retired', 'configuration-changed'] as const)(
             fatal.mockRestore();
         }
     });
+
+it('retains the Project read failure on the Session when startup was refused', () => {
+    const code = 'project_account_rows_unavailable';
+    const error = sanitizeNativeAgentSessionBoundaryError(new PluginError({ code, message: code }), true);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+    expect(SessionRuntimeIssueV1Schema.parse(issue)).toMatchObject({
+        code, source: 'dependency_failure', failureCause: { phase: 'client_start', failureReason: 'unknown' },
+    });
+});
 
 it('keeps ordinary MCP runtime failures and retryable Home preparation on their existing paths', () => {
     expect(classifyPrimarySessionRuntimeIssue({

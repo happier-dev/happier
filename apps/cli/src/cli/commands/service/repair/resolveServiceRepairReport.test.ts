@@ -11,6 +11,7 @@ const {
 } = vi.hoisted(() => ({
   buildHappierRuntimeWarningsMock: vi.fn((_params: unknown) => []),
   discoverHappierInstallationsMock: vi.fn(async (_params: unknown) => ({
+    pathInstallations: [],
     activeInvocation: null,
     installations: [],
   })),

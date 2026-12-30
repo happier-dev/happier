@@ -134,6 +134,26 @@ describe('reconcileTeamCredentialNativeHomeCredentials', () => {
     } finally { await rm(baseDir, { recursive: true, force: true }); }
   });
 
+  it('removes a former member\'s delivered file and still checks the other Teams of the same home', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-former-member-'));
+    try {
+      const home = await createHome(baseDir, 'csm_session');
+      const current = { teamId: 'team-2', resourceId: 'share-2', credentialPaths: ['muse/other.json'] };
+      await writeFile(join(home, 'muse', 'other.json'), deliveredAuth);
+      const manifest = await readConnectedServiceStateSharingManifest(home);
+      await writeConnectedServiceStateSharingManifest(home, { ...manifest, teamCredentialDeliveries: [delivery, current] });
+      await createTeamCredentialNativeHomeCredentialReconciler({ baseDir, homeDomainAction: async request =>
+        (request.input as { teamId: string }).teamId === delivery.teamId
+          // The Home's answer once the person is no longer in the Team.
+          ? { ok: false, errorCode: 'not_found_or_not_visible', error: 'not_found_or_not_visible' }
+          : { resources: [{ ...catalog('current'), id: current.resourceId, teamId: current.teamId }], nextCursor: null },
+      })();
+      await expect(stat(join(home, 'muse/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(join(home, 'muse/other.json'))).resolves.toBeTruthy();
+      expect((await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries).toEqual([current]);
+    } finally { await rm(baseDir, { recursive: true, force: true }); }
+  });
+
   it.each(['transport', 'not_found', 'source_unavailable', 'stale'] as const)('retains delivered credentials on %s rather than interpreting uncertainty as withdrawal', async state => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-unavailable-'));
     try {

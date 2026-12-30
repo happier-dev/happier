@@ -6,9 +6,9 @@ import type {
 
 import {
   resolveLocalVoiceAdapterSettingsFromVoice,
+  resolveLocalVoiceRecognitionLanguage,
 } from '@/voice/local/localVoiceSettings';
 import {
-  projectVoiceProviderRequirements,
   projectVoiceReadinessRequirement,
   resolveVoiceRoleReadiness,
   type VoiceReadinessFact,
@@ -28,6 +28,7 @@ import type {
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { projectVoiceExecutionMachineReadiness, type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
 import {
+  isVoiceDaemonFeatureOrMachineReadiness,
   projectVoiceDaemonModelReadinessFact,
   projectVoiceDaemonRuntimeReadinessFact,
   resolveVoiceDaemonHeavyAudioReadiness,
@@ -52,6 +53,7 @@ type VoiceDictationProviderProjection = Readonly<{
 export type VoiceDictationNativeLocalNeuralModelSelection = Readonly<{
   providerId: string;
   packId: string | null;
+  language: string | null;
 }>;
 
 function projectVoiceDictationProvider(input: Readonly<{
@@ -110,27 +112,8 @@ export function resolveVoiceDictationNativeLocalNeuralModelSelection(input: Read
   return Object.freeze({
     providerId: projection.providerId,
     packId: projection.nativeLocalNeuralPackId,
+    language: projection.nativeLocalNeuralPackId ? resolveLocalVoiceRecognitionLanguage(input.settings, 'dictation') : null,
   });
-}
-
-/**
- * Sole Dictation projection for whether its selected STT path needs the shared
- * execution-machine setting. Provider declarations own static requirements;
- * Local Neural adds the canonical device/daemon execution policy.
- */
-export function resolveVoiceDictationExecutionMachineRequirement(input: Readonly<{
-  registry: VoiceProviderRegistry;
-  settings: any;
-  platform: VoiceRuntimePlatform | 'unknown';
-}>): boolean {
-  const projection = projectVoiceDictationProvider(input);
-  if (projection.usesDaemonLocalNeural) return true;
-  if (!projection.entry) return false;
-  if (projection.settingsProjection !== null && projection.settingsProjection.status !== 'ready') return false;
-  return projectVoiceProviderRequirements(
-    projection.entry,
-    projection.settingsProjection?.modeId ?? null,
-  )?.includes('execution_machine') === true;
 }
 
 /**
@@ -171,12 +154,7 @@ export function resolveVoiceDictationReadiness(input: Readonly<{
         executionMachineSelectionKind: input.executionMachineSelectionKind,
       })
     : null;
-  if (
-    daemonPrerequisiteReadiness?.code === 'server_feature_disabled'
-    || daemonPrerequisiteReadiness?.code === 'execution_machine_missing'
-    || daemonPrerequisiteReadiness?.code === 'execution_machine_incompatible'
-    || daemonPrerequisiteReadiness?.code === 'execution_machine_unknown'
-  ) {
+  if (daemonPrerequisiteReadiness && isVoiceDaemonFeatureOrMachineReadiness(daemonPrerequisiteReadiness)) {
     return daemonPrerequisiteReadiness;
   }
   const readiness = resolveVoiceRoleReadiness({

@@ -316,8 +316,10 @@ async function requestDaemonMachineSessionStop(params: Readonly<{
         return issued ? { type: 'requested' }
             : { type: 'failed', message: 'Unsupported response from machine RPC' };
     } catch (error) {
-        const message = unknownErrorMessage(error);
         const errorCode = readRpcErrorCode(error);
+        const message = errorCode === RPC_ERROR_CODES.SESSION_RUNNER_ACCESS_REVOKED
+            ? t('sessionInfo.temporaryComputerAccessWithdrawn')
+            : unknownErrorMessage(error);
         // A lost reply does not revoke an issued Stop. Keep the existing
         // inactive-session reconciliation, and never try the runner as a replay.
         if (readRpcRequestDisposition(error) === 'outcomeUnknown' || errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN) {

@@ -1,3 +1,4 @@
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { ActivitySurfaceItemKind } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { WorkflowRunReadStateSetRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { z } from 'zod';
@@ -25,6 +26,7 @@ export type SessionActivityAttention = Pick<LocalActivityItemForm, 'executionRun
     kind?: 'session';
     session: SessionPresentationRecord;
     presentationSource?: SessionListPresentationSource;
+    requestMachineReachability?: SessionMachineReachability;
     meaningfulActivityAt?: number;
     awareness: SessionAwarenessProjectionV1 & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting'>;
     sessionId: string;
@@ -79,7 +81,7 @@ export type ActivityAttentionItem = Readonly<{
     glyph: ActivityItemGlyph;
     scope: ServerAccountScope;
     subject: Extract<FollowSourceRefV1, { kind: 'workflow_run' | 'execution_run' }>
-        | Readonly<{ kind: 'account_notice'; artifactId: string; pluginId: string; itemId: string }>;
+        | Readonly<{ kind: 'account_notice'; artifactId: string; pluginId?: string; itemId: string }>;
     sourceKey: string;
     occurrenceKey: string;
     activityInstanceKey: string;

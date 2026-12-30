@@ -45,6 +45,7 @@ type Entry = {
     scopeKey: string;
     projection: AccountSecurityGetResponseV1 | null;
     projectionCurrent: boolean;
+    projectionReaders: Set<() => void>;
     signIns: SignInsState | null;
     dispose(): void;
     inFlight: Promise<AccountSecurityGetResponseV1> | null;
@@ -63,11 +64,13 @@ function openEntry(scopeKey: string): Entry {
     const serverId = serverIdFromScopeKey(scopeKey);
     const lifetime = captureActiveServerAccountScopeCurrentness();
     const current: Entry = {
-        scopeKey, projection: null, projectionCurrent: false, signIns: null, inFlight: null, latest: 0,
+        scopeKey, projection: null, projectionCurrent: false, projectionReaders: new Set(),
+        signIns: null, inFlight: null, latest: 0,
         dispose() {
             stopChanges();
             retirement.dispose();
             if (entry === current) entry = null;
+            current.projectionReaders.clear();
             for (const reader of current.signIns?.readers ?? []) reader.changed();
         },
     };
@@ -77,11 +80,13 @@ function openEntry(scopeKey: string): Entry {
         if (event.source === 'socket' && event.changesCatchUp) return;
         if (event.settingsDocumentChange === 'only') return;
         const accountChange = event.changeKinds?.includes('account') === true;
-        // Security mutations publish "self". Sign-in writes name their own row.
-        if (!event.changeKinds || (accountChange && (!event.entityIds || event.entityIds.includes('self')))) {
+        // Linked identities and Home authentication policy can change the Account's ways in.
+        if (!event.changeKinds || (accountChange && (!event.entityIds || event.entityIds.some(id =>
+            isAccountCurrentnessEntityIdV1(id) || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)))) {
             current.projectionCurrent = false;
             current.latest += 1;
             current.inFlight = null;
+            for (const refresh of current.projectionReaders) refresh();
         }
         const signIns = current.signIns;
         if (!signIns) return;
@@ -106,6 +111,18 @@ function openEntry(scopeKey: string): Entry {
 
 export function accountSecurityProjectionScopeKey(serverId: string, accountId: string): string {
     return `${serverId}\u0000${accountId}`;
+}
+
+export function observeAccountSecurityProjection(scopeKey: string, refresh: () => void): () => void {
+    const current = entry?.scopeKey === scopeKey ? entry : openEntry(scopeKey);
+    current.projectionReaders.add(refresh);
+    return () => { current.projectionReaders.delete(refresh); };
+}
+
+/** Advisory confirmation copy requires the current projection for this exact scope. */
+export function readEncryptionOffSignInWarning(scope: Readonly<{ serverId: string; accountId: string }>): string | undefined {
+    const scopeKey = accountSecurityProjectionScopeKey(scope.serverId, scope.accountId);
+    return entry?.scopeKey === scopeKey && entry.projectionCurrent ? entry.projection?.encryptionOffSignInWarning : undefined;
 }
 
 /** The last projection read for this exact scope, or null. */
@@ -139,11 +156,16 @@ export function readAccountSecurityProjection(
     });
     const load = async () => {
         const projection = await read(controller.signal);
-        if (entry === current && current.latest === sequence && lifetime.isCurrent()) {
-            current.projection = projection;
-            current.projectionCurrent = true;
+        if (entry === current && lifetime.isCurrent()) {
+            if (current.latest === sequence) {
+                current.projection = projection;
+                current.projectionCurrent = true;
+                return projection;
+            }
+            if (current.inFlight) return current.inFlight;
+            if (current.projectionCurrent && current.projection) return current.projection;
         }
-        return projection;
+        throw new DOMException('Account Security projection superseded', 'AbortError');
     };
     const request = load().finally(() => {
         retirement.dispose();

@@ -7,6 +7,7 @@ import { z } from 'zod/mini';
 import type { StopSessionResult } from '@happier-dev/protocol';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { readMachineMemberWorkspaceRelativePathV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import {
@@ -253,7 +254,7 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     return { ...target, created };
   };
-  const materializeForFreshSpawn = async (request: Readonly<{ sessionCreationTag: string }>) => {
+  const materializeForFreshSpawn = async (request: Readonly<{ sessionCreationTag: string; existingSessionId?: string }>) => {
     const prepared = prepareForCreation(request);
     const proposed: ManagedSessionDirectoryRecord = {
       v: 1, origin: 'creation', sessionCreationTag: request.sessionCreationTag, operationId: null, sessionId: null,
@@ -261,7 +262,9 @@ export function createManagedSessionDirectories(input: Readonly<{
     };
     const created = await publishRecord(prepared, proposed);
     const record = created ? proposed : await readRecord(prepared.allocationId);
-    if (!record || record.origin !== 'creation' || record.sessionCreationTag !== request.sessionCreationTag || record.sessionId !== null || record.pendingRemoval || record.inTrash) throw conflict();
+    if (!record || record.origin !== 'creation' || record.sessionCreationTag !== request.sessionCreationTag
+      || (record.sessionId !== null && record.sessionId !== request.existingSessionId)
+      || record.pendingRemoval || record.inTrash) throw conflict();
     if (input.payloadPlacement && (!record.payloadPlacement
       || !canonicalAbsolutePathsEqual(record.payloadPlacement.root, input.payloadPlacement.root)
       || record.payloadPlacement.agentUid !== input.payloadPlacement.agentUid)) throw conflict();
@@ -373,6 +376,13 @@ export function createManagedSessionDirectories(input: Readonly<{
     try { await rm(aside, { recursive: true, force: true }); }
     catch (error) { if (moved) await rename(aside, directory); throw error; }
   };
+  const removeOwnedPayload = async (directory: string, placement?: ManagedSessionDirectoryPayloadPlacement,
+    removeDirectory = () => removeWholeDirectory(directory)): Promise<void> => {
+    if (placement && platform === 'linux') await removeUnixPathTree(directory);
+    else await removeDirectory();
+  };
+  const readMemberPlacement = (directory: string, placement?: ManagedSessionDirectoryPayloadPlacement) =>
+    readMachineMemberWorkspaceRelativePathV1(directory) === null ? undefined : placement;
   const removeAllocation = async (allocationId: string, options: Readonly<{
     beforeEffect?: () => Promise<void>; throwOnFailure?: boolean; removeDirectory?: () => Promise<void>;
     removalContext?: StorageWorktreeRemovalContext;
@@ -381,20 +391,20 @@ export function createManagedSessionDirectories(input: Readonly<{
       const record = await readRecord(allocationId);
       if (!record) return;
       const target = recordedAllocation(allocationId, record);
+      const memberPlacement = readMemberPlacement(target.directory, record.payloadPlacement);
       if (record.inTrash) {
         const info = await lstat(record.inTrash.payloadPath);
         if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Managed allocation must be a directory, never a symlink');
-      } else if (!record.payloadPlacement || !options.removalContext) await assertContained(target, record.payloadPlacement);
+      } else if (!memberPlacement || !options.removalContext) await assertContained(target, record.payloadPlacement);
       // Filesystem locks remain durable pending removals for the cleanup owner to retry.
-      await options.beforeEffect?.();
       const prepared = !record.inTrash && options.removalContext
-        ? await prepareBoundRemoval(target.directory, record.payloadPlacement, options.removalContext) : undefined;
+        ? await prepareBoundRemoval(target.directory, memberPlacement, options.removalContext) : undefined;
       try {
+        // The review is compared once teardown has finished writing: from here the folder is gone for good.
+        await options.beforeEffect?.();
         const payloadPath = record.inTrash?.payloadPath ?? target.directory;
         if (prepared?.member) await prepared.member.remove();
-        else if (record.payloadPlacement && platform === 'linux') await removeUnixPathTree(payloadPath);
-        else if (options.removeDirectory) await options.removeDirectory();
-        else await removeWholeDirectory(payloadPath);
+        else await removeOwnedPayload(payloadPath, record.payloadPlacement, options.removeDirectory);
         await removeProtectedLocalStateFile(recordPath(allocationId), protection);
         prepared?.removal.settle('deleted');
       } finally { await prepared?.member?.dispose(); }
@@ -413,15 +423,15 @@ export function createManagedSessionDirectories(input: Readonly<{
     const { prepareProjectCheckoutRemoval } = await import('@/workspaces/projectSetup/projectCheckoutRemoval');
     return prepareProjectCheckoutRemoval({ runtime: member ? { ...runtime, ...member } : runtime, ...removalContext, worktreePath: directory });
   };
-  const prepareBoundRemoval = async (directory: string, placement: ManagedSessionDirectoryPayloadPlacement | undefined,
+  const prepareBoundRemoval = async (directory: string, memberPlacement: ManagedSessionDirectoryPayloadPlacement | undefined,
     removalContext: StorageWorktreeRemovalContext) => {
-    if (!placement) return { removal: await prepareRemoval(directory, removalContext), member: undefined };
+    if (!memberPlacement) return { removal: await prepareRemoval(directory, removalContext), member: undefined };
     // The retained allocation already selected member execution. Its native
     // owner handles an unavailable binding without falling back to daemon IO.
     let removal: ProjectCheckoutRemoval | undefined;
     const member = await prepareManagedSessionDirectoryRemovalAsMember({ nativeOperationRuntime: input.nativeOperationRuntime,
       ingress: removalContext.ingress, operation: removalContext.operation, directory, prepareRemoval: async (reads, nativeRuntime) => {
-        await runWithWorkspaceSource(createMemberWorkspaceReadSource(reads, placement.root), async () => {
+        await runWithWorkspaceSource(createMemberWorkspaceReadSource(reads, memberPlacement.root), async () => {
           removal = await prepareRemoval(directory, removalContext, nativeRuntime);
         });
       } });
@@ -459,30 +469,28 @@ export function createManagedSessionDirectories(input: Readonly<{
     const removals: ProjectCheckoutRemoval[] = [];
     const effects: PreparedMemberSessionDirectoryRemoval[] = [];
     try { for (const record of records) {
-      const directory = record.inTrash?.payloadPath ?? record.directory;
-      if (record.payloadPlacement) {
+      if (record.inTrash) {
+        const remove = await prepareTrashPayloadRemoval(record.allocationId, record.inTrash.payloadPath, record);
+        effects.push({ remove, dispose: async () => {} });
+        continue;
+      }
+      const directory = record.directory;
+      const memberPlacement = readMemberPlacement(directory, record.payloadPlacement);
+      if (memberPlacement) {
         const effect = await request.prepareMemberDirectory(directory, async reads => {
           // The callback crosses the member pipe, so bind its read source here.
-          const source = createMemberWorkspaceReadSource(reads, record.payloadPlacement!.root);
-          await runWithWorkspaceSource(source, async () => {
-            const removal = record.inTrash ? undefined : await prepareRemoval(directory, request.removalContext);
-            if (removal) removals.push(removal);
-          });
+          const source = createMemberWorkspaceReadSource(reads, memberPlacement.root);
+          removals.push(await runWithWorkspaceSource(source, () => prepareRemoval(directory, request.removalContext)));
         });
         effects.push({ remove: async () => {
           await effect.remove();
           await removeProtectedLocalStateFile(recordPath(record.allocationId), protection);
         }, dispose: () => effect.dispose() });
       } else {
-        if (!record.inTrash) await assertContained(record);
-        else {
-          const info = await lstat(directory);
-          if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Managed allocation must be a directory, never a symlink');
-        }
-        const removal = record.inTrash ? undefined : await prepareRemoval(directory, request.removalContext);
-        if (removal) removals.push(removal);
+        await assertContained(record, record.payloadPlacement);
+        removals.push(await prepareRemoval(directory, request.removalContext));
         effects.push({ remove: async () => {
-          await removeWholeDirectory(directory);
+          await removeOwnedPayload(directory, record.payloadPlacement);
           await removeProtectedLocalStateFile(recordPath(record.allocationId), protection);
         }, dispose: async () => {} });
       }
@@ -541,7 +549,7 @@ export function createManagedSessionDirectories(input: Readonly<{
       if (!request.sessionCreationTag) return missing();
       if (request.existingSessionId && (!request.existingSessionCreationTag
         || request.existingSessionCreationTag !== request.sessionCreationTag)) throw conflict();
-      const target = await materializeForFreshSpawn({ sessionCreationTag: request.sessionCreationTag });
+      const target = await materializeForFreshSpawn({ sessionCreationTag: request.sessionCreationTag, existingSessionId: request.existingSessionId });
       // A committed birth already owns this allocation even when the first
       // runner is refused. Only an uncommitted creation may be rolled back.
       if (request.existingSessionId) await bind({ allocationId: target.allocationId, sessionId: request.existingSessionId });
@@ -588,9 +596,12 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     if (record.inTrash) throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     await requireAbsent(payloadPath);
-    await beforeEffect?.();
-    const prepared = removalContext ? await prepareBoundRemoval(target.directory, record.payloadPlacement, removalContext) : undefined;
+    // Trash emptied straight after the move cannot give a late file back, so teardown runs before the comparison.
+    if (!removalContext?.emptiesTrash) await beforeEffect?.();
+    const prepared = removalContext
+      ? await prepareBoundRemoval(target.directory, readMemberPlacement(target.directory, record.payloadPlacement), removalContext) : undefined;
     try {
+      if (removalContext?.emptiesTrash) await beforeEffect?.();
       await movePayload(target.directory, payloadPath, record.payloadPlacement);
       try { await writeRecord(allocationId, { ...record, inTrash: { payloadPath } }); }
       catch (error) { await movePayload(payloadPath, target.directory, record.payloadPlacement); throw error; }
@@ -629,6 +640,18 @@ export function createManagedSessionDirectories(input: Readonly<{
     try { await writeRecord(allocationId, activeRecord); }
     catch (error) { await movePayload(target.directory, payloadPath, record.payloadPlacement); throw error; }
   };
+  const prepareTrashPayloadRemoval = async (allocationId: string, payloadPath: string, record: ManagedSessionDirectoryRecord | null,
+    removePayload?: () => Promise<void>) => {
+    const info = await lstat(payloadPath).catch(error => { if (absent(error)) return null; throw error; });
+    if (info && (!record || !info.isDirectory() || info.isSymbolicLink())) throw new ManagedSessionDirectoryTrashError('owner_unavailable');
+    return async () => {
+      if (info) await removeOwnedPayload(payloadPath, record?.payloadPlacement, removePayload);
+      await requireAbsent(payloadPath);
+      // Payload deletion commits removal; finish its owner record without
+      // rechecking the identity of a path that has already been removed.
+      if (record) await removeProtectedLocalStateFile(recordPath(allocationId), protection);
+    };
+  };
   const discardFromTrash = async ({ allocationId, payloadPath, removePayload, beforeEffect }: Readonly<{
     allocationId: string; payloadPath: string; removePayload: () => Promise<void>; beforeEffect?: () => Promise<void>;
   }>) => {
@@ -636,20 +659,13 @@ export function createManagedSessionDirectories(input: Readonly<{
     if (record && (!record.inTrash || !canonicalAbsolutePathsEqual(record.inTrash.payloadPath, payloadPath))) {
       throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     }
-    const info = await lstat(payloadPath).catch(error => { if (absent(error)) return null; throw error; });
-    if (info && (!record || !info.isDirectory() || info.isSymbolicLink())) throw new ManagedSessionDirectoryTrashError('owner_unavailable');
+    const remove = await prepareTrashPayloadRemoval(allocationId, payloadPath, record, removePayload);
     await beforeEffect?.();
-    if (info) {
-      if (record?.payloadPlacement && platform === 'linux') await removeUnixPathTree(payloadPath);
-      else await removePayload();
-    }
-    await requireAbsent(payloadPath);
-    // Payload deletion commits removal; finish its owner record without
-    // rechecking the identity of a path that has already been removed.
-    if (record) await removeProtectedLocalStateFile(recordPath(allocationId), protection);
+    await remove();
   };
   return { prepareForCreation, materializeForFreshSpawn, prepareSeed, bind, listRecords, resolveForSession, removeForSession, prepareForSessionDeletion, removeAllocation,
     retireToTrash, reinstateFromTrash, discardFromTrash,
+    hasRecord: async (allocationId: string) => (await readRecord(allocationId)) !== null,
     allocateForHandoff, commitHandoff, abortHandoff, rollbackFreshSpawn, prepareForSpawn };
 }
 export type ManagedSessionDirectories = ReturnType<typeof createManagedSessionDirectories>;

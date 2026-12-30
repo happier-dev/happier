@@ -39,6 +39,7 @@ export async function createRequesterMcpSessionTransport(input: Readonly<{
       mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } }),
     overrides: {
       bindSessionAttachmentNativeRuntime: ApiSessionClient.prototype.bindSessionAttachmentNativeRuntime,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { connectedServices: { enabled: true } },
         capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },

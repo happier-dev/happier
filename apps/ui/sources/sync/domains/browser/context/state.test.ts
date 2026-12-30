@@ -8,6 +8,10 @@ import type {
 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { describe, expect, it } from 'vitest';
 
+import { resolveExternalUrlTargetFromInput } from '../shell/address';
+import { createBrowserViewState, openBrowserTarget } from '../store';
+import { attachActiveBrowserPageReference } from './activeViewAttachment';
+
 import {
     attachBrowserContextToComposer,
     captureBrowserPageReference,
@@ -100,6 +104,26 @@ describe('browser context state', () => {
             redactionLevel: 'metadataOnly',
             fidelity: 'previewProxy',
         });
+    });
+
+    it('sends an outside page without the values in its address, from the opened view to the message', () => {
+        const url = 'https://app.example.test/callback?code=private-code#private-fragment';
+        const outside = resolveExternalUrlTargetFromInput(url);
+        if (!outside) throw new Error('expected an outside target');
+        const view = Object.values(openBrowserTarget(createBrowserViewState(), outside, { platform: 'ios' }).viewsById)[0];
+        if (!view) throw new Error('expected an opened view');
+        const attached = attachActiveBrowserPageReference({
+            state: createBrowserContextState(),
+            browserContextEnabled: true,
+            contextCapabilities: { ...contextCapabilities, supportedAdapterKinds: [view.adapterKind] },
+            view: { ...view, adapterCapabilities: { ...view.adapterCapabilities, contextKinds: ['browserPageReference'] } },
+            capturedAtMs: 3_000,
+        });
+        expect(attached.status).toBe('attached');
+        const message = buildBrowserContextMessageMetaOverrides({ state: attached.state });
+        expect(message.ok).toBe(true);
+        expect(JSON.stringify(message)).toContain('https://app.example.test/callback');
+        expect(JSON.stringify(message)).not.toMatch(/private.?code|private.?fragment/);
     });
 
     it('strips query and fragment values from metadata-only page-reference URLs before storing context', () => {

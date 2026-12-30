@@ -1,3 +1,4 @@
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     BrowserExternalUrlTargetV1Schema,
     type BrowserViewTargetV1,
@@ -6,15 +7,19 @@ import {
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 
 import type { BrowserControlViewState } from '../control';
-import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
+import { resolveLocalServicePreviewExternalUrl, withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+
+function isMachineLocalHostname(hostname: string): boolean {
+    return isLoopbackHostname(hostname) || hostname === '0.0.0.0';
+}
 
 /** The Machine-local endpoint identity shared by address resolution and Service suggestions. */
 export function readBrowserLoopbackAddressPort(address: string | null | undefined): string | null {
     if (!address) return null;
     try {
         const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `http://${address}`);
-        if (!isLoopbackHostname(parsed.hostname) && parsed.hostname !== '0.0.0.0') return null;
+        if (!isMachineLocalHostname(parsed.hostname)) return null;
         return parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
     } catch {
         return null;
@@ -47,9 +52,9 @@ function parseHttpUrl(input: string): string | null {
     }
 }
 
-function looksLikeLocalhost(input: string): boolean {
-    return /^localhost(?::\d+)?(?:\/.*)?$/i.test(input)
-        || /^127(?:\.[0-9]{1,3}){3}(?::\d+)?(?:\/.*)?$/i.test(input);
+function looksLikeLocalAddress(input: string): boolean {
+    const hostname = /^(\[[0-9a-f:.]+\]|[a-z][a-z0-9.-]*|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:[/?#]|$)/i.exec(input)?.[1];
+    return hostname !== undefined && isMachineLocalHostname(hostname);
 }
 
 function looksLikeDomain(input: string): boolean {
@@ -95,7 +100,8 @@ export function resolveExternalUrlTargetFromInput(value: string): BrowserViewTar
     }
     const parsedTarget = BrowserExternalUrlTargetV1Schema.safeParse({
         kind: 'externalUrl',
-        targetId: `externalUrl:${normalizedUrl}`,
+        // The id reaches view ids and what an attached page sends, so it must not carry the address.
+        targetId: `externalUrl:${computeSha256HexDigest(normalizedUrl)}`,
         url: normalizedUrl,
         display: {
             title: host,
@@ -125,10 +131,14 @@ export function resolveBrowserServicePageTarget(
     resource: Pick<LocalServicePreviewResourceV1, 'target' | 'initialPath' | 'originMode'>,
 ): BrowserViewTargetV1 | null {
     const { scheme, host, port } = resource.target;
-    const shown = resource.originMode === 'host' ? parseHttpUrl(withoutPreviewAdmission(view.currentUrl ?? view.pendingUrl ?? '')) : null;
+    const origin = `${scheme}://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
+    const location = view.currentUrl ?? view.pendingUrl ?? '';
+    // Without a route here the view still holds the location its tab was opened with, relative to the service.
+    const shown = location.startsWith('/') ? parseHttpUrl(origin + location)
+        : resource.originMode === 'host' ? parseHttpUrl(withoutPreviewAdmission(location)) : null;
     const page = shown ? new URL(shown) : null;
     const path = page ? `${page.pathname}${page.search}${page.hash}` : `${resource.initialPath.pathname}${resource.initialPath.search}`;
-    return resolveExternalUrlTargetFromInput(`${scheme}://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}${path}`);
+    return resolveExternalUrlTargetFromInput(origin + path);
 }
 
 export function normalizeBrowserAddressInput(
@@ -145,7 +155,7 @@ export function normalizeBrowserAddressInput(
         return { ok: true, url: directUrl };
     }
 
-    if (looksLikeLocalhost(input)) {
+    if (looksLikeLocalAddress(input)) {
         const localUrl = parseHttpUrl(`http://${input}`);
         return localUrl ? { ok: true, url: localUrl } : { ok: false, reasonCode: 'invalid_url' };
     }
@@ -211,17 +221,15 @@ function parseOrigin(url: string | null): string | null {
 /**
  * A relay preview is served from an opaque per-preview host. Its address names the service the person
  * exposed (`localhost:5173`, the target's own display label), not that host. The label applies only
- * while the shown address is still the preview's own origin; a page typed on another origin keeps its
- * real host. Copy and focus keep reading the real URL.
+ * while the shown address, and the one loading, belong to the preview; an outside page keeps its
+ * real host, also after it has loaded in the preview's frame. Copy and focus keep reading the real URL.
  */
 export function selectBrowserViewDisplayHost(view: BrowserControlViewState | null): string | undefined {
     if (!view || view.target.kind !== 'localServicePreview') return undefined;
     const label = view.target.display?.addressLabel?.split('/')[0]?.trim();
     if (!label) return undefined;
-    const currentOrigin = parseOrigin(view.currentUrl);
-    const pendingOrigin = parseOrigin(view.pendingUrl);
-    if (!currentOrigin && !pendingOrigin) return undefined;
-    if (currentOrigin && pendingOrigin && currentOrigin !== pendingOrigin) return undefined;
+    const shown = [view.currentUrl, view.pendingUrl].filter((url): url is string => parseOrigin(url) !== null);
+    if (!shown.length || shown.some(url => resolveLocalServicePreviewExternalUrl(url, view.previewOrigin ?? null, label))) return undefined;
     return label;
 }
 

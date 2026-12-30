@@ -19,8 +19,8 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentTargetLinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentEnvironmentContentV1Schema, DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DeploymentEnvironmentContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -32,7 +32,7 @@ import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/s
 import { isOtherComputerSignIn, requestOtherComputerSignIn } from '@/api/accountSignInForOtherComputer';
 import { ApiClient } from '@/api/api';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, dispatchOriginalAccountAction, prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import { mutateQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -56,6 +56,10 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { manifest as railwayManifest } from '../../../../packages/plugins/deploy-railway/src/manifest';
+import { PLUGIN_MANIFEST as railwayAccountManifest } from '../../../../packages/plugins/machine-railway/src/manifest';
+import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { manifest as vercelManifest } from '../../../../packages/plugins/deploy-vercel/src/manifest';
 import { PLUGIN_MANIFEST as vercelAccountManifest } from '../../../../packages/plugins/machine-vercel/src/manifest';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
@@ -79,12 +83,16 @@ const repository = {
 it.skipIf(process.platform !== 'linux').each([
     ['own-server', 'deployments.deploy', 'distinct'],
     ['vercel', 'deployments.deploy', 'distinct'],
+    ['railway', DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'same'],
     ['own-server', 'deployments.templates.instantiate', 'same'],
     ['own-server', 'deployments.environments.create', 'same'],
     ['own-server', 'deployments.templates.instantiate', 'distinct'],
     ['own-server', 'deployments.environments.create', 'distinct'],
-] as const)('reviews %s %s through a %s-Account agent Session', async (target, actionId, accountCase) => {
-    const combined = actionId !== 'deployments.deploy';
+] as const)('reviews %s %s with a %s-Account requester', async (target, actionId, accountCase) => {
+    const railway = target === 'railway';
+    const combined = actionId === 'deployments.templates.instantiate' || actionId === 'deployments.environments.create';
+    const targetManifest = railway ? railwayManifest : vercelManifest;
+    const accountManifest = railway ? railwayAccountManifest : vercelAccountManifest;
     let signedRoot: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
     let signedReview: { path: string; input: ReturnType<typeof EnvironmentSecretLaunchAdmissionInputV1Schema.parse> } | undefined;
     let reviewScopeRefusals: Array<{ status: number; phase: unknown }> | undefined;
@@ -191,7 +199,7 @@ it.skipIf(process.platform !== 'linux').each([
         const granted = MachineAccessMutationResultV1Schema.parse(await grant.json());
         if (granted.kind === 'refused') throw new Error(`Machine access: ${granted.code}`);
         expect(granted.kind).toBe('saved');
-        const approvalPolicy = (['ui', 'agent'] as const).reduce((settings, surface) => setActionApprovalOverride({
+        const approvalPolicy = (railway ? ['cli'] as const : ['ui', 'agent'] as const).reduce((settings, surface) => setActionApprovalOverride({
             settings, actionId, surface, approvalRequired: true,
         }), normalizeActionsSettingsV1(undefined));
         const settingsUpdate = await runWithServerHttpBaseUrl(home.baseUrl, () => updateAccountSettingsV2WithRetry({ credentials,
@@ -202,11 +210,11 @@ it.skipIf(process.platform !== 'linux').each([
         const snapshot = getActiveAccountSettingsSnapshot();
         if (!snapshot) throw new Error('Requester account settings unavailable');
 
-        const provider = target === 'vercel';
+        const provider = target !== 'own-server';
         const mounted = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             plugins: [REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN], runtimeOptions: {
                 pluginIds: [REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN.manifest.id, 'happier.scm.backend.git',
-                    ...(provider ? [vercelManifest.id, vercelAccountManifest.id] : []),
+                    ...(provider ? [targetManifest.id, accountManifest.id] : []),
                     ...(combined ? ['happier.deployment.templates'] : [])],
                 resolveCurrentMachineId: () => home.machineId,
                 deploymentAccountExecution: { credentials: installed, serverUrl: home.baseUrl,
@@ -256,7 +264,8 @@ it.skipIf(process.platform !== 'linux').each([
         const post = (path: string, body: unknown) => fetch(`${home.baseUrl}${path}`, { method: 'POST',
             headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         const store = createCredentialedAccountArtifactStore(credentials);
-        const save = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+        const save = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
+            | typeof DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
             content: unknown) => {
             const artifact = await runWithServerHttpBaseUrl(home.baseUrl, () => store.create({
                 header: { kind, title: 'Deploy parity fixture' }, body: JSON.stringify(content),
@@ -291,10 +300,15 @@ it.skipIf(process.platform !== 'linux').each([
         const created = DeploymentEnvironmentCreateResultV1Schema.parse(await createdResponse.json());
         if (!created.ok) throw new Error(created.error);
         const address = { serverId: home.serverId, environmentId: created.environmentId };
+        const railwayScope = { projectId: 'railway-project', environmentId: 'railway-env', serviceId: 'railway-service' };
+        const railwayVersions: Array<{ id: string; snapshotId: string; status: string; meta: { commitHash: string; reason?: string } }> = [];
+        const railwayRollbacks: string[] = [];
+        let rollbackReads = 0;
+        let railwayPriorDeploymentId: string | undefined;
         if (provider) {
-            const descriptor = vercelAccountManifest.contributes.connectedAccountDescriptors?.[0];
-            if (!descriptor) throw new Error('Vercel connection declaration unavailable');
-            const credentialRef = { service: { pluginId: vercelAccountManifest.id, localId: descriptor.id }, accountId: randomUUID() };
+            const descriptor = accountManifest.contributes.connectedAccountDescriptors?.[0];
+            if (!descriptor) throw new Error('Provider connection declaration unavailable');
+            const credentialRef = { service: { pluginId: accountManifest.id, localId: descriptor.id }, accountId: randomUUID() };
             const providerAccountId = 'team_parity';
             const projectId = 'prj_parity';
             const token = randomUUID();
@@ -305,13 +319,49 @@ it.skipIf(process.platform !== 'linux').each([
                 mutation: { ref: credentialRef, authenticationModeId: PluginConnectedAccountAuthenticationV2Schema.parse(descriptor.authentication).defaultModeId,
                     expectedCredentialRevision: null, content: seal('credential', { v: 1, values: { token } }),
                     initialConfiguration: { expectedConfigurationRevision: null,
-                        replacementContentEnvelope: seal('configuration', { values: { teamId: providerAccountId, projectId }, secretRefs: {} }) },
-                    metadata: { displayName: 'Vercel parity', scopes: [],
+                        replacementContentEnvelope: seal('configuration', { values: railway ? {} : { teamId: providerAccountId, projectId }, secretRefs: {} }) },
+                    metadata: { displayName: 'Provider parity', scopes: [],
                         providerIdentity: { accountId: null, email: null, organizationId: providerAccountId } },
                 } }));
             const fetch = globalThis.fetch;
             stubUndiciFetch(async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
                 const request = new URL(typeof url === 'object' && 'url' in url ? url.url : String(url));
+                if (request.origin === home.baseUrl) return fetch(url, init);
+                if (railway) {
+                    expect(request.origin).toBe('https://backboard.railway.com');
+                    expect(new Headers(init?.headers).get('authorization') === `Bearer ${token}`).toBe(true);
+                    const { query, variables } = JSON.parse(await new Response(init?.body).text()) as {
+                        query: string; variables: { id: string; commitSha: string };
+                    };
+                    const latest = railwayVersions.at(-1);
+                    const selected = railwayVersions.find(version => version.id === variables.id);
+                    const serviceInstance = { ...railwayScope, service: { projectId: railwayScope.projectId },
+                        serviceName: 'Deploy parity', source: { repo: 's0/app' },
+                        latestDeployment: latest && { ...railwayScope, ...latest },
+                        activeDeployments: latest ? [{ id: latest.id }] : [],
+                        domains: { serviceDomains: [{ domain: 'app.example.test', syncStatus: 'ACTIVE' }] } };
+                    if (query.includes('InspectRepository')) return Response.json({ data: {
+                        serviceInstance, gitHubRepoAccessAvailable: { hasAccess: true, isPublic: false },
+                    } });
+                    if (query.includes('RollbackDeployment')) {
+                        if (!selected) throw new Error('Railway requested an unrecognized rollback source');
+                        railwayRollbacks.push(selected.id);
+                        railwayVersions.push({ ...selected, id: 'restored', status: 'DEPLOYING',
+                            meta: { ...selected.meta, reason: 'rollback' } });
+                        return Response.json({ data: { deploymentRollback: true } });
+                    }
+                    if (query.includes('ReadLatestDeployment')) {
+                        rollbackReads++;
+                        return Response.json({ data: { serviceInstance } });
+                    }
+                    if (query.includes('ObserveDeployment') && selected?.id === 'restored') {
+                        selected.status = 'SUCCESS';
+                    }
+                    if (query.includes('ReadDeploymentForRollback') || query.includes('ObserveDeployment')) {
+                        return Response.json({ data: { deployment: selected && { ...railwayScope, ...selected }, serviceInstance } });
+                    }
+                    throw new Error('Unexpected Railway request');
+                }
                 if (request.origin !== 'https://api.vercel.com') return fetch(url, init);
                 expect(new Headers(init?.headers).get('authorization') === `Bearer ${token}`).toBe(true);
                 expect(init?.method ?? 'GET').toBe('GET');
@@ -323,26 +373,91 @@ it.skipIf(process.platform !== 'linux').each([
                 });
                 throw new Error('Unexpected Vercel review request');
             });
-            const action = { pluginId: vercelManifest.id, localId: 'targets-inspect-v1' };
+            const action = { pluginId: targetManifest.id, localId: 'targets-inspect-v1' };
             const prepared = DeploymentTargetLinkContentV1Schema.parse({
-                credentialPrincipal: { kind: 'account', accountId: actor.id, purpose: { consumer: action, purpose: 'deploy.manage' },
+                credentialPrincipal: { kind: 'account', accountId: actor.id, purpose: { consumer: action, purpose: railway ? 'cloud-api' : 'deploy.manage' },
                     target: { kind: 'account', account: credentialRef } },
-                providerIdentity: { providerAccountId, providerResourceId: projectId, providerEnvironment: 'production' },
-                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                providerIdentity: railway ? { providerAccountId: railwayScope.projectId, providerResourceId: railwayScope.serviceId,
+                    providerEnvironment: railwayScope.environmentId } : { providerAccountId, providerResourceId: projectId, providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: railway ? railwayScope : { kind: 'production' } },
+                ...(railway ? { preparedNative: { projectName: 'Deploy parity' }, sourceMethod: 'gitIntegration' } : {}),
                 repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 's0/app' } },
             });
             const linkedResponse = await post(`/v1/deployments/environments/${address.environmentId}/targets`, { ...address,
-                expectedRevision: created.revision, requestKey: randomUUID(), targetId: `${vercelManifest.id}/runtime`,
-                role: 'runtime', targetKind: 'vercel', source: { kind: 'plugin', contribution: { pluginId: vercelManifest.id, localId: 'runtime' } },
+                expectedRevision: created.revision, requestKey: randomUUID(), targetId: `${targetManifest.id}/runtime`,
+                role: 'runtime', targetKind: target, source: { kind: 'plugin', contribution: { pluginId: targetManifest.id, localId: 'runtime' } },
                 machines: [], ...await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, prepared),
             });
             const link = DeploymentTargetLinkResultV1Schema.parse(await linkedResponse.json());
             if (!link.ok) throw new Error(link.error);
+            if (railway) {
+                // Both earlier releases already served before the rollback journey begins.
+                const targetLinkId = link.targetLinkId;
+                const targetLinkRevision = link.targetLinkRevision;
+                for (const [index, sha] of ['f'.repeat(40), 'e'.repeat(40)].entries()) {
+                    const id = `deploy-${index + 1}`;
+                    railwayVersions.push({ id, snapshotId: id, status: 'SUCCESS', meta: { commitHash: sha } });
+                    const content = DeploymentPlatformContentV1Schema.parse({
+                        sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
+                        sourceMethod: 'gitIntegration', machines: [], images: [], machineResults: [], steps: [],
+                        platform: { targetLinkRevision, credentialPrincipal: prepared.credentialPrincipal,
+                            providerIdentity: prepared.providerIdentity, providerEnvironment: prepared.providerEnvironment,
+                            repositoryAccess: prepared.repositoryAccess, preparedNative: prepared.preparedNative,
+                            observation: { v: 1, state: 'succeeded', observedAtMs: Date.now(), providerDeploymentId: id, builtSha: sha } },
+                    });
+                    const settledAt = new Date();
+                    const receipt = await db.deployment.create({ data: { environmentId: address.environmentId, targetLinkId,
+                        operation: 'deploy', state: 'succeeded', requestKey: randomUUID(), requestedByAccountId: actor.id,
+                        actionOperationId: randomUUID(), requestedAt: settledAt, startedAt: settledAt, settledAt,
+                        acceptedControllerMachineId: home.machineId, acceptedControllerInstallationId: home.installationId,
+                        ...await save(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, content) } });
+                    if (index === 0) railwayPriorDeploymentId = receipt.id;
+                    else await db.deploymentTargetLink.update({ where: { id: targetLinkId },
+                        data: { activeDeploymentId: receipt.id, state: 'deployed' } });
+                }
+            }
         }
         const detail = DeploymentEnvironmentGetResultV1Schema.parse(await execute('deployments.environments.get', address));
         if (!detail.ok) throw new Error(detail.error);
         let input: Record<string, unknown> = { ...address, targetLinkId: detail.environment.runtimeTargetLinkId, requestKey: randomUUID(),
             ...(provider ? { sha: 'f'.repeat(40), sourceMethod: 'gitIntegration' } : {}) };
+        if (railway) {
+            const receipts = () => db.deployment.findMany({ where: { environmentId: address.environmentId } });
+            const approve = async (artifactId: string) => dispatchOriginalAccountAction({
+                actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, authority: 'present_user', credentials: { ...credentials, token: ownerSignIn },
+                target: { kind: 'machine', machineId: home.machineId }, requestId: randomUUID(),
+                input: { artifactId, decision: 'approve', serverIdentityId: home.serverId, originServerId: home.serverId },
+                invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+                serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId,
+            });
+            if (!railwayPriorDeploymentId) throw new Error('The original Railway deployment was not recorded');
+            const proposal = await executor.execute(DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+                { ...address, deploymentId: railwayPriorDeploymentId, requestKey: randomUUID() },
+                { surface: 'cli', authority: 'present_user', serverId: home.serverId, actionRequestId: randomUUID() });
+            if (!proposal.ok) throw new Error(JSON.stringify(proposal));
+            const approval = ActionApprovalRequestCreatedResultSchema.parse(proposal.result);
+            const approvals = createCliApprovalsArtifactStore({ credentials, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl });
+            expect(await approvals.approvalsGet({ artifactId: approval.artifactId, serverId: home.serverId }))
+                .toMatchObject({ status: 'open', requestedSurface: 'cli', actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1 });
+            expect(railwayRollbacks).toEqual([]);
+            const decision = await approve(approval.artifactId);
+            expect(railwayRollbacks, JSON.stringify({ decision, rollbackReads })).toEqual(['deploy-1']);
+            const rollback = (await receipts()).find(receipt => receipt.operation === 'rollback');
+            expect(rollback, JSON.stringify({ decision, rollbackReads }))
+                .toMatchObject({ state: 'succeeded', rollbackOfDeploymentId: railwayPriorDeploymentId });
+            if (!rollback) throw new Error('The Railway rollback receipt was not recorded');
+            const terminal = { status: 'executed', execution: { ok: true, result: { deploymentId: rollback.id, state: 'succeeded' } } };
+            expect(decision).toMatchObject({ ok: true, result: terminal });
+            expect(await approvals.approvalsGet({ artifactId: approval.artifactId, serverId: home.serverId })).toMatchObject(terminal);
+            const { contentArtifactId } = rollback;
+            if (!contentArtifactId) throw new Error('The Railway rollback receipt has no recorded content');
+            const artifact = await runWithServerHttpBaseUrl(home.baseUrl, () => store.read(contentArtifactId));
+            if (typeof artifact?.body !== 'string') throw new Error('Expected the plain Railway rollback receipt content');
+            expect(DeploymentPlatformContentV1Schema.parse(JSON.parse(artifact.body)).platform?.observation).toMatchObject({
+                state: 'succeeded', providerDeploymentId: 'restored', builtSha: 'f'.repeat(40),
+            });
+            return;
+        }
         if (combined) {
             const catalogCreate = actionId === 'deployments.environments.create';
             const itemId = catalogCreate ? 'telemetry-collector' : 'postgresql';

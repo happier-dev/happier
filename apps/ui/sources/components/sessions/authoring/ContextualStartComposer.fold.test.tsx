@@ -175,8 +175,8 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     function SingleWho() {
       const [chosen, setChosen] = React.useState('model:0');
       const base = source({ models: 3, sessions: 1, bots: 0, selected: [chosen] });
-      const current: ContextualStartSource = { ...base, sections: base.sections.map((entry) => entry.section.kind === 'static'
-        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => ({
+      const current: ContextualStartSource = { ...base, sections: base.sections.map<ContextualStartSource['sections'][number]>((entry) => entry.section.kind === 'static'
+        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => option.openStep ? option : ({
           ...option, testID: `pick-${option.id}`, onSelect: () => setChosen(option.id) })) } }
         : entry) };
       const model = useContextualStartComposer(current, ADMISSIBLE);
@@ -546,6 +546,42 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       .find((node) => node.props.testID === 'contextual-start-who-filters')?.props.filters as Array<{ id: string; count?: string }> | undefined;
     expect(chips?.find((chip) => chip.id === 'who:session')?.count).toBe('1');
     await screen.unmount();
+  });
+
+  it('keeps the Machine search match and selectable Session when switching from tiles to rows', async () => {
+    const choose = vi.fn();
+    const base = source({ models: 1, sessions: 12, bots: 1 });
+    const searchable: ContextualStartSource = {
+      ...base,
+      search: { value: 'steel workbench', onChange: () => undefined },
+      sections: base.sections.map(entry => entry.category === 'session' && entry.section.kind === 'static'
+        ? { ...entry, section: { ...entry.section, options: entry.section.options.map(option => option.id === 'session:11' && !option.openStep
+          ? { ...option, testID: 'workbench-session', subtitle: 'Steel workbench', onSelect: choose } : option) } }
+        : entry),
+    };
+    const screen = await renderScreen(<Composer source={searchable} />);
+    const initialPresentation = getStorage().getState().settings.collectionDisplayPreferencesV1;
+    const setPresentation = (presentation: typeof initialPresentation, version: number) => act(async () => {
+      const state = getStorage().getState();
+      state.applySettings({ ...state.settings, collectionDisplayPreferencesV1: presentation }, version);
+    });
+    const sessionCount = () => {
+      const chips = screen.findAllByType(SelectionListFilterChips)
+        .find(node => node.props.testID === 'contextual-start-who-filters')?.props.filters as Array<{ id: string; count?: string }> | undefined;
+      return chips?.find(chip => chip.id === 'who:session')?.count;
+    };
+    try {
+      await setPresentation({ ...initialPresentation, participantPicker: { presentation: 'grid' } }, 7);
+      expect(sessionCount()).toBe('1');
+      expect(screen.findByTestId('workbench-session')).not.toBeNull();
+      await setPresentation({ ...initialPresentation, participantPicker: { presentation: 'table' } }, 8);
+      expect(sessionCount()).toBe('1');
+      await screen.pressByTestIdAsync('workbench-session');
+      expect(choose).toHaveBeenCalledOnce();
+    } finally {
+      await setPresentation(initialPresentation, 9);
+      await screen.unmount();
+    }
   });
 
   it('keeps its tiles when a host passes a new details map with the same agents (PC-NEON-HUNT H3)', async () => {

@@ -6,6 +6,25 @@ import { presentConnectedAccountIdentity } from '@/sync/domains/connectedService
 import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAccountSwitchMessage';
 
 describe('buildConnectedServiceAccountSwitchMessage', () => {
+    it.each([null, 'Previous pool'])('describes a switch out of a pool whose display name is %s', (previousName) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const event = {
+            serviceId: 'happier.agent.codex/openai-codex', groupId: 'replacement', fromGroupId: 'previous',
+            fromProfileId: null, toProfileId: 'member',
+        };
+        const message = buildConnectedServiceAccountSwitchMessage({
+            event, labelsByKey: undefined,
+            groups: [
+                { ref: { service, groupId: 'replacement' }, displayName: 'Replacement pool' },
+                ...(previousName ? [{ ref: { service, groupId: 'previous' }, displayName: previousName }] : []),
+            ],
+        });
+
+        expect(message).toContain('Replacement pool');
+        expect(message).not.toContain(t('connectedServices.authModal.nativeAuthTitle'));
+        if (previousName) expect(message).toContain(`from ${previousName}`);
+        else expect(message).not.toContain(' from ');
+    });
     it('renders a pool switch with the names the reading Account has, without pool-to-account wording', () => {
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const message = buildConnectedServiceAccountSwitchMessage({

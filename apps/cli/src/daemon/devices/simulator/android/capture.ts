@@ -31,7 +31,6 @@ import {
 } from './server';
 import {
     createAndroidScrcpyServerRestartFrameProducer,
-    type AndroidScrcpyRestartFrame,
     type AndroidScrcpyRestartStartInput,
     type AndroidScrcpyServerRestartEnsureResult,
 } from './restartProducer';
@@ -89,11 +88,11 @@ async function failForEndedRawStream(
 
 export function createAndroidScrcpyRawStreamFrameProducer(
     input: AndroidScrcpyRawStreamFrameProducerInput,
-): SimulatorCaptureFrameProducer {
+) {
     const maxBufferedBytes = input.maxBufferedBytes ?? 1024 * 1024;
 
     return {
-        start: async (startInput: SimulatorCaptureFrameProducerStartInput): Promise<SimulatorCaptureFrameProducerSession> => {
+        start: async (startInput: AndroidScrcpyRestartStartInput): Promise<SimulatorCaptureFrameProducerSession> => {
             assertNegotiatedCodec(startInput.negotiatedCodecId);
 
             const iterator = input.rawStream[Symbol.asyncIterator]();
@@ -127,6 +126,7 @@ export function createAndroidScrcpyRawStreamFrameProducer(
                         codecId: 'h264.avcc',
                         payload: frame.payload,
                         keyframe: frame.keyframe,
+                        avccType: frame.type,
                     });
                 }
                 return converted.chunks.length;
@@ -225,7 +225,7 @@ function createRestartCaptureProducer(
         ensureServer: AndroidScrcpyServerEnsurer;
         now?: () => number;
     },
-): SimulatorCaptureFrameProducer {
+) {
     const now = input.now ?? (() => Date.now());
     const adaptiveController = input.adaptiveBitrate
         ? createSimulatorBitrateAdaptationController(
@@ -246,8 +246,8 @@ function createRestartCaptureProducer(
         return toRestartEnsureResult(result);
     };
 
-    const source = {
-        start: async (startInput: AndroidScrcpyRestartStartInput) => {
+    return {
+        start: async (startInput: AndroidScrcpyRestartStartInput): Promise<SimulatorCaptureFrameProducerSession> => {
             // Adaptive bitrate driver: aggregate delivered bytes per ~1s window keyed on keyframes;
             // when sustained throughput moves the controller's target across the significant-change
             // threshold, drive a `set_quality` restart through the session. The session reference is
@@ -263,7 +263,7 @@ function createRestartCaptureProducer(
 
             // Evaluate the controller against the closed window's REAL observation and drive an
             // adaptive restart when the target crosses the significant-change threshold.
-            const evaluateWindow = (nowMs: number): void => {
+            const evaluateWindow = (nowMs: number): MachineLiveStreamControlApplyResult | undefined => {
                 if (!adaptiveController) return;
                 const result = adaptiveController.observe({
                     nowMs,
@@ -276,8 +276,7 @@ function createRestartCaptureProducer(
                 windowCapBreached = false;
                 observationStartMs = nowMs;
                 if (result.shouldApply && session?.setQuality) {
-                    adaptiveController.markApplied();
-                    session.setQuality({
+                    const applied = session.setQuality({
                         v: 1,
                         streamId: startInput.streamId,
                         sourceId: startInput.sourceId,
@@ -285,7 +284,10 @@ function createRestartCaptureProducer(
                         kind: 'set_quality',
                         maxBitrateBps: result.targetBitrateBps,
                     });
+                    if (applied.ok) adaptiveController.markApplied();
+                    return applied;
                 }
+                return undefined;
             };
 
             const onForwardedFrame = adaptiveController
@@ -301,15 +303,16 @@ function createRestartCaptureProducer(
                 : undefined;
 
             const onCaptureBackpressure = adaptiveController
-                ? (signal: Readonly<{ droppedBytes: number; capBreached: boolean }>): void => {
+                ? (signal: Readonly<{ droppedBytes: number; capBreached: boolean }>) => {
                     // Accumulate real drops/cap breaches into the live window. A cap breach is hard
                     // congestion: evaluate immediately so the downshift is not delayed to the next
                     // keyframe boundary.
                     windowDroppedBytes += signal.droppedBytes;
                     if (signal.capBreached) {
                         windowCapBreached = true;
-                        evaluateWindow(now());
+                        return evaluateWindow(now());
                     }
+                    return undefined;
                 }
                 : undefined;
 
@@ -327,9 +330,24 @@ function createRestartCaptureProducer(
                     : {}),
             });
             session = await baseProducer.start(startInput);
-            return session;
+            const requestKeyframe = session.requestKeyframe;
+            return {
+                ...session,
+                ...(requestKeyframe ? { requestKeyframe: (control, reasonCode) => {
+                    if (reasonCode === 'relay_window_pressure' || reasonCode === 'backpressure_window_exhausted') {
+                        const adapted = onCaptureBackpressure?.({ droppedBytes: 0, capBreached: true });
+                        if (adapted?.ok) return adapted;
+                    }
+                    return requestKeyframe(control, reasonCode);
+                } } : {}),
+            };
         },
     };
+}
+
+function shareAndroidCaptureProducer(source: Readonly<{
+    start: (input: AndroidScrcpyRestartStartInput) => Promise<SimulatorCaptureFrameProducerSession>;
+}>): SimulatorCaptureFrameProducer {
     type Subscriber = {
         input: SimulatorCaptureFrameProducerStartInput;
         paused: boolean;
@@ -344,12 +362,10 @@ function createRestartCaptureProducer(
 
     function startFeed(startInput: SimulatorCaptureFrameProducerStartInput): Feed {
         const subscribers = new Set<Subscriber>();
-        let description: AndroidScrcpyRestartFrame | undefined;
         const session = source.start({
             ...startInput,
             emitFrame: (frame) => {
                 if (frame.avccType === 'description') {
-                    description = frame;
                     for (const subscriber of subscribers) subscriber.needsKeyframe = true;
                     return;
                 }
@@ -357,7 +373,6 @@ function createRestartCaptureProducer(
                     if (subscriber.paused) continue;
                     if (subscriber.needsKeyframe) {
                         if (frame.avccType !== 'keyframe') continue;
-                        if (description) subscriber.input.emitFrame(description);
                         subscriber.needsKeyframe = false;
                     }
                     subscriber.input.emitFrame(frame);
@@ -375,6 +390,7 @@ function createRestartCaptureProducer(
             while (active?.stopping) await active.stopping;
             // The tunnel owner supplies one raw socket per device. Preview and recording
             // subscribe here, after the single reader has converted the stream to AVCC.
+            const joining = active !== undefined;
             const feed = active ??= startFeed(startInput);
             const subscriber = { input: startInput, needsKeyframe: true, paused: false };
             feed.subscribers.add(subscriber);
@@ -385,8 +401,14 @@ function createRestartCaptureProducer(
                 if (active === feed) active = undefined;
                 throw error;
             }
+            const requestKeyframe = session.requestKeyframe;
             return {
                 ...session,
+                ...(requestKeyframe ? { requestKeyframe: (control, reasonCode) =>
+                    joining && reasonCode === 'startup_keyframe_required'
+                        ? { ok: true }
+                        : requestKeyframe(control, reasonCode),
+                } : {}),
                 stop: () => {
                     if (!feed.subscribers.delete(subscriber) || feed.subscribers.size > 0) return;
                     feed.stopping = Promise.resolve(session.stop()).finally(() => {
@@ -420,16 +442,16 @@ export function createAndroidScrcpyServerCaptureAdapter(
         return createSimulatorFrameProducerCaptureAdapter({
             sourceId: input.sourceId,
             sourceCodecs: ['h264.avcc'],
-            producer: createRestartCaptureProducer({
+            producer: shareAndroidCaptureProducer(createRestartCaptureProducer({
                 ...input,
                 ensureServer,
                 restartServer: input.restartServer,
-            }),
+            })),
         });
     }
 
-    const producer: SimulatorCaptureFrameProducer = {
-        start: async (startInput) => {
+    const producer = {
+        start: async (startInput: AndroidScrcpyRestartStartInput) => {
             const ensured = await ensureServer({ serial: input.serial });
             if (!ensured.ok) {
                 throw new AndroidScrcpyStreamError(ensured.reasonCode);
@@ -459,8 +481,7 @@ export function createAndroidScrcpyServerCaptureAdapter(
             const stop = async (): Promise<void> => {
                 if (stopPromise) return await stopPromise;
                 stopPromise = (async () => {
-                    await session.stop();
-                    await stopServerOnce(server);
+                    await Promise.all([session.stop(), stopServerOnce(server)]);
                 })();
                 return await stopPromise;
             };
@@ -478,6 +499,6 @@ export function createAndroidScrcpyServerCaptureAdapter(
     return createSimulatorFrameProducerCaptureAdapter({
         sourceId: input.sourceId,
         sourceCodecs: ['h264.avcc'],
-        producer,
+        producer: shareAndroidCaptureProducer(producer),
     });
 }

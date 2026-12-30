@@ -7,9 +7,11 @@ import { resolveGitHubAuthRestrictionsFromEnv, shouldStoreGithubAccessToken } fr
 import { readCloudRetentionDomainDefault, readRetentionSwitches } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { resolveSentryEnvironment } from '@/app/monitoring/sentryEnvironment';
 import { resolveLightDataDir, resolveLightDatabaseDir, resolveLightFilesDir, resolveLightPublicUrl } from '@/flavors/light/env';
+import { readS3StorageOptions } from '@/storage/blob/s3StorageOptions';
 import { getFilesBackendFromEnv, getSocketAdapterFromEnv, resolveDefaultFilesBackend, resolveDefaultSocketAdapter, resolveServerFlavorFromEnv, shouldApplyLightDefaultEnv } from './backends';
 import { getDbProviderFromEnv, resolveDefaultDbProvider } from './databaseProvider';
 import { readDatabaseTransactionConfigFromEnv } from './databaseTransactions';
+import { readPresenceStreamConfigFromEnv } from './presence';
 
 /**
  * Only the registry defaults whose startup/read owner depends on other runtime facts.
@@ -29,8 +31,16 @@ export function readServerConfigRuntimeValue(entry: ServerConfigEntry, env: Serv
     switch (entry.key) {
         case 'HAPPIER_FILES_BACKEND':
             return getFilesBackendFromEnv(env, resolveDefaultFilesBackend(flavor));
+        case 'S3_PORT':
+            return readS3StorageOptions(env).port ?? undefined;
+        case 'S3_USE_SSL':
+            return readS3StorageOptions(env).useSSL;
+        case 'S3_PUBLIC_READ_ACL':
+            return readS3StorageOptions(env).publicReadAcl;
         case 'HAPPIER_SOCKET_ADAPTER':
             return getSocketAdapterFromEnv(env, resolveDefaultSocketAdapter(flavor));
+        case 'HAPPIER_PRESENCE_STREAM_MAXLEN':
+            return readPresenceStreamConfigFromEnv(env).streamMaxLen ?? 0;
         case 'HAPPIER_DB_PROVIDER':
             return getDbProviderFromEnv(env, resolveDefaultDbProvider(flavor));
         case 'HAPPIER_DB_TX_MAX_RETRIES':

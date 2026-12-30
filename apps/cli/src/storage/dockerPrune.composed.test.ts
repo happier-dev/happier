@@ -65,6 +65,8 @@ async function fixture(run: (value: Readonly<{
     readRetention: ReturnType<typeof createStorageDeploymentImageRetention>;
     addForeignReceipt(): void;
     setPending(pending: boolean): void;
+    beforeHeaderRecheck(run: () => Promise<void>): void;
+    replaceRetentionRoute(): void;
     changeOnHeaderRecheck(kind: 'environment' | 'receipt'): void;
     retire(): void;
 }>) => Promise<void>, mode: 'plain' | 'e2ee' = 'plain', serverSelection: 'canonical' | 'profile' = 'canonical',
@@ -173,6 +175,7 @@ async function fixture(run: (value: Readonly<{
         let pending = false;
         let foreignReceipt = false;
         let changeOnRecheck: 'environment' | 'receipt' | undefined;
+        let beforeRecheck: (() => Promise<void>) | undefined;
         const storageRoute = (actionId: 'deployments.environments.get' | 'deployments.receipts.list') => {
             const spec = getActionSpec(actionId);
             if (!spec.serverTransport) throw new Error('Missing canonical deployment read transport');
@@ -183,6 +186,7 @@ async function fixture(run: (value: Readonly<{
         const envRoute = storageRoute('deployments.environments.get');
         const receiptsRoute = storageRoute('deployments.receipts.list');
         const headerReads = { census: 0, environment: 0, receipts: 0 };
+        let retentionOrigin = 'https://storage-api.prune.invalid';
         const storedArtifactContents = new Map<string, Readonly<{ dataEncryptionKey: string; header: string; body: string }>>();
         const response = async (url: string) => {
             const requestUrl = new URL(url);
@@ -203,6 +207,7 @@ async function fixture(run: (value: Readonly<{
                 revokedAt: null, replacedByMachineId: null,
             } } };
             if (path === '/v1/deployments/machine-references') {
+                expect(requestUrl.origin).toBe(retentionOrigin);
                 headerReads.census++;
                 expect([...requestUrl.searchParams].sort()).toEqual([
                     ['homeId', target.serverId], ['machineId', target.machineId],
@@ -212,7 +217,9 @@ async function fixture(run: (value: Readonly<{
                     id: environment.environment.id, name: 'Environment', deploymentRoles: ['runtime', 'build'] }], nextCursor: null }) };
             }
             if (matchesRoute(envRoute)) {
+                expect(requestUrl.origin).toBe(retentionOrigin);
                 headerReads.environment++;
+                if (headerReads.environment === 2) await beforeRecheck?.();
                 if (headerReads.environment > 1 && changeOnRecheck === 'environment') {
                     environment.environment = { ...environment.environment, revision: environment.environment.revision + 1 };
                     changeOnRecheck = undefined;
@@ -223,6 +230,7 @@ async function fixture(run: (value: Readonly<{
             const current = receipts.map(row => row.deployment.id === 'dangling' && pending
                 ? { ...row, deployment: { ...row.deployment, state: 'outcome_unknown' as const, requestedAtMs: 21 } } : row);
             if (matchesRoute(receiptsRoute)) {
+                expect(requestUrl.origin).toBe(retentionOrigin);
                 headerReads.receipts++;
                 const items = current.map(row => headerReads.receipts > 1 && changeOnRecheck === 'receipt'
                     && row.deployment.id === 'dangling' ? { ...row.deployment, revision: row.deployment.revision + 1 } : row.deployment);
@@ -238,6 +246,7 @@ async function fixture(run: (value: Readonly<{
                 : id === link.contentArtifactId ? { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Target' }
                     : receipt ? createDeploymentReceiptArtifactHeaderV1('Receipt', receipt.content) : undefined;
             if (!id || !body || !header) throw new Error(`Unexpected Storage HTTP boundary: ${path}`);
+            expect(requestUrl.origin).toBe(retentionOrigin);
             // Use the canonical resource-key/envelope producer and content
             // codec in both Account modes; no opener or retention mock.
             let content = storedArtifactContents.get(id);
@@ -280,7 +289,7 @@ async function fixture(run: (value: Readonly<{
                     : { encryptionMode: 'e2ee', encryptionKey: machineContentKey, encryptionVariant: 'dataKey' }) };
         client = new ApiMachineClient(token, machine);
         Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true }));
-        const native = createStorageDockerForHost({ credentials, ...daemonTarget, serverHttpBaseUrl: profile.serverUrl,
+        const native = createStorageDockerForHost({ credentials, ...daemonTarget, readServerHttpBaseUrl: () => retentionOrigin,
             installationId: 'installation-a', happyHomeDir: root, async assertInstalledCurrent() {
                 if (!active) throw Object.assign(new Error('retired'), { code: 'unauthorized' });
             } });
@@ -358,10 +367,12 @@ async function fixture(run: (value: Readonly<{
             return HappierStorageSummaryV1Schema.parse(outcome.result);
         };
         await run({ invoke, summary, docker, ids, engineId, headerReads, bindMarker, setPending(value) { pending = value; }, retire() { active = false; },
+            beforeHeaderRecheck(callback) { beforeRecheck = callback; },
+            replaceRetentionRoute() { retentionOrigin = 'https://replacement-storage-api.prune.invalid'; },
             changeOnHeaderRecheck(kind) { changeOnRecheck = kind; },
             addForeignReceipt() { foreignReceipt = true; },
             readRetention: createStorageDeploymentImageRetention({ credentials, serverId: profile.id,
-                serverHttpBaseUrl: profile.serverUrl, machineId: target.machineId, installationId: 'installation-a', assertCurrent: async () => {} }),
+                readServerHttpBaseUrl: () => retentionOrigin, machineId: target.machineId, installationId: 'installation-a', assertCurrent: async () => {} }),
         });
     } finally {
         socketBoundary.create = undefined;
@@ -596,11 +607,48 @@ it.each(['{malformed native JSON', '[{"Id":"unproven","RepoTags":[],"RepoDigests
 // The two owned tags belong to one physical image; deployment facts do not
 // need a separate census for each alias in that admitted image cleanup.
 it('rechecks deployment headers once for an image with two expired aliases', async () => {
-    await fixture(async ({ invoke, docker, ids, headerReads }) => {
+    await fixture(async ({ invoke, docker, ids, headerReads, beforeHeaderRecheck, replaceRetentionRoute }) => {
+        beforeHeaderRecheck(async () => replaceRetentionRoute());
         expect(await invoke('explicit')).toMatchObject({ kind: 'completed', removed: [expect.any(String), expect.any(String)] });
         expect(headerReads).toEqual({ census: 2, environment: 2, receipts: 2 });
         expect(await docker.readPruneImageIds()).not.toContain(ids.dangling);
-        const effects = (await docker.readInvocations()).filter(row => row.args[0] === 'image' && row.args[1] === 'rm');
+        const invocations = await docker.readInvocations();
+        const effects = invocations.filter(row => row.args[0] === 'image' && row.args[1] === 'rm');
         expect(effects).toHaveLength(2);
+        const exports = invocations.filter(row => row.args[0] === 'image' && row.args[1] === 'save');
+        expect(Object.fromEntries(Object.entries(ids).map(([name, id]) =>
+            [name, exports.filter(row => row.args.at(-1) === id).length]))).toEqual({
+            active: 0, retained: 0, dangling: 1, foreign: 0, unowned: 0, running: 0, owned: 0,
+        });
+    }, 'plain', 'canonical', 'containerd');
+});
+
+it('preserves an image that gains a stopped container during the header recheck', async () => {
+    await fixture(async ({ invoke, docker, ids, beforeHeaderRecheck }) => {
+        beforeHeaderRecheck(() => docker.setImageContainerReference(ids.dangling, 'exited'));
+        expect(await invoke('explicit')).toMatchObject({ kind: 'completed', removed: [], kept: [ids.dangling] });
+        expect(await docker.readPruneImageIds()).toContain(ids.dangling);
+    }, 'plain', 'canonical', 'containerd');
+});
+
+it('refuses to remove an alias that moves during the header recheck', async () => {
+    await fixture(async ({ invoke, docker, ids, beforeHeaderRecheck }) => {
+        let moved: string | undefined;
+        beforeHeaderRecheck(async () => {
+            const aliases: string[] = [];
+            for (const { args } of await docker.readInvocations()) {
+                const reference = args.at(-1);
+                if (args[0] === 'image' && args[1] === 'inspect' && reference
+                    && await docker.readPruneReference(reference) === ids.dangling) aliases.push(reference);
+            }
+            const [first, remaining] = aliases;
+            if (!first || !remaining || first === remaining) throw new Error('Expected two observed aliases');
+            moved = first;
+            await docker.setImagePruneState(ids.dangling, { repoTags: [remaining], repoDigests: [] });
+            await docker.setImagePruneState(ids.foreign, { repoTags: [first], repoDigests: [] });
+        });
+        expect(await invoke('explicit')).toMatchObject({ kind: 'changed', removed: [] });
+        if (!moved) throw new Error('Expected the alias to move before removal');
+        expect(await docker.readPruneReference(moved)).toBe(ids.foreign);
     }, 'plain', 'canonical', 'containerd');
 });

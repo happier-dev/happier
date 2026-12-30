@@ -50,12 +50,17 @@ export function createLocalVoiceAdapter(
 ): VoiceAdapterController {
   const getSnapshot = (): VoiceSessionSnapshot => {
     const snapshot = deriveLocalVoiceSessionSnapshot(id, 'local', getVoiceConversationRuntimeSnapshot());
-    if (snapshot.canCommitInput !== true || !snapshot.sessionId) return snapshot;
+    if (snapshot.status !== 'connected' || !snapshot.sessionId) return snapshot;
+    const hold = localVoiceRuntimeController.readHold(snapshot.sessionId);
     return {
       ...snapshot,
-      inputEndsOnSilence: localVoiceRuntimeController.isInputEndpointDriven(),
-      inputToComposer: localVoiceRuntimeController.isInputForComposer(),
-      inputDeviceLabel: localVoiceRuntimeController.getInputDeviceLabel(snapshot.sessionId),
+      ...(hold ? { canCommitInput: false, inputHeld: hold.isOpen() } : {}),
+      canHoldToTalk: localVoiceRuntimeController.canHoldToTalk(snapshot.sessionId),
+      ...(!hold && snapshot.canCommitInput === true ? {
+        inputEndsOnSilence: localVoiceRuntimeController.isInputEndpointDriven(),
+        inputToComposer: localVoiceRuntimeController.isInputForComposer(),
+        inputDeviceLabel: localVoiceRuntimeController.getInputDeviceLabel(snapshot.sessionId),
+      } : {}),
     };
   };
 
@@ -68,7 +73,7 @@ export function createLocalVoiceAdapter(
       opts.conversationSelection,
       opts.onConversationSelection,
       opts.onAgentSelection,
-      opts.startMuted,
+      () => opts.startMuted,
     );
   };
 
@@ -87,7 +92,7 @@ export function createLocalVoiceAdapter(
     await Promise.all([
       // First, because ending the reply is the quiet moment a finished request waits for to be told.
       stopVoiceSessionSharedWork(),
-      localVoiceRuntimeController.abortTurn(opts.sessionId),
+      localVoiceRuntimeController.abortTurn(opts.sessionId, true),
     ]);
   };
 
@@ -125,6 +130,8 @@ export function createLocalVoiceAdapter(
     stop,
     toggle,
     interrupt,
+    beginHoldToTalk: ({ sessionId }) => localVoiceRuntimeController.beginHoldToTalk(sessionId),
+    cancelHoldToTalk: async ({ sessionId }) => { await localVoiceRuntimeController.readHold(sessionId)?.cancel(); },
     commitInput: async ({ sessionId }) => await localVoiceRuntimeController.commitInput(sessionId),
     bargeIn,
     setMuted,

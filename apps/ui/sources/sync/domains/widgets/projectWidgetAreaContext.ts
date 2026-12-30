@@ -35,6 +35,7 @@ export type ProjectWidgetAreaContextV1 = Readonly<{
     status: 'ready' | 'unavailable'; reasonCode?: 'widget_project_source_unavailable'; sourceId: string | null;
     projectIdentity: Readonly<{ serverId: string; projectKey: string }> | null;
     target: ProjectSurfaceTargetV1 | null;
+    addressedWorkspaceRefs?: readonly WorkspaceRefV1[];
     providedContext: WidgetBindingResolutionInputV1['context'];
     policyContext: PluginUiPolicyEvaluationContext;
     /** Private baseline bookkeeping, not public surface content. */

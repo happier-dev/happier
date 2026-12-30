@@ -42,6 +42,7 @@ function toolRow(
         tool: {
             state: tool.state ?? 'completed',
             permission: tool.permission ?? null,
+            ...(tool.question ? { question: tool.question } : {}),
             label: tool.label ?? `tool ${seq}`,
             completedAtMs: tool.completedAtMs ?? null,
         },
@@ -96,6 +97,34 @@ function derive(params: Readonly<{
 }
 
 describe('deriveTranscriptNavigationEntries turn facts', () => {
+    it('refreshes question facts while the tool is still running', () => {
+        const prompt = loadedMessage({ messageId: 'u1', role: 'user', seq: 1, text: 'Help me decide' });
+        const pending = derive({
+            loadedMessages: [prompt, toolRow(2, { state: 'running', question: true, permission: 'pending' })],
+        });
+        expect(pending[0]?.facts).toMatchObject({ running: true, questionCount: 1, hasPendingQuestion: true });
+
+        const answered = deriveTranscriptNavigationEntries({
+            sessionId: 's1',
+            mode: 'all',
+            loadedMessages: [prompt, toolRow(2, { state: 'running', question: true, permission: 'allowed' })],
+            remoteMessages: [],
+            pins: [],
+            previousEntries: pending,
+        });
+        expect(answered[0]?.facts).toMatchObject({ running: true, questionCount: 1 });
+        expect(answered[0]?.facts?.hasPendingQuestion).toBeUndefined();
+
+        const ordinaryTool = deriveTranscriptNavigationEntries({
+            sessionId: 's1',
+            mode: 'all',
+            loadedMessages: [prompt, toolRow(2, { state: 'running' })],
+            remoteMessages: [],
+            pins: [],
+            previousEntries: answered,
+        });
+        expect(ordinaryTool[0]?.facts?.questionCount).toBeUndefined();
+    });
     it('summarizes what a loaded turn did: tools, approvals with their outcome, failures and when it ended', () => {
         const entries = derive({
             loadedMessages: [

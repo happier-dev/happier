@@ -3,6 +3,7 @@ import type {
   AgentExternalSessionTranscriptItem,
   AgentExternalSessionsManagedEndpointRead,
 } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
   measureOpenCodeTranscriptItemBytes,
@@ -159,12 +160,13 @@ export async function pageOpenCodeTranscript(params: Readonly<{
     // own scope anchor. A boundary that no longer returns that message is a
     // moved source, not a page: fail closed instead of guessing positions.
     const intraMessageResume = resumeMessageId !== null && resumeSubIndex > 0;
-    let pageResult = await client.sessionMessagesList({
+    const readNativePage = (limit: number) => client.sessionMessagesList({
       sessionId: params.providerSessionId,
-      limit: intraMessageResume ? 1 : maxItems,
+      limit,
       ...(decodedCursor?.before ? { before: decodedCursor.before } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    let pageResult = await readNativePage(intraMessageResume ? 1 : maxItems);
     let rawMessages = pageResult.items;
     if (intraMessageResume
       && (rawMessages.length !== 1 || readOpenCodeMessageId(rawMessages[0]) !== resumeMessageId)
@@ -178,7 +180,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
       messages: readonly unknown[],
       rawItemLimit: number,
       startSubIndex = 0,
-    ) => readOpenCodeTranscriptBackwardWindow<AgentExternalSessionTranscriptItem>({
+    ) => readOpenCodeTranscriptBackwardWindow({
       messages,
       endIndex: messages.length,
       maxBytes: params.maxBytes,
@@ -188,9 +190,11 @@ export async function pageOpenCodeTranscript(params: Readonly<{
       mapMessage: (message, index) => {
         const projection = projectOpenCodeExternalSessionMessage(message, params.providerSessionId);
         if (projection.disposition === 'unsupported') unsupportedPositions.push(index);
-        return projection.items;
+        return projection.items.map((item, position) => ({
+          item, index, subIndex: position > 0 ? projection.items.length - position : 0,
+        }));
       },
-      measureItemBytes: measureOpenCodeTranscriptItemBytes,
+      measureItemBytes: ({ item }) => measureOpenCodeTranscriptItemBytes(item),
     });
     let page = readPage(rawMessages, intraMessageResume ? 1 : maxItems, resumeSubIndex);
     // A multi-message page whose window stopped early is re-scoped to the exact
@@ -201,22 +205,12 @@ export async function pageOpenCodeTranscript(params: Readonly<{
     if (page.nextIndex > 0 && rawMessages.length > 1) {
       const wholeFitCount = rawMessages.length - page.nextIndex;
       const alignedLimit = Math.max(1, wholeFitCount);
-      pageResult = await client.sessionMessagesList({
-        sessionId: params.providerSessionId,
-        limit: alignedLimit,
-        ...(decodedCursor?.before ? { before: decodedCursor.before } : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
+      pageResult = await readNativePage(alignedLimit);
       rawMessages = pageResult.items;
       unsupportedPositions = [];
       page = readPage(rawMessages, alignedLimit);
       if (alignedLimit > 1 && page.nextIndex > 0 && rawMessages.length > 1) {
-        pageResult = await client.sessionMessagesList({
-          sessionId: params.providerSessionId,
-          limit: 1,
-          ...(decodedCursor?.before ? { before: decodedCursor.before } : {}),
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
+        pageResult = await readNativePage(1);
         rawMessages = pageResult.items;
         unsupportedPositions = [];
         page = readPage(rawMessages, 1);
@@ -225,14 +219,6 @@ export async function pageOpenCodeTranscript(params: Readonly<{
         newestMessageId = readOpenCodeMessageId(rawMessages[countSettledOpenCodeMessages(rawMessages) - 1]) ?? newestMessageId;
       }
     }
-    const confirmedSessionCreatedAtMs = readOpenCodeSessionCreatedAtMs(
-      await client.sessionGet({
-        sessionId: params.providerSessionId,
-        ...(params.signal ? { signal: params.signal } : {}),
-      }),
-      params.providerSessionId,
-    );
-    if (confirmedSessionCreatedAtMs !== sessionCreatedAtMs) return sourceChangedPage();
     const tailCursor = decodedCursor === null
       ? encodeOpenCodeExternalAfterCursor({
         v: 3,
@@ -263,17 +249,66 @@ export async function pageOpenCodeTranscript(params: Readonly<{
           before: pageResult.nextCursor,
           sessionCreatedAtMs,
         });
-    const hasMore = nextCursor !== null;
-    return {
-      items: page.items,
-      nextCursor,
-      tailCursor,
-      hasMore,
-      ...(page.truncated ? { truncated: true } : {}),
-      ...(unsupportedPositions.length > 0
-        ? { diagnostics: unsupportedOpenCodeRecordDiagnostics(unsupportedPositions) }
-        : {}),
+    const nativeCursors = new Map<number, string | null>([[rawMessages.length, pageResult.nextCursor]]);
+    const build = async (start: number, end: number) => {
+      let continuation = nextCursor;
+      const first = page.items[start];
+      if (start > 0 && first) {
+        // The vendor cursor must skip exactly the whole messages this result
+        // serves. Inside a message, re-read it from the cursor just before it.
+        const wholeCount = rawMessages.length - first.index - (first.subIndex > 0 ? 1 : 0);
+        let before = wholeCount === 0 ? decodedCursor?.before ?? null : nativeCursors.get(wholeCount);
+        if (before === undefined) {
+          const scoped = await readNativePage(wholeCount);
+          const expected = rawMessages.at(-wholeCount);
+          if (scoped.items.length !== wholeCount || !scoped.nextCursor
+            || readOpenCodeMessageId(scoped.items[0]) !== readOpenCodeMessageId(expected)) {
+            return sourceChangedPage();
+          }
+          before = scoped.nextCursor;
+          nativeCursors.set(wholeCount, before);
+        }
+        continuation = encodeOpenCodeTranscriptPageCursor({
+          v: 1,
+          kind: 'opencodeTranscriptPage',
+          before,
+          sessionCreatedAtMs,
+          ...(first.subIndex > 0 ? {
+            messageId: readOpenCodeMessageId(rawMessages[first.index])!,
+            subIndex: first.subIndex,
+          } : {}),
+        });
+      }
+      const diagnostics = unsupportedOpenCodeRecordDiagnostics(start > 0 && first
+        ? unsupportedPositions.filter((position) => position >= first.index)
+        : unsupportedPositions);
+      return {
+        items: page.items.slice(start, end).map(({ item }) => item),
+        nextCursor: continuation,
+        tailCursor,
+        hasMore: continuation !== null,
+        ...(page.truncated ? { truncated: true } : {}),
+        ...(diagnostics.length ? { diagnostics } : {}),
+      };
     };
+    const end = page.items.length;
+    const fitted = await fitAgentExternalSessionsTranscriptPage({
+      start: 0,
+      end,
+      direction: 'older',
+      maxSerializedBytes: params.maxBytes,
+      build,
+    });
+    const confirmedSessionCreatedAtMs = readOpenCodeSessionCreatedAtMs(
+      await client.sessionGet({
+        sessionId: params.providerSessionId,
+        ...(params.signal ? { signal: params.signal } : {}),
+      }),
+      params.providerSessionId,
+    );
+    if (confirmedSessionCreatedAtMs !== sessionCreatedAtMs) return sourceChangedPage();
+    // Let the contribution report its existing typed overflow for an unfit item.
+    return fitted ?? build(0, end);
   } finally {
     await client.dispose().catch(() => {});
   }

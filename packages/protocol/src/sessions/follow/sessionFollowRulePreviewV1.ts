@@ -1,7 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { FollowSourceRefV1Schema, followDeliveryMuteScopeKeyV1, type FollowSourceRefV1 } from './sessionDeliveryMuteV1.js';
-import { SessionFollowRuleIdV1Schema, SessionFollowRuleDefinitionV1Schema, type SessionFollowRuleDefinitionV1 } from './sessionFollowRuleV1.js';
+import { FollowSourceRefV1Schema, followDeliveryMuteScopeKeyV1, type FollowReceiverRefV1, type FollowSourceRefV1 } from './sessionDeliveryMuteV1.js';
+import { canFollowRuleReceiveSessionV1, SessionFollowRuleIdV1Schema, SessionFollowRuleDefinitionV1Schema, type SessionFollowRuleDefinitionV1 } from './sessionFollowRuleV1.js';
 import { sessionWorkFilterFields, normalizeSessionListFilterV1, type SessionListFilterFactsV1, type SessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
 import { compileEntityListFilterV1 } from '../../collections/filter/entityListFilterV1.js';
 import type { QualifiedProjectKeyV1 } from '../../workspaces/workspaceRefV1.js';
@@ -22,6 +22,7 @@ export type FollowRulePreviewResultV1 = z.infer<typeof FollowRulePreviewResultV1
 export type FollowRulePreviewCandidateV1 = Readonly<{ source: FollowSourceRefV1; facts: SessionListFilterFactsV1 }>;
 export type EvaluateFollowRulePreviewV1Input = Readonly<{
     filter: SessionListFilterV1;
+    receiver?: FollowReceiverRefV1;
     /** Only current, already authorized candidates from the producer's corpus. */
     candidates: readonly FollowRulePreviewCandidateV1[];
     coverage: FollowRulePreviewResultV1['coverage'];
@@ -42,6 +43,8 @@ export function evaluateFollowRulePreviewV1(input: EvaluateFollowRulePreviewV1In
     const seen = new Set<string>();
     let incomplete = input.coverage !== 'complete';
     for (const candidate of input.candidates) {
+        if (input.receiver && candidate.source.kind === 'session'
+            && !canFollowRuleReceiveSessionV1(input.receiver, candidate.source.sessionId)) continue;
         const serverId = candidate.facts.workspaceContext?.normalizeServerId?.(candidate.facts.serverId) ?? candidate.facts.serverId;
         const key = JSON.stringify([serverId, followDeliveryMuteScopeKeyV1({ kind: 'source', source: candidate.source })]);
         if (seen.has(key)) continue;

@@ -3,6 +3,10 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addFolderListingHomeForTests } from '@/dev/testkit/harness/folderListingHome';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { groupGalleryMedia } from '@/hooks/workspaces/files/gallery/galleryModel';
 import { classifyGalleryFile } from '@/hooks/workspaces/files/gallery/galleryModel';
 
@@ -19,6 +23,11 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
     renderItems: true,
   }).module;
 });
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const { GalleryGrid, GalleryFootLine } = await import('./GalleryGrid');
 const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
@@ -140,6 +149,43 @@ describe('gallery body (lab pr974 SG1)', () => {
       expect(loadMore).toHaveBeenCalledOnce();
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('shows a failed wider listing beside the retained folder tiles', async () => {
+    const { FolderGalleryView } = await import('./FolderGalleryView');
+    const galleryScope = { serverId: 'srv_gallery_wider', machineId: 'gallery-machine', rootPath: '/gallery' };
+    await homes.reset();
+    const list = vi.fn(async () => ({ success: true as const, entries: [{ name: 'first-page', type: 'directory' as const }], truncated: true }));
+    const serverId = await addFolderListingHomeForTests(homes, {
+      serverIdentityId: galleryScope.serverId, machineIds: [galleryScope.machineId], list,
+    });
+    const wider = vi.fn()
+      .mockResolvedValueOnce({ success: false, error: 'Access denied', errorCode: 'EACCES' })
+      .mockResolvedValueOnce({ success: true, tree: { type: 'directory', name: 'gallery', path: '/gallery', children: [
+        { type: 'directory', name: 'first-page', path: '/gallery/first-page' },
+        { type: 'directory', name: 'second-page', path: '/gallery/second-page' },
+      ] } });
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: galleryScope.machineId, actionId: 'daemon.filesystem.getDirectoryTree', tokenEpoch: 0, execute: wider,
+    });
+    const screen = await renderScreen(inUi(<FolderGalleryView scope={{ ...galleryScope, serverId }} folderPath="" rootLabel="gallery"
+      online presentation="pane" onNavigate={vi.fn()} onShowAsList={vi.fn()} />));
+    try {
+      await waitForHomeGovernance(() => expect(list).toHaveBeenCalled());
+      await waitForHomeGovernance(() => expect(screen.findByTestId('folder-gallery-grid-loading')).toBeNull());
+      await layout(screen, 340);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('gallery-folder-first-page')).toBeTruthy());
+      await screen.pressByTestIdAsync('gallery-load-more');
+      await waitForHomeGovernance(() => expect(wider).toHaveBeenCalledOnce());
+      expect(screen.findByTestId('gallery-folder-first-page')).toBeTruthy();
+      await waitForHomeGovernance(() => expect(screen.findByTestId('repository-tree-root-error')).toBeTruthy());
+      await screen.pressByTestIdAsync('repository-tree-root-error-action');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('gallery-folder-second-page')).toBeTruthy());
+      expect(screen.findByTestId('repository-tree-root-error')).toBeNull();
+    } finally {
+      await screen.unmount();
+      await homes.reset();
     }
   });
 

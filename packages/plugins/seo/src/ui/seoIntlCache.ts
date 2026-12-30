@@ -35,7 +35,10 @@ function getDateTimeFormatter(
   return formatter;
 }
 
-function getNumberFormatter(locale: string): Intl.NumberFormat | null {
+/** How many decimals a number shows (`min` keeps trailing zeros), and whether a ratio reads as a percentage. */
+export type SeoNumberShape = Readonly<{ min?: number; max: number; percent?: true }>;
+
+function getNumberFormatter(locale: string, shape: SeoNumberShape | undefined): Intl.NumberFormat | null {
   if (typeof Intl === 'undefined' || typeof Intl.NumberFormat !== 'function') {
     return null;
   }
@@ -45,13 +48,18 @@ function getNumberFormatter(locale: string): Intl.NumberFormat | null {
     numberFormatters.clear();
     cachedEnUsNumberFormatter = null;
   }
-  if (locale === 'en-US') {
+  if (locale === 'en-US' && shape === undefined) {
     return (cachedEnUsNumberFormatter ??= new ctor('en-US'));
   }
-  let formatter = numberFormatters.get(locale);
+  const key = shape === undefined ? locale : `${locale}:${shape.min ?? 0}:${shape.max}:${shape.percent ?? ''}`;
+  let formatter = numberFormatters.get(key);
   if (!formatter) {
-    formatter = new ctor(locale);
-    numberFormatters.set(locale, formatter);
+    formatter = shape === undefined ? new ctor(locale) : new ctor(locale, {
+      minimumFractionDigits: shape.min ?? 0,
+      maximumFractionDigits: shape.max,
+      ...(shape.percent ? { style: 'percent' } : {}),
+    });
+    numberFormatters.set(key, formatter);
   }
   return formatter;
 }
@@ -76,32 +84,32 @@ export function formatSeoSearchDay(at: number): string {
   return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
 }
 
-export function formatSeoTimeUtc(at: number, locale = 'en-US'): string {
+export function formatSeoTime(at: number, locale = 'en-US'): string {
   const formatter = getDateTimeFormatter(`time:${locale}`, locale, {
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-    timeZone: 'UTC',
+    hourCycle: 'h23',
   });
-  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(11, 16);
+  return formatter ? formatter.format(at) : new Date(at).toTimeString().slice(0, 5);
 }
 
-export function formatSeoWeekdayDayUtc(at: number, locale = 'en-US'): string {
+export function formatSeoWeekdayDay(at: number, locale = 'en-US'): string {
   const formatter = getDateTimeFormatter(`weekdayDay:${locale}`, locale, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
-    timeZone: 'UTC',
   });
-  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+  return formatter ? formatter.format(at) : new Date(at).toDateString();
 }
 
-export function formatSeoDateUtc(at: number, locale = 'en-US'): string {
-  const formatter = getDateTimeFormatter(`date:${locale}`, locale, { dateStyle: 'medium', timeZone: 'UTC' });
-  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+export function formatSeoDate(at: number, locale = 'en-US'): string {
+  const formatter = getDateTimeFormatter(`date:${locale}`, locale, { dateStyle: 'medium' });
+  return formatter ? formatter.format(at) : new Date(at).toDateString();
 }
 
-export function formatSeoNumber(value: number, locale = 'en-US'): string {
-  const formatter = getNumberFormatter(locale);
-  return formatter ? formatter.format(value) : String(value);
+export function formatSeoNumber(value: number, locale = 'en-US', shape?: SeoNumberShape): string {
+  const formatter = getNumberFormatter(locale, shape);
+  if (formatter) return formatter.format(value);
+  if (shape === undefined) return String(value);
+  return shape.percent ? `${(value * 100).toFixed(shape.max)}%` : value.toFixed(shape.max);
 }

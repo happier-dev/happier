@@ -352,6 +352,22 @@ async function prepareQualifiedConnectedAccountsV4(
     ]));
 }
 
+const contractMigrationName = "20261220000200_v03_consolidated_contract";
+const discussionMentionRewrite = { start: "WITH parts AS (", end: 'WHERE "id" IN (SELECT "id" FROM converted);' };
+
+/**
+ * One rewrite in this migration needs SQLite 3.44, and a packaged Home on a Mac uses the system's older
+ * SQLite. It changes messages of Discussions, which a database that still has to run this migration cannot
+ * hold: the same set of migrations creates their table. The file keeps its bytes, so its checksum still
+ * fits every Home that has run it.
+ */
+function leaveOutDiscussionMentionRewrite(sql: string): string {
+    const start = sql.indexOf(discussionMentionRewrite.start);
+    const end = sql.indexOf(discussionMentionRewrite.end, start);
+    if (start === -1 || end === -1) return sql;
+    return sql.slice(0, start) + sql.slice(end + discussionMentionRewrite.end.length);
+}
+
 export async function prepareSqliteMigration(
     migrationName: string,
     sql: string,
@@ -367,7 +383,7 @@ export async function prepareSqliteMigration(
                 `[sqlite-migrations] qualified Connected Accounts preparation directive is not allowed in ${migrationName}`,
             );
         }
-        return sql;
+        return migrationName === contractMigrationName ? leaveOutDiscussionMentionRewrite(sql) : sql;
     }
     if (!hasDirective) {
         throw new Error(

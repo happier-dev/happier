@@ -12,12 +12,12 @@ import { withResolvedGitPluginSource } from '@/plugins/discovery/sources/git';
 import { stageNpmCompatiblePluginArchive } from '@/plugins/distribution/archive';
 import { materializeArchive } from './archiveCandidate';
 import { DaemonPluginChangePreparationError } from './changeService';
-import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
+import { projectNpmArtifactRequest, resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
 
 export type InstalledPluginUpdateCandidate = Readonly<{
   pluginId: string; installedVersion: string;
 }> & (
-  | Readonly<{ state: 'resolved'; candidateVersion: string; candidateCommit?: string }>
+  | Readonly<{ state: 'resolved'; candidateVersion: string; candidateCommit?: string; candidateIntegrity?: string }>
   | Readonly<{ state: 'unavailable'; reason: Readonly<{ code: string; cause?: unknown }> }>
 );
 
@@ -33,9 +33,10 @@ export async function readInstalledPluginUpdateCandidate(input: Readonly<{
     input.signal?.throwIfAborted();
     const update = resolveInstalledPluginUpdate(input.pluginId, input.installed);
     let candidateVersion: string;
+    let candidateIntegrity: string | undefined;
     if (update.kind === 'npm') {
       const profiles = createNpmRegistryProfileService({ happyHomeDir: input.happyHomeDir });
-      const candidate = await profiles.runArtifactRequest({ ...update.request, explicitProfileId: update.request.registryProfileId }, async access => {
+      const candidate = await profiles.runArtifactRequest(projectNpmArtifactRequest(update.request, update.request.registryOrigin), async access => {
         const client = (input.createNpmClient ?? createNpmRegistryHttpsClient)({ registryOrigin: access.request.registryOrigin,
           ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) });
         return await resolveNpmArtifactMetadata({ request: access.request, client, signal: input.signal });
@@ -44,6 +45,7 @@ export async function readInstalledPluginUpdateCandidate(input: Readonly<{
       if (!candidate.compatibility?.automaticEligible) return unavailable(candidate.compatibility?.diagnostics[0]?.code ?? 'plugin_compatibility_projection_missing');
       if (candidate.compatibility.projection?.manifest.id !== input.pluginId) return unavailable('plugin_update_identity_mismatch');
       candidateVersion = candidate.version;
+      candidateIntegrity = candidate.integrity;
     } else if (update.kind === 'git') {
       return await withResolvedGitPluginSource<InstalledPluginUpdateCandidate>(update.request.source, {
         signal: input.signal, readCatalogPointer: input.readGitPluginPointer,
@@ -73,10 +75,11 @@ export async function readInstalledPluginUpdateCandidate(input: Readonly<{
         if (!staged.ok) return unavailable(staged.rejection.code);
         if (staged.candidate.manifest.id !== input.pluginId) return unavailable('plugin_update_identity_mismatch');
         candidateVersion = staged.candidate.manifest.version;
+        candidateIntegrity = facts.integrity;
       } finally { await rm(root, { recursive: true, force: true }); }
     }
     input.signal?.throwIfAborted();
-    return { ...baseline, state: 'resolved', candidateVersion };
+    return { ...baseline, state: 'resolved', candidateVersion, ...(candidateIntegrity ? { candidateIntegrity } : {}) };
   } catch (cause) {
     input.signal?.throwIfAborted();
     if (cause instanceof RegistryFetchErrorV1) {

@@ -8,6 +8,8 @@ import { normalizeSecretStringPromptInput } from '@/utils/secrets/normalizeSecre
 import {
     MemoryEmbeddingsLocalTransformersConfigSchema,
     MemoryEmbeddingsOpenAiCompatibleConfigSchema,
+    type MemoryEmbeddingsLocalTransformersConfig,
+    type MemoryEmbeddingsOpenAiCompatibleConfig,
     type MemorySettingsV1,
 } from '@happier-dev/protocol/memory/memorySettings';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
@@ -16,7 +18,11 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
 
+import type { MachineMemorySettingsWriter } from './useMachineMemorySettings';
+
 type EmbeddingsModeOptionId = 'disabled' | 'preset:balanced' | 'preset:long_context' | 'preset:quality' | 'custom';
+
+type EmbeddingsSettings = MemorySettingsV1['embeddings'];
 
 const DEFAULT_LOCAL_EMBEDDINGS_CUSTOM_CONFIG = MemoryEmbeddingsLocalTransformersConfigSchema.parse({
     kind: 'local_transformers',
@@ -31,35 +37,32 @@ function getEmbeddingsModeOptionId(settings: MemorySettingsV1['embeddings']): Em
     return `preset:${settings.presetId}` as EmbeddingsModeOptionId;
 }
 
-function updateEmbeddings(
-    settings: MemorySettingsV1,
-    writeSettings: (next: MemorySettingsV1) => void | Promise<void>,
-    nextEmbeddings: MemorySettingsV1['embeddings'],
-): void {
-    void writeSettings({
-        ...settings,
-        embeddings: nextEmbeddings,
-    });
-}
-
-function parseOptionalInteger(value: string | null): number | null {
-    if (value === null) return null;
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return null;
-    return Math.max(1, Math.floor(parsed));
-}
-
 export const MemorySettingsEmbeddingsSection = React.memo(function MemorySettingsEmbeddingsSection(props: Readonly<{
     settings: MemorySettingsV1;
-    writeSettings: (next: MemorySettingsV1) => void | Promise<void>;
+    writeSettings: MachineMemorySettingsWriter;
 }>) {
     const { settings } = props;
     const [modeMenuOpen, setModeMenuOpen] = React.useState(false);
+    const [invalidDimensions, setInvalidDimensions] = React.useState(false);
 
     if (settings.indexMode !== 'deep') return null;
 
+    const updateEmbeddings = (update: (current: EmbeddingsSettings) => EmbeddingsSettings) => {
+        return props.writeSettings(current => {
+            const embeddings = update(current.embeddings);
+            return embeddings === current.embeddings ? current : { ...current, embeddings };
+        });
+    };
+    const updateLocal = (change: Partial<MemoryEmbeddingsLocalTransformersConfig>) => {
+        return updateEmbeddings(current => current.custom?.kind === 'local_transformers'
+            ? { ...current, custom: { ...current.custom, ...change } }
+            : current);
+    };
+    const updateRemote = (change: Partial<MemoryEmbeddingsOpenAiCompatibleConfig>) => {
+        return updateEmbeddings(current => current.custom?.kind === 'openai_compatible'
+            ? { ...current, custom: { ...current.custom, ...change } }
+            : current);
+    };
     const embeddings = settings.embeddings;
     const customProvider = embeddings.mode === 'custom' ? embeddings.custom : null;
     const modeSubtitle = (() => {
@@ -121,26 +124,15 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                 onSelect={(id) => {
                     setModeMenuOpen(false);
                     if (id === 'disabled') {
-                        updateEmbeddings(settings, props.writeSettings, {
-                            ...embeddings,
-                            mode: 'disabled',
-                        });
+                        void updateEmbeddings(current => ({ ...current, mode: 'disabled' }));
                         return;
                     }
                     if (id === 'custom') {
-                        updateEmbeddings(settings, props.writeSettings, {
-                            ...embeddings,
-                            mode: 'custom',
-                            custom: embeddings.custom ?? DEFAULT_LOCAL_EMBEDDINGS_CUSTOM_CONFIG,
-                        });
+                        void updateEmbeddings(current => ({ ...current, mode: 'custom' }));
                         return;
                     }
                     const presetId = id.replace('preset:', '') as MemorySettingsV1['embeddings']['presetId'];
-                    updateEmbeddings(settings, props.writeSettings, {
-                        ...embeddings,
-                        mode: 'preset',
-                        presetId,
-                    });
+                    void updateEmbeddings(current => ({ ...current, mode: 'preset', presetId }));
                 }}
             />
             </SettingAnchor>
@@ -152,7 +144,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                         testIDPrefix="memory-settings-embeddings-provider"
                         title={t(MEMORY_SETTINGS.settings.embeddingsProvider.titleKey)}
                         subtitleLines={0}
-                        value={customProvider?.kind ?? 'local_transformers'}
+                        value={customProvider?.kind ?? null}
                         options={[
                             {
                                 id: 'local_transformers',
@@ -165,36 +157,15 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                                 description: t('memorySearchSettings.embeddings.provider.options.openAiCompatibleSubtitle'),
                             },
                         ]}
-                        onChange={(id) => {
-                            if (id === 'openai_compatible') {
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    mode: 'custom',
-                                    custom: {
-                                        kind: 'openai_compatible',
-                                        baseUrl: customProvider?.kind === 'openai_compatible' ? customProvider.baseUrl : null,
-                                        apiKey: customProvider?.kind === 'openai_compatible' ? customProvider.apiKey : null,
-                                        model: customProvider?.kind === 'openai_compatible'
-                                            ? customProvider.model
-                                            : DEFAULT_OPENAI_COMPATIBLE_EMBEDDINGS_CUSTOM_CONFIG.model,
-                                        dimensions: customProvider?.kind === 'openai_compatible' ? customProvider.dimensions : null,
-                                    },
-                                });
-                                return;
-                            }
-                            updateEmbeddings(settings, props.writeSettings, {
-                                ...embeddings,
-                                mode: 'custom',
-                                custom: {
-                                    kind: 'local_transformers',
-                                    modelId: customProvider?.kind === 'local_transformers'
-                                        ? customProvider.modelId
-                                        : DEFAULT_LOCAL_EMBEDDINGS_CUSTOM_CONFIG.modelId,
-                                    queryPrefix: customProvider?.kind === 'local_transformers' ? customProvider.queryPrefix : null,
-                                    documentPrefix: customProvider?.kind === 'local_transformers' ? customProvider.documentPrefix : null,
-                                },
-                            });
-                        }}
+                        onChange={(kind) => void updateEmbeddings(current => ({
+                            ...current,
+                            mode: 'custom',
+                            custom: current.custom?.kind === kind
+                                ? current.custom
+                                : kind === 'local_transformers'
+                                    ? DEFAULT_LOCAL_EMBEDDINGS_CUSTOM_CONFIG
+                                    : DEFAULT_OPENAI_COMPATIBLE_EMBEDDINGS_CUSTOM_CONFIG,
+                        }))}
                     />
                 </SettingAnchor>
             ) : null}
@@ -212,10 +183,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             value={customProvider.modelId}
                             onCommit={(draft) => {
                                 if (!draft) return customProvider.modelId;
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, modelId: draft },
-                                });
+                                return updateLocal({ modelId: draft });
                             }}
                         />
                     </SettingAnchor>
@@ -227,12 +195,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             subtitle={t('memorySearchSettings.embeddings.queryPrefixPromptBody')}
                             placeholder={t('memorySearchSettings.embeddings.notSet')}
                             value={customProvider.queryPrefix ?? ''}
-                            onCommit={(draft) => {
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, queryPrefix: draft || null },
-                                });
-                            }}
+                            onCommit={draft => updateLocal({ queryPrefix: draft || null })}
                         />
                     </SettingAnchor>
                     <SettingAnchor setting={MEMORY_SETTINGS.settings.documentPrefix}>
@@ -243,12 +206,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             subtitle={t('memorySearchSettings.embeddings.documentPrefixPromptBody')}
                             placeholder={t('memorySearchSettings.embeddings.notSet')}
                             value={customProvider.documentPrefix ?? ''}
-                            onCommit={(draft) => {
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, documentPrefix: draft || null },
-                                });
-                            }}
+                            onCommit={draft => updateLocal({ documentPrefix: draft || null })}
                         />
                     </SettingAnchor>
                 </>
@@ -265,12 +223,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             placeholder={t('memorySearchSettings.embeddings.notSet')}
                             monospace
                             value={customProvider.baseUrl ?? ''}
-                            onCommit={(draft) => {
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, baseUrl: draft || null },
-                                });
-                            }}
+                            onCommit={draft => updateRemote({ baseUrl: draft || null })}
                         />
                     </SettingAnchor>
                     <SettingAnchor setting={MEMORY_SETTINGS.settings.remoteModel}>
@@ -283,10 +236,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             value={customProvider.model}
                             onCommit={(draft) => {
                                 if (!draft) return customProvider.model;
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, model: draft },
-                                });
+                                return updateRemote({ model: draft });
                             }}
                         />
                     </SettingAnchor>
@@ -301,11 +251,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             secureTextEntry
                             value=""
                             onCommit={(draft) => {
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, apiKey: normalizeSecretStringPromptInput(draft) },
-                                });
-                                return '';
+                                return updateRemote({ apiKey: normalizeSecretStringPromptInput(draft) });
                             }}
                         />
                     </SettingAnchor>
@@ -315,10 +261,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             title={t('memorySearchSettings.embeddings.openAi.removeApiKey')}
                             showChevron={false}
                             onPress={() => {
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, apiKey: null },
-                                });
+                                void updateRemote({ apiKey: null });
                             }}
                         />
                     ) : null}
@@ -332,13 +275,18 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             kind="integer"
                             allowEmpty
                             value={customProvider.dimensions == null ? '' : String(customProvider.dimensions)}
-                            onCommit={(draft) => {
-                                const dimensions = parseOptionalInteger(draft);
-                                updateEmbeddings(settings, props.writeSettings, {
-                                    ...embeddings,
-                                    custom: { ...customProvider, dimensions },
-                                });
-                                return dimensions == null ? '' : String(dimensions);
+                            error={invalidDimensions ? t('settingsAgents.invalidNumber') : undefined}
+                            onDraftChange={() => setInvalidDimensions(false)}
+                            onCommit={draft => {
+                                const dimensions = MemoryEmbeddingsOpenAiCompatibleConfigSchema.shape.dimensions.safeParse(
+                                    draft === '' ? null : Number(draft),
+                                );
+                                if (!dimensions.success) {
+                                    setInvalidDimensions(true);
+                                    return undefined;
+                                }
+                                setInvalidDimensions(false);
+                                return updateRemote({ dimensions: dimensions.data });
                             }}
                         />
                     </SettingAnchor>
@@ -357,11 +305,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                         const parsed = Number(draft);
                         if (!Number.isFinite(parsed)) return String(embeddings.blend.ftsWeight);
                         const ftsWeight = Math.max(0, Math.min(10, parsed));
-                        updateEmbeddings(settings, props.writeSettings, {
-                            ...embeddings,
-                            blend: { ...embeddings.blend, ftsWeight },
-                        });
-                        return String(ftsWeight);
+                        return updateEmbeddings(current => ({ ...current, blend: { ...current.blend, ftsWeight } }));
                     }}
                 />
             </SettingAnchor>
@@ -377,11 +321,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                         const parsed = Number(draft);
                         if (!Number.isFinite(parsed)) return String(embeddings.blend.embeddingWeight);
                         const embeddingWeight = Math.max(0, Math.min(10, parsed));
-                        updateEmbeddings(settings, props.writeSettings, {
-                            ...embeddings,
-                            blend: { ...embeddings.blend, embeddingWeight },
-                        });
-                        return String(embeddingWeight);
+                        return updateEmbeddings(current => ({ ...current, blend: { ...current.blend, embeddingWeight } }));
                     }}
                 />
             </SettingAnchor>

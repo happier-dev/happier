@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 
 import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
@@ -8,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -23,7 +23,7 @@ import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFa
 import { connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionsV2, fetchSessionV2 } from '../../src/testkit/sessions';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
@@ -152,6 +152,7 @@ describe('one message from the person who asks to the Agent and back', () => {
   let fixture: ProjectDaemonFixture;
   let computers: Record<typeof modes[number], Awaited<ReturnType<typeof startComputer>>>;
   const ownerWork = new Map<string, Work>();
+  const ownerSessionAnswers = new Map<string, string>();
   const sessions = new Map<Person, string>();
   const delivered: { logPath: string; message: string }[] = [];
   const restore: (() => void)[] = [];
@@ -280,6 +281,7 @@ describe('one message from the person who asks to the Agent and back', () => {
                 expect(stored.accountId).toBe(accountIdOf(person));
                 expect(stored.forms.length).toBeGreaterThan(1);
                 expect(new Set(stored.forms)).toEqual(new Set([mode]));
+                if (asker === 'owner') ownerSessionAnswers.set(mode, answer);
               }
               return { work, answer };
             };
@@ -614,6 +616,12 @@ describe('one message from the person who asks to the Agent and back', () => {
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
     const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
     const preset = await saveBoundPreset(person, key, 'Own Agent Preset');
+    const readSessionIds = async () => {
+      const { sessions: listed, hasNext } = await fetchSessionsV2(fixture.server.baseUrl, person.auth.token, { limit: 200 });
+      expect(hasNext).toBe(false);
+      return listed.map(session => session.id).sort();
+    };
+    const sessionsBefore = await readSessionIds();
     const instructions = `path-message-${randomUUID()}`;
     const { runId } = ExecutionRunStartResponseSchema.parse(await accept(person, 'execution.run.start', {
       sessionId: null, cwd: machine.workspaceDir, ...preset, intent: 'agent', backendTarget: agentTarget, instructions,
@@ -624,6 +632,17 @@ describe('one message from the person who asks to the Agent and back', () => {
       .toMatchObject({ ok: true, status: 'succeeded' });
     expect(await accept(person, 'execution.run.list', { sessionId: null }, onMachine))
       .toMatchObject({ runs: expect.arrayContaining([expect.objectContaining({ runId })]) });
+    expect(await readSessionIds(), 'a separate Run creates no Session').toEqual(sessionsBefore);
+    // None of the guest's Account keys ever reached the computer.
+    const accountKeysOf = ({ auth }: Person) => {
+      if (!('accountMachineKey' in auth)) throw new Error('Expected an encrypted Account with its content key');
+      return [auth.accountSigningSeed, auth.accountMachineKey, deriveAccountContentRootV2(auth.accountSigningSeed)]
+        .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)));
+    };
+    const filesWithAccountKeys = async (whose: Person) =>
+      (await Promise.all(accountKeysOf(whose).map(accountKey => filesContaining(machine.homeDir, accountKey)))).flat();
+    expect(await filesWithAccountKeys(askers.owner.person), "the search finds the computer owner's own key").not.toEqual([]);
+    expect(await filesWithAccountKeys(person)).toEqual([]);
   });
 
   it('resumes a detached CLI Run with a Preset secret after its controller exits', async () => {
@@ -670,8 +689,12 @@ describe('one message from the person who asks to the Agent and back', () => {
     const { agent, askers, exported } = computers[mode];
     const { sessionId } = ownerWork.get(`${mode} Session`)!;
     const message = `path-message-${randomUUID()}`;
+    const earlierAnswer = ownerSessionAnswers.get(mode);
+    if (!earlierAnswer) throw new Error("Run the owner's Session case first");
     await accept(askers.owner.person, 'session.stop', { sessionId });
     await accept(askers.owner.person, 'session.open', { sessionId, intent: 'resume' });
+    expect(JSON.stringify(await accept(askers.owner.person, 'session.transcript.get', { sessionId, roles: ['assistant'] })),
+      'the earlier answer after reopening').toContain(earlierAnswer);
     await accept(askers.owner.person, 'session.message.send', { sessionId, message, reply: 'none' });
     await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
     delivered.push({ logPath: agent.logPath, message });

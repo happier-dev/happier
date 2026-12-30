@@ -10,16 +10,19 @@ import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
 import { describeUpdatesHeader } from './describeUpdatesSummary';
 
 function summary(overrides: Partial<UpdatesSummary>): UpdatesSummary {
-    return { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'none', status: 'upToDate', visible: false, ...overrides };
+    return { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'none', status: 'upToDate', visible: false, ...overrides };
 }
 
 const CHECKED = Date.now() - 60_000;
 
 describe('describeUpdatesHeader (one header per summary state)', () => {
     it('available: the count, and Update all only when there are two or more', () => {
-        expect(describeUpdatesHeader(summary({ actionableCount: 3, phase: 'available', status: 'available' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }))
+        expect(describeUpdatesHeader(summary({ actionableCount: 3, batchCount: 3, phase: 'available', status: 'available' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }))
             .toMatchObject({ title: 'updates.summary.available:{"count":3}', showUpdateAll: true, empty: false });
-        expect(describeUpdatesHeader(summary({ actionableCount: 1, phase: 'available', status: 'available' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }).showUpdateAll).toBe(false);
+        expect(describeUpdatesHeader(summary({ actionableCount: 1, batchCount: 1, phase: 'available', status: 'available' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }).showUpdateAll).toBe(false);
+        // An app that only reloads or opens its store is offered on its own row, not by Update all.
+        expect(describeUpdatesHeader(summary({ actionableCount: 2, batchCount: 1, phase: 'available', status: 'available' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }))
+            .toMatchObject({ title: 'updates.summary.available:{"count":2}', showUpdateAll: false });
     });
 
     it('updating: says so, and Update all goes away (it cannot be pressed)', () => {
@@ -30,7 +33,7 @@ describe('describeUpdatesHeader (one header per summary state)', () => {
     });
 
     it('failed: names how many did not finish, never "Updating…"', () => {
-        expect(describeUpdatesHeader(summary({ failedCount: 1, actionableCount: 3, phase: 'failed', status: 'failed' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }))
+        expect(describeUpdatesHeader(summary({ failedCount: 1, actionableCount: 3, batchCount: 3, phase: 'failed', status: 'failed' }), null, { checkedAt: CHECKED, uncheckedMachineCount: 0 }))
             .toMatchObject({ title: 'updates.summary.failedCount:{"count":1}', showUpdateAll: true });
     });
 

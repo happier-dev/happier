@@ -15,6 +15,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 // Load presentation before the tests replace process terminal streams.
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 
 import './approvalPrompt';
@@ -22,29 +23,26 @@ import { createCliActionApprovalPresenter } from './createCliActionApprovalPrese
 import { printActionCliSuccessWarning } from './commandPresentation';
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
-const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
 const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
-const stdout = Object.getOwnPropertyDescriptor(process, 'stdout');
 const stderr = Object.getOwnPropertyDescriptor(process, 'stderr');
 
 function installInteractiveTerminal(input: PassThrough, output: PassThrough): void {
   Object.defineProperties(process, {
     stdin: { configurable: true, value: input },
-    stdout: { configurable: true, value: output },
+    stderr: { configurable: true, value: output },
   });
 }
 
 afterEach(() => {
-  if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
-  else Reflect.deleteProperty(process.stdin, 'isTTY');
-  if (stdoutTty) Object.defineProperty(process.stdout, 'isTTY', stdoutTty);
-  else Reflect.deleteProperty(process.stdout, 'isTTY');
   vi.restoreAllMocks();
   if (stdin) Object.defineProperty(process, 'stdin', stdin);
   else Reflect.deleteProperty(process, 'stdin');
-  if (stdout) Object.defineProperty(process, 'stdout', stdout);
-  else Reflect.deleteProperty(process, 'stdout');
   if (stderr) Object.defineProperty(process, 'stderr', stderr);
+  if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
+  else Reflect.deleteProperty(process.stdin, 'isTTY');
+  if (stderrTty) Object.defineProperty(process.stderr, 'isTTY', stderrTty);
+  else Reflect.deleteProperty(process.stderr, 'isTTY');
 });
 
 describe('CLI Action approval presenter', () => {
@@ -81,7 +79,6 @@ describe('CLI Action approval presenter', () => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
     installInteractiveTerminal(input, output);
-    Object.defineProperty(process, 'stderr', { configurable: true, value: output });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const controller = new AbortController();
     try {
@@ -341,12 +338,54 @@ describe('CLI Action approval presenter', () => {
     } finally { input.destroy(); output.destroy(); }
   });
 
+  it('says what network and which Actions a page gets before a person says yes', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    installInteractiveTerminal(input, output);
+    const ask = async (actionId: string, prepared: unknown, typed: unknown = prepared) => {
+      let shown = '';
+      const prompted = new Promise<void>(resolve => output.on('data', chunk => {
+        shown += String(chunk);
+        if (shown.includes('[y/N]')) resolve();
+      }));
+      const pending = createCliActionApprovalPresenter({ actionId, json: false, envelopeKind: 'approval', getInput: () => typed,
+      })('approval_1', new AbortController().signal, async decision => ({ ok: true, result: { decision } }), async () => ({ actionId, actionArgs: prepared }));
+      await prompted;
+      input.write('n\r');
+      await pending;
+      output.removeAllListeners('data');
+      return stripVTControlCharacters(shown);
+    };
+    const page = (requestedCapabilities: unknown) => ({ kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<p>Messages</p>'), requestedCapabilities });
+    const visual = (source: unknown) => ({ sessionId: 'session-1', destination: 'board', itemId: 'look-up', item: { title: 'Look up messages', source } });
+    try {
+      // A copied visual names only its source; the Home fills in the page.
+      const acting = await ask('session.board.item.upsert', visual(page({ network: 'none', hostMethods: ['executeAction'], actions: ['session.messages.recent.get', 'session.archive'] })),
+        { sessionId: 'session-1', destination: 'board', itemId: 'look-up', copySource: { sessionId: 'session-2', itemId: 'look-up' } });
+      expect(acting).toContain('Look up messages');
+      expect(acting).toContain('Network: No network access');
+      expect(acting).toContain('Actions: Archive Session \u00b7 Get recent messages');
+      const reading = await ask('session.board.item.upsert', visual(page({ network: 'none' })));
+      expect(reading).toContain('Network: No network access');
+      expect(reading).not.toContain('Actions:');
+      const saved = await ask('widgets.definition.create', { definition: { name: 'Look up', body: page({ network: 'none', hostMethods: ['executeAction'], actions: ['session.archive'] }) } });
+      expect(saved).toContain('Actions: Archive Session');
+      // Without the prepared page nobody is asked here; the App shows it.
+      const notice = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
+      await expect(createCliActionApprovalPresenter({ actionId: 'session.board.item.upsert', json: false, envelopeKind: 'approval',
+        getInput: () => visual(page({ network: 'none' })) })('approval_2', new AbortController().signal, decide, async () => undefined)).resolves.toBeUndefined();
+      expect(notice).toHaveBeenCalledWith(expect.stringContaining('approval_2'));
+      expect(decide).not.toHaveBeenCalled();
+    } finally { input.destroy(); output.destroy(); }
+  });
+
   it('leaves the approval open for another surface when no terminal can answer it', async () => {
     Object.defineProperty(process.stdin, 'isTTY', {
       value: false,
       configurable: true,
     });
-    Object.defineProperty(process.stdout, 'isTTY', {
+    Object.defineProperty(process.stderr, 'isTTY', {
       value: false,
       configurable: true,
     });

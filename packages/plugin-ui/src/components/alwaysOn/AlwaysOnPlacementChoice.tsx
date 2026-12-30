@@ -39,6 +39,8 @@ export type AlwaysOnPlacementChoiceProps = Readonly<{
    * nothing when it is Active or self-hosted. A surface passes its own detail only for a decision it owns (over cap).
    */
   alwaysOnDetail?: ReactNode;
+  /** Whether this placement requires the plan for sale. */
+  showPlanOffer?: boolean;
   /** Phone: shorter perk values so no leader truncates at 390. */
   compact?: boolean;
   accessibilityLabel: string;
@@ -60,7 +62,7 @@ export function AlwaysOnPlacementChoice(
   const { offer } = props;
   if (offer.kind === 'unavailable') return null;
   const hosted = offer.kind === 'hosted' ? offer : null;
-  const forSale = hosted?.status === 'available';
+  const forSale = props.showPlanOffer ?? hosted?.status === 'available';
   const perks =
     hosted && forSale ? (
       <HappierMetadata

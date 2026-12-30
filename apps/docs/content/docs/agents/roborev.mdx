@@ -29,26 +29,29 @@ or Provider for the panel. To select a synthesis model, set `synthesis_model`
 under `[review.panels.<name>]` in `.roborev.toml`, then choose that panel in the
 Review. RoboRev resolves synthesis separately from panel member models. See
 [RoboRev panel configuration](https://www.roborev.io/docs/advanced/subagent-review-panels/#panels).
-Claude Provider routes require the native bearer's proxy-token transport;
-unsupported key or header transports fail visibly.
+With a Claude runner, an Anthropic API key works directly. Every other Claude
+Provider needs a bearer token; a Provider that only takes a key or its own
+headers is refused with the reason.
 
 When you choose **RoboRev** in **Who**, Happier uses the built-in
 [Reviewer role](/agents/roles) automatically.
 
 In 0.3 development, **Pending changes** reviews everything not
 committed yet, including new files and files you already staged.
-**Staged changes** run when nothing else is pending. A branch, commit or pull
-request is reviewed from its own commits and does not need to be checked out,
-but its commits must be in the local repository.
+**Staged changes** run when nothing else is pending. **Unstaged** works only
+if there are no staged changes. A branch, commit or pull request is reviewed
+from its own commits and does not need to be checked out, but its commits must
+be in the local repository.
 
 This integration cannot pass a session's changes or an explicit selected-file
 list to the native reviewer. Those subjects are refused before the native
 process starts; choose another reviewer for them.
 
-Each run starts its own native daemon with an isolated data directory beneath
-the plugin's durable storage. The plugin submits one review, reads that selected
-job's structured result, and stops the daemon when the run finishes. It does not
-use the person's normal native daemon or data directory.
+Each run starts its own native daemon with an isolated data directory.
+With a connected Anthropic API key, RoboRev uses a private temporary directory
+that Happier cleans up after the run. Other runs use the plugin’s durable
+storage. The plugin submits one review, reads that job’s structured result,
+and stops the daemon when the run finishes.
 
 ## Findings and Stop
 

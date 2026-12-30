@@ -1,3 +1,4 @@
+import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import { randomUUID } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 import nacl from "tweetnacl";
@@ -551,6 +552,7 @@ describe("W8-3 — Lean column projections on Deployment reads, account pages, a
         const authRequest = await db.terminalAuthRequest.create({
             data: {
                 publicKey: privacyKit.encodeHex(new Uint8Array(pairKeyPair.publicKey)),
+                claimSecretHash: createTerminalPairingClaim().claimSecretHash,
                 responseAccountId: f.owner.id,
                 response: "sentinel-response-payload",
                 authenticationEvidence: { sentinel: "large-auth-evidence" },

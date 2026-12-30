@@ -92,7 +92,6 @@ describe('pet protocol contract', () => {
       validatePackageMinIntervalMs: expect.any(Number),
       importPackageMinIntervalMs: expect.any(Number),
       forgetLocalPackageMinIntervalMs: expect.any(Number),
-      readPreviewAssetMinIntervalMs: expect.any(Number),
     });
   });
 

@@ -51,7 +51,9 @@ export async function readOpenCodeNativeAccounting(request: AgentExternalSession
     ids.add(inferenceId);
     changedInferences.set(nativeSessionId, ids);
   }
-  const cursor: Cursor = { v: 1, source: identity, sessions: { ...previous?.sessions }, incomplete: previous?.incomplete ?? false };
+  // A full scan recomputes coverage; an addressed read cannot certify unread Sessions.
+  const cursor: Cursor = { v: 1, source: identity, sessions: { ...previous?.sessions },
+    incomplete: changedSessionIds !== undefined && previous?.incomplete === true };
   const observations: AgentExternalSessionAccountingObservation[] = [];
   const client = await createOpenCodeExternalSessionClient({ source, dialect, managedEndpointRead: request.managedEndpointRead });
   const { signal } = request;

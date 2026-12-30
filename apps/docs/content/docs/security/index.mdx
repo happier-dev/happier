@@ -52,13 +52,25 @@ Under the default policy:
 - Operational metadata: timestamps, sizes, session and message ordering.
 - The device push token needed to deliver notifications.
 - Identity records, including certificate identities where mTLS is in use, and
-  tokens your Home uses itself, such as those from a sign-in provider. Accounts you
-  connect for your Agents are stored encrypted when your account is end-to-end
-  encrypted, and in a form the server can read when it isn't.
+  tokens your Home uses itself, such as those from a sign-in provider. Credentials
+  for AI accounts you connect for your Agents are encrypted on end-to-end encrypted
+  Accounts and readable by the Home on plaintext Accounts.
 - Not your account settings. Under the default policy your account is
   end-to-end encrypted, so its settings — including the API keys you store as
   **Saved Secrets** — are encrypted on your device before they sync, and the
   server holds ciphertext it cannot open.
+
+In 0.3 development builds, the Home can also read these fields and traffic for
+end-to-end encrypted Accounts:
+
+- Email addresses, organisation identifiers, and display names from connected AI
+  accounts, as well as connected account group names.
+- Absolute source and destination folder paths for Workspace Sync, and the names of
+  shared folders.
+- The machine identifier and project folder path associated with a Review comment.
+- Device names shown in the Devices list.
+- Team names.
+- Traffic from a private preview of a local service as it passes through the Home.
 
 Under `optional` or `plaintext_only`, add session content itself to that list
 for anything stored in plain mode.
@@ -77,6 +89,9 @@ encryption mode.
   account encryption material by design — and the value is protected by
   authentication, authorization and TLS rather than by encryption the operator
   cannot undo.
+
+In 0.3 development builds, the Saved Secret editor shows a notice before saving
+on a plaintext Account. You can save directly from the editor.
 
 Server-side at-rest sealing (`server_sealed`, the default for plain accounts;
 see [Encryption and plaintext storage](/self-hosting/encryption)) applies only

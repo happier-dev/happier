@@ -68,8 +68,13 @@ Widget layouts and Look choices remain private drafts until an
 explicit Apply. The first Publish opens a review of the public edition; later
 Apply and Undo go directly through the selected Action policy without another
 profile review sheet. Draft edits and later plugin changes must not silently
-change the public edition or consent. Refresh updates permitted
-facts only, without applying drafts or publishing/resuming a profile.
+change the public edition or consent. While the editor stays open, fields you
+haven’t edited follow the latest published edition. Your own edits stay in the
+draft, including content for fields you aren’t sharing. Apply is available when
+your changes would affect the published edition. If Happier can’t confirm a
+change, it checks the saved profile again before you decide whether to retry.
+Refresh updates permitted facts only, without applying drafts or
+publishing/resuming a profile.
 
 Public data uses one period and time offset. Generated facts exclude
 money, prompts, paths, private repository identities and known Team usage:
@@ -81,7 +86,12 @@ The service does not certify a client's synchronized totals. Core identity,
 summary numbers and activity-level fields start selected; bio, links, finer
 detail, projects and Footprint start off. Review the actual selection before
 publishing. Turning a field off masks it across the page, JSON, badge and card,
-including repeated blocks. Weekly peaks also require Peak parallel to be public.
+including repeated blocks. Each Public data switch, its Undo, and the search
+indexing switch affect only that choice, including when you edit from two
+devices. Undo can bring back the previously published content while the editor
+remembers it. After reopening, turning sharing back on may leave the field
+empty. Add the content in **Details** and apply it to show it on the public page.
+Weekly peaks also require Peak parallel to be public.
 
 In 0.3 development builds with Supporter, new profiles select the **Supporter**
 field by default. When your Supporter ring is on, the published profile shows a
@@ -92,18 +102,25 @@ turn off the main Supporter ring for the account. Profiles published before
 this field was available require you to enable it. Your next profile read
 reflects a change without republishing. Cached embeds may take longer to update.
 
-Selected repositories are checked before preview, Publish or Apply. Known-private
-projects are left out, and the result tells you how many were omitted while
-keeping the rest of the preview. If repository visibility cannot be established,
-preparation stays unavailable; an authentication or retrieval failure still needs
-to be resolved before continuing.
+**Add repository** saves the address in your draft. The visitor preview can show
+links from your published edition that you still have selected. You can open
+links and shared repositories from the preview. Publish and Apply
+check selected repositories with the repository host. Known-private projects are left
+out, and you’ll see how many were omitted. Refresh and Resume check saved
+selections. When the host confirms a repository is private, can’t find it for
+the current sign-in, or returns a different public address, Happier removes the
+old link and its selections. Add the repository again to share a public link later.
+If any selected repository can’t be checked, Resume names it and keeps your
+profile paused. Connect a Machine signed in to that host and try again, or
+remove the project from your paused profile and apply the change.
 
 The calendar exposes activity levels, not daily amounts, but it still reveals
 which days were active. Weekly Agent mix together with public token totals can
 let a visitor estimate amounts. Turn lengths omit names, timestamps and Session
-links. Day and night uses the selected Night shift hours; machine-kind detail
-does not identify individual machines and remains unavailable without recorded
-support. Missing window history or finished-turn evidence also stays unavailable.
+links. Day and night uses your selected Night shift hours. You can share
+the split even when the calendar and weekday-hour grid are hidden.
+Machine-kind detail does not identify individual machines and remains unavailable
+without recorded support. Missing window history or finished-turn evidence also stays unavailable.
 Footprint currently reports insufficient basis rather than an invented estimate.
 
 Token figures include each contribution's reported total, or its measured parts
@@ -121,10 +138,10 @@ Accounts. Publication must not change Account encryption or upload private keys.
 Review includes the visible pixels: field controls cannot redact private
 information already baked into a selected photo or screenshot. Later private
 Look, library or plugin changes do not alter the applied image.
-The current development identity uses a planet avatar with an
-Account-image-unavailable reason, including on the paused page. It does not
-publish your Account photo or a private storage or provider image URL. This
-avatar is separate from the reviewed background picture chosen in Look.
+If you share your avatar, choose **Your photo** or **Your planet** in Details.
+If your Account photo is unavailable, the profile shows the planet. A paused
+page follows the same choice. The avatar is separate from the background
+picture you choose in Look.
 
 ## Sharing and withdrawal
 
@@ -136,6 +153,9 @@ Public pages name the Account service with its configured
 `HAPPIER_ACCOUNT_SERVICE_DISPLAY_NAME`. Without one, they show only the public
 ingress host, omitting its scheme, port and path; links still use the complete
 public URL.
+
+Turning the Read Action Off still allows a permitted daily Refresh.
+
 Development-only native daemon wiring checks for facts-only refresh after 24
 hours. Actual unattended due/startup/reconnect execution still needs loaded
 integration validation; invoking Refresh manually does not prove that schedule.
@@ -144,7 +164,10 @@ running, and the first Publish review states that the page refreshes daily.
 There is no separate permission to enable by default. An explicit Action-policy
 override can still disable unattended refresh or require approval; the daemon
 does not open an approval prompt. Refresh cannot resume a paused page, widen
-fields or apply drafts. Producing a snippet is separate from actually copying it.
+fields or apply drafts. If the repository host can't
+be reached, Refresh updates the facts and keeps the last published links for the
+repositories it couldn't check.
+Producing a snippet is separate from actually copying it.
 
 Pause hides public facts while retaining the applied edition; Resume uses its
 existing consent without applying a draft. Unpublish erases the public edition

@@ -1,3 +1,7 @@
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { getActivePrismaRuntime } from '@/storage/db';
+
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
 import type { HomeSessionPublisherAuthority } from './hasExactCurrentPublisherAuthorityInTx';
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
@@ -14,9 +18,13 @@ import { emitPendingChanged } from './publishPendingMutation';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { RETURNED_CONDITIONAL_STEER_REASON } from './selectPendingProviderInvocation';
+import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
-export function readPendingFollowWakeCoalescingSource(inputAdmissionReceipt: unknown): string | undefined {
-    return readSessionFollowWakeCoalescingSourceV1(readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt)?.followDeliveryV1);
+export function readPendingFollowWakeCoalescingSource(
+    inputAdmissionReceipt: unknown,
+    role?: Parameters<typeof readSessionFollowWakeCoalescingSourceV1>[1],
+): string | undefined {
+    return readSessionFollowWakeCoalescingSourceV1(readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt)?.followDeliveryV1, role);
 }
 
 function isQuietPendingContext(receipt: SessionInputAdmissionReceiptV1 | undefined, autonomousExchangeCause: string | null): boolean {
@@ -37,9 +45,10 @@ export async function readInheritedUndispatchedPendingInTx(
     const distinctLocalIds = [...new Set(localIds)];
     if (distinctLocalIds.length === 0) return [];
     const matched: string[] = [];
-    for (const chunk of portableQueryChunks({ values: distinctLocalIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+    for (const chunk of portableQueryChunks({ values: distinctLocalIds, bindingsPerValue: 1, fixedBindings: 6 })) {
         const claimed = await tx.sessionPendingMessage.findMany({
-            where: { sessionId, localId: { in: [...chunk] }, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null },
+            where: { sessionId, localId: { in: [...chunk] }, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null,
+                AND: ordinaryPendingMessageWhere() },
             select: { localId: true },
         });
         for (const row of claimed) matched.push(row.localId);
@@ -57,10 +66,10 @@ export async function blockUnprovenPendingClaimsInTx(
     retainedLocalIds: readonly string[] = [],
     deliveryFailure?: Prisma.InputJsonValue,
 ): Promise<number> {
-    const claimed = { sessionId, status: 'queued', deliveryState: 'delivering' } as const;
+    const claimed = { sessionId, status: 'queued', deliveryState: 'delivering', AND: ordinaryPendingMessageWhere() } as const;
     const data = { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
         ...(deliveryFailure === undefined ? {} : { deliveryFailure }) } as const;
-    if (retainedLocalIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 5 })) {
+    if (retainedLocalIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 8 })) {
         return (await tx.sessionPendingMessage.updateMany({
             where: { ...claimed, ...(retainedLocalIds.length ? { localId: { notIn: [...retainedLocalIds] } } : {}) }, data })).count;
     }
@@ -68,7 +77,7 @@ export async function blockUnprovenPendingClaimsInTx(
     const ids = (await tx.sessionPendingMessage.findMany({ where: claimed, select: { id: true, localId: true } }))
         .filter(row => row.localId === null || !retained.has(row.localId)).map(row => row.id);
     let count = 0;
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 5 })) {
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 8 })) {
         count += (await tx.sessionPendingMessage.updateMany({ where: { ...claimed, id: { in: [...chunk] } }, data })).count;
     }
     return count;
@@ -89,12 +98,52 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
         const placed = readRetainedSessionMachineBinding({ ...session, id: sessionId });
         if (placed && placed.machineId !== binding.machineId) return null;
         const blocked = await tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId: null,
-            status: 'queued', deliveryState: 'delivering' } });
+            status: 'queued', deliveryState: 'delivering', AND: ordinaryPendingMessageWhere() } });
         if (await blockUnprovenPendingClaimsInTx(tx, sessionId) === 0) return null;
         const change = await applyPendingSessionStateChange({ tx, sessionId, pendingBlockedCountDelta: blocked });
         return transactionResult(() => ({ ...change, recipientCursors: resolveSessionAccountChangePublications(change.recipientCursors) }));
     });
     if (settled) await emitPendingChanged({ sessionId, changedByAccountId: binding.accountId, ...settled });
+}
+
+/** Release the inputs the retiring publisher never dispatched, including those a failed replacement left waiting. */
+export async function releaseUndispatchedPendingInputsInTx(
+    tx: Tx,
+    sessionId: string,
+    target?: SessionInputMachineTargetV1,
+): Promise<number> {
+    const where = {
+        sessionId,
+        targetExecutionRunId: null,
+        status: 'queued',
+        deliveryState: 'blocked',
+        deliveryBlockedReason: { in: ['host_retired_before_dispatch', 'runtime_config_blocked'] },
+    } satisfies Prisma.SessionPendingMessageWhereInput;
+    const data = { deliveryState: null, deliveryBlockedReason: null, providerAction: null,
+        deliveryFailure: getActivePrismaRuntime().DbNull };
+
+    const blocked = await tx.sessionPendingMessage.findMany({
+        where,
+        select: { id: true, deliveryBlockedReason: true, deliveryFailure: true, inputAdmissionReceipt: true },
+    });
+    const held = blocked.filter(row => row.deliveryBlockedReason === 'host_retired_before_dispatch'
+        || SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data?.failureCause?.actionCause?.phase
+            === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE);
+    if (!target) {
+        for (const ids of portableQueryChunks({ values: held.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
+            if (ids.length) await tx.sessionPendingMessage.updateMany({ where: { id: { in: [...ids] } }, data });
+        }
+        return held.length;
+    }
+    for (const row of held) {
+        const receipt = placeInputAdmissionReceipt(row.inputAdmissionReceipt, target);
+        await tx.sessionPendingMessage.update({
+            where: { id: row.id },
+            data: { ...data, ...(receipt ? { inputAdmissionReceipt: receipt } : {}) },
+            select: { id: true },
+        });
+    }
+    return held.length;
 }
 
 /**
@@ -104,7 +153,8 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
  */
 export async function moveWaitingInputsToMachineInTx(tx: Tx, target: SessionInputMachineTargetV1): Promise<void> {
     const waiting = await tx.sessionPendingMessage.findMany({
-        where: { sessionId: target.sessionId, targetExecutionRunId: null, status: 'queued', deliveryState: null },
+        where: { sessionId: target.sessionId, targetExecutionRunId: null, status: 'queued', deliveryState: null,
+            AND: ordinaryPendingMessageWhere() },
         select: { id: true, inputAdmissionReceipt: true, requestedAction: true },
     });
     for (const row of waiting) {
@@ -143,14 +193,15 @@ export async function isRetainedPendingContextForPublisherInTx(
     }>,
     publisher: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority,
     followWakeSource?: string,
+    quietReport = false,
 ): Promise<boolean> {
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     return row.status === 'queued'
         && row.targetExecutionRunId === null
         && (row.deliveryState === 'delivering' || (row.deliveryState === 'blocked'
             && row.deliveryBlockedReason === 'delivery_outcome_uncertain'))
-        && (isQuietPendingContext(receipt, row.autonomousExchangeCause)
+        && (quietReport || isQuietPendingContext(receipt, row.autonomousExchangeCause)
             || (followWakeSource !== undefined && row.deliveryState === 'delivering'
-                && readSessionFollowWakeCoalescingSourceV1(receipt?.followDeliveryV1) === followWakeSource))
+                && readSessionFollowWakeCoalescingSourceV1(receipt?.followDeliveryV1, 'held_wake') === followWakeSource))
         && await isSessionInputTargetCurrentForPublisherInTx(tx, row.inputAdmissionReceipt, publisher);
 }

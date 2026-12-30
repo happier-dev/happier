@@ -1,3 +1,4 @@
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { storage } from '@/sync/domains/state/storageStore';
 import { listSessionListLookupServerSessions } from '@/sync/domains/session/listing/sessionListLookupState';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -24,8 +25,12 @@ export function readSessionChooserPage(request: SessionChooserPageRequest, optio
     const query = request.query.trim().toLocaleLowerCase();
     const focusedSession = getFocusedSessionAddress();
     const { serverId, requireImageInput = true } = options;
-    const candidates = sortSessionSelectionCandidates(readSessionSelectionSnapshot().filter(isWritableSessionSelectionCandidate).filter(session =>
-        (serverId === undefined || session.serverId === serverId) && (!query || getSessionName(session).toLocaleLowerCase().includes(query)),
+    const isSessionVisible = readSessionRecordingVisibility();
+    const candidates = sortSessionSelectionCandidates(readSessionSelectionSnapshot().filter(session =>
+        (serverId === undefined || session.serverId === serverId)
+        && isWritableSessionSelectionCandidate(session)
+        && isSessionVisible({ serverId: session.serverId, sessionId: session.id })
+        && (!query || getSessionName(session).toLocaleLowerCase().includes(query)),
     ), { focusedSession, mruOrder: readSessionMruOrder() });
     const page = candidates.slice(request.offset, request.offset + request.limit);
     return { rows: projectSessionSelectionRows(page, {

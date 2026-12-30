@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { SessionListRowViewport } from './sessionListRowViewport';
@@ -40,7 +41,7 @@ import type {
     RegisterSessionListTreeRowBounds,
     UnregisterSessionListTreeRowBounds,
 } from './SessionListHeaderFrame';
-import { deleteSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { deleteExistingSessionDraft } from '@/components/sessions/drafts/deleteExistingSessionDraft';
 import { useSessionListRowExistingDraft } from './useSessionListRowExistingDraft';
 import type { SessionItemProps } from './SessionItem';
 import { useEffectiveSessionAppearanceColor } from '@/hooks/session/useSessionAppearance';
@@ -89,7 +90,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     onMoveUp?: () => void;
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
     onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
-    onSetTagsSessionKey: ((sessionKey: string, newTags: string[]) => void) | null;
+    onSetTagsSessionKey: ((sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
     overlayShared: TreeDropOverlaySharedValues;
@@ -156,9 +157,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     const sessionId = props.item.sessionId;
     const hasDraft = draft !== null;
     const onDeleteDraft = React.useMemo(() => (draftScope && hasDraft
-        ? async (): Promise<void> => {
-            await deleteSessionDraft({ scope: draftScope, address: { kind: 'session', sessionId } });
-        }
+        ? () => deleteExistingSessionDraft({ scope: draftScope, sessionId })
         : undefined), [draftScope, hasDraft, sessionId]);
     const audiencePresentationsBySessionKey = React.useMemo(
         () => (rowKey && props.audience !== undefined ? new Map([[rowKey, props.audience]]) : undefined),

@@ -830,7 +830,7 @@ describe('ProviderIdentityItems', () => {
         });
         expect(Modal.alert).toHaveBeenLastCalledWith(
             'common.error',
-            'errors.operationFailed',
+            'errors.serverError',
         );
         const presented = vi.mocked(Modal.alert).mock.calls.flat().join('\n');
         expect(presented).not.toContain('Internal Server Error');
@@ -872,7 +872,7 @@ describe('ProviderIdentityItems', () => {
             await onPress();
         });
         // The row action runs detached from its press, so its terminal alert marks the end of the attempt.
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'errors.operationFailed'));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsProviders.links.failedToOpen'));
 
         expect(shared.pendingConnectAtRequest).toMatchObject({ provider: 'github', returnTo: '/settings/account' });
         expect(await TokenStorage.getPendingExternalConnect()).toBeNull();

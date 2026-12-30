@@ -2,10 +2,10 @@ import * as privacyKit from 'privacy-kit';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { CanvasEditAcceptTransportInputV1, DocEditAcceptTransportInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { prepareDocEditBodyV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { prepareDocEditV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { artifactSupportsProseCollaborationV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1Schema, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { DiscussionCanvasEditProposalContentV1Schema, DiscussionDocEditProposalContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DocEditProposalDispositionV1Schema, type DocEditProposalDispositionV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageRefV1Schema, type DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -40,6 +40,7 @@ type PreparedArtifactEditProposalDecision = Readonly<{
     artifactId: string;
     expectedRevision: ArtifactRevisionV1;
     body: Readonly<{ bytes: Uint8Array; expectedVersion: number }>;
+    acceptedRange?: ReturnType<typeof prepareDocEditV1>['acceptedRange'];
 }>;
 export type ArtifactEditProposalDecisionResult = Readonly<{
     ok: true; disposition: SettledDisposition;
@@ -134,7 +135,7 @@ function plainPreparationMatches(prepared: PreparedArtifactEditProposalDecision,
         && body.success && body.data.body === expected.body;
 }
 
-function prepareCandidate(candidate: Extract<ReturnType<typeof parsePlainCandidate>, { ok: true }>, expectedRevision: ArtifactRevisionV1): PreparedArtifactEditProposalDecision | ProposalFailure {
+function prepareCandidate(candidate: Extract<ReturnType<typeof parsePlainCandidate>, { ok: true }>, expectedRevision: ArtifactRevisionV1, accountId: string): PreparedArtifactEditProposalDecision | ProposalFailure {
     const resource = projectPlainArtifactContent(candidate.artifact);
     if (!resource || !artifactSupportsProseCollaborationV1(resource) || typeof resource.body !== 'string') {
         return { ok: false, error: 'doc_edit_proposal_prose_required' };
@@ -143,10 +144,11 @@ function prepareCandidate(candidate: Extract<ReturnType<typeof parsePlainCandida
     if (expectedRevision.headerVersion !== candidate.artifact.headerVersion
         || expectedRevision.bodyVersion !== candidate.artifact.bodyVersion) return { ok: false, error: 'version-mismatch' };
     try {
-        const body = prepareDocEditBodyV1({ proposal: candidate.proposal, ref: candidate.proposal.target.ref,
+        const { body, acceptedRange } = prepareDocEditV1({ proposal: candidate.proposal, ref: candidate.proposal.target.ref,
             revision: { headerVersion: candidate.artifact.headerVersion, bodyVersion: candidate.artifact.bodyVersion }, source: resource.body });
-        return { ok: true, artifactId: candidate.artifact.id, expectedRevision,
-            body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body })), expectedVersion: expectedRevision.bodyVersion } };
+        return { ok: true, artifactId: candidate.artifact.id, expectedRevision, acceptedRange,
+            body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
+                body, candidate.artifact.owner, { kind: 'person', accountId }))), expectedVersion: expectedRevision.bodyVersion } };
     } catch (error) {
         return { ok: false, error: error instanceof Error && error.message === 'version_mismatch' ? 'version-mismatch' : 'doc_edit_proposal_invalid' };
     }
@@ -235,7 +237,7 @@ export async function decideArtifactEditProposalInTx(tx: Tx, input: ArtifactEdit
             const candidate = parsePlainCandidate(input, { ...stored.value, source: stored.value.source }, doc.artifact);
             if (!candidate.ok) return candidate;
             if (doc.artifact.encryptionMode === 'plain') {
-                prepared = prepareCandidate(candidate, input.expectedRevision);
+                prepared = prepareCandidate(candidate, input.expectedRevision, input.actorAccountId);
                 if (prepared.ok && input.preparation && (input.preparation.doc.ref.serverId !== input.proposalRef.discussion.serverId
                     || !plainPreparationMatches(prepared, input.preparation))) return { ok: false, error: 'doc_edit_proposal_invalid' };
             } else if (input.expectedRevision.headerVersion !== doc.artifact.headerVersion
@@ -250,7 +252,8 @@ export async function decideArtifactEditProposalInTx(tx: Tx, input: ArtifactEdit
         if (!updated.body) throw new ArtifactEditProposalAtomicityError();
         artifactUpdate = updated;
         next = { state: 'accepted', acceptedRevision: { headerVersion: prepared.expectedRevision.headerVersion,
-            bodyVersion: updated.body.version }, decidedBy };
+            bodyVersion: updated.body.version },
+            ...(prepared.acceptedRange ? { acceptedRange: prepared.acceptedRange } : {}), decidedBy };
     } else next = { state: 'declined', decidedBy };
     if (!await setDocEditProposalDispositionInTx(tx, { proposalRef: input.proposalRef, expectedDisposition: 'open', disposition: next })) {
         throw new ArtifactEditProposalAtomicityError();

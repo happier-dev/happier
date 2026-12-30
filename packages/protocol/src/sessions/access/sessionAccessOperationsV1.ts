@@ -5,7 +5,7 @@ import { AccountPqEnrollmentFactsV1Schema } from '../../crypto/accountPqEnrollme
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
 import { PrivateLabelReadV1Schema } from '../../crypto/privateLabelSchemaV1.js';
-import { PrincipalRefV1Schema, TeamPrincipalRefV1Schema, GroupPrincipalRefV1Schema } from '../../teams/principal.js';
+import { AccountPrincipalRefV1Schema, PrincipalRefV1Schema, TeamPrincipalRefV1Schema, GroupPrincipalRefV1Schema } from '../../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
 import { SessionAccessGrantV1Schema, SessionAccessLevelV1Schema, SessionGrantMutationV1Schema, type SessionAccessLevelV1 } from './sessionAccessGrantV1.js';
 import { SessionAccessAccountSummaryV1Schema } from './sessionAccessPrincipalV1.js';
@@ -16,8 +16,13 @@ import {
   SessionEffectiveAccessV1Schema,
   type SessionAccessGrantCapabilityValueV1,
 } from './sessionEffectiveAccessV1.js';
-import { SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
-export { SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
+import { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1, SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
+export { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1, SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
+
+/** Submitted direct recipients that the Home refused during Session creation. */
+export const SessionInitialAccessIneligibleSubjectsV1Schema = lazyZodSchema(() =>
+  z.array(PrincipalRefV1Schema).check(z.minLength(1)),
+);
 
 /** A Team that can satisfy this member's refused grant inspection. */
 export const SessionAccessGrantListSignInRefusalV1Schema = lazyZodSchema(() => z.strictObject({
@@ -25,11 +30,12 @@ export const SessionAccessGrantListSignInRefusalV1Schema = lazyZodSchema(() => z
   signInTeamId: z.string().check(z.minLength(1)),
 }));
 
-/** Manager-only preview of the current context policy; the grant writer rechecks at commit. */
+/** Manager-only preview of context policy and, on request, recipient transcript access. */
 export const SessionAccessCandidatesInspectRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionId: z.string().check(z.minLength(1)),
   subjects: z.array(PrincipalRefV1Schema),
+  includeRecipientReadAccess: z.optional(z.boolean()),
 }));
 export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -37,7 +43,15 @@ export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() =
     teamId: z.string().check(z.minLength(1)), name: z.string(), archived: z.boolean(),
     externalSharingReason: z.nullable(SessionAccessErrorCodeV1Schema),
   })),
-  candidates: z.array(z.strictObject({ subject: PrincipalRefV1Schema, reason: z.nullable(SessionAccessErrorCodeV1Schema) })),
+  candidates: z.array(z.strictObject({
+    subject: PrincipalRefV1Schema,
+    reason: z.nullable(SessionAccessErrorCodeV1Schema),
+    /** Omitted for non-Account subjects or when current access cannot be determined. */
+    canReadSession: z.optional(z.boolean()),
+    /** Returned on request when the Account can read after using the Team’s sign-in. */
+    canReadSessionAfterTeamSignIn: z.optional(z.literal(true)),
+    canAnswerQuestion: z.optional(z.boolean()),
+  })),
 }));
 export type SessionAccessCandidatesInspectResponseV1 = z.infer<typeof SessionAccessCandidatesInspectResponseV1Schema>;
 
@@ -291,21 +305,27 @@ export const SetSessionAccessGrantRequestV1Schema = lazyZodSchema(() => z.strict
   }
 })));
 export type SetSessionAccessGrantRequestV1 = z.infer<typeof SetSessionAccessGrantRequestV1Schema>;
-/** Why nobody but the owner can read a Session yet: its conversation is not published to the Home. */
-export const SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 = 'session_transcript_not_shareable' as const;
 /** Said beside a recorded grant: it is kept, and takes effect with the import. */
 export const SESSION_ACCESS_GRANT_AFTER_IMPORT_NOTE_V1 = {
   code: SESSION_TRANSCRIPT_NOT_SHAREABLE_V1,
   message: 'Access is saved. They see this Session only once its conversation is imported into Happier; you need not add them again.',
 } as const;
-export const SetSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({
-  changed: z.boolean(), grant: SessionAccessGrantV1Schema,
-  note: z.optional(z.strictObject({ code: z.literal(SESSION_TRANSCRIPT_NOT_SHAREABLE_V1), message: z.string() })),
-}));
+export const SetSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    changed: z.boolean(), grant: SessionAccessGrantV1Schema,
+    /** Present for minimum View grants, including when the existing grant is retained. */
+    canOpen: z.optional(z.boolean()),
+    alreadyHadAccess: z.optional(z.literal(true)),
+    note: z.optional(z.strictObject({ code: z.literal(SESSION_TRANSCRIPT_NOT_SHAREABLE_V1), message: z.string() })),
+  }),
+  // The account already reads under an existing entitlement. No direct grant is returned.
+  z.strictObject({ changed: z.literal(false), alreadyHadAccess: z.literal(true), subject: AccountPrincipalRefV1Schema }),
+]));
 export type SetSessionAccessGrantResponseV1 = z.infer<typeof SetSessionAccessGrantResponseV1Schema>;
 
 export const RemoveSessionAccessGrantRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)), subject: PrincipalRefV1Schema,
+  onlyUnapprovedView: z.optional(z.literal(true)),
 }));
 export type RemoveSessionAccessGrantRequestV1 = z.infer<typeof RemoveSessionAccessGrantRequestV1Schema>;
 export const RemoveSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({

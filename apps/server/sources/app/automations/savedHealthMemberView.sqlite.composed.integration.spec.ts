@@ -58,6 +58,7 @@ import { createRotatedE2eeAccount, type RotatedE2eeAccountFixture } from '@/test
 import { seedSavedChecksEnvironment } from './savedHealthEnvironment.testkit';
 import * as installationStore from '../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -254,6 +255,7 @@ async ({ mode, checkSessionIsolation }) => {
             } finally { await kit.dispose(); }
         } };
         registerExternalActionRoutes(app, { dispatch: async request => executeExternalAction({
+            receivingCustody: testAccountActionCustody,
             actionId: request.actionId, envelope: request.envelope, principal: request.principal,
             ...(request.executionAuthorization ? { executionAuthorization: request.executionAuthorization } : {}),
             ...(request.admittedMachine ? { machineAdmission: request.admittedMachine } : {}),

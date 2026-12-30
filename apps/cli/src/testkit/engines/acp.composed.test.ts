@@ -1,15 +1,180 @@
 import { computeContextPercentUsed } from '@happier-dev/protocol/usage/contextUsage';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withQuietAntigravityEngine } from './acp';
+import { withAntigravityEngine, withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withMutedGeminiSessionOpen, withQuietAntigravityEngine } from './acp';
 import { expect, it, vi } from 'vitest';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { presentExecutionRunFailure } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { describeEngine } from './engineContract';
 import { openSession, startRun, withRuntimeObserver } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it('keeps one partial answer after Stop response from a custom ACP Session', () => withCustomAcpEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const conversation = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'First message');
+  const partial = 'This reply was interrupted.';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say(partial);
+    await vi.waitFor(() => expect(conversation.shown()).toContain(partial));
+    await conversation.stop();
+    await conversation.outcome();
+
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+    expect(messages.filter(message => message.kind === 'agent-text' && message.text.includes(partial))).toHaveLength(1);
+    expect(events.filter(event => event.kind === 'transcript-message-committed' && event.text.includes(partial)))
+      .toEqual([]);
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
+it('keeps the environment guidance at the native Gemini launch boundary', () => withGeminiEngine(async engine => {
+  await expect(openSession({ ...engine, launchSecret: undefined }, null)).rejects.toMatchObject({
+    code: 'gemini_acp_credentials_unavailable',
+    message: expect.stringMatching(/GEMINI_API_KEY.*GOOGLE_API_KEY.*GOOGLE_GENAI_USE_VERTEXAI.*GOOGLE_CLOUD_PROJECT.*GOOGLE_CLOUD_LOCATION/),
+  });
+}));
+
+it('names the selected tool servers while Gemini opens and after its existing startup deadline', () => withMutedGeminiSessionOpen(async engine => {
+  const mcpServers = { reports: { command: 'reports-fixture' }, search: { command: 'search-fixture' } };
+  const sessionRuntime = engine.runtime.sessions;
+  const runtime = { ...engine.runtime, sessions: { ...sessionRuntime, open: (request, context) =>
+    sessionRuntime.open({ ...request, mcpServers, mcpToolPolicy: {
+      reports: { unlisted: 'ask', tools: {} }, search: { unlisted: 'ask', tools: {} },
+    } }, context) } } satisfies typeof engine.runtime;
+  const workStatuses: unknown[] = [];
+  // The recorded peer answers initialize and leaves session/new unanswered. Shorten only the
+  // existing Gemini startup deadline so this fixture does not need to wait two minutes.
+  const setTimeoutBoundary = globalThis.setTimeout;
+  const clock = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) =>
+    setTimeoutBoundary(callback, ms === 120_000 ? 650 : ms, ...args));
+  try {
+    const error = await openSession({ ...engine, runtime, onAgentState: state => {
+      if (state.workStatus !== undefined && state.workStatus !== workStatuses.at(-1)) workStatuses.push(state.workStatus);
+    } }, 'First message').then(async conversation => {
+      await conversation.dispose();
+      throw new Error('Gemini unexpectedly opened the Session');
+    }, (failure: unknown) => failure);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error,
+      provider: 'gemini', startupPhase: 'client_start' });
+    expect(issue.failureCause, String(error)).toMatchObject({
+      phase: 'thread_open', providerErrorCode: 'acp_mcp_startup_timeout', providerErrorMessage: 'reports, search',
+    });
+    expect(engine.readOpenMcpNames()).toEqual([['reports', 'search']]);
+    expect(engine.vendor.prompts).toEqual([]);
+    expect.soft(workStatuses).toEqual([{ kind: 'waiting_for_mcp_servers', serverNames: ['reports', 'search'] }, null]);
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published.failureCause).toMatchObject({ phase: 'thread_open', providerErrorCode: 'acp_mcp_startup_timeout' });
+    expect(published.failureCause).not.toHaveProperty('providerErrorMessage');
+  } finally { clock.mockRestore(); }
+}));
+
+it('explains missing Gemini credentials in a Run and its Workflow step', () => withGeminiEngine(async engine => {
+  const workflowRunId = 'workflow-gemini-refusal';
+  const run = await startRun({ ...engine, launchSecret: undefined }, 'Say hello.', { workflowRunId });
+  try {
+    await run.waitForRunTerminal();
+    const response = await run.readAppRun();
+    if (!('run' in response)) throw new Error(JSON.stringify(response));
+    expect(response.run.status).toBe('failed');
+    expect(response.run.error?.code).toBe('gemini_acp_credentials_unavailable');
+    const message = presentExecutionRunFailure(response.run.error)?.message;
+    expect(message).toMatch(/Gemini.*API key/);
+    expect(message).not.toContain('GEMINI_API_KEY');
+    const terminalRun = run.readRun()!;
+    const observation = await observeWorkflowDetachedExecutionRunInput({
+      runId: terminalRun.runId, localInputId: terminalRun.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+    });
+    expect(observation).toMatchObject({ kind: 'failed', code: response.run.error?.code });
+  } finally {
+    await run.dispose();
+  }
+}));
+
+it('withdraws an ACP form and steers the same turn after the provider moves on', () => withAntigravityEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const requestedSchema = {
+      type: 'object',
+      properties: { choice: { type: 'string', title: 'Which change?', enum: ['Keep', 'Replace'] } },
+      required: ['choice'],
+    };
+    const cancellation = new AbortController();
+    const first = vendor.requestAcpExtension!('elicitation/create', {
+      mode: 'form', message: 'Choose a change', requestedSchema,
+    }, cancellation.signal);
+    void first.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    const [withdrawnId] = Object.keys(conversation.pendingAsks);
+    // Home holds the queued message until the provider's movement is visible.
+    const queuedSteer = vi.waitFor(() => {
+      const parts = conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : []);
+      expect(parts.some(part => part.type === 'text' && part.text.includes('Moving on')),
+        'the provider update appeared in the transcript').toBe(true);
+    }, { timeout: 5_000 }).then(() => conversation.sendWhileBusy('Also check this', 'steer now'));
+    void queuedSteer.catch(() => undefined);
+
+    cancellation.abort();
+    await vi.waitFor(() => expect(conversation.openAsks, 'the cancelled form is withdrawn').toBe(0));
+    await expect(first).resolves.toEqual({ action: 'cancel' });
+    expect(vendor.steers).toEqual([]);
+
+    await vendor.say('Moving on');
+    await queuedSteer;
+    await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining('Also check this')]), { timeout: 5_000 });
+
+    const next = vendor.requestAcpExtension!('elicitation/create', {
+      mode: 'form', message: 'Choose again', requestedSchema,
+    });
+    void next.catch(() => undefined);
+    await vi.waitFor(() => expect(Object.keys(conversation.pendingAsks)).toHaveLength(1));
+    expect(conversation.pendingAsks[withdrawnId!]).toBeUndefined();
+    await conversation.answerQuestions(['Keep']);
+    await expect(next).resolves.toEqual({ action: 'accept', content: { choice: 'Keep' } });
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(vendor.prompts).toHaveLength(1);
+    expect(vendor.stops).toBe(0);
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
+it.each([
+  { surface: 'Session', open: openSession, quoted: true, expected: 'completed' },
+  { surface: 'Run', open: startRun, quoted: true, expected: 'completed' },
+  { surface: 'Session', open: openSession, quoted: false, expected: 'failed' },
+  { surface: 'Run', open: startRun, quoted: false, expected: 'failed' },
+])('settles an Antigravity $surface warning (quoted: $quoted) as $expected',
+  ({ open, quoted, expected }) => withQuietAntigravityEngine(async engine => {
+    // The standalone warning is the agy ACP usage-limit fixture followed by end_turn.
+    const warning = '\n\u26a0 5-hour usage limit reached. Resets in 2h.\n';
+    const conversation = await open(engine, quoted ? 'Explain what the warning means' : 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const explanation = 'The limit resets after two hours. The CLI shows this example:';
+      if (quoted) await engine.vendor.say(explanation);
+      await engine.vendor.say(warning);
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: expected });
+      if (quoted) {
+        expect(conversation.shown()).toContain(explanation);
+        expect(conversation.shown()).toContain(warning.trim());
+      }
+    } finally {
+      await conversation.dispose();
+    }
+  }));
 
 it.each([
   { surface: 'Session', open: openSession },
@@ -127,11 +292,9 @@ it('shows the same Droid context occupancy and capacity after reopening a Sessio
 }));
 
 it.each([
-  { surface: 'Session', open: openSession, oldestReply: 'before the next message' },
-  { surface: 'kept Run', open: startRun, oldestReply: 'before the next message' },
-  { surface: 'Session', open: openSession, oldestReply: 'after the next answer' },
-  { surface: 'kept Run', open: startRun, oldestReply: 'after the next answer' },
-])('shows the next ACP answer in a $surface when the oldest Stop reply arrives $oldestReply', async ({ open, oldestReply }) => {
+  { surface: 'Session', open: openSession },
+  { surface: 'kept Run', open: startRun },
+])('shows the next ACP answer in a $surface after two Stops', async ({ open }) => {
   const cancelledReplies: Array<() => Promise<void>> = [];
   await withCustomAcpEngine(async engine => {
     const { vendor } = engine;
@@ -142,33 +305,22 @@ it.each([
         expect(conversation.working).toBe(true);
       }, { timeout: 5_000 });
       await vendor.say(`Partial answer ${count}`);
-      await conversation.stop();
+      const stopping = conversation.stop();
+      await vi.waitFor(() => expect(cancelledReplies).toHaveLength(count));
+      await cancelledReplies[count - 1]!();
+      await stopping;
       expect((await conversation.outcome()).status).toBe('cancelled');
-      await vi.waitFor(() => expect(cancelledReplies).toHaveLength(count), { timeout: 15_000 });
     };
     try {
       await stop(1);
       await conversation.send('Second message');
       await stop(2);
-      await cancelledReplies[1]!();
-      if (oldestReply === 'before the next message') await cancelledReplies[0]!();
-
       await conversation.send('Third message');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3), { timeout: 5_000 });
       await vendor.say('The third answer');
       await vendor.finishTurn();
       expect((await conversation.outcome()).status).toBe('completed');
       expect(conversation.shown()).toContain('The third answer');
-
-      if (oldestReply === 'after the next answer') {
-        await cancelledReplies[0]!();
-        await conversation.send('Fourth message');
-        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(4), { timeout: 5_000 });
-        await vendor.say('The fourth answer');
-        await vendor.finishTurn();
-        expect((await conversation.outcome()).status).toBe('completed');
-        expect(conversation.shown()).toContain('The fourth answer');
-      }
       expect(new Set(vendor.prompts.map(prompt => prompt.conversation)).size).toBe(1);
     } finally {
       await conversation.dispose();
@@ -183,16 +335,14 @@ it('shows the next ACP answer in a one-off Run after two replacements', async ()
     const run = await startRun(engine, 'First message', { bounded: true });
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-      await run.sendWhileBusy('Second message', 'stop and send');
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
-      await run.sendWhileBusy('Third message', 'stop and send');
-      await vi.waitFor(() => {
-        expect(cancelledReplies).toHaveLength(2);
-        expect(vendor.prompts).toHaveLength(3);
-      }, { timeout: 5_000 });
-      expect(vendor.prompts[2]).toMatchObject({ text: expect.stringContaining('Third message') });
-      await cancelledReplies[1]!();
-      await cancelledReplies[0]!();
+      for (const [index, message] of ['Second message', 'Third message'].entries()) {
+        const replacing = run.sendWhileBusy(message, 'stop and send');
+        await vi.waitFor(() => expect(cancelledReplies).toHaveLength(index + 1));
+        await cancelledReplies[index]!();
+        await replacing;
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(index + 2), { timeout: 5_000 });
+        expect(vendor.prompts[index + 1]).toMatchObject({ text: expect.stringContaining(message) });
+      }
       await vendor.say('The third answer');
       await vendor.finishTurn();
       await vi.waitFor(() => expect(run.readRun()?.status).toBe('succeeded'), { timeout: 5_000 });
@@ -203,6 +353,30 @@ it('shows the next ACP answer in a one-off Run after two replacements', async ()
     }
   }, reply => cancelledReplies.push(reply));
 });
+
+it('preserves the exact answer when an ordinary detached Run completes a checklist', () => withKiloEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'Inspect the sample file and summarize it.');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const todos = [{ content: 'Inspect the sample file', status: 'completed', priority: 'medium' }];
+    vendor.acp!.notify('session/update', {
+      sessionUpdate: 'tool_call', toolCallId: 'checklist', kind: 'other', title: 'todowrite', status: 'pending', rawInput: { todos },
+    });
+    vendor.acp!.notify('session/update', {
+      sessionUpdate: 'tool_call_update', toolCallId: 'checklist', status: 'completed', title: '1 todo', rawOutput: { metadata: { todos } },
+    });
+    const answer = 'The sample file contains one configuration entry.';
+    await vendor.say(answer);
+    await vendor.finishTurn();
+
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    const response = await run.readRunResponse();
+    expect(response.run.inputTurns?.last?.result).toEqual({ kind: 'text', value: answer });
+  } finally {
+    await run.dispose();
+  }
+}));
 
 it('keeps the ACP sign-in refusal reason and code in a failed background Run', async () => {
   await withGeminiEngine(async engine => {

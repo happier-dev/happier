@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { RawRecordSchema, normalizeRawMessage, type NormalizedMessage } from "../raw/index.js";
 import { createReducer, projectSidechainMessages, reducer } from "./index.js";
+import { bufferOrphanToolResult, drainOrphanToolResults, type OrphanToolResultBucket } from './helpers/orphanToolResults.js';
 
 function toolMessage(params: Readonly<{
   id: string;
@@ -35,6 +36,235 @@ function toolMessage(params: Readonly<{
       : {}),
   };
 }
+
+function childResult(sidechainId?: string): NormalizedMessage {
+  return {
+    id: 'result', seq: 5, localId: 'result-local', createdAt: 1_200, rowUpdatedAt: 1_200,
+    role: 'agent', isSidechain: sidechainId !== undefined, sidechainId,
+    content: [{
+      type: 'tool-result', tool_use_id: 'call-1', is_error: false,
+      uuid: 'result-block', parentUUID: null, content: { exitCode: 0 },
+    }],
+  };
+}
+
+function childCall(sidechainId: string): NormalizedMessage {
+  return {
+    ...toolMessage({ id: `call-${sidechainId}`, input: { command: 'build' } }),
+    seq: 4, localId: null, isSidechain: true, sidechainId,
+  };
+}
+
+function projectedChild(state: ReturnType<typeof createReducer>, sidechainId: string) {
+  const rows = projectSidechainMessages(state, sidechainId);
+  expect(rows).toHaveLength(1);
+  const card = rows[0];
+  if (card?.kind !== 'tool-call') throw new Error('expected a child tool card');
+  return card;
+}
+
+describe('child transcript results', () => {
+  it('settles only the matching child when its failure arrives before its call', () => {
+    const state = createReducer();
+    const result = childResult('agent-child');
+    if (result.role !== 'agent' || result.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [{
+      ...result, content: [{ ...result.content[0], is_error: true, content: { exitCode: 1 } }],
+    }], null);
+    expect(projectSidechainMessages(state, 'agent-child')).toEqual([]);
+
+    reducer(state, [childCall('sibling')], null);
+    const sibling = projectedChild(state, 'sibling');
+    expect(sibling.tool.state).toBe('running');
+
+    reducer(state, [childCall('agent-child')], null);
+    expect(projectedChild(state, 'agent-child').tool).toMatchObject({ state: 'error', result: { exitCode: 1 } });
+    expect(projectedChild(state, 'sibling')).toBe(sibling);
+  });
+
+  it('projects both Run results after their calls load on separate older pages', () => {
+    const state = createReducer();
+    const first = childResult('first-run');
+    const second = childResult('second-run');
+    if (second.role !== 'agent' || second.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [first, {
+      ...second, id: 'second-result', seq: 6,
+      content: [{ ...second.content[0], uuid: 'second-block', content: { stdout: 'second' } }],
+    }], null);
+    reducer(state, [childCall('second-run')], null);
+    expect(projectedChild(state, 'second-run').tool).toMatchObject({ state: 'completed', result: { stdout: 'second' } });
+    reducer(state, [childCall('first-run')], null);
+    expect(projectedChild(state, 'first-run').tool).toMatchObject({ state: 'completed', result: { exitCode: 0 } });
+  });
+
+  it('publishes the finished child under its hosted tool when the call page arrives', () => {
+    const state = createReducer();
+    const parent: NormalizedMessage = {
+      id: 'host-row', seq: 1, localId: null, createdAt: 1_000, role: 'agent', isSidechain: false,
+      content: [{
+        type: 'tool-call', id: 'hosted', name: 'Task', input: { prompt: 'Check the file' },
+        description: null, uuid: 'host-block', parentUUID: null,
+      }],
+    };
+    reducer(state, [parent, childResult('hosted')], null);
+    const update = reducer(state, [childCall('hosted')], null);
+    expect(update.messages).toMatchObject([{
+      realID: 'host-row',
+      children: [{ kind: 'tool-call', realID: 'call-hosted', tool: { state: 'completed', result: { exitCode: 0 } } }],
+    }]);
+  });
+
+  it('leaves both children running when a buffered unscoped result has two possible owners', () => {
+    const state = createReducer();
+    reducer(state, [childResult()], null);
+    reducer(state, [childCall('left'), childCall('right')], null);
+    expect(projectedChild(state, 'left').tool.state).toBe('running');
+    expect(projectedChild(state, 'right').tool.state).toBe('running');
+  });
+
+  it.each(['main', 'run'])('does not publish an unchanged authoritative result for %s', scope => {
+    const state = createReducer();
+    const result = childResult(scope === 'main' ? undefined : scope);
+    const call = scope === 'main' ? toolMessage({ id: 'root-call', input: {} }) : childCall(scope);
+    const first = reducer(state, [call, result], null);
+    const before = scope === 'main' ? first.messages[0] : projectedChild(state, scope);
+    expect(before).toMatchObject({ tool: { state: 'completed', result: { exitCode: 0 } } });
+
+    const reread = reducer(state, [{ ...result, isAuthoritativeUpdate: true, rowUpdatedAt: 1_201 }], null);
+    expect(reread.messages).toEqual([]);
+    expect(reread.reducerStateChanged).toBeUndefined();
+    if (scope === 'run') expect(projectedChild(state, scope)).toBe(before);
+  });
+
+  it('preserves both streamed output channels when a final result is reread', () => {
+    const state = createReducer();
+    const result = childResult();
+    if (result.role !== 'agent' || result.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [toolMessage({ id: 'root-call', input: {} }), {
+      ...result, id: 'chunk', seq: 2,
+      content: [{ ...result.content[0], content: { _stream: true, stdoutChunk: 'out\n', stderrChunk: 'err\n' } }],
+    }], null);
+    const [finished] = reducer(state, [result], null).messages;
+    const finalResult = { exitCode: 0, stdout: 'out\n', stderr: 'err\n' };
+    expect(finished).toMatchObject({ tool: { result: finalResult } });
+    const reread = reducer(state, [{ ...result, isAuthoritativeUpdate: true, rowUpdatedAt: 1_201 }], null);
+    expect(reread.messages).toEqual([]);
+    expect(state.messages.get(finished!.id)?.tool?.result).toEqual(finalResult);
+  });
+
+  it('keeps the newer detached output when an older inline revision arrives for the same row', () => {
+    const state = createReducer();
+    const result = childResult('run');
+    if (result.role !== 'agent' || result.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    const current = {
+      ...result, rowUpdatedAt: 1_205, toolOutputAvailability: { status: 'available' } as const,
+      content: [{ ...result.content[0], content: { stdout: 'newer' } }],
+    };
+    reducer(state, [childCall('run'), current], null);
+    const before = projectedChild(state, 'run');
+    const stale = {
+      ...result, isAuthoritativeUpdate: true,
+      content: [{ ...result.content[0], content: { stdout: 'older' } }],
+    };
+    expect(reducer(state, [stale], null).reducerStateChanged).toBeUndefined();
+    expect(projectedChild(state, 'run')).toBe(before);
+    expect(before.tool).toMatchObject({
+      result: { stdout: 'newer' }, toolOutputMessageId: 'result', toolOutputUpdatedAt: 1_205,
+    });
+  });
+
+  it('settles a call with the newer revision of its buffered output', () => {
+    const state = createReducer();
+    const result = childResult('run');
+    if (result.role !== 'agent' || result.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [result], null);
+    reducer(state, [{
+      ...result, rowUpdatedAt: 1_201, isAuthoritativeUpdate: true,
+      content: [{ ...result.content[0], content: { stdout: 'newer' } }],
+    }], null);
+    reducer(state, [childCall('run')], null);
+    expect(projectedChild(state, 'run').tool.result).toEqual({ stdout: 'newer' });
+  });
+
+  it('reuses capacity from a partial drain without evicting the remaining scope', () => {
+    const state = { orphanToolResults: new Map<string, OrphanToolResultBucket>() };
+    const buffer = (toolUseId: string, key: string, sidechainId?: string) => bufferOrphanToolResult({
+      state, toolUseId, now: 1, result: { key, sidechainId, createdAt: 1,
+        toolResult: { tool_use_id: toolUseId, is_error: false, content: key } },
+    });
+    buffer('shared', 'drained', 'first');
+    buffer('shared', 'remaining', 'second');
+    // Fill the existing 1,000-result budget, with the mixed scope as the oldest bucket.
+    for (let i = 0; i < 998; i += 1) buffer(`tool-${Math.floor(i / 100)}`, String(i));
+    expect(drainOrphanToolResults({ state, toolUseId: 'shared', sidechainId: 'first' }))
+      .toMatchObject([{ key: 'drained' }]);
+    buffer('new-call', 'new-result');
+    expect(drainOrphanToolResults({ state, toolUseId: 'shared', sidechainId: 'second' }))
+      .toMatchObject([{ key: 'remaining' }]);
+    expect(drainOrphanToolResults({ state, toolUseId: 'new-call' }))
+      .toMatchObject([{ key: 'new-result' }]);
+  });
+
+  it('publishes expiry on the open Run card and clears its detached read target', () => {
+    const state = createReducer();
+    const available = { ...childResult('run'), toolOutputAvailability: { status: 'available' } } as const;
+    if (available.role !== 'agent' || available.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [childCall('run'), {
+      ...available, content: [{ ...available.content[0], content: { stdout: 'old output', exitCode: 0 } }],
+    }], null);
+    const before = projectedChild(state, 'run');
+    expect(before.tool).toMatchObject({ toolOutputMessageId: 'result', result: { stdout: 'old output' } });
+
+    const expired = { ...available, rowUpdatedAt: 1_201, toolOutputAvailability: { status: 'expired', days: 30 } } as const;
+    expect(reducer(state, [expired], null).reducerStateChanged).toBe(true);
+    const after = projectedChild(state, 'run');
+    expect(after.id).toBe(before.id);
+    expect(after.tool).toMatchObject({ state: 'completed', toolOutputAvailability: { status: 'expired', days: 30 } });
+    expect(after.tool.result).toEqual({ exitCode: 0 });
+    expect(after.tool).not.toHaveProperty('toolOutputMessageId');
+    expect(reducer(state, [expired], null).reducerStateChanged).toBeUndefined();
+    expect(projectedChild(state, 'run')).toBe(after);
+  });
+
+  it('updates the detached read revision, then publishes an inline correction on the same child card', () => {
+    const state = createReducer();
+    const available = { ...childResult('run'), toolOutputAvailability: { status: 'available' } } as const;
+    if (available.role !== 'agent' || available.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [childCall('run'), available], null);
+    const before = projectedChild(state, 'run');
+
+    const revised = { ...available, rowUpdatedAt: 1_201, isAuthoritativeUpdate: true } as const;
+    expect(reducer(state, [revised], null).reducerStateChanged).toBe(true);
+    const updated = projectedChild(state, 'run');
+    expect(updated).toMatchObject({ id: before.id, tool: { toolOutputMessageId: 'result', toolOutputUpdatedAt: 1_201 } });
+    expect(reducer(state, [revised], null).reducerStateChanged).toBeUndefined();
+    expect(projectedChild(state, 'run')).toBe(updated);
+
+    const inline = { ...revised, rowUpdatedAt: 1_202, toolOutputAvailability: undefined,
+      content: [{ ...available.content[0], content: { stdout: 'corrected', exitCode: 0 } }] };
+    expect(reducer(state, [inline], null).reducerStateChanged).toBe(true);
+    const after = projectedChild(state, 'run');
+    expect(after).toMatchObject({ id: before.id, tool: { state: 'completed', result: { stdout: 'corrected', exitCode: 0 } } });
+    expect(after.tool).not.toHaveProperty('toolOutputMessageId');
+    expect(reducer(state, [available, revised, inline], null).reducerStateChanged).toBeUndefined();
+    expect(projectedChild(state, 'run')).toBe(after);
+  });
+
+  it('replaces an inline result with a newer observation of the same stored row', () => {
+    const state = createReducer();
+    const inline = childResult('run');
+    if (inline.role !== 'agent' || inline.content[0]?.type !== 'tool-result') throw new Error('expected tool result');
+    reducer(state, [childCall('run'), inline], null);
+
+    const correction = { ...inline, rowUpdatedAt: 1_201, isAuthoritativeUpdate: true,
+      content: [{ ...inline.content[0], content: { stdout: 'corrected' } }] };
+    reducer(state, [correction], null);
+    const after = projectedChild(state, 'run');
+    expect(after.tool.result).toEqual({ stdout: 'corrected' });
+    expect(reducer(state, [correction], null).reducerStateChanged).toBeUndefined();
+    expect(projectedChild(state, 'run')).toBe(after);
+  });
+});
 
 describe('reducer runtime tool snapshots', () => {
   const liveOutput = (text: string) => ({ command: 'build', _acp: { status: 'running', content: [{ type: 'text', text }] } });

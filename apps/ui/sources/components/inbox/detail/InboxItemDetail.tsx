@@ -23,6 +23,7 @@ import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback'
 import { useOptionalInboxModel } from '@/hooks/inbox/useInboxModel';
 import { useInboxItemResolved } from '@/hooks/inbox/useInboxItemResolved';
 import { InboxPluginAvailability } from '../InboxPluginAvailability';
+import { InboxCauseDetail } from '../sharedCause/InboxCauseDetail';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { findInboxItemForFocus, moveInboxItem } from '../inboxItemNavigation';
@@ -40,12 +41,11 @@ import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNo
 import { readAccountNoticeListHeader, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { useActiveServerAccountScope, useArtifact, useInboxArtifactBodyHydration, useMachineDisplayNamesById } from '@/sync/store/hooks';
 import {
-  defaultInvestigateAction,
   readNoticeInvestigationSubject,
   type BoundHealthNoticeInvestigation, type NoticeInvestigationSubject,
 } from './healthNoticeInvestigation';
 import { InvestigationAgentActionButtons } from './InvestigationAgentActionButtons';
-import { useBoundFailureInvestigation } from '@/hooks/inbox/useInvestigateFailure';
+import { useBoundFailureInvestigation, useFailureInvestigationBinding } from '@/hooks/inbox/useInvestigateFailure';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { AccountSignOutEverywhereButton } from '@/components/settings/account/AccountSessionSecuritySection';
 import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
@@ -55,7 +55,7 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
-import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemFocus } from '../inboxItemFocus';
+import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemDetailContext, type InboxItemFocus } from '../inboxItemFocus';
 
 function describeOpenPage(focus: InboxItemFocus): string {
   return t(INBOX_ITEM_DETAIL_REGISTRY[focus.kind].openLabel);
@@ -75,6 +75,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     resolvedReceipt?: boolean;
     /** True in Inbox → Needs you, which moves on to its next item after an answer or Settle here. */
     needsYou?: boolean;
+    /** The whole phone page: the navigation bar above it carries the way back, so nothing here closes a pane. */
+    asPage?: boolean;
   }>,
 ) {
   const router = useRouter();
@@ -89,14 +91,18 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   // An answered attention item may still be an unread Update. The receipt describes
   // clearing this view and always requires the source owner's positive disposition.
   const resolved = props.resolvedReceipt !== false && positivelyResolved && selected?.view !== view;
-  const next = resolved && model ? moveInboxItem(selectInboxItemsForView(model.items, view), selected?.key ?? null, 1) : null;
+  const next = resolved && model ? moveInboxItem(selectInboxItemsForView(model.items, view), null, 1) : null;
   const scopeKey = `inbox-detail:${React.useId()}`;
-  const notice = focus.kind === 'notice'
+  const listedNotice = focus.kind === 'notice'
     ? model?.accountNotices.find(entry => entry.artifact.id === focus.id)?.header
       ?? model?.openUsageNotices.find(entry => entry.artifact.id === focus.id)?.header : null;
+  // An answer on the notice's page can withdraw the notice (pausing the check it reports): the open page stays and says so.
+  const openedNotice = React.useRef<Readonly<{ id: string; header: NonNullable<InboxItemDetailContext['notice']> }> | null>(null);
+  if (listedNotice) openedNotice.current = { id: focus.id, header: listedNotice };
+  const notice = listedNotice ?? (focus.kind === 'notice' && openedNotice.current?.id === focus.id ? openedNotice.current.header : null);
   const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor: selected?.discussion?.anchor });
-  // A notice that points nowhere is its own content: the pane is its page, so there is nothing to open.
-  const hasOwnPage = focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
+  // A notice that points nowhere, or a shared cause, is its own content: the pane is its page, so there is nothing to open.
+  const hasOwnPage = focus.kind !== 'cause' && focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
   const openLabel = describeOpenPage(focus);
   const renderControls = React.useCallback(
     () => (
@@ -121,7 +127,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     ),
     [hasOwnPage, onClose, openLabel, pageRoute, router],
   );
-  useStackHeaderActionsPublisher(scopeKey, renderControls);
+  useStackHeaderActionsPublisher(scopeKey, props.asPage ? null : renderControls);
   const controlsInHeader = useStackHeaderActionsClaimed(scopeKey);
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
   const presented = useLayoutPresentationActive();
@@ -132,7 +138,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
 
   return (
     <View testID="inbox.detail" style={styles.root}>
-      {controlsInHeader ? null : (
+      {props.asPage || controlsInHeader ? null : (
         <View style={styles.bar}>{renderControls()}</View>
       )}
       {resolved ? <SurfaceStateCard testID="inbox.detail.resolved" kind="success" size="line"
@@ -144,6 +150,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
           key={focusKey}
           focus={focus}
           pageRoute={pageRoute}
+          notice={notice}
           onClose={onClose}
         />
         </View>
@@ -155,6 +162,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
 type DetailBodyProps = Readonly<{
     focus: InboxItemFocus;
     pageRoute: string;
+    /** The selected notice, also after it was withdrawn while open here. */
+    notice: InboxItemDetailContext['notice'];
     onClose: () => void;
 }>;
 
@@ -196,6 +205,14 @@ function WorkflowDetailAdapter(props: DetailBodyProps) {
       ) : null;
 }
 
+/** The open Inbox holds the causes; one that ended while it was open here says so. */
+function CauseDetailAdapter({ focus }: DetailBodyProps) {
+  const model = useOptionalInboxModel();
+  const cause = model?.sharedCauses.find(candidate => candidate.key === focus.id && candidate.serverId === focus.serverId);
+  if (cause) return <InboxCauseDetail cause={cause} />;
+  return model?.isLoading ? <PaneLoadingFallback /> : <SurfaceStateCard testID="inbox.cause.over" kind="success" title={t('inbox.resolvedReceipt')} />;
+}
+
 /**
  * A stored notice: the page it points at when it has one; otherwise the notice itself (lab P4: an
  * item reads as what it is), never the generic document page with its stored JSON.
@@ -214,12 +231,13 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     return artifact && header?.signInId ? { artifact, header } : undefined;
   }, [artifact, scope?.accountId]);
   const entry = listed ?? (model?.isLoading === false ? ownSignIn : undefined);
-  const investigation = React.useMemo(() => entry && model && model.noticeInvestigation.isEligible(entry)
-    ? bindNoticeInvestigation(model.noticeInvestigation, entry) : null, [model?.noticeInvestigation, entry]);
+  const investigation = useFailureInvestigationBinding(model?.noticeInvestigation,
+    entry && model?.noticeInvestigation.isEligible(entry) ? entry : null);
   const recovery = React.useMemo(() => entry && model ? { entry, binding: model.noticeInvestigation } : null,
     [model?.noticeInvestigation, entry]);
-  const ownPage = resolveInboxNoticeOwnPageRoute(entry?.header
-    ?? model?.openUsageNotices.find(candidate => candidate.artifact.id === props.focus.id)?.header, props.focus.serverId);
+  const ownPage = resolveInboxNoticeOwnPageRoute(props.notice, props.focus.serverId);
+  const noticePlugin = props.notice?.kind === 'account_notice.v1' && props.notice.source.kind === 'plugin' ? props.notice.source.pluginId : null;
+  if (!entry && ownPage) return <PageDetailAdapter {...props} plugin={noticePlugin ? { id: noticePlugin, name: noticePlugin } : undefined} />;
   // Its page is this Inbox item: while the notices load, wait; a notice that is gone says so.
   if (!entry || !model) return model?.isLoading || body.pending ? <PaneLoadingFallback /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
   const routeKey = createInboxItemRoute(props.focus).params.item;
@@ -245,16 +263,6 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
     ? <InboxPluginAvailability detail serverId={props.focus.serverId} pluginId={entry.header.source.pluginId}
         displayName={item?.source.displayName}>{content}</InboxPluginAvailability>
     : content;
-}
-
-function bindNoticeInvestigation(
-  investigation: NonNullable<ReturnType<typeof useOptionalInboxModel>>['noticeInvestigation'],
-  entry: AccountNoticeArtifact,
-): BoundHealthNoticeInvestigation {
-  return {
-    readAgentActions: (includeDefault, options) => investigation.readAgentActions(entry, includeDefault, options),
-    launch: (intent, options) => investigation.launch(entry, intent, options),
-  };
 }
 
 /** A notice as its own page; exported for the dev specimen that draws it over fixture outcomes. */
@@ -306,8 +314,9 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
         actions={(
           <>
             {canInvestigate ? (
-              <InvestigationAgentActionButtons actions={investigation.actions ?? [defaultInvestigateAction()]}
+              <InvestigationAgentActionButtons actions={investigation.actions ?? []}
                 pending={investigation.pending} compact={false}
+                catalogOutcome={investigation.catalogOutcome} onRetry={investigation.retryCatalog}
                 onLaunch={(mode, actionId) => { void investigation.launch(mode, actionId); }} />
             ) : null}
             {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out"
@@ -398,7 +407,7 @@ function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly
 }
 
 // Rendering mechanisms only; every source-to-adapter/page decision belongs to the registry above.
-const DETAIL_ADAPTERS = { session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, page: PageDetailAdapter };
+const DETAIL_ADAPTERS = { session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, cause: CauseDetailAdapter, page: PageDetailAdapter };
 const InboxItemDetailBody = React.memo(function InboxItemDetailBody(props: DetailBodyProps) {
   const Adapter = DETAIL_ADAPTERS[INBOX_ITEM_DETAIL_REGISTRY[props.focus.kind].detail];
   return <Adapter {...props} />;

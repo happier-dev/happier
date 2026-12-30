@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { OpenProjectResultV1Schema, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -27,6 +28,8 @@ import { logger } from '@/ui/logger';
 import type { ProjectOpenRuntime } from '@/workspaces/activation/openProject';
 import { workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { openSandboxCopySource } from '@/session/creation/prepareEnrolledSessionProjectFiles';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createProjectSetupTrustRowCipher } from '@/workspaces/projectSetup/projectSetupTrust';
 import { GIT_PLUGIN } from '../../../../../../packages/plugins/scm-git/src/manifest';
@@ -124,6 +127,8 @@ async function open(input: Readonly<{
   /** An account the start names, with a repository only that account can read. */
   choose?: 'owner' | 'guest';
   forgeAccepts?: string;
+  missingSubfolder?: true;
+  rateLimited?: true;
   byHand?: true;
   isolation?: HostAgentIsolationLaunchSnapshot;
 }>) {
@@ -134,7 +139,9 @@ async function open(input: Readonly<{
     ...(input.forgeAccepts ? { authorization: basic(input.forgeAccepts) } : {}), branch: BRANCH,
     handleRequest: (request, response) => {
       if (!request.url?.startsWith('/api/')) return false;
-      if (input.visibility === 'private' && !request.headers.authorization) {
+      if (input.rateLimited) {
+        response.writeHead(429, { 'retry-after': '60', 'content-type': 'application/json' }).end('{}');
+      } else if (input.visibility === 'private' && !request.headers.authorization) {
         response.writeHead(404).end();
       } else {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -249,15 +256,18 @@ async function open(input: Readonly<{
   const registrar: RpcHandlerRegistrar = { registerHandler: (method, handler) => { handlers.set(method, handler as RpcHandler<unknown, unknown>); } };
   registerProjectOpenRpcHandlers(registrar, { serverId: homeId, machineId: 'machine', runtime });
   gitRuns.length = 0;
-  const result = await handlers.get(RPC_METHODS.PROJECTS_OPEN)!({ serverId: homeId, machineId: 'machine',
+  const openProject = async (request: Omit<OpenProjectInputV1, 'serverId' | 'machineId'>) => OpenProjectResultV1Schema.parse(
+    await handlers.get(RPC_METHODS.PROJECTS_OPEN)!({ ...request, serverId: homeId, machineId: 'machine' }, context));
+  const result = await openProject({
     source: { kind: 'repository', selector: { provider: { id: `${GITHUB.id}/github`, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'octocat/selected' }, protocol: 'https' } },
+    ...(input.missingSubfolder ? { subdir: 'missing-folder' } : {}),
     materialization: { kind: 'clone', initialCheckout: { branch: BRANCH },
       // Only a chosen account is demanded, as Session creation asks for it.
       ...(input.choose ? { authentication: 'connected_account' } : {}),
       ...(input.byHand ? { destinationParentPath: root, destinationDirectoryName: 'by-hand' }
         : { destinationParentPath: daemonFolder, destinationDirectoryName: 'repository', managedSessionCheckout: true }),
-      ...(input.choose ? { gitAccount: { service: { pluginId: GITHUB.id, localId: 'github-account' }, accountId: input.choose } } : {}) } }, context);
+      ...(input.choose ? { gitAccount: { service: { pluginId: GITHUB.id, localId: 'github-account' }, accountId: input.choose } } : {}) } });
   const runs = gitRuns.filter(run => /\b(clone|worktree add|fetch)\b/.test(run.args));
   const memberGit = (await readFile(gitTrace, 'utf8')).split('\n').filter(operation => ['clone', 'fetch', 'worktree'].includes(operation));
   const runAsUsers = [...boundary.runAsUsers];
@@ -265,7 +275,7 @@ async function open(input: Readonly<{
   return { result, root, daemonFolder, reserved: join(ownFolder, RESERVED), used: [...new Set(used)], relayed: [...new Set(relayed)],
     /** Which user ran the Git commands that made the checkout. */
     madeBy: [...new Set([...runs.map(run => run.as), ...(memberGit.length ? ['member'] : [])])], runAsUsers,
-    forgeRequests: [...forge.requests],
+    forgeRequests: [...forge.requests], rows, openProject, ownFolder,
     everything: () => JSON.stringify([gitRuns, logged, result]) };
 }
 
@@ -290,6 +300,60 @@ describe.skipIf(process.platform !== 'linux')('the clone an Agent works in, wher
     ]));
     const kept = `${await readRemote(opened.reserved)}\n${opened.everything()}`;
     for (const secret of [TOKEN.owner, basic(TOKEN.owner)]) expect(kept).not.toContain(secret);
+  });
+
+  it('returns an editable refusal and retains the private clone when its selected folder is missing', async () => {
+    const opened = await open({ requester: 'owner', visibility: 'public', missingSubfolder: true });
+    expect(opened.madeBy).toEqual(['member']);
+    await expect(access(join(opened.reserved, '.git'))).resolves.toBeUndefined();
+    expect(opened.rows).toEqual([]);
+    expect(opened.result, opened.everything()).toMatchObject({
+      kind: 'refused', code: 'repository_subfolder_missing', effectAttempted: true,
+    });
+  });
+
+  it('carries Git provider rate-limit recovery from the private worker before cloning', async () => {
+    const opened = await open({ requester: 'owner', visibility: 'public', rateLimited: true });
+    expect(opened.madeBy).toEqual([]);
+    await expect(access(opened.reserved)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(opened.rows).toEqual([]);
+    expect(opened.result, opened.everything()).toMatchObject({
+      kind: 'refused', code: 'REMOTE_RATE_LIMITED', effectAttempted: false,
+      failureCause: { phase: 'scm.repository_rest', errorCode: expect.stringMatching(/^github_(?:secondary_)?rate_limited$/), httpStatus: 429 },
+      retryNotBeforeMs: expect.any(Number), remediation: { kind: 'retry' },
+    });
+  });
+
+  it('creates the ordinary private Worktree in an allocated direct child', async () => {
+    const fixture = await open({ requester: 'guest', visibility: 'public' });
+    if (fixture.result.kind !== 'opened') throw new Error(fixture.everything());
+    const source = { kind: 'workspace' as const, workspaceId: fixture.result.workspace.workspaceId };
+    const git = promisify(execFile);
+    const sourceBranch = (await git('git', ['branch', '--show-current'], { cwd: fixture.result.directory })).stdout.trim();
+    const materialization = { kind: 'worktree' as const,
+      checkout: { kind: 'git_worktree' as const, displayName: 'private-work', baseRef: null, branchMode: 'new' as const } };
+    expect(await fixture.openProject({ source, materialization: { ...materialization, targetPath: join(fixture.root, 'outside') } }))
+      .toMatchObject({ kind: 'refused', code: 'workspace_private_checkout_review_required', effectAttempted: false });
+    const target = await fixture.openProject({ source, materialization });
+    expect(target).toMatchObject({ kind: 'opened' });
+    if (target.kind !== 'opened') throw new Error(JSON.stringify(target));
+    expect(dirname(target.directory)).toBe(fixture.ownFolder);
+    expect(target.directory).not.toBe(fixture.result.directory);
+    expect((await git('git', ['branch', '--show-current'], { cwd: target.directory })).stdout.trim()).toBe('private-work');
+    expect((await git('git', ['branch', '--show-current'], { cwd: fixture.result.directory })).stdout.trim()).toBe(sourceBranch);
+  });
+
+  it('keeps the normal Git selection when a sandbox copies from a private checkout', async () => {
+    const fixture = await open({ requester: 'owner', visibility: 'public' });
+    if (fixture.result.kind !== 'opened') throw new Error(fixture.everything());
+    const { workspace, directory } = fixture.result;
+    const target = { serverId: workspace.serverId, machineId: workspace.machineId };
+    const choice = { kind: 'copy_once' as const };
+    const copied = await openSandboxCopySource({ projectFiles: choice,
+      placement: { kind: 'machine', target, projectFilesSource: { target, directory } },
+      invokeReviewedChild: async ({ input }) => ({ ok: true, result: await fixture.openProject(OpenProjectInputV1Schema.parse(input)) }),
+    });
+    expect(copied.projectFiles).toEqual(choice);
   });
 
   it('uses the account the start names', async () => {

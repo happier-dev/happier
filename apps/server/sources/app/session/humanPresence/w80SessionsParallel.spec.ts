@@ -47,9 +47,9 @@ vi.mock("@/app/session/access/sessionAccess", () => ({
   resolveSessionAccessDecisionsForSessionsInTx: vi.fn(async () => new Map()),
 }));
 vi.mock("@/app/artifacts/artifactAccessService", () => ({
-  readArtifactPresenceViewersInTx: vi.fn(async (_db: unknown, i: { accountIds: readonly string[] }) => {
+  readArtifactPresenceViewersInTx: vi.fn(async (_db: unknown, i: { credentials: ReadonlyMap<string, unknown> }) => {
     await delay(20);
-    return new Set(i.accountIds);
+    return new Set(i.credentials.keys());
   }),
 }));
 vi.mock("@/app/session/pending/publishPendingMutation", () => ({

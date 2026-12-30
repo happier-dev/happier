@@ -508,10 +508,12 @@ export async function evaluateResourcesFromDatabaseInTx(
     const events: TeamCredentialUsageLimitEvent[] = [];
     const eventsByResourceId = new Map<string, TeamCredentialUsageLimitEvent[]>();
     for (const row of bucketAttributions) {
-        const turnAdmissions = row.sessionId && row.turnId && row.teamCredentialResourceId
+        // A request owns its recorded Group attribution. Correlation is for measured usage.
+        const isAdmission = row.source === TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE;
+        const turnAdmissions = !isAdmission && row.sessionId && row.turnId && row.teamCredentialResourceId
             ? groupAdmissionsByTurn.get(compositeKey3(row.sessionId, row.turnId, row.teamCredentialResourceId))
             : undefined;
-        const externalKey = buildExternalAdmissionCorrelationKey(row);
+        const externalKey = isAdmission ? null : buildExternalAdmissionCorrelationKey(row);
         const externalAdmissions = externalKey ? groupAdmissionsByExternalCorrelation.get(externalKey) : undefined;
         let groupAdmissionsList: Readonly<{ groupId: string; observedAtMs: number }>[] = [];
         let groupAdmissions: Map<string, { groupId: string; observedAtMs: number }> | undefined;
@@ -552,7 +554,7 @@ export async function evaluateResourcesFromDatabaseInTx(
             totalTokens: row.tokens.total,
             tokens: row.tokens,
             effectiveCostUsd,
-            costMeasurementExpected: row.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
+            costMeasurementExpected: !isAdmission,
             deliveryMode: row.credentialDeliveryMode ?? null,
             groupAdmissions: groupAdmissionsList,
             turnStartedAtMs: row.sessionId && row.turnId
@@ -591,7 +593,7 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
     const resourceIds = [...new Set(input.resourceIds)];
     const budgetGroupIdsByResourceId = new Map<string, readonly string[]>();
     if (resourceIds.length === 0) return { requests: [], budgetGroupIdsByResourceId };
-    const resources: Array<{ id: string; teamId: string; custodianAccountId: string }> = [];
+    const resources: Array<{ id: string; teamId: string | null; custodianAccountId: string }> = [];
     for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         resources.push(...await tx.teamCredentialResource.findMany({
             where: { id: { in: [...ids] } },
@@ -617,7 +619,7 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
     const groupLimitedTeamIds = [...new Set(limitRows.flatMap((limit) => {
         if (limit.subjectKind !== 'team_group') return [];
         const resource = resourceById.get(limit.resourceId);
-        return resource ? [resource.teamId] : [];
+        return resource?.teamId != null ? [resource.teamId] : [];
     }))];
     const readMembershipChunk = (ids: readonly string[]) => tx.teamMembership.findMany({
         where: { teamId: { in: [...ids] }, accountId: input.actorAccountId },
@@ -652,7 +654,7 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
         custodianAccountId: resource.custodianAccountId,
         actorAccountId: input.actorAccountId,
         limits: limitsByResourceId.get(resource.id) ?? [],
-        currentGroupIds: currentGroupIdsByTeamId.get(resource.teamId) ?? [],
+        currentGroupIds: resource.teamId === null ? [] : currentGroupIdsByTeamId.get(resource.teamId) ?? [],
     }));
     for (const request of requests) {
         const currentGroupIdSet = new Set(request.currentGroupIds);

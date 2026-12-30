@@ -10,6 +10,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { configuration } from '@/configuration';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
   readCurrentRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -82,7 +83,8 @@ export async function dispatchBridgeLifecycleHookEvent(
     payload: { ...params.event.payload, timestampMs },
   };
 
-  const authorityPath = process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  // A shared host carries each Session's authority in that Session's environment, not in its own.
+  const authorityPath = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   if (authorityPath && !deps.resolveRuntimeRegistry) {
     const current = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
       happyHomeDir: params.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path: authorityPath,

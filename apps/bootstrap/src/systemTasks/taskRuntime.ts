@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 
+import { resolveDefaultKnownHostsPath, transferOpenSshFile } from '@happier-dev/cli-common/ssh';
+import { normalizeScpRemotePath, type SystemTaskSshConnectionConfig } from '@happier-dev/cli-common/systemTasks';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 
 import {
@@ -112,12 +114,45 @@ export function parseFirstJsonObject(text: string): unknown {
   return null;
 }
 
-export { resolveDefaultKnownHostsPath } from '@happier-dev/cli-common/ssh';
+export function resolveBootstrapSshKnownHosts(
+  ssh: Readonly<{ knownHostsPath?: string }>,
+  mode: 'app' | 'system' = ssh.knownHostsPath ? 'app' : 'system',
+): Readonly<{ mode: 'app'; path: string } | { mode: 'system'; path?: undefined }> {
+  return mode === 'app'
+    ? { mode, path: ssh.knownHostsPath || resolveDefaultKnownHostsPath() }
+    : { mode };
+}
 
-export function extractSshHost(target: string): string {
-  const trimmed = String(target ?? '').trim();
-  const atIndex = trimmed.lastIndexOf('@');
-  return atIndex >= 0 ? trimmed.slice(atIndex + 1) : trimmed;
+export async function uploadBootstrapSshFile(params: Readonly<{
+  ssh: SystemTaskSshConnectionConfig & Readonly<{ password?: string }>;
+  localPath: string;
+  remotePath: string;
+  knownHostsMode?: 'app' | 'system';
+  signal?: AbortSignal;
+  recursive?: boolean;
+}>): Promise<void> {
+  const { ssh, localPath, remotePath, recursive, signal } = params;
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
+  await transferOpenSshFile({
+    direction: 'upload',
+    target: ssh.target,
+    port: ssh.port,
+    sshConfigFile: ssh.sshConfigFile,
+    auth: ssh.auth === 'keyfile'
+      ? { mode: 'keyFile', privateKeyPath: String(ssh.identityFile ?? '') }
+      : ssh.auth === 'password'
+        ? { mode: 'password', password: String(ssh.password ?? '') }
+        : { mode: 'agent' },
+    knownHostsMode: knownHosts.mode,
+    knownHostsPath: knownHosts.path,
+    localPath,
+    remotePath: normalizeScpRemotePath(remotePath),
+    recursive,
+    signal,
+    timeoutMs: null,
+    serverAliveIntervalSec: 15,
+    serverAliveCountMax: 3,
+  });
 }
 
 export function computeSshFingerprintFromKnownHostsLine(line: string): string {

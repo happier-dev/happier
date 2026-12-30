@@ -27,7 +27,7 @@ export async function readGithubOverviewCiContextV1(host: Pick<PluginUiHostApi, 
     if (target.data.kind === 'unavailable') return unknown(target.data.failure);
     if (!sameScmHostingRepositoryIdentity(repository, target.data.value.repository)) return unknown();
     return { context: projectGithubOverviewCiContextV1(previous, {
-      repository: target.data.value.repository, defaultBranch: target.data.value.branch, headSha: target.data.value.headSha,
+      repository: target.data.value.canonicalRepository ?? target.data.value.repository, defaultBranch: target.data.value.branch, headSha: target.data.value.headSha,
     }), failure: null };
   } catch (error) {
     // Retiring the mounted host has no provider diagnostic to display.

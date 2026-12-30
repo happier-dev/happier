@@ -25,7 +25,7 @@ import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/ap
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { createProductionDaemonWorkspaceSyncRuntime } from './createProductionDaemonWorkspaceSyncRuntime';
 import { createWorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import {
   registerMachineWorkspaceSyncRpcHandlers,
@@ -283,7 +283,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     await mkdir(sourceDir, { recursive: true });
     await writeFile(join(sourceDir, 'hello.txt'), 'world', 'utf8');
 
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const root = makeHandoffRoot({ sourceInstallationId: installationId });
     const policy = createDefaultWorkspaceContentPolicyV1();
     const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
@@ -378,7 +378,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetMachineId: targetRef.machineId,
       endpointRole: 'beta',
       policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace',
     }, ctx);
     await capturedTargetAuthority!.releaseBootstrapAtTarget({
@@ -418,7 +418,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetMachineId: foreignRef.machineId,
       endpointRole: 'beta',
       policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace',
     }, ctx);
     expect(rpcCalls[0]?.externalAction).toBeUndefined();
@@ -463,7 +463,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetMachineId: targetRef.machineId,
       endpointRole: 'beta',
       policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace',
     });
     expect(rpcCalls[0]?.externalAction).toBeUndefined();
@@ -478,7 +478,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
       else process.env.HAPPIER_HOME_DIR = prevHome;
     });
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const ownRoot = makeHandoffRoot({ sourceInstallationId: installationId });
     const foreignRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
       ...ownRoot,
@@ -595,7 +595,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetWorkspaceRefId: targetRef.id,
       endpointRole: 'beta' as const,
       policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace' as const,
     };
 
@@ -690,7 +690,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
         targetWorkspaceRefId: targetRef.id,
         endpointRole: 'beta',
         policyDigest,
-        createIfMissing: true,
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace',
       },
       machineAdmission,
@@ -826,6 +826,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
               operationId: req.bootstrapOperationId,
               sourceMachineId: 'source-own-local',
               sourceWorkspaceRefId: 'ws-src',
+              seedRequestKey: req.seedRequestKey,
               contentPolicy: policy,
             });
             expect(measuredSeedBytes).toEqual([16]);
@@ -881,7 +882,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetWorkspaceRefId: 'ws-tgt',
       endpointRole: 'beta' as const,
       policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace' as const,
     };
 
@@ -947,7 +948,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetWorkspaceRefId: 'ws-tgt',
       endpointRole: 'beta' as const,
       policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace' as const,
     };
     const releaseParams = {
@@ -1260,6 +1261,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       operationId: 'op-own-second',
       sourceMachineId: 'source-own-local',
       sourceWorkspaceRefId: 'ws-src',
+      seedRequestKey: 'a'.repeat(64),
       canonicalRoot: targetRef.rootPath,
       contentPolicy: policy,
       materializationReceiptPath: join(happyHomeDir, 'receipt.json'),
@@ -1279,6 +1281,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       operationId: 'op-shared-manage',
       sourceMachineId: 'source-own-local',
       sourceWorkspaceRefId: 'ws-src',
+      seedRequestKey: 'a'.repeat(64),
       canonicalRoot: targetRef.rootPath,
       contentPolicy: policy,
       materializationReceiptPath: join(happyHomeDir, 'receipt-2.json'),

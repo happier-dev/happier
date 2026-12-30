@@ -18,7 +18,7 @@ describe('phase-correct native platform image production', () => {
         ['required variable APP_KEY is missing a value', 'deployment_env_var_missing', 'variables'],
         ['container web is unhealthy', 'deployment_health_check_failed', 'logs'],
         ['Bind for 0.0.0.0:3000 failed: port is already allocated', 'deployment_port_in_use', 'source'],
-        ['pull access denied for private/image', 'deployment_image_pull_denied', 'connectedAccounts'],
+        ['pull access denied for private/image', 'deployment_image_pull_denied', 'registryCredentials'],
         ['manifest unknown', 'deployment_image_not_found', 'source'],
         ['toomanyrequests: pull rate limit reached', 'deployment_image_rate_limited', 'registryCredentials'],
         ['getaddrinfo EAI_AGAIN registry.example.test', 'deployment_network_unavailable', 'machines'],
@@ -28,7 +28,7 @@ describe('phase-correct native platform image production', () => {
         ['Your lock file does not contain a compatible set of packages. Please run composer update.', 'deployment_build_dependencies_incompatible', 'source'],
         ['ERROR: No matching distribution found for example-package==1.0.0', 'deployment_build_dependencies_incompatible', 'source'],
         ['E: Unable to locate package happier-sos-1128-nonexistent-package', 'deployment_build_dependencies_incompatible', 'source'],
-        ['failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://registry.example.test/token: 401 Unauthorized', 'deployment_image_pull_denied', 'connectedAccounts'],
+        ['failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://registry.example.test/token: 401 Unauthorized', 'deployment_image_pull_denied', 'registryCredentials'],
         ['Error response from daemon: driver failed programming external connectivity: bind: cannot assign requested address', 'deployment_bind_address_unavailable', 'source'],
         ['Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?', 'deployment_docker_daemon_unavailable', 'machines'],
     ] as const)('retains a safe classified cause through build, command and receipt for %s', async (output, code, destination) => {

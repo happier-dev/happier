@@ -112,6 +112,7 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
   const schedule = async (input: Readonly<{
     sessionId: string;
     recovery: SessionUsageLimitRecoveryV1;
+    previousFingerprint?: string;
     probeIfUnscheduled?: boolean;
     runCheckNow: () => Promise<unknown>;
     scheduler: UsageLimitRecoveryScheduler;
@@ -129,6 +130,7 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
     const committed = await input.scheduler.upsertScheduled({
       sessionId: input.sessionId,
       intent: input.recovery,
+      previousFingerprint: input.previousFingerprint,
     });
     const fresh = input.scheduler.read(input.sessionId);
     if (

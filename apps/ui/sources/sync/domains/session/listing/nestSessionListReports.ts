@@ -155,7 +155,7 @@ export function isAgentStartedSession(row: Pick<SessionListRenderableSession, 'o
 }
 
 /** Only an admitted Agent start makes the origin Session the Run's list parent. */
-export function resolveWorkflowRunParentSessionId(summary: WorkflowRunSummaryV1 | null | undefined): string | null {
+export function resolveWorkflowRunParentSessionId(summary: Pick<WorkflowRunSummaryV1, 'origin' | 'startedBy'> | null | undefined): string | null {
     return summary?.startedBy === 'agent' ? summary.origin.originSessionId ?? null : null;
 }
 
@@ -248,12 +248,13 @@ export function nestSessionListReports(
         visited.add(item);
         const movedGroup = depth > 0 && groups.get(item) !== groups.get(groupOwner);
         const reports = children.get(item) ?? [];
-        const parent = item.type === 'session' && reports.length > 0;
-        // What an Agent started for its lead opens on request; a Session a person put there is in sight.
-        const childRows = parent ? reports.flatMap(child => child.type === 'session' ? [resolveSessionRow(child.serverId ?? null, child.sessionId)] : []) : [];
-        const defaultCollapsed = parent && item.type === 'session'
-            && (resolveSessionRow(item.serverId ?? null, item.sessionId)?.metadata?.bot?.kind === 'bot'
-                || childRows.length > 0 && childRows.every(isAgentStartedSession));
+        const parent = reports.length > 0;
+        // A Run owns its step Sessions. A Session lead folds reports started by an Agent by default.
+        const childRows = parent && item.type === 'session'
+            ? reports.flatMap(child => child.type === 'session' ? [resolveSessionRow(child.serverId ?? null, child.sessionId)] : []) : [];
+        const defaultCollapsed = parent && (item.type === 'workflow_run'
+            || resolveSessionRow(item.serverId ?? null, item.sessionId)?.metadata?.bot?.kind === 'bot'
+            || childRows.length > 0 && childRows.every(isAgentStartedSession));
         const lead = depth > 0 ? parentByItem.get(item) : undefined;
         const parentNodeId = lead ? buildSessionListIndexNodeId(lead) : undefined;
         const leadRow = item.type === 'session' && lead?.type === 'session'
@@ -266,19 +267,19 @@ export function nestSessionListReports(
             workspaceId: leadRow.metadata?.workspaceId ?? null,
         } : undefined;
         const { reportsDepth: _oldDepth, reportsFirst: _oldFirst, reportsLast: _oldLast,
-            reportsParentNodeId: _oldParentNodeId, ...withDefault } = item;
-        const rest = withDefault.type === 'session'
-            ? (({ reportsDefaultCollapsed: _oldDefault, reportsParent: _oldParent, reportsCollapsed: _oldCollapsed,
-                reportsParentContext: _oldParentContext, ...fields }) => fields)(withDefault)
-            : withDefault;
+            reportsParentNodeId: _oldParentNodeId, reportsDefaultCollapsed: _oldDefault,
+            reportsParent: _oldParent, reportsCollapsed: _oldCollapsed, ...branch } = item;
+        const rest = branch.type === 'session'
+            ? (({ reportsParentContext: _oldParentContext, ...fields }) => fields)(branch)
+            : branch;
         const first = edge?.first === true;
         const last = edge?.last === true;
         output.push(!movedGroup && (item.reportsDepth ?? 0) === depth
             && item.reportsParentNodeId === parentNodeId
             && (item.reportsFirst === true) === first && (item.reportsLast === true) === last
-            && (item.type !== 'session' || ((item.reportsDefaultCollapsed === true) === defaultCollapsed
-                && (item.reportsParent === true) === parent && item.reportsCollapsed === undefined
-                && areSessionListRowParentContextsEqual(item.reportsParentContext, parentContext))) ? item : {
+            && (item.reportsDefaultCollapsed === true) === defaultCollapsed
+            && (item.reportsParent === true) === parent && item.reportsCollapsed === undefined
+            && (item.type !== 'session' || areSessionListRowParentContextsEqual(item.reportsParentContext, parentContext)) ? item : {
             ...rest,
             ...(depth > 0 ? { reportsDepth: depth } : {}),
             ...(parentNodeId ? { reportsParentNodeId: parentNodeId } : {}),

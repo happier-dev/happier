@@ -237,6 +237,12 @@ export function resolveHappierCliSearchPath(processEnv: NodeJS.ProcessEnv): stri
     : String(processEnv.PATH ?? '');
 }
 
+export function resolveLocalHappierCliEnv(processEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return process.platform === 'darwin'
+    ? { ...processEnv, PATH: resolveHappierCliSearchPath(processEnv) }
+    : processEnv;
+}
+
 function isSameFile(left: string, right: string): boolean {
   try {
     return realpathSync(left) === realpathSync(right);
@@ -524,12 +530,11 @@ const WINDOWS_WRITE_USER_ENVIRONMENT_SCRIPT = [
   `$Provenance = $env:${WINDOWS_SCRIPT_ENV.provenanceValue}`,
   `$MovesName = $env:${WINDOWS_SCRIPT_ENV.movesName}`,
   `$Moves = $env:${WINDOWS_SCRIPT_ENV.movesValue}`,
-  // Refuse to write rather than clear the user PATH if the value did not arrive.
-  `if (-not $UserPath) { throw '${WINDOWS_SCRIPT_ENV.userPath} is not set.' }`,
   "$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)",
   "if (-not $key) { $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment') }",
   "$valueKind = if ($Kind -eq 'String') { [Microsoft.Win32.RegistryValueKind]::String } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }",
-  "$key.SetValue('Path', $UserPath, $valueKind)",
+  // Windows PowerShell can read the deliberately empty user PATH as null.
+  "$key.SetValue('Path', [string]$UserPath, $valueKind)",
   '$key.Close()',
   "if ($Provenance) { [Environment]::SetEnvironmentVariable($ProvenanceName, $Provenance, [EnvironmentVariableTarget]::User) }",
   "else { [Environment]::SetEnvironmentVariable($ProvenanceName, $null, [EnvironmentVariableTarget]::User) }",

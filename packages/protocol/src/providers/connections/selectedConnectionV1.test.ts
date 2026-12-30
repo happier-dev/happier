@@ -33,7 +33,7 @@ const start = ({ selectedProviderConnection: selected }: ReturnType<typeof selec
   readAgentDefinition: async () => null, readLaunchProfile: async () => null,
   selectProviderConnection: async () => ({ ok: true, selectedProviderConnection: selected }),
   readSavedSecretRevisions: async ids => new Map(ids.map(id => [id, 3])), readSavedSecretValues: async () => new Map(),
-  readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readGitIdentity: async () => null,
+  readAgentSignInDefault: async () => null, readPoolMember: async () => null, readGitIdentity: async () => null,
   readStartProject: async () => ({ project: { rows: { workspaceRefs: [] } }, missingSecrets: [] }),
   readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
 });

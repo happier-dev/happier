@@ -133,6 +133,8 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'scripts', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'soft-surfaces'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'cloud-compute'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'cloud-compute', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'action-confirmations'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars', 'nested'])).toBe(false);
@@ -146,6 +148,8 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'team-shared', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'model-picker-states'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'account-devices'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'workflow-run'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'workflow-run', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['dev', 'account-devices', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'pet-faces'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'pet-faces', 'other'])).toBe(false);

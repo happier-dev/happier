@@ -6,8 +6,10 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
+import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { flushSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { useNewSessionSecretSelectionState } from './useNewSessionSecretSelectionState';
@@ -45,8 +47,12 @@ it.each([
         return list === 'fails' ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 }) : null;
     } });
     const { entry } = await home.addOwnerResource();
-    const stored = home.resources.find(row => row.entry.ref === entry.ref)!;
-    stored.entry = { ...stored.entry, audience: { accounts: [], groups: [], teams: shared ? [{ kind: 'team', teamId: 'team-a', name: 'Team A' }] : [] } };
+    const index = home.resources.findIndex(row => 'resourceId' in row && row.entry.ref === entry.ref);
+    const stored = home.resources[index];
+    if (!stored || !('resourceId' in stored)) throw new Error('Expected the saved secret resource');
+    home.resources[index] = { ...stored, entry: { ...stored.entry, audience: {
+        accounts: [], groups: [], teams: shared ? [{ kind: 'team', teamId: 'team-a', name: 'Team A' }] : [],
+    } } };
     const materialReads = () => home.request.mock.calls.filter(([url]) => String(url).includes(`${CATALOG}/materials`)).length;
     const openPrompt = vi.fn();
     dispose = () => home.dispose();
@@ -67,4 +73,43 @@ it.each([
     await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(prompts));
     // Choosing never reads a value: a secret linked to a vault has none here, and the computer reads it at the start.
     expect(materialReads()).toBe(0);
+});
+
+it.each([
+    { kind: 'padded', value: '  draft-fixture\t', expected: '  draft-fixture\t' },
+    { kind: 'whitespace only', value: ' \t ', expected: ' \t ' },
+    { kind: 'empty', value: '', expected: null },
+])('reopens a draft with a $kind Use once value', async ({ value, expected }) => {
+    const home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+    dispose = () => home.dispose();
+    const draftId = '00000000-0000-4000-8000-000000001099';
+    const address = { kind: 'newSession', draftId } as const;
+    const scope = home.scope;
+    const openEditor = (persistedDraft: Parameters<typeof useNewSessionSecretSelectionState>[0]['persistedDraft']) =>
+        renderHook(() => useNewSessionSecretSelectionState({
+            persistedDraft, selectedProfileId: profile.id, selectedProfile: profile,
+            secretBindingsByProfileId: {}, setSecretBindingsByProfileId: async () => {},
+            secrets: [], selectedMachineId: null,
+            machineEnvPresence: { isLoading: false, isPreviewEnvSupported: false, meta: {}, refreshedAt: null, refresh: vi.fn() },
+            setSelectedProfileId: vi.fn(), router: { push: vi.fn() }, navigation: {},
+            routeBackendParams: {}, routeContextParams: {},
+            secretIdParam: undefined, secretSessionOnlyId: undefined, secretRequirementResultId: undefined,
+        }));
+
+    const editor = await openEditor(null);
+    await act(async () => { editor.getCurrent().setSessionOnlySecretValue(value); });
+    writeNewSessionDraftToRepository({ scope, draftId, draft: {
+        input: 'Draft fixture', updatedAt: 10, selectedMachineId: null, selectedPath: null,
+        selectedProfileId: profile.id, selectedSecretId: null,
+        agentType: 'codex', permissionMode: 'default', acpSessionModeId: null,
+        sessionOnlySecretValueEncByProfileIdByEnvVarName:
+            editor.getCurrent().getSessionOnlySecretValueEncByProfileIdByEnvVarName(),
+    } });
+    await editor.unmount();
+    await flushSessionDraft({ scope, address });
+
+    const saved = readNewSessionDraftFromRepository({ scope, draftId });
+    expect(saved).not.toBeNull();
+    const reopened = await openEditor(saved);
+    expect(reopened.getCurrent().sessionOnlySecretValue).toBe(expected);
 });

@@ -9,7 +9,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 
 import { createCapturingLegendListMock, pressTestInstance, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkspaceSyncHarness, createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
-import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createWorkspaceSyncStatusWatchBoundary } from '@/dev/testkit/harness/workspaceSyncStatusWatchBoundary';
 
 const statusWatches = createWorkspaceSyncStatusWatchBoundary();
@@ -610,9 +610,9 @@ describe('workspace conflict comparison', () => {
         try {
             expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['common.close']);
             const row = current.readCurrentUiContext()!.commands[0]!;
-            const resolved = current.resolveCurrentUiCommand(row.id)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
-            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            const { command, retirementSignal } = current.resolveCurrentUiCommand(row.id)!;
+            if (command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await command.invoke({ signal: retirementSignal, context: { surface: 'agent' } }); });
             expect(onClose).toHaveBeenCalledTimes(1);
             await screen.update(<Observe />);
             expect(current.resolveCurrentUiCommand(row.id)).toBeNull();
@@ -681,8 +681,9 @@ describe('workspace conflict comparison', () => {
             const invoke = async (title: string, match = 0) => {
                 const row = current.readCurrentUiContext()!.commands.filter(command => command.title === title)[match]!;
                 const command = current.resolveCurrentUiCommand(row.id)!;
-                if (command.command.kind !== 'hostLocal') throw new Error('expected_local');
-                await act(async () => { await command.command.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+                const { command: mountedCommand, retirementSignal } = command;
+                if (mountedCommand.kind !== 'hostLocal') throw new Error('expected_local');
+                await act(async () => { await mountedCommand.invoke({ signal: retirementSignal, context: { surface: 'agent' } }); });
             };
             const radios = () => screen.findAll(node => typeof node.type === 'string' && node.props.role === 'radio');
             await invoke('workspaceSync.review.versions: machine-b · /spoke');
@@ -728,9 +729,9 @@ describe('workspace conflict comparison', () => {
                 .toBe('workspaceSync.review.askAgentPrompt');
             expect(machineRpc.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toHaveLength(0);
             const address = current.readCurrentUiContext()!.commands[0]!.id;
-            const resolved = current.resolveCurrentUiCommand(address)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
-            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            const { command, retirementSignal } = current.resolveCurrentUiCommand(address)!;
+            if (command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await command.invoke({ signal: retirementSignal, context: { surface: 'agent' } }); });
             expect(current.readCurrentUiContext()!.commands).toEqual([]);
             expect(current.resolveCurrentUiCommand(address)).toBeNull();
             await pressTestInstanceAsync(screen.find(node => node.props?.title === 'first.txt' && typeof node.props.onPress === 'function'));
@@ -744,6 +745,45 @@ describe('workspace conflict comparison', () => {
             expect(current.readCurrentUiContext()!.commands).toEqual([]);
             for (const retiredAddress of retiredAddresses) expect(current.resolveCurrentUiCommand(retiredAddress)).toBeNull();
         } finally { await screen.unmount(); publishAppliedActiveServerSnapshot(previousApplied, previousAvailable); }
+    });
+
+    it('distinguishes same-named folders in the link summary', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createProjectAccountRowsSync } = await import('@/sync/engine/projects/projectAccountRowsSync');
+        const { createApiProjectAccountRowsTransport } = await import('@/sync/api/account/apiProjectAccountRows');
+        const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const seeded = storage.getState().projectAccountRows!;
+        const workspaceRefs = seeded.workspaceRefs.map(ref => ({
+            ...ref, machineId: 'machine-a', rootPath: ref.id === 'hub' ? '/tmp/sync-source/plain' : '/tmp/sync-target/plain',
+        }));
+        const census = createPlainProjectAccountRowListFixture({ workspaceRefs, relationships: seeded.relationships });
+        const owner = createProjectAccountRowsSync({
+            scope: seeded.scope,
+            transport: createApiProjectAccountRowsTransport({ request: async () => Response.json(census) }),
+            cipher: createProjectAccountRowCipherV1({ mode: 'plain', writePolicy: admitAccountWritePolicy({
+                mode: 'plain', accountScopedWriteV2At: null,
+            }), material: null, randomBytes: length => new Uint8Array(length) }),
+            isCurrent: () => true,
+            apply: (...args) => storage.getState().applyProjectAccountRowsForScope(seeded.scope, ...args),
+        });
+        await owner.refresh();
+        machineRpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
+                status: 'page', relationshipId: 'link-1', totalCount: 0, nextCursor: null, conflicts: [],
+            };
+            throw new Error(`Unexpected RPC ${method}`);
+        });
+        const screen = await renderScreen(<WorkspaceSyncConflictDetailsView resource={{
+            kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId,
+        }} />);
+        try {
+            expect(screen.getTextContent()).toContain('/tmp/sync-source/plain ↔ /tmp/sync-target/plain');
+        } finally {
+            await screen.unmount();
+        }
     });
 
 });

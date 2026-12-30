@@ -47,7 +47,8 @@ import { bindManagedDatabaseLogin, databaseTlsVerification, matchesManagedDataba
     type DatabaseTls } from '@happier-dev/databases/connection';
 import type { WithManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
-import { executeOwnServerBackupOperationForHost, type AdmittedBackupExecutionForHost } from './ownServer/backup';
+import { executeOwnServerBackupOperationForHost, readOwnServerBackupPruneNoopForHost,
+    type AdmittedBackupExecutionForHost } from './ownServer/backup';
 import {
     prepareOwnServerBackupRepositoryOperandsForHost,
     type DeploymentBackupDestinationRegistryForHost,
@@ -338,6 +339,8 @@ export async function executeManagedPostgresBackupForHost(input: Readonly<{
         ?? (request.actionId === 'deployments.backups.inventory' ? context.actionRequestId : undefined);
     if (!operationId) refuse('operation_unavailable');
 
+    const noop = readOwnServerBackupPruneNoopForHost(request, configuration);
+    if (noop) return noop;
     const isRun = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1;
     const vaultOperation = request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune'
         : isRun ? 'backup' : 'read';
@@ -741,7 +744,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                                 installationId: installation.installationId,
                                 installationXWingSeed: resolvedSeed,
                                 bindings: requireOpenedDeploymentEnvironmentForHost(environment).content.bindings,
-                                grants: repositoryAdmission.grants,
+                                grants: repositoryAdmission.grants, requiredGrantAnchor: repositoryAdmission.requiredGrantAnchor,
                                 assertCurrent: async () => {
                                     nativeSignal.throwIfAborted();
                                     await repositoryAdmission.assertCurrent();

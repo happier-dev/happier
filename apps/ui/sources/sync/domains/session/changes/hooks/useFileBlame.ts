@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { SCM_OPERATION_ERROR_CODES, type ScmBlameFileResponse } from '@happier-dev/protocol/scm';
 import { compareTurnChangeSetChronology } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
-import { normalizeCheckpointAttributionScope } from '@happier-dev/protocol/sessions/changes/checkpointAttributionScope';
 import { normalizeRepositoryFilePath } from '@happier-dev/protocol/sessions/changes/reconcileWithScmSnapshot';
 
 import { machineScmBlameFile } from '@/sync/ops/machineScmBlame';
@@ -107,18 +106,22 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
         if (!session) return [];
         const filePath = normalizeRepositoryFilePath(path, rootPath);
         return [...(derived.sessionChangeSet?.turns ?? [])].sort(compareTurnChangeSetChronology).map((turn, order) => {
-            const evidence = deriveLatestTurnScopedChangeSet({
+            const turnScope = {
                 sessionId: session.address.sessionId, repoRootPath: rootPath, latestTurnChangeSet: turn,
-                evidenceScope: normalizeCheckpointAttributionScope(turn.repositoryCheckpoint?.attributionScope) === 'shared_worktree'
-                    ? 'agent_reported' : 'all',
-            })?.files.find((file) => file.filePath === filePath) ?? null;
+            };
+            const file = deriveLatestTurnScopedChangeSet(turnScope)?.files.find((file) => file.filePath === filePath) ?? null;
+            const checkpointEvidence = file?.source === 'scm_checkpoint' && file.checkpointOverlap !== 'not_observed' ? file : undefined;
+            const evidence = checkpointEvidence
+                ? deriveLatestTurnScopedChangeSet({ ...turnScope, evidenceScope: 'agent_reported' })
+                    ?.files.find((file) => file.filePath === filePath) ?? null
+                : file;
             const actor = derived.turnRequestersById.get(turn.turnId);
             const requester = resolveVisibleAccountActorPresentation({
                 actor, ...session.authorship,
             });
             const label = input.labels.turn(turn.turnId);
             return {
-                turnId: turn.turnId, order, label, evidence,
+                turnId: turn.turnId, order, label, evidence, checkpointEvidence,
                 presentation: {
                     turnId: turn.turnId, sessionId: session.address.sessionId, label,
                     agentLabel: session.agentLabel, sessionTitle: session.title, writtenAtMs: turn.derivedAt,
@@ -133,7 +136,7 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
     const currentSnapshot = resourceKey && snapshot?.resourceKey === resourceKey ? snapshot : null;
     const response = currentSnapshot?.response;
     const errorCode = response && !response.success ? response.errorCode ?? null : null;
-    const noHistory = errorCode === 'untracked' || errorCode === 'unsupported_path';
+    const noHistory = errorCode === 'untracked';
     const stale = errorCode === 'stale_file';
     const refreshContent = React.useRef(input.refreshContent);
     refreshContent.current = input.refreshContent;

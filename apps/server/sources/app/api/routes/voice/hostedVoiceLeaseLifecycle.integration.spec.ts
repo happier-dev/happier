@@ -6,6 +6,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { startVoiceBridgeInternalApi } from "@/app/api/voiceBridgeInternalApi";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { db } from "@/storage/db";
+import { eventRouter } from "@/app/events/connectionEventRouter";
 import { inTx } from "@/storage/inTx";
 import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { sweepHostedVoiceLeases } from "@/app/voice/hostedVoiceLeaseSweeper";
@@ -295,6 +296,14 @@ it("moves a person's running call to their other device, counted once, and never
     vi.useFakeTimers({ toFake: ["Date"] });
     const startedAt = new Date("2026-12-12T12:00:00Z").getTime();
     vi.setSystemTime(startedAt);
+    const wakes: unknown[] = [];
+    // Capture the Socket.IO adapter boundary, keeping the real room selection.
+    eventRouter.setIo({ to: room => ({
+        emit: (event, payload) => {
+            if (event === "ephemeral" && (payload as { type?: string }).type === "hosted-voice-conversation-changed") wakes.push(room);
+        },
+        disconnectSockets: () => {},
+    }) });
     try {
         const [person, other, idle] = await Promise.all([1, 2, 3].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
         const mint = (accountId: string) => app.inject({ method: "POST", url: "/v1/voice/token",
@@ -312,8 +321,19 @@ it("moves a person's running call to their other device, counted once, and never
             expect((await bridge(leaseId, "claim", { sessionId })).statusCode).toBe(200);
             return leaseId;
         };
+        const running = async (accountId: string) => {
+            const response = await app.inject({ method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": accountId } });
+            expect(response.statusCode).toBe(200);
+            return response.json().hasRunningConversation;
+        };
+        const personRoom = `user-scoped:${person.id}`;
+        expect(await running(person.id)).toBe(false);
         const phone = await startCall(person.id, "phone");
+        expect(wakes.splice(0)).toEqual([personRoom]);
+        expect(await running(person.id)).toBe(true);
+        expect(await running(other.id)).toBe(false);
         const stranger = await startCall(other.id, "stranger");
+        expect(wakes.splice(0)).toEqual([`user-scoped:${other.id}`]);
         vi.setSystemTime(startedAt + 10_000);
         expect((await bridge(phone, "heartbeat", { sessionId: "phone", durationSeconds: 10 })).statusCode).toBe(200);
         vi.setSystemTime(startedAt + 14_000);
@@ -338,6 +358,9 @@ it("moves a person's running call to their other device, counted once, and never
         expect([moved.statusCode, moved.json()]).toEqual([200, { ok: true }]);
         // Reported seconds plus the time since that report, so moving is never a way around the minutes.
         expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
+        expect(wakes.splice(0)).toEqual([personRoom]);
+        expect(await running(person.id)).toBe(false);
+        expect(await running(other.id)).toBe(true);
         const desktop = await startCall(person.id, "desktop");
         expect(desktop).not.toBe(phone);
 
@@ -379,7 +402,26 @@ it("moves a person's running call to their other device, counted once, and never
         vi.setSystemTime(startedAt + 18_000 + voiceHeartbeatIntervalMs + 1_000);
         expect((await moveHere(person.id)).statusCode).toBe(200);
         expect(await settled(desktop)).toEqual([{ durationSeconds: 0 }]);
+        wakes.length = 0;
+        const endedNormally = await startCall(person.id, "normal-close");
+        expect(wakes.splice(0)).toEqual([personRoom]);
+        expect((await bridge(endedNormally, "close", { sessionId: "normal-close", durationSeconds: 0,
+            startedAtMs: Date.now(), endedAtMs: Date.now() })).statusCode).toBe(200);
+        expect(wakes.splice(0)).toEqual([personRoom]);
+        expect(await running(person.id)).toBe(false);
+
+        vi.setSystemTime(Date.now() + voiceReconnectWindowMs + 1);
+        await sweepHostedVoiceLeases();
+        const lost = await startCall(person.id, "lost-bridge");
+        expect(wakes.splice(0)).toContain(personRoom);
+        expect(await running(person.id)).toBe(true);
+        vi.setSystemTime(Date.now() + voiceHeartbeatGraceMs + 1);
+        await sweepHostedVoiceLeases();
+        expect(wakes.splice(0)).toContain(personRoom);
+        expect(await running(person.id)).toBe(false);
+        expect((await bridge(lost, "heartbeat", { sessionId: "lost-bridge", durationSeconds: 0 })).statusCode).toBe(404);
     } finally {
+        eventRouter.clearIo();
         vi.useRealTimers();
         await internalApp.close();
         await app.close();
@@ -440,7 +482,7 @@ it("holds a stale unsettled reservation against monthly and Pack credit until se
         expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
 
         // Settlement releases exactly the 45 unused seconds, from Pack after the monthly 60.
-        expect(await complete(stale.leaseId, "stale-bridge")).toEqual({ ok: true, durationSeconds: 75 });
+        expect(await complete(stale.leaseId, "stale-bridge")).toMatchObject({ ok: true, durationSeconds: 75 });
         expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45 });
         expect(await db.voicePackCreditEntry.findUnique({ where: { key: `voice:lease:${stale.leaseId}` } }))
             .toMatchObject({ seconds: -15 });
@@ -454,7 +496,7 @@ it("holds a stale unsettled reservation against monthly and Pack credit until se
         vi.setSystemTime(capped.expiresAtMs);
         expect((await cappedCallback("close", { sessionId: "capped-bridge", durationSeconds: 9_999,
             startedAtMs: cappedStartedAtMs, endedAtMs: Date.now() })).statusCode).toBe(200);
-        expect(await complete(capped.leaseId, "capped-bridge")).toEqual({ ok: true, durationSeconds: 45 });
+        expect(await complete(capped.leaseId, "capped-bridge")).toMatchObject({ ok: true, durationSeconds: 45 });
         expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
     } finally {
         vi.useRealTimers();

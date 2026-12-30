@@ -232,7 +232,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
     boundaryActivity: Readonly<{ environmentReads: number; receiptReads: number; acquisitions: number; transitions: number }>;
     nativeRequests: Parameters<ProjectNativeToolchainIo['run']>[0][]; root: string; sourceTargetPath: string;
     deploymentRoot: string; environmentInstanceId: string;
-    restartReferenceObservation?: (nativeContainerId?: string) => Promise<void>;
+    restartReferenceObservation?: (nativeContainerId?: string, publishedPort?: number) => Promise<void>;
     custody: Readonly<{ bindings: readonly EnvironmentSecretBindingV1[]; grants: readonly MachineSecretGrantV1[];
         installations: readonly Readonly<{ machineId: string; installationId: string; seed: Uint8Array }>[] }>;
 }>) => Promise<void>, options: Readonly<{ mode?: 'source' | 'mixed' | 'prebuilt' | 'stored' | 'closure'; secretRevision?: number;
@@ -241,7 +241,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
     referenceRemoteConsumer?: boolean; referenceBindAddress?: string; referenceContainerName?: string;
     /** The app service's Compose build context, as authored. */ appBuildContext?: string;
     /** Whose admitted Deploy this is on the builder Machine. */ requester?: 'custodian' | 'another_account';
-    /** Who put this app on the builder Machine. */ placedBy?: 'owner-account' | 'colleague-account';
+    /** Who put this app on the builder Machine. */ placedBy?: 'owner-account' | 'colleague-account' | null;
     /** Carry a reviewed workspace folder as the approved source instead of the repository. */ source?: 'folder'; referencePublishedPort?: number; referenceIroh?: boolean; referenceDualPublication?: boolean; referenceNetworkObserved?: boolean }> = {}) {
     const root = await mkdtemp(join(tmpdir(), 'happier-build-receipt-'));
     const homeServerIdentityId = 'srv_build_receipt';
@@ -281,7 +281,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         git('commit', '--quiet', '-m', 'Reviewed build source');
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.buildMachineId = 'builder-c';
-        if (options.placedBy) environment.targetLinks[0]!.targetLink = { ...environment.targetLinks[0]!.targetLink, createdByAccountId: options.placedBy };
+        if (options.placedBy !== undefined) environment.targetLinks[0]!.targetLink = { ...environment.targetLinks[0]!.targetLink, createdByAccountId: options.placedBy };
         const link = environment.targetLinks[0].targetLink;
         link.machines.push('machine-b');
         link.members.push({ machineId: 'machine-b', installationId: 'installation-b', state: 'active' });
@@ -322,7 +322,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
             id: 'source-link', environmentId: 'source-database', activeDeploymentId: 'source-release', machines: ['builder-c'],
             members: [{ machineId: 'builder-c', installationId: 'installation-c', state: 'active' }] };
         let referencePort = options.referencePublishedPort ?? 25432;
-        let restartReferenceObservation: ((nativeContainerId?: string) => Promise<void>) | undefined;
+        let restartReferenceObservation: ((nativeContainerId?: string, publishedPort?: number) => Promise<void>) | undefined;
         if (options.buildReference) {
             // Native service observation and Home metadata are the boundaries;
             // retained service selection and address resolution remain real.
@@ -376,8 +376,9 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                     async stop() { return { status: 'stopped' }; },
                 } } } });
             let reference = await observeReference(referenceContainerId);
-            restartReferenceObservation = async (nativeContainerId = referenceContainerId) => {
+            restartReferenceObservation = async (nativeContainerId = referenceContainerId, publishedPort = referencePort) => {
                 await reference.dispose();
+                referencePort = publishedPort;
                 reference = await observeReference(nativeContainerId);
             };
         }

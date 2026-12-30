@@ -4,12 +4,9 @@ import spawn from 'cross-spawn';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
+import { createCanonicalAbsolutePathComparator } from '@happier-dev/cli-common/path';
 
 import { findAllHappyProcesses, findWindowsHappyProcessAncestors, type HappyProcessInfo } from '@/daemon/doctor';
-import {
-  normalizeProcessCommandPathValue,
-  processCommandContainsPathFragment,
-} from '@/subprocess/processCommandPathMatch';
 
 const TERMINATABLE_PROCESS_TYPES = new Set<string>([
   'daemon',
@@ -86,17 +83,6 @@ function resolveManagedCliInvoker(paths: Readonly<{
   return null;
 }
 
-function isManagedPayloadOwnerProcess(params: Readonly<{
-  processInfo: HappyProcessInfo;
-  matchNeedles: readonly string[];
-}>): boolean {
-  if (!TERMINATABLE_PROCESS_TYPES.has(params.processInfo.type)) {
-    return false;
-  }
-  const normalizedCommand = normalizeProcessCommandPathValue(params.processInfo.command);
-  return params.matchNeedles.some((needle) => processCommandContainsPathFragment(normalizedCommand, needle));
-}
-
 export async function quiesceInstalledCliWindowsPayloadOwners(params: Readonly<{
   channel: PublicReleaseRingId;
   processEnv?: NodeJS.ProcessEnv;
@@ -117,7 +103,7 @@ export async function quiesceInstalledCliWindowsPayloadOwners(params: Readonly<{
   if (invoker && !shouldSkipInstalledCliStopCommands(processEnv)) {
     for (const args of [
       ['service', 'stop', '--json'],
-      ['daemon', 'stop', '--all', '--json'],
+      ['daemon', 'stop', '--all', '--ring', params.channel, '--json'],
     ] as const) {
       spawn.sync(invoker, [...args], {
         env: processEnv,
@@ -133,24 +119,29 @@ export async function quiesceInstalledCliWindowsPayloadOwners(params: Readonly<{
   // depending on which path the runtime walked to launch the daemon. Without
   // the resolved variants we'd silently miss processes launched via the
   // version-resolved entrypoint and skip them in the kill loop.
-  const matchNeedles = [
+  const payloadRoots = [
     installedPaths.installRoot,
     installedPaths.currentPath,
-    installedPaths.binaryPath,
     installedPaths.resolvedCurrentPath,
+  ].filter((value): value is string => Boolean(value));
+  const payloadFiles = [
+    installedPaths.binaryPath,
     installedPaths.resolvedBinaryPath,
     ...installedPaths.shimPaths,
-  ]
-    .filter((value): value is string => Boolean(value))
-    .map((value) => normalizeProcessCommandPathValue(value));
+  ].filter((value): value is string => Boolean(value));
+  const findManagedPayloadOwners = async (): Promise<HappyProcessInfo[]> => {
+    const paths = createCanonicalAbsolutePathComparator({ platform: 'win32' });
+    return (await findAllHappyProcesses()).filter((processInfo) => (
+      processInfo.pid !== process.pid
+      && TERMINATABLE_PROCESS_TYPES.has(processInfo.type)
+      && processInfo.argv?.some((arg) => (
+        payloadRoots.some((root) => paths.contains(root, arg))
+        || payloadFiles.some((file) => paths.equal(file, arg))
+      ))
+    ));
+  };
 
-  const matchingProcesses = (await findAllHappyProcesses())
-    .filter((processInfo) => processInfo.pid !== process.pid)
-    .filter((processInfo) => isManagedPayloadOwnerProcess({
-      processInfo,
-      matchNeedles,
-    }));
-
+  const matchingProcesses = await findManagedPayloadOwners();
   for (const processInfo of matchingProcesses) {
     // Do not use `/T`: the daemon's Agent/session-runner and managed-runtime
     // descendants must survive for the new CLI payload to adopt them.
@@ -160,12 +151,7 @@ export async function quiesceInstalledCliWindowsPayloadOwners(params: Readonly<{
     });
   }
 
-  const remainingProcesses = (await findAllHappyProcesses())
-    .filter((processInfo) => processInfo.pid !== process.pid)
-    .filter((processInfo) => isManagedPayloadOwnerProcess({
-      processInfo,
-      matchNeedles,
-    }));
+  const remainingProcesses = await findManagedPayloadOwners();
   if (remainingProcesses.length > 0) {
     throw new Error(
       `Failed to stop running Happier runtime processes before payload promotion: ${remainingProcesses

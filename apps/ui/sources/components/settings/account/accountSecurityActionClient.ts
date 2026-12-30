@@ -48,6 +48,8 @@ function actionFailure(result: Extract<ActionExecuteResult, Readonly<{ ok: false
     return new HappyError(result.error || 'Account security request failed', true, {
         kind: 'auth',
         code,
+        status: result.failureCause?.httpStatus ?? undefined,
+        failureCause: result.failureCause,
         details: result.details,
     });
 }

@@ -3,8 +3,7 @@ import * as React from 'react';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useSettingMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
-import { useEffectiveDiffWrapLines } from './diff/diffPresentationStyle';
+import { useDiffWrapLinesPresentation } from './diff/diffPresentationStyle';
 
 type ControlledWrapLinesProps = Readonly<{
     wrapLines: boolean;
@@ -40,9 +39,8 @@ const WrapLinesToggleSwitch = React.memo(({ wrapLines, onChange, disabled = fals
 
 const AccountWrapLinesToggleButton = React.memo(() => {
     const [wrapLinesSetting, setWrapLines] = useSettingMutable('wrapLinesInDiffs');
-    const phone = useSurfaceStateSize() === 'phone';
-    const wrapLines = useEffectiveDiffWrapLines(wrapLinesSetting === true) === true;
-    return <WrapLinesToggleSwitch wrapLines={wrapLines} onChange={setWrapLines} disabled={phone} />;
+    const { wrapLines, forced } = useDiffWrapLinesPresentation(wrapLinesSetting === true);
+    return <WrapLinesToggleSwitch wrapLines={wrapLines === true} onChange={setWrapLines} disabled={forced} />;
 });
 
 export const WrapLinesToggleButton = React.memo((props: WrapLinesToggleButtonProps) => (

@@ -12,13 +12,16 @@ import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/coll
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -111,6 +114,10 @@ import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machin
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
+import { createHostedServerProviderWeb, hostedServerProviders } from './hostedServerProviderWeb.testkit';
+import { createHostedSshServers } from './hostedServerSsh.testkit';
+import { buildMachineProvisionerCloudInit } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { answerPlatformProbe, withPreparedImage } from './hostedPlainGuest.testkit';
 import { startGrowthWorker } from './growthWorker';
@@ -501,7 +508,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             if (pausedTrigger?.kind !== 'schedule' || pausedTrigger.schedule.kind !== 'interval') {
                 throw new Error('Expected the retained interval schedule');
             }
-            const intervalStartsAt = Date.now() - 3_000;
+            const intervalStartsAt = Date.now() + pausedTrigger.schedule.everyMs;
             const resumed = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
                 expectedTemplateVersion: pausedDetail.templateVersion,
                 name: pausedDetail.name, description: pausedDetail.description, enabled: true,
@@ -524,70 +531,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } } }],
                 } });
             expect(sourceOnly.statusCode, sourceOnly.body).toBe(200);
-            const workerId = randomUUID();
-            const startOccurrence = async (scheduledFor: number, target = { automationId, triggerId }) => {
-                const { automationId, triggerId } = target;
-                const now = new Date();
-                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
-                const run = await db.automationRun.create({ data: {
-                    accountId, linkedAccountId: accountId, automationId: automationId, cloudJobKind: 'data_view_run',
-                    cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
-                    triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
-                    causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
-                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
-                    scheduledAt: new Date(scheduledFor), dueAt: new Date(scheduledFor),
-                } });
-                const claim = await claimNextCloudAutomationRun({ workerId });
-                if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the leased View Run');
-                expect(claim.runId).toBe(run.id);
-                expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim.attempt })).toBe(true);
-                return claim;
-            };
-            const scheduledFor = Date.now() - 5_000;
-            const claim = await startOccurrence(scheduledFor);
-            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'ready', templateVersion: expect.any(Number), condition, destination });
-            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId: 'other-worker' })).toEqual({
-                kind: 'refused', code: 'offline_delivery_requires_home_custody',
-            });
-            if (!rotated) {
-                const ordinaryClaim = await startOccurrence(scheduledFor, { automationId: sourceOnlyId, triggerId: sourceOnlyTriggerId });
-                expect(await readHostedDataViewDeliveryForClaim({ claim: ordinaryClaim, workerId })).toEqual({ kind: 'sourceOnly' });
-            }
-            const request = { destination, resultId: 'fixture-scheduled-result', signal: new AbortController().signal };
-            const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' };
-            expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' }, request)).toEqual(custodyRequired);
-            expect(await acquireHostedChannelsDelivery({ claim, workerId }, {
-                ...request, destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '67890' } },
-            })).toEqual({ kind: 'refused', code: 'offline_delivery_destination_mismatch' });
-
-            const delivery = await acquireHostedChannelsDelivery({ claim, workerId }, request);
-            if (delivery.kind !== 'admitted') throw new Error(delivery.code);
-            expect(delivery).toMatchObject({ connection, destination, connectionRevision: connectionRow.revision });
-            expect(await delivery.openCredential()).toBe('test-only-login');
-            const obligation: ConversationOutwardDeliveryObligation = {
-                connectionId, endpoint: destination.endpoint, routeAuthority: {},
-                source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: claim.runId,
-                    automationId: claim.automationId, resultId: request.resultId },
-                content: { text: 'Private scheduled message' }, deliveryKey: `automation:${request.resultId}`, linkPreviewPolicy: 'suppress',
-            };
-            expect(await delivery.store.ensure({
-                ...obligation, endpoint: { kind: 'direct', audience: 'direct', id: '67890' },
-            })).toEqual({ kind: 'invalid', reason: 'invalidRow' });
-            const saved = await delivery.store.ensure(obligation);
-            if (saved.kind !== 'created') throw new Error(JSON.stringify(saved));
-            const stored = await db.pluginCollectionRow.findFirstOrThrow({ where: {
-                accountId, collectionId: CHANNEL_DELIVERIES_COLLECTION.id, rowId: saved.record.custodyId,
-            } });
-            if (rotated) {
-                expect(stored.contentEnvelope).toMatchObject({ t: 'encrypted', k: 'collection' });
-                expect(JSON.stringify(stored.contentEnvelope)).not.toContain(obligation.content.text);
-            } else {
-                expect(stored.contentEnvelope).toMatchObject({ t: 'plain', v: { payload: { content: obligation.content } } });
-                expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: stored.id } })).toBe(0);
-            }
-            expect(await delivery.store.lookup(obligation)).toMatchObject({ kind: 'rejoined', record: { obligation } });
-            expect(await delivery.authority.checkCurrentness({ record: saved.record, signal: request.signal })).toEqual({ kind: 'current' });
-
             const providerRequests: unknown[] = [];
             const providerMethods: string[] = [];
             const providerLogins = new Set<string>();
@@ -656,13 +599,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const brokerStorage = await createBrokerTestDatabase();
                 let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
                 const enrollSchedule = async (id: string, dataViewId: string, series: PrivateBrokerDataViewArmV1['series'],
-                    schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }, startsAt = due) => {
+                    schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }, startsAt = due,
+                    triggerRevision?: number) => {
                     if (!broker) throw new Error('Expected the private Data View broker');
                     const trigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: id } });
                     const issuedAt = Date.now();
                     const request: PrivateBrokerDataViewArmV1 = { ...brokerBinding, operation: 'dataView.arm',
                         issuedAt, expiresAt: issuedAt + proofLifetimeMs, automationId: id, triggerId: trigger.id,
-                        triggerRevision: trigger.revision, dataViewId, dataViewRevision: 1,
+                        triggerRevision: triggerRevision ?? trigger.revision, dataViewId, dataViewRevision: 1,
                         schedule, startsAt, series,
                         source: { kind: 'analytics_view', definition } };
                     const signature = encodeBase64(await signAccountMlDsa65(
@@ -698,6 +642,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         })));
                     } })) as typeof http.request);
                 let analyticsReads = 0;
+                let analyticsRows = daily.rows;
                 const undisplayedActorCount = 998_877;
                 vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
                     const address = new URL(String(url));
@@ -714,7 +659,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     analyticsReads++;
                     const requestedSince = Number(address.searchParams.get('param_since'));
                     const requestedUntil = Number(address.searchParams.get('param_until'));
-                    const rows = daily.rows.filter(({ period }) => period.to > requestedSince && period.from < requestedUntil);
+                    const rows = analyticsRows.filter(({ period }) => period.to > requestedSince && period.from < requestedUntil);
                     return new Response([
                         { isTotal: 1, bucket: 0, events: rows.reduce((sum, { value }) => sum + value, 0), actors: 0 },
                         ...rows.map(({ period, value }) =>
@@ -735,7 +680,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                             select: { state: true, errorCode: true, attempt: true } });
                         expect(crawlEntered, JSON.stringify(held)).toBe(true);
                     });
-                    // Use a fresh schedule so the earlier direct claim used for custody checks stays independent.
                     const dispatchedId = randomUUID();
                     const scheduled = await app.inject({ method: 'POST', url: '/v3/automations',
                         headers: { 'x-test-user-id': accountId }, payload: {
@@ -869,8 +813,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     const intervalSchedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;
                     vi.useFakeTimers({ toFake: ['Date'] });
                     try {
-                        // Keep both ticks near or before wall time so the worker does not expire
-                        // the separate live delivery claims exercised by the rest of this test.
                         vi.setSystemTime(Date.now() - 2 * intervalSchedule.everyMs);
                         const interval = await scheduleDigest(intervalId, reportViewId, intervalSchedule);
                         expect(interval.statusCode, interval.body).toBe(200);
@@ -902,6 +844,87 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     } finally {
                         vi.useRealTimers();
                     }
+                    // Move through complete source periods while the real worker and HTTP routes stay active.
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    try {
+                        const alertId = randomUUID();
+                        const alertTriggerId = randomUUID();
+                        const firstDue = until - 3 * bucketMs;
+                        const parkedDue = firstDue + bucketMs;
+                        const resumeDue = parkedDue + bucketMs;
+                        const crossingDue = resumeDue + bucketMs;
+                        const schedule = { kind: 'interval', everyMs: bucketMs, scheduleExpr: null, timezone: null } as const;
+                        const cloudDataView = { dataViewId: view.id, revision: view.revision };
+                        const threshold = { kind: 'threshold', series: condition.series, seasonality: 'none',
+                            direction: 'above', threshold: 15, cooldownMs: condition.cooldownMs } as const;
+                        const brokerSeries = { kind: 'alert', seasonality: threshold.seasonality } as const;
+                        analyticsRows = [
+                            { period: { from: firstDue - bucketMs, to: firstDue }, value: 20 },
+                            { period: { from: firstDue, to: parkedDue }, value: 20 },
+                            { period: { from: parkedDue, to: resumeDue }, value: 10 },
+                            { period: { from: resumeDue, to: crossingDue }, value: 20 },
+                        ];
+                        const alertRuns = () => db.automationRun.count({ where: { automationId: alertId } });
+                        const createAlert = async () => {
+                            vi.setSystemTime(firstDue - 1_000);
+                            const reply = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                                automationId: alertId, name: 'Parked alert', enabled: true, cloudDataView,
+                                observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                                    hostedDataViewAlert: { destination, condition: threshold } },
+                                triggers: [{ triggerId: alertTriggerId, intervalStartsAt: firstDue,
+                                    trigger: { kind: 'schedule', enabled: true, schedule } }],
+                            } });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            await enrollSchedule(alertId, view.id, brokerSeries, schedule, firstDue);
+                        };
+                        const changeAlert = async (enabled: boolean, startsAt?: number) => {
+                            const url = `/v3/automations/${alertId}`;
+                            const detail = AutomationDefinitionDetailSchema.parse((await app.inject({ method: 'GET', url, headers })).json());
+                            const trigger = detail.triggers[0];
+                            if (startsAt !== undefined) {
+                                await enrollSchedule(alertId, view.id, brokerSeries, schedule, startsAt, trigger.revision + 1);
+                            }
+                            const reply = await app.inject({ method: 'PUT', url, headers, payload: {
+                                expectedTemplateVersion: detail.templateVersion, name: detail.name, description: detail.description, enabled,
+                                assignments: [], removedTriggers: [], ...(enabled ? { cloudDataView } : {}),
+                                triggers: [{ kind: 'existing', triggerId: alertTriggerId, expectedRevision: trigger.revision, enabled,
+                                    ...(startsAt === undefined ? {} : { intervalStartsAt: startsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }) }],
+                            } });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                        };
+                        const settleAlert = async (scheduledFor: number) => {
+                            vi.setSystemTime(scheduledFor);
+                            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                            await vi.waitFor(async () => {
+                                expect(await db.automationRun.findFirst({ where: {
+                                    automationId: alertId, causeScheduledFor: new Date(scheduledFor),
+                                } })).toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: 'delivered' });
+                            }, { timeout: 10_000 });
+                        };
+                        providerRequests.length = 0;
+                        await createAlert();
+                        await settleAlert(firstDue);
+                        expect(providerRequests).toHaveLength(1);
+                        await changeAlert(false);
+                        const readsBeforeParking = analyticsReads;
+                        vi.setSystemTime(parkedDue);
+                        await runAutomationScheduleWorkerPass({ now: new Date() });
+                        expect(await alertRuns()).toBe(1);
+                        expect(analyticsReads).toBe(readsBeforeParking);
+                        expect(providerRequests).toHaveLength(1);
+                        await changeAlert(true, resumeDue);
+                        await settleAlert(resumeDue);
+                        expect(providerRequests).toHaveLength(2);
+                        expect(providerRequests[1]).toMatchObject({ text: expect.stringContaining('Back to normal') });
+                        await settleAlert(crossingDue);
+                        await runAutomationScheduleWorkerPass({ now: new Date() });
+                        expect(await alertRuns()).toBe(3);
+                        expect(providerRequests).toHaveLength(3);
+                        expect(providerRequests[2]).toMatchObject({ chat_id: destination.endpoint.id,
+                            text: expect.stringContaining(new Date(crossingDue).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') });
+                    } finally {
+                        vi.useRealTimers();
+                    }
                     providerMethods.length = 0;
                     providerRequests.length = 0;
                 } finally {
@@ -915,6 +938,74 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     vi.unstubAllEnvs();
                 }
             }
+
+            // The direct custody checks model a single active lease. The dispatched worker
+            // above uses wall time, and the explicit expiry and reclaim cases below change the lease.
+            vi.useFakeTimers({ toFake: ['Date'] });
+            onTestFinished(() => { vi.useRealTimers(); });
+            const workerId = randomUUID();
+            const startOccurrence = async (scheduledFor: number, target = { automationId, triggerId }) => {
+                const { automationId, triggerId } = target;
+                const now = new Date();
+                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                const run = await db.automationRun.create({ data: {
+                    accountId, linkedAccountId: accountId, automationId: automationId, cloudJobKind: 'data_view_run',
+                    cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+                    triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+                    causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+                    scheduledAt: new Date(scheduledFor), dueAt: new Date(scheduledFor),
+                } });
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the leased View Run');
+                expect(claim.runId).toBe(run.id);
+                expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim.attempt })).toBe(true);
+                return claim;
+            };
+            const scheduledFor = Date.now() - 5_000;
+            const claim = await startOccurrence(scheduledFor);
+            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'ready', templateVersion: expect.any(Number), condition, destination });
+            expect(await readHostedDataViewDeliveryForClaim({ claim, workerId: 'other-worker' })).toEqual({
+                kind: 'refused', code: 'offline_delivery_requires_home_custody',
+            });
+            if (!rotated) {
+                const ordinaryClaim = await startOccurrence(scheduledFor, { automationId: sourceOnlyId, triggerId: sourceOnlyTriggerId });
+                expect(await readHostedDataViewDeliveryForClaim({ claim: ordinaryClaim, workerId })).toEqual({ kind: 'sourceOnly' });
+            }
+            const request = { destination, resultId: 'fixture-scheduled-result', signal: new AbortController().signal };
+            const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' };
+            expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' }, request)).toEqual(custodyRequired);
+            expect(await acquireHostedChannelsDelivery({ claim, workerId }, {
+                ...request, destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '67890' } },
+            })).toEqual({ kind: 'refused', code: 'offline_delivery_destination_mismatch' });
+
+            const delivery = await acquireHostedChannelsDelivery({ claim, workerId }, request);
+            if (delivery.kind !== 'admitted') throw new Error(delivery.code);
+            expect(delivery).toMatchObject({ connection, destination, connectionRevision: connectionRow.revision });
+            expect(await delivery.openCredential()).toBe('test-only-login');
+            const obligation: ConversationOutwardDeliveryObligation = {
+                connectionId, endpoint: destination.endpoint, routeAuthority: {},
+                source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: claim.runId,
+                    automationId: claim.automationId, resultId: request.resultId },
+                content: { text: 'Private scheduled message' }, deliveryKey: `automation:${request.resultId}`, linkPreviewPolicy: 'suppress',
+            };
+            expect(await delivery.store.ensure({
+                ...obligation, endpoint: { kind: 'direct', audience: 'direct', id: '67890' },
+            })).toEqual({ kind: 'invalid', reason: 'invalidRow' });
+            const saved = await delivery.store.ensure(obligation);
+            if (saved.kind !== 'created') throw new Error(JSON.stringify(saved));
+            const stored = await db.pluginCollectionRow.findFirstOrThrow({ where: {
+                accountId, collectionId: CHANNEL_DELIVERIES_COLLECTION.id, rowId: saved.record.custodyId,
+            } });
+            if (rotated) {
+                expect(stored.contentEnvelope).toMatchObject({ t: 'encrypted', k: 'collection' });
+                expect(JSON.stringify(stored.contentEnvelope)).not.toContain(obligation.content.text);
+            } else {
+                expect(stored.contentEnvelope).toMatchObject({ t: 'plain', v: { payload: { content: obligation.content } } });
+                expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: stored.id } })).toBe(0);
+            }
+            expect(await delivery.store.lookup(obligation)).toMatchObject({ kind: 'rejoined', record: { obligation } });
+            expect(await delivery.authority.checkCurrentness({ record: saved.record, signal: request.signal })).toEqual({ kind: 'current' });
 
             const input = { claim, workerId, ...request, text: obligation.content.text };
             const delivered = { kind: 'settled', custody: { state: 'delivered' } };
@@ -948,7 +1039,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     { period: { from: observedPeriodEnd - 3_600_000, to: observedPeriodEnd }, value: 20 },
                 ],
             };
-            const expectAlert = async (offset: number, period: number, value: number, expected: 'delivered' | 'cooldown' | undefined) => {
+            const expectAlert = async (offset: number, period: number, value: number,
+                expected: 'delivered' | 'cooldown' | 'failed' | undefined) => {
                 const occurrence = await startOccurrence(scheduledFor + offset);
                 const alert = await readHostedDataViewDeliveryForClaim({ claim: occurrence, workerId });
                 if (alert.kind !== 'ready' || alert.intent !== 'alert') throw new Error('Expected the current leased alert');
@@ -961,23 +1053,37 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         })),
                     }, signal: request.signal,
                 }, fetchTelegram);
-                expect(result).toMatchObject({ kind: 'succeeded' });
-                expect(result.kind === 'succeeded' && result.deliveryOutcome, `offset ${offset}`).toBe(expected);
+                if (expected === 'failed') {
+                    expect(result).toEqual({ kind: 'failed', errorCode: 'hosted_data_view_alert_not_delivered' });
+                } else {
+                    expect(result).toMatchObject({ kind: 'succeeded' });
+                    expect(result.kind === 'succeeded' && result.deliveryOutcome, `offset ${offset}`).toBe(expected);
+                }
                 expect(await settleCloudAutomationRun({
                     runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome: result,
                 })).toBe(true);
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: occurrence.runId } }))
-                    .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
+                    .toMatchObject(expected === 'failed' ? { state: 'failed', hostedDataViewDeliveryOutcome: null }
+                        : { state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
             };
             for (const [offset, period, value, expected] of [
+                [50, -1, 10, undefined],
                 [100, 0, 20, 'delivered'],
-                [300, 1, 20, 'cooldown'],
-                [400, 2, 10, undefined],
-                [500, 3, 20, 'delivered'],
-                [1_500, 3, 20, undefined],
+                [200, 1, 10, 'delivered'],
+                [250, 2, 10, undefined],
+                [300, 3, 20, 'delivered'],
+                [350, 4, 20, 'cooldown'],
+                [400, 5, 10, 'delivered'],
+                [500, 6, 20, 'delivered'],
+                [1_500, 6, 20, undefined],
             ] as const) await expectAlert(offset, period, value, expected);
-            expect(providerMethods).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage', 'getMe', 'sendMessage']);
-            expect(providerRequests).toHaveLength(3);
+            expect(providerMethods).toEqual(Array.from({ length: 6 }, () => ['getMe', 'sendMessage']).flat());
+            expect(providerRequests).toHaveLength(6);
+            const recoveryRequests = providerRequests.filter(request => (request as { text: string }).text.startsWith('Back to normal'));
+            expect(recoveryRequests).toEqual([1, 5].map(period => ({
+                chat_id: destination.endpoint.id, link_preview_options: { is_disabled: true },
+                text: `Back to normal for period ending ${new Date(observedPeriodEnd + period * 3_600_000).toISOString().slice(0, 16).replace('T', ' ')} UTC. Observed value: 10.`,
+            })));
 
             if (mode === 'plain') {
                 const independent = { automationId: randomUUID(), triggerId: randomUUID() };
@@ -1010,19 +1116,21 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome,
                     })).toBe(true);
                 }
-                expect(providerMethods.splice(6)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
-                expect(providerRequests.splice(3)).toHaveLength(2);
+                expect(providerMethods.splice(12)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
+                expect(providerRequests.splice(6)).toHaveLength(2);
             }
 
             // The published View keeps the revision it was accepted with; the person only replaces the bot's key.
             await replaceKey('replacement-login');
             expect(await delivery.openCredential()).toBe('replacement-login');
             providerLogins.clear();
-            await expectAlert(1_850, 4, 10, undefined);
-            await expectAlert(1_860, 5, 20, 'delivered');
+            retryOnFirstSend = true;
+            await expectAlert(1_850, 7, 10, 'failed');
+            await expectAlert(1_860, 8, 10, 'delivered');
+            await expectAlert(1_865, 9, 20, 'delivered');
             expect([...providerLogins]).toEqual(['botreplacement-login']);
-            expect(providerMethods.splice(6)).toEqual(['getMe', 'sendMessage']);
-            expect(providerRequests.splice(3)).toHaveLength(1);
+            expect(providerMethods.splice(12)).toEqual(Array.from({ length: 3 }, () => ['getMe', 'sendMessage']).flat());
+            expect(providerRequests.splice(6)).toHaveLength(3);
             if (rotated) {
                 const readReview = async () => {
                     const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`, headers });
@@ -1070,7 +1178,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     await revert();
                     await expectFollowed();
                 }
-                expect(providerMethods).toHaveLength(6);
+                expect(providerMethods).toHaveLength(12);
                 for (const [name, change, revert] of [
                     ['another key', () => publish({ credentialResourceId: otherResourceId }), () => publish({})],
                     ['another chat', () => publish({ destinationDigest: 'b'.repeat(64) }), () => publish({})],
@@ -1152,6 +1260,86 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(await ownerKeyFor(stored.id)).toEqual(oldKey);
                 current = { claim: nextClaim, delivery: renewed, record: renewedRow.record };
             }
+            if (rotated) {
+                async function replaceWorker(occurrence: typeof claim) {
+                    await db.automationRun.update({
+                        where: { id: occurrence.runId }, data: { leaseExpiresAt: new Date(0) },
+                    });
+                    const replacement = randomUUID();
+                    const resumed = await claimNextCloudAutomationRun({ workerId: replacement });
+                    if (resumed?.jobKind !== 'data_view_run') throw new Error('Expected the interrupted View Run');
+                    expect(resumed.runId).toBe(occurrence.runId);
+                    expect(await startCloudAutomationRun({
+                        runId: resumed.runId, workerId: replacement, attempt: resumed.attempt,
+                    })).toBe(true);
+                    return { claim: resumed, workerId: replacement };
+                }
+
+                const occurrence = await startOccurrence(scheduledFor + 1_950);
+                const alert = await readHostedDataViewDeliveryForClaim({ claim: occurrence, workerId });
+                if (alert.kind !== 'ready' || alert.intent !== 'alert') throw new Error('Expected the current leased alert');
+                const interruptedAlert = {
+                    claim: occurrence, workerId, alert, signal: request.signal, series: {
+                        ...series,
+                        periods: series.periods.map((point, index) => ({
+                            period: { from: point.period.from + 10 * 3_600_000, to: point.period.to + 10 * 3_600_000 },
+                            value: index === 1 ? 10 : point.value,
+                        })),
+                    },
+                };
+                const sendsBefore = providerRequests.length;
+                const methodsBefore = providerMethods.length;
+                expect(await runArmedHostedDataViewAlert(interruptedAlert, fetchTelegram))
+                    .toMatchObject({ kind: 'succeeded', deliveryOutcome: 'delivered' });
+                const resumed = await replaceWorker(occurrence);
+                const replay = await readHostedDataViewDeliveryForClaim(resumed);
+                if (replay.kind !== 'ready' || replay.intent !== 'alert') throw new Error('Expected the reclaimed alert');
+                const replayed = await runArmedHostedDataViewAlert({
+                    ...resumed, alert: replay, signal: request.signal,
+                }, fetchTelegram);
+                expect(replayed).toMatchObject({ kind: 'succeeded', deliveryOutcome: 'delivered' });
+                expect(providerRequests).toHaveLength(sendsBefore + 1);
+                expect(await settleCloudAutomationRun({
+                    runId: resumed.claim.runId, workerId: resumed.workerId, attempt: resumed.claim.attempt, outcome: replayed,
+                })).toBe(true);
+
+                for (const [index, phase] of (['ready', 'retryDue', 'attempting'] as const).entries()) {
+                    const original = await startOccurrence(scheduledFor + 1_960 + index);
+                    const selectedRequest = { ...request, resultId: original.runId };
+                    const grant = await acquireHostedChannelsDelivery({ claim: original, workerId }, selectedRequest);
+                    if (grant.kind !== 'admitted') throw new Error(grant.code);
+                    const prepared = await grant.store.ensure({
+                        ...obligation, source: { kind: 'automationResult', resultDelivery: 'finalResult',
+                            automationRunId: original.runId, automationId: original.automationId, resultId: original.runId },
+                    });
+                    if (prepared.kind !== 'created') throw new Error('Expected a retained delivery');
+                    if (phase !== 'ready') {
+                        expect(await grant.store.compareAndSwap({
+                            custodyId: prepared.record.custodyId, expectedRevision: prepared.record.revision,
+                            custody: phase === 'retryDue'
+                                ? { ...prepared.record.custody, state: phase, attemptCount: 1, retryNotBefore: 1 }
+                                : { ...prepared.record.custody, state: phase, attemptCount: 1, attemptId: 'stopped-attempt' },
+                        })).toMatchObject({ kind: 'updated' });
+                    }
+                    const replacement = await replaceWorker(original);
+                    const before = providerRequests.length;
+                    const settled = await runHostedDataViewDelivery({
+                        ...replacement, ...selectedRequest, replay: true, recoverRetained: true,
+                    }, fetchTelegram);
+                    const attempting = phase === 'attempting';
+                    expect(settled).toMatchObject({
+                        kind: 'settled', custody: { state: attempting ? 'outcomeUnknown' : 'delivered' },
+                    });
+                    expect(providerRequests).toHaveLength(before + (attempting ? 0 : 1));
+                    expect(await settleCloudAutomationRun({
+                        runId: replacement.claim.runId, workerId: replacement.workerId, attempt: replacement.claim.attempt,
+                        outcome: attempting ? { kind: 'outcome_uncertain' } : { kind: 'succeeded' },
+                    })).toBe(true);
+                }
+                providerMethods.length = methodsBefore;
+                providerRequests.length = sendsBefore;
+            }
+
             const expiredClaim = await startOccurrence(scheduledFor + 2_000);
             const expiredInput = { ...input, claim: expiredClaim, resultId: expiredClaim.runId };
             await expect(runHostedDataViewDelivery({
@@ -1176,7 +1364,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 .toEqual({ kind: 'suppressed', reason: 'currentnessUnavailable' });
             await expect(current.delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });
             expect(await runHostedDataViewDelivery({ ...input, claim: current.claim }, fetchTelegram)).toEqual(custodyRequired);
-            expect(providerRequests).toHaveLength(3);
+            expect(providerRequests).toHaveLength(6);
 
             if (rotated) {
                 const readArm = () => db.automation.findUniqueOrThrow({
@@ -1198,7 +1386,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         });
     });
 
-    it('arms Home escrow through the existing definition write without a Full controller', async () => {
+    it.each(['sandbox', 'wrong SSH host', 'SSH retirement', 'SSH Broker', 'SSH password'] as const)('arms Home escrow through the existing definition write without a Full controller (%s)', async transport => {
 
         await initEncrypt('test-only-legacy-key', {
             active: { id: 'home-escrow-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
@@ -1207,9 +1395,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const presetId = randomUUID();
         await createHostedPreset(plainAccount.id, presetId);
         const connectFixtureLogin = async (accountId: string) => {
-            const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId };
+            const service = transport === 'sandbox'
+                ? { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }
+                : { pluginId: 'happier.machine.hetzner', localId: 'hetzner-account' };
+            const ref = { service, accountId };
             const connected = await mutateQualifiedConnectedServiceCredential({
-                accountId: plainAccount.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                accountId: plainAccount.id, ref, expectedCredentialRevision: null, authenticationModeId: transport === 'sandbox' ? 'api-key' : 'token',
                 content: { t: 'plain', v: { token: 'test-only-provider-login' } }, metadata: { scopes: [] },
             });
             if (connected.status !== 'written') throw new Error('Expected connected login fixture');
@@ -1247,22 +1438,34 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             ownerAccountId: account.accountId };
         const resources: AutomationArmingGrantV1['resources'] = [pin, namedLogin];
         const uncoveredResources: AutomationArmingGrantV1['resources'] = [pin, siblingLogin];
-        process.env.HAPPIER_CANONICAL_SERVER_URL = legalEnv.HAPPIER_CANONICAL_SERVER_URL;
+        const ownHomeUrl = 'https://own-home.example.test';
+        const cloudUrls = ['https://api.happier.dev', 'https://api-alpha.happier.dev'];
+        process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
         const accountBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.accountId));
         if (!accountBinding) throw new Error('Expected current Account signing binding');
         const automationId = randomUUID();
         const scope = { homeId, accountId: account.accountId, automationId, templateVersion: 1, armingGrantId: randomUUID() };
-        const scopedPresetContent = {
+        const hostedProviderSecretRef = { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision };
+        const authoredPresetContent = {
             v: 1 as const, name: 'Private armed preset copy',
-            ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+            launch: transport !== 'sandbox' ? {
+                ...hostedServerProviders.hetzner, schemaVersion: 1, name: 'Private armed preset copy',
+            } : { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                 schemaVersion: 1, name: 'Private armed preset copy', choices: { templateId: 'base', timeoutSeconds: 300 } },
-                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
-            hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
+            ...(transport === 'sandbox' ? { preparation: { enabled: true } } : {}),
+            hostedProviderSecretRef,
         };
+        const scopedPresetContent = transport !== 'sandbox' ? authoredPresetContent : {
+            ...authoredPresetContent,
+            ...withPreparedImage(authoredPresetContent.launch,
+                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
+        };
+        const enrollmentIdentity = transport === 'SSH password' ? {
+            ...MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, adminAccessAtCreation: 'ask' as const, administrator: { username: 'admin' },
+        } : undefined;
         const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
             ownerAccountId: account.accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
         }));
-        const { prepared: _preparedByMachine, ...authoredPresetContent } = scopedPresetContent;
         const original = await sealManagedMachinePresetContentV1({
             homeId, presetId, mode: 'e2ee', content: authoredPresetContent, recipientCensus: recipientCensus.recipients, randomBytes,
             actor: { accountId: account.accountId, readXWingPublicKey: async () => account.currentRecipient.publicKey },
@@ -1309,7 +1512,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(accountRecipient.publicKey),
                             bindingFingerprint: accountRecipient.bindingFingerprint },
                     },
-                    scopedPreset: { homeId, id: presetId, revision: 0, setupRevision: 0, copyDataKey, content: scopedPresetContent },
+                    scopedPreset: { homeId, id: presetId, revision: 0, setupRevision: 0, copyDataKey, content: { ...scopedPresetContent, ...(enrollmentIdentity ? { enrollmentIdentity } : {}) } },
                     ...(selected.includes(namedLogin) ? { hostedWakeCredential: {
                         ref: namedLogin.ref, credentialRevision: namedLogin.credentialRevision, token: 'test-only-held-wake-token',
                     } } : {}),
@@ -1329,8 +1532,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         registerAutomationV3Routes(app);
         await app.ready();
         try {
+            const scheduledAt = Date.now() - 1_000;
             const payload = {
-                automationId, name: 'Home escrow Workflow', enabled: true, triggers: [], termsAcceptance,
+                automationId, name: 'Home escrow Workflow', enabled: true, termsAcceptance,
+                triggers: transport === 'SSH retirement' ? [{ triggerId: randomUUID(), trigger: {
+                    kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
+                } }] : [],
                 executionRecipe: buildEncryptedColdWorkflowRecipe(scope.templateVersion),
                 restrictedArmingGrant: initialArm,
             };
@@ -1351,6 +1558,24 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect((await settingsRequest('GET')).json()).toEqual({ enabled: true });
             expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
 
+            if (transport === 'sandbox') {
+                try {
+                    for (const url of cloudUrls) {
+                        const cloudScope = { ...scope, automationId: randomUUID(), armingGrantId: randomUUID() };
+                        const { envelope } = await makeArm(cloudScope, resources);
+                        process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                        const refused = await app.inject({ method: 'POST', url: '/v3/automations',
+                            headers: { 'x-test-user-id': account.accountId }, payload: { ...payload,
+                                automationId: cloudScope.automationId, restrictedArmingGrant: envelope,
+                            } });
+                        expect.soft({ status: refused.statusCode, body: refused.json() }, url)
+                            .toMatchObject({ status: 400, body: { error: 'broker_operation_unavailable' } });
+                        expect.soft(await db.automation.count({ where: { id: cloudScope.automationId } }), url).toBe(0);
+                    }
+                } finally {
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+                }
+            }
             const uncovered = await app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': account.accountId }, payload: { ...payload, restrictedArmingGrant: uncoveredArm } });
             expect(uncovered.statusCode, uncovered.body).toBe(400);
@@ -1389,6 +1614,88 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await start(queued.run.id)).toMatchObject({
                 status: 'available', grant: { issuerMode: 'hosted_escrow', armingGrantId: scope.armingGrantId },
             });
+
+            if (transport !== 'sandbox') {
+                // Both the provider and the OpenSSH programs are boundaries. Retain the real admission and report path.
+                process.env.HAPPIER_PUBLIC_SERVER_URL = legalEnv.HAPPIER_CANONICAL_SERVER_URL;
+                if (transport === 'SSH Broker') process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = 'https://broker.example.test';
+                const web = createHostedServerProviderWeb('hetzner', 'test-only-held-wake-token');
+                const ssh = await createHostedSshServers(homeId, () => [...web.servers.values()][0]);
+                ssh.state.impostor = transport === 'wrong SSH host';
+                const archive = Buffer.from('fixture guest CLI');
+                const archivePath = join(ssh.directory, 'cli.tar.gz');
+                await writeFile(archivePath, archive);
+                process.env.HAPPIER_DEV_GUEST_CLI_EXPORT = '1';
+                process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA = JSON.stringify({ archives: [
+                    { target: { os: 'linux', arch: 'x64' }, sha256: createHash('sha256').update(archive).digest('hex'), archivePath },
+                ] });
+                const requestGuest: typeof fetch = async (url, init) => new URL(url instanceof Request ? url.url : url).hostname === 'api.happier.dev'
+                    ? new Response(archive) : await web.fetch(url, init);
+                const run = () => db.automationRun.findUniqueOrThrow({ where: { id: queued.run.id },
+                    select: { state: true, errorCode: true, assignments: { select: { machineId: true } } } });
+                ssh.state.onCommand = step => step === 'authorized_keys' ? { status: 1 } : undefined;
+                const worker = startHostedPresetWorker({ redisEnabled: false, fetch: requestGuest });
+                try {
+                    if (transport !== 'SSH retirement') {
+                        await vi.waitFor(async () => {
+                            expect(await run()).toMatchObject({ state: 'failed',
+                                errorCode: transport === 'wrong SSH host' ? 'ssh_host_key_changed'
+                                    : transport === 'SSH Broker' ? 'automation_hosted_escrow_not_supported' : 'admission_unavailable' });
+                        }, { timeout: 20_000 });
+                        expect(web.creates()).toBe(transport === 'wrong SSH host' ? 1 : 0);
+                        expect(ssh.connections.filter(program => program !== 'ssh-keyscan')).toEqual([]);
+                        await vi.waitFor(() => expect(web.servers.size).toBe(0));
+                        return;
+                    }
+
+                    const computer = () => db.managedMachine.findFirstOrThrow({ where: { presetId, homeId } });
+                    await vi.waitFor(async () => {
+                        expect(await computer()).toMatchObject({ machineSetup: { state: 'failed' } });
+                        expect((await run()).assignments).toHaveLength(1);
+                    }, { timeout: 20_000 });
+                    const allocated = await computer();
+                    const [rented] = [...web.servers.values()];
+                    if (!rented || !allocated.enrolledMachineId) throw new Error('Expected the Restricted computer');
+                    expect(await db.machine.findUniqueOrThrow({ where: { id: allocated.enrolledMachineId } }))
+                        .toMatchObject({ accessClass: 'restricted' });
+                    expect(ssh.steps.filter(step => step === 'authorized_keys')).toHaveLength(1);
+                    expect(ssh.authorizedKeys(rented)).toHaveLength(1);
+                    const keys = deriveHostedServerSshKeys(process.env, allocated.id).active;
+                    // The private host key's OpenSSH container has random check bytes even for the same key.
+                    const { hostKey } = ssh.readCloudInit(rented.userData);
+                    const authorizedKey = keys.login.publicKey.split(' ').slice(0, 2).join(' ');
+                    const expectedCloudInit = buildMachineProvisionerCloudInit(authorizedKey, {
+                        publicKey: keys.host.publicKey, privateKey: hostKey.privateKey,
+                    });
+                    expect(rented.userData === expectedCloudInit).toBe(true);
+
+                    await worker.settled();
+                    ssh.state.onCommand = undefined;
+                    emitHostedPresetWake({ kind: 'machine', machineId: allocated.enrolledMachineId });
+                    await worker.settled();
+                    expect(ssh.steps.filter(step => step === 'authorized_keys')).toHaveLength(2);
+                    expect(await computer()).toMatchObject({ machineSetup: { state: 'succeeded' } });
+                    expect(ssh.authorizedKeys(rented)).toHaveLength(0);
+                    const connections = ssh.connections.length;
+                    emitHostedPresetWake({ kind: 'machine', machineId: allocated.enrolledMachineId });
+                    await worker.settled();
+                    expect(ssh.connections).toHaveLength(connections);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const second = await db.automationRun.findFirstOrThrow({ where: { automationId, causeScheduledFor: new Date(scheduledAt) } });
+                    const secondStart = await start(second.id);
+                    expect(secondStart).toMatchObject({ status: 'available', grant: { armingGrantId: scope.armingGrantId } });
+                    await worker.settled();
+                    const later = await db.automationRun.findUniqueOrThrow({ where: { id: second.id }, select: {
+                        claimedByMachineId: true, assignments: { select: { machineId: true } },
+                    } });
+                    expect(later.claimedByMachineId).not.toBe(allocated.enrolledMachineId);
+                    expect(later.assignments.some(assignment => assignment.machineId === allocated.enrolledMachineId)).toBe(false);
+                } finally {
+                    await worker.stop();
+                    await ssh.close();
+                }
+                return;
+            }
 
             // A check the Home runs itself, saved as Add check saves it: off, then its trigger, then on with the arm.
             const checked = { ...scope, automationId: randomUUID(), templateVersion: 3, armingGrantId: randomUUID() };
@@ -1429,6 +1736,25 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             }));
             const job = await issue(queued.run.id);
             expect(job.hostedEscrowArmingGrantId).toBe(scope.armingGrantId);
+            try {
+                for (const url of cloudUrls) {
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+                    const candidate = await queueRun();
+                    if (candidate.kind !== 'admitted') throw new Error(`Expected admitted Run, got ${candidate.kind}`);
+                    const candidateJob = await issue(candidate.run.id);
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                    const outcome = await admitHostedPresetSandbox({ job: candidateJob }).then(
+                        () => 'admitted', error => error instanceof ManagedMachineError ? error.code : 'unexpected_error',
+                    );
+                    expect.soft(outcome, url).toBe('broker_operation_unavailable');
+                    const where = { homeId, admittedActionRequestId: candidate.run.id };
+                    expect.soft(await db.managedMachine.count({ where }), url).toBe(0);
+                    if (outcome === 'admitted') await db.managedMachine.deleteMany({ where });
+                    await db.automationRun.delete({ where: { id: candidate.run.id } });
+                }
+            } finally {
+                process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+            }
             const admission = await admitHostedPresetSandbox({ job });
             const allocated = await db.managedMachine.findUniqueOrThrow({ where: { id: admission.machine.id } });
             const readWake = () => inTx(async tx => {
@@ -1571,6 +1897,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await db.managedMachine.findUnique({ where: { id: machine.id } })).toMatchObject({
                 allocation: 'bound', resource: null,
             });
+            try {
+                for (const url of cloudUrls) {
+                    process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+                    const outcome = await openMade().then(
+                        () => 'opened', error => error instanceof ManagedMachineError ? error.code : 'unexpected_error',
+                    );
+                    expect.soft(outcome, url).toBe('broker_operation_unavailable');
+                    expect.soft(await openHostedPresetSnapshot(allocated), url).toBeNull();
+                }
+            } finally {
+                process.env.HAPPIER_CANONICAL_SERVER_URL = ownHomeUrl;
+            }
             const enroll = (pinnedJob = job, guest = guestInstallation, resource = nativeResource) => {
                 const enrollment = {
                     job: pinnedJob, managedId: machine.id, nativeResource: resource,
@@ -2199,7 +2537,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 verifiedMachine: { accountId: account.accountId, kind: controller.kind, installationId: controllerInstallationId,
                     encryptionMode: 'e2ee' },
                 claimRequest: { machineInstallationId: controllerInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
-                recipeFeaturePolicy: { workflowsEnabled: true },
             });
             const startWithConsent = await queueColdStart();
             await expect(startWithConsent()).resolves.toMatchObject({ kind: cloudMachineDefaultAccess });
@@ -2306,6 +2643,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const readForRun = () => inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, pin));
             expect(await readForRun()).toEqual({
                 status: 'available',
+                scheduled: false,
                 grant: first,
                 teamController: { presetId, installation: controllerInstallation, requesterBinding: accountBinding.proof },
                 frozenInputs: {
@@ -2429,7 +2767,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     accountId: account.accountId, machineId: guest.id, leaseDurationMs: 30_000,
                     verifiedMachine: { accountId: account.accountId, kind: guest.kind, installationId: guestInstallationId,
                         encryptionMode: 'e2ee' },
-                    scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true },
+                    scope: 'workflow',
                     claimRequest: { machineInstallationId: guestInstallationId, nonce: requestNonce,
                         expiresAt: new Date(Date.now() + 60_000) }, restrictedRunGrant,
                 });
@@ -3402,7 +3740,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await seeded.readRun(interruptedId)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
             await look();
             const readClaimable = async () => (await db.automationRun.findMany({ where: (await readAutomationRunClaimEligibilityWhereInTx(db, { accountId,
-                machineId: seeded.machineId, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }))!, select: { id: true } })).map(run => run.id);
+                machineId: seeded.machineId, now: new Date() }))!, select: { id: true } })).map(run => run.id);
             for (const state of ['running', 'waiting_for_review'] as const) {
                 await db.automationRun.update({ where: { id: nextId }, data: { state } });
                 expect(await readClaimable()).toEqual([]);

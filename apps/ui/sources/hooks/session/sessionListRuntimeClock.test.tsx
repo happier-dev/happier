@@ -3,6 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { useSessionExternalRuntimePresentation } from '@/components/sessions/presentation/useSessionExternalRuntimePresentation';
+import { SessionListSurfaceDataActiveProvider, useSessionListSurfaceDataActiveSignal } from '@/components/sessions/shell/surface/sessionListSurfaceDataActive';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { formatNextScheduledRun, readNextScheduledRunRefreshAtMs } from '@/components/workflows/triggers/formatTriggerSummary';
 import { formatRelativeTimeShort, formatShortRelativeTimeAt, readRelativeTimeShortRefreshAtMs, readShortRelativeTimeRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
@@ -20,6 +23,45 @@ import {
 afterEach(() => {
     standardCleanup();
     vi.useRealTimers();
+});
+
+it('refreshes a retained external Agent badge once when reopened after its observation expired', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const fixture = createSessionFixture();
+    const session = createSessionFixture({ metadata: { ...fixture.metadata!,
+        externalAgentObservationV1: {
+            v: 1, qualifiedLinkIdentity: { v: 1, agent: { pluginId: 'happier.opencode', localId: 'opencode' },
+                source: { kind: 'opencode.server', contractVersion: 1 } },
+            linkGeneration: 'link-a', status: 'working', observedAtMs: 1_000, expiresAtMs: 2_000,
+        },
+    } });
+    const presented = vi.fn<(state: string | undefined) => void>();
+    const Badge = React.memo(function Badge() {
+        const active = useSessionListSurfaceDataActiveSignal();
+        presented(useSessionExternalRuntimePresentation(session, true, active)?.externalAgent.state);
+        return null;
+    });
+    const child = <Badge />;
+    const surface = (dataActive: boolean) => <SessionListSurfaceDataActiveProvider dataActive={dataActive}>
+        {child}
+    </SessionListSurfaceDataActiveProvider>;
+    const screen = await renderScreen(surface(true));
+    expect(presented.mock.calls).toEqual([['working']]);
+
+    await screen.update(surface(false));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => { vi.advanceTimersByTime(500); });
+    await screen.update(surface(true));
+    expect(presented.mock.calls).toEqual([['working']]);
+    await screen.update(surface(false));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(presented.mock.calls).toEqual([['working']]);
+    await screen.update(surface(true));
+    expect(presented.mock.calls).toEqual([['working'], ['unknown']]);
+    expect(vi.getTimerCount()).toBe(0);
+    await screen.unmount();
 });
 
 function useClockConsumer(params: {

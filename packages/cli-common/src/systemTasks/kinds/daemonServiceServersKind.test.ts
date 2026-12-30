@@ -130,6 +130,24 @@ describe('status inventory — every server this computer serves (R15 d)', () =>
     ]);
   });
 
+  it('lists both pinned Homes behind different paths on one gateway', async () => {
+    const homeA = 'https://gateway.example.test/a';
+    const homeB = 'https://gateway.example.test/b';
+    const result = await run({
+      readServices: async () => [
+        daemonService({ label: 'happier-daemon.b', instanceId: 'b', serverUrl: homeB, managedBy: 'desktop' }),
+        daemonService({ label: 'happier-daemon.a', instanceId: 'a', serverUrl: homeA, managedBy: 'desktop' }),
+      ],
+      readStatus: async (target) => status({ daemonServerUrl: target.relayUrl }),
+    });
+
+    expect(result.serviceRows).toMatchObject([
+      { relayUrl: homeA, state: 'connected', actions: ['restart', 'stop'] },
+      { relayUrl: homeB, state: 'connected', actions: ['restart', 'stop'] },
+    ]);
+    expect(result.serviceRowsComplete).toBe(true);
+  });
+
   it('keeps an entry whose status cannot be read, as unreadable, without dropping the others', async () => {
     const result = await run({
       readServices: async () => [

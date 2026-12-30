@@ -11,16 +11,16 @@ import { t } from '@/text';
 import { useWorkflowsDestinationAccess } from './workflowsDestinationAccess';
 
 /**
- * Mounts Workflow content only on the canonical enabled decision (FIN 07 S21). Loading keeps a
- * stable shell; a local-policy disablement names its repair (**Open Settings**); a hard denial says
- * Workflows are unavailable here and offers nothing it cannot deliver.
+ * Opens Workflow authoring on the canonical enabled decision. An explicit Home
+ * disablement still allows addressed Run details. Loading keeps the shell stable,
+ * and a local-policy disablement offers Open Settings.
  *
  * `surface="destination"` is the Workflows home, which also governs triggers.
  */
-export function WorkflowsGate(props: Readonly<{
-    children: React.ReactNode;
-    surface?: 'destination' | 'workflow' | 'occurrence';
-}>): React.ReactElement {
+export function WorkflowsGate(props: Readonly<
+    | { surface?: 'destination' | 'workflow'; children: React.ReactNode }
+    | { surface: 'run'; children: (workflowsEnabled: boolean) => React.ReactNode }
+>): React.ReactElement {
     const params = useDestinationParams<{ serverId?: string | string[] }>();
     const serverId = Array.isArray(params.serverId) ? params.serverId[0] : params.serverId;
     const access = useWorkflowsDestinationAccess(serverId);
@@ -40,7 +40,7 @@ export function WorkflowsGate(props: Readonly<{
 
     if (access.kind === 'locallyDisabled') {
         const destination = props.surface === 'destination';
-        const settingHref = resolveFeatureToggleHref('workflows', experimentsEnabled);
+        const settingHref = resolveFeatureToggleHref('workflows', experimentsEnabled, access.serverId);
         return (
             <SurfaceStateCard replacesContent
                 testID="workflows-gate-local"
@@ -58,20 +58,23 @@ export function WorkflowsGate(props: Readonly<{
         );
     }
 
-    if (access.kind !== 'workflows') {
-        // An unavailable capability is not a failed read: the canonical Workflow problem mapping
-        // owns this state, its copy and the fact that there is no repair to offer here.
-        const unavailable = resolveWorkflowsUnavailablePresentation();
-        return (
-            <SurfaceStateCard replacesContent
-                testID="workflows-gate-disabled"
-                kind="unavailable"
-                title={unavailable.title}
-                reason={unavailable.message}
-                accessibilitySemantics={unavailable.accessibilitySemantics}
-            />
-        );
+    if (access.kind === 'workflows') {
+        return <>{props.surface === 'run' ? props.children(true) : props.children}</>;
     }
 
-    return <>{props.children}</>;
+    if (props.surface === 'run' && access.kind === 'serverDisabled') {
+        return <>{props.children(false)}</>;
+    }
+
+    const unavailable = resolveWorkflowsUnavailablePresentation();
+    const serverDisabled = access.kind === 'serverDisabled';
+    return (
+        <SurfaceStateCard replacesContent
+            testID="workflows-gate-disabled"
+            kind="unavailable"
+            title={serverDisabled ? t('automationPages.gate.serverTitle') : unavailable.title}
+            reason={serverDisabled ? t('automationPages.gate.serverBody') : unavailable.message}
+            accessibilitySemantics={unavailable.accessibilitySemantics}
+        />
+    );
 }

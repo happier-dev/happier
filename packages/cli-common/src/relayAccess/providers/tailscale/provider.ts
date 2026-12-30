@@ -9,7 +9,7 @@ import {
 
 import {
     readTailscaleFunnelConflict,
-    tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
+    readTailscaleServeAddress,
     runTailscaleFunnelEnable,
     runTailscaleFunnelStatus,
     runTailscaleServeEnable,
@@ -19,6 +19,18 @@ import {
 import { disableTailscaleRelayRoot, readTailscaleRelayRootSlot } from './rootSlot.js';
 
 import { readBuiltinRelayAccessProviderId, relayAccessProviderDescriptorsById } from '../../catalog.js';
+
+/** Private access was chosen, but the internet reaches the address. Happier did not open it, so the person closes it. */
+function describeOpenFunnel(shareUrl: string) {
+    const { port, pathname } = new URL(shareUrl);
+    return {
+        reason: 'tailscale_root_slot_conflict',
+        code: 'tailscale_funnel_open',
+        message: `${shareUrl} is open to the internet through Tailscale Funnel, so access is not private. On the computer that runs the Home, close it with "tailscale funnel --https=${port || '443'} --set-path=${pathname} off", then choose private access again.`,
+        exposure: 'funnel',
+        shareUrl,
+    } as const;
+}
 
 export function createTailscaleRelayAccessProvider(exposure: RelayAccessProviderExposure): RelayAccessProvider {
     const privateExposure = exposure === 'private';
@@ -70,11 +82,15 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
                         httpsPort: ctx.route?.httpsPort,
                     });
                 }
+                if (privateExposure && rootSlot?.kind === 'exact' && rootSlot.exposure === 'funnel' && rootSlot.httpsUrl) {
+                    return { state: 'error', details: { ...describeOpenFunnel(rootSlot.httpsUrl), effectAttempted } };
+                }
                 if (rootSlot?.kind === 'conflict') {
                     return {
                         state: 'error',
                         details: {
                             reason: 'tailscale_root_slot_conflict',
+                            message: 'Another service also uses this Tailscale address. Move it to another port, then try again.',
                             effectAttempted,
                             exposure: rootSlot.exposure,
                             shareUrl: rootSlot.httpsUrl,
@@ -201,17 +217,21 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
                 };
             }
 
-            const shareUrl = tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
-                nativeStatus,
-                String(ctx.upstreamUrl ?? '').trim(),
-            );
-            if (!shareUrl) {
+            const address = readTailscaleServeAddress(nativeStatus, String(ctx.upstreamUrl ?? ''));
+            if (!address) {
+                return { state: 'disabled' };
+            }
+            if (privateExposure && address.exposure === 'funnel') {
+                return { state: 'error', details: describeOpenFunnel(address.httpsUrl) };
+            }
+            // Only the tailnet reaches it: public access has yet to be opened.
+            if (!privateExposure && address.exposure === 'serve') {
                 return { state: 'disabled' };
             }
 
             return {
                 state: 'enabled',
-                shareUrl,
+                shareUrl: address.httpsUrl,
             };
         },
     };

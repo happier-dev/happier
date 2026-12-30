@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { clearTimeout, setTimeout } from 'node:timers';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
-import { MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -103,14 +103,15 @@ describe('Happier MCP stdio bridge', () => {
     }
   }, 30_000);
 
-  it('retains the legacy tools notification producer while an unrelated native resource listener joins and leaves', async () => {
+  it('forwards legacy catalog and resource updates to independently cancellable listeners', async () => {
     // A real legacy SDK HTTP notification channel is the upstream boundary.
     const mcp = new McpServer({ name: 'legacy-catalog-upstream', version: '1' }, {
       capabilities: { tools: { listChanged: true }, resources: { subscribe: true } },
     });
     const tool = mcp.registerTool('catalog_member', {}, async () => ({ content: [{ type: 'text', text: 'ready' }] }));
-    mcp.server.setRequestHandler('resources/subscribe', async () => ({}));
-    mcp.server.setRequestHandler('resources/unsubscribe', async () => ({}));
+    const activeUris = new Set<string>();
+    mcp.server.setRequestHandler('resources/subscribe', async ({ params }) => { activeUris.add(params.uri); return {}; });
+    mcp.server.setRequestHandler('resources/unsubscribe', async ({ params }) => { activeUris.delete(params.uri); return {}; });
     const httpTransport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: () => crypto.randomUUID() });
     await mcp.connect(httpTransport);
     const upstream = createServer((request, response) => {
@@ -126,9 +127,14 @@ describe('Happier MCP stdio bridge', () => {
     });
     const client = new Client({ name: 'native-listener-over-legacy-upstream', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     const catalogController = new AbortController();
-    const resourceController = new AbortController();
+    const resourceControllers = [new AbortController(), new AbortController()];
+    const uris = ['test://first-resource', 'test://second-resource'];
     const acknowledgements: Array<{ notifications: { toolsListChanged?: boolean; resourceSubscriptions?: string[] }; id: unknown }> = [];
     const changes: unknown[] = [];
+    const updates: Array<{ uri: string; id: unknown }> = [];
+    client.setNotificationHandler('notifications/resources/updated', {
+      params: McpSubscriptionUpdatedNotificationSchema.shape.params,
+    }, params => { updates.push({ uri: params.uri, id: params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY] }); });
     client.setNotificationHandler('notifications/subscriptions/acknowledged', {
       params: McpSubscriptionAcknowledgedNotificationSchema.shape.params,
     }, params => { acknowledgements.push({ notifications: params.notifications ?? {}, id: params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY] }); });
@@ -143,15 +149,32 @@ describe('Happier MCP stdio bridge', () => {
       await expect.poll(() => acknowledgements.some(entry => entry.notifications.toolsListChanged)).toBe(true);
       const catalogId = acknowledgements.find(entry => entry.notifications.toolsListChanged)!.id;
       expect(['string', 'number']).toContain(typeof catalogId);
-      const resourceListen = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: ['test://independent-resource'] } } },
-        z.looseObject({}), { signal: resourceController.signal }).catch(() => undefined);
-      await expect.poll(() => acknowledgements.some(entry => entry.notifications.resourceSubscriptions?.length)).toBeTruthy();
+      const resourceListens = uris.map((uri, index) => client.request({
+        method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } },
+      }, z.looseObject({}), { signal: resourceControllers[index]!.signal }).catch(() => undefined));
       await client.listTools();
       tool.disable();
       await expect.poll(() => changes).toEqual([catalogId]);
       expect((await client.listTools()).tools.map(entry => entry.name)).not.toContain('catalog_member');
-      resourceController.abort();
-      await resourceListen;
+      await expect.poll(() => acknowledgements.flatMap(entry => entry.notifications.resourceSubscriptions ?? []).sort()).toEqual(uris);
+      await expect.poll(() => [...activeUris].sort()).toEqual(uris);
+      const resourceIds = uris.map(uri => acknowledgements.find(entry => entry.notifications.resourceSubscriptions?.includes(uri))!.id);
+      for (const uri of uris) await mcp.server.sendResourceUpdated({ uri });
+      await expect.poll(() => updates).toEqual(uris.map((uri, index) => ({ uri, id: resourceIds[index] })));
+
+      resourceControllers[0]!.abort();
+      await resourceListens[0];
+      await expect.poll(() => [...activeUris]).toEqual([uris[1]]);
+      await mcp.server.sendResourceUpdated({ uri: uris[0]! });
+      await mcp.server.sendResourceUpdated({ uri: uris[1]! });
+      await expect.poll(() => updates).toEqual([
+        { uri: uris[0], id: resourceIds[0] },
+        { uri: uris[1], id: resourceIds[1] },
+        { uri: uris[1], id: resourceIds[1] },
+      ]);
+      resourceControllers[1]!.abort();
+      await resourceListens[1];
+      await expect.poll(() => activeUris.size).toBe(0);
       await client.listTools();
       tool.enable();
       await expect.poll(() => changes).toEqual([catalogId, catalogId]);
@@ -159,7 +182,7 @@ describe('Happier MCP stdio bridge', () => {
       catalogController.abort();
       await catalogListen;
     } finally {
-      resourceController.abort();
+      for (const controller of resourceControllers) controller.abort();
       catalogController.abort();
       await client.close();
       await httpTransport.close();

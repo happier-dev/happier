@@ -1,5 +1,9 @@
-import { setup } from './test-setup'
+import type { TestProject } from 'vitest/node'
 
-export default async function globalSetup() {
-  await setup({ buildMode: 'none' })
+import { setup } from './test-setup'
+import { resolveProjectBuild } from './test-setup.integration'
+
+export default async function globalSetup(project: TestProject) {
+  const buildMode = resolveProjectBuild(project)
+  await setup({ buildMode: buildMode.length ? buildMode : 'none' })
 }

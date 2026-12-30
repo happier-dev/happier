@@ -1,10 +1,8 @@
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
 import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
+import { resolveWaitingExecutionRunLaunchOrigin, separateHostLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
-import { normalizeConnectedServiceSelectionInput } from '../../../connect/normalizeConnectedServiceSelectionInput.js';
-import { actionInputIssueFailure } from '../actionInputValidation.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
 import { normalizeActionExecutorThrownError, completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
@@ -58,6 +56,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               || data.modelSelection !== undefined
               || data.sessionConfigOptionOverrides !== undefined
               || data.connectedServices !== undefined
+              || (Array.isArray(data.connectedServicesDefaultServiceIds) && data.connectedServicesDefaultServiceIds.length > 0)
             )
           );
           const secretReferenceOverlay = data.secretReferenceOverlay !== undefined;
@@ -100,7 +99,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           // The `configOptions` shorthand is merged into the canonical `sessionConfigOptionOverrides`
           // above; never forward it as a second vocabulary on the run request.
           delete request.configOptions;
-          request.launchOrigin = resolveExecutionRunLaunchOrigin(ctx);
+          request.launchOrigin = resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId);
           if (runOptions.options.modelId) {
             request.modelId = runOptions.options.modelId;
           } else {
@@ -110,25 +109,6 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             request.sessionConfigOptionOverrides = runOptions.options.sessionConfigOptionOverrides;
           } else {
             delete request.sessionConfigOptionOverrides;
-          }
-          // Normalize the agent-friendly connected-services selection at the ONE boundary; malformed
-          // input fails closed with invalid_parameters (the run is never started on a bad selection).
-          if (request.connectedServices !== undefined) {
-            const normalized = normalizeConnectedServiceSelectionInput(request.connectedServices);
-            if (!normalized.ok) {
-              return classifyExecutionRunStartFailure(
-                actionInputIssueFailure({ code: 'invalid_selection', path: ['connectedServices'] }),
-                'noRunCreated',
-              );
-            }
-            request.connectedServices = normalized.bindings;
-            // Preserve bare per-service defaults (RO-F5) alongside explicit pins; the run-start owner
-            // resolves each named service's stored default and merges it UNDER explicit selections.
-            if (normalized.defaultServiceIds.length > 0) {
-              request.connectedServicesDefaultServiceIds = normalized.defaultServiceIds;
-            } else {
-              delete request.connectedServicesDefaultServiceIds;
-            }
           }
           const executionRunPermission = resolveAgentExecutionRunPermission(
             ctx,
@@ -220,7 +200,12 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           ctx.onExecutionRunStarted?.(parsedStartResponse.data.runId);
           if (!waitForCompletion) return admittedStartResult;
 
-          const runId = parsedStartResponse.data.runId;
+          const receipt = ctx.executionRunWorkflowRunId ? {
+            ...parsedStartResponse.data,
+            sessionId,
+            ...(dispatchOpts?.exactMachineId ? { machineId: dispatchOpts.exactMachineId } : {}),
+          } : parsedStartResponse.data;
+          const runId = receipt.runId;
           // The waiter is a client concern: compose the existing scoped waiter
           // after a successful start without turning caller cancellation into a
           // run stop. A typed timeout remains nested under the accepted run.
@@ -236,14 +221,14 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               return {
                 ok: true,
                 result: ExecutionRunStartResponseSchema.parse({
-                  ...parsedStartResponse.data,
+                  ...receipt,
                   wait: { ok: false, code: 'execution_run_failed' },
                 }),
               };
             }
             return {
               ok: true,
-              result: ExecutionRunStartResponseSchema.parse({ ...parsedStartResponse.data, wait: wait.data }),
+              result: ExecutionRunStartResponseSchema.parse({ ...receipt, wait: wait.data }),
             };
           } catch (error) {
             try {
@@ -253,7 +238,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             return {
               ok: true,
               result: ExecutionRunStartResponseSchema.parse({
-                ...parsedStartResponse.data,
+                ...receipt,
                 wait: isExecutionRunWaitCancellation(error, ctx.signal)
                   ? { ok: false, code: 'cancelled' }
                   : { ok: false, code: 'execution_run_failed' },
@@ -292,13 +277,14 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             sessionId === null ? ctx.defaultSessionId : undefined,
             sessionId === null ? resolveDetachedRunTargetMachineId(ctx) : undefined,
             sessionId === null ? ctx.executionRunPermissionRequestStore : undefined,
-            undefined,
+            sessionId === null && data.waitForInputId ? ctx.executionRunWorkflowObservationSink : undefined,
             ctx,
           );
           const res = await deps.executionRunGet(sessionId, {
             runId: data.runId,
             includeStructured: data.includeStructured === true,
             ...(typeof data.includeLatestToolResult === 'boolean' ? { includeLatestToolResult: data.includeLatestToolResult } : {}),
+            ...(data.transcript ? { transcript: data.transcript } : {}),
             ...(data.waitForInputId ? { waitForInputId: data.waitForInputId } : {}),
             ...(data.waitForOutput ? { waitForOutput: data.waitForOutput } : {}),
           }, opts);
@@ -395,14 +381,17 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               || start.teamCredentialModel !== undefined || (start.intent === 'agent' && (
                 start.cwd !== undefined || start.capabilitySelection !== undefined || start.modelId !== undefined
                 || start.modelSelection !== undefined || start.sessionConfigOptionOverrides !== undefined
-                || start.connectedServices !== undefined));
+                || start.connectedServices !== undefined || (Array.isArray(start.connectedServicesDefaultServiceIds) && start.connectedServicesDefaultServiceIds.length > 0)));
             const secretReferenceOverlay = start.secretReferenceOverlay !== undefined;
             const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, dispatchOpts, {
               startAndWait: false, exactInputResults, runScopedAgentBindings, secretReferenceOverlay,
             });
             if (!capability.ok) return capability;
             dispatchOpts = capability.opts;
-            start = { ...start, launchOrigin: resolveExecutionRunLaunchOrigin(ctx) };
+            const { request, ...starter } = separateHostLaunchOrigin({ ...start,
+              launchOrigin: resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId) });
+            start = request;
+            dispatchOpts = { ...dispatchOpts, ...starter };
             const executionRunPermission = resolveAgentExecutionRunPermission(
               ctx,
               start.permissionMode,
@@ -552,7 +541,9 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           const request = ExecutionRunCancelTurnRequestSchema.parse({
             runId: data.runId, occurrenceId: data.occurrenceId, turnId: data.turnId,
           });
-          const res = await deps.executionRunCancelTurn(sessionId, request, capability.opts);
+          const res = await deps.executionRunCancelTurn(sessionId, {
+            ...request, ...(data.sideQuestion === true ? { sideQuestion: true as const } : {}),
+          }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }
 
@@ -591,7 +582,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices ?? undefined, request.nativeChoice);
           }
           return await completeOfferedPermissionChoice(
-            completeActionResult(await deps.executionRunPermissionRespond(request, ctx)), followUp,
+            completeExecutionRunServiceActionResult(actionId, await deps.executionRunPermissionRespond(request, ctx)), followUp,
             (id, input) => inv.executeFollowUp(id, input, ctx),
           );
         }
@@ -628,7 +619,11 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           };
           const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, nestedActionOptions, { startAndWait: false });
           if (!capability.ok) return capability;
-          const res = await deps.executionRunAction(sessionId, { runId: data.runId, actionId: data.actionId, input: data.input }, capability.opts);
+          const res = await deps.executionRunAction(sessionId, {
+            runId: data.runId,
+            actionId: data.actionId,
+            ...(data.input === undefined ? {} : { input: data.input }),
+          }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }
   return null;

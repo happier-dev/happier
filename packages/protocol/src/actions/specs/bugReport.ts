@@ -16,8 +16,8 @@ const BugReportEnvironmentInputSchema = lazyZodSchema(() => z.strictObject({
   deploymentType: z.enum(['cloud', 'self-hosted', 'enterprise']),
 }));
 
-// This is the submission envelope, not a second form-validation policy. The
-// answering client's existing draft owner validates required fields and consent.
+// The answering client validates the required report fields and supplies the
+// diagnostic acknowledgement when the send is admitted.
 export const BugReportDraftInputSchema = lazyZodSchema(() => z.strictObject({
   title: z.string(), summary: z.string(), reporterGithubUsername: z.optional(z.string()),
   currentBehavior: z.optional(z.string()), expectedBehavior: z.optional(z.string()),
@@ -85,7 +85,6 @@ export function projectBugReportSubmitInput(input: unknown) {
       includeDiagnostics: parsed.data.draft.includeDiagnostics,
       ...(parsed.data.draft.includeDiagnostics
         ? { diagnosticsKinds: collected ? [...new Set(collected)] : parsed.data.draft.diagnosticsKinds ?? BUG_REPORT_USUAL_DIAGNOSTICS } : {}),
-      acceptedPrivacyNotice: parsed.data.draft.acceptedPrivacyNotice,
     },
     ...(parsed.data.pastedCliDoctorSnapshotJson ? { pastedCliDoctorSnapshotJson: '[supplied privately]' } : {}),
     destination: parsed.data.destination,
@@ -129,7 +128,6 @@ function createBugReportActionSpecs() {
       { path: 'draft.summary', title: 'Summary', widget: 'text', required: true },
       { path: 'draft.includeDiagnostics', title: 'Include diagnostics', widget: 'text', required: true },
       { path: 'draft.diagnosticsKinds', title: 'Diagnostics', widget: 'multiselect', options: BUG_REPORT_DIAGNOSTIC_KIND_OPTIONS },
-      { path: 'draft.acceptedPrivacyNotice', title: 'Privacy notice acknowledged', widget: 'text', required: true },
       { path: 'pastedCliDoctorSnapshotJson', title: 'Pasted diagnostics', widget: 'secret' },
       { path: 'destination', title: 'Goes to', widget: 'json', required: true },
     ] },

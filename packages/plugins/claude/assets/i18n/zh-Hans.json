@@ -33,6 +33,8 @@
   "settingsAgents.plugins.claude.sessionRetention.invalidSettings": "修复 Claude 设置中无效的 JSON，然后重新连接此机器以重试。",
   "settingsAgents.plugins.claude.sessionRetention.permissionDenied": "允许访问 Claude 设置文件，然后重新连接此机器以重试。",
   "settingsAgents.plugins.claude.sessionRetention.writeFailed": "无法保存 Claude 设置。检查文件访问权限，然后重新连接此机器以重试。",
+  "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict": "账户的最短保留期限已更改。请查看当前值后再保存。",
+  "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed": "无法保存账户的最短保留期限。请重试。",
   "settingsAgents.plugins.claude.sessionRetention.managedUnreadable": "无法读取组织设置。更改保留期限前，请检查 Claude 中的权限。",
   "settingsAgents.plugins.claude.sessionRetention.group": "组",
   "settingsAgents.plugins.claude.sessionRetention.title": "会话保留期限",

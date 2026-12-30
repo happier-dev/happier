@@ -15,6 +15,7 @@ import {
   unwrapCliActionSuccessPayload,
 } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { cmd, fail } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export async function cmdSessionRunAction(
   argv: string[],
@@ -78,18 +79,20 @@ export async function cmdSessionRunAction(
       await printJsonEnvelope({ ok: false, kind: 'session_run_action', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 
   const executor = createSessionCommandExecutor({ credentials });
   const sessionTarget = await executor.resolveSessionTarget(idOrPrefix);
   if (!sessionTarget.ok) {
+    const failure = projectCliActionFailure({ errorCode: sessionTarget.code,
+      ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) });
     if (json) {
-      await printJsonEnvelope({ ok: false, kind: 'session_run_action', error: { code: sessionTarget.code, ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) } });
+      await printJsonEnvelope({ ok: false, kind: 'session_run_action', error: failure });
       return;
     }
-    throw new Error(sessionTarget.code);
+    throw new Error(failure.message ?? failure.code);
   }
   const sessionId = sessionTarget.sessionId;
 

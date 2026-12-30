@@ -1,4 +1,3 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 // J2 drives the real UI picker and Session birth; the real CLI session.message.send
 // Action supplies native-turn stimulus (MUSE ORCH scope ruling, 2026-11-17 08:22Z).
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -7,14 +6,12 @@ import { delimiter, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
-import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -25,6 +22,8 @@ import { ProviderBrokerOpenResponseV1Schema, PROVIDER_BROKER_OPEN_HTTP_PATH_V1 }
 import { getBundledAgentDeclaration } from '../../../../apps/ui/sources/agents/catalog/catalog';
 import { buildSessionModelPickerSections, resolveSessionModelSourceDescriptor } from '../../../../apps/ui/sources/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { isTeamCredentialProviderModelPickerValue } from '../../../../apps/ui/sources/components/sessions/modelPicker/sessionModelSelectionKey';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '../../../../apps/cli/src/providers/broker/applicationProjection';
 import { readSessionTeamCredentialResourceCatalog } from '../../../../apps/cli/src/session/services/sessionTeamCredentialCatalog';
@@ -39,7 +38,7 @@ import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
-import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 
 const run = createRunDirs({ runLabel: 'muse-team-journey' });
 const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
@@ -168,7 +167,8 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
     const member = await fixture.createAccount('muse-member');
     for (const account of [owner, member]) {
       await upsertEncryptedAccountSettingsV2({ baseUrl: fixture.server.baseUrl, token: account.auth.token,
-        secret: account.auth.accountSigningSeed, settings: { claudeUnifiedTerminalEnabled: false,
+        writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: fixture.server.baseUrl, token: account.auth.token }),
+        material: account.credentials.encryption, settings: { claudeUnifiedTerminalEnabled: false,
           claudeRemoteAgentSdkEnabled: true, claudeRemoteSettingSourcesV2: ['user', 'project', 'local'] } });
     }
     const capabilitySelection = { mcp: { managedServersEnabled: false, happierToolsEnabled: false,
@@ -195,8 +195,9 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
     const metadata = { displayName: 'Synthetic Muse account', providerIdentity: { accountId: ref.accountId } };
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
       payload: { v: 1, values: { credentialMode: 'manual', inferenceKey: 'synthetic-team-muse-key' } }, metadata, now: Date.now() });
-    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-      material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, payload, randomBytes });
+    const content = sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: fixture.server.baseUrl, token: owner.credentials.token }), kind: 'credential', accountMode: 'e2ee',
+      material: owner.credentials.encryption, payload, randomBytes });
     const imported = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, {
       method: 'POST', headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: 'api-key',
@@ -229,14 +230,13 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
     expect(source, 'The real custodian must discover the imported Muse account').toBeDefined();
     if (!source) throw new Error('Muse source absent');
     const resourceId = randomUUID();
-    const labelKey = Uint8Array.from(randomBytes(32));
-    const displayName = sealPrivateLabelV1({ mode: 'e2ee', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId),
-      value: 'Team Muse', dataKey: labelKey, randomBytes, recipients: [
-        { accountId: ownerId, envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
-          recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey, randomBytes }) },
-        { accountId: memberId, envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
-          recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(member.auth.accountMachineKey).publicKey, randomBytes }) },
-      ] });
+    const displayName = await prepareCliPrivateLabel({
+      endpoint: fixture.server.baseUrl, token: owner.credentials.token, accountId: ownerId,
+      accountMode: 'e2ee', homeId: fixture.serverId,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, owner: { kind: 'team', teamId },
+      binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'Team Muse',
+    });
     const shared = await owner.executeAsPerson('teams.credentials.create', { teamId, resourceId, displayName, source: source.source,
       deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
       brokerPlacement: { kind: 'machine', machineId: hub.target.machineId }, requestPolicy: null,
@@ -251,8 +251,8 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
         acceptedProtocols: declaration.providerRequirements!.acceptsProtocols }).filter(application =>
         resolveManagedProviderBrokerPurpose({ registry, application, service })?.purpose === 'meta-upstream');
       expect(applications).not.toHaveLength(0);
-      const catalog = (account: Account, machineId: string) => readSessionTeamCredentialResourceCatalog({
-        applications, teamIds: [teamId], resourceId, executionMachineId: machineId,
+      const catalog = (account: Account, machineId: string, exact: { resourceId?: string } = { resourceId }) => readSessionTeamCredentialResourceCatalog({
+        applications, teamIds: [teamId], ...exact, executionMachineId: machineId,
         homeDomainAction: async request => {
           const result = await account.executeAsPerson(request.actionId, request.input);
           if (!result.ok) throw new Error(`Team catalog refused: ${result.errorCode}`);
@@ -297,15 +297,14 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
       // Claude excludes Minimal; Codex preserves the source's declared tiers.
       if (agent === 'claude') expect(personalEfforts, 'Claude excludes unsupported Minimal effort').not.toContain('minimal');
       expect(teamEfforts).toEqual(personalEfforts);
-      // Consumes HUNT-TEAM-PARITY-1116's canonical self-share exclusion. This
-      // assertion deliberately fails if that producer has not landed.
-      expect(await catalog(owner, hub.target.machineId), 'A must use its own account instead of its own Team share').toEqual([]);
+      expect(await catalog(owner, hub.target.machineId, {}), 'A must use its own account instead of its own Team share').toEqual([]);
+      await expect(catalog(owner, hub.target.machineId), 'Naming the own share outright is refused').rejects.toMatchObject({ reason: 'access_removed' });
       const launched = await member.executeAsPerson('session.spawn_new', { executionTarget: worker.target,
         directory: { kind: 'path', path: worker.workspaceDir },
         agentTarget: { kind: 'agent', identity: declaration.identity },
         modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...teamModelRef } },
         connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' }, capabilitySelection });
-      if (!launched.ok) throw new Error(`${agent} UI launch refused: ${launched.errorCode}`);
+      if (!launched.ok) throw new Error(`${agent} UI launch refused: ${launched.errorCode} ${launched.error ?? ''} ${JSON.stringify(launched.failureCause ?? null)}`);
       console.info(`[MUSE.J2] ${agent} Team launch returned`);
       const session = SessionSpawnNewActionResultV1Schema.parse(launched.result);
       expect(session).toMatchObject({ type: 'success' });

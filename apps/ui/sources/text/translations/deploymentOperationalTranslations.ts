@@ -1,4 +1,5 @@
 import type { SupportedLanguage } from '../_all';
+import { fillTranslation } from './fillTranslation';
 
 const en = {
   receivingImageStagingDisk: 'Free space for incoming image archives',
@@ -30,8 +31,7 @@ const en = {
   registryGenericName: 'The registry',
   registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} is limiting pulls on ${machine}. Try again later or add registry credentials.`,
   registryTitle: 'Container registries',
-  registryBody: 'Use a saved secret for private images. The sign-in is used only for the target and registry you choose.',
-  registryTarget: 'Target',
+  registryBody: fillTranslation<{ format: string }>('Use a saved secret for private images. {format} The sign-in is used only for this app and the registry you enter.'),
   registryOrigin: 'Registry origin',
   registryAccess: 'Registry access',
   registryPull: 'Pull only',
@@ -61,8 +61,8 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'При сбое возвращает только предыдущую версию кода. База данных остаётся мигрированной, поэтому предыдущий код должен быть совместим с новой схемой.',
     registryGenericName: 'Реестр',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} ограничивает загрузку образов на ${machine}. Повторите попытку позже или добавьте данные доступа к реестру.`,
-    migrationNone: 'Команда миграции не задана', registryTitle: 'Реестры контейнеров', registryBody: 'Для закрытых образов выберите сохранённый секрет. Данные доступа действуют только для выбранной цели и адреса реестра.',
-    registryTarget: 'Цель', registryOrigin: 'Адрес реестра', registryAccess: 'Доступ к реестру', registryPull: 'Только загрузка', registryPushPull: 'Отправка и загрузка', registryNone: 'Нет данных доступа к реестру',
+    migrationNone: 'Команда миграции не задана', registryTitle: 'Реестры контейнеров', registryBody: fillTranslation<{ format: string }>('Для закрытых образов выберите сохранённый секрет. {format} Данные доступа действуют только для этого приложения и указанного реестра.'),
+    registryOrigin: 'Адрес реестра', registryAccess: 'Доступ к реестру', registryPull: 'Только загрузка', registryPushPull: 'Отправка и загрузка', registryNone: 'Нет данных доступа к реестру',
   },
   pl: {
     receivingImageStagingDisk: 'Wolne miejsce na odbierane archiwa obrazów',
@@ -84,7 +84,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'W razie błędu przywraca tylko poprzedni kod. Baza pozostaje zmigrowana, więc poprzedni kod musi być zgodny ze zmigrowanym schematem.',
     registryGenericName: 'Rejestr',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} ogranicza pobieranie obrazów na ${machine}. Spróbuj ponownie później lub dodaj dane dostępowe do rejestru.`,
-    registryTitle: 'Rejestry kontenerów', registryBody: 'Użyj zapisanego sekretu dla prywatnych obrazów. Dane dostępu dotyczą tylko wybranego celu i adresu rejestru.', registryTarget: 'Cel', registryOrigin: 'Adres rejestru', registryAccess: 'Dostęp do rejestru', registryPull: 'Tylko pobieranie', registryPushPull: 'Wysyłanie i pobieranie', registryNone: 'Brak danych dostępu do rejestru',
+    registryTitle: 'Rejestry kontenerów', registryBody: fillTranslation<{ format: string }>('Użyj zapisanego sekretu dla prywatnych obrazów. {format} Dane dostępu dotyczą tylko tej aplikacji i podanego rejestru.'), registryOrigin: 'Adres rejestru', registryAccess: 'Dostęp do rejestru', registryPull: 'Tylko pobieranie', registryPushPull: 'Wysyłanie i pobieranie', registryNone: 'Brak danych dostępu do rejestru',
   },
   es: {
     receivingImageStagingDisk: 'Espacio libre para los archivos de imagen entrantes',
@@ -105,7 +105,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'Si falla, restaura solo la versión anterior. La base de datos permanece migrada, así que el código anterior debe seguir siendo compatible con el esquema migrado.',
     registryGenericName: 'El registro',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} está limitando las descargas en ${machine}. Inténtalo más tarde o añade credenciales del registro.`,
-    registryTitle: 'Registros de contenedores', registryBody: 'Usa un secreto guardado para imágenes privadas. Las credenciales solo se aplican al destino y origen del registro seleccionados.', registryTarget: 'Destino', registryOrigin: 'Origen del registro', registryAccess: 'Acceso al registro', registryPull: 'Solo descargar', registryPushPull: 'Subir y descargar', registryNone: 'Sin credenciales del registro',
+    registryTitle: 'Registros de contenedores', registryBody: fillTranslation<{ format: string }>('Usa un secreto guardado para imágenes privadas. {format} Las credenciales solo se usan para esta app y el registro que indiques.'), registryOrigin: 'Origen del registro', registryAccess: 'Acceso al registro', registryPull: 'Solo descargar', registryPushPull: 'Subir y descargar', registryNone: 'Sin credenciales del registro',
   },
   fr: {
     receivingImageStagingDisk: 'Espace libre pour les archives d’images reçues',
@@ -126,7 +126,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'En cas d’échec, revient uniquement à la version précédente. La base reste migrée, le code précédent doit donc rester compatible avec le schéma migré.',
     registryGenericName: 'Le registre',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} limite les téléchargements sur ${machine}. Réessayez plus tard ou ajoutez des identifiants pour le registre.`,
-    registryTitle: 'Registres de conteneurs', registryBody: 'Utilisez un secret enregistré pour les images privées. Les identifiants ne concernent que la cible et l’origine du registre choisies.', registryTarget: 'Cible', registryOrigin: 'Origine du registre', registryAccess: 'Accès au registre', registryPull: 'Télécharger seulement', registryPushPull: 'Publier et télécharger', registryNone: 'Aucun identifiant de registre',
+    registryTitle: 'Registres de conteneurs', registryBody: fillTranslation<{ format: string }>('Utilise un secret enregistré pour les images privées. {format} Les identifiants ne servent que pour cette application et le registre indiqué.'), registryOrigin: 'Origine du registre', registryAccess: 'Accès au registre', registryPull: 'Télécharger seulement', registryPushPull: 'Publier et télécharger', registryNone: 'Aucun identifiant de registre',
   },
   it: {
     receivingImageStagingDisk: 'Spazio libero per gli archivi delle immagini in arrivo',
@@ -147,7 +147,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'Se fallisce, ripristina solo la versione precedente. Il database resta migrato, quindi il codice precedente deve restare compatibile con lo schema migrato.',
     registryGenericName: 'Il registro',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} limita il download delle immagini su ${machine}. Riprova più tardi o aggiungi le credenziali del registro.`,
-    registryTitle: 'Registri di container', registryBody: 'Usa un segreto salvato per le immagini private. Le credenziali valgono solo per la destinazione e l’origine del registro scelte.', registryTarget: 'Destinazione', registryOrigin: 'Origine del registro', registryAccess: 'Accesso al registro', registryPull: 'Solo download', registryPushPull: 'Invio e download', registryNone: 'Nessuna credenziale del registro',
+    registryTitle: 'Registri di container', registryBody: fillTranslation<{ format: string }>('Usa un segreto salvato per le immagini private. {format} Le credenziali valgono solo per questa app e il registro indicato.'), registryOrigin: 'Origine del registro', registryAccess: 'Accesso al registro', registryPull: 'Solo download', registryPushPull: 'Invio e download', registryNone: 'Nessuna credenziale del registro',
   },
   pt: {
     receivingImageStagingDisk: 'Espaço livre para os arquivos de imagem recebidos',
@@ -168,7 +168,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'Se falhar, restaura apenas a versão anterior. O banco permanece migrado, portanto o código anterior precisa continuar compatível com o esquema migrado.',
     registryGenericName: 'O registro',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} está limitando os downloads de imagens em ${machine}. Tente novamente mais tarde ou adicione credenciais do registro.`,
-    registryTitle: 'Registros de contêineres', registryBody: 'Use um segredo salvo para imagens privadas. As credenciais valem apenas para o destino e a origem do registro selecionados.', registryTarget: 'Destino', registryOrigin: 'Origem do registro', registryAccess: 'Acesso ao registro', registryPull: 'Apenas baixar', registryPushPull: 'Enviar e baixar', registryNone: 'Sem credenciais do registro',
+    registryTitle: 'Registros de contêineres', registryBody: fillTranslation<{ format: string }>('Use um segredo salvo para imagens privadas. {format} As credenciais valem apenas para este app e o registro informado.'), registryOrigin: 'Origem do registro', registryAccess: 'Acesso ao registro', registryPull: 'Apenas baixar', registryPushPull: 'Enviar e baixar', registryNone: 'Sem credenciais do registro',
   },
   ca: {
     receivingImageStagingDisk: 'Espai lliure per als arxius d’imatges entrants',
@@ -188,7 +188,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'Si falla, restaura només la versió anterior. La base de dades queda migrada, així que el codi anterior ha de continuar sent compatible amb l’esquema migrat.',
     registryGenericName: 'El registre',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} està limitant les baixades a ${machine}. Torna-ho a provar més tard o afegeix credencials del registre.`,
-    registryTitle: 'Registres de contenidors', registryBody: 'Utilitza un secret desat per a imatges privades. Les credencials només s’apliquen a la destinació i l’origen del registre seleccionats.', registryTarget: 'Destinació', registryOrigin: 'Origen del registre', registryAccess: 'Accés al registre', registryPull: 'Només baixa', registryPushPull: 'Puja i baixa', registryNone: 'Sense credencials del registre',
+    registryTitle: 'Registres de contenidors', registryBody: fillTranslation<{ format: string }>('Utilitza un secret desat per a imatges privades. {format} Les credencials només s’utilitzen per a aquesta aplicació i el registre indicat.'), registryOrigin: 'Origen del registre', registryAccess: 'Accés al registre', registryPull: 'Només baixa', registryPushPull: 'Puja i baixa', registryNone: 'Sense credencials del registre',
   },
   de: {
     receivingImageStagingDisk: 'Freier Speicher für eingehende Image-Archive',
@@ -208,7 +208,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'Bei einem Fehler wird nur die vorherige Version wiederhergestellt. Die Datenbank bleibt migriert, daher muss der vorherige Code mit dem migrierten Schema kompatibel bleiben.',
     registryGenericName: 'Die Registry',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} begrenzt das Abrufen von Images auf ${machine}. Versuche es später erneut oder füge Registry-Zugangsdaten hinzu.`,
-    registryTitle: 'Container-Registrys', registryBody: 'Verwende ein gespeichertes Secret für private Images. Zugangsdaten gelten nur für das gewählte Ziel und die gewählte Registry.', registryTarget: 'Ziel', registryOrigin: 'Registry-Origin', registryAccess: 'Registry-Zugriff', registryPull: 'Nur herunterladen', registryPushPull: 'Hoch- und herunterladen', registryNone: 'Keine Registry-Zugangsdaten',
+    registryTitle: 'Container-Registrys', registryBody: fillTranslation<{ format: string }>('Verwende ein gespeichertes Secret für private Images. {format} Die Zugangsdaten gelten nur für diese App und die angegebene Registry.'), registryOrigin: 'Registry-Origin', registryAccess: 'Registry-Zugriff', registryPull: 'Nur herunterladen', registryPushPull: 'Hoch- und herunterladen', registryNone: 'Keine Registry-Zugangsdaten',
   },
   'zh-Hans': {
     receivingImageStagingDisk: '接收镜像归档的可用空间',
@@ -227,7 +227,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewRestoreWarning: '如果失败，将恢复备份并回滚到上一版本。备份与恢复之间写入的数据会丢失。',
     migrationReviewRestoreUnavailable: '如果失败，没有迁移前备份时无法自动恢复备份。',
     migrationReviewCodeOnlyCompatibility: '如果失败，仅恢复上一版本代码。数据库会保持已迁移状态，因此旧代码必须兼容迁移后的架构。',
-    migrationNone: '未设置迁移命令', registryTitle: '容器注册表', registryBody: '为私有镜像使用已保存的密钥。凭据仅适用于所选目标和注册表来源。', registryTarget: '目标', registryOrigin: '注册表来源', registryAccess: '注册表访问', registryPull: '仅拉取', registryPushPull: '推送和拉取', registryNone: '没有注册表凭据',
+    migrationNone: '未设置迁移命令', registryTitle: '容器注册表', registryBody: fillTranslation<{ format: string }>('为私有镜像使用已保存的密钥。{format}凭据仅用于此应用和您填写的注册表。'), registryOrigin: '注册表来源', registryAccess: '注册表访问', registryPull: '仅拉取', registryPushPull: '推送和拉取', registryNone: '没有注册表凭据',
   },
   'zh-Hant': {
     receivingImageStagingDisk: '接收映像檔封存的可用空間',
@@ -246,7 +246,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewRestoreWarning: '若失敗，會還原備份並回復至前一版本。備份與還原之間寫入的資料會遺失。',
     migrationReviewRestoreUnavailable: '若失敗，沒有遷移前備份時無法自動還原備份。',
     migrationReviewCodeOnlyCompatibility: '若失敗，僅回復前一版本程式碼。資料庫會保持已遷移狀態，因此舊程式碼必須相容遷移後的結構。',
-    migrationNone: '未設定遷移命令', registryTitle: '容器登錄庫', registryBody: '為私人映像檔使用已儲存的密鑰。憑證僅適用於所選目標和登錄庫來源。', registryTarget: '目標', registryOrigin: '登錄庫來源', registryAccess: '登錄庫存取', registryPull: '僅提取', registryPushPull: '推送和提取', registryNone: '沒有登錄庫憑證',
+    migrationNone: '未設定遷移命令', registryTitle: '容器登錄庫', registryBody: fillTranslation<{ format: string }>('為私人映像檔使用已儲存的密鑰。{format}憑證僅用於此應用程式和您填寫的登錄庫。'), registryOrigin: '登錄庫來源', registryAccess: '登錄庫存取', registryPull: '僅提取', registryPushPull: '推送和提取', registryNone: '沒有登錄庫憑證',
   },
   ja: {
     receivingImageStagingDisk: '受信するイメージアーカイブ用の空き容量',
@@ -265,6 +265,6 @@ export const deploymentOperationalTranslations = {
     migrationReviewRestoreWarning: '失敗した場合はバックアップと以前のリリースを復元します。バックアップから復元までの間に書き込まれたデータは失われます。',
     migrationReviewRestoreUnavailable: '失敗した場合、移行前バックアップがないため自動バックアップ復元は利用できません。',
     migrationReviewCodeOnlyCompatibility: '失敗した場合は以前のリリースのみを復元します。データベースは移行済みのままになるため、以前のコードは移行後のスキーマと互換性がある必要があります。',
-    migrationNone: 'マイグレーションコマンドなし', registryTitle: 'コンテナレジストリ', registryBody: 'プライベートイメージに保存済みシークレットを使います。認証情報は選択したターゲットとレジストリのオリジンにのみ適用されます。', registryTarget: 'ターゲット', registryOrigin: 'レジストリのオリジン', registryAccess: 'レジストリアクセス', registryPull: 'プルのみ', registryPushPull: 'プッシュとプル', registryNone: 'レジストリ認証情報なし',
+    migrationNone: 'マイグレーションコマンドなし', registryTitle: 'コンテナレジストリ', registryBody: fillTranslation<{ format: string }>('プライベートイメージに保存済みシークレットを使います。{format}認証情報はこのアプリと入力したレジストリにのみ使われます。'), registryOrigin: 'レジストリのオリジン', registryAccess: 'レジストリアクセス', registryPull: 'プルのみ', registryPushPull: 'プッシュとプル', registryNone: 'レジストリ認証情報なし',
   },
 } satisfies Record<SupportedLanguage, DeploymentOperationalTranslations>;

@@ -9,10 +9,11 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from './encryption';
+import { materializeSessionPublicLinkCreateBody } from './sessionPublicLinkEnvelopeHost';
 import { materializeSessionAccessGrantEnvelope, prepareSessionRecipientEnvelopes, updateSessionShareStatement } from './sessionAccessGrantEnvelopeHost';
 
 const homeUrl = 'https://share-home.test';
@@ -32,18 +33,27 @@ const unrelatedCiphertext = encodeBase64(encrypt(new Uint8Array(32).fill(1), 'da
 function serveSession(overrides: Readonly<{
   encryptionMode?: 'e2ee' | 'plain'; envelopeRecipient?: Uint8Array; patchStatus?: number;
   /** The key the Home names in the caller's envelope, and the metadata it serves with it. */
-  servedKey?: Uint8Array; metadata?: string; metadataLayoutVersion?: 0 | 1; protectedEnvelope?: Uint8Array;
+  servedKey?: Uint8Array; metadata?: string; metadataLayoutVersion?: 0 | 1 | null; protectedEnvelope?: Uint8Array;
+  namedOwnerKey?: Uint8Array;
+  ownerRecord?: 'missing' | 'unreadable';
+  effectiveAccess?: unknown;
 }> = {}) {
   const opened = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'holder' } });
   if (!opened.ok) throw new Error('Expected owner metadata fixture');
-  const metadataLayoutVersion = overrides.metadataLayoutVersion ?? 1;
+  const metadataLayoutVersion = overrides.metadataLayoutVersion === null ? undefined : overrides.metadataLayoutVersion ?? 1;
   const session = { id: 'shared-session', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
-    encryptionMode: overrides.encryptionMode ?? 'e2ee', metadataLayoutVersion, metadataVersion: 1, share: null,
+    encryptionMode: overrides.encryptionMode ?? 'e2ee',
+    ...(metadataLayoutVersion === undefined ? {} : { metadataLayoutVersion }), metadataVersion: 1,
+    ...(overrides.effectiveAccess ? { effectiveAccess: overrides.effectiveAccess } : {}),
+    share: overrides.ownerRecord === 'missing' ? { accessLevel: 'edit', canApprovePermissions: false } : null,
     metadata: overrides.metadata ?? encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 })), agentState: null, agentStateVersion: 0,
-    // Layout-0 rows carry no owner envelope.
-    ...(metadataLayoutVersion === 1 ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+    // Layout-0 and shared-recipient rows omit the owner field.
+    ...(metadataLayoutVersion === 1 && overrides.ownerRecord !== 'missing' ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }) } : {}),
+      material: { type: 'dataKey', machineKey: overrides.ownerRecord === 'unreadable' ? foreignResourceKey : holder.secretKey },
+      ownerMetadata: { ...opened.ownerMetadata, ...(overrides.namedOwnerKey
+        ? nameSessionInOwnerMetadataV1('shared-session', overrides.namedOwnerKey) : {}) },
+      randomBytes: getRandomBytes }) } : {}),
     dataEncryptionKey: encodeBase64(overrides.protectedEnvelope ?? sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session', suite: 'legacy',
       dataKey: overrides.servedKey ?? sessionKey, recipientPublicKey: overrides.envelopeRecipient ?? holder.publicKey,
@@ -106,7 +116,7 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
       : sealEncryptedDataKeyEnvelopeV1({
         suite: 'self', purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes: getRandomBytes,
       });
-    serveSession({ protectedEnvelope });
+    serveSession({ protectedEnvelope, namedOwnerKey: role === 'owner' || role === 'foreign Home' ? sessionKey : undefined });
     const rotated = await createXWingDraft11Recipient(new Uint8Array(32).fill(63));
     const signingSeed = new Uint8Array(32).fill(64);
     const binding = {
@@ -149,7 +159,7 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
   });
 
   it('does not fall back to the predecessor key when Home refuses protected preparation', async () => {
-    serveSession({ protectedEnvelope: sealEncryptedDataKeyEnvelopeV1({
+    serveSession({ namedOwnerKey: sessionKey, protectedEnvelope: sealEncryptedDataKeyEnvelopeV1({
       suite: 'self', purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes: getRandomBytes,
     }) });
     vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { error: 'recipient_key_unavailable' } });
@@ -166,6 +176,26 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
     const result = await materializeDirectGrant();
     expect(result.input).not.toHaveProperty('accountEnvelopeInput');
     expect(result.retainedEnvelopeFallback).toBe(true);
+  });
+
+  it.each([
+    ['no owner record', { ownerRecord: 'missing' }],
+    ['an unreadable owner record', { ownerRecord: 'unreadable' }],
+    ['no layout version', { metadataLayoutVersion: null }],
+  ] as const)('does not prepare a share or public link with an Account-authored key and %s', async (_case, overrides) => {
+    serveSession({
+      ...overrides,
+      protectedEnvelope: sealEncryptedDataKeyEnvelopeV1({
+        suite: 'self', purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes: getRandomBytes,
+      }),
+    });
+
+    const grant = await materializeDirectGrant();
+    expect(grant.input).not.toHaveProperty('accountEnvelopeInput');
+    expect(grant.retainedEnvelopeFallback).toBe(true);
+    await expect(materializeSessionPublicLinkCreateBody({
+      token: 'token', credentials, serverHttpBaseUrl: homeUrl, input: { sessionId: 'shared-session' },
+    })).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
   });
 
   it('names the layout update as the repair for a legacy-layout Session', async () => {
@@ -201,6 +231,21 @@ describe('materializeSessionAccessGrantEnvelope Team share statement', () => {
   it.each([materializeTeamGrant, materializeDirectGrant])('refuses to materialize an add when the share statement cannot be written', async materialize => {
     serveSession({ patchStatus: 400 });
     await expect(materialize()).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+  });
+});
+
+describe('sharing onward without the right to manage access', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([materializeTeamGrant, materializeDirectGrant])('names the missing right and writes nothing', async materialize => {
+    const patch = serveSession({ ownerRecord: 'missing', patchStatus: 403, effectiveAccess: {
+      v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share-1' }],
+      capabilities: { readTranscript: true, submitAgentInput: true, editSessionRecords: true, approveRuntimePermissions: false,
+        manageAccess: false, managePermissionDelegation: false, managePublicLink: false, archiveSession: false, renameSession: false,
+        assignResponsibility: false, stopSession: true, deleteSession: false },
+    } });
+    await expect(materialize()).rejects.toMatchObject({ code: 'session_access_forbidden' });
+    expect(patch).not.toHaveBeenCalled();
   });
 });
 

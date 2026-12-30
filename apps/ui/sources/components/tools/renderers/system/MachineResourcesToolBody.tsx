@@ -60,7 +60,7 @@ function ProcessesTree(
     () =>
       buildMachineProcessesView({
         answer: props.call.answer,
-        scope: 'happier',
+        scope: props.call.answer.notHappier === undefined ? 'happier' : 'all',
         sort: BY_MEMORY,
         ownerTitle: (owner) => titles.get(owner.rowId) ?? null,
       }).items,

@@ -28,7 +28,6 @@ import { useMachine } from '@/sync/store/hooks';
 import { useReachMachines, type ReachMachine } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { skillHref } from '../skillsCollectionModel';
@@ -263,8 +262,7 @@ const FoundMachineSection = React.memo(function FoundMachineSection(
 
   const open = React.useCallback(
     (skillId: string) => {
-      const result = runGuardedNavigation(() => router.push(skillHref(skillId) as never));
-      if (result !== true) fireAndForget(result, { tag: 'SkillsFound.open' });
+      router.push(skillHref(skillId) as never);
     },
     [router],
   );
@@ -370,6 +368,7 @@ const FoundMachineSection = React.memo(function FoundMachineSection(
       machine={machine}
       body={body}
       failed={scan.failure === 'failed'}
+      scanning={scan.scanning}
       cause={scan.cause}
       hasLastKnown={scan.result !== null}
       count={groups.length}

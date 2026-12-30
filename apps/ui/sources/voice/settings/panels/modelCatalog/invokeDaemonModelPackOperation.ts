@@ -2,7 +2,7 @@ import type { SettingOperationResult } from '@/components/settings/catalog/setti
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { DaemonVoiceInferenceClient, DaemonVoiceInferenceModelMachineScope } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
-import { isUnfinishedInstall, type ModelCatalogRow } from './buildModelCatalogRows';
+import type { ModelCatalogRow } from './buildModelCatalogRows';
 import { captureDaemonVoiceModelCatalogObservation } from './daemonVoiceModelCatalogObservation';
 import { resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
 import type { VoiceModelPackConfirmationPresentation } from '@/voice/settings/voiceDeviceModelPackOperation';
@@ -47,13 +47,13 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
     const observation = input.observation ?? captureDaemonVoiceModelCatalogObservation(scope?.machineId ?? resolveVoiceExecutionMachineId());
     if (!await current()) return { status: 'cancelled' };
     if (input.operation === 'remove') {
-        if (!row.canRemove) return { status: 'unavailable', reason: 'model_not_installed' };
+        if (!row.removal) return { status: 'unavailable', reason: 'model_not_installed' };
         const confirmed = await Modal.confirm(
             input.confirmation ? t('localModels.removeConfirmTitle', { name: input.confirmation.displayName })
                 : t('settingsVoice.local.models.removeConfirmTitle'),
             input.confirmation ? t('localModels.removeConfirmBody')
                 : t('settingsVoice.local.models.removeConfirmBody', { name: row.displayName }),
-            { confirmText: t(isUnfinishedInstall(row.state) ? 'common.discard' : 'common.remove'), destructive: true,
+            { confirmText: t(row.removal), destructive: true,
                 facts: removalFacts(input.confirmation),
                 ...(input.confirmation ? { signal: input.signal } : {}) });
         if (!confirmed || !await current()) return { status: 'cancelled' };

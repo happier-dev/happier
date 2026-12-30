@@ -46,6 +46,8 @@ export const en = {
         explainOnly: 'Explain only',
         unavailable: 'Not available for this session',
         pendingDescription: 'Not committed · can propose commits',
+        savedPending: 'Saved pending changes',
+        savedPendingDescription: 'As they were when captured',
         sessionDescription: 'Everything it changed, start → now',
         turnDescription: 'In order, as the agent made it',
         branchDescription: 'Changes from the shared base',

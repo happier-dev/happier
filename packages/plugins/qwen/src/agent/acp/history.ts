@@ -1,4 +1,4 @@
-import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type History = NonNullable<AgentAcpRuntimeDefinition['history']>;
@@ -17,15 +17,42 @@ function readTurnIndex(value: JsonValue, sessionId: string) {
   return { snapshot, start, totalTurns, turns };
 }
 
+function readQwenBranchPoint(point: unknown) {
+  if (!isRecord(point)) return null;
+  const { assistantRecordUuid, checkpointUuid } = point;
+  return typeof assistantRecordUuid === 'string' && assistantRecordUuid
+    && typeof checkpointUuid === 'string' && checkpointUuid
+    ? { assistantRecordUuid, checkpointUuid }
+    : null;
+}
+
 export const QWEN_ACP_HISTORY: History = {
   projectPromptResponseProviderCheckpoint(meta) {
-    const point = isRecord(meta) ? meta['qwen.branchPoint'] : null;
-    if (!isRecord(point)) return null;
-    const { assistantRecordUuid, checkpointUuid } = point;
-    return typeof assistantRecordUuid === 'string' && assistantRecordUuid
-      && typeof checkpointUuid === 'string' && checkpointUuid
-      ? { assistantRecordUuid, checkpointUuid }
-      : null;
+    return readQwenBranchPoint(isRecord(meta) ? meta['qwen.branchPoint'] : null);
+  },
+  fork: {
+    methods: ['qwen/control/session/branch'],
+    resumeSource: true,
+    // 0.21.0 accepts atRecordId but creates a tip branch. 0.22.0 honors the cut.
+    minimumTargetAgentVersion: '0.22.0',
+    buildParams({ sourceProviderSessionId, providerCheckpoint }): JsonValue {
+      if (providerCheckpoint === undefined) return { sessionId: sourceProviderSessionId };
+      const point = readQwenBranchPoint(providerCheckpoint);
+      if (!point) {
+        throw new PluginError({
+          code: 'agent_session_fork_unavailable',
+          message: 'The selected turn has no usable Qwen branch checkpoint.',
+          retryable: false,
+          effectAttempted: false,
+        });
+      }
+      return { sessionId: sourceProviderSessionId, atRecordId: point.checkpointUuid };
+    },
+    readProviderSessionId: response => isRecord(response) && typeof response.newSessionId === 'string'
+      ? response.newSessionId
+      : null,
+    // On the branch method this code identifies an invalid point. The ACP peer drops error data.
+    readRejection: ({ code }) => code === -32009 ? 'target_unavailable' : null,
   },
   rewind: {
     modes: ['conversation_only', 'conversation_and_workspace'],

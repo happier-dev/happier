@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1';
 import { readScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { projectSourceRepositorySelectorFromHostingSummaryV1,
@@ -42,8 +44,17 @@ export async function provisionRepositoryForDefinition(input: Readonly<{
       phase = 'seed';
       for (const file of recipe.files) {
         signal?.throwIfAborted();
-        const written = FilesystemWriteFileOutputSchema.parse(await host.writeFile({ rootPath: cwd, path: file.path,
-          content: Buffer.from(file.content, 'utf8').toString('base64'), expectedHash: null }));
+        const seed = Buffer.from(file.content, 'utf8');
+        const write = { rootPath: cwd, path: file.path, content: seed.toString('base64') };
+        const written = FilesystemWriteFileOutputSchema.parse(await host.writeFile({ ...write, expectedHash: null }));
+        if (!written.success && written.errorCode === 'expected_file_absent') {
+          signal?.throwIfAborted();
+          const retried = FilesystemWriteFileOutputSchema.parse(await host.writeFile({
+            ...write, expectedHash: createHash('sha256').update(seed).digest('hex'),
+          }));
+          if (retried.success) continue;
+          if (retried.errorCode !== 'hash_mismatch') return partial(retried.errorCode ?? 'file_replace_failed');
+        }
         if (!written.success) return partial(written.errorCode ?? 'file_replace_failed');
       }
       phase = 'commit';

@@ -96,6 +96,11 @@ function canPrepareThroughGrantRows(model: SessionAccessEditorModel): boolean {
         && actionable.every((row) => mappedRecipients.has(row.recipientAccountId));
 }
 
+// Bulk preparation skips delivered recipients and cannot add someone to the audience.
+function needsIndividualDelivery(state: SessionAccessEncryptionRecipientRowModel['state']): boolean {
+    return state === 'prepared' || state === 'not_shared';
+}
+
 /** One Home-owned audience summary, with the complete recipient diagnostic available on demand. */
 /** Everybody with access can read it and nobody asked for the list: nothing here needs the person. */
 function isEncryptionSettled(encryption: NonNullable<SessionAccessEditorModel['encryption']>): boolean {
@@ -107,7 +112,10 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
     if (!encryption || isEncryptionSettled(encryption)) return null;
     const mappedRecipients = new Set(model.grants.flatMap((row) => row.grant.kind === 'account' ? [row.grant.accountId] : []));
     const recipients = encryption.recipients;
-    const prepareOnGrants = canPrepareThroughGrantRows(model);
+    const editable = isSessionAccessEditable(model);
+    const prepareLabel = editable && (encryption.statusKey === 'failed' || !canPrepareThroughGrantRows(model))
+        ? encryption.actionLabel : undefined;
+    const actionLabel = encryption.retryReadLabel ?? prepareLabel;
     const options: SelectionListOption[] = [{
         id: 'encryption-summary',
         testID: `${idPrefix}session-access-encryption-summary`,
@@ -118,10 +126,11 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
         // Spinner only while this client is observed preparing; an idle pending audience is settled work.
         loading: encryption.progressLabel !== undefined,
         onSelect: encryption.reason ? () => { if (encryption.reason) actions.explain(encryption.reason); } : undefined,
-        ...(encryption.actionLabel && !prepareOnGrants ? {
+        ...(actionLabel ? {
             rightAccessoryOutsidePressable: true,
-            rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={encryption.actionLabel ?? ''}
-                testID={`${idPrefix}session-access-prepare`} onPress={() => actions.prepareAccess()} />,
+            rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={actionLabel}
+                testID={`${idPrefix}session-access-prepare`}
+                onPress={encryption.retryReadLabel ? actions.retryContent : () => actions.prepareAccess()} />,
         } : {}),
     }, {
         id: 'encryption-show-all',
@@ -149,7 +158,7 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
                 accessibilityLabel: row.accessibilityLabel,
                 disabled: true,
                 // The projection already decided which rows a repeated delivery could change.
-                ...(row.actionLabel && !mapped && (row.state === 'not_shared' || !encryption.actionLabel) && isSessionAccessEditable(model) ? {
+                ...(row.actionLabel && !mapped && (needsIndividualDelivery(row.state) || !encryption.actionLabel) && editable ? {
                     rightAccessoryOutsidePressable: true,
                     rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={row.actionLabel ?? ''}
                         testID={`${idPrefix}session-access-reprepare-${row.recipientAccountId}`}
@@ -234,7 +243,7 @@ export function createSessionShareSheetAdapter(input: Readonly<{
         renderGrantDetails: (row, context) => {
             const recipient = encryptionForGrant(row);
             return <>
-                {recipient?.actionLabel && context.editable && (recipient.state === 'not_shared' || !model.encryption?.actionLabel || canPrepareThroughGrantRows(model)) ? <ShareRowAction useHost={useShareGrantRowPresentation} label={recipient.actionLabel}
+                {recipient?.actionLabel && context.editable && (needsIndividualDelivery(recipient.state) || !model.encryption?.actionLabel || canPrepareThroughGrantRows(model)) ? <ShareRowAction useHost={useShareGrantRowPresentation} label={recipient.actionLabel}
                     testID={`${context.idPrefix}session-access-reprepare-${recipient.recipientAccountId}`}
                     disabled={model.encryption?.progressLabel !== undefined}
                     onPress={() => actions.prepareAccess(recipient.recipientAccountId)} /> : null}

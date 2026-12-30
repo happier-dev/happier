@@ -233,6 +233,97 @@ describe('bounded Agent External Sessions invocation', () => {
         } finally { await rm(dataDir, { recursive: true, force: true }); }
     });
 
+    describe('multipart Cursor CLI transcripts', () => {
+        async function openFixture(homeDir: string) {
+            const { cursorExternalSessionsContribution } = await import('../../../../../packages/plugins/cursor/src/agent/externalSessions/contribution');
+            const { cursorCliSampleMessages, writeCursorCliStore } = await import('../../../../../packages/plugins/cursor/src/agent/externalSessions/__fixtures__/cliStore.test-support');
+            const remoteSessionId = 'multipart-session';
+            const messages = cursorCliSampleMessages();
+            const store = await writeCursorCliStore(join(homeDir, 'acp-sessions', remoteSessionId), {
+                id: remoteSessionId, messages, keepOpen: true,
+            });
+            return {
+                wrapped: createWrapper({ contribution: cursorExternalSessionsContribution }),
+                request: { source: { kind: 'cursorHome', homeDir }, remoteSessionId, maxItems: 2 },
+                store, messages,
+            };
+        }
+
+        it.each([
+            { direction: 'older', pageRoles: [['event', 'user'], ['agent', 'event'], ['user']] },
+            { direction: 'newer', pageRoles: [['user'], ['agent', 'event'], ['event', 'user']] },
+        ] as const)('drains $direction pages within the row budget and keeps multipart records together', async ({ direction, pageRoles }) => {
+            const homeDir = await mkdtemp(join(tmpdir(), 'happier-cursor-bounded-page-'));
+            try {
+                const { wrapped, request, store } = await openFixture(homeDir);
+                try {
+                    const pageRequest = { ...requestFor('pageTranscript'), ...request, direction };
+                    const full = await wrapped.pageTranscript({ ...pageRequest, maxItems: 10 });
+                    if (!full.ok) throw new Error(`Full transcript read failed: ${full.code}`);
+
+                    let cursor: string | undefined;
+                    const ids: string[] = [];
+                    for (const roles of pageRoles) {
+                        const page = await wrapped.pageTranscript({ ...pageRequest, cursor });
+                        expect(page).toMatchObject({ ok: true, value: { items: roles.map(messageRole => ({ messageRole })) } });
+                        if (!page.ok) throw new Error(`Bounded transcript read failed: ${page.code}`);
+                        const pageIds = page.value.items.map(item => item.id);
+                        if (direction === 'older') ids.unshift(...pageIds);
+                        else ids.push(...pageIds);
+                        cursor = page.value.nextCursor ?? undefined;
+                    }
+                    expect(cursor).toBeUndefined();
+                    expect(ids).toEqual(full.value.items.map(item => item.id));
+                    expect(new Set(ids).size).toBe(ids.length);
+                } finally { store.db.close(); }
+            } finally { await rm(homeDir, { recursive: true, force: true }); }
+        });
+
+        it('drains multipart appends within the row budget and preserves typed overflow', async () => {
+            const homeDir = await mkdtemp(join(tmpdir(), 'happier-cursor-bounded-append-'));
+            try {
+                const { wrapped, request, store, messages } = await openFixture(homeDir);
+                try {
+                    const pageRequest = { ...requestFor('pageTranscript'), ...request, maxItems: 10 };
+                    const before = await wrapped.pageTranscript(pageRequest);
+                    if (!before.ok || !before.value.tailCursor) throw new Error('Expected the initial transcript tail');
+                    store.setMessages([...messages, { role: 'user', content: 'Next question' }, {
+                        role: 'assistant',
+                        content: [
+                            { type: 'text', text: 'Next answer' },
+                            { type: 'tool-call', toolCallId: 'next-call', toolName: 'Read', args: {} },
+                        ],
+                    }, { role: 'user', content: 'Another question' }]);
+                    const full = await wrapped.pageTranscript(pageRequest);
+                    if (!full.ok) throw new Error(`Full transcript read failed: ${full.code}`);
+
+                    const afterRequest = { ...requestFor('readAfterTranscript'), ...request };
+                    const first = await wrapped.readAfterTranscript({ ...afterRequest, cursor: before.value.tailCursor });
+                    expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: true, items: [{ messageRole: 'user' }] } });
+                    if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected the first appended page');
+
+                    const overflow = { ok: false, code: 'agent_error', retryable: false,
+                        message: 'Cursor transcript record exceeds the caller result budget.' };
+                    await expect(wrapped.readAfterTranscript({ ...afterRequest, cursor: first.value.nextCursor, maxItems: 1 }))
+                        .resolves.toEqual(overflow);
+
+                    const second = await wrapped.readAfterTranscript({ ...afterRequest, cursor: first.value.nextCursor });
+                    expect(second).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: true,
+                        items: [{ messageRole: 'agent' }, { messageRole: 'event' }] } });
+                    if (!second.ok || second.value.outcome !== 'advanced') throw new Error('Expected the complete multipart record');
+                    const last = await wrapped.readAfterTranscript({ ...afterRequest, cursor: second.value.nextCursor });
+                    expect(last).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: false, items: [{ messageRole: 'user' }] } });
+                    if (!last.ok || last.value.outcome !== 'advanced') throw new Error('Expected the final appended page');
+                    const ids = [...first.value.items, ...second.value.items, ...last.value.items].map(item => item.id);
+                    expect(ids).toEqual(full.value.items.slice(before.value.items.length).map(item => item.id));
+                    expect(new Set(ids).size).toBe(ids.length);
+                    await expect(wrapped.readAfterTranscript({ ...afterRequest, cursor: last.value.nextCursor }))
+                        .resolves.toEqual({ ok: true, value: { outcome: 'already_current' } });
+                } finally { store.db.close(); }
+            } finally { await rm(homeDir, { recursive: true, force: true }); }
+        });
+    });
+
     it('binds deferred media only to a current source occurrence and refuses a different cursor scope', async () => {
         let current = true;
         const publishToolResultMedia = vi.fn(async () => {});
@@ -2664,6 +2755,18 @@ describe('bounded selected-page candidate hydration', () => {
             cwd: '/'.repeat(EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxSerializedBytes) }] }))
             .resolves.toMatchObject({ ok: false, code: 'invalid_request' });
         expect(calls).toBe(0);
+    });
+
+    it('hydrates a daemon-local census without applying the Browse page size', async () => {
+        const census = Array.from({ length: EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxItems + 1 },
+            (_, index) => ({ remoteSessionId: `remote-${index}`, updatedAtMs: index }));
+        const wrapped = createWrapper({ contribution: withHydration(input => ({ ok: true, value: {
+            candidates: input.candidates.map(candidate => ({ ...candidate, title: candidate.remoteSessionId })),
+        } })) });
+        const localRequest = { ...request(), candidates: census, localHistory: true as const };
+        await expect(wrapped.hydrateCandidates(localRequest)).resolves.toEqual({ ok: true, value: {
+            candidates: census.map(candidate => ({ ...candidate, title: candidate.remoteSessionId })),
+        } });
     });
 
     it('inherits the caller deadline, byte budget and host execution services', async () => {

@@ -33,6 +33,7 @@ export function selectProjectMemoryEntry(input: Readonly<{
     if (lockedKind === 'memory') return { entry, layer, resolved: true, attachmentStatus: 'ready' };
     if (lockedKind === 'doc' || lockedKind === 'skill') continue;
     const status = input.presentations.status(entry);
+    if (status === 'missing') continue;
     if (status === 'unavailable') attachmentStatus = 'unavailable';
     else if (attachmentStatus === 'ready') attachmentStatus = 'loading';
   }

@@ -284,12 +284,18 @@ describe('workspace browser URL transport', () => {
             expect(entries).toEqual(baseline);
         } finally { stopTracking(); }
     });
-    it('restores the current browser entry before a guard decision, then resumes the same traversal', async () => {
+    it.each([
+        { case: 'a single Back that keeps the editor draft', delta: -1, keepsDraft: true, prompts: false },
+        { case: 'a single Back that leaves the editor', delta: -1, keepsDraft: false, prompts: true },
+        { case: 'a multi-entry Back that leaves the editor', delta: -2, keepsDraft: true, prompts: true },
+    ])('restores the current browser entry and applies the draft decision for $case', async ({ delta, keepsDraft, prompts }) => {
         const entries = [{ state: { id: 'initial' }, href: '/session/A1' }];
         let position = 0;
         let nextId = 0;
         const decision = createDeferred<'discard'>();
-        const guard = { isDirtyRef: { current: true }, requestDecision: () => decision.promise, tag: 'browser-transport' };
+        const requestDecision = vi.fn(() => decision.promise);
+        const guard = { isDirtyRef: { current: true }, requestDecision,
+            canLeaveHistoryWithoutDiscard: () => keepsDraft, tag: 'browser-transport' };
         let guarded: ReturnType<typeof runUnsavedChangesGuard> = true;
         const accepted: string[] = [];
         const browser = {
@@ -308,23 +314,28 @@ describe('workspace browser URL transport', () => {
             history: browser, getHref: () => entries[position].href,
             mirror: () => {}, createId: () => `id:${++nextId}`,
             accept: (href) => { accepted.push(href); },
-            guard: (_direction, proceed) => {
-                guarded = runUnsavedChangesGuard(guard, proceed);
+            guard: (_direction: -1 | 1, proceed: () => void, intent?: 'traversal') => {
+                guarded = runUnsavedChangesGuard(guard, proceed, intent);
                 return guarded;
             },
         });
         const entry = { tabId: 'A', groupId: 'group:1', target: { kind: 'session', params: { id: 'A1' } } };
         transport.commit('/session/A1', entry, true, 0);
         transport.commit('/session/A2', { ...entry, target: { kind: 'session', params: { id: 'A2' } } }, false, 1);
-        browser.go(-1);
-        expect(entries[position].href).toBe('/session/A2');
-        expect(accepted).toEqual([]);
-        decision.resolve('discard');
-        await guarded;
-        expect(accepted).toEqual(['/session/A1']);
-        expect(entries[position].href).toBe('/session/A1');
-        expect(entries).toHaveLength(2);
-        expect(guard.isDirtyRef.current).toBe(false);
+        transport.commit('/session/A3', { ...entry, target: { kind: 'session', params: { id: 'A3' } } }, false, 2);
+        browser.go(delta);
+        const destination = delta === -1 ? '/session/A2' : '/session/A1';
+        if (prompts) {
+            expect(entries[position].href).toBe('/session/A3');
+            expect(accepted).toEqual([]);
+            decision.resolve('discard');
+            await guarded;
+        }
+        expect(requestDecision).toHaveBeenCalledTimes(prompts ? 1 : 0);
+        expect(accepted).toEqual([destination]);
+        expect(entries[position].href).toBe(destination);
+        expect(entries).toHaveLength(3);
+        expect(guard.isDirtyRef.current).toBe(!prompts);
     });
     it('uses browser Back and app Forward to restore exact entries, including a closed tab', () => {
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [{

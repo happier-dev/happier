@@ -1,15 +1,13 @@
-import { redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoDomain, dataForSeoMarketNames, redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { createPlainValidator, isFiniteNumber, isObjectRecord, parseSafeIntegerInRange } from '@happier-dev/plugin-sdk/validation';
 import { keywordRow, locale, readItems, readRow, type Client, type KeywordRow, type Locale, type RowParser } from './reads.js';
 
 function host(raw: string) {
-    try {
-        const url = new URL(raw.includes('://') ? raw : 'https://' + raw);
-        if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) throw new Error();
-        return url.hostname.replace(/^www\./, '');
-    } catch { throw new PluginError({ code: 'invalid_domain' }); }
+    const domain = dataForSeoDomain(raw);
+    if (!domain) throw new PluginError({ code: 'invalid_domain' });
+    return domain;
 }
 
 const keywordGapRow: RowParser<{ keyword_data: KeywordRow }> = createPlainValidator((value) => {
@@ -17,7 +15,7 @@ const keywordGapRow: RowParser<{ keyword_data: KeywordRow }> = createPlainValida
     const parsed = keywordRow.safeParse(value.keyword_data);
     return parsed.success ? { keyword_data: parsed.data } : null;
 }, 'invalid_provider_response');
-const MAX_MENTION_QUERY_CONCURRENCY = 6;
+const MAX_RESEARCH_QUERY_CONCURRENCY = 6;
 
 export async function keywordGap(input: Locale & { domain: string; comparisonDomain: string; limit?: number }, request: Client) {
     const target1 = host(input.comparisonDomain);
@@ -82,39 +80,50 @@ const mentionTotal: RowParser<{ total_count: number }> = createPlainValidator((v
     const total = parseSafeIntegerInRange(value.total_count, 0, Number.MAX_SAFE_INTEGER);
     return total === null ? null : { total_count: total };
 }, 'invalid_provider_response');
-type MentionRun = { query: string; mentions: number; status: 'measured' } | { query: string; status: 'failed'; code: string };
+/** Why a query was not measured, for the people who read the saved document. The result keeps the exact code. */
+const FAILURE_WORDS: Readonly<Record<string, string>> = {
+    provider_unavailable: 'DataForSEO could not be reached',
+    rate_limited: 'DataForSEO had too many requests at that moment',
+    invalid_provider_response: 'DataForSEO sent an answer that could not be read',
+    insufficient_balance: 'the DataForSEO account had no credits left',
+};
+export const notMeasured = (code: string) => 'not measured: ' + (FAILURE_WORDS[code] ?? 'DataForSEO refused the request');
 
-export async function measureMentions(input: Locale & { domain: string; queries: readonly string[]; platform: string },
-    request: Client, signal: AbortSignal) {
-    const domain = host(input.domain);
-    const localeParams = locale(input);
-    const runs = new Array<MentionRun>(input.queries.length);
-    const concurrency = Math.min(MAX_MENTION_QUERY_CONCURRENCY, Math.max(1, input.queries.length));
+/** "Dec 29, 2026, 2:01 AM UTC" and the market in words, as a saved document says them. Its language is English. */
+export const documentTime = (at: number) => new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+}).format(at);
+export function documentMarket(locationCode: number, languageCode: string) {
+    const { country, language } = dataForSeoMarketNames(locationCode, languageCode, 'en-US');
+    return researchMarkdown(`${country ?? `Location code ${locationCode}`} · ${language ?? languageCode}`);
+}
+
+type FailedObservation = { query: string; status: 'failed'; code: string };
+
+export async function measureQueries<T extends { query: string; status: 'measured' | 'shown' | 'not_shown' }>(
+    queries: readonly string[],
+    measure: (query: string) => Promise<T>,
+    signal: AbortSignal,
+): Promise<(T | FailedObservation)[]> {
+    const runs = new Array<T | FailedObservation>(queries.length);
+    const concurrency = Math.min(MAX_RESEARCH_QUERY_CONCURRENCY, Math.max(1, queries.length));
     let nextIndex = 0;
-    let fatalError: unknown = undefined;
-    let hasFatalError = false;
+    // An error every further question would meet too, such as no credit left: nothing more is asked.
+    let stop: { error: unknown } | undefined;
 
     async function worker() {
-        while (!hasFatalError) {
+        while (!stop) {
             signal.throwIfAborted();
             const index = nextIndex++;
-            if (index >= input.queries.length) return;
-            const query = input.queries[index]!;
+            if (index >= queries.length) return;
+            const query = queries[index]!;
             try {
-                const data = await request('/ai_optimization/llm_mentions/search_mentions/live', {
-                    target: [{ domain }, { keyword: query, search_scope: ['question'] }], ...localeParams, platform: input.platform, limit: 1,
-                });
-                if (!data.length) throw new PluginError({ code: 'invalid_provider_response' });
-                const mentions = data.reduce<number>((sum, value) => sum + readRow(mentionTotal, value).total_count, 0);
-                runs[index] = { query, mentions, status: 'measured' };
+                runs[index] = await measure(query);
             } catch (error) {
                 signal.throwIfAborted();
                 if (!isPluginError(error) || !['provider_unavailable', 'rate_limited', 'invalid_provider_response'].includes(error.code)) {
-                    if (!hasFatalError) {
-                        hasFatalError = true;
-                        fatalError = error;
-                    }
-                    throw error;
+                    stop ??= { error };
+                    return;
                 }
                 runs[index] = { query, status: 'failed', code: error.code };
             }
@@ -122,7 +131,29 @@ export async function measureMentions(input: Locale & { domain: string; queries:
     }
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    if (hasFatalError) throw fatalError;
+    if (stop) {
+        // Answers already paid for are kept; the other questions name why they weren't measured.
+        const { error } = stop;
+        if (!runs.some(run => run && run.status !== 'failed')) throw error;
+        const code = isPluginError(error) ? error.code : 'provider_unavailable';
+        queries.forEach((query, index) => { runs[index] ??= { query, status: 'failed', code }; });
+    }
+
+    return runs;
+}
+
+export async function measureMentions(input: Locale & { domain: string; queries: readonly string[]; platform: string },
+    request: Client, signal: AbortSignal) {
+    const domain = host(input.domain);
+    const localeParams = locale(input);
+    const runs = await measureQueries(input.queries, async query => {
+        const data = await request('/ai_optimization/llm_mentions/search_mentions/live', {
+            target: [{ domain }, { keyword: query, search_scope: ['question'] }], ...localeParams, platform: input.platform, limit: 1,
+        });
+        if (!data.length) throw new PluginError({ code: 'invalid_provider_response' });
+        const mentions = data.reduce<number>((sum, value) => sum + readRow(mentionTotal, value).total_count, 0);
+        return { query, mentions, status: 'measured' as const };
+    }, signal);
 
     let successfulRuns = 0;
     let runsWithMentions = 0;
@@ -139,25 +170,31 @@ export async function measureMentions(input: Locale & { domain: string; queries:
         mentionRate: successfulRuns ? runsWithMentions / successfulRuns : null, range: successfulRuns ? { min, max } : null };
 }
 
-const markdown = (value: string) => value.replace(/[\r\n]/g, ' ').replace(/[\\*_[\]()#<>&|]/g, '\\$&');
+export const researchMarkdown = (value: string) => value.replace(/[\r\n]/g, ' ').replace(/[\\*_[\]()#<>&|]/g, '\\$&');
 
 /** The lookup is paid for before this runs, so a refused save is reported beside the result. */
 export async function saveMentions(result: Awaited<ReturnType<typeof measureMentions>>,
     { services, signal, invokedAtMs }: Pick<PluginAccountActionContext, 'services' | 'signal' | 'invokedAtMs'>) {
     const { domain, platform, locationCode, languageCode, runs, successfulRuns, mentionRate } = result;
-    const body = `# AI mentions · ${markdown(domain)}
+    const body = `# AI mentions · ${researchMarkdown(domain)}
 
-Measured ${new Date(invokedAtMs).toISOString().slice(0, 10)} on ${platform === 'google' ? 'Google' : 'ChatGPT'} (location ${locationCode}, language ${markdown(languageCode)}).
+Measured ${documentTime(invokedAtMs)} on ${platform === 'google' ? 'Google' : 'ChatGPT'} · ${documentMarket(locationCode, languageCode)}
 
 ${mentionRate === null ? 'No question could be measured.'
-        : `${markdown(domain)} was mentioned for ${Math.round(mentionRate * successfulRuns)} of ${successfulRuns} measured questions (${Math.round(mentionRate * 100)}%).`}
+        : `${researchMarkdown(domain)} was mentioned for ${Math.round(mentionRate * successfulRuns)} of ${successfulRuns} measured questions (${Math.round(mentionRate * 100)}%).`}
 
-${runs.map(run => `- ${markdown(run.query)}: ${run.status === 'measured' ? `${run.mentions} mentions` : `not measured (${run.code})`}`).join('\n')}
+${runs.map(run => `- ${researchMarkdown(run.query)}: ${run.status === 'measured' ? `${run.mentions} mentions` : notMeasured(run.code)}`).join('\n')}
 `;
+    return saveResearchArtifact({ kind: 'markdown', title: `AI mentions · ${domain}` }, body, { services, signal });
+}
+
+export async function saveResearchArtifact(
+    header: { kind: string; title: string },
+    body: string,
+    { services, signal }: Pick<PluginAccountActionContext, 'services' | 'signal'>,
+) {
     try {
-        return await services.actions.execute('artifact.create', {
-            header: { kind: 'markdown', title: `AI mentions · ${domain}` }, body,
-        }, { signal });
+        return await services.actions.execute('artifact.create', { header, body }, { signal });
     } catch (error) {
         return { error: isPluginError(error) ? error.code : 'artifact_not_saved' };
     }

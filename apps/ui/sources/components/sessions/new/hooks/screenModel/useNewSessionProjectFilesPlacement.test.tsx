@@ -28,17 +28,29 @@ describe('Project files authoring in the current placement', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('copies a chosen local non-repository folder to a cloud preset from its exact Machine', async () => {
+    it('keeps the exact source Machine and folder when changing transfer and reopening a cloud preset draft', async () => {
         const source = { target: { serverId: 'home', machineId: 'laptop' }, directory: '/notes' };
-        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({
+        const input = {
             draftKey: 'cloud-folder', executionTarget: null, managedMachineSelection: { selection: ManagedCreationSelectionV1Schema.parse({
                 kind: 'preset', homeId: 'home', id: 'cloud', revision: 1,
             }) },
-        }));
+        };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement(input));
         await act(async () => hook.getCurrent().selectCloudFolder(source));
         expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'cloud',
             projectFiles: { kind: 'copy_once' }, projectFilesSource: source });
+        const transfer = { kind: 'sync', mode: 'keep_synced' } as const;
+        await act(async () => hook.getCurrent().onProjectFilesChange(transfer));
+        const hydratedPlacement = hook.getCurrent().sessionPlacement;
+        expect(hydratedPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'cloud',
+            projectFiles: transfer, projectFilesSource: source });
         await hook.unmount();
+        const reopened = await renderHook(() => useNewSessionProjectFilesPlacement({ ...input, hydratedPlacement }));
+        expect(reopened.getCurrent().projectFilesOutcome).toMatchObject({ choice: transfer, source });
+        await act(async () => reopened.getCurrent().selectCloudNoFolder());
+        expect(reopened.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'cloud',
+            projectFiles: { kind: 'none' } });
+        await reopened.unmount();
     });
     it('sends an explicit cloud repository and branch without a source Machine folder', async () => {
         const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,

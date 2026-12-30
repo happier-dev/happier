@@ -1,4 +1,5 @@
 import { executeScmRemoteOperation, type ScmRemoteOperationKind } from '@/scm/operations/executeScmRemoteOperation';
+import { refreshWorkspaceScmAfterMutation } from '@/scm/operations/runSessionScmMutation';
 import { withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLock';
 import { reportWorkspaceScmOperation, type ScmOperationTracker } from '@/scm/operations/reporting';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
@@ -29,6 +30,8 @@ export async function executeWorkspaceScmRemoteOperation(input: Readonly<{
     skipConfirmation?: boolean;
     policy?: ScmRemotePolicy;
 }>): Promise<void> {
+    const usePushTarget = !input.scope.workspace || !!input.scmSnapshot?.branch.upstream
+        || input.policy?.pushMode === 'force_with_lease';
     await executeScmRemoteOperation({
         kind: input.kind,
         repoPath: input.scope.rootPath,
@@ -37,6 +40,7 @@ export async function executeWorkspaceScmRemoteOperation(input: Readonly<{
         scmWriteEnabled: input.scmWriteEnabled,
         scmCommitStrategy: input.scmCommitStrategy,
         scmPushRejectPolicy: input.scmPushRejectPolicy,
+        useConfiguredPushTarget: !usePushTarget,
         policy: input.policy,
         surface: 'files',
         failureFeedback: 'outcomeLine',
@@ -55,8 +59,6 @@ export async function executeWorkspaceScmRemoteOperation(input: Readonly<{
         },
         executeRemoteOperation: async (operation, remoteTarget, call) => {
             const options = { serverId: input.scope.serverId, workspace: input.scope.workspace, ...call };
-            const usePushTarget = !input.scope.workspace || !!input.scmSnapshot?.branch.upstream
-                || input.policy?.pushMode === 'force_with_lease';
             return operation === 'fetch'
                 ? await machineScmRemoteFetch(input.scope.machineId, {
                     cwd: input.scope.rootPath,
@@ -87,9 +89,7 @@ export async function executeWorkspaceScmRemoteOperation(input: Readonly<{
                 tracking: input.tracking,
             });
         },
-        refreshAfterSuccess: async () => {
-            await input.refreshScmData();
-        },
+        refreshAfterSuccess: () => refreshWorkspaceScmAfterMutation(input.scope, input.refreshScmData),
         shouldContinue: input.shouldContinue ?? null,
         skipConfirmation: input.skipConfirmation,
         retrySkipConfirmation: input.skipConfirmation,

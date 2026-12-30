@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createScopedSnapshotLoader } from './scopedSnapshotLoader';
 import { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { normalizeAccountSettingsHistoryClientV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -55,6 +54,7 @@ describe('createScopedSnapshotLoader', () => {
         const publications: string[] = [];
         const loader = createScopedSnapshotLoader<typeof a>({
             shouldLoadOnObserve: () => true,
+            invalidateServer: () => {},
             invalidateTarget: () => {},
             load: async (target, context) => {
                 requests.push(target.machineId);
@@ -563,54 +563,48 @@ describe('createScopedSnapshotLoader', () => {
             const heldDetail = new Promise<void>(resolve => { releaseDetail = resolve; });
             const loader = createScopedSnapshotLoader({
                 load: async (_target, context) => context.readWithMaintenance<McpServerCatalogSnapshotV1>({
-                    read: ({ onReady, hasPendingCleanup }) => loadMcpServerCatalogV1({ mode: 'plain', material: null,
-                        readRow: async () => ({ status: 'deleted', revision }), hasPendingCleanup,
-                        onReadyBeforeCleanup: async snapshot => {
-                            if (demand.startsWith('early-wake') && !earlyWakeSent) {
-                                earlyWakeSent = true;
-                                revision = 5;
-                                publishHomeAccountChange(target.serverId);
-                            }
-                            onReady(snapshot, () => accountCurrent);
-                        },
-                        transfer: {
-                            readSourceSnapshot: async () => ({ raw: { mcpServersSettingsV1: McpServersSettingsV1Schema.parse({ v: 1, servers: [], bindings: [] }), mcpServersStrictMode: true }, version: 503 }),
-                            initializeCatalog: async () => { throw new Error('Active MCP authority must not initialize'); },
-                            replaceSource: async () => ({ status: 'applied', settingsVersion: 504 }),
-                            normalizeHistory: async destinationAuthority => {
-                                // The catalog and history owners stay real; only the captured
-                                // Home HTTP transport holds/fails this retained detail response.
-                                const result = await normalizeAccountSettingsHistoryClientV1({ destinationAuthority, ports: {
-                                    isCurrent: () => accountCurrent,
-                                    readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({
-                                        mode: 'plain', version: 1, settingsVersion: 503, updatedAt: 1,
-                                        signingKeyFingerprint: null, contentKeyFingerprint: null,
-                                    }),
-                                    resolveTransferStorage: () => ({ material: null }),
-                                    openSnapshot: () => { throw new Error('The failed detail cannot be opened'); },
-                                    resealSnapshot: () => { throw new Error('The failed detail cannot be rewritten'); },
-                                    unavailable: (_status, message): never => { throw new Error(message); },
-                                    request: async path => {
-                                        if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
-                                        if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
-                                        if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'deleted', revision } };
-                                        if (path.startsWith('/v1/account/entity-rows/') || path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 404, data: { error: 'not_found' } };
-                                        if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
-                                            version: 502, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 20,
-                                        }] } };
-                                        if (path === '/v2/account/settings/history/502') {
-                                            detailRequests.push(path);
-                                            if (demand !== 'early-wake-fast-cleanup') await heldDetail;
-                                            return { status: 503, data: { error: 'unavailable' } };
-                                        }
-                                        throw new Error(`Unexpected Home request: ${path}`);
-                                    },
-                                } });
-                                completedPasses.push(result.status);
-                                return result;
+                    read: async ({ onReady, hasPendingCleanup }) => {
+                        const snapshot = await loadMcpServerCatalogV1({ mode: 'plain', material: null,
+                            readRow: async () => ({ status: 'deleted', revision }) });
+                        if (snapshot.status !== 'ready') return snapshot;
+                        if (demand.startsWith('early-wake') && !earlyWakeSent) {
+                            earlyWakeSent = true;
+                            revision = 5;
+                            publishHomeAccountChange(target.serverId);
+                        }
+                        onReady(snapshot, () => accountCurrent);
+                        if (hasPendingCleanup()) return snapshot;
+                        // The captured Home transport holds or fails this retained detail response.
+                        const result = await normalizeAccountSettingsHistoryClientV1({ destinationAuthority: { activeTransferredRoots: ['mcpServersSettingsV1'] }, ports: {
+                            isCurrent: () => accountCurrent,
+                            readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({
+                                mode: 'plain', version: 1, settingsVersion: 503, updatedAt: 1,
+                                signingKeyFingerprint: null, contentKeyFingerprint: null,
+                            }),
+                            resolveTransferStorage: () => ({ material: null }),
+                            openSnapshot: () => { throw new Error('The failed detail cannot be opened'); },
+                            resealSnapshot: () => { throw new Error('The failed detail cannot be rewritten'); },
+                            unavailable: (_status, message): never => { throw new Error(message); },
+                            request: async path => {
+                                if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
+                                if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
+                                if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'deleted', revision } };
+                                if (path.startsWith('/v1/account/entity-rows/') || path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 404, data: { error: 'not_found' } };
+                                if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
+                                    version: 502, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 20,
+                                }] } };
+                                if (path === '/v2/account/settings/history/502') {
+                                    detailRequests.push(path);
+                                    if (demand !== 'early-wake-fast-cleanup') await heldDetail;
+                                    return { status: 503, data: { error: 'unavailable' } };
+                                }
+                                throw new Error(`Unexpected Home request: ${path}`);
                             },
-                        },
-                    }),
+                        } });
+                        completedPasses.push(result.status);
+                        return { ...snapshot, cleanup: result.status === 'complete' ? { status: 'complete' }
+                            : { status: 'cleanup-pending', reason: 'history-incomplete' } };
+                    },
                     publish: value => { publication = value; },
                     getPublication: () => publication,
                 }),
@@ -732,7 +726,6 @@ describe('createScopedSnapshotLoader', () => {
         } finally { releaseCleanup(); release(); loader.resetForTests(); }
     });
     it('does not suppress a published MCP read own retained-source maintenance', async () => {
-        const { loadMcpServerCatalogV1 } = await import('@happier-dev/protocol/mcp/servers/serverCatalogV1');
         let publication: McpServerCatalogSnapshotV1 = { status: 'loading' };
         let historyCompleted = false;
         let reads = 0;
@@ -740,25 +733,21 @@ describe('createScopedSnapshotLoader', () => {
         const cleanupAdmission = new Promise<void>(resolve => { releaseCleanup = resolve; });
         const loader = createScopedSnapshotLoader({
             load: async (_target, context) => context.readWithMaintenance<McpServerCatalogSnapshotV1>({
-                read: ({ onReady, hasPendingCleanup }) => loadMcpServerCatalogV1({ mode: 'plain', material: null,
-                    readRow: async () => {
-                        reads += 1;
-                        if (reads > 1) throw new Error('Unexpected HTTP read without external invalidation');
-                        return { status: 'deleted', revision: 4 };
-                    }, hasPendingCleanup,
-                    onReadyBeforeCleanup: async snapshot => {
-                        onReady(snapshot, () => true);
-                        // The captured HTTP reader can resume after its own maintenance
-                        // has been registered, not only in the publication microtask.
-                        await cleanupAdmission;
-                    },
-                    transfer: {
-                        readSourceSnapshot: async () => ({ raw: { mcpServersSettingsV1: McpServersSettingsV1Schema.parse({ v: 1, servers: [], bindings: [] }), mcpServersStrictMode: true }, version: 3 }),
-                        initializeCatalog: async () => { throw new Error('Active row must not initialize'); },
-                        replaceSource: async () => ({ status: 'applied', settingsVersion: 4 }),
-                        normalizeHistory: async () => { historyCompleted = true; return { status: 'complete' }; },
-                    },
-                }),
+                read: async ({ onReady, hasPendingCleanup }) => {
+                    const snapshot = await loadMcpServerCatalogV1({ mode: 'plain', material: null,
+                        readRow: async () => {
+                            reads += 1;
+                            if (reads > 1) throw new Error('Unexpected HTTP read without external invalidation');
+                            return { status: 'deleted', revision: 4 };
+                        } });
+                    if (snapshot.status !== 'ready') return snapshot;
+                    onReady(snapshot, () => true);
+                    // Resume after the loader has registered the maintenance.
+                    await cleanupAdmission;
+                    if (hasPendingCleanup()) return snapshot;
+                    historyCompleted = true;
+                    return { ...snapshot, cleanup: { status: 'complete' } };
+                },
                 publish: value => { publication = value; },
                 getPublication: () => publication,
             }),

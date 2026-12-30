@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { listTeamsForActorInTx } from '@/app/teams/queries';
-import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, listProjectSourcesInTx } from './projectSourceService';
+import { createProjectSourceInTx, readAdmittedProjectRepositorySetterAccountIdsInTx, readProjectSourceInTx, updateProjectSourceInTx, listProjectSourcesInTx } from './projectSourceService';
+import { readProjectSourceDirectContentIdsInTx } from './projectSourceQuery';
 import { runPostgresMigrationDeploy } from '../../../../scripts/migrate.full.deploy';
 import { runMysqlMigrationDeployMain } from '../../../../scripts/migrate.mysql.deploy';
 
@@ -127,6 +128,52 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Source owner p
         expect(await inTx(tx => readProjectSourceInTx(tx, creator.id, { serverId: 'home', sourceId: created.source.id }))).toEqual(cleared);
         await assertSqlNull();
         await db.projectSource.delete({ where: { id: created.source.id } });
+    });
+
+    it('finds who chose the repository for people with access and keeps the Source after that Account is deleted', async () => {
+        const account = () => db.account.create({ data: { encryptionMode: 'plain' } });
+        const [creator, setter, member, outsider] = await Promise.all([account(), account(), account(), account()]);
+        const team = await db.team.create({ data: { name: 'Repository setter' } });
+        await db.teamMembership.createMany({ data: ([[creator, 'owner'], [setter, 'owner'], [member, 'member']] as const)
+            .map(([{ id: accountId }, role]) => ({ teamId: team.id, accountId, role })) });
+        const created = await inTx(tx => createProjectSourceInTx(tx, creator.id, { serverId: 'home', requestKey: crypto.randomUUID(),
+            name: 'Chosen repository', owner: { kind: 'team', teamId: team.id }, audience: [] }));
+        if (!created.ok) throw new Error(created.error);
+        try {
+            expect(await inTx(tx => updateProjectSourceInTx(tx, setter.id, { serverId: 'home', sourceId: created.source.id,
+                expectedRevision: created.source.revision,
+                patch: { repository: { ...repository, repository: { nameWithOwner: 'Acme/Chosen', cloneUrl: 'https://github.com/Acme/Chosen.git' } } } })))
+                .toMatchObject({ ok: true });
+            const identity = { kind: 'github', deployment: 'https://github.com', repository: 'acme/chosen' } as const;
+            const settersFor = (accountId: string) => inTx(tx => readAdmittedProjectRepositorySetterAccountIdsInTx(tx, accountId, identity, {}));
+            expect(await settersFor(member.id)).toEqual([setter.id]);
+            expect(await settersFor(outsider.id)).toEqual([]);
+            await db.account.delete({ where: { id: setter.id } });
+            expect(await db.projectSource.findUniqueOrThrow({ where: { id: created.source.id } }))
+                .toMatchObject({ repositorySetByAccountId: null, deletedAt: null, createdByAccountId: creator.id });
+            expect(await settersFor(member.id)).toEqual([]);
+        } finally {
+            await db.projectSource.delete({ where: { id: created.source.id } });
+        }
+    });
+
+    it('finds the Sources that carry a setup or telemetry collector pins', async () => {
+        const author = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const setup = { purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup-content' }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
+        const pins = (contentArtifactId: string) => ({ v: 1, items: [],
+            telemetryCollectorGrant: { contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        const create = (name: string, attachments: Prisma.InputJsonValue) => db.projectSource.create({ data: { name, createdByAccountId: author.id,
+            owner: { kind: 'account', accountId: author.id }, audience: [], attachments, repository } });
+        const [setupSource, pinSource, bothSource, ...others] = await Promise.all([create('Setup', [setup]), create('Pins', pins('pin-content')),
+            create('Both', { ...pins('pin-content'), items: [setup] }), create('Other pins', pins('other-content')), create('Empty', [])]);
+        try {
+            const find = async (ids: string[]) => new Set(await inTx(tx => readProjectSourceDirectContentIdsInTx(tx, ids)));
+            await expect(find(['setup-content'])).resolves.toEqual(new Set([setupSource.id, bothSource.id]));
+            await expect(find(['pin-content'])).resolves.toEqual(new Set([pinSource.id, bothSource.id]));
+            await expect(find(['missing-content'])).resolves.toEqual(new Set());
+        } finally {
+            await db.projectSource.deleteMany({ where: { id: { in: [setupSource, pinSource, bothSource, ...others].map(({ id }) => id) } } });
+        }
     });
 
     it('admits explicit Team ownership without audience inference and rejects stale or unadmitted owner changes', async () => {

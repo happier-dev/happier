@@ -46,6 +46,14 @@ it('drops currency amounts and dollar-word prices while preserving technical ver
         { index: 3, reason: 'invalid_recommendation' },
     ], questions: null, droppedQuestions: [] });
 });
+it('keeps a PHP version and drops a price in Philippine pesos', () => {
+    const laravel = ['Laravel dashboard using PHP 8.3', 'A PHP 8 website', 'WordPress on PHP 8.3.14'].map(whatToBuild => ({ ...recommendation, whatToBuild }));
+    const priced = ['A bakery website for PHP 500', 'A bakery website for PHP 8.50', 'A bakery website for PHP 1,400 per month', 'A bakery website for 500 PHP']
+        .map(whatToBuild => ({ ...recommendation, whatToBuild }));
+    const result = validateDeploySuggestionV1({ recommendations: [...laravel, ...priced] }, catalog);
+    expect(result.recommendations).toEqual(laravel);
+    expect(result.dropped.map(({ index }) => index)).toEqual([3, 4, 5, 6]);
+});
 it.each(['Credit: $-5', 'USD -10 per month', 'EUR 1.234.567,89', 'CAD +20 per month'])(
     'rejects the unstructured price %s', whatToBuild => {
         const result = validateDeploySuggestionV1({ recommendations: [{ ...recommendation, whatToBuild }] }, catalog);

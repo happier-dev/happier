@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { openAutomationStoredWorkflowDefinitionV2 } from '../../automations/automationWorkflowRecipeV2.js';
 import { createAccountWorkflowTriggerActions, type WorkflowTriggerAccountHostParams } from './workflowTriggerAccountHost.js';
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { AutomationTriggerDefinitionBindingV1Schema, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '../../automations/automationTriggerDefinitionStoredContent.js';
@@ -63,29 +65,31 @@ it.each(modes)('serializes a sealed initial Session trigger through the strict b
     definition: { kind: 'sessionLifecycle', subject: { kind: 'session', serverId: 'portable-home', sessionId: 'born-session' } } });
 });
 
-it('seals a repository-backed managed preset as an Automation target without a source Machine folder', async () => {
+it.each(modes)('prepares a Cloud follow-up on a saved computer without a Machine assignment ($witness.mode)', async current => {
   const unexpectedWrite = async (): Promise<never> => { throw new Error('Initial triggers commit only with Session birth'); };
   let nextId = 0;
   const params: WorkflowTriggerAccountHostParams = {
-    resolveEncryption: async () => modes[0]!, randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => current, randomBytes: length => new Uint8Array(length).fill(3),
     newId: () => `initial-${++nextId}`, resolveWorkflow: async () => ({ definition }),
     automations: { list: async () => ({ automations: [], nextCursor: null }),
       listDetails: async () => ({ automations: [], nextCursor: null }), get: async () => null,
       create: unexpectedWrite, reconcile: unexpectedWrite, delete: unexpectedWrite },
   };
-  const project = { machineId: 'always-on-controller', directory: '~', sessionPlacement: {
+  const project = { directory: '~' as const, sessionPlacement: {
     kind: 'preset' as const, homeId: 'home-one', presetId: 'cloud', projectFiles: { kind: 'git_clone' as const,
       source: { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
         displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'acme/web' },
         protocol: 'https' as const }, branch: 'release' },
   } };
   const [prepared] = await createAccountWorkflowTriggerActions(params).prepareSessionInitialTriggers({
-    project, preparedFinalSessionId: 'born-session', initialTriggers: [{ target: { kind: 'inline', definition },
+    preparedFinalSessionId: 'born-session', initialTriggers: [{ project, target: { kind: 'inline', definition },
       trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
     caller: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'portable-home' },
   });
-  expect(prepared?.executionRecipe).toMatchObject({ presetTarget: { homeId: 'home-one', presetId: 'cloud' },
-    workflow: { t: 'plain', v: { workspace: { directory: '~', sessionPlacement: project.sessionPlacement } } } });
+  expect(prepared).toMatchObject({ assignments: [],
+    executionRecipe: { presetTarget: { homeId: 'home-one', presetId: 'cloud' },
+      workflow: current.witness.mode === 'plain' ? { t: 'plain', v: { workspace: { directory: '~', sessionPlacement: project.sessionPlacement } } }
+        : { t: 'encrypted' } } });
 });
 
 it.each(modes)('names the Pool outside the sealed content, so the Home can choose a computer (%#)', async mode => {
@@ -104,4 +108,26 @@ it.each(modes)('names the Pool outside the sealed content, so the Home can choos
     trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: null } } }).catch((error: unknown) => error);
   expect(created, String(refusal)).toMatchObject({ assignments: [], executionRecipe: { poolTarget: { homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f' } } });
   expect(created?.executionRecipe).not.toHaveProperty('presetTarget');
+});
+
+it.each(modes)('persists source placement for an Account lifecycle trigger without a saved workspace ($witness.mode)', async mode => {
+  let created: Parameters<WorkflowTriggerAccountHostParams['automations']['create']>[0] | undefined;
+  const unexpected = async (): Promise<never> => { throw new Error('Only the create is expected'); };
+  let nextId = 0;
+  const actions = createAccountWorkflowTriggerActions({
+    resolveEncryption: async () => mode, randomBytes: length => new Uint8Array(length).fill(3),
+    newId: () => `lifecycle-${++nextId}`, resolveWorkflow: async () => ({ definition }),
+    automations: { list: async () => ({ automations: [], nextCursor: null }),
+      listDetails: async () => ({ automations: [], nextCursor: null }), get: async () => null,
+      create: async input => { created = input; throw new Error('captured'); }, reconcile: unexpected, delete: unexpected },
+  });
+  const result = await actions.add({ workflow: 'builtin:triage-session-questions',
+    trigger: { kind: 'sessionLifecycle', enabled: true, events: ['userActionRequired'], policy: { kind: 'everyMatch' } } })
+    .catch((error: unknown) => error);
+  expect(created, String(result)).toMatchObject({ scopeSessionId: null, assignments: [],
+    executionRecipe: { placement: 'source_session' } });
+  const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse(created?.executionRecipe);
+  const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: recipe.workflow, encryption: mode });
+  expect(opened).toMatchObject({ kind: 'available' });
+  if (opened.kind === 'available') expect(opened.definition).not.toHaveProperty('workspace');
 });

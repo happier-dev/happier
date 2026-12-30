@@ -2,6 +2,9 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 import { SessionStartSelectionUnavailableV1Schema, type SessionStartSelectionUnavailableReasonV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from 'zod/mini';
+import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -9,6 +12,7 @@ import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Sche
 import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { ExecutionRunConnectedServicesLaunchV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { ExecutionRunConnectedServicesLaunchV1 } from '@happier-dev/protocol';
+import { WorkspacePathSpellingV1Schema } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from '../runtimeAuthRefreshAuthorization';
@@ -34,6 +38,22 @@ export const CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH = '/connected-service
 export const CONNECTED_SERVICE_RUN_REJECTED_START_PATH = '/connected-service-run/rejected-start';
 export const CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH = '/connected-service-run/refresh-runtime-auth';
 export const CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH = '/connected-service-run/recover-runtime-failure';
+export const CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH = '/connected-service-run/restore-wait';
+export const ConnectedServiceRunRestoreWaitRequestSchema = z.strictObject({
+    operation: z.enum(['wait', 'cancel']),
+    runId: z.string().check(z.trim(), z.minLength(1)),
+    runnerPid: z.number().check(z.int(), z.positive()),
+    sessionId: z.string().check(z.trim(), z.minLength(1)),
+});
+export const ConnectedServiceRunRestoreWaitResultSchema = z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('resumed'), input: z.string() }),
+    z.strictObject({ status: z.literal('cancelled'), reason: z.optional(z.literal('reconnect_required')) }),
+    z.strictObject({ status: z.literal('unavailable') }),
+]);
+export type ConnectedServiceRunRestoreWaitRequest = z.infer<typeof ConnectedServiceRunRestoreWaitRequestSchema>;
+export type ConnectedServiceRunRestoreWaitHandler = (
+    request: ConnectedServiceRunRestoreWaitRequest, signal: AbortSignal,
+) => Promise<z.infer<typeof ConnectedServiceRunRestoreWaitResultSchema>>;
 export const CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH = '/connected-service-run/runtime-turn-completed';
 export const CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH = '/connected-service-run/applied-parent-selection';
 /** The own Agents a guest's device sent for the Runs of their Session. Asked before a Run's accounts, because the Agent decides which it can use. */
@@ -67,14 +87,22 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
     connectedServices: ConnectedServiceBindingsV2IngressSchema,
     /** Existing host controller occurrence; required to admit a terminal retained Run during resume. */
     controllerOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    cwd: z.string().check(z.trim(), z.minLength(1)),
+    cwd: WorkspacePathSpellingV1Schema,
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    /** A fresh Run's inherited model can yield to the shared account's default. */
+    preferTeamPoolModel: z.optional(z.literal(true)),
     /** Prepare only the requester's own native home. It selects no account and grants no custody. */
     requesterHome: z.optional(z.literal(true)),
     /** Exact retained activation replacement; never a fresh launch or parent Session resume. */
-    recovery: z.optional(z.strictObject({ activationId: z.string().check(z.uuid()), nativeResumeId: z.string().check(z.trim(), z.minLength(1)) })),
+    recovery: z.optional(z.strictObject({ activationId: z.string().check(z.uuid()), nativeResumeId: z.nullable(z.string().check(z.trim(), z.minLength(1))) })),
 });
 export type ConnectedServiceRunMaterializeRequest = z.infer<typeof ConnectedServiceRunMaterializeRequestSchema>;
+
+const ConnectedServiceRunTeamPoolSelectionSchema = z.strictObject({
+    teamCredentialModel: TeamCredentialProviderModelSelectionV1Schema,
+    connectedServices: z.nullable(ConnectedServiceBindingsV2Schema),
+});
+export type ConnectedServiceRunTeamPoolSelection = z.infer<typeof ConnectedServiceRunTeamPoolSelectionSchema>;
 
 export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObject({
     ok: z.literal(true),
@@ -87,6 +115,7 @@ export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObjec
         secretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
         connectedServicesBindings: z.unknown(),
         registration: ExecutionRunConnectedServicesRegistrationV1Schema,
+        teamPoolSelection: z.optional(ConnectedServiceRunTeamPoolSelectionSchema),
     }),
 });
 export type ConnectedServiceRunMaterializeSuccessResponse = z.infer<typeof ConnectedServiceRunMaterializeSuccessResponseSchema>;
@@ -123,7 +152,8 @@ export type ConnectedServiceRunRuntimeAuthRefreshHandler = (
 ) => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 
 export const ConnectedServiceRunRuntimeFailureRecoveryRequestSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ConnectedServiceRunReleaseRequestSchema, {
-    nativeResumeId: z.string().check(z.trim(), z.minLength(1)),
+    registration: z.optional(ExecutionRunConnectedServicesRegistrationV1Schema),
+    nativeResumeId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
     interruptedOriginId: z.string().check(z.trim(), z.minLength(1)),
     classification: z.optional(z.pipe(z.unknown(), z.transform((value, ctx) => {
         const classification = sanitizeConnectedServiceRuntimeFailureClassification(value);
@@ -198,6 +228,14 @@ export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictO
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 });
 
+// The daemon selected the payer and model without opening a native credential. The Run opens the Team provider route.
+export const ConnectedServiceRunTeamPoolResponseSchema = z.extend(ConnectedServiceRunMaterializationFailureResponseSchema, {
+    errorCode: z.literal(CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked),
+    activationId: z.string().check(z.uuid()),
+    teamPoolSelection: ConnectedServiceRunTeamPoolSelectionSchema,
+});
+export type ConnectedServiceRunTeamPoolResponse = z.infer<typeof ConnectedServiceRunTeamPoolResponseSchema>;
+
 /** `brought: null` says that none was sent. Anything that kept the daemon from looking is a failure with its own reason. */
 export const ConnectedServiceRunBroughtAgentsAnswerSchema = z.strictObject({
     brought: z.nullable(z.strictObject({ accountId: z.string().check(z.minLength(1)), agents: z.array(RunOwnAgentV1Schema) })),
@@ -245,7 +283,9 @@ export type ConnectedServiceRunMaterializationHandlerResult =
         secretValues?: readonly string[];
         connectedServicesBindings: unknown;
         registration: ExecutionRunConnectedServicesRegistrationV1;
+        teamPoolSelection?: ConnectedServiceRunTeamPoolSelection;
     }>
+    | ConnectedServiceRunTeamPoolResponse
     | z.infer<typeof ConnectedServiceRunMaterializationFailureResponseSchema>;
 
 export type ConnectedServiceRunMaterializationHandler = (

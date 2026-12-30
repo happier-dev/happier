@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Dimensions, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
@@ -10,6 +10,7 @@ import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { isGlassComposerSurface } from '../composerSurfaceStyle';
+import { computeNewSessionComposerCardMaxHeight } from '../inputMaxHeight';
 import { instrumentStripStyles } from '../instrumentStrip/instrumentStripStyles';
 import {
     AGENT_INPUT_FIELD_CONTAINER_STYLE,
@@ -29,6 +30,20 @@ import {
     resolveNewSessionOutcomeSlotStyle,
 } from './agentInputChromeStyles';
 
+const FIELD_PADDING_Y = Platform.OS === 'web' ? AGENT_INPUT_FIELD_PADDING_Y : AGENT_INPUT_NATIVE_FIELD_PADDING_Y;
+
+/** The room a draft's words get before the resting card stands as tall as the live embedded card may. */
+export function useNewSessionRestingTextMaxHeight(): number | undefined {
+    const { theme } = useUnistyles();
+    const rhythm = useAgentInputFieldRhythm();
+    const phone = useIsMobileLayoutWidth();
+    // Read, not subscribed: a keyboard's height never redraws the resting box.
+    const cardMaxHeight = computeNewSessionComposerCardMaxHeight({ mode: 'wizard', viewportHeight: Dimensions.get('window').height });
+    if (cardMaxHeight === undefined) return undefined;
+    return cardMaxHeight - resolveAgentInputPanelPaddingTop(phone ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8, rhythm)
+        - rhythm.chipRailGap - NEW_SESSION_RESTING_RAILS_HEIGHT_PX - 2 * (rhythm.containerPaddingY + FIELD_PADDING_Y);
+}
+
 /** The New Session field and its resting chrome, without the full editor or live controls. */
 export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.ReactNode; trailing?: React.ReactNode }>) {
     const { theme } = useUnistyles();
@@ -39,10 +54,12 @@ export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.Re
     // The live composer's rhythm for this pointer, so opening the field never moves its line or its rails.
     const rhythm = useAgentInputFieldRhythm();
     const phone = useIsMobileLayoutWidth();
+    const textMaxHeight = useNewSessionRestingTextMaxHeight();
     const rhythmStyles = React.useMemo(() => ({
         panel: { paddingTop: resolveAgentInputPanelPaddingTop(phone ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8, rhythm) },
+        prompt: { maxHeight: textMaxHeight === undefined ? undefined : textMaxHeight + 2 * FIELD_PADDING_Y },
         rails: { height: rhythm.chipRailGap + NEW_SESSION_RESTING_RAILS_HEIGHT_PX },
-    }), [phone, rhythm, theme]);
+    }), [phone, rhythm, textMaxHeight, theme]);
     return (<>
         <View testID="new-session-composer-band" ref={boundary?.ref} onLayout={boundary?.onLayout} collapsable={false} style={styles.band}>
             <View style={[instrumentStripStyles.root, styles.fullWidth]} />
@@ -55,10 +72,12 @@ export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.Re
                 >
                     <View {...{ dataSet: themeSurfaceDataSet(inputSurface.surface, inputSurface.part, inputSurface.state) }}
                         style={[styles.field, resolveAgentInputFieldContainerRhythmStyle(rhythm), surfaceOverridesEnabled ? themeSurfaceStyles.surface(inputSurface) : null]}>
-                        <View style={styles.prompt}>
-                            {props.input}
+                        <View style={styles.line}>
+                            <View style={[styles.prompt, rhythmStyles.prompt]}>
+                                {props.input}
+                            </View>
+                            {props.trailing ? <View style={styles.trailing}>{props.trailing}</View> : null}
                         </View>
-                        {props.trailing}
                     </View>
                     <View style={rhythmStyles.rails} />
                 </GlassSurface>
@@ -78,9 +97,12 @@ const styles = StyleSheet.create((theme) => ({
     phonePanel: resolveAgentInputPhonePanelLayoutStyle(theme),
     innerShadow: resolveAgentInputPanelInnerShadowStyle(theme),
     field: AGENT_INPUT_FIELD_CONTAINER_STYLE,
+    // A draft on several lines keeps the trailing word on its first one.
+    line: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', columnGap: theme.space.s8 },
+    trailing: { paddingVertical: FIELD_PADDING_Y },
     prompt: {
         flex: 1,
         minWidth: 0,
-        paddingVertical: Platform.OS === 'web' ? AGENT_INPUT_FIELD_PADDING_Y : AGENT_INPUT_NATIVE_FIELD_PADDING_Y,
+        paddingVertical: FIELD_PADDING_Y,
     },
 }));

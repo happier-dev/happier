@@ -11,6 +11,7 @@ import {
   type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
+import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
 import {
   stringifyReviewCommentPrincipalCanonicalJsonV1,
@@ -24,6 +25,19 @@ import {
   type ReviewCommentClaimPublicationDispatchResponseV1,
   type ReviewCommentPublicationPlanV1,
 } from './actions.js';
+
+export const REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 = '/v1/reviews/comments/publication/claim';
+
+/** The claim and settlement spend the exact selected comment revisions from the original invocation. */
+export function digestReviewCommentPublicationSelectionV1(selection: Readonly<{
+  entries: readonly Pick<ReviewCommentPublicationTransportRequestV1['entries'][number], 'happierCommentId' | 'expectedServerRevision'>[];
+  verdict: object | null;
+}>): string {
+  return computeCanonicalDomainSeparatedDigest('review-comment-publication-selection-v1', [
+    selection.verdict === null ? 'comments' : 'comments-with-summary',
+    ...selection.entries.flatMap(entry => [entry.happierCommentId, String(entry.expectedServerRevision)]),
+  ]);
+}
 
 const identity = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/));
 const outcomeSchema = lazyZodSchema(() => z.strictObject({

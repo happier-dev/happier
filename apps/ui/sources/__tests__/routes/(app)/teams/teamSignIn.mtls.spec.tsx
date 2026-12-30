@@ -14,6 +14,7 @@ const boundary = vi.hoisted(() => ({
     scopeResolution: { kind: 'signed_out' } as Record<string, unknown>,
     readPending: vi.fn(),
     clearPending: vi.fn(),
+    setPending: vi.fn(),
     joinProps: null as null | Record<string, unknown>,
     joinRenderCount: 0,
     routerBack: vi.fn(),
@@ -62,10 +63,13 @@ vi.mock('@/components/teams/entry/teamSignInHome', () => ({
 }));
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-    useServerCredentialAccountScopeResolution: () => boundary.scopeResolution,
+    useServerCredentialAccountScopeDisplayBinding: () => ({
+        resolution: boundary.scopeResolution,
+        displayBinding: boundary.scopeResolution.kind === 'bound' ? { scope: boundary.scopeResolution.scope } : null,
+    }),
 }));
 
-// Only the two continuation reads this route performs are replaced. The rest of
+// Only the continuation custody calls this route performs are replaced. The rest of
 // the credential-storage module stays real: other modules in the route's graph
 // read its other exports at import time, and listing them by hand here made the
 // file uncollectable every time that graph grew.
@@ -74,6 +78,7 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => ({
     TokenStorage: {
         readPendingExternalAuthContinuationState: boundary.readPending,
         clearPendingExternalAuth: boundary.clearPending,
+        setPendingExternalAuth: boundary.setPending,
     },
 }));
 
@@ -110,6 +115,7 @@ describe('TeamSignInRoute native mTLS', () => {
         boundary.scopeResolution = { kind: 'signed_out' };
         boundary.readPending.mockReset();
         boundary.clearPending.mockReset();
+        boundary.setPending.mockReset();
         boundary.joinProps = null;
         boundary.joinRenderCount = 0;
         boundary.routerBack.mockReset();
@@ -216,7 +222,7 @@ describe('TeamSignInRoute native mTLS', () => {
         }));
     });
 
-    it('claims the exact server-held invitation continuation and mounts explicit Join once', async () => {
+    it.each(['mtls', 'github'] as const)('keeps a held invitation without its sign-in secret until it has a final answer (%s)', async (provider) => {
         const continuation = {
             v: 1,
             kind: 'post_auth_invitation',
@@ -232,8 +238,9 @@ describe('TeamSignInRoute native mTLS', () => {
             kind: 'bound',
             scope: { serverId: 'profile-home', accountId: 'account-1' },
         };
-        const pending = {
-            provider: 'mtls',
+        const held = {
+            provider,
+            ...(provider === 'github' ? { proof: 'proof-1' } : {}),
             serverId: 'profile-home',
             serverUrl: 'https://home.example.test',
             teamContinuation: {
@@ -246,23 +253,25 @@ describe('TeamSignInRoute native mTLS', () => {
             },
             postAuthInvitation: continuation,
         };
-        boundary.readPending.mockResolvedValue({ value: pending, serverMismatch: false });
-        boundary.clearPending.mockResolvedValue(true);
+        // Only a sign-in with an Account key leaves a secret in the returned record.
+        let stored: Record<string, unknown> | null = provider === 'github' ? { ...held, secret: 'account-secret' } : held;
+        boundary.readPending.mockImplementation(async () => ({ value: stored, serverMismatch: false }));
+        boundary.setPending.mockImplementation(async (value: Record<string, unknown>) => { stored = value; return true; });
+        boundary.clearPending.mockImplementation(async (options: Readonly<{ removeExact: unknown }>) => {
+            if (JSON.stringify(options.removeExact) !== JSON.stringify(stored)) return false;
+            stored = null;
+            return true;
+        });
 
         await act(async () => { await renderScreen(<TeamSignInRoute />); });
         await act(async () => { await new Promise<void>((resolve) => queueMicrotask(resolve)); });
 
-        expect(boundary.clearPending).toHaveBeenCalledTimes(1);
-        expect(boundary.clearPending).toHaveBeenCalledWith({
-            serverUrl: 'https://home.example.test',
-            serverId: 'profile-home',
-            removeExact: pending,
-        });
+        expect(stored).toEqual(held);
         expect(boundary.joinRenderCount).toBe(1);
-        expect(boundary.joinProps).toEqual({
-            postAuthContinuation: continuation,
-            homeTarget: 'home-identity',
-        });
+        expect(boundary.joinProps).toMatchObject({ postAuthContinuation: continuation, homeTarget: 'home-identity' });
         expect(boundary.entryProps).toBeNull();
+
+        await act(async () => { (boundary.joinProps?.onInvitationSettled as () => void)(); });
+        expect(stored).toBeNull();
     });
 });

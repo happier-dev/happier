@@ -63,13 +63,14 @@ function branchMutationFailure(input: {
 async function runGitSwitch(input: {
     cwd: string;
     name: string;
-    detach?: boolean;
+    mode?: 'detach' | 'track';
     signal?: AbortSignal;
 }): Promise<ScmExecResult> {
+    const target = input.mode ? [`--${input.mode}`, input.name] : [input.name];
     const switchResult = await runScmCommand({
         bin: 'git',
         cwd: input.cwd,
-        args: ['switch', ...(input.detach ? ['--detach'] : []), input.name],
+        args: ['switch', ...target],
         timeoutMs: GIT_BRANCH_SWITCH_TIMEOUT_MS,
         env: buildScmNonInteractiveEnv(),
         signal: input.signal,
@@ -84,7 +85,7 @@ async function runGitSwitch(input: {
         const checkoutResult = await runScmCommand({
             bin: 'git',
             cwd: input.cwd,
-            args: ['checkout', ...(input.detach ? ['--detach'] : []), input.name],
+            args: ['checkout', ...target],
             timeoutMs: GIT_BRANCH_SWITCH_TIMEOUT_MS,
             env: buildScmNonInteractiveEnv(),
             signal: input.signal,
@@ -314,7 +315,7 @@ export async function gitDetachedCheckout(input: Readonly<{
     commit: string;
     signal?: AbortSignal;
 }>): Promise<ScmBranchCheckoutResponse> {
-    const result = await runGitSwitch({ cwd: input.context.cwd, name: input.commit, detach: true,
+    const result = await runGitSwitch({ cwd: input.context.cwd, name: input.commit, mode: 'detach',
         ...(input.signal ? { signal: input.signal } : {}) });
     const response: ScmBranchCheckoutResponse = result.success
         ? { success: true, stdout: result.stdout, stderr: result.stderr }
@@ -335,6 +336,31 @@ export async function gitBranchCheckout(input: {
             error: validation.error,
         };
     }
+
+    const requestedName = input.request.name;
+    let trackingRef: string | undefined;
+    if (requestedName.includes('/')) {
+        const localRef = `refs/heads/${requestedName}`;
+        const remoteRef = `refs/remotes/${requestedName}`;
+        const refs = await runScmCommand({
+            bin: 'git',
+            cwd: input.context.cwd,
+            args: ['for-each-ref', '--format=%(refname)', localRef, remoteRef],
+            timeoutMs: GIT_BRANCH_SWITCH_TIMEOUT_MS,
+        });
+        if (!refs.success) {
+            return { success: false, errorCode: getScmCommandIndeterminateErrorCode(refs) ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: refs.stderr.trim() || 'Branch reference lookup failed' };
+        }
+        const names = refs.stdout.trim().split(/\r?\n/);
+        if (!names.includes(localRef) && names.includes(remoteRef)) trackingRef = remoteRef;
+    }
+
+    const switchBranch = () => runGitSwitch({
+        cwd: input.context.cwd,
+        name: trackingRef ?? requestedName,
+        mode: trackingRef ? 'track' : undefined,
+    });
+    const checkedOutName = () => trackingRef ? readCurrentBranchName(input.context) : requestedName;
 
     if (input.request.strategy === 'stash_on_current_branch') {
         const currentBranch = await readCurrentBranchName(input.context);
@@ -379,7 +405,7 @@ export async function gitBranchCheckout(input: {
             };
         }
 
-        const switched = await runGitSwitch({ cwd: input.context.cwd, name: input.request.name });
+        const switched = await switchBranch();
         if (!switched.success) {
             return {
                 ...branchMutationFailure({ context: input.context, result: switched, fallback: 'Branch checkout failed', ...(created.stashOid ? { recoveryStash: { stashOid: created.stashOid, ...(created.stashRef ? { stashRef: created.stashRef } : {}) } } : {}) }),
@@ -397,7 +423,7 @@ export async function gitBranchCheckout(input: {
             for (const entry of existing) {
                 if (!entry.stashOid) continue;
                 const dropped = await dropGitStashOid({ context: input.context, stashOid: entry.stashOid });
-                if (!dropped.ok) return { success: false, errorCode: dropped.errorCode, error: dropped.error, stdout: dropped.stdout, stderr: dropped.stderr, didCreateStash: true, didPopStash: false, stashRef: created.stashRef, stashOid: created.stashOid, outcome: { v: 1, kind: 'effect_applied_with_warning', errorCode: dropped.errorCode, effect: { kind: 'branch', name: input.request.name }, recoveryStash: { stashOid: created.stashOid, ...(created.stashRef ? { stashRef: created.stashRef } : {}) }, nextActions: [{ kind: 'refresh' }] } };
+                if (!dropped.ok) return { success: false, errorCode: dropped.errorCode, error: dropped.error, stdout: dropped.stdout, stderr: dropped.stderr, didCreateStash: true, didPopStash: false, stashRef: created.stashRef, stashOid: created.stashOid, outcome: { v: 1, kind: 'effect_applied_with_warning', errorCode: dropped.errorCode, effect: { kind: 'branch', name: (await checkedOutName()) ?? requestedName }, recoveryStash: { stashOid: created.stashOid, ...(created.stashRef ? { stashRef: created.stashRef } : {}) }, nextActions: [{ kind: 'refresh' }] } };
             }
         }
 
@@ -413,12 +439,12 @@ export async function gitBranchCheckout(input: {
         invalidateAfterBranchMutation({
             response,
             context: input.context,
-            headBranch: input.request.name,
+            headBranch: await checkedOutName(),
         });
         return response;
     }
 
-    const switched = await runGitSwitch({ cwd: input.context.cwd, name: input.request.name });
+    const switched = await switchBranch();
     if (switched.success) {
         const response: ScmBranchCheckoutResponse = {
             success: true,
@@ -431,7 +457,7 @@ export async function gitBranchCheckout(input: {
         invalidateAfterBranchMutation({
             response,
             context: input.context,
-            headBranch: input.request.name,
+            headBranch: await checkedOutName(),
         });
         return response;
     }
@@ -454,7 +480,7 @@ export async function gitBranchCheckout(input: {
         };
     }
 
-    const switchedAfterStash = await runGitSwitch({ cwd: input.context.cwd, name: input.request.name });
+    const switchedAfterStash = await switchBranch();
     if (!switchedAfterStash.success) {
         return {
             ...branchMutationFailure({ context: input.context, result: switchedAfterStash, fallback: 'Branch checkout failed', ...(created.stashOid ? { recoveryStash: { stashOid: created.stashOid, ...(created.stashRef ? { stashRef: created.stashRef } : {}) } } : {}) }),
@@ -480,7 +506,7 @@ export async function gitBranchCheckout(input: {
         invalidateAfterBranchMutation({
             response,
             context: input.context,
-            headBranch: input.request.name,
+            headBranch: await checkedOutName(),
         });
         return response;
     }
@@ -528,7 +554,7 @@ export async function gitBranchCheckout(input: {
     invalidateAfterBranchMutation({
         response,
         context: input.context,
-        headBranch: input.request.name,
+        headBranch: await checkedOutName(),
     });
     return response;
 }

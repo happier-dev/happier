@@ -1,4 +1,5 @@
-import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import { assertWorkspaceSyncSeedExportSucceeded, prepareAdmittedWorkspaceSyncTransfer, prepareSignedWorkspaceSyncSeed,
+  projectWorkspaceSyncWriterTargetContext } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import {
   createDirectTransferCopy,
   parsePreparedDirectTransferExport,
@@ -24,6 +25,7 @@ type PrivateExecutionDependencies = Readonly<{
   openMachineCarrierTunnel?: WorkspaceSyncMachineTunnelOpen;
   callWorkspaceSeedExport?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceSeedExport'];
   readChildMachineFacts: NonNullable<PrivateProjectSyncNetwork['readChildMachineFacts']>;
+  readExpectedMachineEndpoint?: PrivateProjectSyncNetwork['readExpectedMachineEndpoint'];
 }>;
 
 const unavailable = (): Error =>
@@ -39,9 +41,10 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
   const prepare: PrivateProjectSyncNetwork['prepareSourceSeed'] = async seed => {
     const openCarrier = dependencies.openMachineCarrierTunnel;
     const context = request.getTargetPhaseContext();
+    const credentials = request.credentials;
     const seedRequest = {
       t: 'workspace_sync_seed_v1' as const, operationId: seed.operationId, sourceWorkspaceRefId: seed.sourceWorkspaceRefId,
-      targetMachineId: request.targetMachineId, contentPolicy: seed.contentPolicy,
+      targetMachineId: request.targetMachineId, seedRequestKey: seed.seedRequestKey, contentPolicy: seed.contentPolicy,
       ...(seed.exclusionCandidates ? { exclusionCandidates: seed.exclusionCandidates } : {}),
     };
     const isHandoffSourceRoot = context?.workspaceSyncSourceWriterTargetRouting === undefined
@@ -60,10 +63,23 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
       || !context || (!isHandoffSourceRoot && !isAccountSource && !dependencies.callWorkspaceSeedExport)) {
       throw unavailable();
     }
-    const { result: raw, tunnel: issuedTunnel } = isHandoffSourceRoot || isAccountSource
+    const prepareRestrictedSeed = async () => {
+      const target = projectWorkspaceSyncWriterTargetContext(context, request.targetMachineId);
+      const callExport = dependencies.callWorkspaceSeedExport;
+      if (!target.workspaceSyncSourceWriterTargetRouting || !target.workspaceSyncTargetRouting || !callExport) throw unavailable();
+      return prepareAdmittedWorkspaceSyncTransfer({
+        sourceMachineId: seed.sourceMachineId, request: seedRequest, openTunnel: openCarrier,
+        ...(seed.signal ? { signal: seed.signal } : {}),
+        callExport: carrier => callExport({
+          machineId: seed.sourceMachineId, request: seedRequest, carrier, ...(seed.signal ? { signal: seed.signal } : {}),
+        }, target),
+      });
+    };
+    const { result: raw, tunnel: issuedTunnel } = !credentials ? await prepareRestrictedSeed()
+      : isHandoffSourceRoot || isAccountSource
       ? {
           result: await dependencies.callMachineRpc({
-            credentials: request.credentials,
+            credentials,
             machineId: seed.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
             request: seedRequest,
@@ -92,7 +108,7 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
         localMachineId: request.targetMachineId,
         sourceMachineId: seed.sourceMachineId,
         ...(issuedTunnel ? { issuedTunnel } : {}),
-        ...(openCarrier ? { openCarrier } : {}),
+        ...(credentials && openCarrier ? { openCarrier } : {}),
       });
       return {
         transferId: parsed.transferId, sizeBytes: parsed.sizeBytes, manifestHash: parsed.manifestHash,
@@ -104,7 +120,8 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
             return;
           }
           await copy.close().catch(() => logger.warnLocalFile('[Workspace Sync] Failed to close the source seed carrier'));
-          await dependencies.callMachineRpc({ credentials: request.credentials, machineId: seed.sourceMachineId,
+          if (!credentials) throw unavailable();
+          await dependencies.callMachineRpc({ credentials, machineId: seed.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE, request: { transferId: seed.operationId }, timeoutMs: null });
         },
       };
@@ -122,6 +139,7 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
 /** Requester network custody stays in the host; target bytes stay in the member. */
 export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorkspaceSyncPrivateExecutionInput,
   dependencies: PrivateExecutionDependencies): Promise<WorkspaceSyncPrivateExecution> {
+  const credentials = request.credentials;
   let snapshot: ActiveProjectAccountRowsSnapshot = request.snapshot;
   let targetPhaseContext: RpcHandlerContext | undefined = request.context;
   const projectSnapshot = (next: ActiveProjectAccountRowsSnapshot): ActiveProjectAccountRowsSnapshot => {
@@ -135,16 +153,20 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
   };
   const network: PrivateProjectSyncNetwork = {
     refreshProjectSnapshot: async signal => {
-      if (request.deviceRows) return snapshot;
-      snapshot = projectSnapshot(await dependencies.refreshProjectRows({ credentials: request.credentials,
+      if (request.deviceRows || !credentials) return snapshot;
+      snapshot = projectSnapshot(await dependencies.refreshProjectRows({ credentials,
         sessionCustody: request.accountRowsCustody, serverId: request.accountRowsCustody.serverId,
         selection: { kinds: ['workspace-ref', 'relationship-graph'] }, ...(signal ? { signal } : {}) }));
       return snapshot;
     },
     readChildMachineFacts: dependencies.readChildMachineFacts,
-    callMachineRpc: async call => dependencies.callMachineRpc({ credentials: request.credentials,
-      machineId: call.machineId, method: call.method, request: call.request, timeoutMs: null,
-      ...(call.signal ? { signal: call.signal } : {}) }),
+    ...(dependencies.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: dependencies.readExpectedMachineEndpoint } : {}),
+    callMachineRpc: async call => {
+      if (!credentials) throw unavailable();
+      return dependencies.callMachineRpc({ credentials,
+        machineId: call.machineId, method: call.method, request: call.request, timeoutMs: null,
+        ...(call.signal ? { signal: call.signal } : {}) });
+    },
     ...(request.callTargetPhase ? { callWorkspaceTargetPhase: request.callTargetPhase } : {}),
     prepareSourceSeed: createPrivateWorkspaceSyncSourceSeedPreparation({ targetMachineId: request.input.targetMachineId,
       credentials: request.credentials, getTargetPhaseContext: () => targetPhaseContext }, dependencies),
@@ -161,7 +183,7 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
       ? request.executionIdentity.requester.machineId : request.input.targetMachineId,
     accountId: request.accountRowsCustody.accountId,
     snapshot, agent }, network });
-  return { credentials: request.credentials, accountRowsCustody: request.accountRowsCustody,
+  return { ...(credentials ? { credentials } : {}), accountRowsCustody: request.accountRowsCustody,
     ...(request.callTargetPhase ? { callTargetPhase: request.callTargetPhase } : {}),
     ...(request.recoverConflictResolutionAtTarget ? { recoverConflictResolutionAtTarget: request.recoverConflictResolutionAtTarget } : {}),
     ...(request.executionIdentity ? { executionIdentity: request.executionIdentity } : {}), nativeSync,

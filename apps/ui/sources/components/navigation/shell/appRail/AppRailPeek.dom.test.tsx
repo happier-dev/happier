@@ -33,6 +33,8 @@ afterAll(() => {
 });
 
 const { View } = await import('react-native');
+const { MultiPaneHost } = await import('@/components/ui/panels/MultiPaneHost');
+const { Popover } = await import('@/components/ui/popover/Popover');
 const { appShellColumnSurface } = await import('./appShellColumnSurface');
 const { AppRailPeek } = await import('./AppRailPeek');
 const { AppRailHoverScope, AppShellPeekCovered, AppShellPeekLayer, AppShellPeekProvider } = await import('./AppShellPeek');
@@ -64,14 +66,27 @@ const COLUMNS_BY_DESTINATION: Record<string, AppShellShownColumn> = {
     'plugin:acme.triage:triage': { kind: 'plugin', destinationId: 'plugin:acme.triage:triage' },
 };
 
-async function renderShell(params: Readonly<{ currentId: string; columnShown: boolean }>) {
+function PreviewWithMenu() {
+    const [open, setOpen] = React.useState(false);
+    const anchorRef = React.useRef<HTMLButtonElement>(null);
+    return <>
+        <button ref={anchorRef} data-testid="column:sessions" onClick={() => setOpen(true)}>Sessions</button>
+        <Popover open={open} anchor={{ kind: 'rect', rect: { left: 100, top: 100, width: 80, height: 30 } }}
+            focusReturnRef={anchorRef} onRequestClose={() => setOpen(false)}>
+            {() => <button data-testid="preview-menu-item">Action</button>}
+        </Popover>
+    </>;
+}
+
+async function renderShell(params: Readonly<{ currentId: string; columnShown: boolean; details?: React.ReactNode; withPreviewMenu?: boolean }>) {
     const layer = (
         <AppShellPeekLayer
             widthPx={COLUMN_WIDTH_PX}
             resolveColumn={(destinationId) => COLUMNS_BY_DESTINATION[destinationId] ?? null}
             renderColumn={(column) => {
                 const name = column.kind === 'builtin' ? column.id : column.destinationId;
-                return <button data-testid={`column:${name}`} onClick={openRow}>{name}</button>;
+                return params.withPreviewMenu && name === 'sessions' ? <PreviewWithMenu />
+                    : <button data-testid={`column:${name}`} onClick={openRow}>{name}</button>;
             }}
         />
     );
@@ -86,6 +101,7 @@ async function renderShell(params: Readonly<{ currentId: string; columnShown: bo
                     ))}
                     <RailPopoverProbe />
                 </AppRailHoverScope>
+                {params.details}
                 <View testID="plane-reference" style={appShellColumnSurface.plane} />
                 <View testID="sheet" style={{ position: 'relative', width: 1000, height: 800 }}>
                     {params.columnShown ? (
@@ -122,6 +138,7 @@ const animationsOf = (el: Element) => animations.filter((a) => a.target === el);
     animations.push({ target: this, keyframes, options, columnRendered: this.querySelector('[data-testid^="column:"]') !== null });
     return { playState: 'running', effect: { target: this }, cancel: () => {} } as unknown as Animation;
 };
+Element.prototype.getAnimations = () => [];
 const HIDDEN = `translate(-${COLUMN_WIDTH_PX}px, 0px)`;
 const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 const hoverOpen = async (el: Element) => {
@@ -357,6 +374,63 @@ describe('AppShellPeek', () => {
         } finally {
             await act(async () => { setHostReducedMotion(false); });
         }
+    });
+
+    it('dismisses a nested menu, then the focused preview, before docked Details', async () => {
+        const closeDetails = vi.fn();
+        const item = await renderShell({
+            currentId: 'plugins', columnShown: true, withPreviewMenu: true,
+            details: <MultiPaneHost
+                main={<View />} rightPane={null} detailsPane={<button>Details</button>}
+                layout={{ main: 'docked', kind: 'twoPane', right: 'docked', details: 'docked' }}
+                rightDockWidthPx={360} detailsDockWidthPx={520}
+                onCloseRight={() => undefined} onCloseDetails={closeDetails}
+                onCommitRightDockWidthPx={() => undefined} onCommitDetailsDockWidthPx={() => undefined}
+            />,
+        });
+        await act(async () => { item('sessions').focus(); });
+        await act(async () => { item('sessions').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+        const row = byTestId('column:sessions')!;
+        expect(document.activeElement).toBe(row);
+        const escape = (target: HTMLElement) => act(async () => {
+            target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        await act(async () => { row.click(); });
+        const menuItem = byTestId('preview-menu-item')!;
+        expect(menuItem).toBeTruthy();
+        await act(async () => { menuItem.focus(); });
+        await escape(menuItem);
+        await vi.waitFor(() => expect(byTestId('preview-menu-item')).toBeNull());
+        expect(document.activeElement).toBe(row);
+        expect(closeDetails).not.toHaveBeenCalled();
+        await escape(row);
+        expect(closeDetails).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(item('sessions'));
+        await vi.waitFor(() => expect(peek()).toBeNull());
+    });
+
+    it.each(['rail sibling', 'footer popover'] as const)('keeps focus in the keyboard-opened column when hovering the %s', async target => {
+        const item = await renderShell({ currentId: 'plugins', columnShown: true });
+        const press = async (element: HTMLElement, key: string) => {
+            await act(async () => { element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+        };
+        await act(async () => { item('sessions').focus(); });
+        await press(item('sessions'), 'ArrowRight');
+        const row = byTestId('column:sessions')!;
+        expect(document.activeElement).toBe(row);
+
+        const sibling = item('plugin:acme.triage:triage');
+        await act(async () => { pointerEnter(target === 'rail sibling' ? sibling : byTestId('rail-popover-trigger')!); });
+        expect(peek()?.contains(row)).toBe(true);
+        expect(document.activeElement).toBe(row);
+        expect(byTestId('rail-popover')).toBeNull();
+
+        await press(row, 'Escape');
+        expect(document.activeElement).toBe(item('sessions'));
+        await vi.waitFor(() => expect(peek()).toBeNull());
+        await act(async () => { sibling.focus(); });
+        await press(sibling, 'ArrowRight');
+        expect(document.activeElement).toBe(byTestId('column:plugin:acme.triage:triage'));
     });
 
     it('moves keyboard focus into the peeked column with the right arrow', async () => {

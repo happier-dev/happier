@@ -4,6 +4,7 @@ import { useNavigation, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -103,7 +104,7 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
             navigateToApproval: router.replace,
             onPresentation: props.onTerminalPresentation,
         } as const;
-    const { processAuthUrl } = useScannedAuthUrlProcessor(processorOptions);
+    const { processAuthUrl, isLoading } = useScannedAuthUrlProcessor(processorOptions);
 
     // Camera and paste share one processor: the restore flow's link form is the
     // canonical manual-entry surface, so this screen switches views instead of
@@ -114,8 +115,8 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
             end={props.end}
             phase="checking"
             testID={`${props.testIDPrefix}-wizard`}
-            title={view === 'paste' ? props.pasteTitle : cameraRefused ? t('connect.cameraRefusedTitle') : props.title}
-            subtitle={view === 'paste' ? undefined : cameraRefused
+            title={isLoading ? t('terminal.checkingLink') : view === 'paste' ? props.pasteTitle : cameraRefused ? t('connect.cameraRefusedTitle') : props.title}
+            subtitle={isLoading || view === 'paste' ? undefined : cameraRefused
                 ? t(Platform.OS === 'web' ? 'connect.cameraRefusedWeb' : 'connect.cameraRefusedNative')
                 : props.subtitle}
             onBack={handleBack}
@@ -128,7 +129,8 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
             <View style={{ alignSelf: 'stretch' }}>
                 <PairingConnectionWarning testID={`${props.testIDPrefix}-connection-warning`} />
                 <PairingLinkEntryForm
-                    onBack={showScanner}
+                    // A refused link stays in its field with the reason, so the form stays while it is checked.
+                    onBack={isLoading ? undefined : showScanner}
                     onSubmit={(link) => processAuthUrl(link, 'paste')}
                     title={null}
                     placeholder={props.manualEntryPlaceholder}
@@ -137,6 +139,13 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
             </View>,
         );
     }
+
+    // The check holds the camera's place, so the sheet doesn't shrink and grow again around one short wait.
+    if (isLoading) return frame(
+        <View style={{ width: '100%', height: previewHeight, alignItems: 'center', justifyContent: 'center' }}>
+            <ActivitySpinner size="small" />
+        </View>,
+    );
 
     const manualEntryButton = (
         <RoundButton
@@ -151,52 +160,49 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
     return frame(
         <View style={{ alignSelf: 'stretch' }}>
             <PairingConnectionWarning testID={`${props.testIDPrefix}-connection-warning`} />
-            <QrCodeScannerView
-                active={!scannerPaused}
-                embedded
-                // The question keeps its camera window in every state; a refused camera says why inside it.
-                previewHeight={previewHeight}
-                testIDPrefix={props.testIDPrefix}
-                title={props.title}
-                subtitle={props.subtitle}
-                permissionRequiredMessage={props.permissionRequiredMessage}
-                caption={t('connect.pointCameraAtCode')}
-                onCameraRefusedChange={setCameraRefused}
-                refusedAction={{ testID: `${props.testIDPrefix}-paste-link`, label: t('connect.pasteTheLink'), onPress: () => setView('paste') }}
-                onScan={async (data) => {
-                    if (!data.trim()) return;
-                    // Pause until the person chooses a recovery action. The older-format
-                    // prompt can resume the scanner before processing returns.
-                    setScannerPaused(true);
-                    await processAuthUrl(data.trim());
-                }}
-                footer={cameraRefused ? undefined : (
-                    // The quiet way out spans the sheet's column, under the camera or its state.
-                    <View style={{ width: '100%' }}>
-                        {manualEntryButton}
-                    </View>
-                )}
-            />
             {scannerPaused ? (
-                <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, paddingHorizontal: 24, alignItems: 'center', justifyContent: 'center' }}>
-                    <View style={{ width: '100%', maxWidth: 360, gap: 10 }}>
-                        <RoundButton
-                            testID={`${props.testIDPrefix}-scan-again`}
-                            size="normal"
-                            title={t('connect.scanNewQr')}
-                            onPress={showScanner}
-                        />
-                        {manualEntryButton}
-                        <RoundButton
-                            testID={`${props.testIDPrefix}-cancel`}
-                            size="normal"
-                            display="inverted"
-                            title={t('common.back')}
-                            onPress={handleBack}
-                        />
-                    </View>
+                <View style={{ width: '100%', maxWidth: 360, alignSelf: 'center', gap: 10 }}>
+                    <RoundButton
+                        testID={`${props.testIDPrefix}-scan-again`}
+                        size="normal"
+                        title={t('connect.scanNewQr')}
+                        onPress={showScanner}
+                    />
+                    {manualEntryButton}
+                    <RoundButton
+                        testID={`${props.testIDPrefix}-cancel`}
+                        size="normal"
+                        display="inverted"
+                        title={t('common.back')}
+                        onPress={handleBack}
+                    />
                 </View>
-            ) : null}
+            ) : (
+                <QrCodeScannerView
+                    embedded
+                    previewHeight={previewHeight}
+                    testIDPrefix={props.testIDPrefix}
+                    title={props.title}
+                    subtitle={props.subtitle}
+                    permissionRequiredMessage={props.permissionRequiredMessage}
+                    caption={t('connect.pointCameraAtCode')}
+                    onCameraRefusedChange={setCameraRefused}
+                    refusedAction={{ testID: `${props.testIDPrefix}-paste-link`, label: t('connect.pasteTheLink'), onPress: () => setView('paste') }}
+                    onScan={async (data) => {
+                        if (!data.trim()) return;
+                        // Pause until the person chooses a recovery action. The older-format
+                        // prompt can resume the scanner before processing returns.
+                        setScannerPaused(true);
+                        await processAuthUrl(data.trim());
+                    }}
+                    footer={cameraRefused ? undefined : (
+                        // The quiet way out spans the sheet's column, under the camera or its state.
+                        <View style={{ width: '100%' }}>
+                            {manualEntryButton}
+                        </View>
+                    )}
+                />
+            )}
         </View>
     );
 }

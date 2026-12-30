@@ -457,26 +457,38 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     </ListPresentationProvider>;
 });
 
+/** The floating surface's small arrow on its own, for a surface that is not a `FloatingOverlay` (the anchored share card). */
+export function FloatingSurfaceArrow(props: Readonly<{ side: 'top' | 'bottom'; x: number }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return renderFloatingOverlayArrow({ arrowSize: 14, arrowSide: props.side, centerX: props.x, panel: true, theme });
+}
+
 function renderFloatingOverlayArrow(input: Readonly<{
     arrowSize: number;
+    /** Where a top or bottom arrow's tip stands along the edge; omitted, the edge's middle. */
+    centerX?: number;
     arrowSide: 'top' | 'bottom' | 'left' | 'right';
+    theme: ReturnType<typeof useUnistyles>['theme'];
+}> & (Readonly<{
+    /** The arrow of a dialog card: it wears the card's own panel material, heavier than a menu's. */
+    panel: true;
+}> | Readonly<{
+    panel?: undefined;
     fadeColor: string;
     backdropTone: ReturnType<typeof useGlassSurfaceBackdropTone>;
-    theme: ReturnType<typeof useUnistyles>['theme'];
-}>): React.ReactElement {
-    const { arrowSize, arrowSide, fadeColor, backdropTone, theme } = input;
+}>)): React.ReactElement {
+    const { arrowSize, arrowSide, theme } = input;
     const protrusion = arrowSize / 2;
 
     const arrowBoxStyle: ViewStyle = {
         width: arrowSize,
         height: arrowSize,
-        backgroundColor: fadeColor,
         transform: [{ rotate: '45deg' as const }],
         // The arrow is part of the floating surface, so on web it frosts what lies under it like the
         // surface does (it holds no content, so its own backdrop cuts nothing off).
-        ...(Platform.OS === 'web'
-            ? createBackdropWebStyle({ backgroundColor: fadeColor, surfaceGroup: 'floating', backdropTone }) as unknown as ViewStyle
-            : null),
+        ...(input.panel ? null : Platform.OS === 'web'
+            ? createBackdropWebStyle({ backgroundColor: input.fadeColor, surfaceGroup: 'floating', backdropTone: input.backdropTone }) as unknown as ViewStyle
+            : { backgroundColor: input.fadeColor }),
     };
 
     // The arrow wears its surface's hairline. Its sides are diagonals, so it stays flat (no raised
@@ -532,9 +544,13 @@ function renderFloatingOverlayArrow(input: Readonly<{
             break;
     }
 
+    if (input.centerX !== undefined) Object.assign(arrowWrapperStyle, { left: input.centerX - arrowSize / 2, right: undefined, width: arrowSize });
+
     return (
         <View testID="floating-overlay-arrow" style={arrowWrapperStyle}>
-            <View style={arrowBoxStyle} {...(Platform.OS === 'web' ? { dataSet: { happyGlassBackdrop: 'true' } } : {})} />
+            {input.panel
+                ? <GlassSurface surfaceGroup="floating" floatingRole="panel" finishRole={null} style={arrowBoxStyle}>{null}</GlassSurface>
+                : <View style={arrowBoxStyle} {...(Platform.OS === 'web' ? { dataSet: { happyGlassBackdrop: 'true' } } : {})} />}
         </View>
     );
 }

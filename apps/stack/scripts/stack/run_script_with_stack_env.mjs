@@ -1,4 +1,3 @@
-import { readRunningStackIdentityDaemons, restartStackIdentityDaemons } from './identity_daemon_reload.mjs';
 import { spawnChildWithLauncherLifeline } from '../utils/execution_host/foreground_child.mjs';
 import { open } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -72,7 +71,6 @@ import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_pla
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { resolveControlledRuntimePlacement, resolveDevTargetServicePlans } from '../utils/dev_targets/service_placement.mjs';
 import { ensureDevTargetSyncProject, flushDevTargetSync, runDevTargetControlProcess } from '../utils/dev_targets/sync_project.mjs';
-import { repairRecoverableDevTargetSyncConflicts } from '../utils/dev_targets/sync_service.mjs';
 
 const DEFAULT_BACKGROUND_READY_TIMEOUT_MS = 600_000;
 
@@ -841,12 +839,6 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
       targets, requiredTargets, ownerId: process.pid,
       allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
     for (const target of requiredTargets) {
-      if (scriptPath === 'run.mjs' && runtimeMode?.mode === 'source-snapshot'
-        && sync.unhealthyTargets.get(target.name) === 'unhealthy') {
-        const recovery = await repairRecoverableDevTargetSyncConflicts({ target, stackBaseDir: baseDir,
-          sourceDir, env: sync.env }, { runControl: runProcess });
-        if (recovery.repaired) continue;
-      }
       await flushDevTargetSync({ target, env: sync.env }, { runProcess });
     }
   };
@@ -855,16 +847,9 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
     if (runtimeMode?.mode !== 'source') {
       // Source preparation may have finished hours ago. Probe the same current
       // placement/sync owner as run.mjs, even for an already-prepared reload.
-      const placement = await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env,
+      await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env,
         serverRequested: isDevServerRequested(parseArgs(args)) },
         { runCaptureResult: capture });
-      if (runtimeMode?.mode === 'source-snapshot') {
-        // The replacement's supervisor flushes these targets before it can
-        // start; do that wait while the incumbent still serves (reload 201
-        // waited ~10 min here after retirement). Its own flush then converges.
-        await flushRequiredTargets(placement.syncTargets, (placement.targetPlans ?? [])
-          .filter(plan => Object.values(plan.services ?? {}).some(Boolean)).map(plan => plan.target));
-      }
     }
     return;
   }
@@ -1074,9 +1059,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       let preparedRestartRunner;
       let preparedRestartLogPath;
       delete env.HAPPIER_STACK_DEV_PREPARED_RESTART;
-      let restartIdentityDaemons = [];
-      const skippedIdentityDaemons = [];
-      const identityDaemonFailures = [];
 
       try {
         // If this is an ephemeral-port stack and it's already running, avoid spawning a second copy.
@@ -1237,22 +1219,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 await preparedRestartRunner.ready;
               } finally { await handle?.close(); }
             }
-            const identityEndpoint = await resolveStackServerEndpoint({ env, stackName, runtimeState });
-            // The source run owner refreshes preserved identities with its exact
-            // selected launch, including retained-runtime adoption. Other paths
-            // still capture before retirement and restore after readiness here.
-            const runnerRefreshesIdentities = scriptPath === 'run.mjs'
-              && runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot'
-              && preserveDaemonForRestart;
-            restartIdentityDaemons = runnerRefreshesIdentities ? [] : await readRunningStackIdentityDaemons({
-              skipped: skippedIdentityDaemons,
-              failures: identityDaemonFailures,
-              runtimeState,
-              cliHomeDir: getCliHomeDirFromEnvOrDefault({ stackBaseDir: baseDir, env }),
-              stackName,
-              serverUrl: identityEndpoint.internalServerUrl,
-              env,
-            });
             retiredForSourceReload = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
             const stopResult = await stopObservedStackForRestart({
               rootDir,
@@ -1647,7 +1613,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             }
             stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
             if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
-            await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, failures: identityDaemonFailures, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
             if (e?.code === STACK_START_RETIRED) throw e;
             // Attach some log context so failures are debuggable even when a higher-level
@@ -1836,7 +1801,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           }
           stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
           if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
-          await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, failures: identityDaemonFailures, stackBaseDir: baseDir, env });
         } catch (e) {
           if (e?.code === STACK_START_RETIRED) throw e;
           e = await readBackgroundRunnerFailure(e, { logPath, env,

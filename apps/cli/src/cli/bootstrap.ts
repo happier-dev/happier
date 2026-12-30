@@ -2,11 +2,12 @@ import { dirname } from 'node:path';
 import * as tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import packageJson from '../../package.json' with { type: 'json' };
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing, readCliToolName } from './runtime/publicReleaseChannel';
 import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironmentCore';
+import { hasAmbientCliApiTokenEnv } from '@/auth/cliApiTokenEnvironmentCore';
 import { readCliProcessArgs } from '@/cli/processArgs';
 import { maybeReexecToRuntime } from '@/cli/runtime/update/runtimeReexec';
+import { startServiceAhead } from '@/terminal/lent/lender';
 import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { applyDaemonAutostartEnvForInvocation } from '@/daemon/daemonAutostartPolicy';
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
@@ -25,13 +26,6 @@ function hasTerminalRuntimeFlagArg(args: readonly string[]): boolean {
     if (arg.startsWith('--happy-')) return true;
   }
   return false;
-}
-
-function hasAmbientCliApiTokenEnv(env: NodeJS.ProcessEnv): boolean {
-  return Object.keys(env).some((key) => {
-    const name = key.toUpperCase();
-    return name === CLI_API_TOKEN_ENV || name === CLI_API_TOKEN_HANDOFF_ENV;
-  });
 }
 
 function isDirectLocalDaemonStatusArgs(args: readonly string[]): boolean {
@@ -102,18 +96,12 @@ export function ensureDefaultTlsCaCertificates(): void {
 export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
   try {
     if (process.platform === 'win32') {
-      const [{ joinCurrentWindowsSessionProcessCustody }, { ensureWindowsUtf8CodePage }] = await Promise.all([
-        import('@/subprocess/supervision/processCustody'),
-        import('@/utils/platform/windows/ensureWindowsUtf8CodePage'),
-      ]);
+      const { joinCurrentWindowsSessionProcessCustody } = await import('@/subprocess/supervision/processCustody');
       const custody = await joinCurrentWindowsSessionProcessCustody();
       if (custody?.state === 'unavailable') {
         const { logger } = await import('@/ui/logger');
         logger.debug('[process-custody] session Job join unavailable');
       }
-      // Best-effort Windows console hardening for Unicode output (workaround for upstream reports of mojibake when
-      // launching via npm-generated wrappers). Opt-out via HAPPIER_WINDOWS_UTF8_CODEPAGE=0.
-      ensureWindowsUtf8CodePage();
     }
     applyStackSessionPriority();
     if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) {
@@ -126,10 +114,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     const cliRootDir = dirname(dirname(fileURLToPath(entrypointUrl)));
     const normalizedArgv = readCliProcessArgs();
     applyRuntimeContextPrefixEnv(normalizedArgv, process.env);
-    const publicReleaseRing = resolveManagedCliReleaseChannelSync({
-      processEnv: process.env,
-      argv: process.argv,
-    }).ringId;
+    const publicReleaseRing = readCliProcessReleaseRing();
     const happyHomeDir = resolveCliHappyHomeDir(process.env, publicReleaseRing);
     const updatePackageName = resolveNpmPackageNameOverride({
       envValue: process.env.HAPPIER_CLI_UPDATE_PACKAGE_NAME,
@@ -145,6 +130,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     });
     const runtimeContextParsed = parseRuntimeContextPrefixArgs(normalizedArgv);
     const localCandidateArgs = runtimeContextParsed.args;
+    startServiceAhead(localCandidateArgs);
     const noAmbientApiToken = !hasAmbientCliApiTokenEnv(process.env);
     if (noAmbientApiToken && isDirectLocalDaemonStatusArgs(localCandidateArgs)) {
       if (localCandidateArgs.includes('--all')) {
@@ -153,6 +139,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
         const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
         maybeAutoUpdateNotice({
+          currentVersion: packageJson.version,
           argv: normalizedArgv,
           isTTY: true,
           homeDir: happyHomeDir,
@@ -169,6 +156,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
         const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
         maybeAutoUpdateNotice({
+          currentVersion: packageJson.version,
           argv: normalizedArgv,
           isTTY: true,
           homeDir: happyHomeDir,
@@ -192,6 +180,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
         if (process.stderr.isTTY && !json) {
           const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
           maybeAutoUpdateNotice({
+            currentVersion: packageJson.version,
             argv: normalizedArgv,
             isTTY: true,
             homeDir: happyHomeDir,
@@ -212,7 +201,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
         const { cmd, fail, gray, sectionTitle } = await import('@happier-dev/cli-common/output');
         console.log(sectionTitle('Authentication'));
         console.log(fail('Not authenticated'));
-        console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
+        console.log(gray(`  Run ${cmd(`${readCliToolName()} auth login`)} to sign in.`));
         return;
       }
     }
@@ -225,6 +214,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
         const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
         maybeAutoUpdateNotice({
+          currentVersion: packageJson.version,
           argv: normalizedArgv,
           isTTY: true,
           homeDir: happyHomeDir,
@@ -274,6 +264,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       needsTerminalRuntimeFlagParsing ? import('@/cli/parseArgs') : Promise.resolve(null),
     ]);
     maybeAutoUpdateNotice({
+      currentVersion: packageJson.version,
       argv: normalizedArgv,
       isTTY: Boolean(process.stderr.isTTY),
       homeDir: happyHomeDir,
@@ -293,7 +284,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     logger.fatal(error);
     console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
     if (process.env.DEBUG) {
-      console.error(error);
+      logger.error('Unhandled CLI error', error);
     }
     process.exitCode = 1;
   }

@@ -93,8 +93,9 @@ Stopping the lead leaves workers running. Archiving offers an optional
 **Also archive … sub-sessions** choice; deleting the lead detaches its workers
 as ordinary roots. Review the affected sessions before using either operation.
 
-**Settings → Subagents** controls the work-depth limit, initially four. Agent
-starts and trigger writes enforce the same limit. A `work_depth_exceeded`
+**Settings → Subagents** lets you set or clear a work-depth limit. It defaults to
+**No limit**. When you set a limit, agent starts and workflow trigger writes
+enforce it. A `work_depth_exceeded`
 refusal means the agent must do the work itself or ask you to change the
 delegation choices. Human starts are not limited by this agent-depth check.
 Work depth follows the cause of work, rather than the editable reporting tree.
@@ -122,7 +123,11 @@ Use `session.manager.set` for attach/detach/reparent, including
 Agents normally list their own led subtree. `session.message.send` sends
 explicit input; `session.update.post` persists an update from the current session,
 even when it has no manager. It returns the original publication reference once
-stored; follower policy determines when receivers hear about it. Workflow-step
+stored; follower policy determines when receivers hear about it. Files the update
+lists as `deliverables` are kept as Artifacts, so they
+[open after the worker has ended](/organize/artifacts#results-agents-give-back).
+A listed file or Artifact can carry `checks`, each with a `name` and an `outcome`
+(`passed`, `failed` or `skipped`): what the worker tested on that version. Workflow-step
 sessions retain their workflow publication and review path.
 `session.notes.set` updates orchestration notes. `settings.get` and
 `settings.set` reach declared delegation preferences by `anchor`, under their

@@ -27,14 +27,30 @@ function sameDate(left: Date | null, right: Date | null): boolean {
     return (left?.getTime() ?? null) === (right?.getTime() ?? null);
 }
 
+export function readTeamPlanStateInTx(tx: Tx, teamId: string) {
+    return tx.team.findUnique({
+        where: { id: teamId }, select: {
+            paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true, planCancellationScheduled: true,
+            planSubscriptionId: true,
+        },
+    });
+}
+
+export type TeamPlanState = NonNullable<Awaited<ReturnType<typeof readTeamPlanStateInTx>>>;
+
 export async function writeTeamPlanStateInTx(
     tx: Tx,
     teamId: string,
-    next: Readonly<{ paidSeats?: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean; planCancellationScheduled?: boolean }>,
+    next: Readonly<{
+        paidSeats?: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean;
+        planCancellationScheduled?: boolean; planSubscriptionId?: string | null;
+    }>,
+    options?: Readonly<{
+        billingQuantityChanged?: boolean;
+        current?: TeamPlanState;
+    }>,
 ): Promise<void> {
-    const current = await tx.team.findUnique({
-        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true, planCancellationScheduled: true },
-    });
+    const current = options?.current ?? await readTeamPlanStateInTx(tx, teamId);
     if (!current) return;
     // A provider projection may leave seats with the pending admission owner.
     const changedEntitlement = (next.paidSeats !== undefined && next.paidSeats !== current.paidSeats)
@@ -42,7 +58,16 @@ export async function writeTeamPlanStateInTx(
     const changedBillingBlocked = next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked;
     const changedCancellation = next.planCancellationScheduled !== undefined
         && next.planCancellationScheduled !== current.planCancellationScheduled;
-    if (!changedEntitlement && !changedBillingBlocked && !changedCancellation) return;
+    const changedSubscription = next.planSubscriptionId !== undefined && next.planSubscriptionId !== current.planSubscriptionId;
+    if (!changedEntitlement && !changedBillingBlocked && !changedCancellation) {
+        if (changedSubscription) {
+            await tx.team.update({ where: { id: teamId }, data: { planSubscriptionId: next.planSubscriptionId }, select: { id: true } });
+        }
+        if (changedSubscription || options?.billingQuantityChanged) {
+            await publishTeamChangedInTx(tx, { teamId, discussions: "unchanged" });
+        }
+        return;
+    }
     const accounts = await tx.teamMembership.findMany({
         where: { teamId, status: "active" }, select: { accountId: true },
     });

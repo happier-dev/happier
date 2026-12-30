@@ -1,3 +1,4 @@
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import {
   refuseActionOnSessionWithoutRequesterSignInV1,
   SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
@@ -42,14 +43,11 @@ export async function readSessionStartSignInHold(params: Parameters<typeof readP
   return hold ? { ...hold, message: 'Your sign-in for this Session has to be renewed. Open the Happier app once, then the Session starts.' } : null;
 }
 
-/**
- * Waits for the start such a request asked for. The Session's host takes the request once it is up, and the Home records
- * a refused start. If the target goes offline, the caller gets that outcome while Home keeps the pending request.
- * A Home that is briefly out of reach is read again after the reconnect, or with the Session's next change.
- */
-export async function waitForRequestedSessionStart(params: Readonly<{
-  token: string; sessionId: string; localId: string; machineId: string; describeOffline: () => Promise<string | null>; signal?: AbortSignal;
-}>): Promise<InactiveSessionResumeResult> {
+type SessionStartObservation = Readonly<{
+  token: string; sessionId: string; machineId?: string; signal?: AbortSignal; deadlineMs?: number;
+}>;
+
+async function observeSessionStart<T>(params: SessionStartObservation, readOutcome: () => Promise<T | null>): Promise<T | null> {
   const { openSessionEventSource } = await import('@/session/transport/socket/sessionSocketAgentState');
   const events = openSessionEventSource({ token: params.token, sessionId: params.sessionId, scope: 'user', watch: {
     messages: false,
@@ -60,38 +58,71 @@ export async function waitForRequestedSessionStart(params: Readonly<{
     for (;;) {
       params.signal?.throwIfAborted();
       const revision = events.currentRevision();
-      const read = await (async () => {
-        const request = await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params);
-        return { request, session: await fetchSessionById({ ...params, reason: 'session-action' }) };
-      })().catch((error: unknown) => {
+      const outcome = await readOutcome().catch((error: unknown) => {
         params.signal?.throwIfAborted();
         if (!isRetryableHomeOperationError(error)) throw error;
         return null;
       });
-      if (read) {
-        const { request, session } = read;
-        if (!session) return { ok: false, code: 'session_not_found', message: 'Session not found' };
-        const start = session.pendingActivationAuthorization;
-        if (start?.status === 'failed' && start.requestId === params.localId) {
-          const failure = session.pendingActivationFailureDetails;
-          return { ok: false, code: 'resume_failed', message: 'The computer of this Session could not start it',
-            ...(failure ? { details: failure } : {}),
-            ...(failure?.spawnErrorCode ? { spawnErrorCode: failure.spawnErrorCode } : {}),
-            ...(failure?.runtimeReason ? { runtimeFailureReason: failure.runtimeReason } : {}) };
-        }
-        if (request === null || request.status === 'discarded') {
-          return session.active === true ? { ok: true }
-            : { ok: false, code: 'cancelled', message: 'The start of this Session was cancelled' };
-        }
-        const hold = projectSessionStartSignInHold(request);
-        if (hold) return hold;
-        const offline = await params.describeOffline();
+      params.signal?.throwIfAborted();
+      if (params.deadlineMs !== undefined && Date.now() >= params.deadlineMs) return null;
+      if (outcome !== null) return outcome;
+      if (!await events.waitForChange(revision, { deadlineMs: params.deadlineMs ?? null, signal: params.signal })) {
         params.signal?.throwIfAborted();
-        if (offline) return { ok: false, code: 'machine_offline', message: offline };
+        return null;
       }
-      await events.waitForChange(revision, { deadlineMs: null, ...(params.signal ? { signal: params.signal } : {}) });
     }
   } finally {
     await events.close();
   }
+}
+
+/** A direct replacement resume is ready before the publisher necessarily commits its placement. */
+export async function waitForReplacementSessionStart(params: SessionStartObservation & Readonly<{
+  describeOffline: () => Promise<string | null>;
+}>): Promise<boolean> {
+  return (await observeSessionStart(params, async () => {
+    const session = await fetchSessionById({ ...params, reason: 'session-action' });
+    if (!session || session.archivedAt != null) return false;
+    if (session.active && !session.replacementContinuation) return true;
+    return await params.describeOffline() ? false : null;
+  })) === true;
+}
+
+/**
+ * Waits for the start such a request asked for. The Session's host takes the request once it is up, and the Home records
+ * a refused start. If the target goes offline, the caller gets that outcome while Home keeps the pending request.
+ * A Home that is briefly out of reach is read again after the reconnect, or with the Session's next change.
+ */
+export async function waitForRequestedSessionStart(params: Readonly<{
+  token: string; sessionId: string; localId: string; machineId?: string; describeOffline?: () => Promise<string | null>;
+  signal?: AbortSignal;
+}>): Promise<InactiveSessionResumeResult> {
+  return await observeSessionStart<InactiveSessionResumeResult>(params, async () => {
+    const request = await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params);
+    const session = await fetchSessionById({ ...params, reason: 'session-action' });
+    if (!session) return { ok: false, code: 'session_not_found', message: 'Session not found' };
+    const start = session.pendingActivationAuthorization;
+    if (start?.status === 'failed' && start.requestId === params.localId) {
+      const failure = session.pendingActivationFailureDetails;
+      return { ok: false, code: 'resume_failed',
+        message: 'The computer of this Session could not start it',
+        ...(failure ? { details: failure } : {}),
+        ...(failure?.spawnErrorCode ? { spawnErrorCode: failure.spawnErrorCode } : {}),
+        ...(failure?.runtimeReason ? { runtimeFailureReason: failure.runtimeReason } : {}) };
+    }
+    if (request === null || request.status === 'discarded') {
+      return session.active === true ? { ok: true }
+        : { ok: false, code: 'cancelled', message: 'The start of this Session was cancelled' };
+    }
+    const hold = projectSessionStartSignInHold(request);
+    if (hold) return hold;
+    const recipient = readSessionAccessProjectionRoleV1(session) === 'recipient';
+    if (recipient && session.active) return { ok: true };
+    const offline = await params.describeOffline?.();
+    if (offline) return { ok: false, code: 'machine_offline', message: offline };
+    if (recipient && start?.status !== 'waiting') {
+      return { ok: false, code: 'resume_failed', message: 'The computer of this Session could not start it' };
+    }
+    return null;
+  }) ?? { ok: false, code: 'cancelled', message: 'The start of this Session was cancelled' };
 }

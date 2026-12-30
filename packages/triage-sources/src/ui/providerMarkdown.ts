@@ -106,60 +106,87 @@ function htmlProseToText(value: string): string {
   }));
 }
 
-/** The providers render HTML; this display shows its text. Inline code spans stay exact. */
+// Code closes on a backtick run of the same length, even if it contains a shorter run.
+const INLINE_CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
+
 function htmlLineToText(line: string): string {
-  return line.split(/(`[^`]*`)/).map((part, index) => (index % 2 === 1 ? part : htmlProseToText(part))).join('');
+  let text = '';
+  let start = 0;
+  for (const span of line.matchAll(INLINE_CODE_SPAN)) {
+    text += htmlProseToText(line.slice(start, span.index)) + span[0];
+    start = span.index + span[0].length;
+  }
+  return text + htmlProseToText(line.slice(start));
 }
 
-/**
- * Removes what a provider does not show (HTML comments) and reduces the rest of the inline HTML to
- * Markdown: links and images retain their destinations, any other tag becomes nothing. Fenced and
- * indented code remain exact source bytes, like the attachment projection below.
- */
-function sanitizeProviderHtmlForDisplay(source: string): string {
-  if (!source.includes('<')) return source;
+/** Resolve comment visibility before any attachment can split the input. */
+function visibleSourceLines(source: string): readonly (SourceLine & { code: boolean })[] {
+  const lines: (SourceLine & { code: boolean })[] = [];
   let fence: OpenFence | null = null;
   let inComment = false;
-  let result = '';
+  const boundary = new RegExp(`<!--|${INLINE_CODE_SPAN.source}`, 'g');
+  const lastCommentClose = source.lastIndexOf('-->');
+  let lineEnd = 0;
   for (const line of splitSourceLines(source)) {
-    const ending = line.bytes.slice(line.content.length);
+    const lineStart = lineEnd;
+    lineEnd += line.bytes.length;
     if (fence !== null) {
-      result += line.bytes;
+      lines.push({ ...line, code: true });
       if (closesFence(line.content, fence)) fence = null;
       continue;
     }
     const opener = inComment ? null : readFenceOpener(line.content);
-    if (opener !== null) {
-      fence = opener;
-      result += line.bytes;
+    if (opener !== null) fence = opener;
+    if (!inComment && (opener !== null || line.content.startsWith('    ') || line.content.startsWith('\t'))) {
+      lines.push({ ...line, code: true });
       continue;
     }
-    if (!inComment && (line.content.startsWith('    ') || line.content.startsWith('\t'))) {
-      result += line.bytes;
+
+    if (!inComment && !line.content.includes('<!--')) {
+      lines.push({ ...line, code: false });
       continue;
     }
-    let rest = line.content;
+
+    let start = 0;
     let visible = '';
+    const wasInComment = inComment;
     for (;;) {
       if (inComment) {
-        const close = rest.indexOf('-->');
-        if (close === -1) { rest = ''; break; }
-        rest = rest.slice(close + 3);
+        const close = line.content.indexOf('-->', start);
+        if (close === -1) break;
+        start = close + 3;
         inComment = false;
-        continue;
       }
-      const open = rest.indexOf('<!--');
-      if (open === -1) break;
-      visible += rest.slice(0, open);
-      rest = rest.slice(open + 4);
+      boundary.lastIndex = start;
+      let next = boundary.exec(line.content);
+      while (next !== null && next[0] !== '<!--') next = boundary.exec(line.content);
+      if (next === null) {
+        visible += line.content.slice(start);
+        break;
+      }
+      const afterOpen = next.index + next[0].length;
+      if (lineStart + afterOpen > lastCommentClose && line.content.slice(0, next.index).trim().length > 0) {
+        visible += line.content.slice(start);
+        break;
+      }
+      visible += line.content.slice(start, next.index);
+      start = afterOpen;
       inComment = true;
     }
-    const text = htmlLineToText(visible + rest);
-    // A line that held only a comment or tags leaves no blank line behind.
-    if (text.trim().length === 0 && line.content.trim().length > 0) continue;
-    result += text + ending;
+    if (visible.trim().length === 0 && (wasInComment || line.content.trim().length > 0)) continue;
+    lines.push({ content: visible, bytes: visible + line.bytes.slice(line.content.length), code: false });
   }
-  return result;
+  return lines;
+}
+
+function markdownLineForDisplay(line: SourceLine & { code: boolean }): string {
+  if (line.code) return line.bytes;
+  const projected = projectGithubAlertMarker(line.bytes);
+  if (!projected.includes('<')) return projected;
+  const text = htmlLineToText(line.content);
+  return text.trim().length === 0 && line.content.trim().length > 0
+    ? ''
+    : text + line.bytes.slice(line.content.length);
 }
 
 function videoBlockAttachment(
@@ -216,37 +243,19 @@ export function projectProviderMarkdownForDisplay(
   source: string,
 ): readonly ProviderMarkdownDisplaySegmentV1[] {
   if (source.length === 0) return Object.freeze([]);
-  const lines = splitSourceLines(source);
+  const lines = visibleSourceLines(source);
   const result: ProviderMarkdownDisplaySegmentV1[] = [];
   let markdown = '';
-  let fence: OpenFence | null = null;
 
   const flushMarkdown = (): void => {
     if (markdown.length === 0) return;
-    result.push(Object.freeze({ kind: 'markdown' as const, value: sanitizeProviderHtmlForDisplay(markdown) }));
+    result.push(Object.freeze({ kind: 'markdown' as const, value: markdown }));
     markdown = '';
   };
 
   for (let index = 0; index < lines.length;) {
     const line = lines[index]!;
-    if (fence !== null) {
-      markdown += line.bytes;
-      if (closesFence(line.content, fence)) fence = null;
-      index += 1;
-      continue;
-    }
-
-    const opener = readFenceOpener(line.content);
-    if (opener !== null) {
-      fence = opener;
-      markdown += line.bytes;
-      index += 1;
-      continue;
-    }
-
-    // Four leading spaces or one tab is Markdown's indented-code plane. It is
-    // never inspected for links or HTML attachment blocks.
-    if (line.content.startsWith('    ') || line.content.startsWith('\t')) {
+    if (line.code) {
       markdown += line.bytes;
       index += 1;
       continue;
@@ -263,7 +272,7 @@ export function projectProviderMarkdownForDisplay(
     const videoAttachment = videoBlockAttachment(lines, index);
     if (videoAttachment !== null) {
       if (videoAttachment.segment === null) {
-        markdown += lines.slice(index, videoAttachment.nextLine).map((sourceLine) => sourceLine.bytes).join('');
+        markdown += lines.slice(index, videoAttachment.nextLine).map(markdownLineForDisplay).join('');
       } else {
         flushMarkdown();
         result.push(videoAttachment.segment);
@@ -272,7 +281,7 @@ export function projectProviderMarkdownForDisplay(
       continue;
     }
 
-    markdown += projectGithubAlertMarker(line.bytes);
+    markdown += markdownLineForDisplay(line);
     index += 1;
   }
 

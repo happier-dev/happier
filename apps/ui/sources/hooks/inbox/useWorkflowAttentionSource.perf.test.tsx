@@ -2,29 +2,11 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { storage } from '@/sync/domains/state/storageStore';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const storeRef = vi.hoisted(() => ({ current: null as unknown }));
-
-vi.mock('@/sync/domains/state/storageStore', async () => {
-    const { create } = await import('zustand');
-    const store = create<{
-        unrelatedCounter: number;
-        artifactWorkflowPublicationArtifactsByRunId: Record<string, Record<string, { header?: { serverId?: string } }>>;
-    }>()(() => ({
-        unrelatedCounter: 0,
-        artifactWorkflowPublicationArtifactsByRunId: {
-            'run-1': { 'art-1': { header: { serverId: 'home-1' } } },
-        },
-    }));
-    storeRef.current = store;
-    return { storage: store, getStorage: () => store, useStorage: store };
-});
-
-vi.mock('@/components/workflows/gating/workflowsAvailability', () => ({
-    useWorkflowsAvailability: () => ({ available: true, phase: 'ready' }),
-}));
 
 vi.mock('@/components/workflows/library/workflowLibraryReads', () => ({
     useWorkflowRunWindow: (kind: string) => ({
@@ -45,12 +27,22 @@ const { WorkflowAttentionSourceProvider, useWorkflowAttentionSource } = await im
 describe('useWorkflowAttentionSource perf contract (W2-15)', () => {
     afterEach(() => {
         standardCleanup();
+        resetServerFeaturesClientForTests();
+        storage.setState({ artifactWorkflowPublicationArtifactsByRunId: {}, lastSyncAt: null });
     });
 
     it('bails out in O(1) on unrelated global Zustand mutations without rescanning approval groups', async () => {
+        primeServerFeaturesSnapshot({ snapshot: {
+            status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }),
+        } });
+        storage.setState({ artifactWorkflowPublicationArtifactsByRunId: {
+            'run-1': { 'art-1': { id: 'art-1', isDecrypted: true, title: null, header: { title: null, serverId: 'home-1' },
+                headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } },
+        } });
         const objectValuesSpy = vi.spyOn(Object, 'values');
         const hook = await renderHook(() => useWorkflowAttentionSource(), {
-            wrapper: ({ children }: { children: React.ReactNode }) => (
+            wrapper: ({ children }: { children?: React.ReactNode }) => (
                 <WorkflowAttentionSourceProvider>{children}</WorkflowAttentionSourceProvider>
             ),
         });
@@ -58,10 +50,9 @@ describe('useWorkflowAttentionSource perf contract (W2-15)', () => {
         expect(hook.getCurrent().runIds).toEqual(['run-2', 'run-3']);
         objectValuesSpy.mockClear();
 
-        const store = storeRef.current as { setState: (partial: Record<string, unknown>) => void };
         await act(async () => {
             for (let i = 1; i <= 100; i += 1) {
-                store.setState({ unrelatedCounter: i });
+                storage.getState().setLastSyncAt(i);
             }
         });
 

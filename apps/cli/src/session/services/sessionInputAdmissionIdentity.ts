@@ -2,6 +2,8 @@ import { buildTrustedHostSessionInputAdmissionV1, PluginSessionInputSourceV1Sche
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isOwnHomeMcpSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -11,6 +13,13 @@ import { buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionIn
 import type { ActionPluginCaller, ActionCaller, ActionSurfaces, ExternalActionExecutionAuthorizationV1, PluginInvocationSurfaceV1, PluginSessionInputSourceV1, SessionInputCausalPermissionAuthorityV1, SessionInputRequestV1, SessionInputRequestV2, SessionInputRequest, SessionInputSourceAuthorityV1, SessionInputWorkflowV2, SessionMessageProvenanceV1, SessionMessageProvenanceV2 } from '@happier-dev/protocol';
 
 export { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+/** The Home's signed Send proof is retained on approved replays. */
+export function isOwnHomeMcpSessionSendV1(
+  binding: ExternalActionExecutionAuthorizationV1['binding'] | undefined,
+): boolean {
+  return binding?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOwnHomeMcpSessionBindingV1(binding);
+}
 
 export function rejectMissingOrArchivedSessionInputV1() {
   return rejectUnavailableSessionInputV1('session.message.target_lookup', buildUnavailableSessionInputTargetFailureV1());

@@ -28,6 +28,9 @@ export const AuthMethodSchema = lazyZodSchema(() => z.object({
 export const AuthCapabilitiesSchema = lazyZodSchema(() => z.object({
   methods: z.optional(z.array(AuthMethodSchema)),
   keyChallenge: z._default(z.optional(KeyChallengeCapabilitiesSchema), DEFAULT_KEY_CHALLENGE_CAPABILITIES),
+  pairing: z.optional(z.object({
+    ttlMs: z.optional(z.int().check(z.positive())),
+  })),
   signup: z.object({
     methods: z.array(z.object({ id: z.string(), enabled: z.boolean() })),
   }),

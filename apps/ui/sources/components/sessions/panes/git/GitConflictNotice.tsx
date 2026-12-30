@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { sync } from '@/sync/sync';
@@ -10,10 +11,8 @@ type ScmRepositoryOperationKind = ScmOperationState['kind'];
 import { t } from '@/text';
 
 /**
- * Git lab CF: when a merge or rebase stops, the pane says so first — how many files changed on both sides —
- * and offers the ways forward the system really has: hand the conflicts to the session's agent as a composer
- * draft (nothing is sent), continue once every file is resolved, or abort (confirmed). Pure presentation over
- * the snapshot's operation state and `selectScmConflictFiles`; writes go through the pane's mutation owner.
+ * Shows which files are in conflict and offers the Session's agent, Continue or Abort.
+ * The pane's mutation owner handles Git writes.
  */
 export const GitConflictNotice = React.memo(function GitConflictNotice(props: Readonly<{
     sessionId: string;
@@ -30,7 +29,6 @@ export const GitConflictNotice = React.memo(function GitConflictNotice(props: Re
     /** The backend can skip a replayed commit (`writeBranchOperationSkip`). */
     canSkipOperation?: boolean;
     onAskedAgent?: () => void;
-    onAskFailed?: () => void;
 }>) {
     const count = props.operation?.unresolvedCount ?? props.conflictPaths.length;
     const kind = props.operation?.kind ?? null;
@@ -48,7 +46,7 @@ export const GitConflictNotice = React.memo(function GitConflictNotice(props: Re
         void sync.submitMessage(props.sessionId, request, request, undefined, {
             ...(props.serverId ? { serverId: props.serverId } : {}),
             callerSurface: 'scm_conflict_resolution',
-        }).then(() => props.onAskedAgent?.(), () => props.onAskFailed?.()).finally(() => setAsking(false));
+        }).then(() => props.onAskedAgent?.(), (error) => alertComposerError(error)).finally(() => setAsking(false));
     }, [asking, kind, props]);
 
     if (!kind && count === 0) return null;

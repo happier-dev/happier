@@ -75,12 +75,11 @@ describe('verifyResumeReachableCodex', () => {
     expect(sessionFiles.findDeclaredCandidate).not.toHaveBeenCalled();
   });
 
-  it.each(['archived_sessions', undefined])('does not accept a rollout from %s state evidence', async (stateEntryPath) => {
+  it('does not accept a rollout without a declared state entry', async () => {
     const vendorResumeId = '019e7327-46cc-7dca-bb14-8473727db321';
     await expect(verifyResumeReachableCodex({ vendorResumeId, sessionFiles: createLookup([{
       fileName: `rollout-2026-08-28T12-00-00-${vendorResumeId}.jsonl`,
       nativeSessionId: vendorResumeId,
-      ...(stateEntryPath === undefined ? {} : { stateEntryPath }),
     }]) })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found', proof: 'conversation_gone' });
   });
 });

@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
+import { BrowserAutomationActionRequestV1Schema } from '../browser/automation/v1.js';
+import { ReviewTryItReportV1Schema, type ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
+import { WorkflowReviewCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
+import { captureWorkflowReviewV1 } from './workflowReviewCaptureV1.js';
+
+const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
+const expected = 'The saved filter survives a reload';
+
+function action(actionKind: 'queryElements' | 'check', payload: object) {
+  return { actionId: `browser.automation.${actionKind}`, requestId: actionKind, status: 'succeeded' as const,
+    input: BrowserAutomationActionRequestV1Schema.parse({
+      v: 1, automationRequestId: actionKind, browserSessionId: 'review-session', viewId: 'review-page',
+      navigationGeneration: 1, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'review' },
+      actionKind, payload, timeoutMs: 2000,
+    }) };
+}
+
+const query = action('queryElements', { locator: '#invoices' });
+const check = action('check', { locator: '#invoices', expect: { kind: 'visible' } });
+
+const nameFill = { actionId: 'browser.automation.secret.fill', requestId: 'name-fill', status: 'succeeded' as const };
+const codeFill = { actionId: 'computer.secret.fill', requestId: 'code-fill', status: 'succeeded' as const };
+const secretInput = (name: string) => ({
+  name, valueType: 'json', required: false, inputType: { hostType: 'savedSecretReference' },
+});
+
+function capture(steps: readonly Partial<ReviewTryItStepResultV1>[]) {
+  const report = ReviewTryItReportV1Schema.parse({
+    v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+    recordings: [], notCovered: [],
+    steps: steps.map((step, index) => ({
+      ...scenario, stepId: `step-${index + 1}`, occurrence: 1, title: 'Reload', verdict: 'passed',
+      verification: 'self_reported', moments: [], actions: [query], ...step,
+    })),
+  });
+  return WorkflowReviewCaptureResultV1Schema.parse(captureWorkflowReviewV1({
+    kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1, scenarios: [scenario],
+  }, report)).drafts[0]!;
+}
+
+describe('capturing an honest Browser test', () => {
+  it('keeps a failed query step open with its expected text even when the next step recorded a check', () => {
+    const draft = capture([{ verdict: 'failed', expected }, { verification: 'checked', actions: [check] }]);
+    expect(draft.unresolved).toEqual([{ stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'needs_check', expected }]);
+    const replay = draft.definition?.blocks.slice(1);
+    expect(replay).toMatchObject([
+      { actionId: query.actionId }, { actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 },
+    ]);
+    for (const step of replay ?? []) {
+      expect(step).not.toHaveProperty('input.navigationGeneration');
+    }
+  });
+
+  it.each([expected, undefined])('leaves a draft open when passed steps only replay queries (expected: %s)', expected => {
+    const draft = capture([{}, { expected }]);
+    expect(draft.unresolved).toEqual([{ name: 'Ledger', reason: 'needs_check', ...(expected === undefined ? {} : { expected }) }]);
+  });
+
+  it.each(['failed', 'succeeded'] as const)('does not use a %s check request as proof of a reported failure', status => {
+    const draft = capture([{ verdict: 'failed', expected, actions: [query, { ...check, status }] }]);
+    expect(draft.unresolved).toContainEqual({ stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'needs_check', expected });
+  });
+
+  it('places a Saved Secret at the original fill and keeps the measured check operands', () => {
+    const fill = { actionId: 'browser.automation.secret.fill', requestId: 'confidential-fill', status: 'succeeded' as const };
+    const draft = capture([{ verdict: 'failed', verification: 'checked', actions: [query, fill, check, query] }]);
+    expect(draft.unresolved).toEqual([{
+      stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'needs_saved_secret', actionIndex: 1, suggestedInput: 'saved_secret',
+    }]);
+    expect(draft.definition?.blocks.slice(1)).toMatchObject([
+      { actionId: query.actionId },
+      { actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1,
+        input: { payload: { kind: 'literal', value: { locator: '#invoices', expect: { kind: 'visible' } } } } },
+      { actionId: query.actionId },
+    ]);
+  });
+
+  it('gives secret fills in different steps distinct Saved Secret inputs', () => {
+    const draft = capture([{ actions: [nameFill] }, { actions: [codeFill, check] }]);
+    expect(draft.definition?.inputs).toEqual([
+      expect.objectContaining({ name: 'app_url' }), secretInput('saved_secret'), secretInput('saved_secret_2'),
+    ]);
+    expect(draft.unresolved).toMatchObject([
+      { stepId: 'step-1', actionIndex: 0, suggestedInput: 'saved_secret' },
+      { stepId: 'step-2', actionIndex: 0, suggestedInput: 'saved_secret_2' },
+    ]);
+  });
+
+  it('gives two secret fills within one step distinct inputs and preserves the original check', () => {
+    const draft = capture([{ actions: [nameFill, query, codeFill, check] }]);
+    expect(draft.definition?.inputs).toEqual([
+      expect.objectContaining({ name: 'app_url' }), secretInput('saved_secret'), secretInput('saved_secret_2'),
+    ]);
+    expect(draft.unresolved).toMatchObject([
+      { stepId: 'step-1', actionIndex: 0, suggestedInput: 'saved_secret' },
+      { stepId: 'step-1', actionIndex: 2, suggestedInput: 'saved_secret_2' },
+    ]);
+    expect(draft.definition?.blocks.slice(1)).toMatchObject([
+      { actionId: query.actionId }, { actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 },
+    ]);
+  });
+
+  it('shares the numbering across explicit and protected fills and does not offer a secret for a protected check', () => {
+    const protectedOperand = { protection: 'protected' as const };
+    const type = { actionId: 'browser.automation.type', requestId: 'typed', status: 'succeeded' as const, withheldOperand: protectedOperand };
+    const setValue = { ...type, actionId: 'browser.automation.setValue', requestId: 'set-value' };
+    const protectedCheck = { ...type, actionId: check.actionId, requestId: 'protected-check' };
+    const draft = capture([{ actions: [type, nameFill, protectedCheck] }, { actions: [setValue, check] }]);
+    expect(draft.definition?.inputs).toEqual([
+      expect.objectContaining({ name: 'app_url' }), secretInput('saved_secret'), secretInput('saved_secret_2'), secretInput('saved_secret_3'),
+    ]);
+    expect(draft.unresolved).toEqual([
+      { stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'protected_operand', actionIndex: 0, suggestedInput: 'saved_secret' },
+      { stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'needs_saved_secret', actionIndex: 1, suggestedInput: 'saved_secret_2' },
+      { stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'protected_operand', actionIndex: 2 },
+      { stepId: 'step-2', occurrence: 1, name: 'Reload', reason: 'protected_operand', actionIndex: 0, suggestedInput: 'saved_secret_3' },
+    ]);
+  });
+});

@@ -300,6 +300,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
       details: { providerError: { code: 'provider_binding_changed', savedSecretReason: 'reference_stale' } } });
     expect(resolveAccountSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
       secretReferenceOverlay: overlay,
+      signal: expect.any(AbortSignal),
     });
     expect(createExecutionRunBackendMock).toHaveBeenCalledTimes(1);
   });

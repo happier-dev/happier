@@ -37,7 +37,7 @@ function detachReviewCommentsFromPrompt(params: Readonly<{
 function openReviewCommentsRemovePrompt(params: Readonly<{
     reviewCommentDrafts: readonly ReviewCommentDraft[];
     onSetDraftIncluded: (draftId: string, included: boolean) => void;
-    onClearDrafts: () => void;
+    onDeleteDraft: (draftId: string) => void;
 }>) {
     Modal.alert(
         t('files.reviewComments.detachOrDiscardTitle'),
@@ -54,7 +54,9 @@ function openReviewCommentsRemovePrompt(params: Readonly<{
             {
                 text: t('common.discard'),
                 style: 'destructive',
-                onPress: params.onClearDrafts,
+                onPress: () => {
+                    for (const draft of params.reviewCommentDrafts) params.onDeleteDraft(draft.id);
+                },
             },
         ],
     );
@@ -107,7 +109,6 @@ export function createReviewCommentsActionChip(params: Readonly<{
     onSetDraftIncluded: (draftId: string, included: boolean) => void;
     onUpdateDraft: (draft: ReviewCommentDraft) => void;
     onDeleteDraft: (draftId: string) => void;
-    onClearDrafts: () => void;
     /** A launching composer keeps its captured review comments as submitted. */
     disabled?: boolean;
 }>): AgentInputExtraActionPresentation | undefined {
@@ -140,9 +141,10 @@ export function createReviewCommentsActionChip(params: Readonly<{
         icon: (tint: string) => <Icon name="chat-dots" size={AGENT_INPUT_CHIP_OPTION_ICON_SIZE_PX} color={tint} />,
         onPress: openDraftsModal,
         onRemove: () => openReviewCommentsRemovePrompt({
-            reviewCommentDrafts: params.reviewCommentDrafts,
+            // The badge stands for the ticked comments only; the others stay saved.
+            reviewCommentDrafts: includedReviewCommentDrafts,
             onSetDraftIncluded: params.onSetDraftIncluded,
-            onClearDrafts: params.onClearDrafts,
+            onDeleteDraft: params.onDeleteDraft,
         }),
         removeAccessibilityLabel: t('files.reviewComments.detachOrDiscardTitle'),
     } : undefined;
@@ -164,6 +166,7 @@ export function createReviewCommentsActionChip(params: Readonly<{
         }),
         render: (ctx: AgentInputExtraActionChipRenderContext) => (
             <AgentInputRailChip
+                accessibilityLabel={label}
                 onPress={() => {
                     if (params.disabled === true) return;
                     openDraftsModal();

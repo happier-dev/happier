@@ -1,4 +1,4 @@
-import { completeActionResult } from '../resultProjection.js';
+import { carryActionFailureDiagnostic, completeActionResult } from '../resultProjection.js';
 import { isActionExecuteFailure, parseActionExecuteFailure } from '../../actionExecutionResult.js';
 import { projectPortableSpawnCapabilitiesPreviewV1 } from '../../../mcp/servers/previewV1.js';
 import { resolveSpawnCapabilitiesPreviewPlacementV1 } from '../../specs/sessionCapabilities.js';
@@ -35,7 +35,7 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
             ...((data.machineId) ? { machineId: String(data.machineId) } : {}),
             ...(data.sessionCreateOnly === true ? { sessionCreateOnly: true } : {}),
             ...(typeof data.cloudTargetKey === 'string' ? { cloudTargetKey: data.cloudTargetKey } : {}),
-          }, ctx);
+          }, ctx, true);
           return completeActionResult(res);
         }
 
@@ -240,9 +240,10 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
         }
         if (actionId === 'session.capabilities.set') {
           if (!deps.sessionCapabilities) return completeActionResult({ ok: false, code: 'session_unavailable' });
-          return completeActionResult(SessionCapabilitiesSetOutputV1Schema.parse(await setSessionCapabilityV1({
+          const output = await setSessionCapabilityV1({
             port: deps.sessionCapabilities, request: parsed.data as SessionCapabilitiesSetInputV1, context: ctx,
-          })));
+          });
+          return carryActionFailureDiagnostic(completeActionResult(SessionCapabilitiesSetOutputV1Schema.parse(output)), output);
         }
         if (actionId === 'sessions.spawn.mcp_servers.preview') {
           if (!deps.spawnMcpServersPreview) {

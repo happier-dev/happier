@@ -548,6 +548,11 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
             cwd: string;
             environment: Readonly<Record<string, string>>;
             agentCliLaunch?: BoundAgentCliLaunchSpec;
+            presetAgentCliEnvironment?: Readonly<Record<string, string>>;
+            agentIsolation?: import('../exec/system/tools/memberAgentCliLaunch').AgentCliInvocationNativeContext['agentIsolation'];
+            prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
+                launch?: import('@/daemon/agentRuntime/executionRunNativeOperation').ExecutionRunLaunchInput) =>
+                Promise<import('@/daemon/agentRuntime/executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
             providerBindingActive: boolean;
             signal: AbortSignal;
             isOccurrenceCurrent(): boolean;
@@ -680,6 +685,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         expectedCallerOccurrenceId: string;
         callerPluginId: string;
         resourceId: string;
+        fresh?: true;
         query?: import('@happier-dev/protocol/inputs/inputTypeRuntime').InputTypeOptionsQueryV1;
         /** Host-stamped exact target context; contextual Resources require it. */
         context?: PluginResourceContextV1;

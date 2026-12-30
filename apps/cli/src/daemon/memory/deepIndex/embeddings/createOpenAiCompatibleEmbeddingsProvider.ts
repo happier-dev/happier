@@ -57,22 +57,23 @@ export async function createOpenAiCompatibleEmbeddingsProvider(params: Readonly<
       body.dimensions = params.config.dimensions;
     }
 
-    let response: Response;
+    let payload: unknown;
     try {
-      response = await withAbortTimeout(configuration.memoryEmbeddingsRemoteRequestTimeoutMs, async (signal) => {
-        const requestSignal = callerSignal
-          ? AbortSignal.any([callerSignal, signal])
-          : signal;
-        return await fetchWithCredentialRedirectRefusal(buildEmbeddingsUrl(baseUrl), {
+      payload = await withAbortTimeout(configuration.memoryEmbeddingsRemoteRequestTimeoutMs, async (signal) => {
+        const response = await fetchWithCredentialRedirectRefusal(buildEmbeddingsUrl(baseUrl), {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
             authorization: `Bearer ${apiKey}`,
           },
           body: JSON.stringify(body),
-          signal: requestSignal,
+          signal,
         });
-      });
+        if (!response.ok) {
+          throw new Error(`Embeddings request failed with status ${response.status}`);
+        }
+        return await response.json();
+      }, callerSignal);
     } catch (error) {
       callerSignal?.throwIfAborted();
       if (
@@ -84,11 +85,7 @@ export async function createOpenAiCompatibleEmbeddingsProvider(params: Readonly<
       throw error;
     }
 
-    if (!response.ok) {
-      throw new Error(`Embeddings request failed with status ${response.status}`);
-    }
-
-    const parsed = EmbeddingsResponseSchema.parse(await response.json());
+    const parsed = EmbeddingsResponseSchema.parse(payload);
     if (parsed.data.length !== expectedCount) {
       throw new Error(`Embeddings response length mismatch: expected ${expectedCount}, received ${parsed.data.length}`);
     }

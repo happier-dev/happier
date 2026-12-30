@@ -64,22 +64,42 @@ function installRoleEvalMocks(): void {
 
 const dbMocks = createStartServerDbMocks({ getDbProviderFromEnv: () => "pglite" });
 installStartServerDbModuleMock(dbMocks);
-vi.mock("@/storage/redis/redis", () => {
-  const subscriber = {
+vi.mock("@/storage/redis/redis", async () => {
+  const { EventEmitter } = await import("node:events");
+  const subscriber = Object.assign(new EventEmitter(), {
     status: "connecting",
-    on: () => {},
     disconnect: () => {},
     subscribe: async () => 1,
     unsubscribe: async () => 1,
-  };
-  return {
-    getRedisClient: () => ({
-      ping: async () => "PONG",
-      publish: async () => 1,
-      duplicate: () => subscriber,
-    }),
-  };
+  });
+  const publisher = Object.assign(new EventEmitter(), {
+    status: "ready",
+    ping: async () => "PONG",
+    publish: async () => 1,
+    duplicate: () => subscriber,
+  });
+  return { getRedisClient: () => publisher };
 });
+
+async function withReadyServer(startServer: () => Promise<void>, verify: () => void): Promise<void> {
+  const { log } = await import("@/utils/logging/log");
+  const { initiateShutdown } = await import("@/utils/process/shutdown");
+  const ready = Promise.withResolvers<void>();
+  vi.mocked(log).mockImplementation((entry) => {
+    if (entry === "Ready") ready.resolve();
+  });
+  const running = startServer();
+  try {
+    await Promise.race([
+      ready.promise,
+      running.then(() => { throw new Error("Server stopped before readiness"); }),
+    ]);
+    verify();
+  } finally {
+    await initiateShutdown("test");
+    await running.catch(() => {}); // The readiness race carries the primary failure.
+  }
+}
 
 function resetEvalCounts(): void {
   for (const key of Object.keys(moduleEvalCounts) as Array<keyof typeof moduleEvalCounts>) {
@@ -114,16 +134,12 @@ describe("W55-A H1 Server role-gated dynamic imports in startServer.ts", () => {
     harness.prepareImport({ SERVER_ROLE: "worker", HAPPIER_WORKER_ROLES: "growth" });
     installRoleEvalMocks();
     const { startServer } = await import("@/startServer");
-    const { initiateShutdown } = await import("@/utils/process/shutdown");
-    const { log } = await import("@/utils/logging/log");
 
     // Importing startServer alone evaluates 0 role modules
     expect(moduleEvalCounts.api).toBe(0);
     expect(moduleEvalCounts.growthWorker).toBe(0);
 
-    const running = startServer("light");
-    try {
-      await Promise.race([running, vi.waitFor(() => expect(log).toHaveBeenCalledWith("Ready"), { timeout: 15_000 })]);
+    await withReadyServer(() => startServer("light"), () => {
       expect(moduleEvalCounts.api).toBe(0);
       expect(moduleEvalCounts.growthWorker).toBe(1);
       expect(moduleEvalCounts.homeMonitorWorker).toBe(0);
@@ -132,10 +148,7 @@ describe("W55-A H1 Server role-gated dynamic imports in startServer.ts", () => {
       expect(moduleEvalCounts.billingReconciliationWorker).toBe(0);
       expect(moduleEvalCounts.retentionWorker).toBe(0);
       expect(moduleEvalCounts.homeDiscordGateway).toBe(0);
-    } finally {
-      await initiateShutdown("test");
-      await running;
-    }
+    });
   }, 60_000);
 
   it("SERVER_ROLE=api loads startApi and never loads any background worker module", async () => {
@@ -144,14 +157,10 @@ describe("W55-A H1 Server role-gated dynamic imports in startServer.ts", () => {
     harness.prepareImport({ SERVER_ROLE: "api" });
     installRoleEvalMocks();
     const { startServer } = await import("@/startServer");
-    const { initiateShutdown } = await import("@/utils/process/shutdown");
-    const { log } = await import("@/utils/logging/log");
 
     expect(moduleEvalCounts.api).toBe(0);
 
-    const running = startServer("light");
-    try {
-      await Promise.race([running, vi.waitFor(() => expect(log).toHaveBeenCalledWith("Ready"), { timeout: 15_000 })]);
+    await withReadyServer(() => startServer("light"), () => {
       expect(moduleEvalCounts.api).toBe(1);
       expect(moduleEvalCounts.growthWorker).toBe(0);
       expect(moduleEvalCounts.homeMonitorWorker).toBe(0);
@@ -160,9 +169,6 @@ describe("W55-A H1 Server role-gated dynamic imports in startServer.ts", () => {
       expect(moduleEvalCounts.billingReconciliationWorker).toBe(0);
       expect(moduleEvalCounts.retentionWorker).toBe(0);
       expect(moduleEvalCounts.homeDiscordGateway).toBe(0);
-    } finally {
-      await initiateShutdown("test");
-      await running;
-    }
+    });
   }, 60_000);
 });

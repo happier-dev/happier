@@ -108,7 +108,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         }
         // A new account-service Account on a server that is also its own Home gets that Home's
         // directory entry in the creating transaction, as the Key Challenge finalizer does.
-        const sameServicePreparation = directoryCredential ? await prepareSameServiceHomeEntry({}) : null;
+        const sameServicePreparation = directoryCredential ? await prepareSameServiceHomeEntry({ env: requestHomeEnv }) : null;
         if (sameServicePreparation?.status === "not_dual_role"
             && sameServicePreparation.reason === "server_identity_mismatch") {
             throw new Error("Same-service Home descriptor identity mismatch");
@@ -171,8 +171,6 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             }
             throw error;
         }
-        // Read once, outside the transaction: the link-target read is I/O.
-        const emailDeliveryReady = await isEmailDeliveryReady();
         const result = await inTx(async (tx) => {
             let teamId: string | null = null;
             let nativeProofToken: string | null = null;
@@ -206,7 +204,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                 }
                 const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                     env: requestHomeEnv,
-                    emailDeliveryReady,
+                    nativeEmailProvisionProof: "verified",
                     admission: { kind: "team_invitation" },
                 });
                 if (methods.status !== "ready") return null;
@@ -227,7 +225,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                     : undefined;
                 const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                     env: requestHomeEnv,
-                    emailDeliveryReady,
+                    nativeEmailProvisionProof: "verified",
                     ...(contextualAdmission ? { admission: contextualAdmission } : {}),
                 });
                 if (!admitsRequestedProvisionMode(methods, body.account.mode)) {
@@ -413,9 +411,14 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         })) {
             return reply.code(403).send({ error: "method_not_available" });
         }
+        const { credentialTarget } = request.body;
+        if (credentialTarget === "account_directory" && !isAccountDirectoryServiceEnabled(requestHomeEnv)) {
+            return reply.code(403).send({ error: "method_not_available" });
+        }
         try {
             const result = await unlockNativeE2eePassword({
                 email: request.body.email, authKey: decodePasswordCredentialFieldV1(request.body.authKey), env: requestHomeEnv,
+                credentialTarget,
                 admitInTx: async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                     env: requestHomeEnv,
                     methodId: "email_password",
@@ -432,6 +435,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             return reply.send({
                 envelope: result.envelope, expectedAccountId: result.expectedAccountId,
                 challenge: result.challenge,
+                ...(result.directoryChallenge ? { directoryChallenge: result.directoryChallenge } : {}),
                 ...(result.proofSuite ? { proofSuite: result.proofSuite } : {}),
             });
         } catch (error) {

@@ -69,6 +69,24 @@ describe('ReviewDraftSummary', () => {
         await act(async () => { screen.pressByTestId('review-ask-send'); });
         expect(sent).toBe(1);
     });
+    it('does not ask for changes when every comment is left out', async () => {
+        let sent = 0;
+        const composer = { text: 'Address these', onChangeText: () => {}, onSend: () => { sent += 1; }, sending: false };
+        let leaveAllOut: () => void = () => {};
+        function Host() {
+            const [shown, setShown] = React.useState(drafts);
+            leaveAllOut = () => setShown(drafts.map(draft => ({ ...draft, includeInPrompt: false })));
+            return <ReviewDraftSummary enabled drafts={shown} onGoToComposer={() => {}} composer={composer} />;
+        }
+        const screen = await renderScreen(<Host />);
+        await act(async () => { screen.pressByTestId('review-drafts-go-to-composer'); });
+        expect(screen.findByTestId('review-ask-send')?.props.disabled).toBe(false);
+        await act(async () => { leaveAllOut(); });
+        expect(screen.findByTestId('review-ask-send')?.props.disabled).toBe(true);
+        await act(async () => { screen.pressByTestId('review-ask-collapse'); });
+        expect(screen.findByTestId('review-drafts-go-to-composer')?.props.disabled).toBe(true);
+        expect(sent).toBe(0);
+    });
     it('steps aside while Find is seated in its place and returns with its open comments intact', async () => {
         const hidden = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
             [screen.findByTestId('review-drafts-summary')?.props.style].flat(2).some((style) => style?.display === 'none');

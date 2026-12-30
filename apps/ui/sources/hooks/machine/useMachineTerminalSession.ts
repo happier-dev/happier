@@ -4,7 +4,7 @@ import { TERMINAL_STREAM_MAX_READ_BYTES } from '@happier-dev/protocol/terminal/s
 import type { DaemonPersonTerminalPresentationV1, DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
+import type { EmbeddedTerminalPaneController, EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
 
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, type TerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
 import { takeSessionTerminalOpenPress } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -39,11 +39,6 @@ import {
     createMachineRpcTerminalStreamCarrier,
     readTerminalStreamInputErrorCode,
 } from '@/sync/domains/terminal/stream/carrier';
-import {
-    createTerminalRendererAckDelivery,
-    type TerminalRendererAckDelivery,
-    type TerminalRendererAckDeliveryDiagnostic,
-} from '@/sync/domains/terminal/stream/ackDelivery';
 import {
     applyTerminalRendererAck,
     createTerminalStreamCreditState,
@@ -148,6 +143,7 @@ export function useMachineTerminalSession(params: Readonly<{
     }> | null>(null);
     const [exitCode, setExitCode] = React.useState<number | null>(retainedExit?.exitCode ?? null);
     const [exitSignal, setExitSignal] = React.useState<number | null>(retainedExit?.signal ?? null);
+    const [exitDetached, setExitDetached] = React.useState(retainedExit?.detached === true);
     const operationLifetime = admission.lifetime;
     React.useEffect(() => {
         if (status !== 'exited' || !params.readOnly || !operationLifetime?.isCurrent()) return;
@@ -169,7 +165,7 @@ export function useMachineTerminalSession(params: Readonly<{
         && ((status === 'error' && isTerminalAccessDenied(error))
             || ((status === 'error' || status === 'connecting') && hasEstablishedTerminalRef.current));
     const [terminalTitle, setTerminalTitle] = React.useState<string | null>(null);
-    const [terminalBell, setTerminalBell] = React.useState<string | null>(null);
+    const [terminalBell, setTerminalBell] = React.useState<EmbeddedTerminalPaneController['terminalBell']>(null);
     const mountedRef = React.useRef(false);
 
     React.useEffect(() => {
@@ -217,7 +213,6 @@ export function useMachineTerminalSession(params: Readonly<{
     const terminalRendererHandleRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
     const terminalPreviewDecoderRef = React.useRef(createTerminalUtf8ProjectionDecoder());
     const terminalStreamCarrierRef = React.useRef<ReturnType<typeof createMachineRpcTerminalStreamCarrier> | null>(null);
-    const terminalRendererAckDeliveryRef = React.useRef<TerminalRendererAckDelivery | null>(null);
     const terminalStreamRuntimeRef = React.useRef<TerminalStreamRuntime | null>(null);
     const terminalCreditStateRef = React.useRef<TerminalStreamCreditState | null>(null);
     const pendingRendererWriteRef = React.useRef<PendingRendererWrite | null>(null);
@@ -232,8 +227,6 @@ export function useMachineTerminalSession(params: Readonly<{
     const replaceCachedPreviewOnReplayRef = React.useRef(false);
     const terminalStreamDoneRef = React.useRef(false);
     const clearActiveTerminalStream = React.useCallback(() => {
-        terminalRendererAckDeliveryRef.current?.dispose();
-        terminalRendererAckDeliveryRef.current = null;
         terminalStreamCarrierRef.current = null;
         terminalStreamRuntimeRef.current = null;
         terminalCreditStateRef.current = null;
@@ -295,7 +288,7 @@ export function useMachineTerminalSession(params: Readonly<{
         hydrateOnRender: false,
         onPreviewOutput: params.onAttachedOutput ? onAttachedOutput : undefined,
     });
-    const recordTerminalExit = React.useCallback((exit?: Readonly<{ exitCode: number | null; signal: number | null }>) => {
+    const recordTerminalExit = React.useCallback((exit?: Readonly<{ exitCode: number | null; signal: number | null; detached?: true }>) => {
         const state = updateSurfaceState(current => ({
             ...current,
             exit: { ...(exit ?? current.exit ?? { exitCode: null, signal: null }), scope: attachmentScopeRef.current },
@@ -303,6 +296,7 @@ export function useMachineTerminalSession(params: Readonly<{
         if (state.exit) observedExitRef.current = { terminalKey: params.terminalKey, exit: state.exit };
         setExitCode(state.exit?.exitCode ?? null);
         setExitSignal(state.exit?.signal ?? null);
+        setExitDetached(state.exit?.detached === true);
         setStatus('exited');
     }, [params.terminalKey, updateSurfaceState]);
     const handleMissingTerminal = React.useCallback((code: string | null | undefined) => {
@@ -333,11 +327,12 @@ export function useMachineTerminalSession(params: Readonly<{
         terminalPreviewDecoderRef.current.reset();
         params.terminalRef.current?.clear();
         replaceSurfaceState(createEmptyTerminalSurfaceState());
+        setDetectedUrl(null);
         setTerminalTitle(null);
         setTerminalBell(null);
         setStatus('error');
         setError(code);
-    }, [clearActiveTerminalStream, params.terminalRef, replaceSurfaceState, resetAutoRetryState]);
+    }, [clearActiveTerminalStream, params.terminalRef, replaceSurfaceState, resetAutoRetryState, setDetectedUrl]);
     handleWithdrawalRef.current = code => {
         if (code !== 'terminal_cwd_denied' && !isTerminalAccessDenied(code)) return false;
         clearWithdrawnTerminal(code);
@@ -349,8 +344,7 @@ export function useMachineTerminalSession(params: Readonly<{
         writeGeneration?: number;
     }>) => {
         const state = terminalCreditStateRef.current;
-        const delivery = terminalRendererAckDeliveryRef.current;
-        if (!state || !delivery || input.terminalId !== terminalIdRef.current) {
+        if (!state || input.terminalId !== terminalIdRef.current) {
             return;
         }
         if (input.writeGeneration !== undefined && state.surfaceEpoch !== input.writeGeneration) {
@@ -368,7 +362,6 @@ export function useMachineTerminalSession(params: Readonly<{
             return;
         }
         terminalCreditStateRef.current = result.state;
-        delivery.enqueue(ack);
     }, [embeddedTerminalRendererId]);
     const replaceCachedPreviewWithReplay = React.useCallback((terminalId: string) => {
         if (!replaceCachedPreviewOnReplayRef.current) {
@@ -498,7 +491,7 @@ export function useMachineTerminalSession(params: Readonly<{
     const onBell = React.useCallback((label: string) => {
         const sanitized = sanitizeTerminalBell(label);
         void applyEmbeddedTerminalBellPolicy(sanitized);
-        setTerminalBell(sanitized || null);
+        setTerminalBell({ label: sanitized });
     }, []);
 
     const copySelection = React.useCallback((request?: Readonly<{
@@ -506,8 +499,13 @@ export function useMachineTerminalSession(params: Readonly<{
         text: string;
     }>) => {
         if (request?.source === 'remote-osc52') return;
-        const text = request?.text ?? (params.terminalRef.current?.hasSelection?.()
-            ? params.terminalRef.current.getSelectionText?.() ?? ''
+        const renderer = params.terminalRef.current;
+        if (!request && renderer?.copySelection) {
+            renderer.copySelection();
+            return;
+        }
+        const text = request?.text ?? (renderer?.hasSelection?.()
+            ? renderer.getSelectionText?.() ?? ''
             : '');
         if (text) void writeClipboard(text);
     }, [params.terminalRef, writeClipboard]);
@@ -605,9 +603,11 @@ export function useMachineTerminalSession(params: Readonly<{
                 ? knownExit : undefined;
             const retainOwnedExit = () => {
                 if (!preserveOwnedExit || !retainedExit) return false;
+                attachmentScopeRef.current = retainedExit.scope ?? null;
                 resetAutoRetryState();
                 setExitCode(retainedExit.exitCode);
                 setExitSignal(retainedExit.signal);
+                setExitDetached(retainedExit.detached === true);
                 setStatus('exited');
                 hydrateTerminalRendererIfNeeded();
                 return true;
@@ -647,6 +647,7 @@ export function useMachineTerminalSession(params: Readonly<{
                     knownExit = undefined;
                     cachedSurfaceState = createEmptyTerminalSurfaceState();
                     replaceSurfaceState(cachedSurfaceState);
+                    setDetectedUrl(null);
                 }
                 await hydrateCachedPreview(authority.scope);
                 return authority;
@@ -817,19 +818,17 @@ export function useMachineTerminalSession(params: Readonly<{
             setStatus(retainedExit ? 'exited' : 'connected');
             setExitCode(retainedExit?.exitCode ?? null);
             setExitSignal(retainedExit?.signal ?? null);
+            setExitDetached(retainedExit?.detached === true);
 
             const carrier = createMachineRpcTerminalStreamCarrier({
                 machineId: params.machineId,
                 serverId: scope?.serverId ?? params.serverId,
                 accountId: scope?.accountId,
+                sessionId: !workspace && !params.launch ? params.sessionId : undefined,
                 signal: interest.signal,
             });
             terminalStreamCarrierRef.current = carrier;
             flushPendingInput();
-            terminalRendererAckDeliveryRef.current = createTerminalRendererAckDelivery({
-                send: carrier.acknowledge,
-                onDiagnostic: reportTerminalRendererAckDeliveryDiagnostic,
-            });
             terminalCreditStateRef.current = createTerminalStreamCreditState({
                 terminalId: ensured.terminalId,
                 rendererId: embeddedTerminalRendererId,
@@ -896,7 +895,8 @@ export function useMachineTerminalSession(params: Readonly<{
                 onExit: (event) => {
                     writeDecodedStreamProjection(terminalPreviewDecoderRef.current.flush());
                     terminalStreamDoneRef.current = true;
-                    recordTerminalExit({ exitCode: event.exitCode, signal: event.signal });
+                    recordTerminalExit({ exitCode: event.exitCode, signal: event.signal,
+                        ...(event.detached ? { detached: true as const } : {}) });
                 },
             });
             terminalStreamRuntimeRef.current = runtime;
@@ -1091,8 +1091,6 @@ export function useMachineTerminalSession(params: Readonly<{
                 const pending = pendingRendererWriteRef.current;
                 if (pending) pendingRendererWriteRef.current = { ...pending,
                     deferredFrames: [], responseCursor: pending.nextCursor, responseDone: false };
-                terminalRendererAckDeliveryRef.current?.dispose();
-                terminalRendererAckDeliveryRef.current = null;
                 void resource.whenSettled().then(() => {
                     if (terminalStreamRuntimeRef.current === runtime) clearActiveTerminalStream();
                 });
@@ -1182,11 +1180,11 @@ export function useMachineTerminalSession(params: Readonly<{
         const terminalId = terminalIdRef.current;
         if (!terminalId) return true;
         const scope = attachmentScopeRef.current;
-        if (!scope || !await admissionRef.current.close(terminalId, scope)) return false;
+        if (!scope || !await admissionRef.current.close(terminalId, scope, !workspace && !params.launch ? params.sessionId : undefined)) return false;
         if (terminalIdRef.current !== terminalId) return false;
         terminalIdRef.current = null;
         return true;
-    }, [params.attachedTerminalId, params.closeOnUnmount, params.readOnly]);
+    }, [params.attachedTerminalId, params.closeOnUnmount, params.launch, params.readOnly, params.sessionId, workspace]);
 
     const dismissDetectedUrl = React.useCallback(() => {
         syncDetectedUrl(null);
@@ -1206,6 +1204,8 @@ export function useMachineTerminalSession(params: Readonly<{
         resumeRendererRead();
         pendingWritePreviewBytesRef.current.delete(getRendererWriteKey(pendingWrite));
         if (event.ackedByteOffset < expectedAckedByteOffset) {
+            // The producer has already advanced past these URL notices. Only the bytes can be replayed.
+            runtime.applyFrames(pendingWrite.deferredFrames.filter((frame) => frame.t === 'url'));
             const retryCursor = pendingWrite.nextCursor.mode === 'byte-offset'
                 ? pendingWrite.byteOffset
                 : cursorRef.current;
@@ -1317,6 +1317,9 @@ export function useMachineTerminalSession(params: Readonly<{
         updateSurfaceState,
     ]);
 
+    const outputBelongsToAccount = admission.lifetime?.isCurrent() === true
+        && areServerAccountScopesEqual(attachmentScopeRef.current, admission.lifetime.scope)
+        && (!params.readOnly || params.attachedTerminalId === terminalIdRef.current);
     return {
         // The reconnect attempt that follows a withdrawal has nothing left to reach.
         status: accessWithdrawn ? 'error' as const : status,
@@ -1337,9 +1340,8 @@ export function useMachineTerminalSession(params: Readonly<{
         errorReason: refusal !== null && refusal.code === error ? refusal.reason : undefined,
         exitCode,
         exitSignal,
-        outputRetention: admission.lifetime?.isCurrent()
-            && areServerAccountScopesEqual(attachmentScopeRef.current, admission.lifetime.scope)
-            && (!params.readOnly || params.attachedTerminalId === terminalIdRef.current)
+        exitDetached,
+        outputRetention: outputBelongsToAccount
             && outputRetention?.terminalId === terminalIdRef.current ? outputRetention : null,
         connectionLost: status === 'error' && hasEstablishedTerminalRef.current && !accessWithdrawn,
         machineAsleep: params.machineAsleep === true,
@@ -1352,7 +1354,7 @@ export function useMachineTerminalSession(params: Readonly<{
         copyInputDraft,
         resendInputDraft,
         discardInputDraft,
-        detectedUrl,
+        detectedUrl: outputBelongsToAccount && !accessWithdrawn ? detectedUrl : null,
         onInput,
         onPaste,
         onLink,
@@ -1378,25 +1380,6 @@ function isQueuedRendererWriteResult(
     result: ReturnType<NonNullable<EmbeddedTerminalRendererHandle['writeBytes']>>,
 ): result is Readonly<{ status: 'queued' }> {
     return typeof result === 'object' && result !== null && result.status === 'queued';
-}
-
-function reportTerminalRendererAckDeliveryDiagnostic(
-    diagnostic: TerminalRendererAckDeliveryDiagnostic,
-): void {
-    if (diagnostic.kind === 'delivery-suppressed') {
-        return;
-    }
-    if (diagnostic.kind === 'retry-scheduled') {
-        console.warn('[terminal-stream] renderer ACK delivery failed; retry scheduled', {
-            errorCode: diagnostic.errorCode,
-            retryAttempt: diagnostic.retryAttempt,
-        });
-        return;
-    }
-    console.warn('[terminal-stream] renderer ACK delivery failed; retry budget exhausted', {
-        errorCode: diagnostic.errorCode,
-        retryAttempts: diagnostic.retryAttempts,
-    });
 }
 
 function containsTerminalReplayOutput(frames: readonly TerminalStreamFrame[], terminalId: string): boolean {

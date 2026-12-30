@@ -20,6 +20,18 @@ type SettledAccount = Readonly<{ account: QualifiedConnectedAccountRef; accountM
 export const CONNECTED_ACCOUNT_ALREADY_CONNECTED_CODE = 'connected_account_already_connected';
 
 /** Credential CAS and lost-ack reconciliation, shared by portable and native hosts. */
+export function readConnectedAccountSettlementMetadata(request: ConnectedAccountAttemptSettlementRequest) {
+    return QualifiedConnectedAccountCredentialMetadataV4Schema.parse({
+        ...(request.credentialKind ? { kind: request.credentialKind } : {}),
+        ...(request.includesApiKey ? { includesApiKey: request.includesApiKey } : {}),
+        ...(request.accessMode ? { accessMode: request.accessMode } : {}),
+        ...(request.providerIdentity ? { providerIdentity: request.providerIdentity } : {}),
+        ...(request.authenticationProvenance ? { authenticationProvenance: request.authenticationProvenance } : {}),
+        displayName: request.displayName, scopes: request.scopes,
+        ...(request.scopeSelection ? { scopeSelection: request.scopeSelection } : {}),
+    });
+}
+
 export function createConnectedAccountCredentialSettlement(params: Readonly<{
     now(): number;
     resolveAccountMode(usage?: 'fresh-authority'): Promise<AccountMode>;
@@ -54,15 +66,21 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
 }>): Readonly<{
     settle(request: ConnectedAccountAttemptSettlementRequest): Promise<SettlementResult>;
     reconcile(request: ConnectedAccountAttemptSettlementRequest): Promise<SettlementResult>;
+    recoverHealth(intent: ConnectedAccountAttemptSettlementRequest['intent'],
+        basis: Pick<SettledAccount, 'account' | 'credentialRevision' | 'configurationRevision'>): Promise<void>;
 }> {
-    const publish = async (input: SettledAccount, request: ConnectedAccountAttemptSettlementRequest): Promise<SettlementResult> => {
-        if (request.intent === 'reconnect') {
+    const recoverHealth = async (intent: ConnectedAccountAttemptSettlementRequest['intent'],
+        input: Pick<SettledAccount, 'account' | 'credentialRevision' | 'configurationRevision'>) => {
+        if (intent === 'reconnect') {
             // Credential CAS retains prior health. Only a verified reconnect
             // settles its new revision as recovered before reporting success.
             await params.mutateCredentialHealth({ ref: input.account, expectedCredentialRevision: input.credentialRevision,
                 expectedConfigurationRevision: input.configurationRevision,
                 health: { v: 1, status: 'connected', reconnectRequired: false } });
         }
+    };
+    const publish = async (input: SettledAccount, request: ConnectedAccountAttemptSettlementRequest): Promise<SettlementResult> => {
+        await recoverHealth(request.intent, input);
         try { await params.onSettled?.({ ...input,
             ...(request.completionObservation ? { completionObservation: request.completionObservation } : {}),
         }); } catch { params.onPublicationFailure?.(); }
@@ -70,15 +88,7 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
     };
     const settle = async (request: ConnectedAccountAttemptSettlementRequest, reconciliation: boolean): Promise<SettlementResult> => {
         const account = { service: request.service, accountId: request.accountId };
-        const metadata = QualifiedConnectedAccountCredentialMetadataV4Schema.parse({
-            ...(request.credentialKind ? { kind: request.credentialKind } : {}),
-            ...(request.includesApiKey ? { includesApiKey: request.includesApiKey } : {}),
-            ...(request.accessMode ? { accessMode: request.accessMode } : {}),
-            ...(request.providerIdentity ? { providerIdentity: request.providerIdentity } : {}),
-            ...(request.authenticationProvenance ? { authenticationProvenance: request.authenticationProvenance } : {}),
-            displayName: request.displayName, scopes: request.scopes,
-            ...(request.scopeSelection ? { scopeSelection: request.scopeSelection } : {}),
-        });
+        const metadata = readConnectedAccountSettlementMetadata(request);
         let stagedConfiguration: unknown;
         if (request.stagedAccountConfigurationContent !== undefined) {
             if (request.intent !== 'connect' || request.expectedCredentialRevision !== null
@@ -288,5 +298,5 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
             }
         }
     };
-    return Object.freeze({ settle: request => settle(request, false), reconcile: request => settle(request, true) });
+    return Object.freeze({ settle: request => settle(request, false), reconcile: request => settle(request, true), recoverHealth });
 }

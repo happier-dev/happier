@@ -5,11 +5,13 @@ import {
     resolveScmUiPolicy,
     resolveSupportedDiffAreas,
 } from '@/scm/registry/scmUiBackendPlugin';
+import { createGitScmCapabilities } from '@happier-dev/protocol';
 import { inferScmRemoteTarget } from '@happier-dev/protocol/scm';
 
 export const gitScmUiPlugin: ScmUiBackendPlugin = {
     id: 'git',
     displayName: 'Git',
+    defaultDiffPreferenceModes: resolveSupportedDiffAreas(createGitScmCapabilities()),
     mapCapabilitiesToUiPolicy(snapshot) {
         return resolveScmUiPolicy(snapshot?.capabilities);
     },
@@ -55,6 +57,7 @@ export const gitScmUiPlugin: ScmUiBackendPlugin = {
     inferRemoteTarget(snapshot) {
         return inferScmRemoteTarget({
             upstream: snapshot?.branch.upstream,
+            upstreamTarget: snapshot?.branch.upstreamTarget,
             head: snapshot?.branch.head,
             allowHeadFallback: true,
         });

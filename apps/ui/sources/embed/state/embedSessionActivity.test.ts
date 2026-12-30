@@ -9,6 +9,7 @@ vi.mock('react-native-mmkv', () => {
         getString(key: string) { return kvStore.get(key); }
         set(key: string, value: string) { kvStore.set(key, value); }
         delete(key: string) { kvStore.delete(key); }
+        getAllKeys() { return [...kvStore.keys()]; }
         clearAll() { kvStore.clear(); }
     }
     return { MMKV };
@@ -26,7 +27,7 @@ describe('embed session activity', () => {
 
     it('reports idle, working and needs attention from the session awareness owner, once per change', () => {
         storage.getState().applySessions([createSessionFixture({ id: 's1', active: true, activeAt: NOW, updatedAt: NOW })]);
-        const seen: string[] = [];
+        const seen: Array<string | undefined> = [];
         const stop = watchEmbedSessionActivity({ sessionId: 's1', onActivity: (activity) => seen.push(activity), now: () => NOW });
 
         storage.getState().applySessions([createSessionFixture({ id: 's1', active: true, activeAt: NOW, updatedAt: NOW, thinking: true, thinkingAt: NOW })]);
@@ -41,13 +42,27 @@ describe('embed session activity', () => {
         expect(seen).toEqual(['idle', 'working', 'needs_attention']);
     });
 
+    it('clears activity when the displayed Session is deleted', () => {
+        storage.getState().applySessions([createSessionFixture({
+            id: 's1', active: true, activeAt: NOW, updatedAt: NOW, thinking: true, thinkingAt: NOW,
+        })]);
+        const onActivity = vi.fn();
+        const stop = watchEmbedSessionActivity({ sessionId: 's1', onActivity, now: () => NOW });
+
+        storage.getState().deleteSession('s1');
+        storage.getState().applySessions([createSessionFixture({ id: 's2', updatedAt: NOW })]);
+        stop();
+
+        expect(onActivity.mock.calls).toEqual([['working'], [undefined]]);
+    });
+
     it('reports a Session held by a blocking usage limit as needing attention', () => {
         storage.getState().applySessions([createSessionFixture({
             id: 's1', active: true, presence: 'online', activeAt: NOW, updatedAt: NOW,
             latestTurnStatus: 'failed', latestTurnStatusObservedAt: NOW,
             lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: NOW },
         })]);
-        const seen: string[] = [];
+        const seen: Array<string | undefined> = [];
         const stop = watchEmbedSessionActivity({ sessionId: 's1', onActivity: (activity) => seen.push(activity), now: () => NOW + 1 });
         stop();
 

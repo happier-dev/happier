@@ -46,6 +46,8 @@ export type TranscriptMessageCommitResult = Readonly<{
 
 export type RuntimeTranscriptProjectionSession = Readonly<{
   sessionId: string;
+  /** Recover the exact root assistant receipt when a Cloud reply already exists in the replay baseline. */
+  readCommittedCloudReplySequence?: (localId: string) => Promise<number | undefined>;
   /** Run-scoped transcript targets require a durable marker even for zero-output turns. */
   requiresDurableTurnCompletionMarker?: true;
   /** Joins the exact host publication only when its runtime listener received this completion. */
@@ -107,6 +109,7 @@ export async function commitRequiredRuntimeTranscriptMessage(params: Readonly<{
   eventKind: string;
   admission?: CommittedTranscriptAdmission;
   awaitDelivery?: boolean;
+  retainOnPersistenceFailure?: false;
   holderReplay?: HolderReplayCommit;
 }>): Promise<TranscriptMessageCommitResult> {
   assertRequiredTranscriptAdmission(params.admission, params.eventKind);
@@ -121,6 +124,7 @@ export async function commitRequiredRuntimeTranscriptMessage(params: Readonly<{
     ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
     ...(params.admission === undefined ? {} : { admission: params.admission }),
     ...(params.awaitDelivery === undefined ? {} : { awaitDelivery: params.awaitDelivery }),
+    ...(params.retainOnPersistenceFailure === undefined ? {} : { retainOnPersistenceFailure: params.retainOnPersistenceFailure }),
   };
   if (!params.session.enqueueAgentMessageCommitted) {
     throw new RuntimeTranscriptRequiredAdmissionError(

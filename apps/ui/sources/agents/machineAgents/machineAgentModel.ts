@@ -1,9 +1,9 @@
 import { buildMachineAgentInventoryKey, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import type { MachineAgent, MachineAgentConnectedService, MachineAgentSignIn } from './machineAgentTypes';
 import { resolveMachineAgentState } from './resolveMachineAgentState';
-import { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
+import { compareMachineAgentToStableVersionV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedServicesAccountGroupOptionsByServiceId } from '@happier-dev/agents';
+import type { ConnectedServicesAccountGroupOption, ConnectedServicesAccountGroupOptionsByServiceId } from '@happier-dev/agents';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { isSessionModelRefSourceBound, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -13,6 +13,15 @@ import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/conne
 import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 const NATIVE_LOGIN = { login_terminal: 'terminal', status_only: 'statusOnly', manual_only: 'manual', unsupported: 'unsupported' } as const;
+
+export function isSharedPoolMemberAvailable(
+    { teamId, resourceId }: NonNullable<ConnectedServicesAccountGroupOption['activeSharedSource']>,
+    resources: readonly TeamCredentialResourceCatalogEntryV1[] | undefined,
+): boolean {
+    const resource = resources?.find(candidate => candidate.id === resourceId && candidate.teamId === teamId);
+    return resource != null && readTeamCredentialDeliveryReadinessV1(resource.readiness, 'brokered').kind === 'available'
+        && resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'brokered');
+}
 
 export function resolveMachineAgentSignIn(input: Readonly<{
     native: MachineAgentInventoryItem['signIn'];
@@ -41,10 +50,7 @@ export function resolveMachineAgentSignIn(input: Readonly<{
             ? input.groupOptionsByServiceId?.[service.serviceId]?.find(group => group.groupId === binding.groupId)
             : undefined;
         if (group?.activeSharedSource) {
-            const { teamId, resourceId } = group.activeSharedSource;
-            const resource = input.teamCredentialResources?.find(candidate => candidate.id === resourceId && candidate.teamId === teamId);
-            const healthy = resource != null && readTeamCredentialDeliveryReadinessV1(resource.readiness, 'brokered').kind === 'available'
-                && resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'brokered');
+            const healthy = isSharedPoolMemberAvailable(group.activeSharedSource, input.teamCredentialResources);
             return { ...service, connected: true, healthy, profileLabel: group.label };
         }
         const profileId = binding.selection === 'profile' ? binding.profileId : group?.activeProfileId;
@@ -213,13 +219,16 @@ export function projectMachineAgent(input: Readonly<{
         && !(input.installedCheckedAt !== undefined && input.installedCheckedAt > input.job.startedAtMs)
         ? { installed: input.job.intent !== 'uninstall', version: input.job.intent === 'uninstall' ? null : input.job.outcome.version }
         : null;
+    const version = settled ? settled.version ?? (settled.installed ? facts?.version ?? null : null) : facts?.version ?? null;
+    const latestVersion = facts?.latestVersion ?? null;
+    const versionOrder = compareMachineAgentToStableVersionV1({ version, latestVersion });
     const stale = input.stale || Boolean(input.unavailableReason);
     // The daemon keeps its last job. A failed install or update has nothing left to recover once a later probe reports
     // what it was for, which is how work done outside Happier shows up. An unread version proves nothing.
     const recoveredOutsideJob = input.job?.outcome?.kind === 'failed' && !stale && facts?.installed === true && facts.version !== null
         && input.factsCheckedAt !== undefined && input.factsCheckedAt > input.job.startedAtMs
         && (input.job.intent === 'install' && facts.dependencies.every(dependency => dependency.installed)
-            || input.job.intent === 'update' && (facts.version === facts.latestVersion || isNewerVersion(facts.latestVersion, facts.version)))
+            || input.job.intent === 'update' && (version === latestVersion || versionOrder === 0 || versionOrder === 1))
         && (observedScope === undefined || input.job.executionScope === undefined || input.job.executionScope === observedScope);
     const agent = {
         agentId: input.agentId, title: input.title,
@@ -228,7 +237,8 @@ export function projectMachineAgent(input: Readonly<{
         ...(facts?.fit ? { fit: facts.fit } : {}),
         ...(facts?.runsInSessionTarget !== undefined ? { runsInSessionTarget: facts.runsInSessionTarget } : {}),
         installed: settled ? settled.installed : input.installed ?? facts?.installed ?? false,
-        version: settled ? settled.version ?? (settled.installed ? facts?.version ?? null : null) : facts?.version ?? null, latestVersion: facts?.latestVersion ?? null,
+        version, latestVersion,
+        ...(versionOrder === -1 ? { updateAvailable: true as const } : {}),
         update: facts?.update ?? null,
         // An absent probe must remain absent; the fallback only supplies display defaults.
         signIn: { ...resolveMachineAgentSignIn({ native: facts?.signIn ?? { status: 'unknown', loginSupport: 'unsupported' }, connectedServices: input.connectedServices }), native: facts?.signIn },

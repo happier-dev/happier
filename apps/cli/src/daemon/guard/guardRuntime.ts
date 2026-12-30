@@ -5,13 +5,13 @@ import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines
 import type { SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustainedV1';
 import { effectiveMachineMemoryPressureV1, isMachineMemoryScarceV1, MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
-import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
+import type { MachineVitalsMinuteRecordV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 import type { MachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
 import { equalProcessStart } from '../processes/ownership/types';
 import type { ActivityLog } from './activityLog';
-import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate, type IdlePlanningDemand } from './guardPlanner';
+import { guardEpisodeTargetKey, guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate, type IdlePlanningDemand } from './guardPlanner';
 
 /**
  * The memory rule acts only under real memory scarcity (owner ruling 2026-11-12, "only under memory pressure";
@@ -22,12 +22,6 @@ import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, project
  */
 export const GUARD_SCARCE_AVAILABLE_PERCENT = MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT;
 export const isGuardMemoryScarce = isMachineMemoryScarceV1;
-/**
- * A kernel pressure level needs the scarcity line as well. Windows has no such level (source `none`), only its own
- * low-memory signal and the commit limit, and allocations fail there however much physical memory is free.
- */
-const mayGuardActOnPressure = (memory: Extract<MachineVitalsSampleV1['memory'], { reported: true }>) =>
-  memory.pressure.source === 'none' || isGuardMemoryScarce(memory);
 
 export type GuardPolicyWorkPlan = Readonly<{ nextAt?: number;
   run?: () => Promise<void | Readonly<{ errors: readonly unknown[] }>>; errors?: readonly unknown[] }>;
@@ -103,10 +97,16 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     const memory = input.vitals.state().state === 'reporting' && sample && sample.sampledAt >= minute && sample.memory.reported
       ? sample.memory : null;
     const level = memory ? effectiveMachineMemoryPressureV1(memory) : 'not_reported';
-    const holds = (value: string) => value === 'critical' || policy.actAt === 'elevated' && value === 'elevated';
-    const pressureHigh = memory !== null && holds(level) && mayGuardActOnPressure(memory);
+    // Windows supplies an effective low-memory/commit signal independent of physical RAM.
+    const holds = (value: MachineVitalsMinuteRecordV1['lvl'], availableBytes: number | null) =>
+      (value === 'critical' || policy.actAt === 'elevated' && value === 'elevated') && memory !== null
+      && (memory.pressure.source === 'none' || availableBytes !== null
+        && isGuardMemoryScarce({ totalBytes: memory.totalBytes, availableBytes }));
+    const holdsMinute = (record: MachineVitalsMinuteRecordV1) =>
+      holds(record.lvl, memory !== null && record.memMax !== null ? memory.totalBytes - record.memMax : null);
+    const pressureHigh = holds(level, memory?.availableBytes ?? null);
     const pressureLow = memory !== null && level !== 'not_reported' && !pressureHigh;
-    return { sample, memory, minute, holds, pressureLevel: level, pressureHigh, pressureLow };
+    return { sample, memory, minute, holdsMinute, pressureLevel: level, pressureHigh, pressureLow };
   };
   /** The get/watch and execution planner consume these same observed native facts. */
   const observeFacts = (facts: GuardFacts): GuardFacts => {
@@ -242,7 +242,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     episode.notified = true;
   };
   const fail = async (candidate: GuardCandidate, reason: string) => {
-    episode?.failed.add(guardTargetRef(candidate));
+    episode?.failed.add(guardEpisodeTargetKey(candidate.target));
     await record({ ...entryFor(candidate, 'stop_failed', 'failed'), note: reason });
   };
   const waitForChange = (observed: number, signal: AbortSignal) => new Promise<void>(resolve => {
@@ -343,7 +343,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
             const facts = currentFacts;
             const plan = planMemory(facts, memoryPolicy, now());
             // Read after owner I/O so scarcity and the minute belong to the same observation.
-            const { sample, memory, minute, holds, pressureLevel, pressureHigh, pressureLow } = readPressure(memoryPolicy);
+            const { sample, memory, minute, holdsMinute, pressureLevel, pressureHigh, pressureLow } = readPressure(memoryPolicy);
             const records = input.vitals.minutes(now() - memoryPolicy.sustainMs - 60000);
             const paused = memoryPolicy.pausedUntil !== null && memoryPolicy.pausedUntil > now();
             if (paused) nextAt = nextAt === undefined ? memoryPolicy.pausedUntil! : Math.min(nextAt, memoryPolicy.pausedUntil!);
@@ -395,7 +395,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
               if (input.vitals.state().state !== 'reporting' || memory !== null && pressureLevel === 'not_reported'
                 || records.at(-1)?.t === minute && records.at(-1)?.lvl === 'not_reported') await clearWarning();
             } else {
-              const sustained = isSustainedV1({ records, now: now(), sustainMs: memoryPolicy.sustainMs, holds: record => holds(record.lvl) });
+              const sustained = isSustainedV1({ records, now: now(), sustainMs: memoryPolicy.sustainMs, holds: holdsMinute });
               if (!episode && sustained.sustained) episode = { id: randomUUID(), since: sustained.since!,
                 level: pressureLevel === 'critical' ? 'critical' : 'elevated',
                 failed: new Set(), freedBytes: 0, entries: [], notified: false, exhausted: false };
@@ -445,16 +445,15 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                   const fireGuardPolicy = input.readPolicy();
                   const firePolicy = fireGuardPolicy.memoryGuard;
                   const fireCandidate = fireFacts ? planMemory(fireFacts, firePolicy, now()).next : candidate;
-                  const fireSample = input.vitals.latest();
-                  const fireMemory = input.vitals.state().state === 'reporting' && fireSample
-                    && fireSample.sampledAt >= Math.floor(now() / 60000) * 60000 && fireSample.memory.reported ? fireSample.memory : null;
+                  const firePressure = readPressure(firePolicy);
+                  const fireMemory = firePressure.memory;
                   if (!firePolicy.enabled || firePolicy.pausedUntil !== null && firePolicy.pausedUntil > now()
                     || JSON.stringify(firePolicy) !== JSON.stringify(memoryPolicy)
                     || candidate.kind === 'session' && (warning !== stoppingWarning
                       || fireGuardPolicy.idleSessions.warnBeforeMs !== policy.idleSessions.warnBeforeMs)
-                    || !fireMemory || !holds(effectiveMachineMemoryPressureV1(fireMemory)) || !mayGuardActOnPressure(fireMemory)
+                    || !fireMemory || !firePressure.pressureHigh
                     || !isSustainedV1({ records: input.vitals.minutes(now() - firePolicy.sustainMs - 60000), now: now(),
-                      sustainMs: firePolicy.sustainMs, holds: record => holds(record.lvl) }).sustained
+                      sustainMs: firePolicy.sustainMs, holds: firePressure.holdsMinute }).sustained
                     || !fireCandidate || fireCandidate.kind !== candidate.kind || guardTargetRef(fireCandidate) !== guardTargetRef(candidate)
                     || fireCandidate.kind !== 'session_host' && candidate.kind !== 'session_host'
                       && fireCandidate.settledAt !== candidate.settledAt) { await clearWarning(); changed(); continue; }

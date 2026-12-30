@@ -24,6 +24,9 @@ const {
   ...CURSOR_AGENT_SETTINGS_DECLARATION
 } = CURSOR_AGENT_SETTINGS_CONTRIBUTION;
 
+/** The Home reads the cloud picture limits here; the App reads the same object through `ui/descriptor.ts`. */
+export { CURSOR_CLOUD_UI } from './ui/cloud.js';
+
 export const CURSOR_PLUGIN = definePlugin({
   ui: { translations: [
     { locale: 'en', resourceId: 'i18n-en' },
@@ -90,6 +93,7 @@ export const CURSOR_PLUGIN = definePlugin({
         ui: { iconResourceId: 'agent-mark' },
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'subscription',
@@ -107,7 +111,7 @@ export const CURSOR_PLUGIN = definePlugin({
             accountDirectSave: { fieldKeys: { token: 'apiKey' } },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
-            fields: [{ id: 'token', title: { key: 'plugins.cursor.text.cursorApiKey', fallback: 'Cursor API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
+            fields: [{ id: 'token', title: { key: 'plugins.cursor.text.cursorApiKey', fallback: 'Cursor API key' }, schema: { type: 'string', minLength: 1, pattern: '\\S' }, secret: true }],
           }, {
             id: 'native-import', kind: 'manual', title: { key: 'plugins.cursor.text.importCursorLogin', fallback: 'Import Cursor login' }, credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,

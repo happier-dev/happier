@@ -13,7 +13,9 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 export function observeHostedAnalyticsChanges(input: Readonly<HostedAnalyticsSourceAddressV1 & {
   lifetime: ServerAccountScopeLifetime;
   signal?: AbortSignal;
-}>, invalidate: () => void): () => void {
+}>, invalidate: () => void,
+  onWatchResult?: (failure: string | null, retry: () => void) => void,
+): () => void {
   const controller = new AbortController();
   const signal = controller.signal;
   const { lifetime } = input;
@@ -49,7 +51,7 @@ export function observeHostedAnalyticsChanges(input: Readonly<HostedAnalyticsSou
     if (retired || !current()) { socket.disconnect(); return; }
     const watch = bindHostedAnalyticsChanges({
       socket, socketId: () => socket.getSocketId(), source: { serverId, environmentId },
-      subscriptionId: randomUUID(), signal, timeoutMs: connection.timeoutMs, isCurrent: current, invalidate,
+      subscriptionId: randomUUID(), signal, timeoutMs: connection.timeoutMs, isCurrent: current, invalidate, onWatchResult,
     });
     release = () => {
       release = undefined;
@@ -57,7 +59,11 @@ export function observeHostedAnalyticsChanges(input: Readonly<HostedAnalyticsSou
       finally { socket.disconnect(); }
     };
     watch.declare();
-  }), { onError: () => { if (current()) invalidate(); } });
+  }), { onError: () => {
+    if (!current()) return;
+    onWatchResult?.('hosted_analytics_watch_unavailable', () => { if (current()) attach(); });
+    invalidate();
+  } });
   if (current()) attach();
   return () => {
     retirement.dispose();

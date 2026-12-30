@@ -1,23 +1,28 @@
 import * as React from 'react';
-import type { LocalServiceInventorySnapshotV1, LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceSessionProgramSummaryV1Schema, type LocalServiceInventorySnapshotV1, type LocalServiceSessionProgramSummaryV1, type SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
+import { applyLocalServiceInventorySnapshot, createLocalServiceInventoryState, type LocalServiceInventoryState } from '@/sync/domains/local/services/inventory/store';
+import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 
-const sessionSummaryMock = vi.fn<() => LocalServiceSessionProgramSummaryV1 | null>();
-let backgroundPrograms: readonly SessionBackgroundProgramV1[] = [];
+const sessionSummaryMock = vi.fn<(input: { enabled: boolean; includePrograms?: boolean }) => LocalServiceSessionProgramSummaryV1 | null>();
+let backgroundPrograms: NonNullable<LocalServiceInventoryState['backgroundPrograms']> = [];
 let recordedProgramFailures: LocalServiceInventorySnapshotV1['recordedProgramFailures'];
+let inventoryGeneration: number | null;
+let inventoryRefreshState: LocalServiceInventoryState['refreshState'];
 const onlinePresence: MachinePresenceSummary = { reachability: 'reachable', name: 'devbox', homeDir: null };
 let machinePresence = onlinePresence;
 const useLiveFeedsMock = vi.fn((_: { observe?: boolean }) => ({
     inventoryState: {
         summary: null,
         machineId: 'machine-1',
-        generatedAt: 1,
-        refreshState: 'idle',
+        generatedAt: inventoryGeneration,
+        refreshState: inventoryRefreshState,
         rowIds: ['row-1'],
         rowsById: new Map(),
         diagnostics: [],
@@ -58,7 +63,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
     }),
 );
 vi.mock('@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSummary', () => ({
-    useLocalServiceSessionProgramSummary: () => sessionSummaryMock(),
+    useLocalServiceSessionProgramSummary: (input: { enabled: boolean }) => sessionSummaryMock(input),
 }));
 vi.mock('@/components/sessions/model/useMachinePresenceSummary', () => ({
     useMachinePresenceSummary: () => machinePresence,
@@ -121,6 +126,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
         sessionSummaryMock.mockReset();
         sessionSummaryMock.mockReturnValue(null);
         backgroundPrograms = [];
+        inventoryGeneration = 1;
+        inventoryRefreshState = 'idle';
         useLiveFeedsMock.mockClear();
         buildRowsMock.mockReset();
         buildRowsMock.mockReturnValue([]);
@@ -161,6 +168,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-vite',
                 scope: 'thisSession',
                 title: 'vite',
+                appName: 'vite',
                 port: 5173,
                 portLabel: ':5173',
                 scheme: 'http',
@@ -197,6 +205,275 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
     });
 
+    it('labels two ports from one Program as previews for a guest and preserves the unlisted notice', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const ports = [4321, 4322];
+        buildRowsMock.mockReturnValue(ports.map(port => {
+            const target = launchTargetFixture({
+                id: `inventory:listener-${port}`, title: `Preview ${port}`, source: 'inventory_entry',
+                sourceClass: { kind: 'inventory_entry', inventoryEntryId: `listener-${port}` }, actions: ['open_preview'],
+            });
+            return {
+                id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
+                port, portLabel: `:${port}`, host: 'localhost', workspaceLabel: '/guest',
+                processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
+                primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+            } satisfies ServiceRow;
+        }));
+        const panel = (open: boolean) => <SessionHeaderRunningProgramsPill
+            sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1"
+            available open={open} fromOverflow={false} onOpenChange={() => {}} />;
+        // A single Program can expose both ports in the guest summary.
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports });
+        const screen = await renderScreen(panel(false));
+        expect(screen.getTextContent()).toContain('2 previews');
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe('2 previews');
+
+        sessionSummaryMock.mockReturnValue({ runningCount: 3, ports });
+        await screen.update(panel(false));
+        expect(screen.getTextContent()).toBe('2 previews');
+        await screen.update(panel(true));
+        for (const port of ports) {
+            expect(screen.findByTestId(`session-program-row-inventory:listener-${port}`)).not.toBeNull();
+        }
+        expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
+
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports });
+        await screen.update(panel(true));
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe('2 previews');
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+
+        sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [ports[0]] });
+        await screen.update(panel(false));
+        expect(screen.getTextContent()).toBe('1 preview');
+    });
+
+    it('distinguishes same-name guest programs by PID and stops the selected occurrence', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        sessionSummaryMock.mockImplementation(({ enabled, includePrograms }) => enabled ? LocalServiceSessionProgramSummaryV1Schema.parse({
+            runningCount: 1, ports: [],
+            ...(includePrograms ? { programs: [
+                { id: 'guest-worker', label: 'Worker', pid: 2101, ports: [] },
+                { id: 'guest-worker-two', label: 'Worker', pid: 2102, ports: [] },
+                { id: 'older-worker', label: 'Sleep', ports: [] },
+            ] } : {}),
+        }) : null);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        const rowText = (id: string) => {
+            const row = screen.findByTestId(`session-program-row-${id}`);
+            if (!row) throw new Error(`Missing program row ${id}`);
+            return screen.getTextContent(row);
+        };
+        expect(rowText('guest-worker')).toContain(t('localServices.runningPrograms.pid', { pid: 2101 }));
+        expect(rowText('guest-worker-two')).toContain(t('localServices.runningPrograms.pid', { pid: 2102 }));
+        expect(rowText('older-worker')).toContain('Sleep');
+        expect(rowText('older-worker')).not.toContain('PID');
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+        await screen.pressByTestIdAsync('session-program-stop-guest-worker-two');
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({
+            kind: 'background_program', id: 'guest-worker-two', sessionId: 'sess-1',
+        });
+    });
+
+    it('labels a preview on a shared computer in compact chrome before requesting inventory', async () => {
+        const machine = createMachineFixture({ id: 'guest-machine', isShared: true });
+        const { machineListByServerId, machineRecordsByServerId, machineListStatusByServerId } = storage.getState();
+        storage.setState({
+            machineListByServerId: { ...machineListByServerId, 'server-1': [machine] },
+            machineRecordsByServerId: { ...machineRecordsByServerId, 'server-1': { [machine.id]: machine } },
+            machineListStatusByServerId: { ...machineListStatusByServerId, 'server-1': 'idle' },
+        });
+        try {
+            inventoryGeneration = null;
+            sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [4321] });
+            const screen = await renderScreen(
+                <DetailsTabHeaderActionsCompactContext.Provider value>
+                    <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId={machine.id} />
+                </DetailsTabHeaderActionsCompactContext.Provider>,
+            );
+            expect(screen.getTextContent()).toBe('1 preview');
+            expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel).toBe('1 preview');
+            expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
+        } finally {
+            storage.setState({ machineListByServerId, machineRecordsByServerId, machineListStatusByServerId });
+        }
+    });
+
+    it.each([true, false])('tells a guest that nothing runs once their own summary is known: %s', async (known) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        sessionSummaryMock.mockReturnValue(known ? { runningCount: 0, ports: [] } : null);
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+                serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />,
+        );
+        expect(screen.findByTestId('session-running-programs-empty') !== null).toBe(known);
+        expect(screen.getTextContent().includes(t('localServices.inventory.errorTitle'))).toBe(!known);
+    });
+
+    it.each([false, true])('explains the guest’s hidden worker with a listener present: %s', async (withListener) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const target = launchTargetFixture({ id: 'guest-listener', title: 'Guest listener', source: 'inventory_entry',
+            actions: ['open_preview', 'register_preview'] });
+        const listener = {
+            id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
+            port: 4321, portLabel: ':4321', host: 'localhost', workspaceLabel: '/guest',
+            processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
+            primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+        } satisfies ServiceRow;
+        const foreignListener = { ...listener, id: 'owner-listener', title: 'Owner listener', appName: 'Owner listener', scope: 'workspace' } satisfies ServiceRow;
+        const worker = {
+            ...listener, id: 'guest-worker', title: 'Guest worker', appName: 'Guest worker', primaryAction: null,
+            scheme: null, port: undefined, portLabel: null, host: null,
+            target: launchTargetFixture({ id: 'guest-worker', title: 'Guest worker', source: 'managed_service', actions: ['manage'] }),
+        } satisfies ServiceRow;
+        sessionSummaryMock.mockImplementation(({ enabled }) => enabled
+            ? withListener ? { runningCount: 2, ports: [4321] } : { runningCount: 1, ports: [] }
+            : null);
+        buildRowsMock.mockReturnValue(withListener ? [worker, listener, foreignListener] : [worker, foreignListener]);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        expect(screen.getTextContent()).toBe(withListener ? '1 preview' : 'Something is running');
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
+        expect(screen.findByTestId('session-program-row-guest-worker')).toBeNull();
+        expect(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        expect(screen.findByTestId('session-program-row-owner-listener')).toBeNull();
+        expect(screen.findByTestId('session-running-programs-stop-all')).toBeNull();
+        expect(screen.findByTestId('session-program-stop-guest-listener')).toBeNull();
+        expect(screen.findByTestId('session-program-restart-guest-listener')).toBeNull();
+        if (withListener) {
+            await screen.pressByTestIdAsync('session-program-open-preview-guest-listener');
+            expect(openInBrowserMock).toHaveBeenCalledWith(target);
+        }
+    });
+
+    it.each(['second address', 'managed preview'] as const)('explains a hidden guest worker alongside a %s', async (extra) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const target = launchTargetFixture({ id: 'guest-listener', title: 'Guest listener', source: 'inventory_entry',
+            actions: ['open_preview', 'register_preview'] });
+        const listener = {
+            id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
+            port: 4321, portLabel: ':4321', host: '127.0.0.1', workspaceLabel: '/guest',
+            processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
+            primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+        } satisfies ServiceRow;
+        const extraTarget = extra === 'second address'
+            ? { ...target, id: 'extra', title: 'IPv6 listener' }
+            : launchTargetFixture({ id: 'extra', title: 'Managed preview', source: 'managed_service', actions: ['open_preview'] });
+        const extraListener = {
+            ...listener, id: extraTarget.id, title: extraTarget.title, appName: extraTarget.title, target: extraTarget,
+            primaryAction: { kind: 'open', openTarget: extraTarget },
+            ...(extra === 'second address' ? { host: '::1' } : { port: 8080, portLabel: ':8080' }),
+        } satisfies ServiceRow;
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [4321] });
+        buildRowsMock.mockReturnValue([listener, extraListener]);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-program-row-extra')).not.toBeNull();
+        expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
+    });
+
+    it.each([
+        ['first load', null, 'refreshing', false],
+        ['first read failure', null, 'error', false],
+        ['offline before the first read', null, 'idle', true],
+        ['watch failure after a read', 1, 'error', false],
+    ] as const)('keeps owner controls and omits the guest notice during %s', async (_label, generation, refreshState, offline) => {
+        inventoryGeneration = generation;
+        inventoryRefreshState = refreshState;
+        if (offline) machinePresence = { ...onlinePresence, reachability: 'unreachable', lastSeenAt: Date.now() };
+        // The computer names the programs to everybody who opens the panel, its owner included.
+        sessionSummaryMock.mockImplementation(({ includePrograms }) => ({ runningCount: 2, ports: [4321], ...(includePrograms ? { programs: [] } : {}) }));
+        const terminalView = { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'term', terminalKey: 'key', cwd: '/repo', sessionId: 'sess-1' } as const;
+        const target = launchTargetFixture({ id: 'managed', title: 'Managed', source: 'managed_service',
+            actions: ['manage'], terminalView });
+        const row = {
+            id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
+            port: 4321, portLabel: ':4321', host: 'localhost', workspaceLabel: '/repo',
+            processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.managed',
+            primaryAction: null, target, internal: false,
+        } satisfies ServiceRow;
+        buildRowsMock.mockReturnValue([row, { ...row, id: 'failed', status: 'failed' }]);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+        expect(screen.findByTestId('session-program-stop-managed')).not.toBeNull();
+        expect(screen.findByTestId('session-program-restart-failed')).not.toBeNull();
+        expect(screen.findByTestId('session-program-show-output-failed')).not.toBeNull();
+    });
+
+    it('waits for the first successful read before showing an empty list from overflow', async () => {
+        const panel = () => <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+            serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />;
+        inventoryGeneration = null;
+        const screen = await renderScreen(panel());
+        expect.soft(screen.getTextContent()).toContain(t('localServices.inventory.loadingTitle'));
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        inventoryRefreshState = 'refreshing';
+        await screen.update(panel());
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        inventoryGeneration = 1;
+        inventoryRefreshState = 'idle';
+        await screen.update(panel());
+        expect(screen.findHostByTestId('session-running-programs-empty')).not.toBeNull();
+    });
+
+    it('keeps the known exit visible when the first inventory read fails', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'error';
+        sessionSummaryMock.mockReturnValue({ runningCount: 0, exitedCount: 1, ports: [] });
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+                serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />,
+        );
+        const bodyText = screen.getTextContent();
+        expect.soft(bodyText).toContain(t('localServices.inventory.errorTitle'));
+        expect.soft(bodyText).toContain(`1 ${t('localServices.runningPrograms.exited', { count: 1 })}`);
+        expect(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+    });
+
+    it('explains an offline first open and makes the failed program output available after reconnect', async () => {
+        const panel = () => <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+            serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />;
+        inventoryGeneration = null;
+        machinePresence = { ...onlinePresence, reachability: 'unreachable' };
+        const screen = await renderScreen(panel());
+        expect.soft(screen.getTextContent()).toContain(t('localServices.runningPrograms.offlineTitle', { machine: 'devbox' }));
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
+
+        machinePresence = onlinePresence;
+        inventoryRefreshState = 'refreshing';
+        await screen.update(panel());
+        expect.soft(screen.getTextContent()).toContain(t('localServices.inventory.loadingTitle'));
+        expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: true }));
+
+        inventoryGeneration = 1;
+        inventoryRefreshState = 'idle';
+        recordedProgramFailures = [{ terminalId: 'failed-terminal', terminalKey: 'recorded-command',
+            sessionId: 'sess-1', cwd: '/repo', ended: true, exit: { exitCode: 17, signal: null } }];
+        await screen.update(panel());
+        expect(screen.findByTestId('session-running-programs-disconnected')).toBeNull();
+        await screen.pressByTestIdAsync('session-program-show-output-terminal:failed-terminal');
+        expect(onShowServiceTerminalMock).toHaveBeenCalledWith({ terminalView: expect.objectContaining({ terminalId: 'failed-terminal' }) });
+    });
+
     it('keeps last-known Session workers visible when the machine is unreachable and disables Stop', async () => {
         machinePresence = { ...onlinePresence, reachability: 'unreachable', lastSeenAt: Date.now() - 240_000 };
         sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
@@ -229,6 +506,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-detected',
                 scope: 'thisSession',
                 title: 'detected-http',
+                appName: 'detected-http',
                 portLabel: ':8080',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -246,6 +524,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-launcher',
                 scope: 'thisSession',
                 title: 'dev-script',
+                appName: 'dev-script',
                 portLabel: ':3000',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -263,6 +542,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-managed',
                 scope: 'thisSession',
                 title: 'managed-api',
+                appName: 'managed-api',
                 portLabel: ':4000',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -310,6 +590,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-managed-1',
                 scope: 'thisSession',
                 title: 'managed-api',
+                appName: 'managed-api',
                 portLabel: ':4000',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -327,6 +608,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-detected-1',
                 scope: 'thisSession',
                 title: 'detected-http',
+                appName: 'detected-http',
                 portLabel: ':8080',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -345,6 +627,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-observed',
                 scope: 'thisSession',
                 title: 'observed-http',
+                appName: 'observed-http',
                 portLabel: null,
                 scheme: null,
                 host: null,
@@ -403,27 +686,32 @@ describe('SessionHeaderRunningProgramsPill', () => {
         });
     });
 
-    it('opens the listening program before scheme detection and stops the exact Session program', async () => {
+    it('opens either port of one Program before scheme detection and stops the exact Session program', async () => {
         const inventoryId = 'listener-1';
         const backgroundId = 'bg:sess-1:term-1:7711';
         const target = launchTargetFixture({ id: `inventory:${inventoryId}`, title: 'HTTP worker', source: 'inventory_entry', actions: ['open'],
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } });
         const secondaryTarget = launchTargetFixture({ id: 'inventory:listener-2', title: 'HTTP worker auxiliary listener', source: 'inventory_entry', actions: ['open'],
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-2' } });
-        buildRowsMock.mockReturnValue([{
-            id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: null,
-            portLabel: ':8080', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
-            sourceLabel: 'localServices.source.detected', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
-        }, {
-            id: secondaryTarget.id, scope: 'thisSession', title: 'HTTP worker auxiliary listener', status: 'running', scheme: null,
-            portLabel: ':9090', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
-            sourceLabel: 'localServices.source.detected', primaryAction: null, target: secondaryTarget, internal: false,
-        }]);
-        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [8080, 9090] });
+        const otherTarget = launchTargetFixture({ id: 'inventory:listener-3', title: 'Admin server', source: 'inventory_entry', actions: ['open'],
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-3' } });
+        const { buildLocalServiceRows } = await vi.importActual<typeof import('@/sync/domains/local/services/serviceRow')>(
+            '@/sync/domains/local/services/serviceRow',
+        );
+        const launchTargets = ([[otherTarget, 7070], [target, 8080], [secondaryTarget, 9090]] as const).map<ServiceRow['target']>(([entry, port]) => ({
+            ...entry, sessionId: 'sess-1', subtitle: `127.0.0.1:${port}`, actions: ['register_preview'],
+        }));
+        buildRowsMock.mockReturnValue(buildLocalServiceRows({
+            inventoryRows: [], launchTargets, sessionId: 'sess-1', scope: 'workspace',
+        }));
+        sessionSummaryMock.mockReturnValue({ runningCount: 3, ports: [7070, 8080, 9090] });
         backgroundPrograms = [{ id: backgroundId, sessionId: 'sess-1', terminalId: 'term-1', restartTerminalKey: 'web',
-            workspacePath: '/repo', pid: 7711, command: 'node server.js', label: 'HTTP worker', status: 'running',
+            workspacePath: '/repo', pid: 7711, command: 'node server.js', label: 'node', status: 'running',
             ports: [{ port: 8080, inventoryId, address: '127.0.0.1', addressLabel: ':8080', protocol: 'tcp' },
                 { port: 9090, inventoryId: 'listener-2', address: '127.0.0.1', addressLabel: ':9090', protocol: 'tcp' }] },
+        { id: 'bg:admin', sessionId: 'sess-1', workspacePath: '/repo', pid: 7733, command: 'node admin.js',
+            label: 'node', status: 'running',
+            ports: [{ port: 7070, inventoryId: 'listener-3', address: '127.0.0.1', addressLabel: ':7070', protocol: 'tcp' }] },
         { id: 'bg:raw', sessionId: 'sess-1', terminalId: 'raw', workspacePath: '/repo', pid: 7722, command: 'node raw.js',
             label: 'Raw worker', status: 'running', ports: [] }];
         const screen = await renderScreen(<ProgramsHeader
@@ -431,17 +719,27 @@ describe('SessionHeaderRunningProgramsPill', () => {
         />);
 
         expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
-            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 2, ports: ':8080 :9090' }));
+            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 3, ports: ':7070 :8080 :9090' }));
         await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.getTextContent()).toContain('HTTP worker');
+        expect(screen.getTextContent()).toContain('Admin server');
+        expect(screen.getTextContent()).toContain('Raw worker');
         expect(screen.getTextContent()).not.toContain('HTTP worker auxiliary listener');
-        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}`);
-        expect(openInBrowserMock).toHaveBeenCalledWith(target);
+        openInBrowserMock.mockResolvedValue({ status: 'succeeded' });
+        await screen.pressByTestIdAsync(`session-program-open-preview-${otherTarget.id}`);
+        expect(openInBrowserMock).toHaveBeenLastCalledWith(launchTargets[0]);
+        openInBrowserMock.mockResolvedValueOnce({ status: 'denied', reasonCode: 'preview_unavailable' });
+        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}-${target.id}`);
+        expect(openInBrowserMock).toHaveBeenLastCalledWith(launchTargets[1]);
+        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}-${secondaryTarget.id}`);
+        expect(openInBrowserMock).toHaveBeenLastCalledWith(launchTargets[2]);
+        expect(screen.findByTestId(`session-program-stop-${secondaryTarget.id}`)).toBeNull();
         await screen.pressByTestIdAsync(`session-program-restart-${target.id}`);
-        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'term-1', terminalKey: 'web' });
+        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'term-1', terminalKey: 'web', sessionId: 'sess-1' });
         expect(screen.findByTestId('session-program-restart-bg:raw')).toBeNull();
         expect(screen.findByTestId('session-program-stop-bg:raw')).not.toBeNull();
         await screen.pressByTestIdAsync(`session-program-stop-${target.id}`);
-        expect(onTerminateDetectedServiceMock).toHaveBeenCalledWith({ kind: 'background_program', id: backgroundId, sessionId: 'sess-1' });
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({ kind: 'background_program', id: backgroundId, sessionId: 'sess-1' });
     });
 
     it('renders non-listening Session-owned background child processes alongside listening services and stops them cleanly', async () => {
@@ -498,11 +796,56 @@ describe('SessionHeaderRunningProgramsPill', () => {
         });
     });
 
+    it('shows the advancing age on reopening without a fresh inventory snapshot', async () => {
+        const observedAt = 1_800_000_000_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(observedAt + 120_000);
+        try {
+            const programs: SessionBackgroundProgramV1[] = [
+                { id: 'bg:worker', sessionId: 'sess-1', workspacePath: '/repo', pid: 4120,
+                    command: 'worker', label: 'Worker', status: 'running', uptimeMs: 65_000, ports: [] },
+            ];
+            const snapshot = { v: 1 as const, machineId: 'machine-1', generatedAt: observedAt,
+                refreshState: 'idle' as const, entries: [], diagnostics: [], backgroundPrograms: programs };
+            const held = applyLocalServiceInventorySnapshot(createLocalServiceInventoryState(), snapshot);
+            backgroundPrograms = held.backgroundPrograms ?? [];
+            inventoryGeneration = held.generatedAt;
+            sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
+            const screen = await renderScreen(<ProgramsHeader
+                sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />);
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            expect(screen.getTextContent()).toContain(formatElapsedDuration(185_000));
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            clock.mockReturnValue(observedAt + 600_000);
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            expect(screen.getTextContent()).toContain(formatElapsedDuration(665_000));
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            const updated = applyLocalServiceInventorySnapshot(held, {
+                ...snapshot, generatedAt: observedAt + 600_000, backgroundPrograms: [
+                    { ...programs[0]!, uptimeMs: 665_000 },
+                    { ...programs[0]!, id: 'bg:sibling', pid: 4121, label: 'Sibling', uptimeMs: 2_000 },
+                ],
+            });
+            backgroundPrograms = updated.backgroundPrograms ?? [];
+            inventoryGeneration = updated.generatedAt;
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            expect(screen.getTextContent()).toContain(formatElapsedDuration(665_000));
+            expect(updated.backgroundPrograms?.[0]).toBe(held.backgroundPrograms?.[0]);
+
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            clock.mockReturnValue(observedAt + 1_200_000);
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+            expect(screen.getTextContent()).toContain(formatElapsedDuration(1_265_000));
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('shows only this Session’s recorded failure code and opens or restarts its exact terminal', async () => {
-        sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
+        sessionSummaryMock.mockImplementation(({ includePrograms }) => ({ runningCount: 1, exitedCount: 1, ports: [],
+            ...(includePrograms ? { programs: [{ id: 'bg:running', pid: 4101, label: 'Worker', ports: [] }] } : {}) }));
         onShowServiceTerminalMock.mockResolvedValue({ ok: true });
         onRestartBackgroundProgramMock.mockResolvedValue({ ok: true });
-        backgroundPrograms = [{ id: 'bg:running', sessionId: 'sess-1', pid: 4101, command: 'sleep', label: 'Worker', status: 'running', ports: [] }];
+        backgroundPrograms = [{ id: 'bg:running', sessionId: 'sess-1', workspacePath: '/repo', pid: 4101, command: 'sleep', label: 'Worker', status: 'running', ports: [] }];
         const failure = { terminalId: 'failed-terminal', terminalKey: 'recorded-command', sessionId: 'sess-1', cwd: '/repo', ended: true, exit: { exitCode: 17, signal: null } };
         recordedProgramFailures = [failure, { ...failure, terminalId: 'foreign-terminal', sessionId: 'sess-other', exit: { exitCode: 19, signal: null } }];
         const screen = await renderScreen(<ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />);
@@ -515,6 +858,6 @@ describe('SessionHeaderRunningProgramsPill', () => {
             kind: 'terminal_view', machineId: 'machine-1', terminalId: 'failed-terminal', terminalKey: 'recorded-command', cwd: '/repo', sessionId: 'sess-1',
         } });
         await screen.pressByTestIdAsync('session-program-restart-terminal:failed-terminal');
-        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'failed-terminal', terminalKey: 'recorded-command' });
+        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'failed-terminal', terminalKey: 'recorded-command', sessionId: 'sess-1' });
     });
 });

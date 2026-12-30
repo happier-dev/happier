@@ -5,6 +5,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginTargetActivationFact } from '@/plugins/runtime/lifecycle/activation/facts';
@@ -67,6 +68,58 @@ function createMinimalRuntimeRegistry(params: Readonly<{
 }
 
 describe('daemonContributionRegistryProjection cache cost contract', () => {
+    it.each(['consecutive', 'overlapping'])('isolates Action plugin selections across %s Workflow describes', async (order) => {
+        const pluginA = 'acme.workflow-action-a';
+        const pluginB = 'acme.workflow-action-b';
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            coldStart: true,
+            plugins: [pluginA, pluginB].map((id) => ({
+                manifest: createPluginManifestV2Fixture({ id, contributes: {
+                    actions: [{ id: 'read', title: 'Read', dangerLevel: 'safe', scopes: ['global'],
+                        surfaces: ['cli', 'agent'], execution: { target: 'daemon' },
+                        inputSchema: { type: 'object', additionalProperties: false } }],
+                } }),
+                files: { 'daemon.mjs': 'export function activate(api) { api.actions.register("read", async () => "ready"); }' },
+            })),
+        });
+        try {
+            const machineId = 'workflow-action-machine';
+            const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
+            let originReads = 0;
+            registerDaemonContributionRegistryProjectionHandler(rpc, {
+                resolveRuntimeRegistry: async () => fixture.registry,
+                resolveGeneration: async () => fixture.registry.generation,
+                resolvePluginProjectionExecutionOriginContext: () => {
+                    originReads += 1;
+                    return null;
+                },
+            });
+            const describeWorkflow = (actionPluginIds: string[]) => rpc.invokeLocal(
+                RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+                { machineId, selection: 'workflowMaterialization', actionPluginIds },
+            );
+            const [a, b, sameA] = order === 'overlapping'
+                ? await Promise.all([describeWorkflow([pluginA]), describeWorkflow([pluginB]), describeWorkflow([pluginA, pluginA])])
+                : [await describeWorkflow([pluginA]), await describeWorkflow([pluginB]), await describeWorkflow([pluginA, pluginA])];
+            for (const [reply, pluginId] of [[a, pluginA], [b, pluginB]] as const) {
+                const { projection } = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(reply);
+                expect(projection.generation).toBe(fixture.registry.generation);
+                expect(Object.keys(projection.actionsById)).toEqual([`${pluginId}/read`]);
+                expect(projection.actionsById[`${pluginId}/read`]?.executionOrigin).toBeUndefined();
+            }
+            expect(sameA).toBe(a);
+            // Three initial origin reads and one refresh for each distinct build.
+            expect(originReads).toBe(5);
+
+            const combined = await describeWorkflow([pluginA, pluginB]);
+            expect(Object.keys(DaemonContributionRegistryProjectionDescribeResponseSchema.parse(combined).projection.actionsById).sort())
+                .toEqual([`${pluginA}/read`, `${pluginB}/read`]);
+            expect(await describeWorkflow([pluginB, pluginA, pluginB])).toBe(combined);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('reuses cached projection across diagnostic-free occurredAtMs clock ticks and avoids re-scanning immutable brand assets', async () => {
         invalidateDaemonContributionRegistryProjectionCache();
         let currentFacts: readonly PluginTargetActivationFact[] = [

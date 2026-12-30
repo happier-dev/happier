@@ -7,6 +7,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
 import { activate, activateAccount, manifest } from '../../manifest.js';
 
+import { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -22,6 +23,7 @@ import { sayRefusedDesignActions } from '../designMessages.js';
 import { blendDesignReferences, DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 import { routeDesignDrop, websiteReference, type DesignReference } from './designSystemsModel.js';
+import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
 
 beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,6 +58,33 @@ const homeSessions = {
 };
 
 describe('Design system sources and the run', () => {
+    it('finishes reading the first window before starting another on its source Session', async () => {
+        const pending = Promise.withResolvers<void>();
+        const captures: number[] = [];
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
+            if (id === DESIGN_ACTION_IDS.extract) {
+                const { windowId } = input as { windowId: number };
+                captures.push(windowId);
+                if (windowId === 1) await pending.promise;
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const references = [1, 2].map(windowId => ({ id: String(windowId), kind: 'window' as const, name: String(windowId), detail: 'Window',
+            input: { kind: 'window', machineId: 'machine', displayId: 'display', pid: 7, windowId } }));
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            initialReferences={references} phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract').click());
+            expect(captures).toEqual([1]);
+            await act(async () => pending.resolve());
+            expect(captures).toEqual([1, 2]);
+        } finally { pending.resolve(); await view.unmount(); }
+    });
+
     it('binds a website reference from Home to a Session on the same Home', async () => {
         const reads: unknown[] = [];
         const row = (id: string, serverId: string) => ({ id, serverId, title: id, active: true, presence: null, updatedAt: 1 });
@@ -80,6 +109,24 @@ describe('Design system sources and the run', () => {
             await act(async () => view.button('Extract').click());
             expect(reads).toEqual([{ input: { kind: 'website', url: 'https://ledgerline.app/', viewId: expect.any(String), sessionId: 'browser' },
                 address: { serverId: 'home', sessionId: 'browser' } }]);
+        } finally { await view.unmount(); }
+    });
+
+    it('retries the first source Session page after a failed lookup', async () => {
+        let failed = false;
+        const executeAction: ExecuteDesignAction = async id => {
+            if (id !== 'session.list') throw new Error(id);
+            if (!failed) { failed = true; throw new Error('Lookup unavailable'); }
+            return homeSessions;
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            initialReferences={[websiteReference(new URL('https://ledgerline.app'))]} phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
+            expect(view.button('Retry')).toBeDefined();
+            await act(async () => view.button('Retry').click());
+            expect(view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')?.value).toBe('browser');
         } finally { await view.unmount(); }
     });
 
@@ -168,6 +215,102 @@ describe('Design system sources and the run', () => {
             expect(captures).toEqual([{
                 input: { kind: 'window', machineId: 'laptop', displayId: 'display', pid: 7, windowId: 3, sessionId: 'laptop-session' },
                 address: { serverId: 'home', sessionId: 'laptop-session' },
+            }]);
+        } finally { await view.unmount(); }
+    });
+
+    it('reads identically numbered windows through the Sessions and Machines that listed them', async () => {
+        const captured: unknown[] = [];
+        const onBlended = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') return { sessions: ['work', 'home'].map(machineId => ({
+                id: machineId, machineId, serverId: 'home', title: machineId, active: true, presence: null, updatedAt: 1,
+            })), nextCursor: null };
+            if (id === 'computer.targets.list') return {
+                targets: [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Ledgerline' }],
+            };
+            if (id === DESIGN_ACTION_IDS.extract) {
+                captured.push({ input, address: options.sessionAddress });
+                return { evidence: extractDesignEvidence({ source: 'window', locator: `computer:${options.sessionAddress?.sessionId}`,
+                    revision: 'observed-window', tokensCss: options.sessionAddress?.sessionId === 'work'
+                        ? ':root { --primary: #123456; }' : ':root { --spacing-lg: 24px; }' }) };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={onBlended} />);
+        try {
+            await view.render();
+            for (const session of ['work', 'home']) {
+                await act(async () => view.button('App on this Machine').click());
+                const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
+                await act(async () => { select.value = session; select.dispatchEvent(new Event('change', { bubbles: true })); });
+                const item = [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')]
+                    .find(button => button.textContent?.includes('Ledgerline'))!;
+                await act(async () => item.click());
+                await act(async () => view.button('Add').click());
+            }
+            await act(async () => view.button('Extract').click());
+            expect(captured).toEqual(['work', 'home'].map(session => ({
+                input: { kind: 'window', machineId: session, displayId: 'display', pid: 7, windowId: 3, sessionId: session },
+                address: { serverId: 'home', sessionId: session },
+            })));
+            expect(onBlended).toHaveBeenCalledWith(expect.objectContaining({
+                evidence: ['work', 'home'].map(session => expect.objectContaining({ locator: `computer:${session}` })),
+                result: expect.objectContaining({ system: expect.objectContaining({
+                    provenance: ['work', 'home'].map(session => expect.objectContaining({ source: `computer:${session}`, revision: 'observed-window' })),
+                }) }),
+            }));
+        } finally { await view.unmount(); }
+    });
+
+    it('finds a window on a later page of Source Sessions', async () => {
+        const requests: unknown[] = [];
+        const captures: unknown[] = [];
+        const address = { serverId: 'home', sessionId: 'studio' };
+        const row = (id: string, serverId: string, machineId: string) => ({
+            id, serverId, machineId, title: id, active: true, presence: null, updatedAt: 1,
+        });
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') {
+                requests.push(input);
+                return requests.length === 1
+                    ? { sessions: [row('laptop', 'home', 'laptop-machine')], nextCursor: 'older', hasNext: true }
+                    : { sessions: [row('studio', 'other-home', 'foreign-machine'), row('studio', 'home', 'studio-machine')], nextCursor: null, hasNext: false };
+            }
+            if (id === 'computer.targets.list') {
+                return { targets: options.sessionAddress?.sessionId === address.sessionId && options.sessionAddress.serverId === address.serverId
+                    ? [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Pricing preview' }] : [] };
+            }
+            if (id === DESIGN_ACTION_IDS.extract) {
+                captures.push({ input, address: options.sessionAddress });
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await act(async () => view.button('App on this Machine').click());
+            const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
+            expect(select.value).toBe('laptop');
+            expect(view.button('Pricing preview')).toBeUndefined();
+            expect(requests).toEqual([{}]);
+            expect(view.button('Load more')).toBeDefined();
+            await act(async () => view.button('Load more').click());
+            expect(requests).toEqual([{}, { cursor: 'older' }]);
+            expect([...select.options].map(option => option.value)).toEqual(['laptop', 'studio']);
+            expect(select.value).toBe('laptop');
+            await act(async () => { select.value = 'studio'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+            await act(async () => view.button('Pricing preview').click());
+            await act(async () => view.button('Add').click());
+            await act(async () => view.button('Extract').click());
+            expect(captures).toEqual([{
+                input: { kind: 'window', machineId: 'studio-machine', displayId: 'display', pid: 7, windowId: 3, sessionId: 'studio' },
+                address,
             }]);
         } finally { await view.unmount(); }
     });
@@ -265,6 +408,80 @@ describe('Design system sources and the run', () => {
         await view.unmount();
     });
 
+    it('lets you replace the only failed reference after continuing without it', async () => {
+        const failed = websiteReference(new URL('https://private.example'));
+        const onBlended = vi.fn();
+        const blend = vi.fn(blendDesignSystem);
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
+            if (id === DESIGN_ACTION_IDS.extract) {
+                if (input && typeof input === 'object' && 'url' in input && input.url === new URL(siteEvidence.locator).href) {
+                    return { evidence: siteEvidence };
+                }
+                throw new Error('That website requires sign-in.');
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blend(input as Parameters<typeof blendDesignSystem>[0]);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} initialReferences={[failed]} onClose={() => undefined} onBlended={onBlended} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract').click());
+            expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('That website requires sign-in.');
+            await act(async () => view.button('Continue without it').click());
+
+            const composer = view.container.querySelector('[role="dialog"][aria-label="New design system"]');
+            expect(composer).not.toBeNull();
+            expect(view.button('Extract').disabled).toBe(true);
+            expect(blend).not.toHaveBeenCalled();
+
+            const paste = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(paste, 'clipboardData', { value: { files: [], getData: () => siteEvidence.locator } });
+            await act(async () => composer!.dispatchEvent(paste));
+            expect(view.button('Extract').disabled).toBe(false);
+            await act(async () => view.button('Extract').click());
+
+            expect(blend).toHaveBeenCalledWith({ evidence: [siteEvidence] });
+            expect(onBlended).toHaveBeenCalledOnce();
+        } finally { await view.unmount(); }
+    });
+
+    it('keeps a long phone checklist scrollable with the recovery row above the Stop footer', async () => {
+        const checkouts = Array.from({ length: 10 }, (_, index) => repoReference(`Checkout ${index + 1}`));
+        const website = websiteReference(new URL('https://ledgerline.app'));
+        const onBlended = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.extract) throw new Error('Sign-in is required.');
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<><style>{DESIGN_SYSTEMS_CSS}</style>
+            <DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal} phone
+                initialReferences={[...checkouts, website]} onClose={() => undefined} onBlended={onBlended} /></>);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract & blend').click());
+            const sheet = view.container.querySelector('[role="dialog"].sheet')!;
+            const list = sheet.querySelector('[role="list"]')!;
+            const failedRow = list.querySelectorAll('[role="listitem"]')[checkouts.length]!;
+            const recovery = view.button('Continue without it');
+            const stop = [...sheet.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Stop')!;
+            const { overflow, minHeight } = window.getComputedStyle(list);
+            expect(failedRow.contains(recovery)).toBe(true);
+            expect(list.contains(stop)).toBe(false);
+            expect(sheet.contains(stop)).toBe(true);
+            await act(async () => recovery.click());
+            expect(onBlended.mock.calls[0]?.[0].references).toEqual(checkouts);
+            await act(async () => stop.click());
+            expect(view.container.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('New design system');
+            expect(overflow).toBe('auto');
+            expect(minHeight).toBe('0px');
+        } finally { await view.unmount(); }
+    });
+
     it('imports a design system from a registry without work on the computer the page is open on', async () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) {
@@ -296,8 +513,34 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
+    it.each([
+        { version: 'a'.repeat(40), sessionId: undefined }, { version: 'a'.repeat(40), sessionId: 'reviewer' },
+        { version: '2.0.0', sessionId: undefined }, { version: '2.0.0', sessionId: 'reviewer' },
+    ])('extracts pinned Registry evidence through the Action ($version, $sessionId)', async ({ version, sessionId }) => {
+        const pointer = { sourceId: 'catalog', itemId: 'design', version };
+        const published = version === '2.0.0';
+        const response = published ? { item: { ...registryItem.item,
+            summary: { ...registryItem.item.summary, ...pointer },
+            payload: { kind: 'designSystem', state: 'published', version,
+                contentBase64: Buffer.from(freezePublishedDesignSystemV1(blendDesignSystem({ evidence: [repoEvidence] }).system, undefined)).toString('base64') },
+        } } : registryItem;
+        const execute = vi.fn(async (id, value) => {
+            expect(id).toBe(REGISTRY_ITEMS_READ_ACTION_ID_V1);
+            expect(REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(value)).toEqual({ kind: 'designSystem', ...pointer });
+            return response;
+        });
+        const context = { signal: new AbortController().signal, services: { actions: { execute } } } as unknown as
+            Parameters<typeof designSourceActions[typeof DESIGN_ACTION_IDS.extract]['run']>[1];
+        const extracted = await designSourceActions[DESIGN_ACTION_IDS.extract].run(
+            { kind: 'registry', ...pointer, ...(sessionId ? { sessionId } : {}) }, context);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(extracted).toMatchObject({ evidence: { source: 'registry', revision: version,
+            locator: published ? 'catalog#design' : 'example/catalog#design' } });
+    });
+
     it('adds a published System as blend evidence at the selected version', async () => {
         const pointer = { sourceId: 'community', itemId: 'published-system', version: '2.0.0' };
+        let listedVersion = pointer.version;
         const summary = { ...pointer, kind: 'designSystem', title: 'Published system' };
         const repoSystem = blendDesignSystem({ evidence: [repoEvidence] }).system;
         const system = { ...repoSystem, designMarkdown: '# Published guidance',
@@ -306,12 +549,17 @@ describe('Design system sources and the run', () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === 'registries.sources.list') return { sources: [{ id: pointer.sourceId, title: 'Community' }] };
             if (id === REGISTRY_ITEMS_LIST_ACTION_ID_V1) {
-                return { pages: [{ sourceId: pointer.sourceId, status: { state: 'ok' }, items: [summary], nextCursor: null }] };
+                return { pages: [{ sourceId: pointer.sourceId, status: { state: 'ok' }, items: [{ ...summary, version: listedVersion }], nextCursor: null }] };
             }
             if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) {
-                expect(input).toEqual({ kind: 'designSystem', ...pointer });
-                return { item: { summary, fetchedAt: 1, payload: { kind: 'designSystem', state: 'published', version: pointer.version,
-                    contentBase64: Buffer.from(freezePublishedDesignSystemV1(system, undefined)).toString('base64') } } };
+                const { version } = input as { version: string };
+                expect([pointer.version, '3.0.0']).toContain(version);
+                const revisionSystem = version === pointer.version ? system : {
+                    ...system, designMarkdown: '# Updated spacing',
+                    tokenModes: system.tokenModes.map(mode => ({ ...mode, tokens: { '--sc-spacing-lg': '24px' } })),
+                };
+                return { item: { summary: { ...summary, version }, fetchedAt: 1, payload: { kind: 'designSystem', state: 'published', version,
+                    contentBase64: Buffer.from(freezePublishedDesignSystemV1(revisionSystem, undefined)).toString('base64') } } };
             }
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             throw new Error(id);
@@ -322,14 +570,25 @@ describe('Design system sources and the run', () => {
             await view.render();
             await act(async () => view.button('Registry').click());
             await flush();
-            await act(async () => view.button('Published system').click());
-            await act(async () => [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')].find(button => button.textContent === 'Add')!.click());
+            const addPublished = async () => {
+                const item = [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')]
+                    .find(button => button.textContent?.includes('Published system'))!;
+                await act(async () => item.click());
+                await act(async () => [...view.container.querySelectorAll<HTMLButtonElement>('.dss-drw button')].find(button => button.textContent === 'Add')!.click());
+            };
+            await addPublished();
+            listedVersion = '3.0.0';
+            await act(async () => view.button('Registry').click());
+            await flush();
+            await addPublished();
             await act(async () => view.button('Extract').click());
             await flush();
             expect(onBlended).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                evidence: [expect.objectContaining({ source: 'registry', revision: pointer.version })],
+                evidence: [expect.objectContaining({ source: 'registry', revision: pointer.version }),
+                    expect.objectContaining({ source: 'registry', revision: '3.0.0' })],
                 result: expect.objectContaining({ system: expect.objectContaining({
                     tokenModes: expect.arrayContaining([expect.objectContaining({ id: 'paper', tokens: expect.objectContaining({ '--sc-primary': '#C4471F' }) })]),
+                    provenance: expect.arrayContaining([pointer.version, '3.0.0'].map(revision => expect.objectContaining({ source: 'community#published-system', revision }))),
                 }) }),
             }));
         } finally { await view.unmount(); }

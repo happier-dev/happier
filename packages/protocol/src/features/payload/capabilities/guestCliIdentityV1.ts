@@ -20,7 +20,7 @@ export type GuestCliPayloadV1 = z.infer<typeof GuestCliPayloadV1Schema>;
 export const GuestCliIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   source: z.enum(['home-payload', 'public-release']),
   line: z.string().check(z.regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)$/)),
-  channel: z.enum(['stable', 'preview', 'publicdev']),
+  channel: z.enum(['stable', 'preview', 'publicdev', 'alpha']),
   payloads: z.optional(z.array(GuestCliPayloadV1Schema)),
 }).check(z.refine(value => value.source === 'home-payload' || value.payloads === undefined,
   { message: 'Only source Homes export CLI payloads.' })));

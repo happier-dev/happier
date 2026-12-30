@@ -6,9 +6,10 @@ import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invoca
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -49,6 +50,29 @@ const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 afterEach(() => standardCleanup());
+
+async function answerRunningDeployment(
+  serverId: string,
+  account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>,
+  ids: { deploymentId: string; environmentId: string; targetLinkId: string },
+) {
+  const artifactId = `${ids.deploymentId}-receipt`;
+  const { deployment, content } = createDeploymentReceiptDetailV1({
+    deployment: {
+      ...createDeploymentReceiptHeaderV1({ id: ids.deploymentId, environmentId: ids.environmentId,
+        targetLinkId: ids.targetLinkId, state: 'running', settledAtMs: undefined }),
+      contentArtifactId: artifactId,
+    },
+  });
+  await account.createArtifactDocument({ artifactId,
+    header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify(content) });
+  homes.answer(serverId, `GET /v1/deployments/environments/${ids.environmentId}/deployments`, {
+    body: { ok: true, items: [deployment], nextCursor: null },
+  });
+  homes.answer(serverId, `GET /v1/deployments/receipts/${ids.deploymentId}`, {
+    body: { ok: true, deployment },
+  });
+}
 
 describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card)', () => {
   it.each(['deploys', 'adds the value'] as const)('shows the whole ask once its footer stands and again as a phone sheet, then %s (UI-FIDELITY-R5 D1, D3)', async (answer) => {
@@ -97,10 +121,13 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
         actionAutomations: createUiActionAutomationPortV1(account),
         resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: environment.id } }),
-        prepareDeploymentAction: async ({ input }) => ({ input: 'contentArtifactId' in input ? input : prepared, preview: review }),
+        prepareDeploymentAction: async ({ input }) => ({ input: 'contentArtifactId' in input ? input : prepared,
+          preview: projectNativeJsonValueForTransport(review) }),
         deploymentAction: async (_actionId, input) => {
           deployed.push(input);
-          return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'running' };
+          const deploymentId = 'first-deploy';
+          await answerRunningDeployment(serverId, account, { deploymentId, environmentId: environment.id, targetLinkId: link.id });
+          return { ok: true, environmentId: environment.id, revision: 2, deploymentId, deploymentRevision: 1, state: 'running' };
         },
       }));
       const boundary = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime',
@@ -210,6 +237,55 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
     } finally { account.dispose(); storage.setState(previous); Object.assign(viewport, { width: 1440, height: 900 }); }
   });
 
+  it('keeps what was entered in Setup when Back goes to the source step, until another source is chosen', async () => {
+    const homeId = `srv_${'8'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Back keeps', serverUrl: 'https://new-app-back-keeps.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const config = { id: 'new-app', type: 'custom' as const, component: NewAppScreen, props: {}, ...newAppDialogPresentation() };
+      const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={config as never} />);
+      const shown = (id: string) => screen.findByTestId(id);
+      const field = (id: string) => screen.findAllByType(FieldTextInput).find(node => node.props.testID === id)!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const type = (id: string, value: string) => act(async () => { field(id).props.onChangeText(value); });
+      const toSetup = async () => {
+        await screen.pressByTestIdAsync('newApp.continue');
+        await settle(() => expect(shown('project-deployments.draft.continue')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('project-deployments.draft.continue');
+        await settle(() => expect(shown('project-deployments.draft.project.newName')).not.toBeNull());
+      };
+      const toSource = async () => {
+        await screen.pressByTestIdAsync('newApp.back');
+        await settle(() => expect(shown('project-deployments.draft.continue')).not.toBeNull());
+        await screen.pressByTestIdAsync('newApp.back');
+        await settle(() => expect(shown('newApp.continue')).not.toBeNull());
+      };
+      await settle(() => expect(shown('newApp.built.compose'), screen.getTextContent()).not.toBeNull());
+      await screen.pressByTestIdAsync('newApp.built.compose');
+      await toSetup();
+      const compose = 'services:\n  web:\n    image: nginx\n';
+      await type('project-deployments.draft.project.newName', 'storefront');
+      await type('project-deployments.draft.composeDocument', compose);
+      await toSource();
+      await toSetup();
+      expect(field('project-deployments.draft.project.newName').props.value).toBe('storefront');
+      expect(field('project-deployments.draft.composeDocument').props.value).toBe(compose);
+      // Another source is another app: it starts empty.
+      await toSource();
+      await screen.pressByTestIdAsync('newApp.built.image');
+      await toSetup();
+      expect(field('project-deployments.draft.project.newName').props.value).toBe('');
+      expect(field('project-deployments.draft.imageName').props.value).toBe('');
+      await screen.unmount();
+    } finally { account.dispose(); storage.setState(previous); }
+  });
+
   // Finding 87: Back led to Where ("Nothing is created yet") and its Continue straight to the same error again.
   it('goes Back from a failed first deploy to Setup, changes the saved Environment there and deploys that one again', async () => {
     const homeId = `srv_${'6'.repeat(32)}`;
@@ -250,10 +326,12 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.deploy',
         deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
         failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
-        execute: input => {
+        execute: async input => {
           deploys.push(input);
-          return deploys.length === 1 ? { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid', effectAttempted: false }
-            : { ok: true, environmentId: detail.environment.id, revision: 2, deploymentId: 'second-try', deploymentRevision: 1, state: 'running' };
+          if (deploys.length === 1) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid', effectAttempted: false };
+          const deploymentId = 'second-try';
+          await answerRunningDeployment(serverId, account, { deploymentId, environmentId: detail.environment.id, targetLinkId: link.id });
+          return { ok: true, environmentId: detail.environment.id, revision: 2, deploymentId, deploymentRevision: 1, state: 'running' };
         } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);

@@ -27,7 +27,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('approveTerminalPairing transport ownership', () => {
     it.each([200, 404])('requires authenticated Account mode and token-only reader support despite retained keys (mode status %s)', async (modeStatus) => {
-        const request = vi.fn(async (path: string) => jsonResponse(
+        const request = vi.fn().mockImplementation(async (path: string) => jsonResponse(
             path === '/v1/account/encryption/currentness' ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 }
                 : path.startsWith('/v1/auth/request/status') ? { status: 'pending', supportsV2: true }
                     : { success: true },
@@ -71,7 +71,7 @@ describe('approveTerminalPairing transport ownership', () => {
     it('never seals encrypted Account material to a pairing relayed by Home', async () => {
         const machineKey = new Uint8Array(32).fill(3);
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-        const request = vi.fn(async (path: string) => jsonResponse(
+        const request = vi.fn().mockImplementation(async (path: string) => jsonResponse(
             path === '/v1/account/encryption/currentness' ? { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
                 contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey), updatedAt: 0 }
                 : path.startsWith('/v1/auth/request/status') ? { status: 'pending', supportsV2: true }
@@ -191,7 +191,7 @@ describe('approveTerminalPairing transport ownership', () => {
             pairingSecret, terminalPublicKey: requester.publicKey,
         });
         const token = `${btoa(JSON.stringify({ alg: 'none' }))}.${btoa(JSON.stringify({ sub: 'account-approver' }))}.sig`;
-        const request = vi.fn(async (path: string, _init?: RequestInit) => jsonResponse(
+        const request = vi.fn().mockImplementation(async (path: string, _init?: RequestInit) => jsonResponse(
             path === '/v1/account/encryption/currentness' ? { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
                 contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(Buffer.from(contentKey.publicKey, 'base64')), updatedAt: 0 }
                 : path.startsWith('/v1/auth/request/status') ? { status: 'pending', supportsV2: true, installationBindingCandidate: candidate }
@@ -264,7 +264,7 @@ describe('approveTerminalPairing transport ownership', () => {
             pqSigningSeed: deriveAccountSigningSeedV2(recoverySecret) });
         const currentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret }), ...projection };
         const token = `${btoa(JSON.stringify({ alg: 'none' }))}.${btoa(JSON.stringify({ sub: 'member' }))}.sig`;
-        const request = vi.fn(async (path: string, _init?: RequestInit) => jsonResponse(
+        const request = vi.fn().mockImplementation(async (path: string, _init?: RequestInit) => jsonResponse(
             path === '/v1/account/encryption/currentness' ? currentness
                 : path.startsWith('/v1/auth/request/status') ? { status: 'pending', supportsV2: true, installationBindingCandidate: candidate }
                     : { success: true, installationBinding: 'stored' }));

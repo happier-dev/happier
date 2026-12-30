@@ -80,8 +80,13 @@ function getSharedPermissionModeDescription(mode: PermissionMode): string {
 }
 
 function getPermissionModeDescriptionForAgentType(agentType: AgentType, mode: PermissionMode): string {
-    const prefix = getAgentPermissionModeI18nPrefix(agentType);
-    if (mode === 'default') return prefix ? t(`${prefix}.defaultDescription` as TranslationKey) : '';
+    if (mode === 'default') {
+        const core = getAgentPermissionModeCore(agentType);
+        if (core?.ownDefaultMayBeAuto) {
+            return t('agentInput.permissionMode.ownDefaultDescription', { agent: t(core.displayNameKey) });
+        }
+        return core ? t(`${core.permissionModeI18nPrefix}.defaultDescription` as TranslationKey) : '';
+    }
     return getSharedPermissionModeDescription(mode);
 }
 
@@ -125,6 +130,11 @@ export function getPermissionModeOptionsForAgentType(agentType: AgentType, _pres
 /** The choices for a start whose Agent has no bundled entry (a configured ACP Agent): its Default stays undescribed. */
 export function getGenericPermissionModeOptions(): readonly PermissionIntentOption[] {
     return buildPermissionModeOptions(getPermissionModeLabel, getSharedPermissionModeDescription);
+}
+
+export function getPermissionModeOptionsForAuthoring(agentType: AgentType, acceptsGenericPermissions: boolean): readonly PermissionIntentOption[] {
+    const declared = getPermissionModeOptionsForAgentType(agentType);
+    return declared.length === 0 && acceptsGenericPermissions ? getGenericPermissionModeOptions() : declared;
 }
 
 export function getPermissionModeOptionsForSession(agentType: AgentType, metadata: Metadata | null): readonly PermissionModeOption[] {

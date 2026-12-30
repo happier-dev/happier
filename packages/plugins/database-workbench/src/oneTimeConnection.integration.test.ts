@@ -170,7 +170,7 @@ function mysqlFamily(image: string): Engine {
       return `mysql://root:${encodeURIComponent(canary)}@127.0.0.1:${port}/mysql`;
     },
     async stop() {
-      if (started) await run(docker, ['rm', '-f', name]).catch(() => {});
+      if (started) await run(docker, ['rm', '-f', '-v', name]).catch(() => {});
     },
   };
 }

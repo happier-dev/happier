@@ -1,26 +1,28 @@
+import type { MachineCollectionSection } from '@/components/settings/machines/collection/machineCollectionModel';
 import * as React from 'react';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
-import { forEachActivitySummaryCandidate } from '@/activity/source/buildActivityOverviewFromSource';
+import { forEachActivitySummaryCandidate, readActivityCandidateWorkingBoundaryMs } from '@/activity/source/buildActivityOverviewFromSource';
 import {
     useSharedActivitySourceProjection,
     type ActivitySourceProjector,
 } from '@/activity/source/sharedActivitySourceProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
     resolveDisplayMachineIdForSessionFromState,
     type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 export type MachineWorkingTarget = Readonly<{ serverId: string; machineId: string }>;
 
 /** A machine within its Home: the same machine id on two Homes is two machines. */
 export function machineWorkingKey(target: MachineWorkingTarget): string {
-    return `${target.serverId}\u0000${target.machineId}`;
+    const homeId = resolveServerProfileScopeIdForIdentifier(target.serverId);
+    return `${homeId}\u0000${target.machineId}`;
 }
 
 export type MachineWorkingCounts = Readonly<{
@@ -137,15 +139,6 @@ type ProjectedMachineWorkingCounts = MachineWorkingCounts & Readonly<{
     nextAttentionBoundaryMs: number | null;
 }>;
 
-function readNextWorkingFreshnessExpiryMs(session: Parameters<typeof readSessionRuntimePresentationFreshnessExpirations>[0], nowMs: number): number | null {
-    let earliest: number | null = null;
-    for (const expiresAtMs of readSessionRuntimePresentationFreshnessExpirations(session, nowMs)) {
-        if (expiresAtMs <= nowMs) continue;
-        if (earliest === null || expiresAtMs < earliest) earliest = expiresAtMs;
-    }
-    return earliest;
-}
-
 function areWorkingSessionFactsEqual(left: WorkingSessionFact, right: WorkingSessionFact): boolean {
     return left.machineKey === right.machineKey && left.nextExpiryAtMs === right.nextExpiryAtMs;
 }
@@ -197,7 +190,7 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
                     if (!machineId) return;
                     facts.set(sessionAddressKey(entry.address), {
                         machineKey: machineWorkingKey({ serverId: entry.address.serverId, machineId }),
-                        nextExpiryAtMs: readNextWorkingFreshnessExpiryMs(entry.session, nowMs),
+                        nextExpiryAtMs: readActivityCandidateWorkingBoundaryMs(candidate, nowMs),
                     });
                 },
             );
@@ -228,6 +221,7 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
     });
     let published: ProjectedMachineWorkingCounts | undefined;
     return {
+        machineTargetServerId: null,
         project: ({ source, nowMs: projectedAtMs, state }) => {
             nowMs = projectedAtMs;
             currentState = state as SessionMachineTargetState;
@@ -287,9 +281,27 @@ function subscribeInactive(): () => void {
     return () => {};
 }
 
-/** Sessions working on every machine (the popover header's "20 working"). */
-export function useMachineWorkingTotal(): number {
+
+/** Work on the non-archived machines admitted to this roster, before search. */
+export function useMachineRosterWorkingTotal(sections: readonly MachineCollectionSection[]): number {
     const store = useMachineWorkingCountsReader(true);
-    const read = React.useCallback(() => store.current().total, [store]);
+    const keys = React.useMemo(() => {
+        const roster = new Set<string>();
+        for (const section of sections) {
+            if (section.archived) continue;
+            for (const row of section.rows) {
+                const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId;
+                if (machineId) roster.add(machineWorkingKey({ serverId: row.serverId, machineId }));
+            }
+        }
+        return roster;
+    }, [sections]);
+    const read = React.useCallback(() => {
+        let total = 0;
+        for (const [key, count] of store.current().byMachine) {
+            if (keys.has(key)) total += count;
+        }
+        return total;
+    }, [keys, store]);
     return React.useSyncExternalStore(store.subscribe, read, read);
 }

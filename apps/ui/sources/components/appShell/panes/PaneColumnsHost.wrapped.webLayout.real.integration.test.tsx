@@ -36,24 +36,30 @@ describe('pane columns inside a page of their own, as a browser lays them out', 
         document.body.appendChild(host);
         installWebLayoutBridge();
         root = createRoot(host);
-        await act(async () => {
-            root!.render(
-                <View testID="window" style={{ width: 1100, height: 600 }}>
-                    <PaneColumnsHost testID="columns" arrangement={arrangement} emptyEditorPane={<View testID="editor" style={{ flex: 1 }} />}
-                        main={<View testID="page" style={{ flex: 1 }} />}
-                        actionRail={<View style={{ height: 40 }} />}
-                        wrapContent={(content) => <View testID="page-box" style={{ flex: 1 }}>{content}</View>} />
-                </View>,
-            );
-        });
-        const layout = await measureWebLayout(host, { viewport: { width: 1100, height: 600 } });
-        const rail = layout.rect('pane-action-rail-column');
-        const main = layout.rect('multi-pane-main-column');
-        expect([rail.top, rail.bottom]).toEqual([0, 600]);
-        expect([main.top, main.bottom]).toEqual([0, 600]);
-        // Editor first mirrors the row: the rail stands at the window's start, else at its end.
-        if (arrangement === 'editor') expect([rail.left, main.right]).toEqual([0, 1100]);
-        else expect([main.left, rail.right]).toEqual([0, 1100]);
+        const viewport = { width: 1100, height: 600 };
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+        try {
+            await act(async () => {
+                root!.render(
+                    <View testID="window" style={viewport}>
+                        <PaneColumnsHost testID="columns" arrangement={arrangement} emptyEditorPane={<View testID="editor" style={{ flex: 1 }} />}
+                            main={<View testID="page" style={{ flex: 1 }} />}
+                            actionRail={<View style={{ height: 40 }} />}
+                            wrapContent={(content) => <View testID="page-box" style={{ flex: 1 }}>{content}</View>} />
+                    </View>,
+                );
+            });
+            const layout = await measureWebLayout(host, { viewport });
+            const rail = layout.rect('pane-action-rail-column');
+            const main = layout.rect('multi-pane-main-column');
+            expect([rail.top, rail.bottom]).toEqual([0, 600]);
+            expect([main.top, main.bottom]).toEqual([0, 600]);
+            // Editor first mirrors the row: the rail stands at the window's start, else at its end.
+            if (arrangement === 'editor') expect([rail.left, main.right]).toEqual([0, 1100]);
+            else expect([main.left, rail.right]).toEqual([0, 1100]);
+        } finally {
+            dimensions.mockRestore();
+        }
     });
 
     it('stacks a side pane section by the pane\'s own width, not the window\'s', async () => {

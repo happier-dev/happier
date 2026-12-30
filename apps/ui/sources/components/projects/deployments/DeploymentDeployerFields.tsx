@@ -49,6 +49,8 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
   presentation?: 'item' | 'flow';
   /** The computer that builds this app from its code, when its owner put the app there. */
   buildsOn?: string | null;
+  /** The computer a deploy runs through, which the deployers must be able to use as well. */
+  computer?: Readonly<{ name: string; onShare: (() => void) | null }> | null;
 }>) {
   const candidates = useEnvironmentPrincipalCandidates(props);
   // Only somebody besides the owner makes the builds worth a word.
@@ -61,6 +63,9 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
       readOnly={props.readOnly} onChoose={props.onModeChange} /> : <Item title={props.label ?? t('projects.deployments.deployers')}
       subtitle={hint} detail={deployersLabel(props.mode)} mode="info" />}
     {props.mode === 'chosen' ? <EnvironmentPeople {...props} {...candidates} editable={props.editable && !props.disabled && props.readOnly !== true} /> : null}
+    {props.computer && othersDeploy ? <Item testID="project-deployments.environment.permissions.computer" title={props.computer.name}
+      subtitle={t('projects.deployments.overviewStatus.deployersNeedComputer')} subtitleLines={0}
+      {...(props.computer.onShare ? { detail: t('common.share'), onPress: props.computer.onShare } : { mode: 'info' as const })} /> : null}
   </>;
 }
 
@@ -146,13 +151,10 @@ function ChosenPeople(
     ...props.direct.flatMap(candidate => candidate.ref.kind === 'account' ? [candidate.ref.accountId] : []),
     ...props.principals.flatMap(principal => principal.kind === 'account' ? [principal.accountId] : []),
   ])], [props.direct, props.principals]);
-  const directGroupTeamIds = React.useMemo(() => {
-    const ids = new Set<string>();
-    for (const candidate of props.direct) {
-      if (candidate.ref.kind === 'group') ids.add(candidate.ref.teamId);
-    }
-    return [...ids];
-  }, [props.direct]);
+  const groupTeamIds = React.useMemo(() => [...new Set([
+    ...props.direct.flatMap(({ ref }) => ref.kind === 'group' ? [ref.teamId] : []),
+    ...props.principals.flatMap(principal => principal.kind === 'group' ? [principal.teamId] : []),
+  ])], [props.direct, props.principals]);
   const [groupNamesByTeam, setGroupNamesByTeam] = React.useState<ReadonlyMap<string, ReadonlyMap<string, string | null>>>(() => new Map());
   const reportTeamGroupNames = useEventCallback((teamId: string, opened: ReadonlyMap<string, string | null> | null) => {
     setGroupNamesByTeam(previous => {
@@ -169,11 +171,11 @@ function ChosenPeople(
       return next;
     });
   });
-  const resolveSourceGroupName = (principal: Extract<PrincipalRefV1, { kind: 'group' }>) => {
+  const resolveGroupName = (principal: Extract<PrincipalRefV1, { kind: 'group' }>, fallback?: string) => {
     const teamNames = groupNamesByTeam.get(principal.teamId);
     return teamNames?.has(principal.groupId)
       ? teamNames.get(principal.groupId) ?? t('common.unavailable')
-      : t('projects.deployments.editors.chosenGroup');
+      : fallback ?? t('projects.deployments.editors.chosenGroup');
   };
   const profiles = useDiscussionParticipantProfiles({ scope: props.scope, roster: null, accountIds,
     enabled: true, accountLifetime: props.lifetime });
@@ -204,7 +206,7 @@ function ChosenPeople(
   const prefix = 'project-deployments.environment.permissions.chosen';
   return (
     <>
-      {directGroupTeamIds.map(teamId => (
+      {groupTeamIds.map(teamId => (
         <TeamGroupNamesReader key={teamId} scope={props.scope} teamId={teamId} onReport={reportTeamGroupNames} />
       ))}
       {props.principals.length === 0 ? (
@@ -232,9 +234,8 @@ function ChosenPeople(
             ) : undefined}
           />
         );
-        const sourceGroup = principal.kind === 'group' && props.direct.some(candidate => principalKey(candidate.ref) === key) ? principal : undefined;
         return principal.kind === 'team' ? <TeamName key={key} serverId={props.scope.serverId} teamId={principal.teamId}>{render}</TeamName>
-          : sourceGroup ? render(resolveSourceGroupName(sourceGroup)) : render(name);
+          : principal.kind === 'group' ? render(resolveGroupName(principal, picked.get(key))) : render(name);
       })}
       {props.editable ? <>
         {props.direct.map(candidate => {
@@ -250,7 +251,7 @@ function ChosenPeople(
             icon={<Icon name={ref.kind === 'group' ? 'users' : 'user-circle'} size={18} color={theme.colors.text.secondary} />}
             rightElement={<Icon name="plus" size={18} color={theme.colors.text.secondary} />}
             onPress={() => props.onAdd(principal)} />;
-          return ref.kind === 'group' ? render(resolveSourceGroupName(ref)) : render(presentation.displayName);
+          return ref.kind === 'group' ? render(resolveGroupName(ref)) : render(presentation.displayName);
         })}
         {props.teams.map((team, index) => <TeamDeployerPicker key={team.teamId}
           testID={index === 0 ? `${prefix}.add` : `${prefix}.add.${team.teamId}`}
@@ -264,7 +265,7 @@ function ChosenPeople(
   );
 }
 
-/** Batches direct Source Group display names per Team through the shared Teams group list owner. */
+/** Batches saved and offered Group display names per Team through the shared Teams group list owner. */
 const TeamGroupNamesReader = React.memo(function TeamGroupNamesReader(props: Readonly<{
   scope: ServerAccountScope;
   teamId: string;

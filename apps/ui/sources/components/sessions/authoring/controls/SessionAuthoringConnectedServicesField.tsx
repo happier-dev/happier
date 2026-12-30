@@ -6,10 +6,16 @@ import type {
     ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { resolveSessionSetupTeamConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { t } from '@/text';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import { resolveAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
+import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type {
     PluginProjectedAgentConnectedAccountPurposeV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -20,9 +26,13 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { SessionModelNativeSourceLabelContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { SessionAuthoringChipDescriptorTrigger, type SessionAuthoringChipHostTrigger } from './SessionAuthoringFieldSelectTrigger';
 import { useNewSessionConnectedServices } from '@/components/sessions/new/modules/useNewSessionConnectedServices';
+import { composeConnectedServiceTeamCredentialBindingIntents } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { getConnectedServicesAuthActionChipPlacement } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { readProviderConnectionRouteSource, readProviderRouteConnectionId, type RouteSelection } from '@/providers/session/resolveSessionRoutePresentation';
+import { readProviderCatalogConnection, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { CONNECTED_SERVICES_BINDINGS_KEY } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 
@@ -43,7 +53,7 @@ import type { SessionAuthoringConnectedServicesContext } from './sessionAuthorin
 type SetupAccounts = SessionSetupBodyV1['connectedAccounts'];
 type AuthoredAccountsField = Readonly<{
     value: ConnectedServiceBindingsV2 | null | undefined;
-    onChange: (value: ConnectedServiceBindingsV2 | null) => void;
+    onChange: (value: ConnectedServiceBindingsV2 | null, teamBindings?: readonly SessionTeamCredentialBindingIntentV1[]) => void;
     setupAccounts?: never;
 }> | Readonly<{
     value?: never;
@@ -59,9 +69,15 @@ export type SessionAuthoringConnectedServicesChipParams = Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
     nativeAgentTargetKey?: string;
+    agentTarget?: AgentExecutionTargetV1;
+    /** The Agent on the computer that will run it: signed out there, `startBlockLine` offers a connected account. */
+    machineAgent?: MachineAgent;
+    /** Opens this chip's own account list, for an offer among several accounts. */
+    requestAccountPicker?: () => void;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     unavailableNativeSignInServiceIds?: readonly string[];
     context: SessionAuthoringConnectedServicesContext;
+    modelSelection?: RouteSelection;
     /**
      * A Composer aimed at several Sessions whose routes differ: the chip says this instead of the route, and its
      * popover chooses no row (Mixed means nothing is chosen) until the person picks one.
@@ -124,6 +140,18 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
 
     /** The shared picker owns service matching, currentness, and recovery. */
     const serverId = props.context.serverId;
+    const providerConnectionId = readProviderRouteConnectionId(props.modelSelection ?? null);
+    const selectProviderConnection = React.useCallback((snapshot: ProviderCatalogSnapshot | null) =>
+        // No catalog yet says nothing about the connection; a read catalog without it does.
+        providerConnectionId && !snapshot ? undefined
+            : providerConnectionId ? readProviderCatalogConnection(snapshot?.scope, providerConnectionId) : null,
+    [providerConnectionId]);
+    const providerConnection = useProviderCatalogForServer(serverId, selectProviderConnection, {
+        enabled: providerConnectionId !== null,
+    });
+    const providerSources = React.useMemo(() =>
+        providerConnection ? [readProviderConnectionRouteSource(providerConnection)] : undefined,
+    [providerConnection]);
     const credentialResourcesFeatureScope = React.useMemo(
         () => (serverId === null ? undefined : { scopeKind: 'spawn' as const, serverId }),
         [serverId],
@@ -148,9 +176,7 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
             const declaration = connectedAccounts.find(entry => qualifiedPurposeKey({ consumer: agentIdentity, purpose: entry.purpose }) === qualifiedPurposeKey(purpose));
             if (!declaration) continue;
             const resource = teamCredentialResources.find(entry => entry.id === choice.resourceId);
-            const selection = resource?.connectedServiceSelections.map(candidate => resolveTeamResourceConnectedServiceSelectionV1({
-                resource, teamId: resource.teamId, selection: candidate, services: [declaration.service],
-            })).find(candidate => candidate !== null);
+            const selection = resource && resolveSessionSetupTeamConnectedServiceSelectionV1(resource, declaration.service, choice);
             if (selection) bindings[buildQualifiedPluginContributionKey(declaration.service)] = selection;
             else unavailable = true;
         }
@@ -162,25 +188,46 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
             .filter(entry => buildQualifiedPluginContributionKey(entry.service) === serviceId)
             .map(entry => ({ consumer: agentIdentity, purpose: entry.purpose }));
         if (purposes.length === 0) return;
+        const choice: NonNullable<SetupAccounts>[number]['choice'] = binding.source === 'team_resource'
+            ? { account: 'team', resourceId: binding.resourceId, deliveryMode: binding.deliveryMode } : { account: 'own' };
         const touched = new Set(purposes.map(qualifiedPurposeKey));
         setupAccounts.onChange([
             ...(setupValue ?? []).filter(entry => !touched.has(qualifiedPurposeKey(entry.purpose))),
-            ...purposes.map(purpose => ({ purpose, choice: binding.source === 'team_resource'
-                ? { account: 'team' as const, resourceId: binding.resourceId }
-                : { account: 'own' as const } })),
+            ...purposes.map(purpose => ({ purpose, choice })),
         ]);
     }, [agentIdentity, connectedAccounts, setupAccounts, setupValue]);
 
-    const { connectedServicesBindingsPayload, connectedServicesAuthChip, nativeSourceLabel } = useNewSessionConnectedServices({
+    const sessionDefaults = props.context.sessionDefaults;
+    const nativeAgentTargetKey = setupAccounts?.agentTargetKey ?? props.nativeAgentTargetKey;
+    // Only an unset value takes the Team's or the Home's default account; an authored one is complete, "no account" too.
+    const inheritsSessionDefaults = sessionDefaults !== undefined && !setupAccounts && props.value === undefined;
+    const managedSessionDefaults = useManagedSessionDefaults({
+        enabled: inheritsSessionDefaults && serverId !== null,
+        serverId: serverId ?? '',
+        teamId: sessionDefaults?.primaryTeamId ?? null,
+        access: sessionDefaults?.access,
+        projectContext: sessionDefaults?.projectContext,
+        agentTargetKey: nativeAgentTargetKey ?? '',
+    }).read.context;
+
+    const { connectedServicesBindingsPayload, connectedServicesAuthChip, nativeSourceLabel, connectedAccountDefaultsStatus,
+        connectedServicesRecoveryAction, selectedCredentialMachineAgent, sessionCredential } = useNewSessionConnectedServices({
         placementId: getConnectedServicesAuthActionChipPlacement({ scoped: true }).id,
         placementPending: props.pending ?? (props.value !== undefined || setupValue !== undefined),
         mixedLabel: props.mixedLabel ?? (setupOptions?.unavailable ? t('common.unavailable') : undefined),
-        sourceMachineId: setupAccounts ? props.context.machineId ?? null : undefined,
+        sourceMachineId: setupAccounts || props.machineAgent ? props.context.machineId ?? null : undefined,
+        machineAgent: props.machineAgent,
+        requestAccountPicker: props.requestAccountPicker,
+        managedSessionDefaults: inheritsSessionDefaults ? managedSessionDefaults : undefined,
+        agentTarget: props.agentTarget,
         onSelectSetupAccount: setupAccounts ? editSetup : undefined,
         agentCore,
         defaultAuthAgentId: props.agentId,
         defaultAuthConsumer: props.agentIdentity,
-        nativeAgentTargetKey: setupAccounts?.agentTargetKey ?? props.nativeAgentTargetKey,
+        nativeAgentTargetKey,
+        modelSelection: props.modelSelection,
+        providerSources,
+        providerSourcesPending: providerConnection === undefined,
         connectedAccounts: props.connectedAccounts,
         unavailableNativeSignInServiceIds: props.unavailableNativeSignInServiceIds,
         agentOptionState: setupOptions?.agentOptions ?? agentOptionState,
@@ -207,10 +254,25 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
     React.useEffect(() => {
         if (!pendingUserEditRef.current) return;
         pendingUserEditRef.current = false;
-        onChange?.(connectedServicesBindingsPayload);
-    }, [connectedServicesBindingsPayload, onChange]);
+        const teamBindings = agentIdentity && connectedServicesBindingsPayload && teamCredentialResources.length > 0
+            ? composeConnectedServiceTeamCredentialBindingIntents({
+                consumer: agentIdentity, declarations: connectedAccounts,
+                bindings: connectedServicesBindingsPayload, resources: teamCredentialResources,
+            }) : undefined;
+        onChange?.(connectedServicesBindingsPayload, teamBindings);
+    }, [agentIdentity, connectedAccounts, connectedServicesBindingsPayload, onChange, teamCredentialResources]);
 
-    return { connectedServicesAuthChip, nativeSourceLabel };
+    const { machineId, machineName } = props.context;
+    const startBlockLine = React.useMemo(() => {
+        if (!serverId || !machineId || connectedAccountDefaultsStatus !== 'ready' || selectedCredentialMachineAgent?.state !== 'needsSignIn') return null;
+        const computer = machineName ?? t('common.unavailable');
+        return resolveAgentSessionStartBlockLine({
+            agent: selectedCredentialMachineAgent, machineName: computer, connectedServicesRecoveryAction,
+            onSetUp: agent => showAgentSetupSheet({ agent, serverId, machineId, machineName: computer, sessionCredential }),
+        });
+    }, [connectedAccountDefaultsStatus, connectedServicesRecoveryAction, machineId, machineName, selectedCredentialMachineAgent, serverId, sessionCredential]);
+
+    return { connectedServicesAuthChip, nativeSourceLabel, startBlockLine };
 }
 
 export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoringConnectedServicesChipParams) {
@@ -221,8 +283,13 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
     nativeAgentTargetKey?: string;
+    agentTarget?: AgentExecutionTargetV1;
+    machineAgent?: MachineAgent;
+    /** The set of controls around this field draws the line that says why the Agent can't start, above its own row. */
+    onStartBlockLineChange?: (line: AgentSessionStartBlockLine | null) => void;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     context: SessionAuthoringConnectedServicesContext;
+    modelSelection?: RouteSelection;
     mixedLabel?: string;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
     /** `select`: the bordered field select of the `selects` presentation; the composer chip otherwise. */
@@ -230,9 +297,12 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     testID: string;
     children?: React.ReactNode;
 }> & AuthoredAccountsField): React.ReactElement | null {
-    const { connectedServicesAuthChip, nativeSourceLabel } = useSessionAuthoringConnectedServices(props);
-
     const [open, setOpen] = React.useState(false);
+    const requestAccountPicker = React.useCallback(() => setOpen(true), []);
+    const { connectedServicesAuthChip, nativeSourceLabel, startBlockLine } = useSessionAuthoringConnectedServices({ ...props, requestAccountPicker });
+    const { onStartBlockLineChange } = props;
+    React.useEffect(() => { onStartBlockLineChange?.(startBlockLine); }, [onStartBlockLineChange, startBlockLine]);
+    React.useEffect(() => () => onStartBlockLineChange?.(null), [onStartBlockLineChange]);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const renderContext = React.useMemo<AgentInputExtraActionChipRenderContext>(() => ({
         ...props.chipRenderContext,

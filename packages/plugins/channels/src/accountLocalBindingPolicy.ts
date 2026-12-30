@@ -10,6 +10,11 @@ import {
 } from '@happier-dev/plugin-sdk/collections';
 import {
   CONVERSATION_BINDING_INPUT_MODES_V1,
+  EMAIL_CHANNEL_PLUGIN_ID,
+  EMAIL_RESEND_WEBHOOK_ID,
+  IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+  ConversationCloudEmailConnectionV1Schema,
+  type ConversationCloudEmailConnectionV1,
   ConversationBindingV1Schema,
   conversationThreadRouterAllowedPrincipalIdsV1,
   ConversationConnectionIdV1Schema,
@@ -148,8 +153,8 @@ export type ConversationSessionBindingDeliveryTarget = Readonly<{
 
 /**
  * The direct-Account counterpart of the safe connection Resource projection.
- * It deliberately contains no provider configuration, credential, endpoint,
- * routing, or raw delivery data.
+ * It exposes limited endpoint and sign-in references for settings. Provider
+ * configuration, credential material, routing and raw delivery data stay private.
  */
 export type ConversationConnectionManagementRow = Readonly<{
   recommendedRecovery?: ConversationRecommendedRecoveryV1 | null;
@@ -160,6 +165,7 @@ export type ConversationConnectionManagementRow = Readonly<{
   selectedTransport: 'checkpointedPull' | 'socket' | 'durablePush';
   /** The Home's address this connection receives through; it goes when the connection is deleted. */
   webhookEndpointId?: string;
+  cloudEmail?: ConversationCloudEmailConnectionV1;
   integrationPrincipalLabel?: string;
   /**
    * The input modes this connection's provider proved it can deliver on a
@@ -556,8 +562,31 @@ export function hasConversationBindingDeliveryDemandChanged(
     || current.inputMode !== next.inputMode;
 }
 
+/** The exact endpoint and addresses used by the retained Email configuration. */
+export function projectConversationCloudEmail(
+  payload: ChannelStateJsonRecord,
+): Readonly<{ cloudEmail?: ConversationCloudEmailConnectionV1 }> {
+  if (payload.providerPluginId !== EMAIL_CHANNEL_PLUGIN_ID) return {};
+  const { transport, providerConfig, credentialRef } = payload;
+  if (!isChannelStateJsonRecord(transport) || transport.kind !== 'durablePush'
+    || !isChannelStateJsonRecord(transport.webhookContributionRef)
+    || transport.webhookContributionRef.pluginId !== EMAIL_CHANNEL_PLUGIN_ID
+    || transport.webhookContributionRef.localId !== EMAIL_RESEND_WEBHOOK_ID
+    || !isChannelStateJsonRecord(providerConfig) || providerConfig.resendInbound !== true) return {};
+  const projection = ConversationCloudEmailConnectionV1Schema.safeParse({
+    endpointId: transport.webhookEndpointId, credentialRef,
+    mailbox: providerConfig.mailbox,
+    receivingAddress: providerConfig.resendReceivingAddress ?? providerConfig.mailbox,
+  });
+  return projection.success
+    && projection.data.credentialRef.service.pluginId === EMAIL_CHANNEL_PLUGIN_ID
+    && projection.data.credentialRef.service.localId === IMAP_SMTP_CONNECTED_ACCOUNT_ID
+    ? { cloudEmail: projection.data } : {};
+}
+
 export function projectConversationConnectionManagementRow(
   row: ChannelStateRow,
+  includeEmailConsentEndpoint?: true,
 ): ConversationConnectionManagementRow {
   let current: ConversationConnectionUpdateRow;
   try {
@@ -615,6 +644,7 @@ export function projectConversationConnectionManagementRow(
     selectedMachineId: current.transportOrigin.machineId,
     selectedTransport,
     ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
+    ...(includeEmailConsentEndpoint ? projectConversationCloudEmail(current.payload) : {}),
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     // The provider's own link into a private chat carries the code; its webhook admits only that chat.
@@ -648,6 +678,7 @@ export function projectConversationConnectionManagementRow(
 export async function readConversationConnectionManagementRows(input: Readonly<{
   collection: Pick<ChannelStateBindingCollection, 'query'>;
   connectionIds?: readonly string[];
+  includeEmailConsentEndpoint?: true;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{ connections: readonly ConversationConnectionManagementRow[] }>> {
@@ -670,6 +701,7 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
   cursor?: string;
   limit?: number;
   includeWriterContractRef?: true;
+  includeEmailConsentEndpoint?: true;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{
@@ -698,7 +730,7 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
       ...(input.includeWriterContractRef ? { includeWriterContractRef: true } : {}),
     }, input.signal === undefined ? undefined : { signal: input.signal });
     assertCurrent(input, 'channels_connection_update');
-    const projected = page.rows.map(projectConversationConnectionManagementRow);
+    const projected = page.rows.map(row => projectConversationConnectionManagementRow(row, input.includeEmailConsentEndpoint));
     return { connections: projected,
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
       ...(input.includeWriterContractRef && page.writerContractRef ? { writerContractRef: page.writerContractRef } : {}),
@@ -1549,7 +1581,7 @@ function readAccountResolvableConversationBindingTarget(input: Readonly<{
  * upholds that owner's cross-field invariant; this only turns its two typed
  * refusals into the operation's own error vocabulary.
  */
-function readAccountResolvableConversationBindingAudience(input: Readonly<{
+export function applyConversationBindingAudienceRevocation(input: Readonly<{
   allowedPrincipalIds: readonly string[];
   target: ConversationBindingTargetV1;
   revokedPrincipalIds: readonly string[] | undefined;
@@ -1643,7 +1675,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
     current: current.binding.target,
     operation: input.operation,
   });
-  const audience = readAccountResolvableConversationBindingAudience({
+  const audience = applyConversationBindingAudienceRevocation({
     allowedPrincipalIds: current.binding.allowedPrincipalIds,
     target: requestedTarget,
     revokedPrincipalIds: input.revokedPrincipalIds,

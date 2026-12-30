@@ -25,8 +25,13 @@ export async function cleanupStdinAfterInk(opts: {
 
   const drainMs = Math.max(0, opts.drainMs ?? 0);
   if (drainMs === 0) {
+    // Let Node finish removing Ink's readable listener. A paused stream can
+    // still have a live TTY read, so make pause emit even in that state.
+    await new Promise<void>(resolve => process.nextTick(resolve));
     try {
+      stdin.resume();
       stdin.pause();
+      await new Promise<void>(resolve => process.nextTick(resolve));
     } catch {
       // best-effort
     }

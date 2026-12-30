@@ -4,7 +4,10 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import * as installationStore from '@/daemon/identity/store';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import type { SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -14,7 +17,12 @@ import { recordedShareAdmission, shareEntry } from './teamCredentialShareAdmissi
 it.each([{ shared: true }, { shared: false }])('reads the usage of an account only when its owner shared it ($shared)', async ({ shared }) => {
   const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account', credentialIncarnation: 'sign-in',
     target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'owner-account' } } });
-  const installation = nacl.sign.keyPair();
+  const keys = await machineSecretGrantTestKeys();
+  const installation = { installationId: 'quota-fixture', publicKey: keys.wire.publicKey };
+  const kem = await loadXWingDraft11();
+  const grantId = 'quota-grant';
+  const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+  onTestFinished(() => storedSeed.mockRestore());
   const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
   const credentials = { token: 'sharer', encryption };
   const currentness = createAccountEncryptionCurrentnessRequestFixture({ token: credentials.token, encryption });
@@ -26,43 +34,62 @@ it.each([{ shared: true }, { shared: false }])('reads the usage of an account on
   });
   onTestFinished(() => http.mockRestore());
   const read = createTeamCredentialQuotaContributionReader({ credentials, now: () => 1,
-    readInstallationPrivateKey: () => installation.secretKey,
+    readInstallation: () => installation,
     shareAdmission: recordedShareAdmission(shared ? [shareEntry({ teamId: 'team', resourceId: 'share', source })] : []),
-    admit: async () => ({ ok: true, sealedSources: Buffer.from(sealBoxBundle({
+    admit: async () => ({ ok: true, sealedSources: Buffer.from(sealXWingBoxV1({
       plaintext: Buffer.from(JSON.stringify([{ teamId: 'team', resourceId: 'share', source }])),
-      recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(installation.publicKey), randomBytes: nacl.randomBytes })).toString('base64') }) });
-  await expect(read({ authority: { payload: {} } as SignedProviderBrokerQuotaRouteGrantV4, signal: new AbortController().signal }))
+      recipientPublicKey: keys.xWingPublicKey, kem, randomBytes: nacl.randomBytes,
+      purpose: 'team-credential', context: new TextEncoder().encode(grantId) })).toString('base64') }) });
+  await expect(read({ authority: { payload: { grantId } } as SignedProviderBrokerQuotaRouteGrantV4, signal: new AbortController().signal }))
     .resolves.toEqual({ ok: false, reasonCode: 'quota_unavailable' });
   expect(usageReads > 0).toBe(shared);
 });
 
-it('reads a shared pool from the usage its accounts publish, with the accounts a vendor refused as used up', async () => {
+it.each([false, true])('counts each shared account once with vendor refusal hints enabled: %s', async exhausted => {
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
   const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool', poolIncarnation: 'pool-row',
     target: { kind: 'group', service, groupId: 'work' } });
-  const installation = nacl.sign.keyPair();
+  const keys = await machineSecretGrantTestKeys();
+  const installation = { installationId: 'quota-fixture', publicKey: keys.wire.publicKey };
+  const kem = await loadXWingDraft11();
+  const grantId = 'quota-grant';
+  const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+  onTestFinished(() => storedSeed.mockRestore());
   const secret = new Uint8Array(32).fill(6);
   const credentials = { token: 'sharer', encryption: { type: 'legacy' as const, secret } };
   const currentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+  const backupSource = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool', poolIncarnation: 'backup-row',
+    target: { kind: 'group', service, groupId: 'backup' } });
+  const shares = [{ teamId: 'team', resourceId: 'share', source }, { teamId: 'team', resourceId: 'backup-share', source: backupSource }];
   const readAtMs = 1_000_000;
   // Both readings are older than the refusals: the vendor is not asked again before the reset.
   const accounts = ['first', 'second'].map((accountId, index) => {
     const recordKey = { providerId: 'test', accountSubjectId: `subject-${accountId}`, subjectKind: 'account' as const, quotaScope: 'account' as const };
+    const remainingPct = index === 0 ? 10 : 70;
     return { accountId, recordId: buildProviderAccountUsageRecordId(recordKey), exhaustedUntilMs: readAtMs + (index === 0 ? 9_000 : 7_000),
       snapshot: ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'test',
         accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId }, observedAtMs: 100, fetchedAtMs: 100, staleAfterMs: 1000,
         source: 'providerHttp', confidence: 'confirmed', meters: [{ meterId: 'session', label: 'Session', used: null, limit: null, unit: 'unknown',
           usedPct: 10, utilizationPct: 10, remainingPct: 90, resetsAt: readAtMs + 8_000, status: 'ok', details: {} },
         { meterId: 'weekly', label: 'Weekly', used: null, limit: null, unit: 'unknown',
-          usedPct: 40, utilizationPct: 40, remainingPct: 60, resetsAt: readAtMs + 600_000, status: 'ok', details: {} }] }) };
+          usedPct: 100 - remainingPct, utilizationPct: 100 - remainingPct, remainingPct, resetsAt: readAtMs + 600_000, status: 'ok', details: {} }] }) };
   });
   const http = vi.spyOn(axios, 'get').mockImplementation(async raw => {
     const url = new URL(String(raw));
     if (url.pathname === '/v1/account/encryption/currentness') return await currentness();
-    if (url.pathname.endsWith('/group')) return { status: 200, data: { group: { v: 1, ref: { service, groupId: 'work' }, incarnation: 'pool-row',
-      displayName: null, policy: { v: 2, strategy: 'priority', autoSwitch: true }, activeConnectedAccountId: 'second', generation: 2, runtimeStateRevision: 2,
-      state: {}, createdAt: 1, updatedAt: 1, members: accounts.map(({ accountId, exhaustedUntilMs }) => ({ v: 1, connectedAccountId: accountId, priority: 1,
-        enabled: true, state: { quotaExhaustedUntilMs: exhaustedUntilMs, lastFailureKind: 'usage_limit' }, createdAt: 1, updatedAt: 1 })) } } };
+    if (url.pathname.endsWith('/group')) {
+      const { groupId } = JSON.parse(url.searchParams.get('group')!) as { groupId: string };
+      const backup = groupId === 'backup';
+      return { status: 200, data: { group: { v: 1, ref: { service, groupId }, incarnation: backup ? 'backup-row' : 'pool-row',
+        displayName: null, policy: { v: 2, strategy: 'priority', autoSwitch: true }, activeConnectedAccountId: backup ? 'first' : 'second',
+        generation: 2, runtimeStateRevision: 2, state: {}, createdAt: 1, updatedAt: 1,
+        members: (backup ? accounts.slice(0, 1) : accounts).map(({ accountId, exhaustedUntilMs }) => ({
+          v: 1, connectedAccountId: accountId, priority: 1, enabled: true, createdAt: 1, updatedAt: 1,
+          state: exhausted && (backup || accountId === 'second') ? {
+            quotaExhaustedUntilMs: exhaustedUntilMs, lastFailureKind: 'usage_limit',
+          } : {},
+        })) } } };
+    }
     if (url.pathname.endsWith('/sources/resolve')) {
       const asked = JSON.parse(url.searchParams.get('source')!) as { bindingKind: string; ref: { accountId: string } };
       const account = accounts.find(({ accountId }) => accountId === asked.ref.accountId)!;
@@ -82,14 +109,21 @@ it('reads a shared pool from the usage its accounts publish, with the accounts a
   });
   onTestFinished(() => http.mockRestore());
   const read = createTeamCredentialQuotaContributionReader({ credentials, now: () => readAtMs,
-    readInstallationPrivateKey: () => installation.secretKey,
-    shareAdmission: recordedShareAdmission([shareEntry({ teamId: 'team', resourceId: 'share', source, poolAccountIds: ['first', 'second'] })]),
-    admit: async () => ({ ok: true, sealedSources: Buffer.from(sealBoxBundle({
-      plaintext: Buffer.from(JSON.stringify([{ teamId: 'team', resourceId: 'share', source }])),
-      recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(installation.publicKey), randomBytes: nacl.randomBytes })).toString('base64') }) });
-  await expect(read({ authority: { payload: {} } as SignedProviderBrokerQuotaRouteGrantV4, signal: new AbortController().signal }))
+    readInstallation: () => installation,
+    shareAdmission: recordedShareAdmission(shares.map((share, index) => shareEntry({
+      ...share, poolAccountIds: index === 0 ? ['first', 'second'] : ['first'],
+    }))),
+    admit: async () => ({ ok: true, sealedSources: Buffer.from(sealXWingBoxV1({
+      plaintext: Buffer.from(JSON.stringify(shares)),
+      recipientPublicKey: keys.xWingPublicKey, kem, randomBytes: nacl.randomBytes,
+      purpose: 'team-credential', context: new TextEncoder().encode(grantId) })).toString('base64') }) });
+  await expect(read({ authority: { payload: { grantId } } as SignedProviderBrokerQuotaRouteGrantV4, signal: new AbortController().signal }))
     .resolves.toMatchObject({ ok: true, windows: [
-      { meterId: 'session', remainingPct: 0, resetsAt: readAtMs + 7_000, observations: 2 },
-      { meterId: 'weekly', remainingPct: 60, resetsAt: readAtMs + 600_000, observations: 2 },
+      { meterId: 'session', remainingPct: exhausted ? 0 : 90, resetsAt: readAtMs + (exhausted ? 7_000 : 8_000), observations: 2 },
+      { meterId: 'weekly', remainingPct: 40, resetsAt: readAtMs + 600_000, observations: 2 },
     ] });
+  // A recipient whose pool uses only the week is not told that it is used up because the session is.
+  await expect(read({ authority: { payload: { grantId, quotaLimitSelection: { mode: 'selected', providerLimitIds: ['weekly'] } } } as
+    SignedProviderBrokerQuotaRouteGrantV4, signal: new AbortController().signal }))
+    .resolves.toMatchObject({ ok: true, windows: [{ meterId: 'weekly', remainingPct: 40, resetsAt: readAtMs + 600_000 }] });
 });

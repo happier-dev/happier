@@ -46,7 +46,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     /** A blocking fact about saving (the theme limit), said under the header. */
     error?: string;
     /** Absent on a theme that cannot be edited here (built-in, Store, plugin). */
-    save?: Readonly<{ disabled: boolean; onPress: () => void }>;
+    save?: Readonly<{ disabled: boolean; onPress: () => Promise<void> }>;
     menu: readonly PageHeaderMenuAction[];
     /** Share as plugin, drawn in the "…" after Export file (present when the theme can be shared). */
     onShare?: () => void;
@@ -86,7 +86,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     resolvedDraft: ResolvedThemeProfileEditorDraft;
     mode: ThemeProfileMode;
     groups: readonly ThemeEditorColorGroup[];
-    invalidByToken: Readonly<Record<string, boolean>>;
+    invalidByToken: Readonly<Partial<Record<string, string>>>;
     recentColors: readonly string[];
     query: string;
     onQueryChange: (query: string) => void;
@@ -95,7 +95,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     /** Named paint roles returned by the picker; the existing rows offer each choice. */
     pickedTokenIds?: readonly string[];
     onChange: (tokenId: string, value: string) => void;
-    onInvalidChange: (tokenId: string, invalid: boolean) => void;
+    onInvalidChange: (tokenId: string, text: string | undefined) => void;
     onReset: (tokenId: string) => void;
   }>;
   preview: ThemeLibraryPreview;
@@ -121,7 +121,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     onChange: (value: string) => void;
     editorRef?: React.Ref<CodeEditorHandle>;
     onReady?: () => void;
-    onInsertSelector?: (surface: SurfaceId) => void;
+    onInsertSelector?: (surface: SurfaceId, selector?: string) => void;
     /** The compiled coverage of the draft's CSS (present once the CSS owner reports it). */
     /** The CSS owner's counts for the draft (`ThemeCssCoverage`): rules in all, rules phones apply, web-only rules. */
     coverage?: Readonly<{ total: number; native: number; webOnly: number }>;

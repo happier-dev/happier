@@ -34,7 +34,7 @@ describe('Team setup shared fixture control', () => {
       { invocationId: 'fixture-control' })).toContain(prompt);
   });
 
-  it('runs a selected ACP Agent turn and uses its non-native Goal continuation controls', async () => {
+  it('runs a selected ACP Agent turn and refuses Keep going for an Agent that cannot be limited to reading files', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'team-setup-acp-control-'));
     fixture = await startTeamSetupFFixture({ testDir,
       serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
@@ -52,9 +52,9 @@ describe('Team setup shared fixture control', () => {
       assistantSubstring: 'ACP_STUB_USAGE_UPDATE_DONE fixture-control',
     });
     expect(control.metadata.machineId).toBe(machine.target.machineId);
-    // The public write resolves the opened runtime's Goal capability before
-    // accepting Keep going. A native Goal owner must refuse this same request.
-    expect(await account.executeAsPerson('workflow.trigger.add', {
+    // Keep going's Judge only reads. This Agent has no such limit, so the write
+    // says so at once instead of saving a trigger whose Runs all fail.
+    const continued = await account.executeAsPerson('workflow.trigger.add', {
       lifetimeSession: { sessionId: control.sessionId },
       target: { kind: 'workflow', ref: 'builtin:keep-going' },
       project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
@@ -62,7 +62,8 @@ describe('Team setup shared fixture control', () => {
         subject: { kind: 'session', serverId: fixture.serverId, sessionId: control.sessionId },
         events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
     }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
-      presentUserConfirmation: { actionId: 'workflow.trigger.add' } })).toMatchObject({ ok: true });
+      presentUserConfirmation: { actionId: 'workflow.trigger.add' } });
+    expect(continued, JSON.stringify(continued)).toMatchObject({ ok: false, errorCode: 'role_policy_unenforceable' });
     expect(await account.execute('session.goal.clear', { sessionId: control.sessionId },
       { presentUserConfirmation: { actionId: 'session.goal.clear' } })).toMatchObject({ ok: true });
   });

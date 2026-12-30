@@ -49,6 +49,10 @@ export function readHardwareKeyboardShortcutDelivery(): boolean {
     return nativeModule.hasPhysicalKeyboard?.() !== false;
 }
 
+export function readAndroidHardwareKeyboardPresence(): boolean {
+    return Platform.OS === 'android' && readNativeModule()?.hasPhysicalKeyboard?.() === true;
+}
+
 export function subscribeToHardwareKeyboardPresence(listener: () => void): () => void {
     const nativeModule = Platform.OS === 'android' ? readNativeModule() : null;
     const subscription = nativeModule?.hasPhysicalKeyboard

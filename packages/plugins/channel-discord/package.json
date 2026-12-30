@@ -5,7 +5,23 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.channel.discord",
+      "entry": "./hosted-broker",
+      "operatorApp": "discord/home-gateway",
+      "actions": {
+        "discord/post-message": { "effect": "write", "authenticationModeIds": {"discord/home-gateway": ["homeApp"]} }
+      },
+      "oauth": { "discord/home-gateway": ["homeApp"] }
+    }
+  },
   "exports": {
+    "./hosted-broker": {
+      "happier-source": "./src/hostedBroker.ts",
+      "types": "./dist/hostedBroker.d.ts",
+      "default": "./dist/hostedBroker.js"
+    },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/auth/account.ts",
       "default": "./dist/auth/account.js"

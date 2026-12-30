@@ -37,6 +37,8 @@ function projectCommunitySummary(summary, extra = {}) {
 export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.meta.env?.HAPPIER_COMMUNITY_CATALOG_URL) {
   const files = new Map();
   let pendingCommunityCatalog = null;
+  // What Happier Community last answered: an outage keeps it and says so.
+  let communityItems = [], communityUnavailable = false;
 
   function read(path) {
     if (!files.has(path)) {
@@ -56,11 +58,16 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     return Promise.resolve()
       .then(() => fetchFile(communityCatalogUrl, { cache: 'no-cache', credentials: 'omit', signal }))
       .then(async response => {
-        if (!response.ok) return [];
+        if (!response.ok) throw new Error(`Community catalog ${response.status}`);
         const parsed = parseHappierCatalogV1(await response.json());
-        return parsed.items.map(({ summary }) => projectCommunitySummary(summary));
+        communityItems = parsed.items.map(({ summary }) => projectCommunitySummary(summary));
+        communityUnavailable = false;
+        return communityItems;
       })
-      .catch(() => []);
+      .catch(() => {
+        if (!signal?.aborted) communityUnavailable = true;
+        return communityItems;
+      });
   }
 
   function readCommunityCatalog(signal) {
@@ -79,13 +86,14 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     const itemId = slug.slice(communityPrefix.length);
     const url = new URL(communityIndexListingUrlV1(communityCatalogUrl, itemId));
     url.searchParams.set('creatorProfile', '1');
+    url.searchParams.set('workflowPreview', '1');
     const response = await fetchFile(url.href, { cache: 'no-cache', credentials: 'omit', signal });
     const body = await response.json();
     if (response.status === 403) return CommunityIndexRestrictedV1Schema.parse(body);
     if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
     if (!response.ok) throw new Error(`Community listing ${response.status}`);
 
-    const { summary, markdownDescription, creatorProfile, galleryKeys } = CommunityIndexListingReadV1Schema.parse(body);
+    const { summary, markdownDescription, creatorProfile, galleryKeys, workflowPreview } = CommunityIndexListingReadV1Schema.parse(body);
     if (summary.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID || summary.itemId !== itemId) {
       throw new Error('Community listing identity does not match the request');
     }
@@ -96,6 +104,7 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
       reportItemId: itemId,
       ...(galleryImageUrls.length ? { galleryImageUrls } : {}),
       ...(creatorProfile ? { creatorProfile } : {}),
+      ...(workflowPreview ? { workflowPreview } : {}),
     });
   }
 
@@ -113,7 +122,8 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
 
   return {
     async index(signal) {
-      const [staticIndex, liveItems] = await Promise.all([read('index'), readCommunityCatalog(signal)]);
+      const [listed, liveItems] = await Promise.all([read('index'), readCommunityCatalog(signal)]);
+      const staticIndex = communityUnavailable ? { ...listed, communityUnavailable } : listed;
       if (!liveItems.length) return staticIndex;
       const kinds = { ...staticIndex.kinds };
       const communityKinds = {};
@@ -162,14 +172,17 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
         nextPage: page < index.kinds[kind].pages ? page + 1 : null,
       };
     },
-    async search(kind, signal) {
+    async search(kind, signal, { refreshCommunity = true } = {}) {
       const [staticSearch, liveItems] = await Promise.all([
-        read(`search/${encodeURIComponent(kind)}`).catch(() => ({ items: [] })),
-        readCommunityCatalog(signal),
+        read('index')
+          .then(index => index.kinds[kind]?.count > 0 ? read(`search/${encodeURIComponent(kind)}`) : { items: [] })
+          .catch(() => ({ items: [], staticUnavailable: true })),
+        refreshCommunity ? readCommunityCatalog(signal) : communityItems,
       ]);
       const matchingLive = liveItems.filter(item => item.kind === kind);
-      if (!matchingLive.length) return staticSearch;
-      return { ...staticSearch, items: [...matchingLive, ...staticSearch.items] };
+      const result = communityUnavailable ? { ...staticSearch, communityUnavailable } : staticSearch;
+      if (!matchingLive.length) return result;
+      return { ...result, items: [...matchingLive, ...result.items] };
     },
     payload: (slug, version, signal) => readCommunityPayload(slug, version, signal),
     async report(itemId, input) {

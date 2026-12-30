@@ -25,6 +25,25 @@ describe('parseActivityInteraction', () => {
         });
     });
 
+    it('opens a Notify me Data View push in its Home', () => {
+        const parsed = parseActivityInteraction({
+            actionIdentifier: 'DEFAULT',
+            defaultActionIdentifier: 'DEFAULT',
+            data: {
+                topic: 'notify_me',
+                dataView: { artifactId: 'saved-chart', revision: 3 },
+                serverId: 'other-home',
+                serverUrl: 'https://other.example.test',
+            },
+        });
+
+        expect(parsed).toMatchObject({
+            isOpenAction: true,
+            route: '/plugins/happier.analytics-views/saved-view-detail/saved-chart?serverId=other-home',
+            serverUrl: 'https://other.example.test',
+        });
+    });
+
     it('parses permission allow actions into a generic permission action payload', () => {
         const parsed = parseActivityInteraction({
             actionIdentifier: PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1,

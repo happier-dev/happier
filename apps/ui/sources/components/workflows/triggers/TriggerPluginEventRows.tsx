@@ -1,15 +1,21 @@
 import * as React from 'react';
+import { DATABASE_FINDING_EVENT_REF } from '@happier-dev/database-protocol';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 
+import { readMachineServicesEventRoleId } from '@happier-dev/plugins-machine-services/health-results';
 import { isGithubChecksEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from '@/components/automations/editor/PluginEventAutomationEditor';
-import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceRemoval, formatAutomationSourceSetupWarning } from '@/components/automations/list/automationListFormatting';
 import { Item } from '@/components/ui/lists/Item';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -54,6 +60,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     activityEvent?: AutomationRunPluginEventTriggerEvidenceV1;
     retainedEvent?: WorkflowRetainedEventDraftRef;
+    readPreviewDefinition?: Extract<React.ComponentProps<typeof TriggerEventDiagnostic>, { kind: 'retained' }>['readPreviewDefinition'];
     editing?: boolean;
     onEditingChange?: (editing: boolean) => void;
     editorMaxHeight?: number;
@@ -71,6 +78,8 @@ export function TriggerPluginEventRows(props: Readonly<{
     renderEntry?: (entry: Readonly<{ detail: string | undefined; configured: boolean; onPress: () => void }>) => React.ReactNode;
 }>) {
     const router = useRouter();
+    const activeLifetime = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
+    const account = usePluginSurfaceAccountEncryptionMode({ accountLifetime: props.accountLifetime ?? activeLifetime });
     const [inlineEditing, setInlineEditing] = React.useState(false);
     const editing = props.editing ?? inlineEditing;
     const setEditing = (next: boolean) => {
@@ -102,14 +111,18 @@ export function TriggerPluginEventRows(props: Readonly<{
         && (props.accountLifetime === undefined || seedRead.lifetime === props.accountLifetime)
         && seedRead.lifetime?.isCurrent() === true ? seedRead : null;
     const removal = formatAutomationSourceRemoval(props.when.sourceStatus);
-    const sourceLabel = removal?.label ?? props.when.value?.displayLabel
+    const sourceLabel = formatAutomationSourceSetupWarning(props.when.sourceSetupRequired)
+        ?? removal?.label ?? props.when.value?.displayLabel
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;
+    const watcherMachineId = source === null ? props.when.watcherMachineId ?? null
+        : source.observationTransport.kind === 'durablePush' ? null : source.observationTransport.watcherMaterializationRef.machineId;
     // The check a Home runs has its own page, with its own Edit; the Event editor only knows sources a machine watches.
     const homeCheck = props.eventEdit && eventRef && arePluginContributionIdentitiesEqual(eventRef, HOME_MONITOR_EVENT_REFS_V1.monitor)
         ? props.eventEdit : null;
-    const open = () => homeCheck ? router.push(buildServiceCheckHref(homeCheck) as never) : setEditing(true);
+    const open = () => homeCheck ? router.push(buildServiceCheckHref({ ...homeCheck,
+        serverId: props.accountLifetime?.scope.serverId ?? props.serverId ?? undefined }) as never) : setEditing(true);
     const retained = props.retainedEvent;
     const matchesRetained = source && retained && source.sourceInstanceId === retained.sourceInstanceId
         && source.sourceContractVersion === retained.sourceContractVersion
@@ -145,12 +158,18 @@ export function TriggerPluginEventRows(props: Readonly<{
                 title={t(props.when.value || props.eventEdit || props.initialEventEditSeed ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={open} />}
+        {!editing && eventRef && readMachineServicesEventRoleId(eventRef) !== null ? <MachineWatchOffNotice testID={`${props.testID}-role-off`}
+            serverId={props.accountLifetime?.scope.serverId ?? props.serverId} machineId={watcherMachineId} watches="events" /> : null}
+        {!editing && configured && account.status === 'ready' && account.mode === 'e2ee'
+            && eventRef && arePluginContributionIdentitiesEqual(eventRef, DATABASE_FINDING_EVENT_REF)
+            ? <SurfaceStateCard kind="empty" size="line" title={t('workflows.problem.databaseFindingRestartForTrigger')} /> : null}
         {/* The saved source is what gets checked, so an edited one offers this again once it is saved. */}
         {!editing && props.eventEdit && props.when.value === null && eventRef && isGithubChecksEventV1(eventRef)
             ? <TriggerCheckNowRow key={`${props.eventEdit.automationId}:${props.eventEdit.triggerId}`} testID={`${props.testID}-check-now`}
                 automationId={props.eventEdit.automationId} triggerId={props.eventEdit.triggerId} accountLifetime={props.accountLifetime} /> : null}
         {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"
-            retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} />
+            retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime}
+            readPreviewDefinition={props.readPreviewDefinition} disabled={editing} />
             : props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"
             evidence={props.activityEvent} trigger={props.when.value} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} /> : null}
     </>;

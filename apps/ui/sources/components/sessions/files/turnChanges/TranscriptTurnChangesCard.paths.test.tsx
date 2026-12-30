@@ -40,8 +40,9 @@ describe('transcript captured file navigation', () => {
         } });
         if (!turn) throw new Error('Expected the recorded Write turn to decode');
         fixture = await createSessionFilesViewFixture({ rootPath: '/plain', serverIdentityId: 'srv_transcript_nested' });
-        fixture.setSnapshot(fileViewSnapshot({ rootPath: '/plain', isRepo: false }));
+        fixture.setSnapshot(null);
         fixture.storage.setState({ isDataReady: true });
+        fixture.storage.getState().applySettingsLocal({ scmChangedFilesLayout: 'list' });
         const navigate = vi.fn();
         const source = createTestSessionTranscriptSource({ sessionId: fixture.session.id, serverId: fixture.scope.serverId,
             workspacePath: '/plain', navigate });
@@ -52,13 +53,23 @@ describe('transcript captured file navigation', () => {
             return wrapWithSessionTranscriptSource(<TranscriptTurnChangesCard sessionId={fixture!.session.id}
                 serverId={fixture!.scope.serverId} {...turn} fileOpenEnabled />, source);
         }}</WorkspaceProvider>);
-        await screen.pressByTestIdAsync('turn-changes-card:turn-write-open-files');
-        expect(navigate).not.toHaveBeenCalled();
-        await vi.waitFor(() => {
-            const hrefs = Object.values(navigation!.state.tabs).map(tab => hrefForDestinationRef(catalog, tab.target));
-            const queries = hrefs.filter(href => href != null).map(href => new URL(href, 'https://happier.test').searchParams);
-            expect(queries.some(query => query.get('path') === 'turn-note.txt' && query.get('fileView') === 'view')).toBe(true);
+        const readFileTab = () => Object.values(navigation!.state.tabs).find(tab => {
+            const href = hrefForDestinationRef(catalog, tab.target);
+            if (!href) return false;
+            const query = new URL(href, 'https://happier.test').searchParams;
+            return query.get('path') === 'turn-note.txt' && query.get('fileView') === 'view';
         });
+        await screen.pressByTestIdAsync('turn-changes-card:turn-write-toggle');
+        await screen.pressByTestIdAsync('scm-change-row-turn-note.txt');
+        await vi.waitFor(() => expect(readFileTab()).toBeDefined());
+        await act(async () => navigation!.closeTab(navigation!.state.focusedGroupId, readFileTab()!.id));
+        await vi.waitFor(() => expect(readFileTab()).toBeUndefined());
+
+        expect(screen.findByTestId('turn-changes-card:turn-write-walk')).toBeNull();
+        await screen.pressByTestIdAsync('turn-changes-card:turn-write-open-files');
+        await vi.waitFor(() => expect(readFileTab()).toBeDefined());
+        expect(navigate).not.toHaveBeenCalled();
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toHaveLength(0);
     });
 
     it.each([
@@ -103,7 +114,10 @@ describe('transcript captured file navigation', () => {
                 serverId={fixture!.scope.serverId} {...turn!} fileOpenEnabled />, source);
         }}</WorkspaceProvider>);
         expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toHaveLength(0);
-        if (basis === 'checkpoint') expect(screen.findByTestId('turn-changes-card:turn-nested-checkpoint-attribution')).toBeTruthy();
+        if (basis === 'checkpoint') {
+            expect(screen.findByTestId('turn-changes-card:turn-nested-checkpoint-attribution')).toBeTruthy();
+            expect(screen.findByTestId('turn-changes-card:turn-nested-walk')).toBeTruthy();
+        }
         if (publishAfterMount) {
             await act(async () => fixture!.setSnapshot(fileViewSnapshot({ rootPath: '/repo' })));
             if (repositoryRelative) expect(screen.findByType(TurnChangesCard).props.frontSession.rootPath).toBe('/repo');

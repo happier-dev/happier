@@ -11,6 +11,7 @@ import { readBackupVaultConfig, type BackupVaultConfig } from "@/app/plans/backu
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
 import { admittedAlwaysOnChangePhases, admitLapsedAlwaysOnAddOnRevocationInTx } from "@/app/plans/alwaysOnAddOnChange";
 import { inTx, type Tx } from "@/storage/inTx";
+import { warn } from "@/utils/logging/log";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders, type PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
@@ -20,25 +21,26 @@ import { readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx } fro
 
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
-import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
-import { findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
+import { PolarRequestError, type PolarClient, type PolarOrder, type PolarSubscription } from "./polarClient";
+import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
+import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarOrderChargedPeriod, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND, type PolarAccountPlanRenewalFacts } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
-import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
-import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
+import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
+import { hasRevenueCatPurchaseReceiptInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
-    isReversedPolarReferralOrder,
     removeRevokedPolarReferralCredits,
     schedulePlayReferralCredits,
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { isReversedPolarReferralOrder } from "./polarOrderCorrections";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
-import { latestDate } from "./subscriberPeriods";
-import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
-import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
+import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";
+import { acceptBillingReconcileEpochInTx, clearBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
+import { clearRevenueCatSupporterRefundsInTx, readRevenueCatSupporterRefundsInTx, rememberRevenueCatSupporterRefundInTx } from "./revenueCatSupporterRefunds";
+import { markProviderPlanCandidatesUnverifiedInTx, providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
@@ -56,10 +58,12 @@ export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscrip
 
 /** Orders whose money remains paid (a partial refund changes nothing). */
 const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
-const SUPPORTER_PRODUCT_KIND = "supporter";
 const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
 
-export { clearBillingReconcileEpochInTx } from "./reconcileEpoch";
+export async function clearAccountBillingReconciliationInTx(tx: Tx, accountId: string): Promise<void> {
+    await clearBillingReconcileEpochInTx(tx, accountId);
+    await clearRevenueCatSupporterRefundsInTx(tx, accountId);
+}
 
 /** Apply a provider-confirmed resize and supersede any older provider snapshot. */
 export async function applyConfirmedPolarAddOnResizeInTx(tx: Tx, input: Readonly<{
@@ -83,12 +87,17 @@ export async function applyConfirmedPolarAddOnResizeInTx(tx: Tx, input: Readonly
 type ReconcileBillingDeps = Readonly<{
     polar?: PolarClient | null;
     revenueCat?: RevenueCatClient | null;
+    supporterRefund?: RevenueCatSupporterRefund;
+    storeReceiptCorrected?: boolean;
     env: NodeJS.ProcessEnv;
     now?: () => Date;
     paidCheckout?: PaidPolarCheckout;
+    returnCheckoutReceiptWhileVaultRevocationPending?: boolean;
     paidOrder?: PolarPaidOrderNotice;
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
+    /** A failed readback after an unconfirmed mutation invalidates the displayed payer facts. */
+    markUnverifiedOnProviderError?: boolean;
     recoverAlwaysOnAddOns?: (snapshot: ObservedAlwaysOnAddOnChanges) => Promise<void>;
     onVerifiedYearlyRenewalReadback?: (accountId: string, subscriptions: readonly PolarSubscription[], config: PlansConfigV1) => Promise<void>;
 }>;
@@ -101,10 +110,12 @@ export function isBillingRef(ref: string): boolean {
 
 export type DerivedPlanFacts = Readonly<{
     planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean;
-    interval?: PlanIntervalV1; nextInterval?: PlanIntervalV1;
+    interval?: PlanIntervalV1;
+    /** The active grant these facts were read from. */
+    grantId?: string;
     /** The Polar subscription these facts were read from. */
     subscriptionId?: string;
-}>;
+}> & PolarAccountPlanRenewalFacts;
 
 export type DerivedBillingFacts = Readonly<{
     /** Highest live plan across sources, or null when no plan source is live. */
@@ -124,7 +135,9 @@ export function readPolarBackupVaultSubscription(
         const { tier, productId } = verified;
         if (!best || tier.storageBytes > best.storageBytes) {
             best = { productId, subscriptionId: subscription.id,
-                tierId: tier.id, storageBytes: tier.storageBytes };
+                tierId: tier.id, storageBytes: tier.storageBytes,
+                renews: subscription.cancel_at_period_end !== true,
+                endsAt: toDate(subscription.current_period_end)?.getTime() ?? null };
         }
     }
     return best;
@@ -159,7 +172,8 @@ export function deriveBillingFacts(input: Readonly<{
     const isSupportKind = (kind: string | null) => qualifiesForSupporterPack(kind, planOrder);
     const subscriptions = input.subscriptions.map(item => {
         const plan = readPolarAccountPlanFacts(item, input.plans);
-        return { item, plan, kind: plan?.planId ?? resolvePolarBillingProductKind(item, input.plans) };
+        return { item, plan, kind: plan?.planId ?? resolvePolarBillingProductKind(item, input.plans),
+            payment: readPolarSubscriptionPayment(item) };
     });
     const orders = input.orders.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
 
@@ -167,43 +181,64 @@ export function deriveBillingFacts(input: Readonly<{
     const paidPlans: PaidPlan[] = [];
     const paidEnds: (Date | null)[] = [];
     const subscriberTerms: SubscriberTerm[] = [];
-    for (const { item: subscription, plan } of subscriptions) {
+    for (const { item: subscription, plan, payment } of subscriptions) {
         if (!plan) continue;
         if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) {
             paidEnds.push(toDate(subscription.ended_at));
             continue;
         }
-        // A subscription Polar still retries is paying; a trial isn't yet.
-        if (subscription.status !== "trialing") paidPlans.push({ planId: plan.planId, startedAt: toDate(subscription.started_at) });
+        // Past due still counts as a paid period while Polar retries.
+        if (payment.paid) paidPlans.push({ planId: plan.planId, ...payment.paid });
         const endsAt = toDate(subscription.current_period_end);
         if (isOccupyingPolarSubscription(subscription.status) && (endsAt !== null || !subscription.current_period_end)) {
             subscriberTerms.push({ planId: plan.planId, endsAt });
         }
         livePlans.push({
-            planId: plan.planId, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
-            voiceBillingBlocked: isPolarSubscriptionPastDue(subscription), subscriptionId: subscription.id,
+            planId: plan.planId, source: "polar", endsAt, ...readPolarPlanSubscriptionState(subscription),
             ...(plan.interval === "year" && { interval: plan.interval }),
             ...(plan.nextInterval && { nextInterval: plan.nextInterval }),
+            ...(plan.nextPlan && { nextPlan: plan.nextPlan }),
         });
     }
 
     const supportSubscriptions = subscriptions.filter(({ item, kind, plan }) => isSupportKind(kind)
-        && (plan !== null || (kind === SUPPORTER_PRODUCT_KIND && isMonthlySubscription(item))));
-    const supportOrders = orders.filter(({ kind }) => isSupportKind(kind));
-    const liveSupportSubscriptions = supportSubscriptions.filter(({ item }) => LIVE_SUBSCRIPTION_STATUSES.has(item.status));
+        && (plan !== null || (kind === POLAR_SUPPORTER_PRODUCT_KIND && isMonthlySubscription(item))));
+    const supportPayments = new Map(supportSubscriptions.map(({ item, payment }) => [item.id, payment] as const));
+    // Polar issues a paid, zero-cost checkout invoice for an initial trial.
+    const supportOrders = orders.filter(({ item, kind }) => isSupportKind(kind)
+        && !(item.billing_reason === "subscription_create" && item.net_amount === 0
+            && item.subscription_id && supportPayments.get(item.subscription_id)?.beganWithTrial));
+    const liveSupportSubscriptions = supportSubscriptions.filter(({ item, payment }) => payment.paid && LIVE_SUBSCRIPTION_STATUSES.has(item.status));
     const paidOrders = supportOrders.filter(({ item }) => PAID_ORDER_STATUSES.has(item.status));
     const refundedOrders = supportOrders.filter(({ item }) => item.status === "refunded");
+    const refundedPolarSupporterPurchaseDates: number[] = [];
+    const refundedPeriodStarts: number[] = [];
+    let refundWithoutPurchaseDate = false;
+    for (const { item } of refundedOrders) {
+        const orderedAt = toDate(item.created_at);
+        const subscriptionId = item.subscription_id;
+        const isInitialOrder = item.billing_reason === "subscription_create";
+        const period = subscriptionId && (isInitialOrder || item.billing_reason === "subscription_cycle")
+            ? readPolarOrderChargedPeriod(item) : undefined;
+        // An older opening order may have no item dates. Its linked subscription supplies the first paid period.
+        const paidPeriodStart = period?.startsAt ?? (isInitialOrder && subscriptionId
+            ? supportPayments.get(subscriptionId)?.paid?.startedAt : null);
+        if (orderedAt) refundedPolarSupporterPurchaseDates.push(orderedAt.getTime());
+        if (paidPeriodStart) refundedPeriodStarts.push(paidPeriodStart.getTime());
+        if (!orderedAt && !paidPeriodStart) refundWithoutPurchaseDate = true;
+    }
 
     let kind: SupporterKindV1 = "plan";
-    if (supportSubscriptions.some(({ kind }) => kind === SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
-    else if (supportOrders.some(({ kind }) => kind === SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
+    if (supportSubscriptions.some(({ kind }) => kind === POLAR_SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
+    else if (supportOrders.some(({ kind }) => kind === POLAR_SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
 
+    const earned = paidOrders.length > 0 || liveSupportSubscriptions.length > 0;
     const purchaseDates = [
-        ...supportOrders.map(({ item }) => toDate(item.created_at)),
-        ...supportSubscriptions.map(({ item }) => toDate(item.started_at)),
+        ...(earned ? paidOrders : refundedOrders).map(({ item }) => toDate(item.created_at)),
+        ...liveSupportSubscriptions.map(({ payment }) => payment.paid?.startedAt ?? null),
     ].filter((date): date is Date => date !== null);
-    const recurringDates = liveSupportSubscriptions.flatMap(({ item }) => {
-        const startedAt = toDate(item.started_at);
+    const recurringDates = liveSupportSubscriptions.flatMap(({ payment }) => {
+        const startedAt = payment.paid?.startedAt;
         return startedAt ? [startedAt.getTime()] : [];
     });
 
@@ -215,8 +250,11 @@ export function deriveBillingFacts(input: Readonly<{
         subscriberTerms,
         paid: { plans: paidPlans, endedAt: latestDate(paidEnds) },
         supporter: {
-            earned: paidOrders.length > 0 || liveSupportSubscriptions.length > 0,
-            revoked: refundedOrders.length > 0 && paidOrders.length === 0 && liveSupportSubscriptions.length === 0,
+            earned,
+            revoked: !earned && refundedOrders.length > 0,
+            ...(refundWithoutPurchaseDate ? { refundWithoutPurchaseDate: true as const } : {}),
+            refundedPolarSupporterPurchaseDates,
+            refundedPeriodStarts,
             recurringActive: liveSupportSubscriptions.length > 0,
             kind,
             firstPurchaseAt: purchaseDates.length > 0 ? new Date(Math.min(...purchaseDates.map((date) => date.getTime()))) : null,
@@ -225,39 +263,22 @@ export function deriveBillingFacts(input: Readonly<{
     };
 }
 
-/** Queue health comes from the same raw provider response that Billing just reconciled. */
-function deriveQueueProviderFacts(input: Readonly<{
-    subscriptions: readonly PolarSubscription[]; subscriber: RevenueCatSubscriber | null;
-    polarVerifiedAt: Date | null; revenueCatVerifiedAt: Date | null;
-    plans: PlansConfigV1['plans'];
-}>): QueueProviderFacts {
-    const earliest = (values: readonly (string | null | undefined)[]) => values
-        .map(toDate).filter((value): value is Date => value !== null)
-        .sort((left, right) => left.getTime() - right.getTime())[0]?.toISOString() ?? null;
-    const planSubscriptions = input.subscriptions.filter(subscription => readPolarAccountPlanFacts(subscription, input.plans) !== null);
+function derivePolarQueueHealth(
+    subscriptions: readonly PolarSubscription[], plans: PlansConfigV1['plans'], verifiedAt: Date,
+): QueueProviderHealth {
+    const planSubscriptions = subscriptions.filter(subscription => readPolarAccountPlanFacts(subscription, plans) !== null);
     const live = planSubscriptions.filter(subscription => LIVE_SUBSCRIPTION_STATUSES.has(subscription.status));
-    const polar: QueueProviderHealth | null = input.polarVerifiedAt ? {
-        lastVerifiedAt: input.polarVerifiedAt.toISOString(), statuses: [...new Set(planSubscriptions.map(subscription => subscription.status))].sort(),
+    const cancelling = live.filter(subscription => subscription.cancel_at_period_end === true);
+    const cancelAt = cancelling.map(subscription => toDate(subscription.current_period_end))
+        .filter((value): value is Date => value !== null)
+        .sort((left, right) => left.getTime() - right.getTime())[0]?.toISOString() ?? null;
+    return {
+        lastVerifiedAt: verifiedAt.toISOString(), statuses: [...new Set(planSubscriptions.map(subscription => subscription.status))].sort(),
         livePlanSubscriptionCount: live.length,
         pastDue: live.some(isPolarSubscriptionPastDue),
-        cancelling: live.some(subscription => subscription.cancel_at_period_end === true),
-        cancelAt: earliest(live.filter(subscription => subscription.cancel_at_period_end === true)
-            .map(subscription => subscription.current_period_end)),
-    } : null;
-    const storeSubscriptions = Object.entries(input.subscriber?.entitlements ?? {})
-        .flatMap(([kind, { product_identifier: productId }]) => {
-            const plan = input.plans.find(({ id }) => id === kind);
-            const subscription = input.subscriber?.subscriptions[productId];
-            return plan && subscription && !subscription.is_sandbox && !subscription.refunded_at
-                && isMonthlyRevenueCatPlanProduct(plan, subscription.store, productId) ? [subscription] : [];
-        });
-    const cancellingStore = storeSubscriptions.filter(subscription => subscription.unsubscribe_detected_at);
-    const revenueCat: QueueProviderHealth | null = input.revenueCatVerifiedAt ? {
-        lastVerifiedAt: input.revenueCatVerifiedAt.toISOString(), statuses: null, livePlanSubscriptionCount: null, pastDue: null,
-        cancelling: cancellingStore.length > 0,
-        cancelAt: earliest(cancellingStore.map(subscription => subscription.expires_date)),
-    } : null;
-    return { polar, revenueCat };
+        cancelling: cancelling.length > 0,
+        cancelAt,
+    };
 }
 
 export function activePlanGrantWhere(accountId: string, now: Date) {
@@ -270,10 +291,10 @@ export function activePlanGrantWhere(accountId: string, now: Date) {
 export async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrder: readonly string[], now: Date): Promise<DerivedPlanFacts | null> {
     const grants = await tx.planGrant.findMany({
         where: activePlanGrantWhere(accountId, now),
-        select: { planId: true, endsAt: true },
+        select: { id: true, planId: true, endsAt: true },
     });
     return pickBillingPlan(grants.filter(grant => planOrder.includes(grant.planId)).map(grant => ({
-        planId: grant.planId, source: "manual" as const, endsAt: grant.endsAt, renews: false, voiceBillingBlocked: false,
+        grantId: grant.id, planId: grant.planId, source: "manual" as const, endsAt: grant.endsAt, renews: false, voiceBillingBlocked: false,
     })), planOrder);
 }
 
@@ -282,6 +303,11 @@ function hasUnresolvedStoreRenewal(
 ): boolean {
     return candidates.some(candidate => candidate.planId === account.plan && candidate.source === account.planSource
         && isStoreRenewalUnresolved(candidate, now));
+}
+
+/** A Store has neither renewed nor ended the plan the extras belong to, so they stay billed even when another plan runs meanwhile. */
+function isAlwaysOnRenewalUnresolved(planId: string | null, candidates: readonly DerivedPlanFacts[], now: Date): boolean {
+    return candidates.some(candidate => candidate.planId === planId && isStoreRenewalUnresolved(candidate, now));
 }
 
 /**
@@ -358,7 +384,8 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
     if (addOnConfig) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
         const addOns = await readAccountPlanAddOnsInTx(tx, accountId, addOnConfig);
-        if ((addOns.managedServers || addOns.serverMonitors) && !await hasActiveAlwaysOnPlanInTx(tx, accountId, table, now)) {
+        if ((addOns.managedServers || addOns.serverMonitors) && !isAlwaysOnRenewalUnresolved(addOnConfig.planId, knownPaidFloor, now)
+            && !await hasActiveAlwaysOnPlanInTx(tx, accountId, table, now)) {
             addOnsChanged = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
                 managedServers: null, serverMonitors: null,
             });
@@ -386,6 +413,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const knownPackOrders = deps.polar
         ? await readKnownVoicePackOrderIdsByAccount(refs.filter(isAccountIdForStorageKey))
         : new Map<string, readonly string[]>();
+    const sandboxSupporterRefs = readSandboxSupporterRefs(deps.env);
+    const plans = table.config?.plans ?? [];
     const read = async (id: string) => {
         const addOnConfig = isAccountIdForStorageKey(id) ? table.config?.alwaysOn : undefined;
         const [polarRead, storeRead] = await Promise.all([
@@ -398,11 +427,6 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         ]);
         const { subscriptions = [], orders = [] } = polarRead ?? {};
         const subscriber = storeRead?.subscriber ?? null;
-        const plans = table.config?.plans ?? [];
-        const polar = deriveBillingFacts({ subscriptions, orders, plans });
-        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
-            sandboxEarnsSupporter: readSandboxSupporterRefs(deps.env).has(id),
-        });
         const paidCheckout = deps.paidCheckout && id === refs[0] ? deps.paidCheckout : null;
         const checkoutOrder = paidCheckout ? findAccountPolarCheckoutOrder(paidCheckout, id, orders) : undefined;
         const knownOrderIds = knownPackOrders.get(id) ?? [];
@@ -415,23 +439,22 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        const providerPlans = [...polar.planCandidates, ...revenueCat.planCandidates];
-        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans,
-            polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
-        const subscriberFacts = {
-            terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
-            paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder), now,
-        };
-        return { id, revenueCat, subscriberFacts, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
+        const polarHealth = polarRead ? derivePolarQueueHealth(subscriptions, plans, polarRead.verifiedAt) : null;
+        const revenueCatVerifiedAt = storeRead?.verifiedAt ?? null;
+        return { id, polar: deriveBillingFacts({ subscriptions, orders, plans }), polarHealth, revenueCatVerifiedAt,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };
     };
     const [first, ...rest] = refs;
+    const notice = deps.supporterRefund;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
     // Allocate a DB-monotonic integer epoch per ref BEFORE calling Polar (immune to same-ms reads & replica clock skew).
     const { issuedEpochByRef, observedChanges } = await inTx(async (tx) => {
         const epochs = new Map<string, number>();
         for (const id of [...refs].sort()) {
             epochs.set(id, await issueBillingReconcileEpochInTx(tx, id));
+        }
+        if (notice && (!notice.sandbox || sandboxSupporterRefs.has(first))) {
+            await rememberRevenueCatSupporterRefundInTx(tx, first, notice);
         }
         const observedChanges = new Map<string, string[]>();
         if (capacityOwners.length > 0) {
@@ -448,7 +471,44 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         return { issuedEpochByRef: epochs, observedChanges };
     }, { isolationLevel: "Serializable" });
     // Never call Polar while holding the Always-On capacity DB lock.
-    const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
+    const snapshots = await Promise.all([read(first), ...rest.map(read)]).catch(async (error: unknown) => {
+        if (deps.markUnverifiedOnProviderError && isAccountIdForStorageKey(first)
+            && (error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) {
+            await inTx(async tx => {
+                const epoch = issuedEpochByRef.get(first) ?? 0;
+                if (await acceptBillingReconcileEpochInTx(tx, first, epoch)) {
+                    await markProviderPlanCandidatesUnverifiedInTx(tx, first);
+                }
+            }, { isolationLevel: "Serializable" });
+        }
+        throw error;
+    });
+    const derive = async (tx: Tx, snapshot: Awaited<ReturnType<typeof read>>, readTransferRefunds: boolean) => {
+        const { id, polar, subscriber } = snapshot;
+        const supporterProduct = subscriber?.entitlements.supporter?.product_identifier;
+        const supporterRefunds = readTransferRefunds || (id === first && (notice || rest.length > 0))
+            || (supporterProduct && subscriber?.non_subscriptions[supporterProduct]?.length)
+            ? await readRevenueCatSupporterRefundsInTx(tx, id) : undefined;
+        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
+            sandboxEarnsSupporter: sandboxSupporterRefs.has(id),
+            supporterRefunds,
+        });
+        const queue: QueueProviderFacts = {
+            polar: snapshot.polarHealth,
+            revenueCat: snapshot.revenueCatVerifiedAt ? {
+                lastVerifiedAt: snapshot.revenueCatVerifiedAt.toISOString(), statuses: null, pastDue: null, ...revenueCat.queue,
+            } : null,
+        };
+        return { ...snapshot, revenueCat, queue, polarSupporter: polar.supporter,
+            subscriberFacts: {
+                terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
+                paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder),
+                now,
+            },
+            facts: combineBillingFacts([polar, revenueCat], table.planOrder),
+            providerPlans: [...polar.planCandidates, ...revenueCat.planCandidates],
+        };
+    };
 
     const apply = async () => {
         const lapsedAddOnChanges: ObservedAlwaysOnAddOnChanges[] = [];
@@ -461,24 +521,75 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
             // Cross-replica freshness guard BEFORE any mutation (including Supporter transfer):
             // reject any provider snapshot whose DB-allocated epoch is <= the already-applied epoch.
-            const entries = [destination, ...sources];
-            const freshEntries: typeof entries = [];
-            const freshIds = new Set<string>();
-            for (const entry of entries) {
-                const epoch = issuedEpochByRef.get(entry.id) ?? 0;
-                if (!await acceptBillingReconcileEpochInTx(tx, entry.id, epoch)) continue;
-                freshEntries.push(entry);
-                freshIds.add(entry.id);
+            const freshEntries: Awaited<ReturnType<typeof derive>>[] = [];
+            for (const snapshot of snapshots) {
+                const epoch = issuedEpochByRef.get(snapshot.id) ?? 0;
+                if (!await acceptBillingReconcileEpochInTx(tx, snapshot.id, epoch)) continue;
+                const restored = freshEntries[0];
+                const readTransferRefunds = rest.length === 1 && snapshot.id === rest[0] && restored?.id === first
+                    && restored.revenueCat.standaloneSupporterPurchase !== null;
+                freshEntries.push(await derive(tx, snapshot, readTransferRefunds));
             }
             const recovery: ObservedAlwaysOnAddOnChanges[] = [];
             if (freshEntries.length === 0) return { changed: false, recovery };
 
             let movedFrom: string | null = null;
-            if (freshIds.has(destination.id) && destination.revenueCat.supporter.earned) {
-                for (const source of sources) {
-                    if (freshIds.has(source.id) && !source.facts.supporter.earned && await transferSupporterRecordInTx(tx, source.id, destination.id)) {
-                        movedFrom = source.id;
-                        break;
+            let periodTransfer: { from: string; at: Date } | null = null;
+            const [destination, ...verifiedSources] = freshEntries;
+            const refundSource = destination?.id === first && rest.length === 1 ? verifiedSources[0] : undefined;
+            const transferRefundDates = refundSource && destination ? [
+                ...refundSource.revenueCat.refundedStandaloneSupporterPurchaseDates,
+                ...destination.revenueCat.refundedStandaloneSupporterPurchaseDates,
+            ] : undefined;
+            if (destination?.id === first && verifiedSources.length > 0) {
+                const { revenueCat, subscriberFacts } = destination;
+                const current = subscriberFacts.paid.plan;
+                const [refunded, otherRefund] = revenueCat.refundedPaidPlans;
+                const purchase = current ? revenueCat.paid.plans.find(plan => plan === current)
+                    : otherRefund ? undefined : refunded;
+                const [priorPayer, otherPriorPayer] = verifiedSources.filter(source => isAccountIdForStorageKey(source.id));
+                const from = priorPayer && !otherPriorPayer && purchase
+                    && !priorPayer.revenueCat.paid.plans.some(plan => plan.planId === purchase.planId) ? priorPayer.id : null;
+                if (from && purchase && isAccountIdForStorageKey(destination.id)) {
+                    const at = await settleTransferredSubscriberPeriodInTx(tx, destination.id, purchase, now);
+                    periodTransfer = { from, at };
+                }
+                if (revenueCat.supporter.earned || (from && revenueCat.supporter.revoked)) {
+                    const purchasedAt = purchase?.startedAt?.getTime();
+                    const firstPurchasedAt = purchase?.firstStartedAt?.getTime() ?? purchasedAt;
+                    for (const source of verifiedSources) {
+                        if (source.facts.supporter.earned) continue;
+                        const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, {
+                            now,
+                            matches: async (prior, restored) => {
+                                // The signed transfer names the predecessor. Match both grants to its Store purchase
+                                // before replacing a number assigned by an earlier Restore.
+                                if (destination.polarSupporter.earned) return false;
+                                const grantedAt = prior.grantedAt?.getTime();
+                                if (prior.kind === "supporter_once" && restored.kind === "supporter_once") {
+                                    const standalonePurchase = revenueCat.standaloneSupporterPurchase;
+                                    if (rest.length !== 1 || !standalonePurchase
+                                        || restored.grantedAt?.getTime() !== standalonePurchase.purchasedAt) return false;
+                                    if (grantedAt === standalonePurchase.purchasedAt) return true;
+                                    // A refunded predecessor date alone says nothing about who paid for the surviving purchase.
+                                    return grantedAt !== undefined && transferRefundDates?.includes(grantedAt) === true
+                                        && standalonePurchase.transactionId !== null
+                                        && hasRevenueCatPurchaseReceiptInTx(tx, {
+                                            accountId: source.id, transactionId: standalonePurchase.transactionId,
+                                            productId: standalonePurchase.productId,
+                                        });
+                                }
+                                return source.id === from
+                                    && prior.kind === "plan" && restored.kind === "plan"
+                                    && grantedAt !== undefined && firstPurchasedAt !== undefined && purchasedAt !== undefined
+                                    && (grantedAt === firstPurchasedAt || grantedAt === purchasedAt)
+                                    && restored.grantedAt?.getTime() === purchasedAt;
+                            },
+                        });
+                        if (moved) {
+                            movedFrom = source.id;
+                            break;
+                        }
                     }
                 }
             }
@@ -486,7 +597,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
             let verifiedPolarSubscriptions: readonly PolarSubscription[] | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, subscriberFacts, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
+            for (const { id, facts, revenueCat, providerPlans, subscriberFacts, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -495,16 +606,27 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     accountId: account?.id ?? null,
                     code: account ? null : id,
                     facts: facts.supporter,
+                    storeReceiptCorrected: id === first && deps.storeReceiptCorrected,
+                    refundedStandalonePurchaseDates: id === refundSource?.id || (id === first && movedFrom === refundSource?.id)
+                        ? transferRefundDates : revenueCat.refundedStandaloneSupporterPurchaseDates,
                     now,
                 });
                 changed ||= supporter.changed;
-                if (!account) continue;
-                if (deps.onVerifiedYearlyRenewalReadback && account.id === destination.id) verifiedPolarSubscriptions = subscriptions;
+                if (!account) {
+                    await recordVerifiedPolarOrdersInTx(tx, orders, null, deps.env);
+                    continue;
+                }
+                if (deps.onVerifiedYearlyRenewalReadback && account.id === first) verifiedPolarSubscriptions = subscriptions;
                 if (account.planSource === "team" && account.plan && account.planEndsAt) {
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                const billingPeriodChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
+                const paid = subscriberFacts.paid;
+                const transferred = id === first && periodTransfer && paid.plan
+                    ? { ...paid, plan: { ...paid.plan, startedAt: periodTransfer.at, firstStartedAt: periodTransfer.at } }
+                    : periodTransfer && id === periodTransfer.from && !paid.plan ? { ...paid, endedAt: periodTransfer.at } : paid;
+                const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue,
+                    { ...subscriberFacts, paid: transferred });
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, customer);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now, customer);
@@ -525,10 +647,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         checkoutReceipt = { status: "settled", purchasedMinutes: checkoutCredit.purchasedSeconds / 60 };
                     } else if (!voicePackOrders.some(order => order.id === checkoutOrder.id)) {
                         const kind = resolvePolarBillingProductKind(checkoutOrder, table.config?.plans ?? []);
-                        const bought = subscriptions.find(({ id }) => id === checkoutOrder.subscription_id);
-                        // One that has ended since then has still settled its checkout.
                         const waitingForPlan = kind !== null && table.planOrder.includes(kind) && checkoutOrder.subscription_id != null
-                            && (!bought || bought.status === "incomplete");
+                            && !hasCompletedPolarCheckoutSubscription(checkoutOrder, subscriptions);
                         if (!waitingForPlan) checkoutReceipt = { status: "settled" };
                     }
                 }
@@ -547,7 +667,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     hasUnresolvedStoreRenewal(account, providerPlans, now));
                 const clearRing = (supporter.revokedNow || id === movedFrom)
                     && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
-                const ringHint = (supporter.changed && id === destination.id) || id === movedFrom
+                const ringHint = supporter.revokedNow || (id === first && (supporter.changed || movedFrom !== null)) || id === movedFrom
                     ? { supporterRing: true as const } : undefined;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
@@ -555,6 +675,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 // Keep billed add-ons while Polar confirms renewal, even when a lower plan supplies current limits.
                 const keepsAlwaysOnPlan = addOns !== null && (selectedPlan?.planId === alwaysOnPlanId
                     || (facts.plan?.planId === alwaysOnPlanId && facts.plan.renews)
+                    || isAlwaysOnRenewalUnresolved(alwaysOnPlanId, providerPlans, now)
                     || await hasActiveAlwaysOnPlanInTx(tx, account.id, table, now));
                 let effectiveAddOns = addOns;
                 if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {
@@ -579,17 +700,17 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await finishAddOnChangesSeenInBillingSnapshotInTx(tx, snapshot);
                     if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
                 }
-                if (!plan.changed && (billingPeriodChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+                if (!plan.changed && (subscriptionsChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === first)))) {
                     await markAccountChangedForPlanInTx(tx, account.id, ringHint);
                 }
-                changed ||= plan.changed || billingPeriodChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
+                changed ||= plan.changed || subscriptionsChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
             return { changed, recovery, checkoutReceipt, verifiedPolarSubscriptions };
         }, { isolationLevel: "Serializable" });
         const polar = deps.polar;
         const config = table.config;
         if (polar && config && result.verifiedPolarSubscriptions?.length) {
-            await deps.onVerifiedYearlyRenewalReadback?.(destination.id, result.verifiedPolarSubscriptions, config);
+            await deps.onVerifiedYearlyRenewalReadback?.(first, result.verifiedPolarSubscriptions, config);
         }
         await removeRevokedPolarReferralCredits(polar, revokedReferralOrderIds);
         if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers, deps.env);
@@ -600,19 +721,28 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
         }
         for (const [accountId, { lapsedAt, orders }] of canceledBackupVaultLapses) {
-            await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now, env: deps.env,
-                polar: { listOrdersForRef: async () => orders } });
-            if (await eraseExpiredBackupVaultForAccount(accountId, deps.env, now, deps.polar ?? undefined) === false) {
-                throw new Error('backup_vault_b2_cancellation_cleanup_pending');
+            // Retention retries the persisted lapse or retired prefix independently of the billing result.
+            let cleaned: boolean | null;
+            try {
+                await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now, env: deps.env,
+                    polar: { listOrdersForRef: async () => orders } });
+                cleaned = await eraseExpiredBackupVaultForAccount(accountId, deps.env, now, deps.polar ?? undefined);
+            } catch {
+                cleaned = false;
+            }
+            if (cleaned === false) {
+                warn({ module: 'backup-vault', reason: 'backup_vault_b2_cancellation_cleanup_pending' }, 'Expired Vault cleanup pending');
             }
         }
+        let vaultRevocationPending = false;
         for (const accountId of new Set(lapsedBackupVaultAccountIds)) {
             if (canceledBackupVaultLapses.has(accountId)) continue;
             if (!await revokeBackupVaultKeysForAccount(accountId, deps.env)) {
-                throw new Error('backup_vault_b2_key_revocation_pending');
+                vaultRevocationPending = true;
+                warn({ module: 'backup-vault', accountId, reason: 'backup_vault_b2_key_revocation_pending' }, 'Vault write key revocation pending');
             }
         }
-        return result;
+        return { ...result, vaultRevocationPending };
     };
 
     let result: Awaited<ReturnType<typeof apply>>;
@@ -625,6 +755,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     }
     if (deps.recoverAlwaysOnAddOns) {
         for (const snapshot of result.recovery) await deps.recoverAlwaysOnAddOns(snapshot);
+    }
+    if (result.vaultRevocationPending
+        && !(deps.returnCheckoutReceiptWhileVaultRevocationPending && deps.paidCheckout && result.checkoutReceipt)) {
+        throw new Error('backup_vault_b2_key_revocation_pending');
     }
     return { changed: result.changed, ...(result.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {}) };
 }

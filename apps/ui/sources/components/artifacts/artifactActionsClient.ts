@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { v5 as uuidv5 } from 'uuid';
 import type { z } from 'zod/mini';
@@ -11,6 +13,7 @@ import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/m
 import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -43,7 +46,10 @@ type SurfaceActionId = 'artifact.get' | 'artifact.export' | 'artifact.revisions.
 const SURFACE_OUTPUT_SCHEMAS = { ...ArtifactActionOutputSchemasV1, ...DocCollaborationActionOutputSchemasV1,
     ...ArtifactAccessActionOutputSchemasV1, 'widgets.area.layout.delete': WidgetInstanceActionOutputSchemasV1['widgets.area.layout.delete'] };
 type SurfaceActionResult<Id extends SurfaceActionId> = z.infer<(typeof SURFACE_OUTPUT_SCHEMAS)[Id]>;
-type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal'>;
+type RestoreRevisionInput = ArtifactActionInputV1<'artifact.revisions.restore'>;
+type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal' | 'deliverArtifactRevisionHead'>;
+type ArtifactRevisionHead = Parameters<NonNullable<UiActionOperation['deliverArtifactRevisionHead']>>[1];
+export type ArtifactHistoryRead = SurfaceActionResult<'artifact.revisions.list'> & Readonly<{ currentRevision?: ArtifactRevisionHead }>;
 
 function readRecord(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -72,6 +78,7 @@ export function createMountedArtifactActionExecute(execute: ReturnType<typeof us
     const dispatch = (confirmed?: true): FrontDoorActionExecute['confirmed'] => (actionId, input, context) => execute(actionId, input, {
         ...(context?.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
+        ...(context?.deliverArtifactRevisionHead ? { deliverArtifactRevisionHead: context.deliverArtifactRevisionHead } : {}),
         ...(confirmed ? { confirmed } : {}),
     });
     return Object.assign(dispatch(), { confirmed: dispatch(true) });
@@ -79,10 +86,11 @@ export function createMountedArtifactActionExecute(execute: ReturnType<typeof us
 
 export function createArtifactActionsClient(scope: ServerAccountScope,
     execute: FrontDoorActionExecute['confirmed'] & Pick<FrontDoorActionExecute, 'confirmed'> = createFrontDoorActionExecute()) {
-    const dispatch = (actionId: SurfaceActionId, input: unknown, operation?: ArtifactActionOperation) => (operation?.confirmed ? execute.confirmed : execute)(actionId, input, {
+    const dispatch = (actionId: ActionId, input: unknown, operation?: ArtifactActionOperation) => (operation?.confirmed ? execute.confirmed : execute)(actionId, input, {
         surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
         ...(operation?.defaultSessionId ? { defaultSessionId: operation.defaultSessionId } : {}),
         ...(operation?.signal ? { signal: operation.signal } : {}),
+        ...(operation?.deliverArtifactRevisionHead ? { deliverArtifactRevisionHead: operation.deliverArtifactRevisionHead } : {}),
     }).catch((error: unknown) => parseActionExecuteFailure(error));
     const readOutcome = <Id extends SurfaceActionId>(actionId: Id, result: Awaited<ReturnType<typeof dispatch>>): ArtifactActionOutcome<SurfaceActionResult<Id>> => {
         if (!result) return { ok: false, failure: { code: 'artifact_action_failed' } };
@@ -95,20 +103,25 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
     const run = async <Id extends SurfaceActionId>(actionId: Id, input: unknown, operation?: ArtifactActionOperation): Promise<ArtifactActionOutcome<SurfaceActionResult<Id>>> => {
         return readOutcome(actionId, await dispatch(actionId, input, operation));
     };
-    const runMutation = async <Id extends SurfaceMutationActionId | 'artifact.export'>(actionId: Id, input: unknown,
-        operation?: ArtifactActionOperation) => {
+    const runMutation = async <Id extends SurfaceMutationActionId | 'artifact.export'>(resultContract: Id, input: unknown,
+        operation?: ArtifactActionOperation, actionId: ActionId = resultContract) => {
         const result = await dispatch(actionId, input, operation);
         const pending = result?.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
         return pending?.success
             ? { approvalId: pending.data.artifactId } as const
-            : readOutcome(actionId, result);
+            : readOutcome(resultContract, result);
     };
     // Visible receipts for the same Doc share its in-flight history read. Settled results are not cached.
     const revisionReads = new Map<string, ReturnType<typeof listRevisions>>();
-    function listRevisions(artifactId: string): Promise<ArtifactActionOutcome<SurfaceActionResult<'artifact.revisions.list'>>> {
+    function listRevisions(artifactId: string): Promise<ArtifactActionOutcome<ArtifactHistoryRead>> {
         const pending = revisionReads.get(artifactId);
         if (pending) return pending;
-        const read = run('artifact.revisions.list', { artifactId });
+        let currentRevision: ArtifactRevisionHead | undefined;
+        const read = run('artifact.revisions.list', { artifactId }, {
+            deliverArtifactRevisionHead: (id, head) => { if (id === artifactId) currentRevision = head; },
+        }).then(outcome => outcome.ok && currentRevision
+            ? { ok: true as const, value: { ...outcome.value, currentRevision } }
+            : outcome);
         revisionReads.set(artifactId, read);
         void read.finally(() => { revisionReads.delete(artifactId); });
         return read;
@@ -156,7 +169,7 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         acceptEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.accept']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.accept', input, operation),
         declineEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.decline']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.decline', input, operation),
         createArtifact: (input: ArtifactActionInputV1<'artifact.create'>, operation?: ArtifactActionOperation) => runMutation('artifact.create', input, operation),
-        getArtifact: (artifactId: string) => run('artifact.get', { artifactId }),
+        getArtifact: (artifactId: string, operation?: Pick<ArtifactActionOperation, 'signal'>) => run('artifact.get', { artifactId }, operation),
         exportArtifact: (input: ArtifactActionInputV1<'artifact.export'>, operation?: ArtifactActionOperation) => runMutation('artifact.export', input, operation),
         /** An explicit workspace wins; the captured Session remains the legacy source fallback. */
         publishWorkspaceFile: (input: ArtifactActionInputV1<'artifact.publish_from_file'>, source?: Readonly<{ sessionId: string }>, operation?: ArtifactActionOperation) =>
@@ -170,8 +183,13 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         listRevisions,
         /** Who the document is shared with (its grant roster), for the page's audience line. */
         listAccessGrants: (artifactId: string) => run('artifact.access.grants.list', { artifactId }),
-        restoreRevision: (input: Readonly<{ artifactId: string; bodyVersion: number; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>, operation?: ArtifactActionOperation) =>
+        restoreRevision: (input: RestoreRevisionInput, operation?: ArtifactActionOperation) =>
             runMutation('artifact.revisions.restore', input, operation),
+        restoreDesignRevision: ({ artifactId, bodyVersion, expectedRevision }: RestoreRevisionInput) =>
+            runMutation('artifact.update', {
+                action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.restore },
+                input: { ref: { artifactId, serverId: scope.serverId }, bodyVersion, expectedRevision },
+            }, undefined, ACTION_INVOKE_ACTION_ID_V1),
         deleteArtifact: (input: Readonly<{ artifactId: string; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>,
             operation?: ArtifactActionOperation) =>
             runMutation('artifact.delete', input, operation),
@@ -244,8 +262,24 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
     const client = useArtifactActionsClient(selection?.home);
     const presentation = useLayoutPresentationSignal();
     const [attempt, setAttempt] = React.useState(0);
-    // Account inventory follows Home mutations. Exact headers loaded to name a page do not change its bytes.
-    const accountServerId = selection?.scope?.kind === 'discussion' ? null : client?.scope.serverId ?? null;
+    const discussionId = selection?.scope?.kind === 'discussion' ? selection.scope.discussionId : null;
+    React.useEffect(() => {
+        if (!client) return;
+        const watch = watchMountedDiscussions({
+            scope: client.scope,
+            address: client.scope,
+            onInvalidated: (ids, _revisions, readStateOnlyIds, _docArtifactIds, messageChanges) => {
+                // An added message alone starts no read: this one goes over all stored content.
+                if (ids.some(id => (discussionId === null || id === discussionId) && !readStateOnlyIds?.has(id)
+                    && messageChanges?.get(id)?.appendedSeq === undefined)) {
+                    setAttempt(value => value + 1);
+                }
+            },
+        });
+        return () => watch.dispose();
+    }, [client, discussionId]);
+    // Account inventory also follows Artifact changes on its Home. Headers loaded to name a page do not change its bytes.
+    const accountServerId = discussionId === null ? client?.scope.serverId ?? null : null;
     React.useEffect(() => {
         if (!accountServerId) return;
         return subscribeHomeAccountChange(event => {

@@ -5,7 +5,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { listActivelyFollowingAccountIdsBySessionInTx, resolveSessionFollowFactsForAccountsInTx } from "@/app/session/personal/followFacts";
+import { resolveSessionFollowFactsForAccountsInTx } from "@/app/session/personal/followFacts";
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { findActiveSessionOrganizationFoldersById } from "@/app/session/organization/folderIdentity";
 import { readSessionMetadataOwnerAccountModes } from "@/app/session/metadata/sessionMetadataRecipientProjection";
@@ -76,11 +76,6 @@ describe("W57-E Session & Sandbox Server Cost & P2029 Contracts (real SQLite)", 
         const largeIds = Array.from({ length: 1_100 }, (_, i) => `id-w57e-${i}-${randomUUID().slice(0, 8)}`);
 
         await withObservedSqliteClient(async (client, observed) => {
-            const bySession = await listActivelyFollowingAccountIdsBySessionInTx(client as never, {
-                sessionIds: [session.id, ...largeIds],
-            });
-            expect(bySession.size).toBe(0);
-
             const facts = await resolveSessionFollowFactsForAccountsInTx(client as never, {
                 sessionId: session.id,
                 accountIds: [account.id, ...largeIds],

@@ -9,7 +9,7 @@ import { applyMcpServerConfigOverrideV1 } from '@happier-dev/protocol/mcp/server
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import type { CustomModalInjectedProps } from '@/modal';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
 import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
@@ -39,7 +39,12 @@ export function McpMachineDifferenceEditorModal(
     applyMcpServerConfigOverrideV1(server, current),
   );
   const save = React.useCallback(() => {
-    onSubmit(diffMcpServerConfigOverride(server, effective));
+    const difference = diffMcpServerConfigOverride(server, effective);
+    if (difference?.success === false) {
+      Modal.alert(t('common.error'), t('settings.mcpServersValidationFailed'));
+      return;
+    }
+    onSubmit(difference?.data);
     onClose();
   }, [effective, onClose, onSubmit, server]);
 

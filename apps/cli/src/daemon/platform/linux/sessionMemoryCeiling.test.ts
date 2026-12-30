@@ -170,8 +170,8 @@ async function fixture() {
     cancelAfterNotify: () => { cancelAfterNotify = true; },
     exitReads,
     pendingExit: () => { exitEvidence = ' '; },
-    capturedExit: (scope = unit) => { exitEvidence = JSON.stringify({ v: 1, unit: scope,
-      path: `/sys/fs/cgroup/user.slice/happier-jobs.slice/${scope}`, status: 'captured', oom: 1, oomKill: 1 });
+    capturedExit: (scope = unit, oomKill = 1) => { exitEvidence = JSON.stringify({ v: 1, unit: scope,
+      path: `/sys/fs/cgroup/user.slice/happier-jobs.slice/${scope}`, status: 'captured', oom: oomKill, oomKill });
       watchers.get(join(dir, `scope-exit-${unit}.json`))?.(); },
     exitUnavailable: () => { exitUnavailable = true; },
     retire: (collect = true) => { target = { ...target, root: { ...target.root, live: false } }; scopeGone = collect; for (const listener of watchers.values()) listener(); },
@@ -295,6 +295,24 @@ describe('per-Session soft memory ceiling owner', () => {
     expect(f.notices.at(-1)).toEqual({ kind: 'clear' });
     expect((await f.log.list({ range: 'today' })).entries).toEqual([]);
   });
+  it('settles an exited runner warning so a sibling can apply its ceiling', async () => {
+    const f = await fixture(); await f.run();
+    const first = f.readTarget();
+    const siblingUnit = createHappierLinuxScopeName('v1.0123456789ab.session.sibling')!;
+    const sibling: SessionMemoryCeilingTarget = { ...first,
+      tracked: { ...first.tracked, trackingKey: legacyPidSessionTrackingKey(43), pid: 43, happySessionId: 'sibling', linuxLaunchUnit: siblingUnit },
+      root: { ...first.root, owner: { kind: 'session', sessionId: 'sibling' }, pid: 43,
+        containment: { kind: 'linux_unit', prefix: `/user.slice/happier-jobs.slice/${siblingUnit}` } } };
+    f.usage(950); f.owner.refreshOnTick(); f.notifyFails(true);
+    await expect(f.run()).rejects.toThrow('Runner RPC unavailable');
+    f.capturedExit(f.unit, 0);
+    await expect(f.owner.observeRunnerExit(first.tracked)).resolves.toEqual({ status: 'not_observed' });
+    f.targets([sibling]); f.usage(0); f.setPolicyBytes(2000);
+    await f.run();
+    expect(f.properties).toContainEqual({ unit: siblingUnit, bytes: 2000 });
+    expect((await f.log.list({ range: 'today' })).entries.filter(entry => entry.kind === 'ceiling_near')).toHaveLength(1);
+  });
+
   it('preserves the observed usage and applied ceiling through a retried notice and its receipt', async () => {
     const f = await fixture(); await f.run();
     f.usage(950); f.owner.refreshOnTick(); f.notifyFails(true);

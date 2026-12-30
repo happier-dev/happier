@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -385,6 +384,52 @@ test('waitForServerReady accepts generic ok health payloads for runtime startup 
   } finally {
     await fixture.close();
   }
+});
+
+for (const outcome of ['deadline', 'child exit', 'cancellation']) {
+  test(`server readiness settles on ${outcome} while the welcome body stalls`, async t => {
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.readErrorLine = () => 'server startup failed';
+    const owner = new AbortController();
+    const cancelled = new Error('startup cancelled');
+    let rootSeen = false;
+    const fixture = await listenServer((request, response) => {
+      if (request.url === '/health') {
+        response.writeHead(503).end('starting');
+        return;
+      }
+      rootSeen = true;
+      response.writeHead(200).write('Welcome to ');
+      if (outcome === 'child exit') {
+        child.exitCode = 7;
+        child.emit('exit', 7, null);
+      }
+      if (outcome === 'cancellation') owner.abort(cancelled);
+    });
+    t.after(async () => {
+      fixture.server.closeAllConnections();
+      await fixture.close();
+    });
+    const result = waitForServerReady(fixture.url, {
+      timeoutMs: 500,
+      signal: AbortSignal.any([owner.signal, AbortSignal.timeout(2_000)]),
+      childProcess: child,
+    });
+    await assert.rejects(result, outcome === 'child exit'
+      ? { message: /exited before becoming ready.*code=7/, serverError: 'server startup failed' }
+      : outcome === 'cancellation' ? cancelled : /Timed out waiting for server/);
+    assert.equal(rootSeen, true);
+  });
+}
+
+test('server readiness accepts a complete welcome response when health is unavailable', async t => {
+  const fixture = await listenServer((request, response) => {
+    if (request.url === '/health') response.writeHead(503).end('starting');
+    else response.end('Welcome to Happier Server!');
+  });
+  t.after(() => fixture.close());
+  assert.deepEqual(await waitForServerReady(fixture.url), { status: 'ready' });
 });
 
 test('waitForServerReady stops promptly when its lifecycle is cancelled', async () => {

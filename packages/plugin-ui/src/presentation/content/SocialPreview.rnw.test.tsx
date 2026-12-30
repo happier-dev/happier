@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -104,7 +105,9 @@ describe('media in each network frame', () => {
         network="instagram"
         parts={[
           { text: 'Carousel', media: [{ name: 'slide-1.png', kind: 'image' }] },
-          { text: 'Reel', media: [{ name: 'reel.mp4', kind: 'video', frame: 'reel' }] },
+          { text: 'Explicit Reel', media: [{ name: 'reel.mp4', kind: 'video', frame: 'reel' }] },
+          { text: 'Video', media: [{ name: 'clip.mp4', kind: 'video' }] },
+          { text: 'Square video', media: [{ name: 'square.mp4', kind: 'video', frame: 'square' }] },
         ]}
         testID="ig"
       />,
@@ -120,11 +123,34 @@ describe('media in each network frame', () => {
     try {
       expect(find(mount.container, 'ig-part-0-media-0')?.getAttribute('data-frame')).toBe('square');
       expect(find(mount.container, 'ig-part-1-media-0')?.getAttribute('data-frame')).toBe('reel');
+      expect(find(mount.container, 'ig-part-2-media-0')?.getAttribute('data-frame')).toBe('reel');
+      expect(find(mount.container, 'ig-part-3-media-0')?.getAttribute('data-frame')).toBe('square');
       expect(find(landscape.container, 'x-part-0-media-0')?.getAttribute('data-frame')).toBe('landscape');
     } finally {
       mount.unmount();
       landscape.unmount();
     }
+  });
+  it('pages a mixed Instagram post and reads the alt text of the active attachment', () => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview theme={theme} author={{ name: 'Fathom' }} network="instagram" testID="ig"
+        parts={[{ text: 'At the shore', media: [
+          { name: 'shore.jpg', kind: 'image', altText: 'A rocky shore' },
+          { name: 'waves.mp4', kind: 'video', altText: 'Waves rolling in' },
+        ] }]} />,
+    );
+    try {
+      const part = find(mount.container, 'ig-part-0-attachments')!;
+      expect(part.getAttribute('data-layout')).toBe('paged');
+      expect(part.textContent).toContain('A rocky shore');
+      expect(part.textContent).not.toContain('Waves rolling in');
+      act(() => part.querySelector<HTMLElement>('[aria-label="Next"]')!.click());
+      expect(part.textContent).toContain('Waves rolling in');
+      expect(part.textContent).not.toContain('A rocky shore');
+      expect(find(mount.container, 'ig-part-0-media-1')?.getAttribute('data-frame')).toBe('portrait');
+      act(() => part.querySelector<HTMLElement>('[aria-label="Previous"]')!.click());
+      expect(part.textContent).toContain('A rocky shore');
+    } finally { mount.unmount(); }
   });
 });
 

@@ -13,6 +13,7 @@ import { createCliWidgetDefinitionActionDepsV1 } from '../widgetDefinitionAction
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, countWidgetInstancesV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import { readWidgetActionSurfacePortV1 } from '@happier-dev/protocol/widgets/executeWidgetInstanceActionV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
+import { readWidgetInputTargetV1 } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import type { HomeHubLayoutValue } from '@happier-dev/protocol/home';
@@ -35,7 +36,7 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission, CliAdmittedProjectRowsReader } from './projectAdmission';
-import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
+import { requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { ArtifactWorkspaceCaller } from '../publishArtifactFromWorkspaceFile';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -207,10 +208,9 @@ export function createCliWidgetActionDeps(
     const { readCliWidgetInstanceTitlesV1 } = await import('../widgetCatalogProjection');
     if (!roleArtifactStore || !homeAccountId) return new Map();
     const definitions = createWidgetDefinitionArtifactPortV1({ ...roleArtifactStore,
-      read: (id, options) => runWithServerHttpBaseUrl(todoHomeBaseUrl, async () => {
+      readHeader: (id, options) => runWithServerHttpBaseUrl(todoHomeBaseUrl, async () => {
         try {
-          return await roleArtifactStore.read(id, { ...options, authorizationHeaders,
-            prepareRecipients: false, includeSharedAudience: false });
+          return await roleArtifactStore.readHeader(id, { ...options, authorizationHeaders, prepareRecipients: false });
         } catch (error) {
           options?.signal?.throwIfAborted();
           // An unavailable private definition remains an unnamed placement;
@@ -371,10 +371,9 @@ widgetCatalog: { describeSurface: async (surface, context, signal) => {
       return readCliSavedCheckPresence({
         credentials: checkAccount.credentials, serverHttpBaseUrl: checkAccount.serverHttpBaseUrl, signal,
       }).catch(() => 'unavailable');
-    }, list: async (surface, _context, signal, boundSession) => {
-      const port = readWidgetActionSurfacePortV1(readBaseActionDeps(), surface);
-      if (!port) return { ok: false, errorCode: 'unsupported_widget_surface', error: 'unsupported_widget_surface' };
-      const read = await port.read(surface, _context, signal);
+    }, list: async (surface, _context, signal, boundSession, admittedSurfaceRead) => {
+      const read = admittedSurfaceRead ?? await readWidgetActionSurfacePortV1(readBaseActionDeps(), surface)?.read(surface, _context, signal);
+      if (!read) return { ok: false, errorCode: 'unsupported_widget_surface', error: 'unsupported_widget_surface' };
       if ('ok' in read) return read;
       const sessionRef = readWidgetActionSessionTargetV1(surface, boundSession);
       const candidates = await readWidgetCandidates(signal, sessionRef, undefined, _context);
@@ -390,6 +389,27 @@ widgetCatalog: { describeSurface: async (surface, context, signal) => {
           availability: summary.bodyKind === 'declarative' || summary.bodyKind === 'html' || summary.bodyKind === 'builtin' || summary.sourceDefinition && candidates.some(candidate => candidate.availability === 'available'
             && isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), summary.sourceDefinition!)) ? 'available' : 'unavailable',
           instanceCount: countWidgetInstancesV1(instances, reference) });
+      }
+      for (const { definition } of instances) {
+        if (definition.kind !== 'inline' || entries.some(entry => isSameWidgetDefinitionV1(entry.definition, definition))) continue;
+        const authored = definition.definition;
+        const body = authored.body;
+        const installed = body.kind === 'installed'
+          ? candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), body))
+          : undefined;
+        const publicPresentation = authored.publicPresentation
+          ?? (installed && 'publicPresentation' in installed ? installed.publicPresentation : undefined);
+        entries.push({
+          definition,
+          title: authored.name,
+          target: installed?.target === 'project' ? 'project' : readWidgetInputTargetV1(authored).kind === 'session' ? 'session' : 'app',
+          fields: [...authored.inputs.fields],
+          inputSchema: authored.inputSchema,
+          sizeDeclaration: authored.sizeDeclaration,
+          ...(publicPresentation ? { publicPresentation } : {}),
+          availability: body.kind === 'installed' ? installed?.availability ?? 'unavailable' : 'available',
+          instanceCount: countWidgetInstancesV1(instances, definition),
+        });
       }
       return entries;
     } },

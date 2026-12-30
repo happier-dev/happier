@@ -234,6 +234,38 @@ describe.each(['tauri', 'electron'] as const)('%s Desktop secure storage', (host
         expect(values.get('scope:key')).toBe('legacy-value');
     });
 
+    it.each(['the write', 'the read-back'])('keeps the entry that is there when %s of its replacement fails', async (failing) => {
+        let nativeValue: string | null = 'current';
+        let refused = true;
+        invokeDesktopHostMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+            if (command === REMOVE_COMMAND) nativeValue = null;
+            if (refused && command === (failing === 'the write' ? WRITE_COMMAND : READ_COMMAND)) throw new Error('keychain locked');
+            if (command === WRITE_COMMAND) nativeValue = String(args?.value);
+            return command === READ_COMMAND ? nativeValue : null;
+        });
+
+        await expect(writeDeviceLocalStorageString('scope:key', 'replacement')).rejects.toThrow('keychain locked');
+        refused = false;
+        await expect(readDeviceLocalStorageString('scope:key')).resolves.toBe(failing === 'the write' ? 'current' : 'replacement');
+    });
+
+    it('keeps an entry another window saved when the check before a migration fails', async () => {
+        installLocalStorage({ 'scope:key': 'legacy-value' });
+        let nativeValue: string | null = null;
+        let reads = 0;
+        invokeDesktopHostMock.mockImplementation(async (command: string) => {
+            if (command === REMOVE_COMMAND) nativeValue = null;
+            if (command !== READ_COMMAND) return null;
+            reads += 1;
+            if (reads !== 2) return nativeValue;
+            nativeValue = 'other-window';
+            throw new Error('keychain locked');
+        });
+
+        await expect(readDeviceLocalStorageString('scope:key')).rejects.toThrow('keychain locked');
+        await expect(readDeviceLocalStorageString('scope:key')).resolves.toBe('other-window');
+    });
+
     it('removes the exact legacy key even when native removal fails, then surfaces that failure', async () => {
         const { values } = installLocalStorage({ 'scope:key': 'legacy-value', sibling: 'keep' });
         invokeDesktopHostMock.mockRejectedValue(new Error('secure storage unavailable'));

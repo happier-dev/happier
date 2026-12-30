@@ -1,6 +1,7 @@
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
+import { PromptBundleArtifactHeaderV1Schema } from '../promptBundleHeaderV1.js';
 import type { SkillBundleContentV1 } from '../promptBundleSchemas.js';
 import { deriveSkillTrustV1, SkillTrustV1Schema } from './skillTrustV1.js';
 import { estimateSkillCostV1, SkillCostV1Schema } from './skillCostV1.js';
@@ -24,4 +25,11 @@ export function buildSkillListSummaryV1(content: SkillBundleContentV1): SkillLis
 export function readSkillListSummaryV1(header: Readonly<Record<string, unknown>>): SkillListSummaryV1 | null {
   const parsed = storedSummary.safeParse(header.skillListSummary);
   return parsed.success ? parsed.data : null;
+}
+
+export function readRevisionedSkillListSummaryV1(header: Readonly<Record<string, unknown>>, bodyVersion: number | undefined): SkillListSummaryV1 | null {
+  if (bodyVersion === undefined) return null;
+  const parsed = PromptBundleArtifactHeaderV1Schema.safeParse(header);
+  if (!parsed.success || parsed.data.bundleSchemaId !== 'skills.skill_md_v1') return null;
+  return readSkillListSummaryV1(header);
 }

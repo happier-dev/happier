@@ -2250,18 +2250,13 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 'acceptedThroughServerSeq',
             );
             await withStagingLock(operationId, async (paths) => {
-                const storedManifest = await readHeader(paths.manifestPath);
-                if (!storedManifest || storedManifest.operationId !== operationId) {
+                const manifest = await readHeader(paths.manifestPath);
+                if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
                         'external_session_staging_not_found',
                         'External session staging operation was not begun',
                     );
                 }
-                const manifest = await repairHeaderSummaryFromGroupRows(
-                    paths,
-                    storedManifest,
-                    atomicWrite,
-                );
                 if (manifest.captureState !== 'complete') {
                     throw new ExternalSessionStagingError(
                         'external_session_staging_capture_incomplete',
@@ -2281,6 +2276,8 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                     );
                 }
                 if (group.state === 'acknowledged') {
+                    // A retry can see the row after its summary write failed.
+                    await repairHeaderSummaryFromGroupRows(paths, manifest, atomicWrite);
                     if (group.acceptedThroughServerSeq !== acceptedThroughServerSeq) {
                         throw new ExternalSessionStagingError(
                             'external_session_staging_ack_conflict',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MachineSetupV1Schema, MachineSetupV1ReadSchema, mergeMachineSetupsV1, readMachineSetupAppIdentityV1 } from './machineSetupV1.js';
 import { ManagedMachinePresetV1ReadSchema, ManagedMachinePresetCreateInputV1Schema } from './managedMachinePresetV1.js';
 import { ManagedMachinePresetContentV1Schema } from './managedMachinePresetContentV1.js';
+import { deriveMachineSetupAppChildrenV1 } from './actionsV1.js';
 import { MachineSetupSourceV1Schema } from '../setup/machineSetupSourcesV1.js';
 
 describe('MachineSetupV1', () => {
@@ -20,6 +21,19 @@ describe('MachineSetupV1', () => {
             setupRevision: 2, contentEncryptionMode: 'plain', setup };
         const sources = [source, { kind: 'direct', setup: {} }];
         expect(MachineSetupSourceV1Schema.parse(sources)).toEqual(sources);
+    });
+    it('keeps both Agent attachments and reviews one install for equivalent bundled identities', () => {
+        const first = { kind: 'agent' as const, agentId: 'claude' };
+        const second = { kind: 'agent' as const, agentId: 'happier.agent.claude/claude' };
+        const sources = MachineSetupSourceV1Schema.parse([
+            { kind: 'direct', setup: { items: [first] } },
+            { kind: 'bundledPreset', ref: { pluginId: 'fixture.setups', localId: 'coding', revision: '1' }, setup: { items: [second] } },
+        ]);
+        expect(sources.map(source => source.setup.items)).toEqual([[first], [second]]);
+        expect(deriveMachineSetupAppChildrenV1({ homeId: 'home', machineId: 'machine', desiredRevision: 1, sources }).appChildren)
+            .toMatchObject([{ sourceIndex: 0, itemIndex: 0, actionId: 'machines.agents.install' }]);
+        expect(mergeMachineSetupsV1(sources.map(source => source.setup)))
+            .toEqual({ ok: true, setup: { items: [first] } });
     });
     it('preserves an authored app continuity key through source copies and capture without inventing legacy keys', () => {
         const definition = { name: 'Dashboard', project: { kind: 'create' as const }, bindings: [],

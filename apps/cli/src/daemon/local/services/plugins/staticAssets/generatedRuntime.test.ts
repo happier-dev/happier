@@ -27,7 +27,9 @@ const pluginId = 'acme.generated-ui-runtime';
 const artifactId = 'preview-web-artifact';
 const rendererId = 'preview-web-renderer';
 const entryPath = `hosted-web/${artifactId}/index.html`;
-const assetPath = `hosted-web/${artifactId}/assets/app.js`;
+const assetPath = `hosted-web/${artifactId}/assets/progress%.svg`;
+const sourcePath = `hosted-web/${artifactId}/assets/view.tsx`;
+const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
 
 afterEach(async () => {
     await Promise.all(roots.splice(0).map(async (root) => await rm(root, { recursive: true, force: true })));
@@ -45,10 +47,10 @@ async function installGeneratedUiPlugin(input?: Readonly<{
     roots.push(happyHomeDir, sourceRoot);
 
     const html = '<!doctype html><html><body>Generated V2 preview</body></html>';
-    const app = 'globalThis.generatedPreview = true;';
     const emitted = [
         { relativePath: entryPath, bytes: new TextEncoder().encode(html) },
-        { relativePath: assetPath, bytes: new TextEncoder().encode(app) },
+        { relativePath: assetPath, bytes: new TextEncoder().encode(svg) },
+        { relativePath: sourcePath, bytes: new TextEncoder().encode('export const view = <div />;') },
     ];
     const digest = computePluginUiArtifactFileSetSha256DigestV1(emitted);
     const manifestPath = join(sourceRoot, '.happier-plugin', 'plugin.json');
@@ -100,8 +102,9 @@ async function installGeneratedUiPlugin(input?: Readonly<{
     const published = input?.legacyPlatform ? { ...artifacts,
         entries: artifacts.entries.map(entry => ({ ...entry, platform: input.legacyPlatform })) } : artifacts;
     await writeFile(join(artifactsRoot, 'ui-artifacts.json'), JSON.stringify(published), 'utf8');
-    await writeFile(join(artifactsRoot, entryPath), html, 'utf8');
-    await writeFile(join(artifactsRoot, assetPath), app, 'utf8');
+    for (const file of emitted) {
+        await writeFile(join(artifactsRoot, file.relativePath), file.bytes);
+    }
 
     const distribution = await createLocalPathPluginDistributionIdentity(sourceRoot);
     const trust = createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 });
@@ -232,13 +235,23 @@ describe('generated V2 UI installed runtime', () => {
         const active = await lifecycle.sync(source.contributions);
         expect(active.diagnostics).toEqual([]);
         expect(active.active).toHaveLength(1);
-        const response = await fetch(`${active.active[0]!.baseUrl}/`);
-        await expect(response.text()).resolves.toBe(installed.html);
-        await lifecycle.stop();
+        try {
+            const { baseUrl } = active.active[0]!;
+            const response = await fetch(`${baseUrl}/`);
+            await expect(response.text()).resolves.toBe(installed.html);
+            const image = await fetch(`${baseUrl}/assets/progress%25.svg`);
+            expect(image.status).toBe(200);
+            await expect(image.text()).resolves.toBe(svg);
+            const source = await fetch(`${baseUrl}/assets/view.tsx`);
+            expect(source.status).toBe(415);
+            expect(source.headers.get('x-happier-static-asset-error')).toBe('mime_type_not_allowed');
+        } finally {
+            await lifecycle.stop();
+        }
 
         await writeFile(
-            join(installed.installedRoot, 'dist', 'happier-plugin-ui', assetPath),
-            'globalThis.generatedPreview = false;',
+            join(installed.installedRoot, 'dist', 'happier-plugin-ui', sourcePath),
+            'export const view = <pre />;',
             'utf8',
         );
         const staleLifecycle = createLifecycle();

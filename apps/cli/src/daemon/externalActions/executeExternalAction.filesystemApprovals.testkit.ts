@@ -19,7 +19,7 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, SignedRootActionIdSchema, type ActionExecuteResult, type ActionId,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
-import { DeploymentChildRpcV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
+import { DeploymentChildRpcV1Schema, HomeConnectionDescriptorV1Schema, type DeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { ManagedListInputV1Schema, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -34,7 +34,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, projectSetupSelectionV1, projectSharedSetupDigestV1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { ApprovalRequestV2Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, resolveApprovalExecutor, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema, projectExternalActionHttpError,
   projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1,
@@ -167,7 +167,9 @@ import { ActionOperationCancelV1ResponseSchema, ActionOperationSnapshotV1Schema 
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { createProjectServiceRelocationRoute } from '@/daemon/local/services/actions/projectServiceRelocationRoute';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import type { LocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // OS process boundary only; the installed operation, preparation, success and PTY owners stay real.
 class SetupBoundaryPty implements PtyProcess {
@@ -191,6 +193,8 @@ const createHomeSocket = syncClient.createHappierSocket;
 const bytes = Buffer.from([0, 255, 128, 10]);
 const acceptedProjectSetupId = 'accepted-project-setup';
 export const acceptedProjectSetupPath = `/v1/artifacts/${acceptedProjectSetupId}`;
+type DeploymentChildDelivery = (job: DeploymentChildRpcV1, result: unknown) => Promise<void>;
+
 const repository = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
   repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git' }, protocol: 'https' as const };
 
@@ -208,6 +212,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   cliPolicy?: Readonly<{ authentication: 'account' | 'terminal'; askWithUiWaiver?: boolean; hostOnlyAsk?: 'waived' | 'unavailable';
     requireMoveChild?: true; approvalDecisionActorAccountId?: string; machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
     machineUnshared?: true;
+    captureLocalServiceInventory?: (inventory: LocalServiceInventoryRegistry) => void;
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
     /** The guest's Account is encrypted: this computer has their sign-in without their key, and their App sends what the request needs. */
@@ -227,7 +232,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const deploymentAction = actionId.startsWith('deployments.') || actionId === 'projects.readiness.read';
   const runLookup = actionId === 'execution.run.get';
   const workflowAction = actionId === 'workflow.trigger.run_now' || actionId === 'workflow.run.start';
-  let deploymentChildDelivery: ((job: ReturnType<typeof DeploymentChildRpcV1Schema.parse>, result: unknown) => Promise<void>) | undefined;
+  let deploymentChildDelivery: DeploymentChildDelivery | undefined;
   const accountSockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
   // Home tells the Account's connected clients about a changed Artifact after the write has answered.
   const announceArtifact = (artifactId: string) => setImmediate(() => {
@@ -569,7 +574,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       : workflowAction || cliPolicy?.stopPolicy === 'before' ? { workflows: { enabled: true }, automations: { enabled: true } }
       : deploymentAction ? { deployments: { enabled: true } }
       : serviceAction ? { localServices: { enabled: true,
-      inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, preview: { enabled: true } },
+      inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true, terminate: { enabled: true } }, managed: { enabled: true }, preview: { enabled: true } },
       browser: { enabled: true, viewTargets: { enabled: true } } } : {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } });
   });
@@ -698,7 +703,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         expect(authorization.binding).toMatchObject({ actionId: 'projects.inspect', requestId: request.envelope.requestId,
           machineId: ref.machineId, installationId: sourceInstallation.installationId,
           target: { kind: 'machine', machineId: ref.machineId } });
-        const result = await rpcInstallation.run(sourceInstallation, () => executeExternalAction({ actionId: requestedActionId,
+        const result = await rpcInstallation.run(sourceInstallation, () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: requestedActionId,
           envelope: request.envelope,
           principal, surface, executionAuthorization: authorization,
           currentMachineId: ref.machineId, currentServerId: 'srv_n2', currentServerHttpBaseUrl: params.serverHttpBaseUrl,
@@ -718,7 +723,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           ...(result.response.execution.ok ? {} : { errorCode: result.response.execution.errorCode }) });
         return { status: 200, data: result.response };
       }
-      const result = await executeExternalAction({ actionId: requestedActionId, envelope: request.envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: requestedActionId, envelope: request.envelope,
         // Home's readExternalActionRequestPrincipal retains the terminal token's
         // automation floor. The receiving host must consume its sealed invocation.
         principal: { accountId: authorization.binding.accountId, authority: authorization.binding.authentication.kind === 'terminal'
@@ -1277,7 +1282,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       store: createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials }),
       openTeamDirect: directMaterial.open,
       listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
-        privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+        privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
         homeDomainAction: (...args) => createAccountServerActionDeps({ token: credentials.token, credentials,
           serverId: 'srv_n2', serverHttpBaseUrl: params.serverHttpBaseUrl }).homeDomainAction!(...args),
       }),
@@ -1424,7 +1429,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       params: { v: 1, bootstrapOperationId: relationship.relationshipId, owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
         transientRelationship: relationship,
         targetWorkspaceRefId: workerRef.id, endpointRole: 'beta', policyDigest: relationship.contentPolicy.policyDigest,
-        createIfMissing: true, targetBootstrap: 'use_existing' }, callerAuthority: 'present_user', machineAdmission: admission }));
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' }, callerAuthority: 'present_user', machineAdmission: admission }));
     rpcOutcomes.push({ phase: 'installed.initialBootstrap', result: bootstrapped });
     expect(bootstrapped, JSON.stringify(bootstrapped)).toMatchObject({ state: 'ready' });
     const graphKey = { kind: 'relationship-graph' as const };
@@ -1518,6 +1523,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     api, connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
     ...(connectedAccountPurposeBindingRuntime ? { sessionConnectedAccountProcessRuntime: connectedAccountPurposeBindingRuntime } : {}),
     ...(serviceAction ? { runtimeActionExecute } : {}),
+    ...(cliPolicy?.captureLocalServiceInventory ? { onLocalServicesSummaryReady: (source: object) => {
+      if (!('inventoryRegistry' in source)) throw new Error('Local Service inventory is unavailable');
+      cliPolicy.captureLocalServiceInventory?.(source.inventoryRegistry as LocalServiceInventoryRegistry);
+    } } : {}),
     ...(serviceAction || runLookup ? { resolveServerFeaturesSnapshot: () => features } : {}),
     ...(actionId === 'projects.service.relocate' || returnFixture ? { resolveWorkspaceSyncHandoffAdapter: () => workerWorkspaceSync?.handoffAdapter ?? null } : {}),
     daemonSessionMutationCustody: { stageTranscriptEvent: async () => { throw new Error('Unexpected Session event'); },
@@ -1607,6 +1616,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const source = worker && ref.machineId !== target.machineId && request.envelope.target?.kind === 'machine'
       && request.envelope.target.machineId === ref.machineId;
     return rpcInstallation.run(source ? sourceInstallation : installation, () => executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       ...request, currentMachineId: source ? ref.machineId : target.machineId, currentServerId: 'srv_n2',
       currentServerHttpBaseUrl: params.serverHttpBaseUrl,
       currentInstallationId: source ? sourceInstallation.installationId : installation.installationId,
@@ -1653,7 +1663,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       copies = 0;
       return status;
     },
-    onDeploymentChildDelivery(listener: NonNullable<typeof deploymentChildDelivery>) { deploymentChildDelivery = listener; },
+    onDeploymentChildDelivery(listener: DeploymentChildDelivery) { deploymentChildDelivery = listener; },
     failSourcePreparationDelivery(error: unknown) {
       let failures = 0;
       sourcePreparationDeliveryFailure = () => { failures++; throw error; };
@@ -1727,7 +1737,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const app = createDaemonControlApp({ machineId: ref.machineId, controlToken: 'source-control',
         getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
         spawnSession: async () => { throw new Error('Unexpected Session spawn'); }, requestShutdown() {}, onHappySessionWebhook() {},
-        externalActionApi: { currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
+        externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
           resolveTarget, verifyPat: async () => { throw new Error('Unexpected PAT'); } } });
       await app.listen({ host: '127.0.0.1', port: 0 });
       try {
@@ -2042,6 +2052,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
               admission: workerAdmission,
               isFiniteExecutionLive: () => false, isServiceExecutionLive: () => true }),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+              receivingCustody: testAccountActionCustody,
               machineId: moveTarget.machineId, serverId: 'srv_n2', serverBaseUrl: params.serverHttpBaseUrl,
               resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                 serverUrl: params.serverHttpBaseUrl, resolveCurrentMachineId: () => moveTarget.machineId,
@@ -2069,7 +2080,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
               const rootAuthentication = root.binding.authentication;
               const sourceActionId = root.binding.actionId;
               if (sourceActionId !== 'projects.service.relocate' && sourceActionId !== 'approval.request.decide') throw new Error('Unexpected SOURCE ingress');
-              return await rpcInstallation.run(moveInstallation, () => executeExternalAction({ actionId: sourceActionId, envelope: request.envelope,
+              return await rpcInstallation.run(moveInstallation, () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: sourceActionId, envelope: request.envelope,
                 principal: { accountId: 'account', authority: resolveExternalActionRootInvocationAuthority(root), authentication: rootAuthentication },
                 ...(sourceActionId === 'approval.request.decide' ? { surface: 'ui' as const } : {}),
                 executionAuthorization: root, currentMachineId: ref.machineId, currentServerId: 'srv_n2',
@@ -2083,7 +2094,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             const app = createDaemonControlApp({ machineId: ref.machineId, controlToken: 'source-control',
               getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
               spawnSession: async () => { throw new Error('Unexpected Session spawn'); }, requestShutdown() {}, onHappySessionWebhook() {},
-              externalActionApi: { currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
+              externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
                 resolveTarget, verifyPat: async () => { throw new Error('Unexpected PAT'); } } });
             await app.listen({ host: '127.0.0.1', port: 0 });
             try {
@@ -2303,7 +2314,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       platform: { os: process.platform, arch: process.arch }, nativeIo: { ...nativeIo.commandIo,
         resolveTool: async tool => ({ executablePath: `/managed/${tool}`, version: '1' }) },
     }),
-    approval: async () => {
+    approval: async (): Promise<ApprovalRequestV2> => {
       const request = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifactId() }));
       if (request.execution?.ok) retainOperation(request.execution.result);
       return request;

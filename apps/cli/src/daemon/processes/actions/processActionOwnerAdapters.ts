@@ -92,7 +92,7 @@ export function createProcessActionOwnerAdapters(input: ProcessActionOwnerAdapte
             if (!input.readInventory || !input.refreshInventory || !input.terminateDetectedService) return null;
             if (!await isCurrent(execution)) return { status: 'denied', reasonCode: 'access_denied' };
             const matchesPid = (entry: NormalizedLocalServiceInventoryEntry) =>
-                entry.state !== 'gone' && entry.provenance?.process?.pid === row.pid;
+                entry.state === 'listening' && entry.provenance?.process?.pid === row.pid;
             const knownListener = input.readInventory().entries.some(entry => matchesPid(entry)
                 && entry.provenance?.process?.processStartTimeMs === row.start.startTimeMs);
             if (!knownListener) return null;

@@ -1,8 +1,10 @@
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** An explicit local ceremony; the restic key never enters Home or a CLI argument. */
 export async function handleVaultRecoveryCommand(args: readonly string[], signal?: AbortSignal): Promise<void> {
@@ -17,13 +19,13 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
   const verifyRepository = async (password: string) => {
     const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
     return await verifyVaultRecoveryRepository({ accountId, token: credentials.token,
-      serverHttpBaseUrl: configuration.serverUrl, password, signal: signal ?? new AbortController().signal });
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(), password, signal: signal ?? new AbortController().signal });
   };
   if (args[0] === 'export') {
     const recovery = await custody.exportRecovery(accountId, verifyRepository);
     if (recovery === null) {
       throw new Error('This Machine has no recovery phrase that opens your Vault. '
-        + 'If another Machine already backs up to your Vault, export the phrase there and run "happier auth vault-recovery import" here. '
+        + `If another Machine already backs up to your Vault, export the phrase there and run "${readCliToolName()} auth vault-recovery import" here. `
         + 'Otherwise run the first backup, then export.');
     }
     console.log(recovery);

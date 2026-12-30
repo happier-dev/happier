@@ -1,3 +1,5 @@
+import { readRecord } from '../inputs/inputRecords.js';
+import { redactObservationInputPaths } from './specs/observationRedaction.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './actionSpecs.js';
 import { AutomationEventTestInputV1Schema, AutomationEventTestResultV1Schema } from '../automations/automationEventTestV1.js';
@@ -5,6 +7,8 @@ import { WorkflowStartersListInputV1Schema, WorkflowStartersListResultV1Schema,
   WorkflowStartersResolveInputV1Schema, WorkflowStartersResolveResultV1Schema } from '../workflows/builtins/starterActionsV1.js';
 import { WorkflowAnomalyBacktestInputV1Schema, WorkflowAnomalyBacktestResultV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
+
+const readingOperands = 'source.inputs';
 
 const readMetadata = {
   safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
@@ -26,20 +30,26 @@ type WorkflowDiagnosticActionSpec = {
 }[keyof WorkflowDiagnosticActionSchemas];
 export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticActionSpec[] = lazyActionSpecArray(() => [{
   ...readMetadata, id: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, returnsContent: 'none', approval: { result: 'required' },
-  title: 'Backtest metric anomaly', description: 'Evaluate thirty days of complete Data View periods using the Workflow anomaly or prior-period percentage change policy.',
+  title: 'Backtest metric anomaly', description: 'Evaluate thirty days of complete Data View periods against a threshold, a prior-period percentage change, or the recent normal range.',
   bindings: { mcpToolName: 'workflow_anomaly_backtest', voiceClientToolName: 'workflow_anomaly_backtest' },
   inputSchema: WorkflowAnomalyBacktestInputV1Schema, outputSchema: WorkflowAnomalyBacktestResultV1Schema,
-  inputHints: { description: 'Test an anomaly or percentage-change rule against 30 days of complete Data View periods.', fields: [{ path: 'viewRef', title: 'Pinned Data View', widget: 'json', required: true },
+  // The host discovers the selected plugin's input declaration at execution.
+  // Local drafts and observations cannot infer which of its operands are private.
+  secretInputPaths: [`${readingOperands}.**`],
+  projectObservationInput: redactObservationInputPaths(readingOperands),
+  approvalInputCustodyForInput: input => Object.hasOwn(readRecord(input), 'source') ? 'live_only' : undefined,
+  inputHints: { description: 'Test a threshold, percentage-change, or anomaly rule against 30 days of complete Data View periods.', fields: [{ path: 'viewRef', title: 'Pinned Data View', widget: 'json', required: true },
     { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
     { path: 'previewTo', title: 'Preview end (UTC milliseconds)', widget: 'number', required: true },
     { path: 'granularity', title: 'Period granularity', widget: 'text', required: true },
-    { path: 'seasonality', title: 'Seasonality', widget: 'text', required: true },
-    { path: 'kind', title: 'Condition kind', widget: 'text', description: 'Set to percent_change for prior-period percentage change. Omit for the recent normal range.' },
-    { path: 'direction', title: 'Change direction', widget: 'text', description: 'For percent_change, use increase, decrease, or absolute.' },
+    { path: 'seasonality', title: 'Seasonality', widget: 'text', required: true, description: 'Use none for threshold rules.' },
+    { path: 'kind', title: 'Condition kind', widget: 'text', description: 'Use threshold for a fixed value, percent_change for prior-period percentage change, or omit for the recent normal range.' },
+    { path: 'direction', title: 'Direction', widget: 'text', description: 'For threshold, use above or below. For percent_change, use increase, decrease, or absolute.' },
+    { path: 'threshold', title: 'Fixed threshold', widget: 'number', description: 'Required for threshold.' },
     { path: 'percentThreshold', title: 'Percentage threshold', widget: 'number', description: 'Required for percent_change.' },
     { path: 'robustScoreThreshold', title: 'Robust score threshold', widget: 'number', description: 'Required for the recent normal range.' },
-    { path: 'minAbsoluteChange', title: 'Minimum absolute change', widget: 'number', required: true },
-    { path: 'minPercentChange', title: 'Minimum percent change', widget: 'number', required: true }] },
+    { path: 'minAbsoluteChange', title: 'Minimum absolute change', widget: 'number', description: 'Required for percentage change and the recent normal range.' },
+    { path: 'minPercentChange', title: 'Minimum percent change', widget: 'number', description: 'Required for percentage change and the recent normal range.' }] },
   cli: { commands: [{ path: ['workflow', 'anomaly', 'backtest'], visibility: 'canonical' }] },
 }, {
   ...readMetadata, id: 'workflow.trigger.test', approval: {result: 'required'}, title: 'Test workflow trigger',
@@ -71,7 +81,7 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
   inputSchema: WorkflowStartersResolveInputV1Schema, outputSchema: WorkflowStartersResolveResultV1Schema,
   inputHints: { description: 'Preview an unsaved Workflow starter with the chosen Session and time zone.', fields: [{ path: 'key', title: 'Starter key', widget: 'text', required: true },
     { path: 'session', title: 'Selected Session and Machine', widget: 'json',
-      description: 'For a Session-bound starter supply {sessionId, machineId} for the selected Session. Use its actual Happier Machine id, or the exact id from machines.list; host names, dev-target names and server profile ids are not Machine ids. Omit session for templates that do not require a Session.' },
+      description: 'For a Session-bound starter supply {sessionId, machineId} for the selected Session. Session lifecycle starters also require serverId, the portable Home id of that Session. Use the actual Happier Machine id for machineId (for example, from machines.list). Omit session for templates that do not require a Session.' },
     { path: 'timezone', title: 'Timezone', widget: 'text' }] },
   cli: { commands: [{ path: ['workflow', 'starters', 'resolve'], visibility: 'canonical' }] },
 }] as const satisfies readonly PreNormalizedActionSpec[]);

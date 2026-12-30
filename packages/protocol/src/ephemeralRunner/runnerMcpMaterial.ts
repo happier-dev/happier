@@ -25,6 +25,7 @@ const RunnerReviewedMcpServerV1Schema = z.strictObject({
   const refs = [
     ...Object.values(value.config.env),
     ...Object.values(value.config.remote?.headers ?? {}),
+    ...(value.config.remote?.urlTemplate ? [value.config.remote.urlTemplate] : []),
   ];
   if (refs.some((ref) => listValueRefSecretIdsV1(ref).length > 0)) {
     context.addIssue({ code: 'custom', path: ['config'], message: 'Reviewed MCP material must resolve Saved Secret values before handoff' });
@@ -70,12 +71,20 @@ export type RunnerMcpMaterializationFailureV1 = Readonly<{
   valuePath: string | null;
 }>;
 
-function resolvePortableValueRef(input: Readonly<{
+type PortableLiteralValue = Extract<ValueRefV1, { t: 'literal' }>;
+type PortableResolvedValue = Extract<ValueRefV1, { t: 'literal' | 'sessionAttested' }>;
+type PortableValueResult<T> = { ok: true; value: T; savedSecretRevisions: readonly Readonly<{ secretId: string; revision: number }>[] }
+  | RunnerMcpMaterializationFailureV1;
+type PortableValueInput<T> = Readonly<{
   serverId: string;
   path: string;
-  ref: ValueRefV1;
+  ref: T;
   resolveSavedSecret: (secretId: string) => Readonly<{ value: string; revision: number }> | null;
-}>): { ok: true; value: ValueRefV1; savedSecretRevisions: readonly Readonly<{ secretId: string; revision: number }>[] } | RunnerMcpMaterializationFailureV1 {
+}>;
+
+function resolvePortableValueRef(input: PortableValueInput<Extract<ValueRefV1, { t: 'literal' | 'savedSecret' }>>): PortableValueResult<PortableLiteralValue>;
+function resolvePortableValueRef(input: PortableValueInput<ValueRefV1>): PortableValueResult<PortableResolvedValue>;
+function resolvePortableValueRef(input: PortableValueInput<ValueRefV1>): PortableValueResult<PortableResolvedValue> {
   if (input.ref.t === 'savedSecret') {
     const resolved = input.resolveSavedSecret(input.ref.secretId);
     return resolved === null
@@ -142,9 +151,20 @@ function materializeConfig(input: Readonly<{
     headers[key] = resolved.value;
     for (const reference of resolved.savedSecretRevisions) savedSecretRevisions.set(reference.secretId, reference.revision);
   }
+  const urlTemplate = input.config.remote?.urlTemplate;
+  const urlVariables: Array<[string, PortableLiteralValue]> = [];
+  if (urlTemplate) {
+    for (const [key, ref] of Object.entries(urlTemplate.vars)) {
+      const resolved = resolvePortableValueRef({ serverId: input.serverId, path: `url:${key}`, ref, resolveSavedSecret: input.resolveSavedSecret });
+      if (!resolved.ok) return resolved;
+      urlVariables.push([key, resolved.value]);
+      for (const reference of resolved.savedSecretRevisions) savedSecretRevisions.set(reference.secretId, reference.revision);
+    }
+  }
   return {
     ok: true,
-    config: { ...input.config, env, remote: { ...input.config.remote!, headers } },
+    config: { ...input.config, env, remote: { ...input.config.remote!, headers,
+      ...(urlTemplate ? { urlTemplate: { ...urlTemplate, vars: Object.fromEntries(urlVariables) } } : {}) } },
     savedSecretRevisions: [...savedSecretRevisions].map(([secretId, revision]) => ({ secretId, revision })),
   };
 }

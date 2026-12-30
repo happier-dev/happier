@@ -57,6 +57,7 @@ export function createSessionWidgetDefinitionSourceReaderV1(input: Readonly<{
                     ...(item.source.requestedCapabilities ? { requestedCapabilities: item.source.requestedCapabilities } : {}) },
                 inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false } }),
             bindings: {},
+            fromAnotherPerson: item.fromAnotherPerson === true,
         };
         if (item.source.kind !== 'widget') return fail('widget_definition_source_unsupported');
         if (item.source.instance.definition.kind === 'builtin') {
@@ -81,7 +82,7 @@ export function createSessionWidgetDefinitionSourceReaderV1(input: Readonly<{
             }
             return { definition: WidgetDefinitionDraftV1Schema.parse({ ...draft,
                 ...(item.source.instance.networkOverride ? { networkOverride: item.source.instance.networkOverride } : {}) }),
-                bindings: item.source.instance.bindings };
+                bindings: item.source.instance.bindings, fromAnotherPerson: item.fromAnotherPerson === true };
         }
         if (item.source.instance.definition.kind !== 'installed') return fail('widget_definition_source_unsupported');
         const descriptor = await input.readInstalledDescriptor(item.source.instance.definition, request);

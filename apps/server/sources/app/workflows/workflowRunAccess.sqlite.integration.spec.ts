@@ -1,7 +1,8 @@
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
@@ -86,8 +87,10 @@ describe("Workflow Run live Team access (real SQLite)", () => {
     afterAll(async () => { if (harness) await harness.close(); });
 
     async function fixture(withApprovedOperation = false, subjectIndex?: ReturnType<typeof projectTriageEntryAutomationSubjectV1>,
-        sourceOwner: "account" | "team" = "account") {
-        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        sourceOwner: "account" | "team" = "account", ownerId?: string) {
+        const owner = ownerId
+            ? await db.account.findUniqueOrThrow({ where: { id: ownerId } })
+            : await db.account.create({ data: { encryptionMode: "plain" } });
         const viewer = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Workflow viewers" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: "member" } });
@@ -161,7 +164,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             workflowAcceptedSnapshotEnvelope: null,
         } });
         const claim = () => claimAutomationRun({ accountId: owner.id, machineId: machine.id,
-            scope: 'workflow', leaseDurationMs: 45_000, recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: 'workflow', leaseDurationMs: 45_000 });
         const first = (await claim()).run;
         expect(first?.id).toBe(runId);
         if (!first || !machine.installationId) throw new Error('Expected claimed installed Machine');
@@ -170,13 +173,16 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }));
         if (!accountCurrentness) throw new Error('Expected available Account currentness');
         const invocationId = workflowAdmissionReviewIdV1(runId);
-        const seal = (headSha: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        const seal = (headSha: string, requestedFromContentRevision?: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
                 recordId: invocationId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1 },
             progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
                 invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
                 logicalInvocationRecordId: invocationId,
-                input: { occurrenceKey, headSha, repository: 'acme/widgets', number: 17, author: 'contributor' } },
+                input: { occurrenceKey, headSha, repository: 'acme/widgets', number: 17, author: 'contributor' },
+                ...(requestedFromContentRevision === undefined ? {} : {
+                    review: { decision: { kind: 'use_result', requestedFromContentRevision } },
+                }) },
         }));
         const envelope = seal('a'.repeat(40));
         const path = '/v3/automations/runs/workflow-storage';
@@ -276,13 +282,15 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 expect(result).toEqual({ status: 'applied' });
                 return;
             }
-            const substituted = await post({ ...approve, contentEnvelope: seal('b'.repeat(40)) });
-            expect(substituted.statusCode, substituted.body).toBe(422);
-            const allowed = await post(approve);
+            const unchanged = await post(approve);
+            expect(unchanged.statusCode, unchanged.body).toBe(422);
+            const approvedEnvelope = seal('a'.repeat(40), approve.expectedContentRevision);
+            const answer = { ...approve, contentEnvelope: approvedEnvelope };
+            const allowed = await post(answer);
             expect(allowed.statusCode, allowed.body).toBe(200);
             expect(allowed.json()).toMatchObject({ run: { state: 'queued' },
-                invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope: envelope } });
-            expect((await post(approve)).statusCode).toBe(409);
+                invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope: approvedEnvelope } });
+            expect((await post(answer)).statusCode).toBe(409);
             if (source) {
                 await db.session.delete({ where: { id: source.id } });
                 expect((await claim()).run).toBeNull();
@@ -299,6 +307,93 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect((await claim()).run).toMatchObject({ id: runId, attempt: first.attempt + 2 });
             expect(await db.workflowRunInvocation.findUnique({ where: { id: invocationId }, select: { lifecycle: true } }))
                 .toEqual({ lifecycle: 'completed' });
+        }, { authentication: 'real' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('shows finished and acknowledged %s Run history only to a present person after a mode switch', async storedMode => {
+        const f = await fixture();
+        const currentMode = storedMode === 'plain' ? 'e2ee' : 'plain';
+        const ownerKeys = tweetnacl.box.keyPair();
+        const runDataKey = tweetnacl.randomBytes(32);
+        const ownerBinding = createSignedAccountContentBinding(ownerKeys.publicKey);
+        const sealing = storedMode === 'plain' ? { mode: storedMode } as const
+            : { mode: storedMode, runDataKey, randomBytes: tweetnacl.randomBytes } as const;
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.owner.id, runId: f.runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(f.acceptedEnvelope) });
+        if (accepted.kind !== 'available') throw new Error(accepted.kind);
+        const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+            ...sealing, accountId: f.owner.id, runId: f.runId, acceptedSnapshot: accepted.content,
+        });
+        let ownerWrap: string | null = null;
+        if (storedMode === 'e2ee') {
+            await db.account.update({ where: { id: f.owner.id }, data: { encryptionMode: storedMode, ...ownerBinding } });
+            const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy',
+                dataKey: runDataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+            ownerWrap = privacyKit.encodeBase64(encryptedDataKey);
+            await db.workflowRunDataKeyEnvelope.create({ data: { runId: f.runId, recipientAccountId: f.owner.id, encryptedDataKey,
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey) } });
+        }
+        const originSession = await db.session.create({ data: {
+            accountId: f.owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: storedMode,
+        } });
+        const invocationId = crypto.randomUUID();
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            ...sealing, binding: { v: 1, purpose: 'invocation_progress', accountId: f.owner.id, runId: f.runId,
+                recordId: invocationId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId },
+        }));
+        await db.workflowRunInvocation.create({ data: { id: invocationId, runId: f.runId,
+            sequence: 1n, memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope } });
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            state: 'succeeded', finishedAt: new Date(), workflowCustodyState: 'settled', revision: 5,
+            originSessionId: originSession.id, originDeliveryAckRevision: 5,
+            workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope,
+        } });
+
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const send = (payload: Record<string, unknown>, headers: Record<string, string> = {}) => app.inject({ method: 'POST',
+                url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers: { authorization: `Bearer ${token}`, ...headers }, payload });
+            const get = { operation: 'get', runId: f.runId };
+            const step = { operation: 'invocations.get', runId: f.runId, invocationId };
+            expect((await send(get)).json()).toMatchObject({ acceptedEnvelope });
+            expect((await send(step)).json()).toMatchObject({ invocation: { contentEnvelope } });
+            await db.account.update({ where: { id: f.owner.id }, data: {
+                encryptionMode: currentMode, ...(currentMode === 'e2ee' ? ownerBinding : {}),
+            } });
+
+            for (const request of [get, step]) {
+                expect((await send(request)).json()).toMatchObject({ error: 'content_unavailable' });
+                const unattended = await send({ ...request, retainedHistory: true }, { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+                expect(unattended.statusCode).toBe(403);
+                expect(unattended.json()).toMatchObject({ error: 'run_access_denied' });
+            }
+            const detail = await send({ ...get, retainedHistory: true });
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(detail.json()).toMatchObject({ acceptedEnvelope });
+            const census = { ownerAccountCurrentness: { mode: currentMode }, encryptionMode: storedMode, callerDataEncryptionKey: ownerWrap };
+            expect(WorkflowRunRecipientCensusResponseV1Schema.parse(detail.json().keyCensus)).toMatchObject(census);
+            const list = await send({ operation: 'list', request: { runId: f.runId, limit: 1 }, retainedHistory: true, pageByteLimit: 1_000_000 });
+            expect(list.statusCode, list.body).toBe(200);
+            expect(list.json()).toMatchObject({ displayEnvelopesByRunId: { [f.runId]: displayEnvelope }, keyCensusByRunId: { [f.runId]: census } });
+            const invocation = await send({ ...step, retainedHistory: true });
+            expect(invocation.statusCode, invocation.body).toBe(200);
+            expect(invocation.json()).toMatchObject({ keyCensus: census, invocation: { contentEnvelope } });
+            const invocations = await send({ operation: 'invocations.list', runId: f.runId, limit: 10, progressEnvelopes: true,
+                retainedHistory: true, pageByteLimit: 1_000_000 });
+            expect(invocations.statusCode, invocations.body).toBe(200);
+            expect(invocations.json()).toMatchObject({ keyCensus: census, progressEnvelopesByInvocationId: { [invocationId]: contentEnvelope } });
+            expect((await send({ operation: 'run-key.census', runId: f.runId })).json()).toMatchObject({ encryptionMode: currentMode });
+            const pull = { operation: 'delivery.pull', originSessionId: originSession.id, pageByteLimit: 1_000_000 };
+            expect((await send(pull)).json()).toMatchObject({ runs: [] });
+
+            await db.automationRun.update({ where: { id: f.runId }, data: { originDeliveryAckRevision: 4 } });
+            expect((await send({ ...get, retainedHistory: true })).json()).toMatchObject({ error: 'content_unavailable' });
+            expect((await send(pull)).json()).toMatchObject({ error: 'content_unavailable' });
+            await db.automationRun.update({ where: { id: f.runId }, data: { originDeliveryAckRevision: 5, workflowCustodyState: 'pending' } });
+            expect((await send({ ...step, retainedHistory: true })).json()).toMatchObject({ error: 'content_unavailable' });
         }, { authentication: 'real' });
     });
 
@@ -333,7 +428,13 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(page.runs.map(run => run.id)).toEqual(expect.arrayContaining([f.runId, incompleteRunId]));
             expect(page.displayEnvelopesByRunId).toEqual({ [f.runId]: f.displayEnvelope });
             expect(page.keyCensusByRunId).not.toHaveProperty(incompleteRunId);
-            expect(selects).toHaveLength(1);
+            expect(selects).toEqual([
+                expect.objectContaining({ select: expect.objectContaining({
+                    id: true, workflowDisplaySummaryEnvelope: true, workflowAcceptedSnapshotEnvelope: false,
+                }) }),
+                expect.objectContaining({ where: expect.objectContaining({ id: { in: [f.runId] },
+                    workflowInvocations: { some: { lifecycle: "failed" } } }), select: { id: true } }),
+            ]);
             selects.length = 0;
             const membership = await listWorkflowRuns({ ...query, projection: "membership" });
             expect(membership.displayEnvelopesByRunId).toBeUndefined();
@@ -347,6 +448,50 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         } finally {
             stop();
         }
+    });
+
+    it("lists a queued plugin Event Run in Activity before it settles", async () => {
+        const { owner, machine, artifact, runId: directRunId } = await fixture();
+        const now = new Date();
+        const occurredAt = now.getTime();
+        const workflow = { t: "plain" as const, v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } };
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, workflow, triggerEvidence: null });
+        if (recipe.kind !== "available") throw new Error("Expected the plain Workflow recipe");
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Machine Workflow", targetType: null, templateVersion: 1, templateCiphertext: recipe.serialized,
+        } });
+        const eventRef = { pluginId: "happier.machine.services", localId: "machine-offline" };
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+        const scheduleEvidence = { v: 1 as const, kind: "schedule" as const, scheduledFor: occurredAt };
+        const pluginEvidence = { v: 1 as const, kind: "pluginEvent" as const, eventRef, sourceSelectorId,
+            occurrenceId: "machine-went-offline", occurredAt, payload: { machineId: machine.id } };
+        const queue = async (evidence: typeof scheduleEvidence | typeof pluginEvidence) => {
+            const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+            const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+            const cause = AutomationRunCauseSchema.parse({
+                kind: "trigger", triggerKind: evidence.kind, triggerId, triggerRevision: 1, occurrenceKey, occurredAt,
+                evidence: evidence.kind === "pluginEvent" ? { eventRef, sourceSelectorId } : { scheduledFor: occurredAt },
+            });
+            return db.automationRun.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, linkedAccountId: owner.id,
+                automationId: automation.id, originKind: "automation", ...encodeAutomationRunCause(cause), occurrenceKey,
+                sourceArtifactId: artifact.id, state: "queued", scheduledAt: now, dueAt: now, workflowCustodyState: "pending",
+                causePluginEventEvidenceJson: evidence.kind === "pluginEvent" ? JSON.stringify(evidence) : null,
+                executionInputEnvelope: JSON.stringify(workflow),
+                assignments: { create: { machineId: machine.id, priority: 0, admittedMachineInstallationId: machine.installationId } },
+            } });
+        };
+        const eventRun = await queue(pluginEvidence);
+        const scheduledRun = await queue(scheduleEvidence);
+        const query = { accountId: owner.id, pageByteLimit: 64_000 };
+        const membership = await listWorkflowRuns({ ...query, projection: "membership" });
+        expect(new Set(membership.runs.map(run => run.id))).toEqual(new Set([eventRun.id, scheduledRun.id, directRunId]));
+        const activity = await listWorkflowRuns({ ...query, projection: "activity" });
+        expect(activity.runs).toEqual([expect.objectContaining({ id: eventRun.id, state: "queued",
+            origin: expect.objectContaining({ kind: "automation", cause: expect.objectContaining({
+                kind: "trigger", triggerKind: "pluginEvent", evidence: { eventRef, sourceSelectorId },
+            }) }),
+        })]);
     });
 
     it('lists only the shared same-subject Run for a Team viewer and retires it on suspension', async () => {
@@ -596,7 +741,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             .toMatchObject({ state: 'failed', failureUnseen: false, attentionRequired: false, attentionSeenFailureAt: null });
         const sourceSummary = (accountId: string) => summarizeWorkflowRuns({ accountId,
             sourceArtifactIds: [f.artifact.id], recent: 3, pageByteLimit: 1_000_000 });
-        expect((await sourceSummary(f.owner.id)).summaries[0]).toMatchObject({ needsYouCount: 1, needsYouRunId: f.runId,
+        expect((await sourceSummary(f.owner.id)).summaries[0]).toMatchObject({ needsYouCount: 0, needsYouRunId: null,
             recent: [{ runId: f.runId, state: 'failed', failureUnseen: true, invocationAttentionRequired: false, attentionRequired: true }] });
         expect((await sourceSummary(f.viewer.id)).summaries[0]).toMatchObject({ needsYouCount: 0,
             recent: [{ runId: f.runId, state: 'failed', failureUnseen: false, invocationAttentionRequired: false, attentionRequired: false }] });
@@ -634,6 +779,52 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await db.automationRun.update({ where: { id: f.runId }, data: { finishedAt: new Date('2026-10-23T11:00:00.000Z'), revision: 4 } });
         expect((await getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).run).toMatchObject({ failureUnseen: true });
         await expect(setWorkflowRunReadState({ ...observed, accountId: f.owner.id })).rejects.toMatchObject({ code: 'currentness_conflict' });
+    });
+
+    it('publishes the covered step failure as seen only for the Run owner', async () => {
+        const f = await fixture();
+        const failedAt = new Date('2026-10-23T10:00:00.000Z');
+        await db.automationRun.update({ where: { id: f.runId },
+            data: { state: 'failed', revision: 2, startedAt: failedAt, finishedAt: failedAt } });
+        const otherRun = await fixture(false, undefined, 'account', f.owner.id);
+
+        const failedStep = async (accountId: string, originRunId: string, observedAt: number, tag: string) => {
+            const step = await db.session.create({ data: {
+                accountId, tag, originKind: 'run_step', originRunId, metadata: 'opaque', seq: 5,
+                latestTurnId: 'failed-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: BigInt(observedAt),
+                accountReadStates: { create: { accountId, lastViewedSessionSeq: 0 } },
+            } });
+            await db.sessionTurn.create({ data: { sessionId: step.id, turnId: 'failed-turn',
+                status: 'failed', startedAt: BigInt(observedAt - 1), updatedAt: BigInt(observedAt),
+                transcriptAnchorsJson: JSON.stringify({ endSeqInclusive: 3 }) } });
+            return step.id;
+        };
+        const covered = await failedStep(f.owner.id, f.runId, failedAt.getTime(), 'covered');
+        const later = await failedStep(f.owner.id, f.runId, failedAt.getTime() + 1, 'later');
+        const unrelated = await failedStep(f.owner.id, otherRun.runId, failedAt.getTime(), 'unrelated');
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: covered,
+            createdByAccountId: f.owner.id, accountId: f.viewer.id, accessLevel: 'view' } });
+        await db.accountSessionReadState.create({ data: {
+            accountId: f.viewer.id, sessionId: covered, lastViewedSessionSeq: 1,
+        } });
+        const cursor = (accountId: string, sessionId: string) => db.accountSessionReadState.findUniqueOrThrow({
+            where: { accountId_sessionId: { accountId, sessionId } }, select: { lastViewedSessionSeq: true },
+        });
+        expect(await cursor(f.owner.id, covered)).toEqual({ lastViewedSessionSeq: 0 });
+        const observed = { runId: f.runId, revision: 2, failedAt: failedAt.toISOString() };
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                headers: { 'x-test-user-id': f.owner.id }, payload: { operation: 'read_state.set', ...observed } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ runId: f.runId, attentionSeenFailureAt: observed.failedAt });
+        });
+        expect(await cursor(f.owner.id, covered)).toEqual({ lastViewedSessionSeq: 3 });
+        expect(await cursor(f.owner.id, later)).toEqual({ lastViewedSessionSeq: 0 });
+        expect(await cursor(f.owner.id, unrelated)).toEqual({ lastViewedSessionSeq: 0 });
+        expect(await cursor(f.viewer.id, covered)).toEqual({ lastViewedSessionSeq: 1 });
+        expect(await db.accountChange.findMany({
+            where: { kind: 'session', entityId: { in: [covered, later, unrelated] } }, select: { accountId: true, entityId: true },
+        })).toEqual([{ accountId: f.owner.id, entityId: covered }]);
     });
 
     it('admits a Workflow Discussion destination only at its committed frontier with current grants, keys and Session disclosure', async () => {
@@ -1155,6 +1346,39 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect((await admitWorkflowRun(chosen))).toMatchObject({ kind: "existing", run: { visibleTeamId: secondTeam.id } });
         await expect(admitWorkflowRun({ ...input, visibleTeamId: f.team.id })).rejects.toMatchObject({ code: "currentness_conflict" });
         expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId } })).toBe(0);
+
+        await db.automationRun.delete({ where: { id: f.runId } });
+        await db.team.update({ where: { id: secondTeam.id }, data: {
+            authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "email_password" }] },
+        } });
+        input.accountCurrentness.version = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } })).seq;
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app, {
+            verifyPublisher: async () => ({ machineId: f.machine.id, installationId: f.machine.installationId!,
+                requestNonce: crypto.randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000) }),
+        }), async app => {
+            const post = (payload: Record<string, unknown>) => app.inject({
+                method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                headers: { "x-test-user-id": f.owner.id }, payload,
+            });
+            const census = { operation: "run-key.census", runId: f.runId, sourceArtifactId: f.artifact.id };
+            const admission = { operation: "admit", publisherMachineId: f.machine.id, runId: input.runId,
+                machineId: input.machineId, origin: input.origin, sourceArtifactId: input.sourceArtifactId,
+                acceptedEnvelope: input.acceptedEnvelope, accountCurrentness: input.accountCurrentness };
+            for (const payload of [census, admission]) {
+                const omitted = await post(payload);
+                expect(omitted.statusCode, omitted.body).toBe(403);
+                expect(omitted.json()).toMatchObject({ error: "run_access_denied" });
+                const restricted = await post({ ...payload, visibleTeamId: secondTeam.id });
+                expect(restricted.statusCode, restricted.body).toBe(403);
+                expect(restricted.json()).toMatchObject({ error: "run_access_denied" });
+            }
+            const eligible = await post({ ...census, visibleTeamId: f.team.id });
+            expect.soft(eligible.statusCode, eligible.body).toBe(200);
+            expect.soft(eligible.json()).toMatchObject({ visibleTeamId: f.team.id });
+            const started = await post({ ...admission, visibleTeamId: f.team.id });
+            expect(started.statusCode, started.body).toBe(200);
+            expect(started.json()).toMatchObject({ kind: "created", run: { visibleTeamId: f.team.id } });
+        });
     });
 
     it("admission refuses a forged non-member Team despite a direct Artifact grant", async () => {
@@ -1251,6 +1475,82 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             run: { visibleTeamId } });
         await expect(resolveAutomationWorkflowAcceptedSnapshot({ ...request, visibleTeamId: otherTeam.id }))
             .rejects.toMatchObject({ code: "currentness_conflict" });
+    });
+
+    it('lets the installed custodian resolve only the source of the requester’s held Workflow Run', async () => {
+        const f = await fixture();
+        const installationId = f.machine.installationId!;
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal', method: 'approval' } });
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id, signInId: signIn.id,
+            accessClass: 'restricted', installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId: serverIdentityId,
+            machineId: f.machine.id, installationId } }, { kind: 'restricted_machine', authority: 'account_automation',
+            signIn: { existing: signIn.id } });
+        const automation = await db.automation.create({ data: {
+            accountId: f.owner.id, name: 'Scheduled Workflow', templateVersion: 1, templateCiphertext: '{}',
+        } });
+        const trigger = await db.automationTrigger.create({ data: {
+            automationId: automation.id, kind: 'schedule', scheduleKind: 'interval', everyMs: 60_000,
+        } });
+        const now = new Date();
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: trigger.id, triggerKind: 'schedule',
+            triggerRevision: trigger.revision, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() } }),
+            occurredAt: now.getTime(), evidence: { scheduledFor: now.getTime() },
+        });
+        const definitionEnvelope = JSON.stringify({ t: 'plain', v: {} });
+        const otherSource = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: f.owner.id, kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+            header: f.artifact.header, body: f.artifact.body, dataEncryptionKey: f.artifact.dataEncryptionKey,
+        } });
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            originKind: 'automation', automationId: automation.id, ...encodeAutomationRunCause(cause),
+            state: 'claimed', claimedByMachineId: f.machine.id,
+            claimedAt: now, leaseExpiresAt: new Date(now.getTime() + 60_000), visibleTeamId: null,
+            executionInputEnvelope: definitionEnvelope, workflowAcceptedSnapshotEnvelope: null,
+            assignments: { updateMany: { where: { machineId: f.machine.id }, data: {
+                admittedMachineInstallationId: installationId,
+                restrictedRunGrant: { keptStart: { v: 1, homeId: serverIdentityId, automationId: automation.id,
+                    actorAccountId: f.owner.id, custodianAccountId: custodian.id, machineId: f.machine.id, installationId,
+                    role: 'use', encryptionMode: 'plain', tokenEpoch: f.owner.tokenEpoch,
+                    frozen: { templateVersion: automation.templateVersion, armingGrantId: crypto.randomUUID(),
+                        stepActionIds: [], keptMaterial: { mode: 'plain', partA: 'fixture', partB: null } } } },
+            } } },
+        } });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerWorkflowRunStorageRoutes(app);
+        const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+            headers: { authorization: `Bearer ${token}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: f.machine.id, installationId, path: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    body: payload, nonce: crypto.randomUUID(),
+                }),
+            }, payload,
+        });
+        const request = { operation: 'accepted-snapshot.resolve', publisherMachineId: f.machine.id, runId: f.runId,
+            automationId: automation.id, expectedAttempt: 0, expectedRevision: 0, definitionEnvelope,
+            acceptedEnvelope: f.acceptedEnvelope, sourceArtifactId: f.artifact.id,
+            accountCurrentness: { mode: 'plain', version: f.owner.seq, contentKeyFingerprint: null } };
+        try {
+            const anotherRun = await post({ ...request, runId: crypto.randomUUID() });
+            expect(anotherRun.statusCode, anotherRun.body).toBe(403);
+            const anotherSource = await post({ ...request, sourceArtifactId: otherSource.id });
+            expect.soft(anotherSource.json()).toEqual({ error: 'run_access_denied' });
+            const admitted = await post(request);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toMatchObject({ disposition: 'created', run: {
+                id: f.runId, ownerAccountId: f.owner.id, sourceArtifactId: f.artifact.id,
+            } });
+            const retried = await post(request);
+            expect(retried.statusCode, retried.body).toBe(200);
+            expect(retried.json()).toMatchObject({ disposition: 'existing' });
+        } finally { await app.close(); }
     });
 
     it('opens a Team Workflow snapshot and key census for its signed requester beside a split-role Machine presence owner', async () => {
@@ -1526,9 +1826,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await db.teamMembership.create({ data: { teamId: f.team.id, accountId: secondLate.accountId, role: "member" } });
         const recipientKeyEnvelopes = await Promise.all([late, outsider, secondLate].map(account => prepareCurrentEnvelope(account.accountId)));
         if (!staleEnvelope) throw new Error("fixture never prepared a wrap before rotating the recipient");
+        await db.workflowRunDataKeyEnvelope.create({ data: {
+            runId: f.runId, ...staleEnvelope, encryptedDataKey: privacyKit.decodeBase64(staleEnvelope.encryptedDataKey),
+        } });
         await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
-            const send = (operation: "run-key.census" | "run-key.commit", fields: Record<string, unknown> = {}) => app.inject({
-                method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { "x-test-user-id": viewer.id },
+            const send = (operation: "run-key.census" | "run-key.commit", fields: Record<string, unknown> = {}, actorAccountId = viewer.id) => app.inject({
+                method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { "x-test-user-id": actorAccountId },
                 payload: { operation, runId: f.runId, ...fields },
             });
             const census = await send("run-key.census");
@@ -1554,17 +1857,29 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 expect(readinessReads.filter(action => action === "findUnique").length).toBeLessThan(3);
             } finally { stopObserving(); }
             expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId, recipientAccountId: outsider.accountId } })).toBe(0);
+            const replacement = await prepareCurrentEnvelope(late.accountId);
+            const current = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                recipientKeyEnvelopes: [replacement] });
+            expect(current.statusCode).toBe(200);
+            expect(current.json()).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [late.accountId] });
+            const unchanged = await send("run-key.census");
+            const unchangedEnvelope = WorkflowRunRecipientCensusResponseV1Schema.parse(unchanged.json()).recipients
+                .find(recipient => recipient.recipientAccountId === late.accountId)?.encryptedDataKey;
+            expect(unchangedEnvelope === recipientKeyEnvelopes[0]!.encryptedDataKey).toBe(true);
             const stale = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
                 recipientKeyEnvelopes: [staleEnvelope] });
             expect(stale.json()).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [late.accountId] });
+            const ownerReplacement = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                recipientKeyEnvelopes: [replacement] }, owner.id);
+            expect(ownerReplacement.json()).toEqual({ appliedRecipientAccountIds: [late.accountId], skippedRecipientAccountIds: [] });
             await db.teamMembership.update({ where: { id: lateMembership.id }, data: { status: "suspended" } });
             await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "suspended" } });
             expect((await send("run-key.census")).statusCode).toBe(404);
         });
     });
 
-    it('opens the shared Run copy after the recipient replaces their recovery key', async () => {
-        const { owner, viewer, team, membership, runId } = await fixture();
+    it('reopens the shared Run reading after the recipient replaces their recovery key', async () => {
+        const { owner, viewer, team, membership, runId, machine, acceptedEnvelope } = await fixture();
         const other = await db.account.create({ data: { encryptionMode: 'e2ee' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: other.id, role: 'member' } });
         const ownerKeys = tweetnacl.box.keyPair();
@@ -1576,6 +1891,38 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             dataKey: runDataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
         await db.workflowRunDataKeyEnvelope.create({ data: { runId, recipientAccountId: owner.id, encryptedDataKey: ownerWrap,
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey) } });
+
+        const invocationId = crypto.randomUUID();
+        const binding = { v: 1 as const, accountId: owner.id, runId };
+        const progressBinding = { ...binding, purpose: 'invocation_progress' as const,
+            recordId: invocationId, parentRecordId: null, sequence: '1', memberOrdinal: '0', attempt: '0' };
+        const reading = {
+            reading: { kind: 'value', measure: 'parcels', unit: 'count', subject: 'west depot',
+                value: 27, period: { from: 100, to: 200 }, coverage: 'complete' },
+            source: { invocation: { runId, invocationRecordId: invocationId, invocationAttempt: '0' },
+                revision: 'checked-revision', environment: 'linux-worker', runner: machine.id },
+        } as const satisfies WorkflowAddressedReadingV1;
+        const sealing = { mode: 'e2ee' as const, runDataKey, randomBytes: tweetnacl.randomBytes };
+        const snapshot = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' },
+            envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        });
+        if (snapshot.kind !== 'available') throw new Error(snapshot.kind);
+        const retained = sealWorkflowRunAcceptedEnvelopesV1({
+            ...sealing, accountId: owner.id, runId, acceptedSnapshot: snapshot.content,
+        });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: 'succeeded', finishedAt: new Date(), workflowCustodyState: 'settled',
+            workflowAcceptedSnapshotEnvelope: retained.acceptedEnvelope, workflowDisplaySummaryEnvelope: retained.displayEnvelope,
+        } });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            ...sealing, binding: progressBinding,
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId, reading },
+        }));
+        await db.workflowRunInvocation.create({ data: {
+            id: invocationId, runId, sequence: 1n, memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope,
+        } });
 
         await withAuthenticatedTestApp(app => {
             registerWorkflowRunStorageRoutes(app);
@@ -1590,6 +1937,16 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 const response = await send(headers, 'run-key.census');
                 expect(response.statusCode).toBe(200);
                 return WorkflowRunRecipientCensusResponseV1Schema.parse(response.json());
+            };
+            const readInvocation = (headers: { authorization: string }) => send(headers, 'invocations.get', { invocationId });
+            const reopen = async (headers: { authorization: string }, key: Uint8Array) => {
+                const response = await readInvocation(headers);
+                expect(response.statusCode, response.body).toBe(200);
+                const envelope = parseWorkflowStoredContentEnvelopeV1(response.json().invocation.contentEnvelope);
+                const progress = openWorkflowProgressSnapshotV1({
+                    mode: 'e2ee', runDataKey: key, binding: progressBinding, envelope,
+                });
+                expect(progress).toMatchObject({ kind: 'available', content: { reading } });
             };
             const ownerHeaders = await signIn(owner.id);
             let wrappedKey: string | undefined;
@@ -1629,14 +1986,20 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
                 }),
             } });
-            expect(opened.kind === 'available' && opened.encryption.runCrypto.mode === 'e2ee'
-                && privacyKit.encodeBase64(opened.encryption.runCrypto.runDataKey) === privacyKit.encodeBase64(runDataKey)).toBe(true);
+            if (opened.kind !== 'available' || opened.encryption.runCrypto.mode !== 'e2ee') {
+                throw new Error('The rotated recipient could not open the retained Run key');
+            }
+            await reopen(viewerHeaders, opened.encryption.runCrypto.runDataKey);
 
             const otherCensus = await readCensus(await signIn(other.id));
             expect(otherCensus.callerDataEncryptionKey).toBeNull();
             expect(otherCensus.recipients.find(row => row.recipientAccountId === viewer.id)?.encryptedDataKey).toBeNull();
             await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
             expect((await send(viewerHeaders, 'run-key.census')).statusCode).toBe(404);
+            const refused = await readInvocation(viewerHeaders);
+            expect(refused.statusCode).toBe(404);
+            expect(refused.json()).toEqual({ error: 'run_not_found' });
+            await reopen(ownerHeaders, runDataKey);
         }, { authentication: 'real' });
     });
 
@@ -1767,6 +2130,14 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
         if (accepted.kind !== "available") throw new Error(accepted.kind);
 
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'e2ee', runDataKey: key, randomBytes: tweetnacl.randomBytes,
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.owner.id, runId: f.runId },
+                acceptedSnapshot: accepted.content,
+            })),
+        } });
+
         const makeReplay = async (accountCurrentness: Awaited<ReturnType<typeof readWorkflowRunRecipientCensusInTx>>["ownerAccountCurrentness"]) => {
             const runId = crypto.randomUUID();
             const destKey = tweetnacl.randomBytes(32);
@@ -1809,6 +2180,24 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(admitWorkflowRun(matching.admitInput)).resolves.toMatchObject({
             kind: "created", run: { visibleTeamId: f.team.id },
         });
+
+        // A retained source in the previous mode is ineligible for replay and seeded Test Step.
+        const sameModeEnvelope = (await db.automationRun.findUniqueOrThrow({ where: { id: f.runId },
+            select: { workflowAcceptedSnapshotEnvelope: true } })).workflowAcceptedSnapshotEnvelope;
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            state: 'failed', finishedAt: new Date(), workflowCustodyState: 'settled',
+            workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope,
+        } });
+        const replay = await makeReplay(matchingCensus.ownerAccountCurrentness);
+        const seed = { kind: 'test_step' as const, seed: { seededFromRunId: f.runId, sourceAttemptId: attemptId } };
+        for (const executionAdmission of [replay.executionAdmission, seed]) {
+            await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+                actorAccountId: owner.accountId, runId: replay.runId, sourceArtifactId: f.artifact.id, executionAdmission,
+            }))).rejects.toMatchObject({ code: 'content_unavailable' });
+            await expect(admitWorkflowRun({ ...replay.admitInput, executionAdmission }))
+                .rejects.toMatchObject({ code: 'content_unavailable' });
+        }
+        await db.automationRun.update({ where: { id: f.runId }, data: { workflowAcceptedSnapshotEnvelope: sameModeEnvelope } });
 
         // Adding a new Team member after the source Run expands destination audience beyond source recipients -> refused.
         const late = await createRotatedE2eeAccount({ seed: 57 });

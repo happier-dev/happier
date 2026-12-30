@@ -1,10 +1,10 @@
 import {
     AccountLimitsV1Schema,
     HAPPIER_CLOUD_FREE_LIMITS_V1,
-    SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
     SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
 } from "@happier-dev/protocol";
 import type { AccountLimitsV1, PlanDefinitionV1, PlansConfigV1 } from "@happier-dev/protocol";
+import { effectivePinnedSessionsLimit } from "@happier-dev/protocol/sessions/organization/constants";
 import { readAccountPlanMonthlyQuotaLimit } from "@happier-dev/protocol/plans/accountPlanV1";
 import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
@@ -19,7 +19,7 @@ import { isSandboxPlanSource } from "./accountPlanState";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function capPinLimit(limit: number | null): number | null {
-    return limit === null ? null : Math.min(limit, SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
+    return limit === null ? null : effectivePinnedSessionsLimit(limit);
 }
 
 export const UNLIMITED_ACCOUNT_LIMITS: AccountLimitsV1 = Object.freeze({
@@ -177,6 +177,10 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean, cloudCata
         ...(voiceMinutesPerMonth !== undefined ? { voiceMinutesPerMonth } : {}),
         ...(voiceConcurrentSessions !== undefined ? { voiceConcurrentSessions } : {}),
     };
+}
+
+export function isSelfHostedLimitTable(table: Extract<LimitTable, { ok: true }>): boolean {
+    return table.plans.size === 0;
 }
 
 export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTable {

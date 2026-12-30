@@ -18,6 +18,7 @@ import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployment
 import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '../../../../packages/cli-common/src/systemTasks/executors/enrollMachineFlowExecutor';
 import { createHappierJsonExecutorFromTextRunner } from '../../../../packages/cli-common/src/systemTasks/executors/happierJsonExecutorFromTextRunner';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '../../../../packages/cli-common/src/systemTasks/ssh/remoteFirstPartyInstallPath';
+import { readManagedGuestCliIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import * as serverLogging from '../../../server/sources/utils/logging/log';
 import { ApiClient } from '@/api/api';
@@ -87,7 +88,8 @@ export const runCollectorAppJourney: ProductionTelemetryCollectorAppJourney = as
     const service = serviceName ? document.services[serviceName] : undefined;
     if (!serviceName || !service) throw new Error('The collector template must select its native service');
     const homeDir = z.string().parse(service.environment.HAPPIER_HOME_DIR);
-    const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: 'stable', remoteHomeDir: homeDir });
+    const { channel } = await readManagedGuestCliIdentity({ homeUrl: home.baseUrl });
+    const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel, remoteHomeDir: homeDir });
     // Establish the fixture's real HTTPS trust through ordinary authored Compose
     // configuration. The image and enrollment transport remain unchanged.
     const caPath = process.env.NODE_EXTRA_CA_CERTS;

@@ -21,6 +21,7 @@ type Artifact = ProtocolSchemaOutput<typeof FlyPreparedArtifactSchema>;
 type BuildInput = ProtocolSchemaOutput<typeof FlyPreparationInputSchema>;
 type BuildResult = ReturnType<typeof PREPARATION_SCHEMAS.buildResult.parse>;
 type InspectResult = ReturnType<typeof PREPARATION_SCHEMAS.inspectResult.parse>;
+const activeBuilds = new Set<string>();
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const reference = <T>(value: T) => ({ contributionRef: { pluginId: 'happier.machine.fly', localId: 'fly' }, schemaVersion: 1, value });
 const string = z.string().check(z.minLength(1));
@@ -149,6 +150,9 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
   async function build(input: { operationId: string; input: BuildInput }, registryToken: string): Promise<BuildResult> {
     const definition = FlyPreparationInputSchema.parse(input.input);
     let operation = retained({ operationId: input.operationId, launch: definition.launch.choices });
+    const buildKey = operation.operationId;
+    if (activeBuilds.has(buildKey)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+    activeBuilds.add(buildKey);
     try {
       const launch = definition.launch.choices;
       if (launch.app.organizationSlug !== undefined && launch.app.organizationSlug !== organizationSlug) return { kind: 'refused', code: 'fly_preparation_scope_mismatch' };
@@ -210,10 +214,11 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
       // Retain them for the existing operation's destroy/cancel owner.
       const result = await failure(error, operation);
       return operation.appId && result.kind === 'refused' ? { kind: 'unknown', code: result.code, nativeOperationRef: reference(operation) } : result;
-    }
+    } finally { activeBuilds.delete(buildKey); }
   }
   async function inspect(input: { nativeOperation: Operation } | { operationId: string; launch: FlyLaunchV1 }): Promise<InspectResult> {
     const operation = retained(input);
+    if (activeBuilds.has(operation.operationId)) return { kind: 'pending', nativeOperationRef: reference(operation) };
     try {
       const current = await app(operation);
       if (!current) return { kind: 'absent' };
@@ -227,7 +232,7 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
           launch: { ...operation.launch, imageReference: `registry.fly.io/${operation.appName}@${digest}` } }) };
       }
       if (!native || ['stopped', 'destroyed', 'failed'].includes(native.state)) return { kind: 'failed', code: 'fly_preparation_builder_unavailable', nativeOperationRef: reference(observed) };
-      if (native.state !== 'started') return { kind: 'pending', nativeOperationRef: reference(observed) };
+      if (native.state !== 'started') return { kind: 'failed', code: 'fly_preparation_build_not_started', nativeOperationRef: reference(observed) };
       const status = (await exec(observed, native.id, ['/bin/sh', '-c', `if [ -f ${quote(directory + '/status')} ]; then cat ${quote(directory + '/status')}; else printf not_started; fi`])).trim();
       return status === 'running' ? { kind: 'pending', nativeOperationRef: reference(observed) }
         : { kind: 'failed', code: status === 'not_started' ? 'fly_preparation_build_not_started' : 'fly_preparation_build_failed', nativeOperationRef: reference(observed) };
@@ -237,8 +242,9 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
     }
   }
   async function destroy(input: { artifact?: Artifact; nativeOperation?: Operation }): Promise<DestroyResult> {
-    const artifact = input.artifact && FlyPreparedArtifactSchema.parse(input.artifact);
-    const operation = artifact ?? FlyPreparationOperationSchema.parse(input.nativeOperation);
+    const { imageDigest, ...operation } = input.artifact
+      ? FlyPreparedArtifactSchema.parse(input.artifact)
+      : { ...FlyPreparationOperationSchema.parse(input.nativeOperation), imageDigest: undefined };
     let deletionAccepted = false;
     try {
       const current = await app(operation);
@@ -254,7 +260,7 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
       // App deletion acceptance alone is never image-absence evidence. A 401,
       // 403 or transport failure keeps cleanup unknown, never confirmed.
       deletionAccepted = true;
-      if (await image(operation, artifact?.imageDigest)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      if (await image(operation, imageDigest)) return { kind: 'pending', nativeOperationRef: reference(operation) };
       return { kind: 'confirmed' };
     } catch (error) {
       const result = await failure(error, operation);

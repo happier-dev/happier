@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// @vitest-environment-options {"resources":"usable"}
 import { readDesignHandoff } from './designMessages.js';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { describe, expect, it } from 'vitest';
@@ -145,14 +147,14 @@ describe('Send to Social', () => {
     height: 1350,
   };
 
-  it('drafts ALT from the visible headline and subhead through inline formatting', () => {
-    const alt = designCaptureAltText({
+  it('drafts ALT from the visible headline and subhead through inline formatting', async () => {
+    const alt = await designCaptureAltText({
       frameId: 'launch', frameRevision: 1, stylesheet: '.concealed { display:none }', styles: {},
       layerTree: importDesignHtml(
         '<span>Announcement</span><h1><strong>Launch card</strong><span class="concealed">hidden copy</span></h1>'
         + '<p><em>Available now.</em></p>',
       ),
-    });
+    }, { viewport: { width: 1200, height: 630 }, signal: new AbortController().signal });
     expect(alt).toBe('Launch card. Available now.');
   });
 

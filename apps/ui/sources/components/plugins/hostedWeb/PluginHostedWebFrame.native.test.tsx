@@ -88,9 +88,13 @@ describe('PluginHostedWebFrame native Artifact adoption', () => {
         const frame = genericFrameProps.at(-1);
         expect(frame).toMatchObject({ source: { uri: 'https://preview.example.test/' } });
         await act(async () => {
-            (frame?.onLoadStart as ((event: unknown) => void))({ nativeEvent: { url: 'https://preview.example.test/' } });
-            (frame?.onLoadEnd as ((event: unknown) => void))({ nativeEvent: { url: 'https://preview.example.test/' } });
-            (frame?.onError as ((event: unknown) => void))({ nativeEvent: { code: 'unreachable' } });
+            const success = { nativeEvent: { url: 'https://preview.example.test/' } };
+            const failure = { nativeEvent: { url: success.nativeEvent.url, code: 'unreachable' } };
+            (frame?.onLoadStart as ((event: unknown) => void))(success);
+            (frame?.onLoad as ((event: unknown) => void))(success);
+            (frame?.onLoadEnd as ((event: unknown) => void))(success);
+            (frame?.onError as ((event: unknown) => void))(failure);
+            (frame?.onLoadEnd as ((event: unknown) => void))(failure);
         });
         expect(onLoadStart).toHaveBeenCalledOnce();
         expect(onLoad).toHaveBeenCalledOnce();
@@ -287,6 +291,12 @@ describe('PluginHostedWebFrame native Artifact adoption', () => {
         expect(readyFrame?.props.accessibilityLabel).toBeUndefined();
         expect(artifactFrameProps.at(-1)?.title).toBe('Preview');
         expect(screen.findByTestId('plugin-hosted-web-frame-loading')).toBeNull();
+
+        onLoadError.mockClear();
+        const readyArtifact = artifactFrameProps.at(-1);
+        const blocked = { nativeEvent: { url: 'https://example.test/blocked' } };
+        (readyArtifact?.onBlockedNavigation as ((event: unknown) => void) | undefined)?.(blocked);
+        expect(onLoadError).toHaveBeenCalledExactlyOnceWith(blocked);
     });
 
     it('forwards only an Artifact guest go-back command and its current history fact to the native Artifact frame', async () => {

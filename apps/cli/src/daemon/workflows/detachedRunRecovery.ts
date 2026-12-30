@@ -3,8 +3,14 @@ import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { isExecutionRunRecordAbsent, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { openSessionInputWaitDeadline } from '@/session/services/sessionInputWaitDeadline';
+import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { observeWorkflowDetachedExecutionRunInput, resolveWorkflowDetachedExecutionRunInputTurn, stopWorkflowPendingExecutionRunInput } from './stepExecution';
+
+export type RestoreWorkflowRunWait = (
+  input: Omit<Parameters<ExecutionRunHostBridge['restoreWorkflowRunWait']>[0], 'accountId'>,
+) => ReturnType<ExecutionRunHostBridge['restoreWorkflowRunWait']>;
 
 type RunActionExecutor = Readonly<{
   execute: (
@@ -41,10 +47,14 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     stop: (runId: string, signal?: AbortSignal) => Promise<unknown>;
   }>;
   observeRun?: typeof observeWorkflowDetachedExecutionRunInput;
+  restoreWorkflowRunWait?: RestoreWorkflowRunWait;
+  now?: () => number;
 }>, input: Readonly<{
   execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'detached_run' }>;
   /** The computer the step's own record names. */
   startedOnMachineId?: string;
+  workflowRunId?: string;
+  deadlineMs?: number;
   terminalParent: boolean;
   cancellationRequested: boolean;
   observationOnly?: boolean;
@@ -116,11 +126,9 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     if (stopped) return stopped;
   }
   if (observed.kind !== 'pending') return observed;
-  if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested)) {
-    return { kind: 'unresolved', code: 'execution_run_input_pending' };
-  }
+  const expired = () => input.deadlineMs !== undefined && (params.now ?? Date.now)() >= input.deadlineMs;
   const { signal: _signal, ...stopContext } = actionContext;
-  const stopped = await stopWorkflowPendingExecutionRunInput({
+  const stop = async () => await stopWorkflowPendingExecutionRunInput({
     runId: execution.runId,
     localInputId: execution.localInputId,
     stop: async () => {
@@ -141,5 +149,38 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     },
     observe: observeRun,
   });
-  return stopped.kind === 'unresolved' ? stoppedCustody() ?? stopped : stopped;
+  const settleTimeout = async (): Promise<WorkflowInvocationRecoveryObservation> => {
+    const stopped = await stop();
+    return stopped.kind === 'cancelled' ? { kind: 'failed', code: 'workflow_step_timeout' } : stopped;
+  };
+  if (input.observationOnly) return { kind: 'unresolved', code: 'execution_run_input_pending' };
+  if (input.terminalParent || input.cancellationRequested) {
+    const stopped = await stop();
+    return stopped.kind === 'unresolved' ? stoppedCustody() ?? stopped : stopped;
+  }
+  if (expired()) return await settleTimeout();
+  if (retainedRun?.usageLimitRecovery && input.workflowRunId && params.restoreWorkflowRunWait) {
+    const wait = await params.restoreWorkflowRunWait({
+      runId: execution.runId, workflowRunId: input.workflowRunId, localInputId: execution.localInputId,
+      canSend: () => !expired(),
+    });
+    if (wait) return {
+      kind: 'unresolved', code: 'execution_run_input_pending',
+      waitForCompletion: async () => {
+        const { signal } = input;
+        const deadline = input.deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(input.deadlineMs, signal);
+        try {
+          await wait(deadline?.signal ?? signal);
+        } catch (error) {
+          if (!signal?.aborted && deadline?.expired()) return await settleTimeout();
+          throw error;
+        } finally {
+          deadline?.dispose();
+        }
+        if (expired()) return await settleTimeout();
+        return await observeWorkflowDetachedRunRecovery(params, { ...input, signal });
+      },
+    };
+  }
+  return { kind: 'unresolved', code: 'execution_run_input_pending' };
 }

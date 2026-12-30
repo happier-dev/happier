@@ -3,7 +3,7 @@ import { admitDecodedPluginManifestV2 } from '@happier-dev/protocol/plugins/mani
 import { projectPluginManifestCompatibilityDiagnostic } from '@/plugins/manifest/diagnostics';
 import type { PluginStateFileV1 } from '@/plugins/store/state';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
-import { readAdmittedPluginRegistryState } from '@/plugins/store/registry/admittedState';
+import { readAdmittedPluginRegistryState, resolveBundledPluginMachineEnablement } from '@/plugins/store/registry/admittedState';
 import { resolvePluginStorePathLayout } from '@/plugins/store/pathLayout';
 import { readInstalledPluginSourceDiagnostic } from './installedSource';
 
@@ -15,6 +15,7 @@ export type AdmittedInstalledPluginDeclaration = Pick<LoadedPlugin, 'pluginId' |
  */
 export async function loadAdmittedInstalledPluginDeclarations(happyHomeDir: string): Promise<Readonly<{
   state: PluginStateFileV1;
+  bundledPluginEnabledById: Readonly<Record<string, boolean>>;
   loadedPlugins: readonly AdmittedInstalledPluginDeclaration[];
   diagnosticsByPluginId: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
 }>> {
@@ -50,5 +51,8 @@ export async function loadAdmittedInstalledPluginDeclarations(happyHomeDir: stri
       sourceSpec: record.source,
     });
   }
-  return { state, loadedPlugins, diagnosticsByPluginId };
+  const bundledPluginEnabledById = resolveBundledPluginMachineEnablement({
+    state, bundledPluginEnabledById: current?.revision.bundledPluginEnabledById,
+  });
+  return { state, bundledPluginEnabledById, loadedPlugins, diagnosticsByPluginId };
 }

@@ -40,7 +40,8 @@ const GUEST_STACK_PROJECTION_SCRIPT = [
   'workspace=$1',
   'requested_stack=$2',
   'match_env=',
-  'for env_path in "$HOME"/.happier/stacks/*/env; do',
+  // A Stack asked for by name is the only one read: this runs again and again, and a computer can have hundreds of them.
+  'for env_path in "$HOME"/.happier/stacks/${requested_stack:-*}/env; do',
   '  [ -r "$env_path" ] || continue',
   '  repo_dir=$(sed -n "s/^HAPPIER_STACK_REPO_DIR=//p" "$env_path" | tail -n 1)',
   '  [ "$repo_dir" = "$workspace" ] || continue',

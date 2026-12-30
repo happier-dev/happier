@@ -1,7 +1,8 @@
 import { storage } from '@/sync/domains/state/storageStore';
 import { act } from 'react-test-renderer';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
-import { createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,9 +65,13 @@ afterEach(async () => {
 });
 
 describe('UserProfileScreen states', () => {
-    it('removes private shared Sessions from the friend list and restores them when sharing ends', async () => {
+    it('removes private shared Sessions from the friend list and restores them when sharing ends', async ({ onTestFinished }) => {
         const serverId = await homes.addHome({ name: 'Friends', serverUrl: 'https://friend-privacy.test', accountId: 'viewer' });
-        await homes.selectHomes([serverId]);
+        const other = await homes.addHome({ name: 'Other Home', serverUrl: 'https://friend-no-sharing.test',
+            accountId: 'other-viewer', active: false });
+        const { selectAllHomes } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        await selectAllHomes({ scope: 'device' });
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
         const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
         const features = createRootLayoutFeaturesResponse();
@@ -75,12 +80,22 @@ describe('UserProfileScreen states', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const disabled = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(disabled, 'sharing.session', false)).toBe(true);
+        homes.answer(other, '/v1/features', { body: disabled });
+        homes.answer(other, '/v1/features/authenticated', { body: disabled });
+        primeServerFeaturesSnapshot({ serverId: other, snapshot: { status: 'ready', features: disabled } });
         storage.getState().applyFriends([{ id: 'user-1', name: 'Ada', firstName: 'Ada', lastName: null, username: 'ada',
             bio: null, avatar: null, badges: [], status: 'friend', publicKey: null }]);
-        storage.setState({ isDataReady: true, sessions: {
-            private: createSessionFixture({ id: 'private', serverId, owner: 'user-1', metadata: { name: 'Secret launch', path: '/secret', host: 'tester.local' } }),
-            public: createSessionFixture({ id: 'public', serverId, owner: 'user-1', accessLevel: 'edit', metadata: { name: 'Public plan', path: '/public', host: 'tester.local' } }),
-        } });
+        const profile = storage.getState().profile;
+        onTestFinished(() => { storage.setState({ profile }); });
+        storage.setState({ isDataReady: true, profile: { ...profile, id: 'viewer' } });
+        storage.getState().applyServerScopedSessionListRows(serverId, [
+            createSessionListRenderableSessionFixture({ id: 'private', serverId, ownerAccountId: 'user-1', accessLevel: 'edit',
+                metadata: { summaryText: 'Secret launch', path: '/secret', host: 'tester.local' } }),
+            createSessionListRenderableSessionFixture({ id: 'public', serverId, ownerAccountId: 'user-1', accessLevel: 'edit',
+                metadata: { summaryText: 'Public plan', path: '/public', host: 'tester.local' } }),
+        ], { source: 'ordinary', mode: 'replace' });
         const screen = await renderScreen(<UserProfileScreen />);
         await flushHookEffects();
         await act(async () => {
@@ -102,6 +117,8 @@ describe('UserProfileScreen states', () => {
         expect(screen.getTextContent()).toContain('Public plan');
         await act(async () => setScreenSharingPrivacyActive(false));
         expect(screen.getTextContent()).toContain('Secret launch');
+        await act(async () => { await setActiveServerId(other, { scope: 'device' }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Public plan'));
     });
 
     it('renders an unnamed Account without an empty username line', async () => {

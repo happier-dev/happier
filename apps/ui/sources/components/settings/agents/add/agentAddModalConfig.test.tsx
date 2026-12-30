@@ -107,7 +107,7 @@ function installed(installOn: readonly string[]) {
   return {
     ok: true as const,
     result: {
-      definition: mapped.definition,
+      definitionId: mapped.definition.id,
       jobs: installOn.map((machineId) => ({
         machineId,
         jobId: `job-${machineId}`,
@@ -176,7 +176,7 @@ describe('addRegistryAgent', () => {
       { presentUserConfirmation: { actionId: 'agents.acp.backends.installFromRegistry' } },
     );
     expect(added).toEqual({
-      definitionId: installed([]).result.definition.id,
+      definitionId: installed([]).result.definitionId,
       installOn: ['mbp', 'nl2'],
       jobs: installed(['mbp', 'nl2']).result.jobs,
       failures: [],
@@ -218,6 +218,13 @@ it('keeps the committed definition, accepted job and refused machine in a partia
   let catalogWrites = 0;
   let retrying = false;
   const startedMachines: string[] = [];
+  const refusalDetails = {
+    agentIsolationRefusal: {
+      phase: 'native_execution_preparation',
+      reason: 'member_setup_required',
+      remedy: { kind: 'ask_machine_manager' },
+    },
+  } as const;
   const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         // This Protocol-only fixture tests partial results; the real bound UI producer is covered in the composed suite.
         presentUserActionConfirmation: async () => true,
@@ -230,7 +237,7 @@ it('keeps the committed definition, accepted job and refused machine in a partia
         machineAgentInstallStart: async ({ machineId }) => {
           startedMachines.push(machineId);
           return machineId === 'mbp' || retrying ? { ok: true, jobId: `job-${machineId}` }
-            : { ok: false, errorCode: 'install_unavailable', error: 'Unavailable' };
+            : { ok: false, errorCode: 'member_install_unavailable', error: 'Unavailable', details: refusalDetails };
         },
   }));
   const added = await addRegistryAgent({
@@ -241,7 +248,14 @@ it('keeps the committed definition, accepted job and refused machine in a partia
   const definition = AcpCatalogSettingsV1StoredSchema.parse(catalog).backends[0]!;
   expect(catalogWrites).toBe(1);
   expect(added).toMatchObject({ definitionId: definition.id, installOn: ['mbp', 'nl2'],
-    jobs: [{ machineId: 'mbp', jobId: 'job-mbp' }], failures: [{ machineId: 'nl2', errorCode: 'install_unavailable' }] });
+    jobs: [{ machineId: 'mbp', jobId: 'job-mbp' }] });
+  const { AgentAddingProgress } = await import('./AgentAddingProgress');
+  const progress = await renderScreen(<AgentAddingProgress
+    name="Junie" definitionId={definition.id} serverId={null} machines={machines}
+    installOn={added!.installOn} failures={added!.failures} onRetryInstall={async () => {}} testID="adding"
+  />);
+  const { t } = await import('@/text');
+  expect(progress.getTextContent()).toContain(t('errors.agentIsolationMemberSetupAskManager'));
   retrying = true;
   startedMachines.length = 0;
   const retried = await addRegistryAgent({

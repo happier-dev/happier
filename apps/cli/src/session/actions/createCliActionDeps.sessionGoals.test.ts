@@ -165,7 +165,11 @@ describe('CLI inactive goal transport', () => {
         expect(transportReads).toEqual(['currentness', 'session', 'currentness', 'session', 'currentness', 'caller-session', 'caller-leads-target']);
     });
 
-    it.each(['account_automation', undefined] as const)('retains automation authority and cancellation at the direct target daemon boundary (%s)', async authority => {
+    it.each([
+        { authority: 'account_automation', wake: true },
+        { authority: undefined, wake: true },
+        { authority: 'account_automation', wake: undefined },
+    ] as const)('routes a remote goal with explicit wake $wake and authority $authority', async ({ authority, wake }) => {
         const sessionId = 'c123456789012345678901234';
         const rawSession = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
             machineId: 'remote-machine', metadata: JSON.stringify({ machineId: 'remote-machine', path: '/repo' }) });
@@ -186,10 +190,10 @@ describe('CLI inactive goal transport', () => {
         const signal = new AbortController().signal;
         const context: ActionExecutorContext = { surface: 'agent', ...(authority ? { authority } : {}),
             callerPermissionMode: 'default', agentStartWorkDepth: 3, actionRequestId: 'admitted-goal', signal };
-        await expect(deps.sessionGoalSet!({ sessionId, objective: 'Finish', resumeInactiveWithInitialGoal: true,
+        await expect(deps.sessionGoalSet!({ sessionId, objective: 'Finish', ...(wake ? { resumeInactiveWithInitialGoal: true } : {}),
             context, signal, actionRequestId: 'admitted-goal' })).resolves.toEqual({ ok: true });
-        expect(invoke).toHaveBeenCalledWith('daemon.sessionGoal.set.v2', {
-            sessionId, objective: 'Finish', resumeInactiveWithInitialGoal: true,
+        expect(invoke).toHaveBeenCalledWith(wake ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2 : RPC_METHODS.DAEMON_SESSION_GOAL_SET, {
+            sessionId, objective: 'Finish', ...(wake ? { resumeInactiveWithInitialGoal: true } : {}),
         }, expect.objectContaining({ signal, localActionContext: expect.objectContaining({ surface: 'agent',
             authority: 'account_automation', callerPermissionMode: 'default', agentStartWorkDepth: 3,
             actionRequestId: 'admitted-goal' }) }));

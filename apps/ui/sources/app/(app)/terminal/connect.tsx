@@ -8,11 +8,11 @@ import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 
 function WebTerminalConnectScreen() {
     const routeHash = useLocalSearchParams<{ '#': string }>()['#'];
-    const { request, hashProcessed, scrubIfResumable, hasDirectInput } = useTerminalConnectWebRequest(routeHash);
+    const { request, hashProcessed, scrubIfResumable } = useTerminalConnectWebRequest(routeHash);
     React.useLayoutEffect(() => {
         if (hashProcessed) markLaunchDestinationBodyMounted();
     }, [hashProcessed]);
-    return <TerminalConnectRouteBody request={request} inputReady={hashProcessed} allowRetained={!hasDirectInput}
+    return <TerminalConnectRouteBody request={request} source="web" inputReady={hashProcessed}
         allowLoopbackServerOverride onCaptured={scrubIfResumable} />;
 }
 

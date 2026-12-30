@@ -31,6 +31,9 @@ assigned to a fabricated requester Account.
 Open **Machines**, choose a machine, then open **Processes**. Start with
 **Started by Happier**: open a session, terminal, service or run to see its
 processes. Sort by **Memory** or **CPU**, or search by name, port or command.
+Search totals show resources for matching processes. A matching owner name
+includes the whole owner in those totals. Clearing the search closes branches
+opened by the search and keeps branches you opened yourself.
 On a phone, opening an owner takes you to its processes. **Show details** opens
 the process's command, available ports and folder, and **How Happier knows**.
 
@@ -59,6 +62,9 @@ explicitly; it is not treated as evidence that Happier did not start a process.
 - **Not proven** is incomplete or unreadable evidence, not a claim that the
   process is unrelated. Happier refuses destructive Actions on an unknown
   process.
+
+If you open Processes from the **Left behind** widget, sorting keeps the
+**Left behind** filter until you choose **Show all**.
 
 Linux can use a systemd user scope or supported cgroup containment; without that
 support, it still uses the readable parent chain and marker. User scopes can end
@@ -90,6 +96,7 @@ The tab lists the session's own processes: its agent, the MCP servers and tools 
 started, and their children. **Memory** and **CPU** at the top are the totals for
 those rows. Open a row for its details. **Stop session** ends the session, also
 when it runs in Happier's shared process and has no processes of its own.
+If Stop needs approval or can't finish, Happier shows a notice.
 **Kill tree…** is available for a session with its own process root.
 **Open in Processes** takes you to the session on its machine's page.
 
@@ -118,6 +125,9 @@ What the readings mean:
   readings are live again. Use **Retry** when it is offered.
 - **Not applicable** means the session runs in a vendor's cloud, where Happier
   can't see its processes. Its tokens and cost are still in Usage.
+
+**Using the most** and **Left behind** also date retained figures when the
+machine's reachability is unknown.
 
 If the machine runs an older Happier, the tab asks you to update it there. If
 monitoring is off for the machine, the tab says so, and only the machine's custodian
@@ -172,8 +182,9 @@ changed owner, unreadable identity or protected process is refused. If Happier
 cannot confirm that a process ended, it reports that uncertainty instead of
 showing success.
 
-When a listener already appears in Ports, Kill also verifies its port before
-signaling and checks that the port was released afterward.
+When a matching listener is still active, Kill also verifies its port before
+signaling and checks that the port was released afterward. If the listener has
+closed but the same process remains, Kill ends that process directly.
 
 The custodian can stop or kill another Account's work on the machine. By default,
 the confirmation names whose work ends. That permission does not grant access
@@ -209,6 +220,8 @@ quietly approve the change for you.
 **All processes** is off by default, and only the custodian can enable it for
 that machine. It is part of the machine's resources policy, not a second process
 setting. Turning it on there does not turn it on for your other machines.
+If the change can't be saved, Happier shows the machine's saved setting and
+lets you try again.
 
 Unrelated apps are grouped by app or executable name. Their command lines,
 working folders and environment are never sent to the app. Processes belonging
@@ -233,17 +246,24 @@ requests current facts. Unwatched periods do not add history samples. The
 machine's Processes list can still show newly discovered and exited processes
 when resource readings are unavailable.
 
+While you move the pointer over the Processes list or Session Resources pane,
+new rows join the end of their group or branch. The list sorts again after the
+pointer rests.
+
 Owner trends and the one-hour detail window use observations taken while
-watched. They are temporary daemon memory, not a disk archive or server history.
+watched. When you reopen a process's details, only samples from the past hour
+appear. The daemon keeps this history temporarily in memory, without disk or
+server storage.
 After the last watch is not renewed for the shared watch window, that history
 and its CPU baseline are dropped. A daemon restart also loses them. The app can
 keep last-known rows during this app session, but does not restore them after
 an app restart; offline rows are not current evidence for a destructive Action.
 
-If a read fails or the native process helper is missing on macOS or Windows,
-Happier shows unavailable facts rather than an empty live machine. Use **Retry**
-or **Open Doctor**, check the machine's runtime installation and connection, and
-refresh before acting. Linux reads its process facts without that native helper.
+If a read fails while the machine is online, the Processes list and detail pages
+keep the last captured rows when available and show **As of** with **Retry**. Stop and Kill stay unavailable until a
+current read succeeds. If the native process helper is missing on macOS or
+Windows, use **Open Doctor** to check the machine's runtime installation and
+connection. Linux reads its process facts without that native helper.
 
 ## Related
 

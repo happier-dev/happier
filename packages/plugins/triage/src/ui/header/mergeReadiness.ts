@@ -227,9 +227,10 @@ function readRows(
       ),
     });
   }
+  const needsUpdate = merge?.nativeState === 'BEHIND' && merge.upToDateRequired === true;
   if (merge?.nativeState === 'BEHIND') {
     rows.push(
-      merge.upToDateRequired === true
+      needsUpdate
         ? {
             id: 'upToDate',
             state: 'needed',
@@ -268,6 +269,7 @@ function readRows(
   // A requirement the source named as unmet that none of the rows above explain (a policy, the queue).
   for (const requirement of write.unmetRequirements ?? []) {
     if (requirement.kind === 'check' || requirement.kind === 'review') continue;
+    if (needsUpdate && requirement.kind === 'policy' && requirement.id === 'github:up-to-date') continue;
     rows.push({
       id: `${requirement.kind}:${requirement.id}`,
       state: 'needed',
@@ -280,7 +282,7 @@ function readRows(
   }
   if (
     merge?.state === 'blocked' &&
-    !rows.some((row) => row.state === 'failed' || row.state === 'needed')
+    !rows.some((row) => row.state === 'failed' || row.state === 'needed' || row.state === 'waiting')
   ) {
     rows.push({
       id: 'blocked',
@@ -474,7 +476,9 @@ export function presentTriageMergeReadinessV1(
         one: 'Waiting on 1 required check',
         other: 'Waiting on {count} required checks',
       }),
-      sub: text('plugins.triage.surface.merge.sub.waiting', 'Everything else is done.'),
+      // A block or an unread row can hide a second cause the source hasn't named yet.
+      sub: status.merge?.state === 'blocked' || rows.some((row) => row.state === 'unknown') ? null
+        : text('plugins.triage.surface.merge.sub.waiting', 'Everything else is done.'),
     };
   }
   const incomplete =

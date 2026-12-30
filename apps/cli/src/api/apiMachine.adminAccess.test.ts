@@ -40,7 +40,7 @@ import { createMachineSetupPlanAction } from '@/machines/setup/machineSetupActio
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 
-const protectedFiles = vi.hoisted(() => ({ directory: '' }));
+const protectedFiles = vi.hoisted(() => ({ directory: '', denyRead: false }));
 // Redirect only protected OS filesystem syscalls. Parser, root CHECK/APPLY,
 // canonical digest, sudoers builder and file backend execute unchanged.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -56,7 +56,10 @@ vi.mock('node:fs/promises', async importOriginal => {
       const stat = await actual.lstat(path(args[0]), args[1]);
       return ownedPath(args[0]) ? Object.assign(stat, { uid: 0, gid: 0 }) : stat;
     },
-    readFile: (...args: Parameters<typeof actual.readFile>) => actual.readFile(path(args[0]), args[1]),
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (protectedFiles.denyRead && protectedPath(args[0])) throw Object.assign(new Error('Read denied'), { code: 'EACCES' });
+      return actual.readFile(path(args[0]), args[1]);
+    },
     writeFile: (...args: Parameters<typeof actual.writeFile>) => actual.writeFile(path(args[0]), args[1], args[2]),
     chmod: (...args: Parameters<typeof actual.chmod>) => actual.chmod(path(args[0]), args[1]),
     chown: async (...args: Parameters<typeof actual.chown>) => {
@@ -187,6 +190,7 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
     await chmod(MANAGED_SUDOERS_PATH, 0o440);
   }
   let rootAllowed = true;
+  let askSudoRefused = false;
   let committedPolicy: MachineAdminAccessV1 = preauthorized;
   let lostNativeEvidence: 'terminal' | 'terminal-and-verification' | undefined;
   const launches: Parameters<MachineElevationSpawn>[0][] = [];
@@ -226,6 +230,7 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
       const settled = (async () => {
         let forward: Promise<void> | undefined;
         if (initialPolicy.mode === 'ask') {
+          if (askSudoRefused) return 1;
           expect(invocation.args).toContain('-k');
           const lines = createInterface({ input: stdin, crlfDelay: Infinity });
           const iterator = lines[Symbol.asyncIterator]();
@@ -268,6 +273,7 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
   return { ...h, launches, nativeFailures, records, passwords,
     onNativeRead: (handler: NonNullable<typeof beforeNativeRead>) => { beforeNativeRead = handler; },
     denyRoot: () => { rootAllowed = false; },
+    refuseAskSudo: () => { askSudoRefused = true; },
     expectWithdrawn: () => { committedPolicy = none; },
     loseNativeEvidence: (evidence: NonNullable<typeof lostNativeEvidence>) => { lostNativeEvidence = evidence; },
     readOperations: async () => {
@@ -417,6 +423,52 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       expect(h.launches).toEqual([]);
       expect(h.counts()).toMatchObject({ admissionChecks: 0 });
     } finally { await h.close(); }
+  });
+
+  it('returns an Ask installation command when None cannot elevate without a password', async () => {
+    const h = await createHostBoundary('plain'); h.denyRoot();
+    const ask = { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } as const;
+    try {
+      const [step] = buildManagedSudoersSteps({ daemonUsername: 'happier', previousPolicy: none, policy: ask });
+      if (step?.content?.kind !== 'literal') throw new Error('Expected the Ask sudoers recipe');
+      const operation = h.operation();
+      const guest = { ...operation, machineAdmission: { ...operation.machineAdmission!, actorAccountId: 'guest', role: 'use' as const } };
+      await expect(h.set({ adminAccess: ask }, guest)).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+      const result = await h.set({ adminAccess: ask }, operation);
+      expect(result).toMatchObject({ status: 'applied', policy: ask, effect: { outcome: 'not_applied',
+        failure: { requiredFact: 'managedAskSudoersInstallation', remedy: expect.stringContaining(`'${step.content.value}'`) },
+      } });
+      expect(JSON.stringify(result)).toContain(MANAGED_SUDOERS_PATH);
+      expect(result).not.toHaveProperty('preauthorizationIssue');
+      expect(JSON.stringify(result)).not.toContain('NOPASSWD');
+      expect(h.launches).toEqual([]);
+    } finally { await h.close(); }
+  });
+
+  it.each(['absent', 'unreadable'] as const)('withdraws saved Ask when its sudoers file is %s', async file => {
+    const ask = { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } as const;
+    const h = await createHostBoundary('plain', ask);
+    h.denyRoot();
+    h.refuseAskSudo();
+    h.expectWithdrawn();
+    try {
+      if (file === 'absent') await rm(MANAGED_SUDOERS_PATH);
+      else protectedFiles.denyRead = true;
+      const result = await h.set({ adminAccess: none, expectedAdminAccess: ask }, h.operation());
+      expect(result).toMatchObject({ status: 'applied', policy: none, effect: file === 'absent'
+        ? { outcome: 'applied', observation: { managedDropIn: 'absent' } }
+        : { outcome: 'not_applied', failure: { requiredFact: 'managedSudoersWithdrawal' } },
+      });
+      if (file === 'absent') expect(h.launches).toHaveLength(0);
+      else {
+        expect(result).toMatchObject({ observation: { managedDropIn: 'unknown', reasonCode: 'needs_admin_to_check' } });
+        protectedFiles.denyRead = false;
+        expect(await readFile(MANAGED_SUDOERS_PATH, 'utf8')).toContain('ops.admin');
+      }
+    } finally {
+      protectedFiles.denyRead = false;
+      await h.close();
+    }
   });
 
   it.each(['cli', 'mcp', 'agent'] as const)('applies the caller approval policy before reconciling Preauthorized (%s)', async surface => {
@@ -713,7 +765,8 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       expect(await receive(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: held.operationId })).toMatchObject({ kind: 'requested' });
       expect(await invocation).toMatchObject({ status: 'applied', policy: desired,
         effect: { outcome: 'not_applied', reasonCode: 'cancelled', ...(completion === 'cancel-withdrawal' ? {
-          failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal' },
+          failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal',
+            remedy: MANAGED_SUDOERS_PATH },
         } : {}) },
       });
       if (completion === 'cancel-withdrawal') {

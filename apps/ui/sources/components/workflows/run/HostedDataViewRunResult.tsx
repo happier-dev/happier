@@ -14,13 +14,13 @@ import { Text } from '@/components/ui/text/Text';
 import { getAutomationRunDetail } from '@/sync/api/automations/apiAutomations';
 import { listAutomationDefinitionRuns } from '@/sync/api/automations/apiAutomationRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { canSignHostedDataViewHere } from '@/sync/domains/workflows/hostedDataViewBroker';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { mustCreateHostedDataViewAutomationAgain, newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
-import { formatWorkflowProblemMessage, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
 
 type ReadState = { kind: 'closed' | 'loading' | 'unavailable' | 'failed' }
     | { kind: 'open'; result: Extract<HostedDataViewReadResultV1, { ok: true }> };
@@ -29,7 +29,9 @@ type RenewalTarget = Readonly<{ automationId: string; artifactId: string; trigge
 
 /** A presentation affordance for the worker's typed hosted View and saved-login failures. */
 export function getHostedDataViewRenewalReason(code: string | null): string | null {
-    if (code === 'data_view_rearm_required') return t('workflows.bi.hostedResultNeedsRearm');
+    if (code === 'data_view_rearm_required' || hostedWorkflowNeedsNewBrokerConsent(code)) {
+        return t('workflows.bi.hostedResultNeedsRearm');
+    }
     if (code === 'resource_changed' || isHostedWorkflowLoginIneligible(code)) {
         return t('workflows.triggers.hosted.cloudReadableLogin');
     }
@@ -37,6 +39,7 @@ export function getHostedDataViewRenewalReason(code: string | null): string | nu
 }
 
 async function findPreviousResultRun(
+    failedRunId: string,
     renewal: RenewalTarget,
     accountLifetime: ServerAccountScopeLifetime,
     signal: AbortSignal,
@@ -44,13 +47,19 @@ async function findPreviousResultRun(
     const transport = await captureActionAccountTransport(accountLifetime.scope, signal);
     try {
         const requestContext = { ...transport, serverId: accountLifetime.scope.serverId, invocationSignal: signal };
-        const { runs } = await listAutomationDefinitionRuns({
-            credentials: transport.credentials, automationId: renewal.automationId, requestContext, signal,
-        });
-        const previous = runs.find(run => run.state === 'succeeded' && run.createdAt < renewal.runCreatedAt);
-        if (!previous) return null;
-        const detail = await getAutomationRunDetail(transport.credentials, renewal.automationId, previous.id, requestContext);
-        return detail.hostedDataViewArtifactId === renewal.artifactId ? detail.id : null;
+        let cursor: string | null = failedRunId;
+        while (cursor !== null) {
+            const page = await listAutomationDefinitionRuns({
+                credentials: transport.credentials, automationId: renewal.automationId, cursor, requestContext, signal,
+            });
+            for (const run of page.runs) {
+                if (run.state !== 'succeeded') continue;
+                const detail = await getAutomationRunDetail(transport.credentials, renewal.automationId, run.id, requestContext);
+                if (detail.hostedDataViewArtifactId === renewal.artifactId) return detail.id;
+            }
+            cursor = page.nextCursor;
+        }
+        return null;
     } finally {
         transport.dispose();
     }
@@ -82,7 +91,7 @@ function HostedDatabaseResult({ projection }: Readonly<{ projection: unknown }>)
     if (!table.rows.length) return <Text>{t('workflows.bi.resultNoRows')}</Text>;
     return <HappierDataTable testID="hosted-data-view-result-table" theme={pluginTheme}
         label={t('workflows.bi.hostedResultTitle')} columns={table.columns} rows={table.rows}
-        incomplete={table.incomplete} />;
+        incomplete={table.incomplete} columnsOverflow="scroll" />;
 }
 
 export function HostedDataViewRunResult({ runId, accountLifetime, focused, renewal }: Readonly<{
@@ -142,7 +151,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
             if (!controller.signal.aborted && accountLifetime.isCurrent()) setState(next);
         };
         try {
-            const resultRunId = renewal ? await findPreviousResultRun(renewal, accountLifetime, controller.signal) : runId;
+            const resultRunId = renewal ? await findPreviousResultRun(runId, renewal, accountLifetime, controller.signal) : runId;
             if (!resultRunId) {
                 update({ kind: 'unavailable' });
                 return;
@@ -190,7 +199,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                     title={t('workflows.bi.hostedResultRenewed')} mode="info" showChevron={false} />
                 : createAgain ? <Item testID="hosted-data-view-result-create-again"
                     title={t('workflows.bi.hostedResultCreateAgain')} titleLines={0} mode="info" showChevron={false} />
-                : !canSignHostedDataViewHere() ? <Item testID="hosted-data-view-result-renew"
+                : readInstalledBrokerClient() === null ? <Item testID="hosted-data-view-result-renew"
                     title={t('workflows.bi.hostedResultRenew')} subtitle={t('workflows.bi.hostedBrokerSignerUnavailable')}
                     mode="info" showChevron={false} />
                 : <Item testID="hosted-data-view-result-renew"
@@ -201,6 +210,8 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                 <>
                     <Item testID="hosted-data-view-result"
                         title={t(renewal ? 'workflows.bi.hostedPreviousResultTitle' : 'workflows.bi.hostedResultTitle')}
+                        subtitle={result.sourceRevision === undefined ? undefined
+                            : t('workflows.bi.savedQueryRevision', { revision: result.sourceRevision })}
                         mode="info" showChevron={false}
                         rightElement={currentResult && sideChat ? <SectionActionButton title={t('sideChat.new')} onPress={() => {
                             if (accountLifetime.isCurrent()) sideChat.openDraft(accountLifetime.scope, { params: {}, recordRef });

@@ -12,13 +12,6 @@ import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/exec
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '@happier-dev/plugins-codex/agent/lifecycle/preflight/sessionControls';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 
-// Isolate only the OS-user startup lock; the client, native admission and host
-// lifecycle owners execute against the fixture's real JSON-RPC socket.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 async function openRetainedCodexRun(runId: string, cwd: string, session: AgentSessionRuntime) {
   const host = createNativeAgentSessionInteractionHostRuntime({
     lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex',
@@ -194,7 +187,7 @@ describe('native start admission through the retained Run owner', () => {
           message: 'Sign in to Codex or choose a Codex account.', details: { source: 'auth_error',
             failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } } });
         const publicError = projectExecutionRunError(await completion);
-        expect(publicError).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose a Codex account.', runtimeIssueV1: {
+        expect(publicError).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose an account for Codex.', runtimeIssueV1: {
           code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'codex',
           failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 },
         } });
@@ -410,7 +403,16 @@ describe('native start admission through the retained Run owner', () => {
   });
 
   it('preserves accepted turn output and completion while a steer request is refused', async () => {
-    await withCodexNativeAttachFixture(async ({ openConfiguredSession }) => {
+    let publishAcceptedTurnOutput!: () => void;
+    await withCodexNativeAttachFixture(async ({ openConfiguredSession, emitNotification }) => {
+      publishAcceptedTurnOutput = () => {
+        emitNotification('item/agentMessage/delta', {
+          threadId: 'fresh-thread', turnId: 'provider-turn-1', itemId: 'accepted-message', delta: 'Existing accepted turn output.',
+        });
+        emitNotification('turn/completed', {
+          threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' },
+        });
+      };
       const session = await openConfiguredSession();
       const events: AgentSessionRuntimeEvent[] = [];
       const invariant = createAgentSessionTurnInvariant({ sessionId: 'actual-happier-session' });
@@ -441,14 +443,7 @@ describe('native start admission through the retained Run owner', () => {
       expect(violations).toEqual([]);
     }, {
       turnSteerFailure: { code: -32000, message: 'Steer refused' },
-      beforeTurnSteerResponse: async ({ socket }) => {
-        socket.send(JSON.stringify({ method: 'item/agentMessage/delta', params: {
-          threadId: 'fresh-thread', turnId: 'provider-turn-1', itemId: 'accepted-message', delta: 'Existing accepted turn output.',
-        } }));
-        socket.send(JSON.stringify({ method: 'turn/completed', params: {
-          threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' },
-        } }));
-      },
+      beforeTurnSteerRequest: async () => publishAcceptedTurnOutput(),
     });
   });
 
@@ -471,7 +466,11 @@ describe('native start admission through the retained Run owner', () => {
       try {
         const sending = session.send({ inputIds: ['quota-refused-input'], input: { text: 'Reply OK.' },
           delivery: { kind: 'newTurn', turnId: 'quota-refused-turn' } });
-        await quotaSnapshotRequested;
+        const first = await Promise.race([
+          quotaSnapshotRequested.then(() => 'quota-requested'),
+          sending.then(() => 'send-settled'),
+        ]);
+        expect(first).toBe('quota-requested');
         await new Promise<void>(resolve => setImmediate(resolve));
         releaseQuotaSnapshot();
         const result = await sending;
@@ -491,6 +490,13 @@ describe('native start admission through the retained Run owner', () => {
         await session.dispose();
       }
     }, {
+      accountUsage: {
+        resolveSourceContext: async () => null,
+        recordSnapshot: async () => ({ status: 'recorded' }),
+        adoptProvisionalRecord: async () => ({
+          status: 'adopted', fromRecordId: 'paug_v1_from', toRecordId: 'paug_v1_to',
+        }),
+      },
       turnStartFailure: { code: -32000, message: 'Usage limit exceeded', data: { codexErrorInfo: 'UsageLimitExceeded' } },
       beforeTurnStartResponse: async () => { deferQuotaSnapshot = true; },
       rateLimitsRead: async () => {

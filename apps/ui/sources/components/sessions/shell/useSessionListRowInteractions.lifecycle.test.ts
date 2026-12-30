@@ -43,7 +43,7 @@ function input(): UseSessionListRowInteractionsInput {
         listItems: items, currentGroupOrderMap: {}, currentWorkspaceOrderMap: {},
         sessionSections: [], sessionListLayoutV1: 'projects', manualSessionOrderingEnabled: true,
         setSessionListGroupOrderV1: vi.fn(async () => {}), setSessionWorkspaceOrderV1: vi.fn(async () => {}),
-        pinnedKeySet: new Set(), sessionTags: {}, setSessionPinForKey: vi.fn(), setSessionTagsForKey: vi.fn() };
+        pinnedKeySet: new Set(), setSessionPinForKey: vi.fn(), setSessionTagsForKey: vi.fn() };
 }
 
 async function renderInteractions(
@@ -82,7 +82,7 @@ describe('Session list canonical carry retirement', () => {
         getStorage().setState(previousState, true);
     });
 
-    it('uses scroll-event content metrics for a bounded edge carry and stops it on cancellation', async () => {
+    it.each(['release', 'cancel'] as const)('scrolls through a refused edge row and stops after %s', async (ending) => {
         // Reanimated's UI-thread scheduler is the boundary: keep the real
         // mounted list, carry admission and autoscroll calculation beneath it.
         let readNextOffset: () => unknown = () => undefined;
@@ -90,24 +90,55 @@ describe('Session list canonical carry retirement', () => {
             readNextOffset = prepare;
         });
         const groupKey = buildSessionSectionGroupKey({ serverId: scope.serverId, sectionId: 'payments' });
-        const folder: SessionListIndexItem = { type: 'header', headerKind: 'folder', title: 'Payments',
-            folderId: 'payments', folderDepth: 0, groupKey, serverId: scope.serverId, workspace };
-        const hook = await renderInteractions({ ...input(), listItems: [folder, ...items],
-            sessionSections: [{ address: { serverId: scope.serverId, sectionId: 'payments' },
-                display: { status: 'available', value: { name: 'Payments', icon: null } }, sortKey: null }] });
+        const folder = { type: 'header', headerKind: 'folder', title: 'Payments',
+            folderId: 'payments', folderDepth: 0, groupKey, serverId: scope.serverId, workspace } as const;
+        const foreignId = 'srv_other_edge_home';
+        const foreign: SessionListIndexItem = { ...folder, serverId: foreignId, workspace: { ...workspace, serverId: foreignId },
+            folderId: 'other', groupKey: buildSessionSectionGroupKey({ serverId: foreignId, sectionId: 'other' }) };
+        const further = { ...folder, title: 'Reports', folderId: 'reports',
+            groupKey: buildSessionSectionGroupKey({ serverId: scope.serverId, sectionId: 'reports' }) };
+        const initial = input();
+        const hook = await renderInteractions({ ...initial, listItems: [folder, foreign, further, ...items],
+            sessionSections: [folder, further].map(row => ({
+                address: { serverId: scope.serverId, sectionId: row.folderId },
+                display: { status: 'available', value: { name: row.title, icon: null } }, sortKey: null,
+            })) });
         try {
             await act(async () => {
                 hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 100, 300, 400) });
                 hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 250 }, contentSize: { height: 1000 } } });
                 hook.getCurrent().registerTreeRowBounds(treeRowId.folder(scope.serverId, 'payments'),
                     { measureInWindow: callback => callback(0, 450, 300, 50) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.folder(foreignId, 'other'),
+                    { measureInWindow: callback => callback(0, 510, 300, 50) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.folder(scope.serverId, 'reports'),
+                    { measureInWindow: callback => callback(0, 570, 300, 50) });
                 hook.getCurrent().handleDragStart(sessionKey);
             });
             act(() => { hook.getCurrent().resolveDropResult({ sessionKey, groupKey, pointer: { x: 10, y: 475 } }); });
             expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission).toMatchObject({ status: 'allowed' });
             expect(readNextOffset()).toBeGreaterThan(250);
             expect(readNextOffset()).toBeLessThanOrEqual(600);
-            act(() => hook.getCurrent().handleDragCancel());
+            act(() => hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 310 } } }));
+            const runtime = hook.getCurrent().entityDragDrop.runtime;
+            expect(runtime.getSnapshot().admission?.status).toBe('refused');
+            expect(readNextOffset()).toBeGreaterThan(310);
+            expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(0);
+            if (ending === 'release') {
+                await act(async () => { expect((await runtime.release())?.status).toBe('refused'); });
+            } else {
+                act(() => hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 370 } } }));
+                expect(runtime.getSnapshot().admission?.status).toBe('allowed');
+                expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(1);
+                act(() => hook.getCurrent().handleDragCancel());
+            }
+            expect(readNextOffset()).toBeNull();
+            expect(initial.setSessionListGroupOrderV1).not.toHaveBeenCalled();
+            expect(home.requests.filter(request => request.method !== 'GET' && request.path.includes('session-organization'))).toEqual([]);
+            await act(async () => {
+                hook.getCurrent().stagedMove.handleRowKey({ sessionKey, label: 'Source', key: ' ' });
+                hook.getCurrent().stagedMove.handleRowKey({ sessionKey, label: 'Source', key: 'ArrowUp' });
+            });
             expect(readNextOffset()).toBeNull();
         } finally {
             await hook.unmount();

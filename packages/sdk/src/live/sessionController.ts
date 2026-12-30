@@ -15,8 +15,10 @@ import {
   listPendingRequests, readSharedMetadataActionConfirmationState, readSharedMetadataPresentationCompletedRequests,
   type PendingRequestFacts, type TranscriptRequestStatesCache,
 } from '@happier-dev/session-core/pending';
-import { buildChangesReadRequest, ChangesResponseSchema, CurrentCursorResponseSchema, readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
+import { buildChangesReadRequest, ChangesResponseSchema, CurrentCursorResponseSchema, readSessionRetainedTranscriptRevisionV1, readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
+import type { SessionUserActionAnswerRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { SessionEffectiveAccessV1Schema, type SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -123,7 +125,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   let metadataLayoutVersion: unknown;
   let capabilities: SessionEffectiveAccessV1['capabilities'] | null = null;
   let lastSeq = params.options?.history?.afterSeq ?? 0;
-  let firstSeq: number | undefined = lastSeq > 0 ? lastSeq + 1 : undefined;
+  // Only history coverage moves this boundary. A pushed or repaired row can be older than it.
+  let olderBeforeSeq = lastSeq > 0 ? lastSeq + 1 : undefined;
   let changesCursor = 0;
   let content: SessionStoredContentContext = { mode: 'plain' };
   let disposeContent: () => void = () => undefined;
@@ -145,8 +148,11 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   const EMPTY_TRANSCRIPT_MESSAGES: readonly TranscriptMessage[] = [];
   let toolCallMessageIds = new Set<string>();
   let transcriptStatesCache: TranscriptRequestStatesCache = {};
-  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[]) => {
+  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[], removedRootMessageIds?: readonly string[]) => {
     let toolCallsChanged = false;
+    for (const id of removedRootMessageIds ?? []) {
+      if (toolCallMessageIds.delete(id)) toolCallsChanged = true;
+    }
     for (let i = 0; i < changedMessages.length; i += 1) {
       const message = changedMessages[i]!;
       if (message.kind === 'tool-call') {
@@ -240,10 +246,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   };
   const reduce = (messages: NormalizedMessage[], extraPatch?: SnapshotPatch) => {
     const changed = reducer(reducerState, messages, facts.agentState, [], { requestCoverage: facts.requestCoverage });
-    noteReducedMessages(changed.messages);
+    noteReducedMessages(changed.messages, changed.removedRootMessageIds);
     // The canonical read model preserves prior snapshots and unchanged
     // Message/order references.
-    const transcript = applyReducedMessages(snapshot.transcript, changed.messages);
+    const transcript = applyReducedMessages(snapshot.transcript, changed.messages, changed.removedRootMessageIds);
     refreshPending(transcript, extraPatch);
   };
   const applyRows = (rows: readonly OpenedSessionMessage[], authoritative: boolean) => {
@@ -274,7 +280,6 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         assembler.noteTranscriptStreamSegmentDurableRevision({ sessionId: params.sessionId, localId: row.localId,
           messageId: row.id, updatedAt, record: parsed?.success ? parsed.data : null });
       }
-      firstSeq = firstSeq === undefined ? row.seq : Math.min(firstSeq, row.seq);
       if (!authoritative) lastSeq = Math.max(lastSeq, row.seq);
     }
     const historyPatch = snapshot.history.loading
@@ -423,15 +428,16 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     rawState = createRawMessageNormalizationSequenceState(); reducerState = createReducer();
     assembler = createTranscriptStreamSegmentAssembler(); received = new Map();
     toolCallMessageIds = new Set(); transcriptStatesCache = {};
-    lastSeq = 0; firstSeq = undefined; metadataVersion = -1; agentStateVersion = -1;
+    lastSeq = 0; olderBeforeSeq = undefined; metadataVersion = -1; agentStateVersion = -1;
     facts = { ...facts, agentState: null, sessionTurns: null, requestCoverage: undefined, actionConfirmations: null, presentationCompletedRequests: null };
     publish({ transcript: emptyTranscript(), metadata: null, agentState: null, pendingRequests: [], history: { loading: true, hasMoreOlder: false } });
   };
-  const readChanges = async (captured: AbortSignal): Promise<Readonly<{ targets: readonly { messageId: string; seq: number }[]; cursor: number; reset: boolean; changed: boolean }>> => {
+  const readChanges = async (captured: AbortSignal): Promise<Readonly<{ targets: readonly { messageId: string; seq: number }[]; cursor: number; reset: boolean; changed: boolean; revisedUnnamed: boolean }>> => {
     try {
       let cursor = changesCursor;
       const targets: { messageId: string; seq: number }[] = [];
       let changed = false;
+      let revisedUnnamed = false;
       for (;;) {
         const read = buildChangesReadRequest({ after: cursor, sessionId: params.sessionId });
         const page = ChangesResponseSchema.parse(await params.read(read.path, captured));
@@ -440,12 +446,14 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         // A revision already applied (usually from its live frame) needs no repair read.
         targets.push(...page.changes.flatMap((change) => {
           const hint = readSessionUpdatedMessageChangeHintV1(change);
-          return hint && !isSessionMessageRevisionHeld(received, params.sessionId, hint.messageId, hint.updatedAt)
-            ? [{ messageId: hint.messageId, seq: hint.seq }] : [];
+          if (hint && isSessionMessageRevisionHeld(received, params.sessionId, hint.messageId, hint.updatedAt)) return [];
+          // The feed names at most the last revised row; an earlier one, or one followed by an append, is only counted.
+          revisedUnnamed ||= change.entityId === params.sessionId && readSessionRetainedTranscriptRevisionV1(change, changesCursor);
+          return hint ? [{ messageId: hint.messageId, seq: hint.seq }] : [];
         }));
         // A compatible server may advance through an empty visible page, so
         // only a non-progressing cursor proves this drain reached its tail.
-        if (page.nextCursor <= cursor) return { targets, cursor, reset: false, changed };
+        if (page.nextCursor <= cursor) return { targets, cursor, reset: false, changed, revisedUnnamed };
         cursor = page.nextCursor;
       }
     } catch (error) {
@@ -454,7 +462,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       reset();
       const cursor = CurrentCursorResponseSchema.parse(await params.read('/v2/cursor', captured)).cursor;
       assertCurrent(captured);
-      return { targets: [], cursor, reset: true, changed: true };
+      return { targets: [], cursor, reset: true, changed: true, revisedUnnamed: false };
     }
   };
   const onEvent = (event: FollowedSessionEvent, captured: AbortSignal, scope: ManagedProbeReportScope | undefined) => {
@@ -538,6 +546,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     sessionByIdResponseSchema = V2SessionByIdResponseSchema;
     const initial = readSnapshot(sessionByIdResponseSchema, rawInitial, params.sessionId);
     assertCurrent();
+    if (initial.active === false && initial.currentStorageState === 'machine_only') {
+      throw new HappierTransportError('This conversation is kept on its computer and is unavailable through the live Session reader.',
+        { code: 'session_transcript_stored_content_unavailable' });
+    }
     selected = params.options?.transport === undefined || params.options.transport === 'auto'
       ? initial.encryptionMode === 'plain' || params.hasContentCredential ? 'socket' : 'action'
       : params.options.transport;
@@ -593,6 +605,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         return {
           ...viewer.transport,
           connect: async () => {
+            const heldThroughSeq = lastSeq;
             const followed = followSession({ sessionId: params.sessionId, afterSeq: lastSeq, content, signal: captured,
               connection: { on: (event, handler) => { viewer.socket.on(event, handler); return () => viewer.socket.off(event, handler); },
                 onConnected: viewer.transport.onConnected },
@@ -611,6 +624,14 @@ export async function createSessionController(params: LiveParams): Promise<Happi
               throw new HappierTransportError('The Session history cursor was reset.', { code: 'session_cursor_reset' });
             }
             await followed.repair(changes.targets);
+            if (changes.revisedUnnamed && heldThroughSeq > 0) {
+              // As in the App: re-read the held end of the transcript, one page.
+              const page = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all', beforeSeq: heldThroughSeq + 1,
+                signal: captured, requestJson: (path, requestSignal) => params.read(path, requestSignal ?? captured) });
+              const held = received.get(params.sessionId);
+              applyRows(await openRows(page.messages.filter((row) => held?.has(row.id)
+                && !isSessionMessageRevisionHeld(received, params.sessionId, row.id, row.updatedAt ?? row.createdAt)), captured), true);
+            }
             assertCurrent(captured);
             changesCursor = changes.cursor;
           },
@@ -687,6 +708,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     const result = await callSocketRpc({ socket, target: { kind: 'session', id: params.sessionId }, method, params: value,
       content: content.mode === 'plain' ? content : { mode: 'e2ee', cipher: content.encryption! }, signal: captured });
     assertCurrent(captured);
+    // The computer reports a refused answer or Stop as the call's result; an applied one has no value.
+    const refusal = record(result);
+    if (refusal?.ok === false || readMachineRpcFailureReply(result)) {
+      const code = typeof refusal?.errorCode === 'string' && refusal.errorCode ? refusal.errorCode : 'session_request_rejected';
+      const message = [refusal?.errorMessage, refusal?.error].find((text): text is string => typeof text === 'string' && text !== '');
+      throw new HappierActionError(code, message ?? 'The Session rejected the request.', result);
+    }
     return result;
   };
   const actionOptions = (callerSignal?: AbortSignal) => ({ signal: AbortSignal.any([signal, ...(callerSignal ? [callerSignal] : [])]) });
@@ -696,11 +724,11 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     close,
     loadOlder: async (options) => {
       const captured = AbortSignal.any([actionOptions(options?.signal).signal, interpretation.signal]); assertCurrent(captured);
-      if (!snapshot.history.hasMoreOlder || firstSeq === undefined) return { hasMore: false };
+      const before = olderBeforeSeq;
+      if (!snapshot.history.hasMoreOlder || before === undefined) return { hasMore: false };
       // The Action transport uses the existing finite cursor owner for older pages.
       // Socket pages retain the canonical protocol page parser and content owner.
       if (selected === 'action') {
-        const before = firstSeq;
         let reachedAnchor = false;
         const { followTranscriptSourceWithFiniteActions } = await loadTranscriptSourceModule();
         assertCurrent(captured);
@@ -719,10 +747,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         // all older rows are now loaded, even if their sequences are sparse.
         publish({ history: { loading: false, hasMoreOlder: false } }); return { hasMore: false };
       }
-      const page: SessionMessagesPageV1 = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all', beforeSeq: firstSeq,
+      const page: SessionMessagesPageV1 = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all', beforeSeq: before,
         signal: captured, requestJson: (path, requestSignal) => params.read(path, requestSignal ?? captured) });
       applyRows(await openRows(page.messages, captured), false); assertCurrent(captured);
-      const hasMore = page.hasMore === true; publish({ history: { loading: false, hasMoreOlder: hasMore } }); return { hasMore };
+      const hasMore = page.hasMore === true;
+      olderBeforeSeq = page.nextBeforeSeq ?? page.messages.reduce((oldest, row) => Math.min(oldest, row.seq), before);
+      publish({ history: { loading: false, hasMoreOlder: hasMore } });
+      return { hasMore };
     },
     send: async (message, options) => {
       const captured = actionOptions(options?.signal).signal; assertCurrent(captured);
@@ -742,7 +773,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     },
     answerUserAction: async (requestId, answers, options) => {
       assertCurrent();
-      if (selected === 'socket') await call(RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: requestId, answers }, options?.signal);
+      if (selected === 'socket') await call(RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        { id: requestId, approved: true, answers } satisfies SessionUserActionAnswerRpcParamsV1, options?.signal);
       else { const captured = actionOptions(options?.signal).signal;
         await params.execute('session.user_action.answer', { sessionId: params.sessionId, requestId,
           answers: Object.entries(answers).map(([question, values]) => ({ question, values: [...values] })) }, { signal: captured }); assertCurrent(captured); }

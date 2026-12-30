@@ -1,14 +1,14 @@
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { isManagedOpaquePresetMachineV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedOpaquePresetMachineV1, readManagedBootstrapReasonV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 
 /**
- * Enrollment can precede bootstrap completion; its producer retains bootstrap.<failure code> after failure.
+ * Enrollment can precede bootstrap completion; its producer retains the bootstrap failure after enrollment.
  * A sealed preset row carries no reason, so it never answers here.
  */
 export function readManagedMachineBootstrapObservation(machine: ManagedMachineReadSnapshotV1): ProviderObservationV1 | undefined {
     const observation = isManagedOpaquePresetMachineV1(machine) ? undefined : machine.observation;
-    return observation?.reason?.startsWith('bootstrap.') ? observation : undefined;
+    return readManagedBootstrapReasonV1(observation?.reason) ? observation : undefined;
 }
 
 export function isManagedMachineBootstrapIncomplete(machine: ManagedMachineReadSnapshotV1): boolean {
@@ -17,7 +17,9 @@ export function isManagedMachineBootstrapIncomplete(machine: ManagedMachineReadS
 
 /** The note written before an install, on a computer that is connected: it is not a check that failed. */
 export function isManagedInstallNotedOnConnectedGuest(machine: ManagedMachineReadSnapshotV1, guestOnline: boolean | undefined): boolean {
-    return guestOnline === true && readManagedMachineBootstrapObservation(machine)?.reason === 'bootstrap.incomplete';
+    if (guestOnline !== true || isManagedOpaquePresetMachineV1(machine)) return false;
+    const reason = readManagedBootstrapReasonV1(machine.observation?.reason);
+    return reason?.step === 'bootstrap' && reason.code === 'incomplete';
 }
 
 /** Waiting for idle has not submitted the retention effect. Activity keeps this operation's receipt. */

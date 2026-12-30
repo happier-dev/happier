@@ -379,6 +379,102 @@ describe('Services column', () => {
     }
   });
 
+  it.each(['Apps', 'Services column'] as const)('watches one in-scope computer in %s so a newly down app enters Needs you', async surface => {
+    const { projectDeploymentHealthFactsV1 } = await import('@happier-dev/deployments');
+    const { renderHook } = await import('@/dev/testkit');
+    const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+    const { useServicesListView } = await import('./useServicesListView');
+    const { AllDeploymentsView } = await import('./AllDeploymentsScreen');
+    const account = createProviderSettingsAccountHarness();
+    const scope = await account.restore();
+    const runningApp = (id: string, machineId: string) => {
+      const row = environment(id, 'source-shop', id, 'Storefront');
+      const runtimeTargetLink = createDeploymentTargetLinkHeaderV1({ id: `link-${id}`, environmentId: id,
+        machines: [machineId], members: [{ machineId, installationId: `install-${id}`, state: 'active' }],
+        activeDeploymentId: row.currentDeployment!.id });
+      return { ...row, environment: { ...row.environment, serverId: scope.serverId, controllerMachineId: machineId,
+        runtimeTargetLinkId: runtimeTargetLink.id }, runtimeTargetLink };
+    };
+    const shop = runningApp('shop', 'shop-computer');
+    const unrelated = runningApp('unrelated', 'unrelated-computer');
+    const watched = new Set<string>();
+    const subscriptions = new Map<string, (down: boolean) => void>();
+    const unavailable = async () => ({ ok: false as const, failure: { code: 'deployment_unavailable', retryable: true } });
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [shop, unrelated], nextCursor: null } }),
+      readEnvironment: unavailable, listHistory: unavailable, readReceipt: unavailable,
+      observeEnvironmentCollectionHealth: (_scope, items, publish) => {
+        const attached = new Map<string, (down: boolean) => void>();
+        for (const row of items) {
+          const link = row.runtimeTargetLink!;
+          const member = link.members[0]!;
+          watched.add(member.machineId);
+          let observationCount = 0;
+          const deliver = (down: boolean) => {
+            const observedAtMs = ++observationCount;
+            const { aggregate, leadingCause } = projectDeploymentHealthFactsV1({ environment: row.environment,
+              targetLink: link, observations: [{ environmentId: row.environment.id, targetLinkId: link.id,
+                targetLinkRevision: link.revision, machineId: member.machineId, installationId: member.installationId,
+                role: 'runtime', source: { kind: 'native' }, observedAtMs,
+                services: [{ serviceId: 'web', name: 'web',
+                  observation: down ? { status: 'down', observedAtMs }
+                    : { status: 'up', observedAtMs } }] }], savedChecks: [] });
+            publish(row.environment.id, aggregate, leadingCause);
+          };
+          attached.set(member.machineId, deliver);
+          subscriptions.set(member.machineId, deliver);
+        }
+        return () => {
+          for (const [machineId, deliver] of attached) {
+            if (subscriptions.get(machineId) === deliver) subscriptions.delete(machineId);
+          }
+        };
+      },
+    } });
+    const draft = await renderHook(() => useServicesListView(undefined, true));
+    function Body() {
+      const read = useDeploymentCollection(controller, shown, undefined, true);
+      const view = useServicesListView(read.snapshot.value?.items, true);
+      return surface === 'Apps'
+        ? <AllDeploymentsView read={read} serverId={scope.serverId} controller={controller} demand={shown} />
+        : <ServicesColumnView read={read} serverId={scope.serverId} controller={controller} lifetime={null} create={null}
+          selection={{ kind: 'project', projectSourceId: 'source-shop' }} onNavigate={() => {}}
+          pinnedEnvironmentIds={[]} onTogglePinned={() => {}} grouping="project" onGroupingChange={() => {}}
+          space={{ ...view, view, matchedCount: view.filterResult.matchedCount }} />;
+    }
+    let screen: Awaited<ReturnType<typeof renderAccountScreen>> | undefined;
+    try {
+      await vi.waitFor(() => expect(draft.getCurrent().spacesReady).toBe(true));
+      await act(async () => expect(draft.getCurrent().setFilters({
+        states: { include: ['needsYou'], exclude: [] },
+        machines: { include: ['shop-computer'], exclude: [] },
+      })).toBe(true));
+      screen = await renderAccountScreen(<Body />);
+      const rowId = surface === 'Apps' ? 'all-deployments.row.shop' : 'services-column:environment:shop';
+      await vi.waitFor(() => expect(controller.getCollectionSnapshot({})?.value?.items.map(item => item.environment.id))
+        .toEqual(['shop', 'unrelated']));
+      await vi.waitFor(() => expect(subscriptions.has('shop-computer')).toBe(true));
+      await act(async () => subscriptions.get('shop-computer')!(false));
+      expect(screen.findByTestId(rowId)).toBeNull();
+      // Exactly one computer was watched, including the time when both apps were hidden.
+      expect(watched.size).toBe(1);
+      expect(watched.has('unrelated-computer')).toBe(false);
+      await act(async () => subscriptions.get('shop-computer')!(true));
+      await vi.waitFor(() => expect(screen?.findByTestId(rowId)).not.toBeNull());
+      await act(async () => subscriptions.get('shop-computer')!(false));
+      await vi.waitFor(() => expect(screen?.findByTestId(rowId)).toBeNull());
+      expect(subscriptions.size).toBe(1);
+      expect(watched.size).toBe(1);
+      expect(watched.has('unrelated-computer')).toBe(false);
+    } finally {
+      await screen?.unmount();
+      await draft.unmount();
+      controller.retire();
+      await account.reset();
+      installHomeGovernanceBoundaries(homes);
+    }
+  });
+
   it('counts the Account’s Environments only when the whole list is in one page', async () => {
     const countOf = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root
       .findAll((node) => node.props.testID === 'services-column:list' && 'title' in node.props)[0]!.props.count;

@@ -122,7 +122,7 @@ describe('VoiceAgentMemorySection', () => {
     expect(account.persistedSettings.voice.privacy.recentMessagesCount).toBe(9);
   });
   it('shows how memory is restored even when nothing is remembered, locked until Remember is on', async () => {
-    const screen = await render(voiceWithAgent({}));
+    const screen = await render(voiceWithAgent({ transcript: { persistenceMode: 'ephemeral' } }));
 
     const restore = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.memory.restore')[0];
     expect(restore?.props.disabled).toBe(true);
@@ -132,7 +132,10 @@ describe('VoiceAgentMemorySection', () => {
 
   it('turning Remember on persists the transcript without touching how it is restored', async () => {
     const setVoice = vi.fn();
-    const voice = voiceWithAgent({ replay: { strategy: 'summary_plus_recent', recentMessagesCount: 12 } });
+    const voice = voiceWithAgent({
+      transcript: { persistenceMode: 'ephemeral' },
+      replay: { strategy: 'summary_plus_recent', recentMessagesCount: 12 },
+    });
     const screen = await render(voice, setVoice);
 
     screen.findByTestId('settings.voice.memory.remember')?.props.onValueChange(true);

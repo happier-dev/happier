@@ -30,7 +30,7 @@ If both sources are absent the Machine is unmanaged. A present unreadable or inv
 
 Android delivers `organizationPolicyJson` through app restrictions. iOS and iPadOS 18.4 or later deliver the same string in a ManagedApp configuration plist. Both feed `resolveInstalledOrganizationPolicy` with a mobile source observation. The App registers its native router synchronously and resolves the policy before selecting Home credentials or preparing a protected request. When the OS delivers a configuration change, the App reads the current observation again and refreshes the open certificate control for the affected Home origin. If policy locks the identity and the device grant is unavailable, the control shows IT recovery and clears its previous personal certificate display. A failed policy read surfaces the policy diagnostic.
 
-The local iOS development simulator can exercise ordinary Home startup without a ManagedApp deployment. Verify managed configuration and managed identities on an enrolled physical device.
+An iOS simulator can't receive a ManagedApp deployment and its ManagedApp never answers the first read, so the App skips the read there, in development and Release builds. Verify managed configuration and managed identities on an enrolled physical device.
 
 The certificate endpoint resolves the applicable Home or Account Service reference through the native grant provider. It scopes the association to the HTTPS origin and the policy entry. Android uses a KeyChain alias authorized for the app in its device profile. iOS uses the ManagedApp identity identifier. The native adapters retire access when the OS withdraws the grant and create a fresh endpoint when a new leaf is observed. Personal credentials remain under the local selection owner. The development implementation still requires enrolled-device verification and a managed proxy path.
 
@@ -65,7 +65,7 @@ built-in < baked build default < organization policy default
          < explicit user choice < organization policy lock
 ```
 
-A policy default fills an unset choice. Each supplied `accountService`, `home`, or `personalHome` field requires an explicit boolean `locked`: `false` supplies a default; `true` fixes that field's effective value and refuses selection changes at its existing owner. Policy does not overwrite saved user choices with its projected values; setting the lock to `false` or removing the field and restarting restores normal selection precedence.
+A policy default fills an unset choice. Each supplied `accountService`, `home`, or `personalHome` field requires an explicit boolean `locked`: `false` supplies a default; `true` fixes that field's effective value and refuses selection changes at its existing owner. Policy does not overwrite saved user choices with its projected values; setting the lock to `false` or removing the field and restarting restores normal selection precedence. A completed sign-in is a choice of its own: signing in while an `accountService` is locked saves that service as the person's selection, so it stays selected after the lock is gone.
 
 Feature denies and forced relay configuration have their own semantics below. They are not editable defaults.
 

@@ -35,6 +35,7 @@ import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { activate, manifest } from '../../../../../../../packages/plugins/design/src/manifest';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../../../../../../../packages/plugins/design/src/actions/designActionIds';
 import { createCommittedContributedActionSchemaReader } from './createCommittedContributedActionDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 it('reaches the admitted Design cutout handler and preserves its typed unavailable result through CLI, Agent and MCP ingress', async () => {
     const actionId = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });
@@ -96,6 +97,7 @@ it('reaches the admitted Design cutout handler and preserves its typed unavailab
             shutdown: async () => {},
         },
         externalActionApi: {
+            receivingCustody: testAccountActionCustody,
             currentServerId: 'cutout-home',
             currentAccountId: 'cutout-account',
             executor: base,

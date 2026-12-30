@@ -12,8 +12,9 @@ class ReleaseArchiveMissingError extends Error {
 
 function normalizeAsset(asset: RawAsset) {
   const name = String(asset?.name ?? '').trim();
+  const apiUrl = typeof asset?.url === 'string' ? asset.url.trim() : '';
   const url = String(asset?.browser_download_url ?? asset?.url ?? '').trim();
-  return name && url ? { name, url } : null;
+  return name && url ? { name, url, ...(apiUrl ? { apiUrl } : {}) } : null;
 }
 
 const VERSION_RE = '\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?';
@@ -33,7 +34,7 @@ export function resolveReleaseArtifactArchiveName({
   return `${product}-v${version}-${os}-${arch}${extension}`;
 }
 
-type ReleaseAsset = { name: string; url: string };
+export type ReleaseAsset = { name: string; url: string; apiUrl?: string };
 type SignedReleaseAssetBundle = {
   version: string;
   archive: ReleaseAsset;
@@ -66,7 +67,7 @@ export function resolveReleaseAssetBundle({
   requireChecksumsSignature = true,
 }: ResolveReleaseAssetBundleArgs & { requireChecksumsSignature?: boolean }): UnsignedReleaseAssetBundle {
   const list = Array.isArray(assets) ? assets : [];
-  const byName = new Map<string, { name: string; url: string }>();
+  const byName = new Map<string, ReleaseAsset>();
   for (const asset of list) {
     const normalized = normalizeAsset(asset as RawAsset);
     if (!normalized) continue;

@@ -9,6 +9,7 @@ import type {
 } from '@/plugins/projection/registry/types';
 import { createStablePluginNotificationsOwner } from './notifications';
 import { dispatchConnectedServiceAccountSwitchNotificationAsync } from '@/daemon/connectedServices/notifications/dispatchConnectedServiceAccountSwitchNotification';
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '@/daemon/connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import {
     resetActiveAccountSettingsSnapshotForTests,
@@ -240,11 +241,13 @@ describe('W34-G CLI notifications, channels & alert dispatch cost contracts', ()
                 providerIdentity: {},
             })),
         }));
+        const accountUsageStore = createProviderAccountUsageStore();
         const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
 
         for (let i = 0; i < 10; i += 1) {
             await dispatchConnectedServiceAccountSwitchNotificationAsync({
                 settings: disabledSettings,
+                accountUsageStore,
                 runtimeQuotaSnapshots,
                 listQualifiedConnectedAccounts: listQualifiedConnectedAccounts as never,
                 source: {
@@ -291,6 +294,7 @@ describe('W34-G CLI notifications, channels & alert dispatch cost contracts', ()
                     return true;
                 },
             },
+            accountUsageStore,
             runtimeQuotaSnapshots,
             listQualifiedConnectedAccounts: listQualifiedConnectedAccounts as never,
             source: {

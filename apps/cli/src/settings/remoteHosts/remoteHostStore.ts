@@ -8,7 +8,7 @@ import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRowReadResponseV1Schema, Re
   RemoteHostCatalogRowMutationResponseV1Schema, RemoteHostRecordV1Schema, readRemoteHostSavedCredentialRefV1, readRetainedRemoteHostCatalogV1,
   sealRemoteHostCatalogContentV1, loadRemoteHostCatalogV1, type RemoteHostCatalogRowMutationV1, type RemoteHostCatalogSnapshotV1,
   type LegacyRemoteHostRecordV1, type RemoteHostRecordV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import type { RemoteHostActionInputByIdV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
+import { changeRemoteHostCredentialForActionV1, duplicateRemoteHostForActionV1, type RemoteHostActionInputByIdV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
 import { SavedSecretCatalogReferenceCensusV1Schema, type SharedSavedSecretCreateInputV1,
   type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
@@ -22,7 +22,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { acquireSavedSecretMaterializerForOperation, readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
@@ -32,11 +32,12 @@ import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } 
 
 type SaveInput = RemoteHostActionInputByIdV1['remote_hosts.save'];
 type Address = RemoteHostActionInputByIdV1['remote_hosts.delete'];
+type DuplicateInput = RemoteHostActionInputByIdV1['remote_hosts.duplicate'];
+type CredentialInput = RemoteHostActionInputByIdV1['remote_hosts.credential.change'];
 type Source = Readonly<{ version: number; raw: Readonly<Record<string, unknown>> }>;
-type MutationResult = Readonly<{ status: 'updated'; hostId: string; revision: number }>
-  | Readonly<{ status: 'conflict'; revision: number }>
-  | Readonly<{ status: 'unavailable'; reason: string }>
-  | Readonly<{ status: 'outcome_unknown' }>;
+type MutationFailure = Readonly<{ status: 'unavailable'; reason: string }> | Readonly<{ status: 'outcome_unknown' }>;
+type MutationResult = MutationFailure | Readonly<{ status: 'updated'; hostId: string; revision: number }>
+  | Readonly<{ status: 'conflict'; revision: number }>;
 
 export function createCliRemoteHostStore(input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>) {
   const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
@@ -107,7 +108,7 @@ function createCapturedStore(input: Readonly<{
   const readSource = async (): Promise<Source> => {
     const context = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
+      resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
@@ -273,23 +274,47 @@ function createCapturedStore(input: Readonly<{
       if (!input.operationContext) context.withdrawCatalog();
     }
   };
-  const mutateHosts = async (value: SaveInput | Address, remove: boolean): Promise<MutationResult> => {
-    const hostId = 'host' in value ? value.host.id : value.hostId;
+  const mutationFailure = (error: unknown): MutationFailure => {
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+      if (error.code === 'outcome_unknown') return { status: 'outcome_unknown' };
+      return { status: 'unavailable', reason: error.code };
+    }
+    return { status: 'unavailable', reason: 'remote_host_operation_failed' };
+  };
+  const mutateHosts = async (value: SaveInput | Address | DuplicateInput | CredentialInput): Promise<MutationResult> => {
+    // A current destination mutation does not wait on retained-source/history maintenance.
+    const catalog = await readCatalogForOperation();
+    if (catalog.status !== 'ready') return { status: 'unavailable', reason: catalog.status === 'unavailable' ? catalog.reason : 'remote_host_catalog_incomplete' };
+    if (catalog.revision !== value.expectedRevision) return { status: 'conflict', revision: catalog.revision === 'absent' ? -1 : catalog.revision };
     try {
-      // A current destination mutation does not wait on retained-source/history maintenance.
-      const catalog = await readCatalogForOperation();
-      if (catalog.status !== 'ready') return { status: 'unavailable', reason: catalog.status === 'unavailable' ? catalog.reason : 'remote_host_catalog_incomplete' };
-      if (catalog.revision !== value.expectedRevision) return { status: 'conflict', revision: catalog.revision === 'absent' ? -1 : catalog.revision };
-      const host = 'host' in value ? RemoteHostRecordV1Schema.parse(value.host) : null;
-      const previous = catalog.hosts.find(existing => existing.id === hostId);
-      const hosts = remove ? catalog.hosts.filter(existing => existing.id !== hostId)
-        : host ? previous ? catalog.hosts.map(existing => existing.id === hostId ? host : existing) : [...catalog.hosts, host]
-          : [...catalog.hosts];
-      if (remove && hosts.length === catalog.hosts.length) return { status: 'unavailable', reason: 'remote_host_not_found' };
-      const savedSecretResources = 'host' in value ? value.savedSecretResources : undefined;
+      const sourceHostId = 'host' in value ? value.host.id : value.hostId;
+      const previous = catalog.hosts.find(existing => existing.id === sourceHostId);
+      let save: Omit<SaveInput, 'expectedRevision'> | undefined;
+      if ('host' in value) {
+        save = value;
+      } else {
+        if (!previous) return { status: 'unavailable', reason: 'remote_host_not_found' };
+        if ('newHostId' in value) {
+          if (catalog.hosts.some(host => host.id === value.newHostId)) {
+            return { status: 'unavailable', reason: 'remote_host_duplicate_identity' };
+          }
+          save = { host: duplicateRemoteHostForActionV1(previous, { ...value, now: Date.now() }) };
+        } else if ('credential' in value) {
+          const { credential } = value;
+          const resource = credential.kind === 'password' || credential.kind === 'private_key' ? credential : null;
+          save = { host: changeRemoteHostCredentialForActionV1(previous, credential, Date.now()),
+            ...(resource ? { referencedSavedSecretRevisions: [{ resourceId: resource.resourceId, revision: resource.expectedResourceRevision }] } : {}) };
+        }
+      }
+      const host = save ? RemoteHostRecordV1Schema.parse(save.host) : undefined;
+      const hostId = host?.id ?? sourceHostId;
+      const hosts = !host ? catalog.hosts.filter(existing => existing.id !== hostId)
+        : previous && sourceHostId === hostId ? catalog.hosts.map(existing => existing.id === hostId ? host : existing)
+          : [...catalog.hosts, host];
+      const savedSecretResources = save?.savedSecretResources;
       const resources = new Set(savedSecretResources?.map(resource => resource.resourceId));
       const refs = refsFor(hosts).filter(ref => { const parsed = parseSavedSecretRefV1(ref); return parsed.kind !== 'shared_resource' || !resources.has(parsed.resourceId); });
-      const proofs = 'host' in value ? value.referencedSavedSecretRevisions : undefined;
+      const proofs = save?.referencedSavedSecretRevisions;
       let referencedSavedSecretRevisions: { resourceId: string; revision: number }[] = [];
       if (refs.length) {
         const { context, snapshot } = await readReferences(refs, proofs);
@@ -304,7 +329,7 @@ function createCapturedStore(input: Readonly<{
         scope: 'catalogs', accountMode: storage.mode, catalogs: {},
         remoteHosts: { revision: catalog.revision, resourceRefs: refsFor(catalog.hosts) },
       }) : undefined;
-      if (referenceCensus && 'host' in value && value.referenceCensus && !isDeepStrictEqual(value.referenceCensus, referenceCensus))
+      if (referenceCensus && save?.referenceCensus && !isDeepStrictEqual(save.referenceCensus, referenceCensus))
         return { status: 'unavailable', reason: 'references-conflict' };
       const result = await mutateCatalog({ mutation: RemoteHostCatalogRowMutationV1Schema.parse({ expectedRevision: catalog.revision,
         content: sealRemoteHostCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record: { v: 1, hosts }, randomBytes: length => new Uint8Array(randomBytes(length)) }),
@@ -313,12 +338,12 @@ function createCapturedStore(input: Readonly<{
       return result.status === 'updated' ? { status: 'updated', hostId, revision: result.revision }
         : result.status === 'conflict' ? result : { status: 'unavailable', reason: result.status };
     } catch (error) {
-      return error instanceof Error && 'code' in error && error.code === 'outcome_unknown' ? { status: 'outcome_unknown' }
-        : { status: 'unavailable', reason: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'remote_host_operation_failed' };
+      return mutationFailure(error);
     }
   };
   return { assertCurrent, readRow, readStorageContext, readCatalog, readCatalogForOperation, readWorkspaceSshBinding,
-    saveHost: (value: SaveInput) => mutateHosts(value, false), removeHost: (value: Address) => mutateHosts(value, true) };
+    saveHost: (value: SaveInput) => mutateHosts(value).catch(mutationFailure), removeHost: (value: Address) => mutateHosts(value),
+    duplicateHost: (value: DuplicateInput) => mutateHosts(value), changeHostCredential: (value: CredentialInput) => mutateHosts(value) };
 }
 
 export type CliRemoteHostStore = ReturnType<typeof createCliRemoteHostStore>;

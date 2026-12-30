@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { AgentInputContentPopover, type AgentInputContentPopoverProps } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { AgentInputActionMenuSubmenuContext } from '@/components/sessions/agentInput/selection/agentInputActionMenuSubmenu';
 
 import { renderSessionWorkflowActivitySection } from './SessionWorkflowActivitySection';
 import type { GoalActionCapabilities } from './goalActionVisibility';
@@ -25,6 +27,7 @@ export type { SessionWorkStateGoalSetRequest };
  */
 export function SessionWorkStateContent(props: Readonly<{
     open?: boolean;
+    anchorRef?: AgentInputContentPopoverProps['anchorRef'];
     snapshot: SessionWorkStateSnapshot | null;
     // UIW3: live workflow activity. When present with active runs, the Active Workflows section
     // renders between the goal controls and the task list. Omitted for goal-only entry points.
@@ -50,7 +53,8 @@ export function SessionWorkStateContent(props: Readonly<{
     const workflowSection = props.workflowActivity
         ? renderSessionWorkflowActivitySection(props.workflowActivity)
         : null;
-    const { content, dirty } = useSessionWorkStateGoalController({
+    const submenu = React.useContext(AgentInputActionMenuSubmenuContext);
+    const { content, dirty, guardedRequestClose } = useSessionWorkStateGoalController({
         open: props.open ?? true,
         snapshot: props.snapshot,
         editableGoal: props.editableGoal === true,
@@ -58,7 +62,8 @@ export function SessionWorkStateContent(props: Readonly<{
         workflowSection,
         showEmptyGoalControls: props.showEmptyGoalControls,
         continuation: props.continuation ?? null,
-        onRequestClose: props.requestClose,
+        onRequestClose: submenu?.returnToMenu ?? props.requestClose,
+        onDone: props.requestClose,
         onSetGoal: props.onSetGoal,
         onClearGoal: props.onClearGoal,
     });
@@ -68,5 +73,16 @@ export function SessionWorkStateContent(props: Readonly<{
         onDirtyChange?.(dirty);
     }, [dirty, onDirtyChange]);
 
+    if (props.anchorRef) {
+        return <AgentInputContentPopover
+            open={props.open ?? true}
+            anchorRef={props.anchorRef}
+            content={() => content}
+            onRequestClose={guardedRequestClose}
+            onRequestDismiss={guardedRequestClose}
+            maxWidthCap={420}
+            maxHeightCap={520}
+        />;
+    }
     return <>{content}</>;
 }

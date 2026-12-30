@@ -29,7 +29,7 @@ import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from 
 describe('requester execution-run materialization', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('materializes the captured parent requester Claude and Codex subscriptions instead of the Machine custodian subscription', async () => {
+  it('uses the parent requester’s credential and refuses a Claude subscription on a guest Run or recovery', async () => {
     const accountContexts = new Map(['alice', 'bob'].map(accountId => {
       const credentials = { token: `${accountId}-token`, encryption: null };
       const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials,
@@ -70,6 +70,7 @@ describe('requester execution-run materialization', () => {
           priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
       })] as const));
       const authenticatedCredentialAccounts: string[] = [];
+      let ownMachine = agentId === 'claude';
       // Only the Account HTTP transport is substituted; catalog, credential projection,
       // purpose activation, run ownership and native-file materialization remain real.
       vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -145,7 +146,7 @@ describe('requester execution-run materialization', () => {
             const resolved = await resolveConnectedServiceAuthForSpawn({ ...input, credentials, api: await ApiClient.create(credentials),
               activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
               activeServerDir: baseDir, baseDir, connectedAccountsOwner: accountContext.purposes.owner,
-              allowNativeAccountState: false, isAccountRuntimeCurrent: async () => true });
+              ownMachine, allowNativeAccountState: false, isAccountRuntimeCurrent: async () => true });
             if (!resolved) { await source.close(); return null; }
             const cleanupOnExit = resolved.cleanupOnExit;
             return { ...resolved,
@@ -189,10 +190,19 @@ describe('requester execution-run materialization', () => {
       expect(denied).toMatchObject({ ok: false });
       expect(authenticatedCredentialAccounts).toEqual([]);
       expect(registry.getRunTargetByRunKey('bob-denied')).toBeNull();
-      const result = await bridge.materialize({ activationId: randomUUID(), runId: 'bob-run', runnerPid: process.pid, agentId, cwd: runtime.happyHomeDir,
+      const launch = { runId: 'bob-run', runnerPid: process.pid, agentId, cwd: runtime.happyHomeDir,
         connectedServices: { v: 2, bindingsByServiceId: { [qualifiedServiceId]: {
           source: 'connected', selection: 'profile', profileId: 'work',
-        } } } });
+        } } } } as const;
+      const guestRefusal = { ok: false, failureCause: { code: 'connected_account_own_machine_required' } };
+      if (agentId === 'claude') {
+        ownMachine = false;
+        await expect(bridge.materialize({ ...launch, activationId: randomUUID() })).resolves.toMatchObject(guestRefusal);
+        expect(registry.getRunTargetByRunKey(launch.runId)).toBeNull();
+        expect(authenticatedCredentialAccounts).toEqual([]);
+        ownMachine = true;
+      }
+      const result = await bridge.materialize({ ...launch, activationId: randomUUID() });
       if (!result.ok) throw new Error(result.errorMessage);
       const retainedSource = retainedAuthSources.at(-1);
       if (!retainedSource) throw new Error('Missing actual Run source resource');
@@ -205,6 +215,13 @@ describe('requester execution-run materialization', () => {
       expect(await readFile(join(nativeHome, authFile), 'utf8')).toContain('bob-subscription');
       expect(result.registration.materializedRoot).toBe(nativeHome);
       expect(registry.getRunTargetByRunKey('bob-run')?.sessionId).toBe('bob-session');
+      if (agentId === 'claude') {
+        ownMachine = false;
+        await expect(bridge.materialize({ ...launch, activationId: randomUUID(),
+          recovery: { activationId: result.activationId, nativeResumeId: 'existing-native-session' },
+        })).resolves.toMatchObject(guestRefusal);
+        ownMachine = true;
+      }
       await bridge.release({ runId: 'bob-run', runnerPid: process.pid, activationId: result.activationId });
       await expect(retainedSource.stat()).rejects.toMatchObject({ code: 'EBADF' });
       await expect(access(nativeHome)).resolves.toBeUndefined();

@@ -1,4 +1,5 @@
 import { refreshIdentity } from "../accountIdentityLifecycle";
+import { resolveProviderSignInTokenStorage } from "../providerSignInTokenStorage";
 import { decryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import { log } from "@/utils/logging/log";
@@ -62,11 +63,16 @@ export async function enforceGitHubLoginEligibility(params: {
         return { ok: true };
     }
 
-    let memberFlags: boolean[] = [];
+    // A refusal still owed a check: every reader sees the refusal, and the next request asks again.
+    const owesCheck = identity.eligibilityStatus === "ineligible" && !identity.eligibilityCheckedAt && !identity.eligibilityNextCheckAt;
+    let memberFlags: (boolean | null)[] = [];
     try {
         const timeoutMs = resolveGitHubHttpTimeoutMs(params.env);
         if (restrictions.orgMembershipSource === "oauth_user_token") {
-            const tokenBytes = identity.token as any;
+            if (resolveProviderSignInTokenStorage() !== "home") {
+                return { ok: false, statusCode: 403, error: "not-eligible" };
+            }
+            const tokenBytes = identity.token;
             if (!tokenBytes) {
                 memberFlags = restrictions.allowedOrgs.map(() => false);
             } else {
@@ -117,7 +123,7 @@ export async function enforceGitHubLoginEligibility(params: {
             return { ok: true };
         }
 
-        await refreshIdentity({
+        if (!owesCheck) await refreshIdentity({
             accountId, provider: "github", identityId: identity.id,
             data: {
                 eligibilityCheckedAt: now,
@@ -133,6 +139,15 @@ export async function enforceGitHubLoginEligibility(params: {
     }
 
     const orgEligible = restrictions.orgMatch === "all" ? memberFlags.every(Boolean) : memberFlags.some(Boolean);
+
+    // The App couldn't be asked about an organization that could still decide: its credentials wait for a restart.
+    if (!orgEligible && memberFlags.includes(null) && !(restrictions.orgMatch === "all" && memberFlags.includes(false))) {
+        if (!owesCheck) await refreshIdentity({
+            accountId, provider: "github", identityId: identity.id,
+            data: { eligibilityStatus: "ineligible", eligibilityReason: "org-not-allowed", eligibilityCheckedAt: null, eligibilityNextCheckAt: null },
+        });
+        return { ok: false, statusCode: 403, error: "not-eligible" };
+    }
 
     await refreshIdentity({
         accountId, provider: "github", identityId: identity.id,

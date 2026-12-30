@@ -6,6 +6,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { LinkedGifExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 
 import {
+  requiresExternalGifConsent,
   resolveLinkedGif,
   type PluginMediaSourceHostContext,
 } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
@@ -13,7 +14,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
@@ -45,13 +45,11 @@ export function LinkedGifView({ accountLifetime, ...props }: LinkedGifViewProps 
   const { settings } = useScopedAccountSettingsValues(
     accountLifetime?.isCurrent() ? accountLifetime.scope : null, GIF_PREFERENCE_KEYS, { requireAccepted: true },
   );
-  const askBeforeLoadingExternalGifs = settings?.askBeforeLoadingExternalGifs
-    ?? settingsDefaults.askBeforeLoadingExternalGifs;
   return (
     <LinkedGifContent
       {...props}
       context={context}
-      askBeforeLoadingExternalGifs={askBeforeLoadingExternalGifs}
+      askBeforeLoadingExternalGifs={requiresExternalGifConsent(settings?.askBeforeLoadingExternalGifs)}
       mediaSourcesRevision={mediaSourcesRevision}
     />
   );

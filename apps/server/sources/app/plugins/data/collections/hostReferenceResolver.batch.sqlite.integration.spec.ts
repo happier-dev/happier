@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION } from "@happier-dev/protocol";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION, decodeBase64 } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { Prisma } from "@prisma/client";
 
+import { artifactPluginCollectionHostReferenceAdapter } from "@/app/artifacts/artifactHostReference";
+import { deleteArtifact } from "@/app/artifacts/artifactWriteService";
+import * as privateFiles from "@/storage/blob/files";
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -381,6 +385,28 @@ describe("resolvePluginCollectionHostReferencesForAuthenticationInTx real SQLite
             await createConnectedAccountRow(ownerId, `http-ca-${i}`);
         }
 
+        const retiringArtifactId = "http-art-retiring";
+        await createArtifactRow(ownerId, retiringArtifactId);
+        await db.artifact.update({ where: { id: retiringArtifactId }, data: {
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        await db.artifactBlob.create({ data: {
+            id: randomUUID(), artifactId: retiringArtifactId, storageKey: "retiring-fixture",
+            encryptionMode: "plain", storedSizeBytes: 1n,
+        } });
+        const unavailableStorage = vi.spyOn(privateFiles, "deletePrivateFile").mockRejectedValueOnce(new Error("Storage unavailable"));
+        try {
+            expect(await deleteArtifact({ actorUserId: ownerId, artifactId: retiringArtifactId, authentication }))
+                .toEqual({ ok: false, error: "internal", retired: true });
+        } finally {
+            unavailableStorage.mockRestore();
+        }
+        expect(await db.artifact.findUnique({ where: { id: retiringArtifactId } }))
+            .toMatchObject({ deletedAt: expect.any(Date) });
+        expect.soft(await inTx(tx => artifactPluginCollectionHostReferenceAdapter.resolveInTx({
+            tx, accountId: ownerId, targetId: retiringArtifactId,
+        }))).toEqual({ status: "unavailable" });
+
         // Seed unauthorized / revoked / foreign host targets for HTTP refusal assertions.
         await createArtifactRow(foreignId, "http-art-foreign");
         await createArtifactRow(ownerId, "http-art-plugin-asset");
@@ -460,6 +486,7 @@ describe("resolvePluginCollectionHostReferencesForAuthenticationInTx real SQLite
                 machineId: string;
                 connectedAccountId: string;
             }>> = [
+                { name: "retiring artifact", artifactId: retiringArtifactId, machineId: "http-mach-0", connectedAccountId: "http-ca-0" },
                 { name: "foreign artifact", artifactId: "http-art-foreign", machineId: "http-mach-0", connectedAccountId: "http-ca-0" },
                 { name: "plugin-owned artifact", artifactId: "http-art-plugin-asset", machineId: "http-mach-0", connectedAccountId: "http-ca-0" },
                 { name: "revoked machine", artifactId: "http-art-0", machineId: "http-mach-revoked", connectedAccountId: "http-ca-0" },

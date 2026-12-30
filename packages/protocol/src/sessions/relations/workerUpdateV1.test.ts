@@ -7,7 +7,7 @@ import {
 } from '../messages/sessionInputPromptContextV1.js';
 import { classifyWorkerUpdateEventV1, composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, WorkerUpdateV1Schema } from './workerUpdateV1.js';
 import { resolveFollowDeliveryV1 } from '../follow/sessionFollowPolicyV1.js';
-import { TranscriptRawAgentEventV1Schema } from '../messages/transcriptRawRecordV1.js';
+import { TranscriptRawAgentEventV1Schema, TranscriptRawRecordV1Schema } from '../messages/transcriptRawRecordV1.js';
 
 const sessionUpdate = {
   v: 1,
@@ -21,6 +21,16 @@ const sessionUpdate = {
 };
 
 describe('WorkerUpdateV1', () => {
+  it('reads a stored report whose listed results carry a field from a newer version', () => {
+    const newer = { kind: 'artifact', artifactId: 'page', bodyVersion: 1, fromNewerVersion: true };
+    const read = (data: unknown) => TranscriptRawRecordV1Schema.parse({ role: 'agent', content: { type: 'event', id: 'report', data } });
+    const known = { kind: 'artifact', artifactId: 'page', bodyVersion: 1 };
+    expect(read({ type: 'worker-report', summary: 'Done', deliverables: [newer] }))
+      .toMatchObject({ content: { data: { type: 'worker-report', deliverables: [known] } } });
+    expect(read({ type: 'worker-update', update: { ...sessionUpdate, deliverables: [newer] } }))
+      .toMatchObject({ content: { data: { type: 'worker-update', update: { deliverables: [known] } } } });
+  });
+
   it('selects successful, failed/stopped and live attention policy from source outcome, independently of legacy wake', () => {
     for (const [workerKind, ownerState, kind] of [
       ['session', 'settled', 'finished'], ['session', 'failed', 'failed_or_stopped'],

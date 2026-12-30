@@ -234,6 +234,7 @@ type FakeDiagnosticsXMLHttpRequestConstructor = {
 
 type FakeDiagnosticsXMLHttpRequest = {
     status: number;
+    readyState: number;
     responseText?: string;
     open: (method: string, url: string) => void;
     send: (body?: unknown) => void;
@@ -269,7 +270,7 @@ function executeInjectedDiagnosticsScript(
         afterRun?: (context: Readonly<{
             window: FakeDiagnosticsWindow;
             postedMessages: readonly string[];
-            dispatchWindowEvent: (type: string) => void;
+            dispatchWindowEvent: (type: string, event?: unknown) => void;
             console: FakeDiagnosticsConsole;
         }>) => void;
         locationHref?: string;
@@ -370,8 +371,8 @@ function executeInjectedDiagnosticsScript(
     options.afterRun?.({
         window: fakeWindow,
         postedMessages,
-        dispatchWindowEvent: (type) => {
-            listeners.get(type)?.forEach((listener) => listener());
+        dispatchWindowEvent: (type, event) => {
+            listeners.get(type)?.forEach((listener) => listener(event));
         },
         console: fakeConsole,
     });
@@ -1023,6 +1024,48 @@ describe('injected browser diagnostics collector', () => {
         expect(serialized).toContain('session-secret');
     });
 
+    it.each([
+        { key: 'draft', expected: 'keys' },
+        { key: 'k'.repeat(270 * 1024), expected: 'degraded' },
+    ])('preserves the matching storage inventory fallback ($expected)', async ({ key, expected }) => {
+        const mod = await loadInjectedPageModule();
+        const build = mod?.buildInjectedBrowserDiagnosticsScript;
+        const parse = mod?.parseInjectedBrowserDiagnosticsMessage;
+        if (!build || !parse) throw new Error('Missing injected diagnostics runtime');
+        const entries = { [key]: 'd'.repeat(270 * 1024), theme: 'dark' };
+        const keys = Object.keys(entries);
+        const messages = executeInjectedDiagnosticsScript(build({
+            ...expectedCollector,
+            version: '1.0.0',
+            ownerDiagnosticsValueCapture: true,
+        }), {
+            localStorage: {
+                length: keys.length,
+                key: (index) => keys[index] ?? null,
+                getItem: (name) => entries[name] ?? null,
+            },
+        });
+        const events = messages.flatMap((message) => {
+            const result = parse(message, expectedCollector, { valueCapture: true });
+            expect(result).toMatchObject({ ok: true });
+            return [...(result?.events ?? [])];
+        });
+        const inventory = events.find((event) => event.kind === 'storage.keyInventory'
+            && event.data?.storageType === 'localStorage');
+        const degraded = events.find((event) => event.kind === 'collector.degraded');
+        if (expected === 'degraded') {
+            expect(inventory).toBeUndefined();
+            expect(degraded).toMatchObject({ data: { reasonCode: 'batch_truncated' } });
+        } else {
+            expect(inventory).toMatchObject({
+                data: { keyCount: 2, keys: ['draft', 'theme'], keysTruncated: false },
+                redaction: { level: 'metadataOnly', truncated: true },
+            });
+            expect(inventory?.data).not.toHaveProperty('entries');
+            expect(degraded).toBeUndefined();
+        }
+    });
+
     it('captures sendBeacon metadata (sanitized url + queued byte count) without the payload', async () => {
         const mod = await loadInjectedPageModule();
 
@@ -1119,6 +1162,7 @@ describe('injected browser diagnostics collector', () => {
             static readonly DONE = 4;
 
             status = 201;
+            readyState = FakeXMLHttpRequest.DONE;
             private readonly listeners = new Map<string, Set<FakeWindowEventListener>>();
 
             open(_method: string, _url: string): void {
@@ -1198,7 +1242,8 @@ describe('injected browser diagnostics collector', () => {
         expect(JSON.stringify(events)).not.toContain('request body');
     });
 
-    it('captures complete XMLHttpRequest headers and bodies for the local owner only', async () => {
+    it.each(['after open', 'during OPENED', 'inside load', 'inside abort'] as const)(
+    'captures both XMLHttpRequest rows when sending %s', async (sendTiming) => {
         const mod = await loadInjectedPageModule();
 
         expect(mod?.buildInjectedBrowserDiagnosticsScript).toBeTypeOf('function');
@@ -1207,14 +1252,25 @@ describe('injected browser diagnostics collector', () => {
 
         const requestText = 'local-owner-request-body'.repeat(250);
         const responseText = '{"ok":true}'.repeat(500);
+        const { parseInjectedBrowserDiagnosticsMessage } = await import('./injectedPage');
+        const {
+            applyBrowserDiagnosticEvents,
+            createBrowserDiagnosticsUiStore,
+            selectBrowserDiagnosticRequests,
+            selectBrowserDiagnosticsForView,
+        } = await import('@/sync/domains/browser/diagnostics/store');
         class FakeXMLHttpRequest implements FakeDiagnosticsXMLHttpRequest {
-            status = 202;
-            responseText = responseText;
+            status = 0;
+            readyState = 0;
+            responseText = '';
             private readonly listeners = new Map<string, Set<FakeWindowEventListener>>();
             private readonly requestHeaders = new Map<string, string>();
 
             open(_method: string, _url: string): void {
-                return undefined;
+                this.status = 0;
+                this.readyState = 1;
+                this.responseText = '';
+                this.dispatchForTest('readystatechange');
             }
 
             setRequestHeader(name: string, value: string): void {
@@ -1261,29 +1317,72 @@ describe('injected browser diagnostics collector', () => {
                 expect(Xhr).toBeTypeOf('function');
                 if (!Xhr) return;
                 const xhr = new Xhr();
+                const sendPost = () => {
+                    xhr.setRequestHeader?.('content-type', 'application/json');
+                    xhr.setRequestHeader?.('authorization', 'Bearer request-secret');
+                    xhr.setRequestHeader?.('sec-websocket-protocol', 'base64url.bearer.authorization.k8s.io.request-secret');
+                    xhr.send(requestText);
+                };
+                if (sendTiming === 'during OPENED') xhr.addEventListener('readystatechange', sendPost);
                 xhr.open('POST', 'https://api.example.test/items?token=secret#fragment');
-                xhr.setRequestHeader?.('content-type', 'application/json');
-                xhr.setRequestHeader?.('authorization', 'Bearer request-secret');
-                xhr.setRequestHeader?.('sec-websocket-protocol', 'base64url.bearer.authorization.k8s.io.request-secret');
-                xhr.send(requestText);
+                xhr.removeEventListener('readystatechange', sendPost);
+                if (sendTiming !== 'during OPENED') sendPost();
+                const sendNext = () => {
+                    xhr.open('GET', 'https://api.example.test/items/next');
+                    xhr.send();
+                };
+                if (sendTiming === 'inside load') xhr.addEventListener('load', sendNext);
+                if (sendTiming === 'inside abort') xhr.addEventListener('abort', sendNext);
+
+                xhr.readyState = 4;
+                xhr.status = sendTiming === 'inside abort' ? 0 : 202;
+                xhr.responseText = sendTiming === 'inside abort' ? '' : responseText;
+                xhr.dispatchForTest(sendTiming === 'inside abort' ? 'abort' : 'load');
+                xhr.dispatchForTest('loadend');
+
+                if (sendTiming === 'after open' || sendTiming === 'during OPENED') sendNext();
+                xhr.readyState = 4;
+                xhr.status = 200;
+                xhr.responseText = '{"next":true}';
                 xhr.dispatchForTest('loadend');
             },
         });
         const events = postedMessages.flatMap((message) => {
-            const parsed = mod.parseInjectedBrowserDiagnosticsMessage?.(message, expectedCollector, { valueCapture: true });
+            const parsed = parseInjectedBrowserDiagnosticsMessage(message, expectedCollector, { valueCapture: true });
             expect(parsed).toMatchObject({ ok: true });
-            return parsed?.events ? [...parsed.events] : [];
+            return parsed.ok && parsed.events ? [...parsed.events] : [];
         });
 
-        const response = events.find((event) => event.kind === 'network.response');
+        const state = applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), { events });
+        const rows = selectBrowserDiagnosticRequests(selectBrowserDiagnosticsForView(state, expectedCollector))
+            .filter(row => row.requestId !== null);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                method: 'POST', url: 'https://api.example.test/items',
+                status: sendTiming === 'inside abort' ? 0 : 202, finished: expect.any(Object),
+            }),
+            expect.objectContaining({
+                method: 'GET', url: 'https://api.example.test/items/next', status: 200, finished: expect.any(Object),
+            }),
+        ]));
+        expect(new Set(rows.map((row) => row.requestId)).size).toBe(2);
+
+        const responses = events.filter((event) => event.kind === 'network.response');
+        const response = responses.find((event) => event.data.method === 'POST');
+        const secondResponse = responses.find((event) => event.data.method === 'GET');
+        expect(secondResponse?.data.requestHeaders ?? {}).toEqual({});
+        expect(secondResponse?.data.requestBodyText).toBeUndefined();
         expect(response).toMatchObject({
             data: expect.objectContaining({
                 method: 'POST',
-                statusCode: 202,
+                statusCode: sendTiming === 'inside abort' ? 0 : 202,
                 requestHeaders: { 'content-type': 'application/json' },
-                responseHeaders: { 'content-type': 'application/json', 'x-request-id': 'res-1' },
                 requestBodyText: requestText,
-                responseBodyText: responseText,
+                ...(sendTiming === 'inside abort' ? {} : {
+                    responseHeaders: { 'content-type': 'application/json', 'x-request-id': 'res-1' },
+                    responseBodyText: responseText,
+                }),
             }),
             redaction: expect.objectContaining({ level: 'none' }),
         });
@@ -1689,6 +1788,84 @@ describe('injected browser diagnostics collector', () => {
         expect(script).not.toContain('</script>');
     });
 
+    it.each([
+        ['direct', 'new Proxy({}, { ownKeys() { throw new Error("uninspectable"); } })'],
+        ['promise', 'Promise.resolve(new Proxy({}, { ownKeys() { throw new Error("uninspectable"); } }))'],
+    ])('settles evaluation once for a %s value with inaccessible keys', async (_label, expression) => {
+        const {
+            buildInjectedBrowserDiagnosticsScript,
+            buildInjectedBrowserDiagnosticsEvalCommandScript,
+            parseInjectedBrowserDiagnosticsMessage,
+        } = await import('./injectedPage');
+        const collector = { ...expectedCollector, version: '1.0.0' };
+        const messages = executeInjectedDiagnosticsScript(buildInjectedBrowserDiagnosticsScript(collector), {
+            afterRun: ({ window }) => {
+                new Function('window', buildInjectedBrowserDiagnosticsEvalCommandScript({
+                    ...collector,
+                    request: {
+                        v: 1, evalRequestId: 'uninspectable', viewId: collector.viewId,
+                        navigationGeneration: collector.navigationGeneration, tier: 'injectedPage',
+                        expression, objectGroupId: 'group_1', diagnosticsInteractionEnabled: true,
+                    },
+                }))(window);
+            },
+        });
+        await Promise.resolve();
+        const results = messages.flatMap((message) => {
+            const parsed = parseInjectedBrowserDiagnosticsMessage(message, expectedCollector);
+            return parsed.ok && parsed.evalResult ? [parsed.evalResult] : [];
+        });
+        expect(results).toEqual([expect.objectContaining({
+            evalRequestId: 'uninspectable', status: 'completed',
+            result: expect.objectContaining({ type: 'object', preview: [] }),
+        })]);
+    });
+
+    it('round-trips special numbers as direct results and expanded properties', async () => {
+        const {
+            buildInjectedBrowserDiagnosticsScript,
+            buildInjectedBrowserDiagnosticsEvalCommandScript,
+            buildInjectedBrowserDiagnosticsGetPropertiesCommandScript,
+            parseInjectedBrowserDiagnosticsMessage,
+        } = await import('./injectedPage');
+        const numbers = [
+            { name: 'nan', expression: 'NaN', expected: { type: 'number', description: 'NaN' } },
+            { name: 'positive', expression: 'Infinity', expected: { type: 'number', description: 'Infinity' } },
+            { name: 'negative', expression: '-Infinity', expected: { type: 'number', description: '-Infinity' } },
+            { name: 'zero', expression: '-0', expected: { type: 'number', description: '-0' } },
+            { name: 'finite', expression: '42', expected: { type: 'number', value: 42 } },
+        ];
+        const collector = { ...expectedCollector, version: '1.0.0' };
+        const command = {
+            v: 1, viewId: collector.viewId, navigationGeneration: collector.navigationGeneration,
+            tier: 'injectedPage', objectGroupId: 'numbers', diagnosticsInteractionEnabled: true,
+        } as const;
+        const messages = executeInjectedDiagnosticsScript(buildInjectedBrowserDiagnosticsScript(collector), {
+            afterRun: ({ window, postedMessages }) => {
+                const evaluate = (evalRequestId: string, expression: string) => {
+                    new Function('window', buildInjectedBrowserDiagnosticsEvalCommandScript({
+                        ...collector, request: { ...command, evalRequestId, expression },
+                    }))(window);
+                };
+                for (const number of numbers) evaluate(number.name, number.expression);
+                evaluate('object', '({' + numbers.map(({ name, expression }) => `${name}: ${expression}`).join(', ') + '})');
+                const objectId = postedMessages.map((message) => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector))
+                    .find((reply) => reply.ok && reply.evalResult?.evalRequestId === 'object');
+                if (!objectId?.ok || !objectId.evalResult?.result?.objectId) throw new Error('Missing evaluation object');
+                new Function('window', buildInjectedBrowserDiagnosticsGetPropertiesCommandScript({
+                    ...collector,
+                    request: { ...command, propertyRequestId: 'number-properties', objectId: objectId.evalResult.result.objectId },
+                }))(window);
+            },
+        });
+        const replies = messages.map((message) => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector));
+        const values = replies.flatMap((reply) => reply.ok && reply.evalResult && reply.evalResult.evalRequestId !== 'object'
+            ? [{ name: reply.evalResult.evalRequestId, value: reply.evalResult.result }] : []);
+        expect(values).toEqual(numbers.map(({ name, expected }) => ({ name, value: { ...expected, preview: [] } })));
+        const properties = replies.flatMap((reply) => reply.ok && 'propertiesResult' in reply && reply.propertiesResult ? [...reply.propertiesResult.properties] : []);
+        expect(properties).toEqual(numbers.map(({ name, expected }) => ({ name, value: { ...expected, preview: [] }, enumerable: true })));
+    });
+
     it('parses nonce-bound eval results from the injected collector', async () => {
         const mod = await loadInjectedPageModule();
 
@@ -1866,7 +2043,7 @@ describe('injected browser diagnostics collector', () => {
         });
     });
 
-    it('runs a nonce-bound point query through the injected picker without starting interactive inspect', async () => {
+    it('runs a nonce-bound hover query through the injected picker without starting interactive inspect', async () => {
         const mod = await loadInjectedPageModule();
         if (!mod?.buildInjectedBrowserDiagnosticsScript || !mod.parseInjectedBrowserDiagnosticsMessage) throw new Error('Missing collector');
         const points: unknown[] = [];
@@ -1883,15 +2060,44 @@ describe('injected browser diagnostics collector', () => {
                     collector: { collectorId: expectedCollector.collectorId, nonce: expectedCollector.nonce, version: '1.0.0' },
                     request: { v: 1, pickerRequestId: 'point-1', viewId: expectedCollector.viewId,
                         navigationGeneration: expectedCollector.navigationGeneration, tier: 'injectedPage', action: 'start',
-                        point: { x: 25, y: 35 }, diagnosticsInteractionEnabled: true } });
+                        point: { x: 25, y: 35 }, preview: true, diagnosticsInteractionEnabled: true } });
                 dispatchWindowEvent('click');
             },
         });
         expect(points).toEqual([{ x: 25, y: 35 }]);
         const results = messages.map(message => mod.parseInjectedBrowserDiagnosticsMessage!(message, expectedCollector))
             .flatMap(message => message?.elementPickerResult ? [message.elementPickerResult] : []);
-        expect(results).toEqual([expect.objectContaining({ status: 'selected', selectorPath: 'button:nth-of-type(1)',
+        expect(results).toEqual([expect.objectContaining({ status: 'selected', selectorPath: 'read-only=button:nth-of-type(1)',
             accessibleName: 'Checkout', rect: { x: 10, y: 20, width: 80, height: 30 } })]);
+    });
+
+    it('returns the next page click to the document after cancelling an interactive picker', async () => {
+        const { buildInjectedBrowserDiagnosticsScript, parseInjectedBrowserDiagnosticsMessage } = await import('./injectedPage');
+        const collector = { collectorId: expectedCollector.collectorId, nonce: expectedCollector.nonce, version: '1.0.0' };
+        const target = {};
+        const preventDefault = vi.fn();
+        const stopPropagation = vi.fn();
+        const messages = executeInjectedDiagnosticsScript(buildInjectedBrowserDiagnosticsScript({ ...expectedCollector, version: collector.version }), {
+            afterRun: ({ window, dispatchWindowEvent }) => {
+                const diagnostics = window.__happierBrowserDiagnostics as { elementPicker: (message: unknown) => void };
+                const send = (action: 'start' | 'cancel') => diagnostics.elementPicker({
+                    v: 1, kind: 'browser.diagnostics.elementPickerRequest',
+                    browserSessionId: expectedCollector.browserSessionId, viewId: expectedCollector.viewId,
+                    navigationGeneration: expectedCollector.navigationGeneration, collector,
+                    request: { v: 1, pickerRequestId: action, viewId: expectedCollector.viewId,
+                        navigationGeneration: expectedCollector.navigationGeneration, tier: 'injectedPage', action,
+                        diagnosticsInteractionEnabled: true },
+                });
+                send('start');
+                send('cancel');
+                dispatchWindowEvent('click', { target, preventDefault, stopPropagation });
+            },
+        });
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(stopPropagation).not.toHaveBeenCalled();
+        const results = messages.map(message => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector))
+            .flatMap(message => message.ok && 'elementPickerResult' in message && message.elementPickerResult ? [message.elementPickerResult] : []);
+        expect(results).toEqual([expect.objectContaining({ pickerRequestId: 'cancel', status: 'cancelled' })]);
     });
 
     it('builds element-picker command scripts and parses selected element results', async () => {

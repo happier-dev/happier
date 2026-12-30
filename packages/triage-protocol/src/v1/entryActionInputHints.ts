@@ -1,4 +1,4 @@
-import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
+import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import type { ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
 
 const entryDetail = 'happier.triage/actions/entries/read-detail-v1';
@@ -22,7 +22,7 @@ const locatorFields = {
 
 type FieldHint = Readonly<{
     path: string;
-    title: PluginLocalizedStringV2;
+    title: NonNullable<PluginActionDeclaration['inputHints']>['fields'][number]['title'];
     widget: 'text' | 'json';
     required: true;
     description: string;
@@ -33,7 +33,9 @@ export const triageReviewedHeadInputDescriptionV1 =
 
 export const triageReviewPublicationPlanInputDescriptionV1 =
     'Use the reviewed baseSha and headSha from observation.outcome.snapshot.reviewRevision in entries/reobserve-v1. '
-    + 'Build target from localRef, the configured instance’s source (pluginId/localId) and account, and the provider named by this Action. '
+    + 'Build target from localRef, the configured instance’s source (pluginId/localId), and the provider named by this Action. '
+    + 'If instance.binding contains account, set target.configuredAccountId to instance.binding.account.accountId. '
+    + 'If instance.binding contains service, set target.nativeService to instance.binding.service. '
     + 'Use reviews.list to identify the review and reviews.comments.list or reviews.comments.get for the selected proposals. '
     + 'Each entry uses the proposal id as happierCommentId and serverRevision as expectedServerRevision, with its anchor, snapshot and publication body. '
     + 'Set the verdict to the requested review decision.';

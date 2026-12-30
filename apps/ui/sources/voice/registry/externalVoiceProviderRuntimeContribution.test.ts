@@ -82,7 +82,7 @@ const { captureLazyActionAccountContext } = await import("@/sync/ops/actions/act
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import("@/sync/runtime/orchestration/appliedActiveServerRuntime");
+const { isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerRuntimeAvailability } = await import("@/sync/runtime/orchestration/appliedActiveServerRuntime");
 const { createBundledConversationRuntimeHostLease } = await import("./bundledConversationRuntimeHost");
 const { BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS } = await import("./generatedBundledVoiceEntries");
 
@@ -129,7 +129,7 @@ afterAll(() => network.dispose());
 
 const { bindVoiceProviderSettingsActions, bindVoiceProviderSettingsOperations, createExternalProtocol, createExternalVoiceProviderActivationScope: createProductionExternalVoiceProviderActivationScope, createExternalVoiceProviderRuntimeContribution } = await import("./externalVoiceProviderActivation");
 const { createExternalVoiceProviderActivationScope } = await import("./externalVoiceProviderActivation.testkit");
-const { commitExternalVoiceProviderRegistration, getExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } = await import("./externalVoiceProviderRegistrations");
+const { getExternalVoiceProviderRegistration } = await import("./externalVoiceProviderRegistrations");
 const { createExternalVoiceProviderSettingsDescriptor, projectExternalVoiceProviderSettings } = await import("../settings/externalProviderSettings");
 
 const mediatedCredentialMachineRpc = vi.fn();
@@ -334,6 +334,7 @@ function createHostFixture(input: Readonly<{
   currentUiContext?: NonNullable<Parameters<typeof createVoiceToolHandlers>[0]['currentUiContext']>;
   selectedProviderId?: string;
   assistantLanguage?: string;
+  shareSessionSummary?: boolean;
   welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn'; templateId: string | null }>;
   voiceHooks?: BundledRealtimeProviderRuntimeHost['voiceHooks'];
   readProviderConfig?: () => unknown;
@@ -365,6 +366,7 @@ function createHostFixture(input: Readonly<{
       providerId: selectedProviderId,
       ...(input.assistantLanguage ? { assistantLanguage: input.assistantLanguage } : {}),
       ...(input.welcome ? { welcome: input.welcome } : {}),
+      ...(input.shareSessionSummary === undefined ? {} : { privacy: { shareSessionSummary: input.shareSessionSummary } }),
       providers: { [selectedProviderId]: {
         schemaVersion: 1,
         config: input.readProviderConfig?.() ?? { mode: 'default' },
@@ -886,7 +888,7 @@ describe('external Voice provider host composition', () => {
     expect(request.mock.calls).toHaveLength(3);
   });
 
-  it('applies the exact bound owner voice once to the real preflight and preparation snapshot', async () => {
+  it.each([true, false])('applies the bound voice and general greeting (share summary: %s)', async shareSessionSummary => {
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS.find(entry => entry.pluginId === 'happier.voice.openai' && entry.declaration.kind === 'conversation');
     if (!entry || entry.declaration.kind !== 'conversation') throw new Error('Missing OpenAI declaration');
     const settings = createExternalVoiceProviderSettingsDescriptor(entry.declaration.settings);
@@ -907,7 +909,7 @@ describe('external Voice provider host composition', () => {
     let attemptPolicy: unknown;
     const protocol = createExternalProtocol(createHostFixture({ transcriptEvents: [], lifecycleEvents: [],
       selectedProviderId: entry.providerId, readProviderConfig: () => settings.defaultConfig,
-      assistantLanguage: 'en', welcome: { enabled: true, mode: 'immediate', templateId: null },
+      assistantLanguage: 'en', shareSessionSummary, welcome: { enabled: true, mode: 'immediate', templateId: null },
     }), entry.providerId, 'web', entry.declaration, {
       preflight: async input => { configs.push(input.providerConfig); return { kind: 'ready' }; },
       prepare: async input => { configs.push(input.providerConfig); attemptPolicy = input.attemptPolicy; return { kind: 'prepared', session: { config: {}, safeMetadata: null } }; },
@@ -921,55 +923,74 @@ describe('external Voice provider host composition', () => {
     expect(configs[1]).toBe(configs[0]);
     expect(prepared).toMatchObject({ kind: 'prepared', inUseVoice: { ...preference, displayName: expect.any(String) } });
     expect(prepared).toHaveProperty('preparedInstructionsFor', { serverId: preparationHome.home.id, sessionId: 'bound' });
-    expect(attemptPolicy).toMatchObject({ welcome: { text: expect.stringContaining('Bound Session') } });
+    const { resolveVoiceWelcomeText } = await import('../agent/voiceWelcomeText');
+    const generalGreeting = resolveVoiceWelcomeText('en');
+    expect(generalGreeting).toBeTruthy();
+    expect(attemptPolicy).toMatchObject({ welcome: { text: generalGreeting } });
   });
 
-  it.each(['owner', 'Account'] as const)('does not disclose a captured private preference after the exact %s is revoked during catalog admission', async revoked => {
+  it.each(['owner', 'Account'] as const)('keeps the private OpenAI voice within the exact %s lifetime on start and reconnect', async revoked => {
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS.find(entry => entry.pluginId === 'happier.voice.openai' && entry.declaration.kind === 'conversation');
     if (!entry || entry.declaration.kind !== 'conversation') throw new Error('Missing OpenAI declaration');
     const settings = createExternalVoiceProviderSettingsDescriptor(entry.declaration.settings);
     const previousSessions = storage.getState().sessions;
-    const { profileScope: previousScope, settingsScope: previousSettingsScope } = storage.getState();
-    const previousApplied = getAppliedActiveServerSnapshot();
     const previousAvailable = isAppliedActiveServerRuntimeAvailable();
-    const previousRegistration = getExternalVoiceProviderRegistration(entry.providerId);
-    const token = {};
-    onTestFinished(() => { storage.setState({ sessions: previousSessions, profileScope: previousScope, settingsScope: previousSettingsScope }); removeExternalVoiceProviderRegistration(token);
-      if (previousRegistration) commitExternalVoiceProviderRegistration(previousRegistration);
-      publishAppliedActiveServerSnapshot(previousApplied, previousAvailable); });
-    if (revoked === 'Account') {
-      const scope = { serverId: 'home', accountId: 'voice-owner' };
-      storage.setState({ profileScope: scope, settingsScope: scope });
-      publishAppliedActiveServerSnapshot({ serverId: 'home', serverUrl: 'https://home.test', generation: previousApplied.generation + 1 }, true);
-    }
-    storage.setState({ sessions: { ...previousSessions, revoked: createSessionFixture({ id: 'revoked', serverId: 'home',
-      metadata: { ...fixtureSessionMetadata, work: { voicePreference: { providerContributionId: entry.providerId, settingFieldPath: 'voice', value: 'private-owner-voice' } } },
-    }) } });
-    let resolveCatalog!: (rows: readonly VoiceRealtimeJsonValue[]) => void;
-    let reachedCatalog!: () => void;
-    const reached = new Promise<void>(resolve => { reachedCatalog = resolve; });
-    // The contributed catalog and protocol leaves are genuine plugin boundaries;
-    // the host catalog client, preference admission and owner reader stay real.
-    commitExternalVoiceProviderRegistration({ token, pluginId: entry.pluginId, localId: entry.declaration.id,
-      providerId: entry.providerId, descriptor: null, adapter: null, settingsOperations: {
-        listCatalog: async () => { reachedCatalog(); return await new Promise(resolve => { resolveCatalog = resolve; }); },
-      } });
-    let disclosed = false;
-    const protocol = createExternalProtocol(createHostFixture({ transcriptEvents: [], lifecycleEvents: [],
+    const target = { serverId: preparationHome.home.id, sessionId: 'private-voice-owner' };
+    const preference = { providerContributionId: entry.providerId, settingFieldPath: 'voice', value: 'private-owner-voice' };
+    const storeOwnerVoice = (value: string) => storage.setState({ sessions: { ...previousSessions,
+      [target.sessionId]: createSessionFixture({ id: target.sessionId, serverId: target.serverId,
+        metadata: { ...fixtureSessionMetadata, work: { voicePreference: { ...preference, value } } },
+      }),
+    } });
+    const revoke = () => {
+      if (revoked === 'Account') publishAppliedActiveServerRuntimeAvailability(false);
+      else storage.setState({ sessions: previousSessions });
+    };
+    onTestFinished(() => {
+      storage.setState({ sessions: previousSessions });
+      publishAppliedActiveServerRuntimeAvailability(previousAvailable);
+    });
+    storeOwnerVoice(preference.value);
+
+    const host = createHostFixture({ transcriptEvents: [], lifecycleEvents: [],
       selectedProviderId: entry.providerId, readProviderConfig: () => settings.defaultConfig,
-    }), entry.providerId, 'web', entry.declaration, {
-      preflight: async () => { disclosed = true; return { kind: 'ready' }; },
-      prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }),
+    });
+    const preflightConfigs: unknown[] = [];
+    const prepareConfigs: unknown[] = [];
+    const protocol = createExternalProtocol(host, entry.providerId, 'web', entry.declaration, {
+      preflight: async input => { preflightConfigs.push(input.providerConfig); return { kind: 'ready' }; },
+      prepare: async input => {
+        prepareConfigs.push(input.providerConfig);
+        return { kind: 'prepared', session: { config: {}, safeMetadata: { reuseProviderConfigOnReconnect: true } } };
+      },
       decodeControl: () => [], encodeTurnControl: () => null,
     });
-    const pending = protocol.preflight!({ controlSessionId: 'control', attemptId: 82, signal: new AbortController().signal,
-      request: { requestedTargetSessionAddress: { serverId: 'home', sessionId: 'revoked' } } });
-    await reached;
-    if (revoked === 'Account') publishAppliedActiveServerRuntimeAvailability(false);
-    else storage.setState({ sessions: previousSessions });
-    resolveCatalog([{ id: 'marin', name: 'Marin' }]);
-    expect(await pending).toMatchObject({ kind: 'declined', code: revoked === 'Account' ? 'voice_account_operation_cancelled' : 'session_metadata_unavailable' });
-    expect(disclosed).toBe(false);
+    const input = { controlSessionId: 'control', attemptId: 82, signal: new AbortController().signal,
+      request: { requestedTargetSessionAddress: target },
+    } as const;
+    const initial = { ...input, reason: 'initial' } as const;
+    const reconnect = { ...input, reason: 'reconnect' } as const;
+
+    await expect(protocol.preflight!(input)).resolves.toMatchObject({ kind: 'ready' });
+    await expect(protocol.prepare(initial)).resolves.toMatchObject({ kind: 'prepared', inUseVoice: preference });
+    expect(preflightConfigs).toEqual([{ ...settings.defaultConfig, voice: preference.value }]);
+    expect(prepareConfigs).toHaveLength(1);
+    expect(prepareConfigs[0]).toBe(preflightConfigs[0]);
+    storeOwnerVoice('replacement-voice');
+    await expect(protocol.prepare(reconnect)).resolves.toMatchObject({ kind: 'prepared', inUseVoice: preference });
+    expect(prepareConfigs).toHaveLength(2);
+    expect(prepareConfigs[1]).toBe(prepareConfigs[0]);
+
+    storeOwnerVoice(preference.value);
+    const pendingStart = { ...input, attemptId: 83 } as const;
+    await expect(protocol.preflight!(pendingStart)).resolves.toMatchObject({ kind: 'ready' });
+    expect(preflightConfigs).toHaveLength(2);
+    expect(preflightConfigs[1]).toEqual(preflightConfigs[0]);
+    revoke();
+    const refusal = { kind: 'declined', code: 'voice_account_operation_cancelled' };
+    await expect(protocol.prepare({ ...pendingStart, reason: 'initial' })).resolves.toMatchObject(refusal);
+    await expect(protocol.prepare(reconnect)).resolves.toMatchObject(refusal);
+    expect(prepareConfigs).toHaveLength(2);
   });
 
   it('does not publish a raw plugin in-use voice claim when no host selection was admitted', async () => {
@@ -1589,7 +1610,7 @@ describe('external Voice provider host composition', () => {
     await runtime.dispose();
   });
 
-  it('offers host-owned provider conversation state when the runtime supports it', async () => {
+  it('prepares a resumable runtime without reading or writing historical state when replay admission is missing', async () => {
     const readProviderConversationState = vi.fn(async () => ({
       conversationId: 'provider-conversation-1',
       updatedAt: Date.now(),
@@ -1599,7 +1620,7 @@ describe('external Voice provider host composition', () => {
     ) => {});
     const leaf: RealtimeVoiceProviderRuntime['protocol'] = {
       async prepare(input) {
-        await expect(input.providerConversation?.read()).resolves.toBe('provider-conversation-1');
+        await expect(input.providerConversation?.read()).resolves.toBeNull();
         await input.providerConversation?.write('provider-conversation-2');
         await input.providerConversation?.forget();
         return { kind: 'prepared', session: { config: {}, safeMetadata: null } };
@@ -1621,24 +1642,17 @@ describe('external Voice provider host composition', () => {
       undefined, undefined, undefined, undefined, true,
     );
 
-    await protocol.prepare({
+    await expect(protocol.prepare({
       controlSessionId: 'voice',
       attemptId: 1,
+      transcriptAttemptId: 'unidentified-attempt',
       reason: 'initial',
       request: null,
       signal: new AbortController().signal,
-    });
+    })).resolves.toMatchObject({ kind: 'prepared' });
 
-    expect(readProviderConversationState).toHaveBeenCalledWith({
-      providerId,
-      conversationSessionId: 'conversation-session-1',
-    });
+    expect(readProviderConversationState).not.toHaveBeenCalled();
     expect(writeProviderConversationState.mock.calls.map(([input]) => input)).toEqual([
-      {
-        providerId,
-        conversationSessionId: 'conversation-session-1',
-        state: { conversationId: 'provider-conversation-2' },
-      },
       {
         providerId,
         conversationSessionId: 'conversation-session-1',

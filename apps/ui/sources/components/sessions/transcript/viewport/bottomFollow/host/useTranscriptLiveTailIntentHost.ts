@@ -29,6 +29,7 @@ type LiveTailIntentHostDeps = Readonly<{
     lifecycleHost: Pick<TranscriptLifecycleHost, 'planExplicitReturnToLiveTail'>;
     scrollPinRef: MutableRef<TranscriptScrollPinState>;
     sessionId: string;
+    targetWindowHasMoreNewer?: boolean;
     transcriptScrollPinEnabled: boolean;
     userScrollIntent: TranscriptUserScrollIntentOwner;
     wantsPinnedRef: MutableRef<boolean>;
@@ -42,8 +43,16 @@ export function useTranscriptLiveTailIntentHost(deps: LiveTailIntentHostDeps) {
         context: Readonly<{ cause: 'user' | 'layout' | 'command' }>,
     ): void => {
         const current = depsRef.current;
+        if (state.isFollowing && current.targetWindowHasMoreNewer) return;
         const viewportChange = resolveRendererAtEndViewportChange(state, context);
-        if (!viewportChange) return;
+        if (!viewportChange) {
+            // New content can update the pill's distance after the return command. A physical
+            // landing reconciles that distance for an existing pin without granting scroll intent.
+            if (state.isAtEnd && state.isFollowing && current.scrollPinRef.current.isPinned) {
+                current.commitJumpToBottomDistanceForVisibilityRef.current(0);
+            }
+            return;
+        }
         const distanceFromLiveTailPx = state.isFollowing ? 0 : Number.MAX_SAFE_INTEGER;
         current.isPinnedRef.current = state.isFollowing;
         current.wantsPinnedRef.current = state.isFollowing;
@@ -83,12 +92,8 @@ export function useTranscriptLiveTailIntentHost(deps: LiveTailIntentHostDeps) {
                 continue;
             }
             current.commitScrollPinState({ ...current.scrollPinRef.current, isPinned: effect.isPinned, newActivityCount: 0 });
-            // The explicit return is the one owner that knows where the reader ends up, and
-            // `distanceFromLiveTailPx` is its own answer — already the emit's offsetY below and
-            // already what the sync boundary persists. The jump affordance was the only consumer
-            // of that answer left unwritten, so it kept reading whichever producer last wrote a
-            // detached distance (the renderer detach sentinel, or a restored entry anchor) and
-            // offered the reader a way back to a tail they were already on.
+            // Clear the previous detached distance. A later renderer landing can reconcile
+            // the affordance again if the live projection changes size after this command.
             current.commitJumpToBottomDistanceForVisibilityRef.current(effect.distanceFromLiveTailPx);
             const emitted = current.emitViewportChange({
                 isPinned: effect.isPinned,

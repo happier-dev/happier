@@ -54,6 +54,18 @@ describe('session work-state RPC contracts', () => {
         expect(SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST).toBe('session.skillCatalog.list');
     });
 
+    it('does not admit person-supplied Goal condition receipts through Goal Set', () => {
+        const conditionAnswer = {
+            conditionId: 'review', revision: 'goal-revision', verdict: 'met',
+            invocation: { runId: 'run', invocationRecordId: 'step', invocationAttempt: '1' },
+        };
+        expect(SessionGoalSetRequestV1Schema.safeParse({
+            conditions: [{ kind: 'qualitative', id: 'review', name: 'Checkout review',
+                words: 'Checkout was reviewed.', mustStay: false, proof: 'self' }],
+        }).success).toBe(true);
+        expect(SessionGoalSetRequestV1Schema.safeParse({ conditionAnswer }).success).toBe(false);
+    });
+
     it('parses work-state and vendor plugin catalog response shapes', () => {
         expect(SessionWorkStateGetResponseV1Schema.parse({ workState: null })).toEqual({ workState: null });
         expect(SessionGoalSetRequestV1Schema.parse({ objective: 'Ship goals', status: 'active', tokenBudget: null })).toEqual({

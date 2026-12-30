@@ -53,7 +53,13 @@ export function resolvePaneTabParentDestination(address: PaneTabAddress): Destin
     const session = parseSessionPaneScopeId(address.scopeId);
     if (session) return { kind: 'session', params: { id: session.sessionId, serverId: address.serverId, accountId: address.accountId } };
     const project = parseProjectPaneScopeId(address.scopeId);
-    return project ? { kind: 'project', params: { id: project.workspaceRefId, serverId: address.serverId } } : null;
+    return project ? { kind: 'project', params: { workspaceRefId: project.workspaceRefId, serverId: address.serverId } } : null;
+}
+
+function paneWindowTabAddress(
+    scope: Pick<PaneTabAddress, 'serverId' | 'accountId' | 'layoutId'>, scopeId: string, tabKey: string,
+): PaneTabAddress {
+    return { kind: 'paneTab', serverId: scope.serverId, accountId: scope.accountId, layoutId: scope.layoutId, scopeId, tabKey };
 }
 
 /** Read-only discovery from the canonical pane scopes; callers supply their actual layout membership. */
@@ -68,15 +74,13 @@ export function listPaneWindowTabs(context: AppPaneContextValue,
         const detailsTabs = Object.values(pane.details.groupsById).flatMap(group => group.tabKeys.flatMap(tabKey => {
             const tab = pane.details.tabsByKey[tabKey];
             if (!tab) return [];
-            const address: PaneTabAddress = { kind: 'paneTab', serverId: scope.serverId, accountId: scope.accountId,
-                layoutId: scope.layoutId, scopeId, tabKey };
+            const address = paneWindowTabAddress(scope, scopeId, tabKey);
             return [{ kind: 'paneTab' as const, id: JSON.stringify(address), address, scopeId, tabKey, paneType: tab.kind,
                 groupId: group.id, title: tab.title, pinned: tab.isPinned, preview: tab.isPreview,
                 ...(tab.presentation ? { presentation: tab.presentation } : {}) }];
         }));
         const slotTabs = enumerateSelectedPaneSlots(readPlacedPaneSelections(scopeId, pane)).map(slot => {
-            const address: PaneTabAddress = { kind: 'paneTab', serverId: scope.serverId, accountId: scope.accountId,
-                layoutId: scope.layoutId, scopeId, tabKey: slot.tabKey };
+            const address = paneWindowTabAddress(scope, scopeId, slot.tabKey);
             return { kind: 'paneTab' as const, id: JSON.stringify(address), address, scopeId, tabKey: slot.tabKey,
                 paneType: slot.paneType, groupId: slot.slot, title: slot.destination.kind === 'builtin' ? slot.destination.id : slot.destination.destination.localId,
                 pinned: true, preview: false, ...(slot.presentation ? { presentation: slot.presentation } : {}) };
@@ -182,11 +186,17 @@ export async function preparePaneTabWindowClose(context: AppPaneContextValue, ad
 }
 
 export async function movePaneWindowTab(context: AppPaneContextValue, address: PaneTabAddress, targetGroupId: string,
-    beforeMove?: () => Promise<boolean>): Promise<boolean> {
+    beforeTabId?: string | null, beforeMove?: () => Promise<boolean>): Promise<boolean> {
     const details = context.getReadState().scopes[address.scopeId]?.details;
     if (!details?.tabsByKey[address.tabKey] || !details.groupsById[targetGroupId]) return false;
-    if (beforeMove && !await beforeMove()) return false;
-    const tabKey = setPaneTabWindowPresentation(context, address, null);
-    context.dispatch({ type: 'moveDetailsTabToGroup', scopeId: address.scopeId, tabKey, targetGroupId });
+    // Callers name the anchor by the id the tab list gave it.
+    const beforeTabKey = beforeTabId ? Object.keys(details.tabsByKey)
+        .find(tabKey => JSON.stringify(paneWindowTabAddress(address, address.scopeId, tabKey)) === beforeTabId) : beforeTabId;
+    let tabKey = address.tabKey;
+    if (beforeMove) {
+        if (!await beforeMove()) return false;
+        tabKey = setPaneTabWindowPresentation(context, address, null);
+    }
+    context.dispatch({ type: 'moveDetailsTabToGroup', scopeId: address.scopeId, tabKey, targetGroupId, beforeTabKey });
     return true;
 }

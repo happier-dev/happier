@@ -182,6 +182,7 @@ async function fixture(guestMode: 'plain' | 'e2ee' = 'plain') {
     endRequesterSessions: createRequesterSessionAccessLossEnd({
       serverId: 'home',
       happyHomeDir: home,
+      readHomeServerIdentityId: async () => 'home-identity',
       activeServerDir: home,
       readSessions: () => tracked.values(),
       readLiveWorkItems: async () => (await producer.read('changed')).items,

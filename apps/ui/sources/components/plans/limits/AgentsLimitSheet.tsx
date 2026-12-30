@@ -12,6 +12,7 @@ import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -81,6 +82,7 @@ function AgentsLimitSheet({ address, text, onPlaceFreed, onClose, setChrome }: A
     const { plan, limit, working } = useAccountPlan(useShallow(selectAgentsLimit), { quota: true, serverId });
     const homes = React.useMemo(() => [serverId], [serverId]);
     const sessions = useSessionListRowsByServerId(homes, useShallow(selectWorkingSessions));
+    useSessionContentDemand(sessions.map(({ id }) => ({ serverId, sessionId: id })), { tag: 'agentsLimit.hydrateWorkingSessions', hydrate: 'unsettled', contentDemand: 'list-display' });
     const [stoppedId, setStoppedId] = React.useState<string | null>(null);
     // The Home frees the place when it records the turn's end, which is what the row then says.
     const placeFreed = stoppedId !== null && !sessions.some(({ id }) => id === stoppedId);

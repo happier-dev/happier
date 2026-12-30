@@ -12,7 +12,12 @@ export const MachineVitalsGetInputV1Schema = lazyZodSchema(() => z.strictObject(
 export type MachineVitalsGetInputV1 = z.infer<typeof MachineVitalsGetInputV1Schema>;
 export const MachineVitalsHistoryGetInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...target(), range: z.enum(['1h', '24h', '7d']), serviceId: z.optional(z.string().check(z.minLength(1))),
-}));
+    replica: z.optional(z.number().check(z.int(), z.positive())),
+}).check(z.superRefine((request, ctx) => {
+    if (request.replica !== undefined && request.serviceId === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['replica'], message: 'A replica must belong to a service.' });
+    }
+})));
 export type MachineVitalsHistoryGetInputV1 = z.infer<typeof MachineVitalsHistoryGetInputV1Schema>;
 export const MACHINE_VITALS_WATCH_VIEWS = ['summary', 'overview', 'overview_details'] as const;
 export type MachineVitalsWatchView = typeof MACHINE_VITALS_WATCH_VIEWS[number];

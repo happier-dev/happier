@@ -5,9 +5,11 @@
  * Each body is placed, never copied: the phone sheet shows the same Layers, Tokens and Style bodies as the rails.
  */
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -17,6 +19,7 @@ import { parseDesignCssDeclarations } from '../../artifacts/designMarkup.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignCanvasStore } from '../../render/designCanvasStore.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
+import type { MarkupDraftRead } from './designMarkupDrafts.js';
 import {
   designFoldCrumbs,
   type DesignLevel,
@@ -25,6 +28,8 @@ import {
 import {
   designColorLabel,
   designTokenLabel,
+  designTokenUse,
+  type DesignStylesOf,
   type DesignSelectionColor,
 } from './designWorkProjection.js';
 import { say, sayCount } from '../designText.js';
@@ -356,7 +361,7 @@ export function useDesignSheetOpener(covered: boolean) {
   }, [covered]);
 }
 
-/** The shared phone sheet: medium detent by default, the canvas stays live above it. Escape closes it. */
+/** The shared editor sheet can become a modal while keeping its body mounted. Escape closes it. */
 export function DesignSheet(props: {
   label: string;
   title?: string;
@@ -364,13 +369,14 @@ export function DesignSheet(props: {
   count?: number;
   /** fit: the sheet hugs its content up to the large height (a comment thread); medium and large are fixed. */
   detent: 'fit' | 'medium' | 'large';
+  desktopModal?: boolean;
   children: ReactNode;
   /** Absent for a sheet that is the surface itself (the Fill form): its grabber only marks the edge. */
   onClose?: () => void;
 }) {
   const titleId = useId();
   const sheet = useRef<HTMLDivElement>(null);
-  const { onClose } = props;
+  const { onClose, desktopModal } = props;
   useEffect(() => {
     if (onClose && !sheet.current?.contains(document.activeElement)) sheet.current?.focus({ preventScroll: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, as the sheet opens
@@ -382,12 +388,16 @@ export function DesignSheet(props: {
         event.preventDefault();
         onClose();
       } } : {})}
-      className={`dce-sheet ${props.detent}`}
-      role={props.onClose ? 'dialog' : 'region'}
+      className={desktopModal ? 'dce-libmodal' : `dce-sheet ${props.detent}`}
+      role={onClose ? 'dialog' : 'region'}
+      aria-modal={desktopModal || undefined}
+      onClick={desktopModal && onClose ? event => {
+        if (event.target === event.currentTarget) onClose();
+      } : undefined}
       aria-label={props.label}
       aria-labelledby={props.title ? titleId : undefined}
     >
-      {props.onClose && !props.title ? (
+      {desktopModal ? null : onClose && !props.title ? (
         <button
           type="button"
           className="grab"
@@ -399,7 +409,7 @@ export function DesignSheet(props: {
       ) : (
         <span className="grab" aria-hidden="true"><i /></span>
       )}
-      <div className="sbody">
+      <div className={desktopModal ? 'dce-libsave' : 'sbody'}>
         {props.title ? <div className="dce-sheethead">
           <h2 id={titleId}>{props.title}</h2>
           {props.count ? <em>{props.count}</em> : null}
@@ -418,24 +428,30 @@ export const isColor = (value: string) =>
 
 export function DesignTokensBody(props: {
   work: DesignWorkV1;
+  /** Each layer's effective styles, class rules too. */
+  stylesOf?: (frameId: string) => DesignStylesOf;
   tokens: Readonly<Record<string, string>>;
   modeId: string | null;
   onMode: (id: string) => void;
   view: 'list' | 'grid';
   onView: (view: 'list' | 'grid') => void;
   selected: string | null;
-  onSelect: (token: string) => void;
+  /** Pressing the chosen token again closes it (`null`). */
+  onSelect: (token: string | null) => void;
   phone?: boolean;
   /** The person can change the Work, so an empty list says how tokens get there. */
   canEdit?: boolean;
+  /** Gives every colour token a Dark value; offered where the Dark side of the Theme would be. */
+  onAddDarkMode?: () => void;
   /**
-   * Write this mode's tokens. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
-   * values get a slider; spacing keeps its stepper. Each writes once, when its gesture ends.
+   * Write the changed tokens, mode by mode, as one edit. A colour is saved from its form; lengths and type values get a slider,
+   * spacing keeps its stepper, and each of these writes once, when its gesture ends.
    */
-  onSetTokens?: (tokens: Readonly<Record<string, string>>) => void;
+  onSetTokens?: (changes: readonly DesignTokenChange[]) => void;
   /** Paint a token's in-gesture value on the frames directly (no React commit, no write) while a control moves. */
   onPreviewToken?: (token: string, value: string) => void;
 }) {
+  const [adding, setAdding] = useState(false);
   const mode =
     props.work.themeModes.find((candidate) => candidate.id === props.modeId) ??
     props.work.themeModes[0];
@@ -450,122 +466,103 @@ export function DesignTokensBody(props: {
   const colors = entries.filter(([, value]) => isColor(value));
   const other = entries.filter(([, value]) => !isColor(value));
   const name = (token: string) =>
-    props.phone ? designTokenLabel(token).slice(2) : designTokenLabel(token);
+    designTokenLabel(token);
   const selected = colors.find(([token]) => token === props.selected);
-  const light = props.work.themeModes.find(
-    (candidate) => candidate.kind === 'light',
-  );
-  const dark = props.work.themeModes.find(
-    (candidate) => candidate.kind === 'dark',
-  );
+  const dark = props.work.themeModes.find((candidate) => candidate.kind === 'dark');
+  // An imported design's own values carry the source's name; beside Dark they are the other half of its theme.
+  const light = props.work.themeModes.find((candidate) => candidate.kind === 'light')
+    ?? (dark ? props.work.themeModes.find((candidate) => candidate.kind !== 'dark') : undefined);
   const write = mode && props.onSetTokens;
-  const commit = (token: string, next: string) => write?.({ ...mode?.tokens, [token]: next });
+  const commit = (token: string, next: string) => { if (mode) write?.([{ modeId: mode.id, tokens: { [token]: next } }]); };
   const preview = (token: string) => (next: string) => props.onPreviewToken?.(token, next);
-  const caption = selected ? (
-    <DesignColorTokenEditor
-      key={selected[0]}
-      name={name(selected[0])}
-      value={selected[1]}
-      onPreview={preview(selected[0])}
-      {...(write ? { onCommit: (next: string) => commit(selected[0], next) } : {})}
+  const form = (token?: string) => mode ? (
+    <DesignColorTokenForm
+      key={`${token ?? ''}:${mode.id}`}
+      {...(token === undefined ? {} : { token })}
+      work={props.work}
+      {...(props.stylesOf ? { stylesOf: props.stylesOf } : {})}
+      tokens={props.tokens}
+      modeId={mode.id}
+      modes={light || dark ? [light, dark].filter((candidate) => candidate !== undefined) : [mode]}
+      onPreview={(id, value) => props.onPreviewToken?.(id, value)}
+      {...(write ? { onSave: (changes: readonly DesignTokenChange[]) => write(changes) } : {})}
+      onClose={() => { if (token === undefined) setAdding(false); else props.onSelect(null); }}
     />
+  ) : null;
+  const editor = selected ? form(selected[0]) : null;
+  const choose = (token: string | null) => { setAdding(false); props.onSelect(token); };
+  const theme = mode && (light || dark) ? (
+    <section className="dce-sec">
+      <div className="dce-sh"><span>{say('plugins.design.ui.theme', 'Theme')}</span></div>
+      <div className="dce-row2 dce-toktheme">
+        <div className="dce-seg" role="radiogroup" aria-label={say('plugins.design.ui.mode', 'Mode')}>
+          {light ? (
+            <button type="button" role="radio" aria-checked={mode.id === light.id} aria-label={light.name}
+              className={mode.id === light.id ? 'on' : ''} onClick={() => props.onMode(light.id)}>
+              <DesignIcon name="sun" size={14} />{light.kind === 'light' ? say('plugins.design.ui.light', 'Light') : light.name}
+            </button>
+          ) : null}
+          {dark ? (
+            <button type="button" role="radio" aria-checked={mode.id === dark.id} aria-label={dark.name}
+              className={mode.id === dark.id ? 'on' : ''} onClick={() => props.onMode(dark.id)}>
+              <DesignIcon name="moon" size={14} />{say('plugins.design.ui.dark', 'Dark')}
+            </button>
+          ) : props.onAddDarkMode ? (
+            <button type="button" aria-label={say('plugins.design.ui.addDarkMode', 'Add Dark mode')}
+              title={say('plugins.design.ui.addDarkMode', 'Add Dark mode')} onClick={props.onAddDarkMode}>
+              <DesignIcon name="moon" size={14} />{say('plugins.design.ui.dark', 'Dark')}
+            </button>
+          ) : null}
+        </div>
+        <span className="dce-tokmodes">{light && dark ? light.kind === 'light' ? say('plugins.design.ui.lightAndDark', 'Light and Dark') : null
+          : light ? say('plugins.design.ui.lightOnly', 'Light only') : say('plugins.design.ui.darkOnly', 'Dark only')}</span>
+      </div>
+    </section>
   ) : null;
   return (
     <div className={`dce-tokens${props.phone ? ' phone' : ''}`}>
-      <div className="dce-tokhead">
-        <span className="t">
-          {say('plugins.design.ui.colors', 'Colors')} <span className="n">{colors.length}</span>
-        </span>
-        <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.showTokensAs', 'Show tokens as')}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={props.view === 'list'}
-            aria-label={say('plugins.design.ui.list', 'List')}
-            className={props.view === 'list' ? 'on' : ''}
-            onClick={() => props.onView('list')}
-          >
-            <DesignIcon name="list" />
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={props.view === 'grid'}
-            aria-label={say('plugins.design.ui.grid', 'Grid')}
-            className={props.view === 'grid' ? 'on' : ''}
-            onClick={() => props.onView('grid')}
-          >
-            <DesignIcon name="grid" />
-          </button>
-        </div>
-        {mode && light && dark ? (
-          <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.mode', 'Mode')}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode.id === light.id}
-              aria-label={light.name}
-              className={mode.id === light.id ? 'on' : ''}
-              onClick={() => props.onMode(light.id)}
-            >
-              <DesignIcon name="sun" />
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode.id === dark.id}
-              aria-label={dark.name}
-              className={mode.id === dark.id ? 'on' : ''}
-              onClick={() => props.onMode(dark.id)}
-            >
-              <DesignIcon name="moon" />
-            </button>
-          </div>
+      {theme}
+      <section className="dce-sec">
+      <div className="dce-sh">
+        <span>{say('plugins.design.ui.colors', 'Colors')}</span>
+        {write ? (
+          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.addAColourToken', 'Add a colour token')} aria-expanded={adding}
+            onClick={() => { props.onSelect(null); setAdding(!adding); }}><DesignIcon name={adding ? 'minus' : 'plus'} /></button>
         ) : null}
       </div>
-      {props.view === 'grid' ? (
-        <>
-          {caption ?? (
-            <div className="dce-tokcap">
-              <span className="dce-none">{say('plugins.design.ui.pickAColourToSee', 'Pick a colour to see its token')}</span>
-            </div>
-          )}
-          <div className="dce-tokgrid" role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
-            {colors.map(([token, value]) => (
-              <button
-                key={token}
-                type="button"
-                role="option"
-                aria-selected={token === props.selected}
-                aria-label={`${name(token)} ${value}`}
-                className={token === props.selected ? 'on' : ''}
-                style={{ background: value }}
-                onClick={() => props.onSelect(token)}
-              />
-            ))}
-          </div>
-        </>
-      ) : (
-        <>
-        {caption}
-        <div className="dce-toklist" role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
-          {colors.map(([token, value]) => (
-            <button
-              key={token}
-              type="button"
-              role="option"
-              aria-selected={token === props.selected}
-              className={`dce-tokrow${token === props.selected ? ' on' : ''}`}
-              onClick={() => props.onSelect(token)}
-            >
-              <i className="sw" style={{ background: value }} />
-              <span className="n mono">{name(token)}</span>
-              <span className="v mono">{designColorLabel(value)}</span>
+      {colors.length ? <>
+      <div className="dce-seg dce-tokview" role="radiogroup" aria-label={say('plugins.design.ui.showTokensAs', 'Show tokens as')}>
+        <button type="button" role="radio" aria-checked={props.view === 'list'} className={props.view === 'list' ? 'on' : ''}
+          onClick={() => props.onView('list')}>{say('plugins.design.ui.list', 'List')}</button>
+        <button type="button" role="radio" aria-checked={props.view === 'grid'} className={props.view === 'grid' ? 'on' : ''}
+          onClick={() => props.onView('grid')}>{say('plugins.design.ui.grid', 'Grid')}</button>
+      </div>
+      <div className={props.view === 'grid' ? 'dce-tokgrid' : 'dce-toklist'} role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
+        {colors.map(([token, value]) => {
+          const on = token === props.selected;
+          return props.view === 'grid' ? (
+            <button key={token} type="button" role="option" aria-selected={on} aria-label={`${name(token)} ${value}`}
+              className={on ? 'on' : ''} onClick={() => choose(on ? null : token)}>
+              <i style={{ background: value }} />
+              <span className="mono">{designTokenLabel(token).slice(2)}</span>
             </button>
-          ))}
-        </div>
-        </>
-      )}
+          ) : (
+            <Fragment key={token}>
+              <button type="button" role="option" aria-selected={on} className={`dce-tokrow${on ? ' on' : ''}`}
+                onClick={() => choose(on ? null : token)}>
+                <i className="sw" style={{ background: value }} />
+                <span className="n mono">{name(token)}</span>
+                <span className="v mono">{designColorLabel(value)}</span>
+              </button>
+              {on ? editor : null}
+            </Fragment>
+          );
+        })}
+      </div>
+      {props.view === 'grid' ? editor : null}
+      </> : null}
+      {adding && write ? form() : null}
+      </section>
       {other.length ? (
         <div className="dce-tokother">
           {other.map(([token, value]) => {
@@ -733,66 +730,170 @@ function wellHex(value: string) {
   return /^#[0-9a-f]{6}$/iu.test(value.trim()) ? value.trim().toLowerCase() : null;
 }
 
+/** A complete colour: a hex of a valid length, or a colour function closed again. */
+const wholeColor = (value: string) => /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu.test(value)
+  || (!value.startsWith('#') && isColor(value) && value.endsWith(')'));
+
+type DesignTokenChange = Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>;
+
 /**
- * The selected colour token, editable in place: a hex colour gets the platform colour well (its `input` events preview,
- * its `change` writes); an OKLCH colour gets lightness, chroma and hue sliders that rebuild the whole colour.
+ * One colour token under its row: a value for Light and for Dark, where it is used, and Cancel or Save. A new token
+ * also takes its name. The canvas follows the value of the mode in view while it is typed, picked or dragged, with no
+ * React commit; Save writes once, whatever changed, and leaving the form puts the canvas back.
  */
-function DesignColorTokenEditor(props: {
-  name: string;
-  value: string;
-  onPreview: (value: string) => void;
-  onCommit?: (value: string) => void;
+function DesignColorTokenForm(props: {
+  /** Absent while a new token is made. */
+  token?: string;
+  work: DesignWorkV1;
+  stylesOf?: (frameId: string) => DesignStylesOf;
+  /** The values in view, for a mode whose own list does not hold the token. */
+  tokens: Readonly<Record<string, string>>;
+  modeId: string;
+  modes: readonly DesignWorkV1['themeModes'][number][];
+  onPreview: (token: string, value: string) => void;
+  onSave?: (changes: readonly DesignTokenChange[], token: string) => void;
+  onClose: () => void;
 }) {
-  const hex = props.onCommit ? wellHex(props.value) : null;
-  const oklch = props.onCommit ? parseOklch(props.value) : null;
-  const well = useRef<HTMLInputElement>(null);
-  const swatch = useRef<HTMLSpanElement>(null);
+  const { token, modes } = props;
+  const [name, setName] = useState('');
+  const [wrong, setWrong] = useState<string | null>(null);
+  const saved = useRef(false);
+  const inputs = useRef(new Map<string, HTMLInputElement>());
+  const swatches = useRef(new Map<string, HTMLElement>());
   const latest = useRef(props);
   latest.current = props;
-  useEffect(() => {
-    const element = well.current;
-    if (!element) return;
-    const move = () => {
-      swatch.current?.style.setProperty('background', element.value);
-      latest.current.onPreview(element.value);
-    };
-    const end = () => latest.current.onCommit?.(element.value);
-    element.addEventListener('input', move);
-    element.addEventListener('change', end);
-    return () => {
-      element.removeEventListener('input', move);
-      element.removeEventListener('change', end);
-    };
-  }, [hex]);
-  const channel = (key: 'l' | 'c' | 'h', label: string, max: number, step: number) => oklch ? (
-    <div className="dce-tokrow other slider">
-      <span className="nm"><b>{label}</b></span>
-      <DesignLiveRange label={label} value={oklch[key]} min={0} max={max} step={step} unit=""
-        onPreview={(next) => props.onPreview(formatOklch({ ...oklch, [key]: Number(next) }))}
-        onCommit={(next) => props.onCommit?.(formatOklch({ ...oklch, [key]: Number(next) }))} />
-    </div>
-  ) : null;
+  const slug = name.trim().replace(/^--(sc-)?/u, '').replace(/[^a-zA-Z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
+  const free = slug !== '' && !modes.some((mode) => `--sc-${slug}` in mode.tokens) && !(`--sc-${slug}` in props.tokens);
+  // What each field opened with: a colleague's change meanwhile is not this person's edit.
+  const opened = useRef(new Map<string, string>());
+  const start = (mode: DesignWorkV1['themeModes'][number]) => {
+    const value = opened.current.get(mode.id) ?? (token === undefined ? '#808080'
+      : (mode.id === props.modeId ? props.tokens[token] : undefined) ?? mode.tokens[token] ?? '');
+    opened.current.set(mode.id, value);
+    return value;
+  };
+  const shown = token === undefined ? undefined : props.tokens[token];
+  // Closing puts back what the design holds now, before the canvas paints another mode's values.
+  useLayoutEffect(() => () => {
+    const { token, tokens, onPreview } = latest.current;
+    const value = token === undefined ? undefined : tokens[token];
+    if (token !== undefined && value !== undefined && !saved.current) onPreview(token, value);
+  }, []);
+  /** Shows a value where it is looked at: the swatch, and the canvas for the mode in view. */
+  const show = (modeId: string, value: string) => {
+    if (!wholeColor(value)) return;
+    swatches.current.get(modeId)?.style.setProperty('background', value);
+    if (token !== undefined && modeId === props.modeId) props.onPreview(token, value);
+  };
+  const put = (modeId: string, value: string) => {
+    const input = inputs.current.get(modeId);
+    if (input) input.value = value;
+    show(modeId, value);
+  };
+  const save = () => {
+    const changes: DesignTokenChange[] = [];
+    const id = token ?? `--sc-${slug}`;
+    for (const mode of modes) {
+      const value = inputs.current.get(mode.id)?.value.trim() ?? '';
+      if (token !== undefined && value === start(mode)) continue;
+      if (!wholeColor(value)) {
+        setWrong(mode.id);
+        inputs.current.get(mode.id)?.focus();
+        return;
+      }
+      changes.push({ modeId: mode.id, tokens: { [id]: value } });
+    }
+    saved.current = true;
+    if (changes.length) props.onSave?.(changes, id);
+    props.onClose();
+  };
+  const oklch = shown === undefined || !props.onSave ? null : parseOklch(shown);
+  const channel = (key: 'l' | 'c' | 'h', label: string, max: number, step: number) => {
+    if (!oklch) return null;
+    const move = (next: string) => put(props.modeId, formatOklch({ ...(parseOklch(inputs.current.get(props.modeId)?.value ?? '') ?? oklch), [key]: Number(next) }));
+    return (
+      <div className="dce-tokrow other slider">
+        <span className="nm"><b>{label}</b></span>
+        <DesignLiveRange label={label} value={oklch[key]} min={0} max={max} step={step} unit="" onPreview={move} onCommit={move} />
+      </div>
+    );
+  };
+  const use = useMemo(() => token === undefined ? null : designTokenUse(props.work, token, props.stylesOf), [props.work, props.stylesOf, token]);
   return (
-    <div className="dce-tokcap">
-      {hex ? (
-        <label className="dce-ib dce-colwell" title={say('plugins.design.ui.colour', '{name} colour', { name: props.name })}>
-          <span ref={swatch} className="sw" style={{ background: props.value }} />
-          <input ref={well} key={hex} type="color" aria-label={say('plugins.design.ui.colour', '{name} colour', { name: props.name })} defaultValue={hex} />
+    <form className="dce-tokform" onSubmit={(event) => { event.preventDefault(); if (props.onSave && (token !== undefined || free)) save(); }}
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); } }}>
+      {token === undefined ? (
+        <label className="fld"><span>{say('plugins.design.ui.name2', 'Name')}</span>
+          <span className="dce-f"><i>--</i>
+            <input autoFocus value={name} placeholder="token-name" aria-label={say('plugins.design.ui.tokenName', 'Token name')} aria-invalid={slug !== '' && !free}
+              onChange={(event) => setName(event.target.value)} /></span>
         </label>
-      ) : (
-        <i style={{ background: props.value }} />
-      )}
-      <span className="mono">{props.name}</span>
-      <span className="sp" />
-      <span className="mono v">{designColorLabel(props.value)}</span>
+      ) : null}
+      <div className="vals">
+        {modes.map((mode) => {
+          const title = mode.kind === 'light' ? say('plugins.design.ui.light', 'Light') : mode.kind === 'dark' ? say('plugins.design.ui.dark', 'Dark') : mode.name;
+          return (
+            <div key={mode.id} className="fld">
+              <span>{mode.kind === 'light' ? <DesignIcon name="sun" size={12} /> : mode.kind === 'dark' ? <DesignIcon name="moon" size={12} /> : null}{title}</span>
+              <span className="dce-f">
+                <DesignTokenWell label={say('plugins.design.ui.colour', '{name} colour', { name: title })} value={start(mode)}
+                  swatch={(node) => { if (node) swatches.current.set(mode.id, node); else swatches.current.delete(mode.id); }}
+                  {...(props.onSave ? { onMove: (value: string) => put(mode.id, value) } : {})} />
+                <input ref={(node) => { if (node) inputs.current.set(mode.id, node); else inputs.current.delete(mode.id); }}
+                  className="mono" defaultValue={start(mode)} readOnly={!props.onSave} spellCheck={false} autoComplete="off"
+                  aria-label={say('plugins.design.ui.tokenValue', '{name} value', { name: title })} aria-invalid={wrong === mode.id}
+                  onInput={(event) => { if (wrong) setWrong(null); show(mode.id, event.currentTarget.value.trim()); }} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
       {oklch ? (
-        <div className="dce-oklch" role="group" aria-label={`${props.name} OKLCH`}>
+        <div className="dce-oklch" role="group" aria-label={`${designTokenLabel(token!)} OKLCH`}>
           {channel('l', say('plugins.design.ui.lightness', 'Lightness'), 1, 0.01)}
           {channel('c', say('plugins.design.ui.chroma', 'Chroma'), 0.4, 0.005)}
           {channel('h', say('plugins.design.ui.hue', 'Hue'), 360, 1)}
         </div>
       ) : null}
-    </div>
+      <p>{use?.layers ? say('plugins.design.ui.tokenUsedBy', 'Used by {layers} on {frames}. Changing it repaints them.', {
+        layers: sayCount(use.layers, ['plugins.design.ui.1Layer', '1 layer'], ['plugins.design.ui.layers2', '{count} layers']),
+        frames: sayCount(use.frames, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames']),
+      }) : say('plugins.design.ui.tokenUnused', 'No layer uses it yet.')}</p>
+      {props.onSave ? (
+        <div className="acts">
+          <button type="button" className="dce-btn ghost sm" onClick={props.onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+          {token === undefined
+            ? <button type="submit" className="dce-btn primary sm" disabled={!free}>{say('plugins.design.ui.addToken', 'Add token')}</button>
+            : <button type="submit" className="dce-btn primary sm">{say('plugins.design.ui.saveToken', 'Save token')}</button>}
+        </div>
+      ) : null}
+    </form>
+  );
+}
+
+/** The value's swatch, which opens the platform's picker where the colour has one; each step of the picker is reported. */
+function DesignTokenWell({ label, value, swatch, onMove }: {
+  label: string;
+  value: string;
+  swatch: (node: HTMLElement | null) => void;
+  onMove?: (value: string) => void;
+}) {
+  const well = useRef<HTMLInputElement>(null);
+  const move = useRef(onMove);
+  move.current = onMove;
+  const hex = onMove ? wellHex(value) : null;
+  useEffect(() => {
+    const element = well.current;
+    if (!element) return;
+    const report = () => move.current?.(element.value);
+    element.addEventListener('input', report);
+    return () => element.removeEventListener('input', report);
+  }, [hex]);
+  return (
+    <i className="well">
+      <span ref={swatch} className="sw" style={{ background: value }} />
+      {hex ? <input ref={well} type="color" aria-label={label} title={label} defaultValue={hex} /> : null}
+    </i>
   );
 }
 
@@ -870,27 +971,42 @@ export function DesignSelectionColorsSection(props: {
   );
 }
 
-/** `prop: value;` lines to a style patch (removed lines become null). */
+type DesignCssPatch = Record<string, string | null>;
+
+/** Convert the CSS editor's declarations into ordered edits to one inline style. */
 export function parseDesignCssLines(
   text: string,
   before: readonly Readonly<{ property: string; value: string }>[],
-): Record<string, string | null> | undefined {
-  const next = parseDesignCssDeclarations(text);
-  if (!next) return;
-  const patch: Record<string, string | null> = {};
-  for (const { property } of before)
-    if (!Object.hasOwn(next, property)) patch[property] = null;
-  for (const [property, value] of Object.entries(next))
-    if (before.find((entry) => entry.property === property)?.value !== value)
-      patch[property] = value;
-  return patch;
+): DesignCssPatch[] | undefined {
+  let dropped = false;
+  const next = parseDesignCssDeclarations(text, () => { dropped = true; });
+  if (!next || dropped) return;
+  const previous = new Map(before.map(({ property, value }) => [property, value]));
+  const order = Object.keys(next);
+  const resultingOrder = [
+    ...before.map(({ property }) => property).filter((property) => Object.hasOwn(next, property)),
+    ...order.filter((property) => !previous.has(property)),
+  ];
+  const firstMoved = order.findIndex((property, index) => property !== resultingOrder[index]);
+  // Existing keys keep their position on update, so reinsert the reordered suffix.
+  const reinsert = new Set(firstMoved < 0 ? [] : order.slice(firstMoved));
+  const removals: DesignCssPatch = {};
+  const changes: DesignCssPatch = {};
+  for (const { property } of before) {
+    if (reinsert.has(property)) removals[property] = null;
+    else if (!Object.hasOwn(next, property)) changes[property] = null;
+  }
+  for (const [property, value] of Object.entries(next)) {
+    if (reinsert.has(property) || previous.get(property) !== value) changes[property] = value;
+  }
+  return [removals, changes].filter((patch) => Object.keys(patch).length > 0);
 }
 
 export function DesignOtherStylesSection(props: {
   styles: readonly Readonly<{ property: string; value: string }>[];
   inline: Readonly<Record<string, string>>;
   /** Absent on a read-only canvas: the styles read, Edit CSS is not offered. */
-  onCommit?: (patch: Record<string, string | null>) => void;
+  onCommit?: (patches: DesignCssPatch[]) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -905,12 +1021,12 @@ export function DesignOtherStylesSection(props: {
     setEditing(true);
   };
   const save = () => {
-    const patch = parseDesignCssLines(draft, Object.entries(props.inline).map(([property, value]) => ({ property, value })));
-    if (!patch) {
+    const patches = parseDesignCssLines(draft, Object.entries(props.inline).map(([property, value]) => ({ property, value })));
+    if (!patches) {
       setInvalid(true);
       return;
     }
-    if (Object.keys(patch).length) props.onCommit?.(patch);
+    if (patches.length) props.onCommit?.(patches);
     setEditing(false);
   };
   return (
@@ -964,7 +1080,7 @@ export function DesignOtherStylesSection(props: {
             </button>
           </div>
         </>
-      ) : (
+      ) : props.styles.length === 0 ? null : (
         <div className="dce-css">
           {props.styles.map(({ property, value }) => (
             <div key={property} className="r">
@@ -996,10 +1112,10 @@ export const DESIGN_MARKUP_COLORS: ReadonlyArray<Readonly<{ name: string; value:
   { name: say('plugins.design.ui.blue', 'Blue'), value: '#0A84FF' },
   { name: say('plugins.design.ui.ink2', 'Ink'), value: '#1C1C1E' },
 ];
-export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; value: number }>> = [
-  { name: say('plugins.design.ui.thin', 'Thin'), value: 2 },
-  { name: say('plugins.design.ui.medium', 'Medium'), value: 4 },
-  { name: say('plugins.design.ui.thick', 'Thick'), value: 8 },
+export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; short: string; value: number }>> = [
+  { name: say('plugins.design.ui.thin', 'Thin'), short: 'S', value: 2 },
+  { name: say('plugins.design.ui.medium', 'Medium'), short: 'M', value: 4 },
+  { name: say('plugins.design.ui.thick', 'Thick'), short: 'L', value: 8 },
 ];
 export const DEFAULT_DESIGN_MARKUP_STYLE: DesignMarkupStrokeStyle = { color: DESIGN_MARKUP_COLORS[0]!.value, width: DESIGN_MARKUP_WIDTHS[1]!.value };
 
@@ -1173,6 +1289,8 @@ export function DesignMarkupLayer(props: {
 
 export function DesignMarkupBar(props: {
   count: number;
+  readStatus: MarkupDraftRead['status'];
+  onRetryRead: () => void;
   note: string;
   onNote: (note: string) => void;
   onClear: () => void;
@@ -1183,28 +1301,39 @@ export function DesignMarkupBar(props: {
   /** A phone's selection bar stands under it. */
   raised?: boolean;
 }) {
+  const readable = props.readStatus === 'ready';
+  const unavailable = props.readStatus === 'unavailable';
+  const failure = unavailable ? say('plugins.design.ui.drawingNotLoaded', 'Your drawing couldn’t be loaded.') : props.failure;
+  const actionLabel = unavailable ? say('plugins.design.ui.retry', 'Retry')
+    : props.pending ? say('plugins.design.ui.sending', 'Sending…')
+      : props.waitingForApproval ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval')
+        : failure ? say('plugins.design.ui.retry', 'Retry') : say('plugins.design.ui.tellTheAgent', 'Tell the agent');
   return (
     <div className={`dce-flt dce-markbar${props.raised ? ' raised' : ''}`} role="region" aria-label={say('plugins.design.ui.markup', 'Markup')}>
-      <span className="cnt">
-        <i />
-        {sayCount(props.count, ['plugins.design.ui.1Mark', '1 mark'], ['plugins.design.ui.marks', '{count} marks'])}
-      </span>
-      <input
-        className="dce-prompt"
-        value={props.note}
-        disabled={props.pending || props.waitingForApproval}
-        placeholder={say('plugins.design.ui.sayWhatToChange', 'Say what to change…')}
-        onChange={(event) => props.onNote(event.target.value)}
-      />
-      <button type="button" className="dce-btn ghost" disabled={props.pending} onClick={props.onClear}>
-        {say('plugins.design.ui.clear', 'Clear')}
+      {props.count ? <>
+        <span className="cnt">
+          <i />
+          {sayCount(props.count, ['plugins.design.ui.1Mark', '1 mark'], ['plugins.design.ui.marks', '{count} marks'])}
+        </span>
+        <input
+          className="dce-prompt"
+          value={props.note}
+          disabled={!readable || props.pending || props.waitingForApproval}
+          placeholder={say('plugins.design.ui.sayWhatToChange', 'Say what to change…')}
+          onChange={(event) => props.onNote(event.target.value)}
+        />
+        <button type="button" className="dce-btn ghost" disabled={!readable || props.pending} onClick={props.onClear}>
+          {say('plugins.design.ui.clear', 'Clear')}
+        </button>
+      </> : null}
+      <button type="button" className="dce-btn primary"
+        disabled={!unavailable && (!readable || !props.onSend || props.pending || props.waitingForApproval)}
+        onClick={unavailable ? props.onRetryRead : props.onSend}>
+        {!unavailable ? <DesignIcon name="arrowUp" /> : null}
+        {actionLabel}
       </button>
-      <button type="button" className="dce-btn primary" disabled={!props.onSend || props.pending || props.waitingForApproval} onClick={props.onSend}>
-        <DesignIcon name="arrowUp" />
-        {props.pending ? say('plugins.design.ui.sending', 'Sending…') : props.waitingForApproval ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : props.failure ? say('plugins.design.ui.retry', 'Retry') : say('plugins.design.ui.tellTheAgent', 'Tell the agent')}
-      </button>
-      {props.failure ? <span role="alert">{props.failure}</span> : null}
-      {props.waitingForApproval ? <span role="status">{say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.')}</span> : null}
+      {failure ? <span role="alert">{failure}</span> : null}
+      {readable && props.waitingForApproval ? <span role="status">{say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.')}</span> : null}
     </div>
   );
 }
@@ -1218,8 +1347,7 @@ export function DesignPencilPill(props: {
   const { style } = props;
   return (
     <div className="dce-flt dce-penpill" role="toolbar" aria-label={say('plugins.design.ui.pencil', 'Pencil')}>
-      <span className="lbl"><DesignIcon name="draw" size={14} />{say('plugins.design.ui.drawing2', 'Drawing')}</span>
-      <i className="dce-dv" />
+      <b className="lbl">{say('plugins.design.ui.drawing2', 'Drawing')}</b>
       {DESIGN_MARKUP_COLORS.map((color) => (
         <button
           key={color.value}
@@ -1234,19 +1362,21 @@ export function DesignPencilPill(props: {
         </button>
       ))}
       <i className="dce-dv" />
+      <span className="dce-seg">
       {DESIGN_MARKUP_WIDTHS.map((width) => (
         <button
           key={width.value}
           type="button"
-          className={`wd${style.width === width.value ? ' on' : ''}`}
+          className={style.width === width.value ? 'on' : ''}
           aria-label={say('plugins.design.ui.stroke', '{name} stroke', { name: width.name })}
           aria-pressed={style.width === width.value}
           title={width.name}
           onClick={() => props.onStyle({ ...style, width: width.value })}
         >
-          <i style={{ width: width.value + 4, height: width.value + 4, background: style.color }} />
+          {width.short}
         </button>
       ))}
+      </span>
       <i className="dce-dv" />
       <button type="button" className="dce-btn primary done" title={say('plugins.design.ui.doneEsc', 'Done  Esc')} onClick={props.onDone}>{say('plugins.design.ui.done', 'Done')}</button>
     </div>
@@ -1254,16 +1384,16 @@ export function DesignPencilPill(props: {
 }
 
 export const DESIGN_EDITOR_PARTS_CSS = `
-.dce-penpill{left:50%;top:12px;transform:translateX(-50%);height:40px;border-radius:20px;display:flex;align-items:center;gap:2px;padding:0 4px 0 12px;white-space:nowrap}
-.dce-penpill .lbl{display:inline-flex;align-items:center;gap:6px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);color:var(--dce-text2);margin-right:2px}
+/* Drawing stands where the tools were: the pencil has the toolbar to itself until Done. */
+.dce-penpill{left:50%;bottom:16px;transform:translateX(-50%);height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 6px 0 14px;white-space:nowrap}
+.dce-penpill .lbl{font-size:var(--dce-body-size);font-weight:var(--dce-semi);margin-right:6px}
 .dce-penpill .dce-dv{margin:0 6px;height:18px}
-.dce-penpill .sw,.dce-penpill .wd{width:28px;height:28px;border-radius:14px;display:grid;place-items:center}
-.dce-penpill .sw i{width:16px;height:16px;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent)}
-.dce-penpill .wd i{border-radius:50%}
-.dce-penpill .sw:hover:not(.on),.dce-penpill .wd:hover:not(.on){background:var(--dce-row-sel)}
-.dce-penpill .sw.on{box-shadow:0 0 0 2px var(--dce-sel)}
-.dce-penpill .wd.on{background:var(--dce-row-sel)}
-.dce-penpill .done{height:32px;border-radius:16px;margin-left:2px}
+.dce-penpill .sw{width:30px;height:30px;border-radius:15px;display:grid;place-items:center}
+.dce-penpill .dce-seg button{flex:none;width:30px;padding:0}
+.dce-penpill .sw i{width:22px;height:22px;border-radius:11px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent)}
+.dce-penpill .sw:hover:not(.on){background:var(--dce-row-sel)}
+.dce-penpill .sw.on{box-shadow:inset 0 0 0 2px var(--dce-sel)}
+.dce-penpill .done{height:36px;border-radius:18px;margin-left:2px}
 .dce [hidden]{display:none!important}
 .dce-count{margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;display:inline-grid;place-items:center;font-style:normal;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);color:var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 14%,transparent)}
 .dce-levels{display:flex;align-items:center;gap:4px;min-height:44px;padding:0 10px 0 8px;border-bottom:1px solid var(--dce-divider);flex:none;flex-wrap:wrap}
@@ -1306,6 +1436,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-ttitle .dce-crumbw{max-width:100%;min-width:0}
 .dce-ttitle button.dce-title{max-width:100%;min-width:0}
 .dce-ttitle span{font-size:var(--dce-micro-size);line-height:14px;color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dce-ttitle .dce-title > span{font-size:inherit;line-height:inherit;color:inherit}
 .dce-tquick{left:16px;right:16px;bottom:92px;height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 4px}
 .dce-tquick button{flex:1;height:40px;border-radius:20px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:var(--dce-label-size);font-weight:var(--dce-semi);white-space:nowrap}
 .dce-tquick button.ask{flex:1.2;background:var(--dce-text);color:var(--dce-base)}
@@ -1323,7 +1454,11 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-sheet .grab i{width:36px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--dce-text) 20%,transparent)}
 .dce-sheet .sbody{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px}
 /* The sheet body already owns the 16 px gutter; the Inspector body inside it adds none */
-.dce-sheet .dce-ibody{padding:0 0 16px}
+.dce-sheet .dce-ibody{margin:0 -16px;padding:0 16px 16px}
+/* Under the tabs, the layer this sheet changes */
+.dce-sheet .dce-itabs{order:-1}
+.dce-sheet .dce-ih{flex:none;padding:0 0 10px;border-bottom:1px solid var(--dce-divider)}
+.dce-sheet .dce-ih .g{display:none}
 .dce-sheethead{display:flex;align-items:center;gap:8px;height:40px;flex:none}
 .dce-sheethead :is(b,h2){flex:1;font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
 .dce-sheethead h2{margin:0;min-width:0;overflow-wrap:anywhere}
@@ -1343,10 +1478,9 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-touch .dce-seg button{height:32px;font-size:15px}
 .dce-touch .dce-itabs{margin:0 0 10px}
 /* tokens body */
-.dce-tokhead{display:flex;align-items:center;gap:8px;height:40px}
-.dce-tokhead .t{flex:1;font-size:var(--dce-body-size);font-weight:var(--dce-semi);color:var(--dce-text2)}
-.dce-tokhead .t .n{color:var(--dce-text3);font-weight:var(--dce-regular);margin-left:4px}
-.dce-tokhead .dce-dir button{width:30px;height:26px}
+.dce-toktheme .dce-seg,.dce-tokview{flex:none;width:fit-content}
+.dce-toktheme .dce-seg button,.dce-tokview button{flex:none}
+.dce-tokmodes{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3)}
 .dce-toklist{display:flex;flex-direction:column;margin:0 -6px}
 .dce-tokrow{display:flex;align-items:center;gap:10px;height:28px;padding:0 6px;border-radius:6px;width:100%;text-align:left}
 .dce-tokrow:hover,.dce-tokrow.on{background:var(--dce-row-sel)}
@@ -1357,16 +1491,28 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tokens.phone .dce-tokrow{height:32px}
 .dce-tokens.phone .dce-tokrow .sw{width:24px;height:24px;border-radius:6px}
 .dce-tokens.phone .dce-tokrow .n{font-size:14px}
-.dce-tokcap{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:30px;font-size:var(--dce-label-size)}
-.dce-tokcap .dce-colwell .sw{width:16px;height:16px}
-.dce-oklch{flex-basis:100%;display:grid;gap:2px}
+.dce-tokform{display:grid;gap:10px;padding:12px;border-radius:10px;background:color-mix(in srgb,var(--dce-text) 4%,transparent);font-size:var(--dce-meta-size)}
+.dce-toklist .dce-tokform{margin:6px 6px 10px}
+.dce-tokform .fld{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dce-tokform .fld > span:first-child{display:flex;align-items:center;gap:4px;font-weight:var(--dce-semi);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-tokform .dce-f{height:32px;background:var(--dce-base)}
+.dce-tokform .dce-f input{font-size:var(--dce-meta-size)}
+.dce-tokform .dce-f:has(input[aria-invalid=true]){box-shadow:inset 0 0 0 1.5px var(--happier-plugin-color-red,#d64545)}
+.dce-tokform .vals{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
+.dce-tokform .well{position:relative;display:grid;flex:none}
+.dce-tokform .well .sw{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-tokform .well input{position:absolute;inset:-8px -4px;width:calc(100% + 8px);height:calc(100% + 16px);opacity:0;cursor:pointer}
+.dce-tokform .well:focus-within .sw{box-shadow:0 0 0 1.5px var(--dce-base),0 0 0 3px var(--dce-sel)}
+.dce-tokform p{margin:0;line-height:var(--dce-meta-line);color:var(--dce-text3)}
+.dce-tokform .acts{display:flex;justify-content:flex-end;gap:6px}
+.dce-oklch{display:grid;gap:2px}
 .dce-oklch .dce-tokrow.other.slider{padding:2px 0}
-.dce-tokcap i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
-.dce-tokcap .sp{flex:1}.dce-tokcap .v{color:var(--dce-text3);font-size:var(--dce-meta-size)}
-.dce-tokgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:4px 0 12px}
-.dce-tokgrid button{aspect-ratio:1;border-radius:10px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
-.dce-tokgrid button.on{box-shadow:0 0 0 2px var(--dce-base),0 0 0 4px var(--dce-text)}
-.dce-tokother{border-top:1px solid var(--dce-divider);margin-top:6px;padding-top:6px}
+.dce-tokgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.dce-tokgrid button{display:flex;flex-direction:column;gap:4px;min-width:0;text-align:left}
+.dce-tokgrid i{display:block;width:100%;aspect-ratio:1;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 10%,transparent)}
+.dce-tokgrid button.on i{box-shadow:0 0 0 2px var(--dce-base),0 0 0 4px var(--dce-text)}
+.dce-tokgrid span{font-size:var(--dce-micro-size);color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-tokother{padding-top:6px}
 .dce-tokother .dce-tokrow.other{height:auto;padding:6px}
 .dce-tokrow .nm{flex:1;display:flex;flex-direction:column}
 .dce-tokrow .nm b{font-weight:var(--dce-regular);font-size:var(--dce-body-size)}
@@ -1411,12 +1557,13 @@ input[type=range].dce-range::-moz-range-thumb{box-sizing:border-box;width:var(--
 .dce-markbar .dce-btn{height:44px;border-radius:12px;justify-content:center}
 .dce-markbar .dce-btn.primary{flex:1 1 0}
 .dce-markbar>[role]{flex:1 0 100%}
-.dce-penpill{top:64px}
-.dce-penpill .lbl,.dce-penpill .lbl+.dce-dv{display:none}
+.dce-penpill{padding-left:6px}
+.dce-penpill .lbl{display:none}
 }
 /* A Board card on a phone: every ink and every word stays inside it. */
 @media (max-width:360px){
-.dce-penpill .sw,.dce-penpill .wd{width:24px;height:24px}
+.dce-penpill .sw{width:26px;height:26px}
+.dce-penpill .dce-seg button{width:26px}
 .dce-penpill .dce-dv{margin:0 3px}
 .dce-tquick button{flex:1 1 auto}
 .dce-tquick button.ask{flex:1 1 auto;padding:0 10px}

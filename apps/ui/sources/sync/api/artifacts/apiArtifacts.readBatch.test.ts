@@ -48,11 +48,16 @@ describe('Artifact read acquisition', () => {
         const issued: unknown[] = [];
         const release = createDeferred<void>();
         const artifact = { id: ids[0]!, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
-            publicAudience: 'none', header: encodePlainArtifactStoredContent({ title: 'Header' }),
+            publicAudience: 'none', sharedWithOthers: false, header: encodePlainArtifactStoredContent({ title: 'Header' }),
             headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             seq: 1, createdAt: 1, updatedAt: 1 };
-        const readTransport = capturedRead(async (_path, init) => {
+        const readTransport = capturedRead(async (path, init) => {
             const input = JSON.parse(String(init?.body));
+            expect(path).toBe('/v1/artifacts/read');
+            expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json; artifact-audience=1');
+            if (input.projection !== 'headers') {
+                expect(new Headers(init?.headers).get('Accept')).toBe('application/json; artifact-census=optional');
+            }
             issued.push(input);
             await release.promise;
             return input.projection === 'headers'
@@ -88,6 +93,8 @@ describe('Artifact read acquisition', () => {
             expect(headerItems[0]).not.toHaveProperty('recipientCensus');
             expect(headerItems[0]).not.toHaveProperty('artifact.body');
             expect(fullItems[0]).toHaveProperty('artifact.body');
+            expect(headerItems[0]).toHaveProperty('artifact.sharedWithOthers', false);
+            expect(fullItems[0]).toHaveProperty('artifact.sharedWithOthers', false);
             // Each public caller is admitted; owned partitions do not re-admit IDs.
             expect(admittedItems).toBe(3);
         } finally { entry.mockRestore(); partition.mockRestore(); }

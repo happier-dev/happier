@@ -1,8 +1,8 @@
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema, WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
-import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
@@ -18,7 +18,7 @@ import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
 import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
+import { toWorkflowClaimForCoordination, type WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { readWorkflowPaidWorkAction } from '@/daemon/workflows/paidWorkAction';
 import { isWorkflowJsonObject } from '@/daemon/workflows/workflowValues';
 import { createAutomationStoredContentReader } from '@/daemon/workflows/openAutomationStoredContent';
@@ -59,6 +59,7 @@ type AutomationV3RunFailureSettlement = Readonly<{
   producedSessionId?: string | null;
   errorCode: string;
   terminalState?: 'skipped';
+  pressedWorkflowRun?: boolean;
   errorDetailEnvelope: string | null;
   errorMessage?: never;
 }>;
@@ -220,7 +221,7 @@ export async function executeClaimedRun(params: {
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
   acquireMachineStartCapacity?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['acquireMachineStartCapacity'];
   /** Applies this computer's own unfinished creation setup; its failure ends the Run before any work starts. */
-  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => Promise<ActionExecuteFailure | null>;
+  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => ReturnType<typeof import('@/machines/setup/managedCreationSetup').finishOwnCreationSetup>;
   claimed: ClaimableRunPayload;
 }): Promise<ExecuteClaimedRunResult> {
   const {
@@ -248,6 +249,14 @@ export async function executeClaimedRun(params: {
   }
   const isCurrent = () => !executionController.signal.aborted;
   const claimedAutomationId = claimed.run.automationId;
+  const scopedStart = Boolean(claimed.pressedWorkflowStart || claimed.keptStart);
+  const settleScopedStart = async (result: WorkflowClaimCoordinationResult) => {
+    if (!isCurrent() || !('admission' in result || 'preInitializationFailure' in result)) return;
+    const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
+      : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+    await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
+      accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
+  };
   const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('preInitializationFailure' in result)) return;
     if ('recipientReason' in result && !isDirectWorkflowRunClaim(claimed)) {
@@ -291,6 +300,7 @@ export async function executeClaimedRun(params: {
         attempt,
         leaseDurationMs,
         renewalDeadlineAtMs,
+        ...(scopedStart ? { pressedWorkflowRun: true } : {}),
         signal,
         onProgress,
       });
@@ -325,23 +335,16 @@ export async function executeClaimedRun(params: {
       if (isDirectWorkflowRunClaim(claimed)) {
         if (!params.coordinateWorkflowRun) throw new Error('Workflow Run coordinator is unavailable');
         const result = await params.coordinateWorkflowRun({
-          runId: claimed.run.id,
-          attempt: claimed.run.attempt,
-          expectedRevision: claimed.run.revision,
-          ...(claimed.run.workflowResumeRequestedRevision === undefined ? {} : {
-            workflowResumeRequestedRevision: claimed.run.workflowResumeRequestedRevision,
-          }),
-          accountCurrentness: claimed.accountCurrentness,
-          acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
-          ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
+          ...toWorkflowClaimForCoordination(claimed),
           registerReviewHoldRefresh: params.registerReviewHoldRefresh,
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
-        await settleUninitializedRun(result);
+        if (scopedStart) await settleScopedStart(result);
+        else await settleUninitializedRun(result);
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
-      if (params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
+      if (!scopedStart && params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
         const failure = await params.finishOwnCreationSetup(claimed.run.id, executionController.signal);
         if (failure) await failV3ClaimedRunBeforeStart({
           machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
@@ -352,53 +355,38 @@ export async function executeClaimedRun(params: {
         if (failure || !isCurrent()) return { custodySettled: isCurrent() };
       }
       const coordinateAutomationRun = async (
-        definitionEnvelope: string,
         inlineAutomationAction?: WorkflowClaimForCoordination['inlineAutomationAction'],
       ) => {
         if (!params.coordinateWorkflowRun) {
           throw new Error('Workflow Run coordinator is unavailable');
         }
         const result = await params.coordinateWorkflowRun({
-          runId: claimed.run.id,
-          automationId: claimed.run.automationId,
-          automationName: claimed.automation.name,
-          attempt: claimed.run.attempt,
-          expectedRevision: claimed.run.revision,
-          ...(claimed.run.workflowResumeRequestedRevision === undefined ? {} : {
-            workflowResumeRequestedRevision: claimed.run.workflowResumeRequestedRevision,
-          }),
-          accountCurrentness: claimed.accountCurrentness,
-          definitionEnvelope,
+          ...toWorkflowClaimForCoordination(claimed),
           ...(inlineAutomationAction ? { inlineAutomationAction } : {}),
-          acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
-          ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
-          workflowDefinitionId: claimed.automation.workflowDefinitionId,
-          scopeSessionId: claimed.automation.scopeSessionId,
-          causeWorkDepth: claimed.run.causeWorkDepth,
-          lastSucceededRun: claimed.run.lastSucceededRun,
-          automationEvidenceEnvelope: claimed.run.automationEvidenceEnvelope,
-          ...(claimed.run.triggerDefinitionEnvelope !== undefined
-            ? { triggerDefinitionEnvelope: claimed.run.triggerDefinitionEnvelope }
-            : {}),
-          automationCause: claimed.run.cause,
-          ...(claimed.run.invokedByOwner ? { invokedByOwner: true } : {}),
           registerReviewHoldRefresh: params.registerReviewHoldRefresh,
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
+        if (scopedStart) {
+          await settleScopedStart(result);
+          return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        }
         await settleUninitializedRun(result);
         if ('admission' in result && result.admission === 'refused') {
           const previewSaveRequired = result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && result.stage === 'preview_source';
+          const issueFields = result.workflowActionInputFields === undefined ? '' : ` (${result.workflowActionInputFields.join(', ')})`;
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
             ? result.agentInstallErrorCode === undefined ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
               : `Could not install the selected Agent on this Machine (${result.agentInstallErrorCode})`
-            : result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
-              ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
-              : result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1
-                ? previewSaveRequired ? 'Open the Environment and change a Previews setting, for example turn Previews off and on.'
-                  : 'Open the Trigger and save it.'
-                : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
-          const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
+            : readWorkflowProjectFilesCopyProblemCopyV1(result.reason)?.text ?? (
+              result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
+                ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
+                : result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1
+                  ? previewSaveRequired ? 'Open the Environment and change a Previews setting, for example turn Previews off and on.'
+                    : 'Open the Trigger and save it.'
+                  : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}${issueFields}`
+            );
+          const failureCause: ActionFailureCauseV1 | undefined = result.failureCause ?? (result.targetUnavailableReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
             ...(result.agentInstallErrorCode === undefined ? {} : { nativeErrorReason: result.agentInstallErrorCode }),
             diagnostic: { reason: result.targetUnavailableReason,
@@ -410,7 +398,7 @@ export async function executeClaimedRun(params: {
             workflowInputReason: result.workflowInputReason,
           } : previewSaveRequired ? {
             phase: WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, errorClass: 'Error', errorCode: result.reason, httpStatus: null,
-          } : undefined;
+          } : undefined);
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
@@ -418,7 +406,7 @@ export async function executeClaimedRun(params: {
             errorCode: result.reason,
             ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
-            errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
+            errorMessage: `${result.message ?? refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });
         }
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
@@ -468,7 +456,7 @@ export async function executeClaimedRun(params: {
             await fail('invalid_input', 'Paid Automation Action input must be an object');
             return { custodySettled: isCurrent() };
           }
-          return await coordinateAutomationRun(executionInputEnvelope, {
+          return await coordinateAutomationRun({
             actionId, input: materialized.target.input,
             triggerEvidence: openedContent?.triggerEvidence
               ?? (recipe.triggerEvidence?.t === 'plain' ? recipe.triggerEvidence.v : null),
@@ -500,9 +488,7 @@ export async function executeClaimedRun(params: {
       }
       if (claimed.run.recipeKind === 'workflow-v2'
         || (claimed.run.recipeKind === 'legacy' && claimed.run.executionInputEnvelope !== null)) {
-        const definitionEnvelope = claimed.run.executionInputEnvelope;
-        if (definitionEnvelope === null) throw new Error('Workflow Run definition is unavailable');
-        return await coordinateAutomationRun(definitionEnvelope);
+        return await coordinateAutomationRun();
       }
       // Definitions convert through the Account owner. Already-frozen ordinary
       // predecessor input enters that same Workflow admission owner above;
@@ -530,7 +516,9 @@ export async function executeClaimedRun(params: {
           || error instanceof RangeError
           || error instanceof URIError
           || error instanceof EvalError;
-        if (deterministicDefect && !isDirectWorkflowRunClaim(claimed)) {
+        if (deterministicDefect && scopedStart && !isDirectWorkflowRunClaim(claimed)) {
+          await settleScopedStart({ state: 'failed', reason: 'admission_unavailable', admission: 'refused' }).catch(() => undefined);
+        } else if (deterministicDefect && !isDirectWorkflowRunClaim(claimed)) {
           try {
             const defectMessage = (error.message.trim().length > 0
               ? `${error.name}: ${error.message.trim()}`

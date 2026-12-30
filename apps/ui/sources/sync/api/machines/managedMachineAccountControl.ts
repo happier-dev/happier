@@ -1,11 +1,14 @@
-import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createUiConnectedAccountMetadataSource } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
-import { ManagedMachineControllerError, createManagedNativeObservationWait, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedDeleteConnections,
+import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { ManagedMachineControllerError, createManagedNativeObservationWait, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedControlConnections,
     assertManagedPowerIntentConfirmed, executeManagedMachinePowerIntent, projectManagedDeleteTailnetWarning, settleManagedMachineResize, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import { ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
     ManagedControllerMachineOutputV1Schema, ManagedControllerResizeReportV1Schema, ManagedOpaquePresetResizeInputV1Schema,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isManagedHomeOwnedControlV1, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -16,11 +19,14 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@
 import { readMachineRows } from './machineRowsApi';
 import { createUiManagedAccountHome, createUiManagedAccountHomeRequest,
     normalizeUiManagedAccountMachine } from './managedMachineAccountHome';
-import { createUiManagedAccountNative, readUiManagedAccountAdmission } from './managedMachineAccountNative';
+import { createUiManagedAccountNative, readUiManagedAccountControlAdmission } from './managedMachineAccountNative';
 import { createUiManagedAccountCredential } from './managedMachineAccountCredential';
 import { hydrateUiManagedOpaquePreset, isUiManagedOpaquePresetCarrier,
     type UiManagedOpaquePresetHydration } from './managedMachineAccountAcquire';
 import { log } from '@/log';
+import { BrokerJobSuccessV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { signInstalledBrokerPress, withInstalledBrokerJobSigningSeed } from '@/sync/ops/actions/actionAccountAutomationArming';
 
 type Control = Readonly<{ action: 'machines.managed.resize'; input: ManagedMachineActionInputV1<'machines.managed.resize'> }>
     | Readonly<{ action: 'machines.managed.power.set'; input: ManagedMachineActionInputV1<'machines.managed.power.set'> }>
@@ -60,6 +66,39 @@ export async function executeUiManagedAccountControl(params: Readonly<{
         const admission = await post('admit-control', ManagedControlAdmissionInputV1Schema.parse({ ...control, requestId }),
             ManagedAdmissionOutputV1Schema);
         const admittedMachine = admission.machine;
+        if ('brokerRentalControl' in admission && admission.brokerRentalControl) {
+            const rental = admission.brokerRentalControl;
+            const { command, entryDigest } = rental;
+            const requestedCommand = control.action === MANAGED_DELETE_ACTION_ID_V1 && control.input.when === 'now' ? 'delete'
+                : control.action === MANAGED_POWER_SET_ACTION_ID_V1 && control.input.when === 'now'
+                    && (control.input.intent === 'start' || control.input.intent === 'resume') ? 'wake' : null;
+            if (command !== requestedCommand || !('managedId' in control.input)
+                || admittedMachine.id !== control.input.managedId) return failure('broker_operation_unavailable');
+            const binding = bindUiBrokerAccount(params.account, params.signal);
+            if (binding.kind !== 'bound' || binding.broker.pin.homeId !== control.input.homeId) return failure('broker_signer_unavailable');
+            const { pin, authority, post: send } = binding.broker;
+            const operand = {
+                kind: 'rental-control', command, managedIds: [control.input.managedId],
+                ...(rental.command === 'wake' ? { lease: rental.lease } : {}),
+            };
+            const signing = await authority();
+            const issuedAt = Date.now();
+            const job = await withInstalledBrokerJobSigningSeed(signing, false, (homeId, seed) => signInstalledBrokerPress(seed, {
+                v: 1, brokerId: pin.brokerId, homeId, operationId: requestId, actionId: control.action,
+                requester: { accountId: params.account.accountId, sessionId: null },
+                issuedAt, expiresAt: issuedAt + pin.proofLifetimeMs,
+            }, operand, [entryDigest]));
+            if (!job) return failure('broker_signer_unavailable');
+            try {
+                if (!BrokerJobSuccessV1Schema.safeParse(await send(HOME_BROKER_JOBS_PATH_V1, job)).success) {
+                    return failure('broker_operation_unavailable');
+                }
+            } catch (error) {
+                return parseActionExecuteFailure(error) ?? failure('broker_operation_unavailable');
+            }
+            return { ok: true, result: { kind: 'accepted', managedId: admittedMachine.id, intentRevision: admittedMachine.intentRevision,
+                ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } };
+        }
         // Home's hosted worker performs a funded row's Start, Stop and cleanup. A computer nobody made yet is gone with the Delete itself.
         if (control.action === MANAGED_DELETE_ACTION_ID_V1 && admittedMachine.allocation === 'confirmed-absent' || isManagedHomeOwnedControlV1(admittedMachine, control.action, control.input)) {
             return { ok: true, result: { kind: 'accepted', managedId: admittedMachine.id, intentRevision: admittedMachine.intentRevision,
@@ -113,16 +152,26 @@ export async function executeUiManagedAccountControl(params: Readonly<{
                 ...(warning ? { warning } : {}),
                 ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } });
             if (machine.desiredWhen !== 'now') return accepted();
-            const admitted = readUiManagedAccountAdmission(params.context, machine);
+            const admitted = opaque?.admission ?? readUiManagedAccountControlAdmission(params.account, machine);
             const client = createUiManagedAccountHome({ ...params, requestId, provisioner: admitted.provisioner,
                 ...(opaque === null ? {} : { normalizer: opaque.normalizer }) });
             const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
             const native = createUiManagedAccountNative({ ...params, requestId }, admitted, () => machine, () => undefined, credential);
-            const deleteInvoke = withManagedDeleteConnections(native.invoke, () => machine,
-                params.account.accountLifetime.scope.accountId === machine.custodianAccountId ? createUiConnectedAccountMetadataSource(params.account) : undefined);
+            const controlInvoke = withManagedControlConnections(native.invoke, () => machine,
+                params.account.accountLifetime.scope.accountId === machine.custodianAccountId ? {
+                    listAccounts: createUiConnectedAccountMetadataSource(params.account).listAccounts,
+                    async readConfigurationValues(profile, signal) {
+                        const persistence = createUiConnectedAccountCredentialPersistence(params.account, signal);
+                        const row = await persistence.readConfiguration(profile.ref);
+                        if (!row || row.revisionSemantics !== 'revisioned' || row.configurationRevision !== profile.configurationRevision
+                            || row.target.kind !== 'account' || !sameQualifiedConnectedAccountRef(row.target.ref, profile.ref)) return;
+                        const opened = await persistence.content.open('configuration', undefined, row.configurationContent);
+                        return parseConnectedAccountConfigurationRecordContent(opened, row.configurationRevision, 'account').values;
+                    },
+                } : undefined);
             if (control.action === MANAGED_DELETE_ACTION_ID_V1) {
                 machine = await prepareManagedMachineDeleteIntent({ machine, requestId, provisioner: admitted.provisioner,
-                    home: client.home, invoke: deleteInvoke, signal: params.signal });
+                    home: client.home, invoke: controlInvoke, signal: params.signal });
                 if (machine.allocation === 'confirmed-absent') return accepted();
             }
             const submitted = await post('submit-intent', client.home.correlation(machine), ManagedControllerSubmitOutputV1Schema);
@@ -136,14 +185,14 @@ export async function executeUiManagedAccountControl(params: Readonly<{
             if (control.action === MANAGED_DELETE_ACTION_ID_V1) {
                 const warning = submitted.submitted && machine.enrolledMachineId
                     ? await readPublishedDeleteTailnetWarning(params.account, machine.enrolledMachineId, params.signal) : undefined;
-                machine = await settleManagedMachineDeleteIntent({ machine, invoke: deleteInvoke, io: { signal: params.signal },
+                machine = await settleManagedMachineDeleteIntent({ machine, invoke: controlInvoke, io: { signal: params.signal },
                     report: async deletion => machine = await client.home.row('report-intent', { ...correlation, ...deletion }, null),
                     onNativeFailureReportError: error => log.log(JSON.stringify(projectActionFailureCauseV1(error, control.action))),
                 });
                 return accepted(warning);
             }
             const power = await settleManagedNativeIntent({
-                invoke: () => executeManagedMachinePowerIntent({ machine, invoke: native.invoke,
+                invoke: () => executeManagedMachinePowerIntent({ machine, invoke: controlInvoke,
                     guestStartup: { transport: admitted.provisioner.bootstrapTransport },
                     io: { signal: params.signal }, waitForObservation: createManagedNativeObservationWait(params.signal) }),
                 report: async outcome => { machine = await client.home.row('report-intent', { ...correlation, ...outcome }, null); },

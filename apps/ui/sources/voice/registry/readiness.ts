@@ -8,6 +8,7 @@ import { resolveVoiceDeviceSpeechRolePath } from '@/voice/settings/resolveVoiceP
 import type { VoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
 import type { VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
 import type { VoiceSelectedAgentRuntimeReadiness } from '@/voice/agent/projectVoiceAgentSelection';
+import { getBundledDirectSpeech } from './internalContributions';
 
 import {
   type VoiceProviderRegistry,
@@ -16,8 +17,10 @@ import {
 } from './providerRegistry';
 
 export type VoiceReadinessFact = 'ready' | 'missing' | 'installing' | 'incompatible' | 'unknown';
+export type VoiceModelReadinessFact = VoiceReadinessFact | 'language_unavailable';
 export type VoiceServerFeatureReadinessFact = VoiceReadinessFact | 'policy_disabled';
-export type VoiceCredentialReadinessFact = VoiceReadinessFact | 'approval_required';
+/** `machine_required`: only a Machine can use this key, and none is reachable. */
+export type VoiceCredentialReadinessFact = VoiceReadinessFact | 'approval_required' | 'machine_required';
 export type VoiceProviderCredentialSourceKind = 'none' | 'savedSecret' | 'connectedAccount';
 export type VoiceSettingsReadinessFact =
   | 'ready'
@@ -35,7 +38,7 @@ export type VoiceRoleReadinessFacts = Readonly<{
   /** Canonical endpoint-policy fact, including exact-origin + selected-machine-bound consent. */
   endpoint?: VoiceReadinessFact;
   runtime?: VoiceSelectedAgentRuntimeReadiness;
-  model?: VoiceReadinessFact;
+  model?: VoiceModelReadinessFact;
 }>;
 
 export type VoiceRoleReadiness = Readonly<{
@@ -132,7 +135,7 @@ export function projectVoiceReadinessRequirement(
   role: VoiceReadinessRole,
   providerId: string,
   requirement: VoiceReadinessRequirement,
-  fact: VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceSelectedAgentRuntimeReadiness | undefined,
+  fact: VoiceModelReadinessFact | VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceSelectedAgentRuntimeReadiness | undefined,
 ): VoiceRoleReadiness | null {
   if (fact === 'ready') return null;
   if (requirement === 'server_feature' && fact === 'policy_disabled') {
@@ -154,6 +157,9 @@ export function projectVoiceReadinessRequirement(
     }
     return result(role, providerId, 'needs_setup', `${requirement}_missing`, RECOVERY_BY_REQUIREMENT[requirement]);
   }
+  if (requirement === 'model' && fact === 'language_unavailable') {
+    return result(role, providerId, 'incompatible', fact, 'switch_provider');
+  }
   if (fact === 'incompatible') {
     return result(role, providerId, 'incompatible', `${requirement}_incompatible`, RECOVERY_BY_REQUIREMENT[requirement]);
   }
@@ -167,16 +173,17 @@ export function resolveVoiceConversationAdapterMachineReadiness(input: Readonly<
   entry: VoiceProviderRegistryEntry | null;
   role: VoiceReadinessRole;
   executionMachine: VoiceReadinessFact | undefined;
+  credentialSourceKind?: VoiceProviderCredentialSourceKind | null;
 }>): VoiceRoleReadiness | null {
   // The adapter-only admission path has no selected-mode requirements yet. Placement
   // still comes from the same owner as the full Settings/readiness projection.
-  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, null, [])?.includes('execution_machine')) return null;
+  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, input.credentialSourceKind, [])?.includes('execution_machine')) return null;
   return projectVoiceReadinessRequirement(input.role, input.entry.providerId, 'execution_machine', input.executionMachine);
 }
 
 /** Sole owner for descriptor and selected-mode requirement projection. */
 export function projectVoiceProviderRequirements(
-  entry: Pick<VoiceProviderRegistryEntry, 'kind' | 'source' | 'requirements' | 'requirementsByMode'>,
+  entry: VoiceProviderRegistryEntry,
   modeId: string | null | undefined,
   credentialSourceKind?: VoiceProviderCredentialSourceKind | null,
   settingsRequirements?: readonly VoiceReadinessRequirement[],
@@ -186,8 +193,19 @@ export function projectVoiceProviderRequirements(
     : !modeId || !Object.prototype.hasOwnProperty.call(entry.requirementsByMode, modeId)
       ? null
       : entry.requirementsByMode[modeId] ?? null);
+  // A bundled client can prepare directly with an admitted SavedSecret. The
+  // credential owner still enforces the recipient, policy and actual use route.
+  const preparesWithOwnKey = credentialSourceKind === 'savedSecret'
+    && entry.source.kind === 'bundled' && entry.kind === 'voice.conversation-provider.v1'
+    && entry.declaration?.kind === 'conversation'
+    && entry.declaration.credentials?.sources.some(source => source.kind === 'savedSecret'
+      && source.operationProjections?.some(operation =>
+        operation.kind === 'recipientCredential' && operation.phase === 'prepare'));
   const requiresMachine = credentialSourceKind === 'connectedAccount'
-    || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in');
+    || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in' && !preparesWithOwnKey);
+  if (!requiresMachine && declaredRequirements?.includes('execution_machine') && getBundledDirectSpeech(entry)) {
+    return declaredRequirements.filter(requirement => requirement !== 'execution_machine');
+  }
   if (!declaredRequirements || !requiresMachine) {
     return declaredRequirements;
   }
@@ -248,7 +266,9 @@ function resolveVoiceRoleReadinessInternal(
         ...(entry.providerSettings?.connectedServicesBinding ? ['credential'] as const : []),
       ])))
     : declaredRequirements;
-  for (const requirement of requirements) {
+  for (const declared of requirements) {
+    const requirement = declared === 'credential' && input.facts.credential === 'machine_required'
+      ? 'execution_machine' : declared;
     const projected = projectVoiceReadinessRequirement(
       input.role,
       input.providerId,

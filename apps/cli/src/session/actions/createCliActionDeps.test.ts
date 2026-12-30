@@ -230,6 +230,28 @@ afterEach(() => {
 });
 
 describe('workspace sync read Action transport', () => {
+  it('lists an explicit controller without querying Project topology', async () => {
+    const readRows = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Project rows unavailable'));
+    const result = {
+      controllerMachineId: 'machine-a', sets: [], relationships: [], remoteRelationships: [], discoveryAvailable: true,
+      membership: { workspaceRefId: null, found: null },
+    };
+    callMachineRpc.mockResolvedValueOnce(result);
+    const deps = createCliActionDeps({
+      token: 'token', credentials: { token: 'token', encryption: null },
+      serverId: 'server-a', serverIdentityId: 'server-a', serverHttpBaseUrl: 'https://server-a.example.test',
+      sessionId: 'session-c', mode: 'plain', ctx: null,
+      rawSession: { machineId: 'machine-a', path: '/c', metadata: {} },
+    });
+    const signal = new AbortController().signal;
+    await expect(deps.workspaceSyncRelationshipsList?.({ input: { controllerMachineId: 'machine-a' }, signal }))
+      .resolves.toEqual(result);
+    expect(readRows).not.toHaveBeenCalled();
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, request: {}, signal,
+    }));
+  });
+
   it('routes a clean spoke to its current hub for all three reads', async () => {
     readSettings.mockResolvedValue({ servers: {} });
     onTestFinished(() => { readSettings.mockReset(); });
@@ -819,7 +841,10 @@ import {
   projectSessionInitialAccessEnvelopeHostErrorResult,
 } from './createCliActionDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
-import { SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
+import { readSessionInitialAccessServerError, SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
+import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
+import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import {
   registerCurrentSessionUiBinding,
   type CurrentSessionCapabilityBinding,
@@ -1607,6 +1632,11 @@ describe('createCliActionDeps hook dispatch', () => {
     });
     expect(listSessions).toHaveBeenCalledWith({
       credentials,
+      contributionAccountCredentials: credentials,
+      contributionRegistry: undefined,
+      happyHomeDir: undefined,
+      includeResumeStatus: undefined,
+      serverFeaturesSnapshot: undefined,
       query,
       view: 'summary',
       includeSystem: false,
@@ -2839,9 +2869,25 @@ describe('createCliActionDeps hook dispatch', () => {
       source: { encryptionMode: 'plain', metadata: '{}' }, seed: { status: 'unavailable', reason: 'seed_budget_too_small' },
       expected: { type: 'error', code: 'spawn_failed', retryable: true, launchError: expect.objectContaining({
         kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST }) } },
+    { label: 'a source with unavailable owner metadata',
+      source: { encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: '{"v":1}', ownerMetadata: null },
+      seed: { status: 'seeded', seedDraft: 'Source dialog', dialog: [], summaryText: null, sourceCutoffSeqInclusive: 12,
+        referencedSessionMediaWorkspacePaths: [] },
+      expected: { type: 'error', code: 'spawn_failed', retryable: true, launchError: expect.objectContaining({
+        kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, message: expect.any(String) }) } },
   ])('names why $label cannot continue in a new Session', async ({ source, seed, expected }) => {
+    const defaultGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.spyOn(axios, 'get').mockImplementation((url, options) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+      ? Promise.resolve({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) })
+      : defaultGet(url, options));
     fetchSessionByIdCompat.mockResolvedValue({ share: null, machineId: 'machine-exact', ...source });
     resolveReplaySeedDraft.mockResolvedValue(seed);
+    createSpawnedSession.mockResolvedValue({
+      disposition: 'created',
+      sessionId: 'must-not-exist',
+      organizationPlacement: { folderId: null, tagIds: [] },
+      initialInput: { status: 'notRequested' },
+    });
     const creationKey = SessionCreationKeyV1Schema.parse('continue-unreadable-source');
     const deps = createCliActionDeps({
       token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
@@ -5579,6 +5625,8 @@ describe('createCliActionDeps hook dispatch', () => {
       machineId: 'target-machine',
       method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
       request: { sessionId: 'sess-remote', agentId: 'codex', resumePromptMode: 'off' },
+      serverUrl: undefined,
+      ...(active ? { timeoutMs: null } : {}),
     });
     expect(routeSessionUsageLimitRecoveryCheckNow).not.toHaveBeenCalled();
   });
@@ -5926,7 +5974,13 @@ describe('Session initial-access spawn settlement', () => {
     });
   });
 
-  it.each(['initial_access', 'initial_access_account_owned', 'terminal_host'] as const)('carries %s through the real spawn dependency result', async (failure) => {
+  it.each(['initial_access', 'initial_access_account_owned', 'ineligible_subjects', 'terminal_host'] as const)('carries %s through the real spawn dependency result', async (failure) => {
+    const ineligibleSubjects = [{ kind: 'account' as const, accountId: 'reader' }];
+    const birthError = failure === 'ineligible_subjects'
+      ? readSessionInitialAccessServerError({ error: 'session_access_subject_ineligible', ineligibleSubjects }, 400)
+      : null;
+    const birthDetail = readSessionCreationTerminalSpawnErrorDetail(birthError);
+    const birthRefusal = birthDetail ? buildSessionCreationTerminalSpawnErrorResult(birthDetail, birthError) : null;
     const realApprovals = await vi.importActual<typeof import('@/session/actions/approvals/artifactStore')>('@/session/actions/approvals/artifactStore');
     createCliApprovalsArtifactStore.mockReturnValue(realApprovals.createCliApprovalsArtifactStore({ credentials: {
       token: 'token', encryption: null,
@@ -5939,7 +5993,7 @@ describe('Session initial-access spawn settlement', () => {
     createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
-    const spawn = vi.fn(async () => ({
+    const spawn = vi.fn(async () => birthRefusal ?? ({
       success: false as const,
       error: 'Failed to spawn session',
       errorCode: failure.startsWith('initial_access') ? 'session_access_invalid_recipient_envelope' : 'SPAWN_FAILED',
@@ -6016,6 +6070,15 @@ describe('Session initial-access spawn settlement', () => {
       },
       actionCaller: { kind: 'host' },
     });
+    if (failure === 'ineligible_subjects') {
+      expect(completeSpawnActionResult(result)).toEqual({
+        ok: false,
+        errorCode: 'session_access_subject_ineligible',
+        error: 'session_access_subject_ineligible',
+        details: { type: 'error', code: 'session_access_subject_ineligible', retryable: false, ineligibleSubjects },
+      });
+      return;
+    }
     expect(result).toEqual(failure.startsWith('initial_access') ? {
       type: 'error',
       code: 'session_access_invalid_recipient_envelope',

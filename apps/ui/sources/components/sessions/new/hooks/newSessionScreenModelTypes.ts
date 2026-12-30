@@ -1,7 +1,9 @@
-import type { View } from 'react-native';
+import type { BotDraftInstructions, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { NewSessionTemporaryComputerLaunch } from '../components/NewSessionLaunchSurface';
+import type { HandleCreateSessionOptions } from './useCreateNewSession';
 
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import type {
@@ -17,6 +19,7 @@ import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } fro
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionInstructionsAuthoringResult } from '@/sync/ops/promptLibrary/sessionInstructions';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
@@ -45,17 +48,31 @@ export type NewSessionBotCreationModel = Readonly<{
     face?: SessionBotFaceV1 | null;
     /** Keeps a face choice with the draft (no server write); absent where the draft cannot be written. */
     onFaceChange?: (face: SessionBotFaceV1 | null) => void;
+    /** The template this Bot is made from, and what it still needs here. */
+    template?: BotTemplateDraftModel;
+    /** The template's instructions for this one Bot; a Bot of the person's own keeps the Instructions chip. */
+    instructions?: BotDraftInstructions;
 }>;
+
+export type PrepareManagedMachinePresetForFirstStart = (
+    draft: ManagedMachineSelectionDraft,
+    signal: AbortSignal,
+    review: Readonly<{ startsSession: boolean; creationScope?: 'session' | 'task' }>,
+    resume: () => void,
+) => Promise<() => boolean> | undefined;
 
 /** Non-visual managed configurator transaction; CUI owns its accessory/picker presentation. */
 export type NewSessionManagedMachineDraftModel = Readonly<{
     selection: ManagedMachineSelectionDraft | null;
     acquisition: ManagedMachineAcquisitionDraft | null;
     onAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
+    preparePresetForFirstStart?: PrepareManagedMachinePresetForFirstStart;
+    preparingPreset?: boolean;
     /** The existing scope-choice presentation uses this source's actual lifecycle boundary. */
     creationScope?: 'session' | 'task';
     select: (draft: ManagedMachineSelectionDraft, serverId?: string, options?: import('../components/machineSelection/managedMachineSelection').ManagedMachineUseOptions) => void;
     progress: ManagedMachineCreationProgress;
+    targetScope?: ServerAccountScope | null;
     /** The retained resource row while no operation reports for it (its stages, or Setup interrupted). */
     retainedMachine?: Readonly<{ machine: ManagedMachineV1 }>;
     /** Installs the kept computer again, where sending again does not find that out itself. */
@@ -81,6 +98,10 @@ export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<
 
 export type NewSessionScreenModel =
     Readonly<{
+        checkoutSubmission?: Readonly<{
+            agent: Readonly<{ agentId: string; agentName: string }> | null;
+            submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null;
+        }>;
         managedDefaults?: Readonly<{
             context: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
             agentTarget: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['agentTarget'];
@@ -88,6 +109,10 @@ export type NewSessionScreenModel =
             projectRead: ReturnType<typeof import('@/hooks/projects/useProjectSessionDefaults').useProjectSessionDefaults>;
             unavailableDefaults?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsGetOutputV1['unavailableDefaults'];
         }>;
+        /** Agent-specific placeholder for a Task's editable message. */
+        taskInputPlaceholder?: string;
+        /** Sources for the setup shown in the plain New Session composer. */
+        sessionStartComposerSources?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1;
         /** Editable local draft context; presentation is supplied by the creation host. */
         spaceMembership?: SessionSpaceMembershipTargetV1 | null;
         setSpaceMembership?: (next: SessionSpaceMembershipTargetV1 | null) => void;
@@ -95,6 +120,7 @@ export type NewSessionScreenModel =
             snapshot: import('@/sync/domains/machines/machineIsolationPolicy').MachineIsolationPresentationV1;
             agentEnvironment?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['agentEnvironment'];
             hostedByHome?: boolean;
+            homePictureLimits?: AgentUiCloudDeclarationV1['inputPictures'];
             /** The chosen Machine, for the outcome line (`SessionIsolationOutcomeLine`). */
             serverId: string | null;
             machineName: string | null;
@@ -122,7 +148,7 @@ export type NewSessionScreenModel =
     | Readonly<{
         variant: 'simple';
         requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
-        popoverBoundaryRef: React.RefObject<View>;
+        popoverBoundaryRef: NewSessionSimplePanelProps['popoverBoundaryRef'];
         temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
         managedMachineDraft?: NewSessionManagedMachineDraftModel;
         botCreation?: NewSessionBotCreationModel;
@@ -132,7 +158,7 @@ export type NewSessionScreenModel =
     | Readonly<{
         variant: 'wizard';
         requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
-        popoverBoundaryRef: React.RefObject<View>;
+        popoverBoundaryRef: NewSessionSimplePanelProps['popoverBoundaryRef'];
         temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
         managedMachineDraft?: NewSessionManagedMachineDraftModel;
         botCreation?: NewSessionBotCreationModel;

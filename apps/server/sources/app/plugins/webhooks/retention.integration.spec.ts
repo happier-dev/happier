@@ -1,6 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import {
+    PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1,
+    PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1,
+    PluginWebhookActionHttpPathsV1,
+} from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { readPluginWebhookAccountStatusV1 } from "./statusStore";
+import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -319,6 +327,18 @@ describe("plugin webhook retention and explicit discard", () => {
         });
     });
 
+    it("shares one allowance between payloads, compact metadata and tombstones", async () => {
+        const now = new Date("2026-08-10T00:00:00.000Z");
+        await createDelivery({ suffix: "b", state: "dead_letter", now, payloadPurgeAt: now });
+        await createDelivery({ suffix: "c", state: "succeeded", now, metadataDeleteAt: now });
+        const purge = async () => {
+            const { payloadsPurged, metadataDeleted, tombstonesDeleted } = await purgeExpiredPluginWebhookDeliveriesV1({ now, batchSize: 1 });
+            return payloadsPurged + metadataDeleted + tombstonesDeleted;
+        };
+
+        expect([await purge(), await purge(), await purge()]).toEqual([1, 1, 0]);
+    });
+
     it("keeps a detached shared-installation tombstone through its cooling horizon and purges it at the exact deadline", async () => {
         const now = new Date("2026-08-17T00:00:00.000Z");
         const route = await db.pluginWebhookRoute.create({
@@ -373,6 +393,35 @@ describe("plugin webhook retention and explicit discard", () => {
         });
         await expect(db.pluginWebhookEndpoint.findUnique({ where: { id: expired.id } })).resolves.toBeNull();
         await expect(db.pluginWebhookEndpoint.findUnique({ where: { id: pending.id } })).resolves.not.toBeNull();
+    });
+
+    it("keeps a revoked endpoint's dead letter available to inspect and discard without replaying it", async () => {
+        const fixture = await createDelivery({ suffix: "b", state: "dead_letter", now: new Date() });
+        await withAuthenticatedTestApp(app => registerPluginWebhookEndpointRoutes(app, undefined, {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+        }), async app => {
+            const post = async (url: string, payload: object) => {
+                const response = await app.inject({
+                    method: "POST", url, payload, headers: { "x-test-user-id": fixture.account.id },
+                });
+                expect(response.statusCode).toBe(200);
+                return response.json();
+            };
+            expect(await post(PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.revoke"], {
+                webhookEndpointId: fixture.endpoint.id, expectedRevision: fixture.endpoint.revision,
+                idempotencyKey: "revoke-before-dead-letter-replay",
+            })).toMatchObject({ kind: "revoked" });
+            const before = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: fixture.delivery.id } });
+            const request = { deliveryId: before.id, expectedRevision: before.revision };
+            expect(await post(PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, request)).toEqual({ kind: "endpointUnavailable" });
+            expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
+            const status = await readPluginWebhookAccountStatusV1({
+                accountId: fixture.account.id, projection: "safe", input: { pageSize: 10, deadLetterPageSize: 10 },
+            });
+            expect(status.deadLetters).toMatchObject([{ deliveryId: before.id, revision: before.revision }]);
+            expect(await post(PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1, request))
+                .toEqual({ kind: "discarded", revision: before.revision + 1 });
+        });
     });
 
     it("requeues a payload-bearing dead letter under revision CAS without replacing its frozen target", async () => {

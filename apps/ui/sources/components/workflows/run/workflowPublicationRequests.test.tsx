@@ -6,8 +6,6 @@ import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -104,8 +102,7 @@ it.each(['publication', 'invitation', 'external'] as const)('FIX249 discovers ex
     storage.getState().applyArtifacts([...documents, own, other]);
     let active = true;
     const hook = await renderHook(() => useWorkflowRunPublicationRequests({ scope, runId: 'run-a', active }));
-    expect(hook.getCurrent()).toEqual([{ artifactId: own.id,
-        href: buildApprovalHref(own.id, scope.serverId, createWorkflowRunRoute('run-a', scope.serverId)) }]);
+    expect(hook.getCurrent()).toEqual([{ artifactId: own.id, serverId: scope.serverId }]);
     expect(storage.getState().artifacts[own.id]?.body).toBe(own.body);
     // FIN-PERF-RUN B1: a scoped header refresh never demands another Run's body.
     expect(fixture.bodyReads.flat()).not.toContain(other.id);

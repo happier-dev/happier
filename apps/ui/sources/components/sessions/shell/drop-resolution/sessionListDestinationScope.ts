@@ -58,15 +58,20 @@ export function resolveSessionListPlacementChange(
         ? { kind: 'membership', folderId: container.folderId } : ORDER_ONLY;
 }
 
-/** Filing into a folder carries no position, so the folder is marked rather than a slot between its rows. */
+/**
+ * A change of membership carries no position, so the folder or the Project is marked rather than a slot between its
+ * rows. Groups without a heading of their own have nothing to mark and keep the line.
+ */
 export function withSessionListMembershipMark(
     result: SessionListTreeDropResult,
     source: SessionListTreeRowMetadata,
     container: SessionListTreeContainerMetadata,
 ): SessionListTreeDropResult {
     const change = resolveSessionListPlacementChange(source, container);
-    return change.kind === 'membership' && change.folderId !== null && result.visual.kind === 'line'
-        ? { ...result, visual: { kind: 'outline', targetId: container.containerId } } : result;
+    if (change.kind !== 'membership' || result.visual.kind !== 'line') return result;
+    const hasHeading = change.folderId !== null
+        || (container.destinationKind === 'project' && result.instruction.kind !== 'move-to-root');
+    return hasHeading ? { ...result, visual: { kind: 'outline', targetId: container.containerId } } : result;
 }
 
 /** Folder depths are zero-based. The branch height counts the moved folder itself. */
@@ -89,6 +94,7 @@ export type SessionListContainerMoveRefusal =
 export function resolveSessionListContainerMove(
     source: SessionListTreeRowMetadata,
     container: SessionListTreeContainerMetadata,
+    anchor?: SessionListTreeRowMetadata | null,
 ): 'allowed' | SessionListContainerMoveRefusal {
     const mismatch = 'workspace-scope-mismatch';
     if (source.kind === 'workspace-root') {
@@ -106,7 +112,11 @@ export function resolveSessionListContainerMove(
         if (!serverId || !isFolder) return mismatch;
         return source.workspace ? 'folder_scope_mismatch' : 'allowed';
     }
-    if (container.destinationKind === 'pinned') return source.rootId === container.rootId ? 'allowed' : mismatch;
+    if (container.destinationKind === 'pinned') {
+        // The merged Pin heading has no Home of its own. Its rows keep their own addresses.
+        if (anchor && anchor.serverId !== source.serverId) return 'scope-mismatch';
+        return source.rootId === container.rootId ? 'allowed' : mismatch;
+    }
     if (container.destinationKind === 'project') {
         // A folder stays inside the Project it is listed in, whichever of that Project's checkouts it was made in.
         if (isFolder && source.rootId === container.rootId) return 'allowed';

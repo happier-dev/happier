@@ -160,17 +160,15 @@ export function normalizeWorkspaceRootPathV1(value: unknown, platform?: 'win32' 
   const device = /^\/\/\?\/unc\//i.test(path) ? `//${path.slice(8)}` : path.replace(/^\/\/\?\//, '');
   const unc = device.startsWith('//');
   const collapsed = unc ? `//${device.slice(2).replace(/\/{2,}/g, '/')}` : device.replace(/\/{2,}/g, '/');
-  const trimmed = collapsed.replace(/\/+$/, '') || collapsed;
-  const caseInsensitive = platform === 'win32' || (platform == null && (/^[a-z]:\//i.test(collapsed) || unc));
+  const trimmed = /^[a-z]:\/$/i.test(collapsed) ? collapsed : collapsed.replace(/\/+$/, '') || collapsed;
+  const caseInsensitive = platform === 'win32' || (platform == null && (/^[a-z]:(?:\/|$)/i.test(collapsed) || unc));
   return caseInsensitive ? trimmed.toLowerCase() : trimmed;
 }
 
 /** Absolute-root admission shares normalization, including drive roots and device prefixes. */
 export function isAbsoluteWorkspaceRootPathV1(value: unknown): boolean {
   const normalized = normalizeWorkspaceRootPathV1(value);
-  if (normalized === null || typeof value !== 'string') return false;
-  return normalized.startsWith('/') || /^[a-z]:\//i.test(normalized)
-    || /^[a-z]:$/i.test(normalized) && /[\\/]$/.test(value.trim());
+  return normalized !== null && (normalized.startsWith('/') || /^[a-z]:\//i.test(normalized));
 }
 
 /** Comparison only: roots and display values retain their original spelling. */
@@ -187,7 +185,7 @@ export type WorkspaceSubpathResolutionV1 =
   | Readonly<{ ok: false; reason: 'outside_root' | 'invalid_path' }>;
 
 function normalizeAbsolutePathSegmentsV1(rawPath: string, sep: '/' | '\\'): string | null {
-  const slash = rawPath.trim().replace(/\\/g, '/');
+  const slash = rawPath.replace(/\\/g, '/');
   let prefix: string;
   let rest: string;
   if (/^\/\/\?\//u.test(slash)) {
@@ -241,30 +239,30 @@ export function resolveWorkspaceSubpathV1(
   rootPath: string,
   candidatePath: string,
 ): WorkspaceSubpathResolutionV1 {
-  const trimmedRoot = typeof rootPath === 'string' ? rootPath.trim() : '';
-  const trimmedCandidate = typeof candidatePath === 'string' ? candidatePath.trim() : '';
-  if (!trimmedRoot || !trimmedCandidate || trimmedRoot.includes('\0') || trimmedCandidate.includes('\0')) {
+  const root = readWorkspacePathSpellingV1(rootPath);
+  const candidate = readWorkspacePathSpellingV1(candidatePath);
+  if (!root || !candidate || root.includes('\0') || candidate.includes('\0')) {
     return { ok: false, reason: 'invalid_path' };
   }
-  if (!isAbsoluteWorkspaceRootPathV1(trimmedRoot)) {
+  if (!isAbsoluteWorkspaceRootPathV1(root)) {
     return { ok: false, reason: 'invalid_path' };
   }
-  if (/^[a-zA-Z]:(?![\\/])/u.test(trimmedCandidate)) {
+  if (/^[a-zA-Z]:(?![\\/])/u.test(candidate)) {
     return { ok: false, reason: 'invalid_path' };
   }
-  const isWindowsRoot = /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]/u.test(trimmedRoot) || trimmedRoot.startsWith('\\\\') || trimmedRoot.startsWith('//');
-  const sep: '/' | '\\' = isWindowsRoot && (trimmedRoot.includes('\\') || trimmedCandidate.startsWith('\\\\')) ? '\\' : '/';
+  const isWindowsRoot = /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]/u.test(root) || root.startsWith('\\\\') || root.startsWith('//');
+  const sep: '/' | '\\' = isWindowsRoot && (root.includes('\\') || candidate.startsWith('\\\\')) ? '\\' : '/';
 
-  if (isAbsoluteWorkspaceRootPathV1(trimmedCandidate)) {
-    const normalizedAbs = normalizeAbsolutePathSegmentsV1(trimmedCandidate, sep);
-    if (!normalizedAbs || !isWorkspacePathWithinRootV1(normalizedAbs, trimmedRoot)) {
+  if (isAbsoluteWorkspaceRootPathV1(candidate)) {
+    const normalizedAbs = normalizeAbsolutePathSegmentsV1(candidate, sep);
+    if (!normalizedAbs || !isWorkspacePathWithinRootV1(normalizedAbs, root)) {
       return { ok: false, reason: 'outside_root' };
     }
     return { ok: true, path: normalizedAbs };
   }
 
   const relativeStack: string[] = [];
-  for (const segment of trimmedCandidate.split(/[\\/]+/u)) {
+  for (const segment of (isPosixAbsoluteWorkspacePathV1(root) ? candidatePath : candidate).split(/[\\/]+/u)) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {
       if (relativeStack.length === 0) {
@@ -276,15 +274,15 @@ export function resolveWorkspaceSubpathV1(
     }
   }
 
-  const baseRoot = trimmedRoot === '/' || trimmedRoot === '\\' || /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]$/u.test(trimmedRoot)
-    ? trimmedRoot
-    : trimmedRoot.replace(/[\\/]+$/u, '');
+  const baseRoot = root === '/' || root === '\\' || /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]$/u.test(root)
+    ? root
+    : root.replace(/[\\/]+$/u, '');
   const resolved = relativeStack.length === 0
     ? baseRoot
     : baseRoot.endsWith('/') || baseRoot.endsWith('\\')
       ? `${baseRoot}${relativeStack.join(sep)}`
       : `${baseRoot}${sep}${relativeStack.join(sep)}`;
-  if (!isWorkspacePathWithinRootV1(resolved, trimmedRoot)) {
+  if (!isWorkspacePathWithinRootV1(resolved, root)) {
     return { ok: false, reason: 'outside_root' };
   }
   return { ok: true, path: resolved };
@@ -343,6 +341,17 @@ function resolveWorkspaceRefCandidatesV1<T extends WorkspaceRefV1>(candidates: r
 
 export function projectWorkspaceRefV1(ref: WorkspaceRefV1): QualifiedProjectKeyV1 {
   return { serverId: ref.serverId, projectKey: ref.projectKey ?? ref.id };
+}
+
+/** Find the one checkout this Machine already has in the exact accepted Project. */
+export function resolveProjectCheckoutOnMachineV1(
+  refs: readonly WorkspaceRefV1[],
+  project: QualifiedProjectKeyV1,
+  machineId: string,
+): WorkspaceRefResolutionV1<MachineWorkspaceRefV1> {
+  return resolveWorkspaceRefCandidatesV1(refs.filter((ref): ref is MachineWorkspaceRefV1 =>
+    !isManagedWorkspaceRefV2(ref) && ref.machineId === machineId
+      && ref.serverId === project.serverId && projectWorkspaceRefV1(ref).projectKey === project.projectKey));
 }
 
 export type SessionProjectKeyResolutionV1<T extends WorkspaceRefV1 = WorkspaceRefV1> =
@@ -581,9 +590,16 @@ export function resolveWorkspaceGroupingV1(
   refs: readonly WorkspaceRefV1[], ref: WorkspaceRefV1, request: string,
   context: Pick<WorkspaceRefResolutionContextV1, 'normalizeServerId'> = {},
 ): Readonly<{ ok: true; projectKey: string } | { ok: false; code: 'project_not_found' }> {
-  if (request === 'self') return { ok: true, projectKey: ref.id };
   const server = context.normalizeServerId ?? ((id: string) => id.trim());
-  const exists = refs.some(candidate => server(candidate.serverId) === server(ref.serverId) && (candidate.projectKey ?? candidate.id) === request);
+  const home = server(ref.serverId);
+  if (request === 'self') {
+    const occupied = new Set(refs.filter(candidate => server(candidate.serverId) === home && candidate.id !== ref.id)
+      .map(candidate => candidate.projectKey ?? candidate.id));
+    let projectKey = ref.id;
+    for (let suffix = 1; occupied.has(projectKey); suffix++) projectKey = `${ref.id}:self:${suffix}`;
+    return { ok: true, projectKey };
+  }
+  const exists = refs.some(candidate => server(candidate.serverId) === home && (candidate.projectKey ?? candidate.id) === request);
   return exists ? { ok: true, projectKey: request } : { ok: false, code: 'project_not_found' };
 }
 

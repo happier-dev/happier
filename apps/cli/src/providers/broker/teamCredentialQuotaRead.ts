@@ -1,14 +1,15 @@
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { z } from 'zod/mini';
 import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
-import { projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
-import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { projectComparableQuotaContribution, readQuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import type { ProviderBrokerQuotaAdmissionResponseV4, ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
+import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 import type { StoredCredentials } from '@/persistence';
 import { TeamCredentialShareRefusedError, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
@@ -19,7 +20,7 @@ const QuotaSources = z.array(z.strictObject({ teamId: z.string(), resourceId: z.
 export function createTeamCredentialQuotaContributionReader(input: Readonly<{
     credentials: StoredCredentials;
     admit(authority: SignedProviderBrokerQuotaRouteGrantV4, signal: AbortSignal): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
-    readInstallationPrivateKey(): Uint8Array | null;
+    readInstallation(): Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'> | null;
     shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
     now?: () => number;
 }>) {
@@ -32,14 +33,17 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
         try {
             const admission = await input.admit(authority, signal);
             if (!admission.ok) return admission;
-            const installationPrivateKey = input.readInstallationPrivateKey();
-            if (!installationPrivateKey) return { ok: false, reasonCode: 'quota_unavailable' };
-            const material = openBoxBundleWithSecretKey({
-                bundle: Buffer.from(admission.sealedSources, 'base64'),
-                recipientSecretKey: deriveBoxSecretKeyFromSeed(installationPrivateKey.subarray(0, 32)),
-            });
+            const installation = input.readInstallation();
+            if (!installation) return { ok: false, reasonCode: 'quota_unavailable' };
+            const material = await withInstallationXWingIdentity(installation, opener => openXWingBoxV1({
+                ...opener, envelope: Buffer.from(admission.sealedSources, 'base64'),
+                purpose: 'team-credential', context: new TextEncoder().encode(authority.payload.grantId),
+            }));
             if (!material) return { ok: false, reasonCode: 'quota_unavailable' };
-            const decoded = QuotaSources.safeParse(JSON.parse(new TextDecoder().decode(material)));
+            const decoded = (() => {
+                try { return QuotaSources.safeParse(JSON.parse(new TextDecoder().decode(material))); }
+                finally { material.fill(0); }
+            })();
             if (!decoded.success) return { ok: false, reasonCode: 'quota_unavailable' };
             const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, usage: 'identity', signal });
             if (storage.mode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };
@@ -60,7 +64,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                     ? [{ ref: source.target.account }]
                     : (group?.members ?? []).flatMap(member => member.enabled && 'connectedAccountId' in member
                         ? [{ ref: { service: source.target.service, accountId: member.connectedAccountId },
-                            quotaExhaustedUntilMs: member.state.quotaExhaustedUntilMs }] : []);
+                            quotaRefusal: readQuotaRefusal(member.state) }] : []);
                 return await Promise.all(usageSources.filter(({ ref }) => share.names(ref)).map(async ({ ref, ...refusal }) => {
                     // An account's usage is published for the account, whichever pools it is in.
                     const result = await readProviderAccountUsageQuotaV4({ source: { ref, bindingKind: 'account' } }, {
@@ -69,14 +73,15 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                         ...(source.kind === 'connected_account' ? { expectedCredentialIncarnation: source.credentialIncarnation } : {}),
                     });
                     return result.current ? [{
+                        account: ref,
                         snapshot: result.current,
                         ...refusal,
-                        meters: selectConnectedServiceQuotaMetersForLimitSelection(result.current.meters, quotaLimitSelection),
+                        meters: result.current.meters,
                     }] : [];
                 }));
             })).finally(recoveryReader.dispose);
             signal.throwIfAborted();
-            const contribution = projectComparableQuotaContribution(readingsBySource.flat(2), nowMs);
+            const contribution = projectComparableQuotaContribution(readingsBySource.flat(2), nowMs, quotaLimitSelection);
             return contribution.windows.length > 0 ? { ok: true, ...contribution } : { ok: false, reasonCode: 'quota_unavailable' };
         } catch {
             signal.throwIfAborted();

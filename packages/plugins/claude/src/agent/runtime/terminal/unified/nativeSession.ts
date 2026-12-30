@@ -3,6 +3,10 @@ import {
   type AgentSessionOpenRequest,
   type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { array as zArray, object as zObject, string as zString } from 'zod/mini';
+import type { ClaudeNativeCommand } from '../../../transcripts/nativeCommands.js';
+import { ClaudeNativeCommandSchema } from '../../providerEvents.js';
+import { readClaudeSessionNativeCatalog } from '../../skillCatalog.js';
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import type { TerminalHostPreference } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -14,13 +18,12 @@ import {
   normalizeClaudeUnifiedTerminalWorkspaceTrustPolicy,
 } from '../../../../protocol/remoteSettings.js';
 
-import { isolateClaudeRuntimeAuthEnv } from '../../../auth/services/runtime/env.js';
+import { isolateClaudeRuntimeAuthCredentials } from '../../../auth/services/runtime/env.js';
 import {
   createClaudeNativeAgentSdkContext,
   createClaudeNativeGoalWorkStatePublisher,
   createClaudeTodoWriteObserver,
 } from '../../nativeServices.js';
-import { resolveClaudePermissionModeFromRuntimeMode } from '../../permissionMode.js';
 import {
   DEFAULT_CLAUDE_UNIFIED_RESUME_CHOICE,
   normalizeClaudeUnifiedResumeChoice,
@@ -38,8 +41,8 @@ import {
   isClaudeUltracodeSupportedModelId,
   resolveClaudeEffortForModel,
 } from '../../reasoningEffort.js';
-import { resolveClaudeOwnModelAfterProvider } from '../../ownModelAfterProvider.js';
-import { readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
+import { resolveClaudeResumeModelOverride } from '../../ownModelAfterProvider.js';
+import { explicitlySelectedClaudeDefault, readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
 import { readClaudeTerminalRuntimeSelection } from './selection.js';
 import { CLAUDE_CODE_MODE_ENV, resolveClaudeCodeModeEligibility } from '../../codeModeEligibility.js';
 
@@ -101,14 +104,30 @@ type ClaudeNativeUnifiedTerminalSessionInput = Readonly<{
   supportsSystemPromptSnapshotOff?: boolean;
 }>;
 
-function resolvePermissionMode(input: ClaudeNativeUnifiedTerminalSessionInput) {
-  const permissionMode = input.request.configuration?.permissionIntent.value ?? null;
-  const agentModeId = input.request.configuration?.mode.value ?? null;
-  if (permissionMode === null && agentModeId === null) return null;
-  return resolveClaudePermissionModeFromRuntimeMode({
-    permissionMode: permissionMode ?? 'default',
-    agentModeId,
-  });
+const terminalCatalogKey = 'claude-terminal-native-commands';
+const terminalCatalogSchema = zObject({ attachmentId: zString(), commands: zArray(ClaudeNativeCommandSchema) });
+const terminalCatalogReads = new Map<string, Promise<ClaudeNativeCommand[] | undefined>>();
+
+function createTerminalCatalogReader({ request, context }: ClaudeNativeUnifiedTerminalSessionInput) {
+  const { daemonSession } = context.services.storage;
+  const readProbe = async () => (await readClaudeSessionNativeCatalog(request, context, context.signal)).native.commands;
+  return (attachmentId: string | undefined) => {
+    if (!attachmentId) return readProbe();
+    const inFlight = terminalCatalogReads.get(attachmentId);
+    if (inFlight) return inFlight;
+    const pending = (async () => {
+      const saved = terminalCatalogSchema.safeParse(await daemonSession.get(terminalCatalogKey).catch(() => null));
+      if (saved.success && saved.data.attachmentId === attachmentId) return saved.data.commands;
+      const commands = await readProbe();
+      if (commands) {
+        await daemonSession.set(terminalCatalogKey, { attachmentId, commands })
+          .catch(() => context.services.logger.warn('[ClaudeUnifiedTerminal] Could not retain native command discovery'));
+      }
+      return commands;
+    })().finally(() => terminalCatalogReads.delete(attachmentId));
+    terminalCatalogReads.set(attachmentId, pending);
+    return pending;
+  };
 }
 
 export async function openClaudeNativeUnifiedTerminalSession(
@@ -127,7 +146,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
   ]);
   const launchSettings = await resolveClaudeNativeLaunchSettings({
     settings: input.context.services.settings.forScope({ kind: 'account' }),
-    launchEnv: isolateClaudeRuntimeAuthEnv(resolveClaudeNativeBaseLaunchEnvironment({
+    launchEnv: isolateClaudeRuntimeAuthCredentials(resolveClaudeNativeBaseLaunchEnvironment({
       launchEnvironment: input.request.launchEnvironment,
       exec: input.context.services.exec,
     })),
@@ -151,6 +170,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     ?? readClaudeRuntimeConfigModelUpdate(input.request.configuration?.model.value)
     ?? null;
   const providerModel = input.request.providerBinding?.model;
+  const initialResetToDefault = !providerModel && explicitlySelectedClaudeDefault(input.request.configuration?.model);
   const requestedEffort = input.request.configuration?.options.reasoning_effort?.value;
   const initialEffort = input.supportsEffort === true ? resolveClaudeEffortForModel({
     modelId: initialModelId,
@@ -166,32 +186,37 @@ export async function openClaudeNativeUnifiedTerminalSession(
       input.context,
     ),
     activeInput: input.context.session.services.activeInput,
+    readNativeCommands: createTerminalCatalogReader(input),
     directory: input.request.cwd,
     happierSessionId: input.request.sessionId,
     hostPreference: readClaudeTerminalRuntimeSelection(input.request.runtimeDescriptorV1)?.host
       ?? readHostPreference(hostSetting),
     launchEnv,
+    nativeArgs: input.request.nativeArgs,
     idleCompaction: input.request.idleCompaction,
     skills: input.request.skills,
     mcpToolPolicy: input.request.mcpToolPolicy,
     mcpServers: input.request.mcpServers,
     providerSettingsEnv: launchSettings.providerSettingsEnv,
     settingSources: launchSettings.settingSources,
+    localPermissionBridgeTimeoutSeconds: launchSettings.localPermissionBridgeTimeoutSeconds,
     supportsEffort: input.supportsEffort === true,
     supportsSystemPromptSnapshotOff: input.supportsSystemPromptSnapshotOff === true,
     ...(input.request.startupInstructions
       ? { startupInstructions: input.request.startupInstructions.instructions } : {}),
     initialModelId,
-    ownModelAfterProvider: await resolveClaudeOwnModelAfterProvider({
+    initialModelOverride: await resolveClaudeResumeModelOverride({
       providerSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null,
-      selectedModelId: initialModelId, launchEnv, signal: input.context.signal,
+      selectedModelId: initialModelId, resetToDefault: initialResetToDefault, directory: input.request.cwd,
+      settingSources: launchSettings.settingSources, launchEnv, signal: input.context.signal,
     }),
     ...(initialEffort ? { initialEffort } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),
     ...(input.request.providerBinding
       ? { providerModel: input.request.providerBinding.model }
       : {}),
-    permissionMode: resolvePermissionMode(input),
+    permissionMode: input.request.configuration?.permissionIntent.value ?? null,
+    agentModeId: input.request.configuration?.mode.value,
     machineAllowedPermissionIntents: input.request.machineAllowedPermissionIntents,
     responseLocations: resolveClaudeUnifiedTerminalResponseLocations({
       claudeUnifiedTerminalQuestionResponseLocation: questionLocation,

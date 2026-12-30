@@ -7,7 +7,10 @@ import {
   projectSessionActivityCompatibilityV1,
 } from '@happier-dev/protocol/sessions/awareness/action';
 
+import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
+
 import { buildToolResultsFollowUpPrompt } from '@/voice/context/buildVoiceToolResultsFollowUp';
+import { serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 
 function parseFollowUpJson(prompt: string): { toolResults: LocalVoiceAgentToolResultEntry[] } {
@@ -30,7 +33,28 @@ describe('runVoiceAgentTurnWithTools follow-up prompt privacy', () => {
       { ok: false, errorCode: 'approval_result_held' },
       { ok: false, errorCode: 'invalid_action_output' },
     ]);
-    expect(prompt).toContain('At least one action failed.');
+    expect(prompt).toContain('explain the failure plainly');
+  });
+
+  it('keeps the last verified Computer step in the Local model follow-up after takeover', () => {
+    const actionId = 'computer.input';
+    const result = {
+      target: { kind: 'display', displayId: 'desk' },
+      sourceId: 'shared-display',
+      status: 'interrupted',
+      completion: 'known',
+      code: 'human_interrupted',
+      inputResult: { status: 'verified', property: 'address' },
+    } satisfies ComputerActionResultV1;
+    const prompt = buildToolResultsFollowUpPrompt([{
+      t: 'action_execute',
+      args: { actionId, input: { captureId: 'picture', operation: { kind: 'click', x: 0, y: 0 } } },
+      result: JSON.parse(serializeVoiceActionExecuteResult(actionId, { ok: true, result }, { canonicalResult: true })),
+    }], { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false });
+
+    expect(parseFollowUpJson(prompt).toolResults[0]?.result).toMatchObject({
+      ok: false, errorCode: 'human_interrupted', details: { inputResult: result.inputResult },
+    });
   });
 
   it('derives the Local summary from the privacy-projected result rather than a stripped target label', () => {

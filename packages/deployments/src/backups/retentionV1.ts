@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DeploymentBackupRetentionV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_BACKUP_KEEP_FIELDS_V1, type DeploymentBackupRetentionV1 } from '@happier-dev/protocol/deployments/deploymentBackupRetentionV1';
 import { isResticSnapshotOwnedV1, readResticNativeJsonV1, readResticNativeRecordV1,
     readResticNativeSnapshotV1, resticEvidenceFailureV1, resticExitFailureCodeV1 } from './manifestV1.js';
 
@@ -9,7 +9,7 @@ export type BackupRetentionV1 = DeploymentBackupRetentionV1;
 export function buildResticRetentionArgsV1(retention: BackupRetentionV1): string[] {
     if (retention.kind === 'keepEverything') return [];
     const args: string[] = [];
-    for (const key of ['last', 'daily', 'weekly', 'monthly'] as const) {
+    for (const key of DEPLOYMENT_BACKUP_KEEP_FIELDS_V1) {
         const count = retention[key];
         if (count === undefined) continue;
         args.push(`--keep-${key}`, String(count));

@@ -14,8 +14,7 @@ export function upsertWorkspaceReviewCommentDraft(scope: WorkspaceScopeBase, dra
 
 export function useWorkspaceReviewCommentDraftHandlers(scope: WorkspaceScopeBase | null | undefined): Readonly<{
     onUpsertReviewCommentDraft: (draft: ReviewCommentDraft) => void;
-    onDeleteReviewCommentDraft: (commentId: string) => void;
-    clearReviewCommentDrafts: () => void;
+    onDeleteReviewCommentDraft: (commentId: string, expectedDraft?: ReviewCommentDraft) => void;
     onReviewCommentError: (message: string) => void;
 }> {
     const cacheKey = React.useMemo(() => {
@@ -32,19 +31,14 @@ export function useWorkspaceReviewCommentDraftHandlers(scope: WorkspaceScopeBase
         upsertWorkspaceReviewCommentDraft(scope, draft);
     }, [cacheKey, scope]);
 
-    const onDeleteReviewCommentDraft = React.useCallback((commentId: string) => {
+    const onDeleteReviewCommentDraft = React.useCallback((commentId: string, expectedDraft?: ReviewCommentDraft) => {
         if (!cacheKey) return;
-        storage.getState().deleteWorkspaceReviewCommentDraft(cacheKey, commentId);
-    }, [cacheKey]);
-
-    const clearReviewCommentDrafts = React.useCallback(() => {
-        if (!cacheKey) return;
-        storage.getState().clearWorkspaceReviewCommentDrafts(cacheKey);
+        storage.getState().deleteWorkspaceReviewCommentDraft(cacheKey, commentId, expectedDraft);
     }, [cacheKey]);
 
     const onReviewCommentError = React.useCallback((message: string) => {
         Modal.alert(t('common.error'), message);
     }, []);
 
-    return { onUpsertReviewCommentDraft, onDeleteReviewCommentDraft, clearReviewCommentDrafts, onReviewCommentError };
+    return { onUpsertReviewCommentDraft, onDeleteReviewCommentDraft, onReviewCommentError };
 }

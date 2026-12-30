@@ -76,6 +76,41 @@ describe('Encryption fixed data-key envelope contract', () => {
         resetNativeCryptoWorkerQueueLifecycleForTests();
     });
 
+    it('opens the same saved item after recovery replacement and keeps each item ID in the worker batch', async () => {
+        const original = await Encryption.create(new Uint8Array(32).fill(17));
+        const firstRoot = (await original.copyCurrentAccountContentRoot())!;
+        const laterRoot = new Uint8Array(32).fill(18);
+        const rotated = Encryption.createForRotatedAccount({
+            readContentRoot: async () => laterRoot.slice(),
+            readHistory: { readContent: async () => ({
+                legacyContentKey: original.getContentPrivateKey().slice(),
+                predecessorContentRoots: [firstRoot.slice()],
+            }) },
+        });
+        const worker = createFakeCryptoWorker();
+        const openWorkerBatch = vi.fn(worker.decryptDataKeyEnvelopeV1);
+        rotated.configureNativeCryptoWorker({
+            worker: { ...worker, decryptDataKeyEnvelopeV1: openWorkerBatch },
+            routing: { mode: 'require', minPayloadBytes: 0 },
+        });
+        try {
+            const dataKey = new Uint8Array(32).fill(29);
+            const binding = { custody: 'content-root', purpose: 'library-item', artifactId: 'item-b' } as const;
+            const older = encodeBase64(await original.sealOwnResourceDataKey(dataKey, binding));
+            const current = encodeBase64(await rotated.sealOwnResourceDataKey(dataKey, binding));
+            expect(await rotated.decryptEncryptionKeys([current, current, older, older], {
+                dataKeyPurpose: 'library-item', artifactIds: ['item-b', 'item-a', 'item-b', 'item-a'],
+            })).toEqual([dataKey, null, dataKey, null]);
+            expect(openWorkerBatch).toHaveBeenCalledTimes(1);
+            expect(openWorkerBatch.mock.calls[0]?.[0].items).toHaveLength(4);
+        } finally {
+            firstRoot.fill(0);
+            laterRoot.fill(0);
+            rotated.retireAccountMaterial();
+            original.retireAccountMaterial();
+        }
+    });
+
     it('reuses signal-owned successful opens but retires them on generation and recipient changes', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(19));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });

@@ -9,18 +9,42 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1, type DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
 import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionComputerUse, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
+import { databaseConsoleStatementsV1, DatabaseStatementError } from '@happier-dev/databases/statements';
 import { builtinDatabaseCapabilities } from './capabilities.js';
+import { nativeStatementParameters } from './statementParameters.js';
+
+const databaseUnreachableCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
+/** Private demand input. Saved definitions count actual parameters, which can skip SQLite bind indices. */
+export type DatabaseWorkbenchOperationInput = DatabaseOperationInputV1 & Readonly<{ savedParameterOrder?: true }>;
+
 /** Free engines need no SQL execution to quote an admitted statement. */
 export async function executeDatabaseWorkbenchOperation(
-    descriptor: Pick<DatabaseDescriptorV1, 'capabilities'>,
+    descriptor: Pick<DatabaseDescriptorV1, 'capabilities' | 'engine'>,
     connection: Pick<DatabaseWorkbenchConnection, 'execute'>,
-    input: DatabaseOperationInputV1,
+    input: DatabaseWorkbenchOperationInput,
     signal?: AbortSignal,
 ): Promise<DatabaseOperationResultV1> {
     signal?.throwIfAborted();
+    if (input.savedParameterOrder) {
+        const { savedParameterOrder: _savedParameterOrder, ...statementInput } = input;
+        input = statementInput;
+        if (descriptor.engine === 'sqlite' && input.operation === 'statement.run' && input.mode === 'read' && input.statement.parameters.length) {
+            const { sql, parameters } = input.statement;
+            try {
+                const [layout] = databaseConsoleStatementsV1(sql, descriptor.engine);
+                if (layout?.parameterSlots.length === parameters.length) {
+                    const indices = layout.parameterSlots.map(slot => slot.index);
+                    input = { ...input, statement: { sql, parameters: [...nativeStatementParameters(indices, parameters)] } };
+                }
+            } catch (error) {
+                // The engine reports malformed SQL through its ordinary refusal path.
+                if (!(error instanceof DatabaseStatementError)) throw error;
+            }
+        }
+    }
     if (input.operation === 'statement.run' && input.mode === 'read'
         && (input.pricing?.kind === 'estimate' || input.pricing?.kind === 'free' || input.pricing?.kind === 'billing')) {
         const priced = descriptor.capabilities.some(capability => capability.operation === 'statement.run'
@@ -53,6 +77,21 @@ function selectDatabaseConnection(address: string | URL, databaseEngines?: Datab
     return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
 }
 
+// Names for the Connect recovery shown when an optional engine plugin is missing.
+const optionalEnginePluginNames: ReadonlyMap<string, string> = new Map([
+    ['duckdb', 'DuckDB'], ['clickhouse', 'ClickHouse'], ['bigquery', 'BigQuery'],
+]);
+
+function missingDatabaseEngine(connectionString: string): PluginError {
+    const scheme = databaseConnectionScheme(connectionString);
+    const enginePluginName = optionalEnginePluginNames.get(scheme);
+    return new PluginError({ code: 'plugin_service_unavailable', ...(enginePluginName ? {
+        message: `In Settings → Plugins, install or re-enable the ${enginePluginName} plugin on this computer.`,
+        details: { enginePluginName },
+        remediation: { kind: 'openSettings', path: `/settings/plugins/happier.database.${scheme}` },
+    } : {}) });
+}
+
 type DatabaseConnectionDescriptor = Readonly<{
     engine: DatabaseEngineIdV1; capabilities: readonly DatabaseCapabilityV1[];
     endpointLabel?: string; databaseName?: string;
@@ -78,7 +117,7 @@ export function findDatabaseConnectionDescriptor(connectionString: string | URL,
 /** No driver load or connection open is needed to select a contributed scheme. */
 export function describeDatabaseConnection(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1): DatabaseConnectionDescriptor {
     const descriptor = findDatabaseConnectionDescriptor(connectionString, databaseEngines);
-    if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    if (!descriptor) throw missingDatabaseEngine(connectionString);
     return descriptor;
 }
 
@@ -116,7 +155,7 @@ export async function openDatabaseConnection(input: Readonly<{
         : undefined;
     const connectionString = bound?.connectionString ?? input.connectionString;
     const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
-    if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    if (!descriptor) throw missingDatabaseEngine(connectionString);
     await admitComputerUse(descriptor, connectionString, input.databaseEngines);
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
         connectionString, access: input.access, signal: input.signal, verify: input.verify,
@@ -142,14 +181,19 @@ export async function openDatabaseConnection(input: Readonly<{
     } catch (error) {
         if (isPluginError(error)) throw error;
         input.signal?.throwIfAborted();
-        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ECONNREFUSED') {
+        const nativeErrorCode = typeof error === 'object' && error !== null && 'code' in error
+            && typeof error.code === 'string' ? error.code : undefined;
+        // pg reports an EOF during startup without a native error code.
+        const postgresqlStartupClosed = engine === 'postgresql' && nativeErrorCode === undefined
+            && error instanceof Error && error.message === 'Connection terminated unexpectedly';
+        if (postgresqlStartupClosed || (nativeErrorCode && databaseUnreachableCodes.has(nativeErrorCode))) {
             const code = 'database_target_unavailable';
             throw new PluginError({
                 code,
                 message: 'Happier couldn’t reach the database from this Machine. Check that the database is running and reachable, then try again.',
                 failureCause: {
                     phase: 'database.connection.open', errorClass: 'Error', errorCode: code,
-                    httpStatus: null, nativeErrorCode: error.code,
+                    httpStatus: null, ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }),
                 },
             });
         }
@@ -170,7 +214,10 @@ export async function openDatabaseConnection(input: Readonly<{
         const cause = postgresqlFailureCause(error);
         if (cause.source !== 'engine') throw error;
         const code = 'database_connection_refused';
-        throw new PluginError({ code, message: 'The database refused the connection.', failureCause: {
+        const message = cause.code.startsWith('28')
+            ? 'The database refused the connection, so check the connection’s login and database name before trying again.'
+            : 'The database refused the connection.';
+        throw new PluginError({ code, message, failureCause: {
             phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
         } });
     }

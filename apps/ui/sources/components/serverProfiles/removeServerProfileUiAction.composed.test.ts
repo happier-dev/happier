@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -8,6 +9,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoCoverFileSystem')).createExpoCoverFileSystemBoundary());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -17,7 +19,7 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { storage } = await import('@/sync/domains/state/storage');
 const { loadAccountSettings, loadPendingAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
-const { getServerProfileById, upsertServerProfileOnly } = await import('@/sync/domains/server/serverProfiles').then(async profiles => ({
+const { getServerProfileById, setServerProfileIdentityForUrl, upsertServerProfileOnly } = await import('@/sync/domains/server/serverProfiles').then(async profiles => ({
     ...profiles, ...await import('@/sync/domains/server/serverRuntime') }));
 const { sync } = await import('@/sync/syncEngine');
 const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
@@ -38,7 +40,7 @@ describe('forgetting the Home that is open', () => {
                 if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
                 if (pathname === '/v2/account/settings') {
                     if ((init?.method ?? 'GET').toUpperCase() !== 'GET') throw new TypeError('Failed to fetch');
-                    return Response.json({ content: { t: 'plain', v: { useProfiles: false } }, version: 1 });
+                    return Response.json({ content: { t: 'plain', v: { wrapChatCodeBlocks: false } }, version: 1 });
                 }
                 if (pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
                 if (pathname === '/v2/cursor') return Response.json({ cursor: 10, changesFloor: 0 });
@@ -55,7 +57,7 @@ describe('forgetting the Home that is open', () => {
         const scope = storage.getState().settingsScope!;
         const app = await renderScreen(React.createElement(AuthProvider, { initialCredentials: page.credentials, children: React.createElement(React.Fragment) }));
         await vi.waitFor(() => expect(storage.getState().settingsVersion).toBe(1), { timeout: 5_000 });
-        sync.applySettings({ useProfiles: true }, { expectedSettingsScope: scope });
+        sync.applySettings({ wrapChatCodeBlocks: true }, { expectedSettingsScope: scope });
         expect(loadAccountSettings(scope).version).toBe(1);
 
         await act(async () => {
@@ -117,5 +119,39 @@ describe('forgetting the open Home before it ever answered', () => {
         expect(getServerProfileById(other.id)).toBeNull();
         expect(getServerProfileById(page.home.id)).not.toBeNull();
         await app.unmount();
+    });
+
+    it('forgets a signed-in Home and its legacy covers while the other Home keeps its files', async () => {
+        const keep = await upsertServerProfileOnly({ serverUrl: 'https://kept-cover-home.test', name: 'Kept' });
+        const forgotten = await upsertServerProfileOnly({ serverUrl: 'https://forgotten-cover-home.test', name: 'Forgotten' });
+        const identity = 'srv_forgotten_cover_home';
+        await setServerProfileIdentityForUrl(forgotten.serverUrl, identity);
+        const accountId = 'cover-account';
+        const credentials = { token: createAccountTokenForTests(accountId) };
+        await TokenStorage.setCredentialsForServerUrl(forgotten.serverUrl, { serverId: identity }, credentials);
+        await TokenStorage.setCredentialsForServerUrl(keep.serverUrl, { serverId: keep.id }, credentials);
+        const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...descriptor, value: 'ios' });
+        try {
+            await (await import('@/sync/domains/state/warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+            const { createNativeAccountCoverFiles } = await import('@/sync/runtime/files/nativeCacheFileSink');
+            const [current, legacy, other] = [identity, forgotten.id, keep.id].map(serverId =>
+                createNativeAccountCoverFiles({ serverId, accountId }));
+            const address = { artifactId: 'private-work', revision: '1', theme: 'light' } as const;
+            const signal = new AbortController().signal;
+            for (const files of [current!, legacy!, other!]) {
+                await files.write(address, 'iVBORw0KGgo=', signal);
+                expect(await files.read(address, signal)).toBeTruthy();
+            }
+            expect(await removeServerProfileUiAction({
+                profileId: forgotten.id, serverUrl: forgotten.serverUrl,
+            })).toEqual({ kind: 'completed' });
+            expect(await current!.read(address, signal)).toBeNull();
+            expect(await legacy!.read(address, signal)).toBeNull();
+            expect(await other!.read(address, signal)).toBeTruthy();
+            expect(await TokenStorage.getCredentialsForServerUrl(keep.serverUrl, { serverId: keep.id })).toEqual(credentials);
+        } finally {
+            Object.defineProperty(Platform, 'OS', descriptor);
+        }
     });
 });

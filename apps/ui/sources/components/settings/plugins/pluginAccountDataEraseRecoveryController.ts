@@ -80,20 +80,18 @@ export function createPluginAccountDataEraseRecoveryController(
         const retirement = lifetime.onRetire(abort);
 
         try {
-            const pluginId = pluginIdInput === null
-                ? (await dependencies.modal.prompt(
-                    t('settingsPlugins.accountDataErase.promptTitle'),
-                    t('settingsPlugins.accountDataErase.promptBody'),
-                    {
-                        placeholder: t('settingsPlugins.accountDataErase.promptPlaceholder'),
-                        confirmText: t('common.continue'),
-                        cancelText: t('common.cancel'),
-                    },
-                ))?.trim() ?? ''
-                : pluginIdInput.trim();
-            if (!isCurrent(controller)) return;
+            const pluginId = pluginIdInput ?? await dependencies.modal.prompt(
+                t('settingsPlugins.accountDataErase.promptTitle'),
+                t('settingsPlugins.accountDataErase.promptBody'),
+                {
+                    placeholder: t('settingsPlugins.accountDataErase.promptPlaceholder'),
+                    confirmText: t('common.continue'),
+                    cancelText: t('common.cancel'),
+                },
+            );
+            if (pluginId === null || !isCurrent(controller)) return;
 
-            const input = PluginAccountDataEraseActionInputV1Schema.safeParse({ pluginId });
+            const input = PluginAccountDataEraseActionInputV1Schema.safeParse({ pluginId: pluginId.trim() });
             if (!input.success) {
                 dependencies.modal.alert(
                     t('settingsPlugins.accountDataErase.invalidTitle'),
@@ -154,7 +152,9 @@ export function createPluginAccountDataEraseRecoveryController(
                     const dataChanged = output.data.status === 'completed' && output.data.changed;
                     dependencies.modal.alert(
                         t('settingsPlugins.accountDataErase.completedTitle'),
-                        completedMessage(settingsChanged || dataChanged),
+                        [completedMessage(settingsChanged || dataChanged),
+                            ...(output.settings.status === 'completed' && output.settings.cleanup
+                                ? [t('settingsPlugins.accountDataErase.savedSecretKept')] : [])].join(' '),
                     );
                     return;
                 }

@@ -1,7 +1,7 @@
 import { UpdateContainerSchema, type UpdateContainer } from '@happier-dev/protocol/updates';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import {
-  detectSessionTurnActivityFromProjection, readSessionProjectedPendingInputCount,
+  detectSessionTurnActivityFromProjection, hasSessionProjectedBlockedInput, readSessionProjectedPendingInputCount,
   readSessionProjectedPendingRequestCount, readSessionProjectedTurnStatus, type SessionTurnActivity,
 } from './sessionTurnActivity.js';
 import { isSessionAgentThreadTextUserMessage, isSessionAgentMessage,
@@ -66,8 +66,12 @@ export function resolveSessionIdleWaitDurationMs(timeoutSeconds: number | undefi
 export type IdleSocketObserver = (handlers: Readonly<{
   onUpdate: (value: unknown) => Promise<void>;
   onConnected: () => void;
+  onRemoved: () => void;
   onError: (error: unknown) => void;
 }>) => Readonly<{ dispose: () => Promise<void> }>;
+
+class SessionIdleTargetMissingError extends Error {}
+class SessionIdleDeliveryBlockedError extends Error {}
 
 export async function waitForIdleObservation(params: Readonly<{
   sessionId: string;
@@ -82,10 +86,14 @@ export async function waitForIdleObservation(params: Readonly<{
   initialAgentState: unknown;
   confirmMs?: number;
   observe: IdleSocketObserver;
-  readSnapshot: () => Promise<{ projection: unknown; agentState: unknown } | null>;
+  readSnapshot: () => Promise<{ projection: unknown; agentState: unknown } | 'session_not_found' | null>;
   openAgentState: (value: string, version: number) => unknown | Promise<unknown>;
   openMessage: (content: unknown) => unknown | Promise<unknown>;
 }>): Promise<{ idle: true; observedAt: number }> {
+  const readyCompletesPendingUserTurns = params.readyCompletesPendingUserTurns !== false;
+  if (readyCompletesPendingUserTurns && params.initialTurnActivity.deliveryBlocked) {
+    throw new SessionIdleDeliveryBlockedError('delivery_blocked');
+  }
   const initialObservedAgentState = params.initialAgentState == null ? null : summarizeAgentState(params.initialAgentState);
   const initial =
     params.initialAgentStateSummary !== undefined
@@ -96,7 +104,6 @@ export async function waitForIdleObservation(params: Readonly<{
   let activeTaskInFlight = params.initialTurnActivity.activeTaskInFlight;
   let requiresTranscriptIdleEvidence = params.initialTurnActivityRequiresTranscriptIdleEvidence === true;
   let preferProjectionUpdates = params.preferProjectionUpdates === true;
-  const readyCompletesPendingUserTurns = params.readyCompletesPendingUserTurns !== false;
   let observedTurnProgress = activeTaskInFlight;
   // Pending retirement can precede observation of the successor turn. Retain the known
   // input count until that successor is observed, including with older producers
@@ -147,6 +154,11 @@ export async function waitForIdleObservation(params: Readonly<{
     }
 
     const applyRecheckedTurnActivity = (latestTurnActivity: SessionTurnActivity): boolean => {
+      if (readyCompletesPendingUserTurns && latestTurnActivity.deliveryBlocked) {
+        cleanup();
+        reject(new SessionIdleDeliveryBlockedError('delivery_blocked'));
+        return false;
+      }
       if (latestTurnActivity.pendingInputCount !== undefined) {
         pendingInputTurnsAwaitingMaterialization = latestTurnActivity.pendingInputCount;
       }
@@ -172,6 +184,12 @@ export async function waitForIdleObservation(params: Readonly<{
       clearTimeout(timer);
       cleanup();
       resolve({ idle: true, observedAt: Math.min(Date.now(), deadlineMs) });
+    };
+
+    const completeMissing = () => {
+      if (settled) return;
+      cleanup();
+      reject(new SessionIdleTargetMissingError('session_not_found'));
     };
 
     const recheckRequiredTranscriptIdleEvidence = async (): Promise<boolean> => {
@@ -201,11 +219,17 @@ export async function waitForIdleObservation(params: Readonly<{
       const revision = ++observationRevision;
       void (async () => {
         try {
+          const refreshed = await params.readSnapshot().catch(() => null);
+          if (settled) return;
+          if (refreshed === 'session_not_found') {
+            completeMissing();
+            return;
+          }
+          if (revision !== observationRevision) return;
           const latestTurnActivity = await params.recheckTurnActivity?.();
           if (settled || revision !== observationRevision) return;
           if (latestTurnActivity && !applyRecheckedTurnActivity(latestTurnActivity)) return;
-          const refreshed = await params.readSnapshot();
-          if (settled || revision !== observationRevision || !refreshed) return;
+          if (!refreshed) return;
           const refreshedProjectionActivity = preferProjectionUpdates
             ? detectSessionTurnActivityFromProjection(refreshed.projection) : null;
           if (refreshedProjectionActivity) {
@@ -263,7 +287,7 @@ export async function waitForIdleObservation(params: Readonly<{
         if (targetSessionId !== params.sessionId) return;
       } else if (bodyType === 'update-session') {
         if (bodyRecord.id !== params.sessionId) return;
-      } else if (bodyType === 'new-message') {
+      } else if (bodyType === 'new-message' || bodyType === 'delete-session') {
         if (bodyRecord.sid !== params.sessionId) return;
       } else {
         return;
@@ -271,6 +295,11 @@ export async function waitForIdleObservation(params: Readonly<{
       const parsed = UpdateContainerSchema.safeParse(raw);
       if (!parsed.success) return;
       const update: UpdateContainer = parsed.data;
+      if (update.body.t === 'delete-session') {
+        completeMissing();
+        return;
+      }
+
       if (update.body?.t === 'pending-changed') {
         if (!preferProjectionUpdates && !readyCompletesPendingUserTurns) return;
         const body = update.body;
@@ -280,7 +309,7 @@ export async function waitForIdleObservation(params: Readonly<{
         const pendingInputCount = readSessionProjectedPendingInputCount(body);
         observePendingInputCount(pendingInputCount);
         // A blocked-custody push needs the exact crossover even while the total stays positive.
-        const hasBlockedInput = (body.pendingBlockedCount ?? 0) > 0;
+        const hasBlockedInput = hasSessionProjectedBlockedInput(body);
         if (hasBlockedInput) requiresTranscriptIdleEvidence = true;
         if ((hasBlockedInput || pendingInputCount === 0)
           && waitingForIdleAfterFreshBusy) resolveIdle();
@@ -322,10 +351,13 @@ export async function waitForIdleObservation(params: Readonly<{
           || observedTurnProgress
           || activeTaskInFlight
           || projectedTurnStatus === 'in_progress';
-        if (!canUseTerminalProjection && projectedTurnStatus && params.recheckTurnActivity) {
-          // Completion can precede this subscriber's first native output.
-          // The caller's current-input reader distinguishes it from an older
-          // turn; missing busy delivery is not evidence that work remains.
+        // A terminal status can arrive independently of the queue projection.
+        // Reconcile retained input with its owner before deciding it is idle.
+        const terminalWithoutInputProjection = !projectedActivity
+          && projectedTurnStatus !== 'in_progress'
+          && pendingInputTurnsAwaitingMaterialization > 0
+          && isIdle(projectedSummary ?? latestSummary);
+        if (projectedTurnStatus && params.recheckTurnActivity && (!canUseTerminalProjection || terminalWithoutInputProjection)) {
           if (projectedSummary) {
             latestSummary = projectedSummary;
             hasFreshAgentStateObservation = true;
@@ -515,6 +547,10 @@ export async function waitForIdleObservation(params: Readonly<{
 
       if (hasTurnInFlight() || (!isIdle(latestSummary) && !staleAgentStateSnapshot)) {
         waitingForIdleAfterFreshBusy = true;
+        // Ready supersedes the earlier read. Reconcile retained input against current activity.
+        if (lifecycleEvent === 'ready' && requiresTranscriptIdleEvidence) {
+          resolveIdle();
+        }
         if (idleConfirmTimer) {
           clearTimeout(idleConfirmTimer);
           idleConfirmTimer = null;
@@ -529,7 +565,7 @@ export async function waitForIdleObservation(params: Readonly<{
     };
 
     observation = params.observe({
-      onUpdate, onConnected: onConnect,
+      onUpdate, onConnected: onConnect, onRemoved: completeMissing,
       onError: (error) => { clearTimeout(timer); cleanup(); reject(error); },
     });
 
@@ -574,7 +610,7 @@ function unknownTranscriptTurnActivity(): SessionTurnActivity {
 
 export type WaitForSessionIdleResult =
 | Readonly<{ ok: true; sessionId: string; idle: true; observedAt: number }>
-  | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable' | 'timeout' | 'cancelled'; candidates?: string[] }>;
+  | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable' | 'delivery_blocked' | 'timeout' | 'cancelled'; candidates?: string[] }>;
 
 type IdleTarget = Readonly<{
   ok: true;
@@ -609,7 +645,9 @@ export async function waitForSessionIdle(params: Readonly<{
       };
     }
 
-    const initialProjectedActivity = detectSessionTurnActivityFromProjection(sessionTarget.projection);
+    const initialProjectedActivity = hasSessionProjectedBlockedInput(sessionTarget.projection)
+      ? null
+      : detectSessionTurnActivityFromProjection(sessionTarget.projection);
     let initialTranscriptActivity: SessionTurnActivity | null = null;
     let initialTranscriptActivityUnavailable = false;
     if (!initialProjectedActivity) {
@@ -654,7 +692,9 @@ export async function waitForSessionIdle(params: Readonly<{
         sessionId: sessionTarget.sessionId,
         ...result,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof SessionIdleTargetMissingError) return { ok: false, code: 'session_not_found' };
+      if (error instanceof SessionIdleDeliveryBlockedError) return { ok: false, code: 'delivery_blocked' };
       return {
         ok: false,
         code: params.signal?.aborted ? 'cancelled' : 'timeout',

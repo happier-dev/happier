@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type {
@@ -96,11 +97,14 @@ export function createBundledPluginFixtureHostApi(
       );
     }) as PluginUiHostApi['readResource'],
     statOpenableContent: async () => ({ status: 'unsupported' as const }),
+    watchOpenableContent: async () => ({ dispose: () => undefined }),
     readOpenableContent: async () => ({ status: 'unsupported' as const }),
     readStoredImage: unsupported,
     watchLiveStream: unsupported,
     watchPresence: unsupported,
-    watchResource: unsupported,
+    watchResource: async () => {
+      throw new PluginError({ code: 'unsupported_method' });
+    },
     activeComposer: unsupported,
     readComposer: unsupported,
     readDiscussionComposer: unsupported,

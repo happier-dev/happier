@@ -37,7 +37,7 @@ function fixture() {
     type Container = { Id: string; Name: string; Config: { Image: string; Entrypoint: string[]; Cmd: string[]; User: string; Labels: Record<string, string> };
         HostConfig: { NetworkMode: string; RestartPolicy: { Name: string }; Binds: null; Mounts: Array<{ Type: string; Source: string; Target: string; ReadOnly: boolean }>;
             PortBindings: object; Privileged: false; ReadonlyRootfs: true; PublishAllPorts: false; CapAdd: null; CapDrop: string[]; SecurityOpt: string[] };
-        NetworkSettings: { Networks: Record<string, object> }; State: { Running: boolean; RestartCount?: number } };
+        NetworkSettings: { Networks: Record<string, object> }; State: { Running: boolean }; RestartCount: number };
     const containers = new Map<string, Container>();
     // Docker is the genuine process/OS boundary. Native selection, ownership,
     // command construction, interpreter settlement and redaction remain real.
@@ -74,7 +74,7 @@ function fixture() {
                     Mounts: [{ Type: mount.type, Source: mount.src, Target: mount.dst, ReadOnly: Object.hasOwn(mount, 'readonly') }],
                     PortBindings: {}, Privileged: false, ReadonlyRootfs: true, PublishAllPorts: false,
                     CapAdd: null, CapDrop: [value('--cap-drop')], SecurityOpt: [value('--security-opt')] },
-                NetworkSettings: { Networks: { [value('--network')]: {} } }, State: { Running: false } };
+                NetworkSettings: { Networks: { [value('--network')]: {} } }, State: { Running: false }, RestartCount: 0 };
             containers.set(name, container);
             if (lostCreate) { lostCreate = false; throw new Error('lost create acknowledgement'); }
             return ok(container.Id);
@@ -231,10 +231,10 @@ it('admits a started connector once cloudflared registers its first connection',
 });
 
 it.each([
-    ['exits', (container: { State: { Running: boolean; RestartCount?: number } }) => { container.State.Running = false; }],
-    ['is restarted by its policy', (container: { State: { Running: boolean; RestartCount?: number } }) => { container.State.RestartCount = 1; }],
+    ['exits', (container: ReturnType<typeof fixture>['container']) => { container.State.Running = false; }],
+    ['is restarted by its policy', (container: ReturnType<typeof fixture>['container']) => { container.RestartCount = 1; }],
 ])('settles a started connector that %s while connecting with a typed cause', async (_name, exit) => {
-    const f = fixture(); f.unreadable();
+    const f = fixture(); f.answerReady(false, true);
     f.afterReady(() => exit(f.container));
     expect(await ensureNativeCloudflareConnector(input, { run: f.run, setupResult: await settled() }))
         .toEqual({ status: 'outcome_unknown', reason: 'native_effect_failed', details: { requiredFact: 'cloudflare_connector_running' } });
@@ -277,7 +277,8 @@ it('discovers positively recipe-owned cloudflared declarations and rejects forei
             Mounts: [{ Type: 'bind', Source: tokenPath, Target: tokenPath, ReadOnly: true }],
         },
         NetworkSettings: { Networks: { [input.networkName]: {} } },
-        State: { Running: true, Status: 'running', RestartCount: 0 },
+        State: { Running: true, Status: 'running' },
+        RestartCount: 0,
     };
     const foreignRow = { ...ownedRow, Id: foreignId, Config: { ...ownedRow.Config, Labels: {} } };
     expect(nativeCloudflareConnectorContainerMatchesDeclaration(ownedRow)).toBe(true);

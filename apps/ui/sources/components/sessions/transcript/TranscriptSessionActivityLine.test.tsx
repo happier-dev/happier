@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { StyleSheet } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -24,6 +25,40 @@ const { projectUiSessionAwareness } = await import('@/sync/domains/session/aware
 const { presentSessionAwarenessV1 } = await import('@/utils/sessions/sessionUtils');
 
 describe('hidden transcript Session activity', () => {
+    it('names the Session’s Model Provider when the working turn cannot connect', async () => {
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://transcript-provider-retry.test', accountId: 'account-a' });
+        const now = Date.now();
+        const shell = createSessionFixture({ id: 'provider-retry-session', serverId: account.home.id,
+            active: true, activeAt: now, thinking: true, thinkingAt: now,
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+        const metadata = { ...shell.metadata!, flavor: 'codex',
+            sessionTurnProgressV1: { turnId: 'retrying-turn', phase: 'retrying', reason: 'connection_failed' } as const };
+        const binding = SessionProviderBindingMetadataV1Schema.parse({
+            v: 1, connectionId: 'pc_studio', contributionKey: null, connectionRevision: 1,
+            protocol: 'openai-responses', materialization: 'spawnEnv',
+            compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding',
+            displaySnapshot: { providerName: 'LM Studio', connectionName: 'Office models',
+                connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+        });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        try {
+            storage.getState().applySessions([{ ...shell, metadata }]);
+            screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={shell.id} serverId={shell.serverId ?? null}>
+                <ChatListFooterWithKeyboardInset sessionId={shell.id} serverId={shell.serverId} showToolCalls={false} />
+            </AppSessionTranscriptSourceProvider>);
+            expect(screen.getTextContent()).toContain('Can’t reach Codex');
+
+            await act(async () => {
+                storage.getState().applySessions([{ ...shell, metadataVersion: shell.metadataVersion + 1,
+                    metadata: applySessionProviderBindingMetadataV1(metadata, binding) }]);
+            });
+            expect(screen.getTextContent()).toContain('Can’t reach LM Studio · Office models');
+        } finally {
+            await screen?.unmount();
+            await account.dispose();
+        }
+    });
+
     // The Home reports going online and offline, not a beat in between, so silence alone never dates an online Session.
     it('keeps background work visible and moving through quiet minutes while the Session stays online', async () => {
         const account = await restoreServerAccountForTest({ serverUrl: 'https://transcript-background.test', accountId: 'account-a' });
@@ -53,6 +88,34 @@ describe('hidden transcript Session activity', () => {
             await screen?.unmount();
             vi.useRealTimers();
             storage.setState({ localSettings: previousLocalSettings });
+            await account.dispose();
+        }
+    });
+
+    it('shows the active parent Session in a tool chain while a Run transcript owns its own activity', async () => {
+        const { ChainTranscriptList } = await import('./ChainTranscriptList');
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://chain-activity.test', accountId: 'account-a' });
+        const previousSettings = storage.getState().settings;
+        const now = Date.now();
+        const shell = createSessionFixture({ id: 'chain-parent', serverId: account.home.id, active: true,
+            activeAt: now, thinking: true, thinkingAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            storage.setState({ settings: { ...previousSettings, transcriptToolCalls: 'hidden' } });
+            storage.getState().applySessions([shell]);
+            const chain = (activity: 'session' | 'run') =>
+                <AppSessionTranscriptSourceProvider sessionId={shell.id} serverId={account.home.id}>
+                    <ChainTranscriptList sessionId={shell.id} serverId={account.home.id} datasetKey="chain-answer"
+                        messages={[]} metadata={null} interaction={{ canSendMessages: true, canApprovePermissions: true }}
+                        isInitialLoadInFlight={false} activity={activity} />
+                </AppSessionTranscriptSourceProvider>;
+            screen = await renderScreen(chain('session'));
+            expect(screen.findByTestId('transcript-session-activity-status')).not.toBeNull();
+            await screen.update(chain('run'));
+            expect(screen.findByTestId('transcript-session-activity-status')).toBeNull();
+        } finally {
+            await screen?.unmount();
+            storage.setState({ settings: previousSettings });
             await account.dispose();
         }
     });

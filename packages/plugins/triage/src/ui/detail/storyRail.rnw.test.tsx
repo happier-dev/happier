@@ -147,7 +147,7 @@ it('reads a selected PR Review once when the Overview has no linked Sessions, an
 });
 
 const renderRail = defineUiSurface(function Rail(_context: RenderContext): React.ReactElement {
-  const live = useSessionState('session-a');
+  const live = useSessionState('session-a', { includeWaitingAnswer: true });
   return (
     <>
       {live.state?.pendingPermissions.map((request) => (
@@ -385,13 +385,23 @@ describe('the story rail\'s live agent', () => {
     ]);
   });
 
+  it('shows a retained answer on reopening and removes the answer buttons', async () => {
+    const rail = await mountRail([], {
+      ...SESSION,
+      pendingPermissions: SESSION.pendingPermissions.map((request) => ({ ...request, waiting: true })),
+    });
+    await expect(rail.getByText('The agent gets this once its computer is on')).resolves.toBeDefined();
+    await expect(rail.queryByRole('button', { name: 'Allow once' })).resolves.toBeUndefined();
+    await expect(rail.queryByRole('button', { name: 'Deny' })).resolves.toBeUndefined();
+  });
+
   it('offers the choices an Agent brought itself, and answers with the one pressed', async () => {
     const choice = (id: string, label: string, decision: 'approved' | 'approved_for_session' | 'denied', scope: 'once' | 'session' | 'localPersistent') => ({
       id, label, decision, scope, response: { approved: decision !== 'denied' },
     });
     const rail = await mountRail([], {
       ...SESSION,
-      pendingPermissions: SESSION.pendingPermissions.map((request) => ({ ...request, answers: [], nativeChoices: {
+      pendingPermissions: SESSION.pendingPermissions.map((request) => ({ ...request, createdAtMs: 42, answers: [], nativeChoices: {
         requirementId: 'requirement-1', source: 'opencode', choices: [
           choice('allow', 'Allow once', 'approved', 'once'),
           choice('always', 'Always allow this command', 'approved_for_session', 'localPersistent'),
@@ -402,7 +412,7 @@ describe('the story rail\'s live agent', () => {
     });
     await act(async () => { await rail.press(await rail.findByRole('button', { name: 'Allow once' })); });
     expect(answers).toEqual([expect.objectContaining({ sessionId: 'session-a', requestId: 'request-1',
-      nativeChoice: { requirementId: 'requirement-1', choiceId: 'allow' } })]);
+      requestCreatedAt: 42, nativeChoice: { requirementId: 'requirement-1', choiceId: 'allow' } })]);
     await expect(rail.queryByText('Someone who can approve this Session has to answer.')).resolves.toBeUndefined();
     await expect(rail.queryByRole('button', { name: 'Deny' })).resolves.toBeDefined();
     // A lasting rule is decided in the Session, which shows what it covers; a choice this viewer may not take is not offered.

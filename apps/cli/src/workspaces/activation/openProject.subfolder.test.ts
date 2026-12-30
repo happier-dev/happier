@@ -52,6 +52,7 @@ import {
   createScmHostingProviderRuntimeServicesForTest,
   runWithRealGitScmRuntime,
 } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createAccountInvocationContext } from '@/plugins/runtime/invocation/createAccountInvocationContext';
@@ -282,7 +283,7 @@ describe('openProject with a subfolder the repository lacks', () => {
               installed = { ...installed, workspaceRefs: misplacedRefs };
             }
             await target.prepareBootstrapHere({ v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: qualifiedId,
-              endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+              endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
               targetBootstrap: 'materialize_from_source_workspace',
               owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: 'source',
                 alphaWorkspaceRefId: checkout.workspaceId, betaWorkspaceRefId: qualifiedId, contentPolicy } },
@@ -617,16 +618,24 @@ describe('openProject with a subfolder the repository lacks', () => {
     expect(after.workspaceRefs).toContainEqual(expect.objectContaining(github));
   });
 
-  it('retains the preparation owner refusal code when Open accepts a checkout with invalid setup', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-open-invalid-setup-'));
+  it.each([
+    { kind: 'valid', manifest: '{"version":1}', setup: 'notRequired' },
+    { kind: 'invalid', manifest: '{', setup: 'failed' },
+  ])('reads the $kind setup manifest once during passive Open', async ({ kind, manifest, setup }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-open-setup-'));
     temporaryRoots.push(directory);
     await mkdir(join(directory, '.happier'));
-    await writeFile(join(directory, '.happier/project.json'), '{');
+    await writeFile(join(directory, '.happier/project.json'), manifest);
     vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
     vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary([]));
     const warning = vi.spyOn(logger, 'warnLocalFile');
+    const source = currentWorkspaceSource();
+    const manifestReads: string[] = [];
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
-    const result = await runWithRealGitScmRuntime(() => openProject({
+    const result = await runWithWorkspaceSource({ ...source, readFile: path => {
+      if (path.endsWith(join('.happier', 'project.json'))) manifestReads.push(path);
+      return source.readFile(path);
+    } }, () => runWithRealGitScmRuntime(() => openProject({
       serverId: 'srv_test_home', machineId: 'machine', source: { kind: 'folder', path: directory },
       materialization: { kind: 'attach' },
     }, { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine',
@@ -635,11 +644,14 @@ describe('openProject with a subfolder the repository lacks', () => {
       machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
         installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
       verifyMachineAdmissionCurrent: async () => true,
-    }));
-    expect(result).toMatchObject({ kind: 'opened', setup: 'failed' });
-    expect(warning).toHaveBeenCalledWith('[Project Open] Passive setup failed', {
-      kind: 'refused', code: 'invalid_manifest',
-    });
+    })));
+    expect(result).toMatchObject({ kind: 'opened', setup });
+    expect.soft(manifestReads).toHaveLength(1);
+    if (kind === 'invalid') {
+      expect(warning).toHaveBeenCalledWith('[Project Open] Passive setup failed', {
+        kind: 'refused', code: 'invalid_manifest',
+      });
+    }
   });
 
   it('opens the requested folder and retains its own workspace identity', async () => {

@@ -1,12 +1,13 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import type { SessionAudienceContextV1 } from '../access/sessionEffectiveAccessV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { deriveSessionCoordinatorV1, type SessionCoordinatorFactsV1 } from '../follow/sessionCoordinatorV1.js';
 import { QualifiedProjectKeyV1Schema, type QualifiedProjectKeyV1, type WorkspaceRefV1 } from '../../workspaces/workspaceRefV1.js';
 import { SessionAwarenessPresentationStateV1Schema, SESSION_WORK_STATUS_FILTERS_V1,
     listSessionPresentationStatesForWorkStatusFilterV1, readWorkStatusFilterV1,
     type readSessionAwarenessWorkStatusV1 } from '../awareness/presentationV1.js';
-import { resolveSessionProjectKeyV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
+import { projectWorkspaceRefV1, resolveSessionProjectKeyV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
 import { createProjectScopeKeyLookupV1 } from '../../projects/projectListProjectionV1.js';
 import type { SessionAwarenessOriginV1 } from '../awareness/projectionV1.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
@@ -43,7 +44,7 @@ export const SESSION_LIST_KINDS_V1 = Object.freeze(['sessions', 'runs'] as const
 export const MY_WORK_LIST_KINDS_V1 = Object.freeze([...SESSION_LIST_KINDS_V1, 'discussions', 'reviews'] as const);
 export const SessionListKindV1Schema = lazyZodSchema(() => z.enum(MY_WORK_LIST_KINDS_V1));
 export type SessionListKindV1 = z.infer<typeof SessionListKindV1Schema>;
-const SESSION_LIST_FACT_KINDS = {
+export const SESSION_LIST_FACT_KINDS = {
     sessions: 'session', runs: 'run', discussions: 'discussion', reviews: 'review',
 } as const satisfies Record<SessionListKindV1, string>;
 type SessionListFactKind = typeof SESSION_LIST_FACT_KINDS[SessionListKindV1];
@@ -86,16 +87,19 @@ export type SessionListFilterV1 = Readonly<{
 export type SessionListFilterDefaultsInputV1 = Partial<SessionListFilterV1>;
 
 /** Source demand and row matching share the applicability of each registered field. */
-export function canSessionListFilterIncludeKindV1(filter: SessionListFilterV1, kind: SessionListKindV1): boolean {
+export function canSessionListFilterIncludeKindV1(
+    filter: SessionListFilterV1, kind: SessionListKindV1, evaluator: EntityFilterEvaluatorV1 = 'list',
+): boolean {
     const facts = { serverId: '', kind: SESSION_LIST_FACT_KINDS[kind] };
     return filter.show.includes(kind) && !sessionWorkFilterFields.some(field => field.appliesTo
-        && !field.appliesTo(facts, filter) && field.isActive(filter));
+        && !field.appliesTo(facts, filter) && field.compile(filter, evaluator) !== undefined);
 }
 
 export function canSessionListFilterIncludeRunsV1(
     filter: Pick<SessionListFilterV1, 'show' | 'bot' | 'coordinator' | 'projects' | 'statuses'> & Partial<SessionListFilterV1>,
+    evaluator: EntityFilterEvaluatorV1 = 'list',
 ): boolean {
-    return canSessionListFilterIncludeKindV1(normalizeSessionListFilterV1(filter), 'runs');
+    return canSessionListFilterIncludeKindV1(normalizeSessionListFilterV1(filter), 'runs', evaluator);
 }
 
 export type SessionListFilterMatchV1 = 'match' | 'miss' | 'unavailable';
@@ -127,6 +131,12 @@ export function readSessionListStartedByV1(input: Readonly<{
     if (input.origin && input.origin.kind !== 'none') return 'non_person';
     if (!input.origin || !input.ownerAccountId || !input.viewerAccountId) return undefined;
     return input.ownerAccountId === input.viewerAccountId ? 'you' : 'other_account';
+}
+
+/** Whom the Home says a Session is shared with, as this person may see it. No answer stays unknown. */
+export function readSessionListAudiencesV1(context: SessionAudienceContextV1 | null | undefined): readonly SessionAudienceSelectionV1[] | undefined {
+    if (context === undefined) return undefined;
+    return context === null ? [{ kind: 'outside_teams' }] : [context, ...context.others ?? []];
 }
 
 /** Facts are authorized by the caller; unknown facts stay absent, never guessed from labels. */
@@ -340,16 +350,32 @@ export function matchSessionProjectFilterV1(
 }
 
 /** Every key a selected Project's Sessions may carry (`projectScopeKeysV1`); a Project without a census member is its anchor. */
-export type SessionProjectScopeV1 = Readonly<{ serverId: string; projectKeys: ReadonlySet<string> }>;
+export type SessionProjectScopeV1 = Readonly<{
+    serverId: string;
+    projectKeys: ReadonlySet<string>;
+    projectSourceIds?: ReadonlySet<string>;
+}>;
 
 /** Derive once per selection, not per row: a checkout keeps the key it was stamped with when it joins or leaves. */
 export function resolveSessionProjectScopeV1(
     project: QualifiedProjectKeyV1,
     workspaceRefs: readonly WorkspaceRefV1[] | undefined,
-    normalizeServerId?: (id: string) => string,
+    normalizeServerId = (id: string) => id.trim(),
+    sourceCheckouts?: 'project' | Readonly<{ workspaceId: string }>,
 ): SessionProjectScopeV1 {
     const scopes = createProjectScopeKeyLookupV1(project.serverId, [project.projectKey], workspaceRefs, normalizeServerId);
-    return { serverId: project.serverId, projectKeys: scopes(project.projectKey) };
+    const scope = { serverId: project.serverId, projectKeys: scopes(project.projectKey) };
+    if (!sourceCheckouts || !workspaceRefs) return scope;
+    const projectSourceIds = new Set<string>();
+    const home = normalizeServerId(project.serverId);
+    for (const ref of workspaceRefs) {
+        const sourceId = ref.source?.sourceId;
+        if (sourceId && (sourceCheckouts === 'project' || ref.id === sourceCheckouts.workspaceId)
+            && normalizeServerId(ref.serverId) === home && projectWorkspaceRefV1(ref).projectKey === project.projectKey) {
+            projectSourceIds.add(sourceId);
+        }
+    }
+    return projectSourceIds.size ? { ...scope, projectSourceIds } : scope;
 }
 
 export function matchSessionProjectScopeV1(
@@ -357,9 +383,14 @@ export function matchSessionProjectScopeV1(
     serverId: string,
     scope: SessionProjectScopeV1,
     workspaceRefs?: readonly WorkspaceRefV1[],
-    context: WorkspaceRefResolutionContextV1 = {},
+    context: WorkspaceRefResolutionContextV1 & Readonly<{
+        projectSourceId?: string;
+        legacyOutcome?: 'miss' | 'unavailable';
+    }> = {},
 ): 'match' | 'miss' | 'unavailable' {
-    return matchSessionProjectKeyV1(metadata, serverId, scope.serverId, key => scope.projectKeys.has(key), workspaceRefs, context);
+    const sourceMatches = context.projectSourceId !== undefined && scope.projectSourceIds?.has(context.projectSourceId);
+    return matchSessionProjectKeyV1(metadata, serverId, scope.serverId, key => scope.projectKeys.has(key),
+        workspaceRefs, context, sourceMatches ? 'match' : context.legacyOutcome);
 }
 
 function matchSessionProjectKeyV1(
@@ -369,9 +400,11 @@ function matchSessionProjectKeyV1(
     selected: (projectKey: string) => boolean,
     workspaceRefs: readonly WorkspaceRefV1[] | undefined,
     context: WorkspaceRefResolutionContextV1,
+    preResolved?: 'match' | 'miss' | 'unavailable',
 ): 'match' | 'miss' | 'unavailable' {
     const home = context.normalizeServerId ?? ((id: string) => id.trim());
     if (home(serverId) !== home(projectServerId)) return 'miss';
+    if (preResolved) return preResolved;
     const resolved = context.sessionProjectKeyResolver
         ? context.sessionProjectKeyResolver(metadata, serverId, context.projectKey)
         : resolveSessionProjectKeyV1(metadata, serverId, workspaceRefs, context);

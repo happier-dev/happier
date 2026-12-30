@@ -65,7 +65,7 @@ import {
 import { CodeReferencesPanel } from './CodeReferencesPanel';
 import {
   formatProblemsFact,
-  isCodeReferenceResultPartial,
+  projectCodeReferences,
   readCodeHoverContent,
   readLanguageServerLabel,
   resolveLanguageStateNote,
@@ -960,6 +960,13 @@ export function useFilePageCodeIntelligence(
       return 'handled' as const;
     };
     return {
+      'code.showInfo': () => {
+        if (!controller) return 'pass' as const;
+        const anchor = runCursor(controller, latest.current.editorHandleRef, 'hover');
+        if (anchor === undefined) return 'pass' as const;
+        interaction.open({ anchor, via: 'command', references: false });
+        return 'handled' as const;
+      },
       'code.goToTypeDefinition': () => navigate('typeDefinition'), 'code.goToImplementation': () => navigate('implementation'),
       'code.format': () => run('format'), 'code.formatSelection': () => run('formatSelection'), 'code.organizeImports': () => run('organizeImports'),
       ...(input.editing ? {
@@ -987,21 +994,12 @@ export function useFilePageCodeIntelligence(
             'code.goToDefinition': () => {
               runCursor(controller, input.editorHandleRef, 'definition');
             },
-            'code.showInfo': () => {
-              const anchor = runCursor(
-                controller,
-                input.editorHandleRef,
-                'hover',
-              );
-              if (anchor !== undefined)
-                interaction.open({ anchor, via: 'command', references: false });
-            },
             'code.restart': restart,
             'code.showProblems': checkProblems,
             'code.checkProjectProblems': checkProjectProblems,
           }
         : undefined,
-    [checkProblems, checkProjectProblems, controller, editorCommands, input.editorHandleRef, interaction, openEditSet, restart],
+    [checkProblems, checkProjectProblems, controller, editorCommands, input.editorHandleRef, openEditSet, restart],
   );
 
   const saveThisFile = React.useCallback(async () => {
@@ -1192,8 +1190,7 @@ function FileCodeIntelligenceCardLayer(
   const snapshot = useCodeIntelligenceSnapshot(state ? controller : null);
   const query = snapshot.querySelection ?? snapshot.selection;
   const model = React.useMemo<CodeIntelligenceCardModel>(() => {
-    const hover =
-      snapshot.kind === 'hover' ? readCodeHoverContent(snapshot.result) : null;
+    const hover = readCodeHoverContent(snapshot.result?.definitionHover ?? snapshot.result);
     const position = query?.position;
     const diagnostics = selectCodeDiagnostics(
       controller.getDiagnosticsProjection(),
@@ -1228,25 +1225,7 @@ function FileCodeIntelligenceCardLayer(
     const server = readLanguageServerLabel(snapshot.servers, hover?.serverLabel);
     const references =
       state?.references && snapshot.kind === 'references'
-        ? {
-            rows:
-              snapshot.result && 'locations' in snapshot.result
-                ? snapshot.result.locations.map((location) => ({
-                    path: location.path,
-                    line: location.range.start.line,
-                    startCharacter: location.range.start.character,
-                    endCharacter:
-                      location.range.end.line === location.range.start.line
-                        ? location.range.end.character
-                        : location.range.start.character,
-                    lineText: 'lineText' in location ? location.lineText : '',
-                  }))
-                : [],
-            textMatches: snapshot.mode === 'fallback',
-            partial: isCodeReferenceResultPartial(snapshot.result),
-            searching:
-              snapshot.status === 'searching' || snapshot.status === 'loading',
-          }
+        ? projectCodeReferences(snapshot)
         : null;
     return {
       name: query?.identifier ?? null,

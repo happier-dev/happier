@@ -26,7 +26,7 @@ import {
 } from '../sessionPermissionAnswers';
 
 const respondToPermission: Parameters<typeof answerSessionPermission>[0]['respondToPermission'] =
-    (params) => sessionRespondToPermission('s1', params);
+    async (params) => { await sessionRespondToPermission('s1', params); };
 
 type RpcCall = Readonly<{ sessionId: string; method: string; payload: Record<string, unknown> }>;
 

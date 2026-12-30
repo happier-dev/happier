@@ -48,6 +48,10 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
   // is such a name, so a consumer never presents a hidden or still-loading machine's placeholder as one.
   const names = params.purpose === 'input' ? selectProjectChoiceMachineNames(entries.flatMap(entry => entry.machine ? [entry.machine] : [])) : null;
 
+  const sessionEligibility = params.purpose === 'placement'
+    ? (await import('@/components/sessions/new/components/machineSelection/buildMachineDestinationModel')).resolveMachineDestinationPurposeEligibility
+    : undefined;
+
   // Host inputs read the already-loaded Home inventory, not the voice disclosure projection or launch readiness.
   const items = (params.purpose === 'input' || limit === undefined ? entries : entries.slice(0, limit))
     .map(({ row, machine: m }) => ({
@@ -61,6 +65,8 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
         return verdict === 'reachable' ? 'online' : verdict === 'unreachable' ? 'offline' : 'unknown';
       })(),
       ...(forHost ? { revokedAt: row.revokedAt, replacedByMachineId: row.replacedByMachineId } : {}),
+      ...(sessionEligibility ? { sessionStartEligible: !!scope && !!m && isMachineVisibleForLaunchSelection(m)
+        && sessionEligibility('session', undefined, m, scope).eligible } : {}),
       ...(params.purpose === 'input' ? { named: !!m && names?.has(m.id) === true,
         deploymentApp: row.deploymentApp ?? null,
         platform: normalizeNonEmptyString(m?.metadata?.platform), arch: normalizeNonEmptyString(m?.metadata?.arch),

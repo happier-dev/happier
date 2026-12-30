@@ -2,8 +2,7 @@ import type { LiveActivityApnsDeliveryClassification } from '@happier-dev/protoc
 import type { LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { AccountLiveActivityTarget, Prisma } from "@prisma/client";
 
-import { db } from "@/storage/db";
-import { recordLiveActivityTargetFailure } from "../recordLiveActivityTargetFailure";
+import { recordLiveActivityTargetFailure, recordLiveActivityTargetSuccess } from "../recordLiveActivityTargetDelivery";
 import type { LiveActivityHostedRelayConfig } from "../resolveLiveActivityRemoteTransport";
 import { decryptLiveActivityTargetSecret } from "./directApnsLiveActivityProvider";
 
@@ -61,37 +60,18 @@ function buildTransientFailure(reason: string): LiveActivityApnsDeliveryClassifi
 }
 
 async function recordFailure(
-    targetId: string,
+    target: LiveActivityHostedRelayTarget,
     now: Date,
     code: string,
     classification: LiveActivityApnsDeliveryClassification,
     diagnostics: Prisma.InputJsonValue,
 ): Promise<void> {
     await recordLiveActivityTargetFailure({
-        targetId,
+        target,
         now,
         code,
         classification,
         diagnostics,
-    });
-}
-
-async function recordSuccess(
-    targetId: string,
-    now: Date,
-    hash: string,
-    diagnostics: Prisma.InputJsonValue,
-): Promise<void> {
-    await db.accountLiveActivityTarget.update({
-        where: { id: targetId },
-        data: {
-            lastPushedAt: now,
-            lastPayloadHash: hash,
-            failureCount: 0,
-            lastFailureCode: null,
-            diagnostics,
-        },
-        select: { id: true },
     });
 }
 
@@ -133,24 +113,24 @@ export async function sendHostedRelayLiveActivityUpdate(
 ): Promise<HostedRelayLiveActivityDeliveryResult> {
     if (!params.config.baseUrl) {
         const classification = buildConfigFailure("hosted_relay_base_url_missing");
-        await recordFailure(params.target.id, params.now, "hosted_relay_base_url_missing", classification, { relay: { classification } });
+        await recordFailure(params.target, params.now, "hosted_relay_base_url_missing", classification, { relay: { classification } });
         return { targetId: params.target.id, status: "failed", classification, code: "hosted_relay_base_url_missing" };
     }
     if (!params.config.accessKey) {
         const classification = buildConfigFailure("hosted_relay_access_key_missing");
-        await recordFailure(params.target.id, params.now, "hosted_relay_access_key_missing", classification, { relay: { classification } });
+        await recordFailure(params.target, params.now, "hosted_relay_access_key_missing", classification, { relay: { classification } });
         return { targetId: params.target.id, status: "failed", classification, code: "hosted_relay_access_key_missing" };
     }
     if (!params.target.bundleId || !params.target.environment) {
         const classification = buildConfigFailure("hosted_relay_target_invalid");
-        await recordFailure(params.target.id, params.now, "hosted_relay_target_invalid", classification, { relay: { classification } });
+        await recordFailure(params.target, params.now, "hosted_relay_target_invalid", classification, { relay: { classification } });
         return { targetId: params.target.id, status: "failed", classification, code: "hosted_relay_target_invalid" };
     }
 
     const activityKitUpdateToken = decryptLiveActivityTargetSecret(params.target, "rawToken");
     if (!activityKitUpdateToken) {
         const classification = buildConfigFailure("activitykit_update_token_missing");
-        await recordFailure(params.target.id, params.now, "activitykit_update_token_missing", classification, { relay: { classification } });
+        await recordFailure(params.target, params.now, "activitykit_update_token_missing", classification, { relay: { classification } });
         return { targetId: params.target.id, status: "failed", classification, code: "activitykit_update_token_missing" };
     }
 
@@ -185,7 +165,7 @@ export async function sendHostedRelayLiveActivityUpdate(
             classification,
             code: "hosted_relay_transport_error",
         });
-        await recordFailure(params.target.id, params.now, "hosted_relay_transport_error", classification, diagnostics);
+        await recordFailure(params.target, params.now, "hosted_relay_transport_error", classification, diagnostics);
         return {
             targetId: params.target.id,
             status: "failed",
@@ -202,7 +182,7 @@ export async function sendHostedRelayLiveActivityUpdate(
     const diagnostics = sanitizeRelayDiagnostics({ ...body, classification });
 
     if (response.ok && body.success !== false && (body.status === "sent" || body.status === "coalesced" || !body.status)) {
-        await recordSuccess(params.target.id, params.now, params.request.snapshotFingerprint, diagnostics);
+        await recordLiveActivityTargetSuccess(params.target, params.now, params.request.snapshotFingerprint, diagnostics);
         return {
             targetId: params.target.id,
             status: body.status ?? "sent",
@@ -214,7 +194,7 @@ export async function sendHostedRelayLiveActivityUpdate(
     }
 
     const code = body.code ?? classification.reason ?? `hosted_relay_http_${response.status}`;
-    await recordFailure(params.target.id, params.now, code, classification, diagnostics);
+    await recordFailure(params.target, params.now, code, classification, diagnostics);
     return {
         targetId: params.target.id,
         status: "failed",

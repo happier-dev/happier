@@ -225,7 +225,7 @@ describe('membership history public Actions', () => {
     it.each([TEAM_TARGET, GROUP_TARGET])('observes only readiness and aggregate counts for $kind membership', async target => {
         const env = await setup();
         const recipient = await createRecipient();
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { encodeBase64 } = await import('@/encryption/base64');
         env.request.mockImplementation(async () => new Response(JSON.stringify({
             status: 'ready', recipientAccountId: 'recipient-1', contentKey: recipient.contentKey,
@@ -358,7 +358,7 @@ describe('membership history envelope exact-Account transport', () => {
     it.each(['success', 'unknown'] as const)('fences pre-write and during-write pages after %s PATCH settlement without sharing writes', async outcome => {
         const env = await setup();
         const { createMembershipSessionDataKeyEnvelopeClient } = await import('./membershipSessionDataKeyEnvelopesApi');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const recipient = await createRecipient();
         const pageGates = [createDeferred<void>(), createDeferred<void>(), createDeferred<void>()];
         const writeGate = createDeferred<void>();
@@ -533,7 +533,7 @@ describe('membership history preparation host', () => {
     it('prepares real historical envelopes so the recipient opens each exact Session DEK', async () => {
         const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { openEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
 
         // Two historical Sessions, each with its own DEK already sealed to the manager.
@@ -677,6 +677,7 @@ describe('membership history preparation host', () => {
         if (!result.ok) throw new Error(result.errorCode);
         expect(TeamMembershipHistoryPreparationResultV1Schema.parse(result.result)).toMatchObject({
             status: 'incomplete', preparedCount: 1, skippedCount: 2, repairRequiredCount: 0, sessionKeyUnprovenCount: 0,
+            missingTeamShareStatementCount: 2,
         });
         const { PatchMembershipSessionDataKeyEnvelopesV1Schema } =
             await import('@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes');
@@ -696,7 +697,7 @@ describe('membership history preparation host', () => {
         expect(replay.ok).toBe(true);
         if (!replay.ok) throw new Error(replay.errorCode);
         expect(TeamMembershipHistoryPreparationResultV1Schema.parse(replay.result)).toMatchObject({
-            status: 'incomplete', preparedCount: 0,
+            status: 'incomplete', preparedCount: 0, missingTeamShareStatementCount: 2,
         });
         expect(writes).toHaveLength(1);
     });
@@ -704,7 +705,7 @@ describe('membership history preparation host', () => {
     it('reseals only keys that prove they are their Session\'s, and reports the rest as typed skips', async () => {
         const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const sealToManager = (key: Uint8Array) => encryptDataKeyForRecipientV0(key, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
 
         const genuineKey = new Uint8Array(32).fill(11);
@@ -796,7 +797,7 @@ describe('membership history preparation host', () => {
     it('turns a PATCH-time recipient replacement into the refreshable recipient_changed outcome', async () => {
         const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareMembershipHistoryEnvelopesForScope } = await import('./membershipSessionDataKeyEnvelopesApi');
         let pages = 0;
         env.request.mockImplementation(async (url, init) => {
@@ -839,7 +840,7 @@ describe('membership history preparation host', () => {
     it('preserves membership disappearance during PATCH as a refreshable outcome', async () => {
         const { env, recipient } = await setupWithSignedRecipient();
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareMembershipHistoryEnvelopesForScope } = await import('./membershipSessionDataKeyEnvelopesApi');
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
@@ -880,7 +881,7 @@ describe('membership history preparation host', () => {
     it('suppresses the commit and progress once the host scope stops being current', async () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareMembershipHistoryEnvelopesForScope } = await import('./membershipSessionDataKeyEnvelopesApi');
         const recipient = await createRecipient();
         let current = true;

@@ -1,3 +1,4 @@
+import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from "../../zodRuntimePolicy.js";
 
@@ -24,12 +25,14 @@ export const TeamIdentityWorkosAdminPortalLinkCreateInputV1Schema = lazyZodSchem
   connectionId: TeamIdentityConnectionIdSchema,
   directorySourceId: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
   intent: z.enum(["sso", "dsync"]),
+  brokerJob: z.optional(BrokerJobV1Schema),
 }));
 export type TeamIdentityWorkosAdminPortalLinkCreateInputV1 = z.infer<typeof TeamIdentityWorkosAdminPortalLinkCreateInputV1Schema>;
 
-export const TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema = lazyZodSchema(() => z.strictObject({
-  url: z.url(),
-}));
+export const TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ url: z.url() }),
+  z.strictObject({ sealedAnswer: z.string().check(z.minLength(1)) }),
+]));
 export type TeamIdentityWorkosAdminPortalLinkCreateResultV1 = z.infer<typeof TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema>;
 
 export const TeamIdentityWorkosReconcileInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -56,7 +59,7 @@ export function identityWorkosReconcileResultV1Schema<T extends z.ZodMiniType>(c
     z.strictObject({
       outcome: z.literal("selection_required"),
       connection: connectionSchema,
-      candidates: z.array(TeamIdentityWorkosConnectionCandidateV1Schema).check(z.minLength(2)),
+      candidates: z.array(TeamIdentityWorkosConnectionCandidateV1Schema).check(z.minLength(1)),
     }),
   ]);
 }
@@ -70,6 +73,7 @@ export const TeamIdentityWorkosConnectionSetInputV1Schema = lazyZodSchema(() => 
   teamId: TeamIdSchema,
   connectionId: TeamIdentityConnectionIdSchema,
   expectedRevision: z.number().check(z.int(), z.positive()),
+  brokerJob: z.optional(BrokerJobV1Schema),
   workosConnectionId: z.string().check(z.minLength(1), z.maxLength(512)),
 }));
 export type TeamIdentityWorkosConnectionSetInputV1 = z.infer<typeof TeamIdentityWorkosConnectionSetInputV1Schema>;

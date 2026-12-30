@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps, DeploymentEnvironmentCreateInputV1, EnvironmentSecretBindingInputV1,
     EnvironmentSecretBindingV1, EnvironmentVariableBindingInputV1, EnvironmentVariableBindingV1, StoredAppPresetInputV1 } from '@happier-dev/protocol';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -10,7 +10,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { createDeploymentDumpBackupSourceIdV1, createDeploymentVolumeBackupSourceIdV1,
-    prepareDeploymentTemplateInstantiationV1, type DeploymentTemplateInstantiationPreparationInputV1 } from '@happier-dev/deployments';
+    prepareDeploymentTemplateInstantiationV1, readDeploymentDatabaseRuntimeNameV1, type DeploymentTemplateInstantiationPreparationInputV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createOwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { StoredCredentials } from '@/persistence';
@@ -95,10 +95,9 @@ export function readPreviewTemplateNativeDataForHost(content: Readonly<{
     readonly Readonly<{ service: string; database: string }>[] {
     return (content.template?.data ?? []).map(declaration => {
         if (declaration.logicalBackup?.adapter !== 'postgres-v1') return refuse('unsupported_action');
-        const database = content.bindings.find(binding => binding.purpose === 'variable'
-            && binding.name === declaration.variables?.database)?.source;
-        if (database?.kind !== 'value') return refuse('unsupported_action');
-        return { service: declaration.service, database: database.value };
+        const database = readDeploymentDatabaseRuntimeNameV1(declaration, content.bindings);
+        if (database === null) return refuse('unsupported_action');
+        return { service: declaration.service, database };
     });
 }
 
@@ -326,9 +325,10 @@ export async function executePreviewTemplateCreationForHost(input: Readonly<{
     try {
         effectAttempted = true;
         const bindings = await materializePreviewTemplateBindingsForHost(input.plan, input.context, host);
-        const created = input.existing ? { ok: true as const, ...input.existing }
-            : DeploymentEnvironmentCreateResultV1Schema.parse(await host.storage('deployments.environments.create',
-                input.prepared, input.context));
+        const result = input.existing ? { ok: true as const, ...input.existing }
+            : await host.storage('deployments.environments.create', input.prepared, input.context);
+        if (isActionExecuteFailure(result)) return { ...result, effectAttempted: result.effectAttempted ?? effectAttempted };
+        const created = DeploymentEnvironmentCreateResultV1Schema.parse(result);
         if (!created.ok) return { ok: false, errorCode: created.error, error: created.error, effectAttempted };
         const backup = input.plan.backup;
         let revision = created.revision;
@@ -350,7 +350,7 @@ export async function executePreviewTemplateCreationForHost(input: Readonly<{
                 intent: 'initializeAndSave', backupBindings: backup.bindings,
                 ...(backup.termsAcceptance ? { termsAcceptance: backup.termsAcceptance } : {}),
                 configuration: { ...backup.configuration, ownership: { environmentId: created.environmentId,
-                    prefix: `${backup.prefix}/${created.environmentId}` } },
+                    prefix: backup.prefix ? `${backup.prefix}/${created.environmentId}` : created.environmentId } },
             }) });
             if (!updated.ok) return { ...updated, effectAttempted };
             const updateResult = DeploymentBackupConfigureResultV1Schema.parse(updated.result);

@@ -39,11 +39,19 @@ export async function readAgentIsolationMemberDirectories(machine: HostAgentIsol
   }
 }
 
-/** Deliberate admission uses the incumbent member provisioner on a cold or
- * broken binding. Read-only inventory never calls this preparation entry. */
+type ReadMember = NonNullable<HostAgentIsolationLaunchContext['readMember']>;
+
+/** Install and handoff admission use native preparation even with a retained binding. */
 export async function prepareAgentIsolationMemberForIntent(machine: HostAgentIsolationLaunchContext,
-  input: Parameters<NonNullable<HostAgentIsolationLaunchContext['readMember']>>[0]
-): ReturnType<NonNullable<HostAgentIsolationLaunchContext['readMember']>> {
+  input: Parameters<ReadMember>[0]
+): ReturnType<ReadMember> {
+  if (!machine.readMember) throw new Error('Member identity reader is unavailable');
+  return machine.prepareMember?.(input) ?? machine.readMember(input);
+}
+
+async function readOrPrepareAgentIsolationMember(machine: HostAgentIsolationLaunchContext,
+  input: Parameters<ReadMember>[0]
+): ReturnType<ReadMember> {
   if (!machine.readMember) throw new Error('Member identity reader is unavailable');
   return machine.readMember(input).catch(error => {
     input.signal?.throwIfAborted();
@@ -65,7 +73,13 @@ export type PrepareRequesterNativeOperationInput = Readonly<{
   signal: AbortSignal;
   /** A status read consumes an existing native binding without provisioning. */
   allowMemberPreparation?: false;
+  /** Guest review Count runs only as an already prepared member. */
+  requirePreparedMember?: true;
 }>;
+
+function memberOperationRequiresManage() {
+  return new PluginError({ code: 'machine_manage_required', message: 'This Action needs Manage on this Machine.', retryable: false });
+}
 
 /** Finite native effects consume admitted requester custody. Shared-user
  * readiness belongs to setup/own-status; operations consume the admitted native
@@ -86,10 +100,11 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   input.signal.throwIfAborted();
   const selected = input.requesterIdentity;
   const { homeServerIdentityId } = host;
+  const mayPrepareMember = !input.requirePreparedMember && input.allowMemberPreparation !== false;
   const machine = input.preparedIdentity && host.machine
-    ? { ...host.machine, ...(input.allowMemberPreparation === false ? { prepareMember: undefined } : {}),
+    ? { ...host.machine, ...(!mayPrepareMember ? { prepareMember: undefined } : {}),
       read: () => input.preparedIdentity!.snapshot }
-    : input.allowMemberPreparation === false && host.machine
+    : !mayPrepareMember && host.machine
       ? { ...host.machine, prepareMember: undefined } : host.machine;
   if (selected.kind !== 'isolated'
     || !machine || !homeServerIdentityId || selected.requester.machineId !== host.machineId
@@ -106,14 +121,15 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   if (!input.preparedIdentity && snapshot && isHostAgentIsolationPolicyUnread(snapshot)) {
     refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
   }
+  let placement = input.preparedIdentity?.kind ?? resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
+  if (input.requirePreparedMember && placement !== 'member') throw memberOperationRequiresManage();
   // Checking sets nobody up, so it also runs when this operation may not prepare a member.
   // A member's own binding is checked below, independently of the shared user.
-  if (!input.preparedIdentity && machine.qualifyNativeReadiness
-    && resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot }) === 'sharedAgent') {
+  if (!input.preparedIdentity && machine.qualifyNativeReadiness && placement === 'sharedAgent') {
     await machine.qualifyNativeReadiness({ requesterIdentity: selected, signal: input.signal });
     snapshot = machine.read();
+    placement = resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
   }
-  const placement = input.preparedIdentity?.kind ?? resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
   if (placement === 'daemon') throw unavailable();
   const operation = { machine, requesterIdentity, signal: input.signal,
     managedHappierBinaryPath: machine.managedHappierBinaryPath ?? resolveInstalledMachineEffectCli(),
@@ -123,23 +139,25 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   let workingDirectory: string;
   let target: AgentLaunchMaterialization | undefined;
   let agentIsolation: HostAgentIsolationLaunchContext;
-  let selfRetiredRuntimeHome = false;
-  const operationRetirementHooks = {
-    onPrepareLaunch: () => { selfRetiredRuntimeHome = false; },
-    onOperationRuntimeSelfRetired: () => { selfRetiredRuntimeHome = true; },
-  };
   if (placement === 'member') {
-    if (!input.preparedIdentity && !machine.readMember) throw unavailable();
+    if (!input.preparedIdentity && !machine.readMember) {
+      throw input.requirePreparedMember ? memberOperationRequiresManage() : unavailable();
+    }
     const memberInput = { requesterIdentity, rpcContext: input.ingress, signal: input.signal };
     const native = input.preparedIdentity?.kind === 'member' ? input.preparedIdentity
-      : await prepareAgentIsolationMemberForIntent(machine, memberInput);
+      : await readOrPrepareAgentIsolationMember(machine, memberInput).catch(error => {
+        if (input.requirePreparedMember && error instanceof PluginError && error.code === 'member_not_prepared') {
+          throw memberOperationRequiresManage();
+        }
+        throw error;
+      });
     // This operation consumes a committed member binding. Global shared-user
     // readiness is independent and is not republished by native operations.
     const memberSnapshot = projectMemberNativeOperationSnapshot(snapshot);
     if (!input.preparedIdentity) assertHostRequesterExecutionAdmissionForHost({ identity: selected, snapshot: memberSnapshot, agentLaunchKind: 'exec' });
     memberIdentity = native.identity;
     workingDirectory = native.identity.workspaceRoot;
-    agentIsolation = createAgentIsolationOperationContext({ ...operation, ...operationRetirementHooks,
+    agentIsolation = createAgentIsolationOperationContext({ ...operation,
       readMaterial: () => input.readMaterial(native.identity),
       machine: { ...machine, read: () => memberSnapshot }, memberIdentity,
       rpcContext: input.ingress, daemonObservation: native.daemonObservation });
@@ -151,7 +169,7 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
     if (!material) throw unavailable();
     target = projectAgentIsolationOperationMaterial(nativeIdentity, material);
     workingDirectory = nativeIdentity.home;
-    agentIsolation = createAgentIsolationOperationContext({ ...operation, ...operationRetirementHooks, nativeIdentity,
+    agentIsolation = createAgentIsolationOperationContext({ ...operation, nativeIdentity,
       readMaterial: () => input.readMaterial(nativeIdentity), readTarget: () => target });
   }
   const launch = agentIsolation.read()?.launch;
@@ -174,13 +192,6 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
         prepareConnectedAccountOperationSelection: material.prepareConnectedAccountOperationSelection } : {}),
       async dispose() {
         target = undefined;
-        // If the single finite child already retired its ephemeral operation
-        // runtimeHome cleanly inside `agent-launch`, skip spawning a second
-        // `retire_operation` process. Abnormal aborts/SIGKILL still fall back.
-        if (selfRetiredRuntimeHome) {
-          await material?.dispose();
-          return;
-        }
         // The caller's native process custody has settled before this lease releases.
         // Its cancellation may already be aborted; cleanup is still awaited.
         try {

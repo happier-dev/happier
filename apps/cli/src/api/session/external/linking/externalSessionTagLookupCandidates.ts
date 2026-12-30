@@ -46,6 +46,27 @@ export function resolveExternalSessionIdentityTag(
   }`;
 }
 
+/** Claude's project selects a log within its config root. */
+export function resolveNativeConversationRootSource(source: ExternalSessionsSource): ExternalSessionsSource {
+  if (source.kind !== 'claudeConfig' || source.projectId === undefined) return source;
+  const { projectId: _projectId, ...root } = source;
+  return root;
+}
+
+/** Happier-started Sessions claim the root. Browse links claim the row's selector. */
+export function resolveNativeConversationIdentityTags(
+  identity: Parameters<typeof resolveExternalSessionIdentityTag>[0],
+  sourceRootKey: string,
+  selectorKey: string | null,
+): { root: string; selector: string | null } {
+  const root = resolveExternalSessionIdentityTag(identity, sourceRootKey);
+  return {
+    root,
+    selector: selectorKey === null ? null : selectorKey === sourceRootKey
+      ? root : resolveExternalSessionIdentityTag(identity, selectorKey),
+  };
+}
+
 function resolveConnectedServiceGroupPredecessor(
   params: Readonly<{
     machineId: string;

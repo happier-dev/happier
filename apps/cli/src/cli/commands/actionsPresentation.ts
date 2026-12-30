@@ -21,7 +21,7 @@ export const ACTION_SPEC_SEARCH_PRESENTATION: ActionCliPresentation = {
 export const ACTION_SPEC_GET_PRESENTATION: ActionCliPresentation = {
   presentSuccess: async (payload, context) => {
     if (context.json) return false;
-    const spec = (payload as PublicActionResultById['action.spec.get']).actionSpec;
+    const { actionSpec: spec, schemaSection } = payload as PublicActionResultById['action.spec.get'];
     console.log(sectionTitle('Action'));
     console.log(definitionList([
       { label: 'ID', value: spec.id },
@@ -29,8 +29,8 @@ export const ACTION_SPEC_GET_PRESENTATION: ActionCliPresentation = {
       { label: 'Description', value: spec.description ?? '' },
       { label: 'Safety', value: spec.safety },
     ].filter((row) => row.value)));
-    console.log(sectionTitle('Input schema'));
-    await writeJsonStdout(spec.inputSchema, { pretty: true });
+    console.log(sectionTitle(schemaSection?.path ?? 'Input schema'));
+    await writeJsonStdout(schemaSection?.schema ?? spec.inputSchema, { pretty: true });
     return true;
   },
 };

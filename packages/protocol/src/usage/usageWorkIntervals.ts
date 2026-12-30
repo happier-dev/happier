@@ -1,6 +1,7 @@
 import { createUsageFixedBucketResolver, resolveUsageCalendarInstant } from './usageCalendar.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import type { AgentRequestKind } from '../activity/agentRequestSummary.js';
 import type { SessionTurnV1 } from '../sessions/turns/sessionTurnV1.js';
 
 /** Exact turn lifecycle observations; neither Session age nor clipped busy spans are run lengths. */
@@ -149,10 +150,11 @@ export interface UsageWorkPermissionFact {
     requestedAtMs: number | null;
     decidedAtMs: number | null;
     toolId: string | null;
+    requestKind?: AgentRequestKind;
     answeringClientCategory: 'ios' | 'android' | 'web' | 'desktop' | null;
 }
 
-/** One population for Human loop and Coach: decisions belong to their answer period, including zero waits. */
+/** Shared answer-period selection for Human Loop and Coach: decisions belong to their answer period, including zero waits. */
 export function selectUsageWorkPermissions<T extends UsageWorkPermissionFact>(
     facts: readonly T[], period: Readonly<{ startMs: number; endMs: number }>, asOfMs?: number | null,
 ): Readonly<{ requests: readonly T[]; paired: readonly T[] }> {

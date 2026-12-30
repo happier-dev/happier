@@ -5,6 +5,8 @@ import type {
   SystemToolResolveRequestV1,
 } from '@/plugins/runtime/exec/privateContract';
 import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
+import { parseHappierToolsRunCommand } from '@happier-dev/protocol/tools/happierToolsShellBridge';
+import { extractHappierToolsShellBridgeToolNameHint } from '@/agent/transport/utils/happierToolsShellBridgeToolNameHint';
 import {
   createAcpBackendFromDefinition,
   createAcpRuntimeDefinition,
@@ -70,6 +72,33 @@ function createHostAcpDefinitionForTest(params: Readonly<{
 }
 
 describe('ACP runtime definitions', () => {
+  it.each(['/opt/Happier Tools/happier', String.raw`C:\Program Files\Happier\happier.exe`])(
+    'routes an Agent title change from the packaged launcher %s',
+    (launcher) => {
+      const execPath = process.execPath;
+      vi.stubEnv('HAPPIER_CLI_SUBPROCESS_RUNTIME', 'bun');
+      vi.stubEnv('HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED', undefined);
+      vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', '/missing-packaged-cli-entrypoint');
+      try {
+        process.execPath = launcher;
+        const command = buildHappierToolsShellBridgeCommand([
+          'call', '--source', 'happier', '--tool', 'change_title', '--args-json', '{"title":"Renamed"}', '--json',
+        ]);
+        expect(command).toContain(`'${launcher}' 'tools' 'call'`);
+        expect(extractHappierToolsShellBridgeToolNameHint({ command })).toBe('change_title');
+        expect(extractHappierToolsShellBridgeToolNameHint({
+          command: command.replace(launcher, launcher.replace('Happier', 'Other')),
+        })).toBeNull();
+        const script = buildHappierToolsShellBridgeCommand(['run', '--code', 'return 1']);
+        expect(parseHappierToolsRunCommand(script)).toEqual({ code: 'return 1', raw: false });
+        expect(extractHappierToolsShellBridgeToolNameHint({ command: script })).toBeNull();
+      } finally {
+        process.execPath = execPath;
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('threads canonical unset keys into the final ACP backend spawn owner', async () => {
     const definition = createHostAcpDefinitionForTest({
       pluginId: 'acme.plugin',
@@ -268,9 +297,8 @@ describe('ACP runtime definitions', () => {
     const runtime = normalizePluginDeclarativeAcpRuntime({
       kind: 'acp',
       transport: {
-        kind: 'tcp',
-        host: '127.0.0.1',
-        port: 4242,
+        kind: 'stdio',
+        executable: { kind: 'systemTool', id: 'acme-agent' },
       },
       definition: {
         auth: { methodId: 'oauth-personal' },
@@ -299,9 +327,8 @@ describe('ACP runtime definitions', () => {
 
     expect(runtime).toEqual({
       transport: {
-        kind: 'tcp',
-        host: '127.0.0.1',
-        port: 4242,
+        kind: 'stdio',
+        executable: { kind: 'systemTool', id: 'acme-agent' },
       },
       definition: {
         auth: { methodId: 'oauth-personal' },

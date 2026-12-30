@@ -1,7 +1,7 @@
-import { ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
+import type { ExecutionRunInputTurnV1, ExecutionRunLaunchOrigin, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -20,15 +20,51 @@ export function readBackendExecutionRunTurnInFlight(controller: ExecutionRunBack
     || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined;
 }
 
+export function hasRestingExecutionRunInputTurn(inputTurns: ExecutionRunState['inputTurns']): boolean {
+  const last = inputTurns?.last;
+  if (inputTurns?.current || !last) return false;
+  if (last.state === 'failed') {
+    // These failures settle the answer while leaving the conversation open.
+    return last.error?.code === EXECUTION_RUN_TOOL_REFUSED || last.error?.code === 'agent_context_window_exceeded';
+  }
+  return last.state === 'completed' || last.state === 'cancelled';
+}
+
+export function readExecutionRunTurnInFlight(
+  run: ExecutionRunState,
+  controller: ExecutionRunController | null,
+  voiceTurnInFlight?: boolean,
+): boolean | undefined {
+  if (controller?.kind === 'backend') return readBackendExecutionRunTurnInFlight(controller);
+  if (controller?.kind === 'voice_agent') return voiceTurnInFlight;
+  if (run.status === 'running' && run.runClass === 'long_lived' && hasRestingExecutionRunInputTurn(run.inputTurns)) return false;
+  return undefined;
+}
+
+export function readExecutionRunUsageLimitWait(
+  run: Pick<ExecutionRunState, 'status' | 'usageLimitRecovery'>,
+  controller?: ExecutionRunController | null,
+): ExecutionRunPublicState['usageLimitRecovery'] {
+  if (run.status !== 'running') return undefined;
+  if (controller?.kind === 'backend') return controller.recoveryWait?.display;
+  return run.usageLimitRecovery;
+}
+
+export function projectExecutionRunPublicLaunchOrigin(run: ExecutionRunState): ExecutionRunLaunchOrigin | undefined {
+  const origin = run.launch?.launchOrigin;
+  if (!origin || !('startedBy' in origin)) return origin;
+  const { startedBy: _privateStarter, ...publicOrigin } = origin;
+  return publicOrigin;
+}
+
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
   run: ExecutionRunState,
   controller: ExecutionRunController | null = null,
   voiceTurnInFlight?: boolean,
 ): ExecutionRunPublicState {
-  const turnInFlight = controller?.kind === 'backend'
-    ? readBackendExecutionRunTurnInFlight(controller)
-    : controller?.kind === 'voice_agent' ? voiceTurnInFlight : undefined;
+  const turnInFlight = readExecutionRunTurnInFlight(run, controller, voiceTurnInFlight);
+  const usageLimitRecovery = readExecutionRunUsageLimitWait(run, controller);
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
     sessionConfigOptionOverrides: run.launch?.sessionConfigOptionOverrides,
@@ -48,11 +84,16 @@ export function projectExecutionRunPublicState(
   const effectiveModel = ExecutionRunPublicStateSchema.shape.sideQuestionEffectiveModelId.safeParse(
     run.intent === 'side_question' ? run.effectiveEngine?.modelId ?? sideQuestionMeta?.modelId : undefined,
   );
+  const startedByAccountId = run.sessionId ? run.personStarterAccountId : undefined;
+  const launchOrigin = projectExecutionRunPublicLaunchOrigin(run);
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
+    ...(run.workflowOwnsRunFailure ? { workflowOwnsRunFailure: run.workflowOwnsRunFailure } : {}),
+    ...(startedByAccountId ? { startedByAccountId } : {}),
     backendTarget: run.backendTarget, ...(run.display ? { display: run.display } : {}),
-    ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+    ...(launchOrigin ? { launchOrigin } : {}),
+    ...(run.launch?.workspace ? { workspace: run.launch.workspace } : {}),
     ...(run.profileId ? { profileId: run.profileId } : {}),
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
@@ -65,10 +106,13 @@ export function projectExecutionRunPublicState(
     permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
     approvalProfileId: run.approvalProfileId ?? null,
     status: run.status, lifecycle: resolveExecutionRunLifecycle(run, controller).projection,
+    ...(run.intent === 'review' && run.sessionId === null && run.launch?.reviewChoicesReceipt
+      ? { reviewChoicesReceipt: run.launch.reviewChoicesReceipt } : {}),
     ...(readRetryableSavedReviewWorkCwd(run) ? { reviewSavedWorkAvailable: true } : {}),
+    ...(run.status === 'running' && controller?.kind === 'backend' && controller.reviewProgress
+      ? { reviewProgress: controller.reviewProgress } : {}),
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
-    ...(run.status === 'running' && controller?.kind === 'backend' && controller.recoveryWait
-      ? { usageLimitRecovery: controller.recoveryWait.display } : {}),
+    ...(usageLimitRecovery ? { usageLimitRecovery } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
     // A one-shot Run that keeps its one answer offers no message box, however capable its Agent is.
     ...(controller?.kind === 'backend' && controller.backend.interaction && (run.runClass !== 'bounded' || run.status !== 'running' || controller.boundedInput)
@@ -101,6 +145,7 @@ export async function projectExecutionRunGetResponse(
   const receipt = run.launch?.startEnvironment?.receipt;
   return {
     run: projected,
+    ...(run.terminalOccurrenceId ? { terminalOccurrenceId: run.terminalOccurrenceId } : {}),
     ...(request.includeStartEnvironmentReceipt && receipt
       && (projected.lifecycle?.state === 'recoverable' || projected.lifecycle?.state === 'recoverable_with_input')
       ? { startEnvironmentReceipt: receipt } : {}),
@@ -118,9 +163,10 @@ function projectInputTurnWitness({ result: _result, error: _error, ...witness }:
 
 /** Clear Session socket frames use the Protocol owner's non-content error projection. */
 export function projectExecutionRunSessionUpdateState(run: ExecutionRunPublicState): ExecutionRunSessionUpdateState {
-  const { inputTurns, error, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy, ...state } = run;
+  const { inputTurns, error, attention, workspace: _workspace, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy, ...state } = run;
   return { ...state,
     ...(error ? { error: ExecutionRunSessionUpdateStateSchema.shape.error.parse(error) } : {}),
+    ...(attention ? { attention: ExecutionRunSessionUpdateStateSchema.shape.attention.parse(attention) } : {}),
     ...(inputTurns ? { inputTurns: {
       occurrenceId: inputTurns.occurrenceId,
       ...(inputTurns.current ? { current: projectInputTurnWitness(inputTurns.current) } : {}),

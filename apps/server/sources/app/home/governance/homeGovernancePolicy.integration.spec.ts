@@ -15,6 +15,7 @@ import { clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv }
 import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
+import { readHomeGovernanceProjectionInTx } from "./homeGovernanceService";
 
 import {
     HOME_GOVERNANCE_POLICY_ID,
@@ -193,6 +194,22 @@ describe("Home governance policy singleton", () => {
         }))).resolves.toEqual({ status: "forbidden" });
     });
 
+    it("keeps a newer Home default during a legacy replacement and clears an explicitly edited map", async () => {
+        const owner = await createAccount("owner");
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const target = "agent:example.agent/example";
+        const preset = { kind: "preset" as const, homeId: "home", presetId: "old" };
+        const write = (expectedRevision: number, sessionDefaults: NonNullable<Parameters<typeof setHomeGovernancePolicyInTx>[1]["patch"]["sessionDefaults"]>) =>
+            inTx(tx => setHomeGovernancePolicyInTx(tx, { emailDeliveryReady: false, actorAccountId: owner, env: POLICY_ENV,
+                patch: { expectedRevision, sessionDefaults } }));
+        expect(await write(0, { placement: preset, settings })).toMatchObject({ status: "applied" });
+        const neighbour = { permissionModeByAgentTargetKey: { [target]: "read-only" as const } };
+        expect(await write(1, neighbour)).toMatchObject({ status: "applied" });
+        expect((await readHomeGovernancePolicy()).sessionDefaults).toEqual({ ...neighbour, settings });
+        expect(await write(2, { ...neighbour, settings: {} })).toMatchObject({ status: "applied" });
+        expect((await readHomeGovernancePolicy()).sessionDefaults?.settings ?? {}).toEqual({});
+    });
+
     it("allows a different Home default to change after the unchanged Machine loses member access", async () => {
         const owner = await createAccount("owner");
         const member = await createAccount("member");
@@ -277,6 +294,14 @@ describe("Home governance policy singleton", () => {
             teamJitAllowed: true,
             approvedGitHubEnterpriseOrigins: ["https://github.corp.example:8443"],
         };
+        await expect(inTx(tx => setHomeGovernancePolicyInTx(tx, {
+            emailDeliveryReady: false,
+            actorAccountId: owner,
+            env: POLICY_ENV,
+            patch: { expectedRevision: 0, teamProviderPolicy: providerPolicy },
+        }))).resolves.toEqual({ status: "invalid_policy" });
+        await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+
         const created = await inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {
             emailDeliveryReady: false,
             actorAccountId: owner,
@@ -326,7 +351,7 @@ describe("Home governance policy singleton", () => {
         });
     });
 
-    it("preserves edits to an already narrowed Team-provider policy", async () => {
+    it("retains existing Team providers when a deployment loses its public URL", async () => {
         const owner = await createAccount("owner");
         await db.homeGovernancePolicy.create({
             data: {
@@ -334,7 +359,7 @@ describe("Home governance policy singleton", () => {
                 revision: 4,
                 teamProviderPolicy: {
                     v: 1,
-                    allowedTeamProviderKinds: ["oidc"],
+                    allowedTeamProviderKinds: ["oidc", "github_app_identity"],
                     teamJitAllowed: false,
                     approvedGitHubEnterpriseOrigins: [],
                 },
@@ -342,7 +367,7 @@ describe("Home governance policy singleton", () => {
         });
         const providerPolicy: HomeTeamProviderPolicyV1 = {
             v: 1,
-            allowedTeamProviderKinds: ["oidc"],
+            allowedTeamProviderKinds: ["oidc", "github_app_identity"],
             teamJitAllowed: false,
             approvedGitHubEnterpriseOrigins: ["https://github.corp.example:8443"],
         };
@@ -520,6 +545,104 @@ describe("Home governance policy singleton", () => {
             revision: 1,
             teamCreationPolicy: "self_service",
         });
+    });
+
+    it.each([
+        { deploymentEnabled: "1", certificateOn: true, enabledMethodIds: ["key_challenge", "mtls"] },
+        { deploymentEnabled: "0", certificateOn: false, enabledMethodIds: ["key_challenge"] },
+    ])("distinguishes a fixed certificate setting of $deploymentEnabled before the first sign-in policy save", async ({
+        deploymentEnabled, certificateOn, enabledMethodIds,
+    }) => {
+        const owner = await createAccount("owner");
+        const env = {
+            ...POLICY_ENV,
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: deploymentEnabled,
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+        };
+        const read = (deployment: NodeJS.ProcessEnv) => inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+            viewerAccountId: owner, env: deployment, emailDeliveryReady: false, teamsEnabled: false,
+        }));
+
+        const initial = await read(env);
+        expect(initial).toMatchObject({ status: "ok", result: { policy: { revision: 0, authentication: { status: "inherited" } } } });
+        const method = initial.status === "ok" ? initial.result.authenticationOptions.methods.find(({ id }) => id === "mtls") : undefined;
+        expect(method).toMatchObject({
+            fixedBy: "HAPPIER_FEATURE_AUTH_MTLS__ENABLED",
+            actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: false })]),
+        });
+        expect(method?.unavailable).toEqual(certificateOn
+            ? { requires: ["HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS"] }
+            : undefined);
+
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env, patch: { expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds } },
+        })).toMatchObject({ status: "applied" });
+
+        await expect(read({ ...env, HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1" })).resolves.toMatchObject({
+            status: "ok", result: {
+                policy: { revision: 1, authentication: { status: "narrowed", enabledMethodIds } },
+                authenticationOptions: { methods: expect.arrayContaining([
+                    expect.objectContaining({ id: "mtls",
+                        actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: certificateOn })]) }),
+                ]) },
+            },
+        });
+    });
+
+    it("keeps unavailable stored methods through save and restores certificate Connect after repair", async () => {
+        const owner = await createAccount("owner");
+        const env = {
+            ...POLICY_ENV,
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+        };
+        const enabledMethodIds = ["key_challenge", "mtls", "retired_method"];
+        // This is a stored policy left by a deployment that used to offer the retired method.
+        await db.homeGovernancePolicy.create({ data: {
+            id: HOME_GOVERNANCE_POLICY_ID, revision: 1, authenticationPolicy: { v: 1, enabledMethodIds },
+        } });
+        const read = (deployment: NodeJS.ProcessEnv) => inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+            viewerAccountId: owner, env: deployment, emailDeliveryReady: false, teamsEnabled: false,
+        }));
+        const unavailable = await read(env);
+        expect(unavailable).toMatchObject({
+            status: "ok", result: { authenticationOptions: { methods: expect.arrayContaining([
+                expect.objectContaining({ id: "mtls", fixedBy: "HAPPIER_FEATURE_AUTH_MTLS__ENABLED",
+                    actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: false })]) }),
+            ]) } },
+        });
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env, patch: {
+                expectedRevision: 1,
+                authenticationPolicy: { v: 1, enabledMethodIds, admission: "invitation_only" },
+            },
+        })).toMatchObject({ status: "applied" });
+
+        const repairedEnv = { ...env, HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1" };
+        const reopened = await read(repairedEnv);
+        expect(reopened).toMatchObject({
+            status: "ok", result: {
+                policy: { revision: 2, authentication: { status: "narrowed", enabledMethodIds } },
+                authenticationOptions: { methods: expect.arrayContaining([
+                    expect.objectContaining({ id: "mtls",
+                        actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: true })]) }),
+                ]) },
+            },
+        });
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env: repairedEnv, patch: {
+                expectedRevision: 2,
+                authenticationPolicy: { v: 1, enabledMethodIds: [...enabledMethodIds, "unlisted_method"], admission: "invitation_only" },
+            },
+        })).toMatchObject({ status: "invalid_policy" });
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env: repairedEnv, patch: {
+                expectedRevision: 2,
+                authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"], admission: "invitation_only" },
+            },
+        })).toMatchObject({ status: "applied" });
     });
 
     it("reports a stale authentication-policy editor as a revision conflict before validating its draft", async () => {
@@ -755,6 +878,64 @@ describe("Home governance policy singleton", () => {
             });
         }
         expect(await setHomeGovernancePolicy(policy)).toMatchObject({ status: "applied" });
+    });
+
+    it.each(["mtls", "github"] as const)("keeps a member whose only sign-in is %s when encryption becomes required at the next start", async (provider) => {
+        const owner = await createAccount("owner");
+        const deployment = harness.resetEnv({
+            ...POLICY_ENV,
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "client",
+            GITHUB_CLIENT_SECRET: "secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: undefined,
+        });
+        const restart = async () => {
+            const startup = await loadStartupHomeEnv({
+                env: { ...deployment }, readStored: readStoredHomeSettingsForStartup, log: () => {},
+            });
+            freezeRuntimeHomeBaseEnv(startup.env);
+        };
+        const enabledMethodIds = ["key_challenge", "mtls", "github"];
+        const savePolicy = async (expectedRevision: number, storagePolicy: "optional" | "required_e2ee", methods = enabledMethodIds) => setHomeGovernancePolicy({
+            actorAccountId: owner,
+            env: await readHomeConfigEnv(),
+            patch: { expectedRevision, authenticationPolicy: { v: 1, enabledMethodIds: methods, storagePolicy } },
+        });
+
+        try {
+            await restart();
+            expect(await savePolicy(0, "optional")).toMatchObject({ status: "applied" });
+            await restart();
+            const createMember = () => db.account.create({ data: {
+                homeRole: "member", encryptionMode: "plain",
+                AccountIdentity: { create: { provider, providerUserId: "member@example.test", eligibilityStatus: "eligible" } },
+            } });
+            const member = await createMember();
+
+            expect(await savePolicy(1, "required_e2ee")).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+            await expect(readHomeGovernancePolicy()).resolves.toMatchObject({
+                revision: 1, authentication: { status: "narrowed", policy: { storagePolicy: "optional" } },
+            });
+
+            await db.account.delete({ where: { id: member.id } });
+            expect(await savePolicy(1, "required_e2ee")).toMatchObject({ status: "applied" });
+
+            // A waiting change that would already lock somebody out can always be taken back.
+            await createMember();
+            expect(await savePolicy(2, "required_e2ee", ["key_challenge", "email_password", "mtls", "github"]))
+                .toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+            expect(await savePolicy(2, "optional")).toMatchObject({ status: "applied" });
+        } finally {
+            clearRuntimeHomeBaseEnv();
+            await loadStartupHomeEnv({ env: {}, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
+            harness.restoreEnv();
+        }
     });
 
     it.each(["proxy first", "password first", "proxy awaiting activation"] as const)(

@@ -13,6 +13,8 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { ApiClient } from '@/api/api';
 import { configuration } from '@/configuration';
 import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { readStoredCredentials } from '@/persistence';
+import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 
@@ -22,8 +24,67 @@ import { ForegroundAgentRuntimeAdmissionResponseV1Schema } from './foregroundAdm
 import { createForegroundPurposeOwnerFixture } from './prepareForegroundAdmission.connectedServices.testkit';
 
 describe('Claude foreground admission through the applied runtime', () => {
+  it('resumes a stored Provider model in the terminal while Claude is signed out', async () => {
+    await withForegroundProviderFixture({ agentId: 'claude' }, async fixture => {
+      const command = await writeExecutableShim({
+        dir: fixture.directory,
+        fileName: process.platform === 'win32' ? 'claude-auth.cmd' : 'claude-auth',
+        contents: process.platform === 'win32'
+          ? '@echo off\r\nif "%1"=="--version" (echo 2.1.292 & exit /b 0)\r\necho {"loggedIn":false}\r\nexit /b 1\r\n'
+          : `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.292; exit 0; fi\nprintf '%s\\n' '{"loggedIn":false}'\nexit 1\n`,
+      });
+      const authEnvKey = resolveAgentCliOverrideEnvKey('claude');
+      const environment = createEnvKeyScope([authEnvKey, 'CLAUDE_CONFIG_DIR',
+        'HAPPIER_CLAUDE_CONFIG_DIR', 'HAPPIER_CLAUDE_NATIVE_CONFIG_DIR', 'HOME', 'USERPROFILE']);
+      environment.patch({ [authEnvKey]: command, CLAUDE_CONFIG_DIR: join(fixture.home, 'claude-native'),
+        HAPPIER_CLAUDE_CONFIG_DIR: undefined, HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: undefined,
+        HOME: fixture.home, USERPROFILE: fixture.home });
+      try {
+        const credentials = await readStoredCredentials();
+        if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+        const catalogEntry = await fixture.runtime.registry.acquireAgentCatalogEntry?.('claude');
+        const metadata = {
+          path: fixture.directory, flavor: 'claude', machineId: 'machine-1', claudeSessionId: 'native-conversation',
+          modelSelectionIntentV2: {
+            v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
+              agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.connectionId, modelId: 'model-a' },
+          },
+          connectedServices: { v: 2 as const, bindingsByServiceId: {} },
+        };
+        const { selection, binding } = readPersistedProviderResumeState(metadata);
+        const { owner } = createForegroundPurposeOwnerFixture({
+          consumer: { pluginId: 'happier.agent.claude', localId: 'claude' },
+          service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+          materializeAccount: async () => { throw new Error('The launch has no selected Connected Account'); },
+        });
+        const admission = await fixture.prepare({
+          profileId: undefined, existingSessionId: 'session-1', vendorResumeId: metadata.claudeSessionId,
+          selection, previousBinding: binding, connectedServices: metadata.connectedServices,
+        }, {
+          readExistingSessionMetadata: () => metadata,
+          activateSessionPurposeBindings: owner.activateSessionPurposeBindings,
+          connectedAccountsOwner: owner,
+          resolveConnectedServiceAuthForSpawn: async input => await resolveConnectedServiceAuthForSpawn({
+            ...input, credentials, api: await ApiClient.create(credentials),
+            activeServerDir: configuration.activeServerDir, baseDir: fixture.directory,
+          }),
+          resolveDaemonSpawnHooks: async () => await catalogEntry?.getDaemonSpawnHooks?.() ?? null,
+        });
+        expect(admission, admission.ok ? undefined : JSON.stringify(admission.error)).toMatchObject({ ok: true });
+        if (!admission.ok) throw new Error(admission.error.code);
+        const claimed = await admission.prepared.claim({ canonicalSessionId: 'session-1', httpPort: 40123,
+          foregroundSatisfiedProfileSecretRequirementNames: [],
+        });
+        expect(claimed, claimed.ok ? undefined : JSON.stringify(claimed.error)).toMatchObject({ ok: true, spawnOptions: {
+          providerBindingMetadataV1: { connectionId: fixture.connectionId },
+          modelSelection: { ref: { modelId: 'model-a' } },
+        } });
+      } finally { environment.restore(); }
+    });
+  });
+
   it.each([true, false])("keeps the person's own Claude folder for a Provider start in the terminal (explicit native override: %s)", async explicitOverride => {
-    await withForegroundProviderFixture({ agentId: 'claude', accountPluginSettings: {
+    await withForegroundProviderFixture({ agentId: 'claude', addressOnlyClaude: true, accountPluginSettings: {
       'happier.agent.claude': { claudeSessionRetentionV1: { mode: 'days', days: 365 } },
     } }, async fixture => {
       const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
@@ -46,7 +107,8 @@ describe('Claude foreground admission through the applied runtime', () => {
         if (!admission.ok) throw new Error(admission.error.code);
         const claimed = await admission.prepared.claim({ canonicalSessionId: 'claude-provider-retention', httpPort: 40123,
           foregroundSatisfiedProfileSecretRequirementNames: [] });
-        expect(claimed).toMatchObject({ ok: true });
+        expect(claimed).toMatchObject({ ok: true, ordinaryNativeHome: native,
+          environment: { ANTHROPIC_AUTH_TOKEN: 'no-key-required' } });
         if (!claimed.ok) throw new Error(claimed.error.code);
         // Their own sign-in and conversations are there when they leave the Provider.
         expect(claimed.environment.CLAUDE_CONFIG_DIR ?? native).toBe(native);

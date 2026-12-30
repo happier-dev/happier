@@ -426,6 +426,28 @@ describe('plugin daemon database owner', () => {
         }
     }, sequentialWorkerTestTimeoutMs);
 
+    it('preserves exact SQLite integers in rows and insert results', async () => {
+        const happyHomeDir = await makeHappyHome();
+        const worker = createDaemonDatabaseWorkerClient(join(happyHomeDir, 'exact-integers.sqlite'));
+        try {
+            const lease = await worker.acquire();
+            await lease.exec('CREATE TABLE records (id INTEGER PRIMARY KEY, score REAL NOT NULL)');
+            expect(await lease.run('INSERT INTO records VALUES (?, ?)', [1, 1.5]))
+                .toEqual({ changes: 1, lastInsertRowId: 1 });
+            const largeId = 9_007_199_254_740_993n;
+            await expect.soft(lease.run('INSERT INTO records VALUES (?, ?)', [largeId, 2.5]))
+                .resolves.toEqual({ changes: 1, lastInsertRowId: largeId });
+            await expect.soft(lease.get('SELECT id, score FROM records WHERE id = ?', [largeId]))
+                .resolves.toEqual({ id: largeId, score: 2.5 });
+            await expect(lease.all('SELECT id, score FROM records ORDER BY id', [],
+                { resultLimits: { maximumResultRows: 100, maximumResultBytes: 1024 } }))
+                .resolves.toEqual([{ id: 1, score: 1.5 }, { id: largeId, score: 2.5 }]);
+        } finally {
+            await worker.close();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
     it('stops at row and encoded-byte result overages before evaluating later SQLite rows', async () => {
         const happyHomeDir = await makeHappyHome();
         const worker = createDaemonDatabaseWorkerClient(join(happyHomeDir, 'bounded-results.sqlite'));
@@ -913,7 +935,7 @@ describe('plugin daemon database owner', () => {
         }
     }, sequentialWorkerTestTimeoutMs);
 
-    it('counts every retained plugin database file, including undeclared ones written while quiesced', async () => {
+    it.each(['undeclared files', 'previously opened peer'] as const)('counts retained growth from %s after resume', async (retained) => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
         const databasesDir = join(paths.storageDir, 'acme.indexer', 'databases');
@@ -931,9 +953,9 @@ describe('plugin daemon database owner', () => {
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
             limits,
-            declarations: [
-                { id: 'alpha', migrations: [{ version: 1, id: 'create-alpha' }], incumbentQueryFixtureId: 'alpha-v1' },
-            ],
+            declarations: (retained === 'previously opened peer' ? ['alpha', 'beta'] : ['alpha']).map(id => ({
+                id, migrations: [{ version: 1, id: 'create-alpha' }], incumbentQueryFixtureId: 'alpha-v1',
+            })),
         });
         const runtime = Object.freeze({
             alpha: Object.freeze({
@@ -953,31 +975,37 @@ describe('plugin daemon database owner', () => {
             // must still be admitted.
             await database.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [8 * 1024]);
 
+            if (retained === 'previously opened peer') await owner.storage.database('beta', runtime.alpha);
             const quiescence = await owner.quiesce();
-            const retainedBytes = (await stat(join(databasesDir, 'alpha.sqlite'))).size;
-            // The two accountings must disagree about the write attempted after
-            // resume: the declared database alone stays inside the budget while
-            // the plugin's retained files together exceed it.
-            expect(retainedBytes + 8 * 1024).toBeLessThanOrEqual(limits.maximumDatabaseBytes);
-            expect(retainedBytes * 3).toBeGreaterThan(limits.maximumDatabaseBytes);
-            // A candidate owning these files while this owner is quiesced can
-            // leave databases behind that no current declaration names.
-            for (const retained of ['gamma', 'delta']) {
-                await copyFile(
-                    join(databasesDir, 'alpha.sqlite'),
-                    join(databasesDir, `${retained}.sqlite`),
-                );
+            const alphaPath = join(databasesDir, 'alpha.sqlite');
+            const alphaBytes = (await stat(alphaPath)).size;
+            if (retained === 'previously opened peer') {
+                // A candidate can commit to one database before another rejects it.
+                const betaPath = join(databasesDir, 'beta.sqlite');
+                const priorBetaBytes = (await stat(betaPath)).size;
+                const beta = openSqliteDatabaseSync(betaPath);
+                try {
+                    beta.exec('INSERT INTO entries (value) VALUES (zeroblob(32768))');
+                } finally {
+                    beta.close();
+                }
+                expect(alphaBytes + priorBetaBytes + 8 * 1024).toBeLessThanOrEqual(limits.maximumDatabaseBytes);
+                expect(alphaBytes + (await stat(betaPath)).size).toBeGreaterThan(limits.maximumDatabaseBytes);
+            } else {
+                // A candidate can leave files that have no incumbent declaration.
+                await copyFile(alphaPath, join(databasesDir, 'gamma.sqlite'));
+                await copyFile(alphaPath, join(databasesDir, 'delta.sqlite'));
+                expect(alphaBytes * 3).toBeGreaterThan(limits.maximumDatabaseBytes);
             }
             await quiescence.resume();
 
-            const resumed = await owner.storage.database('alpha', runtime.alpha);
-            await expect(resumed.query('SELECT COUNT(*) AS count FROM entries'))
+            await expect(database.query('SELECT COUNT(*) AS count FROM entries'))
                 .resolves.toEqual([{ count: 1 }]);
-            await expect(resumed.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [8 * 1024]))
+            await expect(database.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [8 * 1024]))
                 .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             // An over-budget plugin still reads and reduces; only growth is refused.
-            await expect(resumed.execute('DELETE FROM entries')).resolves.toBeDefined();
-            await expect(resumed.query('SELECT COUNT(*) AS count FROM entries'))
+            await expect(database.execute('DELETE FROM entries')).resolves.toBeDefined();
+            await expect(database.query('SELECT COUNT(*) AS count FROM entries'))
                 .resolves.toEqual([{ count: 0 }]);
         } finally {
             await owner.close();
@@ -1185,13 +1213,32 @@ describe('plugin daemon database owner', () => {
                 isOccurrenceCurrent: () => true,
                 daemonDatabase: incumbent,
             });
-            const incumbentDatabase = await incumbentStorage.daemon.database('index', incumbentRuntime.index);
-            await incumbentDatabase.execute('INSERT INTO records (value) VALUES (?)', ['retained']);
-
-            const quiescence = await incumbent.quiesce(['acme.indexer']);
-            await expect(incumbentDatabase.query('SELECT value FROM records')).rejects.toMatchObject({
-                code: 'daemon_database_quiesced',
+            const { database: incumbentDatabase } = await incumbentStorage.daemon.acquireDatabase!('index', incumbentRuntime.index);
+            const writeStarted = Promise.withResolvers<void>();
+            const releaseWrite = Promise.withResolvers<void>();
+            const pendingWrite = incumbentDatabase.transaction(async transaction => {
+                await transaction.execute('INSERT INTO records (value) VALUES (?)', ['retained']);
+                writeStarted.resolve();
+                await releaseWrite.promise;
             });
+            await Promise.race([writeStarted.promise, pendingWrite]);
+
+            let quiesced = false;
+            const quiescing = incumbent.quiesce(['acme.indexer']).then(quiescence => {
+                quiesced = true;
+                return quiescence;
+            });
+            try {
+                await expect(incumbentDatabase.query('SELECT value FROM records')).rejects.toMatchObject({
+                    code: 'daemon_database_quiesced',
+                });
+                expect(quiesced).toBe(false);
+            } finally {
+                releaseWrite.resolve();
+                await pendingWrite;
+            }
+            const quiescence = await quiescing;
+            expect(observedWorkers.live.size).toBe(0);
             rejectIncumbentFixture = true;
             await expect(candidate.prepare({
                 pluginId: 'acme.indexer',
@@ -1211,11 +1258,10 @@ describe('plugin daemon database owner', () => {
             })).rejects.toMatchObject({ code: 'daemon_database_migration_requires_future_contract' });
             await quiescence.resume();
 
-            const resumedDatabase = await incumbentStorage.daemon.database('index', incumbentRuntime.index);
-            await expect(resumedDatabase.query('SELECT value FROM records ORDER BY value')).resolves.toEqual([
+            await expect(incumbentDatabase.query('SELECT value FROM records ORDER BY value')).resolves.toEqual([
                 { value: 'retained' },
             ]);
-            await expect(resumedDatabase.query('SELECT label FROM records')).rejects.toBeDefined();
+            await expect(incumbentDatabase.query('SELECT label FROM records')).rejects.toBeDefined();
 
             rejectIncumbentFixture = false;
             await incumbent.quiesce(['acme.indexer']);
@@ -1235,6 +1281,10 @@ describe('plugin daemon database owner', () => {
                 runtime: candidateRuntime,
                 incumbentContracts: incumbent.readPreparedContracts('acme.indexer'),
             })).resolves.toBeUndefined();
+            await incumbent.retire(['acme.indexer']);
+            await expect(incumbentDatabase.query('SELECT value FROM records')).rejects.toMatchObject({
+                code: 'daemon_database_closed',
+            });
             const candidateStorage = createStablePluginStorageService({
                 pluginId: 'acme.indexer',
                 paths,

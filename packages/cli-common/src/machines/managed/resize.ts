@@ -1,9 +1,10 @@
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1, MachineProvisionerResizeResultV1Schema, managedMachineResizeRequiresRestartV1,
-    readMachineProvisionerResizeCapabilityV1, type MachineProvisionerSizeV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+    readMachineProvisionerResizeCapabilityV1, readMachineProvisionerResizeRequirementsV1,
+    type MachineProvisionerSizeV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedResizeOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import type { ManagedNativeInvocation, ManagedNativeInvocationIO } from './reconcile.js';
+import { retainPendingEnrollmentPolicy, type ManagedNativeInvocation, type ManagedNativeInvocationIO } from './reconcile.js';
 import { executeManagedMachinePowerIntent } from './power.js';
 
 type ResizeOutput = ReturnType<typeof ManagedResizeOutputV1Schema.parse>;
@@ -25,7 +26,7 @@ export async function executeManagedMachineResize(input: Readonly<{
     }
     if (!machine.resource) return { result: { kind: 'refused', code: 'resource_mismatch' } };
     const resource = machine.resource.value;
-    const inspect = async () => ProviderObservationV1Schema.parse(await invoke('inspect', { resource }, io));
+    const inspect = async () => retainPendingEnrollmentPolicy(machine, ProviderObservationV1Schema.parse(await invoke('inspect', { resource }, io)));
     let observation: ProviderObservationV1 | undefined;
     const power = async (intent: 'start' | 'stop' | 'suspend') => {
         const effect = await executeManagedMachinePowerIntent({ machine: { ...machine, desired: intent }, invoke, io,
@@ -42,6 +43,10 @@ export async function executeManagedMachineResize(input: Readonly<{
     if (before && (before.availability !== 'present' || before.storage === 'lost'
         || before.power !== 'running' && before.power !== 'stopped' && before.power !== 'suspended')) {
         return { result: { kind: 'refused', code: 'provider_unavailable' }, observation: before };
+    }
+    if (before?.size) {
+        const requirement = readMachineProvisionerResizeRequirementsV1(input.provisioner, input.size, before.size);
+        if (requirement.kind === 'unsupported') return { result: requirement, observation: before };
     }
     if (before && before.power !== 'stopped') {
         const { result: stopped } = await power('stop');
@@ -78,9 +83,11 @@ export async function executeManagedMachineResize(input: Readonly<{
         }
     }
     if (result.kind === 'refused' || result.kind === 'unsupported') return { result, ...(observation ? { observation } : {}) };
+    const confirmsSize = (candidate: ProviderObservationV1) => candidate.availability === 'present' && candidate.storage !== 'lost'
+        && MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.every(dimension => input.size[dimension] === undefined || candidate.size?.[dimension] === input.size[dimension]);
+    if (observation && confirmsSize(observation)) return { result: { kind: 'confirmed' }, observation };
     observation = await inspect();
-    const confirmed = observation.availability === 'present' && observation.storage !== 'lost'
-        && MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.every(dimension => input.size[dimension] === undefined || observation!.size?.[dimension] === input.size[dimension]);
+    const confirmed = confirmsSize(observation);
     return { result: confirmed ? { kind: 'confirmed' } : { kind: 'unknown', code: result.kind === 'unknown' ? result.code ?? 'resize_unconfirmed' : 'resize_unconfirmed',
         ...(result.kind === 'unknown' && result.nativeCause ? { nativeCause: result.nativeCause } : {}) }, observation };
 }

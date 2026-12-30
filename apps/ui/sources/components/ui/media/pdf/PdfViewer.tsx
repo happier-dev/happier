@@ -3,6 +3,7 @@ import { View, type TextInput } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useMediaStageZoomKeyboard } from '../stage/useMediaStageKeyboard';
 import { FindBar } from '@/components/ui/find/FindBar';
 import {
   FindBarPlacement,
@@ -44,6 +45,12 @@ const PDF_SLICE_BYTES = Math.floor(
   (WEBVIEW_INJECTED_MESSAGE_MAX_BYTES * 3) / 4,
 );
 const PDF_ORIGIN_WHITELIST = ['about:blank'];
+const createPdfWebViewSource = (pageCss: string) => ({
+  html: `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PDF_WEBVIEW_CSP}">` +
+    '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">' +
+    '<style>html,body{margin:0;height:100%}#pdf-pages{position:absolute;inset:0}</style>' +
+    `<style id="pdf-page-theme">${pageCss}</style></head><body><div id="pdf-pages"></div></body></html>`,
+});
 const PDF_FLEX_ONE_STYLE = { flex: 1 } as const;
 const MemoizedWebView = React.memo(WebView);
 const handleShouldStartLoadWithRequest = (request: Readonly<{ url: string }>) =>
@@ -109,8 +116,8 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
   const latest = React.useRef(props);
   latest.current = props;
 
-  const webViewSource = React.useMemo(() => {
-    const css = buildPdfPageCss(
+  const pageCss = React.useMemo(() =>
+    `html,body{background:${theme.colors.surface.inset}}` + buildPdfPageCss(
       '#pdf-pages',
       {
         well: theme.colors.surface.inset,
@@ -120,15 +127,7 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
         matchCurrent: theme.colors.find.matchCurrent,
       },
       { gap: theme.space.s16 },
-    );
-    const html = (
-      `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PDF_WEBVIEW_CSP}">` +
-      '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">' +
-      `<style>html,body{margin:0;height:100%;background:${theme.colors.surface.inset}}#pdf-pages{position:absolute;inset:0}${css}</style>` +
-      '</head><body><div id="pdf-pages"></div></body></html>'
-    );
-    return { html };
-  }, [
+    ), [
     theme.colors.border.default,
     theme.colors.find.matchAll,
     theme.colors.find.matchCurrent,
@@ -141,6 +140,13 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
     [theme.colors.surface.inset],
   );
   const handleLoadEnd = React.useCallback(() => setLoaded(true), []);
+
+  // Updating the native WebView's HTML source would replace the loaded PDF document:
+  // it keeps its first appearance, and later ones go into the page.
+  const [webViewSource] = React.useState(() => createPdfWebViewSource(pageCss));
+  React.useLayoutEffect(() => {
+    if (loaded) inject(`document.getElementById('pdf-page-theme').textContent = ${JSON.stringify(pageCss)};true;`);
+  }, [inject, loaded, pageCss]);
 
   // Move the bytes once the page has loaded and the preview owns its cache file.
   React.useLayoutEffect(() => {
@@ -175,6 +181,13 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
     if (state.status === 'ready')
       inject(`window.__pdfZoom(${JSON.stringify(props.zoom)});true;`);
   }, [inject, props.zoom, state.status]);
+
+  useMediaStageZoomKeyboard(props.presentation === 'stage' && props.isActive && state.status === 'ready' ? {
+    zoomIn: () => inject('window.__pdfStepZoom(1);true;'),
+    zoomOut: () => inject('window.__pdfStepZoom(-1);true;'),
+    fit: () => props.onZoomChange('fit-page'),
+    actualSize: () => props.onZoomChange(1),
+  } : null);
 
   const submitToWebView = React.useCallback((password: string) => {
     inject(`window.__pdfUnlock(${JSON.stringify(documentId)},${JSON.stringify(password)});true;`);

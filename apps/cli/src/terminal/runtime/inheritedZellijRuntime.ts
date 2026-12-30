@@ -17,8 +17,11 @@ export function resolveInheritedZellijRuntime(params: Readonly<{
     zellijSessionName: sessionName,
     zellijPaneId: paneId,
     ...(params.env.ZELLIJ_SOCKET_DIR?.trim() ? { zellijSocketDir: params.env.ZELLIJ_SOCKET_DIR.trim() } : {}),
-    ...(params.env.HAPPIER_TERMINAL_ATTACHMENT_ID?.trim()
-      ? { attachmentId: params.env.HAPPIER_TERMINAL_ATTACHMENT_ID.trim() }
-      : {}),
+    // Happier names the mode when it launches into a pane of its own. Without that this is a
+    // person's shell, and an attachment in its environment belongs to the Session around it.
+    ...(params.terminalRuntime?.mode !== 'zellij' ? { inheritedPane: true }
+      : params.env.HAPPIER_TERMINAL_ATTACHMENT_ID?.trim()
+        ? { attachmentId: params.env.HAPPIER_TERMINAL_ATTACHMENT_ID.trim() }
+        : {}),
   };
 }

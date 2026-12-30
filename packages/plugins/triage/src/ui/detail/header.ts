@@ -16,8 +16,11 @@ import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
-import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { isInternalTaskReferenceV1, readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
+import type { TaskList } from '../../internalTasks/source.js';
 import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../list/sections.js';
+import { readTriagePluralCount } from '../pluralCount.js';
+import { readTriageTaskPlaceV1, type TriageTaskPlaceV1 } from './job/jobModel.js';
 import { readTriageKindNameInSentenceV1 } from './sourceSurface.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
 
@@ -85,7 +88,7 @@ export type TriageDetailHeaderV1 = Readonly<{
   /**
    * The breadcrumb above the title, outermost first: the entry's scope, then its own designation
    * (["tidewater/checkout-web", "#2476"]). Read from the source's own two facts, never by splitting the
-   * address. `null` with no present answer.
+   * address. `null` with no present answer, and for an issue or Task whose address below the title already says it.
    */
   breadcrumb: readonly string[] | null;
   /**
@@ -97,6 +100,8 @@ export type TriageDetailHeaderV1 = Readonly<{
   authorLabel: string | null;
   /** When the source says it was opened, on the source's clock. */
   openedAtMs: number | null;
+  /** The job a Task belongs to, which says more about it than who opened it. */
+  place: TriageTaskPlaceV1 | null;
   /**
    * How many of the reader's connections read this entry's source. The connection is named only when there is
    * more than one, which is the only time the reader has one to tell apart (or launched a different one).
@@ -116,7 +121,7 @@ export type TriageDetailHeaderV1 = Readonly<{
   lastReadAtMs: number | null;
   /** How the aggregate's own knowledge of this entry stands right now. */
   presence: 'present' | 'absent' | 'unresolved';
-  /** A task in the reader's own Happier list: absent means deleted, not gone from an outside source. */
+  /** A task in the reader's own Happier list: absent means deleted or not shared with the reader, not gone from an outside source. */
   happierTask: boolean;
   webUrl: string | null;
   linkedSessions: readonly TriageLinkedSessionProjectionV1[];
@@ -195,6 +200,8 @@ export type TriageDetailHeaderInputV1 = Readonly<{
   statusOffered?: boolean;
   /** The terminal detail outcome owns the status line. */
   pullRequestDetailFailed?: boolean;
+  /** The reader's own Tasks, once read. */
+  taskList?: TaskList;
   /** The reader's words, for the author line ("You"); English fallbacks when absent. */
   text?: TriageEntryDisplayTextV1;
 }>;
@@ -241,27 +248,32 @@ export function projectTriageDetailHeaderV1(
   const { kind } = identity;
   // The row's own display owner: the "You" rule and the mark's facts are read there, never re-derived here.
   const display = projectTriageEntryDisplay(row, input.text);
+  // A source may address an entry by its own title (a personal task): saying it twice is not an address.
+  const builtInName = readInternalTaskSourceNameV1(row.entryRef.source, input.text ?? fallbackText);
+  const addressLabel = (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
+    ? present.locator.displayPath : undefined) ?? (present === null ? undefined : builtInName) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel;
+  const breadcrumb = present === null ? null : Object.freeze([
+    builtInName ?? present.snapshot.scopeLabel,
+    ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
+  ]);
+  const addressSaysBreadcrumb = kind?.workflowSubject === 'issue'
+    && breadcrumb?.join('') === addressLabel?.replace(/\s+(?=#)/u, '');
 
   return Object.freeze({
-    title: present?.snapshot.title ?? identity.title,
+    title: present?.snapshot.title ?? row.content?.outcome.snapshot.title ?? identity.title,
     sourceLabel: identity.sourceLabel,
     kindLabel: kind?.displayName ?? null,
     workflowSubject: kind?.workflowSubject ?? null,
     kindGlyph: kind?.glyph ?? null,
-    lastReadAtMs: observation?.observedAtMs ?? null,
+    lastReadAtMs: observation?.observedAtMs ?? row.content?.observedAtMs ?? null,
     scopeLabel: present?.snapshot.scopeLabel ?? identity.sourceLabel,
     // A source that names no state gets no pill; a named one reads as on its row.
     stateLabel: present?.snapshot.state.nativeLabel === undefined ? null : display.lifecycleLabel,
     lifecyclePresentation: present?.snapshot.state.presentation ?? null,
     connectionLabel: input.connectionLabel,
     sourcePluginId: row.entryRef.source.pluginId,
-    // A source may address an entry by its own title (a personal task): saying it twice is not an address.
-    addressLabel: (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
-      ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel,
-    breadcrumb: present === null ? null : Object.freeze([
-      present.snapshot.scopeLabel,
-      ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
-    ]),
+    addressLabel,
+    breadcrumb: addressSaysBreadcrumb ? null : breadcrumb,
     // A row read may not carry the branch names; the live status read that states the diff size does.
     branches: present?.snapshot.branches ?? readStatusBranches(input.pullRequestStatus),
     authorLabel: display.authorLabel,
@@ -272,6 +284,7 @@ export function projectTriageDetailHeaderV1(
       ...(display.detailDanger === true ? { detailDanger: true as const } : {}),
     }),
     openedAtMs: present?.snapshot.createdAtMs ?? null,
+    place: readTriageTaskPlaceV1(input.taskList, row.entryRef),
     sourceConnections: input.lanes.filter((candidate) => candidate.source.pluginId === row.entryRef.source.pluginId
       && candidate.source.localId === row.entryRef.source.localId).length,
     attention: row.attention === null ? null : Object.freeze({
@@ -298,8 +311,17 @@ export function projectTriageDetailHeaderV1(
   });
 }
 
+function readTriageTaskPlaceWords(
+  { job, phase, tasks }: TriageTaskPlaceV1,
+  text: (key: string, fallback?: string, values?: Readonly<Record<string, string>>) => string,
+  locale: string,
+): string {
+  if (tasks !== null && tasks > 0) return readTriagePluralCount(text, locale, 'tasks.job.tasksOf', tasks, { one: '{count} Task of {job}', other: '{count} Tasks of {job}' }, { job });
+  return phase ? text('plugins.triage.tasks.job.phaseIn', 'In {job}', { job }) : text('plugins.triage.tasks.job.partOf', 'Part of {job}', { job });
+}
+
 /**
- * The line under the detail title: where the entry lives, then who opened it and when
+ * The line under the detail title: where the entry lives, then who opened it and when, or the job a Task belongs to
  * ("example/repository #17 · You opened 42 minutes ago"). The source's brand mark leads it and the kind glyph sits
  * beside the title, so the source's name and the state word are not repeated in words. A pull request's branch pair
  * is not here: the story's What changed says it beside the diff, and the cells under the line say its state. The connection is named
@@ -321,7 +343,7 @@ export function readTriageDetailContextSegmentsV1(
       : text('plugins.triage.surface.detail.openedBy', '{author} opened {age}', { author: header.authorLabel, age });
   const parts = [
     header.addressLabel,
-    opened,
+    header.place === null ? opened : readTriageTaskPlaceWords(header.place, text, clock.locale),
     header.connectionLabel === null || header.sourceConnections < 2
       ? null
       : text('plugins.triage.surface.detail.via', 'via {name}', { name: readOwnConnectionName(header) }),

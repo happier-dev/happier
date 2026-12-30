@@ -19,7 +19,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type MachineRemoval = Readonly<{
-  /** Only someone who manages the machine is offered Remove. */
+  /** Remove is offered only to the Machine owner. */
   offered: boolean;
   disabled: boolean;
   loading: boolean;
@@ -101,7 +101,9 @@ export function useMachineRemoval(
                 : output.status === 'revoked_cleanup_pending');
             if (pending) {
               setCleanupPending(true);
-              await sync.refreshMachines({ serverId, machineId });
+              fireAndForget(sync.refreshMachines({ serverId, machineId }), {
+                tag: 'useMachineRemoval.refreshAfterRemove',
+              });
               await Modal.alert(
                 t('common.error'),
                 t('settingsProviders.errors.machineCleanupPendingDescription'),
@@ -118,7 +120,9 @@ export function useMachineRemoval(
             return;
           }
           setCleanupPending(false);
-          await sync.refreshMachines({ serverId, machineId });
+          fireAndForget(sync.refreshMachines({ serverId, machineId }), {
+            tag: 'useMachineRemoval.refreshAfterRemove',
+          });
           // The machine is gone: its pages close onto the Machines index of the same door.
           if (!stay) router.replace(machinesIndexHref(door) as never);
         } finally {
@@ -146,7 +150,7 @@ export function useMachineRemoval(
       : t('machine.actions.removeMachineConfirmBody');
 
   return {
-    offered: canManageMachine(machine),
+    offered: machine.isShared === false && canManageMachine(machine),
     disabled:
       removing || (Boolean(machine.revokedAt) && !providerCleanupPending),
     loading: removing,

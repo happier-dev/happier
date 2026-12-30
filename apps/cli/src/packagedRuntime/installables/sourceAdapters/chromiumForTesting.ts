@@ -4,8 +4,7 @@ import {
 } from '@happier-dev/protocol/browser/sidecar/chromiumForTesting';
 import { DEFAULT_ARCHIVE_EXTRACTION_LIMITS } from '@happier-dev/release-runtime/archiveExtraction';
 import { z } from 'zod/mini';
-import { installPinnedArchive, readPinnedArchiveManagedVersion, resolveInstalledPinnedArchiveExecutable } from './pinnedArchive';
-import type { RuntimeInstallableInstallErrorCode } from '../registry';
+import { installPinnedArchive, readPinnedArchiveManagedVersion, resolveInstalledPinnedArchiveExecutable, type PinnedArchiveInstallResult } from './pinnedArchive';
 
 const installId = CHROMIUM_FOR_TESTING_PRODUCT_SOURCE.key;
 const stableMetadataUrl = 'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json';
@@ -19,7 +18,7 @@ const stableReleaseSchema = z.object({
 
 export type InstallChromiumForTestingResult =
   | Readonly<{ ok: true; executablePath: string; pinnedVersion: string; integrityDigest: string }>
-  | Readonly<{ ok: false; errorMessage: string; errorCode?: RuntimeInstallableInstallErrorCode }>;
+  | Extract<PinnedArchiveInstallResult, { ok: false }>;
 
 type Target = Readonly<{ platform?: string; arch?: string; asset?: ChromiumForTestingPlatformAsset }>;
 
@@ -113,6 +112,11 @@ export async function installChromiumForTesting(params: Target & Readonly<{
   } catch (error) {
     params.signal?.throwIfAborted();
     if (error instanceof Error && error.name === 'AbortError') throw error;
-    return { ok: false, errorMessage: error instanceof Error ? error.message : 'Chrome-for-Testing Stable metadata lookup failed', errorCode: 'download-failed' };
+    return {
+      ok: false,
+      errorMessage: error instanceof Error ? error.message : 'Chrome-for-Testing Stable metadata lookup failed',
+      errorCode: 'download-failed',
+      ...(error instanceof Error ? { cause: error } : {}),
+    };
   }
 }

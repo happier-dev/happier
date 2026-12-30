@@ -26,6 +26,7 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
     scope: Parameters<typeof createIdentityAdministrationClient>[0];
     address: TeamAddress;
     connectionId: string;
+    archived?: boolean;
     mutationsAvailable: boolean;
     requestApproval: (registration: ActionApprovalRegistration) => void;
 }>) {
@@ -94,7 +95,7 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
         });
         if (!command) { setFailure(t('identityAdministration.required')); return; }
         const finishBinding = () => {
-            setExternalGroupId('');
+            setExternalGroupId(current => current === externalGroupId ? '' : current);
             setChoosingTarget(false);
             fireAndForget(bindings.reload(), { tag: 'IdentityConnectionGroupMappings.revalidate' });
         };
@@ -137,7 +138,7 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
                 {bindings.hasMore && !bindings.error ? <Item testID="identity-group-bindings-load-more" title={t('identityAdministration.loadMore')} loading={bindings.status === 'loading_more'} disabled={bindings.status === 'loading_more'} onPress={() => void bindings.loadMore()} showChevron={false} /> : null}
             </ItemGroup></SettingAnchor>
             <ItemGroup title={t('identityAdministration.chooseGroup')}>
-                <SettingRow setting={TEAM_IDENTITY_CONNECTION_SETTINGS.settings.externalGroupId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-external-group-id" accessibilityLabel={t('identityAdministration.directoryGroups')} value={externalGroupId} editable={props.mutationsAvailable} onChangeText={setExternalGroupId} autoCapitalize="none" />} />
+                <SettingRow setting={TEAM_IDENTITY_CONNECTION_SETTINGS.settings.externalGroupId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-external-group-id" accessibilityLabel={t('identityAdministration.directoryGroups')} value={externalGroupId} editable={!props.archived} onChangeText={setExternalGroupId} autoCapitalize="none" />} />
                 <SettingRow setting={TEAM_IDENTITY_CONNECTION_SETTINGS.settings.mapExisting} testID="identity-group-map-existing" selected={choosingTarget} loading={pending === 'create'} disabled={pending !== null || !props.mutationsAvailable} onPress={() => setChoosingTarget((value) => !value)} showChevron={false} />
                 {choosingTarget && nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <SurfaceStateCard testID="identity-group-native-loading" kind="loading" size="line" title={t('common.loading')} /> : null}
                 {choosingTarget && nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <SurfaceStateCard testID="identity-group-native-empty" kind="empty" size="line" title={t('teams.groups.emptyTitle')} /> : null}

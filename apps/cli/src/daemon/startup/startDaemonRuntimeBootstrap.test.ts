@@ -24,6 +24,8 @@ import {
   type ConnectedServiceCommittedGenerationApplyResult,
 } from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createManagedActivityInventory } from '../lifecycle/managedActivity';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
@@ -33,7 +35,7 @@ import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/
 import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 // The daemon owner verifies the running closure; these fixtures run from source.
-const UNVERIFIED_RUNTIME = { entrypoint: null, tree: null, builtAt: null, manifestVerified: false } as const;
+const UNVERIFIED_RUNTIME = { entrypoint: null, tree: null, builtAt: null } as const;
 
 const healthSwitchContext = { credentialHealthSwitchLeases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<import("@happier-dev/protocol").QualifiedConnectedAccountServiceRef>(), };
 
@@ -107,15 +109,22 @@ function createQualifiedV4RuntimeFixture() {
   };
 }
 
-function stubQuotaFeatureHttp(enabled: boolean) {
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+function stubQuotaFeatureHttp(enabled: boolean | (() => boolean | undefined), pendingQueueEnabled = () => false) {
+  const fetchFeatures = vi.fn<typeof fetch>(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname !== '/v1/features') throw new Error(`Unexpected HTTP request: ${url.pathname}`);
+    const enabledNow = typeof enabled === 'function' ? enabled() : enabled;
+    if (enabledNow === undefined) return new Response(null, { status: 503 });
     return new Response(JSON.stringify(FeaturesResponseSchema.parse({
-      features: { connectedServices: { enabled: true, quotas: { enabled } } },
+      features: {
+        connectedServices: { enabled: true, quotas: { enabled: enabledNow } },
+        sharing: { pendingQueueV2: { enabled: pendingQueueEnabled() } },
+      },
       capabilities: {},
     })), { status: 200, headers: { 'content-type': 'application/json' } });
-  }));
+  });
+  vi.stubGlobal('fetch', fetchFeatures);
+  return fetchFeatures;
 }
 
 describe('startDaemonRuntimeBootstrap', () => {
@@ -229,8 +238,18 @@ describe('startDaemonRuntimeBootstrap', () => {
     } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); inventory.dispose(); }
   });
 
-  it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup', 'Home timeout then reconnect'] as const)('settles quota startup for %s and keeps manual recovery available', async boundary => {
-    stubQuotaFeatureHttp(true);
+  it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup', 'Home timeout then reconnect',
+    'feature HTTP 503 then enabled', 'feature HTTP 503 then shutdown'] as const)('settles quota startup for %s and keeps manual recovery available', async boundary => {
+    const featureRecovery = boundary === 'feature HTTP 503 then enabled' || boundary === 'feature HTTP 503 then shutdown';
+    let quotaFeatureEnabled: boolean | undefined = featureRecovery ? undefined : true;
+    let pendingQueueEnabled = false;
+    const fetchFeatures = stubQuotaFeatureHttp(() => quotaFeatureEnabled, () => pendingQueueEnabled);
+    const serverFeaturesSnapshotStore = featureRecovery
+      ? createServerUrlServerFeaturesSnapshotStore({ serverUrl: resolveServerHttpBaseUrl() })
+      : undefined;
+    if (serverFeaturesSnapshotStore) {
+      expect(await serverFeaturesSnapshotStore.refresh()).toMatchObject({ status: 'error' });
+    }
     if (boundary === 'Home inventory') {
       qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
     }
@@ -263,7 +282,8 @@ describe('startDaemonRuntimeBootstrap', () => {
       api: {} as never,
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
       nativeAccountSettingsReady: Promise.resolve(boundary !== 'settings'),
-      quotaStartupSignal: mixed || loopFailed || reconnect ? startup.signal : undefined,
+      quotaStartupSignal: mixed || loopFailed || reconnect || featureRecovery ? startup.signal : undefined,
+      ...(serverFeaturesSnapshotStore ? { serverFeaturesSnapshotStore } : {}),
       logger,
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233,
@@ -294,6 +314,45 @@ describe('startDaemonRuntimeBootstrap', () => {
       listScheduledQualifiedConnectedAccounts: listScheduledAccounts,
     });
     try {
+      if (serverFeaturesSnapshotStore) {
+        const loopHandle = result.connectedServiceQuotasLoopHandle;
+        expect(result.connectedServiceQuotasCoordinator).toBeNull();
+        expect(result.connectedServiceQuotaRuntime).toBeNull();
+        expect(listScheduledAccounts).not.toHaveBeenCalled();
+        expect(qualifiedConnectedAccountApi.listAccounts).not.toHaveBeenCalled();
+
+        if (boundary === 'feature HTTP 503 then shutdown') {
+          startup.abort();
+          expect(await result.quotaAutomationStatus).toBeNull();
+        }
+        quotaFeatureEnabled = true;
+        expect(await serverFeaturesSnapshotStore.refresh()).toMatchObject({ status: 'ready' });
+        expect(await result.quotaAutomationStatus).toBeNull();
+        pendingQueueEnabled = true;
+        expect(await serverFeaturesSnapshotStore.refresh()).toMatchObject({
+          status: 'ready', features: { features: { sharing: { pendingQueueV2: { enabled: true } } } },
+        });
+
+        if (boundary === 'feature HTTP 503 then shutdown') {
+          expect(result.connectedServiceQuotaRuntime).toBeNull();
+          expect(listScheduledAccounts).not.toHaveBeenCalled();
+          expect(qualifiedConnectedAccountApi.listAccounts).not.toHaveBeenCalled();
+        } else {
+          expect(result.connectedServiceQuotasCoordinator).not.toBeNull();
+          expect(result.connectedServiceQuotasCoordinator).toBe(result.connectedServiceQuotaRuntime);
+          expect(listScheduledAccounts).toHaveBeenCalledOnce();
+          expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(
+            expect.objectContaining({ service: codexQuotaProfile.ref.service, requestPurpose: 'connected-accounts:startup-hydration' }),
+          );
+        }
+        expect(startConnectedServiceQuotasLoop).toHaveBeenCalledOnce();
+        expect(loopHandle).not.toBeNull();
+        expect(result.connectedServiceQuotasLoopHandle).toBe(loopHandle);
+        expect(await vi.mocked(startConnectedServiceQuotasLoop).mock.calls[0]?.[0].readiness)
+          .toBe(boundary === 'feature HTTP 503 then enabled');
+        expect(fetchFeatures).toHaveBeenCalledTimes(3);
+        return;
+      }
       if (reconnect) {
         result.setDaemonServerWorkOnline(false);
         await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledOnce());
@@ -543,7 +602,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     // startDaemon verifies the running closure once (a full read + hash of every bundled file);
     // the daemon state must carry that identity, not a second verification of its own.
     const runningRuntime = { entrypoint: '/opt/happier/cli/versions/v1/package-dist/index.mjs', tree: 'package-dist' as const,
-      builtAt: '2026-11-14T02:13:36.653Z', manifestVerified: true };
+      builtAt: '2026-11-14T02:13:36.653Z' };
     let published: Record<string, unknown> | undefined;
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,
@@ -662,7 +721,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     });
   });
 
-  it.each(['exact', 'legacy_unfenced', 'delayed_session', 'delayed_credential', 'failed_session'] as const)('admits only exact persisted fanout proof without a guessed local cutoff (%s)', async (scenario) => {
+  it('dispatches the committed Pool generation without reading sibling account proof', async () => {
     stubQuotaFeatureHttp(true);
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
@@ -670,24 +729,28 @@ describe('startDaemonRuntimeBootstrap', () => {
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: { service, accountId: 'work' },
       authenticationModeId: 'oauth',
-      revisionSemantics: scenario === 'legacy_unfenced' ? 'legacy_unfenced' : 'revisioned',
-      credentialRevision: scenario === 'legacy_unfenced' ? null : 'csr_0123456789ABCDEFGHJKMNPQRS',
+      revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
       configurationRevision: null,
       content: sealQualifiedConnectedAccountContentEnvelope({
         kind: 'credential', accountMode: 'plain',
-        payload: { v: 1, values: { accessToken: 'access', refreshToken: 'refresh', providerAccountId: 'provider-account' } },
+        payload: { v: 1, values: { accessToken: 'access', refreshToken: 'refresh', providerAccountId: 'different-account' } },
         randomBytes,
       }),
-      metadata: { scopes: [], providerIdentity: { accountId: 'provider-account' } },
+      metadata: { scopes: [], providerIdentity: { accountId: 'different-account' } },
     });
+    const sessionRead = Promise.withResolvers<'sibling proof requested'>();
+    const releaseSession = Promise.withResolvers<void>();
     sessionsHttp.fetchSessionByIdCompat.mockImplementation(async () => {
-      if (scenario === 'failed_session') throw new Error('session HTTP unavailable');
-      if (scenario === 'delayed_session') await new Promise((resolve) => setTimeout(resolve, 3_000));
+      sessionRead.resolve('sibling proof requested');
+      await releaseSession.promise;
       return createSessionNotificationContextFixture('session-1');
     });
-    qualifiedConnectedAccountApi.readCredential.mockImplementation(async () => {
-      if (scenario === 'delayed_credential') await new Promise((resolve) => setTimeout(resolve, 3_000));
-      return snapshot;
+    qualifiedConnectedAccountApi.readCredential.mockResolvedValue(snapshot);
+    const dispatched = Promise.withResolvers<'generation dispatched'>();
+    const consumeCommittedAuthGroupGeneration = vi.fn(async () => {
+      dispatched.resolve('generation dispatched');
+      return { acknowledgeable: true, outcome: 'adopted_current' as const, appliedSessionCount: 1 };
     });
     const result = await startDaemonRuntimeBootstrap({
       nativeAccountSettingsReady: Promise.resolve(true),
@@ -721,6 +784,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServicesRestartRequestedSessions: new Set(),
       trackedSessionsByKey: new Map(),
       ...createQualifiedV4RuntimeFixture(),
+      consumeCommittedAuthGroupGeneration,
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
         ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({
@@ -745,33 +809,63 @@ describe('startDaemonRuntimeBootstrap', () => {
         fallbackProfileId: 'backup', generation: 1,
       }]) },
     });
+    coordinator.registerSpawnTarget({
+      pid: 124, sessionId: 'other-pool', agentId: 'codex',
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'openai-codex': { source: 'connected', selection: 'group', groupId: 'other' },
+      } },
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+        kind: 'group', serviceId: 'openai-codex', groupId: 'other', activeProfileId: 'work',
+        fallbackProfileId: 'backup', generation: 1,
+      }]) },
+    });
+    coordinator.registerSpawnTarget({
+      pid: 125, sessionId: 'source', agentId: 'codex',
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'openai-codex': { source: 'connected', selection: 'group', groupId: 'team' },
+      } },
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+        kind: 'group', serviceId: 'openai-codex', groupId: 'team', activeProfileId: 'work',
+        fallbackProfileId: 'backup', generation: 1,
+      }]) },
+    });
     // Account HTTP currentness is unavailable at the live transport boundary; internal
     // identity matching and the persisted credential resolver remain real.
     const currentnessRead = vi.spyOn(await import('@/api/client/connectedServiceCredentialApi'), 'fetchAccountEncryptionCurrentness')
       .mockRejectedValue(new Error('live session transport unavailable'));
-    vi.useFakeTimers();
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
+      decisionId: 'usage-limit', provenance: 'hard_limit',
+      decisionCommittedTarget: { serviceId, groupId: 'team', profileId: 'backup', generation: 2 },
+    });
+    const recovery = coordinator.applyCommittedRuntimeUsageLimitGeneration({
+      sourceSessionId: 'source', serviceId, groupId: 'team', exhaustedProfileId: 'work',
+      sourceRequiresConvergence: false,
+      committedGeneration,
+    });
     try {
-      const serviceId = 'happier.agent.codex/openai-codex';
-      const fanout = coordinator.recordAccountExhaustionAndFanout({
-        sourceSessionId: 'source', serviceId, groupId: 'team', exhaustedProfileId: 'work',
-        providerAccountId: 'provider-account', resetAtMs: null, reason: 'usage_limit',
-        resolvedFanoutStrategy: 'provider_account_id', sourceRequiresConvergence: false,
-        committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
-          decisionId: 'persisted-proof-test', provenance: 'hard_limit',
-          decisionCommittedTarget: { serviceId, groupId: 'team', profileId: 'backup', generation: 2 },
-        }),
-      });
-      await vi.advanceTimersByTimeAsync(3_000);
-      await expect(fanout).resolves.toMatchObject({
-        status: 'recorded', fanoutCandidates: scenario === 'exact' || scenario.startsWith('delayed_') ? 1 : 0,
-      });
+      expect(await Promise.race([
+        dispatched.promise,
+        sessionRead.promise,
+        recovery.then(() => 'recovery finished without dispatch'),
+      ])).toBe('generation dispatched');
+      await recovery;
+      expect(consumeCommittedAuthGroupGeneration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        committedGeneration,
+        sessions: [{ sessionId: 'session-1', activity: 'live', fromProfileId: 'work' }],
+      }));
+      expect(sessionsHttp.fetchSessionByIdCompat).not.toHaveBeenCalled();
+      expect(currentnessRead).not.toHaveBeenCalled();
+      expect(qualifiedConnectedAccountApi.readCredential).not.toHaveBeenCalled();
     } finally {
+      releaseSession.resolve();
+      await recovery;
       currentnessRead.mockRestore();
       coordinator.disposeInBandQuotaPersistence();
     }
   });
 
-  it('wires exact live runtime identity reader into connected-service quota fanout', async () => {
+  it('shares the daemon Account usage store with the quota coordinator', async () => {
     stubQuotaFeatureHttp(true);
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
@@ -824,9 +918,6 @@ describe('startDaemonRuntimeBootstrap', () => {
 
     expect(logger.warn.mock.calls).toEqual([]);
     expect(result.connectedServiceQuotasCoordinator).not.toBeNull();
-    expect((result.connectedServiceQuotasCoordinator as unknown as {
-      readRuntimeAccountIdentityForFanout?: unknown;
-    }).readRuntimeAccountIdentityForFanout).toEqual(expect.any(Function));
     expect((result.connectedServiceQuotasCoordinator as unknown as {
       accountUsageStore?: unknown;
     }).accountUsageStore).toBe(providerAccountUsageStore);

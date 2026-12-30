@@ -2,7 +2,8 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import { applyVoiceSessionTargetSelection } from '@/voice/binding/applyVoiceSessionTargetSelection';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { replaceSessionVoiceInclusions } from '@/sync/api/session/sessionFollowApi';
+import { readAccountSessionFollowRelations, replaceSessionVoiceInclusions } from '@/sync/api/session/sessionFollowApi';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import {
   normalizeSessionAddress,
   sessionAddressKey,
@@ -10,9 +11,6 @@ import {
 } from '@/sync/domains/session/sessionAddress';
 import { listSessionAddressesForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { storage } from '@/sync/domains/state/storage';
-import {
-  readSessionIncludedInVoiceFromState,
-} from '@/voice/runtime/voiceUpdatePolicy';
 import { SessionFollowErrorCodeV1Schema } from '@happier-dev/protocol/sessions/follow/api';
 import type { VoiceTrackedTargetsActionResultV1 } from '@happier-dev/protocol/sessions/follow/voiceTrackedTargetsCompatibilityV1';
 
@@ -192,6 +190,7 @@ export async function setTrackedSessionIds(params: Readonly<{
   sessionAddresses?: readonly SessionAddress[];
   serverId?: string | null;
   corpus?: VoiceSessionCorpusOptions;
+  signal?: AbortSignal;
 }>): Promise<VoiceTrackedTargetsActionResultV1> {
   const state = storage.getState();
   const addresses: SessionAddress[] = [];
@@ -223,31 +222,48 @@ export async function setTrackedSessionIds(params: Readonly<{
       },
     };
   }
-  const currentInclusions = corpus.addresses.filter((address) =>
-    readSessionIncludedInVoiceFromState(state, address));
-
   const groups = new Map<string, string[]>();
   for (const address of desired) {
     const ids = groups.get(address.serverId) ?? [];
     ids.push(address.sessionId);
     groups.set(address.serverId, ids);
   }
-  const currentInclusionsByServerId = new Map<string, string[]>();
-  for (const address of currentInclusions) {
-    const ids = currentInclusionsByServerId.get(address.serverId) ?? [];
-    ids.push(address.sessionId);
-    currentInclusionsByServerId.set(address.serverId, ids);
-    if (!groups.has(address.serverId)) groups.set(address.serverId, []);
+  const unavailable = {
+    ok: false,
+    status: 'unavailable',
+    error: { code: 'session_follow_unavailable', message: 'Include in Voice could not be updated.' },
+  } as const;
+  const knownServerIds = corpus.knownServerIds ?? corpus.addresses.map(address => address.serverId);
+  const omittedHomes = await Promise.all([...new Set(knownServerIds)].filter(serverId => !groups.has(serverId)).map(async serverId => {
+    const account = await resolveServerCredentialAccountScope(serverId);
+    if (account.kind !== 'bound') return null;
+    const relations = await readAccountSessionFollowRelations(account.scope, { sourceKinds: ['session'] }, params.signal);
+    if (relations.kind !== 'ok') return null;
+    // The Account's private relations include selections that disappeared from the active list on archive.
+    const included = relations.value.follows.find(relation => 'sessionId' in relation && relation.includeInVoice);
+    const clear = included && 'sessionId' in included
+      ? { accountId: account.scope.accountId, sessionId: included.sessionId }
+      : null;
+    return { serverId, clear };
+  }));
+  const clears = new Map<string, { accountId: string; sessionId: string }>();
+  for (const home of omittedHomes) {
+    if (!home) return unavailable;
+    if (home.clear) {
+      groups.set(home.serverId, []);
+      clears.set(home.serverId, home.clear);
+    }
   }
   const completed = new Map<string, SessionAddress>();
+  let committed = false;
   for (const [serverId, sessionIds] of [...groups].sort(([left], [right]) => left.localeCompare(right))) {
-    const outcome = await replaceSessionVoiceInclusions(serverId, sessionIds);
+    const clear = clears.get(serverId);
+    const outcome = await replaceSessionVoiceInclusions(serverId, sessionIds, {
+      expectedAccountId: clear?.accountId,
+      signal: params.signal,
+    });
     if (outcome.kind !== 'ok') {
-      if (completed.size === 0) return {
-        ok: false,
-        status: 'unavailable',
-        error: { code: 'session_follow_unavailable', message: 'Include in Voice could not be updated.' },
-      };
+      if (!committed) return unavailable;
       const projection = publishTrackedSessionProjection(completed, state);
       const reason = SessionFollowErrorCodeV1Schema.safeParse(outcome.error);
       return {
@@ -260,12 +276,13 @@ export async function setTrackedSessionIds(params: Readonly<{
           operation: sessionIds.length > 0 ? 'include' : 'exclude',
           address: {
             serverId,
-            sessionId: sessionIds[0] ?? currentInclusionsByServerId.get(serverId)?.[0] ?? '',
+            sessionId: sessionIds[0] ?? clear?.sessionId ?? '',
           },
           reason: reason.success ? reason.data : 'unavailable',
         },
       };
     }
+    committed = true;
     for (const sessionId of outcome.value.sessionIds) {
       const address = { serverId, sessionId };
       completed.set(sessionAddressKey(address), address);

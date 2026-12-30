@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProviderAccountUsageSnapshotV1Schema, PROVIDER_ACCOUNT_USAGE_DAY_MS } from './providerAccountUsagePrimitives.js';
 import { ProviderAccountUsageDaySummaryV1Schema, ProviderAccountUsageDaySummaryWindowV1Schema, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummaryModel.js';
 import { PackedProviderAccountUsagePageProjectionV1Schema, packProviderAccountUsagePageProjectionV1,
-  unpackProviderAccountUsagePageProjectionV1 } from './providerAccountUsagePageProjection.js';
+  unpackAdmittedProjection } from './providerAccountUsagePageProjection.js';
 
 export const PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING = 'snapshot_table_v1' as const;
 const Index = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -62,7 +62,7 @@ export function packProviderAccountUsageDaySummaryV1(summary: ProviderAccountUsa
 }
 
 export function unpackProviderAccountUsageDaySummaryV1(value: z.infer<typeof PackedProviderAccountUsageDaySummaryV1Schema>): ProviderAccountUsageDaySummaryV1 {
-  const entries = unpackProviderAccountUsagePageProjectionV1(value.snapshots).history.entries;
+  const entries = unpackAdmittedProjection(value.snapshots).history.entries;
   if (value.diagnosticRefs.length !== entries.length) throw new Error('provider_account_usage_summary_identity_mismatch');
   const snapshots = entries.map((entry, index) => {
     const reference = value.diagnosticRefs[index]!;

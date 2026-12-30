@@ -1,4 +1,6 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { ACP_MCP_STARTUP_TIMEOUT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 /**
  * AcpBackend - Agent Client Protocol backend using official SDK
@@ -16,7 +18,7 @@ import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/n
 
 import type { AcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { AcpProviderTurns, type AcpProviderTurnLifecycle } from './turn/providerTurns';
-import type { AgentAcpProviderTurnSourceFactory, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpProviderTurnSourceFactory, AgentAcpRuntimeDefinition, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ChildProcess } from 'node:child_process';
@@ -26,7 +28,7 @@ import { spawnSupervisedPluginProcess, type SupervisedPluginProcess } from '@/pl
 import { observeProcessLaunch } from '@/processes/launchNotification';
 import { resolveAgentSessionHolderLaunch, SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
 import { createSessionHolderAdoption, type SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
-import { ACP_SESSION_HOLDER_HANDSHAKE } from './acpSessionHolderHandshake';
+import { createAcpSessionHolderHandshake } from './acpSessionHolderHandshake';
 import { SpawnFailureError } from '@/processes/spawnFailure/classifySpawnFailure';
 import {
   RequestError,
@@ -58,7 +60,7 @@ import type {
   SessionId,
   StartSessionResult,
 } from '../core';
-import type { AgentAcpCompletionEvidenceOutcome, AgentSessionMcpLaunchConfig } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpCompletionEvidenceOutcome, AgentSessionHostServices, AgentSessionMcpLaunchConfig } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type {
   AcpPromptSubmissionResult,
@@ -68,7 +70,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { finalizeSessionChildEnvironment } from '@/session/runtime/control/finalizeSessionChildEnvironment';
-import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
+import { readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { delay } from '@/utils/time';
 import { createSubprocessStderrAppender, type BoundedTextFileAppender } from '@/agent/runtime/subprocessArtifacts';
 import { createAcpStderrLogSummarizer } from './diagnostics/summarizeAcpStderrForLogs';
@@ -148,7 +150,7 @@ import type {
   AcpExtensionContextFactory,
   AcpExtensionRegistration,
 } from './connection/types';
-import { handleAcpSessionNotification, isPromptTurnSessionUpdate } from './updates/handleSessionNotification';
+import { handleAcpSessionNotification, isPromptTurnSessionUpdate, readAcpSessionUpdateCandidates } from './updates/handleSessionNotification';
 import { extractTextFromContentBlock } from './updates/content';
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './turn/outcome';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason, type AcpPromptStopReasonProjector } from './turn/completion';
@@ -381,6 +383,8 @@ export interface AcpBackendOptions {
   /** MCP servers to make available to the agent */
   mcpServers?: Readonly<Record<string, AgentSessionMcpLaunchConfig>>;
 
+  publishWorkStatus?: AgentSessionHostServices['publishWorkStatus'];
+
   /** Optional permission handler for tool approval */
   permissionHandler?: AcpPermissionHandler;
   executionRun?: boolean;
@@ -403,8 +407,6 @@ export interface AcpBackendOptions {
 
   /** Optional per-backend ACP fs capability override */
   fsEnabled?: boolean;
-  /** Whether the admitted foreground turn may use the Session OS identity for reads. */
-  canReadAsSessionOsUser?: () => boolean;
 
   /** Transport handler for agent-specific behavior (timeouts, filtering, etc.) */
   transportHandler?: TransportHandler;
@@ -471,7 +473,9 @@ export interface AcpBackendOptions {
   ) => Promise<SessionModel | null>;
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
-  readBackgroundReplyId?: (notification: unknown) => string | null;
+  resolvePermissionSidechainId?: Parameters<typeof createAcpClientHandlers>[0]['resolvePermissionSidechainId'];
+  readBackgroundReplyId?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['readBackgroundReplyId'];
+  isInternalAssistantUpdate?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['isInternalAssistantUpdate'];
   observeAssistantHistory?: boolean;
   readNativeChildLaunchToolCallId?: (update: unknown) => string | null;
 
@@ -553,6 +557,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private negotiatedSessionCapabilities = NO_NEGOTIATED_SESSION_CAPABILITIES;
   private disposed = false;
   private replayCapture: Readonly<{ sessionId: SessionId; capture: AcpReplayCapture }> | null = null;
+  private loadReplayTimeout: Readonly<{ sessionId: SessionId; timer: ReturnType<typeof setTimeout> }> | null = null;
   /** Sole legacy ACP tool lifecycle owner. */
   private readonly toolCalls: LegacyAcpToolRuntime;
   /** Unanswered provider permission requests by tool call; the provider may stop waiting and close the call. */
@@ -597,6 +602,15 @@ export class AcpBackend implements CatalogAcpBackend {
 
   getSessionModelState(): SessionModelState | null {
     return this.sessionModelState;
+  }
+
+  observeOpenedModel(modelId: string): void {
+    this.sessionModelState = {
+      availableModels: this.sessionModelState?.availableModels ?? [],
+      currentModelId: modelId,
+      currentModelEvidence: 'provider_observed',
+    };
+    this.emit({ type: 'event', name: 'session_models_state', payload: this.sessionModelState });
   }
 
   getSessionConfigOptionsState(): ReadonlyArray<SessionConfigOption> | null {
@@ -704,12 +718,7 @@ export class AcpBackend implements CatalogAcpBackend {
       return false;
     }
     if (outcome.kind === 'cancelled') {
-      // The provider ended this exact prompt. Its delayed RPC reply no longer owns dispatch.
       this.endedPromptTurnGeneration = this.turnGeneration;
-      if (this.rawPromptRequestTurnGeneration === this.turnGeneration) {
-        this.rawPromptRequest = null;
-        this.rawPromptRequestTurnGeneration = null;
-      }
     }
     this.settlePendingPromptSubmissionEffect(this.turnGeneration, 'completion');
     this.finalizeTurnOutcome(
@@ -790,7 +799,7 @@ export class AcpBackend implements CatalogAcpBackend {
           this.waitingForResponse = true;
           this.responseCompletionError = null;
           this.sawSessionUpdateSincePrompt = false;
-          this.sawAssistantMessageSincePrompt = false;
+          this.lastAssistantMessageSincePrompt = null;
           this.lastSelectedPermissionOptionIdByToolCallId.clear();
           this.clearTurnTimers();
           this.clearResponseCompletionTimeout();
@@ -925,7 +934,7 @@ export class AcpBackend implements CatalogAcpBackend {
     });
   }
 
-  private createStartupTimeoutError(operation: string, timeoutMs: number): Error {
+  private createStartupTimeoutError(operation: string, timeoutMs: number, mcpNames?: string[]): Error {
     const error = new AcpStartupTimeoutError(
       `${operation} timeout after ${timeoutMs}ms - ${this.transport.agentName} did not respond${this.buildStartupFailureDiagnosticSuffix()}`,
     );
@@ -935,8 +944,23 @@ export class AcpBackend implements CatalogAcpBackend {
       phase: operation === 'Authenticate' ? 'authentication' : operation === 'Initialize' ? 'client_start' : 'thread_open',
       failureReason: 'unclassified_provider_error',
       ...readNativeStartupFailureDetail(error),
-      providerErrorCode: `acp_${operation.toLowerCase().replaceAll(' ', '_')}_timeout`,
+      providerErrorCode: mcpNames?.length ? ACP_MCP_STARTUP_TIMEOUT : `acp_${operation.toLowerCase().replaceAll(' ', '_')}_timeout`,
+      ...(mcpNames?.length ? { providerErrorMessage: mcpNames.join(', ') } : {}),
     } });
+  }
+
+  private async withMcpStartupStatus<T>(
+    mcpServers: NewSessionRequest['mcpServers'],
+    start: (serverNames: string[]) => Promise<T>,
+  ): Promise<T> {
+    const serverNames = mcpServers.map(({ name }) => redactBugReportSensitiveText(name));
+    if (serverNames.length === 0) return await start(serverNames);
+    this.options.publishWorkStatus?.({ kind: 'waiting_for_mcp_servers', serverNames });
+    try {
+      return await start(serverNames);
+    } finally {
+      this.options.publishWorkStatus?.(null);
+    }
   }
 
   private buildAcpMcpServersForSessionRequest(): McpServerStdio[] {
@@ -952,9 +976,11 @@ export class AcpBackend implements CatalogAcpBackend {
 
   /** Capture composed launch settings for observers before runner-private credential substitution. */
   private buildSpawnEnv(): NodeJS.ProcessEnv {
+    const sessionEnvironment = sessionProcessEnvironment();
+    const processOwnerTag = readHostProcessOwnerTag(sessionEnvironment);
     const environment = finalizeSessionChildEnvironment({
       environment: buildScopedProcessEnv({
-        baseEnv: this.options.hostFinalizedLaunch ? {} : sessionProcessEnvironment(),
+        baseEnv: this.options.hostFinalizedLaunch ? {} : sessionEnvironment,
         explicitEnv: this.options.env,
         unsetEnvKeys: this.options.unsetEnv,
       }),
@@ -963,7 +989,7 @@ export class AcpBackend implements CatalogAcpBackend {
     });
     this.providerTurnSourceEnv = Object.freeze({ ...environment });
     if (!this.options.transformAgentChildLaunchEnvironment) {
-      return withHostProcessOwnerEnvironment(environment);
+      return withHostProcessOwnerEnvironment(environment, processOwnerTag);
     }
     return withHostProcessOwnerEnvironment(this.options.transformAgentChildLaunchEnvironment(
       Object.freeze(Object.fromEntries(
@@ -972,7 +998,7 @@ export class AcpBackend implements CatalogAcpBackend {
             typeof entry[1] === 'string',
         ),
       )),
-    ));
+    ), processOwnerTag);
   }
 
   /** Revoke source ownership synchronously; observer cleanup cannot prevent native teardown. */
@@ -1166,9 +1192,8 @@ export class AcpBackend implements CatalogAcpBackend {
 	    // Handle stderr output via transport handler
 	    spawnedProcess.stderr.on('data', (data: Buffer) => {
 	      const text = data.toString();
-	      if (!text.trim()) return;
-
 	      stderrAppender?.append(text);
+	      if (!text.trim()) return;
       if (this.process !== spawnedProcess || this.disposed) return;
 
 	      // Build context for transport handler
@@ -1242,7 +1267,7 @@ export class AcpBackend implements CatalogAcpBackend {
       })();
 
       try {
-        const stream = createWriteStream(join(baseDir, 'acp.stdout.dropped.jsonl'), { flags: 'a' });
+        const stream = createWriteStream(join(baseDir, 'acp.stdout.dropped.jsonl'), { flags: 'a', mode: 0o600 });
         let written = 0;
         stream.on('error', (error) => {
           logger.debug('[AcpBackend] Ignoring dropped-stdout capture stream error', error);
@@ -1383,19 +1408,29 @@ export class AcpBackend implements CatalogAcpBackend {
       onMessageWritten: (message) => {
         this.observeAcpTransportMessageWritten(message);
       },
-      ...(transcriptHolder ? { onHolderRecord: (message, range) => {
-        if ('method' in message && message.method === 'session/update') {
-          bindHolderReplayRecord(range, {
-            adopted: transcriptHolder.adoptedMeta !== null,
-            acceptRange: value => transcriptHolder.acceptTranscriptRange(value),
-          });
-        } else if ('method' in message) {
-          transcriptHolder.acceptTranscriptRange(range);
-        }
-      } } : {}),
       sessionHolderAdoption: (deliver, settleInOrder) => createSessionHolderAdoption({
-        child: spawnedProcess, handshake: ACP_SESSION_HOLDER_HANDSHAKE, deliver, settleInOrder,
+        child: spawnedProcess,
+        handshake: createAcpSessionHolderHandshake(this.options.extensions
+          ?.filter(registration => registration.kind === 'request' && registration.interactive)
+          .map(registration => registration.method)),
+        deliver,
+        settleInOrder,
         ...(transcriptHolder ? {
+          onRouted: frame => {
+            if (!('method' in frame)) return;
+            const range = getHolderReplayRange(frame);
+            if (!range) return;
+            if (frame.method === 'session/update'
+              || (!('id' in frame) && asRecord(frame.params)
+                && this.options.extensions?.some(extension => extension.holdsTranscript && extension.method === frame.method))) {
+              bindHolderReplayRecord(range, {
+                adopted: transcriptHolder.adoptedMeta !== null,
+                acceptRange: value => transcriptHolder.acceptTranscriptRange(value),
+              });
+            } else {
+              transcriptHolder.acceptTranscriptRange(range);
+            }
+          },
           acceptResponse: (range, afterTerminalTurn) => transcriptHolder.acceptTranscriptResponse(range, afterTerminalTurn),
         } : {}),
       }),
@@ -1406,6 +1441,11 @@ export class AcpBackend implements CatalogAcpBackend {
 
     const providerClientHandlers = createAcpClientHandlers({
       onSessionUpdate: (notification) => {
+        const replayTimeout = this.loadReplayTimeout;
+        if (replayTimeout?.sessionId === notification.sessionId
+          && readAcpSessionUpdateCandidates(notification).some(isPromptTurnSessionUpdate)) {
+          replayTimeout.timer.refresh();
+        }
         const record = getHolderReplayRecord(notification);
         if (journalOwnedNotifications.has(notification)) {
           record?.finishDispatch();
@@ -1422,6 +1462,7 @@ export class AcpBackend implements CatalogAcpBackend {
       emit: (message) => this.emit(message),
       permissionHandler: this.options.permissionHandler,
       executionRun: this.options.executionRun,
+      resolvePermissionSidechainId: this.options.resolvePermissionSidechainId,
       resolveToolNameAwaitable: this.options.resolveToolNameAwaitable,
       createHandlerContext: () => this.createHandlerContext(),
       getToolNameContext: () => ({
@@ -1492,38 +1533,26 @@ export class AcpBackend implements CatalogAcpBackend {
         async () => await providerClientHandlers.requestPermission(request),
       ),
       ...(answerElicitation
-        ? { createElicitation: (request) => this.answerProviderInputRequest(async () => await answerElicitation(request)) }
+        ? { createElicitation: (request, context) => this.answerProviderInputRequest(async () => await answerElicitation(request, context)) }
         : {}),
     };
 
-    const fsEnabled = this.options.fsEnabled ?? isAcpFsEnabled();
-    const beforeWorkspaceRequest = async (sessionId: string, considerOsUserRead = false) => {
+    const workspaceSource = currentWorkspaceSource();
+    const fsEnabled = workspaceSource.kind === 'target' && (this.options.fsEnabled ?? isAcpFsEnabled());
+    const beforeWorkspaceRequest = async (sessionId: string) => {
       if (sessionId !== this.acpSessionId) throw new Error('ACP workspace session mismatch');
-      const requestGeneration = this.turnGeneration;
-      const isOwnerRead = () => this.options.canReadAsSessionOsUser?.() === true
-        && this.dispatchedPromptTurnGeneration === requestGeneration
-        && this.isTurnGenerationAwaitingAnswer(requestGeneration) && !this.sessionCancellation
-        && this.providerTurns?.hasUnattributedWork() !== true;
-      // Journal catch-up may settle the requesting turn before this read is admitted.
-      const requestedByOwner = considerOsUserRead && isOwnerRead();
+      if (!this.options.providerTurnSource) return undefined;
       await this.providerTurns?.catchUp();
-      const assertOsUserRead = requestedByOwner && isOwnerRead() ? () => {
-        if (sessionId !== this.acpSessionId || !isOwnerRead()) {
-          throw new Error('ACP workspace request has no active provider turn');
-        }
-      } : undefined;
-      if (!this.options.providerTurnSource && !assertOsUserRead) return undefined;
       const generation = this.turnGeneration;
       const assertCurrent = () => {
-        if (this.options.providerTurnSource && (sessionId !== this.acpSessionId || this.sessionCancellation
-          || !this.isTurnGenerationAwaitingAnswer(generation))) {
+        if (sessionId !== this.acpSessionId || this.sessionCancellation
+          || !this.isTurnGenerationAwaitingAnswer(generation)) {
           throw new Error('ACP workspace request has no active provider turn');
         }
       };
       assertCurrent();
       return {
         assertCurrent,
-        assertOsUserRead,
         ...(this.requiresExplicitApprovalForUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
       };
     };
@@ -1538,7 +1567,6 @@ export class AcpBackend implements CatalogAcpBackend {
       );
     }
 
-    const workspaceSource = currentWorkspaceSource();
     const workspaceTerminal = workspaceSource.kind === 'target' && workspaceSource.rootPath && this.options.permissionHandler
       ? createAcpWorkspaceTerminal({
           source: workspaceSource, rootPath: workspaceSource.rootPath, permissionHandler: this.options.permissionHandler,
@@ -1662,6 +1690,8 @@ export class AcpBackend implements CatalogAcpBackend {
       deleteSession: asRecord(sessionCapabilities?.delete) !== null,
     });
 
+    if (this.isDrainingExitedHolder()) return { initTimeout };
+
     const advertisedMethodIds = readAdvertisedAuthMethodIds(initResponse);
     const staticAuthMethodId = typeof this.options.authMethodId === 'string'
       ? this.options.authMethodId.trim()
@@ -1758,26 +1788,20 @@ export class AcpBackend implements CatalogAcpBackend {
 
       logger.debug(`[AcpBackend] Creating new session...`);
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       const sessionResponse = await recoverMcpSessionStart({
         operation: 'NewSession',
         mcpServers: newSessionRequest.mcpServers,
         continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
-        start: mcpServers => Promise.race([
-          this.connection!.peer.newSession({ ...newSessionRequest, mcpServers }).then((res) => {
-            if (timeoutHandle) {
-              clearTimeout(timeoutHandle);
-              timeoutHandle = null;
-            }
-            return res;
-          }),
-          new Promise<never>((_, reject) => {
-            timeoutHandle = setTimeout(() => {
-              reject(this.createStartupTimeoutError('New session', initTimeout));
-            }, initTimeout);
-          }),
-        ]).finally(() => {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
+        start: mcpServers => this.withMcpStartupStatus(mcpServers, async serverNames => {
+          const timeout = Promise.withResolvers<never>();
+          const timer = setTimeout(() => {
+            timeout.reject(this.createStartupTimeoutError('New session', initTimeout, serverNames));
+          }, initTimeout);
+          try {
+            return await Promise.race([this.connection!.peer.newSession({ ...newSessionRequest, mcpServers }), timeout.promise]);
+          } finally {
+            clearTimeout(timer);
+          }
         }),
       });
       const sessionId = readNonBlankOpaqueIdentifier(sessionResponse.sessionId);
@@ -2224,29 +2248,28 @@ export class AcpBackend implements CatalogAcpBackend {
     // definite named MCP startup rejection permits one changed request. Callers
     // tear the ambiguous connection/process down, and a refused resume never degrades
     // into `session/new`.
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     return await recoverMcpSessionStart({
       operation: 'LoadSession',
       mcpServers: request.mcpServers,
       continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
-      start: async mcpServers => {
+      start: mcpServers => this.withMcpStartupStatus(reentersHeldSession ? [] : mcpServers, async serverNames => {
         // Only a native session/load replays history. A held Agent answers from its stored handshake.
         if (replay && !reentersHeldSession) this.replayCapture = { sessionId, capture: replay };
+        const timeout = Promise.withResolvers<never>();
+        const timer = setTimeout(() => timeout.reject(this.createStartupTimeoutError('Load session', timeoutMs, serverNames)), timeoutMs);
+        if (!resume && !reentersHeldSession) this.loadReplayTimeout = { sessionId, timer };
         try {
           return await Promise.race([
             resume ? connection.peer.resumeSession({ ...request, mcpServers })
               : connection.peer.loadSession({ ...request, mcpServers }),
-            new Promise<never>((_, reject) => {
-              timeoutHandle = setTimeout(() => {
-                reject(this.createStartupTimeoutError('Load session', timeoutMs));
-              }, timeoutMs);
-            }),
+            timeout.promise,
           ]);
         } finally {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
+          clearTimeout(timer);
+          if (this.loadReplayTimeout?.timer === timer) this.loadReplayTimeout = null;
           this.replayCapture = null;
         }
-      },
+      }),
     });
   }
 
@@ -2327,9 +2350,23 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   /** Normalize updates through shared publishers, excluding competing ACP prompt output while a journal continuation owns the turn. */
-  private async handleSessionUpdate(params: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
+  private async handleSessionUpdate(notification: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
     const replayCapture = this.replayCapture;
-    if (replayCapture && params.sessionId !== replayCapture.sessionId) return;
+    if (replayCapture && notification.sessionId !== replayCapture.sessionId) return;
+    let params = notification;
+    const isInternalAssistantUpdate = this.options.isInternalAssistantUpdate;
+    if (isInternalAssistantUpdate) {
+      const candidates = readAcpSessionUpdateCandidates(notification);
+      const visible = candidates.filter(update => asRecord(update)?.sessionUpdate !== 'agent_message_chunk'
+        || !isInternalAssistantUpdate(update));
+      if (visible.length !== candidates.length) {
+        if (visible.length === 0) return;
+        const envelope: MutableSessionNotificationEnvelope = { ...notification };
+        if (Array.isArray(envelope.update)) envelope.update = visible;
+        else envelope.updates = visible;
+        params = envelope as SessionNotification;
+      }
+    }
     if (source === 'live' && !replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
       const update = asRecord(params.update);
       if (update && await this.providerTurns.claimLiveUpdate(update)) return;
@@ -2344,14 +2381,14 @@ export class AcpBackend implements CatalogAcpBackend {
       const dropClosedTurnUpdates = !this.waitingForResponse && currentTurnClosed;
       const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
         || this.dropPromptTurnUpdatesUntilPromptResponse;
-      const backgroundReplyId = source === 'live' && !foreign && this.acpSessionId !== null
-        ? this.options.readBackgroundReplyId?.(params) : null;
+      const replyId = source === 'live' && !foreign && this.acpSessionId !== null
+        ? this.options.readBackgroundReplyId?.(params, { betweenPrompts: dropClosedTurnUpdates }) : null;
+      const backgroundReplyId = dropClosedTurnUpdates && replyId === this.lastAssistantMessageSincePrompt?.nativeMessageId
+        ? null : replyId;
       if (!foreign && !needsTurnUpdateFiltering && !this.options.nativeChildCapabilities && !backgroundReplyId) return params;
       const distinctChild = foreign && this.options.hasDistinctChildSessions
         ? this.toolCalls.readRunningNativeChild(params.sessionId) : null;
-      const sourceUpdates = raw.update !== undefined
-        ? (Array.isArray(raw.update) ? raw.update : [raw.update])
-        : (Array.isArray(raw.updates) ? raw.updates : []);
+      const sourceUpdates = readAcpSessionUpdateCandidates(params);
       if (sourceUpdates.length === 0) return params;
 
       const processable: unknown[] = [];
@@ -2494,8 +2531,11 @@ export class AcpBackend implements CatalogAcpBackend {
         this.bumpResponseCompletionTimeout();
         this.bumpTurnInactivityTimeout();
       },
-      onAssistantMessageObserved: () => {
-        this.sawAssistantMessageSincePrompt = true;
+      onAssistantMessageObserved: (nativeMessageId) => {
+        const last = this.lastAssistantMessageSincePrompt ??= {};
+        if (nativeMessageId && this.waitingForResponse && !foreign && !replayCapture) {
+          last.nativeMessageId = nativeMessageId;
+        }
       },
       observeAssistantHistory: this.options.observeAssistantHistory === true
         && source === 'live' && !replayCapture && params.sessionId === this.acpSessionId,
@@ -2656,7 +2696,7 @@ export class AcpBackend implements CatalogAcpBackend {
       : this.options.projectSetModelResponse?.({ response, requestedModelId, requestMeta, targetModel }) ?? null;
   }
 
-  async setSessionConfigOption(sessionId: SessionId, configId: string, valueId: string): Promise<void> {
+  async setSessionConfigOption(sessionId: SessionId, configId: string, valueId: string): Promise<ReadonlyArray<SessionConfigOption> | null> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -2682,7 +2722,7 @@ export class AcpBackend implements CatalogAcpBackend {
     if (this.restrictsSessionModes && normalizedConfigId === 'mode') {
       if (this.options.permissionSessionModeIds) throw new Error('ACP mode is owned by session controls');
       await this.setSessionMode(normalizedSessionId, normalizedValueId);
-      return;
+      return null;
     }
     if (this.hidesSessionConfigModeControls
       && !this.sessionConfigOptionsState?.some(option => option.id === normalizedConfigId)) {
@@ -2745,7 +2785,9 @@ export class AcpBackend implements CatalogAcpBackend {
         this.sessionConfigOptionsState = next;
         this.emit({ type: 'event', name: 'config_options_update', payload: { configOptions: next } });
       }
+      return next;
     }
+    return null;
   }
 
   // Promise resolver for waitForIdle - set when waiting for response to complete
@@ -2764,7 +2806,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private postIdleWithoutAssistantMessageTimeout: NodeJS.Timeout | null = null;
   private sawSessionUpdateSincePrompt = false;
   private sawPromptTurnEffectSincePrompt = false;
-  private sawAssistantMessageSincePrompt = false;
+  private lastAssistantMessageSincePrompt: { nativeMessageId?: string } | null = null;
   private pendingPromptSubmissionTurnGeneration: number | null = null;
   private pendingPromptSubmissionEffectResolver: ((evidence: 'provider-effect' | 'completion' | 'custody-unknown') => void) | null = null;
   private promptTransportWriteWaiters: Array<{
@@ -3002,6 +3044,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.idleStatusDeferredUntilPromptResponse = false;
     this.waitingForResponse = true;
     this.responseCompletionError = null;
+    this.lastAssistantMessageSincePrompt = null;
     this.emit({ type: 'status', status: 'running' });
     void held.response.then(async (answer) => {
       if ('error' in answer) {
@@ -3198,7 +3241,8 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   /** Whether a steer prompt can reach the running turn now, rather than waiting on a provider input request. */
-  isInFlightSteerWindowOpen(): boolean {
+  isInFlightSteerWindowOpen(nativeSteering: boolean): boolean {
+    if (nativeSteering) return this.refusedToolTurnGeneration !== this.turnGeneration;
     return this.unansweredProviderInputRequestCount === 0
       && this.inFlightSteerHeldTurnGeneration !== this.turnGeneration;
   }
@@ -3300,12 +3344,64 @@ export class AcpBackend implements CatalogAcpBackend {
     this.idleRejecter = null;
   }
 
-  /** Reject overlapping prompt, continuation or cancellation ownership before dispatch, then preserve evidence of provider acceptance. */
-  async sendPrompt(
+  private async waitForPrecedingPromptReply(request: Promise<unknown> | null, stopWrite?: Promise<void>): Promise<void> {
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        Promise.all([stopWrite, request?.then(() => undefined, () => undefined)]),
+        new Promise<void>(resolve => {
+          timeout = setTimeout(resolve, 5_000);
+          timeout.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    if (request !== null && this.rawPromptRequest === request) {
+      // The deadline releases dispatch. The old reply is still fenced by its closed turn.
+      this.rawPromptRequest = null;
+      this.rawPromptRequestTurnGeneration = null;
+    }
+  }
+
+  /** Wait for the preceding terminal turn's wire request before admitting the next prompt. */
+  sendPrompt(
     sessionId: SessionId,
     prompt: string | readonly ContentBlock[],
     options: AcpPromptOptions = {},
   ): Promise<AcpPromptSubmissionResult> {
+    return this.submitPrompt(sessionId, prompt, options, true);
+  }
+
+  private async submitPrompt(
+    sessionId: SessionId,
+    prompt: string | readonly ContentBlock[],
+    options: AcpPromptOptions,
+    allowDeferredDispatch: boolean,
+  ): Promise<AcpPromptSubmissionResult> {
+    if (this.sessionCancellation) {
+      await this.sessionCancellation;
+    } else if (
+      this.rawPromptRequest !== null
+      && this.isCurrentTurnGenerationClosed()
+      && (this.lastTurnOutcome?.kind === 'completed' || this.lastTurnOutcome?.kind === 'aborted')
+    ) {
+      // A provider can publish the turn outcome before replying to session/prompt.
+      await this.waitForPrecedingPromptReply(this.rawPromptRequest);
+    }
+
+    if (this.disposed) {
+      throw new Error('Backend has been disposed');
+    }
+
+    if (!this.connection || !this.acpSessionId) {
+      throw new Error('Session not started');
+    }
+    if (this.rawPromptRequest !== null || this.providerTurns?.isActive() || this.sessionCancellation) {
+      throw new Error('Previous ACP prompt request is still settling');
+    }
+
     // Check if prompt contains change_title instruction (via optional callback)
     const promptText = typeof prompt === 'string'
       ? prompt
@@ -3318,19 +3414,9 @@ export class AcpBackend implements CatalogAcpBackend {
     // Reset tool call counter and set flag
     this.toolCallCountSincePrompt = 0;
     this.recentPromptHadChangeTitle = promptHasChangeTitle;
-    
+
     if (promptHasChangeTitle) {
       logger.debug('[AcpBackend] Prompt contains change_title instruction - will auto-approve first "other" tool call if it matches pattern');
-    }
-    if (this.disposed) {
-      throw new Error('Backend has been disposed');
-    }
-
-    if (!this.connection || !this.acpSessionId) {
-      throw new Error('Session not started');
-    }
-    if (this.rawPromptRequest !== null || this.providerTurns?.isActive() || this.sessionCancellation) {
-      throw new Error('Previous ACP prompt request is still settling');
     }
 
     // ACP tool-call ids are only turn-scoped. Preserve same-turn prompt replay,
@@ -3372,7 +3458,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.responseCompletionError = null;
     this.sawSessionUpdateSincePrompt = false;
     this.sawPromptTurnEffectSincePrompt = false;
-    this.sawAssistantMessageSincePrompt = false;
+    this.lastAssistantMessageSincePrompt = null;
     this.pendingPromptSubmissionTurnGeneration = null;
     this.pendingPromptSubmissionEffectResolver = null;
     this.clearResponseCompletionTimeout();
@@ -3494,6 +3580,8 @@ export class AcpBackend implements CatalogAcpBackend {
       const promptLivenessTimeoutMs = resolvePromptLivenessTimeoutMs(this.transport);
       let promptLivenessTimeout: ReturnType<typeof setTimeout> | null = null;
       const promptTransportWriteReceipt = this.createAcpPromptTransportWriteReceipt(promptRequest.sessionId);
+      const signal = this.connection.signal;
+      const recoverRefusal = allowDeferredDispatch ? this.providerTurns?.capturePromptRefusalRecovery() : undefined;
       this.dispatchedPromptTurnGeneration = turnGeneration;
       const promptPromise = this.connection.peer.prompt(promptRequest);
       this.rawPromptRequest = promptPromise;
@@ -3652,9 +3740,32 @@ export class AcpBackend implements CatalogAcpBackend {
 
       return { kind: 'accepted_by_prompt_response' };
       };
-      const settlement = settlePromptSubmission().catch((error: unknown) => {
+      const settlement = settlePromptSubmission().catch(async (error: unknown): Promise<AcpPromptSubmissionSettledResult> => {
         this.pendingPromptSubmissionEffectResolver = null;
         this.pendingPromptSubmissionTurnGeneration = null;
+        if (recoverRefusal && error instanceof RequestError && isAcpPromptRequestRejectedBeforeEffect(error)
+          && asRecord(asRecord(error)?.diagnostic)?.code === STEER_REQUIRES_OWN_TURN
+          && !this.sawPromptTurnEffectSincePrompt) {
+          const recovery = await recoverRefusal(signal).catch(recoveryError => {
+            logger.debug('[AcpBackend] Native prompt readiness unavailable', recoveryError);
+            return null;
+          });
+          if (recovery) {
+            // The input stays at the front of the current Session dispatch, under
+            // the same identity and admission. No outcome has been produced for it.
+            this.failPendingResponseWait(error);
+            const ready = await recovery.ready.catch(() => false);
+            if (!ready || signal.aborted || this.sessionCancellation || this.disposed) {
+              return { kind: 'rejected_before_effect', error, interruptedWhileWaiting: true };
+            }
+            try {
+              const next = await this.submitPrompt(sessionId, prompt, options, false);
+              return next.kind === 'submitted_to_transport' ? next.settlement : next;
+            } catch (dispatchError) {
+              return classifyPromptSubmissionError(dispatchError);
+            }
+          }
+        }
         const outcome = classifyPromptSubmissionError(error);
         if (outcome.kind === 'effect_may_have_occurred') {
           // The local generation settled. A late response can only release its own request.
@@ -3852,8 +3963,11 @@ export class AcpBackend implements CatalogAcpBackend {
       && normalizedModelId !== this.sessionModelState.currentModelId
       && !isAdvertised(normalizedModelId)
       && !(resolvedUpdate?.configOptions && isAdvertised(resolvedUpdate.modelId))) {
+      const currentModelId = this.sessionModelState.currentModelId;
       throw new PluginError({ code: 'acp_model_not_available',
-        message: 'The requested model is not advertised by this Agent.' });
+        message: 'The requested model is not advertised by this Agent.',
+        ...(currentModelId && isAdvertised(currentModelId) ? { details: { activeModelId: currentModelId } } : {}),
+      });
     }
     const providerModelId = resolvedUpdate?.modelId ?? normalizedModelId;
     const providerRequestMeta = resolvedUpdate?.requestMeta ?? requestMeta;
@@ -3861,13 +3975,16 @@ export class AcpBackend implements CatalogAcpBackend {
     const modelConfigOptionId = this.options.modelConfigOptionId
       ?? resolveSessionModelConfigOption(this.sessionConfigOptionsState ?? [])?.id;
     if (modelConfigOptionId) {
-      await this.setSessionConfigOption(
+      const targetOptions = await this.setSessionConfigOption(
         normalizedSessionId,
         modelConfigOptionId,
         providerModelId,
       );
       for (const [configId, valueId] of Object.entries(resolvedUpdate?.configOptions ?? {})) {
-        await this.setSessionConfigOption(normalizedSessionId, configId, valueId);
+        const option = targetOptions?.find(option => option.id === configId);
+        if (option?.options?.some(choice => choice.value === valueId)) {
+          await this.setSessionConfigOption(normalizedSessionId, configId, valueId);
+        }
       }
       return;
     }
@@ -4089,7 +4206,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const idleWithoutAssistantMessageTimeoutMs = resolveIdleWithoutAssistantMessageTimeoutMs(this.transport);
     const shouldDelayIdleResolution =
       this.waitingForResponse
-      && !this.sawAssistantMessageSincePrompt
+      && !this.lastAssistantMessageSincePrompt
       && idleWithoutAssistantMessageTimeoutMs > 0;
 
     if (shouldDelayIdleResolution) {
@@ -4104,7 +4221,7 @@ export class AcpBackend implements CatalogAcpBackend {
         if (this.responseCompletionError) return;
         if (!this.waitingForResponse) return;
         if (this.toolCalls.activeCalls().length > 0) return;
-        if (this.sawAssistantMessageSincePrompt) return;
+        if (this.lastAssistantMessageSincePrompt) return;
         logger.debug('[AcpBackend] Assistant message still absent after idle grace; finalizing idle status');
         this.finalizeIdleStatus();
       }, idleWithoutAssistantMessageTimeoutMs);
@@ -4271,74 +4388,33 @@ export class AcpBackend implements CatalogAcpBackend {
     const rawPromptRequest = this.rawPromptRequest;
     if (!connection || !acpSessionId) return;
 
-    const cancelAcknowledged = connection.peer
-      .cancel({ sessionId: acpSessionId })
-      .then(
-        () => true,
-        (error) => {
-          logger.debug('[AcpBackend] Error cancelling:', error);
-          return false;
-        },
-      );
-    const rawPromptSettled = rawPromptRequest
-      ? rawPromptRequest.then(() => undefined, () => undefined)
-      : Promise.resolve();
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-    const cancellationSettled = await Promise.race([
-      cancelAcknowledged.then(async (acknowledged) => {
-        if (acknowledged) return true;
-        await rawPromptSettled;
-        return false;
-      }),
-      new Promise<false>((resolve) => {
-        timeout = setTimeout(() => resolve(false), 5_000);
-        timeout.unref?.();
-      }),
-    ]);
-    if (timeout) clearTimeout(timeout);
-
-    let cleanedUpCancelledConnection = false;
-    if (
-      cancellationSettled
-      && rawPromptRequest !== null
-      && this.rawPromptRequest === rawPromptRequest
-    ) {
-      this.settlePendingPromptSubmissionEffect(cancelledTurnGeneration, 'completion');
-      // An acknowledged ACP cancellation closes this turn's provider custody even when the
-      // original prompt RPC settles later. Release only the local request owner so a successor
-      // prompt can start; the old response remains fenced by its closed turn generation.
-      this.rawPromptRequest = null;
-      this.rawPromptRequestTurnGeneration = null;
-    } else if (
-      !cancellationSettled
-      && this.connection === connection
-      && this.acpSessionId === acpSessionId
-    ) {
-      await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      cleanedUpCancelledConnection = true;
-      if (this.rawPromptRequest === rawPromptRequest) {
-        this.rawPromptRequest = null;
-        this.rawPromptRequestTurnGeneration = null;
-      }
-    }
-
-    if (
+    const ownsCancelledTurn = () =>
       this.turnGeneration === cancelledTurnGeneration
-      && (
-        cleanedUpCancelledConnection
-        || (
-          this.connection === connection
-          && this.acpSessionId === acpSessionId
-        )
-      )
-    ) {
-      // Publish terminal turn state only after this cancellation has released
-      // its raw prompt ownership. A permission denial otherwise lets the host
-      // admit the next input while that exact prompt is still settling.
-      if (this.waitingForResponse) {
-        this.failPendingResponseWait(makeAbortError('Cancelled by user'));
-      }
+      && this.connection === connection
+      && this.acpSessionId === acpSessionId;
+    const publishStopped = () => {
+      if (!ownsCancelledTurn() || !this.waitingForResponse) return;
+      this.settlePendingPromptSubmissionEffect(cancelledTurnGeneration, 'completion');
+      this.failPendingResponseWait(makeAbortError('Cancelled by user'));
       this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
+    };
+
+    let stopWritten = false;
+    const stopWrite = connection.peer.cancel({ sessionId: acpSessionId }).then(
+      () => {
+        stopWritten = true;
+        publishStopped();
+      },
+      (error) => {
+        logger.debug('[AcpBackend] Error cancelling:', error);
+      },
+    );
+    // Let the person see Stop as soon as its notice is written, while the reply can still arrive.
+    await this.waitForPrecedingPromptReply(rawPromptRequest, stopWrite);
+
+    if (!stopWritten && ownsCancelledTurn()) {
+      publishStopped();
+      await this.cleanupInitializedProcessConnection({ graceMs: 250 });
     }
   }
 

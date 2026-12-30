@@ -127,7 +127,7 @@ type ClaudeUnifiedVisibleUnrecognizedDialogBase = Readonly<{
 
 export type ClaudeUnifiedVisibleUnrecognizedDialog =
   | (ClaudeUnifiedVisibleUnrecognizedDialogBase & Readonly<{ mode: 'generic'; signature: string }>)
-  | (ClaudeUnifiedVisibleUnrecognizedDialogBase & Readonly<{ mode: 'notice' }>);
+  | (ClaudeUnifiedVisibleUnrecognizedDialogBase & Readonly<{ mode: 'notice'; notice?: 'provider' }>);
 
 export type ClaudeUnifiedVisibleDialog =
   | ClaudeUnifiedVisibleRecognizedDialog
@@ -380,7 +380,13 @@ export function resolveClaudeUnifiedRegisteredDialogOption(
   return entry.options(state).find((candidate) => candidate.choice === choice) ?? null;
 }
 
-export function createClaudeUnifiedUnrecognizedDialogNotice(): ClaudeUnifiedVisibleUnrecognizedDialog {
+const AUTO_MODE_SAFETY_NOTIFICATION = "Auto mode can't check actions in this session and needs your choice";
+
+export function isClaudeAutoModeSafetyNotification(payload: Readonly<Record<string, unknown>>): boolean {
+  return payload.notification_type === 'agent_needs_input' && payload.message === AUTO_MODE_SAFETY_NOTIFICATION;
+}
+
+export function createClaudeUnifiedUnrecognizedDialogNotice(): Extract<ClaudeUnifiedVisibleUnrecognizedDialog, { mode: 'notice' }> {
   const notice = CLAUDE_UNIFIED_UNRECOGNIZED_DIALOG_NOTICE;
   return {
     kind: 'unrecognized',
@@ -395,6 +401,8 @@ export function createClaudeUnifiedUnrecognizedDialogNotice(): ClaudeUnifiedVisi
     options: notice.options,
   };
 }
+
+export const CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID = 'claudeUnifiedTerminalModelPicker';
 
 export function resolveClaudeUnifiedVisibleDialog(state: ClaudeScreenState): ClaudeUnifiedVisibleDialog | null {
   for (const entry of CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY) {
@@ -412,6 +420,25 @@ export function resolveClaudeUnifiedVisibleDialog(state: ClaudeScreenState): Cla
       question: entry.question,
       options,
       sourceSignature: state.visibleNumberedDialog?.signature ?? null,
+    };
+  }
+  if (state.modelPickerVisible) {
+    return {
+      ...createClaudeUnifiedUnrecognizedDialogNotice(),
+      notice: 'provider',
+      questionId: CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID,
+      header: 'Claude’s model picker is open',
+      question: 'Close the model picker in the terminal to deliver queued messages.',
+      context: [CLAUDE_UNIFIED_MODEL_PICKER_QUESTION_ID],
+    };
+  }
+  if (state.autoModeSafetyDialogVisible) {
+    return {
+      ...createClaudeUnifiedUnrecognizedDialogNotice(),
+      notice: 'provider',
+      header: 'Claude needs you in the terminal',
+      question: AUTO_MODE_SAFETY_NOTIFICATION,
+      context: [AUTO_MODE_SAFETY_NOTIFICATION],
     };
   }
   if (state.unrecognizedConfirmationDialogVisible) {
@@ -492,7 +519,10 @@ export function buildClaudeUnifiedDialogQuestionInput(
           signature: dialog.signature,
           secondaryAction: 'open_terminal',
         }
-        : { kind: 'unrecognized', mode: 'notice', dialogId: dialog.dialogId, action: 'open_terminal' },
+        : {
+          kind: 'unrecognized', mode: 'notice', dialogId: dialog.dialogId, action: 'open_terminal',
+          ...(dialog.notice ? { notice: dialog.notice } : {}),
+        },
       questions: [{
         id: dialog.questionId,
         header: dialog.header,

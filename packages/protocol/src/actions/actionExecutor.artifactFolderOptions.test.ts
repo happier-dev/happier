@@ -49,7 +49,6 @@ function createExecutor(
     sessionTargetTrackedSet: unavailable,
     sessionList: unavailable,
     sessionActivityGet: unavailable,
-    sessionRecentMessagesGet: unavailable,
     resetGlobalVoiceAgent: unavailable,
     // The folder catalog's storage is the boundary; the folder Action and the options resolver stay real.
     artifactFolders: {

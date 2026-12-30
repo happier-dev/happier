@@ -46,6 +46,7 @@ export const ISLANDS: IslandMap = {
     'r11-footer': R11Footer,
     'r11-world': lazyIsland(() => import('../r11/components/R11World').then((m) => m.R11World)),
     'r11-editorial': lazyIsland(() => import('../r11/editorialHydrate').then((m) => m.R11EditorialIsland)),
+    'r11-story': lazyIsland(() => import('../r11/components/R11StoryIsland').then((m) => m.R11StoryIsland)),
     'r11-page-boot': lazyIsland(() => import('../r11/components/R11PageBootIsland').then((m) => m.R11PageBootIsland)),
     'supporter-code': lazyIsland(() => import('../r11/components/SupporterCodeIsland').then((m) => m.SupporterCodeIsland)),
     'r11-agents': lazyIsland(() => import('../r11/components/R11AgentsIsland').then((m) => m.R11AgentsIsland)),
@@ -74,9 +75,6 @@ export const ISLANDS: IslandMap = {
     ),
     'hero-stage': lazyIsland(() => import('../sections/HeroStage').then((m) => m.HeroStage)),
     'hero-showcase': lazyIsland(() => import('../sections/HeroShowcase').then((m) => m.HeroShowcase)),
-    'tabbed-explorer': lazyIsland(() =>
-        import('../sections/TabbedExplorer').then((m) => m.TabbedExplorer),
-    ),
     'self-host': lazyIsland(() => import('../sections/SelfHost').then((m) => m.SelfHost)),
     'call-to-action': lazyIsland(() => import('../sections/CallToAction').then((m) => m.CallToAction)),
 

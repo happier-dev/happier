@@ -31,7 +31,7 @@ export type HappierLocalDateTimePickerRequest = Readonly<{
   mode: HappierLocalDateTimePickerMode;
   /** The field the picker hangs from. */
   anchorRef: RefObject<unknown>;
-  /** The reading the picker starts from: the typed moment when it parses, otherwise now. */
+  /** The typed moment or the part being picked, with now filling in an incomplete draft. */
   value: Date;
   /** The earliest day the picker offers, when the caller constrains it. */
   minimumDate?: Date;
@@ -94,10 +94,14 @@ export function HappierLocalDateTimeField(
   const dateAnchorRef = useRef<View | null>(null);
   const timeAnchorRef = useRef<View | null>(null);
   const parsed = parseHappierLocalDateTime(props.value);
-  const pickerValue = useMemo(
-    () => new Date(parsed ?? props.nowMs ?? Date.now()),
-    [parsed, props.nowMs],
-  );
+  const draftTime = pickerMode === 'time' ? props.value.time : '';
+  const pickerValue = useMemo(() => {
+    const fallback = new Date(parsed ?? props.nowMs ?? Date.now());
+    if (parsed !== null || draftTime === '') return fallback;
+    // Keep an incomplete draft's clock reading while the person chooses its minutes.
+    const partial = parseHappierLocalDateTime({ date: formatHappierLocalDateInput(fallback), time: draftTime });
+    return partial === null ? fallback : new Date(partial);
+  }, [draftTime, parsed, props.nowMs]);
 
   const part = (mode: HappierLocalDateTimePickerMode) => {
     const label = props.labels[mode];
@@ -106,6 +110,7 @@ export function HappierLocalDateTimeField(
       <HappierField
         label={label}
         readOnly={pickDate}
+        disabled={props.disabled}
         theme={theme}
         style={
           mode === 'date'

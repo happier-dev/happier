@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger'
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol'
 import { protectLiveActivityRequest, protectPushContent, type PushContentKeys } from './pushContentProtection'
 import type { Expo, ExpoPushErrorTicket, ExpoPushMessage, ExpoPushReceipt, ExpoPushTicket } from 'expo-server-sdk'
+import { loadExpoSdk } from './expoSdk'
 import { withServerUrlInPushData } from './pushNotificationData'
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog'
 import { summarizeExpoPushTicketErrorsForLog } from './pushTicketLogSummary'
@@ -25,6 +26,14 @@ import { readAccountSessionDeliveryMutedScopes } from './sessionDeliveryMuteTran
 import { hasAccountDeliveryPresenceBinding, readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readHeldAccountDeliveryMutes, readHeldSessionNotificationContext } from '@/notifications/activity/heldSessionNotificationFacts';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import {
+    DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS,
+    resolveLiveActivityRemoteUpdateMode,
+} from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
+import { LiveActivityRemoteUpdateResponseV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import type { LiveActivityRemoteUpdateOptions, LiveActivityRemoteUpdateSettlement } from '@/notifications/activity/liveActivity/sendLiveActivityRemoteUpdate';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { NotificationQuestionAnswerV1Schema } from '@happier-dev/protocol/push/notificationQuestionActions';
 
@@ -178,14 +187,6 @@ function resolveIosSubtitleFromPushData(data: Record<string, unknown> | undefine
     return tool ? tool : undefined
 }
 
-// The Expo SDK (with node-fetch, whatwg-url and tr46) is only needed to send. Every daemon and
-// Session host constructs a push client, so the SDK loads with the first send, once per process.
-let expoSdk: Promise<typeof import('expo-server-sdk')> | undefined
-function loadExpoSdk(): Promise<typeof import('expo-server-sdk')> {
-    expoSdk ??= import('expo-server-sdk').catch((error: unknown) => { expoSdk = undefined; throw error })
-    return expoSdk
-}
-
 export class PushNotificationClient {
     private readonly environment = sessionProcessEnvironment()
     private readonly token: string
@@ -203,6 +204,7 @@ export class PushNotificationClient {
         baseUrl?: string,
         serverId: string = configuration.activeServerId,
         notificationServerUrl: string = baseUrl ?? configuration.serverUrl,
+        private readonly readHomeFeatures?: () => CliServerFeaturesSnapshot | undefined,
     ) {
         this.token = token
         this.contentKeys = contentKeys
@@ -588,13 +590,26 @@ export class PushNotificationClient {
 
     async sendLiveActivityRemoteUpdateAsync(
         request: LiveActivityRemoteUpdateRequestV1,
-        options?: Readonly<{ encryptedContentOnly?: boolean }>,
-    ): Promise<void> {
+        options?: LiveActivityRemoteUpdateOptions,
+    ): Promise<LiveActivityRemoteUpdateSettlement> {
+        const observation = readSessionHostHomeFeatures(this.baseUrl) ?? this.readHomeFeatures?.();
+        const { mode } = resolveLiveActivityRemoteUpdateMode({
+            preferredMode: request.transportMode,
+            diagnostics: observation?.status === 'ready'
+                ? observation.features.capabilities.liveActivities.remoteUpdates
+                : DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS,
+            allowFallback: options?.allowBackgroundWakeFallback === true,
+            encryptedContentOnly: options?.encryptedContentOnly,
+        });
+        if (mode === 'local_only' || mode === 'disabled') return { errorCode: 'not_accepted', retryable: false };
+
         try {
             const shown = await protectLiveActivityRequest({
-                request, encryptedContentOnly: options?.encryptedContentOnly === true, keys: this.contentKeys,
+                request: { ...request, transportMode: mode },
+                encryptedContentOnly: options?.encryptedContentOnly === true,
+                keys: this.contentKeys,
             });
-            const response = await axios.post(
+            const response = await axios.post<unknown>(
                 `${this.baseUrl}/v1/live-activity-remote-updates`,
                 shown,
                 {
@@ -609,6 +624,15 @@ export class PushNotificationClient {
             if (response.status < 200 || response.status >= 300) {
                 throw new Error(`Server returned status ${response.status}`)
             }
+            const { deliveries } = LiveActivityRemoteUpdateResponseV1Schema.parse(response.data);
+            if (deliveries.some(({ status }) => status === 'sent' || status === 'sent_best_effort' || status === 'coalesced')) return true;
+
+            const canRetry = (result: typeof deliveries[number]) => result.classification?.action === 'transient_retry'
+                || result.status === 'throttled' || result.reason === 'expo_background_wake_transport_error';
+            const failure = deliveries.find(canRetry) ?? deliveries[0];
+            return failure
+                ? { errorCode: failure.code ?? failure.classification?.reason ?? failure.reason ?? 'not_accepted', retryable: canRetry(failure) }
+                : { errorCode: 'not_accepted', retryable: false };
         } catch (error) {
             logger.debug('[PUSH] Failed to send Live Activity remote update:', serializeAxiosErrorForLog(error))
             throw error

@@ -92,8 +92,12 @@ describe('useSessionOrganizationProjections', () => {
             expect(Object.keys(storageHooks.readSessionOrganizationProjectionCached(storage.getState(), HOME_B).tagsById))
                 .toEqual(['review']);
             await new Promise<void>(resolve => setImmediate(resolve));
-            await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage',
-                error => error ? reject(error) : resolve()));
+            // Let weak cache entries settle across collections before inspecting any WeakRef.
+            for (let pass = 0; pass < 3; pass++) {
+                await new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage',
+                    error => error ? reject(error) : resolve()));
+                await new Promise<void>(resolve => setImmediate(resolve));
+            }
             expect(retained.filter(reference => reference.deref() !== undefined).length,
                 'a cached different Home must not retain retired data through obsolete full input maps').toBe(0);
         } finally {

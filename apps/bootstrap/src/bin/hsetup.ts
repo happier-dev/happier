@@ -1,3 +1,5 @@
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import { readDesktopInstallationContext } from '@happier-dev/cli-common/firstPartyRuntime';
 import { uninstallDesktopComponents } from '../systemTasks/desktopUninstall.js';
 import { systemTasks } from '@happier-dev/cli-common';
@@ -14,11 +16,12 @@ import {
 import { createHsetupSystemTaskRegistry, createSystemTaskId } from '../systemTasks/registry.js';
 import {
   approveLocalRemoteAuthRequestDefault,
+  checkLocalRemoteApprovalAccountDefault,
   resolveRemoteSshHostTrustDefault,
   runRemoteBootstrapCommandDefault,
   createRemoteEnrollmentExecutorDefault,
 } from '../systemTasks/remoteSshBootstrapTasks.js';
-import { resolveDefaultKnownHostsPath } from '../systemTasks/taskRuntime.js';
+import { resolveBootstrapSshKnownHosts } from '../systemTasks/taskRuntime.js';
 import {
   createProductionSetupRepairThisComputerInteractiveDeps,
   createSetupRepairThisComputerInteractiveTaskKind,
@@ -51,7 +54,25 @@ type SignalProcessLike = Readonly<{
   off(eventName: NodeJS.Signals, listener: () => void): void;
 }>;
 
+const desktopBundleRings = [
+  ['dev.happier.app', 'stable'],
+  ['dev.happier.app.preview', 'preview'],
+  ['dev.happier.app.publicdev', 'publicdev'],
+  [getReleaseRingCatalogEntry('alpha').appBundleId, 'alpha'],
+] as const;
+
 export async function runHsetupCli(argv: readonly string[], io: HsetupIo = createDefaultIo()): Promise<number> {
+  const bundleId = process.env.HAPPIER_DESKTOP_BUNDLE_ID;
+  if (bundleId !== undefined) {
+    const ring = desktopBundleRings.find(([id]) => id === bundleId.trim())?.[1];
+    if (!ring) {
+      io.stderr.write('Invalid Desktop bundle identity.\n');
+      io.stdin.close?.();
+      return 1;
+    }
+    setHappyHomeReleaseRing(ring);
+  }
+
   if (argv[0] === 'desktop' && argv[1] === 'uninstall') {
     try {
       if (argv.length !== 6 || argv[2] !== '--bundle-id' || argv[4] !== '--state-dir') {
@@ -97,8 +118,13 @@ export async function runHsetupCli(argv: readonly string[], io: HsetupIo = creat
       registry,
       signal: signalState.signal,
       now: io.now ?? Date.now,
-      async readPromptAnswer() {
-        const line = await readLineAbortable(io.stdin, signalState.signal);
+      async readPromptAnswer(options) {
+        const line = options?.nonCancellable === true
+          ? await io.stdin.readLine()
+          : await readLineAbortable(io.stdin, signalState.signal);
+        if (line === null) {
+          throw new Error('System task prompt awaited an answer but stdin closed.');
+        }
         try {
           return JSON.parse(line);
         } catch {
@@ -190,23 +216,25 @@ export function createDefaultInteractiveKinds(): InteractiveSystemTaskKindMap {
       createProductionSetupRepairThisComputerInteractiveDeps(),
     ),
     'remote.ssh.bootstrapMachine.v1': systemTasks.createRemoteSshBootstrapMachineTaskKind({
+      materializeIdentityPrivateKey: systemTasks.materializeSshIdentityPrivateKeyToTempFile,
       resolveHostTrust: resolveRemoteSshHostTrustDefault,
       installRemoteCli: async ({ parsed, auth, knownHostsMode, signal, context }) => {
         const channel = parsed.channel ?? 'stable';
         return await installRemoteCli({ channel, signal,
           transport: systemTasks.createOpenSshRemoteCliTransport({ ssh: parsed.ssh, auth, knownHostsMode, channel, signal,
-            ...(knownHostsMode === 'app' ? { knownHostsPath: parsed.ssh.knownHostsPath || resolveDefaultKnownHostsPath() } : {}) }),
+            knownHostsPath: resolveBootstrapSshKnownHosts(parsed.ssh, knownHostsMode).path }),
           bootstrap: { parsed, context, createPromptId: randomUUID },
         });
       },
       approveLocalAuthRequest: approveLocalRemoteAuthRequestDefault,
+      checkLocalApprovalAccount: checkLocalRemoteApprovalAccountDefault,
       createRemoteEnrollmentExecutor: createRemoteEnrollmentExecutorDefault,
       runRemoteCommand: runRemoteBootstrapCommandDefault,
     }),
   };
 }
 
-async function readLineAbortable(stdin: HsetupIo['stdin'], signal: AbortSignal): Promise<string> {
+async function readLineAbortable(stdin: HsetupIo['stdin'], signal: AbortSignal): Promise<string | null> {
   if (signal.aborted) {
     const abortError = new Error('AbortError');
     abortError.name = 'AbortError';
@@ -224,18 +252,13 @@ async function readLineAbortable(stdin: HsetupIo['stdin'], signal: AbortSignal):
     signal.addEventListener('abort', onAbort);
   });
 
-  let line: string | null;
   try {
-    line = await Promise.race([linePromise, abortPromise]);
+    return await Promise.race([linePromise, abortPromise]);
   } finally {
     if (onAbort) {
       signal.removeEventListener('abort', onAbort);
     }
   }
-  if (line === null) {
-    throw new Error('System task prompt awaited an answer but stdin closed.');
-  }
-  return String(line);
 }
 
 function createCancellationState(processObject: SignalProcessLike): Readonly<{

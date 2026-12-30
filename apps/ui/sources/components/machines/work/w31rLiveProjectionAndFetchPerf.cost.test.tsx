@@ -1,3 +1,5 @@
+import { buildMachineCollection } from '@/components/settings/machines/collection/machineCollectionModel';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -9,7 +11,7 @@ import * as activityOverview from '@/activity/source/buildActivityOverviewFromSo
 import {
     MachineWorkingCountsProvider,
     useMachineWorkingCount,
-    useMachineWorkingTotal,
+    useMachineRosterWorkingTotal,
 } from './machineWorkingCounts';
 import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -26,6 +28,12 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 
 const NOW_MS = 1_700_000_000_000;
 const initialState = storage.getState();
+const roster = buildMachineCollection({
+    groupedByHome: false,
+    groups: [{ serverId: 'server-a', serverName: 'Home A', status: 'idle',
+        machines: Array.from({ length: 10 }, (_, index) => `m-${index}`).map(id => createMachineFixture({ id })) }],
+    managedByServerId: {},
+}).sections;
 
 function makeSession(id: string, machineId: string, thinking: boolean) {
     return createSessionFixture({
@@ -76,7 +84,7 @@ describe('W31-R live projection and fetch perf cost contracts', () => {
 
         function Probe() {
             const m0 = useMachineWorkingCount({ serverId: 'server-a', machineId: 'm-0' });
-            const total = useMachineWorkingTotal();
+            const total = useMachineRosterWorkingTotal(roster);
             return React.createElement('Probe', { testID: 'probe', m0, total });
         }
 

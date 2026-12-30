@@ -4,11 +4,11 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptMachineId } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { buildScopedSessionRouteHref, formatSessionCutoffJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { formatLegacyConfiguredAcpAgentId, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import {
     SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
     type SessionAgentTransitionDividerV1,
@@ -18,6 +18,7 @@ import { MultiProviderPoolPinV1Schema, type MultiProviderPoolSwitchV1 } from '@h
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
+import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { TRANSCRIPT_SEPARATOR_TITLE_TEXT_STYLE, TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
 import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
@@ -31,6 +32,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
+import { useAcpCatalogDataForServer } from '@/sync/store/useAcpCatalog';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
@@ -41,22 +43,13 @@ import {
 } from './AgentTransitionDividerTitle';
 import { openAgentTransitionHandedOverContextModal } from './openAgentTransitionHandedOverContextModal';
 
-/**
- * The Agent an id names, as a reader would recognize it.
- *
- * A divider is durable and its ids outlive the catalog: a Session switched to an
- * Agent that has since been removed still has to render truthfully. The raw id
- * is a worse label than a display name but a far better one than nothing, so an
- * unknown id degrades to itself rather than to "Unknown".
- *
- * The machine-qualified presentation owner decides whether a branded mark is
- * current. Passing the durable id for every slot lets that owner degrade an
- * unknown or uninstalled Agent to its neutral mark without inventing a brand.
- */
-function resolveAgentSlot(agentId: string): AgentTransitionTitleAgent {
+function resolveAgentSlot(agentId: string, configuredId: string | null,
+    catalog: ReturnType<typeof useAcpCatalogDataForServer>): AgentTransitionTitleAgent {
+    const definition = configuredId ? catalog?.definitions.find(candidate => candidate.id === configuredId) : undefined;
     const core = getAgentCore(agentId);
     return {
-        label: core ? formatAgentLikeIdForDisplay(core.id) : agentId,
+        label: definition ? resolveConfiguredAcpAgentCatalogProjection(definition, { enabledAgentIds: [] }).title
+            : core ? formatAgentLikeIdForDisplay(core.id) : t('newSession.wizardSection.agent'),
         markAgentId: agentId,
     };
 }
@@ -105,15 +98,17 @@ function AgentHandoffDividerRow(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const transcriptSource = useSessionTranscriptSource();
-    const from = resolveAgentSlot(props.divider.fromAgentId);
-    const to = resolveAgentSlot(props.divider.toAgentId);
+    const serverId = transcriptSource.serverId;
+    const fromConfiguredId = readLegacyConfiguredAcpBackendId(props.divider.fromAgentId);
+    const toConfiguredId = readLegacyConfiguredAcpBackendId(props.divider.toAgentId);
+    // Historical dividers can use the viewer's retained labels without starting catalog reads.
+    const catalog = useAcpCatalogDataForServer(serverId, fromConfiguredId || toConfiguredId ? undefined : null, { enabled: false });
+    const from = resolveAgentSlot(props.divider.fromAgentId, fromConfiguredId, catalog);
+    const to = resolveAgentSlot(props.divider.toAgentId, toConfiguredId, catalog);
     // The plain sentence stays the row's accessible name and the card's
     // subtitle: a screen reader is handed no marks, and neither is the modal
     // chrome, so both need the boundary said in words.
     const title = t('session.agentContinuation.dividerTitle', { from: from.label, to: to.label });
-    // Rebuilt each render rather than memoized: it is one lookup and a walk over
-    // one short sentence, and every input is derived fresh above, so a memo here
-    // would key on values that are new objects each time and never hit.
     const titleParts = buildAgentTransitionTitleParts({ from, to });
 
     const sessionId = typeof props.sessionId === 'string' ? props.sessionId.trim() : '';
@@ -124,7 +119,6 @@ function AgentHandoffDividerRow(props: Readonly<{
     // `.subscriptionWidth` test); a string compares by value, so it now re-renders
     // exactly when the answer moves.
     const machineId = useTranscriptMachineId();
-    const serverId = transcriptSource.serverId;
 
     // `0` is a recorded cutoff meaning "nothing was carried over" — a fact the
     // card says its own sentence for. It is never absent: the sidecar schema
@@ -153,7 +147,7 @@ function AgentHandoffDividerRow(props: Readonly<{
             // screen the reader is already on. The app source navigation adapter
             // preserves that same `jumpSeq` contract by updating the route parameter.
             onJumpToCutoff: cutoff > 0
-                ? () => transcriptSource.navigate?.(buildScopedSessionRouteHref({ sessionId, serverId, query: { jumpSeq: cutoff } }))
+                ? () => transcriptSource.navigate?.(buildScopedSessionRouteHref({ sessionId, serverId, query: { jumpSeq: formatSessionCutoffJumpSeq(cutoff) } }))
                 : null,
         });
     }, [

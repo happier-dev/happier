@@ -98,6 +98,27 @@ describe('Live Activity request content budget', () => {
       expect(request).toMatchObject({ interruptiveAlert: { sound: expectedSound } });
     },
   );
+  it('masks keys in a finished answer and in a request as the ordinary notification does', () => {
+    const nowMs = Date.parse('2026-05-04T12:00:00.000Z');
+    const token = ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_');
+    const events = { ready: { previewBehavior: 'include_preview' }, permission_request: { previewBehavior: 'include_preview' } } as const;
+    const policy = accountSettingsParse({ attentionDeliveryPolicyV1: {
+      channels: { live_activity: { events } },
+      liveActivityRemoteUpdates: { enabled: true, preferredMode: 'direct_apns' },
+    } }).attentionDeliveryPolicyV1;
+    const build = (event: Parameters<typeof buildLiveActivityRemoteUpdateRequest>[0]['event'], kind: 'ready' | 'permission_request') =>
+      buildLiveActivityRemoteUpdateRequest({
+        decision: resolveAttentionDeliveryPolicyDecision({ policy, channel: 'live_activity', event: kind, now: new Date(nowMs) }),
+        nowMs, serverId: 'home', event,
+      });
+    const finished = build({ topic: 'ready', sessionId: 'one', sessionTitle: 'Review', waitingForCommandLabel: 'Agent',
+      assistantPreviewText: `The new key is ${token} and works` }, 'ready');
+    const asked = build({ topic: 'permission_request', sessionId: 'one', sessionTitle: 'Review', requestId: 'ask', toolName: 'Bash',
+      liveActivityRequest: { sinceMs: nowMs, turnStartedAtMs: null, toolInput: { command: `curl -H "Authorization: Bearer ${token}" example.test` } } }, 'permission_request');
+    expect(finished?.contentState?.previewText).toMatch(/^The new key is .*redacted.* and works$/i);
+    expect(asked?.contentState?.ask?.summary).toMatch(/^curl .*redacted/i);
+    expect(JSON.stringify([finished, asked])).not.toContain(token);
+  });
   it('does not turn machine alert or recovery notices into Session Live Activities', () => {
     const nowMs = Date.parse('2026-05-04T12:00:00.000Z');
     const policy = accountSettingsParse({ attentionDeliveryPolicyV1: {

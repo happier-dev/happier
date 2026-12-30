@@ -13,7 +13,7 @@ import {
   readSessionPreparationFailureCode,
   readSessionStartupFailurePreview,
 } from './runtimeIssueV1.js';
-import { projectSessionRuntimeIssueMetadataV1 } from './runtimeIssueMetadataV1.js';
+import { projectSessionRuntimeIssueForRecipientV1, projectSessionRuntimeIssueMetadataV1 } from './runtimeIssueMetadataV1.js';
 
 describe('workspace launch diagnostics', () => {
   const cause = { phase: 'workspace', code: 'workspace_not_directory', failureReason: 'workspace_preparation_failed' };
@@ -27,6 +27,42 @@ describe('workspace launch diagnostics', () => {
     ]) {
       expect(SessionRuntimeFailureCauseV1Schema.safeParse(candidate).success).toBe(false);
     }
+  });
+});
+
+describe('public Composer attachment repair metadata', () => {
+  it('keeps only the allowlisted plugin repair identifier across repeated projection', () => {
+    const issue = SessionRuntimeIssueV1Schema.parse({
+      v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+      code: 'composer_attachment_resolution_failed', occurredAt: 1,
+      sanitizedPreview: 'Private source text',
+      failureCause: {
+        phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
+        requestId: 'private-turn-request',
+        preparationCause: { code: 'plugin_daemon_module_load_failed', stage: 'dispatch', requestId: 'private-plugin-request' },
+      },
+    });
+
+    const publicIssue = SessionRuntimeIssueV1Schema.parse(projectSessionRuntimeIssueMetadataV1(issue));
+    expect(publicIssue.attachmentPluginRepairCode).toBe('plugin_daemon_module_load_failed');
+    expect(publicIssue.failureCause?.preparationCause).toBeUndefined();
+    expect(publicIssue.failureCause?.requestId).toBeUndefined();
+    expect(publicIssue.sanitizedPreview).toBeUndefined();
+    const storedIssue = projectSessionRuntimeIssueMetadataV1(publicIssue);
+    expect(storedIssue).toEqual(publicIssue);
+    for (const isOwner of [true, false]) {
+      const readerIssue = projectSessionRuntimeIssueForRecipientV1(storedIssue, isOwner);
+      expect(readerIssue?.attachmentPluginRepairCode).toBe('plugin_daemon_module_load_failed');
+      expect(readerIssue?.failureCause?.requestId).toBeUndefined();
+      expect(readerIssue?.sanitizedPreview).toBeUndefined();
+    }
+
+    const otherPluginDiagnostic = SessionRuntimeIssueV1Schema.parse({
+      ...issue, failureCause: {
+        ...issue.failureCause, preparationCause: { code: 'private_task_identifier', stage: 'dispatch' },
+      },
+    });
+    expect(projectSessionRuntimeIssueMetadataV1(otherPluginDiagnostic).attachmentPluginRepairCode).toBeUndefined();
   });
 });
 
@@ -168,14 +204,47 @@ describe('runtime authentication recovery', () => {
       const error = {
         code: 'plugin_managed_service_establishment_failed',
         failureCause: actionCause,
-        details: { establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'private launch output' } },
+        details: { establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'Error: invalid configuration ([REDACTED])' } },
+      };
+      const failure = {
+        phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
+        actionCause, providerErrorCode: 23,
       };
       expect(readSessionRuntimeFailureCause(error, 'client_start')).toEqual({
-        phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
-        actionCause, providerErrorCode: 'plugin_managed_server_process_exited', providerErrorMessage: 'Managed server exited with code 23',
+        ...failure, providerErrorMessage: 'Error: invalid configuration ([REDACTED])',
+      });
+      expect(readSessionRuntimeFailureCause({
+        ...error, details: { establishmentFailure: { cause: 'process_exited', exitCode: 23 } },
+      }, 'client_start')).toEqual({
+        ...failure, providerErrorMessage: 'Managed server exited with code 23',
       });
     },
   );
+  it('explains a managed service refusal before an unavailable tool can start', () => {
+    const actionCause = { phase: 'dispatch', errorClass: 'Error',
+      errorCode: 'plugin_exec_system_tool_unavailable', httpStatus: null };
+    expect(readSessionRuntimeFailureCause({
+      code: 'plugin_managed_service_establishment_failed', failureCause: actionCause,
+    }, 'client_start')).toMatchObject({
+      code: 'agent_startup_transport_failed', actionCause,
+      providerErrorMessage: 'The program this Agent needs was not found on this computer. Install it, then try again.',
+    });
+  });
+  it('retains the declared tool and missing executable reason in a model probe refusal', () => {
+    const privateProgramPath = '/private/preset/opencode';
+    const error = {
+      name: 'PluginError', code: 'plugin_exec_system_tool_unavailable',
+      message: `Could not launch ${privateProgramPath}`,
+      details: { kind: 'systemToolUnavailable', toolId: 'opencode-cli-v2', remedy: 'install_on_machine_and_add_to_daemon_path' },
+    };
+    const cause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models');
+    expect(cause).toMatchObject({
+      actionCause: { phase: 'capabilities.preflight.models', errorCode: error.code },
+      providerErrorMessage: 'No runnable executable for opencode-cli-v2 was found on this machine.',
+    });
+    expect(JSON.stringify(cause)).not.toContain(privateProgramPath);
+  });
+
   it('retains a typed Action cause on a wrapper without its own recovery code', () => {
     const actionCause = { phase: 'providers.materialization', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null };
     expect(readSessionRuntimeFailureCause({ failureCause: actionCause }, 'client_start')).toEqual({
@@ -198,6 +267,11 @@ describe('runtime authentication recovery', () => {
     const message = readSessionStartupFailurePreview('provider_incompatible_with_agent');
     expect(message).toMatch(/brokered Team/);
     expect(message).toMatch(/own login/);
+  });
+  it('says that a signed-out account needs a new sign-in, also when the account is not shared', () => {
+    const message = readSessionStartupFailurePreview('connected_service_credential_reconnect_required');
+    expect(message).toMatch(/account.*signed out/iu);
+    expect(message).not.toMatch(/Team|shared/iu);
   });
   it('names the computer behind a model connection, personal or Team, when it could not be reached', () => {
     expect(readSessionStartupFailurePreview('broker_unavailable')).toMatch(/computer.*model connection/iu);

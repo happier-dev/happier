@@ -3,7 +3,7 @@ import { PluginUiNewSessionSeedV1Schema } from '@happier-dev/protocol/plugins/ui
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveRepoWorktreeSelection } from '@/components/workspaces/scm/worktrees/resolveRepoWorktreeSelection';
 import { PROJECT_PAGES } from '@/components/workspaceCockpit/project/projectPages';
-import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, buildProjectRouteHref, readProjectAttachedDashboardSelection, readProjectCodeRouteLocation, readProjectFileRouteTarget, readProjectRouteCheckoutRootPath, readProjectRouteWorktreeSelection, readProjectTerminalRouteTarget, resolveProjectOpenHref, resolveProjectRouteHeaderTitle, resolveProjectAuthoringReturn, readProjectSessionAuthoringOrigin } from './projectRouteState';
+import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, buildProjectRouteHref, readProjectAttachedDashboardSelection, readProjectCodeRouteLocation, readProjectFileRouteTarget, readProjectRouteCheckoutRootPath, readProjectRouteWorktreeSelection, readProjectPaneRouteTarget, resolveProjectOpenHref, resolveProjectRouteHeaderTitle, resolveProjectAuthoringReturn, readProjectSessionAuthoringOrigin } from './projectRouteState';
 
 const workspaceRef: WorkspaceRefV1 = { id: 'wr_1', serverId: 'home-a', machineId: 'machine-a',
     rootPath: '/repo', label: 'Project Alpha', createdAtMs: 1, lastOpenedAtMs: null };
@@ -18,7 +18,7 @@ describe('project route state', () => {
         });
         const params = Object.fromEntries(new URL(href, 'https://happier.test').searchParams);
         expect(params).toMatchObject({ serverId: workspaceRef.serverId, worktreeId: 'feature-checkout' });
-        expect(readProjectTerminalRouteTarget(params)).toEqual(terminal);
+        expect(readProjectPaneRouteTarget(params)).toEqual(terminal);
     });
     it.each(PROJECT_PAGES)('creates and restores a New Session origin from the %s page', page => {
         const scope = { serverId: workspaceRef.serverId, accountId: 'account-a' };
@@ -37,6 +37,34 @@ describe('project route state', () => {
         expect(Object.fromEntries(url.searchParams)).toMatchObject({ serverId: workspaceRef.serverId,
             worktreeId: '@root' });
     });
+    it('reopens the Widgets companion and exact file Changes comparison from New Session', () => {
+        const scope = { serverId: workspaceRef.serverId, accountId: 'account-a' };
+        const file = { kind: 'file', path: 'src/a.ts', view: 'changes', viewer: 'text', openAs: 'pinned', blame: false,
+            changes: { kind: 'branch', head: 'topic', base: 'main', comparisonId: 'basis' } } as const;
+        const href = buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: scope.serverId, segment: 'changes',
+            activeRootPath: workspaceRef.rootPath, defaultRootPath: workspaceRef.rootPath, companion: 'widgets', initialResource: file });
+        const routeParams = Object.fromEntries(new URL(href, 'https://happier.test').searchParams);
+        const origin = buildProjectNewSessionOrigin({ scope, page: 'changes', routeParams, companion: 'widgets',
+            workspace: { serverId: scope.serverId, workspaceId: workspaceRef.id, machineId: workspaceRef.machineId,
+                rootPath: workspaceRef.rootPath } });
+        expect(origin).toMatchObject({ companion: 'widgets', resource: file });
+        const captured = readProjectSessionAuthoringOrigin(JSON.parse(JSON.stringify({ work: { authoringOriginV1: origin } })));
+        const restored = resolveProjectAuthoringReturn(captured, { scope, workspaceRefs: [workspaceRef] });
+        expect(restored.kind).toBe('ready');
+        if (restored.kind !== 'ready') throw new Error('Project New Session origin was not restored');
+        const restoredUrl = new URL(restored.href, 'https://happier.test');
+        expect(restoredUrl.pathname).toBe(`/projects/${workspaceRef.id}/changes`);
+        const restoredParams = Object.fromEntries(restoredUrl.searchParams);
+        expect(restoredParams).toMatchObject({ right: 'widgets', worktreeId: '@root', serverId: scope.serverId });
+        expect(readProjectFileRouteTarget(restoredParams)).toEqual(file);
+    });
+    it.each(['problems', 'references'])('starts a new Session with %s open on the right', companion => {
+        const scope = { accountId: 'account-a', serverId: 'home-a' };
+        const workspace = { serverId: scope.serverId, workspaceId: 'project', machineId: 'machine', rootPath: '/project' };
+        expect(buildProjectNewSessionOrigin({ scope, workspace, page: 'changes', routeParams: {}, companion }))
+            .toMatchObject({ kind: 'project', workspace, page: 'changes' });
+    });
+
     it('keeps plugin identity and local location when the checkout changes without leaking built-in selection', () => {
         const href = buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
             selection: { kind: 'plugin', destination: { pluginId: 'acme.tools', localId: 'builds' }, subPath: 'runs/42/page' },
@@ -267,7 +295,7 @@ describe('project route state', () => {
     it('retires the previous file comparison and anchor without assigning them to the next selected file', () => {
         const href = buildProjectRouteHref({ workspaceRefId: 'wr_1', segment: 'code', serverId: 'home-a',
             activeRootPath: '/repo', defaultRootPath: '/repo',
-            routeParams: { initialFile: 'closed.ts', comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'file-basis',
+            routeParams: { rootPath: '/repo-feature', initialFile: 'closed.ts', comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'file-basis',
                 fileView: 'changes', blame: '1', fileOpenAs: 'preview', source: 'diff', anchor: 'range', startLine: '7', endLine: '9',
                 layoutId: 'dashboard', right: 'files' },
             initialResource: { kind: 'file', path: 'current.ts' } });

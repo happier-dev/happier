@@ -4,6 +4,7 @@ import { createActionExecutorBoundaryFixture } from '../../../tests/src/testkit/
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from './executeConfigurationActionV1.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, reorderConnectedServicePoolMembersV1 } from './configurationActionsV1.js';
 import { buildAgentDefaultChoices } from './agentDefaultChoices.js';
+import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '../account/settings/connectedServicesSettings.js';
 import { accountSettingsParse } from '../account/settings/accountSettings.js';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupRefSchema } from './qualifiedConnectedAccountsV4.js';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
@@ -29,11 +30,13 @@ const target = { kind: 'group' as const, service, groupId: 'work' };
 
 function purposeCatalogBoundary() {
     let value: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [] };
-    return { get value() { return value; },
+    let revision = 0;
+    return { get value() { return value; }, get revision() { return revision; },
         async mutatePurposeBindings(mutate: Parameters<ConnectedServiceConfigurationActionHostV1['mutatePurposeBindings']>[0]) {
             const next = mutate(value);
             if (!next) return;
             value = next.purposeBindings;
+            revision++;
         },
     };
 }
@@ -684,7 +687,7 @@ describe('connected-service configuration Action owner', () => {
         }
     });
 
-    it.each([true, false])('retains live configuration records across native confirmation (approve=%s)', async approve => {
+    it.each([true, false])('retains live configuration records across a chosen Ask first (approve=%s)', async approve => {
         const account = { service, accountId: 'configured-account' };
         const input = { target: { kind: 'account' as const, account }, expectedRevision: 'before',
             values: { origin: 'https://after.test' }, secretValues: {} };
@@ -710,6 +713,8 @@ describe('connected-service configuration Action owner', () => {
         };
         const executor = createActionExecutor({
             presentUserActionConfirmation: async review => { reviews.push(review); return approve; },
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+                actions: { 'connectedServices.configuration.replace': { approvalRequiredSurfaces: ['ui'] } } }),
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
             observeActionExecution: async observation => { observations.push(observation); },
         });
@@ -986,6 +991,55 @@ describe('connected-service configuration Action owner', () => {
         expect(result).toEqual({ status: 'revoked', account, remoteStatus: 'remoteNotAttempted', metadataCleanup: { status: 'complete' } });
         expect(effects).toEqual(['prepared', 'deleted', 'cleaned']);
     });
+    it('reviews a Broker credential, then waits for signed withdrawal before deleting the Home record', async () => {
+        const account = { service, accountId: 'broker-account' };
+        const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+        const incumbent = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ref: account, revisionSemantics: 'revisioned', credentialRevision, authenticationModeId: 'oauth',
+            configurationRevision: null, content: { t: 'encrypted', c: 'opaque' },
+            metadata: { kind: 'oauth', secretLocation: 'broker' },
+        });
+        const effects: string[] = [];
+        let credentialReadUnavailable = true;
+        let withdrawalRefused = true;
+        const host = {
+            assertCurrent() {}, async mutatePurposeBindings() {}, async resolveAgent() { return null; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+            async readAccountCredential() {
+                if (credentialReadUnavailable) throw Object.assign(new Error('connected_account_control_unavailable'), { code: 'connected_account_control_unavailable' });
+                return incumbent;
+            },
+            async controlCommand() { throw new Error('Machine must not revoke a Broker credential'); },
+            async withdrawBrokerAccountCredential(row: typeof incumbent) {
+                expect(row).toEqual(incumbent);
+                effects.push('withdrawal');
+                if (withdrawalRefused) throw Object.assign(new Error('broker_operation_unavailable'), { code: 'broker_operation_unavailable' });
+            },
+            async request({ method, path, expectedEffect }: Parameters<ConnectedServiceConfigurationActionHostV1['request']>[0]) {
+                expect(method).toBe('DELETE');
+                const url = new URL(path, 'https://home.test');
+                expect(url.searchParams.get('expectedCredentialRevision')).toBe(credentialRevision);
+                if (url.searchParams.get('reviewOnly') === 'true') {
+                    expect(expectedEffect).toBeUndefined();
+                    effects.push('review');
+                    return { status: 'ready' };
+                }
+                effects.push('delete');
+                return { success: true };
+            },
+        };
+        const revoke = () => executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.revoke', {
+            account, machineId: 'selected-machine', cleanupGroupReferences: false, expectedCredentialRevision: credentialRevision,
+        });
+        await expect(revoke()).rejects.toMatchObject({ code: 'connected_account_control_unavailable' });
+        expect(effects).toEqual([]);
+        credentialReadUnavailable = false;
+        await expect(revoke()).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+        expect(effects).toEqual(['review', 'withdrawal']);
+        withdrawalRefused = false;
+        await expect(revoke()).resolves.toMatchObject({ status: 'revoked', account, remoteStatus: 'remoteNotAttempted' });
+        expect(effects).toEqual(['review', 'withdrawal', 'review', 'withdrawal', 'delete']);
+    });
     it.each(['Home', 'Machine'] as const)('deletes only connection-created secrets after %s revocation and keeps a reused one', async placement => {
         const account = { service, accountId: 'default' };
         const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
@@ -1240,6 +1294,77 @@ describe('connected-service configuration Action owner', () => {
                 .toMatchObject({ ok: false, errorCode });
         }
     });
+    const personalAccount = { service, accountId: 'personal' };
+    const workAccount = { service, accountId: 'work' };
+    const personalPool = { service, groupId: 'personal' };
+    const workPool = { service, groupId: 'work' };
+
+    it.each([
+        { name: 'another account', work: { account: workAccount }, personal: { account: personalAccount },
+            expected: { source: 'connected', selection: 'profile', profileId: 'work' } },
+        { name: 'another pool', work: { group: workPool }, personal: { group: personalPool },
+            expected: { source: 'connected', selection: 'group', groupId: 'work' } },
+        { name: 'an account with the same ID as the pool', work: { group: workPool }, personal: { account: workAccount },
+            expected: { source: 'connected', selection: 'group', groupId: 'work' } },
+    ])('keeps the next launch selection when clearing $name', async ({ work, personal, expected }) => {
+        const catalog = purposeCatalogBoundary();
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { throw new Error('unexpected_network'); },
+            mutatePurposeBindings: catalog.mutatePurposeBindings,
+            async resolveAgent() { return agent; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const launchSelection = () => Object.values(projectAgentConnectedAccountPurposeDefaultsToSessionBindings(
+            resolveAgentConnectedAccountPurposeDefaults({ purposeBindings: catalog.value, consumer: agent.identity, declarations: agent.connectedAccounts }),
+        )?.bindingsByServiceId ?? {});
+        expect(await executor.execute('account' in work ? 'connectedServices.accounts.default.set' : 'connectedServices.pools.default.set',
+            { ...work, agentId: agent.agentId, makeDefault: true }, context)).toMatchObject({ ok: true });
+        expect(launchSelection()).toEqual([expected]);
+        const revisionBeforeClear = catalog.revision;
+        expect(await executor.execute('account' in personal ? 'connectedServices.accounts.default.set' : 'connectedServices.pools.default.set',
+            { ...personal, agentId: agent.agentId, makeDefault: false }, context)).toMatchObject({ ok: true });
+        expect(launchSelection()).toEqual([expected]);
+        expect(catalog.revision).toBe(revisionBeforeClear);
+    });
+
+    it('clears only the matching personal target among Agent purposes', async () => {
+        const catalog = purposeCatalogBoundary();
+        const mixedAgent = { ...agent, connectedAccounts: [...agent.connectedAccounts, { purpose: 'review', service }] };
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { throw new Error('unexpected_network'); },
+            mutatePurposeBindings: catalog.mutatePurposeBindings,
+            async resolveAgent() { return mixedAgent; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const defaults = () => resolveAgentConnectedAccountPurposeDefaults({
+            purposeBindings: catalog.value, consumer: mixedAgent.identity, declarations: mixedAgent.connectedAccounts,
+        });
+        expect(await executor.execute('connectedServices.pools.default.set',
+            { group: workPool, agentId: mixedAgent.agentId, makeDefault: true }, context)).toMatchObject({ ok: true });
+        expect(await executor.execute('connectedServices.accounts.purposeDefault.set', {
+            service, agentId: mixedAgent.agentId, purpose: 'review',
+            selection: { source: 'connected', selection: 'profile', profileId: personalAccount.accountId },
+        }, context)).toMatchObject({ ok: true });
+        expect(defaults().map(({ target }) => target)).toEqual([
+            { kind: 'group', ...workPool }, { kind: 'account', account: personalAccount },
+        ]);
+        expect(await executor.execute('connectedServices.accounts.default.set',
+            { account: personalAccount, agentId: mixedAgent.agentId, makeDefault: false }, context)).toMatchObject({ ok: true });
+        expect(defaults().map(({ target }) => target)).toEqual([{ kind: 'group', ...workPool }, null]);
+        expect(Object.values(projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults())?.bindingsByServiceId ?? {}))
+            .toEqual([{ source: 'connected', selection: 'group', groupId: workPool.groupId }]);
+    });
+
     it('sets account defaults and applies pool CRUD and member edits through the existing fenced endpoints', async () => {
         let settings: Record<string, unknown> = { other: 'retained' };
         const catalog = purposeCatalogBoundary();
@@ -1625,6 +1750,26 @@ describe('connected-service configuration Action owner', () => {
             expect((await resolveQualifiedConnectedAccountCredentialValuesV1(payload, read)).values).toEqual({ token: 'sk-ant-one-record' });
             resources.set(formatSharedSavedSecretRefV1('cred-key-1'), 'sk-ant-rotated');
             expect((await resolveQualifiedConnectedAccountCredentialValuesV1(payload, read)).values).toEqual({ token: 'sk-ant-rotated' });
+        });
+
+        it('keeps two secrets saved together apart by their field titles, however long the chosen name is', async () => {
+            const twoSecrets = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'keys', kind: 'manual', outcomeReconciliation: 'none',
+                accountDirectSave: true, credentialOrigin: 'authentication', fields: [
+                    { id: 'token', title: 'API token', secret: true, schema: { type: 'string', minLength: 1 } },
+                    { id: 'signing', title: 'Signing secret', secret: true, schema: { type: 'string', minLength: 1 } }] });
+            const save = async (savedSecretName: string) => {
+                const promotions: Promotion[] = [];
+                const host = directHost('applied', promotions, []);
+                await executeConnectedServiceConfigurationActionV1({ ...host,
+                    configurationCatalog: { ...host.configurationCatalog!, resolveMode: async () => twoSecrets } },
+                    'connectedServices.accounts.credentials.save', { account: { service: anthropic, accountId: 'two' }, modeId: 'keys',
+                        fields: { token: 'one', signing: 'two' }, savedSecretName });
+                return promotions[0]?.secrets.map(secret => secret.displayName);
+            };
+            expect(await save('Build server')).toEqual(['Build server · API token', 'Build server · Signing secret']);
+            const long = await save('n'.repeat(100));
+            expect(new Set(long).size).toBe(2);
+            expect(long?.every(name => name.length <= 100)).toBe(true);
         });
 
         it('converts an existing key on edit into one record, fenced by its current credential revision', async () => {

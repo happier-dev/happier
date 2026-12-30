@@ -24,7 +24,8 @@ import { CheckoutUnreachableState } from '@/components/workspaces/reachability/c
 import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useSessionResumeAction } from '@/components/sessions/model/SessionResumeContext';
-import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
+import { emitSessionResumeRequest, useSessionResumeRequestAvailable } from '@/components/sessions/model/sessionResumeRequests';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useScmCommitHistory } from '@/hooks/session/files/useScmCommitHistory';
 import { useFilesScmOperations } from '@/hooks/session/files/useFilesScmOperations';
@@ -68,15 +69,21 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveAgentIdFromSessionMetadata, getAgentCore } from '@/agents/catalog/catalog';
 import { useSessionTerminalAction } from '@/components/sessions/terminal/useSessionTerminalAction';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
+import { StartableWorkspaceStoppedState } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { t } from '@/text';
 import { GitPaneLayout, resolveGitPaneActiveSubTab } from '@/components/workspaces/scm/GitPaneLayout';
-import { SessionRightPanelGitCommitTabContent } from './SessionRightPanelGitCommitTabContent';
+import { SessionRightPanelGitCommitTabContent, type GitReviewComparison } from './SessionRightPanelGitCommitTabContent';
+import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { Modal } from '@/modal';
 import { useWorkspaceScmTabState } from '@/components/workspaces/scm/useWorkspaceScmTabState';
 import { useSessionRightPanelGitOpenDetails, type OpenGitChangedFile } from './useSessionRightPanelGitOpenDetails';
 import type { SourceControlRemoteAction } from '@/components/workspaces/scm/SourceControlRemoteActionsRail';
 import {
     createSessionScmReviewDetailsTab,
     createSessionScmStashDetailsTab,
+    type SessionScmReviewComparison,
 } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { sessionScmRepositoryInit } from '@/sync/ops/sessions';
 import { useOpenResource } from '@/utils/url/openResource';
@@ -105,7 +112,7 @@ export type SessionRightPanelGitViewProps = Readonly<{
     onOpenFile?: OpenGitChangedFile;
     onOpenFilePinned?: OpenGitChangedFile;
     onOpenCommit?: (sha: string) => void;
-    onOpenReviewAllChanges?: () => void;
+    onOpenReviewAllChanges?: (comparison: SessionScmReviewComparison | null) => void;
     onOpenStashDetails?: () => void;
 }>;
 
@@ -138,6 +145,11 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             tag: 'SessionRightPanelGitView.resumeSession',
         });
     }, [props.sessionId, props.serverId]);
+    // Beside another page (a commit, a file) no open Session listens for a resume; opening the Session is then the way on.
+    const resumeHere = useSessionResumeRequestAvailable(props.sessionId, props.serverId) || resumeSession != null;
+    const openSessionToResume = React.useCallback(() => {
+        router.push(buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.serverId }));
+    }, [props.serverId, props.sessionId, router]);
     const { activeGitSubTab, setActiveGitSubTab } = useWorkspaceScmTabState(scmTabPane);
     // The commit message lives on the session's one draft owner, narrowed to commitMessage so PR draft edits do not re-render this pane.
     const scmDraft = useSessionScmCommitMessageDraft({ sessionId: props.sessionId, serverId: props.serverId });
@@ -148,6 +160,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const openWalkThrough = React.useCallback(() => {
         pane.openDetailsTab(createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'walkthrough' }), { intent: 'pinned' });
     }, [pane.openDetailsTab]);
+    // Conflicted files are pending changes, so Resolve names that comparison instead of the review's last or automatic one.
+    const openConflictReview = React.useCallback(() => {
+        pane.openDetailsTab(createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'files' }), { intent: 'pinned' });
+    }, [pane.openDetailsTab]);
     const scopeAccessory = React.useMemo(() => (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexWrap: 'wrap' }}>
             {displayMenu}
@@ -156,8 +172,17 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
                 leading={<Icon name="path" size={14} color={theme.colors.text.secondary} />} />
         </View>
     ), [displayMenu, openWalkThrough, theme.colors.text.secondary]);
+    const session = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
+    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
+    const agent = agentId ? getAgentCore(agentId) : null;
+    const agentName = agent ? formatAgentLikeIdForDisplay(agent.id) : null;
+    const scmSnapshot = useSessionProjectScmSnapshot(props.sessionId, props.serverId);
+    const lastGoodScmSnapshot = useLastNonNullValue(scmSnapshot, { resetKey: props.scopeId });
+    const effectiveScmSnapshot = scmSnapshot ?? lastGoodScmSnapshot;
     const defaultOpenDetails = useSessionRightPanelGitOpenDetails(pane, { sessionId: props.sessionId,
-        serverId: props.serverId ?? resolveServerIdForSessionIdFromLocalCache(props.sessionId) ?? undefined });
+        serverId: props.serverId ?? resolveServerIdForSessionIdFromLocalCache(props.sessionId) ?? undefined,
+        rootPath: effectiveScmSnapshot?.repo.rootPath ?? undefined });
     // Open (or a second tap) jumps to that commit in the Commits view; the view scrolls it into place.
     const openCommitPlan = React.useCallback((groupId?: string) => {
         pane.openDetailsTab(createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'commits' }), { intent: 'pinned' });
@@ -184,15 +209,6 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const openCommitInDetails = React.useCallback((sha: string) => {
         openCommitInDetailsRef.current(sha);
     }, []);
-
-    const session = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-    const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
-    const agent = agentId ? getAgentCore(agentId) : null;
-    const agentName = agent ? formatAgentLikeIdForDisplay(agent.id) : null;
-    const scmSnapshot = useSessionProjectScmSnapshot(props.sessionId, props.serverId);
-    const lastGoodScmSnapshot = useLastNonNullValue(scmSnapshot, { resetKey: props.scopeId });
-    const effectiveScmSnapshot = scmSnapshot ?? lastGoodScmSnapshot;
     useSessionRealtimeScmTranscriptConsumer({ serverId: props.serverId ?? null, sessionId: props.sessionId }, effectiveScmSnapshot);
     const scmSnapshotError = useSessionProjectScmSnapshotError(props.sessionId, props.serverId);
     const inFlightScmOperation = useSessionProjectScmInFlightOperation(props.sessionId, props.serverId);
@@ -240,7 +256,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const startingLabel = inactiveUi.inactiveStatusTextKey === 'newSession.startingSession'
         ? t(inactiveUi.inactiveStatusTextKey) : undefined;
     const resumeGitSession = inactiveUi.resumeBlockedWhileStarting ? undefined
-        : resumeSession ?? (session && canStartSession(session) ? requestSessionResume : undefined);
+        : resumeSession ?? (session && canStartSession(session) ? resumeHere ? requestSessionResume : openSessionToResume : undefined);
+    const resumeLabel = resumeHere ? t('sessionGitPane.paused.resume') : t('runs.openSession');
     const checkoutReachability = useSessionCheckoutReachability(props.sessionId, props.serverId);
     const { blocked: branchWritesBlocked, sessionPaused } = useSessionBranchWritesBlocked(props.sessionId, props.serverId);
     const maxIntervalMs = SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS;
@@ -328,7 +345,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     // Tabs layout (a setting, not a second design): Changes | History from the same sections.
     const displayActiveGitSubTab = resolveGitPaneActiveSubTab(paneLayout, activeGitSubTab);
     const timelineVisible = paneLayout === 'unified' || displayActiveGitSubTab === 'history';
-    const commitHistoryRefreshKey = JSON.stringify([commitHistoryInitKey, effectiveScmSnapshot?.branch.headOid ?? null]);
+    const commitHistoryRefreshKey = JSON.stringify([commitHistoryInitKey, effectiveScmSnapshot?.branch.headOid ?? null, effectiveScmSnapshot?.branch.upstreamOid ?? null]);
     React.useEffect(() => {
         if (!presented || !timelineVisible || !sessionPath) return;
         if (didInitCommitHistoryKeyRef.current === commitHistoryRefreshKey || historyLoading) return;
@@ -348,6 +365,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         upstream: effectiveScmSnapshot?.branch.upstream ?? null,
         behind: effectiveScmSnapshot?.branch.behind ?? 0,
         head: effectiveScmSnapshot?.branch.head ?? null,
+        headOid: effectiveScmSnapshot?.branch.headOid ?? null,
+        upstreamOid: effectiveScmSnapshot?.branch.upstreamOid ?? null,
     });
 
     const onCommitFromMessage = React.useCallback(async (message: string) => {
@@ -363,9 +382,11 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     }, [generateCommitMessageSuggestion]);
 
     const onOpenFilesSidebar = fileNavigation.openFiles;
+    const reviewCaptureHome = props.serverId ?? resolveServerIdForSessionIdFromLocalCache(props.sessionId);
+    const { binding: reviewCaptureBinding } = useServerCredentialAccountScopeBinding(reviewCaptureHome);
 
-    const defaultOpenReviewAllChanges = React.useCallback(() => {
-        pane.openDetailsTab(createSessionScmReviewDetailsTab(), { intent: 'pinned' });
+    const defaultOpenReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
+        pane.openDetailsTab(createSessionScmReviewDetailsTab(comparison ? { comparison } : {}), { intent: 'pinned' });
     }, [pane.openDetailsTab]);
 
     const defaultOpenStashDetails = React.useCallback(() => {
@@ -377,9 +398,34 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const onOpenStashDetailsRef = React.useRef(onOpenStashDetailsSource);
     onOpenReviewAllChangesRef.current = onOpenReviewAllChangesSource;
     onOpenStashDetailsRef.current = onOpenStashDetailsSource;
-    const onOpenReviewAllChanges = React.useCallback(() => {
-        onOpenReviewAllChangesRef.current();
-    }, []);
+    const onOpenReviewAllChanges = React.useCallback((comparison: GitReviewComparison | null) => {
+        if (comparison?.kind !== 'workingTree' || comparison.area !== 'included') {
+            onOpenReviewAllChangesRef.current(comparison);
+            return;
+        }
+        if (!sessionPath || !reviewCaptureBinding?.isCurrent()) {
+            Modal.alert(t('common.error'), t('scmComparison.unsupportedReason'));
+            return;
+        }
+        const commitSelection = 'commitSelection' in comparison ? comparison.commitSelection : undefined;
+        const openCapturedReview = onOpenReviewAllChangesRef.current;
+        const captureSelected = async () => {
+            const result = await captureScmComparisonForSession({
+                sessionId: props.sessionId, serverId: reviewCaptureBinding.serverId, scope: reviewCaptureBinding.scope,
+                shouldContinue: reviewCaptureBinding.isCurrent,
+                input: { cwd: sessionPath, source: { kind: 'workingTree', area: 'included' },
+                    ...(commitSelection ? { commitSelection } : {}) },
+            });
+            if (!reviewCaptureBinding.isCurrent()) return;
+            if (!result.success || result.comparison.inventory.state !== 'complete') {
+                const error = result.success ? result.comparison.inventory.reasons[0] : result.error;
+                Modal.alert(t('common.error'), error || t('scmComparison.unsupportedReason'));
+                return;
+            }
+            openCapturedReview({ kind: 'workingTree', area: 'included', comparisonId: result.comparison.id });
+        };
+        fireAndForget(captureSelected(), { tag: 'SessionRightPanelGitView.captureSelectedReview' });
+    }, [props.sessionId, reviewCaptureBinding, sessionPath]);
     const onOpenStashDetails = React.useCallback(() => {
         onOpenStashDetailsRef.current();
     }, []);
@@ -395,8 +441,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     });
 
     const publishBranch = React.useCallback(async () => {
-        if (await publishBranchAction()) await refreshGitPane();
-    }, [publishBranchAction, refreshGitPane]);
+        if (await publishBranchAction()) await discoverPullRequest();
+    }, [publishBranchAction, discoverPullRequest]);
 
     // What the remote allows right now (capability, policy and preflight); the header resolver picks from it.
     const remoteActions = React.useMemo(() => {
@@ -451,6 +497,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     // The pane header (desktop band, phone large title) carries where you are, the one change count and the
     // next sync step; the body never draws a header of its own.
     const machineName = useSessionMachineName(props.sessionId, props.serverId);
+    const workspacePower = useWorkspaceStartPresentation();
     const writeOperation = useSessionScmWriteOperation({
         sessionId: props.sessionId,
         serverId: props.serverId,
@@ -490,9 +537,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             commitReady,
             // A paused session cannot reach its remote: the menu keeps every step, each unavailable.
             remoteActions: sessionPaused ? [] : remoteActions,
+            offline: !machineReachable,
             writeOperation,
         });
-    }, [canCreatePr, changedFileCount, commitReady, conflictPaths.length, effectiveScmSnapshot, isRepo, openPullRequest, pullRequestModel.kind, pullRequestModel.blockedReason, remoteActions, sessionPaused, writeOperation]);
+    }, [canCreatePr, changedFileCount, commitReady, conflictPaths.length, effectiveScmSnapshot, isRepo, machineReachable, openPullRequest, pullRequestModel.kind, pullRequestModel.blockedReason, remoteActions, sessionPaused, writeOperation]);
     const headerLineLeadingColor = theme.colors.text.secondary;
     const branchBusy = branchWritesBlocked || scmOperationBusy || publishBusy;
     const headerBranchButton = React.useMemo(
@@ -566,9 +614,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const onRunHeaderAction = React.useCallback((key: SessionGitPaneActionKey) => {
         if (key === 'push' || key === 'pull' || key === 'fetch') void runRemoteOperation(key);
         else if (key === 'publish') void publishBranch();
+        else if (key === 'resolve') openConflictReview();
         else if (key === 'open-pr' && openPullRequestUrl) void openResource({ kind: 'pullRequest', url: openPullRequestUrl });
         else if (key === 'create-pr') requestGitPullRequestForm(props.sessionId, props.serverId);
-    }, [openPullRequestUrl, openResource, props.serverId, props.sessionId, publishBranch, runRemoteOperation]);
+    }, [openConflictReview, openPullRequestUrl, openResource, props.serverId, props.sessionId, publishBranch, runRemoteOperation]);
     const undoLastCommit = React.useCallback(async (expectedHeadOid: string) => {
         if (!scmWriteEnabled || effectiveScmSnapshot?.capabilities?.writeCommitUndoLast !== true || branchBusy) return;
         await repositoryMutations.undoLastCommit(expectedHeadOid);
@@ -652,6 +701,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             ahead={effectiveScmSnapshot?.branch.ahead ?? 0}
             behind={effectiveScmSnapshot?.branch.behind ?? 0}
             upstream={effectiveScmSnapshot?.branch.upstream ?? null}
+            upstreamOid={effectiveScmSnapshot?.branch.upstreamOid}
             entries={historyEntries}
             incoming={incomingCommits}
             loading={historyLoading}
@@ -664,12 +714,24 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         />
     ) : null;
 
+    const managedStoppedState = workspacePower?.stopped ? (
+        <StartableWorkspaceStoppedState
+            testID="session-rightpanel-git-managed-stopped"
+            workspaceName={machineName}
+            reason={t('files.pane.managedStoppedChangesReason')}
+            size={effectiveScmSnapshot ? 'line' : undefined}
+        />
+    ) : null;
+
+    if (!effectiveScmSnapshot && managedStoppedState) return managedStoppedState;
+
     if (!effectiveScmSnapshot && scmSnapshotError && startingLabel === undefined) {
         if (sessionPaused) {
             return (
                 <SourceControlSessionInactiveState
                     machineReachable={machineReachable}
                     onOpenSession={resumeGitSession}
+                    actionLabel={resumeLabel}
                 />
             );
         }
@@ -705,12 +767,12 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     // `F-SCM-2`: from here on the content is real but possibly stale, so a refresh failure travels WITH it.
     // While the session is paused its machine cannot be asked, so the last-known rows stay at full strength
     // under ONE freshness line that says why, with Resume as the recovery.
-    const staleSnapshotNotice = sessionPaused || startingLabel !== undefined ? (
+    const staleSnapshotNotice = managedStoppedState ?? (sessionPaused || startingLabel !== undefined ? (
         <SurfaceFreshnessLine
             testID="session-rightpanel-git-paused"
             asOf={effectiveScmSnapshot.fetchedAt}
             reason={startingLabel ?? t('sessionGitPane.paused.reason')}
-            action={resumeGitSession ? { label: t('sessionGitPane.paused.resume'), onPress: resumeGitSession } : undefined}
+            action={resumeGitSession ? { label: resumeLabel, onPress: resumeGitSession } : undefined}
         />
     ) : (
         <SourceControlStaleSnapshotNotice
@@ -718,7 +780,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             error={scmSnapshotError}
             onRetry={() => void refreshGitPane()}
         />
-    );
+    ));
 
     if (!effectiveScmSnapshot.repo.isRepo) {
         return (
@@ -801,7 +863,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             commitBlockedMessageForComposer={commitBlockedMessageForComposer}
             commitWriteEnabled={commitWriteEnabled}
             commitSelectionUiEnabled={commitSelectionUiEnabled}
-            commitDraftMessage={commitDraftMessage}
+            commitDraftMessage={scmDraft.available ? commitDraftMessage : null}
             onCommitDraftMessageChange={setCommitDraftMessage}
             onCommitFromMessage={onCommitFromMessage}
             commitMessageGeneratorEnabled={commitMessageGeneratorEnabled}

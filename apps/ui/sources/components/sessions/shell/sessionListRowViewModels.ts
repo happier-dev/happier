@@ -1,5 +1,6 @@
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionListHomeObservation, SessionListHomeObservationByServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import type {
     SessionListContextualSearchReason,
@@ -858,6 +859,7 @@ function areRowViewModelsSignatureEqual(a: SessionListRowViewModel, b: SessionLi
         && a.attentionStandingEnabled === b.attentionStandingEnabled
         && (a.sessionStatus?.state ?? '') === (b.sessionStatus?.state ?? '')
         && (a.sessionStatus?.statusText ?? '') === (b.sessionStatus?.statusText ?? '')
+        && a.sessionStatus?.nextRetryAtMs === b.sessionStatus?.nextRetryAtMs
         && (a.sessionStatus?.shouldShowStatus === true) === (b.sessionStatus?.shouldShowStatus === true)
         && (a.externalSessionRuntime?.controlConnectivity ?? '') === (b.externalSessionRuntime?.controlConnectivity ?? '')
         && (a.externalSessionRuntime?.detachedActivity ?? '') === (b.externalSessionRuntime?.detachedActivity ?? '')
@@ -903,7 +905,9 @@ function resolveRowIdentityLoading(input: Readonly<{
     title: string;
 }>): boolean {
     const metadataUnavailable = input.session.metadataUnavailable === true;
+    // Locked is an answer too: no name is coming for a Session this viewer can't read.
     return !metadataUnavailable
+        && readBlockedSessionContentAvailability(readSessionContentAvailability(input.session)) === null
         && input.session.metadata == null
         && isUntitledSessionName(input.title);
 }

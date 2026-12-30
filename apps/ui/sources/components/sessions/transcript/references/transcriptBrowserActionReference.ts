@@ -1,5 +1,5 @@
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1Schema, type BrowserCommandDispatchResultV1 } from '@happier-dev/protocol/browser/control/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { ACTION_IDS, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
@@ -62,6 +62,8 @@ export type TranscriptBrowserScreenshot = Readonly<{
     sizeBytes: number;
 }>;
 
+type DispatchedBrowserCommand = Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }>;
+
 export type TranscriptBrowserActionReference = Readonly<{
     actionId: string;
     verb: TranscriptBrowserActionVerb;
@@ -74,6 +76,7 @@ export type TranscriptBrowserActionReference = Readonly<{
     /** The page, as `host/path` with no query or fragment. */
     pageLabel: string | null;
     screenshot: TranscriptBrowserScreenshot | null;
+    cleanupFailure?: DispatchedBrowserCommand['cleanupFailure'];
     view: Readonly<{ browserSessionId: string; viewId: string }> | null;
     /** The exact view to resolve through its current owner; an input URL is not daemon identity. */
     watch: Readonly<{ browserSessionId: string; viewId: string; target?: BrowserViewTargetV1 }> | null;
@@ -209,14 +212,10 @@ function readView(input: Readonly<Record<string, unknown>> | null): TranscriptBr
     return browserSessionId && viewId ? { browserSessionId, viewId } : null;
 }
 
-function readDispatchedView(value: unknown): TranscriptBrowserActionReference['view'] {
+function readDispatchedCommand(value: unknown): DispatchedBrowserCommand | null {
     const result = isRecord(value) && value.ok === true ? value.result : value;
     const parsed = BrowserCommandDispatchResultV1Schema.safeParse(result);
-    if (!parsed.success || parsed.data.status !== 'dispatched') return null;
-    for (const event of parsed.data.events) {
-        if (event.kind === 'viewOpened') return { browserSessionId: event.browserSessionId, viewId: event.viewId };
-    }
-    return null;
+    return parsed.success && parsed.data.status === 'dispatched' ? parsed.data : null;
 }
 
 function findSessionScreenshot(value: unknown): TranscriptBrowserScreenshot | null {
@@ -277,9 +276,13 @@ export function resolveTranscriptBrowserActionReference(input: Readonly<{
     let view = readView(actionInput);
 
     let screenshot: TranscriptBrowserScreenshot | null = null;
+    let cleanupFailure: DispatchedBrowserCommand['cleanupFailure'];
     if (input.state === 'completed') {
         for (const candidate of readHappierActionToolResultCandidates(input.result)) {
-            view = readDispatchedView(candidate) ?? view;
+            const dispatched = readDispatchedCommand(candidate);
+            const opened = dispatched?.events.find(event => event.kind === 'viewOpened');
+            if (opened) view = { browserSessionId: opened.browserSessionId, viewId: opened.viewId };
+            cleanupFailure ??= dispatched?.cleanupFailure;
             screenshot ??= findSessionScreenshot(candidate);
         }
     }
@@ -292,6 +295,7 @@ export function resolveTranscriptBrowserActionReference(input: Readonly<{
         keyLabel,
         pageLabel,
         screenshot,
+        ...(cleanupFailure ? { cleanupFailure } : {}),
         view,
         watch: view ? { ...view, ...(target?.success ? { target: target.data } : {}) } : null,
     });

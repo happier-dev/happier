@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { usePluginHostApi, useSessionStates, usePluginUiEphemeralSharedScope, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
+import { readPieceAgentFacts, resolvePieceGroup, type PieceAgentFacts, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
+import { usePluginHostApi, useSessionStates, usePluginUiEphemeralSharedScope, type PluginUiEphemeralSharedScope, type SessionStateReadV1 } from '@happier-dev/plugin-ui';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
@@ -8,8 +9,8 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { InternalTaskListProjection, TriageReleasedTaskClaimV1 } from '../../internalTasks/listProjection.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../../internalTasks/failure.js';
-import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
-import type { TriageAgentStateV1 } from '../detail/agentState.js';
+import { readTriageTaskClaimActivityV1, readTriageTaskClaimReleaseV1, type TriageTaskClaimActivityV1 } from '../../internalTasks/claimRelease.js';
+import { readTriageEntryAgentStateV1, type TriageAgentStateV1 } from '../detail/agentState.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksActionResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 
 const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
@@ -88,16 +89,45 @@ function projectLinkRead(previous: LinkRead, owner: LinkRead['owner'], links: Li
     ? previous : { owner, links: value, status, linkedReadFailed };
 }
 
-type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'taskClaimFacts'>;
+type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'sessionId' | 'taskClaimFacts' | 'hasExplicitStopHold'>
+  & Readonly<{ pieceFacts: PieceAgentFacts }>;
+export type TriageListSessionReads = ReadonlyMap<string, SessionStateReadV1<AgentStateWithTaskFacts>>;
 
-function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts {
+export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts {
   return {
+    sessionId: state.sessionId,
     lifecycle: state.lifecycle,
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
+    pieceFacts: readPieceAgentFacts({ ...state.workStatus, settled: state.settled }),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.taskClaimFacts === undefined ? {} : { taskClaimFacts: state.taskClaimFacts }),
+    ...(state.hasExplicitStopHold === undefined ? {} : { hasExplicitStopHold: state.hasExplicitStopHold }),
   };
+}
+
+export function readTriageStartedTaskGroup(
+  claim: Readonly<{ attemptBinding: Readonly<{ sessionId: string }>; claimedAt?: number }> | undefined,
+  states: readonly AgentStateWithTaskFacts[] | undefined,
+  readiness: PieceGroupInput['readiness'],
+): PieceGroup | null {
+  if (claim?.claimedAt === undefined || states === undefined) return null;
+  // The admitted claimant supplies the attempt facts; another linked Session can still be working or asking.
+  const taker = states.find(state => state.sessionId === claim.attemptBinding.sessionId);
+  if (taker === undefined) return null;
+  const agent = readTriageEntryAgentStateV1(states) ?? states[0];
+  const failed = taker.lifecycle === 'failed' || taker.operational === 'failed';
+  const stopped = taker.hasExplicitStopHold === true || taker.lifecycle === 'cancelled';
+  return resolvePieceGroup({
+    state: 'started',
+    readiness,
+    resting: taker.pieceFacts.resting,
+    held: taker.pieceFacts.held,
+    running: states.some(state => state.pieceFacts.running === true),
+    questionWaiting: agent?.taskClaimFacts?.questionPending === true
+      || agent?.operational === 'permission_required' || agent?.operational === 'action_required',
+    lastAttempt: failed ? 'failed' : stopped ? 'stopped' : undefined,
+  });
 }
 
 /** Only the Agents lens says what a Session is about, so a renamed Session re-renders no other list. */
@@ -118,7 +148,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   /** Per-source pass numbers (`TriageListWindowSnapshotV1.sourcePasses`); when present, each entry keys on its own source's pass. */
   sourceAcquisitions?: Readonly<Partial<Record<string, unknown>>>;
   active: boolean;
-  /** Pause new list-level session-link reads while a detail view is open, retaining already-loaded links. */
+  /** Pause requested link reads while detail is open. Admitted projection links still apply. */
   pauseLinkReads?: boolean;
   /** The list says what each Session is about (the Agents lens). */
   withSessionTitle?: boolean;
@@ -133,7 +163,14 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   agentStates: ReadonlyMap<string, readonly TriageAgentStateV1[]>;
   /** Relationship truth survives unreadable or stopped Session activity. */
   linkedSessions: LinksByEntry;
+  sessionReads: TriageListSessionReads;
+  readStartedTaskGroup(key: string, readiness: PieceGroupInput['readiness']): PieceGroup | null;
   releasedClaims: ReadonlyMap<string, TriageReleasedTaskClaimV1>;
+  /** Use only children from the caller's authorized relations. Undefined means no admitted claim observation. */
+  readClaimActivity(entryRef: TriageEntryRefV1): Readonly<{
+    claim: NonNullable<InternalTaskListProjection['entries'][number]['claim']>;
+    activity: TriageTaskClaimActivityV1;
+  }> | undefined;
   linksStatus: LinkRead['status'];
   incomplete: boolean;
   unavailable: boolean;
@@ -207,7 +244,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   const [demand, setDemand] = useState(0);
 
   useEffect(() => {
-    if (!input.active || input.pauseLinkReads === true) return;
+    if (!input.active) return;
     if (keys.length === 0) {
       setRead((previous) => (previous.owner === owner && previous.status === 'ready' && previous.links.size === 0
         ? previous
@@ -231,12 +268,14 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     }
     const cancellation = new AbortController();
     const entries = new Map(entryRefsRef.current.map((entryRef) => [triageEntryRowKey(entryRef), entryRef]));
-    // Links already read stay the answer while they are re-read (last known good); only a read that has not
-    // answered yet, or one that failed, says it is reading.
-    setRead((previous) => previous.owner !== owner ? { owner, links: new Map(), status: 'reading', linkedReadFailed: false }
-      : (previous.status === 'ready' || previous.status === 'reading'
-      ? previous
-      : { ...previous, status: 'reading' }));
+    if (input.pauseLinkReads !== true) {
+      // Links already read stay the answer while they are re-read (last known good); only a read that has not
+      // answered yet, or one that failed, says it is reading.
+      setRead((previous) => previous.owner !== owner ? { owner, links: new Map(), status: 'reading', linkedReadFailed: false }
+        : (previous.status === 'ready' || previous.status === 'reading'
+          ? previous
+          : { ...previous, status: 'reading' }));
+    }
     void (async () => {
       const links = new Map<string, string[]>();
       // Null means the batch itself could not be read. A parsed batch instead
@@ -244,7 +283,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
       let failedEntries: ReadonlySet<string> | null = null;
       let performedRead = false;
       try {
-        if (demand === 0 && shared?.inFlight?.readKey === readKey) {
+        if (input.pauseLinkReads !== true && demand === 0 && shared?.inFlight?.readKey === readKey) {
           const joined = await shared.inFlight.promise;
           throwIfAborted(cancellation.signal);
           completedReadRef.current = { owner, readKey, demand, links: joined };
@@ -266,6 +305,8 @@ export function useTriageListSessionActivityV1(input: Readonly<{
                 failure: currentTaskProjection.failure ?? INTERNAL_TASK_DATA_UNAVAILABLE_V1 } }] } });
           } else selected.push({ entryRef, ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }) });
         }
+        const deferred = input.pauseLinkReads === true && selected.length > 0;
+        if (deferred && projected.length === 0) return;
         const runRead = async (): Promise<LinksByEntry> => {
           const entryState = shared ?? localEntryStateRef.current!;
           const currentSourceAcquisitions = sourceAcquisitionsRef.current;
@@ -287,7 +328,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           const missing: Array<Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>> = [];
           const missingAcquisitionByScopeKey = new Map<string, string>();
           const canReusePerEntry = demand === 0;
-          for (const selection of selected) {
+          for (const selection of deferred ? [] : selected) {
             const key = triageEntryRowKey(selection.entryRef);
             const scopeKey = entryScopeKey(selection.entryRef, selection.sourceInstanceId);
             const entryAcqKey = entryAcquisitionKeyFor(selection.sourceInstanceId, currentSourceAcquisitions, input.acquisition);
@@ -401,7 +442,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           return links;
         };
         const promise = runRead();
-        if (shared !== null) shared.inFlight = { readKey, promise };
+        if (!deferred && shared !== null) shared.inFlight = { readKey, promise };
         let resolved: LinksByEntry;
         try {
           resolved = await promise;
@@ -409,6 +450,13 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           if (shared?.inFlight?.promise === promise) shared.inFlight = null;
         }
         throwIfAborted(cancellation.signal);
+        if (deferred) {
+          // Apply the projected answers without marking the deferred requests complete.
+          setRead(previous => previous.owner === owner
+            ? projectLinkRead(previous, owner, new Map([...previous.links, ...resolved]), previous.status, previous.linkedReadFailed)
+            : projectLinkRead(previous, owner, resolved, 'reading'));
+          return;
+        }
         completedReadRef.current = { owner, readKey, demand, links: resolved };
         if (shared !== null) shared.completed = { readKey, links: resolved };
         setRead(previous => projectLinkRead(previous, owner, resolved, 'ready'));
@@ -463,6 +511,11 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     [displayedSessionIds, observedClaims]);
   const { sessions, refresh: refreshSessions } = useSessionStates(input.active ? sessionIds : EMPTY_SESSION_IDS, { includeActivity: false,
     select: input.withSessionTitle === true ? selectAgentStateWithTitle : selectAgentState });
+  const readClaimActivity = useCallback((entryRef: TriageEntryRefV1) => {
+    const claim = observedClaims.get(triageEntryRowKey(entryRef));
+    if (claim === undefined) return undefined;
+    return { claim, activity: readTriageTaskClaimActivityV1(claim, sessions.get(claim.attemptBinding.sessionId)?.state ?? undefined) };
+  }, [observedClaims, sessions]);
   const previousReleased = useRef<ReadonlyMap<string, TriageReleasedTaskClaimV1>>(new Map());
   const releasedClaims = useMemo(() => {
     const released = new Map<string, TriageReleasedTaskClaimV1>();
@@ -483,10 +536,10 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     else setDemand((value) => value + 1);
     refreshSessions();
   }, [refreshSessions, input.refreshList]);
-  const previousAgentStates = useRef<ReadonlyMap<string, readonly TriageAgentStateV1[]>>(new Map());
+  const previousAgentStates = useRef<ReadonlyMap<string, readonly AgentStateWithTaskFacts[]>>(new Map());
   const agentStates = useMemo(() => {
     const previous = previousAgentStates.current;
-    const byEntry = new Map<string, readonly TriageAgentStateV1[]>();
+    const byEntry = new Map<string, readonly AgentStateWithTaskFacts[]>();
     for (const key of keys) {
       const states = (currentRead.links.get(key) ?? []).flatMap((id) => {
         const state = sessions.get(id)?.state;
@@ -502,6 +555,8 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     previousAgentStates.current = byEntry;
     return byEntry;
   }, [keysIdentity, currentRead.links, sessions]);
+  const readStartedTaskGroup = useCallback((key: string, readiness: PieceGroupInput['readiness']) =>
+    readTriageStartedTaskGroup(observedClaims.get(key), agentStates.get(key), readiness), [agentStates, observedClaims]);
   // Failed enumeration cannot establish that any listed row has a link. Only
   // known linked Sessions can have unreadable activity; empty rows stay quiet.
   const unavailable = currentRead.linkedReadFailed || displayedSessionIds.some((id) => {
@@ -518,11 +573,14 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   return useMemo(() => ({
     agentStates,
     linkedSessions: currentRead.links,
+    sessionReads: sessions,
+    readStartedTaskGroup,
     releasedClaims,
+    readClaimActivity,
     linksStatus: currentRead.status,
     incomplete,
     unavailable,
     unreachable,
     retry,
-  }), [agentStates, incomplete, currentRead.links, currentRead.status, releasedClaims, unavailable, unreachable, retry]);
+  }), [agentStates, incomplete, currentRead.links, currentRead.status, releasedClaims, readClaimActivity, readStartedTaskGroup, sessions, unavailable, unreachable, retry]);
 }

@@ -7,6 +7,10 @@ import {
 } from '@/sync/domains/session/sessionAddress';
 
 import type { CommittedMessageActionId } from '../messageActions/useCommittedMessageActions';
+import type { MESSAGE_REACTORS_ACTION } from '../reactions/messageReactorPresentation';
+
+/** The containing transcript's address, including for rows rendered from an ancestor Session. */
+export const TranscriptMessageCursorAddressContext = React.createContext<SessionAddress | null>(null);
 
 /**
  * The keyboard message cursor (#1031): which committed user or agent message holds the transcript's keyboard
@@ -23,7 +27,7 @@ export type TranscriptMessageCursorTarget = Readonly<{
 /** Committed actions with a keyboard command on the focused message. */
 export type TranscriptMessageCursorActionId = Exclude<
   CommittedMessageActionId,
-  'plugins' | 'react' | 'showSteps'
+  'plugins' | 'react' | typeof MESSAGE_REACTORS_ACTION.id | 'showSteps'
 >;
 
 export const TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS = {

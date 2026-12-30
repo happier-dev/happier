@@ -28,7 +28,7 @@ import { EMAIL_CONFIG_SCHEMA, EMAIL_SETUP_INPUT_SCHEMA, EMAIL_STORED_CONFIG_SCHE
 import { normalizeEmailAddress } from './email/address.js';
 import { emailThreadKey, emptyParsedEmail, isEmailMessageParseError, parseEmail, type ParsedEmail } from './email/parse.js';
 import { classifyEmailActor, evaluateEmailTrust } from './email/trust.js';
-import { composeEmail, emailDeliveryMessageId } from './email/compose.js';
+import { composeEmail, emailDeliveryMessageId, isEmailDeliveryMessageId } from './email/compose.js';
 import { readEmailTransport, type EmailTransportContribution } from './transportInvocation.js';
 import { projectEmailObservation } from './email/observation.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
@@ -67,13 +67,28 @@ export async function fetchMail(ref: string, config: EmailConfig, request: Conve
 export function inboundEmailContentOptions(config: EmailConfig, bindings: ConversationPollInputV1['bindings']): Parameters<typeof parseEmail>[1] {
   return {
     ...config,
-    knownThread: identity => bindings?.some(binding => binding.endpoint.kind === 'thread'
-      && binding.endpoint.id === emailThreadKey(identity) && binding.endpoint.parentId === config.mailbox
-      && (identity.messageId === null || !binding.excludedMessageIds?.includes(identity.messageId))) ?? false,
+    knownThread: identity => bindings?.some(binding => (
+      (binding.endpoint.kind === 'thread' && binding.endpoint.id === emailThreadKey(identity)
+        && binding.endpoint.parentId === config.mailbox)
+      || (binding.endpoint.kind === 'direct' && binding.endpoint.id === config.mailbox && isEmailDeliveryMessageId(identity.inReplyTo, config.mailbox))
+    ) && (identity.messageId === null || !binding.excludedMessageIds?.includes(identity.messageId))) ?? false,
   };
 }
 
-export async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
+export async function parseInboundEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
+  context: PluginInvocationContext): Promise<ParsedEmail | PluginError> {
+  return runEmailParser(async () => {
+    try {
+      return await parseEmail(raw, options);
+    } catch (error) {
+      if (!isEmailMessageParseError(error)) throw error;
+      context.services.logger?.warn('[Email] skipping broken email message', { code: 'email_message_parse_failed' });
+      return emptyParsedEmail();
+    }
+  }, context);
+}
+
+async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
   context: PluginInvocationContext): Promise<ParsedEmail | PluginError> {
   return runEmailParser(() => parseEmail(raw, options), context);
 }
@@ -97,15 +112,20 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   assertConversationChannelsCoreCallerV1(context);
   context.signal.throwIfAborted();
   const setup = EMAIL_SETUP_INPUT_SCHEMA.parse(input);
+  const { trustStrategy } = setup;
   const mailbox = normalizeEmailAddress(setup.mailbox);
   if (mailbox === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one mailbox address.' });
   const { credentialRef, resendReceivingAddress: receivingAddressInput, ...fields } = setup;
-  const resendReceivingAddress = receivingAddressInput === undefined ? undefined : normalizeEmailAddress(receivingAddressInput);
+  const resendReceivingAddress = receivingAddressInput?.trim() ? normalizeEmailAddress(receivingAddressInput) : undefined;
   if (resendReceivingAddress === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one Resend receiving address.' });
   const config = EMAIL_CONFIG_SCHEMA.parse({ ...fields, mailbox,
     ...(resendReceivingAddress === undefined ? {} : { resendReceivingAddress }),
     transport: setup.transport ?? { pluginId: EMAIL_CHANNEL_PLUGIN_ID, contributionId: 'imap-smtp' },
-    transportConfig: setup.transportConfig ?? {} });
+    transportConfig: setup.transportConfig ?? {},
+    trustStrategy: trustStrategy.kind === 'exchangeOrganization'
+      ? { kind: trustStrategy.kind, authSource: trustStrategy.authSource }
+      : { kind: trustStrategy.kind, authservId: trustStrategy.authservId },
+  });
   if (config.resendInbound && (credentialRef.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID
     || credentialRef.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID)) {
     throw new PluginError({ code: 'email_configuration_invalid', message: 'Select the Email IMAP + SMTP Connected Account that holds the Resend API key.' });
@@ -119,7 +139,8 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   }
   return ConversationProviderSetupOutcomeV1Schema.parse({
     v: 1, credentialRef, providerConnectionKey: `email:${mailbox}`, providerConfigVersion: 1,
-    providerConfig: config, integrationPrincipal: { id: mailbox, label: mailbox },
+    providerConfig: config, canonicalSetupInput: { ...config, credentialRef },
+    integrationPrincipal: { id: mailbox, label: mailbox },
     ...(config.resendInbound ? {
       supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
       overlapSafety: 'safe', replayContinuity: 'none',
@@ -224,19 +245,8 @@ export async function pollEmailObservations(input: unknown, context: PluginInvoc
   const observations: Array<Extract<ConversationPollResultV1, { kind: 'batch' }>['observations'][number]> = [];
   const missingMarkerSenders: Array<{ endpoint: ConversationResolvedEndpointV1; principalId: string }> = [];
   const processRawMessage = async (ref: string, rawBytes: Buffer, receivedAtMs: number): Promise<void> => {
-    let mail: ParsedEmail;
-    try {
-      mail = await parseEmail(rawBytes, contentOptions);
-    } catch (error) {
-      if (isEmailMessageParseError(error)) {
-        context.services.logger?.warn('[Email] skipping broken email message in poll batch', { code: 'email_message_parse_failed' });
-        mail = emptyParsedEmail();
-      } else {
-        const parsedError = await runEmailParser(async () => { throw error; }, context);
-        if (isPluginError(parsedError)) throw parsedError;
-        throw error;
-      }
-    }
+    const mail = await parseInboundEmail(rawBytes, contentOptions, context);
+    if (isPluginError(mail)) throw mail;
     const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
     const { entry, actor, endpointId } = projectEmailObservation({ mail, mailbox: config.mailbox, trust,
       receivedAtMs, fallbackMessageId: ref, transport: { kind: 'poll' } });

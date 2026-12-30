@@ -10,6 +10,11 @@ import { createSessionActionTarget } from '@/components/sessions/actions/session
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { resolveSessionPersonalAttentionForViewer } from '../readState/sessionViewerAttention';
 import { readUiSessionAwarenessWorkStatus } from '../attention/runtimePresentation';
+import { parsePlainSessionAgentStateResult } from '../parsePlainSessionPayload';
+import { encodeBase64 } from '@/encryption/base64';
+import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
+import { EncryptionCache } from '@/sync/encryption/encryptionCache';
+import { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 
 describe('UI Session awareness acquisition adapter', () => {
     it('keeps completed progress in Action output after the row badge is read', () => {
@@ -103,26 +108,55 @@ describe('UI Session awareness acquisition adapter', () => {
         expect(projectUiSessionAwareness(newerRow, 1_001, { presentationSource: newerSource }))
             .not.toHaveProperty('workStatus');
     });
-    it.each(['opened', 'row'] as const)("shows the status note a Session's own process keeps for its person (%s)", shape => {
-        const opened = (work: object, agentState: ReturnType<typeof createSessionFixture>['agentState']) => createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000,
-            agentStateVersion: 4, agentState, metadata: { path: '/work', host: 'host', work } });
-        const shown = (session: ReturnType<typeof opened>) => {
+    it('drops a retry the current row has cleared while an older opened Session still holds it', () => {
+        const metadata = { path: '/work', host: 'host' };
+        const opened = (metadataVersion: number, retrying: boolean) => createSessionFixture({ encryptionMode: 'plain',
+            active: true, presence: 'online', activeAt: 1_000, thinking: true, thinkingAt: 1_000, metadataVersion, metadata: { ...metadata,
+                ...(retrying ? { sessionTurnProgressV1: { turnId: 'turn', phase: 'retrying' as const, attempt: 3, reason: 'connection_failed' as const } } : {}) } });
+        const base = opened(1, true);
+        const project = (session: typeof base) => {
+            const row = buildSessionListRenderableFromSession(session, undefined, []);
+            return projectUiSessionAwareness(row, 1_001,
+                { presentationSource: createSessionListPresentationSource(row, { baseSession: base }) }).turnRetry;
+        };
+        expect(project(base)).toMatchObject({ attempt: 3, reason: 'connection_failed' });
+        expect(project(opened(2, false))).toBeUndefined();
+    });
+    it.each(['plain', 'e2ee'] as const)("shows and clears the Session's stored Agent status in the row and open Session (%s)", async mode => {
+        const crypto = new SecretBoxEncryption(new Uint8Array(32).fill(7));
+        const cipher = new SessionEncryption('status-session', crypto, new EncryptionCache());
+        const open = async (version: number, stored: object, work: object = {}) => {
+            const result = mode === 'plain'
+                ? parsePlainSessionAgentStateResult(JSON.stringify(stored))
+                : await cipher.decryptAgentStateResult(version, encodeBase64((await crypto.encrypt([stored]))[0]));
+            if (result.status !== 'available') throw new Error('Expected the Agent state to open');
+            return createSessionFixture({ id: 'status-session', encryptionMode: mode, active: true, activeAt: 1_000,
+                agentStateVersion: version, agentState: result.value, metadata: { path: '/work', host: 'host', work } });
+        };
+        const shown = (session: Awaited<ReturnType<typeof open>>, shape: 'opened' | 'row') => {
             const row = buildSessionListRenderableFromSession(session, undefined, []);
             const subject = shape === 'opened' ? session : row;
             const { nowLine, nowLineKind, progress } = projectUiSessionAwareness(subject, 1_001,
                 shape === 'opened' ? undefined : { presentationSource: createSessionListPresentationSource(row, { baseSession: session }) });
-            const { canClearStatus } = createSessionActionTarget({ session: subject,
-                ownerSession: session, serverId: 'home' });
+            const { canClearStatus } = createSessionActionTarget({ session: subject, ownerSession: session, serverId: 'home' });
             return { nowLine, nowLineKind, progress: progress && [progress.done, progress.total], canClearStatus };
         };
-        const agentState = writeSessionAgentStatusV1(writeSessionAgentStatusV1({},
+        const status = writeSessionAgentStatusV1(writeSessionAgentStatusV1({ controlledByUser: true, sessionAgentStatusV1: {} },
             { fieldId: 'display.statusReason', value: 'Waiting for the build' }, 20),
             { fieldId: 'display.statusProgress', value: { done: 1, total: 3 } }, 20);
-        expect(shown(opened({}, agentState))).toEqual({ nowLine: 'Waiting for the build', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });
-        expect(shown(opened({ statusReason: 'By hand', statusReasonSetAt: 30 }, agentState)))
-            .toEqual({ nowLine: 'By hand', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });
-        expect(shown(opened({ statusReasonSetAt: 30, statusProgressSetAt: 30 }, agentState))).toMatchObject({ canClearStatus: false });
-        expect(shown(opened({ statusReasonSetAt: 30, statusProgressSetAt: 30 }, agentState)).nowLine).toBeUndefined();
+        const initial = await open(4, status);
+        const malformed = await open(5, { ...status, sessionAgentStatusV1: {
+            ...status.sessionAgentStatusV1, statusProgress: { value: 'broken', setAt: 21 },
+        } });
+        const ownerNote = await open(6, status, { statusReason: 'By hand', statusReasonSetAt: 30 });
+        const ownerClear = await open(7, status, { statusReasonSetAt: 31, statusProgressSetAt: 31 });
+        expect(malformed.agentState?.controlledByUser).toBe(true);
+        for (const shape of ['opened', 'row'] as const) {
+            expect(shown(initial, shape)).toEqual({ nowLine: 'Waiting for the build', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });
+            expect(shown(malformed, shape)).toMatchObject({ nowLine: 'Waiting for the build', progress: undefined });
+            expect(shown(ownerNote, shape)).toEqual({ nowLine: 'By hand', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });
+            expect(shown(ownerClear, shape)).toMatchObject({ nowLine: undefined, progress: undefined, canClearStatus: false });
+        }
     });
 
     it('keeps canonical current work in the compact row without retaining work history', () => {

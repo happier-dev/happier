@@ -8,6 +8,7 @@ import {
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
 
+import { SavedSshHostNotice } from '@/components/onboarding/checklists/remoteSsh/SavedSshHostNotice';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -61,7 +62,11 @@ export function useAddHomeSheetSlots() {
   const [place, setPlace] = React.useState<ServerHomePlace>('thisComputer');
   // The way the person signed in to the Home just added, for the result's facts.
   const [signedInWith, setSignedInWith] = React.useState<string | null>(null);
+  // What an SSH set-up could not do to its saved host, for the result: the set-up's own pane is gone by then.
+  const [savedHostNotice, setSavedHostNotice] = React.useState<string | null>(null);
   return {
+    savedHostNotice,
+    setSavedHostNotice,
     signedInWith,
     setSignedInWith,
     primary,
@@ -204,8 +209,11 @@ export function HomeAddFlowSheet(
   const primaryDisabled = slots.primary?.disabled === true;
   const primaryLoading = slots.primary?.loading === true;
   const sshChosen = step === 'where' && chosen === 'server_home.ssh';
+  // A Home just set up had no address page before its sign-in, so there is none to go back to.
+  const signInHasPrevious =
+    flow.pane.pane === 'home_sign_in' && flow.pane.address !== undefined;
   const hasBack =
-    step === 'sign_in' ||
+    (step === 'sign_in' && signInHasPrevious) ||
     (step === 'set_up' &&
       slots.setupBack !== null &&
       !slots.setupBack.hidden &&
@@ -266,12 +274,12 @@ export function HomeAddFlowSheet(
   const flowBack = React.useMemo(
     (): ModalCardFlowBack | undefined =>
       // Back holds still while the step's primary is running (a sign-in in flight).
-      step === 'sign_in'
+      step === 'sign_in' && signInHasPrevious
         ? { onPress: back, testID: `${testID}.back`, disabled: primaryLoading }
         : step === 'set_up' && setupBackPress
           ? { onPress: setupBackPress, testID: `${testID}.back`, disabled: primaryLoading }
           : undefined,
-    [back, primaryLoading, setupBackPress, step, testID],
+    [back, primaryLoading, setupBackPress, signInHasPrevious, step, testID],
   );
 
   // The Home by its name, which its answer can still bring; an unnamed Home by its host.
@@ -328,11 +336,12 @@ export function HomeAddFlowSheet(
         onFocusedHome={props.onFocusedHome}
         onShowAllHomes={props.onShowAllHomes}
         signedInWith={slots.signedInWith}
+        savedHostNotice={slots.savedHostNotice}
         gutter={gutter}
       />
     );
   }
-  if (step !== 'where') {
+  if (step === 'sign_in') {
     return (
       <View
         testID={`${testID}.${flow.pane.pane}`}
@@ -363,6 +372,8 @@ export function HomeAddFlowSheet(
           value={chosen}
           onChange={choose}
           options={options}
+          // An SSH set-up goes on in the same pane: the rows around it go, its form and its run stay.
+          detailOnly={step === 'set_up'}
         />
       </CorePluginUiPresentationScope>
       {paneUnderRows ? (
@@ -386,6 +397,7 @@ function AddHomeSheetResult(
     onFocusedHome?: () => void;
     onShowAllHomes?: () => void;
     signedInWith: string | null;
+    savedHostNotice: string | null;
     gutter: number;
   }>,
 ) {
@@ -476,6 +488,7 @@ function AddHomeSheetResult(
       {facts.length > 0 ? (
         <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
       ) : null}
+      <SavedSshHostNotice testID="add-home.saved-host-notice" notice={props.savedHostNotice} />
       <ConnectedHomeActionFailure failure={failure} />
     </View>
   );

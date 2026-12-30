@@ -48,8 +48,8 @@ export const VoiceEndedPendingApproval = React.memo(function VoiceEndedPendingAp
 function PendingForAddress(props: Readonly<{ address: SessionAddress; testID: string }>) {
     const styles = stylesheet;
     const router = useRouter();
-    const { prompts } = useSessionPendingPrompts(props.address);
-    if (!prompts) return null;
+    const { unanswered } = useSessionPendingPrompts(props.address);
+    if (!unanswered) return null;
     return (
         <View testID={props.testID} style={styles.row} accessibilityLiveRegion="polite">
             <VoiceStatusCell kind="needs_you" size={14} />

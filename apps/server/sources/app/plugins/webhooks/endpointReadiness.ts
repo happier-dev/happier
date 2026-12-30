@@ -26,12 +26,11 @@ export type PluginWebhookEndpointBindingAvailabilityV1 =
 export type PluginWebhookEndpointReadinessFactsV1 = PluginWebhookEndpointBindingFactsV1 & Readonly<{
     /**
      * The one durable provider-confirmation fact, written by the delivery owner
-     * when this binding admits a signature-verified provider delivery under the
-     * route's *current* credential, and cleared again by credential rotation.
+     * when this binding admits a provider delivery authenticated by the current
+     * credential or capability URL, and cleared again by credential rotation.
      */
     providerConfirmedAt: Date | null;
-    /** Capability URLs require no provider signature/confirmation setup. */
-    receiptOnly?: boolean;
+    handlerActionId: string | null;
     /**
      * Response-scoped: an ensure rejoin can no longer return the one-time
      * generated secret its creating response disclosed, so provider setup
@@ -66,10 +65,10 @@ export function projectPluginWebhookEndpointBindingAvailabilityV1(
 /**
  * The single readiness decision for a generic webhook endpoint binding.
  *
- * `ensure` (create and rejoin), `read`, and the Account status projection all
- * derive readiness here, so an enabled endpoint is never presented as a
- * working delivery path before a verified provider delivery proved the current
- * credential. It layers provider-setup attention on top of the one binding
+ * Ensure, read, correspondence, and Account status all derive readiness here.
+ * An available handler endpoint needs an accepted delivery; an address Happier
+ * registered with an MCP server itself is confirmed by that registration. An
+ * available receipt-only endpoint is ready immediately. This layers provider setup on the binding
  * availability projection that feature attachment also consumes, so no
  * Automation, Channel, or UI consumer keeps a second readiness rule.
  */
@@ -78,7 +77,7 @@ export function projectPluginWebhookEndpointReadinessV1(
 ): PluginWebhookEndpointReadinessV1 {
     const availability = projectPluginWebhookEndpointBindingAvailabilityV1(facts);
     if (availability !== "available") return availability;
-    if (facts.receiptOnly || facts.providerConfirmedAt !== null) return "ready";
+    if (facts.handlerActionId === null || facts.providerConfirmedAt !== null) return "ready";
     return facts.oneTimeCredentialDisclosureLost
         ? "credentialDisclosureLost"
         : "providerConfirmationRequired";

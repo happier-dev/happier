@@ -11,6 +11,7 @@ import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLay
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import type { CapabilityEnableApprovalSnapshot } from './capabilityEnableApprovalModel';
 
@@ -95,17 +96,27 @@ export function describeCapabilityEnableSettled(
           testID: 'capability-enable-retry-always',
         },
       };
-    case 'session_allowed':
+    case 'session_undone':
       return {
         tone: 'allowed',
         text: allowed,
-        meta: input.timing,
+        meta: t('capabilities.session.ask.undone'),
+        action: null,
+      };
+    case 'session_allowed': {
+      const failure = input.snapshot?.failure;
+      const rejectionMessage = failure ? resolveActionExecutionFailureMessage(failure, t('common.requestFailed'), { closedCodesOnly: true }) ?? t('common.requestFailed') : null;
+      return {
+        tone: failure ? 'save_failed' : 'allowed',
+        text: allowed,
+        meta: rejectionMessage ?? input.timing,
         action: {
           label: t('capabilities.session.ask.undo'),
           run: input.undoSession,
           testID: 'capability-enable-undo-session',
         },
       };
+    }
     case 'rejected':
       return {
         tone: 'declined',
@@ -122,7 +133,7 @@ export function describeCapabilityEnableSettled(
     default:
       break;
   }
-  // Decided on another device or by an earlier view of this request: the durable answer, without local Undo.
+  // Decided on another device or before a reload here: the durable answer, without local Undo.
   if (input.approvalStatus === 'open') return null;
   if (input.approvalStatus === 'canceled') {
     // Only the request's own outcome: whether the item is on now is not this historical card's to say.
@@ -137,7 +148,7 @@ export function describeCapabilityEnableSettled(
     return {
       tone: 'declined',
       text: t('capabilities.session.ask.notNow'),
-      meta: t('capabilities.session.ask.answeredElsewhere'),
+      meta: t('pendingNavigation.answeredElsewhere'),
       action: null,
     };
   }
@@ -154,7 +165,7 @@ export function describeCapabilityEnableSettled(
   return {
     tone: 'allowed',
     text: allowed,
-    meta: t('capabilities.session.ask.answeredElsewhere'),
+    meta: t('pendingNavigation.answeredElsewhere'),
     action: null,
   };
 }

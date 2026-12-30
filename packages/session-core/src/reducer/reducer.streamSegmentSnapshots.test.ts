@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { buildMessageRouteId } from '../messages/messageRouteIds.js';
 import { createReducer, reducer } from './reducer.js';
+import { applyReducedMessages } from '../transcript/orderedMessages.js';
 
 import type { NormalizedMessage } from "../raw/index.js";
 
@@ -17,6 +19,31 @@ function buildStreamSegmentMeta(opts: { segmentKind: 'assistant' | 'thinking'; u
 }
 
 describe('reducer (stream segment snapshots)', () => {
+  it('removes a retracted assistant draft from the live and reopened transcript', () => {
+    const state = createReducer();
+    const draft: NormalizedMessage = {
+      id: 'assistant-segment-1', localId: 'assistant-segment-1', createdAt: 1_000,
+      role: 'agent', isSidechain: false,
+      content: [{ type: 'text', text: 'Cut draft', uuid: 'segment', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 1_000 }) as NormalizedMessage['meta'],
+    };
+    const streamed = reducer(state, [draft], null);
+    const live = applyReducedMessages({ messagesById: {}, messageIdsOldestFirst: [] }, streamed.messages);
+    expect(live.messageIdsOldestFirst).toHaveLength(1);
+    const removed: NormalizedMessage = {
+      ...draft, id: 'stored', seq: 7, isAuthoritativeUpdate: true,
+      meta: { happierStreamSegmentV1: {
+        ...buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 2_000 }).happierStreamSegmentV1,
+        segmentState: 'complete', sourceMessageId: 'provider-answer', textGeneration: 1,
+      } },
+      content: [{ type: 'text', text: '', uuid: 'segment', parentUUID: null }],
+    };
+    const update = reducer(state, [removed], null);
+    expect(applyReducedMessages(live, update.messages, update.removedRootMessageIds).messageIdsOldestFirst).toEqual([]);
+    expect(reducer(createReducer(), [removed], null).messages).toEqual([]);
+    expect(reducer(state, [draft], null).messages).toEqual([]);
+  });
+
   it('upserts assistant stream segments by localId and replaces snapshot text', () => {
     const state = createReducer();
 
@@ -141,12 +168,70 @@ describe('reducer (stream segment snapshots)', () => {
       const live = reducer(state, [segment(null, 'Hello world', 2_000)], null).messages;
       expect(live).toHaveLength(1);
 
-      // The stored row carries older text; only its place is news, and only once.
       const stored = reducer(state, [segment(7, 'Hello', 1_500)], null).messages;
-      expect(stored).toEqual([{ ...live[0], seq: 7 }]);
+      expect(stored).toEqual([{ ...live[0], seq: 7, realID: 'stored-1' }]);
       expect(reducer(state, [segment(7, 'Hello', 1_500)], null).messages).toEqual([]);
     },
   );
+
+  it('routes an unchanged streamed reply to its stored row for reactions and repair', () => {
+    const state = createReducer();
+    const live: NormalizedMessage = {
+      id: 'assistant-segment-1', localId: 'assistant-segment-1', createdAt: 1_000,
+      role: 'agent', isSidechain: false,
+      content: [{ type: 'text', text: 'Hello', uuid: 'segment', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 1_000 }) as NormalizedMessage['meta'],
+    };
+    const first = reducer(state, [live], null).messages[0];
+    const stored = { ...live, id: 'stored', seq: 7 };
+    const committed = reducer(state, [stored], null).messages;
+    expect(committed).toEqual([{ ...first, seq: 7, realID: 'stored' }]);
+    expect(buildMessageRouteId(committed[0]!)).toBe('server:stored');
+
+    const frame = {
+      ...live,
+      content: [{ type: 'text' as const, text: 'Hello again', uuid: 'segment', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 1_100 }) as NormalizedMessage['meta'],
+    };
+    const continued = reducer(state, [frame], null).messages;
+    expect(continued).toMatchObject([{ id: first?.id, seq: 7, realID: 'stored', text: 'Hello again' }]);
+    expect(buildMessageRouteId(continued[0]!)).toBe('server:stored');
+
+    const repaired = {
+      ...stored, isAuthoritativeUpdate: true,
+      content: [{ type: 'text' as const, text: 'Corrected', uuid: 'segment', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 1_200 }) as NormalizedMessage['meta'],
+    };
+    expect(reducer(state, [repaired], null).messages)
+      .toMatchObject([{ id: first?.id, seq: 7, realID: 'stored', text: 'Corrected' }]);
+    expect(state.messages.size).toBe(1);
+  });
+
+  it('does not publish an older authoritative checkpoint over live text', () => {
+    const state = createReducer();
+    const segment = (id: string, text: string, updatedAtMs: number): NormalizedMessage => ({
+      id, localId: 'assistant-segment-1', createdAt: 1_000,
+      role: 'agent', isSidechain: false,
+      content: [{ type: 'text', text, uuid: 'segment', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs }) as NormalizedMessage['meta'],
+    });
+    reducer(state, [segment('assistant-segment-1', 'Hello', 1_000)], null);
+    reducer(state, [{ ...segment('stored', 'Hello', 1_000), seq: 7 }], null);
+    const [live] = reducer(state, [segment('assistant-segment-1', 'Hello world and more', 3_000)], null).messages;
+    expect(live).toMatchObject({ realID: 'stored', seq: 7, text: 'Hello world and more' });
+
+    const late = reducer(state, [{
+      ...segment('stored', 'Hello world', 2_000), seq: 7, isAuthoritativeUpdate: true,
+    }], null);
+    expect(late.messages).toEqual([]);
+    expect(late.reducerStateChanged).toBeUndefined();
+    expect(state.messages.get(live!.id)?.text).toBe('Hello world and more');
+
+    const equal = reducer(state, [{
+      ...segment('stored', 'Hello world and more!', 3_000), seq: 7, isAuthoritativeUpdate: true,
+    }], null);
+    expect(equal.messages).toMatchObject([{ id: live!.id, text: 'Hello world and more!' }]);
+  });
 
   it('upserts thinking stream segments by localId and replaces snapshot text', () => {
     const state = createReducer();

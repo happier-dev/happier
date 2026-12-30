@@ -7,6 +7,7 @@ import { resolveToolTranscriptSidechainId } from '@/components/tools/shell/views
 import { sortTranscriptMessagesOldestFirst, type Message, type ToolCall } from "@happier-dev/session-core/messages";
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 
+import { readToolCallFinishedAtMs, readToolCallStartedAtMs } from '../toolCallActivityTimestamps';
 import type { SessionSubagentStatus } from '../types';
 import { deriveTranscriptExecutionRunStatus } from './executionRunSubagentStatus';
 import { deriveExplicitlyStoppedExecutionRunIds } from './executionRunTranscriptSignals';
@@ -177,9 +178,9 @@ export function deriveTranscriptExecutionRunStateIndex(
             runClass: fields.runClass ?? current?.runClass ?? null,
             ioMode: fields.ioMode ?? current?.ioMode ?? null,
             launchOrigin: fields.launchOrigin ?? current?.launchOrigin ?? null,
-            startedAtMs: current?.startedAtMs ?? toolMessage.createdAt,
+            startedAtMs: current?.startedAtMs ?? readToolCallStartedAtMs(toolMessage) ?? undefined,
             updatedAtMs: typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.updatedAtMs,
-            finishedAtMs: nextStatus === 'running' ? undefined : (typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.finishedAtMs),
+            finishedAtMs: nextStatus === 'running' ? undefined : readToolCallFinishedAtMs(toolMessage) ?? current?.finishedAtMs,
         });
     }
 

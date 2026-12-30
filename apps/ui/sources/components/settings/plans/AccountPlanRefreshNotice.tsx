@@ -10,7 +10,7 @@ import { refreshAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-const timeOptions: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
+const timeOptions: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
 
 export function AccountPlanRefreshNotice({ status, readAtMs }: Pick<AccountPlanEntry, 'status' | 'readAtMs'>) {
     if (status !== 'error' || readAtMs === null) return null;
@@ -22,7 +22,7 @@ export function AccountPlanRefreshNotice({ status, readAtMs }: Pick<AccountPlanE
                     <Text style={styles.message} accessibilityRole="alert" accessibilityLiveRegion="polite">
                         {t('planSurface.refreshFailedLine', { time: formatWithCachedDateTimeFormatter(readAtMs, undefined, timeOptions) })}
                     </Text>
-                    <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={refreshAccountPlan}
+                    <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={() => refreshAccountPlan()}
                         testID="account-plan-refresh-retry" />
                 </View>
             </BareSectionContent>

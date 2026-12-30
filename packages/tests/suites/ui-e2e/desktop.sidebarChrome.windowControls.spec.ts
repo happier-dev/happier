@@ -13,6 +13,7 @@ import {
   installFakeTauriDesktopBridge,
   readFakeTauriDesktopState,
 } from '../../src/testkit/uiE2e/fakeTauriDesktop';
+import { mutateUiE2eLocalSettings } from '../../src/testkit/uiE2e/localSettingsStorage';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 
@@ -189,6 +190,8 @@ test.describe('ui e2e: desktop sidebar chrome window controls', () => {
     test.setTimeout(300_000);
     if (!uiBaseUrl) throw new Error('missing ui base url');
     const syntheticSessionId = 'pets-overlay-tray-synthetic-session';
+    const syntheticHomeId = 'pets-overlay-tray-synthetic-home';
+    const address = { serverId: syntheticHomeId, sessionId: syntheticSessionId };
 
     await page.setViewportSize({ width: 800, height: 600 });
     await installFakeTauriDesktopBridge(page, {
@@ -196,19 +199,19 @@ test.describe('ui e2e: desktop sidebar chrome window controls', () => {
         currentWindowLabel: 'pet_overlay',
         desktopPetOverlayState: {
           activity: {
-            state: 'running',
-            reason: 'running',
+            state: 'needsYou',
+            address,
             sessionId: syntheticSessionId,
             trayItems: [{
-              id: `running:${syntheticSessionId}:e2e`,
-              dismissKey: `running:${syntheticSessionId}:e2e`,
+              id: `needsYou:${syntheticSessionId}:e2e`,
+              dismissKey: `needsYou:${syntheticSessionId}:e2e`,
+              address,
               sessionId: syntheticSessionId,
-              status: 'running',
-              priority: 10,
+              activity: 'needsYou',
               title: 'Synthetic pet overlay session',
               subtitle: null,
-              activityAtMs: null,
-              expiresAtMs: null,
+              contextLine: null,
+              accessibilityContext: null,
               actions: { open: true, dismiss: true, quickReply: true },
             }],
           },
@@ -218,7 +221,11 @@ test.describe('ui e2e: desktop sidebar chrome window controls', () => {
         updateAvailable: { version: '9.9.9' },
       },
     });
-    await gotoCommittedWithRetries(page, `${uiBaseUrl}/desktop/pet-overlay?happier_hmr=0&desktopPetOverlayWindow=1`, 180_000);
+    const overlayUrl = `${uiBaseUrl}/desktop/pet-overlay?happier_hmr=0&desktopPetOverlayWindow=1`;
+    await gotoCommittedWithRetries(page, overlayUrl, 180_000);
+    await expect(page.getByTestId('desktop-pet-overlay-root')).toHaveCount(1, { timeout: 120_000 });
+    await mutateUiE2eLocalSettings({ page, settingsPatch: { petsEnabledOverride: 'enabled' } });
+    await gotoCommittedWithRetries(page, overlayUrl, 180_000);
 
     await expect(page.getByTestId('desktop-pet-overlay-root')).toHaveCount(1, { timeout: 120_000 });
     await expect(page.getByTestId('desktop-window-controls-host')).toHaveCount(0);
@@ -235,12 +242,17 @@ test.describe('ui e2e: desktop sidebar chrome window controls', () => {
     const trayItem = page.getByTestId(`desktop-pet-overlay-tray-item-${syntheticSessionId}`);
     await expect(trayItem).toHaveCount(1, { timeout: 120_000 });
     await expect(trayItem).toHaveAttribute('data-pet-no-drag', 'true');
-    await trayItem.dispatchEvent('click');
+    await trayItem.click();
 
-    await expect.poll(async () => (
-      await readFakeTauriDesktopState(page)
-    ).invokeLog.some((entry) => entry.command === 'desktop_pet_overlay_show_main_window'), {
-      timeout: 120_000,
-    }).toBe(true);
+    const mainWindowRequests = async () => (await readFakeTauriDesktopState(page)).invokeLog
+      .filter((entry) => entry.command === 'desktop_pet_overlay_show_main_window');
+    await expect.poll(mainWindowRequests, { timeout: 120_000 }).toMatchObject([{
+      args: { payload: { reason: 'tray-action', targetServerId: syntheticHomeId, targetSessionId: syntheticSessionId } },
+    }]);
+
+    await trayItem.hover();
+    await page.getByTestId(`desktop-pet-overlay-tray-reply-action-${syntheticSessionId}`).click();
+    await expect(page.getByTestId(`desktop-pet-overlay-tray-reply-input-${syntheticSessionId}`)).toBeVisible();
+    expect(await mainWindowRequests()).toHaveLength(1);
   });
 });

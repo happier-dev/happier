@@ -190,6 +190,15 @@ function ProjectFilesReturnModal(
     }
   }, []);
 
+  const updateAppliedFiles = React.useCallback((paths: readonly string[], canFinish = true) => {
+    const applied = new Set([...appliedFiles, ...paths]);
+    if (canFinish && review?.paths.every((group) => group.files.every((file) => isSettled(file.path, applied)))) {
+      setPhase({ kind: 'applied', count: applied.size });
+      return;
+    }
+    setAppliedFiles(applied);
+  }, [appliedFiles, review]);
+
   const apply = React.useCallback(() => {
     if (!review || applyPaths.length === 0 || busy) return;
     setBusy('apply');
@@ -207,18 +216,11 @@ function ProjectFilesReturnModal(
           retainApplyFailure(outcome.failure);
           return;
         }
-        if (outcome.kind === 'conflicts') {
-          setAppliedFiles((current) => new Set([...current, ...outcome.result.appliedPaths]));
-          return;
-        }
-        setPhase({
-          kind: 'applied',
-          count: outcome.result.appliedPaths.length + appliedFiles.size,
-        });
+        updateAppliedFiles(outcome.result.appliedPaths, outcome.kind === 'applied');
       })(),
       { tag: 'ProjectFilesReturn.apply' },
     );
-  }, [appliedFiles.size, applyPaths, busy, context, retainApplyFailure, review, target]);
+  }, [applyPaths, busy, context, retainApplyFailure, review, target, updateAppliedFiles]);
 
   const takeSandboxVersion = React.useCallback(
     (path: string) => {
@@ -238,18 +240,12 @@ function ProjectFilesReturnModal(
             retainApplyFailure(outcome.failure);
             return;
           }
-          const applied = new Set([...appliedFiles, path]);
-          // The last file is back: nothing is left to apply, so the dialog says it is done.
-          if (review.paths.every((group) => group.files.every((file) => isSettled(file.path, applied)))) {
-            setPhase({ kind: 'applied', count: applied.size });
-            return;
-          }
-          setAppliedFiles(applied);
+          updateAppliedFiles([path]);
         })(),
         { tag: 'ProjectFilesReturn.useSandbox' },
       );
     },
-    [appliedFiles, busy, context, retainApplyFailure, review, target],
+    [busy, context, retainApplyFailure, review, target, updateAppliedFiles],
   );
 
   const footer = React.useMemo(

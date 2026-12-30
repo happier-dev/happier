@@ -10,7 +10,7 @@ export { readCurrentBundledPluginPublicationFailures, readAdmittedBundledPluginP
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/firstPartySourceRuntime';
-import { readGeneratedPluginUiArtifactsManifestSync, readGeneratedPluginCompiledAccountResourceIdsSync } from '@/plugins/install/ui/generatedArtifacts';
+import { bindBundledPluginCompiledAccountResourceIds, readGeneratedPluginUiArtifactsManifestSync } from '@/plugins/install/ui/generatedArtifacts';
 import { projectPluginManifestCompatibilityDiagnostic } from '../../../manifest/diagnostics';
 import type { BundledPluginPublicationFailure } from '@/plugins/validation/diagnostics/types';
 import * as generatedBundledPluginManifests from '../sources/generatedBundledPluginManifests';
@@ -227,9 +227,9 @@ export function loadBundledPluginLocatorResult(
         const generatedUiArtifactsManifest = installedPluginRootPath && pluginEnablementById?.[locator.pluginId]?.enabled !== false
             ? readGeneratedPluginUiArtifactsManifestSync(installedPluginRootPath)
             : null;
-        const compiledAccountResourceIds = installedPluginRootPath && generatedUiArtifactsManifest
+        const readCompiledAccountResourceIds = installedPluginRootPath && generatedUiArtifactsManifest
             && ingestion.manifest.contributes.resources.some(resource => isDynamicPluginResourceContributionV2(resource) && resource.execution?.target === 'account')
-            ? readGeneratedPluginCompiledAccountResourceIdsSync(installedPluginRootPath, locator.pluginId, 'bundled') : null;
+            ? bindBundledPluginCompiledAccountResourceIds(installedPluginRootPath, locator.pluginId) : undefined;
 
         loadedPlugins.push(Object.freeze({
             pluginId: locator.pluginId,
@@ -241,7 +241,7 @@ export function loadBundledPluginLocatorResult(
             ...(ingestion.diagnostics?.length ? { admissionDiagnostics: ingestion.diagnostics.map(projectPluginManifestCompatibilityDiagnostic) } : {}),
             sourceSpec: locator.sourceSpec,
             ...(generatedUiArtifactsManifest ? { generatedUiArtifactsManifest } : {}),
-            ...(compiledAccountResourceIds ? { compiledAccountResourceIds } : {}),
+            ...(readCompiledAccountResourceIds ? { readCompiledAccountResourceIds } : {}),
         }));
         } catch (error) {
             // Leaves out what this plugin declares. Code the CLI imports from its package was loaded before this.

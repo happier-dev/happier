@@ -29,19 +29,21 @@ export function githubIssueCommentOccurrenceId(repositoryId: string, commentId: 
   return `github:repository:${repositoryId}:issue-comment:${commentId}`;
 }
 
-export function projectGithubIssueCommentIngress({ config, issue, comment, transport, unsupportedEdit, repositoryWriteAccess }: Readonly<{
+export function projectGithubIssueCommentIngress({ config, issue, comment, transport, unsupportedEdit, authorEdit, repositoryWriteAccess }: Readonly<{
   config: GithubChannelProviderConfigV1;
   issue: GithubIssueRecordV1;
   comment: GithubIssueCommentRecordV1;
   transport: ConversationObservationV1['transport'] & { kind: 'poll' | 'webhook' };
   unsupportedEdit: boolean;
+  /** Set when the author's own change of a pull request comment is feedback of its own. */
+  authorEdit?: boolean;
   repositoryWriteAccess?: boolean | null;
 }>): ConversationNormalizedIngressV1 {
   const updatedAtMs = Date.parse(comment.updatedAtIso);
   const shell = {
     v: 1 as const,
-    occurrenceId: githubIssueCommentOccurrenceId(config.repository.repositoryId, comment.id),
-    occurredAt: Date.parse(comment.createdAtIso),
+    occurrenceId: `${githubIssueCommentOccurrenceId(config.repository.repositoryId, comment.id)}${authorEdit ? `:edit:${updatedAtMs}` : ''}`,
+    occurredAt: authorEdit ? updatedAtMs : Date.parse(comment.createdAtIso),
     transport,
     endpoint: {
       kind: issue.kind,

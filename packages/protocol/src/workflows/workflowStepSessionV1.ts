@@ -8,7 +8,7 @@ import {
 } from '../crypto/keyDerivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import type { RestrictedSessionBirthV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
-import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '../sessions/metadata/sessionMetadataEnvelopesV1.js';
+import { nameSessionInOwnerMetadataV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '../sessions/metadata/sessionMetadataEnvelopesV1.js';
 import type { SessionOwnerMetadataV1 } from '../sessions/metadata/sessionMetadataSchemasV1.js';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 
@@ -33,7 +33,8 @@ export function sealWorkflowStepSessionBirthV1(input: Readonly<{
         kem: input.kem, randomBytes }).encryptedDataKey,
       // Nobody else ever reads this key, so its frame doesn't follow the Account's own write rule.
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes,
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }), ownerMetadata: input.ownerMetadata }) };
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+        ownerMetadata: { ...input.ownerMetadata, ...nameSessionInOwnerMetadataV1(sessionId, dataKey) } }) };
   } finally {
     dataKey.fill(0);
     contentRoot.fill(0);

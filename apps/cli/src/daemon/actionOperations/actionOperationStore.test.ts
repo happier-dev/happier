@@ -86,6 +86,38 @@ describe('action operation store', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+  it('keeps the authored Setup of a run only until it succeeds', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'setup-source-receipt-'));
+    try {
+      const open = () => prepareProjectOpenReceiptPersistence({ directory: join(directory, 'receipts'),
+        keyPath: join(directory, 'key.json'), accountId: ACCOUNT_SCOPE.accountId, machineId: ACCOUNT_SCOPE.machineId });
+      const published = vi.fn();
+      const store = createActionOperationStore({ projectOpenReceiptPersistence: await open(), now: () => 100, onSnapshot: published });
+      const setup = getActionSpec('machines.setup.apply');
+      const source = { sources: [{ kind: 'direct' as const, setup: { scripts: [{ body: 'echo authored', affects: 'none' as const }] } }] };
+      const applied = { kind: 'machineSetup' as const, serverId: 'home', machineId: ACCOUNT_SCOPE.machineId,
+        setupTask: { id: 'task', taskKind: 'machine.setup.apply.v1' as const } };
+      for (const operationId of ['done', 'refused', 'stopped']) {
+        store.create({ operationId, scope: ACCOUNT_SCOPE, actionId: setup.id, title: setup.title,
+          cancellation: 'supported', inputIdentity: '{}', domainRef: { ...applied, source } });
+        store.markRunning(operationId);
+        expect(store.get(ACCOUNT_SCOPE, operationId)?.domainRef).toEqual({ ...applied, source });
+      }
+      // A combined Setup is the one whose receipt outlives a daemon restart.
+      store.retainCombinedSetupRun('done', 'setup-run');
+      store.succeed('done', { operationId: 'done', runId: 'setup-run' });
+      store.fail('refused', { errorCode: 'machine_setup_setup_failed', error: 'machine_setup_setup_failed' });
+      store.cancel('stopped');
+
+      const reopened = createActionOperationStore({ projectOpenReceiptPersistence: await open(), now: () => 101 });
+      expect(store.get(ACCOUNT_SCOPE, 'done')?.domainRef).toEqual(applied);
+      expect(published.mock.calls.map(([snapshot]) => snapshot).findLast(snapshot => snapshot.operationId === 'done')?.domainRef).toEqual(applied);
+      expect(reopened.get(ACCOUNT_SCOPE, 'done')?.domainRef).toEqual(applied);
+      // Retry and Edit of a run that did not finish start from its own proposal.
+      expect(store.get(ACCOUNT_SCOPE, 'refused')?.domainRef).toEqual({ ...applied, source });
+      expect(store.get(ACCOUNT_SCOPE, 'stopped')?.domainRef).toEqual({ ...applied, source });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   it('distinguishes an unopened receipt store from a first Backup receipt write failure', () => {
     const createBackup = (store: ReturnType<typeof createActionOperationStore>) => store.create({
       operationId: 'backup', scope: ACCOUNT_SCOPE, actionId: 'deployments.backups.run',

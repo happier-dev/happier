@@ -29,7 +29,7 @@ export function resolveFoundMachineBody<T>(scan: FoundMachineScanState<T>): Foun
   if (scan.items === null) {
     return scan.failure === 'failed' ? { kind: 'failed' } : { kind: 'looking' };
   }
-  if (scan.items.length === 0) return { kind: 'empty' };
+  if (scan.items.length === 0) return { kind: scan.failure === 'failed' ? 'failed' : 'empty' };
   return { kind: 'rows', items: scan.items };
 }
 

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import { createFakeControlPort } from './fakeControlPort.js';
 import { createClaudeSettingsGuard, type SettingsGuard } from './settingsGuard.js';
 import { applyEffortControl, applyModelControl, type SlashControlContext } from './slashControls.js';
@@ -42,7 +43,8 @@ function runtimeFor(port: FakeControlPort): ControlRuntime {
 }
 
 function contextFor(port: FakeControlPort, guard: SettingsGuard, reason: ApplyRuntimeConfigReason = 'before_prompt'): SlashControlContext {
-  return { runtime: runtimeFor(port), settingsGuard: guard, reason };
+  const ownComposerTexts = createClaudeUnifiedOwnInjectedTextLog();
+  return { runtime: runtimeFor(port), settingsGuard: guard, reason, ownComposerTexts, onCommandTyped: ownComposerTexts.record };
 }
 
 const IDLE = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts'].join('\n');
@@ -217,6 +219,44 @@ describe('applyModelControl', () => {
     expect(port.sentKeys).not.toContain('Escape');
   });
 
+  it('passes a fresh native model-not-found refusal through as a failure', async () => {
+    const model = 'claude-cterm2-unavailable';
+    const nativeRefusal = `\u276f /model ${model}\n  \u23bf \u00a0Model '${model}' not found`;
+    const before = `${nativeRefusal}\n${IDLE}`;
+    const after = `${nativeRefusal}\n${nativeRefusal}\n${IDLE}`;
+    const port = createFakeControlPort({ captures: [before, before, before, after] });
+    const { guard } = await makeGuard();
+
+    await expect(applyModelControl(contextFor(port, guard), model)).resolves.toMatchObject({
+      kind: 'failed',
+      reason: `Model '${model}' not found`,
+      failureCause: { code: 'provider_model_not_found', providerErrorMessage: `Model '${model}' not found` },
+    });
+  });
+
+  it('keeps waiting when only an earlier refusal for the same model remains visible', async () => {
+    const model = 'claude-cterm2-unavailable';
+    const stillVisible = `\u276f /model ${model}\n  \u23bf \u00a0Model '${model}' not found\n${IDLE}`;
+    const port = createFakeControlPort({ captures: [stillVisible, stillVisible, stillVisible] });
+    const { guard } = await makeGuard();
+
+    await expect(applyModelControl(contextFor(port, guard), model)).resolves.toMatchObject({
+      kind: 'scheduled',
+      reason: 'delivered_unverified',
+    });
+  });
+
+  it('does not interpret assistant text quoting the native refusal as a command result', async () => {
+    const model = 'claude-cterm2-unavailable';
+    const assistant = `\u276f /model ${model}\n\u25cf Model '${model}' not found\n${IDLE}`;
+    const port = createFakeControlPort({ captures: [IDLE, IDLE, IDLE, assistant] });
+    const { guard } = await makeGuard();
+
+    await expect(applyModelControl(contextFor(port, guard), model)).resolves.toMatchObject({
+      kind: 'scheduled', reason: 'delivered_unverified',
+    });
+  });
+
   it('polls past slow confirmation rendering until the confirmation appears (L2)', async () => {
     const port = createFakeControlPort({ captures: [IDLE, IDLE, IDLE, IDLE, MODEL_CONFIRMATION] });
     const { guard } = await makeGuard();
@@ -317,8 +357,10 @@ describe('unsafe-overlay recovery (incident cmq8y3nlx, L5)', () => {
   it('clears a leftover slash-command overlay with a bounded Escape and proceeds', async () => {
     const port = createFakeControlPort({ captures: [LEFTOVER_PICKER, IDLE, IDLE, EFFORT_CONFIRMATION] });
     const { guard } = await makeGuard();
+    const context = contextFor(port, guard);
+    context.onCommandTyped?.('/effort medium');
 
-    const result = await applyEffortControl(contextFor(port, guard), 'high');
+    const result = await applyEffortControl(context, 'high');
 
     expect(result).toMatchObject({ kind: 'applied', effective: 'high' });
     expect(port.sentKeys[0]).toBe('Escape');
@@ -328,8 +370,10 @@ describe('unsafe-overlay recovery (incident cmq8y3nlx, L5)', () => {
   it('defers when the overlay survives the bounded Escape', async () => {
     const port = createFakeControlPort({ captures: [LEFTOVER_PICKER, LEFTOVER_PICKER] });
     const { guard } = await makeGuard();
+    const context = contextFor(port, guard);
+    context.onCommandTyped?.('/effort medium');
 
-    const result = await applyEffortControl(contextFor(port, guard), 'high');
+    const result = await applyEffortControl(context, 'high');
 
     expect(result).toMatchObject({ kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'leftover_slash_draft' });
     expect(port.sentLiteral).toHaveLength(0);
@@ -558,10 +602,8 @@ describe('applyEffortControl', () => {
 
 describe('double-typed control concatenation (incident cmq7pyqkj, U1)', () => {
   // Our own `/effort medium` left in the composer after a failed submit, with the slash picker
-  // CLOSED (a cleanup Escape closes the picker but can leave the text). This screen passes the
-  // safe-window check — slash text is neither a picker overlay nor a user draft — so before the
-  // fix the controller typed straight into it and submitted `/effort medium/effort medium`
-  // ("Invalid argument: medium/effort medium").
+  // CLOSED (a cleanup Escape closes the picker but can leave the text). The controller must
+  // establish ownership before clearing it to make room for a new command.
   const LEFTOVER_DRAFT_NO_PICKER = [
     '╭───────────────────────╮',
     '│ > /effort medium      │',
@@ -578,8 +620,10 @@ describe('double-typed control concatenation (incident cmq7pyqkj, U1)', () => {
   it('clears a leftover slash draft (picker closed) before typing instead of concatenating', async () => {
     const port = createFakeControlPort({ captures: [LEFTOVER_DRAFT_NO_PICKER, IDLE, IDLE, EFFORT_SET_MEDIUM] });
     const { guard } = await makeGuard();
+    const context = contextFor(port, guard);
+    context.onCommandTyped?.('/effort medium');
 
-    const result = await applyEffortControl(contextFor(port, guard), 'medium');
+    const result = await applyEffortControl(context, 'medium');
 
     expect(result).toMatchObject({ kind: 'applied', effective: 'medium' });
     // The leftover draft is OUR failed control: bounded Escape clears it BEFORE any typing.
@@ -594,8 +638,10 @@ describe('double-typed control concatenation (incident cmq7pyqkj, U1)', () => {
       '    Continuing automatically at 5:10pm · esc to cancel',
     ].join('\n')] });
     const { guard } = await makeGuard();
+    const context = contextFor(port, guard);
+    context.onCommandTyped?.('/effort medium');
 
-    expect(await applyEffortControl(contextFor(port, guard), 'medium')).toMatchObject({
+    expect(await applyEffortControl(context, 'medium')).toMatchObject({
       kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'usage_limit_wait',
     });
     expect(port.sentLiteral).toEqual([]);
@@ -606,8 +652,10 @@ describe('double-typed control concatenation (incident cmq7pyqkj, U1)', () => {
     const waitScreen = [LEFTOVER_DRAFT_NO_PICKER, '    Continuing automatically at 5:10pm · esc to cancel'].join('\n');
     const port = createFakeControlPort({ captures: [LEFTOVER_DRAFT_NO_PICKER, waitScreen] });
     const { guard } = await makeGuard();
+    const context = contextFor(port, guard);
+    context.onCommandTyped?.('/effort medium');
 
-    expect(await applyEffortControl(contextFor(port, guard), 'medium')).toMatchObject({
+    expect(await applyEffortControl(context, 'medium')).toMatchObject({
       kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'usage_limit_wait',
     });
     expect(port.sentLiteral).toEqual([]);
@@ -674,15 +722,17 @@ describe('double-typed control concatenation (incident cmq7pyqkj, U1)', () => {
   it('defers without typing when the leftover slash draft survives the bounded clears', async () => {
     const port = createFakeControlPort({ captures: [LEFTOVER_DRAFT_NO_PICKER] });
     const { guard } = await makeGuard();
+    const context = contextFor(port, guard);
+    context.onCommandTyped?.('/effort medium');
 
-    const result = await applyEffortControl(contextFor(port, guard), 'medium');
+    const result = await applyEffortControl(context, 'medium');
 
     expect(result).toMatchObject({ kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'leftover_slash_draft' });
     expect(port.sentLiteral).toHaveLength(0);
     expect(port.sentKeys).not.toContain('Enter');
   });
 
-  it('never submits when the pre-Enter recapture shows a CONCATENATED command (incident replay)', async () => {
+  it('preserves concatenated text when the pre-Enter recapture differs from the command', async () => {
     const DOUBLED = [
       '╭───────────────────────────────────────╮',
       '│ > /effort medium/effort medium        │',
@@ -694,8 +744,7 @@ describe('double-typed control concatenation (incident cmq7pyqkj, U1)', () => {
     const result = await applyEffortControl(contextFor(port, guard), 'medium');
 
     expect(result).toEqual({ kind: 'failed', reason: 'composer_content_mismatch' });
-    expect(port.sentKeys).not.toContain('Enter');
-    expect(port.sentKeys).toContain('Escape');
+    expect(port.sentKeys).toEqual([]);
   });
 
   it('still submits when the pre-Enter recapture shows EXACTLY the typed command (picker open)', async () => {
@@ -836,26 +885,5 @@ describe('unrecognized confirmation dialogs (P-B fail-closed, incident cmq8y3nlx
     expect(second).toEqual({ kind: 'unreachable', reason: 'unrecognized_confirmation_dialog' });
     expect(port.sentLiteral).toEqual([]);
     expect(port.sentKeys).toEqual([]);
-  });
-});
-
-describe('isControllerTypedSlashCommandResidue (ported HF-4 / A2-HIGH-1)', () => {
-  it('recognizes controller-vocabulary residue including the concatenated double-typed form', async () => {
-    const { isControllerTypedSlashCommandResidue } = await import('./slashControls.js');
-    expect(isControllerTypedSlashCommandResidue('/model sonnet')).toBe(true);
-    expect(isControllerTypedSlashCommandResidue('/effort high')).toBe(true);
-    expect(isControllerTypedSlashCommandResidue('/effort medium/effort medium')).toBe(true);
-    expect(isControllerTypedSlashCommandResidue('  /model opus  ')).toBe(true);
-  });
-
-  it('fails safe to foreign for anything outside the finite controller vocabulary', async () => {
-    const { isControllerTypedSlashCommandResidue } = await import('./slashControls.js');
-    // User-typed commands the controller never types stay foreign drafts.
-    expect(isControllerTypedSlashCommandResidue('/compact focus on tests')).toBe(false);
-    expect(isControllerTypedSlashCommandResidue('/clear')).toBe(false);
-    expect(isControllerTypedSlashCommandResidue('hello world')).toBe(false);
-    expect(isControllerTypedSlashCommandResidue('')).toBe(false);
-    // A model arg containing '/' cannot be proven controller-typed — fail safe.
-    expect(isControllerTypedSlashCommandResidue('/model anthropic/sonnet extra')).toBe(false);
   });
 });

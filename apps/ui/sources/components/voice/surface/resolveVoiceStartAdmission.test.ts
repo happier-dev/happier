@@ -23,6 +23,29 @@ function registry(supportedPlatforms: readonly ('web' | 'ios' | 'android')[]) {
 }
 
 describe('resolveVoiceStartAdmission', () => {
+    it('replaces Start with model setup only when the selected speech pack is known missing', () => {
+        const voiceSettings = voiceSettingsParse({ providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: {
+                conversationMode: 'agent',
+                tts: { provider: 'local_neural', localNeural: { execution: 'daemon', model: 'kokoro',
+                    assetId: 'kokoro-82m-v1.0-onnx-q8-wasm' } },
+            } },
+        } });
+        const catalog = { loading: false, errorCode: null, statuses: [{
+            packId: 'kokoro-82m-v1.0-onnx-q8-wasm', kind: 'tts_sherpa' as const, model: 'kokoro',
+            executionSupport: ['daemon' as const], runtimeSupported: true, installState: 'not_installed' as const,
+            pluginIdentity: null, version: null, runtimeFamily: null, progress: null, lastError: null, updatedAtMs: 0,
+        }] };
+        const input = { bindingScope: 'global' as const, daemonLocalVoiceUnavailable: false,
+            globalStartAuthorized: true, providerId: 'local_conversation', platform: 'web' as const,
+            providerSettings: null, registry: registry(['web']), startSessionId: null, voiceSettings };
+        expect(resolveVoiceStartAdmission(input)).toMatchObject({ canStart: true, refusal: null });
+        const observed = { ...input, daemonModelCatalog: catalog };
+        expect(resolveVoiceStartAdmission(observed)).toMatchObject({ canStart: false, refusal: {
+            reasonKey: 'voice.readiness.model_missing', recoveryAction: 'install_model',
+        } });
+    });
+
     it('explains a direct-session start without a target while admitting that same mode with a Session', () => {
         const voiceSettings = voiceSettingsParse({ providerId: 'local_conversation', providers: {
             local_conversation: { schemaVersion: 1, config: { conversationMode: 'direct_session' } },

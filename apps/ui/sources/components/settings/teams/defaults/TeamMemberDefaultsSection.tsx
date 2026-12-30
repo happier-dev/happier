@@ -6,6 +6,7 @@ import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValu
 import type { ManagedSessionDefaultsV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ProjectSessionDefaultsGetOutputV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
@@ -22,6 +23,7 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -29,6 +31,9 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { LeveledSettingPlace } from '@/hooks/settings/useLeveledSetting';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useProjectSessionDefaultsSectionAdapter, type ProjectSessionDefaultsInheritance, type ProjectSessionDefaultsSectionInput } from '@/hooks/projects/useProjectSessionDefaultsSectionAdapter';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
@@ -95,6 +100,7 @@ type TeamScopeDefaultsProps = Readonly<{
   access: MemberDefaultsAccess;
   writable: boolean;
   testID: string;
+  save?: SaveDefaults;
   /** The page already says who changes these (its lock banner), so the section does not repeat it. */
   readOnlyReasonOnPage?: boolean;
 }> | Readonly<{
@@ -110,8 +116,11 @@ type TeamScopeDefaultsProps = Readonly<{
 type ProjectScopeDefaultsProps = ProjectSessionDefaultsSectionInput & Readonly<{
   serverId: string;
   teamId: string | null;
+  /** Whom the project's Source is shared with when no Team owns it. */
+  sourceAudience?: ProjectSessionDefaultsGetOutputV1['sourceAudience'];
   editable: boolean;
   busy: boolean;
+  workPlace?: LeveledSettingPlace;
   testID: string;
 }>;
 
@@ -149,7 +158,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       access.editable && !(repairRequired && scope.kind === 'group');
     const defaults = home ? props.homeDefaults ?? {} : readMemberDefaults(stored, scope);
 
-    const save = React.useCallback<SaveDefaults>(
+    const savePolicy = React.useCallback<SaveDefaults>(
       (next) => {
         if (inFlightRef.current) return;
         inFlightRef.current = true;
@@ -166,7 +175,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
               : await setTeamPolicy({
                   scope: context.scope,
                   address: context.address,
-                  ...buildMemberDefaultsPatch(stored, scope, next),
+                  ...buildMemberDefaultsPatch(scope, next, repairRequired),
                 });
             if (outcome.kind === 'failed') {
               if ('projection' in context && outcome.failure.code !== 'managed_default_machine_not_member_usable') {
@@ -193,9 +202,10 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
           }
         })();
       },
-      [context, scope, stored, props.testID],
+      [context, scope, repairRequired, props.testID],
     );
 
+    const save = ('save' in props ? props.save : undefined) ?? savePolicy;
     const sessionConflicts = home ? NO_CONFLICTS : memberDefaultsConflicts(stored, scope, '', policy?.homeDefaults);
     // The people a Team or Group default reaches: the audience a picked profile is offered to.
     const audience = React.useMemo<readonly PrincipalRefV1[] | undefined>(() => {
@@ -203,10 +213,18 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       const teamId = context.address.teamId;
       return [scope.kind === 'group' ? { kind: 'group', teamId, groupId: scope.groupId } : { kind: 'team', teamId }];
     }, [context, scope]);
-    const saveApprovalProfile = React.useCallback(
+    const saveApprovalProfile = useEventCallback(
       (approvalProfileId: string | null | undefined) => save(withApprovalProfile(defaults, approvalProfileId)),
-      [defaults, save],
     );
+
+    const homeServerId = context.scope.serverId;
+    const placeTeamId = 'address' in context ? context.address.teamId : undefined;
+    const placeGroupId = scope.kind === 'group' ? scope.groupId : undefined;
+    const workPlace = React.useMemo<LeveledSettingPlace | undefined>(() => home ? { kind: 'home', serverId: homeServerId }
+      : placeTeamId === undefined ? undefined
+        : placeGroupId === undefined ? { kind: 'team', serverId: homeServerId, teamId: placeTeamId }
+          : { kind: 'group', serverId: homeServerId, teamId: placeTeamId, groupId: placeGroupId },
+    [home, homeServerId, placeGroupId, placeTeamId]);
 
     const row: RowState = {
       serverId: context.scope.serverId,
@@ -224,7 +242,9 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
     };
 
     const description = [
-      t('teams.settings.memberDefaults.description'),
+      // What the Team fixed holds in its Groups too.
+      t(Object.keys(stored?.team.fixedSettings ?? {}).length > 0
+        ? 'teams.settings.memberDefaults.descriptionSomeFixed' : 'teams.settings.memberDefaults.description'),
       access.editable
         ? null
           : access.reason === 'team' && !home && !('readOnlyReasonOnPage' in props && props.readOnlyReasonOnPage)
@@ -254,6 +274,8 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
           disabled: row.disabled,
           save: saveApprovalProfile,
         }}
+        workPlace={workPlace}
+        workShared
         // Team, Group and Home defaults name no default Agent; their Agents with a value lead.
         selectedAgent={undefined}
         conflictsFor={(key) => memberDefaultsConflicts(stored, scope, key, policy?.homeDefaults)}
@@ -268,8 +290,9 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
   // A project default reaches everyone admitted to it (owner 2026-11-16 ~19:15Z); "For me" reaches only me.
   const shared = props.scope === 'project';
   const audience = React.useMemo<readonly PrincipalRefV1[] | undefined>(
-    () => (shared && props.teamId ? [{ kind: 'team', teamId: props.teamId }] : undefined),
-    [shared, props.teamId],
+    () => (!shared ? undefined : props.teamId ? [{ kind: 'team', teamId: props.teamId }]
+      : props.sourceAudience?.map(({ principal }) => principal)),
+    [shared, props.teamId, props.sourceAudience],
   );
   const row: RowState = {
     serverId: props.serverId,
@@ -306,6 +329,10 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
         disabled: props.busy,
         save: selectApprovalProfile,
       }}
+      workPlace={props.workPlace}
+      workShared={shared}
+      workSection
+      workProjectName={props.projectName}
       selectedAgent={defaults.defaultAgentTarget ?? inheritance.agentTarget.value}
       conflictsFor={noConflicts}
     />
@@ -328,6 +355,11 @@ function DefaultsEditor(props: Readonly<{
   /** Only a project names the Agent its new sessions start with. */
   projectAgent?: Readonly<{ current: AgentExecutionTargetV1 | undefined; onSelect: (target: AgentExecutionTargetV1 | undefined) => void }>;
   approvalProfile: Omit<React.ComponentProps<typeof ApprovalProfileDefaultRow>, 'testID'> | null;
+  /** How helpers work here; a project gives these settings their own section, the others keep them with the rest. */
+  workPlace: LeveledSettingPlace | undefined;
+  workShared: boolean;
+  workProjectName?: string;
+  workSection?: boolean;
   selectedAgent: AgentExecutionTargetV1 | undefined;
   conflictsFor: (backendTargetKey: string) => MemberDefaultsConflicts;
 }>) {
@@ -338,6 +370,9 @@ function DefaultsEditor(props: Readonly<{
     () => getResolvedAgentCatalogEntries({ enabledAgentIds }).filter((entry) => entry.backendTargetKey !== null),
     [enabledAgentIds],
   );
+  const work = props.workPlace
+    ? <HelperQuietReportRow testID={`${testID}-helperQuiet`} place={props.workPlace} shared={props.workShared}
+        projectName={props.workProjectName} onApprovalPending={props.onApprovalPending} /> : null;
   return (
     <>
       {props.attention ? <AttentionBanner testID={`${testID}-attention`} {...props.attention} /> : null}
@@ -349,7 +384,9 @@ function DefaultsEditor(props: Readonly<{
             onSelect={props.projectAgent.onSelect} testID={`${testID}-agent`} />
         ) : null}
         {props.approvalProfile ? <ApprovalProfileDefaultRow {...props.approvalProfile} testID={`${testID}-approvalProfile`} /> : null}
+        {props.workSection ? null : work}
       </ItemGroup>
+      {props.workSection && work ? <ItemGroup testID={`${testID}-work`} title={t('leveledSettings.whileAgentsWork')}>{work}</ItemGroup> : null}
       <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
         conflictsFor={props.conflictsFor} testID={testID} />
     </>
@@ -545,6 +582,7 @@ const AgentDefaultsItem = React.memo(function AgentDefaultsItem(
             entry={props.entry}
             state={props.state}
             conflicts={props.conflicts.connectedServices}
+            inherited={inherited?.connectedServices}
             testID={`${props.testID}:service`}
           />
         </>
@@ -709,6 +747,11 @@ const ModelDefaultRow = React.memo(function ModelDefaultRow(
     enabled: true,
     teamModelChoice,
   });
+  // The open picker keeps this callback while the defaults are read again: it changes the model in what is saved now.
+  const saveModel = useEventCallback((ref: ProviderBoundModelRef | null) => {
+    if (state.disabled) return;
+    state.save(withModel(state.defaults, key, ref ? { v: 1, ref, updatedAt: Date.now() } : undefined));
+  });
   const hasSelection = selected !== null || selectedTeamCredentialModel !== null;
   const label = hasSelection ? (choice.presentation.subtitle ?? null) : null;
   const note = [inheriting ? restoreSource : null, props.conflict ? state.conflictNote : null].filter(Boolean).join(' ') || undefined;
@@ -750,18 +793,7 @@ const ModelDefaultRow = React.memo(function ModelDefaultRow(
         fieldSpan: 'column',
         loading: Boolean(selected?.providerConnectionId) && choice.loading,
       })}
-      onPress={() =>
-        choice.open((ref) => {
-          if (state.disabled) return;
-          state.save(
-            withModel(
-              state.defaults,
-              key,
-              ref ? { v: 1, ref, updatedAt: Date.now() } : undefined,
-            ),
-          );
-        })
-      }
+      onPress={() => choice.open(saveModel)}
     />
   );
 });
@@ -777,6 +809,7 @@ const ConnectedServiceDefaultRows = React.memo(
       entry: ResolvedAgentCatalogEntry;
       state: RowState;
       conflicts: ReadonlySet<string>;
+      inherited: ResolvedInheritedManagedSessionDefaults['connectedServices'] | undefined;
       testID: string;
     }>,
   ) {
@@ -821,14 +854,16 @@ const ConnectedServiceDefaultRows = React.memo(
             stored.find(
               (entry) => qualifiedPurposeKey(entry.purpose) === purposeKey,
             ) ?? null;
+          const inherited = props.inherited?.find(({ value }) => value && qualifiedPurposeKey(value.purpose) === purposeKey);
+          const effective = current ?? inherited?.value;
           return (
             <ConnectedAccountPurposeTargetChooser
               key={purposeKey}
               testID={`${props.testID}:${declaration.purpose}`}
               localizedTextPluginId={identity.pluginId}
               declaration={{ ...declaration, required: false }}
-              value={current?.target ?? null}
-              teamResourceValue={current?.teamResource ?? null}
+              value={effective?.target ?? null}
+              teamResourceValue={effective?.teamResource ?? null}
               teamCredentialCatalog={teamCatalog}
               teamResourcesOnly={state.connectedServicesTeamResourcesOnly}
               noneLabel={t('teams.settings.memberDefaults.none')}

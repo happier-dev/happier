@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
 
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
 import {
@@ -19,7 +20,7 @@ import {
 import type { ExternalSessionSourceKeyOwner } from '@/plugins/projection/registry/externalSessionSources';
 import { logger } from '@/utils/logger';
 
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionRecordsBatch } from '@/session/transport/http/sessionsHttp';
 
 import { discoverLegacyOwnedSessions } from './legacyOwnedSessionMigration';
@@ -71,9 +72,8 @@ function isIdentityTag(value: unknown): value is string {
 /**
  * Derives the one external conversation a released row proves, with the same
  * proofs `link.ensure`'s Account scan applied, in its classification order:
- * a history import (incl. 0.2 handoff targets), then a live link (the row's
- * stored identity tag — what the scan's tag match compared), then a hosted
- * Session that recorded its native resume id. Only rows of this Machine.
+ * a history import (incl. 0.2 handoff targets), then a live link, then a
+ * hosted Session that recorded its native resume id. Only rows of this Machine.
  */
 async function deriveRowIdentity(
   row: ExternalSessionAccountScanRow,
@@ -108,10 +108,17 @@ async function deriveRowIdentity(
   const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
   if (linked) {
     if (linked.machineId !== machineId) return null;
-    // A legacy-layout link keeps its identity tag in metadata: that exact tag
-    // is what the Account scan's tag match compared.
-    const storedTag = typeof metadata.tag === 'string' ? metadata.tag.trim() : '';
-    if (isIdentityTag(storedTag)) return { kind: 'tag', tag: storedTag };
+    const grouped = linked.source.kind === 'codexHome'
+      && linked.source.home === 'connectedService'
+      && Boolean(linked.source.connectedServiceGroupId);
+    if (!grouped) {
+      // A legacy-layout link keeps its identity tag in metadata: that exact tag
+      // is what the Account scan's tag match compared.
+      const storedTag = typeof metadata.tag === 'string' ? metadata.tag.trim() : '';
+      if (isIdentityTag(storedTag)) return { kind: 'tag', tag: storedTag };
+    }
+    // A grouped link's creation tag may name a retired member. Recompute the
+    // identity from the declared source, which names the group across rotation.
     // A 0.2 direct handoff target kept its original Happier tag and names the
     // conversation only through its released link record.
     const agentId = linked.agentId as ExternalSessionsAgentId;
@@ -200,27 +207,31 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
     const records = await fetchSessionRecordsBatch({
       token: credentials.token, sessionIds: expectedIdentities.map(row => row.sessionId), signal,
     });
-    for (const [sessionId, rawSession] of records) {
-      await setImmediate(undefined, { signal });
-      if (!rawSession || readSessionAccessProjectionRoleV1(rawSession) !== 'owner') continue;
-      const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: currentness.mode });
-      if (!metadata) throw new Error('Legacy external Session metadata is unavailable');
-      const identity = await deriveRowIdentity({
-        sessionId, metadata, currentStorageState: rawSession.currentStorageState,
-        currentStorageStateWasOmitted: !Object.hasOwn(rawSession, 'currentStorageState'),
-      }, params.machineId, deps, signal);
-      if (!identity) continue;
-      if (identity.kind === 'unresolved') {
-        unresolved.push({ sessionId, agentId: identity.agentId, remoteSessionId: identity.remoteSessionId });
-        continue;
+    await withCliReadRecoveryHistory({ credentials, admittedCurrentness: currentness, signal }, async history => {
+      for (const [sessionId, rawSession] of records) {
+        await setImmediate(undefined, { signal });
+        if (!rawSession || readSessionAccessProjectionRoleV1(rawSession) !== 'owner') continue;
+        const session = { credentials, rawSession, accountEncryptionMode: currentness.mode };
+        const metadata = tryDecryptSessionOwnerMetadataView(session)
+          ?? (await openSessionForRead({ ...session, history })).ownerMetadata;
+        if (!metadata) throw new Error('Legacy external Session metadata is unavailable');
+        const identity = await deriveRowIdentity({
+          sessionId, metadata, currentStorageState: rawSession.currentStorageState,
+          currentStorageStateWasOmitted: !Object.hasOwn(rawSession, 'currentStorageState'),
+        }, params.machineId, deps, signal);
+        if (!identity) continue;
+        if (identity.kind === 'unresolved') {
+          unresolved.push({ sessionId, agentId: identity.agentId, remoteSessionId: identity.remoteSessionId });
+          continue;
+        }
+        const result = await claimExternalSessionIdentity({
+          credentials, sessionId, externalIdentityTag: identity.tag, writer: 'backfill', signal,
+        });
+        if (result === 'claimed' || result === 'replaced') counts.claimed += 1;
+        else if (result === 'already_claimed') counts.alreadyClaimed += 1;
+        else counts.conflicts += 1;
       }
-      const result = await claimExternalSessionIdentity({
-        credentials, sessionId, externalIdentityTag: identity.tag, writer: 'backfill', signal,
-      });
-      if (result === 'claimed') counts.claimed += 1;
-      else if (result === 'already_claimed') counts.alreadyClaimed += 1;
-      else counts.conflicts += 1;
-    }
+    });
   }
   params.signal?.throwIfAborted();
   pendingInventory?.completeBootstrap(work.filter(row => row.follow).map(row => row.sessionId));

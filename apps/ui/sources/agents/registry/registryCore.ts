@@ -66,6 +66,8 @@ export type AgentCoreConfig = Readonly<{
      * - Gemini: `agentInput.geminiPermissionMode.*`
      */
     permissionModeI18nPrefix: string;
+    /** Default starts this Agent in its own default mode, which may be one that doesn't ask. */
+    ownDefaultMayBeAuto?: true;
     availability: Readonly<{
         /**
          * Whether this backend should be marked as experimental in UI surfaces.

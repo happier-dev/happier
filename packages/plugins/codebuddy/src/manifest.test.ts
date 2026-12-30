@@ -47,7 +47,7 @@ describe('CodeBuddy plugin', () => {
         nativeRoots: { user: [['.codebuddy', 'skills']], project: [['.codebuddy', 'skills']] } },
       sessions: { open: ['create', 'resume'], delivery: ['newTurn', 'followUp'], cancel: true, configuration: true, executionRunContext: { versions: [1] } },
     }), providerStateSharing: { config: unshared, state: unshared } });
-    expect(agent.capabilities).toMatchObject({ surfaces: expect.arrayContaining(['externalSessions', 'terminal']), tools: { delivery: 'native_mcp' } });
+    expect(agent.capabilities).toMatchObject({ surfaces: expect.arrayContaining(['externalSessions']), tools: { delivery: 'native_mcp' } });
   });
 
   it('preserves experimental storage, model and media contracts through its definition', () => {

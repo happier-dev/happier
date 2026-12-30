@@ -22,13 +22,14 @@ export type SavedHealthChecksListInputV1 = Readonly<{
 }>;
 
 /**
- * One saved Check, by the address its own pages use (the Automation and its health-check trigger). The address names
+ * One saved Check, by the address its own pages use (the Automation, its health-check trigger and optional check ID). The address names
  * the Check only; reading it decrypts the viewer's own definition and results, so the value never carries its content.
  */
 export const SavedHealthCheckRefV1Schema = z.strictObject({
   serverId: z.string().check(z.minLength(1)),
   automationId: z.string().check(z.minLength(1)),
   triggerId: z.string().check(z.minLength(1)),
+  checkId: z.optional(z.string().check(z.minLength(1))),
 });
 export type SavedHealthCheckRefV1 = z.infer<typeof SavedHealthCheckRefV1Schema>;
 
@@ -36,6 +37,7 @@ export type SavedHealthCheckRefV1 = z.infer<typeof SavedHealthCheckRefV1Schema>;
 export type SavedHealthCheckOptionV1 = Readonly<{
   automationId: string;
   triggerId: string;
+  checkId?: string;
   sourceInstanceId?: string;
   label: string;
   description?: string;
@@ -104,6 +106,7 @@ export async function resolveSavedHealthCheckOptionsV1(
         serverId,
         automationId: item.automationId,
         triggerId: item.triggerId,
+        ...(item.checkId === undefined ? {} : { checkId: item.checkId }),
       },
       label: item.label,
       ...(item.description === undefined

@@ -68,7 +68,7 @@ export const SessionSectionsSettingsView = React.memo(
             </ItemGroup>
           ) : null
         }
-        wrapItems={(children) => (
+        wrapHeader={(children) => (
           <SettingAnchor setting={sectionsRef}>{children}</SettingAnchor>
         )}
         renderRow={(row, renderHandle) => (

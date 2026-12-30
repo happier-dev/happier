@@ -42,7 +42,10 @@
           "fields": [
             {
               "path": "sourceInstanceId",
-              "title": "Source",
+              "title": {
+                "key": "bundledPlugins.shared.source",
+                "fallback": "Source"
+              },
               "description": "The configured PRs & Issues source to watch.",
               "widget": "select",
               "required": true,
@@ -53,8 +56,14 @@
             },
             {
               "path": "checkPeriodSeconds",
-              "title": "Check every (seconds)",
-              "description": "Default: 300 seconds (5 minutes). Provider rate limits may delay a check.",
+              "title": {
+                "key": "bundledPlugins.shared.checkEverySeconds",
+                "fallback": "Check every (seconds)"
+              },
+              "description": {
+                "key": "bundledPlugins.shared.default300Seconds5MinutesProviderRate",
+                "fallback": "Default: 300 seconds (5 minutes). Provider rate limits may delay a check."
+              },
               "widget": "number",
               "defaultValue": 300
             }
@@ -353,8 +362,32 @@
               "type": "string",
               "enum": [
                 "automatic",
-                "required"
+                "required",
+                "disabled"
               ]
+            },
+            "strangersCanWrite": {
+              "type": "boolean",
+              "const": false
+            },
+            "webhookEndpoint": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "properties": {
+                "webhookEndpointId": {
+                  "type": "string",
+                  "pattern": "^wh_ep_[A-Za-z0-9_-]{21}[AQgw]$(?![\\s\\S])"
+                },
+                "sourceInstanceId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "webhookEndpointId",
+                "sourceInstanceId"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -827,13 +860,38 @@
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3223
+                            "x-happier-max-utf8-bytes": 3170
                           },
                           "requiredPermissions": {
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3223
+                            "x-happier-max-utf8-bytes": 3170
+                          },
+                          "signIn": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "anyOf": [
+                                  {
+                                    "const": "machine"
+                                  },
+                                  {
+                                    "const": "account"
+                                  }
+                                ]
+                              },
+                              "login": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                "x-happier-max-utf8-bytes": 128
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "additionalProperties": false
                           },
                           "retryNotBeforeMs": {
                             "type": "integer",
@@ -1285,13 +1343,38 @@
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3223
+                            "x-happier-max-utf8-bytes": 3170
                           },
                           "requiredPermissions": {
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3223
+                            "x-happier-max-utf8-bytes": 3170
+                          },
+                          "signIn": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "anyOf": [
+                                  {
+                                    "const": "machine"
+                                  },
+                                  {
+                                    "const": "account"
+                                  }
+                                ]
+                              },
+                              "login": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                "x-happier-max-utf8-bytes": 128
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "additionalProperties": false
                           },
                           "retryNotBeforeMs": {
                             "type": "integer",
@@ -1354,13 +1437,38 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
+                    },
+                    "signIn": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "const": "machine"
+                            },
+                            {
+                              "const": "account"
+                            }
+                          ]
+                        },
+                        "login": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -1429,13 +1537,38 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
+                    },
+                    "signIn": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "const": "machine"
+                            },
+                            {
+                              "const": "account"
+                            }
+                          ]
+                        },
+                        "login": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -2047,7 +2180,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 180488
+                          "x-happier-max-utf8-bytes": 177520
                         }
                       },
                       "required": [
@@ -2133,19 +2266,19 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "displayPath": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "routingToken": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   }
                                 },
                                 "required": [
@@ -2163,7 +2296,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "version": {
                                     "type": "integer",
@@ -2174,19 +2307,19 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "scopeLabel": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "scopeDisplayName": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "scopeUnitId": {
                                     "type": "string",
@@ -2198,7 +2331,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "assigneeLabel": {
                                     "anyOf": [
@@ -2206,7 +2339,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       {
                                         "const": null
@@ -2245,7 +2378,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "createdAtMs": {
                                     "type": "integer",
@@ -2256,7 +2389,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "completedAtMs": {
                                     "type": "integer",
@@ -2289,7 +2422,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       "stage": {
                                         "anyOf": [
@@ -2437,7 +2570,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "locator": {
                                                   "type": "object",
@@ -2449,19 +2582,19 @@
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3223
+                                                      "x-happier-max-utf8-bytes": 3170
                                                     },
                                                     "displayPath": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3223
+                                                      "x-happier-max-utf8-bytes": 3170
                                                     },
                                                     "routingToken": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3223
+                                                      "x-happier-max-utf8-bytes": 3170
                                                     }
                                                   },
                                                   "required": [
@@ -2588,6 +2721,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -2608,7 +2744,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3223
+                                              "x-happier-max-utf8-bytes": 3170
                                             },
                                             "state": {
                                               "type": "object",
@@ -2636,7 +2772,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -2715,6 +2851,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -2738,7 +2877,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3223
+                                              "x-happier-max-utf8-bytes": 3170
                                             },
                                             "state": {
                                               "type": "object",
@@ -2766,7 +2905,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -2814,7 +2953,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "text"
@@ -2840,7 +2979,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "number"
@@ -2866,7 +3005,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "choice"
@@ -2886,7 +3025,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3223
+                                                              "x-happier-max-utf8-bytes": 3170
                                                             }
                                                           },
                                                           "required": [
@@ -2918,7 +3057,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "choices"
@@ -2938,7 +3077,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3223
+                                                              "x-happier-max-utf8-bytes": 3170
                                                             }
                                                           },
                                                           "required": [
@@ -2970,7 +3109,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "unsupported"
@@ -3036,6 +3175,9 @@
                                                 "const": "task_claimed"
                                               },
                                               {
+                                                "const": "task_group"
+                                              },
+                                              {
                                                 "const": "blocker_unreadable"
                                               },
                                               {
@@ -3047,6 +3189,99 @@
                                         "required": [
                                           "ready",
                                           "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": false
+                                          },
+                                          "reason": {
+                                            "const": "on_hold"
+                                          },
+                                          "taskId": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "hold": {
+                                            "type": "object",
+                                            "properties": {
+                                              "at": {
+                                                "type": "number"
+                                              },
+                                              "by": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "person"
+                                                      },
+                                                      "accountId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "accountId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "session"
+                                                      },
+                                                      "sessionId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "sessionId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "bot"
+                                                      },
+                                                      "botId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "botId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "at",
+                                              "by"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "ready",
+                                          "reason",
+                                          "taskId",
+                                          "hold"
                                         ],
                                         "additionalProperties": false
                                       }
@@ -3061,13 +3296,13 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "label": {
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "importance": {
                                           "anyOf": [
@@ -3094,7 +3329,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 }
                                               },
                                               "required": [
@@ -3113,7 +3348,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 }
                                               },
                                               "required": [
@@ -3191,7 +3426,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "tone": {
                                                   "anyOf": [
@@ -3272,11 +3507,59 @@
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "pullRequestAutomation": {
+                                    "type": "object",
+                                    "properties": {
+                                      "number": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "eventLocalId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                        "x-happier-max-utf8-bytes": 128
+                                      },
+                                      "repositoryInput": {
+                                        "type": "object",
+                                        "properties": {},
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "number",
+                                      "eventLocalId",
+                                      "repositoryInput"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "previewKey": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
                                     "x-happier-max-utf8-bytes": 128
+                                  },
+                                  "previewHead": {
+                                    "type": "object",
+                                    "properties": {
+                                      "pullRequestNumber": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "headBranch": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      }
+                                    },
+                                    "required": [
+                                      "pullRequestNumber",
+                                      "headBranch"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "branches": {
                                     "type": "object",
@@ -3285,13 +3568,13 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       "base": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       }
                                     },
                                     "required": [
@@ -3337,10 +3620,13 @@
                                         },
                                         {
                                           "const": "participating"
+                                        },
+                                        {
+                                          "const": "shared"
                                         }
                                       ]
                                     },
-                                    "maxItems": 6,
+                                    "maxItems": 7,
                                     "uniqueItems": true
                                   },
                                   "sourceAttention": {
@@ -3380,7 +3666,7 @@
                                             "type": "string",
                                             "minLength": 1,
                                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                            "x-happier-max-utf8-bytes": 3223
+                                            "x-happier-max-utf8-bytes": 3170
                                           }
                                         },
                                         "required": [
@@ -3391,6 +3677,12 @@
                                         "additionalProperties": false
                                       }
                                     ]
+                                  },
+                                  "accountName": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                    "x-happier-max-utf8-bytes": 3170
                                   }
                                 },
                                 "required": [
@@ -3612,13 +3904,38 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "requiredPermissions": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
+                                  },
+                                  "signIn": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "const": "machine"
+                                          },
+                                          {
+                                            "const": "account"
+                                          }
+                                        ]
+                                      },
+                                      "login": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                        "x-happier-max-utf8-bytes": 128
+                                      }
+                                    },
+                                    "required": [
+                                      "kind"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "retryNotBeforeMs": {
                                     "type": "integer",
@@ -3715,13 +4032,38 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3223
+                                  "x-happier-max-utf8-bytes": 3170
                                 },
                                 "requiredPermissions": {
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3223
+                                  "x-happier-max-utf8-bytes": 3170
+                                },
+                                "signIn": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "anyOf": [
+                                        {
+                                          "const": "machine"
+                                        },
+                                        {
+                                          "const": "account"
+                                        }
+                                      ]
+                                    },
+                                    "login": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                      "x-happier-max-utf8-bytes": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
                                 },
                                 "retryNotBeforeMs": {
                                   "type": "integer",
@@ -3773,7 +4115,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 180488
+                          "x-happier-max-utf8-bytes": 177520
                         }
                       },
                       "required": [
@@ -3846,19 +4188,19 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "displayPath": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "routingToken": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   }
                                 },
                                 "required": [
@@ -3876,7 +4218,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "version": {
                                     "type": "integer",
@@ -3887,19 +4229,19 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "scopeLabel": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "scopeDisplayName": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "scopeUnitId": {
                                     "type": "string",
@@ -3911,7 +4253,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "assigneeLabel": {
                                     "anyOf": [
@@ -3919,7 +4261,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       {
                                         "const": null
@@ -3958,7 +4300,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "createdAtMs": {
                                     "type": "integer",
@@ -3969,7 +4311,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "completedAtMs": {
                                     "type": "integer",
@@ -4002,7 +4344,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       "stage": {
                                         "anyOf": [
@@ -4150,7 +4492,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "locator": {
                                                   "type": "object",
@@ -4162,19 +4504,19 @@
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3223
+                                                      "x-happier-max-utf8-bytes": 3170
                                                     },
                                                     "displayPath": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3223
+                                                      "x-happier-max-utf8-bytes": 3170
                                                     },
                                                     "routingToken": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3223
+                                                      "x-happier-max-utf8-bytes": 3170
                                                     }
                                                   },
                                                   "required": [
@@ -4301,6 +4643,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -4321,7 +4666,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3223
+                                              "x-happier-max-utf8-bytes": 3170
                                             },
                                             "state": {
                                               "type": "object",
@@ -4349,7 +4694,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -4428,6 +4773,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -4451,7 +4799,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3223
+                                              "x-happier-max-utf8-bytes": 3170
                                             },
                                             "state": {
                                               "type": "object",
@@ -4479,7 +4827,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -4527,7 +4875,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "text"
@@ -4553,7 +4901,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "number"
@@ -4579,7 +4927,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "choice"
@@ -4599,7 +4947,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3223
+                                                              "x-happier-max-utf8-bytes": 3170
                                                             }
                                                           },
                                                           "required": [
@@ -4631,7 +4979,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "choices"
@@ -4651,7 +4999,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3223
+                                                              "x-happier-max-utf8-bytes": 3170
                                                             }
                                                           },
                                                           "required": [
@@ -4683,7 +5031,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3223
+                                                        "x-happier-max-utf8-bytes": 3170
                                                       },
                                                       "kind": {
                                                         "const": "unsupported"
@@ -4749,6 +5097,9 @@
                                                 "const": "task_claimed"
                                               },
                                               {
+                                                "const": "task_group"
+                                              },
+                                              {
                                                 "const": "blocker_unreadable"
                                               },
                                               {
@@ -4760,6 +5111,99 @@
                                         "required": [
                                           "ready",
                                           "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": false
+                                          },
+                                          "reason": {
+                                            "const": "on_hold"
+                                          },
+                                          "taskId": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "hold": {
+                                            "type": "object",
+                                            "properties": {
+                                              "at": {
+                                                "type": "number"
+                                              },
+                                              "by": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "person"
+                                                      },
+                                                      "accountId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "accountId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "session"
+                                                      },
+                                                      "sessionId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "sessionId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "bot"
+                                                      },
+                                                      "botId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "botId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "at",
+                                              "by"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "ready",
+                                          "reason",
+                                          "taskId",
+                                          "hold"
                                         ],
                                         "additionalProperties": false
                                       }
@@ -4774,13 +5218,13 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "label": {
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "importance": {
                                           "anyOf": [
@@ -4807,7 +5251,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 }
                                               },
                                               "required": [
@@ -4826,7 +5270,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 }
                                               },
                                               "required": [
@@ -4904,7 +5348,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3223
+                                                  "x-happier-max-utf8-bytes": 3170
                                                 },
                                                 "tone": {
                                                   "anyOf": [
@@ -4985,11 +5429,59 @@
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "pullRequestAutomation": {
+                                    "type": "object",
+                                    "properties": {
+                                      "number": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "eventLocalId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                        "x-happier-max-utf8-bytes": 128
+                                      },
+                                      "repositoryInput": {
+                                        "type": "object",
+                                        "properties": {},
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "number",
+                                      "eventLocalId",
+                                      "repositoryInput"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "previewKey": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
                                     "x-happier-max-utf8-bytes": 128
+                                  },
+                                  "previewHead": {
+                                    "type": "object",
+                                    "properties": {
+                                      "pullRequestNumber": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "headBranch": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      }
+                                    },
+                                    "required": [
+                                      "pullRequestNumber",
+                                      "headBranch"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "branches": {
                                     "type": "object",
@@ -4998,13 +5490,13 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       "base": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       }
                                     },
                                     "required": [
@@ -5050,10 +5542,13 @@
                                         },
                                         {
                                           "const": "participating"
+                                        },
+                                        {
+                                          "const": "shared"
                                         }
                                       ]
                                     },
-                                    "maxItems": 6,
+                                    "maxItems": 7,
                                     "uniqueItems": true
                                   },
                                   "sourceAttention": {
@@ -5093,7 +5588,7 @@
                                             "type": "string",
                                             "minLength": 1,
                                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                            "x-happier-max-utf8-bytes": 3223
+                                            "x-happier-max-utf8-bytes": 3170
                                           }
                                         },
                                         "required": [
@@ -5104,6 +5599,12 @@
                                         "additionalProperties": false
                                       }
                                     ]
+                                  },
+                                  "accountName": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                    "x-happier-max-utf8-bytes": 3170
                                   }
                                 },
                                 "required": [
@@ -5325,13 +5826,38 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "requiredPermissions": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
+                                  },
+                                  "signIn": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "const": "machine"
+                                          },
+                                          {
+                                            "const": "account"
+                                          }
+                                        ]
+                                      },
+                                      "login": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                        "x-happier-max-utf8-bytes": 128
+                                      }
+                                    },
+                                    "required": [
+                                      "kind"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "retryNotBeforeMs": {
                                     "type": "integer",
@@ -5428,13 +5954,38 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3223
+                                  "x-happier-max-utf8-bytes": 3170
                                 },
                                 "requiredPermissions": {
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3223
+                                  "x-happier-max-utf8-bytes": 3170
+                                },
+                                "signIn": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "anyOf": [
+                                        {
+                                          "const": "machine"
+                                        },
+                                        {
+                                          "const": "account"
+                                        }
+                                      ]
+                                    },
+                                    "login": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                      "x-happier-max-utf8-bytes": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "additionalProperties": false
                                 },
                                 "retryNotBeforeMs": {
                                   "type": "integer",
@@ -5533,13 +6084,38 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
+                    },
+                    "signIn": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "const": "machine"
+                            },
+                            {
+                              "const": "account"
+                            }
+                          ]
+                        },
+                        "login": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -5815,19 +6391,19 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 3223
+                  "x-happier-max-utf8-bytes": 3170
                 },
                 "displayPath": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 3223
+                  "x-happier-max-utf8-bytes": 3170
                 },
                 "routingToken": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 3223
+                  "x-happier-max-utf8-bytes": 3170
                 }
               },
               "required": [
@@ -5837,6 +6413,15 @@
             },
             "includeTaskFieldChoices": {
               "const": true
+            },
+            "summaryOnly": {
+              "const": true
+            },
+            "comparisonHeadSha": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+              "x-happier-max-utf8-bytes": 128
             }
           },
           "required": [
@@ -5894,19 +6479,19 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "displayPath": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "routingToken": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     }
                   },
                   "required": [
@@ -5924,7 +6509,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "version": {
                       "type": "integer",
@@ -5935,19 +6520,19 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "scopeLabel": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "scopeDisplayName": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "scopeUnitId": {
                       "type": "string",
@@ -5959,7 +6544,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "assigneeLabel": {
                       "anyOf": [
@@ -5967,7 +6552,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3223
+                          "x-happier-max-utf8-bytes": 3170
                         },
                         {
                           "const": null
@@ -6006,7 +6591,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "createdAtMs": {
                       "type": "integer",
@@ -6017,7 +6602,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "completedAtMs": {
                       "type": "integer",
@@ -6050,7 +6635,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3223
+                          "x-happier-max-utf8-bytes": 3170
                         },
                         "stage": {
                           "anyOf": [
@@ -6198,7 +6783,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "locator": {
                                     "type": "object",
@@ -6210,19 +6795,19 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       "displayPath": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       },
                                       "routingToken": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3223
+                                        "x-happier-max-utf8-bytes": 3170
                                       }
                                     },
                                     "required": [
@@ -6349,6 +6934,9 @@
                               },
                               {
                                 "const": "blockedBy"
+                              },
+                              {
+                                "const": "discussion"
                               }
                             ]
                           },
@@ -6369,7 +6957,7 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                "x-happier-max-utf8-bytes": 3223
+                                "x-happier-max-utf8-bytes": 3170
                               },
                               "state": {
                                 "type": "object",
@@ -6397,7 +6985,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "stage": {
                                     "anyOf": [
@@ -6476,6 +7064,9 @@
                               },
                               {
                                 "const": "blockedBy"
+                              },
+                              {
+                                "const": "discussion"
                               }
                             ]
                           },
@@ -6499,7 +7090,7 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                "x-happier-max-utf8-bytes": 3223
+                                "x-happier-max-utf8-bytes": 3170
                               },
                               "state": {
                                 "type": "object",
@@ -6527,7 +7118,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "stage": {
                                     "anyOf": [
@@ -6575,7 +7166,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "kind": {
                                           "const": "text"
@@ -6601,7 +7192,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "kind": {
                                           "const": "number"
@@ -6627,7 +7218,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "kind": {
                                           "const": "choice"
@@ -6647,7 +7238,7 @@
                                                 "type": "string",
                                                 "minLength": 1,
                                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                "x-happier-max-utf8-bytes": 3223
+                                                "x-happier-max-utf8-bytes": 3170
                                               }
                                             },
                                             "required": [
@@ -6679,7 +7270,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "kind": {
                                           "const": "choices"
@@ -6699,7 +7290,7 @@
                                                 "type": "string",
                                                 "minLength": 1,
                                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                "x-happier-max-utf8-bytes": 3223
+                                                "x-happier-max-utf8-bytes": 3170
                                               }
                                             },
                                             "required": [
@@ -6731,7 +7322,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3223
+                                          "x-happier-max-utf8-bytes": 3170
                                         },
                                         "kind": {
                                           "const": "unsupported"
@@ -6797,6 +7388,9 @@
                                   "const": "task_claimed"
                                 },
                                 {
+                                  "const": "task_group"
+                                },
+                                {
                                   "const": "blocker_unreadable"
                                 },
                                 {
@@ -6808,6 +7402,99 @@
                           "required": [
                             "ready",
                             "reason"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "ready": {
+                              "const": false
+                            },
+                            "reason": {
+                              "const": "on_hold"
+                            },
+                            "taskId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "hold": {
+                              "type": "object",
+                              "properties": {
+                                "at": {
+                                  "type": "number"
+                                },
+                                "by": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "const": "person"
+                                        },
+                                        "accountId": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "accountId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "const": "session"
+                                        },
+                                        "sessionId": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "sessionId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "const": "bot"
+                                        },
+                                        "botId": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "botId"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "at",
+                                "by"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "ready",
+                            "reason",
+                            "taskId",
+                            "hold"
                           ],
                           "additionalProperties": false
                         }
@@ -6822,13 +7509,13 @@
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3223
+                            "x-happier-max-utf8-bytes": 3170
                           },
                           "label": {
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3223
+                            "x-happier-max-utf8-bytes": 3170
                           },
                           "importance": {
                             "anyOf": [
@@ -6855,7 +7542,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   }
                                 },
                                 "required": [
@@ -6874,7 +7561,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   }
                                 },
                                 "required": [
@@ -6952,7 +7639,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3223
+                                    "x-happier-max-utf8-bytes": 3170
                                   },
                                   "tone": {
                                     "anyOf": [
@@ -7033,11 +7720,59 @@
                       ],
                       "additionalProperties": false
                     },
+                    "pullRequestAutomation": {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "eventLocalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        },
+                        "repositoryInput": {
+                          "type": "object",
+                          "properties": {},
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "number",
+                        "eventLocalId",
+                        "repositoryInput"
+                      ],
+                      "additionalProperties": false
+                    },
                     "previewKey": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
                       "x-happier-max-utf8-bytes": 128
+                    },
+                    "previewHead": {
+                      "type": "object",
+                      "properties": {
+                        "pullRequestNumber": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "headBranch": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "pullRequestNumber",
+                        "headBranch"
+                      ],
+                      "additionalProperties": false
                     },
                     "branches": {
                       "type": "object",
@@ -7046,13 +7781,13 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3223
+                          "x-happier-max-utf8-bytes": 3170
                         },
                         "base": {
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3223
+                          "x-happier-max-utf8-bytes": 3170
                         }
                       },
                       "required": [
@@ -7098,10 +7833,13 @@
                           },
                           {
                             "const": "participating"
+                          },
+                          {
+                            "const": "shared"
                           }
                         ]
                       },
-                      "maxItems": 6,
+                      "maxItems": 7,
                       "uniqueItems": true
                     },
                     "sourceAttention": {
@@ -7141,7 +7879,7 @@
                               "type": "string",
                               "minLength": 1,
                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                              "x-happier-max-utf8-bytes": 3223
+                              "x-happier-max-utf8-bytes": 3170
                             }
                           },
                           "required": [
@@ -7152,6 +7890,12 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "accountName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 3170
                     }
                   },
                   "required": [
@@ -7245,6 +7989,9 @@
                             },
                             {
                               "const": "reconciled"
+                            },
+                            {
+                              "const": "committed"
                             }
                           ]
                         }
@@ -7289,6 +8036,10 @@
                               "const": "both"
                             }
                           ]
+                        },
+                        "baseOid": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$"
                         }
                       },
                       "required": [
@@ -7457,6 +8208,9 @@
                                     "observedRevision"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "requiredReadOnly": {
+                                  "const": true
                                 }
                               },
                               "required": [
@@ -7533,6 +8287,9 @@
                                         "observedRevision"
                                       ],
                                       "additionalProperties": false
+                                    },
+                                    "requiredReadOnly": {
+                                      "const": true
                                     }
                                   },
                                   "required": [
@@ -7606,6 +8363,9 @@
                                         "observedRevision"
                                       ],
                                       "additionalProperties": false
+                                    },
+                                    "requiredReadOnly": {
+                                      "const": true
                                     }
                                   },
                                   "required": [
@@ -7637,6 +8397,35 @@
                     }
                   ]
                 },
+                "comparisonRevision": {
+                  "type": "object",
+                  "properties": {
+                    "baseSha": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    },
+                    "headSha": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    },
+                    "nativeRevision": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "baseSha",
+                    "headSha",
+                    "nativeRevision"
+                  ],
+                  "additionalProperties": false
+                },
                 "taskFields": {
                   "type": "object",
                   "properties": {
@@ -7661,8 +8450,7 @@
                       "items": {
                         "type": "string",
                         "minLength": 1,
-                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                        "x-happier-max-utf8-bytes": 128
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
                       }
                     },
                     "scopeId": {
@@ -7833,6 +8621,34 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "discussion": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "serverId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                            },
+                            "discussionId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 191,
+                              "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                            }
+                          },
+                          "required": [
+                            "serverId",
+                            "discussionId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "const": null
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -7872,8 +8688,7 @@
                           "id": {
                             "type": "string",
                             "minLength": 1,
-                            "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 128
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
                           },
                           "label": {
                             "type": "string",
@@ -8027,6 +8842,52 @@
                 "locator",
                 "snapshot",
                 "viewer"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "present_content_withheld"
+                },
+                "localRef": {
+                  "type": "object",
+                  "properties": {
+                    "kindId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    },
+                    "collisionScope": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+(?:\\u001f[^\\u0000-\\u001f\\u007f]+)?$",
+                      "x-happier-max-utf8-bytes": 192
+                    },
+                    "entryId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kindId",
+                    "collisionScope",
+                    "entryId"
+                  ],
+                  "additionalProperties": false
+                },
+                "reason": {
+                  "const": "resource_encryption_material_unavailable"
+                }
+              },
+              "required": [
+                "kind",
+                "localRef",
+                "reason"
               ],
               "additionalProperties": false
             },
@@ -8220,13 +9081,38 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
+                    },
+                    "signIn": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "const": "machine"
+                            },
+                            {
+                              "const": "account"
+                            }
+                          ]
+                        },
+                        "login": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -8475,11 +9361,14 @@
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
               "x-happier-max-utf8-bytes": 7336
             },
+            "includeAssignees": {
+              "const": true
+            },
             "query": {
               "type": "string",
               "minLength": 1,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-              "x-happier-max-utf8-bytes": 3223
+              "x-happier-max-utf8-bytes": 3170
             },
             "cursor": {
               "type": "object",
@@ -8491,7 +9380,7 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 180488
+                  "x-happier-max-utf8-bytes": 177520
                 }
               },
               "required": [
@@ -8541,7 +9430,7 @@
                         "type": "string",
                         "minLength": 1,
                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                        "x-happier-max-utf8-bytes": 3223
+                        "x-happier-max-utf8-bytes": 3170
                       },
                       "kindId": {
                         "type": "string",
@@ -8573,8 +9462,7 @@
                             "items": {
                               "type": "string",
                               "minLength": 1,
-                              "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                              "x-happier-max-utf8-bytes": 128
+                              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
                             }
                           },
                           "scopeId": {
@@ -8745,6 +9633,34 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "discussion": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "serverId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                                  },
+                                  "discussionId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 191,
+                                    "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                                  }
+                                },
+                                "required": [
+                                  "serverId",
+                                  "discussionId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "const": null
+                              }
+                            ]
                           }
                         },
                         "additionalProperties": false
@@ -8760,6 +9676,65 @@
                         "minLength": 1,
                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
                         "x-happier-max-utf8-bytes": 7336
+                      },
+                      "assigneeDirectoryScopeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                        "x-happier-max-utf8-bytes": 7336
+                      },
+                      "taskFieldChoices": {
+                        "type": "object",
+                        "properties": {
+                          "assigneeIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                  "x-happier-max-utf8-bytes": 128
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "label"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "labelIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "label"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "additionalProperties": false
                       },
                       "refusal": {
                         "type": "object",
@@ -8797,7 +9772,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 180488
+                      "x-happier-max-utf8-bytes": 177520
                     }
                   },
                   "required": [
@@ -8847,13 +9822,38 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
+                    },
+                    "signIn": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "const": "machine"
+                            },
+                            {
+                              "const": "account"
+                            }
+                          ]
+                        },
+                        "login": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -8922,13 +9922,38 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3223
+                      "x-happier-max-utf8-bytes": 3170
+                    },
+                    "signIn": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "const": "machine"
+                            },
+                            {
+                              "const": "account"
+                            }
+                          ]
+                        },
+                        "login": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                          "x-happier-max-utf8-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",

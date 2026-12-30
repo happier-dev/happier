@@ -1,3 +1,4 @@
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -66,6 +67,7 @@ export type Layout1SessionCreateRejection =
     | Readonly<{
         reason: "session-initial-access-invalid";
         code: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch";
+        ineligibleSubjects?: readonly PrincipalRefV1[];
     }>
     | Readonly<{
         reason: "team-credential-binding-invalid";

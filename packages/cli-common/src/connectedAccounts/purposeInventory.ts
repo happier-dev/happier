@@ -2,7 +2,7 @@ import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccount
 import type { PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef,
   QualifiedConnectedAccountGroupV4, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import { PluginError } from '../plugins/errors.js';
-import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, type ConnectedAccountActionFormOwnOrTeamSelectionV1, type ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 
@@ -100,28 +100,48 @@ export async function readConnectedAccountPurposeInventory(
     .sort(([left], [right]) => left.localeCompare(right)).map(([, entry]) => entry)) });
 }
 
-/** Project the Home's entitled Team catalog without acquiring credential material. */
-export function projectConnectedAccountActionFormOptions(input: Readonly<{
+type ConnectedAccountFormOption<Value = ConnectedAccountActionFormSelectionV1> = Readonly<{
+  value: Value;
+  label: string;
+  sourceOwnerDisplayName?: string | null;
+}>;
+
+export function selectOwnOrTeamConnectedAccountFormOption(
+  option: ConnectedAccountFormOption<unknown>,
+): ConnectedAccountFormOption<ConnectedAccountActionFormOwnOrTeamSelectionV1> | null {
+  const selection = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(option.value);
+  return selection.success ? Object.freeze({ value: selection.data, label: option.label }) : null;
+}
+
+type ConnectedAccountFormInventory = Readonly<{
   inventory: readonly ConnectedAccountPurposeInventoryEntry[];
   serviceRefs: readonly QualifiedConnectedAccountRef['service'][];
   teamResources?: readonly ConnectedAccountPurposeTeamResource[];
-}>): readonly Readonly<{ value: ConnectedAccountActionFormSelectionV1; label: string }>[] {
-  const options: Array<Readonly<{ value: ConnectedAccountActionFormSelectionV1; label: string }>> = input.inventory
-    .filter(entry => entry.state === 'connected').map(entry => Object.freeze({ value: entry.account, label: entry.displayName }));
+}>;
+
+/** Project the Home's entitled catalog without acquiring credential material. */
+export function projectConnectedAccountActionFormOptions<Option extends ConnectedAccountFormOption<unknown>>(
+  input: ConnectedAccountFormInventory & Readonly<{ selectOption(option: ConnectedAccountFormOption): Option | null }>,
+): readonly Option[] {
+  const options: Option[] = [];
+  const append = (option: ConnectedAccountFormOption) => {
+    const eligible = input.selectOption(Object.freeze(option));
+    if (eligible !== null) options.push(eligible);
+  };
+  for (const entry of input.inventory) {
+    if (entry.state === 'connected') append({ value: entry.account, label: entry.displayName });
+  }
   for (const resource of input.teamResources ?? []) {
-    const source = resource.sourcePresentation;
+    const { teamId, sourcePresentation: source } = resource;
     if (source?.kind !== 'connected_service'
       || !input.serviceRefs.some(service => service.pluginId === source.service.pluginId && service.localId === source.service.localId)) continue;
-    const selections = [...resource.connectedServiceSelections];
-    if (resource.mayBroker && !selections.some(selection => selection.deliveryMode === 'brokered')) {
-      selections.push({ source: 'team_resource', resourceId: resource.id, deliveryMode: 'brokered' });
-    }
-    for (const selection of selections) {
+    for (const selection of resource.connectedServiceSelections) {
       if (readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode).kind !== 'available') continue;
-      options.push(Object.freeze({
-        value: Object.freeze({ teamId: resource.teamId, selection }),
+      append({
+        value: Object.freeze({ teamId, selection }),
         label: boundedDisplayName(resource.displayName, resource.id),
-      }));
+        ...(teamId === null && resource.sourceOwnerDisplayName ? { sourceOwnerDisplayName: resource.sourceOwnerDisplayName } : {}),
+      });
     }
   }
   if (options.length > CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND) throw new PluginError({
@@ -135,10 +155,11 @@ export function projectConnectedAccountActionFormOptions(input: Readonly<{
 export async function listConnectedAccountActionFormOptions(
   source: Pick<ConnectedAccountPurposeTargetSource, 'available' | 'resolveService' | 'listAccounts' | 'listTeamResources'>,
   input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][]; signal: AbortSignal }>,
-): Promise<readonly Readonly<{ value: ConnectedAccountActionFormSelectionV1; label: string }>[]> {
+): Promise<readonly ConnectedAccountFormOption<ConnectedAccountActionFormOwnOrTeamSelectionV1>[]> {
   const [inventory, teamResources] = await Promise.all([
     readConnectedAccountPurposeInventory(source, input), source.listTeamResources?.(input.signal),
   ]);
   input.signal.throwIfAborted();
-  return projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs, teamResources });
+  return projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs, teamResources,
+    selectOption: selectOwnOrTeamConnectedAccountFormOption });
 }

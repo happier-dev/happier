@@ -10,6 +10,7 @@ import type {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
+  projectTriageDisplayTextV1,
   triageTaskStatusCategoryV1,
   type TriageEntryRefV1,
   type TriageTaskFieldChoicesV1,
@@ -23,7 +24,9 @@ import {
 } from '../../projection/listWindow.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import type { HostTaskShareRef } from '@happier-dev/plugin-ui/hostApi';
-import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskRef, internalTaskStateV1, type TaskList } from '../../internalTasks/source.js';
+import type { TriageTaskDiscussionDirectoryV1 } from './taskDiscussionLink.js';
 import type { TriagePluralCountV1 } from '../pluralCount.js';
 import { formatTriageDateTime } from '../triageIntlCache.js';
 
@@ -65,6 +68,7 @@ export const TRIAGE_TASK_PROPERTY_FIELDS_V1 = [
   'dueDate',
   'estimate',
   'parent',
+  'discussion',
 ] as const satisfies readonly TriageTaskFieldV1[];
 
 export const TRIAGE_TASK_FIELD_TITLES_V1 = {
@@ -79,6 +83,7 @@ export const TRIAGE_TASK_FIELD_TITLES_V1 = {
   estimate: 'Estimate',
   parent: 'Parent',
   blockedBy: 'Blocked by',
+  discussion: 'Discussion',
 } as const satisfies Record<TriageTaskFieldV1, string>;
 
 export function triageTaskFieldTitleV1(
@@ -102,6 +107,16 @@ export type TriageTaskRelationCandidateV1 = Readonly<{
   updatedAtMs?: number;
 }>;
 
+export type TriageTaskRelationReadV1 =
+  | Readonly<{ kind: 'named'; candidate: TriageTaskRelationCandidateV1; refreshFailed?: boolean }>
+  | Readonly<{ kind: 'loading' | 'unavailable' | 'failed' }>;
+
+export function taskRelationReadFailed(read: TriageTaskRelationReadV1 | undefined): boolean {
+  return read?.kind === 'failed' || (read?.kind === 'named' && read.refreshFailed === true);
+}
+
+type ReadRelatedTask = (ref: TriageEntryRefV1) => TriageTaskRelationReadV1 | undefined;
+
 const closedRelation = (candidate: TriageTaskRelationCandidateV1) =>
   candidate.status === 'completed' || candidate.status === 'canceled';
 
@@ -111,14 +126,16 @@ const closedRelation = (candidate: TriageTaskRelationCandidateV1) =>
  */
 export function triageTaskRelationCandidatesV1(
   rows: readonly TriageListRowV1[],
+  inventory?: ReadonlyMap<string, TriageTaskRelationCandidateV1>,
 ): ReadonlyMap<string, TriageTaskRelationCandidateV1> {
-  const listed: TriageTaskRelationCandidateV1[] = [];
+  const listed = new Map<string, TriageTaskRelationCandidateV1>();
   for (const row of rows) {
     const observation = readTriageSelectedObservationV1(row)?.observation;
     if (observation === undefined) continue;
     const snapshot = observation.snapshot;
-    listed.push({
-      key: triageEntryRowKey(row.entryRef),
+    const key = triageEntryRowKey(row.entryRef);
+    listed.set(key, {
+      key,
       ref: row.entryRef,
       title: snapshot.title,
       ...(snapshot.designation === undefined
@@ -128,9 +145,23 @@ export function triageTaskRelationCandidatesV1(
       ...(observation.sourceUpdatedAtMs === undefined ? {} : { updatedAtMs: observation.sourceUpdatedAtMs }),
     });
   }
-  listed.sort((a, b) => Number(closedRelation(a)) - Number(closedRelation(b))
-    || (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
-  return new Map(listed.map(candidate => [candidate.key, candidate]));
+  for (const [key, candidate] of inventory ?? []) listed.set(key, candidate);
+  return new Map([...listed].sort(([, a], [, b]) => Number(closedRelation(a)) - Number(closedRelation(b))
+    || (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)));
+}
+
+export function projectTriageTaskInventoryRelationsV1(inventory: TaskList) {
+  const viewer = inventory.scope.accountId;
+  const candidates = new Map<string, TriageTaskRelationCandidateV1>();
+  for (const task of inventory.todos) {
+    const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
+    const key = triageEntryRowKey(ref);
+    candidates.set(key, { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id,
+      status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt });
+  }
+  const invalid = new Set(inventory.unavailableTasks?.filter(task => task.reason === 'task_content_invalid')
+    .map(task => triageEntryRowKey(internalTaskRef(task.taskId, task.ownerAccountId, viewer))));
+  return { candidates, invalid };
 }
 
 function describe(
@@ -202,10 +233,18 @@ export type TriageTaskPropertyInputV1 = Readonly<{
    */
   source?: TriageEntryRefV1['source'];
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
+  parentChoicesLoading?: boolean;
+  /** Undefined for drafts and external sources; null while a saved Task's ancestry is unavailable. */
+  readParentKeys?: (() => ReadonlySet<string>) | null;
+  readRelated?: ReadRelatedTask;
   /** Display names already resolved by the person owner; native ids remain the editor's values. */
   assigneeLabels?: ReadonlyMap<string, string | null>;
   /** Readable assignment from the source. Null is explicitly unassigned. */
   assigneeLabel?: string | null;
+  /** The Agent the task is assigned to, by name, while no person is: a task an Agent has is never said to be nobody's. */
+  assignedAgent?: string;
+  /** That Agent's own mark. */
+  assignedAgentMark?: ReactNode;
   /** The person owner's mark for one assignee's shown name, drawn before it (lab t1: the avatar, then "You"). */
   assigneeFace?: (name: string) => ReactNode;
   /** The source's own directory for these fields: people and labels are picked from it rather than typed. */
@@ -215,6 +254,9 @@ export type TriageTaskPropertyInputV1 = Readonly<{
    * or why none can be listed. Absent, the picker says this source's people can't be listed. Never typed names.
    */
   assigneeDirectory?: Readonly<{ choices: readonly PropertyChoice[]; state: PropertyChoiceDirectory }>;
+  /** The Discussions this task can be linked to; absent, its link is not offered as a property (a draft, another source). */
+  discussionDirectory?: TriageTaskDiscussionDirectoryV1;
+  finished?: boolean;
   /** The labels' colours, when the source keeps them (personal tasks): chosen in the Labels editor, drawn as each chip's dot. */
   labelTones?: Readonly<{ tones: PropertyNameTones }>;
   text: Text;
@@ -231,14 +273,15 @@ export function projectTriageTaskPropertiesV1(
     triageTaskFieldTitleV1(text, field);
   const busy = input.busy === true ? { busy: true } : {};
   const items: PropertyListItem[] = [];
-  const nobody = () => text('plugins.triage.tasks.unassigned', 'Nobody');
+  const agentMark = input.assignedAgent === undefined || input.assignedAgentMark === undefined ? {} : { valueLeading: input.assignedAgentMark };
+  const unassigned = () => text('plugins.triage.tasks.unassigned', 'Unassigned');
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
     if (!input.fields.includes(field) || !Object.hasOwn(values, field)) {
       // What the source says but offers no edit for here (a view-only task, a pull request): read-only, in the same
       // pill as the editable one.
-      if (field === 'assigneeIds' && input.assigneeLabel !== undefined) {
-        items.push({ id: field, label: label(field), value: input.assigneeLabel, clearLabel: nobody(), icon: 'assigned',
-          ...(input.assigneeLabel !== null && input.assigneeFace !== undefined
+      if (field === 'assigneeIds' && (input.assigneeLabel !== undefined || input.assignedAgent !== undefined)) {
+        items.push({ id: field, label: label(field), value: input.assigneeLabel ?? input.assignedAgent ?? null, clearLabel: unassigned(), icon: 'assigned',
+          ...(input.assigneeLabel == null ? agentMark : input.assigneeFace !== undefined
             ? { valueLeading: input.assigneeFace(input.assigneeLabel) } : {}) });
       } else if (field === 'labelIds' && values.labelIds !== undefined) {
         items.push({ id: field, label: label(field), value: values.labelIds.length === 0 ? null : values.labelIds.join(', '), icon: 'tag' });
@@ -254,30 +297,33 @@ export function projectTriageTaskPropertiesV1(
       const shown = current.flatMap(id => { const name = nameOf(id); return name === null ? [] : [name]; });
       const directory = input.fieldChoices?.assigneeIds;
       const people = directory ?? input.assigneeDirectory?.choices ?? NO_CHOICES;
+      const source = input.source ?? input.self?.source;
+      const singleOwner = source !== undefined && sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1);
+      const picker = {
+        searchable: true,
+        // A person the directory no longer lists can still be removed from this task.
+        choices: cachedChoiceList(people, current.map(id => `${id}\u0001${nameOf(id) ?? ''}`).join('\u0000'),
+          () => {
+            const indexed = choiceIndex(people);
+            return [...people, ...current.filter(id => !indexed.has(id))
+              .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
+              .map(choice => ({ ...choice, person: choice.label }));
+          }),
+        ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable' as const,
+          unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
+      };
       items.push({
         id: field,
         label: label(field),
-        // Nobody is the unset value's name; people the directory cannot name yet are still someone, never nobody.
-        value: current.length === 0 ? null : shown.length === 0 ? text('plugins.triage.tasks.assignees.unnamed', 'Someone') : shown.join(', '),
-        clearLabel: nobody(),
+        // Unassigned is the unset value's name; people the directory cannot name yet are still someone.
+        value: current.length === 0 ? input.assignedAgent ?? null : shown.length === 0 ? text('plugins.triage.tasks.assignees.unnamed', 'Someone') : shown.join(', '),
+        clearLabel: unassigned(),
         icon: 'assigned',
-        ...(shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!) } : {}),
+        ...(current.length === 0 ? agentMark : shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!) } : {}),
         ...busy,
-        editor: {
-          kind: 'choices',
-          searchable: true,
-          value: current,
-          // A person the directory no longer lists (or that is not read yet) can still be removed from this task. One
-          // list per unchanged people and assignees, so the pill keeps its identity across renders (round-9 P2 #2).
-          choices: cachedChoiceList(people, current.map(id => `${id}\u0001${nameOf(id) ?? ''}`).join('\u0000'),
-            () => {
-              const indexed = choiceIndex(people);
-              return [...people, ...current.filter(id => !indexed.has(id))
-                .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
-                .map(choice => ({ ...choice, person: choice.label }));
-            }),
-          ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable',
-            unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
+        editor: singleOwner ? { ...picker, kind: 'choice', value: current[0] ?? null,
+          ...fieldCommit(input, (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
+        } : { ...picker, kind: 'choices', value: current,
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
         },
       });
@@ -393,21 +439,25 @@ export function projectTriageTaskPropertiesV1(
         },
       });
     } else if (field === 'parent') {
-      const current =
-        values.parent == null
-          ? null
-          : describe(values.parent, input.candidates, text);
+      const parentRead = values.parent == null ? undefined : input.readRelated?.(values.parent);
+      const current = parentRead?.kind === 'named' ? parentRead.candidate
+        : values.parent == null ? null : describe(values.parent, input.candidates, text);
       const self =
         input.self === undefined ? null : triageEntryRowKey(input.self);
       // A parent lives in the same source (a Linear issue's parent is a Linear issue). Without a known source nothing is
       // offered: the rule never lapses into "any entry".
       const own = input.self?.source ?? input.source ?? null;
-      const eligible = (candidate: TriageTaskRelationCandidateV1) => candidate.key !== self
-        && own !== null && sameTriageSourceIdentity(candidate.ref.source, own);
+      const allowedParent = (key: string) => key !== self
+        && (input.readParentKeys === undefined || input.readParentKeys?.().has(key) === true);
+      const internal = own !== null && sameTriageSourceIdentity(own, INTERNAL_TASK_SOURCE_V1);
+      const eligible = (candidate: TriageTaskRelationCandidateV1) => allowedParent(candidate.key)
+        && own !== null && sameTriageSourceIdentity(candidate.ref.source, own)
+        && (!internal || !closedRelation(candidate));
       // Listed only when its picker reads them: a draft re-projects this on every title keystroke (round-8 P2 #1).
       const readChoices = () => {
         const choices = [...input.candidates.values()].filter(eligible);
-        if (current !== null && !choices.some((candidate) => candidate.key === current.key)) choices.unshift(current);
+        if (current !== null && (!internal || allowedParent(current.key))
+          && !choices.some((candidate) => candidate.key === current.key)) choices.unshift(current);
         return choices.map(choice);
       };
       items.push({
@@ -428,12 +478,39 @@ export function projectTriageTaskPropertiesV1(
           searchable: true,
           value: current?.key ?? null,
           choices: lazyChoiceList(readChoices),
+          ...(input.parentChoicesLoading ? { directory: { status: 'loading' as const } } : {}),
           ...fieldCommit(input, (next: string | null) => {
             if (next === null) return { parent: null };
-            if (current !== null && next === current.key) return { parent: current.ref };
+            if (current !== null && next === current.key) return !internal || allowedParent(next) ? { parent: current.ref } : null;
             const chosen = input.candidates.get(next);
             return chosen === undefined || !eligible(chosen) ? null : { parent: chosen.ref };
           }),
+        },
+      });
+    } else if (field === 'discussion' && input.discussionDirectory !== undefined) {
+      const { serverId, title, choices, state } = input.discussionDirectory;
+      const current = values.discussion ?? null;
+      // One explicit link: choosing another replaces it, and it never gives anybody access.
+      const name = title ?? text('plugins.triage.tasks.unnamedDiscussion', 'A Discussion');
+      const currentId = current === null ? null : current.serverId === serverId ? current.discussionId : OTHER_HOME_DISCUSSION;
+      items.push({
+        id: field,
+        label: current === null || input.finished ? text('plugins.triage.tasks.linkToDiscussion', 'Link to a Discussion\u2026') : label(field),
+        value: current === null ? null : name,
+        ...(current === null ? {} : { clearLabel: text('plugins.triage.tasks.unlinkDiscussion', 'Unlink from {discussion}', { discussion: name }) }),
+        icon: 'conversations',
+        behindMore: input.finished ? 'always' : true,
+        ...busy,
+        editor: {
+          kind: 'choice',
+          searchable: true,
+          value: currentId,
+          // The linked one stays in the list, so its check is seen, also before the list reaches it.
+          choices: cachedChoiceList(choices, `${currentId ?? ''}\u0001${name}`, () => currentId === null || choices.some(item => item.id === currentId)
+            ? choices : [{ id: currentId, label: name }, ...choices]),
+          directory: state,
+          ...fieldCommit(input, (next: string | null) => next === null ? { discussion: null }
+            : next === currentId ? null : { discussion: { serverId, discussionId: next } }),
         },
       });
     }
@@ -441,16 +518,19 @@ export function projectTriageTaskPropertiesV1(
   return items;
 }
 
-/** One read-only relation row (such as a Sub-task) projected in O(1) from the window's candidate map. */
+/** One read-only relation row, using the authorized Task inventory when supplied. */
 export function projectTriageTaskRelationEntryV1(
   ref: TriageEntryRefV1,
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>,
   text: Text,
-): RelationListEntry {
-  const candidate = describe(ref, candidates, text);
+  read?: Extract<TriageTaskRelationReadV1, { kind: 'named' }>,
+  open?: (ref: TriageEntryRefV1) => void,
+): Omit<RelationListEntry, 'onRemove' | 'removeAction'> {
+  const candidate = read?.candidate ?? describe(ref, candidates, text);
   return {
     id: candidate.key,
     title: candidate.title,
+    ...(read !== undefined && open !== undefined ? { onOpen: () => open(ref) } : {}),
     ...(candidate.designation === undefined
       ? {}
       : { designation: candidate.designation }),
@@ -459,21 +539,23 @@ export function projectTriageTaskRelationEntryV1(
 }
 
 /**
- * What blocks the task, as relation rows: each blocker the window can name by its title, then the ones it cannot as one
- * quiet counted row ("1 blocker you can't see here"), which nothing here opens or removes (round 2, decision 14).
+ * What blocks the task, as relation rows. Inventory answers supply display facts without changing picker admission.
  */
 export function projectTriageTaskBlockersV1(
   input: Readonly<{
     blockedBy: readonly TriageEntryRefV1[];
     self?: TriageEntryRefV1;
+    readRelated?: ReadRelatedTask;
+    openRelated?: (ref: TriageEntryRefV1) => void;
     candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
     text: Text;
     pluralCount: TriagePluralCountV1;
   }> & (TaskFieldCommit | Readonly<{ commit?: never; action?: never }>),
 ): Readonly<{
   entries: RelationListEntry[];
-  /** Blockers not finished, the unseen ones counted as open (nobody read their status). */
   open: number;
+  loading: boolean;
+  failed: boolean;
   /**
    * What "Add a blocker" can offer. `count` is known without listing them (whether Add has anything to offer); `read`
    * lists them once, when the picker opens. A chapter without Add never lists them (round-5 re-hunt P2 #1).
@@ -484,9 +566,11 @@ export function projectTriageTaskBlockersV1(
   /** The same blockers as one property, where they are a value rather than a chapter (a draft before it exists). */
   property(): PropertyListItem;
 }> {
-  const current = input.blockedBy.map((ref) =>
-    describe(ref, input.candidates, input.text),
-  );
+  const reads = input.blockedBy.map(ref => input.readRelated?.(ref));
+  const current = input.blockedBy.map((ref, index) => {
+    const read = reads[index];
+    return read?.kind === 'named' ? read.candidate : describe(ref, input.candidates, input.text);
+  });
   const held = new Set(current.map((candidate) => candidate.key));
   const self = input.self === undefined ? null : triageEntryRowKey(input.self);
   const offered = (key: string) => key !== self && !held.has(key);
@@ -502,30 +586,35 @@ export function projectTriageTaskBlockersV1(
     const chosen = offered(id) ? input.candidates.get(id) : undefined;
     return chosen === undefined ? null : { blockedBy: [...input.blockedBy, chosen.ref] };
   });
-  const unseen = current.filter(candidate => !input.candidates.has(candidate.key)).length;
+  const unseen = current.filter((candidate, index) => {
+    const read = reads[index];
+    return read === undefined ? !input.candidates.has(candidate.key) : read.kind === 'unavailable';
+  }).length;
   const unseenLabel = unseen === 0 ? null : input.pluralCount('tasks.relations.unseenBlockers', unseen,
     { one: '1 blocker you can\u2019t see here', other: '{count} blockers you can\u2019t see here' });
-  const named = current.flatMap((candidate, index) => input.candidates.has(candidate.key) ? [{ candidate, index }] : []);
+  const named = current.flatMap((candidate, index) => {
+    const read = reads[index];
+    return read?.kind === 'named' || (read === undefined && input.candidates.has(candidate.key))
+      ? [{ candidate, index, read }] : [];
+  });
   return {
     entries: [
-      ...named.map(({ candidate, index }) => {
+      ...named.map(({ candidate, index, read }) => {
         const remove = fieldCommit(input, (_id: string) => ({
           blockedBy: input.blockedBy.filter((_, at) => at !== index),
         }));
         return {
-          id: candidate.key,
-          title: candidate.title,
-          ...(candidate.designation === undefined
-            ? {}
-            : { designation: candidate.designation }),
-          ...(candidate.status === null ? {} : { status: candidate.status }),
+          ...projectTriageTaskRelationEntryV1(candidate.ref, input.candidates, input.text, read, input.openRelated),
           ...(!mutable ? {} : remove.action === undefined
             ? { onRemove: () => remove.onCommit(candidate.key) } : { removeAction: remove.action }),
         };
       }),
       ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true }]),
     ],
-    open: unseen + named.filter(({ candidate }) => candidate.status !== 'completed' && candidate.status !== 'canceled').length,
+    // Nobody read an unseen blocker's status, and it still holds the Task.
+    open: unseen + named.filter(({ candidate }) => !closedRelation(candidate)).length,
+    loading: reads.some(read => read?.kind === 'loading'),
+    failed: reads.some(taskRelationReadFailed),
     choices: { count: input.candidates.size - unoffered, read: () => listedChoices ??= readOffered().map(choice) },
     add: id => add.onCommit?.(id),
     ...(add.action === undefined ? {} : { addAction: add.action }),
@@ -558,6 +647,8 @@ type TriageLazyChoiceList = Readonly<{
   byId?(id: string): PropertyChoice | undefined;
 }>;
 
+/** Stands for a linked Discussion on another Home, which this Home's list can't hold. */
+const OTHER_HOME_DISCUSSION = '\u0000other-home';
 const NO_CHOICES: readonly PropertyChoice[] = Object.freeze([]);
 /** The last lazy list made from each choice source (a directory, a people list), by what else it was made from. */
 const CACHED_CHOICE_LISTS = new WeakMap<object, Readonly<{ signature: string; list: TriageLazyChoiceList }>>();

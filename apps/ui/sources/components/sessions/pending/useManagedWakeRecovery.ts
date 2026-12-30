@@ -30,15 +30,15 @@ export function useManagedWakeRecovery(input: Readonly<{
         const lifetime = accountLifetime;
         const projection = presentation?.managedWakeProjection;
         const target = authorization?.managedWakeTargetV1;
-        if (!lifetime?.isCurrent() || !presentation || !projection || !target || busy) return;
+        if (!lifetime?.isCurrent() || !presentation || busy) return;
         const cancellation = new AbortController();
         const retirement = lifetime.onRetire(() => cancellation.abort());
         setBusy(true);
         try {
-            if (action === 'retry') {
-                if (presentation.primaryAction === 'retry' && presentation.row) await onResume();
-            } else if (action === 'resume') {
-                if (projection.canResumeRuntime && presentation.row) await onResume();
+            if (action === 'retry' || action === 'resume') {
+                if (presentation.primaryAction === action && presentation.row) await onResume();
+            } else if (!projection || !target) {
+                return;
             } else if (action === 'withdraw') {
                 const row = presentation.row;
                 if (projection.canWithdraw && row) await onWithdraw(row);

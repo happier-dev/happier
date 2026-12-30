@@ -5,6 +5,9 @@ import { describeAuthoredWidgetDefinitionV1, describeBuiltinWidgetInstance, desc
 import { useStorage, useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createScopedSnapshotLoader } from '@/sync/engine/scope/scopedSnapshotLoader';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AddressedWidgetDefinition } from '@/sync/domains/widgets/useWidgetDefinition';
 
 type AccountScope = Readonly<{ serverId: string; accountId: string }> | null;
@@ -51,10 +54,51 @@ export function findWidgetCandidateForDefinition(
 const EMPTY_WIDGET_ARTIFACTS: readonly (DecryptedArtifact | null)[] = Object.freeze([]);
 const EMPTY_WIDGET_ARTIFACTS_SCOPE = Object.freeze({ artifacts: Object.freeze([]) });
 
+function useAddressedWidgetHeaders(lifetime: ServerAccountScopeLifetime | undefined, idsKey: string) {
+    const presented = useLayoutPresentationActive();
+    const [snapshot, setSnapshot] = React.useState<{
+        target: object;
+        rows: ReadonlyMap<string, DecryptedArtifact>;
+    }>();
+    const lifecycle = React.useMemo(() => {
+        if (!lifetime || !idsKey || !presented) return null;
+        const scope = lifetime.scope;
+        const ids = idsKey.split('\u0000');
+        const target = { key: idsKey, serverId: scope.serverId };
+        const loader = createScopedSnapshotLoader({
+            load: async (_target, { signal, isCurrent }) => {
+                if (!lifetime.isCurrent()) return;
+                const rows = new Map<string, DecryptedArtifact>();
+                try {
+                    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                    try {
+                        for (const result of await account.readArtifactHeaders(ids, { signal })) {
+                            if (result.status === 'fulfilled' && result.value) rows.set(result.value.id, result.value);
+                        }
+                    } finally { account.dispose(); }
+                } finally {
+                    if (isCurrent() && lifetime.isCurrent()) setSnapshot({ target, rows });
+                }
+            },
+            shouldLoadOnObserve: () => true,
+            invalidateTarget: () => {},
+            invalidateServer: () => {},
+            matchesWake: event => !event.changeKinds || (event.changeKinds.includes('artifact')
+                && (!event.entityIds || event.entityIds.some(id => ids.includes(id)))),
+            prepareWake: () => true,
+        });
+        return { loader, target };
+    }, [lifetime, idsKey, presented]);
+    React.useEffect(() => lifecycle?.loader.observe(lifecycle.target), [lifecycle]);
+    return lifetime?.isCurrent() && snapshot?.target === lifecycle?.target ? snapshot?.rows : undefined;
+}
+
 /** Referenced header metadata only, before a direct-child grid chooses each cell's footprint. */
 export function useWidgetInstanceDescriptors(scope: AccountScope, instances: readonly WidgetInstanceV1[],
-    candidates: readonly WidgetCandidate[]): readonly (WidgetCandidate | null)[] {
-    const viewer = useActiveServerAccountScope();
+    candidates: readonly WidgetCandidate[], accountLifetime?: ServerAccountScopeLifetime): readonly (WidgetCandidate | null)[] {
+    const activeViewer = useActiveServerAccountScope();
+    const viewer = accountLifetime?.scope ?? activeViewer;
+    const addressed = accountLifetime && !areServerAccountScopesEqual(accountLifetime.scope, activeViewer) ? accountLifetime : undefined;
     const artifactIdsKey = React.useMemo(() => {
         const ids = new Set<string>();
         for (const instance of instances) {
@@ -62,19 +106,22 @@ export function useWidgetInstanceDescriptors(scope: AccountScope, instances: rea
         }
         return [...ids].join('\u0000');
     }, [instances]);
+    const addressedArtifacts = useAddressedWidgetHeaders(addressed, areServerAccountScopesEqual(viewer, scope) ? artifactIdsKey : '');
+    const activeIdsKey = addressed ? '' : artifactIdsKey;
     const artifactsScope = React.useMemo(
-        () => (artifactIdsKey ? { artifacts: artifactIdsKey.split('\u0000') } : EMPTY_WIDGET_ARTIFACTS_SCOPE),
-        [artifactIdsKey],
+        () => (activeIdsKey ? { artifacts: activeIdsKey.split('\u0000') } : EMPTY_WIDGET_ARTIFACTS_SCOPE),
+        [activeIdsKey],
     );
     const artifacts = useStorage(useShallow(state => {
-        if (!artifactIdsKey) return EMPTY_WIDGET_ARTIFACTS;
+        if (!activeIdsKey) return EMPTY_WIDGET_ARTIFACTS;
         return instances.map(instance => instance.definition.kind === 'artifact'
             ? state.artifacts[instance.definition.artifactId] ?? null : null);
     }), artifactsScope);
     const candidateLookup = React.useMemo(() => buildWidgetCandidateLookup(candidates), [candidates]);
     return React.useMemo(() => instances.map((instance, index) => resolveWidgetInstanceDescriptor(scope, viewer, instance,
-        findWidgetCandidateForDefinition(candidateLookup, instance.definition), artifacts[index])),
-        [scope?.serverId, scope?.accountId, viewer, instances, candidateLookup, artifacts]);
+        findWidgetCandidateForDefinition(candidateLookup, instance.definition),
+        addressed && instance.definition.kind === 'artifact' ? addressedArtifacts?.get(instance.definition.artifactId) : artifacts[index])),
+        [scope?.serverId, scope?.accountId, viewer, instances, candidateLookup, addressed, addressedArtifacts, artifacts]);
 }
 
 /** Shared frame/setup metadata; executable body reads stay with WidgetSurface. */

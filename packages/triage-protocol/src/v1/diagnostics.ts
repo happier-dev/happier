@@ -14,6 +14,7 @@ export const { TriageSourceFailureClassV1ProtocolSchema } = triageListSourceSche
 
 /** The requested entry is outside the scope of its configured source binding. */
 export const TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1 = 'scope-outside-binding';
+export const TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1 = 'sort-field-unsupported';
 
 /**
  * One bounded, non-secret source failure.
@@ -31,6 +32,12 @@ export const TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1 = 'scope-outside-bindin
  */
 export const { TriageSourceFailureV1Schema } = triageListSourceSchemasV1;
 export type TriageSourceFailureV1 = ReturnType<typeof TriageSourceFailureV1Schema.parse>;
+
+/** A readable source page whose provider could only return ordinary order. */
+export function isTriageSourceSortFallbackV1(health: Readonly<{ kind: string; failure?: TriageSourceFailureV1 }>): boolean {
+    return health.kind === 'partial' && health.failure?.class === 'unsupportedContract'
+        && health.failure.code === TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1;
+}
 
 /** Invocation diagnostics only; arbitrary exception messages/data never cross this wire. */
 export const { TriageListInvocationErrorV1Schema } = triageListSourceSchemasV1;

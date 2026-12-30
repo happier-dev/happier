@@ -22,7 +22,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -36,6 +36,17 @@ import { t } from '@/text';
 import type { WorkspaceFileEditorState } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
+import { Platform } from 'react-native';
+import type { UniversalSearchRuntime } from './UniversalSearchRuntimeContext';
+
+vi.mock('@/auth/storage/nativeSecureStoreWithDevFallback', () => {
+    const values = new Map<string, string>();
+    return {
+        readNativeSecureStoreString: async (key: string) => values.get(key) ?? null,
+        writeNativeSecureStoreString: async (key: string, value: string) => { values.set(key, value); },
+        removeNativeSecureStoreString: async (key: string) => { values.delete(key); },
+    };
+});
 const HOME_A = 'srv_fsp_controller_a';
 const HOME_B = 'srv_fsp_controller_b';
 /** The Home B Account token carries the present-user claims Actions on its Machine are admitted with. */
@@ -44,7 +55,7 @@ let localHomeB = '';
 let controllerConnection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
 const harness = vi.hoisted(() => ({
     routerNavigate: vi.fn(), routerPush: vi.fn(), modalAlert: vi.fn(),
-    pathname: '/', params: {} as Record<string, string>,
+    pathname: '/', params: {} as Record<string, string>, routerBack: vi.fn(),
 }));
 // Packaged grammar asset acquisition is the platform boundary; the real Shiki core and grammars stay real.
 vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
@@ -65,10 +76,12 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { alert: harness.modalAlert } }).module;
 });
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => harness.pathname, params: () => harness.params,
-        router: { push: harness.routerPush, navigate: harness.routerNavigate } }).module;
+        segments: () => harness.pathname === '/search' ? ['(app)', 'search'] : ['(app)'],
+        router: { push: harness.routerPush, navigate: harness.routerNavigate, canGoBack: () => true, back: harness.routerBack } }).module;
 });
 
 const network = await installSessionOpsNetworkBoundary();
@@ -115,6 +128,8 @@ const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/br
 let browserRuntime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
 
 const fixture = {
+    homeSearchIndexing: false,
+    workflowHeaders: null as null | ((url: URL) => Promise<Response>),
     homeSearch: vi.fn<(request: Record<string, unknown>) => Promise<unknown>>(),
     daemonRpc: vi.fn(async (_request: { method: string; payload: unknown; serverId: string; accountId: string | null; machineId: string }) => DEFAULT_MEMORY_SETTINGS as unknown),
     featureEnabled: { search: true, 'memory.search': false } as Record<string, boolean>,
@@ -174,8 +189,10 @@ async function prepareControllerFixture() {
         await setServerProfileIdentityForUrl(home.serverUrl, serverId);
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId }, { token: home.token })).toBe(true);
         profiles.push(home);
-        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId }, homeSearch: { enabled: true } } });
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId },
+            homeSearch: fixture.homeSearchIndexing ? { enabled: false, reason: 'indexing' } : { enabled: true } } });
         tryWriteServerEnabledBitInPlace(features, 'search', fixture.featureEnabled.search);
+        tryWriteServerEnabledBitInPlace(features, 'workflows', fixture.featureEnabled.workflows === true);
         if (fixture.scopedPluginProjections.size) {
             tryWriteServerEnabledBitInPlace(features, 'plugins', true);
             tryWriteServerEnabledBitInPlace(features, 'plugins.ui', true);
@@ -199,8 +216,10 @@ async function prepareControllerFixture() {
         const url = new URL(String(input));
         const serverId = url.origin === homeUrl(HOME_A) ? HOME_A : HOME_B;
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
-            const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId }, homeSearch: { enabled: true } } });
+            const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId },
+                homeSearch: fixture.homeSearchIndexing ? { enabled: false, reason: 'indexing' } : { enabled: true } } });
             tryWriteServerEnabledBitInPlace(features, 'search', fixture.featureEnabled.search);
+            tryWriteServerEnabledBitInPlace(features, 'workflows', fixture.featureEnabled.workflows === true);
             tryWriteServerEnabledBitInPlace(features, 'plugins', fixture.scopedPluginProjections.size > 0);
             tryWriteServerEnabledBitInPlace(features, 'plugins.ui', fixture.scopedPluginProjections.size > 0);
             return Response.json(features);
@@ -219,6 +238,15 @@ async function prepareControllerFixture() {
                 && row.key.serverId === key.serverId && row.key.id === key.id);
             return Response.json(row ? { status: 'present', row } : { status: 'absent' });
         }
+        if (url.pathname === '/v1/artifacts' && fixture.workflowHeaders) {
+            const kinds: unknown = JSON.parse(url.searchParams.get('kinds') ?? '[]');
+            if (url.searchParams.get('kind') === 'other'
+                || (Array.isArray(kinds) && kinds.includes('workflow-definition.v1'))) {
+                return fixture.workflowHeaders(url);
+            }
+            return (await import('@/dev/testkit/harness/artifactStoreBoundary')).createArtifactListHttpResponse(url, []);
+        }
+        if (url.pathname === '/v3/automations' && fixture.workflowHeaders) return Response.json({ automations: [], nextCursor: null });
         if (url.pathname === '/v1/home/search') {
             const authorization = new Headers(init?.headers).get('Authorization');
             const accountId = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice('Bearer '.length)) : null;
@@ -269,7 +297,7 @@ async function prepareControllerFixture() {
     machineActionRelay = machine ? await createServedMachineActionRelay({
         homes: [{ serverId: HOME_A, serverUrl: homeUrl(HOME_A), serverIdentityId: HOME_A, accountId: 'account-a' },
             { serverId: HOME_B, serverUrl: homeUrl(HOME_B), serverIdentityId: HOME_B, accountId: 'account-1' }],
-        machineIds: ['machine-a', machine.id], actionIds: [FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles],
+        machineIds: ['machine-a', machine.id], actionIds: [FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, 'workspace.files.replace'],
         execute: (actionId, input, target) => fixture.daemonRpc({ method: getActionSpec(actionId).bindings!.rpcMethod!,
             payload: input, serverId: target.serverId, accountId: target.accountId, machineId: target.machineId }),
     }) : null;
@@ -408,11 +436,54 @@ async function renderScreen(element: React.ReactElement<UniversalSearchControlle
     await flushHookEffects({ cycles: 4, turns: 2 });
     return mountedSearch;
 }
+async function renderNativeSearch(
+    query: string,
+    scope?: Parameters<UniversalSearchRuntime['open']>[1],
+    options?: Parameters<UniversalSearchRuntime['open']>[2],
+) {
+    Platform.OS = 'ios';
+    await prepareControllerFixture();
+    if (scope?.sessionId && scope.serverId) {
+        const { sync } = await import('@/sync/sync');
+        await sync.ensureSessionVisibleForMessageRoute(scope.sessionId, { serverId: scope.serverId, hydrateMessages: false });
+        expect(storage.getState().sessions[scope.sessionId]?.serverId).toBe(scope.serverId);
+    }
+    const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
+    const { useUniversalSearchRuntime } = await import('./UniversalSearchRuntimeContext');
+    const { CurrentRouteLocationProvider } = await import('../workspace/currentRouteLocation');
+    const { default: SearchRoute } = await import('@/app/(app)/search');
+    let runtime: UniversalSearchRuntime;
+    const renders = vi.fn();
+    const Launcher = React.memo(function Launcher() {
+        runtime = useUniversalSearchRuntime();
+        renders();
+        return null;
+    });
+    const launcher = <Launcher />;
+    const render = (open: boolean) => <InjectedAuthProvider credentials={{ token: createAccountTokenForTests('account-a') }}>
+        <CurrentRouteLocationProvider value={open ? { pathname: '/search', params: harness.params } : null}>
+            <CommandPaletteProvider>{launcher}{open ? <SearchRoute /> : null}</CommandPaletteProvider>
+        </CurrentRouteLocationProvider>
+    </InjectedAuthProvider>;
+    const screen = await renderScreenWithTestkit(render(false));
+    mountedSearch = screen;
+    await act(async () => runtime.open(query, scope, options));
+    expect(harness.routerPush).toHaveBeenLastCalledWith({ pathname: '/search', params: expect.objectContaining({ q: query }) });
+    harness.params = harness.routerPush.mock.lastCall![0].params;
+    harness.pathname = '/search';
+    await screen.update(render(true));
+    await flushHookEffects({ cycles: 4, turns: 2 });
+    expect(selectionListProps()?.inputValue).toBe(query);
+    return { screen, renders };
+}
+
 beforeEach(() => {
     network.resetRequests();
     retireActiveServerAccountScopeLifetime();
     clearDaemonMergedProjectionCacheForTests();
     storage.setState(storage.getInitialState(), true);
+    fixture.workflowHeaders = null;
+    fixture.homeSearchIndexing = false;
     fixture.homeSearch.mockReset().mockResolvedValue({ v: 1, ok: true, hits: [] });
     fixture.daemonRpc.mockReset().mockResolvedValue(DEFAULT_MEMORY_SETTINGS);
     fixture.featureEnabled = { search: true, 'memory.search': false };
@@ -427,6 +498,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     standardCleanup(); mountedSearch = undefined;
+    Platform.OS = 'web';
     setScreenSharingPrivacyActive(false);
     if (concurrentFixtureStarted) (await import('@/sync/runtime/orchestration/concurrentSessionCache')).stopConcurrentSessionCacheSync();
     concurrentFixtureStarted = false;
@@ -602,6 +674,111 @@ describe('UniversalSearchController exact Home scope', () => {
             await TokenStorage.setCredentialsForServerUrl(homeUrl(HOME_B), { serverId: HOME_B }, { token: createAccountTokenForTests('replacement-account') });
         });
         await vi.waitFor(() => expect(sessionOptions().map(option => option.label)).not.toContain('Needle remote'));
+    });
+
+    it('discovers and opens a Session on another Home from general native Search', async () => {
+        fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
+        fixture.sessionListRows = [
+            { serverId: HOME_A, serverName: 'Home A', session: { id: 'local-quay', updatedAt: 2, metadata: { name: 'Quay local', machineId: 'machine-a', path: '/repo/a' } } },
+            { serverId: HOME_B, serverName: 'Home B', session: { id: 'remote-quay', updatedAt: 3, metadata: { name: 'Quay remote', machineId: 'machine-b', path: '/repo/b' } } },
+        ];
+        await renderNativeSearch('Quay', { accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: 'machine-a', rootPath: '/repo/a' });
+        const options = () => selectionListProps()?.rootStep.sections.flatMap(section =>
+            section.id === 'sessions' && section.kind === 'static' ? section.options : []) ?? [];
+        await vi.waitFor(() => expect(options().map(option => option.label)).toContain('Quay local'));
+        await vi.waitFor(() => expect(options().map(option => option.label)).toContain('Quay remote'));
+        const result = options().find(option => option.label === 'Quay remote')!;
+        await act(async () => { result.onSelect?.(); });
+        await act(async () => { await selectionListProps()?.onSelect(result.id, result); });
+        await vi.waitFor(() => expect(harness.routerNavigate).toHaveBeenCalledWith(
+            '/session/remote-quay?serverId=srv_fsp_controller_b', expect.objectContaining({ dangerouslySingular: expect.any(Function) }),
+        ));
+    });
+
+    it.each([
+        ['search.textInFiles', t('universalSearch.content.textInFiles'), 'universal-search:replace-toggle'],
+        ['search.replaceInFiles', t('settingsKeyboard.commands.searchReplaceInFiles'), 'universal-search:replace-hide'],
+        ['search.files', t('settingsKeyboard.commands.searchFiles'), t('universalSearch.quickOpen.filesInScope', { scope: t('universalSearch.sections.files') })],
+        ['search.symbols', t('settingsKeyboard.commands.searchSymbols'), t('universalSearch.quickOpen.symbolsNeedFile')],
+    ])('selects %s inside the native Search that produced the command', async (commandId, query, controlId) => {
+        const { screen } = await renderNativeSearch(query);
+        const options = () => selectionListProps()?.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []) ?? [];
+        const option = options().find(row => row.id === `command:${commandId}`);
+        if (!option) throw new Error('Search command is missing');
+        await act(async () => { await selectionListProps()?.onSelect(option.id, option); });
+        await flushHookEffects();
+        expect(harness.routerBack).not.toHaveBeenCalled();
+        expect(harness.routerPush).toHaveBeenCalledTimes(1);
+        expect(selectionListProps()?.inputValue).toBe(query);
+        if (controlId.startsWith('universal-search:')) expect(screen.findByTestId(controlId)).not.toBeNull();
+        else expect(selectionListProps()?.filters?.find(filter => filter.id === 'source')?.valueLabel).toBe(controlId);
+    });
+
+    it.each([
+        ['first', 'a Session'], ['second', 'a Session'], ['first', 'no Session'],
+    ] as const)('updates open native Search when the %s Workflow page arrives with %s', async (expectedPage, context) => {
+        fixture.featureEnabled.workflows = true;
+        fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
+        const sessionId = 'workflow-search-session';
+        fixture.sessionListRows = [{ serverId: HOME_A, serverName: 'Home A', session: {
+            id: sessionId, updatedAt: 1, metadata: { name: 'Workflow planning', machineId: 'machine-a', path: '/repo/a' },
+        } }];
+        const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+        resetWorkflowLibraryReadsForTests();
+        const { createArtifactListHttpResponse } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { deriveArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { workflowDefinitionPreviewStepsV1 } = await import('@happier-dev/protocol/workflows');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const previewSteps = workflowDefinitionPreviewStepsV1(createWorkflowDefinitionFixture().blocks);
+        const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const first = createDeferred<void>();
+        const second = createDeferred<void>();
+        const requests: (string | null)[] = [];
+        fixture.workflowHeaders = async url => {
+            const cursor = url.searchParams.get('cursor');
+            const limit = Number(url.searchParams.get('limit') ?? 500);
+            requests.push(cursor);
+            await (cursor ? second.promise : first.promise);
+            const artifacts = Array.from({ length: expectedPage === 'first' ? 1 : limit + 1 }, (_, index) => {
+                const definitionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+                const title = index === 0 ? 'Juniper Workflow first' : index === limit ? 'Juniper Workflow second' : `Filler ${index}`;
+                return {
+                    ...deriveArtifactKindV1({ kind: 'workflow-definition.v1' }),
+                    id: definitionId, ownerAccountId: 'account-a', access: 'owner' as const,
+                    encryptionMode: 'plain' as const, publicAudience: 'none' as const, seq: 1,
+                    header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId,
+                        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title }, previewSteps }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+                    createdAt: 1, updatedAt: limit + 1 - index,
+                };
+            });
+            return createArtifactListHttpResponse(url, artifacts);
+        };
+        try {
+            const { renders } = await renderNativeSearch('Juniper Workflow', context === 'a Session' ? {
+                accountId: 'account-a', serverId: HOME_A, sessionId, machineId: 'machine-a', rootPath: '/repo/a',
+            } : undefined);
+            const workflowOptions = () => selectionListProps()?.rootStep.sections.flatMap(section =>
+                section.kind === 'static' ? section.options.filter(option => option.testID?.includes(':workflow:')) : []) ?? [];
+            const labels = () => workflowOptions().map(option => option.label);
+            await vi.waitFor(() => expect(requests, network.httpRequests.map(request => new URL(request.url).pathname).join(', ')).toEqual([null]));
+            const launchRenders = renders.mock.calls.length;
+            expect(labels()).not.toContain('Juniper Workflow first');
+            first.resolve();
+            if (expectedPage === 'second') {
+                await vi.waitFor(() => expect(requests).toEqual([null, expect.any(String)]));
+                expect(labels()).not.toContain('Juniper Workflow second');
+                second.resolve();
+            }
+            await vi.waitFor(() => expect(labels()).toContain(`Juniper Workflow ${expectedPage}`));
+            expect(selectionListProps()?.inputValue).toBe('Juniper Workflow');
+            expect(renders).toHaveBeenCalledTimes(launchRenders);
+            expect(requests).toHaveLength(expectedPage === 'first' ? 1 : 2);
+            expect(harness.routerPush).toHaveBeenCalledTimes(1);
+        } finally {
+            first.resolve();
+            second.resolve();
+        }
     });
 
     it('ranks Needs-you Session matches before newer matches using the shared work-status owner', async () => {
@@ -960,6 +1137,32 @@ describe('UniversalSearchController exact Home scope', () => {
             'Error',
             'Search failed. Please try again.',
         ));
+    });
+
+    it('shows the Home indexing hint without querying Messages when local Memory is off', async () => {
+        fixture.homeSearchIndexing = true;
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+
+        await renderScreen(
+            <UniversalSearchController
+                commands={[]}
+                initialQuery="needle"
+                initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: null, rootPath: null }}
+                activeSessionId={null}
+                presentation="modal"
+                onRequestClose={vi.fn()}
+            />,
+        );
+
+        const transcript = selectionListProps()?.rootStep.sections.find(section => section.id === 'transcript');
+        if (transcript?.kind !== 'dynamic') throw new Error('Messages availability section missing');
+        const result = await transcript.resolve('needle', new AbortController().signal);
+        expect(result).toMatchObject({
+            options: [],
+            emptyHint: 'This Home is indexing transcripts. Try again when indexing finishes.',
+        });
+        expect(fixture.homeSearch).not.toHaveBeenCalled();
+        expect(fixture.daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain('daemon.memory.search');
     });
 
     it('keeps an explicit empty scope closed instead of widening to ambient or cross-Home entities', async () => {
@@ -1542,13 +1745,16 @@ describe('UniversalSearchController exact Home scope', () => {
             browserRuntime.window.sessionStorage.setItem('happier.workspace.windowIdV1', 'main');
         }
         let navigation: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue | undefined;
+        const reveal = vi.fn<Parameters<typeof createTranscriptFindModel>[0]['reveal']>(async () => {});
         const model = createTranscriptFindModel({
-            readCorpus: () => ({ messages: [{ kind: 'user-text', id: 'matched-message', localId: null,
-                seq: 7, createdAt: 1, text: 'Needle in Home B' }],
+            readCorpus: () => ({ messages: [
+                { kind: 'user-text', id: 'earlier-match', localId: null, seq: 6, createdAt: 1, text: 'Another needle in Home B' },
+                { kind: 'user-text', id: 'matched-message', localId: null, seq: 7, createdAt: 2, text: 'Needle in Home B' },
+            ],
                 history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
             loadPage: null,
             jumpToTarget: async target => ({ status: 'scrolled', target }),
-            reveal: async () => {},
+            reveal,
         });
         function Destination() {
             // A reused Session keeps the browser profile qualifier, whereas
@@ -1632,15 +1838,20 @@ describe('UniversalSearchController exact Home scope', () => {
             selectionListProps()?.onSelect?.(option!.id, option!);
         });
         await vi.waitFor(() => {
-            if (hosted) expect(navigation?.state.tabs['retained-session'].target.params.jumpSeq).toBe('7');
-            else expect(harness.routerNavigate).toHaveBeenCalledWith('/session/session-b?serverId=srv_fsp_controller_b&jumpSeq=7', expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
+            if (!hosted) {
+                expect(harness.routerNavigate).toHaveBeenCalledWith(`/session/session-b?serverId=${HOME_B}`,
+                    expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
+            }
+            expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'matched-message' }),
+                expect.anything());
         });
         await flushHookEffects();
         await model.settled();
         expect(model.getSnapshot()).toMatchObject({ open: true, query: 'needle',
-            status: { kind: 'results', current: 1, total: 1 } });
+            status: { kind: 'results', current: 2, total: 2 } });
         if (hosted) {
             expect(Object.keys(navigation!.state.tabs)).toEqual(['retained-session']);
+            expect(navigation!.state.tabs['retained-session'].target.params.jumpSeq).toBeUndefined();
         }
         model.dispose();
     });
@@ -2174,6 +2385,96 @@ describe('UniversalSearchController exact Home scope', () => {
         ]) });
     });
 
+    it.each(['before close', 'after close', 'from the notice'] as const)(
+        'shows that both files were restored when Undo all settles %s',
+        async when => {
+            fixture.singleHome = true;
+            fixture.workspaceRefs = [{ id: 'ws-replace', serverId: HOME_B, machineId: 'machine-b', rootPath: '/repo', label: 'Replace project', createdAtMs: 1 }];
+            fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b', active: true } };
+            const paths = ['src/first.ts', 'src/second.ts'];
+            const files = new Map(paths.map(path => [path, 'routeKey()']));
+            const reviewedHash = 'a'.repeat(64);
+            const replacedHash = 'd'.repeat(64);
+            const inverseEdits = [{ startUtf16: 0, deleteLength: 7, insertText: 'routeKey', originalText: 'nextKey' }];
+            const restoreResponse = createDeferred<void>();
+            fixture.daemonRpc.mockImplementation(async ({ method, payload }) => {
+                if (method === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW) {
+                    return { ok: true, files: paths.map(path => ({ path, hash: reviewedHash, matchCount: 1,
+                        matches: [{ line: 1, column16: 1, length16: 8, text: 'routeKey()', replacedText: 'nextKey()', before: [], after: [] }] })),
+                        skipped: { notText: 0 }, hasMore: false, coverage: 'complete' };
+                }
+                if (method !== RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY) return DEFAULT_MEMORY_SETTINGS;
+                const { operation } = WorkspaceFilesReplaceActionInputSchema.parse(payload);
+                if (operation.kind === 'restore') {
+                    const results = operation.files.map(({ path, edits }) => {
+                        let content = files.get(path)!;
+                        for (const { startUtf16, deleteLength, insertText } of edits) {
+                            content = content.slice(0, startUtf16) + insertText + content.slice(startUtf16 + deleteLength);
+                        }
+                        files.set(path, content);
+                        return { path, status: 'restored', hash: reviewedHash };
+                    });
+                    await restoreResponse.promise;
+                    return { ok: true, results };
+                }
+                return { ok: true, results: operation.files.map(({ path }) => {
+                    files.set(path, files.get(path)!.replace(operation.matcher.query, operation.matcher.replacement));
+                    return { path, status: 'replaced', hash: replacedHash, matchCount: 1, edits: inverseEdits };
+                }) };
+            });
+
+            const [{ UniversalSearchModal }, { Modal }, { ModalProvider }, { PresentationNoticeHost }, { retirePresentationNotice }] =
+                await Promise.all([import('./UniversalSearchModal'), import('@/modal/ModalManager'), import('@/modal/ModalProvider'),
+                    import('@/components/sessions/presentation/PresentationNoticeHost'), import('@/components/sessions/presentation/presentationNotices')]);
+            retirePresentationNotice();
+            try {
+                await prepareControllerFixture();
+                const screen = await renderScreenWithTestkit(<InjectedAuthProvider credentials={{ token: homeBToken() }}>
+                    <ModalProvider><PresentationNoticeHost /></ModalProvider>
+                </InjectedAuthProvider>);
+                await act(async () => { Modal.show({ component: UniversalSearchModal, props: {
+                    commands: [], initialQuery: 'routeKey', initialSource: 'fileContent', initialReplace: true,
+                    initialScope: { accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/repo' },
+                } }); });
+                await act(async () => { screen.changeTextByTestId('universal-search:replace-input', 'nextKey'); });
+                await vi.waitFor(() => expect(screen.findByTestId('replace-apply')?.props.disabled, screen.getTextContent()).toBe(false));
+                await screen.pressByTestIdAsync('replace-apply');
+                await vi.waitFor(() => expect(screen.findByTestId('replace-undo-all')).not.toBeNull());
+                expect([...files.values()]).toEqual(['nextKey()', 'nextKey()']);
+                if (when !== 'from the notice') {
+                    await screen.pressByTestIdAsync('replace-undo-all');
+                    await vi.waitFor(() => expect([...files.values()]).toEqual(['routeKey()', 'routeKey()']));
+                }
+                const undone = t('universalSearch.replace.undoneTitle');
+                if (when === 'before close') {
+                    await act(async () => { restoreResponse.resolve(); });
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(undone));
+                }
+                await screen.pressByTestIdAsync('replace-done');
+                await vi.waitFor(() => expect(screen.findAllByTestId('universal-search-host')).toHaveLength(0));
+                if (when === 'before close') {
+                    expect(screen.findHostByTestId('current-session-presentation-notice')).toBeNull();
+                    return;
+                }
+                if (when === 'from the notice') {
+                    const undo = 'current-session-presentation-notice-undo';
+                    await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull());
+                    await screen.pressByTestIdAsync(undo);
+                    await vi.waitFor(() => expect([...files.values()]).toEqual(['routeKey()', 'routeKey()']));
+                }
+                await act(async () => { restoreResponse.resolve(); });
+                await vi.waitFor(() => {
+                    const notice = screen.findHostByTestId('current-session-presentation-notice');
+                    expect(notice).not.toBeNull();
+                    expect(screen.getTextContent(notice!)).toContain(undone);
+                });
+            } finally {
+                restoreResponse.resolve();
+                retirePresentationNotice();
+            }
+        },
+    );
+
     it('keeps the reviewed matcher while an invalid regex loads, then shows its error', async () => {
         fixture.singleHome = true;
         fixture.workspaceRefs = [{ id: 'ws-replace', serverId: HOME_B, machineId: 'machine-b', rootPath: '/repo', label: 'Replace project', createdAtMs: 1 }];
@@ -2393,7 +2694,12 @@ describe('UniversalSearchController exact Home scope', () => {
             rootPath: scope.rootPath, path: 'src/SettingsModal.tsx' }, { intent: 'preview', anchor: { kind: 'fileLine', startLine: 23 } }));
     });
 
-    it.each(['C:\\main.ts', '\\\\host\\share\\x.ts:2'])('treats an absolute path outside the selected root as no file match: %s', async query => {
+    it.each([
+        'C:\\main.ts',
+        '\\\\host\\share\\x.ts:2',
+        '/projects/ws-coastal/code?initialFile=src%2Findex.ts&activeRootPath=%2Felsewhere',
+        '/projects/ws-coastal/code?initialFile=src%2Findex.ts&activeRootPath=%2Fcoastal&rootPath=%2Felsewhere',
+    ])('treats a path outside the selected root as no file match: %s', async query => {
         fixture.singleHome = true;
         fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
         const scope = { accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/coastal' };

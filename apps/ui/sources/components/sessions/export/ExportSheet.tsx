@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
-import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   StepProgressList,
@@ -18,6 +17,8 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -36,8 +37,6 @@ export type ExportSheetProps = CustomModalInjectedProps &
     /** A batch the opener names (the sessions leaving Happier Cloud); the sheet exports exactly these. */
     sessionIds?: readonly string[] | null;
     initialScope: ScopeKind;
-    /** Sessions on the cloud, when the opener already knows it; turns "everything" progress into a bar. */
-    totalSessions?: number | null;
   }>;
 
 /** What `session.export` returns (its spec's output). */
@@ -59,7 +58,7 @@ type Phase =
   | Readonly<{ kind: 'choose' }>
   | Running
   | Readonly<{ kind: 'done'; result: ExportResult; exported: number }>
-  | Readonly<{ kind: 'error'; message: string }>;
+  | Readonly<{ kind: 'error'; message: string; retrySessionIds?: readonly string[] }>;
 
 const CHOOSE: Phase = { kind: 'choose' };
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
@@ -133,15 +132,17 @@ export function ExportSheet(props: ExportSheetProps) {
   const { theme } = useUnistyles();
   const selectedMessages = props.selectedMessages ?? null;
   const sessionIds = props.sessionIds ?? null;
+  // The Home has no transcript of an External Session; what is loaded on screen can still be exported.
+  const hosted = useSessionSelector(props.sessionId ?? '', props.serverId, getSessionStorageKind) === 'persisted';
   const scopes = React.useMemo<readonly ScopeKind[]>(() => {
     if (sessionIds) return ['sessions'];
     const available: ScopeKind[] = [];
     if (props.sessionId && selectedMessages && selectedMessages.length > 0)
       available.push('selection');
-    if (props.sessionId) available.push('session');
+    if (props.sessionId && hosted) available.push('session');
     available.push('everything');
     return available;
-  }, [props.sessionId, selectedMessages, sessionIds]);
+  }, [hosted, props.sessionId, selectedMessages, sessionIds]);
   const [scope, setScope] = React.useState<ScopeKind>(
     scopes.includes(props.initialScope) ? props.initialScope : scopes[0]!,
   );
@@ -160,9 +161,9 @@ export function ExportSheet(props: ExportSheetProps) {
       const controller = new AbortController();
       runRef.current = controller;
       const only = retrySessionIds ?? (scope === 'sessions' ? sessionIds : null);
-      // The bar needs a known end: the named sessions, the opener's count otherwise.
+      // The bar needs a known end: the named sessions.
       const total = isArchive(scope)
-        ? (only?.length ?? props.totalSessions ?? null)
+        ? (only?.length ?? null)
         : null;
       let done = 0;
       setPhase({ kind: 'running', phase: 'reading', done, total });
@@ -204,6 +205,14 @@ export function ExportSheet(props: ExportSheetProps) {
       run.then(
           (result) => {
             if (controller.signal.aborted) return;
+            if (!result.saved && result.skippedExternalCount) {
+              setPhase({
+                kind: 'error',
+                message: t('transcriptExport.externalLeftOut', { count: result.skippedExternalCount }),
+                retrySessionIds,
+              });
+              return;
+            }
             // The person closed the save dialog: nothing was written, so they are back where they started.
             if (!result.saved && !result.fileName) {
               setPhase(CHOOSE);
@@ -219,6 +228,7 @@ export function ExportSheet(props: ExportSheetProps) {
             if (controller.signal.aborted) return;
             setPhase({
               kind: 'error',
+              retrySessionIds,
               message: resolveActionExecutionErrorMessage(
                 error,
                 t('errors.unknownError'),
@@ -234,7 +244,6 @@ export function ExportSheet(props: ExportSheetProps) {
       props.sessionId,
       props.serverId,
       props.expectedAccountId,
-      props.totalSessions,
       scope,
       selectedMessages,
       sessionIds,
@@ -247,16 +256,11 @@ export function ExportSheet(props: ExportSheetProps) {
     setPhase(CHOOSE);
   }, []);
 
-  // Only a confirmed end-to-end encrypted Account gets the encryption claim.
-  const encrypted = useAccountEncryptionMode() === 'e2ee';
   const title =
     phase.kind === 'done'
       ? t('transcriptExport.readyTitle')
       : scopeTitle(scope, sessionIds?.length ?? 0);
-  const subtitle =
-    phase.kind === 'done'
-      ? t('transcriptExport.readySubtitle')
-      : t(encrypted ? 'transcriptExport.privacyLine' : 'transcriptExport.privacyLinePlain');
+  const subtitle = t('transcriptExport.privacyLinePlain');
   const chrome = React.useMemo(
     () => ({
       kind: 'card' as const,
@@ -314,6 +318,11 @@ export function ExportSheet(props: ExportSheetProps) {
             {t('transcriptExport.progressCount', { count: phase.exported })}
           </Text>
         ) : null}
+        {phase.result.skippedExternalCount ? (
+          <Text variant="meta" style={styles.caption}>
+            {t('transcriptExport.externalLeftOut', { count: phase.result.skippedExternalCount })}
+          </Text>
+        ) : null}
         {failedIds.length > 0 ? (
           <View style={styles.failed} testID="export-sheet-failed">
             <Text variant="body">
@@ -362,7 +371,11 @@ export function ExportSheet(props: ExportSheetProps) {
                     : t('transcriptExport.scopeEverything'),
             }))}
             activeTabId={scope}
-            onSelectTab={setScope}
+            onSelectTab={(nextScope) => {
+              if (nextScope === scope) return;
+              setScope(nextScope);
+              if (phase.kind === 'error' && phase.retrySessionIds) setPhase(CHOOSE);
+            }}
           />
         </View>
       ) : null}
@@ -420,7 +433,7 @@ export function ExportSheet(props: ExportSheetProps) {
               ? t('common.retry')
               : t('transcriptExport.export')
           }
-          onPress={() => start()}
+          onPress={() => start(phase.kind === 'error' ? phase.retrySessionIds : undefined)}
           testID="export-sheet-start"
         />
       </View>

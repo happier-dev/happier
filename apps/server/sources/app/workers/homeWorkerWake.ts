@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { cancelWakeSubscriptions, publishWorkerWake, subscribeWakeChannel } from '@/app/automations/automationScheduleWake';
 import { getRedisClient } from '@/storage/redis/redis';
 import { warn } from '@/utils/logging/log';
 
@@ -26,16 +27,17 @@ function wakeRemoteListeners(channel: string, runId?: string): void {
 }
 
 function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, channel: string): void {
-    void connection.subscribe(channel).then(() => {
-        // A new or reconnected subscriber can have missed a commit. Each owner
-        // reads its durable state once after subscription acknowledgement.
-        if (connection === subscriber) wakeRemoteListeners(channel);
-    }, () => {
-        if (connection === subscriber) warn({ module: 'home-workers', channel }, 'Could not subscribe for Home worker wakes');
+    subscribeWakeChannel({
+        connection,
+        channel,
+        wanted: () => connection === subscriber && hasRemoteListeners(channel),
+        // The channel can have missed a commit. Each owner reads its durable state.
+        subscribed: () => wakeRemoteListeners(channel),
+        failed: () => warn({ module: 'home-workers', channel }, 'Could not subscribe for Home worker wakes'),
     });
 }
 
-const keyedTopics = new Set<Topic>(['growth', 'deployment']);
+const keyedTopics = new Set<Topic>(['growth', 'deployment', 'monitor']);
 
 /** Local and cluster-wide hints for worker state committed to the Home database. */
 export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
@@ -44,10 +46,13 @@ export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
     for (const listener of listeners.get(channel) ?? []) listener.wake(hint);
     if (process.env.REDIS_URL?.trim()) {
         const payload = hint ? JSON.stringify({ origin: publisherId, runId: hint }) : publisherId;
-        void getRedisClient().publish(channel, payload).catch(() => warn(
-            { module: 'home-workers', topic }, 'Could not publish Home worker wake',
-        ));
+        publishWorkerWake(channel, payload);
     }
+}
+
+/** Recover durable Home work after an API may have lost its commit wake. */
+export function publishAllHomeWorkerWakes(): void {
+    for (const topic of Object.keys(channels) as Topic[]) publishHomeWorkerWake(topic);
 }
 
 /** The Home workers share one Redis subscription connection. */
@@ -63,6 +68,7 @@ export function subscribeHomeWorkerWake(topic: Topic, wake: (runId?: string) => 
         const connection = getRedisClient().duplicate({ autoResubscribe: false });
         subscriber = connection;
         connection.on('error', () => warn({ module: 'home-workers' }, 'Home worker wake transport unavailable'));
+        connection.on('close', () => cancelWakeSubscriptions(connection));
         connection.on('ready', () => {
             for (const name of listeners.keys()) if (hasRemoteListeners(name)) subscribeToChannel(connection, name);
         });
@@ -87,6 +93,7 @@ export function subscribeHomeWorkerWake(topic: Topic, wake: (runId?: string) => 
         if (!channelListeners.delete(listener)) return;
         if (channelListeners.size === 0) listeners.delete(channel);
         if (!redisEnabled || !subscriber || hasRemoteListeners(channel)) return;
+        cancelWakeSubscriptions(subscriber, channel);
         if (![...listeners.keys()].some(hasRemoteListeners)) {
             subscriber.disconnect();
             subscriber = null;

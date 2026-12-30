@@ -5,14 +5,15 @@ import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, stopDaemonFromHomeDir, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
 import { waitFor } from '../../src/testkit/timing';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { enqueueSessionPromptForScenario, waitForAssistantMessageContaining, waitForSessionActive } from '../../src/testkit/providers/scenarios/sessionRuntime';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -20,13 +21,6 @@ const run = createRunDirs({ runLabel: 'core' });
 type FakeClaudeLogEntry = {
     type?: unknown;
     mode?: unknown;
-};
-
-type ReadClaudeSessionIdParams = {
-    baseUrl: string;
-    token: string;
-    sessionId: string;
-    secret: Uint8Array;
 };
 
 function parseJsonl(raw: string): FakeClaudeLogEntry[] {
@@ -46,12 +40,6 @@ function parseJsonl(raw: string): FakeClaudeLogEntry[] {
 async function readSdkInvocationCount(logPath: string): Promise<number> {
     const raw = await readFile(logPath, 'utf8').catch(() => '');
     return parseJsonl(raw).filter((entry: FakeClaudeLogEntry) => entry.type === 'invocation' && entry.mode === 'sdk').length;
-}
-
-async function readClaudeSessionId(params: ReadClaudeSessionIdParams): Promise<string | null> {
-    const snap = await fetchSessionV2(params.baseUrl, params.token, params.sessionId);
-    const metadata = decryptLegacyBase64(snap.metadata, params.secret) as { claudeSessionId?: unknown } | null;
-    return typeof metadata?.claudeSessionId === 'string' ? metadata.claudeSessionId : null;
 }
 
 describe('core e2e: session continuity survives server restart without restarting the fake Claude provider session', () => {
@@ -88,8 +76,12 @@ describe('core e2e: session continuity survives server restart without restartin
         await mkdir(daemonHomeDir, { recursive: true });
         await mkdir(workspaceDir, { recursive: true });
 
-        const secret = auth.accountSigningSeed;
-        await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+        const seeded = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+        const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+            auth: { ...auth, token: seeded.token },
+            mode: 'legacy',
+        }));
+        if (!credentials) throw new Error('Expected the daemon fixture credentials');
 
         const fakeClaudePath = fakeClaudeFixturePath();
         const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -131,12 +123,21 @@ describe('core e2e: session continuity survives server restart without restartin
             throw new Error('Missing sessionId from daemon spawn-session');
         }
 
+        const readSession = async (baseUrl: string) => openSessionForRead({
+            credentials,
+            accountEncryptionMode: 'e2ee',
+            rawSession: await fetchSessionV2(baseUrl, auth.token, sessionId),
+        });
+        const { crypto } = await readSession(server.baseUrl);
+        if (crypto?.mode !== 'e2ee') throw new Error('Could not open the Session content key');
+        const sessionCipher = { secret: crypto.ctx.encryptionKey, encryptionVariant: crypto.ctx.encryptionVariant };
+
         const firstPrompt = `SERVER_CONTINUITY_FIRST_${randomUUID()}`;
         await enqueueSessionPromptForScenario({
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             text: firstPrompt,
         });
 
@@ -145,17 +146,12 @@ describe('core e2e: session continuity survives server restart without restartin
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             requiredSubstring: 'FAKE_CLAUDE_OK_1',
             timeoutMs: 120_000,
         });
 
-        const claudeSessionIdBefore = await readClaudeSessionId({
-            baseUrl: server.baseUrl,
-            token: auth.token,
-            sessionId,
-            secret,
-        });
+        const claudeSessionIdBefore = (await readSession(server.baseUrl)).ownerMetadata?.claudeSessionId;
         expect(typeof claudeSessionIdBefore).toBe('string');
         expect(claudeSessionIdBefore).toBeTruthy();
         expect(await readSdkInvocationCount(fakeLogPath)).toBe(1);
@@ -181,7 +177,7 @@ describe('core e2e: session continuity survives server restart without restartin
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             text: secondPrompt,
         });
 
@@ -189,7 +185,7 @@ describe('core e2e: session continuity survives server restart without restartin
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             requiredSubstring: 'FAKE_CLAUDE_OK_2',
             timeoutMs: 120_000,
         });
@@ -200,14 +196,7 @@ describe('core e2e: session continuity survives server restart without restartin
             if (!activeServer) {
                 throw new Error('Expected server to be running for final server continuity assertion');
             }
-            expect(
-                await readClaudeSessionId({
-                    baseUrl: activeServer.baseUrl,
-                    token: auth.token,
-                    sessionId,
-                    secret,
-                }),
-            ).toBe(claudeSessionIdBefore);
+            expect((await readSession(activeServer.baseUrl)).ownerMetadata?.claudeSessionId).toBe(claudeSessionIdBefore);
             return true;
         }, { timeoutMs: 30_000 });
     }, 240_000);

@@ -32,11 +32,16 @@ function createContextFixture(decision: 'approved' | 'denied' | 'abort') {
 
 describe('createClaudePermissionEngine', () => {
     it('offers the existing aborting Claude stop outcome', async () => {
-        const { ctx, requestDecision } = createContextFixture('approved');
-        await createClaudePermissionEngine(ctx).canCallTool('Bash', { command: 'pwd' }, { requestId: 'stop-native' });
-        expect(requestDecision.mock.calls[0]?.[0].nativeChoices.choices).toContainEqual(expect.objectContaining({
-            id: 'stop', decision: 'abort', response: { approved: false, decision: 'abort', mode: 'read-only' },
-        }));
+        const requestDecision = vi.fn(async (request: Parameters<ClaudePermissionContext['sessions']['current']['permissions']['requestDecision']>[0]) => {
+            const choices = request.nativeChoices!;
+            const stop = choices.choices.find(choice => choice.id === 'stop');
+            expect(stop).toMatchObject({ decision: 'abort', scope: 'once' });
+            expect(stop?.response).toEqual({ approved: false, decision: 'abort' });
+            return { decision: 'abort' as const, nativeChoice: { requirementId: choices.requirementId, choiceId: 'stop' } };
+        });
+        const result = await createClaudePermissionEngine(createContextWithRequestDecision(requestDecision))
+            .canCallTool('Bash', { command: 'pwd' }, { requestId: 'stop-native' });
+        expect(result).toEqual({ behavior: 'deny', interrupt: true, message: 'Permission denied' });
     });
     it('offers the existing plan approval modes and request-changes feedback from the producer', async () => {
         const { ctx, requestDecision } = createContextFixture('approved');
@@ -84,7 +89,7 @@ describe('createClaudePermissionEngine', () => {
         });
     });
 
-    it('offers canonical edit grants and stop outcomes at the producer', async () => {
+    it('offers a session grant covering the Claude edit tools', async () => {
         const { ctx, requestDecision } = createContextFixture('approved');
         await createClaudePermissionEngine(ctx).canCallTool('Edit', { file_path: 'README.md' }, { requestId: 'edit-ask' });
         const request = requestDecision.mock.calls[0]?.[0];
@@ -92,18 +97,28 @@ describe('createClaudePermissionEngine', () => {
             requirementId: 'edit-ask', source: 'claude',
             choices: expect.arrayContaining([
                 expect.objectContaining({ id: 'allow_all_edits', decision: 'approved', scope: 'session', response: {
-                    approved: true, decision: 'approved', mode: 'acceptEdits',
-                    updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+                    approved: true, decision: 'approved', allowedTools: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'],
                 } }),
-                expect.objectContaining({ id: 'stop', decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } }),
             ]),
         });
     });
 
-    it.each([
-        { toolName: 'mcp__records__publish', input: { record: 'fixture' }, planExit: false },
-        { toolName: 'ExitPlanMode', input: { plan: 'Make the change' }, planExit: true },
-    ])('offers only per-call approval when Claude requires an answer for $toolName', async ({ toolName, input, planExit }) => {
+    it('still offers the next modes when Claude requires an answer to a plan', async () => {
+        const { ctx, requestDecision } = createContextFixture('approved');
+        await createClaudePermissionEngine(ctx).canCallTool('ExitPlanMode', { plan: 'Make the change' }, {
+            toolUseId: 'toolu_plan', requireExplicitApproval: true,
+        });
+        const request = requestDecision.mock.calls[0]?.[0];
+        expect(request).toMatchObject({ requestId: 'toolu_plan', requireExplicitApproval: true });
+        expect(request.source).not.toBe('native_tool_approval_once');
+        expect(request.nativeChoices.choices.map((choice: { id: string }) => choice.id)).toEqual([
+            'allow', 'approve:default', 'approve:acceptEdits', 'approve:bypassPermissions', 'deny', 'stop',
+        ]);
+    });
+
+    it('offers only per-call approval when Claude requires an answer for an MCP tool', async () => {
+        const toolName = 'mcp__records__publish';
+        const input = { record: 'fixture' };
         const { ctx, requestDecision } = createContextFixture('approved');
         const result = await createClaudePermissionEngine(ctx).canCallTool(toolName, input, {
             requestId: 'native-envelope',
@@ -119,11 +134,7 @@ describe('createClaudePermissionEngine', () => {
         });
         expect(request.nativeChoices.choices.filter((choice: { response: { approved: boolean } }) => choice.response.approved))
             .toEqual([expect.objectContaining({ id: 'allow', scope: 'once' })]);
-        expect(result).toEqual({
-            behavior: 'allow',
-            updatedInput: input,
-            ...(planExit ? { updatedPermissions: [{ type: 'setMode', mode: 'default' }] } : {}),
-        });
+        expect(result).toEqual({ behavior: 'allow', updatedInput: input });
     });
 
     it('projects single- and multi-select AskUserQuestion arrays into Claude answer strings', async () => {
@@ -248,7 +259,7 @@ describe('createClaudePermissionEngine', () => {
         expect(result).toEqual({
             behavior: 'allow',
             updatedInput: { plan: 'do the thing' },
-            updatedPermissions: [{ type: 'setMode', mode: 'default' }],
+            updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }],
         });
     });
 

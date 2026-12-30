@@ -3,6 +3,7 @@ import type { WorkflowRunPrivateMetadataV1 } from '@happier-dev/protocol/workflo
 import { readWorkflowRunDisplayMetadataV1 } from '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1';
 import { describeWorkflowOperationProblem } from './workflowProblemPresentation';
 
+import type { WorkflowRunListRow } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
 /**
@@ -33,6 +34,7 @@ export function resolveWorkflowRunDisplayName(
     if (metadata?.kind === 'available') return { kind: 'name', value: metadata.value.title };
     if (metadata?.kind === 'unavailable') return sourceWorkflowTitle
         ? { kind: 'unavailable', reason: metadata.reason, sourceWorkflowTitle } : { kind: 'unavailable', reason: metadata.reason };
+    if (metadata?.kind === 'repository_source_refusal' && metadata.file !== null) return { kind: 'name', value: metadata.file };
     const displayMetadata = acceptedContext ? readWorkflowRunDisplayMetadataV1(acceptedContext) : null;
     if (displayMetadata) return { kind: 'name', value: displayMetadata.title };
     return sourceWorkflowTitle ? { kind: 'name', value: sourceWorkflowTitle } : { kind: 'unknown' };
@@ -47,6 +49,11 @@ export function formatWorkflowRunDisplayName(name: WorkflowRunDisplayName, listS
             ? t('workflows.contentUnavailable') : describeWorkflowOperationProblem(name.reason).title;
         case 'unknown': return t('workflows.run.untitled');
     }
+}
+
+/** The name a transcript card shows for a Run; Find searches the same words. */
+export function formatWorkflowRunRowTitle(row: Pick<WorkflowRunListRow, 'metadata' | 'summary'> | null | undefined): string {
+    return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row?.metadata), row?.summary?.state);
 }
 
 export function presentWorkflowRunTitle(

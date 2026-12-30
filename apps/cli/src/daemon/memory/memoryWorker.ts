@@ -12,6 +12,8 @@ import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protoco
 import type { SessionChangeNotification } from '@/api/apiMachine';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { StoredCredentials } from '@/persistence';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
@@ -23,6 +25,7 @@ import { openSessionForRead, resolveSessionEncryptionContextFromCredentials, res
   type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { readRequesterAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -36,8 +39,8 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 import { resolveMemoryIndexPaths } from './memoryIndexPaths';
-import { openSummaryShardIndexReader, type SummaryShardIndexReader } from './summaryShardIndexDb';
-import { openDeepIndexReader, type DeepIndexReader } from './deepIndex/deepIndexDb';
+import { isSummaryShardIndexBehind, openSummaryShardIndexReader, type SummaryShardIndexReader } from './summaryShardIndexDb';
+import { isDeepIndexBehind, openDeepIndexReader, type DeepIndexReader } from './deepIndex/deepIndexDb';
 import type { MemorySearchIndexReaders } from './searchMemory';
 import { createMemoryExternalTranscriptObservation, type MemoryExternalObservation } from './externalTranscriptObservation';
 import { isExternalMemoryStorageId } from './externalTranscriptIndex';
@@ -47,7 +50,7 @@ import { runMemoryHintsExecutionRun } from './hints/runMemoryHintsExecutionRun';
 import type { ConnectMemoryIndexer, MemoryIndexerConnection, MemoryIndexerHost, MemoryIndexerSnapshot, MemorySessionInventoryObservation } from './memoryIndexerBoundary';
 import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
-import { readMemorySessionLocality, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
+import { readMemorySessionLocality, readMemorySessionOwnerFacts, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
 import { readIndexTranscriptPage } from './transcript/readIndexTranscriptPage';
 import { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
 
@@ -156,8 +159,8 @@ export async function prepareMemoryWorker(params: Readonly<{
   let settingsApplied = false;
   let settingsOperation: Promise<void> = Promise.resolve();
   type Withdrawal = Readonly<{ kind: 'remove'; sessionIds: readonly string[] }>
-    | Readonly<{ kind: 'archive'; sessionId: string }>
     | Readonly<{ kind: 'reset' }>;
+  const pendingArchivePurges = new Set<string>();
   // The failed authoritative fact stays unsatisfied until its actual replay
   // succeeds. An unrelated no-op or settings reload cannot erase a revoke.
   let failedWithdrawal: Withdrawal | undefined;
@@ -168,7 +171,9 @@ export async function prepareMemoryWorker(params: Readonly<{
   const observedSessionIds = new Set<string>();
   // Retained rows predate this worker's volatile admissions. Read their identities
   // once at startup; subsequent writers are represented by the indexer projection.
+  // Files of an earlier version are read only after the writer has brought them up to date.
   const startupRetainedSessionIds = new Set<string>();
+  let retainedRowsRead = false;
   // The existing v1 dirty-Session record carries deferred exact eligibility and unapplied index
   // changes across restart. The Account feed can continue after the IDs are handed off durably.
   // On first use without the record, retained rows still revalidate their transcript revisions.
@@ -206,16 +211,20 @@ export async function prepareMemoryWorker(params: Readonly<{
     snapshot = { ...snapshot, worker: { ...snapshot.worker, state: 'error', currentSessionId: null, currentPhase: null, idleGraceUntilMs: null } };
   };
   const withRetainedTranscript = async <T>(sessionId: string, signal: AbortSignal | undefined,
-    use: (crypto: SessionStoredContentCryptoContext) => Promise<T>): Promise<T> => {
+    use: (crypto: SessionStoredContentCryptoContext, rollbackRanges: readonly SessionRollbackRangeV1[]) => Promise<T>): Promise<T> => {
     const rawSession = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
       token: params.credentials.token, sessionId, signal });
     signal?.throwIfAborted();
     if (!rawSession || readSessionAccessProjectionRoleV1(rawSession) !== 'owner') throw new AccountEncryptionMaterialUnavailableError();
-    const opened = await openSessionForRead({ credentials: params.credentials, rawSession, accountEncryptionMode: 'e2ee' });
+    const opened = await openSessionForRead({ credentials: params.credentials, rawSession, accountEncryptionMode: 'e2ee', includeRawOwnerMetadata: true });
     try {
       signal?.throwIfAborted();
       if (!opened.crypto) throw new AccountEncryptionMaterialUnavailableError();
-      return await use(opened.crypto);
+      if (rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+        if (!opened.rawOwnerMetadata) throw new AccountEncryptionMaterialUnavailableError();
+        return await use(opened.crypto, opened.rawOwnerMetadata.history?.sessionRollbackRangesV1?.ranges ?? []);
+      }
+      return await use(opened.crypto, readSessionRollbackRangesV1FromMetadata(opened.ownerMetadata)?.ranges ?? []);
     } finally {
       if (opened.keyCustody === 'predecessor' && opened.crypto?.mode === 'e2ee') opened.crypto.ctx.encryptionKey.fill(0);
     }
@@ -225,7 +234,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     publish: next => {
       const priorDeadline = snapshot.nextWorkAtMs;
       snapshot = applyMemoryIndexerPublication(snapshot, next);
-      for (const id of next.removedSessionIds ?? []) startupRetainedSessionIds.delete(id);
+      for (const id of next.removedSessionIds ?? []) {
+        startupRetainedSessionIds.delete(id);
+        pendingArchivePurges.delete(id);
+      }
       if (snapshot.nextWorkAtMs !== priorDeadline) workLoop?.trigger();
     },
     failed: markFailure,
@@ -259,10 +271,12 @@ export async function prepareMemoryWorker(params: Readonly<{
       signal?.throwIfAborted();
       return local;
     },
-    readRetainedIndexPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, crypto =>
-      readIndexTranscriptPage({ ...request, token: params.credentials.token, crypto, signal })),
-    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, contentContext =>
-      fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, signal })),
+    readRetainedIndexPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, (crypto, rollbackRanges) =>
+      readIndexTranscriptPage({ ...request, token: params.credentials.token, crypto, rollbackRanges, signal })),
+    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, async (contentContext, rollbackRanges) => ({
+      ...await fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, rollbackRanges, signal }),
+      sessionEncryptionMode: contentContext.mode,
+    })),
     readExternalSources: async (refresh, signal) => {
       if (refresh || externalNeedsRefresh) {
         externalNeedsRefresh = false;
@@ -277,7 +291,7 @@ export async function prepareMemoryWorker(params: Readonly<{
       const raw = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: request.sessionId, signal });
       signal?.throwIfAborted();
       if (!raw) return;
-      const mode = resolveSessionStoredContentEncryptionMode(raw);
+      const mode = resolveSessionStoredContentEncryptionMode(raw, request.sessionEncryptionMode === 'e2ee', { credentials: params.credentials });
       let ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
       if (mode === 'e2ee' && !ctx) {
         const refreshed = await resolveSessionTransportContext({
@@ -509,7 +523,6 @@ export async function prepareMemoryWorker(params: Readonly<{
       const requested = new Set(retry.sessionIds);
       return failed.sessionIds.every(id => requested.has(id));
     }
-    if (retry.kind === 'archive' && failed.kind === 'archive') return retry.sessionId === failed.sessionId;
     return retry.kind === 'reset' && failed.kind === 'reset';
   };
   const serializeSettings = (run: () => Promise<void>, recovery?: true | Withdrawal) => {
@@ -574,6 +587,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         // Built-in packs belong to Local Models. This directory owns the indexes and custom embedding cache.
         await rm(paths.memoryDir, { recursive: true, force: true });
         startupRetainedSessionIds.clear();
+        pendingArchivePurges.clear();
         pendingSessionChanges.clear();
         launchDeferral = null;
       }
@@ -588,6 +602,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     const indexer = await getIndexer();
     if (existing || !params.deps?.connectIndexer) await timeWebLatencyPhase('memory.startup.policy',
       () => indexer.applySettings(next, signal ? AbortSignal.any([signal, connectionLifetime.signal]) : connectionLifetime.signal));
+    if (!retainedRowsRead) await readRetainedRows();
     await startLoops();
     settingsApplied = true;
   };
@@ -612,6 +627,18 @@ export async function prepareMemoryWorker(params: Readonly<{
     for (const id of deep?.listIndexedSessionIds() ?? []) if (!externalIds.has(id)) ids.add(id);
     return [...ids];
   };
+  const indexesAreBehind = () => isSummaryShardIndexBehind(paths.tier1DbPath) || isDeepIndexBehind(paths.deepDbPath);
+  const readRetainedRows = async () => {
+    for (const id of withReaders(retainedIds)) startupRetainedSessionIds.add(id);
+    retainedRowsRead = true;
+    const record = await readFile(unappliedRevisionsPath, 'utf8').then(text => JSON.parse(text) as unknown, () => null);
+    const recorded = record && typeof record === 'object' && 'v' in record && record.v === 1 && 'sessionIds' in record
+      && Array.isArray(record.sessionIds) && record.sessionIds.every(id => typeof id === 'string') ? record.sessionIds as string[] : null;
+    for (const id of recorded ?? startupRetainedSessionIds) {
+      if (startupRetainedSessionIds.has(id) || !launchActivity) unappliedRevisionSessionIds.add(id);
+      if (launchActivity && recorded) pendingSessionChanges.set(id, { sessionId: id });
+    }
+  };
   /**
    * The last Session read that admitted each Session, with its eligibility under this settings basis.
    * Only the transcript seq and owner-metadata locality can move an admitted Session's Memory inputs
@@ -620,6 +647,7 @@ export async function prepareMemoryWorker(params: Readonly<{
    */
   const pushedAdmissions = new Map<string, Readonly<{ basis: MemorySettingsV1;
     acceptsCommittedRows: boolean;
+    rollbackRangeCount: number;
     eligibility: NonNullable<ReturnType<typeof resolveMemoryInventorySessionEligibility>> }>>();
   const hasAdmittedSessionWork = (sessionId: string) => observedSessionIds.has(sessionId) || pendingRevisions.has(sessionId)
     || [...activeSessionRequests].some(request => request.sessionId === sessionId)
@@ -628,6 +656,8 @@ export async function prepareMemoryWorker(params: Readonly<{
     || snapshot.worker.activeOperations?.some(operation => operation.sessionIds.includes(sessionId))
     || snapshot.observedSeqBySessionId.some(([id]) => id === sessionId);
   const hasSessionWork = (sessionId: string) => hasAdmittedSessionWork(sessionId)
+    // Only the writer can look into files of an earlier version, so it is asked about every Session.
+    || (!retainedRowsRead && indexesAreBehind())
     || withReaders((tier1, deep) => tier1?.hasSessionIndexData(sessionId) === true || deep?.hasSessionIndexData(sessionId) === true);
   function discardPendingEligibility() {
     pushedAdmissions.clear();
@@ -675,14 +705,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     if (stopped) return;
     const initialSettings = await timeWebLatencyPhase('memory.startup.settingsRead', readMemorySettingsFromDisk);
     if (stopped) return;
-    for (const id of withReaders(retainedIds)) startupRetainedSessionIds.add(id);
-    const record = await readFile(unappliedRevisionsPath, 'utf8').then(text => JSON.parse(text) as unknown, () => null);
-    const recorded = record && typeof record === 'object' && 'v' in record && record.v === 1 && 'sessionIds' in record
-      && Array.isArray(record.sessionIds) && record.sessionIds.every(id => typeof id === 'string') ? record.sessionIds as string[] : null;
-    for (const id of recorded ?? startupRetainedSessionIds) {
-      if (startupRetainedSessionIds.has(id) || !launchActivity) unappliedRevisionSessionIds.add(id);
-      if (launchActivity && recorded) pendingSessionChanges.set(id, { sessionId: id });
-    }
+    if (!indexesAreBehind()) await readRetainedRows();
     snapshot = { ...snapshot, settings: initialSettings,
       embeddings: buildUnavailableMemoryEmbeddingsDiagnostics(initialSettings.embeddings),
       worker: { ...snapshot.worker, state: initialSettings.enabled ? 'indexing' : 'disabled' } };
@@ -757,25 +780,25 @@ export async function prepareMemoryWorker(params: Readonly<{
         readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
       ]);
       // Locality is a read: one lazy history lease for the batch, read only for a Session current custody cannot open.
-      const sessionLocality = await withStoredCredentialRecoveryHistory(params.credentials, async () => {
-        const locality = new Map<string, boolean | null>();
+      const sessionOwnerFacts = await withStoredCredentialRecoveryHistory(params.credentials, async () => {
+        const facts = new Map<string, Awaited<ReturnType<typeof readMemorySessionOwnerFacts>>>();
         for (const session of sessions.values()) {
           if (!session) continue;
-          locality.set(session.id, await readMemorySessionLocality({ ...params, session, accountEncryptionMode: currentness.mode }));
+          facts.set(session.id, await readMemorySessionOwnerFacts({ ...params, session, accountEncryptionMode: currentness.mode }));
         }
-        return locality;
+        return facts;
       });
       for (const { change, request } of requests) {
         signal.throwIfAborted();
         if (stopped || desired !== basis) return;
         if (request.removed) continue;
         const session = sessions.get(change.sessionId);
-        const local = sessionLocality.get(change.sessionId);
-        if (local === null) continue;
-        const eligibility = session && local === true
+        const owner = sessionOwnerFacts.get(change.sessionId);
+        if (owner === null) continue;
+        const eligibility = session && owner?.local === true
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
             includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
-        if (!session || !eligibility) {
+        if (!session || !eligibility || owner?.local !== true) {
           // This ineligible read cannot write; only other admitted work needs removal.
           pushedAdmissions.delete(change.sessionId);
           committedRowsBySessionId.delete(change.sessionId);
@@ -791,19 +814,24 @@ export async function prepareMemoryWorker(params: Readonly<{
           finally { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); }
           continue;
         }
+        if (owner.mode === null) continue;
         const pending = pendingRevisions.get(change.sessionId);
         const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
         const acceptsCommittedRows = readSessionAccessProjectionRoleV1(session) === 'owner';
         if (!acceptsCommittedRows) committedRowsBySessionId.delete(change.sessionId);
-        pushedAdmissions.set(change.sessionId, { basis, eligibility, acceptsCommittedRows });
-        if (observed === eligibility.observedSeq) continue;
+        const rollbackRangeCount = owner.rollbackRanges.length;
+        // Rewind appends owner ranges without advancing the physical transcript.
+        const rewound = rollbackRangeCount > (pushedAdmissions.get(change.sessionId)?.rollbackRangeCount ?? 0);
+        pushedAdmissions.set(change.sessionId, { basis, eligibility, acceptsCommittedRows, rollbackRangeCount });
+        if (!rewound && observed === eligibility.observedSeq) continue;
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
+          revised: rewound || pending?.revised,
           indexableAppendUnchangedAfterSeq: change.transcriptSuffix?.observedSeq === eligibility.observedSeq
             ? change.transcriptSuffix.unchangedAfterSeq : undefined,
-          cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
+          cryptoInputs: { encryptionMode: owner.mode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
-            metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },
+            metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata, rollbackRanges: owner.rollbackRanges },
         });
         // Do not hold the change carrier behind transcript/index IO.
         workLoop?.trigger();
@@ -911,6 +939,7 @@ export async function prepareMemoryWorker(params: Readonly<{
           discardPendingEligibility();
           pendingRevisions.clear();
           startupRetainedSessionIds.clear();
+          pendingArchivePurges.clear();
         } finally { externalNeedsRefresh = true; settingsApplied = false; await applySettings(prior); }
       }).finally(() => { clearPromise = null; });
       return clearPromise;
@@ -1018,8 +1047,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     },
     reconcileRetainedSessionAccess: () => serializeSettings(async () => {
       // Cursor loss also loses revisions: every retained Session revalidates on first sight.
-      for (const id of withReaders(retainedIds)) unappliedRevisionSessionIds.add(id);
-      await persistUnappliedRevisions();
+      if (retainedRowsRead) {
+        for (const id of withReaders(retainedIds)) unappliedRevisionSessionIds.add(id);
+        await persistUnappliedRevisions();
+      }
       // Drain already-admitted work before requalifying after cursor loss.
       snapshot = { ...snapshot, indexesQualified: false };
       discardPendingEligibility();
@@ -1036,16 +1067,28 @@ export async function prepareMemoryWorker(params: Readonly<{
         forgetPendingSessionObservations([change.sessionId]);
         loop?.pause();
       }
-      return serializeSettings(async () => {
-        if (stopped || !change.archived || desired.includeArchivedSessions
-          || !hasSessionWork(change.sessionId) && !(failedWithdrawal?.kind === 'archive' && failedWithdrawal.sessionId === change.sessionId)) return;
+      const purge = async () => {
+        if (!change.archived) pendingArchivePurges.delete(change.sessionId);
+        if (stopped || !change.archived || desired.includeArchivedSessions) return;
+        pendingArchivePurges.add(change.sessionId);
+        if (!hasSessionWork(change.sessionId)) {
+          pendingArchivePurges.delete(change.sessionId);
+          return;
+        }
         // A queued authorization predates this exclusion; it cannot be sent
         // after the child has purged the archived Session.
         forgetPendingSessionObservations([change.sessionId]);
         loop?.pause();
         await call((indexer, signal) => indexer.archive(change, signal));
         startupRetainedSessionIds.delete(change.sessionId);
-      }, change.archived ? { kind: 'archive', sessionId: change.sessionId } : undefined)
+      };
+      // The live event carries no durable cursor. Report its own failure to
+      // the listener while leaving the settings queue available for reconciliation.
+      let archiveOperation: Promise<void> | undefined;
+      return serializeSettings(async () => {
+        archiveOperation = purge();
+        await archiveOperation.catch(() => {});
+      }).then(() => archiveOperation)
         .finally(() => { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); });
     },
     listIndexedSessionIds: () => snapshot.indexesQualified ? withReaders(retainedIds) : [],
@@ -1089,6 +1132,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         if (stopped || !desired.enabled || !snapshot.indexesQualified) throw new Error('memory_index_missing');
       };
       return { signal,
+        isSessionWithdrawn: sessionId => !desired.includeArchivedSessions && pendingArchivePurges.has(sessionId),
         summary: () => {
           assertCurrent();
           return searchSummaryReader ??= openSummaryShardIndexReader({ dbPath: paths.tier1DbPath });

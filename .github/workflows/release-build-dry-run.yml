@@ -2,7 +2,18 @@ name: RELEASE — Weekly non-publishing build
 on:
   schedule:
     - cron: 17 4 * * 1
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "Exact commit to build, such as the one with all generated files; blank builds v0.3"
+        required: false
+        default: ''
+        type: string
+      skip_cli:
+        description: "Build only the Docker images, when the CLI programs of this commit need no new proof"
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -20,7 +31,7 @@ jobs:
     with:
       channel: dev
       # A dispatch already carries the exact SHA. A scheduled run checks out v0.3 on the build runner.
-      source_ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || github.sha }}
+      source_ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || inputs.source_sha || github.sha }}
       build_only: true
       # Relay and dev-box consume exact published server and CLI binaries.
       build_relay: false
@@ -32,7 +43,7 @@ jobs:
   # Every type or packaging fault of the CLI program shows only in its strict build. `release.yml` runs the
   # same command after its publication gates; here it runs without them and nothing leaves the runner.
   cli:
-    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') }}
+    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') && inputs.skip_cli != true }}
     name: Build the CLI programs without publishing (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
@@ -56,7 +67,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || github.sha }}
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -109,10 +120,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for archive in dist/release-assets/{server,cli}/*-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz; do
+          for archive in dist/release-assets/{cli,server}/*-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz; do
             node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });
             ' "$archive"
             echo "started: $archive"
           done
+      # The Mac Server uses the SQLite of macOS, which is older than ours: a query can fail in a Home that starts.
+      - name: Sign in to a new Home and list its plugins (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/mac-home"
+          mkdir -p "$work"
+          tar -xzf dist/release-assets/server/happier-server-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz -C "$work" --strip-components 1
+          # The sign-in script makes an Account without encryption.
+          HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE=plain \
+            PORT=43117 METRICS_PORT=0 HAPPIER_SERVER_LIGHT_DATA_DIR="$work/data" "$work/happier-server" > "$work/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; tail -n 60 "$work/server.log"' EXIT
+          home=http://127.0.0.1:43117
+          curl --silent --fail --retry 120 --retry-delay 1 --retry-all-errors --output /dev/null "$home/ready"
+          node scripts/pipeline/testing/create-auth-credentials.mjs --server-url "$home" --home-dir "$work/signed-in"
+          token="$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).token' "$work/signed-in/access.key")"
+          curl --silent --show-error --fail-with-body --header "Authorization: Bearer $token" \
+            --json '{}' "$home/v1/plugins/availability/intents/list"
+      - name: Update a Home of the released Server (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: node scripts/pipeline/release/verify-released-home-update.mjs "dist/release-assets/server/happier-server-v$CLI_VERSION-$CLI_TARGET.tar.gz" "$CLI_TARGET"

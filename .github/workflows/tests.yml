@@ -14,6 +14,7 @@ on:
       - hotfix/**
   schedule:
     - cron: "43 3 * * *"
+  # A candidate/ branch, cut from v0.3 for the alpha, counts as v0.3 in a manual run.
   workflow_dispatch:
     inputs:
       base_sha:
@@ -242,7 +243,7 @@ env:
   HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
   # v0.3 receives sources before their generated files, so its manual test runs
   # refresh the Protocol exports in their own checkout. Releases still verify them.
-  HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && startsWith(github.workflow, 'CI ') && '1' || '0' }}
+  HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/v0.3' || startsWith(github.ref, 'refs/heads/candidate/')) && startsWith(github.workflow, 'CI ') && '1' || '0' }}
 
 permissions:
   contents: read
@@ -260,6 +261,9 @@ jobs:
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
       run_mobile_native: ${{ steps.pre_release.outputs.run_mobile_native }}
       base_sha: ${{ steps.baseline.outputs.base_sha }}
+      # Without a green manual run to compare with, everything runs, in the partitioned jobs below:
+      # one grouped host job reached GitHub's six-hour limit (runs 51213791647 and 51096163417).
+      whole_tree: ${{ !inputs.select_jobs_explicitly && github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/')) && steps.baseline.outputs.base_sha == '' }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -267,6 +271,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'v0.3' || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -296,7 +301,7 @@ jobs:
 
   gate-source-policy:
     name: Gate — import and licence boundaries
-    if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
+    if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -317,7 +322,7 @@ jobs:
   gate-prepare:
     needs: [ci_plan]
     name: Gate — select and prepare shared workspace
-    if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
+    if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
     runs-on: ubuntu-24.04
     # Longest complete shared preparation: 53m22s in run 38398608504.
     # Twice that duration rounded up gives 110 minutes.
@@ -343,6 +348,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -351,6 +357,7 @@ jobs:
         id: select
         env:
           BASE_SHA: ${{ needs.ci_plan.outputs.base_sha }}
+          WHOLE_TREE: ${{ needs.ci_plan.outputs.whole_tree }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -537,7 +544,8 @@ jobs:
         # The loader is iroh-native's built dist; CLI unit jobs recheck it themselves.
         if: ${{ steps.workspace-build.outcome == 'success' }}
         run: pnpm --filter @happier-dev/iroh-native run verify:native --package-root "$GITHUB_WORKSPACE/apps/cli/node_modules/@happier-dev/iroh-native"
-      - name: Record the installed dependency tree's admission with the canonical refresh owner
+      - &adopt-prepared-install
+        name: Record the installed dependency tree's admission with the canonical refresh owner
         # Consumers validate locally and refuse unadmitted trees. The frozen
         # install above is the authorized refresh; the marker travels in node_modules.
         run: node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir="$GITHUB_WORKSPACE"
@@ -545,7 +553,8 @@ jobs:
         run: |
           node apps/server/scripts/preparePublicRendererAssets.mjs
           node apps/ui/scripts/prepareUiBrowserBundles.mjs
-      - name: Archive the current run's coherent preparation
+      - &archive-prepared-workspace
+        name: Archive the current run's coherent preparation
         env:
           WORKSPACE_BUILD_OUTCOME: ${{ steps.workspace-build.outcome }}
         run: |
@@ -594,21 +603,21 @@ jobs:
           find node_modules apps packages "${archive_prunes[@]}" -type d -name node_modules -prune -print0 >> "$archive_paths"
           # The CLI closure's readiness exists only after a successful package build.
           [ "${WORKSPACE_BUILD_OUTCOME:-success}" != success ] || test -f .project/tmp/cli-source-dev-shared-deps-sync.json
-          tar --create --file "$RUNNER_TEMP/gate-prepared-workspace.tar" \
+          tar --create --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" \
             --exclude='.env' --exclude='.env.*' --exclude='.happier' \
             --exclude='.project' --null --files-from="$archive_paths"
           # Only these canonical public build-state files cross the .project boundary.
           for publication in apps/cli/.project/tmp/{session-holder,session-target-holder-*,process-custody,process-custody-target-*}-publication.json; do
-            [ ! -f "$publication" ] || tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" "$publication"
+            [ ! -f "$publication" ] || tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" "$publication"
           done
           if [ -f .project/tmp/cli-source-dev-shared-deps-sync.json ]; then
-            tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/cli-source-dev-shared-deps-sync.json
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/cli-source-dev-shared-deps-sync.json
           fi
           if [ -f apps/cli/.project/tmp/bundled-plugin-publication/failures.json ]; then
-            tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" apps/cli/.project/tmp/bundled-plugin-publication/failures.json
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" apps/cli/.project/tmp/bundled-plugin-publication/failures.json
           fi
           if [ -f .project/tmp/gate-unit-selection.json ]; then
-            tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/gate-unit-selection.json
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/gate-unit-selection.json
           fi
           ls -lh "$RUNNER_TEMP/gate-prepared-workspace.tar"
       - name: Publish this run's prepared workspace
@@ -733,9 +742,11 @@ jobs:
         id: gate-unit-install
         with:
           prepared-artifact: gate-prepared-workspace
-      - name: Prepare Chromium for real UI geometry unit tests
+      - name: Prepare Playwright browsers for UI tests
         if: ${{ contains(matrix.packages, 'ui') }}
         uses: ./.github/actions/install-ci-chromium
+        with:
+          install-webkit: ${{ matrix.part == 1 }}
       - name: Load the prepared Iroh native runtime
         id: cli-native-load
         if: ${{ contains(matrix.packages, 'cli') && steps.gate-unit-install.outcome == 'success' }}
@@ -807,11 +818,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - name: Verify authored typecheck partitions
-        if: ${{ !cancelled() && matrix.package == 'group' && steps.gate-unit-install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 1 && steps.gate-unit-install.outcome == 'success' }}
         run: node --max-old-space-size=4096 --test scripts/testing/lib/uiTypecheckProjects.test.mjs
       - name: Run affected package integration suites
-        # UI integration configs are not sharded: run them once, on its first partition.
-        if: ${{ !cancelled() && matrix.part == 1 && steps.gate-unit-install.outcome == 'success' }}
+        # Every UI part runs its share: apps/ui/scripts/runIntegrationSuites.mjs reads the part from the job.
+        if: ${{ !cancelled() && steps.gate-unit-install.outcome == 'success' }}
         env:
           GATE_PACKAGES: ${{ join(matrix.packages, ' ') }}
           CLI_PREPARATION_OUTCOMES: ${{ steps.gate-unit-install.outcome }} ${{ steps.cli-native-load.outcome }}
@@ -845,7 +856,7 @@ jobs:
         if: ${{ !cancelled() && contains(matrix.packages, 'cli') && steps.gate-unit-install.outcome == 'success' }}
         env:
           HAPPIER_RUN_REAL_UID_INTEGRATION: "1"
-        run: |
+        run: &real-uid-isolation |
           test "$(id -u)" -gt 0
           sudo -n true
           # The CLI dependency step above already refreshed the package indices.
@@ -917,7 +928,8 @@ jobs:
           sudo chmod 600 "$swapfile"
           sudo mkswap "$swapfile" >/dev/null
           sudo swapon "$swapfile"
-      - name: Check and emit CLI declarations
+      - name: Check the CLI source and test projects
+        id: cli_typecheck
         if: matrix.part == 'cli'
         env:
           HAPPIER_TYPESCRIPT_COMPILER: microsoft
@@ -936,7 +948,8 @@ jobs:
           mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=host-rest
       # Shared preparation also serves Server and test jobs.
-      - if: matrix.part == 'cli' || matrix.part == 'web' || matrix.part == 'public-packages'
+      - id: omit_fsl
+        if: ${{ !cancelled() && (success() || steps.cli_typecheck.outcome == 'failure') && (matrix.part == 'cli' || matrix.part == 'web' || matrix.part == 'public-packages') }}
         uses: ./.github/actions/omit-fsl-workspaces
       - name: Build the public SDK packages and Channels Protocol without FSL sources
         if: matrix.part == 'public-packages'
@@ -949,10 +962,9 @@ jobs:
           pnpm exec turbo run api:finite "${filters[@]}"
           pnpm --filter @happier-dev/channels-protocol run build
       - name: Build the CLI distribution without FSL sources
-        if: matrix.part == 'cli'
-        # This job has just checked and emitted the current CLI source graph.
-        # Consume those declarations without loading that graph a second time.
-        run: pnpm --filter @happier-dev/cli run build:prepared --prepared-declarations
+        if: ${{ !cancelled() && matrix.part == 'cli' && steps.omit_fsl.outcome == 'success' }}
+        # The strict build checks tsconfig.build.json and hands its declarations to the bundler.
+        run: pnpm --filter @happier-dev/cli run build:prepared
       - name: Load the prepared Iroh native runtime
         if: matrix.part == 'cli'
         run: pnpm --filter @happier-dev/iroh-native run verify:native --package-root "$GITHUB_WORKSPACE/apps/cli/node_modules/@happier-dev/iroh-native"
@@ -1089,6 +1101,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -1238,8 +1251,8 @@ jobs:
 
   gate:
     name: Gate
-    if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
-    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-protocol, gate-ui-smoke, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core]
+    if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
+    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-protocol, gate-ui-smoke, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core-prepare, e2e-core, server, cli, stack, shared-packages-unit, plugin-workspaces-unit, e2e-core-slow]
     runs-on: ubuntu-24.04
     # Normally terminating aggregate: 6s; twice that sample rounded up.
     timeout-minutes: 1
@@ -1282,6 +1295,9 @@ jobs:
               'self-host-schtasks-e2e': 'run_self_host_schtasks',
             }[id];
             if (preReleaseSelection && needs.ci_plan.outputs[preReleaseSelection] === 'false' && job.result === 'skipped') continue;
+            // These carry a whole-tree run; an affected selection stays in gate-unit and e2e-core.
+            if (needs.ci_plan?.outputs.whole_tree !== 'true' && job.result === 'skipped'
+              && ['server', 'cli', 'stack', 'shared-packages-unit', 'plugin-workspaces-unit', 'e2e-core-slow'].includes(id)) continue;
             if (!manual && ['gate-protocol', 'gate-ui-smoke'].includes(id) && job.result === 'skipped') continue;
             if (!manual && id === 'gate-compiler' && (metadataOnly || !JSON.parse(needs['gate-prepare'].outputs.packages).includes('ui')) && job.result === 'skipped') continue;
             if (id === 'release-contracts' && metadataOnly && job.result === 'skipped') continue;
@@ -1304,7 +1320,7 @@ jobs:
           if-no-files-found: error
 
   cliproxyapi-managed-runtime:
-    if: ${{ !(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
+    if: ${{ !(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
     name: CLIProxyAPI managed runtime (${{ matrix.platform_key }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -1349,7 +1365,8 @@ jobs:
         with:
           args: --frozen-lockfile
 
-      - name: Setup pinned Go toolchain and module cache
+      - &setup-cliproxyapi-managed-go
+        name: Setup pinned Go toolchain and module cache
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
@@ -1387,7 +1404,7 @@ jobs:
           node -e 'const fs=require("fs");if(!fs.statSync(process.argv[1]).isFile())process.exit(1)' "${RUNNER_TEMP}/${WRAPPER_NAME}"
 
   ui-e2e:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui_e2e) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui_e2e) }}
     name: UI E2E (Playwright) / shard ${{ matrix.shard }}/18
     strategy:
       fail-fast: false
@@ -1514,7 +1531,7 @@ jobs:
           if-no-files-found: ignore
 
   workspace-sync-real:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_workspace_sync_real || inputs.run_workspace_sync_performance) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_workspace_sync_real || inputs.run_workspace_sync_performance) }}
     name: Workspace sync (Mutagen + Iroh real)
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -1872,7 +1889,7 @@ jobs:
 
   mobile-e2e-android:
     # Native E2E is intentionally opt-in for now (not a PR check).
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_mobile_e2e_android) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_mobile_e2e_android) }}
     name: Mobile E2E (Maestro) (android) (opt-in)
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -1914,7 +1931,7 @@ jobs:
 
   mobile-e2e-ios:
     # Native E2E is intentionally opt-in for now (not a PR check).
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_mobile_e2e_ios) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_mobile_e2e_ios) }}
     name: Mobile E2E (Maestro) (ios) (opt-in)
     runs-on: macos-26
     timeout-minutes: 45
@@ -1954,7 +1971,7 @@ jobs:
           if-no-files-found: ignore
 
   ui-unit:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
     name: UI Unit Tests / part ${{ matrix.part }}/16
     strategy:
       fail-fast: false
@@ -1985,7 +2002,8 @@ jobs:
 
       - name: Run protocol unit tests
         id: protocol-tests
-        if: matrix.part == 1 && inputs.select_jobs_explicitly && !inputs.run_shared_packages
+        # Parts 1 and 2 already run the script tests.
+        if: matrix.part == 3 && inputs.select_jobs_explicitly && !inputs.run_shared_packages
         continue-on-error: true
         run: pnpm --filter @happier-dev/protocol run test
 
@@ -2020,7 +2038,7 @@ jobs:
           fi
 
   ui-integration:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
     name: UI Integration Tests
     runs-on: ubuntu-22.04
     timeout-minutes: 240
@@ -2047,8 +2065,10 @@ jobs:
           HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/prepareUiBrowserBundles.mjs --test-assets
 
-      - name: Prepare Chromium for the real layout tests
+      - name: Prepare Playwright browsers for UI integration tests
         uses: ./.github/actions/install-ci-chromium
+        with:
+          install-webkit: 'true'
 
       - name: Setup process-custody Go toolchain
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
@@ -2063,12 +2083,10 @@ jobs:
           -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
       - name: Run integration tests
-        run: |
-          chromium_path="$(node -p 'require("playwright").chromium.executablePath()')"
-          HAPPIER_TEST_CHROMIUM_PATH="$chromium_path" pnpm --filter @happier-dev/app run test:integration
+        run: pnpm --filter @happier-dev/app run test:integration
 
   ui:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (always() && (!inputs.select_jobs_explicitly || inputs.run_ui)) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (always() && (!inputs.select_jobs_explicitly || inputs.run_ui)) }}
     needs: [ui-unit, ui-integration]
     name: UI Tests (unit + integration)
     timeout-minutes: 10
@@ -2085,7 +2103,7 @@ jobs:
           fi
 
   action-map-drift:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui || inputs.run_typecheck || inputs.run_plugin_workspaces) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_ui || inputs.run_typecheck || inputs.run_plugin_workspaces) }}
     name: Generated Action DTO Drift
     runs-on: ubuntu-22.04
     outputs:
@@ -2191,7 +2209,8 @@ jobs:
         run: cargo test --locked -p happier-session-holder
 
   shared-packages-unit:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages)) }}
     name: Shared Package Unit Tests / part ${{ matrix.part }}/5
     strategy:
       fail-fast: false
@@ -2288,8 +2307,19 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: pnpm --filter @happier-dev/tests run test:plugin-platform:source
 
+      - name: Run the plugin fixtures written outside this repository's tree
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          # The fixtures use the packages as authors do: built.
+          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/plugin-sdk @happier-dev/triage-protocol @happier-dev/channels-protocol
+          failed=0
+          pnpm --filter @happier-dev/tests run test:plugin-platform:out-of-tree-triage-source || failed=1
+          pnpm --filter @happier-dev/tests run test:plugin-platform:out-of-tree-channel-socket-provider || failed=1
+          exit $failed
+
   plugin-workspaces-unit:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_plugin_workspaces) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_plugin_workspaces)) }}
     name: Plugin Workspace Unit Tests
     runs-on: ubuntu-24.04
     steps:
@@ -2319,6 +2349,18 @@ jobs:
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
           -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
+      - name: Install Chromium for plugin UI browser tests
+        uses: ./.github/actions/install-ci-chromium
+
+      - name: Install pinned Word test tools
+        shell: bash
+        run: |
+          versions=$(node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e 'const { betterOfficeVersion, betterOfficeAgentsVersion } = await import("./packages/plugins/document-previews/src/office/betterOffice.ts"); console.log(betterOfficeVersion, betterOfficeAgentsVersion);')
+          read -r cli_version agents_version <<< "$versions"
+          tools_dir="$RUNNER_TEMP/word-test-tools"
+          npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund "@betteroffice/cli@$cli_version" "@betteroffice/agents@$agents_version"
+          printf 'HAPPIER_TEST_WORD_CLI=%s\nHAPPIER_TEST_WORD_MCP=%s\n' "$tools_dir/node_modules/.bin/betteroffice" "$tools_dir/node_modules/.bin/betteroffice-mcp" >> "$GITHUB_ENV"
+
       - name: Run every plugin workspace test
         env:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
@@ -2329,7 +2371,8 @@ jobs:
         run: pnpm run typecheck:plugin-workspaces
 
   server:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_server) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_server)) }}
     name: Server Tests (unit + integration) / part ${{ matrix.part }}/4
     permissions:
       contents: read
@@ -2418,7 +2461,7 @@ jobs:
           exit $failed
 
   home-iroh-real:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}
     name: Iroh real transport (native + Chromium + Docker relay)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -2546,7 +2589,10 @@ jobs:
         run: pnpm --dir apps/server run test:server:db-contract
 
   cli:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
+    # Eight parts each built the same packages and plugin pages, 37 to 61 minutes a part. The core preparation
+    # builds them once; a part builds them itself only when that job did not run or failed.
+    needs: [ci_plan, e2e-core-prepare]
+    if: ${{ !cancelled() && needs.ci_plan.result == 'success' && (needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli))) }}
     name: CLI Tests (unit + integration) / part ${{ matrix.part }}/8
     permissions:
       contents: read
@@ -2562,6 +2608,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       HAPPIER_GITHUB_TOKEN: ${{ github.token }}
       HAPPIER_CLI_TMUX_INTEGRATION: "1"
+      # The bundled program, unpacked by the install below.
+      HAPPIER_CLI_ZELLIJ_INTEGRATION: "1"
       HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
       HAPPIER_NO_BROWSER_OPEN: "1"
       HAPPIER_CLI_VITEST_PART: ${{ matrix.part }}
@@ -2609,7 +2657,17 @@ jobs:
           fi
           tmux -V
 
+      - name: Restore the packages the core preparation built
+        id: shared-build
+        if: ${{ needs.e2e-core-prepare.result == 'success' }}
+        # Restoring can fail, for example when the upload has expired: the part then installs and builds itself.
+        continue-on-error: true
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          prepared-artifact: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-prepared-workspace
+
       - name: Install dependencies
+        if: ${{ steps.shared-build.outcome != 'success' }}
         env:
           npm_config_production: "false"
           # Without the postinstalls that compile packages: one landed type error failed the whole install and no
@@ -2635,6 +2693,7 @@ jobs:
           node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
       - name: Build the packages and plugin pages a few tests load
+        if: ${{ steps.shared-build.outcome != 'success' }}
         # HAPPIER_WORKSPACE_BUILD_MODE: source-dev writes the JavaScript without checking types, here and in the other
         # test jobs. A landed type error once made 50 unrelated files red; types are read elsewhere.
         # If this fails, only the tests that load built files turn red; all others run from source.
@@ -2643,6 +2702,7 @@ jobs:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         run: |
           failed=0
+          echo "Shared build of the core preparation: ${{ steps.shared-build.outcome }}. This part builds everything itself."
           pnpm run build:packages --for-component=apps/cli || failed=1
           node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e "const { prepareSourceCliPluginUiArtifacts } = await import(process.cwd() + '/apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'); await prepareSourceCliPluginUiArtifacts({ repoRoot: process.cwd(), workspaceNames: ['plugins-inspector'] }); process.exit(0)" || failed=1
           exit $failed
@@ -2745,6 +2805,12 @@ jobs:
           trap "kill $!" EXIT
           pnpm --filter @happier-dev/cli run test:integration
 
+      - name: Run real Linux UID isolation integration
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        env:
+          HAPPIER_RUN_REAL_UID_INTEGRATION: "1"
+        run: *real-uid-isolation
+
       - name: Run slow tests
         if: ${{ !cancelled() && matrix.part == 1 }}
         env:
@@ -2752,12 +2818,16 @@ jobs:
         run: pnpm --filter @happier-dev/cli run test:slow
 
   stack:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_stack) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_stack)) }}
     name: Stack Tests (part ${{ matrix.part }})
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      # As in the CLI tests: a bound for the compiler and the bundler on this 16 GB machine.
+      GOMEMLIMIT: 9GiB
     strategy:
       fail-fast: false
       matrix:
@@ -2784,6 +2854,21 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+
+      - name: Record the installed dependency tree's admission
+        # Stack commands use the dependency refresh owner. Publish the frozen
+        # installation before tests launch Stack under an isolated home.
+        run: node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir="$GITHUB_WORKSPACE"
+
+      - name: Prepare the browser driver for Stack tests
+        # The perf fixtures use the real QA browser worker. Use the runner's installed Chrome.
+        run: |
+          version="$(< apps/stack/scripts/provision/.agent-browser-version)"
+          driver_dir="$RUNNER_TEMP/stack-browser"
+          npm install --global --prefix "$driver_dir" --no-audit --no-fund --allow-scripts=agent-browser "agent-browser@$version"
+          "$driver_dir/bin/agent-browser" --version
+          command -v google-chrome
+          echo "$driver_dir/bin" >> "$GITHUB_PATH"
 
       - name: Run unit tests
         run: |
@@ -2836,7 +2921,7 @@ jobs:
           node scripts/pipeline/run.mjs release-sync-installers --check
 
   installers-smoke-linux:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_installers_smoke) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_installers_smoke) }}
     name: Installer Smoke (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -2884,7 +2969,7 @@ jobs:
             --release-channel "${INSTALLERS_RELEASE_CHANNEL}"
 
   installers-smoke-macos:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_installers_smoke) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_installers_smoke) }}
     name: Installer Smoke (macOS)
     # Match the ARM64 image that runs packaged CLI validation. Installer smoke does not compile iOS.
     runs-on: macos-15
@@ -2983,12 +3068,12 @@ jobs:
         run: node ../../node_modules/vitest/vitest.mjs run --config vitest.config.ts src/service/windows.test.ts
 
       - name: Prepare release validation workspaces
-        if: ${{ inputs.select_jobs_explicitly || !((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
+        if: ${{ inputs.select_jobs_explicitly || !((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
         shell: pwsh
         run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/cli-common @happier-dev/release-runtime
 
       - name: Run unified installer smoke
-        if: ${{ inputs.select_jobs_explicitly || !((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
+        if: ${{ inputs.select_jobs_explicitly || !((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -3001,7 +3086,7 @@ jobs:
             --release-channel "$env:INSTALLERS_RELEASE_CHANNEL"
 
   artifact-verify:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_artifact_verify) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_artifact_verify) }}
     name: Candidate Artifact Verify (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3060,7 +3145,7 @@ jobs:
             --ref dist/release-assets/cli
 
   binary-smoke:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_binary_smoke) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_binary_smoke) }}
     name: Binary Smoke (isolated cwd)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3121,7 +3206,7 @@ jobs:
             --ref "$CHECKOUT_SHA"
 
   build-smoke:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_build_smoke) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_build_smoke) }}
     name: Release Build Smoke (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3182,7 +3267,7 @@ jobs:
         run: pnpm --filter docs run build
 
   cli-update-continuity:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_cli_update_continuity) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_cli_update_continuity) }}
     name: Release Validation — CLI Update Continuity (Linux)
     permissions:
       contents: read
@@ -3250,7 +3335,7 @@ jobs:
           if-no-files-found: ignore
 
   daemon-continuity:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_daemon_continuity) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_daemon_continuity) }}
     name: Release Validation — Daemon Continuity (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3304,7 +3389,7 @@ jobs:
           if-no-files-found: ignore
 
   session-continuity:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_session_continuity) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_session_continuity) }}
     name: Release Validation — Session Continuity (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3358,7 +3443,7 @@ jobs:
           if-no-files-found: ignore
 
   release-assets-docker:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_release_assets_docker) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_release_assets_docker) }}
     name: Release Assets Docker (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3419,7 +3504,7 @@ jobs:
             --to-ref "${RELAY_UPGRADE_TO_REF}"
 
   self-host-systemd-e2e:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_self_host_systemd) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_self_host_systemd) }}
     name: Self-Host E2E (Linux systemd)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -3454,7 +3539,7 @@ jobs:
           node --test apps/stack/scripts/self_host_systemd.real.integration.test.mjs
 
   self-host-launchd-e2e:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_self_host_launchd) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_self_host_launchd) }}
     name: Self-Host E2E (macOS launchd)
     runs-on: macos-26
     timeout-minutes: 120
@@ -3540,7 +3625,7 @@ jobs:
         run: node --test apps/stack/scripts/self_host_schtasks.real.integration.test.mjs
 
   self-host-daemon-e2e:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_self_host_daemon) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_self_host_daemon) }}
     name: Self-Host + Daemon E2E
     strategy:
       fail-fast: false
@@ -3577,7 +3662,7 @@ jobs:
         run: node --test apps/stack/scripts/self_host_daemon.real.integration.test.mjs
 
   typecheck:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_typecheck) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_typecheck) }}
     name: Typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 110
@@ -3630,7 +3715,7 @@ jobs:
         run: pnpm run typecheck
 
   cli-daemon-e2e:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli_daemon_e2e) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli_daemon_e2e) }}
     name: CLI + Server (light/sqlite) E2E
     runs-on: ubuntu-24.04
     # Install and the full CLI build alone took 116 minutes here.
@@ -3864,8 +3949,66 @@ jobs:
             echo
           done
 
+  e2e-core-prepare:
+    # Fast core runs by default. Explicit calls may select either core suite.
+    if: ${{ !inputs.select_jobs_explicitly || inputs.run_e2e_core || inputs.run_e2e_core_slow }}
+    name: Prepare the shared core E2E workspace
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+
+
+      - name: Install dependencies
+        env:
+          HAPPIER_INSTALL_SCOPE: cli,ui,docs
+          npm_config_production: "false"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+
+      - name: Build the shared workspace packages used by the source journeys
+        id: workspace-build
+        env:
+          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+        run: |
+          # The CLI dependency graph includes the server and journey workspace dependencies.
+          # The CLI parts load the support package's built files too.
+          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/support --for-component=apps/cli
+          pnpm --filter @happier-dev/cli run build:shared --source-dev
+          node apps/server/scripts/preparePublicRendererAssets.mjs
+          HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
+
+      - *setup-cliproxyapi-managed-go
+      - name: Prepare the managed Gateway for source journeys
+        # The offline provider fixtures consume this asset from the shared CLI tools directory.
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @happier-dev/plugins-cliproxyapi run managed-runtime:build \
+            --target linux-amd64 \
+            --output "$GITHUB_WORKSPACE/apps/cli/tools/unpacked/happier-cliproxyapi-managed"
+
+      - *adopt-prepared-install
+      - *archive-prepared-workspace
+      - name: Publish the prepared core workspace
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-prepared-workspace
+          path: ${{ runner.temp }}/gate-prepared-workspace.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+
   e2e-core:
-    needs: [gate-prepare, journey-select]
+    needs: [ci_plan, gate-prepare, journey-select, e2e-core-prepare]
     # Ordinary and explicit calls have no journey plan. Manual candidates always run fast core.
     if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
     name: Core E2E (selected SQLite + Triage PostgreSQL)
@@ -3880,6 +4023,10 @@ jobs:
       HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1"
       HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
       HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
+      # Some journeys build the CLI. Its type check took 12.7 GB of this 16 GB machine, and the part was lost.
+      HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+      # One web export of the App alone took 534 s on such a machine, more than the default limit of 480 s.
+      HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: "1080000"
       # These journeys run with their own services or release fixtures in Extended Database Tests.
       CORE_SLOW_EXTENDED_DB_FILES: >-
         suites/core-e2e/cloudSubscriberCapacity.postgres.slow.e2e.test.ts
@@ -3907,14 +4054,11 @@ jobs:
       - name: Verify Sapling CLI
         run: sl --version
 
-      - &install-core-dependencies
-        name: Install dependencies
-        env:
-          HAPPIER_INSTALL_SCOPE: cli,ui,docs
-          npm_config_production: "false"
+      - &restore-core-workspace
+        name: Restore the prepared core workspace
         uses: ./.github/actions/install-pnpm-dependencies
         with:
-          args: --frozen-lockfile
+          prepared-artifact: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-prepared-workspace
 
       - name: Setup Rust for Database Workbench journeys
         if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.journey-select.outputs.dbw_native_deployment == 'true') }}
@@ -3925,16 +4069,6 @@ jobs:
       - *setup-process-custody-go
 
       - *prepare-native-custody
-
-      - &prepare-core-workspace-packages
-        name: Build the shared workspace packages used by the source journeys
-        env:
-          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
-        run: |
-          # The CLI dependency graph includes the server and journey workspace dependencies.
-          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/cli
-          node apps/server/scripts/preparePublicRendererAssets.mjs
-          HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
 
       - name: Install Chromium for core journeys
         uses: ./.github/actions/install-ci-chromium
@@ -3963,7 +4097,8 @@ jobs:
           fi
 
       - name: Run selected slow core e2e files
-        if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' }}
+        # A whole-tree run has them all in the ten parts of e2e-core-slow.
+        if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' && needs.ci_plan.outputs.whole_tree != 'true' }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
@@ -4039,8 +4174,9 @@ jobs:
           path: .project/logs/e2e
 
   e2e-core-slow:
+    needs: [ci_plan, e2e-core-prepare]
     # Explicit selections, and this workflow's own nightly schedule (a scheduled caller selects explicitly).
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule')) }}
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule'))) }}
     name: Core E2E (slow, packages/tests, server-light, sqlite) / part ${{ matrix.part }}/10
     strategy:
       fail-fast: false
@@ -4071,13 +4207,11 @@ jobs:
       - name: Verify Sapling CLI
         run: sl --version
 
-      - *install-core-dependencies
+      - *restore-core-workspace
 
       - *setup-process-custody-go
 
       - *prepare-native-custody
-
-      - *prepare-core-workspace-packages
 
       - name: Install exact-compatibility Playwright browser
         uses: ./.github/actions/install-ci-chromium
@@ -4139,7 +4273,7 @@ jobs:
         run: node scripts/pipeline/release/report-release-port-gaps.mjs docs/release-port-ledger.md origin/dev
 
   release_actor_guard:
-    if: ${{ ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_providers)) && !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_providers)) && !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
     name: Release actor guard
     permissions:
       contents: read
@@ -4161,7 +4295,7 @@ jobs:
 
   providers:
     needs: [release_actor_guard]
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_providers)) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.select_jobs_explicitly && inputs.run_providers)) }}
     name: Providers (contract matrix)
     runs-on: ubuntu-24.04
     environment: providers-ci
@@ -4316,7 +4450,7 @@ jobs:
           path: .project/logs/e2e
 
   stress:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_stress) }}
+    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (inputs.run_stress) }}
     name: Stress (repeat/chaos)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -4494,11 +4628,7 @@ jobs:
           const root = 'dist/release-assets/cli';
           const archives = (await readdir(root)).filter((name) => name.endsWith(`-${process.env.CLI_TARGET}.tar.gz`));
           if (archives.length === 0) throw new Error('CLI build produced no archives for its native target');
-          // CLI-CHUNKS-1216 owns the bundle initialization fix. Keep the required
-          // schema probe on the release graph until the repaired payload passes it.
-          for (const archive of archives) await smokeTestArchive({
-            archivePath: join(root, archive), skipCliDaemonServiceSmoke: true,
-          });
+          for (const archive of archives) await smokeTestArchive({ archivePath: join(root, archive) });
           NODE
 
   pre-release-mobile-native:
@@ -4696,9 +4826,9 @@ jobs:
         run: pnpm run test:notifications:ios-native:local
 
   ci_summary:
-    if: ${{ always() && !(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')))) }}
+    if: ${{ always() && !(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')))) }}
     name: CI result summary (all lanes)
-    needs: [native-runtime-policy, process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, voice-visual-mit-only, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, release_actor_guard, providers, stress]
+    needs: [native-runtime-policy, process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, voice-visual-mit-only, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core-prepare, e2e-core, e2e-core-slow, release_actor_guard, providers, stress]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
@@ -4776,6 +4906,7 @@ jobs:
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

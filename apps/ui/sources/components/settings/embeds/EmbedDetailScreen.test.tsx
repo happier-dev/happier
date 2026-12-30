@@ -14,6 +14,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
 import {
+    apiTokenReadWireFixture,
     createApiTokenSettingsControllerHarness,
     disposeApiTokenSettingsControllerHarnesses,
     type ApiTokenSettingsControllerHarnessRequest,
@@ -133,6 +134,16 @@ function daysFromNow(expiresAt: unknown): number {
     return Math.round((Date.parse(String(expiresAt)) - Date.now()) / DAY_MS);
 }
 
+async function embedRow(tokenId: string, label: string) {
+    const { buildEmbedGrant, DEFAULT_EMBED_DRAFT } = await import('./embedDraft');
+    return apiTokenReadWireFixture({
+        tokenId, label, displayPrefix: 'hap_v1_33333333', createdAt: new Date().toISOString(),
+        lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+        grant: buildEmbedGrant(DEFAULT_EMBED_DRAFT), parentTokenId: null, activeChildCount: 0,
+        embedConfig: DEFAULT_EMBED_DRAFT.config,
+    });
+}
+
 describe('Settings → Embeds detail (create, real token controller)', () => {
     it.each([false, true])('offers a producer-created Account section and retains placement across creation changes (creation=%s)', async (creation) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
@@ -198,6 +209,118 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
             expect(picker().props.selectedId).toBe('leads');
         }
     }, 180_000);
+    it('retries a failed first read at the same Embed address and reports a confirmed omission', async () => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [await embedRow(tokenId, 'Test Embed')] });
+        harness.setListAvailable(false);
+        runtime.routeParams = { tokenId };
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const screen = await renderScreen(<ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>);
+        await until(() => expect(harness.controller.getState().listError).not.toBeNull());
+        expect(screen.findByTestId('settings-embed-detail-missing')).toBeNull();
+        expect(screen.findByTestId('settings-embed-detail-retry')).toBeTruthy();
+
+        const draft = await renderCreate(harness);
+        expect(draft.findByTestId('settings-embed-name')).toBeTruthy();
+        await draft.unmount();
+
+        harness.setListAvailable(true);
+        await screen.pressByTestIdAsync('settings-embed-detail-retry');
+        await until(() => expect(screen.findByTestId('settings-embed-delete')).toBeTruthy());
+        expect(runtime.replace).not.toHaveBeenCalled();
+
+        harness.setListAvailable(false);
+        await act(async () => { await harness.controller.refresh(); });
+        expect(screen.findByTestId('settings-embed-delete')).toBeTruthy();
+
+        harness.setListAvailable(true);
+        harness.removeRow(tokenId);
+        await act(async () => { await harness.controller.refresh(); });
+        expect(screen.findByTestId('settings-embed-detail-missing')).toBeTruthy();
+    }, 180_000);
+
+    it.each([false, true])('keeps fresh Embed access while renaming (local approval edit=%s)', async (editApproval) => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [row] });
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const { buildEmbedGrant, DEFAULT_EMBED_DRAFT } = await import('./embedDraft');
+        const renderEdit = () => renderScreen(
+            <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>,
+        );
+        runtime.routeParams = { tokenId };
+        const screen = await renderEdit();
+        const name = () => screen.findByProps({ accessibilityLabel: t('settingsEmbeds.name') });
+        const send = () => screen.findByTestId('settings-embed-send-switch');
+        const approve = () => screen.findByTestId('api-token-grant-approve-switch');
+        const attachments = () => screen.findByTestId('settings-embed-attachments-switch');
+        await until(() => expect(send()?.props.value).toBe(true));
+        await act(async () => { name().props.onChangeText('Customer dashboard'); });
+        if (editApproval) {
+            await act(async () => { approve()!.props.onValueChange(true); });
+        }
+
+        const config = { ...DEFAULT_EMBED_DRAFT.config, ui: { attachments: false } };
+        const access = { ...DEFAULT_EMBED_DRAFT.access, send: false };
+        harness.putRow({ ...row, grant: buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, access, config }), embedConfig: config });
+        await act(async () => { await harness.controller.refresh(); });
+        expect(name().props.value).toBe('Customer dashboard');
+        expect(send()?.props.value).toBe(false);
+        expect(attachments()?.props.value).toBe(false);
+        expect(approve()?.props.value).toBe(editApproval);
+
+        await screen.pressByTestIdAsync('settings-embed-save');
+        const updates = harness.requests.filter(request => request.path === '/v1/auth/api-tokens/update');
+        expect(updates).toHaveLength(1);
+        expect(updates[0]?.body).toEqual({
+            tokenId,
+            label: expect.anything(),
+            ...(editApproval ? { grant: buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, access: { ...access, approve: true }, config }) } : {}),
+        });
+        expect(harness.controller.getState().tokens[0]?.label).toBe('Customer dashboard');
+        await screen.unmount();
+        const reopened = await renderEdit();
+        expect(reopened.findByProps({ accessibilityLabel: t('settingsEmbeds.name') }).props.value).toBe('Customer dashboard');
+        expect(reopened.findByTestId('settings-embed-send-switch')?.props.value).toBe(false);
+        expect(reopened.findByTestId('settings-embed-attachments-switch')?.props.value).toBe(false);
+        expect(reopened.findByTestId('api-token-grant-approve-switch')?.props.value).toBe(editApproval);
+    }, 180_000);
+
+    it('reports a refused deletion on the addressed Embed and lets the person retry', async () => {
+        const target = '11111111-1111-4111-8111-111111111111';
+        const other = '22222222-2222-4222-8222-222222222222';
+        const harness = await createApiTokenSettingsControllerHarness({
+            mode: 'plain', revokeFailure: 'not-revoked',
+            rows: [await embedRow(target, 'First Embed'), await embedRow(other, 'Other Embed')],
+        });
+        const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const renderEdit = () => <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen key={runtime.routeParams.tokenId} /></ApiTokenSettingsScope>;
+        runtime.routeParams = { tokenId: target };
+        const screen = await renderScreen(renderEdit());
+        await until(() => expect(screen.findByTestId('settings-embed-delete')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-embed-delete');
+        await until(() => expect(harness.controller.getState().operationError).toBe('not_revoked'));
+        expect(runtime.replace).not.toHaveBeenCalled();
+        expect(harness.controller.getState().tokens.map(token => token.tokenId)).toContain(target);
+        expect(screen.findByTestId('settings-embed-delete-error')?.props.accessibilityLiveRegion).toBe('assertive');
+
+        runtime.routeParams = { tokenId: other };
+        await screen.update(renderEdit());
+        expect(screen.findByTestId('settings-embed-delete-error')).toBeNull();
+
+        runtime.routeParams = { tokenId: target };
+        await screen.update(renderEdit());
+        harness.setRevokeFailure(undefined);
+        await screen.pressByTestIdAsync('settings-embed-delete');
+        await until(() => expect(runtime.replace).toHaveBeenCalledWith('/settings/embeds'));
+        expect(harness.controller.getState().tokens.map(token => token.tokenId)).toEqual([other]);
+    }, 180_000);
+
     it('leaves token revocation confirmation to the Action executor', async () => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
         const { Modal } = await import('@/modal');
@@ -225,13 +348,62 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
         expect(screen.findByTestId('settings-embed-sessions-switch')?.props.disabled).toBe(true);
     }, 180_000);
-    it('keeps permission modes available on encrypted Embeds without offering model changes', async () => {
-        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
+    it.each(['plain', 'e2ee'] as const)('offers model and permission controls for a new %s Embed', async (mode) => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode });
         const screen = await renderCreate(harness);
-        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('ready'));
-        expect(screen.findByTestId('settings-embed-change-model-switch')).toBeNull();
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe(mode === 'plain' ? 'plain' : 'ready'));
+        expect(screen.findByTestId('settings-embed-change-model-switch')).toBeTruthy();
         expect(screen.findByTestId('settings-embed-permission-modes')).toBeTruthy();
     });
+
+    it('uses the remembered Session agent when enabling new Embed chats', async () => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const { parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        storage.getState().applyMachines([createMachineFixture({ id: 'own-computer', activeAt: Date.now() })],
+            true, { sourceServerId: harness.scope.serverId });
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        const creationSwitch = () => screen.findByTestId('settings-embed-sessions-switch')!;
+        const agentPicker = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === 'settings-embed-agent-trigger')!;
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        const otherAgent = agentPicker().props.items.find((item: { id: string }) => item.id !== agentPicker().props.selectedId);
+        expect(otherAgent).toBeDefined();
+        await act(async () => {
+            creationSwitch().props.onValueChange(false);
+            rememberLastUsedBackendSelection(harness.scope, { lastUsedBackendTarget: parseBackendTargetKeyV2(otherAgent!.id) });
+        });
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        expect(agentPicker().props.selectedId).toBe(otherAgent!.id);
+    }, 180_000);
+
+    it.each(['e2ee', 'plain'] as const)('offers a shared computer for new Embed chats according to the Account mode (%s)', async (mode) => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const shared = createMachineFixture({ id: 'shared-computer', activeAt: Date.now(), isShared: true, accessClass: 'full',
+            access: { custodian: { accountId: 'other-account', displayName: 'Another person' }, role: 'use', resourceMode: mode, accessState: 'ready' } });
+        const own = createMachineFixture({ id: 'own-computer', activeAt: Date.now(), isShared: false });
+        const applyMachines = (machines: typeof shared[]) => storage.getState().applyMachines(machines, true, { sourceServerId: harness.scope.serverId });
+        applyMachines([shared]);
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe(mode === 'e2ee' ? 'ready' : 'plain'));
+        const creationSwitch = () => screen.findByTestId('settings-embed-sessions-switch')!;
+        expect(creationSwitch().props.disabled).toBe(mode === 'e2ee');
+
+        await act(async () => { applyMachines([shared, own]); });
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        const picker = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === 'settings-embed-computer')!;
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: own.id, disabled: false }));
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: shared.id, disabled: mode === 'e2ee',
+            ...(mode === 'e2ee' ? { subtitle: expect.stringContaining('own computer') } : {}) }));
+        await act(async () => { picker().props.onSelect(shared.id); });
+        expect(picker().props.selectedId).toBe(mode === 'e2ee' ? own.id : shared.id);
+    }, 180_000);
 
     it.each([
         { given: 'an own cloud computer', offered: true },
@@ -330,7 +502,10 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         await act(async () => { screen.findByTestId('settings-embed-change-model-switch')!.props.onValueChange(true); });
         expect(runtime.previewProps.at(-1)?.ui).toMatchObject({ modelPicker: true });
 
-        // Approving is described for people on the embed's sites, and the key's reach is stated.
+        // What Approve lets visitors do is readable before somebody switches it on, and stays there.
+        expect(screen.findByTestId('api-token-grant-approve-switch')?.props.value).toBe(false);
+        expect(screen.getTextContent()).toContain(t('settingsEmbeds.capabilities.approveOn'));
+        expect(screen.getTextContent()).not.toContain(t('settingsApiTokens.grant.approve.off'));
         await act(async () => { screen.findByTestId('api-token-grant-approve-switch')!.props.onValueChange(true); });
         const text = screen.getTextContent();
         expect(text).toContain(t('settingsEmbeds.capabilities.approveOn'));
@@ -375,6 +550,159 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         // A plain Account mints a keyless parent.
         expect(created?.body.encryption).toBeUndefined();
         expect(createRequests(harness.requests)).toHaveLength(1);
+    }, 180_000);
+
+    it('recovers a lost Embed create before allowing another create', async () => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', failure: 'network' });
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        act(() => { screen.changeTextByTestId('settings-embed-name', 'Leads dashboard'); });
+        await screen.pressByTestIdAsync('settings-embed-create');
+
+        const tokenId = String(createRequests(harness.requests)[0]?.body.tokenId);
+        expect(harness.controller.getState().tokens.map(token => token.tokenId)).toContain(tokenId);
+        expect(screen.findByTestId('settings-embed-create')?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(t('settingsApiTokens.encryption.outcomeUnknown'));
+        await screen.pressByTestIdAsync('settings-api-tokens-create-recovery-refresh');
+        expect(screen.findByTestId('settings-embed-create')?.props.disabled).toBe(true);
+        expect(createRequests(harness.requests)).toHaveLength(1);
+
+        // A later authoritative list proves the attempt's row is gone.
+        harness.removeRow(tokenId);
+        await screen.pressByTestIdAsync('settings-api-tokens-create-recovery-refresh');
+        expect(screen.findByTestId('settings-embed-create')?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).not.toContain(t('settingsApiTokens.encryption.outcomeUnknown'));
+        expect(screen.findByTestId('settings-api-tokens-create-recovery')).toBeNull();
+
+        harness.setFailure(undefined);
+        await screen.pressByTestIdAsync('settings-embed-create');
+        expect(createRequests(harness.requests)).toHaveLength(2);
+        expect(harness.controller.getState().reveal?.apiToken.label).toBe('Leads dashboard');
+    }, 180_000);
+
+    it.each(['embed', 'token'] as const)('shows edit guidance when the %s save reply is lost', async (kind) => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const harness = await createApiTokenSettingsControllerHarness({
+            mode: 'plain', updateFailure: 'lost-response',
+            rows: [kind === 'embed' ? row : { ...row, embedConfig: null }],
+        });
+        const changeApprove = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            await act(async () => { screen.findByTestId('api-token-grant-approve-switch')!.props.onValueChange(true); });
+        };
+        let screen: Awaited<ReturnType<typeof renderScreen>>;
+        if (kind === 'embed') {
+            const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+            const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+            runtime.routeParams = { tokenId };
+            screen = await renderScreen(<ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>);
+            await until(() => expect(screen.findByTestId('api-token-grant-approve-switch')).toBeTruthy());
+            await changeApprove(screen);
+            await screen.pressByTestIdAsync('settings-embed-save');
+        } else {
+            const { ApiTokenCreateModal } = await import('../apiTokens/ApiTokenCreateModal');
+            await harness.controller.refresh();
+            expect(harness.controller.beginAccessEdit(tokenId)).toBe(true);
+            const setChrome = vi.fn<(chrome: import('@/modal').CustomModalChromeConfig | null) => void>();
+            screen = await renderScreen(<ApiTokenCreateModal mode="editAccess" controller={harness.controller} onClose={vi.fn()} setChrome={setChrome} />);
+            await changeApprove(screen);
+            const chrome = setChrome.mock.calls.at(-1)?.[0];
+            if (chrome?.kind !== 'card') throw new Error('Expected the access editor footer');
+            const footer = await renderScreen(<>{chrome.footer}</>);
+            await footer.pressByTestIdAsync('settings-api-tokens-edit-save');
+        }
+        await until(() => expect(harness.readRow(tokenId)?.grant).toMatchObject({ approve: true }));
+        expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountStateUncertain'));
+        expect(screen.getTextContent()).not.toContain(t('settingsApiTokens.encryption.outcomeUnknown'));
+    }, 180_000);
+
+    it.each([
+        { mode: 'plain', folderId: 'leads', tagIds: [], lists: true },
+        { mode: 'plain', folderId: null, tagIds: ['inbound'], lists: true },
+        { mode: 'plain', folderId: null, tagIds: [], lists: false },
+        { mode: 'e2ee', folderId: 'leads', tagIds: [], lists: false },
+        { mode: 'e2ee', folderId: null, tagIds: ['inbound'], lists: false },
+        { mode: null, folderId: 'leads', tagIds: [], lists: false },
+        { mode: null, folderId: null, tagIds: ['inbound'], lists: false },
+    ] as const)('shows Backend listing only for known Plain Accounts with a filter ($mode, $folderId, $tagIds)', async ({ mode, folderId, tagIds, lists }) => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const { DEFAULT_EMBED_DRAFT } = await import('./embedDraft');
+        const embedConfig = { ...DEFAULT_EMBED_DRAFT.config, organization: { folderId, tagIds: [...tagIds] } };
+        const harness = await createApiTokenSettingsControllerHarness({ mode: mode ?? 'plain', rows: [{ ...row, embedConfig }] });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        runtime.routeParams = { tokenId };
+        const page = <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>;
+        const screen = await renderScreen(mode ? <InjectedAuthProvider credentials={getCurrentAuth()!.credentials!}>{page}</InjectedAuthProvider> : page);
+        await until(() => expect(screen.findByTestId('settings-embed-snippet-backend')).toBeTruthy());
+        if (mode === 'plain') {
+            await until(() => expect(screen.findByTestId('settings-embed-change-model-switch')).toBeTruthy());
+        }
+        const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
+        const backend = screen.findByType(CodeBlockView).props.code;
+        if (lists) expect(backend).toContain('happier.embed.listSessions(');
+        else expect(backend).not.toContain('listSessions(');
+        if (mode !== 'plain') expect(backend).toContain('Keep the ids of the Sessions it starts.');
+    }, 180_000);
+
+    it('reveals a replacement key from the saved Embed in one press', async () => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const { DEFAULT_EMBED_DRAFT, buildEmbedGrant } = await import('./embedDraft');
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const expiresAt = new Date(Date.now() + 8 * DAY_MS).toISOString();
+        const embedConfig = { ...DEFAULT_EMBED_DRAFT.config, organization: { folderId: 'leads', tagIds: ['internal'] } };
+        const grant = buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, config: embedConfig, access: {
+            ...DEFAULT_EMBED_DRAFT.access, sites: ['https://dashboard.example.test'], targets: { sessions: ['leads-chat'], machines: [] },
+        } });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [{
+            ...row, keyMissing: true, expiresAt, embedConfig, grant,
+        }] });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        runtime.routeParams = { tokenId };
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={getCurrentAuth()!.credentials!}>
+                <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>
+            </InjectedAuthProvider>,
+        );
+        await until(() => expect(screen.findByTestId('settings-embed-create-replacement')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-embed-create-replacement');
+        await until(() => expect(harness.controller.getState().reveal?.apiToken.label).toBe('Leads dashboard'));
+        expect(createRequests(harness.requests).map(({ body }) => body)).toEqual([
+            expect.objectContaining({ expiresAt, embedConfig, grant }),
+        ]);
+        expect(harness.controller.getState().reveal?.apiToken.tokenId).not.toBe(tokenId);
+    }, 180_000);
+
+    it('saves Change model off from a fresh Plain Account Embed edit', async () => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const { DEFAULT_EMBED_DRAFT, buildEmbedGrant } = await import('./embedDraft');
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const grant = buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, access: { ...DEFAULT_EMBED_DRAFT.access, changeModel: true } });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [{ ...row, grant }] });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const credentials = getCurrentAuth()!.credentials!;
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        runtime.routeParams = { tokenId };
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={credentials}>
+                <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>
+            </InjectedAuthProvider>,
+        );
+        await until(() => expect(screen.findByTestId('settings-embed-change-model-switch')?.props.value).toBe(true));
+        expect(screen.findByTestId('settings-embed-key-replacement')).toBeNull();
+        await act(async () => { screen.findByTestId('settings-embed-change-model-switch')!.props.onValueChange(false); });
+        await screen.pressByTestIdAsync('settings-embed-save');
+        const { deriveEmbedAccessFromGrantV1 } = await import('@happier-dev/protocol/embed');
+        const { ApiTokenGrantV1Schema } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        const updatedGrant = ApiTokenGrantV1Schema.parse(harness.readRow(tokenId)?.grant);
+        expect(deriveEmbedAccessFromGrantV1(updatedGrant).changeModel).toBe(false);
+        expect(updatedGrant.actions?.ids).not.toContain('session.model.set');
+        expect(screen.findByTestId('settings-embed-key-replacement')).toBeNull();
     }, 180_000);
 
     it('issues the grant for exactly the chosen chat and later moves it to another chat', async () => {

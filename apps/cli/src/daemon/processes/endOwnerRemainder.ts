@@ -235,45 +235,38 @@ export function createEndOwnerRemainder(input: Readonly<{
                     // Run-tagged descendants. Logical owner projection cannot
                     // erase it after reparenting, or transfer it to a new PID.
                     endedRoots([], key, { ...captured, roots: targets });
-                    const results: ProcessTreeTerminationResult[] = [];
-                    // A reowned member protects only its own tree, never the
-                    // other captured targets. Preserve descendants-first order.
-                    for (const target of [...targets].reverse()) {
-                        const observed = view.snapshot.rows.find(row => row.pid === target.pid);
-                        if ((!observed && !view.snapshot.partial?.some(row => row.pid === target.pid))
-                            || observed?.state === 'zombie' && equalProcessStart(observed.start, target.start)) {
-                            // This fresh census already proves the captured generation
-                            // departed. Re-reading the entire machine for each dead
-                            // child delays both Stop and the waiting replacement.
-                            results.push({ status: 'complete', outcomes: [{ pid: target.pid, outcome: 'gone_before' }] });
-                            continue;
-                        }
-                        results.push(await terminate({ targets: [{ pid: target.pid, start: target.start }], tree: false,
-                            async authorizeSignal() {
-                                const current = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
-                                return current.status === 'ok' && !liveCapturedTreePids(owner, current.roots, current.snapshot, captured.roots).has(target.pid);
-                            },
-                            async authorizeSnapshot(snapshot) {
-                                const current = await input.processOwnershipRuntime.resolveSnapshot(snapshot, undefined, { requesterAttribution: 'retained' });
-                                return current.status === 'ok' && !liveCapturedTreePids(owner, current.roots, snapshot, captured.roots).has(target.pid);
-                            },
-                        }));
-                    }
+                    const byPid = indexCensus(view.snapshot.rows).byPid;
+                    const partial = new Set(view.snapshot.partial?.map(row => row.pid));
+                    const pending = targets.filter(target => {
+                        const observed = byPid.get(target.pid);
+                        return observed ? observed.state !== 'zombie' || !equalProcessStart(observed.start, target.start) : partial.has(target.pid);
+                    });
+                    let authorizedSnapshot = view.snapshot;
+                    const result = pending.length ? await terminate({ targets: pending, tree: false,
+                        authorizeSnapshot(snapshot) { authorizedSnapshot = snapshot; return true; },
+                        // After the native birth check, a newly owned subtree
+                        // protects only its own members in the shared round.
+                        async authorizeSignal(target) {
+                            if (!target) return false;
+                            const current = await input.processOwnershipRuntime.resolveSnapshot(authorizedSnapshot, undefined, { requesterAttribution: 'retained' });
+                            return current.status === 'ok' && !liveCapturedTreePids(owner, current.roots, authorizedSnapshot, captured.roots).has(target.pid);
+                        },
+                    }) : { status: 'complete' as const, outcomes: [] };
                     const capturedStarts = new Map(targets.map(target => [target.pid, target.start]));
                     // The fresh view already observed this entire tree gone. A
                     // second machine inventory has no survivor to confirm unless
                     // another observed member belongs to this retiring owner.
                     // Mutating, incomplete and unreadable cleanup still resample.
-                    departedCapturedTreeWithoutOtherMembers = results.every(result => result.status === 'complete'
-                        && result.outcomes.every(outcome => outcome.outcome === 'gone_before'))
+                    departedCapturedTreeWithoutOtherMembers = result.status === 'complete'
+                        && result.outcomes.every(outcome => outcome.outcome === 'gone_before')
                         && !view.rows.some(row => {
                             if (!row.owner || processOwnerKey(row.owner) !== key) return false;
                             const start = capturedStarts.get(row.pid);
                             return !start || !equalProcessStart(row.start, start);
                         });
-                    treeResult = { status: results.some(result => result.status === 'unavailable') ? 'unavailable'
-                        : results.some(result => result.status === 'incomplete') ? 'incomplete' : 'complete',
-                        outcomes: results.flatMap(result => result.outcomes) };
+                    const outcomes = new Map(result.outcomes.map(outcome => [outcome.pid, outcome]));
+                    treeResult = { status: result.status, outcomes: [...targets].reverse().map(target =>
+                        outcomes.get(target.pid) ?? { pid: target.pid, outcome: 'gone_before' }) };
                     const outlyingEvidence = captured.ownership.some(row => !capturedStarts.has(row.pid)
                         && row.level !== 'unknown' && row.evidence.some(evidence => evidence.state === 'met'
                             && (evidence.kind === 'marker' || evidence.kind === 'parent_chain')));

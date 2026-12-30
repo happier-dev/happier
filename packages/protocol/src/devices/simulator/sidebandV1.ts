@@ -57,6 +57,14 @@ export const SimulatorSidebandMessageV1Schema = lazyZodSchema(() => z.discrimina
   })),
 ]));
 
+/** An opaque view-refresh signal, independent of the queryable device sidebands. */
+export const SIMULATOR_RECORDING_CHANGED_V1 = { v: 1, kind: 'recordingChanged' } as const;
+
+export const SimulatorRecordingChangedV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(SIMULATOR_RECORDING_CHANGED_V1.v),
+  kind: z.literal(SIMULATOR_RECORDING_CHANGED_V1.kind),
+}));
+
 export type SimulatorSidebandKindV1 = z.infer<typeof SimulatorSidebandKindV1Schema>;
 export type SimulatorSidebandMessageV1 = z.infer<typeof SimulatorSidebandMessageV1Schema>;
 

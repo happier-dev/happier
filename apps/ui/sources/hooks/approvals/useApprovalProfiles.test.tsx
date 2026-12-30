@@ -169,6 +169,41 @@ describe('approval profile Account data', () => {
                 .toEqual({ [first.id]: 'First changed', [second.id]: 'Second changed' }));
         } finally { release(); await hook.unmount(); }
     });
+    it('refreshes both changed profiles before becoming current after a failed targeted read', async () => {
+        account = await createSecretSettingsTestHarness({ mode: 'plain' });
+        const { artifacts, request, scope } = account;
+        const first = { id: 'artifact-first', name: 'First' };
+        const second = { id: 'artifact-second', name: 'Second' };
+        for (const profile of [first, second]) artifacts.replaceStoredRow(plainProfileArtifact(profile, scope.accountId));
+
+        const hook = await renderHook(() => useApprovalProfiles());
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+            const readHome = request.getMockImplementation()!;
+            request.mockImplementation(async (url, init) => {
+                if (new URL(String(url)).pathname === '/v1/artifacts/read') {
+                    return Response.json({ error: 'Internal Server Error' }, { status: 500 });
+                }
+                return readHome(url, init);
+            });
+            const change = (profile: typeof first) => {
+                artifacts.replaceStoredRow({ ...plainProfileArtifact(profile, scope.accountId), headerVersion: 2, bodyVersion: 2 });
+                publishHomeAccountChange(scope.serverId, [profile.id], { source: 'socket', changeKinds: ['artifact'],
+                    artifactKinds: [encodeArtifactKindV1({ kind: 'other', kindHint: APPROVAL_PROFILE_ARTIFACT_KIND_V1 })] });
+            };
+            await act(async () => { change({ ...first, name: 'First changed' }); });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ unavailable: true, ready: false }));
+            expect(Object.fromEntries(hook.getCurrent().profiles.map(profile => [profile.id, profile.name])))
+                .toEqual({ [first.id]: 'First', [second.id]: 'Second' });
+
+            request.mockImplementation(readHome);
+            await act(async () => { change({ ...second, name: 'Second changed' }); });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ ready: true, unavailable: false }));
+            expect(Object.fromEntries(hook.getCurrent().profiles.map(profile => [profile.id, profile.name])))
+                .toEqual({ [first.id]: 'First changed', [second.id]: 'Second changed' });
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['fields', 'chips'] as const)('renders the missing-profile warning in %s and lets the author use Account policy or select a profile', async presentation => {
         const { SessionAuthoringControls } = await import('@/components/sessions/authoring/controls/SessionAuthoringControls');
         const { APPROVAL_PROFILE_ACCOUNT_OPTION_ID } = await import('@/components/approvals/ApprovalProfileSelect');
@@ -278,7 +313,7 @@ describe('approval profile Account data', () => {
         const before = renders;
         await act(async () => {
             for (let index = 0; index < 20; index += 1) storage.getState().applySettingsForScope(account!.scope,
-                settingsParse({ ...storage.getState().settings, useProfiles: index % 2 === 0 }), index + 2);
+                settingsParse({ ...storage.getState().settings, wrapChatCodeBlocks: index % 2 === 0 }), index + 2);
         });
         expect(renders).toBe(before);
         expect(hook.getCurrent().profiles).toBe(first.profiles);

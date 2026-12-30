@@ -20,6 +20,7 @@ import { observeActionOperation } from './observeActionOperationByRequestId';
 import { getPersistenceStorage } from '../state/persistenceStorage';
 import { serverAccountScopedStorageKey } from '../scope/serverAccountScope';
 import { actionOperationAddressKey } from './qualifiedActionOperation';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const baseSnapshot: ActionOperationSnapshotV1 = {
     version: 1,
@@ -223,6 +224,38 @@ describe('actionOperations performance contracts (COORD-FIX-ACTION-OPS-PERF-1126
         await expect(observing).resolves.toEqual(terminal);
         expect(machineRpcMock).toHaveBeenCalledTimes(1);
         controller.abort();
+    });
+
+    it('settles an accepted Browser open when recovery cannot find its exact operation', async () => {
+        const accepted: ActionOperationSnapshotV1 = { ...baseSnapshot, actionId: 'browser.view.open' };
+        actionOperationStore.mergeSnapshots({ serverId: 'home-1', snapshots: [accepted] });
+        machineRpcMock
+            .mockResolvedValueOnce({ error: 'Transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE })
+            .mockResolvedValueOnce({ kind: 'not_found' });
+        const controller = new AbortController();
+        const settled = vi.fn();
+        const onUpdate = vi.fn();
+        const observing = observeActionOperation({ serverId: 'home-1', accountId: accepted.scope.accountId,
+            machineId: accepted.scope.machineId, actionId: accepted.actionId, operationId: accepted.operationId,
+            onUpdate, signal: controller.signal }).then(settled);
+        try {
+            await vi.waitFor(() => expect(machineRpcMock).toHaveBeenCalledOnce());
+            await flushHookEffects();
+            expect(settled).not.toHaveBeenCalled();
+            publishHomeAccountChange('home-1', undefined, { source: 'connected' });
+            await vi.waitFor(() => expect(machineRpcMock).toHaveBeenCalledTimes(2));
+            await flushHookEffects();
+            expect(settled.mock.calls).toEqual([[null]]);
+
+            publishHomeAccountChange('home-1', undefined, { source: 'connected' });
+            actionOperationStore.mergeSnapshots({ serverId: 'home-1', snapshots: [{ ...accepted, revision: 3 }] });
+            await flushHookEffects();
+            expect(machineRpcMock).toHaveBeenCalledTimes(2);
+            expect(onUpdate.mock.calls).toEqual([[accepted]]);
+        } finally {
+            controller.abort();
+            await observing;
+        }
     });
 
     it('memoizes selectInbox in O(1) on unchanged snapshots, avoids dead selectAll work in project/managed selectors, and clears scoped list caches on reset', () => {

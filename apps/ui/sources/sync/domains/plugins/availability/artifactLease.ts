@@ -96,6 +96,7 @@ type PluginSelectedArtifactAdmission =
  */
 export type PluginArtifactByteRequest = Readonly<{
     artifact: PluginSelectedArtifactIdentity;
+    files?: readonly PluginUiArtifactFileV1[];
     accountHostedArtifactId?: string;
     signal?: AbortSignal;
 }>;
@@ -122,11 +123,18 @@ export class PluginArtifactSourceError extends Error {
  * bytes are internal data. The lease checks correspondence to the selected
  * graph; a source has no admission, selection, or currentness authority.
  */
+export type PluginBundledArtifactDirectory = Readonly<{
+    files: readonly PluginUiArtifactFileV1[];
+    readFile: (relativePath: string) => Promise<Uint8Array | null>;
+}>;
+
 export type PluginArtifactSourceCandidate = Readonly<{
     kind: PluginArtifactSourceKind;
     fetch: (request: PluginArtifactByteRequest) => Promise<
         PluginArtifactFileSet | PluginUiArtifactArchiveOpenedV1 | null
     >;
+    /** The trusted App build's digest-addressed directory, without opening assets. */
+    openBundledDirectory?: (request: PluginArtifactByteRequest) => Promise<PluginBundledArtifactDirectory | null>;
     /**
      * Persistent byte custody can atomically remove one verified-entry key
      * when the lease proves that its complete declared file graph is invalid.
@@ -142,7 +150,8 @@ export type PluginSelectedArtifactLeaseFileResult =
     }>
     | Readonly<{
         kind: 'unavailable';
-        code: 'artifact_file_not_declared' | 'artifact_lease_revoked' | 'artifact_lease_files_released';
+        code: 'artifact_file_not_declared' | 'artifact_lease_revoked' | 'artifact_lease_files_released'
+            | 'artifact_source_unavailable' | 'artifact_source_integrity_invalid';
     }>;
 
 export type PluginSelectedArtifactLease = Readonly<{
@@ -270,16 +279,18 @@ function cloneFile(file: PluginUiArtifactFileV1): PluginUiArtifactFileV1 {
     return Object.freeze({ ...file });
 }
 
-export type PluginArtifactVerifiedSourceFile = Readonly<{
+type PluginArtifactVerifiedSourceBytes = Uint8Array | (() => Promise<Uint8Array | null>);
+
+type PluginArtifactVerifiedSourceFile<Bytes extends PluginArtifactVerifiedSourceBytes = PluginArtifactVerifiedSourceBytes> = Readonly<{
     file: PluginUiArtifactFileV1;
-    bytes: Uint8Array;
+    bytes: Bytes;
 }>;
 
-export type PluginArtifactVerifiedSourceResult =
+export type PluginArtifactVerifiedSourceResult<Bytes extends PluginArtifactVerifiedSourceBytes = PluginArtifactVerifiedSourceBytes> =
     | Readonly<{
         kind: 'available';
         source: PluginArtifactSourceCandidate;
-        files: readonly PluginArtifactVerifiedSourceFile[];
+        files: readonly PluginArtifactVerifiedSourceFile<Bytes>[];
     }>
     | Readonly<{ kind: 'notCurrent' }>
     | Readonly<{ kind: 'unavailable'; integrityFailed: boolean; sourceFailure?: PluginArtifactSourceError }>;
@@ -299,7 +310,7 @@ type InFlightArtifactMaterialization = Readonly<{
 
 const sharedMaterializationsByLifetime = new WeakMap<
     object,
-    Map<PluginUiArtifactDigestV1, InFlightArtifactMaterialization>
+    Map<string, InFlightArtifactMaterialization>
 >();
 
 export type PluginArtifactLeasePersistentScope = Readonly<{
@@ -586,6 +597,18 @@ export function createPluginArtifactPersistentSource(input: Readonly<{
 
 export { persistVerifiedPluginArtifactLease } from './persistVerifiedArtifact';
 
+type PluginArtifactSourceMaterializationInput = Readonly<{
+    artifact: PluginSelectedArtifactIdentity;
+    graph: PluginUiArtifactsManifestEntryV2;
+    /** Already ordered by the caller's admitted source order. */
+    sources: readonly PluginArtifactSourceCandidate[];
+    isCurrent: () => boolean;
+    signal?: AbortSignal;
+    readAppExactOnDemand?: boolean;
+    /** Supplied only when the Account-hosted source needs its current link. */
+    accountHostedArtifactId?: string;
+}>;
+
 /**
  * The one verified-source materializer. It walks already-ordered candidates,
  * fetches each one's file set for the selected digest, and admits a source
@@ -594,31 +617,49 @@ export { persistVerifiedPluginArtifactLease } from './persistVerifiedArtifact';
  * need no per-load hashing. It owns no lease,
  * lifetime, cache custody, or result vocabulary: callers keep their own
  * currentness owner and map the outcome to their own typed codes.
+ * Only `readAppExactOnDemand` returns files whose bytes are still to be read.
  */
-export async function materializeVerifiedPluginArtifactSource(input: Readonly<{
-    artifact: PluginSelectedArtifactIdentity;
-    graph: PluginUiArtifactsManifestEntryV2;
-    /** Already ordered by the caller's admitted source order. */
-    sources: readonly PluginArtifactSourceCandidate[];
-    isCurrent: () => boolean;
-    signal?: AbortSignal;
-    /** Supplied only when the Account-hosted source needs its current link. */
-    accountHostedArtifactId?: string;
-}>): Promise<PluginArtifactVerifiedSourceResult> {
+export function materializeVerifiedPluginArtifactSource(
+    input: PluginArtifactSourceMaterializationInput & Readonly<{ readAppExactOnDemand?: false }>,
+): Promise<PluginArtifactVerifiedSourceResult<Uint8Array>>;
+export function materializeVerifiedPluginArtifactSource(
+    input: PluginArtifactSourceMaterializationInput,
+): Promise<PluginArtifactVerifiedSourceResult>;
+export async function materializeVerifiedPluginArtifactSource(
+    input: PluginArtifactSourceMaterializationInput,
+): Promise<PluginArtifactVerifiedSourceResult> {
     const isCurrent = () => !input.signal?.aborted && input.isCurrent();
     let sawIntegrityFailure = false;
     let sourceFailure: PluginArtifactSourceError | undefined;
     for (const source of input.sources) {
         if (!isCurrent()) return Object.freeze({ kind: 'notCurrent' });
         let fetched: Awaited<ReturnType<PluginArtifactSourceCandidate['fetch']>>;
+        const request: PluginArtifactByteRequest = {
+            artifact: input.artifact,
+            files: input.graph.files,
+            ...(input.signal ? { signal: input.signal } : {}),
+            ...(input.accountHostedArtifactId ? { accountHostedArtifactId: input.accountHostedArtifactId } : {}),
+        };
         try {
-            fetched = await awaitArtifactWork(source.fetch({
-                artifact: input.artifact,
-                ...(input.signal ? { signal: input.signal } : {}),
-                ...(input.accountHostedArtifactId
-                    ? { accountHostedArtifactId: input.accountHostedArtifactId }
-                    : {}),
-            }), input.signal);
+            if (input.readAppExactOnDemand && source.kind === 'appExact' && source.openBundledDirectory) {
+                const directory = await awaitArtifactWork(source.openBundledDirectory(request), input.signal);
+                if (!isCurrent()) return Object.freeze({ kind: 'notCurrent' });
+                if (directory) {
+                    if (!declaresSameFiles(input.graph.files, directory.files)) {
+                        sawIntegrityFailure = true;
+                        continue;
+                    }
+                    return Object.freeze({
+                        kind: 'available',
+                        source,
+                        files: Object.freeze(input.graph.files.map((file) => Object.freeze({
+                            file: cloneFile(file),
+                            bytes: () => directory.readFile(file.relativePath),
+                        }))),
+                    });
+                }
+            }
+            fetched = await awaitArtifactWork(source.fetch(request), input.signal);
         } catch (error) {
             if (error instanceof PluginArtifactSourceError) sourceFailure ??= error;
             fetched = null;
@@ -644,7 +685,7 @@ export async function materializeVerifiedPluginArtifactSource(input: Readonly<{
             });
         }
         const verifyIngress = source.kind === 'accountHosted' || source.kind === 'daemon';
-        const materialized: PluginArtifactVerifiedSourceFile[] = [];
+        const materialized: PluginArtifactVerifiedSourceFile<Uint8Array>[] = [];
         let sourceUsable = true;
         for (const declared of input.graph.files) {
             const fetchedBytes = fetched.get(declared.relativePath);
@@ -722,6 +763,7 @@ function isInFlightArtifactParticipantCurrent(
 async function materializeInFlightVerifiedPluginArtifactSource(input: Readonly<{
     graph: PluginUiArtifactsManifestEntryV2;
     participants: ReadonlySet<InFlightArtifactMaterializationParticipant>;
+    readAppExactOnDemand?: boolean;
 }>): Promise<PluginArtifactVerifiedSourceResult> {
     // Joined occurrences share verification work, not the first occurrence's
     // source ownership. Restart the canonical order after each failed/retired
@@ -775,6 +817,7 @@ async function materializeInFlightVerifiedPluginArtifactSource(input: Readonly<{
             sources: [next.source],
             isCurrent: next.participant.isCurrent,
             signal: next.participant.signal,
+            readAppExactOnDemand: input.readAppExactOnDemand,
             ...(next.participant.accountHostedArtifactId
                 ? { accountHostedArtifactId: next.participant.accountHostedArtifactId }
                 : {}),
@@ -792,7 +835,7 @@ async function materializeInFlightVerifiedPluginArtifactSource(input: Readonly<{
 function readSharedMaterializations(lifetime: object, acquisitionLifetime: PluginArtifactLeaseAccountLifetime | undefined) {
     const existing = sharedMaterializationsByLifetime.get(lifetime);
     if (existing) return existing;
-    const byDigest = new Map<PluginUiArtifactDigestV1, InFlightArtifactMaterialization>();
+    const byDigest = new Map<string, InFlightArtifactMaterialization>();
     sharedMaterializationsByLifetime.set(lifetime, byDigest);
     let retirement: Readonly<{ dispose: () => void }> | undefined;
     retirement = acquisitionLifetime?.onRetire(() => {
@@ -812,8 +855,10 @@ function materializeSharedVerifiedPluginArtifactSource(input: Readonly<{
     isCurrent: () => boolean;
     signal: AbortSignal;
     accountHostedArtifactId?: string;
+    readAppExactOnDemand?: boolean;
 }>): Promise<PluginArtifactVerifiedSourceResult> {
     const byDigest = readSharedMaterializations(input.acquisitionLifetime ?? input.reader, input.acquisitionLifetime);
+    const key = input.readAppExactOnDemand ? `directory:${input.artifact.digest}` : input.artifact.digest;
     const participant: InFlightArtifactMaterializationParticipant = Object.freeze({
         artifact: input.artifact,
         sources: input.sources,
@@ -823,7 +868,7 @@ function materializeSharedVerifiedPluginArtifactSource(input: Readonly<{
             ? { accountHostedArtifactId: input.accountHostedArtifactId }
             : {}),
     });
-    const existing = byDigest.get(input.artifact.digest);
+    const existing = byDigest.get(key);
     if (existing) {
         existing.participants.add(participant);
         return existing.promise;
@@ -833,15 +878,16 @@ function materializeSharedVerifiedPluginArtifactSource(input: Readonly<{
     const promise = materializeInFlightVerifiedPluginArtifactSource({
         graph: input.graph,
         participants,
+        readAppExactOnDemand: input.readAppExactOnDemand,
     }).finally(() => {
         participants.clear();
         // Settled byte reuse belongs to the existing persistent/cache owner,
         // including its eviction policy. This map shares only active work.
-        if (byDigest.get(input.artifact.digest)?.promise === promise) {
-            byDigest.delete(input.artifact.digest);
+        if (byDigest.get(key)?.promise === promise) {
+            byDigest.delete(key);
         }
     });
-    byDigest.set(input.artifact.digest, Object.freeze({ participants, promise }));
+    byDigest.set(key, Object.freeze({ participants, promise }));
     return promise;
 }
 
@@ -878,6 +924,8 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
     executionOrigin?: PluginMachineExecutionOriginV1 | null;
     artifactGraph: unknown;
     sources: readonly PluginArtifactSourceCandidate[];
+    /** Browser mounts may use the trusted App directory as an exact byte source. */
+    readAppExactOnDemand?: boolean;
     /**
      * Code that runs inside the App: a version one Machine chose must be the Account's own
      * (`pluginCodeOrigin.ts`), unless the App itself carries the very same bytes.
@@ -1013,6 +1061,7 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
         sources,
         isCurrent,
         signal: cancellation.signal,
+        readAppExactOnDemand: input.readAppExactOnDemand,
         ...(admission.artifact.accountArtifactId
             ? { accountHostedArtifactId: admission.artifact.accountArtifactId }
             : {}),
@@ -1034,8 +1083,8 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
     }
     // Revocation closures share this scope, so the bytes are held only through
     // this binding, which `releaseFiles` clears once the holder has its copy.
-    let files: ReadonlyMap<string, Readonly<{ file: PluginUiArtifactFileV1; bytes: Uint8Array }>> | null = new Map(
-        materializedSource.files.map(({ file, bytes }) => [file.relativePath, { file, bytes }] as const),
+    let files: ReadonlyMap<string, PluginArtifactVerifiedSourceFile> | null = new Map(
+        materializedSource.files.map((record) => [record.file.relativePath, record] as const),
     );
     // Digest reuse never admits a contradictory graph supplied by another
     // occurrence. Check its declared metadata against the verified file set
@@ -1055,11 +1104,28 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
         if (!record) {
             return Object.freeze({ kind: 'unavailable', code: 'artifact_file_not_declared' });
         }
-        return Object.freeze({
-            kind: 'available',
-            file: record.file,
-            bytes: new Uint8Array(record.bytes),
-        });
+        if (typeof record.bytes !== 'function') {
+            return Object.freeze({ kind: 'available', file: record.file, bytes: new Uint8Array(record.bytes) });
+        }
+        const sourceBytes = await awaitArtifactWork(record.bytes().catch(() => null), cancellation.signal);
+        if (!isCurrent()) return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_revoked' });
+        if (!files) return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_files_released' });
+        if (!sourceBytes) return Object.freeze({ kind: 'unavailable', code: 'artifact_source_unavailable' });
+        if (sourceBytes.byteLength !== record.file.byteSize) {
+            return Object.freeze({ kind: 'unavailable', code: 'artifact_source_integrity_invalid' });
+        }
+
+        // Verify the exact owned copy that the document port may transfer.
+        const bytes = new Uint8Array(sourceBytes);
+        const digest = await awaitArtifactWork(
+            computePluginUiArtifactSha256Digest(bytes).catch(() => null), cancellation.signal,
+        );
+        if (!isCurrent()) return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_revoked' });
+        if (!files) return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_files_released' });
+        if (digest !== record.file.digest) {
+            return Object.freeze({ kind: 'unavailable', code: 'artifact_source_integrity_invalid' });
+        }
+        return Object.freeze({ kind: 'available', file: record.file, bytes });
     };
     return Object.freeze({
         kind: 'available',

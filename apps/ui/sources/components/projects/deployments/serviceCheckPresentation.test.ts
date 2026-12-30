@@ -378,6 +378,9 @@ describe('Services → Checks rows (lab svcChk: named by what they check, Every,
       title: 'HTTP · Production', address: '127.0.0.1:33237/api/v1/events' },
     { endpoint: 'http://[::1]:8080/ready', subject: { kind: 'machineService', machineId: 'machine', serviceId: 'orders-api' },
       title: 'HTTP · orders-api', address: '[::1]:8080/ready' },
+    // A watched service is saved under an id that names nothing to a person.
+    { endpoint: 'http://127.0.0.1:8080/ready', subject: { kind: 'machineService', machineId: 'machine', serviceId: '6fda9dff-f9c1-4c39-ad50-7e54ca4eba1e' },
+      title: 'HTTP · 127.0.0.1:8080/ready', address: '127.0.0.1:8080/ready' },
     { endpoint: 'https://shop.example:8443/ready', subject: { kind: 'environment', environmentId: 'prod' },
       title: 'HTTP · shop.example', address: 'shop.example:8443/ready' },
   ])('names a row from the checked host or local subject and keeps the endpoint secondary ($title)', async ({ endpoint, subject, title, address }) => {
@@ -533,7 +536,7 @@ describe('a Key flow check names its routes and reads its trend from the collect
       ...keyFlow, measure: { kind: 'spend', costMode: 'api_equivalent' }, threshold: { operator: 'above', value: 12.5 },
     });
     const check = serviceCheckKeyFlowCause(config, {
-      status: 'down', observedAt: today, evidence: { kind: 'none' },
+      status: 'down', observedAt: today, evidence: { v: 1, items: [] },
       measurements: { measure: 'spend', unit: 'USD', value: 15, basis: 'catalog_estimate', producers: [],
         window: { since: today - config.windowMs, until: today }, completeness: 'complete', reasons: [] },
     });
@@ -615,6 +618,7 @@ describe('a Key flow check names its routes and reads its trend from the collect
 
   it('uses a saved custom check name as the title while preserving kind, and falls back to Kind · Subject when unnamed', async () => {
     const { projectServiceCheckDefinition, serviceCheckTitle } = await import('./serviceCheckPresentation');
+    const { t } = await import('@/text');
     const source = { v: 1 as const, subject: { kind: 'environment' as const, environmentId: 'env-w3a' }, checks: [] };
     const envNames = new Map([['env-w3a', 'W3A Live']]);
     const named = projectServiceCheckDefinition(source, {
@@ -634,5 +638,9 @@ describe('a Key flow check names its routes and reads its trend from the collect
       periodMs: 60_000,
     }, { kindName: () => 'HTTP' });
     expect(serviceCheckTitle(unnamed, envNames)).toEqual({ title: 'HTTP · W3A Live', identifier: false });
+    // A kind this App can't name adds nothing to its subject; "Check" stands alone only when nothing else is known.
+    expect(serviceCheckTitle({ ...unnamed, name: null }, envNames)).toEqual({ title: 'W3A Live', identifier: false });
+    expect(serviceCheckTitle({ ...unnamed, name: null, titleTarget: null }, envNames))
+      .toEqual({ title: t('projects.deployments.services.checkPageTitle'), identifier: false });
   });
 });

@@ -43,6 +43,7 @@ const {
             privateKeyFile: `${happyHomeDir}/servers/cloud/access.key`,
             legacyPrivateKeyFile: `${happyHomeDir}/access.key`,
             installationIdentityFile: '',
+            readHomeClientCertificateForUrl: () => undefined,
             organizationPolicy: { status: 'absent' },
         },
     };

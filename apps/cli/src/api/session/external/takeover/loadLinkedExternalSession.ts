@@ -1,4 +1,5 @@
 import { buildLinkedExternalSessionMetadataV1, normalizeLinkedExternalSessionMetadataV1, resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY, SessionForkV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { LinkedExternalSessionV1, RuntimeDescriptorV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData } from '@happier-dev/protocol';
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
@@ -102,6 +103,7 @@ export type LoadedLinkedExternalSession = Readonly<{
   source: ExternalSessionsSource;
   canonicalResolvedSourceKey?: string;
   linkData?: PluginAgentExternalSessionLinkData;
+  recordedNativeSource?: true;
 }>;
 
 export type ExpectedCurrentExternalSessionLinkIdentity = Readonly<{
@@ -151,6 +153,7 @@ export type PersistedLinkedExternalSession = Readonly<{
   linkGeneration: string;
   source: ExternalSessionsSource;
   linkData?: PluginAgentExternalSessionLinkData;
+  recordedNativeSource?: true;
 }>;
 
 type PersistedLinkedExternalSessionReadResult =
@@ -234,6 +237,7 @@ function inspectPersistedLinkedExternalSessionMetadata(metadata: Record<string, 
 export function readPersistedLinkedExternalSessionFromAdmission(
   admitted: OwnedExternalSessionRecord,
   machineId?: string,
+  follow?: Readonly<{ expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity }>,
 ): PersistedLinkedExternalSessionReadResult {
   const inspected = inspectPersistedLinkedExternalSessionMetadata(admitted.ownerMetadata);
   if (!inspected.ok) return inspected;
@@ -266,6 +270,11 @@ export function readPersistedLinkedExternalSessionFromAdmission(
       error: 'machine_mismatch',
     };
   }
+  const recordedNativeSource = follow && isNativeImport(inspected.metadata);
+  const source = recordedNativeSource
+    ? admitRetainedNativeSource(admitted.rawSession, inspected, follow?.expectedIdentity, true)
+    : direct.source;
+  if (!source) return retainedNativeIdentityMismatch;
   return {
     ok: true,
     session: {
@@ -276,7 +285,8 @@ export function readPersistedLinkedExternalSessionFromAdmission(
       machineId: direct.machineId,
       remoteSessionId: direct.remoteSessionId,
       linkGeneration: String(direct.linkedAtMs),
-      source: direct.source,
+      source,
+      ...(recordedNativeSource ? { recordedNativeSource: true as const } : {}),
       ...(direct.linkData === undefined
         ? {}
         : { linkData: direct.linkData }),
@@ -354,13 +364,18 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
 type ExternalSessionViewerLink = Readonly<{
   linkedAtMs: number;
   identity: ExpectedCurrentExternalSessionLinkIdentity;
+  recordedNativeSource?: true;
 }> | null;
 
 export function admitExternalSessionViewerLink(loaded: LoadedLinkedExternalSession): ExternalSessionViewerLink {
   const direct = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(loaded.metadata);
   if (direct?.linkedAtMs === undefined) return null;
   const { linkedAtMs, agentId, machineId, remoteSessionId, source } = direct;
-  return { linkedAtMs, identity: { agentId, machineId, remoteSessionId, source } };
+  return {
+    linkedAtMs,
+    identity: { agentId, machineId, remoteSessionId, source },
+    ...(loaded.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
+  };
 }
 
 /** Checks the admitted link at renewal without reopening its native source. */
@@ -381,6 +396,11 @@ export async function readExternalSessionViewerLinkCurrentness(params: Readonly<
   if (admitted) {
     const current = inspected.direct;
     if (!current || current.linkedAtMs !== admitted.linkedAtMs) return 'retired';
+    if (admitted.recordedNativeSource) {
+      return admitRetainedNativeSource(owned.rawSession, inspected, admitted.identity, true)
+        ? 'current'
+        : 'retired';
+    }
     const source = await resolveExpectedCurrentLinkSourceKey({ session: current, expected: admitted.identity });
     if (source === 'unavailable') return 'unavailable';
     return source === 'mismatch' ? 'retired' : 'current';
@@ -402,6 +422,44 @@ export type RetainedNativeExternalSession = Readonly<{
   source: ExternalSessionsSource;
 }>;
 
+const retainedNativeIdentityMismatch = {
+  ok: false,
+  errorCode: 'invalid_request',
+  error: 'linked_session_identity_mismatch',
+} as const;
+
+function isNativeImport(metadata: Record<string, unknown>): boolean {
+  const fork = SessionForkV1Schema.safeParse(metadata.forkV1);
+  return fork.success && fork.data.strategy === EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY;
+}
+
+function admitRetainedNativeSource(
+  rawSession: RawSessionRecord,
+  inspected: RetainedNativeExternalSession['inspected'],
+  expected: ExpectedCurrentExternalSessionLinkIdentity | undefined,
+  requireLinked: boolean | undefined,
+): ExternalSessionsSource | null {
+  const { direct, metadata } = inspected;
+  const linked = direct?.linkedAtMs === undefined ? null : direct;
+  const hosted = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+  const retained = linked ?? hosted;
+  if (rawSession.currentStorageState !== 'machine_only' || !retained || (requireLinked && !linked)) return null;
+  if (expected && (retained.machineId !== expected.machineId
+      || !areSameAgentRoutingIdentity(retained.agentId, expected.agentId)
+      || retained.remoteSessionId !== expected.remoteSessionId
+      || (!isDeepStrictEqual(expected.source, retained.source)
+        && !(!requireLinked && hosted && isDeepStrictEqual(expected.source, hosted.source))))) {
+    return null;
+  }
+  // An Agent that subsequently ran this link may have recorded its actual
+  // native location. A conflicting location cannot serve as the link's history.
+  if (linked && hosted && (linked.machineId !== hosted.machineId || !areSameAgentRoutingIdentity(linked.agentId, hosted.agentId)
+      || linked.remoteSessionId !== hosted.remoteSessionId || !externalSessionSourcesAgree(hosted.source, linked.source))) {
+    return null;
+  }
+  return retained.source;
+}
+
 /** Use the owner-private record before a provider can see a retained source. */
 export async function readRetainedNativeExternalSession(params: Readonly<{
   credentials: StoredCredentials;
@@ -416,25 +474,8 @@ export async function readRetainedNativeExternalSession(params: Readonly<{
   if (!fetched.ok) return fetched;
   const inspected = inspectPersistedLinkedExternalSessionMetadata(fetched.ownerMetadata);
   if (!inspected.ok) return inspected;
-  const { direct, metadata } = inspected;
-  const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
-  const expected = params.expectedIdentity;
-  if (fetched.rawSession.currentStorageState !== 'machine_only' || !exact
-      || exact.machineId !== expected.machineId || !areSameAgentRoutingIdentity(exact.agentId, expected.agentId)
-      || exact.remoteSessionId !== expected.remoteSessionId) {
-    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
-  }
-  const linked = direct?.linkedAtMs === undefined ? null : direct;
-  if (linked && (linked.machineId !== exact.machineId || !areSameAgentRoutingIdentity(linked.agentId, exact.agentId)
-      || linked.remoteSessionId !== exact.remoteSessionId || !externalSessionSourcesAgree(exact.source, linked.source))) {
-    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
-  }
-  const source = linked?.source ?? exact.source;
-  const requestedMatches = isDeepStrictEqual(expected.source, source)
-    || (!params.requireLinked && isDeepStrictEqual(expected.source, exact.source));
-  if ((params.requireLinked && !linked) || !requestedMatches) {
-    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
-  }
+  const source = admitRetainedNativeSource(fetched.rawSession, inspected, params.expectedIdentity, params.requireLinked);
+  if (!source) return retainedNativeIdentityMismatch;
   return { ok: true, session: {
     rawSession: fetched.rawSession,
     accountEncryptionCurrentness: fetched.accountEncryptionCurrentness,
@@ -501,14 +542,20 @@ export async function loadPersistedLinkedExternalSession(params: Readonly<{
   sessionId: string;
   machineId?: string;
   expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity;
+  follow?: true;
   signal?: AbortSignal;
   deadlineAtMs?: number;
 }>): Promise<PersistedLinkedExternalSessionReadResult> {
   const admitted = await authenticateOwnedExternalSessionRecord(params);
   if (!admitted.ok) return admitted;
-  const loaded = readPersistedLinkedExternalSessionFromAdmission(admitted, params.machineId);
+  const loaded = readPersistedLinkedExternalSessionFromAdmission(
+    admitted,
+    params.machineId,
+    params.follow ? { expectedIdentity: params.expectedIdentity } : undefined,
+  );
   if (
     !loaded.ok
+    || loaded.session.recordedNativeSource
     || !params.expectedIdentity
     || typeof await resolveExpectedCurrentLinkSourceKey({
       session: loaded.session,
@@ -530,6 +577,7 @@ export async function loadLinkedExternalSession(params: Readonly<{
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   machineId?: string;
   expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity;
+  follow?: true;
   signal?: AbortSignal;
   deadlineAtMs?: number;
   waitForAccountReconnect?: true;
@@ -557,7 +605,10 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
   | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
 > {
-  const rawSession = params.rawSession;
+  const { rawSession, persistedSession } = params;
+  if (persistedSession?.rawSession === rawSession && persistedSession.recordedNativeSource) {
+    return { ok: true, session: { ...persistedSession, sessionPath: readSessionPath(persistedSession.metadata) } };
+  }
   const inspected = params.retainedNativeSession?.rawSession === rawSession
     ? params.retainedNativeSession.inspected
     : params.persistedSession && params.persistedSession.rawSession === rawSession
@@ -628,10 +679,14 @@ async function completeReleasedLink(params: Readonly<{
   return completed.ok ? completed : null;
 }
 
+function readSessionPath(metadata: Record<string, unknown>): string | null {
+  return typeof metadata.path === 'string' ? metadata.path.trim() || null : null;
+}
+
 async function loadInspectedLinkedExternalSession(
   rawSession: RawSessionRecord,
   inspected: ReturnType<typeof inspectPersistedLinkedExternalSessionMetadata>,
-  params: Readonly<{ credentials: StoredCredentials; machineId?: string; expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity; signal?: AbortSignal }>,
+  params: Readonly<{ credentials: StoredCredentials; machineId?: string; expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity; signal?: AbortSignal; follow?: true }>,
   deps: LoadLinkedExternalSessionDeps,
 ): Promise<
   | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
@@ -748,9 +803,25 @@ async function loadInspectedLinkedExternalSession(
     return { ok: false, errorCode: 'invalid_request', error: 'machine_mismatch' };
   }
 
-  const sessionPath = typeof parsedMetadata.path === 'string' && parsedMetadata.path.trim().length > 0
-    ? parsedMetadata.path.trim()
-    : null;
+  const sessionPath = readSessionPath(parsedMetadata);
+  if (params.follow && isNativeImport(normalizedMetadata)) {
+    const source = admitRetainedNativeSource(rawSession, inspected, params.expectedIdentity, true);
+    if (!source) return retainedNativeIdentityMismatch;
+    // The import writer already resolved this exact source through the Agent.
+    // Carry the owner record directly to observation and transcript reads.
+    return { ok: true, session: {
+      rawSession,
+      metadata: normalizedMetadata,
+      sessionPath,
+      agentId: direct.agentId,
+      machineId: direct.machineId,
+      remoteSessionId: direct.remoteSessionId,
+      linkGeneration: String(direct.linkedAtMs),
+      source,
+      recordedNativeSource: true,
+      ...(direct.linkData === undefined ? {} : { linkData: direct.linkData }),
+    } };
+  }
   const admitted = deps.admitPersistedSourceBeforeCanonicalization
     ? await deps.admitPersistedSourceBeforeCanonicalization({
         agentId: direct.agentId,

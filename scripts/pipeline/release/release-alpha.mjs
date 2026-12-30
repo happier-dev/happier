@@ -6,7 +6,7 @@ import { runServerMigrationConsolidationAdmission } from '../../release/server-m
 import { createGitHubCommand } from '../deploy/dispatch-and-await-run.mjs';
 import { classifyReleaseValidationRisks, parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 import { CANDIDATE_VERSION_PRODUCTS } from './lib/rolling-version-allocation.mjs';
-import { resolvePublicReleaseSourceRef, resolveRollingReleaseTagSuffix } from './lib/public-release-rings.mjs';
+import { isAlphaSourceBranch, resolvePublicReleaseSourceRef, resolveRollingReleaseTagSuffix } from './lib/public-release-rings.mjs';
 import { projectReleaseStatus, renderReleaseStatusMarkdown } from './project-release-status.mjs';
 import { selectNpmGraphTargets } from './release-npm-node.mjs';
 import { parsePublicSdkReleaseApproval } from './validate-release-dispatch.mjs';
@@ -19,7 +19,7 @@ const products = CANDIDATE_VERSION_PRODUCTS;
 const repository = 'happier-dev/happier';
 const workflow = '.github/workflows/nightly-alpha.yml';
 const shaPattern = /^[a-f0-9]{40}$/u;
-const git = (args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const git = (args, cwd = process.cwd()) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 function assertAlphaControl(env) {
   if (env.GITHUB_REPOSITORY !== repository || env.WORKFLOW_REPOSITORY !== repository
@@ -52,12 +52,24 @@ export async function checkAlphaPublication({ sourceSha, resumeRunId, read, read
   };
 }
 
+/** The commit to release: the workflow's own commit on v0.3, or the tip of a candidate branch cut from v0.3. */
+export function resolveAlphaSource({ branch, controlSha, resumeSha = '', cwd = process.cwd() }) {
+  if (!isAlphaSourceBranch(branch)) throw new Error(`[release] alpha source must be ${sourceRef} or a candidate/ branch`);
+  if (branch === sourceRef) return resumeSha || controlSha;
+  const sourceSha = resumeSha || git(['rev-parse', `refs/remotes/origin/${branch}^{commit}`], cwd);
+  // Every line shares old history with v0.3; a cut from v0.3 shares a commit that the 0.2 line does not have.
+  const cut = git(['merge-base', `refs/remotes/origin/${sourceRef}`, sourceSha], cwd);
+  if (git(['rev-list', '--max-count=1', cut, '--not', 'refs/remotes/origin/dev'], cwd) !== cut) {
+    throw new Error(`[release] ${branch} must start from a commit of ${sourceRef}`);
+  }
+  return sourceSha;
+}
+
 async function prepareAlpha(env) {
-  if (env.SOURCE_REF !== sourceRef) throw new Error(`[release] alpha source must be ${sourceRef}`);
   parsePublicSdkReleaseApproval(env.PUBLIC_SDK_RELEASE_APPROVAL);
   const rehearsal = env.REHEARSAL === 'true';
   if (rehearsal && env.RESUME_RUN_ID) throw new Error('[release] alpha rehearsal requires a fresh run');
-  const sourceSha = env.RESUME_SOURCE_SHA || env.CONTROL_SHA;
+  const sourceSha = resolveAlphaSource({ branch: env.SOURCE_REF, controlSha: env.CONTROL_SHA, resumeSha: env.RESUME_SOURCE_SHA });
   if (!shaPattern.test(sourceSha)) throw new Error('[release] alpha source SHA is invalid');
   const read = createGitHubCommand(env);
   const decision = rehearsal ? { needed: true } : await checkAlphaPublication({ sourceSha, resumeRunId: env.RESUME_RUN_ID, read,
@@ -203,7 +215,9 @@ async function finalizeAlpha(request, env) {
     }
   }
 
-  const plan = { source_ref: sourceRef };
+  // Publishers check that the admitted commit is on the branch it was released from.
+  const promotionSourceRef = env.SOURCE_REF || sourceRef;
+  const plan = { source_ref: promotionSourceRef };
   let sdkRefusal = completed.publicSdkRefusal || '';
   const { pluginSdk, sdk } = parsePublicSdkReleaseApproval(env.PUBLIC_SDK_RELEASE_APPROVAL);
   const npm = publish('npm', async () => {
@@ -215,7 +229,7 @@ async function finalizeAlpha(request, env) {
     sdkRefusal = results['npm:publish'].npm.public_sdk_refusal || '';
   });
   const docker = publish('docker', () => executeHostedDelivery({ ...request, product: 'docker',
-    promotionSourceRef: sourceRef, cliVersion: candidates.cli.version, serverVersion: candidates.server.version,
+    promotionSourceRef, cliVersion: candidates.cli.version, serverVersion: candidates.server.version,
     pushLatest: false, buildRelay: true, buildDevBox: true, buildSqliteHelper: true,
   }, env));
 

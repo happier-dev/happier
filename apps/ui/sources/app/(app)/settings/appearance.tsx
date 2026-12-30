@@ -1,7 +1,7 @@
 import { BotFacesLayoutSchema, BotMotionSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useThemeLibrarySummary, useThemeProfileReferenceSelection } from '@/sync/store/useThemeProfiles';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingRow, SettingSection, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
@@ -21,7 +21,7 @@ import { AppearanceLivePreview } from '@/components/settings/appearance/Appearan
 import { CustomThemeCssSection } from '@/components/settings/appearance/themeProfiles/CustomThemeCssSection';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
+import { resolveSettingsHost, settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { requestHomeCustomize } from '@/components/hub/header/homeCustomizeRequest';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import { machineSummaryStyleTitle } from '@/components/machines/summary/MachineSummaryStyleTiles';
@@ -46,7 +46,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOpenPersonalize } from '@/components/onboarding/personalize/useOpenPersonalize';
-import { getLocales } from 'expo-localization';
+import { resolveLanguageFromDeviceLocales } from '@/text/preferredLanguage';
 import { Switch } from '@/components/ui/forms/Switch';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Slider } from '@/components/ui/forms/Slider';
@@ -101,7 +101,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const [systemTabBarEnabled, setSystemTabBarEnabled] = useLocalSettingMutable('systemTabBarEnabled');
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
     const { arrangement: paneArrangement, setArrangement: setPaneArrangement } = usePaneArrangement();
-    const { placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
+    const { available: rightPanelPlacementAvailable, placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
     const botFacesLayout = useSetting('botFacesLayout');
     const { setSetting } = useSettingActionFeedback();
@@ -271,11 +271,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     // Language display
     const getLanguageDisplayText = () => {
         if (preferredLanguage === null) {
-            const deviceLocale = getLocales()?.[0]?.languageTag ?? 'en-US';
-            const deviceLanguage = deviceLocale.split('-')[0].toLowerCase();
-            const detectedLanguageName = deviceLanguage in SUPPORTED_LANGUAGES ? 
-                                        getLanguageNativeName(deviceLanguage as keyof typeof SUPPORTED_LANGUAGES) : 
-                                        getLanguageNativeName('en');
+            const detectedLanguageName = getLanguageNativeName(resolveLanguageFromDeviceLocales());
             return `${t('settingsLanguage.automatic')} (${detectedLanguageName})`;
         } else if (preferredLanguage && preferredLanguage in SUPPORTED_LANGUAGES) {
             return getLanguageNativeName(preferredLanguage as keyof typeof SUPPORTED_LANGUAGES);
@@ -285,6 +281,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const toChoices = <T extends string>(items: ReadonlyArray<{ id: string; title: string }>) =>
         items.map((item) => ({ id: item.id as T, label: item.title }));
     const themeModeValue = resolveThemeMode(themePreference);
+    const revealReset = useSettingRevealRequested([APPEARANCE_SETTINGS.settings.reset]);
     const badgesSummary = [
         tabBarGitBadgeMode === 'off' ? null : t('settingsAppearance.tabBarBadges.gitTitle'),
         tabBarFriendsBadgeEnabled ? t('tabs.friends') : null,
@@ -298,6 +295,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
         <ItemList style={{ paddingTop: 0 }} pageColumn={deviceType === 'phone' ? 'reading' : 'wide'}>
             <SettingsPageHeader
                 description={t('settingsAppearance.pageDescription')}
+                actionsPlacement={revealReset ? 'page' : undefined}
                 actions={
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.reset}>
                     <RoundButton
@@ -539,7 +537,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                     </SettingAnchor>
                 ) : null}
                 {/* How the right panel stands against the page, beside the arrangement it shapes (calm-shell R4-2, R11-3). */}
-                {panelsSupported && deviceType !== 'phone' ? (
+                {rightPanelPlacementAvailable ? (
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.rightPanelPlacement}>
                         <Item
                             title={t(APPEARANCE_SETTINGS.settings.rightPanelPlacement.titleKey)}
@@ -807,7 +805,10 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
 
             {/* Tab bar (phones and tablets) */}
             <ItemGroup title={t('settingsAppearance.tabBarAppearance.title')} description={t('settingsAppearance.tabBarAppearance.footer')}>
-                {Platform.OS === 'ios' && foldMetrics?.verticalBarEdge != null && (
+                {settingRendersOnHost(APPEARANCE_SETTINGS.settings.systemTabBar, {
+                    ...resolveSettingsHost(),
+                    hasVerticalBarEdge: foldMetrics?.verticalBarEdge != null,
+                }) && (
                     <SettingRow
                         setting={APPEARANCE_SETTINGS.settings.systemTabBar}
                         rightElement={

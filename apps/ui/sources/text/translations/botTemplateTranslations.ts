@@ -3,6 +3,7 @@ import { botTemplateEditorTranslations } from './botTemplateEditorTranslations';
 import { botStoreTranslations } from './botStoreTranslations';
 import { botTemplateSharingTranslations, botTemplateVersionReportTranslations } from './botTemplateSharingTranslations';
 import { botTemplatePresentationTranslations } from './botTemplatePresentationTranslations';
+import { botDraftTranslations } from './botDraftTranslations';
 import { botTemplatePageTranslations } from './botTemplatePageTranslations';
 
 export function copy(words: readonly string[], language: SupportedLanguage) {
@@ -13,6 +14,7 @@ export function copy(words: readonly string[], language: SupportedLanguage) {
         ...botTemplateVersionReportTranslations[language],
         ...botTemplatePresentationTranslations[language],
         ...botTemplatePageTranslations[language],
+        ...botDraftTranslations(language),
         title: words[0]!,
         leavePrompt: words[22]!,
         leaveKept: words[23]!,

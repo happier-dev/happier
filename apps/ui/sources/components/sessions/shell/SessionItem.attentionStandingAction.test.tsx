@@ -9,12 +9,14 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
+    SESSION_ACTION_MARK_READ_ID,
+    SESSION_ACTION_MARK_UNREAD_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
 } from '@/components/sessions/actions/sessionActionIds';
 import type { SessionAttentionStandingPolicy } from '@/sync/domains/session/organization/attentionStanding';
@@ -81,10 +83,11 @@ async function renderRow(params: Readonly<{
     attentionStandingEnabled: boolean;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
     attentionPlacementReason?: 'standing' | 'unread';
+    session?: SessionListRenderableSession;
 }>) {
     const { SessionItem } = await import('./SessionItem');
     const { buildSessionListRowViewModels } = await import('./sessionListRowViewModels');
-    const session = createRenderableSession();
+    const session = params.session ?? createRenderableSession();
     const rowKey = buildSessionListServerScopedRowKey(SERVER_ID, SESSION_ID);
     if (!rowKey) throw new Error('expected a row key');
     const rowViewModel = buildSessionListRowViewModels({
@@ -189,6 +192,29 @@ describe('SessionItem attention standing action', () => {
         const ids = listRowMenuActionIds(screen);
         expect(ids).not.toContain(SESSION_ACTION_SET_ATTENTION_STANDING_ID);
         expect(ids).not.toContain(SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID);
+    });
+
+    it.each([
+        { viewed: '1:message', expected: SESSION_ACTION_MARK_READ_ID },
+        { viewed: '2:message', expected: SESSION_ACTION_MARK_UNREAD_ID },
+    ])('offers the read action for a compact linked row with viewed progress $viewed', async ({ viewed, expected }) => {
+        const compact = createRenderableSession();
+        const screen = await renderRow({
+            attentionStandingEnabled: false,
+            attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
+            session: { ...compact, seq: 0, lastViewedSessionSeq: 0, access: createSessionAccessFixture('owner'),
+                metadata: { ...compact.metadata,
+                    path: '/workspace',
+                    externalSessionV1: { v: 1, agentId: 'test-agent', machineId: 'machine-1',
+                        remoteSessionId: 'linked-session', source: { kind: 'test-source' } },
+                    externalSessionAttentionV1: { v: 1, observedProgressToken: '2:message', viewedProgressToken: viewed },
+                },
+            },
+        });
+        const readActions = listRowMenuActionIds(screen)
+            .filter(id => id === SESSION_ACTION_MARK_READ_ID || id === SESSION_ACTION_MARK_UNREAD_ID);
+        expect(readActions).toEqual([expected]);
+        await screen.unmount();
     });
 
     it('writes the chosen standing through the session organization op', async () => {

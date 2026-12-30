@@ -86,6 +86,50 @@ describe('Machine roles section', () => {
     } finally { await homes.reset(); boundary.rpc.mockReset(); }
   });
 
+  it('keeps two successive role edits before publication and refuses an intervening edit', async () => {
+    const { mutateMachineRolesV1 } = await import('@happier-dev/protocol/machines/roles/machineRolesV1');
+    const serverId = await homes.addHome({ name: 'Roles', serverUrl: 'https://roles.test',
+      serverIdentityId: 'srv_roles', accountId: 'account-a', currentAccount: true });
+    await homes.setActionPolicy(serverId, 'machines.roles.set', 'ui', 'allowed');
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert');
+    const { useMachineRolesEditor } = await import('./useMachineRolesEditor');
+    const base = createHydratedPlainMachineFixture({ id: 'shop-prod', accountId: 'account-a' });
+    const machine = { ...base, metadataVersion: 1, metadata: { ...base.metadata!, rolesV1: { active: ['sessions', 'broker', 'relay'] } } };
+    let metadata: Record<string, unknown> = machine.metadata;
+    let metadataVersion = machine.metadataVersion;
+    const port: Parameters<typeof mutateMachineRolesV1>[1] = {
+      read: async () => ({ status: 'ready', metadata, metadataVersion }),
+      compareAndSwap: async ({ expectedMetadataVersion, metadata: next }) => {
+        if (expectedMetadataVersion !== metadataVersion) return { status: 'conflict', metadata, metadataVersion };
+        metadata = next;
+        return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+      },
+    };
+    boundary.rpc.mockImplementation(async ({ method, payload }) => {
+      expect(method).toBe(RPC_METHODS.MACHINES_ROLES_SET);
+      const { expectedMetadataVersion, expectedPolicy, policy } = payload;
+      return mutateMachineRolesV1({ expectedMetadataVersion, expectedPolicy, policy }, port);
+    });
+    const editor = await renderHook(() => useMachineRolesEditor({ scope: serverId, machine, machineName: machine.id, online: true }));
+    try {
+      await act(async () => { await expect(editor.getCurrent().setRole('broker', false)).resolves.toBe(true); });
+      expect(editor.getCurrent().shownActive).toEqual(new Set(['sessions', 'relay']));
+      await act(async () => { await expect(editor.getCurrent().setRole('relay', false)).resolves.toBe(true); });
+      expect(editor.getCurrent().shownActive).toEqual(new Set(['sessions']));
+      expect(boundary.rpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({
+        expectedMetadataVersion: 2, expectedPolicy: { active: ['sessions', 'relay'] },
+      }) }));
+      expect(metadata.rolesV1).toEqual({ active: ['sessions'] });
+      // A second person's change reaches the Machine before its next publication reaches this page.
+      await expect(mutateMachineRolesV1({ expectedMetadataVersion: 3, expectedPolicy: { active: ['sessions'] },
+        policy: { active: ['sessions', 'memory'] } }, port)).resolves.toMatchObject({ status: 'applied' });
+      await act(async () => { await expect(editor.getCurrent().setRole('intake', true)).resolves.toBe(false); });
+      expect(alert).toHaveBeenCalledWith('machineDetailPage.roles.title', 'machineDetailPage.roles.changed');
+      expect(metadata.rolesV1).toEqual({ active: ['sessions', 'memory'] });
+    } finally { await editor.unmount(); await homes.reset(); boundary.rpc.mockReset(); alert.mockRestore(); }
+  });
+
   it('shows every built-in role on for a Machine with no saved roles (today)', async () => {
     const screen = await render({}, true);
     for (const roleId of ['sessions', 'broker', 'intake', 'deployments', 'workspaces', 'relay', 'memory', 'voice', 'devices']) {

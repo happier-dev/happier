@@ -8,7 +8,12 @@ import axios from 'axios';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ScmBranchListResponseSchema } from '@happier-dev/protocol/scm';
 
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { spawnSessionHolderChild, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
 
@@ -188,6 +193,61 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
             expect(resolveSessionTargetWorkspace({ rootPath: child })).toBeNull();
         } finally { lifetime.abort(); }
     });
+
+    it('refuses Git by directory for two live placements and resolves each exact Session to its own branch', async () => {
+        const hostRoot = join(directory, 'shared-host-root');
+        const otherGuest = join(directory, 'other-guest');
+        for (const [root, branch] of [[hostRoot, 'local'], [guestRoot, 'first'], [otherGuest, 'second']] as const) {
+            await mkdir(root, { recursive: true });
+            runGit(root, ['init', '-b', branch]);
+            runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial']);
+        }
+        const alias = join(directory, 'shared-root-alias');
+        await symlink(hostRoot, alias);
+
+        const admission = createFilesystemEffectAdmission({ resolveWorkspaceTarget: resolveSessionTargetWorkspace });
+        const handlers = new Map<string, RpcHandler>();
+        registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, hostRoot, {
+            registry: createTestGitScmBackendRegistry(), selectWorkspaceSource: admission.selectWorkspaceSource,
+        });
+        const branchList = handlers.get(RPC_METHODS.SCM_BRANCH_LIST)!;
+        const read = async (cwd: string, sessionId?: string) => await branchList({ cwd }, sessionId
+            ? { signal: new AbortController().signal, authorization: { kind: 'session.write', sessionId } }
+            : undefined);
+        const currentBranch = async (cwd: string, sessionId?: string) => {
+            const result = ScmBranchListResponseSchema.parse(await read(cwd, sessionId));
+            expect(result).toMatchObject({ success: true });
+            return result.branches?.find(branch => branch.isCurrent)?.name;
+        };
+        const placements: Array<{ lifetime: AbortController; agent: SessionHolderChild }> = [];
+        const place = async (sessionId: string, targetRoot: string) => {
+            const lifetime = new AbortController();
+            const primarySocketPath = join(directory, `${sessionId}.sock`);
+            const target = { id: sessionId, lifetime: lifetime.signal, holderPath: holderExecutable!,
+                helperPath: helperExecutable!, socketDirectory: directory, ...operations };
+            const agent = spawnSessionHolderChild({ executablePath: holderExecutable!, socketPath: primarySocketPath,
+                command: 'sleep', args: ['600'], cwd: targetRoot, target });
+            placements.push({ lifetime, agent });
+            await new Promise<void>((resolve, reject) => { agent.once('spawn', () => resolve()); agent.once('error', reject); });
+            registerSessionTargetWorkspace({ sessionId, lifetime: lifetime.signal, primarySocketPath, target,
+                workspace: { hostRoot, targetRoot } });
+        };
+        try {
+            expect(await currentBranch(hostRoot)).toBe('local');
+            await place('first-session', guestRoot);
+            expect(await currentBranch(hostRoot)).toBe('first');
+            await place('second-session', otherGuest);
+            expect(await currentBranch(hostRoot, 'first-session')).toBe('first');
+            expect(await currentBranch(hostRoot, 'second-session')).toBe('second');
+            await expect(read(hostRoot)).rejects.toMatchObject({ code: 'workspace_target_unavailable' });
+            await expect(read(alias)).rejects.toMatchObject({ code: 'workspace_target_unavailable' });
+            placements[0]!.lifetime.abort();
+            expect(await currentBranch(hostRoot)).toBe('second');
+        } finally {
+            for (const { lifetime } of placements) lifetime.abort();
+            await Promise.all(placements.map(({ agent }) => agent.terminateGroup({ graceMs: 100 })));
+        }
+    }, 60_000);
 
     it('resolves a target Session to its holder workspace once the Agent holder is up, and to nothing after the Session ends', async () => {
         const lifetime = new AbortController();

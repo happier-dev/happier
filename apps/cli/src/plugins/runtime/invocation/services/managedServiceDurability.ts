@@ -349,13 +349,6 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                 // custody inherited from the retired process.
                 return 'stale';
             }
-            if (platform === 'darwin') {
-                // Darwin predecessor records carry only a whole-second `ps lstart`
-                // birthday. Once their root is absent, a same-number process group
-                // cannot prove it is the original owned containment rather than a
-                // later recycled group. Retain custody without signalling.
-                return 'unknown';
-            }
             // POSIX managed spawns are launched in a dedicated process
             // group whose id is the root pid. Root turnover is not stale while
             // that owned containment still has descendants. Group absence is
@@ -368,7 +361,8 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                     probeProcessGroupLiveness(processGroupId)
                 ));
             const groupLiveness = await observeGroup(projection.process.pid);
-            return groupLiveness === 'alive'
+            // Once the Darwin root is gone, a same-number group does not identify its generation.
+            return groupLiveness === 'alive' && platform !== 'darwin'
                 ? 'live_group'
                 : groupLiveness === 'absent'
                     ? 'stale'
@@ -379,9 +373,9 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
     }
 
     async function pruneDanglingEndpointProjections(
-        projections = readManagedServiceEndpointProjectionCandidates(params.rootDir),
+        projections?: readonly ManagedServiceEndpointProjectionV1[],
     ): Promise<void> {
-        for (const projection of projections) {
+        for (const projection of projections ?? await readManagedServiceEndpointProjectionCandidates(params.rootDir)) {
             if (projection.mode !== 'managedSpawn') continue;
             if (await observeManagedSpawnProjectionState(projection) === 'stale') {
                 await removeEndpointProjectionIfCurrent(projection);
@@ -455,7 +449,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         ) return null;
         return await runExclusive(async () => {
             await ensureDirs();
-            const readMatches = () => readManagedServiceEndpointProjectionCandidates(params.rootDir)
+            const readMatches = async () => (await readManagedServiceEndpointProjectionCandidates(params.rootDir))
                 .filter((projection) => projection.pluginId === query.pluginId)
                 .filter((projection) => (
                     query.sessionId === undefined || projection.sessionId === query.sessionId
@@ -483,10 +477,10 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                     return projection.custodyOwner === 'sessionRunner'
                         && projection.mode === 'managedSpawn';
                 });
-            let matches = readMatches();
+            let matches = await readMatches();
             if (matches.length > 1) {
                 await pruneDanglingEndpointProjections(matches);
-                matches = readMatches();
+                matches = await readMatches();
             }
             if (matches.length !== 1) return null;
             const projection = matches[0]!;
@@ -670,7 +664,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         recoveryDemanded = true;
         return await runExclusive(async () => {
             await ensureDirs();
-            return await retireProjections(readManagedServiceEndpointProjectionCandidates(params.rootDir)
+            return await retireProjections((await readManagedServiceEndpointProjectionCandidates(params.rootDir))
                 .filter(projection => projection.sessionId === input.sessionId && projection.custodyOwner === 'sessionRunner'));
         });
     }
@@ -692,7 +686,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
     }>): Promise<readonly number[]> {
         return await runExclusive(async () => {
             await ensureDirs();
-            const projections = readManagedServiceEndpointProjectionCandidates(params.rootDir)
+            const projections = (await readManagedServiceEndpointProjectionCandidates(params.rootDir))
                 .filter(projection => projection.custodyOwner === 'sessionRunner' && projection.mode === 'managedSpawn');
             if (!recoveryDemanded || !projections.length && platform !== 'linux') return [];
             recoveryDemanded = false;
@@ -746,7 +740,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                         .map(row => ({ pid: row.pid, start: row.start }));
                 }));
             // An authorized target that is still standing keeps the retry on the next heartbeat.
-            if (scopes.incomplete || readManagedServiceEndpointProjectionCandidates(params.rootDir)
+            if (scopes.incomplete || (await readManagedServiceEndpointProjectionCandidates(params.rootDir))
                 .some(projection => authorized.has(projection.instanceId))) recoveryDemanded = true;
             return [...scopes.retired, ...retiredProjections];
         });
@@ -755,7 +749,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
     async function getCurrentLogPaths(): Promise<readonly string[]> {
         const paths = new Set(openLogPaths);
         const currentInstances = new Set<string>();
-        for (const projection of readManagedServiceEndpointProjectionCandidates(params.rootDir)) {
+        for (const projection of await readManagedServiceEndpointProjectionCandidates(params.rootDir)) {
             if (projection.mode === 'managedSpawn' && await observeManagedSpawnProjectionState(projection) !== 'stale') {
                 currentInstances.add(digest(projection.instanceId));
             }

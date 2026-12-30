@@ -5,7 +5,7 @@ import { projectTerminalSurfaceFailure, publishTerminalSurfaceSummary } from '@/
 import { createSessionTerminalLeafHandles } from '@/components/sessions/terminal/strip/sessionTerminalLeafHandles';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
+import { getClipboardStringSafe } from '@/utils/ui/clipboard';
 import { useTerminalApprovalOpener } from './useTerminalApprovalOpener';
 
 /** Mounted renderer presentation shared by Session and Project hosts; no process authority. */
@@ -19,7 +19,7 @@ export function useEmbeddedTerminalPresentation(input: Readonly<{
     const onOpenApproval = useTerminalApprovalOpener(controller);
     const seenBell = React.useRef(controller.terminalBell ?? null);
     if (input.focused) seenBell.current = controller.terminalBell ?? null;
-    const unseenBell = controller.terminalBell && controller.terminalBell !== seenBell.current ? controller.terminalBell : null;
+    const unseenBell = controller.terminalBell !== seenBell.current ? controller.terminalBell?.label ?? null : null;
     const url = controller.detectedUrl?.url ?? null;
     React.useEffect(() => publishTerminalSurfaceSummary(terminalKey, {
         title: controller.terminalTitle ?? null, bell: unseenBell, status: controller.status,
@@ -39,8 +39,12 @@ export function useEmbeddedTerminalPresentation(input: Readonly<{
         if (!input.terminalId || !input.available) return;
         return handles.register(input.terminalId, {
             get find() { return findEligible && input.terminalRef.current?.find ? () => findRuntime.open(findSurfaceId) : null; },
-            copySelection: copySelection ? () => copySelection() : null,
-            paste: () => { void getClipboardStringTrimmedSafe().then(text => { if (text) void onPaste(text); }); },
+            get copySelection() {
+                const renderer = input.terminalRef.current;
+                const canCopy = renderer?.copySelection || (renderer?.hasSelection && renderer.getSelectionText);
+                return copySelection && canCopy ? () => copySelection() : null;
+            },
+            paste: () => { void getClipboardStringSafe().then(text => { if (text) void onPaste(text); }); },
             clear: clearTerminal, restart: requestRestart,
         });
     }, [clearTerminal, copySelection, findEligible, findRuntime, findSurfaceId, handles, input.available,

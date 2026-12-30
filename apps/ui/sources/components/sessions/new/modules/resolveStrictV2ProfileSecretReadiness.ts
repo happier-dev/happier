@@ -1,7 +1,7 @@
 import { SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { resolveProfileSecretRequirementSourceV1 } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { AIBackendProfile } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { resolveStrictProfileSecretSource } from '@/utils/secrets/strictProfileSecretSource';
 
 export type StrictV2ProfileSecretReadiness =
     | Readonly<{ ok: true; secretReferenceOverlay?: SecretReferenceOverlayV1 }>
@@ -12,12 +12,6 @@ export type StrictV2ProfileSecretReadiness =
             | 'saved_secret_selection_unavailable'
             | 'session_only_secret_not_representable';
     }>;
-
-function normalizeNonEmpty(value: string | null | undefined): string | null {
-    if (typeof value !== 'string') return null;
-    const normalized = value.trim();
-    return normalized.length > 0 ? normalized : null;
-}
 
 /**
  * Validates the UI's Profile secret choices without opening secret material.
@@ -43,10 +37,9 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
     const overlayBindings: Record<string, { ref: string; revision?: number }> = {};
     for (const requirement of input.profile.envVarRequirements ?? []) {
         if ((requirement.kind ?? 'secret') !== 'secret') continue;
-        const selectedRef = normalizeNonEmpty(input.selectedSecretIds?.[requirement.name]);
-        const defaultRef = normalizeNonEmpty(input.defaultBindings?.[requirement.name]);
-        const source = resolveProfileSecretRequirementSourceV1({
-            savedReference: selectedRef ?? defaultRef ?? undefined,
+        const { source, selectedRef, defaultRef } = resolveStrictProfileSecretSource({
+            selectedReference: input.selectedSecretIds?.[requirement.name],
+            defaultReference: input.defaultBindings?.[requirement.name],
             machineEnvironmentReady: input.machineEnvReadyByName?.[requirement.name] === true,
             required: requirement.required === true,
         });

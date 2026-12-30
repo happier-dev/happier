@@ -9,6 +9,8 @@ import type { RpcActionExecutorContext } from './_actionDispatchAdapter';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { TrashRestoreResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineGuardKeepRunningInputV1Schema,
   MachineGuardSessionCeilingSetInputV1Schema,
   type MachineGuardSessionCeilingSetResultV1 } from '@happier-dev/protocol/actions/specs/machineGuard';
@@ -18,12 +20,14 @@ import { MachineGuardGetInputV1Schema, MachineGuardWatchInputV1Schema,
   MachineGuardWarningsWatchInputV1Schema,
   MachineGuardActivityWatchInputV1Schema, type MachineGuardActivityWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { logger } from '@/ui/logger';
 import { bindMachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
 
 export type DaemonMachineGuardRoutes = Readonly<{
   target: () => MachineResourceRpcTarget | null;
   guard: Pick<ReturnType<typeof createGuardWatch>, 'readView' | 'watch' | 'watchWarnings'>;
   activity: ActivityLog;
+  shutdownSignal?: AbortSignal;
   keepRunning: (input: Readonly<{ sessionId?: string; terminalId?: string }>, requester: GuardViewRequester,
     signal?: AbortSignal) => Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
   /** The existing Session metadata owner and native scope owner apply one override together. */
@@ -69,8 +73,9 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
     await admitted.assertCurrent();
     return result;
   });
-  const readActivity = (request: Pick<ActivityLogListInput, 'range' | 'filter'>, requester: GuardViewRequester) => options.activity.list({
+  const readActivity = (request: Pick<ActivityLogListInput, 'range' | 'filter' | 'dayStartMs'>, requester: GuardViewRequester) => options.activity.list({
     range: request.range, ...(request.filter ? { filter: request.filter } : {}),
+    ...(request.dayStartMs === undefined ? {} : { dayStartMs: request.dayStartMs }),
     ...(!requester.isCustodian ? { requester: { serverId: requester.serverId, accountId: requester.accountId,
       machineId: requester.machineId, installationId: requester.installationId } } : {}),
   });
@@ -84,7 +89,8 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
   rpc.registerHandler(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH, async (raw: unknown, context?: RpcHandlerContext) => {
     const request = MachineGuardActivityWatchInputV1Schema.parse(raw);
     const admitted = bindAdmission(request, context, false);
-    const answer = await parkWatch({ signal: context?.signal,
+    const signal = options.shutdownSignal ? AbortSignal.any([options.shutdownSignal, admitted.context.signal]) : admitted.context.signal;
+    const answer = await parkWatch({ signal,
       isNewer: () => request.since !== options.activity.revision(),
       subscribe: options.activity.subscribe, read: options.activity.revision });
     const result: MachineGuardActivityWatchResultV1 = answer.changed ? {
@@ -140,11 +146,34 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
     // These original owners encode native refusal inside a valid result, not an Action failure envelope.
     if (wayBack.actionId === 'browser.view.open'
       && BrowserCommandDispatchResultV1Schema.parse(output.data).status !== 'dispatched') return output.data;
-    if (wayBack.actionId === 'localServices.launcher.start'
-      && DaemonLocalServiceLauncherStartResponseV1Schema.parse(output.data).status !== 'succeeded') return output.data;
-    await options.activity.markUndone({ id: randomUUID(), at: (options.nowMs ?? Date.now)(), ref: entry!.id,
-      attribution: { serverId: admitted.target.serverId, accountId: admitted.requester.accountId,
-        machineId: admitted.target.machineId, installationId: admitted.target.installationId } });
+    if (wayBack.actionId === 'localServices.launcher.start') {
+      const { status, reasonCode, failureCause } = DaemonLocalServiceLauncherStartResponseV1Schema.parse(output.data);
+      if (status !== 'succeeded' && reasonCode) {
+        return { ...failure(reasonCode), details: { status, reasonCode }, ...(failureCause ? { failureCause } : {}) };
+      }
+    }
+    if (wayBack.actionId === 'machines.storage.trash.restore') {
+      const restore = TrashRestoreResultV1Schema.parse(output.data);
+      const declined = restore.outcomes.find(outcome => outcome.status !== 'restored');
+      // Trash writes the same Activity receipt after the native restore, including on reconciliation.
+      return declined ? { ...failure(declined.reason?.code ?? 'operation_failed'), details: declined } : restore;
+    }
+    if (wayBack.actionId === 'machines.processes.startAgain') {
+      const restart = MachineProcessesStartAgainResultV1Schema.parse(output.data);
+      if (restart.status === 'already_wakes_on_next_message') return restart;
+      if (restart.status !== 'started') {
+        const { failureCause } = restart.serviceStart?.response ?? {};
+        return { ...failure(restart.reasonCode ?? restart.status), details: restart, ...(failureCause ? { failureCause } : {}) };
+      }
+    }
+    try {
+      await options.activity.markUndone({ id: randomUUID(), at: (options.nowMs ?? Date.now)(), ref: entry!.id,
+        attribution: { serverId: admitted.target.serverId, accountId: admitted.requester.accountId,
+          machineId: admitted.target.machineId, installationId: admitted.target.installationId } });
+    } catch (error) {
+      // The restoration already happened; only its Activity entry stays open.
+      logger.warn('[guard] Undo finished, but Activity could not save it', { entryId: entry!.id, error });
+    }
     await admitted.assertCurrent();
     return output.data;
   };

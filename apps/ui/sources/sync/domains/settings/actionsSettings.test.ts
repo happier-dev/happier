@@ -100,6 +100,12 @@ describe('actionsSettings', () => {
         expect(isActionEnabledInState(state, 'session.stop', { surface: 'cli' } as any)).toBe(false);
     });
 
+    it('withdraws starting work with Subagents, and keeps what continues a Run or a saved Review', () => {
+        const state = { settings: settingsParse({ experiments: true, featureToggles: { 'execution.runs': false } }) } as Parameters<typeof isActionEnabledInState>[0];
+        expect(isActionEnabledInState(state, 'review.import', { surface: 'ui' })).toBe(false);
+        expect(isActionEnabledInState(state, 'review.get', { surface: 'ui' })).toBe(true);
+    });
+
     it('treats review.start as an execution-runs-gated action', () => {
         const disabledState: any = {
             settings: settingsParse({

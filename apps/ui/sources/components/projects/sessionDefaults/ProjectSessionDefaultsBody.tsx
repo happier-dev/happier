@@ -2,7 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from '@/components/settings/levels/leveledSettingPlaces';
 import { ProjectSessionDefaultsLoadingSection, TeamMemberDefaultsSection } from '@/components/settings/teams/defaults/TeamMemberDefaultsSection';
+import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,6 +17,7 @@ import {
   useProjectSessionDefaultsEditor,
   useProjectSessionDefaultsSelection,
 } from '@/hooks/projects/useProjectSessionDefaults';
+import type { LeveledSettingPlace } from '@/hooks/settings/useLeveledSetting';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
@@ -48,8 +51,21 @@ export const ProjectSessionDefaultsBody = React.memo(
       read,
       scope: scope === 'me' ? 'personal-project' : 'project',
     });
+    const projectRef = selection?.projectRef;
+    const sourceRef = selection?.sourceRef;
+    const workPlace = React.useMemo<LeveledSettingPlace | undefined>(() => projectRef ? {
+      kind: 'project', scope: scope === 'me' ? 'personal' : 'shared', serverId: projectRef.serverId, projectRef,
+      ...(sourceRef ? { sourceRef } : {}),
+    } : undefined, [projectRef, scope, sourceRef]);
+    const openTeam = useOpenTeamDefaults(projectRef?.serverId, read.data?.context.primaryTeamId);
+    const canManageSource = sourceRef !== undefined && read.data?.canManageSource === true;
+    const places = React.useMemo<LeveledSettingPlaces>(() => ({
+      ...(canManageSource ? { openShared: () => setScope('project') } : {}), openTeam,
+    }), [canManageSource, openTeam]);
     return (
+      <LeveledSettingPlacesContext.Provider value={places}>
       <ProjectSessionDefaultsView
+        workPlace={workPlace}
         testID={testID}
         projectName={projectName}
         serverId={props.workspaceRef.serverId}
@@ -67,6 +83,7 @@ export const ProjectSessionDefaultsBody = React.memo(
         accountScope={read.scope}
         saveCrewAttachment={editor.saveCrewAttachment}
       />
+      </LeveledSettingPlacesContext.Provider>
     );
   },
 );
@@ -85,6 +102,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
     scope: DefaultsScope;
     onScopeChange: (scope: DefaultsScope) => void;
     addressKey?: string;
+    /** Where the settings for working agents are read and saved on this page. */
+    workPlace?: LeveledSettingPlace;
     status: SessionDefaultsRead['status'];
     data: SessionDefaultsRead['data'];
     onRetry: SessionDefaultsRead['refresh'];
@@ -111,6 +130,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
       [sharedLabel],
     );
     const settled = props.status === 'ready' || props.status === 'refreshing';
+    const failed = props.status === 'error' || props.status === 'unavailable';
+    const partial = settled && Boolean(props.data?.unavailableDefaults?.length);
     const readOnly = scope === 'project' && settled && !props.editable;
     const line =
       scope === 'me'
@@ -184,25 +205,24 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
           details={scopeControl}
           detailsPlacement="column"
         />
-        {props.status === 'error' || props.status === 'unavailable' ? (
+        {failed || partial ? (
           <ItemGroup>
             <ItemLoadStateRows
-              testID={`${testID}.failed`}
+              testID={`${testID}.${failed ? 'failed' : 'partial'}`}
               state={{
                 kind: 'failed',
                 reason: t('projects.sessionDefaults.loadFailed'),
-                onRetry: props.onRetry,
-                homeServerIds: [props.serverId],
+                ...(props.status !== 'unavailable' ? { onRetry: props.onRetry, homeServerIds: [props.serverId] } : {}),
               }}
             />
           </ItemGroup>
-        ) : !settled ? (
+        ) : null}
+        {failed ? null : !settled ? (
           // The editor's own rows hold their places while it reads (lab L11-loading).
           <ProjectSessionDefaultsLoadingSection testID={`${testID}.loading`} shared={scope === 'project'} />
         ) : (
-          <>
+          <React.Fragment key={JSON.stringify([props.addressKey, scope])}>
             <ProjectSessionStartDefaultsSection
-              key={JSON.stringify([props.addressKey, scope])}
               testID={testID}
               accountScope={props.accountScope ?? null}
               projectName={projectName}
@@ -220,6 +240,7 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               testID={`${testID}.editor`}
               serverId={props.serverId}
               teamId={teamId}
+              sourceAudience={props.data?.sourceAudience}
               addressKey={props.addressKey}
               defaults={defaults}
               scope={scope === 'me' ? 'personal-project' : 'project'}
@@ -230,8 +251,9 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               editable={props.editable}
               busy={props.busy}
               save={props.save}
+              workPlace={props.workPlace}
             />
-          </>
+          </React.Fragment>
         )}
       </ItemList>
     );

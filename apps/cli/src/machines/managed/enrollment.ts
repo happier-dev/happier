@@ -22,6 +22,7 @@ import { installManagedNativePayload } from './enrollmentPayload';
 import { resolveManagedEnrollmentSshTrust } from './enrollmentSshTrust';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { createAccountServerMachineMetadataClient } from '@/api/machine/accountServerMachineMetadata';
 import { getMachineMetadataFieldV1, mutateMachineMetadataFieldV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -44,6 +45,7 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   carrier: unknown;
   approveManagedPairing?: (payload: Readonly<{ publicKey: string; machineId?: string; installationId?: string;
     response: string; responseKind: SealedProvisioningResponseKind }>) => Promise<void>;
+  approveAdmittedEnrollmentRequest?: PortableEnrollmentDependencies['approveAdmittedEnrollmentRequest'];
   guestHostPublicKey?: string;
   /** The creating Action owns both the task question and its transient requester delivery. */
   operationId?: string;
@@ -145,7 +147,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
       return createManagedEnrollmentPairingDelivery(responseOwner);
     },
     approveLocalAuthRequest,
-    approveAdmittedEnrollmentRequest: input.approveManagedPairing ? approveLocalAuthRequest : undefined,
+    approveAdmittedEnrollmentRequest: input.approveAdmittedEnrollmentRequest ?? (input.approveManagedPairing ? approveLocalAuthRequest : undefined),
     ...(deps.materializeBootstrapCredential ? { runSshTask: async ({ configuration, reviewedChild, carrier, trustedHostKey, resumeMachineId, signInAgain, bootstrapRegistration, preparedCliPath, assertCurrent, prepareDedicatedBootstrap, deliverAuthApproval, approveAdmittedEnrollmentRequest, onEnrollmentDeadline }: Parameters<NonNullable<PortableEnrollmentDependencies['runSshTask']>>[0]) => {
       const [credentialResult, trustResult, bootstrapModuleResult] = await Promise.allSettled([
         deps.materializeBootstrapCredential!(carrier.credentialRef),
@@ -168,7 +170,10 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
           ...(carrier.hostKeyEvidence ? { hostKeyEvidence: carrier.hostKeyEvidence } : {}),
           ...trust,
         } } }) });
-      } finally { await credential?.dispose(); }
+      } finally {
+        try { await credential?.dispose(); }
+        catch { logger.warn('[MANAGED MACHINE] SSH credential cleanup failed'); }
+      }
     } } : {}),
   });
 }

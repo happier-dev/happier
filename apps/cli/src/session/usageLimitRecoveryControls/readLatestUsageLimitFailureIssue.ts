@@ -18,6 +18,13 @@ export function readLatestUsageLimitFailureIssue(rawSession: Readonly<{
     ? parsed.data : null;
 }
 
+export function readUsageLimitWaitIssueMismatch(issue: SessionRuntimeIssueV1 | null, fingerprint?: string) {
+  const issueFingerprint = fingerprint?.trim();
+  return issueFingerprint && (!issue || !isSessionUsageLimitRecoveryForIssue(issue, { issueFingerprint }))
+    ? { ok: false, errorCode: 'session_usage_limit_recovery_control_issue_mismatch' } as const
+    : null;
+}
+
 export function admitNativeUsageLimitResetCreditIssue(input: Readonly<{
   issue: SessionRuntimeIssueV1 | null;
   issueFingerprint?: string;

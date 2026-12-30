@@ -153,8 +153,7 @@ type ScopeRowsProps = Readonly<{
   place: Place;
   data: Pick<CapabilityScopeData, 'machines' | 'names' | 'open'>;
   /**
-   * The covered machine that is offline: its list comes when it runs, so a failed read is not an error. When the
-   * page already says the machine is not answering, the sheet inherits that and says nothing of its own.
+   * Offline Machine context accompanies the Account catalog state. The page may already announce reachability.
    */
   offlineMachine: Readonly<{ name: string; announced: boolean }> | null;
 }>;
@@ -169,7 +168,6 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
   const collectionRoute = skills ? SETTINGS_ROUTES.skills : SETTINGS_ROUTES.mcp;
   return (
     <>
-      {/* A read that failed while its machine is offline is not an error: the list comes when the machine runs. */}
       {list.state !== 'ready' && props.offlineMachine !== null ? (
         props.offlineMachine.announced ? (
           // The page above already says the machine is not answering: the sheet only says what it waits for.
@@ -183,7 +181,7 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
           />
         )
       ) : null}
-      {list.state === 'unavailable' && props.offlineMachine === null ? (
+      {list.state === 'unavailable' ? (
         <SurfaceStateCard
           kind="error"
           size="line"
@@ -230,13 +228,7 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
             { count: list.total },
           )}
           showChevron
-          onPress={() =>
-            data.open(
-              props.place.place.t === 'machine' && skills
-                ? `${collectionRoute}?machine=${encodeURIComponent(props.place.place.machineId)}`
-                : collectionRoute,
-            )
-          }
+          onPress={() => data.open(collectionRoute)}
         />
       ) : null}
       </PageDirectoryRowsContext.Provider>

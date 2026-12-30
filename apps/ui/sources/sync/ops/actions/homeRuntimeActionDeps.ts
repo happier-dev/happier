@@ -102,7 +102,7 @@ export function createUiHomeRuntimeActionExecute(
             const input = request.input;
             const source = findPersonalHomeBootstrapCompletedProfile(listServerProfiles());
             if (!source?.serverIdentityId || resolveServerProfileScopeId(source) !== input.sourceServerId
-                || (source.homeConnectionDescriptor?.revision ?? 1) !== input.sourceDescriptorRevision) {
+                || (!input.recoveryAction && (source.homeConnectionDescriptor?.revision ?? 1) !== input.sourceDescriptorRevision)) {
                 return { ok: true, result: { status: 'unavailable', reason: 'personal_home_source_changed' } };
             }
             return { ok: true, result: await withRemoteHostSshConfig(account, input, async ({ config, assertCurrent }) => {
@@ -110,8 +110,9 @@ export function createUiHomeRuntimeActionExecute(
                     ? await createPersonalHomeRelocationTaskContinuation({ operationId: input.operationId, profile: source }) : null;
                 assertCurrent();
                 const current = findPersonalHomeBootstrapCompletedProfile(listServerProfiles());
-                if (!current || current.id !== source.id || current.serverIdentityId !== source.serverIdentityId
-                    || (current.homeConnectionDescriptor?.revision ?? 1) !== input.sourceDescriptorRevision) {
+                if (!current || current.serverIdentityId !== source.serverIdentityId
+                    || (!input.recoveryAction && (current.id !== source.id
+                        || (current.homeConnectionDescriptor?.revision ?? 1) !== input.sourceDescriptorRevision))) {
                     return { status: 'unavailable', reason: 'personal_home_source_changed' };
                 }
                 const channel = resolvePreferredPublicReleaseRingLabelForCurrentApp();

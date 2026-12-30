@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { io as connectSocket } from 'socket.io-client';
+
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
+import { startSocket } from '@/app/api/socket';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -18,8 +24,9 @@ import { registerSessionDataKeyEnvelopeRoutes } from '@/app/api/routes/session/r
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { admitAccountPqEnrollmentInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
@@ -39,7 +46,6 @@ import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephe
 import { claimEphemeralRunnerActivation } from './activationClaim';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent, openBoxBundleWithSecretKey, sealBoxBundle } from '@happier-dev/protocol';
 import { computeRunnerMachineContentKeyFingerprintV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
-import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 import { readSessionDraft as readSessionDraftWithAuthentication } from '@/app/account/sessionDrafts/sessionDraftService';
 import { db, initDbPostgres } from '@/storage/db';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
@@ -50,6 +56,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import type { ForwardRpcForUser } from '@/app/api/socket/serverRpcForwarder';
 import { auth } from '@/app/auth/auth';
+import { initEncrypt } from '@/modules/encrypt';
 import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -62,14 +69,14 @@ import { storeRunnerActivationConsent, storeRunnerActivationPhase, storeRunnerAc
 import { materializeEphemeralRunner } from './materializeEphemeralRunner';
 import { readVerifiedRunnerBrokerReadinessInTx } from './runnerBrokerReadinessVerification';
 import { authorizeRunnerBrokerReadiness } from '@/app/teams/credentials/runnerBrokerReadinessAuthorization';
-import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { createSessionPublisherPresence, expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
+import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
 import { storeRunnerEndpointFacts } from './activationFacts';
 import { runnerArtifactPublicationSnapshots } from './runnerArtifactAvailability';
 import { revokeMaterializedEphemeralRunnerBindingInTx } from './materializedTeardown';
 import {
-    expectedRunnerHomeName,
     runnerOpenAiProviderProjection,
     presentUserAuthentication,
     createEphemeralRunnerActivation,
@@ -137,8 +144,9 @@ describe('Runner activation and draft lifecycle', () => {
             initDbPostgres();
             await db.$connect();
             await auth.init();
+            await initEncrypt();
         } else {
-            harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-activation-service-', initAuth: true, env });
+            harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-activation-service-', initAuth: true, initEncrypt: true, env });
         }
     }, 120_000);
     afterAll(async () => {
@@ -222,54 +230,61 @@ describe('Runner activation and draft lifecycle', () => {
         ]);
     });
 
-    it('uses the Home release ring for both artifact availability and activation admission', async () => {
+    it.each([
+        { mark: 'alpha', setting: undefined, channel: 'alpha', version: '0.3.101' },
+        { mark: 'alpha', setting: 'stable', channel: 'stable', version: '0.3.102' },
+        { mark: undefined, setting: undefined, channel: 'stable', version: '0.3.103' },
+        { mark: 'publicdev', setting: undefined, channel: 'stable', version: '0.3.104' },
+        { mark: undefined, setting: 'dev', channel: 'publicdev', version: '0.3.105' },
+    ] as const)('uses $channel for listing and activation with build $mark and setting $setting', async ({ mark, setting, channel, version }) => {
         const fixture = await activationFixture();
+        const request = { ...fixture.request, artifact: { ...fixture.request.artifact, version } };
+        const releaseUrl = `https://github.com/happier-dev/happier/releases/download/runner-v${version}`;
         const artifact = {
-            identity: {
-                product: 'happier-runner',
-                version: fixture.request.artifact.version,
-                target: 'linux-x64',
-                sha256: fixture.request.artifact.sha256,
-            },
-            channel: 'publicdev' as const,
-            url: `https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/${zipVector.artifactName}`,
-            checksumsUrl: 'https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt',
-            checksumsSignatureUrl: 'https://github.com/happier-dev/happier/releases/download/runner-v0.3.0/checksums-happier-runner-v0.3.0.txt.minisig',
+            identity: request.artifact,
+            channel,
+            url: `${releaseUrl}/happier-runner-v${version}-linux-x64.zip`,
+            checksumsUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt`,
+            checksumsSignatureUrl: `${releaseUrl}/checksums-happier-runner-v${version}.txt.minisig`,
             sizeBytes: 123,
             entries: [{ path: 'happier-runner', kind: 'file' as const, sizeBytes: 100, mode: 0o755 }],
         } satisfies VerifiedRunnerArtifactV1;
-        runnerArtifactPublicationSnapshots.write('happier-dev/happier\u0000publicdev\u00000.3.0', [artifact]);
+        runnerArtifactPublicationSnapshots.write(`happier-dev/happier\u0000${channel}\u0000${version}`, [artifact]);
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const app = await activationRouteApp({
-            ...process.env,
-            HAPPIER_SERVER_IDENTITY_ID: fixture.options.homeServerIdentityId,
-            HAPPIER_PUBLIC_RELEASE_CHANNEL: 'dev',
-        });
-        const headers = { authorization: `Bearer ${token}` };
+        vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', mark);
+        vi.stubEnv('HAPPIER_GITHUB_REPO', 'happier-dev/happier');
         vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 404 })));
+        let app: Awaited<ReturnType<typeof activationRouteApp>> | undefined;
         try {
+            app = await activationRouteApp({
+                ...process.env,
+                HAPPIER_SERVER_IDENTITY_ID: fixture.options.homeServerIdentityId,
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: setting,
+            });
+            const headers = { authorization: `Bearer ${token}` };
             const available = await app.inject({
                 method: 'GET',
-                url: '/v1/ephemeral-runners/artifacts?version=0.3.0',
+                url: `/v1/ephemeral-runners/artifacts?version=${version}`,
                 headers,
             });
             expect(available.statusCode).toBe(200);
-            expect(available.json()).toEqual({ status: 'available', artifacts: [artifact] });
+            expect.soft(available.json()).toEqual({ status: 'available', artifacts: [artifact] });
 
             const created = await app.inject({
                 method: 'POST',
                 url: '/v1/ephemeral-runners/activations',
                 headers,
-                payload: fixture.request,
+                payload: request,
             });
             expect(created.statusCode).toBe(200);
             expect(created.json()).toMatchObject({
                 status: 'created',
-                activation: { activationId: fixture.request.activationId, artifact: fixture.request.artifact },
+                activation: { activationId: request.activationId, artifact: request.artifact },
             });
         } finally {
             vi.unstubAllGlobals();
-            await app.close();
+            vi.unstubAllEnvs();
+            await app?.close();
         }
     });
 
@@ -370,7 +385,7 @@ describe('Runner activation and draft lifecycle', () => {
             import('../../../../cli/src/providers/modelManagement/runtimeServices'),
             import('../../../../cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner'),
             import('../../../../cli/src/providers/probe/agentCatalogObservation'),
-            import('../../../../cli/src/providers/probe/httpClient'),
+            import('../../../../cli/src/providers/probe/client'),
             import('../../../../cli/src/providers/probe/scheduler'),
             import('../../../../cli/src/providers/spawn/redaction'),
         ]);
@@ -430,7 +445,7 @@ describe('Runner activation and draft lifecycle', () => {
                     account, credentialRevision, failingAccessTokenFingerprint: `sha256:${'a'.repeat(64)}`,
                 } }), refreshAfterAuthFailure: outsideCatalog,
             },
-            createRedactionLease: createProviderRedactionLease,
+            createRedactionLease: () => createProviderRedactionLease({ values: [] }),
             scheduler: createProviderProbeScheduler(),
             client: createProviderProbeHttpClient({
                 resolveAddresses: async () => ['93.184.216.34'],
@@ -597,7 +612,7 @@ describe('Runner activation and draft lifecycle', () => {
             },
             displayFacts: {
                 requesterName: 'Alice Example',
-                teamName: credential.team.name,
+                credentialScope: { kind: 'team', teamId: credential.team.id, teamName: credential.team.name },
             },
         });
         await expect(resolve({
@@ -1060,6 +1075,131 @@ describe('Runner activation and draft lifecycle', () => {
         await expect(db.machine.findUnique({ where: { id: binding.machineId } }))
             .resolves.toMatchObject({ id: binding.machineId, active: false, revokedAt: expect.any(Date) });
         await expect(db.accessKey.count({ where: binding })).resolves.toBe(0);
+    });
+
+    it.each([
+        { scenario: 'temporary computer disconnected', expirePresence: false, resumed: false, stopOrdinary: false },
+        { scenario: 'temporary computer presence expired', expirePresence: true, resumed: false, stopOrdinary: false },
+        { scenario: 'Session resumed elsewhere before stale Stop', expirePresence: true, resumed: true, stopOrdinary: false },
+        { scenario: 'ordinary computer disconnected', expirePresence: false, resumed: true, stopOrdinary: true },
+    ])('handles an offline Stop when the $scenario', async ({ expirePresence, resumed, stopOrdinary }) => {
+        const fixture = await materializationFixture();
+        const { activationId, sessionId, machineId } = fixture.created.activation;
+        const accountId = fixture.account.id;
+        const binding = { accountId, sessionId, machineId };
+        expect(await materializeEphemeralRunner({
+            creatorAccountId: accountId, request: materializationRequest(fixture),
+            authentication: presentUserAuthentication, env: process.env,
+        })).toMatchObject({ status: 'materialized' });
+        const projection = await readEphemeralRunnerEndpointProjection({
+            activationId,
+            request: signRunnerEndpointProjectionProofV1({
+                payload: {
+                    v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-projection',
+                    activationId, sessionId, machineId, creatorTokenEpoch: fixture.account.tokenEpoch,
+                    launchManifestCommitment: fixture.review.launchManifestCommitment,
+                },
+                activationSecretKey: fixture.activationKey.secretKey,
+                installationSecretKey: fixture.installationKey.secretKey,
+            }),
+        });
+        if (projection.status !== 'materialized') throw new Error('Expected the endpoint runtime credential');
+        const creatorToken = await auth.createToken(accountId, undefined,
+            { signIn: { none: 'runner-stop' }, kind: 'account', authority: 'present_user' });
+        const transcript = await db.sessionMessage.create({ data: {
+            sessionId, seq: 1, messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: 'Saved reply' } },
+        } });
+
+        await initializeServerIdentityCache();
+        const app = Fastify({ logger: false });
+        const closeSockets = startSocket(app.withTypeProvider<ZodTypeProvider>());
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        const options = { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false };
+        const runner = connectSocket(origin, { ...options, auth: {
+            token: projection.runtimeToken, clientType: 'session-scoped', sessionId, machineId,
+        } });
+        const creator = connectSocket(origin, { ...options, auth: { token: creatorToken, clientType: 'user-scoped' } });
+        const connect = (socket: typeof runner) => new Promise<void>((resolve, reject) => {
+            socket.once('connect', resolve).once('connect_error', reject).connect();
+        });
+        try {
+            await Promise.all([connect(runner), connect(creator)]);
+            await expect(runner.timeout(3000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+                sessionId, mutationId: randomUUID(), snapshot: { state: 'active', activeCount: 1 },
+            })).resolves.toMatchObject({ status: 'applied' });
+            const disconnected = new Promise<void>(resolve => runner.once('disconnect', () => resolve()));
+            runner.io.engine.close();
+            await disconnected;
+            if (expirePresence) {
+                const session = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true, lastActiveAt: true } });
+                expect(session.active).toBe(true);
+                await expect(expireSessionPublisherCandidates({ candidates: [{ sessionId, observedFence: session.lastActiveAt }] }))
+                    .resolves.toMatchObject([{ status: 'expired', sessionId }]);
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
+                    .resolves.toEqual({ active: false });
+            }
+            await expect(db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { revokedAt: true } }))
+                .resolves.toEqual({ revokedAt: null });
+            expect(await db.accessKey.count({ where: binding })).toBe(1);
+
+            let stopMachineId = machineId;
+            let resumedMachineId: string | undefined;
+            const turnId = randomUUID();
+            if (resumed) {
+                const next = await db.machine.create({ data: {
+                    id: randomUUID(), accountId, installationId: randomUUID(),
+                    metadata: encodePlainMachineStoredContent({ v: 1 }),
+                    dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+                    operationProtocolCapabilitiesRevision: 1,
+                }, select: { id: true } });
+                resumedMachineId = next.id;
+                await db.accessKey.create({ data: { ...binding, machineId: next.id, data: 'test-access' } });
+                await expect(createSessionPublisherPresence().registerPublisher({
+                    socket: {}, binding: { ...binding, machineId: next.id },
+                    completeActivitySnapshot: { state: 'active', activeCount: 1 },
+                })).resolves.toMatchObject({ status: 'registered' });
+                await expect(applySessionTurnMutation({
+                    actorUserId: accountId, authentication: presentUserAuthentication,
+                    mutation: { v: 1, sessionId, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now() },
+                })).resolves.toMatchObject({ ok: true, didApply: true });
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId } })).resolves.toMatchObject({
+                    active: true, runtimeMachineTarget: { machineId: next.id }, latestTurnStatus: 'in_progress',
+                });
+                if (stopOrdinary) stopMachineId = next.id;
+            }
+
+            const result = await creator.emitWithAck(SOCKET_RPC_EVENTS.CALL, {
+                method: `${stopMachineId}:${RPC_METHODS.STOP_SESSION}`,
+                params: { sessionId }, authorization: { kind: 'session.write', sessionId },
+            });
+
+            expect(result).toMatchObject({ ok: false, effectAttempted: false });
+            if (resumed) {
+                await expect(db.session.findUniqueOrThrow({ where: { id: sessionId } })).resolves.toMatchObject({
+                    active: true, runtimeMachineTarget: { machineId: resumedMachineId },
+                    latestTurnId: turnId, latestTurnStatus: 'in_progress',
+                });
+                expect(result).toMatchObject({ errorCode: 'target_unavailable' });
+                await expect(db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { revokedAt: true } }))
+                    .resolves.toEqual({ revokedAt: null });
+                expect(await db.accessKey.count({ where: binding })).toBe(1);
+                return;
+            }
+            await expect(db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { revokedAt: true } }))
+                .resolves.toMatchObject({ revokedAt: expect.any(Date) });
+            expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.SESSION_RUNNER_ACCESS_REVOKED });
+            expect(await db.accessKey.count({ where: { machineId } })).toBe(0);
+            await expect(connect(runner)).rejects.toBeInstanceOf(Error);
+            await expect(db.sessionMessage.findUnique({ where: { id: transcript.id } })).resolves.toEqual(transcript);
+            await expect(db.session.findUnique({ where: { id: sessionId } }))
+                .resolves.toMatchObject({ active: false, archivedAt: null });
+        } finally {
+            creator.disconnect();
+            runner.disconnect();
+            await closeSockets();
+            await app.close();
+        }
     });
 
     it('acknowledges exact readiness after its lost response races materialization through the real endpoint client', async () => {
@@ -2137,7 +2277,12 @@ describe('Runner activation and draft lifecycle', () => {
         })).resolves.toEqual({ status: 'unavailable', reason: expectedReason });
     });
 
-    it.each(['plain', 'e2ee'] as const)('stores proof-bound %s endpoint facts and consents with normalized Team display facts', async (mode) => {
+    it.each([
+        { mode: 'plain', personal: false },
+        { mode: 'e2ee', personal: false },
+        { mode: 'plain', personal: true },
+        { mode: 'e2ee', personal: true },
+    ] as const)('stores proof-bound $mode endpoint facts and consents (personal: $personal)', async ({ mode, personal }) => {
         const recipientKey = tweetnacl.box.keyPair();
         const { account, request, options, activationKey, accountSigningKey } = await activationFixture(mode, recipientKey.publicKey);
         const created = await createEphemeralRunnerActivation({
@@ -2179,6 +2324,7 @@ describe('Runner activation and draft lifecycle', () => {
             async () => ({ ok: true, result: runnerOpenAiProviderProjection(application, sourceRevision) }));
         const factsUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/facts`;
         const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` };
+        const homeName = 'Studio Home';
         try {
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(404);
             expect(await claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)).toMatchObject({ status: 'claimed' });
@@ -2206,7 +2352,25 @@ describe('Runner activation and draft lifecycle', () => {
             const corrected = signRunnerEndpointFactsV1({ payload: { ...payload, content: createContent('/work/corrected-before-review') },
                 activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: corrected })).json()).toEqual({ status: 'stored', endpointFacts: corrected });
-            const readinessResource = await materializationCredentialFixture(account.id, request.activationId);
+            const lender = personal
+                ? await db.account.create({ data: { encryptionMode: 'plain', name: 'Morgan Lender' } })
+                : account;
+            const readinessResource = await materializationCredentialFixture(lender.id, request.activationId);
+            if (personal) {
+                readinessResource.resource = await db.teamCredentialResource.update({
+                    where: { id: readinessResource.resource.id },
+                    data: {
+                        teamId: null,
+                        allMembersDeliveryMode: null,
+                        accountGrants: { create: { accountId: account.id, deliveryMode: 'brokered' } },
+                    },
+                });
+            }
+            const homeOwner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+            await expect(setHomeSettings({
+                actorAccountId: homeOwner.id,
+                write: { expectedRevision: 0, values: { HAPPIER_HOME_DISPLAY_NAME: 'Studio  Home' } },
+            })).resolves.toMatchObject({ status: 'applied', projection: { revision: 1 } });
             const teamName = mode === 'plain' ? 'الفريق\u200f Alpha' : '\u200f';
             await db.team.update({ where: { id: readinessResource.team.id }, data: { name: teamName } });
             const machineContentKeyBinding = mode === 'plain' ? null : signRunnerMachineContentKeyBindingV1({
@@ -2241,11 +2405,13 @@ describe('Runner activation and draft lifecycle', () => {
                 displayFacts: {
                     v: 1 as const,
                     homeId: request.homeServerIdentityId,
-                    homeName: expectedRunnerHomeName(),
+                    homeName,
                     requesterId: account.id,
                     requesterName: 'Alice Example',
-                    teamId: readinessResource.team.id,
-                    teamName: mode === 'plain' ? 'الفريق Alpha' : readinessResource.team.id,
+                    credentialScope: personal
+                        ? { kind: 'personal', accountId: lender.id, displayName: 'Morgan Lender' } as const
+                        : { kind: 'team', teamId: readinessResource.team.id,
+                            teamName: mode === 'plain' ? 'الفريق Alpha' : readinessResource.team.id } as const,
                 },
             };
             const selectionRequest = {
@@ -2253,7 +2419,7 @@ describe('Runner activation and draft lifecycle', () => {
                 selection: {
                     kind: 'team_credential_provider_model' as const,
                     resourceId: readinessResource.resource.id,
-                    teamId: readinessResource.team.id,
+                    teamId: readinessResource.resource.teamId,
                     expectedResourceRevision: readinessResource.resource.revision,
                     agentTargetKey: review.agentTargetKey,
                     modelId: 'gpt-5',
@@ -2263,12 +2429,61 @@ describe('Runner activation and draft lifecycle', () => {
                 sourceRevision: review.credentialSelectionBinding.sourceRevision,
                 plannedSession: { primaryTeamId: null, teamVisibilityTeamIds: [] },
             };
-            const selectionResponse = await app.inject({
+            if (personal) {
+                const outsider = await activationFixture();
+                for (const actor of [lender, outsider.account]) {
+                    const token = await auth.createToken(actor.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                    expect((await app.inject({
+                        method: 'POST',
+                        url: `/v1/ephemeral-runners/activations/${request.activationId}/credential-selection`,
+                        headers: { authorization: `Bearer ${token}` },
+                        payload: selectionRequest,
+                    })).json()).toEqual({ v: 1, status: 'unavailable', reason: 'activation_unavailable' });
+                }
+                const outsideActivation = await createEphemeralRunnerActivation({
+                    creatorAccountId: outsider.account.id, request: outsider.request, authentication: presentUserAuthentication,
+                }, outsider.options);
+                if (outsideActivation.status !== 'created') throw new Error('Outsider activation setup failed');
+                const outsideInstallation = tweetnacl.sign.keyPair();
+                const outsideClaim = signRunnerClaimV1({
+                    payload: runnerClaimPayload(runnerActivationProjectionBindingV1(outsideActivation.activation), outsideInstallation),
+                    activationSecretKey: outsider.activationKey.secretKey,
+                });
+                expect(await claimEphemeralRunnerActivation({
+                    activationId: outsider.request.activationId, claim: outsideClaim,
+                }, outsider.options)).toMatchObject({ status: 'claimed' });
+                const outsideFacts = signRunnerEndpointFactsV1({
+                    payload: { ...facts.payload, claim: outsideClaim.payload, content: { t: 'plain', v: factsContent('/work/outside') } },
+                    activationSecretKey: outsider.activationKey.secretKey,
+                    installationSecretKey: outsideInstallation.secretKey,
+                });
+                const outsideUrl = `/v1/ephemeral-runners/activations/${outsider.request.activationId}`;
+                expect((await app.inject({ method: 'PUT', url: `${outsideUrl}/endpoint/facts`, payload: outsideFacts })).statusCode).toBe(200);
+                const outsiderToken = await auth.createToken(outsider.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                expect((await app.inject({
+                    method: 'POST', url: `${outsideUrl}/credential-selection`,
+                    headers: { authorization: `Bearer ${outsiderToken}` }, payload: selectionRequest,
+                })).json()).toEqual({ v: 1, status: 'unavailable', reason: 'access_removed' });
+            }
+            const selectCredential = () => app.inject({
                 method: 'POST',
                 url: `/v1/ephemeral-runners/activations/${request.activationId}/credential-selection`,
                 headers: creatorHeaders,
                 payload: selectionRequest,
             });
+            const personalGrant = { resourceId: readinessResource.resource.id, accountId: account.id };
+            if (personal) {
+                await db.teamCredentialResource.update({
+                    where: { id: readinessResource.resource.id }, data: { disclosureCeiling: 'direct_allowed' },
+                });
+                await db.teamCredentialAccountGrant.updateMany({ where: personalGrant, data: { deliveryMode: 'direct' } });
+                expect((await selectCredential()).json()).toEqual({ v: 1, status: 'unavailable', reason: 'access_removed' });
+                await db.teamCredentialAccountGrant.updateMany({ where: personalGrant, data: { deliveryMode: 'brokered' } });
+                await db.teamCredentialResource.update({
+                    where: { id: readinessResource.resource.id }, data: { disclosureCeiling: 'brokered_only' },
+                });
+            }
+            const selectionResponse = await selectCredential();
             expect(selectionResponse.statusCode).toBe(200);
             const selection = RunnerCredentialSelectionResolutionResponseV1Schema.parse(selectionResponse.json());
             expect(selection).toEqual({
@@ -2279,6 +2494,18 @@ describe('Runner activation and draft lifecycle', () => {
             });
             if (selection.status !== 'resolved') throw new Error('Expected the route to resolve the credential selection');
             await expect(db.team.findUnique({ where: { id: readinessResource.team.id } })).resolves.toMatchObject({ name: teamName });
+            if (personal) {
+                expect((await app.inject({
+                    method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/review`,
+                    headers: creatorHeaders,
+                    payload: {
+                        ...review,
+                        displayFacts: { ...review.displayFacts, credentialScope: {
+                            kind: 'personal', accountId: account.id, displayName: 'Alice Example',
+                        } },
+                    },
+                })).statusCode).toBe(400);
+            }
             const mismatchedAuthoringCommitment = encodeBase64(new Uint8Array(32).fill(44), 'base64url');
             await expect(storeRunnerActivationReview({
                 creatorAccountId: account.id,
@@ -2401,6 +2628,19 @@ describe('Runner activation and draft lifecycle', () => {
                 activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/readiness`, payload: readiness })).json())
                 .toEqual({ status: 'stored', readiness });
+            if (personal) {
+                const authorize = (custodianAccountId: string) => authorizeRunnerBrokerReadiness({
+                    custodianAccountId,
+                    resourceId: readinessResource.resource.id,
+                    request: readiness.payload.brokerReadinessRequest,
+                    authentication: presentUserAuthentication,
+                });
+                await expect(authorize(lender.id)).resolves.toMatchObject({ ok: true, readiness: { kind: 'available' } });
+                await expect(authorize(account.id)).resolves.toBeNull();
+                await db.teamCredentialAccountGrant.deleteMany({ where: personalGrant });
+                await expect(authorize(lender.id)).resolves.toMatchObject({ ok: true, readiness: { kind: 'policy_denied' } });
+                await db.teamCredentialAccountGrant.create({ data: { ...personalGrant, deliveryMode: 'brokered' } });
+            }
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: corrected })).statusCode).toBe(200);
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(409);
             expect((await app.inject({ method: 'GET', url: `/v1/ephemeral-runners/activations/${request.activationId}` })).statusCode).toBe(401);
@@ -2423,6 +2663,14 @@ describe('Runner activation and draft lifecycle', () => {
                         agentState: null,
                         dataEncryptionKey: null,
                         requestedEncryptionMode: 'plain' as const,
+                        teamCredentialBindings: [{
+                            v: 1 as const,
+                            slot: { kind: 'provider_model' as const },
+                            resourceId: selection.credentialSelectionBinding.resourceId,
+                            expectedResourceRevision: selection.credentialSelectionBinding.revision,
+                            teamId: selectionRequest.selection.teamId,
+                            deliveryMode: 'brokered' as const,
+                        }],
                     },
                     machine: { metadata: encodePlainMachineStoredContent({ v: 1 }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null },
                     accessKeyData: 'sealed-access-key',
@@ -2440,6 +2688,9 @@ describe('Runner activation and draft lifecycle', () => {
                 expect(conflict.statusCode).toBe(200);
                 expect(conflict.json()).toEqual({ status: 'conflict', reason: 'binding_mismatch' });
                 expect(await db.session.count({ where: { id: created.activation.sessionId, accountId: account.id } })).toBe(1);
+                expect(await db.sessionTeamCredentialBinding.findFirst({
+                    where: { sessionId: created.activation.sessionId, resourceId: readinessResource.resource.id },
+                })).toMatchObject({ resourceId: readinessResource.resource.id, resourceRevision: readinessResource.resource.revision });
                 expect(await db.machine.count({ where: { id: created.activation.machineId, accountId: account.id } })).toBe(1);
                 expect(await db.accessKey.count({ where: { accountId: account.id, sessionId: created.activation.sessionId, machineId: created.activation.machineId } })).toBe(1);
                 const projectionProof = signRunnerEndpointProjectionProofV1({ payload: {
@@ -2481,7 +2732,10 @@ describe('Runner activation and draft lifecycle', () => {
             }
             await app.inject({ method: 'DELETE', url: `/v1/ephemeral-runners/activations/${request.activationId}`, headers: creatorHeaders });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(404);
-        } finally { await app.close(); }
+        } finally {
+            await app.close();
+            await db.homeSettings.deleteMany({ where: { id: 'home', revision: 1 } });
+        }
     });
 
     it('projects the current signed E2EE Account binding in canonical Runner encoding', async () => {

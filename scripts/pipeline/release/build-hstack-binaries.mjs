@@ -53,6 +53,10 @@ async function main() {
     await readValidatedWindowsServiceLauncher(join(repoRoot, 'packages', 'cli-common', 'native', 'windows', 'bin', 'windows-x64', 'happier-service-launcher.exe'));
   }
 
+  // Artifact publication requires the native files declared by the Iroh workspace.
+  const { buildNodeAddon } = await import('../../../packages/iroh-native/scripts/build-node-addon.mjs');
+  await buildNodeAddon({ packageDir: join(repoRoot, 'packages', 'iroh-native') });
+
   // The hstack binary compiles against the bundled workspace copies under apps/stack/node_modules.
   // Prepare that dependency tree first so bun can resolve vendored runtime deps like zod.
   await bundleWorkspaceDeps({

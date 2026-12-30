@@ -40,9 +40,13 @@ describe('daemonServiceKinds', () => {
     }
   });
 
-  it.each([['alpha', 'unsupported'], ['nightly', 'invalid_params']])('refuses channel %s with %s', (channel, code) => {
-    expect(() => parseDaemonServiceTaskParams({ target: { kind: 'local' }, channel }))
-      .toThrow(expect.objectContaining({ code }));
+  it.each(['stable', 'dev', 'alpha'] as const)('preserves %s for the background service', channel => {
+    expect(parseDaemonServiceTaskParams({ target: { kind: 'local' }, channel }).channel).toBe(channel);
+  });
+
+  it('rejects an unknown release channel', () => {
+    expect(() => parseDaemonServiceTaskParams({ target: { kind: 'local' }, channel: 'nightly' }))
+      .toThrow(expect.objectContaining({ code: 'invalid_params' }));
   });
 
   it('runs daemon.service.status.v1 and returns the daemon service status snapshot', async () => {

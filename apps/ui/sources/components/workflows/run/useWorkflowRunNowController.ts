@@ -5,7 +5,7 @@ import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema, Workfl
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
     formatWorkflowProblemMessage,
@@ -41,8 +41,10 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import { readSessionPresetName } from '@/sync/store/useAiLaunchProfiles';
 
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerPlacement, type WorkflowRunComputerRequest, type WorkflowRunComputers, type WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 
 /**
@@ -56,6 +58,15 @@ import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type Wo
  */
 export type WorkflowRunNowState = TransientCommandState;
 
+export function withWorkflowStartVisibility(
+    source: WorkflowRunStartRequestV1['source'],
+    visibleTeamId: string | undefined,
+): WorkflowRunStartRequestV1['source'] {
+    return source.kind === 'catalog' || source.kind === 'repo' || visibleTeamId === undefined
+        || (source.kind === 'inline' && source.testStep !== undefined)
+        ? source : { ...source, visibleTeamId };
+}
+
 export type WorkflowRunNowRequest = Readonly<{
     /**
      * Explicit recovery identity (for example a held Plan's derived Run id).
@@ -68,10 +79,13 @@ export type WorkflowRunNowRequest = Readonly<{
     subject?: WorkflowRunStartRequestV1['subject'];
     /** Immutable birth relationship for a Machine created for this task. */
     managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
+    acquiredWorkflowComputer?: true;
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
     roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
+    /** Which tests of a suite run; absent is all of them. */
+    testSelection?: WorkflowRunStartRequestV1['testSelection'];
     /**
      * Run-wide runtime choice. Session is the protocol default and is omitted
      * on the wire so older/current callers retain the same canonical shape.
@@ -113,7 +127,8 @@ export type WorkflowRunNowRequest = Readonly<{
 
 /** Preparation is part of this same press, including its retained id and pending/reconciliation custody. */
 export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'> & Readonly<{
-    prepareRequest: (runId: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
+    preparation?: Pick<WorkflowRunNowRequest, 'inputs'>;
+    prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
 }>;
 
 export type WorkflowPendingRunStop = Readonly<{
@@ -167,7 +182,7 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides'
+type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
     | 'executionTarget' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
@@ -181,6 +196,7 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
         ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
         ...(request.roleOverrides === undefined ? {} : { roleOverrides: request.roleOverrides }),
+        ...(request.testSelection === undefined ? {} : { testSelection: request.testSelection }),
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'
             ? {}
             : { executionTarget: request.executionTarget }),
@@ -210,8 +226,11 @@ async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & R
 async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
     computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime) {
     const reviewed = readWorkflowRunStartInput(request);
-    const { project, input = reviewed } = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
-    const context = project === undefined && request.originSessionId === undefined ? undefined : {
+    const placement = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
+    const { project, input = reviewed } = placement;
+    const acquiredWorkflowComputer = placement.acquiredWorkflowComputer ?? request.acquiredWorkflowComputer;
+    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer ? undefined : {
+        ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
         ...(request.originSessionId === undefined ? {} : { defaultSessionId: request.originSessionId }),
         ...(project === undefined ? {} : { externalActionTarget: {
             kind: 'machine' as const,
@@ -250,6 +269,7 @@ function projectRetainedRequest(request: PreparedWorkflowRunNowRequest | null | 
 type PendingAdmission = {
     runId: string;
     request: PreparedWorkflowRunNowRequest | null;
+    preparation?: WorkflowRunNowPreparationRequest['preparation'];
     unresolved: boolean;
     computer?: WorkflowRunPendingComputer;
     approval?: DeferredActionReview;
@@ -675,9 +695,23 @@ export function useWorkflowRunNowController(
             const requestState = admissionStateFor(requestLifetime);
             requestState.refusals.delete(key);
             const intent = requestState.byIntent.get(key) ?? {};
-            const admission = (intentKey !== undefined || request.runId === undefined ? intent.admission : undefined)
-                ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId))
-                ?? { runId: request.runId ?? randomUUID(), request: null, unresolved: false };
+            const preparation = 'prepareRequest' in request ? request.preparation : undefined;
+            let retained = (intentKey !== undefined || request.runId === undefined ? intent.admission : undefined)
+                ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId));
+            let supersededRunId: string | undefined;
+            // A changed question can replace unresolved origin preparation. Once a Run has been
+            // submitted, reconciliation still owns its original request and id.
+            if (retained?.preparation && preparation && retained.request === null && !retained.stop?.requested
+                && command.stateFor(retained.runId) === 'idle'
+                && !sameStrictJsonValue(retained.preparation, preparation, { omitUndefinedObjectMembers: true })) {
+                supersededRunId = retained.runId;
+                requestState.releaseAdmission(retained, false);
+                retained = undefined;
+            }
+            const admission = retained ?? {
+                runId: (supersededRunId === undefined ? request.runId : undefined) ?? randomUUID(),
+                request: null, preparation, unresolved: false,
+            };
             if (admission.stop?.requested) return null;
             intent.admission = admission;
             const computers = intent.computers ??= new Map();
@@ -700,6 +734,7 @@ export function useWorkflowRunNowController(
             let submitted: PreparedWorkflowRunNowRequest | null = null;
             let namedMachineId: string | undefined;
             let discussionQuestionPosted = false;
+            let discussionPreparationUnresolved = false;
             const settleStart = async (result: WorkflowRunStartResultV1): Promise<WorkflowRunStartResultV1 | null> => {
                 if (!admission.stop?.requested) return result;
                 admission.unresolved = true;
@@ -715,7 +750,7 @@ export function useWorkflowRunNowController(
                         submitted = admission.request;
                         discussionQuestionPosted = 'prepareRequest' in request && submitted.input.origin?.kind === 'discussion';
                     } else {
-                        const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId) : request;
+                        const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId, supersededRunId) : request;
                         discussionQuestionPosted = 'prepareRequest' in request && prepared.origin?.kind === 'discussion';
                         namedMachineId = prepared.project && 'machineId' in prepared.project ? prepared.project.machineId : undefined;
                         submitted = await prepareWorkflowRunNowRequest({
@@ -756,7 +791,13 @@ export function useWorkflowRunNowController(
                     return await settleStart(result);
                 },
                 recoverUnknownOutcome: {
-                    isUnknown: (error) => !admission.stop?.requested && isUnknownWorkflowStartError(error),
+                    isUnknown: (error) => {
+                        if (admission.stop?.requested || !isUnknownWorkflowStartError(error)) return false;
+                        const details = error instanceof WorkflowActionError ? error.rawDetails : null;
+                        discussionPreparationUnresolved = submitted === null && !!details && typeof details === 'object'
+                            && 'origin' in details && details.origin === 'discussion';
+                        return !discussionPreparationUnresolved;
+                    },
                     reconcile: async (lifetime) => {
                         admission.unresolved = true;
                         if (submitted === null) throw unresolvedAdmission();
@@ -789,24 +830,26 @@ export function useWorkflowRunNowController(
                     ? { isInvocationCurrent: request.isInvocationCurrent }
                     : {}),
                 onError: async (error) => {
-                    if (!canPresentRefusal()) return;
+                    // An alert names its own problem, so a start pressed after this one doesn't silence it.
+                    const alerts = request.refusal !== 'inline' && requestLifetime.isCurrent() && request.isInvocationCurrent?.() !== false;
+                    if (!alerts && !canPresentRefusal()) return;
                     if (error instanceof WorkflowActionError && (error.rawCode === 'approval_canceled' || error.rawCode === 'cancelled')) return;
                     if (admission.stop?.requested) {
                         reportWorkflowStopFailure(runId, error);
                         return;
                     }
-                    // The Automation formatter knows no workflow code, so every
-                    // admission refusal — no access, a conflicting rejoin, a
-                    // definition that needs repair — read as one generic sentence.
                     const machineId = submitted?.context?.externalActionTarget?.machineId;
                     const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
                     const machineName = machine ? getMachineDisplayName(machine) : null;
                     const described = nameMissingAgentProblem(resolveWorkflowProblemPresentation(
-                        admission.unresolved ? unresolvedAdmission() : error, undefined, { machineName }),
+                        admission.unresolved ? unresolvedAdmission() : error, undefined, {
+                            machineName,
+                            readPresetName: profileId => readSessionPresetName(getProfileCatalogSnapshot(requestLifetime.scope), profileId),
+                        }),
                     { name: machineName, canManage: canManageMachine(machine) });
                     // A computer a preset or pool gave this start stays on after the refusal, so the person can reach it.
                     const page = described.repair === 'agent_setup' ? 'agents' as const : undefined;
-                    const problem: WorkflowProblemPresentation = machineId && (page || machineId !== namedMachineId && !admission.unresolved) ? { ...described,
+                    const problem: WorkflowProblemPresentation = machineId && (page || described.startRecovery === 'choose_own_machine' || machineId !== namedMachineId && !admission.unresolved) ? { ...described,
                         // Another place gets a computer of its own, so the person hears about the one this start got from its preset.
                         ...(!page && [...computers.values()].some(computer => computer.managedId)
                             ? { message: `${described.message} ${t('workflows.start.computerStaysOn')}` } : {}),
@@ -814,7 +857,11 @@ export function useWorkflowRunNowController(
                             target: { serverId: requestLifetime.scope.serverId, machineId },
                             ...(page ? { page, agentId: described.missingAgentId } : {}) } } : described;
                     if (request.refusal === 'inline') {
-                        requestState.refusals.set(key, discussionQuestionPosted && !admission.unresolved ? {
+                        const approval = error instanceof WorkflowActionError ? error.approval : undefined;
+                        requestState.refusals.set(key, approval && !admission.unresolved ? {
+                            ...problem,
+                            approval: { artifactId: approval.artifactId, serverId: requestLifetime.scope.serverId },
+                        } : discussionQuestionPosted && !admission.unresolved ? {
                             ...problem,
                             message: t('session.collaboration.discussion.controls.questionPostedStartFailed', { reason: problem.message }),
                         } : problem);
@@ -835,7 +882,7 @@ export function useWorkflowRunNowController(
             }
             // A duplicate press returns null while the first is still pending;
             // only acceptance, a definitive refusal or retired scope releases its id.
-            if (didSubmit && !admission.unresolved && state !== 'submitting' && state !== 'reconciling') {
+            if (didSubmit && !discussionPreparationUnresolved && !admission.unresolved && state !== 'submitting' && state !== 'reconciling') {
                 requestState.releaseAdmission(admission, accepted);
             } else if (admission.stop?.requested) {
                 requestState.publish(key);

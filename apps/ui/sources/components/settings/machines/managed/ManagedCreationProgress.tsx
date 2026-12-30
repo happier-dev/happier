@@ -22,25 +22,39 @@ import { ManagedMachineStateRow, type ManagedLifecycleHandlers } from './Managed
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { nativeIdentityLines } from './managedMachineDisplay';
 import { currentManagedCreationOperation, resolveManagedInstallationRecovery, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, resolveManagedSetupMainStep, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
-import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
+import { describeManagedLifecycleState, managedLifecycleActionLabel, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedObservationDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
-import { MachineSignInAction, MachineSignInFailureLine, type MachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation,
+    type MachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import type { InboxMachineSignInItem } from '@/components/inbox/inboxItems';
 import { confirmSshHostKey } from '@/components/ssh/SshHostKeyTrustSheet';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+
+function InstallationRow(props: Readonly<{
+    signIn?: InboxMachineSignInItem;
+    confirmSignIn?: Parameters<typeof useMachineSignInConfirmation>[1];
+    children: (confirmation: MachineSignInConfirmation | undefined) => React.ReactNode;
+}>) {
+    const confirmation = useMachineSignInConfirmation(props.signIn?.openTarget, props.confirmSignIn);
+    return props.children(props.signIn ? confirmation : undefined);
+}
 
 /** Only durable allocation/enrollment observations; task stages are supplied by their operation owner. */
 export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachineFullV1; handlers?: ManagedLifecycleHandlers;
     provider?: string;
+    startRefusalRecovery?: React.ReactNode;
     providerAvailable?: boolean;
     /** The provider's mark, so the resource row reads as what it is. */
     mark?: React.ReactNode;
     /** The controller's name and presence: an offline one is what an unsubmitted creation waits on. */
     controller?: Readonly<{ name: string; online: boolean }>;
+    deletionController?: ManagedCreationContext['deletionController'];
+    offersMove?: boolean;
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
     /** D53: Setup recovers on this same enrolled machine. */
@@ -51,7 +65,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
     /** The Home's own record that this computer waits for the person's sign-in, answered as on its Inbox row. */
-    signIn?: MachineSignInConfirmation;
+    signIn?: InboxMachineSignInItem;
+    confirmSignIn?: Parameters<typeof useMachineSignInConfirmation>[1];
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
     title?: string;
     /** Opens the exact Ask the shared executor holds this operation on (Inbox). */
@@ -72,6 +87,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const { machine } = props;
     const name = props.title ?? machine.launch.name;
     const state = managedCreationState(machine, { controller: props.controller, provider: props.provider,
+        deletionController: props.deletionController, offersMove: props.offersMove,
         providerAvailable: props.providerAvailable, operation: props.operation, enrolledMachine: props.enrolledMachine,
         asleepWake: props.asleepWake, startWaiting: props.startWaiting, deleteRefusal: props.deleteRefusal });
     const lifecycle = describeManagedLifecycleState(state);
@@ -128,7 +144,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
         && !isManagedInstallNotedOnConnectedGuest(machine, props.enrolledMachine?.online)
         && (!operation || observation.observedAt > operationTime) ? observation : null;
     const error = !prompt && !heldAsk && !newerObservation ? operation?.snapshot.error : undefined;
-    const observationDiagnostic = !props.hasCheckFailure && newerObservation && (newerObservation.reason || newerObservation.nativeCause || newerObservation.carrierFailure) ? newerObservation : null;
+    const reportsAbsence = state.kind === 'absent' && newerObservation?.reason === 'native_resource_absent';
+    const observationDiagnostic = !props.hasCheckFailure && !reportsAbsence && newerObservation
+        && (newerObservation.reason || newerObservation.nativeCause || newerObservation.carrierFailure) ? newerObservation : null;
     const checkRefusal = machine.workspaceAttachment && observationDiagnostic?.reason
         ? resolveActionExecutionFailureMessage({ ok: false, errorCode: observationDiagnostic.reason },
             t('managedMachines.inspect.checkFailed'), { closedCodesOnly: true }) : null;
@@ -165,7 +183,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const staleRead = props.staleRead;
     // A failure that can't be retried yet carries Check now itself; the freshness row must not offer it twice.
     const failureChecks = Boolean(failure && !stateRowChecks && !(canRetryInstallation && props.handlers?.reinstall) && checkNow);
-    const observationChecks = !(stateRowChecks || failureChecks || !checkNow || machine.enrolledMachineId && !failure);
+    const observationChecks = !(stateRowChecks || failureChecks || !checkNow
+        || machine.enrolledMachineId && props.enrolledMachine !== null && !failure);
     // "Deleted at" is that same observation, so its time isn't said twice.
     const saysWhen = state.kind === 'absent' && state.deletedAt !== undefined && !staleRead;
     const observationRow = !saysWhen && (machine.observation || staleRead) ? <Item testID="managed-machine.observation" mode="info" showChevron={false}
@@ -190,8 +209,11 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const installationRetry = canRetryInstallation && props.handlers?.reinstall ?
         <RoundButton title={installationActionLabel} display="secondary" size="small"
             testID="managed-machine.installation-retry" onPress={props.handlers.reinstall} /> : undefined;
+    const createAnother = operationTells && lifecycle.actions.includes('createAnother') ? props.handlers?.createAnother : undefined;
     const failureAction = canRetryInstallation && props.handlers?.reinstall ? { label: installationActionLabel,
         onPress: props.handlers.reinstall, testID: 'managed-machine.installation-retry' }
+        : createAnother ? { label: managedLifecycleActionLabel('createAnother', props.provider),
+            onPress: createAnother, testID: 'managed-machine.progress:createAnother' }
         : checkNow && !stateRowChecks ? { label: t('managedMachines.inspect.checkNow'), onPress: checkNow,
             testID: 'managed-machine.installation-check', busy: props.checking === true } : undefined;
     const reviewHeldApproval = operationCard && !failure && heldAsk && props.reviewApproval
@@ -219,10 +241,11 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             {failedOperation ? <FailedInstallationCard operation={failedOperation} title={failure.title} detail={cardDetail}
                 action={failureAction} /> : <SurfaceStateCard kind="error" size="details" layout="inline" title={failure.title}
                 diagnosticCode={cardDetail} testID="managed-machine.installation-error" action={failureAction} />}
-        </SectionContentRow> : <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
+        </SectionContentRow> : <InstallationRow key={props.signIn?.key} signIn={props.signIn} confirmSignIn={props.confirmSignIn}>
+            {signIn => <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
             subtitle={recoveryRow ? recoverySubtitle : prompt ? promptMessage
-            : props.signIn?.failure ? <MachineSignInFailureLine failure={props.signIn.failure} testID="managed-machine.sign-in.failure" />
-            : props.signIn && props.signIn.phase !== 'confirmed' || heldAsk ? t('approvals.waitingForYou')
+            : signIn?.failure ? <MachineSignInFailureLine failure={signIn.failure} testID="managed-machine.sign-in.failure" />
+            : signIn && signIn.phase !== 'confirmed' || heldAsk ? t('approvals.waitingForYou')
             : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line}
             mode="info" showChevron={false} testID="managed-machine.installation" subtitleLines={prompt || recoveryRow ? 0 : undefined}
             accessoryLayout={prompt && props.answerPrompt ? 'adaptive' : undefined}
@@ -237,8 +260,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                     testID="managed-machine.installation-prompt-decline" onPress={() => props.answerPrompt?.(false)} />
                 <RoundButton title={t('common.continue')} size="small"
                     testID="managed-machine.installation-prompt-approve" onPress={() => props.answerPrompt?.(true)} />
-            </View> : props.signIn && props.signIn.phase !== 'failed'
-                ? <MachineSignInAction confirmation={props.signIn} testID="managed-machine.sign-in" /> : installationRetry} />}
+            </View> : signIn && signIn.phase !== 'failed'
+                ? <MachineSignInAction confirmation={signIn} testID="managed-machine.sign-in" /> : installationRetry} />}
+        </InstallationRow>}
         {operationTells && !recoveryRow && !foldedObservation ? observationRow : null}
     </> : null;
     const operationGroup = operationRows ? <ItemGroup>{operationRows}</ItemGroup> : null;
@@ -252,16 +276,18 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             testID="managed-machine.progress" /> : null}
         {stateRow && !lifecycle.banner ? <ItemGroup>
             {/* The page header already names the machine: an ended or canceled one's row leads with its state word. */}
-            <ManagedMachineStateRow name={lifecycle.word ?? name}
+            <ManagedMachineStateRow name={state.kind === 'deleting' ? name : lifecycle.word ?? name}
                 mark={props.mark ?? <Icon name="desktop" />}
                 state={state} provider={props.provider} handlers={props.handlers ?? {}}
                 pendingAction={props.starting ? 'start' : props.checking ? 'checkNow' : undefined}
                 // A joined machine's header already says its power word (`managedMachineHeaderPresence`).
                 leadWithLine={Boolean(machine.enrolledMachineId)}
                 {...(asOfOnStateRow ? { asOf: asOfOnStateRow } : {})}
-                {...(mayBill && machine.allocation !== 'confirmed-absent' && (machine.allocation === 'may-exist' || machine.cleanup)
+                {...(mayBill && !(state.kind === 'deleting' && state.notStarted)
+                    && machine.allocation !== 'confirmed-absent' && (machine.allocation === 'may-exist' || machine.cleanup)
                     ? { consequence: t('managedMachines.creation.mayBill') } : {})}
                 ended={machine.allocation === 'confirmed-absent'} testID="managed-machine.progress" />
+            {props.startRefusalRecovery}
             {/* Without an operation to report, the install is a step of this same resource, not a second copy of its row. */}
             {installationRetryOnly && !failure ? <Item title={recoveryLine ?? t('managedMachines.creation.install')}
                 subtitle={recoveryHelp ?? undefined} subtitleLines={0} mode="info" showChevron={false}
@@ -314,7 +340,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
 }
 
 /**
- * A failed install, in the app's words with its recovery (Retry, else Check now), and Investigate beside it (D5): it
+ * A failed install, in the app's words with its recovery and Investigate beside it (D5): it
  * hands this exact operation to configured Triage through the Account's one investigation owner.
  */
 function FailedInstallationCard(props: Readonly<{
@@ -328,7 +354,6 @@ function FailedInstallationCard(props: Readonly<{
         operation: { serverId, machineId: snapshot.scope.machineId, operationId: snapshot.operationId } }),
     [serverId, snapshot.scope.machineId, snapshot.operationId]);
     return <>
-        {/* Retry when the failed install is confirmed; Check now re-reads unavailable history. */}
         <AttentionBanner tone="danger" title={props.title} testID="managed-machine.installation-error"
             details={props.detail ? [props.detail] : undefined}
             action={props.action ? { label: props.action.label, onPress: () => { void props.action?.onPress(); },
@@ -339,7 +364,7 @@ function FailedInstallationCard(props: Readonly<{
 }
 
 /** Creation states an install task's own stage already says; anything that blocks or may bill still speaks. */
-const QUIET_UNDER_OPERATION: ReadonlySet<ManagedLifecycleState['kind']> = new Set(['resourceReady', 'creating', 'creationWaiting', 'notCreated']);
+const QUIET_UNDER_OPERATION: ReadonlySet<ManagedLifecycleState['kind']> = new Set(['resourceReady', 'creating', 'creationWaiting', 'notCreated', 'joining']);
 const STATE_FROM_OPERATION: ReadonlySet<ManagedLifecycleState['kind']> = new Set(['busy', 'draining', 'activityUnknown']);
 
 /** A flat native value reads as one fact per line; anything nested keeps its JSON on that line. */

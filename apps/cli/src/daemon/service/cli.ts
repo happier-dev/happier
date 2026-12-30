@@ -6,22 +6,25 @@ import { spawnBackgroundSync } from '@happier-dev/cli-common/process';
 import { spawnSync } from 'node:child_process';
 
 import { happierHomeDirsMatch } from '@/daemon/ownership/happierHomeDirComparableKey';
-import { configuration, reloadConfiguration } from '@/configuration';
+import { configuration } from '@/configuration';
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { readSettings, readStoredCredentials } from '@/persistence';
-import { getActiveServerProfile, upsertServerProfileByUrl } from '@/server/serverProfiles';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { getActiveServerProfile, previewServerProfileUpsertByUrl, upsertServerProfileByUrl } from '@/server/serverProfiles';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { runWithResolvedServerSelection } from '@/server/serverSelection';
 import { isBun } from '@/utils/runtime';
 import { buildMissingLocalRelayError, resolveLocalRelay } from '@/utils/localRelay';
 import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolveJavaScriptRuntimeExecutable';
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { defaultNameFromUrl, defaultWebappUrlFromServerUrl } from '@/cli/commands/server/commandUtilities';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
-import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, runDaemonServiceCommands, runDaemonServiceStopCommands } from './apply';
+import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, assertUserServiceManagerAvailable, runDaemonServiceCommands, runDaemonServiceStopCommands } from './apply';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildServiceCommandEnv,
   isWindowsScheduledTaskLauncherActionExpected,
   parseWindowsScheduledTaskStatusPowerShellJson,
+  readWindowsScheduledTaskStatuses,
   splitQualifiedWindowsScheduledTaskName,
   runWindowsScheduledTaskQuery,
   validateWindowsServiceLauncherPe,
@@ -37,6 +40,7 @@ import {
   parseDaemonServiceAutostartMode,
   type DaemonServiceAutostartMode,
   resolveDaemonServiceLaunchdLabel,
+  resolveDaemonServiceSystemdUnitLabel,
   planDaemonServiceInstall,
   planDaemonServiceLifecycle,
   planDaemonServiceUninstall,
@@ -63,6 +67,7 @@ import { resolveLinuxSystemUserPaths } from './resolveLinuxSystemUserPaths';
 import { getReleaseRingCatalogEntry, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveDaemonServiceNamespace } from '@happier-dev/cli-common/service';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { readHappierHomeDirOverride } from '@happier-dev/cli-common/path/homeDirPath';
 import {
   DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
   resolveManagedCliReleaseChannelSync,
@@ -77,7 +82,7 @@ import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFail
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
 import { isInstalledDaemonServiceForHappierHome, isValidInstalledDaemonServiceFile, readInstalledDaemonServiceLauncher, resolveInstalledDaemonServiceDefinitionPath } from './discoverInstalledDaemonServiceEntries';
 import { readInstalledDaemonServiceAutostartMode, readInstalledDaemonServiceInstallOptions, readInstalledDaemonServiceManagedBy } from './discoverInstalledDaemonServiceEntries';
-import { readBackgroundServiceStartupFailure, readBackgroundServiceAutostartMode, readBackgroundServiceHealth } from './readBackgroundServiceHealth';
+import { isRunningEnabledLinuxUserService, readBackgroundServiceStartupFailure, readBackgroundServiceAutostartMode, readBackgroundServiceHealth } from './readBackgroundServiceHealth';
 import { resolveDaemonServiceDiscoveryTargets } from './resolveDaemonServiceDiscoveryTargets';
 import type { DaemonServiceInstallStrategy } from './daemonInstallConflict';
 import { assertDaemonServiceModeSupported } from './assertDaemonServiceModeSupported';
@@ -108,6 +113,7 @@ import {
 import { resolveDarwinServiceStartMode } from './darwinStartMode';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 async function evaluateCurrentDaemonOwner(expectedReleaseRing?: PublicReleaseRingId): Promise<DaemonOwnerEvaluation> {
   const ownership = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
@@ -611,6 +617,19 @@ type WindowsLaunchDiagnostics = Readonly<{
   launcherDiagnosticLogPath: string;
 }>;
 
+function readWindowsScheduledTaskStatus(qualifiedTaskName: string, deadlineMs?: number) {
+  const result = runWindowsScheduledTaskQuery('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    buildReadWindowsScheduledTaskStatusPowerShellCommand(splitQualifiedWindowsScheduledTaskName(qualifiedTaskName)),
+  ], deadlineMs);
+  if (result.error || result.status !== 0) return null;
+  return parseWindowsScheduledTaskStatusPowerShellJson(String(result.stdout ?? ''));
+}
+
 function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics & Readonly<{
   definitionPath: string;
   deadlineMs?: number;
@@ -620,17 +639,7 @@ function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics
   } catch {
     return false;
   }
-  const { taskName, taskPath } = splitQualifiedWindowsScheduledTaskName(params.taskName);
-  const result = runWindowsScheduledTaskQuery('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-Command',
-    buildReadWindowsScheduledTaskStatusPowerShellCommand({ taskName, taskPath }),
-  ], params.deadlineMs);
-  if (result.error || result.status !== 0) return false;
-  const status = parseWindowsScheduledTaskStatusPowerShellJson(String(result.stdout ?? ''));
+  const status = readWindowsScheduledTaskStatus(params.taskName, params.deadlineMs);
   return Boolean(status?.exists && isWindowsScheduledTaskLauncherActionExpected({
     taskToRun: status.taskToRun,
     launcherPath: params.launcherPath,
@@ -1070,14 +1079,18 @@ export function resolveDaemonServiceCliRuntimeFromEnv(options: Readonly<{
         runtimeTarget.nodePath,
       ],
     }).ringId;
+  const homeDirOverride = readHappierHomeDirOverride(processEnv, channel);
+  const defaultTargetHome = join(userHomeDir, getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier');
   const happierHomeDir = channel === 'alpha'
-    ? explicitHappierHomeDir || (processEnv.HAPPIER_HOME_DIR?.trim()
-      ? expandHomeDirPath(processEnv.HAPPIER_HOME_DIR, processEnv)
-      : join(userHomeDir, getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier'))
+    ? explicitHappierHomeDir || (homeDirOverride
+      ? expandHomeDirPath(homeDirOverride, processEnv)
+      : defaultTargetHome)
     : systemUserPaths?.happierHomeDir
       || explicitHappierHomeDir
       || (shouldPreferSudoInvokerHappierHomeDir ? sudoInvokerUserPaths?.happierHomeDir : null)
-      || configuration.happyHomeDir;
+      || (channel === configuration.publicReleaseRing
+        ? configuration.happyHomeDir
+        : homeDirOverride ? resolveCliHappyHomeDir(processEnv, channel) : defaultTargetHome);
 
   return {
     platform,
@@ -1125,13 +1138,51 @@ function assertInstalledDaemonServiceHome(
   deadlineMs?: number,
 ): string {
   const installedPath = resolveInstalledDaemonServiceDefinitionPath({ platform: runtime.platform, path: paths.installedPath, taskName: paths.taskName, deadlineMs });
-  const definition = { platform: runtime.platform, path: installedPath, expectedLabel: paths.label };
-  if ((isValidInstalledDaemonServiceFile(definition)
-      || (runtime.platform === 'win32' && installedPath !== paths.installedPath))
-    && !isInstalledDaemonServiceForHappierHome({ ...definition, happierHomeDir: runtime.happierHomeDir })) {
-    throw Object.assign(new Error(`foreign_home_service: Background service ${paths.label} belongs to another or unknown Happier home; refusing to ${action} it.`), { code: 'foreign_home_service' });
-  }
+  assertDaemonServiceRemovalOrLifecycleHome(runtime, installedPath, paths.label, action, runtime.platform === 'win32' && installedPath !== paths.installedPath);
   return installedPath;
+}
+
+function assertDaemonServiceRemovalOrLifecycleHome(
+  runtime: Pick<DaemonServiceCliRuntime, 'platform' | 'happierHomeDir'>,
+  installedPath: string,
+  label: string,
+  action: 'start' | 'stop' | 'restart' | 'uninstall',
+  requireOwnershipEvidence: boolean,
+): void {
+  const definition = { platform: runtime.platform, path: installedPath, expectedLabel: label };
+  if ((isValidInstalledDaemonServiceFile(definition)
+      || requireOwnershipEvidence)
+    && !isInstalledDaemonServiceForHappierHome({ ...definition, happierHomeDir: runtime.happierHomeDir })) {
+    throw Object.assign(new Error(`foreign_home_service: Background service ${label} belongs to another or unknown Happier home; refusing to ${action} it.`), { code: 'foreign_home_service' });
+  }
+}
+
+export async function uninstallSelectedDaemonService(
+  runtime: Pick<DaemonServiceCliRuntime, 'platform' | 'uid' | 'userHomeDir' | 'happierHomeDir'>,
+  entry: DaemonServiceListEntry,
+): Promise<void> {
+  const mode = entry.mode ?? 'user';
+  assertDaemonServiceUninstallPrivileges(runtime.platform, mode);
+  assertDaemonServiceRemovalOrLifecycleHome(runtime, entry.path, entry.label, 'uninstall', true);
+  await (await import('./installer')).uninstallDaemonService({
+    platform: runtime.platform,
+    uid: runtime.uid ?? undefined,
+    userHomeDir: runtime.userHomeDir,
+    happierHomeDir: runtime.happierHomeDir,
+    mode,
+    channel: entry.releaseChannel,
+    targetMode: entry.targetMode,
+    instanceId: entry.serverId,
+    installedPath: entry.path,
+    runCommands: true,
+    commandFailureMode: 'strict',
+  });
+}
+
+function assertDaemonServiceUninstallPrivileges(platform: SupportedPlatform, mode: DaemonServiceMode): void {
+  if (platform === 'linux' && mode === 'system' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    throw new Error('Root privileges are required for system mode service uninstall');
+  }
 }
 
 /** Desktop status records an actual consumer, independent of Login Items attribution. */
@@ -1145,8 +1196,16 @@ export async function recordDesktopDaemonServiceUse(bundleId: string): Promise<v
   }
 }
 
-async function resolveExpectedDaemonServiceRuntimeTarget(runtime: DaemonServiceCliRuntime) {
+async function resolveExpectedDaemonServiceRuntimeTarget(
+  runtime: DaemonServiceCliRuntime,
+  installedLinuxUserDefinitionPath?: string,
+): ReturnType<typeof resolveDaemonServiceInstallRuntimeTarget> {
+  const fallbackRuntimeTarget = { nodePath: runtime.nodePath, entryPath: runtime.entryPath };
   return await resolveDaemonServiceInstallRuntimeTarget({
+    installedLinuxUserService: installedLinuxUserDefinitionPath ? {
+      launcher: readInstalledDaemonServiceLauncher({ platform: 'linux', path: installedLinuxUserDefinitionPath }),
+      fallbackRuntimeTarget,
+    } : undefined,
     allowBootstrap: false,
     currentExecPath: runtime.nodePath,
     explicitNodePath: process.env.HAPPIER_DAEMON_SERVICE_NODE_PATH,
@@ -1157,7 +1216,7 @@ async function resolveExpectedDaemonServiceRuntimeTarget(runtime: DaemonServiceC
       ...process.env,
       HAPPIER_HOME_DIR: runtime.happierHomeDir,
     },
-  }).catch(() => ({ nodePath: runtime.nodePath, entryPath: runtime.entryPath }));
+  }).catch(() => fallbackRuntimeTarget);
 }
 
 export async function resolveDaemonServiceListEntries(
@@ -1200,14 +1259,15 @@ export async function resolveDaemonServiceListEntries(
     return resolvedEntries;
   }
 
-  const expectedDefaultRuntimeTarget = await resolveExpectedDaemonServiceRuntimeTarget({
-    ...runtime,
-    targetMode: 'default-following',
-  });
   const installedDefaultTarget = resolvedEntries.find((entry) => (
     entry.targetMode === 'default-following'
     && entry.releaseChannel === runtime.channel
   ));
+  const expectedDefaultRuntimeTarget = await resolveExpectedDaemonServiceRuntimeTarget({
+    ...runtime,
+    targetMode: 'default-following',
+  }, runtime.platform === 'linux' && options.mode === 'user' && installedDefaultTarget?.mode === 'user'
+    ? installedDefaultTarget.path : undefined);
 
   const expectedDefaultPlan = planDaemonServiceInstall({
     platform: runtime.platform,
@@ -1288,22 +1348,15 @@ function mapDaemonServiceListEntriesToInventory(
     return resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode);
   };
 
-  const resolveOwnerComparableLabelsForEntry = (entry: DaemonServiceListEntry): readonly string[] => {
-    const labels = new Set<string>();
-    const explicitLabel = String(entry.label ?? '').trim();
-    if (explicitLabel) {
-      labels.add(explicitLabel);
-    }
-    labels.add(resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode));
-    return [...labels];
-  };
+  const ownerCandidates = activeServiceLabel
+    ? entries.filter((entry) => entry.installed && resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel))
+    : [];
+  const activeOwnerEntry = ownerCandidates.length === 1 ? ownerCandidates[0] : undefined;
 
-  const isEntryCurrentActiveOwner = (entry: DaemonServiceListEntry): boolean => {
-    if (activeServiceLabel.length === 0) {
-      return false;
-    }
-    return resolveOwnerComparableLabelsForEntry(entry).includes(activeServiceLabel);
-  };
+  const windowsTaskNames = entries
+    .filter((entry) => entry.platform === 'win32' && entry.installed && entry !== activeOwnerEntry)
+    .map((entry) => entry.label);
+  const windowsTaskStatuses = readWindowsScheduledTaskStatuses(windowsTaskNames, { deadlineMs: options.deadlineMs });
 
   const resolveConfiguredCliVersionForEntry = (entry: DaemonServiceListEntry): string | null => {
     const installedPath = String(entry.path ?? '').trim();
@@ -1363,13 +1416,18 @@ function mapDaemonServiceListEntriesToInventory(
   };
 
   const resolveRunningStateForEntry = (entry: DaemonServiceListEntry): boolean => {
-    if (isEntryCurrentActiveOwner(entry)) {
+    if (entry === activeOwnerEntry) {
       return true;
     }
 
     if (!entry.installed) {
       return false;
     }
+    if (entry.platform === 'win32') {
+      const result = windowsTaskStatuses.get(entry.label);
+      return result !== undefined && 'status' in result && result.status.active;
+    }
+
     const timeout = options.deadlineMs === undefined ? runningStateTimeoutMs : Math.min(runningStateTimeoutMs, options.deadlineMs - Date.now());
     if (timeout <= 0) return false;
 
@@ -1430,31 +1488,6 @@ function mapDaemonServiceListEntriesToInventory(
       }
     }
 
-    if (entry.platform === 'win32') {
-      const taskName = resolveWindowsDaemonTaskName({
-        instanceId: entry.serverId,
-        channel: entry.releaseChannel,
-        targetMode: entry.targetMode,
-      });
-      const args = ['/Query', '/TN', taskName, '/FO', 'LIST', '/V'];
-      try {
-        const res = spawnBackgroundSync('schtasks', args, {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          timeout,
-          env: buildServiceCommandEnv({ cmd: 'schtasks', args, env: process.env }),
-        });
-        const out = `${res.stdout ? String(res.stdout) : ''}${res.stderr ? String(res.stderr) : ''}`
-          .trim()
-          .toLowerCase();
-        if ((res.status ?? 1) !== 0 || !out) {
-          return false;
-        }
-        return /(^|\n)\s*status:\s*running(\r?\n|$)/u.test(out);
-      } catch {
-        return false;
-      }
-    }
-
     return false;
   };
 
@@ -1473,16 +1506,22 @@ function mapDaemonServiceListEntriesToInventory(
     verification: entry.verification,
     running: resolveRunningStateForEntry(entry),
     configuredCliVersion: resolveConfiguredCliVersionForEntry(entry),
-    runningCliVersion: (() => {
-      if (!activeOwnerCliVersion || activeServiceLabel.length === 0) {
-        return null;
-      }
-      if (isEntryCurrentActiveOwner(entry)) {
-        return activeOwnerCliVersion;
-      }
-      return null;
-    })(),
+    runningCliVersion: entry === activeOwnerEntry ? activeOwnerCliVersion : null,
   }));
+}
+
+export function resolveDaemonServiceOwnerLabels(entry: Pick<DaemonServiceListEntry, 'platform' | 'label' | 'serverId' | 'releaseChannel' | 'targetMode'>): readonly string[] {
+  const { platform, label, serverId, releaseChannel, targetMode } = entry;
+  if (platform === 'darwin') return [label];
+
+  // systemd and Task Scheduler publish a launchd-style daemon label. Only the
+  // corresponding native service may claim it, even when legacy services share its scope.
+  const canonicalLabel = platform === 'win32'
+    ? resolveWindowsDaemonTaskName({ instanceId: serverId, channel: releaseChannel, targetMode })
+    : resolveDaemonServiceSystemdUnitLabel(serverId, releaseChannel, targetMode);
+  return label === canonicalLabel
+    ? [label, resolveDaemonServiceLaunchdLabel(serverId, releaseChannel, targetMode)]
+    : [label];
 }
 
 export async function resolveDaemonServiceInventoryEntries(params: Readonly<{
@@ -1510,18 +1549,10 @@ export async function resolveDaemonServiceInventoryEntries(params: Readonly<{
   });
 }
 
-/**
- * When `--local-relay` is passed to `service install`, resolve the current
- * channel's local relay URL and ensure it's the active server profile before
- * the install runs (install uses the active profile to bake `HAPPIER_ACTIVE_SERVER_ID`
- * for pinned services, or as the default-follow target for default-following).
- *
- * Returns the argv with `--local-relay` stripped.
- */
-async function handleLocalRelayFlag(params: Readonly<{
+async function resolveLocalRelayInstallSelection(params: Readonly<{
   argv: readonly string[];
   json: boolean;
-}>): Promise<void> {
+}>) {
   if (!params.argv.includes('--local-relay')) {
     return;
   }
@@ -1533,17 +1564,22 @@ async function handleLocalRelayFlag(params: Readonly<{
     console.log(`  (local relay on ${match.channel} channel: ${match.url})`);
   }
   const activeBefore = await getActiveServerProfile({ required: false });
-  const needsActivate = !activeBefore || activeBefore.id === 'cloud'
-    || (activeBefore.serverUrl !== match.url && activeBefore.localServerUrl !== match.url);
-  if (needsActivate) {
-    await upsertServerProfileByUrl({
-      name: defaultNameFromUrl(match.url),
-      serverUrl: match.url,
-      webappUrl: defaultWebappUrlFromServerUrl(match.url),
-      use: true,
-    });
-    reloadConfiguration();
-  }
+  if (activeBefore && activeBefore.id !== 'cloud'
+    && (activeBefore.serverUrl === match.url || activeBefore.localServerUrl === match.url)) return;
+  const profile = {
+    name: defaultNameFromUrl(match.url),
+    serverUrl: match.url,
+    webappUrl: defaultWebappUrlFromServerUrl(match.url),
+    use: true,
+  };
+  const { id, localServerUrl } = await previewServerProfileUpsertByUrl(profile);
+  return {
+    selection: {
+      homeTarget: await resolveCliHomeTarget({ kind: 'https_url', url: match.url }),
+      activeServerId: id, serverUrl: match.url, localServerUrl, webappUrl: profile.webappUrl,
+    },
+    activate: () => upsertServerProfileByUrl(profile),
+  };
 }
 
 export async function runDaemonServiceCliCommand(params: Readonly<{
@@ -1562,6 +1598,11 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
   const ownershipDeadlineMs = flags.waitTimeoutMs === null ? undefined : serviceCommandStartedAtMs + flags.waitTimeoutMs;
   const mode = parsed.mode;
   const systemUser = parsed.systemUser;
+  const action = parsed.action;
+  const relay = !flags.help && action === 'install'
+    ? await resolveLocalRelayInstallSelection({ argv: params.argv, json: flags.json })
+    : undefined;
+  const run = async () => {
   const targetMode: DaemonServiceTargetMode =
     flags.ring || flags.instanceId
       ? 'pinned'
@@ -1579,23 +1620,10 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
     assertDaemonServiceModeSupported(runtime.platform, mode);
   }
   const paths = resolveDaemonServicePaths(runtime, { mode });
-  const action = parsed.action;
   const commandPath = params.commandPath ?? `${resolveInvokerName() ?? 'happier'} service`;
 
-  if (action === 'install' && params.argv.includes('--local-relay')) {
-    await handleLocalRelayFlag({
-      argv: params.argv,
-      json: flags.json,
-    });
-  }
-
-  if (
-    !flags.help
-    && action !== 'list'
-    && action !== 'paths'
-    && !(action === 'install' && params.argv.includes('--local-relay'))
-  ) {
-    const homeTarget = await resolveCurrentCliHomeTarget();
+  if (!flags.help && action !== 'list' && action !== 'paths') {
+    const homeTarget = relay?.selection.homeTarget ?? await resolveCurrentCliHomeTarget();
     if (homeTarget.profileId && homeTarget.profileId !== runtime.activeServerId) {
       throw new Error(
         `Daemon service target profile ${runtime.activeServerId} does not match resolved Home profile ${homeTarget.profileId}`,
@@ -1713,12 +1741,14 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       ? buildDaemonServiceTakeoverNotice({ action: 'install' })
       : null;
     if (takeoverDecision.kind === 'conflict' && standingByFor.length === 0) {
+      // Without a service manager the running daemon is how this computer runs Happier, so stopping it wouldn't help.
+      if (runtime.platform === 'linux' && mode === 'user' && !flags.dryRun) assertUserServiceManagerAvailable(ownershipDeadlineMs);
       const message = renderDaemonServiceLifecycleOwnershipConflict({
         action: 'install',
         conflict: takeoverDecision.conflict,
       });
       const lines = takeoverDecision.conflict.kind === 'manual-owner-conflict'
-        ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: 'happier service', action: 'install' })]
+        ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: `${readCliToolName()} service`, action: 'install' })]
         : [...message.lines];
       await reportDaemonServiceCliFailure({
         json: {
@@ -1785,10 +1815,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       expectedServiceLabel: paths.label,
       action: 'install',
     });
-    const restartRunningDaemon = shouldStopWindowsOwner || isRunningServiceDaemonStale({
-      ownership,
-      expectedServiceLabel: paths.label,
-    });
+    const restartRunningDaemon = shouldStopWindowsOwner
+      || isRunningServiceDaemonStale({ ownership, expectedServiceLabel: paths.label })
+      || (standingByFor.length === 0 && enablement !== 'disabled' && (ownership.kind === 'none' || takeoverNotice !== null));
 
     const strategy: DaemonServiceInstallStrategy | undefined =
       flags.replaceExisting === 'ring' ? 'replace-ring'
@@ -1859,13 +1888,14 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       return;
     }
 
+    let lingerNotice: string | undefined;
     try {
       await withManualRelayTakeoverRecovery({
         shouldTakeOverManualOwner: takeoverNotice !== null,
         action: 'install',
         run: async (beforeApply) => {
           let priorLaunchdRuns: number | null = null;
-          await installDaemonService({
+          const installed = await installDaemonService({
             desktopBundleId: flags.desktopBundleId ?? undefined,
             preserveDesktopOwnership: flags.preserveDesktopOwnership,
             deadlineMs: ownershipDeadlineMs,
@@ -1886,6 +1916,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
                 expectedServiceLabel: paths.label,
                 action: 'install',
               });
+              await relay?.activate();
             },
             platform: installRuntime.platform,
             uid: installRuntime.uid ?? undefined,
@@ -1910,6 +1941,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             runCommands: true,
             commandFailureMode: 'strict',
           });
+          if (installed.lingerRefused) lingerNotice = (await import('./userServiceLinger')).describeUserServiceLingerRefusal();
           // A stopped disabled service is not started, so no daemon of it is waited for.
           if (standingByFor.length > 0 || (enablement === 'disabled' && !preserveRunningWhenDisabled)) return;
           await assertExpectedDaemonServiceOwnership({
@@ -1965,11 +1997,13 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         ok: true,
         platform: installRuntime.platform,
         takeover: takeoverNotice ? `${takeoverNotice.title} ${takeoverNotice.lines.join(' ')}`.trim() : undefined,
+        warning: lingerNotice,
         ...buildStandingByJson(installRuntime.activeServerId, standingByFor),
       });
       return;
     }
     process.stdout.write('Background service installed.\n');
+    if (lingerNotice) process.stdout.write(`${lingerNotice}\n`);
     writeStandingByLines(installRuntime.activeServerId, standingByFor);
     if (takeoverNotice) {
       process.stdout.write(`${takeoverNotice.title}\n`);
@@ -1981,11 +2015,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
   }
 
   if (action === 'uninstall') {
-    if (runtime.platform === 'linux' && mode === 'system') {
-      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-        throw new Error('Root privileges are required for system mode service uninstall');
-      }
-    }
+    assertDaemonServiceUninstallPrivileges(runtime.platform, mode);
 
     const wantsAll = parsed.argvFiltered.includes('--all');
     const confirmed = flags.yes;
@@ -2165,7 +2195,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       path: installedDefinitionPath,
       expectedLabel: paths.label,
     })) {
-      const msg = `Background service is not installed (${paths.installedPath}). Run: happier service install`;
+      const msg = `Background service is not installed (${paths.installedPath}). Run: ${readCliToolName()} service install`;
       await reportDaemonServiceCliFailure({
         json: { ok: false, error: 'not_installed', message: msg, platform: runtime.platform },
         humanLines: [msg],
@@ -2196,6 +2226,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     // spawn with stale args. Only triggered for start/restart; stop doesn't
     // care about content drift.
     let refreshedInstalledServiceDefinition = false;
+    let managedInstalledLauncher = false;
     let serviceDefinitionReloadCommands: DaemonServicePlannedCommand[] = [];
     if (action === 'start' || action === 'restart') {
       const irohRelayConfig = resolveDaemonServiceIrohRelayConfig({
@@ -2203,7 +2234,10 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         installedService: { platform: runtime.platform, path: installedDefinitionPath },
       });
       try {
-        const expectedRuntimeTarget = await resolveExpectedDaemonServiceRuntimeTarget(runtime);
+        const { managedInstalledLauncher: isManaged, ...expectedRuntimeTarget } = await resolveExpectedDaemonServiceRuntimeTarget(
+          runtime, runtime.platform === 'linux' && mode === 'user' ? installedDefinitionPath : undefined,
+        );
+        managedInstalledLauncher = isManaged === true;
         const expectedPlan = planDaemonServiceInstall({
           platform: runtime.platform,
           mode,
@@ -2315,7 +2349,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           conflict: takeoverDecision.conflict,
         });
         const lines = takeoverDecision.conflict.kind === 'manual-owner-conflict'
-          ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: 'happier service', action })]
+          ? [...message.lines, buildDaemonServiceTakeoverHint({ commandPath: `${readCliToolName()} service`, action })]
           : [...message.lines];
         await reportDaemonServiceCliFailure({
           json: {
@@ -2358,6 +2392,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         return;
       }
 
+      const shouldEnableLinger = action === 'restart' && managedInstalledLauncher
+        && runtime.uid !== null && runtime.uid === process.getuid?.()
+        && isRunningEnabledLinuxUserService({ uid: runtime.uid, label: paths.serviceManagerName, deadlineMs: ownershipDeadlineMs });
       await withManualRelayTakeoverRecovery({
         shouldTakeOverManualOwner: takeoverNotice !== null,
         action,
@@ -2411,11 +2448,16 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         },
       });
 
+      let lingerNotice: string | undefined;
+      if (shouldEnableLinger) {
+        const { describeUserServiceLingerRefusal, keepUserServicesRunningWithoutLogin } = await import('./userServiceLinger');
+        if (!await keepUserServicesRunningWithoutLogin(ownershipDeadlineMs)) lingerNotice = describeUserServiceLingerRefusal();
+      }
       if (flags.json) {
         await printJson({
           ok: true,
           platform: runtime.platform,
-          warning: warningText,
+          warning: [warningText, lingerNotice].filter(Boolean).join(' ') || undefined,
           ...buildStandingByJson(runtime.activeServerId, standingByFor),
         });
         return;
@@ -2427,6 +2469,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       // that implies async completion.
       const pastTense = action === 'start' ? 'started' : action === 'restart' ? 'restarted' : `${action}ed`;
       process.stdout.write(`✓ Background service ${pastTense}.\n`);
+      if (lingerNotice) process.stderr.write(`${lingerNotice}\n`);
       writeStandingByLines(runtime.activeServerId, standingByFor);
       if (takeoverNotice) {
         process.stdout.write(`${takeoverNotice.title}\n`);
@@ -2581,9 +2624,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       }
       if (owner.currentInvocationMatches === false) {
         process.stdout.write(owner.serviceManaged === true
-          ? 'Warning: Current CLI differs from the running daemon. Use `happier doctor repair` if you want automatic startup to switch to this installation.\n'
+          ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} doctor repair\` if you want automatic startup to switch to this installation.\n`
           : owner.serviceManaged === false
-            ? 'Warning: Current CLI differs from the running daemon. Use `happier daemon restart` if you want the manually started daemon to switch to this installation.\n'
+            ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} daemon restart\` if you want the manually started daemon to switch to this installation.\n`
             : 'Warning: Current CLI differs from the running daemon. Restart the current daemon before trying to switch this installation.\n');
       }
     }
@@ -2610,8 +2653,8 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     }
     if (runtime.platform === 'win32') {
       await reportDaemonServiceCliFailure({
-        json: { ok: false, error: 'not_supported', message: 'tail is not supported on Windows yet. Use: happier service logs', platform: runtime.platform },
-        humanLines: ['tail is not supported on Windows yet. Use: happier service logs'],
+        json: { ok: false, error: 'not_supported', message: `tail is not supported on Windows yet. Use: ${readCliToolName()} service logs`, platform: runtime.platform },
+        humanLines: [`tail is not supported on Windows yet. Use: ${readCliToolName()} service logs`],
       }, false);
       return;
     }
@@ -2643,13 +2686,16 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     json: { ok: false, error: 'invalid_subcommand', message: msg },
     humanLines: [msg],
   }, flags.json);
+  };
+  if (relay) await runWithResolvedServerSelection(relay.selection, run);
+  else await run();
   } catch (error) {
     if (params.argv.includes('--json')) {
       const knownCode = error instanceof Error && 'code' in error ? readGuestServiceErrorCode(error.code) : undefined;
       const facts = readDaemonServiceFailureFacts(error) ?? {
         error: knownCode ?? (failurePhase === 'arguments' ? 'service_invalid_arguments'
           : failurePhase === 'preflight' ? 'service_preflight_failed' : 'service_command_failed'),
-        serviceStep: failurePhase === 'command' ? 'command' : 'preflight',
+        serviceStep: failurePhase === 'arguments' || failurePhase === 'preflight' ? 'preflight' : 'command',
         serviceStepStatus: 'failed',
       };
       await reportDaemonServiceCliFailure({

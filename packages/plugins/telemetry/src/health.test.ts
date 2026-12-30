@@ -1,4 +1,5 @@
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_TEST_TIMEOUT_MS } from '../../../../scripts/testing/vitestDatabaseTimeout';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -12,6 +13,7 @@ import { createCaptureSqliteFixture, createCaptureSqliteWalFixture } from './tes
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import { readKeyFlowWindow, readKeyFlowWindows } from './health.js';
 import { runTelemetryCollector } from './telemetry/runner.js';
+import { readTelemetryWidgetFigure } from './ui/widgets/telemetryWidgetModel.js';
 
 function histogram(status: number, counts: string[]): NormalizedMetricPoint {
     return { metricType: 'histogram', name: 'http.server.request.duration', unit: 's', temporality: 'delta',
@@ -22,7 +24,7 @@ function histogram(status: number, counts: string[]): NormalizedMetricPoint {
 }
 
 describe('published selected key-flow reads', () => {
-    it('reports an interrupted collector as unavailable and can reread its retained day after restart', async () => {
+    it('reports an interrupted collector as unavailable and can reread its retained day after restart', { timeout: DATABASE_TEST_TIMEOUT_MS }, async () => {
         const fixture = await createCaptureSqliteWalFixture();
         let lease: Awaited<ReturnType<typeof localCaptureBackground.acquireRuntime>> | undefined;
         const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
@@ -197,6 +199,162 @@ describe('published selected key-flow reads', () => {
             const quiet = await host.invokeAction(action, { ...input, since: 2000, until: 3000, measure: read.measure });
             expect(quiet).not.toHaveProperty('selectedServiceName');
             expect(quiet).toMatchObject({ result: { status: 'unknown' }, routes: [], trend: [] });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('shows the only measured p95 interval when a gap makes the full window unknown', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const stored = (metric: NormalizedMetricPoint) => ({ kind: 'metric' as const, worktree: 'environment:app', metric });
+            await lease.runtime.store.write([
+                stored({ ...histogram(200, ['100', '0', '0']), count: '100' }),
+                stored({ ...histogram(200, ['0', '0', '100']), count: '100',
+                    startTimeUnixNano: '3000000000', timeUnixNano: '4000000000' }),
+            ]);
+            const action = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const reply = database.TelemetryMetricsReadResultV1Schema.parse(await host.invokeAction(action, {
+                serverId: 'home', environmentId: 'app', serviceName: 'checkout', since: 1000, until: 4000,
+                measure: { kind: 'http', statistic: 'p95' },
+            }));
+            expect(reply.result.measurements?.reasons).toContain('gap');
+            expect(reply.trend).toEqual([expect.objectContaining({ since: 1000, until: 2000, p95: expect.closeTo(9.5) })]);
+            expect(readTelemetryWidgetFigure('p95', reply)).toMatchObject({
+                value: expect.closeTo(9.5), series: null, latestMeasuredInterval: true,
+            });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('discovers widget services from the requested metric, window and version', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const heap = { metricType: 'gauge', name: 'v8js.memory.heap.used', unit: 'By', dimensions: {},
+                timeUnixNano: '1500000000', serviceName: 'worker', serviceVersion: 'v2', value: 128 } as const;
+            const metric = (point: NormalizedMetricPoint) => ({ kind: 'metric' as const, worktree: 'environment:app', metric: point });
+            await lease.runtime.store.write([
+                metric(heap),
+                metric({ ...heap, serviceName: 'a-old-version', serviceVersion: 'v1', value: 16 }),
+                metric({ ...heap, serviceName: 'a-before-window', timeUnixNano: '500000000', value: 32 }),
+                metric(histogram(200, ['1', '0', '0'])),
+            ]);
+            const action = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const input = { serverId: 'home', environmentId: 'app', since: 1000, until: 2000 };
+            const runtimeRead = { ...input, serviceVersion: 'v2',
+                measure: { kind: 'runtime', metricName: heap.name, statistic: 'latest' } };
+            const vitals = { ...input, measure: { kind: 'http', statistic: 'p95' } };
+            await expect.soft(host.invokeAction(action, runtimeRead)).resolves.toMatchObject({
+                selectedServiceName: 'worker', result: { measurements: { value: 128 } },
+            });
+            await expect.soft(host.invokeAction(action, vitals)).resolves.toMatchObject({
+                selectedServiceName: 'checkout', result: { measurements: { value: expect.any(Number) } },
+            });
+
+            await lease.runtime.store.write([{ id: 'request', worktree: 'environment:app', kind: 'span', source: 'otlp',
+                at: 1500, serviceName: 'a-http', spanKind: 2, endpointMethod: 'GET', endpointRoute: '/', durationMs: 42 }]);
+            await expect.soft(host.invokeAction(action, runtimeRead)).resolves.toMatchObject({
+                selectedServiceName: 'worker', result: { measurements: { value: 128 } },
+            });
+            await expect(host.invokeAction(action, { ...runtimeRead, serviceName: 'a-old-version', serviceVersion: 'v1' }))
+                .resolves.toMatchObject({ result: { measurements: { value: 16 } } });
+            await expect(host.invokeAction(action, vitals)).resolves.toMatchObject({ selectedServiceName: 'a-http' });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('uses the histogram for a saved route once its spans leave the window', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const worktree = 'environment:app';
+            const route = { method: 'POST', route: '/checkout' };
+            const span = { worktree, kind: 'span', source: 'otlp', spanKind: 2,
+                endpointMethod: route.method, endpointRoute: route.route, durationMs: 23 } as const;
+            const sample = histogram(200, ['1', '0', '0']);
+            const metric = (serviceName: string, method: string, path: string, serviceVersion = 'v1') => ({
+                worktree, kind: 'metric' as const, metric: { ...sample, serviceName, serviceVersion,
+                    dimensions: { ...sample.dimensions, 'http.request.method': method, 'http.route': path } },
+            });
+            await lease.runtime.store.write([
+                { ...span, id: 'expired', at: 900, serviceName: 'a-expired' },
+                metric('b-wrong-method', 'GET', route.route),
+                metric('c-wrong-route', route.method, '/refund'),
+                metric('d-wrong-version', route.method, route.route, 'v0'),
+                metric('z-checkout', route.method, route.route),
+            ]);
+            const action = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const read = { serverId: 'home', environmentId: 'app', serviceVersion: 'v1', since: 1000, until: 2000,
+                measure: { kind: 'route', routes: [route], statistic: 'p95' } };
+            await expect.soft(host.invokeAction(action, read)).resolves.toMatchObject({
+                selectedServiceName: 'z-checkout', result: { measurements: { basis: 'metric_points', value: 9.5 } },
+            });
+
+            await lease.runtime.store.write([{ ...span, id: 'current', at: 1500, serviceName: 'zz-current', serviceVersion: 'v1' }]);
+            await expect(host.invokeAction(action, read)).resolves.toMatchObject({
+                selectedServiceName: 'zz-current', result: { measurements: { basis: 'sampled_spans', value: 23 } },
+            });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it.each([2, 20])('reads one producer row for automatic selection with %i retained producers', async producerCount => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const name = 'v8js.memory.heap.used';
+            const window = { since: 1000, until: 2000 };
+            const worktree = 'environment:app';
+            const serviceNames = Array.from({ length: producerCount }, (_, index) => `worker-${index.toString().padStart(2, '0')}`);
+            const versions = ['v1', 'v2', 'v3', 'v4', 'v5', 'v6'];
+            await lease.runtime.store.write(serviceNames.flatMap(serviceName => versions.map(serviceVersion => ({
+                worktree, kind: 'metric' as const, metric: {
+                    metricType: 'gauge' as const, name, unit: 'By', dimensions: {}, serviceName, serviceVersion,
+                    timeUnixNano: '1500000000', value: 128,
+                },
+            }))));
+            const firstStatement = fixture.statements.length;
+            const firstQuery = fixture.queryRows.length;
+            const action = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            await expect(host.invokeAction(action, { serverId: 'home', environmentId: 'app', ...window,
+                measure: { kind: 'runtime', metricName: name, statistic: 'latest' },
+            })).resolves.toMatchObject({ selectedServiceName: 'worker-00' });
+            const producerStatements = fixture.statements.slice(firstStatement).filter(statement =>
+                /SELECT\s+serviceName[\s\S]*FROM metricPoints/.test(statement) && !statement.includes('WITH current AS'));
+            expect.soft(producerStatements).toHaveLength(1);
+            expect.soft(fixture.queryRows[firstQuery]).toBe(1);
+            expect(await lease.runtime.store.metricServices({ ...window, worktree })).toEqual(
+                serviceNames.map(serviceName => ({ serviceName, versions })),
+            );
         } finally { await host.dispose(); await lease.release(); fixture.close(); }
     });
 
@@ -400,7 +558,8 @@ describe('published selected key-flow reads', () => {
             serviceName: 'checkout', serviceVersion: 'v2', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns' } as const;
         try {
             await lease.runtime.store.write(Array.from({ length: 225 }, (_, index) => ({
-                ...span, id: `selected-${index}`, at: 1000 + index, durationMs: index + 1,
+                ...span, id: `selected-${index}`, at: 1000 + Math.min(index, 222), durationMs: index + 1,
+                serviceName: index === 224 ? null : index === 223 ? 'api' : span.serviceName,
                 httpStatusCode: index % 5 === 0 ? 500 : 200,
             })));
             await lease.runtime.store.write([
@@ -409,10 +568,10 @@ describe('published selected key-flow reads', () => {
             ]);
             const start = fixture.statements.length;
             const queryStart = fixture.queryRows.length;
-            const result = await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceName: 'checkout', serviceVersion: 'v2',
+            const result = await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceVersion: 'v2',
                 since: 1000, until: 2000, measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' } }, false);
             expect(result).toMatchObject({ measurements: { value: 214, p50Ms: 113, p95Ms: 214, errorRate: 0.2,
-                requestCount: 225, basis: 'sampled_spans', producers: [{ serviceName: 'checkout' }] }, trend: [] });
+                requestCount: 225, basis: 'sampled_spans', producers: [{}, { serviceName: 'api' }, { serviceName: 'checkout' }] }, trend: [] });
             const rows = fixture.statements.slice(start).flatMap((statement, index) => statement.includes('spanKind = ?')
                 ? [fixture.queryRows[queryStart + index]] : []);
             expect(rows).toEqual([1]);

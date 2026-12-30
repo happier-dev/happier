@@ -569,31 +569,6 @@ describe('apiAccountEncryptionMode', () => {
     ]);
   });
 
-  it('does not reuse a cached account mode after updating the account mode', async () => {
-    const fetchMock = installNetworkBoundary(async (_path: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'PATCH') {
-        return new Response(JSON.stringify({ mode: 'plain', updatedAt: 2 }), { status: 200 });
-      }
-      return new Response(JSON.stringify({
-        mode: fetchMock.mock.calls.filter(([path]) => new URL(String(path)).pathname === '/v1/account/encryption').length === 1
-          ? 'e2ee'
-          : 'plain',
-        updatedAt: Date.now(),
-      }), { status: 200 });
-    });
-
-    const { fetchAccountEncryptionMode, updateAccountEncryptionMode } = await import('./apiAccountEncryptionMode');
-
-    await expect(fetchAccountEncryptionMode(credentials)).resolves.toMatchObject({ mode: 'e2ee' });
-    await expect(updateAccountEncryptionMode(credentials, 'plain')).resolves.toMatchObject({ mode: 'plain' });
-    await expect(fetchAccountEncryptionMode(credentials)).resolves.toMatchObject({ mode: 'plain' });
-
-    const getCalls = fetchMock.mock.calls.filter(([path, init]) =>
-      new URL(String(path)).pathname === '/v1/account/encryption' && (init as RequestInit | undefined)?.method === 'GET',
-    );
-    expect(getCalls).toHaveLength(2);
-  });
-
   it.each([undefined, { reason: 'scope-reset' }] as const)(
     'publishes a new cache revision whenever the incumbent mode cache is invalidated (%j)', async (options) => {
 
@@ -671,19 +646,16 @@ describe('apiAccountEncryptionMode', () => {
     } finally { observation.dispose(); }
   });
 
-  it('rejects a stale in-flight account mode GET after an update instead of disclosing or caching it', async () => {
+  it('rejects a stale in-flight account mode GET after invalidation instead of disclosing or caching it', async () => {
     vi.doUnmock('@/sync/domains/server/serverRuntime');
-    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     await upsertAndActivateServer({ serverUrl: 'https://mode-update.test', scope: 'tab' });
     let resolveFirstGet!: (response: Response) => void;
     const firstGetResponse = new Promise<Response>((resolve) => {
       resolveFirstGet = resolve;
     });
     let getCount = 0;
-    const fetchMock = installNetworkBoundary(async (_path: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'PATCH') {
-        return new Response(JSON.stringify({ mode: 'plain', updatedAt: 2 }), { status: 200 });
-      }
+    const fetchMock = installNetworkBoundary(async () => {
       getCount += 1;
       if (getCount === 1) {
         return await firstGetResponse;
@@ -691,7 +663,7 @@ describe('apiAccountEncryptionMode', () => {
       return new Response(JSON.stringify({ mode: 'plain', updatedAt: 3 }), { status: 200 });
     });
 
-    const { fetchAccountEncryptionMode, updateAccountEncryptionMode } = await import('./apiAccountEncryptionMode');
+    const { fetchAccountEncryptionMode, invalidateAccountEncryptionModeCache } = await import('./apiAccountEncryptionMode');
 
     const staleFetches = Promise.allSettled([
       fetchAccountEncryptionMode(credentials),
@@ -699,7 +671,7 @@ describe('apiAccountEncryptionMode', () => {
     ]);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
-    await expect(updateAccountEncryptionMode(credentials, 'plain')).resolves.toMatchObject({ mode: 'plain' });
+    invalidateAccountEncryptionModeCache({ serverId: getActiveServerSnapshot().serverId });
 
     resolveFirstGet(new Response(JSON.stringify({ mode: 'e2ee', updatedAt: 1 }), { status: 200 }));
     const retired = {

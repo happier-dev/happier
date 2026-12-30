@@ -1,12 +1,10 @@
-import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexNotFoundV1Schema,
-  CommunityIndexPresentUserReportInputV1Schema, CommunityIndexRestrictedV1Schema,
-  CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexV1.js';
+  CommunityIndexPresentUserReportInputV1Schema, CommunityIndexRestrictedV1Schema } from './communityIndexV1.js';
+import { CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexAssetAddressV1.js';
 import type { RegistryHttpResultV1 } from './formats/registryFormatAdapterV1.js';
-import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
-import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, isCommunityIndexCatalogUrlV1, type RegistrySourceV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, isCommunityIndexCatalogUrlV1, type RegistrySourceV1, type RegistrySourceDescriptorV1, type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 
 const listingsPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
 const missingUpdateRoute = z.strictObject({
@@ -56,10 +54,11 @@ export function isCommunityIndexExactReadUrlV1(url: string, source: RegistrySour
   return target.origin === new URL(source.url).origin && target.pathname.startsWith(`${listingsPath}/`);
 }
 
-/** A missing Index endpoint means the source is unavailable. Exact items retain not_found. */
-export function readCommunityIndexCatalogFailureV1(status: number, url: string, source: RegistrySourceV1 | undefined) {
+/** Built-in Index endpoints can be absent on a deployment. Sources added by the person still report an outage. */
+export function readCommunityIndexCatalogFailureV1(status: number, url: string,
+  source: (RegistrySourceV1 & Partial<Pick<RegistryRemoteSourceDescriptorV1, 'origin'>>) | undefined) {
   if (status === 404 && source?.format === 'happier-catalog' && source.url === url && isCommunityIndexCatalogUrlV1(url)) {
-    return { state: 'unreachable' as const };
+    return { state: source.origin?.kind === 'built_in' ? 'not_found' as const : 'unreachable' as const };
   }
   return undefined;
 }
@@ -92,34 +91,9 @@ export async function readCommunityIndexUpdatePostRefusalV1(url: string, source:
   }
 }
 
-/** A public pack is keyed by its catalog and listing, independent of the installed Artifact. */
-export function makeRegistryPublishedAssetPackIdV1(source: Pick<RegistryItemPointerV1, 'sourceId' | 'itemId'>): string | null {
-  const slug = CommunityIndexSlugV1Schema.safeParse(source.itemId);
-  return slug.success && slug.data === source.itemId ? `${source.sourceId}/${slug.data}` : null;
-}
-
-export function readRegistryPublishedAssetPackIdV1(packId: string): Pick<RegistryItemPointerV1, 'sourceId' | 'itemId'> | null {
-  const separator = packId.lastIndexOf('/');
-  if (separator <= 0) return null;
-  const source = { sourceId: packId.slice(0, separator), itemId: packId.slice(separator + 1) };
-  return makeRegistryPublishedAssetPackIdV1(source) === packId ? source : null;
-}
-
-/** Older public references carry the listing slug alone. Private Artifact references use a different reader. */
-export function readRegistryPublishedAssetReferenceV1(reference: Readonly<{ packId: string; version: string }>) {
-  if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) return null;
-  const publication = readRegistryPublishedAssetPackIdV1(reference.packId);
-  const itemId = publication?.itemId ?? reference.packId;
-  const slug = CommunityIndexSlugV1Schema.safeParse(itemId);
-  const version = CommunityIndexVersionV1Schema.safeParse(reference.version);
-  if (!slug.success || slug.data !== itemId || !version.success || version.data !== reference.version) return null;
-  return { sourceId: publication?.sourceId ?? null, itemId: slug.data, version: version.data };
-}
-
-/** The exact published member path is shared by signed-in and anonymous readers. */
-export function readRegistryPublishedAssetMemberAddressV1(reference: Readonly<{ packId: string; version: string; assetId: string }>) {
-  const publication = readRegistryPublishedAssetReferenceV1(reference);
-  if (!publication || reference.assetId === '.' || reference.assetId === '..') return null;
-  const path = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/${publication.itemId}/versions/${encodeURIComponent(publication.version)}/${encodeURIComponent(reference.assetId)}`;
-  return { ...publication, path };
-}
+export {
+  makeRegistryPublishedAssetPackIdV1,
+  readRegistryPublishedAssetMemberAddressV1,
+  readRegistryPublishedAssetPackIdV1,
+  readRegistryPublishedAssetReferenceV1,
+} from './communityIndexAssetAddressV1.js';

@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -113,6 +113,18 @@ it('keeps reseal completion out of Usage refreshes on both Home ingress paths', 
     const mixed = planSyncActionsFromChanges([reseal, legacy]);
     expect(mixed.invalidate).toMatchObject({ settings: true, profile: true });
     expect([plannedChangesAffectUsageQuery(mixed), plannedChangesAffectUsageAccounting(mixed)]).toEqual([true, true]);
+});
+
+it('consumes preset acquisition wakes without refreshing managed inventory or Account documents', () => {
+    const wake: ApiChangeEntry = { kind: 'account', entityId: 'preset-one', cursor: 1, changedAt: 0,
+        hint: { managedMachinePolicy: true, machineId: 'controller', presetAcquisition: true } };
+    const plan = planSyncActionsFromChanges([wake]);
+    expect(changePlanner.plannedChangesAffectManagedMachineInventory(plan)).toBe(false);
+    expect(plan.invalidate).toMatchObject({ settings: false, profile: false });
+
+    const next = planSyncActionsFromChanges([wake, { ...wake, entityId: 'managed-one', cursor: 2,
+        hint: { managedMachinePolicy: true, machineId: 'controller' } }]);
+    expect(next.managedMachineChangedIds).toEqual(['managed-one']);
 });
 
 it('preserves exact managed rows across unrelated changes and recovers unclassified managed changes', () => {
@@ -307,12 +319,22 @@ function executeReleasedUiAccountChangeReader(entries: readonly unknown[]): Rele
         ] as const) {
             symlinkSync(source, join(nodeModulesDirectory, dependency), 'dir');
         }
-        mkdirSync(join(nodeModulesDirectory, '@noble'), { recursive: true });
-        symlinkSync(
-            join(REPOSITORY_ROOT, 'node_modules', '@noble', 'hashes'),
-            join(nodeModulesDirectory, '@noble', 'hashes'),
-            'dir',
-        );
+        // The released source imports the hash package's version 1 paths. Version 2 names the same
+        // functions only with `.js` and keeps sha512 in sha2, so give the old paths to the installed one.
+        const hashesDirectory = join(nodeModulesDirectory, '@noble', 'hashes');
+        mkdirSync(hashesDirectory, { recursive: true });
+        writeFileSync(join(hashesDirectory, 'package.json'), JSON.stringify({
+            name: '@noble/hashes', type: 'module', exports: { './*': './*.js' },
+        }));
+        for (const [releasedPath, installedPath] of [
+            ['hmac', 'hmac.js'],
+            ['sha2', 'sha2.js'],
+            ['sha512', 'sha2.js'],
+            ['utils', 'utils.js'],
+        ] as const) {
+            const installed = pathToFileURL(requireFromProtocol.resolve(`@noble/hashes/${installedPath}`)).href;
+            writeFileSync(join(hashesDirectory, `${releasedPath}.js`), `export * from ${JSON.stringify(installed)};\n`);
+        }
 
         const runnerPath = join(artifactDirectory, 'run-released-reader.mts');
         writeFileSync(runnerPath, `

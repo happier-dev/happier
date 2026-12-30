@@ -7,6 +7,7 @@ import { reloadConfiguration } from '@/configuration';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { createSessionRecordFixture } from '@/testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { StoredCredentials } from '@/persistence';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -15,19 +16,33 @@ import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { JsonValue } from '@happier-dev/protocol';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { freezeActionCompletionContractV1, getActionSpec, projectCommandActionCompletionV1 } from '@happier-dev/protocol/actions';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import {
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+  sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowSessionConversation } from './daemonRuntime';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { createActionExecutor, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ExecutionRunGetResponseSchema, type ExecutionRunWaitResult } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createWorkflowCoordinator, workflowInvocationKey } from './coordinator';
+import { DurableWorkflowCoordinatorStore } from './production';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const progress: WorkflowProgressEnvelopeV1 = {
   kind: 'happier.workflow-progress.v1', blockKind: 'step',
@@ -52,6 +67,182 @@ vi.mock('@/api/session/sockets', async (importOriginal) => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('exact Workflow recovery observation', () => {
+  it.each([
+    'running', 'needs_attention', 'succeeded', 'cancelled', 'unreadable', 'wait_failed', 'wait_cancelled',
+    'wait_terminal_failed', 'wait_terminal_cancelled', 'start_refused', 'remote',
+  ] as const)(
+    'publishes Retry eligibility for a saved start-and-wait attempt when the child is %s', async state => {
+      const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+      const accountId = 'account-1';
+      const machineId = 'machine-1';
+      const rootId = 'workflow-root';
+      const sessionId = 'origin-session';
+      const childSessionId = state === 'remote' ? null : 'child-session';
+      const childMachineId = state === 'remote' ? 'machine-2' : machineId;
+      const blockId = 'start-child';
+      const origin = { kind: 'direct' as const, originSessionId: sessionId };
+      const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
+      const executionTarget = { kind: 'session' as const };
+      const authorization = { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const };
+      const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+      const child = { runId: 'native-child', callId: 'call', sidechainId: 'sidechain' };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: blockId, actionId, input: {
+          ...(state === 'remote' ? { sessionId: { kind: 'literal' as const, value: null } } : {}),
+          intent: { kind: 'literal', value: 'task' },
+          backendTarget: { kind: 'literal', value: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+          instructions: { kind: 'literal', value: 'Summarize the project' },
+          permissionMode: { kind: 'literal', value: 'read_only' }, retentionPolicy: { kind: 'literal', value: 'ephemeral' },
+          runClass: { kind: 'literal', value: 'bounded' }, ioMode: { kind: 'literal', value: 'request_response' },
+          waitForCompletion: { kind: 'literal', value: true }, waitTimeoutSeconds: { kind: 'literal', value: 1 },
+        } }] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget,
+          workspaceTarget: { project: workspace }, origin, authorization },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true,
+          readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId: rootId,
+        nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
+      const encryption = { witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
+        runCrypto: { mode: 'plain' as const } };
+      const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin, acceptedEnvelope:
+        serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+        })) });
+      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint,
+      }));
+      await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope,
+        rootInvocation: { id: rootId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: rootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: '0',
+            invocationPath: { blockId: '$root', scope: [] }, logicalInvocationRecordId: rootId },
+        })) } });
+      const store = await DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0,
+        rootRecordId: rootId, checkpoint, encryption, storage, revision: storage.run().revision });
+      const terminalWaitStatus = state === 'wait_terminal_failed' ? 'failed' : state === 'wait_terminal_cancelled' ? 'cancelled' : null;
+      const runStatus = terminalWaitStatus ?? (state === 'succeeded' || state === 'cancelled' ? state : 'running');
+      const ended = runStatus !== 'running';
+      const snapshot = ExecutionRunGetResponseSchema.parse({ run: {
+        ...child, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'test' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        startedAtMs: 1, status: runStatus, ...(ended ? { finishedAtMs: 2 } : {}),
+        ...(state === 'needs_attention' ? { attention: { kind: 'permission_required', requestIds: ['permission-1'] } } : {}),
+      } });
+      const wait: ExecutionRunWaitResult = terminalWaitStatus
+        ? { ok: true, status: terminalWaitStatus, result: snapshot }
+        : state === 'needs_attention'
+          ? { ok: true, status: 'running', disposition: 'needs_attention', result: snapshot }
+          : state === 'wait_failed' || state === 'wait_cancelled'
+            ? { ok: false, code: state === 'wait_failed' ? 'execution_run_failed' : 'cancelled' }
+            : { ok: true, status: 'running', disposition: 'observation_timeout', runId: child.runId,
+              timeoutMs: 1000, observedAtMs: 1001, deadlineAtMs: 1001 };
+      const nativeStart = vi.fn(async () => child);
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        executionRunCheckProtocolV2: async () => state === 'start_refused'
+          ? { ok: false, errorCode: 'not_supported', error: 'Start and wait is unavailable.' }
+          : { ok: true, exactMachineId: childMachineId },
+        executionRunStart: nativeStart,
+        executionRunWait: async () => wait,
+      });
+      const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootId,
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async () => { throw new Error('Unexpected Agent step'); },
+        action: { executor, buildContext: async () => ({ surface: 'cli', defaultSessionId: childSessionId ?? sessionId,
+          executionRunWorkflowRunId: runId,
+          externalActionTarget: { kind: 'machine', machineId, project: workspace } }),
+          observeRun: async () => { throw new Error('The Action owns the wait receipt'); },
+        } });
+      const result = await coordinator.run({ ...accepted.snapshot, runId });
+      expect(result.state).toBe(terminalWaitStatus === 'cancelled' ? 'cancelled' : 'interrupted');
+      expect(nativeStart).toHaveBeenCalledTimes(state === 'start_refused' ? 0 : 1);
+      const parentKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      const row = await store.readCurrent({ runId, blockId, scope: [], parentKey, memberOrdinal: '0' });
+      if (!row) throw new Error('Coordinator did not publish the Action attempt');
+      expect(row.lifecycle).toBe(terminalWaitStatus === 'cancelled' ? 'cancelled' : 'failed');
+      if (state !== 'start_refused') expect(row.result).toMatchObject({ ...child, wait });
+      await storage.execute({ operation: 'transition', runId, state: result.state, expectedRevision: storage.run().revision,
+        checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: store.checkpoint,
+        })) });
+      const getRun = vi.fn<Parameters<typeof observeWorkflowInvocationRecoveryEvidence>[0]['getRun']>(async (_request, scope) => {
+        if (state === 'unreadable' || terminalWaitStatus) throw new Error('Run transport unavailable');
+        return scope?.machineId === childMachineId && scope?.sessionId === childSessionId ? snapshot : undefined;
+      });
+      const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+        definitions: { get: async () => { throw new Error('Unexpected definition read'); } },
+        resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+        normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+        randomBytes: () => { throw new Error('Plain Account does not need keys'); },
+        observeRecovery: ({ run, progress }) => observeWorkflowInvocationRecoveryEvidence({
+          runId: run.id, credentials: { token: 'token', encryption: null }, machineId: run.machineId, progress, getRun,
+        }),
+      });
+      const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await reader.execute({
+        actionId: 'workflow.run.invocations.get', input: { runId, invocationId: row.recordId }, context: {},
+      })).invocation;
+      expect(detail.recoveryAvailability?.retry.kind).toBe(terminalWaitStatus === 'cancelled' ? 'unavailable'
+        : ended || state === 'start_refused' ? 'available' : 'unavailable');
+      if (state === 'start_refused' || terminalWaitStatus) expect(getRun).not.toHaveBeenCalled();
+      else expect(getRun).toHaveBeenCalledExactlyOnceWith({ runId: child.runId, includeStructured: false }, {
+        sessionId: childSessionId, machineId: childMachineId,
+      });
+    },
+  );
+
+  it('observes the child from a failed wait after approval settlement', async () => {
+    const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+    const input = { sessionId: null, waitForCompletion: true };
+    const result = { runId: 'native-child', callId: 'call', sidechainId: 'sidechain', sessionId: null,
+      wait: { ok: false, code: 'observation_timeout' } };
+    const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Start a task',
+      actionId, actionArgs: input, approval: { flow: 'deferred', result: 'optional' },
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+      execution: { executedAtMs: 3, ok: true, result },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        serverIdentityId: 'home', accountId: 'owner', machineId: 'machine', actionId, requestId: 'invocation',
+        caller: { kind: 'workflowRun', runId: 'workflow-run',
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } };
+    const observed = await observeWorkflowInvocationRecoveryEvidence({
+      runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      progress: { ...progress, blockKind: 'action', reason: { code: 'observation_timeout' }, result,
+        execution: { kind: 'action', actionId, actionRequestId: 'invocation', localInputId: 'input', input,
+          output: { kind: 'approval_request_created', artifactId: 'approval', actionId } } },
+      getApproval: async () => ({ artifactId: 'approval', request }),
+      getRun: async () => ({ run: { runId: result.runId, callId: result.callId, sidechainId: result.sidechainId,
+        intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'test' }, permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, status: 'running' } }),
+    });
+    expect(observed.activity).toBe('active');
+  });
+
+  const missingTable = { ok: false, status: 'failed', operation: 'statement.run', code: 'database_engine_error',
+    cause: { source: 'engine', code: '42P01', message: 'relation "missing_table" does not exist' } };
+  const runSql = (input: { mode: 'read' | 'write' }) => ({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+    input: { action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!, input } });
+  it.each<{ name: string; call: { actionId: string; input: Record<string, JsonValue> }; code: string; result: JsonValue; activity: string }>([
+    { name: 'a SQL statement the database refused', call: runSql({ mode: 'read' }), code: 'database_engine_error',
+      result: missingTable, activity: 'not_active' },
+    { name: 'a push the remote refused', call: { actionId: 'scm.remote.push', input: {} }, code: 'REMOTE_REJECTED',
+      result: { success: false, errorCode: 'REMOTE_REJECTED', error: 'The push was refused.' }, activity: 'not_active' },
+    { name: 'a SQL write whose answer was lost', call: runSql({ mode: 'write' }), code: 'outcome_unknown',
+      result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' }, activity: 'unknown' },
+    { name: 'a step that failed for another reason', call: runSql({ mode: 'read' }), code: 'action_failed',
+      result: missingTable, activity: 'unknown' },
+  ])('reads $name as $activity', async ({ call, code, result, activity }) => {
+    const observed = await observeWorkflowInvocationRecoveryEvidence({
+      runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      progress: { ...progress, blockKind: 'action', result, reason: { code },
+        execution: { kind: 'action', actionRequestId: 'invocation', localInputId: 'input', ...call } },
+      getRun: async () => { throw new Error('This Action has no Agent Run'); },
+    });
+    expect(observed).toEqual({ activity, canReattach: false, canContinueConversation: false });
+  });
+
   it.each([7, -1])('distinguishes a retained shell exit from a transport refusal without progress timing (%s)', async exitCode => {
     const observed = await observeWorkflowInvocationRecoveryEvidence({
       runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
@@ -324,22 +515,36 @@ describe('exact Workflow recovery observation', () => {
       sessionId: 'c111111111111111111111111', localInputId: 'input-1' } },
       terminalParent: cancelled, cancellationRequested: cancelled })).toEqual({ kind: 'unresolved', code: 'session_not_found' });
   });
-  it.each(['local', 'remote', 'mapped', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
+  it.each(['local', 'remote', 'mapped', 'inactive', 'inactive-no-thread', 'inactive-no-resume', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
   ('recovers Session continuation only from its retained Machine and selected Agent projection (%s)', async scenario => {
     const sessionId = 'c111111111111111111111111';
     const selectedMachineId = scenario === 'local' ? 'machine-1' : 'participant-machine';
-    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
+    const inactive = scenario.startsWith('inactive');
+    const authorized = inactive || scenario === 'local' || scenario === 'remote' || scenario === 'mapped';
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: !inactive,
       metadata: JSON.stringify({ ...(scenario === 'missing-machine' ? {} : {
         machineId: scenario === 'wrong-machine' ? 'machine-1' : selectedMachineId,
       }), path: scenario === 'mapped' ? 'stack-state/agent-qa-fin2/workspace' : '/repo',
         ...(scenario === 'mapped' ? { sessionWorkspaceLocationV1: { v: 1, machineId: selectedMachineId,
-          agentPath: 'stack-state/agent-qa-fin2/workspace', machinePath: '/repo' } } : {}), flavor: 'codex' }) });
+          agentPath: 'stack-state/agent-qa-fin2/workspace', machinePath: '/repo' } } : {}), flavor: 'codex',
+        ...(inactive && scenario !== 'inactive-no-thread' ? { codexSessionId: 'native-thread' } : {}),
+      }) });
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (inactive && path.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (inactive && path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
+        id: 'input', localId: 'input-1', seq: 7, createdAt: 7, updatedAt: 7,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+      } } };
+      if (inactive && path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
+        turnId: 'turn', status: 'cancelled', startedAt: 7, updatedAt: 12, terminalAt: 12,
+        transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], startSeqInclusive: 7, endSeqInclusive: 12, finalAssistantMessageSeq: null },
+      }] } };
+      if (inactive && path.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [] } };
       if (path.includes('/messages/by-local-id/')) throw Object.assign(new Error('Message not found'), {
         isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
       });
@@ -351,13 +556,12 @@ describe('exact Workflow recovery observation', () => {
     })).toMatchObject({ directory: '/repo' });
     const roster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
       projection: { v: 2, generation: 1, agentsById: { codex: { id: 'codex', capabilities: {
-        sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true },
+        sessions: { open: scenario === 'inactive-no-resume' ? ['create'] : ['resume'], delivery: ['newTurn'], cancel: true },
       } } } } });
     const replacementAware = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('An accepted participant cannot follow a replacement'));
     const exact = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async (request) => {
       expect(request.machineId).toBe(selectedMachineId);
       expect(request.requireCurrentMachine).toBe(true);
-      if (request.method === RPC_METHODS.SESSION_CONTINUATION_INSPECT) return { type: 'available', protocolVersion: 1, sameSessionTransition: true };
       if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
         // An Agent-only daemon reply is available even when unrelated contribution work cannot finish.
         if (!request.request || typeof request.request !== 'object' || !('selection' in request.request)
@@ -371,10 +575,15 @@ describe('exact Workflow recovery observation', () => {
         machineId: selectedMachineId, directory: '/repo', checkoutRootPath: '/repo',
       } } }), execution: { kind: 'session', sessionId, localInputId: 'input-1' } },
       getRun: async () => { throw new Error('No invented Run'); },
-    })).toEqual({ activity: 'unknown', canReattach: scenario === 'local' || scenario === 'remote' || scenario === 'mapped',
-      canContinueConversation: scenario === 'local' || scenario === 'remote' || scenario === 'mapped' });
+      inspectContinuation: async (targetMachineId, input) => {
+        expect(targetMachineId).toBe(selectedMachineId);
+        expect(input).toEqual({ sessionId, selection: { v: 1, agentId: 'codex' } });
+        return { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+      },
+    })).toEqual({ activity: inactive ? 'not_active' : 'unknown', canReattach: authorized,
+      canContinueConversation: authorized && (!inactive || scenario === 'inactive') });
     expect(replacementAware).not.toHaveBeenCalled();
-    if (scenario !== 'local' && scenario !== 'remote' && scenario !== 'mapped') expect(exact).not.toHaveBeenCalled();
+    if (!authorized) expect(exact).not.toHaveBeenCalled();
   });
   it.each([
     ['Session', 'usage_limit', false], ['Session', 'agent_session_error', true],
@@ -671,6 +880,143 @@ describe('exact Workflow recovery observation', () => {
     })).resolves.toEqual({ kind: 'cancelled', code: 'session_input_cancelled', usage: { inputTokens: 2, outputTokens: 3 } });
     expect(cancelSession).not.toHaveBeenCalled();
   });
+  it.each(['failed', 'cancelled', 'interrupted', 'completed'] as const)(
+    'reopens an admitted start-and-wait receipt as %s', async kind => {
+      const actionId = 'execution.run.start';
+      const runId = 'admitted-workflow';
+      const requestId = `${runId}/helper/0`;
+      const input = { waitForCompletion: true };
+      const start = { runId: 'native', callId: 'call', sidechainId: 'sidechain' };
+      const run = { ...start, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        startedAtMs: 1, finishedAtMs: 2 };
+      const error = { code: 'provider_connection_not_found', message: 'The provider connection was not found.' };
+      const status = kind === 'completed' ? 'succeeded' : kind;
+      const wait = status === 'interrupted' ? { ok: true, status: 'running', disposition: 'observation_timeout',
+        runId: start.runId, timeoutMs: 1_000, observedAtMs: 1_001, deadlineAtMs: 1_001 }
+        : { ok: true, status, result: { run: { ...run, status, ...(status === 'failed' ? { error } : {}) } } };
+      const result = { ...start, wait };
+      const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
+        summary: 'Start and wait', approval: { flow: 'deferred', result: 'optional' },
+        decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+          accountId: 'owner', machineId: 'machine', actionId, requestId, caller: { kind: 'workflowRun', runId,
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+        execution: { executedAtMs: 3, ok: true, result },
+      };
+      const observe = createWorkflowInvocationRecoveryObserver({
+        credentials: { token: 'token', encryption: null }, machineId: 'machine',
+        actionExecutor: { execute: async action => {
+          if (action !== 'approval.request.get') throw new Error('Already dispatched');
+          return { ok: true, result: { artifactId: 'admitted-receipt', request } };
+        } },
+      });
+      const settled = await observe({ run: { id: runId }, terminalParent: false, cancellationRequested: false,
+        progress: { ...progress, blockKind: 'action', execution: {
+          kind: 'action', actionId, actionRequestId: requestId, localInputId: 'input', input,
+          output: { kind: 'approval_request_created', artifactId: 'admitted-receipt', actionId },
+        } },
+      });
+      expect(settled).toEqual(kind === 'failed' ? { kind, result, code: error.code, message: error.message }
+        : kind === 'cancelled' ? { kind, result, code: 'cancelled' }
+          : kind === 'interrupted' ? { kind: 'failed', result, code: 'observation_timeout' }
+            : { kind, result });
+    });
+
+  it.each(['plan', 'delegate'] as const)('settles an admitted %s after reopening with only the approval receipt', async intent => {
+    const actionId = intent === 'plan' ? 'subagents.plan.start' : 'subagents.delegate.start';
+    const completion = freezeActionCompletionContractV1(getActionSpec(actionId).completion!);
+    const runId = 'workflow-run';
+    const requestId = `${runId}/helper/0`;
+    const input = {};
+    const result = { intent, sessionId: null, results: [{ key: 'first', ok: true, result: { runId: 'child-ok' } }] };
+    const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
+      summary: 'Delegate', approval: { flow: 'deferred', result: 'optional' },
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        accountId: 'owner', machineId: 'machine', actionId, requestId, caller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      execution: { executedAtMs: 3, ok: true, result },
+    };
+    const get = vi.fn(async (nativeRunId: string) => {
+      return { run: { runId: nativeRunId, callId: 'call', sidechainId: 'side', intent,
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+      latestToolResult: { summary: 'Recorded result' } };
+    });
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      actionExecutor: { execute: async action => {
+        if (action !== 'approval.request.get') throw new Error('Already dispatched');
+        return { ok: true, result: { artifactId: 'admitted-receipt', request } };
+      } },
+      nativeActionRuns: { get, stop: async () => { throw new Error('Do not stop'); }, wait: async () => { throw new Error('Observation only'); } },
+    });
+    const observed = await observe({ run: { id: runId }, terminalParent: false, cancellationRequested: false, observationOnly: true,
+      frozenActionContract: { inputSchema: {}, outputSchema: completion.terminalOutputSchema, completion },
+      progress: { ...progress, blockKind: 'action', execution: { kind: 'action', actionId, actionRequestId: requestId,
+        localInputId: 'input', input, output: { kind: 'approval_request_created', artifactId: 'admitted-receipt', actionId } } },
+    });
+    const outputKey = intent === 'plan' ? 'plans' : 'delegates';
+    expect(observed).toMatchObject({ kind: 'completed', result: {
+      [outputKey]: [{ runId: 'child-ok', value: { summary: 'Recorded result' } }],
+    } });
+    expect(get.mock.calls.map(([id]) => id)).toEqual(['child-ok']);
+  });
+
+  it('reobserves an admitted delegate after its connection returns without restarting either helper', async () => {
+    const actionId = 'subagents.delegate.start';
+    const completion = freezeActionCompletionContractV1(getActionSpec(actionId).completion!);
+    const runId = 'workflow-run';
+    const requestId = `${runId}/helper/0`;
+    const input = {};
+    const result = { intent: 'delegate', sessionId: null, results: [
+      { key: 'first', ok: true, result: { runId: 'child-ok' } },
+      { key: 'second', ok: true, result: { runId: 'child-unavailable' } },
+    ] };
+    const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
+      summary: 'Delegate', approval: { flow: 'deferred', result: 'optional' },
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        accountId: 'owner', machineId: 'machine', actionId, requestId, caller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      execution: { executedAtMs: 3, ok: true, result },
+    };
+    let online = false;
+    const get = vi.fn(async (nativeRunId: string) => {
+      if (nativeRunId === 'child-unavailable' && !online) throw new Error('Transport lost');
+      return { run: { runId: nativeRunId, callId: 'call', sidechainId: 'side', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+      latestToolResult: { summary: nativeRunId === 'child-ok' ? 'Recorded result' : 'Recovered result' } };
+    });
+    const execute = vi.fn(async (action: string) => {
+      if (action !== 'approval.request.get') throw new Error('Already dispatched');
+      return { ok: true as const, result: { artifactId: 'admitted-receipt', request } };
+    });
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      actionExecutor: { execute },
+      nativeActionRuns: { get, stop: async () => { throw new Error('Do not stop'); }, wait: async () => { throw new Error('Observation only'); } },
+    });
+    const retained = { run: { id: runId }, terminalParent: false, cancellationRequested: false, observationOnly: true,
+      frozenActionContract: { inputSchema: {}, outputSchema: completion.terminalOutputSchema, completion },
+      progress: { ...progress, blockKind: 'action' as const, execution: { kind: 'action' as const, actionId, actionRequestId: requestId,
+        localInputId: 'input', input, output: { kind: 'approval_request_created', artifactId: 'admitted-receipt', actionId } } },
+    };
+    const observed = await observe(retained);
+    expect(observed).toMatchObject({ kind: 'needs_attention', code: 'execution_run_observation_unavailable' });
+    online = true;
+    const reopened = await observe({ ...retained, progress: { ...retained.progress, execution: observed.execution } });
+    expect(reopened).toMatchObject({ kind: 'completed', result: { delegates: [
+      { runId: 'child-ok', value: { summary: 'Recorded result' } },
+      { runId: 'child-unavailable', value: { summary: 'Recovered result' } },
+    ] } });
+    expect(execute.mock.calls).toEqual([['approval.request.get', expect.anything(), expect.anything()]]);
+    expect(get.mock.calls.map(([id]) => id)).toEqual(['child-ok', 'child-unavailable', 'child-ok', 'child-unavailable']);
+  });
+
   it.each(['running', 'succeeded'] as const)('reattaches a %s Action through exact native runs without effects or a retained wait', async (status) => {
     const contract = freezeActionCompletionContractV1(getActionSpec('review.start').completion!);
     let reads = 0;

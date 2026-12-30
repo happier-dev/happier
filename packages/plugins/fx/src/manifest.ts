@@ -1,5 +1,5 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -11,6 +11,12 @@ import { FX_PROVIDER_BINDING_ADAPTER, FX_PROVIDER_OWNED_ENV_KEYS } from './agent
 import { createFxAgentRuntime } from './agent/runtime/factory.js';
 import { FX_CODEX_PURPOSE, FX_CODEX_SERVICE, FX_NATIVE_KEY_PURPOSES, FX_NATIVE_KEY_ENVIRONMENT_USES, FX_NATIVE_AUTH_CODEC, FX_REQUEST_AUTH_USE, prepareFxConnectedAccount, hasFxConnectedAccount, FX_RUNTIME_AUTH_ADAPTER, FX_STATE_SHARING, verifyFxResumeReachable } from './agent/auth/connectedAccount.js';
 
+const FX_MODEL_SOURCE_ACCOUNTS = [
+  { purpose: FX_CODEX_PURPOSE, service: FX_CODEX_SERVICE, exclusiveGroup: 'model', required: false,
+    materializationKinds: ['httpHeaders' as const], credentialKinds: ['oauth' as const] },
+  ...FX_NATIVE_KEY_PURPOSES.map(({ purpose, service }) => ({ purpose, service, exclusiveGroup: 'model',
+    materializationKinds: ['environment' as const], credentialKinds: ['token' as const] })),
+];
 
 export const FX_PLUGIN = definePlugin({
   id: 'happier.agent.fx', version: '0.0.0', displayName: 'FX',
@@ -34,7 +40,10 @@ export const FX_PLUGIN = definePlugin({
           { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
           OPENAI_RESPONSES_BEARER_TRANSPORT_V1, ...Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1),
         ] },
-        authIsolation: { suppressConnectedServiceIds: [FX_CODEX_SERVICE.localId], ownedEnvKeys: [...FX_PROVIDER_OWNED_ENV_KEYS] },
+        authIsolation: {
+          suppressConnectedServiceIds: FX_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+          ownedEnvKeys: [...FX_PROVIDER_OWNED_ENV_KEYS],
+        },
         materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true, supportsReasoningEffort: true,
       },
       cli: {
@@ -44,8 +53,7 @@ export const FX_PLUGIN = definePlugin({
       },
       sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
       primary: 'sessions',
-      connectedAccounts: [{ purpose: FX_CODEX_PURPOSE, service: FX_CODEX_SERVICE, exclusiveGroup: 'model', required: false, materializationKinds: ['httpHeaders'], credentialKinds: ['oauth'] },
-        ...FX_NATIVE_KEY_PURPOSES.map(({ purpose, service }) => ({ purpose, service, exclusiveGroup: 'model', credentialKinds: ['token' as const], materializationKinds: ['environment' as const] }))],
+      connectedAccounts: FX_MODEL_SOURCE_ACCOUNTS,
       catalog: { agentCliSystemTool: { toolId: FX_ACP_COMMAND.toolId }, vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume } },
       surfaces: {
         externalSession: {

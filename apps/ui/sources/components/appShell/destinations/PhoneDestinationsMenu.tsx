@@ -15,6 +15,7 @@ import { NavigationPlacementPinButton } from '@/components/ui/navigation/Navigat
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { resolveTabBarMetrics, type TabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { CockpitTabBarActionView, type CockpitTabBarTabDefinition } from '@/components/navigation/mobile/chrome/bars/CockpitTabBar';
+import { usePhoneMoreSheetMaxHeightPx } from '@/components/navigation/mobile/chrome/bars/phoneMoreSheet';
 import { MainAppTabBar } from '@/components/navigation/mobile/chrome/bars/MainAppTabBar';
 import { resolveMainAppTabFacts, useMainAppTabKeys } from '@/components/navigation/mobile/chrome/bars/useMainAppTabDefinitions';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
@@ -22,23 +23,21 @@ import { StyleSheet } from 'react-native-unistyles';
 import { sfSymbolForCockpitTabIcon } from '@/components/navigation/mobile/chrome/bars/cockpitTabSymbols';
 import { useSetting } from '@/sync/domains/state/storage';
 import { isPhoneBotPlacementId, phoneBotPlacementId, resolveNavigationPlacements, resolveNavigationVisitor, type NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { destinationRowTestId, useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { CompactAppDestinationBadge } from '@/components/appShell/destinations/CompactAppDestinationBadge';
-import { MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { isCompactAppDestinationInvokable, MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { usePluginAppPagesMenu } from '@/components/appShell/destinations/PluginAppPagesMenu';
 import { PHONE_HOME_ROUTE, useOpenPhoneHome } from '@/components/navigation/shell/PhoneHomeLogoButton';
-import { phoneLauncherDefaultPlacement } from './useCompactAppDestinations';
+import { MAIN_TAB_PLACEMENT_PREFIX, phoneLauncherDefaultPlacement } from './useCompactAppDestinations';
 
 const CUSTOMIZE_ITEM_ID = 'phone-launcher:customize';
 /** A main tab's row in More; the tab itself stays the navigation authority. */
 const MAIN_TAB_ITEM_PREFIX = 'phone-launcher-main:';
-/** A main tab's placement id: the bar's own tabs are phoneLauncher placements like every Bar item (owner 11-10). */
-const MAIN_TAB_PLACEMENT_PREFIX = 'tab:';
 /** A main tab rides the bar or waits in More; it is never hidden, so it always has a way back. */
 const MAIN_TAB_PLACEMENTS: readonly NavigationPlacement[] = ['pinned', 'overflow'];
 
@@ -90,9 +89,8 @@ function phoneBarTab(entry: LauncherEntry, botsNeedsYou: number): CockpitTabBarT
         badge: destination.activation === 'botsRoster'
             ? botsNeedsYou > 0 ? { kind: 'attention' } : undefined
             : destination.kind === 'plugin' && destination.badge ? { kind: 'text', value: destination.badge.label } : undefined,
-        disabled: destination.availability !== 'available',
-        unavailableReason: destination.kind === 'plugin' && destination.availability === 'unavailable'
-            ? resolveReasonCopy({ reasonCode: destination.unavailableReason, kind: 'pluginRuntime' }).message : undefined,
+        disabled: !isCompactAppDestinationInvokable(destination),
+        unavailableReason: destination.kind === 'plugin' ? destination.unavailableCopy?.message : undefined,
     };
 }
 
@@ -114,6 +112,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     const { destinations, currentId, activate } = useColumnDestinations(undefined);
     const pluginPages = usePluginAppPagesMenu();
     const placement = useNavigationSurfacePlacement('phoneLauncher');
+    const sheetMaxHeight = usePhoneMoreSheetMaxHeightPx();
     const openHome = useOpenPhoneHome();
     const onHome = input.main?.activeId === PHONE_HOME_ROUTE;
     const [open, setOpen] = React.useState(false);
@@ -177,8 +176,9 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     const categoryTitles = React.useMemo(() => ({ onBar: pinnedTitle }), [pinnedTitle]);
 
     const items = React.useMemo((): readonly DropdownMenuItem[] => {
-        // More dims unavailable shortcuts; the bar keeps the reason for an explicitly pinned one.
         const item = (destination: CompactAppDestination, pinned: boolean): DropdownMenuItem => {
+            const declaredReason = destination.kind === 'plugin' && destination.unavailableCopy?.declared
+                ? destination.unavailableCopy.message : undefined;
             const fact = destination.kind === 'plugin' && destination.badge
                 ? <CompactAppDestinationBadge destination={destination} />
                 // The phone's one Bots entry carries the faces and what needs you (lab b-rail Ap).
@@ -188,6 +188,8 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
                 id: destination.id,
                 testID: destinationRowTestId(destination),
                 title: destination.title,
+                ...(declaredReason ? { subtitle: declaredReason,
+                    accessibilityLabel: buildActionRowAccessibilityLabel([destination.title, declaredReason]) } : {}),
                 category: pinned ? 'onBar' : 'more',
                 icon: <Icon name={destination.icon} />,
                 // Pins mount only while More is open: a closed More holds no per-row settings writers.
@@ -198,7 +200,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
                         testID={`phone-launcher-pin:${destination.id}`} />
                 </View> : fact,
                 checked: destination.id === currentId,
-                disabled: destination.availability !== 'available',
+                disabled: !isCompactAppDestinationInvokable(destination),
             };
         };
         // A Bot's row: its face and name, with the same pin.
@@ -223,7 +225,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             };
         };
         return [
-            { id: PHONE_HOME_ROUTE, testID: 'phone-launcher-home', title: t('common.home'), category: 'home',
+            { id: PHONE_HOME_ROUTE, testID: 'phone-launcher-home', title: t('common.home'), category: 'more',
                 icon: <Icon name={HOME_ICON} />, checked: onHome },
             ...mainPlaced.overflow.map((entry) => mainItem(entry.key, false)),
             ...placed.overflow.map((entry) => entryItem(entry, false)),
@@ -249,15 +251,15 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
         }
         if (id === CUSTOMIZE_ITEM_ID) {
             const customizable = [...mainKeys.map((key) => ({ id: `${MAIN_TAB_PLACEMENT_PREFIX}${key}`,
-                title: resolveMainAppTabFacts(key).label, icon: resolveMainAppTabFacts(key).icon,
+                group: 'main', title: resolveMainAppTabFacts(key).label, icon: resolveMainAppTabFacts(key).icon,
                 defaultPlacement: 'pinned' as const, allowedPlacements: MAIN_TAB_PLACEMENTS })), ...entries.map((entry) => entry.kind === 'bot'
-                ? { id: entry.id, title: entry.name, defaultPlacement: entry.defaultPlacement,
+                ? { id: entry.id, group: 'destinations', title: entry.name, defaultPlacement: entry.defaultPlacement,
                     glyph: <SessionBotFace facts={entry.bot.face} size={ICON_SIZE.md} mood={entry.bot.activity} motion /> }
-                : { id: entry.id, title: entry.destination.title, icon: entry.destination.icon, defaultPlacement: entry.defaultPlacement })];
+                : { id: entry.id, group: 'destinations', title: entry.destination.title, icon: entry.destination.icon, defaultPlacement: entry.defaultPlacement })];
             fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ NavigationPlacementCustomizer }) => {
                 Modal.show({ component: NavigationPlacementCustomizer,
                     props: { surfaceId: 'phoneLauncher', items: customizable, testID: 'phone-launcher-customizer',
-                        placementLabels: { pinned: t('navigationPlacement.bar') },
+                        groupTitles: {}, placementLabels: { pinned: t('navigationPlacement.bar') },
                         description: t('navigationPlacement.phoneBarDescription') } });
             }), { tag: 'PhoneDestinationsMenu.customize' });
             return;
@@ -268,7 +270,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             return;
         }
         const destination = destinations.find((candidate) => candidate.id === id);
-        if (!destination || destination.availability !== 'available') return;
+        if (!destination) return;
         const scope = captureActiveServerAccountScopeLifetime()?.scope ?? null;
         activate(destination, { searchScope: scope ? {
             accountId: scope.accountId, serverId: scope.serverId, sessionId: null, machineId: null, rootPath: null,
@@ -307,6 +309,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             popoverAnchorAlign="end"
             matchTriggerWidth={false}
             maxWidthCap={280}
+            maxHeightCap={sheetMaxHeight}
             popoverPortalWebTarget="body"
             popoverAccessibilityLabel={t('navigationPlacement.phoneLauncher')}
             trigger={({ open: expanded, toggle }) => input.native

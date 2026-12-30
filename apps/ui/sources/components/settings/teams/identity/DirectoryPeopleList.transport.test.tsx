@@ -67,7 +67,8 @@ describe('Directory people read outcomes', () => {
         await screen.pressByTestIdAsync('directory-people-load-more');
         await waitForHomeGovernance(() => expect(screen.findByTestId('directory-people-retry')).not.toBeNull());
         expect(screen.findByTestId('directory-person:person-1')).not.toBeNull();
-        expect(harness.requestsFor(`${path}&cursor=next`)).toHaveLength(1);
+        // A dropped idempotent GET gets one transport retry before the screen offers Retry.
+        expect(harness.requestsFor(`${path}&cursor=next`)).toHaveLength(2);
         harness.answer(serverId, path, { body: { items: [{ ...person, displayName: 'Ada refreshed' }], nextCursor: null } });
         await screen.pressByTestIdAsync('directory-people-retry');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Ada refreshed'));

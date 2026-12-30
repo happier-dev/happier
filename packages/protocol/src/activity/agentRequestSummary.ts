@@ -1,3 +1,4 @@
+import { InteractionTransientQuestionArtifactReferenceV1Schema } from '../plugins/interactions/transientV1.js';
 import { extractShellCommand, stripShellCommandPreludeForDisplay } from './shellCommand.js';
 import { isShellToolNameAlias } from '../tools/v2/aliases.js';
 import { resolveToolMutationClassification } from '../tools/toolMutationClassification.js';
@@ -38,6 +39,16 @@ export function resolveAgentRequestKind(params: Readonly<{ toolName: string; req
 export type AgentPermissionRisk = 'low' | 'high';
 export type AgentRequestQuestionSelection = 'text' | 'single' | 'multiple';
 
+/** An answer can name the exact question id or the words of one unambiguous question. */
+export function resolveAgentQuestionAnswerId(
+  questions: readonly Readonly<{ id: string; prompt: string }>[],
+  name: string,
+): string {
+  if (questions.some(question => question.id === name)) return name;
+  const byPrompt = questions.filter(question => question.prompt === name);
+  return byPrompt.length === 1 ? byPrompt[0]!.id : name;
+}
+
 export type AgentRequestQuestionChoiceSummary = Readonly<{
   /** User-visible label rendered by a mediator. */
   label: string;
@@ -45,6 +56,7 @@ export type AgentRequestQuestionChoiceSummary = Readonly<{
   value: string;
   /** Optional author-provided context for the user-visible choice. */
   description?: string | null;
+  pictureDescription?: string;
 }>;
 
 /**
@@ -58,12 +70,16 @@ export type AgentRequestQuestionSummary = Readonly<{
   /** Optional short author-provided heading for the question. */
   header?: string | null;
   question: string;
+  description?: string;
+  pictureDescription?: string;
+  pageDescription?: string;
   selection: AgentRequestQuestionSelection;
   required: boolean;
   allowCustom: boolean;
   minSelections?: number;
   maxSelections?: number;
   allowNote?: boolean;
+  isSecret?: true;
   choices: readonly AgentRequestQuestionChoiceSummary[];
   freeformDescription?: string;
   freeformPlaceholder?: string;
@@ -211,6 +227,12 @@ function extractFilePathLike(input: unknown): string | null {
   );
 }
 
+function readArtifactDescription(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  const parsed = InteractionTransientQuestionArtifactReferenceV1Schema.safeParse(input);
+  return parsed.success ? parsed.data.description.trim() : undefined;
+}
+
 function extractQuestionSummaries(
   toolInput: unknown,
 ): readonly AgentRequestQuestionSummary[] {
@@ -221,6 +243,9 @@ function extractQuestionSummaries(
     const record = asRecord(question);
     const text = firstString(record?.question) ?? firstString(record?.header);
     if (!text) continue;
+    const description = firstString(record?.description);
+    const pictureDescription = readArtifactDescription(record?.picture);
+    const pageDescription = readArtifactDescription(record?.page);
     const optionValues = Array.isArray(record?.options)
       ? record.options
       : Array.isArray(record?.choices)
@@ -235,10 +260,12 @@ function extractQuestionSummaries(
         ?? firstString(optionRecord?.choice)
         ?? firstString(optionRecord?.value)
         ?? label;
+      const pictureDescription = readArtifactDescription(optionRecord?.picture);
       choices.push(Object.freeze({
         label,
         value,
         description: firstString(optionRecord?.description),
+        ...(pictureDescription === undefined ? {} : { pictureDescription }),
       }));
     }
     const declaredSelection = firstString(record?.selection)?.toLowerCase();
@@ -250,6 +277,8 @@ function extractQuestionSummaries(
         ? 'multiple'
         : 'single';
     const freeform = asRecord(record?.freeform);
+    const presentationInitialValue = asRecord(record?.presentation)?.initialValue;
+    const freeformInitialValue = typeof presentationInitialValue === 'string' ? presentationInitialValue : freeform?.initialValue;
     const constraints = StructuredQuestionSelectionConstraintsV1Schema.safeParse({
       ...(record?.minSelections === undefined ? {} : { minSelections: record.minSelections }),
       ...(record?.maxSelections === undefined ? {} : { maxSelections: record.maxSelections }),
@@ -261,16 +290,20 @@ function extractQuestionSummaries(
       answerKey: firstString(record?.id) ?? text,
       header: firstString(record?.header),
       question: text,
+      ...(description === null ? {} : { description }),
+      ...(pictureDescription === undefined ? {} : { pictureDescription }),
+      ...(pageDescription === undefined ? {} : { pageDescription }),
       selection,
       required: record?.required !== false,
       allowCustom: selection === 'text' || choices.length === 0 || hasExplicitFreeform,
       choices: Object.freeze(choices),
       ...constraints.data,
+      ...(record?.isSecret === true ? { isSecret: true } : {}),
       ...(record?.allowNote === true ? { allowNote: true } : {}),
       ...(firstString(freeform?.description) ? { freeformDescription: firstString(freeform?.description)! } : {}),
       ...(firstString(freeform?.placeholder) ? { freeformPlaceholder: firstString(freeform?.placeholder)! } : {}),
       ...(typeof freeform?.multiline === 'boolean' ? { freeformMultiline: freeform.multiline } : {}),
-      ...(typeof freeform?.initialValue === 'string' ? { freeformInitialValue: freeform.initialValue } : {}),
+      ...(typeof freeformInitialValue === 'string' ? { freeformInitialValue } : {}),
       ...(typeof freeform?.allowEmpty === 'boolean' ? { freeformAllowEmpty: freeform.allowEmpty } : {}),
     }));
   }
@@ -318,7 +351,7 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   const permission = asRecord(obj?.permission);
   const questions = isStructuredAgentQuestion({ ...params, requestKind: params.kind })
     ? extractQuestionSummaries(params.toolInput) : [];
-  const mutation = resolveToolMutationClassification(params.toolName);
+  const mutation = resolveToolMutationClassification(params.toolName, params.toolInput);
   // A file tool's own `command` says how it edits ("strReplace"); it runs nothing.
   const shellCommand = mutation === null || mutation === 'opaque_executor' || mutation === 'container'
     ? extractShellCommand(params.toolInput) : null;
@@ -479,9 +512,14 @@ const defaultLabels: RequestNotificationLabels = {
   answerAll: count => `Answer all ${count} in Happier`,
 };
 
+export function hasSecretAgentRequestQuestion(questions: readonly Readonly<{ isSecret?: boolean }>[]): boolean {
+  return questions.some(question => question.isSecret === true);
+}
+
 export function requiresFullFormForRemoteUserAction(questions: readonly AgentRequestQuestionSummary[]): boolean {
   return questions.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_QUESTIONS
-    || questions.some((question) => question.choices.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION);
+    || hasSecretAgentRequestQuestion(questions)
+    || questions.some(question => question.choices.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION);
 }
 
 export function summarizeToolInputForNotification(toolName: string, toolInput: unknown, labels?: Partial<RequestNotificationLabels>): string | null {

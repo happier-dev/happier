@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { ENTITY_DRAG_DELIVERY_MIME_V1 } from '@happier-dev/protocol/plugins/ui';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -33,6 +35,56 @@ const searchResultsTheme = createThemeFixture({
 });
 
 describe('SearchResultsList', () => {
+    it('admits a repository-relative tilde folder from Search as a Composer reference', async () => {
+        const workspace = { serverId: 'srv_search_tilde', machineId: 'search-machine', rootPath: '/repo' };
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const storage = getStorage().getState();
+        const previous = storage.profileScope;
+        storage.activateProfileScope({ serverId: workspace.serverId, accountId: 'search-account' });
+        const [{ SearchResultsList }, { createEntityDragDropRuntime }, { EntityDragDropLayerProvider }, { resolveComposerEntityDrop }] = await Promise.all([
+            import('./SearchResultsList'), import('@/components/ui/treeDragDrop/entityDragDropRuntime'),
+            import('@/components/ui/treeDragDrop/entityDragDropHooks'),
+            import('@/components/sessions/composer/composerEntityDrop'),
+        ]);
+        const runtime = createEntityDragDropRuntime();
+        const nodes: HTMLElement[] = [];
+        const file = { fileType: 'folder' as const, fileName: '~notes', filePath: '', fullPath: '~notes' };
+        const screen = await renderScreen(<EntityDragDropLayerProvider layer={0} runtime={runtime}>
+            <SearchResultsList theme={searchResultsTheme} searchQuery="notes"
+                searchResults={[file]} isSearching={false} onFilePress={vi.fn()} workspaceScope={workspace} />
+        </EntityDragDropLayerProvider>, { createNodeMock: () => {
+            const element = document.createElement('div');
+            nodes.push(element);
+            return element;
+        } });
+        try {
+            await vi.waitFor(() => expect(nodes.filter(node => node.draggable)).toHaveLength(1));
+            const source = nodes.find(node => node.draggable)!;
+            const event = new MouseEvent('dragstart', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 });
+            const setData = vi.fn();
+            Object.defineProperty(event, 'dataTransfer', { value: { setData } });
+            await act(async () => { source.dispatchEvent(event); });
+            expect(setData).toHaveBeenCalledWith(ENTITY_DRAG_DELIVERY_MIME_V1, '');
+            const item = runtime.getSnapshot().item;
+            expect(item).toMatchObject({ kind: 'repository-file', entryKind: 'directory' });
+            if (!item) throw new Error('Search did not start a carry');
+            const ref = { kind: 'newSession', instanceId: 'search-drop' } as const;
+            const admission = resolveComposerEntityDrop(item, {
+                scope: { serverId: workspace.serverId, accountId: 'search-account' }, ref,
+                snapshot: { revision: 1, ref, text: '', references: [], attachments: [], layout: 'wrap',
+                    capabilities: { text: true, references: true, attachments: true, submit: true },
+                    state: { focused: false, editable: true, submittable: true, submitting: false, running: false } },
+                sessions: [], workspace, preview: { verb: 'Mention', target: 'Composer' }, reason: code => code,
+            });
+            expect(admission.status).toBe('allowed');
+            if (admission.status === 'allowed') expect(JSON.stringify(admission.effect.input)).toContain('~notes/');
+        } finally {
+            await screen.unmount();
+            if (previous) storage.activateProfileScope(previous);
+            else storage.clearProfileScope();
+        }
+    });
+
     it('keeps search results above the shell floating chrome', async () => {
         const { SearchResultsList } = await import('./SearchResultsList');
         const page = <SearchResultsList theme={searchResultsTheme} searchQuery="a" searchResults={[]} isSearching={false} onFilePress={vi.fn()} />;

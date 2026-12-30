@@ -12,6 +12,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
+import { formatPolicyDurationInput, parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { describeMachineTerminalLabel } from '@/components/machines/terminal/machineTerminalTitle';
 
 import { GuardCountdown } from './GuardCountdown';
@@ -80,6 +81,13 @@ export const IdleSessionsSection = React.memo(function IdleSessionsSection(props
     );
 });
 
+function formatTerminalWarningLead(ms: number): string {
+    if (ms === 0) return t('machineGuard.terminals.noAdvanceWarning');
+    if (ms % 60_000 === 0) return formatGuardDuration(ms);
+    if (ms % 1_000 === 0) return t('machineVitals.monitoring.seconds', { count: ms / 1_000 });
+    return t('machineGuard.tools.milliseconds', { milliseconds: ms });
+}
+
 /**
  * Idle terminals (R40, off by default): switch, delay, warning lead for running commands,
  * and the terminal candidates reported by the daemon.
@@ -98,10 +106,14 @@ export const IdleTerminalsSection = React.memo(function IdleTerminalsSection(pro
 }>) {
     const { rule, save, editable, failure, awaiting } = props;
     const terminals = props.terminals ?? [];
+    const leadTitle = t('machineGuard.terminals.leadTitle');
+    const customLeadHelp = t('machineGuard.terminals.customLeadHelp');
+    const onSubtitle = rule.warnBeforeMs === 0 ? formatTerminalWarningLead(0)
+        : t('machineGuard.terminals.onHelp', { lead: formatTerminalWarningLead(rule.warnBeforeMs) });
     return (
         <ItemGroup title={t('machineGuard.terminals.title')} description={t('machineGuard.terminals.description')}>
             <GuardSwitchRow testID="machine-guard-terminals" title={t('machineGuard.terminals.switchTitle')}
-                subtitle={rule.enabled ? t('machineGuard.terminals.onHelp', { lead: formatGuardDuration(rule.warnBeforeMs) }) : t('machineGuard.terminals.off')}
+                subtitle={rule.enabled ? onSubtitle : t('machineGuard.terminals.off')}
                 value={rule.enabled} editable={editable} failed={failure('terminals')} awaiting={awaiting('terminals')} onToggle={enabled => save('terminals', { idleTerminals: { enabled } })} />
             {rule.enabled ? (
                 <GuardSelectRow testID="machine-guard-terminals-after" title={t('machineGuard.terminals.afterTitle')} subtitle={t('machineGuard.terminals.afterHelp')}
@@ -110,10 +122,12 @@ export const IdleTerminalsSection = React.memo(function IdleTerminalsSection(pro
                     onChange={afterMs => save('terminalsAfter', { idleTerminals: afterMs > rule.warnBeforeMs ? { afterMs } : { afterMs, warnBeforeMs: Math.min(rule.warnBeforeMs, afterMs - 60_000) } })} />
             ) : null}
             {rule.enabled ? (
-                <GuardSelectRow testID="machine-guard-terminals-lead" title={t('machineGuard.terminals.leadTitle')} subtitle={t('machineGuard.terminals.leadHelp')}
-                    label={t('machineGuard.terminals.leadTitle')} value={rule.warnBeforeMs} format={formatGuardDuration}
-                    presets={IDLE_LEAD_PRESETS_MS.filter(lead => lead < rule.afterMs)}
-                    custom={{ ...minutesCustom(rule.warnBeforeMs), parse: raw => { const ms = parseCustomGuardMinutes(raw); return ms !== null && ms < rule.afterMs ? ms : null; } }}
+                <GuardSelectRow testID="machine-guard-terminals-lead" title={leadTitle} subtitle={t('machineGuard.terminals.leadHelp')}
+                    label={leadTitle} value={rule.warnBeforeMs} format={formatTerminalWarningLead}
+                    presets={[0, ...IDLE_LEAD_PRESETS_MS.filter(lead => lead < rule.afterMs)]}
+                    custom={{ title: leadTitle, body: customLeadHelp, invalid: customLeadHelp,
+                        defaultValue: formatPolicyDurationInput(rule.warnBeforeMs),
+                        parse: raw => parsePolicyDuration(raw, { unit: 'ms', minimum: 0, maximum: rule.afterMs - 1 }) }}
                     editable={editable} failed={failure('terminalsLead')} awaiting={awaiting('terminalsLead')} onChange={warnBeforeMs => save('terminalsLead', { idleTerminals: { warnBeforeMs } })} />
             ) : null}
             {rule.enabled && terminals.length > 0 ? (

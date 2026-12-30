@@ -42,9 +42,48 @@ describe('HomeQrInviteV2 deep link', () => {
         expect(link.length).toBeLessThan(4_096);
     });
 
+    it('round-trips a QR invite that names a Home at a private HTTP address', () => {
+        const url = 'http://10.200.94.10:3005';
+        const invite = { ...INVITE_BASE, home: { ...INVITE_BASE.home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] } };
+        expect(parseHomeQrInviteDeepLink(buildHomeQrInviteDeepLink({ invite }))).toEqual({ invite });
+    });
+
     it('round-trips the invite through the strict protocol schema', () => {
         const link = buildHomeQrInviteDeepLink({ invite: INVITE_BASE });
         expect(parseHomeQrInviteDeepLink(link)).toEqual({ invite: INVITE_BASE });
+    });
+
+    it.each([
+        { name: 'default server', managed: false, addressCount: 2, renderable: true },
+        { name: 'managed relay with 22 published addresses', managed: true, addressCount: 22, renderable: true },
+        { name: 'managed relay with 100 published addresses', managed: true, addressCount: 100, renderable: false },
+    ])('preserves the $name invite in its QR or copyable link', ({ managed, addressCount, renderable }) => {
+        const homeUrl = managed ? `https://${'a'.repeat(63)}.${'b'.repeat(63)}.ts.net` : 'https://happier.example.ts.net';
+        const relayUrls = managed ? [`${homeUrl}:8443`] : undefined;
+        const invite = {
+            ...INVITE_BASE,
+            pairId: 'cm4ikrn1k0000tx63y8df6yqt',
+            home: {
+                ...INVITE_BASE.home,
+                homeServerIdentityId: 'srv_516ff926c1404ab58b78e1be30cd930e',
+                revision: 1_798_500_000_001,
+                canonicalServerUrl: relayUrls ? 'http://127.0.0.1:3005' : homeUrl,
+                endpoints: [
+                    { kind: 'https' as const, url: homeUrl },
+                    {
+                        kind: 'iroh' as const,
+                        endpointId: 'fe'.repeat(32),
+                        ...(relayUrls ? { relayUrls } : {}),
+                        directAddresses: Array.from({ length: addressCount }, (_, index) =>
+                            `[2001:db8:ffff:ffff:ffff:ffff:ffff:${(0xf000 + index).toString(16)}]:65535`),
+                    },
+                ],
+                ...(relayUrls ? { machineRelayUrls: relayUrls } : {}),
+            },
+        };
+        const result = buildRenderableHomeQrInviteDeepLink({ invite });
+        expect(result).toMatchObject(renderable ? { ok: true } : { ok: false, reason: 'qr_unavailable' });
+        expect('link' in result && parseHomeQrInviteDeepLink(result.link)?.invite).toEqual(invite);
     });
 
     it('preserves every Iroh reachability alternative in a renderable invite', () => {
@@ -62,6 +101,7 @@ describe('HomeQrInviteV2 deep link', () => {
                     },
                     { kind: 'https' as const, url: 'https://public.example.test' },
                 ],
+                machineRelayUrls: ['https://machine-relay.example.test'],
             },
         };
 

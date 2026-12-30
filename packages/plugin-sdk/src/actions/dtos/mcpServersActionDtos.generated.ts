@@ -218,6 +218,7 @@ export type McpServersActionResultById = {
         error: string;
         durationMs: number;
         runtimeMissing?: string | undefined;
+        remoteFailure?: 'connection_refused' | 'not_found' | 'not_mcp' | 'timeout' | undefined;
         stderrTail?: string | undefined;
     } | {
         [x: string]: unknown;
@@ -229,6 +230,7 @@ export type McpServersActionResultById = {
         protocolVersion?: string | undefined;
         serverInfo?: ActionDtoShape_4840ba61c8b9e339;
         instructions?: string | undefined;
+        eventListFailure?: 'no_answer' | 'refused' | 'wrong_answer' | undefined;
         stderrTail?: string | undefined;
     };
     readonly "mcp.found.list": {

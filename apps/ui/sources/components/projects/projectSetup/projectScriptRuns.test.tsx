@@ -460,7 +460,7 @@ describe('Scripts canonical operation subscriptions', () => {
             // The Modal host sits inside the app's pane provider; the retained output embeds a terminal that reads it.
             const screen = await renderScreen(<AppPaneProvider><ActionOperationDetailModal serverId={serverId} operationId="retained-script"
                 onClose={NO_CHANGE} setChrome={setChrome} /></AppPaneProvider>);
-            expect(setChrome.mock.calls.at(-1)?.[0]?.title).toBe('Retained build');
+            expect(setChrome.mock.calls.at(-1)?.[0]?.title).toBe('build');
             expect(screen.findByTestId('project-command-output')).not.toBeNull();
             expect(selectors.selectAll(actionOperationStore.getSnapshot())).toEqual([]);
             await screen.unmount();

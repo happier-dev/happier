@@ -38,7 +38,7 @@ export function MachineServiceWatchMenu(props: Readonly<{
     testID: `machine-services-watch-candidate:${choice.candidateId}`,
     title: choice.name,
     subtitle: choice.watched ? t('machineServices.watch.alreadyWatched')
-      : [choice.identityLine, t(`machineServices.state.${choice.phase}`)].filter(Boolean).join(' · '),
+      : [choice.identityLine, choice.listenerPresence ?? t(`machineServices.state.${choice.phase}`)].filter(Boolean).join(' · '),
     category: machineServiceKindLabel(choice.kind),
     checked: picked.has(choice.candidateId),
     disabled: choice.watched,
@@ -51,9 +51,12 @@ export function MachineServiceWatchMenu(props: Readonly<{
     : watcher.discovery.kind === 'listed' && watcher.discovery.failures[0]
       ? { ok: false as const, errorCode: watcher.discovery.failures[0].code } : null;
   const failure = watcher.outcome?.kind === 'failed' ? watcher.outcome.failure : discoveryFailure;
-  const presentation = failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }) : null;
-  const empty = discoveryFailure ? presentActionExecutionFailure(discoveryFailure, undefined, { closedCodesOnly: true }).reason : watcher.discovery.kind === 'listed' ? t('machineServices.watch.none', { machine: props.machineName })
-    : t('machineServices.watch.reading', { machine: props.machineName });
+  const presentation = failure ? presentActionExecutionFailure(failure, undefined, {
+    closedCodesOnly: true, machine: { displayName: props.machineName },
+  }) : null;
+  const empty = discoveryFailure && items.length === 0 ? null
+    : watcher.discovery.kind === 'listed' ? t('machineServices.watch.none', { machine: props.machineName })
+      : t('machineServices.watch.reading', { machine: props.machineName });
   const outcome = watcher.outcome?.kind === 'failed' ? t('machineServices.watch.failed', { count: watcher.outcome.count })
     : watcher.outcome?.kind === 'approval' ? t('machineServices.watch.approval') : null;
   return (
@@ -79,14 +82,15 @@ export function MachineServiceWatchMenu(props: Readonly<{
         });
       }}
       footer={(
-        <View style={styles.footer}>
+        <View style={[styles.footer, presentation && styles.failureFooter]}>
           {presentation && failure ? (
-            <View style={styles.note}>
-              <SurfaceStateCard testID="machine-services-watch-outcome" kind="error" size="line"
-                title={presentation.reason} reason={outcome ?? undefined} diagnosticCode={failure.errorCode}
-                diagnosticDetail={presentation.technicalDetails.filter(detail => detail.key !== 'code')
-                  .map(detail => `${detail.label}: ${detail.value}`).join('\n')} />
-            </View>
+            <SurfaceStateCard testID="machine-services-watch-outcome" kind="error" size="line"
+              title={presentation.reason} reason={outcome ?? undefined} diagnosticCode={failure.errorCode}
+              action={watcher.discovery.kind === 'unavailable' && watcher.outcome?.kind !== 'failed' ? {
+                label: t('common.retry'), onPress: watcher.retryDiscovery, testID: 'machine-services-watch-discovery-retry',
+              } : undefined}
+              diagnosticDetail={presentation.technicalDetails.filter(detail => detail.key !== 'code')
+                .map(detail => `${detail.label}: ${detail.value}`).join('\n')} />
           ) :
             <Text variant="meta" style={[styles.note, { color: outcome ? theme.colors.state.warning.textForeground : theme.colors.text.secondary }]}
               testID={outcome ? 'machine-services-watch-outcome' : undefined}>
@@ -94,6 +98,7 @@ export function MachineServiceWatchMenu(props: Readonly<{
             </Text>}
           <RoundButton
             testID="machine-services-watch-confirm"
+            style={presentation ? styles.footerAction : undefined}
             size="small"
             title={chosen.length > 0 ? t('machineServices.watch.confirm', { count: chosen.length }) : t('machineServices.watch.confirmNone')}
             loading={watcher.pending}
@@ -125,6 +130,13 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s12,
     paddingHorizontal: theme.space.s12,
     paddingVertical: theme.space.s12,
+  },
+  failureFooter: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  footerAction: {
+    alignSelf: 'flex-end',
   },
   note: {
     flex: 1,

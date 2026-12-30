@@ -13,8 +13,13 @@ import type {
 } from '@happier-dev/protocol';
 import type { SessionFollowSessionPendingObservationV1, SessionFollowAdmittedInputObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { isAuthoritativeHumanSessionFollowMessageV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
+import { isGuestSessionSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { isSessionFollowTurnEqualV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
-import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
+import {
+  SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
+  type SessionFollowSourceProjectionRequestV1,
+  type SessionFollowSourceProjectionResponseV1,
+} from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { resolveVoiceSessionUpdatePolicyV1, resolveVoiceSourceDisclosureV1 } from '@happier-dev/protocol/voice/sourceDisclosureV1';
 import { parseSessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -22,17 +27,22 @@ import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/m
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1, resolveWorkerUpdateWakeV1, WorkerUpdateV1Schema, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { readSessionHelperQuietBodyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowOriginalV1';
 import { readSessionFollowSemanticSourceEvent } from './sessionFollowRuleSourceEvidence';
 import { SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
+
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
+import { isSessionQuestionManagerHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import {
   projectCliSessionAwarenessFromPresentationV1,
@@ -62,16 +72,11 @@ export type SessionFollowHydrationObservationV1 = SessionFollowSessionPendingObs
 type SessionFollowPendingObservationV1 = SessionFollowHydrationObservationV1;
 
 /**
- * Encryption-context seam for Lane 13 restricted-Runner prepared source keys.
- *
- * This is the typed extension point consumed by the ordinary Follow source
- * hydrator below. Lane 13 owns the receiver/lifetime that installs material;
- * this module never materializes keys, stores them on disk, or invents
- * Account-wide keys. The ordinary Account daemon path resolves `plain` or uses
- * its own Account credentials; a Runner destination supplies this resolver once
- * Lane 13 lands, and one reconciler serves both runtime kinds.
+ * A Runner has only its prepared source Session keys. The ordinary Account
+ * path continues to resolve Plain content or read with its Account credentials.
  */
 export type SessionFollowSourceMaterialResolver = Readonly<{
+  hasPreparedDataKey?: (sourceSessionId: string) => boolean;
   installPreparedDataKey(input: Readonly<{
     sourceSessionId: string;
     dataKey: Uint8Array;
@@ -84,6 +89,12 @@ export type SessionFollowSourceMaterialResolver = Readonly<{
     | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array }>
     | Readonly<{ mode: 'unavailable' }>;
 }>;
+
+export type ReadGuestSessionFollowSourceProjection = (input: Readonly<{
+  destinationSessionId: string;
+  projection: SessionFollowSourceProjectionRequestV1;
+  signal: AbortSignal;
+}>) => Promise<Readonly<{ projection: SessionFollowSourceProjectionResponseV1; dataKey?: Uint8Array }> | null>;
 
 export type SessionFollowHydratorDeps = Readonly<{
   resolveSourceTransport?: typeof resolveSessionTransportContext;
@@ -98,6 +109,8 @@ export type SessionFollowHydratorDeps = Readonly<{
 export type SessionFollowHydratedUpdate = SessionFollowUpdateEnvelopeV1 & Readonly<{
   /** Host-only ordering evidence from the canonical source Session row. */
   sourceRecencyMs: number;
+  /** Committed message identity of the admitted completed Turn's answer. */
+  terminalAnswerMessageId?: string;
   /**
    * Exact contiguous transcript frontier represented after keeping the first
    * N rendered summaries. Index 0 covers valid non-renderable rows before the
@@ -341,6 +354,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'runSessionFollowSourceRequest'>;
   credentials: StoredCredentials;
   sourceMaterialResolver?: SessionFollowSourceMaterialResolver | null;
+  readGuestSourceProjection?: ReadGuestSessionFollowSourceProjection;
   /**
    * Account-owned Voice disclosure ceiling for this read, from the one Protocol
    * owner the foreground Voice path also asks
@@ -392,22 +406,55 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       return null;
     }
 
-    const useRunnerProjection = input.sourceMaterialResolver && !input.deps?.resolveSourceTransport;
-    const fetchRunnerPage = async (afterTranscriptSeq: number, requestSignal = signal) => await input.session.runSessionFollowSourceRequest({
-      credentials: input.credentials,
-      request: async () => await fetchRunnerProjection({
-        token: input.credentials.token,
-        destinationSessionId,
-        sourceSessionId: observation.sourceSessionId,
-        ...('kind' in observation ? { localInputId: observation.localInputId } : {}),
-        ...(observation.relation ? { relation: observation.relation, attachedAt: observation.attachedAt } : {}),
-        readMode: 'incremental',
-        afterTranscriptSeq,
-        observedTranscriptSeq: observation.observed.transcriptSeq,
-        limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
-        signal: requestSignal,
-      }),
+    const { sourceMaterialResolver, readGuestSourceProjection } = input;
+    const useRunnerProjection = sourceMaterialResolver && !input.deps?.resolveSourceTransport;
+    const runnerProjectionRequest = (afterTranscriptSeq: number): SessionFollowSourceProjectionRequestV1 => ({
+      v: 1,
+      sourceSessionId: observation.sourceSessionId,
+      relation: observation.relation ?? 'follower',
+      ...('kind' in observation ? { localInputId: observation.localInputId } : {}),
+      ...(observation.attachedAt !== undefined ? { attachedAt: observation.attachedAt } : {}),
+      readMode: 'incremental',
+      afterTranscriptSeq,
+      observedTranscriptSeq: observation.observed.transcriptSeq,
+      limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1,
     });
+    const fetchRunnerPage = async (afterTranscriptSeq: number, requestSignal = signal) => {
+      const projectionRequest = runnerProjectionRequest(afterTranscriptSeq);
+      if (!readGuestSourceProjection || !sourceMaterialResolver || selectionChannel === 'voice') {
+        return await input.session.runSessionFollowSourceRequest({
+          credentials: input.credentials,
+          request: async () => await fetchRunnerProjection({
+            ...projectionRequest,
+            token: input.credentials.token,
+            destinationSessionId,
+            signal: requestSignal,
+          }),
+        });
+      }
+      if (!isGuestSessionSourceRelationV1(projectionRequest.relation)) return null;
+
+      const result = await readGuestSourceProjection({
+        destinationSessionId,
+        projection: {
+          ...projectionRequest,
+          ...(!sourceMaterialResolver.hasPreparedDataKey?.(observation.sourceSessionId) ? { includeGuestSourceKey: true } : {}),
+        },
+        signal: requestSignal,
+      });
+      if (!result) return null;
+      const { projection, dataKey } = result;
+      try {
+        requestSignal.throwIfAborted();
+        if (projection.source.id !== observation.sourceSessionId) return null;
+        if (projection.source.encryptionMode === 'e2ee' && dataKey) {
+          sourceMaterialResolver.installPreparedDataKey({ sourceSessionId: observation.sourceSessionId, dataKey });
+        }
+        return projection;
+      } finally {
+        dataKey?.fill(0);
+      }
+    };
     const fetchAccountPageAfter = async (afterSeq: number) => await input.session.runSessionFollowSourceRequest({
       credentials: input.credentials,
       request: async () => await fetchPage({
@@ -425,6 +472,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     if (readMode === 'initial_current_snapshot' && useRunnerProjection) return null;
     const runnerProjection = useRunnerProjection
       ? await fetchRunnerPage(observation.delivered.transcriptSeq).catch(error => {
+          signal.throwIfAborted();
           if ('kind' in observation) {
             const preparationError = classifyHomeReadPreparationError(error);
             if (preparationError !== error) throw preparationError;
@@ -433,12 +481,16 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         })
       : null;
 
+    const resolveProjectionMode = (source: SessionFollowSourceProjectionResponseV1['source']) =>
+      resolveSessionStoredContentEncryptionMode(source,
+        sourceMaterialResolver?.hasPreparedDataKey?.(observation.sourceSessionId) === true,
+        { credentials: input.credentials });
     let transport: Awaited<ReturnType<typeof resolveSessionTransportContext>> | null = null;
 
     try {
       if (useRunnerProjection) {
         if (!runnerProjection || runnerProjection.source.id !== observation.sourceSessionId) return null;
-        const mode = resolveSessionStoredContentEncryptionMode(runnerProjection.source);
+        const mode = resolveProjectionMode(runnerProjection.source);
         transport = {
           ok: true,
           sessionId: observation.sourceSessionId,
@@ -458,6 +510,11 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         });
       }
     } catch (error) {
+      if (runnerProjection && isAccountModeDowngradeUnverifiedError(error)) {
+        const row = runnerProjection.source as Parameters<typeof projectCliSessionAwarenessV1>[0]['row'];
+        const awareness = projectCliSessionAwarenessUnavailableMaterialV1({ row, nowMs: Date.now() });
+        return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs: readSourceRecencyMs(row) };
+      }
       if ('kind' in observation) {
         const preparationError = classifyHomeReadPreparationError(error);
         if (preparationError !== error) throw preparationError;
@@ -476,7 +533,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     const { ownerAccountId } = transport.rawSession;
     const ownSource = ownerAccountId !== undefined && ownerAccountId === readAccountIdFromToken(input.credentials.token)
       ? { isOwnSource: true as const } : {};
-    const mode = resolveSessionStoredContentEncryptionMode(transport.rawSession as { encryptionMode?: unknown });
+    const { mode } = transport;
     const preparedMaterial = input.sourceMaterialResolver && mode === 'e2ee'
       ? input.sourceMaterialResolver.resolveForHydration({ sourceSessionId: observation.sourceSessionId, signal })
       : null;
@@ -523,7 +580,12 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             : null
         : null;
       let workerText: Readonly<{ text: string; seq: number; agentId?: string }> | null = null;
-      let publishedReport: Readonly<{ text: string; seq: number } & Pick<WorkerUpdateV1, 'deliverables' | 'deviations' | 'nextStep'>> | null = null;
+      const quietOriginal = 'kind' in observation && 'event' in observation.delivery
+        && observation.delivery.event.kind === 'helper_quiet' && 'sourceMessage' in observation.delivery.original
+        ? observation.delivery.original.sourceMessage : null;
+      let quietReport: Readonly<{ text: string; seq: number } & Pick<WorkerUpdateV1, 'quietV1'>> | null = null;
+      let publishedReport: Readonly<{ text: string; seq: number }
+        & Pick<Extract<WorkerUpdateV1, { workerKind: 'session' }>, 'deliverables' | 'deviations' | 'nextStep' | 'directionReport'>> | null = null;
       let reachedObservedTranscript = observation.observed.transcriptSeq <= observation.delivered.transcriptSeq;
       let workerAdmission: Pick<SessionFollowHydratedUpdate, 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn'> = workerState === 'needs_input' && observation.observed.turn?.status === 'waiting' ? {
         recheckWorkerUpdateAdmission: async (recheckSignal: AbortSignal) => {
@@ -548,22 +610,23 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         },
       } : {};
       const composeWorkerUpdate = (): WorkerUpdateV1 | undefined => {
-        if (!workerState && !publishedReport) return undefined;
-        if (!reachedObservedTranscript) return undefined;
-        const ownerState = publishedReport ? 'published' : workerState;
+        if (!reachedObservedTranscript || quietOriginal && !quietReport) return undefined;
+        const ownerState = quietReport ? 'running' : publishedReport ? 'published' : workerState;
         if (!ownerState) return undefined;
         const event = classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState });
         if (!event) return undefined;
-        const result = publishedReport ?? workerText;
+        const result = quietReport ?? publishedReport ?? workerText;
         const wake = resolveWorkerUpdateWakeV1(event);
         const headline = composeSessionWorkerUpdateHeadlineV1({ ownerState, wake });
         return WorkerUpdateV1Schema.parse({
           v: 1, workerKind: 'session', workerId: observation.sourceSessionId, ownerState,
           wake,
           headline, ...(result ? { result: result.text } : {}),
+          ...(quietReport?.quietV1 ? { quietV1: quietReport.quietV1 } : {}),
           ...(publishedReport?.deliverables ? { deliverables: publishedReport.deliverables } : {}),
           ...(publishedReport?.deviations === undefined ? {} : { deviations: publishedReport.deviations }),
           ...(publishedReport?.nextStep === undefined ? {} : { nextStep: publishedReport.nextStep }),
+          ...(publishedReport?.directionReport ? { directionReport: publishedReport.directionReport } : {}),
           ...(workerText?.agentId ? { engine: { agentId: workerText.agentId } } : {}),
           transcriptPointer: { kind: 'session', sessionId: observation.sourceSessionId, ...((result ?? workerText) ? { seq: (result ?? workerText)!.seq } : {}) },
           canInspect: true,
@@ -615,19 +678,21 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         // cannot choose another terminal meaning or consume transcript progress.
         const projection = runnerProjection ?? await fetchRunnerPage(0);
         if (!projection) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
-        let final: Readonly<{ text: string; seq: number; agentId?: string }> | undefined;
+        let final: Readonly<{ text: string; seq: number; id?: string; agentId?: string }> | undefined;
         for (const row of projection.messages) {
           const opened = openSessionFollowTranscriptRow({ mode, ctx, row });
           if (!opened.ok) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
           const decoded = decodeTranscriptBody({ role: opened.row.role, content: opened.row.content, meta: opened.row.meta });
           if (decoded?.semanticRole === 'assistant' && decoded.text && !decoded.sidechainId) {
-            final = { text: decoded.text, seq: row.seq, ...(decoded.provider ? { agentId: decoded.provider } : {}) };
+            final = { text: decoded.text, seq: row.seq, id: row.id,
+              ...(decoded.provider ? { agentId: decoded.provider } : {}) };
           }
         }
         const turn = observation.delivery.original.sourceTurn;
         const ownerState = turn.status === 'completed' ? 'settled' : turn.status;
         const wake = resolveWorkerUpdateWakeV1(classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState })!);
-        const issue = turn.status === 'failed' && projection.source.latestTurnId === turn.id
+        // The admitted projection carries the exact turn's issue. The latest turn can already be different.
+        const issue = turn.status === 'failed'
           ? SessionRuntimeIssueV1Schema.safeParse(projection.source.lastRuntimeIssue) : null;
         const result = final?.text;
         return { v: 1, kind: 'session_follow_update', edge: {
@@ -635,10 +700,11 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         }, reason: 'source_changed', deliveryIntent: 'context_only', observed: observation.observed,
           awareness: projectDisclosedAwareness(awareness), recentMessages: [], truncated: false, sourceRecencyMs,
           transcriptConsumedThroughByRenderedMessageCount: [observation.observed.transcriptSeq],
+          ...(turn.status === 'completed' && final?.id ? { terminalAnswerMessageId: final.id } : {}),
           workerUpdate: WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'session', workerId: observation.sourceSessionId,
             ownerState, wake, headline: composeSessionWorkerUpdateHeadlineV1({ ownerState, wake }),
             ...(result ? { result } : {}),
-            ...(issue?.success ? { runtimeIssueV1: projectRuntimeIssueForServer(issue.data) } : {}),
+            ...(issue?.success ? { runtimeIssueV1: projectSessionRuntimeIssueForRecipientV1(projectRuntimeIssueForServer(issue.data), false) } : {}),
             ...(final?.agentId ? { engine: { agentId: final.agentId } } : {}),
             transcriptPointer: { kind: 'session', sessionId: observation.sourceSessionId, ...(final ? { seq: final.seq } : {}) }, canInspect: true }),
         };
@@ -646,10 +712,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       const requestContext = ctx;
       let questionOffers: SessionFollowUpdateEnvelopeV1['questionOffers'];
       const readLiveRequests = async (source: Readonly<{
-          agentState?: string | null; agentStateVersion?: number; encryptionMode?: unknown;
-        }>, minimumVersion: number) => {
+          agentState?: string | null; agentStateVersion?: number;
+        }>, minimumVersion: number, sourceMode: typeof mode) => {
           if (typeof source.agentStateVersion !== 'number' || !Number.isSafeInteger(source.agentStateVersion) || source.agentStateVersion < minimumVersion
-            || typeof source.agentState !== 'string' || resolveSessionStoredContentEncryptionMode(source) !== mode) return null;
+            || typeof source.agentState !== 'string' || sourceMode !== mode) return null;
           const opened = await openSessionStateValue(mode === 'plain' ? { mode: 'plain' } : {
             mode: 'e2ee', encryption: requestContext ? {
               encryptRaw: async payload => encryptSessionPayload({ ctx: requestContext, payload }),
@@ -663,16 +729,17 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       if ('kind' in observation && 'sourceRequests' in observation.delivery.original) {
         const original = observation.delivery.original.sourceRequests;
         let withdrawn = false;
-        const readCurrentOriginalRequests = async (source: Parameters<typeof readLiveRequests>[0]) => {
-          const active = await readLiveRequests(source, original.agentStateVersion);
+        const readCurrentOriginalRequests = async (source: Parameters<typeof readLiveRequests>[0], sourceMode: typeof mode) => {
+          const active = await readLiveRequests(source, original.agentStateVersion, sourceMode);
           const live = active !== null && original.requests.every(request => active.some(([requestId, current]) => requestId === request.requestId
             && current.createdAt === request.createdAt && current.turnId === request.turnId
-            && (!request.currentHandler || request.currentHandler.kind === 'session'
+            && (!request.currentHandler || isSessionQuestionManagerHandlerV1(request.currentHandler)
               && request.currentHandler.sessionId === observation.destinationSessionId
-              && current.currentHandler?.kind === 'session' && current.currentHandler.sessionId === request.currentHandler.sessionId)));
+              && isSessionQuestionManagerHandlerV1(current.currentHandler)
+              && current.currentHandler.sessionId === request.currentHandler.sessionId)));
           withdrawn = active !== null && !live;
           return live && (!questionOffers?.length || questionOffers.every(offer => active?.some(([id, request]) =>
-            id === offer.requestId && request.currentHandler?.kind === 'session'
+            id === offer.requestId && isSessionQuestionManagerHandlerV1(request.currentHandler)
             && request.currentHandler.sessionId === observation.destinationSessionId))) ? active : null;
         };
         workerAdmission = { isOriginalRequestWithdrawn: () => withdrawn,
@@ -682,20 +749,20 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             if (useRunnerProjection) {
               const current = await fetchRunnerPage(observation.delivered.transcriptSeq, requestSignal);
               return !requestSignal.aborted && current?.source.id === observation.sourceSessionId
-                && (await readCurrentOriginalRequests(current.source)) !== null;
+                && (await readCurrentOriginalRequests(current.source, resolveProjectionMode(current.source))) !== null;
             }
             const current = await input.session.runSessionFollowSourceRequest({ credentials: input.credentials,
               request: () => resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
                 signal: requestSignal }) });
             return !requestSignal.aborted && current.ok && current.sessionId === observation.sourceSessionId
-              && (await readCurrentOriginalRequests(current.rawSession)) !== null;
+              && (await readCurrentOriginalRequests(current.rawSession, current.mode)) !== null;
           } catch (error) {
             const preparationError = classifyHomeReadPreparationError(error);
             if (preparationError !== error) throw preparationError;
             return false;
           }
         } };
-        const active = await readCurrentOriginalRequests(transport.rawSession);
+        const active = await readCurrentOriginalRequests(transport.rawSession, mode);
         if (active === null) {
           return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs, ...workerAdmission };
         }
@@ -704,9 +771,9 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         // never another manager/answer-eligibility decision.
         questionOffers = active.flatMap(([requestId, request]) => {
           const event = readForegroundAgentRequestFollowEvent(request);
-          if (!original.requests.some(original => original.requestId === requestId && original.currentHandler?.kind === 'session'
+          if (!original.requests.some(original => original.requestId === requestId && isSessionQuestionManagerHandlerV1(original.currentHandler)
               && original.currentHandler.sessionId === observation.destinationSessionId)
-            || request.currentHandler?.kind !== 'session'
+            || !isSessionQuestionManagerHandlerV1(request.currentHandler)
             || request.currentHandler.sessionId !== observation.destinationSessionId
             || event?.kind !== 'needs_you' || event.type === 'approval') return [];
           const questions = readStructuredQuestionPermissionQuestions({
@@ -722,7 +789,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       const selectedVoiceRequests = selectsVoiceOriginals && observation.policy !== undefined
         && observation.observed.agentStateVersion > observation.delivered.agentStateVersion
         && transport.rawSession.agentStateVersion === observation.observed.agentStateVersion
-        ? (await readLiveRequests(transport.rawSession, observation.observed.agentStateVersion) ?? []).filter(([requestId, request]) => {
+        ? (await readLiveRequests(transport.rawSession, observation.observed.agentStateVersion, mode) ?? []).filter(([requestId, request]) => {
             if (!SessionFollowSourceRequestsV1Schema.safeParse({ agentStateVersion: observation.observed.agentStateVersion,
               requests: [{ requestId, createdAt: request.createdAt, ...(request.turnId ? { turnId: request.turnId } : {}) }] }).success) return false;
             const event = readForegroundAgentRequestFollowEvent(request);
@@ -735,7 +802,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
               request: () => resolveTransport({ reason: 'follow-source-hydration', usage: 'owner-read', credentials: input.credentials, idOrPrefix: observation.sourceSessionId,
                 signal: requestSignal }) });
             if (requestSignal.aborted || !current.ok || current.sessionId !== observation.sourceSessionId) return false;
-            const active = await readLiveRequests(current.rawSession, observation.observed.agentStateVersion);
+            const active = await readLiveRequests(current.rawSession, observation.observed.agentStateVersion, current.mode);
             return active !== null && selectedVoiceRequests.every(([id, original]) => active.some(([requestId, request]) =>
               requestId === id && request.createdAt === original.createdAt && request.turnId === original.turnId
               && JSON.stringify(readForegroundAgentRequestFollowEvent(request)) === JSON.stringify(readForegroundAgentRequestFollowEvent(original))));
@@ -841,6 +908,12 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           break;
         }
         const row = opened.row;
+        if (quietOriginal && row.seq === quietOriginal.seq && storedRow.localId === quietOriginal.localId) {
+          const content = recordValue(row.content);
+          const report = row.role === 'agent' && content?.type === 'acp' ? readSessionHelperQuietBodyV1(content.data) : null;
+          if (!report) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
+          quietReport = { text: report.summary, seq: row.seq, quietV1: report.quietV1 };
+        }
         if ('kind' in observation && 'sourceMessage' in observation.delivery.original
           && row.seq === observation.delivery.original.sourceMessage.seq && row.role === 'agent'
           && recordValue(row.content)?.type === 'event'
@@ -850,8 +923,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             || !workerDeliverablesBelongToSessionV1(event.data.deliverables, observation.sourceSessionId)) {
             return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
           }
+          const directionReport = storedRow.localId === observation.delivery.original.sourceMessage.localId
+            && event.data.directionReport?.leadSessionId === destinationSessionId ? event.data.directionReport : undefined;
           publishedReport = { text: event.data.summary, seq: row.seq,
-            deliverables: event.data.deliverables, deviations: event.data.deviations, nextStep: event.data.nextStep };
+            deliverables: event.data.deliverables, deviations: event.data.deviations, nextStep: event.data.nextStep, directionReport };
         }
         const decoded = isManager || selectsVoiceOriginals
           ? decodeTranscriptBody({ role: row.role, content: row.content, meta: row.meta }) : null;
@@ -898,7 +973,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           consumedThroughByRenderedMessageCount[consumedThroughByRenderedMessageCount.length - 1] = row.seq;
         }
         nextContiguousSeq = row.seq + 1;
-        if (isManager && nextContiguousSeq <= observedSeq && rowIndex === rows.length - 1 && pageHasMore) {
+        // Voice has no update to deliver or acknowledge after a page of unselected rows.
+        // Look for selected context beyond that verified prefix using the same reader.
+        const shouldReadNextPage = isManager || selectsVoiceOriginals && summaries.length === 0;
+        if (shouldReadNextPage && nextContiguousSeq <= observedSeq && rowIndex === rows.length - 1 && pageHasMore) {
           signal.throwIfAborted();
           try {
             const next = useRunnerProjection ? await fetchRunnerPage(row.seq) : await fetchAccountPageAfter(row.seq);

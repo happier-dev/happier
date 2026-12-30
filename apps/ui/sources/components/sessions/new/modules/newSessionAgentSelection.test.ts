@@ -65,6 +65,10 @@ describe('newSessionAgentSelection', () => {
         // Machine can still be selected before its first optional inventory check.
         expect(isBackendEntrySelectableForNewSession({ entry: codexEntry,
             machineAgentsById: {}, machineAgentsStatus: 'offline' })).toBe(false);
+        expect(isBackendEntrySelectableForNewSession({ ...offline, entry: codexEntry, usesPresetProgram: true })).toBe(false);
+        expect(isBackendEntrySelectableForNewSession({
+            ...offline, entry: codexEntry, usesPresetProgram: true, machineStartsOnSend: true,
+        })).toBe(true);
         for (const machineAgentsStatus of ['idle', 'loading', 'error', 'ready'] as const) {
             expect(isBackendEntrySelectableForNewSession({ entry: codexEntry,
                 machineAgentsById: {}, machineAgentsStatus })).toBe(true);
@@ -159,7 +163,7 @@ describe('newSessionAgentSelection', () => {
         expect(resolveAgentLaunchBlockedReasonForNewSession({ backendTarget: codexEntry.backendTarget,
             selectedBackendEntry: codexEntry, projectionPhase: 'ready', acpCatalog: null, agentLabel: 'Codex',
             selectedCredentialMachineAgent: createMachineAgent('codex', overrides), machineAgentsStatus: 'ready',
-            agentStartBlock: null })).not.toBeNull();
+            agentStartBlock: undefined })).not.toBeNull();
     });
 
     it('allows API-native Cloud launch without local Agent setup', () => {

@@ -87,6 +87,63 @@ describe('Task resource HTTP authority (native database)', () => {
         expect(await db.taskKeyEnvelope.findMany({ where: { taskId: row.id } })).toEqual([]);
     });
 
+    it('rolls back earlier child writes when a versioned phase deletion conflicts', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const content = (id: string, parentId?: string) => ({
+            t: 'plain' as const, v: { id, title: id, done: false, ...(parentId ? { parentId } : {}) },
+        });
+        const create = (id: string, version: number, parentId?: string) => db.userKVStore.create({ data: {
+            accountId: owner.id, key: `todo.${id}`, version,
+            value: new TextEncoder().encode(JSON.stringify(content(id, parentId))),
+        } });
+        const phase = await create('phase', 3);
+        const first = await create('a', 5, 'phase');
+        const second = await create('b', 8, 'phase');
+        await withAuthenticatedTestApp(routes, async app => {
+            const remove = (secondVersion: number) => app.inject({ method: 'DELETE', url: `/v1/tasks/${owner.id}/phase/delete`,
+                headers: { 'x-test-user-id': owner.id }, payload: { expectedVersion: phase.version, changes: [
+                    { taskId: 'a', expectedVersion: first.version, content: content('a') },
+                    { taskId: 'b', expectedVersion: secondVersion, content: content('b') },
+                ] } });
+            const read = (id: string) => app.inject({ method: 'GET', url: `/v1/tasks/${owner.id}/${id}`,
+                headers: { 'x-test-user-id': owner.id } });
+            const conflicted = await remove(second.version - 1);
+            expect(conflicted.statusCode).toBe(409);
+            expect(conflicted.json()).toEqual({ error: 'task_version_conflict' });
+            expect((await read('a')).json()).toMatchObject({ version: first.version, content: content('a', 'phase') });
+            expect((await read('phase')).statusCode).toBe(200);
+            const deleted = await remove(second.version);
+            expect(deleted.statusCode).toBe(200);
+            expect((await read('phase')).statusCode).toBe(404);
+            expect((await read('a')).json().content).toEqual(content('a'));
+            expect((await read('b')).json().content).toEqual(content('b'));
+        });
+    });
+
+    it('cleans a sealed shared Task and preserves the 0.2 Todo delete request', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+        const peer = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+        const sealed = await db.userKVStore.create({ data: { accountId: owner.id, key: 'todo.sealed', version: 3,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', k: 'task', c: 'opaque' })) } });
+        const old = await db.userKVStore.create({ data: { accountId: owner.id, key: 'todo.legacy', version: 2,
+            value: Uint8Array.from([0, ...new Uint8Array(48).fill(17)]) } });
+        await db.taskGrant.create({ data: { taskId: sealed.id, principalKind: 'account', accountId: peer.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.taskKeyEnvelope.create({ data: { taskId: sealed.id, recipientAccountId: peer.id,
+            encryptedDataKey: new Uint8Array(70), recipientContentPublicKeyFingerprint: 'fixture' } });
+        await withAuthenticatedTestApp(routes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/kv', headers: { 'x-test-user-id': owner.id },
+                payload: { mutations: [sealed, old].map(row => ({ key: row.key, version: row.version, value: null })) } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ success: true });
+        });
+        expect(await db.taskGrant.count({ where: { taskId: sealed.id } })).toBe(0);
+        expect(await db.taskKeyEnvelope.count({ where: { taskId: sealed.id } })).toBe(0);
+        for (const row of [sealed, old]) {
+            expect(await db.userKVStore.findUnique({ where: { id: row.id } })).toMatchObject({ value: null, version: row.version + 1 });
+        }
+    });
+
     it('reads an exact owner-qualified id set in one Task query without unrelated bodies', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.userKVStore.createMany({ data: Array.from({ length: 1_000 }, (_, index) => ({

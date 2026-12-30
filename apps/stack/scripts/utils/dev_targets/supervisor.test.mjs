@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { chmod, copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -787,7 +786,7 @@ test('superseded source worker terminates its controller without retries or reti
   } finally { await controller.close(); }
 });
 
-for (const failure of ['sync', 'flush', 'directory', 'bootstrap']) {
+for (const failure of ['directory', 'bootstrap']) {
 test(`transient remote ${failure} failure uses target recovery without aborting the local Stack`, { timeout: 10_000 }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-transient-start-' });
   const target = { name: 'linux', platform: 'posix', ssh: 'linux-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/cli' };
@@ -799,20 +798,15 @@ test(`transient remote ${failure} failure uses target recovery without aborting 
   const retryGate = new Promise(resolve => { releaseRetry = resolve; });
   let observeRunning;
   const running = new Promise(resolve => { observeRunning = resolve; });
-  const unavailable = () => ++failures <= (failure === 'sync' ? 3 : 2);
+  const unavailable = () => ++failures <= 2;
   const controller = await startStackDevTargets({
     stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir, localServerPort: 3005,
     sourceSnapshot: failure !== 'bootstrap', credentialPath: join(root, 'credential'),
     targetPlans: [{ target, services: { server: false, expo: false, daemon: true } }],
     onTargetStateChange: state => { states.push(state); if (state.status === 'running') observeRunning(); }, env: {},
   }, {
-    // Mutagen/SSH are process boundaries; sync parsing and dependency bootstrap stay real.
+    // SSH is a process boundary; dependency bootstrap stays real.
     runProcess: async ({ command, args }) => {
-      if (command === 'mutagen' && args[0] === 'sync' && args[1] === 'list'
-        && failure === 'sync' && unavailable()) return { code: 1, err: 'beta scan EOF' };
-      if (command === 'mutagen' && args[1] === 'flush' && failure === 'flush' && unavailable()) {
-        return { code: 1, err: 'session is not currently able to synchronize' };
-      }
       if (command === 'ssh' && failure === 'directory' && String(args.at(-1)).includes('mkdir -p') && unavailable()) {
         return { code: 255, err: 'connection timed out' };
       }
@@ -820,9 +814,6 @@ test(`transient remote ${failure} failure uses target recovery without aborting 
         out: JSON.stringify({ sourceRuntimeIdentities: { daemon: { selected: 'current', loaded: 'current' } } }) };
       return { code: 0 };
     },
-    inspectSync: options => inspectDevTargetSync(options, { runCaptureResult: async () => ({ ok: !unavailable(),
-      out: JSON.stringify([{ name: resolveMutagenSessionName(target.name, repoDir), paused: false, status: 'watching',
-        successfulCycles: 1, alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true } }]) }) }),
     runDependencyBootstrap: options => runDevTargetDependencyBootstrap(options, {
       runCommand: async () => ({ code: failure === 'bootstrap' && unavailable() ? 255 : 0 }),
     }),
@@ -835,7 +826,7 @@ test(`transient remote ${failure} failure uses target recovery without aborting 
   try {
     assert.equal(controller.workers.length, 0);
     assert.ok(children.every(child => child.exitCode === null), 'a target failure must not close the controller');
-    const expectedPhase = failure === 'bootstrap' ? 'bootstrap' : failure === 'directory' ? 'prepare' : 'sync';
+    const expectedPhase = failure === 'bootstrap' ? 'bootstrap' : 'prepare';
     assert.ok(states.some(state => state.status === 'retrying' && state.phase === expectedPhase));
     releaseRetry();
     await running;
@@ -1023,7 +1014,7 @@ test('closing source daemon recovery cancels local server readiness without disp
   assert.equal(readinessSignal.aborted, true);
   assert.equal(probes, 1);
   assert.equal(controller.workers.length, 0);
-  assert.equal(children.some(child => child.command === 'mutagen'), false, 'a source snapshot borrows sync without a competing monitor');
+  assert.equal(children.some(child => child.command === 'mutagen'), false, 'a source snapshot needs no synchronization');
   assert.ok(children.every(child => child.exitCode != null), 'shutdown must still release the tunnel');
 });
 
@@ -1780,63 +1771,6 @@ test(`source preparation phase followed by worker death retries only after remot
 });
 }
 
-test('prepared source activation fails at a terminated Mutagen flush before dispatch or retry', async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-prepared-source-sync-' });
-  const target = { name: 'linux', platform: 'posix', ssh: 'linux-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
-  const states = [];
-  let flushes = 0;
-  let workerStarts = 0;
-  let controller;
-  let refusal;
-  const { emitSourceReloadRefusal, parseSourceReloadRefusalLine } = await import('../../runtime/shared/source_reload_refusal.mjs');
-  try {
-    await assert.rejects(async () => {
-      controller = await startStackDevTargets({
-        stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir, sourceSnapshot: true,
-        remoteServerRuntimeConfig: remoteLightSqliteRuntimeConfig,
-        targetPlans: [{ target, services: { server: true, daemon: false, expo: false } }],
-        onTargetStateChange: state => states.push(state),
-        env: { HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' },
-      }, {
-        runProcess: async ({ command, args }) => {
-          if (command === 'mutagen' && args[1] === 'flush') {
-            flushes++;
-            return { code: 130 };
-          }
-          return { code: 0 };
-        },
-        spawnProcess: input => {
-          if (input.command === 'ssh') workerStarts++;
-          return { exitCode: null };
-        },
-        stopProcess: async child => { child.exitCode = 0; },
-        waitForRetry: async () => new Promise(() => {}),
-        logger: { error() {} },
-      });
-    }, error => {
-      refusal = error;
-      assert.equal(error.code, 'EDEVTARGETSYNCFLUSH');
-      assert.equal(error.phase, 'sync');
-      assert.equal(error.reason, 'flush_interrupted');
-      assert.equal(error.retryable, false);
-      return true;
-    });
-    const failure = states.find(state => state.status === 'failed' && state.phase === 'sync')?.failure;
-    assert.equal(failure?.reason, 'flush_interrupted');
-    assert.equal(flushes, 1);
-    assert.equal(workerStarts, 0);
-    assert.equal(states.some(state => state.status === 'retrying'), false);
-  } finally { await controller?.close(); }
-
-  const stderr = t.mock.method(process.stderr, 'write', () => true);
-  emitSourceReloadRefusal(refusal);
-  const records = stderr.mock.calls.map(({ arguments: [line] }) => parseSourceReloadRefusalLine(line.trim()));
-  stderr.mock.restore();
-  assert.deepEqual(records, [{
-    code: 'EDEVTARGETSYNCFLUSH', phase: 'sync', reason: 'flush_interrupted', retryable: false,
-  }]);
-});
-
 for (const preparedSourceReload of [false, true]) {
 test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload without readmission' : 'prepares current source for cached launch'}`, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-crash-refresh-' });
@@ -1846,7 +1780,6 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
   const states = [];
   const identities = { server: { selected: 'crashed-graph', loaded: 'crashed-graph' } };
   let startedAt = new Date().toISOString();
-  let flushes = 0;
   let failWorker;
   const firstExit = new Promise(resolve => { failWorker = resolve; });
   let observeInitial;
@@ -1869,7 +1802,6 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
     // SSH, process lifetimes and the remote runtime record are system boundaries.
     runProcess: withRetainedServerData(async ({ command, args }) => {
       const remote = String(args.at(-1));
-      if (command === 'mutagen' && args[1] === 'flush') flushes += 1;
       if (command === 'ssh' && remote.includes('sourceRuntimeIdentities')) return { code: 0,
         out: JSON.stringify({ startedAt, sourceRuntimeIdentities: identities, sourceUiLaunch: { uiDir: '/remote/crashed-ui' } }) };
       if (command === 'ssh' && remote.includes('stack stop')) stops.push(remote);
@@ -1901,7 +1833,6 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
   });
   try {
     await initialReady;
-    const initialFlushes = flushes;
     // The replacement runner's own refusal is the only cause the reload result can carry.
     workers[0].onLine({ stream: 'stderr', line: '[local] failed: Authenticated Home descriptor identity does not match the established Home' });
     workers[0].exitCode = 1;
@@ -1911,7 +1842,6 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
       assert.match(controller.targetFailures[0].error.message, /prepared replacement exited \(code=1\)[\s\S]*\[stderr\][\s\S]*established Home/);
       assert.match(states.at(-1).error, /established Home/, 'the published reload state keeps the activation cause');
       assert.equal(workers.length, 1, 'a prepared swap must not request another source capture');
-      assert.equal(flushes, initialFlushes, 'a prepared swap must not synchronize for a second admission');
       assert.equal(stops.length, 0, 'failure must not acquire another runtime lifecycle');
       assert.equal(states.at(-1).reason, 'source_reload_activation_failed');
       assert.equal(controller.targetFailures[0].error.code, 'source_reload_activation_failed');
@@ -1921,7 +1851,6 @@ test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload with
     assert.match(replacement, /--restart/);
     assert.doesNotMatch(replacement, /--reuse-source-runtime|--prepared-source-reload|\/remote\/crashed-ui/,
       'worker failure must enter the canonical current-source preparation owner');
-    assert.equal(flushes, initialFlushes + 1, 'current source reaches the mirror before replacement preparation');
     assert.equal(stops.length, 0, 'the restart preflight owns retirement after checking replacement source');
     assert.equal(states.at(-1).status, 'running', states.at(-1).error);
     assert.deepEqual(states.at(-1).sourceRuntimeIdentities.server, identities.server,
@@ -2129,11 +2058,9 @@ test('remote source preparation refusal keeps the launcher cause and leaves the 
   const producerStackBaseDir = join(root, 'producer');
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite' };
-  const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
   const launcher = join(brokenRepoDir, 'apps/stack/scripts/stack.mjs');
-  await Promise.all([mkdir(dirname(launcher), { recursive: true }), mkdir(dirname(mutagen.projectFile), { recursive: true })]);
+  await mkdir(dirname(launcher), { recursive: true });
   await writeFile(launcher, "import './missing-activation-dependency.mjs';\n");
-  await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets: [target], ownerId: 'producer' }));
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'source-snapshot' });
   await mkdir(paths.stackBaseDir, { recursive: true });
   const incumbent = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -2166,7 +2093,6 @@ test('remote source preparation refusal keeps the launcher cause and leaves the 
     serverRequested: false,
     sourceStartRequestId: 'remote-refusal',
   }, {
-    runProcess: async () => readySyncResult(target),
     executorDependencies: {
       runCaptureResult: async () => ({ ok: true, out: readySyncResult(target).out, err: '', exitCode: 0 }),
       spawnProcess: input => spawnProc(input.label, process.execPath, [...sourceNodeArgs, workerScript, '--worker', JSON.stringify({
@@ -2200,9 +2126,6 @@ test(failsDuringActivation ? 'a remote selection refusal reaches the restart own
   const producerStackBaseDir = join(root, 'producer');
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite' };
-  const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
-  await mkdir(dirname(mutagen.projectFile), { recursive: true });
-  await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets: [target], ownerId: 'producer' }));
   const preparation = prepareStackDevTargetSourceReload({
     stackName: 'agent-qa',
     stackBaseDir: join(root, 'consumer'),
@@ -2218,7 +2141,6 @@ test(failsDuringActivation ? 'a remote selection refusal reaches the restart own
     serverRequested: false,
     sourceStartRequestId: 'remote-silent',
   }, {
-    runProcess: async () => readySyncResult(target),
     executorDependencies: {
       runCaptureResult: async () => ({ ok: true, out: readySyncResult(target).out, err: '', exitCode: 0 }),
       // Exercise the real control pipe and refusal decoder on the controller.
@@ -2262,13 +2184,9 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
   const producerStackBaseDir = join(root, 'producer');
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_DAEMON: '1',
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite' };
-  const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
-  await mkdir(dirname(mutagen.projectFile), { recursive: true });
-  await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets, ownerId: 'producer' }));
   const times = { server: '2026-10-29T12:01:00.000Z', daemon: '2026-10-29T12:03:00.000Z', ui: '2026-10-29T12:02:00.000Z' };
   const captures = Object.fromEntries(Object.entries(times).map(([component, capturedAt], index) =>
     [component, { inputIdentity: String(index + 1).repeat(64), capturedAt }]));
-  const syncReady = { code: 0, out: JSON.stringify(targets.flatMap(target => JSON.parse(readySyncResult(target).out))) };
   const diagnostics = [];
   const requestStartedAt = Date.parse('2026-10-29T12:00:00.000Z');
   const request = resolveSourceRuntimeReloadArguments({ args: ['--ui=export', `--source-after=${new Date(requestStartedAt).toISOString()}`], requestStartedAt });
@@ -2279,12 +2197,14 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
     args: request.args, env, signal: new AbortController().signal, serverRequested: true, sourceStartRequestId: 'source-times',
     sourceRevisionDescriptorPath: join(root, 'revision.json.gz'),
     onLog: line => diagnostics.push(line),
-  }, { runProcess: async () => syncReady, transferFile: async upload => {
+    // Only the shipped tooling's place is fixture data; no synchronized checkout exists.
+    controlPreparation: { forTarget: async target => ({ root: join(root, target.name, 'tooling') }) },
+  }, { transferFile: async upload => {
     uploads.push(upload);
     await mkdir(dirname(upload.remotePath), { recursive: true });
     await writeFile(upload.remotePath, 'source revision upload');
   }, executorDependencies: {
-    runCaptureResult: async () => ({ ok: true, out: syncReady.out, err: '', exitCode: 0 }),
+    runCaptureResult: async () => { throw new Error('a committed start must not read synchronization'); },
     spawnProcess: input => {
       if (input.args.at(-1).includes('--remove-source-revision-upload')) {
         const uploaded = uploads.find(upload => input.args.includes(upload.target.ssh));
@@ -2333,40 +2253,6 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
 });
 }
 
-test('remote source preparation cancelled during sync never dispatches a worker', async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-remote-reload-cancel-sync-' });
-  const target = { name: 'remote', platform: 'posix', ssh: 'boundary-ssh', repoDir: '/remote/repo',
-    cliHomeDir: join(root, 'remote-home') };
-  const producerStackBaseDir = join(root, 'producer');
-  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage') };
-  const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
-  await mkdir(dirname(mutagen.projectFile), { recursive: true });
-  await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets: [target], ownerId: 'producer' }));
-  const cancellation = new AbortController();
-  const reason = new Error('source preparation cancelled during sync');
-  let prepared;
-  let dispatches = 0;
-  try {
-    await assert.rejects(async () => {
-      prepared = await prepareStackDevTargetSourceReload({ stackName: 'agent-qa', stackBaseDir: join(root, 'consumer'), repoDir,
-        placement: { authority: { producerStackBaseDir }, config: { targets: [target] },
-          targetPlans: [{ target, services: { server: false, daemon: true, expo: false } }] },
-        args: ['--no-server', '--server-url=http://fixture.invalid/', '--no-ui'], env,
-        signal: cancellation.signal, serverRequested: false, sourceStartRequestId: 'cancel-sync',
-      }, { runProcess: async () => { cancellation.abort(reason); return readySyncResult(target); }, executorDependencies: {
-        runCaptureResult: async () => ({ ok: true, out: readySyncResult(target).out, err: '', exitCode: 0 }),
-        spawnProcess: input => {
-          dispatches++;
-          return spawnProc(input.label, process.execPath,
-            ['-e', 'console.log("HSTACK_SOURCE_RELOAD_PREPARED"); process.stdin.on("data", () => process.exit(0))'],
-            input.env, { onLine: input.onLine, stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true });
-        },
-      } });
-    }, error => error === reason);
-    assert.equal(dispatches, 0, 'cancelled synchronization must not start preparation work');
-  } finally { await prepared?.close(); }
-});
-
 test('server-only remote source reload prepares opted-in guest archives and UI source maps without unrelated secrets', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-export-map-forward-' });
   const target = { name: 'nl3', platform: 'posix', ssh: 'boundary-ssh', repoDir: '/remote/repo', cliHomeDir: join(root, 'remote') };
@@ -2376,14 +2262,11 @@ test('server-only remote source reload prepares opted-in guest archives and UI s
     HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({ archives: [
       { target: { os: 'darwin', arch: 'arm64' }, sha256: 'a'.repeat(64), archivePath: '/remote/darwin-arm64.tar.gz' },
     ] }), UNRELATED_SECRET: 'not-a-forwarded-setting' };
-  const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
-  await mkdir(dirname(mutagen.projectFile), { recursive: true });
-  await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets: [target], ownerId: 'producer' }));
   let remoteCommand;
   const prepared = await prepareStackDevTargetSourceReload({ stackName: 'agent-qa', stackBaseDir: join(root, 'consumer'), repoDir,
     placement: { authority: { producerStackBaseDir }, config: { targets: [target] }, targetPlans: [{ target, services: { server: true, daemon: false, expo: false } }] },
     args: ['--ui=export', '--no-daemon'], env, signal: new AbortController().signal, serverRequested: true, sourceStartRequestId: 'map-forward',
-  }, { runProcess: async () => readySyncResult(target), executorDependencies: {
+  }, { executorDependencies: {
     runCaptureResult: async () => ({ ok: true, out: readySyncResult(target).out, err: '', exitCode: 0 }),
     // SSH is the external boundary. The worker preserves the real readiness/control exchange.
     spawnProcess: input => {
@@ -2408,15 +2291,13 @@ test('server-only remote source reload prepares opted-in guest archives and UI s
 });
 
 for (const admission of ['ready', 'refused']) {
-test('source snapshot supervisor builds on each mirror without native transfer or dependency preparation and projects observed identities with admission ' + admission, { timeout: 10_000 }, async (t) => {
+test('source snapshot supervisor builds on each host without a mirror, native transfer or dependency preparation and projects observed identities with admission ' + admission, { timeout: 10_000 }, async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-snapshot-supervisor-' });
   const targets = ['server', 'daemon'].map(name => ({ name, platform: 'posix', ssh: `${name}-ssh`, repoDir: join(root, name, 'repo'), cliHomeDir: join(root, name, 'home') }));
   const stackName = 'agent-qa';
   const credentialPath = join(root, 'credential');
   await writeFile(credentialPath, '{}');
   const syncStackBaseDir = join(root, 'sync');
-  await mkdir(join(syncStackBaseDir, 'mutagen'), { recursive: true });
-  await writeFile(join(syncStackBaseDir, 'mutagen/mutagen.yml'), renderMutagenProject({ sourceDir: repoDir, targets, ownerId: 'producer' }));
   for (const target of targets) await mkdir(resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' }).stackBaseDir, { recursive: true });
   const states = [];
   let resolveRunning;
@@ -2544,7 +2425,7 @@ test('source snapshot supervisor builds on each mirror without native transfer o
       assert.deepEqual(running.sourceUiLaunch, target.name === 'server' ? { uiDir: join(root, 'server-export', 'ui') } : undefined);
       assert.ok(spawned.some(child => child.command === 'ssh' && child.args.includes(target.ssh) && /--runtime=.*source/.test(child.args.at(-1))));
     }
-    assert.equal(commands.filter(input => input.command === 'mutagen' && input.args[1] === 'flush').length, 2);
+    assert.equal(commands.some(input => input.command === 'mutagen'), false, 'a committed runtime starts without a synchronized checkout');
     assert.equal(commands.some(input => String(input.args.at(-1)).includes('runtime_artifact_transfer.mjs')), false);
     const daemonTunnel = spawned.find(child => child.command === 'ssh' && child.args.includes('daemon-ssh') && child.args.includes('-N'));
     assert.ok(daemonTunnel.args.includes('127.0.0.1:3005:127.0.0.1:3005'),

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { definePlugin, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ConversationBindingV1Schema, SessionPullRequestBindingInputV1Schema, SessionPullRequestBindingResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -14,8 +15,34 @@ import { MemoryCollection } from './testkit/memoryCollection.js';
 import * as management from './management.js';
 import { channelsProviderDescriptorFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
 import { activate as activateAccount } from './accountRuntime.js';
+import { writeSessionPullRequestRelationForInvocation } from './sessionPullRequestRelationWrite.js';
 
 describe('registered GitHub PR source → native Channels relationships', () => {
+  it('reuses the retained Account relationship after its derived tag changes', async () => {
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const pullRequest = { repository: 'acme/widgets', number: 12 };
+    const request = { kind: 'attach', sessionId: 'session-1', expectedRepositoryId: '77', pullRequest,
+      credentialRef: { service: { pluginId: GITHUB_PLUGIN.manifest.id, localId: 'github-account' }, accountId: '99' } };
+    let tag = 'A'.repeat(43);
+    const collection = Object.assign(state, { async identityTag() { return tag; } });
+    // Account storage and host Session actions are the only supplied boundaries.
+    const context = { caller: { kind: 'plugin', pluginId: GITHUB_PLUGIN.manifest.id }, invokedAtMs: 42,
+      signal: new AbortController().signal, services: {
+        targetedContributions: channelsProviderDescriptorFixture(GITHUB_PLUGIN.manifest),
+        storage: { account: { collection: () => collection } },
+        actions: { async execute(id: string) {
+          if (id === 'session.status.get') return { session: { id: request.sessionId } };
+          if (id === 'session.transcript.get') return { sessionId: request.sessionId, projection: 'externalShareableV1' };
+          throw new Error(`Unexpected host Action ${id}`);
+        } },
+      } } as unknown as PluginAccountActionContext;
+    const attached = await writeSessionPullRequestRelationForInvocation(request, context);
+    expect(attached).toEqual({ kind: 'attached', bindingId: `binding-pr-account-${tag}` });
+    tag = 'E'.repeat(43);
+    await expect(writeSessionPullRequestRelationForInvocation(request, context)).resolves.toEqual(attached);
+    expect(state.rows.size).toBe(1);
+  });
+
   it('reads retained Account links through the portable Channels registration without a Machine', async () => {
     const credentialRef = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: '99' };
     const state = new MemoryCollection<Record<string, JsonValue>>();

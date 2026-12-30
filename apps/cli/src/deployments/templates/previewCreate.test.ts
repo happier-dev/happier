@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { requireLiveDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
@@ -18,6 +19,7 @@ import { prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deploymen
 import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { parseNativeComposeSource } from '@/workspaces/projectSetup/nativeComposeSource';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { executePreviewTemplateCreationForHost } from './previewCreate';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -147,7 +149,10 @@ it.each([
             parent.content.previewTemplate.data.push(parent.content.previewTemplate.data[0]!);
         const host = { credentials: hostCredentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: hostOperation,
             assertCurrent: async () => {}, resolveRequestHeaders: async () => ({}),
-            readPreviewTemplate: async () => ({ ...parent, targetLinks: parent.targetLinks.map(row => row.targetLink) }) };
+            readPreviewTemplate: async () => ({
+                ...parent, environment: requireLiveDeploymentEnvironmentForHost(parent.environment),
+                targetLinks: parent.targetLinks.map(row => row.targetLink),
+            }) };
         if (storage === 'mixed') {
             const { preparePreviewTemplateCreationForHost, preparePreviewCompanionTemplateCreationForHost,
                 materializePreviewTemplateBindingsForHost, readPreviewCompanionBindingsForHost } = await import('./previewCreate');
@@ -280,4 +285,28 @@ it.each([
             expect(JSON.stringify({ plan, first, second })).not.toContain(password);
         }
     } finally { await requester?.dispose(); await channel?.close(); await fixture.close(); }
+});
+
+it.each([{ parent: '', prefix: 'child' }, { parent: 'previews', prefix: 'previews/child' }])(
+    'gives a Preview its own backup folder below "$parent"', async ({ parent, prefix }) => {
+    const fixture = await createSavedSecretsCliHttpFixture();
+    try {
+        const credentials = await fixture.deps.readCredentialsFn!();
+        if (!credentials) throw new Error('Expected fixture credentials');
+        const invoke = vi.fn(async (_request: { input: unknown }) => ({ ok: false as const, errorCode: 'backup_required', error: 'backup_required' }));
+        await executePreviewTemplateCreationForHost({
+            plan: { name: 'pr-44', definition: { kind: 'repository', ref: 'main' }, data: [], preparations: [], selections: [],
+                backup: { prefix: parent, bindings: [], configuration: { configRevision: 1,
+                    destinationRef: { pluginId: 'example.storage', localId: 'local' }, occurrenceId: 'installed', config: { path: '/backups' },
+                    credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }],
+                    retention: { kind: 'keepEverything' } } } },
+            prepared: { serverId: 'home' } as Parameters<typeof executePreviewTemplateCreationForHost>[0]['prepared'],
+            existing: { environmentId: 'child', revision: 1, runtimeTargetLinkId: 'runtime' },
+            context: { hostReviewedChild: { invoke } } as unknown as ActionExecutorContext,
+        }, { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: undefined, assertCurrent: async () => {},
+            resolveRequestHeaders: async () => ({}), storage: async () => { throw new Error('Expected the existing Environment'); } } as unknown as
+            Parameters<typeof executePreviewTemplateCreationForHost>[1]);
+        expect(invoke.mock.calls.map(([request]) => request.input)).toMatchObject([{ intent: 'initializeAndSave',
+            configuration: { ownership: { environmentId: 'child', prefix } } }]);
+    } finally { await fixture.close(); }
 });

@@ -12,7 +12,7 @@ const HOMES_DETAIL_MIN_WIDTH_PX = 480;
 function resolveHomesChildRoute(pathname: string): string {
     if (pathname === HOMES_COLLECTION_ROOT) return 'index';
     const rest = pathname.slice(HOMES_COLLECTION_ROOT.length + 1);
-    if (rest === 'add' || rest === 'device' || rest === 'groups/new') return rest;
+    if (rest === 'add' || rest === 'device' || rest === 'groups/draft/new') return rest;
     if (rest.startsWith('groups/')) return 'groups/[groupId]';
     return '[homeId]';
 }

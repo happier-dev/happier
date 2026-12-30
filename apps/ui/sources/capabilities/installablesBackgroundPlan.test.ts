@@ -7,6 +7,7 @@ import { planInstallablesBackgroundActions } from './installablesBackgroundPlan'
 const baseEntry: InstallableRegistryEntry = {
     key: INSTALLABLE_KEYS.CODEX_ACP,
     kind: 'dep',
+    canInstall: true,
     experimental: true,
     enabledWhen: () => true,
     capabilityId: CODEX_ACP_DEP_ID,
@@ -46,6 +47,18 @@ function status(data: Partial<InstallableDepDataLike>): InstallableDepDataLike {
 }
 
 describe('planInstallablesBackgroundActions', () => {
+    it('ignores retained install and upgrade preferences for manual Azure setup', async () => {
+        const { getInstallablesRegistryEntries } = await import('./installablesRegistry');
+        const entry = getInstallablesRegistryEntries().find(entry => entry.key === 'az')!;
+        const policy = { autoInstallWhenNeeded: true, autoUpdateMode: 'auto' } as const;
+        for (const data of [status({}), status({
+            installed: true, installedVersion: '1.0.0',
+            latestVersionCheck: { ok: true, latestVersion: '2.0.0', label: 'latest' },
+        })]) {
+            expect(planInstallablesBackgroundActions({ installables: [{ entry, status: data, policy }] })).toEqual([]);
+        }
+    });
+
     it('plans install when missing and autoInstallWhenNeeded=true', () => {
         const actions = planInstallablesBackgroundActions({
             installables: [{

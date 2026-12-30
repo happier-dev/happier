@@ -15,10 +15,10 @@ import { clearPermissionAnswerUnconfirmedAfterPendingRead } from './permissionAc
 export function PermissionAnswerUnconfirmedNotice(props: Readonly<{
     requestKey: string;
     requestId: string;
-    actions: SessionTranscriptActions | null;
+    readRequestOutcome?: SessionTranscriptActions['readRequestOutcome'];
     testIDPrefix: string;
 }>) {
-    const readOutcome = props.actions?.readRequestOutcome;
+    const readOutcome = props.readRequestOutcome;
     const [checking, setChecking] = React.useState(false);
     const [couldNotCheck, setCouldNotCheck] = React.useState(false);
     const mounted = React.useRef(true);

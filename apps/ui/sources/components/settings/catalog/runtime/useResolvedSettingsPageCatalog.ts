@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
@@ -11,7 +12,7 @@ import { voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContribu
 import { projectConversationLanguagePreference } from '@/voice/settings/language/conversationLanguage';
 import { usePluginKeyboardCommands } from '@/keyboard/usePluginKeyboardCommands';
 
-import { flattenSettingsPageCatalog } from '../pageCatalog';
+import { SETTINGS_PAGE_CATALOG, flattenSettingsPageCatalog } from '../pageCatalog';
 import { settingsRoutePathname } from '../routes';
 import { loadSettingsPagePresentation, readSettingsPagePresentation } from '../loadSettingsPagePresentation';
 import {
@@ -42,6 +43,10 @@ type SettingsPageSearchDoc = Readonly<{
     pathTokens: readonly string[];
     setting?: SettingsPageSearchResult['setting'];
 }>;
+
+const cataloguedPathnames = new Set(flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).flatMap(
+    page => page.route ? [settingsRoutePathname(page.route)] : [],
+));
 
 const rowAnchorsByDeclaration = new WeakMap<SettingsPageDeclaration, ReadonlySet<string>>();
 
@@ -92,6 +97,7 @@ function buildSettingDocs(params: Readonly<{
     features: Readonly<Record<string, boolean>>;
     host: SettingsHost;
     allowDynamicRoutes: boolean;
+    visiblePagePathnames: ReadonlySet<string>;
     resolvedDynamicSubpageRoutes: ResolvedDynamicSubpageRoutes;
     declarations: readonly SettingsPageDeclaration[];
 }>): SettingsPageSearchDoc[] {
@@ -99,6 +105,11 @@ function buildSettingDocs(params: Readonly<{
     for (const declaration of params.declarations) {
         // A sub-page's settings open its own route, under the catalog page in the result path.
         const subpageRoute = declaration.subpage?.route;
+        if (typeof subpageRoute === 'string') {
+            const pathname = settingsRoutePathname(subpageRoute);
+            // Catalog-owned subpages follow the resolved tree. Standalone repair links still use their declaration.
+            if (cataloguedPathnames.has(pathname) && !params.visiblePagePathnames.has(pathname)) continue;
+        }
         const route = typeof subpageRoute === 'function'
             ? (params.allowDynamicRoutes ? (params.resolvedDynamicSubpageRoutes.get(declaration) ?? null) : null)
             : (subpageRoute ?? params.pageRoute);
@@ -153,6 +164,9 @@ function buildSearchDocs(
         if (list) list.push(declaration);
         else declarationsByPageId.set(declaration.pageId, [declaration]);
     }
+    const visiblePagePathnames = new Set(flattenSettingsPageCatalog(nodes).flatMap(
+        page => page.route ? [settingsRoutePathname(page.route)] : [],
+    ));
     const out: SettingsPageSearchDoc[] = [];
     const visit = (items: readonly ResolvedSettingsPageNode[], ancestors: readonly string[]) => {
         for (const item of items) {
@@ -181,6 +195,7 @@ function buildSearchDocs(
                         features,
                         host,
                         allowDynamicRoutes,
+                        visiblePagePathnames,
                         resolvedDynamicSubpageRoutes,
                         declarations: pageDeclarations,
                     }));
@@ -248,7 +263,9 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         });
         return () => { active = false; };
     }, [presentation]);
-    const { tree, activePageId, featureSnapshot: pageFeatures, host, teamAdmittedServerIds, homeAdmittedServerIds } = useResolvedSettingsPageTree(true);
+    const { tree, activePageId, featureSnapshot: pageFeatures, host: pageHost, teamAdmittedServerIds, homeAdmittedServerIds } = useResolvedSettingsPageTree(true);
+    const hasVerticalBarEdge = useWindowFoldMetrics()?.verticalBarEdge != null;
+    const host = React.useMemo(() => ({ ...pageHost, hasVerticalBarEdge }), [pageHost, hasVerticalBarEdge]);
     // Only the search index reads route params (route-function hrefs), so only its consumers follow them.
     // Stabilize params ignoring search query `q` so typing in `/search` never rebuilds routeContext.
     const pathname = usePathname();

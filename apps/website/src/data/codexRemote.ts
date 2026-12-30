@@ -59,9 +59,8 @@ export const CODEX_SECTION = {
     /**
      * What Codex's own remote does well, on the record.
      *
-     * Every entry survives a read of the source page, including the one that
-     * costs us something: Codex cloud is a real product with a real advantage
-     * Happier does not have, and saying so is the reason the rest is credible.
+     * Codex Cloud is separate from OpenAI’s Remote Control. Happier support
+     * for starting Cloud sessions depends on the Happier release.
      */
     strengths: [
         {
@@ -88,14 +87,8 @@ export const CODEX_SECTION = {
         },
         {
             id: 'cloud',
-            // The old title was about Happier's shortfall, on a card whose job
-            // is to say what Codex cloud does. The concession still stands in
-            // the body, where it is argued rather than asserted in a heading.
-            // Its replacement, "with no computer of your own", fixed the subject
-            // but kept defining the capability by what the reader lacks. This
-            // one states the thing itself, in OpenAI's own terms.
             title: 'Codex cloud runs tasks in parallel, in isolated environments',
-            body: 'Separately from Remote, Codex runs tasks in isolated cloud environments, in parallel, with per-repository setup steps, dependencies and variables — started from the web, from GitHub, from Linear or from Slack. Happier has no equivalent and is not going to pretend otherwise: every Happier session runs on a computer you own. Work on a repository you have not cloned anywhere is what a cloud environment is for.',
+            body: 'Codex Cloud runs tasks in parallel in isolated environments with per-repository setup steps, dependencies and variables. Happier 0.2 starts Codex sessions on your own machines. In Happier 0.3, you can also start a Codex Cloud session from a GitHub.com checkout or a saved Codex environment. OpenAI runs the work and your paired machine relays messages and live output using your eligible Codex sign-in.',
         },
         {
             id: 'plan',
@@ -169,7 +162,7 @@ export const CODEX_SECTION = {
             // 'supported' for claude (:55) and opencode (:195), 'experimental'
             // for codex (:139).
             happier:
-                'Happier has no cloud environments to hand off to. What it moves is a live session between computers you own, keeping the same session id — which works for Claude Code and OpenCode, and is experimental on Codex.',
+                'Happier 0.3 starts new Codex Cloud sessions. A running session stays in its current environment. Between computers you own, Happier can move live Claude Code and OpenCode sessions while keeping their session IDs. This is experimental for Codex.',
         },
     ],
 
@@ -212,36 +205,16 @@ export const CODEX_SECTION = {
             // (packages/protocol/src/connect/connectedServiceBindings.ts:3).
             // Codex consumes openai-codex + openai; OpenCode consumes
             // openai-codex, openai, claude-subscription and anthropic
-            // (packages/agents/src/manifest.ts). Switching is bounded:
-            // maxSwitchesPerTurn default 1, maxSwitchesPerSessionHour default 3
-            // (connectedServiceSchemas.ts:519-520). Quota snapshots exist for
-            // openai-codex, claude-subscription and gemini, behind the
-            // `connectedServices.quotas` gate (docs/features/connected-services.mdx).
-            // Was "Your accounts, pooled, with the meters showing." — a caption,
-            // not a heading. See the note on the matching card in comparison.ts.
-            // "load-balance" was here on the same mistaken reasoning as the
-            // comparison.ts card — see the full correction there. Short version:
-            // `least_limited` orders failover candidates, it does not move work
-            // off a healthy account, and the product calls the feature
-            // "Automatic fallback". The schema rejects `round_robin` too, so
-            // that word must not appear here either.
-            //
-            // Worded differently from the comparison.ts card on purpose: the two
-            // are byte-identical today on two separately indexed pages, which is
-            // a duplicate-dek signal on pages deliberately kept from competing.
+            // (packages/agents/src/manifest.ts). Pools follow the qualified
+            // connected-account group policy. Automatic fallback chooses the
+            // next usable account when the active one hits a limit.
             title: 'Pick the account a session runs on, or pool several to fall back.',
-            body: 'Connect more than one profile per service — a personal Codex subscription and a work one, an OpenAI key — and pick which one a session runs on when you start it. Pools are pools of accounts rather than of agents: the same Codex subscription is usable by any agent that runs on it, OpenCode included. Where the quota surface is enabled, Codex, Claude and Gemini profiles carry a usage snapshot in the auth picker, so you can see what is left before committing a long run to it. When a pool does move a running session to another account, it is bounded — at most once a turn and three times a session hour by default — and mid-session switching is Claude Code and Codex only.',
+            body: 'Connect more than one profile per service — a personal Codex subscription and a work one, an OpenAI key — and pick which one a session runs on when you start it. Pools are pools of accounts rather than of agents: the same Codex subscription is usable by any agent that runs on it, OpenCode included. Where the quota surface is enabled, Codex, Claude and Gemini profiles carry a usage snapshot in the auth picker, so you can see what is left before committing a long run to it. Claude Code and Codex can switch mid-session. By default, the next usable account is the one whose long quota window resets first or whose non-renewing subscription ends first.',
         },
         {
             id: 'terminal',
-            // remote-dev/apps/docs/content/docs/providers/codex.mdx: "start the
-            // session from the Happier app… later run `happier attach
-            // <session-id>` from a terminal on that same machine… switch into
-            // local control". Codex local control is exclusive and tmux-backed
-            // (packages/agents/src/manifest.ts:140), and a message sent from the
-            // app while the TUI owns the session waits in the pending queue.
             title: 'Switch between the terminal and the app, mid-session.',
-            body: 'Start a Codex session from your phone, then run `happier attach <session-id>` on that computer and you are in Codex’s own TUI, in the same session, with the history already there. Or start it in the terminal and pick it up in the app. Codex’s local control is exclusive, so while the TUI has the session a message from the app waits in the pending queue until that turn finishes, aborts or exits — Happier will not type into a running turn, because that is how you lose work you wanted.',
+            body: 'On macOS and Linux with Codex CLI 0.131.0 or later, run `happier attach <session-id>` on the computer running your App Server session. The terminal and app stay connected to the same session. You can send messages and approve requests from the app while attached, and new messages wait for the active turn to finish.',
         },
         {
             id: 'machines',
@@ -340,7 +313,7 @@ export const CODEX_COMPARISON_ROWS: ReadonlyArray<CodexComparisonRow> = [
         id: 'cloud',
         capability: 'Running work in a hosted environment',
         codex: 'Codex cloud: isolated cloud environments (per OpenAI docs)',
-        happier: 'Not offered — every session runs on a computer you own',
+        happier: 'Happier 0.3 starts sessions in Codex Cloud using your eligible Codex sign-in. Happier 0.2 starts Codex sessions on your own machines.',
     },
     {
         id: 'workspace',

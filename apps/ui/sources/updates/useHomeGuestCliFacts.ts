@@ -4,7 +4,7 @@ import { getCachedServerFeaturesSnapshot, subscribeServerFeaturesSnapshot } from
 
 import type { HomeGuestCliFacts } from './remoteCliUpdateItems';
 
-const subscribe = (listener: () => void) => subscribeServerFeaturesSnapshot(() => listener());
+const subscribe = (listener: () => void) => subscribeServerFeaturesSnapshot(listener, []);
 
 /**
  * The Happier this Home puts on its computers, from the feature answer already on this device; `null` until that is there.

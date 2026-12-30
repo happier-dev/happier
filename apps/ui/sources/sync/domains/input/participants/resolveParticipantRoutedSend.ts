@@ -1,5 +1,5 @@
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1, type ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 
@@ -13,7 +13,7 @@ export type ParticipantRoutedSend = Readonly<{
     text: string;
     displayText?: string;
     recipient: ParticipantRecipientV1;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     metaOverrides: Record<string, unknown>;
 }>;
 
@@ -53,7 +53,7 @@ export function resolveParticipantRoutedSend(params: Readonly<{
     displayText?: string;
     metaOverrides?: Record<string, unknown>;
     recipient: ParticipantRecipientV1;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
 }>): ParticipantRoutedSend {
     const recipient = normalizeParticipantRecipientRoutingIdentityV1(params.recipient);
     return {
@@ -62,6 +62,6 @@ export function resolveParticipantRoutedSend(params: Readonly<{
         ...(params.displayText !== undefined ? { displayText: params.displayText } : {}),
         recipient,
         ...(params.requestedAction ? { requestedAction: params.requestedAction } : {}),
-        metaOverrides: withParticipantRecipientV1(params.metaOverrides ?? {}, recipient),
+        metaOverrides: withParticipantRecipientV1(params.metaOverrides ?? {}, params.recipient),
     };
 }

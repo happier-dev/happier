@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { machinePresentationLabel } from '../ui/translations.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { MachineProvisionerDestroyResultV1, MachineProvisionerNativeCauseV1, MachineProvisionerObservationV1, MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { observeMachineProvisionerNativeRead, projectMachineProvisionerOptionsFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, observeMachineProvisionerNativeRead, projectMachineProvisionerOptionsFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createModalNativeProvider } from './provider.js';
 import type { ModalNativeClient } from './nativeClient.js';
 import { MODAL_ROLE_SCHEMAS, MODAL_RECONCILIATION_SCHEMAS, MODAL_PREPARATION_HOME, ModalOptionsInputV1Schema, ModalLaunchV1Schema, hasExactModalCpuEncoding } from './schemas.js';
@@ -85,7 +85,7 @@ export function createModalProvisionerRoles(client: ModalNativeClient, observedA
         appReference: parsed.data.launch.appReference, managedId: parsed.data.managedId,
       }, result.nativeCause) : { kind: 'unknown' as const, recovery: { reference: parsed.data.launch.appReference, reason: result.code },
         ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
-      return { kind: 'rejected' as const, code: result.code === 'credential_unavailable' ? result.code
+      return { kind: 'rejected' as const, code: result.code === 'credential_unavailable' || result.code === MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 ? result.code
         : result.code === 'modal_launch_invalid' ? 'invalid_request' as const : 'provider_unavailable' as const,
         ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
     },

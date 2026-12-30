@@ -5,7 +5,6 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 
 import { decodeBase64, encodeBase64 } from './base64.js';
 import {
-  assertAccountScopedLegacyWriteMaterial,
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
   type AdmittedAccountWritePolicy,
@@ -323,20 +322,6 @@ type AccountSettingsSecretStringWrite = Readonly<{
   randomBytes: (length: number) => Uint8Array;
   writePolicy: AdmittedAccountWritePolicy;
 }>;
-
-/** Writes one new secret through the same Account policy as the outer Settings record. */
-export function encryptSecretStringForAccount(
-  value: string,
-  params: AccountSettingsSecretStringWrite,
-): SealedSettingsSecretString {
-  if (!params.writePolicy) throw new TypeError('An admitted Account-scoped write policy is required');
-  if (params.writePolicy.writeRule === 'predecessor') {
-    assertAccountScopedLegacyWriteMaterial(params.material);
-    return encryptSecretStringV1(value, deriveSettingsSecretsKeySetV1(params.material).writeKey, params.randomBytes);
-  }
-  const key = resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
-  return { t: 'enc-v2', c: sealSecretString(value, key, params.randomBytes) };
-}
 
 function openCurrentAccountSettingsSecret(input: SecretStringV1, readKey: () => Uint8Array): string | null {
   const parsed = EncryptedStringV2Schema.safeParse(input.encryptedValue);

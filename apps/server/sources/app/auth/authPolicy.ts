@@ -2,7 +2,7 @@ import { parseOptionalBooleanEnv } from "@/config/env";
 import { resolveDeploymentProviderSnapshot } from "@/app/auth/providers/providerModules";
 import { AccountServicePresentationV1Schema, HomeSignInServicePolicyV1Schema, type AccountServicePresentationV1, type HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
-import { readServerConfig, readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, readServerConfigRaw, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 export type AuthOffboardingMode = "per-request-cache";
 
@@ -78,7 +78,7 @@ export function narrowAuthSignInServicePolicy(
  * value as proof that signup has been closed.
  */
 export function isAnonymousSignupExplicitlyDisabled(
-    env: NodeJS.ProcessEnv,
+    env: ServerConfigEnv,
 ): boolean {
     return parseOptionalBooleanEnv(env.AUTH_ANONYMOUS_SIGNUP_ENABLED) === false;
 }

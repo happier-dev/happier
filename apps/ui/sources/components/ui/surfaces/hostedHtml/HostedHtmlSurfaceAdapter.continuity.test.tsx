@@ -6,7 +6,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
+import { createQuestionPageRequestController } from '@/components/tools/renderers/workflow/questionPageRequestController';
 import * as hostedDocument from '@/components/plugins/hostedWeb/buildHostedHtmlDocument';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { createSessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
@@ -53,9 +55,11 @@ it('opens caller links only through a current frame activation without adding Ho
     await renderScreen(<HostedHtmlSurfaceAdapter
         title="links" recordRevision="revision-a" approvalSubject="links"
         source={artifactHtmlBundleFromBodyV1('<a href="https://example.test/read">Read</a>')}
-        target={{ kind: 'app' }} runtime={runtime} testID="links-html"
+        requestedCapabilities={{ network: 'open' }} target={{ kind: 'app' }} runtime={runtime} testID="links-html"
     />);
     const frame = await waitForCallerFrame();
+    const policy = String(frame.html).match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+    expect(policy).toContain('connect-src data: https:');
     const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
     if (!encoded) throw new Error('expected_inline_frame_bootstrap');
     const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
@@ -187,6 +191,10 @@ it('replays the stored executable while each guest Action still requires the vie
         executionOriginV1: expect.objectContaining({ authority: 'account_automation', accountId: 'viewer-account' }),
     }) }));
     expect(sessionBoardAction).not.toHaveBeenCalled();
+    await expect(send(4, 'hostApi', {
+        wireVersion: 1, kind: 'request', identity, requestId: 'proposal', method: 'proposeAnswer',
+        payload: { values: ['choice-a'] },
+    })).resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
 });
 
 it('materializes one caller document, retains it across equal inputs, and replaces changed source', async () => {
@@ -323,6 +331,43 @@ it('delivers the existing intrinsic height to a replacement presenter without re
     expect(observations.frames.at(-1)!.html).toBe(frame.html);
 });
 
+it('asks for room for the line that says a Work page needs permission', async () => {
+    let refuse: ((code: 'action_disabled') => void) | undefined;
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context', 'watchContext', 'readResource', 'watchResource', 'openResource'],
+        createRequestController: (_publish, mount) => {
+            refuse = mount?.onWorkRefusal;
+            return { handleRequest: async () => null, dispose: () => undefined };
+        },
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const heights: number[] = [];
+    const screen = await renderScreen(<HostedHtmlSurfaceAdapter sessionId="session-a" title="work" recordRevision="revision-a"
+        approvalSubject="work" source={artifactHtmlBundleFromBodyV1('<main>work</main>')}
+        requestedCapabilities={{ network: 'none', hostMethods: ['readResource', 'watchResource'], resources: [{ hostRead: 'session.work.get', input: {} }] }}
+        target={{ kind: 'session', sessionId: 'session-a' }} runtime={runtime} testID="work-html"
+        onIntrinsicHeightChange={height => { heights.push(height); }} />);
+    const frame = await waitForCallerFrame();
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    const transport = frame.webMessageBridge as Readonly<{
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    await act(async () => {
+        for (const [sequence, kind, payload] of [[1, 'ready', { ready: true }], [2, 'heightChanged', { height: 130 }]] as const) {
+            await transport.onMessage({ data: { version: 1, identity, sequence, kind, payload }, origin: 'null' } as MessageEvent,
+                { consumeTransientActivation: () => false });
+        }
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        refuse?.('action_disabled');
+    });
+    const line = screen.tree.root.findAll(node => node.props.testID === 'work-html-work-line' && typeof node.props.onLayout === 'function')[0];
+    await act(async () => { line?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 88 } } }); });
+    expect(heights).toEqual([130, 218]);
+});
+
 it('bootstraps caller HTML with the canonical host environment before reveal', async () => {
     const runtime: CallerHostedHtmlRuntime = {
         serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
@@ -384,6 +429,24 @@ it('bootstraps caller HTML with the canonical host environment before reveal', a
     detach();
 });
 
+it('says that a page is loading while its mounted frame is still blank', async () => {
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context', 'watchContext'],
+        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const screen = await renderScreen(<HostedHtmlSurfaceAdapter title="Slow page" recordRevision="slow-1" approvalSubject="slow"
+        source={artifactHtmlBundleFromBodyV1('<main>Slow page</main>')} requestedCapabilities={undefined}
+        target={{ kind: 'app' }} runtime={runtime} testID="slow-html" />);
+    try {
+        const frame = await waitForCallerFrame();
+        expect(screen.findByTestId('slow-html-loading')).not.toBeNull();
+        await act(async () => { (frame.onLoad as () => void)(); });
+        expect(screen.findByTestId('slow-html-loading')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('mounts the physical caller frame synchronously without extra loading commits once guest bootstrap is warmed', async () => {
     const { buildHostedHtmlDocument } = await import('@/components/plugins/hostedWeb/buildHostedHtmlDocument');
     await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<p>warm</p>'), {
@@ -415,4 +478,162 @@ it('mounts the physical caller frame synchronously without extra loading commits
     } finally {
         await screen.unmount();
     }
+});
+
+it('retains the document and its global watch while a contextual Resource follows its binding', async () => {
+    const source = artifactHtmlBundleFromBodyV1('<main>Resource preview</main>');
+    const digest = `sha256:${'a'.repeat(64)}` as const;
+    const pluginId = 'acme.preview';
+    const localIds = ['status', 'global'] as const;
+    const resources = localIds.map(localId => ({ pluginId, localId }));
+    const requestedCapabilities = { hostMethods: ['watchResource'], resources };
+    let occurrenceId = 'first';
+    const opened: Array<{ occurrenceId: string; resourceId: string }> = [];
+    const closed: string[] = [];
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'viewer-home', accountId: 'viewer-account', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['watchResource'],
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+        createRequestController: (publishResourceEvent, mount) => createSessionCallerHostedHtmlRequestController({
+            sessionId: 'session-a', serverId: 'viewer-home', serverIdentityId: 'viewer-home', accountId: 'viewer-account',
+            surfaceTarget: mount?.target,
+            executeHostAction: async () => ({ ok: true, result: null }),
+            isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => true,
+            pluginTarget: {
+                machineId: 'machine-a', serverId: 'viewer-home', isCurrent: () => true,
+                get projection(): PluginUiProjectionModel {
+                    return {
+                        ...EMPTY_PLUGIN_UI_PROJECTION,
+                        installedPackagesById: {
+                            [pluginId]: { id: pluginId, displayName: 'Preview', enabled: true, occurrenceId,
+                                source: { kind: 'localPath', locator: pluginId } },
+                        },
+                        resourcesById: Object.fromEntries<PluginUiResourceProjection>(localIds.map(id => [`${pluginId}/${id}`, {
+                            pluginId, id, digest, contentType: 'application/json', resourceKind: 'config',
+                            path: `${id}.json`, scope: id === 'global' ? 'global' : 'session',
+                        }])),
+                    };
+                },
+            },
+            publishResourceEvent, notify: () => {},
+            watchResource: {
+                open: async (_machine, request) => {
+                    if (!('callerPluginId' in request) || !('localId' in request.resource)) throw new Error('Expected plugin Resource');
+                    opened.push({ occurrenceId: request.expectedCallerOccurrenceId!, resourceId: request.resource.localId });
+                    return { supported: true, result: { ok: true, subscriptionId: request.subscriptionId, digest } };
+                },
+                next: async (_machine, { signal }) => new Promise(resolve => {
+                    signal?.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+                }),
+                close: async (_machine, request) => { closed.push(request.subscriptionId); },
+            },
+        }),
+    };
+    const render = (headOid: string) => <HostedHtmlSurfaceAdapter
+        sessionId="session-a" title="Resource preview" recordRevision="initial" approvalSubject="preview" testID="resource-preview-html"
+        source={source} requestedCapabilities={requestedCapabilities}
+        target={{ kind: 'session', sessionId: 'session-a', headOid }} runtime={runtime} />;
+    const screen = await renderScreen(render('abc123'));
+    const frame = await waitForCallerFrame();
+    const document = screen.tree.findByType('BrowserViewFrame').props.document;
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    const transport = frame.webMessageBridge as Readonly<{
+        attachHostMessages: (send: (message: unknown) => void) => (() => void);
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    const posted: unknown[] = [];
+    const detach = transport.attachHostMessages(message => posted.push(message));
+    let sequence = 0;
+    const send = (kind: string, payload: unknown) => transport.onMessage(
+        { data: { version: 1, identity, sequence: ++sequence, kind, payload }, origin: 'null' } as MessageEvent,
+        { consumeTransientActivation: () => false },
+    );
+    const watch = async (localId: typeof localIds[number], subscriptionId: string = localId) => {
+        const response = await send('hostApi', {
+            wireVersion: 1, kind: 'subscribe', identity, requestId: `watch-${sequence}`, subscriptionId, method: 'watchResource',
+            payload: { resource: { pluginId, localId } },
+        });
+        expect(response).toMatchObject({ payload: { kind: 'result', result: { subscriptionId } } });
+    };
+    const expired = () => posted.filter(message => JSON.stringify(message).includes('expired_resource'));
+    try {
+        await send('ready', { ready: true });
+        await send('hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+        await watch('status');
+        await watch('global');
+
+        await screen.update(render('abc123'));
+        expect(closed).toHaveLength(0);
+
+        await screen.update(render('def456'));
+        expect(screen.tree.findByType('BrowserViewFrame').props.document).toBe(document);
+        expect(closed).toHaveLength(1);
+        expect(expired()).toHaveLength(1);
+
+        occurrenceId = 'second';
+        await watch('status', 'reopened');
+        expect(opened.at(-1)).toEqual({ occurrenceId: 'second', resourceId: 'status' });
+        expect(expired()).toHaveLength(1);
+    } finally { detach(); }
+});
+
+it('admits only question-form proposals from an embedded question page', async () => {
+    const received: unknown[] = [];
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        purpose: 'questionPage',
+        admittedHostMethods: ['context', 'watchContext'],
+        createRequestController: () => createQuestionPageRequestController(proposal => {
+            if (proposal.values?.includes('stale-choice')) return false;
+            received.push(proposal);
+            return true;
+        }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    await renderScreen(<HostedHtmlSurfaceAdapter
+        sessionId="session-a" title="question" recordRevision="revision-a" approvalSubject="question-key"
+        source={artifactHtmlBundleFromBodyV1('<main>question</main>')}
+        requestedCapabilities={{ hostMethods: ['executeAction', 'readResource', 'notify'], network: 'open' }}
+        target={{ kind: 'session', sessionId: 'session-a' }} runtime={runtime} testID="question-html"
+    />);
+    const frame = await waitForCallerFrame();
+    const policy = String(frame.html).match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+    for (const directive of ['connect-src data:;', 'img-src data:;', "style-src 'unsafe-inline' data:;", "form-action 'none'"]) {
+        expect(policy).toContain(directive);
+    }
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    let sequence = 0;
+    const transport = frame.webMessageBridge as Readonly<{
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    const send = async (kind: string, payload: unknown) => await transport.onMessage(
+        { data: { version: 1, identity, sequence: ++sequence, kind, payload }, origin: 'null' } as MessageEvent,
+        { consumeTransientActivation: () => false },
+    );
+    await send('ready', { ready: true });
+    const negotiation = await send('hostApi', {
+        wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.13.0',
+    });
+    expect(negotiation).toMatchObject({ payload: { methods: ['context', 'watchContext', 'proposeAnswer'] } });
+    const request = (requestId: string, method: string, payload: unknown) => send('hostApi', {
+        wireVersion: 1, kind: 'request', identity, requestId, method, payload,
+    });
+    for (const action of ['session.message.send', 'session.user_action.answer']) {
+        await expect(request(action, 'executeAction', { action, input: { sessionId: 'session-a' } }))
+            .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
+    }
+    await expect(request('permission', 'respondToSessionPermission', { requestId: 'approval' }))
+        .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
+    await expect(request('invalid', 'proposeAnswer', { values: [17] }))
+        .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'invalid_payload' } } });
+    await expect(request('refused', 'proposeAnswer', { values: ['stale-choice'] }))
+        .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'denied' } } });
+    expect(received).toHaveLength(0);
+    await expect(request('proposal', 'proposeAnswer', { values: ['choice-a'] }))
+        .resolves.toMatchObject({ payload: { kind: 'result', result: null } });
+    expect(received).toEqual([{ values: ['choice-a'] }]);
 });

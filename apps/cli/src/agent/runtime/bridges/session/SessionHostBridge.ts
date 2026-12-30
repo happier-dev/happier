@@ -37,6 +37,7 @@ import type {
   SessionHostBridgeContract,
 } from './sessionBridgeContract';
 import type { ExternalSessionLinkIdentity } from '@/session/external/providerOps';
+import type { BirthPending } from '@/daemon/agentRuntime/foregroundAdmissionContract';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -50,6 +51,8 @@ type SessionHostRunOptions = Readonly<{
   /** Machine admitted by the daemon through the peer-checked Session Host handoff. */
   admittedMachineId?: string;
   beforeRuntimePlanCommit?: () => void | Promise<void>;
+  /** Private admission handle. The host finishes Home birth before connecting. */
+  pendingBirthAdmission?: BirthPending['capability'];
   agentRuntimeRunnerBootstrapFilePath?: string;
   agentRuntimeDaemonServiceAuthorityFilePath?: string;
   /**
@@ -347,8 +350,11 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     };
     const planWithHostEvents = {
       ...planWithSessionState,
-      opts: hostOptions?.admittedMachineId === undefined ? planWithSessionState.opts
-        : { ...planWithSessionState.opts, admittedMachineId: hostOptions.admittedMachineId },
+      opts: {
+        ...planWithSessionState.opts,
+        ...(hostOptions?.admittedMachineId === undefined ? {} : { admittedMachineId: hostOptions.admittedMachineId }),
+        ...(hostOptions?.pendingBirthAdmission ? { pendingBirthAdmission: hostOptions.pendingBirthAdmission } : {}),
+      },
       config: {
         ...planWithSessionState.config,
         localWorkflow: hostOptions?.localWorkflow === true,
@@ -371,7 +377,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     backendId: string,
     params: unknown,
     hostOptions?: SessionHostRunOptions,
-  ): Promise<void> {
+  ): Promise<number | void> {
     const { logger } = await import('@/ui/logger');
     const startedAt = performance.now();
     logger.infoFile('[session] Runtime bridge startup phase', { phase: 'entered', elapsedMs: 0 });
@@ -388,7 +394,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     logger.infoFile('[session] Runtime bridge startup phase', {
       phase: 'plan_commit', elapsedMs: Math.round(performance.now() - startedAt),
     });
-    await runHostSessionRuntimePlan(runtime);
+    return await runHostSessionRuntimePlan(runtime);
   }
 
   async evaluateAttachEligibility(

@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/database';
+import {
+    ANALYTICS_INGEST_LIMITS_V1 as limits, deploymentPageFileContentType, deploymentPageFileHeaders, deploymentPageFileRequest,
+} from '@happier-dev/plugin-sdk/database';
 import { ANALYTICS_BROWSER_SCRIPT_JS } from '../analytics/browserScript.generated.js';
 import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../analytics/ingest.js';
 import { createAnalyticsIngressBudget } from '../analytics/ingressBudget.js';
@@ -182,6 +184,28 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
             await analytics(request, response, new URL(request.url, 'http://localhost'));
             return;
         }
+        const file = (request.method === 'GET' || request.method === 'HEAD') && request.url
+            && deploymentPageFileRequest(request.url);
+        const read = options.analytics?.readPublicPageFile;
+        if (file && read) {
+            const abort = new AbortController();
+            response.once('close', () => abort.abort());
+            try {
+                const result = await read(file, abort.signal);
+                const contentType = deploymentPageFileContentType(file.filename);
+                if (!result.ok || result.headers.get('content-type')?.split(';')[0] !== contentType) {
+                    await result.body?.cancel();
+                    response.writeHead(result.status === 404 ? 404 : 503, { 'Cache-Control': 'no-store' }).end();
+                    return;
+                }
+                const body = request.method === 'HEAD' ? undefined : Buffer.from(await result.arrayBuffer());
+                if (request.method === 'HEAD') await result.body?.cancel();
+                response.writeHead(200, { ...deploymentPageFileHeaders, 'Content-Type': contentType! }).end(body);
+            } catch {
+                if (!response.destroyed) response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
+            }
+            return;
+        }
         const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
         const json = contentType !== 'application/x-protobuf';
         const signal = request.url === '/v1/traces' ? 'traces' : request.url === '/v1/logs' ? 'logs' : request.url === '/v1/metrics' ? 'metrics' : undefined;
@@ -201,7 +225,7 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
                 const batch = normalizeOtlpEnvelope(signal, decodeOtlpRequest(signal, body, json), options.normalizeStatement);
                 const result = await options.onBatch(batch, admission.context);
                 if (!result.accepted) { failure(response, result.status ?? (result.retryable ? 503 : 400), result.message, json); return; }
-                const rejected = batch.rejectedRecords + (result.rejectedRecords ?? 0);
+                const rejected = batch.invalidRecords + (batch.unsupportedMetricPoints ?? 0) + (result.rejectedRecords ?? 0);
                 response.statusCode = 200;
                 response.setHeader('content-type', json ? 'application/json' : 'application/x-protobuf');
                 response.end(encodeOtlpResponse(signal, rejected, result.message ?? batch.rejectionMessage ?? (rejected > 0 ? 'Invalid telemetry records were rejected' : undefined), json));

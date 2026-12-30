@@ -3,5 +3,8 @@ export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.j
 export { DesignPreviewListResultSchema } from './actions/designPreviewContracts.js';
 export { DesignProposalCreateResultSchema } from './actions/designProposalContracts.js';
 export { DESIGN_STUDIO_ID } from './ui/designPage.js';
-export { designStudioSystemsPath, resolveDesignStudioArtifactPath } from './ui/designStudioRoutes.js';
+export { designStudioSystemCommentPath, designStudioSystemsPath, resolveDesignStudioArtifactPath } from './ui/designStudioRoutes.js';
 export { runDesignRenderAction, type DesignRenderEffects } from './actions/designRenderActions.js';
+export { prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest, visitorTestImplementMessage } from './actions/designVisitorTest.js';
+export { readDesignHandoff } from './ui/designMessages.js';
+export { compileSavedDesignCover } from './ui/native/compileDesignWorkCover.js';

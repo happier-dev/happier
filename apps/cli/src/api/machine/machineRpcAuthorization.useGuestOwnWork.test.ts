@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { MACHINE_RPC_ROUTE_POLICIES } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipCreateRpcRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -229,4 +230,19 @@ describe('Use guest own work on an isolation-off Machine', () => {
     const forgedWithoutBindingRole = buildSeed('other-owner', 'manage', 'owner', 'omit');
     expect(doesWorkspaceSyncSeedRootMatchRouting(forgedWithoutBindingRole.authorization, forgedWithoutBindingRole.seed, undefined, 'handoff-op')).toBe(false);
   });
+});
+
+it('requires Machine Use admission for a guest to capture a page picture', async () => {
+  expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE).sharedMachineAccess).toBe('use');
+  const request = {
+    method: `machine:${RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE}`,
+    params: { url: 'https://example.test/' },
+    machineAdmission: guest,
+    callerAuthority: 'present_user' as const,
+  };
+  expect(await authorizeMachineRpcRequest(request, boundary())).toMatchObject({ ok: true });
+  expect(await authorizeMachineRpcRequest(request,
+    { ...boundary(), verifyMachineAdmission: async () => false })).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  expect(await authorizeMachineRpcRequest({ ...request, machineAdmission: { ...guest, role: 'view' } },
+    boundary())).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });

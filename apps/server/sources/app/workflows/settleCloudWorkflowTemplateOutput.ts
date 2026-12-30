@@ -65,14 +65,22 @@ export function preparePlainCloudWorkflowRun(input: Readonly<{
     };
 }
 
+/** Hosted Workflow results require a plain Account or a current PQ recipient. */
+export async function readCloudWorkflowTemplateRecipientInTx(tx: Tx, accountId: string) {
+    const recipient = await readAccountSealRecipientInTx(tx, accountId);
+    if (recipient.kind === 'unavailable') return { ok: false, error: recipient.reason } as const;
+    if (recipient.kind === 'legacy') return { ok: false, error: 'update_required' } as const;
+    return { ok: true, recipient } as const;
+}
+
 /** The active Cloud occurrence owns the document and exact Workflow result in one commit. */
 export async function settleCloudWorkflowTemplateOutputInTx(tx: Tx, input: Readonly<{
     accountId: string; runId: string; output: CloudWorkflowTemplateOutput;
 }>) {
     const { accountId, runId, output } = input;
-    const recipient = await readAccountSealRecipientInTx(tx, accountId);
-    if (recipient.kind === 'unavailable') return { ok: false, error: recipient.reason } as const;
-    if (recipient.kind === 'legacy') return { ok: false, error: 'update_required' } as const;
+    const readiness = await readCloudWorkflowTemplateRecipientInTx(tx, accountId);
+    if (!readiness.ok) return readiness;
+    const { recipient } = readiness;
     const prepared = recipient.kind === 'plain' ? { runCrypto: { mode: 'plain' as const }, recipientKeyEnvelopes: [] }
         : await prepareWorkflowRunDataKeyV1({ accountId, targetAccountRecipient: recipient.recipient, randomBytes });
     const crypto = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto : { ...prepared.runCrypto, randomBytes };

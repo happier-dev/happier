@@ -107,6 +107,31 @@ ${native.replaceAll('/var/log/journal/test/system.journal', journalPath)}`);
         }
     });
 
+    it.skipIf(process.platform !== 'linux')('reads recent failure output without moving the regular journal cursor', async () => {
+        const f = await fixture(`
+if(args.includes('--header')) {
+ process.stdout.write('File path: /var/log/journal/test/system.journal\\nFile ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nBoot ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n');
+} else {
+ const old = 'MESSAGE=old startup '+ 'x'.repeat(80)+'\\n__CURSOR=first\\n\\n';
+ const failure = 'MESSAGE=current failure detail\\n__CURSOR=last\\n\\n';
+ process.stdout.write(args.includes('--reverse') ? failure+old : args.includes('--after-cursor=first') ? failure : old+failure);
+}`, 64);
+        try {
+            const first = await f.logs.read();
+            expect(first).toMatchObject({ kind: 'page', page: { text: expect.stringContaining('old startup'), truncated: true } });
+            if (first.kind !== 'page' || !first.page.nextCursor) throw new Error('Expected forward continuation');
+            expect(await f.logs.read({ latest: true })).toMatchObject({
+                kind: 'page', page: { text: expect.stringContaining('current failure detail'), truncated: true, nextCursor: null },
+            });
+            const second = await f.logs.read({ cursor: first.page.nextCursor });
+            expect(second).toMatchObject({
+                kind: 'page', page: { text: expect.stringContaining('current failure detail'), truncated: false },
+            });
+            if (second.kind !== 'page') throw new Error('Expected the end of the forward journal');
+            expect(first.page.text + second.page.text).toBe('old startup ' + 'x'.repeat(80) + '\ncurrent failure detail\n');
+        } finally { await f.dispose(); }
+    });
+
     it.skipIf(process.platform !== 'linux')('reads finite UTF-8 pages through real native framing and resumes without dropping an oversized message', async () => {
         const message = 'prefix ' + '🌍'.repeat(100) + '\nsecond line';
         const f = await fixture(`

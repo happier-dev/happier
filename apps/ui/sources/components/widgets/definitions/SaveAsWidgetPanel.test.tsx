@@ -242,7 +242,7 @@ describe('Session widget placement through the destination setup', () => {
     });
 
     /** A signed-in Home with one Session; default policy admits reversible save and placement. */
-    async function openSessionHome(input: Readonly<{ key: string; builtinId: string; bindings: WidgetInputBindingsV1; placementDisabled?: boolean; placementNeedsApproval?: boolean; declarative?: boolean; visual?: 'typed' | 'html' }>) {
+    async function openSessionHome(input: Readonly<{ key: string; builtinId: string; bindings: WidgetInputBindingsV1; placementDisabled?: boolean; placementNeedsApproval?: boolean; declarative?: boolean; publicProfileEnabled?: boolean; visual?: 'typed' | 'html' }>) {
         const accountId = 'owner';
         const sessionId = 'source';
         const serverUrl = `https://${input.key}.example`;
@@ -253,6 +253,9 @@ describe('Session widget placement through the destination setup', () => {
         const account = { serverId, accountId };
         storage.setState({ profileScope: account, settingsScope: account });
         const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: `srv_${input.key}` } } });
+        if (input.publicProfileEnabled && !tryWriteServerEnabledBitInPlace(features, 'account.publicProfiles', true)) {
+            throw new Error('Missing Public profile feature');
+        }
         if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', true)) throw new Error('Missing Board feature');
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -411,6 +414,104 @@ describe('Session widget placement through the destination setup', () => {
         } finally { await home.screen.unmount(); await home.disconnect(); }
     });
 
+    it('saves the edited widget name after rejecting the first review', async () => {
+        const home = await openSessionHome({ key: 'renamed-widget', builtinId: 'session_summary',
+            bindings: { session: { kind: 'context', slot: 'session' } } });
+        const { AccessibilityInfo } = await import('react-native');
+        const announce = vi.fn();
+        const originalAnnouncement = Object.getOwnPropertyDescriptor(AccessibilityInfo, 'announceForAccessibility');
+        Object.defineProperty(AccessibilityInfo, 'announceForAccessibility', { value: announce, configurable: true });
+        try {
+            await harness.requireUiApproval(home.account.serverId, 'widgets.definition.saveFromSession');
+            await home.screen.pressByTestIdAsync('openSave');
+            await home.screen.pressByTestIdAsync('placement.save.destination.home');
+            const first = home.screen.pressByTestIdAsync('placement.save.primary');
+            await waitForWidgetReview(home.screen);
+            await home.screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+            await act(async () => { await first; });
+            await waitForHomeGovernance(() => {
+                expect(home.screen.getTextContent()).toContain(t('widgetDefinition.saveFailed'));
+                expect(home.screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+            });
+            expect(home.savedDefinitions()).toHaveLength(0);
+
+            await act(async () => { home.screen.findByTestId('placement.save.nameInput')!.props.onChangeText('Renamed widget'); });
+            const retry = home.screen.pressByTestIdAsync('placement.save.primary');
+            await waitForWidgetReview(home.screen);
+            await home.screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+            await act(async () => { await retry; });
+            await waitForHomeGovernance(() => expect(home.savedDefinitions(), home.screen.getTextContent()).toHaveLength(1));
+            const saved = home.savedDefinitions();
+            expect(JSON.parse(harness.artifacts(home.account.serverId).readPlainBody(saved[0]!.id)!)).toMatchObject({ name: 'Renamed widget' });
+            expect(announce).toHaveBeenCalledWith(t('widgetDefinition.savedAsYours', { name: 'Renamed widget' }));
+        } finally {
+            if (originalAnnouncement) Object.defineProperty(AccessibilityInfo, 'announceForAccessibility', originalAnnouncement);
+            else Reflect.deleteProperty(AccessibilityInfo, 'announceForAccessibility');
+            await home.screen.unmount();
+            await home.disconnect();
+        }
+    });
+
+    it.each(['refused before writing', 'committed before losing the reply'] as const)(
+        'retries a renamed group when the first Save was %s', async firstSave => {
+            const home = await openSessionHome({ key: `group-${firstSave.split(' ')[0]}`, builtinId: 'session_summary', bindings: {} });
+            const store = harness.artifacts(home.account.serverId);
+            const { useWidgetGroupKeepFlows } = await import('../group/useWidgetGroupKeepFlows');
+            const { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/widgets');
+            const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+            const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            const { Pressable, View } = await import('react-native');
+            const scope = { ...home.account, owner: { kind: 'home' as const } };
+            const definition = { kind: 'builtin', id: 'machine_fleet' } as const;
+            const committed = firstSave === 'committed before losing the reply';
+            let readsUnavailable = false;
+            let refuseCreate = !committed;
+            setRuntimeFetch((input, init) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+                const path = new URL(url).pathname;
+                if (refuseCreate && init?.method === 'POST' && path === '/v1/artifacts')
+                    return Promise.resolve(new Response('{}', { status: 403 }));
+                if (readsUnavailable && path.startsWith('/v1/artifacts/'))
+                    return Promise.resolve(new Response('{}', { status: 503 }));
+                return readBatchRequest(input, init);
+            });
+            if (committed) store.afterNextCreate(async () => {
+                readsUnavailable = true;
+                throw new TypeError('Connection lost after committing the group');
+            });
+            function Card() {
+                const keep = useWidgetGroupKeepFlows({
+                    group: { kind: 'group', id: 'example-group', title: 'Original group', width: 'full', frameStyle: 'card', dividers: 'hairline',
+                        children: [{ kind: 'widget', instance: { v: 1, id: 'child', definition, bindings: {} } }] },
+                    name: 'Original group', scope, candidates: [], anchorRef: React.useRef<React.ComponentRef<typeof View> | null>(null), testID: 'group',
+                });
+                return <View><Pressable testID="openGroupSave" onPress={keep.onSave} />{keep.overlay}</View>;
+            }
+            await home.screen.unmount();
+            const screen = await renderScreen(<ModalProvider><Card /></ModalProvider>);
+            const fragments = () => store.list().filter(row =>
+                Reflect.get(decodePlainArtifactStoredContent(row.header) as object, 'kind') === WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1);
+            try {
+                await screen.pressByTestIdAsync('openGroupSave');
+                await screen.pressByTestIdAsync('group.saveGroup.panel.submit');
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('widgetFrame.groupSaveFailed')));
+                const first = fragments();
+                expect(first).toHaveLength(committed ? 1 : 0);
+                refuseCreate = false;
+                readsUnavailable = false;
+
+                await act(async () => { screen.findByTestId('group.saveGroup.panel.nameInput')!.props.onChangeText('Renamed group'); });
+                await screen.pressByTestIdAsync('group.saveGroup.panel.submit');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('group.saveGroup.panel.submit')).toBeNull());
+                const saved = fragments();
+                expect(saved).toHaveLength(1);
+                if (committed) expect(saved[0]!.id).toBe(first[0]!.id);
+                const name = committed ? 'Original group' : 'Renamed group';
+                expect(JSON.parse(store.readPlainBody(saved[0]!.id)!)).toMatchObject({ name });
+                expect(readPresentationNotice()?.message).toBe(t('widgetFrame.groupSaved', { name }));
+            } finally { await screen.unmount(); await home.disconnect(); }
+        });
+
     it.each(['save', 'addTo'] as const)('%s reconciles a committed definition after lost acknowledgement and failed readback before placing it', async via => {
         const home = await openSessionHome({ key: `lost-definition-${via}`, builtinId: 'session_summary',
             bindings: { session: { kind: 'context', slot: 'session' } } });
@@ -442,8 +543,13 @@ describe('Session widget placement through the destination setup', () => {
             const originalId = home.savedDefinitions()[0]!.id;
             readsUnavailable = false;
             if (via === 'save') {
+                await act(async () => { home.screen.findByTestId('placement.save.nameInput')!.props.onChangeText('Name after losing the reply'); });
                 await home.screen.pressByTestIdAsync('placement.save.primary');
                 await vi.waitFor(() => expect(home.screen.findByTestId('placement.save.primary')).toBeNull(), { timeout: 8000 });
+                const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+                const body = JSON.parse(harness.artifacts(home.account.serverId).readPlainBody(originalId)!);
+                expect(body).toMatchObject({ name: 'Source widget' });
+                expect(readPresentationNotice()?.message).toBe(t('widgetAdd.justAdded', { widget: 'Source widget' }));
             } else {
                 // A render between attempts must not allocate another create or placement.
                 setup = home.screen.tree.root.findByType(WidgetSetupStep).props.setup;
@@ -690,6 +796,17 @@ describe('Session widget placement through the destination setup', () => {
             });
             expect(home.savedDefinitions().map(row => row.id)).toEqual([saved[0]!.id]);
             expect(approvalArtifacts(home.account.serverId)).toEqual([]);
+        } finally { await home.screen.unmount(); await home.disconnect(); }
+    });
+
+    it('offers Home and Project, but not Public, for a plain Board item', async () => {
+        const home = await openSessionHome({ key: 'plain-public', builtinId: 'session_summary', bindings: {},
+            declarative: true, publicProfileEnabled: true });
+        try {
+            await home.screen.pressByTestIdAsync('openSave');
+            expect(home.screen.findByTestId('placement.save.destination.home')).not.toBeNull();
+            expect(placeChip(home.screen, 'anotherPlace')?.props.filter.options.map(option => option.id))
+                .toEqual(['project:destination-project']);
         } finally { await home.screen.unmount(); await home.disconnect(); }
     });
 

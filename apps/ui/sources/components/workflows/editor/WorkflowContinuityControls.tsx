@@ -399,6 +399,10 @@ export function WorkflowContinuityControls(props: Readonly<{
         if (segment !== 'continue') { setChoosingSession(false); setSessionNotice(null); }
         if (segment === 'continue') {
             if (continuesConversation) return;
+            if (shownConversation?.kind === 'from_step' || shownConversation?.kind === 'existing_session') {
+                onChangeConversation(shownConversation);
+                return;
+            }
             const producer = producers[0];
             if (producer !== undefined) onChangeConversation({ kind: 'from_step', producer: producerRef(producer) });
             else if (sessionOffered) chooseSession();

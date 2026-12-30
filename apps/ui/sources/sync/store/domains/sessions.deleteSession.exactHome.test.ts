@@ -119,7 +119,8 @@ describe('sessions domain: deleteSession addresses one Home', () => {
         expect(state.sessions[SESSION_ID]).toBeDefined();
         expect(state.sessionMessages[SESSION_ID]).toBeDefined();
         expect(state.sessionScmStatus[SESSION_ID]).toBeDefined();
-        expect(state.deletedSessionIds[SESSION_ID]).toBeUndefined();
+        expect(isSessionRetiredForServer(state.deletedSessionIds, SESSION_ID, HOME_B)).toBe(true);
+        expect(isSessionRetiredForServer(state.deletedSessionIds, SESSION_ID, HOME_A)).toBe(false);
     });
 
     it('does not tombstone another Home carrier when its list row is not cached', () => {
@@ -131,7 +132,8 @@ describe('sessions domain: deleteSession addresses one Home', () => {
         expect(state.sessionListRowsByServerId[HOME_B][SESSION_ID]).toBeUndefined();
         expect(state.sessions[SESSION_ID]).toBeDefined();
         expect(state.sessionMessages[SESSION_ID]).toBeDefined();
-        expect(state.deletedSessionIds[SESSION_ID]).toBeUndefined();
+        expect(isSessionRetiredForServer(state.deletedSessionIds, SESSION_ID, HOME_B)).toBe(true);
+        expect(isSessionRetiredForServer(state.deletedSessionIds, SESSION_ID, HOME_A)).toBe(false);
     });
 
     it('retires the shared carrier when the addressed Home owns it, leaving the other Home row', () => {
@@ -164,8 +166,12 @@ describe('sessions domain: deleteSession addresses one Home', () => {
         domain.applySessions([createRow(HOME_B)]);
         expect(get().deletedSessionIds[SESSION_ID]).toBe(HOME_A);
 
+        domain.deleteSession(SESSION_ID, HOME_B);
         domain.applySessions([createRow(HOME_A)]);
         expect(isSessionRetiredForServer(get().deletedSessionIds, SESSION_ID, HOME_A)).toBe(false);
+        expect(isSessionRetiredForServer(get().deletedSessionIds, SESSION_ID, HOME_B)).toBe(true);
+        domain.applySessions([createRow(HOME_B)]);
+        expect(isSessionRetiredForServer(get().deletedSessionIds, SESSION_ID, HOME_B)).toBe(false);
     });
 
     it('keeps the unqualified whole-id teardown for a Home-agnostic deletion', () => {

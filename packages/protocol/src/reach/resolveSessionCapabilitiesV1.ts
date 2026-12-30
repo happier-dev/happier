@@ -1,22 +1,23 @@
 import type { McpServersSettingsV1, McpServerCatalogEntryV1, McpPluginItemV1 } from '../mcp/servers/settingsV1.js';
 import { resolveMcpServerConfigForContextV1 } from '../mcp/servers/resolveMcpServerConfigForContextV1.js';
 import { SessionMcpSelectionV1Schema } from '../mcp/servers/sessionSelectionV1.js';
-import type { SkillRuleV1 } from './reachRuleV1.js';
+import type { SkillRuleV1, StoredSkillRuleV1 } from './reachRuleV1.js';
 import { resolveReachV1, type ReachContextV1, type ReachDecisionV1 } from './resolveReachV1.js';
 import { applySessionSelectionV1, SessionSkillSelectionV1Schema, type SessionCapabilitySelectionV1, type CapabilitySelectionReasonV1 } from './sessionCapabilitySelectionV1.js';
-import { FIRST_PARTY_SKILLS_V1, resolveSkillReachV1 } from '../prompts/library/skills/firstPartySkillsV1.js';
+import { FIRST_PARTY_SKILL_METADATA_V1, resolveSkillReachV1 } from '../prompts/library/skills/firstPartySkillReachV1.js';
 import type { FeatureId } from '../features/catalog.js';
 
 export type CapabilityItemStateV1 = Readonly<{ kind: 'mcp_server' | 'skill'; id: string; name: string; title?: string;
   selected: boolean; reachEnabled: boolean; selectable: boolean; reason: CapabilitySelectionReasonV1; decidedBy: ReachDecisionV1['decidedBy']; sessionOverride: 'added' | 'removed' | null }>;
 export type CapabilityMcpItemStateV1 = CapabilityItemStateV1 & Readonly<{ source: 'catalog' | 'plugin'; effectiveConfig: McpServerCatalogEntryV1 }>;
+export type CapabilitySkillItemStateV1 = CapabilityItemStateV1;
 export type ResolveSessionCapabilitiesV1Result = Readonly<{ mcp: Readonly<{ strictMode: boolean; items: readonly CapabilityMcpItemStateV1[] }>;
-  skills: Readonly<{ items: readonly CapabilityItemStateV1[]; excludeNativeSkillNames: readonly string[] }> }>;
+  skills: Readonly<{ items: readonly CapabilitySkillItemStateV1[]; excludeNativeSkillNames: readonly string[] }> }>;
 
 export function resolveSessionCapabilitiesV1(input: Readonly<{ context: ReachContextV1; mcp: McpServersSettingsV1 | null;
   mcpPluginItems?: readonly McpPluginItemV1[];
   isFeatureEnabled?: (featureId: FeatureId) => boolean;
-  skills: Readonly<{ items: readonly { skillId: string; name: string }[]; rules: readonly SkillRuleV1[] }> | null;
+  skills: Readonly<{ items: readonly { skillId: string; name: string }[]; rules: readonly StoredSkillRuleV1[] }> | null;
   selection: SessionCapabilitySelectionV1; agentAcceptsUserMcp: boolean }>): ResolveSessionCapabilitiesV1Result {
   const mcpSelection = SessionMcpSelectionV1Schema.parse(input.selection.mcp ?? {});
   const skillSelection = SessionSkillSelectionV1Schema.parse(input.selection.skills ?? {});
@@ -38,7 +39,8 @@ export function resolveSessionCapabilitiesV1(input: Readonly<{ context: ReachCon
       source, effectiveConfig: source === 'plugin' ? server : resolveMcpServerConfigForContextV1(server, input.context),
     };
   }) }, skills: { items: (input.skills?.items ?? []).map(item => {
-    const reach = resolveSkillReachV1(item.skillId, input.skills!.rules.filter(rule => rule.skillId === item.skillId), input.context, input.isFeatureEnabled);
+    const rules = input.skills!.rules.filter(rule => rule.skillId === item.skillId);
+    const reach = resolveSkillReachV1(item.skillId, rules, input.context, input.isFeatureEnabled);
     const forceIncluded = skillIncludes.has(item.skillId), forceExcluded = skillExcludes.has(item.skillId);
     return { kind: 'skill', id: item.skillId, name: item.name, ...applySessionSelectionV1({ reach, selectable: reach.available,
       unselectableReason: 'managed_off', forceIncluded, forceExcluded, managedEnabled: true }),
@@ -49,7 +51,7 @@ export function resolveSessionCapabilitiesV1(input: Readonly<{ context: ReachCon
 /** Every Skill a Session could get: rules, the choices for this Session and Happier's own. No library inventory is needed. */
 export function listSessionSkillCandidatesV1(rules: readonly Pick<SkillRuleV1, 'skillId'>[], selection: SessionCapabilitySelectionV1['skills']): readonly string[] {
   return [...new Set([...rules.map(rule => rule.skillId), ...(selection?.forceIncludeSkillIds ?? []), ...(selection?.forceExcludeSkillIds ?? []),
-    ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)])];
+    ...FIRST_PARTY_SKILL_METADATA_V1.map(skill => skill.skillId)])];
 }
 
 export type ResolvedMcpServerV1 = Readonly<{ serverId: string; name: string; bindingId: string | null; enabled: boolean; config: McpServerCatalogEntryV1 }>;

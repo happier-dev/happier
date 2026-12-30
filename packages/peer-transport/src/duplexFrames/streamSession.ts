@@ -78,6 +78,7 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
     let outboundHalfClosed = false;
     let outboundHalfCloseSent = false;
     let inboundHalfClosed = false;
+    let inboundWrites = Promise.resolve<PeerTcpTunnelStreamSessionResult>({ ok: true });
     let outboundReadPaused = false;
     let drainingOutboundQueue = false;
     const pendingOutboundChunks: PendingOutboundChunk[] = [];
@@ -361,11 +362,20 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
         if (drainingOutboundQueue) return;
         drainingOutboundQueue = true;
         try {
-            while (!closed && !outboundHalfClosed && pendingOutboundChunks.length > 0) {
-                const next = pendingOutboundChunks[0]!;
+            while (!closed && !outboundHalfClosed) {
+                const next = pendingOutboundChunks[0];
+                if (!next) {
+                    if (outboundEndRequested) break;
+                    await resumeOutboundReads();
+                    // A socket can deliver data or EOF before its asynchronous resume settles.
+                    if (pendingOutboundChunks.length > 0 || outboundEndRequested) continue;
+                    return;
+                }
                 if (next.bytes.byteLength > availableSendWindow(outboundDirection)) {
                     await pauseOutboundReads();
-                    return;
+                    // An ACK that arrives while the pause settles leaves its drain to this one.
+                    if (next.bytes.byteLength > availableSendWindow(outboundDirection)) return;
+                    continue;
                 }
                 outboundChunkBeingHandedOff = next;
                 const sent = await sendOutboundDataFrame(next.bytes, (completedSynchronously) => {
@@ -396,23 +406,20 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
                     outboundHalfCloseSent = true;
                     await finishClosedDirections();
                 }
-                return;
             }
-            await resumeOutboundReads();
         } finally {
             drainingOutboundQueue = false;
-            // `endWrite()` can arrive while the final data frame is waiting on
-            // an asynchronous read-resume. Give that newly requested close a
-            // fresh drain pass after releasing the single-drainer guard.
-            if (!closed && outboundEndRequested && !outboundHalfClosed && pendingOutboundChunks.length === 0) {
-                void drainOutboundQueue();
-            }
         }
     }
 
     async function enqueueOutboundData(bytes: Uint8Array): Promise<void> {
         if (closed || outboundEndRequested || outboundHalfClosed || bytes.byteLength === 0) return;
+        const backlogged = drainingOutboundQueue && pendingOutboundChunks.length > 0;
         queueOutboundData(bytes);
+        if (backlogged) {
+            await pauseOutboundReads();
+            return;
+        }
         await drainOutboundQueue();
     }
 
@@ -484,24 +491,32 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
                     return accepted;
                 }
 
-                try {
-                    await input.connection.write?.(frame.payload);
-                } catch {
-                    return failConnectionWrite();
-                }
+                if (frame.payload.byteLength === 0) return { ok: true };
                 recordActivity(frame.payload.byteLength);
-                const pendingAck = accounting.recordPendingAck({
-                    direction: frame.direction,
-                    decodedBytes: frame.payload.byteLength,
-                });
-                if (pendingAck.pendingAckBytes >= ackAfterBytes || pendingAck.elapsedMs >= ackAfterMs) {
-                    const sent = await sendPendingAck(frame.direction);
-                    if (!sent.ok) return sent;
-                } else {
-                    schedulePendingAck(frame.direction, pendingAck.elapsedMs);
-                }
+                // Admission above reserves the window before retaining the data.
+                // Only this connection waits for its preceding write.
+                inboundWrites = inboundWrites.then(async (): Promise<PeerTcpTunnelStreamSessionResult> => {
+                    if (closed) return { ok: false, reasonCode: 'tunnel_closed' };
+                    try {
+                        await input.connection.write?.(frame.payload);
+                    } catch {
+                        return failConnectionWrite();
+                    }
+                    if (closed) return { ok: false, reasonCode: 'tunnel_closed' };
+                    const pendingAck = accounting.recordPendingAck({
+                        direction: frame.direction,
+                        decodedBytes: frame.payload.byteLength,
+                    });
+                    if (pendingAck.pendingAckBytes >= ackAfterBytes || pendingAck.elapsedMs >= ackAfterMs) {
+                        const sent = await sendPendingAck(frame.direction);
+                        if (!sent.ok) return sent;
+                    } else {
+                        schedulePendingAck(frame.direction, pendingAck.elapsedMs);
+                    }
 
-                return { ok: true };
+                    return { ok: true };
+                });
+                return inboundWrites;
             }
 
             if (frame.kind === 'ack') {
@@ -517,8 +532,11 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
 
             if (frame.kind === 'close') {
                 if (frame.halfClose && frame.direction) {
-                    accounting.markHalfClosed({ direction: frame.direction });
+                    if (!accounting.markHalfClosed({ direction: frame.direction })) return { ok: true };
                     if (frame.direction === inboundDirection) {
+                        const drained = await inboundWrites;
+                        if (!drained.ok) return drained;
+                        if (closed) return { ok: false, reasonCode: 'tunnel_closed' };
                         inboundHalfClosed = true;
                         try {
                             await input.connection.endWrite?.();

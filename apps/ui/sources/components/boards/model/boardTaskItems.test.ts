@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { INTERNAL_TASK_SOURCE_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
+import { buildTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { buildWorkBoardItemKeyV1, createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -77,6 +80,58 @@ describe('Board public work-item reader', () => {
         } finally {
             subscription.stop(); controller.abort();
             await Promise.all(scopes.map(scope => scope.unwind()));
+        }
+    });
+    it.each([false, true])('refreshes a discovered native task on its Account change with an unrelated pick: %s', async withPick => {
+        const pluginId = TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1;
+        const client = { artifactId: 'tasks', exportName: 'activate' };
+        const plugin = definePlugin({ id: pluginId, version: '1.0.0', workItems: { 'work-items': { client, platforms: ['web'] } } });
+        const contributes = PluginContributesV2Schema.parse(plugin.manifest.contributes);
+        const executionOrigin = { serverIdentityId: 'srv_server1', materializationRef: { pluginId, machineId: 'machine', materializationId: 'materialization' } };
+        const controller = new AbortController();
+        const index = createPluginUiClientExecutableRegistrationIndex();
+        const { accountLifetime } = createWorkItemsAccountFixture('home', controller.signal);
+        const scope = index.createScope({ pluginId, contributes, target: { ...client, platform: 'web' }, executionOrigin,
+            occurrenceId: 'current', pluginVersion: '1.0.0', authority: { serverId: 'home', machineId: 'machine' },
+            accountLifetime, lifecycle: { signal: controller.signal, isCurrent: () => !controller.signal.aborted } });
+        const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion: '1.0.0', occurrenceId: 'current',
+            definition: contributes.workItems[0]!, executionOrigin };
+        const taskRef = (entryId: string) => ({ kind: 'task' as const, pluginId, qualifiedId: { serverId: 'home',
+            id: buildTriageEntryRouteSegmentV1({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId }) } });
+        const linked = taskRef('linked');
+        const session = { serverId: 'home', sessionId: 'worker' };
+        let title = 'Before rename';
+        let reads = 0;
+        scope.api.workItems.register('work-items', {
+            findLinked: async () => ({ itemIds: [linked.qualifiedId.id], complete: true }),
+            resolve: async ({ itemIds }) => {
+                reads++;
+                return Object.fromEntries(itemIds.map(id => [id, { category: 'started' as const,
+                    title: id === linked.qualifiedId.id ? title : 'Picked task',
+                    linkedSessions: id === linked.qualifiedId.id ? [session] : [] }]));
+            },
+        });
+        scope.commit();
+        let latest: BoardTaskItems | undefined;
+        const change = (taskId: string, cursor: number) => publishActivePluginCollectionChanges([{ kind: 'kv', cursor,
+            changedAt: 1, entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: accountLifetime.scope.accountId, taskId }) }],
+        undefined, accountLifetime.scope);
+        const subscription = subscribeBoardTaskItems({ serverId: 'home', refs: withPick ? [taskRef('picked')] : [], sessions: [session],
+            sources: [source], platform: 'web', reader: index, signal: controller.signal }, value => { latest = value; });
+        try {
+            const linkedTitle = () => latest?.items.get(buildWorkBoardItemKeyV1(linked))?.title;
+            await vi.waitFor(() => expect(linkedTitle()).toBe('Before rename'));
+            title = 'After rename';
+            change('unrelated', 100);
+            await Promise.resolve();
+            expect(reads).toBe(1);
+            change('linked', 101);
+            await vi.waitFor(() => expect(linkedTitle()).toBe('After rename'));
+            expect(reads).toBe(2);
+        } finally {
+            subscription.stop();
+            controller.abort();
+            await scope.unwind();
         }
     });
     it('retains proven tasks through partial discovery and recovery, including unavailable explicit picks', async () => {

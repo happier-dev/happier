@@ -55,13 +55,18 @@ export function assertDaemonServiceManagerAvailable(commands: readonly DaemonSer
   if (!result.ok) throw unavailableServiceCommand(probe, true, result);
 }
 
+/** Prove that Linux can run Happier as a background service of the signed-in user. */
+export function assertUserServiceManagerAvailable(deadlineMs?: number): void {
+  const commands = [{ cmd: 'systemctl', args: ['--user', 'daemon-reload'] }];
+  assertDaemonServiceCommandsAvailable(commands);
+  assertDaemonServiceManagerAvailable(commands, deadlineMs);
+}
+
 /** Whether this computer can run Happier as a background service of the signed-in user. */
 export function isUserServiceManagerAvailable(): boolean {
   if (process.platform !== 'linux') return true;
-  const commands = [{ cmd: 'systemctl', args: ['--user', 'daemon-reload'] }];
   try {
-    assertDaemonServiceCommandsAvailable(commands);
-    assertDaemonServiceManagerAvailable(commands);
+    assertUserServiceManagerAvailable();
     return true;
   } catch (error) {
     if (error instanceof DaemonServiceError && error.code === 'service_manager_unavailable') return false;

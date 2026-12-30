@@ -74,10 +74,12 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     accountContinuationIntent: AccountContinuationIntent;
     accountEntryReturnTo?: string;
     accountDirectoryKeyRequest: WelcomeAuthenticationMethod | null;
+    accountDirectoryKeySignal?: AbortSignal;
     emailPasswordRequest: EmailPasswordAuthStepRequest | null;
     oauthBrowserWait: OAuthBrowserWait | null;
     authenticationProblem?: AuthenticationProblem;
     onRetryAuthenticationProblem: () => void;
+    onChooseAnotherCertificate?: () => void;
     onRestoreCertificateAccount: () => void;
     onEmailPasswordClose: () => void;
     accountDirectoryHomeRecovery: Readonly<{
@@ -100,7 +102,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     relayAccessTarget: RelayAccessTaskTarget;
     runWithRelayAccessTarget?: RelayAccessControlOptions['runWithTarget'];
     relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
-    onRelayAccessShareUrlChange: (shareUrl: string | null) => void;
 
     onWizardPrimaryChange: (next: WizardPrimaryOverride | null) => void;
     onWizardBackChange: (next: WizardBackOverride | null) => void;
@@ -142,7 +143,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     onRestoreBackToAuth: () => void;
     onRestoreNavigationLockChange: (locked: boolean) => void;
     restoreInitialView?: 'qr' | 'scanner' | 'paste';
-    restoreTargetProfileId?: string;
+    restoreTargetProfileId?: string | null;
 
     onRelayAccessAdvance: () => void;
     onServerHomeReady: React.ComponentProps<typeof ServerHomePane>['onHomeReady'];
@@ -194,6 +195,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         return params.authenticationProblem ? <AuthenticationProblemStep
             outcome={params.authenticationProblem}
             onRetry={params.onRetryAuthenticationProblem}
+            onChooseAnotherCertificate={params.onChooseAnotherCertificate}
             onRestore={params.onRestoreCertificateAccount}
         /> : null;
     }
@@ -255,7 +257,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     runWithTarget={params.runWithRelayAccessTarget}
                     remoteHost={params.relayAccessRemoteHost}
                     presentation="wizard"
-                    onShareUrlChange={params.onRelayAccessShareUrlChange}
                     onWizardPrimaryChange={params.onWizardPrimaryChange}
                     onRequestAdvance={params.onRelayAccessAdvance}
                     onWizardSelectedProviderIdChange={params.onRelayAccessProviderIdChange}
@@ -339,11 +340,12 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                         reverseTargetProfileId={params.restoreTargetProfileId}
                         onNavigationLockChange={params.onRestoreNavigationLockChange}
                         onOpenLostAccess={params.onOpenLostAccess}
-                        renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible, pairingCertificateRepairProfileId) => <WelcomeDecisionPanel
+                        renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible, pairingCertificateRepairProfileId, pairingPlainHttpProfileId) => <WelcomeDecisionPanel
                             showGreeting={false}
                             restoreWays
                             restoreApprovalVisible={approvalVisible}
                             pairingCertificateRepairProfileId={pairingCertificateRepairProfileId}
+                            pairingPlainHttpProfileId={pairingPlainHttpProfileId}
                             waysLeading={leading}
                             onLeaveRestore={onLeave}
                             onOpenTerminalLink={onOpenTerminalLink}
@@ -406,6 +408,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     intent={params.accountContinuationIntent}
                     mode={request.execution.kind === 'generated_key' ? 'provision' : 'login'}
                     transport={accountServiceEntry?.transport}
+                    signal={params.accountDirectoryKeySignal}
                     onResult={params.onAccountDirectoryKeyResult}
                     onBack={params.onAccountDirectoryKeyBack}
                     onReauthenticate={params.onAccountServiceReauthenticate}
@@ -430,7 +433,8 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     ...(params.authEntryOptions.homeTransport?.homeCarrier
                         ? { homeCarrier: params.authEntryOptions.homeTransport.homeCarrier }
                         : {}),
-                }} onAuthenticated={() => {}} />;
+                }} onAuthenticated={() => {}}
+                    secondaryAction={{ label: t('connect.lostYourKey'), onPress: params.onOpenLostAccess, testID: 'restore-open-lost-access' }} />;
             }
         }
         return <SecretKeyLoginEmbedded onLostKey={params.onOpenLostAccess}

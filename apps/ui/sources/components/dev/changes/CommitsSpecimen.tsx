@@ -132,14 +132,14 @@ function CommitsBar() {
     );
 }
 
-function CommitsFrame(props: Readonly<{ proposal: CommitProposal; phone: boolean; actions: CommitProposalActions; failure?: ScmDiffSummaryFailurePresentation }>) {
+function CommitsFrame(props: Readonly<{ proposal: CommitProposal; phone: boolean; actions: CommitProposalActions; failure?: ScmDiffSummaryFailurePresentation; writing?: boolean }>) {
     return (
         <View style={styles.fill}>
             {props.phone ? <ScmComparisonPhoneHeader view="commits" views={['files', 'walkthrough', 'commits']}
                 scope={{ options: SCOPE_OPTIONS, current: PENDING_SCOPE, currentLabel: t('scmComparison.scope.workingTree'), fileCount: 9, onSelect: noop }}
                 onSelectView={noop} onStartReview={noop} /> : <CommitsBar />}
             <CommitProposalView proposal={props.proposal} phase="ready" branch="v0.3" modelLabel="Opus 5.5"
-                layout={props.phone ? 'phone' : 'wide'} actions={props.actions} active={false}
+                layout={props.phone ? 'phone' : 'wide'} actions={props.actions} active={false} isGenerating={props.writing}
                 failureNotice={props.failure ? <ScmDiffSummaryFailureNotice testID="commit-proposal" failure={props.failure}
                     onChooseModel={noop} onEnableExplain={noop} onRetry={noop} /> : undefined} />
         </View>
@@ -328,6 +328,7 @@ export const COMMITS_SPECIMEN_FRAMES: readonly CommitsSpecimenFrame[] = [
     { id: 'C6', title: 'Proposal kept · regeneration refused: model unavailable', render: (phone) => <CommitsFrame proposal={EDITING} phone={phone} actions={EDIT_ACTIONS} failure={SPECIMEN_START_FAILURES.model} /> },
     { id: 'C5g', title: 'Empty · writing stopped', render: (phone) => <StartFrame phone={phone} failure={SCM_DIFF_SUMMARY_GENERIC_FAILURE} /> },
     { id: 'C6g', title: 'Proposal kept · writing stopped', render: (phone) => <CommitsFrame proposal={EDITING} phone={phone} actions={EDIT_ACTIONS} failure={SCM_DIFF_SUMMARY_GENERIC_FAILURE} /> },
+    { id: 'C6w', title: 'Proposal still being written', render: (phone) => <CommitsFrame proposal={EDITING} phone={phone} actions={{}} writing /> },
     { id: 'C7', title: 'Writing · Notify me off', render: (phone) => <NotifyFrame phone={phone} armed={false} /> },
     { id: 'C7a', title: 'Writing · Notify me armed', render: (phone) => <NotifyFrame phone={phone} armed /> },
     { id: 'C7e', title: 'Writing · Notify me change failed', render: (phone) => <NotifyFrame phone={phone} armed={false} failed /> },

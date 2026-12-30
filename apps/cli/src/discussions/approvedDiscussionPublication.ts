@@ -1,3 +1,5 @@
+import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import axios from '@/api/client/credentialAxios';
 import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -7,8 +9,8 @@ import type { DiscussionAgentPublisherRequestV1 } from '@happier-dev/protocol/di
 import { DiscussionDetailsResponseV1Schema, buildDiscussionAttachmentBindingsV1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionDetailsResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { readCommittedDiscussionMessage } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
-import { DiscussionMessageContentV1Schema, DiscussionTitleV1Schema, isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
-import { withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { DiscussionMessageContentV1Schema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { readCommentedArtifactIdV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { bindDiscussionActionHttpRequestV1, matchesDiscussionTaskAnchorV1, projectDiscussionTaskFirstPostV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { SessionInputSourceSessionV1Schema, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -18,8 +20,8 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
-import { openResourceDataKey, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
+import type { ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { admitCliDiscussionForMutation, openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -28,7 +30,7 @@ import { deriveApprovedDiscussionMutationLocalId } from './discussionPublication
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionDraftReviewV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
+import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1, projectConfirmedSecondOpinionParticipantsV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1, readDiscussionSecondOpinionSourceV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -147,6 +149,7 @@ export async function readApprovedWorkflowDiscussionPublication(params: Readonly
     if (response.status !== 200) return publicationRefusal('discussion_replay_resource_unavailable');
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
     if (summary.id !== params.request.discussionId || !summary.keyReadiness) return publicationRefusal('discussion_replay_resource_not_ready');
+    await admitCliDiscussionForMutation({ ...params, row: summary });
     const resourceKey = await openCliDiscussionKey(params.credentials, summary);
     let openedContent;
     try { openedContent = DiscussionMessageContentV1Schema.safeParse(openSessionStoredContent({ content: params.request.request.content,
@@ -183,7 +186,13 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     const docMutation = approval.actionId === 'doc.comment.reply' || approval.actionId === 'doc.edit.propose'
       ? prepareDocDiscussionMutationV1(approval.actionId, approval.actionArgs, params.serverId) : undefined;
     let actionId: string = docMutation?.actionId ?? approval.actionId;
-    let actionInput: unknown = docMutation?.input ?? approval.actionArgs;
+    const admitted = resolveApprovalRequestExecutionInput(approval);
+    if (!admitted.ok) return null;
+    const taskReturn = isDiscussionTaskReturnApproval(approval);
+    let actionInput: unknown = docMutation?.input ?? admitted.input;
+    if (taskReturn && (params.callerAuthority !== 'present_user' || approval.decision?.narrowedInput === undefined
+      || !actionInput || typeof actionInput !== 'object' || !('reviewedAudience' in actionInput)
+      || typeof actionInput.reviewedAudience !== 'string')) return null;
     if (actionId !== 'discussion.create' && actionId !== 'discussion.post' && actionId !== 'discussion.reply'
       && actionId !== 'discussion.second_opinion.start') return null;
     // The Artifact is Account-writable data. The replay owner requires actual
@@ -235,8 +244,8 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       if (!sourceHome || !await isServerProfileHomeIdentity(params.serverId, sourceHome)) return null;
       const quote = await readDiscussionSecondOpinionSourceV1(root.data.source, params.executeSourceAction, sourceContext);
       const expectedCreate = prepareAnchoredDiscussionCreateV1({ source: root.data.source, title: root.data.title, quote,
-        creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
-        ...(root.data.participants ? { participants: root.data.participants } : {}) });
+        selectedQuote: root.data.selectedQuote, creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
+        participants: projectConfirmedSecondOpinionParticipantsV1(root.data) });
       if ('operation' in params.request) {
         actionId = 'discussion.create';
         actionInput = expectedCreate;
@@ -283,7 +292,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     if ('operation' in params.request) {
       if (actionId === 'discussion.post') {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(actionInput);
-        if (!post.success || !('anchorTask' in post.data)) return null;
+        if (!post.success || !('anchorTask' in post.data) || post.data.reviewedAudience !== undefined) return null;
         const localId = post.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' });
         actionInput = projectDiscussionTaskFirstPostV1(post.data, localId);
         actionId = 'discussion.create';
@@ -294,16 +303,23 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const body = params.request.request;
       if ((input.data.creationLocalId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'creation' })) !== body.creationLocalId
         || (input.data.firstMessage.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'first_message' })) !== body.firstMessage.localId) return null;
-      const key = body.anchor?.kind === 'task' && isInternalTaskReferenceV1(body.anchor.entry)
-        ? await openCliDiscussionCreationKey({ ...params, request: body })
-        : await openResourceDataKey({ credentials: params.credentials, dataEncryptionKey: body.dataEncryptionKey ?? null,
-          purpose: 'discussion', mode: (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
-            serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal })).mode });
+      const approvedCreate = withDiscussionCreationAnchorV1(input.data);
+      const mode = body.titleContent.t === 'plain' ? 'plain' : 'e2ee';
+      const followsItemMode = readCommentedArtifactIdV1(approvedCreate) !== null
+        && !isDiscussionArtifactEditProposalContentV1(approvedCreate.firstMessage.content);
+      if (followsItemMode) {
+        if (input.data.expectedItemEncryptionMode !== undefined && input.data.expectedItemEncryptionMode !== mode) return null;
+      } else if (!(approvedCreate.anchor?.kind === 'task' && isInternalTaskReferenceV1(approvedCreate.anchor.entry))) {
+        const currentness = await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
+          serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal });
+        if (currentness.mode !== mode) return null;
+      }
+      const key = await openCliDiscussionCreationKey({ ...params, request: body });
       const title = DiscussionTitleV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.titleContent }));
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.firstMessage.content }));
-      if ((body.firstMessage.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
+      if ((body.firstMessage.docEditProposal === true) !== isDiscussionArtifactEditProposalContentV1(content)) return null;
       const expected = serializeDiscussionMutationEqualityIntentV1({ kind: 'create',
-        title: { v: 1, title: input.data.title }, anchor: withDiscussionCreationAnchorV1(input.data).anchor,
+        title: { v: 1, title: input.data.title }, anchor: approvedCreate.anchor,
         participants: input.data.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(input.data.participants),
         firstMessage: { ...messageIntent(input.data.firstMessage), localId: body.firstMessage.localId } });
       const actual = serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
@@ -323,10 +339,12 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
       if (summary.id !== discussionId || !summary.keyReadiness
         || 'anchorTask' in input.data && !matchesDiscussionTaskAnchorV1(summary.anchor, input.data.anchorTask, origin.accountId)) return null;
+      await admitCliDiscussionForMutation({ ...params, row: summary });
       const key = await openCliDiscussionKey(params.credentials, summary);
       const body = params.request.request;
+      if (body.reviewedAudience !== input.data.reviewedAudience) return null;
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.content }));
-      if ((body.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
+      if ((body.docEditProposal === true) !== isDiscussionArtifactEditProposalContentV1(content)) return null;
       if (serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent(input.data) })
         !== serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...body, content })) return null;
     }
@@ -347,7 +365,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
         const decidingAccountId = approval.requesterConfirmation
           ? params.requesterApprovalDecision?.actor.accountId : origin.accountId;
         if (!decidingAccountId) return null;
-        draftReview = { artifactId: params.artifactId, decidingAccountId };
+        draftReview = { artifactId: params.artifactId, decidingAccountId, ...(taskReturn ? { taskReturn: true as const } : {}) };
       }
     }
     params.signal?.throwIfAborted();

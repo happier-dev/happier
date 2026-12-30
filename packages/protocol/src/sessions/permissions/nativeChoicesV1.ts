@@ -36,6 +36,9 @@ const responsePayload = {
 export const SessionPermissionRespondPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   ...responsePayload, approved: z.boolean(),
 }));
+/** Stable native choice whose reusable effect requires the Accept Edits ceiling. */
+export const CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID = 'allow_all_edits';
+
 /** Runtime-authored choices carry the canonical response, never a second vendor payload grammar. */
 export const NativePermissionChoiceV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), label: z.string(),

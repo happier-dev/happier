@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+
 import { renderDaemonOwnerConflict } from './renderDaemonOwnerConflict';
 
 describe('renderDaemonOwnerConflict', () => {
@@ -30,6 +32,21 @@ describe('renderDaemonOwnerConflict', () => {
             serviceLabel: 'com.happier.cli.daemon.default',
         },
     };
+
+    it.each([
+        ['stable', undefined, 'Use `happier service stop` instead of `happier daemon stop`.'],
+        ['alpha', undefined, 'Use `halpha service stop` instead of `halpha daemon stop`.'],
+        // The npm package is called `happier` on every channel.
+        ['alpha', 'happier', 'Use `happier service stop` instead of `happier daemon stop`.'],
+    ])('names the commands a %s program is installed as (npm: %s)', (channel, npmName, sentence) => {
+        const release = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL', 'HAPPIER_CLI_INVOKER_NAME']);
+        release.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: channel, HAPPIER_CLI_INVOKER_NAME: npmName });
+        try {
+            expect(renderDaemonOwnerConflict({ intent: 'daemon-stop', owner: serviceOwner }).lines).toContain(sentence);
+        } finally {
+            release.restore();
+        }
+    });
 
     it('keeps daemon stop guidance neutral when the current owner source is unknown', () => {
         const rendered = renderDaemonOwnerConflict({

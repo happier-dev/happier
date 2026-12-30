@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { input, literal, result } from '@happier-dev/protocol/workflows/builtins/definitionParts';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -40,6 +41,15 @@ import { createTriagePullRequestReviewActionTestkit, TESTKIT_OBSERVED_REVISION }
 import { parseGithubResourceUrl } from '../../../../../packages/plugins/scm-github/src/triage/locator';
 import { normalizeGithubRepositoryEventForAutomation } from '../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization';
 import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
+import { activate as activateGithub, activateAccount as activateGithubAccount } from '../../../../../packages/plugins/scm-github/src/activate';
+import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { GITHUB_FIXTURE_REPOSITORY_ID, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { CONFIGURED_ACCOUNT, configuredInstance, json, PULL_REQUEST_PATH, PULL_REQUEST_REF, pullRequestBody,
+  REPOSITORY_KEY, REPOSITORY_PATH } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
+import { createStubGithubTransport, readRecordedJsonBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
 import { createWorkflowCoordinator, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
@@ -60,6 +70,10 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   withoutSelectedWorkspace?: boolean; manual?: boolean; missingRepository?: boolean; repositoryConnected?: () => boolean;
   observationFailure?: NonNullable<Parameters<typeof createTriagePullRequestReviewActionTestkit>[0]>['observationFailure'];
   replacePrepareOccurrence?: Readonly<{ baseSha: string; headSha: string }>;
+  publication?: Readonly<{
+    definition: ReturnType<typeof projectDaemonContributedActionDefinition>;
+    invoke: (input: unknown) => Promise<unknown>;
+  }>;
   prepareApproval?: Readonly<{
     request: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
     observe: () => Promise<ActionExecuteResult>;
@@ -95,6 +109,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     description: null, safety: action.dangerLevel === 'safe' ? 'safe' : 'danger', placements: [], slash: null, bindings: null, examples: null,
     surfaces: { agent: true }, inputHints: null, inputSchema: action.inputSchema, outputSchema: action.resultSchema,
   }));
+  const publication = options?.publication;
+  if (publication) definitions.push(publication.definition);
   const list = () => definitions;
   const prepareDeclaration = manifest.contributes.actions.find(action => action.id === 'entries/prepare-pull-request-review-v1')!;
   const prepareActionId = `${PLUGIN_MANIFEST.id}/actions/${prepareDeclaration.id}`;
@@ -133,6 +149,10 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: async request => {
       let input = projectNativeJsonValueForTransport(request.input);
+      if (publication && request.action.pluginId === GITHUB_MANIFEST.id
+        && request.action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview) {
+        return { ok: true, result: await publication.invoke(input) };
+      }
       const caller = projectAutomationInvocationCaller(request.context.actionCaller);
       if (request.action.localId === prepareDeclaration.id) {
         if (options?.replacePrepareOccurrence) {
@@ -222,7 +242,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   };
   const admitted = async (runId: string, authorAssociation: string, headSha = TESTKIT_OBSERVED_REVISION.headSha, number = 17,
     action: typeof SCM_HOSTING_PULL_REQUEST_LIFECYCLE_ACTIONS_V1[number] = 'opened', catalog = false,
-    baseSha?: string, automation = false, historical = false) => {
+    baseSha?: string, automation = false, historical = false,
+    authoredWorkflow?: { definition: typeof definition; inputs: typeof inputs }) => {
     // The provider HTTP boundary supplies native facts. Keep its real classifier
     // and normalization on the path into the workflow's author-approval branch.
     const nativeAssociation = authorAssociation === 'internal' ? 'MEMBER'
@@ -246,7 +267,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     }
     const catalogSource = catalog ? await resolveWorkflowDefinitionRefV1('builtin:review-pull-request', { event }) : null;
     if (catalog && !catalogSource) throw new Error('Missing built-in for the admitted Event');
-    const authored = historical ? WorkflowDefinitionV1Schema.parse(preManualPrEvent.recipe) : catalogSource?.definition ?? definition;
+    const authored = historical ? WorkflowDefinitionV1Schema.parse(preManualPrEvent.recipe) : catalogSource?.definition ?? authoredWorkflow?.definition ?? definition;
     return materialize(runId, { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('No native leaf admission'); },
       eventOccurrence: { event, payload: { pullRequest: projectNativeJsonValueForTransport(normalized.payload.pullRequest), reviewTarget: {
         ...sourceTarget, entryRef: { ...reviewTarget.entryRef, entryId: sourceTarget.entryRef.entryId },
@@ -256,7 +277,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
           ...sourceTarget.comparisonSource.locator, providerId: reviewTarget.comparisonSource.locator.providerId,
           repository: reviewTarget.comparisonSource.locator.repository,
         } },
-      } } } }, authored, inputs, undefined, false, automation,
+      } } } }, authored, authoredWorkflow?.inputs ?? inputs, undefined, false, automation,
       automation && catalogSource?.kind === 'catalog' ? { kind: 'catalog', ref: catalogSource.ref, version: catalogSource.version } : undefined);
   };
   const manualPreparation = (runId: string, scheduled = false) => {
@@ -669,9 +690,12 @@ describe('PR review automation through the workflow coordinator', () => {
   ])('reviews $reference through the provider locator (Agent Session default: $inSession)', async ({ inSession, reference }) => {
     const h = await createPrWorkflow({ manual: true });
     const accepted = await h.manual('manual-pr-review', reference, inSession);
-    expect(accepted.materializedLeaves.map(leaf => leaf.blockId)).toEqual(['resolve-pr', 'read-pr-source', 'observe-pr', 'quick-prepare', 'quick-review']);
+    expect(accepted.materializedLeaves.map(leaf => leaf.blockId)).toEqual(['resolve-pr', 'observe-pr', 'quick-prepare', 'quick-review']);
     expect(await h.coordinator.run(accepted)).toMatchObject({ state: 'succeeded' });
-    expect(h.source.prepareInputs).toHaveLength(1);
+    expect(h.source.prepareInputs).toEqual([expect.objectContaining({
+      instance: expect.objectContaining(h.source.savedInput.request.instance),
+      observed: expect.objectContaining({ headSha: TESTKIT_OBSERVED_REVISION.headSha }),
+    })]);
     expect(h.reviews).toEqual([expect.objectContaining({ sessionId: h.source.savedInput.sessionId })]);
   });
 
@@ -773,7 +797,10 @@ describe('PR review automation through the workflow coordinator', () => {
     const h = await createPrWorkflow();
     const catalog = await h.admitted('event-pr', expected.association, TESTKIT_OBSERVED_REVISION.headSha, 17, 'opened', false, undefined, false, true);
     expect(catalog.authoredDefinition).toEqual(preManualPrEvent.recipe);
-    expect(catalog.triggerEventValues).toEqual(expected.eventOperands);
+    const baseRepositoryId = String(capturedRepositoryPullRequestEvent.payload.pull_request.base.repo.id);
+    expect(catalog.triggerEventValues).toEqual(expected.eventOperands.map(operand =>
+      operand.path.length === 1 && operand.path[0] === 'pullRequest' && typeof operand.value === 'object' && operand.value !== null
+        ? { ...operand, value: { ...operand.value, baseRepositoryId } } : operand));
     const declarations = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST).contributes.actions;
     const prepareId = `${PLUGIN_MANIFEST.id}/actions/${TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1}`;
     expect(catalog.materializedLeaves).toMatchObject(preManualPrEvent.leaves.map(leaf => {
@@ -798,7 +825,11 @@ describe('PR review automation through the workflow coordinator', () => {
       expect(compileActionInputJsonSchema(schema)(preManualPrEvent.prepareOperand)).toBe(true);
     }
     const outcome = await h.coordinator.run(catalog);
-    expect(h.preparations).toEqual(expected.association === 'internal' ? [preManualPrEvent.prepareOperand] : []);
+    const currentPrepareOperand = {
+      ...preManualPrEvent.prepareOperand,
+      ruleOccurrence: { ...preManualPrEvent.prepareOperand.ruleOccurrence, baseRepositoryId },
+    };
+    expect(h.preparations).toEqual(expected.association === 'internal' ? [currentPrepareOperand] : []);
     expect({
       state: outcome.state, sourceEvents: h.source.events,
       reviews: h.reviews.map(raw => {
@@ -878,11 +909,9 @@ describe('PR review automation through the workflow coordinator', () => {
     }));
     const hold = page.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'approve-pr-setup');
     if (!hold) throw new Error('Missing wait from the old accepted snapshot');
-    const stored = storage.rows().find(row => row.index.id === hold.index.id)!;
-    await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
-      invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
-      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
-      mode: 'use_result', contentEnvelope: stored.contentEnvelope });
+    await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+      invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision, mode: 'use_result' },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
     expect(await claim(1)).toMatchObject({ state: 'succeeded' });
     expect(h.source.prepareInputs).toHaveLength(1);
     expect(h.reviews).toHaveLength(1);
@@ -934,6 +963,84 @@ describe('PR review automation through the workflow coordinator', () => {
       }) }) }),
     ]);
     expect(JSON.stringify(h.inputs)).toBe(saved);
+  });
+
+  it('reviews and publishes once per head across an opening and two pushes', async () => {
+    const heads = [TESTKIT_OBSERVED_REVISION.headSha, 'e'.repeat(40), 'f'.repeat(40)];
+    let observed = TESTKIT_OBSERVED_REVISION;
+    const transport = createStubGithubTransport({
+      executeAction: async () => ({
+        disposition: 'dispatch', dispatchToken: 'dispatch-token', publicationPlanId: 'C'.repeat(43),
+        entries: [], verdict: { publicationCorrelationId: 'V'.repeat(43) },
+        instructions: { entries: [], verdict: 'dispatch' }, priorResult: null,
+      }),
+      respond: request => {
+        const path = new URL(request.url).pathname;
+        if (request.method === 'GET' && (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
+          return json(GITHUB_REPOSITORY_RESPONSE);
+        }
+        if (request.method === 'GET' && path === PULL_REQUEST_PATH) return json(pullRequestBody(observed));
+        if (request.method === 'POST' && path === `${PULL_REQUEST_PATH}/reviews`) {
+          const body = readRecordedJsonBody(request) as { commit_id: string; body: string };
+          return json({ id: heads.indexOf(body.commit_id) + 1, commit_id: body.commit_id, body: body.body,
+            state: 'APPROVED', user: { login: 'test-reviewer' }, submitted_at: '2026-08-13T10:00:00Z' }, 201);
+        }
+        return undefined;
+      },
+    });
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(GITHUB_MANIFEST);
+    const localId = GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview;
+    const declaration = manifest.contributes.actions.find(action => action.id === localId);
+    if (!declaration) throw new Error('Missing GitHub review publication Action');
+    const publication = projectDaemonContributedActionDefinition(manifest, declaration);
+    const github = await createPluginTestkit({ manifest: GITHUB_MANIFEST,
+      module: { activate: activateGithub, activateAccount: activateGithubAccount }, services: transport.context.services });
+    try {
+      const h = await createPrWorkflow({ publication: { definition: publication,
+        invoke: async raw => {
+          const outcome = await github.invokeAction(localId, defineProtocolJsonValue().parse(raw));
+          expect(outcome).toMatchObject({ kind: 'settled', publication: { verdict: { outcome: { kind: 'published' } } } });
+          return outcome;
+        } } });
+      const starter = createPullRequestReviewWorkflowV1(event);
+      const lifecycle = starter.blocks[0];
+      const author = lifecycle?.kind === 'if' ? lifecycle.then[0] : undefined;
+      if (lifecycle?.kind !== 'if' || author?.kind !== 'if') throw new Error('Missing author branch');
+      const definition = WorkflowDefinitionV1Schema.parse({
+        ...starter,
+        inputs: [...starter.inputs, { name: 'publicationPlan', valueType: 'json', required: true }],
+        blocks: [{ ...lifecycle, then: [{ ...author, then: [...author.then, {
+          kind: 'action', id: 'publish-review', name: 'Publish the selected verdict', actionId: publication.id,
+          onlyWhen: { kind: 'all', conditions: [
+            { kind: 'compare', operator: 'eq', left: result('quick-review', ['status']), right: literal('accepted') },
+            { kind: 'compare', operator: 'eq', left: result('quick-prepare', ['review', 'observed', 'baseSha']),
+              right: input('publicationPlan', ['baseRevision']) },
+            { kind: 'compare', operator: 'eq', left: result('quick-prepare', ['review', 'observed', 'headSha']),
+              right: input('publicationPlan', ['headRevision']) },
+          ] },
+          input: { v: literal(1), instance: literal(defineProtocolJsonValue().parse(configuredInstance())),
+            localRef: literal(PULL_REQUEST_REF), routingToken: literal(REPOSITORY_KEY), publicationPlan: input('publicationPlan') },
+        }] }] }],
+      });
+      h.source.setPullRequestNumber(Number(PULL_REQUEST_REF.entryId));
+      for (const [index, headSha] of heads.entries()) {
+        observed = { ...observed, headSha, nativeRevision: headSha };
+        h.source.setRevision(observed);
+        const plan = { target: { providerId: 'github', configuredAccountId: CONFIGURED_ACCOUNT.accountId,
+          subtarget: null, entryRef: { sourceId: `${manifest.id}/github-forge`, ...PULL_REQUEST_REF } },
+          baseRevision: observed.baseSha, headRevision: headSha, entries: [],
+          verdict: { kind: 'approve', body: 'Review complete.' } };
+        const run = await h.admitted(`review-head-${index}`, 'internal', headSha,
+          Number(PULL_REQUEST_REF.entryId), index === 0 ? 'opened' : 'synchronize', false, observed.baseSha, true, false,
+          { definition, inputs: { ...h.inputs, publicationPlan: plan } });
+        const { coordinator } = h.newRun();
+        expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
+        expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
+      }
+      expect(h.reviews.map(raw => ReviewStartInputSchema.parse(raw).scmPullRequestReviewScope?.observed.headSha)).toEqual(heads);
+    } finally { await github.dispose(); }
+    const writes = transport.requests.filter(request => request.method === 'POST');
+    expect(writes.map(request => readRecordedJsonBody(request))).toEqual(heads.map(commit_id => expect.objectContaining({ commit_id })));
   });
 
   it('refuses substituted Prepare endpoints from an automation Run admitted for the preceding head', async () => {

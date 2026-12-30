@@ -9,7 +9,7 @@ export const en = {
     qualityScoreDescription: "Use the lowest score or the median when multiple reviewers score a round.",
     qualityScoreLowest: "Lowest",
     qualityScoreMedian: "Median",
-    title: 'Walkthroughs', description: 'An AI-written reading order, with an explanation beside the exact changes and optional commit proposals. Runs on the machine that has the code.',
+    title: 'Walkthroughs', description: 'A walkthrough is a guide to your changes, written by AI: what to read first, and what each change does. It can also propose commits. Runs on the machine that has the code.',
     enabled: 'Explain changes', enabledDescription: 'Add a reading order and explanations to a comparison. Files remain available without a model.',
     model: 'Summary model', modelDescription: 'Used for explanations, walkthroughs and commit proposals.', chooseModel: 'Choose a model', sessionModel: 'Session model', searchModels: 'Search models',
     unavailable: 'Model unavailable. Choose another.',

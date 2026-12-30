@@ -5,6 +5,7 @@ import type { StructuredFindTextBlock, StructuredFindTextContext } from '../stru
 import { projectStructuredMessageFindText } from '../structured/StructuredMessageBlock';
 import { deriveToolMessageDisplay } from '../toolCalls/deriveToolMessageDisplay';
 import { presentsAsSessionAskRecord } from '../references/readSessionMessageInvocation';
+import { TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID } from '../references/transcriptWorkflowRunReference';
 import { projectReviewToolMessage } from '@/components/sessions/reviews/messages/projectReviewToolMessage';
 import {
     projectMarkdownFindText,
@@ -21,7 +22,9 @@ export type TranscriptFindTextBlock = FindDisplayText & Readonly<{
     sourceText: string;
 }>;
 
-export type TranscriptFindTextContext = ToolFindTextContext & TranscriptMessageDisplayOptions & StructuredFindTextContext;
+export type TranscriptFindTextContext = ToolFindTextContext & TranscriptMessageDisplayOptions & StructuredFindTextContext & Readonly<{
+    workflowRunCardTitle?: string;
+}>;
 
 function projectStructuredBlocks(blocks: readonly StructuredFindTextBlock[]): TranscriptFindTextBlock[] {
     return blocks.map<TranscriptFindTextBlock>((block) => ({
@@ -52,12 +55,16 @@ export function projectTranscriptFindText(message: Message, context?: Transcript
         });
         const toolBlocks = display.shouldRenderToolChrome || display.turnChanges
             ? projectToolFindText(message.tool, context) : [];
+        const workflowRunCardTitle = context?.workflowRunCardTitle;
+        const resultCardBlocks = workflowRunCardTitle === undefined ? [] : projectStructuredBlocks([{
+            id: TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID, text: workflowRunCardTitle,
+        }]);
         return [...projectStructuredBlocks(structured ?? []), ...toolBlocks.map((block) => ({
             id: block.id,
             kind: block.kind,
             sourceText: block.text,
             ...(block.format === 'markdown' ? projectMarkdownFindText(block.text) : projectPlainFindText(block.text)),
-        }))];
+        })), ...resultCardBlocks];
     }
     return [];
 }

@@ -618,6 +618,35 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     expect(configure).not.toHaveBeenCalled();
   });
 
+  it('reconciles persisted shutdown and a new policy from a cold Privacy open', async () => {
+    const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+    const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+    const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
+    const { useVoiceSettingsMutable } = await import('@/voice/settings/useVoiceSettingsMutable');
+    const { addPersistedVoiceDiagnosticsMachineRevocation, readPersistedVoiceDiagnosticsMachineRevocations } =
+      await import('./revocationObligationPersistence');
+    const scope = { serverId: home.homes.diagnostics!.id, accountId: 'account-a' };
+    publishSettingsFixture({ diagnostics: { ...diagnostics, enabled: false, consentVersion: null } });
+    addPersistedVoiceDiagnosticsMachineRevocation(scope, 'former-machine');
+    function PrivacyControls() {
+      const [voice, setVoice] = useVoiceSettingsMutable();
+      return <SettingsSection voice={voice} setVoice={setVoice} />;
+    }
+    const screen = await renderScreen(<CurrentRouteLocationProvider value={{ pathname: SETTINGS_ROUTES.voicePrivacy, params: {} }}>
+      <VoiceSessionRuntimeHost />
+      <PrivacyControls />
+    </CurrentRouteLocationProvider>);
+
+    await waitForHomeGovernance(() => expect(testState.policyByMachine.get('former-machine')).toBe(false));
+    await waitForHomeGovernance(() => expect(readPersistedVoiceDiagnosticsMachineRevocations(scope)).toEqual([]));
+    await act(async () => screen.tree.root.findByProps({ testID: 'settings-voice-diagnostics-enabled-switch' }).props.onValueChange(true));
+    await waitForHomeGovernance(() => expect(modalScreen.findByTestId('web-modal-confirm')).not.toBeNull());
+    await modalScreen.pressByTestIdAsync('web-modal-confirm');
+    await waitForHomeGovernance(() => expect(testState.policyByMachine.get('m1')).toBe(true));
+    expect(getVoiceSessionSnapshot().status).toBe('disconnected');
+    await screen.unmount();
+  });
+
   it('keeps degraded cleanup visible and retryable when no committed artifacts can be listed', async () => {
     testState.health = {
       captureFailure: false,

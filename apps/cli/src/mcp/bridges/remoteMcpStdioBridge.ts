@@ -20,8 +20,8 @@ import { serveMcpStdio, registerMcpSubscriptionSource } from '@/mcp/sdk/protocol
 import type { StdioServerHandle } from '@/mcp/sdk/serverStdio';
 import { getOutboundMcpListen } from './outboundMcpListen';
 import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
-import { Server, ProtocolErrorCode } from "@/mcp/sdk/server";
-import { McpServerDiscoverRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { Server, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
+import { McpEventsListRequestSchema, McpServerDiscoverRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RemoteMcpAuthenticationRequiredError } from './remoteMcpAuthenticationFailure';
 import {
   addRemoteMcpRedactionValues, connectRemoteMcpClient, createRemoteMcpOutputRedaction,
@@ -119,6 +119,18 @@ async function main(): Promise<void> {
       return { ...page, tools: page.tools.map(tool => ({ ...tool,
         inputSchema: { ...projectMcpToolInputJsonSchema(tool.inputSchema), type: 'object' as const },
       })) };
+    });
+    server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async (params, ctx) => {
+      const { createMcpClientSep3415Transport, mcpServerAdvertisesEventsExtension } = await import('@/mcp/events/sep3415EventObserver');
+      if (!mcpServerAdvertisesEventsExtension(remoteClient)) return { events: [] };
+      try {
+        return await createMcpClientSep3415Transport(remoteClient, outputRedaction).listEvents(params, ctx.mcpReq.signal);
+      } catch (error) {
+        ctx.mcpReq.signal.throwIfAborted();
+        const { classifyMcpEventListFailure } = await import('@/mcp/events/mcpTestEventDiscovery');
+        throw new ProtocolError(error instanceof ProtocolError ? error.code : ProtocolErrorCode.InternalError,
+          'Could not read the upstream MCP event list', { eventListFailure: classifyMcpEventListFailure(error) });
+      }
     });
     server.setRequestHandler('tools/call', async (request, ctx) => CallToolResultSchema.parse(
       await forwardHappierBridgeTool(request.params.name, request.params.arguments, {

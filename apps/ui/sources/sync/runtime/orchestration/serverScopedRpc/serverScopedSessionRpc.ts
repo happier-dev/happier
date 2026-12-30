@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
@@ -5,6 +6,7 @@ import {
   createSocketRpcAbortError,
   markRpcRequestDisposition,
   readRpcRequestDisposition,
+  type NativeAnswerRetentionOptions,
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
@@ -61,6 +63,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   payload: A;
   context: Extract<ResolvedServerAccountRequestContext, { scope: 'scoped' }>;
   operationTimeoutMs: number | null;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   networkMode?: 'background-task';
   onIssued?: () => void;
   signal?: AbortSignal;
@@ -87,6 +90,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       sessionId: params.sessionId,
       timeoutMs: params.context.timeoutMs,
       readTransport: params.context.readTransport,
+      encryption: params.context.encryption,
       ...(params.networkMode === 'background-task' ? { explicitRetry: true } : {}),
       signal: params.signal,
       ...(params.context.encryption
@@ -125,6 +129,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
         params: params.payload,
         content: { mode: 'plain' },
         timeoutMs: params.operationTimeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued: params.onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -167,6 +172,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       params: params.payload,
       content: { mode: 'e2ee', cipher: sessionEncryption },
       timeoutMs: params.operationTimeoutMs,
+      ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
       onIssued: params.onIssued,
       signal: params.signal,
       transferRouting: params.transferRouting,
@@ -176,7 +182,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   } finally {
     try {
       socketForCleanup?.disconnect();
-      if (!carrierCustodyTransferred) await params.context.release?.();
+      if (!carrierCustodyTransferred) await releaseCompletedServerRequest(params.context);
     } finally {
       releaseRequestLease();
     }
@@ -189,6 +195,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   method: string;
   payload: A;
   timeoutMs?: number | null;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   onIssued?: () => void;
   signal?: AbortSignal;
   transferRouting?: SessionTransferRoutingV1;
@@ -198,10 +205,15 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     payload: params.payload, serverId: params.serverId, signal: params.signal, onIssued: params.onIssued });
   if (local) return local;
   const sessionId = normalizeId(params.sessionId);
-  const context = await resolveServerAccountRequestContext({
+  const resolve = (preferScoped?: true) => resolveServerAccountRequestContext({
     serverId: params.serverId,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-  }).catch((error: unknown) => { throw markRpcRequestDisposition(error, 'notSent'); });
+    preferScoped,
+    signal: params.signal,
+  }).catch((error: unknown) => {
+    throw markRpcRequestDisposition(params.signal?.aborted ? createSocketRpcAbortError() : error, 'notSent');
+  });
+  const context = await resolve();
   // Setup has its own connection budget. Only an explicitly supplied operation
   // deadline may cut off work whose completion belongs to the remote owner.
   const operationTimeoutMs = typeof params.timeoutMs === 'number' ? context.timeoutMs : null;
@@ -215,6 +227,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     try {
       return await apiSocket.sessionRPC<R, A>(sessionId, params.method, params.payload, {
         timeoutMs: operationTimeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -228,11 +241,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
       if (params.signal?.aborted) throw markRpcRequestDisposition(createSocketRpcAbortError(), 'notSent');
       if (requiresActivePersistentHomeSocket(params.method)) throw callError;
       if (!shouldRetryWithScopedSessionContext(error)) throw callError;
-      const retryContext = await resolveServerAccountRequestContext({
-        serverId: params.serverId,
-        ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-        preferScoped: true,
-      }).catch((error: unknown) => { throw markRpcRequestDisposition(error, 'notSent'); });
+      const retryContext = await resolve(true);
       if (retryContext.scope !== 'scoped') throw callError;
       return await callScopedSessionRpc({
         sessionId,
@@ -240,6 +249,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
         payload: params.payload,
         context: retryContext,
         operationTimeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -252,6 +262,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     payload: params.payload,
     context,
     operationTimeoutMs,
+    ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
     onIssued,
     signal: params.signal,
     transferRouting: params.transferRouting,
@@ -264,6 +275,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   method: string;
   payload: A;
   timeoutMs?: number | null;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   onIssued?: () => void;
   signal?: AbortSignal;
   networkMode?: 'background-task';
@@ -286,6 +298,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   if (context.scope === 'active') {
     const active = apiSocket.trySessionRpcForAccountScope<R>(params.scope, sessionId, params.method, params.payload, {
       timeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
+      ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
       onIssued: params.onIssued,
       signal: params.signal,
       transferRouting: params.transferRouting,
@@ -298,11 +311,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   }
   const resolvedScope = createServerAccountScope(context.targetServerId, context.targetAccountId);
   if (!areServerAccountScopesEqual(resolvedScope, params.scope)) {
-    try {
-      await context.release?.();
-    } catch (error) {
-      throw markRpcRequestDisposition(error, 'notSent');
-    }
+    await releaseCompletedServerRequest(context);
     throw markRpcRequestDisposition(new Error('Exact pending dispatch authenticated account does not match persisted scope'), 'notSent');
   }
   return await callScopedSessionRpc({
@@ -311,6 +320,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
     payload: params.payload,
     context,
     operationTimeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
+    ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
     onIssued: params.onIssued,
     signal: params.signal,
     networkMode: params.networkMode,

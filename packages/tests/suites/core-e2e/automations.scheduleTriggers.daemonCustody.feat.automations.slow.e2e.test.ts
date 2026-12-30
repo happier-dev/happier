@@ -8,7 +8,10 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   type AutomationV3RunListItem,
 } from '@happier-dev/protocol';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
+import { createAutomationWorkflowRecipeFixture } from '../../../../apps/server/sources/testkit/automationWorkflowRecipe';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -16,15 +19,9 @@ import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/da
 import { fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-type SessionMessagesResponse = Readonly<{
-  messages: ReadonlyArray<Readonly<{
-    localId: string | null;
-    content: unknown;
-  }>>;
-}>;
 
 function requirePollResult<T>(value: T | null, message: string): T {
   if (value === null) {
@@ -172,29 +169,12 @@ describe('core e2e: schedule trigger fan-out through the loaded server and daemo
             },
           },
         ],
-        executionRecipe: {
-          v: 1,
+        executionRecipe: createAutomationWorkflowRecipeFixture({
           templateVersion: 1,
-          template: { t: 'plain', v: { v: 1, prompt } },
-          triggerEvidence: null,
-          target: {
-            kind: 'newSession',
-            spawn: {
-              executionTarget: {
-                serverId: daemonAuth.serverId,
-                machineId: daemonAuth.machineId,
-              },
-              directory: workspaceDir,
-              agentTarget: {
-                kind: 'agent',
-                identity: {
-                  pluginId: 'happier.agent.claude',
-                  localId: 'claude',
-                },
-              },
-            },
-          },
-        },
+          directory: workspaceDir,
+          prompt,
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        }),
         assignments: [{ machineId: daemonAuth.machineId, enabled: true, priority: 1 }],
       },
     }));
@@ -204,7 +184,7 @@ describe('core e2e: schedule trigger fan-out through the loaded server and daemo
     );
 
     // The loaded server's own schedule worker admits each due trigger; the
-    // loaded daemon claims each Run and the newSession target gives each Run
+    // loaded daemon claims each Run and the Workflow target gives each Run
     // its own produced Session.
     type SettledRuns = Readonly<{ fast: AutomationV3RunListItem; slow: AutomationV3RunListItem }>;
     let settled: SettledRuns | null = null;
@@ -228,9 +208,6 @@ describe('core e2e: schedule trigger fan-out through the loaded server and daemo
         fast === undefined
         || slow === undefined
         || fast.id === slow.id
-        || typeof fast.producedSessionId !== 'string'
-        || typeof slow.producedSessionId !== 'string'
-        || fast.producedSessionId === slow.producedSessionId
       ) {
         return false;
       }
@@ -244,7 +221,7 @@ describe('core e2e: schedule trigger fan-out through the loaded server and daemo
       }));
       settled = { fast, slow };
       return true;
-    }, { timeoutMs: 180_000, intervalMs: 250, context: 'Both schedule trigger Runs settled in their produced Sessions' });
+    }, { timeoutMs: 180_000, intervalMs: 250, context: 'Both schedule trigger Runs settled' });
 
     expect(settled).not.toBeNull();
     const { fast: fastRun, slow: slowRun } = requirePollResult<SettledRuns>(
@@ -263,7 +240,6 @@ describe('core e2e: schedule trigger fan-out through the loaded server and daemo
         triggerKind: 'schedule',
       });
       expect(runItem.errorCode).toBeNull();
-      expect(typeof runItem.producedSessionId).toBe('string');
     }
 
     // The disabled sibling admitted nothing, and both enabled triggers own
@@ -281,46 +257,37 @@ describe('core e2e: schedule trigger fan-out through the loaded server and daemo
     // Result custody: each Run's deterministic input reached its produced
     // Session under that Run's identity. The fake-agent log is supplemental
     // execution evidence; the per-Run custody assertions below are decisive.
-    const expectedCustody = [
-      { run: fastRun, localId: `automation:run:${fastRun.id}` },
-      { run: slowRun, localId: `automation:run:${slowRun.id}` },
-    ] as const;
     await waitForFakeClaudeUserText(
       fakeClaudeLogPath,
       (text) => text.includes(prompt),
       { timeoutMs: 90_000, pollMs: 100 },
     );
-    for (const { run: runItem, localId } of expectedCustody) {
-      const producedSessionId = runItem.producedSessionId;
-      if (typeof producedSessionId !== 'string') {
+    const readAction = async (actionId: 'workflow.run.invocations.list' | 'session.transcript.get', input: unknown, label: string) => {
+      const result = await runCliJson({
+        testDir, cliHomeDir: daemonHomeDir, serverUrl: server!.baseUrl, webappUrl: server!.baseUrl,
+        env: process.env, launchOptions: { skipSharedDepsBuild: true }, label, acceptedExitCodes: [1],
+        args: ['actions', 'invoke', actionId, '--server-id', daemonAuth.serverId,
+          '--json', '--input-json', JSON.stringify(input)],
+      });
+      if (!result.ok) throw new Error(`Automation fixture could not read ${actionId}`);
+      return result.data;
+    };
+    const sessionIds = new Set<string>();
+    for (const runItem of [fastRun, slowRun]) {
+      const steps = WorkflowInvocationListResultV1Schema.parse(await readAction(
+        'workflow.run.invocations.list', { runId: runItem.id, includeContent: true }, `schedule-trigger-steps-${runItem.id}`,
+      )).invocationDetails;
+      const execution = steps?.find(row => row.progress.blockKind === 'step')?.progress.execution;
+      if (execution?.kind !== 'session' && execution?.kind !== 'session_ready') {
         throw new Error(`Missing produced Session for Automation Run ${runItem.id}`);
       }
-      let messages: SessionMessagesResponse | null = null;
-      await waitFor(async () => {
-        messages = await requestJson<SessionMessagesResponse>({
-          baseUrl: server!.baseUrl,
-          token: auth.token,
-          path: `/v1/sessions/${encodeURIComponent(producedSessionId)}/messages?limit=100`,
-        });
-        return messages.messages.some((message) => message.localId === localId);
-      }, { timeoutMs: 90_000, intervalMs: 100, context: `Automation Session input ${localId} materialized` });
+      sessionIds.add(execution.sessionId);
 
-      const sessionMessages = requirePollResult<SessionMessagesResponse>(
-        messages,
-        `Missing Automation Session messages for ${localId}`,
-      );
-      const automationInput = sessionMessages.messages.find((message) => message.localId === localId);
-      expect(automationInput).toBeDefined();
-      if (!automationInput) throw new Error(`Missing Automation Session input ${localId}`);
-      expect(automationInput.content).toEqual(
-        expect.objectContaining({
-          t: 'plain',
-          v: expect.objectContaining({
-            role: 'user',
-            content: expect.objectContaining({ type: 'text', text: prompt }),
-          }),
-        }),
-      );
+      const transcript = SessionTranscriptGetSemanticSuccessSchema.parse(await readAction(
+        'session.transcript.get', { sessionId: execution.sessionId, roles: ['user'] }, `schedule-trigger-transcript-${runItem.id}`,
+      ));
+      expect(transcript.items.filter(item => item.role === 'user' && item.text?.includes(prompt))).toHaveLength(1);
     }
+    expect(sessionIds.size).toBe(2);
   }, 600_000);
 });

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { AppState } from 'react-native';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretRevealOutputV1Schema, type SharedSavedSecretRevealInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
@@ -13,6 +14,7 @@ import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type CopyOutcome = 'succeeded' | 'refused' | 'outcome_unknown';
+type CopyResult = Readonly<{ outcome: CopyOutcome; failure?: HomeActionFailure }>;
 export type SharedSavedSecretRevealState =
     | Readonly<{ status: 'hidden' }>
     | Readonly<{ status: 'revealed'; value: string; historyEntryId: string; copyOutcome?: CopyOutcome }>
@@ -137,7 +139,10 @@ export function useSharedSavedSecretReveal(input: Readonly<{
                 parse: value => SharedSavedSecretRevealOutputV1Schema.parse(value), executorOptions: {
                     savedSecretRevealAction: async ({ input: admitted }) => await display(selection, admitted),
                 } });
-            if (outcome.kind === 'failed' && exact()) setState({ status: 'refused', reason: outcome.failure.code ?? 'unavailable' });
+            if (outcome.kind === 'failed' && exact()) {
+                setState({ status: 'refused', reason: outcome.failure.code ?? 'unavailable' });
+                return outcome.failure;
+            }
         } catch {
             if (exact()) setState({ status: 'refused', reason: 'unavailable' });
         } finally { settle(controller); }
@@ -155,10 +160,10 @@ export function useSharedSavedSecretReveal(input: Readonly<{
         try { return await display(selection, admitted); } finally { settle(selection.controller); }
     }, [display, hide, select, settle]);
 
-    const copy = React.useCallback(async (): Promise<CopyOutcome> => {
+    const copy = React.useCallback(async (): Promise<CopyResult> => {
         const held = custody.current;
         const displayed = stateRef.current;
-        if (!held || displayed.status !== 'revealed' || !isCurrentCustody(held)) return 'refused';
+        if (!held || displayed.status !== 'revealed' || !isCurrentCustody(held)) return { outcome: 'refused' };
         const exact = () => isCurrentCustody(held) && stateRef.current === displayed;
         const facts = { ref: held.ref, expectedRevision: held.revision,
             historyEntryId: held.historyEntryId, deviceId: held.deviceId };
@@ -169,12 +174,16 @@ export function useSharedSavedSecretReveal(input: Readonly<{
             // Clipboard permission UI can hide the value and end its display lifetime.
             // The admitted Copy's value-free receipt belongs to the Account instead.
             copyAccount = await captureLazyActionAccountContext(held.scope.serverId);
-            if (copyAccount.accountId !== held.scope.accountId || !exact()) return 'refused';
+            if (copyAccount.accountId !== held.scope.accountId || !exact()) return { outcome: 'refused' };
             held.account.assertCurrent();
             const requested = await recordSavedSecretDisclosureInContext(held.account, { ...facts, outcome: 'requested' }, 'copy', held.controller.signal);
-            if (!requested.ok || !exact()) { hide(); return 'refused'; }
+            if (!requested.ok || !exact()) {
+                const failure = !requested.ok && exact() ? requested.failure : undefined;
+                hide();
+                return { outcome: 'refused', failure };
+            }
             if (!await isSavedSecretDisclosureStorageCurrentInContext(held.account, held.accountMode, held.resourceMode) || !exact()) {
-                hide(); return 'refused';
+                hide(); return { outcome: 'refused' };
             }
             held.account.assertCurrent();
             const copied = await (reserved ? reserved.write(displayed.value)
@@ -186,9 +195,10 @@ export function useSharedSavedSecretReveal(input: Readonly<{
                 const next = { ...displayed, copyOutcome: settled };
                 stateRef.current = next;
                 setState(next);
+                if (!recorded.ok) return { outcome: settled, failure: recorded.failure };
             }
-            return settled;
-        } catch { hide(); return 'outcome_unknown'; }
+            return { outcome: settled };
+        } catch { hide(); return { outcome: 'outcome_unknown' }; }
         finally { await reserved?.refuse(); copyAccount?.dispose(); }
     }, [hide, isCurrentCustody, writeClipboard]);
     const held = custody.current;

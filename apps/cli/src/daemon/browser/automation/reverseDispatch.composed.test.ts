@@ -14,8 +14,15 @@ import { createBrowserSidecarCdpControlAdapter } from '../sidecar/controlAdapter
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserAutomationReverseDispatcher } from './reverseDispatch';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
+import { createDaemonControlApp } from '../../controlServer';
+import { buildDaemonControlHttpHeaders } from '../../controlHttp';
+import { legacyPidSessionTrackingKey } from '../../sessions/sessionTrackingKey';
+import type { TrackedSession } from '../../types';
+import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from '../actions/controlTransport';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { createRuntimeActionDisabledResult } from '@happier-dev/protocol/actions/executor/dispatch';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const view = { browserSessionId: 'visible-session', viewId: 'visible-view' };
 const request = { v: 1, ...view, automationRequestId: 'click-1', actionKind: 'click', navigationGeneration: 0,
@@ -49,6 +56,58 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'client_not_available' });
       expect(calls).toBe(0);
     }
+  });
+
+  it('guides the owner’s Agent to Workspace Open for a mounted Service refusal and preserves other navigation', async () => {
+    const requesterContext = { bootstrap: { homeServerIdentityId: 'home', savedSecretOperationContext: {},
+      attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' } } };
+    const children = [{ happySessionId: 'alice-session', pid: 4242 },
+      { happySessionId: 'bob-session', pid: 4243, requesterSessionRuntimeContext: requesterContext }]
+      .map(child => ({ trackingKey: legacyPidSessionTrackingKey(child.pid), startedBy: 'daemon', ...child }) as unknown as TrackedSession);
+    const serviceUrl = 'http://localhost:5173/docs?tab=one#section';
+    const navigations: unknown[] = [];
+    const uiAutomation = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
+      // The Machine socket reaches only its own Account's Apps, as ApiMachineClient decides before it sends.
+      callConnectedClientRpc: async (_method, payload, options) => {
+        if (options?.principalAccountId !== 'alice') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        const request = UiBrowserAutomationDispatchRequestV1Schema.parse(payload);
+        navigations.push(request.input);
+        // The mounted App replies at the network boundary. A Service match needs its unavailable localServices runtime.
+        const result = typeof request.input === 'object' && request.input !== null
+          && 'url' in request.input && request.input.url === serviceUrl
+          ? createRuntimeActionDisabledResult({ actionId: 'localServices.preview.openOrCreate' })
+          : { v: 1, status: 'dispatched', commandId: 'navigate', adapterKind: 'localPreview', events: [] };
+        return { ok: true, result };
+      },
+    }) });
+    const app = createDaemonControlApp({ getChildren: () => children, machineId: 'machine', controlToken: 'control-token',
+      stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'home', currentAccountId: 'alice', executor: createActionExecutor({} as never),
+        verifyPat: async () => { throw new Error('No external request in this test'); },
+        resolveTarget: async () => { throw new Error('No external request in this test'); } },
+      runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
+        resolveRouteOwners: () => ({ browserUiAutomation: { ownsAutomationView: () => false, uiAutomation } }),
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+          browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } } } }) }) }),
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const navigate = async (sessionId: string, url: string) => await (await fetch(`${address}${BROWSER_RUNTIME_ACTION_CONTROL_PATH}`, { method: 'POST',
+      headers: buildDaemonControlHttpHeaders('control-token'),
+      body: JSON.stringify({ actionId: 'browser.navigate', sessionId, approvalAdmitted: true,
+        input: { kind: 'navigate', commandId: 'navigate', ...view, url } }) })).json() as { result: unknown };
+    try {
+      const addresses = ['https://example.test/docs?tab=one#section', 'http://localhost:6184/docs?tab=one#section'];
+      for (const url of addresses) {
+        expect(await navigate('alice-session', url)).toMatchObject({ result: { status: 'dispatched', commandId: 'navigate' } });
+      }
+      expect(await navigate('bob-session', serviceUrl)).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
+      expect(await navigate('unknown-session', serviceUrl)).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
+      const refusal = await navigate('alice-session', serviceUrl);
+      expect(navigations).toEqual([...addresses, serviceUrl].map(url => ({ ...view, kind: 'navigate', commandId: 'navigate', url })));
+      expect(refusal).toMatchObject({ result: { ok: false, errorCode: 'runtime_action_disabled',
+        error: expect.stringContaining('browser.workspace.open') } });
+    } finally { await app.close(); }
   });
 
   it('refuses two live clients advertising the same exact view without choosing the first', async () => {
@@ -226,7 +285,7 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
       machinesList: unused, serversList: unused, reviewEnginesList: unused, agentsBackendsList: unused,
       agentsModelsList: unused, sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
       sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused,
-      sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+      sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
       // Unrelated host effects fail loudly if this browser boundary fixture reaches them.
       daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
     });

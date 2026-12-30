@@ -9,6 +9,7 @@ import { SessionHabitsSection } from '@/components/sessions/work/SessionSetupSec
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { buildScopedSessionRouteHref, createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
@@ -67,7 +68,10 @@ function SessionInfoRouteBody() {
         return normalizedServerId || null;
     }, [routeScope.serverId, session?.serverId, sessionId]);
     const address = React.useMemo(() => normalizeSessionAddress(sessionServerId, sessionId), [sessionId, sessionServerId]);
-    const close = React.useCallback(() => safeRouterBack({ router, fallbackHref: '/' }), [router]);
+    const close = React.useCallback(() => safeRouterBack({
+        router,
+        fallbackHref: address ? buildScopedSessionRouteHref(address) : '/',
+    }), [address, router]);
 
     // Route pending: a sized loading state. If the session record is already present, fail open and
     // render it; otherwise deep links can get stuck when the local record is ahead of the route check.
@@ -77,6 +81,9 @@ function SessionInfoRouteBody() {
                 <SurfaceStateCard testID="session-info-loading" kind="loading" title={t('common.loading')} />
             </View>
         );
+    }
+    if (!session && isSessionRouteHydrationMissing(routeHydrationState)) {
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
     if (!address) {
         return (

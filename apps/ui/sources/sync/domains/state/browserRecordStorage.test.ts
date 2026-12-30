@@ -3,6 +3,8 @@ import 'fake-indexeddb/auto';
 import { forceCloseDatabase, IDBFactory, IDBOpenDBRequest } from 'fake-indexeddb';
 import { clearBrowserRecords, deleteBrowserRecord, listBrowserRecords, readBrowserRecord, updateBrowserRecord, updateBrowserRecords, writeBrowserRecord } from './browserRecordStorage';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 describe('browser large-record transactions', () => {
     it('preserves the browser open failure and opens the fresh profile on the next attempt', async () => {
         vi.stubGlobal('indexedDB', new IDBFactory());
@@ -43,7 +45,7 @@ describe('browser large-record transactions', () => {
             await new Promise<void>((resolve, reject) => {
                 const transaction = legacy.transaction('pictures', 'readwrite');
                 const store = transaction.objectStore('pictures');
-                store.put({ localId: 'kept-user', kind: 'user', createdAtMs: 1, size: 5, data: new Blob(['photo']) }, 'kept-user');
+                store.put({ localId: 'kept-user', kind: 'user', accountScope: pictureAccountScope, createdAtMs: 1, size: 5, data: new Blob(['photo']) }, 'kept-user');
                 store.put({ localId: 'kept-builtin', kind: 'builtin', createdAtMs: 2, size: 7, data: new Blob(['builtin']) }, 'kept-builtin');
                 transaction.oncomplete = () => resolve();
                 transaction.onerror = () => reject(transaction.error);
@@ -52,13 +54,37 @@ describe('browser large-record transactions', () => {
             vi.resetModules();
             const records = await import('./browserRecordStorage');
             const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-            expect(await pictureStore.list('user')).toEqual([{ localId: 'kept-user', kind: 'user', createdAtMs: 1, size: 5 }]);
+            expect(await pictureStore.list('user', pictureAccountScope)).toEqual([]);
             expect(await (await pictureStore.get('kept-user'))?.data.text()).toBe('photo');
             expect(await (await pictureStore.get('kept-builtin'))?.data.text()).toBe('builtin');
             upgraded = await records.openBrowserRecordDatabase('pictures');
             expect(upgraded.version).toBe(2);
         } finally { upgraded?.close(); vi.unstubAllGlobals(); }
     });
+    it('retains existing personal sound bytes by id without listing or mutating an unowned clip', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.resetModules();
+        const { openBrowserRecordDatabase } = await import('./browserRecordStorage');
+        const { notificationSoundRecords } = await import('@/activity/notifications/sounds/notificationSoundRecords.web');
+        const database = await openBrowserRecordDatabase('sounds');
+        const id = 'local/old-sound';
+        const bytes = new Uint8Array([1, 2]).buffer;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const transaction = database.transaction('sounds', 'readwrite');
+                const store = transaction.objectStore('sounds');
+                store.put({ id, kind: 'user', label: 'Old clip', durationSeconds: 1 }, id);
+                store.put(bytes, ['bytes', id]);
+                transaction.oncomplete = () => resolve();
+                transaction.onabort = () => reject(transaction.error);
+            });
+            expect(await notificationSoundRecords.list(pictureAccountScope)).toEqual([]);
+            expect(await notificationSoundRecords.rename(id, 'Renamed', pictureAccountScope)).toBeUndefined();
+            await notificationSoundRecords.remove(id, pictureAccountScope);
+            expect(await notificationSoundRecords.get(id)).toMatchObject({ label: 'Old clip', bytes });
+        } finally { database.close(); vi.unstubAllGlobals(); }
+    });
+
     it('reopens an unexpectedly closed connection before clearing durable records', async () => {
         const opening = vi.spyOn(indexedDB, 'open');
         await writeBrowserRecord('closed:draft', 'private draft');
@@ -154,7 +180,7 @@ describe('browser large-record transactions', () => {
             const records = await import('./browserRecordStorage');
             const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
             expect(await records.readBrowserRecord('retained:draft')).toBe('valuable draft');
-            await pictureStore.put({ localId: 'after-upgrade', kind: 'user', data: new Blob(['photo']) });
+            await pictureStore.put({ localId: 'after-upgrade', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['photo']) });
             expect(await (await pictureStore.get('after-upgrade'))?.data.text()).toBe('photo');
             expect(await records.readBrowserRecord('retained:draft')).toBe('valuable draft');
             const predecessor = await new Promise<IDBDatabase>((resolve, reject) => {

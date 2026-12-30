@@ -32,6 +32,8 @@ import { createArtifact as createArtifactApi, fetchArtifact as fetchArtifactApi 
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ArtifactDesignBuildDecisionWriteV1Schema, type ArtifactDesignBuildStoredV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { createPluginSurfaceDesignBuildsService } from '@/components/plugins/surfaces/pluginSurfaceDesignBuildsService';
 
 // Collect the real Action graph outside the finite operation's deadline.
 const { withDefaultActionExecuteContext } = await import('./defaultActionExecutor');
@@ -237,6 +239,57 @@ it.each(['plain', 'e2ee'] as const)('captures associated content callbacks for o
         expect(() => first.associatedContentCommitment!('test-associated-content', ['same input']))
             .toThrow('action_account_scope_changed');
     } finally { account.dispose(); }
+});
+
+it('reopens a Build decision saved through the App service', async () => {
+    const home = homes.homes.b!;
+    const scope = { serverId: home.id, accountId: 'account-a' };
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    let buildPath: string | undefined;
+    let snapshot: NonNullable<ArtifactDesignBuildStoredV1['decisionSnapshot']> = { version: 0 };
+    const observations = [{ id: 'wrap', number: 1, viewId: 'view', text: 'Does the heading wrap?' }];
+    network.mockImplementation(async (url, init) => {
+        if (url.origin === home.serverUrl && buildPath) {
+            if (url.pathname === buildPath && url.searchParams.get('includeDecisions') === 'true') {
+                return Response.json({
+                    number: 1, createdAt: 1, bytes: 42, manifest: { t: 'plain', v: { observations } },
+                    decisionSnapshot: snapshot, decisionHistory: { earlier: [], incomplete: false },
+                });
+            }
+            if (url.pathname === `${buildPath}/decisions` && init?.method === 'PUT') {
+                const { expectedVersion, decisions } = ArtifactDesignBuildDecisionWriteV1Schema.parse(JSON.parse(String(init.body)));
+                if (expectedVersion !== snapshot.version) {
+                    return Response.json({ error: 'artifact_design_build_decisions_conflict' }, { status: 409 });
+                }
+                snapshot = { version: snapshot.version + 1, decisions };
+                return new Response(null, { status: 204 });
+            }
+        }
+        return await artifacts.handle(url.pathname, init) ?? homes.fetch(url, init);
+    });
+
+    const account = await captureLazyActionAccountContext(home.id);
+    let artifactId: string;
+    try {
+        artifactId = await account.createArtifact({ title: 'Review the heading' }, 'Design');
+    } finally { account.dispose(); }
+    const design = { kind: 'artifact' as const, serverId: home.id, artifactId };
+    buildPath = `/v1/artifacts/${artifactId}/design-builds/1`;
+
+    const first = new AbortController();
+    const service = createPluginSurfaceDesignBuildsService(scope, first.signal);
+    const opened = await service.read(design, 1, undefined, { includeDecisions: true });
+    const decisions = { v: 1, decisions: { wrap: 'accepted' } };
+    const version = opened.decisionSnapshot?.version;
+    if (version === undefined) throw new Error('The saved Build is missing its decision version');
+    expect(version).toBe(0);
+    await service.putDecisions({ design, number: 1, expectedVersion: version, decisions });
+    first.abort();
+
+    const reopened = createPluginSurfaceDesignBuildsService(scope, new AbortController().signal);
+    await expect(reopened.read(design, 1, undefined, { includeDecisions: true })).resolves.toMatchObject({
+        manifest: { observations }, decisionSnapshot: { version: 1, decisions },
+    });
 });
 
 it('retains original Account-only cleanup custody after user cancellation, but not Account retirement', async () => {

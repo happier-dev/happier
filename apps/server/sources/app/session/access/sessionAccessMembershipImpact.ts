@@ -86,12 +86,11 @@ export async function readSessionAccessMembershipChangeSessionIdsInTx(
     return [...sessionIds];
 }
 
-/** Grant-index candidates for an Account's existing Team and Group relationships. */
-export async function readCollectiveSessionGrantIdsForAccountInTx(tx: Tx, accountId: string): Promise<string[]> {
-    const memberships = await tx.teamMembership.findMany({ where: { accountId }, select: { id: true, teamId: true } });
-    const changes: SessionAccessMembershipChange[] = memberships.map(member => ({ kind: "teamRole", teamId: member.teamId }));
+async function readGroupMembershipChangesInTx(
+    tx: Tx, membershipIds: readonly string[],
+): Promise<SessionAccessMembershipChange[]> {
     const groupsByTeam = new Map<string, string[]>();
-    for (const ids of portableQueryChunks({ values: memberships.map(member => member.id), bindingsPerValue: 1 })) {
+    for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1 })) {
         const groups = await tx.teamGroupMembership.findMany({ where: { teamMembershipId: { in: [...ids] } },
             select: { teamId: true, teamGroupId: true } });
         for (const { teamId, teamGroupId } of groups) {
@@ -100,15 +99,43 @@ export async function readCollectiveSessionGrantIdsForAccountInTx(tx: Tx, accoun
             groupsByTeam.set(teamId, groupIds);
         }
     }
-    for (const [teamId, teamGroupIds] of groupsByTeam) changes.push({ kind: "teamGroupMembership", teamId, teamGroupIds });
+    return [...groupsByTeam].map(([teamId, teamGroupIds]) => ({ kind: "teamGroupMembership", teamId, teamGroupIds }));
+}
+
+/** Grant-index candidates for an Account's existing Team and Group relationships. */
+export async function readCollectiveSessionGrantIdsForAccountInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const memberships = await tx.teamMembership.findMany({ where: { accountId }, select: { id: true, teamId: true } });
+    const changes: SessionAccessMembershipChange[] = memberships.map(member => ({ kind: "teamRole", teamId: member.teamId }));
+    changes.push(...await readGroupMembershipChangesInTx(tx, memberships.map(member => member.id)));
     return await readSessionAccessMembershipChangeSessionIdsInTx(tx, changes);
+}
+
+export async function readGrantedSessionIdsForAccountInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const direct = await tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId }, select: { sessionId: true } });
+    const collective = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
+    return [...new Set([...direct.map(grant => grant.sessionId), ...collective])];
 }
 
 async function readAffectedSessionIdsInTx(tx: Tx, input: Readonly<{
     accountIds: readonly string[];
     changes: readonly SessionAccessMembershipChange[];
 }>): Promise<string[]> {
-    return input.accountIds.length === 0 ? [] : readSessionAccessMembershipChangeSessionIdsInTx(tx, input.changes);
+    if (input.accountIds.length === 0) return [];
+    const roleTeamIds = new Set(input.changes.flatMap(change => change.kind === "teamRole" ? [change.teamId] : []));
+    for (const change of input.changes) {
+        if (change.kind === "teamMembership") roleTeamIds.delete(change.teamId);
+    }
+    const membershipIds: string[] = [];
+    for (const teamIds of portableQueryChunks({ values: [...roleTeamIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+        for (const accountIds of portableQueryChunks({ values: [...new Set(input.accountIds)], bindingsPerValue: 1, fixedBindings: teamIds.length + 1 })) {
+            const memberships = await tx.teamMembership.findMany({
+                where: { teamId: { in: [...teamIds] }, accountId: { in: [...accountIds] } }, select: { id: true },
+            });
+            membershipIds.push(...memberships.map(member => member.id));
+        }
+    }
+    const groupChanges = await readGroupMembershipChangesInTx(tx, membershipIds);
+    return readSessionAccessMembershipChangeSessionIdsInTx(tx, [...input.changes, ...groupChanges]);
 }
 
 /** Pure admission census before a Team writer takes actor or Team resource locks. */

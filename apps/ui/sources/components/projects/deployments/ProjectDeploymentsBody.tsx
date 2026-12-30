@@ -34,6 +34,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { DeploymentEnvironmentRows, SERVICES_APPS_COLUMNS_BINDING } from './DeploymentEnvironmentRows';
+import { ServicesPaging } from './ServicesViews';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usePageSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -42,7 +43,7 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 
 import { useProjectSaveAsSource } from '../ProjectSaveAsSourceSheet';
 import { useProjectsSourcesComposition } from '../useProjectsSourcesComposition';
@@ -56,7 +57,7 @@ import { DeploymentEnvironmentDetail, type DeploymentReviewHandle } from './Depl
 import { DeploymentEnvironmentDraft } from './DeploymentEnvironmentDraft';
 import type { DeploymentCopyBackupRequest } from './deploymentRestore';
 import { DeploymentReceiptDetail } from './DeploymentReceiptDetail';
-import { projectSourceRoute } from '@/components/projects/sources/ProjectSourcesScreen';
+import { projectSourceRoute } from '@/components/projects/sources/projectSourceNavigation';
 import { DeploymentDatabasePage } from './DeploymentDatabasePage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import {
@@ -66,6 +67,7 @@ import {
   consumeDeploymentProposedServiceEditDraft,
   readDeploymentProposedServiceEditDraft,
 } from './deploymentNavigation';
+import { buildDeploymentInsightsHref, isDeploymentVersionInsightsLocation, readDeploymentInsightsPath, type DeploymentVersionInsightsLocation } from './deploymentInsightsNavigation';
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { useOpenDeploymentRecoveryDestination } from './deploymentRecoveryNavigation';
@@ -90,6 +92,10 @@ const NOTHING_SELECTED: Selection = Object.freeze({
 });
 const DRAFTING: Selection = Object.freeze({ environmentId: null, deploymentId: null, drafting: true });
 const LOCAL_ENVIRONMENT_DRAFT = 'local';
+const DeploymentVersionsPage = React.lazy(() => import('./versions/DeploymentVersionsPage')
+  .then(module => ({ default: module.DeploymentVersionsPage })));
+type TestInsightsLocation = DeploymentVersionInsightsLocation;
+
 
 /**
  * Project → Deployments (lab d1/d3): the Environments rail beside the selected Environment, which pushes one
@@ -102,7 +108,7 @@ export const ProjectDeploymentsBody = React.memo(
       /** The hosting page's Project header; the page leaves it out beside the Services column (one title). */
       header?: React.ReactNode } & (
       { workspaceRef: WorkspaceRefV1 }
-      | { serverId: string | null; projectSourceId: string | null }
+      | { serverId: string | null; projectSourceId: string | null; testInsights?: TestInsightsLocation }
     )>,
   ) {
     const serverId = 'workspaceRef' in props ? props.workspaceRef.serverId : props.serverId;
@@ -127,6 +133,9 @@ export const ProjectDeploymentsBody = React.memo(
         <PageLoadingRows testID="project-deployments.loading" header /></>
       );
     }
+    if (lifetime && 'testInsights' in props && props.testInsights) {
+      return <ProjectDeploymentTestInsights lifetime={lifetime} demand={demand} location={props.testInsights} />;
+    }
     return (
       <ProjectDeploymentsView
         controller={controller}
@@ -142,6 +151,29 @@ export const ProjectDeploymentsBody = React.memo(
     );
   },
 );
+
+function ProjectDeploymentTestInsights({ lifetime, demand, location }: Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  demand: DeploymentReadDemandV1;
+  location: TestInsightsLocation;
+}>) {
+  const router = useRouter();
+  const { projectSourceId, environmentId, lens } = location;
+  const { serverId } = lifetime.scope;
+  const open = React.useCallback((subPath: string) => {
+    const environment = { serverId, projectSourceId, environmentId };
+    const next = readDeploymentInsightsPath(subPath);
+    router.replace(isDeploymentVersionInsightsLocation(next) && next.projectSourceId === projectSourceId && next.environmentId === environmentId
+      ? buildDeploymentInsightsHref(environment, subPath)
+      : buildDeploymentEnvironmentHref(environment));
+  }, [router, serverId, projectSourceId, environmentId]);
+  return (
+    <React.Suspense fallback={<PageLoadingRows testID="project-deployments.loading" header />}>
+      <DeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={projectSourceId}
+        environmentId={environmentId} lens={lens} changeKey={location.key} round={location.round} open={open} />
+    </React.Suspense>
+  );
+}
 
 const NO_VISIBLE_ENVIRONMENT_HEALTH: readonly string[] = Object.freeze([]);
 const NO_ENVIRONMENTS: readonly DeploymentEnvironmentCollectionV1['items'][number][] = Object.freeze([]);
@@ -159,8 +191,9 @@ function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 |
   const composition = useProjectsSourcesComposition();
   const saveSource = useProjectSaveAsSource(composition);
   const openNewApp = useOpenNewApp();
-  const deployApp = () => openNewApp();
-  usePublishPageCreateAction({ label: t('newApp.title'), testID: 'project-deployments.noSource.deployApp', onPress: deployApp });
+  const canDeploy = useDeploymentNewWorkEnabled(props.checkout?.serverId);
+  const deployApp = () => openNewApp(null, null, { serverId: props.checkout?.serverId });
+  usePublishPageCreateAction(canDeploy ? { label: t('newApp.title'), testID: 'project-deployments.noSource.deployApp', onPress: deployApp } : null);
   const { checkout } = props;
   return (
     <ItemList testID="project-deployments.noSource">
@@ -168,8 +201,8 @@ function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 |
         layout="page"
         scene="shipped"
         title={t('projects.deployments.noSourceTitle')}
-        subtitle={t('projects.deployments.noSourceBody')}
-        primaryAction={{ label: t('newApp.title'), onPress: deployApp, testID: 'project-deployments.noSource.deployApp', shortcutCommandId: 'session.new' }}
+        subtitle={canDeploy ? t('projects.deployments.noSourceBody') : undefined}
+        primaryAction={canDeploy ? { label: t('newApp.title'), onPress: deployApp, testID: 'project-deployments.noSource.deployApp', shortcutCommandId: 'session.new' } : undefined}
         {...(checkout ? { secondaryAction: {
           label: t('projects.identity.saveAsSource'),
           onPress: () => { void saveSource(checkout); },
@@ -190,7 +223,7 @@ export const ProjectDeploymentsView = React.memo(
       /** The Action owner's callbacks; the dev specimen renders without them. */
       actions?: (Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>,
         'rollback' | 'restore' | 'restart' | 'cancel' | 'deploy' | 'readLogs' | 'prepareCreate' | 'setBindings' | 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'addDomain' | 'removeDomain' | 'verifyDomain' | 'setController' | 'updateEnvironment'> &
-        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted' | 'closeBrokerGrants'>>) | null;
+        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted' | 'closeBrokerGrants' | 'invokePlatformAction'>>) | null;
       demand: DeploymentReadDemandV1;
       accountId: string;
       serverId: string;
@@ -213,9 +246,8 @@ const ProjectDeploymentsPage = React.memo(
   function ProjectDeploymentsPage(
     props: React.ComponentProps<typeof ProjectDeploymentsView>,
   ) {
-    const newWorkEnabled = useFeatureDecision('deployments', {
-      scopeKind: 'spawn', serverId: props.serverId,
-    })?.state === 'enabled';
+    const newWorkEnabled = useDeploymentNewWorkEnabled(props.serverId);
+    const deploy = newWorkEnabled ? props.actions?.deploy ?? null : null;
     const { theme } = useUnistyles();
     // The shared Source reader owns readability, including retained reads during refresh. It reads only while the
     // page is presented; a hidden page keeps the last answer it showed and asks again when it is shown.
@@ -254,7 +286,6 @@ const ProjectDeploymentsPage = React.memo(
     const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
     const routeEnvironmentId = readProjectRouteStringParam(params.deploymentEnvironment);
     const routeDeploymentId = readProjectRouteStringParam(params.deployment);
-    const copyRestoreStatus = readProjectRouteStringParam(params.deploymentCopyRestore);
     const routeDatabase = readProjectRouteStringParam(params.deploymentService);
     const routeDetachTarget = readProjectRouteStringParam(params.deploymentDetachTarget);
     const routeDefaults = readProjectRouteStringParam(params.deploymentSettings) === 'defaults';
@@ -287,7 +318,7 @@ const ProjectDeploymentsPage = React.memo(
     React.useLayoutEffect(() => {
       setLocalDraft(current => localDraftSelected && current?.scope === draftScope ? current : undefined);
     }, [draftScope, localDraftSelected]);
-    const drafting = seededDraft || draftSource !== undefined;
+    const drafting = newWorkEnabled && (seededDraft || draftSource !== undefined);
     const selection = React.useMemo<Selection>(() => drafting && sourceAvailable ? DRAFTING : routeDefaults ? {
       environmentId: null, deploymentId: null, defaults: true,
     } : {
@@ -330,12 +361,19 @@ const ProjectDeploymentsPage = React.memo(
         deployMachine: undefined,
         deploymentSettings: next.defaults ? 'defaults' : undefined,
         deploymentEnvironment: next.environmentId ?? undefined,
-        ...(next.environmentId !== routeEnvironmentId ? { deploymentCopyRestore: undefined } : {}),
         deployment: next.deploymentId ?? undefined,
         deploymentService: next.database ?? undefined,
         deploymentDetachTarget: undefined,
         // Another Environment opens on its Overview.
-        ...(sameEnvironment ? {} : { deploymentTab: undefined, deploymentSection: undefined, deploymentServiceEditDraftId: undefined }),
+        ...(sameEnvironment ? {} : {
+          deploymentTab: undefined,
+          deploymentSection: undefined,
+          deploymentServiceEditDraftId: undefined,
+          deploymentPlugin: undefined,
+          deploymentPluginPage: undefined,
+          deploymentPluginPath: undefined,
+          deploymentPluginView: undefined,
+        }),
       });
     }, [routeEnvironmentId, router]);
     const navigateEnvironment = React.useCallback((next: DeploymentEnvironmentDestinationV1) => {
@@ -424,6 +462,10 @@ const ProjectDeploymentsPage = React.memo(
         approval.requestApproval(id);
         router.pushRetainingCurrent(buildApprovalHref(id, props.serverId));
       },
+      requestResult: registration => {
+        approval.requestApproval(registration);
+        router.pushRetainingCurrent(buildApprovalHref(registration.artifactId, props.serverId));
+      },
       open: () => {
         if (approvalId) router.pushRetainingCurrent(buildApprovalHref(approvalId, props.serverId));
       },
@@ -447,18 +489,21 @@ const ProjectDeploymentsPage = React.memo(
     const teardown = props.actions?.teardown;
     const link = props.actions?.link;
     const setBindings = props.actions?.setBindings;
+    const updateEnvironment = props.actions?.updateEnvironment;
     // Grant closes a removal leaves pending are retried from the removal's own result.
     const closeBrokerGrants = props.actions?.closeBrokerGrants;
     const disposition = React.useMemo(
       () => deleteEnvironment && unlink && teardown && link && setBindings
-        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(closeBrokerGrants ? { closeBrokerGrants } : {}) } : null,
-      [closeBrokerGrants, deleteEnvironment, link, setBindings, teardown, unlink],
+        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(updateEnvironment ? { updateEnvironment } : {}),
+          ...(closeBrokerGrants ? { closeBrokerGrants } : {}) } : null,
+      [closeBrokerGrants, deleteEnvironment, link, setBindings, teardown, unlink, updateEnvironment],
     );
     const inspectPlatformTarget = props.actions?.inspectPlatformTarget;
     const checkPlatformTarget = props.actions?.checkPlatformTarget;
     const platformLink = React.useMemo(
-      () => checkPlatformTarget && inspectPlatformTarget && link ? { checkPlatformTarget, inspectPlatformTarget, link } : null,
-      [checkPlatformTarget, inspectPlatformTarget, link],
+      () => checkPlatformTarget && inspectPlatformTarget && link
+        ? { checkPlatformTarget, inspectPlatformTarget, link, ...(setBindings ? { setBindings } : {}) } : null,
+      [checkPlatformTarget, inspectPlatformTarget, link, setBindings],
     );
     // A deleted Environment hands the page to its nearest sibling in this Project, or to the empty state; a phone
     // returns to the list.
@@ -468,7 +513,7 @@ const ProjectDeploymentsPage = React.memo(
       setSelection(next ? { environmentId: next, deploymentId: null } : NOTHING_SELECTED);
       void refresh();
     }, [phone, props.sourceId, refresh, setSelection]);
-    const openHostProject = React.useCallback(() => router.push(projectSourceRoute(props.sourceId)), [props.sourceId, router]);
+    const openHostProject = React.useCallback(() => router.push(projectSourceRoute(props.sourceId, props.serverId)), [props.sourceId, props.serverId, router]);
     const hostProjectName = sourceRead.source?.source.name ?? null;
     const hostProject = React.useMemo(
       () => props.workspaceRef == null && hostProjectName !== null ? { name: hostProjectName, onOpen: openHostProject } : null,
@@ -565,11 +610,6 @@ const ProjectDeploymentsPage = React.memo(
           else ownDraft?.promoteAfterCreate?.(id);
           void refresh();
         }}
-        onCopyRestoreStatus={(id, status) => router.setParams(status === 'pending' ? {
-          deploymentEnvironment: id, deploymentCopyRestore: status, deployment: undefined,
-          deploymentTab: undefined, deploymentSection: undefined, deploymentService: undefined,
-          deploymentSettings: undefined, deploymentDetachTarget: undefined, deploymentServiceEditDraftId: undefined,
-        } : { deploymentCopyRestore: status })}
         onDiscard={() => router.setParams({ newDefinition: undefined, deployMachine: undefined })}
       />
     ) : null;
@@ -586,7 +626,7 @@ const ProjectDeploymentsPage = React.memo(
             layout="page"
             scene="shipped"
             title={t('projects.deployments.emptyTitle')}
-            subtitle={t('projects.deployments.emptyBody')}
+            subtitle={newWorkEnabled ? t('projects.deployments.emptyBody') : undefined}
             // Deploy an app leads, in the one Deploy an app dialog with this Project's code chosen (journey-deploy proj);
             // Settings is the second way forward, or the one action when deploying isn't open.
             {...(canCreate ? {
@@ -646,7 +686,7 @@ const ProjectDeploymentsPage = React.memo(
           promote={props.actions?.promote ?? null}
           onOpenPromotionReceipt={openPromotionReceipt}
           onCreateProduction={createProduction}
-          deploy={props.actions?.deploy ?? null}
+          deploy={deploy}
           teardown={props.actions?.teardown ?? null}
           readLogs={props.actions?.readLogs ?? null}
           serverId={props.serverId}
@@ -667,7 +707,7 @@ const ProjectDeploymentsPage = React.memo(
           lifetime={props.lifetime}
           sourceAudience={sourceRead.audience}
           review={review}
-          deploy={props.actions?.deploy ?? null}
+          deploy={deploy}
           restore={props.actions?.restore ?? null}
           setBindings={props.actions?.setBindings ?? null}
           onBack={back}
@@ -689,12 +729,11 @@ const ProjectDeploymentsPage = React.memo(
           preparationInList={!besideList && newWorkEnabled && sourceAvailable && Boolean(props.lifetime)}
           controller={props.controller}
           environmentId={environmentId}
-          copyRestoreStatus={copyRestoreStatus === 'pending' || copyRestoreStatus === 'restoring' ? copyRestoreStatus : undefined}
           demand={props.demand}
           accountId={props.accountId}
           serverId={props.serverId}
           phone={phone}
-          deploy={props.actions?.deploy ?? null}
+          deploy={deploy}
           promote={props.actions?.promote ?? null}
           onOpenPromotionReceipt={openPromotionReceipt}
           onCreateProduction={createProduction}
@@ -745,7 +784,9 @@ const ProjectDeploymentsPage = React.memo(
               alwaysShowTitle
               description={t('projects.deployments.services.projectPurpose')}
               meta={[
-                { key: 'environments', text: t('projects.deployments.services.countEnvironmentsTotal', { count: projectEnvironments.length }) },
+                ...(collection.hasPreviousPage || collection.hasNextPage ? [] : [
+                  { key: 'environments', text: t('projects.deployments.services.countEnvironmentsTotal', { count: projectEnvironments.length }) },
+                ]),
                 ...(repository ? [{ key: 'repository', text: repository, mono: true }] : []),
               ]}
               {...(canCreate ? { primaryAction: { title: t('projects.deployments.newEnvironment'), icon: 'plus' as const,
@@ -757,7 +798,7 @@ const ProjectDeploymentsPage = React.memo(
             {/* Its Environments in the Services row anatomy (Environment, Last deploy, Runs on, State), each opening
                 its page; a pull request's Previews follow under their own label, as they do in the rail. */}
             <DeploymentEnvironmentRows items={projectEnvironments} serverId={props.serverId} lifetime={props.lifetime ?? null}
-              columns={SERVICES_APPS_COLUMNS_BINDING}
+              columns={SERVICES_APPS_COLUMNS_BINDING} demandColumnProjection={props.demand.visible}
               testID="project-deployments.project.environments" accessibilityLabel={t('projects.deployments.environments')} />
             {projectPreviews.length > 0 ? <>
               <ItemGroup testID="project-deployments.project.previews" title={t('projects.deployments.previewsTitle')}>{null}</ItemGroup>
@@ -765,6 +806,8 @@ const ProjectDeploymentsPage = React.memo(
                 columns={SERVICES_APPS_COLUMNS_BINDING}
                 testID="project-deployments.project.previewRows" accessibilityLabel={t('projects.deployments.previewsTitle')} />
             </> : null}
+            <ServicesPaging testID="project-deployments.project.paging" page={collection}
+              onNewer={collection.previousPage} onOlder={collection.nextPage} />
             {/* The agent ways are one row of the page (R12-D8), as the draft's "Ask an agent" row: Prepare its action,
                 Import a quiet second, beneath the words on a phone. */}
             {newWorkEnabled && sourceAvailable && props.lifetime ? (
@@ -782,7 +825,7 @@ const ProjectDeploymentsPage = React.memo(
                     <CorePluginUiPresentationScope>
                       <Button testID="project-deployments.project.addRepository" variant="secondary" size="small"
                         title={t('projects.deployments.preparation.addRepository')}
-                        onPress={() => router.push(projectSourceRoute(props.sourceId))} />
+                        onPress={openHostProject} />
                     </CorePluginUiPresentationScope>
                   )} />
               </ItemGroup>

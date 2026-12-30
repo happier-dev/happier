@@ -38,10 +38,11 @@ describe('projectSessionCrewTree', () => {
             ]),
             groups,
         });
-        expect(tree.groups.needsYou).toBe(groups.needsYou);
+        // The tree's own row says that it waits; no list beside it draws the member again.
+        expect(tree.groups.needsYou).toEqual([]);
         expect(tree.groups.working).toEqual([ordinaryRun, unrelated]);
-        expect(tree.roots[0]?.starts).toEqual([{ item: needsAnswer, statusOnly: true }]);
-        expect(tree.roots[1]?.children[0]?.starts).toEqual([{ item: nested, statusOnly: false }]);
+        expect(tree.roots[0]?.starts).toMatchObject([{ item: needsAnswer, waiting: true }]);
+        expect(tree.roots[1]?.starts[0]?.children[0]?.starts).toMatchObject([{ item: nested, waiting: false }]);
         expect(tree.roots[2]?.starts).toEqual([]);
     });
 
@@ -53,8 +54,8 @@ describe('projectSessionCrewTree', () => {
             rowIdByItemKey: new Map([[run.key, 'reviewer']]),
             groups: { needsYou: [run, helper], working: [], recent: [], archived: [] },
         });
-        expect(tree.roots[0]?.starts[0]).toMatchObject({ item: run, statusOnly: true, runHelpers: [helper] });
-        expect(tree.groups.needsYou).toEqual([run]);
+        expect(tree.roots[0]?.starts[0]).toMatchObject({ item: run, waiting: true, runHelpers: [helper] });
+        expect(tree.groups.needsYou).toEqual([]);
     });
 
     it('retains each start when the same admitted row is started more than once', () => {
@@ -70,6 +71,30 @@ describe('projectSessionCrewTree', () => {
         expect(tree.groups.recent).toEqual([]);
     });
 
+    it('draws a started member from its own list, edited there or the Crew it leads', () => {
+        const builder = item('builder-session', 'session');
+        const docs = item('docs-session', 'session');
+        const checker = item('checker-session', 'session', builder.key);
+        const scribe = item('scribe-session', 'session', docs.key);
+        const outer = [row('builder', 'session'), row('old', 'session', 'builder'), row('docs', 'session')];
+        const tree = projectSessionCrewTree({
+            rows: outer,
+            // A referenced Crew has its own row ids, so one may repeat an id of the outer list.
+            rowIdByItemKey: new Map([[builder.key, 'builder'], [docs.key, 'docs'], [checker.key, 'checker'], [scribe.key, 'builder']]),
+            rosterByItemKey: new Map([
+                [builder.key, { source: { kind: 'session_edit' as const, sessionId: 'builder-session' }, branchRowId: 'builder',
+                    rows: [row('builder', 'session'), row('checker', 'session', 'builder')] }],
+                [docs.key, { source: { kind: 'crew' as const, crewId: 'docs-crew', crewName: 'Docs', revision: { headerVersion: 1, bodyVersion: 1 } }, rows: [row('builder', 'session'), row('editor', 'subagent')] }],
+            ]),
+            groups: { needsYou: [], working: [builder, docs, checker, scribe], recent: [], archived: [] },
+        });
+        const under = (index: number) => tree.roots[index]?.starts[0]?.children.map(child => [child.row.rowId, child.starts.map(start => start.item.key)]);
+        expect(tree.roots.map(root => [root.row.rowId, root.starts.map(start => start.item.key)])).toEqual([['builder', [builder.key]], ['docs', [docs.key]]]);
+        expect(under(0)).toEqual([['checker', [checker.key]]]);
+        expect(under(1)).toEqual([['builder', [scribe.key]], ['editor', []]]);
+        expect(tree.groups.working).toEqual([]);
+    });
+
     it('shows a member as started when it runs inside the lead, as on a shared computer', () => {
         const run = item('reader-run', 'background_run');
         const tree = projectSessionCrewTree({
@@ -77,7 +102,7 @@ describe('projectSessionCrewTree', () => {
             rowIdByItemKey: new Map([[run.key, 'reader']]),
             groups: { needsYou: [], working: [run], recent: [], archived: [] },
         });
-        expect(tree.roots[0]?.starts).toEqual([{ item: run, statusOnly: false }]);
+        expect(tree.roots[0]?.starts).toMatchObject([{ item: run, waiting: false }]);
         expect(tree.groups.working).toEqual([]);
     });
 });

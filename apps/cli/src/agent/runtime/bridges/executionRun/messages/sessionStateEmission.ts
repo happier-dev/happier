@@ -10,7 +10,7 @@ import type { AgentMessageHandler, SessionId } from '@/agent/core/AgentMessage';
 import type { ExecutionRunParentSessionPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
-import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { projectSideQuestionTranscriptMeta, readExecutionRunAnswerAdmission, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import type { ExecutionRunState } from '../executionRunTypes';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -74,7 +74,7 @@ export function createExecutionRunTranscriptProjection<TRest extends unknown[], 
         // Native SDKs reserve this content-free echo fact before transport acceptance.
         requiresAcceptedInput: !(body.type === 'output' && body.data.type === 'progress'
           && body.data.marker === 'source_fact_consumed' && body.data.reason === 'host_prompt_echo'),
-        write: () => enqueue(provider, { ...body, sidechainId: args.sidechainId }, ...rest),
+        write: () => enqueue(provider, { ...body, sidechainId: body.sidechainId ?? args.sidechainId }, ...rest),
       });
     },
   });
@@ -199,7 +199,14 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     provider: args.parentProvider,
     sidechainId: args.sidechainId,
     makeId: () => randomUUID(),
+    keepSessionScopedCallsOnTurnEnd: args.runs.get(args.runId)?.runClass === 'long_lived',
   });
+  args.ctrl.settleToolTranscript = reason => {
+    // Let accepted events already in the host queue reach the forwarder. Retirement does not wait on Home.
+    args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, async () => {
+      forwarder.settleUnansweredTools(reason);
+    });
+  };
   let permissionCapability: ExecutionRunPermissionCapability = args.ctrl.backend.permissionCapability ?? 'static';
   let outputTurnEpoch = args.ctrl.turnEpoch;
   let assistantOutput = createAssistantTurnOutput();
@@ -350,6 +357,12 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       void args.writeActivityMarker(args.runId, args.getNowMs());
     }
 
+    if (msg.type === 'status' && msg.reviewProgress && args.runs.get(args.runId)?.intent === 'review') {
+      args.ctrl.reviewProgress = msg.reviewProgress;
+      // The update is live. There is no change to the retained Run record.
+      args.onPublicStateUpdated?.(args.runId, { alreadyRetained: true });
+    }
+
     if (msg.type === 'permission-request') {
       const run = args.runs.get(args.runId) ?? null;
       if (!run) return;
@@ -458,13 +471,16 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (
       args.ctrl.streamWriter
       && (
-        msg.type === 'tool-call'
-        || msg.type === 'tool-result'
+        ((msg.type === 'tool-call' || msg.type === 'tool-result') && msg.sidechainId === undefined)
         || msg.type === 'fs-edit'
         || msg.type === 'terminal-output'
       )
     ) {
-      args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary' });
+      const flush = args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
+      // Commit pending narration before the tool call takes its place in the transcript.
+      if (msg.type === 'tool-call') {
+        args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, flush);
+      }
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
     }
 
@@ -482,20 +498,43 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (msg.type === 'model-output-retracted') {
       assistantOutput.retract(msg.messageIds);
       args.ctrl.buffer = readTurnOutput();
+      const writer = args.ctrl.streamWriter;
+      if (writer) {
+        // Start the corrections now so the next message cannot append to these rows.
+        const admission = readExecutionRunAnswerAdmission(args.ctrl);
+        const corrections = msg.messageIds.map(sourceMessageId => writer.finalizeSegment({
+          kind: 'assistant', sidechainId: args.sidechainId, sourceMessageId, text: '', withdrawn: true, admission,
+        }));
+        args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, Promise.all(corrections));
+      }
       args.onModelOutput?.();
       return;
     }
     const output = assistantOutput.push(msg);
     if (!output) return;
+    // A structured contract applies to the final assistant message only.
+    args.ctrl.buffer = readTurnOutput();
+    if (output.revisedEarlierMessage) {
+      // Rebase the cursor for the active row without writing to that row.
+      if (args.ctrl.streamWriter) {
+        const revisedStreamText = args.computeSidechainStreamText(output.transcriptText, undefined, args.ctrl.turnResultContract);
+        streamedSourceLength = output.transcriptText.length;
+        if (revisedStreamText !== null) {
+          const activeRowLength = args.ctrl.sidechainStreamBuffer.length - completedStreamPrefix.length;
+          completedStreamPrefix = revisedStreamText.slice(0, Math.max(0, revisedStreamText.length - activeRowLength));
+          args.ctrl.sidechainStreamBuffer = revisedStreamText;
+        }
+      }
+      args.onModelOutput?.();
+      return;
+    }
     const { startsMessage, transcriptText, currentAssistantText, currentIsCommentary } = output;
     forwarder.forward(msg);
     if (startsMessage) {
-      args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary' });
+      args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
       messageGapUnstreamed = true;
     }
-    // A structured contract applies to the final assistant message only.
-    args.ctrl.buffer = readTurnOutput();
     const contract = args.ctrl.turnResultContract;
 
     // Streaming: emit best-effort sidechain transcript updates.
@@ -520,9 +559,11 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
           happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
       } : undefined;
       const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
+      const streamOptions = { sidechainId: args.sidechainId, sourceMessageId: msg.messageId,
+        streamMessageId: msg.streamMessageId };
       // Progress remains visible when this profile reserves its answer row for structured completion.
       if (nextStreamText === null && currentIsCommentary) {
-        const options = { sidechainId: args.sidechainId };
+        const options = streamOptions;
         if (typeof msg.fullText !== 'string') {
           streamWriter.appendAssistantDelta(msg.textDelta ?? '', { ...options, meta });
         } else {
@@ -549,10 +590,10 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         if (nextStreamText.startsWith(prevStreamText)) {
           const delta = nextStreamText.slice(prevStreamText.length);
           if (delta.length > 0) {
-            streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId, ...(meta ? { meta } : {}) });
+            streamWriter.appendAssistantDelta(delta, { ...streamOptions, ...(meta ? { meta } : {}) });
           }
         } else {
-          streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), { sidechainId: args.sidechainId });
+          streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), streamOptions);
         }
         args.ctrl.sidechainStreamBuffer = nextStreamText;
       }
@@ -561,7 +602,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         // The finished message completes the row it grew in and gives it the Agent's own id. The turn's end checks that it is stored.
         args.ctrl.sidechainStreamBuffer = nextStreamText;
         void streamWriter.finalizeSegment({ kind: 'assistant', sidechainId: args.sidechainId, sourceMessageId: finishedMessageId,
-          text: nextStreamText.slice(completedStreamPrefix.length), retainForTurnEnd: true }).catch(() => undefined);
+          text: nextStreamText.slice(completedStreamPrefix.length), textForOpenSegmentOnly: true, retainForTurnEnd: true }).catch(() => undefined);
       }
     }
 

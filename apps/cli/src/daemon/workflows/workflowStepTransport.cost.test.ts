@@ -85,21 +85,17 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
       releaseGate = resolve;
     });
 
-    vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async (params) => {
+    const overlapTransport = async () => {
       activeRpcCount += 1;
       if (activeRpcCount > maxConcurrentRpcCount) maxConcurrentRpcCount = activeRpcCount;
       // Release once both RPCs are in flight concurrently, or after a short tick if sequential.
       if (activeRpcCount >= 2) releaseGate();
       await Promise.race([gate, new Promise((resolve) => setTimeout(resolve, 40))]);
       activeRpcCount -= 1;
+    };
 
-      if (params.method === RPC_METHODS.SESSION_CONTINUATION_INSPECT) {
-        return {
-          type: 'available',
-          protocolVersion: 1,
-          sameSessionTransition: true,
-        };
-      }
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async (params) => {
+      await overlapTransport();
       if (params.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
         return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
           protocolVersion: 1,
@@ -144,6 +140,12 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
         credentials,
         machineId,
         progress,
+        inspectContinuation: async (targetMachineId, request) => {
+          expect(targetMachineId).toBe(machineId);
+          expect(request).toEqual({ sessionId, selection: { v: 1, agentId: 'claude' } });
+          await overlapTransport();
+          return { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+        },
         getRun: async () => {
           throw new Error('session observation should not call getRun');
         },

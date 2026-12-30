@@ -9,7 +9,7 @@ import {
     type DeploymentBackupInventoryInputV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRecordedHealthV1 } from '@happier-dev/protocol';
-import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupReceiptV1, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -45,12 +45,15 @@ export function createDeploymentBackupRecordedHealthForHost(host: Readonly<{
         // A copy an earlier run made of a service the latest one left out doesn't show that it is still backed up.
         const incomplete = backups.lastSuccessfulBackup?.missingServices !== undefined;
         const allVerified = !incomplete && configuration.sources.every(source => {
-            const capture = captures.find(item => item.manifests.some(manifest => manifest.sourceId === source.sourceId
-                && manifest.kind === source.kind && manifest.configRevision === configuration.configRevision));
-            const latest = verifications.find(item => item.manifest?.sourceId === source.sourceId
-                && item.manifest.kind === source.kind && item.evidence.configRevision === configuration.configRevision);
-            return capture && latest?.evidence.result === 'verified'
-                && latest.evidence.backupOperationId === capture.snapshot.operationId;
+            for (const capture of captures) {
+                const manifest = capture.manifests.find(item => item.sourceId === source.sourceId
+                    && item.kind === source.kind && item.configRevision === configuration.configRevision);
+                if (!manifest) continue;
+                const latest = verifications.find(({ evidence }) => evidence.backupOperationId === capture.snapshot.operationId
+                    && evidence.snapshotId === manifest.snapshot.snapshotId && evidence.configRevision === manifest.configRevision);
+                return latest?.manifest !== undefined && latest.evidence.result === 'verified';
+            }
+            return false;
         });
         return { status: allVerified ? 'ready' : 'actionNeeded',
             reason: allVerified ? 'configured_sources_verified' : !backups.lastSuccessfulBackup ? 'no_verified_backup_yet'
@@ -67,12 +70,17 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
     assertCurrent(context: ActionExecutorContext): Promise<void>;
     readBackupOperations?(target: Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]['target'],
         context: ActionExecutorContext): ReturnType<HostActionOperationRuntime['readDeploymentBackupOperations']>;
+    readBackupHistoryOperations?(input: DeploymentBackupInventoryInputV1, context: ActionExecutorContext): Promise<Readonly<{
+        operations: Awaited<ReturnType<HostActionOperationRuntime['readDeploymentBackupOperations']>>;
+        audience: 'reader' | 'operator';
+    }> | undefined>;
     backup: OwnServerDeploymentTargetForHost['backup'];
 }>): NonNullable<ActionExecutorDeps['deploymentBackupAction']> {
     return async <TId extends DeploymentBackupActionIdV1>(actionId: TId, input: DeploymentBackupActionInputV1<TId>,
         context: ActionExecutorContext): Promise<DeploymentBackupActionResultV1<TId> | ActionExecuteFailure> => {
         try {
-            await host.assertCurrent(context);
+            const readHistory = actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? host.readBackupHistoryOperations : undefined;
+            if (!readHistory) await host.assertCurrent(context);
             if (input.serverId !== host.serverId || input.machineId !== host.machineId
                 || readInstallationIdentityIfExistsSync()?.installationId !== input.installationId) return failure('target_mismatch', 'admission');
             if (!isDeploymentBackupReadActionIdV1(actionId) && context.operationAcceptance?.actionId !== actionId) {
@@ -86,12 +94,18 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 const result = await host.backup({ actionId: 'deployments.backups.test', input, context });
                 return DeploymentBackupActionResultSchemasV1[actionId].parse(result) as DeploymentBackupActionResultV1<TId>;
             }
-            const operations = await host.readBackupOperations?.(input, context);
+            const historyRead = await readHistory?.(input, context);
+            const operations = readHistory ? historyRead?.operations : await host.readBackupOperations?.(input, context);
             if (!operations) return failure('service_operation_unavailable', 'capture');
             const recorded = projectDeploymentBackupHistory(operations, input.configRevision);
             if (actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1) {
+                const history = historyRead?.audience === 'reader'
+                    ? { audience: 'reader', history: { entries: recorded.backups.history?.entries.map(({ action, completedAt, state }) => ({
+                        action, completedAt, state: state === 'succeeded' ? 'succeeded' : 'failed',
+                    })) ?? [] } }
+                    : { configRevision: input.configRevision, ...recorded.backups, ...recorded.scopedHistory };
                 return DeploymentBackupActionResultSchemasV1[actionId].parse({ kind: 'history',
-                    environmentId: input.environmentId, configRevision: input.configRevision, ...recorded.backups, ...recorded.scopedHistory }) as DeploymentBackupActionResultV1<TId>;
+                    environmentId: input.environmentId, ...history }) as DeploymentBackupActionResultV1<TId>;
             }
             const captures = recorded.restorable.flatMap(({ snapshot, manifests, restoreCaptures }) => manifests
                 .map(manifest => ({ backupOperationId: snapshot.operationId, manifest,
@@ -138,15 +152,17 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 if (snapshot.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || snapshot.state !== 'succeeded'
                     || completedPreparations.has(snapshot.operationId)) continue;
                 const result = DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result);
-                if (!result.success || result.data.kind !== 'prepared') continue;
+                if (!result.success) continue;
+                // The data is damaged or its state unknown, so the copy made just before may be the only good one.
+                if (result.data.kind === 'recoveryRequired' || result.data.kind === 'outcome_unknown') {
+                    for (const saved of readDeploymentBackupReceiptV1(snapshot)?.manifests ?? []) protectedSnapshotIds.add(saved.snapshot.snapshotId);
+                }
+                if (result.data.kind !== 'prepared') continue;
                 const evidence = result.data.evidence;
                 if (!isRecord(evidence)) continue;
                 const native = OwnServerRestorePreparationForHostSchema.safeParse(evidence.native);
                 if (!native.success) continue;
                 if (native.data.prepared.source.kind !== 'upload') protectedSnapshotIds.add(native.data.prepared.source.snapshot.snapshotId);
-                for (const manifest of native.data.prepared.safetyBackup?.manifests ?? []) {
-                    protectedSnapshotIds.add(manifest.snapshot.snapshotId);
-                }
             }
             const result = await host.backup({ actionId: 'deployments.backups.prune', input: { ...input,
                 retention: input.retention }, context, verification: verified, protectedSnapshotIds: [...protectedSnapshotIds] });

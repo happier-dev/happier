@@ -234,7 +234,7 @@ export async function bindMachineRegistrationCredentialInTx(
     tx: Tx,
     machine: MachineTerminalBinding,
     credential: MachineRegistrationCredential,
-): Promise<void> {
+): Promise<boolean> {
     if (credential.legacySignIn && credential.legacyPairingId
         && !await linkLegacyPairingToMachineInTx(tx, { accountId: machine.accountId, machineId: machine.id, pairingId: credential.legacyPairingId })) {
         throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
@@ -249,11 +249,11 @@ export async function bindMachineRegistrationCredentialInTx(
     )) {
         throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
     }
-    if (!signInId || signInId === previousSignInId) return;
+    if (!signInId || signInId === previousSignInId) return false;
     const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
     if (bound) {
         if (explicitlyRePairing) throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
-        return;
+        return false;
     }
     if (previousSignInId) {
         // A retained terminal binding has no row to delete. Leave it available to Remove. Once the Account ended
@@ -269,6 +269,7 @@ export async function bindMachineRegistrationCredentialInTx(
         data: { signInId, installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
         select: { id: true },
     });
+    return true;
 }
 
 export async function createMachineWithInstallationIdentityInTx(
@@ -365,19 +366,6 @@ export async function createMachineWithInstallationIdentityInTx(
                 }
             }
         }
-        const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
-            accountId: params.accountId,
-            replacesMachineId: params.installationIdentity?.replacesMachineId,
-            env: await readHomeEffectiveEnv({ tx }),
-            now: await readTransactionDatabaseTime(tx),
-        });
-        if (!machineCap.ok) {
-            throw new MachineRegistrationLimitError(
-                machineCap.error === "plan_config_unavailable" ? "plan_config_unavailable" : "registered_persistent_machines_limit",
-                machineCap.limit,
-                machineCap.current,
-            );
-        }
     }
 
     // A Restricted computer can't seal its own keys: whoever signed for it did, its controller or the member's own device.
@@ -430,7 +418,7 @@ export async function createMachineWithInstallationIdentityInTx(
 
     await bindMachineRegistrationCredentialInTx(tx, machine, params);
 
-    const machineReplacement = isPersistentMachine(machine) && params.installationIdentity?.replacesMachineId
+    const replacement = isPersistentMachine(machine) && params.installationIdentity?.replacesMachineId
         ? await applyVerifiedMachineRegistrationReplacement({
             tx,
             accountId: params.accountId,
@@ -440,6 +428,22 @@ export async function createMachineWithInstallationIdentityInTx(
             signInId: readMachineRegistrationCredentialToBind(machine, params),
         })
         : null;
+
+    if (isPersistentMachine(machine)) {
+        const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
+            accountId: params.accountId,
+            registeredSlotDelta: replacement?.retiredLivePredecessor ? 0 : 1,
+            env: await readHomeEffectiveEnv({ tx }),
+            now: await readTransactionDatabaseTime(tx),
+        });
+        if (!machineCap.ok) {
+            throw new MachineRegistrationLimitError(
+                machineCap.error === "plan_config_unavailable" ? "plan_config_unavailable" : "registered_persistent_machines_limit",
+                machineCap.limit,
+                machineCap.current,
+            );
+        }
+    }
 
     if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.signInId);
     await assertMachineInstallationSignInBoundInTx(tx, machine.id, requiredSignInId);
@@ -483,7 +487,7 @@ export async function createMachineWithInstallationIdentityInTx(
         });
     });
 
-    return { machine: { ...machine, managedResource: enrolled.managedResource }, machineReplacement };
+    return { machine: { ...machine, managedResource: enrolled.managedResource }, machineReplacement: replacement?.result ?? null };
 }
 
 export type RevokeMachineInTxResult =
@@ -514,7 +518,7 @@ export async function revokeMachineInTx(
     const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
         && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
-    // Open turns end with their computer, as when the Home deletes it. A temporary Runner is revoked by its own Session's
+    // Unfinished Sessions end with their computer, as when the Home deletes it. A temporary Runner is revoked by its own Session's
     // end, an App's Machine holds no Session, and a replaced Machine's Sessions go on at its successor.
     const endsSessionsOfHomeId = isPersistentMachine(machine) && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId
         ? await readCurrentServerIdentityId(process.env, tx) ?? undefined : undefined;
@@ -537,7 +541,7 @@ export async function revokeMachineInTx(
                 machineId: params.machineId,
             });
             if (endsSessionsOfHomeId !== undefined) await closeInstalledMachinePublishersInTx(fencedTx, {
-                homeId: endsSessionsOfHomeId, machineId: params.machineId, deleted: true, openTurnsOnly: true,
+                homeId: endsSessionsOfHomeId, machineId: params.machineId, deleted: true, unfinishedOnly: true,
                 requestId: `machine-removed:${params.machineId}` });
             updated = await fencedTx.machine.update({
                 where: {
@@ -548,6 +552,13 @@ export async function revokeMachineInTx(
                 },
                 data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
             }).then(decodeMachineStoredContent);
+            const withdrawn = await fencedTx.machineRepairCredential.deleteMany({ where: { machineId: params.machineId } });
+            const { deleteManagedRepairHomeMonitorInTx } = await import('@/app/workers/homeMonitorPlacement');
+            await deleteManagedRepairHomeMonitorInTx(fencedTx, params.accountId, params.machineId);
+            if (withdrawn.count > 0) {
+                const { eraseManagedRepairReturnsInTx } = await import('./machineAutomaticRestart');
+                await eraseManagedRepairReturnsInTx(fencedTx, params.accountId, [params.machineId]);
+            }
             await endMachineUsageLimitWaitsInTx(fencedTx, params.machineId);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {

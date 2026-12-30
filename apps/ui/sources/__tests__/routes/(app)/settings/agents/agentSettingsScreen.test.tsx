@@ -832,7 +832,6 @@ vi.mock('@happier-dev/agents', async (importOriginal) => {
     const actual: any = await importOriginal();
     return {
         ...actual,
-        getAgentAdvancedModeCapabilities: () => ({ supportsRuntimeModeSwitch: false }),
         getAgentCliRuntimeSpec: () => ({
             id: 'codex',
             binaryName: 'codex',

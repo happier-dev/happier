@@ -1,6 +1,6 @@
 import type { PDFPageProxy } from 'pdfjs-dist';
 import type { PdfFindMatch } from './pdfFindModel';
-import { anchorPdfZoom, clampPdfScale, PDF_ZOOM_MIN, resolvePdfCanvasSize, resolvePdfDoubleTapZoom, type PdfZoom } from './pdfZoom';
+import { anchorPdfZoom, clampPdfScale, PDF_ZOOM_MAX, PDF_ZOOM_MIN, PDF_ZOOM_PRESETS, resolvePdfCanvasSize, resolvePdfDoubleTapZoom, type PdfZoom } from './pdfZoom';
 import { attachPdfTouchZoom, type PdfTouchPoint } from './pdfTouchZoom';
 import { attachWheelZoom } from '../zoom/wheelZoom';
 import type { PdfViewPosition } from './pdfViewPosition';
@@ -207,6 +207,7 @@ export function createPdfCanvasViewer(input: Readonly<{
             const painting = slot.task.promise.catch(error => { if (!disposed && slot.active === identity) input.onError?.(error); });
             if (input.createTextLayer) {
                 const layer = container.ownerDocument.createElement('div'); layer.className = 'textLayer pdf-text-layer';
+                layer.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit));
                 slot.element.append(layer);
                 const text = await input.createTextLayer(page, viewport, layer);
                 if (disposed || slot.active !== identity) { text.cancel(); return; }
@@ -266,6 +267,7 @@ export function createPdfCanvasViewer(input: Readonly<{
         if (!settles) input.onLocationChange?.(position());
     }, { signal: listeners.signal, passive: true });
     if (settles) container.addEventListener('scrollend', () => input.onLocationChange?.(position()), { signal: listeners.signal, passive: true });
+    const boundedScale = (candidate: number) => clampPdfScale(candidate, input.fitScale?.() ?? PDF_ZOOM_MIN);
     const viewer = {
         ready,
         getViewPosition: position,
@@ -286,6 +288,14 @@ export function createPdfCanvasViewer(input: Readonly<{
             const scroll = anchorPdfZoom({ scrollLeft, scrollTop, pointerX: anchor.x, pointerY: anchor.y, ratio,
                 before, after: { left: anchored?.offsetLeft ?? 0, top: anchored?.offsetTop ?? 0 } });
             container.scrollLeft = scroll.left; container.scrollTop = scroll.top;
+        },
+        stepZoom(direction: -1 | 1) {
+            if (disposed) return;
+            const presets = PDF_ZOOM_PRESETS.filter(preset => direction === 1 ? preset > scale : preset < scale);
+            const next = boundedScale(direction === 1 ? presets[0] ?? PDF_ZOOM_MAX : presets[presets.length - 1] ?? 0);
+            if (next === scale) return;
+            viewer.setScale(next);
+            input.onScaleChange?.(next, next);
         },
         setFindMatches(next: readonly PdfFindMatch[], current: PdfFindMatch | null) {
             const previousCurrent = currentMatch;
@@ -323,14 +333,14 @@ export function createPdfCanvasViewer(input: Readonly<{
     };
     const removeWheel = attachWheelZoom(container, { plainWheel: () => 'pass', onPan: () => {},
         onZoom: (factor, focal) => {
-            const next = scale * factor;
+            const next = boundedScale(scale * factor);
+            if (next === scale) return;
             viewer.setScale(next, { x: focal.x + container.clientWidth / 2, y: focal.y + container.clientHeight / 2 });
             input.onScaleChange?.(next, next);
         },
     });
     // A pinch moves the pages with a transform about its focal point and re-renders once at the settled scale.
     const clearPinch = () => { for (const slot of slots) { slot.element.style.transform = ''; slot.element.style.transformOrigin = ''; } };
-    const pinchTarget = (factor: number) => clampPdfScale(scale * factor, input.fitScale?.() ?? PDF_ZOOM_MIN);
     const settle = (next: number, zoom: PdfZoom, focal: PdfTouchPoint) => {
         clearPinch();
         if (disposed || Math.abs(next / scale - 1) < 0.005) return;
@@ -339,14 +349,14 @@ export function createPdfCanvasViewer(input: Readonly<{
     };
     const removeTouch = attachPdfTouchZoom(container, {
         onPinch: (factor, focal) => {
-            const shown = pinchTarget(factor) / scale;
+            const shown = boundedScale(scale * factor) / scale;
             for (const slot of slots) {
                 if (!slot.visible) continue;
                 slot.element.style.transformOrigin = `${container.scrollLeft + focal.x - slot.element.offsetLeft}px ${container.scrollTop + focal.y - slot.element.offsetTop}px`;
                 slot.element.style.transform = `scale(${shown})`;
             }
         },
-        onPinchEnd: (factor, focal) => { const next = pinchTarget(factor); settle(next, next, focal); },
+        onPinchEnd: (factor, focal) => { const next = boundedScale(scale * factor); settle(next, next, focal); },
         onPinchCancel: clearPinch,
         onDoubleTap: focal => {
             const fit = input.fitScale?.();

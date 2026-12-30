@@ -302,7 +302,13 @@ describe('SCM pull-request protocol contracts', () => {
       base: 'main',
       featureBranch: 'feature\n--upload-pack=evil',
     }).success).toBe(false);
-    for (const filePath of [':', ':(top)*', '.', './', '../src/a.ts']) {
+    expect(readProtocolSchema('ScmPullRequestRunStackedRequestSchema').parse({
+      action: 'commitPushAndOpenOrReuse',
+      base: 'main',
+      featureBranch: 'feature/scm-pr',
+      filePaths: [':', ':(top)*'],
+    })).toMatchObject({ filePaths: [':', ':(top)*'] });
+    for (const filePath of ['.', './', '../src/a.ts']) {
       expect(readProtocolSchema('ScmPullRequestRunStackedRequestSchema').safeParse({
         cwd: '/repo',
         action: 'commitPushAndOpenOrReuse',

@@ -1,4 +1,4 @@
-import { join, dirname } from 'node:path';
+import { join, dirname, win32 } from 'node:path';
 import * as fs from 'node:fs';
 
 import type { SpawnSyncReturns } from 'node:child_process';
@@ -627,24 +627,20 @@ describe('happier service list --json', () => {
 
         const childProcess = await import('node:child_process');
         const spawnSyncMock = vi.mocked(childProcess.spawnSync);
+        const taskName = win32.basename(paths.taskName ?? '');
         spawnSyncMock.mockImplementation(((cmd: string, args?: readonly string[]) => {
           const argv = Array.isArray(args) ? args.map((a) => String(a ?? '')) : [];
           if (cmd === 'powershell.exe' && argv.some((arg) => arg.includes('.GetFolder("\\Happier")'))) {
             return { pid: 0, output: [], stdout: '[]', stderr: '', status: 0, signal: null } satisfies SpawnSyncReturns<string>;
           }
           if (
-            cmd === 'schtasks'
-            && argv[0] === '/Query'
-            && argv[1] === '/TN'
-            && argv[2] === paths.taskName
-            && argv[3] === '/FO'
-            && argv[4] === 'LIST'
-            && argv[5] === '/V'
+            cmd === 'powershell.exe'
+            && argv.some((arg) => arg.includes('Get-ScheduledTask ') && arg.includes(`$taskNames = @("${taskName}")`))
           ) {
             return {
               pid: 0,
               output: [],
-              stdout: 'Status: Running\nScheduled Task State: Enabled\n',
+              stdout: JSON.stringify([{ taskName, status: { exists: true, enabled: true, stateValue: 4, stateLabel: 'Wird ausgeführt' } }]),
               stderr: '',
               status: 0,
               signal: null,

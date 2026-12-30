@@ -4,6 +4,7 @@ import {
     markExternalSessionAttentionUnreadV1,
     markExternalSessionAttentionViewedV1,
     type ExternalSessionObservedProgress,
+    type ExternalSessionReadPosition,
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -27,11 +28,14 @@ export function updateMetadataWithObservedExternalSessionProgress(
     };
 }
 
-export function updateMetadataWithViewedExternalSessionProgress(metadata: Metadata): Metadata {
+export function updateMetadataWithViewedExternalSessionProgress(
+    metadata: Metadata,
+    shown?: ExternalSessionReadPosition | null,
+): Metadata {
     const attention = readExternalSessionAttention(metadata);
     if (!attention) return metadata;
 
-    const nextAttention = markExternalSessionAttentionViewedV1(attention);
+    const nextAttention = markExternalSessionAttentionViewedV1(attention, shown);
     if (nextAttention === attention) return metadata;
 
     return {

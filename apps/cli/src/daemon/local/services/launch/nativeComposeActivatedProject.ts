@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { createNativeComposeGenerationProof } from './nativeComposeGeneration';
-import type { NativeComposeActivatedProject, NativeComposeProjectRender } from './nativeComposeLifecycle';
+import type { NativeComposeActivatedProject, NativeComposeActivatedServiceFacts, NativeComposeProjectRender } from './nativeComposeLifecycle';
 
 type Generation = Awaited<ReturnType<ReturnType<typeof createNativeComposeGenerationProof>['inspect']>>;
 const unavailable = (): never => { throw new PluginError({ code: 'native_failed', message: 'Native Compose generation is unavailable',
@@ -12,16 +12,16 @@ const unavailable = (): never => { throw new PluginError({ code: 'native_failed'
 export function createNativeComposeActivatedProject(input: Readonly<{
     current: NativeComposeProjectRender; composeArgs: readonly string[];
     generation: Generation; launch: HostAuthorizedPluginExecLaunch; prefix: readonly string[];
+    copiesUnavailable(service: string): NativeComposeActivatedServiceFacts['configuration']['copiesUnavailable'];
     durableData?: 'present' | 'absent';
-    removalInventory: NativeComposeActivatedProject['removalInventory'];
+    removalInventory(generation: Generation): ReturnType<NativeComposeActivatedProject['removalInventory']>;
     release(): Promise<void>;
-    retire: NativeComposeActivatedProject['retire'];
+    retire(request: Parameters<NativeComposeActivatedProject['retire']>[0], generation: Generation): Promise<void>;
     releaseObsoleteNetworks: NativeComposeActivatedProject['releaseObsoleteNetworks'];
-}>): NativeComposeActivatedProject {
-    const { current, generation, launch, prefix } = input;
-    const serviceFacts = new Map(current.services.map((service, index) => [service, {
-        configuration: current.review.services[index]!, containerImages: generation.serviceContainerImages.get(service)!,
-    }]));
+}>): NativeComposeActivatedProject & Readonly<{ updateObservation(proof: Generation): void }> {
+    const { current, launch, prefix } = input;
+    let generation = input.generation;
+    const configurations = new Map(current.review.services.map(service => [service.name, service]));
     let references = 1;
     let initialReleased = false;
     let released = false;
@@ -32,14 +32,17 @@ export function createNativeComposeActivatedProject(input: Readonly<{
         await input.release();
     };
     return {
-        composeArgs: input.composeArgs, services: current.services, health: generation.health,
+        composeArgs: input.composeArgs, services: current.services,
+        get health() { return generation.health; },
+        updateObservation(proof) { generation = proof; },
+        ...(generation.notStarted.length ? { notStarted: generation.notStarted } : {}),
         ...(input.durableData ? { durableData: input.durableData } : {}),
-        removalInventory: input.removalInventory,
+        removalInventory: () => input.removalInventory(generation),
         routingGeneration() {
             return { environmentInstanceId: current.environmentInstanceId, engineId: current.engineId,
                 projectName: current.projectName, admissionProjectName: current.admissionProjectName, services: generation.routingServices() };
         },
-        retire: input.retire,
+        retire: request => input.retire(request, generation),
         releaseObsoleteNetworks: input.releaseObsoleteNetworks,
         nativeIdsForService(service) {
             const ids = generation.serviceNativeIds.get(service);
@@ -47,9 +50,11 @@ export function createNativeComposeActivatedProject(input: Readonly<{
             return ids;
         },
         nativeFactsForService(service) {
-            const facts = serviceFacts.get(service);
-            if (released || !facts) return unavailable();
-            return facts;
+            const configuration = configurations.get(service);
+            const containerImages = generation.serviceContainerImages.get(service);
+            if (released || !configuration || !containerImages) return unavailable();
+            const copiesUnavailable = input.copiesUnavailable(service);
+            return { configuration: copiesUnavailable ? { ...configuration, copiesUnavailable } : configuration, containerImages };
         },
         isCurrent: () => !released,
         authorizeServiceObserver() {

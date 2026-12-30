@@ -30,6 +30,7 @@ export async function prepareWorkspaceSyncSeedExport(params: Readonly<{
 export async function publishWorkspaceSyncFileList(params: Readonly<{
   lifecycle: Pick<DirectTransferServerLifecycle, 'publishTransferWhenReady'>;
   operationId: string;
+  recipientPublicKeyBase64?: string;
   prepared: Readonly<{ payloadSource: TransferPayloadSource; onDemandScope: DirectPeerOnDemandTransferScope }>;
 }>): Promise<WorkspaceSyncFileListPublication> {
   const payloadSource = await storeFileList(params.prepared.payloadSource);
@@ -38,6 +39,7 @@ export async function publishWorkspaceSyncFileList(params: Readonly<{
       transferId: params.operationId,
       payloadSource,
       onDemandScope: params.prepared.onDemandScope,
+      ...(params.recipientPublicKeyBase64 === undefined ? {} : { recipientPublicKeyBase64: params.recipientPublicKeyBase64 }),
     });
     return {
       transferId: published.transferId,

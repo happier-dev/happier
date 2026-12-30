@@ -23,6 +23,8 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { createSocketRoomDiscoveryHarness } from '../../testkit/socketHarness';
 import { getMachineSocketRoom, getSignInRevocationSocketRoom } from '@/app/api/socketRooms';
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { registerAccountEncryptionMigrateRoutes } from "../account/registerAccountEncryptionMigrateRoutes";
 import { machinesRoutes } from "./machinesRoutes";
 import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.composed.testkit';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
@@ -56,15 +58,15 @@ describe("machinesRoutes machine replacement", () => {
     });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1", dataEncryptionKey: string | null = null) {
-        const payload = { version: 1 as const, installationId, machineId: "m2", accountId,
+    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1", dataEncryptionKey: string | null = null, machineId = "m2") {
+        const payload = { version: 1 as const, installationId, machineId, accountId,
             contentPublicKeyFingerprint: fingerprint, ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {}) };
-        return { id: "m2", metadata: "new-meta", dataEncryptionKey, installationId: payload.installationId,
+        return { id: machineId, metadata: "new-meta", dataEncryptionKey, installationId: payload.installationId,
             installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
             installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
             ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" } : {}) };
     }
-    async function invoke(payload: unknown, options: { method?: "POST" | "DELETE"; path?: string; legacy?: boolean } = {}) {
+    async function invoke(payload: unknown, options: { method?: "POST" | "DELETE"; path?: string; legacy?: boolean; token?: string } = {}) {
         let result!: { statusCode: number; body: string; json: () => unknown };
         await withAuthenticatedTestApp(app => {
             app.decorate('machineDaemonPresence', createSocketRoomDiscoveryHarness(async room => [...connectedMachines]
@@ -73,11 +75,11 @@ describe("machinesRoutes machine replacement", () => {
             machinesRoutes(app);
         }, async app => {
             const response = await app.inject({ method: options.method ?? "POST", url: options.path ?? "/v1/machines", headers: {
-                "x-test-user-id": accountId,
+                ...(options.token ? { authorization: `Bearer ${options.token}` } : { "x-test-user-id": accountId }),
                 ...(options.legacy ? {} : buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)),
             }, ...(payload === undefined ? {} : { payload }) });
             result = { statusCode: response.statusCode, body: response.body, json: () => response.json() };
-        });
+        }, { authentication: options.token ? "real" : undefined });
         return result;
     }
     async function readyReplacement(plain = false, connected = true) {
@@ -403,7 +405,7 @@ describe("machinesRoutes machine replacement", () => {
             tx, accountId, replacesMachineId: "m1", replacementMachineId: "m2",
             signInId: session, reason: "credentials_moved",
         }));
-        expect(replaced).toMatchObject({ status: "applied" });
+        expect(replaced?.result).toMatchObject({ status: "applied" });
         expect(await db.machine.findUniqueOrThrow({ where: { signInId: session }, select: { id: true } }))
             .toEqual({ id: "m1" });
     });
@@ -457,6 +459,76 @@ describe("machinesRoutes machine replacement", () => {
             status: "skipped", replacesMachineId: "missing-old", reason: "old_machine_not_found",
         } });
         expect(await db.machine.findUnique({ where: { id: "m2" } })).not.toBeNull();
+    });
+
+    function enforceMachineCap(limit: number) {
+        process.env.HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX = String(limit);
+        process.env.HAPPIER_PLANS__MACHINES_ROLLOUT_MODE = "enforce";
+    }
+
+    it("charges a slot when signed registration skips the predecessor", async () => {
+        enforceMachineCap(1);
+        const predecessorPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: "m1" }, data: { contentPublicKeyFingerprint: predecessorPin } });
+        const refused = await invoke(proposal("m1"), { token: await signedCredential("terminal") });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: "registered_persistent_machines_limit", limit: 1, current: 1 });
+        expect(await db.machine.count({ where: { id: "m2" } })).toBe(0);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { replacedByMachineId: true } }))
+            .toEqual({ replacedByMachineId: null });
+    });
+
+    it("allows a signed replacement at the cap and a skipped replacement below it", async () => {
+        enforceMachineCap(1);
+        const replaced = await invoke(proposal("m1"), { token: await signedCredential("terminal") });
+        expect(replaced.statusCode, replaced.body).toBe(200);
+        expect(replaced.json()).toMatchObject({ machineReplacement: { status: "applied", replacesMachineId: "m1" } });
+        const live = () => db.machine.findMany({ where: { accountId, kind: "persistent", revokedAt: null, replacedByMachineId: null },
+            select: { id: true }, orderBy: { id: "asc" } });
+        expect(await live()).toEqual([{ id: "m2" }]);
+
+        enforceMachineCap(2);
+        const predecessorPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: "m2" }, data: { contentPublicKeyFingerprint: predecessorPin } });
+        const skipped = await invoke(proposal("m2", installation, "install-1", null, "m3"), { token: await signedCredential("terminal") });
+        expect(skipped.statusCode, skipped.body).toBe(200);
+        expect(skipped.json()).toMatchObject({ machineReplacement: {
+            status: "skipped", replacesMachineId: "m2", reason: "content_public_key_fingerprint_mismatch",
+        } });
+        expect(await live()).toEqual([{ id: "m2" }, { id: "m3" }]);
+    });
+
+    it("allows a signed replacement with a limit of zero and still refuses another Machine", async () => {
+        enforceMachineCap(0);
+        const replaced = await invoke(proposal("m1"), { token: await signedCredential("terminal") });
+        expect.soft(replaced.statusCode, replaced.body).toBe(200);
+        expect.soft(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { replacedByMachineId: true } }))
+            .toEqual({ replacedByMachineId: "m2" });
+
+        const incumbent = replaced.statusCode === 200 ? "m2" : "m1";
+        const predecessorPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: incumbent }, data: { contentPublicKeyFingerprint: predecessorPin } });
+        const refused = await invoke(proposal(incumbent, installation, "install-1", null, "m3"), { token: await signedCredential("terminal") });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toMatchObject({ error: "registered_persistent_machines_limit", limit: 0 });
+        expect(await db.machine.count({ where: { id: "m3" } })).toBe(0);
+    });
+
+    it("admits only one of two simultaneous registrations for the last slot", async () => {
+        enforceMachineCap(2);
+        const first = await signedCredential("terminal");
+        const second = await signedCredential("terminal");
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const register = (id: string, token: string) => app.inject({
+                method: "POST", url: "/v1/machines", headers: { authorization: `Bearer ${token}` },
+                payload: proposal(undefined, installation, "install-1", null, id),
+            });
+            const responses = await Promise.all([register("m2", first), register("m3", second)]);
+            expect(responses.map(response => response.statusCode).sort()).toEqual([200, 403]);
+            const accepted = responses.find(response => response.statusCode === 200)!.json().machine.id;
+            expect(await db.machine.findMany({ where: { accountId }, select: { id: true }, orderBy: { id: "asc" } }))
+                .toEqual([{ id: "m1" }, { id: accepted }]);
+        }, { authentication: "real" });
     });
 
     it.each([
@@ -584,6 +656,87 @@ describe("machinesRoutes machine replacement", () => {
         expect(undo.statusCode, undo.body).toBe(200);
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toMatchObject({ replacedByMachineId: null,
             replacedAt: null, replacementReason: null, replacementSource: null, replacementActorUserId: null });
+    });
+
+    it("keeps the predecessor replaced after Account encryption conversion and allows a fresh connection", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+        });
+        await readyReplacement();
+        const path = "/v1/machines/m1/replacement";
+        const replace = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path });
+        expect(replace.statusCode, replace.body).toBe(200);
+
+        const predecessor = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+        const successor = await db.machine.findUniqueOrThrow({ where: { id: "m2" } });
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        await withAuthenticatedTestApp(registerAccountEncryptionMigrateRoutes, async app => {
+            const conversion = await app.inject({
+                method: "POST",
+                url: "/v1/account/encryption/migrate",
+                headers: { "x-test-user-id": accountId },
+                payload: {
+                    toMode: "plain",
+                    expectedAccountVersion: account.seq,
+                    expectedSigningKeyFingerprint: signingKeyFingerprint,
+                    expectedContentKeyFingerprint: contentKeyFingerprint,
+                    expectedSettingsVersion: account.settingsVersion,
+                    settingsContent: null,
+                    connectedServices: { action: "assert_empty" },
+                    automations: { action: "assert_empty" },
+                    machines: { action: "migrate", items: [{
+                        machineId: successor.id,
+                        expectedMetadataVersion: successor.metadataVersion,
+                        expectedDaemonStateVersion: successor.daemonStateVersion,
+                        expectedDataEncryptionKey: null,
+                        metadata: encodePlainMachineStoredContent({ host: "new" }),
+                        daemonState: null,
+                        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                        contentPublicKeyFingerprint: null,
+                    }] },
+                    todos: { action: "assert_empty" },
+                    artifacts: { action: "assert_empty" },
+                    sessions: { action: "assert_empty" },
+                    reviewComments: { action: "assert_empty" },
+                    sessionOrganization: { action: "assert_empty" },
+                    pets: { action: "assert_empty" },
+                },
+            });
+            expect(conversion.statusCode, conversion.body).toBe(200);
+        });
+        expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode).toBe("plain");
+
+        const undo = await invoke(undefined, { method: "DELETE", path });
+        expect(undo.statusCode, undo.body).toBe(409);
+        expect(undo.json()).toEqual({ error: "machine_storage_mode_mismatch" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: predecessor.id } })).toEqual(predecessor);
+
+        const terminal = await signedCredential("terminal");
+        const freshKey = tweetnacl.sign.keyPair();
+        const freshInstallation = { version: 1 as const, machineId: "m3", accountId,
+            installationId: "fresh-installation", contentPublicKeyFingerprint: fingerprint };
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const registration = await app.inject({
+                method: "POST",
+                url: "/v1/machines",
+                headers: { authorization: `Bearer ${terminal}`,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+                payload: {
+                    id: freshInstallation.machineId,
+                    metadata: encodePlainMachineStoredContent({ host: "old" }),
+                    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    installationId: freshInstallation.installationId,
+                    installationPublicKey: Buffer.from(freshKey.publicKey).toString("base64url"),
+                    contentPublicKeyFingerprint: freshInstallation.contentPublicKeyFingerprint,
+                    installationProof: signMachineInstallationProof({ payload: freshInstallation, privateKey: freshKey.secretKey }),
+                },
+            });
+            expect(registration.statusCode, registration.body).toBe(200);
+            expect(registration.json()).toMatchObject({ machine: { id: "m3", replacedByMachineId: null } });
+        }, { authentication: "real" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: predecessor.id } })).toEqual(predecessor);
     });
 
     it("refuses manual replacement when recent durable activity has no connected daemon", async () => {

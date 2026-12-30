@@ -134,7 +134,6 @@ export async function readTeamInvitationPostAuthContinuationInTx(
 ): Promise<Readonly<{
     stored: z.infer<typeof storedPostAuthContinuationSchema>;
     value: string;
-    now: Date;
 }> | null> {
     const now = await readTransactionDatabaseTime(tx);
     const row = await tx.repeatKey.findUnique({
@@ -142,7 +141,7 @@ export async function readTeamInvitationPostAuthContinuationInTx(
             key: input.continuation.reference,
             expiresAt: { gt: now },
         },
-        select: { value: true, expiresAt: true },
+        select: { value: true },
     });
     if (!row) return null;
     let decoded: unknown;
@@ -157,10 +156,10 @@ export async function readTeamInvitationPostAuthContinuationInTx(
         || stored.data.teamId !== input.continuation.teamId) {
         return null;
     }
-    return { stored: stored.data, value: row.value, now };
+    return { stored: stored.data, value: row.value };
 }
 
-/** Consume the finalizer's same-row continuation through the invitation owner. */
+/** Use the finalizer's exact invitation reference through the invitation owner. */
 export async function acceptTeamInvitationPostAuthContinuationInTx(
     tx: Tx,
     input: Readonly<{
@@ -171,17 +170,17 @@ export async function acceptTeamInvitationPostAuthContinuationInTx(
     await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.continuation.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamMembership", teamId: input.continuation.teamId } });
     const row = await readTeamInvitationPostAuthContinuationInTx(tx, input);
     if (!row) return { outcome: "not_found" };
-    const consumed = await tx.repeatKey.deleteMany({
-        where: {
-            key: input.continuation.reference,
-            value: row.value,
-            expiresAt: { gt: row.now },
-        },
-    });
-    if (consumed.count !== 1) return { outcome: "not_found" };
-    return await acceptTeamInvitationAdmissionReferenceInTx(tx, {
+    const result = await acceptTeamInvitationAdmissionReferenceInTx(tx, {
         invitationId: row.stored.invitationId,
         tokenHash: row.stored.tokenHash,
         accountId: input.accountId,
     });
+    // The invitation has its own atomic consume. Keep its Account-bound reference
+    // so reopening can read the current seat or membership after a lost Join answer.
+    if (result.outcome !== "joined" && result.outcome !== "seat_pending" && result.outcome !== "used" && result.outcome !== "already_member") {
+        await tx.repeatKey.deleteMany({
+            where: { key: input.continuation.reference, value: row.value },
+        });
+    }
+    return result;
 }

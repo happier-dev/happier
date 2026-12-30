@@ -76,6 +76,7 @@ it('filters by source-confirmed readiness and keeps unreadable blockers out of R
         ['blocked', { ready: false, reason: 'blocker_not_terminal' }],
         ['released', { ready: false, reason: 'task_claimed' }],
         ['later-claim', { ready: false, reason: 'task_claimed' }],
+        ['paused', { ready: false, reason: 'on_hold', taskId: 'job', hold: { at: 1, by: { kind: 'person', accountId: 'owner' } } }],
         ['unknown', undefined],
     ] as const;
     const rows = observations.map(([entryId, taskReadiness]) => ({
@@ -84,17 +85,19 @@ it('filters by source-confirmed readiness and keeps unreadable blockers out of R
     }));
     const releasedClaimVersions = Object.fromEntries(rows.filter(({ entryRef }) => entryRef.entryId !== 'ready')
         .map(({ entryRef }) => [triageEntryRowKey(entryRef), entryRef.entryId === 'later-claim' ? 1 : 2]));
-    for (const [ready, expected] of [[true, ['ready', 'released']], [false, ['blocked', 'later-claim', 'unreadable']]] as const) {
+    for (const [ready, expected] of [[true, ['ready']], [false, ['blocked', 'later-claim', 'paused', 'released', 'unreadable']]] as const) {
         const filters = TriageListFilterSelectionV1Schema.parse({ ...TRIAGE_LIST_NO_FILTERS_V1, ready });
-        expect(fold({ observations: rows, lens: { filters, releasedClaimVersions } }).rows.map(row => row.entryRef.entryId).sort())
+        const lens = { filters, releasedClaimVersions };
+        expect(fold({ observations: rows, lens }).rows.map(row => row.entryRef.entryId).sort())
             .toEqual(expected);
     }
     const filters = { ...TRIAGE_LIST_NO_FILTERS_V1, ready: true };
-    const window = fold({ observations: rows, lens: { filters, releasedClaimVersions, limit: 1 } });
+    const lens = { filters, releasedClaimVersions, limit: 1 };
+    const window = fold({ observations: rows, lens });
     expect(window.rows).toHaveLength(1);
-    expect(window.notReadyReasonCounts).toEqual({ blocker_not_terminal: 1, blocker_unreadable: 1 });
+    expect(window.notReadyReasonCounts).toEqual({ blocker_not_terminal: 1, blocker_unreadable: 1, on_hold: 1 });
     const narrowed = fold({ observations: rows, lens: { filters: { ...filters, labels: ['unmatched'] } } });
-    expect(narrowed.notReadyReasonCounts).toEqual({ blocker_not_terminal: 0, blocker_unreadable: 0 });
+    expect(narrowed.notReadyReasonCounts).toEqual({ blocker_not_terminal: 0, blocker_unreadable: 0, on_hold: 0 });
 });
 
 function present(input: Readonly<{
@@ -397,8 +400,10 @@ describe('the content winner of one folded entry', () => {
         if (before === undefined) throw new Error('fixture row missing');
         expect(before.attention?.reasonLabel).toBe('Review requested');
 
-        // The exact read states the entry's revision and no viewer facts: only a scan learns those.
-        const read = present({ sourceInstanceId: INSTANCE[0] ?? '', observedAtMs: 2_000, title: 'Asked of you' });
+        // The exact read states the entry's revision and no involvement: only a scan learns that. It does know its account.
+        const answered = present({ sourceInstanceId: INSTANCE[0] ?? '', observedAtMs: 2_000, title: 'Asked of you' });
+        if (answered.outcome.kind !== 'present') throw new Error('fixture read missing');
+        const read = { ...answered, outcome: { ...answered.outcome, viewer: { ...answered.outcome.viewer, accountName: '@leeroy' } } };
         const kept = foldTriagePostMutationObservation({
             row: before,
             observation: read,
@@ -407,6 +412,7 @@ describe('the content winner of one folded entry', () => {
             keepViewerFacts: true,
         });
         expect(kept?.attention?.reasonLabel).toBe('Review requested');
+        expect(kept?.content?.outcome.viewer.accountName).toBe('@leeroy');
 
         // After a press the same read is the new truth: the request may be gone.
         const pressed = foldTriagePostMutationObservation({

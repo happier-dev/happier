@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
 
-import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+import { createDaemonPluginDevelopmentRootsOwner, type DaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import {
     createPluginReloadController,
     type PluginReloadController,
@@ -99,13 +99,14 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
     happyHomeDir?: string;
     controller?: PluginReloadController;
     runtimeOptions?: RuntimeOptions;
+    developmentRoots?: DaemonPluginDevelopmentRootsOwner;
 }> = {}): Promise<AdmittedPluginRuntimeFixture> {
     const ownsHome = params.happyHomeDir === undefined;
     const happyHomeDir = params.happyHomeDir
         ?? await mkdtemp(join(tmpdir(), 'happier-admitted-plugin-runtime-'));
     const controller = params.controller ?? createPluginReloadController({ happyHomeDir });
     const ownsController = params.controller === undefined;
-    const developmentRoots = createDaemonPluginDevelopmentRootsOwner({
+    const developmentRoots = params.developmentRoots ?? createDaemonPluginDevelopmentRootsOwner({
         happyHomeDir,
         // These fixtures consume product-build membership for exact first-party
         // roots; they do not discover or adopt user development source changes.
@@ -240,6 +241,7 @@ export async function createAuthoredAdmittedPluginRuntimeFixture(params: Readonl
     happyHomeDir?: string;
     controller?: PluginReloadController;
     runtimeOptions?: RuntimeOptions;
+    developmentRoots?: DaemonPluginDevelopmentRootsOwner;
     /** Project an isolated declaration universe after these physical plugins are seeded. */
     resolveContributes?(happyHomeDir: string): Promise<NonNullable<RuntimeOptions['contributes']>>;
     /** Omit the explicit plugin scope to exercise normal demand-only startup. */
@@ -312,6 +314,7 @@ export async function createAuthoredAdmittedPluginRuntimeFixture(params: Readonl
         runtime = await createAdmittedPluginRuntimeFixture({
             happyHomeDir,
             ...(params.controller ? { controller: params.controller } : {}),
+            developmentRoots: params.developmentRoots,
             runtimeOptions: {
                 ...params.runtimeOptions,
                 ...(params.resolveContributes ? {

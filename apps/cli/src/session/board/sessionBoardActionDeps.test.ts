@@ -19,6 +19,7 @@ import {
   type ExternalActionExecutionAuthorizationV1,
   type PluginInputTypeContributionV1,
 } from '@happier-dev/protocol';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import tweetnacl from 'tweetnacl';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -743,6 +744,7 @@ describe('CLI Board Action family', () => {
     Object.assign(deps, createCliWidgetDefinitionActionDepsV1({ accountId: 'account', getDeps: () => deps,
       readCandidates: async () => [], transport: {
         read: async id => artifacts.get(id) ?? null,
+        readHeader: async id => artifacts.get(id) ?? null,
         list: async () => ({ items: [] }),
         create: async args => {
           const row = { artifactId: args.artifactId, ownerAccountId: 'account', header: args.header, body: args.body,
@@ -804,8 +806,10 @@ describe('CLI Board Action family', () => {
     } }));
     app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
     let committed: unknown;
+    let authorityCeiling: unknown;
     app.put('/v2/sessions/session-one/board', async request => {
       committed = request.body;
+      authorityCeiling = request.headers[AUTHORITY_CEILING_HEADER_V1];
       return { operation: 'upsert_item', itemId: 'copied-visual', outcome: 'created', itemRevision: revision };
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
@@ -822,6 +826,38 @@ describe('CLI Board Action family', () => {
       ...sourceItem, destination: 'transcript',
     } } });
     expect(sourceItem.destination).toBe('board');
+    expect(authorityCeiling).toBe('account_automation');
+  });
+  it('sends an automation ceiling when an approved Board write is replayed as a present person', async () => {
+    const actionId = 'session.board.item.upsert';
+    app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
+    let ceiling: unknown;
+    app.put('/v2/sessions/session-one/board', async request => {
+      ceiling = request.headers[AUTHORITY_CEILING_HEADER_V1];
+      return { operation: 'upsert_item', itemId: 'approved-item', outcome: 'created', itemRevision: revision };
+    });
+    let approval: ApprovalRequest | null = null;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
+        serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'board-approval' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {},
+      callerSurfacePolicies: { foreign_session_html: { [actionId]: 'ask_first' } } });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home-a', serverIdentityId: 'home-a', runtimeAccountId: 'editor', defaultSessionId: 'session-one', actionsSettings } as const;
+    expect(await executor.execute(actionId, { sessionId: 'session-one', itemId: 'approved-item', expectedItemRevision: null,
+      destination: 'transcript', item: { ...item, destination: 'transcript' },
+    }, { ...context, actionRequestId: 'button', callerSurface: 'foreign_session_html', agentAuthoredContent: true }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'board-approval' } });
+    expect(await executor.execute('approval.request.decide', { artifactId: 'board-approval', decision: 'approve' },
+      { ...context, actionRequestId: 'approve-button' }))
+      .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(ceiling).toBe('account_automation');
   });
   it.each([['owner', undefined], ['edit', true]] as const)('stores whose item a copy from a Session with %s access is', async (level, fromAnotherPerson) => {
     app.get('/v2/sessions/source-session', async () => ({ session: { ...rawSession, id: 'source-session', effectiveAccess: { ...rawSession.effectiveAccess, level } } }));
@@ -1581,6 +1617,45 @@ describe('CLI Board Action family', () => {
         reason: 'sessions_board_endpoint_missing',
       },
     });
+  });
+  it.each([1, 10])('reuses the mixed Session Board inventory for %i widgets and keeps public inventory summary-only', async count => {
+    const ids = Array.from({ length: count }, (_, index) => `status-${index}`);
+    const widgets = ids.map(id => ({ ...installed, source: { ...installed.source, instance: { ...installed.source.instance, id } } }));
+    const record = (kind: 'item.v1' | 'layout.v1', localId: string, value: unknown) => ({
+      id: `row-${localId}`, address: { owner: 'host', namespace: 'surface', kind, localId },
+      content: { t: 'plain', v: value }, revision, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+    });
+    const rows = new Map(ids.map((id, index) => [id, record('item.v1', id, widgets[index])]));
+    rows.set('note', record('item.v1', 'note', item));
+    const order = [...ids].reverse();
+    const layout = { v: 1, tabs: [{ id: 'overview', title: 'Overview',
+      items: ['note', ...order].map(itemId => ({ itemId, width: 'medium' })) }] };
+    const counts = { list: 0, layout: 0, point: 0, items: 0 };
+    const read = (id: string) => {
+      if (id === 'layout') { counts.layout++; return { record: record('layout.v1', 'layout', layout) }; }
+      counts.point++;
+      counts.items++;
+      return { record: rows.get(id) ?? null };
+    };
+    const list = () => {
+      counts.list++;
+      counts.items += rows.size;
+      return { records: [...rows.values()], nextCursor: null, hasNext: false };
+    };
+    const scope = { serverId: 'home-a', accountId: 'owner' };
+    const session = { sessionId: 'session-one' };
+    app.get('/v2/sessions/session-one/system-records/record', async request => read((request.query as { localId: string }).localId));
+    app.get('/v2/sessions/session-one/system-records', async () => list());
+    const execute = createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
+      serverId: scope.serverId, serverHttpBaseUrl: 'http://board.test' }).sessionBoardAction!;
+    const port = createSessionBoardWidgetActionPortV1(execute);
+    const surface = { ...scope, owner: { kind: 'sessionBoard' as const, sessionId: session.sessionId } };
+    const result = await port.read(surface, {});
+    expect(result).toMatchObject({ surface, instances: order.map(id => ({ instance: { id }, size: 'medium' })) });
+    expect.soft(counts).toEqual({ list: 1, layout: 1, point: 0, items: count + 1 });
+    const inventory = await execute({ actionId: 'session.board.get', input: { sessionId: session.sessionId }, context: {} });
+    expect(inventory).toMatchObject({ items: [...ids, 'note'].map(itemId => ({ itemId, revision })) });
+    expect((inventory as { items: object[] }).items.every(entry => !Object.hasOwn(entry, 'item'))).toBe(true);
   });
   it.each([2, 20, 500])('reads %i requested items by page while preserving order and omissions', async (count) => {
     const requested = Array.from({ length: count }, (_, index) => `note-${index}`);

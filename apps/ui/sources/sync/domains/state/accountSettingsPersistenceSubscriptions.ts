@@ -7,10 +7,9 @@ type MutationListener = (scope: AccountSettingsScope) => void;
 
 /** Envelope observers retain version notifications; preference consumers declare exact scope/key demand. */
 export function subscribeAccountSettingsPersistenceMutations(listener: MutationListener,
-    options?: Readonly<{ scope: AccountSettingsScope; keys: readonly (keyof Settings)[] }>): () => void {
-    return subscribeStoragePaths(options
-        ? options.keys.map(key => ['persistedSettings', accountSettingsScopeKeySuffix(options.scope), key])
-        : [['persistedSettings']], event => {
+    options?: Readonly<{ scope: AccountSettingsScope; keys?: readonly string[] }>): () => void {
+    const path = options ? ['persistedSettings', accountSettingsScopeKeySuffix(options.scope)] : ['persistedSettings'];
+    return subscribeStoragePaths(options?.keys ? options.keys.map(key => [...path, key]) : [path], event => {
         if (event.kind === 'settings') {
             try { listener(event.scope); } catch { /* persistence success remains authoritative */ }
         }

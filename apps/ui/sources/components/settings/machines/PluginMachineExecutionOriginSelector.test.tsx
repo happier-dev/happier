@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import type {
     ServerScopedMachineGroup,
@@ -155,6 +155,10 @@ function selection(input: Readonly<{
             selectOrigin,
             clearOrigin,
             resolveExecutionOrigin: () => null,
+            readActionProjectionTarget: () => {
+                const origin = input.state.kind === 'selected' ? input.state.origin : input.selectedOrigin;
+                return origin ? { serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId } : null;
+            },
         },
         selectOrigin,
         clearOrigin,
@@ -434,11 +438,12 @@ describe('PluginMachineExecutionOriginSelector', () => {
             version: '2.0.0',
             releaseContent: 'conflict',
         });
+        const alternative = candidate({ machineId: 'machine-b', materializationId: 'mat-b', version: '2.0.0' });
         const fixture = selection({
-            candidates: [conflictingMachine],
+            candidates: [conflictingMachine, alternative],
             state: {
                 kind: 'conflict',
-                candidates: [conflictingMachine],
+                candidates: [conflictingMachine, alternative],
                 reasons: ['content_conflict'],
             },
         });
@@ -459,7 +464,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
         }));
         await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
         const picker = capturedPickerProps[0]!;
-        const presented = picker.groups[0]!.machines[0]!;
+        const presented = picker.groups.flatMap(group => group.machines).find(machine => machine.id === 'machine-a')!;
         expect(picker.resolveMachineAvailability?.(presented)).toEqual({
             detail: 'settingsPlugins.executionOriginReleaseContentConflict · common.version 2.0.0',
             selectable: false,
@@ -555,8 +560,9 @@ it('draws the section row as value and chevron, and as an inert reason when no M
     expect(chooseRow?.detail).toBeUndefined();
     await first.unmount();
 
-    const unavailable = selection({ candidates: [machine],
-        state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    const offline = { ...machine, validation: { kind: 'rejected' as const, reason: 'offline' as const } };
+    const unavailable = selection({ candidates: [offline],
+        state: { kind: 'unavailable', storedOrigin: null, candidates: [offline], reasons: ['offline'] } });
     capturedItemProps.length = 0;
     const second = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={unavailable.value} testIDPrefix="origin" />);
     const reasonRow = capturedItemProps.filter((item) => item.testID === 'origin.current').at(-1);
@@ -568,14 +574,18 @@ it('draws the section row as value and chevron, and as an inert reason when no M
 });
 
 it('names the unavailable Run-on state on the chip while the body keeps the failure sentence', async () => {
-    // Auto's only Machine went offline: the chip says what it can do now, as the rail chip does,
-    // and leaves the reason and its recovery to the body.
+    // Auto's only Machine went offline: the chip says so, as for a chosen one, and leaves the way on to the body.
     const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
     const fixture = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
     const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
     const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
     expect(filter?.label).toBeTruthy();
-    expect(filter?.valueLabel).toBe('settingsPlugins.surfaces.runOnAutoUnavailable');
+    expect(filter?.valueLabel).toBe('settingsPlugins.surfaces.runOnMachineOffline');
+    // Another cause is still Auto's: no Machine is off.
+    const refused = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline', 'activation_refused'] } });
+    await screen.update(<PluginMachineExecutionOriginSelectorView selection={refused.value} presentation="chip" testIDPrefix="run-on" />);
+    expect(screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter?.valueLabel)
+        .toBe('settingsPlugins.surfaces.runOnAutoUnavailable');
     await screen.unmount();
 });
 

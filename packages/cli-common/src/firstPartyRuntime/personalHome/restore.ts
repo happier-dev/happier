@@ -17,6 +17,7 @@ import { createPersonalHomePathProtection } from './protection.js';
 import { removePathDurably, renamePersonalHomePathDurably, replacePersonalHomeFileDurably, syncPersonalHomeParentDirectory } from './durableFile.js';
 import { preparePersonalHomeRestorePromotionSources } from './restorePromotion.js';
 import type { PersonalHomeAuthenticatedReadiness } from './readiness.js';
+import { personalHomeRelocationDestinationRetainsRestoreRollback } from './relocationDestination.js';
 
 export class PersonalHomeRestoreError extends Error {
   constructor(public readonly code: 'destination_not_empty' | 'identity_mismatch' | 'schema_unsupported' | 'insufficient_space' | 'restore_failed' | 'recovery_required', message: string) { super(message); this.name = 'PersonalHomeRestoreError'; }
@@ -41,8 +42,10 @@ export type PersonalHomeRestoreHooks = Readonly<{
   sqliteMaintenance?: (databasePath: string) => Promise<PersonalHomeSqliteMaintenance>;
   runMigrations?: (databasePath: string, manifest: PersonalHomeRestoreResult['manifest']) => Promise<void>;
   prepareConfiguration?: (configuration: PersonalHomeRestorableConfigurationV1) => Promise<Readonly<{ rollbackArtifact: string; apply(): Promise<void>; rollback(): Promise<void> }>>;
-  createRecoveryArchiveBeforeMutation?: () => Promise<Readonly<{ archive: PersonalHomeBackupResult; wasRunning: boolean }>>;
-  requireRecoveryArchiveBeforeMutation?: boolean;
+  prepareOccupiedDestination?: () => Promise<Readonly<{
+    homeServerIdentityId: string;
+    createRecoveryArchive: () => Promise<Readonly<{ archive: PersonalHomeBackupResult; wasRunning: boolean }>>;
+  }>>;
   readDataCountsFromDatabase?: (databasePath: string) => Promise<Readonly<{ accountCount: number; sessionCount: number }>>;
   requireDataCountVerification?: boolean;
   inspectConfigurationStorage?: (configuration: PersonalHomeRestorableConfigurationV1) => Promise<Readonly<{ targetPath: string; incomingBytes: number; rollbackBytes: number }>>;
@@ -54,16 +57,87 @@ type RestoreJournalEntry = { target: string; source: string; rollback: string; h
 type ConfigurationRollbackState = 'pending' | 'applied';
 type RestoreJournal = { version: 2; phase: 'prepared' | 'preserving' | 'promoting' | 'applying_configuration' | 'activating' | 'completed' | 'rolling_back'; stage: string; wasRunning: boolean; configurationRollbackArtifact?: string; configurationRollbackState?: ConfigurationRollbackState; entries: RestoreJournalEntry[] };
 export type PersonalHomeRestoreRecoveryFacts = Readonly<{ status: 'none' | 'rollback_available' | 'finalization_available' | 'ambiguous'; phase?: RestoreJournal['phase']; affectedTargets: readonly string[] }>;
-export type PersonalHomeRestoreRecoveryResult = Readonly<{ outcome: 'rolled_back' | 'recovery_required'; restartedHome: boolean; error?: string }>;
+export type PersonalHomeRestoreRecoveryResult = Readonly<{ outcome: 'rolled_back' | 'restored' | 'recovery_required'; restartedHome: boolean; error?: string }>;
 export type PersonalHomeRestoreFinalizationResult = Readonly<{ outcome: 'none' | 'finalized' | 'recovery_required'; removedPaths: readonly string[]; error?: string }>;
 
 const journalPathFor = (layout: PersonalHomeRuntimeLayout): string => join(layout.dataDir, '.operations', 'restore-journal.json');
 const protectPersonalHomeRestorePath = createPersonalHomePathProtection();
-const exists = async (path: string): Promise<boolean> => lstat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
-  if (error.code === 'ENOENT') return false;
+const lstatIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT') return null;
   throw error;
 });
-export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> { for (const path of [layout.databasePath, layout.publicFilesDir, layout.privateFilesDir, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) if (await exists(path)) return true; return false; }
+const exists = async (path: string): Promise<boolean> => (await lstatIfPresent(path)) !== null;
+export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  return await exists(layout.databasePath) || await hasPersonalHomeSecrets(layout) || await hasStoredPersonalHomeFiles(layout);
+}
+
+async function hasPersonalHomeSecrets(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  for (const path of [layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) {
+    if (await exists(path)) return true;
+  }
+  return false;
+}
+
+async function hasStoredPersonalHomeFiles(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  // The installer creates empty file directories before it initializes a Home.
+  for (const path of [layout.publicFilesDir, layout.privateFilesDir]) {
+    const entry = await lstatIfPresent(path);
+    if (!entry) continue;
+    if (!entry.isDirectory()) return true;
+    try {
+      if ((await readdir(path)).length > 0) return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') return true;
+      throw error;
+    }
+  }
+  return false;
+}
+
+/** Runtime installation creates data files and a secret before the first Account exists. */
+export async function hasInitializedPersonalHome(
+  layout: PersonalHomeRuntimeLayout,
+  readDataCounts?: (databasePath: string) => Promise<Readonly<{ accountCount: number }>>,
+): Promise<boolean> {
+  if (!(await hasMeaningfulPersonalHomeData(layout))) return false;
+  if (!readDataCounts) return true;
+  const database = await lstatIfPresent(layout.databasePath);
+  if (database === null) return true;
+  return hasPersonalHomeAccounts(layout.databasePath, readDataCounts);
+}
+
+async function hasPersonalHomeAccounts(
+  databasePath: string,
+  readDataCounts: (databasePath: string) => Promise<Readonly<{ accountCount: number }>>,
+): Promise<boolean> {
+  // A damaged database still holds somebody's data.
+  const counts = await readDataCounts(databasePath).catch(() => null);
+  return counts === null || counts.accountCount > 0;
+}
+
+/** An installed runtime can be empty, but stored files always require overwrite consent. */
+export async function hasPersonalHomeRestoreDestinationData(
+  layout: PersonalHomeRuntimeLayout,
+  readDataCounts?: (databasePath: string) => Promise<Readonly<{ accountCount: number }>>,
+): Promise<boolean> {
+  if (await hasStoredPersonalHomeFiles(layout)) return true;
+  const database = await lstatIfPresent(layout.databasePath);
+  if (!database) return hasPersonalHomeSecrets(layout);
+  return !database.isFile() || !readDataCounts || await hasPersonalHomeAccounts(layout.databasePath, readDataCounts);
+}
+
+/** First install may continue an existing database only before account, identity, and file creation. */
+export async function hasUninitializedPersonalHomeDatabase(
+  layout: PersonalHomeRuntimeLayout,
+  readInitialization: (databasePath: string) => Promise<Readonly<{ accountCount: number; identityPresent: boolean }>>,
+): Promise<boolean> {
+  const database = await lstatIfPresent(layout.databasePath).catch(() => null);
+  if (!database?.isFile() || await hasStoredPersonalHomeFiles(layout)) return false;
+  const initialization = await readInitialization(layout.databasePath).catch(() => null);
+  return initialization?.accountCount === 0 && !initialization.identityPresent;
+}
+
 function assertPlausiblePersonalHomeDataCounts(counts: Readonly<{ accountCount: number; sessionCount: number }>): void {
   if (!Number.isSafeInteger(counts.accountCount) || counts.accountCount < 1) {
     throw new PersonalHomeRestoreError('restore_failed', 'Restored Personal Home account count is not plausible.');
@@ -200,7 +274,17 @@ async function cleanupJournalPromotionSources(journal: RestoreJournal): Promise<
   }
 }
 const rollbackable = (journal: RestoreJournal): boolean => (journal.phase !== 'applying_configuration' && journal.phase !== 'activating') || typeof journal.configurationRollbackArtifact === 'string';
-export async function inspectPersonalHomeRestoreRecovery(layout: PersonalHomeRuntimeLayout): Promise<PersonalHomeRestoreRecoveryFacts> { const journal = await readJournal(layout); return journal ? { status: journal.phase === 'completed' ? 'finalization_available' : rollbackable(journal) ? 'rollback_available' : 'ambiguous', phase: journal.phase, affectedTargets: journal.entries.filter((entry) => entry.state !== 'untouched').map((entry) => entry.target) } : { status: 'none', affectedTargets: [] }; }
+export async function inspectPersonalHomeRestoreRecovery(layout: PersonalHomeRuntimeLayout): Promise<PersonalHomeRestoreRecoveryFacts> {
+  const journal = await readJournal(layout);
+  if (!journal) return { status: 'none', affectedTargets: [] };
+  const affectedTargets = journal.entries.filter((entry) => entry.state !== 'untouched').map((entry) => entry.target);
+  return {
+    status: journal.phase === 'completed' ? 'finalization_available' : rollbackable(journal) ? 'rollback_available' : 'ambiguous',
+    phase: journal.phase,
+    // Before any live target changes, recovery still removes the canonical staging directory.
+    affectedTargets: affectedTargets.length === 0 ? [journal.stage] : affectedTargets,
+  };
+}
 /**
  * Direct process-start admission for the canonical restore journal.
  *
@@ -222,8 +306,7 @@ export async function assertPersonalHomeRestoreAllowsActivation(layout: Personal
   }
   if (!journal || journal.phase === 'activating' || journal.phase === 'completed') return;
   if (journal.phase === 'rolling_back'
-    && journal.configurationRollbackArtifact === undefined
-    && journal.configurationRollbackState === undefined
+    && (journal.configurationRollbackArtifact === undefined || journal.configurationRollbackState === 'applied')
     && journal.entries.every((entry) => entry.state === 'untouched' || entry.state === 'rollback_applied')) {
     return;
   }
@@ -286,37 +369,79 @@ async function rollbackConfigurationFromJournal(
     journal.phase = 'rolling_back';
     await writeJournal(journalPathFor(layout), journal);
   }
-  await removePathDurably(artifact);
-  delete journal.configurationRollbackArtifact;
-  delete journal.configurationRollbackState;
-  journal.phase = 'rolling_back';
-  await writeJournal(journalPathFor(layout), journal);
 }
-export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{ layout: PersonalHomeRuntimeLayout; operationLeaseHeld: true; isHomeRunning(): Promise<boolean>; stopHome(): Promise<void>; startHome(): Promise<void>; healthCheck(): Promise<boolean>; recoverConfiguration(rollbackArtifact: string): Promise<void> }>): Promise<PersonalHomeRestoreRecoveryResult> {
+export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{
+  layout: PersonalHomeRuntimeLayout;
+  operationLeaseHeld: true;
+  isHomeRunning(): Promise<boolean>;
+  stopHome(): Promise<void>;
+  startHome(): Promise<void>;
+  healthCheck(): Promise<boolean>;
+  readDataCountsFromDatabase?: PersonalHomeRestoreHooks['readDataCountsFromDatabase'];
+  recoverConfiguration(rollbackArtifact: string): Promise<void>;
+  finalizeConfiguration?(rollbackArtifact: string): Promise<void>;
+}>): Promise<PersonalHomeRestoreRecoveryResult> {
   const path = journalPathFor(params.layout);
   if (!(await personalHomeRestoreJournalExists(params.layout))) return { outcome: 'rolled_back', restartedHome: false };
-  let journal: RestoreJournal | null;
-  try {
-    // Journal bytes are intentionally not trusted until the canonical lifecycle owner proves the
-    // Home is stopped. A corrupt journal must never leave a possibly active Home serving mixed
-    // restore state, even though its serialized paths are rejected before filesystem mutation.
-    await stopHomeBeforeRollback(params);
-    journal = await readJournal(params.layout);
-    if (!journal) throw new PersonalHomeRestoreError('recovery_required', 'Personal Home restore journal disappeared during recovery.');
-    await assertJournalMutationPathsSafe(params.layout, journal);
-  } catch (error) {
-    return { outcome: 'recovery_required', restartedHome: false, error: error instanceof Error ? error.message : String(error) };
-  }
   let restartedHome = false;
   try {
+    const journal = await readJournal(params.layout).catch(async (error: unknown) => {
+      await stopHomeBeforeRollback(params).catch((stopError: unknown) => {
+        throw new Error(`${String(error)} Personal Home could not be proven stopped: ${String(stopError)}`);
+      });
+      throw error;
+    });
+    if (!journal) throw new PersonalHomeRestoreError('recovery_required', 'Personal Home restore journal disappeared during recovery.');
+    if (journal.phase === 'completed' && params.finalizeConfiguration) {
+      const finalization = await finalizeRunningPersonalHomeRestore({
+        ...params,
+        finalizeConfiguration: params.finalizeConfiguration,
+        startHome: async () => {
+          await assertJournalMutationPathsSafe(params.layout, journal);
+          await params.startHome();
+          restartedHome = true;
+        },
+      });
+      if (finalization.outcome !== 'finalized') {
+        return { outcome: 'recovery_required', restartedHome, error: finalization.error ?? 'Finish Personal Home relocation before cleaning up its retained restore files.' };
+      }
+      return { outcome: 'restored', restartedHome };
+    }
+    // Both a corrupt journal and rollback require the lifecycle owner to stop the Home.
+    await stopHomeBeforeRollback(params);
+    await assertJournalMutationPathsSafe(params.layout, journal);
     await rollbackConfigurationFromJournal(params.layout, journal, params.recoverConfiguration);
     await rollbackFromJournal(params.layout, journal);
-    if (journal.wasRunning) { await params.startHome(); restartedHome = true; if (!(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification'); }
+    if (journal.wasRunning && await hasInitializedPersonalHome(params.layout, params.readDataCountsFromDatabase)) {
+      await params.startHome();
+      restartedHome = true;
+      if (!(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification');
+    }
+    if (journal.configurationRollbackArtifact) await removePathDurably(journal.configurationRollbackArtifact);
     await cleanupJournalPromotionSources(journal);
     await removePathDurably(journal.stage);
     await unlinkDurably(path);
     return { outcome: 'rolled_back', restartedHome };
   } catch (error) { return { outcome: 'recovery_required', restartedHome, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+async function finalizeRunningPersonalHomeRestore(params: Parameters<typeof finalizePersonalHomeRestoreWithLease>[0] & Readonly<{
+  isHomeRunning(): Promise<boolean>;
+  startHome?(): Promise<void>;
+  healthCheck(): Promise<boolean>;
+}>): Promise<PersonalHomeRestoreFinalizationResult> {
+  try {
+    if (await personalHomeRelocationDestinationRetainsRestoreRollback(params.layout.dataDir)) {
+      return { outcome: 'none', removedPaths: [] };
+    }
+    if (params.startHome && !(await params.isHomeRunning())) await params.startHome();
+    if (!(await params.isHomeRunning()) || !(await params.healthCheck())) {
+      throw new Error('The restored Personal Home must be running and healthy before cleanup.');
+    }
+    return await finalizePersonalHomeRestoreWithLease(params);
+  } catch (error) {
+    return { outcome: 'recovery_required', removedPaths: [], error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export async function finalizePersonalHomeRestoreWithLease(params: Readonly<{
@@ -388,7 +513,7 @@ export async function reconcilePersonalHomeRestoreWithLease(params: Readonly<{
   }
 
   if (journal.phase === 'completed') {
-    return finalizePersonalHomeRestoreWithLease(params);
+    return finalizeRunningPersonalHomeRestore(params);
   }
 
   if (journal.phase !== 'activating') {
@@ -447,10 +572,12 @@ export async function restorePersonalHomeBackupWithLease(params: Readonly<{ layo
 async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: PersonalHomeRuntimeLayout; archivePath: string; operationLeaseHeld: true } & PersonalHomeRestoreHooks>): Promise<PersonalHomeRestoreResult> {
   const journalPath = journalPathFor(params.layout); if (await exists(journalPath)) throw new PersonalHomeRestoreError('recovery_required', 'A previous Personal Home restore requires explicit recovery.');
   const manifest = await verifyPersonalHomeArchiveSnapshot(params.archivePath);
-  if (params.expectedHomeServerIdentityId && params.expectedHomeServerIdentityId !== manifest.homeServerIdentityId) throw new PersonalHomeRestoreError('identity_mismatch', 'Personal Home identity does not match restore target');
   if (!params.isSchemaSupported || !(await params.isSchemaSupported(manifest.schemaVersion))) throw new PersonalHomeRestoreError('schema_unsupported', 'Personal Home backup schema is not supported by this runtime');
-  const destinationHasData = await hasMeaningfulPersonalHomeData(params.layout);
-  if (destinationHasData && params.confirmOverwrite !== true) throw new PersonalHomeRestoreError('destination_not_empty', 'Destination Personal Home contains data; explicit overwrite confirmation is required');
+  const destinationHasData = await hasPersonalHomeRestoreDestinationData(params.layout, params.readDataCountsFromDatabase);
+  if (destinationHasData && params.confirmOverwrite !== true) throw new PersonalHomeRestoreError('destination_not_empty', 'Destination Personal Home contains data that the restore replaces; explicit overwrite confirmation (confirmOverwrite: true) is required');
+  const occupiedDestination = destinationHasData ? await params.prepareOccupiedDestination?.() : undefined;
+  const expectedHomeServerIdentityId = occupiedDestination?.homeServerIdentityId ?? params.expectedHomeServerIdentityId;
+  if (expectedHomeServerIdentityId && expectedHomeServerIdentityId !== manifest.homeServerIdentityId) throw new PersonalHomeRestoreError('identity_mismatch', 'Personal Home identity does not match restore target');
   const readCapacity = params.readFilesystemCapacity ?? defaultReadFilesystemCapacity;
   const stageCapacity = await readCapacity(dirname(params.layout.dataDir));
   const stagedBytes = manifest.entries.reduce((total, entry) => total + entry.size, 0);
@@ -463,6 +590,11 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
     } catch (error) {
       if (error instanceof PersonalHomeArchiveError && error.code === 'resource_limit') throw new PersonalHomeRestoreError('insufficient_space', 'Insufficient filesystem capacity for Personal Home archive extraction');
       throw error;
+    }
+    // Older Homes can omit file roots that the restore journal requires us to promote.
+    for (const relativePath of ['files', 'files/public', 'files/private']) {
+      const path = join(stage, relativePath);
+      if (await mkdir(path, { recursive: true, mode: 0o700 })) await protectPersonalHomeRestorePath(path, 'directory');
     }
     const secret = await readFile(join(stage, 'secrets/handy-master-secret.txt')); if (fingerprintMasterSecret(secret) !== manifest.masterSecretFingerprint) throw new PersonalHomeRestoreError('restore_failed', 'Restored Home master secret fingerprint does not match manifest');
     if (!params.sqliteMaintenance) throw new PersonalHomeRestoreError('restore_failed', 'Canonical SQLite maintenance is required for restore');
@@ -496,21 +628,21 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
     const configurationStorage = await params.inspectConfigurationStorage(configuration);
     await assertRestoreTargetFilesystemCapacity(params.layout, manifest, stageCapacity.deviceId, configurationStorage, readCapacity);
     params.checkCancelledBeforeMutation?.();
-    const recoveryPreparation = destinationHasData && params.requireRecoveryArchiveBeforeMutation === true
-      ? await params.createRecoveryArchiveBeforeMutation?.()
-      : undefined;
-    if (destinationHasData && params.requireRecoveryArchiveBeforeMutation === true && !recoveryPreparation) {
-      throw new PersonalHomeRestoreError('restore_failed', 'A verified pre-restore recovery archive is required before replacing Personal Home data.');
-    }
+    const recoveryPreparation = await occupiedDestination?.createRecoveryArchive();
     const recoveryArchive = recoveryPreparation?.archive;
     const wasRunning = recoveryPreparation?.wasRunning ?? await params.isHomeRunning?.() ?? false;
+    const restartPreviousHome = async (): Promise<void> => {
+      if (!wasRunning || !params.startHome || !(await hasInitializedPersonalHome(params.layout, params.readDataCountsFromDatabase))) return;
+      await params.startHome();
+      if (params.healthCheck && !(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification');
+    };
     let journal: RestoreJournal | undefined;
     let journalPersisted = false;
     let configurationRollback: (() => Promise<void>) | undefined;
     try {
       if ((!params.isHomeRunning || await params.isHomeRunning()) && params.stopHome) await params.stopHome();
       if (params.isHomeRunning && await params.isHomeRunning()) throw new PersonalHomeRestoreError('restore_failed', 'Personal Home did not stop; restore was not promoted.');
-      if (destinationHasData && await exists(params.layout.databasePath)) { const active = await params.sqliteMaintenance(params.layout.databasePath); try { await assertStablePersonalHomeSqliteSnapshot({ databasePath: params.layout.databasePath, ...active, checkSidecars: false }); } finally { await active.close(); } await assertPersonalHomeSqliteSidecarsStable(params.layout.databasePath); }
+      if (await exists(params.layout.databasePath)) { const active = await params.sqliteMaintenance(params.layout.databasePath); try { await assertStablePersonalHomeSqliteSnapshot({ databasePath: params.layout.databasePath, ...active, checkSidecars: false }); } finally { await active.close(); } await assertPersonalHomeSqliteSidecarsStable(params.layout.databasePath); }
       const promotionPreparation = await preparePersonalHomeRestorePromotionSources({
         entries: targetEntries(params.layout, stage, id),
         operationId: id,
@@ -556,11 +688,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
       return { outcome: 'restored', manifest, ...(recoveryArchive ? { recoveryArchive } : {}), rollbackPaths: journal.entries.filter((entry) => entry.hadTarget).map((entry) => entry.rollback), configurationArtifact: 'applied_by_owner' };
     } catch (error) {
       if (!journalPersisted || !journal) {
-        let failed = false;
-        if (wasRunning && params.startHome) {
-          await params.startHome().catch(() => { failed = true; });
-          if (!failed && params.healthCheck && !(await params.healthCheck())) failed = true;
-        }
+        const failed = await restartPreviousHome().then(() => false, () => true);
         return { outcome: failed ? 'recovery_required' : 'rolled_back', manifest, ...(recoveryArchive ? { recoveryArchive } : {}), error: error instanceof Error ? error.message : String(error), configurationArtifact: 'applied_by_owner' };
       }
       const persistedJournal = journal;
@@ -569,7 +697,8 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
       if (!failed && configurationRollback) await rollbackConfigurationFromJournal(params.layout, persistedJournal, async () => configurationRollback!()).catch(() => { failed = true; });
       if (!failed) { persistedJournal.phase = 'rolling_back'; await writeJournal(journalPath, persistedJournal).catch(() => { failed = true; }); }
       if (!failed) await rollbackFromJournal(params.layout, persistedJournal).catch(() => { failed = true; });
-      if (!failed && wasRunning && params.startHome) { await params.startHome().catch(() => { failed = true; }); if (!failed && params.healthCheck && !(await params.healthCheck())) failed = true; }
+      if (!failed) await restartPreviousHome().catch(() => { failed = true; });
+      if (!failed && persistedJournal.configurationRollbackArtifact) await removePathDurably(persistedJournal.configurationRollbackArtifact).catch(() => { failed = true; });
       if (!failed) await unlinkDurably(journalPath).catch(() => { failed = true; });
       retainStage = failed;
       return { outcome: failed ? 'recovery_required' : 'rolled_back', manifest, ...(recoveryArchive ? { recoveryArchive } : {}), rollbackPaths: persistedJournal.entries.filter((entry) => entry.hadTarget).map((entry) => entry.rollback), error: error instanceof Error ? error.message : String(error), configurationArtifact: 'applied_by_owner' };
@@ -598,16 +727,14 @@ function bytesForTarget(manifest: PersonalHomeRestoreResult['manifest'], target:
             : (path: string) => path === 'secrets/server-auth-keyring.json';
   return manifest.entries.filter((entry) => matches(entry.path)).reduce((total, entry) => total + entry.size, 0);
 }
-async function ownedBytes(path: string): Promise<number> {
+async function assertRestoreTargetHasNoSymlinks(path: string): Promise<void> {
   try {
     const info = await lstat(path);
     if (info.isSymbolicLink()) throw new PersonalHomeRestoreError('restore_failed', `Restore target is a symbolic link: ${path}`);
-    if (info.isFile()) return info.size;
-    if (!info.isDirectory()) return 0;
-    let total = 0;
-    for (const name of await readdir(path)) total += await ownedBytes(join(path, name));
-    return total;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
+    if (info.isDirectory()) {
+      for (const name of await readdir(path)) await assertRestoreTargetHasNoSymlinks(join(path, name));
+    }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 async function assertRestoreTargetFilesystemCapacity(
   layout: PersonalHomeRuntimeLayout,
@@ -628,9 +755,11 @@ async function assertRestoreTargetFilesystemCapacity(
     { path: layout.derivedDataDir, bytes: 0 },
   ];
   for (const target of targets) {
+    await assertRestoreTargetHasNoSymlinks(target.path);
     const capacity = await readCapacity(target.path);
     availableByDevice.set(capacity.deviceId, Math.min(availableByDevice.get(capacity.deviceId) ?? capacity.availableBytes, capacity.availableBytes));
-    const required = await ownedBytes(target.path) + (capacity.deviceId === stageDeviceId ? 0 : target.bytes);
+    // Rollback preserves existing targets with a sibling rename.
+    const required = capacity.deviceId === stageDeviceId ? 0 : target.bytes;
     requiredByDevice.set(capacity.deviceId, (requiredByDevice.get(capacity.deviceId) ?? 0) + required);
   }
   const configCapacity = await readCapacity(configuration.targetPath);

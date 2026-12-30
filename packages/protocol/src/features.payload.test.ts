@@ -10,9 +10,9 @@ import {
   normalizeMachineTransferServerRoutedMaxBytes,
   readMachineTransferServerRoutedMaxBytes,
 } from './features.js';
-import { FEATURE_CATALOG } from './features/catalog.js';
+import { FEATURE_CATALOG, getCanonicalFeatureId } from './features/catalog.js';
 import { FEATURE_IDS } from './features/featureIds.js';
-import { resolveServerEnabledBitPath } from './features/serverEnabledBit.js';
+import { readServerEnabledBit } from './features/serverEnabledBit.js';
 import { PluginDataCollectionsCapabilitiesSchema } from './features/payload/capabilities/pluginDataCollectionsCapabilities.js';
 import { PluginUiArtifactHostingCapabilityV1Schema } from './plugins/availability/v1.js';
 import { HOME_CERTIFICATE_DIRECTORY_ID_SOURCE } from './serverConfig/homeSettingsOwnership.js';
@@ -462,7 +462,7 @@ describe('FeaturesResponseSchema', () => {
     expect(normalizeMachineTransferServerRoutedMaxBytes('invalid')).toBeNull();
   });
 
-  it('defaults fail-closed for all gates except auth.login.keyChallenge', () => {
+  it('defaults gates to disabled, preserving an absent Workflows bit and enabling key challenge', () => {
     const parsed = FeaturesResponseSchema.parse({
       features: {},
       capabilities: {},
@@ -472,11 +472,12 @@ describe('FeaturesResponseSchema', () => {
       const entry = FEATURE_CATALOG[featureId];
       if (entry.representation !== 'server') continue;
 
-      const path = resolveServerEnabledBitPath(featureId);
-      const enabled = readRequiredPath(parsed, path);
+      const enabled = readServerEnabledBit(parsed, featureId);
 
       if (featureId === 'auth.login.keyChallenge') {
         expect(enabled).toBe(true);
+      } else if (getCanonicalFeatureId(featureId) === 'workflows') {
+        expect(enabled).toBeNull();
       } else {
         expect(enabled).toBe(false);
       }

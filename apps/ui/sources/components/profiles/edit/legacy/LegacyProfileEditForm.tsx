@@ -35,7 +35,7 @@ import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } fr
 import { NEUTRAL_AGENT_ICON_NAME } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
-import { buildBackendTargetRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
+import { NavigationRouteContext } from 'expo-router/build/react-navigation/native/index';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { supportsDirectTranscriptStorageForNewSession } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import { readAccountTranscriptStorageDefaults, type SessionTranscriptStorageMode } from '@/sync/domains/session/transcriptStorageDefaults';
@@ -126,24 +126,10 @@ function LegacyProfileEditFormReady({
     const initialProfile = React.useRef(profile).current;
     const { theme, rt } = useUnistyles();
     const router = useRouter();
-    const routeParams = useLocalSearchParams<{
-        agentType?: string | string[];
-        backendTarget?: string | string[];
-        backendTargetKey?: string | string[];
-        previewMachineId?: string | string[];
-    }>();
-    const previewMachineIdParam = Array.isArray(routeParams.previewMachineId) ? routeParams.previewMachineId[0] : routeParams.previewMachineId;
-    const previewMachineRouteParams = React.useMemo(() => {
-        const agentType = Array.isArray(routeParams.agentType) ? routeParams.agentType[0] : routeParams.agentType;
-        const backendTarget = Array.isArray(routeParams.backendTarget) ? routeParams.backendTarget[0] : routeParams.backendTarget;
-        const backendTargetKey = Array.isArray(routeParams.backendTargetKey) ? routeParams.backendTargetKey[0] : routeParams.backendTargetKey;
-        return buildBackendTargetRouteParams({
-            agentType,
-            backendTarget,
-            backendTargetKey,
-            fallbackTarget: null,
-        });
-    }, [routeParams.agentType, routeParams.backendTarget, routeParams.backendTargetKey]);
+    const editorRoute = React.useContext(NavigationRouteContext);
+    const appStackEditorRouteKey = editorRoute?.name === 'new/pick/profile-edit' ? editorRoute.key : undefined;
+    const { previewMachineId: previewMachineParam } = useLocalSearchParams<{ previewMachineId?: string | string[] }>();
+    const previewMachineIdParam = Array.isArray(previewMachineParam) ? previewMachineParam[0] : previewMachineParam;
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const popoverBoundaryRef = React.useRef<any>(null);
     const enabledAgentIds = useEnabledAgentIds();
@@ -243,9 +229,10 @@ function LegacyProfileEditFormReady({
     }, [favoriteMachines, machines, previewMachineId, toggleFavoriteMachineId]);
 
     const showMachinePreviewPicker = React.useCallback(() => {
-        if (Platform.OS !== 'web') {
+        // A route picker can set params only on an editor in its own stack.
+        if (Platform.OS !== 'web' && appStackEditorRouteKey) {
             const params = {
-                ...previewMachineRouteParams,
+                editorRouteKey: appStackEditorRouteKey,
                 ...(previewMachineId ? { selectedId: previewMachineId } : {}),
             };
             router.push({ pathname: '/new/pick/preview-machine', params } as any);
@@ -260,7 +247,7 @@ function LegacyProfileEditFormReady({
                 dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.85, size: 'md' as const },
             },
         });
-    }, [MachinePreviewModalWrapper, previewMachineId, previewMachineRouteParams, router]);
+    }, [MachinePreviewModalWrapper, appStackEditorRouteKey, previewMachineId, router]);
 
     const profileDocs = React.useMemo(() => {
         if (!profile.isBuiltIn) return null;
@@ -334,9 +321,6 @@ function LegacyProfileEditFormReady({
         for (const entry of resolvedBackendEntries) {
             out[resolveProfileBackendTargetKeyForEntry(entry)] = isProfileCompatibleWithResolvedBackendEntry(profile, entry);
         }
-        if (resolvedBackendEntries.length > 0 && resolvedBackendEntries.every((entry) => out[resolveProfileBackendTargetKeyForEntry(entry)] !== true)) {
-            out[resolveProfileBackendTargetKeyForEntry(resolvedBackendEntries[0]!)] = true;
-        }
         return out;
     });
 
@@ -347,17 +331,16 @@ function LegacyProfileEditFormReady({
             for (const entry of resolvedBackendEntries) {
                 const profileTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
                 if (typeof next[profileTargetKey] !== 'boolean') {
-                    next[profileTargetKey] = profile.isBuiltIn ? false : entry.kind === 'builtInAgent';
+                    next[profileTargetKey] = isProfileCompatibleWithResolvedBackendEntry(profile, entry);
                     changed = true;
                 }
             }
             return changed ? next : prev;
         });
-    }, [profile.isBuiltIn, resolvedBackendEntries]);
+    }, [profile, resolvedBackendEntries]);
 
     const [defaultBackendTargetKey, setDefaultBackendTargetKey] = React.useState<string | null>(profile.defaultBackendTargetKey ?? null);
     const [authMode, setAuthMode] = React.useState<AIBackendProfile['authMode']>(profile.authMode);
-    const [requiresMachineLogin, setRequiresMachineLogin] = React.useState<AIBackendProfile['requiresMachineLogin']>(profile.requiresMachineLogin);
     const compatibleBackendEntries = React.useMemo(() => {
         return resolvedBackendEntries.filter((entry) => {
             const profileTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
@@ -458,19 +441,10 @@ function LegacyProfileEditFormReady({
         if (authMode === 'machineLogin' && !canSelectMachineLogin) {
             setAuthMode(undefined);
         }
-        if (effectiveAuthMode !== 'machineLogin') {
-            if (!requiresMachineLogin) return;
-            setRequiresMachineLogin(undefined);
-            return;
-        }
-        if (!machineLoginRequirement.machineLoginKey) return;
-        if (requiresMachineLogin !== machineLoginRequirement.machineLoginKey) {
-            setRequiresMachineLogin(machineLoginRequirement.machineLoginKey);
-        }
-    }, [authMode, canSelectMachineLogin, effectiveAuthMode, machineLoginRequirement.machineLoginKey, requiresMachineLogin, sourcePreservingClone, backendCatalogAvailable]);
+    }, [authMode, canSelectMachineLogin, sourcePreservingClone, backendCatalogAvailable]);
 
     const bodySnapshot = React.useMemo(() => JSON.stringify({ environmentVariables, defaultPermissionModesByTargetKey,
-        defaultTranscriptStorageModesByTargetKey, defaultBackendTargetKey, compatibilityByTargetKeyState, authMode, requiresMachineLogin,
+        defaultTranscriptStorageModesByTargetKey, defaultBackendTargetKey, compatibilityByTargetKeyState, authMode,
         derivedEnvVarRequirements, secretBindings: profileSecretBindings }), [
         authMode,
         compatibilityByTargetKeyState,
@@ -479,7 +453,6 @@ function LegacyProfileEditFormReady({
         defaultTranscriptStorageModesByTargetKey,
         environmentVariables,
         derivedEnvVarRequirements,
-        requiresMachineLogin,
         profileSecretBindings,
     ]);
     const initialBodySnapshotRef = React.useRef(bodySnapshot);
@@ -487,8 +460,8 @@ function LegacyProfileEditFormReady({
     const bodyUnchanged = bodySnapshot === initialBodySnapshotRef.current;
     const isDirty = !bodyUnchanged || name !== initialNameRef.current;
 
-    React.useEffect(() => {
-        onDirtyChange?.(isDirty);
+    const reportDirty = React.useCallback((unfinishedVariable: boolean) => {
+        onDirtyChange?.(unfinishedVariable || isDirty);
     }, [isDirty, onDirtyChange]);
 
     const toggleCompatibility = React.useCallback((targetKey: string) => {
@@ -512,8 +485,9 @@ function LegacyProfileEditFormReady({
         }
     }, [profileDocs?.setupGuideUrl]);
 
+    const beforeProfileSaveRef = React.useRef<(() => boolean) | null>(null);
     const handleSave = React.useCallback((): boolean | Promise<boolean> => {
-        if (!backendCatalogAvailable) return false;
+        if (!backendCatalogAvailable || beforeProfileSaveRef.current?.() === false) return false;
         const secretBindings = readPrivateSecretBindingsForSave();
         if (secretBindings === null) {
             notifySaveUnavailable();
@@ -604,27 +578,14 @@ function LegacyProfileEditFormReady({
                             disabled={!canSelectMachineLogin}
                             onValueChange={(next) => {
                                 if (!canSelectMachineLogin) return;
-                                if (!next) {
-                                    setAuthMode(undefined);
-                                    setRequiresMachineLogin(undefined);
-                                    return;
-                                }
-                                setAuthMode('machineLogin');
-                                setRequiresMachineLogin(undefined);
+                                setAuthMode(next ? 'machineLogin' : undefined);
                             }}
                         />
                     )}
                     showChevron={false}
                     onPress={() => {
                         if (!canSelectMachineLogin) return;
-                        const next = effectiveAuthMode !== 'machineLogin';
-                        if (!next) {
-                            setAuthMode(undefined);
-                            setRequiresMachineLogin(undefined);
-                            return;
-                        }
-                        setAuthMode('machineLogin');
-                        setRequiresMachineLogin(undefined);
+                        setAuthMode(effectiveAuthMode === 'machineLogin' ? undefined : 'machineLogin');
                     }}
                     showDivider={false}
                 />
@@ -691,6 +652,8 @@ function LegacyProfileEditFormReady({
                 profileDocs={profileDocs}
                 onChange={setEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
+                beforeProfileSaveRef={beforeProfileSaveRef}
+                onUnfinishedVariableChange={reportDirty}
                 sourceRequirementsByName={sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={getDefaultSecretNameForSourceVar}

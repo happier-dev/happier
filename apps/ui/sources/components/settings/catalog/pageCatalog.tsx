@@ -3,6 +3,7 @@ import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 
 import type { SettingsPageGate, SettingsPageNode } from './types';
 import { SETTINGS_ROUTES } from './routes';
+import { settingsHosts } from './settingDeclarations';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PLUGINS_SURFACE_ICON } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { homeAdministrationSettingsEntryHref } from '@/components/settings/home/governance/homeAdministrationRoutes';
@@ -175,7 +176,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         subtitleKey: 'settingsRemoteHostsPage.pageDescription',
                         route: SETTINGS_ROUTES.remoteHosts,
                         keywordsKey: 'settingsSearchKeywords.remoteHosts',
-                        gate: { featureId: 'remoteHosts.management', requiresTauriDesktop: true },
+                        gate: { featureId: 'remoteHosts.management', host: settingsHosts.tauriDesktop },
                         icon: ({ theme }) => <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
                     },
                 ],
@@ -530,6 +531,14 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="git-branch" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
+                        id: 'reviews',
+                        titleKey: 'settings.reviews',
+                        subtitleKey: 'settings.reviewsSubtitle',
+                        route: SETTINGS_ROUTES.reviews,
+                        keywordsKey: 'settingsSearchKeywords.reviews',
+                        icon: ({ theme }) => <Icon name="git-pull-request" size={16} color={theme.colors.text.secondary} />,
+                    },
+                    {
                         id: 'attachments',
                         titleKey: 'settings.attachments',
                         subtitleKey: 'settings.attachmentsSubtitle',
@@ -603,7 +612,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         subtitleKey: 'settingsDesktop.footer',
                         route: SETTINGS_ROUTES.desktop,
                         keywordsKey: 'settingsSearchKeywords.desktop',
-                        gate: { requiresTauriDesktop: true },
+                        gate: { host: settingsHosts.desktop },
                         icon: ({ theme }) => <Icon name="desktop" size={16} color={theme.colors.text.secondary} />,
                     },
                     {

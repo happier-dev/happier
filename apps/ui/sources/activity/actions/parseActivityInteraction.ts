@@ -1,14 +1,19 @@
+import { NotificationsNotifyMeDataViewV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { isNotificationQuestionAnswerAction, readNotificationQuestionAnswer } from '@happier-dev/protocol/push/notificationQuestionActions';
+import { SessionQuestionRequestCreatedAtSchema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { GuardStopWarningPushDataV1Schema, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 
 import { normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
 import { coerceRelativeRoute } from '@/utils/path/routeUtils';
 
-import { createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunUpdateRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 
 import type { ActivityWorkflowRunTarget, ParsedActivityInteraction } from './activityActionTypes';
 import { createActivitySurfaceSessionRoute, parseActivitySurfaceSessionTarget } from './activitySurfaceTargets';
+
+import { readActivityQuestionTarget } from './activityQuestionTarget';
+import { createNotifyMeOpenRoute } from './notifyMeOpenRoute';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -42,31 +47,33 @@ function readServerId(data: unknown): string | null {
     return serverId || null;
 }
 
-/**
- * The workflow Run a `workflow_run_update` notification points at.
- *
- * The four workflow fields are validated as a whole by the canonical
- * notification schema, so the exact topic, the Run id contract and the closed
- * update-kind vocabulary are all enforced by their owner. Only those fields are
- * projected into it: the schema is strict, while real push data also carries
- * the server routing the notification owner injects.
- *
- * A foreign topic, a malformed id or an update kind outside the closed set
- * fails closed and produces no navigation.
- */
 function readWorkflowRunTarget(data: unknown): ActivityWorkflowRunTarget | null {
     if (!isRecord(data)) return null;
+    if (data.topic === 'notify_me') {
+        const runId = readWorkflowRunId(data.runId);
+        return runId ? { runId } : null;
+    }
+    // Project the update fields into the strict schema alongside transport-owned Home data.
+
     const parsed = WorkflowRunUpdateNotificationV1Schema.safeParse({
         topic: data.topic,
         runId: data.runId,
         updateKind: data.updateKind,
         ...(data.reason === undefined ? {} : { reason: data.reason }),
     });
-    return parsed.success ? { runId: parsed.data.runId, updateKind: parsed.data.updateKind } : null;
+    if (!parsed.success) return null;
+    const review = parsed.data.updateKind === 'review_required'
+        ? WorkflowRunUpdateNotificationV1Schema.shape.review.safeParse(data.review) : null;
+    return { runId: parsed.data.runId, updateKind: parsed.data.updateKind, ...(review?.success && review.data ? { review: review.data } : {}) };
 }
 
 function resolveRoute(data: unknown): string | null {
     if (!isRecord(data)) return null;
+    if (data.topic === 'notify_me' && data.dataView !== undefined) {
+        const view = NotificationsNotifyMeDataViewV1Schema.safeParse(data.dataView);
+        if (!view.success) return null;
+        return createNotifyMeOpenRoute({ kind: 'data_view', ...view.data }, readServerId(data));
+    }
     if (typeof data.url === 'string' && data.url.trim()) {
         return coerceRelativeRoute(data.url);
     }
@@ -150,20 +157,31 @@ export function parseActivityInteraction(params: Readonly<{
     const requestId = readRequestId(params.data);
     const turnId = readTurnId(params.data);
     const accountId = isRecord(params.data) && typeof params.data.accountId === 'string' ? params.data.accountId.trim() : '';
-    const questionAction = answers && sessionId && requestId && turnId && accountId
-        ? { sessionId, requestId, turnId, answers } : null;
+    const questionTarget = accountId && isRecord(params.data)
+        && (readServerId(params.data) || resolveServerUrl(params.data))
+        ? readActivityQuestionTarget({ sessionId, requestId, turnId, requestCreatedAt: params.data.requestCreatedAt })
+        : undefined;
+    const rawStamp = isRecord(params.data) ? params.data.requestCreatedAt : undefined;
+    const stamp = rawStamp === undefined
+        ? { success: true as const, data: undefined }
+        : SessionQuestionRequestCreatedAtSchema.safeParse(rawStamp);
+    const requestOccurrence = stamp.success && turnId && stamp.data !== undefined
+        ? { requestCreatedAt: stamp.data } : {};
+    const questionAction = stamp.success && answers && sessionId && requestId && turnId && accountId
+        ? { sessionId, requestId, turnId, answers, ...requestOccurrence } : null;
     // A workflow Run is addressed by identity, so its route is derived here and
     // deliberately takes precedence over any `url` the payload carries.
     const route = workflowRun
-        ? createWorkflowRunUpdateRoute(workflowRun.runId, workflowRun.updateKind, readServerId(params.data))
+        ? createWorkflowRunUpdateRoute(workflowRun, readServerId(params.data))
         : activitySurfaceRoute ?? resolveRoute(params.data);
     const resolvedPermissionAction =
-        permissionAction && sessionId && requestId
+        stamp.success && permissionAction && sessionId && requestId
             ? {
                 action: permissionAction,
                 sessionId,
                 requestId,
                 ...(turnId ? { turnId } : {}),
+                ...requestOccurrence,
             }
             : null;
 
@@ -174,11 +192,12 @@ export function parseActivityInteraction(params: Readonly<{
     return {
         actionIdentifier,
         isDefaultTap,
-        isOpenAction: isOpenAction || isQuestionAction && !questionAction,
+        isOpenAction: isOpenAction || isQuestionAction && !questionAction || permissionAction !== null && !stamp.success,
         route,
         serverUrl: resolveServerUrl(params.data),
         permissionAction: resolvedPermissionAction,
         ...(isQuestionAction ? { questionAction } : {}),
+        ...(questionTarget ? { questionTarget } : {}),
         workflowRun,
     };
 }

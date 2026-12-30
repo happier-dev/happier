@@ -62,16 +62,16 @@ export function readActionSecretInputPaths<TText>(spec: Readonly<{
       }
     }
   }
+  const listed = spec.secretInputPaths?.filter(path => options?.includeInactive
+    || isConfidentialInputPathPattern(path) || readInputPath(input, path) !== undefined);
   if (!secretFields) {
-    const extra = spec.secretInputPaths;
-    if (!extra || extra.length === 0) return EMPTY_SECRET_INPUT_PATHS;
-    return [...new Set(extra)];
+    return listed?.length ? [...new Set(listed)] : EMPTY_SECRET_INPUT_PATHS;
   }
   const declared = [...resolveEffectiveInputFields({ inputHints: { ...spec.inputHints!, fields: secretFields } }, input)
     .filter(field => !field.disabled
       && (field.required || readInputPath(input, field.path) !== undefined)).map(field => field.path),
     ...secretFields.filter(field => options?.includeInactive || readInputPath(input, field.path) !== undefined).map(field => field.path),
-    ...spec.secretInputPaths ?? []];
+    ...listed ?? []];
   return [...new Set(declared)];
 }
 

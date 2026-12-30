@@ -29,6 +29,10 @@ const boundary = vi.hoisted(() => ({
     sessionMetadata: {} as Record<string, unknown>,
     savedResult: null as import('@happier-dev/protocol/scm').ScmDiffSummaryResult | null,
     savedSessionId: '',
+    savedCwd: null as string | null,
+    readCapturedFile: null as ((request: unknown) => Promise<unknown>) | null,
+    undoConflict: false,
+    resultReadRefusal: null as string | null,
     listBarrier: null as (() => Promise<void>) | null,
     runResponse: null as import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunGetResponse | null,
     nativeRunBarrier: null as (() => Promise<void>) | null,
@@ -78,10 +82,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             await boundary.nativeRunBarrier?.();
             return boundary.runResponse;
         }
+        if (request.method === RPC_METHODS.SCM_DIFF_FILE && boundary.readCapturedFile) return boundary.readCapturedFile(request.payload);
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) {
             const saved = boundary.savedResult;
             await boundary.listBarrier?.();
-            const results = saved ? [{ cwd: saved.output.comparison!.repository.rootPath, ...(boundary.savedSessionId ? { sessionId: boundary.savedSessionId } : {}),
+            const results = saved ? [{ cwd: boundary.savedCwd ?? saved.output.comparison!.repository.rootPath, ...(boundary.savedSessionId ? { sessionId: boundary.savedSessionId } : {}),
                 resultId: saved.resultId, revision: saved.revision, comparisonId: saved.output.comparison!.id,
                 source: saved.output.comparison!.source, bytes: 100, updatedAtMs: 1 }] : [];
             return { success: true, results, count: results.length, bytes: saved ? 100 : 0,
@@ -89,9 +94,10 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ && boundary.savedResult) {
             const input = ScmDiffSummaryResultReadInputSchema.parse(request.payload);
-            if (input.cwd !== boundary.savedResult.output.comparison?.repository.rootPath || input.resultId !== boundary.savedResult.resultId) {
+            if (input.cwd !== (boundary.savedCwd ?? boundary.savedResult.output.comparison?.repository.rootPath) || input.resultId !== boundary.savedResult.resultId) {
                 return { success: false, errorCode: 'result_not_found', error: 'Saved result is unavailable in this repository/session.' };
             }
+            if (boundary.resultReadRefusal) return { success: false, errorCode: 'result_not_found', error: boundary.resultReadRefusal };
             return { success: true, result: boundary.savedResult };
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && boundary.savedResult) {
@@ -102,6 +108,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
                 : { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'The captured comparison is unavailable' });
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) {
+            if (boundary.undoConflict) return { success: false, errorCode: 'revision_conflict', error: 'Changed', latestRevision: boundary.savedResult.revision + 1 };
             return { success: true, result: boundary.savedResult };
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS && boundary.savedResult) {
@@ -161,7 +168,14 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
             await boundary.nativeRunBarrier?.();
             return boundary.runResponse as R;
         }
-        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) return { success: true, result: boundary.savedResult } as R;
+        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) {
+            return (boundary.undoConflict
+                ? { success: false, errorCode: 'revision_conflict', error: 'Changed', latestRevision: boundary.savedResult.revision + 1 }
+                : { success: true, result: boundary.savedResult }) as R;
+        }
+        if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && boundary.savedResult) {
+            return { ok: false, errorCode: 'revision_conflict', error: 'The walkthrough changed.' } as R;
+        }
         throw new Error(`Unexpected Session boundary method: ${request.method}`);
     };
     return createServerScopedSessionRpcModuleMock({ importOriginal, overrides: {
@@ -197,13 +211,17 @@ async function chooseFromMenu(screen: Awaited<ReturnType<typeof renderScreen>>, 
     });
     await act(async () => { await menu.props.onSelect(row.id); });
 }
-const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createPlainSessionByIdResponseFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { getScmDiffSummaryState, getScmDiffSummaryOperationState } = await import('@/sync/ops/scmDiffSummary/generate');
 const { getMachineCapabilitiesCacheState } = await import('@/hooks/server/useMachineCapabilitiesCache');
+const { getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+/** What the Run picker reads: a computer's capabilities at the present revision of its plugin registry. */
+const readRunCapabilities = (machineId: string, serverId: string) => getMachineCapabilitiesCacheState(machineId, serverId,
+    getMachineContributionRegistryProjectionRevision({ machineId, serverId }));
 const { getAgentCore, getAgentStaticModels } = await import('@happier-dev/agents');
 const { buildScmDiffSummaryModelProfiles } = await import('@/settings/scmDiffSummary/models');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -279,12 +297,16 @@ afterEach(async () => {
     boundary.capabilities = async () => ({ protocolVersion: 1, results: {} });
     boundary.savedResult = null;
     boundary.savedSessionId = '';
+    boundary.savedCwd = null;
+    boundary.readCapturedFile = null;
     boundary.listBarrier = null;
     boundary.runResponse = null;
     boundary.nativeRunBarrier = null;
     boundary.sessionCalls = [];
     boundary.accountRoute = null;
     boundary.generate = null;
+    boundary.undoConflict = false;
+    boundary.resultReadRefusal = null;
     boundary.catalog = null;
     catalogMachine = null;
     boundary.discoveredModels = [];
@@ -451,11 +473,13 @@ describe('SessionWalkthroughView retained offline reading through real Account m
     }, 120_000);
 
     it('offers the chosen review Agent models, keeps Default first and follows engine changes without Account substitution', async () => {
-        const { useReviewExecutionRunLaunchOptions } = await import('@/components/sessions/runs/launcher/useReviewExecutionRunLaunchOptions');
+        const { ExecutionRunAgentModelPicker } = await import('@/components/sessions/runs/launcher/ExecutionRunAgentModelPicker');
         const { useExecutionRunLaunchContext } = await import('@/components/sessions/runs/launcher/useExecutionRunLaunchContext');
         const { useExecutionRunLauncherOptionsModel } = await import('@/components/sessions/runs/launcher/useExecutionRunLauncherOptionsModel');
         const { useReviewEngineInventory } = await import('@/components/sessions/runs/launcher/useReviewEngineInventory');
-        const { readReviewLauncherReviewers, selectReviewLauncherEngines } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
+        const { readReviewLauncherReviewerPickerSelection } = await import('@/components/sessions/runs/launcher/reviewLauncherReviewerPresentation');
+        const { readReviewLauncherReviewers, reviewLauncherEngineConfiguration, selectReviewLauncherEngines,
+            updateReviewLauncherReviewerInput } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
         const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { ReviewEngineInventorySchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
@@ -510,10 +534,22 @@ describe('SessionWalkthroughView retained offline reading through real Account m
                 machineCapabilitiesState: { status: 'idle' },
             });
             chooseEngine = engine => setActionInput(previous => selectReviewLauncherEngines(previous, [engine], choices.backendChoices));
-            const options = useReviewExecutionRunLaunchOptions({ launcher, sessionId: props.sessionId, serverId,
-                backendChoices: choices.backendChoices, selectedBackendChoice: choices.selectedBackendChoice,
-                actionInput, setActionInput, busy: false });
-            return <>{options.modelChoice}</>;
+            const reviewer = readReviewLauncherReviewers(actionInput)[0];
+            const choice = choices.selectedBackendChoice;
+            if (reviewer?.kind !== 'engine' || !choice) return null;
+            const inherited = launcher.backendTarget ? {
+                agentTargetKey: buildBackendTargetKeyV2(launcher.backendTarget),
+                selection: launcher.inheritedConnectedAccountModel ?? launcher.inheritedModelSelection,
+                label: launcher.resolveInheritedModelLabel(launcher.inheritedModelSelection),
+                connectedServices: launcher.inheritedConnectedServicesSelection,
+                teamCredentialModel: launcher.inheritedTeamCredentialModel,
+            } : undefined;
+            return <ExecutionRunAgentModelPicker choice={choice} sessionId={props.sessionId} serverId={serverId}
+                machineId={launcher.machineId} cwd={launcher.machineTarget?.basePath}
+                actionInput={reviewLauncherEngineConfiguration(actionInput)}
+                {...readReviewLauncherReviewerPickerSelection(reviewer, choice, inherited)}
+                selectBackend={() => undefined}
+                setActionInput={update => setActionInput(previous => updateReviewLauncherReviewerInput(previous, 0, update))} />;
         }
         boundary.nativeModelsByAgent = { codex: [{ id: 'served-codex', name: 'Served Codex model' }],
             claude: [{ id: 'served-claude', name: 'Served Claude model' }] };
@@ -546,7 +582,9 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             expect(reviewer()).toMatchObject({ kind: 'engine', engineId: agentId,
                 modelSelection: { modelId, agentTargetKey: targetKey(agentId) } });
             await act(async () => picker().props.onSelect(null));
-            expect(reviewer()).not.toHaveProperty('modelSelection');
+            expect(reviewer()).toHaveProperty('modelSelection', {
+                agentTargetKey: targetKey(agentId), providerConnectionId: null, modelId: 'default',
+            });
             expect(reviewer()).not.toHaveProperty('childSelection');
             // Leave an exact choice selected: the next engine must retire it rather than run it there.
             await act(async () => picker().props.onSelect({ agentTargetKey: picker().props.agentTargetKey, providerConnectionId: null, modelId }));
@@ -657,11 +695,12 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             cachePolicy: { mode: 'bypass' },
         });
         if (output === 'summary') {
-            // Tapping Auto replaces the saved producer and sends no model: the executing machine resolves Auto.
             await act(async () => hook.getCurrent().setModel({ v: 1, mode: 'auto' }));
             await act(async () => { await hook.getCurrent().onStart(); });
             expect(generationCalls()).toHaveLength(2);
-            expect(ScmDiffSummaryGenerateInputSchema.parse(generationCalls()[1]!.payload)).not.toHaveProperty('modelSelector');
+            const request = ScmDiffSummaryGenerateInputSchema.parse(generationCalls()[1]!.payload);
+            expect(request).toMatchObject({ runnerChoice: { v: 1, mode: 'auto' } });
+            expect(request).not.toHaveProperty('modelSelector');
         }
     }, 120_000);
 
@@ -716,6 +755,152 @@ describe('SessionWalkthroughView retained offline reading through real Account m
         expect(screen.getTextContent()).toContain('GPT-6-Luna');
         expect(screen.getTextContent()).not.toContain('gpt-6-luna');
     });
+    it('Find searches cold changes outside the stops and settles failed patch coverage', async () => {
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { executeFindAction } = await import('@/keyboard/findActionRuntime');
+        const { stubBrowserEventWindowForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        stubBrowserEventWindowForTests('https://cold-find.example.test');
+        const { WalkthroughView } = await import('./WalkthroughView');
+        const { SPECIMEN_COMPARISON, SPECIMEN_WALKTHROUGH } = await import('@/components/dev/changes/walkthroughSpecimenFixture');
+        const file = SPECIMEN_COMPARISON.inventory.files.find(file => file.path === 'yarn.lock')!;
+        const missing = SPECIMEN_COMPARISON.inventory.files.find(file => file.path === 'apps/ui/sources/text/en.ts')!;
+        const comparison = { ...SPECIMEN_COMPARISON, id: 'd'.repeat(64), source: { kind: 'workingTree' },
+            repository: { rootPath: '/repo/exact' }, inventory: { ...SPECIMEN_COMPARISON.inventory, files:
+                [file, missing].map(file => ({ ...file, evidence: { state: 'deferred', reason: 'Captured patch is read on demand.' } })) } };
+        boundary.savedSessionId = 'cold-find-session';
+        const resultId = 'cold-find-result';
+        const refs = SPECIMEN_WALKTHROUGH.otherChangeRefs;
+        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId, revision: 1, canUndo: false,
+            output: { success: true, resultId, revision: 1, sourceKey: comparison.id, comparison,
+                metadata: { sourceKey: comparison.id, source: comparison.source }, requestedOutputs: ['walkthrough'],
+                outputs: { walkthrough: { state: 'complete', value: { ...SPECIMEN_WALKTHROUGH, stops: [] } } },
+                analysis: { suppliedChangeRefs: refs, analysedChangeRefs: refs, remainingChangeRefs: [] } } });
+        const patch = createDeferred<void>();
+        const refusal = createDeferred<void>();
+        boundary.readCapturedFile = async request => {
+            const path = (request as { captured: { path: string } }).captured.path;
+            if (path === file.path) {
+                await patch.promise;
+                return { success: true, capturedFile: file, diff: file.evidence.unifiedDiff };
+            }
+            await refusal.promise;
+            return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Captured patch unavailable' };
+        };
+        const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
+            props => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
+                <SessionWalkthroughView {...props} />
+            </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(SPECIMEN_WALKTHROUGH.title));
+            const reads = () => boundary.calls.filter(call => call.method === RPC_METHODS.SCM_DIFF_FILE);
+            expect(reads()).toHaveLength(0);
+            const target = screen.tree.findByType(WalkthroughView).props.findSurfaceId;
+            const find = (input: { op: 'set'; query: string } | { op: 'read' | 'close' }) =>
+                executeFindAction({ actionId: 'ui.find', input: { ...input, target }, context: { surface: 'agent' } });
+            await act(async () => { await find({ op: 'set', query: '' }); });
+            expect(reads()).toHaveLength(0);
+            await act(async () => { expect(await find({ op: 'set', query: '0.4.2' })).toMatchObject({ result: { status: 'searching', total: 0 } }); });
+            await vi.waitFor(() => expect(reads().map(call => (call.payload as { captured: { path: string } }).captured.path).sort())
+                .toEqual([file.path, missing.path].sort()));
+            await act(async () => patch.resolve());
+            await vi.waitFor(async () => expect(await find({ op: 'read' })).toMatchObject({ result: { status: 'searching', total: 2 } }));
+            expect(screen.findByTestId(`walkthrough-other-code-${file.path}`)).toBeTruthy();
+            await act(async () => refusal.resolve());
+            await vi.waitFor(async () => expect(await find({ op: 'read' })).toMatchObject({ result: {
+                status: 'results', total: 2, coverage: 'partialErrors',
+            } }));
+            await act(async () => { await find({ op: 'close' }); });
+            expect(screen.findByTestId(`walkthrough-other-code-${file.path}`)).toBeNull();
+        } finally {
+            patch.resolve();
+            refusal.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it.each([{ fileCount: 12, stop: 'close' }, { fileCount: 48, stop: 'clear' }] as const)(
+        'Find bounds concurrent reads across $fileCount deferred patches and stops queued reads on $stop', async ({ fileCount, stop }) => {
+            const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+            const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+            const { executeFindAction } = await import('@/keyboard/findActionRuntime');
+            const { stubBrowserEventWindowForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+            stubBrowserEventWindowForTests('https://find-patches.example.test');
+            const { WalkthroughView } = await import('./WalkthroughView');
+            const { SPECIMEN_COMPARISON, SPECIMEN_WALKTHROUGH } = await import('@/components/dev/changes/walkthroughSpecimenFixture');
+            const specimen = SPECIMEN_COMPARISON.inventory.files.find(file => file.path === 'apps/ui/sources/text/en.ts')!;
+            const files = Array.from({ length: fileCount }, (_, index) => {
+                const path = `src/module-${index}.ts`;
+                return { ...specimen, path,
+                    occurrences: specimen.occurrences.map(ref => ({ ...ref, path, id: `${path}:${ref.id}`, alias: `${path}:${ref.alias}` })),
+                    evidence: { ...specimen.evidence, unifiedDiff: specimen.evidence.unifiedDiff?.replaceAll(specimen.path, path) } };
+            });
+            const filesByPath = new Map(files.map(file => [file.path, file]));
+            const refs = files.flatMap(file => file.occurrences.map(ref => ref.id));
+            const comparison = { ...SPECIMEN_COMPARISON, id: 'b'.repeat(64), source: { kind: 'workingTree' },
+                repository: { rootPath: '/repo/exact' }, inventory: { ...SPECIMEN_COMPARISON.inventory,
+                    files: files.map(file => ({ ...file, evidence: { state: 'deferred', reason: 'Captured patch is read on demand.' } })) } };
+            boundary.savedSessionId = `search-patches-${stop}`;
+            const resultId = `search-patches-result-${stop}`;
+            boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId, revision: 1, canUndo: false,
+                output: { success: true, resultId, revision: 1, sourceKey: comparison.id, comparison,
+                    metadata: { sourceKey: comparison.id, source: comparison.source }, requestedOutputs: ['walkthrough'],
+                    outputs: { walkthrough: { state: 'complete', value: { ...SPECIMEN_WALKTHROUGH, stops: [], otherChangeRefs: refs } } },
+                    analysis: { suppliedChangeRefs: refs, analysedChangeRefs: refs, remainingChangeRefs: [] } } });
+            const outstanding = new Set<ReturnType<typeof createDeferred<void>>>();
+            let started = 0;
+            let peak = 0;
+            boundary.readCapturedFile = async request => {
+                const file = filesByPath.get((request as { captured: { path: string } }).captured.path);
+                if (!file) throw new Error('Unexpected captured patch path');
+                const pending = createDeferred<void>();
+                outstanding.add(pending);
+                started++;
+                peak = Math.max(peak, outstanding.size);
+                try {
+                    await pending.promise;
+                    return { success: true, capturedFile: file, diff: file.evidence.unifiedDiff };
+                } finally {
+                    outstanding.delete(pending);
+                }
+            };
+            const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
+                props => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
+                    <SessionWalkthroughView {...props} />
+                </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
+            const query = 'missing search phrase';
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(SPECIMEN_WALKTHROUGH.title));
+                const target = screen.tree.findByType(WalkthroughView).props.findSurfaceId;
+                const find = (input: { op: 'set'; query: string } | { op: 'read' | 'close' }) =>
+                    executeFindAction({ actionId: 'ui.find', input: { ...input, target }, context: { surface: 'agent' } });
+                await act(async () => { await find({ op: 'set', query }); });
+                await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(3));
+                expect(peak).toBe(3);
+                await act(async () => { outstanding.values().next().value!.resolve(); });
+                await vi.waitFor(() => expect(started).toBe(4));
+                expect(outstanding.size).toBe(3);
+
+                await act(async () => { await find(stop === 'close' ? { op: 'close' } : { op: 'set', query: '' }); });
+                await act(async () => { for (const pending of outstanding) pending.resolve(); });
+                expect(outstanding.size).toBe(0);
+                expect(started).toBe(4);
+
+                await act(async () => { await find({ op: 'set', query }); });
+                for (let completed = 4; completed < fileCount; completed += 3) {
+                    const expected = Math.min(fileCount, completed + 3);
+                    await vi.waitFor(() => expect(started).toBe(expected));
+                    await act(async () => { for (const pending of outstanding) pending.resolve(); });
+                }
+                await vi.waitFor(async () => expect(await find({ op: 'read' })).toMatchObject({ result: { status: 'results', total: 0, coverage: 'complete' } }));
+                expect(peak).toBe(3);
+            } finally {
+                await screen.unmount();
+                for (const pending of outstanding) pending.resolve();
+            }
+        },
+    );
+
     it.each([true, false])('opens a cold receipt destination with one exact saved read outside the carrier Session directory (explicit Home: %s)', async explicitHome => {
         const fixtureId = explicitHome ? 'explicit-home' : 'bare-session';
         const resultId = `receipt-result-${fixtureId}`;
@@ -788,6 +973,42 @@ describe('SessionWalkthroughView retained offline reading through real Account m
         expect(parseSessionPaneUrlState(params)?.details).toMatchObject({ kind: 'file', path: 'a.ts', changes: selector, view: 'changes' });
         expect(generationCalls()).toEqual([]);
     });
+    it('reopens the existing Session draft when asking after the walkthrough conversation ended', async () => {
+        const sessionId = 'ask-session-after-walkthrough';
+        const text = 'My pending question';
+        const onOpenComposer = vi.fn();
+        boundary.runResponse = ExecutionRunGetResponseSchema.parse({ run: {
+            runId: 'question-generator', callId: 'question-call', sidechainId: 'question-sidechain', intent: 'scm_diff_summary',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'failed', startedAtMs: 100,
+        } });
+        const { screen, home } = await mountWithAccountMarks(sessionId, [], props =>
+            <SessionWalkthroughView {...props} onOpenComposer={onOpenComposer} />);
+        const scope = { serverId: home.id, accountId: 'walkthrough-account' };
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        writeExistingSessionDraft({ scope, sessionId, patch: { text,
+            routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'previous-run' } } },
+            sessionMessaging: { kind: 'ask', target: { selector: 'manager' } },
+        }, materializationIntent: 'userEdit' });
+        await vi.waitFor(() => expect(screen.findByTestId('walkthrough-ask-session')).toBeTruthy());
+        await screen.pressByTestIdAsync('walkthrough-ask-session');
+        expect(onOpenComposer).toHaveBeenCalledTimes(1);
+
+        const reopened: { routing?: ReturnType<typeof useSessionRecipientState> } = {};
+        function Composer() {
+            const { binding } = useServerCredentialAccountScopeBinding(home.id);
+            reopened.routing = useSessionRecipientState({ targets: [], autoRecipient: null, accountLifetime: binding,
+                draftPersistence: { sessionId, surface: 'mainComposer' } });
+            return null;
+        }
+        await renderScreen(<Composer />);
+        await vi.waitFor(() => expect(reopened.routing).toMatchObject({
+            recipient: null, didManualOverride: true, sessionMessage: null,
+        }));
+        expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId })?.composer.text.value).toBe(text);
+    });
+
     it('names disabled execution runs when an online workspace cannot start a walkthrough', async () => {
         const settings = { ...initialStorage.settings, experiments: true, featureToggles: { 'execution.runs': false } };
         const home = await createHome('https://workspace-runs-disabled.example.test', settings);
@@ -1189,7 +1410,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
     it('keeps the reading render idle when an unrelated source-control preference changes', async () => {
         const renderBar = vi.fn((actions: React.ReactNode) => actions);
         const { home, machine } = await mount({ kind: 'workingTree' }, 'settings-locality', null, renderBar);
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState(machine.id, home.id)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(readRunCapabilities(machine.id, home.id)?.status).toBe('loaded'));
         await act(async () => {});
         const before = renderBar.mock.calls.length;
         await act(async () => getStorage().setState((state) => ({ settings: {
@@ -1346,7 +1567,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
         expect(generationCalls()).toEqual([]);
         expect(screen.getTextContent()).toContain('“Explain changes” is off.');
         await screen.pressByTestIdAsync('walkthrough-start-options-enable-explain');
-        expect(boundary.router!.spies.push).toHaveBeenCalledWith('/settings/source-control');
+        expect(boundary.router!.spies.push).toHaveBeenCalledWith('/settings/reviews?setting=sourceControl.explainChanges');
         // Turning it on clears the refusal and Start works again.
         await act(async () => getStorage().setState((state) => ({ settings: { ...state.settings, 'scm.diffSummary.enabled': true } })));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-start')?.props.disabled).toBe(false));
@@ -1384,17 +1605,18 @@ describe('SessionWalkthroughView START through real generation and model owners'
         const stored = runnerOfProfile(supported[0]!);
         const changedPreference = runnerOfProfile(supported[1]!);
         boundary.savedSessionId = 'reopened-stale';
+        boundary.savedCwd = '/repo/exact';
         boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId: 'reopened-result', revision: 4, canUndo: false,
             generator: { backendTarget: { kind: 'backend', backendId: 'claude' } },
             output: { success: true, resultId: 'reopened-result', revision: 4, sourceKey: 'reopened-comparison',
                 metadata: { sourceKey: 'reopened-comparison', source: { kind: 'workingTree' } }, requestedOutputs: ['walkthrough'],
                 comparison: { id: 'reopened-comparison', source: { kind: 'workingTree' }, freshness: 'stale',
-                    repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+                    repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
                 outputs: { walkthrough: { state: 'complete', value: { title: 'Saved reading', intro: '', stops: [], otherChangeRefs: [] } } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
             } });
         const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, stored);
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState(machine.id, home.id)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(readRunCapabilities(machine.id, home.id)?.status).toBe('loaded'));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-notice-stale')).toBeTruthy());
         expect(screen.findAllByType(LlmTaskRunnerPicker)).toHaveLength(0);
         expect(generationCalls()).toEqual([]);
@@ -1416,6 +1638,36 @@ describe('SessionWalkthroughView START through real generation and model owners'
             .filter(entry => entry.sessionId === 'reopened-stale').map(entry => entry.latestOutput))
             .toContainEqual(expect.objectContaining({ success: true, sourceKey: 'comparison:reopened-stale' })));
     }, 120_000);
+
+    it('keeps the inventory and shows a refused admission check until Check again succeeds', async () => {
+        boundary.savedSessionId = 'uncertain-check';
+        const uncertain = ScmDiffSummaryResultSchema.parse({ resultId: 'uncertain-result', revision: 1, canUndo: false,
+            output: { success: true, resultId: 'uncertain-result', revision: 1, admission: 'outcomeUnknown',
+                sourceKey: 'uncertain-comparison', requestedOutputs: ['walkthrough'],
+                metadata: { sourceKey: 'uncertain-comparison', source: { kind: 'workingTree' } },
+                comparison: { id: 'uncertain-comparison', source: { kind: 'workingTree' }, repository: { rootPath: '/repo/exact' },
+                    endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+                outputs: { walkthrough: { state: 'pending' } },
+                analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
+            } });
+        boundary.savedResult = uncertain;
+        const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId);
+        await vi.waitFor(() => expect(screen.findByTestId('walkthrough-notice-unknown')).not.toBeNull());
+        boundary.resultReadRefusal = 'The saved receipt could not be read.';
+        await screen.pressByTestIdAsync('walkthrough-check-admission');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The saved receipt could not be read.'));
+        expect(screen.findByTestId('walkthrough-notice-unknown')).not.toBeNull();
+        boundary.resultReadRefusal = null;
+        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ ...uncertain, revision: 2,
+            output: { ...uncertain.output, revision: 2, admission: undefined,
+                outputs: { walkthrough: { state: 'complete', value: { title: 'The original reading', intro: '', stops: [], otherChangeRefs: [] } } },
+            } });
+        await screen.pressByTestIdAsync('walkthrough-check-admission');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The original reading'));
+        expect(screen.findByTestId('walkthrough-notice-unknown')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('The saved receipt could not be read.');
+        expect(generationCalls()).toEqual([]);
+    });
 
     it('adopts a persisted pending result’s later Run binding and prose on exact Machine result hints without model admission', async () => {
         boundary.capabilities = async () => ({ protocolVersion: 1, results: {
@@ -1463,6 +1715,17 @@ describe('SessionWalkthroughView START through real generation and model owners'
         // The first reading arriving is not an update to one the person was reading: no "Saved result updated" band.
         expect(screen.findByTestId('walkthrough-notice-update')).toBeNull();
         expect(screen.findByTestId('walkthrough-undo')).toBeNull();
+        async function expectUndoConflict(control: string, title: string) {
+            boundary.undoConflict = true;
+            if (control === 'walkthrough-saved-undo') await chooseFromMenu(screen, control);
+            else await screen.pressByTestIdAsync(control);
+            await vi.waitFor(() => expect(screen.findByTestId('walkthrough-saved-error')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(title);
+            await screen.pressByTestIdAsync('walkthrough-saved-reload');
+            await vi.waitFor(() => expect(screen.findByTestId('walkthrough-saved-error')).toBeNull());
+            boundary.undoConflict = false;
+        }
+        await expectUndoConflict('walkthrough-saved-undo', 'Published reading');
         const published = boundary.savedResult!;
         boundary.savedResult = ScmDiffSummaryResultSchema.parse({ ...published, revision: 2, canUndo: true,
             updateNotice: { kind: 'generation', revision: 2, affectedStopIds: [] },
@@ -1476,6 +1739,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
         // An update to the reading on the page is confirmed with its Undo.
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-undo')).not.toBeNull());
         expect(screen.getTextContent()).toContain('Refined reading');
+        await expectUndoConflict('walkthrough-undo', 'Refined reading');
         const current = boundary.savedResult!;
         boundary.savedResult = ScmDiffSummaryResultSchema.parse({ ...current, revision: 3, canUndo: false,
             updateNotice: { kind: 'undo', revision: 3, affectedStopIds: [] },
@@ -1568,28 +1832,16 @@ describe('SessionWalkthroughView START through real generation and model owners'
         expect(generationCalls()).toEqual([]);
     }, 120_000);
 
-    it('restores a review’s walkthrough the machine saved after the view opened, then places its findings beside the stop, with no model work', async () => {
+    it.each(['review', 'generation'] as const)('maps review findings onto a restored %s walkthrough', async producerKind => {
         boundary.capabilities = async () => ({ protocolVersion: 1, results: {} });
-        boundary.savedSessionId = 'reviewed-session';
-        const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId);
-        await vi.waitFor(() => expect(boundary.calls.some((call) => call.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST)).toBe(true));
-        expect(screen.getTextContent()).not.toContain('Keys follow the route');
-
-        const comparison = { id: 'review-comparison', source: { kind: 'workingTree' }, repository: { rootPath: '/repo/exact' }, endpoints: {},
-            inventory: { state: 'complete', reasons: [], files: [{ path: 'src/a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
-                evidence: { state: 'available', unifiedDiff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,4 @@\n a\n b\n c\n+d' },
-                occurrences: [{ id: 'src/a.ts#0', alias: 'c1', path: 'src/a.ts', before: { startLine: 1, lineCount: 3 }, after: { startLine: 1, lineCount: 4 }, position: 0 }] }] } };
-        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId: 'review-result', revision: 1, canUndo: false,
-            output: { success: true, resultId: 'review-result', revision: 1, sourceKey: 'review-comparison', runId: 'review-run',
-                metadata: { sourceKey: 'review-comparison', source: { kind: 'workingTree' } }, requestedOutputs: ['walkthrough'], comparison,
-                outputs: { walkthrough: { state: 'complete', value: { title: 'Keys follow the route', intro: 'Narrated from the review.',
-                    stops: [{ id: 's1', title: 'The new line', explanationMarkdown: 'Adds d.', changeRefs: ['src/a.ts#0'], findingRefs: ['f1'],
-                        reviewExplanations: [{ markdown: 'The finding questions validation, without changing the walkthrough.', findingRefs: [{ runId: 'review-run', findingId: 'f1' }],
-                            provenance: { requestedBy: { kind: 'agent', id: 'review-agent' }, requestedAtMs: 151, generatedAtMs: 160, modelId: 'explanation-model', runId: 'explanation-run' } }] }], otherChangeRefs: [] } } },
-                analysis: { suppliedChangeRefs: ['src/a.ts#0'], analysedChangeRefs: ['src/a.ts#0'], remainingChangeRefs: [] },
-                producer: { kind: 'review', modelId: 'Opus 5.5', runId: 'review-run', narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
-                    reviewedRuns: [{ runId: 'review-run', callId: 'review-call', backendId: 'codex', status: 'succeeded', hasOutput: true, comparisonId: 'review-comparison', reviewOutcome: 'complete' }] },
-            } });
+        boundary.savedSessionId = `walkthrough-${producerKind}`;
+        const generation = producerKind === 'generation';
+        if (generation) boundary.accountRoute = async request => {
+            if (request.path !== `/v2/sessions/${boundary.savedSessionId}`) return undefined;
+            const session = getStorage().getState().sessions[boundary.savedSessionId];
+            return session && Response.json(createPlainSessionByIdResponseFixture(session));
+        };
+        const producerRunId = generation ? 'generation-run' : 'review-run';
         boundary.runResponse = ExecutionRunGetResponseSchema.parse({ run: {
             runId: 'review-run', callId: 'review-call', sidechainId: 'review-sidechain', intent: 'review',
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
@@ -1597,20 +1849,55 @@ describe('SessionWalkthroughView START through real generation and model owners'
         }, structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'review-run', callId: 'review-call', backendId: 'codex' },
             comparisonId: 'review-comparison', summary: 'One finding.', overviewMarkdown: 'One finding.', generatedAtMs: 150,
             findings: [{ id: 'f1', title: 'The new line skips validation', severity: 'high', category: 'correctness', summary: 'd is unchecked.', filePath: 'src/a.ts', startLine: 4 }] } } });
+        const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true,
+            undefined, generation ? props => <SessionWalkthroughView {...props} startedReviewRunIds={['review-run']} /> : undefined);
+        await vi.waitFor(() => expect(boundary.calls.some((call) => call.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST)).toBe(true));
+        expect(screen.getTextContent()).not.toContain('Keys follow the route');
+
+        const comparison = { id: 'review-comparison', source: { kind: 'workingTree' }, repository: { rootPath: '/repo/exact' }, endpoints: {},
+            inventory: { state: 'complete', reasons: [], files: [{ path: 'src/a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                evidence: { state: 'available', unifiedDiff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,4 @@\n a\n b\n c\n+d' },
+                occurrences: [{ id: 'src/a.ts#0', alias: 'c1', path: 'src/a.ts', before: { startLine: 1, lineCount: 3 }, after: { startLine: 1, lineCount: 4 }, position: 0 }] }] } };
+        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId: 'review-result', revision: 2, canUndo: false,
+            output: { success: true, resultId: 'review-result', revision: 2, sourceKey: 'review-comparison', runId: producerRunId,
+                metadata: { sourceKey: 'review-comparison', source: { kind: 'workingTree' } }, requestedOutputs: ['walkthrough'], comparison,
+                outputs: { walkthrough: { state: 'complete', value: { title: 'Keys follow the route', intro: 'Narrated from the review.',
+                    stops: [{ id: 's1', title: 'The new line', explanationMarkdown: 'Adds d.', changeRefs: ['src/a.ts#0'],
+                        ...(generation ? {} : { findingRefs: ['f1'],
+                            reviewExplanations: [{ markdown: 'The finding questions validation, without changing the walkthrough.', findingRefs: [{ runId: 'review-run', findingId: 'f1' }],
+                                provenance: { requestedBy: { kind: 'agent', id: 'review-agent' }, requestedAtMs: 151, generatedAtMs: 160, modelId: 'explanation-model', runId: 'explanation-run' } }] }),
+                    }], otherChangeRefs: [] } } },
+                analysis: { suppliedChangeRefs: ['src/a.ts#0'], analysedChangeRefs: ['src/a.ts#0'], remainingChangeRefs: [] },
+                producer: generation ? { kind: 'generation', runId: producerRunId } : {
+                    kind: 'review', modelId: 'Opus 5.5', runId: producerRunId, narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
+                    reviewedRuns: [{ runId: 'review-run', callId: 'review-call', backendId: 'codex', status: 'succeeded', hasOutput: true, comparisonId: 'review-comparison', reviewOutcome: 'complete' }],
+                },
+            } });
         // Saved content is invalidated by its exact Machine result revision, independently of Run activity.
         await act(async () => { await pushSavedResult(home.id, machine.id); });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Keys follow the route'));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-finding-f1')).not.toBeNull());
-        expect(screen.findByTestId('walkthrough-finding-ref-f1')).not.toBeNull();
-        expect(screen.findByTestId('walkthrough-review-fact')).not.toBeNull();
         expect(screen.findByTestId('review-walkthrough-steps')).not.toBeNull();
-        // The review wrote this walkthrough with its findings in view, so explaining them again is not offered.
-        expect(screen.findByTestId('walkthrough-explain-findings')).toBeNull();
-        expect(screen.findByTestId('walkthrough-review-explanation:s1:0')).not.toBeNull();
         expect(screen.getTextContent()).toContain('Adds d.');
-        expect(screen.getTextContent()).toContain('The finding questions validation, without changing the walkthrough.');
-        expect(screen.getTextContent()).toContain('explanation-model');
-        expect(screen.getTextContent()).toContain('review-agent');
+        if (generation) {
+            await screen.pressByTestIdAsync('walkthrough-explain-findings');
+            await vi.waitFor(() => expect(boundary.sessionCalls
+                .filter(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION)).toEqual([
+                expect.objectContaining({ sessionId: boundary.savedSessionId, payload: expect.objectContaining({
+                    runId: 'review-run', actionId: 'review.explain_findings',
+                    input: { cwd: '/repo/exact', resultId: 'review-result', expectedRevision: 2,
+                        reviewRunIds: ['review-run'], findingIds: [{ runId: 'review-run', findingId: 'f1' }] },
+                }) }),
+            ]));
+        } else {
+            expect(screen.findByTestId('walkthrough-finding-ref-f1')).not.toBeNull();
+            expect(screen.findByTestId('walkthrough-review-fact')).not.toBeNull();
+            expect(screen.findByTestId('walkthrough-explain-findings')).toBeNull();
+            expect(screen.findByTestId('walkthrough-review-explanation:s1:0')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('The finding questions validation, without changing the walkthrough.');
+            expect(screen.getTextContent()).toContain('explanation-model');
+            expect(screen.getTextContent()).toContain('review-agent');
+        }
         expect(generationCalls()).toEqual([]);
     }, 120_000);
 });

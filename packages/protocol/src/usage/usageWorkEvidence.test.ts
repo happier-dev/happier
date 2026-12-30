@@ -11,6 +11,8 @@ import * as workEvidence from './usageWorkEvidence.js';
 import { SessionSystemRecordPayloadSchema } from '../sessions/system/records/sessionSystemRecordPayloads.js';
 import { SessionTurnsProjectionV1Schema } from '../sessions/turns/sessionTurnV1.js';
 import { resolveUsageHowYouWork } from './resolveUsageHowYouWork.js';
+import { evaluateUsageCoach } from './coach/evaluateUsageCoach.js';
+import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
 
 const turns = { v: 1 as const, sessionId: 'parent', updatedAt: 900, turns: [
     { turnId: 'old', agentId: 'claude', status: 'completed' as const, startedAt: 100, terminalAt: 500, updatedAt: 500 },
@@ -253,6 +255,37 @@ describe('Usage shared work evidence', () => {
         expect(stateEvidence.permissions.find(fact => fact.requestId === 'canceled')?.decidedAtMs).toBeNull();
         expect(stateEvidence.waits.find(fact => fact.evidenceId === 'canceled')?.endMs).toBe(260);
         expect(projectSessionUsageWorkEvidence({ ...full, stateEvidence: { permissions: [], waits: [] } }).permissions).toEqual([]);
+    });
+
+    it.each(['fresh', 'compacted', 'legacy'] as const)('counts questions in Human Loop and only approvals in Coach (%s)', storage => {
+        const period = { startMs: 100, endMs: 500 };
+        const question = { tool: storage === 'legacy' ? 'AskUserQuestion' : 'ProviderQuestion',
+            kind: 'user_action', turnId: 'old', createdAt: 150, completedAt: 250, status: 'approved' };
+        const approval = { tool: 'Bash', turnId: 'old', createdAt: 270, completedAt: 300, status: 'approved' };
+        for (const withApproval of [false, true]) {
+            const source = { ...session, seq: 3, active: false, agentState: { completedRequests: {
+                question, ...(withApproval ? { approval } : {}),
+            } } };
+            const fresh = projectSessionUsageWorkEvidence(source);
+            const stored = storage === 'legacy' ? { ...fresh, permissions: fresh.permissions?.map(
+                ({ requestId, workId, requestedAtMs, decidedAtMs, toolId, answeringClientCategory }) =>
+                    ({ requestId, workId, requestedAtMs, decidedAtMs, toolId, answeringClientCategory })) } : fresh;
+            const detail = storage === 'fresh' ? fresh : projectSessionUsageWorkEvidence({
+                ...source, agentState: null, sessionTurns: undefined, usageWorkFactsV1: workEvidence.UsageSessionWorkFactsV1Schema.parse(
+                    JSON.parse(JSON.stringify(workEvidence.createUsageSessionWorkFactsV1(source, stored)))),
+            });
+            expect(resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, detail }).permissions)
+                .toMatchObject({ pairedDecisionCount: withApproval ? 2 : 1, decisionLatencyMs: withApproval ? 130 : 100 });
+            expect(detail.facts).toContainEqual(expect.objectContaining({ evidenceId: 'question', kind: 'user_wait' }));
+            const coach = evaluateUsageCoach({ queryKey: 'q', period, asOfMs: 500, currentness: 'current',
+                detail: { coverage: 'complete', permissions: detail.permissions } }, bundledUsageModelPriceCatalog);
+            const advice = coach.evaluations.find(row => row.detectorId === 'approval_friction');
+            if (withApproval) expect(advice).toMatchObject({ status: 'finding', finding: {
+                evidence: [{ id: JSON.stringify(['["parent","old"]', 'approval']) }],
+                measurements: expect.arrayContaining([{ metric: 'permission_wait', value: 30, unit: 'milliseconds' }]),
+            } });
+            else expect(advice?.status).toBe('no_finding');
+        }
     });
 
     it('attributes compact state waits to the opened owner machine while opaque server context stays unknown', () => {
@@ -563,6 +596,7 @@ describe('Usage shared work evidence', () => {
                 status: 'failed', startedAt: 100, terminalAt: 100, updatedAt: 100 })),
             { turnId: 'completed', agentId: 'codex', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 400 },
             { turnId: 'native-failed', agentId: 'codex', agentTurnId: 'native-failed', status: 'failed', startedAt: 100, terminalAt: 200, updatedAt: 200 },
+            { turnId: 'failed-without-provider-id', agentId: 'codex', status: 'failed', startedAt: 100, terminalAt: 210, updatedAt: 210 },
             { turnId: 'native-zero', agentId: 'codex', agentTurnId: 'native-zero', status: 'failed', startedAt: 100, terminalAt: 100, updatedAt: 100 },
         ] });
         const input = { ...session, sessionTurns, seq: 3, active: false };
@@ -574,12 +608,17 @@ describe('Usage shared work evidence', () => {
             })),
         });
         const detail = projectSessionUsageWorkEvidence({ ...input, ...(saved ? { usageWorkFactsV1: legacy } : {}) });
-        const result = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1_000 }, timeZoneOffsetMinutes: 0, detail });
-        expect(result.runLengths).toMatchObject({ sampleCount: 3, byAgent: [
-            { agentId: 'codex', medianMs: 100, durationsMs: [0, 100, 300] },
-        ] });
-        expect(detail.facts?.filter(fact => fact.kind === 'busy')).toHaveLength(7);
-        expect(input.sessionTurns.turns.filter(turn => turn.status === 'failed')).toHaveLength(6);
+        const stored = workEvidence.UsageSessionWorkFactsV1Schema.parse(
+            JSON.parse(JSON.stringify(workEvidence.createUsageSessionWorkFactsV1(input, detail))));
+        const reopened = projectSessionUsageWorkEvidence({ ...input, sessionTurns: undefined, usageWorkFactsV1: stored });
+        for (const observed of [detail, reopened]) {
+            const result = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1_000 }, timeZoneOffsetMinutes: 0, detail: observed });
+            expect(result.runLengths).toMatchObject({ sampleCount: 4, byAgent: [
+                { agentId: 'codex', durationsMs: [0, 100, 110, 300] },
+            ] });
+        }
+        expect(detail.facts?.filter(fact => fact.kind === 'busy')).toHaveLength(8);
+        expect(input.sessionTurns.turns.filter(turn => turn.status === 'failed')).toHaveLength(7);
         expect(input.sessionTurns.turns).toEqual(sessionTurns.turns);
     });
     it('projects witnessed run/native identities once and never stores labels, instructions or current Agent guesses', () => {

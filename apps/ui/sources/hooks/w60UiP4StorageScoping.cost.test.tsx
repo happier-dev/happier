@@ -19,6 +19,8 @@ vi.mock('react-native', async () => {
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeBindings: () => new Map(),
+    useServerCredentialAccountScopeResolutions: () => new Map(),
+    normalizeCredentialScopeServerId: (serverId: string) => serverId,
 }));
 
 vi.mock('@/components/workflows/gating/workflowsAvailability', () => ({
@@ -89,7 +91,6 @@ describe('W60-UI-P4 key-level StorageSubscriptionScope cost contracts', () => {
 
         const routeHook = await renderHook(() => useSessionRouteQualification({
             params: { id: 's-target' },
-            query: {},
             pathname: '/session/s-target',
             enabled: true,
         }));

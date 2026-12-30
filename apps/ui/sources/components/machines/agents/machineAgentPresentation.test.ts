@@ -14,7 +14,7 @@ import {
     resolveAgentSessionStartBlock,
     shouldOfferFirstAgentSetup,
     resolveMachineAgentPickerPlacement,
-    splitMachineAgents,
+    resolveMachineAgentInventoryPresentation,
     resolveMachineAgentRowAction,
     resolveMachineAgentStatus,
 } from './machineAgentPresentation';
@@ -70,7 +70,7 @@ describe('machine agent presentation', () => {
         expect(resolveMachineAgentPickerPlacement({ ...missing, stale: false })).toMatchObject({ opensSetup: true });
     });
     it('keeps a runnable installed Agent selectable while its optional update is pending or failed', () => {
-        const installed = agent({ installed: true, version: '1.0.0', latestVersion: '2.0.0',
+        const installed = agent({ installed: true, version: '1.0.0', latestVersion: '2.0.0', updateAvailable: true,
             update: { supported: true, command: null },
             signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: null }, nativeLogin: 'terminal', connectedServices: [] } });
         for (const outcome of [null, { kind: 'failed', code: 'download_failed', stepId: 'download', message: 'Update failed' }] as const) {
@@ -242,12 +242,13 @@ describe('machine agent presentation', () => {
             agentId: 'antigravity', state: 'needsSignIn', installed: true, version: '1.1.1',
             job: { jobId: 'j', intent: 'install', startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded', version: '1.1.1' } },
         });
-        const split = splitMachineAgents([installed, missing, unsupported, justInstalled], (entry) => entry === justInstalled);
+        const split = resolveMachineAgentInventoryPresentation({
+            agents: [installed, missing, unsupported, justInstalled], status: 'ready', lastCheckedAt: 1,
+        }, (entry) => entry === justInstalled);
         expect(split.installed.map((entry) => entry.agentId)).toEqual(['claude']);
         expect(split.available.map((entry) => entry.agentId)).toEqual(['gemini', 'antigravity']);
-        expect(split.anyInstalled).toBe(true);
-        // Once its form closes, the agent is listed with what is installed (R88).
-        const closed = splitMachineAgents([missing, justInstalled], () => false);
+        expect(split.installedCount).toBe(2);
+        const closed = resolveMachineAgentInventoryPresentation({ agents: [missing, justInstalled], status: 'ready', lastCheckedAt: 1 });
         expect(closed.installed.map((entry) => entry.agentId)).toEqual(['antigravity']);
         expect(closed.available.map((entry) => entry.agentId)).toEqual(['gemini']);
     });
@@ -288,19 +289,19 @@ describe('Agent rail placement while install state is unknown', () => {
         expect(resolveMachineAgentPickerPlacement(agent({ stale: true }), null, loading).group).toBe('notOnMachine');
     });
 
-    it('keeps a row the settled check never asked about waiting, per row, until a check answers it', () => {
+    it('shows a row the settled check never asked about without claiming a fresh answer', () => {
         // New Session probes only the selected Agent: the inventory reads ready while the others were never asked.
         const unasked = agent({ state: 'unknown', stale: true, staleReason: 'error', unavailableReason: { reason: 'missing_result' } });
-        expect(resolveMachineAgentPickerPlacement(unasked, null, { status: 'ready' }).group).toBe('pending');
-        // A row the Machine answered with a failure is settled, shown unknown on the Machine.
-        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown', unavailableReason: { reason: 'probe_failed' } }), null, { status: 'ready' }).group).toBe('onMachine');
+        expect(resolveMachineAgentPickerPlacement(unasked, null, { status: 'ready' }).group).toBe('unplaced');
+        // A failed answer settles the check while leaving the row without an installation group.
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown', unavailableReason: { reason: 'probe_failed' } }), null, { status: 'ready' }).group).toBe('unplaced');
         for (const status of ['offline', 'error'] as const) {
-            expect(resolveMachineAgentPickerPlacement(unasked, null, { status }).group).toBe('onMachine');
+            expect(resolveMachineAgentPickerPlacement(unasked, null, { status }).group).toBe('unplaced');
         }
     });
 
     it.each(['ready', 'offline', 'error'] as const)('ends the wait on the inventory settling as %s, showing an unanswered row as unknown, never not installed', (status) => {
-        expect(resolveMachineAgentPickerPlacement(null, null, { status })).toEqual({ group: 'onMachine', marker: 'none', opensSetup: false });
-        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown' }), null, { status }).group).toBe('onMachine');
+        expect(resolveMachineAgentPickerPlacement(null, null, { status })).toEqual({ group: 'unplaced', marker: 'none', opensSetup: false });
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown' }), null, { status }).group).toBe('unplaced');
     });
 });

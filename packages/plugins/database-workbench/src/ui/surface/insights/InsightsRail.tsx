@@ -80,20 +80,18 @@ export function InsightsRailList(
     ],
   );
   const { stats, unavailable, views } = statements;
-  if (unavailable)
-    return <InsightsSetup observation={unavailable} size="pane"
+  let content: React.ReactNode;
+  if (unavailable) {
+    content = <InsightsSetup observation={unavailable} size="pane"
       descriptor={instance.target(props.targetKey)} onRetry={stats.refresh} />;
-  if (stats.status === 'loading' && views.length === 0)
-    return <LoadingState layout="line" rows={6} rowShape="compact" />;
-  if (stats.status === 'unavailable') {
-    return (
-      <CatalogueReadFailure error={stats.error} refresh={stats.refresh}
-          title={translate('plugins.database.insights.failed', 'Statement statistics could not be read')} />
-    );
-  }
-  const facts = statementsFacts(translate, statements).map((fact) => fact.text);
-  return (
-    <Stack gap="medium">
+  } else if (stats.status === 'loading' && views.length === 0) {
+    content = <LoadingState layout="line" rows={6} rowShape="compact" />;
+  } else if (stats.status === 'unavailable') {
+    content = <CatalogueReadFailure error={stats.error} refresh={stats.refresh}
+      title={translate('plugins.database.insights.failed', 'Statement statistics could not be read')} />;
+  } else {
+    const facts = statementsFacts(translate, statements).map((fact) => fact.text);
+    content = <>
       <ItemGroup
         surface="none"
         title={translate(
@@ -135,6 +133,11 @@ export function InsightsRailList(
           </Row>
         </Stack>
       </ContentInset>
+    </>;
+  }
+  return (
+    <Stack gap="medium">
+      {content}
       {props.detailsView ? <Item
         title={translate('plugins.database.insights.findings', 'Findings')}
         onPress={() => open()}
@@ -220,6 +223,9 @@ function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey
     return <InsightsSetup observation={observation} size="details" descriptor={descriptor} onRetry={stats.refresh} />;
   if (stats.status === 'loading')
     return <LoadingState layout="line" rows={4} />;
+  if (stats.status === 'unavailable')
+    return <CatalogueReadFailure error={stats.error} refresh={stats.refresh}
+      title={translate('plugins.database.insights.failed', 'Statement statistics could not be read')} />;
   if (!view) {
     return (
       <ErrorState

@@ -24,7 +24,7 @@ export type DiagnosisInput = Readonly<{
     profileId: string | null;
   }>;
   serverProfiles: ReadonlyArray<Readonly<{ id: string; serverUrl: string }>>;
-  machinesByServerId: Readonly<Record<string, ReadonlyArray<Readonly<{ id: string; active: boolean }>>>>;
+  onlineMachineCount: number;
   machineDoctorSnapshots: ReadonlyArray<Readonly<{ machineId: string; serverId: string; snapshot: DoctorSnapshot }>>;
   pastedDoctorSnapshots: ReadonlyArray<DoctorSnapshot>;
   serverDiagnostics: ServerDiagnosticsStatus;
@@ -60,8 +60,7 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
     });
   }
 
-  const activeMachines = input.machinesByServerId[input.ui.activeServerId] ?? [];
-  if (activeMachines.filter((m) => m.active).length === 0) {
+  if (input.onlineMachineCount === 0) {
     pushFinding(findings, {
       code: 'machine.none_online',
       severity: 'warning',

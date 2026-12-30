@@ -1,11 +1,11 @@
-import { copyFile, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
@@ -18,6 +18,10 @@ import { prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logger } from '@/ui/logger';
+import { createFilesystemEffectChannel, createFilesystemEffectTransferAdapter, initializeFilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
+import { buildDirectPeerTransferEndpointPath, buildDirectTransferImportSessionEndpointPath, startDirectPeerTransferServer } from './directPeerTransport';
+import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
 
 
 const sourceReadBoundary = vi.hoisted(() => ({ stream: vi.fn() }));
@@ -29,6 +33,18 @@ vi.mock('node:fs', async importOriginal => {
   } };
 });
 
+const captureBoundary = vi.hoisted(() => ({ written: vi.fn<(path: string) => void>() }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+    await actual.writeFile(...args);
+    const [path] = args;
+    if (typeof path === 'string' && basename(dirname(path)).startsWith('filesystem-copy-source-')) {
+      captureBoundary.written(path);
+    }
+  } };
+});
+
 const nativeProcessBoundary = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -36,7 +52,125 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...original, spawn: nativeProcessBoundary.spawn };
 });
 
+const requestRealHttp = globalThis.fetch;
+
 describe('headless prepared filesystem client', () => {
+  it.each([
+    ['upload', 'recovery'], ['copy', 'recovery'],
+    ['upload', 'generic'], ['copy', 'generic'],
+    ['upload', 'malformed'], ['copy', 'malformed'],
+  ] as const)('handles a finalize response during %s with a %s body', async (operation, mode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-finalize-'));
+    const bytes = Buffer.from([0, 255, 42]);
+    const staged = new Map<string, string>();
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'],
+      startServer: input => startDirectPeerTransferServer({ ...input, finalizeFileOperations: ({ uploadId, tempPath, destPath }) => {
+        staged.set(uploadId, tempPath);
+        return { copyFile, rename, rm: async (path, options) => {
+          if (path === tempPath || path === destPath) throw Object.assign(new Error('Simulated filesystem cleanup failure'), { code: 'EPERM' });
+          await rm(path, options);
+        } };
+      } }),
+    });
+    const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
+      accessPolicy: { kind: 'restrictedRoots', roots: [directory] } });
+    const store = createActionOperationStore();
+    let sequence = 0;
+    const runner = createActionOperationRunner({ store, generateOperationId: () => `finalize-${++sequence}`,
+      resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
+        progress: 'reported', presentation: { onStart: 'activity' } } }) });
+    const client = createPreparedFilesystemTransferClient({
+      openMachineTunnel: async ({ targetMachineId }) => {
+        const admission = { homeId: 'home', accountId: 'account', grantId: `${targetMachineId}-finalize` };
+        const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+          admission.grantId, new AbortController().signal, admission));
+        return { ...proxy, finiteAdmission: admission };
+      },
+      executeAction: async (actionId, input, context) => {
+        if (actionId === 'action.operations.get') throw new Error('Rejected finalize must return before polling');
+        const machineId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : '';
+        return await runner.observe({ actionId, scope: { accountId: 'account', machineId },
+          execute: async ({ operationAcceptance, signal }) => {
+            return projectPreparedFilesystemActionResult(await owner({ actionId, input,
+              context: { ...context, runtimeAccountId: 'account', operationAcceptance, signal } }));
+          } });
+      },
+    });
+    const abortedPaths: string[] = [];
+    const siblingChunkReady = Promise.withResolvers<void>();
+    let firstChunkPath: string | undefined;
+    let siblingAbortPath: string | undefined;
+    let finalizeFailure: { uploadId: string; error: string } | undefined;
+    onTestFinished(() => siblingChunkReady.resolve());
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const url = new URL(String(args[0]));
+      if (url.pathname.endsWith('/abort')) abortedPaths.push(url.pathname);
+      if (operation === 'copy' && args[1]?.method === 'PUT') {
+        // Keep a sibling in flight so it must abort before it can finalize.
+        if (firstChunkPath === undefined) {
+          firstChunkPath = url.pathname;
+          await siblingChunkReady.promise;
+        } else if (url.pathname !== firstChunkPath) {
+          siblingAbortPath = url.pathname.replace(/\/chunks\/[^/]+$/, '/abort');
+          const signal = args[1].signal;
+          siblingChunkReady.resolve();
+          if (!signal) throw new Error('Expected the sibling upload to be cancellable');
+          signal.throwIfAborted();
+          await new Promise<never>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }
+      }
+      const response = await requestRealHttp(...args);
+      if (!url.pathname.endsWith('/finalize') || response.status !== 500) return response;
+      const recovery: unknown = await response.clone().json();
+      const uploadId = url.pathname.split('/').at(-2);
+      if (!uploadId || !recovery || typeof recovery !== 'object' || !('error' in recovery) || typeof recovery.error !== 'string') {
+        throw new Error('Expected the finalization reply to include an upload and an error');
+      }
+      expect(recovery).toMatchObject({ success: false, errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, keepSession: true });
+      finalizeFailure = { uploadId, error: recovery.error };
+      if (mode === 'recovery') return response;
+      await response.body?.cancel();
+      return Response.json(mode === 'generic' ? { error: 'Server error' }
+        : { ...recovery, keepSession: false }, { status: 500 });
+    });
+    try {
+      await mkdir(join(directory, 'source'));
+      const sourcePath = join(directory, 'source', 'payload');
+      await writeFile(sourcePath, bytes);
+      const result = operation === 'upload'
+        ? await client.upload({ targetMachineId: 'destination', rootPath: directory, path: 'received', sourcePath, overwrite: false })
+        : await client.copy({ source: { serverId: 'home', machineId: 'source', rootPath: directory, path: 'source' },
+          destination: { serverId: 'home', machineId: 'destination', rootPath: directory, path: 'received' },
+          overwrite: false, recursive: true });
+      if (!finalizeFailure) throw new Error('Expected a typed finalize refusal from the listener');
+      const stagedPath = staged.get(finalizeFailure.uploadId);
+      if (!stagedPath) throw new Error('Expected the staged path of the failed import');
+      if (operation === 'copy' && mode === 'recovery') {
+        expect(result).toMatchObject({ success: false, status: 'failed',
+          error: 'The copy failed before anything changed at the destination. The original is still there. Try the copy again.',
+          errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE });
+        expect(readActionOutputDiagnostic(result)?.exception?.message).toContain(finalizeFailure.error);
+        expect(abortedPaths).toContain(siblingAbortPath);
+        expect(abortedPaths).toContain(buildDirectTransferImportSessionEndpointPath(finalizeFailure.uploadId) + '/abort');
+        await expect(stat(stagedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(join(directory, 'received'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(sourcePath)).resolves.toEqual(bytes);
+      } else {
+        expect(result).toMatchObject(mode === 'recovery'
+          ? { success: false, status: 'unknown', errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, error: finalizeFailure.error }
+          : { success: false, status: 'unknown', errorCode: 'indeterminate' });
+        expect(abortedPaths).toEqual(operation === 'copy' ? [siblingAbortPath] : []);
+        if (operation === 'upload') await expect(stat(stagedPath)).resolves.toBeDefined();
+      }
+    } finally {
+      fetchBoundary.mockRestore();
+      await lifecycle.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['upload', 'download', 'copy'] as const)('retains a native tunnel cause for %s', async direction => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-transfer-tunnel-cause-'));
     const sourcePath = join(rootPath, 'source.bin');
@@ -354,11 +488,16 @@ describe('headless prepared filesystem client', () => {
       .resolves.toMatchObject({ success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required' });
     expect(executeAction).not.toHaveBeenCalled(); expect(openMachineTunnel).not.toHaveBeenCalled();
   });
-  it.each(['file', 'entry_tree'] as const)('copies actual %s custody between qualified Machines using finite manifests', async kind => {
+  it.each(['file', 'entry_tree', 'native_entry_tree', 'cancel_entry_tree'] as const)(
+    'copies actual %s custody between qualified Machines using finite manifests', async kind => {
+    const isTree = kind !== 'file';
+    const isLarge = kind === 'entry_tree' || kind === 'native_entry_tree';
+    const cancellation = new AbortController();
+    const inMemoryBudget = 128 * 1024;
+    captureBoundary.written.mockClear();
     const directory = await mkdtemp(join(tmpdir(), 'happier-cross-copy-'));
     const sourceRoot = join(directory, 'source');
     const destinationRoot = join(directory, 'destination');
-    const { mkdir } = await import('node:fs/promises');
     await Promise.all([mkdir(sourceRoot), mkdir(destinationRoot)]);
     const reservation = createServer();
     await new Promise<void>(resolve => reservation.listen(0, '127.0.0.1', resolve));
@@ -369,6 +508,8 @@ describe('headless prepared filesystem client', () => {
     const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
       accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot, destinationRoot] } });
     const store = createActionOperationStore();
+    let nativeChannel: ReturnType<typeof createFilesystemEffectChannel> | undefined;
+    let nativeFilesystem: ReturnType<typeof createFilesystemEffectTransferAdapter> | undefined;
     let sequence = 0;
     const runner = createActionOperationRunner({ store, generateOperationId: () => `copy-operation-${++sequence}`,
       resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
@@ -385,16 +526,50 @@ describe('headless prepared filesystem client', () => {
         return await runner.observe({ actionId,
         scope: { accountId: 'account-one', machineId: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : '' },
         execute: async ({ operationAcceptance, signal }) => projectPreparedFilesystemActionResult(await owner({ actionId, input,
-          context: { ...context, runtimeAccountId: 'account-one', operationAcceptance, signal } })) }); },
+          context: { ...context, runtimeAccountId: 'account-one', operationAcceptance, signal },
+          ...(actionId === 'daemon.filesystem.download' && nativeFilesystem ? { nativeFilesystem } : {}) })) }); },
     });
-    const nativeFetch = globalThis.fetch;
     const downloadManifests: unknown[] = [];
+    let manifestSize: number | undefined;
+    const entryManifestOpen = `${buildDirectPeerTransferEndpointPath('copy-operation-1')}/open`;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
-      const response = await nativeFetch(...args);
-      if (response.ok && String(args[0]).endsWith('/open')) downloadManifests.push(await response.clone().json());
+      const response = await requestRealHttp(...args);
+      if (response.ok && String(args[0]).endsWith('/open')) {
+        downloadManifests.push(await response.clone().json());
+        if (isTree && new URL(String(args[0])).pathname === entryManifestOpen) {
+          const manifestPath = captureBoundary.written.mock.lastCall?.[0];
+          if (manifestPath) manifestSize = (await stat(manifestPath)).size;
+          if (kind === 'cancel_entry_tree') cancellation.abort();
+        }
+      }
       return response;
     });
+    const fixtureFinished = Promise.withResolvers<void>();
+    onTestFinished(async () => {
+      cancellation.abort();
+      await fixtureFinished.promise;
+      fetchBoundary.mockRestore();
+      vi.unstubAllEnvs();
+    });
     try {
+      // Use the supported buffer setting so the fixture needs many real files
+      // but does not need unusually long paths to exceed the buffer budget.
+      if (isLarge) vi.stubEnv('HAPPIER_FILES_READ_MAX_BYTES', String(inMemoryBudget));
+      if (kind === 'native_entry_tree') {
+        // Only the OS process pipes are substituted. The native entry exporter,
+        // protocol, file reads and disposal all run through their real owners.
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const running = runFilesystemEffectInternal(stdin, stdout).catch(error => {
+          stdout.destroy(error instanceof Error ? error : new Error(String(error)));
+          throw error;
+        });
+        void running.catch(() => undefined);
+        nativeChannel = createFilesystemEffectChannel({ input: stdin, output: stdout, dispose: () => running });
+        await initializeFilesystemEffectChannel(nativeChannel, { workingDirectory: sourceRoot,
+          accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot] } });
+        nativeFilesystem = createFilesystemEffectTransferAdapter(nativeChannel);
+      }
       const bytes = Buffer.from([0, 255, 128, 42]);
       await writeFile(join(sourceRoot, 'source.dat'), bytes);
       await mkdir(join(sourceRoot, 'tree'));
@@ -402,26 +577,60 @@ describe('headless prepared filesystem client', () => {
         await mkdir(join(sourceRoot, 'tree', name)); await writeFile(join(sourceRoot, 'tree', name, 'literal.bin'), bytes);
       }
       await symlink('~/literal.bin', join(sourceRoot, 'tree', 'literal-link'));
+      const names = isLarge ? Array.from({ length: 3_000 }, (_, index) => `file-${String(index).padStart(4, '0')}.bin`) : [];
+      if (isLarge) {
+        const bulkSource = join(sourceRoot, 'tree', 'bulk');
+        await mkdir(bulkSource);
+        // Keep the large entry count. The literal files above exercise binary data.
+        for (const name of names) await writeFile(join(bulkSource, name), '');
+      }
       const source: FilesystemPreparedCopyInput['source'] | FilesystemTargetCopyInput['source'] = kind === 'file' ? { kind: 'file', serverId: 'home-one', machineId: 'machine-source', rootPath: sourceRoot,
         path: 'source.dat', sourceId: 'copy-source', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
         : { serverId: 'home-one', machineId: 'machine-source', rootPath: sourceRoot, path: 'tree' };
       const copied = await client.copy({ source,
-        destination: { serverId: 'home-one', machineId: 'machine-destination', rootPath: destinationRoot, path: kind === 'file' ? 'copied.dat' : 'tree' }, overwrite: false, recursive: kind === 'entry_tree' });
-      expect(copied, JSON.stringify(copied)).toMatchObject(kind === 'file' ? { success: true, status: 'completed', sourceId: 'copy-source', sizeBytes: bytes.length }
-        : { success: true, status: 'completed', expectation: { kind: 'directory' } });
+        destination: { serverId: 'home-one', machineId: 'machine-destination', rootPath: destinationRoot, path: kind === 'file' ? 'copied.dat' : 'tree' }, overwrite: false, recursive: isTree,
+        signal: cancellation.signal });
+      if (kind === 'cancel_entry_tree') {
+        expect(copied).toMatchObject({ success: false, status: 'cancelled' });
+        await expect(stat(join(destinationRoot, 'tree'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(copied, JSON.stringify(copied)).toMatchObject(kind === 'file'
+          ? { success: true, status: 'completed', sourceId: 'copy-source', sizeBytes: bytes.length }
+          : { success: true, status: 'completed', expectation: { kind: 'directory' } });
+      }
       expect(downloadManifests.length).toBeGreaterThan(0);
       for (const manifest of downloadManifests) {
         expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       }
       if (kind === 'file') expect(await readFile(join(destinationRoot, 'copied.dat'))).toEqual(bytes);
-      else {
+      else if (kind !== 'cancel_entry_tree') {
         for (const name of ['.git', 'node_modules', '.hidden', '~']) expect(await readFile(join(destinationRoot, 'tree', name, 'literal.bin'))).toEqual(bytes);
         expect(await readlink(join(destinationRoot, 'tree', 'literal-link'))).toBe('~/literal.bin');
+        expect((await readdir(join(destinationRoot, 'tree', 'bulk'))).sort()).toEqual(names);
       }
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(store.get({ accountId: 'account-one', machineId: 'machine-destination' }, 'copy-operation-2')).toMatchObject({
-        state: 'succeeded', actionId: 'daemon.filesystem.copy' });
-    } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
+      if (isTree) {
+        expect(captureBoundary.written).toHaveBeenCalledOnce();
+        if (isLarge) expect(manifestSize).toBeGreaterThan(inMemoryBudget);
+        const manifestPath = captureBoundary.written.mock.lastCall![0];
+        await vi.waitFor(async () => {
+          await expect(stat(manifestPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+      }
+      if (kind !== 'cancel_entry_tree') {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(store.get({ accountId: 'account-one', machineId: 'machine-destination' }, 'copy-operation-2')).toMatchObject({
+          state: 'succeeded', actionId: 'daemon.filesystem.copy' });
+      }
+    } finally {
+      try { await lifecycle.stop(); }
+      finally {
+        try { await nativeChannel?.dispose(); }
+        finally {
+          try { await rm(directory, { recursive: true, force: true }); }
+          finally { fixtureFinished.resolve(); }
+        }
+      }
+    }
   });
   it('preserves deferred approval after carrier admission without requesting bytes', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-file-approval-'));

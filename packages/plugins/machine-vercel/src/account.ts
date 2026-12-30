@@ -105,9 +105,12 @@ const prepareScopeChange: NonNullable<ConnectedAccountPortableRuntime['prepareSc
   if (!validToken(token)) {
     return { status: 'refused', diagnostic: diagnostic('vercel_invalid_token', 'Reconnect Vercel to restore the credential.') };
   }
-  // The membership list can include teams this token cannot use. The exact
-  // team read with the saved credential is the vendor's grant decision.
-  const checked = await probe(token, { teamId }, context, context.signal, context.configuration.target.modeId === 'oauth');
+  // Drop the previous team's project unless a different project was selected.
+  const projectId = values.projectId;
+  const nextValues: typeof values = projectId === undefined || projectId === context.configuration.values.projectId
+    ? { teamId } : { teamId, projectId };
+  const scope = scopeOf({ configuration: { ...context.configuration, values: nextValues } });
+  const checked = await probe(token, scope, context, context.signal, context.configuration.target.modeId === 'oauth');
   if (checked.status !== 'connected') {
     const { code } = checked.diagnostic;
     return { status: 'refused', diagnostic: code === 'vercel_missing_permission' || code === 'vercel_scope_unavailable'
@@ -115,7 +118,7 @@ const prepareScopeChange: NonNullable<ConnectedAccountPortableRuntime['prepareSc
       ? diagnostic(CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT, 'Reconnect Vercel to grant access to this team.')
       : checked.diagnostic };
   }
-  return { status: 'accepted', values: { teamId }, selectedScopeId: teamId, organizationId: teamId,
+  return { status: 'accepted', values: nextValues, selectedScopeId: teamId, organizationId: teamId,
     ...(checked.displayName ? { displayName: checked.displayName } : {}) };
 };
 

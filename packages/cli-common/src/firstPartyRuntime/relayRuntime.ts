@@ -1,3 +1,8 @@
+import { readFile } from 'node:fs/promises';
+import { win32 } from 'node:path';
+
+import { parseWindowsScheduledTaskWrapperPs1 } from '../service/discovery/parseWindowsScheduledTaskWrapperPs1.js';
+
 import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { DEFAULT_PERSONAL_HOME_PORT } from './personalHome/personalHomeRuntimeSpec.js';
 
@@ -165,7 +170,7 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
       channel,
       mode,
       installRoot,
-      binDir: `${systemRoot}\\bin`,
+      binDir: channel === 'alpha' ? `${installRoot}\\shims` : `${systemRoot}\\bin`,
       configDir: `${installRoot}\\config`,
       dataDir: `${installRoot}\\data`,
       logDir: `${installRoot}\\logs`,
@@ -177,11 +182,12 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
   }
 
   if (mode === 'system') {
+    const installRoot = appendChannelSuffix('/opt/happier', channel);
     return {
       channel,
       mode,
-      installRoot: appendChannelSuffix('/opt/happier', channel),
-      binDir: '/usr/local/bin',
+      installRoot,
+      binDir: channel === 'alpha' ? `${installRoot}/shims` : '/usr/local/bin',
       configDir: appendChannelSuffix('/etc/happier', channel),
       dataDir: appendChannelSuffix('/var/lib/happier', channel),
       logDir: appendChannelSuffix('/var/log/happier', channel),
@@ -192,9 +198,10 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
     };
   }
 
+  const homeDirName = getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier';
   const happierHome = platform === 'win32'
-    ? `${homeDir || 'C:\\Users\\Default'}\\.happier`
-    : `${homeDir || '/tmp'}/.happier`;
+    ? `${homeDir || 'C:\\Users\\Default'}\\${homeDirName}`
+    : `${homeDir || '/tmp'}/${homeDirName}`;
   const installRoot = appendChannelSuffix(
     platform === 'win32' ? `${happierHome}\\self-host` : `${happierHome}/self-host`,
     channel,
@@ -212,6 +219,39 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
     serverHost: '127.0.0.1',
     serverPort,
     healthPath: '/health',
+  };
+}
+
+export async function resolveLocalRelayRuntimeDefaults(
+  params: Parameters<typeof resolveRelayRuntimeDefaults>[0],
+): Promise<RelayRuntimeDefaults> {
+  const defaults = resolveRelayRuntimeDefaults(params);
+  const platform = params?.platform ?? process.platform;
+  if (platform !== 'win32' || defaults.mode !== 'system' || defaults.channel === 'alpha') return defaults;
+
+  // Released Windows system installs used drive-relative Unix-style paths. The system
+  // service's existing wrapper must own that exact location before we use it.
+  const legacy = resolveRelayRuntimeDefaults({ ...params, platform: 'linux' });
+  const { resolveServiceDefinitionPath } = await import('../service/manager.js');
+  const wrapperPath = resolveServiceDefinitionPath({
+    platform, mode: defaults.mode, homeDir: params?.homeDir ?? '', label: defaults.serviceName,
+  });
+  const drive = win32.parse(wrapperPath).root;
+  const resolveLegacyPath = (path: string) => win32.resolve(drive, path);
+  const installRoot = resolveLegacyPath(legacy.installRoot);
+  const wrapper = await readFile(wrapperPath, 'utf8').catch(() => '');
+  const workingDirectory = parseWindowsScheduledTaskWrapperPs1({
+    contents: wrapper,
+    sourcePath: wrapperPath,
+  })?.workingDirectory;
+  if (!workingDirectory || resolveLegacyPath(workingDirectory).toLowerCase() !== installRoot.toLowerCase()) return defaults;
+
+  return {
+    ...defaults,
+    installRoot,
+    configDir: resolveLegacyPath(legacy.configDir),
+    dataDir: resolveLegacyPath(legacy.dataDir),
+    logDir: resolveLegacyPath(legacy.logDir),
   };
 }
 
@@ -267,7 +307,9 @@ export async function checkRelayRuntimeHealth(params: Readonly<{
   }>>;
 }>): Promise<RelayRuntimeHealthResult> {
   const host = String(params.host ?? '').trim() || '127.0.0.1';
-  const port = Number.isFinite(params.port) ? Math.floor(params.port) : 3005;
+  const socketHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  // URL.port is empty for the default HTTP port. Callers parse it as NaN or 0.
+  const port = Number.isFinite(params.port) && params.port > 0 ? Math.floor(params.port) : 80;
   const timeoutMs = Number.isFinite(params.timeoutMs) ? Math.max(1, Math.floor(params.timeoutMs)) : 30_000;
   const url = buildRelayRuntimeUrl({ host, port, path: params.path ?? '/health' });
 
@@ -297,7 +339,7 @@ export async function checkRelayRuntimeHealth(params: Readonly<{
     const attemptTimeoutMs = Math.max(1, Math.min(1_000, remaining));
     let portOpen = false;
     try {
-      portOpen = await params.probePortOpen({ host, port, timeoutMs: attemptTimeoutMs });
+      portOpen = await params.probePortOpen({ host: socketHost, port, timeoutMs: attemptTimeoutMs });
     } catch {
       portOpen = false;
     }

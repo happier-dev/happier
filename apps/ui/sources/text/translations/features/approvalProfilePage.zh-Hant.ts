@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "設定檔決定使用它的工作階段可以做什麼。",
     offDescription: "只有此處列出的動作可以執行，其他全部關閉。",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "加入動作之前，「{name}」與你的帳戶設定一致。",
     defaultTitle: "其他動作的預設值",
     defaultOff: "關閉（僅我加入的）",
-    defaultOffDescription: "未列出的全部關閉，包括之後新增的動作。",
+    defaultOffDescription: fillCount('zh-Hant', { other: "未列出的（{count} 個）全部關閉，包括之後新增的動作。" }),
     defaultInherit: "繼承我的帳戶設定",
     defaultInheritDescription: "未列出的依你的帳戶設定處理。",
     remove: "從此設定檔移除",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "此設定檔已在別處變更",
     conflictBody: "你的變更無法覆寫它。請取消變更以查看目前的設定檔，然後重新修改。",
     widenTitle: "允許更多？",
+    widenTitleCount: fillCount('zh-Hant', { other: "再允許 {count} 個動作？" }),
+    widenConnectionsNamed: "使用此設定檔的連線：{names}。你的帳戶設定和每個金鑰自身的限制仍然適用。",
     widenBody: "{names}：在使用「{profile}」的任何地方都能做更多，即使你的帳戶設定會先詢問。",
     widenNamesMore: "{names} 以及另外 {count} 個",
     widenDefault: "未列出的動作將遵循你的帳戶設定，而不是關閉。",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "複製自",
     affects: "受影響的連線：{count}",
     stopsEmbeds: "由 {names} 建立的嵌入金鑰在儲存後會失效（{count}）。之後請在「嵌入」中建立新的。連線本身會保留。",
+    stopsEmbedsTitle: fillCount('zh-Hant', { other: "儲存後，由 {names} 建立的 {count} 個嵌入金鑰會失效。" }),
+    stopsEmbedsAfter: "之後請在「嵌入」中建立新的。",
+    staysConnected: fillCount('zh-Hant', { other: "{names} 會保持連線。" }),
     stopsEmbedsUnknown: "無法讀取你的連線。由使用此設定檔的連線建立的嵌入金鑰在儲存後會失效；之後請在「嵌入」中建立新的。",
     widenConnections: "對於連線，你的帳戶設定和每個金鑰自身的限制仍然適用。",
     saveAsTitle: "儲存為設定檔",

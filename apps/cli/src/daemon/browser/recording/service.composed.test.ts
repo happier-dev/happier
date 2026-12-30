@@ -160,6 +160,50 @@ describe('browser recording daemon service', () => {
     expect(StrictJsonValueSchema.safeParse(service.listRecordingsForView({ browserSessionId: 'browser_session_1', viewId: confidentialStartInput.viewId })).success).toBe(true);
   });
 
+  it('discards a failed transcript-attachment workspace draft through Storage', async () => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const { createBrowserRecordingSessionMediaWriter } = await import('../../recording/sessionMediaWriter');
+    const workspace = await mkdtemp(join(tmpdir(), 'happier-recording-failed-storage-'));
+    const bytes = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x86, 0x81, 0x01]), Buffer.from('retained draft fixture')]);
+    try {
+      const sourcePath = join(workspace, 'capture.webm');
+      await writeFile(sourcePath, bytes);
+      const service = createBrowserRecordingDaemonService({
+        now: () => 10_000,
+        captureAdapters: [{
+          captureKind: 'streamFrameCapture',
+          start: async () => ({ status: 'started' }),
+          stop: async () => ({ durationMs: 2_000, byteSize: bytes.length, frameCount: 24, fps: 12, mimeType: 'video/webm', source: { kind: 'local-file', path: sourcePath, fileNameHint: 'capture.webm' } }),
+          discard: async () => {},
+        }],
+        mediaWriter: createBrowserRecordingSessionMediaWriter({
+          workingDirectory: workspace,
+          pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+          resolveSessionMediaTarget: recording => ({ sessionId: `session_${recording.viewId}`, messageLocalId: recording.recordingId }),
+          commitAttachment: async () => { throw new Error('transcript unavailable'); },
+        }),
+      });
+      expect((await service.startRecording({ ...confidentialStartInput, recordingId: 'failed_attachment' })).status).toBe('started');
+      const stopped = await service.stopRecording({ recordingId: 'failed_attachment', navigationGenerationEnd: 8, stoppedAtMs: 12_000 });
+      expect(stopped)
+        .toMatchObject({ status: 'failed', reason: 'media_persistence_failed', saveFailure: 'transcript_attach_failed',
+          recording: { status: 'failed' } });
+      expect(stopped).not.toHaveProperty('recording.mediaRef');
+      const [stored] = service.listStorageRecordings();
+      expect(stored).toMatchObject({ recordingId: 'failed_attachment', active: false });
+      if (!stored) throw new Error('Expected the failed attachment draft to remain in Storage');
+      await expect(readFile(stored.path)).resolves.toEqual(bytes);
+
+      await service.discardStorageRecording({ recordingId: stored.recordingId });
+
+      expect(service.getRecordingStatus(stored.recordingId)).toMatchObject({ status: 'discarded', outcomeReason: 'user_discarded' });
+      await expect(readFile(stored.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(service.listStorageRecordings()).toEqual([]);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('projects retained recording paths and expiry with transcript custody=%s', async (attached) => {
     const { createBrowserRecordingDaemonService } = await import('./service');
     const { createBrowserRecordingSessionMediaWriter } = await import('../../recording/sessionMediaWriter');
@@ -316,6 +360,52 @@ describe('browser recording daemon service', () => {
     expect(JSON.stringify(result)).not.toContain('D26-recording-fixture-secret');
     expect(service.listRecordingsForView({ browserSessionId: 'browser_session_1', viewId: 'view_1' })).not.toContainEqual(expect.objectContaining({ status: 'recording' }));
     expect(service.listRecordingsForView({ browserSessionId: 'browser_session_1', viewId: 'view_1' })[0].mediaRef).toEqual(safePrefix ? mediaRef : undefined);
+  });
+
+  it.each(['saved', 'save_failed', 'save_failed_during_hold'] as const)('settles a recording with skewed clients when %s', async outcome => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const control = createSurfaceInputControl();
+    const saving = createDeferred<void>();
+    const finishSave = createDeferred<void>();
+    const cleanup = vi.fn(async () => {});
+    const persistRecording = vi.fn(async () => {
+      saving.resolve();
+      await finishSave.promise;
+      if (outcome !== 'saved') throw new Error('Storage unavailable');
+      return mediaRef;
+    });
+    let daemonTime = 10_000;
+    const service = createBrowserRecordingDaemonService({
+      now: () => daemonTime,
+      resolveInputControl: () => control,
+      captureAdapters: [{ captureKind: 'streamFrameCapture', start: async () => ({ status: 'started' }),
+        stop: async () => ({ durationMs: 2_000, byteSize: 800_000, frameCount: 24, fps: 12,
+          mimeType: 'video/webm', source: recordingArtifactSource, cleanup }), discard: async () => {} }],
+      mediaWriter: { persistRecording, discardRecording: async () => {} },
+    });
+    const started = await service.startRecording({ ...confidentialStartInput, startedAtMs: 30_000 });
+    expect(started).toMatchObject({ status: 'started', recording: { startedAtMs: 10_000 } });
+    if (started.status !== 'started') throw new Error('Recording did not start');
+    const query = { browserSessionId: started.recording.browserSessionId, viewId: started.recording.viewId };
+    const stopInput = { recordingId: started.recording.recordingId, stoppedAtMs: 2_000, navigationGenerationEnd: 7 };
+    daemonTime = 12_000;
+    const stopping = service.stopRecording(stopInput);
+    await saving.promise;
+    daemonTime = 14_000;
+    const hold = outcome === 'save_failed_during_hold' ? control.beginConfidentialityHold() : undefined;
+    finishSave.resolve();
+    const stopped = await stopping;
+    await hold;
+    const expected = outcome === 'saved' ? { status: 'finalized', recording: { mediaRef } }
+      : { status: 'failed', reason: outcome === 'save_failed' ? 'media_persistence_failed' : 'policy_revoked' };
+    expect(stopped).toMatchObject(expected);
+    expect(stopped).toMatchObject({ recording: { startedAtMs: 10_000, stoppedAtMs: 12_000,
+      ...(outcome === 'save_failed_during_hold' ? {} : { durationMs: 2_000 }) } });
+    expect(await service.stopRecording(stopInput)).toEqual(stopped);
+    expect(service.listRecordingsForView(query)).toEqual(['recording' in stopped ? stopped.recording : undefined]);
+    expect(service.getActiveRecordingForView(query)).toBeNull();
+    expect(persistRecording).toHaveBeenCalledOnce();
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 
   it('finalizes the pre-private prefix while an unrelated view keeps recording', async () => {
@@ -945,6 +1035,49 @@ describe('browser recording daemon service', () => {
     });
     expect(mediaWriter.persistRecording).toHaveBeenCalledOnce();
     expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['stop', 'discard'] as const)('settles only the first terminal action when %s wins', async (winner) => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const releaseCustody = vi.fn(async () => {});
+    const stopCapture = vi.fn(async () => ({
+      durationMs: 1000, byteSize: 800_000, frameCount: 12, fps: 12,
+      mimeType: 'video/webm' as const, source: recordingArtifactSource,
+    }));
+    const discardCapture = vi.fn(async () => {
+      if (winner === 'discard') { entered.resolve(); await release.promise; }
+    });
+    const persistRecording = vi.fn(async () => {
+      if (winner === 'stop') { entered.resolve(); await release.promise; }
+      return mediaRef;
+    });
+    const service = createBrowserRecordingDaemonService({
+      captureAdapters: [{ captureKind: 'streamFrameCapture', start: async () => ({ status: 'started' }),
+        stop: stopCapture, discard: discardCapture }],
+      mediaWriter: { admitRecording: async () => ({ ok: true, context: {}, release: releaseCustody }),
+        persistRecording, discardRecording: async () => {} },
+    });
+    const recordingId = 'terminal_recording';
+    expect((await service.startRecording({ ...confidentialStartInput, recordingId })).status).toBe('started');
+    const stop = () => service.stopRecording({ recordingId });
+    const discard = () => service.cancelRecording({ recordingId, reason: 'user_canceled' });
+    const first = winner === 'stop' ? stop() : discard();
+    await entered.promise;
+    const second = winner === 'stop' ? discard() : stop();
+    release.resolve();
+
+    expect(await first).toMatchObject({ status: winner === 'stop' ? 'finalized' : 'canceled' });
+    expect(await second).toMatchObject({ status: 'unavailable', reason: { code: 'browser_recording_not_active' } });
+    expect(service.getRecordingStatus(recordingId)).toMatchObject({
+      status: winner === 'stop' ? 'finalized' : 'canceled',
+      ...(winner === 'stop' ? { mediaRef } : {}),
+    });
+    expect(stopCapture).toHaveBeenCalledTimes(winner === 'stop' ? 1 : 0);
+    expect(discardCapture).toHaveBeenCalledTimes(winner === 'discard' ? 1 : 0);
+    expect(persistRecording).toHaveBeenCalledTimes(winner === 'stop' ? 1 : 0);
+    expect(releaseCustody).toHaveBeenCalledOnce();
   });
 
   it('discards temporary capture artifacts with explicit outcomes on user cancel and Session close', async () => {

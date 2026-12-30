@@ -1,3 +1,4 @@
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isWorkflowRunStartedByOriginAgentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -7,10 +8,11 @@ import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/wor
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { deriveWorkflowSessionInputLocalIdV2, SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema,
+import { isWorkflowInvocationInAttentionV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema,
   WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunSummaryV1, WorkflowRunInvocationIndexV1, WorkflowProgressEnvelopeV1, WorkflowRunEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
 import type { WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
+import { readWorkflowOriginRequester } from '@/daemon/workflows/workflowOriginRequester';
 import { processWideWorkflowOriginWake, type SessionFollowWakeSignal } from '../follow/sessionFollowWakeSignal';
 import type { HostContextOnlyInputPort, HostContextOnlySourceInput, PreparedWorkerContextItem } from './hostContextOnlyInput';
 
@@ -122,6 +124,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
       for (const value of page.invocations) {
         const index = WorkflowRunInvocationIndexV1Schema.parse(value);
         if (index.runId !== run.id) throw new Error('workflow_delivery_binding_mismatch');
+        if (event === 'needs_you' && !isWorkflowInvocationInAttentionV1(index)) continue;
         const row = openRow({ index, contentEnvelope: envelopes[index.id] }, encryption);
         if (!row?.progress.reason) continue;
         const failure = { recordId: index.id, reason: row.progress.reason };
@@ -169,7 +172,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         const source = record(raw);
         const encryption = await requireEncryption(WorkflowRunSummaryV1Schema.parse(source.run).id, signal);
         const { run, accepted } = openSnapshot(source, encryption);
-        const attribution = accepted.origin?.actionRequestAttributionV1;
+        const attribution = readWorkflowOriginRequester(accepted.origin);
         const { admittedPermissionCeiling, sourceAuthority } = accepted.authorization;
         const startedBy = { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
           causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1Schema.parse({
@@ -194,7 +197,10 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
               const authored = WorkflowAuthoredInputV1Schema.parse(row.progress.input);
               if (authored.renderedText === undefined) throw new Error('workflow_delivery_input_not_frozen');
               steps.push({ localInputId, text: authored.renderedText,
-                workDepth: accepted.workDepth, workflowInvocation: { runId: run.id, invocationRecordId: row.index.id }, ...startedBy });
+                workDepth: accepted.workDepth, workflowInvocation: {
+                  runId: run.id, invocationRecordId: row.index.id,
+                  ...(authored.turnPurpose === undefined ? {} : { turnPurpose: authored.turnPurpose }),
+                }, ...startedBy });
             }
             invocationCursor = typeof rowPage.nextCursor === 'string' ? rowPage.nextCursor : undefined;
           } while (invocationCursor && !signal.aborted);
@@ -213,12 +219,16 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
           ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) });
         if (update?.workerKind !== 'workflow_run') continue;
         // A trigger's Run reports to this Session; only an Agent's start makes it the Session's own worker.
-        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker: isWorkflowRunStartedByOriginAgentV1(accepted),
+        const ownWorker = isWorkflowRunStartedByOriginAgentV1(accepted);
+        // Follow controls observation. The Agent that started the Workflow gets its result, unless somebody stopped it.
+        const owedResult = ownWorker && isTerminalAutomationRunStateV3(run.state) && run.state !== 'cancelled';
+        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker,
           ...(accepted.resultDelivery?.kind === 'originating_session' && accepted.resultDelivery.reportPolicy
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
-        if (!delivery?.selected) continue;
-        workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired, wake: delivery.session.wake, ...startedBy });
+        if (!owedResult && !delivery?.selected) continue;
+        workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
+          wake: owedResult || delivery?.session.wake === true, ...startedBy });
       } catch (error) {
         if (signal.aborted) throw error;
         incomplete = true;
@@ -290,7 +300,8 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
       failed ||= page.incomplete;
       for (const step of page.steps) {
         try {
-          offers.set(step.localInputId, step.workflowInvocation);
+          const { runId, invocationRecordId } = step.workflowInvocation;
+          offers.set(step.localInputId, { runId, invocationRecordId });
           if (!await observeDispatch(step.localInputId, signal)) steps.push(step);
         } catch (error) {
           if (signal.aborted) throw error;

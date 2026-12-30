@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { logger } from '@/ui/logger';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
-import type { NativeServiceCommandCaptureForHost, ServiceCommandResultV1 } from './serviceCommand';
+import type { HostServiceCommandLaunch, NativeServiceCommandCaptureForHost, ServiceCommandResultV1 } from './serviceCommand';
 import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
 
 type Child = ReturnType<typeof spawnAuthorizedHostExecLaunchForHost>;
@@ -20,7 +20,7 @@ export async function executeServiceCommandStream(input: Readonly<{
     const signals = captures.flatMap(capture => [capture.signal, capture.context.operation.signal].filter(
         (signal): signal is AbortSignal => signal !== undefined));
     const signal = AbortSignal.any(signals);
-    const launches: HostAuthorizedPluginExecLaunch[] = [];
+    const launches: HostServiceCommandLaunch[] = [];
     const children: Child[] = [];
     const releases: HostAuthorizedPluginExecLaunch['release'][] = [];
     let producerOutcome: ChildOutcome | undefined;
@@ -36,6 +36,7 @@ export async function executeServiceCommandStream(input: Readonly<{
         return { kind: 'completed', exitCode,
             stdout: Buffer.from(consumerOutcome.stdout).toString('utf8'), stderr: Buffer.from(diagnostic.stderr).toString('utf8'),
             stdoutTruncated: consumerOutcome.stdoutTruncated, stderrTruncated: diagnostic.stderrTruncated,
+            ...(launches.some(launch => launch.secretMasking) ? { secretMasking: 'incomplete' as const } : {}),
             producer: { exitCode: producerOutcome.termination.observed.exitCode, bytes, checksumSha256: checksum.copy().digest('hex'),
                 stderr: Buffer.from(producerOutcome.stderr).toString('utf8'), stderrTruncated: producerOutcome.stderrTruncated } };
     };

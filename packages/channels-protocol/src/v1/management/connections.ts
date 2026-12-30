@@ -210,6 +210,15 @@ const conversationConnectionCreateResultV1 = defineProtocolUnion([
     ConversationProviderFailureV1ProtocolSchema,
 ]);
 
+export const ConversationCloudEmailConnectionV1Schema = defineProtocolObject({
+    endpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
+    credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema,
+    mailbox: defineProtocolString({ minLength: 1 }),
+    receivingAddress: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+export const ConversationCloudEmailConnectionV1JsonSchema: PluginJsonSchema = ConversationCloudEmailConnectionV1Schema.jsonSchema;
+export type ConversationCloudEmailConnectionV1 = ReturnType<typeof ConversationCloudEmailConnectionV1Schema.parse>;
+
 const conversationConnectionTransferResultV1 = defineProtocolUnion([
     defineProtocolObject({
         kind: defineProtocolUnion([
@@ -220,6 +229,7 @@ const conversationConnectionTransferResultV1 = defineProtocolUnion([
         connectionId: ConversationConnectionIdV1ProtocolSchema,
         revision: configurationRevision,
         authorityEpoch: authorityEpochV1,
+        cloudEmail: ConversationCloudEmailConnectionV1Schema.optional(),
     }, { policy: 'closed' }),
     conversationConnectionEndpointRequiredResultV1,
     conversationConnectionWebhookEndpointSetupRequiredResultV1,

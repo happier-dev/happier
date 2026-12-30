@@ -6,6 +6,10 @@ import { t } from '@/text';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
+import { buildWorkflowActivityRows } from '@/components/sessions/workState/sessionWorkflowActivityPresentation';
+import { createClaudeWorkflowJournalWrapper } from '../../../../../../packages/plugins/claude/src/agent/workflowRecords/correlation';
+import { createClaudeWorkflowActivityTracker } from '../../../../../../packages/plugins/claude/src/agent/workflowRecords/tracker';
+
 import {
   indexWorkflowFlowRunStates,
   listWorkflowFlowNotTakenNodeIds,
@@ -51,7 +55,7 @@ describe('definition flow projection', () => {
     expect(projectWorkflowFlow(definition([{ ...unnamed, name: 'Inspect' }]), {}, {}, { presentation: 'run' })
       .nodesById.get(unnamed.id)?.label).toBe('Inspect');
   });
-  it('names an unnamed step on the editor map by its first prompt line, on one line, as its List card does', () => {
+  it('uses the bounded first prompt line as the name of an unnamed step on the editor map', () => {
     const asks = 'Read every issue on the board and write one short triage note for each of them';
     const { nodesById } = projectWorkflowFlow(definition([
       step('asks', `\n  ${asks}  \nthen report`),
@@ -59,8 +63,10 @@ describe('definition flow projection', () => {
       step('empty', ''),
       { kind: 'wait', id: 'check', document: { text: 'Approve the notes', references: [], attachments: [] } },
     ]), {}, {}, { cardNames: true });
-    // The whole line is the name; only its drawing is cut.
-    expect(nodesById.get('asks')).toMatchObject({ label: asks, labelLines: 1 });
+    expect(nodesById.get('asks')).toMatchObject({
+      label: 'Read every issue on the board and write one short triage not…',
+      labelLines: 1,
+    });
     expect(nodesById.get('check')).toMatchObject({ label: 'Approve the notes', labelLines: 1 });
     expect(nodesById.get('named')?.label).toBe('Sort the issues');
     expect(nodesById.get('named')).not.toHaveProperty('labelLines');
@@ -131,6 +137,23 @@ describe('definition flow projection', () => {
     expect(node?.label).toBe('Reopen when needed');
     expect(node?.labelDetail?.startsWith(t('workflows.page.inspector.ifSentence', { condition: '' }).trim())).toBe(true);
     expect(node?.labelDetail).toContain('Check the fix');
+  });
+  it('says on the editor map when a loop stops, its round limit and when a step runs only sometimes', () => {
+    const verdict = (value: string) => ({ kind: 'compare' as const, operator: 'eq' as const,
+      left: { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['verdict'] },
+      right: { kind: 'literal' as const, value } });
+    const notFirstRound = { kind: 'compare' as const, operator: 'gt' as const,
+      left: { kind: 'iteration' as const, field: 'index' as const }, right: { kind: 'literal' as const, value: 0 } };
+    const projection = projectWorkflowFlow(definition([{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'until', maxIterations: 4, stopWhen: { kind: 'any', conditions: [verdict('done'), verdict('stuck'), verdict('blocked')] } },
+      body: [{ ...step('work'), onlyWhen: notFirstRound }, step('check')] }]), {}, {}, { cardNames: true });
+    const loop = projection.nodesById.get('rounds')?.labelDetail;
+    expect(loop).toContain('done');
+    expect(loop).not.toContain('blocked');
+    expect(loop).toContain(t('workflows.page.inspector.conditionMore', { count: 2 }));
+    expect(loop).toContain(t('workflows.loop.atMostRounds', { count: 4 }));
+    expect(projection.nodesById.get('work')?.labelDetail).toContain(t('workflows.condition.notFirstRound'));
+    expect(projection.nodesById.get('check')?.labelDetail).toBeUndefined();
   });
   it('reads a compound condition on the editor map as its first arm and how many more, as its heading does', () => {
     const arm = (value: string) => ({ kind: 'compare' as const, operator: 'eq' as const,
@@ -397,6 +420,52 @@ describe('definition flow projection', () => {
 });
 
 describe('observed activity flow projection', () => {
+  it('places a journal agent only in its current phase after a stage change', () => {
+    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    const workflowToolUseId = 'workflow-1';
+    const agentId = 'agent-1';
+    tracker.observe({
+      type: 'assistant',
+      session_id: 'claude-session-1',
+      message: { content: [{
+        type: 'tool_use',
+        id: workflowToolUseId,
+        name: 'Workflow',
+        input: { script: `
+export const meta = { name: 'Review changes', phases: [{ title: 'Investigate' }, { title: 'Review' }] }
+phase('Investigate')
+await agent('Check the changes', { label: 'reviewer', phase: 'Investigate' })
+` },
+      }] },
+    }, { updatedAt: 1000 });
+
+    function observeJournal(entry: { type: 'started' | 'result'; result?: { stage?: string; message: string } }, updatedAt: number) {
+      tracker.observe(createClaudeWorkflowJournalWrapper({
+        workflowToolUseId,
+        sourceSessionId: 'claude-session-1',
+        entry: { ...entry, key: 'reviewer', agentId },
+      }), { updatedAt });
+      const observed = tracker.getRunSnapshot(workflowToolUseId);
+      if (!observed) throw new Error('Workflow observation did not produce a snapshot');
+      return observed;
+    }
+
+    function expectPlacement(observed: SessionWorkflowRunSnapshotV1, title: string) {
+      const phase = observed.phases.find((entry) => entry.title === title);
+      if (!phase) throw new Error(`Missing Workflow phase ${title}`);
+      expect.soft(observed.agents.map((agent) => agent.id)).toEqual([agentId]);
+      expect.soft(observed.phases.flatMap((entry) => entry.agentIds.map(() => entry.title))).toEqual([title]);
+      expect.soft(buildWorkflowActivityRows(observed).flatMap((row) => row.kind === 'agent' ? [row.phaseId] : [])).toEqual([phase.id]);
+      expect.soft(projectObservedWorkflowFlow(observed).nodes
+        .filter((node) => node.kind === 'observedAgent')
+        .map((node) => [node.nodeId, node.parentNodeId])).toEqual([[`agent:${agentId}`, `phase:${phase.id}`]]);
+    }
+
+    expectPlacement(observeJournal({ type: 'started' }, 1100), 'Investigate');
+    expectPlacement(observeJournal({ type: 'result', result: { stage: 'Review', message: 'Reviewed' } }, 1200), 'Review');
+    expectPlacement(observeJournal({ type: 'result', result: { message: 'Finished' } }, 1300), 'Review');
+  });
+
   const snapshot: SessionWorkflowRunSnapshotV1 = {
     v: 1,
     projectionVersion: 1,

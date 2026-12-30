@@ -283,6 +283,14 @@ export function useProjectsListModel() {
         return true;
     }, [activeServer.serverId, projectOrganizations]);
 
+    /** "Already a project · Open" while adding one: picking it adds it to the list like any other folder, then opens it. */
+    const addExistingProject = React.useCallback((existingRef: WorkspaceRefV1) => {
+        const waiting = [...groups.hiddenProjectGroups, ...groups.unlistedProjectGroups].find(group =>
+            group.items.some(item => item.id === existingRef.id && item.serverId === existingRef.serverId));
+        if (waiting) void setProjectHidden(waiting.projectKey, false);
+        void openProject(existingRef.id, { workspaceAddress: workspaceAddressFromRefV2(existingRef) });
+    }, [groups.hiddenProjectGroups, groups.unlistedProjectGroups, openProject, setProjectHidden]);
+
     const addProjectToMachine = React.useCallback(async (machineId: string) => {
         const serverId = String(activeServer.serverId ?? '').trim();
         if (!serverId) return;
@@ -297,16 +305,14 @@ export function useProjectsListModel() {
             selectionMode: 'directory',
             // The picker names the Machine and lets the person browse another; the folder comes back with it.
             allowMachineChange: true,
-            onOpenExistingProject: (existingRef) => {
-                void openProject(existingRef.id, { workspaceAddress: workspaceAddressFromRefV2(existingRef) });
-            },
+            onOpenExistingProject: addExistingProject,
         });
         if (!selected || !lifetime.isCurrent()) return;
         await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: selected.machineId, source: { kind: 'folder', path: selected.path },
             materialization: { kind: 'attach' } }, navigate: navigateToOpen });
-    }, [activeServer.serverId, machinesById, navigateToOpen, openProject]);
+    }, [activeServer.serverId, addExistingProject, machinesById, navigateToOpen]);
 
-    const addProjectFromRemoteWorkspace = useAddProjectFromRemoteWorkspace();
+    const addProjectFromRemoteWorkspace = useAddProjectFromRemoteWorkspace(addExistingProject);
     const addRemote = React.useMemo(() => {
         const serverId = String(activeServer.serverId ?? '').trim();
         return serverId ? { serverId, onAdd: addProjectFromRemoteWorkspace } : null;
@@ -342,7 +348,9 @@ export function useProjectsListModel() {
             rememberApproval(result);
             if (!result.ok) { alertProjectSaveFailure(result); return; }
             // A checkout the person separated is a Project they made: it stays in the list (the one visibility write).
-            if (projectKey === 'self') await setProjectHidden({ serverId: ref.serverId, projectKey: ref.id }, false);
+            if (projectKey === 'self' && 'workspaceRef' in result) {
+                await setProjectHidden(projectWorkspaceRefV1(result.workspaceRef), false);
+            }
         }
     }, [rememberApproval, setProjectHidden]);
 
@@ -470,7 +478,7 @@ export function useProjectsListModel() {
             if (existing) existing.push(ref);
             else refsByMachineId.set(ref.machineId, [ref]);
         }
-        const folders = listSessionFolders(sessions).filter(folder => {
+        const folders = listSessionFolders(sessions, serverId).filter(folder => {
             const machineRefs = refsByMachineId.get(folder.machineId);
             return !machineRefs || !machineRefs.some(ref => isWorkspacePathWithinRootV1(folder.path, ref.rootPath));
         });
@@ -522,7 +530,17 @@ export function useProjectsListModel() {
     ), [censusStatus, hasAnyProjects, lastReadyAtMs, rowsUnconfirmed]);
     // Each Project's Environments, and the Projects that only deploy (no checkout here), join the list once, here:
     // the tree, the count and "no Projects yet" all read this one list (pfc-redesign dProject tree).
-    const listedProjects = useProjectsTreeEnvironments(treeProjection.treeProjects);
+    const hiddenSourceIds = React.useMemo(() => {
+        const ids = new Set<string>();
+        for (const group of groups.hiddenProjectGroups) {
+            for (const ref of group.items) if (ref.source) ids.add(ref.source.sourceId);
+        }
+        for (const group of groups.projectGroups) {
+            for (const ref of group.items) if (ref.source) ids.delete(ref.source.sourceId);
+        }
+        return ids;
+    }, [groups.hiddenProjectGroups, groups.projectGroups]);
+    const listedProjects = useProjectsTreeEnvironments(treeProjection.treeProjects, hiddenSourceIds);
     const deployOnlyCount = React.useMemo(() => listedProjects.filter(project => project.checkouts.length === 0).length, [listedProjects]);
     const projectCount = groups.projectGroups.length + deployOnlyCount;
     // "Saved, not open" is only true once the census is complete and its Machines are known; until then every

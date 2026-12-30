@@ -9,24 +9,20 @@ import type {
 } from '@happier-dev/plugin-sdk/scm';
 import {
   SCM_COMMIT_MESSAGE_MAX_LENGTH,
-  SCM_COMMIT_PATCH_MAX_COUNT,
-  SCM_COMMIT_PATCH_MAX_LENGTH,
   SCM_OPERATION_ERROR_CODES,
-  isScmPatchBoundToPath,
 } from '@happier-dev/plugin-sdk/scm';
 import type { ScmBackendContext } from '../types.js';
 import { getScmCommandIndeterminateErrorCode, normalizeCommitRef, runScmCommand, type ScmExecResult } from '../runtime.js';
 import { mapGitErrorCode } from '../remote.js';
-import { toLiteralPathspec } from '../literalPathspec.js';
 import {
     appendCommitCleanupDiagnostic,
-    applyPatchToIndex,
     createGitTemporaryIndex,
     type GitTemporaryIndex,
     runGitCommand,
 } from './commitExecutionRuntime.js';
 
 import { captureGitCommitTarget, publishGitCommit } from './commitPublication.js';
+import { stageGitCommitSelection, validateGitCommitSelection } from './commitSelection.js';
 
 import { normalizePaths } from './normalizePaths.js';
 import { hasAnyIncludedOrPendingChanges, readGitSnapshotForChecks } from './snapshotChecks.js';
@@ -157,53 +153,8 @@ export async function gitCommitCreate(input: {
         };
     }
 
-    const normalizedPatchPathSet = new Set<string>();
-    if (hasPatchSelection) {
-        if ((request.patches?.length ?? 0) > SCM_COMMIT_PATCH_MAX_COUNT) {
-            return {
-                success: false,
-                errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                error: `Patch selection exceeds maximum count of ${SCM_COMMIT_PATCH_MAX_COUNT}`,
-            };
-        }
-
-        for (const patch of request.patches ?? []) {
-            if (patch.patch.length > SCM_COMMIT_PATCH_MAX_LENGTH) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                    error: `Patch selection exceeds maximum size of ${SCM_COMMIT_PATCH_MAX_LENGTH} characters`,
-                };
-            }
-
-            const patchText = patch.patch?.trim() ?? '';
-            if (!patchText) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                    error: 'Patch selection contains an empty patch',
-                };
-            }
-
-            const normalizedPatchPath = normalizePaths([patch.path], context.cwd);
-            if (!normalizedPatchPath.ok) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH,
-                    error: normalizedPatchPath.error,
-                };
-            }
-            const normalizedDeclaredPath = normalizedPatchPath.normalizedPaths[0]!;
-            if (!isScmPatchBoundToPath(normalizedDeclaredPath, patch.patch)) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                    error: `Patch content is not bound to declared path: ${normalizedDeclaredPath}`,
-                };
-            }
-            normalizedPatchPathSet.add(normalizedDeclaredPath);
-        }
-    }
+    const selection = validateGitCommitSelection(context.cwd, request);
+    if (!selection.success) return selection;
 
     const captured = await captureGitCommitTarget(context, request);
     if (!captured.success) return captured.response;
@@ -242,71 +193,8 @@ export async function gitCommitCreate(input: {
             }
         }
 
-        if (request.scope?.kind === 'paths') {
-            const normalizedInclude = normalizePaths(request.scope.include, context.cwd);
-            if (!normalizedInclude.ok) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH,
-                    error: normalizedInclude.error,
-                };
-            }
-
-            const normalizedExclude = request.scope.exclude && request.scope.exclude.length > 0
-                ? normalizePaths(request.scope.exclude, context.cwd)
-                : { ok: true as const, normalizedPaths: [] as string[] };
-            if (!normalizedExclude.ok) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH,
-                    error: normalizedExclude.error,
-                };
-            }
-
-            const excludedSet = new Set(normalizedExclude.normalizedPaths);
-            const effectiveScope = new Set(normalizedInclude.normalizedPaths.filter((path) => !excludedSet.has(path)));
-            if (hasPatchSelection) {
-                for (const path of normalizedPatchPathSet) {
-                    effectiveScope.delete(path);
-                }
-            }
-            if (effectiveScope.size === 0 && !hasPatchSelection) {
-                return {
-                    success: false,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                    error: 'Commit scope excludes all included paths',
-                };
-            }
-
-            if (effectiveScope.size > 0) {
-                const includeResult = await runGitCommand({
-                    cwd: context.cwd,
-                    args: ['add', '-A', '--', ...Array.from(effectiveScope, toLiteralPathspec)],
-                    timeoutMs: 10_000,
-                    env: gitEnv,
-                });
-                if (!includeResult.success) {
-                    return {
-                        success: false,
-                        errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
-                        error: includeResult.stderr || 'Failed to stage scoped commit paths',
-                    };
-                }
-            }
-        }
-
-        if (hasPatchSelection) {
-            for (const patch of request.patches ?? []) {
-                const patchResult = await applyPatchToIndex({
-                    cwd: context.cwd,
-                    patch: patch.patch,
-                    env: gitEnv,
-                });
-                if (patchResult) {
-                    return patchResult;
-                }
-            }
-        }
+        const selectionFailure = await stageGitCommitSelection(context.cwd, request, selection, gitEnv);
+        if (selectionFailure) return selectionFailure;
 
         const hasIncludedChanges = await runGitCommand({
             cwd: context.cwd,

@@ -65,11 +65,14 @@ type SessionAgentPickerDetailContentParams = Readonly<{
         onToggle: () => void;
     }>;
     providerProjection?: NewSessionEngineOptionDetailProps['providerProjection'];
+    allowAutomaticModel?: boolean;
+    modelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     /** The host's own projection is the Account's catalog; without one, having no computer decides it. */
     accountCatalog?: boolean;
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
     includeConfiguredDefaultModel?: boolean;
+    canonicalReasoningEffort?: boolean;
     onSelectionChange: (selection: SessionAgentPickerSelection) => void;
 }>;
 
@@ -118,6 +121,8 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             connectedServices={connectedServices}
             includeProviderConnectedAccounts={params.includeProviderConnectedAccounts}
             refreshProbe={params.refreshProbe}
+            modelDiscovery={params.modelDiscovery}
+            allowAutomaticModel={params.allowAutomaticModel}
             modelSummary={params.modelSummary}
             modelRoutingHint={params.agentCatalogEntry.connectedAccounts.length > 0 ? (
                 <SessionModelRoutingHint
@@ -134,6 +139,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             selectedModelSelection={params.selection.modelSelection ?? null}
             selectedSessionModeId={params.selection.sessionModeId}
             selectedConfigOverrides={params.selection.configOverrides}
+            canonicalReasoningEffort={params.canonicalReasoningEffort}
             reconcileSelection={params.reconcileSelection}
             favoriteModelSelections={params.favoriteModelSelections ?? []}
             onToggleFavoriteModel={params.onToggleFavoriteModel}

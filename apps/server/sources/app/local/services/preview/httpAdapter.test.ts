@@ -424,7 +424,48 @@ describe("local service preview HTTP adapter", () => {
         expect(JSON.stringify(sink.writeHead.mock.calls[0]?.[2])).not.toContain("Domain=");
     });
 
-    it("rewrites multiple upstream set-cookie headers without comma-collapsing cookies", async () => {
+    it.each(["rewrite", "omitted", "drop"] as const)("preserves browser default cookie paths with %s policy", async (cookiePolicy) => {
+        const cookiePreview: LocalServicePreviewResourceV1 = {
+            ...preview,
+            policy: cookiePolicy === "omitted" ? undefined : { ...preview.policy!, cookiePolicy },
+        };
+
+        for (const [path, upstreamCookie, expectedCookie] of [
+            ["/", "sid=root; HttpOnly", "sid=root; SameSite=Lax; HttpOnly"],
+            ["/admin/login", "sid=admin; HttpOnly", "sid=admin; SameSite=Lax; HttpOnly"],
+            ["/admin/login", "sid=admin; Path=relative; HttpOnly", "sid=admin; SameSite=Lax; HttpOnly"],
+        ]) {
+            const sink = createSink();
+            const writes: string[] = [];
+            await httpAdapterModule.proxyLocalServicePreviewHttpRequest({
+                preview: cookiePreview,
+                request: { method: "GET", path, search: "", headers: { host: "preview.example.test" }, body: chunks([]) },
+                response: sink,
+                openTunnel: async () => ({
+                    ...previewTunnelIdentity(),
+                    write: async (bytes) => { writes.push(new TextDecoder().decode(bytes)); },
+                    endWrite: vi.fn(),
+                    read: () => chunks(["HTTP/1.1 200 OK\r\n", `Set-Cookie: ${upstreamCookie}\r\n\r\n`]),
+                    close: vi.fn(),
+                    abort: vi.fn(),
+                }),
+            });
+
+            expect(writes.join("")).toContain(`GET ${path} HTTP/1.1\r\n`);
+            expect.soft(sink.writeHead.mock.calls[0]?.[2]?.["set-cookie"]).toBe(cookiePolicy === "drop" ? undefined : expectedCookie);
+        }
+    });
+
+    it.each([
+        { context: "cross-site iframe", host: "preview.example.test", dest: "iframe", site: "cross-site", storage: "none", embedded: true },
+        { context: "own-tab iframe returning through another site", host: "preview.example.test", dest: "iframe", site: "cross-site", storage: undefined, embedded: false },
+        { context: "fetch inside the iframe", host: "preview.example.test", dest: "empty", site: "same-origin", storage: "none", embedded: true },
+        { context: "standalone fetch", host: "preview.example.test", dest: "empty", site: "same-origin", storage: undefined, embedded: false },
+        { context: "cross-site form into a standalone tab", host: "preview.example.test", dest: "document", site: "cross-site", storage: undefined, embedded: false },
+        { context: "same-site iframe", host: "preview.example.test", dest: "iframe", site: "same-site", storage: undefined, embedded: false },
+        { context: "cross-site iframe without a storage-access header", host: "preview.example.test", dest: "iframe", site: "cross-site", storage: undefined, embedded: false },
+        { context: "plain HTTP localhost", host: "preview.localhost", dest: "document", site: "none", storage: undefined, embedded: false, externalProtocol: "http" as const },
+    ])("rewrites application cookie delivery for $context", async ({ host, dest, site, storage, embedded, externalProtocol = "https" as const }) => {
         const mod = await loadHttpAdapterModule();
         expect(mod?.proxyLocalServicePreviewHttpRequest).toBeTypeOf("function");
         if (!mod?.proxyLocalServicePreviewHttpRequest) return;
@@ -441,10 +482,11 @@ describe("local service preview HTTP adapter", () => {
         await mod.proxyLocalServicePreviewHttpRequest({
             preview: rewriteCookiePreview,
             request: {
-                method: "GET",
+                method: "POST",
                 path: "/api/session",
                 search: "",
-                headers: { host: "preview.example.test" },
+                headers: { host, "Sec-Fetch-Dest": dest, "sec-fetch-site": site, "sec-fetch-storage-access": storage },
+                externalProtocol,
                 body: chunks([]),
             },
             response: sink,
@@ -455,7 +497,13 @@ describe("local service preview HTTP adapter", () => {
                 read: () => chunks([
                     "HTTP/1.1 200 OK\r\n",
                     "Set-Cookie: sid=raw; Domain=localhost; Path=/api; HttpOnly\r\n",
-                    "Set-Cookie: theme=dark; Path=/prefs; Secure\r\n",
+                    "Set-Cookie: __Host-session=strict; Path=/; SameSite=Strict; Secure; secure; Partitioned; partitioned; HttpOnly; Max-Age=3600\r\n",
+                    "Set-Cookie: __Secure-theme=lax; Path=/prefs; Secure; SameSite=Lax; Expires=Wed, 21 Oct 2037 07:28:00 GMT\r\n",
+                    "Set-Cookie: preferences=explicit-none; SameSite=None\r\n",
+                    "Set-Cookie: signIn=partitioned; Domain=localhost; Path=/api; SameSite=None; Secure; Partitioned; HttpOnly\r\n",
+                    "Set-Cookie: happier_preview_token=upstream; Path=/\r\n",
+                    "Set-Cookie: happier_public_token =upstream; Path=/\r\n",
+                    "Set-Cookie: happier_preview_collector=upstream; Path=/\r\n",
                     "Content-Type: text/html\r\n\r\n",
                 ]),
                 close: vi.fn(),
@@ -463,10 +511,15 @@ describe("local service preview HTTP adapter", () => {
             }),
         });
 
+        const lax = "SameSite=Lax";
+        const partitioned = "SameSite=None; Secure; Partitioned";
         expect(sink.writeHead).toHaveBeenCalledWith(200, "OK", expect.objectContaining({
             "set-cookie": [
-                "sid=raw; Path=/api; SameSite=Lax; HttpOnly",
-                "theme=dark; Path=/prefs; SameSite=Lax; Secure",
+                `sid=raw; Path=/api; ${embedded ? partitioned : lax}; HttpOnly`,
+                `__Host-session=strict; Path=/; ${embedded ? partitioned : `${lax}; Secure; Partitioned`}; HttpOnly; Max-Age=3600`,
+                `__Secure-theme=lax; Path=/prefs; ${embedded ? partitioned : `${lax}; Secure`}; Expires=Wed, 21 Oct 2037 07:28:00 GMT`,
+                `preferences=explicit-none; ${embedded ? partitioned : lax}`,
+                `signIn=partitioned; Path=/api; ${externalProtocol === "https" ? partitioned : `${lax}; Secure; Partitioned`}; HttpOnly`,
             ],
         }));
         expect(JSON.stringify(sink.writeHead.mock.calls[0]?.[2])).not.toContain("Domain=");
@@ -759,7 +812,7 @@ describe("local service preview HTTP adapter", () => {
         expect(emitted).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 flow: expect.objectContaining({
-                    flowId: "preview_tunnel_1",
+                    flowId: "preview_substream_1",
                     tunnelId: "preview_tunnel_1",
                     substreamId: "preview_substream_1",
                 }),

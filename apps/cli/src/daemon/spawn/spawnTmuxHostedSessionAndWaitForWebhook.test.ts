@@ -7,8 +7,13 @@ import {
   type TrackedSessionMap,
 } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { ChildProcess, type SpawnOptions } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 
 const mocks = vi.hoisted(() => ({
+  probeTmux: vi.fn(async () => true),
+  spawnProcess: vi.fn(),
   spawnInTmux: vi.fn(),
   killWindow: vi.fn(async () => true),
   writeTerminalHostAttachmentInfo: vi.fn(async () => ({
@@ -18,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/integrations/tmux', () => ({
-  isTmuxAvailable: async () => true,
+  isTmuxAvailable: mocks.probeTmux,
   selectPreferredTmuxSessionName: () => 'happy',
   TmuxUtilities: class {
     static DEFAULT_SESSION_NAME = 'happy';
@@ -26,6 +31,11 @@ vi.mock('@/integrations/tmux', () => ({
     spawnInTmux = mocks.spawnInTmux;
     killWindow = mocks.killWindow;
   },
+}));
+
+vi.mock('child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: mocks.spawnProcess,
 }));
 
 vi.mock('../platform/tmux/spawnConfig', () => ({
@@ -97,6 +107,29 @@ function params() {
 // Process numbers here lie above Linux's highest one, so none can belong to a real process or thread.
 describe('spawnTmuxHostedSessionAndWaitForWebhook', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('probes the requested tmux server before preparing its window', async () => {
+    const input = params();
+    const tmpDir = '/tmp/requested-tmux';
+    const { isTmuxAvailable } = await import('@/integrations/tmux/factory');
+    mocks.probeTmux.mockImplementationOnce(isTmuxAvailable);
+    mocks.spawnProcess.mockImplementationOnce((_command: string, _args: string[], options: SpawnOptions) => {
+      const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      queueMicrotask(() => {
+        if (options.env?.TMUX_TMPDIR === tmpDir) child.emit('close', 0);
+        else child.emit('error', new Error('ambient tmux did not respond'));
+      });
+      return child;
+    });
+    const refusal = { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'launch cancelled' };
+    const { spawnTmuxHostedSessionAndWaitForWebhook } = await import('./spawnTmuxHostedSessionAndWaitForWebhook');
+    const result = await spawnTmuxHostedSessionAndWaitForWebhook({
+      ...input,
+      terminalRequest: { ...input.terminalRequest, tmux: { ...input.terminalRequest.tmux, tmpDir } },
+      revalidateBeforeCommit: async () => refusal,
+    });
+    expect(result).toMatchObject({ spawnResult: refusal, tmuxCreationDisposition: 'not_created' });
+  });
 
   it('tracks the stable V2 authority path and exact bootstrap identity for a runner bootstrap', async () => {
     mocks.spawnInTmux.mockResolvedValueOnce({

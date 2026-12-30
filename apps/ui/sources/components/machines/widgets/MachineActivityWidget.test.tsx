@@ -21,6 +21,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 installDisconnectedServerSocketBoundary();
+const push = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // Only the Machine network is replaced; credential binding, the Actions front door, the guard store and the rows run for real.
@@ -228,8 +230,9 @@ describe('MachineActivityWidget', () => {
 
   it('shows Offline for a fleet with no online Machine and no retained Activity', async () => {
     const offline = { ...machine('m1', 'Away'), active: false, activeAt: Date.now() - 86_400_000 };
-    const { screen } = await mount({ bound: false, size: 'small', machines: [offline], rpc: () => undefined });
+    const { screen } = await mount({ bound: false, size: 'small', machines: [offline, { ...offline, id: 'm2' }], rpc: () => undefined });
     await vi.waitFor(() => expect(screen.findByTestId('activity-widget.offline')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('newSession.allMachinesOffline'));
     expect(transport.rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)).toHaveLength(0);
   });
 
@@ -310,6 +313,7 @@ describe('MachineActivityWidget', () => {
 
   it.each([false, true])('starts a stopped service again for a manager (shared: %s) and then shows what happened', async (isShared) => {
     const undone: unknown[] = [];
+    let launcherAvailable = false;
     let entries = [stoppedService({})];
     const { screen } = await mount({
       bound: true,
@@ -319,6 +323,10 @@ describe('MachineActivityWidget', () => {
           return list(entries);
         if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) {
           undone.push(payload.entryId);
+          if (!launcherAvailable) return {
+            ok: false, errorCode: 'launcher_target_unknown', error: 'launcher_target_unknown',
+            details: { status: 'denied', reasonCode: 'launcher_target_unknown' },
+          };
           entries = [
             entry({
               id: 'e2',
@@ -346,12 +354,11 @@ describe('MachineActivityWidget', () => {
     expect(screen.getTextContent()).toContain(
       '1 automatic action this week · 1 can be undone',
     );
-    await act(async () => {
-      screen.pressByTestId('machine-activity-e1-start_again');
-    });
-    await act(async () => {
-      await vi.waitFor(() => expect(undone).toEqual(['e1']));
-    });
+    await screen.pressByTestIdAsync('machine-activity-e1-start_again');
+    expect(undone).toContain('e1');
+    expect(screen.findByTestId('machine-activity-e1-start_again')).not.toBeNull();
+    launcherAvailable = true;
+    await screen.pressByTestIdAsync('machine-activity-e1-start_again');
     // The next answer says what happened; the undone receipt has no way back left.
     await act(async () => {
       await vi.waitFor(() =>
@@ -359,6 +366,35 @@ describe('MachineActivityWidget', () => {
       );
     });
     expect(screen.findByTestId('machine-activity-e1-start_again')).toBeNull();
+  });
+
+  it.each([false, true])('opens the receipt Machine and Home on Guard Activity (bound: %s)', async (bound) => {
+    const first = machine('m1', 'aaa');
+    const second = machine('m2', 'zzz');
+    const machines = bound ? [first] : [first, second];
+    const { screen, serverId } = await mount({
+      bound,
+      machines,
+      rpc: (method, { machineId }) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST
+        ? list([entry({ id: String(machineId) })]) : undefined,
+    });
+    const check = async (id: string) => {
+      await vi.waitFor(() => expect(screen.findByTestId(`machine-activity-${id}`)).not.toBeNull());
+      push.mockClear();
+      await screen.pressByTestIdAsync(`machine-activity-${id}`);
+      const href = new URL(String(push.mock.lastCall?.[0]), 'https://app.test');
+      expect(href.pathname).toBe(`/settings/machines/${id}`);
+      expect(Object.fromEntries(href.searchParams)).toMatchObject({ serverId, tab: 'guard', page: 'activity' });
+    };
+    if (!bound) {
+      await check('m2');
+      const reordered = [machine('m2', 'aaa'), machine('m1', 'zzz')];
+      await act(async () => {
+        publishMachineActivityForTest(reordered);
+        await publishTruthMachineInventory({ serverId, accountId: 'owner' }, reordered);
+      });
+    }
+    await check('m1');
   });
 
   it('lists answered receipts newest first and qualifies missing fleet answers', async () => {

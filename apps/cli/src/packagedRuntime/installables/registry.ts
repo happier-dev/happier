@@ -56,11 +56,13 @@ export type RuntimeInstallableInstallResult =
   | Readonly<{ ok: false; errorMessage: string; logPath: string | null; errorCode?: RuntimeInstallableInstallErrorCode }>;
 
 export type RuntimeInstallableInstallErrorCode =
+  | 'archive-expanded-byte-limit'
   | 'download-failed'
   | 'rate-limited'
   | 'verification-failed'
   | 'command-timed-out'
-  | 'termination-failed';
+  | 'termination-failed'
+  | 'in_use';
 
 export type RuntimeInstallableCapabilityStatusParams = Readonly<{
   env?: NodeJS.ProcessEnv;
@@ -73,6 +75,7 @@ export type RuntimeInstallableInstallOptions = Readonly<{
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
   managedAcpDefinition?: Readonly<{ definitionId: string; title: string }>;
+  canReplaceExistingCurrent?: () => boolean;
 }>;
 
 export type RuntimeInstallableAdapter = Readonly<{

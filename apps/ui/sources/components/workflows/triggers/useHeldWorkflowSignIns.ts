@@ -3,10 +3,8 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { listRefusedRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { listWorkflowRunLentAccountsV1, readWorkflowStepAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -17,12 +15,12 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import { signInNeedsDevices, useSignInNeedingDevices } from '@/hooks/server/connectedServices/useSignInNeedingDevices';
 import { getBundledAgentDeclaration, resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
+import { readAuthoredWorkflowSteps } from '@/sync/domains/workflows/workflowAuthoredSteps';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { readHeldSignInChoicesInContext } from '@/sync/ops/connectedAccounts/lendConnectedAccounts';
 import { t } from '@/text';
 
-type HeldStep = Readonly<{ name: string }> & Pick<ReturnType<typeof resolveWorkflowStepSelectionV1>['selection'], 'agentTarget' | 'connectedServices' | 'modelSelection'>;
+type HeldStep = Readonly<{ name: string }> & Pick<ReturnType<typeof readAuthoredWorkflowSteps>[number]['selection'], 'agentTarget' | 'connectedServices' | 'modelSelection'>;
 type Choices = Awaited<ReturnType<typeof readHeldSignInChoicesInContext>>;
 /** A saved key of a Provider connection, and whether its owner lets the Home read it. `null`: the Home couldn't say. */
 type ProviderKey = Readonly<{ resourceId: string; name: string; allowed: boolean | null }>;
@@ -30,18 +28,17 @@ const readProviderConnectionId = ({ modelSelection }: HeldStep) => modelSelectio
 
 /** Each Agent step with what it signs in with, as text: an edit that changes neither reads nothing again. */
 export function readHeldWorkflowSteps(definition: Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'> | undefined): string {
-  const steps: HeldStep[] = !definition ? [] : collectWorkflowLeavesV1(definition).flatMap(leaf => {
-    if (leaf.kind !== 'step') return [];
-    const { agentTarget, connectedServices, modelSelection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' }).selection;
-    return agentTarget || connectedServices || modelSelection ? [{ name: workflowBlockCardName(leaf), agentTarget, connectedServices, modelSelection }] : [];
+  const steps: HeldStep[] = !definition ? [] : readAuthoredWorkflowSteps(definition).flatMap(({ name, selection }) => {
+    const { agentTarget, connectedServices, modelSelection } = selection;
+    return agentTarget || connectedServices || modelSelection ? [{ name, agentTarget, connectedServices, modelSelection }] : [];
   });
   return JSON.stringify(steps);
 }
 
 async function readProviderKeys(account: LazyActionAccountContext, refs: readonly string[], signal: AbortSignal): Promise<ProviderKey[]> {
   if (refs.length === 0) return [];
-  const { readSavedSecretCatalogMetadataInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
-  const catalog = await readSavedSecretCatalogMetadataInContext(account, signal);
+  const { readSavedSecretCatalogLabelsInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+  const catalog = await readSavedSecretCatalogLabelsInContext(account, signal);
   return await Promise.all(refs.flatMap(ref => {
     const entry = catalog.ok ? catalog.resources.find(resource => 'ref' in resource && resource.ref === ref) : undefined;
     const parsed = parseSavedSecretRefV1(ref);
@@ -93,17 +90,32 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
   }, [binding, steps, keyAnswers]);
   const choices = binding && read?.steps === steps ? read.choices : undefined;
 
-  const [allowed, setAllowed] = React.useState<readonly QualifiedConnectedAccountRef[]>([]);
-  const next = choices?.accounts.find(ref => !allowed.some(known => sameQualifiedConnectedAccountRef(known, ref))) ?? null;
-  const consent = useHomeCloudConsent(serverId, next, 'start');
-  // Current, too: a copy of a key that was replaced since is asked for again.
-  const held = consent.snapshot?.ready === true;
+  const accountRefs = choices?.accounts;
+  const targets = React.useMemo(() => accountRefs?.map((account, index) => ({
+    key: String(index), target: { kind: 'account' as const, account },
+  })) ?? [], [accountRefs]);
+  const { presentationsByKey, accounts } = useQualifiedConnectedAccountTargetPresentations({ binding, targets });
+  const [readyReads, setReadyReads] = React.useState<readonly Readonly<{
+    binding: NonNullable<typeof binding>;
+    account: QualifiedConnectedAccountRef;
+    credentialRevision: string | null | undefined;
+  }>[]>([]);
+  const next = accountRefs?.map((account, index) => ({
+    account, key: String(index),
+    credentialRevision: accounts.find(row => sameQualifiedConnectedAccountRef(row.ref, account))?.credentialRevision,
+  })).find(candidate => !readyReads.some(ready => ready.binding === binding
+    && ready.credentialRevision === candidate.credentialRevision
+    && sameQualifiedConnectedAccountRef(ready.account, candidate.account)));
+  const nextAccount = next?.account ?? null;
+  const consent = useHomeCloudConsent(binding?.scope, nextAccount, 'start', next?.credentialRevision);
+  const ready = consent.snapshot?.ready === true;
+  const credentialRevision = consent.snapshot?.credentialRevision;
   React.useEffect(() => {
-    if (held && next) setAllowed(previous => [...previous, next]);
-  }, [held, next]);
+    if (!ready || !nextAccount || !binding) return;
+    setReadyReads(previous => [...previous.filter(result => result.binding === binding
+      && !sameQualifiedConnectedAccountRef(result.account, nextAccount)), { binding, account: nextAccount, credentialRevision }]);
+  }, [ready, nextAccount, binding, credentialRevision]);
 
-  const targets = React.useMemo(() => next ? [{ key: 'next', target: { kind: 'account' as const, account: next } }] : [], [next]);
-  const { presentationsByKey, accounts } = useQualifiedConnectedAccountTargetPresentations({ binding, targets, readAccounts: Boolean(choices?.accounts.length) });
   if (!choices) return { computerSignInEnds, unusableStep: null, stepWithoutProvider: null, stepWithoutAccount: null, ask: null };
   const { signIns } = choices;
   const uses = steps.map(step => {
@@ -126,7 +138,7 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
     stepWithoutAccount: withoutAccount?.step.name ?? null,
     ask: next && consent.snapshot && !consent.snapshot.ready && consent.canGrant ? {
       text: t('workflows.triggers.custody.accountAsk', { home: consent.home,
-        account: presentationsByKey.next?.accessibilityLabel ?? next.accountId }), pending: consent.pending,
+        account: presentationsByKey[next.key]?.accessibilityLabel ?? next.account.accountId }), pending: consent.pending,
       allow: () => { void consent.change('grant'); },
     } : key && binding ? {
       text: t('workflows.triggers.custody.providerKeyAsk', { home: readHomeName(binding.scope.serverId), key: key.name }), pending: keyPending,

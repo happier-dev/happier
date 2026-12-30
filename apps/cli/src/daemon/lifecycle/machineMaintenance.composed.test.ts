@@ -1,4 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import axios from 'axios';
@@ -115,6 +115,24 @@ describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine
     expect(machine.done).toEqual(['restart']);
   });
 
+  it('retries an unreadable reboot check without acting on a previous positive hint', async () => {
+    const machine = await server(policy({ osUpdates: 'ask', happierUpdates: 'ask' }));
+    await machine.needsRestart(true);
+    expect(await machine.fixture.client.refreshMachineSetupUpdates()).toMatchObject({ rebootNeeded: true });
+    const apt = join(dirname(machine.fixture.statePath), 'bin', 'apt-get');
+    const original = await readFile(apt);
+    await writeFile(apt, `#!${process.execPath}\nprocess.exitCode = 1;\n`);
+    const daemon = machine.start();
+    await daemon.tick();
+    expect(machine.done).toEqual([]);
+    expect(machine.fixture.client.getMachineSetupObservationSnapshot()?.updates)
+      .toMatchObject({ status: 'unavailable', rebootNeeded: true });
+    await writeFile(apt, original);
+    await daemon.tick();
+    await daemon.tick();
+    expect(machine.done).toEqual(['restart']);
+  });
+
   it('does only what is set to Automatically', async () => {
     const machine = await server(policy({ osUpdates: 'ask', reboot: 'off', happierUpdates: 'ask' }));
     await machine.needsRestart(true);
@@ -139,5 +157,27 @@ describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine
       { what: 'happier', reason: 'The new version did not start.' },
     ]);
     expect(machine.done).toEqual([]);
+  });
+
+  it.each(['failed', 'rolledBack'] as const)('tells the person once when the update it started has %s after the window closed', async (outcome) => {
+    const machine = await server(policy({ osUpdates: 'off', reboot: 'off' }));
+    const closesAt = Date.UTC(2026, 11, 27, 4);
+    const daemon = machine.start();
+    machine.at(closesAt - 60_000);
+    await daemon.tick();
+    expect(machine.done).toEqual(['update Happier']);
+
+    machine.happier({ lastUpdate: { targetVersion: '0.3.1', outcome, at: closesAt + 1, message: null } });
+    machine.at(closesAt + 2);
+    await daemon.tick();
+    await daemon.tick();
+    expect(machine.told).toEqual([{ what: 'happier', reason: outcome }]);
+
+    // A person's own update later that day is theirs to see.
+    machine.happier({ lastUpdate: { targetVersion: '0.3.1', outcome, at: closesAt + 3_600_000, message: null } });
+    machine.at(closesAt + 3_600_001);
+    await daemon.tick();
+    expect(machine.told).toHaveLength(1);
+    expect(machine.done).toEqual(['update Happier']);
   });
 });

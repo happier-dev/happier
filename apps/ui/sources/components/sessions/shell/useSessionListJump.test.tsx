@@ -102,8 +102,8 @@ describe('session list held jump', () => {
         renders.clear();
         await act(async () => { key('keydown', 'ArrowDown', { altKey: true }); });
         expect(navigate).not.toHaveBeenCalled();
-        expect(screen.findByTestId('row-0').props.active).toBe(false);
-        expect(screen.findByTestId('row-1').props.active).toBe(true);
+        expect(screen.findByProps({ testID: 'row-0' }).props.active).toBe(false);
+        expect(screen.findByProps({ testID: 'row-1' }).props.active).toBe(true);
         expect([...renders.keys()].sort()).toEqual(['0', '1']);
         renders.clear();
         await act(async () => { key('keydown', 'ArrowDown', { altKey: true, repeat: true }); });
@@ -114,10 +114,10 @@ describe('session list held jump', () => {
         expect(scrollToIndex).toHaveBeenLastCalledWith(entries[20]!.index);
         await act(async () => { key('keyup', 'Alt'); });
         expect(navigate).toHaveBeenCalledExactlyOnceWith(entries[20]);
-        expect(screen.findByTestId('row-20').props.active).toBe(true);
-        expect(screen.findByTestId('row-0').props.active).toBe(false);
+        expect(screen.findByProps({ testID: 'row-20' }).props.active).toBe(true);
+        expect(screen.findByProps({ testID: 'row-0' }).props.active).toBe(false);
         await act(async () => { activate(20); });
-        expect(screen.findByTestId('row-20').props.active).toBe(true);
+        expect(screen.findByProps({ testID: 'row-20' }).props.active).toBe(true);
         expect(store.getJumpRowActive(entries[20]!.occurrenceKey!)).toBeNull();
         await act(async () => { key('keyup', 'Alt'); window.dispatchEvent(new Event('blur')); });
         expect(navigate).toHaveBeenCalledTimes(1);
@@ -133,8 +133,8 @@ describe('session list held jump', () => {
             key('keyup', 'Alt');
         });
         expect(navigate).not.toHaveBeenCalled();
-        expect(screen.findByTestId('row-0').props.active).toBe(true);
-        expect(screen.findByTestId('row-1').props.active).toBe(false);
+        expect(screen.findByProps({ testID: 'row-0' }).props.active).toBe(true);
+        expect(screen.findByProps({ testID: 'row-1' }).props.active).toBe(false);
         await act(async () => { key('keydown', 'ArrowDown', { altKey: true }); key('keyup', 'Alt'); });
         expect(navigate).toHaveBeenCalledExactlyOnceWith(entries[1]);
     });
@@ -150,10 +150,10 @@ describe('session list held jump', () => {
     it('releases committed paint when a superseding route activates', async () => {
         const { screen, activate, store } = await setup();
         await act(async () => { key('keydown', 'ArrowDown', { altKey: true }); key('keyup', 'Alt'); });
-        expect(screen.findByTestId('row-1').props.active).toBe(true);
+        expect(screen.findByProps({ testID: 'row-1' }).props.active).toBe(true);
         await act(async () => { activate(3); });
-        expect(screen.findByTestId('row-1').props.active).toBe(false);
-        expect(screen.findByTestId('row-3').props.active).toBe(true);
+        expect(screen.findByProps({ testID: 'row-1' }).props.active).toBe(false);
+        expect(screen.findByProps({ testID: 'row-3' }).props.active).toBe(true);
         expect(store.getJumpRowActive(entries[1]!.occurrenceKey!)).toBeNull();
     });
 

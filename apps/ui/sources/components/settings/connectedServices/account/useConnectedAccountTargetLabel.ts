@@ -13,6 +13,7 @@ import {
 } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -34,17 +35,20 @@ export function useConnectedAccountTargetLabel(
 /** Several connected accounts' names, each as its purpose picker names it (Deploy an app's Where rows). */
 export function useConnectedAccountTargetLabels(
   accounts: readonly (QualifiedConnectedAccountProfileV4 | null)[],
+  context?: Readonly<{ scope: ServerAccountScope | null; accounts: readonly QualifiedConnectedAccountProfileV4[] }>,
 ): readonly (string | null)[] {
   const registry = useProjectedConnectedServicesRegistry();
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const labelsByKey = useConnectedMetadataCatalog(
-    undefined,
+    context?.scope,
     selectConnectedMetadataLabels,
     { enabled: accounts.some((account) => account !== null) },
   );
   const { present } = useConnectedAccountIdentityPrivacy();
   // An account without a name is numbered among all of the Account's accounts for its service.
-  const listed = useProfile((profile) => profile.connectedAccountsV4 ?? NO_ACCOUNTS, ['connectedAccountsV4']);
+  const focusedAccounts = useProfile((profile) => context ? NO_ACCOUNTS : profile.connectedAccountsV4 ?? NO_ACCOUNTS,
+    context ? [] : ['connectedAccountsV4']);
+  const listed = context?.accounts ?? focusedAccounts;
   return React.useMemo(() => accounts.map((account) => {
     if (!account) return null;
     const serviceTitle = resolveQualifiedConnectedServiceRegistryDisplayName(

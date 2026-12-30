@@ -361,16 +361,21 @@ describe('useOpenSessionSimulatorPreview', () => {
     expect(snapshotReads).toBe(0);
   });
 
-  it.each(['empty', 'unreachable'] as const)(
-    "offers nothing when the Session's daemon is %s",
-    async (daemon) => {
-      world.daemon = daemon;
-      await mount();
-      await waitForHomeGovernance(() => expect(snapshotReads).toBe(1));
-      await flushHookEffects({ turns: 4 });
-      expect(opener).toBeNull();
-    },
-  );
+  it("offers nothing when the Session's computer has no simulator", async () => {
+    world.daemon = 'empty';
+    await mount();
+    await waitForHomeGovernance(() => expect(snapshotReads).toBe(1));
+    await flushHookEffects({ turns: 4 });
+    expect(opener).toBeNull();
+  });
+
+  it('keeps the entry when the list cannot be read, and opens the tab that says why', async () => {
+    world.daemon = 'unreachable';
+    await mount();
+    await waitForHomeGovernance(() => expect(opener).not.toBeNull());
+    await act(async () => { opener!.open(); });
+    expect(simulatorTabs()).toHaveLength(1);
+  });
 
   it('asks the daemon again on reopening and keeps its last answer meanwhile', async () => {
     await mount();

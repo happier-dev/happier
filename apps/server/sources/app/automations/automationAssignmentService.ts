@@ -9,10 +9,7 @@ import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 
 import {
     projectAutomationRunState,
-    isTerminalAutomationRunState,
     type AutomationAssignmentInput,
-    type AutomationExecutionDispatchState,
-    type AutomationRunState,
     type AutomationTriggerKind,
 } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
@@ -27,7 +24,6 @@ import {
     buildAutomationRunClaimEligibilitySqlPredicate,
     readAutomationRunClaimEligibilityInTx,
 } from './automationRunClaimEligibility';
-import { resolveAutomationRecipeFeaturePolicy, type AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import {
     MACHINE_ACCESS_FACTS_SELECT,
     buildMachineAdmissionFactsSelect,
@@ -40,18 +36,6 @@ import { runnableAutomationScheduleWhere } from './automationSchedulingService';
 import { listAccountEnvironmentControllersInTx } from '@/app/deployments/deploymentAdmission';
 import { emitAutomationAssignmentUpdated, publishAutomationAssignmentResidencyChangesInTx, readAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
 import { listAssignedAutomationSourceMachinesForAccount, listAssignedAutomationSourceOwnerIds } from './automationEventStoredDefinitionService';
-
-type AutomationAssignmentWakeRun = Readonly<{
-    triggerId: string | null;
-    causeKind: "trigger" | "manual" | "conversation";
-    causeTriggerKind: AutomationTriggerKind | null;
-    state: AutomationRunState;
-    dueAt: Date;
-    leaseExpiresAt: Date | null;
-    executionDispatchState: AutomationExecutionDispatchState | null;
-    /** Omitted only by focused helper callers; persisted projections set it explicitly. */
-    assignedToMachine?: boolean;
-}>;
 
 const automationDaemonWakeAutomationScalarSelect = {
     id: true,
@@ -113,58 +97,6 @@ function earlierDate(left: Date | null, right: Date | null): Date | null {
     if (left === null) return right;
     if (right === null) return left;
     return left.getTime() < right.getTime() ? left : right;
-}
-
-/**
- * Canonical durable worker wake projection. It is a minimum of only facts
- * that can make this assignment claimable without relying on a socket hint.
- */
-export function resolveAutomationAssignmentNextClaimAt(params: Readonly<{
-    schedules: ReadonlyArray<{ triggerId: string; nextRunAt: Date | null }>;
-    runs: ReadonlyArray<AutomationAssignmentWakeRun>;
-}>): Date | null {
-    const candidates: Date[] = [];
-    const openScheduleTriggerIds = new Set<string>();
-    for (const run of params.runs) {
-        const triggerId = run.triggerId;
-        if (
-            triggerId !== null
-            && run.causeKind === "trigger"
-            && run.causeTriggerKind === "schedule"
-            && !isTerminalAutomationRunState(run.state)
-        ) {
-            openScheduleTriggerIds.add(triggerId);
-        }
-    }
-    for (const schedule of params.schedules) {
-        if (schedule.nextRunAt === null) continue;
-        if (!openScheduleTriggerIds.has(schedule.triggerId)) candidates.push(schedule.nextRunAt);
-    }
-    for (const run of params.runs) {
-        if (run.assignedToMachine === false || isTerminalAutomationRunState(run.state)) {
-            continue;
-        }
-        // Run lifecycle owns wake authority. A queued retry uses its retry dueAt,
-        // while a claimed/running Run must remain dormant until lease recovery,
-        // regardless of stale dispatch metadata.
-        if (run.state === "queued") {
-            candidates.push(run.dueAt);
-            continue;
-        }
-        if (
-            (run.state === "claimed" || run.state === "running")
-            && run.leaseExpiresAt !== null
-        ) {
-            // Reclaim follows workerLeaseContract (`leaseExpiresAt <= now`).
-            candidates.push(run.leaseExpiresAt);
-        }
-    }
-    if (candidates.length === 0) {
-        return null;
-    }
-    return candidates.reduce((earliest, candidate) =>
-        candidate.getTime() < earliest.getTime() ? candidate : earliest,
-    );
 }
 
 async function assertMachineAssignmentsCanBeWritten(params: {
@@ -481,22 +413,17 @@ export async function listDaemonAssignments(params: {
     automationId?: string;
     expectedTriggerKind?: AutomationTriggerKind;
     scope?: 'session_scoped' | 'workflow' | 'execution';
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     includeAssignmentResidency?: boolean;
 }) {
-    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
-    const eligibilityParams = { ...params, recipeFeaturePolicy };
-    const claimEligibility = await readAutomationRunClaimEligibilityInTx(db, eligibilityParams);
-    const baseEligibleRunWhere: Prisma.AutomationRunWhereInput | null = claimEligibility === null
-        ? null
-        : {
-            ...claimEligibility.where,
-            originKind: "automation",
-            automationId: params.automationId ?? { not: null },
-            causeKind: { not: null },
-            accountId: params.accountId,
-            assignments: { some: { machineId: params.machineId } },
-        };
+    const claimEligibility = await readAutomationRunClaimEligibilityInTx(db, params);
+    const baseEligibleRunWhere: Prisma.AutomationRunWhereInput = {
+        ...claimEligibility.where,
+        originKind: "automation",
+        automationId: params.automationId ?? { not: null },
+        causeKind: { not: null },
+        accountId: params.accountId,
+        assignments: { some: { machineId: params.machineId } },
+    };
 
     const [rows, queuedRunAggregates, leasedRunAggregates] = await Promise.all([
         db.automationAssignment.findMany({
@@ -524,30 +451,26 @@ export async function listDaemonAssignments(params: {
             },
             orderBy: [{ priority: "desc" }, { updatedAt: "desc" }],
         }),
-        baseEligibleRunWhere === null
-            ? Promise.resolve([])
-            : db.automationRun.groupBy({
-                by: ["automationId"],
-                where: {
-                    AND: [
-                        baseEligibleRunWhere,
-                        { state: "queued" },
-                    ],
-                },
-                _min: { dueAt: true },
-            }),
-        baseEligibleRunWhere === null
-            ? Promise.resolve([])
-            : db.automationRun.groupBy({
-                by: ["automationId"],
-                where: {
-                    AND: [
-                        baseEligibleRunWhere,
-                        { state: { in: ["claimed", "running"] }, leaseExpiresAt: { not: null } },
-                    ],
-                },
-                _min: { leaseExpiresAt: true },
-            }),
+        db.automationRun.groupBy({
+            by: ["automationId"],
+            where: {
+                AND: [
+                    baseEligibleRunWhere,
+                    { state: "queued" },
+                ],
+            },
+            _min: { dueAt: true },
+        }),
+        db.automationRun.groupBy({
+            by: ["automationId"],
+            where: {
+                AND: [
+                    baseEligibleRunWhere,
+                    { state: { not: "queued" } },
+                ],
+            },
+            _min: { leaseExpiresAt: true },
+        }),
     ]);
 
     const nextClaimAtByAutomationId = new Map<string, Date | null>();
@@ -611,47 +534,45 @@ export async function listDaemonAssignments(params: {
         runId: string;
         updatedAt: Date;
     }>>();
-    if (frozenAutomations.length > 0 && claimEligibility !== null) {
-        const eligibilitySql = buildAutomationRunClaimEligibilitySqlPredicate(eligibilityParams, claimEligibility.exclusions);
-        if (eligibilitySql !== null) {
-            const id = workflowRunSqlIdentifier;
-            const loadedFrozenIds = frozenAutomations.map((automation) => automation.id);
-            for (const ids of portableQueryChunks({ values: loadedFrozenIds, bindingsPerValue: 1, fixedBindings: 16 })) {
-                const representatives = await db.$queryRaw<FrozenRepresentativeSqlRow[]>(prismaRuntime.sql`
-                    WITH ranked AS (
-                        SELECT
-                            a.${id('machineId')} AS ${id('machineId')},
-                            a.${id('priority')} AS ${id('priority')},
-                            a.${id('runId')} AS ${id('runId')},
-                            r.${id('automationId')} AS ${id('automationId')},
-                            r.${id('updatedAt')} AS ${id('updatedAt')},
-                            ROW_NUMBER() OVER (
-                                PARTITION BY r.${id('automationId')}
-                                ORDER BY a.${id('priority')} DESC, r.${id('updatedAt')} DESC, a.${id('runId')} ASC
-                            ) AS ${id('rn')}
-                        FROM ${id('AutomationRunAssignment')} a
-                        JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}
-                        WHERE a.${id('machineId')} = ${params.machineId}
-                            AND r.${id('originKind')} = 'automation'
-                            AND r.${id('causeKind')} IS NOT NULL
-                            AND r.${id('automationId')} IN (${prismaRuntime.join([...ids])})
-                            AND ${eligibilitySql}
-                    )
-                    SELECT ${id('machineId')}, ${id('priority')}, ${id('runId')}, ${id('automationId')}, ${id('updatedAt')}
-                    FROM ranked
-                    WHERE ${id('rn')} = 1
-                `);
-                for (const row of representatives) {
-                    const updatedAt = row.updatedAt instanceof Date
-                        ? row.updatedAt
-                        : new Date(typeof row.updatedAt === 'bigint' ? Number(row.updatedAt) : row.updatedAt);
-                    representativeByAutomationId.set(row.automationId, {
-                        machineId: row.machineId,
-                        priority: Number(row.priority),
-                        runId: row.runId,
-                        updatedAt,
-                    });
-                }
+    if (frozenAutomations.length > 0) {
+        const eligibilitySql = buildAutomationRunClaimEligibilitySqlPredicate(params, claimEligibility.exclusions);
+        const id = workflowRunSqlIdentifier;
+        const loadedFrozenIds = frozenAutomations.map((automation) => automation.id);
+        for (const ids of portableQueryChunks({ values: loadedFrozenIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+            const representatives = await db.$queryRaw<FrozenRepresentativeSqlRow[]>(prismaRuntime.sql`
+                WITH ranked AS (
+                    SELECT
+                        a.${id('machineId')} AS ${id('machineId')},
+                        a.${id('priority')} AS ${id('priority')},
+                        a.${id('runId')} AS ${id('runId')},
+                        r.${id('automationId')} AS ${id('automationId')},
+                        r.${id('updatedAt')} AS ${id('updatedAt')},
+                        ROW_NUMBER() OVER (
+                            PARTITION BY r.${id('automationId')}
+                            ORDER BY a.${id('priority')} DESC, r.${id('updatedAt')} DESC, a.${id('runId')} ASC
+                        ) AS ${id('rn')}
+                    FROM ${id('AutomationRunAssignment')} a
+                    JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}
+                    WHERE a.${id('machineId')} = ${params.machineId}
+                        AND r.${id('originKind')} = 'automation'
+                        AND r.${id('causeKind')} IS NOT NULL
+                        AND r.${id('automationId')} IN (${prismaRuntime.join([...ids])})
+                        AND ${eligibilitySql}
+                )
+                SELECT ${id('machineId')}, ${id('priority')}, ${id('runId')}, ${id('automationId')}, ${id('updatedAt')}
+                FROM ranked
+                WHERE ${id('rn')} = 1
+            `);
+            for (const row of representatives) {
+                const updatedAt = row.updatedAt instanceof Date
+                    ? row.updatedAt
+                    : new Date(typeof row.updatedAt === 'bigint' ? Number(row.updatedAt) : row.updatedAt);
+                representativeByAutomationId.set(row.automationId, {
+                    machineId: row.machineId,
+                    priority: Number(row.priority),
+                    runId: row.runId,
+                    updatedAt,
+                });
             }
         }
     }

@@ -1,7 +1,7 @@
 import type { MachineVitalsHistoryPointV1, MachineVitalsHistoryV1, MachineVitalsMinuteRecordV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 
-function withoutServices(record: MachineVitalsMinuteRecordV1): MachineVitalsMinuteRecordV1 {
-  const { services: _services, ...machine } = record;
+function toHistoryPoint(record: MachineVitalsMinuteRecordV1): MachineVitalsHistoryPointV1 {
+  const { services: _services, observedNetworkBytes: _observedNetworkBytes, ...machine } = record;
   return machine;
 }
 
@@ -19,6 +19,7 @@ export function downsampleMachineVitalsHistory(input: Readonly<{
   range: MachineVitalsHistoryV1['range'];
   now: number;
   serviceId?: string;
+  replica?: number;
   livePoints?: readonly MachineVitalsHistoryPointV1[];
 }>): MachineVitalsHistoryV1 {
   const minuteMs = 60_000;
@@ -62,7 +63,7 @@ export function downsampleMachineVitalsHistory(input: Readonly<{
     const byTime = new Map(input.records.map((record) => [record.t, record]));
     for (let at = start + minuteMs; at <= firstLiveMinute && (!live.length || at < live[0].t); at += minuteMs) {
       const record = byTime.get(at);
-      points.push(record ? withoutServices(record) : null);
+      points.push(record ? toHistoryPoint(record) : null);
     }
     let previous = firstLiveMinute;
     for (const point of live) {
@@ -77,12 +78,21 @@ export function downsampleMachineVitalsHistory(input: Readonly<{
   // The measured interval ending at UTC midnight belongs to the previous day.
   const todayStart = Math.floor(input.now / 86_400_000) * 86_400_000;
   const today = input.records.filter((record) => record.t > todayStart && record.t <= input.now)
-    .reduce((totals, record) => ({ rxBytes: totals.rxBytes + (record.rx ?? 0), txBytes: totals.txBytes + (record.tx ?? 0) }),
+    .reduce((totals, record) => ({
+      rxBytes: totals.rxBytes + (record.observedNetworkBytes?.rx ?? record.rx ?? 0),
+      txBytes: totals.txBytes + (record.observedNetworkBytes?.tx ?? record.tx ?? 0),
+    }),
       { rxBytes: 0, txBytes: 0 });
   const service = input.serviceId === undefined ? undefined : {
     serviceId: input.serviceId,
     points: buckets.map((records, index) => {
-        const samples = records.flatMap(record => record.services?.filter(sample => sample.serviceId === input.serviceId) ?? []);
+        const samples = records.flatMap(record => {
+          const serviceSample = record.services?.find(sample => sample.serviceId === input.serviceId);
+          if (!serviceSample) return [];
+          if (input.replica === undefined) return [serviceSample];
+          const replica = serviceSample.replicas?.find(sample => sample[0] === input.replica);
+          return replica ? [{ cpuPercent: replica[1], memoryBytes: replica[2] }] : [];
+        });
         if (!samples.length) return null;
         return { t: start + index * bucketMs,
           cpuPercent: mean(samples.map(sample => sample.cpuPercent)), cpuMaxPercent: max(samples.map(sample => sample.cpuPercent)),

@@ -351,6 +351,26 @@ describe('projectVoiceSpeechCredentialReadiness', () => {
     })).toBe('unknown');
   });
 
+  it.each([['owner', 'ready'], ['recipient', 'machine_required']] as const)(
+    'without a Machine a Saved Secret held as %s reads as %s', (relationship, expected) => {
+    const ref = 'happier:shared-secret:v1:speech';
+    expect(projectVoiceSpeechCredentialReadiness({
+      connectedPurposes: { v: 1, bindings: [] },
+      registry: createDefaultVoiceProviderRegistry(),
+      role: 'dictation_stt',
+      providerId: 'happier.voice.google/gemini-stt',
+      settings: settingsParse({ voiceSettingsV1: { credentialBindings: [{
+        contribution: { pluginId: 'happier.voice.google', localId: 'gemini-stt' }, credentialSlotId: 'api_key',
+        credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: { api_key: ref } },
+      }] } }),
+      executionMachineId: null,
+      resolveSavedSecret: () => ({ ref, kind: 'shared_resource', status: 'ready', secret: null, revision: 1, fingerprint: null,
+        entry: { ref, source: 'shared_resource', relationship, name: 'Speech', kind: 'apiKey', encryptionMode: 'plain',
+          owner: null, accessSources: [], audience: null, ownerAccountId: null, revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } as never }),
+    })).toBe(expected);
+  });
+
   it('does not guess a role slot for an unrelated built-in credentialed speech contribution', () => {
     const registry = createVoiceProviderRegistry({
       builtIn: [{

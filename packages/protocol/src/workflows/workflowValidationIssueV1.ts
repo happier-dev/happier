@@ -50,3 +50,14 @@ export type WorkflowValidationIssue = Readonly<{
   blockId?: string;
   severity: 'error' | 'warning';
 }>;
+
+/** Project field names from validation pointers without retaining their values. */
+export function listWorkflowActionInputIssueFieldsV1(pointers: readonly string[], scope: 'workflow' | 'action'): string[] {
+  const fieldPath = scope === 'workflow' ? /^\/blocks\/[^/]+\/input\/([^/]+)/ : /^\/([^/]+)/;
+  const fields = new Set<string>();
+  for (const pointer of pointers) {
+    const field = fieldPath.exec(pointer)?.[1];
+    if (field !== undefined) fields.add(field.replace(/~1/g, '/').replace(/~0/g, '~'));
+  }
+  return [...fields];
+}

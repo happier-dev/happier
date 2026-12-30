@@ -44,10 +44,13 @@ function resourceKey(resource: Pick<PackageAssetArchiveResourceV1, 'resourceId' 
   return `${resource.resourceId}\u0000${resource.path}`;
 }
 
-function isCanonicalResourceOrder(resources: readonly PackageAssetArchiveResourceV1[]): boolean {
-  return resources.every((resource, index) => (
-    index === 0 || resourceKey(resources[index - 1]!).localeCompare(resourceKey(resource)) < 0
-  ));
+function compareResources(
+  left: Pick<PackageAssetArchiveResourceV1, 'resourceId' | 'path'>,
+  right: Pick<PackageAssetArchiveResourceV1, 'resourceId' | 'path'>,
+): number {
+  const a = resourceKey(left);
+  const b = resourceKey(right);
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function hasBoundedResourceSet(resources: readonly PackageAssetArchiveResourceV1[]): boolean {
@@ -66,13 +69,6 @@ export const PackageAssetArchiveDescriptorV1Schema = lazyZodSchema(() => z.stric
   archiveDigestSha256: PluginUiArtifactDigestV1Schema,
   resources: z.array(PackageAssetArchiveResourceV1Schema),
 }).check(z.superRefine((value, context) => {
-  if (!isCanonicalResourceOrder(value.resources)) {
-    context.addIssue({
-      code: "custom",
-      path: ['resources'],
-      message: 'Package Asset archive resources must use canonical resource-id/path ordering.',
-    });
-  }
   if (!hasBoundedResourceSet(value.resources)) {
     context.addIssue({
       code: "custom",
@@ -112,11 +108,11 @@ export const PackageAssetArchiveBodyV1Schema = lazyZodSchema(() => z.strictObjec
   v: z.literal(PLUGIN_PACKAGE_ASSET_ARCHIVE_VERSION_V1),
   resources: z.array(PackageAssetArchiveBodyResourceV1Schema),
 }).check(z.superRefine((value, context) => {
-  if (!isCanonicalResourceOrder(value.resources) || !hasBoundedResourceSet(value.resources)) {
+  if (!hasBoundedResourceSet(value.resources)) {
     context.addIssue({
       code: "custom",
       path: ['resources'],
-      message: 'Package Asset archive body resources must be canonical, unique, and bounded.',
+      message: 'Package Asset archive body resources must be unique and bounded.',
     });
   }
 })));
@@ -199,7 +195,7 @@ function readAdmittedPackageAssetsV1(manifest: ParsedPluginManifestV2): readonly
   if (resources.some((resource) => !resource.success)) return null;
   if (new Set(declared.map((resource) => resource.resourceId)).size !== declared.length) return null;
   return Object.freeze([...declared]
-    .sort((left, right) => resourceKey(left).localeCompare(resourceKey(right)))
+    .sort(compareResources)
     .map((resource) => Object.freeze({ ...resource })));
 }
 
@@ -225,8 +221,10 @@ export function isPackageAssetArchiveDescriptorDeclaredByAdmittedManifestV1(inpu
 }>): boolean {
   const declaredAssets = readAdmittedPackageAssetsV1(input.manifest);
   if (!declaredAssets) return false;
+  // Published descriptors keep the original archive order. Sort only the copy
+  // used to compare against the manifest's resource declarations.
   return input.descriptor.resources.length === declaredAssets.length
-    && input.descriptor.resources.every((resource, index) => {
+    && [...input.descriptor.resources].sort(compareResources).every((resource, index) => {
       const declared = declaredAssets[index]!;
       return resource.resourceId === declared.resourceId
         && resource.path === declared.path
@@ -347,14 +345,7 @@ export function openPackageAssetArchiveV1(input: Readonly<{
   if (!descriptorsEqual(header.data.descriptor, expectedDescriptor.data)) return null;
 
   const resources = new Map<string, Uint8Array>();
-  const bodyMetadata = body.data.resources.map((resource) => PackageAssetArchiveResourceV1Schema.parse({
-    resourceId: resource.resourceId,
-    path: resource.path,
-    mimeType: resource.mimeType,
-    byteSize: resource.byteSize,
-    digestSha256: resource.digestSha256,
-  }));
-  if (!isCanonicalResourceOrder(bodyMetadata) || !hasBoundedResourceSet(bodyMetadata)) return null;
+  const bodyMetadata = body.data.resources.map(({ bytesBase64: _bytesBase64, ...resource }) => resource);
   if (
     bodyMetadata.length !== expectedDescriptor.data.resources.length
     || bodyMetadata.some((resource, index) => (
@@ -366,10 +357,9 @@ export function openPackageAssetArchiveV1(input: Readonly<{
   }
 
   for (const resource of body.data.resources) {
-    if (resources.has(resource.resourceId)) return null;
     const bytes = decodeCanonicalBase64(resource.bytesBase64, resource.byteSize);
     if (!bytes || computePluginUiArtifactSha256DigestV1(bytes) !== resource.digestSha256) return null;
-    resources.set(resource.resourceId, copyBytes(bytes));
+    resources.set(resource.resourceId, bytes);
   }
   return Object.freeze({ resources });
 }

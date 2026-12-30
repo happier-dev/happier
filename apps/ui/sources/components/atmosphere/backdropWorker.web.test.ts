@@ -2,7 +2,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createBackdropWorker } from './backdropWorker.web';
 import type { BackdropRenderRequest, BackdropWorkerRequest, BackdropWorkerResponse } from './backdropCanvas.types';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+});
 
 function workerBoundary() {
     const handles: WorkerBoundary[] = [];
@@ -13,7 +16,7 @@ function workerBoundary() {
         requests: Extract<BackdropWorkerRequest, { request: unknown }>[] = [];
         released: number[] = [];
         stopped = false;
-        constructor() { handles.push(this); }
+        constructor(readonly url: string) { handles.push(this); }
         postMessage(message: BackdropWorkerRequest) {
             if ('request' in message) this.requests.push(message);
             else if ('releaseSource' in message && typeof message.releaseSource === 'number') this.released.push(message.releaseSource);
@@ -70,7 +73,10 @@ it('renders only the current leases after 90 superseded strength requests and pa
     }
 });
 
-it('shares one physical worker across the measured Appearance canvas demand and routes every result', async () => {
+it('shares one worker from the static export base across Appearance canvases', async () => {
+    vi.stubEnv('EXPO_BASE_URL', '/app');
+    const page = new URL('https://happier.test/app/settings/appearance');
+    vi.stubGlobal('location', page);
     const handles = workerBoundary();
     // DIAG-LOOK Appearance cached run 1 mounted 28 independent render owners.
     const owners = Array.from({ length: 28 }, () => createBackdropWorker());
@@ -81,6 +87,7 @@ it('shares one physical worker across the measured Appearance canvas demand and 
         for (let index = 0; index < owners.length; index++) handles[0].reply(index);
         await expect(Promise.all(renders)).resolves.toEqual(owners.map((_, index) => expect.objectContaining({ w: index + 1 })));
         owners[0].dispose();
+        expect(new URL(handles[0].url, page).pathname).toBe('/app/happier-atmosphere-worker.js');
         expect(handles[0].stopped).toBe(false);
         const changed = owners[1].render({ ...request, width: 100 });
         handles[0].reply(owners.length);

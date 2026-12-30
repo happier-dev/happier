@@ -218,7 +218,7 @@ describe.skipIf(process.platform !== 'linux')('member setup → selected materia
             awaiters.get(launched.trackingKey)!(launched);
             expect(await pending).toMatchObject({ type: 'success' });
             const physicalLaunch = spawnBoundary.spawn.mock.calls.at(-1)![1];
-            expect(physicalLaunch.cwd).toBe(process.cwd());
+            expect(physicalLaunch.cwd).toBe(activeServerDir);
             expect(physicalLaunch.env[SESSION_REQUESTED_DIRECTORY_ENV]).toBe(expected.home);
             expect(resolveRequestedSessionDirectory({ env: { ...physicalLaunch.env }, cwd: physicalLaunch.cwd })).toBe(expected.home);
             if (accountId === 'member-a') {
@@ -231,7 +231,7 @@ describe.skipIf(process.platform !== 'linux')('member setup → selected materia
               expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_NO_PID' });
               if (result.type !== 'error') throw new Error('The failed OS start must refuse launch');
               // The daemon keeps the launch folder; the public result leaves it out.
-              expect(result.errorDetail).toMatchObject({ kind: 'spawn_failure', cwd: process.cwd() });
+              expect(result.errorDetail).toMatchObject({ kind: 'spawn_failure', cwd: activeServerDir });
               const control = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(result));
               const terminal = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(control));
               expect(terminal).toMatchObject({ type: 'error', launchError: { code: 'SPAWN_NO_PID',

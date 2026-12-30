@@ -1,61 +1,16 @@
 import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/protocol';
-import { normalizeConnectedAccountConfiguredOrigin } from '@happier-dev/protocol/connect/execute-configuration-action';
-export { normalizeConnectedAccountConfiguredOrigin } from '@happier-dev/protocol/connect/execute-configuration-action';
-
-/**
- * The two configured facts of one Connected Account endpoint. `origin` is the
- * network origin used for routing and always means `scheme://host[:port]`.
- * `base` is the configured service base a source routes by, which for a
- * path-prefixed deployment carries the path segment the account lives beneath.
- * They are one declaration seen from two sides: `base` always begins with
- * `origin`.
- */
-export type ConnectedAccountConfiguredEndpoint = Readonly<{
-    origin: string;
-    base: string;
-}>;
+import {
+    normalizeConnectedAccountConfiguredBase,
+    normalizeConnectedAccountConfiguredOrigin,
+    type ConnectedAccountConfiguredEndpoint,
+} from '@happier-dev/protocol/connect/connectedAccountConfiguredEndpoint';
+export {
+    normalizeConnectedAccountConfiguredBase,
+    normalizeConnectedAccountConfiguredOrigin,
+    type ConnectedAccountConfiguredEndpoint,
+} from '@happier-dev/protocol/connect/connectedAccountConfiguredEndpoint';
 
 export type ConnectedAccountConfiguredOriginAssertion = (endpoints: readonly ConnectedAccountConfiguredEndpoint[]) => void;
-
-/**
- * Normalizes a configured service base. A base may live beneath a path segment
- * — an Azure DevOps organization or collection, a path-prefixed self-hosted
- * deployment — and supports HTTP as well as HTTPS for self-hosted services,
- * with no credentials, no query, no fragment, and no reinterpretation of what
- * the user configured. Only a trailing slash is normalized away; path case is
- * preserved because a collection segment is case-bearing.
- */
-export function normalizeConnectedAccountConfiguredBase(
-    value: string,
-): ConnectedAccountConfiguredEndpoint {
-    // One rejection for every malformed base, so an unparseable value cannot be
-    // told apart from a rejected one by the message it produced.
-    const rejected = () => new TypeError(
-        'Connected-account configured base must be an exact credential-free HTTP(S) service base',
-    );
-    let url: URL;
-    try {
-        url = new URL(value);
-    } catch {
-        throw rejected();
-    }
-    const path = url.pathname.replace(/\/+$/, '');
-    const base = `${url.origin}${path}`;
-    if (
-        (url.protocol !== 'https:' && url.protocol !== 'http:')
-        || url.username !== ''
-        || url.password !== ''
-        || url.search !== ''
-        || url.hash !== ''
-        || base !== value.replace(/\/+$/, '')
-    ) {
-        throw rejected();
-    }
-    return Object.freeze({
-        origin: url.origin,
-        base,
-    });
-}
 
 function originEndpoint(
     value: string,

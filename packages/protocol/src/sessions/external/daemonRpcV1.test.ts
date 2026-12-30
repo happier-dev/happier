@@ -427,7 +427,7 @@ describe('ExternalSessionsSourceSchema', () => {
     }).success).toBe(false);
   });
 
-  it('normalizes released runtimeDescriptor and rejects descriptor disagreement', () => {
+  it('normalizes either descriptor spelling and rejects identical or disagreeing mixed descriptors', () => {
     const request = {
       machineId: 'machine-1',
       providerId: 'codex',
@@ -439,23 +439,23 @@ describe('ExternalSessionsSourceSchema', () => {
         provider: { backendMode: 'appServer', providerSessionId: 'thread-1' },
       },
     } as const;
-    expect(ExternalSessionLinkEnsureRequestSchema.parse(request)).toMatchObject({
-      agentId: 'codex',
-      runtimeDescriptorV1: {
-        v: 1,
-        agentId: 'codex',
-        agent: { backendMode: 'appServer', providerSessionId: 'thread-1' },
-      },
-    });
-    expect(ExternalSessionLinkEnsureRequestSchema.safeParse({
-      ...request,
-      agentId: 'codex',
-      runtimeDescriptorV1: {
-        v: 1,
-        agentId: 'codex',
-        agent: { backendMode: 'appServer', providerSessionId: 'thread-2' },
-      },
-    }).success).toBe(false);
+    const { providerId, runtimeDescriptor, ...base } = request;
+    const runtimeDescriptorV1 = {
+      v: 1,
+      agentId: providerId,
+      agent: runtimeDescriptor.provider,
+    };
+    const canonical = { ...base, agentId: providerId, runtimeDescriptorV1 };
+    expect(ExternalSessionLinkEnsureRequestSchema.parse(request)).toEqual(canonical);
+    expect(ExternalSessionLinkEnsureRequestSchema.parse(canonical)).toEqual(canonical);
+    for (const descriptor of [
+      runtimeDescriptorV1,
+      { ...runtimeDescriptorV1, agent: { ...runtimeDescriptorV1.agent, providerSessionId: 'thread-2' } },
+    ]) {
+      expect(ExternalSessionLinkEnsureRequestSchema.safeParse({
+        ...request, runtimeDescriptorV1: descriptor,
+      }).success).toBe(false);
+    }
   });
 
   it('accepts exact Codex user-home identity', () => {

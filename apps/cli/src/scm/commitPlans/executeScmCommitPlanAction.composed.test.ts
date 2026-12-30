@@ -13,6 +13,8 @@ import { executeScmActionOperation } from '../actions/executeScmActionOperation'
 import { createScmBackendRegistry } from '../registry';
 import { buildCommitPlanAcceptance } from '../../../../ui/sources/components/sessions/files/commits/commitPlanAcceptance';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 async function setup(detached = false) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'happier-u5-apply-')));
@@ -54,11 +56,23 @@ describe('accepted commit plan through registered canonical writer', () => {
     // Observe the real persistence API; the Git writer and store remain real.
     const reads = vi.spyOn(store, 'read');
     const scopedReads = vi.spyOn(store, 'readStoredScope');
-    const response = await accept();
+    let publishedValidationRefs = 0;
+    const source = { ...localWorkspaceSource, spawn(request: Parameters<typeof localWorkspaceSource.spawn>[0]) {
+      const [command, flag, ref, expectedOid] = request.args.filter(arg => arg !== '--no-optional-locks');
+      // Observe each ref in Git just before retirement, including refs published through the loose-file fast path.
+      if (command === 'update-ref' && flag === '-d' && ref?.startsWith('refs/happier/checkpoints/')
+        && git(cwd, ['rev-parse', '--verify', ref]) === expectedOid) publishedValidationRefs++;
+      return localWorkspaceSource.spawn(request);
+    } };
+    const response = await runWithWorkspaceSource(source, () => accept());
     expect(reads).toHaveBeenCalledTimes(1);
     expect(scopedReads).toHaveBeenCalledTimes(1);
     expect(response).toMatchObject({ success: true, result: { application: { status: 'complete' } } });
     expect(git(cwd, ['log', '--format=%s', '-2']).split('\n')).toEqual(['fix: b.txt', 'fix: a.txt']);
+    const publishedIndexTree = response.success ? response.result.application?.steps[1]?.publication?.indexTreeOid : undefined;
+    expect(git(cwd, ['write-tree'])).toBe(publishedIndexTree);
+    expect(git(cwd, ['diff', '--cached', '--name-only'])).toBe('left.txt');
+    expect(publishedValidationRefs).toBe(0);
     expect(() => getActionSpec('approval.request.decide').outputSchema.parse({
       ok: true, status: 'executed', execution: { executedAtMs: 1, ok: true, result: response },
     })).not.toThrow();
@@ -133,6 +147,16 @@ describe('accepted commit plan through registered canonical writer', () => {
     expect(response).toMatchObject({ success: false, errorCode: 'result_unavailable' });
     expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(acceptance.expectedHeadOid);
   });
+  it('refuses changed unstaged source with an unchanged index tree', async () => {
+    const { cwd, accept, result, acceptance } = await setup();
+    const stagedTree = git(cwd, ['write-tree']);
+    writeFileSync(join(cwd, 'b.txt'), 'a newer worktree edit\n');
+    const refused = result(await accept());
+    expect(refused.application).toMatchObject({ status: 'failed', reason: 'source_changed', nextGroupIndex: 0 });
+    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(acceptance.expectedHeadOid);
+    expect(git(cwd, ['write-tree'])).toBe(stagedTree);
+  });
+
   it('refuses staging-only source divergence even when selected worktree bytes are unchanged', async () => {
     const { cwd, accept, result, acceptance } = await setup();
     git(cwd, ['add', 'a.txt']);

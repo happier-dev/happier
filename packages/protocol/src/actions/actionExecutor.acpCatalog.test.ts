@@ -8,7 +8,6 @@ import { BUILT_IN_REGISTRY_SOURCES_V1 } from '../registries/registrySourcesV1.js
 import { ACP_REGISTRY_V1_FIXTURE } from '../registries/formats/fixtures/acpRegistryV1Fixture.js';
 import { AcpCatalogRecordV1Schema } from '../acp/catalog/catalogSchemasV1.js';
 import { normalizeAcpCatalogSettingsV1 } from '../acp/catalog/catalogMutationsV1.js';
-import { AgentsAcpBackendsInstallFromRegistryOutputV1Schema } from '../acp/catalog/registry/registryInstallActionV1.js';
 
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
   return createActionExecutor({
@@ -38,7 +37,6 @@ function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
     sessionTargetTrackedSet: async () => ({}),
     sessionList: async () => ({}),
     sessionActivityGet: async () => ({}),
-    sessionRecentMessagesGet: async () => ({}),
     daemonMemorySearch: async () => ({ v: 1, ok: true as const, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),
@@ -121,6 +119,7 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
       http: { getJson: async () => ({ ok: true, value: fixture, fetchedAt: 1 }), getText: unused, getBytes: unused } });
     const store = createCatalogStore({ v: 2, backends: [] });
     const installed = new Map<string, string>();
+    let refuseSecondMachine = false;
     const executor = createExecutor({ readAccountAcpCatalog: store.readAccountAcpCatalog,
       updateAccountAcpCatalogSettings: store.updateAccountAcpCatalogSettings,
       registryActionExecute: ({ actionId, input }) => registry.execute(actionId, input),
@@ -139,6 +138,9 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
         const definition = saved.record.definitions.find(definition => definition.id === request.definitionId);
         if (!definition || definition.launch.kind === 'command') throw new Error('The registry definition must be durable before acquisition');
         expect(request.expectedDefinitionVersion).toBe(definition.launch.version);
+        if (refuseSecondMachine && request.machineId === 'machine-b') {
+          return { ok: false, errorCode: 'install_unavailable', reason: 'previous_install_unfinished', error: 'Installation unavailable' };
+        }
         installed.set(request.machineId, definition.launch.version);
         return { ok: true, jobId: `job-${request.machineId}-${definition.launch.version}` };
       },
@@ -147,17 +149,18 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
     const added = await executor.execute('agents.acp.backends.installFromRegistry', input, { surface: 'mcp' });
     expect(added.ok).toBe(true);
     if (!added.ok) throw new Error(added.errorCode);
-    const first = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(added.result);
-    expect(first.jobs).toEqual([{ machineId: 'machine-a', jobId: 'job-machine-a-0.89.1' }, { machineId: 'machine-b', jobId: 'job-machine-b-0.89.1' }]);
-    expect(first.definition.origin?.provenance.ref).toEqual({ kind: 'version', version: '0.89.1' });
-    expect(await executor.execute('agents.acp.backends.upsert', { backend: { ...first.definition,
+    const first = (await store.readAccountAcpCatalog()).record.definitions[0]!;
+    expect.soft(added.result).toEqual({ definitionId: first.id, jobs: [
+      { machineId: 'machine-a', jobId: 'job-machine-a-0.89.1' }, { machineId: 'machine-b', jobId: 'job-machine-b-0.89.1' },
+    ] });
+    expect(first.origin?.provenance.ref).toEqual({ kind: 'version', version: '0.89.1' });
+    expect(await executor.execute('agents.acp.backends.upsert', { backend: { ...first,
       launch: { kind: 'npm', package: '@agentclientprotocol/claude-agent-acp', version: '0.90.0', args: [] },
     } }, { surface: 'mcp' })).toMatchObject({ ok: false, errorCode: 'registry_change_requires_install',
       details: { use: 'agents.acp.backends.installFromRegistry' },
     });
-    expect((await store.readAccountAcpCatalog()).record.definitions[0]).toEqual(first.definition);
     const env = { API_KEY: { t: 'literal' as const, v: 'my-custom-value' } };
-    expect(await executor.execute('agents.acp.backends.upsert', { backend: { ...first.definition, env, defaultModel: 'mine' } }, { surface: 'mcp' })).toMatchObject({ ok: true });
+    expect(await executor.execute('agents.acp.backends.upsert', { backend: { ...first, env, defaultModel: 'mine' } }, { surface: 'mcp' })).toMatchObject({ ok: true });
     fixture = { ...fixture, agents: fixture.agents.map(agent => agent.id === 'claude-acp'
       ? { ...agent, version: '0.90.0', distribution: { npx: { package: '@agentclientprotocol/claude-agent-acp@0.90.0' } } } : agent) };
     const updated = await executor.execute('agents.acp.backends.installFromRegistry', {
@@ -165,12 +168,22 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
     }, { surface: 'mcp' });
     expect(updated.ok).toBe(true);
     if (!updated.ok) throw new Error(updated.errorCode);
-    expect(AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(updated.result)).toMatchObject({ jobs: [
+    expect.soft(updated.result).toEqual({ definitionId: first.id, jobs: [
       { machineId: 'machine-a', jobId: 'job-machine-a-0.90.0' }, { machineId: 'machine-b', jobId: 'job-machine-b-0.90.0' },
-    ], definition: {
-      id: first.definition.id, env, defaultModel: 'mine', launch: { version: '0.90.0' },
-    } });
-    expect((await store.readAccountAcpCatalog()).record.definitions).toHaveLength(1);
+    ] });
+    refuseSecondMachine = true;
+    const partial = await executor.execute('agents.acp.backends.installFromRegistry', {
+      fromRegistry: { ...input.fromRegistry, version: '0.90.0' }, installOn: input.installOn,
+    }, { surface: 'mcp' });
+    expect(partial).toMatchObject({ ok: false, errorCode: 'agent_install_partial' });
+    if (partial.ok) throw new Error('Expected partial installation');
+    expect(partial.details).toEqual({
+      definitionId: first.id, jobs: [{ machineId: 'machine-a', jobId: 'job-machine-a-0.90.0' }],
+      failures: [{ machineId: 'machine-b', errorCode: 'install_unavailable', reason: 'previous_install_unfinished' }],
+    });
+    expect((await store.readAccountAcpCatalog()).record.definitions).toMatchObject([
+      { id: first.id, env, defaultModel: 'mine', launch: { version: '0.90.0' } },
+    ]);
   });
 
   it('checks command existence on reachable machines and retains offline platform fit without writing the Account catalog', async () => {
@@ -178,11 +191,13 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
     const executor = createExecutor({ ...store, machinesList: async () => ({ items: [
       { machineId: 'online', presence: 'online', platform: 'linux', arch: 'x64' },
       { machineId: 'unknown-arch', presence: 'online', platform: 'win32' },
+      { machineId: 'unprepared', presence: 'online', platform: 'linux', arch: 'x64' },
       { machineId: 'offline', presence: 'offline', platform: 'darwin', arch: 'arm64' },
     ] }), machinesAgentsList: async ({ machineId }, _context) => {
       if (machineId === 'offline') throw new Error('An offline machine must not be probed');
       return { items: [{ agentId: 'happier.agent.custom-acp/custom-acp', definitionId: authored.id, title: authored.title,
         installed: machineId === 'online', managed: false, version: null, latestVersion: null,
+        ...(machineId === 'unprepared' ? { preparation: 'member_not_prepared' } : {}),
         update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
         platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
         dependencies: [],
@@ -192,6 +207,7 @@ describe('createActionExecutor (custom ACP agent catalog)', () => {
       .toMatchObject({ ok: true, result: { dryRun: true, machines: [
         { machineId: 'online', commandFound: true, fit: { kind: 'can_run', via: 'command' } },
         { machineId: 'unknown-arch', commandFound: false, fit: { kind: 'unknown', reason: 'arch_unknown' } },
+        { machineId: 'unprepared', commandFound: null, preparation: 'member_not_prepared' },
         { machineId: 'offline', commandFound: null, fit: { kind: 'can_run', via: 'command' } },
       ] } });
     expect(store.read()).toEqual({ v: 2, backends: [] });

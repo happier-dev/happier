@@ -3,9 +3,12 @@ import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approval
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
 import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
+import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
@@ -14,28 +17,24 @@ import type { InboxSessionAttentionEntry } from './buildInboxSessionPresentation
 import { buildInboxWorkGroups, resolveInboxWorkRoot, type InboxWorkGroup } from './buildInboxWorkGroups';
 
 function session(id: string, facts: Readonly<{ lead?: string; managedSessions?: number }> = {}): Session {
-    return {
+    return createSessionFixture({
         id,
         serverId: 'home-a',
-        updatedAt: 1,
+        active: true,
+        activeAt: 1_000,
         ...(facts.lead ? { manager: { sessionId: facts.lead } } : {}),
         ...(facts.managedSessions ? { managedSessions: { total: facts.managedSessions, working: facts.managedSessions, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } } : {}),
-    } as Session;
+    });
 }
 
 function entry(target: Session, originRunId: string | null = null): InboxSessionAttentionEntry {
+    const candidate = buildSessionActivityAttention({ session: { ...target, pendingPermissionRequestCount: 1,
+        ...(originRunId ? { origin: { kind: 'run_step', runId: originRunId } } : {}) }, nowMs: 1_000 });
     return {
-        candidate: {
-            sessionId: target.id,
-            serverId: target.serverId,
-            address: { serverId: target.serverId, sessionId: target.id },
-            session: target,
-            awareness: originRunId ? { origin: { kind: 'run_step', runId: originRunId } } : {},
-            personalAttention: { reasons: ['permission_required'], presentation: 'full' },
-        },
-        pendingPermissions: [{ id: `permission-${target.id}` }],
+        candidate,
+        pendingPermissions: [{ id: `permission-${target.id}`, kind: 'permission', tool: 'Bash', arguments: {}, createdAt: 1 }],
         pendingUserActions: [],
-    } as unknown as InboxSessionAttentionEntry;
+    };
 }
 
 function run(id: string, originSessionId?: string) {
@@ -64,17 +63,15 @@ const sessions = new Map([lead, worker, grandchild, loose, step].map((value) => 
 
 const EMPTY = { stalledSessions: [], landings: [], snoozed: [], automationRuns: [], openApprovals: [], automationServerId: 'home-a', workflowServerId: 'home-a' } as const;
 const resolveSession = (id: string) => sessions.get(id);
-const readOrigin = (value: InboxSessionAttentionEntry) => (
-    (value.candidate.awareness as { origin?: { runId?: string } }).origin?.runId ?? null
-);
+const readOrigin = (value: InboxSessionAttentionEntry) => readSessionWorkflowStepRunId(value.candidate.session);
 
-it('orders Inbox approvals newest first without mutating the admitted collection', () => {
+it('orders Inbox approvals by the age of the request without mutating the admitted collection', () => {
     const openApprovals = [300, 100, 200].map(createdAt => readOpenApprovalInboxEntry(
         createInboxApprovalArtifactFixture({ id: `ask-${createdAt}`, createdAt }))!);
     const groups = buildInboxWorkGroups({ ...EMPTY, sessionEntries: [], workflowRuns: [], openApprovals,
         resolveSession, resolveOriginRunId: readOrigin });
     expect(groups.flatMap(group => group.items.map(item => item.key))).toEqual([
-        'approval:ask-300', 'approval:ask-200', 'approval:ask-100',
+        'approval:ask-100', 'approval:ask-200', 'approval:ask-300',
     ]);
     expect(openApprovals[0]!.artifact.id).toBe('ask-300');
 });
@@ -176,15 +173,21 @@ describe('buildInboxWorkGroups (ORC R-10)', () => {
         expect(next[0]?.items.find((item) => item.key === 'session:home-a:worker')).toBe(first[0]?.items.find((item) => item.key === 'session:home-a:worker'));
         expect(next[0]?.items.find((item) => item.key === 'session:home-a:grandchild')).not.toBe(first[0]?.items.find((item) => item.key === 'session:home-a:grandchild'));
     });
-    it('orders pending sessions by the oldest question or permission inside each existing work group', () => {
-        const olderQuestion = { ...entry(grandchild), pendingPermissions: [], pendingUserActions: [{ id: 'question', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: {}, createdAt: 100 }] };
+    it('keeps required approvals ahead of older questions inside each existing work group', () => {
+        const base = entry(grandchild);
+        const olderQuestion = { ...base, candidate: { ...base.candidate,
+            personalAttention: { ...base.candidate.personalAttention, reasons: ['user_action_required' as const] } },
+            pendingPermissions: [], pendingUserActions: [{ id: 'question', kind: 'user_action' as const,
+                tool: 'AskUserQuestion', arguments: {}, createdAt: 100 }],
+        };
         const newerPermission = { ...entry(worker), pendingPermissions: [{ id: 'permission', kind: 'permission' as const, tool: 'Bash', arguments: {}, createdAt: 200 }] };
         const oldestLoose = { ...entry(loose), pendingPermissions: [{ id: 'loose', kind: 'permission' as const, tool: 'Bash', arguments: {}, createdAt: 1 }] };
         const groups = buildInboxWorkGroups({
             ...EMPTY, sessionEntries: [newerPermission, oldestLoose, olderQuestion], workflowRuns: [], resolveSession, resolveOriginRunId: readOrigin,
+            order: 'oldest',
         });
         expect(shape(groups)).toEqual([
-            { root: 'lead:lead', items: ['session:home-a:grandchild', 'session:home-a:worker'] },
+            { root: 'lead:lead', items: ['session:home-a:worker', 'session:home-a:grandchild'] },
             { root: 'other', items: ['session:home-a:loose'] },
         ]);
     });
@@ -243,6 +246,82 @@ describe('buildInboxWorkGroups (ORC R-10)', () => {
             resolveOriginRunId: readOrigin,
         });
         expect(shape(afterRunLeft)).toEqual([{ root: 'other', items: ['session:home-a:step'] }]);
+    });
+
+    it.each(['automation', 'workflow'] as const)('folds a step failure under its %s Run and keeps later failures and requests', (kind) => {
+        const runId = 'failed-run';
+        const failedAt = Date.parse('2026-09-08T10:01:00.000Z');
+        const origin = { kind: 'run_step', runId } as const;
+        const failedStep = (id: string, observedAt: number, serverId = 'home-a'): InboxSessionAttentionEntry => ({
+            candidate: buildSessionActivityAttention({ session: createSessionFixture({ id, serverId, origin,
+                latestTurnId: id + '-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: observedAt,
+                updatedAt: observedAt, viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                    attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+            }), nowMs: failedAt + 2 }),
+            pendingPermissions: [],
+            pendingUserActions: [],
+        });
+        const permission = { ...failedStep('waiting-permission', failedAt - 1),
+            pendingPermissions: entry(session('waiting-permission'), runId).pendingPermissions };
+        const question = { ...failedStep('waiting-question', failedAt - 1),
+            pendingUserActions: [{ id: 'question', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: {}, createdAt: 1 }] };
+        const runKey = kind === 'automation' ? 'automation-run:failed-run' : 'run:failed-run';
+        const groups = buildInboxWorkGroups({
+            ...EMPTY,
+            sessionEntries: [failedStep('failed-step', failedAt - 1), failedStep('later-failure', failedAt + 1),
+                failedStep('same-id-other-home', failedAt - 1, 'home-b'), permission, question],
+            workflowRuns: kind === 'workflow' ? [workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+                id: runId, state: 'interrupted', failureUnseen: true, attentionRequired: true,
+                interruptedFailureAt: new Date(failedAt).toISOString(),
+            }), null)] : [],
+            automationRuns: kind === 'automation' ? [workflowRunRowFromAutomationRun(createAutomationRunFixture({
+                id: runId, state: 'failed', finishedAt: failedAt,
+            }))] : [],
+            resolveSession,
+            resolveOriginRunId: readOrigin,
+        });
+        const items = groups.flatMap(group => group.items);
+        expect(items.find(item => item.key === 'session:home-a:failed-step')).toMatchObject({
+            foldedUnderRunId: runId, failureRepresentedByRunKey: runKey,
+        });
+        expect(items.find(item => item.key === 'session:home-a:later-failure')).toMatchObject({ foldedUnderRunId: null });
+        expect(items.find(item => item.key === 'session:home-b:same-id-other-home')).toMatchObject({ foldedUnderRunId: null });
+        expect(items.filter(item => item.kind === 'session' && (item.entry.pendingPermissions.length || item.entry.pendingUserActions.length))
+            .map(item => item.key).sort()).toEqual(['session:home-a:waiting-permission', 'session:home-a:waiting-question']);
+        expect(items.filter(item => item.kind === 'session' && 'failureRepresentedByRunKey' in item).map(item => item.key))
+            .toEqual(['session:home-a:failed-step']);
+    });
+
+    it('attributes only earlier step failures to the retained Run failure while it waits for retry', () => {
+        const runId = 'waiting-for-retry';
+        const failedAt = Date.parse('2026-09-08T10:01:00.000Z');
+        const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id: runId, state: 'interrupted', finishedAt: null, failureUnseen: false, attentionRequired: false,
+            interruptedFailureAt: new Date(failedAt).toISOString(),
+            attentionSeenFailureAt: new Date(failedAt).toISOString(),
+        }), null);
+        const failedStep = (id: string, observedAt: number, serverId = 'home-a'): InboxSessionAttentionEntry => ({
+            candidate: buildSessionActivityAttention({ session: createSessionFixture({ id, serverId,
+                origin: { kind: 'run_step', runId }, latestTurnId: id + '-turn', latestTurnStatus: 'failed',
+                latestTurnStatusObservedAt: observedAt, updatedAt: failedAt + 2,
+                viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                    attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+            }), nowMs: failedAt + 2 }),
+            pendingPermissions: [], pendingUserActions: [],
+        });
+        const input = {
+            ...EMPTY,
+            sessionEntries: [failedStep('step-failure', failedAt - 1), failedStep('later-failure', failedAt + 1),
+                failedStep('unknown-run', failedAt - 1, 'home-b')],
+            workflowRuns: [],
+            retainedStepRuns: { scope: { serverId: 'home-a', accountId: row.summary!.ownerAccountId }, rows: [row] },
+            resolveSession,
+            resolveOriginRunId: readOrigin,
+        };
+        const items = buildInboxWorkGroups(input).flatMap(group => group.items);
+        expect(items.filter(item => item.kind === 'session' && item.failureSeenInRun).map(item => item.key))
+            .toEqual(['session:home-a:step-failure']);
+        expect(items).toHaveLength(3);
     });
 
     it('lists stalled, Landing and snoozed rows under their work root once, after what needs the person', () => {

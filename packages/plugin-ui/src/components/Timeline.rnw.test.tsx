@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 
 import { defineUiSurface } from '../index.js';
@@ -53,6 +53,51 @@ describe('Timeline', () => {
       await page.dispose();
     }
   });
+  it('keeps an event action visible after pointer leave until keyboard focus leaves it', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    }));
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'timeline-focus', mountNonce: 'timeline-focus' },
+      authorPlugin: { id: 'example.timeline', version: '0.0.0' },
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      surface: defineUiSurface(() => (
+        <Timeline inline items={['deployed']} keyForItem={(item) => item} renderItem={(item) => ({
+          glyph: <Icon name="check" />,
+          heading: <Text>{item}</Text>,
+          trailing: <Button title="Open build" onPress={() => undefined} />,
+        })} />
+      )),
+    });
+    try {
+      const row = document.querySelector<HTMLElement>('[role="listitem"]')!;
+      const action = row.querySelector<HTMLElement>('[aria-label="Open build"]')!;
+      const visible = () => {
+        for (let node: HTMLElement | null = action; node && node !== row; node = node.parentElement) {
+          if (getComputedStyle(node).opacity === '0') return false;
+        }
+        return true;
+      };
+      expect(visible()).toBe(false);
+      await act(async () => {
+        row.firstElementChild!.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        action.focus();
+      });
+      expect(visible()).toBe(true);
+      await act(async () => {
+        row.firstElementChild!.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+      });
+      expect(document.activeElement).toBe(action);
+      expect(visible()).toBe(true);
+      await act(async () => { action.blur(); });
+      expect(visible()).toBe(false);
+    } finally {
+      await page.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('draws a bounded stream in place, with its heading on the sentences and each time in the end column', async () => {
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'timeline-inline', mountNonce: 'timeline-inline' },

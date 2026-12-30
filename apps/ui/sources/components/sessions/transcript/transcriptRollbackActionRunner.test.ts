@@ -15,6 +15,8 @@ import type { StorageState } from '@/sync/store/types';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 
 import {
   getTranscriptModalMockRef,
@@ -60,13 +62,21 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  resetSessionDraftRepositoryForTests();
   await homes.reset();
 });
 
-vi.mock('@/sync/ops/sessionDrafts/sessionDraftRepository', () => ({
-  writeExistingSessionDraft: (input: unknown) =>
-    writeExistingSessionDraftSpy(input),
-}));
+// Observes the write; the real repository keeps the draft.
+vi.mock('@/sync/ops/sessionDrafts/sessionDraftRepository', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/sync/ops/sessionDrafts/sessionDraftRepository')>();
+  return {
+    ...actual,
+    writeExistingSessionDraft: (input: Parameters<typeof actual.writeExistingSessionDraft>[0]) => {
+      writeExistingSessionDraftSpy(input);
+      return actual.writeExistingSessionDraft(input);
+    },
+  };
+});
 
 // Cold production imports belong to collection; they also install the modal mock the tests read.
 await import('./transcriptRollbackActionRunner');
@@ -524,6 +534,42 @@ describe('executeTranscriptRollbackAction', () => {
         }),
       }),
     );
+  });
+
+  it('puts the rewound prompt before what the person wrote, also while the rewind ran', async () => {
+    const owner = createExistingSessionComposerDocumentOwner({
+      scope: rewindHome,
+      ref: { kind: 'session', sessionId: 'session-1' },
+    });
+    const token = '[Auth fix](happier-ref:session:auth)';
+    const attachment = {
+      v: 1 as const,
+      instanceId: 'note-1',
+      attachment: { pluginId: 'acme.notes', localId: 'note' },
+      key: 'note',
+      value: { id: 'note-1' },
+      presentation: { label: 'Note', typeLabel: 'Note' },
+    };
+    const mentionsOf = (text: string) => [{
+      kind: 'happier.session' as const, ref: 'session:auth', label: 'Auth fix', tokenText: token,
+      start: text.indexOf(token), end: text.indexOf(token) + token.length,
+    }];
+    owner.replaceDocument({ text: 'written before', structuredInputMentions: [], composerAttachments: [attachment] });
+    executeSpy.mockImplementationOnce(async () => {
+      const text = `see ${token} later`;
+      owner.replaceDocument({ text, structuredInputMentions: mentionsOf(text), composerAttachments: [attachment] });
+      return { ok: true, result: { ok: true } };
+    });
+
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: 'tidy the parser',
+    });
+
+    const { document } = owner.read();
+    expect(document.text).toBe(`tidy the parser\n\nsee ${token} later`);
+    expect(document.structuredInputMentions).toEqual([expect.objectContaining(mentionsOf(document.text)[0]!)]);
+    expect(document.composerAttachments.map((item) => item.instanceId)).toEqual(['note-1']);
   });
 
   it('runs a code-only Git checkpoint rewind through its own Action', async () => {

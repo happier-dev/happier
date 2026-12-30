@@ -103,7 +103,8 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
   const keepWords = presentDiffHunkKeep(review, kept);
   const busy = state === 'discarding';
   const showActions = !phone && (keep || discard) && (current || revealed);
-  const discardReason = discard ? reason('discard') : null;
+  // A kept change offers no Discard, so it has no reason to give for one.
+  const discardReason = discard && !kept ? reason('discard') : null;
   const keepReason = keep ? reason('keep') : null;
   // The reason speaks wherever its buttons show: the current change, and any change hovered or focused.
   const shownReason = current || showActions ? (discardReason ?? keepReason) : null;
@@ -153,7 +154,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
       {...(hoverHandlers ?? {})}
     >
       {kept ? (
-        <View style={styles.label}>
+        <View style={[styles.label, shownReason ? styles.labelNarrow : null]}>
           <Icon
             name="check"
             size={ICON_SIZE.xs}
@@ -232,7 +233,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
                 total,
                 range,
               })}
-              accessibilityHint={discardReason ?? undefined}
+              disabledReason={discardReason ?? undefined}
               onPress={() => discard(hunk)}
             />
           ) : null}
@@ -250,7 +251,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
               }
               disabled={busy || keepReason !== null}
               accessibilityLabel={keepWords.accessibilityLabel({ n, total, range })}
-              accessibilityHint={keepReason ?? undefined}
+              disabledReason={keepReason ?? undefined}
               onPress={() => keep(hunk)}
             />
           ) : null}

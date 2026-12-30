@@ -225,7 +225,7 @@ class FakeInteractivePtyProvider implements PtyProvider {
 }
 
 describe('registerMachineTerminalRpcHandlers', () => {
-  it('restarts the recorded launch in its Session terminal and refuses a raw or foreign PTY', async () => {
+  it.each(['owner', 'guest'] as const)('restarts a recorded Session launch for the %s and refuses a raw or foreign PTY', async (requesterAccountId) => {
     const provider = new FakeInteractivePtyProvider();
     const env = { SHELL: '/bin/sh', HAPPIER_TEST_RESTART_ENV: 'at-launch' };
     const manager = createTerminalPtySessionManager({
@@ -236,24 +236,38 @@ describe('registerMachineTerminalRpcHandlers', () => {
     const handlers = new Map<string, RpcHandler>();
     const registration = registerMachineTerminalRpcHandlers({
       rpcHandlerManager: { registerHandler(method, handler) { handlers.set(method, handler); } },
-      deps: { sessionManager: manager, env: {}, serverId: 'home', requiredSessionId: 'session' },
+      deps: { sessionManager: manager, env: {}, serverId: 'home',
+        ...(requesterAccountId === 'owner' ? { requiredSessionId: 'session' } : {}) },
     });
+    const rpc = createMachineTerminalRpcIngress(handlers, async () => true);
     const write = vi.spyOn(FakeInteractivePty.prototype, 'write');
     try {
       const cwd = tmpdir();
       const command = 'echo recorded-program\n';
       const launchProcess = await resolveDaemonTerminalLaunch({ kind: 'shell_command', command }, { env, platform: 'linux' });
+      const custody = { kind: 'session' as const, serverId: 'home', machineId: 'machine', installationId: 'installation',
+        requesterAccountId, sessionId: 'session', rootPath: cwd };
       const program = await manager.ensure({ terminalKey: 'program', sessionId: 'session', cwd,
-        requesterAccountId: 'owner', launchProcess });
-      const raw = await manager.ensure({ terminalKey: 'raw', sessionId: 'session', cwd });
+        requesterAccountId, ...(requesterAccountId === 'guest' ? { custody } : {}), launchProcess });
+      const raw = await manager.ensure({ terminalKey: 'raw', sessionId: 'session', cwd,
+        ...(requesterAccountId === 'guest' ? { custody } : {}) });
       const foreign = await manager.ensure({ terminalKey: 'foreign', sessionId: 'another-session', cwd,
+        ...(requesterAccountId === 'guest'
+          ? { requesterAccountId: 'owner', custody: { ...custody, requesterAccountId: 'owner', sessionId: 'another-session' } } : {}),
         launchProcess });
       if (!program.ok || !raw.ok || !foreign.ok) throw new Error('Fixture terminals did not start');
       const restart = handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESTART)!;
-      const restartRecorded = (terminalKey: string, recordedTerminalId: string) =>
-        restart({ terminalKey, recordedTerminalId, sessionId: 'session' }, ownerIngress('session'));
+      const restartRecorded = (terminalKey: string, recordedTerminalId: string, sessionId = 'session') =>
+        requesterAccountId === 'owner'
+          ? restart({ terminalKey, recordedTerminalId, sessionId: 'session' }, ownerIngress('session'))
+          : rpc.handleRequest({
+              method: `machine:${RPC_METHODS.DAEMON_TERMINAL_RESTART}`,
+              params: { terminalKey, recordedTerminalId, sessionId },
+              machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+            });
       await expect(restartRecorded('raw', raw.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
-      await expect(restartRecorded('foreign', foreign.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      await expect(restartRecorded('foreign', foreign.terminalId, 'another-session')).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
       await expect(restartRecorded('wrong-key', program.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
       expect(provider.spawned).toHaveLength(3);
 
@@ -268,12 +282,12 @@ describe('registerMachineTerminalRpcHandlers', () => {
 
       provider.spawned.at(-1)!.pty.exit(7);
       provider.spawned[2]!.pty.exit(7);
-      expect(manager.readRecordedProgramFailures('owner')).toEqual([
+      expect(manager.readRecordedProgramFailures(requesterAccountId)).toEqual([
         expect.objectContaining({ terminalId: restarted.terminalId, terminalKey: 'program', sessionId: 'session',
           ended: true, exit: { exitCode: 7, signal: null } }),
       ]);
       await expect(restartRecorded('wrong-key', restarted.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
-      await expect(restartRecorded('foreign', foreign.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      await expect(restartRecorded('foreign', foreign.terminalId, 'another-session')).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
       const restartedAfterExit = DaemonTerminalEnsureResponseSchema.parse(await restartRecorded('program', restarted.terminalId));
       expect(restartedAfterExit).toMatchObject({ ok: true, reused: false });
       if (!restartedAfterExit.ok) throw new Error('Exited recorded program did not restart');
@@ -446,8 +460,10 @@ describe('registerMachineTerminalRpcHandlers', () => {
     expect(readRpcErrorCode(await held)).toBe(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
   });
 
-  it('answers an ordinary read and a credit-blocked read at once, and gives back an idle hold before half the RPC budget', async () => {
+  it('answers an ordinary read and a credit-blocked read at once, and gives back an idle hold with half the RPC budget left', async () => {
     const { provider, terminalId, read } = await openHeldOutputFixture('unheld-reads', false);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const ordinary = await read({ terminalId, byteOffset: 0 }, ownerIngress());
     expect(ordinary).toMatchObject({ ok: true, frames: [] });
     expect(ordinary).not.toHaveProperty('holdForOutput');
@@ -455,11 +471,17 @@ describe('registerMachineTerminalRpcHandlers', () => {
     expect(await read({ terminalId, byteOffset: 0, creditBytes: 0, holdForOutput: true },
       { ...ownerIngress(), deadlineAtMs: Date.now() + 60_000 }))
       .toMatchObject({ ok: true, frames: [], availableByteOffset: 7 });
-    const startedAt = Date.now();
-    const idle = await read({ terminalId, byteOffset: 7, holdForOutput: true },
-      { ...ownerIngress(), deadlineAtMs: startedAt + 40 });
+
+    const rpcBudgetMs = 40;
+    let idle: unknown;
+    const pending = Promise.resolve(read({ terminalId, byteOffset: 7, holdForOutput: true },
+      { ...ownerIngress(), deadlineAtMs: Date.now() + rpcBudgetMs })).then(result => { idle = result; });
+    await settleTurn();
+    await vi.advanceTimersByTimeAsync(rpcBudgetMs / 2 - 1);
+    expect(idle).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
     expect(idle).toMatchObject({ ok: true, frames: [], nextByteOffset: 7 });
-    expect(Date.now() - startedAt).toBeLessThan(40);
+    await pending;
     provider.spawned[0]!.pty.emitBytes(Buffer.from('after-deadline'));
     const resumed = TerminalStreamReadResponseSchema.parse(await read({ terminalId, byteOffset: 7 }, ownerIngress()));
     expect(resumed).toMatchObject({ ok: true, nextByteOffset: 21 });

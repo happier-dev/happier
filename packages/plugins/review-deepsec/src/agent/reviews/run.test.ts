@@ -3,14 +3,20 @@ import type {
   PluginProcessResult,
   ResolvedSystemTool as PluginResolvedSystemTool,
 } from '@happier-dev/plugin-sdk/exec';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { runDeepSecReview, type DeepSecTempFiles } from './run.js';
+import { runDeepSecReview as runNativeReview, type DeepSecTempFiles, type RunDeepSecReviewParams } from './run.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
-import { installWithBundledClaude } from './testkit.js';
+import { installWithBundledClaude, spawnFromDeepSecRun } from './testkit.js';
+
+function runDeepSecReview(params: Omit<RunDeepSecReviewParams, 'exec'> & {
+  exec: Omit<RunDeepSecReviewParams['exec'], 'spawn'>;
+}) {
+  return runNativeReview({ ...params, exec: { ...params.exec, spawn: spawnFromDeepSecRun((request, options) => params.exec.run(request, options)) } });
+}
 
 const resolvedTool: PluginResolvedSystemTool = {
   executable: { kind: 'systemTool', id: 'deepsec-cli' },
@@ -33,13 +39,13 @@ function processResult(exitCode = 0): PluginProcessResult {
 function createTempFiles(overrides?: Partial<DeepSecTempFiles>): DeepSecTempFiles {
   return {
     async createTextFile() {
-      return '/tmp/deepsec-comments.md';
+      return '/tmp/deepsec-findings.json';
     },
     async createScopedPathListFile({ paths }) {
       return { status: 'created', path: '/tmp/deepsec-files.txt', paths };
     },
-    async readText() {
-      return '';
+    async readText(path) {
+      return path.endsWith('.findings.json') || path.endsWith('-findings.json') ? '[]' : '';
     },
     async writeText() {},
     async createPrivateHome() {
@@ -118,15 +124,20 @@ describe('runDeepSecReview', () => {
     });
     expect(result).toMatchObject({ status: 'partial', exportedEntries: [], diagnostics: [diagnostic] });
   });
+  const findingExport = JSON.stringify([{
+    title: 'Check auth', description: 'Check authorization.', severity: 'HIGH',
+    metadata: { filePath: 'src/auth.ts', lineNumbers: [2] },
+  }]);
+
   it('preserves findings and reports temporary-file cleanup failure beside the result', async () => {
     const onCleanupFailure = vi.fn();
     const result = await runDeepSecReview({
       cwd: '/repo', mode: 'staged',
-      exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult(1) },
-      tempFiles: createTempFiles({ readText: async () => '### src/auth.ts\n\nCheck auth.', cleanup: async () => { throw new Error('OS cleanup failed'); } }),
+      exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
+      tempFiles: createTempFiles({ readText: async () => findingExport, cleanup: async () => { throw new Error('OS cleanup failed'); } }),
       onCleanupFailure,
     });
-    expect(result).toMatchObject({ status: 'completed', commentOutMarkdown: '### src/auth.ts\n\nCheck auth.' });
+    expect(result).toMatchObject({ status: 'completed', exportedEntries: [{ body: 'Check auth\n\nCheck authorization.' }] });
     expect(onCleanupFailure).toHaveBeenCalledOnce();
   });
   it('preserves the original process failure when temporary-file cleanup also fails', async () => {
@@ -149,7 +160,10 @@ describe('runDeepSecReview', () => {
         await expect(runDeepSecReview({
           cwd: workspace, mode, selectedFiles: ['src/labels.js'], tempFiles,
           exec: { systemTools: { resolve: async () => resolvedTool }, run: async request => {
-            // DeepSec 2.3.16 writes run data even with --comment-out.
+            if (request.args?.[0] === 'export') {
+              await writeFile(request.args[request.args.indexOf('--out') + 1]!, '[]');
+              return processResult();
+            }
             nativeStore = request.env?.DEEPSEC_DATA_ROOT ?? join(workspace, 'data');
             await mkdir(nativeStore, { recursive: true });
             await writeFile(join(nativeStore, 'result.json'), '[]');
@@ -168,12 +182,41 @@ describe('runDeepSecReview', () => {
     'preserves direct-mode findings on exit 1 (%s)', async mode => {
       const result = await runDeepSecReview({
         cwd: '/repo', mode, selectedFiles: ['src/auth.ts'],
-        exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult(1) },
-        tempFiles: createTempFiles({ readText: async () => '### src/auth.ts\n\nCheck auth.' }),
+        exec: { systemTools: { resolve: async () => resolvedTool }, run: async request => request.args?.[0] === 'process'
+          ? { ...processResult(1), stdout: new TextEncoder().encode('1 new finding(s) — exiting 1\n') }
+          : processResult() },
+        tempFiles: createTempFiles({ readText: async () => findingExport }),
       });
-      expect(result).toMatchObject({ status: 'completed', commentOutMarkdown: '### src/auth.ts\n\nCheck auth.' });
+      expect(result).toMatchObject({ status: 'completed', exportedEntries: [{ body: 'Check auth\n\nCheck authorization.' }] });
     },
   );
+
+  it('exports complete descriptions from successful batches after a change review fails', async () => {
+    const tempFiles = await createDeepSecTempFiles();
+    const description = 'Detailed explanation. '.repeat(40) + '\n\n## Recommendation\n\n' + 'Suggested change. '.repeat(30);
+    const result = await runDeepSecReview({
+      cwd: '/repo', mode: 'staged', tempFiles,
+      exec: { systemTools: { resolve: async () => resolvedTool }, run: async request => {
+        const dataFile = join(request.env!.DEEPSEC_DATA_ROOT!, 'findings.json');
+        if (request.args?.[0] === 'process') {
+          await mkdir(dirname(dataFile), { recursive: true });
+          await writeFile(dataFile, JSON.stringify([{
+            title: '[HIGH] Check input', severity: 'HIGH', description,
+            metadata: { filePath: 'src/auth.ts', lineNumbers: [2], vulnSlug: 'input' },
+          }]));
+          return { ...processResult(1), stdout: new TextEncoder().encode('Batch 2/2 failed: Review unavailable') };
+        }
+        await writeFile(request.args![request.args!.indexOf('--out') + 1]!, await readFile(dataFile));
+        return processResult();
+      } },
+    });
+
+    expect(result).toMatchObject({
+      status: 'partial',
+      diagnostics: [{ code: 'deepsec_process_failed', message: expect.stringContaining('Review unavailable') }],
+      exportedEntries: [{ body: 'Check input\n\n' + description.trim(), ruleId: 'input' }],
+    });
+  });
 
   it('does not treat a failed scan as direct-mode findings', async () => {
     const run = vi.fn(async () => processResult(1));
@@ -240,10 +283,9 @@ describe('runDeepSecReview', () => {
         '--files-from',
         '/tmp/deepsec-files.txt',
         '--no-ignore',
-        '--comment-out',
-        '/tmp/deepsec-comments.md',
       ],
-      cwd: { root: 'workspace', relativePath: '' },
+      cwd: '/tmp',
+      stdin: new Uint8Array(),
       env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
     }, { signal: undefined });
     expect(createScopedPathListFile).toHaveBeenCalledWith({
@@ -255,7 +297,7 @@ describe('runDeepSecReview', () => {
 
   it('returns readiness remediation before creating temporary artifacts or launching', async () => {
     const run = vi.fn(async () => processResult());
-    const createTextFile = vi.fn(async () => '/tmp/deepsec-comments.md');
+    const createTextFile = vi.fn(async () => '/tmp/deepsec-findings.json');
     const cleanup = vi.fn(async () => {});
 
     const result = await runDeepSecReview({
@@ -280,7 +322,6 @@ describe('runDeepSecReview', () => {
         commandPreview: ['deepsec', '--help'],
         messageKey: 'plugins.deepsec.readiness.missing',
       },
-      commentOutMarkdown: '',
     });
     expect(createTextFile).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
@@ -314,42 +355,72 @@ describe('runDeepSecReview', () => {
     });
 
     expect(result).toMatchObject({ status: 'completed', exportedEntries: [{
-      anchor: { kind: 'range', filePath: 'src/auth.ts', startLine: 2, endLine: 4 }, severity: 'HIGH', ruleId: 'missing-auth',
-      body: 'Missing authorization\n\n**File:** `src/auth.ts`\n\n## Finding\n\nCheck auth.\n\n## Recommendation\n\nRequire a role.',
+      anchor: { kind: 'line', filePath: 'src/auth.ts', line: 2 }, severity: 'HIGH', ruleId: 'missing-auth',
+      body: 'Missing authorization\n\n**File:** `src/auth.ts`\n\n## Finding\n\nCheck auth.\n\n## Recommendation\n\nRequire a role.\n\n`src/auth.ts:4`',
     }] });
     expect(run).toHaveBeenNthCalledWith(1, {
       executable: resolvedTool.executable,
       args: ['scan', '--project-id', 'happier-review', '--root', '/repo'],
-      cwd: { root: 'workspace', relativePath: '' },
-      env: { DEEPSEC_DATA_ROOT: '/tmp/deepsec-comments.md.data' },
+      cwd: '/tmp',
+      env: { DEEPSEC_DATA_ROOT: '/tmp/deepsec-findings.json.data' },
     }, { signal: undefined });
     expect(run).toHaveBeenNthCalledWith(2, {
       executable: resolvedTool.executable,
       args: ['process', '--project-id', 'happier-review', '--root', '/repo'],
-      cwd: { root: 'workspace', relativePath: '' },
-      env: { DEEPSEC_DATA_ROOT: '/tmp/deepsec-comments.md.data' },
+      cwd: '/tmp',
+      stdin: new Uint8Array(),
+      env: { DEEPSEC_DATA_ROOT: '/tmp/deepsec-findings.json.data' },
     }, { signal: undefined });
     expect(run).toHaveBeenNthCalledWith(3, expect.objectContaining({
-      args: ['export', '--project-id', 'happier-review', '--format', 'json', '--out', '/tmp/deepsec-comments.md.json'],
+      args: ['export', '--project-id', 'happier-review', '--format', 'json', '--out', '/tmp/deepsec-findings.json'],
     }), { signal: undefined });
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it('uses the saved project for a retried repository audit', async () => {
-    const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
+  it('reads the saved project and repository-relative files from the temporary Run directory on Retry', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'deepsec-retry-'));
+    const workspace = join(root, 'workspace');
+    const saved = join(root, 'saved');
+    const tempFiles = await createDeepSecTempFiles();
     const markPrepared = vi.fn(async () => {});
+    const config = 'deepsec.config.js';
+    try {
+      await mkdir(join(workspace, 'src'), { recursive: true });
+      await mkdir(saved);
+      await writeFile(join(workspace, config), 'export default { projects: [] };');
+      await writeFile(join(workspace, 'src', 'auth.ts'), 'export const entry = 1;');
+      await writeFile(join(saved, 'scan.json'), JSON.stringify(['src/auth.ts']));
+      const run = vi.fn(async (request: Parameters<ExecService['run']>[0]) => {
+        const cwd = typeof request.cwd === 'string' ? request.cwd : workspace;
+        expect(await readdir(cwd)).not.toContain(config);
+        // DeepSec searches upwards from its folder; the empty config here ends that search.
+        expect(await readFile(join(cwd, 'deepsec.config.mjs'), 'utf8')).toBe('export default { projects: [] };\n');
+        if (request.args?.[0] === 'process') {
+          const selected: string[] = JSON.parse(await readFile(join(request.env!.DEEPSEC_DATA_ROOT!, 'scan.json'), 'utf8'));
+          const reviewRoot = request.args[request.args.indexOf('--root') + 1]!;
+          expect(await readFile(join(reviewRoot, selected[0]!), 'utf8')).toBe('export const entry = 1;');
+        } else {
+          const out = request.args![request.args!.indexOf('--out') + 1]!;
+          expect(cwd).toBe(dirname(out));
+          await writeFile(out, '[]');
+        }
+        return processResult();
+      });
 
-    await expect(runDeepSecReview({
-      cwd: '/repo',
-      mode: 'repository_security_audit',
-      exec: { systemTools: { resolve: async () => resolvedTool }, run },
-      tempFiles: createTempFiles({ readText: async () => '[]' }),
-      openReviewWork: async () => ({ phase: 'continue', directory: '/retained/audit', markPrepared }),
-    })).resolves.toMatchObject({ status: 'completed' });
+      await expect(runDeepSecReview({
+        cwd: workspace, mode: 'repository_security_audit', tempFiles,
+        exec: { systemTools: { resolve: async () => resolvedTool }, run },
+        openReviewWork: async () => ({ phase: 'continue', directory: saved, markPrepared }),
+      })).resolves.toMatchObject({ status: 'completed' });
 
-    expect(run.mock.calls.map(([request]) => [request.args?.[0], request.env?.DEEPSEC_DATA_ROOT]))
-      .toEqual([['process', '/retained/audit'], ['export', '/retained/audit']]);
-    expect(markPrepared).not.toHaveBeenCalled();
+      expect(run.mock.calls.map(([request]) => [request.args?.[0], request.env?.DEEPSEC_DATA_ROOT]))
+        .toEqual([['process', saved], ['export', saved]]);
+      expect(markPrepared).not.toHaveBeenCalled();
+      expect(await readdir(saved)).toEqual(['scan.json']);
+    } finally {
+      await tempFiles.cleanup();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each(['', '{', '{}', '[{"title":"finding"}]', JSON.stringify([{
@@ -360,6 +431,22 @@ describe('runDeepSecReview', () => {
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
       tempFiles: createTempFiles({ readText: async () => exported }),
     })).rejects.toThrow();
+  });
+
+  it('keeps every finding when the model gave a line number that does not exist', async () => {
+    const finding = { title: 'Finding', description: 'Text', severity: 'HIGH' };
+    const result = await runDeepSecReview({
+      cwd: '/repo', mode: 'repository_security_audit',
+      exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
+      tempFiles: createTempFiles({ readText: async path => path.endsWith('-findings.json') ? JSON.stringify([
+        { ...finding, metadata: { filePath: 'src/whole.ts', lineNumbers: [0] } },
+        { ...finding, metadata: { filePath: 'src/some.ts', lineNumbers: [-1, 7, 2.5] } },
+      ]) : '' }),
+    });
+    expect(result).toMatchObject({ status: 'completed', exportedEntries: [
+      { anchor: { kind: 'file', filePath: 'src/whole.ts' } },
+      { anchor: { kind: 'line', filePath: 'src/some.ts', line: 7 } },
+    ] });
   });
 
   it('accepts an explicit empty repository export as zero findings', async () => {
@@ -478,7 +565,7 @@ describe('runDeepSecReview', () => {
 
   it('rejects invalid selected-file scopes before resolution', async () => {
     const resolve = vi.fn(async () => resolvedTool);
-    const createTextFile = vi.fn(async () => '/tmp/deepsec-comments.md');
+    const createTextFile = vi.fn(async () => '/tmp/deepsec-findings.json');
     const base = {
       cwd: '/repo',
       mode: 'selected_files' as const,
@@ -496,7 +583,7 @@ describe('runDeepSecReview', () => {
 
   it('fails closed when selected-file materialization blocks a path', async () => {
     const run = vi.fn(async () => processResult());
-    const createTextFile = vi.fn(async () => '/tmp/deepsec-comments.md');
+    const createTextFile = vi.fn(async () => '/tmp/deepsec-findings.json');
     const cleanup = vi.fn(async () => {});
 
     const result = await runDeepSecReview({
@@ -529,7 +616,6 @@ describe('runDeepSecReview', () => {
         messageKey: 'plugins.fs.scopedPathList.pathEscape',
         path: 'src/outside/secret.ts',
       }],
-      commentOutMarkdown: '',
     });
     expect(createTextFile).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();

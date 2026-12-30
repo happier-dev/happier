@@ -37,9 +37,16 @@ const readOccurrences: ReadOccurrences = (scope, signal) => requestHomeDomain({
 
 type PublishItems = (items: readonly InboxMachineSignInItem[]) => void;
 
-type OccurrenceObservation = {
+type OccurrenceSnapshot = Readonly<{
     items: readonly InboxMachineSignInItem[] | null;
-    listeners: Set<PublishItems>;
+    phase: 'reading' | 'current' | 'failed';
+    retry?: () => void;
+}>;
+type PublishOccurrence = (snapshot: OccurrenceSnapshot) => void;
+
+type OccurrenceObservation = {
+    snapshot: OccurrenceSnapshot;
+    listeners: Set<PublishOccurrence>;
     stop: () => void;
 };
 
@@ -50,17 +57,30 @@ export function observeInboxMachineSignInItems(params: Readonly<{
     publish: PublishItems;
     read?: ReadOccurrences;
 }>): () => void {
+    let previous: OccurrenceSnapshot['items'] = null;
+    return observeInboxMachineSignInOccurrences({ ...params, publish: ({ items }) => {
+        if (items === null || items === previous) return;
+        previous = items;
+        params.publish(items);
+    } });
+}
+
+function observeInboxMachineSignInOccurrences(params: Readonly<{
+    binding: ServerAccountScopeLifetime;
+    publish: PublishOccurrence;
+    read?: ReadOccurrences;
+}>): () => void {
     const owner = readServerAccountScopeOwnerLifetime(params.binding);
     if (!params.binding.isCurrent() || !owner.isCurrent()) return () => {};
-    const listener: PublishItems = items => {
-        if (params.binding.isCurrent() || items === emptyItems) params.publish(items);
+    const listener: PublishOccurrence = snapshot => {
+        if (params.binding.isCurrent() || snapshot.items === emptyItems) params.publish(snapshot);
     };
     let observation = observations.get(owner);
     if (observation) {
         observation.listeners.add(listener);
-        if (observation.items !== null) listener(observation.items);
+        listener(observation.snapshot);
     } else {
-        observation = { items: null, listeners: new Set([listener]), stop: () => {} };
+        observation = { snapshot: { items: null, phase: 'reading' }, listeners: new Set([listener]), stop: () => {} };
         observations.set(owner, observation);
         observation.stop = startOccurrenceObservation(owner, observation, params.read ?? readOccurrences);
     }
@@ -86,17 +106,17 @@ function startOccurrenceObservation(
     const controller = new AbortController();
     let reading = false;
     let invalidated = false;
-    let current = false;
-    const publish = (next: readonly InboxMachineSignInItem[]) => {
-        if (observation.items === next) return;
-        observation.items = next;
+    const publish = (items: OccurrenceSnapshot['items'], phase: OccurrenceSnapshot['phase']) => {
+        if (observation.snapshot.items === items && observation.snapshot.phase === phase) return;
+        const next = { items, phase, retry: phase === 'failed' ? invalidate : undefined };
+        observation.snapshot = next;
         for (const listener of observation.listeners) listener(next);
     };
     const invalidate = () => {
         invalidated = true;
-        current = false;
         if (reading || controller.signal.aborted) return;
         reading = true;
+        if (observation.snapshot.phase !== 'current') publish(observation.snapshot.items, 'reading');
         fireAndForget((async () => {
             try {
                 while (invalidated && !controller.signal.aborted) {
@@ -104,12 +124,19 @@ function startOccurrenceObservation(
                     const response = await read(scope, controller.signal);
                     if (controller.signal.aborted || !owner.isCurrent()) return;
                     if (invalidated) continue;
-                    current = response.ok || response.failure.httpStatus === 404;
-                    if (response.ok) publish(buildInboxMachineSignInItems(scope, response.value.occurrences, observation.items ?? emptyItems));
-                    else if (response.failure.httpStatus === 404) publish(emptyItems);
+                    if (response.ok) {
+                        publish(buildInboxMachineSignInItems(scope, response.value.occurrences, observation.snapshot.items ?? emptyItems), 'current');
+                    } else if (response.failure.httpStatus === 404) {
+                        publish(emptyItems, 'current');
+                    } else {
+                        publish(observation.snapshot.items, 'failed');
+                    }
                 }
             } catch (error) {
-                if (!controller.signal.aborted) throw error;
+                if (!controller.signal.aborted) {
+                    publish(observation.snapshot.items, 'failed');
+                    throw error;
+                }
             } finally {
                 reading = false;
             }
@@ -122,7 +149,7 @@ function startOccurrenceObservation(
             || (event.changeKinds === undefined && event.entityIds === undefined)) invalidate();
     }, {
         serverIds: [scope.serverId], includeCatchUpPending: 'recovery',
-        reconnect: { readNotCurrent: () => !current },
+        reconnect: { readNotCurrent: () => observation.snapshot.phase !== 'current' },
     });
     const stop = () => {
         controller.abort();
@@ -131,7 +158,7 @@ function startOccurrenceObservation(
     };
     const retirement = owner.onRetire(() => {
         stop();
-        if (observation.items !== null) publish(emptyItems);
+        if (observation.snapshot.items !== null) publish(emptyItems, 'current');
         observation.listeners.clear();
     });
     invalidate();
@@ -150,6 +177,21 @@ export function useInboxMachineSignInItems(binding: ServerAccountScopeLifetime |
         publish: items => setSnapshot({ binding, items }),
     }) : undefined, [binding]);
     return snapshot && snapshot.binding === binding && binding.isCurrent() ? snapshot.items : emptyItems;
+}
+
+export function useInboxMachineSignInRead(binding: ServerAccountScopeLifetime | null): Readonly<{
+    items: readonly InboxMachineSignInItem[];
+    phase: OccurrenceSnapshot['phase'];
+    retry?: () => void;
+}> {
+    const [snapshot, setSnapshot] = React.useState<Readonly<{ binding: ServerAccountScopeLifetime; value: OccurrenceSnapshot }> | null>(null);
+    React.useEffect(() => binding ? observeInboxMachineSignInOccurrences({
+        binding,
+        publish: value => setSnapshot({ binding, value }),
+    }) : undefined, [binding]);
+    if (!binding?.isCurrent()) return { items: emptyItems, phase: 'current' };
+    const value = snapshot?.binding === binding ? snapshot.value : null;
+    return { items: value?.items ?? emptyItems, phase: value?.phase ?? 'reading', retry: value?.retry };
 }
 
 export async function openInboxMachineSignInTarget(params: Readonly<{

@@ -34,7 +34,10 @@ describe('phone AVCC renderer', () => {
         expect(bridge.messages).toHaveLength(2);
         await message({ v: 1, type: 'decoded', payload: {} });
         expect(onDecoded).toHaveBeenCalledOnce();
-        await message({ v: 1, type: 'diagnostic', payload: { reasonCode: 'webcodecs_unavailable' } });
+        await message({ v: 1, type: 'diagnostic', payload: { reasonCode: 'webcodecs_decode_failed' } });
+        expect(onDiagnostic).toHaveBeenCalledWith({ reasonCode: 'webcodecs_decode_failed' });
+        expect(onFailure).not.toHaveBeenCalled();
+        await message({ v: 1, type: 'failure', payload: { reasonCode: 'webcodecs_unavailable' } });
         expect(onFailure).toHaveBeenCalledWith({ reasonCode: 'webcodecs_unavailable' });
         await act(async () => view().props.onContentProcessDidTerminate());
         expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ reasonCode: 'webcodecs_process_terminated' }));

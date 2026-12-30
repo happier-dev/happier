@@ -24,7 +24,6 @@ function createTransportExecutor(overrides: Partial<ActionExecutorDeps>) {
     sessionPermissionRespond: async () => ({}), sessionUserActionAnswer: async () => ({}),
     sessionModeSet: async () => ({}), sessionModesList: async () => ({ items: [] }),
     sessionList: async () => ({ sessions: [] }), sessionActivityGet: async () => ({}),
-    sessionRecentMessagesGet: async () => ({}),
     daemonMemorySearch: async () => ({ v: 1, ok: true as const, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}), resetGlobalVoiceAgent: async () => {},

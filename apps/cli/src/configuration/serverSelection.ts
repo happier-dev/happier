@@ -1,24 +1,35 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { createServerAddressComparableKey, createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import {
   assertOrganizationPolicyEndpointAllowed,
+  getOrganizationPolicyLock,
   type OrganizationPolicyLoadResult,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
+import { readDeclaredHomeCertificateOrigin, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
-import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
+import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls, resolveRetainedHttpsProfileUrl } from '@/server/serverProfileObservationsFile';
+import { resolveCliHomeStoragePaths } from './homeStoragePaths';
 import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
-type PersistedServerProfile = Readonly<{
-  id: string;
+type ServerProfileApplicationRoute = Readonly<{
   serverUrl: string;
-  localServerUrl?: string;
+  localServerUrl?: string | null;
+  keptApplicationUrl?: string;
+  homeConnectionDescriptor?: HomeConnectionDescriptorV1;
+  homeConnectionDescriptorAuthority?: 'advisory' | 'exact';
+}>;
+
+type PersistedServerProfile = ServerProfileApplicationRoute & Readonly<{
+  id: string;
+  pairingServerUrl?: string;
   webappUrl: string;
   clientCertificate?: unknown;
 }>;
@@ -40,7 +51,12 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
     const serversRaw = (raw as any).servers;
     if (!serversRaw || typeof serversRaw !== 'object') return null;
 
-    const observations = readSavedProfileObservations(path);
+    let observations: ReturnType<typeof readSavedProfileObservations> = null;
+    try {
+      observations = readSavedProfileObservations(path);
+    } catch {
+      // Saved addresses remain usable when their optional observations cannot be read.
+    }
     const servers: Record<string, PersistedServerProfile> = {};
     const normalizeUrl = (value: unknown): string => String(value ?? '').trim().replace(/\/+$/, '');
     for (const [id, value] of Object.entries(serversRaw as Record<string, any>)) {
@@ -49,13 +65,19 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
       const server = projectServerProfileObservation(observations?.[sid], value);
       const webappUrl = normalizeUrl(server.webappUrl);
       const homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.safeParse(server.homeConnectionDescriptor);
-      const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
-      if (!sid || !serverUrl || !webappUrl) continue;
+      const urls = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
+      if (!sid || !urls.serverUrl || !webappUrl) continue;
+      // Exact descriptors project the Home's current URL over the address saved for this profile.
+      const exactDescriptor = server.homeConnectionDescriptorAuthority !== 'advisory' ? homeConnectionDescriptor.data : undefined;
+      const pairingServerUrl = exactDescriptor
+        ? normalizeUrl(value.serverUrl)
+        : '';
 
       servers[sid] = {
         id: sid,
-        serverUrl,
-        ...(localServerUrl ? { localServerUrl } : {}),
+        ...urls,
+        ...(exactDescriptor ? { homeConnectionDescriptor: exactDescriptor } : {}),
+        ...(pairingServerUrl ? { pairingServerUrl } : {}),
         webappUrl,
         clientCertificate: value.clientCertificate,
       };
@@ -68,11 +90,54 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
   }
 }
 
-export function readServerSelectionCertificate(
+export function createServerSelectionCertificateReader(
   persisted: PersistedServerSettings | null,
   activeServerId: string,
-): unknown {
-  return persisted?.servers[activeServerId]?.clientCertificate;
+  apiServerUrl: string,
+  options: Readonly<{ unboundHomeAddress: boolean; organizationPolicy: OrganizationPolicyLoadResult }>,
+): (targetUrl: string, scope?: 'home' | 'accountService', serverId?: string) => unknown {
+  const { organizationPolicy, unboundHomeAddress } = options;
+  const homeLocked = getOrganizationPolicyLock(organizationPolicy, 'home') !== null;
+  const useOtherSavedOrigins = !unboundHomeAddress && !homeLocked;
+  // A locked Home can coexist with a separately configured service at another TLS origin.
+  const serviceEndpoint = homeLocked && organizationPolicy.status === 'loaded' ? organizationPolicy.policy.accountService?.url : undefined;
+  const serviceOrigin = serviceEndpoint ? readHomeHttpsOrigin(serviceEndpoint) : null;
+  const separateServiceOrigin = serviceOrigin !== readHomeHttpsOrigin(apiServerUrl) ? serviceOrigin : null;
+  const active = persisted?.servers[activeServerId];
+  const association = active?.clientCertificate;
+  const activeOrigin = association === undefined ? undefined
+    : readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(apiServerUrl);
+  const savedByOrigin = new Map<string, unknown>();
+  if (persisted && (useOtherSavedOrigins || separateServiceOrigin)) {
+    // Resolve the original sign-in address without applying the announced route.
+    // Removing that address's certificate must leave it without a personal binding.
+    const signInOrigin = active && readHomeHttpsOrigin(resolveServerProfileApiUrl({
+      serverUrl: active.pairingServerUrl ?? active.serverUrl,
+      localServerUrl: active.localServerUrl,
+    }));
+    for (const profile of Object.values(persisted.servers)) {
+      if (profile === active) continue;
+      const origin = readDeclaredHomeCertificateOrigin(profile.clientCertificate);
+      if (!origin || origin === activeOrigin || origin === signInOrigin) continue;
+      if (!useOtherSavedOrigins && origin !== separateServiceOrigin) continue;
+      savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile.clientCertificate);
+    }
+  }
+  return (targetUrl, scope = 'home', serverId) => {
+    const origin = readHomeHttpsOrigin(targetUrl);
+    if (!origin) return undefined;
+    if (scope === 'home' && serverId !== undefined) {
+      if (homeLocked && serverId !== activeServerId) return undefined;
+      const profile = persisted?.servers[serverId];
+      if (!profile || profile.clientCertificate === undefined) return undefined;
+      const profileOrigin = readDeclaredHomeCertificateOrigin(profile.clientCertificate)
+        ?? readHomeHttpsOrigin(resolveServerProfileApiUrl(profile));
+      return origin === profileOrigin ? profile.clientCertificate : undefined;
+    }
+    if (origin === activeOrigin) return association;
+    if (useOtherSavedOrigins || (scope === 'accountService' && origin === separateServiceOrigin)) return savedByOrigin.get(origin);
+    return undefined;
+  };
 }
 
 function normalizeServerUrl(url: string): string {
@@ -80,19 +145,30 @@ function normalizeServerUrl(url: string): string {
 }
 
 export function resolveServerProfileApiUrl(
-  profile: Readonly<{ serverUrl: string; localServerUrl?: string | null }>,
+  profile: ServerProfileApplicationRoute,
   target?: Pick<ResolvedHomeTarget, 'canonicalAuthUrl' | 'applicationUrl'>,
 ): string {
   const localServerUrl = normalizeServerUrl(profile.localServerUrl ?? '');
+  const serverUrl = normalizeServerUrl(profile.serverUrl);
+  const kept = profile.keptApplicationUrl;
   // A same-Home forward changes reachability, never descriptor authority or
   // the credential audience. A route saved for another canonical URL cannot follow it.
   if (target) {
+    const retained = resolveRetainedHttpsProfileUrl(serverUrl, target.canonicalAuthUrl);
+    const forwardHomeUrl = (retained || kept) && profile.homeConnectionDescriptorAuthority === 'exact'
+      ? profile.homeConnectionDescriptor?.canonicalServerUrl ?? profile.serverUrl
+      : profile.serverUrl;
     return localServerUrl
-      && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(target.canonicalAuthUrl)
+      && createServerAddressComparableKey(forwardHomeUrl) === createServerAddressComparableKey(target.canonicalAuthUrl)
       ? localServerUrl
-      : normalizeServerUrl(target.applicationUrl);
+      : kept ?? retained ?? normalizeServerUrl(target.applicationUrl);
   }
-  return localServerUrl || normalizeServerUrl(profile.serverUrl);
+  if (localServerUrl) return localServerUrl;
+  // An exact observation can supply the HTTPS route while the sign-in address stays fixed.
+  const descriptor = profile.homeConnectionDescriptorAuthority !== 'advisory' ? profile.homeConnectionDescriptor : undefined;
+  const retained = descriptor && resolveRetainedHttpsProfileUrl(serverUrl, descriptor.canonicalServerUrl);
+  const announcedUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor);
+  return kept ?? retained ?? (announcedUrl?.startsWith('https://') ? announcedUrl : serverUrl);
 }
 
 function safeCreateComparableServerUrlKey(url: string | null | undefined): string {
@@ -105,16 +181,71 @@ function safeCreateComparableServerUrlKey(url: string | null | undefined): strin
   }
 }
 
-export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: string): string {
+export function matchesServerProfileAddress(server: Readonly<{ serverUrl: string; localServerUrl?: string | null }>, url: string): boolean {
+  const targetComparableKey = safeCreateComparableServerUrlKey(url);
+  const serverComparableKey = safeCreateComparableServerUrlKey(server.serverUrl);
+  if (targetComparableKey && serverComparableKey && targetComparableKey === serverComparableKey) return true;
+  if (normalizeServerUrl(server.serverUrl) === url) return true;
+  const local = normalizeServerUrl(server.localServerUrl ?? '');
+  if (local && local === url) return true;
+  const localComparableKey = safeCreateComparableServerUrlKey(server.localServerUrl ?? '');
+  return Boolean(targetComparableKey && localComparableKey && targetComparableKey === localComparableKey);
+}
+
+function matchesSelectedProfileAddress(profile: PersistedServerProfile, url: string): boolean {
+  const pairingAddress = safeCreateComparableServerUrlKey(profile.pairingServerUrl);
+  return matchesServerProfileAddress(profile, url)
+    || (pairingAddress !== '' && pairingAddress === safeCreateComparableServerUrlKey(url));
+}
+
+function hasAccessKeyForServerId(serversDir: string, id: string): boolean {
+  try {
+    return existsSync(join(serversDir, id, 'access.key'));
+  } catch {
+    return false;
+  }
+}
+
+function findSavedPairingProfile(
+  persisted: PersistedServerSettings | null,
+  url: string,
+  addressId: string,
+  serversDir: string,
+): PersistedServerProfile | undefined {
+  const key = safeCreateComparableServerUrlKey(url);
+  if (!key || !persisted || persisted.servers[addressId] || hasAccessKeyForServerId(serversDir, addressId)) return undefined;
+  const matches = Object.values(persisted.servers).filter(profile =>
+    safeCreateComparableServerUrlKey(profile.pairingServerUrl) === key);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function resolveInvocationUrlServerId(
+  settingsFile: string, serverUrl: string, localServerUrl?: string | null,
+): string {
   const addressId = deriveServerIdFromUrl(serverUrl);
   const legacyId = deriveServerIdFromUrl(createServerUrlComparableKey(serverUrl));
-  if (addressId === legacyId) return addressId;
+  const persisted = readActiveServerFromSettingsFile(settingsFile);
 
   // Released URL-only sign-ins used the origin ID. A saved endpoint can establish
   // which Home owns that ID. A bare credential file cannot.
-  const legacyProfile = readActiveServerFromSettingsFile(settingsFile)?.servers[legacyId];
+  const legacyProfile = persisted?.servers[legacyId];
   const addressKey = createServerAddressComparableKey(serverUrl);
-  return safeCreateComparableServerUrlKey(legacyProfile?.serverUrl) === addressKey ? legacyId : addressId;
+  if (addressId !== legacyId && safeCreateComparableServerUrlKey(legacyProfile?.serverUrl) === addressKey) return legacyId;
+  const { serversDir } = resolveCliHomeStoragePaths(dirname(settingsFile));
+  const addressMatches = Object.values(persisted?.servers ?? {}).filter(profile => matchesServerProfileAddress(profile, serverUrl));
+  if (addressMatches.length > 0) {
+    const [profile] = addressMatches;
+    const requestUrl = localServerUrl ?? serverUrl;
+    // A named profile can already have a certificate for this address before its first sign-in.
+    if (addressMatches.length === 1 && profile && !persisted?.servers[addressId]
+      && !hasAccessKeyForServerId(serversDir, addressId) && matchesSelectedProfileAddress(profile, requestUrl)
+      && (hasAccessKeyForServerId(serversDir, profile.id)
+        || readDeclaredHomeCertificateOrigin(profile.clientCertificate) === readHomeHttpsOrigin(requestUrl))) {
+      return profile.id;
+    }
+    return addressId;
+  }
+  return findSavedPairingProfile(persisted, serverUrl, addressId, serversDir)?.id ?? addressId;
 }
 
 export type RecoveryHomeAddress = Readonly<{ serverUrl: string; apiServerUrl: string }>;
@@ -133,14 +264,18 @@ export function resolveServerSelection(params: Readonly<{
   activeServerId: string;
   webappUrl: string;
   recoveryHomeAddressOverride?: RecoveryHomeAddress;
+  unboundHomeAddress?: true;
 }> {
   const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
   const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
   if (policyHome?.locked) {
     const comparableKey = createServerAddressComparableKey(policyHome.url);
     const matchingProfile = Object.values(params.persisted?.servers ?? {}).find((profile) => safeCreateComparableServerUrlKey(profile.serverUrl) === comparableKey);
+    const activeServerId = matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url);
+    const selectedProfile = params.persisted?.servers[activeServerId];
     return {
-      activeServerId: matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url),
+      activeServerId,
+      ...(selectedProfile && !matchesServerProfileAddress(selectedProfile, policyHome.url) ? { unboundHomeAddress: true } : {}),
       serverUrl: policyHome.url,
       apiServerUrl: policyHome.url,
       webappUrl: resolveDefaultWebappUrl(policyHome.url, buildDefaultProfile),
@@ -152,16 +287,6 @@ export function resolveServerSelection(params: Readonly<{
   const normalizeUrl = (value: string | null): string | null => {
     const out = normalizeServerUrl(value ?? '');
     return out ? out : null;
-  };
-  const matchesUrl = (server: Readonly<{ serverUrl: string; localServerUrl?: string | null }>, url: string): boolean => {
-    const targetComparableKey = safeCreateComparableServerUrlKey(url);
-    const serverComparableKey = safeCreateComparableServerUrlKey(server.serverUrl);
-    if (targetComparableKey && serverComparableKey && targetComparableKey === serverComparableKey) return true;
-    if (normalizeServerUrl(server.serverUrl) === url) return true;
-    const local = normalizeServerUrl(server.localServerUrl ?? '');
-    if (local && local === url) return true;
-    const localComparableKey = safeCreateComparableServerUrlKey(server.localServerUrl ?? '');
-    return Boolean(targetComparableKey && localComparableKey && targetComparableKey === localComparableKey);
   };
 
   const envCanonicalServerUrl = normalizeUrl(params.envPublicServerUrl) ?? normalizeUrl(params.envServerUrl);
@@ -184,7 +309,7 @@ export function resolveServerSelection(params: Readonly<{
       ?? (envPublicServerUrl ? normalizeUrl(params.envServerUrl) : null)
       ?? envCanonicalServerUrl;
 
-    if (explicitActivePersisted && !matchesUrl(explicitActivePersisted, envCanonicalServerUrl)) {
+    if (explicitActivePersisted && !matchesSelectedProfileAddress(explicitActivePersisted, envCanonicalServerUrl)) {
       const canonical = normalizeServerUrl(explicitActivePersisted.serverUrl);
       const apiServerUrl = resolveServerProfileApiUrl(explicitActivePersisted);
       return {
@@ -196,22 +321,15 @@ export function resolveServerSelection(params: Readonly<{
       };
     }
 
+    const addressId = deriveServerIdFromUrl(envCanonicalServerUrl);
     const persistedMatch = params.persisted
       ? (() => {
-          const hasAccessKeyForServerId = (id: string): boolean => {
-            try {
-              return existsSync(join(params.serversDir, id, 'access.key'));
-            } catch {
-              return false;
-            }
-          };
-
           const explicitActive = explicitActiveServerId ? params.persisted.servers[explicitActiveServerId] ?? null : null;
           if (
             explicitActive
             && (
-              matchesUrl(explicitActive, envCanonicalServerUrl)
-              || (!!envApiServerUrl && matchesUrl(explicitActive, envApiServerUrl))
+              matchesServerProfileAddress(explicitActive, envCanonicalServerUrl)
+              || (!!envApiServerUrl && matchesServerProfileAddress(explicitActive, envApiServerUrl))
             )
           ) {
             return explicitActive;
@@ -224,20 +342,20 @@ export function resolveServerSelection(params: Readonly<{
             localServerUrl?: string | null;
             webappUrl: string;
           }> | null =>
-            Object.values(params.persisted!.servers).find((server) => matchesUrl(server, url)) ?? null;
+            Object.values(params.persisted!.servers).find((server) => matchesServerProfileAddress(server, url)) ?? null;
 
           const canonicalMatch =
-            (persistedActive && matchesUrl(persistedActive, envCanonicalServerUrl) ? persistedActive : null)
+            (persistedActive && matchesServerProfileAddress(persistedActive, envCanonicalServerUrl) ? persistedActive : null)
             ?? findMatch(envCanonicalServerUrl);
 
           if (envApiServerUrl && envApiServerUrl !== envCanonicalServerUrl) {
             const apiMatch =
-              (persistedActive && matchesUrl(persistedActive, envApiServerUrl) ? persistedActive : null)
+              (persistedActive && matchesServerProfileAddress(persistedActive, envApiServerUrl) ? persistedActive : null)
               ?? findMatch(envApiServerUrl);
 
             if (canonicalMatch && apiMatch && canonicalMatch.id !== apiMatch.id) {
-              const canonicalHasAccessKey = hasAccessKeyForServerId(canonicalMatch.id);
-              const apiHasAccessKey = hasAccessKeyForServerId(apiMatch.id);
+              const canonicalHasAccessKey = hasAccessKeyForServerId(params.serversDir, canonicalMatch.id);
+              const apiHasAccessKey = hasAccessKeyForServerId(params.serversDir, apiMatch.id);
               if (apiHasAccessKey && !canonicalHasAccessKey) return apiMatch;
               if (canonicalHasAccessKey && !apiHasAccessKey) return canonicalMatch;
               return canonicalMatch;
@@ -246,7 +364,7 @@ export function resolveServerSelection(params: Readonly<{
             return canonicalMatch ?? apiMatch;
           }
 
-          return canonicalMatch;
+          return canonicalMatch ?? findSavedPairingProfile(params.persisted, envCanonicalServerUrl, addressId, params.serversDir);
         })()
       : null;
 
@@ -259,19 +377,33 @@ export function resolveServerSelection(params: Readonly<{
       }
     }
     const activeServerId = sanitizeServerIdForFilesystem(
-      params.envActiveServerId ?? persistedMatch?.id ?? deriveServerIdFromUrl(envCanonicalServerUrl),
+      params.envActiveServerId ?? persistedMatch?.id ?? addressId,
       'cloud',
     );
-    return { activeServerId, serverUrl: envCanonicalServerUrl, apiServerUrl: envApiServerUrl, webappUrl };
+    const selectedProfile = explicitActivePersisted ? null : params.persisted?.servers[activeServerId];
+    return {
+      activeServerId,
+      serverUrl: envCanonicalServerUrl,
+      apiServerUrl: envApiServerUrl,
+      webappUrl,
+      // Either address can identify the saved Home in a split public/API configuration.
+      ...(selectedProfile
+        && !matchesSelectedProfileAddress(selectedProfile, envCanonicalServerUrl)
+        && !matchesSelectedProfileAddress(selectedProfile, envApiServerUrl)
+        ? { unboundHomeAddress: true } : {}),
+    };
   }
 
   if (params.persisted && !params.persisted.noActiveHome) {
-    const active = params.persisted.servers[params.persisted.activeServerId];
+    const activeServerId = resolveActiveServerId(params.persisted.activeServerId);
+    const active = Object.hasOwn(params.persisted.servers, activeServerId)
+      ? params.persisted.servers[activeServerId]
+      : undefined;
     if (active) {
       const canonical = normalizeServerUrl(active.serverUrl);
       const apiServerUrl = resolveServerProfileApiUrl(active);
       return {
-        activeServerId: resolveActiveServerId(active.id),
+        activeServerId,
         serverUrl: canonical,
         apiServerUrl: normalizeUrl(params.envLocalServerUrl) ?? apiServerUrl,
         webappUrl: normalizeUrl(params.envWebappUrl) ?? active.webappUrl,
@@ -279,7 +411,9 @@ export function resolveServerSelection(params: Readonly<{
     }
   }
 
-  const defaultHome = params.persisted?.noActiveHome ? undefined : policyHome ?? buildDefaultProfile.home;
+  // A saved configuration with an unmatched explicit ID has no selected address.
+  const noSelectedHome = params.persisted !== null && (params.persisted.noActiveHome || params.envActiveServerId !== null);
+  const defaultHome = noSelectedHome ? undefined : policyHome ?? buildDefaultProfile.home;
   return {
     activeServerId: resolveActiveServerId(defaultHome ? deriveServerIdFromUrl(defaultHome.url) : ''),
     serverUrl: defaultHome?.url ?? '',
@@ -289,7 +423,7 @@ export function resolveServerSelection(params: Readonly<{
 }
 
 type RecoveryHomeSelection =
-  | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean }>)
+  | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean; redirect?: 'error' }>)
   | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'home_not_selected' | 'home_unreachable' | 'unsupported' | 'home_too_old' }>;
 
 /** Select one destination for a recovery proof while its persisted profile stays selected. */
@@ -297,6 +431,7 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
   serverId: string;
   address: RecoveryHomeAddress;
   suppliedAddress?: RecoveryHomeAddress;
+  keptEnrollment?: Pick<import('@/server/homeTarget').CliKeptHomeEnrollment, 'applicationUrl' | 'redirect'> | null;
   organizationPolicy: OrganizationPolicyLoadResult;
   signal?: AbortSignal;
 }>): Promise<RecoveryHomeSelection> {
@@ -315,8 +450,10 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
   const supplied = params.suppliedAddress;
   if (supplied && !savedIdentity) return { ok: false, code: 'home-address-mismatch' };
 
+  const readRedirect = (apiServerUrl: string) =>
+    apiServerUrl === params.keptEnrollment?.applicationUrl ? params.keptEnrollment.redirect : undefined;
   const readHome = (apiServerUrl: string) => observeServerFeaturesSnapshot({
-    serverUrl: apiServerUrl, ...(params.signal ? { signal: params.signal } : {}),
+    serverUrl: apiServerUrl, redirect: readRedirect(apiServerUrl), ...(params.signal ? { signal: params.signal } : {}),
   });
   const assertAddressAllowed = (serverUrl: string) =>
     assertOrganizationPolicyEndpointAllowed(params.organizationPolicy, 'home', serverUrl);
@@ -350,5 +487,8 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
     return { ok: true, serverUrl, apiServerUrl, serverIdentityId: savedIdentity, addressChanged: true };
   }
 
-  return { ok: true, ...selected, serverIdentityId: savedIdentity ?? reachedIdentity, addressChanged: !!supplied };
+  return {
+    ok: true, ...selected, serverIdentityId: savedIdentity ?? reachedIdentity, addressChanged: !!supplied,
+    redirect: readRedirect(selected.apiServerUrl),
+  };
 }

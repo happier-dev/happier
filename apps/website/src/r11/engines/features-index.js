@@ -47,6 +47,7 @@ const PAGES = {
   'remote-workspaces': { palette: 'glacier', sky: 'dawn', brief: `${B} § 2`, related: ['machines', 'files', 'terminal'] },
   providers:           { palette: 'aurora', sky: 'warm', brief: `${B} § 4`, related: ['usage', 'agents', 'secrets'] },
   usage:               { palette: 'sand', sky: 'warm', brief: `${B} § 5`, related: ['providers', 'teams', 'agents'] },
+  'shared-access':     { palette: 'aurora', sky: 'warm', brief: 'Shared credentials, who may deploy, a Team’s own cloud account (.project/tmp/website-personas-1209/next-1230/A.md)', related: ['teams', 'providers', 'secrets'] },
   secrets:             { palette: 'indigo', sky: 'calm', brief: `${D} § 5`, related: ['teams', 'providers', 'usage'] },
   plugins:             { palette: 'orchid', sky: 'dawn', brief: 'R11 Plugins & Store', related: ['extensibility', 'cli-sdk', 'agents'] },
   extensibility:       { palette: 'orchid', sky: 'dawn', brief: 'R11 Extensibility', related: ['plugins', 'cli-sdk', 'boards'] },
@@ -63,9 +64,23 @@ const PAGES = {
   growth:              { palette: 'moss', sky: 'warm', brief: 'R19 copy deck § 4 (.project/plans/2026-12-02-growth-pack)', related: ['deployments', 'insights', 'monitoring'] },
   telemetry:           { palette: 'lagoon', sky: 'calm', brief: 'R13 Telemetry (packages/plugins/telemetry)', related: ['monitoring', 'databases', 'deployments'] },
   'self-hosting':      { palette: 'moss', sky: 'calm', brief: 'R11 Self-hosting', related: ['servers', 'teams', 'secrets'] },
+  'parallel-agents':    { palette: 'glacier', sky: 'blue', brief: 'Start with the right setup, project workers (.project/plans/2026-12-27-agents-at-work/07, teams-lane-12/30 and 31)', related: ['agent-swarms', 'machines', 'projects'] },
+  'office-files':       { palette: 'sand', sky: 'warm', brief: 'Office documents (.project/plans/2026-12-27-agents-at-work/13)', related: ['files', 'artifacts', 'design'] },
+  'built-as-designed':  { palette: 'daybreak', sky: 'dawn', brief: 'Built as designed (.project/plans/2026-12-27-agents-at-work/17)', related: ['design', 'browser', 'app-testing'] },
+  'ab-testing':         { palette: 'orchid', sky: 'dawn', brief: 'Try it with visitors (.project/plans/2026-12-27-agents-at-work/14)', related: ['insights', 'feature-flags', 'design'] },
+  'feature-flags':      { palette: 'aurora', sky: 'blue', brief: 'Feature flags and live changes (.project/plans/2026-12-27-agents-at-work/15 and 14 U2)', related: ['deployments', 'ab-testing', 'monitoring'] },
+  'tell-me-when':       { palette: 'lagoon', sky: 'calm', brief: 'Checks (.project/plans/2026-12-27-agents-at-work/11)', related: ['data-views', 'monitoring', 'goals'] },
+  'goals':              { palette: 'daybreak', sky: 'dawn', brief: 'Goals and experiments (.project/plans/2026-12-27-agents-at-work/08)', related: ['software-factory', 'agent-swarms', 'tell-me-when'] },
+  'tasks':              { palette: 'indigo', sky: 'blue', brief: 'Plans and saved tasks (.project/plans/2026-12-27-agents-at-work/04 and 05)', related: ['agent-swarms', 'boards', 'issues'] },
+  'ci-releases':        { palette: 'glacier', sky: 'blue', brief: 'GitHub Actions and Releases (packages/plugins/scm-github)', related: ['issues', 'deployments', 'reviews'] },
+  projects:             { palette: 'moss', sky: 'warm', brief: 'Projects and worktrees (apps/docs/content/docs/organize/projects-and-worktrees.mdx)', related: ['sessions', 'files', 'machines'] },
+  store:                { palette: 'ember', sky: 'warm', brief: 'The Store, both ways (docs extending/registries.mdx, .project/tmp/website-personas-1209/next-1230/P.md)', related: ['workflows', 'design', 'extensibility'] },
+  'your-home':          { palette: 'daybreak', sky: 'dawn', brief: 'The first screen (docs organize/customize-home.mdx)', related: ['boards', 'little-things', 'mobile'] },
+  'little-things':      { palette: 'orchid', sky: 'warm', brief: 'Small pleasures of the App (all-features-1229/SOURCE.md)', related: ['desktop', 'mobile', 'sessions'] },
   // Featured doors
   'software-factory':  { label: 'Software factory', hint: 'From an issue to production, with a say at every step', icon: 'factory', palette: 'daybreak', sky: 'dawn', brief: `${A} § Software factory`, related: ['issues', 'workflows', 'reviews', 'deployments'] },
-  why:                 { label: 'Why Happier', hint: 'Ten reasons people switch, and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
+  community:           { label: 'Community', hint: 'Bring what you made, take what you need', icon: 'team', palette: 'daybreak', sky: 'warm', href: '/community' },
+  why:                 { label: 'Why Happier', hint: 'Reasons people switch and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
 };
 
 /** Every page's identity: its catalog entry (label, hint, icon) plus its art and briefs. Featured doors carry their own. */

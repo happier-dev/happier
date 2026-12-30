@@ -1,3 +1,4 @@
+import type { ProviderUsageReadAccount } from './useProviderUsageReadAccount';
 import * as React from 'react';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -34,7 +35,7 @@ import type {
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readQualifiedConnectedAccountGroupQuotaRefusalsV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { projectQuotaRefusedUntil } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { projectQuotaRefusals } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -171,7 +172,7 @@ function projectQualifiedQuotaForLegacyUi(params: Readonly<{
 
 const refusedQuotaProjectionCache = new WeakMap<
     QualifiedConnectedAccountQuotaSnapshotV4,
-    Readonly<{ untilMs: number; projected: QualifiedConnectedAccountQuotaSnapshotV4 }>
+    Readonly<{ refusalKey: string; projected: QualifiedConnectedAccountQuotaSnapshotV4 }>
 >();
 
 /** An account that one of its pools saw refused has nothing left until its reset, whatever its last reading says. */
@@ -180,21 +181,22 @@ function projectRefusedQuota(
     groups: readonly QualifiedConnectedAccountGroupV4[],
 ): QualifiedConnectedAccountQuotaSnapshotV4 {
     const serviceKey = buildQualifiedPluginContributionKey(snapshot.ref.service);
-    const untilMs = Math.max(0, ...groups
+    const nowMs = Date.now();
+    const refusals = groups
         .filter(group => buildQualifiedPluginContributionKey(group.ref.service) === serviceKey)
         .flatMap(group => readQualifiedConnectedAccountGroupQuotaRefusalsV4(group.members))
-        .filter(refusal => refusal.accountId === snapshot.ref.accountId)
-        .map(refusal => refusal.untilMs));
-    const nowMs = Date.now();
-    if (untilMs <= nowMs) return snapshot;
+        .filter(refusal => refusal.accountId === snapshot.ref.accountId && refusal.untilMs > nowMs);
+    if (refusals.length === 0) return snapshot;
+    const refusalKey = JSON.stringify(refusals);
     const cached = refusedQuotaProjectionCache.get(snapshot);
-    if (cached?.untilMs === untilMs) return cached.projected;
-    const projected = projectQuotaRefusedUntil(snapshot, untilMs, nowMs);
-    refusedQuotaProjectionCache.set(snapshot, { untilMs, projected });
+    if (cached?.refusalKey === refusalKey) return cached.projected;
+    const projected = projectQuotaRefusals(snapshot, refusals, nowMs);
+    refusedQuotaProjectionCache.set(snapshot, { refusalKey, projected });
     return projected;
 }
 
 type QuotaSnapshotOptions = Readonly<{
+    account?: ProviderUsageReadAccount | null;
     fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy;
     /** Undefined polls all accounts and null polls none. Cached observations remain available. */
     pollAccountKey?: string | null;
@@ -216,19 +218,22 @@ export function useConnectedServiceQuotaSnapshots(
     // renders only when an entry changed while it was hidden.
     const presentation = useLayoutPresentationSignal();
     const auth = useAuth();
-    const credentials = auth.credentials;
-    const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
+    const { account } = options;
+    const usesFocusedAccount = account === undefined;
+    const accountRead = account?.read;
+    const credentials = usesFocusedAccount ? auth.credentials : accountRead?.credentials;
+    const focusedQuotasEnabled = useFeatureEnabled(usesFocusedAccount ? 'connectedServices.quotas' : null);
+    const quotasEnabled = account?.quotasEnabled ?? (usesFocusedAccount && focusedQuotasEnabled);
     const activeServer = useActiveServerSnapshot();
-    const serverFeatures = useServerFeaturesRuntimeSnapshot({
-        enabled: quotasEnabled,
-    });
+    const focusedFeatures = useServerFeaturesRuntimeSnapshot({ enabled: usesFocusedAccount && quotasEnabled });
+    const serverFeatures = account?.serverFeatures ?? focusedFeatures;
     const credentialScope =
-        quotasEnabled && credentials && activeServer.serverId
-            ? buildQualifiedQuotaCredentialScope(credentials, activeServer)
+        quotasEnabled && credentials
+            ? account?.scopeKey ?? (activeServer.serverId ? buildQualifiedQuotaCredentialScope(credentials, activeServer) : '')
             : '';
     const fetchPolicy = options.fetchPolicy ?? 'poll';
     const pollAccountKey = options.pollAccountKey;
-    const resolveAccountMode = useCredentialScopedAccountModeResolver({ credentials, credentialScope });
+    const resolveAccountMode = useCredentialScopedAccountModeResolver({ credentials, credentialScope, request: accountRead?.request });
     const assertLegacyOperationAllowed =
         useConnectedServiceLegacyOperationAdmission();
 
@@ -248,13 +253,17 @@ export function useConnectedServiceQuotaSnapshots(
     // Exact V4 refs and predecessor-server reads do not need the V4 profile inventory.
     const needsQualifiedProfiles = credentialScope !== '' && negotiation === 'advertised-v4'
         && normalizedProfiles.some(profile => profile.kind === 'legacy');
-    const qualifiedAccounts = useProfile(profile => needsQualifiedProfiles ? profile.connectedAccountsV4 : NO_QUALIFIED_ACCOUNTS,
-        needsQualifiedProfiles ? QUALIFIED_PROFILE_KEYS : NO_PROFILE_KEYS);
-    const groups = useProfile(profile => credentialScope ? profile.connectedAccountGroupsV4 : NO_GROUPS,
-        credentialScope ? GROUP_PROFILE_KEYS : NO_PROFILE_KEYS);
+    const usesFocusedInventory = usesFocusedAccount && needsQualifiedProfiles;
+    const readsFocusedGroups = usesFocusedAccount && credentialScope !== '';
+    const focusedAccounts = useProfile(profile => usesFocusedInventory ? profile.connectedAccountsV4 : NO_QUALIFIED_ACCOUNTS,
+        usesFocusedInventory ? QUALIFIED_PROFILE_KEYS : NO_PROFILE_KEYS);
+    const qualifiedAccounts = needsQualifiedProfiles ? account?.profile.connectedAccountsV4 ?? focusedAccounts : NO_QUALIFIED_ACCOUNTS;
+    const focusedGroups = useProfile(profile => readsFocusedGroups ? profile.connectedAccountGroupsV4 : NO_GROUPS,
+        readsFocusedGroups ? GROUP_PROFILE_KEYS : NO_PROFILE_KEYS);
+    const groups = account?.profile.connectedAccountGroupsV4 ?? focusedGroups;
     const publishedLoadContexts = React.useRef<ReadonlyArray<QuotaRegistration>>([]);
     const loadContexts = React.useMemo(() => {
-        if (!quotasEnabled || !credentials || !activeServer.serverId) {
+        if (!credentials || !credentialScope) {
             publishedLoadContexts.current = retainKeyedRows(publishedLoadContexts.current, [], row => row.profileKey);
             return publishedLoadContexts.current;
         }
@@ -272,6 +281,7 @@ export function useConnectedServiceQuotaSnapshots(
                     credentials,
                     credentialScope,
                     serverBasis,
+                    accountRead,
                     ref: quotaProfile.ref,
                 };
                 return [{
@@ -293,6 +303,7 @@ export function useConnectedServiceQuotaSnapshots(
                     credentials,
                     credentialScope,
                     serverBasis,
+                    accountRead,
                     ref: transport.ref,
                 };
                 return [{
@@ -317,6 +328,7 @@ export function useConnectedServiceQuotaSnapshots(
                     credentials,
                     credentialScope,
                     serverBasis,
+                    accountRead,
                     serviceId: quotaProfile.serviceId,
                     profileId: quotaProfile.profileId,
                     resolveAccountMode,
@@ -329,6 +341,7 @@ export function useConnectedServiceQuotaSnapshots(
         publishedLoadContexts.current = retainKeyedRows(publishedLoadContexts.current, incoming, row => row.profileKey);
         return publishedLoadContexts.current;
     }, [
+        accountRead,
         activeServer.generation,
         activeServer.serverId,
         credentialScope,
@@ -336,7 +349,6 @@ export function useConnectedServiceQuotaSnapshots(
         negotiation,
         normalizedProfiles,
         qualifiedAccounts,
-        quotasEnabled,
         resolveAccountMode,
     ]);
     const [version, bumpVersion] = React.useReducer((value: number) => value + 1, 0);

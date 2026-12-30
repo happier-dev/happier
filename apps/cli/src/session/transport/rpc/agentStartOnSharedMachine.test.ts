@@ -28,6 +28,15 @@ vi.mock('axios', async (importOriginal) => {
   }) };
 });
 import { dispatchRequesterSessionSpawnNewRpc } from './machineRpc';
+import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
+import { refuseStartToolServers } from '@/daemon/agentRuntime/prepareAdmittedSessionMcp';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -60,16 +69,32 @@ it.each([
   { who: 'their Agent', mode: 'plain', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
   { who: 'a connected assistant', mode: 'plain', context: { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } } },
   { who: 'the Agent of an encrypted Account', mode: 'e2ee', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
-] satisfies readonly Readonly<{ who: string; mode: 'plain' | 'e2ee'; context: ActionExecutorContext }>[])('starts a Session on a Full computer shared with a person when $who asks, without that person\'s sign-in', async ({ mode, context }) => {
+  { who: 'an Agent starting a contributed Agent that receives user MCP', mode: 'plain', delivery: 'native_extension', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
+  { who: 'an Agent starting a contributed Agent that only uses a shell bridge', mode: 'plain', delivery: 'shell_bridge', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
+] satisfies readonly Readonly<{ who: string; mode: 'plain' | 'e2ee'; delivery?: 'native_extension' | 'shell_bridge'; context: ActionExecutorContext }>[])('starts a Session on a Full computer shared with a person when $who asks, without that person\'s sign-in', async (row) => {
+  const { mode, context } = row;
+  const delivery = 'delivery' in row ? row.delivery : undefined;
   const installation = await createInstallation();
   const secret = new Uint8Array(32).fill(23);
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    provenance: mode === 'e2ee' ? { v: 1, kind: 'terminal', authority: 'account_automation' }
+      : { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const access = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' };
-  home.get.mockImplementation(async (address: string) => {
+  const notices: unknown[] = [];
+  const catalogReads: string[] = [];
+  const agentId = 'example.remote-agent/helper';
+  const toolServers = McpServerCatalogV1Schema.parse({ v: 1,
+    servers: [{ id: 'selected', name: 'guest-tools', transport: 'stdio', stdio: { command: 'guest-tools', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+    bindings: [{ id: 'guest-tools-rule', serverId: 'selected', enabled: true, target: { t: 'machine', machineId: 'alice-machine' }, createdAt: 1, updatedAt: 1 }],
+  });
+  home.get.mockImplementation(async (address: string, config?: { headers?: { Authorization?: string } }) => {
     const { pathname } = new URL(address);
     if (pathname === '/v2/account/settings') return { status: 200, data: mode === 'plain'
       ? { version: 1, content: { t: 'plain', v: { scmGitIdentity } } } : { version: 0, content: null } };
+    if (pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+      catalogReads.push(config?.headers?.Authorization ?? '');
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: toolServers } } };
+    }
     // Bob chose no default AI account for the Agent.
     if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
     if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: { v: 1, rows: [] } };
@@ -93,7 +118,7 @@ it.each([
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     if (address.endsWith('/execution-authorization')) {
       asked.push(body);
-      return { status: 200, data: { v: 1, token: 'home-proof', binding: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
+      return { status: 200, data: { v: 1, token: 'home-proof', binding: { accountId: 'bob', authentication: { kind: mode === 'e2ee' ? 'terminal' : 'account', tokenEpoch: 7 },
         custodianAccountId: 'alice', serverIdentityId: 'srv_home', machineId: 'alice-machine', installationId: 'alice-installation',
       accountEncryptionMode: mode, restrictedTarget: true,
         ...(request.envelope.v === 2 && request.envelope.machineRuntimeDemand ? { machineRuntimeDemand: request.envelope.machineRuntimeDemand } : {}),
@@ -109,6 +134,8 @@ it.each([
     const { envelope, executionAuthorization } = request;
     if (envelope.v === 1) {
       expect(envelope.startValues?.gitIdentity).toEqual(scmGitIdentity);
+      if (delivery) await refuseStartToolServers(envelope.startValues?.mcp, async notice => { notices.push(notice); });
+      expect(envelope.startValues?.mcp?.servers.every(server => !('entry' in server)) ?? true).toBe(true);
       return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId, execution } };
     }
     // Alice's computer opens the start with its own keys and finds the new Session's key, but no sign-in.
@@ -120,7 +147,7 @@ it.each([
     if (!opened) throw new Error('Expected the start this computer can open');
     births.push(opened.restrictedSessionBirth);
     expect(JSON.stringify(opened)).not.toContain(token);
-    const binding = { serverIdentityId: 'srv_home', accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
+    const binding = { serverIdentityId: 'srv_home', accountId: 'bob', authentication: { kind: mode === 'e2ee' ? 'terminal' as const : 'account' as const, tokenEpoch: 7 },
       actionId: 'session.spawn_new' as const, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: 'alice-machine' } };
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding,
       material: opened.material })?.input).toMatchObject({ creationKey: 'agent-start' });
@@ -128,18 +155,68 @@ it.each([
       executedMachineId: 'alice-machine', randomBytes, execution }).response };
   });
 
-  const result = await dispatchRequesterSessionSpawnNewRpc({ credentials: { token, encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null, credentialProvenance: 'stored_session' },
-    serverId: 'home', serverUrl: 'https://api.example.test', serverIdentityId: 'srv_home',
+  const credentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null,
+    credentialProvenance: 'stored_session' as const };
+  const server = { serverId: 'home', serverHttpBaseUrl: 'https://api.example.test' };
+  const agentTarget = { kind: 'agent' as const, identity: delivery
+    ? { pluginId: 'example.remote-agent', localId: 'helper' } : { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const input = { executionTarget: { serverId: 'home', machineId: 'alice-machine' }, creationKey: SessionCreationKeyV1Schema.parse('agent-start'),
+    directory: { kind: 'path' as const, path: '/workspace' }, agentTarget };
+  let prepared: Awaited<ReturnType<ReturnType<typeof createPrepareSessionSpawnInput>>> | undefined;
+  if (delivery) {
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: server.serverHttpBaseUrl,
+      isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+    const prepare = createPrepareSessionSpawnInput({ ...server, credentials, token, mode, sessionId: agent.sessionId,
+      ctx: null, savedSecretOperationContext: operation,
+    }, server, {
+      spawnConnectedServicesList: async () => { throw new Error('No connected-services intent'); },
+      readMachineAgentProjection: async target => {
+        expect(target).toEqual(input.executionTarget);
+        return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+          projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+            [agentId]: { id: agentId, identity: agentTarget.identity, capabilities: { tools: { delivery } } },
+          } },
+        }).projection;
+      },
+    });
+    prepared = await prepare(input, { ...context, defaultSessionId: agent.sessionId });
+  }
+  const source = mode === 'e2ee' ? {
+    machineId: 'source-machine',
+    installationId: 'source-installation',
+    privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    origin: { v: 1 as const, caller: agent, sourceTurnId: 'source-turn', callerPermissionMode: null, requestId: 'start-on-share' },
+  } : undefined;
+  const result = await dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,
+    ...(source ? { scopedSessionSource: source } : {}),
+    serverUrl: server.serverHttpBaseUrl, serverIdentityId: 'srv_home',
     // The executor has already chosen the person's own Before rules: here, none.
-    context: { ...context, actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: 'session.spawn_new', context,
-      selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort('bob') }) },
-    input: { executionTarget: { serverId: 'home', machineId: 'alice-machine' }, creationKey: 'agent-start', directory: { kind: 'path', path: '/workspace' },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } });
+    context: { ...context, ...(source ? { actionRequestId: source.origin.requestId } : {}),
+      ...(prepared ? { sessionCreationDefaults: prepared.defaults } : {}),
+      actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: 'session.spawn_new', context,
+        selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort('bob') }) },
+    input: prepared?.input ?? input });
 
+  if (delivery === 'native_extension') {
+    expect.soft(notices).toEqual([{ v: 1, items: [{ kind: 'mcp_server', name: 'guest-tools', itemId: 'selected',
+      code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] }]);
+    expect.soft(catalogReads).toEqual([`Bearer ${token}`]);
+  } else if (delivery) {
+    expect.soft(notices).toEqual([]);
+    expect.soft(catalogReads).toEqual([]);
+  }
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'bob-session-there' } });
   // The Agent isn't the person, so the person's computer asks for a start without their sign-in and sends none.
-  expect(asked).toEqual([expect.objectContaining({ startsWithoutSignIn: true })]);
+  expect(asked).toEqual([expect.objectContaining({ startsWithoutSignIn: true,
+    ...(source ? { sessionActionOrigin: source.origin, sessionActionSource: {
+      machineId: source.machineId, installationId: source.installationId,
+    }, installationProof: expect.anything() } : {}),
+  })]);
   expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toHaveProperty('sessionActionOrigin');
+  expect(sent[0]).not.toHaveProperty('installationProof');
+  expect(JSON.stringify(sent)).not.toContain('source-turn');
   expect(births).toEqual(mode === 'e2ee' ? [expect.objectContaining({ sessionDataKey: expect.any(String) })] : []);
   if (mode === 'plain') expect(JSON.stringify(sent)).not.toContain('requesterAccountContext');
   expect(JSON.stringify(sent)).not.toContain(token);

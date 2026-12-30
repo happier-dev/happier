@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import { readStoredCredentialsForServerId, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema, type AgentRuntimeDaemonServiceRequestV1, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -57,13 +58,14 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   requesterOptions?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveQualifiedConnectedAccountV4Support'>>
   & { reattachedFromDiskMarker?: true }
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'isWaitingForAccountKey' | 'isAccountKeyReceived' | 'onMachineAccessLossReceiverReady'>>
-    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'agentIsolation' | 'managedProviderOperationAuthority'
+    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'activatePurposeBindings' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
-    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse'>
+    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'additionalAccountCredentials' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
+      unassociatedDirectoryName?: string;
       /** The sign-in this installation itself holds, when that isn't the person's own. */
-      installedSignIn?: (installationId: string) => StoredCredentials;
+      installedSignIn?: (installationId: string) => StoredCredentials | Promise<StoredCredentials>;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
       /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
       pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
@@ -92,6 +94,9 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
+      additionalAccountCredentials: requesterOptions?.additionalAccountCredentials,
+      installedCredentials: requesterOptions?.credentials,
+      beforeEnvironmentProduction: requesterOptions?.beforeEnvironmentProduction,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
       ...(requesterOptions?.ordinaryAccountSession ? { accountActionCredentials, ownAccountMachine: true } : {}) }
@@ -100,19 +105,22 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
+      additionalAccountCredentials: requesterOptions?.additionalAccountCredentials,
+      installedCredentials: requesterOptions?.credentials,
+      beforeEnvironmentProduction: requesterOptions?.beforeEnvironmentProduction,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext });
   const { f, machine } = fixture;
   const signal: AbortSignal = fixture.signal;
   const runtimeController = controller ?? pluginReloadController;
-  const cwd = unassociated ? join(f.directory, 'fresh-unassociated') : fixture.cwd;
+  const cwd = unassociated ? join(f.directory, requesterOptions?.unassociatedDirectoryName ?? 'fresh-unassociated') : fixture.cwd;
   if (unassociated) await mkdir(cwd);
   await writeCredentialsTokenOnly(accountActionCredentials);
   await writeStoredCredentialsForServerId(serverId, accountActionCredentials);
   expect((await readStoredCredentialsForServerId(serverId))?.token === accountActionCredentials.token,
     'The Account Action fixture must retain its canonical Home credentials').toBe(true);
   if (requesterOptions?.ordinaryAccountSession) {
-    daemonCredentials = requesterOptions.installedSignIn?.(f.installation.installationId)
+    daemonCredentials = await requesterOptions.installedSignIn?.(f.installation.installationId)
       ?? (await readStoredCredentialsForServerId(serverId))!;
   }
   const plugin = bundledAgentId ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory,
@@ -135,7 +143,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   const retainedAgent = plugin.registry.agentRuntimesByAgentId.get(agent.id)?.sessionRunnerFactoryBinding;
   if (!retainedAgent) throw new Error(`Missing genuine retained Agent binding (${bundledAgentId ?? 'acme.project-launch/agent'}); registered: ${[...plugin.registry.agentRuntimesByAgentId.keys()].join(', ')}; diagnostics: ${JSON.stringify(plugin.registry.pluginDiagnosticsByPluginId[bundledAgentId ? `happier.agent.${bundledAgentId}` : 'acme.project-launch'])}`);
   const runner = requesterOptions?.runnerIdentity?.(f.directory)
-    ?? { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'fixture-runner' };
+    ?? { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
+      snapshotIdentity: `path:${resolve(fileURLToPath(new URL('../../../', import.meta.url)))}` };
   const sessionId = requesterOptions?.ordinaryAccountSession ? 'ordinary-native-owner' : 'project-session';
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, sessionRunnerPid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
     ...(requesterOptions?.reattachedFromDiskMarker ? { reattachedFromDiskMarker: true } : {}),
@@ -195,6 +204,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     currentMachineHost: requesterOptions?.currentMachineHost,
     runtimeActionExecute: requesterOptions?.runtimeActionExecute,
     projectProviderModelsForAccount: requesterOptions?.projectProviderModelsForAccount,
+    activatePurposeBindings: requesterOptions?.activatePurposeBindings,
     pluginChangeService: requesterOptions?.pluginChangeService,
     resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support,
     externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials,

@@ -1,5 +1,7 @@
 import { tailscaleMembershipPrograms } from './providers/tailscale/membership.js';
+import { normalizeRelayAccessCanonicalPublicServerUrl } from './normalizePublicServerUrl.js';
 import type { BuiltinAccessProviderDefinition } from './types.js';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import {
     AccessProviderSelectionV1Schema, accessProviderRefsEqualV1,
@@ -184,12 +186,15 @@ export function parseRelayAccessConfigWithValidator(
     return selection.data;
 }
 
-/** Validates selections against builtin relay-access descriptors without importing AJV. */
+/** Admits new selections against builtin relay-access descriptors without importing AJV. */
 export function parseBuiltinRelayAccessConfig(
     value: unknown,
     catalog: readonly RelayAccessProviderDescriptor[] = relayAccessProviderDescriptors,
 ): RelayAccessConfig | null {
-    return parseRelayAccessConfigWithValidator(value, catalog);
+    const selection = parseRelayAccessConfigWithValidator(value, catalog);
+    if (!selection || readBuiltinRelayAccessProviderId(selection.provider) !== 'lan') return selection;
+    const config = selection.config;
+    return isRecord(config) && normalizeRelayAccessCanonicalPublicServerUrl(config.url) !== null ? selection : null;
 }
 
 export function createBuiltinRelayAccessSelection(

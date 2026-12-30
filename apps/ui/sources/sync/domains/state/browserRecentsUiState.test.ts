@@ -1,9 +1,42 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { browserRecentsState, rememberOpenedBrowserTarget } from './browserRecentsUiState';
 import { createPersistentUiState } from './persistentUiState';
+import { getPersistenceStorage, getPersistenceStorageWebKey } from './persistenceStorage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 describe('device-local Browser recents', () => {
+    it('keeps sibling-tab recents when the first tab opens another target', async () => {
+        const tab = Object.assign(new EventTarget(), { localStorage: {} });
+        vi.stubGlobal('window', tab);
+        vi.stubGlobal('document', {});
+        const scope = { serverId: 'recents-tabs-home', accountId: 'alice' };
+        const scopeKey = serverAccountScopeKeySuffix(scope);
+        const key = `ui-state:browser-recents-v1:${scopeKey}`;
+        const first = { kind: 'externalUrl', targetId: 'first', url: 'https://example.com/first' } as const;
+        const second = { kind: 'externalUrl', targetId: 'second', url: 'https://example.com/second' } as const;
+        const third = { kind: 'externalUrl', targetId: 'third', url: 'https://example.com/third' } as const;
+        try {
+            rememberOpenedBrowserTarget(scope, first);
+            // Give the sibling its own module-local cache over the same backing storage.
+            vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: tab.localStorage }));
+            vi.resetModules();
+            const sibling = await import('./browserRecentsUiState');
+            sibling.rememberOpenedBrowserTarget(scope, second);
+
+            vi.stubGlobal('window', tab);
+            tab.dispatchEvent(Object.assign(new Event('storage'), {
+                key: getPersistenceStorageWebKey(key), storageArea: tab.localStorage,
+            }));
+            rememberOpenedBrowserTarget(scope, third);
+
+            expect(JSON.parse(getPersistenceStorage().getString(key)!)).toMatchObject([
+                { target: third }, { target: second }, { target: first },
+            ]);
+        } finally {
+            browserRecentsState.remove(scopeKey);
+        }
+    });
+
     it('restores all targets after reload, deduplicates reopening, and isolates Home/Account history', () => {
         const scope = { serverId: 'recents-persistence-home', accountId: 'alice' };
         const key = serverAccountScopeKeySuffix(scope);

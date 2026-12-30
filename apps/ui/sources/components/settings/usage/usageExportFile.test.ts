@@ -9,6 +9,7 @@ import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem
 
 describe('deliverUsageTextDocument', () => {
     afterEach(() => {
+        vi.doUnmock('expo-modules-core');
         vi.resetModules();
         vi.clearAllMocks();
         vi.unstubAllGlobals();
@@ -53,6 +54,43 @@ describe('deliverUsageTextDocument', () => {
         } finally {
             await rm(directory, { recursive: true, force: true });
         }
+    });
+
+    it.each([
+        { format: 'json', canceled: false },
+        { format: 'csv', canceled: false },
+        { format: 'csv', canceled: true },
+    ] as const)('hands $format to the Android save destination (canceled: $canceled)', async ({ format, canceled }) => {
+        const fs = createExpoFileSystemFileMock();
+        const fileName = `usage.${format}`;
+        const chunks = format === 'json' ? ['{"tokens":', '37}'] : ['day,tokens\n', '2026-12-25,37\n'];
+        const saved: { name: string; bytes: number[] | undefined }[] = [];
+        const saveFile = async (uri: string, name: string) => {
+            saved.push({ name, bytes: fs.files.get(uri) });
+            return canceled ? { canceled } : { canceled, uri: 'content://downloads/saved' };
+        };
+        const shareFile = vi.fn(async () => {});
+        vi.doMock('react-native', async () => {
+            const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+            return createReactNativeNativeMock({ platformOS: 'android' });
+        });
+        vi.doMock('expo-file-system', () => fs.module);
+        vi.doMock('expo-modules-core', async () => {
+            const actual = await import('@/dev/expoModulesCoreStub');
+            return { ...actual, requireOptionalNativeModule: (name: string) =>
+                name === 'HappierFileActions' ? { saveFile, shareFile } : actual.requireOptionalNativeModule(name) };
+        });
+        const { deliverUsageExportDocument, deliverUsageTextDocument } = await import('./usageExportFile');
+        const encoder = new TextEncoder();
+        const result = format === 'json'
+            ? await deliverUsageExportDocument({ fileName, mediaType: 'application/json', *bytes() {
+                for (const chunk of chunks) yield encoder.encode(chunk);
+            } }, { action: 'save' })
+            : await deliverUsageTextDocument({ fileName, mimeType: 'text/csv', content: chunks.join(''), action: 'save' });
+        expect(result).toEqual({ kind: canceled ? 'cancelled' : 'delivered' });
+        expect(saved).toEqual([{ name: fileName, bytes: [...encoder.encode(chunks.join(''))] }]);
+        expect(shareFile).not.toHaveBeenCalled();
+        expect(fs.files.size).toBe(0);
     });
 
     it('withholds a calendar share after captured authority retires while the OS resolves availability', async () => {

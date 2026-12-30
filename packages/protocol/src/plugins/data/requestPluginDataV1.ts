@@ -1,9 +1,13 @@
+import { PluginCollectionLogicalQueryV1Schema } from './collectionQueryWireV1.js';
+import { PluginCollectionOpaqueCursorV1Schema } from './collectionOpaqueCursorV1.js';
+import { PluginCollectionContractRefV1Schema } from './collectionContractRefV1.js';
+import { PluginCollectionSharingIdentityV1Schema, PluginCollectionSharingListRequestV1Schema } from './collectionSharingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import { PluginIdSchema } from '../pluginId.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
-import { ResourceCallerAccessV1Schema } from '../../teams/resourceGrantAccessV1.js';
+import { ResourceCallerAccessV1Schema, ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { PluginAccountStorageEntryV1Schema, type PluginAccountStorageEntryV1 } from './accountKvV1.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../json/strictJsonValue.js';
 import { PluginAccountStorageLogicalKeyV1Schema } from './accountKvValueV1.js';
@@ -11,6 +15,43 @@ import { PluginCollectionPrivatePayloadV1Schema, PluginCollectionRevisionV1Schem
 import { PluginCollectionRowIdV1Schema } from './collectionUiQueryWireV1.js';
 
 const ownRow = () => ({ collectionId: asProtocolZod(PluginContributionLocalIdSchema), rowId: PluginCollectionRowIdV1Schema });
+const collectionIdentity = () => ({ pluginId: asProtocolZod(PluginIdSchema),
+  collectionId: asProtocolZod(PluginContributionLocalIdSchema) });
+
+export const RequestPluginCollectionQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('query'), ...collectionIdentity(), query: PluginCollectionLogicalQueryV1Schema }),
+  z.strictObject({ kind: z.literal('sharedWithMe'), ...collectionIdentity(), query: z.pick(
+    PluginCollectionSharingListRequestV1Schema, { cursor: true, limit: true, sharedWithTeamId: true, query: true },
+  ) }),
+]));
+export type RequestPluginCollectionQueryV1 = z.input<typeof RequestPluginCollectionQueryV1Schema>;
+
+const collectionQueryRow = () => ({
+    rowId: PluginCollectionRowIdV1Schema,
+    revision: PluginCollectionRevisionV1Schema,
+    value: PluginCollectionPrivatePayloadV1Schema,
+    keyCopyNotAccountMade: z.optional(z.literal(true)),
+});
+
+export const RequestPluginCollectionQueryPageV1Schema = lazyZodSchema(() => z.strictObject({
+  rows: z.array(z.strictObject(collectionQueryRow())),
+  changeCursor: z.number().check(z.int(), z.nonnegative()),
+  nextCursor: z.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
+  writerContractRef: z.optional(PluginCollectionContractRefV1Schema),
+}));
+
+export const RequestPluginSharedCollectionPageV1Schema = lazyZodSchema(() => z.strictObject({
+  rows: z.array(z.strictObject({
+    ...collectionQueryRow(),
+    ownerAccountId: z.string().check(z.minLength(1)),
+    access: ResourceCallerAccessV1Schema,
+    sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
+  })),
+  changeCursor: z.optional(z.number().check(z.int(), z.nonnegative())),
+  nextCursor: z.optional(z.string()),
+  identities: z.optional(z.array(PluginCollectionSharingIdentityV1Schema)),
+}));
+
 const secretRef = z.string().check(z.minLength(1));
 const requestRowValue: z.ZodMiniType<JsonObject> = PluginCollectionPrivatePayloadV1Schema;
 /** With `ownerAccountId`: a row that somebody shared with the person. */
@@ -23,6 +64,8 @@ const readableRow = () => ({ ...ownRow(), ownerAccountId: z.optional(z.string().
 export const RequestPluginDataV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),
   kv: z.array(z.strictObject({ key: PluginAccountStorageLogicalKeyV1Schema, entry: z.nullable(PluginAccountStorageEntryV1Schema) })),
+  /** App-backed reads admitted for this invocation. */
+  queries: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
   rows: z.optional(z.array(z.strictObject({ ...readableRow(), entry: z.nullable(z.strictObject({
     revision: PluginCollectionRevisionV1Schema, value: requestRowValue,
     /** What the owner lets the person do with a shared row. */
@@ -44,6 +87,7 @@ export const RequestPluginDataNamesV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     kv: z.optional(z.array(PluginAccountStorageLogicalKeyV1Schema)),
     rows: z.optional(z.array(z.strictObject(readableRow()))),
+    queries: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
     secrets: z.optional(z.array(secretRef)),
   }),
   z.strictObject({ result: StrictJsonValueSchema }),

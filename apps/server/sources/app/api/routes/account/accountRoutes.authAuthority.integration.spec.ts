@@ -1,7 +1,6 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
-import { buildAccountStoredContentCompatibilityHttpHeadersV1 } from "@happier-dev/protocol";
 
 import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -44,8 +43,6 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
 
     afterEach(async () => {
         harness.resetEnv();
-        await db.accountEncryptionTransitionCollectionStage.deleteMany();
-        await db.accountEncryptionTransition.deleteMany();
         await db.accountSettingsSnapshot.deleteMany();
         await db.accountChange.deleteMany();
         await db.repeatKey.deleteMany();
@@ -250,67 +247,6 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             })).resolves.toEqual({ settingsVersion: 1 });
         } finally {
             await app.close();
-        }
-    });
-
-    it.each(["pat", "machine"] as const)("refuses %s credentials before an encryption migration control operation", async kind => {
-        const account = await db.account.create({
-            data: {
-                publicKey: null,
-                encryptionMode: "plain",
-            },
-            select: { id: true },
-        });
-        const machineId = kind === "machine" ? crypto.randomUUID() : null;
-        let token: string;
-        if (machineId !== null) {
-            const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
-            token = await auth.createToken(account.id, undefined, { signIn: { existing: signIn.id }, kind: "terminal", authority: "account_automation" });
-            await db.machine.create({ data: { id: machineId, accountId: account.id, signInId: signIn.id, metadata: "{}" } });
-        } else {
-            const pat = await auth.createApiToken({
-                accountId: account.id,
-                tokenId: crypto.randomUUID(),
-                label: await preparePlainAccountApiTokenLabel(account.id, "Encryption migration regression"),
-            });
-            token = pat.token;
-        }
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" });
-        const app = createTestApp();
-        await app.ready();
-
-        try {
-            const response = await app.inject({
-                method: "POST",
-                url: "/v1/account/encryption/migrate/transition/prepare",
-                headers: {
-                    authorization: `Bearer ${token}`,
-                    "content-type": "application/json",
-                    ...buildAccountStoredContentCompatibilityHttpHeadersV1({
-                        v: 1,
-                        protocolVersion: 5,
-                    }),
-                },
-                payload: {
-                    toMode: "e2ee",
-                    expectedAccountVersion: 0,
-                    expectedSigningKeyFingerprint: null,
-                    expectedContentKeyFingerprint: null,
-                },
-            });
-
-            const mode = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
-                headers: { authorization: `Bearer ${token}` }, payload: { mode: "plain" } });
-            expect.soft(mode.statusCode, mode.body).toBe(403);
-            expect.soft(mode.json()).toEqual({ error: "present_user_required" });
-            expect(response.statusCode, response.body).toBe(403);
-            expect(response.json()).toEqual({ error: "present_user_required" });
-            await expect(db.accountEncryptionTransition.count({
-                where: { accountId: account.id },
-            })).resolves.toBe(0);
-        } finally {
-            await app.close();
-            if (machineId !== null) await db.machine.delete({ where: { id: machineId } });
         }
     });
 

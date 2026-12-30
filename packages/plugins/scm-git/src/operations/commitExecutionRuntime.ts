@@ -4,7 +4,7 @@ import {
     type GitTemporaryIndexSeed,
 } from '@happier-dev/plugin-sdk/scm/git';
 
-import type { ScmCommitCreateResponse } from '@happier-dev/plugin-sdk/scm';
+import type { ScmCommitCreateResponse, ScmOperationErrorCode } from '@happier-dev/plugin-sdk/scm';
 import type { BackendCommandRunInput } from '@happier-dev/plugin-sdk/scm/backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
@@ -67,7 +67,7 @@ export async function applyPatchToIndex(input: {
     cwd: string;
     patch: string;
     env?: Record<string, string | undefined>;
-}): Promise<ScmCommitCreateResponse | null> {
+}): Promise<{ success: false; errorCode: ScmOperationErrorCode; error: string } | null> {
     const patchResult = await applyValidatedGitPatch({
         cwd: input.cwd,
         patch: input.patch,

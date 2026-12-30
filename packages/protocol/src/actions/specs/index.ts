@@ -1,3 +1,4 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { readBrowserActionInputHintFields, readComputerActionInputHintFields } from './remoteControlInputHints.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -89,11 +90,17 @@ const RUNTIME_ACTION_ORIGINAL_EXECUTION: NonNullable<RuntimeActionSpecFamily['or
 const RUNTIME_ACTION_CONFIRMATION_FACTS: NonNullable<RuntimeActionSpecFamily['confirmationFacts']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.confirmationFacts ?? {})),
 );
+const RUNTIME_ACTION_OBSERVATION_OUTPUTS: NonNullable<RuntimeActionSpecFamily['observationOutputs']> = Object.freeze(
+  Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.observationOutputs ?? {})),
+);
 const RUNTIME_ACTION_APPROVAL_POLICIES: NonNullable<RuntimeActionSpecFamily['approvalPolicies']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalPolicies ?? {})),
 );
 const RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS: NonNullable<RuntimeActionSpecFamily['approvalTechnicalInputPaths']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalTechnicalInputPaths ?? {})),
+);
+const RUNTIME_ACTION_TECHNICAL_RESULT_PATHS: NonNullable<RuntimeActionSpecFamily['technicalResultPaths']> = Object.freeze(
+  Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.technicalResultPaths ?? {})),
 );
 const RUNTIME_ACTION_APPROVAL_SUMMARIES: NonNullable<RuntimeActionSpecFamily['approvalSummaries']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalSummaries ?? {})),
@@ -219,9 +226,15 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
-    changesAccount: RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
+    changesAccount: actionId === 'localServices.launcher.start'
+      ? (input: unknown) => (() => {
+        const request = readRecord(input);
+        return request.environmentBindings !== undefined || request.testSecrets !== undefined;
+      })()
+      : RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     ...(agentMachineReach ? { agentMachineReach } : {}),
+    ...(RUNTIME_ACTION_OBSERVATION_OUTPUTS[actionId] ? { projectObservationOutput: RUNTIME_ACTION_OBSERVATION_OUTPUTS[actionId] } : {}),
     outputSchema: params.outputSchema,
     inputSchema: params.inputSchema,
     ...(isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId)
@@ -274,6 +287,7 @@ function createRuntimeActionSpecFor<
       || COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] ? { approvalPresentation: {
       summary: RUNTIME_ACTION_APPROVAL_SUMMARIES[actionId] ?? (() => null),
       ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] ? { technicalInputPaths: RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] } : {}),
+      ...(RUNTIME_ACTION_TECHNICAL_RESULT_PATHS[actionId] ? { technicalResultPaths: RUNTIME_ACTION_TECHNICAL_RESULT_PATHS[actionId] } : {}),
       ...(RUNTIME_ACTION_APPROVAL_INPUT_HINTS[actionId] ? { inputHints: RUNTIME_ACTION_APPROVAL_INPUT_HINTS[actionId] } : {}),
       ...(RUNTIME_ACTIONS_RETAINING_APPROVAL_INPUT.has(actionId) ? { retainInputOnSettlement: true as const } : {}),
       ...COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] } } : {}),

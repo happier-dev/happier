@@ -692,14 +692,15 @@ describe('executeSentryScanPage', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it('reports an unparseable body rather than an empty successful page', async () => {
+  it.each(['{', '{"detail":"not an array"}'])('preserves the request ID for unreadable scan body %s', async (bodyText) => {
     const client = {
       request: vi.fn(async () => ({
         kind: 'response' as const,
         response: {
           status: 200,
           headers: issuesListPage1.headers,
-          bodyText: '{"detail":"not an array"}',
+          bodyText,
+          requestId: 'scan-req',
         },
       })),
     } as unknown as SentryApiClientV1;
@@ -711,6 +712,7 @@ describe('executeSentryScanPage', () => {
     expect(result.failure).toEqual({
       class: 'unsupportedContract',
       code: 'sentry-response-unparseable',
+      requestId: 'scan-req',
     });
   });
 });

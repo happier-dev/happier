@@ -41,6 +41,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import { createProviderLocalInstallationReader } from '@/providers/discovery/installations';
+import { projectProviderDiscoveryCandidates } from '@/providers/discovery/project';
+import { normalizeLocalServiceScan } from '@/daemon/local/services/inventory/scanner';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -373,7 +375,7 @@ function harness(options: Readonly<{
       'probe-observation:v1:fixture-current-facts',
     ),
   }));
-  const discoveryCandidates = vi.fn(async (): Promise<readonly ProviderDiscoveryCandidateV1[]> => [{
+  const discoveryCandidate = {
     v: 1 as const,
     machineId: 'machine-a',
     contributionKey,
@@ -383,7 +385,8 @@ function harness(options: Readonly<{
     evidence: { kind: 'attributed_listener' as const },
     ownership: 'adopted' as const,
     connection: { status: 'enable_default' as const },
-  }]);
+  };
+  const discoveryCandidates = vi.fn<NonNullable<ProviderConnectionServiceDeps['discoveryCandidates']>>(async () => [discoveryCandidate]);
   const localInstallations = vi.fn<NonNullable<ProviderConnectionServiceDeps['localInstallations']>>(async () => ({ status: 'complete', installations: [{
     v: 1 as const,
     machineId: 'machine-a',
@@ -433,10 +436,12 @@ function harness(options: Readonly<{
     loadSnapshot,
     updateProviderSettings,
     collectDnsEvidence,
-    collectDnsEvidenceForConnections: async ({ connectionIds, ...request }) => new Map(
-      await Promise.all(connectionIds.map(async connectionId => [
-        connectionId, await collectDnsEvidence({ ...request, connectionId }),
-      ] as const)),
+    collectDnsEvidenceForConnections: async ({ connectionIds, onConnectionResolved, ...request }) => new Map(
+      await Promise.all(connectionIds.map(async connectionId => {
+        const evidence = await collectDnsEvidence({ ...request, connectionId });
+        onConnectionResolved(connectionId, { evidence });
+        return [connectionId, evidence] as const;
+      })),
     ),
     resolveConnection: request => resolveProviderConnectionForMachine({
       ...request,
@@ -457,7 +462,7 @@ function harness(options: Readonly<{
   });
   return {
     service, loadSnapshot, updateProviderSettings, collectDnsEvidence, runtimeSummary, compatibilitySummary,
-    acquireCompatibilityProjection, discoveryCandidates, localInstallations, refreshOnEnable,
+    acquireCompatibilityProjection, discoveryCandidate, discoveryCandidates, localInstallations, refreshOnEnable,
     startManagedProviderRuntime,
     resolveManagedPurposeBindingIntent,
     providersByContributionKey,
@@ -2140,10 +2145,8 @@ describe('provider connection service', () => {
 
   it('retains all valid discovery summaries instead of truncating at an arbitrary count', async () => {
     const h = harness();
-    const candidate = (await h.discoveryCandidates())[0];
-    if (!candidate) throw new Error('expected discovery fixture');
     h.discoveryCandidates.mockResolvedValue(Array.from({ length: 257 }, (_, index) => ({
-      ...candidate,
+      ...h.discoveryCandidate,
       normalizedEndpointUrl: `http://127.0.0.1:${10_000 + index}/`,
     })));
     await expect(h.service.describe({ machineId: 'machine-a' })).resolves.toMatchObject({
@@ -2152,6 +2155,105 @@ describe('provider connection service', () => {
     });
     const result = await h.service.describe({ machineId: 'machine-a' });
     expect(result.status === 'success' ? result.discoveryCandidates : []).toHaveLength(257);
+  });
+
+  it('connects an IPv6 listener while unrelated installation advice is pending', async () => {
+    const { OLLAMA_PROVIDER_CONTRIBUTION } = await import('@happier-dev/plugins-ollama');
+    const machineId = 'machine-a';
+    const pluginId = 'happier.provider.ollama';
+    const ollamaKey = `${pluginId}/ollama`;
+    const lookupStarted = Promise.withResolvers<void>();
+    const releaseLookup = Promise.withResolvers<void>();
+    const connectReadInstallation = Promise.withResolvers<'Connect waited for unrelated installation advice'>();
+    const describeController = new AbortController();
+    let holdInstallation = false;
+    const reader = createProviderLocalInstallationReader({
+      resolveSystemTool: async () => {
+        if (holdInstallation) {
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+        }
+        return { ok: true, command: 'local-server', args: [], source: 'system' };
+      },
+      runSystemTool: vi.fn(),
+    });
+    const h = harness({
+      localInstallations: (request) => {
+        if (holdInstallation && request.signal !== describeController.signal) {
+          connectReadInstallation.resolve('Connect waited for unrelated installation advice');
+        }
+        return reader.read(request);
+      },
+      dnsEvidence: new Map([
+        ['http://127.0.0.1:11434/', ['127.0.0.1']],
+        ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
+        ['http://[::1]:11434/', ['::1']],
+        ['http://[::1]:11434/v1', ['::1']],
+      ]),
+    });
+    const unrelated = localContribution();
+    const discovery = unrelated.definition.discovery;
+    if (!discovery) throw new Error('Expected local discovery');
+    h.providersByContributionKey.set(contributionKey, {
+      ...unrelated,
+      definition: ProviderContributionV1Schema.parse({
+        ...unrelated.definition,
+        discovery: {
+          ...discovery,
+          listener: { ...discovery.listener, defaultPorts: [1234] },
+          installedCheck: { lookupNames: ['local-server'] },
+        },
+      }),
+    });
+    h.providersByContributionKey.set(ollamaKey, {
+      provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
+      identity: { pluginId, localId: 'ollama' }, definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION),
+    });
+    const snapshot = normalizeLocalServiceScan({
+      machineId, now: 100, previous: null, workspaces: [],
+      listeners: [{ address: '::', port: 11434, protocol: 'tcp' }],
+      processes: new Map(),
+    });
+    h.discoveryCandidates.mockImplementation(({ registry, connections }) =>
+      projectProviderDiscoveryCandidates({ snapshot, registry, connections }));
+
+    const rpc = createProviderConnectionRpcAdapter(h.service);
+    const described = await rpc.describeConnections({ machineId });
+    const candidate = described.status === 'success'
+      ? described.discoveryCandidates.find((entry) => entry.contributionKey === ollamaKey)
+      : undefined;
+    if (!candidate?.candidateId) throw new Error('Expected a detected listener');
+
+    holdInstallation = true;
+    const pendingDescription = rpc.describeConnections({ machineId }, describeController.signal);
+    let connecting: ReturnType<typeof rpc.mutateConnection> | undefined;
+    try {
+      await Promise.race([
+        lookupStarted.promise,
+        pendingDescription.then(() => { throw new Error('Describe settled before starting the installation lookup'); }),
+      ]);
+      connecting = rpc.mutateConnection({
+        action: 'enableDetected', machineId, candidateId: candidate.candidateId,
+        displayName: null, savedSecretId: null,
+      });
+      const result = await Promise.race([connecting, connectReadInstallation.promise]);
+      expect(result).toMatchObject({ status: 'success', connection: { authorized: true } });
+      const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
+      expect(settings.connections[0]?.endpointOverridesByMachineId?.[machineId]).toEqual([
+        { endpointTemplateId: 'ollama-native', baseUrl: 'http://[::1]:11434/' },
+        { endpointTemplateId: 'ollama-openai-chat', baseUrl: 'http://[::1]:11434/v1' },
+        { endpointTemplateId: 'ollama-openai-responses', baseUrl: 'http://[::1]:11434/v1' },
+      ]);
+    } finally {
+      releaseLookup.resolve();
+      await Promise.all([pendingDescription, connecting]);
+    }
+    await expect(pendingDescription).resolves.toMatchObject({
+      status: 'success',
+      discoveryCandidates: [candidate],
+      localInstallationsStatus: 'complete',
+      localInstallations: [{ contributionKey, status: 'installed_not_running' }],
+    });
   });
 
   it('atomically creates, machine-overrides, and grants a revalidated detected listener', async () => {
@@ -2191,6 +2293,49 @@ describe('provider connection service', () => {
     expect(settings.machineGrants).toHaveLength(1);
     expect(settings.accountGrants).toHaveLength(0);
     expect(h.updateProviderSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('reviews and saves a named listener beside the managed default', async () => {
+    const h = harness({ dnsEvidence: new Map([['http://127.0.0.1:22434/v1', ['127.0.0.1']]]) });
+    const local = localContribution();
+    h.providersByContributionKey.set(contributionKey, { ...local,
+      definition: ProviderContributionV1Schema.parse({ ...local.definition,
+        managedRuntime: { kind: 'managed', endpointTemplateIds: ['chat'] } }),
+    });
+    const managed = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_managed', source: { kind: 'contribution', contributionKey },
+      role: 'default', displayName: 'Managed', displayNameMode: 'automatic',
+      deployment: { kind: 'managedLocal' }, revision: 1, createdAt: 1, updatedAt: 1,
+    });
+    h.setRaw({ ...h.getRaw(), providerSettingsV1: { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [managed] } });
+    const machineId = 'machine-a';
+    const snapshot = normalizeLocalServiceScan({
+      machineId, now: 100, previous: null, workspaces: [],
+      listeners: [{ pid: 42, address: '127.0.0.1', port: 22434, protocol: 'tcp' }],
+      processes: new Map([[42, { pid: 42, command: '/usr/bin/local-server' }]]),
+    });
+    h.discoveryCandidates.mockImplementation(({ registry, connections }) =>
+      projectProviderDiscoveryCandidates({ snapshot, registry, connections }));
+    const rpc = createProviderConnectionRpcAdapter(h.service);
+    const described = await rpc.describeConnections({ machineId });
+    expect(described).toMatchObject({ status: 'success',
+      discoveryCandidates: [{ connection: { status: 'requires_named_connection' } }] });
+    const candidate = described.status === 'success' ? described.discoveryCandidates[0] : undefined;
+    if (!candidate?.candidateId) throw new Error('Expected a detected listener');
+    const draft = { connectionId: ProviderConnectionIdSchema.parse('pc_named'), contributionKey,
+      displayName: 'Local listener', selectedCandidateId: candidate.candidateId };
+    const reviewed = await rpc.describeConnections({ machineId, authoringPreview: draft });
+    if (reviewed.status !== 'success' || reviewed.authoringPreview?.status !== 'resolved') {
+      throw new Error('Expected reviewed listener');
+    }
+    const { candidateId, fingerprint, revision } = reviewed.authoringPreview;
+    await expect(rpc.mutateConnection({ action: 'createContribution', machineId,
+      connectionId: draft.connectionId, contributionKey, displayName: draft.displayName,
+      savedSecretId: null, enable: true, authoringReview: { candidateId, fingerprint, revision },
+    })).resolves.toMatchObject({ status: 'success', created: true,
+      connection: { connectionId: draft.connectionId, role: 'named', deployment: { kind: 'external' } } });
+    const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
+    expect(settings.connections).toEqual([managed, expect.objectContaining({ id: draft.connectionId, role: 'named' })]);
   });
 
   it('makes the id of a detected connection when none is given, and names it in the answer', async () => {
@@ -2242,7 +2387,7 @@ describe('provider connection service', () => {
     const candidateId = createProviderDiscoveryCandidateIdV1({
       machineId: 'machine-a', contributionKey, endpointTemplateId: 'chat', normalizedEndpointUrl,
     });
-    h.discoveryCandidates.mockResolvedValue([{
+    const found: ProviderDiscoveryCandidateV1 = {
       v: 1,
       machineId: 'machine-a',
       contributionKey,
@@ -2253,7 +2398,8 @@ describe('provider connection service', () => {
       evidence: { kind: 'attributed_listener' },
       ownership: 'adopted',
       connection: { status: 'enable_default' },
-    }]);
+    };
+    h.discoveryCandidates.mockResolvedValue([found]);
 
     await expect(h.service.enableDetected({
       action: 'enableDetected', machineId: 'machine-a', connectionId: 'pc_local_shared',
@@ -2264,8 +2410,7 @@ describe('provider connection service', () => {
       .toEqual({ 'machine-a': { apiKey: sharedSecretRef } });
 
     // Found again as this connection: enabling it without naming a key keeps the one it has.
-    const [found] = await h.discoveryCandidates();
-    h.discoveryCandidates.mockResolvedValue([{ ...found!, connection: { status: 'matched', connectionId: ProviderConnectionIdSchema.parse('pc_local_shared') } }]);
+    h.discoveryCandidates.mockResolvedValue([{ ...found, connection: { status: 'matched', connectionId: ProviderConnectionIdSchema.parse('pc_local_shared') } }]);
     const again = () => h.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', connectionId: 'pc_local_shared',
       candidateId, displayName: null, savedSecretId: null });
     await expect(again()).resolves.toMatchObject({ status: 'success', authorized: true });
@@ -2373,8 +2518,14 @@ describe('provider connection service', () => {
     expect(h.updateProviderSettings).not.toHaveBeenCalled();
   });
 
-  it('starts only a declared managed Provider without consulting advisory discovery candidates', async () => {
-    const h = harness({ managedEnabled: false });
+  it('starts an installed Provider alongside an external default without changing the saved connection', async () => {
+    const external = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_external', source: { kind: 'contribution', contributionKey },
+      role: 'default', displayName: 'External', displayNameMode: 'automatic',
+      deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
+    });
+    const h = harness({ managedEnabled: false, rowBacked: true,
+      providerSettings: { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [external] } });
     const managed = localContribution();
     const withManaged = {
       ...managed,
@@ -2391,6 +2542,7 @@ describe('provider connection service', () => {
       action: 'startLocal', machineId: 'machine-a', contributionKey,
     })).resolves.toMatchObject({ status: 'success', contributionKey, phase: 'running' });
     expect(h.discoveryCandidates).not.toHaveBeenCalled();
+    expect(h.updateProviderSettings).not.toHaveBeenCalled();
     expect(h.startManagedProviderRuntime).toHaveBeenCalledOnce();
     expect(h.startManagedProviderRuntime).toHaveBeenCalledWith({
       contributionKey,
@@ -2407,6 +2559,12 @@ describe('provider connection service', () => {
     const startInput = h.startManagedProviderRuntime.mock.calls[0]?.[0];
     expect(startInput?.isAuthorizationCurrent()).toBe(true);
     await expect(startInput?.revalidateAuthorization()).resolves.toBe(true);
+
+    h.providersByContributionKey.set(contributionKey, managedContribution());
+    await expect(h.service.startLocal({
+      action: 'startLocal', machineId: 'machine-a', contributionKey,
+    })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_connection_not_found' } });
+    expect(h.startManagedProviderRuntime).toHaveBeenCalledOnce();
   });
 
   it('keeps the admitted runtime registry lease through local start revalidation', async () => {

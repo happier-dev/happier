@@ -73,6 +73,15 @@ export function classifySessionForkRpcOutcome(result: SessionForkRpcResult): Ses
     };
 }
 
+/** The owning computer refused to branch the Agent's own conversation at this message: asking again gives the same answer. */
+export function isNativeForkPointRefusal(input: Readonly<{
+    route: SessionForkOperationRoute;
+    forkPoint: SessionForkPoint;
+    errorCode: string;
+}>): boolean {
+    return input.route === 'native' && input.forkPoint.type === 'seq' && input.errorCode === 'agent_session_fork_unavailable';
+}
+
 /* -------------------------------------------------------------------------- *
  * Outcome-unknown reconciliation
  * -------------------------------------------------------------------------- */

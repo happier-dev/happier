@@ -5,6 +5,11 @@ import { StackedSeriesChart, type HappierSeries } from '@happier-dev/plugin-ui/p
 import { vitalsAreaWash } from '@/components/machines/vitals/vitalsFormat';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
+/** Whether there is a line to draw: one reading alone is not a trend. */
+export function hasServiceTrend(points: HappierSeries['points']): boolean {
+  return points.filter(point => point.y !== null).length >= 2;
+}
+
 /** The decorative trend beside a service fact. Its adjacent readout carries the value and context. */
 export const ServiceTrendChart = React.memo(function ServiceTrendChart(props: Readonly<{
   seriesId: string;
@@ -19,7 +24,7 @@ export const ServiceTrendChart = React.memo(function ServiceTrendChart(props: Re
   const { color, form = 'line', label, points, seriesId, width = 84 } = props;
   const fillOpacity = form === 'area' ? vitalsAreaWash(theme.dark) : undefined;
   const series = React.useMemo((): readonly HappierSeries[] | null => {
-    if (points.filter(point => point.y !== null).length < 2) return null;
+    if (!hasServiceTrend(points)) return null;
     return [{ id: seriesId, label, color, points, ...(fillOpacity === undefined ? {} : { fillOpacity }) }];
   }, [color, fillOpacity, label, points, seriesId]);
   if (!series) return null;

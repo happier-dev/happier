@@ -72,6 +72,57 @@ it('selects an online owned remote Machine on the Settings Home when no local da
     } finally { await screen.unmount(); scope.dispose(); await home.dispose(); }
 });
 
+it('retries the off-focus Account Settings read while the suggestion runner stays mounted', async () => {
+    const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { WorkspaceRouteBody: AccountDefaults } = await import('@/app/(app)/settings/deployments');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const runner = { v: 1, mode: 'auto', permissionMode: 'read_only' } as const;
+    const saved = { deploymentDefaultsV1: { retainPreviousDeployments: 7 }, deploySuggestionRunnerV1: runner };
+    let reads = 0;
+    let settingsAvailable = false;
+    const fixture = await serveAccountHomes({
+        homes: [
+            { key: 'target', serverUrl: 'https://deployment-defaults-retry.test', accountId: 'target-account', settings: saved },
+            { key: 'focused', serverUrl: 'https://deployment-defaults-focused.test', accountId: 'focused-account' },
+        ],
+        route: () => undefined,
+    });
+    try {
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const target = fixture.homes.target!;
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin === target.serverUrl && url.pathname === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') {
+                reads++;
+                if (!settingsAvailable) return Response.json({ error: 'settings_unavailable' }, { status: 403 });
+            }
+            return fixture.fetch(input, init);
+        });
+        router.spies.setParams({ serverId: target.id });
+        const credentials = await TokenStorage.getCredentialsForServerUrl(fixture.homes.focused!.serverUrl);
+        const screen = await renderSettingsView(<InjectedAuthProvider credentials={credentials!}><AccountDefaults /></InjectedAuthProvider>);
+        const errorCard = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'error');
+        const runnerChoice = () => screen.findAllByType(LlmTaskRunnerPicker)[0]?.props.value;
+        await vi.waitFor(() => expect(errorCard()?.props.action).toBeDefined());
+        expect(reads).toBe(1);
+        expect(screen.findAllByType(LlmTaskRunnerPicker)).toHaveLength(1);
+        expect(runnerChoice()).toBeUndefined();
+
+        await act(async () => errorCard()!.props.action!.onPress());
+        await vi.waitFor(() => expect(reads).toBe(2));
+        expect(errorCard()?.props.action).toBeDefined();
+
+        settingsAvailable = true;
+        await act(async () => errorCard()!.props.action!.onPress());
+        await vi.waitFor(() => expect(runnerChoice()).toEqual(runner));
+        expect(reads).toBe(3);
+        expect(errorCard()).toBeUndefined();
+        expect(screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')?.props.value).toBe('7');
+    } finally { standardCleanup(); await fixture.dispose(); }
+});
+
 describe('deployment defaults pages', () => {
     it.each(['plain', 'e2ee'] as const)('opens the searchable Account preference and saves through Settings Actions (%s)', async mode => {
         const pages = SETTINGS_PAGE_CATALOG.flatMap(root => root.children?.flatMap(group => group.children ?? []) ?? []);
@@ -126,10 +177,13 @@ describe('deployment defaults pages', () => {
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(priorPresentations + 1));
             // The platform modal boundary carries the real owner form.
             const readPresentedForm = () => vi.mocked(Modal.show).mock.calls.at(-1)![0].props!.form as Parameters<typeof presentActionInputForm>[0]['form'];
-            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channelId: 'health-push' }); await form.submit(); });
+            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channelId: 'builtin:expo_push' }); await form.submit(); });
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(priorPresentations + 2));
-            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channel: { channelId: 'health-push' } }); await form.submit(); });
-            await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels).toEqual([{ channelId: 'health-push' }]));
+            await act(async () => { const form = readPresentedForm(); form.replaceInput({ channel: { channelId: 'builtin:expo_push' } }); await form.submit(); });
+            await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels).toEqual([{ channelId: 'builtin:expo_push' }]));
+            // A chosen channel reads by its name, never by its id.
+            await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'deployment-defaults.alertChannels.0')!.props.title)
+                .toBe(t('settingsNotifications.push.title')));
             const addAlert = () => screen.findAllByType(Item).find(row => row.props.testID === 'deployment-defaults.alertChannels.add');
             expect(addAlert()).toBeDefined();
             await act(async () => { void addAlert()!.props.onPress(); });
@@ -138,7 +192,7 @@ describe('deployment defaults pages', () => {
                 endpoint: { kind: 'shared', audience: 'shared', id: 'slack:T1:channel:C1' } } };
             await act(async () => { const form = readPresentedForm(); form.replaceInput({ channel: secondChannel }); await form.submit(); });
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels)
-                .toEqual([{ channelId: 'health-push' }, secondChannel]));
+                .toEqual([{ channelId: 'builtin:expo_push' }, secondChannel]));
             const removeAlert = screen.findAllByType(IconButton).find(row => row.props.testID === 'deployment-defaults.alertChannels.remove.0');
             expect(removeAlert).toBeDefined();
             await act(async () => { removeAlert!.props.onPress(); });

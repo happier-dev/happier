@@ -64,7 +64,7 @@ import { createOwnerRecipientCensusBoundary } from '@/dev/testkit/harness/ownerR
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { DEFAULT_NOTIFICATIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/legacyNotifications';
-import { createDeferred, renderHook } from '@/dev/testkit';
+import { act, createDeferred, renderHook } from '@/dev/testkit';
 import { useAiLaunchProfilesWithReadState } from '@/sync/store/useAiLaunchProfiles';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -247,14 +247,16 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 describe('Profile catalog captured Account transport', () => {
-    it('reads the addressed active Profile through selection without opening the whole catalog', async () => {
+    it.each(['active', 'native'] as const)('reads an addressed %s Profile through selection without opening the whole catalog', async kind => {
         const { readSelectedProfileCatalogProfileInContext } = await import('./apiProfileCatalog');
         const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Selected Profile', createdAt: 1, updatedAt: 1 });
         const saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
         const content = { t: 'plain', v: saved };
-        transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
-            v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
-        } } };
+        if (kind === 'active') {
+            transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+                v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
+            } } };
+        }
         http.mockImplementation(async (url, init) => {
             if (new URL(String(url)).pathname === PROFILE_RECORD_READ_ROUTE_V1) {
                 expect(init?.method).toBe('POST');
@@ -266,6 +268,58 @@ describe('Profile catalog captured Account transport', () => {
         expect(await withProfileAccount(scope, undefined, context => readSelectedProfileCatalogProfileInContext(context, profile.id)))
             .toMatchObject({ id: profile.id, name: profile.name, profileRecordRevision: 2 });
         expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1]);
+    });
+
+    it.each([false, true])('cancels a shared catalog read only after its last reader leaves (%s)', async cancelBoth => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const firstCaller = new AbortController();
+        const secondCaller = new AbortController();
+        const firstAccount = await captureLazyActionAccountContext(scope.serverId, firstCaller.signal);
+        const secondAccount = await captureLazyActionAccountContext(scope.serverId, secondCaller.signal);
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        let bodySignal: AbortSignal | undefined;
+        http.mockImplementation(async (_url, init) => {
+            bodySignal = init?.signal ?? undefined;
+            const body = createDeferred<void>(bodySignal);
+            void release.promise.then(() => body.resolve());
+            if (!cancelBoth) {
+                started.resolve();
+                await body.promise;
+                return Response.json(page);
+            }
+            return new Response(new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    started.resolve();
+                    await body.promise;
+                    controller.enqueue(new TextEncoder().encode(JSON.stringify(page)));
+                    controller.close();
+                },
+            }), { headers: { 'Content-Type': 'application/json' } });
+        });
+        const first = readProfileCatalogInContext(firstAccount, firstCaller.signal);
+        const second = readProfileCatalogInContext(secondAccount, secondCaller.signal);
+        try {
+            expect(await Promise.race([started.promise.then(() => 'reading'), first, second])).toBe('reading');
+            await act(async () => {});
+            firstCaller.abort();
+            expect(await first).toMatchObject({ status: 'unavailable', reason: 'cancelled' });
+            if (cancelBoth) {
+                secondCaller.abort();
+                expect(await second).toMatchObject({ status: 'unavailable', reason: 'cancelled' });
+                expect(bodySignal?.aborted).toBe(true);
+            } else {
+                expect(bodySignal?.aborted).toBe(false);
+                release.resolve();
+                expect(await second).toMatchObject({ status: 'ready' });
+            }
+            expect(profileRequests.filter(path => path === PROFILE_ROWS_ROUTE_V1)).toHaveLength(1);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([first, second]);
+            firstAccount.dispose();
+            secondAccount.dispose();
+        }
     });
 
     it('saves an active Profile once and publishes its acknowledgement without refetching the inventory', async () => {
@@ -333,6 +387,30 @@ describe('Profile catalog captured Account transport', () => {
         } finally { release(); }
     });
 
+    it('saves a native Profile from its own row without opening the inventory first', async () => {
+        const { createUiProfileActionExecuteV1 } = await import('@/sync/ops/actions/profileActionDeps');
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Native Profile', createdAt: 1, updatedAt: 1 });
+        const saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
+        const writes: unknown[] = [];
+        http.mockImplementation(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                return Response.json({ row: { status: 'present', revision: 2, content: { t: 'plain', v: saved } }, transferControl });
+            }
+            if (path === PROFILE_RECORDS_ROUTE_V1) {
+                writes.push(JSON.parse(String(init?.body)));
+                return Response.json({ status: 'updated', revision: 3, cursor: 4, referenceGuardRevision: 4 });
+            }
+            return Response.json({ ...page, transferControl, rows: [{ id: saved.id, revision: 2, content: { t: 'plain', v: saved } }] });
+        });
+        const result = await withProfileAccount(scope, undefined, context => createUiProfileActionExecuteV1(context)({
+            actionId: 'launch_profiles.save', input: { id: profile.id, profile: { ...profile, updatedAt: 2 }, expectedRevision: 2 },
+        }, {}));
+        expect(result).toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 3 } });
+        expect(writes).toEqual([expect.objectContaining({ id: profile.id, operation: 'update', expectedRevision: 2 })]);
+        expect(profileRequests.slice(0, 2)).toEqual([PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1]);
+    });
+
     it('admits 300 Profile storage rows once at final projection disclosure', async () => {
         installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
         scope = await activateHome('warm-count');
@@ -352,7 +430,7 @@ describe('Profile catalog captured Account transport', () => {
     });
     it('settles a Profile options read for a mismatched Account instead of leaving it loading', async () => {
         const unavailableScope = { ...scope, accountId: 'another-account' };
-        getStorage().setState(state => ({ settingsScope: unavailableScope, settings: { ...state.settings, useProfiles: true } }));
+        getStorage().setState(state => ({ settingsScope: unavailableScope, settings: { ...state.settings, wrapChatCodeBlocks: true } }));
         const hook = await renderHook(() => ({
             catalog: useAiLaunchProfilesWithReadState(),
             facts: useSessionAuthoringControlFacts({ machineId: null, serverId: unavailableScope.serverId }),
@@ -948,7 +1026,7 @@ describe('Profile catalog captured Account transport', () => {
         expect(sourceRaw.secrets ?? []).toEqual([]);
         expect(getSavedSecretCatalogSnapshot(signedInScope)?.unreadableOlderSecrets).toMatchObject([]);
     });
-    it('uses the bundled Provider declaration to open a released DeepSeek Profile with its Saved Secret', async () => {
+    it('keeps a released DeepSeek Preset whole with its Saved Secret while the computer values are unknown', async () => {
         const { committed } = await openLegacySecretHome('plain', {
             secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'legacy-token' } },
             favoriteProfiles: ['deepseek'],
@@ -957,12 +1035,17 @@ describe('Profile catalog captured Account transport', () => {
         await vi.waitFor(() => expect(committed).toHaveLength(1));
         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
             source: { kind: 'personal-saved-secret', secretId: 'legacy-token' } });
-        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: [{ resourceId }],
-            catalogMutations: { providerConnections: { content: { t: 'plain', v: {
-                connections: [expect.objectContaining({ id: 'legacy-profile-deepseek',
-                    source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
-                })],
-            } }, savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] } } });
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: [{ resourceId }], catalogMutations: {} });
+        expect(await readProfileCatalogProjection(scope)).toMatchObject({ catalog: { records: [{ record: {
+            id: 'deepseek', enabled: true,
+            secretBindings: { DEEPSEEK_AUTH_TOKEN: formatSharedSavedSecretRefV1(resourceId) },
+            definition: { kind: 'legacy', profile: { defaultBackendTargetKey: 'agent:happier.agent.claude/claude',
+                environmentVariables: expect.arrayContaining([
+                    { name: 'ANTHROPIC_BASE_URL', value: '${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}' },
+                    { name: 'ANTHROPIC_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' },
+                    { name: 'ANTHROPIC_MODEL', value: '${DEEPSEEK_MODEL:-deepseek-reasoner}' },
+                ]) } },
+        } }] } });
         expect(sourceRaw.secretBindingsByProfileId).toBeUndefined();
     });
     it('converts the released Machine reach rule at Account open without reading any catalogs', async () => {

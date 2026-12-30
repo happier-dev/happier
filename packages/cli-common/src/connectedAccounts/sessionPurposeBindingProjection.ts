@@ -11,7 +11,7 @@ import type {
 
 /** Admission pointer to one exact recipient-scoped Team material row. */
 export type SessionTeamDirectMaterialOrigin = Readonly<{
-    teamId?: string;
+    teamId?: string | null;
     purpose: QualifiedConnectedAccountPurposeV1;
     resourceId: string;
     disclosedMember: QualifiedConnectedAccountRef;
@@ -19,7 +19,7 @@ export type SessionTeamDirectMaterialOrigin = Readonly<{
 
 /** Direct Team selections retain their disclosed member and resource origin. */
 export function projectTeamResourceSelectionToSessionPurposeBinding(input: Readonly<{
-  teamId?: string;
+  teamId?: string | null;
   purpose: QualifiedConnectedAccountPurposeV1;
   service: PluginContributionIdentityV1;
   selection: TeamResourceConnectedServiceSelectionV2;
@@ -46,7 +46,7 @@ export function projectTeamResourceSelectionToSessionPurposeBinding(input: Reado
       purpose,
       target: Object.freeze({ kind: 'account' as const, account: disclosedMember }),
     }),
-    origin: Object.freeze({ ...(input.teamId ? { teamId: input.teamId } : {}), purpose, resourceId: selection.resourceId, disclosedMember }),
+    origin: Object.freeze({ ...(input.teamId === undefined ? {} : { teamId: input.teamId }), purpose, resourceId: selection.resourceId, disclosedMember }),
   });
 }
 

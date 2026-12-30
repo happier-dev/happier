@@ -3,15 +3,14 @@ import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { WorkspaceFileEditSetFile } from '@happier-dev/protocol/machines/workspaceFiles';
 import { applyWorkspaceFileTextEdits } from './documentText';
 import { readLspObject, readLspRange } from './languageServerResults';
-import { LspWorkspacePathError, resolveWorkspacePath, workspaceUriToPath } from './workspaceUris';
+import { LspWorkspacePathError, resolveWorkspacePath, workspaceUriToPath, type WorkspacePathContext } from './workspaceUris';
 
 export class LspWorkspaceEditError extends Error {
     constructor(readonly code: 'invalid_request' | 'unsaved_editor_changes' | 'stale_query', readonly diskHash?: string) { super(code); }
 }
 
 /** The only LSP WorkspaceEdit → guarded filesystem operation adapter. */
-export async function normalizeWorkspaceEdit(input: Readonly<{
-    rootPath: string;
+export async function normalizeWorkspaceEdit(input: WorkspacePathContext & Readonly<{
     platform: NodeJS.Platform;
     edit: unknown;
     document(path: string): Readonly<{ text: string; version: number; unsaved: boolean }> | undefined;

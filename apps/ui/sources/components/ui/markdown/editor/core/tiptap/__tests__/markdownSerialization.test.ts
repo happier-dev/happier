@@ -52,6 +52,45 @@ describe('markdown serialization round-trip', () => {
         expect(twice).toBe(once);
     });
 
+    it('writes blank lines as blank lines, not as entities', () => {
+        const paragraph = (text?: string) => ({ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) });
+        const list = markdownToDoc('- one\n- two').content!;
+
+        expect(docToMarkdown({ type: 'doc', content: [...list, paragraph(), paragraph()] }).trimEnd()).toBe('- one\n- two');
+        const between = docToMarkdown({ type: 'doc', content: [paragraph('above'), paragraph(), paragraph(), paragraph(), paragraph('below')] });
+        expect(between).toMatch(/^above\n+below$/);
+        expect(roundTripMarkdown(between)).toBe(between);
+    });
+
+    it.each(['`````', '~~~~'])('reopens an edited example fenced with %s', (fence) => {
+        const example = '````sh\necho ready\n````\n\n```text\nready\n```';
+        const doc = markdownToDoc(`${fence}markdown\n${example}\n${fence}\n\nA note`);
+        const code = doc.content?.[0];
+        expect(code).toMatchObject({
+            type: 'codeBlock',
+            attrs: { language: 'markdown' },
+            content: [{ type: 'text', text: example }],
+        });
+        expect(doc.content).toHaveLength(2);
+        doc.content![1].content = [{ type: 'text', text: 'An updated note' }];
+        expect(markdownToDoc(docToMarkdown(doc)).content).toEqual(doc.content);
+    });
+
+    it('reopens a tilde-fenced example whose info contains backticks', () => {
+        const info = 'markdown example=`foo`';
+        const example = '```js\nconsole.log(1);\n```\n\n~~~~~\nExample output';
+        const doc = markdownToDoc(`~~~~~~${info}\n${example}\n~~~~~~\n\nOutro`);
+        expect(doc.content).toEqual([
+            expect.objectContaining({
+                type: 'codeBlock',
+                attrs: { language: info },
+                content: [{ type: 'text', text: example }],
+            }),
+            { type: 'paragraph', content: [{ type: 'text', text: 'Outro' }] },
+        ]);
+        expect(markdownToDoc(docToMarkdown(doc))).toEqual(doc);
+    });
+
     it('parses markdown into a doc node', () => {
         const doc = markdownToDoc('# Hello\n\nWorld');
         expect(doc).toMatchObject({ type: 'doc' });

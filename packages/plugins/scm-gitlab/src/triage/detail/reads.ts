@@ -21,6 +21,7 @@
  */
 
 import {
+  buildGitlabApiUrl,
   requestGitlabJson,
   requestGitlabText,
   type GitlabAuthorizedInvocation,
@@ -29,7 +30,7 @@ import {
 import { isGitlabPageWithinResource, selectGitlabNextPageUrl } from '../http/gitlabLink.js';
 import type { GitlabFailure } from '../types.js';
 import { buildGitlabEntryIdentity } from '../identity.js';
-import { readGitlabComparisonEndpoints, type GitlabComparisonEndpoints } from '../mapping/mergeRequestHead.js';
+import { isGitlabCommitOid, readGitlabComparisonEndpoints, type GitlabComparisonEndpoints } from '../mapping/mergeRequestHead.js';
 import type { GitlabComparisonFileV1 } from './contracts.js';
 
 import {
@@ -43,6 +44,7 @@ import {
   projectGitlabPipelineRollup,
   projectGitlabPipelineJobs,
   projectGitlabPipelineRows,
+  selectGitlabCurrentPipeline,
   type GitlabChangedFilesProjectionV1,
   type GitlabPageProjectionV1,
   type GitlabPipelineRollupV1,
@@ -274,23 +276,37 @@ export async function readGitlabChangesPage(
   return succeeded({ ...page.value, nextUrl: null, incomplete: 'pagination' });
 }
 
-/** Brackets each diff page with the same identity-checked metadata read. */
-export async function readGitlabComparisonMetadata(
+/** Read the MR identity and context for either a live comparison or a pinned version. */
+export async function readGitlabComparisonItem(
   route: GitlabDetailRouteInputV1,
   collisionScope: string,
   dependencies: GitlabDetailReadDependenciesV1,
-): Promise<GitlabDetailReadResultV1<GitlabComparisonEndpoints>> {
+): Promise<GitlabDetailReadResultV1<Readonly<{ row: Readonly<Record<string, unknown>>; requestId?: string }>>> {
   const result = await requestGitlabJson({ invocation: dependencies.invocation, url: buildGitlabItemUrl(route),
     fetcher: dependencies.fetcher, signal: dependencies.signal, nowMs: dependencies.nowMs });
   if (result.kind === 'failed') return failed(result.failure);
   const body = result.response.body;
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return failed(RESPONSE_SHAPE_INVALID, result.response.requestId);
-  const identity = buildGitlabEntryIdentity({ kindId: 'merge-request', origin: route.origin,
-    row: body as Readonly<Record<string, unknown>> });
+  const row = body as Readonly<Record<string, unknown>>;
+  const identity = buildGitlabEntryIdentity({ kindId: 'merge-request', origin: route.origin, row });
   if (identity.kind !== 'built' || identity.identity.collisionScope !== collisionScope
     || identity.identity.entryId !== route.iid || identity.locator.repositoryKey !== route.repositoryKey) return failed(RESPONSE_SHAPE_INVALID, result.response.requestId);
-  const endpoints = readGitlabComparisonEndpoints(body);
-  return endpoints === null ? failed({ class: 'unsupportedContract', code: 'gitlab-comparison-endpoints-unavailable' }, result.response.requestId) : succeeded(endpoints);
+  const { requestId } = result.response;
+  return succeeded({ row, ...(requestId === undefined ? {} : { requestId }) });
+}
+
+/** Bracket each live diff page with its identity-checked endpoints. */
+export async function readGitlabComparisonMetadata(
+  route: GitlabDetailRouteInputV1,
+  collisionScope: string,
+  dependencies: GitlabDetailReadDependenciesV1,
+): Promise<GitlabDetailReadResultV1<GitlabComparisonEndpoints>> {
+  const item = await readGitlabComparisonItem(route, collisionScope, dependencies);
+  if (!item.ok) return item;
+  const endpoints = readGitlabComparisonEndpoints(item.value.row);
+  return endpoints === null
+    ? failed({ class: 'unsupportedContract', code: 'gitlab-comparison-endpoints-unavailable' }, item.value.requestId)
+    : succeeded(endpoints);
 }
 
 /**
@@ -409,6 +425,31 @@ export async function readGitlabPipelineStatusesPage(
   });
 }
 
+/** Resolve the first pipeline's synthetic commit, when it may prove the observed head. */
+export async function resolveGitlabFirstPipelineSource(
+  page: GitlabDetailPageV1<GitlabProjectedPipelineRowV1>,
+  route: GitlabDetailRouteInputV1,
+  headSha: string | null,
+  dependencies: GitlabDetailReadDependenciesV1,
+): Promise<GitlabDetailPageV1<GitlabProjectedPipelineRowV1>> {
+  const newest = page.rows[0];
+  if (page.omittedRowCount !== 0 || !newest?.sha || !headSha || newest.sha === headSha || !isGitlabCommitOid(newest.sha)) return page;
+  const mergeRequestRef = `refs/merge-requests/${route.iid}`;
+  if (newest.ref !== `${mergeRequestRef}/merge` && newest.ref !== `${mergeRequestRef}/train`) return page;
+
+  const response = await requestGitlabJson({
+    ...dependencies,
+    url: buildGitlabApiUrl(route.origin, `/projects/${encodeURIComponent(route.repositoryKey)}/repository/commits/${newest.sha}`),
+  });
+  if (response.kind === 'failed') return page;
+  const commit = response.response.body as Readonly<{ id?: unknown; parent_ids?: unknown }> | null;
+  if (commit?.id !== newest.sha || !Array.isArray(commit.parent_ids) || commit.parent_ids.length !== 2) return page;
+  // GitLab's merge-to-ref makes the target or previous train tip the first parent.
+  // A squash or rebase that replaces the source head leaves the check unproven.
+  if (commit.parent_ids[1] !== headSha) return page;
+  return { ...page, rows: [{ ...newest, sourceSha: headSha }, ...page.rows.slice(1)] };
+}
+
 /**
  * Explicit Checks demand adds the newest pipeline's full per-job breakdown.
  * A failed breakdown remains unknown rather than becoming zero failing jobs.
@@ -418,24 +459,35 @@ export async function readGitlabPipelinesPage(
     route: GitlabDetailRouteInputV1;
     perPage: number;
     position: GitlabDetailPagePositionV1;
+    headSha?: string | null;
+    currentOnly?: true;
   }>,
   dependencies: GitlabDetailReadDependenciesV1,
 ): Promise<GitlabDetailReadResultV1<GitlabPipelinesReadV1>> {
   const page = await readGitlabPipelineStatusesPage(input, dependencies);
   if (!page.ok) return failed(page.failure);
 
-  const newest = page.value.rows[0];
   const unknownJobs: GitlabPipelinesReadV1['jobs'] = { rows: [], total: null, incomplete: true, projectionTruncated: false };
-  if (newest === undefined) {
-    return succeeded(Object.freeze({ ...page.value, rollup: null, rollupPipelineId: null,
-      jobs: page.value.omittedRowCount === 0 && page.value.incomplete === null
-        ? { rows: [], total: 0, incomplete: false, projectionTruncated: false } : unknownJobs,
+  if (input.position.kind === 'continued') {
+    return succeeded(Object.freeze({ ...page.value, rollup: null, rollupPipelineId: null, jobs: unknownJobs }));
+  }
+
+  const headSha = input.headSha ?? null;
+  const pipelinePage = await resolveGitlabFirstPipelineSource(page.value, input.route, headSha, dependencies);
+  const { rows, omittedRowCount, nextUrl, incomplete } = pipelinePage;
+  const hasMore = nextUrl !== null || incomplete !== null;
+  const newest = input.currentOnly
+    ? selectGitlabCurrentPipeline({ rows, omittedRowCount, hasMore }, headSha)
+    : rows[0] ?? (omittedRowCount === 0 && !hasMore ? 'empty' : null);
+  if (newest === null || newest === 'empty') {
+    return succeeded(Object.freeze({ ...pipelinePage, rollup: null, rollupPipelineId: null,
+      jobs: newest === 'empty' ? { rows: [], total: 0, incomplete: false, projectionTruncated: false } : unknownJobs,
     }));
   }
 
   const pipelineId = Number(newest.id);
   if (!Number.isSafeInteger(pipelineId) || pipelineId < 1) {
-    return succeeded(Object.freeze({ ...page.value, rollup: null, rollupPipelineId: null, jobs: unknownJobs }));
+    return succeeded(Object.freeze({ ...pipelinePage, rollup: null, rollupPipelineId: null, jobs: unknownJobs }));
   }
 
   let jobsUrl: string;
@@ -447,12 +499,12 @@ export async function readGitlabPipelinesPage(
       perPage: input.perPage,
     });
   } catch {
-    return succeeded(Object.freeze({ ...page.value, rollup: null, rollupPipelineId: null, jobs: unknownJobs }));
+    return succeeded(Object.freeze({ ...pipelinePage, rollup: null, rollupPipelineId: null, jobs: unknownJobs }));
   }
 
   const { rollup, jobs } = await readCompleteGitlabPipelineRollup(jobsUrl, dependencies);
   return succeeded(Object.freeze({
-    ...page.value,
+    ...pipelinePage,
     rollup,
     rollupPipelineId: rollup === null ? null : newest.id,
     jobs,

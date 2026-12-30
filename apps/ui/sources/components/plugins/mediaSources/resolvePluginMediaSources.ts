@@ -155,10 +155,17 @@ export function resolvePluginMediaSources({ kind, providerId, readProjection, re
     });
 }
 
+/** A pending preference and an explicit Ask both require the mounted person's consent. */
+export function requiresExternalGifConsent(
+    preference: AccountSettings['askBeforeLoadingExternalGifs'] | undefined,
+): boolean {
+    return preference !== false;
+}
+
 export async function resolveLinkedGif(
     context: PluginMediaSourceHostContext,
     expression: LinkedGifExpressionRefV1,
-    { askBeforeLoadingExternalGifs, consent }: Readonly<Pick<AccountSettings, 'askBeforeLoadingExternalGifs'> & { consent: boolean }>,
+    { askBeforeLoadingExternalGifs, consent }: Readonly<{ askBeforeLoadingExternalGifs: boolean; consent: boolean }>,
     signal?: AbortSignal,
 ): Promise<PostedGifResolution> {
     const { providerId, vendorId, label, attribution } = expression;

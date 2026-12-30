@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
+import * as React from 'react';
+import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+
+import { installAgentInputCommonModuleMocks } from '../agentInputTestHelpers';
+
+installAgentInputCommonModuleMocks();
+const { AgentInputScrollableChipRow } = await import('./AgentInputScrollableChipRow');
 
 import { attachActionBarMouseDragScroll } from './attachActionBarMouseDragScroll';
 
@@ -60,4 +67,40 @@ describe('attachActionBarMouseDragScroll', () => {
 
         cleanup();
     });
+});
+
+it('continues dragging the composer rail across a fade change and suppresses the release click', async () => {
+    const node = document.createElement('div');
+    let contentWidth = 100;
+    Object.defineProperties(node, {
+        clientWidth: { value: 100 },
+        scrollWidth: { get: () => contentWidth },
+    });
+    let tree: ReturnType<typeof create> | undefined;
+    try {
+        await act(async () => {
+            tree = create(React.createElement(AgentInputScrollableChipRow, { indicatorColor: '#888', children: null }), {
+                createNodeMock: ({ props }) => (
+                    typeof props === 'object' && props !== null && 'accessibilityRole' in props && props.accessibilityRole === 'toolbar'
+                        ? node
+                        : {}
+                ),
+            });
+        });
+        // Let the rail measure and install the real DOM drag handlers.
+        await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+        contentWidth = 400;
+        node.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 100 }));
+        await act(async () => { window.dispatchEvent(new MouseEvent('mousemove', { clientX: 70, cancelable: true })); });
+        expect(node.scrollLeft).toBe(30);
+        await act(async () => { window.dispatchEvent(new MouseEvent('mousemove', { clientX: 10, cancelable: true })); });
+        expect(node.scrollLeft).toBe(90);
+
+        window.dispatchEvent(new MouseEvent('mouseup', { clientX: 10 }));
+        const click = new MouseEvent('click', { cancelable: true });
+        node.dispatchEvent(click);
+        expect(click.defaultPrevented).toBe(true);
+    } finally {
+        await act(async () => tree?.unmount());
+    }
 });

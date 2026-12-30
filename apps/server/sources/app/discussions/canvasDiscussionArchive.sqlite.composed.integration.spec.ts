@@ -11,7 +11,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { buildDiscussionMutationRequestBodyV1, DiscussionCreateRequestV1Schema, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_DEFAULT_PAGE_SIZE_V1, DiscussionCreateRequestV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -25,6 +25,7 @@ import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMess
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposalService';
 import { commitArtifactRecipientKeyEnvelopesInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
@@ -100,6 +101,59 @@ describe('resolved canvas discussions through the authenticated route and real w
             sealArtifactKeyFor: (accountId: string) => artifactDataKey && sealForAccount(accountId, 'artifact', artifactDataKey),
             sealDiscussionKeyFor: (accountId: string) => discussionDataKey && sealForAccount(accountId, 'discussion', discussionDataKey) };
     }
+
+    it('replays a Build picture mark only for the same creator and exact root', async () => {
+        const { owner, target, message } = await createCanvasThread('plain');
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const localId = randomUUID();
+        const content = { ...message('Mark this off-center badge.'), canvasBuildPicture: {
+            v: 1 as const, number: 7, viewId: 'checkout', picture: 'built' as const, strokes: [[{ x: 0.1, y: 0.6 }]],
+        } };
+        const note = (noteId: string, authored = content) => {
+            const prepared = prepareCanvasDiscussionMutationV1({ target: { v: 1, ref: target.ref, baseRevision: target.baseRevision },
+                localId: noteId, content: authored }, target.ref.serverId);
+            if (prepared.actionId !== 'discussion.create' || !prepared.input.creationLocalId || !prepared.input.firstMessage.localId) {
+                throw new Error('Expected the Build-mark Discussion root');
+            }
+            const { anchor, creationLocalId, firstMessage, title } = prepared.input;
+            return buildDiscussionMutationRequestBodyV1({ kind: 'create', anchor, creationLocalId,
+                titleContent: { t: 'plain', v: { v: 1, title } }, firstMessage: { ...firstMessage, localId: firstMessage.localId,
+                    mentionedAccountIds: [], authoredContent: firstMessage.content, content: { t: 'plain', v: firstMessage.content } } });
+        };
+        const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const ownerToken = await token(owner.id);
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerDiscussionRoutes(app);
+        onTestFinished(() => app.close());
+        const request = note(localId);
+        const replay = { ...request, replayOnly: true as const };
+        const post = (payload: typeof request & { replayOnly?: true }, credential = ownerToken) => app.inject({
+            method: 'POST', url: '/v1/discussions', payload, headers: { authorization: `Bearer ${credential}` },
+        });
+        const firstAttempt = await post(replay);
+        expect(firstAttempt.statusCode).toBe(404);
+        expect(firstAttempt.json()).toEqual({ error: 'discussion_creation_required' });
+        const created = await post(request);
+        expect(created.statusCode).toBe(200);
+        const repeated = await post(replay);
+        expect(repeated.statusCode).toBe(200);
+        expect(repeated.json()).toEqual(created.json());
+
+        const changed = await post({ ...note(localId, { ...content, canvasBuildPicture: { ...content.canvasBuildPicture, strokes: [[{ x: 0.9, y: 0.6 }]] } }),
+            replayOnly: true });
+        expect(changed.statusCode).toBe(409);
+        expect(changed.json()).toEqual({ error: 'discussion_idempotency_conflict' });
+        for (const absent of [await post({ ...note(randomUUID()), replayOnly: true }), await post(replay, await token(other.id))]) {
+            expect(absent.statusCode).toBe(404);
+            expect(absent.json()).toEqual({ error: 'discussion_creation_required' });
+        }
+        expect(await db.discussionMessage.count({ where: { discussionId: created.json().discussion.id } })).toBe(1);
+    });
 
     it.each([['plain', 'when_addressed'], ['e2ee', 'every_message']] as const)(
         'delivers a Canvas reply to its answering parent as information with %s storage and %s policy', async (encryptionMode, answerPolicy) => {
@@ -325,6 +379,61 @@ describe('resolved canvas discussions through the authenticated route and real w
             const outside = await app.inject({ method: 'GET', url: scopedUrl, headers: { 'x-fixture-other': '1' } });
             expect(DiscussionListResponseV1Schema.parse(outside.json())).toEqual({ discussions: [], nextCursor: null });
         } finally { await app.close(); }
+    });
+
+    it('lists the newest open Canvas proposal behind ordinary replies and changes it after a decline', async () => {
+        const { owner, target, root, message } = await createCanvasThread('plain');
+        const discussionId = root.discussion.id;
+        const actor = { authentication, actorAccountId: owner.id };
+        const proposal = (text: string) => ({
+            kind: 'canvas_edit_proposal' as const, proposal: { v: 1 as const, target: { ...target, v: 1 as const },
+                operations: [{ op: 'set_text' as const, nodeId: target.nodeId, text }] },
+        });
+        async function append(content: ReturnType<typeof proposal> | ReturnType<typeof message>) {
+            const posted = await postDiscussionMessage({ ...actor, discussionId, request: {
+                localId: randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: root.firstMessage.id },
+                content: { t: 'plain', v: content },
+            } });
+            if (!posted.ok) throw new Error(posted.error);
+            return posted.value.message;
+        }
+        const earlier = await append(proposal('First adjustment'));
+        const newest = await append(proposal('Second adjustment'));
+        let reply = await append(message('I can take a look.'));
+        for (let i = 1; i < DISCUSSION_DEFAULT_PAGE_SIZE_V1; i += 1) reply = await append(message(`Review note ${i}`));
+        const tokenFor = (id: string) => auth.createToken(id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const token = await tokenFor(owner.id);
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsiderToken = await tokenFor(outsider.id);
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerDiscussionRoutes(app);
+        onTestFinished(() => app.close());
+        const get = async (url: string, credential = token) => {
+            const response = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${credential}` } });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        const history = DiscussionMessagesResponseV1Schema.parse(await get(`/v1/discussions/${discussionId}/messages`));
+        expect(history.messages).toHaveLength(DISCUSSION_DEFAULT_PAGE_SIZE_V1);
+        expect(history.messages.map(row => row.id)).not.toContain(newest.id);
+        const list = async (url: string, credential?: string) => DiscussionListResponseV1Schema.parse(await get(url, credential))
+            .discussions.find(row => row.id === discussionId);
+        const url = `/v1/discussions?anchorCanvasArtifactId=${target.ref.artifactId}&state=active`;
+        expect(await list(url)).toMatchObject({ messageSeq: reply.seq, firstMessage: { id: root.firstMessage.id },
+            newestOpenCanvasProposal: { id: newest.id, docEditProposalDispositionV1: { state: 'open' } } });
+        const decline = (messageId: string) => decideArtifactEditProposal({ ...actor, kind: 'canvas', decision: 'decline',
+            proposalRef: { kind: 'discussion', discussion: { serverId: target.ref.serverId, discussionId }, messageId } });
+        expect(await decline(newest.id)).toMatchObject({ ok: true });
+        expect(await list(url)).toMatchObject({ messageSeq: reply.seq, newestOpenCanvasProposal: { id: earlier.id } });
+        expect(await decline(earlier.id)).toMatchObject({ ok: true });
+        expect(await list(url)).toMatchObject({ messageSeq: reply.seq, newestOpenCanvasProposal: null });
+        expect(await list(url, outsiderToken)).toBeUndefined();
+        expect(await list('/v1/discussions?state=active')).toBeUndefined();
     });
 
     it('lists only archived discussions on the requested canvas and preserves the Doc active-only contract', async () => {

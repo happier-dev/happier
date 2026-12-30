@@ -30,7 +30,7 @@ it.each([
     const resource = teamCredentialResourceFixture({ id: resourceId, displayName: credentialName });
     applyTeamCredentialResource({ scope: { serverId, accountId: readable ? accountId : 'unrelated-account' },
         address: { serverId, teamId: resource.teamId }, resource, observedAt: 1 });
-    const actionId = 'teams.credentials.get';
+    const actionId = 'teams.credentials.get' as const;
     const props = { actionId, actionArgs: getActionSpec(actionId).inputSchema.parse({ resourceId }), preview: null,
         serverId, testID: 'credential-review' };
     const screen = await renderScreen(confirmation ? <ActionConfirmationReviewFacts {...props} />

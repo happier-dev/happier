@@ -153,7 +153,7 @@ async function readControlStates(
   state: MemoryAccountCollection,
   deliveries: MemoryAccountCollection,
   sessionId: string,
-): Promise<Readonly<{ chip: unknown; attention: unknown }>> {
+): Promise<Readonly<{ chip: ReturnType<typeof ComposerControlStateV1Schema.parse>; attention: ReturnType<typeof ComposerControlStateV1Schema.parse> }>> {
   const options = createTestResourceInvocationContext({
     signal: new AbortController().signal,
     context: { kind: 'session' as const, sessionId },
@@ -482,15 +482,19 @@ describe('Channels Session conversations Resource', () => {
     expect(JSON.parse(resourceText(serialized))).toEqual({
       version: 1,
       root: {
-        kind: 'group',
-        title: { key: 'plugins.channels.session.title', fallback: 'External conversations' },
-        description: { key: 'plugins.channels.session.emptyDescription', fallback: 'Conversations bound to this Session will appear here.' },
+        kind: 'list',
         children: [
-          { kind: 'status', label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: '1' },
-          { kind: 'status', label: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, value: '0' },
+          { kind: 'item', title: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, detail: '1' },
         ],
       },
     });
+
+    const unbound = await SESSION_INFO_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-unbound' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+    expect(JSON.parse(resourceText(unbound)).root).toEqual({ kind: 'stack', children: [] });
   });
 
   it('publishes only the bindings whose canonical target is exactly this Session', async () => {
@@ -529,7 +533,7 @@ describe('Channels Session conversations Resource', () => {
     expect(resourceText(serialized)).not.toContain('recipe-private');
   });
 
-  it('projects connected bots on the Session conversations resource even when no conversation is linked yet', async () => {
+  it('keeps unbound bots out of the Session conversations resource', async () => {
     const { state, deliveries } = await seedBoundSession();
 
     const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
@@ -540,11 +544,7 @@ describe('Channels Session conversations Resource', () => {
 
     expect(JSON.parse(resourceText(serialized))).toEqual({
       bindings: [],
-      connections: [expect.objectContaining({
-        connectionId: 'connection-1',
-        providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
-        deletionState: 'none',
-      })],
+      connections: [],
       attention: [],
       externalConversations: [],
     });
@@ -575,9 +575,15 @@ describe('Channels Session conversations Resource', () => {
     const states = await readControlStates(state, deliveries, 'session-a');
     expect(states.attention).toEqual({ visible: true, count: 1 });
     expect(states.chip).toEqual({ visible: false, count: 1 });
+    const info = await SESSION_INFO_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-a' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+    expect(JSON.parse(resourceText(info)).root.children[1]).toMatchObject({ detail: String(states.attention.count) });
   });
 
-  it('keeps a deliberately paused binding out of the attention chip', async () => {
+  it('keeps a deliberately paused binding out of Session Info and Composer attention', async () => {
     const state = new MemoryAccountCollection();
     const deliveries = new MemoryAccountCollection();
     await state.put(createCurrentConversationConnectionFixture({
@@ -600,6 +606,12 @@ describe('Channels Session conversations Resource', () => {
     ]);
     const states = await readControlStates(state, deliveries, 'session-a');
     expect(states.attention).toEqual({ visible: false, count: 0 });
+    const info = await SESSION_INFO_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-a' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+    expect(JSON.parse(resourceText(info)).root.children).toHaveLength(1);
   });
 
   it('projects one paused transcript frontier with the exact recovery revisions', async () => {
@@ -796,11 +808,9 @@ describe('Channels Session conversations Resource', () => {
         bindings: readonly unknown[];
       };
       expect(initial.bindings).toEqual([]);
-      // Observe + first read must share the single session-binding query instead of querying twice
-      // (plus the 1 connection query that projects connected bots for the empty-state link button).
-      const bindingQueries = stateQuerySpy.mock.calls.filter(([query]) => JSON.stringify(query).includes('session-empty'));
+      const bindingQueries = stateQuerySpy.mock.calls.filter(([query]) => query.prefix?.includes('session-empty'));
       expect(bindingQueries).toHaveLength(1);
-      expect(stateQuerySpy).toHaveBeenCalledTimes(2);
+      expect(stateQuerySpy.mock.calls.some(([query]) => query.index === CHANNEL_STATE_INDEX_ID.byKind)).toBe(false);
 
       // A genuine binding arrival invalidates the observer and is visible on the next read.
       await state.put(createCurrentConversationConnectionFixture({

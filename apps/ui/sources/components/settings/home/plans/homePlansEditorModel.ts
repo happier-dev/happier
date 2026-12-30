@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/protocol/home/governance';
 import {
   PlanSubscriberCapV1Schema,
+  type AccountLimitsV1,
   PlansConfigV1Schema,
   type PlansConfigV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -14,6 +15,7 @@ import {
   type PlanFact,
   type PlanFactId,
 } from '@/components/plans/planSurfaceCopy';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { t } from '@/text';
 import {
   formatWithCachedDateTimeFormatter,
@@ -30,10 +32,7 @@ import {
 type ReadField = HomePlansEditorReadV1['fields'][number];
 export type HomePlansChange = HomePlansEditorPreviewInputV1['changes'][number];
 /** What preview and apply take besides the revision and the date. */
-export type HomePlansChangeInput = Pick<
-  HomePlansEditorPreviewInputV1,
-  'changes' | 'resetAll'
->;
+export type HomePlansChangeInput = Pick<HomePlansEditorPreviewInputV1, 'changes'>;
 
 /** One unsaved edit of a cell: what was typed, or one of the two values that cannot be typed. */
 export type HomePlansDraftEntry =
@@ -157,7 +156,7 @@ function rowSub(id: HomePlansRowId): string {
     case 'automationRuns':
       return t('homeGovernance.plansEditor.rows.automationRuns');
     case 'cloudComputers':
-      return t('cloudComputers.countedAs');
+      return t('cloudComputers.countedAs', { size: cloudComputerSizeText('standard') });
     case 'servers':
       return t('homeGovernance.plansEditor.rows.servers');
     case 'monitors':
@@ -679,16 +678,25 @@ export function settleHomePlansDraftEntry(
       };
 }
 
-/** What the draft would send: one change per edited field in the Home's own order, and Reset all when staged. */
+/**
+ * What the draft would send: one change per moved field, in the Home's own order. A staged Reset all sends a reset for
+ * each override the page shows, never the Home's full reset: that one would also clear overrides no row shows.
+ */
 export function homePlansChangeInput(
   fields: HomePlansFields,
   draft: HomePlansDraft,
   locale: string | undefined,
 ): HomePlansChangeInput {
-  const changes = fields.ordered.flatMap(
-    (field) => resolveHomePlansCell(fields, field, draft, locale).change ?? [],
-  );
-  return draft.resetAll ? { changes, resetAll: true } : { changes };
+  return {
+    changes: fields.ordered.flatMap((field) => {
+      const cell = resolveHomePlansCell(fields, field, draft, locale);
+      return cell.state === 'pendingReset'
+        ? { path: field.path, reset: true as const }
+        : cell.state === 'edited' && cell.change
+          ? cell.change
+          : [];
+    }),
+  };
 }
 
 export type HomePlansStaged = Readonly<{
@@ -780,6 +788,7 @@ export function buildHomePlansReview(
   fields: HomePlansFields,
   draft: HomePlansDraft,
   locale: string | undefined,
+  candidate: PlansConfigV1 | null = null,
 ): HomePlansReview {
   const facts = planFacts();
   const lines = fields.ordered.flatMap((field) => {
@@ -789,10 +798,15 @@ export function buildHomePlansReview(
     const now = read.isOverridden
       ? (read.overrideValue ?? null)
       : read.protocolDefault;
-    const next =
-      cell.change && 'value' in cell.change
-        ? cell.change.value
-        : read.protocolDefault;
+    const plan = candidate?.plans.find(({ id }) => id === field.planId);
+    const limits: Partial<AccountLimitsV1> | undefined = plan?.limits;
+    // The Home's own answer once it is there (it applies its ceiling); until then, or without one, what was typed.
+    const next = candidate ? (
+      field.rowId === 'grace' ? candidate.graceDays
+        : field.rowId === 'teamSubscriberCap' ? candidate.teams?.maxActiveSubscribers ?? null
+        : field.rowId === 'subscriberCap' ? plan?.maxActiveSubscribers ?? null
+        : limits?.[facts[field.rowId].limit] ?? null
+    ) : cell.change && 'value' in cell.change ? cell.change.value : read.protocolDefault;
     return [
       {
         field,

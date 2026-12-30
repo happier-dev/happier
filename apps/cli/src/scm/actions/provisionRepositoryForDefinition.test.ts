@@ -86,7 +86,7 @@ describe('new repository for a stored definition', () => {
     const host = {
       executeScm: (actionId: Parameters<typeof executeScmActionOperation>[0]['actionId'], input: unknown) =>
         executeScmActionOperation({ actionId, input, registry, workingDirectory: root }),
-      writeFile: (input: { rootPath: string; path: string; content: string; expectedHash: string | null }) =>
+      writeFile: (input: { rootPath: string; path: string; content: string; expectedHash?: string | null | undefined }) =>
         commitGuardedFileReplace({ destPath: join(input.rootPath, input.path), expectation: input.expectedHash,
           source: { kind: 'bytes', bytes: Buffer.from(input.content, 'base64') } }),
       deleteFile: async (input: { rootPath: string; path: string; recursive: false }) => {
@@ -113,6 +113,23 @@ describe('new repository for a stored definition', () => {
       const review = await prepareRepositoryFilesPullRequest({ ...provisioned, branchName: 'export-staging',
         title: 'Export staging', files: [{ path: 'deploy/staging/compose.yaml', content: 'services: {}\n' }] }, f.host);
       expect(review.files[0]).toMatchObject({ before: null, expectedHash: null, content: 'services: {}\n' });
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
+  it('publishes the same repository on retry after the first commit failed', async () => {
+    const f = await fixture();
+    try {
+      vi.stubEnv('GIT_AUTHOR_NAME', '');
+      const failed = await provisionRepositoryForDefinition(f.input, f.host);
+      expect(failed).toMatchObject({ kind: 'partial', phase: 'commit' });
+      expect(f.created()).toBe(false);
+      expect(await readFile(join(f.checkout.rootPath, 'README.md'), 'utf8')).toBe('# application\n');
+
+      vi.stubEnv('GIT_AUTHOR_NAME', 'Provision Test');
+      const retried = await provisionRepositoryForDefinition(f.input, f.host);
+      expect(retried).toMatchObject({ kind: 'provisioned', baseBranch: 'main' });
+      expect(runScmExecutable(f.remote, 'git', ['rev-list', '--count', 'main'])).toBe('1');
+      expect(runScmExecutable(f.remote, 'git', ['show', 'main:README.md'])).toBe('# application');
     } finally { await rm(f.root, { recursive: true, force: true }); }
   });
 

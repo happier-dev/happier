@@ -81,7 +81,7 @@ const activitySourceState = vi.hoisted(() => ({
         activeServer: null,
     } as ActivityAttentionSource,
 }));
-const executePetCompanionActionSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const executePetCompanionActionSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true, result: { status: 'accepted', localId: 'reply-1' } })));
 /**
  * The host's app state, driveable. The pet's motion is gated on "is anyone looking?", so the
  * fixture has to be able to answer that question differently over time — a frozen `'active'`
@@ -325,6 +325,46 @@ describe('PetAppShellCompanionMount.native', () => {
         expect(spriteStyle.height).toBeCloseTo(149.5, 4);
     });
 
+    it('keeps the saved vertical position after a sideways drag in a short viewport', async () => {
+        const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount.native');
+        const mount = () => <PetAppShellCompanionMount />;
+        const screen = await renderScreen(mount());
+        const normalHeight = dimensionsState.height;
+        const savedY = 0.37;
+        await act(async () => {
+            petCompanionPositionState.set('mobile-app-shell', { ...PET_COMPANION_POSITION_DEFAULT, normalizedY: savedY });
+        });
+        const readPositionStyle = () =>
+            StyleSheet.flatten(screen.findByTestId('pet-app-shell-companion-root')?.props.style).transform;
+        const [, startY] = readPositionStyle();
+        try {
+            dimensionsState.height = 150;
+            await act(async () => screen.tree.update(
+                <ActivityPersonalSessionMembershipProvider enabled={false}>{mount()}</ActivityPersonalSessionMembershipProvider>,
+            ));
+            const gesture = screen.root.findByType('GestureDetector').props.gesture;
+            const start = { absoluteX: 120, absoluteY: 100, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 };
+            const release = { ...start, absoluteX: 20, translationX: -999, velocityX: -900 };
+            await act(async () => {
+                gesture.__handlers.onBegin?.(start);
+                gesture.__handlers.onUpdate?.(release);
+                gesture.__handlers.onEnd?.(release, true);
+            });
+            const saved = petCompanionPositionState.read('mobile-app-shell');
+            expect(saved?.normalizedX).toBe(0);
+            expect(saved?.normalizedY).toBe(savedY);
+
+            dimensionsState.height = normalHeight;
+            await act(async () => screen.tree.update(
+                <ActivityPersonalSessionMembershipProvider enabled={false}>{mount()}</ActivityPersonalSessionMembershipProvider>,
+            ));
+            const [, endY] = readPositionStyle();
+            expect(endY.translateY).toBeCloseTo(startY.translateY);
+        } finally {
+            dimensionsState.height = normalHeight;
+        }
+    });
+
     it('remembers normalized geometry with Settings writes Off and fires light haptics only for tap without drag', async () => {
         const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount.native');
         const screen = await renderScreen(<PetAppShellCompanionMount />);
@@ -504,13 +544,13 @@ describe('PetAppShellCompanionMount.native', () => {
         );
 
         await act(async () => {
-            invokeTestInstanceHandler(input, 'onChangeText', '  Reply from native\nwith detail  ');
+            invokeTestInstanceHandler(input, 'onChangeText', '  Reply from native with detail  ');
+            input?.props.onContentSizeChange?.({ nativeEvent: { contentSize: { width: 150, height: 47 } } });
         });
         const multilineInputStyle = StyleSheet.flatten(
             screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-pet-session')?.props.style,
         );
-        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-pet-session')?.props.numberOfLines).toBe(2);
-        expect(multilineInputStyle?.height).toBeGreaterThan(30);
+        expect(multilineInputStyle?.height).toBe(47);
         expect(multilineInputStyle?.maxHeight).toBe(multilineInputStyle?.height);
 
         const shiftEnterEvent = {
@@ -542,7 +582,7 @@ describe('PetAppShellCompanionMount.native', () => {
         expect(enterEvent.preventDefault).toHaveBeenCalled();
         expect(executePetCompanionActionSpy).toHaveBeenCalledWith(
             'session.message.send',
-            { sessionId: 'native-pet-session', message: 'Reply from native\nwith detail' },
+            { sessionId: 'native-pet-session', message: 'Reply from native with detail' },
             { defaultSessionId: 'native-pet-session', serverId: homeB },
         );
         expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-pet-session')?.props.value).toBe('');
@@ -588,13 +628,11 @@ describe('PetAppShellCompanionMount.native', () => {
         const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount.native');
 
         const screen = await renderScreen(<PetAppShellCompanionMount />);
-        await act(async () => {
-            invokeTestInstanceHandler(
-                screen.findByTestId('desktop-pet-overlay-tray-reply-action-native-close-reply-session'),
-                'onPress',
-                { stopPropagation: vi.fn() },
-            );
-        });
+        const replyId = 'desktop-pet-overlay-tray-reply-action-native-close-reply-session';
+        const dismissId = 'desktop-pet-overlay-tray-dismiss-native-close-reply-session';
+        expect(screen.findByTestId(replyId)?.props.pointerEvents).toBe('auto');
+        expect(screen.findByTestId(dismissId)?.props.pointerEvents).toBe('auto');
+        await screen.pressByTestIdAsync(replyId);
         expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-native-close-reply-session')).not.toBeNull();
 
         await act(async () => {

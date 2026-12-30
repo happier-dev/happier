@@ -1,9 +1,11 @@
 import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
+import type { Prisma } from '@prisma/client';
+import { admitsManagedTargetInTx, cancelManagedCreationInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
 import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
@@ -11,7 +13,16 @@ import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineIn
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
 export class ManagedCreationBusyError extends Error {
-    constructor() { super('session-managed-target-busy'); this.name = 'ManagedCreationBusyError'; }
+    constructor() { super(SESSION_MANAGED_TARGET_BUSY_CODE); this.name = 'ManagedCreationBusyError'; }
+}
+
+/** Call only while holding the resource lock through the containing Session write. */
+async function requireVacantManagedSessionTargetInTx(tx: Tx, managedId: string, restoringSessionId?: string): Promise<void> {
+    const incumbent = await tx.session.findFirst({
+        where: { managedCreationId: managedId, archivedAt: null, ...(restoringSessionId ? { id: { not: restoringSessionId } } : {}) },
+        select: { id: true },
+    });
+    if (incumbent) throw new ManagedCreationBusyError();
 }
 
 /** Fresh Session/Run birth binds the admitted creator or controller access to the exact guest. */
@@ -19,6 +30,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
     accountId: string;
     birth: SessionManagedCreationV1;
     executionMachineId?: string;
+    workflowRunId?: string;
     inPlace?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }> | null;
     signedCommitter?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }>;
 }>): Promise<StoredManagedMachine | false> {
@@ -43,6 +55,9 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
         || !sameManagedInput(readManagedController(resource), birth.controller)
         || resource.creationState !== 'active' || resource.allocation !== 'bound'
         || resource.archivedAt !== null) return false;
+    const admission = readManagedAdmissionState(resource.admittedInput);
+    if (input.workflowRunId !== undefined && admission.workflowRunId === input.workflowRunId
+        && admission.creationScopeRetention?.endedAt !== undefined) return false;
     if (input.inPlace !== undefined) {
         const installation = input.inPlace;
         if (!installation || resource.desired === 'delete' || resource.custodianAccountId !== installation.custodianAccountId
@@ -53,7 +68,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
         return resource;
     }
     const creator = isManagedMachineCreator(resource, input.accountId);
-    if (readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound') {
+    if (admission.acquisitionMode === 'resource-bound') {
         // Acquisition already admitted custody: a Can-use member's guest keeps the controller's Account
         // as custodian and records the member as its requester, so the birth belongs to that requester.
         if (!creator || !resource.controllerMachineId
@@ -61,9 +76,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
             || signedCommitter && (resource.controllerMachineId !== signedCommitter.machineId
                 || resource.controllerInstallationId !== signedCommitter.installationId
                 || resource.custodianAccountId !== signedCommitter.custodianAccountId)) return false;
-        if (await tx.session.findFirst({ where: { managedCreationId: resource.id, archivedAt: null }, select: { id: true } })) {
-            throw new ManagedCreationBusyError();
-        }
+        await requireVacantManagedSessionTargetInTx(tx, resource.id);
         return resource;
     }
     if (!resource.enrolledMachineId
@@ -72,7 +85,7 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
             || readManagedEnrollmentAccountId(resource) !== signedCommitter.custodianAccountId)) return false;
     // The scope choice belongs to the admitted creator's birth, never to a
     // controller recipient's broader ability to create an ordinary Session.
-    if (readManagedAdmissionState(resource.admittedInput).creationScopeRetention && !creator) return false;
+    if (admission.creationScopeRetention && !creator) return false;
     return creator || await resolveManagedMachineRoleInTx(tx, resource, input.accountId) ? resource : false;
 }
 
@@ -181,18 +194,75 @@ export async function hasOwnBrokerComputerInTx(tx: Tx, run: Readonly<{ id: strin
     return row?.admittedActionRequestId === run.id && readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined;
 }
 
+const scheduledManagedCreationRunOriginWhere = {
+    originKind: 'automation',
+    triggerId: { not: null },
+} as const satisfies Prisma.AutomationRunWhereInput;
+
+export const scheduledManagedCreationRunWhere = {
+    ...scheduledManagedCreationRunOriginWhere,
+    state: 'queued',
+    claimedByMachineId: null,
+    assignments: { none: {} },
+} as const satisfies Prisma.AutomationRunWhereInput;
+
+/** Follow the existing allocation link. This read never opens the starter's Workflow. */
+export function readScheduledManagedCreationRunInTx(tx: Pick<Tx, 'automationRun'>, row: StoredManagedMachine,
+    options?: Readonly<{ afterEnrollment?: true } | { ended: true }>) {
+    return tx.automationRun.findFirst({
+        where: {
+            ...(options && 'ended' in options ? { ...scheduledManagedCreationRunOriginWhere, finishedAt: { not: null } }
+                : options?.afterEnrollment && row.enrolledMachineId ? scheduledManagedCreationRunOriginWhere
+                : scheduledManagedCreationRunWhere),
+            id: row.admittedActionRequestId,
+            managedCreationId: row.id,
+            accountId: readManagedEnrollmentAccountId(row),
+        },
+        select: { id: true, accountId: true, automationId: true, triggerId: true, workflowCustodyState: true },
+    });
+}
+
 /** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */
 export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;
-    sessionDeleted?: true;
-}>): Promise<void> {
+    accountErasure?: boolean;
+    cancelled?: boolean;
+    onlyWorkflowBirth?: true;
+    failedBeforeStart?: boolean;
+    refusedStart?: Readonly<{ homeId: string; publisherMachineId: string }>;
+}>): Promise<true | void> {
     if (!input.managedId) return;
     // Serialize the admission write with birth and merge in any earlier controller update.
     await lockManagedCreationResourceInTx(tx, input.managedId);
     const row = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
     if (!row || row.creationState !== 'active' || row.archivedAt !== null) return;
     const { resourceBoundSessionEnded, ...admission } = readManagedAdmissionState(row.admittedInput);
+    if (input.source.kind === 'session' && input.endedAt === null && admission.acquisitionMode === 'resource-bound') {
+        await requireVacantManagedSessionTargetInTx(tx, row.id, input.source.sessionId);
+    }
     if (admission.enrollmentAccountId !== input.accountId) return;
+    const ownsWorkflowBirth = input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
+        && admission.workflowRunId === input.source.source.runId;
+    if (input.onlyWorkflowBirth && !ownsWorkflowBirth) return;
+    // The guest may report a refusal even if its attempted birth carried an incomplete controller binding.
+    // Only the allocation's exact admitted Run, enrollment Account and signed guest can end this way.
+    if (input.refusedStart && (!ownsWorkflowBirth || row.homeId !== input.refusedStart.homeId
+        || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
+    if (input.endedAt !== null && ownsWorkflowBirth) {
+        if (input.cancelled && row.enrolledMachineId === null) {
+            await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
+            return true;
+        }
+        if (input.failedBeforeStart) return;
+    }
+    if (input.endedAt !== null && input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
+        && input.source.source.runId === row.admittedActionRequestId && row.enrolledMachineId === null
+        && row.controllerMachineId !== null && row.custodianAccountId !== input.accountId
+        && admission.acquisitionMode !== 'resource-bound'
+        && await readScheduledManagedCreationRunInTx(tx, row, { ended: true })) {
+        await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
+        return;
+    }
     // A Broker's computer goes when the Run it was made for has ended.
     if (admission.privateProvisionBroker && input.source.kind === 'run' && row.enrolledMachineId !== null) {
         const machineId = row.enrolledMachineId;
@@ -208,11 +278,12 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
             accountId: input.accountId, managedCreationId: row.id, archivedAt: null },
             select: { id: true } });
     const reopen = input.source.kind === 'session' && input.endedAt === null && resourceBoundSessionEnded;
-    const endsCreationScope = !input.sessionDeleted || admission.acquisitionMode === 'resource-bound';
-    const changedScope = endsCreationScope && scope && sameManagedInput(scope.source, input.source)
+    // Account erasure owns enrolled resource disposition and preserves the resource-bound release path.
+    const changedScope = (!input.accountErasure || admission.acquisitionMode === 'resource-bound')
+        && scope && sameManagedInput(scope.source, input.source)
         && (input.endedAt === null ? scope.endedAt !== undefined : scope.endedAt === undefined)
         ? scope : undefined;
-    if (!release && !reopen && !changedScope) return;
+    if (!release && !reopen && !changedScope) return input.cancelled && ownsWorkflowBirth ? true : undefined;
     const { endedAt: _previousEnd, ...retainedScope } = changedScope ?? {};
     await tx.managedMachine.update({ where: { id: row.id }, data: {
         ...(changedScope ? { intentRevision: { increment: 1 } } : {}),
@@ -220,8 +291,14 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
             ...(changedScope ? { creationScopeRetention: { ...retainedScope,
                 ...(input.endedAt === null ? {} : { endedAt: input.endedAt }) } } : {}) },
     }, select: { id: true } });
-    if (changedScope) await invalidateManagedMachineInTx(tx, row);
-    else await publishManagedMachinePolicyChangeInTx(tx, row, [input.accountId, row.custodianAccountId]);
+    if (changedScope) {
+        await invalidateManagedMachineInTx(tx, row);
+        if (row.enrolledMachineId && row.controllerMachineId === null) {
+            const machineId = row.enrolledMachineId;
+            afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
+        }
+    } else await publishManagedMachinePolicyChangeInTx(tx, row, [input.accountId, row.custodianAccountId]);
+    if (input.cancelled && ownsWorkflowBirth) return true;
 }
 
 /** Exact non-content birth lookup shared by the public read and retention edit admission. */

@@ -318,12 +318,18 @@ export async function serveSessionTargetRelay(input: Readonly<{
     lifetime: AbortSignal;
     /** A path in a private (0700) directory; on Windows mapped to an owner-only named pipe. */
     socketPath: string;
+    /** The previous daemon may have ended without unlinking this issued address. */
+    reclaimStaleUnixSocket?: true;
     /** The one process admitted (the Session's runner), proven by the kernel; `null` until known: refuse. */
     readTrustedCallerPid(): number | null;
     /** Test seam for the peer-identity boundary (OS process adapter). */
     observePeer?: (socket: Socket) => Promise<ProcessCustodyPeerIdentity | null>;
 }>): Promise<Readonly<{ socketPath: string }>> {
-    const endpoint = createOwnerOnlyLocalEndpoint({ endpointPath: input.socketPath, windowsPipePrefix: 'happier-session-target-' });
+    const endpoint = createOwnerOnlyLocalEndpoint({
+        endpointPath: input.socketPath,
+        windowsPipePrefix: 'happier-session-target-',
+        reclaimStaleUnixSocket: input.reclaimStaleUnixSocket,
+    });
     const observePeer = input.observePeer ?? (async (socket: Socket) => {
         const windowsPid = endpoint.peerPid(socket);
         if (windowsPid !== undefined) return { pid: windowsPid, uid: null };

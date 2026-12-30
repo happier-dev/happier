@@ -1,10 +1,12 @@
 import { throwIfAborted } from '../../abortSignal.js';
+import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginActionSchemasReadResponseSchema } from '../../daemon/contributionRegistryProjection.js';
 import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors, MachineAgentInventoryUnavailableError, projectMachineAgentsDetectResponse } from '../../capabilities/machineAgentInventory.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { listAgentExecutionTargetsV1 } from '../../agents/executionTargetV1.js';
+import { canKeepBackgroundRunFromWritingV1 } from '../../plugins/contributions/agentSessionCapabilities.js';
 import type { AcpCatalogSnapshotV1 } from '../../acp/catalog/catalogRowsV1.js';
-import type { AiLaunchProfile } from '../../profiles/read.js';
+import { presetNamesAgentProgram, type AiLaunchProfile } from '../../profiles/read.js';
 import type { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import type { WorkflowTargetUnavailableDetailsV1 } from '../../workflows/workflowProgressV1.js';
@@ -12,6 +14,8 @@ import { ActionSessionAddressV1Schema } from '../sessionTargetV1.js';
 import { freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
+import { readCurrentSessionGoalItemV1 } from '../../sessions/work/state/sessionWorkStatePrimary.js';
+import { readSessionWorkStateV1FromMetadata } from '../../sessions/work/state/sessionWorkStateV1.js';
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
@@ -23,7 +27,9 @@ type MachineTarget = WorkflowMaterializationMachineTargetV1;
 export type WorkflowMaterializationHostDepsV1 = Readonly<{
   serverId?: string;
   serverIdentityId?: string;
-  readAuthorizedSession: (sessionId: string, signal?: AbortSignal) => Promise<Readonly<{ target: Readonly<{ sessionId: string }>; machineId: string }> | null>;
+  readAuthorizedSession: (sessionId: string, signal?: AbortSignal) => Promise<Readonly<{
+    target: Readonly<{ sessionId: string }>; machineId: string; metadata?: unknown;
+  }> | null>;
   isHomeEquivalent: (serverId: string) => boolean | Promise<boolean>;
   callMachineAction: (input: Readonly<{ machineId: string; method: string; request: unknown; signal?: AbortSignal }>) => Promise<unknown>;
   readRoleSelection: (roleId: string, signal?: AbortSignal) => Promise<RoleSelection>;
@@ -224,6 +230,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         const definitionIds = machine && Object.values(machine.roster.projection.agentsById)
           .some((agent) => agent.identity && listAgentExecutionTargetsV1(agent.identity).length === 0)
           ? await readDefinitionIds() : [];
+        const readOnlyAgentTargetKeys: string[] = [];
         roleSelection.availableAgentTargetKeys = machine ? Object.entries(machine.roster.projection.agentsById).flatMap(([agentId, agent]) => {
           const item = machine.inventory.items.find((candidate) => candidate.agentId === agentId);
           return agent.identity ? listAgentExecutionTargetsV1(agent.identity, definitionIds).flatMap((executionTarget) => {
@@ -231,9 +238,11 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             const available = executionTarget.definitionId === undefined
               ? item?.installed && item.platform.supported && item.dependencies.every((dependency) => dependency.installed)
               : object(machine.detachedBackends?.[key])?.available === true;
+            if (available && canKeepBackgroundRunFromWritingV1(agent.capabilities)) readOnlyAgentTargetKeys.push(key);
             return available ? [key] : [];
           }) : [];
         }) : [];
+        if (machine) roleSelection.readOnlyAgentTargetKeys = readOnlyAgentTargetKeys;
       }
       return roleSelection;
     };
@@ -304,6 +313,13 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       readUnpreparedAgent: (checked: object): string | undefined => unpreparedAgentByCheck.get(checked),
       roleSelection: typeof target.roleSelection === 'function' ? undefined : target.roleSelection,
       effects: {
+        readOriginGoal: async (sessionId) => {
+          const authorized = await readSession(sessionId);
+          throwIfAborted(target.signal);
+          const state = readSessionWorkStateV1FromMetadata(authorized?.metadata);
+          const goal = state && readCurrentSessionGoalItemV1(state.items);
+          return goal?.revision ? { id: goal.id, revision: goal.revision, conditions: goal.conditions } : null;
+        },
         readRoleSelection: async (roleId) => {
           if (roleId === undefined) return readAmbientRoleSelection();
           throwIfAborted(target.signal);
@@ -319,6 +335,14 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,
+        readSessionWorkspaceWrites: async sessionId => {
+          throwIfAborted(target.signal);
+          const metadata = (await readSession(sessionId))?.metadata;
+          const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
+          const layers = roleId ? await deps.readRoleSelection(roleId, target.signal) : undefined;
+          throwIfAborted(target.signal);
+          return readSessionWorkspaceWritesV1(metadata, layers);
+        },
         resolveSessionTarget: async (value) => {
           throwIfAborted(target.signal);
           const serverId = deps.serverIdentityId ?? deps.serverId;
@@ -332,7 +356,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           throwIfAborted(target.signal);
           return authorized ? { address: { serverId: address.data.serverId, sessionId: authorized.target.sessionId }, machineId: authorized.machineId } : null;
         },
-        resolveTargetAvailability: async (leaf, { sessionIds }) => {
+        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile, presetAlreadyAdmitted }) => {
           const unavailable = (reason: WorkflowTargetUnavailableDetailsV1['reason'],
             facts: Pick<WorkflowTargetUnavailableDetailsV1, 'agentId' | 'errorCode' | 'platformReason'> = {}): WorkflowTargetUnavailableDetailsV1 => (
             { code: 'target_unavailable', reason, ...facts }
@@ -384,10 +408,15 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             && listAgentExecutionTargetsV1(agent.identity, definitionIds).some((executionTarget) => buildBackendTargetKeyV2(executionTarget) === key));
           if (!entry) return unavailable('selection_unavailable');
           const [agentId, agent] = entry;
+          if (!selectionAlreadyAdmitted && leaf.kind === 'step' && leaf.executionTarget.kind === 'detached_run'
+            && (selection.workspaceWrites === 'deny' || selection.permissionMode === 'read-only')) {
+            if (!canKeepBackgroundRunFromWritingV1(agent.capabilities)) return { code: 'role_policy_unenforceable' };
+          }
           if (leaf.executionTarget.kind === 'session' && agent.capabilities?.sessions?.open.includes('create') !== true) {
             return unavailable('session_creation_unavailable', { agentId });
           }
-          const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined);
+          const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined
+            && !presetAlreadyAdmitted && !presetNamesAgentProgram(launchProfile, agent.catalogAgentId ?? agentId));
           const needsDetached = leaf.executionTarget.kind !== 'session';
           const readiness = await observeTargetReadiness(roster, agentId, needsAgentProbe, needsDetached);
           const detachedFacts = readiness.detached?.detachedFacts ?? null;

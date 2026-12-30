@@ -80,6 +80,7 @@ export function createCurrentAccountMaterialReader(params: Readonly<{
 export function createSessionListOwnerContentReader(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string | null;
+    retainStoredOwnerMetadata?: boolean;
 }>) {
     let identity: AccountEncryptionIdentity | undefined;
     let readMaterial: ReturnType<typeof createCurrentAccountMaterialReader> | undefined;
@@ -103,7 +104,7 @@ export function createSessionListOwnerContentReader(params: Readonly<{
         openMetadata = undefined;
     };
     const openCurrentMetadata = (material: AccountScopedContentCryptoMaterial, ciphertext: string) =>
-        (openMetadata ??= createSessionOwnerMetadataResultOpenerV1(material))(ciphertext);
+        (openMetadata ??= createSessionOwnerMetadataResultOpenerV1(material))(ciphertext, params.retainStoredOwnerMetadata);
     return {
         setCurrentness: syncCurrentness,
         disposeHistory,
@@ -139,7 +140,7 @@ export function createSessionListOwnerContentReader(params: Readonly<{
             const opened = await history.open({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, mode: 'e2ee',
                 content: { t: 'encrypted', c: ciphertext } }, predecessorHistory => {
                 const result = predecessorHistory
-                    ? createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory)(ciphertext) : current;
+                    ? createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory)(ciphertext, params.retainStoredOwnerMetadata) : current;
                 return { status: result.ok || result.reason !== 'invalid_ciphertext' ? 'settled' : 'unavailable', result };
             });
             if (captured === identity) preparedMetadata.set(ciphertext, opened.result);

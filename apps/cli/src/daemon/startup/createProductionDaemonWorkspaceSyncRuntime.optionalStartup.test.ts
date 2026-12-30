@@ -122,7 +122,7 @@ describe('optional Workspace Sync startup', () => {
       const readsKeptLink = () => post.mock.calls.some(([url]) => url.endsWith('/list'));
       if (homeIdentity === 'told later') {
         const started = await composition;
-        await started.workspaceSync.controller.flush('retained').catch(() => undefined);
+        await acquiring;
         expect(readsKeptLink()).toBe(false);
         started.adoptHomeServerIdentityId('home');
         await vi.waitFor(() => expect(readsKeptLink()).toBe(true));
@@ -144,7 +144,7 @@ describe('optional Workspace Sync startup', () => {
       expect(stopped).toBe(false);
       releaseArtifact();
       await Promise.all([stopping, transfer]);
-      expect(transferOutcome).toMatchObject({ code: 'relationship_not_ready' });
+      expect(transferOutcome).toMatchObject({ code: 'engine_unavailable' });
       expect(preparedNative).toBe(false);
       expect(runtime.readProcessRoots()).toEqual([]);
       expect(observations.at(-1)?.engine).toEqual({ state: 'unavailable', errorCode: 'engine_unavailable' });

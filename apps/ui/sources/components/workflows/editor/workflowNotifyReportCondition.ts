@@ -1,5 +1,5 @@
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
-import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { isWorkflowSeriesCondition, type WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import {
     findWorkflowBlock,
@@ -69,7 +69,8 @@ function canonicalReportCondition(draft: WorkflowEditorDraft, block: WorkflowAct
     return { kind: 'compare', operator: 'neq', left: message, right: { kind: 'literal', value: '' } };
 }
 
-export function readWorkflowNotifyReportOffer(draft: WorkflowEditorDraft, block: WorkflowActionLeafV1): WorkflowNotifyReportOffer {
+export function readWorkflowNotifyReportOffer(draft: WorkflowEditorDraft, block: WorkflowActionLeafV1): WorkflowNotifyReportOffer | null {
+    if (isWorkflowSeriesCondition(block.onlyWhen)) return null;
     const canonical = canonicalReportCondition(draft, block);
     const on = conjuncts(block.onlyWhen).some(part => isReportConjunct(draft, block.id, part));
     return { on, canonical, available: on || canonical !== null };
@@ -82,6 +83,7 @@ export function readWorkflowNotifyReportOffer(draft: WorkflowEditorDraft, block:
 export function setWorkflowNotifyReportOffer(draft: WorkflowEditorDraft, block: WorkflowActionLeafV1, enabled: boolean): WorkflowCondition | undefined {
     const condition = block.onlyWhen;
     const offer = readWorkflowNotifyReportOffer(draft, block);
+    if (offer === null) return condition;
     if (enabled) {
         if (offer.on || offer.canonical === null) return condition;
         return condition === undefined ? offer.canonical : { kind: 'all', conditions: [condition, offer.canonical] };

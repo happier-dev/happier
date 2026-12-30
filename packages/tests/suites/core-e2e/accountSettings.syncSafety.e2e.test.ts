@@ -1,6 +1,10 @@
+import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } from '@happier-dev/protocol/account/settings/accountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterAll, describe, expect, it } from 'vitest';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 
 import {
   AccountSettingsV2GetResponseSchema,
@@ -9,8 +13,14 @@ import {
   sealAccountScopedBlobCiphertext,
   type AccountSettingsStoredContentEnvelope,
 } from '@happier-dev/protocol';
+import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { AnalyticsIngestBatchV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
 import {
   readEncryptedAccountSettingsV2,
   readEncryptedAccountSettingsV2OrEmpty,
@@ -73,6 +83,7 @@ async function postSettings(params: Readonly<{
     headers: {
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
     },
     body: JSON.stringify({
       expectedVersion: params.expectedVersion,
@@ -87,10 +98,121 @@ async function postSettings(params: Readonly<{
 describe('core e2e: account settings sync safety', () => {
   let server: StartedServer | null = null;
 
-  afterAll(async () => {
+  afterEach(async () => {
     await server?.stop().catch(() => {});
     server = null;
   }, 60_000);
+
+  it('stops first-tab analytics HTTP delivery after a second signed tab saves an opt-out on Home', async ({ onTestFinished }) => {
+    const requests: { method: string | undefined; url: string | undefined; body: string }[] = [];
+    const receiver = createServer(async (request, response) => {
+      request.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      requests.push({ method: request.method, url: request.url, body });
+      response.writeHead(204).end();
+    });
+    receiver.listen(0, '127.0.0.1');
+    await once(receiver, 'listening');
+    onTestFinished(async () => {
+      receiver.closeAllConnections();
+      await new Promise<void>((resolve, reject) => receiver.close(error => error ? reject(error) : resolve()));
+    });
+    const address = receiver.address();
+    if (!address || typeof address === 'string') throw new Error('Missing analytics receiver address');
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_ANALYTICS_URL', `http://127.0.0.1:${address.port}/events`);
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_ANALYTICS_KEY', 'pub_test');
+    vi.stubEnv('EXPO_PUBLIC_POSTHOG_KEY', '');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+
+    function receivedScreens() {
+      return requests.splice(0).flatMap(({ method, url, body }) => {
+        expect(method).toBe('POST');
+        expect(url).toBe('/events');
+        return AnalyticsIngestBatchV1Schema.parse(JSON.parse(body)).events
+          .filter(event => event.name === '$screen')
+          .map(event => event.properties?.$screen_name);
+      });
+    }
+
+    const home = await startServerLight({
+      testDir: run.testDir('account-settings-analytics-second-tab'),
+      dbProvider: 'sqlite',
+      extraEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+      },
+    });
+    server = home;
+    const firstTab = await createTestAuth(home.baseUrl, { allowPlain: true });
+    const secondTab = await createTestAccountRecoveryAuth(home.baseUrl, firstTab, 'ed25519', undefined, { requireExistingAccount: true });
+    expect(secondTab.token).not.toBe(firstTab.token);
+    const settings = { schemaVersion: 2, analyticsOptOut: false };
+    const initial = await fetchSettings(home.baseUrl, firstTab.token);
+    const seeded = await postSettings({
+      baseUrl: home.baseUrl,
+      token: firstTab.token,
+      expectedVersion: initial.version,
+      content: { t: 'plain', v: settings },
+    });
+    if (!seeded.success) throw new Error(`Could not seed first-tab settings (${seeded.error})`);
+
+    const { allowRealActionServerSocketBoundary, connectUiActionClient, projectSetupStorage } = await import('@happier-tests/ui-action-client');
+    const { apiSocket } = await import('../../../../apps/ui/sources/sync/api/session/apiSocket');
+    const { hasPushedSelfContainedAccountSettingsCursor } = await import('../../../../apps/ui/sources/sync/engine/socket/kvUpdateDispatcher');
+    const { tracking: loadedTracking } = await import('../../../../apps/ui/sources/track');
+    if (!loadedTracking) throw new Error('The first tab did not initialize analytics');
+    const tracking = loadedTracking;
+    const socketBoundary = allowRealActionServerSocketBoundary(home.baseUrl);
+    onTestFinished(() => socketBoundary.dispose());
+    const credentials = { token: firstTab.token };
+    const ui = await connectUiActionClient({ serverUrl: home.baseUrl, credentials, withAccountLifecycle: false });
+    onTestFinished(() => ui.close());
+    await vi.waitFor(() => {
+      expect(apiSocket.getSocketId()).not.toBe('');
+      expect(tracking.isConsentAllowed()).toBe(true);
+    });
+    tracking.screen('before opt-out');
+    await tracking.flush();
+    expect(receivedScreens()).toContain('before opt-out');
+    tracking.screen('queued before opt-out');
+
+    const pushes = new Map<number, number>();
+    const offUpdate = apiSocket.onMessage('update', (message: unknown) => {
+      const update = UpdateContainerSchema.safeParse(message);
+      if (!update.success || update.data.body.t !== 'update-account' || !update.data.body.settingsV2) return;
+      const pushed = AccountSettingsV2GetResponseSchema.safeParse(update.data.body.settingsV2);
+      if (pushed.success) pushes.set(pushed.data.version, update.data.seq);
+    });
+    onTestFinished(offUpdate);
+
+    async function setFromSecondTab(analyticsOptOut: boolean, version: number) {
+      const written = await postSettings({
+        baseUrl: home.baseUrl,
+        token: secondTab.token,
+        expectedVersion: version,
+        content: { t: 'plain', v: { ...settings, analyticsOptOut } },
+      });
+      if (!written.success) throw new Error(`Could not save second-tab settings (${written.error})`);
+      await vi.waitFor(() => {
+        expect(hasPushedSelfContainedAccountSettingsCursor(credentials, pushes.get(written.version) ?? 0, written.version)).toBe(true);
+        expect(projectSetupStorage.getState().settings.analyticsOptOut).toBe(analyticsOptOut);
+        expect(tracking.isConsentAllowed()).toBe(!analyticsOptOut);
+      }, { timeout: 15_000 });
+      return written.version;
+    }
+
+    const optedOutVersion = await setFromSecondTab(true, seeded.version);
+    tracking.screen('after opt-out');
+    await tracking.flush();
+    expect(requests).toEqual([]);
+
+    await setFromSecondTab(false, optedOutVersion);
+    tracking.screen('after opt-in');
+    await tracking.flush();
+    expect(receivedScreens()).toEqual(['after opt-in']);
+  }, 240_000);
 
   it('converges sparse pending writes through v2 CAS without dropping unrelated raw fields', async () => {
     const testDir = run.testDir(`account-settings-sync-safety-${randomUUID()}`);
@@ -172,7 +294,11 @@ describe('core e2e: account settings sync safety', () => {
     const testDir = run.testDir(`account-settings-encrypted-testkit-${randomUUID()}`);
     server = await startServerLight({ testDir });
     const auth = await createTestAuth(server.baseUrl);
-    const material = { type: 'legacy' as const, secret: accountSettingsSecret };
+    const material = {
+      type: 'legacy' as const,
+      secret: auth.accountSigningSeed,
+      contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed),
+    };
 
     const initial = await fetchSettings(server.baseUrl, auth.token);
     const empty = await readEncryptedAccountSettingsV2OrEmpty({
@@ -181,16 +307,16 @@ describe('core e2e: account settings sync safety', () => {
       material,
     });
     expect(empty.settingsVersion).toBe(initial.version);
-    expect(empty.settings).toMatchObject({ schemaVersion: 2 });
-    expect(empty.settings.providerSettingsV1).toBeUndefined();
+    expect(empty.settings.schemaVersion).toBe(ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION);
+    expect(empty.rawSettings).toEqual({});
 
     await upsertEncryptedAccountSettingsV2({
       baseUrl: server.baseUrl,
       token: auth.token,
       material,
       settings: {
-        schemaVersion: 2,
-        providerSettingsV1: { marker: 'before' },
+        schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
+        scmIncludeCoAuthoredBy: true,
         unknownFutureKey: { preserved: true },
       },
     });
@@ -203,7 +329,7 @@ describe('core e2e: account settings sync safety', () => {
       token: auth.token,
       material,
     });
-    expect(seeded.settings.providerSettingsV1).toEqual({ marker: 'before' });
+    expect(seeded.settings.scmIncludeCoAuthoredBy).toBe(true);
 
     const nextVersion = await upsertEncryptedAccountSettingsV2({
       baseUrl: server.baseUrl,
@@ -211,8 +337,8 @@ describe('core e2e: account settings sync safety', () => {
       material,
       expectedVersion: seeded.settingsVersion,
       settings: {
-        ...seeded.settings,
-        providerSettingsV1: { marker: 'after' },
+        ...seeded.rawSettings,
+        scmIncludeCoAuthoredBy: false,
       },
     });
     expect(nextVersion).toBe(seeded.settingsVersion + 1);
@@ -222,12 +348,12 @@ describe('core e2e: account settings sync safety', () => {
       token: auth.token,
       material,
     });
-    expect(updated.settings.providerSettingsV1).toEqual({ marker: 'after' });
-    expect(updated.settings.unknownFutureKey).toEqual({ preserved: true });
+    expect(updated.settings.scmIncludeCoAuthoredBy).toBe(false);
+    expect(updated.rawSettings.unknownFutureKey).toEqual({ preserved: true });
     await expect(readEncryptedAccountSettingsV2({
       baseUrl: server.baseUrl,
       token: auth.token,
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(99) },
+      secret: new Uint8Array(32).fill(99),
     })).rejects.toThrow(/decrypt encrypted account settings/i);
   }, 240_000);
 });

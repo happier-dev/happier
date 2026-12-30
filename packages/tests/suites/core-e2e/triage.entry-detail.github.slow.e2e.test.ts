@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
@@ -60,7 +60,7 @@ let accountSecret: Uint8Array;
 let machineId: string;
 
 afterAll(async () => {
-  for (const close of [() => client?.close(), () => daemon?.stop(), () => server?.stop(), () => github?.stop()]) await close();
+  for (const close of [() => daemon?.stop(), () => server?.stop(), () => github?.stop()]) await close();
 });
 
 beforeAll(async () => {
@@ -111,6 +111,12 @@ beforeAll(async () => {
 }, 0);
 
 beforeEach(() => { mode = 'good'; });
+
+// One App per process: a later sign-in is ignored while an earlier client is still open.
+afterEach(async () => {
+  await client?.close();
+  client = undefined;
+});
 
 it('reads PR overview, files and timeline, handles issue sibling and typed refresh failures', async ({ signal }) => {
   client = await connectUiTriageActionClient({ serverUrl: server!.baseUrl, accountSecret,

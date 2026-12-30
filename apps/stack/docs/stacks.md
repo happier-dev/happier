@@ -244,25 +244,9 @@ stage a new generation alongside the build. Other readers can use the installed
 generation until publication begins after the build releases the checkout. The
 next normal daemon reload captures the newer inputs.
 
-In 0.3 development, full reloads, retained source-capture adoption and dev
-source-generation swaps refresh running named identity daemons after the default
-daemon. Discovery uses the daemon host's identity homes as well as recorded
-lifecycle intent, so a stale runtime file does not hide a running fixture identity.
-The source run owner refreshes preserved identities using the selected daemon
-launch, including when the healthy default daemon is adopted. Other full reloads
-capture participants before retirement; dev swaps reuse the prepared daemon
-launch. Source activation preserves named identity Session runners. Stopped
-identities remain stopped, and an identity already on the selected source
-entrypoint is reused. An identity restart failure is reported with a typed reason
-and does not fail or retry the stack reload. Discovery reports a scoped or
-unreachable identity as skipped and continues restoring the other eligible
-identities independently. The final participant verification still reports
-unavailable participants as `NOT_READY`.
-Each discovered named identity emits one restore outcome: `restored`, `refused`
-with its typed code/reason, or `skipped` with its eligibility reason. Source
-reload status retains these diagnostics under
-`runtime.sourceReload.identityRestore` in `stack info --json`, alongside the
-existing preparation result. A non-starting daemon is never counted as restored.
+A reload replaces the Stack's own daemon only. A named identity's daemon (a test
+computer) stays on the code it was started with. Its new code comes with
+`hstack stack daemon <stack> restart --identity=<name>`, or with the refresh of an App seat.
 
 In 0.3 development, a session-preserving source daemon restart projects the
 Stack's current, validated `HAPPIER_IROH_RELAY_POLICY` and
@@ -536,10 +520,8 @@ independently. Selection and loaded process identity remain separate facts.
 A committed-cut reload waits while an undeclared `pnpm-lock.yaml` or
 `pnpm-workspace.yaml` differs from HEAD in the controller checkout. The reload
 names the changed file and resumes when the inputs match HEAD. Ctrl-C or a
-terminal stop cancels the wait. If a dev-target mirror's only conflict is an
-ignored `node_modules` under a removed package, preflight removes that artifact
-and rechecks synchronization. It refuses repair when the replica directory
-holds authored content or the controller still names the package.
+terminal stop cancels the wait. The start sends
+the revision and its tooling to a dev target and needs no synchronized checkout there.
 
 A named Stack can set `HAPPIER_STACK_COMMITTED_TOOLING_REPO` to a
 checkout with installed dependencies. Reload uses that checkout for the launcher
@@ -587,8 +569,8 @@ dependencies mounted into the capture. A failed export counts as source drift
 only when input bytes changed during that attempt; an unchanged-input failure
 returns its diagnostic instead of waiting for source edits.
 
-A remote runtime failure retries through this preparation path against the
-synchronized current source. Readiness must come from the successor runtime
+A remote runtime failure retries through this preparation path on
+the target. Readiness must come from the successor runtime
 owner, even when it uses the same bundle. Remote workers launch the existing
 background Stack owner and observe its runtime-state and log publications;
 an SSH disconnect cannot terminate that owner. Transport-only SSH or tunnel
@@ -768,8 +750,9 @@ The browser selector compares current unreserved memory among those configured h
 Browser IPC identities are bounded independently of the displayed lane name, so long lane names fit the macOS and Linux Unix socket limits. Launch and cleanup use the same internal identity. If both fail, the launch error remains primary and retains the cleanup error as its cause.
 
 Host identity and memory observations are read-only and need neither dependency
-preparation nor workspace synchronization. Ordinary commands and browser startup
-retain their source-readiness checks.
+preparation nor workspace synchronization. Browser startup needs neither: it sends
+the few files that run the browser to the host itself. Ordinary commands retain
+their source-readiness checks.
 
 ## Edit a stack (interactive)
 
@@ -1102,10 +1085,11 @@ hstack stack daemon <stack> stop --identity=account-a --retire --json
 
 The command starts the same identity if its daemon is offline so it can recover
 its Sessions. The product daemon reports per-Session results and begins shutdown
-after a complete drain. Once it has exited, the identity's `tools` and `cache`
-folders are removed; its logs, Session data and sign-ins stay. A non-zero exit means retirement is unconfirmed. If
-Session cleanup is incomplete, the daemon stays running so the cleanup can be
-retried. The `default` identity is excluded from retirement.
+after a complete drain. Once it has exited, the identity's `tools`, `cache`, and
+local `mutagen/versions` folders are removed. Logs, Session data, sign-ins, and
+linked Mutagen installations stay. A non-zero exit means retirement is
+unconfirmed. If Session cleanup is incomplete, the daemon stays running so the
+cleanup can be retried. The `default` identity is excluded from retirement.
 
 - For the **main** stack, use `<stack>=main` and the default `<port>=3005` (unless you changed it).
 - If you use Tailscale Serve, `HAPPIER_WEBAPP_URL` should be your HTTPS URL (what you get from `hstack tailscale url`).

@@ -31,6 +31,31 @@ export type SessionToolOutputOpenResult =
     | Readonly<{ status: 'inline' | 'unavailable' | 'corrupt' }>;
 
 
+export type OnOpenedToolOutput = (row: SessionMessageV1, shell: unknown, output: SessionToolOutputOpenResult) => void;
+
+function readEncryptedToolOutputBinding(
+    sessionId: string, message: SessionMessageV1, shell: unknown,
+): SessionToolOutputOpenResult | Readonly<{ status: 'bound'; ciphertext: string }> {
+    const availability = message.toolOutputAvailability;
+    const binding = readSessionToolOutputBindingV1(shell);
+    const part = message.toolOutputPart;
+    if (availability?.status === 'expired') {
+        return binding.status === 'bound' && part === undefined ? availability : { status: 'corrupt' };
+    }
+    if (!availability && binding.status === 'absent' && part === undefined) return { status: 'inline' };
+    if (availability?.status !== 'available' || binding.status !== 'bound' ||
+        part?.t !== 'encrypted' || !message.localId ||
+        createSessionToolOutputBindingV1(sessionId, message.localId, part).digest !== binding.binding.digest) {
+        return { status: 'corrupt' };
+    }
+    return { status: 'bound', ciphertext: part.c };
+}
+
+function readToolOutputBody(value: unknown): SessionToolOutputOpenResult {
+    const body = SessionToolOutputBodyV1Schema.safeParse(value);
+    return body.success ? { status: 'available', body: body.data } : { status: 'corrupt' };
+}
+
 export type AgentStateOpenResult =
     | Readonly<{ status: 'available'; value: AgentState | null }>
     | Readonly<{ status: 'unavailable' }>;
@@ -172,7 +197,9 @@ export class SessionEncryption {
     /**
      * Batch-first API for decrypting messages
      */
-    async decryptMessages(messages: SessionMessageV1[], options: DecryptOptions = {}): Promise<(DecryptedMessage | null)[]> {
+    async decryptMessages(
+        messages: SessionMessageV1[], options: DecryptOptions = {}, onOpenedToolOutput?: OnOpenedToolOutput,
+    ): Promise<(DecryptedMessage | null)[]> {
         if (!this.isCurrent()) return messages.map(() => null);
 
         const computeMessageCiphertextFingerprint = (ciphertextB64: string): string => {
@@ -201,6 +228,13 @@ export class SessionEncryption {
         let plainCount = 0;
         let invalidCount = 0;
 
+        const reportToolOutput = onOpenedToolOutput && ((message: EncryptedApiMessage, shell: unknown, body?: unknown) => {
+            const binding = readEncryptedToolOutputBinding(this.sessionId, message, shell);
+            if (binding.status !== 'inline') {
+                onOpenedToolOutput(message, shell, binding.status === 'bound' ? readToolOutputBody(body) : binding);
+            }
+        });
+
         for (let i = 0; i < messages.length; i++) {
             const message = messages[i];
             if (!message) {
@@ -228,11 +262,15 @@ export class SessionEncryption {
 
             // Check cache first
             const { fingerprint, acceptedCiphertext } = inspectMessageFingerprint(message);
-            const cached = this.cache.getCachedMessage(message.id, fingerprint, this.sessionId);
+            // Validate a supplied part against the exact shell, rather than its cache fingerprint.
+            const hasPartToOpen = onOpenedToolOutput && message.toolOutputAvailability?.status === 'available'
+                && message.toolOutputPart?.t === 'encrypted';
+            const cached = hasPartToOpen ? undefined : this.cache.getCachedMessage(message.id, fingerprint, this.sessionId);
             if (cached) {
                 // Encrypted messages that previously failed to decrypt (content: null) must be
                 // re-tried, because the session key/encryptor may become available later.
                 if (cached.content !== null) {
+                    reportToolOutput?.(message, cached.content);
                     results[i] = cached;
                     cachedCount++;
                     continue;
@@ -265,6 +303,17 @@ export class SessionEncryption {
             }
             for (let i = 0; i < acceptedIndices.length; i += 1) {
                 combinedPayloads.push(toDecrypt[acceptedIndices[i]!]!.acceptedCiphertext!);
+            }
+            const outputPayloadIndices = onOpenedToolOutput ? new Map<number, number>() : undefined;
+            if (outputPayloadIndices) {
+                for (let i = 0; i < bodyCount; i++) {
+                    const { message } = toDecrypt[i]!;
+                    const part = message.toolOutputPart;
+                    if (message.toolOutputAvailability?.status === 'available' && part?.t === 'encrypted') {
+                        outputPayloadIndices.set(i, combinedPayloads.length);
+                        combinedPayloads.push(part.c);
+                    }
+                }
             }
             const decrypted = await decryptBase64Payloads(
                 this.encryptor,
@@ -308,6 +357,10 @@ export class SessionEncryption {
                         createdAt: message.createdAt,
                         ...(acceptedDeliveryByIndex?.get(i) ? { acceptedDelivery: acceptedDeliveryByIndex.get(i) } : {}),
                     };
+                    if (reportToolOutput) {
+                        const partIndex = outputPayloadIndices?.get(i);
+                        reportToolOutput(message, decryptedData, partIndex === undefined ? undefined : decrypted[partIndex]);
+                    }
                     // Failed protected detail is retryable even when the message itself opened.
                     if (toDecrypt[i]!.acceptedCiphertext === null || result.acceptedDelivery !== undefined) {
                         const estimatedBytes = Math.max(
@@ -382,25 +435,11 @@ export class SessionEncryption {
             const shell = await open(message.content.c);
             if (!this.isCurrent() || options.signal?.aborted) return { ...result, toolOutput: { status: 'unavailable' } };
             if (shell == null) return { ...result, toolOutput: { status: 'corrupt' } };
-            const availability = message.toolOutputAvailability;
-            const binding = readSessionToolOutputBindingV1(shell);
-            const withShell = { ...result, content: shell };
-            if (availability?.status === 'expired') {
-                return { ...withShell, toolOutput: binding.status === 'bound' && message.toolOutputPart === undefined
-                    ? availability : { status: 'corrupt' } };
-            }
-            if (!availability && binding.status === 'absent' && message.toolOutputPart === undefined) {
-                return { ...withShell, toolOutput: { status: 'inline' } };
-            }
-            const part = message.toolOutputPart;
-            if (availability?.status !== 'available' || binding.status !== 'bound' ||
-                part?.t !== 'encrypted' || !message.localId ||
-                createSessionToolOutputBindingV1(this.sessionId, message.localId, part).digest !== binding.binding.digest) {
-                return { ...withShell, toolOutput: { status: 'corrupt' } };
-            }
-            const body = SessionToolOutputBodyV1Schema.safeParse(await open(part.c));
+            const binding = readEncryptedToolOutputBinding(this.sessionId, message, shell);
+            if (binding.status !== 'bound') return { ...result, content: shell, toolOutput: binding };
+            const body = await open(binding.ciphertext);
             if (!this.isCurrent() || options.signal?.aborted) return { ...result, toolOutput: { status: 'unavailable' } };
-            return { ...withShell, toolOutput: body.success ? { status: 'available', body: body.data } : { status: 'corrupt' } };
+            return { ...result, content: shell, toolOutput: readToolOutputBody(body) };
         } catch {
             return { ...result, toolOutput: { status: !this.isCurrent() || options.signal?.aborted ? 'unavailable' : 'corrupt' } };
         }

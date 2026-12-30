@@ -115,7 +115,8 @@ export function bindBotTemplateMcpDefinitionV1(input: Readonly<{ definition: Bot
     const credentials = `${remote.url.username ? interpolate(remote.url.username) : ''}${remote.url.password ? `:${interpolate(remote.url.password)}` : ''}@`;
     template = `${template.slice(0, separator + 3)}${credentials}${template.slice(separator + 3)}`;
   }
-  const query = remote.url.query.map(parameter => `${interpolate(parameter.key)}=${interpolate(parameter.value)}`);
+  const query = remote.url.query.map(({ key, value }) =>
+    `${key.kind === 'literal' ? encodeURIComponent(key.value) : interpolate(key)}=${interpolate(value)}`);
   if (query.length) template += `?${query.join('&')}`;
   const headers = Object.fromEntries(Object.entries(remote.headers).flatMap(([name, ref]) => value(ref) ? [[name, value(ref)!]] : []));
   return McpServerCatalogEntryV1Schema.parse({ ...base, remote: { url: safeUrl, headers,

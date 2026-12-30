@@ -1,3 +1,12 @@
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { createAccountPqMigrationRecipient, createConversionRecipientFixture, signAccountPqModeConversion } from '@/testkit/accountEncryption';
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -21,7 +30,6 @@ import * as privacyKit from "privacy-kit";
 
 import {
     signAccountContentKeyBindingV1,
-    ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     attachAccountEncryptionMigrateProofSignatureV1,
     buildAccountStoredContentCompatibilityHttpHeadersV1,
@@ -36,6 +44,7 @@ import {
 } from "@happier-dev/protocol";
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { createEmptyPluginAccountKvRowV1, sealPluginAccountStoragePrivatePayloadV1, setPluginAccountKvEntryV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 
 import {
     db,
@@ -45,7 +54,9 @@ import {
 import { initEncrypt } from "@/modules/encrypt";
 import { auth } from "@/app/auth/auth";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { inTx } from "@/storage/inTx";
+import { buildPluginAccountStoragePhysicalKey } from "@/app/kv/accountScopedKv";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
 import {
@@ -73,8 +84,7 @@ import {
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
 import { registerAccountSettingsHistoryRoutes } from "./registerAccountSettingsHistoryRoutes";
-import { exerciseSettingsHistoryEncryptionMigrationContract, exerciseSettingsHistoryMigrationPagingContract,
-    exerciseNullOnlySettingsHistoryLegacyTransitionContract } from "@/testkit/accountEncryption";
+import { exerciseSettingsHistoryEncryptionMigrationContract, exerciseSettingsHistoryMigrationPagingContract } from "@/testkit/accountEncryption";
 
 type NativeDbProvider = "postgres" | "mysql";
 type StaleFence =
@@ -166,12 +176,10 @@ function createPlainCredentialRecord(params: Readonly<{
     };
 }
 
-function createTestApp() {
+function createTestApp(bodyLimit = SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) {
     const app = Fastify({
         logger: false,
-        bodyLimit:
-            ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES
-            + 2_000_000,
+        bodyLimit,
     });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
@@ -530,11 +538,6 @@ async function createMigrationFixture() {
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerAccountId:
-                    "native-db-provider-account",
-                providerEmail: "native-db@example.com",
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         });
@@ -1229,6 +1232,7 @@ async function cleanupCreatedAccounts(): Promise<void> {
     await db.artifact.deleteMany({ where });
     await db.userKVStore.deleteMany({ where });
     await db.machine.deleteMany({ where });
+    await db.sessionMessage.deleteMany({ where: { session: where } });
     await db.session.deleteMany({ where });
     await db.accountChange.deleteMany({ where });
     await db.accountSettingsSnapshot.deleteMany({ where });
@@ -1348,10 +1352,6 @@ describe(
             );
         });
 
-        it("refuses a legacy mode switch with null-only retained Settings history (ENCHIST null-only)", async () => {
-            await exerciseNullOnlySettingsHistoryLegacyTransitionContract({ trackAccount: accountId => { createdAccountIds.add(accountId); } });
-        });
-
         it('commits converted Discussion reaction facts and verifies exact post-state on replay', async () => {
             const fixture = await createMigrationFixture();
             const accountId = fixture.account.id;
@@ -1390,12 +1390,141 @@ describe(
             expect(stale.statusCode, stale.body).toBe(400);
             expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(expected);
             const request = { ...base, discussions: { items: [item] } };
+            const session = await db.session.create({ data: {
+                accountId, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 0, metadata: '{}',
+            } });
+            const readCursor = () => db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
+            const publishMessage = async () => {
+                const { seq } = await readCursor();
+                expect(await createSessionMessage({
+                    actorUserId: accountId, sessionId: session.id, localId: randomUUID(), inputAdmission: 'transcriptOnly',
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Result' } } },
+                })).toMatchObject({ ok: true, didWrite: true });
+                const change = await db.accountChange.findUniqueOrThrow({
+                    where: { accountId_kind_entityId: { accountId, kind: 'session', entityId: session.id } },
+                });
+                expect(change.cursor).toBeGreaterThan(seq);
+                expect(await readCursor()).toEqual({ seq: change.cursor });
+            };
+            const expectInventoryRefusal = (result: Awaited<ReturnType<typeof injectMigration>>) => {
+                expect(result.statusCode, result.body).toBe(400);
+                expect(result.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+            };
+            await publishMessage();
+            const cursorBeforeApply = await readCursor();
+            expect(cursorBeforeApply.seq).toBeGreaterThan(request.expectedAccountVersion);
+            await db.messageReaction.updateMany({
+                where: identity, data: { encryptedPayload: { t: 'encrypted', c: 'different-reaction' } },
+            });
+            expectInventoryRefusal(await injectMigration(app, accountId, request));
+            expect(await readCursor()).toEqual(cursorBeforeApply);
+            expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject({
+                encryptedPayload: { t: 'encrypted', c: 'different-reaction' },
+            });
+            await db.messageReaction.updateMany({ where: identity, data: { encryptedPayload: expected.encryptedPayload } });
             const response = await injectMigration(app, accountId, request);
             expect(response.statusCode, response.body).toBe(200);
             expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(replacement);
             const replay = await injectMigration(app, accountId, request);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(response.json());
+            await db.messageReaction.deleteMany({ where: identity });
+            expectInventoryRefusal(await injectMigration(app, accountId, request));
+            expect(await db.messageReaction.findFirst({ where: identity })).toBeNull();
+            expect(await readCursor()).toEqual({ seq: response.json().accountVersion });
+            await db.messageReaction.create({ data: replacement });
+            await publishMessage();
+            const { seq: accountVersion } = await readCursor();
+            const replayAfterActivity = await injectMigration(app, accountId, request);
+            expect(replayAfterActivity.statusCode, replayAfterActivity.body).toBe(200);
+            expect(replayAfterActivity.json()).toEqual({ ...response.json(), accountVersion });
+            expect(await readCursor()).toEqual({ seq: accountVersion });
+            expect(await db.messageReaction.findFirstOrThrow({ where: identity })).toMatchObject(replacement);
+        });
+
+        it("switches a Saved Secret with a recipient whose only share is that Secret on and off", async () => {
+            const owner = await createAccountPqMigrationRecipient("plain", 58);
+            const reader = await createAccountPqMigrationRecipient("e2ee", 60);
+            createdAccountIds.add(owner.id);
+            createdAccountIds.add(reader.id);
+            await signInForMigration(owner.id);
+            const ownerKey = await createConversionRecipientFixture(owner.id, owner.recoverySecret);
+            const readerKey = await createConversionRecipientFixture(reader.id, reader.recoverySecret);
+            const resourceId = randomUUID();
+            const content = { v: 1 as const, name: "Shared token", kind: "token" as const, value: "shared-contract-value" };
+            const plainContent = { t: "plain" as const, v: content };
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: owner.id, resourceId, displayName: content.name, kind: content.kind,
+                encryptionMode: "plain", storedContent: plainContent,
+            }))).toMatchObject({ ok: true });
+            await db.savedSecretAccountGrant.create({ data: {
+                resourceId, accountId: reader.id, createdByAccountId: owner.id,
+            } });
+
+            const currentness = async () => {
+                const state = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+                const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(state);
+                return {
+                    expectedAccountVersion: state.seq,
+                    expectedSettingsVersion: state.settingsVersion,
+                    expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                    expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                    settingsContent: null,
+                    connectedServices: { action: "assert_empty" },
+                    automations: { action: "assert_empty" },
+                    machines: { action: "assert_empty" },
+                    todos: { action: "assert_empty" },
+                    artifacts: { action: "assert_empty" },
+                    sessions: { action: "assert_empty" },
+                    reviewComments: { action: "assert_empty" },
+                    sessionOrganization: { action: "assert_empty" },
+                    pets: { action: "assert_empty" },
+                } as const;
+            };
+            const dataKey = tweetnacl.randomBytes(32);
+            const seal = (recipient: typeof ownerKey.recipient) => sealAccountRecipientDataKey({
+                recipient: { kind: "other", recipient }, purpose: "saved-secret", dataKey, randomBytes: tweetnacl.randomBytes,
+            });
+            const encrypted = await injectMigration(app, owner.id, await signAccountPqModeConversion({
+                ...await currentness(),
+                toMode: "e2ee",
+                savedSecretResources: { items: [{
+                    resourceId, expectedRevision: 1,
+                    storedContent: sealSavedSecretResourceStoredContentV1({
+                        resourceId, mode: "e2ee", resourceDataKey: dataKey, content, randomBytes: tweetnacl.randomBytes,
+                    }),
+                    ownerKeyEnvelope: await seal(ownerKey.recipient),
+                    recipientAccountIds: [reader.id],
+                    recipientKeyEnvelopes: [await seal(readerKey.recipient)],
+                }] },
+            }, owner));
+            expect(encrypted.statusCode, encrypted.body).toBe(200);
+            for (const [account, key] of [[owner, ownerKey], [reader, readerKey]] as const) {
+                const [material] = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, account.id));
+                expect(material).toMatchObject({ resourceId, encryptionMode: "e2ee", entry: { materialStatus: "ready" } });
+                if (!material || !("resourceId" in material) || !material.storedContent || !material.encryptedDataKey) {
+                    throw new Error("Missing recipient envelope");
+                }
+                const openedKey = await key.openDataKey(privacyKit.encodeBase64(material.encryptedDataKey), "saved-secret");
+                if (!openedKey) throw new Error("Recipient could not open its envelope");
+                expect(openSavedSecretResourceStoredContentV1({
+                    resourceId, mode: "e2ee", storedContent: material.storedContent, resourceDataKey: openedKey,
+                })).toMatchObject({ value: content.value });
+            }
+
+            const decrypted = await injectMigration(app, owner.id, {
+                ...await currentness(),
+                toMode: "plain",
+                savedSecretResources: { items: [{ resourceId, expectedRevision: 2, storedContent: plainContent }] },
+            });
+            expect(decrypted.statusCode, decrypted.body).toBe(200);
+            for (const account of [owner, reader]) {
+                expect(await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, account.id))).toEqual([
+                    expect.objectContaining({ resourceId, encryptionMode: "plain", storedContent: plainContent,
+                        entry: expect.objectContaining({ materialStatus: "ready" }) }),
+                ]);
+            }
+            expect(await db.savedSecretResourceKeyEnvelope.count({ where: { resourceId } })).toBe(0);
         });
 
         it("reseals all retained Settings history without losing versions or timestamps (ENCHIST)", async () => {
@@ -1421,15 +1550,82 @@ describe(
             }
         });
 
+        it("pages only finished Workflow history and keeps owed results in the mandatory migration inventory", async () => {
+            const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+            createdAccountIds.add(accountId);
+            const authorization = `Bearer ${await mintMigrationBearer(accountId)}`;
+            const machineId = randomUUID();
+            const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: { version: 1, defaults: { agentTarget: { kind: "agent",
+                    identity: { pluginId: "happier.agent.test", localId: "test" } } },
+                    blocks: [{ kind: "step", id: "step",
+                        document: { text: "step", references: [], attachments: [] }, input: [], result: { kind: "text" } }] },
+                context: { source: { kind: "inline" }, inputs: {}, machineId, executionTarget: { kind: "session" },
+                    workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+                    origin: { kind: "direct" }, authorization: { principal: { kind: "host" } } },
+            });
+            const settledIds = Array.from({ length: AUTOMATION_V3_RUN_LIST_MAX_ITEMS + 1 }, () => randomUUID());
+            const owedId = randomUUID();
+            await db.automationRun.createMany({ data: [...settledIds, owedId].map((id, index) => {
+                const createdAt = new Date(Date.UTC(2025, 0, index + 1));
+                const envelope = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+                });
+                return {
+                    id, accountId, linkedAccountId: accountId, originKind: "direct", causeKind: null,
+                    state: "succeeded", workflowCustodyState: "settled",
+                    createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt,
+                    revision: 1, originDeliveryAckRevision: id === owedId ? 0 : 1,
+                    workflowAcceptedSnapshotEnvelope: index === 0
+                        ? JSON.stringify(envelope, null, 2)
+                        : serializeWorkflowStoredContentEnvelopeV1(envelope),
+                };
+            }) });
+            const url = "/v1/account/encryption/migrate/automations/inventory?toMode=e2ee";
+            const first = await app.inject({ method: "GET", headers: { authorization }, url });
+            expect(first.statusCode, first.body).toBe(200);
+            const { runs, finishedRuns } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(first.json());
+            const firstPageIds = settledIds.slice(1).reverse();
+            expect(runs.map(run => run.runId)).toEqual([owedId]);
+            expect(finishedRuns?.total).toBe(settledIds.length);
+            expect(finishedRuns?.items.map(run => run.runId)).toEqual(firstPageIds);
+            expect(finishedRuns?.nextBeforeRunId).toBe(firstPageIds.at(-1));
+
+            const second = await app.inject({ method: "GET", headers: { authorization },
+                url: `${url}&beforeRunId=${encodeURIComponent(finishedRuns!.nextBeforeRunId!)}` });
+            expect(second.statusCode, second.body).toBe(200);
+            const next = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(second.json());
+            expect(next.templates).toEqual([]);
+            expect(next.runs).toEqual([]);
+            expect(next.finishedRuns?.total).toBe(settledIds.length);
+            expect(next.finishedRuns?.items.map(run => run.runId)).toEqual([settledIds[0]]);
+            expect(next.finishedRuns).not.toHaveProperty("nextBeforeRunId");
+        });
+
         it(
             "atomically migrates every required domain, creates no Settings history, and removes cross-mode usage residue",
             async () => {
                 const fixture =
                     await createMigrationFixture();
+                const pluginId = "happier.triage";
+                const payload = createEmptyPluginAccountKvRowV1();
+                setPluginAccountKvEntryV1(payload, "views", { v: 1, views: [] }, undefined);
+                const key = buildPluginAccountStoragePhysicalKey(pluginId);
+                const sourceEnvelope = { t: "encrypted", c: sealPluginAccountStoragePrivatePayloadV1({
+                    writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                    material: SESSION_OWNER_MATERIAL, payload, randomBytes: length => new Uint8Array(length).fill(29),
+                }) };
+                const retainedPluginRow = await db.userKVStore.create({ data: {
+                    accountId: fixture.account.id, key, version: 3,
+                    value: new TextEncoder().encode(JSON.stringify(sourceEnvelope)),
+                } });
+                const envelope = { t: "plain" as const, v: payload };
                 const response = await injectMigration(
                     app,
                     fixture.account.id,
-                    buildMigrationRequest(fixture),
+                    { ...buildMigrationRequest(fixture), pluginRecords: {
+                        settings: [], storage: [{ pluginId, revision: retainedPluginRow.version, envelope }],
+                    } },
                 );
 
                 expect(
@@ -1445,6 +1641,9 @@ describe(
                     mode: "plain",
                     settingsVersion: 1,
                 });
+                const migratedPluginRow = await db.userKVStore.findUniqueOrThrow({ where: { id: retainedPluginRow.id } });
+                expect(migratedPluginRow.version).toBe(4);
+                expect(JSON.parse(new TextDecoder().decode(migratedPluginRow.value!))).toEqual(envelope);
 
                 const state =
                     await readFixtureState(fixture);
@@ -1948,8 +2147,9 @@ describe(
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const templateCiphertext =
                     "x".repeat(220_000);
+                const sizeLimitedHome = createTestApp(templateCiphertext.length);
                 const response = await injectMigration(
-                    app,
+                    sizeLimitedHome,
                     account.id,
                     {
                         toMode: "plain",
@@ -2000,12 +2200,12 @@ describe(
                             action: "assert_empty",
                         },
                     },
-                );
+                ).finally(() => sizeLimitedHome.close());
 
                 expect(
                     response.statusCode,
                     response.body,
-                ).toBe(400);
+                ).toBe(413);
                 expect(response.json()).toEqual({
                     error: "migration_too_large",
                 });

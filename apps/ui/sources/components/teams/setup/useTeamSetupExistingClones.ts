@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { ScmRepositoryDiscoverResponseSchema } from '@happier-dev/protocol/scm/repositoryDiscovery';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
@@ -97,7 +98,9 @@ export function useTeamSetupExistingClones(
       return;
     }
     if (!parsed.data.success) {
-      settle({ adopted: NONE, matches: NO_MATCHES, failure: parsed.data.error });
+      settle({ adopted: NONE, matches: NO_MATCHES,
+        failure: parsed.data.errorCode === SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED
+          ? t('teams.join.setupPage.clonesGitMissing') : parsed.data.error });
       return;
     }
     const matches = matchTeamSetupDiscoveredClones(sourcesRef.current, parsed.data.matches);

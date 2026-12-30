@@ -31,6 +31,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader } from './createCommittedContributedActionDeps';
 import { createClientActionMachineRpcExecutor } from './clientActionMachineRpc';
 import { executeContributedAction } from './executeContributedAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // Credential files are outside the owning process. Client dispatch never
 // activates a daemon entrypoint or prepares a packaged plugin artifact.
@@ -249,7 +250,7 @@ it('delivers an Agent saved-view Action through authenticated daemon control whi
     requestShutdown() {}, onHappySessionWebhook() {},
     pluginChangeService: { requestPluginChange: vi.fn(), decidePluginChange: vi.fn(),
       statusPluginChange: async () => ({ kind: 'expired' }), listPendingPluginChanges: async () => ({ changes: [] }), shutdown: async () => {} },
-    externalActionApi: { currentServerId: 'test-home', currentAccountId: accountId, verifyPat: vi.fn(),
+    externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'test-home', currentAccountId: accountId, verifyPat: vi.fn(),
       executor: executeInDaemon, resolveTarget: vi.fn() },
   });
   const executor = createDaemonPluginActionExecutor({ base: executeInDaemon, requestPluginActionExecution: async request => {

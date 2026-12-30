@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
-import { ORGANIZATION_POLICY_CHECK_ACTION_ID, ORGANIZATION_POLICY_SHOW_ACTION_ID } from './specs/organizationPolicyActionIdsV1.js';
+import { ORGANIZATION_POLICY_CHECK_ACTION_ID, ORGANIZATION_POLICY_SHOW_ACTION_ID, ORGANIZATION_POLICY_TEMPLATES_ACTION_ID } from './specs/organizationPolicyActionIdsV1.js';
 import { parseOrganizationPolicyV1, resolveInstalledOrganizationPolicy } from '../organizationPolicy/organizationPolicyV1.js';
 
 it('projects only the target Machine policy and redacts document values from read and validation results', async () => {
@@ -33,4 +33,15 @@ it('projects only the target Machine policy and redacts document values from rea
     error: { path: 'sessionDefaults.values.permissionModeByAgentTargetKey' },
   } });
   expect(JSON.stringify(invalid)).not.toContain('private-invalid-mode');
+});
+
+it('generates mobileconfig when format is omitted and refuses explicit ADMX', async () => {
+  const executor = createActionExecutor({ organizationPolicy: resolveInstalledOrganizationPolicy({ file: { status: 'absent' } }) });
+  const context = { surface: 'cli' } as const;
+  const result = await executor.execute(ORGANIZATION_POLICY_TEMPLATES_ACTION_ID, {}, context);
+  expect(result).toMatchObject({ ok: true, result: { status: 'ready',
+    documents: [{ fileName: 'happier-policy.mobileconfig', xml: expect.stringContaining('<plist') }],
+  } });
+  expect(await executor.execute(ORGANIZATION_POLICY_TEMPLATES_ACTION_ID, { format: 'admx' }, context))
+    .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'windows_policy_format_unverified' } });
 });

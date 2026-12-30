@@ -22,7 +22,7 @@ export type NpmRegistryProfile = Readonly<{
 }>;
 
 export type NpmRegistrySelection = Readonly<{ packageName: string; origin: string }> & (
-  | Readonly<{ reason: 'curatedExact'; profileId?: string }>
+  | Readonly<{ reason: 'exactRegistry'; profileId?: string }>
   | Readonly<{ reason: 'explicitProfile' | 'originMapping' | 'scopeMapping' | 'configuredDefault'; profileId: string }>
   | Readonly<{ reason: 'publicDefault'; profileId?: never }>
 );
@@ -33,7 +33,7 @@ export type NormalizeNpmArtifactRequestInput = Readonly<{
   selector?: string;
   profiles?: readonly NpmRegistryProfile[];
   explicitProfileId?: string;
-  curatedExactOrigin?: string;
+  exactRegistry?: Readonly<{ origin: string; profileId?: string }>;
 }>;
 
 export type NormalizedNpmArtifactRequest = Readonly<{

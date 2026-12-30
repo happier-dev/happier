@@ -33,11 +33,13 @@ export type ExternalSessionTakeoverDialogAction =
 export type ExternalSessionTakeoverDialogResult = Readonly<{
     action: ExternalSessionTakeoverDialogAction | null;
     targetDirectory?: string;
-}>;
+}> | Readonly<{ action: 'nativeImport'; sessionId: string }>;
+
+type NativeImportOutcome = Readonly<{ sessionId: string }> | NativeImportMissingCliPresentation | null;
 
 export type ExternalSessionTakeoverNativeImport = Readonly<{
     targets: readonly ExternalSessionNativeImportTarget[];
-    execute(target: ExternalSessionNativeImportTarget): Promise<NativeImportMissingCliPresentation | null>;
+    execute(target: ExternalSessionNativeImportTarget): Promise<NativeImportOutcome>;
 }>;
 
 type ExternalSessionTakeoverTarget = Readonly<{
@@ -235,11 +237,16 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
             setNativeImportStatus('pending');
             let refusal: NativeImportMissingCliPresentation | null = null;
             try {
-                refusal = await nativeImport.execute(nativeImportTarget);
+                const outcome = await nativeImport.execute(nativeImportTarget);
+                if (outcome && 'sessionId' in outcome) {
+                    resolve({ action: 'nativeImport', sessionId: outcome.sessionId });
+                    return;
+                }
+                refusal = outcome;
+                if (!refusal) resolve({ action: null });
             } finally {
                 setNativeImportStatus(refusal);
             }
-            if (!refusal) resolve({ action: null });
             return;
         }
         if (choice === 'import') {
@@ -334,9 +341,6 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
                         onSubmitSelectedPath={(path) => { setTargetDirectory(path); setBrowsing(false); }}
                         submitBehavior="showRow"
                         recentPaths={[]}
-                        usePickerSearch={false}
-                        searchQuery=""
-                        onChangeSearchQuery={() => {}}
                         favoriteDirectories={favoriteDirectories}
                         onChangeFavoriteDirectories={setFavoriteDirectories}
                         machineBrowse={{

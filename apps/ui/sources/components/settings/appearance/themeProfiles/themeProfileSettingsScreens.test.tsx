@@ -1,8 +1,11 @@
 import { writeThemeProfileLegacyAccountScope } from '@/sync/domains/state/themeProfileMigrationUiState';
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import 'fake-indexeddb/auto';
 
@@ -16,7 +19,7 @@ import type { ThemeProfilesLocalStateV1, ThemeProfileV1 } from '@/theme/profiles
 import { exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
 import { isBuiltInThemeProfilePresetId } from '@/theme/profiles/builtInThemeProfiles';
 import { parseThemeProfilesLocalState, readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
-import { parseThemeProfileDocument, ThemeProfileV1Schema } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { parseThemeProfileDocument, THEME_PROFILE_NAME_MAX_LENGTH, ThemeProfileV1Schema } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { THEME_ARTIFACT_KIND, ThemeProfileArtifactHeaderSchema } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { ThemeProfileRuntimeSync } from '@/theme/ThemeProfileRuntimeSync';
@@ -201,7 +204,7 @@ const setThemeProfiles = (state: ThemeProfilesLocalStateV1) => {
         const rawHeader = { v: 1, kind: THEME_ARTIFACT_KIND, title: entry.name, mode: entry.mode, themeSource: entry.source,
             compatibility: entry.compatibility, palette: projectThemeMiniaturePalette(profile) };
         const row: Extract<DecryptedArtifact, { isDecrypted: true }> = { id: profile.id, title: profile.name,
-            body: JSON.stringify(document.raw), rawHeader, headerVersion: 0, bodyVersion: 0, seq: 0,
+            body: JSON.stringify(document.raw), rawHeader, headerVersion: 1, bodyVersion: 1, seq: 0,
             createdAt: Date.parse(profile.createdAt), updatedAt: Date.parse(profile.updatedAt),
             isDecrypted: true, ownerAccountId: account.scope.accountId, access: 'owner', sourceServerId: account.scope.serverId };
         account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(row, account.scope.accountId));
@@ -293,8 +296,8 @@ async function renderProfilesScreen() {
     return screen;
 }
 
-async function renderEditorScreen(profileId: string) {
-    shared.params = { profileId };
+async function renderEditorScreen(profileId: string, view?: 'css') {
+    shared.params = { profileId, view };
     return renderSettingsView(React.createElement(React.Fragment, null, React.createElement(ThemeProfileRuntimeSync), React.createElement(ThemeProfileEditorScreen)), { flushOptions: { cycles: 0 } });
 }
 
@@ -332,6 +335,7 @@ beforeEach(async () => {
     account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
     writeThemeProfileLegacyAccountScope(null);
     installBrowserClipboardBoundary(async text => { await shared.clipboardSetStringAsync(text); });
+    onTestFinished(installReactDomPortalBoundaryForTests().restore);
     storage.getState().applyLocalSettings({ ...localSettingsDefaults, themePreference: 'light', themeProfiles: emptyThemeProfiles() });
 });
 afterEach(async () => {
@@ -592,6 +596,28 @@ describe('Theme profile settings screen', () => {
         } });
     });
 
+    it('uses the saved name in Publish before and after the editor saves a rename', async () => {
+        const profile = { ...baseProfile('ocean'), name: 'Ocean at dusk' };
+        const renamed = 'Ocean at dawn';
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [profile] });
+        const screen = await renderEditorScreen(profile.id);
+        await act(async () => { screen.changeTextByTestId('settings-theme-profile-name', renamed); });
+
+        const publish = async (name: string) => {
+            const action = await findHeaderMenuAction(screen, 'publish-store');
+            const callCount = vi.mocked(Modal.show).mock.calls.length;
+            await act(async () => { action!.onSelect(); });
+            await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(callCount));
+            expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
+                props: { artifactId: profile.id },
+                chrome: { title: expect.stringContaining(name) },
+            });
+        };
+        await publish(profile.name);
+        await saveEditor(screen);
+        await publish(renamed);
+    });
+
     it('names the contributing plugin in the library and in-use slot', async () => {
         const pluginId = 'sample.palette';
         const contributionId = 'paper';
@@ -685,6 +711,29 @@ describe('Theme profile settings screen', () => {
         expect(screen.findByTestId('settings-theme-profile-start:paperLight')?.props.accessibilityState?.selected).toBe(true);
     });
 
+    it.each(['light', 'dark'] as const)('duplicates the default %s theme into its own appearance slot', async (mode) => {
+        const opposite = mode === 'light' ? 'dark' : 'light';
+        storage.getState().applyLocalSettings({ themePreference: opposite });
+        const themes = await renderProfilesScreen();
+        await act(async () => { await findTileMenuAction(themes, mode, 'duplicate')!.onSelect(); });
+        const route = shared.routerPush.mock.lastCall?.[0];
+        expect(route).toMatchObject({ params: { profileId: 'new', from: mode } });
+        await themes.unmount();
+
+        if (!route || typeof route !== 'object') throw new Error('Missing duplicate route');
+        shared.params = route.params;
+        const screen = await renderSettingsView(<><ThemeProfileRuntimeSync /><ThemeProfileEditorScreen /></>);
+        expect(screen.findByTestId(`settings-theme-profile-start:${mode}`)?.props.accessibilityState?.selected).toBe(true);
+        expect(screen.findByTestId(`settings-theme-color-input-${mode}-background.canvas`)).not.toBeNull();
+        await saveEditor(screen);
+
+        const saved = getThemeProfiles();
+        expect(saved.profiles[0]?.assetAppearance).toBe(mode);
+        expect(saved.activeProfileIds[mode]).toBe(saved.profiles[0]?.id);
+        expect(saved.activeProfileIds[opposite]).toBeNull();
+        expect(storage.getState().localSettings.themePreference).toBe(mode);
+    });
+
     it('does not offer the edited theme as its own start-from source', async () => {
         setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
@@ -708,16 +757,47 @@ describe('Theme profile editor', () => {
         expect(view().picker!.active).toBe(true);
         await act(async () => { view().picker!.onToggle(); view().onViewChange('css'); });
         expect(view().css.surfaces?.some(surface => surface.id === 'composer')).toBe(true);
+        const beforeSelection = view().css.value;
         await screen.pressByTestIdAsync('settings-theme-surface-composer');
+        const rootOption = 'settings-theme-surface-composer-root-base';
+        await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+        expect(view().css.value).toBe(beforeSelection);
+        await screen.pressByTestIdAsync(rootOption);
+        await vi.waitFor(() => expect(view().css.value).toContain('[data-surface="composer"][data-part="root"] {'));
         await flushHookEffects();
-        expect(view().css.value).toContain('[data-surface="composer"]');
-        expect(view().css.value).toContain('{');
         await act(async () => {
             const { prepareThemeCssAsync } = await import('@/theme/css/prepareThemeCss');
             await prepareThemeCssAsync(view().css.value);
         });
         await flushHookEffects();
         expect(view().css.coverage?.total).toBe(1);
+    });
+
+    it('inserts a supported selector into an existing CSS draft at phone width', async () => {
+        const { JSDOM } = await import('jsdom');
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        onTestFinished(() => { dimensions.mockRestore(); vi.unstubAllGlobals(); dom.window.close(); });
+        const css = '/* existing draft */';
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [{ ...baseProfile('ocean'), css }] });
+        const screen = await renderEditorScreen('ocean', 'css');
+
+        expect(screen.findByTestId('settings-theme-profile-css-surfaces')).not.toBeNull();
+        await screen.pressByTestIdAsync('settings-theme-profile-css-surfaces');
+        await screen.pressByTestIdAsync('settings-theme-surface-composer');
+        const rootOption = 'settings-theme-surface-composer-root-base';
+        await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(rootOption);
+        await vi.waitFor(() => expect(
+            (screen.findAllByType(ThemeProfileEditorView)[0]!.props as ThemeProfileEditorViewProps).css.value,
+        ).toContain('[data-surface="composer"][data-part="root"]'));
+        await flushHookEffects();
+
+        const draft = (screen.findAllByType(ThemeProfileEditorView)[0]!.props as ThemeProfileEditorViewProps).css.value;
+        expect(draft.startsWith(css)).toBe(true);
+        expect(draft).toContain('[data-surface="composer"]');
     });
 
     it('labels an installed Store starting preset by its source', async () => {
@@ -1049,6 +1129,31 @@ describe('Theme profile editor', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { origin: 'a saved theme', source: undefined },
+        { origin: 'a plugin theme', source: { kind: 'plugin', pluginId: 'acme.themes', contributionId: 'ocean' } as const },
+    ])('saves an agent\'s change to $origin as a new theme and leaves the original alone', async ({ source }) => {
+        const original = baseProfile('ocean');
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [original] });
+        const parsed = parseThemeProfileDocument({ ...original, name: 'Changed by agent', ...(source ? { source } : {}) });
+        if (!parsed.ok) throw new Error(parsed.error);
+        const preview = getThemeTryOnOwner().begin({ document: parsed.document, mode: 'light', origin: { kind: 'agent' } });
+        shared.params = { profileId: 'new', previewRef: preview.previewRef };
+        const screen = await renderSettingsView(<ThemeProfileEditorScreen />);
+        await saveEditor(screen);
+        const { profiles } = getThemeProfiles();
+        expect(profiles.map(profile => profile.name)).toEqual([original.name, 'Changed by agent']);
+        expect(profiles[0]?.id).toBe('ocean');
+        expect(profiles[1]?.id).not.toBe('ocean');
+    });
+
+    it('names a new theme started from a built-in after its draft', async () => {
+        shared.params = { profileId: 'new', startFrom: 'premiumDark' };
+        const screen = await renderSettingsView(<ThemeProfileEditorScreen />);
+        await act(async () => { screen.changeTextByTestId('settings-theme-profile-name', 'My night'); });
+        expect(screen.findAllByProps({ testID: 'settings-theme-profile-header' }).find((node: any) => node.props.title)?.props.title).toBe('My night');
+    });
+
     it('opens a new unsaved theme draft and saves it as a custom profile', async () => {
         const screen = await renderEditorScreen('new');
 
@@ -1193,6 +1298,84 @@ describe('Theme profile editor', () => {
             .toEqual({ kind: 'artifact', id: 'ocean' });
     });
 
+    it.each(['corners', 'CSS', 'accent seed'] as const)('keeps edited %s when cancelling Start from', async (edit) => {
+        if (edit === 'CSS') {
+            const { JSDOM } = await import('jsdom');
+            const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+            // Keep the synthetic Home's existing credential storage when installing the editor DOM.
+            Object.defineProperty(dom.window, 'localStorage', { configurable: true, value: globalThis.localStorage });
+            vi.stubGlobal('window', dom.window);
+            vi.stubGlobal('document', dom.window.document);
+            onTestFinished(() => { vi.unstubAllGlobals(); dom.window.close(); });
+        }
+        shared.modalConfirm.mockResolvedValueOnce(false);
+        setThemeProfiles({
+            activeProfileIds: { light: null, dark: null },
+            profiles: [baseProfile('ocean', { light: { 'background.canvas': '#ABCDEF' }, dark: {} })],
+        });
+        const screen = await renderEditorScreen('new');
+        const view = () => screen.findAllByType(ThemeProfileEditorView)[0]!.props;
+        const css = '[data-surface="composer"] { color: red; }';
+        if (edit === 'corners') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+            await screen.pressByTestIdAsync('settings-theme-profile-corners:round');
+        } else if (edit === 'CSS') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:css');
+            await act(async () => { view().css.onChange(css); });
+        } else {
+            await act(async () => { screen.changeTextByTestId('settings-theme-color-input-seed-accent', '#2468AC'); });
+        }
+
+        await screen.pressByTestIdAsync('settings-theme-profile-view:colors');
+        await chooseStartFrom(screen, 'ocean');
+
+        expect(shared.modalConfirm).toHaveBeenCalledOnce();
+        expect(view().startFrom?.selectedKey).toBe('light');
+        if (edit === 'corners') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+            expect(screen.findByTestId('settings-theme-profile-corners:round')?.props.accessibilityState?.selected).toBe(true);
+        } else if (edit === 'CSS') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:css');
+            expect(view().css.value).toBe(css);
+            await saveEditor(screen);
+            expect(getThemeProfiles().profiles.at(-1)?.css).toBe(css);
+        } else {
+            expect(screen.findByTestId('settings-theme-color-input-seed-accent')?.props.value).toBe('#2468AC');
+            await screen.pressByTestIdAsync('settings-theme-color-reset-seed-accent');
+            await chooseStartFrom(screen, 'ocean');
+            expect(shared.modalConfirm).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('#ABCDEF');
+        }
+    });
+
+    it('keeps the custom preset draft when cancelling Start from after clearing its typeface', async () => {
+        const typeface = BUNDLED_THEME_TYPEFACES[1]!;
+        setThemeProfiles({
+            activeProfileIds: { light: null, dark: null },
+            profiles: [
+                { ...baseProfile('ocean', { light: { 'background.canvas': '#ABCDEF' }, dark: {} }),
+                    style: { radius: 'round', fontFamily: typeface.id } },
+                baseProfile('forest', { light: { 'background.canvas': '#234567' }, dark: {} }),
+            ],
+        });
+        const screen = await renderEditorScreen('new');
+        await chooseStartFrom(screen, 'ocean');
+        await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+        const typefaceMenu = () => screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items?.some((item: { id: string }) => item.id === typeface.id))!;
+        expect(typefaceMenu().props.selectedId).toBe(typeface.id);
+        await act(async () => { await typefaceMenu().props.onSelect(''); });
+
+        shared.modalConfirm.mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('settings-theme-profile-view:colors');
+        await chooseStartFrom(screen, 'forest');
+
+        expect(shared.modalConfirm).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('#ABCDEF');
+        await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+        expect(typefaceMenu().props.selectedId).toBe('');
+    });
+
     it('replaces a clean draft from a selected preset without confirmation', async () => {
         setThemeProfiles({
             activeProfileIds: { light: null, dark: null },
@@ -1223,9 +1406,8 @@ describe('Theme profile editor', () => {
         expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('#123456');
     });
 
-    it('rejects invalid colors and preserves the last valid preview value', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
-        const screen = await renderEditorScreen('ocean');
+    it('keeps invalid color text after leaving Colors and preserves the last valid preview value', async () => {
+        const screen = await renderEditorScreen('new');
 
         await act(async () => {
             screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', '#123456');
@@ -1234,6 +1416,23 @@ describe('Theme profile editor', () => {
 
         expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).not.toBeNull();
         expect(flattenTestStyle(screen.findByTestId('settings-theme-color-swatch-light-background.canvas')?.props.style).backgroundColor).toBe('#123456');
+        expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState?.disabled).toBe(true);
+
+        await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+        await screen.pressByTestIdAsync('settings-theme-profile-view:colors');
+
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('hotpink');
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).not.toBeNull();
+        expect(flattenTestStyle(screen.findByTestId('settings-theme-color-swatch-light-background.canvas')?.props.style).backgroundColor).toBe('#123456');
+        await act(async () => { screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', '#654321'); });
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).toBeNull();
+        expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState?.disabled).not.toBe(true);
+
+        await act(async () => { screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', ''); });
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('');
+        await screen.pressByTestIdAsync('settings-theme-color-reset-light-background.canvas');
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).toBeNull();
+        expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState?.disabled).not.toBe(true);
     });
 
     it('resets a token override to its fallback value', async () => {
@@ -1304,19 +1503,90 @@ describe('Theme profile editor', () => {
         expect(shared.routerBack).toHaveBeenCalled();
     });
 
-    it('saves and keeps its addressed theme through the shared runtime owner', async () => {
-        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [baseProfile('ocean')] });
+    it('clears a Dark-only assignment while keeping explicit Light appearance', async () => {
+        setThemeProfiles({ activeProfileIds: { light: null, dark: 'ocean' }, profiles: [baseProfile('ocean')] });
         const screen = await renderEditorScreen('ocean');
 
-        await act(async () => {
-            screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', '#123456');
-        });
-        await saveEditor(screen);
+        const deactivate = await findHeaderMenuAction(screen, 'deactivate');
+        await act(async () => { await deactivate!.onSelect(); });
 
+        expect(getThemeProfiles().activeProfileIds.dark).toBeNull();
+        expect(storage.getState().localSettings.themePreference).toBe('light');
+    });
+
+    it('shows Save and use as busy until one press saves and selects a built-in duplicate', async () => {
+        setThemeProfiles({ activeProfileIds: { light: null, dark: 'premiumDark' }, profiles: [] });
+        const themes = await renderProfilesScreen();
+        const params = { profileId: 'new', from: 'premiumDark' };
+        const duplicate = findTileMenuAction(themes, params.from, 'duplicate');
+        await act(async () => { await duplicate!.onSelect(); });
+        expect(shared.routerPush).toHaveBeenLastCalledWith({
+            pathname: '/settings/appearance/themes/[profileId]',
+            params,
+        });
+        expect(getThemeProfiles().profiles).toEqual([]);
+        await themes.unmount();
+
+        shared.params = params;
+        const screen = await renderSettingsView(<><ThemeProfileRuntimeSync /><ThemeProfileEditorScreen /></>, { flushOptions: { cycles: 0 } });
+        await act(async () => {
+            screen.changeTextByTestId('settings-theme-color-input-dark-background.canvas', '#193954');
+        });
+
+        const createStarted = createDeferred<void>();
+        const releaseCreate = createDeferred<void>();
+        account.artifacts.afterNextCreate(() => {
+            createStarted.resolve();
+            return releaseCreate.promise;
+        });
+        try {
+            await screen.pressByTestIdAsync('settings-theme-profile-save');
+            await createStarted.promise;
+            expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState).toMatchObject({
+                busy: true, disabled: true,
+            });
+            expect(shared.routerDismissTo).not.toHaveBeenCalled();
+            expect(getThemeProfiles().activeProfileIds.dark).toBe('premiumDark');
+        } finally {
+            await act(async () => { releaseCreate.resolve(); });
+        }
+        await vi.waitFor(() => expect(shared.routerDismissTo).toHaveBeenCalledWith('/settings/appearance/themes'));
+        expect(Modal.alert).not.toHaveBeenCalled();
         const saved = getThemeProfiles();
-        expect(saved.activeProfileIds).toEqual({ light: 'ocean', dark: null });
-        expect(saved.profiles[0]?.overrides.light['background.canvas']).toBe('#123456');
-        expect(shared.updateTheme).toHaveBeenCalled();
+        expect(saved.profiles).toHaveLength(1);
+        expect(saved.activeProfileIds).toEqual({ light: null, dark: saved.profiles[0]?.id });
+        expect(saved.profiles[0]?.overrides.dark['background.canvas']).toBe('#193954');
+    });
+
+    it('keeps the newer CSS and active theme when an open CSS draft conflicts', async () => {
+        const profile = { ...baseProfile('ocean'), assetAppearance: 'dark' as const,
+            css: '[data-surface="composer"] { color: red; }' };
+        const latestCss = '[data-surface="composer"] { color: blue; }';
+        const draftCss = '[data-surface="composer"] { color: green; }';
+        setThemeProfiles({ profiles: [profile], activeProfileIds: { light: null, dark: 'premiumDark' } });
+        const screen = await renderEditorScreen(profile.id);
+        const view = () => screen.findAllByType(ThemeProfileEditorView)[0]!.props;
+        expect(view().css.value).toBe(profile.css);
+
+        const newer = parseThemeProfileDocument({ ...profile, css: latestCss });
+        if (!newer.ok) throw new Error(newer.error);
+        await act(async () => {
+            await getSyncSingleton().withThemeProfileLibrary(library => library.save({ document: newer.document }));
+            view().css.onChange(draftCss);
+        });
+        expect(getThemeProfiles().profiles[0]?.css).toBe(latestCss);
+        expect(view().css.value).toBe(draftCss);
+
+        await screen.pressByTestIdAsync('settings-theme-profile-save');
+        await vi.waitFor(() => expect(Boolean(shared.routerDismissTo.mock.calls.length || vi.mocked(Modal.alert).mock.calls.length)).toBe(true));
+        expect(getThemeProfiles().profiles[0]?.css).toBe(latestCss);
+        expect(getThemeProfiles().activeProfileIds.dark).toBe('premiumDark');
+        expect(shared.routerDismissTo).not.toHaveBeenCalled();
+        expect(view().css.value).toBe(draftCss);
+        const details = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+        expect(details).toBeDefined();
+        await act(async () => { details?.onPress?.(); });
+        expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('version_mismatch'));
     });
 
     it('previews a saved dark asset temporarily and switches the explicit mode when kept', async () => {
@@ -1374,6 +1644,26 @@ describe('Theme profile editor', () => {
         expect(getThemeProfiles().profiles).toHaveLength(51);
         expect(getThemeProfiles().profiles[50]?.name).toBe('settingsAppearance.themeProfiles.presets.premiumDark copy');
     });
+    it('duplicates a maximum-length name and opens the stored copy by its new ID', async () => {
+        const profile = { ...baseProfile('ocean'), name: 'A'.repeat(THEME_PROFILE_NAME_MAX_LENGTH) };
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [profile] });
+        const screen = await renderEditorScreen(profile.id);
+        const duplicate = await findHeaderMenuAction(screen, 'duplicate');
+        await act(async () => { await duplicate!.onSelect(); });
+
+        expect(shared.routerPush).toHaveBeenLastCalledWith({
+            pathname: '/settings/appearance/themes/[profileId]',
+            params: { profileId: expect.any(String) },
+        });
+        const copyId = shared.routerPush.mock.lastCall?.[0].params.profileId;
+        expect(copyId).not.toBe(profile.id);
+        await screen.unmount();
+        const reopened = await renderEditorScreen(copyId);
+        const copyName = 'A'.repeat(THEME_PROFILE_NAME_MAX_LENGTH - ' copy'.length) + ' copy';
+        expect(reopened.findByTestId('settings-theme-profile-name')?.props.value).toBe(copyName);
+        expect(getThemeProfiles().profiles.find(entry => entry.id === profile.id)?.name).toBe(profile.name);
+    });
+
     it('saves corner shape and a bundled typeface from Style while preserving Appearance preferences', async () => {
         const before = storage.getState().localSettings;
         const screen = await renderEditorScreen('new');

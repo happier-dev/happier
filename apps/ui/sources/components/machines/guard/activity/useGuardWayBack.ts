@@ -1,14 +1,32 @@
 import * as React from 'react';
 import type { MachineGuardActivityRowV1, MachineGuardActivityWayBackV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 
+import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { StorageReasonV1Schema } from '@happier-dev/protocol/storage/storageV1';
+
+import { describeProcessStartAgainFailure } from '@/components/machines/processes/describeProcessStartAgainFailure';
+import { storageReasonLabel } from '@/components/machines/storage/storageReasonPresentation';
 import { Modal } from '@/modal';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readActionExecutionFailureRecord, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { machineGuardStore } from '@/sync/domains/machines/guard/machineGuardStore';
 import { undoMachineGuardActivityViaAction } from '@/sync/domains/machines/guard/machineGuardRpc';
 import { useMachineDaemonReadTarget } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { t } from '@/text';
 
 import { isGuardRestoration } from './guardActivityPresentation';
+
+export function reportGuardWayBackFailure(outcome: unknown): void {
+    const details = readActionExecutionFailureRecord(outcome)?.details;
+    const storageReason = StorageReasonV1Schema.safeParse(
+        details && typeof details === 'object' && 'reason' in details ? details.reason : undefined,
+    );
+    const restart = MachineProcessesStartAgainResultV1Schema.safeParse(details);
+    const fallback = resolveActionExecutionErrorMessage(outcome, t('machineGuard.activity.wayBackFailed'));
+    const message = storageReason.success ? storageReasonLabel(storageReason.data)
+        : restart.success ? describeProcessStartAgainFailure(restart.data, fallback)
+            : fallback;
+    Modal.alert(t('machineGuard.activity.title'), message);
+}
 
 /**
  * A receipt's way back. Start again, Reopen and Undo go through the receipt's own Undo on the machine
@@ -38,8 +56,7 @@ export function useGuardWayBack(input: Readonly<{ serverId: string; machineId: s
                 machineGuardStore.refreshMachine(key);
             });
             if (!outcome.ok && accountBinding?.isCurrent()) {
-                Modal.alert(t('machineGuard.activity.title'),
-                    resolveActionExecutionErrorMessage(outcome, t('machineGuard.activity.wayBackFailed')));
+                reportGuardWayBackFailure(outcome);
             }
         })();
     }, [accountBinding, key]);

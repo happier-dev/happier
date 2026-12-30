@@ -1,15 +1,19 @@
+import { MachineInstallationBindingV1Schema, MachineInstallationPublicFactsV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { HostedComputeRenewalRefusalSchema } from '@/app/sandboxes/homeComputeProviderStorage';
+import { BrokerRentalScheduledDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerOperationReceiptV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { ManagedAcquireStartV1Schema, readManagedAcquireRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { isStoredOpaquePresetMachine } from './managedMachineProjection';
+import { isHostedBootstrapLoginRetirement, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
 import { resolvePluginLocalizedStringV2Text } from "@happier-dev/protocol/plugins/contributions/publicTypes";
 import { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
-import { MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-export { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
+import { MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedMachineDeleteUnstartedV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+export { readManagedBrokerRental, readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
 import type { Prisma } from "@prisma/client";
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import * as z from "zod/mini";
@@ -18,6 +22,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ManagedCreationScopeRetentionV1Schema, ManagedHostedLifecycleV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedBrokerRentalAnswerV1Schema, ManagedForegroundPairingV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ExternalActionRetainedWorkflowRootV1Schema } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedPolicyAdmissionInputV1Schema, type ManagedMachinePolicyChangeHintV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -37,6 +42,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/claimableMaterializations";
 import { currentPluginDeclarationKeyV1, resolveCurrentPluginDeclarationsTx, type CurrentPluginDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
+import { HomeComputerFundingV1Schema } from "@happier-dev/protocol/machines/managed/homeComputeV1";
 import { afterTx, inTx, TransactionReplayRequiredError, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { buildUpdateMachineUpdate, eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
@@ -54,7 +60,7 @@ import { resolveManagedMachineRole, resolveManagedMachineRoles, type ManagedMach
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 export { resolveManagedMachineRole } from './managedRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
-import { serializeManagedMachineRef, serializeManagedInputRuntime } from '@/app/machines/machineSerialization';
+import { serializeManagedMachineRef, serializeManagedInputRuntime, serializeManagedRentalWakeOwner } from '@/app/machines/machineSerialization';
 
 export type StoredManagedMachine = Prisma.ManagedMachineGetPayload<Record<string, never>>;
 
@@ -85,6 +91,11 @@ export function readManagedReviewedDeclaration(facts: unknown): ManagedDeclarati
     return { ...parsed.data.provisioner, provisioner: parsed.data.provisioner, accountAcquire: true,
         retention: parsed.data.retentionCapabilities, acquireCredentialRequests: [] };
 }
+/** Every read that offers a managing computer takes both of its keys. */
+export const MANAGED_CONTROLLER_ACCESS_SELECT = {
+    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+    installationXWingPublicKey: true, installationXWingKeySignature: true,
+} as const;
 /** Public installation carrier only; its containing preset/resource owns caller admission. */
 export function projectManagedControllerAccess(controller: Pick<Parameters<typeof projectMachineInstallationRecipient>[0],
     'installationXWingPublicKey' | 'installationXWingKeySignature'> & Readonly<{
@@ -142,7 +153,9 @@ export function readManagedJsonEqualityOperand(value: unknown): Prisma.InputJson
     return parsed.data;
 }
 
-const StoredManagedOpaquePresetComputeInputSchema = z.omit(ManagedAdmissionComputeInputV1Schema.def.options[1], { presetContentOverride: true });
+const StoredManagedOpaquePresetComputeInputSchema = z.omit(ManagedAdmissionComputeInputV1Schema.def.options[1], {
+    presetContentOverride: true, keepReady: true,
+});
 const StoredManagedComputeInputSchema = z.union([
     z.extend(z.omit(ManagedAdmissionComputeInputV1Schema.def.options[0], { enrollmentIdentity: true }), {
         enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
@@ -158,9 +171,11 @@ export const StoredPrivateProvisionBrokerSchema = z.strictObject({
     arm: PrivateProvisionBrokerArmV1Schema,
     scheduledFor: z.number().check(z.int(), z.nonnegative()),
     receipt: PrivateProvisionBrokerOperationReceiptV1Schema,
+    renewalRefusal: z.optional(HostedComputeRenewalRefusalSchema),
 });
+export type PrivateProvisionRenewalRefusal = NonNullable<z.infer<typeof StoredPrivateProvisionBrokerSchema>['renewalRefusal']>;
 
-const ManagedPairingBindingSchema = z.strictObject({
+const ManagedControllerPairingBindingSchema = z.strictObject({
     requestId: z.string().check(z.minLength(1)),
     terminalAuthRequestId: z.string().check(z.minLength(1)),
     machineId: z.string().check(z.minLength(1)),
@@ -170,13 +185,35 @@ const ManagedPairingBindingSchema = z.strictObject({
     approvingControllerInstallationId: z.string().check(z.minLength(1)),
     approvingSignInId: z.string().check(z.minLength(1)),
 });
+const ManagedForegroundPairingBindingSchema = z.extend(
+    z.partial(ManagedForegroundPairingV1Schema, { sealedPairing: true }),
+    { kind: z.literal('foreground') },
+);
+const ManagedPairingBindingSchema = z.union([ManagedControllerPairingBindingSchema, ManagedForegroundPairingBindingSchema]);
 export type ManagedPairingBinding = z.infer<typeof ManagedPairingBindingSchema>;
 
+const BrokerRentalEnrollmentTiming = {
+    signInId: z.string().check(z.minLength(1)),
+    expiresAt: z.int().check(z.positive()),
+};
+const StoredBrokerRentalEnrollmentSchema = z.union([
+    z.strictObject({ ...BrokerRentalEnrollmentTiming, installationBinding: MachineInstallationBindingV1Schema }),
+    z.strictObject({
+        ...BrokerRentalEnrollmentTiming,
+        installation: z.strictObject({ ...MachineInstallationPublicFactsV1Schema.shape, machineId: z.string().check(z.minLength(1)) }),
+    }),
+]);
+
 const StoredManagedAdmissionSchema = z.strictObject({
+    scheduledBrokerRental: z.optional(BrokerRentalScheduledDeliveryV1Schema),
+    brokerRentalAnswer: z.optional(ManagedBrokerRentalAnswerV1Schema),
+    brokerRentalEnrollment: z.optional(StoredBrokerRentalEnrollmentSchema),
     privateProvisionBroker: z.optional(z.extend(StoredPrivateProvisionBrokerSchema, {
         receipt: z.optional(PrivateProvisionBrokerOperationReceiptV1Schema),
     })),
     managedPairingBinding: z.optional(ManagedPairingBindingSchema),
+    /** The person pressed Start in the App, so their own controller may pair without asking again. */
+    controllerFullEnrollment: z.optional(z.literal(true)),
     /** The controller's seal over a Restricted computer's own keys, kept for its registration. */
     restrictedKeySelfBinding: z.optional(z.strictObject({
         machineId: z.string().check(z.minLength(1)),
@@ -191,6 +228,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     reuseIdle: z.optional(z.literal(true)),
     resourceBoundSessionEnded: z.optional(z.literal(true)),
     bootstrapInstalled: z.optional(z.literal(true)),
+    /** This direct Run owns the computer even when its end effect is Keep. */
+    workflowRunId: z.optional(z.string().check(z.minLength(1))),
     creationScopeRetention: z.optional(ManagedCreationScopeRetentionV1Schema),
     hostedLifecycle: z.optional(ManagedHostedLifecycleV1Schema),
     enrollmentAccountId: z.optional(z.string().check(z.minLength(1))),
@@ -219,6 +258,11 @@ const StoredManagedAdmissionSchema = z.strictObject({
     hostedTeardownCopyDataKeySealed: z.optional(z.string().check(z.minLength(1))),
     /** Server-sealed key of the connected account this encrypted computer was made with. Only `openMadeComputerCredentialInTx` opens it. */
     hostedWakeCredentialSealed: z.optional(z.string().check(z.minLength(1))),
+    homeFunding: z.optional(HomeComputerFundingV1Schema),
+    /** The creation hold already moved once after a definite provider refusal. */
+    homeProviderFallbackUsed: z.optional(z.literal(true)),
+    /** What the Home's own provider made for `homeFunding`. The sealed content can't name it, so the person's App reads it here. */
+    homeResource: z.optional(ManagedResourceV1Schema),
     /** A person pressed for this computer and Home makes it. While `pending`, the Session or Run it starts first waits here;
      * a Run stays beside its failure. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),
@@ -305,7 +349,7 @@ export function readManagedOpaquePresetContentOverride(row: Pick<StoredManagedMa
 export function projectManagedAcquisitionComputeInput(input: ManagedAdmissionInputV1['input']): NonNullable<StoredManagedAdmission['computeInput']> {
     if (!isManagedPresetAcquireInputV1(input)) return input;
     // A replay returns the first retained ciphertext even when a retry carries another one.
-    const { presetContentOverride: _override, ...computeInput } = input;
+    const { presetContentOverride: _override, keepReady: _admissionOnly, ...computeInput } = input;
     return computeInput;
 }
 
@@ -339,12 +383,27 @@ export function readManagedCurrentRequestId(row: Pick<StoredManagedMachine, "adm
     return readManagedAdmissionState(row.admittedInput).currentAdmission?.request.requestId ?? row.admittedActionRequestId;
 }
 
-/** The current request is somebody's accepted immediate Delete. Its managing computer finishes it, also when their own sign-in has ended. */
-export function isAcceptedManagedDelete(row: Pick<StoredManagedMachine, 'admittedInput' | 'controllerMachineId' | 'creationState' | 'archivedAt' | 'desired' | 'desiredWhen'>): boolean {
+/** Only the current, bound Rebuild can own a replacement's terminal pairing. */
+export function readManagedSettledRebuildRequestId(row: Pick<StoredManagedMachine, 'admittedInput'>): string | undefined {
     const current = readManagedAdmissionState(row.admittedInput).currentAdmission;
-    return row.controllerMachineId !== null && row.creationState === 'active' && row.archivedAt === null
-        && row.desired === 'delete' && row.desiredWhen === 'now'
-        && current?.kind === 'control' && current.request.action === 'machines.managed.delete' && current.request.input.when === 'now';
+    return current?.kind === 'control' && current.request.action === MANAGED_REBUILD_ACTION_ID_V1 && current.rebuildSettled
+        ? current.request.requestId : undefined;
+}
+
+/** The managing computer finishes an immediate Delete already admitted by Home. */
+export function isAcceptedManagedDelete(row: StoredManagedMachine): boolean {
+    if (row.controllerMachineId === null || row.creationState !== 'active' || row.archivedAt !== null
+        || row.desired !== 'delete' || row.desiredWhen !== 'now') return false;
+    const { currentAdmission: current, submittedEffect } = readManagedAdmissionState(row.admittedInput);
+    if (current?.kind === 'policy') return current.request.purpose.kind === 'retention'
+        && row.intentRevision === current.request.expectedIntentRevision + 1;
+    if (current?.request.action === MANAGED_DELETE_ACTION_ID_V1) return current.request.input.when === 'now';
+    if (current?.request.action !== MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1
+        || !current.request.input.controller || !hasBoundManagedLifecycle(row)) return false;
+    // Move keeps the pending Delete and its exact target. Older submissions keep their original custody.
+    if (submittedEffect) return submittedEffect.intent === 'delete' && submittedEffect.requestId === current.request.requestId
+        && submittedEffect.expectedIntentRevision === row.intentRevision;
+    return row.nativeOperationRef === null && isManagedMachineDeleteUnstartedV1(projectManagedMachine(row));
 }
 
 /** Observing native truth can retire custody before the same admitted command reports. */
@@ -402,9 +461,9 @@ export async function requireManagedControllerInTx(tx: Tx, input: Readonly<{
 }
 
 /** The same installation/custody decision for a controller captured in a set read. */
-export function requireManagedControllerFromFacts(input: Readonly<{
+export function requireManagedControllerFromFacts<T extends ManagedControllerFacts>(input: Readonly<{
     custodianAccountId: string; controller?: { machineId: string; installationId: string };
-}>, machine: ManagedProjectionController | null | undefined): ManagedProjectionController | undefined {
+}>, machine: T | null | undefined): T | undefined {
     if (!input.controller) return;
     if (!machine || machine.accountId !== input.custodianAccountId) throw new ManagedMachineError("permission_denied");
     if (classifyMachineAvailabilityState(machine) !== "available" || machine.installationId !== input.controller.installationId) {
@@ -469,10 +528,12 @@ type ManagedProjectionInput = Readonly<{
     provider: ValidatedLaunchSnapshotV1['provider'];
 }>;
 const MANAGED_PROJECTION_CONTROLLER_SELECT = {
-    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
+    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true, accessClass: true,
     revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
 } as const;
 export type ManagedProjectionController = Prisma.MachineGetPayload<{ select: typeof MANAGED_PROJECTION_CONTROLLER_SELECT }>;
+/** Custody and availability never depend on the installation's access class. */
+export type ManagedControllerFacts = Omit<ManagedProjectionController, 'accessClass'>;
 export interface ManagedProjectionFacts {
     controllers: ReadonlyMap<string, ManagedProjectionController>;
     declarationBodies: ManagedDeclarationBodies;
@@ -600,16 +661,21 @@ type ManagedPublicationTarget = Readonly<{ homeId: string; managedId: string; ne
     | Readonly<{ controllerMachineId?: string }>;
 type ReadManagedAdditionalPublicationAccounts = (tx: Tx, row: StoredManagedMachine) => Promise<readonly string[]>;
 
+/** Without a managing computer, changes go to the custodian. */
+function managedCustodianPublicationAccountIds(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'custodianAccountId'>): string[] {
+    return row.controllerMachineId === null ? [row.custodianAccountId] : [];
+}
+
 /** The same pure census serves managed endpoints and ordinary enrollment before Machine writes. */
 export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: ManagedPublicationTarget,
     additionalMachineIds: readonly string[] = [], readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts): Promise<string[]> {
     let machineIds: string[];
-    let creatorAccountId: string | undefined;
+    let rowAccountIds: readonly string[] = [];
     let additionalAccountIds: readonly string[] = [];
     if (!('managedId' in target)) machineIds = target.controllerMachineId ? [target.controllerMachineId] : [];
     else {
         const row = await readManagedMachineInTx(tx, target);
-        creatorAccountId = readManagedAdmissionState(row.admittedInput).enrollmentAccountId ?? row.custodianAccountId;
+        rowAccountIds = [readManagedEnrollmentAccountId(row), ...managedCustodianPublicationAccountIds(row)];
         machineIds = [row.controllerMachineId, row.enrolledMachineId, target.nextControllerMachineId]
             .filter((id): id is string => typeof id === 'string');
         if (readAdditionalAccountIdsInTx) additionalAccountIds = await readAdditionalAccountIdsInTx(tx, row);
@@ -620,7 +686,7 @@ export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: 
         : new Map<string, string[]>();
     return [...new Set([
         ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
-        ...(creatorAccountId ? [creatorAccountId] : []),
+        ...rowAccountIds,
         ...additionalAccountIds,
     ])];
 }
@@ -639,12 +705,12 @@ export async function inManagedMachinePublicationTx<T>(
     target: ManagedPublicationTarget,
     write: (tx: Tx) => Promise<T>,
     admission?: Readonly<{ intent: AccountAdmissionIntent; additionalAccountIds?: readonly string[]; transactionClass?: string;
-        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts }>,
+        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts; isolationLevel?: 'Serializable' }>,
 ): Promise<ResolvedTransactionResult<T>> {
     return inTx(async tx => {
         await acquireManagedMachinePublicationAccountsInTx(tx, target, admission);
         return write(tx);
-    }, { transactionClass: admission?.transactionClass });
+    }, { transactionClass: admission?.transactionClass, isolationLevel: admission?.isolationLevel });
 }
 
 /** The existing unique enrollment association is the ordinary Machine fact owner. */
@@ -937,7 +1003,7 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     const digest = readManagedAcquisitionDigest(readManagedAdmissionState(row.admittedInput));
     // A computer its Home created retains its acquisition digest in hex; signed continuations carry these bytes in base64url.
     return { requestEnvelopeDigest: digest && /^[0-9a-f]{64}$/u.test(digest) ? Buffer.from(digest, 'hex').toString('base64url') : digest, state,
-        runnable: recorded && state !== 'succeeded' && state !== 'skipped', preset };
+        runnable: recorded && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup), preset };
 }
 
 type ManagedPublicationRoles = Awaited<ReturnType<typeof resolveEffectiveMachineAccessForMachinesInTx>>;
@@ -948,7 +1014,7 @@ function managedPolicyMachineIds(row: StoredManagedMachine): string[] {
 
 function projectManagedPolicyPublicationAudience(row: StoredManagedMachine, admittedInput: StoredManagedMachine['admittedInput'],
     audiences: ReadonlyMap<string, string[]>, access: ManagedPublicationRoles) {
-    const controllerAccountIds = row.controllerMachineId ? audiences.get(row.controllerMachineId) ?? [] : [row.custodianAccountId];
+    const controllerAccountIds = row.controllerMachineId ? audiences.get(row.controllerMachineId) ?? [] : managedCustodianPublicationAccountIds(row);
     const candidates = [...new Set([...controllerAccountIds, ...(row.enrolledMachineId ? audiences.get(row.enrolledMachineId) ?? [] : [])])];
     const recipients = candidates.filter(accountId => resolveManagedMachineRole(row, accountId,
         row.controllerMachineId ? access.get(row.controllerMachineId)?.get(accountId) ?? null : null,
@@ -963,7 +1029,7 @@ async function readManagedPolicyPublicationFactsInTx(tx: Tx, rows: readonly Stor
     const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...machineIds, ...additionalMachineIds]);
     const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,
         accountIds: [...new Set([...machineIds.flatMap(id => audiences.get(id) ?? []),
-            ...rows.filter(row => row.controllerMachineId === null).map(row => row.custodianAccountId)])] });
+            ...rows.flatMap(managedCustodianPublicationAccountIds)])] });
     return { audiences, access };
 }
 
@@ -1038,11 +1104,14 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
                 const before = row.enrolledMachineId === machineId ? previous : null;
                 const beforeWake = serializeManagedInputRuntime({ id: machineId, ...beforeWakeProjection });
                 const managedInputRuntime = serializeManagedInputRuntime({ id: machineId, ...currentWakeProjection });
+                const previousRentalWakeOwner = serializeManagedRentalWakeOwner(beforeWakeProjection, beforeWake);
+                const rentalWakeOwnerAccountId = serializeManagedRentalWakeOwner(currentWakeProjection, managedInputRuntime);
                 const managedMachineRef = enrollmentChanged ? references.get(machineId) : undefined;
                 if (managedMachineRef === undefined
+                    && previousRentalWakeOwner === rentalWakeOwnerAccountId
                     && pluginJsonValuesEqual(beforeWake, managedInputRuntime)
                     && managedDevcontainerChildProjectionsEqualV1(before ?? undefined, child ?? undefined)) return [];
-                return [{ machineId, child, managedInputRuntime, managedMachineRef, accountIds: audiences.get(machineId) ?? [] }];
+                return [{ machineId, child, managedInputRuntime, managedMachineRef, rentalWakeOwnerAccountId, accountIds: audiences.get(machineId) ?? [] }];
             });
             return { row, controllerAccountIds, resourceAccountIds,
                 controllerReplaced: fresh !== null && fresh.controllerMachineId !== row.controllerMachineId, children };
@@ -1057,7 +1126,7 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
         if (controllerReplaced && row.controllerMachineId) await markAccountsChanged(tx, {
             accountIds: controllerAccountIds, kind: 'machine', entityId: row.controllerMachineId,
         });
-        for (const { machineId, child, managedMachineRef, managedInputRuntime, accountIds: childAccountIds } of children) {
+        for (const { machineId, child, managedMachineRef, managedInputRuntime, rentalWakeOwnerAccountId, accountIds: childAccountIds } of children) {
             const cursors = await markAccountsChanged(tx, { accountIds: childAccountIds, kind: 'machine', entityId: machineId });
             const recipientAccess = child
                 ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: cursors.map(publication => publication.accountId) })
@@ -1068,7 +1137,7 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
                 const devcontainerChild = access?.accessState === 'ready' ? child : null;
                 afterTx(tx, () => eventRouter.emitUpdate({ userId: accountId,
                     payload: buildUpdateMachineUpdate(machineId, publication.resolveCursor(), randomKeyNaked(12), undefined, undefined, {
-                        devcontainerChild, managedInputRuntime, ...(managedMachineRef !== undefined ? { managedMachineRef } : {}),
+                        devcontainerChild, managedInputRuntime, rentalWakeOwnerAccountId, ...(managedMachineRef !== undefined ? { managedMachineRef } : {}),
                     }),
                     recipientFilter: { type: 'machine-scoped-only', machineId } }));
             }

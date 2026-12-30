@@ -166,7 +166,7 @@ export type ArmedAgentContinuationDisposition = Readonly<{
      * submission is the only way this path can duplicate the reader's message,
      * and the dedupe identity cannot cover one that mints a fresh localId.
      */
-    send: 'allow' | 'block';
+    send: 'allow' | 'block' | 'retryCommittedInput';
     /**
      * Present only where the input reached canonical custody but no runtime has
      * taken it yet.
@@ -444,6 +444,8 @@ export function reconcileArmedAgentContinuationDisposition(params: Readonly<{
                     message: failureMessage,
                     awaitingRuntime: resolveAwaitingRuntime(result, facts),
                 })
+                : result.code === 'input_admission_failed'
+                    ? keepUnconfirmedCommittedInput()
                 : buildDisposition({
                     depth: 'current_view_committed',
                     message: failureMessage || t('session.agentContinuation.transition.switched', {
@@ -464,17 +466,9 @@ export function reconcileArmedAgentContinuationDisposition(params: Readonly<{
             awaitingRuntime: resolveAwaitingRuntime(result, facts),
         });
     }
-    // The Session canonically runs the Agent the reader armed, and this exact
-    // input did not land: that is the committed-but-incomplete depth, reached
-    // from facts rather than from a code the daemon could not determine.
+    // The Session now runs the target. An absent row may still be in flight.
     if (facts !== null && targetAgentId !== null && facts.currentAgentId === targetAgentId) {
-        return buildDisposition({
-            depth: 'current_view_committed',
-            message: t('session.agentContinuation.transition.switched', {
-                agent: labels.targetAgentLabel,
-            }),
-            canResume,
-        });
+        return keepUnconfirmedCommittedInput();
     }
     // Still indeterminate. Once canonical state has been read and still proves
     // nothing, holding the composer would be a worse lie than the notice itself:
@@ -484,6 +478,15 @@ export function reconcileArmedAgentContinuationDisposition(params: Readonly<{
         message: t('session.agentContinuation.transition.unknown'),
         reconciled: facts !== null,
     });
+}
+
+function keepUnconfirmedCommittedInput(): ArmedAgentContinuationDisposition {
+    return {
+        draft: 'preserve',
+        arm: 'keep',
+        send: 'retryCommittedInput',
+        notice: { tone: 'neutral', message: t('session.agentContinuation.transition.unknown'), recovery: 'none' },
+    };
 }
 
 export type ArmedAgentContinuationOutcome = Readonly<{

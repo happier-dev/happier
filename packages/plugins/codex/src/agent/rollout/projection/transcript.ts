@@ -21,21 +21,6 @@ function projectJsonValue(value: unknown): JsonValue {
   return parsed.success ? parsed.data : null;
 }
 
-function shouldFilterHarnessBlob(text: string): boolean {
-  const t = text.trim();
-  if (!t) return true;
-  // Known harness/system blobs embedded as user content (replay sessions, agent harness, etc).
-  const patterns = [
-    '# AGENTS.md instructions',
-    '<environment_context>',
-    '<turn_aborted>',
-    '<INSTRUCTIONS>',
-    'You are GPT-',
-    'Codex CLI is an open source project',
-  ];
-  return patterns.some((p) => t.includes(p));
-}
-
 export function readCodexRolloutLineTimestampMs(value: unknown): number | null {
   const record = asRecord(value);
   const ts = typeof record?.timestamp === 'string' ? String(record.timestamp) : '';
@@ -77,8 +62,7 @@ export function mapCodexRolloutLineToExternalMessages(params: Readonly<{
     const id = stableOffsetId(`codex:${params.fileRelPath}`, params.lineStartOffsetBytes, 0);
     return [createExternalSessionUnsupportedTranscriptItem({ agentId: 'codex', id, localId: id, createdAtMs })];
   }
-  // External transcript rendering should include "debug-only" tool calls (e.g., Codex-internal read/write tools),
-  // but must still filter harness/system blobs that Codex sometimes embeds as user messages.
+  // Include debug-only tool calls such as Codex-internal reads and writes.
   const projected = projectCodexRolloutActions(
     params.actions,
     { sidechainId: params.sidechainId ?? null },
@@ -100,7 +84,6 @@ export function mapCodexProjectedEventsToExternalMessages(params: Readonly<{
     const stableId = params.idForIndex(i);
 
     if (action.type === 'user-text') {
-      if (shouldFilterHarnessBlob(action.text)) continue;
       out.push({
         id: stableId,
         localId: action.clientId ?? stableId,
@@ -108,7 +91,6 @@ export function mapCodexProjectedEventsToExternalMessages(params: Readonly<{
         raw: {
           role: 'user',
           content: { type: 'text', text: action.text },
-          ...(action.nativeContent ? { meta: { nativeContent: action.nativeContent } } : {}),
         },
       });
       continue;

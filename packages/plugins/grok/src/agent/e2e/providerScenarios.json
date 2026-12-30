@@ -13,7 +13,6 @@
       "edit_result_includes_diff",
       "grok_set_reasoning_effort",
       "grok_image_prompt",
-      "grok_outside_workspace_write_rejected",
       "mcp_change_title"
     ]
   }

@@ -2,7 +2,6 @@ import { getActionSpec } from '../../actions/actionSpecs.js';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '../../actions/externalActionApi.js';
 import {
   SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1,
-  SESSION_READ_STATE_ACTION_OUTPUT_SCHEMAS_V1,
   type SessionReadStateActionIdV1,
   type SessionReadStateActionOutputV1,
 } from './actions.js';
@@ -90,11 +89,10 @@ export function resolveSessionReadStateActionRequest(
  * replace its private cached facts without re-deriving attention locally.
  */
 export function parseSessionReadStateActionResponse<TActionId extends SessionReadStateActionIdV1>(
-  actionId: TActionId,
-  input: unknown,
+  _actionId: TActionId,
+  _input: unknown,
   payload: unknown,
 ): SessionReadStateActionOutputV1[TActionId] {
-  SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
   const route = SessionReadStateRouteSuccessResponseV1Schema.parse(payload);
   const result = {
     state: route.state,
@@ -102,5 +100,5 @@ export function parseSessionReadStateActionResponse<TActionId extends SessionRea
     didChange: route.didChange,
     ...(route.viewer === undefined ? {} : { viewer: route.viewer }),
   };
-  return SESSION_READ_STATE_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result) as SessionReadStateActionOutputV1[TActionId];
+  return result;
 }

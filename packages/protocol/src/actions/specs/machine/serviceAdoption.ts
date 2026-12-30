@@ -8,6 +8,7 @@ import { RPC_METHODS } from '../../../rpc/methods.js';
 import { actionInputServerId } from '../definition.js';
 import { declareDeploymentPreparationScopeV1 } from '../deploymentPreparationScope.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../../../local/services/actionIdsV1.js';
+import { readCommittedServiceAdoptionContinuationV1 } from '../../operations/v1.js';
 
 function createMachineServiceAdoptionActionSpecs() {
   return [{
@@ -19,7 +20,10 @@ function createMachineServiceAdoptionActionSpecs() {
   originalExecution: { terminalRoot: 'host', daemonIngressSurfaces: ['cli', 'ui'] },
   requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
-  operationReentry: snapshot => MachineServiceAdoptResultV1Schema.safeParse(snapshot.result).data?.kind === 'partial' ? 'reinvoke' : 'replay',
+  operationReentry: snapshot => readCommittedServiceAdoptionContinuationV1(snapshot)
+    || (snapshot.state === 'running' && MachineServiceAdoptResultV1Schema.safeParse(snapshot.result).data?.kind === 'partial')
+    ? 'reinvoke'
+    : snapshot.state === 'failed' && snapshot.error?.effectAttempted === false ? 'freshEquivalentInput' : 'replay',
   toolExposure: { agent: 'discoverable_only' },
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { rpcMethod: RPC_METHODS.MACHINES_SERVICE_ADOPT, mcpToolName: 'machines_services_adopt' },

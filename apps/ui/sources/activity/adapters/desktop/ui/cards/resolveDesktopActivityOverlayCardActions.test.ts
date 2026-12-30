@@ -22,7 +22,6 @@ describe('resolveDesktopActivityOverlayCardActions', () => {
             sessionId: 'session-1',
             serverId: null,
             title: 'Approve command',
-            risk: 'high',
             summary: 'npm test',
             toolLabel: 'Bash',
             questionText: null,

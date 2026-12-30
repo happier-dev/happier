@@ -24,16 +24,12 @@ describe('capture delivery disclosure', () => {
         windowText: { text: 'excluded window text', name: 'Window text.txt' }, inUse: false,
     };
 
-    it('stages still bytes and the reload reference from the same retained native snapshot', async () => {
+    it('stages the prepared still bytes without a native source reference', async () => {
         const capture = { captureRef: 'capture', kind: 'still', path: '/Capture.png', mimeType: 'image/png' };
-        const retained = { ...capture, captureRef: 'retained', path: '/capture-retained-prepared.png' };
-        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
             if (command === 'desktop_capture_read_result') return capture;
             if (command === 'desktop_capture_read_delivery_state') return { inUse: false, disclosure: record.disclosure, windowText: null };
-            if (command === 'desktop_capture_retain_prepared_png') return retained;
-            // Parent pixels have changed since the immutable snapshot was retained.
-            if (command === 'desktop_capture_read_prepared_png') return [9, 9, 9];
-            if (command === 'desktop_capture_read_source_png' && args?.captureRef === 'retained') return [4, 5, 6];
+            if (command === 'desktop_capture_read_prepared_png') return Array.from(prepared);
             throw new Error(`Unexpected native command: ${command}`);
         } });
         const metadata = await readNativeCaptureDelivery('capture');
@@ -42,8 +38,12 @@ describe('capture delivery disclosure', () => {
         if ('ok' in delivery || 'recording' in delivery) throw new Error('Expected admitted still');
         const staged = await prepareCaptureDelivery(delivery);
         expect(staged).toMatchObject({ copyImage: prepared, items: [{ kind: 'image', source: {
-            bytes: prepared, savedFile: { kind: 'capture', captureRef: 'retained', content: 'source' },
+            kind: 'memory', bytes: prepared,
         } }] });
+        if ('ok' in staged) throw new Error('Expected staged media');
+        const item = staged.items[0];
+        if (item?.kind !== 'image') throw new Error('Expected a staged image');
+        expect(item.source).not.toHaveProperty('savedFile');
     });
 
     it('admits a recording as metadata before any decoder, prepared-file or authoring initialization effect', async () => {
@@ -159,7 +159,6 @@ describe('capture delivery disclosure', () => {
             if (command === 'desktop_capture_read_result') return capture;
             if (command === 'desktop_capture_read_delivery_state') return { inUse: false, disclosure: null, windowText: null };
             if (command === 'desktop_capture_read_source_png') return [1, 2, 3];
-            if (command === 'desktop_capture_retain_prepared_png') return capture;
             if (command === 'desktop_capture_settle') return { status: 'idle' };
             if (command === 'desktop_capture_write_prepared_png') {
                 included = (args?.disclosure as { includeWindowText: boolean }).includeWindowText;

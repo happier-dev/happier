@@ -352,6 +352,76 @@ describe('managed configurator uses the exact Home Action front door', () => {
         }
     });
 
+    it('can retry Project Forget after Home archives the attachment but the Project write fails', async () => {
+        const homeId = 'srv_retry_forget';
+        const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://retry-forget.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const controller = { machineId: 'host', installationId: 'installation' };
+        const workspace = { v: 2, kind: 'managed', serverId: homeId, workspaceId: 'checkout',
+            managedId: 'attached', controller, rootPath: '/home/guest/project' } as const;
+        const provider = { pluginId: 'happier.machine.ssh', localId: 'ssh' };
+        let machine = ManagedMachinePublicFullV1Schema.parse({
+            id: workspace.managedId, homeId, custodianAccountId: 'owner', controller, allocation: 'bound',
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 3,
+            launch: { provider, schemaVersion: 1, name: 'api-dev', choices: { remoteHostId: 'saved-host' } },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { remoteHostId: 'saved-host' } },
+            workspaceAttachment: { os: 'linux', arch: 'x64', home: '/home/guest' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { availability: 'present', observedAt: 1, power: 'stopped' },
+        });
+        const key = { kind: 'workspace-ref', serverId: homeId, id: workspace.workspaceId };
+        const { workspaceId: id, ...locator } = workspace;
+        let row = ProjectAccountRowV1Schema.parse({ key, revision: 0,
+            content: { t: 'plain', v: { key, value: { ...locator, id, createdAtMs: 1 } } } });
+        harness.answer(serverId, '/v1/machines/managed/actions/get', { select: () => ({ body: machine }) });
+        harness.answer(serverId, '/v1/machines/managed/controller/admit-control', { select: value => {
+            expect(value).toMatchObject({ action: 'machines.managed.retire',
+                input: { homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision, manualResponsibility: true } });
+            const replayed = machine.archivedAt !== undefined;
+            if (!replayed) machine = { ...machine, archivedAt: 5, intentRevision: 4 };
+            return { body: { machine, replayed } };
+        } });
+        harness.answer(serverId, 'POST /v1/account/project-rows/list', { select: () =>
+            ({ body: { status: 'listed', coverage: 'complete', rows: [row] } }) });
+        let writeAvailable = false;
+        harness.answer(serverId, 'POST /v1/account/project-rows/mutate', { select: value => {
+            if (!writeAvailable) return { status: 503, body: { code: 'project_write_unavailable' } };
+            const mutation = ProjectAccountRowMutationRequestV1Schema.parse(value);
+            const changed = mutation.mutations.map(item => ProjectAccountRowV1Schema.parse({
+                key: item.key, revision: item.expectedRevision === 'absent' ? 0 : item.expectedRevision + 1,
+                content: item.content,
+            }));
+            row = changed.find(item => item.key.kind === 'workspace-ref' && item.key.id === id) ?? row;
+            return { body: { status: 'updated', rows: changed, cursor: 1 } };
+        } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+            [createManagedControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId })]);
+        const { useManagedWorkspaceForget } = await import('./useManagedWorkspaceForget');
+        const { useManagedWorkspacePowerState } = await import('./useManagedWorkspaceStart');
+        const scope = { serverId, machineId: controller.machineId, rootPath: workspace.rootPath, workspace };
+        const mountProject = () => renderHook(() => ({
+            forget: useManagedWorkspaceForget(scope), power: useManagedWorkspacePowerState(scope),
+        }));
+        const first = await mountProject();
+        await waitForHomeGovernance(() => expect(first.getCurrent().forget?.workspaceName).toBe('api-dev'));
+        await expect(first.getCurrent().forget!.forget()).resolves.toMatchObject({ kind: 'failed' });
+        expect(machine.archivedAt).toBe(5);
+        expect(row.content).not.toBeNull();
+        await first.unmount();
+
+        writeAvailable = true;
+        const reopened = await mountProject();
+        try {
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().forget?.workspaceName).toBe('api-dev'));
+            expect(reopened.getCurrent().power).toMatchObject({ start: null, stopped: false });
+            await expect(reopened.getCurrent().forget!.forget()).resolves.toEqual({ kind: 'forgotten' });
+            expect(row.content).toBeNull();
+            expect(harness.requestsFor('/v1/actions/machines.managed.delete')).toHaveLength(0);
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('shares the selected availability answer across concurrent readers and launch-option edits', async () => {
         const homeId = 'srv_shared_availability';
         const serverId = await harness.addHome({ name: 'Build', serverUrl: 'https://shared-availability.example',

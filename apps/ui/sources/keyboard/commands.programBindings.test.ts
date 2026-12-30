@@ -42,9 +42,10 @@ describe('Files and Editor program bindings', () => {
       .filter(command => BUILT_IN_SETTINGS_METADATA_V1.filter(setting => setting.anchor === `keyboard.${command.id}`).length !== 1)
       .map(command => command.id)).toEqual([]);
     for (const command of defaultKeyboardCommands) {
-      const metadata = BUILT_IN_SETTINGS_METADATA_V1.find(setting => setting.anchor === `keyboard.${command.id}`);
+      const settings: ReadonlyArray<{ anchor: string; storage?: unknown }> = BUILT_IN_SETTINGS_METADATA_V1;
+      const metadata = settings.find(setting => setting.anchor === `keyboard.${command.id}`);
       // A copied sibling id would redirect shortcut edits to a different command.
-      expect(metadata && 'storage' in metadata ? metadata.storage : undefined, command.id).toMatchObject({
+      expect(metadata?.storage, command.id).toMatchObject({
         scope: 'account', kind: 'owner', owner: 'commandStorage', options: [command.id],
       });
     }

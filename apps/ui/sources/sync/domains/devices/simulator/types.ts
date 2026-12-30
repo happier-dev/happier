@@ -46,7 +46,7 @@ export type SimulatorPreviewDeviceOption = Readonly<{
 }>;
 
 export type SimulatorPreviewLeaseState = Readonly<{
-    state: 'none' | 'available' | 'held-by-me' | 'held-by-other' | 'expired';
+    state: 'none' | 'available' | 'held-by-me' | 'held-by-other';
     leaseId?: string;
     holderLabel?: string;
     expiresAtMs?: number;
@@ -87,8 +87,10 @@ export type SimulatorPreviewStreamState = Pick<
     connectionFailure?: ActionExecuteFailure;
     sidebands?: Partial<Record<SimulatorSidebandKindV1, SimulatorSidebandMessageV1>>;
     streamId?: string;
+    recordingChangeSequence?: number;
     avccChunks?: readonly Uint8Array[];
     onFrameDecoded?: () => void;
+    onAvccConsumed?: (chunks: readonly Uint8Array[]) => void;
     onDecoderRecoveryRequired?: () => void;
     onDecoderFailure?: (diagnostic: LiveStreamPlayerDiagnostic) => void;
 }>;

@@ -1110,6 +1110,16 @@ describe('canonical plugin manifest ingestion', () => {
     }
   });
 
+  it('accepts prerelease engine identifiers that contain x while refusing wildcard operands', () => {
+    const range = '>=0.3.0-next.1 <0.4.0';
+    expect(ingestPluginManifestV2(manifest({ engines: { happier: range } })))
+      .toMatchObject({ ok: true, manifest: { engines: { happier: range } } });
+    expect(ingestPluginManifestV2(manifest({ engines: { happier: '0.3.0-preview.x' } })).ok).toBe(true);
+    for (const happier of ['0.3.x', '0.X', '*', '>=0.3.0 || v0.4.X']) {
+      expect(ingestPluginManifestV2(manifest({ engines: { happier } })).ok).toBe(false);
+    }
+  });
+
   it('enforces exact semver ranges and every strict host-access branch', () => {
     const required = [
       { id: 'network', capability: 'network', reason: 'Network', scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://example.test' }], methods: ['GET'] } },
@@ -2216,6 +2226,27 @@ describe('canonical plugin manifest ingestion', () => {
             renderer: 'viewer-renderer',
           }],
         },
+        openableContentViewers: [viewer],
+      },
+    }))).toEqual({
+      ok: false,
+      diagnostics: [expect.objectContaining({
+        code: 'plugin_manifest_invalid',
+        path: ['contributes', 'openableContentViewers', 0, 'destination'],
+      })],
+    });
+
+    expect(ingestPluginManifestV2(manifest({
+      contributes: {
+        ui: { renderers: [renderer], views: [{ ...view, target: { kind: 'app' } }] },
+        openableContentViewers: [viewer],
+      },
+    }))).toEqual({ ok: true, manifest: expect.any(Object) });
+
+    // The App's openable-content view occupies the Artifact body.
+    expect(ingestPluginManifestV2(manifest({
+      contributes: {
+        ui: { renderers: [renderer], views: [{ ...view, container: 'appPage', target: { kind: 'app' } }] },
         openableContentViewers: [viewer],
       },
     }))).toEqual({

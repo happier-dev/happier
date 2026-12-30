@@ -740,16 +740,18 @@ describe('visible session-list retained attention through real state', () => {
             await flushHookEffects();
             expect(keys()).toEqual(['b', 'a', 'c']);
 
-            // The same published Sessions can remain visible to another Account via sharing.
-            // No optional savedspace context is present to mask the Account lifetime boundary.
-            const shared = [a, b, c].map(session => ({ ...session, access: createSessionAccessFixture('view'), accessLevel: 'view' as const }));
+            // The second Account owns distinct Sessions in the same Projects, so the Project
+            // keys stay comparable across the Account boundary even without a savedspace.
+            const nextSessions = [a, b, c].map(session => createSessionFixture({
+                ...session, id: `u2-${session.id}`, owner: 'u2', access: createSessionAccessFixture('owner'),
+            }));
             const previousAccount = account;
             const nextHttp = createHomeHubArtifactHttpBoundary('u2');
             const nextAccount = await restoreServerAccountForTest({ serverUrl: 'https://retained-attention.test', accountId: 'u2',
                 activation: 'switch', request: async (input, init) => {
                     const path = new URL(String(input)).pathname;
                     if (path === '/v2/sessions') return Response.json(createSessionListSourceFixture({
-                        sessions: shared.map(session => ({ ...createPlainSessionByIdResponseFixture(session).session,
+                        sessions: nextSessions.map(session => ({ ...createPlainSessionByIdResponseFixture(session).session,
                             viewer: currentViewer(1, 1) })),
                         nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
                     }));
@@ -758,22 +760,23 @@ describe('visible session-list retained attention through real state', () => {
                     } }, version: 1 });
                     const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
                     if (bootstrap) return bootstrap;
-                    if (path === '/v2/sessions/read-batch' || shared.some(session => path === `/v2/sessions/${session.id}`)) return null;
+                    if (path === '/v2/sessions/read-batch' || nextSessions.some(session => path === `/v2/sessions/${session.id}`)) return null;
                     return nextHttp.request(input, init);
                 } });
             account = { ...nextAccount, dispose: async () => { await nextAccount.dispose(); await previousAccount?.dispose(); } };
             await storage.getState().activateSettingsScope({ serverId, accountId: 'u2' });
             storage.getState().applySettingsLocal({ sessionListLayoutV1: 'projects' });
-            await act(async () => publish(shared));
+            await act(async () => publish(nextSessions));
             await flushHookEffects();
             expect(keys()).toEqual(['c', 'b', 'a']);
         } finally { await hook.unmount(); }
     });
 
-    it('shows a pending approval from everywhere in the mounted Failed Space', async () => {
+    it('shows a pending approval from everywhere in hosted and standalone Failed Spaces', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { SessionsListPaneContent } = await import('@/components/sessions/shell/SessionsListPaneContent');
-        const { SessionsListViewWithFilterController } = await import('@/components/sessions/shell/SessionsList');
+        const { SessionsList, SessionsListViewWithFilterController } = await import('@/components/sessions/shell/SessionsList');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
         const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
         const pending = createSessionFixture({ id: 'outside-approval', serverId, owner: 'u1', seq: 1,
             viewer: currentViewer(1, 1, null, 1), pendingPermissionRequestCount: 1,
@@ -808,10 +811,21 @@ describe('visible session-list retained attention through real state', () => {
             expect(screen.root.findByType(SessionsListViewWithFilterController).props.filterController.includeNeedsYouEverywhere).toBe(true);
             expect(ids()).toContain(pending.id);
             expect(pane().filterResult).toMatchObject({ matchedCount: 0, attentionSupplementCount: 1 });
+            await screen.update(<InjectedAuthProvider credentials={account!.credentials}>
+                <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
+                    <SessionsList pathname="/session/recent" />
+                </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+            </InjectedAuthProvider>);
+            const rowIds = (['needsYou', 'base'] as const).map(occurrenceRole =>
+                `session-list-item-${buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: pending.id, occurrenceRole })}`);
+            const approvalRows = () => screen.root.findAll(node => typeof node.type === 'string' && rowIds.includes(node.props.testID));
+            await flushHookEffects({ cycles: 4, turns: 3 });
+            expect(screen.root.findByType(SessionsListViewWithFilterController).props.filterController.includeNeedsYouEverywhere).toBe(true);
+            expect(approvalRows().length).toBeGreaterThan(0);
             await act(async () => storage.getState().applySettingsLocal({ collectionSpacesV1: { v: 1,
                 spaces: [{ ...space, includeNeedsYouEverywhere: false }] } }));
             await flushHookEffects();
-            expect(ids()).not.toContain(pending.id);
+            expect(approvalRows()).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 

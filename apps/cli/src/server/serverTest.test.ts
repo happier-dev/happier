@@ -1,4 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import https from 'node:https';
 import http from 'node:http';
 import net from 'node:net';
 
@@ -38,6 +41,56 @@ describe('probeServerVersion', () => {
 
   afterAll(async () => {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  });
+
+  it('probes a real IPv6 loopback listener with a bracketed Host authority', async () => {
+    let host: string | undefined;
+    const ipv6 = http.createServer((request, response) => {
+      host = request.headers.host;
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'ok' }));
+    });
+    try {
+      ipv6.listen(0, '::1');
+      await once(ipv6, 'listening');
+      const address = ipv6.address();
+      if (!address || typeof address === 'string') throw new Error('Expected an IPv6 listener');
+      const authority = `[::1]:${address.port}`;
+      const { probeServerVersion } = await import('./serverTest');
+      expect(await probeServerVersion(`http://${authority}`)).toMatchObject({ ok: true });
+      expect(host).toBe(authority);
+    } finally {
+      if (ipv6.listening) await new Promise<void>((resolve, reject) =>
+        ipv6.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it.each([
+    ['[::1]', '::1'],
+    ['127.0.0.1', '127.0.0.1'],
+    ['home.example.test', 'home.example.test'],
+  ])('passes %s to the HTTPS transport as a socket hostname', async (authority, hostname) => {
+    const request = vi.spyOn(https, 'request').mockImplementationOnce((options, callback) => {
+      expect(options).toMatchObject({ hostname });
+      const response = Object.assign(new PassThrough(), {
+        statusCode: 200, headers: { 'content-type': 'application/json' },
+      });
+      const outgoing = Object.assign(new PassThrough(), { setTimeout: () => outgoing });
+      outgoing.on('finish', () => {
+        const onResponse: unknown = callback;
+        if (typeof onResponse !== 'function') throw new Error('Expected the HTTPS response callback');
+        onResponse(response);
+        response.end(JSON.stringify({ status: 'ok' }));
+      });
+      // Only the Node HTTPS boundary is replaced by in-memory streams.
+      return outgoing as unknown as http.ClientRequest;
+    });
+    try {
+      const { probeServerVersion } = await import('./serverTest');
+      expect(await probeServerVersion(`https://${authority}:7443`)).toMatchObject({ ok: true });
+    } finally {
+      request.mockRestore();
+    }
   });
 
   it('bypasses patched http.request when probing loopback endpoints', async () => {

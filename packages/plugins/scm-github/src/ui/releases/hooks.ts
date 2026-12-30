@@ -160,7 +160,13 @@ export function useReleaseEditorLifetimeV1(options: Readonly<{
         } else if (initial) editor.receive(initial);
         setSelected({ owner, key, editor });
     }, [owner, key, options.selected]);
-    return owner && selected?.owner === owner && selected.key === key ? selected.editor : null;
+    const editor = owner && selected?.owner === owner && selected.key === key ? selected.editor : null;
+    const retireCompose = () => {
+        if (!owner || !editor || owner.editors.get('compose') !== editor) return;
+        owner.editors.delete('compose');
+        editor.dispose();
+    };
+    return { editor, retireCompose };
 }
 
 /** Both the page and its editor consume this one authority-scoped canonical-result binding. */

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { admitTeamMemberInTx } from "./membershipService";
 import { applyExternalGroupContributionInTx, applyExternalTeamMembershipInTx } from "./externalFacts";
@@ -27,9 +27,9 @@ import {
 } from "./memberAdministration";
 
 describe("Team member administration (SQLite integration)", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-team-member-admin-",
             initAuth: false,
         });
@@ -82,7 +82,7 @@ describe("Team member administration (SQLite integration)", () => {
                 // production creator begins at `initializing`; this fixture is
                 // the post-readiness source the transfer contract exercises.
                 state: "active",
-                externalSourceKey: `workos:${teamId}:${crypto.randomUUID()}`,
+                externalSourceKey: `workos:${crypto.randomUUID()}`,
                 bindingConfig: { v: 1, kind: "workos_directory" },
                 teamIdentityConnectionId: connection.id,
             },
@@ -1012,6 +1012,56 @@ describe("Team member administration (SQLite integration)", () => {
 
         expect(await inTx((tx) => reactivateTeamMemberForActorInTx(tx, act))).toMatchObject({ ok: true, value: { status: "active" } });
         expect(await inTx((tx) => removeTeamMemberForActorInTx(tx, act))).toMatchObject({ ok: true, value: { status: "removed" } });
+    });
+
+    it("neither offers nor binds a directory person the directory has deleted, so the native membership and its Group stay", async () => {
+        const owner = await account();
+        const target = await account();
+        const acme = await team("Deleted directory person");
+        await member(acme.id, owner.id, "owner");
+        const membership = await member(acme.id, target.id, "member");
+        const group = await inTx((tx) => createTeamGroupForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id, groupId: crypto.randomUUID(),
+            name: plainPrivateLabel("Design"), requestKey: crypto.randomUUID(),
+        }));
+        if (!group.ok) throw new Error(group.error);
+        const added = await inTx((tx) => addTeamGroupMemberForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id, groupId: group.value.id, accountId: target.id, historyAccess: "from_membership",
+        }));
+        if (!added.ok) throw new Error(added.error);
+        const source = await workosSource(acme.id, "Okta");
+        // The directory keeps the Account of a person it has deleted.
+        const identity = await db.teamProvisionedIdentity.create({ data: {
+            directorySourceId: source.id, teamId: acme.id, externalUserId: "gone", state: "deleted", boundAccountId: target.id,
+        } });
+        const reference = { teamId: acme.id, actorAccountId: owner.id, membershipId: membership.teamMembershipId };
+        const transfer = () => inTx((tx) => setTeamMemberManagementForActorInTx(tx, {
+            ...reference, management: { kind: "directory_source", directorySourceId: source.id },
+        }));
+        const canTransfer = async () => {
+            const detail = await inTx((tx) => getTeamMemberForActorInTx(tx, reference));
+            if (!detail.ok) throw new Error(detail.error);
+            return detail.value.capabilities.setManagement;
+        };
+
+        const offered = await canTransfer();
+        const refused = await transfer();
+        await inTx((tx) => applyExternalTeamMembershipInTx(tx, {
+            teamId: acme.id, accountId: target.id, desired: "absent", historyAccess: "from_membership",
+            source: { kind: "directory_source", directorySourceId: source.id, externalUserId: "gone" },
+        }));
+        const groupIds = await inTx((tx) => resolveEffectiveTeamGroupIdsForAccountInTx(tx, { teamId: acme.id, accountId: target.id }));
+        expect({
+            offered, refused, groupIds: [...groupIds],
+            membership: (await db.teamMembership.findUnique({ where: { id: membership.teamMembershipId } }))?.status,
+        }).toEqual({
+            offered: false, refused: { ok: false, error: "management_conflict" }, groupIds: [group.value.id], membership: "active",
+        });
+
+        // Somebody the directory only suspended can still be handed over to it.
+        await db.teamProvisionedIdentity.update({ where: { id: identity.id }, data: { state: "suspended" } });
+        expect(await canTransfer()).toBe(true);
+        expect((await transfer()).ok).toBe(true);
     });
 
     it("does not advertise management transfer through an inoperable directory source", async () => {

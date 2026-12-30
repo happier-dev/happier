@@ -15,6 +15,7 @@ import {
   type HappierReachWrite,
   type HappierWhereItsOnItemKind,
   type HappierWhereItsOnLabels,
+  type HappierWhereItsOnMachineAvailability,
   type HappierWhereItsOnNames,
   type HappierWhereItsOnProjectionRow,
   type HappierWhereItsOnSentence,
@@ -159,11 +160,7 @@ export type HappierWhereItsOnChangeResult =
 
 export type HappierWhereItsOnPlaces = Readonly<{
   agentIds: readonly string[];
-  machines: readonly Readonly<{
-    machineId: string;
-    name: string;
-    online: boolean | null;
-  }>[];
+  machines: readonly (HappierWhereItsOnMachineAvailability & Readonly<{ name: string }>)[];
   projects: readonly Readonly<{
     projectKey: string;
     name: string;
@@ -499,16 +496,6 @@ const ConsequenceLine = React.memo(function ConsequenceLine(
   }>,
 ) {
   const { Text, AgentNames } = props.host;
-  const machines = React.useMemo(
-    () =>
-      props.projection?.map((row) => ({
-        machineId: row.machineId,
-        agentIds: row.agents
-          .filter((agent) => agent.enabled)
-          .map((agent) => agent.agentId),
-      })) ?? [],
-    [props.projection],
-  );
   const consequence = React.useMemo(
     () =>
       props.projection === null
@@ -580,7 +567,7 @@ const ConsequenceLine = React.memo(function ConsequenceLine(
           {withWholeNames(before ?? '')}
           <AgentNames
             agentIds={consequence.availableAgentIds}
-            machines={machines}
+            machines={consequence.availableMachineAgents}
             testID={`${props.testID}:agents`}
           />
           {withWholeNames(after ?? '')}
@@ -651,19 +638,12 @@ export const HappierWhereItsOnControl = React.memo(
       if (!expanded) return null;
       const ruleRows: HappierWhereItsOnRuleState[] = [];
       const existingRuleIndex = new Set<string>();
-      const enabledAgentAtPlace = new Map<string, Set<string>>();
+      const enabledAgentIds = new Set<string>();
       for (let i = 0; i < state.rules.length; i += 1) {
         const rule = state.rules[i]!;
         const pKey = placeKey(rule.place);
         existingRuleIndex.add(`${pKey}\u0000${rule.agentId ?? ''}`);
-        if (rule.on && rule.agentId !== undefined) {
-          let agents = enabledAgentAtPlace.get(pKey);
-          if (!agents) {
-            agents = new Set<string>();
-            enabledAgentAtPlace.set(pKey, agents);
-          }
-          agents.add(rule.agentId);
-        }
+        if (rule.on && rule.agentId !== undefined) enabledAgentIds.add(rule.agentId);
         if (!(rule.place.t === 'allMachines' && rule.agentId === undefined)) {
           ruleRows.push(rule);
         }
@@ -672,19 +652,19 @@ export const HappierWhereItsOnControl = React.memo(
       ruleRows.sort((left, right) => PLACE_RANK[left.place.t] - PLACE_RANK[right.place.t]);
       const onRows: HappierWhereItsOnRuleState[] = [];
       const offRows: HappierWhereItsOnRuleState[] = [];
-      const exceptedAgentIds: string[] = [];
+      const staysOffAgentIds: string[] = [];
       for (let i = 0; i < ruleRows.length; i += 1) {
         const rule = ruleRows[i]!;
         if (rule.on) {
           onRows.push(rule);
         } else {
           offRows.push(rule);
-          if (rule.place.t === 'allMachines' && rule.agentId !== undefined) {
-            exceptedAgentIds.push(rule.agentId);
+          if (rule.place.t === 'allMachines' && rule.agentId !== undefined && !enabledAgentIds.has(rule.agentId)) {
+            staysOffAgentIds.push(rule.agentId);
           }
         }
       }
-      return { onRows, offRows, exceptedAgentIds, existingRuleIndex, enabledAgentAtPlace };
+      return { onRows, offRows, existingRuleIndex, staysOffAgentIds };
     }, [expanded, state.rules]);
 
     const { onIntent } = props;
@@ -879,20 +859,9 @@ export const HappierWhereItsOnControl = React.memo(
           }
         />
       ) : null;
-      // A place turned on for all agents never re-enables an excepted Agent there; say so under the row.
-      let staysOff: string[] = [];
-      if (
-        expandedRuleModel &&
-        expandedRuleModel.exceptedAgentIds.length > 0 &&
-        rule.enabled &&
-        rule.agentId === undefined &&
-        rule.target.t !== 'allMachines'
-      ) {
-        const reEnabledHere = expandedRuleModel.enabledAgentAtPlace.get(placeKey(rule.target));
-        staysOff = reEnabledHere
-          ? expandedRuleModel.exceptedAgentIds.filter((agentId) => !reEnabledHere.has(agentId))
-          : expandedRuleModel.exceptedAgentIds;
-      }
+      const staysOff = rule.enabled && rule.agentId === undefined && rule.target.t !== 'allMachines'
+        ? expandedRuleModel?.staysOffAgentIds
+        : undefined;
       const mark =
         rule.target.t === 'allMachines' &&
         rule.agentId !== undefined &&
@@ -926,7 +895,7 @@ export const HappierWhereItsOnControl = React.memo(
                 ),
               }
             : {})}
-          {...(staysOff.length > 0
+          {...(staysOff?.length
             ? {
                 note: (
                   <Text

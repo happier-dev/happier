@@ -66,6 +66,7 @@ import {
     markSessionSurfaceVisible,
     resetSessionSurfaceVisibilityForTests,
 } from './domains/session/sessionSurfaceVisibility';
+import type { ApiUpdateContainer } from './api/types/apiTypes';
 import type { Session } from './domains/state/storageTypes';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 
@@ -282,6 +283,33 @@ describe('sync catch-up visibility gate', () => {
                 await refresh;
             }
             expect(readIssue()).toEqual(replies[1]);
+
+            const { handleUpdate } = sync as unknown as { handleUpdate: (update: ApiUpdateContainer) => Promise<void> };
+            async function deliver(id: string, seq: number, source?: 'history' | 'external') {
+                const message = buildApiPlainMessage(id, seq);
+                await handleUpdate.call(sync, {
+                    id: `update-${id}`, seq, createdAt: message.createdAt,
+                    body: { t: 'new-message', delivery: 'full', sid: SESSION_ID, message: source ? {
+                        ...message,
+                        transcriptObservationProvenance: { kind: 'non_dependent', source },
+                        content: { t: 'plain', v: {
+                            role: 'agent', content: { type: 'acp', provider: 'codex', data: { type: 'message', message: id } },
+                        } },
+                    } : message },
+                });
+                await vi.waitFor(() => {
+                    const messages = storage.getState().sessionMessages[SESSION_ID]?.messagesById ?? {};
+                    expect(Object.values(messages)).toContainEqual(expect.objectContaining({ realID: id }));
+                });
+            }
+            await deliver('local-input', 11);
+            expect(readIssue()).toEqual(replies[1]);
+            await deliver('historical-reply', 12, 'history');
+            expect(readIssue()).toEqual(replies[1]);
+            await deliver('provider-reply', 13, 'external');
+            expect(readIssue()).toBeNull();
+            expect(observations).toHaveLength(2);
+
             for (const reply of replies.slice(2)) {
                 await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false, cloudObservationDemand: demand.signal });
                 expect(readIssue()).toEqual(reply.status === 'observed' ? null : reply);

@@ -46,13 +46,18 @@ export async function openHostedVoiceCall(
     if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
     await act(async () => { await lifecycle.toggle(null); });
     expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
-    const socket = XaiVoiceWebSocket.instances.at(-1)!;
+    let socket = XaiVoiceWebSocket.instances.at(-1)!;
     let eventId = 0;
     const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', {
         data: JSON.stringify({ event_id: `event_${eventId += 1}`, ...event }),
     });
-    const sent = (): Array<Record<string, any>> => socket.sent.map(frame => JSON.parse(frame));
+    const sent = (): Array<Record<string, any>> => XaiVoiceWebSocket.instances.flatMap(connection => connection.sent.map(frame => JSON.parse(frame)));
     const replyRequests = () => sent().filter(event => event.type === 'response.create').length;
+    const beginReply = (id: string, itemId?: string) => {
+        emit({ type: 'response.created', response: { id, status: 'in_progress' } });
+        if (itemId) emit({ type: 'response.output_item.added', response_id: id, output_index: 0,
+            item: { type: 'message', id: itemId, role: 'assistant' } });
+    };
     const personSays = (words: string) => {
         const id = `asked_${eventId}`;
         emit({ type: 'input_audio_buffer.speech_started', item_id: id });
@@ -63,6 +68,15 @@ export async function openHostedVoiceCall(
     };
     return {
         speaker, emit, sent, personSays,
+        async reconnect() {
+            const previous = socket;
+            previous.emit('close', { code: 1006, reason: '' });
+            await vi.waitFor(() => {
+                expect(XaiVoiceWebSocket.instances.at(-1)).not.toBe(previous);
+                expect(getVoiceSessionSnapshot().status).toBe('connected');
+            });
+            socket = XaiVoiceWebSocket.instances.at(-1)!;
+        },
         spokenTexts: () => sent().filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user')
             .flatMap(event => event.item.content.map((part: { text?: string }) => part.text)),
         replyRequests,
@@ -71,7 +85,7 @@ export async function openHostedVoiceCall(
             const item = sent().filter(event => event.item?.type === 'force_message').at(-1)!.item;
             const id = `spoken_${item.id}`;
             const first = speaker.sources.length;
-            emit({ type: 'response.created', response: { id, status: 'in_progress' } });
+            beginReply(id, item.id);
             emit({ type: 'response.output_audio.delta', response_id: id, item_id: item.id,
                 delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
             emit({ type: 'response.output_audio_transcript.done', response_id: id, item_id: item.id, transcript: item.content[0].text });
@@ -80,7 +94,7 @@ export async function openHostedVoiceCall(
             for (const source of speaker.sources.slice(first)) source.onended?.();
             await settleHostedVoiceEvents();
         },
-        beginReply(id: string) { emit({ type: 'response.created', response: { id, status: 'in_progress' } }); },
+        beginReply,
         playReply(id: string) {
             emit({ type: 'response.output_audio.delta', response_id: id, item_id: `${id}_item`,
                 delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });

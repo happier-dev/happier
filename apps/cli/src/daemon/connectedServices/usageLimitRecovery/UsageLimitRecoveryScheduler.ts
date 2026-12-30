@@ -196,12 +196,13 @@ export class UsageLimitRecoveryScheduler {
   async upsertScheduled(input: Readonly<{
     sessionId: string;
     intent: UsageLimitRecoveryIntent;
+    previousFingerprint?: string;
   }>): Promise<UsageLimitRecoveryIntent> {
     return await this.scheduler.upsertMerged({
       sessionId: input.sessionId,
       intent: input.intent,
       merge: (previous, next) => normalizeScheduledUsageLimitRecoveryIntent(
-        mergeUsageLimitRecoverySchedule(previous, next),
+        mergeUsageLimitRecoverySchedule(previous, next, input.previousFingerprint),
       ),
     });
   }
@@ -242,7 +243,10 @@ export class UsageLimitRecoveryScheduler {
   }
 
   async cancel(input: Readonly<{ sessionId: string }>): Promise<UsageLimitRecoveryIntent | null> {
-    return await this.scheduler.cancel(input);
+    return await this.scheduler.cancel({
+      sessionId: input.sessionId,
+      matches: intent => isPendingUsageLimitRecoveryStatus(intent.status) || intent.status === 'paused',
+    });
   }
 
   async cancelExact(input: Readonly<{

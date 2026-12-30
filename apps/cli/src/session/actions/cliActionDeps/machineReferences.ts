@@ -11,7 +11,6 @@ import { ManagedResourceTargetV1Schema, ManagedGetOutputV1Schema, managedMachine
 import { MachinePoolListOutputV1Schema, type MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import type { listAutomationDefinitions } from '@/api/automations';
-import type { createCliProfileStore, createCliProfileStoreForOperation } from '@/settings/profiles/profileStore';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { readSettings, StoredCredentials } from '@/persistence';
@@ -69,11 +68,10 @@ export function createCliMachineRebootReferenceReader(params: Pick<CliActionDeps
 
 export function createCliManagedMachineReferences(
   params: Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext'>,
-  { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore }: Readonly<{
+  { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, roleArtifactStore }: Readonly<{
     machineReferenceServerUrl: string;
     projectAccountAdmission: CliProjectAdmission['projectAccountAdmission'];
     projectHomeId: string;
-    readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
   }>,
 ): NonNullable<ActionExecutorDeps['managedMachineReferences']> {
@@ -82,7 +80,7 @@ export function createCliManagedMachineReferences(
       homeId: input.homeId, machineId: null, coverage: 'partial', references: [], unavailable: [reason],
     });
     const denied = await projectAccountAdmission(projectHomeId, context);
-    if (denied || !params.credentials || !roleArtifactStore || !readRawRoleSettings) {
+    if (denied || !params.credentials || !roleArtifactStore) {
       const failureCause = readMachineReferenceFailureCauseV1(denied);
       return { ...unavailable('requester_authority'), ...(failureCause ? { failureCause } : {}) };
     }
@@ -96,7 +94,6 @@ export function createCliManagedMachineReferences(
         machine = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse(response.data));
         if (machine.homeId !== input.homeId || machine.id !== input.managedId) return unavailable('target');
       } catch { return unavailable('target'); }
-      let profileStore: ReturnType<typeof createCliProfileStore> | undefined;
       return await readMachineReferenceCensusV1({ homeId: input.homeId, machineId: machine.enrolledMachineId ?? null,
         homeAliases: [projectHomeId], signal }, {
         artifacts: { ...roleArtifactStore, readMany: async (artifactIds, options) => {
@@ -114,17 +111,10 @@ export function createCliManagedMachineReferences(
               : null,
           }));
         } },
-        readSettings: async () => {
-          await readRawRoleSettings();
-          const { createCliProfileStoreForOperation, createCliProfileStore } = await import("@/settings/profiles/profileStore");
-          profileStore = params.savedSecretOperationContext
-            ? createCliProfileStoreForOperation({ operationContext: params.savedSecretOperationContext, signal })
-            : createCliProfileStore({ credentials: params.credentials!, signal });
-          return (await profileStore.readSourceSnapshot()).raw;
-        },
         readProfileCatalog: async () => {
-          if (!profileStore) throw new Error('profile_catalog_unavailable');
-          return await profileStore.readProfileCatalog();
+          const { readCliProfileCatalogForMachineReferences } = await import("@/settings/profiles/profileStore");
+          return readCliProfileCatalogForMachineReferences({ credentials: params.credentials!, serverHttpBaseUrl: machineReferenceServerUrl,
+            operationContext: params.savedSecretOperationContext, signal });
         },
         readPools: async (): Promise<MachineReferencePoolListV1> => {
           const response = await axios.post(`${machineReferenceServerUrl}${machinePoolActionEndpointPathV1('machines.pools.list')}`, {}, { headers, signal });
@@ -143,7 +133,7 @@ export function createCliManagedMachineReferences(
           if (!opened) throw new Error('machine_pool_private_label_unavailable');
           return opened;
         },
-        readAssignments: cursor => listAutomationDefinitions({ token: params.credentials!.token, ...(cursor ? { cursor } : {}) }),
+        readAssignments: cursor => listAutomationDefinitions({ token: params.credentials!.token, ...(cursor ? { cursor } : {}), signal }),
         readDeployments: selection => readDeploymentReferencePage(machineReferenceServerUrl, selection, headers, signal),
       });
     });

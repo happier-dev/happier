@@ -54,6 +54,7 @@ export type HostSessionInteractionOptions = Readonly<{
         lifetime?: 'turn' | 'occurrence';
         /** Native tool call correlation. An approval's routing ID still comes from its subject or request. */
         toolCallId?: string;
+        sidechainId?: AcpPermissionCallContext['sidechainId'];
         /** Exact active turn, stamped by the invocation host rather than a plugin. */
         turnId?: string | null;
         /** Immutable authority carried from the exact admitted input, if any. */
@@ -61,6 +62,7 @@ export type HostSessionInteractionOptions = Readonly<{
         callerPermissionMode?: string | null;
         actionRequestAttributionV1?: AcpPermissionCallContext['actionRequestAttributionV1'];
         requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
+        nativeSubagentInheritsPlan?: AcpPermissionCallContext['nativeSubagentInheritsPlan'];
         followsSessionPolicy?: AcpPermissionCallContext['followsSessionPolicy'];
     }>;
 }>;
@@ -114,6 +116,7 @@ export interface HostCurrentSessionPresentationService {
 export type HostCurrentSessionUiServices = Readonly<{
     interactions: HostCurrentSessionInteractionsService;
     presentation?: HostCurrentSessionPresentationService;
+    readObservedActiveTurnId?(): string | null;
 }>;
 
 /** Host-local name for the exact public service bag carried into Agent code. */

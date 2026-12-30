@@ -13,6 +13,7 @@ type UiResetHost = Readonly<{
   readSettings(): Readonly<Record<string, unknown>>;
   readStoredSettings(): Readonly<Record<string, unknown>>;
   sourceControlAnchors: readonly string[];
+  reviewAnchors: readonly string[];
   changeUnrelatedSetting(): void;
 }>;
 type UiResetHarnessModule = Readonly<{
@@ -39,7 +40,7 @@ function executor(settingsDeclarationAction: NonNullable<ActionExecutorDeps['set
     sessionSpawnNew: unused, pathsListRecent: unused, machinesList: unused, serversList: unused,
     reviewEnginesList: unused, agentsBackendsList: unused, agentsModelsList: unused,
     sessionSendMessage: unused, sessionModeSet: unused, sessionModesList: unused, sessionList: unused,
-    sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+    sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
     daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
   });
 }
@@ -47,6 +48,74 @@ function executor(settingsDeclarationAction: NonNullable<ActionExecutorDeps['set
 afterEach(() => { vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });
 
 describe('public Settings reset parity', () => {
+  it('stores the displayed quiet interval explicitly for Me, isolates Accounts, and rejects stale Undo', async () => {
+    const anchor = 'coordination.helperQuietReport';
+    const first = uiHarness.createSettingsResetParityHost({ initial: { favoriteMachines: ['first'] }, mutationSnapshot: {},
+      accountScope: { serverId: 'parity-home', accountId: 'first' },
+      mutationServices: { executeSettingsOwnerAction: async ({ actionId, input }) => {
+        expect(actionId).toBe('home.governance.get');
+        expect(input).toEqual({ projection: 'session_defaults' });
+        return { ok: true, result: { homeDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 10 } } } } };
+      } } });
+    const second = uiHarness.createSettingsResetParityHost({ initial: { coordinationHelperQuietReport: { afterMinutes: null } },
+      mutationSnapshot: {}, accountScope: { serverId: 'parity-home', accountId: 'second' } });
+    const one = executor(first.settingsDeclarationAction);
+    const two = executor(second.settingsDeclarationAction);
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+    const set = { ...context, presentUserConfirmation: { actionId: 'settings.set' } } as const;
+    const reset = { ...context, presentUserConfirmation: { actionId: 'settings.reset' } } as const;
+
+    expect(await one.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true,
+      result: { unset: true, effective: { status: 'available', value: { afterMinutes: 10 }, source: 'home' } } });
+    const saved = await one.execute('settings.set', { anchor, value: { afterMinutes: 10 } }, set);
+    expect(saved).toMatchObject({ ok: true, result: { value: { afterMinutes: 10 }, settingsVersion: 2,
+      effective: { status: 'available', value: { afterMinutes: 10 }, source: 'member' } } });
+    expect(first.readStoredSettings()).toEqual({ favoriteMachines: ['first'], coordinationHelperQuietReport: { afterMinutes: 10 } });
+    expect(await two.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true,
+      result: { value: { afterMinutes: null } } });
+
+    await one.execute('settings.set', { anchor, value: { afterMinutes: 5 } }, set);
+    expect(await one.execute('settings.reset', { anchor, expectedRevision: 2 }, reset)).toMatchObject({ ok: false });
+    expect(first.readStoredSettings().coordinationHelperQuietReport).toEqual({ afterMinutes: 5 });
+    expect(await one.execute('settings.reset', { anchor }, reset)).toMatchObject({ ok: true,
+      result: { unset: true, settingsVersion: 4, effective: { source: 'home' } } });
+    expect(await one.execute('settings.reset', { anchor }, reset)).toMatchObject({ ok: true,
+      result: { unset: true, settingsVersion: 4 } });
+    expect(first.readStoredSettings()).toEqual({ favoriteMachines: ['first'] });
+  });
+
+  it('distinguishes captured Home, private Project and shared Project choices in a Settings read', async () => {
+    const anchor = 'coordination.helperQuietReport';
+    const serverId = 'parity-home';
+    const personal = { revision: 3, defaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } };
+    const shared = { revision: 5, defaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } } };
+    const stored = { coordinationHelperQuietReport: { afterMinutes: null } };
+    const host = uiHarness.createSettingsResetParityHost({ initial: stored, mutationSnapshot: stored, accountScope: { serverId, accountId: 'owner' },
+      mutationServices: { executeSettingsOwnerAction: async ({ actionId, input }) => {
+        if (actionId === 'home.governance.get') return { ok: true,
+          result: { homeDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 7 } } } } };
+        expect(actionId).toBe('projects.sessionDefaults.get');
+        expect(input).toEqual({ projectRef: { serverId, projectKey: 'work' }, sourceRef: { serverId, sourceId: 'shared' } });
+        return { ok: true, result: { personalDefaultsRow: personal, sourceDefaultsRow: shared,
+          source: { id: 'shared', name: 'Shared', owner: { kind: 'account', accountId: 'owner' }, revision: 1 },
+          canManageSource: true, repairRequired: false,
+          context: { personalProjectDefaults: personal.defaults, projectDefaults: shared.defaults },
+        } };
+      } } });
+    const app = executor(host.settingsDeclarationAction);
+    const context = { surface: 'ui', authority: 'present_user', serverId } as const;
+    expect(await app.execute('settings.get', { anchor, target: { kind: 'home', serverId } }, context)).toMatchObject({
+      ok: true, result: { value: { afterMinutes: 7 }, effective: { source: 'member', value: { afterMinutes: null } } },
+    });
+    const project = { kind: 'project', serverId, projectKey: 'work', sourceId: 'shared' };
+    for (const [scope, row] of [['personal', personal], ['shared', shared]] as const) {
+      const read = await app.execute('settings.get', { anchor, target: { ...project, scope } }, context);
+      expect(read).toMatchObject({ ok: true, result: { value: row.defaults.settings.coordinationHelperQuietReport,
+        revision: row.revision, effective: { source: 'personal-project', value: { afterMinutes: 3 } } } });
+      if (read.ok) SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(read.result);
+    }
+  });
+
   it('resets raw Account presence on App without a receipt while preserving unrelated changes', async () => {
     const initial = { favoriteMachines: ['neighbor'], 'scm.diffSummary.enabled': true };
     const host = uiHarness.createSettingsResetParityHost({ initial, mutationSnapshot: initial,
@@ -119,21 +188,25 @@ describe('public Settings reset parity', () => {
     expect(host.readStoredSettings()).toEqual({ favoriteMachines: ['unrelated'] });
   });
 
-  it('covers the authored Source control catalog and keeps saved results at their Machine owner', async () => {
+  it('covers the authored Source control and Reviews catalogs and keeps saved results at their Machine owner', async () => {
     const uiHost = uiHarness.createSettingsResetParityHost({ initial: {}, mutationSnapshot: {}, mutationServices: services });
     const anchorFor = (id: string) => id === 'askWithoutSessionTarget' ? `files.${id}` : `sourceControl.${id}`;
-    // The model for commit messages is set on the background tasks page; its address stayed the same.
+    // The model for commit messages is set on the background tasks page, the walkthrough and quality
+    // preferences on Reviews; their addresses stayed the same.
     expect([...Object.keys(values).filter(id => id !== 'commitMessageAgent').map(anchorFor), 'sourceControl.savedWalkthroughs',
       'sourceControl.aiSuggestionsUsage', 'sourceControl.gitIdentity', 'files.trackAgentEdits', 'files.imageBackground'].sort())
-      .toEqual([...uiHost.sourceControlAnchors].sort());
+      .toEqual([...uiHost.sourceControlAnchors, ...uiHost.reviewAnchors].sort());
     const cli = executor(createCliSettingsDeclarationAction({}));
-    const authoredAnchors = new Set(uiHost.sourceControlAnchors);
+    const authoredAnchors = new Set([...uiHost.sourceControlAnchors, ...uiHost.reviewAnchors]);
     const catalogs: SettingsDeclarationDescriptorV1[][] = [];
     for (const [owner, surface] of [[cli, 'cli'], [executor(uiHost.settingsDeclarationAction), 'ui']] as const) {
-      const list = await owner.execute('settings.list', { pageId: 'sourceControl' }, { surface });
-      if (!list.ok) throw new Error(JSON.stringify(list));
-      const listed = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(list.result);
-      const authored = listed.items.filter(item => authoredAnchors.has(item.anchor));
+      const listed: SettingsDeclarationDescriptorV1[] = [];
+      for (const pageId of ['sourceControl', 'reviews']) {
+        const list = await owner.execute('settings.list', { pageId }, { surface });
+        if (!list.ok) throw new Error(JSON.stringify(list));
+        listed.push(...SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(list.result).items);
+      }
+      const authored = listed.filter(item => authoredAnchors.has(item.anchor));
       expect(authored.map(item => item.anchor).sort()).toEqual([...authoredAnchors].sort());
       catalogs.push(authored);
       expect(await owner.execute('settings.get', { anchor: 'sourceControl.savedWalkthroughs' }, { surface }))

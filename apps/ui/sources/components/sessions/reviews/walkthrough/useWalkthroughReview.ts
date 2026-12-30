@@ -5,6 +5,7 @@ import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/ru
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { ReviewLaunchFailure } from '@happier-dev/protocol/reviews/reviewLaunchFailure';
 import type { ReviewCommentAnchorV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewFindingsV1 } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
@@ -44,6 +45,7 @@ export type WalkthroughReviewProducer = Readonly<{
     runId?: string;
     modelId?: string;
     reviewedRuns?: readonly ScmDiffSummaryReviewRun[];
+    launchFailures?: readonly ReviewLaunchFailure[];
     narrationMode?: 'continued_review' | 'seeded_narrator';
     comparisonFreshness?: 'unchanged' | 'changed' | 'unknown';
     narratedAtMs?: number;
@@ -291,6 +293,7 @@ export function useWalkthroughReview(params: Readonly<{
             stops: walkthrough?.value?.stops ?? [],
             reviewerLabelByRunId,
             readStateByRunId: outputReadStateByRunId,
+            launchFailures: producer?.launchFailures,
             roundState,
             roundReadState,
         });

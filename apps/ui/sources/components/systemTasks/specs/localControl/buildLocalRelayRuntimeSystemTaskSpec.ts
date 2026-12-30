@@ -3,6 +3,7 @@ import {
     createPersonalHomeRuntimeSpec,
     renderPersonalHomeRuntimeEnv,
 } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/runtimeSpec';
+import { PERSONAL_HOME_SIGNUP_CLOSURE_ENV } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/signupPolicy';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
@@ -19,6 +20,8 @@ export type LocalRelayRuntimeTaskOptions = Readonly<{
     runtimeTarget?: Readonly<{ channel: PublicReleaseRingLabel; mode: 'user' | 'system' }>;
     purpose?: LocalRelayRuntimePurpose;
     anonymousSignupEnabled?: boolean;
+    /** Ends an unfinished Home update by putting back the version and data from before it. */
+    goBackToPreviousVersion?: true;
     expectedPersonalHomeState?: Readonly<{
         installed: boolean;
         canonicalServerUrl: string | null;
@@ -107,11 +110,13 @@ export function buildLocalRelayRuntimeSystemTaskSpec(
         : undefined;
     const port = purpose ? Number(new URL(purpose.canonicalServerUrl).port) : Number.NaN;
     const env = purpose && Number.isInteger(port) && port > 0
-        ? renderPersonalHomeRuntimeEnv({
-            spec: createPersonalHomeRuntimeSpec({ canonicalServerUrl }),
-            port,
-            anonymousSignupEnabled: options.anonymousSignupEnabled,
-        })
+        ? options.anonymousSignupEnabled === false
+            ? PERSONAL_HOME_SIGNUP_CLOSURE_ENV
+            : renderPersonalHomeRuntimeEnv({
+                spec: createPersonalHomeRuntimeSpec({ canonicalServerUrl }),
+                port,
+                anonymousSignupEnabled: options.anonymousSignupEnabled,
+            })
         : undefined;
     return {
         protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
@@ -121,6 +126,7 @@ export function buildLocalRelayRuntimeSystemTaskSpec(
             ...(options.runtimeTarget ?? {}),
             ...(purpose ? { purpose } : {}),
             ...(env ? { env } : {}),
+            ...(options.goBackToPreviousVersion ? { goBackToPreviousVersion: true } : {}),
             ...(options.expectedPersonalHomeState
                 ? { expectedPersonalHomeState: options.expectedPersonalHomeState }
                 : {}),

@@ -5,7 +5,7 @@ import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui'
 import type { DaemonPluginUiCaptureSourceDescriptorV1 } from '@happier-dev/protocol/daemon/pluginCaptureSources';
 import type { HappierLiveStreamProps } from '@happier-dev/plugin-ui/presentation';
 import { LiveStreamPlayer, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
-import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
+import { VIEWER_UNREACHABLE_STATE, useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
 import { useSimulatorRelayIngestion, type SimulatorRelayTransport } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
 import type { PluginSurfaceHostApiV1 } from './createPluginSurfaceHostApi';
@@ -48,7 +48,7 @@ export function PluginLiveStreamViewer(props: HappierLiveStreamProps & Readonly<
                 payload: { subscriptionId } });
         };
     }, [hostApi, mountLifetime, readViewing, referenceKey, viewingId, props.surface]);
-    const { socket } = useMachineLiveStreamRelaySocket({ machineId: props.machineId, serverId: props.serverId,
+    const { socket, failure } = useMachineLiveStreamRelaySocket({ machineId: props.machineId, serverId: props.serverId,
         enabled: Boolean(source && mountLifetime.isCurrent()), disconnectTag: 'plugin-live-stream-disconnect' });
     const transport = React.useMemo<SimulatorRelayTransport | null>(() => socket
         ? { send: (_event, envelope) => socket.sendEnvelope(envelope), onEnvelope: listener => socket.onEnvelope(listener) } : null, [socket]);
@@ -59,8 +59,14 @@ export function PluginLiveStreamViewer(props: HappierLiveStreamProps & Readonly<
         sourceId: source?.sourceId, sourceOccurrenceId: source?.sourceOccurrenceId, caps: {}, sourceCodecs: source?.supportedCodecs ?? [],
     });
     const playerState = ingestion.playerStatesBySimulatorId[viewingId];
-    const state = playerState ?? (admission?.key === referenceKey && !source ? UNAVAILABLE_STATE : WAITING_STATE);
+    const state = failure ? VIEWER_UNREACHABLE_STATE : playerState ?? (admission?.key === referenceKey && !source ? UNAVAILABLE_STATE : WAITING_STATE);
     // Portable author styling crosses into the incumbent React Native style boundary here.
     return <View style={props.style as StyleProp<ViewStyle>}><LiveStreamPlayer state={state} testID={props.testID ?? 'plugin-live-stream'}
-        {...(playerState?.avccChunks?.length ? { avcc: { chunks: playerState.avccChunks } } : {})} /></View>;
+        {...(playerState?.avccChunks?.length ? { avcc: {
+            chunks: playerState.avccChunks,
+            onConsumed: playerState.onAvccConsumed,
+            onDecoded: playerState.onFrameDecoded,
+            onFailure: playerState.onDecoderFailure,
+            onRecoveryRequired: playerState.onDecoderRecoveryRequired,
+        } } : {})} /></View>;
 }

@@ -1430,7 +1430,7 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             }
           ],
           "privacyDisclosure": {
-            "fallback": "Audio sent for transcription is processed by Google Gemini. Happier sends these requests through the selected execution machine using that machine’s Google API credential. Google may retain received data according to the selected Google account’s settings and Google’s terms.",
+            "fallback": "Audio sent for transcription is processed by Google Gemini. Google may retain received data according to the selected Google account’s settings and Google’s terms.",
             "key": "settingsVoice.realtimeProviders.google.sttPrivacyDisclosure"
           },
           "privacyFacts": {
@@ -1602,7 +1602,7 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             }
           ],
           "privacyDisclosure": {
-            "fallback": "Text sent for speech is processed by Google Cloud Text-to-Speech. Happier sends these requests through the selected execution machine using that machine’s Google API credential. Google may retain received data according to the selected Google account’s settings and Google’s terms.",
+            "fallback": "Text sent for speech is processed by Google Cloud Text-to-Speech. Google may retain received data according to the selected Google account’s settings and Google’s terms.",
             "key": "settingsVoice.realtimeProviders.google.ttsPrivacyDisclosure"
           },
           "privacyFacts": {
@@ -2344,7 +2344,7 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
             }
           ],
           "privacyDisclosure": {
-            "fallback": "Audio for transcription is sent from the selected execution machine to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.",
+            "fallback": "Audio for transcription is sent to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.",
             "key": "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt"
           },
           "privacyFacts": {
@@ -2560,7 +2560,7 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
             }
           ],
           "privacyDisclosure": {
-            "fallback": "Reply text for speech synthesis is sent from the selected execution machine to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.",
+            "fallback": "Reply text for speech synthesis is sent to the OpenAI-compatible endpoint you configure. The endpoint operator may retain received data according to its own terms.",
             "key": "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts"
           },
           "privacyFacts": {

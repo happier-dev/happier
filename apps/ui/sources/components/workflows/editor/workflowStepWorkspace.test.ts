@@ -149,6 +149,20 @@ describe("a step's Workspace (the checkout picker at step scope)", () => {
     expect(workspaceOf(reopened.draft(), 'check')).toEqual(workspace);
   });
 
+  it('offers the folders recorded by executable steps and excludes Wait and group folders', () => {
+    const subject = field(createWorkflowEditorDraft({
+      draftId: 'ws', name: 'Fix', blocks: [
+        step('inspect'),
+        { kind: 'wait', id: 'answer', document: { text: 'Reply', references: [], attachments: [] } },
+        { kind: 'group', id: 'group', body: [step('inside')] },
+        { kind: 'code', id: 'code', code: 'return {};', input: [] },
+        step('check'),
+      ],
+    }), 'check');
+
+    expect(subject.read().step.fromSteps.map(row => row.blockId)).toEqual(['inspect', 'code']);
+  });
+
   it('keeps a recorded choice whose step was moved after it visible as recorded', () => {
     const subject = field(
       createWorkflowEditorDraft({

@@ -320,7 +320,9 @@ export const WidgetBindingResolutionV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ status: z.literal('ready'), input: z.record(z.string(), StrictJsonValueSchema) }),
   ...(['selection_required', 'invalid', 'unavailable', 'denied'] as const).map(status => z.strictObject({
     status: z.literal(status), fields: z.array(z.strictObject({
-      path: InputPathSchema, status: z.enum(['selection_required', 'invalid', 'unavailable', 'denied']), reasonCode: z.string().check(z.trim(), z.minLength(1)),
+      // A schema issue that concerns the entire input has no field path.
+      path: z.union([InputPathSchema, z.literal('')]),
+      status: z.enum(['selection_required', 'invalid', 'unavailable', 'denied']), reasonCode: z.string().check(z.trim(), z.minLength(1)),
     })),
   })),
 ]));

@@ -36,6 +36,23 @@ export const SupporterAskDueV1Schema = lazyZodSchema(() => z.object({
 export const SupporterAskCloseInputV1Schema = lazyZodSchema(() => z.strictObject({ ask: SupporterAskKindV1Schema }));
 export const SupporterAskCloseResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
 
+export const SUPPORTERS_WALL_URL = 'https://stats.happier.dev/supporters.json';
+export const SUPPORTER_CREDITS_PATH_V1 = '/v1/account/supporter/credits';
+export const SUPPORTER_PROFILE_PATH_V1 = '/v1/account/supporter/profile';
+
+export const SupporterProfileActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  publicName: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+  publicLink: z.optional(z.nullable(z.url().check(z.startsWith('https://')))),
+  label: z.optional(z.boolean()),
+}));
+export const SupporterProfileUpdateResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const SupporterProfileActionRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['not_a_supporter', 'github_link_required', 'supporter_profile_unavailable', 'outcome_unknown']),
+}));
+export const SupporterCreditsUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('supporter_credits_unavailable'),
+}));
+
 /** The anonymous supporters.json wall. Only numbers, opted-in names and tenure are public. */
 export const SupportersWallV1Schema = lazyZodSchema(() => z.object({
   schemaVersion: z.int(),

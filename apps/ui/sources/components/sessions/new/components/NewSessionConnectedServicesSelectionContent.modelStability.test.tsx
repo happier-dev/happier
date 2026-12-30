@@ -40,7 +40,7 @@ vi.mock('@/components/ui/rendering/normalizeNodeForView', () => ({
 const EMPTY_QUOTA_SNAPSHOTS = vi.hoisted(() => ({}));
 
 vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaBadges', () => ({
-    useConnectedServiceQuotaBadgeState: () => ({ badgesByKey: EMPTY_QUOTA_BADGES, snapshotsByKey: EMPTY_QUOTA_SNAPSHOTS }),
+    useConnectedServiceQuotaBadgeState: () => ({ badgesByKey: EMPTY_QUOTA_BADGES, snapshotsByKey: EMPTY_QUOTA_SNAPSHOTS, errorsByKey: EMPTY_QUOTA_SNAPSHOTS, usageRecordIdsByKey: EMPTY_QUOTA_SNAPSHOTS }),
 }));
 
 /**

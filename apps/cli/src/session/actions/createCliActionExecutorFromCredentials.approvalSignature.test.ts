@@ -75,7 +75,7 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
         const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['teams.members.remove'] },
           // Naming the Action answers its approval question; the token's own Ask first still asks.
           actionPolicy: { 'teams.members.remove': { approvalRequiredSurfaces: ['api'] } },
-          targets: { sessions: ['source-session'], machines: [] }, approve: false, origins: [], models: null,
+          targets: null, approve: false, origins: [], models: null,
           permissionModes: null, create: null });
         const authorization = { v: 1 as const, token: 'signed-invocation', binding: { serverIdentityId: homeId,
           accountId, principalId: accountId, accountEncryptionMode: 'plain' as const,

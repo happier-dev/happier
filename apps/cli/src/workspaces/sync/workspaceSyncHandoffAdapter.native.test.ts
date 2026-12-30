@@ -222,7 +222,7 @@ describe('native Workspace Sync handoff', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
-  it.each(['accepted', 'refused'] as const)('settles a native Copy without traversing the guest root (%s)', async outcome => {
+  it.each(['accepted', 'refused', 'handoff'] as const)('settles a native Copy without traversing the guest root (%s)', async outcome => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-native-open-'));
     const hostRootPath = join(fixture, 'original');
     await mkdir(hostRootPath);
@@ -232,6 +232,7 @@ describe('native Workspace Sync handoff', () => {
       machineId: 'source',
       rootPath: sourceRootPath, createdAtMs: 1, projectKey: 'accepted-project' }] });
     const commands: MutagenControlCommandV1[] = [];
+    const nativeCopyPhases: string[] = [];
     const hostRoots: string[] = [];
     const released: string[] = [];
     const resolveWorkspaceRef = (id: string) => snapshot.workspaceRefs.find(ref => ref.id === id) ?? null;
@@ -246,7 +247,10 @@ describe('native Workspace Sync handoff', () => {
         commands.push(command);
         if (command.t === 'list') return { sessions: [], nextCursor: null };
         if (command.t === 'terminate') return null;
-        if (command.t === 'create') session = { ...session, labels: command.session.labels };
+        if (command.t === 'create') {
+          nativeCopyPhases.push('engine started copy');
+          session = { ...session, labels: command.session.labels };
+        }
         return session;
       } }),
       lifecycle: { start: async () => undefined, stop: async () => undefined },
@@ -291,10 +295,20 @@ describe('native Workspace Sync handoff', () => {
         expect(commands).toEqual([]);
         return;
       }
-      await source.prepare(input);
+      const prepared = await source.prepare({
+        ...input,
+        ...(outcome === 'handoff' ? { onCopyStarted: () => { nativeCopyPhases.push('copy announced'); } } : {}),
+      });
       await expect(source.prepare({ ...input, targetManaged: { ...managed, managedId: 'another-guest' } }))
         .rejects.toMatchObject({ code: 'workspace_sync_operation_conflict' });
-      await materializeWorkspaceSyncForOpen(source, input);
+      if (outcome === 'handoff') {
+        expect(nativeCopyPhases).toEqual([]);
+        await source.finalize({ operationId: input.operationId, prepared });
+        expect(nativeCopyPhases).toEqual(['copy announced', 'engine started copy']);
+        await source.commit({ operationId: input.operationId, prepared });
+      } else {
+        await materializeWorkspaceSyncForOpen(source, input);
+      }
       expect(snapshot.workspaceRefs).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'native-target',
         kind: 'managed', managedId: 'guest', rootPath: '/guest-only/repo',
         projectKey: 'accepted-project' })]));

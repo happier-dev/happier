@@ -21,6 +21,7 @@ function record(value: unknown): Readonly<Record<string, unknown>> {
 }
 
 export function createHostedDictationCapture(deps: Readonly<{
+    onWithdraw(sessionId: string): Promise<void>;
     onError(error: VoiceDictationCaptureError): void;
     onPartialTranscript(partial: { controlSessionId: string; transcript: string }): void;
 }>) {
@@ -106,7 +107,12 @@ export function createHostedDictationCapture(deps: Readonly<{
                     await mic.ensureActive();
                     const { createBundledHostedConversationService } = await import('@/voice/registry/bundledConversationRuntimeHost');
                     if (signal.aborted) return;
-                    hosted = createBundledHostedConversationService({ purpose: 'dictation', signal, isCurrent: () => !signal.aborted });
+                    hosted = createBundledHostedConversationService({
+                        purpose: 'dictation',
+                        signal,
+                        isCurrent: () => !signal.aborted,
+                        onWithdraw: () => deps.onWithdraw(sessionId),
+                    });
                     const admission = await hosted.start({ sessionId: args.transcriptionSessionId ?? null });
                     if (!admission.allowed) throw failure(admission.reason);
                     if (!admission.endpointUrl) {

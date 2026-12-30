@@ -1,4 +1,5 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { MCP_APP_TOOL_ITEM_META_KEY } from '@happier-dev/plugin-sdk/mcp';
 // Emitted inside the native extension alongside its schema validator and notice codec.
 export function buildPiMcpExtensionSource(): string {
   return `const formatMcpToolWireNameV1 = ${formatMcpToolWireNameV1.toString()};
@@ -161,12 +162,20 @@ function createMcpServers(pi, config, onRegistered) {
             if (typeof callId !== "string" || !callId) throw new Error("MCP tool call has no native identity");
             const approved = await ctx?.ui?.confirm(MCP_APPROVAL_CALL_PREFIX + callId, "", { signal });
             if (!approved) throw new Error("MCP tool call denied");
-            const result = await connection.request("tools/call", { name: tool.name, arguments: args ?? {} }, signal);
+            const result = await connection.request("tools/call", {
+              name: tool.name, arguments: args ?? {}, _meta: { "happier/tool-call-id": callId },
+            }, signal);
             if (result.isError) throw new Error((result.content || []).map((item) => item.text || "").join("\\n") || "MCP tool call failed");
+            const details = { structuredContent: result.structuredContent };
+            // Pi retains details in both RPC tool events and its Session journal.
+            if (result._meta && Object.hasOwn(result._meta, ${JSON.stringify(MCP_APP_TOOL_ITEM_META_KEY)})) {
+              details.content = result.content || [];
+              details._meta = result._meta;
+            }
             return { content: (result.content || []).map((item) => (
               item.type === "text" || item.type === "image" ? item
                 : { type: "text", text: JSON.stringify(item) }
-            )), details: { structuredContent: result.structuredContent } };
+            )), details };
           },
         });
       }

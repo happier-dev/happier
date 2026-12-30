@@ -1,3 +1,4 @@
+import claudeToolFailures from '@/components/tools/shell/views/claudeToolFailureFixtures.json';
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
 import { projectTranscriptFindText } from './transcriptFindText';
@@ -13,6 +14,15 @@ describe('projectTranscriptFindText', () => {
         const hits = [...result.text.matchAll(/Auth/g)].map(hit => result.sourceOffsets[hit.index]);
         expect(hits).toEqual([...text.matchAll(/Auth/g)].map(hit => hit.index));
         expect(result.sourceOffsets[result.text.indexOf('after')]).toBe(text.indexOf('after'));
+    });
+
+    it('keeps both hits addressable when the first is on a wrapped list line', () => {
+        const text = '- 😀 Overview\n  amber\n- amber detail';
+        const [block] = projectTranscriptFindText({ kind: 'agent-text', id: 'm', localId: null, createdAt: 1, text });
+        expect([...block!.text.matchAll(/amber/g)].map(({ index }) =>
+            text.slice(block!.sourceOffsets[index], block!.sourceEnds[index + 4]))).toEqual(['amber', 'amber']);
+        expect([...block!.text.matchAll(/amber/g)].map(({ index }) => block!.sourceOffsets[index]))
+            .toEqual([...text.matchAll(/amber/g)].map(({ index }) => index));
     });
 
     it('uses the same Markdown display input for user overrides and agent messages', () => {
@@ -86,6 +96,17 @@ describe('projectTranscriptFindText', () => {
         expect(blocks.find((block) => block.id === 'tool-stdout')).toMatchObject({ text: 'visible 😀 result', kind: 'toolBody' });
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('secret-input');
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('secret-result');
+    });
+
+    it.each(['multiline', 'read'] as const)('indexes the complete Claude %s reason and omits the transport record', (kind) => {
+        const { reason, ...call } = claudeToolFailures[kind];
+        const message: Message = {
+            kind: 'tool-call', id: 'tool-row', localId: null, createdAt: 1, children: [],
+            tool: { ...call, state: 'error', description: null, createdAt: 1, startedAt: 1, completedAt: 2 },
+        };
+        const blocks = projectTranscriptFindText(message);
+        expect(blocks.find((block) => block.id === 'tool-error-append')).toMatchObject({ sourceText: reason, kind: 'toolBody' });
+        expect(blocks.map((block) => block.text).join('\n')).not.toMatch(/_happier|_mcp|tool_use_result/);
     });
 
     it('includes the tool structured card and its disclosure title in the activity feed', () => {

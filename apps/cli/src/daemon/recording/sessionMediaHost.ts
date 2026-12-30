@@ -160,15 +160,14 @@ export function createRecordingSessionMediaHost(input: Readonly<{
       const { requester } = admittedSave(attachment.sessionId, context);
       const mutation = { sessionId: attachment.sessionId, localId: attachment.localId, messageRole: 'user' as const,
         payload: { role: 'user', content: { type: 'text', text: input.title }, meta: attachment.meta } };
-      if (!requester) {
-        await input.mutationCustody.stageTranscriptMessage(mutation);
-        return;
-      }
-      await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, async () => {
-        const owner = createDaemonSessionMutationCustody({ credentials: requester.credentials });
-        try { await owner.stageTranscriptMessage(mutation); }
-        finally { await owner.close(); }
-      });
+      const result = requester
+        ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, async () => {
+          const owner = createDaemonSessionMutationCustody({ credentials: requester.credentials });
+          try { return await owner.stageTranscriptMessage(mutation); }
+          finally { await owner.close(); }
+        })
+        : await input.mutationCustody.stageTranscriptMessage(mutation);
+      if ('skipped' in result) throw new Error('The transcript is kept outside Home.');
     },
   };
 }

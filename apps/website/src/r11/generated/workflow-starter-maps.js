@@ -16,12 +16,6 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Find the pull request in PRs & Issues"
   },
   {
-   "nodeId": "read-pr-source",
-   "kind": "action",
-   "parentNodeId": null,
-   "label": "Read the connected source"
-  },
-  {
    "nodeId": "observe-pr",
    "kind": "action",
    "parentNodeId": null,
@@ -1834,6 +1828,24 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Leave the Task for review"
   },
   {
+   "nodeId": "resolve-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Resolve a linked issue or pull request"
+  },
+  {
+   "nodeId": "read-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Read the linked GitHub conversation"
+  },
+  {
+   "nodeId": "post-task-result",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Post the Task result on GitHub"
+  },
+  {
    "nodeId": "check-pr#otherwise",
    "kind": "otherwiseBranch",
    "parentNodeId": "check-pr",
@@ -1844,9 +1856,21 @@ export const WORKFLOW_STARTER_MAPS = {
    "kind": "action",
    "parentNodeId": "check-pr#otherwise",
    "label": "Release the Task claim"
+  },
+  {
+   "nodeId": "no-task-work",
+   "kind": "finish",
+   "parentNodeId": "check-pr#otherwise",
+   "label": "Finish (Nothing to do)"
   }
  ],
  "fix-an-incident": [
+  {
+   "nodeId": "read-environment",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read the deployment Environment"
+  },
   {
    "nodeId": "read-task",
    "kind": "action",
@@ -1914,6 +1938,12 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Watch CI"
   },
   {
+   "nodeId": "watch-ci-without-deadline",
+   "kind": "action",
+   "parentNodeId": "work#then",
+   "label": "Watch CI"
+  },
+  {
    "nodeId": "#alwaysAtEnd",
    "kind": "alwaysAtEnd",
    "parentNodeId": null,
@@ -1944,10 +1974,40 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Yes"
   },
   {
+   "nodeId": "read-task-origin",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Read the Task"
+  },
+  {
    "nodeId": "finish-task",
    "kind": "action",
    "parentNodeId": "check-pr#then",
    "label": "Leave the Task for review"
+  },
+  {
+   "nodeId": "finish-task-without-issue",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Leave the Task for review"
+  },
+  {
+   "nodeId": "resolve-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Resolve a linked issue or pull request"
+  },
+  {
+   "nodeId": "read-task-result-target",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Read the linked GitHub conversation"
+  },
+  {
+   "nodeId": "post-task-result",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Post the Task result on GitHub"
   },
   {
    "nodeId": "check-pr#otherwise",
@@ -1960,6 +2020,80 @@ export const WORKFLOW_STARTER_MAPS = {
    "kind": "action",
    "parentNodeId": "check-pr#otherwise",
    "label": "Release the Task claim"
+  },
+  {
+   "nodeId": "no-task-work",
+   "kind": "finish",
+   "parentNodeId": "check-pr#otherwise",
+   "label": "Finish (Nothing to do)"
+  }
+ ],
+ "work-through-a-job": [
+  {
+   "nodeId": "list-free-tasks",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "List Tasks that can start"
+  },
+  {
+   "nodeId": "stop-after-list-free-tasks",
+   "kind": "finish",
+   "parentNodeId": null,
+   "label": "Stop if the job is unavailable"
+  },
+  {
+   "nodeId": "job-tasks",
+   "kind": "loop",
+   "parentNodeId": null,
+   "label": "Work through the available Tasks"
+  },
+  {
+   "nodeId": "acquire-work-session",
+   "kind": "step",
+   "parentNodeId": "job-tasks",
+   "label": "Start a work Session"
+  },
+  {
+   "nodeId": "take-task",
+   "kind": "action",
+   "parentNodeId": "job-tasks",
+   "label": "Claim the Task"
+  },
+  {
+   "nodeId": "work-task",
+   "kind": "step",
+   "parentNodeId": "job-tasks",
+   "label": "Work the claimed Task"
+  },
+  {
+   "nodeId": "finish-task",
+   "kind": "action",
+   "parentNodeId": "job-tasks",
+   "label": "Leave the Task for review"
+  },
+  {
+   "nodeId": "release-task",
+   "kind": "action",
+   "parentNodeId": "job-tasks",
+   "label": "Release the Task claim"
+  },
+  {
+   "nodeId": "list-remaining-tasks",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read the job after working its Tasks"
+  },
+  {
+   "nodeId": "stop-after-list-remaining-tasks",
+   "kind": "finish",
+   "parentNodeId": null,
+   "label": "Stop if the job is unavailable"
+  },
+  {
+   "nodeId": "summarize-job",
+   "kind": "step",
+   "parentNodeId": null,
+   "label": "Say what remains"
   }
  ],
  "check-first-ci-failure": [
@@ -2189,7 +2323,7 @@ export const WORKFLOW_STARTER_MAPS = {
    "nodeId": "gate",
    "kind": "if",
    "parentNodeId": null,
-   "label": "If there is no triggering question"
+   "label": "If the triggering question needs a person"
   },
   {
    "nodeId": "gate#then",
@@ -2232,12 +2366,6 @@ export const WORKFLOW_STARTER_MAPS = {
    "kind": "otherwiseBranch",
    "parentNodeId": "act",
    "label": "Otherwise"
-  },
-  {
-   "nodeId": "finish-no-answer",
-   "kind": "finish",
-   "parentNodeId": "act#otherwise",
-   "label": "Abstained for human decision"
   },
   {
    "nodeId": "submit-answer",

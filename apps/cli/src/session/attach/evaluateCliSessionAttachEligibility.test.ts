@@ -515,6 +515,43 @@ describe('evaluateCliSessionAttachEligibility', () => {
     });
   });
 
+  it.each([
+    { placement: 'same Machine', machineId: 'machine-local', presenter: true,
+      expected: { eligible: true, attachStrategy: 'agent_terminal', attachScope: 'local' } },
+    { placement: 'recorded PTY', machineId: 'machine-local', presenter: true,
+      terminal: { mode: 'pty', requested: 'plain', pty: { host: 'holder' } },
+      expected: { eligible: true, attachStrategy: 'terminal_host', plan: { type: 'pty' } } },
+    { placement: 'no presenter', machineId: 'machine-local', presenter: false,
+      expected: { eligible: false, reasonCode: 'local_control_unsupported' } },
+    { placement: 'another Machine', machineId: 'machine-remote', presenter: true,
+      expected: { eligible: false, reasonCode: 'not_current_machine' } },
+  ])('selects the daemon Session terminal for $placement', async ({ machineId, presenter, terminal, expected }) => {
+    const rawSession = createSessionRecordFixture({
+      id: 'sid_daemon_terminal',
+      active: true,
+      encryptionMode: 'plain',
+      metadata: JSON.stringify({
+        machineId,
+        startedBy: 'daemon',
+        flavor: 'opencode',
+        terminal,
+        agentRuntimeCapabilitiesV1: {
+          localControl: presenter ? { supported: true, topology: 'shared', attachStrategy: 'provider_attach' } : null,
+        },
+      }),
+    });
+
+    await expect(evaluateCliSessionAttachEligibility({
+      credentials: tokenOnlyCredentials,
+      rawSession,
+      accountEncryptionMode: 'plain',
+      currentMachineId: 'machine-local',
+      localAttachmentInfo: null,
+      insideTmux: false,
+      resolveExecutionSurfaces: async () => null,
+    })).resolves.toMatchObject(expected);
+  });
+
   it('accepts provider-attach sessions on the current machine without local terminal attachment state', async () => {
     const rawSession = createSessionRecordFixture({
       id: 'sid_local_opencode_1',

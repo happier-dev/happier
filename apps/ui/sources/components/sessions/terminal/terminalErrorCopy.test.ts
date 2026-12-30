@@ -4,9 +4,9 @@ import { t } from '@/text';
 import { resolveTerminalAdmissionErrorCode, resolveTerminalErrorCopy, resolveTerminalFailureMessage } from './terminalErrorCopy';
 
 describe('terminal error copy', () => {
-    it('uses the shell-unavailable copy for an unclassified fetch failure', () => {
+    it('describes a fetch failure as a network error', () => {
         expect(resolveTerminalFailureMessage({ ok: false, errorCode: 'action_failed', error: 'Failed to fetch' }))
-            .toBe(t('machines.terminals.unavailable'));
+            .toBe(t('errors.networkError'));
     });
 
     it('names the step a receiving daemon refused the Shell check at, never "Request failed."', () => {

@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readCurrentHappierServices, readDaemonServiceInventory, type SystemTaskExecutionRunner } from '@happier-dev/cli-common/systemTasks';
 import { buildLaunchdPlistXml, renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
+import { resolveCliUpdateCachePath, writeUpdateCache } from '@happier-dev/cli-common/update';
 
 import { createFakeHappierCli } from '../fakeHappierCli.testkit.js';
 import { createHsetupSystemTaskRegistry } from '../registry.js';
@@ -27,13 +28,22 @@ const defaultUrl = 'https://default.example.test';
 const pinUrl = 'https://pin.example.test';
 const ownUrl = 'https://own.example.test';
 
-function fixture(options: { failure?: Readonly<Record<string, Readonly<Record<string, string>>>>; pinRunning?: boolean; sameRelay?: boolean; noServices?: boolean; hiddenManagedDefault?: boolean; userOwnedOnly?: boolean; foreignDefault?: boolean } = {}) {
+function fixture(options: { failure?: Readonly<Record<string, Readonly<Record<string, string>>>>; pinRunning?: boolean; sameRelay?: boolean; noServices?: boolean; hiddenManagedDefault?: boolean; userOwnedOnly?: boolean; foreignDefault?: boolean; recreatedHome?: boolean; defaultHome?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hsetup-service-controls-'));
-  const home = join(root, 'happier-home');
+  const home = join(root, options.defaultHome ? '.happier' : 'happier-home');
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, 'node'));
+  for (const command of ['systemctl', 'launchctl', 'schtasks', 'docker', 'ssh']) {
+    writeFileSync(join(bin, command), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+  vi.stubEnv('HOME', root);
+  vi.stubEnv('PATH', bin);
+  vi.stubEnv('HAPPIER_CLI_UPDATE_CHECK', '0');
   const profileStatus = (url: string, running = true) => ({ server: { serverUrl: url }, daemon: { running }, service: { installed: true, autostart: 'at-login' }, auth: { needsAuth: false, machineId: 'machine-' + url, machineRegistered: true } });
   const fake = createFakeHappierCli({
     serverList: { ok: true, data: { activeServerId: 'cloud', profiles: [
-      { id: 'cloud', serverUrl: defaultUrl, homeServerIdentityId: 'default-identity' }, { id: 'b', serverUrl: options.sameRelay ? defaultUrl : pinUrl, homeServerIdentityId: 'pin-identity' }, { id: 'own', serverUrl: options.hiddenManagedDefault ? defaultUrl : ownUrl },
+      { id: 'cloud', serverUrl: defaultUrl, homeServerIdentityId: 'default-identity' }, { id: 'b', serverUrl: options.sameRelay ? defaultUrl : pinUrl, homeServerIdentityId: 'pin-identity' }, { id: 'own', serverUrl: options.recreatedHome ? pinUrl : options.hiddenManagedDefault ? defaultUrl : ownUrl },
     ] } },
     daemonStatusesByServerId: { __default__: [profileStatus(defaultUrl, !options.hiddenManagedDefault)], b: [profileStatus(options.sameRelay ? defaultUrl : pinUrl, options.pinRunning ?? true)], own: [profileStatus(options.hiddenManagedDefault ? defaultUrl : ownUrl)] },
     serviceCommandFailuresByServerId: options.failure,
@@ -46,6 +56,7 @@ function fixture(options: { failure?: Readonly<Record<string, Readonly<Record<st
   vi.stubEnv('HAPPIER_FAKE_CLI_LOG_PATH', join(dirname(fake.cliPath), 'invocations.log'));
   if (!options.noServices) {
     for (const [id, url, owned] of [['default', defaultUrl, false], ['b', options.sameRelay ? defaultUrl : pinUrl, true], ['own', ownUrl, false]] as const) {
+      if (options.recreatedHome && id === 'own') continue;
       if ((options.userOwnedOnly && id !== 'own') || (options.hiddenManagedDefault && id === 'b')) continue;
       const env = { HAPPIER_HOME_DIR: options.foreignDefault && id === 'default' ? join(root, 'foreign-home') : home, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable', HAPPIER_DAEMON_SERVICE_TARGET_MODE: id === 'default' ? 'default-following' : 'pinned', HAPPIER_SERVER_URL: options.hiddenManagedDefault && id === 'own' ? defaultUrl : url,
         ...(id !== 'default' ? { HAPPIER_ACTIVE_SERVER_ID: id } : {}), ...(owned ? { HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop' } : {}) };
@@ -74,6 +85,39 @@ async function setAutostart() {
 }
 
 (process.platform === 'win32' ? describe.skip : describe)('daemonService lifecycle through service discovery and the CLI process', () => {
+  it('lists and restarts the alpha Desktop service beside stable with no home override', async () => {
+    const fake = fixture({ defaultHome: true });
+    const root = process.env.HOME!;
+    const alphaHome = join(root, '.happier-alpha');
+    vi.stubEnv('HAPPIER_HOME_DIR', undefined);
+    vi.stubEnv('HAPPIER_STACK_CLI_HOME_DIR', undefined);
+    const env = {
+      HAPPIER_HOME_DIR: alphaHome,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha',
+      HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+      HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop',
+      HAPPIER_ACTIVE_SERVER_ID: 'b',
+      HAPPIER_SERVER_URL: pinUrl,
+    };
+    const label = 'happier-daemon.alpha.b';
+    if (process.platform === 'darwin') {
+      const macLabel = 'com.happier.cli.daemon.alpha.b';
+      writeFileSync(join(root, 'Library', 'LaunchAgents', macLabel + '.plist'),
+        buildLaunchdPlistXml({ label: macLabel, programArgs: [fake.cliPath, 'daemon', 'start-sync'], env,
+          stdoutPath: join(root, 'out'), stderrPath: join(root, 'err') }));
+    } else {
+      writeFileSync(join(root, '.config', 'systemd', 'user', label + '.service'),
+        renderSystemdServiceUnit({ description: 'Happier', execStart: [fake.cliPath, 'daemon', 'start-sync'], env }));
+    }
+    const alphaParams = { ...params, channel: 'alpha' };
+    expect.soft(await run(createDaemonServiceStatusHandler(), alphaParams)).toMatchObject({
+      managedServiceInstalled: true,
+      serviceRows: [expect.objectContaining({ relayUrl: pinUrl, appManaged: true })],
+    });
+    await expect(run(createDaemonServiceRestartHandler(), { ...alphaParams, relayUrl: pinUrl, serviceServerId: 'b' }))
+      .resolves.toMatchObject({ managedServiceInstalled: true });
+  });
+
   it('reads every actual installed service and publishes status rows with the installed ownership and login mode', async () => {
     fixture();
     expect((await readCurrentHappierServices()).filter((service) => service.happierHomeDir === process.env.HAPPIER_HOME_DIR)).toHaveLength(3);
@@ -143,6 +187,27 @@ async function setAutostart() {
     expect(pinStop).toBeGreaterThanOrEqual(0);
   });
 
+  it('reports the label of a failed restart even while that daemon is still running, and restarts the other target', async () => {
+    const fake = fixture();
+    const [first, next] = (await readCurrentHappierServices()).filter(service =>
+      service.happierHomeDir === process.env.HAPPIER_HOME_DIR &&
+      (service.targetMode === 'default-following' || service.managedBy === 'desktop'));
+    const statePath = join(dirname(fake.cliPath), 'scenario.json');
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+    state.serviceCommandFailuresByServerId = {
+      [first.instanceId ?? '__default__']: { restart: 'service manager refused restart' },
+    };
+    writeFileSync(statePath, JSON.stringify(state));
+    await expect(run(createDaemonServiceRestartHandler())).rejects.toMatchObject({
+      code: 'daemon_service_control_failed', message: expect.stringContaining(first.label),
+    });
+    const command = (instanceId: string | null | undefined) =>
+      [...(instanceId ? ['--server', instanceId] : []), 'service', 'restart', '--json'];
+    expect(fake.readInvocations().filter(args => args.includes('restart'))).toEqual([
+      command(first.instanceId), command(next.instanceId),
+    ]);
+  });
+
   it('restarts and starts every installed owned target through the existing readiness checks', async () => {
     const fake = fixture({ pinRunning: false });
     await run(createDaemonServiceStartHandler());
@@ -166,6 +231,28 @@ async function setAutostart() {
     await run(createDaemonServiceStopHandler(), { ...params, relayUrl: defaultUrl, serverIdentityId: 'pin-identity' });
     expect(fake.readInvocations()).toContainEqual(['--server', 'b', 'service', 'stop', '--json']);
     expect(fake.readInvocations()).not.toContainEqual(['service', 'stop', '--json']);
+  });
+
+  it('stops the recreated Home’s only installed pin while the terminal follows a third Home', async () => {
+    const fake = fixture({ recreatedHome: true });
+    const target = { ...params, relayUrl: pinUrl };
+    await expect(run(createDaemonServiceStopHandler(), target)).rejects.toMatchObject({ code: 'server_profile_ambiguous' });
+    expect(fake.readInvocations().filter((args) => args.includes('stop'))).toEqual([]);
+
+    const status = await run(createDaemonServiceStatusHandler());
+    const row = (status as { serviceRows: Array<{ relayUrl: string; serviceServerId?: string }> })
+      .serviceRows.find((candidate) => candidate.relayUrl === pinUrl);
+    expect(row).toMatchObject({ serviceServerId: 'b' });
+    await expect(run(createDaemonServiceStopHandler(), { ...target, serviceServerId: row?.serviceServerId })).resolves.toMatchObject({
+      daemonRunning: false,
+      serviceServerId: 'b',
+      serviceRows: expect.arrayContaining([expect.objectContaining({ relayUrl: pinUrl, state: 'offline' })]),
+    });
+    expect(fake.readInvocations().filter((args) => args.includes('stop'))).toEqual([
+      ['--server', 'b', 'service', 'stop', '--json'],
+    ]);
+    await expect(run(createDaemonServiceStopHandler(), { ...target, serviceServerId: 'missing' }))
+      .rejects.toMatchObject({ code: 'daemon_service_not_installed' });
   });
 
   it('changes every managed login trigger and preserves each running state', async () => {
@@ -270,6 +357,43 @@ async function setAutostart() {
       if (event && typeof event === 'object' && 'stepId' in event && event.stepId === 'task.step.finish') controller.abort();
     })).rejects.toSatisfy((error: unknown) => error instanceof Error && error.name === 'AbortError');
     expect(fake.readInvocations().filter((args) => args.includes('stop'))).toHaveLength(1);
+  });
+
+  it('reports the replaced CLI version once for all service rows and clears it when the probe fails', async () => {
+    const fake = fixture();
+    const cachePath = resolveCliUpdateCachePath({ happierHomeDir: process.env.HAPPIER_HOME_DIR!, channelLabel: 'stable' });
+    writeUpdateCache(cachePath, {
+      checkedAt: Date.now(),
+      current: '0.3.0',
+      latest: '0.3.2',
+      runtimeVersion: null,
+      invokerVersion: null,
+      updateAvailable: true,
+      notifiedAt: null,
+    });
+    const recorder = readFileSync(fake.cliPath, 'utf8');
+    const setVersionResponse = (response: string) => {
+      const afterRecording = "const command = argv.join(' ');";
+      writeFileSync(fake.cliPath, recorder.replace(afterRecording, afterRecording + `\nif (command === '--version') { ${response} }`));
+    };
+    const probes = () => fake.readInvocations().filter((args) => args.includes('--version'));
+
+    setVersionResponse("console.log('0.3.0'); process.exit(0);");
+    expect(await run(createDaemonServiceStatusHandler())).toMatchObject({
+      cliUpdate: { currentVersion: '0.3.0', latestVersion: '0.3.2', updateAvailable: true, managed: false },
+    });
+
+    setVersionResponse("console.log('0.3.2'); process.exit(0);");
+    const updated = await run(createDaemonServiceStatusHandler());
+    expect(updated).toMatchObject({
+      cliUpdate: { currentVersion: '0.3.2', latestVersion: '0.3.2', updateAvailable: false, managed: false, origin: fake.cliPath },
+      serviceRows: [expect.anything(), expect.anything(), expect.anything()],
+    });
+    expect(probes()).toEqual([['--version'], ['--version']]);
+
+    setVersionResponse('process.exit(1);');
+    expect(await run(createDaemonServiceStatusHandler())).toMatchObject({ cliUpdate: null });
+    expect(probes()).toEqual([['--version'], ['--version'], ['--version']]);
   });
 
   it('reports an unreadable inventory and refuses bulk stop instead of succeeding with no targets', async () => {

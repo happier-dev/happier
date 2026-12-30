@@ -1,7 +1,7 @@
 import type { ClaudeRuntimeActivityPublisher } from './runtimeActivityPublisher.js';
 import type { ClaudePermissionContext } from '../../permissions/createClaudePermissionEngine.js';
 import type { ClaudeRuntimeLogger } from '../dependencies.js';
-import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionConfigurationSnapshot, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { isolateClaudeRuntimeAuthEnv } from '../../auth/services/runtime/env.js';
 import {
@@ -60,6 +60,13 @@ export function readClaudeRuntimeConfigModelUpdate(
   const modelId = readClaudeRuntimeString(value);
   if (modelId === null) return undefined;
   return modelId === 'default' && !providerModel ? null : modelId;
+}
+
+/** Unqualified 'default' can also mean the caller inherited Claude's selection. */
+export function explicitlySelectedClaudeDefault(
+  model: AgentSessionConfigurationSnapshot['model'] | undefined,
+): boolean {
+  return model?.value === 'default' && model.selectionSource === 'explicit';
 }
 
 export type ClaudeRuntimeSessionParams = Readonly<{

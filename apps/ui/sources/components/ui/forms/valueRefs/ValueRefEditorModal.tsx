@@ -22,6 +22,7 @@ import { Text } from '@/components/ui/text/Text';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { SpecialValueRefText } from './SpecialValueRefText';
 import { useValueRefEditorDraft } from './useValueRefRowsEditor';
 
 type ValueRefKind = 'env' | 'header';
@@ -74,6 +75,7 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
     const setKeyText = editor.setDraftKey;
     // The existing modal presents machine references in its text field until the row renderer migrates.
     const source: ValueRefSource = editor.draft?.source === 'machine' ? 'literal' : editor.draft?.source ?? props.initialValueRef.t;
+    const special = props.initialValueRef.t === 'template' || props.initialValueRef.t === 'sessionAttested';
     const setSource = editor.setDraftSource;
     const [sourceMenuOpen, setSourceMenuOpen] = React.useState(false);
     const literalValue = editor.draft?.literalValue ?? '';
@@ -150,34 +152,38 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
                         testID="mcp.valueRefEditor.key"
                     />
 
-                    <DropdownMenu
-                        open={sourceMenuOpen}
-                        onOpenChange={setSourceMenuOpen}
-                        items={sourceItems}
-                        selectedId={source}
-                        onSelect={(id) => {
-                            if (id !== 'literal' && id !== 'savedSecret') return;
-                            const next = id;
-                            setSource(next);
-                            if (next !== 'savedSecret') return;
-                            if (!secretId) {
-                                pickSecret();
-                            }
-                        }}
-                        itemTrigger={{
-                            title: t('settings.mcpServersValueSourceTitle'),
-                            subtitle: source === 'literal' ? t('settings.mcpServersValueSourceLiteral') : t('settings.mcpServersValueSourceSavedSecret'),
-                        }}
-                        rowKind="item"
-                        connectToTrigger
-                        variant="default"
-                    />
+                    {special ? null : (
+                        <DropdownMenu
+                            open={sourceMenuOpen}
+                            onOpenChange={setSourceMenuOpen}
+                            items={sourceItems}
+                            selectedId={source}
+                            onSelect={(id) => {
+                                if (id !== 'literal' && id !== 'savedSecret') return;
+                                const next = id;
+                                setSource(next);
+                                if (next !== 'savedSecret') return;
+                                if (!secretId) {
+                                    pickSecret();
+                                }
+                            }}
+                            itemTrigger={{
+                                title: t('settings.mcpServersValueSourceTitle'),
+                                subtitle: source === 'literal' ? t('settings.mcpServersValueSourceLiteral') : t('settings.mcpServersValueSourceSavedSecret'),
+                            }}
+                            rowKind="item"
+                            connectToTrigger
+                            variant="default"
+                        />
+                    )}
                 </View>
             </ItemGroup>
 
             <ItemGroup>
                 <View style={styles.groupContent}>
-                    {source === 'literal' ? (
+                    {special ? (
+                        <SpecialValueRefText valueRef={props.initialValueRef} />
+                    ) : source === 'literal' ? (
                         <>
                             <Text style={styles.fieldLabel}>{t('settings.mcpServersValueLiteralLabel')}</Text>
                             <FieldTextInput

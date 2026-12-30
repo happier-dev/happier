@@ -5,17 +5,25 @@ import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/age
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
 import { createProjectAgentNativeLaunchOwner, type ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
-import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import type { ScopedProjectLaunchPorts } from '@/workspaces/projectSetup/projectFiniteAction';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
+
+import { projectScopedSessionAccountRows } from '../spawn/readScopedSessionStartProject';
 
 /** What a scoped Session's person brought of their Project in this folder, and this computer's own tools to launch in it. */
 export type ScopedSessionProject = Readonly<{
-  host: ProjectFiniteActionRuntime;
+  host: ScopedProjectLaunchPorts;
   project: StartProjectV1;
+  requesterIdentity?: HostRequesterExecutionIdentity;
+}> & (Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   requester: ExternalActionRequesterHttpProjectionV1;
-  requesterIdentity?: HostRequesterExecutionIdentity;
-}>;
+}> | Readonly<{
+  authorization?: never;
+  requester?: never;
+  accountId: string;
+  accountMode: 'plain' | 'e2ee';
+}>);
 
 /** The ordinary Project launch for another person's Session: with the rows and secrets they brought, and nothing of this computer's Account. */
 export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProject & Readonly<{
@@ -26,19 +34,22 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   setupAnswers?: ProjectSetupAnswers;
   /** Whether the Session comes back, or one of its Runs starts, with nobody to ask. */
   nobodyToAsk?(): boolean;
+  onlyAgreedSetup?: true;
+  allowMissingProjectInputsForAgent?: true;
   signal: AbortSignal;
   /** The variables this start itself sets. They are in the launch environment and win over the Project's secrets. */
   startNames: readonly string[];
   environment: Readonly<Record<string, string>> | undefined;
   assertCurrent(): Promise<void>;
 }>) {
-  const { host, project, authorization, requester } = input;
+  const { host, project, authorization } = input;
   return createProjectAgentNativeLaunchOwner({
     cwd: input.cwd, ingress: { signal: input.signal },
+    ...(input.allowMissingProjectInputsForAgent ? { allowMissingProjectInputsForAgent: true } : {}),
     ...(input.operation ? { operation: input.operation } : {}),
     ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
     // Only a start that brought its person's sign-in comes from an App that can answer this computer.
-    ...(authorization.binding.sealsRequesterSignIn ? {} : { onlyAgreedSetup: true }),
+    ...(input.onlyAgreedSetup || !authorization?.binding.sealsRequesterSignIn ? { onlyAgreedSetup: true } : {}),
     ...(input.nobodyToAsk ? { nobodyToAsk: input.nobodyToAsk } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     runtime: {
@@ -47,17 +58,11 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
       nativeIo: host.nativeIo, environmentIo: host.environmentIo, agentIsolation: host.agentIsolation, successHomeDir: host.successHomeDir,
       platform: host.platform, arch: host.arch, hostEnvironment: host.hostEnvironment,
       isCurrent: async () => { await input.assertCurrent(); return !host.isCurrent || await host.isCurrent(); },
-      accountId: requester.accountId, requesterIdentity: input.requesterIdentity,
+      requesterIdentity: input.requesterIdentity,
       resolveWorkspaceExecutionConfig: async () => null,
-      // A signed start hides its requester from copies, so the copy names it.
-      accountAuthorization: { ...authorization, requesterHttpProjection: requester, requesterAccountProjection: {
-        accountId: requester.accountId, serverId: requester.serverId, isCurrent: requester.isCurrent,
-        accountEncryptionMode: requester.accountEncryptionMode ?? authorization.binding.accountEncryptionMode ?? 'e2ee',
-        projectRequestRows: { sent: project.rows, current: project.rows.workspaceRefs },
-        readArtifact: async () => null,
-        projectAccountRowCipher: { open: () => { throw Object.assign(new Error('requester_account_material_unavailable'),
-          { code: 'requester_account_material_unavailable' }); } },
-      } },
+      ...(input.authorization ? { accountId: input.requester.accountId, accountAuthorization: projectScopedSessionAccountRows(input) }
+        : { accountId: input.accountId, carriedProject: { accountId: input.accountId, accountMode: input.accountMode,
+            rows: project.rows, assertCurrent: input.assertCurrent } }),
     },
     async resolveSecretInputs(_references, requirements) {
       const secrets = requirements.filter(isProjectSecretRequirement).flatMap(({ name }) => {

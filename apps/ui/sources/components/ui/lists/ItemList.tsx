@@ -29,6 +29,11 @@ export interface ItemListProps extends Omit<ScrollViewProps, 'innerViewRef'> {
     /** A notice already explains a cause on this page; repeated section states may defer to it. */
     pageNoticeActive?: boolean;
     onWheel?: (event: unknown) => void;
+    /**
+     * Grouped lists only: the labels that stay at the top while their rows pass (`useStickySectionHeads`). The children
+     * are then the scroller's own, one keyed element each. Pass an empty array while nothing is pinned.
+     */
+    stickyHeaderIndices?: number[];
     /** Use the shared native keyboard owner for forms with focusable fields. */
     keyboardAware?: boolean;
     /**
@@ -101,7 +106,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
 
     const isIOS = Platform.OS === 'ios';
     const isWeb = Platform.OS === 'web';
-    const { onScroll, onLayout, onContentSizeChange, scrollEventThrottle, ...restScrollViewProps } = scrollViewProps;
+    const { onScroll, onScrollBeginDrag, onLayout, onContentSizeChange, scrollEventThrottle, ...restScrollViewProps } = scrollViewProps;
     const page = usePageScroller({
         presentation,
         pageNoticeActive,
@@ -109,6 +114,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         horizontal: scrollViewProps.horizontal === true,
         scrollRef: internalRef as React.RefObject<PageScrollTarget | null>,
         onScroll,
+        onScrollBeginDrag,
         onLayout,
         onContentSizeChange,
         onWheel,
@@ -119,7 +125,8 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
     // A navigation column's head (`HappierCollectionList` with `scrollContent`): this column's one scroller draws it
     // first, the lead scrolling away and the title row sticking at the top (owner 2026-12-10, web).
     const presented = useLayoutPresentationActive();
-    const columnHead = useHappierColumnScrollHead(isWeb && scrollViewProps.horizontal !== true && presented);
+    const pinsHeads = presentation !== 'page' && scrollViewProps.stickyHeaderIndices !== undefined;
+    const columnHead = useHappierColumnScrollHead(isWeb && !pinsHeads && scrollViewProps.horizontal !== true && presented);
 
     const setRefs = React.useCallback((node: ScrollView | null) => {
         internalRef.current = node;
@@ -154,6 +161,14 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         ...pageHandlers,
         ...(pageOnWheel ? ({ onWheel: pageOnWheel } as any) : {}),
     };
+    if (pinsHeads) {
+        const Scroller = keyboardAware ? KeyboardAwareScrollView : ScrollView;
+        return page.provide(
+            <HappierColumnScrollHeadContext.Provider value={null}>
+                {page.isolate(<Scroller {...scrollProps}>{children}</Scroller>)}
+            </HappierColumnScrollHeadContext.Provider>,
+        );
+    }
     const listContent = presentation === 'page' ? (
         <PageFrame column={pageColumn} content="sections" testID="page-frame"
             style={[fill ? styles.fill : null, page.contained ? (containedGutterPx === null ? styles.containedBottom : styles.flowBottom) : null]}>

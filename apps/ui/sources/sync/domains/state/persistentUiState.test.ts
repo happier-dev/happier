@@ -67,6 +67,14 @@ describe('device-local keyed UI state', () => {
         }
     });
 
+    it('strictly removes what another webview stored after this one had read nothing', () => {
+        const state = createPersistentUiState('strict-removal', value => z.string().parse(value), { syncWebKeys: 'subscribed' });
+        expect(state.read('account')).toBeUndefined();
+        getPersistenceStorage().set('ui-state:strict-removal:account', '"stored elsewhere"');
+        state.removeStrict('account');
+        expect(getPersistenceStorage().getString('ui-state:strict-removal:account')).toBeUndefined();
+    });
+
     it('persists an explicit repair even when it equals a tolerant fallback', () => {
         const state = createPersistentUiState<string | null>('fallback-repair', value => z.catch(z.nullable(z.string()), null).parse(value));
         const device = getPersistenceStorage();
@@ -203,11 +211,11 @@ describe('device-local keyed UI state', () => {
         const unsubscribe = state.subscribeKey('draft', listener);
         const write = vi.spyOn(getPersistenceStorage(), 'set').mockImplementation(() => { throw new Error('storage refused'); });
         try {
-            expect(() => state.set('draft', 'after')).toThrow(UiStatePersistenceError);
+            expect(() => state.setStrict('draft', 'after')).toThrow(UiStatePersistenceError);
             expect(state.read('draft')).toBe('before');
             expect(listener).not.toHaveBeenCalled();
         } finally { write.mockRestore(); unsubscribe(); }
-        state.set('draft', 'after');
+        state.setStrict('draft', 'after');
         expect(state.read('draft')).toBe('after');
     });
 });

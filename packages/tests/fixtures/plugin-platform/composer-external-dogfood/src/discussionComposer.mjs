@@ -1,3 +1,5 @@
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/plugin-sdk/ui';
+
 /**
  * External-author behavior: use only the negotiated public Composer API.
  * Participant identity is supplied by the invoking UI; the host validates
@@ -116,11 +118,11 @@ export function armDiscussionComposerRetirementProbe(hostApi, composer, signal, 
 
 /** @returns {{text:string, reference:import('@happier-dev/plugin-sdk/ui').ComposerMentionRefV1}} */
 export function createDeclaredIssueReferenceDraft() {
-  const token = '[Issue 42](happier-ref:composerReference:issue-42)';
-  return { text: token, reference: {
-    kind: 'happier.composerReference', ref: 'composerReference:issue-42',
-    label: 'Issue 42', token, start: 0, end: token.length,
-    composerReference: { pluginId: 'acme.composer.issue-dogfood', localId: 'issues' },
-    composerReferenceTrigger: '@',
-  } };
+  const payload = buildComposerReferenceMentionPayloadV1({
+    reference: { pluginId: 'acme.composer.issue-dogfood', localId: 'issues' },
+    candidate: { id: 'issue-42', label: 'Issue 42' },
+    trigger: '@',
+  });
+  const token = `[Issue 42](happier-ref:${payload.ref})`;
+  return { text: token, reference: { ...payload, token, start: 0, end: token.length } };
 }

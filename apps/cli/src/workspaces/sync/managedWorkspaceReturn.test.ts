@@ -1,15 +1,25 @@
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+  SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { SessionWorkspaceReturnCaptureResultV1Schema, SessionWorkspaceReturnPreviewV1Schema } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { RpcHandlerMap } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
-import { registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { registerSessionWorkspaceReturnRpcHandlers } from '@/rpc/handlers/sessionWorkspaceReturn';
+import { registerSessionTargetWorkspace, resolveSessionTargetWorkspace, resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { runWithWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
+import { CONFINED_WORKER_MAX_BODY_BYTES } from '@/workspaces/source/confinedWorkerClient';
 import { openSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
@@ -20,7 +30,12 @@ import { readStoredScmComparison, resolveStoredScmComparisonPath as unscopedReso
 import { deleteCapturedScmComparison as unscopedDeleteCapturedScmComparison, prepareCapturedScmComparisonInvestigation as unscopedPrepareCapturedScmComparisonInvestigation, readCapturedScmComparison as unscopedReadCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { spawnSessionHolderChild, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
-import { applyManagedWorkspaceReturn as unscopedApplyManagedWorkspaceReturn, prepareManagedWorkspaceReturn as unscopedPrepareManagedWorkspaceReturn, prepareManagedWorkspaceReturnFromStage as unscopedPrepareManagedWorkspaceReturnFromStage, projectManagedWorkspaceReturnFailure } from './managedWorkspaceReturn';
+import { applyManagedWorkspaceReturn as unscopedApplyManagedWorkspaceReturn, captureManagedWorkspaceReturnStage,
+  prepareManagedWorkspaceReturn as unscopedPrepareManagedWorkspaceReturn, prepareManagedWorkspaceReturnFromStage as unscopedPrepareManagedWorkspaceReturnFromStage,
+  projectManagedWorkspaceReturnFailure } from './managedWorkspaceReturn';
+import { prepareEnrolledWorkspaceReturn, prepareEnrolledWorkspaceReturnChildren } from './enrolledWorkspaceReturn';
+import { observeWorkspaceSyncEntryAtRoot } from './workspaceSyncFileRead';
+import { materializeLocalWorkspaceSyncSeed } from './workspaceSyncSeedTransfer';
 
 import { runWithScmAccountScope } from '@/scm/accountScope';
 
@@ -36,7 +51,7 @@ const prepareCapturedScmComparisonInvestigation = withAccount(unscopedPrepareCap
 const deleteCapturedScmComparison = withAccount(unscopedDeleteCapturedScmComparison);
 
 const holderPath = resolveSessionHolderExecutablePath();
-const helperPath = resolveProcessCustodySupportExecutable('linux');
+const helperPath = process.env.HAPPIER_TEST_WORKSPACE_HELPER ?? resolveProcessCustodySupportExecutable('linux');
 
 it('reviews only the child effects when a deleted sandbox directory must keep a host edit', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hreturn-reviewed-directory-'));
@@ -68,6 +83,35 @@ it('reviews only the child effects when a deleted sandbox directory must keep a 
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it.skipIf(process.platform === 'win32')('does not turn older peer exclusions into reviewed deletions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'hreturn-legacy-exclusions-'));
+  try {
+    const hostRoot = join(directory, 'host');
+    const stageRoot = join(directory, 'staged');
+    const sessionId = 'returned-directory-excluded-by-older-peer';
+    await mkdir(join(hostRoot, ' leading'), { recursive: true });
+    await mkdir(stageRoot);
+    await writeFile(join(hostRoot, ' leading', 'nested'), 'preserve omitted contents');
+    await writeFile(join(hostRoot, 'notes '), 'preserve omitted file');
+    await writeFile(join(hostRoot, 'notes'), 'original');
+    await writeFile(join(stageRoot, 'notes'), 'changed');
+    const baseline = await scanWorkspaceManifest({ workspaceRoot: hostRoot,
+      safeFilterPolicy: { excludeAdministrativePaths: false } });
+
+    // An older fallback sender reports the excluded folder itself without walking it.
+    const preview = await prepareManagedWorkspaceReturnFromStage({
+      sessionId, activeServerDir: directory, hostRoot, stageRoot, registry: createScmBackendRegistry([]),
+      baseline, excludedPaths: [' leading', 'notes '],
+    });
+    expect(preview.paths.flatMap(group => group.files.map(file => file.path))).toEqual(['notes']);
+    await expect(applyManagedWorkspaceReturn({ sessionId, activeServerDir: directory, returnId: preview.returnId, paths: ['notes'] }))
+      .resolves.toEqual({ appliedPaths: ['notes'], conflicts: [] });
+    await expect(readFile(join(hostRoot, ' leading', 'nested'), 'utf8')).resolves.toBe('preserve omitted contents');
+    await expect(readFile(join(hostRoot, 'notes '), 'utf8')).resolves.toBe('preserve omitted file');
+    await expect(readFile(join(hostRoot, 'notes'), 'utf8')).resolves.toBe('changed');
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('managed workspace reviewed return', () => {
@@ -121,6 +165,143 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('man
     lifetime.abort();
     await agent?.terminateGroup({ graceMs: 100 });
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it.each(['managed RPC', 'enrolled managed', 'enrolled copy'] as const)('preserves unreadable files during Return through %s', async entryPoint => {
+    const omitted = 'tree/blocked/old.txt';
+    const deleted = 'tree/deleted.txt';
+    const blocked = join(targetRoot, 'tree', 'blocked');
+    await mkdir(join(hostRoot, 'tree', 'blocked'), { recursive: true });
+    await mkdir(blocked, { recursive: true });
+    await writeFile(join(hostRoot, omitted), 'keep these bytes');
+    await writeFile(join(targetRoot, omitted), 'keep these bytes');
+    await writeFile(join(hostRoot, deleted), 'really deleted');
+    await writeFile(join(hostRoot, 'readable.txt'), 'readable');
+    await writeFile(join(targetRoot, 'readable.txt'), 'readable');
+    await recordBaseline();
+    const baseline = await scanWorkspaceManifest({ workspaceRoot: hostRoot, safeFilterPolicy: { excludeAdministrativePaths: false } });
+
+    const sourceWorkspace = { serverId: 'home', machineId: 'original', workspaceId: 'host', rootPath: hostRoot };
+    const copiedWorkspace = { serverId: 'home', machineId: 'sandbox', workspaceId: 'copy', rootPath: targetRoot };
+    const targetWorkspace = entryPoint === 'enrolled copy' ? copiedWorkspace
+      : { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'copy', rootPath: targetRoot, managedId: 'guest',
+        controller: { machineId: 'sandbox', installationId: 'installation' } };
+    const handlers: RpcHandlerMap = new Map();
+    const captureRoot = join(directory, 'capture');
+    registerSessionWorkspaceReturnRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      captureSessionWorkspaceReturn: async request => {
+        const captured = await captureManagedWorkspaceReturnStage({
+          sessionId: request.sessionId, activeServerDir: directory, stageRoot: captureRoot, registry,
+        });
+        return { workspace: { ...copiedWorkspace, workspaceId: 'capture', rootPath: captured.stageRoot },
+          ...(captured.baseline ? { baseline: captured.baseline } : {}),
+          ...(captured.excludedPaths ? { excludedPaths: captured.excludedPaths } : {}) };
+      },
+    });
+    const invokeRpc = withAccount(async (method: string, input: unknown): Promise<unknown> => handlers.get(method)!(input));
+    const serverDir = configuration.activeServerDir;
+    const runtime = entryPoint === 'managed RPC' ? await createAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController, runtimeOptions: { pluginIds: [] },
+    }) : undefined;
+    await chmod(blocked, 0o000);
+    try {
+      await expect(readdir(blocked)).rejects.toMatchObject({ code: 'EACCES' });
+      Reflect.set(configuration, 'activeServerDir', directory);
+      const request = { sessionId, machineId: sourceWorkspace.machineId };
+      const captureRequest = { sessionId, machineId: copiedWorkspace.machineId };
+      if (entryPoint !== 'enrolled copy') {
+        const source = resolveSessionTargetWorkspaceTransfer(sessionId)!.source;
+        await expect(source.readdir(join(targetRoot, 'tree'))).resolves.toMatchObject([{ name: 'blocked' }]);
+        await expect(source.readdir(blocked)).rejects.toMatchObject({ code: 'workspace_root_unsafe' });
+      }
+      let rawPreview: unknown;
+      if (entryPoint === 'managed RPC') {
+        rawPreview = await invokeRpc(SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, request);
+      } else {
+        const prepared = await prepareEnrolledWorkspaceReturnChildren({ ...request, activeServerDir: directory, actionRequestId: 'return-request',
+          readRequesterWorkspaceScope: async () => ({ kind: 'available', homeDir: directory, workspaceRoot: null }),
+          metadata: { sessionCreationCorrespondenceV1: { v: 1,
+            sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }), recipe: {
+              execution: { machineId: 'sandbox', directory: { kind: 'path', path: targetRoot } },
+              organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+              modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+              connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
+              agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFilesOrigin: { sourceWorkspace, targetWorkspace, baseline },
+            } } } });
+        if (!prepared) throw new Error('Expected enrolled Return to prepare its child requests');
+        rawPreview = await withAccount(prepareEnrolledWorkspaceReturn)({ sessionId, activeServerDir: directory, prepared, registry,
+          // Keep the child transport local while running the capture, copy, review and apply owners.
+          invokeReviewedChild: async child => {
+            if (child.action === SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1) {
+              expect(child.input).toEqual(captureRequest);
+              const captured = await invokeRpc(SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, captureRequest);
+              const parsed = SessionWorkspaceReturnCaptureResultV1Schema.safeParse(captured);
+              if (parsed.success) return { ok: true, result: parsed.data };
+              expect(captured).toMatchObject({ ok: false, errorCode: 'workspace_root_unsafe' });
+              return { ok: false, errorCode: 'workspace_root_unsafe', error: 'workspace_root_unsafe' };
+            }
+            const open = OpenProjectInputV1Schema.parse(child.input);
+            if (open.materialization.kind === 'attach') return { ok: true, result: {
+              kind: 'opened', directory: hostRoot, workspace: sourceWorkspace, setup: 'notRequired',
+            } };
+            if (open.materialization.kind !== 'sync' || open.materialization.workspaceAction.kind !== 'copy_once'
+              || open.source.kind !== 'workspace' || !open.source.checkout) throw new Error('Expected a reviewed workspace copy');
+            const copied = await materializeLocalWorkspaceSyncSeed({
+              operationId: 'test-return', activeServerDir: directory, sourcePath: open.source.checkout.rootPath,
+              targetPath: prepared.targetPath, registry, workspaceTransfer: {
+                includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [],
+                contentOnly: open.materialization.workspaceAction.contentPolicy.contentOnly,
+                exclusionCandidates: open.materialization.workspaceAction.exclusionCandidates,
+              },
+            });
+            await copied.commit();
+            if (entryPoint === 'enrolled copy') expect.soft(copied.excludedPaths ?? []).toContain(omitted);
+            return { ok: true, result: { kind: 'opened', directory: prepared.targetPath,
+              workspace: { ...sourceWorkspace, workspaceId: 'stage', rootPath: prepared.targetPath }, setup: 'notRequired',
+              ...(copied.excludedPaths ? { copyOnceExcludedPaths: copied.excludedPaths } : {}) } };
+          },
+        });
+      }
+      if (entryPoint !== 'enrolled copy') {
+        expect(rawPreview).toMatchObject({ ok: false, errorCode: 'workspace_root_unsafe' });
+        await expect(readFile(join(hostRoot, omitted), 'utf8')).resolves.toBe('keep these bytes');
+        await expect(readFile(join(hostRoot, deleted), 'utf8')).resolves.toBe('really deleted');
+        return;
+      }
+      const parsed = SessionWorkspaceReturnPreviewV1Schema.safeParse(rawPreview);
+      if (!parsed.success) throw new Error(`Review failed: ${JSON.stringify(rawPreview)}`);
+      const preview = parsed.data;
+      expect.soft(preview.paths.flatMap(group => group.files.map(file => file.path))).toEqual([deleted]);
+      await expect.soft(invokeRpc(SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, { ...request, returnId: preview.returnId, paths: ['tree'] }))
+        .resolves.toMatchObject({ appliedPaths: expect.arrayContaining([deleted]), conflicts: [] });
+      await expect(readFile(join(hostRoot, deleted))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(hostRoot, omitted), 'utf8')).resolves.toBe('keep these bytes');
+    } finally {
+      Reflect.set(configuration, 'activeServerDir', serverDir);
+      await chmod(blocked, 0o700);
+      await runtime?.dispose();
+    }
+  });
+
+  it('returns a complete file larger than the confined worker frame', async () => {
+    const file = 'large.bin';
+    const targetPath = join(targetRoot, file);
+    const fixture = await open(targetPath, 'w');
+    try {
+      await fixture.write(Buffer.from([0x81, 0x82]), 0, 2, 0);
+      await fixture.write(Buffer.from([0xfe]), 0, 1, CONFINED_WORKER_MAX_BODY_BYTES + 1);
+    } finally { await fixture.close(); }
+    await recordBaseline();
+
+    const preview = await prepareManagedWorkspaceReturn({ sessionId, activeServerDir: directory, registry });
+    expect(preview.paths.flatMap(group => group.files)).toEqual([
+      expect.objectContaining({ path: file, changeKind: 'added', binary: true }),
+    ]);
+    await expect(applyManagedWorkspaceReturn({ sessionId, activeServerDir: directory, returnId: preview.returnId, paths: [file] }))
+      .resolves.toEqual({ appliedPaths: [file], conflicts: [] });
+    const target = await observeWorkspaceSyncEntryAtRoot({ rootPath: targetRoot, relativePath: file });
+    expect(target).toMatchObject({ kind: 'file', size: CONFINED_WORKER_MAX_BODY_BYTES + 2 });
+    await expect(observeWorkspaceSyncEntryAtRoot({ rootPath: hostRoot, relativePath: file })).resolves.toEqual(target);
   });
 
   it('reviews complete text, binary, additions, deletions and symlinks, then applies only accepted subtrees without stopping the Session', async () => {
@@ -468,7 +649,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('man
         return projectManagedWorkspaceReturnFailure(error, 'workspace.return.prepare');
       });
     expect(failure).toMatchObject({ ok: false, errorCode: 'workspace_file_unsupported',
-      details: { appliedPaths: [], path: 'nested' } });
+      error: expect.stringContaining('nested'), details: { appliedPaths: [], path: 'nested' } });
   });
 
   it('captures only O(K) changed host paths via atomic captureLeaf without scanning the full remote tree', async () => {

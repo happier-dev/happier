@@ -1,8 +1,13 @@
+import { bytesToHex } from '@noble/hashes/utils.js';
+import * as z from 'zod/mini';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeAccountPqBindingDigest, type AccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { isValidBoxBundlePublicKey, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { ManagedForegroundPairingV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
     MachineInstallationPairingCandidateV1Schema,
     readVerifiedMachineInstallationPairingCandidateV1,
@@ -16,10 +21,12 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { authApproveWithTransport, TerminalApprovalRefusal, type AdmittedTerminalAuthRequest, type AuthApproveOutcome, type AuthApproveResult } from '@/auth/flows/approve';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readAccountResourceSealCurrentness } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
+import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { resolveTerminalProvisioningMaterial } from './resolveProvisioningMaterial';
+import { requireRestrictedTerminalPairingAccount, resolveTerminalProvisioningMaterial } from './resolveProvisioningMaterial';
 import { buildTerminalProvisioningV3Response } from './terminalProvisioning';
 
 /** Pairing disclosure and issuance read the persisted mode from the exact target Home. */
@@ -48,6 +55,7 @@ function prepareInstallationApproval(params: Readonly<{
     pairingSecret: Uint8Array;
     terminalPublicKey: Uint8Array;
     restricted?: Readonly<{ contentRoot: Uint8Array; accountMlDsa65Pk: string }>;
+    expectedInstallation?: Readonly<Pick<ManagedForegroundPairingV1, 'installationId' | 'machineId'>>;
 }>): ((candidate: unknown) => Promise<Readonly<{
     installationBinding: MachineInstallationBindingV1;
     accountMlDsa65PublicKey?: Uint8Array;
@@ -61,6 +69,10 @@ function prepareInstallationApproval(params: Readonly<{
             homeId: params.homeId, accountId: parseToken(credentials.token),
         });
         if (!payload) return null;
+        const { expectedInstallation } = params;
+        if (expectedInstallation && (payload.machineId !== expectedInstallation.machineId
+            || payload.installationId !== expectedInstallation.installationId
+            || MachineInstallationPairingCandidateV1Schema.parse(candidate).supportsRestrictedMachine !== true)) return null;
         const recoverySecret = decodeBase64(credentials.secret, 'base64url');
         const seed = deriveAccountSigningSeedV2(recoverySecret);
         try {
@@ -88,6 +100,111 @@ function prepareInstallationApproval(params: Readonly<{
             recoverySecret.fill(0);
         }
     };
+}
+
+const hostedPairingContentSchema = z.strictObject({
+    homeId: z.string(), accountId: z.string(), managedId: z.string(),
+    requestId: z.string(), terminalAuthRequestId: z.string(), installationId: z.string(), machineId: z.string(),
+    publicKeyHex: z.string(), publicKey: z.string(), secret: z.string(),
+    createdAtMs: z.int().check(z.nonnegative()), expiresAtMs: z.int(),
+});
+
+type HostedPairingMaterial = Exclude<Awaited<ReturnType<typeof resolveTerminalProvisioningMaterial>>, { type: 'tokenOnly' }>;
+
+async function openHostedPairingContent(
+    pairing: ManagedForegroundPairingV1,
+    material: HostedPairingMaterial,
+    signal?: AbortSignal,
+) {
+    const { sealedPairing } = pairing;
+    const envelope = decodeBase64(sealedPairing.c);
+    if (sealedPairing.t === 'encrypted') {
+        return material.type === 'dataKey' ? openBoxBundleWithSecretKey({ bundle: envelope, recipientSecretKey: material.key }) : null;
+    }
+    const seed = deriveAccountXWingSeedV1(material.contentRoot);
+    try {
+        const recipient = await createXWingDraft11Recipient(seed);
+        try {
+            return await openContextualXWingBox({ envelope, recipient, purpose: 'managed-foreground-pairing', context: new Uint8Array(0) }, signal);
+        } finally { recipient.secretKey.fill(0); }
+    } finally { seed.fill(0); }
+}
+
+/** Answers the Home-correlated rental with only the Restricted installation's signed provisioning. */
+export async function approveHostedManagedTerminalPairing<Target extends Pick<HomeEnrollmentTransport, 'homeServerIdentityId' | 'createRequest'>>(params: Readonly<{
+    target: Target;
+    targetCredentials: AuthCredentials;
+    accountId: string;
+    managedId: string;
+    pairing: ManagedForegroundPairingV1;
+    signal?: AbortSignal;
+}>): Promise<AuthApproveOutcome> {
+    const { target, targetCredentials, accountId, managedId, pairing, signal } = params;
+    const homeId = target.homeServerIdentityId;
+    const { requestId, terminalAuthRequestId, installationId, machineId, publicKeyHex } = pairing;
+    if (parseToken(targetCredentials.token) !== accountId
+        || deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId }) !== machineId) {
+        throw new TerminalApprovalRefusal('resource_mismatch');
+    }
+    signal?.throwIfAborted();
+    const fetchAt = target.createRequest({ credentials: null });
+    const currentness = await readAccountResourceSealCurrentness({ homeId, accountId, signal, request: (path, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set('Authorization', `Bearer ${targetCredentials.token}`);
+        return fetchAt(path, { ...init, headers }, { includeAuth: false });
+    } });
+    const material = await resolveTerminalProvisioningMaterial(targetCredentials, currentness);
+    if (material.type === 'tokenOnly') throw new TerminalApprovalRefusal('account_mode_mismatch');
+    try {
+        const restrictedAccount = await requireRestrictedTerminalPairingAccount({
+            credentials: targetCredentials, homeId, currentness, contentRoot: material.contentRoot,
+        });
+        const plaintext = await openHostedPairingContent(pairing, material, signal);
+        if (!plaintext) {
+            signal?.throwIfAborted();
+            throw new TerminalApprovalRefusal('content_unavailable');
+        }
+        let content: z.infer<typeof hostedPairingContentSchema>;
+        try {
+            content = hostedPairingContentSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+        } catch {
+            throw new TerminalApprovalRefusal('content_unavailable');
+        } finally { plaintext.fill(0); }
+        signal?.throwIfAborted();
+        if (content.homeId !== homeId || content.accountId !== accountId || content.managedId !== managedId
+            || content.requestId !== requestId || content.terminalAuthRequestId !== terminalAuthRequestId
+            || content.installationId !== installationId || content.machineId !== machineId || content.publicKeyHex !== publicKeyHex) {
+            throw new TerminalApprovalRefusal('resource_mismatch');
+        }
+        const terminalPublicKey = decodeBase64(content.publicKey);
+        const pairingSecret = decodeBase64(content.secret, 'base64url');
+        try {
+            if (!isValidBoxBundlePublicKey(terminalPublicKey) || bytesToHex(terminalPublicKey) !== publicKeyHex
+                || encodeBase64(terminalPublicKey) !== content.publicKey || pairingSecret.length !== 32
+                || encodeBase64(pairingSecret, 'base64url') !== content.secret || content.expiresAtMs <= content.createdAtMs) {
+                throw new TerminalApprovalRefusal('content_unavailable');
+            }
+            if (Date.now() >= content.expiresAtMs) return { status: 'not_found' };
+            return await authApproveWithTransport({
+                transport: target, token: targetCredentials.token, publicKeyBase64: content.publicKey, signal,
+                responseKind: 'restricted',
+                foregroundManagedPairing: { managedId, requestId, terminalAuthRequestId },
+                prepareInstallationApproval: prepareInstallationApproval({
+                    credentials: targetCredentials, homeId, pairingSecret, terminalPublicKey,
+                    restricted: { contentRoot: material.contentRoot, accountMlDsa65Pk: restrictedAccount.mlDsa65Pk },
+                    expectedInstallation: { installationId, machineId },
+                }),
+                responseBase64: () => encodeBase64(buildTerminalProvisioningV3Response({
+                    terminalEphemeralPublicKey: terminalPublicKey, pairingSecret,
+                    createdAtMs: content.createdAtMs, expiresAtMs: content.expiresAtMs,
+                }, { type: 'restricted', accountPqBindingDigest: computeAccountPqBindingDigest(restrictedAccount) })),
+            });
+        } finally { pairingSecret.fill(0); }
+    } finally {
+        material.contentRoot.fill(0);
+        if (material.type === 'dataKey') material.key.fill(0);
+        else material.recoveryLocator.fill(0);
+    }
 }
 
 type ApproveTerminalPairingParams = Readonly<{

@@ -1,33 +1,19 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
+import {
+  readDefaultManagedReleaseChannel,
+  resolveInstalledFirstPartyComponentPaths,
+} from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
-const {
-  writeDefaultManagedReleaseChannelMock,
-  syncInstalledFirstPartyShimsMock,
-  resolveInstalledFirstPartyComponentPathsMock,
-  runDefaultFollowingBackgroundServiceRestartFollowUpMock,
-} = vi.hoisted(() => ({
-  writeDefaultManagedReleaseChannelMock: vi.fn(async () => undefined),
-  syncInstalledFirstPartyShimsMock: vi.fn(async () => undefined),
-  resolveInstalledFirstPartyComponentPathsMock: vi.fn(),
+const { runDefaultFollowingBackgroundServiceRestartFollowUpMock } = vi.hoisted(() => ({
   runDefaultFollowingBackgroundServiceRestartFollowUpMock: vi.fn(async () => false),
 }));
-
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async () => {
-  const actual = await vi.importActual<typeof import('@happier-dev/cli-common/firstPartyRuntime')>('@happier-dev/cli-common/firstPartyRuntime');
-  return {
-    ...actual,
-    writeDefaultManagedReleaseChannel: writeDefaultManagedReleaseChannelMock,
-    syncInstalledFirstPartyShims: syncInstalledFirstPartyShimsMock,
-    resolveInstalledFirstPartyComponentPaths: resolveInstalledFirstPartyComponentPathsMock,
-  };
-});
 
 vi.mock('../backgroundServiceFollowUp.js', async () => {
   const actual = await vi.importActual<typeof import('../backgroundServiceFollowUp.js')>('../backgroundServiceFollowUp.js');
@@ -48,6 +34,7 @@ describe('handleSelfReleaseChannelCommand use', () => {
     await withTempDir('happier-self-release-channel-invalid-service-', async (homeDir) => {
       const envScope = createEnvKeyScope([
         'HAPPIER_HOME_DIR',
+        'HAPPIER_FIRST_PARTY_INSTALL_HOME',
         'HAPPIER_DAEMON_SERVICE_PLATFORM',
         'HAPPIER_DAEMON_SERVICE_USER_HOME_DIR',
         'HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR',
@@ -57,6 +44,7 @@ describe('handleSelfReleaseChannelCommand use', () => {
       ]);
       envScope.patch({
         HAPPIER_HOME_DIR: join(homeDir, '.happier'),
+        HAPPIER_FIRST_PARTY_INSTALL_HOME: join(homeDir, '.happier'),
         HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: join(homeDir, '.happier'),
@@ -66,13 +54,13 @@ describe('handleSelfReleaseChannelCommand use', () => {
       });
 
       try {
-        mkdirSync(join(homeDir, '.happier'), { recursive: true });
-        const binaryPath = join(homeDir, '.happier', 'managed-happier');
-        writeFileSync(binaryPath, '#!/bin/sh\n', 'utf-8');
-        resolveInstalledFirstPartyComponentPathsMock.mockReturnValue({
-          binaryPath,
-          shimPaths: [join(homeDir, '.happier', 'shim')],
+        const { binaryPath, shimPaths } = resolveInstalledFirstPartyComponentPaths({
+          componentId: 'happier-cli',
+          channel: 'preview',
+          processEnv: process.env,
         });
+        mkdirSync(dirname(binaryPath), { recursive: true });
+        writeFileSync(binaryPath, '#!/bin/sh\n', 'utf-8');
 
         const servicesDir = join(homeDir, '.config', 'systemd', 'user');
         mkdirSync(servicesDir, { recursive: true });
@@ -91,10 +79,16 @@ describe('handleSelfReleaseChannelCommand use', () => {
         );
 
         const { handleSelfReleaseChannelCommand } = await import('./handleSelfReleaseChannelCommand.js');
-        await handleSelfReleaseChannelCommand(['use', 'stable']);
+        await handleSelfReleaseChannelCommand(['use', 'preview']);
 
-        expect(writeDefaultManagedReleaseChannelMock).toHaveBeenCalledTimes(1);
-        expect(syncInstalledFirstPartyShimsMock).toHaveBeenCalledTimes(1);
+        const { shimPaths: [defaultShim] } = resolveInstalledFirstPartyComponentPaths({
+          componentId: 'happier-cli',
+          channel: 'stable',
+          processEnv: process.env,
+        });
+        expect(await readDefaultManagedReleaseChannel()).toBe('preview');
+        expect(readFileSync(defaultShim, 'utf8')).toBe('#!/bin/sh\n');
+        expect(readFileSync(shimPaths[0], 'utf8')).toBe('#!/bin/sh\n');
         expect(runDefaultFollowingBackgroundServiceRestartFollowUpMock).not.toHaveBeenCalled();
       } finally {
         envScope.restore();

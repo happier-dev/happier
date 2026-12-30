@@ -471,7 +471,7 @@ func TestWorkspaceTargetRenamePublishNoReplaceProtectsConcurrentCreate(t *testin
 	defer unix.Close(dirfd)
 
 	// exists=false uses RENAME_NOREPLACE (Linux) / RENAME_EXCL (Darwin) and must refuse to clobber target.txt.
-	err = workspaceTargetRenamePublish(dirfd, ".staged", "target.txt", false)
+	err = workspaceTargetRenamePublish(dirfd, ".staged", dirfd, "target.txt", false)
 	if err != unix.EEXIST {
 		t.Fatalf("expected EEXIST on no-replace publish over existing file, got %v", err)
 	}
@@ -482,7 +482,7 @@ func TestWorkspaceTargetRenamePublishNoReplaceProtectsConcurrentCreate(t *testin
 	}
 
 	// exists=true atomically replaces target.txt with .staged.
-	must(t, workspaceTargetRenamePublish(dirfd, ".staged", "target.txt", true))
+	must(t, workspaceTargetRenamePublish(dirfd, ".staged", dirfd, "target.txt", true))
 	content, readErr = os.ReadFile(filepath.Join(root, "target.txt"))
 	must(t, readErr)
 	if string(content) != "raced-overwrite" {

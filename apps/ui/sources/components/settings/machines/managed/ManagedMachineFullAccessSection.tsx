@@ -15,7 +15,7 @@ export function ManagedMachineFullAccessSection(props: Readonly<{
         onPress: () => void;
         loading: boolean;
         disabled: boolean;
-        /** The computer that signs it in is away: says which one has to come online. */
+        /** Why it can't be given yet: the computer that signs it in is away, or this one is still being created. */
         waitsFor?: string;
     }>;
 }>) {

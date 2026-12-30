@@ -15,6 +15,7 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkspaceSyncHarness, type WorkspaceSyncRpcRequest } from '@/dev/testkit/harness/workspaceSyncHarness';
 import { projectWorkspaceSyncRelationshipSummaries, projectWorkspaceSyncRelationships, resolveWorkspaceSyncEndpointRefs } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { t } from '@/text';
 
 const shownModal = vi.hoisted(() => vi.fn());
 const confirmModal = vi.hoisted(() => vi.fn(async () => false));
@@ -77,9 +78,9 @@ function committedLink() {
     if (!request) throw new Error('Expected a dispatched relationship creation');
     const { actionInput } = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(request.payload);
     return WorkspaceSyncRelationshipCreateResultV1Schema.parse({ v: 1, relationshipId: 'created-relationship', created: true,
-        controllerMachineId: 'machine-a', sourceWorkspaceRefId: actionInput.sourceWorkspaceRefId,
-        targetWorkspaceRefId: 'target-ref', status: { relationshipId: 'created-relationship', controllerMachineId: 'machine-a',
-            state: 'watching', alphaPath: '/source', betaPath: actionInput.targetPath, mode: actionInput.mode,
+        controllerMachineId: request.machineId, sourceWorkspaceRefId: actionInput.sourceWorkspaceRefId,
+        targetWorkspaceRefId: 'target-ref', status: { relationshipId: 'created-relationship', controllerMachineId: request.machineId,
+            state: 'watching', alphaPath: actionInput.sourceWorkspaceRefId === 'hub-ref' ? '/hub-checkout' : '/source', betaPath: actionInput.targetPath, mode: actionInput.mode,
             endpointStates: { alpha: null, beta: null }, conflictCount: 0, lastCycleObservedAtMs: null },
     });
 }
@@ -163,7 +164,7 @@ async function installSourceMachineActionReceiver() {
         }
     };
     for (const actionId of ['workspace.sync.relationship.create', 'workspace.sync.relationship.replace'] as const) {
-        await answerMachineAction(actionId, ['machine-a'], machineId => createExternalActionAccountHttpBoundary({ ...base, machineId, actionId,
+        await answerMachineAction(actionId, ['machine-a', 'machine-c'], machineId => createExternalActionAccountHttpBoundary({ ...base, machineId, actionId,
             failure: readActionFailureEnvelope,
             execute: async (input, { target, invocation, authorization, requestId, signal }) => settle(await receiver.execute(actionId, input, {
                 surface: invocation.surface, authority: invocation.authority, serverId: workspace.serverId, serverIdentityId,
@@ -302,6 +303,41 @@ async function startAddMachineLink(options: Readonly<{
 }
 
 describe('Project Add machine modal', () => {
+    it('adds a machine through the existing hub when launched from its spoke', async () => {
+        const hub = { id: 'hub-ref', serverId: workspace.serverId, machineId: 'machine-c', rootPath: '/hub-checkout', createdAtMs: 1 };
+        const machine = createHydratedPlainMachineFixture({ id: hub.machineId, accountId: workspace.accountId,
+            machine: { activeAt: Date.now(), isShared: false } });
+        const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+        const refs = [{ ...source(), createdAtMs: 1 }, hub];
+        const relationships = [{ v: 1 as const, relationshipId: 'existing-link', controllerMachineId: hub.machineId,
+            alphaWorkspaceRefId: hub.id, betaWorkspaceRefId: source().id, mode: 'keep_both_in_sync' as const,
+            contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+            enabled: true, createdAtMs: 1, updatedAtMs: 1 }];
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, displayName: 'Existing hub' } }],
+            false, { sourceServerId: workspace.serverId, sourceAccountId: workspace.accountId });
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: refs, relationships });
+        workspace.home.answer(workspace.serverId, 'POST /v1/account/project-rows/list', { body:
+            createPlainProjectAccountRowListFixture({ workspaceRefs: refs, relationships }) });
+
+        owner.openWorkspaceSyncAddMachine(source(), vi.fn());
+        const modal = await renderOpenedModal();
+        try {
+            await chooseTarget(modal.screen, '/occupied');
+            expect(modal.screen.getTextContent()).toContain(`workspaceSync.endpoint.source:{"label":"/hub-checkout"} Existing hub`);
+            await vi.waitFor(() => expect(modal.submit().props.disabled, modal.screen.getTextContent()).toBe(false));
+            await act(async () => { modal.submit().props.onPress(); });
+            const creates = () => callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE);
+            await vi.waitFor(() => expect(creates(), modal.screen.getTextContent()).toHaveLength(1));
+            const request = creates()[0]!;
+            expect(request.machineId).toBe(hub.machineId);
+            expect(WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(request.payload).actionInput).toMatchObject({
+                sourceWorkspaceRefId: hub.id, targetMachineId: 'machine-b', targetPath: '/occupied',
+                destinationIntent: 'use_existing',
+            });
+            await act(async () => pendingCreate.resolve(committedLink()));
+        } finally { await modal.screen.unmount(); }
+    });
+
     it('sends All files when adding a machine to a folder without Git', async () => {
         await startAddMachineLink();
         const request = callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0];
@@ -359,8 +395,8 @@ describe('Project Add machine modal', () => {
         expect(screen.findAll(node => node.props?.value === '/draft-only').length).toBeGreaterThan(0);
         await invoke('settingsSession.handoff.advanced.title');
         expect(titles()).toEqual(['common.cancel', 'settingsSession.handoff.targetBootstrap.title', 'settingsSession.handoff.advanced.title',
-            'settingsSession.handoff.contentSelection.title', 'settingsSession.handoff.includeIgnoredMode.title']);
-        await invoke('settingsSession.handoff.contentSelection.title', 'all_files');
+            'settingsSession.handoff.contentSelection.title']);
+        await invoke('settingsSession.handoff.contentSelection.title', 'git_worktree');
         await invoke('settingsSession.handoff.includeIgnoredMode.title', 'include_selected');
         expect(titles()).toEqual(['common.cancel', 'settingsSession.handoff.targetBootstrap.title', 'settingsSession.handoff.advanced.title',
             'settingsSession.handoff.contentSelection.title', 'settingsSession.handoff.includeIgnoredMode.title', 'settingsSession.handoff.includeIgnoredMode.globsTitle']);
@@ -413,6 +449,50 @@ describe('Project Add machine modal', () => {
         expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toHaveLength(0);
     });
 
+    it.each(['machine-a', 'machine-b'])('retries the unanswered root when %s becomes reachable', async failedMachineId => {
+        const { clearMachineRequestReachabilityForMachine, recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const incumbent = daemonRpc.getMockImplementation()!;
+        let canReadRoot = false;
+        daemonRpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
+            && (request.payload as { requesterAvailability?: true }).requesterAvailability && request.machineId === failedMachineId && !canReadRoot
+            ? { error: 'Computer could not answer', errorCode: 'machine_unreachable' }
+            : incumbent(request));
+        owner.openWorkspaceSyncAddMachine(source(), vi.fn());
+        const modal = await renderOpenedModal();
+        await chooseTarget(modal.screen);
+        const rootRequests = () => callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST)
+            .filter(request => (request.payload as { requesterAvailability?: true }).requesterAvailability);
+        await act(async () => { await vi.waitFor(() => expect(rootRequests()).toHaveLength(2)); });
+        expect(modal.submit().props.disabled).toBe(true);
+        const failed = { serverId: workspace.serverId, accountId: workspace.accountId, machineId: failedMachineId };
+        const other = { ...failed, machineId: failedMachineId === 'machine-a' ? 'machine-b' : 'machine-a' };
+        await act(async () => {
+            recordMachineRequestFailed(failed);
+            recordMachineRequestFailed(other);
+            canReadRoot = true;
+            clearMachineRequestReachabilityForMachine(other, other.machineId);
+        });
+        expect(modal.submit().props.disabled).toBe(true);
+        expect(rootRequests()).toHaveLength(2);
+        await act(async () => { clearMachineRequestReachabilityForMachine(failed, failedMachineId); });
+        await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
+        expect(rootRequests().slice(2).map(request => request.machineId)).toEqual([failedMachineId]);
+        await modal.screen.unmount();
+
+        canReadRoot = false;
+        const reopened = await renderOpenedModal();
+        await chooseTarget(reopened.screen);
+        await act(async () => { await vi.waitFor(() => expect(rootRequests()).toHaveLength(5)); });
+        expect(reopened.submit().props.disabled).toBe(true);
+        await reopened.screen.unmount();
+        await act(async () => {
+            recordMachineRequestFailed(failed);
+            canReadRoot = true;
+            clearMachineRequestReachabilityForMachine(failed, failedMachineId);
+        });
+        expect(rootRequests()).toHaveLength(5);
+    });
+
     it('offers Add Machine for a cold destination using the native owner directories', async () => {
         const incumbent = daemonRpc.getMockImplementation()!;
         daemonRpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
@@ -451,7 +531,7 @@ describe('Project Add machine modal', () => {
         const browser = shownModal.mock.calls[1]![0];
         expect(browser.props).toMatchObject({ machineId: 'machine-b', initialPath: '/members/machine-b/workspace' });
         await act(async () => browser.props.onResolve(null));
-        await act(async () => invokeTestInstanceHandler(modal.screen.findByType(PathSelectionList), 'onCommit', '~/copy'));
+        await act(async () => invokeTestInstanceHandler(modal.screen.findByType(PathSelectionList), 'onCommit', '~/copy '));
         expect(modal.screen.getTextContent()).toContain('workspaceSync.endpoint.source:{"label":"~/project"}');
         expect(availabilityCalls().map(request => request.machineId).sort()).toEqual(['machine-a', 'machine-b']);
         for (let index = 0; index < 3; index++) await act(async () => {
@@ -463,13 +543,13 @@ describe('Project Add machine modal', () => {
         await act(async () => modal.submit().props.onPress());
         await vi.waitFor(() => expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toHaveLength(1));
         expect(WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0]!.payload).actionInput.targetPath)
-            .toBe('/members/machine-b/copy');
+            .toBe('/members/machine-b/copy ');
         await act(async () => pendingCreate.resolve(committedLink()));
     });
 
     it.each(['keep_both_in_sync', 'mirror_exactly'] as const)('replaces a selected link with %s after one confirmation, keeping its folders and content exclusions', async nextMode => {
         requireApproval = nextMode === 'mirror_exactly';
-        const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: [] };
+        const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['private/notes.txt'] };
         const contentPolicy = { ...base, policyDigest: computeWorkspaceSyncPolicyDigest(base) };
         const refs = [{ ...source(), createdAtMs: 1 },
             { id: 'target-ref', serverId: workspace.serverId, machineId: 'machine-b', rootPath: '/target', createdAtMs: 1 }];
@@ -570,7 +650,7 @@ describe('Project Add machine modal', () => {
         expect(screen.getTextContent()).not.toContain('/home/source/project');
     });
 
-    it('preserves the shared raw policy draft and submits exact-replica destination intent', async () => {
+    it('keeps ignored-file choices in the Git draft and leaves them out of All files requests', async () => {
         requireApproval = true;
         await startAddMachineLink({ waitFor: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, configure: async screen => {
             const selectMenu = async (title: string, value: string) => {
@@ -584,7 +664,7 @@ describe('Project Add machine modal', () => {
                 && typeof node.props.onPress === 'function')[0];
             expect(advanced).toBeTruthy();
             await pressTestInstanceAsync(advanced!, 'show advanced workspace policy');
-            await selectMenu('settingsSession.handoff.contentSelection.title', 'all_files');
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'git_worktree');
             await selectMenu('settingsSession.handoff.includeIgnoredMode.title', 'include_selected');
             const field = () => screen.find(node => typeof node.type === 'string'
                 && node.props.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle');
@@ -592,10 +672,18 @@ describe('Project Add machine modal', () => {
                 await act(async () => invokeTestInstanceHandler(field(), 'onChangeText', draft));
                 expect(field().props.value).toBe(draft);
             }
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'all_files');
+            expect(screen.findAllByType(DropdownMenu).some(node =>
+                node.props.itemTrigger?.title === 'settingsSession.handoff.includeIgnoredMode.title')).toBe(false);
+            expect(screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')).toHaveLength(0);
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'git_worktree');
+            expect(field().props.value).toBe('dist/**, .env.local');
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'all_files');
         } });
         await vi.waitFor(() => expect(confirmModal).toHaveBeenCalledOnce());
         expect(reviewedLink().actionArgs).toMatchObject({ mode: 'mirror_exactly', destinationIntent: 'materialize_from_source_workspace',
-            contentPolicy: { selection: 'all_files', extraIncludePatterns: ['dist/**', '.env.local'] } });
+            contentPolicy: { selection: 'all_files', extraIncludePatterns: [] } });
         // The exact-mirror deletion consequence travels in the reviewed preview the consequences card presents.
         expect(reviewedLink().preview.handoffTargetReplacementApproval?.consequences)
             .toEqual(['replace_nonempty_workspace_target', 'delete_target_only_files_during_exact_mirror']);
@@ -999,6 +1087,19 @@ describe('Project Add machine modal', () => {
             expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
         });
 
+        it('keeps Project Open target-currentness recovery visible in the Add machine status', async () => {
+            await answerOpen({ kind: 'refused', code: 'project_open_unavailable', effectAttempted: false, failureCause: {
+                phase: 'projects.open.target_currentness', errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null,
+            } });
+            const modal = await openUseDestination();
+            await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
+            await act(async () => { modal.submit().props.onPress(); });
+            await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain(t('projects.open.targetMismatchHint')));
+            expect(statusLine(modal.screen)?.props).toMatchObject({ kind: 'error', title: t('projects.open.targetMismatch'),
+                reason: t('projects.open.targetMismatchHint') });
+            expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
+        });
+
         it.each([
             { nativeErrorReason: 'custodian_only', title: 'errors.custodianOnly' },
             { nativeErrorReason: 'target_binding_mismatch', title: 'projects.open.failed' },
@@ -1021,6 +1122,18 @@ describe('Project Add machine modal', () => {
             ]));
             expect(openRequests()).toHaveLength(1);
             expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
+        });
+
+        it('offers only preparing the folder where the link cannot take over the files already in it', async () => {
+            await answerOpen({ kind: 'refused', code: 'target_not_empty', effectAttempted: false });
+            const modal = await openUseDestination();
+            await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
+            const setup = modal.screen.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.title === 'workspaceSync.addMachine.folderSetup')!;
+            expect((setup.props.items as ReadonlyArray<{ id: string }>).map(item => item.id)).toEqual(['materialize_from_source_workspace']);
+            expect(setup.props.selectedId).toBe('materialize_from_source_workspace');
+            await act(async () => { modal.submit().props.onPress(); });
+            await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain('workspaceSync.error.destinationNeedsPreparation'));
         });
 
         it.each(['machine-b', 'machine-a'])('says a worker clean copy needs Manage instead of offering it (%s)', async machineId => {

@@ -1,11 +1,13 @@
 import http from 'node:http';
 import https from 'node:https';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as tar from 'tar';
 
 import { prepareFirstPartyComponentPayloadFromGitHubRelease, resolveFirstPartyComponentRelease } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import { ensureLocalFirstPartyComponentCommand, ensureLocalRelayServerInstallCommand, resolveInstalledLocalFirstPartyCommand } from '../systemTasks/executors/happierJsonExecutor.js';
@@ -49,6 +51,81 @@ async function mirror() {
   syncBuiltinESMExports();
   return { baseUrl, authorization: () => authorization };
 }
+
+it('verifies a private release after the authenticated asset API redirects to an anonymous download origin', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'first-party-private-release-'));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'payload'));
+  await writeFile(join(root, 'payload', 'happier'), 'fixture executable');
+  const archiveName = 'happier-v99.0.0-darwin-arm64.tar.gz';
+  const archivePath = join(root, archiveName);
+  await tar.c({ cwd: root, file: archivePath, gzip: true }, ['payload']);
+  const archive = await readFile(archivePath);
+  const checksums = `${createHash('sha256').update(archive).digest('hex')}  ${archiveName}\n`;
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const prefix = Buffer.from('45640000000000000000', 'hex');
+  const key = Buffer.concat([prefix, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)]);
+  const signature = sign(null, Buffer.from(checksums), privateKey);
+  const globalSignature = sign(null, Buffer.concat([signature, Buffer.from('fixture')]), privateKey);
+  const signatureText = `untrusted comment: fixture\n${Buffer.concat([prefix, signature]).toString('base64')}\ntrusted comment: fixture\n${globalSignature.toString('base64')}\n`;
+  const documents = new Map([
+    ['checksums-happier-v99.0.0.txt', Buffer.from(checksums)],
+    ['checksums-happier-v99.0.0.txt.minisig', Buffer.from(signatureText)],
+    [archiveName, archive],
+  ]);
+  const downloads: Array<{ name: string; credentialPresent: boolean }> = [];
+  const downloadServer = http.createServer((request, response) => {
+    const name = request.url?.slice(1) ?? '';
+    downloads.push({ name, credentialPresent: Boolean(request.headers.authorization) });
+    const bytes = documents.get(name);
+    if (!bytes) return void response.writeHead(404).end();
+    response.end(bytes);
+  });
+  const apiRequests: string[] = [];
+  const downloadOrigin = 'https://downloads.example.test';
+  const apiServer = http.createServer((request, response) => {
+    if (request.headers.authorization !== 'Bearer fixture-private-release') return void response.writeHead(404).end();
+    const path = request.url ?? '';
+    if (path === '/repos/fixture/private/releases/tags/cli-stable') {
+      return void response.end(JSON.stringify({ assets: [...documents.keys()].map((name, index) => ({
+        name, url: `https://api.github.com/repos/fixture/private/releases/assets/${index + 1}`,
+        browser_download_url: `${downloadOrigin}/private-browser-url/${name}`,
+      })) }));
+    }
+    const asset = [...documents.keys()][Number(path.split('/').pop()) - 1];
+    if (!asset || request.headers.accept !== 'application/octet-stream') return void response.writeHead(404).end();
+    apiRequests.push(asset);
+    response.writeHead(302, { location: `${downloadOrigin}/${asset}` }).end();
+  });
+  const listen = async (server: http.Server) => {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const localDownloadOrigin = await listen(downloadServer);
+  const apiOrigin = await listen(apiServer);
+  vi.spyOn(https, 'request').mockImplementation((url, options, callback) => {
+    const requested = new URL(String(url));
+    expect(['https://api.github.com', downloadOrigin]).toContain(requested.origin);
+    const local = requested.origin === downloadOrigin ? localDownloadOrigin : apiOrigin;
+    return http.request(new URL(requested.pathname, local), options, callback);
+  });
+  syncBuiltinESMExports();
+  vi.stubEnv(override, undefined);
+  const prepared = await prepareFirstPartyComponentPayloadFromGitHubRelease({
+    ...params, githubRepo: 'fixture/private', githubToken: 'fixture-private-release',
+    minisignPubkeyFile: `untrusted comment: fixture\n${key.toString('base64')}\n`,
+  });
+  cleanups.push(prepared.cleanup);
+  expect(await readFile(join(prepared.payloadRoot, 'happier'), 'utf8')).toBe('fixture executable');
+  expect(apiRequests).toEqual([...documents.keys()]);
+  expect(downloads).toEqual([...documents.keys()].map(name => ({ name, credentialPresent: false })));
+});
 
 describe('development first-party release mirror', () => {
   it.each(['missing', 'old'] as const)('preserves the old server when a compatible release is %s', async (availability) => {
@@ -111,7 +188,12 @@ describe('development first-party release mirror', () => {
     await writeFile(join(payloadRoot, process.platform === 'win32' ? 'happier-server.exe' : 'happier-server'), 'server');
     await installVersionedPayload({ ...target, versionId: '0.3.1', payloadRoot });
     let baseUrl = '';
+    let releaseLookups = 0;
     const server = http.createServer((req, res) => {
+      if (req.url?.includes('/releases/tags/') && ++releaseLookups > 1) {
+        res.writeHead(503).end();
+        return;
+      }
       if (!published) { res.writeHead(404).end(); return; }
       const os = process.platform === 'win32' ? 'windows' : process.platform;
       const checksums = `checksums-happier-server-v${published}.txt`;
@@ -133,7 +215,11 @@ describe('development first-party release mirror', () => {
     const command = ensureLocalRelayServerInstallCommand({ ...target, mode: 'user' });
     // The mirror cannot sign, so reaching verification proves the newer release was fetched.
     if (result === 'fetches') await expect(command).rejects.toMatchObject({ code: 'cli_acquisition_verifying_failed' });
-    else await expect(command).resolves.toBe(resolveInstalledLocalFirstPartyCommand(target)?.command);
+    else await expect(command).resolves.toEqual({
+      command: resolveInstalledLocalFirstPartyCommand(target)?.command,
+      versionId: '0.3.1',
+    });
+    if (published) expect(releaseLookups).toBe(1);
   });
 
   it('resolves through loopback without forwarding GitHub credentials and keeps official signature verification', async () => {

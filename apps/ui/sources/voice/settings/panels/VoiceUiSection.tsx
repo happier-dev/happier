@@ -7,17 +7,13 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Switch } from '@/components/ui/forms/Switch';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoicePresenceContainer } from '@/components/voice/presence/useVoicePresenceContainer';
-import { t, tLoose } from '@/text';
+import { t } from '@/text';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Item } from '@/components/ui/lists/Item';
 import { VoicePresenceContainerPreview } from '@/components/voice/presence/VoicePresenceContainerPreview';
 import { getAvailableVoicePresenceContainers, resolveVoicePresenceContainer } from '@/components/voice/presence/useVoicePresenceContainer';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
-import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
-import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
-import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useHoldToTalkUnavailable } from '@/voice/settings/useHoldToTalkUnavailable';
 
 /** "Show live Voice as": each tile draws the real container at rest (no subscriptions). */
 const PRESENCE_CONTAINERS = [
@@ -26,23 +22,15 @@ const PRESENCE_CONTAINERS = [
   { id: 'orb', labelKey: 'settingsVoice.ui.presenceContainer.orb' },
 ] as const satisfies ReadonlyArray<{ id: VoicePresenceContainer; labelKey: string }>;
 
-const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
-
-/** The configured service's own adapter says whether its calls can hold; a call need not be running. */
 function HoldToTalkSetting(props: Readonly<{ voice: VoiceSettings; enabled: boolean; onChange: (next: boolean) => void }>) {
-  useVoiceProviderRegistryRevision(voiceProviderRegistry);
-  const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const { providerId } = props.voice;
-  const service = providerId ? voiceProviderRegistry.get(providerId) : null;
-  const available = providerId !== null && resolveVoiceAdapterSurfaceCapabilities(providerId, props.voice)?.holdToTalk === true;
+  const unavailable = useHoldToTalkUnavailable(props.voice);
   return (
     <SettingRow setting={VOICE_ADVANCED_SETTINGS.settings.holdToTalk} subtitleLines={0}
-      subtitle={available ? undefined : t('voicePresence.holdToTalkUnavailable', {
-        service: service ? resolveVoiceServiceTitle(service, tLoose, localizePluginText) : t('voicePresence.title') })}
-      disabled={!available}
+      subtitle={unavailable ?? undefined}
+      disabled={unavailable !== null}
       rightElement={<Switch testID="settings.voice.ui.holdToTalk"
         accessibilityLabel={t('voicePresence.holdToTalkTitle')}
-        value={props.enabled} disabled={!available} onValueChange={props.onChange} />}
+        value={props.enabled} disabled={unavailable !== null} onValueChange={props.onChange} />}
     />
   );
 }

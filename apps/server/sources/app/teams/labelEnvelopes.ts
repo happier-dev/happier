@@ -198,7 +198,7 @@ async function readStoredTeamLabelsInTx(
         field: 'displayName' as const,
         id: row.id,
       },
-      teamId: row.teamId,
+      teamId: row.teamId!,
       serialized: row.displayName,
     })),
     ...keys.map((row) => ({
@@ -207,7 +207,7 @@ async function readStoredTeamLabelsInTx(
         field: 'label' as const,
         id: row.id,
       },
-      teamId: row.resource.teamId,
+      teamId: row.resource.teamId!,
       serialized: row.label,
     })),
     ...pools.flatMap((row) =>
@@ -400,6 +400,7 @@ export async function repairTeamLabelEnvelopesInTx(
   await acquireTeamMutationAccountAdmissionInTx(tx, {
     teamId: input.teamId,
     accountIds: [actorAccountId],
+    discussions: 'unchanged',
   });
   await acquireTeamMutationLockInTx(tx, input.teamId);
   if (
@@ -508,7 +509,7 @@ export async function repairTeamLabelEnvelopesInTx(
       changedPools.set(write.row.binding.id, write.row.extraAudienceAccountId!);
     else teamChanged = true;
   }
-  if (teamChanged) await publishTeamChangedInTx(tx, { teamId: input.teamId });
+  if (teamChanged) await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
   if (changedPools.size > 0) {
     const teamPoolAudience = await readTeamResourcePublicationAudienceInTx(tx, input.teamId);
     const teamPoolAudienceSet = new Set(teamPoolAudience);

@@ -1,6 +1,7 @@
-import type { ReviewCommentListRequestV1 } from './actions.js';
+import type { ReviewCommentListActionRequestV1, ReviewCommentListRequestV1 } from './actions.js';
 import type { ReviewCommentActorRefV1 } from './v1.js';
 import type { ReviewCommentV1 } from './v1.js';
+import { isSameReviewEngineV1, readReviewRoundReviewerEngineV1, type ReviewRoundEngineRosterV1 } from '../reviewArtifactV1.js';
 
 export type ReviewCommentQueryRecordV1 = Pick<ReviewCommentV1, 'reviewId' | 'roundOrdinal' | 'appearances' | 'workspace' | 'workspaceId' | 'projectId' | 'sessionId' | 'runId' | 'engineId' | 'state' | 'flags' | 'tombstone' | 'author' | 'metadata' | 'findingSeverity' | 'id' | 'updatedAt' | 'serverRevision'> & Readonly<{ anchor: Readonly<{ kind?: ReviewCommentV1['anchor']['kind']; filePath?: string; folderPath?: string }> }>;
 
@@ -76,6 +77,18 @@ export function normalizeReviewCommentListFilters(
     };
 }
 
+/** A thread keeps its share as the list is paged or its order changes. */
+export function matchesReviewCommentCheckerShareV1(
+    { threadId }: Pick<ReviewCommentV1, 'threadId'>,
+    share: NonNullable<ReviewCommentListActionRequestV1['checkerShare']>,
+): boolean {
+    let hash = 2166136261;
+    for (let index = 0; index < threadId.length; index += 1) {
+        hash = Math.imul(hash ^ threadId.charCodeAt(index), 16777619);
+    }
+    return (hash >>> 0) % share.count === share.index;
+}
+
 export function compareReviewCommentListOrder(left: Pick<ReviewCommentV1, 'id' | 'updatedAt' | 'serverRevision'>, right: Pick<ReviewCommentV1, 'id' | 'updatedAt' | 'serverRevision'>): number {
     if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt;
     if (left.serverRevision !== right.serverRevision) return right.serverRevision - left.serverRevision;
@@ -96,13 +109,19 @@ export function matchesReviewCommentListFilters(
     return createReviewCommentListPredicate(filters)(comment);
 }
 
+/** A reader that opened the Review gives its rounds, so an engine is the one that held the slot then. */
 export function createReviewCommentListPredicate(
     filters: ReviewCommentListRequestV1,
+    rounds?: readonly ReviewRoundEngineRosterV1[],
 ): (comment: ReviewCommentQueryRecordV1) => boolean {
     const normalized = normalizeReviewCommentListFilters(filters);
     const commentIds = normalized.commentIds === undefined ? undefined : new Set(normalized.commentIds);
     const states = new Set(normalized.states);
     const taxonomyIds = new Set(normalized.taxonomyIds);
+    const reportedByEngine = (comment: ReviewCommentQueryRecordV1, appearance: NonNullable<ReviewCommentV1['appearances']>[number], engineId: string) => {
+        const held = readReviewRoundReviewerEngineV1(rounds, appearance.roundOrdinal, appearance.reviewerId);
+        return held ? isSameReviewEngineV1(held, engineId) : comment.engineId === engineId || appearance.reviewerId === engineId;
+    };
     return (comment) => {
         if (commentIds !== undefined && !commentIds.has(comment.id)) return false;
         if (normalized.reviewId && comment.reviewId !== normalized.reviewId) return false;
@@ -123,7 +142,7 @@ export function createReviewCommentListPredicate(
             if (!directlyAttached && !comment.appearances?.some(appearance => (!normalized.runId || appearance.runId === normalized.runId)
                 && (!normalized.roundOrdinal || appearance.roundOrdinal === normalized.roundOrdinal)
                 && (!normalized.sessionId || appearance.sessionId === normalized.sessionId)
-                && (!normalized.engineId || comment.engineId === normalized.engineId || appearance.reviewerId === normalized.engineId)
+                && (!normalized.engineId || reportedByEngine(comment, appearance, normalized.engineId))
                 && (!normalized.workspace || appearance.machineId === normalized.workspace.machineId))) return false;
         } else {
             if (normalized.sessionId && comment.sessionId !== normalized.sessionId) return false;

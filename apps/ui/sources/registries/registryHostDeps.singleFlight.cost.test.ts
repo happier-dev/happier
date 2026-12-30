@@ -7,7 +7,7 @@ import type { PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/promp
 
 import { createDeferred } from '@/dev/testkit';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
     createUiRegistryActionExecuteV1,
     invalidateUiRegistrySourcesMemoV1,
@@ -78,7 +78,7 @@ function createCatalogPort(onReadCatalog: (signal?: AbortSignal) => Promise<void
 
 describe('registryHostDeps concurrent read single-flight cost contract', () => {
     afterEach(() => {
-        setRuntimeFetch(null);
+        resetRuntimeFetch();
         vi.restoreAllMocks();
     });
 

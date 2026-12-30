@@ -1,20 +1,25 @@
 import tweetnacl from 'tweetnacl';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { isOpenedSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { refreshOwnResourceKeyCopyV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { openOwnSessionOwnerMetadata, type ServedOwnerMetadataInput } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
-import { readTransferableSessionKey, type ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
+import { readOpenedSessionKeyAuthorship, readTransferableSessionKey, type ServedSessionKeyRow, type TransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
 import { createEnvelopeTransport, runWithSessionEnvelopeAuthority } from './sessionDataKeyEnvelopeTransport';
+
+export { openOwnSessionOwnerMetadata } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 
 type OwnSessionKeyParams = Readonly<{
     authority: ServerAccountRequestAuthority;
@@ -99,14 +104,32 @@ export async function ensureOwnSessionDataKeyCurrent(params: Readonly<{
             check: guard.check, signal: guard.signal }) !== null);
 }
 
+type ServedSessionKeyProvenance = Readonly<{ authoredBy?: 'account'; metadataLayoutVersion?: unknown }>;
+
+export async function sessionDataKeyAgreesWithServedOwnerMetadata(params: ServedOwnerMetadataInput & ServedSessionKeyProvenance & Readonly<{
+    sessionId: string;
+    dataKey: Uint8Array;
+}>): Promise<boolean> {
+    return sessionKeyAgreesWithOwnerMetadataV1(await openOwnSessionOwnerMetadata(params), params.sessionId, params.dataKey, params);
+}
+
 /** The Session key the caller may hand on, refreshing the owner's own copy first when only recovery history opens it. */
 export async function readOwnTransferableSessionKey(params: Omit<OwnSessionKeyParams, 'session'> & Readonly<{
     session: ServedSessionKeyRow | null;
-}>): ReturnType<typeof readTransferableSessionKey> {
+}>): Promise<(TransferableSessionKey & Readonly<{ ownerMetadata: Awaited<ReturnType<typeof openOwnSessionOwnerMetadata>> }>) | null> {
     const { session, ...request } = params;
-    const { encryption } = params.authority.context;
-    const key = await readTransferableSessionKey({ session, encryption });
-    if (key || !session) return key;
-    const copy = await resolveOwnCurrentSessionCopy({ ...request, session });
-    return copy ? await readTransferableSessionKey({ session: { ...session, dataEncryptionKey: copy }, encryption }) : null;
+    const { encryption, credentials } = params.authority.context;
+    if (!session) return null;
+    let key = await readTransferableSessionKey({ session, encryption });
+    if (!key) {
+        const copy = await resolveOwnCurrentSessionCopy({ ...request, session });
+        key = copy ? await readTransferableSessionKey({ session: { ...session, dataEncryptionKey: copy }, encryption }) : null;
+    }
+    if (!key) return null;
+    const ownerMetadata = await openOwnSessionOwnerMetadata({ credentials, encryption, envelope: session.ownerMetadata, signal: params.signal });
+    if (sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, params.sessionId, key.dataKey, {
+        metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(key.envelope),
+    })) return { ...key, ownerMetadata };
+    key.dataKey.fill(0);
+    return null;
 }

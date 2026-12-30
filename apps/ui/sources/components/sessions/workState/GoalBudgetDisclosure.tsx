@@ -3,6 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -10,7 +11,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 /**
  * Optional token-budget editor shown inside the goal set/edit form. Budget is a disclosed advanced
  * option, not a competing primary decision: when no budget is enabled it collapses to a single
- * "+ Add a budget limit (optional)" affordance; expanded it shows the numeric field plus a
+ * "Add a budget limit (optional)" affordance; expanded it shows the numeric field plus a
  * "Remove budget" action. Hidden entirely when the provider capability says budgets are not
  * configurable (e.g. Claude) — the gate is owned upstream via `budgetConfigurable`.
  * Ported from remote-dev by intent.
@@ -30,17 +31,16 @@ export function GoalBudgetDisclosure(props: Readonly<{
 
     if (!props.budgetEnabled) {
         return (
-            <HappierPressable
-                testID="session-goal-budget-disclosure"
-                accessibilityRole="button"
-                onPress={() => props.onBudgetEnabledChange(true)}
-                disabled={props.busy}
-                style={styles.disclosureRow}
-            >
-                <Text style={[styles.disclosureText, { color: theme.colors.button.primary.background }]}>
-                    {t('session.workState.goal.addBudget')}
-                </Text>
-            </HappierPressable>
+            <View style={styles.disclosureRow}>
+                <TextLinkButton
+                    testID="session-goal-budget-disclosure"
+                    size="meta"
+                    icon="plus"
+                    label={t('session.workState.goal.addBudget')}
+                    onPress={() => props.onBudgetEnabledChange(true)}
+                    disabled={props.busy}
+                />
+            </View>
         );
     }
 
@@ -91,9 +91,6 @@ const styles = StyleSheet.create(() => ({
         minHeight: 40,
         justifyContent: 'center',
         alignSelf: 'flex-start',
-    },
-    disclosureText: {
-        ...Typography.variant('body', 'semiBold'),
     },
     editor: {
         gap: 8,

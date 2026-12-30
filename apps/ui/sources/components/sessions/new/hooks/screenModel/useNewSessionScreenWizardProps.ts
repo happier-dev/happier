@@ -8,6 +8,7 @@ type AcpConfigOptionsProbe = NonNullable<NewSessionWizardParams['acpConfigOption
 type ModelOptionsProbeState = ModelOptionsProbe;
 
 type AcpSessionModeProbeState = Readonly<{
+    onOpen?: () => void;
     phase: AcpSessionModeProbe['phase'];
     onRefresh: AcpSessionModeProbe['onRefresh'];
 }>;
@@ -42,8 +43,12 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'setFavoriteProfileIds'
         | 'selectedProfileId'
         | 'startAsLabel'
+        | 'startAsFolder'
+        | 'startAsPermissionLabel'
+        | 'readStartSetup'
         | 'roleSelection'
         | 'crewSelection'
+        | 'onUseRequest'
         | 'useOwnAccountForThisStart'
         | 'openStartAs'
         | 'closeStartAs'
@@ -63,6 +68,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
     profileSecrets: Pick<
         NewSessionWizardParams,
         | 'machineEnvPresence'
+        | 'allowSessionOnly'
         | 'secrets'
         | 'secretBindingsByProfileId'
         | 'selectedSecretIdByProfileIdByEnvVarName'
@@ -83,6 +89,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'onAgentPickerSelect'
         | 'selectedBackendEntry'
         | 'modelOptions'
+        | 'modelCatalogReadsOnOpen'
         | 'onModelPickerOpenChange'
         | 'onAgentPickerVisibilityChange'
         | 'modelPickerPresentation'
@@ -159,7 +166,6 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'favoriteMachines'
         | 'selectedPath'
         | 'recentPaths'
-        | 'usePathPickerSearch'
         | 'favoriteDirectories'
         | 'setFavoriteDirectories'
     >;

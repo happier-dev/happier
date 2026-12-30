@@ -1,7 +1,12 @@
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import type { ActionId } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import type { WorkflowAuthoringActionId } from '@happier-dev/protocol/actions/workflowAuthoringAction';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+
+import { MCP_SERVER_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/mcp/servers/serverActionIdsV1';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 
@@ -68,7 +73,7 @@ export type ActionCliPresentation = Readonly<{
    * something undone. The generic invocation routes print it on stderr beside
    * the unchanged result; JSON and MCP callers read the typed field instead.
    */
-  describeSuccessWarning?: (payload: unknown) => string | null;
+  describeSuccessWarning?: (payload: unknown) => string | null | Promise<string | null>;
 }>;
 
 const ACTION_POLICY_PRESENTATION: ActionCliPresentation = {
@@ -111,6 +116,20 @@ async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
   };
 }
 
+async function loadProjectSetupPresentation(): Promise<ActionCliPresentation> {
+  const { ProjectSetupSetOutputV1Schema } = await import('@happier-dev/protocol/projects/projectSetupSetV1');
+  return {
+    describeSuccessWarning: (payload) => {
+      const { data } = ProjectSetupSetOutputV1Schema.safeParse(payload);
+      const reason = data?.ok && data.effectiveDefinition === null ? data.compositionUnavailable : undefined;
+      if (!reason) return null;
+      return reason.code === 'invalid_manifest'
+        ? 'Combined Project setup is unavailable. The repository Project file needs fixing.'
+        : `Combined Project setup is unavailable. The repository Project file could not be read (${reason.failureCause?.errorCode ?? reason.code}).`;
+    },
+  };
+}
+
 async function loadProviderOutputPresentation(): Promise<ActionCliPresentation> {
   const { readProviderOutputRefusalV1 } = await import('@happier-dev/protocol/providers/refusalTextV1');
   return { classifyResult: payload => {
@@ -127,7 +146,34 @@ async function loadProviderOutputPresentation(): Promise<ActionCliPresentation> 
  * command handlers do — presenting one Action must not pull every other Action's
  * output module into a cold CLI start.
  */
+function loadMachineReachabilityPresentation(actionId: ActionId): () => Promise<ActionCliPresentation> {
+  return async () => {
+    const { describeMachineReachabilityActionWarning } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+    return { describeSuccessWarning: payload => describeMachineReachabilityActionWarning(actionId, payload) };
+  };
+}
+
 const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPresentation>>> = {
+  [MCP_SERVER_TEST_ACTION_ID_V1]: async () => {
+    const { McpEventListFailureSchema } = await import('@happier-dev/protocol/mcp/servers/daemonRpcV1');
+    return {
+      describeSuccessWarning(payload) {
+        const warning = McpEventListFailureSchema.safeParse(readRecord(payload).eventListFailure);
+        if (!warning.success) return null;
+        switch (warning.data) {
+          case 'wrong_answer': return 'Couldn’t read events. The server returned an invalid list.';
+          case 'refused': return 'Couldn’t read events. The server refused the request.';
+          case 'no_answer': return 'Couldn’t read events. The server didn’t answer.';
+        }
+      },
+      async presentSuccess(payload, { json }) {
+        if (!json) await printActionCliSuccessWarning(MCP_SERVER_TEST_ACTION_ID_V1, payload);
+        return false;
+      },
+    };
+  },
+  [MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1]: loadMachineReachabilityPresentation(MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1),
+  [APPROVAL_REQUEST_GET_ACTION_ID_V1]: loadMachineReachabilityPresentation(APPROVAL_REQUEST_GET_ACTION_ID_V1),
   ...{
     'workflow.authoring.conversation.bind': loadWorkflowAuthoringPresentation,
     'workflow.authoring.draft.get': loadWorkflowAuthoringPresentation,
@@ -175,6 +221,7 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'localServices.actions.stopManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'localServices.actions.restartManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'projects.open': loadProjectOpenPresentation,
+  [PROJECT_SETUP_SET_ACTION_ID_V1]: loadProjectSetupPresentation,
   'localServices.actions.terminateDetected': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'projects.execution.output.read': async () => (
     await import('./outputPresentation')
@@ -315,6 +362,6 @@ export async function classifyActionCliResult(actionId: ActionId, payload: unkno
 
 /** Human output only: the Action already ran, so this never changes its result or exit code. */
 export async function printActionCliSuccessWarning(actionId: ActionId, payload: unknown): Promise<void> {
-  const warning = (await loadActionCliPresentation(actionId))?.describeSuccessWarning?.(payload);
+  const warning = await (await loadActionCliPresentation(actionId))?.describeSuccessWarning?.(payload);
   if (warning) console.error(`Warning: ${warning}`);
 }

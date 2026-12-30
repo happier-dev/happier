@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyLightDefaultEnv, ensureHandyMasterSecret } from '@/flavors/light/env';
 import { initEncrypt } from '@/modules/encrypt';
+import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
 import type { DriverStatementObserver } from '@/storage/prismaDriverAdapters';
 
 /** Existing integration suites can also consume the canonical disposable provider
  * contract runner. Outside that exact runner their SQLite lifecycle is unchanged. */
-export async function createDatabaseIntegrationHarness(options: Pick<LightSqliteHarnessOptions, 'tempDirPrefix' | 'initAuth' | 'initEncrypt' | 'env' | 'onSqliteStatementAttempt'> & {
+export async function createDatabaseIntegrationHarness(options: Pick<LightSqliteHarnessOptions, 'tempDirPrefix' | 'initAuth' | 'initEncrypt' | 'initFiles' | 'env' | 'onSqliteStatementAttempt'> & {
     onPostgresStatement?: DriverStatementObserver;
 }): Promise<
     Pick<LightSqliteHarness, 'baseDir' | 'resetEnv' | 'resetDbTables' | 'close'>
@@ -39,6 +40,10 @@ export async function createDatabaseIntegrationHarness(options: Pick<LightSqlite
             await auth.init();
         }
         if (options.initEncrypt) await initEncrypt();
+        if (options.initFiles) {
+            initFilesLocalFromEnv(process.env);
+            await loadFiles();
+        }
     } catch (error) {
         await shutdownDbClient();
         restoreEnv(envBase);

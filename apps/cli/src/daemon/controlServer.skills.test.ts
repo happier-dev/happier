@@ -83,11 +83,11 @@ it('serves the real authenticated skill store and rejects unknown authority fiel
             headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, ownerKey: 'runs/detached-run' } });
         expect(detached.statusCode).toBe(200);
         expect(EnsureSkillSessionDirResultSchema.parse(detached.json()).pluginRoot)
-            .toBe(join(happyHomeDir, 'skills', 'runs', 'detached-run'));
+            .toBe(join(happyHomeDir, 'skills', 'scopes', 'default', 'runs', 'detached-run'));
         const detachedRelease = await app.inject({ method: 'POST', url: '/skills/session-dir/release',
             headers: { 'x-happier-daemon-token': 'secret' }, payload: { ownerKey: 'runs/detached-run' } });
         expect(detachedRelease.statusCode).toBe(200);
-        await expect(lstat(join(happyHomeDir, 'skills', 'runs', 'detached-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(happyHomeDir, 'skills', 'scopes', 'default', 'runs', 'detached-run'))).rejects.toMatchObject({ code: 'ENOENT' });
         const detachedWithParentIdentity = await app.inject({ method: 'POST', url: '/skills/session-dir',
             headers: { 'x-happier-daemon-token': 'secret' }, payload: { ...payload, ownerKey: 'runs/detached-run',
                 startupIdentity: { pid: process.pid, metadata: { hostPid: process.pid, path: happyHomeDir } } } });
@@ -169,7 +169,7 @@ it('cleans up an exited foreground Session and restores its Skills on a restart 
         child.kill(); await childExit;
         await vi.advanceTimersToNextTimerAsync();
         await vi.waitFor(() => expect(sessions.size).toBe(0));
-        await expect(lstat(join(happyHomeDir, 'skills', 'sessions', 'foreground-session'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(happyHomeDir, 'skills', 'scopes', 'default', 'sessions', 'foreground-session'))).rejects.toMatchObject({ code: 'ENOENT' });
 
         await app.listen({ host: '127.0.0.1', port: 0 });
         const address = app.server.address();
@@ -230,7 +230,7 @@ it('releases a fresh startup folder on failure before the readiness webhook', as
             sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null,
             removeSessionMarkerFn: async () => {}, skillStore });
         await exited(pid, { reason: 'startup-failed', code: 1, signal: null });
-        await expect(lstat(join(happyHomeDir, 'skills', 'sessions', 'fresh-session'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(happyHomeDir, 'skills', 'scopes', 'default', 'sessions', 'fresh-session'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
         await app.close();
         await skillStore.releaseSkillSessionDirs('fresh-session');
@@ -378,7 +378,7 @@ it.each(['registered', 'untracked index parent'] as const)('does not recreate an
         retirement = exited(pid, { reason: 'process-missing', code: null, signal: null });
         await cleanupStarted;
         expect(tracked.reportMarkerCustody?.retiring).toBe(true);
-        const parentFolder = join(happyHomeDir, 'skills', 'sessions', 'late-parent');
+        const parentFolder = join(happyHomeDir, 'skills', 'scopes', 'default', 'sessions', 'late-parent');
         releaseRequest();
         const retired = await pending;
         expect(retired.unavailable).toBe(true);

@@ -54,6 +54,8 @@ export const DatabaseStatementV1Schema = z.strictObject({ sql: name, parameters:
 export type DatabaseStatementV1 = z.infer<typeof DatabaseStatementV1Schema>;
 /** Stateless windows refer to the ordered result of this explicit, non-snapshot read rerun. */
 export const DatabaseReadStatementDemandV1Schema = z.extend(DatabasePageDemandV1Schema, {
+    // Remaining room in an existing declarative table document after its surrounding content.
+    table: z.optional(z.strictObject({ bytes: positiveInteger, values: positiveInteger })),
     window: z.optional(z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('rows'), offset: nonnegativeInteger }),
         // A cell window projects one column and one row; ordinals preserve duplicate labels.
@@ -83,7 +85,10 @@ export const DatabaseStatementReadSavedQueryInputV1Schema = z.extend(SavedDataba
     operation: z.literal('statement.run'), mode: z.literal('read'), demand: z.optional(DatabaseReadStatementDemandV1Schema),
     pricing: z.optional(z.discriminatedUnion('kind', [freePricing, estimatePricing, executePricing, DatabaseStatementProviderPageV1Schema, billingPricing])),
     subscriptionId: databaseOperationContextV1.subscriptionId,
-    range: z.optional(z.strictObject({ from: nonnegativeInteger, to: nonnegativeInteger })),
+    range: z.optional(z.strictObject({
+        from: nonnegativeInteger, to: nonnegativeInteger,
+        binding: z.optional(z.literal('if-declared')),
+    })),
 });
 export const DatabaseWriteStatementInputV1Schema = z.strictObject({
     operation: z.literal('statement.run'), ...databaseOperationContextV1, mode: z.literal('write'),

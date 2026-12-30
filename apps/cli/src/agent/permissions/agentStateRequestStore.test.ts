@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { accountSettingsParse, StrictJsonValueSchema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { AgentState } from '@/api/types';
 import { configuration } from '@/configuration';
 import type { PermissionRequestPushSender } from '@/settings/notifications/permissionRequestPush';
@@ -12,7 +13,7 @@ import { AgentStateRequestStore, isSameAgentStateCompletedGrant, isSameAgentStat
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { PermissionRequestCoordinator } from './permissionRequestCoordinator';
 import { AgentStateSchema } from '@happier-dev/session-core';
-import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { derivePendingRequestFlags, listPendingRequests } from '@happier-dev/session-core/pending';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -23,6 +24,9 @@ import { captureSemanticSessionFollowRuleSourceEvidence } from '@/agent/runtime/
 import { notificationSettingsSnapshotFixture } from '@/notifications/activity/activityNotification.testkit';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
+import { resolveSessionPersonalAttentionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 const localPermissionBridgeCoverageOptions = {
     equivalentSources: ['test_local_bridge'],
@@ -74,6 +78,143 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('AgentStateRequestStore', () => {
+    it('links successive foreground revisions to the first offer after earlier completions are pruned', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Plan revisions]' });
+        const first = { requestId: 'first', toolName: 'ExitPlanMode', toolInput: { plan: 'First' }, createdAt: 1 };
+        const second = { requestId: 'second', toolName: 'exit_plan_mode', toolInput: { plan: 'Second' }, createdAt: 2 };
+        const third = { requestId: 'third', toolName: 'ExitPlanMode', toolInput: { plan: 'Third' }, createdAt: 3 };
+        try {
+            await store.publishRequestAndWait(first);
+            expect(await store.completeRequest({ requestId: first.requestId, status: 'denied',
+                extraCompletedFields: { nativeChoice: { requirementId: 'offer', choiceId: 'deny', feedback: 'Move the tests.' } },
+            })).toBe(true);
+            delete session.agentState.completedRequests?.first;
+
+            for (const other of [
+                { ...second, requestId: 'sidechain', sidechainId: 'helper' },
+                { ...second, requestId: buildRunScopedExecutionPermissionRequestId({
+                    runId: 'run', controllerOccurrenceId: 'controller', providerRequestId: 'offer',
+                }) },
+            ]) {
+                await store.publishRequestAndWait(other);
+                expect(session.agentState.requests?.[other.requestId]).not.toHaveProperty('revisesPlanRequestId');
+                await store.completeRequest({ requestId: other.requestId, status: 'denied', nativePlanAnswerFeedback: 'Different work.' });
+            }
+
+            await store.publishRequestAndWait(second);
+            expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            const rejoined = new AgentStateRequestStore({ session, logPrefix: '[Replay]' });
+            try {
+                await rejoined.publishRequestAndWait(second);
+                expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            } finally { rejoined.dispose(); }
+            expect(await store.completeRequest({ requestId: second.requestId, status: 'denied', nativePlanAnswerFeedback: 'Move them further.' })).toBe(true);
+            expect(session.agentState.completedRequests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            delete session.agentState.completedRequests?.second;
+            await store.publishRequestAndWait(third);
+            expect(session.agentState.requests?.third).toMatchObject({ revisesPlanRequestId: 'first' });
+        } finally { store.dispose(); }
+    });
+
+    it.each([
+        { status: 'approved' }, { status: 'canceled' }, { status: 'denied' },
+        { status: 'denied', nativePlanAnswerFeedback: 'The person decided against this plan. Keep the existing code.' },
+        { status: 'denied', extraCompletedFields: { nativeChoice: {
+            requirementId: 'offer', choiceId: 'deny', feedback: 'The person decided against this plan.',
+        } } },
+    ])('ends the chain after a final $status answer', async (answer) => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Plan revisions]' });
+        const plan = { toolName: 'ExitPlanMode', toolInput: {} };
+        try {
+            await store.publishRequestAndWait({ ...plan, requestId: 'first', createdAt: 1 });
+            await store.completeRequest({ requestId: 'first', status: 'denied', nativePlanAnswerFeedback: 'Change the tests.' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'second', createdAt: 2 });
+            expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            await store.completeRequest({ ...answer, requestId: 'second' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'third', createdAt: 3 });
+            expect(session.agentState.requests?.third).not.toHaveProperty('revisesPlanRequestId');
+        } finally { store.dispose(); }
+    });
+
+    it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
+        const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
+        const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, body: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                const seq = records.length + 1;
+                const row = normalizeRawMessage(`message-${seq}`, options.localId, options.createdAt ?? 0, {
+                    role: 'agent', content: { type: 'acp', agentId, data: body },
+                }, { seq });
+                if (!row) throw new Error('Permission transcript row did not normalize');
+                records.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Shared approvals]' });
+        const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'native-edit', source: 'opencode', choices: [
+            { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+        ] };
+        const recipientFacts = {
+            sessionId: session.sessionId,
+            active: true,
+            agentState: null,
+            permissionRelationship: 'sharedApprover' as const,
+            actionConfirmations: null,
+            presentationCompletedRequests: null,
+            projected: { permissionCount: 1, userActionCount: null, observedAt: null },
+        };
+        try {
+            const refusedInput = { filepath: '/workspace/refused.txt' };
+            store.publishRequest({
+                requestId: 'refused', toolName: 'edit', toolInput: refusedInput, kind: 'permission',
+                createdAt: 10, turnId: 'first-turn', source: 'native_tool_approval', nativeChoices,
+                ...(kind === 'linked' ? { toolCallId: 'native-refused' } : {}),
+            });
+            expect(await store.completeRequest({ requestId: 'refused', status: 'denied', decision: 'denied' })).toBe(true);
+            store.publishRequest({
+                requestId: 'waiting', toolName: 'edit', toolInput: { filepath: '/workspace/waiting.txt' },
+                kind: 'permission', createdAt: 20, turnId: 'second-turn', source: 'native_tool_approval', nativeChoices,
+                ...(kind === 'linked' ? { toolCallId: 'native-waiting' } : {}),
+            });
+            await flushMicrotasks();
+            expect(records).toHaveLength(3);
+            const [offer, settlement, otherOffer] = records;
+            const state = createReducer();
+            const latest = reducer(state, [settlement!, otherOffer!]).messages;
+            expect(listPendingRequests(recipientFacts, latest).map(request => request.id)).toEqual(['waiting']);
+
+            const older = reducer(state, [offer!]).messages;
+            const visible = new Map([...latest, ...older].map(message => [message.id, message]));
+            const cards = [...visible.values()].flatMap(message => message.kind === 'tool-call' ? [{
+                id: message.tool.permission?.id,
+                input: message.tool.input,
+                status: resolveToolStatusIndicatorKind(message.tool),
+            }] : []);
+            expect(cards).toHaveLength(2);
+            expect(cards).toEqual(expect.arrayContaining([
+                { id: 'refused', input: refusedInput, status: 'permission_blocked' },
+                { id: 'waiting', input: { filepath: '/workspace/waiting.txt' }, status: 'permission_pending' },
+            ]));
+            expect(listPendingRequests(recipientFacts, [...visible.values()]).map(request => request.id)).toEqual(['waiting']);
+
+            const replacementInput = { filepath: '/workspace/replacement.txt' };
+            store.publishRequest({
+                requestId: 'refused', toolName: 'edit', toolInput: replacementInput, kind: 'permission',
+                createdAt: 30, turnId: 'first-turn', source: 'native_tool_approval', nativeChoices,
+                ...(kind === 'linked' ? { toolCallId: 'native-refused' } : {}),
+            });
+            await flushMicrotasks();
+            expect(records).toHaveLength(4);
+            const replacementView = createReducer();
+            reducer(replacementView, [settlement!]);
+            expect(listPendingRequests(recipientFacts, reducer(replacementView, [records[3]!]).messages)).toEqual([
+                expect.objectContaining({ id: 'refused', arguments: replacementInput }),
+            ]);
+        } finally { store.dispose(); }
+    });
+
     it('refuses a structured answer when the persistence updater sees a replacement occurrence', async () => {
         const shown = {
             tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100,
@@ -148,6 +289,75 @@ describe('AgentStateRequestStore', () => {
             expect(records).toHaveLength(2);
             expect(listPendingRequests(recipientFacts, reducer(liveReducer, records.slice(1)).messages)).toEqual([]);
             expect(listPendingRequests(recipientFacts, reducer(createReducer(), records).messages)).toEqual([]);
+        } finally { store.dispose(); }
+    });
+
+    it.each(['denied', 'approved'] as const)('keeps question attention when an unrelated permission is %s', async status => {
+        const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, body: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                const row = normalizeRawMessage(options.localId, options.localId, options.createdAt ?? 0, {
+                    role: 'agent', content: { type: 'acp', agentId, data: body },
+                });
+                if (row) records.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Question attention]' });
+        const readQuestionAttention = () => {
+            const summary = deriveActivitySummaryFromAgentState(session.agentState);
+            const rendered = reducer(createReducer(), records).messages;
+            const views = [AgentStateSchema.parse(session.agentState), null];
+            return views.map(agentState => {
+                const flags = derivePendingRequestFlags({
+                    sessionId: session.sessionId, active: true, agentState,
+                    actionConfirmations: null, presentationCompletedRequests: null,
+                    projected: { permissionCount: summary.pendingPermissionRequestCount,
+                        userActionCount: summary.pendingUserActionRequestCount, observedAt: summary.pendingRequestNewestCreatedAt },
+                }, rendered);
+                const pendingUserActionRequestCount = Number(flags.hasPendingUserActionRequests);
+                const attention = resolveSessionPersonalAttentionV1({
+                    tracked: true, accessible: true, accountSuspended: false, contentAvailable: true,
+                    visibleSessionSeq: 2, readState: { state: 'tracking', lastViewedSessionSeq: 2, unreadSince: null },
+                    latestReadyEventSeq: null, latestFailureSeq: null, hasPrimarySessionFailure: false, pendingBlockedCount: 0,
+                    pendingPermissionRequestCount: Number(flags.hasPendingPermissionRequests), pendingUserActionRequestCount,
+                    capabilities: { canSubmitAgentInput: true, canApprovePermissions: true }, responsible: false,
+                    discussion: { hasUnread: false, hasMention: false }, attentionStanding: 'none', reminderDue: false,
+                });
+                return { pendingUserActionRequestCount, reasons: attention.reasons };
+            });
+        };
+        try {
+            await store.publishRequestAndWait({
+                requestId: 'question', toolName: 'AskUserQuestion', kind: 'user_action', createdAt: 10, turnId: 'turn',
+                toolInput: { questions: [{ question: 'Continue?' }] },
+                questionV1: { mode: 'continue', assumption: 'Continue with defaults', lasting: false },
+            });
+            expect(records).toHaveLength(0);
+            const waiting = { pendingUserActionRequestCount: 1, reasons: ['user_action_required'] };
+            expect(readQuestionAttention()).toEqual([waiting, waiting]);
+
+            await store.publishRequestAndWait({
+                requestId: 'permission', toolName: 'Bash', kind: 'permission', createdAt: 20, turnId: 'turn',
+                toolInput: { command: 'pwd' },
+                nativeChoices: { requirementId: 'shell', source: 'claude', choices: [
+                    { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+                    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+                ] },
+            });
+            expect(await store.completeRequest({ requestId: 'permission', status, decision: status })).toBe(true);
+            expect(records).toHaveLength(2);
+            expect(reducer(createReducer(), records).messages).toEqual([
+                expect.objectContaining({ tool: expect.objectContaining({
+                    permission: expect.objectContaining({ id: 'permission', status }),
+                }) }),
+            ]);
+            expect(readQuestionAttention()).toEqual([waiting, waiting]);
+
+            expect(await store.completeRequest({ requestId: 'question', status: 'approved',
+                structuredAnswersV1: { 'Continue?': ['yes'] } })).toBe(true);
+            const answered = { pendingUserActionRequestCount: 0, reasons: [] };
+            expect(readQuestionAttention()).toEqual([answered, answered]);
         } finally { store.dispose(); }
     });
 
@@ -403,6 +613,30 @@ describe('AgentStateRequestStore', () => {
             expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
         } finally { store.dispose(); }
     });
+    it.each([
+        ['this process sends it', { sessionRemoteAlertsEnabled: true }, true, 0, true],
+        ['the Home was away too long', { sessionRemoteAlertsEnabled: true }, true, configuration.permissionRequestPushRetryMaxMs + 60_000, undefined],
+        ['the person has no general alerts', {}, true, 0, undefined],
+        ['this process has no sender', { sessionRemoteAlertsEnabled: true }, false, 0, undefined],
+    ] as const)('tells the Home whether the request has its own push: %s', async (_name, settingsInput, hasSender, ageMs, expected) => {
+        const flags: (true | undefined)[] = [];
+        class RecordingSession extends FakeSession {
+            override updateAgentState(updater: (state: AgentState) => AgentState, ownRequestPush?: true) {
+                flags.push(ownRequestPush);
+                super.updateAgentState(updater);
+            }
+        }
+        const settings = notificationSettingsSnapshotFixture(settingsInput);
+        const store = new AgentStateRequestStore({ session: new RecordingSession(), logPrefix: '[Own push]',
+            getAccountSettings: () => settings, getPushSender: () => hasSender ? { sendToAllDevicesAsync: vi.fn(async () => true),
+                readAccountSessionDeliveryMutedScopes: async () => [],
+                fetchSessionNotificationContext: async sessionId => createSessionNotificationContextFixture(sessionId) } : null,
+        });
+        try {
+            await store.publishRequestAndWait({ requestId: 'own', toolName: 'Bash', toolInput: {}, createdAt: Date.now() - ageMs });
+            expect(flags[0]).toBe(expected);
+        } finally { store.dispose(); }
+    });
     it('keeps the original closed-app request alert when the source daemon is unavailable', async () => {
         const session = new FollowNotificationSession();
         session.notifySessionFollowRuleRequestCommitted = async () => { throw new Error('daemon unavailable'); };
@@ -591,6 +825,44 @@ describe('AgentStateRequestStore', () => {
         expect(state).toEqual({ requests: {}, completedRequests: { permission: completed } });
         expect(notifyRequest).not.toHaveBeenCalled();
         store.dispose();
+    });
+
+    it('withdraws only the stopped Run response questions after an applying answer releases its request', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Run question]' });
+        const runId = 'run';
+        const occurrenceId = 'current-controller';
+        const turnId = 'current-turn';
+        const publish = async (providerRequestId: string, scope: { runId?: string; occurrenceId?: string; turnId?: string; toolName?: string } = {}) => {
+            const requestId = buildRunScopedExecutionPermissionRequestId({
+                runId: scope.runId ?? runId, controllerOccurrenceId: scope.occurrenceId ?? occurrenceId, providerRequestId,
+            });
+            await store.publishRequestAndWait({ requestId, turnId: scope.turnId ?? turnId, toolName: scope.toolName ?? 'AskUserQuestion',
+                toolInput: {}, createdAt: 1 });
+            return requestId;
+        };
+        try {
+            const stopped = await publish('stopped');
+            const applying = await publish('applying');
+            const retained = [
+                await publish('another-run', { runId: 'other' }),
+                await publish('another-controller', { occurrenceId: 'earlier-controller' }),
+                await publish('another-turn', { turnId: 'earlier-turn' }),
+                await publish('tool-approval', { toolName: 'Write' }),
+            ];
+            let release!: (applied: boolean) => void;
+            const answer = store.withRequestApplication(applying, store.captureRequestApplication(applying)!, () => new Promise(resolve => { release = resolve; }));
+            try {
+                await store.cancelRunRequests(runId, { occurrenceId, turnId });
+                expect(Object.keys(session.agentState.requests!).sort()).toEqual([applying, ...retained].sort());
+            } finally {
+                release(false);
+                await answer;
+            }
+            expect(Object.keys(session.agentState.requests!).sort()).toEqual(retained.sort());
+            expect(session.agentState.completedRequests?.[stopped]?.status).toBe('canceled');
+            expect(session.agentState.completedRequests?.[applying]?.status).toBe('canceled');
+        } finally { store.dispose(); }
     });
 
     it('does not notify a withdrawn question after its delayed publication acknowledgement', async () => {
@@ -793,6 +1065,47 @@ describe('AgentStateRequestStore', () => {
         store.dispose();
     });
 
+    it.each(['accepted', 'refused'] as const)('settles an already dispatched answer across Archive when the native application is %s', async outcome => {
+        class ArchivingSession extends FakeSession {
+            archivedAt: number | null = null;
+            getArchivedAtSnapshot() { return this.archivedAt; }
+        }
+        const session = new ArchivingSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+        const owner = new PermissionRequestCoordinator<string>({ store });
+        const pending = owner.requestDecision({ requestId: 'live-question', toolName: 'AskUserQuestion',
+            toolInput: {}, createdAt: 1 }).catch(() => null);
+        const context = owner.getResponseContext('live-question')!;
+        let admit!: () => void;
+        const dispatched = new Promise<void>(resolve => { admit = resolve; });
+        const nativeRefusal = new Error('The native application refused the answer');
+        let acknowledge!: () => void;
+        const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
+        const completed = owner.completeResponse({ context, completion: { result: 'answer',
+            completedRequest: { status: 'approved', decision: 'approved' } },
+            acknowledgeDecisionApplication: async () => {
+                admit();
+                await acknowledgement;
+                if (outcome === 'refused') throw nativeRefusal;
+            } });
+        await dispatched;
+
+        session.archivedAt = 42;
+        await store.reconcileSessionArchive();
+        const whileApplying = session.agentState.requests?.['live-question'];
+        acknowledge();
+        if (outcome === 'accepted') await expect(completed).resolves.toBe(true);
+        else await expect(completed).rejects.toBe(nativeRefusal);
+        expect(whileApplying).toBeDefined();
+        expect(session.agentState.completedRequests?.['live-question'])
+            .toMatchObject(outcome === 'accepted'
+                ? { status: 'approved', decision: 'approved' }
+                : { status: 'canceled', reason: 'Session archived' });
+        if (outcome === 'refused') await owner.cancelAll('Session archived');
+        await pending;
+        store.dispose();
+    });
+
     it('rejoins a manager-handled question without changing its handler and passes up the same request once', async () => {
         let state: AgentState = { requests: {}, completedRequests: {} };
         const notifyRequest = vi.fn();
@@ -846,6 +1159,50 @@ describe('AgentStateRequestStore', () => {
             currentHandler: manager })).resolves.toBe(false);
         store.dispose();
     });
+    it('reopens the latest addressed handover to the same person without notifying through the original question', async () => {
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const notifyRequest = vi.fn();
+        const open = () => new AgentStateRequestStore({
+            logPrefix: '[Handover]',
+            target: {
+                scopeId: 'asking-session',
+                readState: () => state,
+                updateState: update => {
+                    const snapshot = structuredClone(update(state));
+                    const durable = AgentStateSchema.parse(JSON.stringify(snapshot));
+                    expect(durable.requests).toEqual(snapshot.requests);
+                    expect(durable.completedRequests).toEqual(snapshot.completedRequests);
+                    state = snapshot;
+                },
+                notifyRequest,
+            },
+        });
+        const firstStore = open();
+        const original = { kind: 'person' } as const;
+        const first = { kind: 'person', accountId: 'sam', handover: { localId: 'post-1', discussionId: 'talk', byAccountId: 'alex' } } as const;
+        const second = { ...first, handover: { ...first.handover, localId: 'post-2' } } as const;
+        firstStore.publishRequest({
+            requestId: 'question', toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Choose a revision' }] },
+            kind: 'user_action', createdAt: 100, turnId: 'source-turn',
+            questionV1: { mode: 'wait', lasting: false }, currentHandler: original,
+        });
+        notifyRequest.mockClear();
+
+        const occurrence = { requestId: 'question', expectedCreatedAt: 100 };
+        await expect(firstStore.changeQuestionHandler({ ...occurrence, expectedHandler: original, currentHandler: first })).resolves.toBe(true);
+        expect(notifyRequest).not.toHaveBeenCalled();
+        firstStore.dispose();
+
+        const reopened = open();
+        expect(reopened.readOutstandingRequest('question')?.currentHandler).toEqual(first);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: first, currentHandler: original })).resolves.toBe(true);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: original, currentHandler: second })).resolves.toBe(true);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: first, currentHandler: original })).resolves.toBe(false);
+        expect(reopened.readOutstandingRequest('question')?.currentHandler).toEqual(second);
+        expect(state.completedRequests).toEqual({});
+        reopened.dispose();
+    });
+
     it('withdraws nothing and writes nothing when a Stop finds no request to cancel', async () => {
         // Every person Stop and "Send now" interrupt awaits this withdrawal before the
         // abort answers; with nothing pending it must not queue an Agent-state write.
@@ -1971,6 +2328,27 @@ describe('AgentStateRequestStore', () => {
             owner,
         }));
         expect(session.agentState.completedRequests!['opaque-claim']).not.toHaveProperty('permissionResponseClaimV1');
+    });
+
+    it.each(['canceled', 'policy changed'] as const)('reports no automatic approval when its repeated write finds the request %s', async (outcome) => {
+        let current = true;
+        const session = new class extends FakeSession {
+            override updateAgentState(updater: (state: AgentState) => AgentState) {
+                // The first attempt loses against another write; the Home then hands over the newer state.
+                updater(this.agentState);
+                if (outcome === 'policy changed') current = false;
+                else this.agentState = { requests: Object.create(null), completedRequests: Object.assign(Object.create(null), {
+                    raced: { tool: 'Bash', arguments: {}, createdAt: 1, completedAt: 2, status: 'canceled' },
+                }) };
+                super.updateAgentState(updater);
+            }
+        }();
+        session.agentState.requests!.raced = { tool: 'Bash', arguments: {}, createdAt: 1 };
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+
+        await expect(store.recordCompletedRequest({ requestId: 'raced', toolName: 'Bash', toolInput: {},
+            status: 'approved', decision: 'approved', isCurrent: () => current })).resolves.toBe(false);
+        expect(session.agentState.completedRequests!.raced?.status).toBe(outcome === 'canceled' ? 'canceled' : undefined);
     });
 
     it('AUDIT-W7A: treats two distinct automation runs on the same Account as conflicting responders, not the same claim', async () => {

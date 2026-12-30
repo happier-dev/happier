@@ -1,22 +1,15 @@
-import { Island } from '../islands';
-import { R11Layout } from '../r11/components/R11Layout';
-import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
-import { HTML, STYLE } from '../r11/pages/html/why';
-import { MORE_HTML } from '../r11/pages/html/why-more';
+import { EditorialFeaturePage } from '../r11/components/EditorialFeaturePage';
+import why from '../r11/data/why.js';
+import { TOTAL } from '../r11/generated/actions-catalog.js';
 
-/** The feature-page reasons sit before "An app you'll enjoy", so the honest minuses and the total still close the page. */
-const TASTE = HTML.indexOf('<section class="r" id="taste"');
-const PAGE_HTML = TASTE > 0 ? HTML.slice(0, TASTE) + MORE_HTML + '\n\n  ' + HTML.slice(TASTE) : HTML + MORE_HTML;
+/** The number of Actions comes from the catalogue, which is too large to send to the browser for one number. */
+const fill = (html: string) => html.replaceAll('{actions}', TOTAL.toLocaleString('en-US'));
+const page = {
+    ...why,
+    sections: why.sections.map((section: { html?: string }) => ({ ...section, html: section.html && fill(section.html) })),
+};
 
+/** /why: the reasons people switch and stay, with live scenes (r11/data/why.js). It exists in English only (routes.tsx). */
 export function WhyPage() {
-    return (
-        <R11Layout activeSlug="why" mood="daybreak">
-            <link rel="stylesheet" href="/r11/styles/support.css" />
-            <link rel="stylesheet" href="/r11/styles/why.css" />
-            <link rel="stylesheet" href="/r11/styles/editorial.css" />
-            {STYLE ? <style dangerouslySetInnerHTML={{ __html: STYLE }} /> : null}
-            <div id="main" dangerouslySetInnerHTML={{ __html: PAGE_HTML }} />
-            <Island name="r11-page-boot" component={R11PageBootIsland} props={{ page: 'why' }} />
-        </R11Layout>
-    );
+    return <EditorialFeaturePage slug="why" data={page} />;
 }

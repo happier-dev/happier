@@ -106,7 +106,21 @@ async function setup(answer: Answer, fixtureId = 'task-runner') {
         agentPickerContext: { machineId: machine.id, serverId: homeId, directory: null },
         agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: CODEX_TARGET, agentId: 'codex', pickerEntry: entry }],
     };
-    return { homeId, serverUrl, machine, inputs, facts };
+    async function publishOnlineMachine() {
+        const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+        const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+        await fetchAndApplyMachines({
+            credentials: { token }, expectedAccountMode: 'plain', encryption: null, machineDataKeys: new Map(),
+            sourceServerId: homeId, throwOnError: true, replace: true,
+            request: (path, init) => homes.request(new URL(path, serverUrl), init),
+            applyMachines: (rows, replace) => getStorage().getState().applyMachines(rows, replace, {
+                sourceServerId: homeId, sourceAccountId: accountId,
+            }),
+            onListComplete: () => getStorage().getState().markMachineListSettled(homeId),
+        });
+        publishMachineActivity(machine, { active: true, activeAt: machine.activeAt }, []);
+    }
+    return { homeId, serverUrl, machine, inputs, facts, publishOnlineMachine };
 }
 
 async function renderPicker(task: LlmTaskIdV1, initial: LlmTaskRunnerChoiceV1 | null, env: Awaited<ReturnType<typeof setup>>,
@@ -139,6 +153,35 @@ describe('background task runner picker', () => {
             choice: { v: 1, mode: 'auto', permissionMode: 'no_tools' } });
         expect(picker.engineChip().props.selectedOptionId).toBe(LLM_TASK_RUNNER_AUTO_OPTION_ID);
         expect(picker.changes).toEqual([]);
+    });
+
+    it('shows task-specific Auto runners under inherited Background Tasks settings', async () => {
+        const env = await setup(input => ({
+            ok: true, source: 'auto', title: input.task === 'session_title' ? 'Title model' : 'Dictation model',
+            runner: { v: 1, modelSelection: LUNA, permissionMode: 'no_tools' },
+        }), 'background-default-tasks');
+        await env.publishOnlineMachine();
+        getStorage().setState(state => ({ settings: {
+            ...state.settings, backgroundTasksDefaultRunnerV1: { v: 1, mode: 'auto' },
+            sessionTitleRunnerV1: null, voiceCleanupRunnerV1: 'inherit',
+        } }));
+        const { BackgroundTasksSettingsView } = await import('./BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS: { settings: refs } } = await import('./backgroundTasksSettings');
+        const screen = await renderSettingsView(<BackgroundTasksSettingsView />);
+        const press = async (anchor: string) => {
+            await act(async () => { screen.pressRow(`background-tasks-${anchor}`); });
+        };
+        const engineLabel = (row: string) => screen.findAllByTestId(`background-tasks-${row}-agentTarget`)
+            .find(node => node.props?.controlId === 'engine')?.props.valueLabel;
+
+        await press(refs.sessionTitleRunner.anchor);
+        await vi.waitFor(() => expect(engineLabel('session_title')).toContain('Title model'));
+        await press(refs.voiceCleanupRunner.anchor);
+        await vi.waitFor(() => expect(engineLabel('voice_cleanup')).toContain('Dictation model'));
+        await press(refs.defaultRunner.anchor);
+        expect(engineLabel('default-runner')).toBe('Auto');
+        expect(env.inputs.map(({ task }) => task)).toEqual(['session_title', 'voice_cleanup']);
+        expect(getStorage().getState().settings).toMatchObject({ sessionTitleRunnerV1: null, voiceCleanupRunnerV1: 'inherit' });
     });
 
     it('says nothing is ready when the owner refuses, instead of naming another Agent', async () => {

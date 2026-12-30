@@ -139,6 +139,15 @@ describe('metro.config.js (web)', () => {
                 );
             }
             const repoRoot = resolve(uiDir, '..', '..');
+            const protocolDir = join(repoRoot, 'packages/protocol');
+            const accountCipherOrigin = join(protocolDir, 'src/crypto/accountScopedCipher.ts');
+            const protocolCiphersRoot = getInstalledPackageDir('@noble/ciphers', protocolDir);
+            const protocolCiphers = JSON.parse(readFileSync(join(protocolCiphersRoot, 'package.json'), 'utf8'));
+            const accountAesEntry = join(protocolCiphersRoot, 'aes.js');
+            const accountAesRequest = '@noble/ciphers/aes.js';
+            expect(protocolCiphers.version).toBe('2.4.0');
+            expect(config.resolver.resolveRequest({ ...context, originModulePath: accountCipherOrigin, isESMImport: true }, accountAesRequest, platform))
+                .toEqual({ type: 'sourceFile', filePath: accountAesEntry });
             const publicAuthoringUi = join(repoRoot, 'packages/plugin-sdk/examples/public-authoring/ui');
             const authoringContext = {
                 ...context,
@@ -158,7 +167,6 @@ describe('metro.config.js (web)', () => {
                 const privateThemingRoot = join(pierreRoot, 'node_modules/@pierre/theming');
                 const theming = JSON.parse(readFileSync(join(themingRoot, 'package.json'), 'utf8'));
                 const expected = resolve(themingRoot, theming.exports['./themes'].import);
-                const protocolDir = join(repoRoot, 'packages/protocol');
                 const protocolRequire = createRequire(join(protocolDir, 'package.json'));
                 const hybridPath = protocolRequire.resolve('@noble/post-quantum/hybrid.js');
                 const hybridRequire = createRequire(hybridPath);
@@ -207,6 +215,7 @@ describe('metro.config.js (web)', () => {
                         [hybridPath, curvesRequest, privateCurves],
                         [privateCurves, hashesRequest, privateHashes],
                         [join(protocolDir, 'src/crypto/boxBundle.ts'), protocolCurvesRequest, protocolCurvesEntry],
+                        [accountCipherOrigin, accountAesRequest, accountAesEntry],
                     ]) {
                         expect(modeConfig.resolver.resolveRequest({ ...installedPackageContext, originModulePath }, specifier, platform))
                             .toEqual({ type: 'sourceFile', filePath });
@@ -696,32 +705,16 @@ describe('metro.config.js (web)', () => {
         const rootNodeModules = resolve(repoRoot, 'node_modules');
         const config = loadMetroConfig(uiDir, { HAPPIER_UI_METRO_WATCH_MONOREPO_ROOT_NODE_MODULES: '0' });
 
-        const hoistedExpoModulesCore = resolve(rootNodeModules, 'expo-modules-core');
-        if (existsSync(hoistedExpoModulesCore)) {
-            expect(config.watchFolders).toContain(hoistedExpoModulesCore);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoModulesCore);
-        }
-
-        const hoistedExpoSystemUi = resolve(rootNodeModules, 'expo-system-ui');
-        if (existsSync(hoistedExpoSystemUi)) {
-            expect(config.watchFolders).toContain(hoistedExpoSystemUi);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoSystemUi);
-        }
-
-        const hoistedExpoConstants = resolve(rootNodeModules, 'expo-constants');
-        if (existsSync(hoistedExpoConstants)) {
-            expect(config.watchFolders).toContain(hoistedExpoConstants);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoConstants);
-        }
-
-        const hoistedExpoCrypto = resolve(rootNodeModules, 'expo-crypto');
-        if (existsSync(hoistedExpoCrypto)) {
-            expect(config.watchFolders).toContain(hoistedExpoCrypto);
-        } else {
-            expect(config.watchFolders).not.toContain(hoistedExpoCrypto);
+        // An installed package can be a link into another folder, whose root is watched then.
+        const watched = config.watchFolders.filter((folder: string) => existsSync(folder)).map((folder: string) => realpathSync(folder));
+        for (const name of ['expo-modules-core', 'expo-system-ui', 'expo-constants', 'expo-crypto']) {
+            const hoisted = resolve(rootNodeModules, name);
+            if (!existsSync(hoisted)) {
+                expect(config.watchFolders).not.toContain(hoisted);
+                continue;
+            }
+            const installed = realpathSync(hoisted);
+            expect(watched.some((folder: string) => installed === folder || installed.startsWith(`${folder}/`)), name).toBe(true);
         }
     });
 

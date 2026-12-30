@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { assertTypeScriptBuildCommandSucceeded } from '../../../scripts/workspaces/buildTypeScriptPackageDist.mjs';
+import { assertTypeScriptBuildCommandSucceeded, fillMissingDeclarations, runUncheckedCompiler } from '../../../scripts/workspaces/buildTypeScriptPackageDist.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { copyDirectoryContents } from '../../../scripts/workspaces/copyDirectoryContents.mjs';
 import { resolveWorkspacePackageBuildLockPath } from '../../../scripts/workspaces/workspacePackageBuildLock.mjs';
@@ -18,6 +18,7 @@ import {
   swapStagedPackageDistIntoPlace,
   verifyStagedPackageDistExports,
 } from './packageDistBuildPhases.mjs';
+import { resolveWorkspaceBuildMode } from '../workspaceChildBuildEnv.mjs';
 import { verifyPackageExportTargets } from './verifyExports.mjs';
 import { bakeBuildDefaultProfile } from './bakeBuildDefaultProfile.mjs';
 
@@ -105,6 +106,7 @@ function parsePositiveInteger(value, fallback) {
 
 async function runTscBuild({
   packageDir,
+  packageName,
   stagingDistDir,
   env,
   stdio = 'inherit',
@@ -115,9 +117,15 @@ async function runTscBuild({
     stagingDistDir,
     env,
   });
-  const result = runCommandImpl(invocation.command, invocation.args, {
-    cwd: packageDir, env: { ...env, ...invocation.compilerThreadEnv }, stdio,
-  });
+  const options = { cwd: packageDir, env: { ...env, ...invocation.compilerThreadEnv }, stdio };
+  if (resolveWorkspaceBuildMode({ env }) !== 'strict' && runCommandImpl === spawnSync) {
+    const diagnostics = await runUncheckedCompiler(invocation.command, invocation.args, options);
+    await fillMissingDeclarations({
+      outputDir: stagingDistDir, publishedDir: join(packageDir, 'dist'), packageName, diagnostics,
+    });
+    return;
+  }
+  const result = runCommandImpl(invocation.command, invocation.args, options);
   assertTypeScriptBuildCommandSucceeded(result, `${invocation.command} ${invocation.args.join(' ')}`);
 }
 
@@ -206,6 +214,7 @@ async function buildPackageDistUnderLock(options = {}, scope = resolvePackageDis
         packageJson,
         buildIntoDistDir: options.buildIntoDistDir ?? ((params) => runTscBuild({
           ...params,
+          packageName: packageJson.name,
           stdio: options.stdio ?? 'inherit',
           runCommandImpl: options.runCommandImpl ?? spawnSync,
         })),

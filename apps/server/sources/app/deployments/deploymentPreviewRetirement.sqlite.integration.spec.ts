@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decideDeploymentVersionV1, DeploymentVersionServingV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { db } from '@/storage/db';
@@ -15,6 +16,8 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createAutomation, runAutomationNow } from '@/app/automations/automationCrudService';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { deleteDeploymentEnvironmentInTx, unlinkDeploymentTargetInTx } from './deploymentDispositionService';
+import { changeDeploymentVersionInTx } from './deploymentVersionService';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { resolveDeploymentPreviewRetirementPoolSelections, retireDeploymentPreviewsForSourceReplacementInTx } from './deploymentPreviewRetirement';
@@ -63,6 +66,83 @@ async function createPreviewTemplateFixture() {
     if (!link.ok) throw new Error(link.error);
     return { owner, repository, source, machine, artifact, placement, parent, link };
 }
+
+it('duplicates the flag without its test, starts a preview at the original and ends flags on runtime unlink', async () => {
+    const { owner, source, machine, artifact, placement, parent, link } = await createPreviewTemplateFixture();
+    const key = 'checkout';
+    const address = { serverId, environmentId: parent.environmentId, key };
+    const serving = {
+        versions: [
+            { id: 'a', value: { kind: 'number' as const, number: 10 } },
+            { id: 'b', value: { kind: 'number' as const, number: 20 } },
+        ],
+        originalVersionId: 'a', rules: [{ id: 'all', versionId: 'b', kind: 'everyone' as const, off: false }],
+        allowedOrigins: [],
+    };
+    expect(await inTx(tx => changeDeploymentVersionInTx(tx, owner.id, {}, {
+        kind: 'save', input: { ...address, expectedRevision: null, serving },
+    }))).toMatchObject({ revision: 1 });
+    expect(await inTx(tx => changeDeploymentVersionInTx(tx, owner.id, {}, {
+        kind: 'start',
+        input: { ...address, expectedRevision: 1, ruleId: 'all', shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+            newVisitorsUntilMs: null, resultOnMs: null },
+    }))).toMatchObject({ revision: 2 });
+
+    const duplicateContent = await artifact('deployment-environment.v1');
+    const duplicate = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+        ...placement, ...duplicateContent, purpose: 'standard', requestKey: crypto.randomUUID(),
+        copyFrom: { environmentId: parent.environmentId, expectedRevision: link.revision },
+    }));
+    if (!duplicate.ok) throw new Error(duplicate.error);
+    const readFlag = (environmentId: string) => db.deploymentVersion.findUnique({
+        where: { environmentId_key: { environmentId, key } },
+    });
+    expect.soft(await readFlag(duplicate.environmentId)).toMatchObject({
+        revision: 1, serving: { rules: serving.rules, test: null, allowedOrigins: [] },
+    });
+
+    const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Prepare preview' });
+    await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+        automationId: crypto.randomUUID(), name: 'Preview admission', enabled: true,
+        triggers: [], assignments: [{ machineId: machine.id }], executionRecipe: { ...recipe,
+            deploymentEnvironment: { serverId, projectSourceId: source.source.id, environmentId: parent.environmentId,
+                previewRole: 'preview_admission' } },
+    }) });
+    const previewContent = await artifact('deployment-environment.v1');
+    const preview = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+        ...placement, ...previewContent, purpose: 'preview', requestKey: crypto.randomUUID(),
+        preview: { templateEnvironmentId: parent.environmentId, expectedTemplateRevision: link.revision,
+            runtimeTargetLinkId: link.targetLinkId, pullRequestId: 'flags-pr-17' },
+    }));
+    if (!preview.ok) throw new Error(preview.error);
+    const previewFlag = await readFlag(preview.environmentId);
+    expect.soft(previewFlag).toMatchObject({
+        revision: 1, serving: { originalVersionId: 'a', rules: [], test: null, versions: [serving.versions[0]] },
+    });
+    const copied = DeploymentVersionServingV1Schema.parse(previewFlag?.serving);
+    expect(decideDeploymentVersionV1({ key, revision: 1, serving: copied }, { path: '/', consent: 'refused', pins: [] }, Date.now()))
+        .toMatchObject({ versionId: 'a' });
+    const removed = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, owner.id, {
+        ...placement, environmentId: preview.environmentId, expectedRevision: preview.revision,
+        requestKey: crypto.randomUUID(), detachKeepRunning: true,
+    }));
+    expect.soft(removed).toMatchObject({ ok: true });
+    expect(await readFlag(preview.environmentId)).toBeNull();
+
+    const unlinked = await inTx(tx => unlinkDeploymentTargetInTx(tx, owner.id, {
+        serverId, environmentId: parent.environmentId, expectedRevision: link.revision,
+        targetLinkId: link.targetLinkId, expectedTargetLinkRevision: link.targetLinkRevision,
+        requestKey: crypto.randomUUID(), detachKeepRunning: true,
+    }));
+    expect(unlinked).toMatchObject({ ok: true });
+    expect.soft(await readFlag(parent.environmentId)).toMatchObject({
+        revision: 3, serving: { rules: serving.rules.map(rule => ({ ...rule, off: true })), test: { state: 'stopped', keptVersionId: null } },
+    });
+    expect(await inTx(tx => changeDeploymentVersionInTx(tx, owner.id, {}, {
+        kind: 'setAudience',
+        input: { ...address, expectedRevision: 2, rules: [] },
+    }))).toMatchObject({ error: 'deployment_conflict' });
+});
 
 it.each(['Source CAS', 'transaction helper'] as const)('%s retires only preview admission and queues normal cleanup atomically with repository replacement', async entry => {
     const { owner, repository, source, machine, artifact, placement, parent, link } = await createPreviewTemplateFixture();

@@ -15,9 +15,9 @@ export const TriageScmPullRequestCardInputV1Schema = defineProtocolObject({
 const selectResource = (snapshot: TriageSessionPullRequestProjectionSnapshotV1) => snapshot;
 export type TriageScmPullRequestCardControllerV1 = Readonly<{
     cards: readonly TriageSessionPullRequestCardV1[];
-    /** The PR was just created from this Session's pane: an intent to link, never an unlinked branch hint. */
     createdHere: boolean;
     linkCreatedHere: boolean;
+    claimCreationLink(): boolean;
     resource: TriageSessionPullRequestProjectionSnapshotV1;
     refresh: ReturnType<typeof useTriageSessionPullRequestStatusV1<TriageSessionPullRequestProjectionSnapshotV1>>['refresh'];
     link(signal?: AbortSignal): Promise<TriageSnapshotPullRequestLinkResultV1 | null>;
@@ -36,10 +36,17 @@ export function useTriageScmPullRequestCardV1(launchInput: unknown, options?: Re
     const cards = React.useMemo(() => input.success
         ? projectTriageSessionPullRequestCardsV1(input.data.pullRequest, sessionId, resource.value, readSourceDescriptor, input.data.origin) : [],
     [input, resource.value, sessionId, readSourceDescriptor]);
-    // Channels owns attachment; an unavailable read must not prevent a created PR
-    // from being linked. A ready projection still supplies the already-linked card.
-    const createdHere = enabled && input.success && input.data.origin === 'createdHere' && sessionId !== null;
-    const linkCreatedHere = createdHere;
+    // The creation intent belongs to the mounted pane and survives replacement of its hint with a binding.
+    const creation = enabled && input.success && input.data.origin === 'createdHere' && input.data.pullRequest && sessionId !== null
+        ? JSON.stringify([input.data.homeServerId, sessionId, input.data.pullRequest.url]) : null;
+    const attemptedCreation = React.useRef<string | null>(null);
+    const claimCreationLink = React.useCallback(() => {
+        if (creation === null || attemptedCreation.current === creation) return false;
+        attemptedCreation.current = creation;
+        return true;
+    }, [creation]);
+    const createdHere = creation !== null;
+    const linkCreatedHere = createdHere && attemptedCreation.current !== creation;
     const link = React.useCallback(async (signal?: AbortSignal) => {
         if (!enabled || !input.success || !input.data.pullRequest) return null;
         const operand = { homeServerId: input.data.homeServerId, pullRequest: input.data.pullRequest };
@@ -50,6 +57,6 @@ export function useTriageScmPullRequestCardV1(launchInput: unknown, options?: Re
         if (result.kind === 'attached' && sessionId !== null) await refresh();
         return result;
     }, [enabled, host, input, refresh, sessionId]);
-    return React.useMemo(() => ({ cards, resource, refresh, link, createdHere, linkCreatedHere }),
-        [cards, createdHere, link, linkCreatedHere, refresh, resource]);
+    return React.useMemo(() => ({ cards, resource, refresh, link, createdHere, linkCreatedHere, claimCreationLink }),
+        [cards, claimCreationLink, createdHere, link, linkCreatedHere, refresh, resource]);
 }

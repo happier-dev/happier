@@ -1,7 +1,7 @@
 import type { DeploymentDomainReadItemV1, DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 import type { MachineNetworkFacts } from './networkSurface';
-import { accessProviderRefsEqualV1, type AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { DeploymentDomainNetworkExposureV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { projectMachineNetworkAccessFacts } from './networkAccessFacts';
@@ -45,31 +45,38 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
   const environments = new Map(input.environments.map(item => [item.environment.id, item]));
   const domains: DomainFact[] | null = input.domains === null ? null : [];
   const ports: MachineNetworkPortFact[] = [];
+  const unknownSshPorts = new Map<string, MachineNetworkPortFact>();
   const privateAddresses = new Map(input.facts.observation?.privateNetworks.filter(network => network.state === 'ready')
     .flatMap(network => network.addresses.map(address => [address, network] as const)));
-  const saved = input.facts.posture?.defaultServiceIngress;
-  const capability = saved?.kind === 'provider' ? input.facts.observation?.ingress.find(candidate =>
-    accessProviderRefsEqualV1(candidate.provider, saved.selection.provider)) : null;
   const classifyBinding = (hostAddress: string | null): Pick<MachineNetworkPortFact, 'audience' | 'networkIdentity'> => {
     if (hostAddress && isLoopbackHostname(hostAddress)) return { audience: 'thisMachine' };
     const network = hostAddress ? privateAddresses.get(hostAddress) : null;
     return network ? { audience: 'privateNetwork', networkIdentity: network.networkIdentity } : { audience: 'unknown' };
   };
   const access = input.facts.access ?? projectMachineNetworkAccessFacts(input.facts);
-  if (access?.ssh.state === 'open') for (const endpoint of access.ssh.endpoints ?? []) {
-    const binding = classifyBinding(endpoint.hostAddress);
-    ports.push({ ...binding, audience: binding.audience === 'unknown' ? 'internet' : binding.audience,
-      hostAddress: endpoint.hostAddress, port: endpoint.port, protocol: 'tcp',
-      interfaceName: endpoint.interfaceName, sourceCidrs: endpoint.sourceCidrs });
+  const nativeFirewall = input.facts.observation?.nativeFirewall;
+  if (access?.ssh.state === 'open' && nativeFirewall?.status === 'available') {
+    const publicEndpoints = new Set(access.ssh.endpoints);
+    for (const endpoint of nativeFirewall.retainedSshEndpoints) {
+      if (endpoint.sourceCidrs.length === 0) continue;
+      const binding = publicEndpoints.has(endpoint) ? { audience: 'internet' as const } : classifyBinding(endpoint.hostAddress);
+      const port = { ...binding, hostAddress: endpoint.hostAddress, port: endpoint.port, protocol: 'tcp',
+        interfaceName: endpoint.interfaceName, sourceCidrs: endpoint.sourceCidrs };
+      if (port.audience === 'unknown') unknownSshPorts.set(String(port.port), port);
+      else ports.push(port);
+    }
   }
   for (const item of input.domains ?? []) {
-    const link = environments.get(item.domain.environmentId)?.runtimeTargetLink;
+    const environment = environments.get(item.domain.environmentId);
+    const link = environment?.runtimeTargetLink;
     if (!link || link.id !== item.domain.targetLinkId) continue;
     const member = link.members.find(candidate => candidate.machineId === input.machineId);
-    if (!member) continue;
+    const ingress = environment?.environment.ingress;
+    const isDedicatedEdge = ingress?.kind === 'edgeCaddy' && ingress.edgeMachineId === input.machineId;
+    if (!member && !isDedicatedEdge) continue;
     const captures: NonNullable<DomainObservation> = item.domain.networkExposure ?? [];
     for (const capture of captures) {
-      if (capture.machineId !== input.machineId || capture.installationId !== member.installationId) continue;
+      if (capture.machineId !== input.machineId || (member && capture.installationId !== member.installationId)) continue;
       const target = item.content.target;
       if (target.kind === 'provider') continue;
       const observation = capture.observation;
@@ -81,9 +88,7 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
           : { state: 'unavailable', reason: observation.reason } as const) });
       if (observation.kind !== 'ready') continue;
       // Neither a wildcard socket nor provider port requirements establish installed exposure.
-      const publicIngress = capture.listener === 'public' && observation.listener === 'public'
-        && saved?.kind === 'provider' && provider && accessProviderRefsEqualV1(saved.selection.provider, provider)
-        && capability?.state === 'ready' && capability.exposure === 'public';
+      const publicIngress = capture.listener === 'public' && observation.listener === 'public';
       for (const listener of observation.listeners) for (const endpoint of listener.endpoints) {
         const audience = endpoint.audience === 'loopback' ? 'thisMachine'
           : endpoint.audience === 'privateNetwork' ? 'privateNetwork'
@@ -113,6 +118,13 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
     return { service, bindings, domainIds: domains === null || service.environmentId !== input.domainEnvironmentId
       ? null : [...matched ?? []] };
   }) ?? null;
+  // The same number on a private network or this computer says nothing about who reaches this listener.
+  if (unknownSshPorts.size > 0) {
+    for (const { audience, port, protocol } of ports) {
+      if (audience === 'internet' && protocol === 'tcp') unknownSshPorts.delete(String(port));
+    }
+    for (const port of unknownSshPorts.values()) ports.push(port);
+  }
   const incomplete = input.hasUnreadPages
     || input.environments.some(item => item.environment.id !== input.domainEnvironmentId);
   return { domains, ports, services, ...(incomplete ? { incomplete: true as const } : {}) };

@@ -8,6 +8,8 @@ export interface TaggedSessionHolderStreamProcess {
 
 export interface TaggedSessionHolderChild {
   readonly [SESSION_HOLDER_CHILD_TAG]: true;
+  readonly pid: number | undefined;
+  readonly attached: Promise<void>;
   readonly target: unknown;
   readonly windowsJob?: unknown;
   terminateGroup(options?: Readonly<{ graceMs?: number; firstSignal?: 'SIGHUP' | 'SIGINT' | 'SIGTERM' | 'SIGKILL' }>): Promise<void>;

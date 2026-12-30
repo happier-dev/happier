@@ -9,8 +9,7 @@ import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeatu
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
-import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { createSessionActionSettingsView, prepareSessionActionApprovalProfiles, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createMcpActionEnablementWithServerFeatureAvailability, isSessionWakeControlAvailable, resolveMcpVoiceActionTransport } from './createMcpActionEnablement';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from './projectComputeToolExposure';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
@@ -18,6 +17,7 @@ import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
 import { readCliLocalFeaturePolicySnapshot } from '@/features/featureLocalPolicy';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import { configuration } from '@/configuration';
+import { filterPluginToolsForActiveAgentComposition } from '@/mcp/sessionMcpToolContext';
 import { createDaemonPluginToolCatalogReader } from './daemonPluginToolCatalogReader';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -33,13 +33,14 @@ const sharedBuiltInPreparedInventories = new Map<string, ReturnType<typeof prepa
 function buildSharedBuiltInInventoryKey(params: Readonly<{
     surface: 'agent' | 'voice';
     hasSessionId: boolean;
+    hasSessionServerId: boolean;
     hasSessionMachineId: boolean;
     hasSessionRootPath: boolean;
     hasSessionWorkspace: boolean;
     builtInTools: readonly ReturnType<typeof createHappierToolInventory>['tools'][number][];
     actionToolNameToId: ReadonlyMap<string, string>;
 }>): string {
-    const contextMask = `${params.hasSessionId ? 1 : 0}${params.hasSessionMachineId ? 1 : 0}${params.hasSessionRootPath ? 1 : 0}${params.hasSessionWorkspace ? 1 : 0}`;
+    const contextMask = `${params.hasSessionId ? 1 : 0}${params.hasSessionServerId ? 1 : 0}${params.hasSessionMachineId ? 1 : 0}${params.hasSessionRootPath ? 1 : 0}${params.hasSessionWorkspace ? 1 : 0}`;
     const toolKeys = params.builtInTools
         .map((tool) => `${tool.name}:${params.actionToolNameToId.get(tool.name) ?? ''}`)
         .join(',');
@@ -185,11 +186,9 @@ export function createSessionMcpToolInventory(params: Readonly<{
         });
     let cachedLeaseRegistry: PluginRuntimeRegistryLease['registry'] | undefined;
     let cachedLeaseCatalog: readonly ProjectedPluginToolCatalogEntry[] | undefined;
-    const readPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
+    const readRawPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
         signal?.throwIfAborted();
-        if (resolveSessionApprovalProfileReferenceV1(params.client.getMetadataSnapshot?.() ?? {})) {
-            await params.actionSettingsProvider.prepareApprovalProfiles?.(signal);
-        }
+        await prepareSessionActionApprovalProfiles(params.actionSettingsProvider, params.client.getMetadataSnapshot?.(), signal);
         if (!(params.happierToolsEnabled ?? isSessionHappierToolsEnabled(params.client.getMetadataSnapshot?.()))) return [];
         if (params.pluginRuntimeRegistryLease) {
             const registry = params.pluginRuntimeRegistryLease.registry;
@@ -201,6 +200,10 @@ export function createSessionMcpToolInventory(params: Readonly<{
         }
         return daemonCatalog.read(signal);
     };
+    const readPluginToolCatalog = async (signal?: AbortSignal) => filterPluginToolsForActiveAgentComposition(
+        await readRawPluginToolCatalog(signal),
+        params.client.getActiveAgentCompositionToolSelection?.(),
+    );
     const sessionActionSettings = createSessionActionSettingsView(params.actionSettingsProvider,
         () => params.client.getMetadataSnapshot?.(), surface, params.client.readCodingPromptBehavior);
     const readInputs = (pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[]) => {
@@ -240,6 +243,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             happierToolsEnabled: params.happierToolsEnabled ?? isSessionHappierToolsEnabled(metadata),
             sessionToolsBootstrap: params.readSessionToolsBootstrap?.(),
             sessionWakeAvailable: isSessionWakeControlAvailable(params.client),
+            sessionServerId: serverBinding?.serverId ?? null,
             sessionMachineId: location?.machineId ?? null,
             sessionRootPath: location?.path ?? null,
             sessionWorkspace,
@@ -261,6 +265,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             || previous.happierToolsEnabled !== inputs.happierToolsEnabled
             || previous.sessionToolsBootstrap !== inputs.sessionToolsBootstrap
             || previous.sessionWakeAvailable !== inputs.sessionWakeAvailable
+            || previous.sessionServerId !== inputs.sessionServerId
             || previous.sessionMachineId !== inputs.sessionMachineId
             || previous.sessionRootPath !== inputs.sessionRootPath
             || !areStringArraysEqual(previous.requiredDirectActionIds, inputs.requiredDirectActionIds)
@@ -339,6 +344,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             const sharedKey = buildSharedBuiltInInventoryKey({
                 surface,
                 hasSessionId: params.client.sessionId.trim().length > 0,
+                hasSessionServerId: Boolean(inputs.sessionServerId?.trim()),
                 hasSessionMachineId: typeof inputs.sessionMachineId === 'string' && inputs.sessionMachineId.trim().length > 0,
                 hasSessionRootPath: typeof inputs.sessionRootPath === 'string' && inputs.sessionRootPath.trim().length > 0,
                 hasSessionWorkspace: inputs.sessionWorkspace !== null,
@@ -357,6 +363,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
                     }
                     const preparedPlugins = prepareHappierMcpToolInventory({
                         sessionId: params.client.sessionId,
+                        sessionServerId: inputs.sessionServerId,
                         sessionMachineId: inputs.sessionMachineId,
                         sessionRootPath: inputs.sessionRootPath,
                         sessionWorkspace: inputs.sessionWorkspace,
@@ -389,6 +396,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             } else {
                 const prepared = prepareHappierMcpToolInventory({
                     sessionId: params.client.sessionId,
+                    sessionServerId: inputs.sessionServerId,
                     sessionMachineId: inputs.sessionMachineId,
                     sessionRootPath: inputs.sessionRootPath,
                     sessionWorkspace: inputs.sessionWorkspace,

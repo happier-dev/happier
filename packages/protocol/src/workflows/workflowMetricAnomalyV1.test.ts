@@ -2,7 +2,55 @@ import { strict as assert } from 'node:assert';
 import { test } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
-import { backtestMetricAnomaly, evaluateMetricAnomaly, evaluateWorkflowMetricSeries } from './workflowMetricAnomalyV1';
+import {
+  buildWorkflowMetricNoticeCurveV1, formatWorkflowMetricAlertPeriod, formatWorkflowMetricNotice,
+  backtestMetricAnomaly, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
+} from './workflowMetricAnomalyV1';
+import { AutomationObservationOnlyDraftV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
+
+test.each([
+  ['2026-12-29T00:00:00Z', '2026-12-30T00:00:00Z', 'period 2026-12-29'],
+  ['2026-12-23T00:00:00Z', '2026-12-30T00:00:00Z', 'period ending 2026-12-30 00:00 UTC'],
+  ['2026-12-30T01:00:00Z', '2026-12-30T04:00:00Z', 'period ending 2026-12-30 04:00 UTC'],
+])('shares the period wording for %s through %s', (from, to, label) => {
+  assert.equal(formatWorkflowMetricAlertPeriod(Date.parse(to), 13, Date.parse(from)), `${label}. Observed value: 13.`);
+});
+
+test('a weekly notice dates the last three earlier readings by their starting days', () => {
+  const end = Date.parse('2026-12-28T00:00:00Z');
+  const week = 7 * 24 * 60 * 60 * 1_000;
+  const earlier = Array.from({ length: 8 }, (_, i) => ({
+    value: String(35 + i), periodStart: end - (8 - i) * week, periodEnd: end - (7 - i) * week,
+  }));
+  assert.deepEqual(formatWorkflowMetricNotice({
+    name: 'Orders', kind: 'threshold', latest: { value: '41', periodEnd: end + week },
+    earlier, threshold: { side: 'below', limit: '50' }, clock: 'utc',
+  }), {
+    title: 'Orders is below 50',
+    body: "It's 41. You wanted to know below 50. Also 40 on Dec 7, 41 on Dec 14, 42 on Dec 21 and 5 more.",
+  });
+});
+
+test('a relative check captures recent readings through the reported point without a limit', () => {
+  const hour = 3_600_000;
+  const readings = Array.from({ length: 16 }, (_, index) => ({
+    value: 30 + index, period: { from: index * hour, to: (index + 1) * hour },
+  }));
+  const curve = buildWorkflowMetricNoticeCurveV1(readings, 14 * hour);
+  assert.ok(curve);
+  assert.equal(curve.points.length, 12);
+  assert.deepEqual(curve.points.at(0), { value: 32, periodStart: 2 * hour, periodEnd: 3 * hour });
+  assert.deepEqual(curve.points[curve.pointIndex], { value: 43, periodStart: 13 * hour, periodEnd: 14 * hour });
+  assert.equal('limit' in curve, false);
+});
+
+test('a computer labels same-day hours in its local time', () => {
+  const localHour = (hour: number) => new Date(2026, 11, 30, hour).getTime();
+  assert.equal(formatWorkflowMetricNotice({
+    kind: 'recovery', saved: { title: 'Orders' }, latest: { value: '66', periodEnd: localHour(8) },
+    earlier: [{ value: '44', periodEnd: localHour(7) }], clock: 'local',
+  }).body, "It's 66. It was 44 at 07:00.");
+});
 
 test.each(metricAlertScenarios)('latest preview point for $name agrees with the live decision', scenario => {
   const { points, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
@@ -58,7 +106,6 @@ test('a trailing partial period does not hide the latest complete observation', 
 });
 
 test('hosted threshold rules compare the latest complete period and preview without a baseline', async () => {
-  const { AutomationObservationOnlyDraftV1Schema } = await import('../automations/automationWorkflowRecipeSchemaV2.js');
   const threshold = { kind: 'threshold', direction: 'above', threshold: 10, seasonality: 'none' } as const;
   const draft = AutomationObservationOnlyDraftV1Schema.parse({ kind: 'observationOnly', hostedDataViewAlert: {
     destination: {}, condition: { ...threshold, cooldownMs: day,
@@ -110,6 +157,57 @@ test('series request covers six seasonal comparisons for the earliest preview pe
   });
 });
 
+test.each([23, 23.5])('a %s-hour alert compares six repeated UTC hours in preview and hosted evaluation', hours => {
+  const hour = 3_600_000;
+  const duration = hours * hour;
+  const previewTo = 200 * duration;
+  const input = WorkflowAnomalyBacktestInputV1Schema.parse({
+    ...policy, viewRef: {}, previewTo, granularity: duration, seasonality: 'hour',
+  });
+  const points = Array.from({ length: 160 }, (_, index) => {
+    const from = previewTo - (160 - index) * duration;
+    return { period: { from, to: from + duration }, value: index === 159 ? 20 : 1 };
+  });
+  const previewRange = { from: previewTo - 30 * day, to: previewTo };
+  const expected = { kind: 'anomaly', score: 'infinite', comparableSamples: 6 };
+  const readRange = deriveMetricSeriesRange(input.previewTo, input.granularity, input.seasonality);
+  const previewPoints = points.filter(({ period }) => period.from >= readRange.from);
+  assert.deepEqual(backtestMetricAnomaly(previewPoints, input, previewRange).at(-1)?.evaluation, expected);
+
+  const plan = planMetricAlertSeries(input.previewTo, input.granularity, input.seasonality, true);
+  const selected = new Set(plan.periodStarts);
+  const series = { periods: points.filter(({ period }) => selected.has(period.from)),
+    provenance: { queryRef: {}, completeness: { complete: true } } };
+  assert.deepEqual(evaluateWorkflowMetricSeries(series, input), { evaluation: expected, periodTo: previewTo });
+});
+
+test('a period slightly longer than an hour finds its six comparisons without reading a year', () => {
+  const duration = 61 * 60_000;
+  const { range, periodStarts } = planMetricAlertSeries(9000 * duration, duration, 'hour', true);
+  assert.ok((periodStarts?.length ?? 0) > 6);
+  assert.ok(range.to - deriveMetricSeriesRange(range.to, duration, 'hour').from < 45 * day);
+});
+
+test.each([30, 31])('an alert on a %s-day period can still use six prior complete periods', days => {
+  const duration = days * day;
+  const points = Array.from({ length: 8 }, (_, index) => {
+    const from = (index + 2) * duration;
+    return { period: { from, to: from + duration }, value: index < 6 ? 10 : 30 };
+  });
+  for (const { period: { to } } of points.slice(-2)) {
+    const plan = planMetricAlertSeries(to, duration, 'none', true);
+    const selected = new Set(plan.periodStarts);
+    const source = points.filter(({ period }) => period.to <= to);
+    const range = deriveMetricSeriesRange(to, duration, 'none');
+    const expected = { kind: 'anomaly', score: 'infinite', comparableSamples: 6 };
+    assert.deepEqual({
+      hosted: evaluateMetricAnomaly(source.filter(({ period }) => selected.has(period.from)), policy),
+      machine: evaluateMetricAnomaly(source.filter(({ period }) => period.from >= range.from), policy),
+      supplied: evaluateMetricAnomaly(source, policy),
+    }, { hosted: expected, machine: expected, supplied: expected });
+  }
+});
+
 test('a native five-minute backtest uses the source bucket for its six comparison slots', async () => {
   const { deriveMetricSeriesRange } = await import('./workflowMetricAnomalyV1');
   const bucketMs = 5 * 60_000;
@@ -118,4 +216,73 @@ test('a native five-minute backtest uses the source bucket for its six compariso
   assert.deepEqual(deriveMetricSeriesRange(input.previewTo, input.granularity, input.seasonality), {
     from: previewTo - 30 * day - 6 * bucketMs, to: previewTo,
   });
+});
+
+test('a slowly drifting period previews a full recorded history without searching its slots again per row', async () => {
+  const { deriveMetricSeriesRange } = await import('./workflowMetricAnomalyV1');
+  const duration = day + 1_000;
+  const to = Math.floor(Date.UTC(2026, 11, 29) / duration) * duration;
+  const range = deriveMetricSeriesRange(to, duration, 'hour');
+  assert.equal(range.from, 0);
+  const rows = Array.from({ length: Math.floor(to / duration) }, (_, index) => ({
+    period: { from: index * duration, to: (index + 1) * duration }, value: index % 43,
+  }));
+  const input = { ...policy, seasonality: 'hour' as const };
+  const previewRange = { from: to - 30 * day, to };
+  const started = performance.now();
+  const preview = backtestMetricAnomaly(rows, input, previewRange);
+  // Searching once per row takes about a minute here; once per call takes milliseconds.
+  assert.ok(performance.now() - started < 5_000);
+  assert.deepEqual(preview, backtestMetricAnomaly(rows.slice(-64), input, previewRange));
+  assert.deepEqual(preview.at(-1)?.evaluation, evaluateMetricAnomaly(rows, input));
+});
+
+test('a later cooldown or recovery reading leads the notice from one look', () => {
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+    consecutiveReadings: 1, cooldownMs: day } as const;
+  const values = [80, 44, 42, 66];
+  const periods = values.map((value, i) => ({ period: { from: i * day, to: (i + 1) * day }, value }));
+  const read = (count: number, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior']) =>
+    readWorkflowMetricAlertSeries({ series: { periods: periods.slice(0, count), missingPeriods: [],
+      provenance: { queryRef: {}, completeness: { complete: true } } }, condition, now: 4 * day, prior });
+  const firstLook = read(1, null)[0]?.decision;
+  assert.equal(firstLook?.kind, 'recovery');
+  for (const [count, kind, value, earlier] of [
+    [3, 'breach', 42, [44]], [4, 'recovery', 66, [44, 42]],
+  ] as const) {
+    const result = foldWorkflowMetricAlertObservations(read(count, firstLook.state), firstLook.state);
+    assert.equal(result.kind, 'deliver');
+    assert.deepEqual(result.latestReading, { kind, value, periodFrom: (count - 1) * day, periodTo: count * day });
+    assert.deepEqual(result.earlierReadings.map(reading => reading.value), earlier);
+  }
+});
+
+test('two completed crossings count in order when they arrive with a missing day', () => {
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+    consecutiveReadings: 2, cooldownMs: day } as const;
+  const points = [
+    { period: { from: 0, to: day }, value: 80 },
+    { period: { from: day, to: 2 * day }, value: 40 },
+    { period: { from: 3 * day, to: 4 * day }, value: 45 },
+  ];
+  const missing = { from: 2 * day, to: 3 * day };
+  const read = (periods: typeof points, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior'] = null) =>
+    readWorkflowMetricAlertSeries({ series: { periods, missingPeriods: [missing],
+      provenance: { queryRef: {}, completeness: { complete: true } } }, condition, now: 4 * day, prior })
+      .map(({ decision }) => decision);
+  const [baseline] = read(points.slice(0, 1));
+  assert.equal(baseline?.kind, 'recovery');
+  const decisions = read(points, baseline.state);
+  assert.deepEqual(decisions.map(({ kind }) => kind), ['skip', 'cooldown', 'deliver']);
+  const delivered = decisions.at(-1);
+  assert.equal(delivered?.kind, 'deliver');
+  assert.equal(delivered.state.lastObservedPeriodTo, 4 * day);
+  assert.deepEqual(read(points, delivered.state).map(({ kind }) => kind), ['skip']);
+  const lateGood = { period: missing, value: 99 };
+  assert.deepEqual(read([...points.slice(0, 2), lateGood, points[2]!], delivered.state).map(({ kind }) => kind), ['skip']);
+  const monday = read(points.slice(0, 2), baseline.state).at(-1);
+  assert.equal(monday?.kind, 'cooldown');
+  assert.equal(read(points, monday.state).at(-1)?.kind, 'deliver');
+  const onTimeGood = { ...points[2]!, value: 95 };
+  assert.equal(read([...points.slice(0, 2), onTimeGood], monday.state).at(-1)?.kind, 'recovery');
 });

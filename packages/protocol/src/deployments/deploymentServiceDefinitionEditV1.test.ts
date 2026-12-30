@@ -18,6 +18,34 @@ import {
 import { PluginUiOpenDeploymentRequestV1Schema } from '../plugins/ui/hostApiRequests.js';
 
 describe('DeploymentServiceDefinitionEditV1', () => {
+  it('updates both Compose count spellings while preserving resources shared through a YAML anchor', async () => {
+    const document = `services:
+  web:
+    image: nginx
+    scale: 2
+    deploy:
+      replicas: 2
+      resources: &limits
+        limits:
+          cpus: '1'
+  worker:
+    image: nginx
+    deploy:
+      replicas: 1
+      resources: *limits
+`;
+    const edit = { service: 'web', change: { kind: 'copiesPerComputer', copies: 4 } } as const;
+    const saved = await applyDeploymentServiceDefinitionEditV1(document, edit);
+    expect(saved).toMatchObject({ ok: true, changed: true });
+    if (!saved.ok) return;
+    expect(YAML.parse(saved.document)).toEqual({ services: {
+      web: { image: 'nginx', scale: 4, deploy: { replicas: 4, resources: { limits: { cpus: '1' } } } },
+      worker: { image: 'nginx', deploy: { replicas: 1, resources: { limits: { cpus: '1' } } } },
+    } });
+    await expect(applyDeploymentServiceDefinitionEditV1(saved.document, edit))
+      .resolves.toEqual({ ok: true, changed: false, document: saved.document });
+  });
+
   it('merges postgresSharedPreloadLibraries into absent, array, existing-preload, and string Compose commands idempotently', async () => {
     const edit = DeploymentServiceDefinitionEditV1Schema.parse({
       service: 'database',
@@ -323,6 +351,36 @@ describe('DeploymentServiceDefinitionEditV1', () => {
     } });
   });
 
+  it('keeps the command a service inherits through a merge key when adding a preload or arguments', async () => {
+    const document = (local: string[] = []) => [
+      'x-postgres: &postgres',
+      '  image: postgres:17',
+      '  command: [postgres, -c, max_connections=200]',
+      'services:',
+      '  database:',
+      '    <<: *postgres',
+      ...local,
+      '  replica:',
+      '    <<: *postgres',
+      '',
+    ].join('\n');
+    const preload = { kind: 'postgresSharedPreloadLibraries' as const, add: ['pg_stat_statements' as const] };
+    const append = { kind: 'composeService' as const, appendCommandArgs: ['-c', 'log_min_duration_statement=500'] };
+    const inherited = ['postgres', '-c', 'max_connections=200'];
+    const cases = [
+      { change: preload, local: [], command: [...inherited, '-c', 'shared_preload_libraries=pg_stat_statements'] },
+      { change: append, local: [], command: [...inherited, '-c', 'log_min_duration_statement=500'] },
+      { change: append, local: ['    command: [postgres, -c, work_mem=8MB]'],
+        command: ['postgres', '-c', 'work_mem=8MB', '-c', 'log_min_duration_statement=500'] },
+    ];
+    for (const { change, local, command } of cases) {
+      const result = await applyDeploymentServiceDefinitionEditV1(document(local), { service: 'database', change });
+      if (!result.ok) throw new Error('Expected the edited Compose document');
+      expect(YAML.parse(result.document, { merge: true }).services).toEqual({
+        database: { image: 'postgres:17', command }, replica: { image: 'postgres:17', command: inherited } });
+    }
+  });
+
   it('treats an empty YAML environment key (null scalar) as an empty environment map', async () => {
     const emptyEnvDoc = [
       'services:',
@@ -433,4 +491,18 @@ describe('DeploymentServiceDefinitionEditV1', () => {
     expect(computeDeploymentEnvironmentUpdateMetadataDigestV1(storageBody)).toBe(native.authoredMetadataDigest);
     expect(DeploymentEnvironmentUpdateStorageInputV1Schema.safeParse(authoredInput).success).toBe(false);
   });
+});
+
+it.each([
+  ['      DATABASE_URL: &old postgres://db/items', 'postgres://db/items'],
+  ['      - &old DATABASE_URL=postgres://db/items', 'DATABASE_URL=postgres://db/items'],
+])('replaces an environment entry without changing its scalar aliases (%s)', async (line, previous) => {
+  const document = ['services:', '  app:', '    environment:', line, 'x-example: *old'].join('\n');
+  const result = await applyDeploymentServiceDefinitionEditV1(document,
+    { service: 'app', change: { kind: 'composeService', environment: { DATABASE_URL: 'postgres://dedicated/items' } } });
+  if (!result.ok) throw new Error(result.reason);
+  const updated = (await import('yaml')).parse(result.document);
+  expect(updated['x-example']).toBe(previous);
+  expect(updated.services.app.environment).toEqual(line.includes('- &old')
+    ? ['DATABASE_URL=postgres://dedicated/items'] : { DATABASE_URL: 'postgres://dedicated/items' });
 });

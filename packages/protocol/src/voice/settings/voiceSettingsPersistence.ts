@@ -34,6 +34,44 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function hasOwn(record: object, key: PropertyKey): boolean {
+    return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+function hasCurrentWriterMarker(rawVoice: unknown): boolean {
+    return isRecord(rawVoice) && rawVoice[VOICE_SETTINGS_CURRENT_WRITER_MARKER] === true;
+}
+
+type VoicePreferenceFamily = 'privacy' | 'ui';
+
+function readPredecessorVoiceWrite(rawVoice: unknown): Readonly<Record<string, unknown>> | null {
+    return isRecord(rawVoice) && !hasCurrentWriterMarker(rawVoice) ? rawVoice : null;
+}
+
+function predecessorOwnsPreference(
+    predecessor: Readonly<Record<string, unknown>> | null,
+    family: VoicePreferenceFamily,
+): boolean {
+    return predecessor !== null && hasOwn(predecessor, family);
+}
+
+/** Select the saved family before defaults or malformed-value recovery can affect disclosure. */
+export function readRawVoicePreferenceV1(
+    account: unknown,
+    family: VoicePreferenceFamily,
+): Readonly<Record<string, unknown>> | null | undefined {
+    if (!isRecord(account)) return null;
+    const voice = hasOwn(account, 'voice') ? account.voice : undefined;
+    const canonical = hasOwn(account, VOICE_SETTINGS_ACCOUNT_SETTING_KEY) ? account[VOICE_SETTINGS_ACCOUNT_SETTING_KEY] : undefined;
+    const source = canonical === undefined || predecessorOwnsPreference(readPredecessorVoiceWrite(voice), family)
+        ? voice : canonical;
+    if (source === undefined) return undefined;
+    if (!isRecord(source)) return null;
+    if (!hasOwn(source, family)) return undefined;
+    const preference = source[family];
+    return isRecord(preference) ? preference : null;
+}
+
 /** 0.2 reset boundary: read-only seed when the transcript-memory row is absent. */
 export function readLegacyVoiceTranscriptEpoch(account: unknown): number {
     if (!isRecord(account) || !isRecord(account.voice) || !isRecord(account.voice.adapters)) return 0;
@@ -120,10 +158,6 @@ export function createVoiceSettingsPersistenceOwner(options: Readonly<{
     voiceOwner: VoiceSettingsOwner;
 }>) {
     const { voiceSettingsDefaults, voiceSettingsParse, getCanonicalVoiceProviderSettingsOwner, isReservedVoiceSettingsRootKey } = options.voiceOwner;
-
-function hasOwn(record: object, key: PropertyKey): boolean {
-    return Object.prototype.hasOwnProperty.call(record, key);
-}
 
 function projectPredecessorVoicePrivacy(
     privacy: VoiceSettings['privacy'],
@@ -284,10 +318,6 @@ function withDiagnostics(
         credentialBindings: [],
         diagnostics,
     };
-}
-
-function hasCurrentWriterMarker(rawVoice: unknown): boolean {
-    return isRecord(rawVoice) && rawVoice[VOICE_SETTINGS_CURRENT_WRITER_MARKER] === true;
 }
 
 /**
@@ -595,8 +625,8 @@ function mergePredecessorVoiceWrite(
         executionMachine: predecessorOwnsExecutionMachine
             ? predecessor.executionMachine
             : canonical.executionMachine,
-        ui: hasOwn(rawPredecessor, 'ui') ? predecessor.ui : canonical.ui,
-        privacy: hasOwn(rawPredecessor, 'privacy')
+        ui: predecessorOwnsPreference(rawPredecessor, 'ui') ? predecessor.ui : canonical.ui,
+        privacy: predecessorOwnsPreference(rawPredecessor, 'privacy')
             ? {
                 ...predecessor.privacy,
                 // The released predecessor schema cannot represent this
@@ -673,12 +703,12 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
         && isRecord(projectedRoot)
         && Object.keys(projectedRoot).length > 0;
     const rootPresent = rawRootPresent || projectedRootPresent;
-    const parsedCanonical = parseVoiceSettingsPersistenceV1(params.parsed.voice);
     const canonical = projectedRootPresent
         ? parseVoiceSettingsPersistenceV1(projectedRoot)
         : rawRootPresent
             ? parseVoiceSettingsPersistenceV1(rawRoot)
         : (() => {
+            const parsedCanonical = parseVoiceSettingsPersistenceV1(params.parsed.voice);
             const rawCanonical = parseVoiceSettingsPersistenceV1(params.raw.voice);
             const explicitBindings = new Map(rawCanonical.credentialBindings.map(
                 (binding) => [credentialBindingIdentity(binding), binding] as const,
@@ -699,16 +729,12 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
                 ],
             }, isRecord(params.raw.voice) ? params.raw.voice : {});
         })();
-    const runtimeProjectionPresent = hasOwn(params.raw, 'voice');
-    if (!rootPresent
-        || !runtimeProjectionPresent
-        || !isRecord(params.raw.voice)
-        || hasCurrentWriterMarker(params.raw.voice)) return canonical;
+    const rawPredecessor = readPredecessorVoiceWrite(hasOwn(params.raw, 'voice') ? params.raw.voice : undefined);
+    if (!rootPresent || !rawPredecessor) return canonical;
 
     // A predecessor whole-object Voice write strips the marker. Only the
     // predecessor-owned families are merged; current-only providers and
     // bounded future root namespaces remain owned by voiceSettingsV1.
-    const rawPredecessor = params.raw.voice;
     const canonicalRoot = projectedRootPresent ? projectedRoot : rawRoot;
     const merged = mergePredecessorVoiceWrite(
         canonical,
@@ -1073,6 +1099,7 @@ function createPredecessorVoiceProjection(
     compatibilityVoice?: unknown,
     providerSettings: ProviderSettingsV1 | null = null,
     preserveUnchangedChat = false,
+    epoch = readLegacyVoiceTranscriptEpoch({ voice: compatibilityVoice }),
 ): Record<string, unknown> {
     const resolveCredential = (providerId: string, slotId: string): SecretStringV1 | null =>
         providerId === PREDECESSOR_OWNED_CREDENTIAL_PROVIDER_ID
@@ -1116,16 +1143,6 @@ function createPredecessorVoiceProjection(
                     preserveUnchangedChat,
                 )
                 : withSpeechCredentials;
-            if (providerId === 'local_conversation') {
-                // Keep the retained 0.2 source through unrelated preference saves.
-                // Current preferences never own/increment it; a memory row wins.
-                const epoch = readLegacyVoiceTranscriptEpoch({ voice: compatibilityVoice });
-                const adapter = adapters[providerId];
-                if (epoch > 0 && isRecord(adapter) && isRecord(adapter.agent)) {
-                    const transcript = isRecord(adapter.agent.transcript) ? adapter.agent.transcript : {};
-                    adapters[providerId] = { ...adapter, agent: { ...adapter.agent, transcript: { ...transcript, epoch } } };
-                }
-            }
             continue;
         }
         // These retired tuning values belong only to the predecessor sidecar.
@@ -1178,6 +1195,14 @@ function createPredecessorVoiceProjection(
         && hasOwn(adapters, selectedPredecessorProviderId)
         ? selectedPredecessorProviderId
         : 'off';
+    // The retained 0.2 Forget boundary survives even when speech cannot be
+    // projected. An epoch-only carrier is not a selectable predecessor adapter.
+    if (epoch > 0) {
+        const adapter = isRecord(adapters.local_conversation) ? adapters.local_conversation : {};
+        const agent = isRecord(adapter.agent) ? adapter.agent : {};
+        const transcript = isRecord(agent.transcript) ? agent.transcript : {};
+        adapters.local_conversation = { ...adapter, agent: { ...agent, transcript: { ...transcript, epoch } } };
+    }
     const local = preserveUnchangedChat
         ? createStoredReadSchema(VoiceLocalConversationSchema).safeParse(readProviderEnvelope(voice, 'local_conversation')?.config)
         : null;
@@ -1218,26 +1243,6 @@ function omitLegacyNestedDiagnostics(rawVoice: unknown): Record<string, unknown>
     return out;
 }
 
-function projectVoiceDiagnosticsIntoRuntimeSettings<T extends object>(params: {
-    parsed: T;
-    raw: Readonly<object>;
-}): T {
-    const parsedRecord = params.parsed as Record<string, unknown>;
-    const rawRecord = params.raw as Readonly<Record<string, unknown>>;
-    const diagnostics = readDiagnosticsFromAccountSettings(rawRecord);
-    const voice = voiceSettingsParse(parsedRecord.voice, {
-        allowLegacyCredentialRecoveryCarrier: true,
-    });
-    return {
-        ...parsedRecord,
-        [VOICE_DIAGNOSTICS_ACCOUNT_SETTING_KEY]: diagnostics,
-        voice: {
-            ...voice,
-            diagnostics,
-        } satisfies VoiceSettings,
-    } as T;
-}
-
 /**
  * Projects the account-root persistence owner into the sole runtime Voice view.
  *
@@ -1259,20 +1264,13 @@ function projectVoiceSettingsIntoRuntimeSettings(params: {
 }): object {
     // The account compatibility migration can add predecessor credential
     // bindings to the parsed Voice value before this projection runs. Read the
-    // canonical owner from that unmodified migration output: the diagnostics
-    // projection intentionally reparses Voice and would otherwise discard the
-    // predecessor carrier before it can be context-qualified.
-    const parsedInputRecord = stripMigratedSessionOrganizationSettings(
+    // canonical owner from that unmodified migration output.
+    const parsedRecord = stripMigratedSessionOrganizationSettings(
         params.parsed as Record<string, unknown>,
     );
-    const projectedDiagnostics = projectVoiceDiagnosticsIntoRuntimeSettings({
-        parsed: parsedInputRecord,
-        raw: params.raw,
-    });
-    const parsedRecord = projectedDiagnostics as Record<string, unknown>;
     const rawRecord = params.raw as Readonly<Record<string, unknown>>;
-    const diagnostics = parseCanonicalDiagnostics(parsedRecord[VOICE_DIAGNOSTICS_ACCOUNT_SETTING_KEY]);
-    const canonical = readCanonicalVoiceFromProjection({ parsed: parsedInputRecord, raw: rawRecord });
+    const diagnostics = readDiagnosticsFromAccountSettings(rawRecord);
+    const canonical = readCanonicalVoiceFromProjection({ parsed: parsedRecord, raw: rawRecord });
     const secrets = removeGeneratedMatchingPredecessorInlineCredentialSecrets({
         parsedSecrets: parsedRecord.secrets,
         raw: rawRecord,
@@ -1281,6 +1279,7 @@ function projectVoiceSettingsIntoRuntimeSettings(params: {
     const projected = {
         ...parsedRecord,
         secrets,
+        [VOICE_DIAGNOSTICS_ACCOUNT_SETTING_KEY]: diagnostics,
         [VOICE_SETTINGS_ACCOUNT_SETTING_KEY]: canonical,
         voice: withDiagnostics(canonical, diagnostics),
     };
@@ -1490,6 +1489,8 @@ function projectVoiceSettingsServerDelta<T extends object>(
         && (pendingLegacyImport !== null
             ? hasUnchangedPredecessorChatSource(currentRecord, account)
             : areAccountSettingsJsonValuesEqual(currentRecord.secrets, account.secrets));
+    // Runtime recovery can replace the adapters with a partial credential view.
+    const epoch = Math.max(readLegacyVoiceTranscriptEpoch(currentRecord), readLegacyVoiceTranscriptEpoch(account));
     const predecessorProjection = !currentRecord
         && hasOwn(deltaRecord, VOICE_SETTINGS_ACCOUNT_SETTING_KEY)
         && hasCurrentWriterMarker(deltaRecord.voice)
@@ -1514,6 +1515,7 @@ function projectVoiceSettingsServerDelta<T extends object>(
                 : currentRecord?.voice,
             providerSettings,
             preserveUnchangedChat,
+            epoch,
         );
     // 0.3 has no 0.2 client to serve, so the `voice` carrier is kept only while it holds 0.2-created
     // material the canonical root does not (pending Chat import, legacy credential source, transcript
@@ -1522,7 +1524,7 @@ function projectVoiceSettingsServerDelta<T extends object>(
     const { voice: _carrier, ...withoutCarrier } = account;
     const carriesPredecessorData = pendingLegacyImport !== null
         || (readSavedSecretTransferSourceV1(account).legacyVoiceCredentials?.length ?? 0) > 0
-        || readLegacyVoiceTranscriptEpoch(account) > 0
+        || epoch > 0
         || !areAccountSettingsJsonValuesEqual(predecessorProjection,
             createPredecessorVoiceProjection(canonical, withoutCarrier, undefined, providerSettings, preserveUnchangedChat));
     if (!carriesPredecessorData) {
@@ -1550,7 +1552,7 @@ function normalizeVoiceSettingsServerDelta<T extends object>(
     return projectVoiceSettingsServerDelta(delta, current, providerSettings).delta;
 }
 
-return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceDiagnosticsIntoRuntimeSettings, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, completeLegacyVoiceSettings, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
+return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, completeLegacyVoiceSettings, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
 }
 
 export type VoiceSettingsPersistenceOwner = ReturnType<typeof createVoiceSettingsPersistenceOwner>;

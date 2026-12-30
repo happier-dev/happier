@@ -1,3 +1,4 @@
+import { POOL_KEEP_READY_MET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 import { isMachinePoolPresetMemberV1, type MachinePoolMemberInputV1, type MachinePoolMemberV1 } from '@happier-dev/protocol/machines/pools/v1';
 
@@ -27,14 +28,12 @@ export function describeKeepReadyCost(preset: Pick<OpenedManagedMachinePresetV1,
     return [t('machinePools.keepReadyBilled', { count, hours }), ...(price ? [t('machinePools.keepReadyPrice', { price })] : [])].join(' ');
 }
 
-export type KeepReadyStart = Readonly<{ preset: OpenedManagedMachinePresetV1; count: number; keepReady: number }>;
-
 /**
- * The computers a raised number still lacks. A stopped one counts: the next Session starts it, and then it stays on.
+ * Starts needed to fill a saved target. A stopped computer counts: the next Session wakes it.
  * A restricted one doesn't: it takes no new work, so the Home doesn't keep it ready either.
  */
 export function missingKeepReadyStarts(members: readonly MachinePoolMemberInputV1[], saved: readonly MachinePoolMemberV1[],
-    presets: ReadonlyMap<string, OpenedManagedMachinePresetV1>, machines: readonly Pick<Machine, 'id' | 'accessClass'>[]): readonly KeepReadyStart[] {
+    presets: ReadonlyMap<string, OpenedManagedMachinePresetV1>, machines: readonly Pick<Machine, 'id' | 'accessClass'>[]): readonly OpenedManagedMachinePresetV1[] {
     const restricted = new Set(machines.flatMap(machine => machine.accessClass === 'restricted' ? [machine.id] : []));
     return members.flatMap(member => {
         if (!isMachinePoolPresetMemberV1(member) || !member.enabled || !member.keepReadyMachines) return [];
@@ -42,29 +41,31 @@ export function missingKeepReadyStarts(members: readonly MachinePoolMemberInputV
         const known = before && isMachinePoolPresetMemberV1(before) ? before : undefined;
         const count = member.keepReadyMachines - (known?.machines.filter(({ machineId }) => !restricted.has(machineId)).length ?? 0);
         const preset = presets.get(member.presetId);
-        return preset && count > 0 && member.keepReadyMachines > (known?.keepReadyMachines ?? 0)
-            ? [{ preset, count, keepReady: member.keepReadyMachines }] : [];
+        const previousTarget = known?.enabled ? (known.keepReadyMachines ?? 0) : 0;
+        if (!preset || count <= 0 || member.keepReadyMachines <= previousTarget) return [];
+        const starts = managedMachinePresetOrigin(preset).homeCreates ? 1 : count;
+        return Array.from({ length: starts }, () => preset);
     });
 }
 
-/** Asks the Home for each of them like any other start for this Pool. A refusal ends it and is returned: the next one would be refused too. */
-export async function startKeepReadyComputers(poolId: string, starts: readonly KeepReadyStart[], binding: ServerCredentialAccountScopeBinding): Promise<string | null> {
+/** Start the computers selected for this Save using the preset's normal creation path. */
+export async function startKeepReadyComputers(poolId: string, starts: readonly OpenedManagedMachinePresetV1[], binding: ServerCredentialAccountScopeBinding): Promise<string | null> {
     const lifetime = readServerAccountScopeOwnerLifetime(binding);
     const retired = new AbortController();
     const retirement = lifetime.onRetire(() => retired.abort());
     try {
-        for (const { preset, count } of starts) {
+        for (const preset of starts) {
+            const origin = managedMachinePresetOrigin(preset);
             const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
                 selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, poolId },
                 presetContentOverride: { content: preset.recipientProjection.content },
-                presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name } });
-            for (let index = 0; index < count; index += 1) {
-                const made = await runManagedMachineCreation({ draft, acquireOnly: true, scope: binding.scope,
-                    signal: retired.signal, isCurrent: lifetime.isCurrent,
-                    acquisition: { requestId: randomUUID(), selection: draft.selection },
-                    onAcquisitionChange: () => {}, onProgress: () => {}, onApprovalPending: () => {} });
-                if (made.kind === 'failed') return made.code;
-            }
+                presetOrigin: { ...origin, name: preset.name } });
+            const made = await runManagedMachineCreation({ draft, acquireOnly: true, scope: binding.scope,
+                ...(origin.homeCreates ? { keepReady: true } : {}),
+                signal: retired.signal, isCurrent: lifetime.isCurrent,
+                acquisition: { requestId: randomUUID(), selection: draft.selection },
+                onAcquisitionChange: () => {}, onProgress: () => {}, onApprovalPending: () => {} });
+            if (made.kind === 'failed' && made.code !== POOL_KEEP_READY_MET) return made.code;
         }
         return null;
     } finally { retirement.dispose(); }

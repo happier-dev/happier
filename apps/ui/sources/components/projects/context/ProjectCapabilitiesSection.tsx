@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { CapabilityScopeSection } from '@/components/capabilities/scope/CapabilityScopeSection';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 /**
@@ -9,12 +11,22 @@ import { t } from '@/text';
  * own rules; the team's sessions follow theirs. The page keeps its composition; this is its slot.
  */
 export const ProjectCapabilitiesSection = React.memo(function ProjectCapabilitiesSection(props: Readonly<{
+    serverId: string;
     projectKey: string;
     projectName: string;
     teamName: string | null;
     testID: string;
 }>) {
     const place = React.useMemo(() => ({ t: 'project' as const, projectKey: props.projectKey }), [props.projectKey]);
+    const scope = useActiveServerAccountScope(props.serverId);
+    if (!scope) return (
+        <ItemGroup
+            testID={`${props.testID}.unavailable`}
+            title={t('capabilities.scopeSection.title')}
+            description={t('setupOnboarding.thisComputerStages.useRelayAccountMismatchSubtitle')}
+            surface="none"
+        />
+    );
     return (
         <CapabilityScopeSection
             testID={props.testID}

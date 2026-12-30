@@ -13,7 +13,7 @@ import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingSection, SettingRow } from '@/components/settings/shell/SettingRow';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 
 export const SessionProviderLimitsSettingsView = React.memo(function SessionProviderLimitsSettingsView() {
@@ -34,57 +34,59 @@ export const SessionProviderLimitsSettingsView = React.memo(function SessionProv
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
             <SettingsPageHeader description={t('settingsSessionPages.providerLimits.pageDescription')} />
             {usageLimitRecoveryEnabled ? (
-                <ItemGroup
-                    title={t('settingsSession.usageLimitRecovery.title')}
-                    description={t('settingsSessionPages.providerLimits.recoveryDescription')}
-                >
-                    <SettingRow
-                        setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait}
-                        testID="settings-session-usage-limit-recovery"
-                        subtitle={t(usageLimitRecoveryAutoWait
-                            ? 'settingsSession.usageLimitRecovery.autoWaitEnabledSubtitle'
-                            : 'settingsSession.usageLimitRecovery.autoWaitDisabledSubtitle')}
-                        rightElement={<Switch value={usageLimitRecoveryAutoWait} onValueChange={(next) => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait, next); }} />}
-                        showChevron={false}
-                        onPress={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait, !usageLimitRecoveryAutoWait); }}
-                    />
-                    <SettingAnchor setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt}>
-                        <SegmentedChoiceItem<'standard' | 'custom' | 'off'>
-                            subtitleLines={0}
-                            testID="settings-session-usage-limit-recovery-resume-prompt"
-                            testIDPrefix="settings-session-usage-limit-recovery-resume-prompt"
-                            title={t(SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt.titleKey)}
-                            options={[
-                                { id: 'standard', label: t('settingsSession.usageLimitRecovery.resumePromptStandardTitle'), description: t('settingsSession.usageLimitRecovery.resumePromptStandardSubtitle') },
-                                { id: 'custom', label: t('settingsSessionPages.providerLimits.resumePromptCustom'), description: t('settingsSession.usageLimitRecovery.resumePromptCustomSubtitle') },
-                                { id: 'off', label: t('settingsSession.usageLimitRecovery.resumePromptOffTitle'), description: t('settingsSession.usageLimitRecovery.resumePromptOffSubtitle') },
-                            ]}
-                            value={usageLimitRecoveryResumePromptMode}
-                            onChange={(id) => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt, id); }}
-                        />
-                    </SettingAnchor>
-                    {usageLimitRecoveryResumePromptMode === 'custom' ? (
-                        <SettingAnchor setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.customResumePrompt}><Item
-                            testID="settings-session-usageLimitRecovery-customResumePrompt"
-                            title={t('settingsSession.usageLimitRecovery.customResumePromptTitle')}
-                            accessoryLayout="stacked"
+                <SettingSection section={SESSION_PROVIDER_LIMITS_SETTINGS.sectionRefs.usageLimitRecovery}>
+                    <ItemGroup
+                        title={t('settingsSession.usageLimitRecovery.title')}
+                        description={t('settingsSessionPages.providerLimits.recoveryDescription')}
+                    >
+                        <SettingRow
+                            setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait}
+                            testID="settings-session-usage-limit-recovery"
+                            subtitle={t(usageLimitRecoveryAutoWait
+                                ? 'settingsSession.usageLimitRecovery.autoWaitEnabledSubtitle'
+                                : 'settingsSession.usageLimitRecovery.autoWaitDisabledSubtitle')}
+                            rightElement={<Switch value={usageLimitRecoveryAutoWait} onValueChange={(next) => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait, next); }} />}
                             showChevron={false}
-                            rightElement={(
-                                <SettingTextInput
-                                    testID="settings-session-usageLimitRecovery-customResumePrompt-input"
-                                    accessibilityLabel={t('settingsSession.usageLimitRecovery.customResumePromptTitle')}
-                                    value={usageLimitRecoveryCustomResumePrompt}
-                                    normalize={draft => draft.trim()}
-                                    onCommit={draft => setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.customResumePrompt, draft)}
-                                    placeholder={t('settingsSession.usageLimitRecovery.customResumePromptPlaceholder')}
-                                    autoCapitalize="sentences"
-                                    multiline
-                                    minLines={2}
-                                />
-                            )}
-                        /></SettingAnchor>
-                    ) : null}
-                </ItemGroup>
+                            onPress={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait, !usageLimitRecoveryAutoWait); }}
+                        />
+                        <SettingAnchor setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt}>
+                            <SegmentedChoiceItem<'standard' | 'custom' | 'off'>
+                                subtitleLines={0}
+                                testID="settings-session-usage-limit-recovery-resume-prompt"
+                                testIDPrefix="settings-session-usage-limit-recovery-resume-prompt"
+                                title={t(SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt.titleKey)}
+                                options={[
+                                    { id: 'standard', label: t('settingsSession.usageLimitRecovery.resumePromptStandardTitle'), description: t('settingsSession.usageLimitRecovery.resumePromptStandardSubtitle') },
+                                    { id: 'custom', label: t('settingsSessionPages.providerLimits.resumePromptCustom'), description: t('settingsSession.usageLimitRecovery.resumePromptCustomSubtitle') },
+                                    { id: 'off', label: t('settingsSession.usageLimitRecovery.resumePromptOffTitle'), description: t('settingsSession.usageLimitRecovery.resumePromptOffSubtitle') },
+                                ]}
+                                value={usageLimitRecoveryResumePromptMode}
+                                onChange={(id) => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt, id); }}
+                            />
+                        </SettingAnchor>
+                        {usageLimitRecoveryResumePromptMode === 'custom' ? (
+                            <SettingAnchor setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.customResumePrompt}><Item
+                                testID="settings-session-usageLimitRecovery-customResumePrompt"
+                                title={t('settingsSession.usageLimitRecovery.customResumePromptTitle')}
+                                accessoryLayout="stacked"
+                                showChevron={false}
+                                rightElement={(
+                                    <SettingTextInput
+                                        testID="settings-session-usageLimitRecovery-customResumePrompt-input"
+                                        accessibilityLabel={t('settingsSession.usageLimitRecovery.customResumePromptTitle')}
+                                        value={usageLimitRecoveryCustomResumePrompt}
+                                        normalize={draft => draft.trim()}
+                                        onCommit={draft => setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.customResumePrompt, draft)}
+                                        placeholder={t('settingsSession.usageLimitRecovery.customResumePromptPlaceholder')}
+                                        autoCapitalize="sentences"
+                                        multiline
+                                        minLines={2}
+                                    />
+                                )}
+                            /></SettingAnchor>
+                        ) : null}
+                    </ItemGroup>
+                </SettingSection>
             ) : null}
             <ProviderUsageGaugeSettingsGroup />
             <UsageCapacityAlertsSettingsGroup />

@@ -42,6 +42,8 @@
   "book": "book",
   "book-open": "book-open",
   "bookmark": "bookmark",
+  "brackets-curly": "brackets-curly",
+  "broom": "broom",
   "browsers": "browsers",
   "brush": "paint-brush",
   "bug": "bug",
@@ -366,6 +368,7 @@
   "widget-ungroup": "exclude-square",
   "#alias:pane-arrangement": "square-half",
   "cursor": "cursor",
+  "cursor-click": "cursor-click",
   "selection": "selection",
   "arrow-up-right": "arrow-up-right",
   "text-t": "text-t",
@@ -381,5 +384,7 @@
   "arrow-line-right": "arrow-line-right",
   "arrow-line-left": "arrow-line-left",
   "arrow-circle-up-left": "arrow-circle-up-left",
-  "webhooks-logo": "webhooks-logo"
+  "webhooks-logo": "webhooks-logo",
+  "circle-dashed": "circle-dashed",
+  "corners-out": "corners-out"
 }

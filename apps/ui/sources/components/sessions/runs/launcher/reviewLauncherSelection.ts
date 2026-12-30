@@ -1,8 +1,14 @@
 import * as React from 'react';
-import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { matchReviewEngineInventoryIdV1, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { joinList } from '@/utils/text/joinList';
+import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { readBackgroundRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -12,7 +18,6 @@ import {
     type ReviewEngineReviewerSelectionV1,
     type ReviewReviewerSelectionInputV1,
     type ReviewReviewerSelectionV1,
-    type ReviewStepV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
 
 const configurationKeys = Object.keys(ReviewEngineReviewerSelectionV1Schema.shape)
@@ -106,9 +111,32 @@ export function useReviewLauncherEngineConfiguration(input: Record<string, unkno
 }
 
 /** Steps are authored by ReviewStartSteps; empty focus inherits the submitted request. */
-export function readReviewLauncherSteps(input: Record<string, unknown>): readonly ReviewStepV1[] {
-    return Array.isArray(input.steps) ? input.steps as ReviewStepV1[]
+export function readReviewLauncherSteps(input: Record<string, unknown>): readonly ReviewDraftStep[] {
+    return Array.isArray(input.steps) ? input.steps as ReviewDraftStep[]
         : [{ kind: 'review', reviewers: readReviewLauncherReviewers(input), instructions: '' }];
+}
+
+function readReviewLauncherChoiceForEngine(choices: readonly ExecutionRunLauncherBackendChoice[], engineId: string) {
+    const matchesEngine = matchReviewEngineInventoryIdV1(engineId);
+    return choices.find(item => matchesEngine({ engineId: item.reviewEngineId ?? item.backendId, value: item.targetKey }));
+}
+
+/** An explicitly placed Provider can proceed to normal Start admission when the Machine withholds Account inventory. */
+export function canStartReviewWithoutAccountInventory(input: Record<string, unknown>, instructions: string): boolean {
+    const compiled = compileReviewLauncherInput({ ...input, target: { kind: 'detached' } }, instructions, null);
+    const reviewers = readReviewLauncherReviewers(compiled);
+    const [reviewer] = reviewers;
+    if (compiled.narrator !== undefined || (Array.isArray(compiled.outputs) && compiled.outputs.includes('walkthrough'))) return false;
+    if (reviewer?.kind === 'model') {
+        // Add an agent authors a concrete launch. Its Workflow step owns admission and does not resolve a Review engine.
+        const { modelSelection, profileId } = reviewer.launch;
+        return reviewers.length === 1 && compiled.steps === undefined && (compiled.then ?? 'report') === 'report' && profileId === undefined
+            && modelSelection !== undefined && readSessionModelSelectionProviderConnectionId(modelSelection) !== null;
+    }
+    if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined) return false;
+    const selection = readInitialDetachedReviewEngineRunSelectionV1(compiled)?.selection;
+    return !!selection && !!readBackgroundRunAgentTargetV1(selection)
+        && (selection.teamCredentialModel !== undefined || readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0);
 }
 
 /** An explicit Profile resolves through the selected rows of the same inventory read. */
@@ -117,36 +145,25 @@ export function readReviewInventoryItemForReviewer(
     reviewer: Pick<ReviewEngineReviewerSelectionV1, 'engineId' | 'profileId' | 'profileSourceCustody'>,
     defaultItem?: ReviewEngineListItem,
 ): ReviewEngineListItem | undefined {
-    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
+    const matchesEngine = matchReviewEngineInventoryIdV1(reviewer.engineId);
     if (!reviewer.profileId) return defaultItem ?? inventory?.items.find(matchesEngine);
     const rows = inventory?.selectionItems ?? inventory?.items ?? [];
     return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
+}
+
+export function readReviewInventoryOptionsProfile(
+    inventory: ReviewEngineInventory | undefined, item: ReviewEngineListItem | undefined,
+) {
+    return item?.enabled && item.profileId ? inventory?.executionRunProfiles?.find(profile => profile.available
+        && profile.id === item.profileId && (item.profileSourceCustody
+            ? profile.sourceCustody && pluginSourceCustodyV1Equal(profile.sourceCustody, item.profileSourceCustody)
+            : profile.sourceCustody === null)) : undefined;
 }
 
 /** The Machine can't run this reviewer's chosen Profile. The start settles it alone, so it never holds back the others. */
 export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInventory | undefined, reviewer: ReviewReviewerSelectionInputV1): boolean {
     return inventory !== undefined && reviewer.kind === 'engine' && reviewer.profileId !== undefined
         && readReviewInventoryItemForReviewer(inventory, reviewer)?.enabled !== true;
-}
-
-/**
- * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
- * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a
- * roster with an unaccepted cost can't start; server admission still refuses it on its own. Only the person's own tick
- * accepts: the setting for paid automatic work speaks for starts nobody is at, and the Machine reads it there.
- */
-export function readReviewLauncherCostConsents(
-    input: Record<string, unknown>,
-    choices: readonly ExecutionRunLauncherBackendChoice[],
-    inventory?: ReviewEngineInventory,
-) {
-    return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
-        if (reviewer.kind !== 'engine') return [];
-        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
-        const consent = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem)?.costConsent;
-        if (!choice || !consent) return [];
-        return [{ stepIndex, reviewerIndex, choice, consent, accepted: reviewer.options?.[consent.optionKey] === true }];
-    }));
 }
 
 export function decideReviewLauncherChoiceWrites(choice: ExecutionRunLauncherBackendChoice, role?: RoleRailItem) {
@@ -172,7 +189,7 @@ export function readReviewLauncherFileChangers(
 ): string | null {
     const agents = new Set(readReviewLauncherSteps(input).flatMap(step => step.reviewers).flatMap(reviewer => {
         if (reviewer.kind !== 'engine') return [];
-        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        const choice = readReviewLauncherChoiceForEngine(choices, reviewer.engineId);
         const role = roles.find(item => item.roleId === (reviewer.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')));
         return choice?.agentCatalogEntry?.capabilities && decideReviewLauncherChoiceWrites(choice, role) === 'may_change_files' ? [choice.title] : [];
     }));
@@ -193,14 +210,45 @@ export function updateReviewLauncherStepInput(input: Record<string, unknown>, st
     return { ...input, steps: next, reviewers: next[0]?.reviewers ?? [] };
 }
 
+/** Run QA: testers alone, with no reviewer before them. */
+export function reviewLauncherRunsOnlyTryIt(input: Record<string, unknown>): boolean {
+    return readReviewLauncherSteps(input).every(isReviewTryItStep);
+}
+
+/** Some tester would start with no address to open. */
+export function reviewLauncherNeedsTryItApp(input: Record<string, unknown>, shownAppUrl: string | null): boolean {
+    return readReviewLauncherSteps(input).some(step => isReviewTryItStep(step) && step.reviewers.length > 0
+        && !step.tryIt.app && shownAppUrl === null);
+}
+
+/** The app the sheet names by itself becomes the start's own, so what starts (or is saved) is what was shown. */
+export function settleReviewLauncherTryItApp(input: Record<string, unknown>, shownAppUrl: string | null): Record<string, unknown> {
+    if (!shownAppUrl || !readReviewLauncherSteps(input).some(isReviewTryItStep)) return input;
+    return { ...input, steps: readReviewLauncherSteps(input).map(step => isReviewTryItStep(step)
+        ? { ...step, tryIt: { app: { url: shownAppUrl }, ...step.tryIt } } : step) };
+}
+
+/** People are asked once; only a reviewer that works by itself can read each fix again. */
+export function canReviewLauncherImprove(input: Record<string, unknown>): boolean {
+    return readReviewLauncherSteps(input).some(step => !isReviewTryItStep(step) && step.reviewers.some(reviewer => reviewer.kind !== 'person'));
+}
+
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
 ): Record<string, unknown> {
-    const { steps: _steps, outputs, ...rest } = input;
-    const steps = readReviewLauncherSteps(input).map(step => ({ ...step, instructions: step.instructions.trim() || instructions }));
-    return { ...rest, ...(Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
-        reviewers: steps[0]?.reviewers ?? [],
-        ...(steps.length > 1 ? { steps } : {}),
+    const { steps: _steps, outputs, then, ...rest } = input;
+    const steps = readReviewLauncherSteps(input).flatMap((step): ReviewDraftStep[] => {
+        if (!isReviewTryItStep(step)) return [{ ...step, instructions: step.instructions.trim() || instructions }];
+        const tried = compileReviewTryItStep(step, { appUrl: null, instructions });
+        return tried ? [tried] : [];
+    });
+    // Run QA asks neither what follows the findings nor for a walkthrough, so neither is sent.
+    const reviews = !reviewLauncherRunsOnlyTryIt(input);
+    return { ...rest, ...(reviews && then !== undefined ? { then: then === 'improve' && !canReviewLauncherImprove(input) ? 'report' : then } : {}),
+        ...(reviews && Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
+        // Only a step has targets; the start's own roster names the same people without them.
+        reviewers: (steps[0]?.reviewers ?? []).map(withoutReviewTesterTargets),
+        ...(steps.length > 1 || steps.some(isReviewTryItStep) ? { steps } : {}),
         ...(sourceSession && steps.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person'
             && reviewer.includeSessionTranscript === true)) ? { sourceSession } : {}),
     };

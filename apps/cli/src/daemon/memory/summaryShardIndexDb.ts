@@ -4,6 +4,7 @@ import {
   protectSqliteDatabaseFilesSync,
   resolveSqliteSupportedValueBatchSize,
   type SqliteDatabaseSync,
+  isSqliteSchemaBehindSync,
 } from '../persistence/sqliteSync';
 import {
   createMemoryIndexQueueDb,
@@ -261,6 +262,9 @@ function ensureSchema(db: SqliteDatabaseSync): void {
   rebuildSummaryFts(db);
   db.exec(`PRAGMA user_version=${SUMMARY_INDEX_SCHEMA_VERSION}`);
 }
+
+export const isSummaryShardIndexBehind = (dbPath: string): boolean =>
+  isSqliteSchemaBehindSync(dbPath, SUMMARY_INDEX_SCHEMA_VERSION);
 
 /** The daemon never creates, migrates, or changes permissions on the writer's database. */
 export function openSummaryShardIndexReader(args: Readonly<{ dbPath: string }>): SummaryShardIndexReader {

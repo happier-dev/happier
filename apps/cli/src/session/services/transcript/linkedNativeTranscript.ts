@@ -31,7 +31,10 @@ export function createLinkedNativeTranscriptReader(params: Readonly<{
             const code = readMachineRequestReachabilityFailureCodeV1(error);
             if (!code) throw error;
             throw createActionExecuteFailureError({
-                ok: false, errorCode: code, error: 'The computer that keeps this conversation is offline.',
+                ok: false, errorCode: code,
+                error: code === 'machine_offline'
+                    ? 'The computer that keeps this conversation is offline.'
+                    : 'The computer that keeps this conversation could not be reached.',
             });
         }
     };

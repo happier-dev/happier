@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute } from 'node:path';
 
 import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
+import { isExecutableFileAsync, resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
@@ -75,6 +75,12 @@ function createAbortError(): PluginError {
     });
 }
 
+function assertNotAborted(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) {
+        throw createAbortError();
+    }
+}
+
 function createDeniedSystemToolError(params: Readonly<{
     definition: PluginExecSystemToolDefinition;
     executablePath: string;
@@ -95,15 +101,6 @@ function createDeniedSystemToolError(params: Readonly<{
             },
         })]),
     });
-}
-
-async function isExecutableFile(path: string): Promise<boolean> {
-    try {
-        await access(path, constants.X_OK);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 async function isReadableJavaScriptFile(path: string): Promise<boolean> {
@@ -165,7 +162,7 @@ function normalizeLookupCandidates(
         }
     };
     const pushLookupName = (lookupName: string) => {
-        for (const candidate of resolveSystemToolLookupCandidates(lookupName, env, platform)) pushCandidate(candidate);
+        for (const candidate of resolveSystemToolLookupCandidates(lookupName, env, platform, Boolean(definition.readiness))) pushCandidate(candidate);
     };
     if (typeof request.preferredPath === 'string' && request.preferredPath.trim().length > 0) {
         pushCandidate(request.preferredPath.trim());
@@ -181,6 +178,85 @@ function normalizeLookupCandidates(
         pushLookupName(lookupName);
     }
     return candidates;
+}
+
+/** Selects readiness once and returns the launch associated with the observed executable. */
+export async function resolveReadySystemToolLaunch<T>(params: Readonly<{
+    definition: PluginExecSystemToolDefinition & { readiness: PluginExecSystemToolReadiness };
+    request: SystemToolResolveRequestV1;
+    processEnv: Readonly<Record<string, string | undefined>>;
+    platform?: NodeJS.Platform;
+    firstCandidate?: string;
+    fallbackCandidates?: readonly string[];
+    resolveRunnableLaunch(candidate: string): T | null | Promise<T | null>;
+}>): Promise<Readonly<{ path: string; launch: T }> | null> {
+    const { definition: tool, request } = params;
+    assertSystemToolSupportedOnHost(tool);
+    const platform = params.platform ?? process.platform;
+    const env = buildSystemToolLookupEnv(params.processEnv, platform);
+    const preferredPath = request.preferredPath?.trim();
+    const candidates = preferredPath ? [preferredPath] : [
+        ...(params.firstCandidate ? [params.firstCandidate] : []),
+        ...normalizeLookupCandidates(tool, request, env, platform),
+        ...(params.fallbackCandidates ?? []),
+    ];
+    const runnable = new Map<string, T>();
+    for (const candidate of new Set(candidates)) {
+        assertNotAborted(request.signal);
+        if (!isAbsolute(candidate)) continue;
+        if (isDeniedPathOnlyRuntimeName(candidate)) {
+            throw createDeniedSystemToolError({ definition: tool, executablePath: candidate });
+        }
+        const launch = await params.resolveRunnableLaunch(candidate);
+        if (launch !== null) runnable.set(candidate, launch);
+    }
+    const legacyCandidates: string[] = [];
+    for (const name of tool.readiness.legacyExecutableNames) {
+        for (const candidate of resolveSystemToolLookupCandidates(name, env, platform, true)) {
+            assertNotAborted(request.signal);
+            if (await isExecutableFileAsync(candidate, platform)) legacyCandidates.push(candidate);
+        }
+    }
+    assertNotAborted(request.signal);
+    const verdict = await resolveSystemToolReadiness({
+        toolId: request.toolId,
+        readiness: tool.readiness,
+        candidates: [...runnable.keys()],
+        explicitCandidate: Boolean(preferredPath),
+        legacyCandidates,
+        cwd: request.cwd ?? sessionWorkingDirectory(),
+        env: { ...params.processEnv },
+        signal: request.signal,
+    });
+    assertNotAborted(request.signal);
+    if (verdict.kind === 'selected') {
+        return { path: verdict.executablePath, launch: runnable.get(verdict.executablePath)! };
+    }
+    if (verdict.kind === 'legacy') {
+        throw new PluginError({
+            code: 'plugin_exec_system_tool_legacy',
+            message: `${tool.displayName}: ${tool.readiness.legacyGuidance} Legacy runtime detected at ${verdict.observedPath}`,
+            diagnostics: projectSystemToolDiagnostics([createLegacySystemToolDiagnostic({
+                toolId: tool.toolId,
+                displayName: tool.displayName,
+                observedPath: verdict.observedPath,
+                guidance: tool.readiness.legacyGuidance,
+            })]),
+        });
+    }
+    if (verdict.kind === 'unidentified') {
+        throw new PluginError({
+            code: 'plugin_exec_system_tool_unidentified',
+            message: `${tool.displayName}: ${tool.readiness.unidentifiedGuidance} ACP initialize could not identify the runtime at ${verdict.observedPath}`,
+            diagnostics: projectSystemToolDiagnostics([createUnidentifiedSystemToolDiagnostic({
+                toolId: tool.toolId,
+                displayName: tool.displayName,
+                observedPath: verdict.observedPath,
+                guidance: tool.readiness.unidentifiedGuidance,
+            })]),
+        });
+    }
+    return null;
 }
 
 function classifySource(
@@ -321,16 +397,31 @@ function projectSystemToolGrant(params: SystemToolGrantProjectionInput): SystemT
     });
 }
 
+export function createUnavailableSystemToolError(
+    definition: PluginExecSystemToolDefinition,
+    request: SystemToolResolveRequestV1,
+): PluginError {
+    assertNotAborted(request.signal);
+    assertSystemToolSupportedOnHost(definition);
+    const diagnostic = createMissingSystemToolDiagnostic({
+        toolId: definition.toolId,
+        displayName: definition.displayName,
+        executablePath: request.preferredPath ?? definition.executablePath,
+        lookupNames: definition.lookupNames,
+    });
+    return new PluginError({
+        code: 'plugin_exec_system_tool_unavailable',
+        message: definition.readiness?.unidentifiedGuidance
+            ?? `${definition.displayName} isn’t available on this Machine. Install it there and make sure the daemon finds it on its PATH.`,
+        details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
+        diagnostics: projectSystemToolDiagnostics([diagnostic]),
+    });
+}
+
 export function createPluginExecSystemToolResolver(params: CreatePluginExecSystemToolResolverParams) {
     const definitions = new Map<string, PluginExecSystemToolDefinition>();
     for (const definition of params.definitions ?? []) {
         definitions.set(definition.toolId, definition);
-    }
-
-    function assertNotAborted(signal: AbortSignal | undefined): void {
-        if (signal?.aborted) {
-            throw createAbortError();
-        }
     }
 
     return Object.freeze({
@@ -356,7 +447,6 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
 
             const lookupPlatform = params.platform ?? process.platform;
             const processEnv = params.baseEnv ?? sessionProcessEnvironment();
-            const env = buildSystemToolLookupEnv(processEnv, lookupPlatform);
             const invalidPreferredPath = typeof request.preferredPath === 'string'
                 && request.preferredPath.trim().length > 0
                 && !isAbsolute(request.preferredPath.trim());
@@ -377,20 +467,13 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                 });
             }
             validatePreferredCommand(definition, request);
-            const candidates = normalizeLookupCandidates(
-                definition,
-                request,
-                env,
-                lookupPlatform,
-            );
-
             async function resolveRunnableLaunch(candidate: string) {
                 const isCanonicalReadableJavaScriptPath = (
                     params.preferredPathAccess === 'readable-javascript'
                     && request.preferredPath?.trim() === candidate
                     && await isReadableJavaScriptFile(candidate)
                 );
-                if (!(await isExecutableFile(candidate) || isCanonicalReadableJavaScriptPath)) {
+                if (!(await isExecutableFileAsync(candidate, params.platform) || isCanonicalReadableJavaScriptPath)) {
                     return null;
                 }
                 return isCanonicalReadableJavaScriptPath
@@ -413,125 +496,35 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                     executablePath: candidate, launch, registerGrant: params.registerGrant, now: params.now });
             }
 
-            /**
-             * Capability-based selection for tools that declare a readiness
-             * probe. Runnable candidates are classified by observed command
-             * behavior (ACP fingerprint plus command surface), never by version
-             * output. Superseded executable names only inform the legacy
-             * diagnostic; they are never granted or launched.
-             */
-            async function resolveWithReadiness(
-                readiness: PluginExecSystemToolReadiness,
-            ): Promise<SystemToolLaunchGrantV1 | null> {
-                const preferredTrim = typeof request.preferredPath === 'string'
-                    ? request.preferredPath.trim()
-                    : '';
-                const explicit = preferredTrim.length > 0;
-                const scoped = explicit ? [preferredTrim] : candidates;
-                const runnable: string[] = [];
-                for (const candidate of scoped) {
+            if (tool.readiness) {
+                const selected = await resolveReadySystemToolLaunch({
+                    definition: { ...tool, readiness: tool.readiness }, request, processEnv,
+                    platform: lookupPlatform, resolveRunnableLaunch,
+                });
+                if (selected) return issueGrant(selected.path, selected.launch);
+            } else {
+                const env = buildSystemToolLookupEnv(processEnv, lookupPlatform);
+                for (const candidate of normalizeLookupCandidates(tool, request, env, lookupPlatform)) {
                     assertNotAborted(request.signal);
                     if (!isAbsolute(candidate)) {
                         continue;
                     }
                     if (isDeniedPathOnlyRuntimeName(candidate)) {
                         throw createDeniedSystemToolError({
-                            definition: tool,
+                            definition,
                             executablePath: candidate,
                         });
                     }
-                    if (await resolveRunnableLaunch(candidate)) {
-                        runnable.push(candidate);
-                    }
-                }
-                const runnableLegacy: string[] = [];
-                for (const name of readiness.legacyExecutableNames) {
                     assertNotAborted(request.signal);
-                    for (const candidate of resolveSystemToolLookupCandidates(name, env, lookupPlatform)) {
-                        if (await resolveRunnableLaunch(candidate)) runnableLegacy.push(candidate);
+                    const launch = await resolveRunnableLaunch(candidate);
+                    if (!launch) {
+                        continue;
                     }
+                    return issueGrant(candidate, launch);
                 }
-                assertNotAborted(request.signal);
-                const verdict = await resolveSystemToolReadiness({
-                    toolId: request.toolId,
-                    readiness,
-                    candidates: runnable,
-                    explicitCandidate: explicit,
-                    legacyCandidates: runnableLegacy,
-                    cwd: request.cwd ?? sessionWorkingDirectory(),
-                    env: { ...processEnv },
-                    signal: request.signal,
-                });
-                assertNotAborted(request.signal);
-                if (verdict.kind === 'selected') {
-                    const launch = await resolveRunnableLaunch(verdict.executablePath);
-                    if (launch) return issueGrant(verdict.executablePath, launch);
-                    return null;
-                }
-                if (verdict.kind === 'legacy') {
-                    throw new PluginError({
-                        code: 'plugin_exec_system_tool_legacy',
-                        message: `${tool.displayName}: legacy runtime detected at ${verdict.observedPath}. ${readiness.legacyGuidance}`,
-                        diagnostics: projectSystemToolDiagnostics([createLegacySystemToolDiagnostic({
-                            toolId: tool.toolId,
-                            displayName: tool.displayName,
-                            observedPath: verdict.observedPath,
-                            guidance: readiness.legacyGuidance,
-                        })]),
-                    });
-                }
-                if (verdict.kind === 'unidentified') {
-                    throw new PluginError({
-                        code: 'plugin_exec_system_tool_unidentified',
-                        message: `${tool.displayName}: could not identify the runtime at ${verdict.observedPath} through an ACP initialize probe. ${readiness.unidentifiedGuidance}`,
-                        diagnostics: projectSystemToolDiagnostics([createUnidentifiedSystemToolDiagnostic({
-                            toolId: tool.toolId,
-                            displayName: tool.displayName,
-                            observedPath: verdict.observedPath,
-                            guidance: readiness.unidentifiedGuidance,
-                        })]),
-                    });
-                }
-                return null;
             }
 
-            if (tool.readiness) {
-                const granted = await resolveWithReadiness(tool.readiness);
-                if (granted) return granted;
-            }
-
-            for (const candidate of candidates) {
-                assertNotAborted(request.signal);
-                if (!isAbsolute(candidate)) {
-                    continue;
-                }
-                if (isDeniedPathOnlyRuntimeName(candidate)) {
-                    throw createDeniedSystemToolError({
-                        definition,
-                        executablePath: candidate,
-                    });
-                }
-                assertNotAborted(request.signal);
-                const launch = await resolveRunnableLaunch(candidate);
-                if (!launch) {
-                    continue;
-                }
-                return issueGrant(candidate, launch);
-            }
-
-            assertNotAborted(request.signal);
-            const diagnostic = createMissingSystemToolDiagnostic({
-                toolId: definition.toolId,
-                displayName: definition.displayName,
-                executablePath: request.preferredPath ?? definition.executablePath,
-                lookupNames: definition.lookupNames,
-            });
-            throw new PluginError({
-                code: 'plugin_exec_system_tool_unavailable',
-                message: `System tool '${definition.toolId}' is unavailable. Install it on this Machine and make it executable on the daemon PATH.`,
-                details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
-                diagnostics: projectSystemToolDiagnostics([diagnostic]),
-            });
+            throw createUnavailableSystemToolError(definition, request);
         },
     });
 }

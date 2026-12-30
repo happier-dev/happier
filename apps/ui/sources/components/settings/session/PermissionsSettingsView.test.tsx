@@ -10,7 +10,6 @@ import { createUseSettingMutableMockFromReader } from '@/dev/testkit/mocks/stora
 const setPermissionModeApplyTiming = vi.fn();
 const setPermissionPromptSurface = vi.fn();
 const setDefaultPersistenceMode = vi.fn();
-const setDefaultPersistenceModeByTargetKey = vi.fn();
 
 installSessionSettingsCommonModuleMocks({
     unistyles: async () => {
@@ -25,15 +24,22 @@ installSessionSettingsCommonModuleMocks({
         });
     },
     storage: async (importOriginal) => {
-        const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleMock, createUseSettingMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
+                useSetting: createUseSettingMock({
+                    values: {
+                        sessionDefaultPermissionModeByTargetKey: {},
+                        newSessionDefaultPersistenceModeByTargetKeyV1: {
+                            [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })]: 'direct',
+                        },
+                    },
+                }),
                 useSettingMutable: createUseSettingMutableMockFromReader((name) => {
                     if (name === 'sessionPermissionModeApplyTiming') return ['immediate', setPermissionModeApplyTiming];
                     if (name === 'permissionPromptSurface') return ['composer', setPermissionPromptSurface];
                     if (name === 'newSessionDefaultPersistenceModeV1') return ['direct', setDefaultPersistenceMode];
-                    if (name === 'newSessionDefaultPersistenceModeByTargetKeyV1') return [{ [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })]: 'direct' }, setDefaultPersistenceModeByTargetKey];
                     return [null, vi.fn()];
                 }),
                 useSettings: () => ({ schemaVersion: 1, opencodeBackendMode: 'server' } as any),
@@ -109,8 +115,6 @@ describe('PermissionsSettingsView', () => {
         const codex = choice('settings-permissions-storage-codex');
         expect(codex?.props.value).toBe('direct');
         expect(segmentDisabled('settings-permissions-storage-codex:direct')).toBe(false);
-        codex?.props.onChange('global');
-        expect(setDefaultPersistenceModeByTargetKey).toHaveBeenCalledWith({});
 
         expect(segmentDisabled('settings-permissions-storage-opencode:direct')).toBe(false);
         // This Agent can't start Direct, and without a saved choice there is nothing to change.

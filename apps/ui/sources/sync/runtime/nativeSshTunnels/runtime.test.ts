@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { NativeSshModule } from '@happier-dev/ssh-native';
+import type { NativeSshHostKeyPromptEvent, NativeSshHostKeyVerification, NativeSshModule } from '@happier-dev/ssh-native';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -89,6 +89,92 @@ describe('app native SSH tunnel runtime', () => {
             await runtime.releaseTunnel(lease.leaseId);
             expect(notifications).toHaveBeenCalledTimes(4);
         } finally { stop(); await runtime.dispose(); fetch.mockRestore(); }
+    });
+
+    it('reuses remembered host keys and remembers only an accepted replacement', async () => {
+        const owner = await import('./runtime');
+        const { getRemoteHostTrustedHostKeyStore } = await import('@/sync/domains/remoteHosts/hostKeys/trustedHostKeyStore');
+        const store = getRemoteHostTrustedHostKeyStore();
+        const request = createRequest();
+        const lookup = { host: '10.0.0.5', port: 22, algorithm: 'ssh-ed25519' };
+        const oldFingerprint = 'SHA256:old-fixture';
+        const newFingerprint = 'SHA256:new-fixture';
+        let fingerprint = oldFingerprint;
+        let listener: ((event: NativeSshHostKeyPromptEvent) => void) | null = null;
+        let response = createDeferred<NativeSshHostKeyVerification>();
+        nativeModule = {
+            getAvailability: () => ({ available: true, platform: 'android', engine: 'russh', moduleVersion: '0.0.0',
+                supportsLoopbackTunnel: true, supportsPersistentHostKeyStorage: false }),
+            exec: vi.fn(),
+            cancelRequest: vi.fn(async () => undefined),
+            addListener(eventName, callback) {
+                if (eventName === 'hostKeyPrompt') listener = callback;
+                return { remove() { listener = null; } };
+            },
+            async respondToHostKeyPrompt(_promptId, answer) { response.resolve(answer); },
+            async startLoopbackTunnel(input) {
+                const prompt = listener;
+                if (!prompt) throw new Error('Missing host-key listener');
+                response = createDeferred<NativeSshHostKeyVerification>();
+                prompt({ ...lookup, requestId: input.requestId, promptId: 'host-key-fixture',
+                    fingerprintSha256: fingerprint, status: 'unknown' });
+                const answer = await response.promise;
+                if (answer.decision !== 'accept-once' || answer.fingerprintSha256 !== fingerprint) {
+                    throw new Error('Host key declined by fixture');
+                }
+                return { nativeTunnelId: 'trusted-native', localPort: 49152 };
+            },
+            stopLoopbackTunnel: vi.fn(async () => undefined),
+        };
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+        let accept = true;
+        const prompt = vi.fn(async (event: NativeSshHostKeyPromptEvent): Promise<NativeSshHostKeyVerification> =>
+            accept ? { decision: 'accept-once', fingerprintSha256: event.fingerprintSha256 }
+                : { decision: 'reject', reason: 'Declined in test' });
+        await owner.disposeNativeSshTunnelRuntime();
+        store.clear();
+        try {
+            owner.setNativeSshTunnelHostKeyPromptResolver(prompt);
+            store.trust({ ...lookup, fingerprintSha256: oldFingerprint, nowMs: 1 });
+            const runtime = owner.getNativeSshTunnelRuntime();
+            const connect = async () => {
+                owner.setNativeSshTunnelCredentialResolution(request.credentialsRef, { auth: { username: 'dev', password: 'fixture' } });
+                const lease = await runtime.ensureTunnel(request);
+                await runtime.releaseTunnel(lease.leaseId);
+            };
+
+            await connect();
+            expect.soft(prompt).not.toHaveBeenCalled();
+            expect.soft(store.get(lookup)?.lastSeenAtMs).toBeGreaterThan(1);
+
+            fingerprint = newFingerprint;
+            accept = false;
+            await expect(connect()).rejects.toThrow();
+            expect.soft(prompt.mock.lastCall?.[0]).toMatchObject({
+                status: 'changed', fingerprintSha256: newFingerprint, existingFingerprintSha256: oldFingerprint,
+            });
+            expect.soft(store.get(lookup)?.fingerprintSha256).toBe(oldFingerprint);
+
+            accept = true;
+            await connect();
+            expect.soft(store.get(lookup)?.fingerprintSha256).toBe(newFingerprint);
+            prompt.mockClear();
+            await connect();
+            expect.soft(prompt).not.toHaveBeenCalled();
+
+            store.clear();
+            prompt.mockClear();
+            await connect();
+            await connect();
+            expect.soft(prompt.mock.calls.map(([event]) => event.status)).toEqual(['unknown', 'unknown']);
+            expect.soft(store.get(lookup)).toBeNull();
+        } finally {
+            store.clear();
+            owner.setNativeSshTunnelHostKeyPromptResolver(null);
+            await owner.disposeNativeSshTunnelRuntime();
+            nativeModule = null;
+            fetch.mockRestore();
+        }
     });
 
     it('withdraws pending native acceptance on Account retirement while the incumbent subscriber follows the next Account', async () => {
@@ -307,6 +393,7 @@ describe('app native SSH tunnel runtime', () => {
         let releaseCalls = 0;
         const lease = createLease();
         const supervisor: NativeSshTunnelSupervisor = {
+            retireTunnel: vi.fn(async () => undefined),
             ensureTunnel: vi.fn(async () => lease),
             listTunnels: vi.fn(() => ({
                 leases: releaseCalls < 2 ? [lease] : [],
@@ -380,6 +467,7 @@ describe('app native SSH tunnel runtime', () => {
         expect(loaded).not.toBeNull();
 
         const supervisor: NativeSshTunnelSupervisor = {
+            retireTunnel: vi.fn(async () => undefined),
             ensureTunnel: vi.fn(async () => {
                 throw new Error('native_ssh_tunnel_probe_failed');
             }),
@@ -410,6 +498,7 @@ describe('app native SSH tunnel runtime', () => {
 
         const lease = createLease();
         const supervisor: NativeSshTunnelSupervisor = {
+            retireTunnel: vi.fn(async () => undefined),
             ensureTunnel: vi.fn(async () => lease),
             listTunnels: vi.fn(() => ({ leases: [lease], platformLimitations: [] })),
             releaseTunnel: vi.fn(async () => {

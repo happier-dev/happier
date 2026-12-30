@@ -40,7 +40,7 @@ export async function readExternalBrokerOperationKeyInTx(tx: Tx, keyId: string) 
             } },
         },
     });
-    if (!key) return null;
+    if (!key || key.resource.teamId === null) return null;
     return {
         keyId: key.id,
         resourceId: key.resourceId,

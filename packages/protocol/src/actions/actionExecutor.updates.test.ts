@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
-import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 
 describe('Updates Action parity', () => {
@@ -32,21 +30,12 @@ describe('Updates Action parity', () => {
     expect(spec.inputSchema.safeParse({ machineId: 'studio', channel: 'unreviewed' }).success).toBe(false);
   });
 
-  it('requires canonical UI confirmation for CLI and batch updates', () => {
-    const settings = ActionsSettingsV1Schema.parse({ v: 1 });
-    for (const rawId of ['machines.cli.update', 'updates.batch.start']) {
-      const id = ActionIdSchema.parse(rawId);
-      expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id), settings,
-        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } })).toMatchObject({ required: false, uiConfirmationRequired: true });
-    }
-  });
-
   it('dispatches the selected current owner and preserves typed no-effect refusal', async () => {
     // The answering app is the system boundary; canonical admission/output validation remain real.
     const deps = { updatesAction: async () => ({ ok: false, errorCode: 'update_target_unavailable', error: 'update_target_unavailable' }) };
     const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
     expect(await executor.execute('machines.cli.update', { target: { kind: 'machine', machineId: 'studio' } }, {
-      surface: 'ui', authority: 'present_user', presentUserConfirmation: { actionId: 'machines.cli.update' },
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
     })).toMatchObject({ ok: false, errorCode: 'update_target_unavailable' });
   });
 

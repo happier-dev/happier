@@ -224,6 +224,8 @@ export type HappierWorkRowShellProps = Readonly<{
    * state (the selected fill shows the set), rather than as the item open beside the list.
    */
   checked?: boolean;
+  /** The host draws the selected fill around more than this row (a request under it), so the row draws none. */
+  hostFill?: boolean;
   onPress: HappierPressableProps['onPress'];
   onLongPress?: HappierPressableProps['onLongPress'];
   /** A selection owner's keys on the row (Space, Shift+Arrow, Escape); see `HappierPressable`. */
@@ -272,6 +274,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   // A page row is selected as a whole, its own control included (lab `inbox-I1`): the fill spans the
   // row edge to edge under the sheet's hairlines, rather than stopping at the control.
   const rowSelected = page && selected;
+  const fill = selected && !props.hostFill;
   const rowPadding = (page ? PAGE_ROW_PADDING_PX : HAPPIER_WORK_PANE_METRICS.rowPaddingPx) + HAPPIER_WORK_PANE_METRICS.rowRingPx;
   const markSpan = page ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx
     : inline ? INLINE_MARK_PX + INLINE_MARK_GAP_PX : MARK_SIZE_PX + MARK_TEXT_GAP_PX;
@@ -318,7 +321,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   ) : null;
   return (
     <View onLayout={onRowLayout} style={[level > 0 ? { paddingLeft: level * LEVEL_INDENT_PX } : null,
-      rowSelected ? { backgroundColor: theme.colors.selected, borderRadius: ROW_STYLE.borderRadius } : null]}>
+      rowSelected && fill ? { backgroundColor: theme.colors.selected, borderRadius: ROW_STYLE.borderRadius } : null]}>
       <View style={hasTrailing && !stacked ? (page ? PAGE_TRAILING_ACCESSORY_ROW_STYLE : TRAILING_ACCESSORY_ROW_STYLE) : null}>
         <HappierPressable
           testID={props.testID}
@@ -344,7 +347,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
             hasTrailing && !stacked ? { flex: 1, minWidth: 0 } : null,
             // The open row already carries its fill; the hover paint would cover it.
             hovered && !rowSelected ? { backgroundColor: theme.colors.hover } : null,
-            selected && !rowSelected ? { backgroundColor: theme.colors.selected } : null,
+            fill && !rowSelected ? { backgroundColor: theme.colors.selected } : null,
             happierFocusRingStyle({ visible: focused, color: theme.colors.focus }),
             { opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1 },
           ]}
@@ -399,14 +402,21 @@ export type HappierWorkSummaryProps = Readonly<{
    * for the line, they truncate before it does, like a title's tail.
    */
   factsTail?: ReactNode;
-  /** Who it involves, one muted line under the facts ("Ana asked you"); its avatar leads it. */
-  byline?: Readonly<{ text: string; leading?: ReactNode }> | null;
+  /**
+   * Who it involves, one muted line under the facts ("Ana asked you"); its avatar leads it. `asFacts`: the
+   * line is what goes on, with the marks of who is on it, in the ink of the facts it stands in for.
+   */
+  byline?: Readonly<{ text: string; leading?: ReactNode; asFacts?: boolean }> | null;
+  /** Nobody has begun it: its title steps back behind the rows that move. */
+  quiet?: boolean;
   /** A short date at the trailing edge ("2h"); omitted while live. */
   trailingTime?: ReactNode;
   /** Something here has not been seen yet: the title reads strong (a Session row's unread weight) without an amber dot. */
   unread?: boolean;
   /** The owner's state word at the trailing edge: the row then says where the work stands once. */
   trailingState?: Readonly<{ word: string; tone: HappierWorkStatusTone }> | null;
+  /** The host's own status mark on the title line, in the column the time and the state word end in. */
+  trailingMark?: ReactNode;
   accessibilityLabel: string;
   accessibilityLiveRegion?: 'none' | 'polite' | 'assertive';
   /** Prefix for this instance's test ids. */
@@ -424,6 +434,8 @@ export type HappierWorkSummaryProps = Readonly<{
    * second line rather than cut the words that tell it from its siblings (lab `phone-P4`).
    */
   titleLines?: 1 | 2;
+  /** Let the facts wrap when they explain what a person can still do; their tail then takes its own line beneath them. */
+  wrapFacts?: boolean;
   /** Omitted inside a mounted plugin surface: the environment's theme. */
   theme?: HappierWorkTheme;
   /** Omitted inside a mounted plugin surface: the environment's text. */
@@ -445,7 +457,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const titleTailStart = props.titleTailStart ?? 0;
   const titleHead = titleTailStart > 0 ? props.title.slice(0, titleTailStart).trimEnd() : '';
   const titleTail = titleHead.length > 0 ? props.title.slice(titleTailStart) : '';
-  const titleColor = { color: theme.colors.text };
+  const titleColor = { color: props.quiet === true ? theme.colors.secondaryText : theme.colors.text };
   const density = props.density ?? 'pane';
   const roles = TEXT_ROLES[density];
   const attentionMark = props.attentionMark !== false;
@@ -454,6 +466,8 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const titleLines = stacked ? undefined : props.titleLines ?? 1;
   const hasFacts = renderableHappierFacts(props.facts).length > 0;
   const hasTail = renderableHappierFacts([props.factsTail]).length > 0;
+  // Beside a wrapped paragraph a tail would float at its first line.
+  const tailBeneath = props.wrapFacts === true && hasFacts && hasTail;
 
   if (density === 'inline') {
     // One line: the mark stands plain, the title stays whole, its facts follow and give way first, and the
@@ -557,12 +571,12 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
         )}
       >
         {hasFacts || hasTail ? (
-          <View style={FACTS_ROW_STYLE}>
+          <View style={tailBeneath ? null : FACTS_ROW_STYLE}>
             {hasFacts ? (
               <HappierFactLine
                 role={roles.line}
                 testID={testID ? `${testID}:facts` : undefined}
-                numberOfLines={1}
+                numberOfLines={props.wrapFacts ? undefined : 1}
                 style={[FACTS_HEAD_STYLE, { color: theme.colors.secondaryText }]}
                 facts={props.facts}
                 theme={theme}
@@ -571,7 +585,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
             ) : null}
             {hasTail ? (
               <Text role={roles.line} style={[FACTS_TAIL_STYLE, { color: theme.colors.mutedText }]}>
-                {hasFacts ? FACT_SEPARATOR : ''}{props.factsTail}
+                {hasFacts && !tailBeneath ? FACT_SEPARATOR : ''}{props.factsTail}
               </Text>
             ) : null}
           </View>
@@ -579,7 +593,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
         {props.byline ? (
           <View style={BYLINE_STYLE} testID={testID ? `${testID}:byline` : undefined}>
             {props.byline.leading ?? null}
-            <Text role={roles.line} numberOfLines={1} style={[BYLINE_TEXT_STYLE, { color: theme.colors.mutedText }]}>{props.byline.text}</Text>
+            <Text role={roles.line} numberOfLines={1} style={[BYLINE_TEXT_STYLE, { color: props.byline.asFacts === true ? theme.colors.secondaryText : theme.colors.mutedText }]}>{props.byline.text}</Text>
           </View>
         ) : null}
       </HappierCollectionRowMain>
@@ -599,6 +613,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
           {trailingState.word}
         </HappierWorkStatusWord>
       ) : null}
+      {props.trailingMark}
     </View>
   );
 });

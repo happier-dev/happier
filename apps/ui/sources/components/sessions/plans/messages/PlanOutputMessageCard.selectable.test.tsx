@@ -1,13 +1,18 @@
 import renderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { collectHostText, createDeferred, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import type { KvItem } from '@/sync/api/account/apiKv';
 import { installSessionMessageCardCommonModuleMocks } from '@/components/sessions/sessionMessageCardTestHelpers';
 import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabelColoursV1';
+import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
 
@@ -24,7 +29,7 @@ installSessionMessageCardCommonModuleMocks({
         return createTextModuleMock({
             translate: (key: string, _vars?: any) => {
                 if (key === 'session.planOutput.title') return 'Plan';
-                if (key === 'session.planOutput.adoptPlan') return 'Adopt plan';
+                if (key === 'session.planOutput.startWork') return 'Start work';
                 if (key === 'session.planOutput.sending') return 'Sending';
                 if (key === 'session.planOutput.recommendedBackend') return 'Recommended backend';
                 if (key === 'session.planOutput.risks') return 'Risks';
@@ -78,10 +83,73 @@ describe('PlanOutputMessageCard (selection)', () => {
     ] }]])));
     expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['needle']);
     expect(screen.findAllHostsByTestId('find-match-all')).toHaveLength(0);
-    expect(screen.getTextContent()).toContain('Adopt plan');
+    expect(screen.getTextContent()).toContain('Start work');
     await act(() => store.clear());
     expect(screen.findAllHostsByTestId('find-match-current')).toHaveLength(0);
     expect(screen.getTextContent()).toContain('needle summary');
+  });
+
+  it('reopens the Session Goal and its previous assessment in the Plan card', async () => {
+    await loadSyncSingletonForTests();
+    const serverUrl = 'https://plan-goal.test';
+    const serverId = await homes.addHome({ name: 'Goal Home', serverUrl, accountId: 'owner', currentAccount: true });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!credentials) throw new Error('Home credentials unavailable');
+    await restoreConnectionToActiveServer(credentials);
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1,
+      writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const condition = { id: 'health', name: 'Current service suite', kind: 'qualitative', words: 'Every service responds',
+      caseIds: ['alpha', 'beta'], mustStay: false, proof: 'self' } satisfies WorkflowGoalConditionV1;
+    const metadata = mergeSessionWorkStateMetadataV1({
+      metadata: createSessionFixture().metadata,
+      nextOwned: { v: 1, backendId: 'native', updatedAt: 1, items: [
+        { id: 'goal:health', kind: 'goal', origin: 'happier', title: 'Restore service', status: 'active', updatedAt: 1, conditions: [condition] },
+      ] },
+    });
+    const { readSessionWorkStateV1FromMetadata } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateV1');
+    const revision = readSessionWorkStateV1FromMetadata(metadata)?.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const checked = writeSessionGoalCheckAnswersV1(metadata, { goalId: 'goal:health', revision, answers: [withCheckedCondition({
+      conditionId: condition.id, revision, invocation: { runId: 'old-run', invocationRecordId: 'check', invocationAttempt: '1' },
+      verdict: 'not_known', coverage: { passed: 1, checked: 1, total: 2 },
+    }, condition)] }, 2);
+    if (!checked.ok) throw new Error(checked.errorCode);
+    const changed = writeSessionGoalConditionFieldsV1(checked.metadata, {
+      conditions: [{ ...condition, caseIds: ['alpha'] }], expectedRevision: revision, conditionChangeReason: 'Beta was retired.',
+    }, 3);
+    if (!changed.ok) throw new Error(changed.errorCode);
+    storage.getState().applySessions([createSessionFixture({
+      id: 'session-with-goal', serverId, metadata: { ...createSessionFixture().metadata!, ...changed.metadata },
+    })]);
+    const payload: PlanOutputV1 = {
+      runRef: { runId: 'plan-run', callId: 'plan-call', backendId: 'opencode' }, generatedAtMs: 4,
+      summary: 'Service plan', sections: [], checks: [{ name: 'Competing plan-only check' }],
+    };
+    const screen = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="session-with-goal" serverId={serverId} presentation="page" canSendMessages />);
+    expect(screen.getTextContent()).toContain('Current service suite');
+    expect(screen.getTextContent()).not.toContain('Competing plan-only check');
+    expect(screen.getTextContent()).not.toContain('Beta was retired.');
+    await pressTestInstanceAsync(screen.findByTestId('plan-goal-conditions-past')!);
+    expect(screen.getTextContent()).toContain('Beta was retired.');
+
+    // A Goal of only a sentence has nothing to check: the plan says how we'll know.
+    const sentence = mergeSessionWorkStateMetadataV1({ metadata: createSessionFixture().metadata, nextOwned: { v: 1, backendId: 'native', updatedAt: 1, items: [
+      { id: 'goal:only', kind: 'goal', origin: 'happier', title: 'Restore service', status: 'active', updatedAt: 1 },
+    ] } });
+    storage.getState().applySessions([createSessionFixture({ id: 'session-with-sentence', serverId, metadata: { ...createSessionFixture().metadata!, ...sentence } })]);
+    const plain = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="session-with-sentence" serverId={serverId} presentation="page" canSendMessages />);
+    expect(plain.getTextContent()).toContain('Competing plan-only check');
+
+    const shared = await renderWithSessionTranscriptSource(
+      <PlanOutputMessageCard payload={payload} sessionId="session-with-goal" serverId={serverId} canSendMessages={false} />,
+      createTestSessionTranscriptSource({ sessionId: 'session-with-goal', serverId }),
+    );
+    expect(shared.getTextContent()).toContain('Competing plan-only check');
+    expect(shared.getTextContent()).not.toContain('Current service suite');
+    expect(shared.getTextContent()).not.toContain('Beta was retired.');
   });
 
   it('reads the plan\'s sentences as Markdown', async () => {
@@ -93,7 +161,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const screen = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />);
     const { MarkdownView } = await import('@/components/markdown/MarkdownView');
     expect(screen.findAllByType(MarkdownView).map((node) => node.props.markdown))
-      .toEqual(['Key it by **route**.', '**Modal:** use `useRouteKey`', 'Needs `RouteKind`', '- **one**\n- two', 'Run `resize`']);
+      .toEqual(['Key it by **route**.', 'Run `resize`', '**Modal:** use `useRouteKey`', '- **one**\n- two', 'Needs `RouteKind`']);
     expect(projectPlanOutputFindText(payload).filter((block) => block.format === 'markdown')).toHaveLength(5);
   });
 
@@ -149,7 +217,10 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.getTextContent()).not.toContain('opencode');
   });
 
-  it('sends the lead the committed Task addresses when adopting a structured plan', async () => {
+  it.each([
+    { session: 'one’s own Session', accessLevel: undefined },
+    { session: 'somebody else’s Session', accessLevel: 'edit' as const },
+  ])('saves the Tasks and tells the agent their addresses only in one’s own Session, also after leaving the plan ($session)', async ({ accessLevel }) => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://plan-adopt-tasks.test';
     const serverId = await homes.addHome({ name: 'Plan Home', serverUrl, accountId: 'owner', currentAccount: true });
@@ -159,7 +230,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
     if (!credentials) throw new Error('Home credentials unavailable');
     await restoreConnectionToActiveServer(credentials);
-    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId,
+    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, ...(accessLevel ? { accessLevel } : {}),
       metadata: { ...createSessionFixture().metadata!, approvalProfileId: 'lead-default' },
     })]);
     const leadConsent = serializeSessionApprovalConsentsBodyV1('s1', [
@@ -170,11 +241,32 @@ describe('PlanOutputMessageCard (selection)', () => {
       header: { title: 'Session consent', ...buildSessionApprovalConsentsHeaderV1('s1') },
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
     }, 'owner'));
-    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
-    homes.answer(serverId, 'POST /v1/kv', { select: input => {
-      const { mutations } = input as { mutations: { key: string; version: number; value: string }[] };
-      return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
+    const readStarted = createDeferred<void>();
+    const finishRead = createDeferred<void>();
+    const rows = new Map<string, KvItem>();
+    const kv = createAccountKvHttpFixture({ rows });
+    const answerKv = async (_input: unknown, { url, init }: { url: string; init?: RequestInit }) => {
+      const response = await kv.handleFetch(url, init);
+      if (!response) throw new Error('Expected KV route');
+      for (const key of rows.keys()) {
+        if (key === 'todo.index') continue;
+        const path = `/v1/tasks/owner/${encodeURIComponent(key.slice('todo.'.length))}`;
+        homes.answer(serverId, `GET ${path}`, { status: 404,
+          body: { statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` } });
+      }
+      return { status: response.status, body: await response.json() };
+    };
+    homes.answer(serverId, 'POST /v1/kv/bulk', { select: async (input, request) => {
+      readStarted.resolve();
+      await finishRead.promise;
+      return answerKv(input, request);
     } });
+    homes.answer(serverId, 'GET /v1/kv', { select: answerKv });
+    homes.answer(serverId, `GET /v1/kv/${TODO_LABEL_CATALOG_KEY_V1}`, { select: answerKv });
+    homes.answer(serverId, 'POST /v1/kv', { select: answerKv });
+    // This Home stores Tasks in KV and has no Task Resource routes.
+    homes.answer(serverId, 'GET /v1/tasks', { status: 404,
+      body: { statusCode: 404, error: 'Not Found', message: 'Route GET:/v1/tasks not found' } });
     const submitMessageSpy = await captureLeadMessage();
     const tasks = [
       { id: 'implement', title: 'Implement' },
@@ -195,32 +287,96 @@ describe('PlanOutputMessageCard (selection)', () => {
     );
 
     await act(async () => {
-      await pressTestInstanceAsync(screen.findByTestId('adopt-plan-button')!);
+      await pressTestInstanceAsync(screen.findByTestId('plan-card-start')!);
     });
 
+    try {
+      await waitForHomeGovernance(() => expect(homes.requests.some(request => request.path === '/v1/kv/bulk')).toBe(true));
+      await readStarted.promise;
+      await screen.update(<></>);
+    } finally {
+      finishRead.resolve();
+    }
     await waitForHomeGovernance(() => expect(submitMessageSpy).toHaveBeenCalledTimes(1));
     expect(submitMessageSpy.mock.calls[0]?.[0]).toBe('s1');
+    expect(submitMessageSpy.mock.calls[0]?.[4]).toMatchObject({ localId: 'plan-start:run_1:10' });
     const submitted = String(submitMessageSpy.mock.calls[0]?.[1] ?? '');
     const [command, body] = submitted.split('\n');
     expect(command).toBe('@happier/plan.adopt');
     const adopted = JSON.parse(body!);
-    expect(adopted).toMatchObject({ tasks, taskIds: [
-      { planTaskId: 'implement', taskId: expect.stringMatching(/^plan-/) },
-      { planTaskId: 'verify', taskId: expect.stringMatching(/^plan-/) },
-    ] });
+    expect(adopted).toMatchObject({ generatedAtMs: 10, tasks });
     const writes = homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
-    expect(writes.map(write => write.serverId)).toEqual([serverId]);
+    expect(writes.map(write => write.serverId)).toEqual(accessLevel ? [serverId] : [serverId, serverId]);
     const { mutations } = writes[0]!.input as { mutations: { key: string; value: string }[] };
-    const [implementation, verification] = adopted.taskIds.map((row: { taskId: string }) => row.taskId);
     const taskRows = mutations.filter(row => row.key !== 'todo.index')
       .map(row => JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v);
+    const [job, implementation, verification] = taskRows.map((row: { id: string }) => row.id);
     expect(taskRows).toMatchObject([
-      { id: implementation, title: 'Implement', planWorker: { approvalProfileId: 'lead-default' } },
-      { id: verification, title: 'Verify', blockedBy: [implementation],
-        planWorker: { approvalProfileId: 'lead-default', baseFromTaskId: implementation } },
+      { id: expect.stringMatching(/^plan-/), group: true },
+      { title: 'Implement', parentId: job },
+      { title: 'Verify', parentId: job, blockedBy: [implementation], planWorker: { baseFromTaskId: implementation } },
     ]);
+    if (accessLevel) {
+      // The Tasks are in this person's list; the agent of somebody else's Session never hears of them.
+      for (const id of [job, implementation, verification]) expect(submitted).not.toContain(id);
+      expect(adopted).not.toHaveProperty('taskInstructions');
+    } else {
+      expect(adopted.taskInstructions).toContain('completed');
+      expect(adopted).toMatchObject({ jobTaskId: job, taskIds: [
+        { planTaskId: 'implement', taskId: implementation },
+        { planTaskId: 'verify', taskId: verification },
+      ] });
+    }
     expect(JSON.stringify(taskRows)).not.toContain('tasks.internal.delete');
     expect(submitted).not.toContain('tasks.internal.delete');
+  });
+
+  it('renders Run checks in the shared PlanCard', async () => {
+    const screen = await renderScreen(<PlanOutputMessageCard sessionId="s1" canSendMessages={false} payload={{
+      kind: 'plan_output.v1',
+      runRef: { runId: 'run_1', callId: 'call_1', backendId: 'claude' },
+      generatedAtMs: 10,
+      summary: 'Fix the failing check',
+      sections: [{ title: 'Reproduce', items: ['Run the suite'] }],
+      checks: [{ name: 'Regression suite', measure: 'All pass' }],
+    }} />);
+    expect(screen.findByTestId('plan-card')).toBeTruthy();
+    expect(collectHostText(screen.tree)).toContain('Regression suite');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+  });
+
+  it('shows running work only for the turn started by this exact plan input, including on reopen', async () => {
+    await loadSyncSingletonForTests();
+    const submit = await captureLeadMessage();
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const serverId = await homes.addHome({ name: 'Planning Home', serverUrl: 'https://plan-turn.test',
+      serverIdentityId: 'srv_plan_turn', accountId: 'owner', currentAccount: true });
+    const sessionId = 'plan-turn';
+    const element = <PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
+      runRef: { runId: 'test-run', callId: 'call', backendId: 'codex' },
+      generatedAtMs: 42, summary: 'The current plan', sections: [],
+    }} />;
+    const screen = await renderScreen(element);
+    await screen.pressByTestIdAsync('plan-card-start');
+    const localId = submit.mock.calls[0]?.[4]?.localId ?? '';
+    expect(localId).toBe('plan-start:test-run:42');
+    await act(() => {
+      installSessionActionFixture({ homes, storage, serverId, session: {
+        id: sessionId, latestTurnAuthorityInput: { turnId: 'another-turn', localId: 'plan-start:test-run:41', observedAt: 50 },
+      } });
+    });
+    expect(screen.getTextContent()).toContain('planOutput.startQueued');
+    expect(screen.getTextContent()).not.toContain('planOutput.youStarted');
+    await act(() => {
+      installSessionActionFixture({ homes, storage, serverId, session: {
+        id: sessionId, latestTurnAuthorityInput: { turnId: 'our-turn', localId, observedAt: 51 },
+      } });
+    });
+    expect(screen.getTextContent()).toContain('planOutput.youStarted');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    const reopened = await renderScreen(element);
+    expect(reopened.getTextContent()).toContain('planOutput.youStarted');
   });
 
   it('fails closed if a retained adopt callback is invoked after the transcript becomes read-only', async () => {
@@ -236,7 +392,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const screen = await renderScreen(
       <PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />,
     );
-    const retainedOnPress = screen.findByTestId('adopt-plan-button')!.props.onPress;
+    const retainedOnPress = screen.findByTestId('plan-card-start')!.props.onPress;
 
     await screen.update(
       <PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages={false} />,
@@ -247,7 +403,99 @@ describe('PlanOutputMessageCard (selection)', () => {
     });
 
     expect(submitMessageSpy).not.toHaveBeenCalled();
-    expect(screen.findByTestId('adopt-plan-button')).toBeNull();
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+  });
+
+  it.each(['transcript', 'run'] as const)('adopts a plan from the %s on its original Home', async (surface) => {
+    await import('fake-indexeddb/auto');
+    await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+    await loadSyncSingletonForTests();
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+    const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { renderStructuredMessage } = await import('@/components/sessions/transcript/structured/StructuredMessageBlock');
+    const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
+
+    const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+
+    const sessionId = 'same-plan-session';
+    const sourceHome = 'srv_plan_source';
+    const focusedHome = 'srv_plan_focused';
+    const serverId = await homes.addHome({ name: 'Plan Home', serverUrl: 'https://plan-source.test',
+      serverIdentityId: sourceHome, accountId: 'plan-owner', currentAccount: true, active: false });
+    const focusedId = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://plan-focus.test',
+      serverIdentityId: focusedHome, accountId: 'other-owner', currentAccount: true });
+    const session = installSessionActionFixture({ homes, storage, serverId, session: {
+      id: sessionId, metadata: null, accessLevel: 'edit', canApprovePermissions: false, pendingVersion: 2,
+    } });
+    installSessionActionFixture({ homes, storage, serverId: focusedId, session: {
+      id: sessionId, metadata: null, accessLevel: 'edit', canApprovePermissions: false, pendingVersion: 2,
+    } });
+    for (const [id, serverIdentityId] of [[serverId, sourceHome], [focusedId, focusedHome]]) {
+      const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+      features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+      homes.answer(id, '/v1/features', { body: features });
+      homes.answer(id, '/v1/features/authenticated', { body: features });
+      primeServerFeaturesSnapshot({ serverId: id, snapshot: { status: 'ready', features } });
+    }
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const credentials = await TokenStorage.getCredentialsForServerUrl('https://plan-focus.test', { serverId: focusedId });
+    if (!credentials) throw new Error('Focused Home credentials unavailable');
+    await restoreConnectionToActiveServer(credentials);
+    storage.setState(state => ({
+      settings: { ...state.settings, sessionMessageSendMode: 'server_pending' },
+    }));
+    const pending = new Map([serverId, focusedId].map(id => [id, createSessionPendingHttpBoundary(sessionId)] as const));
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    for (const [id, boundary] of pending) {
+      homes.answer(id, 'GET /v1/tasks', { body: { tasks: [], selectionApplied: true } });
+      homes.answer(id, 'GET /v1/kv', { body: { items: [] } });
+      homes.answer(id, 'POST /v1/kv/bulk', { body: { values: [] } });
+      homes.answer(id, 'GET /v1/tasks', { body: { tasks: [] } });
+      homes.answer(id, 'POST /v1/kv', { select: input => {
+        const { mutations } = input as { mutations: { key: string; version: number }[] };
+        return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
+      } });
+      homes.answer(id, `GET ${pendingPath}`, { body: { pending: [], discarded: [], pendingVersion: 2, pendingCount: 0 } });
+      homes.answer(id, `POST ${pendingPath}`, { select: async (_body, request) => {
+        const response = boundary.handle(request.url, request.init);
+        if (!response) throw new Error('Expected plan adoption at the Pending endpoint');
+        return { status: response.status, body: await response.json() };
+      } });
+    }
+
+    const meta = { kind: 'plan_output.v1', payload: {
+      runRef: { runId: 'run1', callId: 'call1', backendId: 'codex' },
+      generatedAtMs: 123, summary: 'Adopt the captured plan', sections: [],
+      tasks: [{ id: 'check', title: 'Check the plan' }],
+    } satisfies PlanOutputV1 };
+    const interaction = deriveTranscriptInteractionFromSession(session);
+    const card = surface === 'transcript'
+      ? renderStructuredMessage({ sessionId, serverId, interaction, onJumpToAnchor: () => {},
+        message: { id: 'plan-output', kind: 'agent-text', localId: null, createdAt: 123,
+          text: '', meta: { happier: meta } } })
+      : renderExecutionRunStructuredMeta({ sessionId, serverId, interaction, meta, presentation: 'page' });
+    const screen = await renderScreen(card!);
+    await screen.pressByTestIdAsync('plan-card-start');
+
+    await waitForHomeGovernance(() => {
+      const deliveries = [...pending].flatMap(([id, boundary]) => [...boundary.enqueued.values()]
+        .map(row => ({ id, content: row.content })));
+      expect(deliveries, JSON.stringify({
+        text: screen.getTextContent(),
+        requests: homes.requests.map(({ serverId: id, path, method }) => ({ id, path, method })),
+      })).toEqual([{ id: serverId, content: expect.objectContaining({ t: 'plain',
+        v: expect.objectContaining({ content: expect.objectContaining({
+          text: expect.stringContaining(meta.payload.summary),
+        }) }),
+      }) }]);
+      const writes = homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
+      expect(writes.map(write => write.serverId)).toEqual([serverId]);
+    });
   });
 
   it('renders plan content text as selectable (but keeps action label non-selectable)', async () => {
@@ -272,11 +520,11 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(findTextNode('Plan').props.selectable).toBe(true);
     const { MarkdownView } = await import('@/components/markdown/MarkdownView');
     const prose = screen.findAllByType(MarkdownView);
-    expect(prose.map((node) => node.props.markdown)).toEqual(['Do the thing', 'one', 'two', 'risk1', 'd1']);
+    expect(prose.map((node) => node.props.markdown)).toEqual(['Do the thing', 'one', 'two', 'd1', 'risk1']);
     expect(prose.every((node) => node.props.selectable !== false)).toBe(true);
     expect(findTextNode('Steps').props.selectable).toBe(true);
 
     // Action label: keep taps reliable; selection is not necessary here.
-    expect(findTextNode('Adopt plan').props.selectable).not.toBe(true);
+    expect(findTextNode('Start work').props.selectable).not.toBe(true);
   });
 });

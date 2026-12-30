@@ -7,10 +7,11 @@ import { ReviewCommentListRequestV1Schema} from '@happier-dev/protocol/reviews/c
 import { matchesReviewCommentListFilters} from '@happier-dev/protocol/reviews/comments/queries';
 import { type PluginPermissionGrantV1} from '@happier-dev/protocol/plugins/permissions/grants';
 import { type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { flushHookEffects, standardCleanup, applyProjectAccountRowsFixture, invokeTestInstanceHandler } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, standardCleanup, applyProjectAccountRowsFixture, invokeTestInstanceHandler } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from './sessionFilesViewTestkit';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 installSessionFilesViewBoundaries();
 // Native recycler geometry is the platform boundary; review composition and scroll persistence remain real.
@@ -24,7 +25,11 @@ let servedGrants: PluginPermissionGrantV1[] = [];
 let homeRequests: Array<{ path: string; method: string; url: URL; body: unknown }> = [];
 let requests: Array<{ path: string; method: string; accountId: string | null }> = [];
 let pane: AppPaneScopeApi;
-let pendingSnapshotResponses: Array<() => void> = [];
+let respondToMessage: NonNullable<Parameters<typeof createSessionFilesViewFixture>[0]>['sendMessage'];
+function sendableSession(session: Awaited<ReturnType<typeof createSessionFilesViewFixture>>['session']) {
+    return { ...session, pendingCount: 0, pendingVersion: 0 };
+}
+let snapshotReply: ReturnType<typeof createDeferred<{ success: true; snapshot: ReturnType<typeof fileViewSnapshot> }>>;
 const tabKey = 'scmReview:working';
 await prepareSessionFilesViewTestkit();
 const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
@@ -34,12 +39,16 @@ beforeEach(async () => {
     servedGrants = [];
     homeRequests = [];
     requests = [];
-    pendingSnapshotResponses = [];
+    const reply = createDeferred<{ success: true; snapshot: ReturnType<typeof fileViewSnapshot> }>();
+    snapshotReply = reply;
+    respondToMessage = undefined;
     fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo',
+        sendMessage: payload => respondToMessage?.(payload) ?? Promise.resolve({ status: 'rejected', code: 'session_input_unauthorized' }),
         // Hold only the network response; store-driven cases keep the refresh owner real.
-        rpc: (request) => request.method === 'scm.status.snapshot' ? new Promise((resolve) => {
-            pendingSnapshotResponses.push(() => resolve({ success: true, snapshot: fileViewSnapshot({ rootPath: '/tmp/repo' }) }));
-        }) : undefined,
+        rpc: (request) => {
+            if (request.method === 'scm.status.snapshot') return reply.promise;
+            if (request.method === 'scm.change.discard') return { success: true, entries: [] };
+        },
         request: async (url, init) => {
             const requestUrl = new URL(String(url));
             const path = requestUrl.pathname;
@@ -69,6 +78,9 @@ beforeEach(async () => {
                 });
                 return Response.json({ items: servedReviewComments.filter(comment => matchesReviewCommentListFilters(comment, filters)).map(storePlainReviewCommentFixture), cursor: null });
             }
+            if (path === '/v2/sessions/s1' && respondToMessage && (init?.method ?? 'GET') === 'GET') {
+                return Response.json(createPlainSessionByIdResponseFixture(sendableSession(fixture.session)));
+            }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             return new Response('{}', { status: 404 });
         },
@@ -77,7 +89,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     vi.useRealTimers();
-    for (const complete of pendingSnapshotResponses) complete();
+    // This also releases a read dispatched while the test fixture unmounts.
+    snapshotReply.resolve({ success: true, snapshot: fileViewSnapshot({ rootPath: '/tmp/repo' }) });
     await flushHookEffects({ cycles: 20 });
     standardCleanup();
     await fixture?.dispose();
@@ -166,9 +179,13 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
 
     it('uses the auto-refresh lease for the initial review snapshot warm-up', async () => {
         await render();
-        expect(fixture.requests.filter((request) => request.method === 'scm.status.snapshot')).toEqual([
-            expect.objectContaining({ targetId: 'm1', payload: expect.objectContaining({ cwd: '/tmp/repo' }) }),
-        ]);
+        await vi.waitFor(() => expect(fixture.requests).toContainEqual(
+            expect.objectContaining({ method: 'scm.status.snapshot', targetId: 'm1', payload: expect.objectContaining({ cwd: '/tmp/repo' }) }),
+        ));
+        const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo' });
+        snapshotReply.resolve({ success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, head: 'fresh-branch' } } });
+        await vi.waitFor(() => expect(fixture.storage.getState().getSessionProjectScmSnapshot('s1', fixture.scope.serverId)?.branch.head)
+            .toBe('fresh-branch'));
     });
 
     it('enables review comments for SCM review diffs when the session has a workspace scope', async () => {
@@ -186,6 +203,42 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         expect(props.onReviewCommentError).toEqual(expect.any(Function));
         await act(async () => { props.onDeleteReviewCommentDraft?.('draft-1'); });
         expect((await reviewProps(screen)).reviewCommentDrafts).toEqual([]);
+    });
+
+    it('keeps a review comment edited during Send when Review is reopened', async () => {
+        enableReviewComments();
+        const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+        const cacheKey = buildWorkspaceCacheKey(fixture.scope);
+        const initial = { id: 'continued', filePath: 'src/a.ts', source: 'diff' as const,
+            anchor: { kind: 'diffLine' as const, startLine: 1, side: 'after' as const, oldLine: null, newLine: 1 },
+            snapshot: { selectedLines: ['line'], beforeContext: [], afterContext: [] },
+            body: 'Original request', includeInPrompt: true, createdAt: 1 };
+        const unchanged = { ...initial, id: 'sent', body: 'Another request' };
+        const newer = { ...initial, body: 'Newer request' };
+        const admission = createDeferred<void>();
+        const release = createDeferred<void>();
+        respondToMessage = async payload => {
+            const { localId } = payload as { localId?: string };
+            admission.resolve();
+            await release.promise;
+            return { status: 'accepted', localId: localId ?? 'review-message-1' };
+        };
+        fixture.storage.getState().upsertWorkspaceReviewCommentDraft(cacheKey, initial);
+        fixture.storage.getState().upsertWorkspaceReviewCommentDraft(cacheKey, unchanged);
+        const screen = await render();
+        await act(async () => fixture.storage.getState().applySessions([sendableSession(fixture.session)]));
+        await screen.pressByTestIdAsync('review-drafts-go-to-composer');
+        await screen.pressByTestIdAsync('review-ask-send');
+        let submitted = false;
+        void admission.promise.then(() => { submitted = true; });
+        await vi.waitFor(() => expect(submitted).toBe(true));
+        const props = await reviewProps(screen);
+        await act(async () => props.onUpsertReviewCommentDraft?.(newer));
+        await act(async () => release.resolve());
+        await vi.waitFor(async () => expect((await reviewProps(screen)).reviewCommentDrafts).not.toContainEqual(unchanged));
+        await screen.unmount();
+        const reopened = await render();
+        expect((await reviewProps(reopened)).reviewCommentDrafts).toEqual([newer]);
     });
 
     it.each([true, false])('mounts durable review comments with optional Project %j', async (hasProject) => {
@@ -222,7 +275,10 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
     });
 
     it('offers the canonical per-file staging action directly in the session review list', async () => {
-        fixture.storage.getState().applySettingsLocal({ scmCommitStrategy: 'git_staging' });
+        const { sync } = await import('@/sync/sync');
+        await act(async () => {
+            sync.applySettings({ scmCommitStrategy: 'git_staging' }, { expectedSettingsScope: fixture.storage.getState().settingsScope });
+        });
         const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo', capabilities: { writeCommit: true, writeInclude: true, writeExclude: true } });
         fixture.setSnapshot(snapshot);
         const { ScmCommitSelectionToggleButton } = await import('@/components/sessions/sourceControl/commitSelection/ScmCommitSelectionToggleButton');
@@ -237,6 +293,44 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         expect(action.type).toBe(ScmCommitSelectionToggleButton);
         expect(action.props).toEqual(expect.objectContaining({ sessionId: 's1', sessionPath: '/tmp/repo', snapshot,
             scmWriteEnabled: true, commitStrategy: 'git_staging', file, selectedForCommit: true, surface: 'files' }));
+    });
+
+    it.each([false, true])('refreshes SCM status and diffs only after a successful discard (confirmed=%s)', async (confirmed) => {
+        const { Modal } = await import('@/modal');
+        const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
+        const decision = createDeferred<boolean>();
+        const confirm = vi.mocked(Modal.confirm).mockClear().mockImplementationOnce(() => decision.promise);
+        const filePath = 'src/discard-me.ts';
+        const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo', entries: [{
+            path: filePath, kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
+            hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
+            stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
+        }] });
+        fixture.setSnapshot(snapshot);
+        const screen = await render();
+        await vi.waitFor(() => expect(fixture.requests.some(request => request.method === 'scm.status.snapshot')).toBe(true));
+        snapshotReply.resolve({ success: true, snapshot });
+        await flushHookEffects({ cycles: 20 });
+        const statusReads = () => fixture.requests.filter(request => request.method === 'scm.status.snapshot').length;
+        const testId = `scm-discard-${toTestIdSafeValue(filePath)}`;
+        const diffRefreshToken = (await reviewProps(screen)).diffRefreshToken;
+        if (diffRefreshToken === undefined) throw new Error('Expected the review to publish its diff refresh token');
+        await screen.pressByTestIdAsync(testId);
+        // The modal test boundary supplies the person's answer for both native and review dialogs.
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+        const before = statusReads();
+        await act(async () => { decision.resolve(confirmed); });
+        await vi.waitFor(() => {
+            const button = screen.findHostByTestId(testId);
+            expect(button).toBeTruthy();
+            expect(button?.props.disabled ?? button?.props.accessibilityState?.disabled ?? button?.props['aria-disabled']).not.toBe(true);
+        });
+        await flushHookEffects({ cycles: 20 });
+
+        const completed = confirmed ? 1 : 0;
+        expect(fixture.requests.filter(request => request.method === 'scm.change.discard')).toHaveLength(completed);
+        expect.soft(statusReads()).toBe(before + completed);
+        expect((await reviewProps(screen)).diffRefreshToken).toBe(diffRefreshToken + completed);
     });
 
     it('debounces review scroll persistence while scrolling', async () => {

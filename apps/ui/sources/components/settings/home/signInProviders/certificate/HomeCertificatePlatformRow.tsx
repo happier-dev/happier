@@ -290,12 +290,11 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                     })}
                                 </ItemGroup>
                             </View>
-                            {owner && !editor.dirty ? (
-                                // Test my certificate (HC6): a read of the saved setup, unavailable while a change is unsaved.
+                            {owner && !editor.dirty && !editor.restartPending ? (
+                                // Test my certificate (HC6) reads the saved, applied setup.
                                 <HomeCertificateTest
                                     context={context}
                                     entries={entries}
-                                    restartPending={state.kind === 'restart_needed'}
                                     onOpenSection={openSection}
                                     onLastFailure={recordTestFailure}
                                     testID={TESTID}

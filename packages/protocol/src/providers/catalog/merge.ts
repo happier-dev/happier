@@ -260,7 +260,11 @@ export function mergeProviderCatalogV1(input: Readonly<{
     const maxOutputTokens = probe?.maxOutputTokens ?? descriptor.maxOutputTokens;
     const apiCapabilities = probe?.apiCapabilities ?? descriptor.apiCapabilities;
     const requestProtocols = probe?.requestProtocols ?? descriptor.requestProtocols;
-    const imageInput = probe?.capabilities?.imageInput;
+    const observedImageInput = probe?.capabilities?.imageInput;
+    const staticImageInput = staticById.get(id)?.capabilities?.imageInput;
+    const imageInput = [observedImageInput, staticImageInput, manual?.imageInput]
+      .find(support => support === 'supported' || support === 'unsupported')
+      ?? observedImageInput ?? staticImageInput ?? manual?.imageInput;
     const observedToolRoundTrips = probe?.capabilities?.toolRoundTrips;
     const toolRoundTrips = descriptor.capabilities?.toolRoundTrips;
     const fillToolRoundTrips = observedToolRoundTrips !== undefined
@@ -385,6 +389,18 @@ export function resolveProviderCatalogReferenceV1(input: Readonly<{
   }
   const active = activeRows.find((row) => row.descriptor.id === modelId);
   if (active) return { status: 'listed', row: active };
+  const base = activeRows.find((row) => row.descriptor.extendedContextModelId === modelId);
+  if (base) {
+    const { aliases, extendedContextModelId: _variant, ...descriptor } = base.descriptor;
+    const variantAliases = aliases?.filter((alias) => alias !== modelId);
+    return {
+      status: 'listed',
+      row: {
+        ...base,
+        descriptor: { ...descriptor, id: modelId, ...(variantAliases?.length ? { aliases: variantAliases } : {}) },
+      },
+    };
+  }
   if (!providerCatalogPermitsUnlistedModelIdV1({ manualModelPolicy, agentSupportsFreeformModelIds })) {
     return { status: 'not_found', errorCode: 'provider_model_not_found' };
   }

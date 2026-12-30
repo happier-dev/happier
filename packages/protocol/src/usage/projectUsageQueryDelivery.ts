@@ -57,8 +57,9 @@ function isUsageDetailSourceReadable(source: UsageQuerySourceState): boolean {
 export function readUsageOldestAccountingObservation(value: UsageAnalyticsQueryResponse) {
   let oldestSource: string | undefined;
   let oldestAtMs: number | undefined;
-  for (const { source, status, asOfMs } of value.coverage?.sources ?? []) {
-    if ((status === 'available' || status === 'partial') && asOfMs !== undefined
+  for (const { source, path, status, asOfMs } of value.coverage?.sources ?? []) {
+    // Measured runtime counters can carry a clock without attesting to history completeness.
+    if ((status === 'available' || status === 'partial' || (path === 'runtime' && status === 'unknown')) && asOfMs !== undefined
       && (oldestAtMs === undefined || asOfMs < oldestAtMs)) {
       oldestSource = source;
       oldestAtMs = asOfMs;
@@ -115,7 +116,8 @@ export const UsageQueryPoolSnapshotSchema: z.ZodMiniObject<{
     group: typeof QualifiedConnectedAccountGroupRefSchema;
     memberAccountIds: z.ZodMiniArray<z.ZodMiniString<string>>;
     borrowedMemberAccountIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
-    quotaRefusals: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{ accountId: z.ZodMiniString<string>; untilMs: z.ZodMiniNumber<number> }, z.core.$strict>>>;
+    quotaRefusals: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{ accountId: z.ZodMiniString<string>; untilMs: z.ZodMiniNumber<number>;
+        providerLimitId: z.ZodMiniOptional<z.ZodMiniString<string>> }, z.core.$strict>>>;
     activeAccountId: z.ZodMiniNullable<z.ZodMiniString<string>>;
     selection: z.ZodMiniObject<(ReturnType<typeof z.extend<ReturnType<typeof z.omit<typeof UsageQuerySourceStateSchema, { source: true }>>, {
         machineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -125,10 +127,11 @@ export const UsageQueryPoolSnapshotSchema: z.ZodMiniObject<{
   group: QualifiedConnectedAccountGroupRefSchema,
   memberAccountIds: z.array(z.string().check(z.trim(), z.minLength(1))),
   borrowedMemberAccountIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
-  /** The pool's own accounts that the vendor refuses, and until when. */
+  /** The pool's own accounts that the vendor refuses, until when, and the limit it named. */
   quotaRefusals: z.optional(z.array(z.strictObject({
     accountId: z.string().check(z.trim(), z.minLength(1)),
     untilMs: z.number().check(z.int(), z.nonnegative()),
+    providerLimitId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }))),
   activeAccountId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   selection: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(UsageQuerySourceStateSchema, { source: true }), {

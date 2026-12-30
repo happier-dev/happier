@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +16,8 @@ vi.mock('@happier-dev/plugin-sdk/fs', async (importOriginal) => {
 
 import { cursorExternalSessionsContribution as contribution } from './contribution.js';
 import { cursorCliSampleMessages, writeCursorCliStore } from './__fixtures__/cliStore.test-support.js';
+
+import { writeCursorNativeFixture } from './__fixtures__/native.test-support.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -56,6 +58,37 @@ describe('Cursor CLI store.db conversations', () => {
     expect(sqliteOpens.paths.filter(path => !path.includes('sub-1'))).toEqual([]);
   });
 
+  it('orders Browse pages across Home stores by activity with a distinct tie for the same ID', async () => {
+    const h = await home();
+    const file = await writeCursorNativeFixture(h.homeDir);
+    const store = await writeCursorCliStore(join(h.homeDir, 'acp-sessions', file.nativeSessionId), { id: file.nativeSessionId });
+    const old = await writeCursorCliStore(join(h.homeDir, 'acp-sessions', 'a-old'), { id: 'a-old' });
+    await writeFile(file.metadataPath, JSON.stringify({ schemaVersion: 1, updatedAtMs: 2000 }));
+    await Promise.all([utimes(store.storePath, 2, 2), utimes(file.transcriptPath, 2, 2), utimes(old.storePath, 1, 1)]);
+    const request = { ...h.list, maxItems: 1 };
+    const first = value(await contribution.listCandidates(request));
+    const second = value(await contribution.listCandidates({ ...request, cursor: first.nextCursor! }));
+    const last = value(await contribution.listCandidates({ ...request, cursor: second.nextCursor! }));
+    expect([first, second, last].map(page => page.candidates[0]?.remoteSessionId))
+      .toEqual([file.nativeSessionId, file.nativeSessionId, 'a-old']);
+    expect([first, second].map(page => page.candidates[0]?.linkData?.cursorSource)).toEqual(['cli', undefined]);
+    expect(last.nextCursor).toBeNull();
+  });
+
+  it('ends a title search at its time limit and finds the older match in the next request', async () => {
+    const h = await home();
+    for (const [index, name] of ['Third', 'Second', 'Wanted'].entries()) {
+      const id = `acp-${index}`;
+      const store = await writeCursorCliStore(join(h.homeDir, 'acp-sessions', id), { id, name });
+      await utimes(store.storePath, 10 - index, 10 - index);
+    }
+    const request = { ...h.list, searchTerm: 'wanted', maxItems: 1, scanDeadlineAtMs: 0 };
+    let page = value(await contribution.listCandidates(request));
+    expect(page).toMatchObject({ candidates: [], nextCursor: expect.any(String), searchIncomplete: true });
+    while (page.nextCursor && !page.candidates.length) page = value(await contribution.listCandidates({ ...request, cursor: page.nextCursor }));
+    expect(page.candidates.map(row => row.remoteSessionId)).toEqual(['acp-2']);
+  });
+
   it('pages newest first, follows uncheckpointed WAL appends, and reports a rewritten history as replaced', async () => {
     const h = await home();
     const store = await writeCursorCliStore(join(h.homeDir, 'acp-sessions', 'acp-1'), { id: 'acp-1', keepOpen: true });
@@ -65,8 +98,13 @@ describe('Cursor CLI store.db conversations', () => {
       expect(newest.items.map(item => item.messageRole)).toEqual(['event', 'user']);
       expect(newest.hasMore).toBe(true);
       const older = value(await contribution.pageTranscript({ ...request, direction: 'older', cursor: newest.nextCursor! }));
+      expect(older.items.map(item => item.messageRole)).toEqual(['agent', 'event']);
+      expect(older.hasMore).toBe(true);
+      const first = value(await contribution.pageTranscript({ ...request, direction: 'older', cursor: older.nextCursor! }));
       // System prompt and reasoning are not transcript rows.
-      expect(older.items.map(item => item.messageRole)).toEqual(['user', 'agent', 'event']);
+      expect(first.items.map(item => item.messageRole)).toEqual(['user']);
+      expect(first.hasMore).toBe(false);
+      expect(first.nextCursor).toBeNull();
       sqliteOpens.paths.length = 0;
       expect(value(await contribution.readAfterTranscript({ ...request, cursor: newest.tailCursor! }))).toEqual({ outcome: 'already_current' });
       expect(sqliteOpens.paths).toEqual([]);

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { isBrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
+import { DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE, WEB_IFRAME_NON_FRAMABLE_ERROR_CODE } from '@/sync/domains/browser/control/lifecycle';
 import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
@@ -22,9 +23,10 @@ export function BrowserStatusBar(props: Readonly<{
     testID?: string;
 }>): React.ReactElement | null {
     const lastError = props.view?.lastError;
-    // A relay preview's refusal replaced the page: the frame's own state card says it, once.
-    // A Chrome tab that ended is said by the presence footer, with the way back.
-    if (!lastError || isBrowserPreviewRefusalReasonCode(lastError) || readChromeTabEnd(props.view)) {
+    // The frame owns recovery when a refusal or render crash replaces the page.
+    // The presence footer owns recovery when a Chrome tab ends.
+    if (!lastError || isBrowserPreviewRefusalReasonCode(lastError) || readChromeTabEnd(props.view)
+        || lastError === WEB_IFRAME_NON_FRAMABLE_ERROR_CODE || lastError === DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE) {
         return null;
     }
     const copy = resolveReasonCopy({ reasonCode: lastError, kind: 'browserStatus' });

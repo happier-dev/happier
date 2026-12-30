@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWorkBoardItemKeyV1, createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
@@ -13,12 +14,16 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from '../model/useWorkBoards';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
+const platform = Platform.OS;
+
 afterEach(() => {
     standardCleanup();
+    Platform.OS = platform;
     vi.useRealTimers();
 });
 
@@ -91,11 +96,11 @@ describe('Board settings picked items', () => {
             await screen.pressByTestIdAsync('board-settings.delete');
             await waitForHomeGovernance(() => {
                 if (disposition === 'applied') expect(home.boundary.read(board.id)).toBeNull();
-                else if (disposition === 'refused') expect(saveState?.failure).toMatchObject({ intent: { kind: 'delete', boardId: board.id }, reason: 'unavailable' });
+                else if (disposition === 'refused') expect(saveState?.failures.at(-1)).toMatchObject({ intent: { kind: 'delete', boardId: board.id }, reason: 'unavailable' });
                 else expect(confirmation).toHaveBeenCalledTimes(1);
             });
             // The person's own No is not a failed save.
-            if (disposition === 'canceled') expect(saveState?.failure).toBeNull();
+            if (disposition === 'canceled') expect(saveState?.failures.at(-1)).toBeUndefined();
             expect(confirmation).toHaveBeenCalledTimes(1);
             expect(departures).toBe(disposition === 'applied' ? 1 : 0);
             expect(leftBeforeAcknowledgement).toBe(false);
@@ -121,6 +126,44 @@ describe('Board settings picked items', () => {
         await screen.pressByTestIdAsync('board-settings.download-pdf');
         expect(download).toHaveBeenCalledTimes(2);
     });
+    it('only saves a typed Board name and follows a colleague rename while untouched', async () => {
+        const dispatch = vi.fn(async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }));
+        const button = (name: string) => <BoardSettingsButton
+            board={createWorkBoardV1({ id: 'board', name })}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={dispatch}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={() => {}}
+        />;
+        const screen = await renderScreen(button('Before'), layout);
+        const field = () => screen.findByTestId('board-settings.name')!;
+        await act(async () => { field().props.onFocus?.(); });
+        await screen.update(button('Colleague rename'));
+        await act(async () => { field().props.onBlur(); });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(field().props.value).toBe('Colleague rename');
+        await act(async () => { field().props.onChangeText('My rename'); });
+        await act(async () => { field().props.onSubmitEditing(); });
+        await act(async () => { field().props.onBlur(); });
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith({ kind: 'update', boardId: 'board', patch: { name: 'My rename' } });
+    });
+
+    it('says why the settings went away and keeps the half-typed name when Edit is taken away', async () => {
+        const dispatch = vi.fn(async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }));
+        const button = (readOnly: boolean) => <BoardSettingsButton
+            board={createWorkBoardV1({ id: 'board', name: 'Board' })} readOnly={readOnly}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={dispatch}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={() => {}}
+        />;
+        const screen = await renderScreen(button(false), layout);
+        await act(async () => { screen.findByTestId('board-settings.name')!.props.onChangeText('Half a na'); });
+        await screen.update(button(true));
+        expect(screen.findByTestId('board-settings.name')?.props.value).toBe('Half a na');
+        expect(screen.getTextContent()).toContain(t('sessionBoard.mutation.denied'));
+        expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
+        expect(dispatch).not.toHaveBeenCalled();
+    });
+
     it('downloads the Board as a PDF once per press and closes when the file is saved', async () => {
         let saved = () => {};
         const download = vi.fn(() => new Promise<void>(resolve => { saved = resolve; }));
@@ -133,13 +176,32 @@ describe('Board settings picked items', () => {
         />, layout);
         await screen.pressByTestIdAsync('board-settings.download-pdf');
         expect(download).toHaveBeenCalledOnce();
-        expect(screen.findByTestId('board-settings.download-pdf')?.props.disabled).toBe(true);
+        expect(screen.findHostByTestId('board-settings.download-pdf')?.props.disabled).toBe(true);
         expect(onOpenChange).not.toHaveBeenCalledWith(false);
         await act(async () => { saved(); });
         expect(onOpenChange).toHaveBeenCalledWith(false);
     });
 
+    it('keeps Add keyboard-reachable on a Board with no picked items', async () => {
+        Platform.OS = 'web';
+        const addByHand = vi.fn();
+        const screen = await renderScreen(<BoardSettingsButton
+            board={createWorkBoardV1({ id: 'empty-board', name: 'Board' })}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={async () => ({ status: 'applied', boards: { v: 1, boards: [] } })}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={addByHand}
+        />, layout);
+        expect(screen.findHostByTestId('board-settings.picks:settings:option:picks')?.props.tabIndex).toBe(-1);
+        const addButton = screen.findHostByTestId('board-settings.add');
+        expect(addButton).toBeTruthy();
+        expect(addButton?.props.disabled).not.toBe(true);
+        expect(addButton?.props.tabIndex).not.toBe(-1);
+        await screen.pressByTestIdAsync('board-settings.add');
+        expect(addByHand).toHaveBeenCalledOnce();
+    });
+
     it('keeps settings short and removes picks through a separate navigable list', async () => {
+        Platform.OS = 'web';
         const cards: BoardCard[] = Array.from({ length: 40 }, (_, index) => {
             const ref = { kind: 'workflow' as const, qualifiedId: { serverId: 'home', id: `w${index}` } };
             return { key: buildWorkBoardItemKeyV1(ref), ref, picked: true, availability: 'ready', title: `Workflow ${index}`,
@@ -156,7 +218,7 @@ describe('Board settings picked items', () => {
         />, layout);
         expect(Boolean(screen.findHostByTestId('board-settings.name'))).toBe(true);
         const summary = screen.findHostByTestId('board-settings.picks:settings:option:picks');
-        expect(Boolean(summary)).toBe(true);
+        expect(summary?.props.tabIndex).toBe(0);
         expect(screen.findHostByTestId(`board-settings.remove.${cards[0]!.key}`)).toBeNull();
         // Advance the real Deferred clock boundary before inspecting its switches.
         await flushHookEffects({ cycles: 1, runOnlyPendingTimers: true });

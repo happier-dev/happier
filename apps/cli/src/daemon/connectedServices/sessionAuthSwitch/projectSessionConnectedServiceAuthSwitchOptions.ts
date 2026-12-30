@@ -104,8 +104,9 @@ export function projectSessionConnectedServiceAuthSwitchOptions(input: Readonly<
         || buildQualifiedPluginContributionKey(resource.sourcePresentation.service) !== serviceId) continue;
       for (const selection of resource.connectedServiceSelections) {
         if (readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode).kind !== 'available') continue;
-        add(selection, 'Team credential', resource.sessionUsePolicy === 'team_visibility_required'
-          ? { teamVisibilityGrantConsent: { teamId: resource.teamId } } : {}, resource);
+        add(selection, resource.teamId === null ? 'Shared credential' : 'Team credential',
+          resource.teamId !== null && resource.sessionUsePolicy === 'team_visibility_required'
+            ? { teamVisibilityGrantConsent: { teamId: resource.teamId } } : {}, resource);
       }
     }
   }

@@ -1,0 +1,249 @@
+import { describe, expect, it } from 'vitest';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
+import { createTodoItemV1 } from './todoSessionLinkV1.js';
+import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
+import { createActionExecutor } from '../actions/actionExecutor.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+
+const incidentIssueRef = (entryId: string) => ({
+  source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+  collisionScope: 'sentry-home-and-organization', entryId,
+});
+
+describe('taking an outside issue', () => {
+  const about = incidentIssueRef('outside-1');
+  const start = (port: AccountJsonKvCollectionPort, sessionId: string, takeKey = sessionId) => executeInternalTaskAction({
+    actionId: 'tasks.internal.create', scope: { serverId: 'home', accountId: 'account' },
+    port, requireCurrent() {}, createId: () => sessionId,
+    input: { fields: { title: 'Fix the issue', about }, claim: { kind: 'take', attemptBinding: { sessionId }, takeKey } },
+  });
+
+  it('refuses direct outside Take before reading the Task inventory', async () => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const requests: string[] = [];
+    const storage = {
+      ...port,
+      list: async prefix => { requests.push(prefix); return port.list(prefix); },
+      read: async key => { requests.push(key); return port.read(key); },
+    } satisfies AccountJsonKvCollectionPort;
+    const executor = createActionExecutor({
+      internalTaskAction: args => executeInternalTaskAction({ ...args, scope, port: storage,
+        requireCurrent() {}, createId: () => 'worker' }),
+    });
+    const input = { fields: { title: 'Fix the issue', about },
+      claim: { kind: 'take', takeKey: 'operation', attemptBinding: { sessionId: 'worker' } } };
+    expect(await executor.execute('tasks.internal.create', input,
+      { surface: 'ui', authority: 'account_automation', serverId: 'home', bypassApprovals: true },
+    )).toMatchObject({ ok: false, errorCode: 'plugin_action_caller_required' });
+    expect(rows.size).toBe(0);
+    expect(requests).toEqual([]);
+    expect(await executor.execute('tasks.internal.create', input, {
+      surface: 'plugin', authority: 'account_automation', serverId: 'home', bypassApprovals: true,
+      actionCaller: { kind: 'plugin', pluginId: 'happier.triage', contributionLocalId: 'sessions/start-entry-v1',
+        materialization: { pluginId: 'happier.triage', machineId: 'machine', materializationId: 'triage-install' } },
+    })).toMatchObject({ ok: true, result: { status: 'applied', todo: { about } } });
+  });
+
+  it('uses the first index revision to arbitrate two scans and returns the winner to the loser', async () => {
+    const { port, rows } = planGraphFixture();
+    let scans = 0;
+    let release!: () => void;
+    const scanned = new Promise<void>(resolve => { release = resolve; });
+    const concurrentPort = { ...port, list: async () => {
+      const snapshot = await port.list('todo.');
+      if (++scans === 2) release();
+      await scanned;
+      return snapshot;
+    } };
+    const [first, second] = await Promise.all([start(concurrentPort, 'first'), start(concurrentPort, 'second')]);
+    const winner = first.status === 'applied' ? 'first' : 'second';
+    const loser = winner === 'first' ? second : first;
+    expect(first.status === 'applied' || second.status === 'applied').toBe(true);
+    expect(loser).toMatchObject({ status: 'task_claimed', task: { ownerAccountId: 'account', taskId: winner },
+      holder: { sessionId: winner } });
+    expect([...rows.keys()]).toEqual([`todo.${winner}`, 'todo.index']);
+  });
+
+  it('leaves a lost write reply uncertain and acknowledges the same claimant on replay', async () => {
+    const { port, writes } = planGraphFixture();
+    expect(await start({ ...port, mutate: async mutations => {
+      await port.mutate(mutations);
+      throw new Error('lost response');
+    } }, 'worker')).toMatchObject({ status: 'uncertain' });
+    expect(await start(port, 'worker')).toMatchObject({ status: 'applied', claimOwnedByCall: true,
+      todo: { id: 'worker', about, attemptBinding: { sessionId: 'worker' } } });
+    const anotherTake = await start(port, 'worker', 'another-send');
+    expect(anotherTake).toMatchObject({ status: 'applied',
+      todo: { id: 'worker', about, attemptBinding: { sessionId: 'worker' } } });
+    expect(anotherTake).not.toHaveProperty('claimOwnedByCall');
+    expect(writes).toHaveLength(1);
+    expect(await executeInternalTaskAction({ actionId: 'tasks.internal.edit',
+      scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
+      input: { taskId: 'worker', fields: { title: 'Updated' } },
+    })).toMatchObject({ status: 'applied', todo: { about, title: 'Updated' } });
+  });
+
+  it('keeps a Run bound to its reporting Session through replay, return and reopen', async () => {
+    const { port } = planGraphFixture();
+    const base = { scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'outside-task' };
+    const attemptBinding = { sessionId: 'reporting-session', runId: 'first-run' };
+    const second = { ...attemptBinding, runId: 'second-run' };
+    const take = (attempt: typeof attemptBinding) => executeInternalTaskAction({
+      ...base, actionId: 'tasks.internal.create', input: { fields: { title: 'Fix the issue', about },
+        claim: { kind: 'take', attemptBinding: attempt, takeKey: attempt.runId } },
+    });
+    const won = await take(attemptBinding);
+    expect(won).toMatchObject({ status: 'applied', claimOwnedByCall: true, todo: { about, attemptBinding } });
+    if (won.status !== 'applied') throw new Error('Expected the first Run to take the issue');
+    expect(await take(second)).toMatchObject({ status: 'task_claimed', holder: attemptBinding });
+    expect(await take(attemptBinding)).toEqual(won);
+    const returnTask = (claimant: typeof attemptBinding) => executeInternalTaskAction({
+      ...base, actionId: 'tasks.internal.transition', claimant, input: { taskId: won.todo.id, expectedVersion: won.todo.version,
+        state: 'ready_for_review', claim: { kind: 'result', report: 'Ready to review' } },
+    });
+    expect(await returnTask(second)).toMatchObject({ status: 'refused', reason: 'task_claim_lost' });
+    expect(await returnTask(attemptBinding)).toMatchObject({ status: 'applied', todo: { runLink: attemptBinding } });
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId: won.todo.id } }))
+      .toMatchObject({ status: 'applied', todo: { about, runLink: attemptBinding, state: 'ready_for_review', report: 'Ready to review' } });
+  });
+
+  it.each(['person', 'agent'] as const)('uses ordinary hold, Return and stored-field preservation for a %s', async who => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const attemptBinding = { sessionId: 'worker' };
+    const base = { scope, port, requireCurrent() {}, createId: () => 'unused',
+      ...(who === 'agent' ? { claimant: attemptBinding } : {}) };
+    const taskId = 'prior-task';
+    const todo = createTodoItemV1({ id: taskId, title: 'The existing Task', about }, 1);
+    const hold = { by: { kind: 'person', accountId: scope.accountId }, reason: 'Discuss first', at: 2 };
+    const key = `todo.${taskId}`;
+    const futureAbout = { ...about, futureOrigin: 'keep' };
+    rows.set(key, { key, version: 3, value: { ...todo, about: futureAbout, futureField: { keep: true }, hold } });
+    const take = () => executeInternalTaskAction({ ...base, actionId: 'tasks.internal.create',
+      input: { fields: { title: 'The tracker title', about }, claim: { kind: 'take', takeKey: 'press', attemptBinding } },
+    });
+    const normalTake = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
+      input: { taskId, expectedVersion: 3, state: 'started', claim: { kind: 'take', takeKey: 'normal', attemptBinding } },
+    });
+    expect(normalTake).toEqual({ status: 'refused', reason: 'on_hold' });
+    expect(await take()).toEqual({ ...normalTake, task: { ownerAccountId: scope.accountId, taskId } });
+    expect(rows.get(key)?.version).toBe(3);
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.edit',
+      input: { taskId, expectedVersion: 3, fields: { hold: null } },
+    })).toMatchObject({ status: 'applied', clearedHold: hold });
+
+    const won = await take();
+    expect(won).toMatchObject({ status: 'applied', claimOwnedByCall: true, todo: { id: taskId, about, attemptBinding } });
+    expect(rows.get(key)?.value).toMatchObject({ about: futureAbout, futureField: { keep: true } });
+    expect(rows.get(key)?.value).not.toHaveProperty('hold');
+    if (won.status !== 'applied') throw new Error('Expected the existing Task to be taken');
+    const returned = await executeInternalTaskAction({ ...base, claimant: attemptBinding, actionId: 'tasks.internal.transition',
+      input: { taskId, expectedVersion: won.todo.version, state: 'ready_for_review', claim: { kind: 'result', report: 'Review the fix' } },
+    });
+    const reopened = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId } });
+    const published = { report: 'Review the fix',
+      lastReturned: { by: attemptBinding, version: won.todo.version! + 1 }, state: 'ready_for_review' };
+    expect(returned).toMatchObject({ status: 'applied', todo: published });
+    expect(reopened).toMatchObject({ status: 'applied', todo: { ...published, about } });
+    expect(rows.get(key)?.value).not.toHaveProperty('takeReceipt');
+  });
+
+  it('refreshes the index and the lookup once before reporting a second conflict', async () => {
+    const { port } = planGraphFixture();
+    const facts: string[] = [];
+    expect(await start({ ...port,
+      read: async key => { facts.push(key); return port.read(key); },
+      list: async prefix => { facts.push(prefix); return port.list(prefix); },
+      mutate: async () => ({ success: false, errors: [{ key: 'todo.index', version: 1, value: null }] }),
+    }, 'worker')).toEqual({ status: 'refused', reason: 'task_conflict' });
+    expect(facts).toEqual(['todo.index', 'todo.', 'todo.index', 'todo.']);
+  });
+
+  it('creates a personal Task when the only match is a colleague’s view-only Task', async () => {
+    const { port, rows } = planGraphFixture();
+    const accountId = 'account';
+    const todo = createTodoItemV1({ id: 'colleague-task', title: 'The colleague Task', about }, 1);
+    const resource = { ownerAccountId: 'colleague', taskId: todo.id, version: 4, access: 'view',
+      encryptionMode: 'e2ee', encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES)),
+      content: { t: 'encrypted', k: 'task', c: JSON.stringify(todo) } };
+    expect(await executeInternalTaskAction({ actionId: 'tasks.internal.create',
+      scope: { accountId, serverId: 'home' }, port, requireCurrent() {}, createId: () => 'new-task',
+      input: { fields: { title: 'Fix', about }, claim: { kind: 'take', takeKey: 'press', attemptBinding: { sessionId: 'worker' } } },
+      resources: { accountId, requireCurrent() {},
+        request: async ({ method, path }) => method === 'GET' && path === '/v1/tasks'
+          ? { status: 200, body: { tasks: [resource] } } : { status: 404, body: { error: 'task_not_found' } },
+        crypto: { randomBytes: length => new Uint8Array(length), openKey: async () => new Uint8Array(32),
+          openAccount: async () => { throw new Error('Shared content uses its own key'); },
+          open: async value => JSON.parse(value), seal: async value => JSON.stringify(value), sealAccount: async () => '' } },
+    })).toMatchObject({ status: 'applied', todo: { id: 'new-task', about, attemptBinding: { sessionId: 'worker' } } });
+    expect(rows.has('todo.new-task')).toBe(true);
+  });
+
+  it.each(['received', 'lost'])('arbitrates a shared Task and replays the winner with a %s write reply', async reply => {
+    const todo = createTodoItemV1({ id: 'existing', title: 'The existing shared Task', about }, 1);
+    const { port, rows } = planGraphFixture();
+    let resource = { ownerAccountId: 'owner', taskId: todo.id, version: 4, access: 'edit', encryptionMode: 'e2ee',
+      encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES)),
+      content: { t: 'encrypted', k: 'task', c: JSON.stringify(todo) } };
+    let reads = 0;
+    let release!: () => void;
+    const concurrentReads = new Promise<void>(resolve => { release = resolve; });
+    const request: TaskResourceClientOptionsV1['request'] = async ({ method, path, body }) => {
+      if (method === 'GET') {
+        const snapshot = resource;
+        if (++reads === 2) release();
+        await concurrentReads;
+        return { status: 200, body: path === '/v1/tasks/owner/existing' ? snapshot : { tasks: [snapshot] } };
+      }
+      expect(path).toBe('/v1/tasks/owner/existing');
+      const { content, expectedVersion } = body as { content: typeof resource.content; expectedVersion: number };
+      if (expectedVersion !== resource.version) return { status: 409, body: { error: 'task_version_conflict' } };
+      resource = { ...resource, version: resource.version + 1, content };
+      if (reply === 'lost') throw new Error('write response lost');
+      return { status: 200, body: resource };
+    };
+    const take = (accountId: string) => executeInternalTaskAction({ actionId: 'tasks.internal.create',
+      scope: { accountId, serverId: 'home' }, port, requireCurrent() {}, createId: () => 'unused',
+      input: { fields: { title: 'Incoming title', about }, claim: { kind: 'take', takeKey: 'operation', attemptBinding: { sessionId: 'worker' } } },
+      resources: { accountId, requireCurrent() {}, request,
+        crypto: { randomBytes: length => new Uint8Array(length), openKey: async () => new Uint8Array(32),
+          openAccount: async () => { throw new Error('Shared content uses its own key'); },
+          open: async value => JSON.parse(value), seal: async value => JSON.stringify(value), sealAccount: async () => '' } },
+    });
+    const requesters = ['requester', 'another-account'];
+    const results = await Promise.all(requesters.map(take));
+    const winner = results.findIndex(result => result.status === 'applied');
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(results[winner]).toMatchObject({ status: 'applied', todo: { id: todo.id, ownerAccountId: 'owner', title: todo.title } });
+    expect(results[1 - winner]).toMatchObject({ status: 'task_claimed',
+      task: { ownerAccountId: 'owner', taskId: todo.id }, holder: { sessionId: 'worker' } });
+    expect(await take(requesters[winner])).toEqual(results[winner]);
+    expect(resource.version).toBe(5);
+    expect(rows.size).toBe(0);
+  });
+});
+
+function planGraphFixture() {
+  const rows = new Map<string, { key: string; value: unknown; version: number }>();
+  const writes: unknown[] = [];
+  const port: AccountJsonKvCollectionPort = {
+    read: async key => rows.get(key) ?? { value: null, version: -1 },
+    list: async () => [...rows.values()],
+    mutate: async mutations => {
+      writes.push(mutations);
+      const errors = mutations.flatMap(mutation => {
+        const previous = rows.get(mutation.key) ?? { key: mutation.key, value: null, version: -1 };
+        return mutation.version === previous.version ? [] : [previous];
+      });
+      if (errors.length) return { success: false, errors };
+      return { success: true, results: mutations.map(mutation => {
+        const row = { ...mutation, version: mutation.version + 1 };
+        rows.set(row.key, row);
+        return { key: row.key, version: row.version };
+      }) };
+    },
+  };
+  return { rows, writes, port };
+}

@@ -237,15 +237,18 @@ describe('plugin webhook claimed delivery worker', () => {
     expect(detachedReference).toBeNull();
   });
 
-  it('renews before half the active lease and settles with the latest fenced revision', async () => {
+  it.each([
+    { fixedDeadlineMs: undefined, expectedState: 'succeeded', expectedRevision: 10 },
+    { fixedDeadlineMs: 100_000, expectedState: 'queued', expectedRevision: 9 },
+  ] as const)('uses the renewed lease with fixed deadline $fixedDeadlineMs', async ({ fixedDeadlineMs, expectedState, expectedRevision }) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
-    const renew = vi.fn()
-      .mockResolvedValueOnce({ kind: 'renewed' as const, revision: 8, expiresAtMs: 100 })
-      .mockResolvedValueOnce({ kind: 'renewed' as const, revision: 9, expiresAtMs: 200 });
+    const renew = vi.fn<Parameters<typeof processClaimedDelivery>[0]['transport']['renew']>(async ({ lease }) => ({
+      kind: 'renewed', revision: lease.revision + 1, expiresAtMs: Date.now() + 120_000,
+    }));
     const execute = vi.fn(async (_actionId, _input, options?: Readonly<{ signal?: AbortSignal }>) => {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 80);
+        const timer = setTimeout(resolve, 130_000);
         options?.signal?.addEventListener('abort', () => {
           clearTimeout(timer);
           reject(options.signal?.reason);
@@ -254,6 +257,8 @@ describe('plugin webhook claimed delivery worker', () => {
       return { kind: 'settled' as const, disposition: 'accepted' as const };
     });
     const complete = vi.fn(async () => ({ kind: 'settled' as const, state: 'succeeded' as const }));
+
+    const fail = vi.fn(async () => ({ kind: 'settled' as const, state: 'queued' as const }));
 
     const processing = processClaimedPluginWebhookDeliveryV1({
       claim: {
@@ -270,25 +275,31 @@ describe('plugin webhook claimed delivery worker', () => {
         replay: 0,
         receivedAtMs: 1,
         envelope: { t: 'plain', v: content },
-        lease: { leaseId: 'lease-1', revision: 7, firstClaimAtMs: 0, expiresAtMs: 100, maxClaimUntilMs: 600_000 },
+        lease: { leaseId: 'lease-1', revision: 7, firstClaimAtMs: 0, expiresAtMs: 120_000, maxClaimUntilMs: 600_000 },
         pluginVersion: '1.0.0',
         target,
       },
       credentials: { token: 'token', encryption: null },
-      transport: { renew, complete, fail: vi.fn() },
+      transport: { renew, complete, fail },
+      handlerDeadlineMs: fixedDeadlineMs,
       execute,
     });
 
-    await vi.advanceTimersByTimeAsync(55);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(renew).toHaveBeenNthCalledWith(2, expect.objectContaining({
       transition: 'renew',
       lease: { leaseId: 'lease-1', revision: 8 },
     }));
-    await vi.advanceTimersByTimeAsync(30);
-    await expect(processing).resolves.toEqual({ kind: 'settled', state: 'succeeded' });
-    expect(complete).toHaveBeenCalledWith(expect.objectContaining({
-      lease: { leaseId: 'lease-1', revision: 9 },
-    }));
+    await vi.advanceTimersByTimeAsync(70_000);
+    await expect(processing).resolves.toEqual({ kind: 'settled', state: expectedState });
+    const lease = { leaseId: 'lease-1', revision: expectedRevision };
+    if (expectedState === 'queued') {
+      expect(fail).toHaveBeenCalledWith(expect.objectContaining({ lease, result: { kind: 'retry', code: 'handler_timeout' } }));
+      expect(complete).not.toHaveBeenCalled();
+    } else {
+      expect(complete).toHaveBeenCalledWith(expect.objectContaining({ lease }));
+      expect(fail).not.toHaveBeenCalled();
+    }
   });
 
   it('withdraws the reference when custody is lost and never exposes it to unrelated work', async () => {

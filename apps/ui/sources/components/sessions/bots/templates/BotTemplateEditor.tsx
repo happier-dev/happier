@@ -4,7 +4,12 @@ import { View } from 'react-native';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import { BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { projectBotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectBotTemplateContentV1, projectBotTemplateFaceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { NewBotDraftFace } from '@/components/sessions/bots/NewBotDraftHeader';
+import type { BotFaceChangeHandler, BotFacePickerStatus } from '@/components/sessions/bots/BotFacePicker';
+import { PAGE_HEADER_MARK_SLOT_SIZE_PX } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { BotTemplateFace, botTemplateFaceSeed } from './BotTemplateFace';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplateDisclosure, BotTemplatePreview } from './BotTemplatePreview';
 import { BotTemplatePinnedFooter, BotTemplateWhatYouGet } from './BotTemplatePageLayout';
@@ -40,11 +45,12 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
-import { readUiBotTemplateAuthorDraft } from '@/sync/ops/actions/botTemplateActionDeps';
+import { readUiBotTemplateAuthorDraft, readUiBotTemplatePet } from '@/sync/ops/actions/botTemplateActionDeps';
 import { BotTemplateMemorySection, BotTemplateSkillsSection } from './BotTemplateCandidateSections';
 import { BotTemplateNeedsSection } from './BotTemplateNeedsSection';
 import { BotTemplateAgentSection } from './BotTemplateAgentSection';
 import { requestBotTemplateDraft } from './openBotTemplate';
+import { describeBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { showBotTemplateDraftCopy } from './botTemplateDraftDestination';
 import { useDeleteBotTemplateDraft } from './useDeleteBotTemplate';
@@ -76,6 +82,9 @@ export function BotTemplateEditor(props: Readonly<{ artifactId: string; serverId
             const result = session ? await requestBotTemplateDraft(editor.execute, session, props.serverId) : null;
             if (!result?.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
         } } : null;
+    // Retrying can't open it: the person reads what this Account needs instead.
+    if (editor.needsEncryption) return <SurfaceStateCard testID="bot-template-load" kind="unavailable" iconName="lock"
+        title={t('botTemplates.unavailable')} reason={describeBotTemplateOpenRefusal('plain_account')} />;
     if (!editor.buffer || !editor.scope) return <SurfaceStateCard testID="bot-template-load" kind={editor.failed ? 'error' : 'loading'}
         title={editor.errorCode === 'update_required' ? t('connect.updateRequiredTitle')
             : editor.failed ? t('botTemplates.unavailable') : t('common.loading')}
@@ -142,7 +151,7 @@ function useBotTemplateCopy(props: Pick<LoadedProps, 'artifactId' | 'scope' | 's
         showBotTemplateDraftCopy(props.scope, async () => {
             const { draft } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId, artifactId: props.artifactId,
                 expectedAccountId: props.scope.accountId, allowTeamView: true }, execution.getSignal());
-            return projectBotTemplateContentV1(draft);
+            return draft;
         }, address => router.pushRetainingCurrent(buildBotTemplateEditorRoute(address) as never), execution.isCurrent);
     };
 }
@@ -224,9 +233,37 @@ function AuthorAside({ buffer }: Readonly<{ buffer: BotTemplateEditorBuffer }>) 
     return <BotTemplateWhatYouGet content={content} />;
 }
 
+/** The template's face is its own control, as on the New bot draft: press it to choose another. */
+function EditorFace({ buffer, save, serverId }: Pick<LoadedProps, 'buffer' | 'save' | 'serverId'>) {
+    const identity = useBotTemplateEditorValue(buffer, state => state.draft.content.identity);
+    const pet = useBotTemplateEditorValue(buffer, state => state.draft.content.pet);
+    const [status, setStatus] = React.useState<BotFacePickerStatus>('idle');
+    const choice = React.useRef(0);
+    const change: BotFaceChangeHandler = async (next, travellingPet) => {
+        const current = ++choice.current;
+        let travels = travellingPet;
+        if (next?.pet?.kind === 'accountPet') {
+            // Only this Account can read its own pet, so the template takes the pet itself along, as its first draft does.
+            setStatus('saving');
+            const read = await readUiBotTemplatePet(serverId, next.pet.accountPetId).catch(() => null);
+            if (current !== choice.current) return;
+            if (!read?.ok) { setStatus('failed'); return; }
+            travels = read.pet;
+        }
+        setStatus('idle');
+        buffer.edit(draft => ({ ...draft, content: { ...draft.content, pet: travels,
+            identity: { ...draft.content.identity, face: next ? projectBotTemplateFaceV1(next) : undefined } } }));
+        void buffer.commit(save);
+    };
+    return <NewBotDraftFace face={identity.face ?? null} seed={botTemplateFaceSeed(identity)} travellingPet={pet} status={status} onFaceChange={change}>
+        <BotTemplateFace identity={identity} pet={pet} size={PAGE_HEADER_MARK_SLOT_SIZE_PX.page} />
+    </NewBotDraftFace>;
+}
+
+const FIRST_TEMPLATE_VERSION = '1.0.0';
+
 function EditorIdentity(props: BodyProps) {
     const identity = useBotTemplateEditorValue(props.buffer, state => state.draft.content.identity);
-    const pet = useBotTemplateEditorValue(props.buffer, state => state.draft.content.pet);
     const version = useBotTemplateEditorValue(props.buffer, state => state.releaseOptions.version);
     const released = props.released;
     const source = useBotTemplateEditorValue(props.buffer, state => state.draft.sourceSessionRef);
@@ -237,11 +274,11 @@ function EditorIdentity(props: BodyProps) {
     const copy = useBotTemplateCopy(props);
     const team = useBotTemplateEditorValue(props.buffer, state => state.team);
     const remove = useDeleteBotTemplateDraft((team ? team.canDelete : getArtifactKindPolicyV1(BOT_TEMPLATE_ARTIFACT_KIND_V1).ownerDeleteAllowed)
-        ? { serverId: props.serverId, artifactId: props.artifactId } : null, props.presentation === 'page' ? source : undefined);
+        ? { serverId: props.serverId, artifactId: props.artifactId, sessionId: source.sessionId } : null, props.presentation === 'page' ? source : undefined);
     const edit = (key: 'name' | 'description', value: string) => props.buffer.edit(draft => ({ ...draft,
         content: { ...draft.content, identity: { ...draft.content.identity, [key]: value } } }));
     // Once a version is shared, the header names that version and says so; until then it is the private draft.
-    return <BotTemplateHeader identity={identity} pet={pet} author={team ? team.name ?? undefined : author} version={released?.version ?? version}
+    return <BotTemplateHeader identity={identity} leading={<EditorFace {...props} />} author={team ? team.name ?? undefined : author} version={released?.version ?? version ?? FIRST_TEMPLATE_VERSION}
         sharing={t(team ? 'botTemplates.draftKind' : released ? 'botTemplates.shared' : 'botTemplates.privateDraft')}
         titleEditor={{ value: identity.name, placeholder: t('common.name'), accessibilityLabel: t('common.name'),
             onChangeText: value => edit('name', value), onCommit: () => { void props.buffer.commit(props.save); }, testID: 'bot-template-name' }}
@@ -302,10 +339,14 @@ function SaveState(props: BodyProps) {
         try {
             const { draft: other, revision } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId,
                 artifactId: props.artifactId, expectedAccountId: props.scope.accountId });
-            const useBase = await Modal.confirm(t('botTemplates.reviewOther'),
-                `${other.content.identity.name}\n\n${readRoleInlineInstructionsV1(other.content.startsAs.role.instructions)}\n\n${other.content.firstTask ?? ''}`,
+            // Include every changed section in the other revision, even if the author starts editing it during review.
+            const changedSections = joinHappierFacts(...Array.from(props.buffer.reviewRevision(other), key => t(key)));
+            const reviewText = [changedSections, other.content.identity.name,
+                readRoleInlineInstructionsV1(other.content.startsAs.role.instructions), other.content.firstTask]
+                .filter(Boolean).join('\n\n');
+            const useBase = await Modal.confirm(t('botTemplates.reviewOther'), reviewText,
                 { confirmText: t('botTemplates.useOtherBase') });
-            if (useBase) props.buffer.useRevision(revision);
+            if (useBase) props.buffer.useRevision({ draft: other, revision });
         } catch { await Modal.alert(t('common.error'), t('botTemplates.unavailable')); }
         finally { setReviewing(false); }
     };
@@ -322,16 +363,26 @@ function SaveState(props: BodyProps) {
 
 function ReleaseControls(props: BodyProps & Readonly<{ children: (controls: React.ReactNode, action: React.ReactNode) => React.ReactNode }>) {
     const options = useBotTemplateEditorValue(props.buffer, state => state.releaseOptions);
-    const { version, changelog } = options;
+    const { changelog } = options;
     const setVersion = (value: string) => props.buffer.editRelease({ ...props.buffer.getSnapshot().releaseOptions, version: value });
     const setChangelog = (value: string) => props.buffer.editRelease({ ...props.buffer.getSnapshot().releaseOptions, changelog: value });
     const [releasing, setReleasing] = React.useState(false);
-    const [releasedHere, setReleasedHere] = React.useState(false);
-    // Who has a copy, and of which version, stays one row away once any version is shared, not only this session.
-    const shared = releasedHere || props.released !== null;
-    // The sheet hangs from the Share… (or Shared with) control that opened it, like every share sheet on a wide layout.
+    const [releasedHere, setReleasedHere] = React.useState<Pick<BotTemplateReleasedHeader, 'title' | 'version'> | null>(null);
+    const released = props.released ?? releasedHere;
+    const fallbackVersion = released?.version ?? FIRST_TEMPLATE_VERSION;
+    const version = options.version ?? fallbackVersion;
+    const sharePublished = (published: NonNullable<typeof released>, anchor?: ShareSheetAnchor) => {
+        showDocumentShareSheet({ artifactId: props.buffer.getSnapshot().draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
+            ...(anchor ? { anchor } : {}),
+            name: published.title, kindLabel: t('botTemplates.templateSection'), subtitle: `v${published.version}`,
+            description: `${t('botTemplates.sharedSavedAsYouEdit', { version: published.version })} ${t('botTemplates.templateSectionDescription', { name: published.title })} ${t('botTemplates.notIncluded')}` });
+    };
     const release = (anchor?: ShareSheetAnchor) => {
         if (releasing || !version.trim()) return;
+        if (released?.version === version.trim()) {
+            sharePublished(released, anchor);
+            return;
+        }
         const draft = props.buffer.getSnapshot().draft;
         showDocumentShareSheet({ artifactId: draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
             ...(anchor ? { anchor } : {}),
@@ -346,30 +397,24 @@ function ReleaseControls(props: BodyProps & Readonly<{ children: (controls: Reac
                     if (state.status !== 'saved') throw new Error('template_draft_not_saved');
                     let shareUrl: string | undefined;
                     const result = await props.execute('template.release', { draftArtifactId: props.artifactId,
-                        expectedRevision: state.revision, version: releaseOptions.version, changelog: releaseOptions.changelog,
+                        expectedRevision: state.revision, version: releaseOptions.version ?? fallbackVersion, changelog: releaseOptions.changelog,
                         share: { recipients: [...selection.recipients], ...(selection.signedInLink ? { signedInLink: true } : {}) } },
                         { confirmed: true, executorOptions: { onPublicLinkIssued: issued => { shareUrl = issued.url; } } });
-                    if (!result.ok || !BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result).success)
-                        throw new Error('template_release_failed');
-                    setReleasedHere(true);
+                    if (!result.ok) throw createActionExecuteFailureError(result);
+                    const published = BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result);
+                    if (!published.success) throw new Error('template_release_failed');
+                    setReleasedHere({ title: published.data.release.content.identity.name, version: published.data.release.version });
                     return { ...(shareUrl ? { shareUrl } : {}) };
                 } finally { setReleasing(false); }
             } } });
     };
     return props.children(<ItemGroup title={t('botTemplates.giveCopy')}>
         <Item title={t('botTemplates.version')} rightElement={<InlineTextField style={styles.field} editor={{ value: version,
-            placeholder: '1.0.0', accessibilityLabel: t('botTemplates.version'), onChangeText: setVersion, testID: 'bot-template-version' }} />} />
+            placeholder: FIRST_TEMPLATE_VERSION, accessibilityLabel: t('botTemplates.version'), onChangeText: setVersion, testID: 'bot-template-version' }} />} />
         <Item title={t('botTemplates.notes')} accessoryLayout="stacked" rightElement={<InlineTextField multiline style={styles.field}
             editor={{ value: changelog, placeholder: t('botTemplates.notes'), accessibilityLabel: t('botTemplates.notes'), onChangeText: setChangelog }} />} />
-        {shared ? <Item title={t('shareSheet.documents.title')} subtitle={t('botTemplates.shared')} onPress={event => {
-            const draft = props.buffer.getSnapshot().draft;
-            const anchor = resolvePressTriggerAnchor(event);
-            showDocumentShareSheet({ artifactId: draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
-                ...(anchor ? { anchor } : {}),
-                name: draft.content.identity.name, kindLabel: t('botTemplates.templateSection'),
-                ...(props.released ? { subtitle: `v${props.released.version}` } : {}),
-                description: `${t('botTemplates.templateSectionDescription', { name: draft.content.identity.name })} ${t('botTemplates.notIncluded')}` });
-        }} /> : null}
+        {released ? <Item title={t('shareSheet.documents.title')} subtitle={t('botTemplates.shared')}
+            onPress={event => sharePublished(released, resolvePressTriggerAnchor(event))} /> : null}
     </ItemGroup>, <RoundButton size="normal" title={t('botTemplates.shareEllipsis')} loading={releasing}
             disabled={!version.trim() || releasing} onPress={event => release(resolvePressTriggerAnchor(event))} testID="bot-template-release" />
     );

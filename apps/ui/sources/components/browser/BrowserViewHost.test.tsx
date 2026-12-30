@@ -282,9 +282,12 @@ function createReachableCollectorFrame(origin: string) {
     const host = new EventTarget();
     vi.stubGlobal('window', host);
     const events: Array<{ target: string; type: string; key?: string }> = [];
-    const focus = vi.fn();
+    const focus = vi.fn(function (this: EventTarget): void {
+        this.dispatchEvent(new Event('focus'));
+    });
     const input = Object.assign(new EventTarget(), {
         tagName: 'INPUT', type: 'file', files: [] as File[], focus,
+        getClientRects: () => [{ width: 120, height: 24 }],
         getAttribute: (name: string) => name === 'id' ? 'source' : name === 'type' ? 'file' : null,
     });
     const destination = Object.assign(new EventTarget(), {
@@ -317,6 +320,7 @@ function createReachableCollectorFrame(origin: string) {
     }
     const documentBoundary = Object.assign(new EventTarget(), {
         title: 'Same-origin preview', readyState: 'complete', documentElement: { nodeType: 1 },
+        hasFocus: () => true,
         querySelectorAll: (selector: string) => selector === '#source' ? [input] : selector === '#destination' ? [destination] : [],
         createElement: () => ({ textContent: '', remove() {} }),
         head: { appendChild: (script: { textContent: string }) => {
@@ -328,6 +332,7 @@ function createReachableCollectorFrame(origin: string) {
     });
     const frame = Object.assign(new EventTarget(), {
         document: documentBoundary, location: { href: `${origin}/`, origin },
+        getComputedStyle: () => ({ visibility: 'visible' }),
         localStorage: { length: 0 }, sessionStorage: { length: 0 },
         parent: { postMessage: (data: string) => queueMicrotask(() => deliver(host, data, frame)) },
         postMessage: (data: string) => queueMicrotask(() => deliver(frame, data, host)),
@@ -539,6 +544,8 @@ describe('BrowserViewHost', () => {
             await flushHookEffects({ cycles: 40 });
             expect(accessRequests).toBe(2);
             expect(new URL(screen.findByType('iframe').props.src).pathname).toBe('/last-page');
+            // The address names the service only on the origin the Home admitted here.
+            expect(current.viewsById[initialView.viewId]?.previewOrigin).toBe('https://preview.example.test');
             await act(async () => screen.findByType('iframe').props.onLoad());
             expect(current.viewsById[initialView.viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
         } finally { await screen.unmount(); }
@@ -756,9 +763,9 @@ describe('BrowserViewHost', () => {
                     files: [{ name: 'hello.txt', mimeType: 'text/plain', text: 'hello' }],
                 },
             })).resolves.toMatchObject({ status: 'succeeded' });
-            const expectedEvents = { press: ['keydown', 'keyup'], hover: ['mouseover', 'mousemove'], focus: ['focus'], upload: ['input', 'change'], drag: ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend'] };
+            const expectedEvents = { press: ['focus', 'keydown', 'keyup'], hover: ['mouseover', 'mousemove'], focus: ['focus'], upload: ['input', 'change'], drag: ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend'] };
             expect(events.map((event) => event.type)).toEqual(expectedEvents[actionKind as keyof typeof expectedEvents]);
-            if (actionKind === 'press') expect(events[0]?.key).toBe('Enter');
+            if (actionKind === 'press') expect(events.find((event) => event.type === 'keydown')?.key).toBe('Enter');
             if (actionKind === 'focus') expect(focus).toHaveBeenCalled();
             if (actionKind === 'upload') expect(input.files[0]?.name).toBe('hello.txt');
             await screen.unmount();

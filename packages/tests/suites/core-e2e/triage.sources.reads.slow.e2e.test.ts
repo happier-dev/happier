@@ -443,6 +443,20 @@ globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input,
       }, context);
       expect(selection.ok, selection.ok ? undefined : `${pluginId}: ${selection.errorCode}`).toBe(true);
     };
+    const connectAzureAndList = async (endpoint: string, token: string, expectedBase: string) => {
+      const account = await connect({ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_CONNECTED_ACCOUNT_ID },
+        AZURE_DEVOPS_MANUAL_MODE_ID, { [AZURE_DEVOPS_BASE_CONFIGURATION_FIELD]: endpoint }, { token });
+      const { listInstances } = AZURE_DEVOPS_TRIAGE_ACTION_IDS;
+      await selectDiscovery(AZURE_DEVOPS_PLUGIN_ID, listInstances, AZURE_DEVOPS_TRIAGE_PURPOSE, [account]);
+      const listed = TriageListInstancesResultV1Schema.parse(await invoke(AZURE_DEVOPS_PLUGIN_ID, listInstances, { v: 1 }));
+      expect(listed).toMatchObject({
+        kind: 'complete', failures: [], candidates: [{ binding: { account }, localInstanceKey: expectedBase }],
+      });
+      return account;
+    };
+    await connectAzureAndList('https://dev.azure.com:443/ExampleOrg', `${tokens.azure}-port`, 'https://dev.azure.com/ExampleOrg');
+    const azure = await connectAzureAndList('https://DEV.azure.com/exampleorg', tokens.azure, 'https://dev.azure.com/exampleorg');
+
     await selectDiscovery(SENTRY_PLUGIN_ID, SENTRY_ACTION_IDS.listInstances, SENTRY_CONNECTED_ACCOUNT_PURPOSE, [us, usSecond, de]);
     proxy.clear();
     const sentryDiscovery = TriageListInstancesResultV1Schema.parse(await invoke(SENTRY_PLUGIN_ID, SENTRY_ACTION_IDS.listInstances, { v: 1 }));
@@ -609,9 +623,6 @@ globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input,
     const bbIdentity = 'fixture-reader@example.invalid';
     const bb = await connect({ pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID },
       'manual', {}, { identity: bbIdentity, token: tokens.bitbucket });
-    const azure = await connect({ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_CONNECTED_ACCOUNT_ID },
-      AZURE_DEVOPS_MANUAL_MODE_ID, { [AZURE_DEVOPS_BASE_CONFIGURATION_FIELD]: 'https://dev.azure.com/exampleorg' },
-      { token: tokens.azure });
     const forgeCases = [
       { pluginId: GITLAB_PLUGIN_ID, sourceId: GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID, actions: GITLAB_TRIAGE_ACTION_IDS,
         purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: gl, host: 'gitlab.com', authorization: tokens.gitlab,

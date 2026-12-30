@@ -43,15 +43,12 @@ type SessionModelOption = SessionControlOption & Pick<AgentSessionModel, 'capabi
     costTier?: CodexModelCostTier;
 }>;
 
-export type CodexAppServerSessionControlsSnapshot = Readonly<{
-    availableModes: SessionControlOption[];
-    currentModeId: string | null;
+type CodexAppServerModelsSnapshot = Readonly<{
     availableModels: SessionModelOption[];
     modelsObserved: boolean;
     configuredModelId?: string;
     modelFailureCause?: ReturnType<typeof projectActionFailureCauseV1> | ReturnType<typeof SessionRuntimeFailureCauseV1Schema.parse>;
     currentModelId: string | null;
-    configOptions: SessionConfigOption[];
 }>;
 
 type CollaborationModeSelection = Readonly<{
@@ -149,15 +146,16 @@ function buildReasoningEffortModelOption(params: Readonly<{
         ?? params.record.supported_reasoning_efforts
         ?? params.record.supported_reasoning_effort;
     const values = normalizeReasoningEffortChoices(supportedReasoningEffortsRaw);
-    if (values.length === 0) return null;
+    const [firstChoice] = values;
+    if (!firstChoice) return null;
     const defaultReasoningEffortRaw =
         params.record.defaultReasoningEffort
         ?? params.record.default_reasoning_effort;
-    const defaultValue = normalizeString(defaultReasoningEffortRaw) ?? values[0]?.value ?? null;
-    if (!defaultValue) return null;
-    const currentValue = params.modelId === params.currentModelId
-        ? (params.currentReasoningEffort ?? defaultValue)
-        : defaultValue;
+    const defaultReasoningEffort = normalizeString(defaultReasoningEffortRaw);
+    const currentReasoningEffort = params.modelId === params.currentModelId ? params.currentReasoningEffort : null;
+    const currentValue = values.find(({ value }) => value === currentReasoningEffort)?.value
+        ?? values.find(({ value }) => value === defaultReasoningEffort)?.value
+        ?? firstChoice.value;
     return {
         id: CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID,
         name: 'Thinking',
@@ -336,7 +334,6 @@ export function hasCodexAppServerCollaborationMode(value: unknown, modeId: strin
 function resolveCurrentId(
     value: unknown,
     options: readonly SessionControlOption[],
-    params?: Readonly<{ fallbackToFirst?: boolean }>,
 ): string | null {
     for (const entry of readList(value)?.entries ?? []) {
         const record = asRecord(entry);
@@ -347,98 +344,89 @@ function resolveCurrentId(
             return id;
         }
     }
-    return params?.fallbackToFirst === true ? options[0]?.id ?? null : null;
-}
-
-function resolveCodexCurrentCollaborationModeId(
-    modesResponse: unknown,
-    availableModes: readonly SessionControlOption[],
-): string | null {
-    if (availableModes.length === 0) return null;
-    const explicit = resolveCurrentId(modesResponse, availableModes);
-    if (explicit) return explicit;
-    const defaultEntry = availableModes.find((entry) => entry.id === 'default');
-    if (defaultEntry) return defaultEntry.id;
-    return availableModes[0]?.id ?? null;
+    return options[0]?.id ?? null;
 }
 
 export function resolveCodexAppServerCollaborationModeSelection(params: Readonly<{
     modesResponse: unknown;
     modelsResponse?: unknown;
     modeId: string;
+    currentModeId?: string | null;
     currentModelId: string | null;
     currentReasoningEffort?: string | null;
 }>): CollaborationModeSelection | null {
     const requestedModeId = normalizeString(params.modeId);
     if (!requestedModeId) return null;
     const match = normalizeCollaborationModeMasks(params.modesResponse).find((entry) => entry.id === requestedModeId);
-    if (!match) return null;
+    // A turn acknowledged in Plan proves this thread supports switching back to Default.
+    const mode = match?.mode ?? (requestedModeId === 'default' && params.currentModeId === 'plan' ? 'default' : null);
+    if (!mode) return null;
     const modelMasks = normalizeSessionModelMasks({
         value: params.modelsResponse,
         currentModelId: params.currentModelId,
         currentReasoningEffort: params.currentReasoningEffort,
     });
     const fallbackModelId = modelMasks.find((entry) => entry.isDefault)?.id
-        ?? resolveCurrentId(params.modelsResponse, modelMasks, { fallbackToFirst: true });
-    const model = match.model ?? params.currentModelId ?? fallbackModelId;
+        ?? resolveCurrentId(params.modelsResponse, modelMasks);
+    const model = match?.model ?? params.currentModelId ?? fallbackModelId;
     if (!model) return null;
     return {
-        modeId: match.id,
+        modeId: requestedModeId,
         payload: {
-            mode: match.mode,
+            mode,
             settings: {
                 model,
-                reasoning_effort: params.currentReasoningEffort ?? match.reasoningEffort,
+                reasoning_effort: params.currentReasoningEffort ?? match?.reasoningEffort ?? null,
                 developer_instructions: null,
             },
         },
     };
 }
 
-export async function readCodexAppServerSessionControls(params: Readonly<{
-    client: JsonRpcClient;
-    authMethod?: string | null;
-    configuredModelCwd?: string;
-    currentModeId?: string | null;
-    currentModelId?: string | null;
-    currentReasoningEffort?: string | null;
-    currentServiceTier?: string | null;
-}>): Promise<CodexAppServerSessionControlsSnapshot> {
-    const [modesSettled, modelsSettled, configSettled] = await Promise.allSettled([
-        params.client.request('collaborationMode/list', {}),
-        params.client.request('model/list', {}),
-        params.configuredModelCwd === undefined ? undefined
-            : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
-    ]);
-    const modesResponse = modesSettled.status === 'fulfilled' ? modesSettled.value : null;
-    const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
-
-    const availableModesWithMasks = normalizeCollaborationModeMasks(modesResponse);
-    const availableModes = availableModesWithMasks.map(({ id, name, description }) => ({
+export async function readCodexAppServerModes(client: JsonRpcClient): Promise<SessionControlOption[] | null> {
+    const response = await client.request('collaborationMode/list', {}).catch(() => null);
+    if (!readList(response)) return null;
+    return normalizeCollaborationModeMasks(response).map(({ id, name, description }) => ({
         id,
         name,
         ...(description ? { description } : {}),
     }));
-    const currentModeId = availableModes.some((entry) => entry.id === params.currentModeId)
-        ? params.currentModeId ?? null
-        : resolveCodexCurrentCollaborationModeId(modesResponse, availableModes);
+}
+
+export async function readCodexAppServerModels(params: Readonly<{
+    client: JsonRpcClient;
+    configuredModelCwd?: string;
+    currentModelId?: string | null;
+    currentReasoningEffort?: string | null;
+    currentServiceTier?: string | null;
+}>): Promise<CodexAppServerModelsSnapshot> {
+    const [modelsSettled, configSettled] = await Promise.allSettled([
+        params.client.request('model/list', {}),
+        params.configuredModelCwd === undefined ? undefined
+            : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
+    ]);
+    const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
+    const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
+    const config = asRecord(configResponse?.config);
+    const configuredModelId = normalizeString(config?.model);
+    const configuredEffort = normalizeString(config?.model_reasoning_effort);
+    const configuredEffortModelId = configuredModelId ?? (configuredEffort ? resolveCurrentId(modelsResponse, []) : null);
+    const modelIdForOptions = params.currentModelId ?? configuredEffortModelId;
     const availableModels = normalizeSessionModelMasks({
         value: modelsResponse,
-        currentModelId: params.currentModelId ?? null,
-        currentReasoningEffort: params.currentReasoningEffort,
+        currentModelId: modelIdForOptions,
+        currentReasoningEffort: params.currentReasoningEffort
+            ?? (modelIdForOptions === configuredEffortModelId ? configuredEffort : null),
         currentServiceTier: params.currentServiceTier,
     }).map(({ isDefault, ...entry }) => entry);
     const currentModelId = availableModels.some((entry) => entry.id === params.currentModelId)
         ? params.currentModelId ?? null
-        : resolveCurrentId(modelsResponse, availableModels, { fallbackToFirst: true });
+        : resolveCurrentId(modelsResponse, availableModels);
 
     const modelList = readList(modelsResponse);
     const modelsObserved = modelList !== null && (modelList.entries.length === 0 || availableModels.length > 0);
-    const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
-    const configuredModelId = modelsObserved && !modelList.hasNextPage
-        ? normalizeString(asRecord(configResponse?.config)?.model) : null;
     const modelError = modelsSettled.status === 'rejected' ? modelsSettled.reason : undefined;
-    let modelFailureCause: CodexAppServerSessionControlsSnapshot['modelFailureCause'];
+    let modelFailureCause: CodexAppServerModelsSnapshot['modelFailureCause'];
     if (!modelsObserved) {
         const actionCause = projectActionFailureCauseV1(modelError ?? new TypeError('Invalid Codex model/list response'),
             'codex.models.list', { allowUnknownErrorCode: false });
@@ -448,13 +436,10 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
     }
 
     return {
-        availableModes,
-        currentModeId,
         availableModels,
         modelsObserved,
-        ...(configuredModelId ? { configuredModelId } : {}),
+        ...(modelsObserved && !modelList.hasNextPage && configuredModelId ? { configuredModelId } : {}),
         ...(modelFailureCause ? { modelFailureCause } : {}),
         currentModelId,
-        configOptions: [],
     };
 }

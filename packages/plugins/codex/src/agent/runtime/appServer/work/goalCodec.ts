@@ -16,7 +16,6 @@ export const CODEX_APP_SERVER_GOAL_STATUSES = [
 ] as const;
 
 export type CodexAppServerGoalStatus = (typeof CODEX_APP_SERVER_GOAL_STATUSES)[number];
-export type CodexAppServerWritableGoalStatus = 'active' | 'paused' | 'complete';
 type SessionWorkStateStatusReason = NonNullable<SessionWorkStateItemV1['statusReason']>;
 type DecodedCodexGoal = SessionWorkStateItemV1 & Readonly<{ vendorRef: string }>;
 
@@ -61,14 +60,6 @@ function normalizeReadableStatusReason(
 ): SessionWorkStateStatusReason | undefined {
   if (status === 'blocked' || status === 'usageLimited' || status === 'budgetLimited') return status;
   return undefined;
-}
-
-export function normalizeCodexGoalWritableStatus(
-  status: SessionWorkStateItemV1['status'] | undefined,
-): CodexAppServerWritableGoalStatus | undefined | null {
-  if (status === undefined) return undefined;
-  if (status === 'active' || status === 'paused' || status === 'complete') return status;
-  return null;
 }
 
 export function decodeCodexAppServerGoal(params: Readonly<{

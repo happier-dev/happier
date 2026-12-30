@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
+    ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
     AccountApiTokensCreateActionInputV1Schema,
     AccountApiTokensRevokeActionInputV1Schema,
     AccountApiTokenSummaryV1Schema,
@@ -46,17 +47,13 @@ vi.mock('./projectDeploymentDefaultsRead', () => ({
     }),
 }));
 
-const mockedTokens: ReturnType<typeof AccountApiTokenSummaryV1Schema.parse>[] = [];
-
-vi.mock('./projectSourceTeamAuthority', () => ({
-    readProjectSourceTeamApiTokens: async () => ({
-        kind: 'ready',
-        tokens: [...mockedTokens],
-    }),
-}));
-
 describe('projectSourceTeamMove CI token reissue', () => {
-    it('seals E2EE encryption access, preserves parentTokenId, reveals credentials before revoking old tokens, and keeps bearers out of the result', async () => {
+    it.each([
+        { name: 'retires a fully replaced live family child-first', sharedRoot: false, loseReply: false },
+        { name: 'preserves another Project when Move completes', sharedRoot: true, loseReply: false },
+        { name: 'preserves another Project on a partial Move and retry', sharedRoot: true, loseReply: true },
+        { name: 'does not replace a limited token whose rules the person never signed', sharedRoot: false, loseReply: false, limitedRoot: true },
+    ])('$name', async ({ sharedRoot, loseReply, limitedRoot }) => {
         const accountSecret = new Uint8Array(32).fill(17);
         const serverIdentityId = 'srv_e2ee_move_tokens';
         const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -90,9 +87,9 @@ describe('projectSourceTeamMove CI token reissue', () => {
             expiresAt: null,
             hasEncryptionAccess: true,
             hasUnattendedTeamAccess: false,
-            grant: API_TOKEN_FULL_GRANT_V1,
+            grant: limitedRoot ? { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] } : API_TOKEN_FULL_GRANT_V1,
             parentTokenId: null,
-            activeChildCount: 1,
+            activeChildCount: sharedRoot ? 2 : 1,
             embedConfig: null,
         });
         const childToken = AccountApiTokenSummaryV1Schema.parse({
@@ -101,23 +98,30 @@ describe('projectSourceTeamMove CI token reissue', () => {
             displayPrefix: 'hap_v1_ee03e74b',
             createdAt: '2026-08-22T12:00:00.000Z',
             lastUsedAt: null,
-            expiresAt: '2027-01-01T00:00:00.000Z',
+            expiresAt: '2099-01-01T00:00:00.000Z',
             hasEncryptionAccess: false,
             hasUnattendedTeamAccess: false,
-            grant: API_TOKEN_FULL_GRANT_V1,
+            grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { environments: [environment.id], machines: [], sessions: [] } },
             parentTokenId: rootTokenId,
             activeChildCount: 0,
             embedConfig: null,
         });
-        // Deliberately supply child before root to prove root-first creation ordering.
-        mockedTokens.splice(0, mockedTokens.length, childToken, rootToken);
-
+        const neighboringEnvironment = createDeploymentEnvironmentHeaderV1({
+            id: 'neighbor-env', serverId: 'home-1', projectSourceId: 'source-neighbor',
+        });
+        const neighboringTokenId = 'ff03e74b-4aae-4a0a-81ee-1c23ddc4525d';
+        const neighboringToken = { ...childToken, tokenId: neighboringTokenId, label: plainLabel(neighboringTokenId, 'Neighbor CI'),
+            expiresAt: sharedRoot ? childToken.expiresAt : '2025-01-01T00:00:00.000Z',
+            grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { environments: [neighboringEnvironment.id], machines: [], sessions: [] } } };
+        // Home lists newer children before their root.
         const activeTokens = new Map([
-            [rootTokenId, rootToken],
+            [neighboringTokenId, neighboringToken],
             [childTokenId, childToken],
+            [rootTokenId, rootToken],
         ]);
         const order: string[] = [];
         const revealed: ProjectSourceTeamMoveReissuedApiToken[] = [];
+        let loseRetirementReply = loseReply;
 
         const account = {
             serverId: 'home-1',
@@ -134,6 +138,14 @@ describe('projectSourceTeamMove CI token reissue', () => {
                 isCurrent: () => true,
             },
             assertCurrent: () => {},
+            request: async (path: string, init?: RequestInit) => {
+                expect(path).toBe(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1);
+                expect(JSON.parse(String(init?.body))).toEqual({ includeChildren: true });
+                return Response.json({ tokens: [...activeTokens.values()].map(token => ({
+                    ...token, activeChildCount: [...activeTokens.values()].filter(child => child.parentTokenId === token.tokenId
+                        && (child.expiresAt === null || Date.parse(child.expiresAt) > Date.parse('2026-12-27T00:00:00.000Z'))).length,
+                })) });
+            },
             resolveAccountMode: async () => 'plain' as const,
             readBorrowedAccountEncryptionCurrentness: async () => ({
                 mode: 'e2ee' as const,
@@ -154,7 +166,7 @@ describe('projectSourceTeamMove CI token reissue', () => {
             })),
         } as unknown as Parameters<typeof createProjectSourceTeamMoveDeps>[0];
 
-        const deps = createProjectSourceTeamMoveDeps(account, {
+        const makeDeps = () => createProjectSourceTeamMoveDeps(account, {
             deploymentAction: async (actionId) => {
                 if (actionId === 'deployments.environments.list') return { ok: true, items: [environment], nextCursor: null };
                 if (actionId === 'deployments.environments.get') {
@@ -184,15 +196,22 @@ describe('projectSourceTeamMove CI token reissue', () => {
             teamId: 'team',
             requestKey: 'e2ee-token-move',
         };
+        const deps = makeDeps();
         const plan = await deps.prepareHostReviewedChildren!({
             actionId: 'projects.sources.moveToTeam',
             input: moveInput,
             context: { surface: 'ui' },
         });
         expect(plan, JSON.stringify(plan)).toMatchObject({ children: expect.any(Array) });
+        if (!plan || !('children' in plan)) throw new Error('Expected Move review plan');
+        const revocations = (children: typeof plan.children) => children.filter(child => child.action === 'account.apiTokens.revoke').map(child => child.input);
+        const retirementIds = [childTokenId, ...(sharedRoot ? [] : [rootTokenId])];
+        expect(await deps.buildApprovalPreview(moveInput, { surface: 'ui' }, {})).toMatchObject({
+            moveToTeam: { withdrawal: { ciTokenIds: retirementIds } },
+        });
 
-        const result = await deps.projectSourcesMoveToTeam!(
-            moveInput,
+        const execute = (move: typeof deps, input = moveInput) => move.projectSourcesMoveToTeam!(
+            input,
             {
                 surface: 'ui',
                 hostReviewedChild: {
@@ -230,16 +249,31 @@ describe('projectSourceTeamMove CI token reissue', () => {
                         if (action === 'account.apiTokens.revoke') {
                             const parsed = AccountApiTokensRevokeActionInputV1Schema.parse(input);
                             order.push(`revoke:${parsed.tokenId === rootTokenId ? 'root' : 'child'}`);
-                            return { ok: true, result: { revoked: activeTokens.delete(parsed.tokenId) } };
+                            const revoked = activeTokens.delete(parsed.tokenId);
+                            for (const token of activeTokens.values()) {
+                                if (token.parentTokenId === parsed.tokenId) activeTokens.delete(token.tokenId);
+                            }
+                            if (loseRetirementReply && parsed.tokenId === childTokenId) {
+                                loseRetirementReply = false;
+                                return { ok: false, errorCode: 'revoke_outcome_unknown', error: 'revoke_outcome_unknown' };
+                            }
+                            return { ok: true, result: { revoked } };
                         }
                         throw new Error(`Unexpected child action: ${action}`);
                     },
                 },
             },
         );
+        const result = await execute(deps);
+        if (limitedRoot) {
+            expect(result).toMatchObject({ kind: 'held' });
+            expect(order).toEqual([]);
+            return;
+        }
 
+        expect(revocations(plan.children)).toEqual(retirementIds.map(tokenId => ({ tokenId })));
         expect(result, JSON.stringify({ result, order })).toMatchObject({
-            kind: 'completed',
+            kind: loseReply ? 'outcome_unknown' : 'completed',
             source: { owner: { kind: 'team', teamId: 'team' } },
         });
         expect(order).toEqual([
@@ -248,7 +282,7 @@ describe('projectSourceTeamMove CI token reissue', () => {
             'create:CI child',
             'reveal:CI child',
             'revoke:child',
-            'revoke:root',
+            ...(sharedRoot ? [] : ['revoke:root']),
         ]);
         expect(revealed).toHaveLength(2);
         const [revealedRoot, revealedChild] = revealed;
@@ -263,12 +297,31 @@ describe('projectSourceTeamMove CI token reissue', () => {
         expect(revealedChild!.apiToken.parentTokenId).toBe(revealedRoot!.apiToken.tokenId);
         expect(revealedChild!.token.startsWith('hap_v1_')).toBe(true);
 
-        expect(activeTokens.has(rootTokenId)).toBe(false);
+        expect(activeTokens.has(rootTokenId)).toBe(sharedRoot);
         expect(activeTokens.has(childTokenId)).toBe(false);
         expect(activeTokens.has(revealedRoot!.apiToken.tokenId)).toBe(true);
         expect(activeTokens.has(revealedChild!.apiToken.tokenId)).toBe(true);
         expect(JSON.stringify(result)).not.toContain(revealedRoot!.token);
         expect(JSON.stringify(result)).not.toContain(revealedChild!.token);
+
+        if (loseReply) {
+            const retry = makeDeps();
+            const retryInput = { ...moveInput, requestKey: 'e2ee-token-move-retry' };
+            const retryPlan = await retry.prepareHostReviewedChildren!({
+                actionId: 'projects.sources.moveToTeam', input: retryInput, context: { surface: 'ui' },
+            });
+            if (!retryPlan || !('children' in retryPlan)) throw new Error('Expected retry review plan');
+            expect(revocations(retryPlan.children)).toEqual([]);
+            expect(await execute(retry, retryInput)).toMatchObject({ kind: 'completed' });
+            expect(activeTokens.has(revealedChild!.apiToken.tokenId)).toBe(true);
+        }
+        if (sharedRoot) {
+            expect(activeTokens.has(rootTokenId)).toBe(true);
+            const unaffected = activeTokens.get(neighboringTokenId);
+            expect(unaffected).toMatchObject({ parentTokenId: rootTokenId });
+            expect(evaluateApiTokenGrantV1({ grant: unaffected!.grant, actionId: 'deployments.deploy',
+                environmentId: neighboringEnvironment.id }).ok).toBe(true);
+        }
     });
 
     it('presentApiTokenRevealModal settles true only after user dismissal and false when host is unavailable or unmounts early', async () => {

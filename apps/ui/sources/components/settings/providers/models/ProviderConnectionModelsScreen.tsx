@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useIsFocused, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useIsPresented, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
@@ -16,6 +16,7 @@ import { useProviderConnections } from '@/providers/hooks/useProviderConnections
 import { t } from '@/text';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
+import { ProviderErrorItems } from '../ProviderErrorItems';
 import { ProviderFeatureAvailabilityNotice, useProviderFeatureAvailability } from '../ProviderFeatureAvailability';
 import { ProviderConnectionModelsPage } from './ProviderConnectionModelsSection';
 import { useProviderConnectionModelsSection } from './useProviderConnectionModelsSection';
@@ -35,19 +36,20 @@ export const ProviderConnectionModelsScreen = React.memo(function ProviderConnec
     const router = useRouter();
     const navigation = useNavigation();
     const { theme } = useUnistyles();
-    const focused = useIsFocused();
+    const presented = useIsPresented();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
-    const { machineId, resolveCurrentTarget, serverId } = useProviderSettingsTarget();
-    const query = useProviderConnections({ enabled, active: focused, machineId, serverId, connectionId: props.connectionId });
+    const { machineId, resolveCurrentTarget, serverId, accountAddressAvailable } = useProviderSettingsTarget();
+    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: presented, machineId, serverId, connectionId: props.connectionId });
     const connection = query.data?.connections.find((item) => item.connectionId === props.connectionId) ?? null;
     const models = useProviderConnectionModelsSection({
         declarationContext: query.declarationContext,
         connectionId: props.connectionId,
         connection,
         enabled,
-        active: focused && connection !== null,
+        active: presented && connection !== null,
         machineId,
         serverId,
+        initiatingLifetime: accountAddressAvailable ? undefined : null,
         resolveCurrentTarget,
         startAdding: props.startAdding,
         startEditingGenerationOf: props.startEditingGenerationOf,
@@ -91,12 +93,21 @@ export const ProviderConnectionModelsScreen = React.memo(function ProviderConnec
             </ItemList>
         );
     }
+    if (!connection && query.error) {
+        return (
+            <ItemList>
+                <ItemGroup>
+                    <ProviderErrorItems error={query.error} layout="inline" retry={async () => { await query.refresh('account'); }} />
+                </ItemGroup>
+            </ItemList>
+        );
+    }
     if (!connection) {
         return (
             <ItemList testID="provider-connection-models-loading">
                 <ItemGroup>
-                    <Item mode="info" loading={!query.data && !query.error}
-                        title={!query.data && !query.error ? t('common.loading') : t('settingsProviders.detail.notFoundTitle')} />
+                    <Item mode="info" loading={!query.data}
+                        title={!query.data ? t('common.loading') : t('settingsProviders.detail.notFoundTitle')} />
                 </ItemGroup>
             </ItemList>
         );

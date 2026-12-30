@@ -3,20 +3,6 @@
   "version": "0.1.0",
   "type": "module",
   "keywords": ["happier-plugin"],
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "happier-source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./manifest": {
-      "happier-source": "./src/manifest.ts",
-      "types": "./dist/manifest.d.ts",
-      "default": "./dist/manifest.js"
-    }
-  },
   "files": [
     "dist",
     "src",
@@ -26,11 +12,11 @@
   "scripts": {
     "build": "happier plugins dev build .",
     "test": "../../../apps/stack/bin/hstack-exec -- pnpm exec vitest run",
-    "typecheck": "happier plugins dev typecheck .",
+    "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
     "pack:plugin": "happier plugins pack ."
   },
   "dependencies": {
-    "@happier-dev/databases": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@duckdb/node-api": "2.0.1-r.1"
   },
@@ -39,6 +25,16 @@
   "license": "MIT",
   "happier": {
     "bundled": false,
+    "deferredOptionalDependencies": {
+      "darwin-arm64": {"name": "@duckdb/node-bindings-darwin-arm64", "version": "2.0.1-r.1", "integrity": "sha512-QifZjrl3fev63wEIDpSNVdvClA0TdZ/4KAlBwmfdymdG57xPZihGak5PbHmT4IC4V7bgV6nzembJkz6qf/2gXQ=="},
+      "darwin-x64": {"name": "@duckdb/node-bindings-darwin-x64", "version": "2.0.1-r.1", "integrity": "sha512-aEHIDa/isgQLUzkxAbgOhsu4oE8IunLzBS+/90Jnxab892FQ1HJa+AcXTaoWrDZLPfhOA+HKniN68QK6ioZ1wA=="},
+      "linux-arm64-musl": {"name": "@duckdb/node-bindings-linux-arm64-musl", "version": "2.0.1-r.1", "integrity": "sha512-b4Lo5+ioDQDq+SghRTusUzAZh8FP1yM60Boe61Re0ffibhFGsh7tuIWiTuoARTDAH7uof3Yy4NYD1GCw/dpjPw=="},
+      "linux-arm64": {"name": "@duckdb/node-bindings-linux-arm64", "version": "2.0.1-r.1", "integrity": "sha512-nJv2mDZo3BsGhEo/q+F4gh5Icc6ch3tYo8DvgNJNLPEiwiK8qvMds23uZG7i78uUV3n5VUxch1I0VqYsa/8ezQ=="},
+      "linux-x64-musl": {"name": "@duckdb/node-bindings-linux-x64-musl", "version": "2.0.1-r.1", "integrity": "sha512-PiEMFB3c3cH7Y1SwkTF749M/bOlzhBP/xlc/QwaHgKJPstNEfSWe8S3Q0XQrlbcYxokJJG83g3Q8EQVjnmbtkg=="},
+      "linux-x64": {"name": "@duckdb/node-bindings-linux-x64", "version": "2.0.1-r.1", "integrity": "sha512-BTVwKGQ1Np/CkOhNq5VNDJRJHKC6+XgVJ23wqjxviHDGdkeFmnfdCs6OzUADQ42BTKhnBzh+5bKQX1lB0gbo9A=="},
+      "win32-arm64": {"name": "@duckdb/node-bindings-win32-arm64", "version": "2.0.1-r.1", "integrity": "sha512-v22ziq/h3+mYkqY29EU5ej56wEh3I/wyEBFbDne0L0NmX+JF2y+1NTeZfJP23uT/CmrMqj0ehb4rBjMH+DSo/Q=="},
+      "win32-x64": {"name": "@duckdb/node-bindings-win32-x64", "version": "2.0.1-r.1", "integrity": "sha512-tIyo4NP52GhxRz5ReL9wy6JqcMNfsRr2mVOO40lsx9GB8jE1SRyXZEVFoIskQST8jTiSZV+ezLOPIof62Va/SA=="}
+    },
     "manifest": ".happier-plugin/plugin.json"
   },
   "publishConfig": {

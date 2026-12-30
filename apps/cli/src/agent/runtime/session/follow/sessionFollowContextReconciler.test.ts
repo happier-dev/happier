@@ -14,6 +14,7 @@ import {
   type SessionFollowHydrateObservation,
 } from './sessionFollowContextReconciler';
 import { createSessionFollowSourceHydrator } from './sessionFollowSourceHydrator';
+import { renderRunFollowNotice } from './sessionFollowNotice';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -155,6 +156,45 @@ describe('Session Follow context reconciler', () => {
     effectiveDelivery = null;
     expect(await reconcile({ signal, deliveryIntent: 'natural', followDeliveries })).toBeNull();
   });
+  it.each(['execution_run', 'workflow_run'] as const)('leaves a %s notice pending until it fits', async kind => {
+    const original = kind === 'execution_run'
+      ? { source: { kind, machineId: 'machine', runId: 'run' }, terminalEventId: 'terminal' }
+      : { source: { kind, runId: 'run' }, revision: 1 };
+    const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'failed_or_stopped' }, original });
+    const acceptance = { kind: 'admitted_input' as const, localInputId: 'run-input', userMessageSeq: 2 };
+    let pending = true;
+    const acknowledgements: unknown[] = [];
+    const session = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      observePendingSessionFollow: async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1',
+        currentSourceSessionIds: [], observations: pending ? [{ kind: 'admitted_run_input', localInputId: acceptance.localInputId,
+          destinationSessionId: 'destination', delivery, effectiveDelivery: 'wake' }] : [] }),
+      acknowledgeSessionFollow: async request => {
+        acknowledgements.push(request);
+        pending = false;
+        return { ok: true, v: 1, destinationSessionId: 'destination', localInputId: acceptance.localInputId, original };
+      },
+    } });
+    const reconcile = createSessionFollowContextReconciler({ session, hydrateObservation: async () => null });
+    const controller = new AbortController();
+    const input = { signal: controller.signal, followDeliveries: [{ ...acceptance, delivery }] };
+    const allowance = measureSessionFollowUtf8Bytes(renderRunFollowNotice(delivery) + '\n');
+
+    expect(await reconcile({ ...input, maxFollowContextUtf8Bytes: 0 })).toBeNull();
+    expect(await reconcile({ ...input, maxFollowContextUtf8Bytes: allowance - 1 })).toBeNull();
+    expect(acknowledgements).toEqual([]);
+
+    const prepared = await reconcile({ ...input, maxFollowContextUtf8Bytes: allowance });
+    expect(prepared?.representedFollowLocalInputIds).toEqual([acceptance.localInputId]);
+    controller.abort();
+    prepared!.acknowledgeAccepted(acceptance);
+    await vi.waitFor(() => expect(acknowledgements).toEqual([{
+      localInputId: acceptance.localInputId, expectedPublisherGeneration: '1', original, acceptance,
+    }]));
+    const reopened = createSessionFollowContextReconciler({ session, hydrateObservation: async () => null });
+    expect(await reopened({ ...input, signal: new AbortController().signal, maxFollowContextUtf8Bytes: allowance })).toBeNull();
+    expect(acknowledgements).toHaveLength(1);
+  });
+
   it('retains required-original Home failure classification while omitting optional context from the same unavailable source', async () => {
     const f = originalInputFixture(['Original']);
     try {
@@ -246,17 +286,29 @@ describe('Session Follow context reconciler', () => {
     } finally { f.dispose(); }
   });
 
-  it('does not ACK an original after abort or bind it to a different accepted input', async () => {
+  it('does not ACK an original for a different accepted input', async () => {
+    const f = originalInputFixture(['Original']);
+    try {
+      const prepared = await f.reconcile({ signal: new AbortController().signal, followDeliveries: f.deliveries });
+      expect(prepared?.representedFollowLocalInputIds).toEqual(['original-input-1']);
+      prepared!.acknowledgeAccepted({ kind: 'admitted_input', localInputId: 'different-input', userMessageSeq: 100 });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(f.acknowledgements).toEqual([]);
+    } finally { f.dispose(); }
+  });
+
+  it('ACKs an accepted Session original after Stop', async () => {
     const f = originalInputFixture(['Original']);
     try {
       const controller = new AbortController();
       const prepared = await f.reconcile({ signal: controller.signal, followDeliveries: f.deliveries });
       expect(prepared?.representedFollowLocalInputIds).toEqual(['original-input-1']);
-      prepared!.acknowledgeAccepted({ kind: 'admitted_input', localInputId: 'different-input', userMessageSeq: 100 });
       controller.abort();
       prepared!.acknowledgeAccepted({ kind: 'admitted_input', ...f.deliveries[0]! });
-      await Promise.resolve();
-      expect(f.acknowledgements).toEqual([]);
+      await vi.waitFor(() => expect(f.acknowledgements).toEqual([
+        expect.objectContaining({ localInputId: 'original-input-1',
+          acceptance: { kind: 'admitted_input', localInputId: 'original-input-1', userMessageSeq: 100 } }),
+      ]));
     } finally { f.dispose(); }
   });
 

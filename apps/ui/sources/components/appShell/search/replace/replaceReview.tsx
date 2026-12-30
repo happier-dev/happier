@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatReplaceResult } from './useReplaceUndoOnClose';
 import { ScrollView, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -141,9 +142,11 @@ function MatchLine({
 }>) {
   const { theme } = useUnistyles();
   const style = { ...Typography.variant('meta'), ...Typography.mono() };
-  const text = match.text.trimStart();
-  const shift = match.text.length - text.length;
-  const start = Math.max(0, match.column16 - 1 - shift);
+  const column = match.column16 - 1;
+  const prefix = match.text.slice(0, column);
+  const shift = prefix.length - prefix.trimStart().length;
+  const text = match.text.slice(shift);
+  const start = column - shift;
   const end = start + match.length16;
   const insert = included ? previewMatchInsertText(file, match, matcher) : '';
   const gutter = {
@@ -590,7 +593,20 @@ function reviewSections(
       },
     ];
   }
-  if (model.files.length === 0 && model.unsavedFiles.length === 0) {
+  const noFiles = model.files.length === 0 && model.unsavedFiles.length === 0;
+  const coverageNote = [
+    preview.notText > 0 ? t('universalSearch.replace.notText', { count: preview.notText }) : null,
+    preview.coverage === 'partial' && (noFiles || !preview.hasMore)
+      ? t('universalSearch.replace.partial')
+      : null,
+  ].filter(Boolean).join(' ');
+  const notes: SelectionListSectionDescriptor | null = coverageNote ? {
+    kind: 'static',
+    id: 'replace:notes',
+    options: [staticLine('notes', coverageNote, <QuietLine icon="info" label={coverageNote} />)],
+  } : null;
+  if (noFiles) {
+    if (notes) return [notes];
     return [
       {
         kind: 'static',
@@ -756,25 +772,7 @@ function reviewSections(
       })),
     });
   }
-  if (preview.notText > 0 || preview.coverage === 'partial') {
-    const label = [
-      preview.notText > 0
-        ? t('universalSearch.replace.notText', { count: preview.notText })
-        : null,
-      preview.coverage === 'partial' && !preview.hasMore
-        ? t('universalSearch.replace.partial')
-        : null,
-    ]
-      .filter(Boolean)
-      .join(' ');
-    sections.push({
-      kind: 'static',
-      id: 'replace:notes',
-      options: [
-        staticLine('notes', label, <QuietLine icon="info" label={label} />),
-      ],
-    });
-  }
+  if (notes) sections.push(notes);
   return sections;
 }
 
@@ -1017,33 +1015,7 @@ export function ReplaceResultSummary({
           ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.undoDidntRun', { machine: machineLabel })} />
           : null;
   const summary = summarizeReplaceResults(model.results);
-  const allUndone = summary.replacedFiles === 0 && summary.restored > 0;
-  const title = allUndone
-    ? t('universalSearch.replace.undoneTitle')
-    : summary.replacedFiles > 0
-      ? t('universalSearch.replace.replacedTitle', {
-          matches: summary.replacedMatches,
-          files: summary.replacedFiles,
-        })
-      : t('universalSearch.replace.nothingReplaced');
-  const details = [
-    summary.changed > 0
-      ? t('universalSearch.replace.summaryChanged', { count: summary.changed })
-      : null,
-    summary.failed > 0
-      ? t('universalSearch.replace.summaryFailed', { count: summary.failed })
-      : null,
-    summary.skipped > 0
-      ? t('universalSearch.replace.summarySkipped', { count: summary.skipped })
-      : null,
-    summary.cancelled > 0
-      ? t('universalSearch.replace.summaryCancelled', {
-          count: summary.cancelled,
-        })
-      : null,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const { title, details } = formatReplaceResult(summary);
   return (
     <View
       style={{ paddingTop: theme.space.s4 }}

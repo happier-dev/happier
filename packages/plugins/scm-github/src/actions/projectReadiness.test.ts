@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageReadConfiguredSourceInstancesResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN } from '../manifest.js';
@@ -8,7 +10,33 @@ import { GITHUB_PLUGIN_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observati
 import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../triage/testkit/githubTriage.test-support.js';
 import { GITHUB_REPOSITORY_RESPONSE } from '../triage/__fixtures__/githubResponses.js';
 import { GITHUB_ACTIONS_PAGE_ID_V1 } from '../ui/forge/surfaceIds.js';
-import { GITHUB_TRIAGE_SETTINGS_PAGE_ID_V1 } from '../triage/contribution.js';
+import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_SETTINGS_PAGE_ID_V1 } from '../triage/contribution.js';
+
+import { GITHUB_ACCOUNT_READ_ACTIONS } from '../triage/readActions.js';
+
+async function createReadinessFixture(input: Parameters<typeof createStubGithubTransport>[0]) {
+  const repositoryTransport = createStubGithubTransport(input);
+  const transport = createStubGithubTransport({ ...input,
+    executeAction: (action, actionInput) => {
+      if (typeof action !== 'string' && action.pluginId === GITHUB_PLUGIN_ID
+        && action.localId === GITHUB_TRIAGE_ACTION_IDS_V1.listCreationPlaces) {
+        return GITHUB_ACCOUNT_READ_ACTIONS[action.localId]!.run(actionInput as JsonValue, repositoryTransport.context);
+      }
+      return input.executeAction?.(action, actionInput);
+    },
+  });
+  const { services } = transport.context;
+  const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
+    services: { ...services, connectedAccounts: { ...services.connectedAccounts,
+      async materializeListedAccount() {
+        // The credential host admits a listed source Account only to its own qualified Action.
+        throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
+      },
+    } },
+  });
+  return { kit, requests: () => [...transport.requests, ...repositoryTransport.requests],
+    async dispose() { await kit.dispose(); } };
+}
 
 const actionId = 'github/actions/project-readiness-read';
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' } as const;
@@ -25,17 +53,16 @@ function source(repositoryKey: string, lifecycle: 'active' | 'retired' = 'active
 
 describe('registered GitHub Project readiness source facts', () => {
   it('reads source presence through the registered Action without run or finding reads', async () => {
-    const transport = createStubGithubTransport({
+    const fixture = await createReadinessFixture({
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
       respond: request => new URL(request.url).pathname === '/repos/octo-org/example-app'
-        ? { status: 200, body: GITHUB_REPOSITORY_RESPONSE }
+        ? { status: 200, body: { ...GITHUB_REPOSITORY_RESPONSE, has_issues: false } }
         : ({ status: 200, body: { total_count: 1, workflows: [{ id: 7, name: 'Build',
         path: '.github/workflows/build.yml', state: 'active', html_url: 'https://github.com/octo-org/example-app/actions/workflows/build.yml' }] } }),
       executeAction: () => TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'complete',
         instances: [source(repository.repository)] }),
     });
-    const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      services: transport.context.services });
+    const { kit } = fixture;
     try {
       expect(await kit.invokeAction(actionId, { repository })).toMatchObject({ repository,
         ci: { status: 'ready', setupSurface: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_ACTIONS_PAGE_ID_V1 } },
@@ -46,15 +73,15 @@ describe('registered GitHub Project readiness source facts', () => {
       expect(GITHUB_PLUGIN.manifest.contributes.ui?.settingsPages).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: GITHUB_TRIAGE_SETTINGS_PAGE_ID_V1 }),
       ]));
-      expect(transport.requests.map(request => new URL(request.url).pathname).sort()).toEqual([
+      expect(fixture.requests().map(request => new URL(request.url).pathname).sort()).toEqual([
         '/repos/octo-org/example-app/actions/workflows', '/repos/octo-org/example-app',
       ].sort());
-    } finally { await kit.dispose(); }
+    } finally { await fixture.dispose(); }
   });
 
   it('distinguishes empty CI and retired or other-repository security sources from ready', async () => {
     let configured = [source(repository.repository, 'retired'), source('octo-org/other')];
-    const transport = createStubGithubTransport({
+    const fixture = await createReadinessFixture({
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
       respond: request => new URL(request.url).pathname === '/repos/octo-org/example-app'
         ? { status: 200, body: GITHUB_REPOSITORY_RESPONSE }
@@ -62,8 +89,7 @@ describe('registered GitHub Project readiness source facts', () => {
       executeAction: () => TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'complete',
         instances: configured }),
     });
-    const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      services: transport.context.services });
+    const { kit } = fixture;
     try {
       expect(await kit.invokeAction(actionId, { repository })).toMatchObject({
         ci: { status: 'actionNeeded' }, security: { status: 'actionNeeded' },
@@ -72,59 +98,56 @@ describe('registered GitHub Project readiness source facts', () => {
       expect(await kit.invokeAction(actionId, { repository })).toMatchObject({
         ci: { status: 'actionNeeded' }, security: { status: 'ready' },
       });
-      expect(transport.requests).toHaveLength(3);
-    } finally { await kit.dispose(); }
+      expect(fixture.requests()).toHaveLength(3);
+    } finally { await fixture.dispose(); }
   });
 
   it('preserves a CI credential refusal while security source presence settles independently', async () => {
-    const transport = createStubGithubTransport({
+    const fixture = await createReadinessFixture({
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
       respond: request => new URL(request.url).pathname === '/repos/octo-org/example-app'
         ? { status: 200, body: GITHUB_REPOSITORY_RESPONSE } : { status: 403 },
       executeAction: () => TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'complete',
         instances: [source(repository.repository)] }),
     });
-    const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      services: transport.context.services });
+    const { kit } = fixture;
     try {
       expect(await kit.invokeAction(actionId, { repository })).toMatchObject({
         ci: { status: 'unavailable', reason: 'github_forbidden' }, security: { status: 'ready' },
       });
-    } finally { await kit.dispose(); }
+    } finally { await fixture.dispose(); }
   });
 
   it('does not claim an absent security source from an incomplete configured-source read', async () => {
-    const transport = createStubGithubTransport({
+    const fixture = await createReadinessFixture({
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
       respond: () => ({ status: 200, body: { workflows: [] } }),
       executeAction: () => TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'truncated', instances: [] }),
     });
-    const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      services: transport.context.services });
+    const { kit } = fixture;
     try {
       expect(await kit.invokeAction(actionId, { repository })).toMatchObject({
         ci: { status: 'actionNeeded' }, security: { status: 'unavailable', reason: 'security_source_read_incomplete' },
       });
-    } finally { await kit.dispose(); }
+    } finally { await fixture.dispose(); }
   });
 
   it('requires an All source credential to reach this exact Project repository', async () => {
     const configured = source(repository.repository);
     configured.configured.configuration.token = encodeGithubTriageConfiguration({ v: 1,
       selection: { kind: 'all' }, alerts: { dependabot: true, codeScanning: false } })!;
-    const transport = createStubGithubTransport({
+    const fixture = await createReadinessFixture({
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
       respond: request => new URL(request.url).pathname === '/repos/octo-org/example-app'
         ? { status: 403 } : { status: 200, body: { workflows: [] } },
       executeAction: () => TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'complete', instances: [configured] }),
     });
-    const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      services: transport.context.services });
+    const { kit } = fixture;
     try {
       expect(await kit.invokeAction(actionId, { repository })).toMatchObject({
         security: { status: 'unavailable', reason: 'github_forbidden' },
       });
-    } finally { await kit.dispose(); }
+    } finally { await fixture.dispose(); }
   });
 
   it('keeps a pending source read pending and retires it with its invocation signal', async () => {
@@ -133,14 +156,13 @@ describe('registered GitHub Project readiness source facts', () => {
     let entered!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });
     const started = new Promise<void>(resolve => { entered = resolve; });
-    const transport = createStubGithubTransport({ signal: controller.signal,
+    const fixture = await createReadinessFixture({ signal: controller.signal,
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
       respond: () => ({ status: 200, body: { workflows: [] } }),
       async executeAction() { entered(); await waiting;
         return TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'complete', instances: [] }); },
     });
-    const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-      services: transport.context.services });
+    const { kit } = fixture;
     try {
       let settled = false;
       const pending = kit.invokeAction(actionId, { repository }, { signal: controller.signal })
@@ -149,22 +171,21 @@ describe('registered GitHub Project readiness source facts', () => {
       expect(settled).toBe(false);
       controller.abort(); release();
       await expect(pending).rejects.toMatchObject({ code: 'plugin_action_aborted' });
-    } finally { release(); await kit.dispose(); }
+    } finally { release(); await fixture.dispose(); }
   });
 });
 
 // Coordination's 2026-11-12 compile-closure ruling: no validator means no reusable value.
 it('reports incomplete CI source evidence when an unconditional workflow read returns not modified', async () => {
-  const transport = createStubGithubTransport({
+  const fixture = await createReadinessFixture({
     nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } },
     respond: () => ({ status: 304 }),
     executeAction: () => TriageReadConfiguredSourceInstancesResultV1Schema.parse({ kind: 'read', status: 'complete', instances: [] }),
   });
-  const kit = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
-    services: transport.context.services });
+  const { kit } = fixture;
   try {
     expect(await kit.invokeAction(actionId, { repository })).toMatchObject({
       ci: { status: 'unavailable', reason: 'ci_source_read_incomplete' },
     });
-  } finally { await kit.dispose(); }
+  } finally { await fixture.dispose(); }
 });

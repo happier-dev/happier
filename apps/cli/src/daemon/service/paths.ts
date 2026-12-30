@@ -47,6 +47,8 @@ export type DaemonServiceInstallationSnapshot = Readonly<{
 
 export type DaemonServiceListEntry = Readonly<{
   serverId: string;
+  /** The Home a pinned service serves; `serverId` is the service's own name and can differ from it. */
+  activeServerId?: string | null;
   name: string;
   relayUrl?: string | null;
   installed: boolean;

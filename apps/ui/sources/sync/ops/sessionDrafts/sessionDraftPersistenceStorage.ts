@@ -7,11 +7,11 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     SESSION_DRAFT_RECORD_UNREAD,
+    SESSION_DRAFT_STORAGE_PREFIX,
+    sessionDraftHasWithheldLocalEdits,
     sessionDraftRecordReplaces,
     sessionDraftStoredRecordsEqual,
 } from './sessionDraftSerializedScope';
-
-const PREFIX = 'session-drafts-repository-v1:';
 
 type RecordsUpdate<T> = (current: ReadonlyMap<string, string | undefined>) => {
     values: ReadonlyMap<string, string | undefined>;
@@ -20,6 +20,7 @@ type RecordsUpdate<T> = (current: ReadonlyMap<string, string | undefined>) => {
 type Dependencies = {
     legacy: { getAllKeys(): string[]; getString(key: string): string | undefined; delete(key: string): void };
     records: {
+        available?: boolean;
         list(): Promise<Map<string, string>>;
         read(key: string): Promise<string | undefined>;
         /** One transaction over `keys`: every returned change commits, or none does. */
@@ -44,7 +45,7 @@ function isRecognizedDraftRecord(raw: string): boolean {
 
 /** Another tab stored a newer copy of these drafts; this tab's edits of them stay in memory, unsaved. Every other draft was saved. */
 export class SessionDraftChangedInAnotherTabError extends Error {
-    constructor(readonly recordKeys: ReadonlySet<string>) {
+    constructor(readonly recordKeys: ReadonlyMap<string, boolean>) {
         super('This draft changed in another tab. Stored drafts and your unsaved edits were preserved.');
         this.name = 'SessionDraftChangedInAnotherTabError';
     }
@@ -97,6 +98,11 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
     async function prepare(): Promise<void> {
         if (ready) return;
         if (preparation) return preparation;
+        if (records.available === false) {
+            // Keep earlier draft copies untouched. A flush still reports an unavailable device store.
+            ready = true;
+            return;
+        }
         preparation = (async () => {
             let stored = await records.list();
             let migrated = false;
@@ -105,7 +111,7 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                 await migrateScopeRecord(key, value, 'records');
                 migrated = true;
             }
-            for (const key of legacy.getAllKeys().filter((key) => key.startsWith(PREFIX))) {
+            for (const key of legacy.getAllKeys().filter((key) => key.startsWith(SESSION_DRAFT_STORAGE_PREFIX))) {
                 const previous = legacy.getString(key);
                 if (previous === undefined) continue;
                 if (!isLegacySessionDraftScopeRecord(previous)) {
@@ -140,7 +146,7 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
             return;
         }
         flushing = (async () => {
-            const withheld = new Set<string>();
+            const withheld = new Map<string, boolean>();
             for (;;) {
                 const batch = new Map([...dirty].filter(([key]) => !withheld.has(key)));
                 if (batch.size === 0) break;
@@ -151,10 +157,11 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                         if (stored === value) continue;
                         // Another tab may have written the same value or one this draft already
                         // builds on, but its own unsent edits are never written over.
-                        if (!sessionDraftStoredRecordsEqual(stored, previousRequested.get(key))
+                        const previous = previousRequested.get(key);
+                        if (!sessionDraftStoredRecordsEqual(stored, previous)
                             && !sessionDraftStoredRecordsEqual(stored, value)
                             && !sessionDraftRecordReplaces(value, stored)) {
-                            withheld.add(key);
+                            withheld.set(key, sessionDraftHasWithheldLocalEdits(value, previous, stored));
                             continue;
                         }
                         changes.set(key, value);
@@ -241,7 +248,8 @@ export function getSessionDraftPersistenceStorage() {
     browserStorage ??= createSessionDraftPersistenceStorage({
         legacy: getPersistenceStorage(),
         records: {
-            list: () => listBrowserRecords(PREFIX),
+            available: typeof indexedDB !== 'undefined',
+            list: () => listBrowserRecords(SESSION_DRAFT_STORAGE_PREFIX),
             read: readBrowserRecord,
             updateMany: updateBrowserRecords,
         },

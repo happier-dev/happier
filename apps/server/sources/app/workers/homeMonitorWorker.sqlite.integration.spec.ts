@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { connect as connectTls } from 'node:tls';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { buildConnector } from 'undici/index.js';
-import { AutomationDefinitionCreateRequestSchema, HomeMonitorPlacementSetInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, HomeMonitorPlacementSetFailureV1Schema, HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -13,18 +13,24 @@ import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/w
 import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
+import { registerHomeMonitorRoutes } from '@/app/api/routes/automations/registerHomeMonitorRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { createAutomation, listAutomationDefinitionsPage, updateAutomationTrigger } from '@/app/automations/automationCrudService';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { observePrismaRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { decodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
+import { revokePluginWebhookEndpointV1 } from '@/app/plugins/webhooks/endpointStore';
 import { persistPluginWebhookHeartbeatReceiptV1 } from '@/app/plugins/webhooks/persistHeartbeatReceipt';
 import { inTx } from '@/storage/inTx';
 import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
-import { setHomeMonitor } from './homeMonitorPlacement';
+import { refreshManagedRepairHomeMonitorInTx, setHomeMonitor } from './homeMonitorPlacement';
+import { managedRepairMonitorSubject } from './homeMonitorStorage';
 import { admitServerMonitorProbeInTx, countAccountServerMonitorsInTx, setManagedServerEnrollmentInTx, readHostedSharedAppEligibilityInTx } from '@/app/plans/accountPlanEntitlement';
 import { writeAccountPlanStateInTx } from '@/app/plans/accountPlanState';
 import { startHomeMonitorWorker } from './homeMonitorWorker';
@@ -255,7 +261,10 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
     try {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan } });
         const machineId = randomUUID();
+        const otherMachineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId: randomUUID(), metadata: '{}', active: true } });
+        await db.machine.create({ data: { id: otherMachineId, accountId: account.id, installationId: randomUUID(), metadata: '{}', active: true } });
+        await expect(inTx(tx => setManagedServerEnrollmentInTx(tx, account.id, { machineIds: [machineId], enabled: true }))).resolves.toBeNull();
         const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
             automationId, name: 'Monitor capacity', enabled: true,
             executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
@@ -266,13 +275,35 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         const timing = { intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 };
         const health = { ...timing, kind: 'http' as const, target: { endpoint: 'https://example.com/health', expectStatus: 200 } };
         const daemonId = AutomationTriggerIdSchema.parse(randomUUID());
-        const place = (definition: typeof health | (typeof timing & { kind: 'daemon_offline'; target: { machineId: string } }),
-            triggerId = AutomationTriggerIdSchema.parse(randomUUID())) =>
-            setHomeMonitor({ accountId: account.id, now, input: { placement: 'server', automationId: automation.id,
-                triggerId, expectedRevision: null, definition } });
-        for (let index = 0; index < 24; index++) expect(await place(health)).toMatchObject({ ok: true });
-        expect(await place({ ...timing, kind: 'daemon_offline', target: { machineId } }, daemonId)).toMatchObject({ ok: true });
-        expect(await place(health)).toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
+        const serviceId = AutomationTriggerIdSchema.parse(randomUUID());
+        const daemonCheck = { ...timing, kind: 'daemon_offline' as const, target: { machineId } };
+        const service = { kind: 'machineService', machineId, serviceId: 'web' } as const;
+        await withAuthenticatedTestApp(app => {
+            registerHomeMonitorRoutes(app);
+            registerAccountPlanRoute(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const place = async (definition: typeof health | typeof daemonCheck,
+                triggerId = AutomationTriggerIdSchema.parse(randomUUID()), expectedRevision: number | null = null,
+                subject?: typeof service) => {
+                const response = await app.inject({ method: 'POST', url: '/v1/automations/home-monitor/placement', headers,
+                    payload: { placement: 'server', automationId: automation.id, triggerId, expectedRevision, definition,
+                        ...(subject && { subject }) } });
+                return response.statusCode === 200 ? HomeMonitorPlacementSetResultV1Schema.parse(response.json())
+                    : HomeMonitorPlacementSetFailureV1Schema.parse(response.json());
+            };
+            for (let index = 0; index < 25; index++) expect(await place(health)).toMatchObject({ ok: true });
+            expect(await place(health)).toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
+            expect(await place(daemonCheck, daemonId)).toMatchObject({ ok: true });
+            expect(await place(health, serviceId, null, service)).toMatchObject({ ok: true });
+            expect(await place({ ...daemonCheck, target: { machineId: otherMachineId } }, daemonId, 0))
+                .toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
+            const planResponse = await app.inject({ method: 'GET', url: '/v1/account/plan', headers });
+            expect(planResponse.statusCode).toBe(200);
+            expect(planResponse.json()).toMatchObject({ usage: { serverMonitors: 25 }, offers: { alwaysOn: {
+                managedServers: { active: 1, enrolledMachines: [{ machineId }] }, serverMonitors: { active: 25 },
+            } } });
+        });
         const daemon = () => db.automationTrigger.findUniqueOrThrow({ where: { id: daemonId }, select: { scheduledAt: true, enabled: true } });
         await worker.settled();
         expect(await inTx(tx => countAccountServerMonitorsInTx(tx, account.id))).toBe(25);
@@ -280,19 +311,87 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         await expect(probe()).resolves.toMatchObject({ ok: true });
         await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { planEndsAt: new Date(clock - 1) }));
         await expect(probe()).resolves.toMatchObject({ ok: false, error: 'server_monitor_probe_limit', limit: 0 });
+        // Placement HTTP requests use wall time, so their due times can differ.
+        const latestDue = await db.automationTrigger.aggregate({ where: { automationId }, _max: { scheduledAt: true } });
+        clock = Math.max(clock, latestDue._max.scheduledAt?.getTime() ?? clock);
         await poll();
         expect(timers.size).toBe(0);
         expect(await daemon()).toEqual({ scheduledAt: null, enabled: true });
         const probesBeforeRenewal = http.mock.calls.length;
         await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { planEndsAt: null }));
         await worker.settled();
-        expect(http.mock.calls.length - probesBeforeRenewal).toBe(24);
+        if (http.mock.calls.length === probesBeforeRenewal) await poll();
+        expect(http.mock.calls.length - probesBeforeRenewal).toBe(26);
         expect((await daemon()).scheduledAt).toBeInstanceOf(Date);
+        await expect(inTx(tx => setManagedServerEnrollmentInTx(tx, account.id, { machineIds: [machineId], enabled: false }))).resolves.toBeNull();
+        await expect(inTx(tx => countAccountServerMonitorsInTx(tx, account.id))).resolves.toBe(27);
+        await expect(db.automationTrigger.count({ where: { id: { in: [daemonId, serviceId] }, enabled: true } })).resolves.toBe(2);
         await expect(db.machine.findUnique({ where: { id: machineId }, select: { active: true } })).resolves.toEqual({ active: true });
     } finally {
         await worker.stop();
         vi.unstubAllEnvs();
         await db.automationTrigger.updateMany({ where: { automationId }, data: { enabled: false, scheduledAt: null } });
+    }
+});
+
+it('keeps the enrolled repair check out of Automation and Monitoring reads, account export, changes, and allowance', async () => {
+    const { triggerId } = await placeHttpMonitor('visible-check', Date.now());
+    const ordinary = await db.automationTrigger.findUniqueOrThrow({
+        where: { id: triggerId }, select: { automation: { select: { id: true, accountId: true, assignments: { select: { machineId: true } } } } },
+    });
+    const { accountId, id: visibleId } = ordinary.automation;
+    const machineId = ordinary.automation.assignments[0]!.machineId;
+    const planId = 'repair-privacy-pro';
+    vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
+        v: 1, graceDays: 0, supporter: null, teams: null,
+        plans: [{ id: planId, name: 'Repair plan', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+            limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+                artifactStorageBytes: null, includedManagedServers: 1, includedServerMonitors: 1 } }],
+        alwaysOn: { planId, managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
+            serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 } },
+    }));
+    try {
+        await db.account.update({ where: { id: accountId }, data: { plan: planId } });
+        expect(await inTx(tx => setManagedServerEnrollmentInTx(tx, accountId, { machineIds: [machineId], enabled: true }))).toBeNull();
+        await inTx(tx => refreshManagedRepairHomeMonitorInTx(tx, { accountId, machineId, enabled: true, now: new Date() }));
+        const hidden = await db.automationTrigger.findFirstOrThrow({
+            where: { automation: { accountId }, subjectKind: managedRepairMonitorSubject, subjectKey: machineId },
+            select: { id: true, automationId: true },
+        });
+        await withAuthenticatedTestApp(app => {
+            changesRoutes(app);
+            registerAutomationV3Routes(app);
+            registerAccountEncryptionMigrateRoutes(app);
+            registerAccountPlanRoute(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': accountId };
+            const list = await app.inject({ url: '/v3/automations', headers });
+            expect(list.statusCode, list.body).toBe(200);
+            expect.soft(list.json().automations.map((automation: { id: string }) => automation.id)).toEqual([visibleId]);
+            const workflowTriggers = await app.inject({ url: '/v3/automations?scope=account_inline', headers });
+            expect(workflowTriggers.statusCode, workflowTriggers.body).toBe(200);
+            expect.soft(workflowTriggers.json().automations.map((automation: { id: string }) => automation.id)).toEqual([visibleId]);
+            const checks = await app.inject({ method: 'POST', url: '/v3/automations/query', headers,
+                payload: { details: true, healthCheckSources: { includeHomeMonitors: true } } });
+            expect(checks.statusCode, checks.body).toBe(200);
+            expect.soft(checks.json().automations.map((automation: { id: string }) => automation.id)).toEqual([visibleId]);
+            const visible = checks.json().automations.find((automation: { id: string }) => automation.id === visibleId);
+            expect.soft(visible?.triggers).toEqual(expect.arrayContaining([expect.objectContaining({ id: triggerId })]));
+            expect.soft((await app.inject({ url: '/v3/automations/' + hidden.automationId, headers })).statusCode).toBe(404);
+            expect.soft((await app.inject({ url: '/v3/automations/' + hidden.automationId + '/runs', headers })).statusCode).toBe(404);
+            const exported = await app.inject({ url: '/v1/account/encryption/migrate/automations/inventory', headers });
+            expect(exported.statusCode, exported.body).toBe(200);
+            expect.soft(exported.json().templates.map((template: { automationId: string }) => template.automationId)).toEqual([visibleId]);
+            const plan = await app.inject({ url: '/v1/account/plan', headers });
+            expect(plan.statusCode, plan.body).toBe(200);
+            expect.soft(plan.json()).toMatchObject({ usage: { serverMonitors: 1 }, limits: { serverMonitors: 1 } });
+            const feed = await app.inject({ url: '/v2/changes?kinds=automation', headers });
+            expect(feed.statusCode, feed.body).toBe(200);
+            expect.soft(feed.json().changes.map((change: { entityId: string }) => change.entityId)).toEqual([visibleId]);
+        });
+    } finally {
+        vi.unstubAllEnvs();
+        await db.automationTrigger.updateMany({ where: { automation: { accountId } }, data: { enabled: false, scheduledAt: null } });
     }
 });
 
@@ -529,6 +628,7 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
     const sourceId = AutomationTriggerIdSchema.parse(randomUUID());
     const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+    const movedFrom = { sourceSelectorId, checkId: 'readiness' };
     const sealedSource = JSON.stringify({ t: 'encrypted', c: seal({ checks: ['private path'] }, 'automation_trigger_definition') });
     await db.automationTrigger.create({ data: { id: sourceId, automationId: automation.id, kind: 'pluginEvent', enabled: true, revision: 0,
         eventPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, eventLocalId: HEALTH_CHECK_EVENT_REFS_V1.status.localId,
@@ -547,7 +647,7 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
     } });
     try {
         expect(await setHomeMonitor({ accountId: account.id, now: new Date(clock), input: { placement: 'server', automationId: automation.id,
-            triggerId, expectedRevision: null, definition, sourceSelectorId, previousStatus: 'down' } }))
+            triggerId, expectedRevision: null, definition, sourceSelectorId, movedFrom, previousStatus: 'down' } }))
             .toEqual({ ok: true, placement: 'server', revision: 0 });
         expect(await read(sourceId)).toEqual(source);
         expect(await read(triggerId)).toMatchObject({ eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId, watcherMachineId: null, sourceSelectorId });
@@ -560,8 +660,8 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
         }
         const { consecutiveFailures, ...stored } = JSON.parse((await read(triggerId)).definitionEnvelope!);
         expect(consecutiveFailures).toBeGreaterThanOrEqual(2);
-        // The Home learns what adding the check there tells it: the check, and nothing of where it came from.
-        expect(stored).toEqual({ v: 1, definition, previousStatus: 'down', cause: expect.objectContaining({ httpStatus: 503, expectStatus: 200 }) });
+        // The origin survives worker writes, and the Machine source remains sealed.
+        expect(stored).toEqual({ v: 1, definition, movedFrom, previousStatus: 'down', cause: expect.objectContaining({ httpStatus: 503, expectStatus: 200 }) });
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
     } finally {
         await worker.stop();
@@ -605,6 +705,23 @@ it('keeps a check with the Environment it was added for: through a look, an edit
         expect(await setHomeMonitor({ accountId: account!.id, input: { placement: 'disabled', automationId, triggerId, expectedRevision: 1 } }))
             .toMatchObject({ ok: true });
         expect(await listed(account!.id, environmentId)).toEqual([triggerId]);
+        await worker.stop();
+        worker = undefined;
+        const edited = HomeMonitorPlacementSetInputV1Schema.parse({
+            placement: 'server', automationId, triggerId, expectedRevision: 2, preserveEnabled: true,
+            definition: { ...definition, intervalSeconds: 600 },
+        });
+        expect(await setHomeMonitor({ accountId: account!.id, input: edited })).toMatchObject({ ok: true, revision: 3 });
+        const saved = () => db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        expect(await stored()).toMatchObject({ definition: { intervalSeconds: 600 } });
+        expect(await saved()).toMatchObject({ enabled: false, scheduledAt: null, revision: 3 });
+        const resume = HomeMonitorPlacementSetInputV1Schema.parse({
+            placement: 'server', automationId, triggerId, expectedRevision: 3,
+            definition: { ...definition, intervalSeconds: 600 },
+        });
+        const now = new Date();
+        expect(await setHomeMonitor({ accountId: account!.id, input: resume, now })).toMatchObject({ ok: true, revision: 4 });
+        expect(await saved()).toMatchObject({ enabled: true, scheduledAt: now, revision: 4 });
     } finally {
         await worker?.stop();
         await db.automationTrigger.updateMany({ where: { automation: { accountId: account!.id } }, data: { enabled: false, scheduledAt: null } });
@@ -687,7 +804,14 @@ it.each(['daemon_offline', 'http'] as const)('settles %s through Home admission'
             expect(await runs()).toEqual([]);
             expect(JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope!))
                 .toMatchObject({ previousStatus: 'up', consecutiveFailures: 1 });
-            await advance();
+            let accountCurrentnessReads = 0;
+            const stopObserving = observePrismaRequests(db, { before: request => {
+                if (request.model === 'Account' && selectsField(request, 'accountScopedWriteV2At')) accountCurrentnessReads += 1;
+            } });
+            try {
+                await advance();
+            } finally { stopObserving(); }
+            expect(accountCurrentnessReads).toBe(1);
             const failed = await runs();
             expect(failed.map(value => value.causeEventLocalId)).toEqual([HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId]);
             const recipe = AutomationRunExecutionRecipeV1ReadSchema.parse(JSON.parse(failed[0]!.executionInputEnvelope!));
@@ -711,6 +835,80 @@ it.each(['daemon_offline', 'http'] as const)('settles %s through Home admission'
         await worker.stop();
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
         vi.unstubAllEnvs();
+    }
+});
+
+it('clears Passing when a moved heartbeat endpoint is revoked and lets a live endpoint wait for its first ping', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(), metadata: '{}' } });
+    const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
+        automationId: randomUUID(), name: 'Moved heartbeat checks', enabled: true,
+        executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+            target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
+            template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'eventPayload' } } } },
+        assignments: [{ machineId: machine.id }], triggers: [],
+    }) });
+    const addHeartbeat = async () => {
+        const route = await db.pluginWebhookRoute.create({
+            data: { opaqueRouteId: randomUUID(), verifierKind: 'capabilityUrl_v1', routingKind: 'accountEndpoint' },
+        });
+        return db.pluginWebhookEndpoint.create({ data: {
+            id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId: account.id, pluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId,
+            webhookContributionId: 'health-heartbeat', sourceInstanceId: randomUUID(), checkId: 'heartbeat',
+            routeId: route.id, setupKind: 'capabilityUrlV1', routingKind: 'accountEndpoint',
+        } });
+    };
+    const [revoked, live] = await Promise.all([addHeartbeat(), addHeartbeat()]);
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+    await db.automationTrigger.create({ data: { id: AutomationTriggerIdSchema.parse(randomUUID()), automationId: automation.id,
+        kind: 'pluginEvent', enabled: true, revision: 0, eventPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId,
+        eventLocalId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, sourceSelectorId, sourceContractVersion: 1,
+        observationTransport: 'checkpointedPull', watcherMachineId: machine.id, watcherMachineInstallationId: machine.installationId,
+        watcherPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, watcherMaterializationId: 'heartbeat-observer',
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { checks: ['heartbeat'] } }) } });
+    const movedId = AutomationTriggerIdSchema.parse(randomUUID());
+    const liveId = AutomationTriggerIdSchema.parse(randomUUID());
+    let now = Date.now();
+    const timers = new Map<number, () => void>();
+    const worker = startHomeMonitorWorker({ now: () => now, arm: (at, wake) => {
+        timers.set(at, wake);
+        return () => { timers.delete(at); };
+    } });
+    const status = async (id: string) => JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id } })).definitionEnvelope!).previousStatus;
+    vi.stubEnv('HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED', '1');
+    try {
+        const place = async (triggerId: typeof movedId, webhookEndpointId: string) => {
+            expect(await setHomeMonitor({ accountId: account.id, now: new Date(now), input: {
+                placement: 'server', automationId: automation.id, triggerId, expectedRevision: null,
+                ...(triggerId === movedId ? { sourceSelectorId } : {}),
+                definition: { kind: 'heartbeat', target: { webhookEndpointId, graceMs: 0 },
+                    intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
+            } })).toMatchObject({ ok: true, placement: 'server' });
+            await worker.settled();
+        };
+        const advance = async () => {
+            now += 60_000;
+            const wake = timers.get(now);
+            expect(wake).toBeTypeOf('function');
+            wake?.();
+            await worker.settled();
+        };
+        await place(movedId, revoked.id);
+        await inTx(tx => persistPluginWebhookHeartbeatReceiptV1(tx, { endpointId: revoked.id, receivedAt: new Date(now) }));
+        await advance();
+        await place(liveId, live.id);
+        expect(await status(movedId)).toBe('up');
+        expect(await status(liveId)).toBeUndefined();
+        expect(await revokePluginWebhookEndpointV1({ accountId: account.id, webhookEndpointId: revoked.id,
+            idempotencyKey: randomUUID(), expectedRevision: revoked.revision, now: new Date(now) })).toMatchObject({ kind: 'revoked' });
+        await advance();
+        expect(await status(movedId)).toBe('unknown');
+        expect(await status(liveId)).toBeUndefined();
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+    } finally {
+        await worker.stop();
+        vi.unstubAllEnvs();
+        await db.automationTrigger.updateMany({ where: { automationId: automation.id }, data: { enabled: false, scheduledAt: null } });
     }
 });
 

@@ -5,12 +5,16 @@ export type WorkflowStepWithdrawalResult = 'withdrawn' | 'dispatched';
 export function createWorkflowStepWithdrawal(ports: Readonly<{
   reportWithdrawn: (input: WorkflowStepInputIdentity) => Promise<void>;
 }>) {
-  const answers = new Map<string, WorkflowStepWithdrawalResult>();
+  const answers = new Map<string, WorkflowStepWithdrawalResult | Promise<WorkflowStepWithdrawalResult>>();
   const reported = new Set<string>();
   const reporting = new Map<string, Promise<void>>();
-  const withdrawWorkflowStepInput = ({ localInputId }: WorkflowStepInputIdentity): WorkflowStepWithdrawalResult => {
-    const answer = answers.get(localInputId) ?? 'withdrawn';
-    answers.set(localInputId, answer);
+  const withdrawWorkflowStepInput = (input: WorkflowStepInputIdentity): WorkflowStepWithdrawalResult | Promise<WorkflowStepWithdrawalResult> => {
+    const current = answers.get(input.localInputId);
+    if (typeof current === 'object') {
+      return current.then(answer => answer === 'withdrawn' ? withdrawWorkflowStepInput(input) : answer);
+    }
+    const answer = current ?? 'withdrawn';
+    answers.set(input.localInputId, answer);
     return answer;
   };
   return {
@@ -27,15 +31,25 @@ export function createWorkflowStepWithdrawal(ports: Readonly<{
       answers.set(localInputId, 'dispatched');
     },
     isWithdrawn: ({ localInputId }: WorkflowStepInputIdentity) => answers.get(localInputId) === 'withdrawn',
-    /** Called synchronously at the input queue's positive check; publication starts in the same turn. */
-    claimDispatch(input: WorkflowStepInputIdentity, commit: () => void): boolean {
-      if (answers.has(input.localInputId)) return false;
-      answers.set(input.localInputId, 'dispatched');
-      commit();
+    /** Hold the dispatch claim until the journal accepts the marker. */
+    async claimDispatch({ localInputId }: WorkflowStepInputIdentity, commit: () => Promise<void>): Promise<boolean> {
+      if (answers.has(localInputId)) return false;
+      const publication = Promise.resolve().then(commit);
+      const answer = publication.then(() => {
+        if (answers.get(localInputId) === answer) answers.set(localInputId, 'dispatched');
+        return 'dispatched' as const;
+      }, () => {
+        if (answers.get(localInputId) === answer) answers.delete(localInputId);
+        return 'withdrawn' as const;
+      });
+      answers.set(localInputId, answer);
+      await publication;
       return true;
     },
     async reportWorkflowStepWithdrawn(input: WorkflowStepInputIdentity): Promise<void> {
-      if (withdrawWorkflowStepInput(input) !== 'withdrawn' || reported.has(input.localInputId)) return;
+      const withdrawal = withdrawWorkflowStepInput(input);
+      const answer = typeof withdrawal === 'string' ? withdrawal : await withdrawal;
+      if (answer !== 'withdrawn' || reported.has(input.localInputId)) return;
       const current = reporting.get(input.localInputId);
       if (current) return await current;
       const report = Promise.resolve().then(async () => {

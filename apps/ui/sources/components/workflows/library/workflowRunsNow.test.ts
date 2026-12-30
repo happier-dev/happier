@@ -26,7 +26,7 @@ function row(summary: WorkflowRunSummaryV1): WorkflowRunCollectionRow {
   return {
     key: summary.id,
     title: summary.id,
-    route: createWorkflowRunListRowRoute(run),
+    route: createWorkflowRunListRowRoute(run, undefined, summary.ownerAccountId),
     run,
     facts: {
       workflows: undefined,
@@ -52,6 +52,20 @@ function row(summary: WorkflowRunSummaryV1): WorkflowRunCollectionRow {
 }
 
 describe('projectWorkflowRunsNow', () => {
+  it('keeps the Run in Needs you when the child approval detail arrives', () => {
+    const summary = createWorkflowRunSummaryFixture({
+      id: 'approval-run', state: 'running', attentionRequired: true, invocationAttentionRequired: true,
+    });
+    const reopened = row(summary).status;
+    const open = row({
+      ...summary, heldStep: { kind: 'child_session_permission', invocationId: 'inv-a', label: 'Review', sessionId: 'child-a' },
+    }).status;
+
+    expect(reopened).toMatchObject({ bucket: 'needs_you', word: 'workStatus.buckets.needs_you' });
+    expect(reopened).not.toHaveProperty('hasCurrentRequest');
+    expect(open).toEqual({ ...reopened, hasCurrentRequest: true });
+  });
+
   it('leads with the runs that need the person and counts working runs per Machine, parked runs apart', () => {
     const asks = row(
       createWorkflowRunSummaryFixture({
@@ -88,6 +102,19 @@ describe('projectWorkflowRunsNow', () => {
       { machineId: 'nl-1', working: 1, parked: 1 },
     ]);
     expect(now.workingCount).toBe(3);
+  });
+
+  it('counts an assigned Run once claimed and still includes the queued row in loaded coverage', () => {
+    const summary = createWorkflowRunSummaryFixture({ id: 'assigned', machineId: 'nl-1', state: 'queued' });
+    const queued = row(summary);
+    expect(queued.status?.bucket).toBe('working');
+    expect(projectWorkflowRunsNow([queued], { complete: false })).toMatchObject({
+      workingCount: 0, machines: [], counted: { kind: 'loaded', loadedCount: 1 },
+    });
+    expect(projectWorkflowRunsNow([row({ ...summary, state: 'claimed' })], { complete: false })).toMatchObject({
+      workingCount: 1, machines: [{ machineId: 'nl-1', working: 1, parked: 0 }],
+      counted: { kind: 'loaded', loadedCount: 1 },
+    });
   });
 
   it('lists no Machine whose only runs wait on the person: an ask released its slot, so nothing is held (LAB-PARITY R1)', () => {

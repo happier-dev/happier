@@ -1,12 +1,19 @@
 import type { AgentId } from '@happier-dev/agents';
 import { randomUUID } from 'node:crypto';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { hasBundledAgentNativeConversationSelector } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { consumeSessionInitialAccessFile } from '@/daemon/spawn/sessionInitialAccessFile';
 import { errorFrame, warn } from '@happier-dev/cli-common/output';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { readBackendTargetRefV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionExecutionTargetV1Schema, type SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
-import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import {
+  deriveSessionCreationTagV1,
+  PRESENT_USER_SESSION_CREATION_NAMESPACE,
+  SessionCreationTagV1Schema,
+} from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import {
   HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
@@ -25,6 +32,7 @@ import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSet
 import { resolveSessionStartAccountSettingsRefreshMode } from '@/settings/accountSettings/resolveSessionStartAccountSettingsRefreshMode';
 import { shouldAutoStartDaemonAfterAuth } from '@/daemon/daemonAutostartPolicy';
 import { configuration } from '@/configuration';
+import type { BirthPending } from '@/daemon/agentRuntime/foregroundAdmissionContract';
 import { logger } from '@/ui/logger';
 import { isPermissionMode, type PermissionMode } from '@/api/permissionModes';
 import {
@@ -68,6 +76,7 @@ import {
 } from '@/session/runtime/control/sessionControlEnvironment';
 import type { HostPrivateLateSessionEnvironmentResolver } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { ProviderSessionRuntimePreferencesResolver } from '@/agent/catalog/types';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type CommonBackendRunOptions = ParsedSessionStartArgs & {
   credentials: StoredCredentials;
@@ -131,12 +140,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
   backendIdForSessionRuntime: string;
   /** The admitted command's composer; null explicitly declares no options hook. */
   resolveSessionRuntimePreferences: ProviderSessionRuntimePreferencesResolver | null;
-  /** Canonical catalog Agent identity used only for daemon runtime authority. */
+  /** Canonical catalog Agent identity for this session command. */
   runtimeAuthorityAgentId?: RuntimeAuthorityAgentId;
   /** Host-derived command form preserved for a public Agent CLI options composer. */
   isExplicitCliSubcommand?: boolean;
-  /** Optional legacy CLI argument normalizer; never a runtime-authority source. */
-  agentIdForDeprecatedAliases?: AgentId;
   /** Optional Profile, account-settings, and Connected Services catalog owner. */
   agentIdForAccountSettings?: AgentId;
   loadAccountSettings?: boolean;
@@ -210,13 +217,12 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
     let daemonLaunchSecretRedaction: Readonly<{ close(): void }> | null = null;
 
     try {
-      const cliArgumentAgentId =
-        params.agentIdForAccountSettings
-        ?? params.agentIdForDeprecatedAliases;
+      const cliArgumentAgentId = params.agentIdForAccountSettings ?? params.runtimeAuthorityAgentId;
       const parsed = partitionProviderSessionArgs({
         args: params.context.args,
-        providerSubcommand: cliArgumentAgentId ?? params.runtimeAuthorityAgentId,
+        providerSubcommand: cliArgumentAgentId,
         explicitProviderSubcommand: params.isExplicitCliSubcommand,
+        rootPrompt: params.context.rootPrompt,
         agentSessionFlags: params.agentSessionFlags,
         directoryFlags: params.directoryFlags,
         forwardModelFlag: params.forwardModelFlag,
@@ -266,22 +272,17 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         return;
       }
 
-      const resolved = params.agentIdForDeprecatedAliases
-        ? applyDeprecatedSessionStartAliasesForAgent({ agentId: params.agentIdForDeprecatedAliases, ...parsed })
-        : { ...parsed, warnings: [] as string[] };
-
-      for (const warning of resolved.warnings) {
-        console.error(warn(warning));
-      }
-
       const existingSessionId = parsed.existingSessionId;
       const resume = parsed.resume;
       const profileQuery = parsed.profileQuery ?? '';
-      const startedBy = resolved.startedBy ?? 'terminal';
+      const startedBy = parsed.startedBy ?? 'terminal';
+      if (startedBy !== 'daemon' && parsed.nativeOptionRefusal) {
+        throw new Error(parsed.nativeOptionRefusal);
+      }
       if (startedBy !== 'daemon' && parsed.unsupportedOptions.length > 0) {
         throw new Error(`Nothing was started. Happier can't use ${[...new Set(parsed.unsupportedOptions)].join(', ')} here${
           parsed.unsupportedOptions.some(option => option === '--resume' || option === '-r') ? ' (resume needs the id of a conversation)' : ''
-        }. Type text that starts with a dash after --, and see happier --help for the options.`);
+        }. Type text that starts with a dash after --, and see ${readCliToolName()} --help for the options.`);
       }
       await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
       const commandExtraOptions = params.resolveExtraOptions ? params.resolveExtraOptions(params.context.args, parsed) : ({} as Extra);
@@ -370,13 +371,28 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
 
       let accountSettingsContext: AccountSettingsContext | null = sessionStart?.accountSettingsContext ?? null;
       recordStartupPhase('credentials_and_machine');
-      const profileAgentId =
-        params.agentIdForAccountSettings
-        ?? params.agentIdForDeprecatedAliases;
+      const profileAgentId = params.agentIdForAccountSettings;
       const runtimeAuthorityAgentId = params.runtimeAuthorityAgentId;
+      const resolved = {
+        ...parsed,
+        ...applyDeprecatedSessionStartAliasesForAgent({
+          ...parsed,
+          startedBy,
+          existingSessionId: normalizedExistingSessionId,
+          nativeFork: parsed.nativeForkSource !== undefined,
+          agentShell: hasSessionMcpContext(),
+          credentialProvenance: credentials.credentialProvenance,
+          hasRequesterSessionCredentialScope: credentials.requesterSessionCredentialScope !== undefined,
+          ...(parsed.permissionMode === 'plan' && runtimeAuthorityAgentId ? {
+            descriptor: (await import('@/agent/catalog/registry'))
+              .readCurrentAgentDefinition(runtimeAuthorityAgentId)?.sessionModeDescriptor ?? null,
+            resume: parsed.resume || hasBundledAgentNativeConversationSelector(runtimeAuthorityAgentId, parsed.nativeArgs),
+          } : {}),
+        }),
+      };
 
       const requester = credentials.requesterSessionCredentialScope?.requesterSession;
-      const isHostedOwnEncryptedRequester = hostedScope && startedBy === 'daemon' && credentials.encryption && requester
+      const isHostedOwnEncryptedRequester = hostedScope?.end && startedBy === 'daemon' && credentials.encryption && requester
         && requester.machineAdmission?.custodianAccountId === requester.attribution.accountId;
       if (sessionStart?.settingsCustody === 'launch' || isHostedOwnEncryptedRequester) {
         const floor = sessionStart?.accountSettingsVersionFloor;
@@ -449,6 +465,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         : undefined;
       let directConnectedServices =
         params.context.directSessionLaunch?.connectedServices ?? null;
+      let teamCredentialBindings = parsed.teamCredentialBindings;
       const shouldResolveCliConnectedServices =
         startedBy !== 'daemon'
         && params.context.directSessionLaunch === undefined
@@ -459,19 +476,22 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           throw new Error('connected_service_auth_unsupported');
         }
         const { resolveDirectCliConnectedServiceBindings } = await import('@/cli/connectedServices/resolveDirectCliConnectedServiceBindings');
-        directConnectedServices = await resolveDirectCliConnectedServiceBindings({
+        const defaults = await resolveDirectCliConnectedServiceBindings({
           agentId: catalogAgentId,
           credentials,
-          accountSettings: accountSettingsContext.settings,
+          modelSelection: modelSelection ?? undefined,
           authRaw: parsed.connectedServicesAuthRaw,
           authJsonRaw: parsed.connectedServicesAuthJsonRaw,
+          signal: params.context.signal,
         });
+        directConnectedServices = defaults?.connectedServices ?? null;
+        teamCredentialBindings = defaults?.teamCredentialBindings;
       }
       let foregroundReservedEnvironmentVariableNames: readonly string[] =
         Object.freeze([]);
       let profileSecretRequirementNamesMissingBinding: readonly string[] =
         Object.freeze([]);
-      let foregroundNativeHomeSourceEnvironmentKey: string | undefined;
+      let foregroundNativeHomeSourceEnvironmentKey: string | string[] | undefined;
       const foreground: { birth?: Readonly<{ sessionId: string; attachFilePath: string }> } = {};
       let foregroundAdmissionClaim: Readonly<{
         admissionFilePath: string;
@@ -482,6 +502,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         occurrenceId: string;
         sourceCustody: PluginSourceCustodyV1;
         withheldHostEnvironmentNames: readonly string[];
+        pendingBirthAdmission?: BirthPending['capability'];
       }> | null = null;
       let admittedPermission: Readonly<{ mode: PermissionMode; updatedAt?: number }> | undefined = bootstrap?.admittedPermission;
       let admitForegroundRuntime:
@@ -491,7 +512,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             profileSecretRequirementNamesMissingBinding: readonly string[];
             admittedPermission?: typeof admittedPermission;
             modelSelection?: typeof authoredSelection;
-            nativeHomeSourceEnvironmentKey?: string;
+            nativeHomeSourceEnvironmentKey?: string | string[];
           }>>)
         | null = null;
       if (parsed.secretReferenceOverlay && !selectedProfile) {
@@ -509,7 +530,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             'Foreground Profile admission requires an exact account settings scope',
           );
         }
-        const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
+        const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime, releaseDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
           import('@/daemon/ensureDaemon'),
           import('@/daemon/controlClient'),
           import('@/session/creation/resolveSessionCreationAgentTarget'),
@@ -542,7 +563,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             ...(directConnectedServices ? { connectedServices: directConnectedServices } : {}),
             ...(initialAccess !== undefined ? { initialAccess } : {}),
             ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
-            ...(parsed.teamCredentialBindings !== undefined ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
+            ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
             ...(parsed.initialTitle ? { title: parsed.initialTitle } : {}),
           });
           const execution = await requestDaemonSignedRootActionExecution({ actionId: 'session.spawn_new', input,
@@ -567,25 +588,41 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           throw foregroundHandoffComplete;
         };
 
+        const sessionCreationTag = parsed.sessionCreationTag
+          ? SessionCreationTagV1Schema.parse(parsed.sessionCreationTag)
+          : !normalizedExistingSessionId && !resume && !parsed.nativeForkSource
+            ? deriveSessionCreationTagV1({
+                callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE,
+                creationKey: providerSessionId,
+              })
+            : undefined;
         admitForegroundRuntime = async () => {
           const attemptId = randomUUID();
           if (terminalExecutionTarget !== undefined && !normalizedExistingSessionId && !resume && !parsed.nativeForkSource) {
             return await spawnAndAttach(SessionExecutionTargetV1Schema.parse(JSON.parse(terminalExecutionTarget)), attemptId);
           }
           const admittedSessionId = foreground.birth?.sessionId ?? normalizedExistingSessionId;
+          const requireCommittedBirth = Boolean(
+            admittedSessionId || resume || parsed.nativeForkSource || parsed.typedText
+            || parsed.sessionCreationCorrespondence || requester
+            || credentials.credentialProvenance === 'api_token'
+            || params.context.explicitServerSelection
+            || !process.stdin.isTTY || !process.stdout.isTTY,
+          );
           const admission = await admitDaemonForegroundAgentRuntime({
             v: 1,
             attemptId,
             sessionId: providerSessionId,
             ...(admittedSessionId ? { existingSessionId: admittedSessionId } : {
               sessionBirth: {
-                ...(parsed.sessionCreationTag ? { sessionCreationTag: SessionCreationTagV1Schema.parse(parsed.sessionCreationTag) } : {}),
+                ...(requireCommittedBirth ? { requireCommittedBirth: true as const } : {}),
+                ...(sessionCreationTag ? { sessionCreationTag } : {}),
                 ...(parsed.sessionCreationCorrespondence ? { sessionCreationCorrespondence: parsed.sessionCreationCorrespondence } : {}),
                 ...(parsed.placementOrigin ? { placementOrigin: parsed.placementOrigin } : {}),
                 ...(parsed.initialTitle ? { initialTitle: parsed.initialTitle } : {}),
                 ...(initialAccess !== undefined ? { initialAccess } : {}),
                 ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
-                ...(parsed.teamCredentialBindings !== undefined ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
+                ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
                 ...(resolved.sessionModeId ? { agentModeId: resolved.sessionModeId } : {}),
                 ...(resolved.sessionModeUpdatedAt !== undefined ? { agentModeUpdatedAt: resolved.sessionModeUpdatedAt } : {}),
               },
@@ -637,9 +674,19 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             }
             throw createForegroundAdmissionError(admission.error);
           }
+          if (admission.birth && requireCommittedBirth) {
+            await releaseDaemonForegroundAgentRuntime({
+              v: 1, attemptId, sessionId: providerSessionId,
+            }).catch(() => undefined);
+            if (parsed.typedText) {
+              throw new Error("Your Home couldn't be reached to send the first message.");
+            }
+            throw createForegroundAdmissionError({ kind: 'launch_error', code: 'daemon_invalid_response',
+              message: 'This command needs a Session on your Home.' });
+          }
           if (!admittedSessionId && !admission.sessionCreation) {
             throw createForegroundAdmissionError({ kind: 'launch_error', code: 'daemon_invalid_response',
-              message: 'Foreground admission did not return the committed Session.' });
+              message: 'Foreground admission did not return a Session ID and attach file.' });
           }
           foreground.birth ??= admission.sessionCreation;
           // This terminal can hold exports the daemon lacks, so its own names are read here.
@@ -662,6 +709,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               occurrenceId: admission.capability.descriptor.occurrenceId,
               sourceCustody: admission.capability.descriptor.sourceCustody,
               withheldHostEnvironmentNames,
+              ...(admission.birth ? { pendingBirthAdmission: admission.capability } : {}),
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,
@@ -697,7 +745,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           const activeClaim = foregroundAdmissionClaim;
           foregroundAdmissionClaim = null;
           if (!activeClaim) return;
-          await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
+          await releaseDaemonForegroundAgentRuntime({
             v: 1,
             attemptId: activeClaim.attemptId,
             sessionId: activeClaim.sessionId,
@@ -774,7 +822,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                 ...(params.context.signal ? { signal: params.context.signal } : {}),
               });
               if (!resolved.ok) {
-                throw new DirectProviderLaunchError(resolved.error);
+                throw createForegroundAdmissionError(resolved.error);
               }
               return await finalizeProviderRunOptions(resolved.options);
             }
@@ -823,16 +871,20 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             params.context.scopedEnvironment?.unsetEnvKeys,
           ) ?? []),
           ]));
-      const foregroundNativeHomeSourceEnvironmentValue =
-        foregroundNativeHomeSourceEnvironmentKey
-          ? stripUnsetEnvironmentVariables({
-              ...sessionEnvironment,
-              ...profileEnvironmentVariables,
-              ...baseMergedEnvironmentVariables,
-            }, baseUnsetEnvironmentVariables)[
-              foregroundNativeHomeSourceEnvironmentKey
-            ]
-          : undefined;
+      let foregroundNativeHomeSourceEnvironmentValue: string | undefined;
+      if (foregroundNativeHomeSourceEnvironmentKey) {
+        const { readLaunchNativeHomeOverride } = await import('@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment');
+        const keys = typeof foregroundNativeHomeSourceEnvironmentKey === 'string'
+          ? [foregroundNativeHomeSourceEnvironmentKey] : foregroundNativeHomeSourceEnvironmentKey;
+        const explicit = stripUnsetEnvironmentVariables(
+          { ...profileEnvironmentVariables, ...baseMergedEnvironmentVariables }, baseUnsetEnvironmentVariables,
+        );
+        const inherited = stripUnsetEnvironmentVariables(sessionEnvironment, baseUnsetEnvironmentVariables);
+        if (!baseUnsetEnvironmentVariables.some(name => name.toUpperCase() === keys[0]?.toUpperCase())) {
+          foregroundNativeHomeSourceEnvironmentValue = readLaunchNativeHomeOverride(keys, explicit)
+            ?? readLaunchNativeHomeOverride(keys, inherited);
+        }
+      }
       const finalizeEnvironment = (
         admissionEnvironment: Readonly<Record<string, string>>,
         admissionUnsetEnvironmentVariableNames: readonly string[],
@@ -844,6 +896,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                 envOverlayRaw: profileEnvironmentVariablesRaw,
                 processEnv: sessionEnvironment,
                 resolvedEnvironment: admissionEnvironment,
+                foregroundSatisfiedSecretRequirementNames: foregroundSatisfiedProfileSecretRequirementNames,
                 leftOutNames: admissionUnsetEnvironmentVariableNames,
               })),
               HAPPIER_SESSION_PROFILE_ID: selectedProfile.id,
@@ -951,6 +1004,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             if (
               !selectedProfile
               || !admitForegroundRuntime
+              || foregroundAdmissionClaim?.pendingBirthAdmission
               || startedBy === 'daemon'
               || !isInteractiveTerminal()
             ) {
@@ -1018,8 +1072,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               || [...priorReservedNames].some((name) =>
                 !retryReservedNames.has(name)
               )
-              || foregroundNativeHomeSourceEnvironmentKey
-                !== retryAdmission.nativeHomeSourceEnvironmentKey
+              || JSON.stringify(foregroundNativeHomeSourceEnvironmentKey)
+                !== JSON.stringify(retryAdmission.nativeHomeSourceEnvironmentKey)
               || staleClaim?.occurrenceId
                 !== retryAdmission.claim.occurrenceId
               || !staleClaim
@@ -1053,6 +1107,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           );
           answered = Object.freeze({
             ...finalized,
+            ...(claimed.ordinaryNativeHome ? { ordinaryNativeHome: claimed.ordinaryNativeHome } : {}),
             ...(claimed.sessionConnectedAccounts
               ? { sessionConnectedAccounts: claimed.sessionConnectedAccounts }
               : {}),
@@ -1094,6 +1149,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         accountSettingsContext,
         ...providerSpawnExtras,
         ...extraOptions,
+        ...(parsed.nativeArgs.length ? { nativeArgs: parsed.nativeArgs } : {}),
         existingSessionId: foreground.birth?.sessionId ?? (normalizedExistingSessionId || undefined),
         sessionAttachFilePath: foreground.birth?.attachFilePath ?? params.context.directSessionLaunch?.sessionAttachFilePath,
         ...(admittedPermission ? {
@@ -1132,11 +1188,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         });
       }
       if (foregroundAdmissionClaim) {
-        await sessionHostBridge.runSessionCommand(
+        return await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
           {
             ...hostOptions,
+            ...(foregroundAdmissionClaim.pendingBirthAdmission ? {
+              pendingBirthAdmission: foregroundAdmissionClaim.pendingBirthAdmission,
+            } : {}),
             agentRuntimeRunnerBootstrapFilePath:
               foregroundAdmissionClaim.bootstrapFilePath,
             get agentRuntimeDaemonServiceAuthorityFilePath() {
@@ -1145,7 +1204,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           },
         );
       } else {
-        await sessionHostBridge.runSessionCommand(
+        return await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
           hostOptions,
@@ -1155,15 +1214,25 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       if (error === foregroundHandoffComplete) return;
       const { reportSessionRunnerFailure } = await import('./resolveSessionRunnerFailureExitCode');
       const exitCode = reportSessionRunnerFailure(error);
-      const rawLines = error instanceof DirectProviderLaunchError
-        ? presentProviderCliRefusal(error.providerError, describeOwnUnreadableKey(error.providerError))
-        : [error instanceof Error ? error.message : 'Unknown error'];
-      console.error(errorFrame('Error:', rawLines));
+      let rawLines: readonly string[];
+      if (error instanceof DirectProviderLaunchError) {
+        const cause = error.providerError.failureCause;
+        const code = cause?.errorCode;
+        let named = describeOwnUnreadableKey(error.providerError);
+        if (cause?.phase === 'foreground.admission' && (code === 'plugin_disabled' || code === 'organization_policy_plugin_blocked')) {
+          const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
+          named = describeUnavailableAgentPlugin({ code }, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.');
+        }
+        rawLines = presentProviderCliRefusal(error.providerError, named);
+      } else {
+        rawLines = [error instanceof Error ? error.message : 'Unknown error'];
+      }
+      console.error(errorFrame('Error:', rawLines.map(redactBugReportSensitiveText)));
       if (sessionEnvironment.DEBUG) {
         const rawDiagnostic = error instanceof Error
           ? `${error.name}: ${error.message}${error.stack ? `\n${error.stack}` : ''}`
           : String(error);
-        console.error(rawDiagnostic);
+        console.error(redactBugReportSensitiveText(rawDiagnostic));
       }
       await cleanupForegroundAdmission();
       // A Session added to a session host ends only itself; a runner exits its process.
@@ -1172,5 +1241,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       await cleanupForegroundAdmission();
       daemonLaunchSecretRedaction?.close();
     }
+  }).then((terminalExitCode) => {
+    if (terminalExitCode !== undefined) endSessionCommand(terminalExitCode);
   }));
 }

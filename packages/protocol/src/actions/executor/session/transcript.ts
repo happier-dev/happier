@@ -58,14 +58,12 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
           }
           const limit = typeof data.limit === 'number' ? data.limit : undefined;
           const format = data.format === 'raw' ? 'raw' : 'compact';
-          const includeMeta = data.includeMeta === true;
           const includeStructuredPayload = data.includeStructuredPayload === true;
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const res = await deps.sessionEventsGet({
             sessionId,
             ...(typeof limit === 'number' ? { limit } : {}),
             format,
-            includeMeta,
             includeStructuredPayload,
             ...(format === 'raw' ? { includeRaw: includeStructuredPayload } : {}),
             ...(serverId ? { serverId } : {}),
@@ -81,6 +79,7 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           return completeActionResult(await deps.sessionInputResultGet({ context: ctx, sessionId, localId,
             ...(data.projection === 'reply' ? { projection: data.projection } : {}),
+            ...(typeof data.timeoutSeconds === 'number' ? { timeoutSeconds: data.timeoutSeconds } : {}),
             ...(ctx.actionCaller?.kind === 'plugin' ? { callerPluginId: ctx.actionCaller.pluginId } : {}),
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
         }
@@ -109,7 +108,6 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
             ...(typeof data.includeTools === 'boolean' ? { includeTools: data.includeTools } : {}),
             ...(typeof data.includeReasoning === 'boolean' ? { includeReasoning: data.includeReasoning } : {}),
             ...(typeof data.includeEvents === 'boolean' ? { includeEvents: data.includeEvents } : {}),
-            ...(typeof data.includeMeta === 'boolean' ? { includeMeta: data.includeMeta } : {}),
             ...(typeof data.includeStructuredPayload === 'boolean' ? { includeStructuredPayload: data.includeStructuredPayload } : {}),
             ...(typeof data.includeRaw === 'boolean' ? { includeRaw: data.includeRaw } : {}),
             ...(hasOwn(data, 'maxCharsPerMessage') ? { maxCharsPerMessage: typeof data.maxCharsPerMessage === 'number' ? data.maxCharsPerMessage : null } : {}),
@@ -137,7 +135,6 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
             ...(Array.isArray(data.roles) ? { roles: data.roles } : {}),
             ...(Array.isArray(data.kinds) ? { kinds: data.kinds } : {}),
             ...(readEventFormat(data.format) ? { format: readEventFormat(data.format) } : {}),
-            ...(typeof data.includeMeta === 'boolean' ? { includeMeta: data.includeMeta } : {}),
             ...(typeof data.includeStructuredPayload === 'boolean' ? { includeStructuredPayload: data.includeStructuredPayload } : {}),
             ...(typeof data.includeRaw === 'boolean' ? { includeRaw: data.includeRaw } : {}),
             ...(typeof data.maxTextChars === 'number' ? { maxTextChars: data.maxTextChars } : {}),

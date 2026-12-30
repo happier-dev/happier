@@ -346,7 +346,7 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
             let runsCommits = 0;
             let singleCommits = 0;
             let latestRuns: AutomationDefinitionRun[] = [];
-            let latestSingle: AutomationDefinitionRun | null = null;
+            const latestSingle: { current: AutomationDefinitionRun | null } = { current: null };
 
             const RunsProbe = React.memo(function RunsProbe() {
                 latestRuns = useAutomationRuns('auto-target');
@@ -354,7 +354,7 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
             });
 
             const SingleRunProbe = React.memo(function SingleRunProbe() {
-                latestSingle = useAutomationRunById('run-target');
+                latestSingle.current = useAutomationRunById('run-target');
                 return null;
             });
 
@@ -371,7 +371,7 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
 
             try {
                 expect(latestRuns.map((r) => `${r.id}:${r.state}`)).toEqual(['run-target:running']);
-                expect(latestSingle?.state).toBe('running');
+                expect(latestSingle.current?.state).toBe('running');
 
                 runsCommits = 0;
                 singleCommits = 0;
@@ -407,7 +407,7 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
                 expect(runsCommits).toBeGreaterThan(0);
                 expect(singleCommits).toBeGreaterThan(0);
                 expect(latestRuns.map((r) => `${r.id}:${r.state}`)).toEqual(['run-target:succeeded']);
-                expect(latestSingle?.state).toBe('succeeded');
+                expect(latestSingle.current?.state).toBe('succeeded');
 
                 // 3. Home / Account scope switch control (scopeA -> scopeB) with zero cross-Account leakage
                 const runTargetB = createAutomationRunFixture({
@@ -425,14 +425,14 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
                     storage.setState({ profileScope: scopeB });
                 });
                 // Before Home B has seeded run-target, scopeA's row must NOT leak into scopeB
-                expect(latestSingle).toBeNull();
+                expect(latestSingle.current).toBeNull();
                 expect(latestRuns).toEqual([]);
 
                 await act(async () => {
                     storage.getState().setAutomationRuns('auto-target', [runTargetB], null);
                 });
                 expect(latestRuns.map((r) => `${r.id}:${r.state}`)).toEqual(['run-target:queued']);
-                expect(latestSingle?.state).toBe('queued');
+                expect(latestSingle.current?.state).toBe('queued');
 
                 runsCommits = 0;
                 singleCommits = 0;
@@ -457,7 +457,7 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
                     storage.getState().removeWorkflowRun('run-target', scopeB);
                 });
                 expect(latestRuns).toEqual([]);
-                expect(latestSingle).toBeNull();
+                expect(latestSingle.current).toBeNull();
 
                 await act(async () => {
                     storage.getState().setAutomationRuns('auto-target', [
@@ -470,7 +470,7 @@ describe('Scoped store subscription hooks cost contracts (mounted React.Profiler
                     ], null);
                 });
                 expect(latestRuns.map((r) => `${r.id}:${r.state}`)).toEqual(['run-target:running']);
-                expect(latestSingle?.state).toBe('running');
+                expect(latestSingle.current?.state).toBe('running');
             } finally {
                 await screen.unmount();
             }

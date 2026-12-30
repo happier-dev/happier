@@ -13,6 +13,7 @@ import { readOwnServerDeploymentStageLogs } from './stageLog';
 import { isDeploymentSourceUnchangedManifestInput } from './exactCommitRelease';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { withMachineServiceLogTarget } from '@/daemon/local/services/launch/machineServiceTarget';
+import { resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { projectDeploymentFailure as failure } from '@/deployments/deploymentFailure';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { decodeBase64 } from '@/api/encryption';
@@ -74,24 +75,9 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                     || deployment.targetLinkId !== link.id
                     || !link.members.some(member => member.machineId === input.machineId && member.installationId === input.installationId)
                     || input.service.environmentInstanceId !== nativeIdentity.environmentInstanceId) return failure('target_mismatch');
-                if (deployment.state === 'failed') {
-                    // The failed candidate may have been removed by restoration.
-                    // Its protected activation range retains masked runtime output
-                    // and terminal stderr without borrowing the predecessor's logs.
-                    const receipt = host.openReceipt
-                        ? await host.openReceipt(deployment, context)
-                        : await host.readReceipt({ environmentId: input.environmentId,
-                            deploymentId: input.deploymentId, context });
-                    const logs = await readOwnServerDeploymentStageLogs({ deploymentRoot: nativeIdentity.deploymentRoot,
-                        serverId: nativeIdentity.homeServerIdentityId, machineId: host.machineId,
-                        installationId: input.installationId }, receipt, { ref: 'activate', tail: true,
-                        ...(input.cursor ? { cursor: input.cursor } : {}), ...(context.signal ? { signal: context.signal } : {}) });
-                    return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, environmentId: input.environmentId,
-                        deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, machineId: input.machineId,
-                        installationId: input.installationId, service: input.service, kind: 'runtime', logs });
-                }
                 const result = await withMachineServiceLogTarget({ request: { serverId: input.serverId, machineId: input.machineId,
                     serviceId: input.service.serviceId }, serverId: host.serverId, machineId: host.machineId,
+                    deploymentId: deployment.id,
                     approvalScope: { kind: 'environment', environmentId: environment.id },
                     ...(context.signal ? { signal: context.signal } : {}), assertCurrent: async () => {
                         context.signal?.throwIfAborted();
@@ -108,6 +94,22 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                         deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, machineId: input.machineId,
                         installationId: input.installationId, service: input.service, kind: 'runtime', logs });
                 });
+                if (deployment.state === 'failed' && 'errorCode' in result && result.errorCode === 'service_unavailable') {
+                    // The failed candidate may have been removed by restoration.
+                    // Its protected activation range retains masked runtime output
+                    // and terminal stderr without borrowing the predecessor's logs.
+                    const receipt = host.openReceipt
+                        ? await host.openReceipt(deployment, context)
+                        : await host.readReceipt({ environmentId: input.environmentId,
+                            deploymentId: input.deploymentId, context });
+                    const logs = await readOwnServerDeploymentStageLogs({ deploymentRoot: nativeIdentity.deploymentRoot,
+                        serverId: nativeIdentity.homeServerIdentityId, machineId: host.machineId,
+                        installationId: input.installationId }, receipt, { ref: 'activate', tail: true,
+                        ...(input.cursor ? { cursor: input.cursor } : {}), ...(context.signal ? { signal: context.signal } : {}) });
+                    return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, environmentId: input.environmentId,
+                        deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, machineId: input.machineId,
+                        installationId: input.installationId, service: input.service, kind: 'runtime', logs });
+                }
                 // An earlier version keeps no containers. Name the one that runs instead of blaming the service.
                 if ('errorCode' in result && result.errorCode === 'service_unavailable' && deployment.state === 'succeeded'
                     && link.activeDeploymentId && link.activeDeploymentId !== deployment.id) {
@@ -240,8 +242,9 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             if (!basis) missingFields.push('composeDigest', 'materializationReceipt', 'ownerLabels');
             else {
                 if (!isDeepStrictEqual(basis.sourceIntent, receipt.content.sourceIntent)) differingFields.push('composeDigest');
+                const generatedCompose = basis.sourceIntent.kind === 'repository' && basis.sourceIntent.railpack !== undefined;
                 if (!basis.configInputDigests.length) missingFields.push('composeDigest');
-                else {
+                else if (!generatedCompose) {
                     const unchanged = await Promise.all(basis.configInputDigests.map(file =>
                         isDeploymentSourceUnchangedManifestInput(handle.release, resolve(handle.release.rootPath, file.path))));
                     if (unchanged.some(value => !value) && !differingFields.includes('composeDigest')) differingFields.push('composeDigest');
@@ -255,7 +258,17 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                 if (basis) missingFields.push('ownerLabels');
             }
             else {
-                if (basis && containers.some(row => row.composeProject !== basis.physicalProjectName || row.service !== service.composeService)) differingFields.push('ownerLabels');
+                if (basis) {
+                    const member = basis.runtimeProjections?.find(value => value.machineId === input.machineId
+                        && value.installationId === input.installationId);
+                    const baseProject = member?.physicalProjectName ?? basis.physicalProjectName;
+                    const expectedProject = basis.ownServer?.rollout === 'startFirst'
+                        ? resolveNativeComposeCandidateProjectName(baseProject, input.deploymentId)
+                        : baseProject;
+                    if (containers.some(row => row.composeProject !== expectedProject || row.service !== service.composeService)) {
+                        differingFields.push('ownerLabels');
+                    }
+                }
                 const expectedImages = receipt.content.images.filter(image => image.service === service.composeService);
                 if (!expectedImages.length || containers.some(row => !row.imageConfigDigest || row.configurationMatches === undefined)) missingFields.push('configDigest');
                 if (containers.some(row => row.configurationMatches === false

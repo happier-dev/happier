@@ -8,6 +8,7 @@ import {
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
     type ProjectSourceListItemV1, type ProjectSourcesFailureV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -16,7 +17,7 @@ import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol
 import type { CredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import type { ServerFetch } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1, type ProjectSourceVersionMovePortsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -47,7 +48,7 @@ async function readProjectSourceBatch(transport: CapturedServerReadTransport, so
     const results = await sourceBatchReads.run('project-source-detail-v1', [sourceId], async (ids, sharedSignal) => {
         if (ids.length === 1) return new Map([[ids[0]!, undefined]]);
         return transport.read(PROJECT_SOURCES_READ_BATCH_PATH_V1, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json', accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 },
             body: JSON.stringify({ sourceIds: ids }), signal: sharedSignal,
         }, undefined, async response => {
             const body: unknown = await response.json().catch(() => null);
@@ -84,6 +85,7 @@ async function readProjectSourceBatch(transport: CapturedServerReadTransport, so
 export function createProjectSourceActionDeps(account: SourceAccountPort, options: Readonly<{
     /** Reuse Source metadata admitted by the catalog for this requirement-name read. */
     listedRequirements?: ListedProjectSourceRequirements;
+    versionMove?(context?: ActionExecutorContext): ProjectSourceVersionMovePortsV1 | undefined;
     /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
     prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context?: ActionExecutorContext): Promise<unknown>;
     prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, context?: ActionExecutorContext, shares?: ItemSharesV1):
@@ -109,7 +111,8 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
             account.assertCurrent();
             context?.signal?.throwIfAborted();
             const response = await account.request(path, { method,
-                ...(input === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }),
+                headers: { accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, ...(input === undefined ? {} : { 'content-type': 'application/json' }) },
+                ...(input === undefined ? {} : { body: JSON.stringify(input) }),
                 ...(context?.signal ? { signal: context.signal } : {}),
             }, { onIssued: () => { issued = true; } });
             // A Source refusal is a domain result, including its current conflict row.
@@ -202,7 +205,7 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                     const openedSource = opened?.accountId === account.accountId
                         && areServerProfileIdentifiersEquivalent(opened.serverId, account.serverId) ? opened.source : undefined;
                     const admission = await prepareProjectSourceUpdateV1({
-                        input, openedSource, signal: context?.signal, ...(shares ? { shares } : {}),
+                        input, openedSource, signal: context?.signal, versionMove: options.versionMove?.(context), ...(shares ? { shares } : {}),
                         prepareTelemetryCollectorGrant: options.prepareTelemetryCollectorGrant
                             ? request => options.prepareTelemetryCollectorGrant!(request, context, shares) : undefined,
                         readSource: () => request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,

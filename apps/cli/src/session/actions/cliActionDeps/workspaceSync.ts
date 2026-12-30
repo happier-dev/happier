@@ -5,7 +5,7 @@ import type { CliMachineActionCall, CliOriginalAccountMachineActionDispatch } fr
 import type { CliProjectAdmission } from './projectAdmission';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
-import { WorkspaceSyncRelationshipsListRpcResultV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipDisableActionOutputV1Schema, WorkspaceSyncRelationshipEnableActionOutputV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncRelationshipTerminateActionOutputV1Schema, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WorkspaceSyncRelationshipsListRpcResultV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipDisableActionOutputV1Schema, WorkspaceSyncRelationshipEnableActionOutputV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncRelationshipTerminateActionOutputV1Schema, WorkspaceSyncRelationshipTerminateRpcResultV1Schema, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncReadControllerV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -42,9 +42,9 @@ export function createCliWorkspaceSyncActionDeps(
     if (!params.credentials) {
       throw Object.assign(new Error('Workspace sync read requires an authenticated Account'), { code: 'not_authenticated' });
     }
-    const current = await readProjectRows({ kinds: ['workspace-ref', 'relationship-graph'] }, signal);
-    const workspaceRefs = current.workspaceRefs;
-    const relationships = current.relationships;
+    const { workspaceRefs, relationships } = input.workspaceRefId || input.relationshipId
+      ? await readProjectRows({ kinds: ['workspace-ref', 'relationship-graph'] }, signal)
+      : { workspaceRefs: [], relationships: [] };
     const relationship = input.relationshipId ? relationships.find(entry => entry.relationshipId === input.relationshipId) : undefined;
     const selectedRefId = input.workspaceRefId ?? relationship?.alphaWorkspaceRefId;
     const { resolveWorkspaceRefById } = await import("@/workspaces/workspaceRefsV1");
@@ -172,8 +172,11 @@ export function createCliWorkspaceSyncActionDeps(
         exactMachine: true,
         ...(signal ? { signal } : {}),
       });
-      if (readRecord(response).ok !== true) throw Object.assign(new Error('Invalid Workspace Sync terminate response'), { code: 'action_failed' });
-      return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const };
+      const parsed = WorkspaceSyncRelationshipTerminateRpcResultV1Schema.safeParse(response);
+      if (!parsed.success) throw Object.assign(new Error('Invalid Workspace Sync terminate response'), { code: 'action_failed' });
+      const { uncheckedMachineIds } = parsed.data;
+      return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const,
+        ...(uncheckedMachineIds ? { uncheckedMachineIds } : {}) };
     },
     workspaceSyncRelationshipDisable: async ({ input, serverId, context, signal }) => {
       if (!params.credentials) return notSupported();

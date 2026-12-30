@@ -2,11 +2,12 @@ import { ActionIdSchema } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { assertApprovalRequestCreationBinding } from '../approvals/creation.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import type { DiscussionAnswerPolicyV1 } from '../discussions/participants.js';
 import { DiscussionAccessGrantMutationResponseV1Schema } from '../discussions/access.js';
-import { DiscussionCreateResultV1Schema } from '../discussions/actions.js';
+import { DiscussionCreateResultV1Schema, DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
@@ -52,9 +53,9 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
     },
     approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'private-draft' }; },
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }) => {
+    approvalsUpdate: async ({ request, expectedStatus }) => {
       if (!stored) throw new Error('Missing approval');
-      const transition = decideApprovalRequestTransition(stored, request);
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -74,6 +75,190 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
       stored = next;
     } };
 }
+
+describe('settled Task Discussion draft', () => {
+  const title = 'The title when the work finished';
+  const finish = { taskId: 'task-8', expectedVersion: 4, state: 'completed',
+    claim: { kind: 'result', report: 'Found the issue.\n\nHere is the fix.' } };
+
+  const workerContext: ActionExecutorContext = { ...context,
+    sessionInputSource: { sourceSessionId: 'receiver', sourceInputId: 'approved-work',
+      sourceTurnId: 'work-turn', via: 'action' },
+    actionsSettings: normalizeActionsSettingsV1({ v: 1,
+    approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'], 'discussion.post': ['agent'] },
+  }) };
+
+  function worker(creator = 'alice', linked = 'discussion', deps: Partial<ActionExecutorDeps> = {}) {
+    return harness('when_addressed', {
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId: 'srv_home', accountId: 'alice' }, todo: {
+        id: finish.taskId, title, createdBy: creator, createdAt: 1, updatedAt: 2, done: true, state: 'completed', version: 5,
+        ...(linked ? { discussion: { serverId: 'srv_home', discussionId: linked } } : {}),
+      } }),
+      ...deps,
+    });
+  }
+
+  it('does not publish the settlement or omit its captured Task title and words when direct posting is permitted', async () => {
+    const h = worker();
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(h.stored()).toMatchObject({ status: 'open', discussionDraftReview: true, actionId: 'discussion.post',
+      actionArgs: { discussionId: 'discussion', content: { parts: [
+        { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(finish.taskId, 'alice') } },
+        { t: 'text', text: title }, { t: 'text', text: '\n\n' + finish.claim.report },
+      ] } } });
+    expect(h.publications).toHaveLength(0);
+  });
+
+  it('captures exact named editions once and only lets the reviewer remove them', async () => {
+    const source = { artifactId: 'original-prices', bodyVersion: 2 };
+    const h = worker('alice', 'discussion', {
+      artifactAction: async () => ({ artifact: { artifactId: source.artifactId,
+        header: { title: 'Delivery prices', kind: 'text' }, body: 'old prices',
+        revision: { headerVersion: 1, bodyVersion: 2 }, access: 'owner', seq: 1, createdAt: 1, updatedAt: 1 } }),
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId: 'srv_home', accountId: 'alice' }, todo: {
+        id: finish.taskId, title, createdBy: 'alice', createdAt: 1, updatedAt: 2, done: true, state: 'completed', version: 5,
+        discussion: { serverId: 'srv_home', discussionId: 'discussion' }, results: [source],
+      } }),
+    });
+    const transition = { ...finish, claim: { ...finish.claim, results: [source] } };
+    expect(await h.executor.execute('tasks.internal.transition', transition, workerContext)).toMatchObject({ ok: true });
+    const draft = h.stored();
+    expect(draft).toMatchObject({ preview: { taskReturnEditions: [{ ...source, copyId: expect.any(String) }] } });
+    const content = DiscussionPostActionInputV1Schema.parse(draft!.actionArgs).content;
+    expect(content).toMatchObject({ parts: [
+      expect.anything(), expect.anything(), { t: 'text', text: '\n\n' + finish.claim.report },
+      { t: 'reference', reference: { kind: 'happier.artifactEdition', label: 'Delivery prices' } },
+    ] });
+    const preview = draft!.preview as { taskReturnEditions: { copyId: string }[] };
+    const [{ copyId }] = preview.taskReturnEditions;
+    expect(content).toMatchObject({ parts: [expect.anything(), expect.anything(), expect.anything(),
+      { reference: { ref: `artifact-edition:${copyId}/1` } }] });
+    expect(copyId).not.toBe(source.artifactId);
+    const narrow = getActionSpec('discussion.post').approvalNarrowing!.narrow;
+    const selection = { reviewedAudience: 'receipt', omittedEditionIds: [copyId] };
+    const narrowed = narrow(draft!.actionArgs, selection);
+    expect(narrowed).toMatchObject({ reviewedAudience: 'receipt', content: { parts: [
+      expect.anything(), expect.anything(), { t: 'text', text: '\n\n' + finish.claim.report },
+    ] } });
+    expect(narrow(draft!.actionArgs, narrowed)).toEqual(narrowed);
+    expect(narrow(draft!.actionArgs, { ...selection, omittedEditionIds: [source.artifactId] })).toBeNull();
+    expect(narrow(draft!.actionArgs, { ...selection, discussionId: 'substituted' })).toBeNull();
+    await h.executor.execute('tasks.internal.transition', transition, workerContext);
+    expect(h.stored()?.preview).toEqual(draft?.preview);
+    expect(h.publications).toHaveLength(0);
+  });
+
+  it('keeps the original Discussion after relinking and rejects a stale audience without sending', async () => {
+    let linked = 'old-discussion';
+    const reviewed = 'grown-audience';
+    const sent: unknown[] = [];
+    const received: unknown[] = [];
+    const sessionInputs: string[] = [];
+    const daemon = worker('alice', linked, {
+      sessionSendMessage: async ({ localId }) => {
+        sessionInputs.push(localId);
+        return { status: 'accepted', localId };
+      },
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId: 'srv_home', accountId: 'alice' }, todo: {
+        id: finish.taskId, title, createdBy: 'alice', createdAt: 1, updatedAt: 2, done: true, state: 'completed', version: 5,
+        discussion: { serverId: 'srv_home', discussionId: linked },
+      } }),
+      discussionAction: async ({ actionId, input: post }) => {
+        received.push({ actionId, post });
+        if (typeof post !== 'object' || post === null || !('reviewedAudience' in post)
+          || post.reviewedAudience !== reviewed) {
+          return { ok: false, errorCode: 'discussion_audience_changed', error: 'discussion_audience_changed', effectAttempted: false };
+        }
+        sent.push(post);
+        const postInput = getActionSpec('discussion.post').inputSchema.parse(post);
+        return { v: 1, serverId: 'home', messageSeq: 2, message: {
+          id: 'answer-message', discussionId: 'old-discussion', localId: postInput.localId, seq: 2, authorAccountId: 'alice',
+          accountActor: null, producerV1: { v: 1, kind: 'agent', sessionId: 'receiver' }, content: postInput.content, mentionedAccountIds: [], createdAt: 2,
+          messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'old-discussion' }, messageId: 'answer-message' },
+        } };
+      },
+    });
+    expect(await daemon.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({ ok: true });
+    linked = 'new-discussion';
+    const client = createActionExecutor({
+      approvalsGet: daemon.deps.approvalsGet,
+      isApprovalExecutionOriginCurrent: daemon.deps.isApprovalExecutionOriginCurrent,
+      approvalRequestApprovedReplay: async ({ artifactId, decision, narrowedInput, context: decidingContext }) =>
+        daemon.executor.execute('approval.request.decide', { artifactId, decision: decision ?? 'approve', narrowedInput }, decidingContext),
+    });
+    const post = (reviewedAudience: string) => client.execute('approval.request.decide', {
+      artifactId: 'private-draft', decision: 'approve', narrowedInput: { reviewedAudience },
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice' });
+    expect(await post('preview-audience')).toMatchObject({ ok: false, errorCode: 'discussion_audience_changed', effectAttempted: false });
+    expect(daemon.stored()).toMatchObject({ status: 'open', actionArgs: { discussionId: 'old-discussion' } });
+    expect(sent).toHaveLength(0);
+    const posted = await post(reviewed);
+    expect(posted, JSON.stringify({ posted, received, draft: daemon.stored() })).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(sent).toEqual([expect.objectContaining({ discussionId: 'old-discussion', reviewedAudience: reviewed })]);
+    expect(sessionInputs).toEqual([]);
+  });
+
+  it('does not send to the worker or publish when a person declines the return', async () => {
+    const sessionInputs: string[] = [];
+    const h = worker('alice', 'discussion', {
+      sessionSendMessage: async ({ localId }) => {
+        sessionInputs.push(localId);
+        return { status: 'accepted', localId };
+      },
+    });
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({ ok: true });
+    expect(await h.executor.execute('approval.request.decide', { artifactId: 'private-draft', decision: 'reject' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice' }))
+      .toMatchObject({ ok: true });
+    expect(h.stored()).toMatchObject({ status: 'rejected' });
+    expect(h.publications).toHaveLength(0);
+    expect(sessionInputs).toEqual([]);
+  });
+
+  it('keeps the existing draft without a failure notice when the finish replays in a later turn, and creates a new draft for new work', async () => {
+    const approvals = new Map<string, ApprovalRequestV2>();
+    const h = worker('alice', 'discussion', {
+      approvalsCreate: async ({ request }) => {
+        const draft = ApprovalRequestV2Schema.parse(request);
+        const id = draft.executionOriginV1.requestId;
+        const existing = approvals.get(id);
+        if (existing) assertApprovalRequestCreationBinding(existing, draft);
+        else approvals.set(id, draft);
+        return { artifactId: id, request: existing ?? draft };
+      },
+    });
+    const settle = (expectedVersion: number, sourceTurnId: string) => h.executor.execute('tasks.internal.transition',
+      { ...finish, expectedVersion }, { ...workerContext, sessionInputSource: {
+        sourceSessionId: 'receiver', sourceInputId: 'approved-work', sourceTurnId, via: 'action',
+      } });
+    expect(await settle(4, 'work-turn')).toMatchObject({ ok: true, result: { status: 'applied' } });
+    const replay = await settle(4, 'later-turn');
+    expect(replay).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(replay).not.toHaveProperty('result.discussionDraftFailure');
+    expect(approvals.size).toBe(1);
+    expect(await settle(7, 'new-work-turn')).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(approvals.size).toBe(2);
+  });
+
+  it('reports an approval write refusal alongside the committed Task', async () => {
+    const h = worker('alice', 'discussion', { approvalsCreate: async () => {
+      throw { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
+    } });
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({
+      ok: true, result: { status: 'applied', discussionDraftFailure: { errorCode: 'server_unreachable' } },
+    });
+  });
+
+  it.each(['blank prose', 'another creator', 'removed link'])('makes no approval for %s', async fault => {
+    const h = worker(fault === 'another creator' ? 'bob' : 'alice', fault === 'removed link' ? '' : 'discussion');
+    const transition = fault === 'blank prose' ? { ...finish, claim: { kind: 'result', report: '   ' } } : finish;
+    expect(await h.executor.execute('tasks.internal.transition', transition, workerContext))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(h.stored()).toBeNull();
+    expect(h.publications).toHaveLength(0);
+  });
+});
 
 describe('completed answers to a verified person in Discussion', () => {
   it.each([
@@ -118,29 +303,47 @@ describe('completed answers to a verified person in Discussion', () => {
 });
 
 describe('Discussion direct-user creation policy', () => {
-  it('keeps a cross-Account draft private when the terminal return lacks a signed requester binding', async () => {
-    const state = harness();
+  it.each([
+    { policy: 'drafts_for_approval', errorCode: 'approval_requester_unavailable' },
+    { policy: 'when_addressed', errorCode: 'approval_context_unavailable' },
+  ] as const)('classifies a cross-Account native answer with an unreadable profile under $policy', async ({ policy, errorCode }) => {
+    const state = harness(policy);
     const requestLocalId = 'original-input';
     const acceptedTurnId = 'original-turn';
     const home = 'srv_home';
     const addressing = { discussionId: input.discussionId, messageId: input.replyTarget.messageId,
       throughSeq: 1, participantSessionId: 'receiver' };
     const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: 'receiver', localId: requestLocalId, acceptedTurnId });
-    const result = await state.executor.execute('discussion.reply', { ...input, localId }, { ...context,
-      actionCaller: { kind: 'host' }, actionRequestId: localId,
+    const terminal: ActionExecutorContext = { ...context,
+      actionCaller: { kind: 'host' }, actionRequestId: localId, verifiedPersonDiscussionAnswer: true,
       discussionReplyReturn: { serverId: home, requestLocalId, acceptedTurnId },
       sessionInputSource: { sourceSessionId: 'receiver', sourceInputId: requestLocalId, sourceTurnId: acceptedTurnId,
         via: 'action', discussionAddressing: addressing },
       actionRequestAttributionV1: { requestRef: requestLocalId, requester: { serverId: home, accountId: 'bob' },
         persona: { serverId: home, sessionId: 'receiver' }, origin: { kind: 'discussion',
           discussion: { serverId: home, discussionId: addressing.discussionId }, messageId: addressing.messageId } },
+    };
+    const result = await state.executor.execute('discussion.reply', { ...input, localId }, {
+      ...terminal, approvalProfileId: 'unreadable-profile', approvalProfile: {
+        profile: null, resolution: { status: 'missing', requestedId: 'unreadable-profile' },
+      },
     });
-    expect(result).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode });
     expect(state.stored()).toBeNull();
     expect(state.publications).toHaveLength(0);
     if (result.ok) throw new Error('Expected an approval admission refusal');
     expect(classifySessionMessageReplyPublicationFailureV1(result.errorCode, 'action_admission'))
-      .toEqual({ code: 'approval_requester_unavailable', phase: 'action_admission', retryable: true });
+      .toEqual({ code: errorCode, phase: 'action_admission', retryable: true });
+    if (policy === 'when_addressed') {
+      expect(await state.executor.execute('discussion.reply', { ...input, localId }, {
+        ...terminal, approvalProfileId: 'unreadable-profile', approvalProfile: {
+          profile: ApprovalProfileV1Schema.parse({ id: 'unreadable-profile', name: 'Standard' }),
+          resolution: { status: 'available', requestedId: 'unreadable-profile' },
+        },
+      })).toMatchObject({ ok: true, result: { message: { id: 'answer-message' } } });
+      expect(state.stored()).toBeNull();
+      expect(state.publications).toHaveLength(1);
+    }
   });
 
   it('prepares participant policy once for the same admitted dispatch and reads it afresh for a new request', async () => {
@@ -521,6 +724,65 @@ describe('Discussion direct-user creation policy', () => {
     expect(await h.executor.replayApprovedApprovalRequest({ artifactId: 'private-draft', callerAuthority: 'present_user', currentAccount: { accountId: 'alice', serverId: 'home', serverIdentityId: 'srv_home' } }))
       .toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'approval_stale' } } });
     expect(writes).toEqual([]);
+  });
+});
+
+describe('Task sharing approval', () => {
+  const grant = { taskId: 'task', scope: { serverId: 'home', accountId: 'alice' },
+    principal: { kind: 'account' as const, accountId: 'bob' } };
+  const share = { ...grant, accessLevel: 'edit' as const };
+  const person: ActionExecutorContext = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } };
+
+  function sharing() {
+    const effects: unknown[] = [];
+    let confirmations = 0;
+    const h = harness('when_addressed', {
+      presentUserActionConfirmation: async () => { confirmations++; return true; },
+      internalTaskAction: async ({ input }) => {
+        effects.push(input);
+        return 'accessLevel' in (input as typeof share)
+          ? { status: 'applied', scope: grant.scope, todo: { id: 'task', title: 'Share a Task',
+            createdAt: 1, updatedAt: 2, done: false, state: 'unstarted', version: 1 } }
+          : { status: 'access', ownerAccountId: 'alice', taskId: 'task', access: 'owner', grants: [], ownerDisplayName: null };
+      },
+    });
+    return { ...h, effects, confirmations: () => confirmations };
+  }
+
+  it.each(['agent', 'mcp'] as const)('holds a Task grant from %s until the person approves the exact step', async surface => {
+    const h = sharing();
+    expect(await h.executor.execute('tasks.internal.share', share, { ...context, surface }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'private-draft' } });
+    expect(h.stored()).toMatchObject({ status: 'open', actionId: 'tasks.internal.share', actionArgs: share });
+    expect(h.effects).toEqual([]);
+    h.approve();
+    expect(await h.executor.replayApprovedApprovalRequest({ artifactId: 'private-draft', callerAuthority: 'present_user',
+      currentAccount: { accountId: 'alice', serverId: 'home', serverIdentityId: 'srv_home' } }))
+      .toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(h.effects).toEqual([share]);
+  });
+
+  it('shares directly from the App and respects a saved Task Share waiver', async () => {
+    const h = sharing();
+    expect(await h.executor.execute('tasks.internal.share', share, person))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(await h.executor.execute('tasks.internal.share', share, { ...context, actionsSettings: normalizeActionsSettingsV1({
+      v: 1, approvalWaivedSurfaces: { 'tasks.internal.share': ['agent'] },
+    }) })).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(h.effects).toEqual([share, share]);
+    expect(h.stored()).toBeNull();
+    expect(h.confirmations()).toBe(0);
+  });
+
+  it('still revokes a Task grant directly for both the Agent and the person', async () => {
+    const h = sharing();
+    for (const caller of [context, person]) {
+      expect(await h.executor.execute('tasks.internal.unshare', grant, caller))
+        .toMatchObject({ ok: true, result: { status: 'access', grants: [] } });
+    }
+    expect(h.effects).toEqual([grant, grant]);
+    expect(h.stored()).toBeNull();
+    expect(h.confirmations()).toBe(0);
   });
 });
 

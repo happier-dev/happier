@@ -262,6 +262,15 @@ describe('NpmRegistryProfilesSection', () => {
         mocks.show.mockReset().mockReturnValue('npm-registry-profile-editor');
     });
 
+    it('issues no registry read when the List Action is turned off', async () => {
+        await homes.setActionPolicy(homeA, 'plugins.npm_registry_profiles.list', 'ui', 'off');
+        const screen = await renderScreen(<TestSection daemonOperationsAvailable />);
+        await waitForHomeGovernance(() => {
+            expect(mocks.get).not.toHaveBeenCalled();
+            expect(screen.findByTestId('settings.plugins.registries.loadError')).not.toBeNull();
+        });
+    });
+
     it('loads secret-free profiles and exposes a sign-in action', async () => {
         const { Item } = await import('@/components/ui/lists/Item');
         const screen = await renderScreen(<TestSection daemonOperationsAvailable />);
@@ -767,12 +776,16 @@ describe('NpmRegistryProfilesSection', () => {
             .toContain('https://registry.old.test');
     });
 
-    it('renders empty and retryable load states instead of silently clearing the section', async () => {
+    it('enables Add after Retry loads the selected registry revision and uses it to save', async () => {
         mocks.get.mockRejectedValueOnce(new Error('offline'));
         let tree!: ReturnType<typeof create>;
         await act(async () => { tree = create(<TestSection daemonOperationsAvailable />); });
         await flush();
         expect(tree.root.findByProps({ testID: 'settings.plugins.registries.loadError' })).toBeTruthy();
+        const add = () => tree.root.findByProps({ testID: 'settings.plugins.registries.add' });
+        const retry = tree.root.findByProps({ testID: 'settings.plugins.registries.retry' });
+        expect(add().props.disabled).toBe(true);
+        expect(retry.props.disabled).not.toBe(true);
 
         mocks.get.mockResolvedValueOnce({
             status: 'success', snapshot: { protocolVersion: 1, revision: 0, profiles: [], pausedSources: [] },
@@ -782,6 +795,31 @@ describe('NpmRegistryProfilesSection', () => {
         });
         await flush();
         expect(tree.root.findByProps({ testID: 'settings.plugins.registries.empty' })).toBeTruthy();
+        expect(add().props.disabled).toBe(false);
+        answerProfileForm({
+            displayName: 'Beta',
+            origin: 'https://registry.beta.test',
+            scopes: ['@beta'],
+            useAsDefault: false,
+            allowPrivateNetwork: true,
+        });
+        await act(async () => { await add().props.onPress(); });
+
+        expect(mocks.show).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith('machine-a', expect.objectContaining({
+            action: 'add',
+            expectedRevision: 0,
+            profile: {
+                displayName: 'Beta',
+                origin: 'https://registry.beta.test',
+                scopes: ['@beta'],
+                useAsDefault: false,
+                allowPrivateNetwork: true,
+            },
+        }), expect.objectContaining({ serverId: homeA })));
+        // The daemon's add settles availability itself; the section sends no second mutation.
+        await flush();
+        expect(mocks.mutate).toHaveBeenCalledTimes(1);
     });
 
     it('abandons a new registry profile when the form is dismissed', async () => {
@@ -797,37 +835,6 @@ describe('NpmRegistryProfilesSection', () => {
         expect(mocks.show).toHaveBeenCalledTimes(1);
         expect(mocks.prompt).not.toHaveBeenCalled();
         expect(mocks.mutate).not.toHaveBeenCalled();
-    });
-
-    it('adds the whole profile the form produced through one revisioned mutation', async () => {
-        answerProfileForm({
-            displayName: 'Beta',
-            origin: 'https://registry.beta.test',
-            scopes: ['@beta'],
-            useAsDefault: false,
-            allowPrivateNetwork: true,
-        });
-        let tree!: ReturnType<typeof create>;
-        await act(async () => { tree = create(<TestSection daemonOperationsAvailable />); });
-        await flush();
-
-        await act(async () => { await tree.root.findByProps({ testID: 'settings.plugins.registries.add' }).props.onPress(); });
-
-        expect(mocks.show).toHaveBeenCalledTimes(1);
-        await vi.waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith('machine-a', expect.objectContaining({
-            action: 'add',
-            expectedRevision: 2,
-            profile: {
-                displayName: 'Beta',
-                origin: 'https://registry.beta.test',
-                scopes: ['@beta'],
-                useAsDefault: false,
-                allowPrivateNetwork: true,
-            },
-        }), expect.objectContaining({ serverId: homeA })));
-        // The daemon's add settles availability itself; the section sends no second mutation.
-        await flush();
-        expect(mocks.mutate).toHaveBeenCalledTimes(1);
     });
 
     it('offers the registry a caller needs as the new profile the form starts from', async () => {

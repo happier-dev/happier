@@ -4,15 +4,15 @@ import type {
     DatabaseCellV1, DatabaseColumnV1, DatabaseFailureV1, DatabaseOperationInputV1, DatabaseOperationResultV1,
     DatabaseReadStatementInputV1, DatabaseRowV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseStatementReadPrefix, fitDatabaseOperationResult } from '@happier-dev/databases/result-envelope';
+import { databaseStatementDiagnostic, databaseStatementReadPrefix, fitDatabaseOperationResult } from '@happier-dev/plugin-sdk/database';
 
 const cancelled: DatabaseFailureV1 = { ok: false, status: 'cancelled', code: 'database_cancelled' };
 
 class ClickHouseRefusal extends Error {
-    constructor(readonly code: string) { super('ClickHouse refused the request.'); }
+    constructor(readonly code: string, readonly diagnostic?: string) { super('ClickHouse refused the request.'); }
 }
 
-type Endpoint = Readonly<{ url: URL; authorization: string }>;
+type Endpoint = Readonly<{ url: URL; authorization: string; password: string }>;
 
 function parseEndpoint(connectionString: string): Endpoint {
     try {
@@ -27,7 +27,7 @@ function parseEndpoint(connectionString: string): Endpoint {
         if (database) url.searchParams.set('database', database);
         const user = decodeURIComponent(address.username) || 'default';
         const password = decodeURIComponent(address.password);
-        return { url, authorization: `Basic ${Buffer.from(`${user}:${password}`, 'utf8').toString('base64')}` };
+        return { url, password, authorization: `Basic ${Buffer.from(`${user}:${password}`, 'utf8').toString('base64')}` };
     } catch {
         throw new PluginError({ code: 'invalid_database_connection_url', message: 'Enter a ClickHouse HTTP service address.' });
     }
@@ -37,7 +37,23 @@ function refusal(code: string | null, fallback: string): ClickHouseRefusal {
     return new ClickHouseRefusal(code && /^\d+$/.test(code) ? code : fallback);
 }
 
-async function submit(endpoint: Endpoint, sql: string, signal?: AbortSignal): Promise<Response> {
+function readException(line: string): ClickHouseRefusal | undefined {
+    const cause = /^Code: (\d+)\.\s*(?:DB::Exception:\s*(.+))?/u.exec(line);
+    if (!cause) return undefined;
+    // The provider can append the original statement to the first diagnostic line.
+    return new ClickHouseRefusal(cause[1]!, cause[2]?.split(/\s+in scope\b/iu, 1)[0]);
+}
+
+function readFormattedException(line: string): ClickHouseRefusal | undefined {
+    try {
+        const row: unknown = JSON.parse(line);
+        if (Array.isArray(row) && row.length === 1 && typeof row[0] === 'string') return readException(row[0]);
+    } catch {
+        // An unrecognized error body falls back to the provider's exception code.
+    }
+}
+
+async function submit(endpoint: Endpoint, sql: string, signal?: AbortSignal, statement = false): Promise<Response> {
     const url = new URL(endpoint.url);
     url.searchParams.set('readonly', '1');
     url.searchParams.set('default_format', 'JSONCompactStringsEachRowWithNamesAndTypes');
@@ -45,7 +61,22 @@ async function submit(endpoint: Endpoint, sql: string, signal?: AbortSignal): Pr
     const response = await fetch(url, { method: 'POST', headers: { authorization: endpoint.authorization },
         body: sql, signal, redirect: 'error' });
     if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        if (statement && response.body) {
+            let emptyHeaders = 0;
+            for await (const line of lines(response.body)) {
+                const content = line.trim();
+                // With formatted HTTP errors enabled, ClickHouse writes empty names/types rows first.
+                if (content === '[]' && emptyHeaders < 2) {
+                    emptyHeaders++;
+                    continue;
+                }
+                const cause = emptyHeaders === 2 ? readFormattedException(content) : readException(content);
+                if (cause) throw cause;
+                break;
+            }
+        } else {
+            await response.body?.cancel().catch(() => undefined);
+        }
         throw refusal(response.headers.get('x-clickhouse-exception-code'), `http_${response.status}`);
     }
     return response;
@@ -81,8 +112,8 @@ function readCell(value: string | null, column: DatabaseColumnV1): DatabaseCellV
 }
 
 function decodeRow(line: string): readonly (string | null)[] {
-    const cause = /^Code: (\d+)\./.exec(line);
-    if (cause) throw new ClickHouseRefusal(cause[1]!);
+    const cause = readException(line);
+    if (cause) throw cause;
     let raw: unknown;
     try {
         raw = JSON.parse(line);
@@ -95,6 +126,21 @@ function decodeRow(line: string): readonly (string | null)[] {
     return raw;
 }
 
+async function* lines(body: NonNullable<Response['body']>) {
+    const pending: string[] = [];
+    for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+        let start = 0;
+        for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+            const line = chunk.slice(start, end);
+            yield pending.length ? pending.join('') + line : line;
+            pending.length = 0;
+            start = end + 1;
+        }
+        if (start < chunk.length) pending.push(chunk.slice(start));
+    }
+    if (pending.length) yield pending.join('');
+}
+
 /** Drain the provider's end of result so a late ClickHouse exception cannot become a successful page. */
 async function readStatement(response: Response, input: DatabaseReadStatementInputV1): Promise<DatabaseOperationResultV1> {
     if (!response.body) throw new ClickHouseRefusal('missing_result_body');
@@ -102,7 +148,6 @@ async function readStatement(response: Response, input: DatabaseReadStatementInp
     let names: readonly string[] | undefined;
     let columns: readonly DatabaseColumnV1[] | undefined;
     const rows: DatabaseRowV1[] = [];
-    let pending = '';
     let exceptionBlock: 'tag' | 'message' | undefined;
     const exceptionTag = response.headers.get('x-clickhouse-exception-tag');
     const consume = (line: string) => {
@@ -118,7 +163,7 @@ async function readStatement(response: Response, input: DatabaseReadStatementInp
             return;
         }
         if (exceptionBlock === 'message') {
-            throw refusal(/^Code: (\d+)\./u.exec(content)?.[1] ?? null, 'late_query_failure');
+            throw readException(content) ?? new ClickHouseRefusal('late_query_failure');
         }
         const decoded = decodeRow(content);
         if (!names) {
@@ -134,26 +179,19 @@ async function readStatement(response: Response, input: DatabaseReadStatementInp
             if (prefix === undefined || rows.length < prefix) rows.push({ cells: decoded.map((value, i) => readCell(value, columns![i]!)) });
         }
     };
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-        pending += chunk;
-        let start = 0;
-        for (let end = pending.indexOf('\n'); end !== -1; end = pending.indexOf('\n', start)) {
-            consume(pending.slice(start, end));
-            start = end + 1;
-        }
-        pending = pending.slice(start);
-    }
-    consume(pending);
+    for await (const line of lines(response.body)) consume(line);
     if (exceptionBlock) throw new ClickHouseRefusal('late_query_failure');
     if (!columns) throw new ClickHouseRefusal('missing_result_columns');
     return fitDatabaseOperationResult(input, { ok: true, operation: 'statement.run', results: [{ columns: [...columns], rows,
         completeness: { complete: true } }] });
 }
 
-function failure(error: unknown, signal?: AbortSignal): DatabaseFailureV1 {
+function failure(error: unknown, signal?: AbortSignal, endpoint?: Endpoint): DatabaseFailureV1 {
     if (signal?.aborted) return cancelled;
     if (error instanceof ClickHouseRefusal) return { ok: false, status: 'failed', code: 'database_engine_error',
-        cause: { source: 'engine', code: error.code, message: error.message } };
+        cause: { source: 'engine', code: error.code, message: (error.diagnostic && endpoint &&
+            databaseStatementDiagnostic(error.diagnostic, [endpoint.password, endpoint.authorization, endpoint.authorization.slice('Basic '.length)]))
+            || error.message } };
     return { ok: false, status: 'unavailable', code: 'database_target_unavailable', reason: 'ClickHouse did not return a readable response.' };
 }
 
@@ -193,10 +231,11 @@ export const clickHouseEngine = {
             if (!isRead(input) || input.statement.parameters.length > 0) {
                 return { ok: false, status: 'unavailable', code: 'database_operation_unavailable', reason: 'Use a read-only ClickHouse statement without positional parameters.' };
             }
+            const endpoint = connection as Endpoint;
             try {
-                return await readStatement(await submit(connection as Endpoint, input.statement.sql, signal), input);
+                return await readStatement(await submit(endpoint, input.statement.sql, signal, true), input);
             } catch (error) {
-                return failure(error, signal);
+                return failure(error, signal, endpoint);
             }
         },
         async close() {},

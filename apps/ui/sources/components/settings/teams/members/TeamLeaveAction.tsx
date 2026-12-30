@@ -1,5 +1,8 @@
 import * as React from 'react';
 
+import { describeScopedKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -30,6 +33,10 @@ export const TeamLeaveAction = React.memo(function TeamLeaveAction(props: Readon
         inFlight.current = true;
         const finish = () => context.settleLeave({ kind: 'succeeded' });
         const failure = (message: string | null) => context.settleLeave({ kind: 'failed', message });
+        const showFailure = async (result: HomeDomainFailure<string>) => {
+            const handoff = await describeScopedKeyHandoffRefusal(context.scope, result.code, result.details);
+            return failure(handoff ?? teamMutationFailureLabel(result));
+        };
         try {
             if (!mounted.current) return;
             setBusy(true);
@@ -37,9 +44,11 @@ export const TeamLeaveAction = React.memo(function TeamLeaveAction(props: Readon
                 scope: context.scope,
                 address: context.address,
                 onSucceeded: finish,
-                onApprovalFailed: (code) => failure(teamMutationFailureLabel({ kind: 'forbidden', code, retryable: false })),
+                onApprovalFailed: (code, refusal) => {
+                    void showFailure(homeDomainFailureFromActionFailure(refusal ?? { errorCode: code }, 'teams.members.leave'));
+                },
             });
-            if (outcome.kind === 'failed') failure(teamMutationFailureLabel(outcome.failure));
+            if (outcome.kind === 'failed') await showFailure(outcome.failure);
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);
             else failure(t('teams.errors.generic'));

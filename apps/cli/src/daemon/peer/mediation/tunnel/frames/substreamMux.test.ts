@@ -8,6 +8,7 @@ import {
     type PeerTcpTunnelSubstreamCapsV2,
 } from '@happier-dev/protocol';
 
+import { createDeferred } from '@/testkit/async/deferred';
 import { describe, expect, it, vi } from 'vitest';
 
 type FramesModule = typeof import('./index');
@@ -134,6 +135,72 @@ describe('peer TCP tunnel substream mux', () => {
             ['sub_a', 'one'],
             ['sub_b', 'two'],
         ]);
+
+        await mux.acceptBinaryFrame(encodePeerTcpTunnelBinaryFrameV2({
+            header: { version: 2, kind: 'close', tunnelId: 'tun_mux', substreamId: 'sub_a',
+                reasonCode: 'tunnel_closed', payloadLength: 0 },
+        }));
+        sent.length = 0;
+        await mux.acceptBinaryFrame(encodePeerTcpTunnelBinaryFrameV2({
+            header: { version: 2, kind: 'ack', tunnelId: 'tun_mux', substreamId: 'sub_a',
+                direction: 'daemon_to_client', ack: 3, window: 64, payloadLength: 0 },
+        }));
+        expect(sent).toEqual([]);
+        await mux.close();
+    });
+
+    it('returns receive credit only after ordered writes and rejects data beyond the reserved window', async () => {
+        const { createPeerTcpTunnelSubstreamMuxSession: createMux } = await import('./index.js');
+        const started = [createDeferred(), createDeferred()];
+        const completed = [createDeferred(), createDeferred()];
+        const writes: string[] = [];
+        const sent: Uint8Array[] = [];
+        let now = 0;
+        const mux = createMux({
+            tunnelId: 'tun_credit',
+            destination: { host: '127.0.0.1', port: 3000 },
+            initialWindowBytes: 4,
+            maxFrameBytes: 1024,
+            maxBinaryHeaderBytes: 1024,
+            maxRawPayloadBytes: 1024,
+            caps: {},
+            nowMs: () => now,
+            connectTcp: async () => ({
+                write: async (bytes) => {
+                    const index = writes.push(Buffer.from(bytes).toString()) - 1;
+                    started[index]?.resolve();
+                    await completed[index]?.promise;
+                },
+                close: () => completed.forEach(write => write.resolve()),
+            }),
+            sendBinaryFrame: (frame) => { sent.push(frame); },
+        });
+        const data = (sequence: number, text: string) => mux.acceptBinaryFrame(encodePeerTcpTunnelBinaryFrameV2({
+            header: { version: 2, kind: 'data', tunnelId: 'tun_credit', substreamId: 'sub_a',
+                direction: 'client_to_daemon', sequence, payloadLength: text.length },
+            payload: Buffer.from(text),
+        }));
+        try {
+            await mux.acceptBinaryFrame(encodePeerTcpTunnelBinaryFrameV2({
+                header: { version: 2, kind: 'open', tunnelId: 'tun_credit', substreamId: 'sub_a', payloadLength: 0 },
+            }));
+            const first = data(0, 'ab');
+            await started[0]!.promise;
+            const second = data(2, 'cd');
+            now = 1_000;
+            completed[0]!.resolve();
+            await expect(first).resolves.toMatchObject({ ok: true });
+            await started[1]!.promise;
+            const receipt = decodePeerTcpTunnelBinaryFrameV2({
+                frame: sent[0]!, maxHeaderBytes: 1024, maxPayloadBytes: 1024,
+            });
+            expect(receipt).toMatchObject({ ok: true, header: { kind: 'ack', ack: 2, window: 4 } });
+            await expect(data(4, 'efg')).resolves.toMatchObject({ ok: false, reasonCode: 'receive_window_exceeded' });
+            await second;
+            expect(writes).toEqual(['ab', 'cd']);
+        } finally {
+            await mux.close();
+        }
     });
 
     it('enforces substream concurrency caps before opening another TCP connection', async () => {

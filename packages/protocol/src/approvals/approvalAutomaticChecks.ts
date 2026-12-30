@@ -43,12 +43,8 @@ export function buildApprovalAutomaticCheckRefusal(results: readonly ActionAutom
     errorCode: 'action_interception_rejected', error: 'action_interception_rejected', details: { message } };
 }
 
-function triggerPairKey(ref: Readonly<{ automationId: string; triggerId: string }>): string {
-  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
-}
-
 export function actionAutomationTriggerKeyV1(ref: Readonly<{ automationId: string; triggerId: string }>): string {
-  return JSON.stringify([ref.automationId, ref.triggerId]);
+  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
 }
 
 /** Pending progress lives on the existing Approval; Run progress remains on its Run. */
@@ -62,12 +58,12 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
   results: z.array(ActionAutomationResultV1Schema),
 }).check(z.superRefine((value, ctx) => {
   const selected = new Set<string>();
-  for (const row of value.selected) selected.add(triggerPairKey(row));
+  for (const row of value.selected) selected.add(actionAutomationTriggerKeyV1(row));
   if (selected.size !== value.selected.length) ctx.addIssue({ code: 'custom', path: ['selected'], message: 'Selected trigger references must be distinct' });
   const consentKeys = new Set<string>();
   let consentsInvalid = false;
   for (const consent of value.consents) {
-    const key = triggerPairKey(consent);
+    const key = actionAutomationTriggerKeyV1(consent);
     if (consentKeys.has(key) || !selected.has(key)) consentsInvalid = true;
     consentKeys.add(key);
   }
@@ -75,7 +71,7 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
   const runs = new Map<string, string>();
   let runsInvalid = false;
   for (const run of value.runs) {
-    const key = triggerPairKey(run);
+    const key = actionAutomationTriggerKeyV1(run);
     if (runs.has(key) || !selected.has(key)) runsInvalid = true;
     runs.set(key, run.runId);
   }
@@ -88,7 +84,7 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
   const resultKeys = new Set<string>();
   let resultsInvalid = false;
   for (const result of value.results) {
-    const key = triggerPairKey(result);
+    const key = actionAutomationTriggerKeyV1(result);
     if (resultKeys.has(key) || runs.get(key) !== result.runId) resultsInvalid = true;
     resultKeys.add(key);
   }
@@ -108,15 +104,15 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
     && !value.notices.some(notice => notice.code === 'action_automations_not_checked' && notice.reason === ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1)) {
     const skippedConsents = new Set<string>();
     for (const consent of value.consents) {
-      if (consent.decision === 'skip') skippedConsents.add(triggerPairKey(consent));
+      if (consent.decision === 'skip') skippedConsents.add(actionAutomationTriggerKeyV1(consent));
     }
     const skippedNotices = new Set<string>();
     for (const notice of value.notices) {
-      if (notice.code === 'action_automation_skipped') skippedNotices.add(triggerPairKey(notice));
+      if (notice.code === 'action_automation_skipped') skippedNotices.add(actionAutomationTriggerKeyV1(notice));
     }
     for (const selection of value.selected) {
       if (selection.phase !== 'before' || selection.mode === 'notify') continue;
-      const key = triggerPairKey(selection);
+      const key = actionAutomationTriggerKeyV1(selection);
       if (!skippedConsents.has(key) && !skippedNotices.has(key) && !resultKeys.has(key)) {
         ctx.addIssue({ code: 'custom', path: ['results'], message: 'A completed wait requires its recorded result' });
         break;
@@ -128,7 +124,7 @@ export type ApprovalAutomaticChecksV1 = z.infer<typeof ApprovalAutomaticChecksV1
 
 /**
  * Only a person's review admits the approved Action's own host effects. A
- * check-only pass, or an answer from the person's settings, admits execution
+ * check-only pass, a settings answer, or an Agent decision admits execution
  * alone, live and on durable replay.
  */
 export function isApprovalPersonReviewedV1(request: Readonly<{
@@ -137,7 +133,8 @@ export function isApprovalPersonReviewedV1(request: Readonly<{
     humanDecision?: Pick<z.infer<typeof ApprovalDecisionV2Schema>, 'decidedVia'> }> | undefined;
 }>): boolean {
   return request.automaticChecks?.humanApprovalRequired !== false
-    && request.decision?.decidedVia !== 'settings' && request.automaticChecks?.humanDecision?.decidedVia !== 'settings';
+    && [request.decision, request.automaticChecks?.humanDecision]
+      .every(decision => decision?.decidedVia !== 'settings' && decision?.decidedVia !== 'agent');
 }
 
 /** The person who said yes, when one did. An automatic check or an Agent that answers names nobody. */

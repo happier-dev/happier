@@ -38,12 +38,13 @@ export function projectBotTemplatePostBirthNeedsV1(
 }
 
 /** One admission of recipient selections; carried declarations never supply source bindings. */
-export function prepareBotTemplateSetupV1(needs: BotTemplateContentV1['needs'], raw?: BotTemplateSetupSelectionsV1) {
+export function prepareBotTemplateSetupV1(needs: BotTemplateContentV1['needs'], raw?: BotTemplateSetupSelectionsV1, leaveRequiredNeedsOpen = false) {
   const selections = BotTemplateSetupSelectionsV1Schema.parse(raw ?? { software: [], accounts: [], mcpServers: [] });
   const select = <T extends { key: string; selection: { action: string } }>(items: readonly { key: string; requirement: string }[], choices: readonly T[]) => {
     const map = new Map<string, T['selection']>(choices.map(choice => [choice.key, choice.selection]));
     if (map.size !== choices.length || choices.some(choice => !items.some(item => item.key === choice.key))) refuse('invalid_request');
-    for (const item of items) if (item.requirement === 'required' && (!map.has(item.key) || map.get(item.key)?.action === 'skip')) refuse('missing_values');
+    if (!leaveRequiredNeedsOpen && items.some(item =>
+      item.requirement === 'required' && (!map.has(item.key) || map.get(item.key)?.action === 'skip'))) refuse('missing_values');
     return map;
   };
   const software = select(needs.software, selections.software);

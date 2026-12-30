@@ -253,7 +253,6 @@ describe('NewSessionWizard', () => {
                 favoriteMachines: [],
                 selectedPath: '/tmp',
                 recentPaths: [],
-                usePathPickerSearch: false,
                 favoriteDirectories: [],
                 setFavoriteDirectories: () => {},
                 ...machineOverrides,
@@ -553,7 +552,6 @@ describe('NewSessionWizard', () => {
                     favoriteMachines: [],
                     selectedPath: '/tmp',
                     recentPaths: [],
-                    usePathPickerSearch: false,
                     favoriteDirectories: [],
                     setFavoriteDirectories: () => {},
                 } as any}
@@ -659,7 +657,6 @@ describe('NewSessionWizard', () => {
                 favoriteMachines: [],
                 selectedPath: '/tmp',
                 recentPaths: [],
-                usePathPickerSearch: false,
                 favoriteDirectories: [],
                 setFavoriteDirectories: () => {},
             } as any}
@@ -763,7 +760,6 @@ describe('NewSessionWizard', () => {
                     favoriteMachines: [],
                     selectedPath: '/tmp',
                     recentPaths: [],
-                    usePathPickerSearch: false,
                     favoriteDirectories: [],
                     setFavoriteDirectories: () => {},
                 } as any}
@@ -882,7 +878,6 @@ describe('NewSessionWizard', () => {
                                 favoriteMachines: [],
                                 selectedPath: '/tmp',
                                 recentPaths: [],
-                                usePathPickerSearch: false,
                                 favoriteDirectories: [],
                                 setFavoriteDirectories: () => {},
                             } as any}
@@ -1015,7 +1010,6 @@ describe('NewSessionWizard', () => {
                             favoriteMachines: [],
                             selectedPath: '/tmp',
                             recentPaths: [],
-                            usePathPickerSearch: false,
                             favoriteDirectories: [],
                             setFavoriteDirectories: () => {},
                         } as any}
@@ -1144,7 +1138,6 @@ describe('NewSessionWizard', () => {
                         favoriteMachines: [],
                         selectedPath: '/tmp',
                         recentPaths: [],
-                        usePathPickerSearch: false,
                         favoriteDirectories: [],
                         setFavoriteDirectories: () => {},
                     } as any}
@@ -1273,7 +1266,6 @@ describe('NewSessionWizard', () => {
                         favoriteMachines: [],
                         selectedPath: '/tmp',
                         recentPaths: [],
-                        usePathPickerSearch: false,
                         favoriteDirectories: [],
                         setFavoriteDirectories: () => {},
                     } as any}
@@ -1436,7 +1428,6 @@ describe('NewSessionWizard', () => {
                 favoriteMachines: [],
                 selectedPath: '/tmp',
                 recentPaths: ['/tmp', '/repo'],
-                usePathPickerSearch: true,
                 favoriteDirectories: [],
                 setFavoriteDirectories: () => {},
             } as any}
@@ -1449,14 +1440,13 @@ describe('NewSessionWizard', () => {
                 emptyAutocompleteKinds: [],
                 emptyAutocompleteSuggestions: async () => [],
                 agentInputExtraActionChips: [],
+                pathPopover: { renderContent: null },
             }}
         />);
 
         expect(screen.findByTestId('new-session-machine-dropdown-trigger')).toBeTruthy();
-        expect(pathSelectorPropsRef.current).toMatchObject({
-            initialValue: '/tmp',
-            maxHeight: 320,
-        });
+        expect(screen.findByTestId('new-session-folder-dropdown-trigger')).toBeTruthy();
+        expect(pathSelectorPropsRef.current).toBeNull();
         expect(modelSelectionPropsRef.current).toMatchObject({
             presentation: 'compact',
         });
@@ -1553,7 +1543,6 @@ describe('NewSessionWizard', () => {
                 favoriteMachines: [],
                 selectedPath: '/tmp',
                 recentPaths: [],
-                usePathPickerSearch: false,
                 favoriteDirectories: [],
                 setFavoriteDirectories: () => {},
             } as any}
@@ -1685,7 +1674,6 @@ describe('NewSessionWizard', () => {
                         favoriteMachines: [],
                         selectedPath: '',
                         recentPaths: [],
-                        usePathPickerSearch: false,
                         favoriteDirectories: [],
                         setFavoriteDirectories: () => {},
                     } as any}
@@ -1779,7 +1767,6 @@ describe('NewSessionWizard', () => {
                         favoriteMachines: [],
                         selectedPath: '',
                         recentPaths: [],
-                        usePathPickerSearch: false,
                         favoriteDirectories: [],
                         setFavoriteDirectories: () => {},
                     } as any}

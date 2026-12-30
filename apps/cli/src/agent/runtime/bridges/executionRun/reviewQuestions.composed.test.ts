@@ -117,6 +117,7 @@ describe('native Run clarification through the Run and Action owners', () => {
                                 choices: [{ id: 'src', label: 'Source' }], allowCustom: true, allowNote: true }]
                             : completion === 'claudeChoice'
                                 ? [{ id: 'adulthood-age', prompt: `Does adulthood begin at 18 or 21 for review ${reviewQuestionSecret}?`,
+                                    description: `Use the reviewed policy ${reviewQuestionSecret}.`,
                                     type: 'singleChoice', required: true, allowCustom: true,
                                     choices: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: `21 (${reviewQuestionSecret})` }] }]
                                 : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] }));
@@ -208,8 +209,8 @@ describe('native Run clarification through the Run and Action owners', () => {
             const requestId = readPendingIds(started.runId)[0]!;
             if (standalone) {
                 expect(manager.getPublic(started.runId)?.attention).toMatchObject({ kind: 'user_action_required' });
-                await expect(manager.getForRequest(started.runId, null, requester)).resolves.toMatchObject({ runId: started.runId });
-                await expect(manager.getForRequest(started.runId, null, { ...requester, accountId: 'account' })).resolves.toBeNull();
+                await expect(manager.getForRequest(started.runId, null, requester, { scopedWorkProof: undefined })).resolves.toMatchObject({ runId: started.runId });
+                await expect(manager.getForRequest(started.runId, null, { ...requester, accountId: 'account' }, { scopedWorkProof: undefined })).resolves.toBeNull();
             }
             const readOfferedAnswer = async (): Promise<ExecutionRunPermissionRespondActionInput> => {
                 const { executionRunGet, executionRunList } = createExecutionRunRpcActionDeps({
@@ -238,6 +239,7 @@ describe('native Run clarification through the Run and Action owners', () => {
                         questions: [{
                             id: 'adulthood-age',
                             prompt: `Does adulthood begin at 18 or 21 for review ${TRANSCRIPT_SECRET_REDACTED}?`,
+                            description: `Use the reviewed policy ${TRANSCRIPT_SECRET_REDACTED}.`,
                             type: 'singleChoice',
                             choices: [
                                 { id: 'choice-1', label: '18' },

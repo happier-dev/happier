@@ -275,6 +275,27 @@ describe('authenticated manager resource', () => {
             const denied = await app.inject({ method: 'POST', url, payload: { managerSessionId: null, expectedManagerSessionId: lead.id } });
             expect([denied.statusCode, denied.json()]).toEqual([403, { ok: false, error: 'manager_forbidden', reason: 'read' }]);
             expect((await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: child.id } })).destinationSessionId).toBe(lead.id);
+
+            actorId = workerOwner.id;
+            await db.sessionGrant.updateMany({
+                where: { sessionId: lead.id, accountId: workerOwner.id },
+                data: { accessLevel: 'view' },
+            });
+            const options = await app.inject({ method: 'POST', url: `${url}/options`,
+                payload: { candidateSessionIds: [lead.id] } });
+            expect([options.statusCode, options.json()]).toEqual([200, {
+                sessionId: child.id, currentManagerSessionId: lead.id,
+                candidates: [{ sessionId: lead.id, allowed: false, reason: 'input' }],
+            }]);
+            const stale = await app.inject({ method: 'POST', url,
+                payload: { managerSessionId: null, expectedManagerSessionId: null } });
+            const detached = await app.inject({ method: 'POST', url,
+                payload: { managerSessionId: null, expectedManagerSessionId: lead.id } });
+            expect([detached.statusCode, detached.json()]).toEqual([200, {
+                ok: true, sessionId: child.id, managerSessionId: null, attachedAt: null,
+            }]);
+            expect([stale.statusCode, stale.json()]).toEqual([409, { ok: false, error: 'manager_cas_conflict' }]);
+            await expect(db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: child.id } })).resolves.toBeNull();
         } finally {
             await app.close();
         }

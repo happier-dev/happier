@@ -13,14 +13,10 @@ import {
   RailPopoverRoster,
   RailPopoverRosterList,
 } from '@/components/navigation/shell/sidebarFooter/RailPopoverRoster';
-import {
-  buildSessionListFilterQueryHomes,
-  resolveSessionListFilterOrdinaryPageAdapter,
-  resolveSessionListViewContextDefaults,
-} from '@/components/sessions/shell/search/sessionListViewFilters';
+import { buildBotsRosterQueryHomes } from './botsRosterQueryHomes';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
-import { readSessionRelationRecord, selectSessionReportIds } from '@/components/sessions/work/reportSubtree';
+import { readSessionRelationRecord, selectSessionReports } from '@/components/sessions/work/reportSubtree';
 import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
@@ -35,6 +31,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import type { PetAccountReferenceV1 } from '@happier-dev/protocol/pets/selection';
@@ -43,6 +40,7 @@ import {
   useSessionListRelativeNowMs,
   useSessionListRuntimeNowMs,
 } from '@/hooks/session/sessionListRuntimeClock';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import { useSessionAttentionStandingInputs, type SessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { useVisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
@@ -81,6 +79,9 @@ import { openNewBotChooser } from './newBot/openNewBotChooser';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { requestBotFaceWear } from './botFaceWearIntent';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useBotNewWorkEnabled, useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useOpenAppSection } from '@/components/appShell/workspace/destinationRoute';
+import { resolveFeatureToggleHref } from '@/components/settings/features/featuresSettings';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 
@@ -109,25 +110,6 @@ function useBotsRosterQueryHomes() {
     return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
   }, [selection.activeServerId, selection.allowedServerIds]);
   return React.useMemo(() => buildBotsRosterQueryHomes(mountedHomeServerIds), [mountedHomeServerIds]);
-}
-
-function buildBotsRosterQueryHomes(mountedHomeServerIds: readonly string[]) {
-  const { defaults } = resolveSessionListViewContextDefaults(
-    { kind: 'global' },
-    mountedHomeServerIds,
-    'all',
-  );
-  const filters = { ...defaults, bot: 'bot' as const };
-  return buildSessionListFilterQueryHomes(filters, {
-    storage: 'active',
-    includeInactive: true,
-    mountedHomeServerIds,
-  }).map(home => ({
-    ...home,
-    // Cold encrypted Bot identity is required before this roster can select the row.
-    hydration: 'required' as const,
-    ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(filters, home.query),
-  }));
 }
 
 function readRosterCounts(
@@ -280,10 +262,16 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, item.serverId);
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
   })), relationScope);
-  const descendantItems = React.useMemo(() => expandedBots.flatMap((item, index) =>
-    selectSessionReportIds(relationInputs[index]!, item.sessionId).map(sessionId => ({
-      type: 'session' as const, serverId: item.serverId, sessionId,
-    }))), [expandedBots, relationInputs]);
+  const isSessionVisible = useSessionRecordingVisibility(expandedBots.length > 0);
+  const { descendantItems, recordingPrivacyWithheld } = React.useMemo(() => {
+    const recordingPrivacyWithheld = new Set<string>();
+    const descendantItems = expandedBots.flatMap((item, index) => {
+      const reports = selectSessionReports(relationInputs[index]!, item.sessionId, { serverId: item.serverId, isSessionVisible });
+      if (reports.recordingPrivacyWithheld) recordingPrivacyWithheld.add(buildSessionListIndexNodeId(item));
+      return reports.reportIds.map(sessionId => ({ type: 'session' as const, serverId: item.serverId, sessionId }));
+    });
+    return { descendantItems, recordingPrivacyWithheld };
+  }, [expandedBots, isSessionVisible, relationInputs]);
   // Exact current rows and hydrated bases remain separate from the topology memo.
   const descendantScope = React.useMemo(() => {
     if (descendantItems.length === 0) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
@@ -312,14 +300,11 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   const descendantCollapsed = useCollapsedGroupKeys(descendantDisclosureKeys);
   const collapsed = React.useMemo(() => ({ ...rootCollapsed, ...descendantCollapsed }), [rootCollapsed, descendantCollapsed]);
   const items = React.useMemo(() => {
-    const byHome = new Map<string, Map<string, SessionIndexItem>>();
+    const orderedItems = new Map<string, SessionIndexItem>();
     const records = new Map<string, NonNullable<ReturnType<Parameters<typeof nestSessionListReports>[1]>>>();
     const add = (item: SessionIndexItem, session: ReturnType<Parameters<typeof nestSessionListReports>[1]>) => {
-      const home = item.serverId ?? '';
-      const group = byHome.get(home) ?? new Map<string, SessionIndexItem>();
       const key = buildSessionListIndexNodeId(item);
-      group.set(key, { ...item, groupKey: JSON.stringify(['bots-roster', home]) });
-      byHome.set(home, group);
+      orderedItems.set(key, { ...item, groupKey: JSON.stringify(['bots-roster', item.serverId ?? '']) });
       if (session) records.set(key, session);
     };
     botItems.forEach((item, index) => add(item, botRows[index]!.session));
@@ -330,8 +315,7 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
       add({ type: 'session', sessionId: record.id, serverId: readSessionPresentationServerId(session) },
         { ...readSessionPresentationInputRelations(session), metadata: display.metadata });
     }
-    const source = [...byHome.values()].flatMap(group => [...group.values()]);
-    return filterCollapsedSessionListItems(nestSessionListReports(source, (serverId, sessionId) => records.get(
+    return filterCollapsedSessionListItems(nestSessionListReports([...orderedItems.values()], (serverId, sessionId) => records.get(
       buildSessionListIndexNodeId({ type: 'session', serverId: serverId ?? undefined, sessionId }),
     ) ?? null), collapsed).filter((item): item is SessionIndexItem => item.type === 'session');
   }, [botItems, botRows, collapsed, descendants]);
@@ -366,8 +350,8 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   }, [pagingSignature, query]);
 
   const presentation = pane.queryPresentation;
-  const identityConflictHomeIds = Object.entries(query?.statesByServerId ?? {})
-    .filter(([, state]) => state?.failureReason === 'identity_conflict')
+  const homeStates = Object.entries(query?.statesByServerId ?? {});
+  const identityConflictHomeIds = homeStates.filter(([, state]) => state?.failureReason === 'identity_conflict')
     .map(([serverId]) => serverId);
   const offlineHome =
     presentation?.kind === 'partial'
@@ -382,16 +366,28 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
       || (state.phase === 'ready' && (state.hasNext || state.attentionHasNext))));
   // Settled but not whole (locked or withheld candidates): say so, never call it a complete empty roster.
   const incomplete = !paging && presentation?.kind === 'ready' && !presentation.complete;
-  const failed =
-    presentation?.kind === 'error' ||
-    (presentation?.kind === 'partial' && !offlineHome);
+  const failed = presentation?.kind === 'error'
+    ? identityConflictHomeIds.length === 0 || homeStates.some(([, state]) =>
+        state?.phase === 'error' && state.failureReason !== 'identity_conflict')
+    : presentation?.kind === 'partial' && presentation.unavailableHomes.some(home =>
+        !identityConflictHomeIds.includes(home.serverId)
+        && (home.reason === 'error' || (!offlineHome && home.reason !== 'offline')));
   // A roster still arriving says so beneath the Bots it already has: on a cold load they come in over
   // several pages, and without the line the partial roster reads as the whole one.
   const loading = pane.showLoading || presentation?.kind === 'initial_loading' || paging;
-  const empty = rows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error'
+  const wearing = props.wearPet;
+  const displayedRows = wearing ? botRows : rows;
+  const empty = displayedRows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error'
     && identityConflictHomeIds.length === 0;
 
-  const offerVisible = useAskHappierOfferVisible();
+  const canCreateBot = useBotNewWorkEnabled();
+  const botsDecision = useFeatureDecision('bots');
+  const experimentsEnabled = useSetting('experiments') === true;
+  // Only the person's own switch leads to Features; a Home that offers no Bots cannot be repaired there.
+  const botsSettingHref = botsDecision?.state === 'disabled' && botsDecision.blockedBy === 'local_policy'
+    ? resolveFeatureToggleHref('bots', experimentsEnabled) : undefined;
+  const openSection = useOpenAppSection();
+  const offerVisible = useAskHappierOfferVisible() && canCreateBot;
   const offer = useAskHappierOfferChoices();
   const openAskHappier = useAskHappierOpener();
   const { execute: executeAuthoring } = useMountedActionExecution(useAccountSettingsScope());
@@ -400,6 +396,11 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   const fromTemplate = React.useCallback(() => {
     fireAndForget(openStoreBots(), { tag: 'BotsRoster.fromTemplate' });
   }, [openStoreBots]);
+  const openBotsSetting = React.useCallback(() => {
+    if (!botsSettingHref) return;
+    openSection(botsSettingHref);
+    close();
+  }, [botsSettingHref, close, openSection]);
   const wearPet = props.wearPet?.pet;
   const Bridge = useCurrentUiContextCommandBridge();
   const newBot = React.useCallback(() => {
@@ -415,7 +416,7 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
       fireAndForget(openNewBotDraft(lifetime, executeAuthoring, { pet: wearPet })
         .then(result => { if (result.kind === 'opened') close(); }), { tag: 'BotsRoster.newBot' });
   }, [Bridge, close, executeAuthoring, wearPet]);
-  usePublishPageCreateAction({ label: t('bots.new'), testID: 'bots-roster.new-bot', onPress: newBot });
+  usePublishPageCreateAction(canCreateBot ? { label: t('bots.new'), testID: 'bots-roster.new-bot', onPress: newBot } : null);
   const askHappier = React.useCallback(() => {
     fireAndForget(openAskHappier().then(result => { if (result.kind === 'opened' || result.kind === 'authenticationRequired') close(); }), { tag: 'BotsRoster.askHappier' });
   }, [close, openAskHappier]);
@@ -426,19 +427,16 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     if (query) fireAndForget(query.retry(), { tag: 'BotsRoster.retry' });
   }, [query]);
 
-  const freshnessLine = identityConflictHomeIds.length > 0 ? (
+  const freshnessLine = identityConflictHomeIds.length > 0 || failed || incomplete ? (
     <View style={styles.line}>
       {identityConflictHomeIds.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
         serverId={serverId} testID={`bots-roster.home-identity:${serverId}`} />)}
-    </View>
-  ) : failed || incomplete ? (
-    <View style={styles.line}>
-      <SurfaceFreshnessLine
+      {failed || incomplete ? <SurfaceFreshnessLine
         testID={failed ? 'bots-roster.partial' : 'bots-roster.unreadable'}
         tone={failed ? 'warning' : 'neutral'}
         reason={t(failed ? 'bots.partial' : 'bots.unreadable')}
         action={failed ? { label: t('common.retry'), onPress: retry } : undefined}
-      />
+      /> : null}
     </View>
   ) : null;
 
@@ -460,7 +458,7 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   ) : null;
 
   const iconColor = theme.colors.text.secondary;
-  const footerActions = [
+  const footerActions = canCreateBot ? [
     {
       id: 'new-bot',
       testID: 'bots-roster.new-bot',
@@ -494,7 +492,10 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
       icon: <AskHappierMark size={MENU_ROW_METRICS.iconGlyphSizePx + 2} />,
       onPress: askHappier,
     },
-  ];
+  ] : NO_ACTIONS;
+
+  const emptyTitle = t(botsSettingHref ? 'bots.off.title' : 'bots.empty.title');
+  const emptyBody = t(botsSettingHref ? 'bots.off.body' : 'bots.empty.body');
 
   if (empty && props.wearPet) {
     // The roster's own empty row, then New bot wearing the pet (R12 `r12-face-E`).
@@ -504,18 +505,24 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
           testID="bots-roster.wear"
           maxHeight={props.maxHeight}
           title={t('bots.face.wearTitle', { name: props.wearPet.name })}
-          actions={[{
+          actions={canCreateBot ? [{
             id: 'new-bot',
             testID: 'bots-roster.wear.new-bot',
             label: t('bots.new'),
             subtitle: t('bots.face.wearNewBot', { name: props.wearPet.name }),
             icon: <Icon name="plus" size={MENU_ROW_METRICS.iconGlyphSizePx} color={iconColor} />,
             onPress: newBot,
-          }]}
+          }] : botsSettingHref ? [{
+            id: 'open-features',
+            testID: 'bots-roster.open-features',
+            label: t('voice.readiness.actions.open_features'),
+            icon: <Icon name="gear" size={MENU_ROW_METRICS.iconGlyphSizePx} color={iconColor} />,
+            onPress: openBotsSetting,
+          }] : NO_ACTIONS}
         >
           <View style={styles.wearEmpty} testID="bots-roster.empty">
-            <Text variant="label" emphasis="semiBold">{t('bots.empty.title')}</Text>
-            <Text variant="meta" style={styles.wearNote}>{t('bots.empty.body')}</Text>
+            <Text variant="label" emphasis="semiBold">{emptyTitle}</Text>
+            <Text variant="meta" style={styles.wearNote}>{emptyBody}</Text>
           </View>
         </RailPopoverRoster>
         {freshnessLine}
@@ -530,11 +537,11 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
           layout="centered"
           size="details"
           iconName={BOTS_GLYPH}
-          title={t('bots.empty.title')}
-          subtitle={t('bots.empty.body')}
+          title={emptyTitle}
+          subtitle={emptyBody}
           testID="bots-roster.empty"
           // One primary per view: with the offer showing, its Start is the primary.
-          action={
+          action={canCreateBot ? (
             <RoundButton
               testID="bots-roster.empty.new-bot" shortcutCommandId="session.new"
               size="small"
@@ -553,11 +560,20 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
               }
               onPress={newBot}
             />
-          }
+          ) : botsSettingHref ? (
+            <RoundButton
+              testID="bots-roster.open-features"
+              size="small"
+              title={t('voice.readiness.actions.open_features')}
+              onPress={openBotsSetting}
+            />
+          ) : undefined}
         />
         {/* The same From a template… row as the filled roster's footer: one menu row, one way to the Store. */}
-        <View style={[styles.divider, styles.emptyDivider]} />
-        <ActionListSection style={styles.emptyActions} actions={footerActions.filter(action => action.id === 'from-template')} />
+        {canCreateBot ? <>
+          <View style={[styles.divider, styles.emptyDivider]} />
+          <ActionListSection style={styles.emptyActions} actions={footerActions.filter(action => action.id === 'from-template')} />
+        </> : null}
         {freshnessLine}
         {offerVisible ? (
           <>
@@ -586,7 +602,6 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     .filter(Boolean)
     .join(' · ');
 
-  const wearing = props.wearPet;
   return (
     <RailPopoverRoster
       testID="bots-roster"
@@ -613,12 +628,12 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
             testID="bots-roster.offline"
             // With nothing retained there is no "last known" roster to promise.
             reason={
-              rows.length > 0
+              displayedRows.length > 0
                 ? t('bots.offline', { home: offlineHomeLabel })
                 : t('bots.offlineEmpty', { home: offlineHomeLabel })
             }
             action={
-              rows.length > 0
+              displayedRows.length > 0
                 ? undefined
                 : { label: t('common.retry'), onPress: retry }
             }
@@ -626,20 +641,16 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
         </View>
       ) : null}
       <RailPopoverRosterList testID="bots-roster.list">
-        {rows.map((row, index) => {
-          const readinessBinding = !items[index]!.reportsDepth
-            && row.botActivity === 'quiet'
-            ? readinessBindings.get(items[index]!.serverId ?? '') ?? null : null;
-          const readinessLifetime = readinessDemanded ? readinessBinding : null;
+        {displayedRows.map((row, index) => {
           if (wearing) {
-            // Choosing a Bot: its row opens it, where its own face chooser takes the pet. Reports are not Bots.
+            const item = botItems[index]!;
             const session = row.session;
-            return session && !items[index]!.reportsDepth ? (
+            return session ? (
               <SessionItem
-                key={row.sessionKey ?? items[index]!.sessionId}
+                key={row.sessionKey ?? item.sessionId}
                 rowViewModel={row}
                 session={session}
-                serverId={items[index]!.serverId ?? undefined}
+                serverId={item.serverId}
                 rowLayout={lanes} sidebarRow={false} statusWords={words}
                 tagsEnabled={tagsEnabled}
                 embedded
@@ -649,30 +660,43 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
               />
             ) : null;
           }
+          const item = items[index]!;
+          const readinessBinding = !item.reportsDepth && row.botActivity === 'quiet'
+            ? readinessBindings.get(item.serverId ?? '') ?? null : null;
+          const readinessLifetime = readinessDemanded ? readinessBinding : null;
+          const nodeId = buildSessionListIndexNodeId(item);
+          const liveReportCount = readSessionLiveManagedSessionCountV1(row.session?.managedSessions);
+          const reportsCollapsed = item.reportsParent ? item.reportsCollapsed
+            : collapsed[nodeId] ?? (row.session?.metadata?.bot?.kind === 'bot');
           return row.session ? (
-            <React.Fragment key={row.sessionKey ?? items[index]!.sessionId}>
+            <React.Fragment key={row.sessionKey ?? item.sessionId}>
             <SessionItem
               rowViewModel={row}
               session={row.session}
-              serverId={items[index]!.serverId ?? undefined}
+              serverId={item.serverId ?? undefined}
               rowLayout={lanes} sidebarRow={false} statusWords={words}
               tagsEnabled={tagsEnabled}
               embedded
               showTalkAction
               actionMenuSurface="botsRoster"
               botActivity={row.botActivity}
-              reportsDepth={items[index]!.reportsDepth}
-              reportsDisclosure={readSessionLiveManagedSessionCountV1(row.session.managedSessions) > 0
-                ? (collapsed[buildSessionListIndexNodeId(items[index]!)] ?? (row.session.metadata?.bot?.kind === 'bot')) ? 'collapsed' : 'expanded'
-                : undefined}
+              reportsDepth={item.reportsDepth}
+              reportsDisclosure={item.reportsParent || liveReportCount > 0
+                ? (reportsCollapsed ? 'collapsed' : 'expanded') : undefined}
               onSetReportsCollapsed={setCollapsed}
               onOpened={close}
             />
             {readinessLifetime ? (
               <BotRosterReadiness accountLifetime={readinessLifetime} sessionId={row.session.id} />
             ) : null}
-            {readSessionLiveManagedSessionCountV1(row.session.managedSessions) > 0 && collapsed[buildSessionListIndexNodeId(items[index]!)] === false
-              ? <BotRosterReports lead={row.session} item={items[index]!} />
+            {liveReportCount > 0 && collapsed[nodeId] === false
+              ? <>
+                  <BotRosterReports lead={row.session} item={item} />
+                  {recordingPrivacyWithheld.has(nodeId) ? (
+                    <SurfaceStateCard size="line" kind="empty" lineDensity="menu" testID="bots-roster.recording-privacy"
+                      title={t('screenCapture.privacy.hiddenSessionsWhileRecording')} />
+                  ) : null}
+                </>
               : null}
             </React.Fragment>
           ) : null;

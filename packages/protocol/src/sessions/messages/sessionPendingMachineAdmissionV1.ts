@@ -1,10 +1,10 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
-import { PendingRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../creation/sessionRequesterBootstrapSchemasV1.js';
 import {
   SessionInputEnqueueResultV1Schema,
@@ -13,6 +13,7 @@ import {
   SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
   SessionInputMachineTargetV1Schema,
+  SessionInputStartedWorkReturnV1Schema,
 } from './sessionInputAdmission.js';
 import { SessionStoredMessageContentSchema } from './sessionStoredMessageContent.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
@@ -31,10 +32,11 @@ export const SessionPendingEnqueueByMachineFieldsV1 = {
   targetMachineId: SessionPendingTargetMachineIdV1Schema,
   localId: PendingLocalIdSchema,
   content: SessionStoredMessageContentSchema,
-  usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
-  requestedAction: PendingRequestedActionV1Schema,
+  usageTimingV1: UsageWriteTimingBoundsV1Schema,
+  requestedAction: PendingMessageRequestedActionV1Schema,
   requestEqualityEvidenceV1: z.optional(SessionInputRequestEqualityEvidenceV1Schema),
   reply: z.optional(SessionMessageReplyAdmissionV1Schema),
+  startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
   ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
   /** Existing invocation authorization plus exact Machine-signed payload; never raw caller constraints. */

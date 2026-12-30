@@ -51,10 +51,7 @@ export function ProjectSessionsWidgetBody(
   const clocksActive = hasRenderableSessions && presented;
   const relativeNowMs = useSessionListRelativeNowMs(clocksActive);
   const runtimeNowMs = useSessionListRuntimeNowMs(clocksActive);
-  const { presentation, query, identityConflictServerId } = sessions;
-  const hasMore = Object.values(query.statesByServerId).some(
-    (state) => state?.hasNext || state?.attentionHasNext,
-  );
+  const { presentation, query, hasMore, loadMore, identityConflictServerId } = sessions;
   const failed =
     presentation.kind === 'error' || presentation.kind === 'partial';
 
@@ -160,14 +157,14 @@ export function ProjectSessionsWidgetBody(
           }}
         />
       ) : null}
-      {hasMore && !failed && !identityConflictServerId ? (
+      {loadMore ? (
         <WidgetGlanceRow
           testID={`${props.testID}.more`}
           variant="fact"
           mark="caret-down"
           title={t('projects.widgets.sessionsMore')}
           onPress={() => {
-            void query.loadNext();
+            void loadMore();
           }}
         />
       ) : null}

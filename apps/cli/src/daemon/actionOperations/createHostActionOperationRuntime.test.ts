@@ -50,10 +50,13 @@ import { DeploymentChildRpcV1Schema, DeploymentDeployInputV1Schema, projectDeplo
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { createDeploymentChildExecutionProofV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionSpawnNewActionResultV1Schema as preObservationSpawnResult } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnResultBeforeCommitObservation';
 import { ActionOperationGetV1ResponseSchema as predecessorOperationGet } from './testFixtures/predecessorActionOperationV1';
+import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
 
 // Looking for an installed Agent CLI is an operating-system boundary. An unregistered probe leaves the launch to decide.
 const codexProbeNotRegistered = async () => ({ items: [],
@@ -113,6 +116,23 @@ describe('finite host operation custody', () => {
     expect(listed).toContainEqual(expect.objectContaining({ state: 'succeeded', domainRef: { kind: 'projectOpen', sourceId: 'source' } }));
     expect(listed[0]?.result).toBeUndefined();
     expect(await runtime.handlers.getV2({ operationId: 'source-open' })).toMatchObject({ kind: 'found', operation: { result: opened } });
+  });
+
+  it.each(['agent', 'mcp'] as const)('answers an %s that opens a page once the page is open, also when the Browser is installed first', async surface => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
+      resolveAccountId: async () => 'account', generateOperationId: () => 'open-page' });
+    const opened = { ok: true as const, result: { v: 1, commandId: 'open', status: 'dispatched' } };
+    // Installing and opening the Browser is the external effect; admission and result observation stay real.
+    const result = await runtime.runActionOperation({ actionId: 'browser.view.open',
+      input: { kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'page', platform: 'web', engineOverride: 'managed',
+        target: { kind: 'externalUrl', targetId: 'app', url: 'http://localhost:5173/' } },
+      context: { surface, actionRequestId: 'open-page' },
+      execute: async context => {
+        context.operationAcceptance?.accept({ v: 1, status: 'in_progress' });
+        await new Promise(resolve => setImmediate(resolve));
+        return opened;
+      } });
+    expect(result).toEqual(opened);
   });
 
   it('preserves a Workflow deployment result instead of substituting setup admission', async () => {
@@ -258,6 +278,26 @@ describe('finite host operation custody', () => {
       expect(JSON.stringify(receipt.operation)).not.toContain('private-native-cause');
       expect(JSON.stringify(receipt.operation)).not.toContain('must-not-cross');
     } finally { release(); }
+  });
+
+  it.each(['deployments.backups.run', 'deployments.backups.verify', 'deployments.backups.prune',
+    'deployments.backups.restore'] as const)('stops a running %s through its own operation', async actionId => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine',
+      resolveAccountId: async () => 'account', generateOperationId: () => 'backup-stop' });
+    const input = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation',
+      targetLinkId: 'link', deploymentId: 'capture', expectedRevision: 1, configRevision: 1 };
+    const stopped = { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+    const running = runtime.runActionOperation({ actionId, input, context: { surface: 'ui' as const,
+      actionCaller: { kind: 'host' as const }, serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'backup-press' },
+      execute: ({ signal }) => new Promise(resolve => {
+        signal!.addEventListener('abort', () => resolve(stopped), { once: true });
+      }) });
+    await vi.waitFor(async () => expect(await runtime.handlers.getV2({ operationId: 'backup-stop' })).toMatchObject({ kind: 'found',
+      operation: { state: 'running', requestId: 'backup-press', cancellation: 'supported' } }));
+    expect(await runtime.handlers.cancel({ operationId: 'backup-stop' })).toEqual({ kind: 'requested' });
+    await running;
+    expect(await runtime.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'backup-stop'))
+      .toMatchObject({ state: 'cancelled' });
   });
 
   it.each([
@@ -854,6 +894,59 @@ describe('finite host operation custody', () => {
       expect(await runtime.handlers.getV2({ operationId: 'operation-2' }, context('action.operations.get', 'token-three', named, computer)))
         .toMatchObject({ kind: 'found', operation: { actionId } });
     }
+  });
+  it('lets only the originating Environment token read a successful backup after reopening its receipt', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'backup-token-receipt-'));
+    try {
+      const actionId = DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1;
+      const readActionId = 'action.operations.get';
+      const machineId = 'controller';
+      const environmentId = 'staging';
+      const operationId = 'backup-operation';
+      const scope = { accountId: 'requester', machineId };
+      const input = { serverId: 'home', environmentId, deploymentId: 'current', targetLinkId: 'runtime',
+        machineId, installationId: 'installation', expectedRevision: 1, configRevision: 1 };
+      const context = (requestActionId: typeof actionId | typeof readActionId, credentialId: string) => ({
+        callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-root', binding: {
+          accountId: scope.accountId, principalId: scope.accountId, credentialId, custodianAccountId: 'custodian',
+          serverIdentityId: input.serverId, machineId, installationId: input.installationId, actionId: requestActionId,
+          requestId: 'root', requestEnvelopeDigest: 'a'.repeat(43), environmentId, target: { kind: 'machine', machineId },
+          ...(requestActionId === actionId ? { deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, input) } : {}),
+          grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [], environments: [environmentId] },
+            actions: { families: [], ids: [actionId, readActionId] } },
+        } }),
+        machineAdmission: { actorAccountId: scope.accountId, custodianAccountId: 'custodian', machineId,
+          installationId: input.installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
+        verifyMachineAdmissionCurrent: async () => true,
+      });
+      const open = async () => createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'custodian',
+        custodyBinding: { serverId: input.serverId, installationId: input.installationId },
+        generateOperationId: () => operationId,
+        projectOpenReceiptPersistence: await prepareProjectOpenReceiptPersistence({ directory: join(directory, 'receipts'),
+          keyPath: join(directory, 'key.json'), accountId: 'custodian', machineId }),
+      });
+      const result = DeploymentBackupRunResultV1Schema.parse({ kind: 'verified', operationId, manifests: [{
+        schemaVersion: 1, environmentId, sourceId: 'database', kind: 'dump', configRevision: 1,
+        repositoryId: 'a'.repeat(64), producerChecksumSha256: 'b'.repeat(64),
+        snapshot: { snapshotId: 'c'.repeat(64), treeId: 'd'.repeat(64), hostname: 'host',
+          time: '2026-11-09T23:39:30Z', paths: ['database.dump'], tags: [] },
+        totalBytesProcessed: 10, totalFilesProcessed: 1,
+      }] });
+
+      const first = await open();
+      await first.observeExecution({ actionId, input, rpcContext: context(actionId, 'originating-credential'),
+        execute: async () => ({ ok: true, result }) });
+      await first.runner.waitForTerminal(scope, operationId);
+      const expectTokenReads = async (runtime: typeof first) => {
+        await expect(runtime.handlers.getV2({ operationId }, context(readActionId, 'other-credential')))
+          .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        const own = await runtime.handlers.getV2({ operationId }, context(readActionId, 'originating-credential'));
+        expect(own).toMatchObject({ kind: 'found', operation: { scope, state: 'succeeded', result } });
+        expect(JSON.stringify(own)).not.toContain('originating-credential');
+      };
+      await expectTokenReads(first);
+      await expectTokenReads(await open());
+    } finally { await rm(directory, { recursive: true, force: true }); }
   });
   it.each(['person', 'agent'] as const)('keeps %s invocation provenance distinct from observed operation attribution', async caller => {
     const attribution = { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' };

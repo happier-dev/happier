@@ -23,15 +23,60 @@ describe('admitted managed resize', () => {
             invoke: async () => { throw new Error('Unsupported provider must not execute native roles'); } });
         expect(value).toEqual({ result: { kind: 'unsupported', dimension: 'memoryBytes', code: 'resize_unsupported' } });
     });
-    it('restarts a running guest once and confirms from observed size, using the approved size', async () => {
+    it('settles a refused disk shrink without stopping a running guest', async () => {
+        const calls: string[] = [];
+        let power = 'running';
+        const diskBytes = 20 * 1024 ** 3;
+        const value = await settleManagedMachineResize({
+            machine, requestId: 'resize', size: { diskBytes: diskBytes / 2 }, provisioner: restartingProvisioner,
+            invoke: async (role, body): ReturnType<ManagedNativeInvocation> => {
+                calls.push(role);
+                if (role === 'inspect') return { observedAt: 1, availability: 'present', power, storage: 'retained', size: { diskBytes } };
+                if (role === 'resize') return { kind: 'unsupported', dimension: 'diskBytes', code: 'lima_disk_shrink_unsupported' };
+                if (role === 'power') {
+                    power = (body as { intent: string }).intent === 'stop' ? 'stopped' : 'running';
+                    return { kind: 'confirmed' };
+                }
+                throw new Error(role);
+            },
+            report: async body => ({ result: body.result, observation: body.observation }),
+        });
+        expect(calls).toEqual(['inspect']);
+        expect(value).toEqual({
+            result: { kind: 'unsupported', dimension: 'diskBytes', code: 'resize_shrink_unsupported' },
+            observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained', size: { diskBytes } },
+        });
+    });
+    it('keeps an unfinished creation policy named after a confirmed resize', async () => {
+        const size = { memoryBytes: 4 * 1024 ** 3 };
+        const reason = 'bootstrap.policy.target_unavailable';
+        const value = await executeManagedMachineResize({ machine: { ...machine, enrolledMachineId: 'guest',
+            observation: { observedAt: 1, availability: 'unavailable', reason } }, size, provisioner,
+            invoke: async (role): ReturnType<ManagedNativeInvocation> => role === 'inspect'
+                ? { observedAt: 5, availability: 'present', power: 'running', size } : { kind: 'confirmed' } });
+        expect(value).toMatchObject({ result: { kind: 'confirmed' }, observation: { power: 'running', reason } });
+    });
+    it.each([true, false])('confirms the approved size after restart (size reported immediately=%s)', async (sizeReportedImmediately) => {
         const calls: unknown[] = [];
+        let runningReadsAfterResize = 0;
         let power = 'running';
         let memoryBytes = 2 * 1024 ** 3;
         const size = { memoryBytes: 4 * 1024 ** 3 };
         const value = await executeManagedMachineResize({ machine, size, provisioner: restartingProvisioner,
             invoke: async (role, body): ReturnType<ManagedNativeInvocation> => {
                 calls.push({ role, body });
-                if (role === 'inspect') return { observedAt: 1, availability: 'present', power, size: { memoryBytes } };
+                if (role === 'inspect') {
+                    if (power === 'running' && memoryBytes === size.memoryBytes) {
+                        runningReadsAfterResize += 1;
+                        if (runningReadsAfterResize === 1 && !sizeReportedImmediately) {
+                            return { observedAt: 1, availability: 'present', power };
+                        }
+                        if (runningReadsAfterResize > (sizeReportedImmediately ? 1 : 2)) {
+                            throw new Error('Provider could not repeat a confirmed size observation');
+                        }
+                    }
+                    return { observedAt: 1, availability: 'present', power, size: { memoryBytes } };
+                }
                 if (role === 'resize') { memoryBytes = size.memoryBytes; return { kind: 'confirmed' }; }
                 if (role === 'power') { power = (body as { intent: string }).intent === 'stop' ? 'stopped' : 'running'; return { kind: 'confirmed' }; }
                 throw new Error(role);

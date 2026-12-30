@@ -46,6 +46,35 @@ describe('approval principal names', () => {
         }, accountId);
     }
 
+    it.each([
+        { target: 'detached_run', kind: 'step', name: 'Inspect the change' },
+        { target: 'detached_run', kind: 'code', name: 'Summarize the result' },
+        { target: 'session', kind: 'step', name: 'Discuss the result' },
+    ] as const)('names the approval profile on an inline Workflow start for $target/$kind', async ({ target, kind, name }) => {
+        const accountId = 'viewer';
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://workflow-start-profile.test', accountId });
+        const looserProfileName = 'Routine work';
+        harness.artifacts(home).replaceStoredRow(savedProfile(looserProfileName, accountId));
+        const execution = { approvalProfileId: profileId };
+        const block = kind === 'step'
+            ? { kind, id: 'work', name, execution, document: { text: 'Review the result.', references: [], attachments: [] } }
+            : { kind, id: 'work', name, execution, code: 'return { outcome: "continue", data: 42 };', timeoutMs: 1000, input: [] };
+        const actionArgs = {
+            runId: '344a1e73-9fd5-46a9-8287-daee97bad1d2',
+            source: { kind: 'inline', definition: { version: 1, blocks: [block] } },
+            executionTarget: { kind: target },
+        };
+        const screen = await renderScreen(<ApprovalReviewFacts actionId="workflow.run.start" actionArgs={actionArgs}
+            preview={null} status="open" serverId={home} testID="workflow-start-review" />);
+        try {
+            await vi.waitFor(() => {
+                const text = screen.getTextContent();
+                expect(text).toContain(name);
+                expect(text).toContain(looserProfileName);
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('names the approval Profile selected for a Session launch and discloses its id separately', async () => {
         const accountId = 'viewer';
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://startup-profile.test', accountId });

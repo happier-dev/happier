@@ -2,16 +2,21 @@ import type { AgentSessionProviderBinding, AgentSessionSkillDelivery } from '@ha
 import type { QueryOptions } from '../../../sdk/types.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
 import { buildClaudeMcpConfigArgs } from '../../../mcp/materializeConfigArgs.js';
-import { resolveClaudeLaunchSettingsOverlayArgs } from '../../launchSettings.js';
-import { resolveClaudePermissionModeFromRuntimeMode, shouldAllowClaudePermissionBypass } from '../../permissionMode.js';
+import { resolveClaudeSessionLaunchSettingsOverlayArgs } from '../../launchSettings.js';
+import {
+    buildClaudePermissionModeArgs,
+    readClaudeSessionPermissionModeOverride,
+    resolveClaudePermissionModeFromRuntimeMode,
+    shouldAllowClaudePermissionBypass,
+    type ClaudePermissionModeInput,
+} from '../../permissionMode.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
 import type { ClaudeAgentSdkTurnOperationsParams } from './session.js';
 
 /** Turn and resumed control queries share every prefix-affecting launch decision. */
-export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOperationsParams, state: Readonly<{
+export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOperationsParams, state: ClaudePermissionModeInput & Readonly<{
     skills: AgentSessionSkillDelivery | undefined;
-    permissionMode: string;
     workspaceWrites: 'allow' | 'deny';
     modelId: string | null;
     providerModel: AgentSessionProviderBinding['model'] | undefined;
@@ -24,7 +29,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
     resolvePermission: NonNullable<QueryOptions['canCallTool']>;
     onMcpElicitation: QueryOptions['onMcpElicitation'] | null;
     getOAuthToken: QueryOptions['getOAuthToken'] | null;
-}>): Readonly<{ options: QueryOptions; launchEffort: string | null }> {
+}>): Promise<Readonly<{ options: QueryOptions; launchEffort: string | null }>> {
     const { sandbox, ...advancedOptions } = params.advancedOptions ?? {};
     const launchSettings = {
         ...buildClaudeHookSettingsOverlay(),
@@ -32,9 +37,10 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
         ...(state.ultracode && isClaudeUltracodeSupportedModelId(state.modelId, state.providerModel)
             ? { ultracode: true } : {}),
     };
-    const model = state.modelId || params.ownModelAfterProvider;
-    const args = resolveClaudeLaunchSettingsOverlayArgs({
-        args: [], interactionKind: 'noninteractive_sdk', permissionMode: state.permissionMode,
+    const model = state.modelId;
+    const permissionMode = resolveClaudePermissionModeFromRuntimeMode(state);
+    const args = await resolveClaudeSessionLaunchSettingsOverlayArgs({
+        args: [], interactionKind: 'noninteractive_sdk', permissionMode,
         launchSettings, workspaceWrites: state.workspaceWrites,
         nativeSandbox: params.nativeSandbox,
         launchEnv: params.launchEnv,
@@ -42,7 +48,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
         skillOverrides: state.skillOverrides,
         mcpToolPolicy: params.mcpToolPolicy, providerSettingsEnv: params.providerSettingsEnv,
         allowedTools: params.allowedTools, unlistedTools: params.unlistedTools,
-    });
+    }, message => params.ctx.logger.warn(message));
     const settingsJson = args.includes('--settings') ? args[args.indexOf('--settings') + 1]
         : Object.keys(launchSettings).length > 0 ? JSON.stringify(launchSettings) : undefined;
     return {
@@ -50,11 +56,13 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
         options: {
             cwd: params.directory, env: params.launchEnv, skills: state.skills, abort: params.abortSignal,
             allowDangerouslySkipPermissions: shouldAllowClaudePermissionBypass(params.launchEnv),
-            permissionMode: resolveClaudePermissionModeFromRuntimeMode({ permissionMode: state.permissionMode }),
+            permissionMode,
             ...(model ? { model } : {}),
             ...(state.fallbackModel ? { fallbackModel: state.fallbackModel } : {}),
             ...(state.effort ? { effort: state.effort } : {}),
             extraArgs: [
+                ...(readClaudeSessionPermissionModeOverride(state.agentModeId) === 'default'
+                    ? buildClaudePermissionModeArgs('default', { explicitDefault: true }) : []),
                 ...(params.publishTranscriptMessages === true || params.publishSdkMessages === true
                     ? ['--include-partial-messages'] : []),
                 ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),

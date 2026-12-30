@@ -1,5 +1,5 @@
 import type { App, Image } from 'modal';
-import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { ModalNativeClient, ModalSandboxHandle } from './nativeClient.js';
 import { readModalNativeFailure } from './nativeFailure.js';
 import { MODAL_MAX_TIMEOUT_MS, ModalCheckRequestV1Schema, ModalLaunchV1Schema, ModalResourceV1Schema, ModalNativeOperationV1Schema, hasExactModalCpuEncoding, type ModalResourceV1 } from './schemas.js';
@@ -11,7 +11,8 @@ type FailureCode = 'native_intent_unconfirmed' | 'modal_resource_invalid' | 'mod
   | 'modal_resource_ended' | 'modal_launch_invalid' | 'modal_acquisition_unknown'
   | 'modal_file_invalid' | 'modal_file_permissions_failed' | 'modal_file_outcome_unknown'
   | 'modal_exec_invalid' | 'modal_exec_outcome_unknown' | 'modal_operation_cancelled'
-  | 'modal_check_unavailable' | 'modal_check_invalid' | 'modal_app_unavailable' | 'modal_image_invalid' | 'credential_unavailable';
+  | 'modal_check_unavailable' | 'modal_check_invalid' | 'modal_app_unavailable' | 'modal_image_invalid' | 'credential_unavailable'
+  | typeof MANAGED_PREPARED_INPUT_UNAVAILABLE_V1;
 type Failure = Readonly<{ ok: false; code: FailureCode; nativeCause?: MachineProvisionerNativeCauseV1 }>;
 type Observation =
   | Readonly<{ resource: ModalResourceV1; state: 'running'; nativeCause?: MachineProvisionerNativeCauseV1 }>
@@ -69,10 +70,10 @@ export function createModalNativeProvider(client: ModalNativeClient) {
   async function acquiredSandbox(appId: string, sandbox: ModalSandboxHandle): Promise<Readonly<{ ok: true; resource: ModalResourceV1 }> | Failure> {
     const resource = { appId, sandboxId: sandbox.sandboxId };
     const observed = await observe(resource, sandbox);
-    return observed.state === 'running' ? { ok: true, resource }
-      : { ok: false, code: 'modal_acquisition_unknown',
-        ...(observed.state === 'unknown' && observed.nativeCause ? { nativeCause: observed.nativeCause }
-          : observed.state === 'ended' || observed.state === 'absent' ? { nativeCause: { localCause: 'native_lease_ended' } as const } : {}) };
+    // A failed readiness read cannot erase an identity returned by create or tag recovery.
+    return observed.state === 'ended'
+      ? { ok: false, code: 'modal_acquisition_unknown', nativeCause: { localCause: 'native_lease_ended' } }
+      : { ok: true, resource };
   }
 
   async function liveSandbox(resource: ModalResourceV1): Promise<ModalSandboxHandle | Failure> {
@@ -154,7 +155,11 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       try {
         if (preparedImageRead) {
           const resolved = await preparedImageRead;
-          if (!resolved.ok) return failure('modal_image_invalid', resolved.error);
+          if (!resolved.ok) {
+            const failed = failure('modal_image_invalid', resolved.error);
+            return failed.nativeCause && 'sdkError' in failed.nativeCause && failed.nativeCause.sdkError === 'NotFoundError'
+              ? { ...failed, code: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } : failed;
+          }
           image = resolved.value;
         } else image = client.images.fromRegistry(launch.imageReference);
       } catch (error) {

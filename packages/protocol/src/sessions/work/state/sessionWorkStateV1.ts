@@ -1,5 +1,10 @@
+import { SessionGoalControlFailureV1Schema } from './sessionGoalControlFailureV1.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
+import { WorkflowGoalVerdictV1Schema, WorkflowGoalPersonIdentityV1Schema, WorkflowGoalPersonAnswerV1Schema, WorkflowGoalCheckConditionAnswerV1Schema, WorkflowGoalConditionStatusV1Schema, WorkflowGoalConditionIdV1Schema, WorkflowGoalConditionV1Schema } from '../../../workflows/workflowGoalConditionsV1.js';
+import { WorkflowAcceptedInvocationAddressV1Schema } from '../../../workflows/workflowIdsV1.js';
+import { WorkflowMetricPeriodV1Schema } from '../../../workflows/workflowMetricSeriesV1.js';
+import { WorkflowReadingMetadataV1Schema } from '../../../workflows/workflowReadingV1.js';
 
 export const SessionWorkStateStatusV1Schema = lazyZodSchema(() => z.enum([
   'pending',
@@ -43,13 +48,92 @@ export type SessionWorkStateGoalCapabilitiesV1 = z.infer<typeof SessionWorkState
 export const SessionWorkStateIdentifierV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const SessionWorkStateTimestampV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 
+export const SessionGoalConditionsV1Schema = lazyZodSchema(() => z.array(WorkflowGoalConditionV1Schema)
+  .check(z.refine(conditions => new Set(conditions.map(condition => condition.id)).size === conditions.length,
+    { message: 'A Goal cannot use the same condition id twice' })));
+
+const conditionAddress = () => ({
+  conditionId: WorkflowGoalConditionIdV1Schema,
+  revision: SessionWorkStateIdentifierV1Schema,
+});
+export const SessionGoalConditionAnswerInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...conditionAddress(),
+  answer: WorkflowGoalPersonAnswerV1Schema,
+}));
+export const SessionGoalAdmittedPersonAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionGoalConditionAnswerInputV1Schema.shape,
+  ...WorkflowGoalPersonIdentityV1Schema.shape,
+}));
+export type SessionGoalAdmittedPersonAnswerV1 = z.infer<typeof SessionGoalAdmittedPersonAnswerV1Schema>;
+
+const checkFields = lazyZodSchema(() => z.strictObject({
+  ...conditionAddress(),
+  invocation: WorkflowAcceptedInvocationAddressV1Schema,
+  verdict: WorkflowGoalConditionStatusV1Schema,
+  reason: z.optional(WorkflowGoalCheckConditionAnswerV1Schema.shape.reason),
+  value: z.optional(z.strictObject({
+    value: z.number(),
+    unit: WorkflowReadingMetadataV1Schema.shape.unit,
+    period: WorkflowMetricPeriodV1Schema,
+  })),
+}));
+const conditionSnapshot = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.pick(WorkflowGoalConditionV1Schema.def.options[0], { kind: true, name: true, words: true, caseIds: true }),
+  z.pick(WorkflowGoalConditionV1Schema.def.options[1], { kind: true, name: true, unit: true, comparator: true, target: true, caseIds: true }),
+]));
+const checkReceipt = lazyZodSchema(() => z.strictObject({
+  ...checkFields.shape,
+  evidenceReason: WorkflowGoalVerdictV1Schema.shape.conditions.def.element.shape.reason,
+  coverage: WorkflowGoalVerdictV1Schema.shape.conditions.def.element.shape.coverage,
+  evidence: WorkflowGoalVerdictV1Schema.shape.conditions.def.element.shape.evidence,
+  sourceFailure: WorkflowGoalVerdictV1Schema.shape.conditions.def.element.shape.sourceFailure,
+  condition: conditionSnapshot,
+}));
+const personReceipt = lazyZodSchema(() => z.strictObject({
+  ...conditionAddress(),
+  person: z.strictObject({ ...WorkflowGoalPersonIdentityV1Schema.shape, answer: WorkflowGoalPersonAnswerV1Schema }),
+  verdict: z.enum(['met', 'not_met']),
+  condition: conditionSnapshot,
+}));
+export type SessionGoalCheckAnswerV1 = z.infer<typeof checkReceipt>;
+export const SessionGoalConditionAnswerV1Schema = lazyZodSchema(() => z.union([checkReceipt, personReceipt]));
+export type SessionGoalConditionAnswerV1 = z.infer<typeof SessionGoalConditionAnswerV1Schema>;
+
+const SessionWorkStateNoteV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.maxLength(8000)));
+export const SessionGoalConditionChangeReasonV1Schema = SessionWorkStateNoteV1Schema;
+
+export const SessionGoalConditionHistoryEntryV1Schema = lazyZodSchema(() => {
+  const change = {
+    changedAt: SessionWorkStateTimestampV1Schema,
+    reason: z.optional(SessionGoalConditionChangeReasonV1Schema),
+  };
+  return z.union([
+    z.strictObject({ ...change, answer: SessionGoalConditionAnswerV1Schema }),
+    z.strictObject({
+      ...change,
+      answer: z.optional(z.never()),
+      conditionId: WorkflowGoalConditionIdV1Schema,
+      condition: conditionSnapshot,
+    }),
+  ]);
+});
+export type SessionGoalConditionHistoryEntryV1 = z.infer<typeof SessionGoalConditionHistoryEntryV1Schema>;
+
+export { SessionGoalControlFailureV1Schema, type SessionGoalControlFailureV1 } from './sessionGoalControlFailureV1.js';
+
+export const SessionGoalApplicationFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  errorCode: SessionWorkStateIdentifierV1Schema,
+  goalControlFailure: z.optional(SessionGoalControlFailureV1Schema),
+}));
+export type SessionGoalApplicationFailureV1 = z.infer<typeof SessionGoalApplicationFailureV1Schema>;
+
 export const SessionWorkStateItemV1Schema = lazyZodSchema(() => z.looseObject({
     id: SessionWorkStateIdentifierV1Schema,
     kind: SessionWorkStateItemKindV1Schema,
     origin: SessionWorkStateItemOriginV1Schema,
     status: SessionWorkStateStatusV1Schema,
     title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4000)),
-    summary: z.optional(z.string().check(z.trim(), z.maxLength(8000))),
+    summary: z.optional(SessionWorkStateNoteV1Schema),
     backendId: z.optional(SessionWorkStateIdentifierV1Schema),
     agentId: z.optional(SessionWorkStateIdentifierV1Schema),
     vendorRef: z.optional(SessionWorkStateIdentifierV1Schema),
@@ -59,6 +143,17 @@ export const SessionWorkStateItemV1Schema = lazyZodSchema(() => z.looseObject({
     progress: z.optional(z.number().check(z.minimum(0), z.maximum(1))),
     statusReason: z.optional(SessionWorkStateStatusReasonV1Schema),
     goalCapabilities: z.optional(SessionWorkStateGoalCapabilitiesV1Schema),
+    /** The native Agent reports completion. The Goal's effective standing remains in status. */
+    providerStatus: z.optional(z.literal('complete')),
+    goalApplication: z.optional(z.discriminatedUnion('status', [
+      z.strictObject({ status: z.literal('pending') }),
+      z.strictObject({ status: z.literal('refused'), ...SessionGoalApplicationFailureV1Schema.shape }),
+    ])),
+    /** Changes with the Goal's criteria, independently of its progress and limits. */
+    revision: z.optional(SessionWorkStateIdentifierV1Schema),
+    conditions: z.optional(SessionGoalConditionsV1Schema),
+    conditionAnswers: z.optional(z.array(SessionGoalConditionAnswerV1Schema)),
+    conditionHistory: z.optional(z.array(SessionGoalConditionHistoryEntryV1Schema)),
     tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
     tokensUsed: z.optional(z.number().check(z.int(), z.nonnegative())),
     timeUsedSeconds: z.optional(z.number().check(z.nonnegative())),

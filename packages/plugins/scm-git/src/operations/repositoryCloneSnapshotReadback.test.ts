@@ -201,6 +201,37 @@ describe('git repository clone snapshot readback', () => {
         });
     });
 
+    it('keeps the real checkout and reports its path when snapshot readback fails after the move', async () => {
+        const parent = createWorkspace();
+        const remotePath = createBareRemoteRepository();
+        const destination = resolve(parent, 'happier');
+        const repositoryClone = getRepositoryCloneOperation({
+            registry: makeProviderRegistry(makeCloneTargetDescription(remotePath)),
+            readSnapshot: async () => null,
+        });
+
+        try {
+            const response = await cloneWithRealGitRuntime(repositoryClone, {
+                context: makeContext(parent),
+                request: makeRequest(parent, remotePath),
+            });
+
+            expect(response).toMatchObject({
+                success: false,
+                errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                outcome: {
+                    kind: 'outcome_unknown',
+                    errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN,
+                    reconciliation: { kind: 'repository_status', cwd: destination },
+                },
+            });
+            expect(existsSync(join(destination, 'README.md'))).toBe(true);
+        } finally {
+            rmSync(parent, { recursive: true, force: true });
+            rmSync(resolve(remotePath, '..'), { recursive: true, force: true });
+        }
+    });
+
     it('clones into a conflict-free destination and returns a rediscovered repository snapshot', async () => {
         const parent = createWorkspace();
         const remotePath = createBareRemoteRepository();

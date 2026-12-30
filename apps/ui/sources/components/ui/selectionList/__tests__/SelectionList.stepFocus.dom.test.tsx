@@ -24,6 +24,31 @@ const { SelectionList } = await import('../SelectionList');
 const unmounts: Array<() => void> = [];
 afterEach(() => { for (const unmount of unmounts.splice(0)) unmount(); });
 
+it('gives a headerless action list a Tab stop without automatically moving focus', () => {
+    const host = document.createElement('div');
+    const trigger = document.createElement('button');
+    document.body.append(trigger, host);
+    const root = createRoot(host);
+    unmounts.push(() => { act(() => root.unmount()); host.remove(); trigger.remove(); });
+    trigger.focus();
+    act(() => root.render(<SelectionList
+        rootStep={{
+            id: 'widget-actions',
+            autoFocusFirstOption: false,
+            sections: [{ kind: 'static', id: 'actions', options: [
+                { id: 'unavailable', label: 'Unavailable widget', disabled: true },
+                { id: 'add', label: 'Add widget' },
+                { id: 'remove', label: 'Remove widget' },
+            ] }],
+        }}
+        selection={{ kind: 'single', selectedId: null }}
+        onSelect={() => undefined} onRequestClose={() => undefined} listAccessibilityLabel="Widget actions" disableTransitions
+    />));
+    expect(document.activeElement).toBe(trigger);
+    const tabStops = Array.from(host.querySelectorAll('[tabindex="0"]'));
+    expect(tabStops.map(node => node.textContent)).toEqual(['Add widget']);
+});
+
 /** A list that folds to its chosen row: the row opens the choices, and a choice replaces the root. */
 function FoldedList(): React.ReactElement {
     const [chosen, setChosen] = React.useState({ id: 'first', folds: 0 });

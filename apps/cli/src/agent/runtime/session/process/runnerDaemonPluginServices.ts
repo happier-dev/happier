@@ -51,6 +51,8 @@ import type {
 } from '@happier-dev/plugin-sdk/storage';
 import { parseHostEventPayloadV1 } from '@happier-dev/protocol/plugins/events/hostV1';
 import type { HostPluginServices } from '@/agent/runtime/state/currentSessionUiTypes';
+import { AgentIsolationMemberNativeIdentitySchema } from './agentRuntimeRunnerProtocol';
+import { bindMemberReviewLaunch, type PreparedMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
 import {
     bindPluginSessionsSubagentObservation,
     readPluginSessionsSubagentObservation,
@@ -514,6 +516,7 @@ export async function prepareRunnerDaemonPluginServices(
         readLaunchEnvironment?(): Readonly<Record<string, string>>;
         /** Host-authored child cwd; only snapshot-backed Run invocations use it. */
         executionRunCwd?: string;
+        presetAgentCliEnvironment?: Readonly<Record<string, string>>;
         processOwner?: import('@/processes/ownerTag').ProcessOwnerRef;
         /** Told while this Run's launch waits for a person's answer about the Project's setup steps. */
         onProjectSetupQuestion?(open: boolean): void;
@@ -622,6 +625,7 @@ export async function prepareRunnerDaemonPluginServices(
                 invocationId: input.invocationId,
                 ...(input.processOwner?.kind === 'run' ? { executionRunId: input.processOwner.runId } : {}),
                 ...(input.executionRunCwd ? { executionRunCwd: input.executionRunCwd } : {}),
+                ...(input.presetAgentCliEnvironment ? { presetAgentCliEnvironment: input.presetAgentCliEnvironment } : {}),
                 ...(managedProviderRetention
                     ? { managedProviderRetention }
                     : {}),
@@ -1945,6 +1949,9 @@ export async function prepareRunnerDaemonPluginServices(
         observeMachinePath: PLUGIN_SERVICE_DESCRIPTORS.fs.createUnavailable().observeMachinePath,
         async prepareDownload(input, options) {
             assertAvailable('fs');
+            if (!(input.bytes instanceof Uint8Array)) throwUnavailable('fs', {
+                status: 'unavailable', code: 'plugin_service_unavailable',
+            });
             return await dispatch<Awaited<ReturnType<PluginServices['fs']['prepareDownload']>>>({
                 kind: 'plugin_fs.prepare_download_v1',
                 ...requestBase(),
@@ -3063,6 +3070,23 @@ export async function prepareRunnerDaemonPluginServices(
             }, options)), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid process launch authorization');
             return readAuthorizedExecLaunch(raw);
         },
+    });
+    bindMemberReviewLaunch(exec, async (request, signal) => {
+        const env = request.launch?.env;
+        const raw = await dispatch<{ operation: Uint8Array; memberIdentity: unknown } | null>({
+            kind: 'plugin_exec.member_review.prepare_v1', ...requestBase(),
+            cwd: request.cwd, runnerAgentTarget: request.runnerAgentTarget,
+            ...(env ? { env } : {}), ...readSessionEnvironmentKeys(env),
+        }, { signal });
+        if (!raw) return undefined;
+        const launch = readAuthorizedExecLaunch(raw);
+        try {
+            const operation: PreparedMemberReviewLaunch['operation'] = JSON.parse(Buffer.from(raw.operation).toString('utf8'));
+            return { launch, operation, memberIdentity: AgentIsolationMemberNativeIdentitySchema.parse(raw.memberIdentity) };
+        } catch (error) {
+            await Promise.resolve().then(() => launch.release()).catch(() => undefined);
+            throw error;
+        }
     });
     let closeStarted = false;
     const closeInvocation = (): void => {

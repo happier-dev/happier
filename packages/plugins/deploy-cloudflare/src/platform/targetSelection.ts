@@ -17,6 +17,12 @@ const both = defineProtocolUnion([script, preview, production, branch]);
 export type CloudflareSelection = ProtocolSchemaOutput<typeof both>;
 export type WorkerSelection = ProtocolSchemaOutput<typeof workers>;
 export type PagesSelection = ProtocolSchemaOutput<typeof pages>;
+export function pagesBranch(selection: PagesSelection, productionBranch: string): string | null {
+  if (selection.kind === 'production') return productionBranch;
+  const branch = selection.gitBranch;
+  return branch && branch !== productionBranch ? branch : null;
+}
+
 export type CloudflareRoleInput<T, TSelection extends CloudflareSelection = CloudflareSelection> =
   Omit<T, 'providerEnvironment'> & { providerEnvironment: { kind: 'native'; selection: TSelection } };
 

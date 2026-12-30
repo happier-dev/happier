@@ -2,14 +2,17 @@
 import { act } from 'react';
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { formatWorkflowDefinitionRefV1, parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
-import { WORKFLOW_RUN_GET_ACTION_ID_V1, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema, WORKFLOW_RUN_GET_ACTION_ID_V1, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DesignProposalCreateResultSchema } from '../actions/designProposalContracts.js';
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
+import type { DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
 import { DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -40,7 +43,7 @@ const CODEX = 'agent:happier.agent.codex/codex';
 const CLAUDE = 'agent:happier.agent.claude/claude';
 
 /** A finished Keep improving run, as `workflow.run.get` returns it. */
-function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded') {
+function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded', visitorTest?: DesignPanelVisitorTest) {
     return WorkflowRunGetResultV1Schema.parse({
         run: {
             id: runId, sourceArtifactId: null, ownerAccountId: 'account-a', visibleTeamId: null,
@@ -57,7 +60,7 @@ function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve:
             source: { kind: 'catalog', ref: formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id } }), version: '0.0.0' },
             inputs: { improve, rounds: improve.rounds, brief: 'Make Team the obvious choice',
                 engines: [parseWorkflowLiteralEngineSelectionV1(CODEX).data], judgeEngine: parseWorkflowLiteralEngineSelectionV1(CLAUDE).data,
-                ...(engineLabels ? { engineLabels } : {}) }, machineId: 'machine-a', executionTarget: { kind: 'session' },
+                ...(engineLabels ? { engineLabels } : {}), ...(visitorTest ? { visitorTest } : {}) }, machineId: 'machine-a', executionTarget: { kind: 'session' },
             materializedLeaves: [], frozenChildren: {},
             workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct', originSessionId: session.sessionId },
@@ -107,13 +110,17 @@ const drawnImages = (element: HTMLElement) => [...element.querySelectorAll('*')]
     .flatMap(node => node.shadowRoot ? [...node.shadowRoot.querySelectorAll('img')].map(img => img.getAttribute('src') ?? '') : []);
 
 async function mountImprovement(listed: readonly Readonly<{ value: string; label: string }>[], options: Readonly<{
+    home?: Awaited<ReturnType<typeof createDesignMixFixture>>;
     rounds?: number;
+    admittedSaveRevision?: ReturnType<typeof pinned>['revision'];
     presentFailure?: (error: unknown) => Promise<string | undefined>;
     /** Round 1 is rejected with a photo on the as-drawn revision, which opens with its media and a Personal width; round 2 is saved as a later best. */
     laterBest?: boolean;
     engineLabels?: { improve: string; judge: string };
     displayedRound?: ReturnType<typeof designDisplayedRevision>;
     readDisplayedRevision?: Parameters<typeof mountDesignPanelWidget>[0]['readDisplayedRevision'];
+    visitorTest?: DesignPanelVisitorTest;
+    onBuildVersions?: Parameters<typeof mountDesignPanelWidget>[0]['onBuildVersions'];
     onRestoreTurn?: Parameters<typeof mountDesignPanelWidget>[0]['onRestoreTurn'];
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
@@ -126,8 +133,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     /** The person stopped the Run. */
     cancelled?: boolean;
 }> = {}) {
-    const home = await createDesignMixFixture({ targetSession: session });
-    onTestFinished(home.dispose);
+    const home = options.home ?? await createDesignMixFixture({ targetSession: session });
+    if (!options.home) onTestFinished(home.dispose);
     const { ref, revision } = pinned('destination');
     const improve = { ref, revision, frameId, rounds: 3 };
     const scene = home.rows.get(ref.artifactId)!;
@@ -136,6 +143,20 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
     const breakpointProjection = { breakpoints: [1440, 390], personalBreakpoints: [768] };
+    const rejected = async (round: number, headline: string, last: boolean) => {
+        const rows = rejectedRound(round, headline, scene, revision, last);
+        if (!options.admittedSaveRevision) return rows;
+        const draft = work(headline, pinned('destination'));
+        const value = await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+            source: improve, bestRef: ref, bestRevision: revision, saveRevision: options.admittedSaveRevision,
+            draft, title: headline, decision: { consumedImageCount: 0, value: {
+                decision: last ? 'done' : 'continue', better: false, reason: 'Keep the earlier drawing.', notes: [],
+            } },
+        });
+        return [rows[0]!, ...roundRows(round, [{ blockId: DESIGN_PANEL_KEEP_BEST_ID, result: value }]).map(row => ({
+            ...row, index: rows[1]!.index, progress: { ...row.progress, logicalInvocationRecordId: rows[1]!.index.id },
+        }))];
+    };
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
         invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
@@ -156,7 +177,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                     },
                 }),
         ] : [
-            ...headlines.flatMap((headline, at) => rejectedRound(at + 1, headline, scene, revision, !options.failedRound && at === headlines.length - 1)),
+            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && at === headlines.length - 1)))).flat(),
             ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
                 ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
                     reason: { code: options.failedRound!.code, ...(options.failedRound!.message ? { message: options.failedRound!.message } : {}) } } })) : []),
@@ -175,7 +196,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
         const dispose = mountDesignPanelWidget({
             element, signal: lifetime.signal, session, launchInput: widget.input,
             async executeAction(id: string, value: JsonValue) {
-                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded');
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded', options.visitorTest);
                 if (id === 'workflow.run.wait') return new Promise(() => {});
                 if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === 'action.options.resolve') {
@@ -208,7 +229,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                 return { artifactId: target.artifactId, revision: target.revision, title: 'Pricing hero', work: options.laterBest ? asDrawn : home.rows.get(target.artifactId)!,
                     ...(options.laterBest ? { media, breakpointProjection } : {}) };
             },
-            onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine,
+            onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine, onBuildVersions: options.onBuildVersions,
             readDisplayedRevision: options.readDisplayedRevision,
             onRestoreTurn: options.onRestoreTurn,
             prepareMix: options.prepareMix,
@@ -254,6 +275,23 @@ it('hands the selected rejected round to Implement with its notes and without ad
     expect(saves).toEqual([]);
     const handoff = onImplement.mock.calls[0]![0];
     expect(handoff.opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+});
+
+it('builds only the selected saved improvement for a visitor test', async () => {
+    const visitorTest = { key: 'pricing', environment: { serverId: session.serverId,
+        projectSourceId: 'storefront', environmentId: 'staging' } };
+    const onBuildVersions = vi.fn();
+    const { later, tabs, button, saves, onImplement } = await mountImprovement([], { visitorTest, onBuildVersions, laterBest: true });
+    await act(async () => tabs()[1]!.click());
+    expect(button('Build this')?.disabled).toBe(true);
+    await act(async () => tabs()[2]!.click());
+    await act(async () => button('Build this')!.click());
+    expect(onBuildVersions).toHaveBeenCalledExactlyOnceWith(runId, visitorTest, [expect.objectContaining({
+        ref: expect.objectContaining({ revision: later }),
+        round: { runId, round: 2 },
+    })]);
+    expect(saves).toHaveLength(0);
+    expect(onImplement).not.toHaveBeenCalled();
 });
 
 it('shows a capture failure before the first round and keeps the original design', async () => {
@@ -382,6 +420,64 @@ it('saves a second rejected round on the revision the first save returned', asyn
     expect(second.bodyVersion).toBe(first.bodyVersion + 1);
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, plainly the better plan' });
     expect(onRefine.mock.calls[1]![0].ref).toEqual({ ...ref, revision: second });
+});
+
+it.each([false, true])('uses the admitted save revision for a rejected older drawing after reopening (peer edit: %s)', async peerEdit => {
+    const home = await createDesignMixFixture({ targetSession: session });
+    onTestFinished(home.dispose);
+    const { ref, revision } = pinned('destination');
+    home.advance(ref.artifactId, work('Already newer at admission', pinned('destination')));
+    const admittedSaveRevision = home.revisions.get(ref.artifactId)!;
+    const openedWorks = new Map([
+        [revision.bodyVersion, work('Original drawing', pinned('destination'))],
+        [admittedSaveRevision.bodyVersion, home.rows.get(ref.artifactId)!],
+    ]);
+    const { displayedRound } = improvementDeviceState();
+    const options: Parameters<typeof mountImprovement>[1] = {
+        home, rounds: 2, admittedSaveRevision, openedWorks, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    };
+    const first = await mountImprovement([], options);
+    await act(async () => first.close());
+    if (peerEdit) home.advance(ref.artifactId, work('Peer edit after admission', pinned('destination')));
+    const head = home.revisions.get(ref.artifactId)!;
+    const card = await mountImprovement([], options);
+    await act(async () => card.tabs()[1]!.click());
+    await act(async () => card.button('Refine')!.click());
+    expect(card.saves).toEqual([expect.objectContaining({ expectedRevision: admittedSaveRevision })]);
+    if (peerEdit) {
+        expect(card.onRefine).not.toHaveBeenCalled();
+        expect(home.revisions.get(ref.artifactId)).toEqual(head);
+        return;
+    }
+    expect(card.onRefine).toHaveBeenCalledOnce();
+    const firstSave = home.revisions.get(ref.artifactId)!;
+    await act(async () => card.tabs()[2]!.click());
+    await act(async () => card.button('Refine')!.click());
+    expect(card.saves[1]).toMatchObject({ expectedRevision: firstSave });
+    expect(card.onRefine).toHaveBeenCalledTimes(2);
+});
+
+it('saves the selected rejected round after reopening a card with an earlier promotion', async () => {
+    const { displayedRound } = improvementDeviceState();
+    const options: Parameters<typeof mountImprovement>[1] = {
+        rounds: 2, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    };
+    const first = await mountImprovement([], options);
+    await act(async () => first.tabs()[1]!.click());
+    await act(async () => first.button('Refine')!.click());
+    expect(first.onRefine).toHaveBeenCalledOnce();
+    const firstRevision = first.home.revisions.get(first.ref.artifactId)!;
+    await act(async () => first.close());
+
+    const reopened = await mountImprovement([], { ...options, home: first.home });
+    await act(async () => reopened.tabs()[2]!.click());
+    await act(async () => reopened.button('Refine')!.click());
+    expect(reopened.saves).toEqual([expect.objectContaining({ expectedRevision: firstRevision })]);
+    expect(reopened.onRefine).toHaveBeenCalledOnce();
+    expect(reopened.home.rows.get(reopened.ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy)
+        .toMatchObject({ text: 'Team, plainly the better plan' });
 });
 
 it('shows a rejected round in the media and widths of the revision it was drawn from, inline and in Details, after a later best, saving nothing', async () => {
@@ -522,4 +618,122 @@ it('reads the Session’s models only on the first opening of the Keep improving
         await act(async () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click());
     }
     expect(element.textContent).toContain('up to 3 rounds with Codex at start, reviewed by Claude Code at start');
+});
+
+it.each(['transcript', 'card'] as const)('keeps the saved drawing of a rejected round after accepting from the %s', async entry => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const { ref } = pinned('destination');
+    const sibling = { headerVersion: 2, bodyVersion: 2 };
+    const scene = home.rows.get(ref.artifactId)!;
+    home.rows.set(ref.artifactId, work('Other round drawing', pinned('destination')));
+    home.revisions.set(ref.artifactId, sibling);
+    home.advance(ref.artifactId, scene);
+    const basis = home.revisions.get(ref.artifactId)!;
+    const run = finishedRun({ ref, revision: basis, frameId, rounds: 2 });
+    const invocations = WorkflowInvocationListResultV1Schema.parse({
+        invocations: [], parentRevision: 1, invocationDetails: [
+            ...rejectedRound(1, 'Round drawing', scene, basis, false),
+            ...rejectedRound(2, 'Other round draft', scene, basis, true),
+        ],
+    });
+    const values = new Map<string, JsonValue>();
+    const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
+        if (request.operation === 'update') {
+            values.set(request.key, { ...(values.get(request.key) as Record<string, JsonValue> ?? request.initial), ...request.set });
+        }
+        if (request.operation === 'write') values.set(request.key, request.value);
+        return { status: 'ready', value: values.get(request.key) ?? null };
+    };
+    await designDisplayedRevision({ deviceState }).write(ref, sibling, {
+        signal: new AbortController().signal, round: { runId, round: 2 },
+    }, 'drawn', sibling);
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    type Listener = Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+    let notify: Listener | undefined;
+    const executeAction = async (id: string, value: unknown) => {
+        if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return run;
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
+        if (id === DESIGN_ACTION_IDS.proposalsDecide) return home.decideProposal(CanvasEditDecisionInputV1Schema.parse(value));
+        if (id === DESIGN_ACTION_IDS.frame || id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+        return home.executeNative(id, value);
+    };
+    async function mount(proposal?: { proposal: unknown; round: unknown }) {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const close = () => act(async () => { lifetime.abort(); element.remove(); });
+        onTestFinished(close);
+        await act(() => mountDesignPageFixture({
+            surface: { ...(proposal ? { mount: { kind: 'page' }, target: { kind: 'app' } }
+                : { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId } }),
+                accountScope: { serverId: ref.serverId, accountId: 'requester' } },
+            ...(proposal ? { subPath: `work/${ref.artifactId}`, launchInput: proposal } : { launchInput: widget.input }),
+            signal: lifetime.signal,
+            hostApi: { executeAction, deviceState, publishCurrentUiContext: publish, openSideChat: async () => {},
+                watchCurrentUiAction: async (listener: Listener) => { notify = listener; return { dispose() {} }; },
+                readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(invocations)) }) },
+        }));
+        const press = async (label: string, tab = false) => {
+            const button = () => [...element.querySelectorAll('button')].find(item =>
+                (item.getAttribute('role') === 'tab') === tab && (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label);
+            await vi.waitFor(() => expect(button(), element.querySelector('#status')?.textContent ?? '').toBeDefined());
+            await act(async () => button()!.click());
+        };
+        const preview = () => element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        return { element, press, preview, close };
+    }
+
+    const card = await mount();
+    await card.press('Round 2', true);
+    expect(card.preview()).toContain('Other round drawing');
+    await card.press('Round 1', true);
+    await card.press('Refine');
+    const drawing = home.revisions.get(ref.artifactId)!;
+    expect(drawing.bodyVersion).toBe(4);
+    const command = publish.mock.lastCall?.[0]?.commands?.find(({ command }) =>
+        command.kind === 'executeAction' && command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+    if (command?.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+    const design = home.rows.get(ref.artifactId)!;
+    const layer = Object.entries(design.frames[frameId]!.layerTree.nodes).find(([, node]) => node.kind === 'text')![0];
+    const input = { ...command.input as Record<string, JsonValue>, localId: 'refine-round',
+        rationale: 'Make the headline clearer.', operations: [{ op: 'set_text', nodeId: layer, text: 'Accepted refinement' }] };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, input) as JsonValue;
+    const proposal = DesignProposalCreateResultSchema.parse(result);
+    if (!('firstMessage' in proposal)) throw new Error('Expected a new proposal thread');
+    expect(proposal.round).toEqual({ runId, round: 1 });
+    if (entry === 'transcript') {
+        await card.close();
+        const transcript = await mount({ proposal: proposal.firstMessage.messageRef, round: proposal.round });
+        await transcript.press('Accept');
+        await transcript.close();
+    } else {
+        await act(async () => notify?.({ action: DESIGN_ACTION_IDS.proposalsCreate, input, result }));
+        await act(async () => card.element.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        await card.press('Accept');
+        await card.close();
+    }
+    const accepted = home.revisions.get(ref.artifactId)!;
+    expect(accepted.bodyVersion).toBe(5);
+
+    const reopened = await mount();
+    const implementsRevision = async (revision: typeof basis, text: string) => {
+        const count = home.sends.length;
+        await reopened.press('Implement');
+        expect(home.sends).toHaveLength(count + 1);
+        const [attachment] = (await home.resolveAttachment(home.sends.at(-1)!.input.attachments![0]!)).attachments;
+        const { destination, bundle } = JSON.parse(attachment!.context!);
+        expect.soft(destination).toMatchObject({ ref, revision, frameId });
+        expect.soft(Object.values(bundle.destination.frame.layerTree.nodes)).toContainEqual(expect.objectContaining({ text }));
+    };
+    expect.soft(reopened.preview()).toContain('Accepted refinement');
+    await implementsRevision(accepted, 'Accepted refinement');
+    await reopened.press('As drawn');
+    expect(reopened.preview()).toContain('Round drawing');
+    await implementsRevision(drawing, 'Round drawing');
+    await reopened.press('Round 2', true);
+    expect(reopened.preview()).toContain('Other round drawing');
+    expect(home.revisions.get(ref.artifactId)).toEqual(accepted);
 });

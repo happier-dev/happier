@@ -4,11 +4,13 @@ import { createExternalSessionMaterializeActionExecutor } from '@/session/action
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { createExternalSessionOperationPrivateStagingStore } from '@/session/external/staging/operationPrivateStaging';
 import { captureExternalSessionOperationAccountAdmission, readExternalSessionOperationRecord } from '@/session/actions/externalSessions/operationRecordStore';
+import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalSessionOperationRecordV1Schema, resolveExternalSessionOperationTimelineV1, type ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { registerActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
@@ -28,6 +30,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 const environment = vi.hoisted(() => ({ activeServerDir: '', accountId: 'account-1' as string | null,
+  useLoopbackHome: false,
   afterCredentialRead: null as (() => void) | null,
   session: null as null | { id: string; metadata: string; metadataVersion: number; metadataLayoutVersion: 1;
     ownerMetadata: import('@happier-dev/protocol').SessionOwnerMetadataEnvelopeV1;
@@ -54,6 +57,7 @@ vi.mock('@/persistence', async (importOriginal) => {
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>();
   return { ...actual, fetchSessionById: async (request: Parameters<typeof actual.fetchSessionById>[0]) => {
+      if (environment.useLoopbackHome) return actual.fetchSessionById(request);
       if (environment.session && request.token !== 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature') throw new Error('Wrong Account Session read');
       return environment.session;
     },
@@ -75,7 +79,11 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
 
 vi.mock('@/api/client/credentialAxios', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client/credentialAxios')>();
-  return { ...actual, default: { ...actual.default, get: async (url: string) => {
+  return { ...actual, default: { ...actual.default, get: async (...args: Parameters<typeof actual.default.get>) => {
+    const [url] = args;
+    if (environment.useLoopbackHome && new URL(url).pathname.startsWith('/v2/sessions/')) {
+      return actual.default.get(...args);
+    }
     if (new URL(url).pathname !== '/v1/account/encryption/currentness') throw new Error('Unexpected Home GET');
     return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -87,6 +95,7 @@ const roots: string[] = [];
 const registrations: ReturnType<typeof registerMachineExternalSessionsRpcHandlers>[] = [];
 afterEach(async () => {
   environment.afterCredentialRead = null;
+  environment.useLoopbackHome = false;
   environment.accountId = 'account-1';
   environment.session = null;
   for (const registration of registrations.splice(0)) await registration.dispose();
@@ -139,6 +148,53 @@ async function register(retainedDirectory?: string) {
 }
 
 describe('durable external operations in shared Action Operations', () => {
+  it('cancels held Home requests from startup and reconnect before disposing', async () => {
+    environment.activeServerDir = await mkdtemp(join(tmpdir(), 'happier-external-repair-stop-'));
+    roots.push(environment.activeServerDir);
+    const { retryTargetPhase: _retryTarget, ...interrupted } = record();
+    const unfinished = ExternalSessionOperationRecordV1Schema.parse({ ...interrupted, status: 'running' });
+    await writeExternalSessionOperationRecord(environment.activeServerDir, unfinished);
+    const requestClosed: Promise<void>[] = [];
+    const sessionRequests: string[] = [];
+    const home = createServer((request, response) => {
+      if (request.method !== 'GET' || !request.url?.startsWith('/v2/sessions/')) {
+        response.writeHead(404).end();
+        return;
+      }
+      sessionRequests.push(request.url);
+      requestClosed.push(new Promise<void>((resolve) => response.once('close', resolve)));
+    });
+    await new Promise<void>((resolve) => home.listen(0, '127.0.0.1', resolve));
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a loopback Home address');
+    const url = `http://127.0.0.1:${address.port}`;
+    environment.useLoopbackHome = true;
+    const registration = runWithServerHttpBaseUrl(url, () => registerMachineExternalSessionsRpcHandlers({
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain' }),
+    }));
+    let resumed: Promise<void> | undefined;
+    let disposed: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(sessionRequests).toHaveLength(1));
+      resumed = Promise.resolve(runWithServerHttpBaseUrl(url, () => registration.connectivityResource!.resume()));
+      await vi.waitFor(() => expect(sessionRequests).toHaveLength(2));
+      let settled = false;
+      disposed = registration.dispose().then(() => { settled = true; });
+      await vi.waitFor(() => expect(settled, 'shutdown waits for the held Home request').toBe(true));
+      await resumed;
+      await Promise.all(requestClosed);
+      expect(sessionRequests.every((path) => path.startsWith('/v2/sessions/session-1'))).toBe(true);
+      await expect(readExternalSessionOperationRecord(environment.activeServerDir, unfinished.operationId))
+        .resolves.toEqual(unfinished);
+    } finally {
+      const closed = new Promise<void>((resolve) => home.close(() => resolve()));
+      home.closeAllConnections();
+      await closed;
+      await Promise.all([disposed ?? registration.dispose(), resumed]);
+      environment.useLoopbackHome = false;
+    }
+  });
+
   it('returns the interrupted import public reference through the local Action adapter', async () => {
     const { hostActionExecutor } = await register();
     const initial = ExternalSessionOperationRecordV1Schema.parse({ ...record(), revision: 2,
@@ -226,6 +282,55 @@ describe('durable external operations in shared Action Operations', () => {
     if (!result.ok) throw new Error('Expected operation status result.');
     await expect(rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET, reference))
       .resolves.toEqual(result.result);
+  });
+
+  it('returns the completed linked takeover for an earlier Retry reference after compaction', async () => {
+    const { hostActionExecutor, rpcHandlerManager } = await register();
+    const initial = record();
+    const request = {
+      ...initial.request, plan: 'takeover' as const, targetDirectory: '/workspace', targetRuntimeMode: 'terminal' as const,
+    };
+    const completed = ExternalSessionOperationRecordV1Schema.parse({
+      ...initial,
+      operationId: 'external-takeover:lost-reply',
+      revision: 5,
+      request,
+      timeline: resolveExternalSessionOperationTimelineV1(request),
+      status: 'completed',
+      phase: 'finalizing',
+      retryTargetPhase: undefined,
+      terminalResult: { kind: 'completed' },
+    });
+    await writeExternalSessionOperationRecord(environment.activeServerDir, completed);
+    await acknowledgeExternalSessionOperationProgressProjection({
+      activeServerDir: environment.activeServerDir, operationId: completed.operationId, projectedRevision: completed.revision,
+    });
+    await expect(compactExternalSessionOperationRecordToTerminalReceipt({
+      activeServerDir: environment.activeServerDir, operationId: completed.operationId,
+      expectedRevision: completed.revision, stagingDisposition: 'not_applicable',
+    })).resolves.toMatchObject({ status: 'compacted' });
+
+    const reference = { sessionId: request.sessionId, operationId: completed.operationId, revision: 4 };
+    const execute = createHostExternalSessionActionAdapter({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      execute: ({ actionId, input, context }) => hostActionExecutor.execute(actionId, input, context),
+    });
+    const result = await execute({
+      actionId: 'sessions.external.operation.retry',
+      input: reference,
+      context: { surface: 'cli' },
+    });
+    expect(result).toMatchObject({ ok: true, result: {
+      ok: true, operation: { ...reference, revision: completed.revision },
+      presentation: { kind: 'takeover_external_linked', status: 'completed', phase: 'finalizing' },
+    } });
+    if (!result.ok) throw new Error('Expected operation Retry result.');
+    const retry = RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RETRY;
+    await expect(rpcHandlerManager.invokeLocal(retry, reference)).resolves.toEqual(result.result);
+    await expect(rpcHandlerManager.invokeLocal(retry, { ...reference, sessionId: 'different-session' }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'operation_not_found' } });
+    await expect(rpcHandlerManager.invokeLocal(retry, { ...reference, revision: completed.revision + 1 }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'stale_revision' } });
   });
 
   it('reads semantic linked status through the same local transport owner', async () => {

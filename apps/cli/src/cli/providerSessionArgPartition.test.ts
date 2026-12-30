@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { serializeSessionModelSelectionV1, SessionModelSelectionV1Schema } from '@happier-dev/protocol';
 import { resolveAcpToolPermissionPolicy } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { partitionProviderSessionArgs } from './providerSessionArgPartition';
+import { readCliInvocationOptionArgs } from './invocationOptionArgs';
+import { partitionProviderSessionArgs, readRootPrompt } from './providerSessionArgPartition';
 import { resolveSessionStartModelSelection } from './resolveSessionStartModelSelection';
 
 const nativeForkSource = {
@@ -22,6 +23,15 @@ function encodeNativeForkSourceTestVector(): string {
 }
 
 describe('partitionProviderSessionArgs', () => {
+  it('keeps native operands beside an explicit root prompt', () => {
+    const nativeArgs = ['--mcp-config', 'one.json', 'two.json', '--append-system-prompt', '--prompt'];
+    const args = [...nativeArgs, '--prompt=first message'];
+    const rootPrompt = readRootPrompt(args, readCliInvocationOptionArgs(args, 'claude'));
+    const parsed = partitionProviderSessionArgs({ args, providerSubcommand: 'claude', rootPrompt });
+    expect(parsed.nativeArgs).toEqual(nativeArgs);
+    expect(parsed.typedText).toBe('first message');
+  });
+
   it('consumes an explicit public command whose spelling differs from the Agent routing id', () => {
     expect(partitionProviderSessionArgs({
       args: ['ohmypi', '--permission-mode', 'yolo'],
@@ -215,16 +225,40 @@ describe('partitionProviderSessionArgs', () => {
   it.each([
     { agent: 'claude', args: ['do', 'this'], typedText: 'do this', unsupportedOptions: [] },
     { agent: 'claude', args: ['--model', 'model-a', 'do this', '--resume', 'vendor-1'], typedText: 'do this', unsupportedOptions: [] },
-    { agent: 'claude', args: ['--system-prompt', 'Be brief', 'do this'], typedText: 'do this', unsupportedOptions: ['--system-prompt'] },
-    { agent: 'claude', args: ['--allowedTools', 'Read', 'do this'], typedText: 'do this', unsupportedOptions: ['--allowedTools'] },
+    { agent: 'claude', args: ['--system-prompt', 'Be brief', 'do this'], typedText: 'do this', unsupportedOptions: [], nativeArgs: ['--system-prompt', 'Be brief'] },
+    { agent: 'claude', args: ['--allowedTools', 'Read', 'do this'], typedText: 'do this', unsupportedOptions: [], nativeArgs: ['--allowedTools', 'Read'] },
+    { agent: 'claude', args: ['--max-turns', '3', '--strict-mcp-config', '--model', 'chosen', '--resume', 'vendor-1', '--dangerously-skip-permissions', 'do this'], typedText: 'do this', permissionMode: 'yolo', unsupportedOptions: [], nativeArgs: ['--max-turns', '3', '--strict-mcp-config'] },
+    { agent: 'claude', args: ['--new-option=value', '--', '--first-message'], typedText: '--first-message', unsupportedOptions: [], nativeArgs: ['--new-option=value'] },
     { agent: 'claude', args: ['--dangerously-skip-permissions', 'do this'], typedText: 'do this', unsupportedOptions: [], permissionMode: 'yolo' },
-    { agent: 'codex', args: ['--sandbox=read-only', 'do this'], typedText: 'do this', unsupportedOptions: ['--sandbox'] },
+    { agent: 'codex', args: ['-c', 'project_doc_max_bytes=4000', 'do this'], typedText: 'do this', unsupportedOptions: [], nativeArgs: ['-c', 'project_doc_max_bytes=4000'] },
     { agent: 'opencode', args: ['--', '--yolo', 'is text here'], typedText: '--yolo is text here', unsupportedOptions: [] },
+    { agent: 'claude', args: ['-r=vendor-1'], typedText: undefined, unsupportedOptions: [], nativeArgs: [], resume: 'vendor-1' },
     { agent: 'codex', args: ['--resume'], typedText: undefined, unsupportedOptions: ['--resume'] },
     { agent: 'codex', args: [], typedText: undefined, unsupportedOptions: [] },
   ])('says what a person typed for $agent and which options nobody reads: $args', ({ agent, args, permissionMode, ...expected }) => {
     expect(partitionProviderSessionArgs({ args: [agent, ...args], providerSubcommand: agent, forwardModelFlag: true,
     })).toMatchObject({ ...expected, permissionMode });
+  });
+
+  it.each([
+    { args: ['-p', 'first message'] },
+    { args: ['--print=first message'] },
+    { args: ['-p=first message'] },
+  ])('uses the Claude print prompt as the first Happier message ($args)', ({ args }) => {
+    expect(partitionProviderSessionArgs({
+      args: ['claude', '--max-turns', '3', ...args], providerSubcommand: 'claude',
+    })).toMatchObject({ typedText: 'first message', nativeArgs: ['--max-turns', '3'], nativeOptionRefusal: undefined });
+  });
+
+  it.each([
+    { flag: '--input-format', args: ['--input-format', 'stream-json'] },
+    { flag: '--output-format', args: ['--output-format=json'] },
+    { flag: '--init-only', args: ['--init-only'] },
+    { flag: '--maintenance', args: ['--maintenance'] },
+  ])('rejects a Claude option that would end the Session or change its transport ($flag)', ({ flag, args }) => {
+    expect(partitionProviderSessionArgs({
+      args: ['claude', ...args], providerSubcommand: 'claude',
+    })).toMatchObject({ nativeArgs: [], nativeOptionRefusal: expect.stringContaining(flag) });
   });
 
   it('maps --yolo to provider-specific arguments without leaking it as a Happier flag', () => {
@@ -375,13 +409,14 @@ describe('partitionProviderSessionArgs', () => {
         'claude',
         '--launch-profile=work',
         '--connected-services', 'cs:team',
-        '--print',
+        '--print', 'first message',
       ],
       providerSubcommand: 'claude',
     })).toMatchObject({
       profileQuery: 'work',
       connectedServicesAuthRaw: 'cs:team',
-      providerArgs: ['--print'],
+      providerArgs: [],
+      typedText: 'first message',
     });
   });
 

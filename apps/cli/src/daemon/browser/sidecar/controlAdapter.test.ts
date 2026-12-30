@@ -5,6 +5,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { createBrowserSidecarCdpControlAdapter, type BrowserSidecarCdpEventSubscriber } from './controlAdapter';
 import { createSurfaceInputControl } from '../../surfaces/inputControl';
+import { createBrowserCdpScreencastProducer } from '../capture/cdpScreencast';
 
 type SidecarCdpPageHandle = Readonly<{
     targetId: string;
@@ -108,6 +109,207 @@ function createTransport(overrides: Partial<SidecarCdpControlTransport> = {}): S
 }
 
 describe('browser sidecar CDP control adapter', () => {
+    it.each([
+        { ending: 'beforeunload', error: 'adapter_unavailable' },
+        { ending: '204', error: 'adapter_unavailable' },
+        { ending: 'download', error: 'adapter_unavailable' },
+        { ending: 'unreachable', error: 'adapter_unavailable' },
+        { ending: 'stop', error: 'adapter_unavailable' },
+        { ending: 'closed', error: 'view_not_found' },
+        { ending: 'abort', error: 'adapter_unavailable', completion: 'known' },
+        { ending: 'deadline', error: 'adapter_unavailable', completion: 'known' },
+    ])('ends a reload without a committed document after $ending', async ({ ending, error, completion }) => {
+        let emit!: BrowserSidecarCdpEventSubscriber;
+        const open = externalOpenViewCommand();
+        const url = 'https://browser.example.test/start';
+        const reply = Promise.withResolvers<unknown>();
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: open.browserSessionId, sidecarId: 'sidecar', transport: createTransport({
+                subscribeCdpEvents(listener) { emit = listener; return () => undefined; },
+                dispatchPageCommand: async command => {
+                    if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'old', url } } };
+                    if (command.method === 'Page.reload') return reply.promise;
+                    return {};
+                },
+            }),
+        });
+        const send = (method: string, params: Record<string, unknown>) => emit({ method, sessionId: 'cdp_session_secret', params });
+        const abort = new AbortController();
+        const view = { browserSessionId: open.browserSessionId, viewId: open.viewId };
+        try {
+            await adapter.dispatchCommand(open);
+            const reload = adapter.dispatchCommand({ ...view, kind: 'reload', commandId: 'reload' }, {
+                signal: abort.signal, ...(ending === 'deadline' ? { deadlineMs: Date.now() + 50 } : {}),
+            });
+            if (ending !== 'beforeunload') reply.resolve({});
+            await new Promise<void>(resolve => setImmediate(resolve));
+            if (ending === 'beforeunload') send('Page.javascriptDialogOpening', { type: 'beforeunload' });
+            if (ending === '204') {
+                send('Page.frameStartedNavigating', { frameId: 'main', loaderId: 'new' });
+                send('Page.frameStoppedLoading', { frameId: 'main' });
+            }
+            if (ending === 'download') emit({ method: 'Browser.downloadWillBegin', params: { frameId: 'main', url } });
+            if (ending === 'unreachable') send('Page.frameNavigated', {
+                frame: { id: 'main', loaderId: 'error', url: 'chrome-error://chromewebdata/', unreachableUrl: url },
+            });
+            if (ending === 'stop') await adapter.dispatchCommand({ ...view, kind: 'stop', commandId: 'stop' });
+            if (ending === 'closed') await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' });
+            if (ending === 'abort') abort.abort();
+            expect(await reload).toMatchObject({ status: 'failed', error: { code: error }, ...(completion ? { completion } : {}) });
+        } finally {
+            reply.resolve({});
+            adapter.dispose();
+        }
+    }, 1_000);
+
+    it('does not settle a reload when the old document changes its URL', async () => {
+        let emit!: BrowserSidecarCdpEventSubscriber;
+        const open = externalOpenViewCommand();
+        const url = 'https://browser.example.test/start';
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: open.browserSessionId, sidecarId: 'sidecar', transport: createTransport({
+                subscribeCdpEvents(listener) { emit = listener; return () => undefined; },
+                dispatchPageCommand: async command => command.method === 'Page.getFrameTree'
+                    ? { frameTree: { frame: { id: 'main', loaderId: 'old', url } } } : {},
+            }),
+        });
+        const send = (method: string, params: Record<string, unknown>) => emit({ method, sessionId: 'cdp_session_secret', params });
+        try {
+            await adapter.dispatchCommand(open);
+            let settled = false;
+            const reload = adapter.dispatchCommand({ browserSessionId: open.browserSessionId, viewId: open.viewId,
+                kind: 'reload', commandId: 'reload' }).then(result => { settled = true; return result; });
+            send('Page.navigatedWithinDocument', { frameId: 'main', url: `${url}#within` });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(settled).toBe(false);
+            send('Page.frameNavigated', { frame: { id: 'main', loaderId: 'new', url } });
+            expect(await reload).toMatchObject({ status: 'dispatched', events: [{ navigationGeneration: 2 }] });
+        } finally {
+            adapter.dispose();
+        }
+    });
+
+    it.each(['ready', 'closed'] as const)('settles captured navigation from the new document or its close (%s)', async outcome => {
+        let emit!: BrowserSidecarCdpEventSubscriber;
+        const oldUrl = 'https://browser.example.test/start';
+        const newUrl = 'https://browser.example.test/next';
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: 'browser_session_1', sidecarId: 'sidecar', transport: {
+                ...createTransport({ dispatchPageCommand: async request => {
+                    if (request.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'old', url: oldUrl } } };
+                    if (request.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
+                    if (request.method === 'Page.navigate') return { frameId: 'main', loaderId: 'new' };
+                    return {};
+                } }),
+                subscribeCdpEvents(listener) { emit = listener; return () => undefined; },
+            },
+        });
+        const open = externalOpenViewCommand({ retireOnAbort: true });
+        const navigate = navigateCommand();
+        const lifetime = new AbortController();
+        const send = (method: string, params: Record<string, unknown>) => emit({ method, sessionId: 'cdp_session_secret', params });
+        try {
+            expect(await adapter.dispatchCommand(open, { signal: lifetime.signal })).toMatchObject({ status: 'dispatched' });
+            let settled = false;
+            const navigating = (async () => {
+                const result = await adapter.dispatchCommand(navigate, { signal: lifetime.signal });
+                settled = true;
+                return result;
+            })();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(settled).toBe(false);
+            if (outcome === 'closed') {
+                await adapter.dispatchCommand({ ...navigate, kind: 'closeView' });
+                expect(await navigating).toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
+            } else {
+                send('Page.frameNavigated', { frame: { id: 'main', loaderId: 'new', url: newUrl } });
+                send('Page.frameStoppedLoading', { frameId: 'main' });
+                expect(await navigating).toMatchObject({ status: 'dispatched', events: [
+                    expect.objectContaining({ kind: 'navigationStateChanged', currentUrl: newUrl,
+                        navigationGeneration: 1, loadingState: 'ready' }),
+                ] });
+            }
+        } finally { adapter.dispose(); }
+    });
+
+    it.each(['ready', 'closed', 'cancelled', 'failed', 'interactive'] as const)(
+        'settles a loading page when %s',
+        async outcome => {
+            const command = externalOpenViewCommand(outcome === 'interactive' ? {} : { retireOnAbort: true });
+            const lifetime = new AbortController();
+            let emit!: BrowserSidecarCdpEventSubscriber;
+            const readiness = Promise.withResolvers<unknown>();
+            const transport = {
+                ...createTransport({ dispatchPageCommand: async request => {
+                    if (request.method === 'Page.getFrameTree') {
+                        return { frameTree: { frame: { id: 'main', loaderId: 'document', url: 'https://browser.example.test/start' } } };
+                    }
+                    if (request.method === 'Runtime.evaluate') {
+                        if (outcome === 'closed') return readiness.promise;
+                        return { result: { value: 'loading' } };
+                    }
+                    return {};
+                } }),
+                subscribeCdpEvents(listener: BrowserSidecarCdpEventSubscriber) {
+                    emit = listener;
+                    return () => undefined;
+                },
+            };
+            const adapter = createBrowserSidecarCdpControlAdapter({
+                browserSessionId: command.browserSessionId, sidecarId: 'sidecar', transport,
+            });
+            let settled = false;
+            const opening = Promise.resolve(adapter.dispatchCommand(command, { signal: lifetime.signal })).then(result => {
+                settled = true;
+                return result;
+            });
+            try {
+                // Keep the readiness probe in flight during close. Other cases drain it first.
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(adapter.getNavigationState(command)?.loadingState).toBe('loading');
+                expect(settled).toBe(outcome === 'interactive');
+                if (outcome === 'ready') {
+                    emit({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret',
+                        params: { frame: { id: 'main', loaderId: 'redirect', url: 'https://redirect.test/' } } });
+                    emit({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
+                    await expect(opening).resolves.toMatchObject({ status: 'dispatched', events: expect.arrayContaining([
+                        expect.objectContaining({ kind: 'navigationStateChanged', currentUrl: 'https://redirect.test/',
+                            navigationGeneration: 1, loadingState: 'ready' }),
+                    ]) });
+                    expect(transport.openPage).toHaveBeenCalledOnce();
+                    expect(adapter.ownsView(command)).toBe(true);
+                } else if (outcome === 'closed') {
+                    await adapter.dispatchCommand({ kind: 'closeView', commandId: 'close',
+                        browserSessionId: command.browserSessionId, viewId: command.viewId });
+                    await expect(opening).resolves.toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
+                    expect(adapter.ownsView(command)).toBe(false);
+                } else if (outcome === 'cancelled') {
+                    lifetime.abort();
+                    await expect(opening).resolves.toMatchObject({ status: 'failed' });
+                    expect(adapter.ownsView(command)).toBe(false);
+                } else if (outcome === 'failed') {
+                    emit({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: {
+                        frame: { id: 'main', loaderId: 'error', url: 'chrome-error://chromewebdata/',
+                            unreachableUrl: 'https://browser.example.test/start' },
+                    } });
+                    emit({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
+                    await expect(opening).resolves.toMatchObject({ status: 'failed', completion: 'known',
+                        error: { code: 'adapter_unavailable', message: expect.stringContaining('Chromium could not load') } });
+                    expect(adapter.getNavigationState(command)?.loadingState).toBe('failed');
+                } else {
+                    await expect(opening).resolves.toMatchObject({ status: 'dispatched', events: expect.arrayContaining([
+                        expect.objectContaining({ kind: 'navigationStateChanged', loadingState: 'loading' }),
+                    ]) });
+                }
+            } finally {
+                lifetime.abort();
+                adapter.dispose();
+                readiness.resolve({});
+                await opening;
+            }
+        },
+    );
+
     it('retains the current target when native target navigation is not acknowledged', async () => {
         const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
             transport: createTransport({ dispatchPageCommand: async input => {
@@ -187,6 +389,159 @@ describe('browser sidecar CDP control adapter', () => {
         adapter.dispose();
     });
 
+    it.each(['Page.enable failure', 'abort during setup'])('keeps the original page and its viewers after %s', async fault => {
+        const original = { targetId: 'original', sessionId: 'original-session' };
+        const candidate = { targetId: 'candidate', sessionId: 'candidate-session' };
+        const originalLifetime = new AbortController();
+        const replacementLifetime = new AbortController();
+        const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+        const emit: BrowserSidecarCdpEventSubscriber = event => {
+            for (const listener of [...listeners]) listener(event);
+        };
+        const transport = {
+            ...createTransport({
+                openPage: vi.fn().mockResolvedValueOnce(original).mockResolvedValueOnce(candidate),
+                dispatchPageCommand: vi.fn(async command => {
+                    if (command.targetId === candidate.targetId) {
+                        if (command.method === 'Page.enable' && fault === 'Page.enable failure') throw new Error('Page could not be enabled');
+                        if (command.method === 'Page.getFrameTree') {
+                            emit({ method: 'Page.frameNavigated', sessionId: candidate.sessionId, params: {
+                                frame: { id: 'candidate-frame', loaderId: 'candidate-document', url: 'https://candidate.test/' },
+                            } });
+                            replacementLifetime.abort();
+                        }
+                    }
+                    if (command.targetId === original.targetId && command.method === 'Page.getFrameTree') {
+                        return { frameTree: { frame: { id: 'main', loaderId: 'document', url: 'https://browser.example.test/start' } } };
+                    }
+                    if (command.targetId === original.targetId && command.method === 'Runtime.evaluate') {
+                        return { result: { value: 'complete' } };
+                    }
+                    return {};
+                }),
+            }),
+            subscribeCdpEvents(listener: BrowserSidecarCdpEventSubscriber) {
+                listeners.add(listener);
+                return () => { listeners.delete(listener); };
+            },
+        };
+        const open = externalOpenViewCommand({ retireOnAbort: true });
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: open.browserSessionId, sidecarId: 'sidecar_1', transport });
+        const producer = createBrowserCdpScreencastProducer({ contextCapture: { transport,
+            subscribeCdpEvents: transport.subscribeCdpEvents, resolvePageHandle: adapter.resolvePageHandle,
+            subscribeViewLifecycle: adapter.subscribeViewLifecycle } });
+        const boundTargets: (string | undefined)[] = [];
+        adapter.subscribeViewLifecycle(event => boundTargets.push(adapter.resolvePageHandle(event)?.targetId));
+        const events: unknown[] = [];
+        const onFrame = vi.fn();
+        const onError = vi.fn();
+        const closedTargets = () => vi.mocked(transport.dispatchBrowserCommand).mock.calls
+            .flatMap(([command]) => command.method === 'Target.closeTarget' ? [command.params?.targetId] : []);
+        try {
+            expect(await adapter.dispatchCommand(open, { signal: originalLifetime.signal })).toMatchObject({ status: 'dispatched' });
+            adapter.subscribeBrowserEvents(event => events.push(event));
+            expect(await producer.start({ view: open, purpose: 'humanViewer', onFrame, onError })).not.toBeNull();
+
+            const replacement = externalOpenViewCommand({ commandId: 'replace' });
+            expect(await adapter.dispatchCommand(replacement, { signal: replacementLifetime.signal }))
+                .toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+            expect(closedTargets()).toEqual([candidate.targetId]);
+            expect(boundTargets).toEqual([original.targetId]);
+
+            const navigation = adapter.dispatchCommand(navigateCommand());
+            expect(transport.dispatchPageCommand).toHaveBeenCalledWith(expect.objectContaining({ ...original, method: 'Page.navigate' }));
+            emit({ method: 'Page.frameNavigated', sessionId: original.sessionId, params: {
+                frame: { id: 'original-frame', loaderId: 'original-document', url: 'https://original.test/continued' },
+            } });
+            expect(await navigation).toMatchObject({ status: 'dispatched' });
+            emit({ method: 'Page.screencastFrame', sessionId: original.sessionId, params: { sessionId: 1, data: 'AQID' } });
+            expect(events).toEqual([expect.objectContaining({ kind: 'navigationStateChanged',
+                currentUrl: 'https://original.test/continued', navigationGeneration: 1 })]);
+            expect(onFrame).toHaveBeenCalledWith(expect.objectContaining({ dataBase64: 'AQID' }));
+            expect(onError).not.toHaveBeenCalled();
+
+            originalLifetime.abort();
+            expect(closedTargets()).toEqual([candidate.targetId, original.targetId]);
+            await Promise.resolve();
+            expect(adapter.ownsView(open)).toBe(false);
+        } finally {
+            await producer.dispose();
+            adapter.dispose();
+        }
+    });
+
+    it.each(['close', 'replace', 'original destroyed', 'candidate destroyed', 'dispose'] as const)(
+        'settles a pending replacement after %s without reviving an obsolete binding',
+        async outcome => {
+            const original = { targetId: 'original', sessionId: 'original-session' };
+            const candidate = { targetId: 'candidate', sessionId: 'candidate-session' };
+            const winner = { targetId: 'winner', sessionId: 'winner-session' };
+            let emit!: BrowserSidecarCdpEventSubscriber;
+            let enterSetup!: () => void;
+            let finishSetup!: () => void;
+            const entered = new Promise<void>(resolve => { enterSetup = resolve; });
+            const pending = new Promise<void>(resolve => { finishSetup = resolve; });
+            const transport = {
+                ...createTransport({
+                    openPage: vi.fn().mockResolvedValueOnce(original).mockResolvedValueOnce(candidate).mockResolvedValueOnce(winner),
+                    dispatchPageCommand: async command => {
+                        if (command.targetId === candidate.targetId && command.method === 'Page.enable') {
+                            enterSetup();
+                            await pending;
+                        }
+                        return {};
+                    },
+                }),
+                subscribeCdpEvents(listener: BrowserSidecarCdpEventSubscriber) {
+                    emit = listener;
+                    return () => undefined;
+                },
+            };
+            const open = externalOpenViewCommand();
+            const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: open.browserSessionId, sidecarId: 'sidecar_1', transport });
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            const replacement = adapter.dispatchCommand({ ...open, commandId: 'pending' });
+            try {
+                await entered;
+                expect(adapter.resolvePageHandle(open)).toEqual(original);
+                if (outcome === 'close') {
+                    const { browserSessionId, viewId } = open;
+                    expect(await adapter.dispatchCommand({ kind: 'closeView', commandId: 'close', browserSessionId, viewId }))
+                        .toMatchObject({ status: 'dispatched' });
+                } else if (outcome === 'replace') {
+                    emit({ method: 'Page.frameNavigated', sessionId: original.sessionId, params: {
+                        frame: { id: 'main', loaderId: 'original', url: 'https://browser.example.test/start' },
+                    } });
+                    emit({ method: 'Page.frameNavigated', sessionId: original.sessionId, params: {
+                        frame: { id: 'main', loaderId: 'updated', url: 'https://original.test/updated' },
+                    } });
+                    expect(await adapter.dispatchCommand({ ...open, commandId: 'winner' })).toMatchObject({
+                        status: 'dispatched', events: expect.arrayContaining([
+                            expect.objectContaining({ kind: 'navigationStateChanged', navigationGeneration: 2 }),
+                        ]),
+                    });
+                } else if (outcome === 'dispose') {
+                    adapter.dispose();
+                } else {
+                    emit({ method: 'Target.targetDestroyed', params: {
+                        targetId: outcome === 'original destroyed' ? original.targetId : candidate.targetId,
+                    } });
+                }
+                finishSetup();
+                expect(await replacement).toMatchObject({ status: 'failed' });
+                expect(adapter.resolvePageHandle(open)).toEqual(outcome === 'replace' ? winner
+                    : outcome === 'candidate destroyed' ? original : null);
+                expect(vi.mocked(transport.dispatchBrowserCommand).mock.calls
+                    .flatMap(([command]) => command.method === 'Target.closeTarget' ? [command.params?.targetId] : []))
+                    .toEqual(outcome === 'close' || outcome === 'replace' ? [original.targetId, candidate.targetId]
+                        : outcome === 'candidate destroyed' ? [] : [candidate.targetId]);
+            } finally {
+                finishSetup();
+                adapter.dispose();
+            }
+        },
+    );
+
     it('unbinds every owned view on disposal and rejects a pending open completion', async () => {
         let finishOpen: ((page: SidecarCdpPageHandle) => void) | undefined;
         const transport = createTransport();
@@ -240,9 +595,11 @@ describe('browser sidecar CDP control adapter', () => {
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'document_1', url: 'https://redirect.test/' } } });
         listener?.({ method: 'Target.targetInfoChanged', params: { targetInfo: { targetId: 'cdp_target_secret', title: 'Redirected', url: 'https://redirect.test/' } } });
         listener?.({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
-        expect(events.at(-1)).toMatchObject({ kind: 'navigationStateChanged', currentUrl: 'https://redirect.test/', title: 'Redirected', loadingState: 'ready', navigationGeneration: 1 });
+        expect(events.at(-1)).toMatchObject({ kind: 'navigationStateChanged', currentUrl: 'https://redirect.test/', title: 'Redirected', loadingState: 'ready', navigationGeneration: 0 });
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'document_2', url: 'https://redirect.test/' } } });
-        expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' })?.navigationGeneration).toBe(2);
+        const view = { browserSessionId: 'browser_session_1', viewId: 'view_1' };
+        expect(adapter.getNavigationState(view)?.navigationGeneration).toBe(1);
+        await expect(adapter.awaitInitialDocument({ ...view, navigationGeneration: 0 })).resolves.toBe('stale_navigation');
         await adapter.dispatchCommand({ kind: 'closeView', commandId: 'close', browserSessionId: 'browser_session_1', viewId: 'view_1' });
         const count = events.length;
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'late', url: 'https://late.test/' } } });
@@ -418,6 +775,57 @@ describe('browser sidecar CDP control adapter', () => {
         }
     });
 
+    it.each(['readiness failure', 'history abort', 'retire on abort'] as const)(
+        'settles a committed replacement after %s',
+        async outcome => {
+            const original = { targetId: 'original', sessionId: 'original-page' };
+            const candidate = { targetId: 'candidate', sessionId: 'candidate-page' };
+            const abort = new AbortController();
+            let startQuery!: () => void;
+            let failQuery!: (reason: unknown) => void;
+            const entered = new Promise<void>(resolve => { startQuery = resolve; });
+            const query = new Promise((_resolve, reject) => { failQuery = reject; });
+            abort.signal.addEventListener('abort', () => failQuery(abort.signal.reason), { once: true });
+            const transport = {
+                ...createTransport({ openPage: vi.fn().mockResolvedValueOnce(original).mockResolvedValueOnce(candidate),
+                    dispatchPageCommand: async command => {
+                        if (command.method === 'Page.getFrameTree') {
+                            return { frameTree: { frame: { id: 'main', loaderId: 'document', url: 'https://browser.example.test/start' } } };
+                        }
+                        const method = outcome === 'history abort' ? 'Page.getNavigationHistory' : 'Runtime.evaluate';
+                        if (command.targetId === candidate.targetId && command.method === method) {
+                            startQuery();
+                            return query;
+                        }
+                        return {};
+                    },
+                }),
+                subscribeCdpEvents: () => () => undefined,
+            };
+            const open = externalOpenViewCommand();
+            const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: open.browserSessionId, sidecarId: 'sidecar', transport });
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            const retire = outcome === 'retire on abort';
+            const opening = adapter.dispatchCommand({ ...open, commandId: 'candidate', ...(retire ? { retireOnAbort: true } : {}) },
+                { signal: abort.signal });
+            try {
+                await entered;
+                expect(adapter.resolvePageHandle(open)).toEqual(candidate);
+                if (outcome === 'readiness failure') failQuery(new Error('Readiness unavailable'));
+                else abort.abort();
+                expect(await opening).toMatchObject({ status: retire ? 'failed' : 'dispatched' });
+                expect(adapter.resolvePageHandle(open)).toEqual(retire ? null : candidate);
+                expect(vi.mocked(transport.dispatchBrowserCommand).mock.calls
+                    .flatMap(([command]) => command.method === 'Target.closeTarget' ? [command.params?.targetId] : []))
+                    .toEqual(retire ? [original.targetId, candidate.targetId] : [original.targetId]);
+            } finally {
+                abort.abort();
+                await opening;
+                adapter.dispose();
+            }
+        },
+    );
+
     it.each(['complete', 'loading'])('bootstraps a page whose initial load preceded event admission (%s)', async readyState => {
         const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser_session_1', sidecarId: 'sidecar_1',
             transport: { ...createTransport(), subscribeCdpEvents: () => () => undefined,
@@ -435,6 +843,97 @@ describe('browser sidecar CDP control adapter', () => {
             kind: 'navigationStateChanged', loadingState: readyState === 'complete' ? 'ready' : 'loading', navigationGeneration: 0,
         })]) });
         adapter.dispose();
+    });
+
+    it.each(['', 'about:blank'])('keeps a new HTTP view loading for an initial document with URL %j', async initialUrl => {
+        let listener!: BrowserSidecarCdpEventSubscriber;
+        const view = { browserSessionId: 'browser_session_1', viewId: 'view_1' };
+        const url = 'https://browser.example.test/start';
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: view.browserSessionId, sidecarId: 'sidecar_1',
+            transport: { ...createTransport(), subscribeCdpEvents: callback => { listener = callback; return () => undefined; },
+                dispatchPageCommand: async command => {
+                    if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+                        id: 'main', loaderId: 'blank', url: initialUrl,
+                    } } };
+                    if (command.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
+                    return {};
+                },
+            },
+        });
+        try {
+            expect(await adapter.dispatchCommand(externalOpenViewCommand())).toMatchObject({ status: 'dispatched' });
+            expect(adapter.getNavigationState(view)).toMatchObject({ loadingState: 'loading', navigationGeneration: 0 });
+            listener({ method: 'Page.loadEventFired', sessionId: 'cdp_session_secret' });
+            expect(adapter.getNavigationState(view)).toMatchObject({ loadingState: 'loading', navigationGeneration: 0 });
+
+            listener({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret',
+                params: { frame: { id: 'main', loaderId: 'document', url } } });
+            listener({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
+            expect(adapter.getNavigationState(view)).toMatchObject({ loadingState: 'ready', navigationGeneration: 0, currentUrl: url });
+        } finally { adapter.dispose(); }
+    });
+
+    it.each([
+        { outcome: 'attachment', errorDocument: false, closes: true, navigationGeneration: 0 },
+        { outcome: 'HTTP 204', errorDocument: false, closes: false, navigationGeneration: 0 },
+        { outcome: 'closed connection', errorDocument: true, closes: false, navigationGeneration: 1 },
+    ])('settles the initial navigation after $outcome', async ({ errorDocument, closes, navigationGeneration }) => {
+        let listener!: BrowserSidecarCdpEventSubscriber;
+        const open = externalOpenViewCommand();
+        if (open.target.kind !== 'externalUrl') throw new Error('Expected the external URL fixture');
+        const url = open.target.url;
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: open.browserSessionId, sidecarId: 'sidecar_1',
+            transport: { ...createTransport(), subscribeCdpEvents: callback => { listener = callback; return () => undefined; },
+                dispatchPageCommand: async command => {
+                    if (command.method === 'Page.getFrameTree') {
+                        listener({ method: 'Page.frameStartedNavigating', sessionId: 'cdp_session_secret',
+                            params: { frameId: 'main', loaderId: 'attempt', url } });
+                        return { frameTree: { frame: { id: 'main', loaderId: 'blank', url: '' } } };
+                    }
+                    if (command.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
+                    return {};
+                },
+            },
+        });
+        try {
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            expect(adapter.getNavigationState(open)).toMatchObject({ loadingState: 'loading', navigationGeneration: 0 });
+
+            if (errorDocument) {
+                listener({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: {
+                    frame: { id: 'main', loaderId: 'attempt', url: 'chrome-error://chromewebdata/', unreachableUrl: url },
+                } });
+                listener({ method: 'Page.loadEventFired', sessionId: 'cdp_session_secret', params: { timestamp: 1 } });
+            }
+            listener({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
+            expect(adapter.getNavigationState(open)).toMatchObject({ loadingState: 'ready', navigationGeneration, currentUrl: url });
+
+            if (closes) {
+                listener({ method: 'Page.downloadWillBegin', sessionId: 'cdp_session_secret', params: { frameId: 'main', url } });
+                listener({ method: 'Target.targetDestroyed', params: { targetId: 'cdp_target_secret' } });
+                expect(adapter.getNavigationState(open)).toBeNull();
+                expect(adapter.ownsView(open)).toBe(false);
+            }
+        } finally { adapter.dispose(); }
+    });
+
+    it('settles an initial navigation aborted before event admission', async () => {
+        const open = externalOpenViewCommand();
+        const adapter = createBrowserSidecarCdpControlAdapter({
+            browserSessionId: open.browserSessionId, sidecarId: 'sidecar_1',
+            transport: { ...createTransport(), subscribeCdpEvents: () => () => undefined,
+                openPage: async () => ({ targetId: 'target', sessionId: 'page', initialNavigationAborted: true }),
+                dispatchPageCommand: async command => command.method === 'Page.getFrameTree'
+                    ? { frameTree: { frame: { id: 'main', loaderId: 'blank', url: 'about:blank' } } }
+                    : {},
+            },
+        });
+        try {
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            expect(adapter.getNavigationState(open)).toMatchObject({ loadingState: 'ready', navigationGeneration: 0 });
+        } finally { adapter.dispose(); }
     });
 
     it('does not mark a newly navigated document ready from an earlier readiness reply', async () => {
@@ -479,9 +978,9 @@ describe('browser sidecar CDP control adapter', () => {
         releaseTree({ frameTree: { frame: { id: 'main', loaderId: 'initial', url: 'https://browser.example.test/start' } } });
         expect(await opening).toMatchObject({ status: 'dispatched' });
         expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' }))
-            .toMatchObject({ currentUrl: 'https://redirect.test/', navigationGeneration: 1 });
+            .toMatchObject({ currentUrl: 'https://redirect.test/', navigationGeneration: 0 });
     });
-    it('retires the binding and closes the page when engine event bootstrap fails', async () => {
+    it('closes the native page without publishing a binding when first-open bootstrap fails', async () => {
         const transport = { ...createTransport(), subscribeCdpEvents: () => () => undefined,
             dispatchPageCommand: async () => { throw new Error('CDP disconnected during bootstrap'); },
         };
@@ -490,7 +989,7 @@ describe('browser sidecar CDP control adapter', () => {
         adapter.subscribeViewLifecycle(event => lifecycle.push(event));
         expect(await adapter.dispatchCommand(externalOpenViewCommand())).toMatchObject({ status: 'failed' });
         expect(adapter.ownsView({ browserSessionId: 'browser_session_1', viewId: 'view_1' })).toBe(false);
-        expect(lifecycle.map(event => event.type)).toEqual(['bound', 'unbound']);
+        expect(lifecycle).toEqual([]);
         expect(transport.dispatchBrowserCommand).toHaveBeenCalledWith({ method: 'Target.closeTarget', params: { targetId: 'cdp_target_secret' } });
     });
     it('emits view-binding lifecycle on openView/closeView for diagnostics subscribers', async () => {

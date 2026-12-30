@@ -34,6 +34,7 @@ describe('notification declaration ownership', () => {
         ));
 
         expect(exportedNames.sort()).toEqual([
+            'NotificationAttachment',
             'NotificationBatchResult',
             'NotificationCategoryContribution',
             'NotificationCategorySummary',

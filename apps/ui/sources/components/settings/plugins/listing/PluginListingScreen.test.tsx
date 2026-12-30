@@ -3,12 +3,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act } from 'react-test-renderer';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 
 import { Modal } from '@/modal';
+import { installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
-import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
+import { pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
@@ -96,7 +99,7 @@ describe('PluginListingScreen', () => {
         expect(text).toContain('Curated Marketplace');
         expect(text).toContain('Build Mac');
         await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
-        expect(state.value.runCatalogAction).toHaveBeenCalledWith({ method: 'install', pluginId: 'acme.tools', sourceId: 'marketplace:curated' });
+        expect(state.value.runCatalogAction).toHaveBeenCalledWith({ method: 'install', pluginId: 'acme.tools', sourceId: 'marketplace:curated', version: '0.1.0' });
     });
 
     it('offers Manage instead of Install once the plugin is installed', async () => {
@@ -200,6 +203,18 @@ describe('PluginListingScreen', () => {
             ...profile, id: scope.accountId, connectedAccountGroupsV4: [], connectedAccountsV4: connected('needs_reauth'),
         } });
         publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://setup.invalid', generation: 1 });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const descriptor = projectConnectedAccountDescriptorV1({
+            descriptor: { id: service.localId, title: 'Acme sign-in', authentication: { defaultModeId: 'oauth', modes: [{
+                id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback',
+                pkce: 'required', outcomeReconciliation: 'none',
+            }] } },
+            pluginId: service.pluginId, serviceId: service.localId, sourceKind: 'curated', provenance: 'first_party',
+            availability: { state: 'available', reason: 'ready' }, diagnostics: [],
+        });
+        installConnectedAccountDescriptorProjection({
+            scopeKey: scope.serverId, status: 'ready', descriptors: [descriptor], conflicts: [], errorReason: null,
+        }, lifetime);
         state.value = screenState({
             discoverEntries: [{ ...listing, contributions: ['connectedAccountDescriptors'] }],
             installedPluginById: new Map([[listing.id, {}]]),
@@ -224,6 +239,7 @@ describe('PluginListingScreen', () => {
             expect(addsLine()).toBe(t('settingsPlugins.surfaces.addsSettledConnected'));
         } finally {
             await screen.unmount();
+            retireConnectedAccountDescriptorProjection(lifetime);
             publishAppliedActiveServerRuntimeAvailability(false);
             storage.setState({ profile, profileScope });
         }
@@ -265,14 +281,14 @@ describe('PluginListingScreen', () => {
             readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
         const screen = await renderListing();
         expect(screen.findByTestId('settings.plugins.listing.consent')).toBeTruthy();
-        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
+        expect(screen.root.findAll(({ type }: { type: unknown }) => type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });
     it('keeps the Install on selector while a Machine can still be chosen', async () => {
         state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
             readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } } });
         const screen = await renderListing();
-        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector'
-            && node.props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
+        expect(screen.root.findAll(({ type, props }: { type: unknown; props: { testIDPrefix?: string } }) =>
+            type === 'MachineAdministrationTargetSelector' && props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
     });
     describe('with no Machine in the Home', () => {
         const noMachine = async () => {
@@ -387,9 +403,15 @@ describe('PluginListingScreen', () => {
     });
 
     it('says a failed install on its install line, in place, instead of a row that pushes the page', async () => {
-        state.value = screenState({ routineOperationSettlement: { scope: 'discover', message: 'page words', outcome: 'failed',
-            pluginId: listing.id, sourceId: listing.sourceId, detail: 'The machine has no room left.' } });
+        const selected = pluginMarketplaceListingPointer(listing);
+        const settlement = { scope: 'discover', message: 'page words', outcome: 'failed',
+            pluginId: listing.id, detail: 'The machine has no room left.' };
+        state.value = screenState({ routineOperationSettlement: { ...settlement, listing: { ...selected, version: '0.2.0' } } });
         const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.installOutcome')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.discover.operationSettlement')).toBeNull();
+        state.value = screenState({ routineOperationSettlement: { ...settlement, listing: selected } });
+        await act(async () => { screen.update(<PluginListingScreen {...selected} />); });
         expect(screen.findByTestId('settings.plugins.listing.installOutcome')).not.toBeNull();
         expect(screen.getTextContent()).toContain('The machine has no room left.');
         expect(screen.findByTestId('settings.plugins.discover.operationSettlement')).toBeNull();

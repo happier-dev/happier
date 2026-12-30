@@ -1,17 +1,47 @@
-import { randomUUID } from 'node:crypto';
+import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
+import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import tweetnacl from 'tweetnacl';
+import type { ExpoPushMessage } from 'expo-server-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { Prisma } from '@prisma/client';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { AutomationRunAdmissionCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
     HOSTED_SANDBOX_DELETE_AFTER_MS,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testkit/observeSqliteRequests';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { toAutomationRunV3DetailApiDto } from '@/app/automations/automationApiProjection';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { getAutomationRun } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
+import { cancelWorkflowRunTx, getWorkflowRun, resolveAutomationWorkflowAcceptedSnapshot, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
@@ -23,21 +53,33 @@ import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createE2bWeb, homeGuestCliEnv } from './hostedE2bWeb.testkit';
+import { createBoatWeb } from './hostedBoatWeb.testkit';
 import { startHostedPresetWorker } from './hostedPresetWorker';
+
+const sendPush = vi.hoisted(() => vi.fn(async (messages: ExpoPushMessage[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: ExpoPushMessage[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: ExpoPushMessage[]) { return await sendPush(messages); }
+} }));
+const sentPushes = () => sendPush.mock.calls.flatMap(([messages]) => messages);
 
 const homeId = `srv_${'d'.repeat(32)}`;
 const homeProvider = { id: 'main', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, state: 'active' };
 const initialEnv = snapshotEnv();
 let harness: LightSqliteHarness | undefined;
+let sweepStatements: string[] | undefined;
 
 beforeEach(async () => {
     harness = await createLightSqliteHarness({
         tempDirPrefix: 'hosted-preset-lifecycle-',
+        onSqliteStatementAttempt: sql => sweepStatements?.push(sql),
         initAuth: true,
         initEncrypt: true,
         env: {
@@ -57,6 +99,7 @@ afterEach(async () => {
     try {
         await harness?.close();
     } finally {
+        sendPush.mockClear();
         restoreEnv(initialEnv);
     }
 });
@@ -65,6 +108,7 @@ async function createHomePreset(input: Readonly<{
     accountId: string;
     presetId: string;
     effect?: 'stop' | 'delete';
+    idleAfterMs?: number;
 }>) {
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
@@ -79,7 +123,7 @@ async function createHomePreset(input: Readonly<{
                 id: input.presetId,
                 owner: { kind: 'account', accountId: input.accountId },
                 contentEncryptionMode: 'plain',
-                retention: { kind: 'unused', afterMs: 60_000, effect: input.effect ?? 'stop' },
+                retention: { kind: 'unused', afterMs: input.idleAfterMs ?? 60_000, effect: input.effect ?? 'stop' },
                 wakeOnAcceptedMessage: true,
                 content: {
                     t: 'plain',
@@ -98,7 +142,7 @@ async function createHomePreset(input: Readonly<{
     }
 }
 
-async function admitRunForPreset(accountId: string, presetId: string) {
+async function admitRunForPreset(accountId: string, presetId: string, invocation: 'manual' | 'schedule' = 'manual', definition?: WorkflowDefinitionV1) {
     const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
         v: 2,
         templateVersion: 1,
@@ -108,7 +152,7 @@ async function admitRunForPreset(accountId: string, presetId: string) {
             v: {
                 workspace: { directory: '/repo' },
                 executionTarget: { kind: 'session' },
-                inlineDefinition: {
+                inlineDefinition: definition ?? {
                     version: 1,
                     blocks: [{
                         kind: 'action',
@@ -132,12 +176,21 @@ async function admitRunForPreset(accountId: string, presetId: string) {
         },
     });
     const now = new Date();
+    const scheduledFor = now.getTime();
+    const trigger = invocation === 'schedule' ? await db.automationTrigger.create({ data: {
+        automationId: automation.id, kind: 'schedule', revision: 1, scheduleKind: 'interval', everyMs: 60_000,
+    } }) : null;
+    const cause = AutomationRunAdmissionCauseSchema.parse(trigger ? {
+        kind: 'trigger', triggerKind: 'schedule', triggerId: trigger.id, triggerRevision: trigger.revision,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+        occurredAt: scheduledFor, evidence: { scheduledFor },
+    } : { kind: 'manual', invokedAt: scheduledFor });
     const admitted = await inTx(tx => admitAutomationRunTx({
         tx,
         accountId,
         automationId: automation.id,
-        cause: { kind: 'manual', invokedAt: now.getTime() },
-        manualIdempotencyKey: randomUUID(),
+        cause,
+        ...(invocation === 'manual' ? { manualIdempotencyKey: randomUUID() } : {}),
         triggerEvidenceEnvelope: null,
         now,
     }));
@@ -147,6 +200,184 @@ async function admitRunForPreset(accountId: string, presetId: string) {
 }
 
 describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => {
+    it.each([
+        'before the renewal starts it', 'while the renewal starts it', 'while the renewal starts it, and its own wake is refused',
+    ] as const)('keeps power and hold together when a Run claims a stopped computer %s', async claimed => {
+        process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{
+            ...homeProvider, provider: { pluginId: 'happier.machine.boat', localId: 'boat' },
+        }]);
+        process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key-of-main' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `race:${account.id}`, accountId: account.id, kind: 'purchased', credits: 10_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const { run: initial } = await admitRunForPreset(account.id, presetId);
+        let ahead = 0;
+        const now = () => Date.now() + ahead;
+        const web = createBoatWeb(homeId, now);
+        const lease = (id: string) => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: id } });
+        const row = () => db.managedMachine.findFirstOrThrow({ where: { presetId } });
+        const setup = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, now: () => new Date(now()) });
+        try {
+            await setup.settled();
+            const managed = await row();
+            expect(await lease(managed.id)).toMatchObject({ status: 'running' });
+            await db.automationRun.update({ where: { id: initial.id }, data: {
+                state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date(),
+            } });
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(),
+                input: { homeId, managedId: managed.id, expectedRevision: managed.intentRevision, intent: 'stop', when: 'now' },
+            } });
+            await setup.settled();
+            expect(await lease(managed.id)).toMatchObject({ status: 'hibernated' });
+        } finally { await setup.stop(); }
+        const managed = await row();
+        ahead = 11 * 24 * 60 * 60_000;
+        const { run: waiting } = await admitRunForPreset(account.id, presetId);
+        const renewalFirst = claimed !== 'before the renewal starts it';
+        const page = pauseSqliteRequest(request => request.model === 'HostedSandboxLease' && request.action === 'findMany'
+            && selectsField(request, 'hibernatedAt'), 'after');
+        const renewalStart = Promise.withResolvers<void>();
+        const answerRenewal = Promise.withResolvers<void>();
+        let resumes = 0;
+        const reservation = Promise.withResolvers<void>();
+        const resumeJob = Promise.withResolvers<void>();
+        const transaction = db.$transaction;
+        let jobTransactions = 0;
+        db.$transaction = (async (...args: Parameters<typeof transaction>) => {
+            // Hold the Run before it opens the real reservation transaction, so the sweep still sees the stopped lease.
+            if (new Error().stack?.includes('processJob') && ++jobTransactions === 2) {
+                reservation.resolve();
+                await resumeJob.promise;
+            }
+            return await transaction(...args);
+        }) as typeof transaction;
+        const callsBefore = web.calls.length;
+        const worker = startHostedPresetWorker({ redisEnabled: false, now: () => new Date(now()), onError: vi.fn(), fetch: async (url, init) => {
+            if (String(url).endsWith('/resume')) {
+                resumes++;
+                if (renewalFirst && resumes === 1) {
+                    renewalStart.resolve();
+                    await answerRenewal.promise;
+                } else if (claimed.endsWith('refused')) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
+            }
+            return await web.request(url, init);
+        } });
+        try {
+            await Promise.all([page.reached, reservation.promise]);
+            expect(await lease(managed.id)).toMatchObject({ status: 'hibernated' });
+            if (renewalFirst) {
+                page.release();
+                await renewalStart.promise;
+                resumeJob.resolve();
+                await vi.waitFor(async () => {
+                    expect(await row()).toMatchObject({ admittedActionRequestId: waiting.id, desired: 'start' });
+                }, { timeout: 15_000 });
+                answerRenewal.resolve();
+                await worker.settled();
+                const states = () => [...web.sandboxes.values()].map(({ state }) => state);
+                if (claimed.endsWith('refused')) {
+                    expect(states()).toEqual(['archived']);
+                    expect(await lease(managed.id)).toMatchObject({ status: 'hibernated' });
+                    return;
+                }
+                expect(states()).toEqual(['ready']);
+                expect(await lease(managed.id)).toMatchObject({ status: 'running' });
+                expect(web.calls.slice(callsBefore).flatMap(call => /(resume|stop)$/.exec(call)?.[1] ?? [])).toEqual(['resume', 'stop', 'resume']);
+                return;
+            }
+            resumeJob.resolve();
+            await vi.waitFor(async () => {
+                expect(await row()).toMatchObject({ admittedActionRequestId: waiting.id, desired: 'start' });
+                expect(await lease(managed.id), web.calls.slice(-12).join('\n')).toMatchObject({ status: 'running' });
+            }, { timeout: 15_000 });
+            page.release();
+            await worker.settled();
+            expect(await row()).toMatchObject({ admittedActionRequestId: waiting.id, desired: 'start' });
+            expect(await lease(managed.id)).toMatchObject({ status: 'running' });
+            expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['ready']);
+        } finally {
+            resumeJob.resolve();
+            answerRenewal.resolve();
+            page.restore();
+            db.$transaction = transaction;
+            await worker.stop();
+        }
+    }, 60_000);
+
+    it('wakes Home Compute viewers once when the provider settles Start, Stop and Delete', async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        const operator = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        const admin = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'admin' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'member' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${custodian.id}`, accountId: custodian.id, kind: 'purchased', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: custodian.id, presetId });
+        const { run } = await admitRunForPreset(custodian.id, presetId);
+        const accountIds = [custodian.id, operator.id, admin.id, member.id];
+        const positions = () => db.account.findMany({
+            where: { id: { in: accountIds } }, select: { id: true, seq: true },
+        });
+        let previous = await positions();
+        const checkSettlement = async (operation: string, managedId: string) => {
+            const rows = await vi.waitFor(async () => {
+                const changes = await db.accountChange.findMany({
+                    where: { OR: previous.map(({ id, seq }) => ({ accountId: id, cursor: { gt: seq } })) },
+                    select: { accountId: true, entityId: true, kind: true, hint: true },
+                });
+                const wakes = changes.filter(row => row.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1);
+                expect(wakes.map(({ accountId, kind, hint }) => ({ accountId, kind, hint })), operation).toEqual([{
+                    accountId: operator.id, kind: 'account',
+                    hint: { homeGovernance: { v: 1, facet: 'compute', sessionVisibilityChangedAtCursor: null } },
+                }]);
+                return changes;
+            });
+            expect(rows.filter(row => row.accountId === custodian.id && row.kind === 'account' && row.entityId === managedId))
+                .toEqual([expect.objectContaining({ hint: { managedMachinePolicy: true } })]);
+            previous = await positions();
+        };
+        let clockMs = Date.now();
+        const web = createE2bWeb(homeId);
+        const onError = vi.fn();
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => clockMs);
+        const worker = startHostedPresetWorker({ redisEnabled: false, now: () => new Date(clockMs), fetch: web.request, onError });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const lease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            expect(await lease()).toMatchObject({ status: 'running' });
+            await checkSettlement('Start', managed.id);
+
+            clockMs += 600_000;
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date(clockMs) } });
+            for (const [operation, desired, status] of [['Stop', 'stop', 'hibernated'], ['Delete', 'delete', 'settled']] as const) {
+                const { intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+                const target = { homeId, managedId: managed.id, when: 'now' as const, expectedRevision: intentRevision };
+                await admitManagedControl({
+                    actorAccountId: custodian.id, custodianAccountId: custodian.id,
+                    input: desired === 'stop'
+                        ? { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(), input: { ...target, intent: desired } }
+                        : { action: MANAGED_DELETE_ACTION_ID_V1, requestId: randomUUID(), input: { ...target, intent: desired, reviewedDependencies: true } },
+                });
+                clockMs += 1;
+                worker.wake();
+                await worker.settled();
+                expect(await lease()).toMatchObject({ status });
+                await checkSettlement(operation, managed.id);
+            }
+            expect(web.sandboxes.size).toBe(0);
+            expect(onError).not.toHaveBeenCalled();
+        } finally {
+            clock.mockRestore();
+            await worker.stop();
+        }
+    });
+
     it('reuses a stopped funded Machine via billed lease re-wake, resets deleteAt, and refuses unbilled reuse', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // Ten minutes of a small computer, and nothing after that.
@@ -412,6 +643,584 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
     });
 
+    it('spaces stop attempts when the key used to create a computer is missing', async () => {
+        let clockMs = Date.now();
+        const now = () => new Date(clockMs);
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const web = createE2bWeb(homeId);
+        const onError = vi.fn<(error: unknown) => void>();
+        const worker = startHostedPresetWorker({ redisEnabled: false, now, fetch: web.request, onError });
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => clockMs);
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const lease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            expect(await lease()).toMatchObject({ status: 'running' });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: now() } });
+            await db.managedMachine.update({ where: { id: managed.id }, data: { desired: 'stop', desiredWhen: 'now' } });
+            delete process.env.HAPPIER_COMPUTE_PROVIDER_KEYS;
+            const attempts = () => onError.mock.calls.filter(([error]) =>
+                error instanceof Error && 'code' in error && error.code === 'credential_unavailable').length;
+            clockMs += 600_000;
+            worker.wake();
+            await worker.settled();
+            expect(attempts()).toBe(1);
+            for (let minute = 0; minute < 32; minute++) {
+                clockMs += 60_000;
+                worker.wake();
+                await worker.settled();
+            }
+            expect(attempts()).toBe(7);
+            expect(await lease()).toMatchObject({ status: 'running' });
+
+            process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key' });
+            clockMs += 60 * 60_000;
+            worker.wake();
+            await worker.settled();
+            expect(await lease()).toMatchObject({ status: 'hibernated' });
+        } finally {
+            clock.mockRestore();
+            await worker.stop();
+        }
+    }, 90_000);
+
+    it('refuses encrypted Home funding and leaves BYO qualification to the preset opener', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: account.id });
+        const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+            ownerAccountId: account.id, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
+        }));
+        const sealed = await sealManagedMachinePresetContentV1({
+            homeId, presetId, mode: 'e2ee', randomBytes, recipientCensus: census.recipients,
+            actor: { accountId: account.id, readXWingPublicKey: async () => currentRecipient.publicKey },
+            content: { v: 1, name: 'Private computer', launch: {
+                provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+                schemaVersion: 1, name: 'Private computer', choices: {},
+            } },
+        });
+        const preset = await db.managedMachinePreset.update({ where: { id: presetId }, data: {
+            launch: { contentEncryptionMode: 'e2ee', ...sealed, workflowRunEndEffect: 'stop' },
+        } });
+        const press = (homeFunded: boolean) => {
+            const runId = randomUUID();
+            const requestId = deriveWorkflowReplacementId(['workflow.run.computer', runId, JSON.stringify(['preset', homeId, presetId])]);
+            return admitManagedAcquire({
+                requesterAccountId: account.id, custodianAccountId: account.id, requestEnvelopeDigest: requestId,
+                ...(homeFunded ? { homeCreation: {} } : {}),
+                input: { requestId, continuationPresent: false, input: { workflowRunId: runId,
+                    ...(homeFunded ? { homeFunding: { kind: 'home', size: 'small' } } : {}),
+                    selection: { kind: 'preset', homeId, id: presetId, revision: preset.revision } } },
+            });
+        };
+        await expect(press(true)).rejects.toMatchObject({ code: 'acquisition_disabled' });
+        expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+        expect(await press(false)).toMatchObject({
+            machine: { allocation: 'unsubmitted', creationScopeRetention: { effect: 'stop' } },
+        });
+        expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it('refuses a marked Stop Run when its provider declares no Stop', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { contentEncryptionMode: 'plain', recipients: [], workflowRunEndEffect: 'stop',
+                content: { t: 'plain', v: { v: 1, name: 'Railway computer',
+                    hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: {
+                    provider: { pluginId: 'happier.machine.railway', localId: 'railway' },
+                    schemaVersion: 1, name: 'Railway computer', choices: {},
+                } } } },
+        } });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, requesterAccountId: account.id, requestId: run.id, presetId, workflowRun: true,
+        }));
+        await expect(admitHostedPresetSandbox({ job })).rejects.toMatchObject({ code: 'native_intent_unsupported' });
+        expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+        expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it('preserves ordinary and Pool acquisition for a marked preset', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...preset.launch as Record<string, Prisma.InputJsonValue>, workflowRunEndEffect: 'delete' },
+        } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: account.id, name: 'Ready pool' } });
+        await db.machinePoolPresetMember.create({ data: {
+            poolId: pool.id, presetId, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 2, keepReadyMachines: 1,
+        } });
+        const identity = { requesterAccountId: account.id, custodianAccountId: account.id };
+        const selection = { kind: 'preset', homeId, id: presetId, revision: preset.revision } as const;
+
+        const sessionRequest = randomUUID();
+        const ordinary = await admitManagedAcquire({
+            ...identity, requestEnvelopeDigest: sessionRequest, homeCreation: { required: true },
+            input: { requestId: sessionRequest, continuationPresent: false, input: { selection } },
+        });
+        const readyRequest = randomUUID();
+        const ready = await admitManagedAcquire({
+            ...identity, requestEnvelopeDigest: readyRequest, homeCreation: { required: true, keepReady: true },
+            input: { requestId: readyRequest, continuationPresent: false,
+                input: { keepReady: true, selection: { ...selection, poolId: pool.id } } },
+        });
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, requesterAccountId: account.id, requestId: randomUUID(), presetId, poolId: pool.id, workflowRun: true,
+        }));
+        const fromPool = await admitHostedPresetSandbox({ job });
+        for (const [result, poolId] of [[ordinary, null], [ready, pool.id], [fromPool, pool.id]] as const) {
+            const row = await db.managedMachine.findUniqueOrThrow({ where: { id: result.machine.id } });
+            expect(row.machinePoolId).toBe(poolId);
+            const admitted = readManagedAdmissionState(row.admittedInput);
+            expect(admitted.workflowRunId).toBeUndefined();
+            expect(admitted.creationScopeRetention).toBeUndefined();
+        }
+    });
+
+    it('admits one funded computer for each direct press and resumes the same press after a preset edit', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        const launch = preset.launch as Record<string, Prisma.InputJsonValue>;
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...launch, workflowRunEndEffect: 'delete' },
+        } });
+        const press = () => {
+            const runId = randomUUID();
+            const requestId = deriveWorkflowReplacementId(['workflow.run.computer', runId, JSON.stringify(['preset', homeId, presetId])]);
+            return () => admitManagedAcquire({
+                requesterAccountId: account.id, custodianAccountId: account.id, requestEnvelopeDigest: requestId,
+                homeCreation: { agentStart: { workflowRun: {
+                    runId, metadata: { title: 'Run from here' },
+                    source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+                        kind: 'step', id: 'step', document: { text: 'Read the project', references: [], attachments: [] },
+                        input: [], result: { kind: 'text' },
+                    }] } },
+                } } },
+                input: { requestId, continuationPresent: false, input: { workflowRunId: runId, reuse: true,
+                    selection: { kind: 'preset', homeId, id: presetId, revision: preset.revision } } },
+            });
+        };
+        const firstPress = press();
+        const first = await firstPress();
+        const second = await press()();
+        expect(first.machine.id).not.toBe(second.machine.id);
+        const web = createE2bWeb(homeId);
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+        try {
+            await worker.settled();
+            expect(web.state.created).toBe(2);
+            const ids = [first.machine.id, second.machine.id];
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: { in: ids } } })).toBe(2);
+            await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+                launch: { ...launch, workflowRunEndEffect: 'keep' }, revision: { increment: 1 },
+            } });
+            expect(await firstPress()).toMatchObject({
+                replayed: true, machine: { id: first.machine.id, creationScopeRetention: { effect: 'delete' } },
+            });
+            worker.wake();
+            await worker.settled();
+            expect(web.state.created).toBe(2);
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: { in: ids } } })).toBe(2);
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it.each(['manual', 'schedule'] as const)('admits a distinct funded computer for each marked %s Run and replays its original effect', async invocation => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        const launch = preset.launch as Record<string, Prisma.InputJsonValue>;
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...launch, workflowRunEndEffect: 'delete' },
+        } });
+        const first = await admitRunForPreset(account.id, presetId, invocation);
+        const second = await admitRunForPreset(account.id, presetId, invocation);
+        const web = createE2bWeb(homeId);
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+        try {
+            await worker.settled();
+            const births = await db.managedMachine.findMany({ where: { presetId } });
+            expect(births.map(row => row.admittedActionRequestId).sort()).toEqual([first.run.id, second.run.id].sort());
+            for (const row of births) {
+                expect(row.machinePoolId).toBeNull();
+                expect(readManagedAdmissionState(row.admittedInput).creationScopeRetention).toEqual({
+                    effect: 'delete', source: { kind: 'run', source: { kind: 'workflow_run', runId: row.admittedActionRequestId } },
+                });
+            }
+            expect(web.sandboxes.size).toBe(2);
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: { in: births.map(row => row.id) } } })).toBe(2);
+        } finally {
+            await worker.stop();
+        }
+
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...launch, workflowRunEndEffect: 'keep' }, revision: { increment: 1 },
+        } });
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, requesterAccountId: account.id, requestId: first.run.id, presetId, workflowRun: true,
+        }));
+        expect((await admitHostedPresetSandbox({ job })).replayed).toBe(true);
+        const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+        try {
+            await restarted.settled();
+            const births = await db.managedMachine.findMany({ where: { presetId } });
+            expect(births).toHaveLength(2);
+            expect(web.sandboxes.size).toBe(2);
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: { in: births.map(row => row.id) } } })).toBe(2);
+            const firstBirth = births.find(row => row.admittedActionRequestId === first.run.id)!;
+            expect(readManagedAdmissionState(firstBirth.admittedInput).creationScopeRetention?.effect).toBe('delete');
+        } finally {
+            await restarted.stop();
+        }
+    });
+
+    it.each(['concurrent computers', 'daily spending'] as const)(
+        'refuses another Run’s fresh computer at the Home %s limit before a hold or order',
+        async limit => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+                key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+            }));
+            const presetId = randomUUID();
+            await createHomePreset({ accountId: account.id, presetId });
+            const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+            await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+                launch: { ...preset.launch as Record<string, Prisma.InputJsonValue>, workflowRunEndEffect: 'delete' },
+            } });
+            process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{
+                ...homeProvider, standardHourUsd: 1, ...(limit === 'concurrent computers' ? { machinesAtOnce: 1 } : {}),
+            }]);
+            if (limit === 'daily spending') process.env.HAPPIER_COMPUTE_DAILY_SPEND_USD = '0.01';
+            const first = await admitRunForPreset(account.id, presetId, 'schedule');
+            const web = createE2bWeb(homeId);
+            const worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+            try {
+                await worker.settled();
+                expect(web.state.created).toBe(1);
+
+                const refused = await admitRunForPreset(account.id, presetId, 'schedule');
+                worker.wake();
+                await worker.settled();
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: refused.run.id } }))
+                    .toMatchObject({ state: 'failed', errorCode: 'spend_limit_reached', managedCreationId: null });
+                expect(await db.managedMachine.findMany({ where: { presetId }, select: { admittedActionRequestId: true } }))
+                    .toEqual([{ admittedActionRequestId: first.run.id }]);
+                expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(1);
+                expect(web.state.created).toBe(1);
+            } finally {
+                await worker.stop();
+            }
+        },
+    );
+
+    it.each(['restart', 'cancel', 'cancel after failed Start'] as const)('settles an accepted Run order after losing its response (%s)', async outcome => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        const launch = preset.launch as Record<string, Prisma.InputJsonValue>;
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...launch, workflowRunEndEffect: 'delete' },
+        } });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const web = createE2bWeb(homeId);
+        const recoveryEntered = Promise.withResolvers<void>();
+        const releaseRecovery = Promise.withResolvers<void>();
+        const lost: typeof fetch = async (url, init) => {
+            const { origin, pathname } = new URL(String(url));
+            if (origin === 'https://api.e2b.app' && pathname === '/v2/sandboxes' && web.state.created) {
+                recoveryEntered.resolve();
+                await releaseRecovery.promise;
+                return new Response(null, { status: 502 });
+            }
+            return web.request(url, init);
+        };
+        web.state.losesCreate = true;
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: lost });
+        try {
+            expect(await Promise.race([
+                recoveryEntered.promise.then(() => 'recovering'),
+                worker.settled().then(() => 'idle'),
+            ])).toBe('recovering');
+            expect(web.state.created).toBe(1);
+            const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            expect(row).toMatchObject({ admittedActionRequestId: run.id, allocation: 'may-exist' });
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: row.id } })).toBe(1);
+            if (outcome === 'cancel after failed Start') {
+                const failure = await inTx(tx => failAutomationRunWithoutContentInTx({
+                    tx, accountId: account.id, runId: run.id, previousState: 'queued',
+                    where: { claimedByMachineId: null }, errorCode: 'provider_unavailable',
+                    settleWorkflowCustody: true, now: new Date(),
+                }));
+                expect(failure.changed).toBe(true);
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
+                    .toMatchObject({ creationState: 'active', allocation: 'may-exist' });
+            }
+            if (outcome !== 'restart') {
+                const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                if (outcome === 'cancel after failed Start') {
+                    const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    const app = createAuthenticatedTestApp();
+                    machinesRoutes(app);
+                    registerWorkflowRunStorageRoutes(app);
+                    try {
+                        const post = (accountId: string, url: string, payload: Record<string, unknown>) => app.inject({
+                            method: 'POST', url, headers: { 'x-test-user-id': accountId }, payload,
+                        });
+                        const path = managedMachineActionEndpointPathV1('machines.managed.get');
+                        const lookup = { homeId, creationRequestId: run.id };
+                        const visible = await post(account.id, path, lookup);
+                        expect(visible.statusCode, visible.body).toBe(200);
+                        expect(visible.json()).toMatchObject({
+                            machine: {
+                                id: row.id, creationRequestId: run.id, creationState: 'active', allocation: 'may-exist',
+                                creationScopeRetention: { effect: 'delete', source: { kind: 'run', source: { kind: 'workflow_run', runId: run.id } } },
+                            },
+                            presetContent: { content: { t: 'plain', v: { name: 'Cloud computer' } } },
+                        });
+                        expect((await post(stranger.id, path, lookup)).statusCode).toBe(404);
+                        const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: row.id } });
+                        expect(lease).toMatchObject({ endedAt: null });
+                        expect(lease.reservedCredits).toBeGreaterThan(0);
+
+                        const cancel = { operation: 'cancel', runId: run.id, expectedRevision: current.revision };
+                        const refused = await post(stranger.id, WORKFLOW_RUN_STORAGE_HTTP_PATH, cancel);
+                        expect(refused.statusCode, refused.body).toBe(404);
+                        const cancelled = await post(account.id, WORKFLOW_RUN_STORAGE_HTTP_PATH, cancel);
+                        expect(cancelled.statusCode, cancelled.body).toBe(200);
+                        expect(cancelled.json()).toMatchObject({ intent: 'cancelled', run: { id: run.id, state: 'failed' } });
+                    } finally {
+                        await app.close();
+                    }
+                } else {
+                    await inTx(tx => cancelWorkflowRunTx(tx, {
+                        accountId: account.id, runId: run.id, expectedRevision: current.revision, accountEncryptionMode: 'plain',
+                    }));
+                }
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
+                    .toMatchObject({ creationState: 'canceled', allocation: 'may-exist' });
+                if (outcome === 'cancel after failed Start') {
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+                        .toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+                }
+            }
+        } finally {
+            const stopped = worker.stop();
+            releaseRecovery.resolve();
+            await stopped;
+        }
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...launch, workflowRunEndEffect: 'keep' }, revision: { increment: 1 },
+        } });
+        const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+        try {
+            await restarted.settled();
+            expect(web.state.created).toBe(1);
+            const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            expect(row).toMatchObject({ admittedActionRequestId: run.id,
+                allocation: outcome === 'restart' ? 'bound' : 'confirmed-absent' });
+            expect(web.sandboxes.size).toBe(outcome === 'restart' ? 1 : 0);
+            expect(readManagedAdmissionState(row.admittedInput).creationScopeRetention?.effect).toBe('delete');
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: row.id } })).toBe(1);
+        } finally {
+            await restarted.stop();
+        }
+    });
+
+    it.each([
+        { effect: 'stop', refuse: false }, { effect: 'keep', refuse: false }, { effect: 'delete', refuse: false },
+        { effect: 'stop', refuse: true }, { effect: 'delete', refuse: true },
+    ] as const)('settles Run-owned $effect when its Workflow Run ends (provider initially refuses: $refuse)', async ({ effect, refuse }) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...preset.launch as Record<string, Prisma.InputJsonValue>, workflowRunEndEffect: effect },
+            retentionOverride: { kind: 'until-delete' },
+        } });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const web = createE2bWeb(homeId);
+        let confirmsEffect = !refuse;
+        let effectAttempts = 0;
+        const fetchWithRefusal: typeof fetch = async (url, init) => {
+            const { origin, pathname } = new URL(String(url));
+            if (origin === 'https://api.e2b.app' && (init?.method === 'DELETE' || pathname.endsWith('/pause'))) {
+                effectAttempts += 1;
+                if (!confirmsEffect) return new Response(null, { status: 502 });
+            }
+            return web.request(url, init);
+        };
+        const worker = startHostedPresetWorker({
+            serverRole: 'all', redisEnabled: false, fetch: fetchWithRefusal, fallbackPollMs: 500,
+        });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            expect(web.sandboxes.size).toBe(1);
+            const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+            expect(current.managedCreationId).toBe(managed.id);
+            await inTx(tx => cancelWorkflowRunTx(tx, {
+                accountId: account.id, runId: run.id, expectedRevision: current.revision, accountEncryptionMode: 'plain',
+            }));
+            await db.machine.update({ where: { id: managed.enrolledMachineId! }, data: {
+                active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date(),
+            } });
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(projectManagedMachine(ended).retention).toEqual(
+                effect === 'keep' ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 0, effect });
+            worker.wake();
+            await worker.settled();
+            if (refuse) {
+                expect(effectAttempts).toBeGreaterThan(0);
+                const unconfirmed = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+                expect(unconfirmed).toMatchObject({ allocation: 'bound', archivedAt: null, observation: { power: 'running' } });
+                expect(projectManagedMachine(unconfirmed).allocation).toBe('bound');
+                expect(web.sandboxes.size).toBe(1);
+                expect(web.state.created).toBe(1);
+                const refusedAttempts = effectAttempts;
+                confirmsEffect = true;
+                await vi.waitFor(async () => {
+                    expect(effectAttempts).toBeGreaterThan(refusedAttempts);
+                    const retried = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+                    expect(retried).toMatchObject(effect === 'delete' ? { allocation: 'confirmed-absent' }
+                        : { allocation: 'bound', observation: { power: 'stopped' } });
+                }, { timeout: 10_000 });
+            }
+            expect(web.state.created).toBe(1);
+            expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managed.id } })).toBe(1);
+            expect(web.sandboxes.size).toBe(effect === 'delete' ? 0 : 1);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
+                .toMatchObject(effect === 'delete' ? { allocation: 'confirmed-absent' }
+                    : { allocation: 'bound', observation: { power: effect === 'stop' ? 'stopped' : 'running' } });
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it.each(['delete', 'stop', 'keep'] as const)('applies %s after a scheduled script fails on its Home-paid computer', async effect => {
+        process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{
+            ...homeProvider, provider: { pluginId: 'happier.machine.boat', localId: 'boat' },
+        }]);
+        process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key-of-main' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true, ...automationAccountCurrentnessSelect } });
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+        if (!accountCurrentness) throw new Error('Expected the current Workflow Account');
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const preset = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+        await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+            launch: { ...preset.launch as Record<string, Prisma.InputJsonValue>, workflowRunEndEffect: effect },
+            retentionOverride: { kind: 'until-delete' },
+        } });
+        const definition = { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'action', id: 'script', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+            input: { command: { kind: 'literal', value: 'exit 3' } },
+        }] } satisfies WorkflowDefinitionV1;
+        const { automation, run } = await admitRunForPreset(account.id, presetId, 'schedule', definition);
+        const web = createBoatWeb(homeId);
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const machineId = managed.enrolledMachineId!;
+            const [sandboxId, sandbox] = [...web.sandboxes.entries()][0]!;
+            expect(sandbox.state).toBe('ready');
+            await db.machine.update({ where: { id: machineId }, data: {
+                active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date(),
+            } });
+            const claimed = (await claimAutomationRun({ accountId: account.id, machineId, scope: 'workflow', leaseDurationMs: 30_000 })).run;
+            expect(claimed?.id).toBe(run.id);
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition,
+                context: {
+                    source: { kind: 'automation', automationId: automation.id }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                    authorization: { principal: { kind: 'host' } },
+                },
+                effects: {
+                    readActionContract: async actionId => freezeWorkflowActionContractV1(
+                        actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId))),
+                    ),
+                },
+            });
+            const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: run.id }, acceptedSnapshot,
+            }));
+            const { run: accepted } = await resolveAutomationWorkflowAcceptedSnapshot({
+                accountId: account.id, runId: run.id, automationId: automation.id, machineId,
+                expectedAttempt: claimed!.attempt, expectedRevision: claimed!.revision,
+                definitionEnvelope: claimed!.executionInputEnvelope!, acceptedEnvelope, accountCurrentness,
+            });
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: account.id, runId: run.id },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '0',
+                    frontier: { nextBlockOrdinal: 0, paused: false } },
+            }));
+            const failed = { state: 'interrupted', errorCode: 'command_failed' } as const;
+            await expect(transitionWorkflowRun({
+                ...failed, accountId: account.id, runId: run.id, machineId, parentAttempt: claimed!.attempt,
+                expectedRevision: accepted.revision, checkpointEnvelope, accountCurrentness,
+            })).resolves.toMatchObject(failed);
+
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            const scope = projectManagedMachine(ended).creationScopeRetention;
+            if (effect === 'keep') expect(scope).toBeUndefined();
+            else expect(scope).toMatchObject({ effect, endedAt: expect.any(Number) });
+            await vi.waitFor(async () => {
+                const current = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+                expect(current).toMatchObject(effect === 'delete' ? { allocation: 'confirmed-absent' }
+                    : { allocation: 'bound', observation: { power: effect === 'stop' ? 'stopped' : 'running' } });
+                expect(web.sandboxes.get(sandboxId)?.state).toBe(effect === 'delete' ? undefined : effect === 'stop' ? 'archived' : 'ready');
+            }, { timeout: 10_000 });
+            await expect(getWorkflowRun({ accountId: account.id, runId: run.id })).resolves.toMatchObject({
+                checkpointEnvelope, run: { ...failed, state: effect === 'delete' ? 'failed' : 'interrupted' },
+            });
+            if (effect === 'delete') {
+                const occurrence = await getAutomationRun({ accountId: account.id, automationId: automation.id, runId: run.id });
+                expect(occurrence).not.toBeNull();
+                expect(toAutomationRunV3DetailApiDto(occurrence!, 'plain').events).toContainEqual(expect.objectContaining({
+                    type: 'run_failed', errorCode: failed.errorCode, reason: 'permanent_target_loss',
+                }));
+            }
+        } finally {
+            await worker.stop();
+        }
+    });
+
     it('destroys immediately on explicit Delete even when stopped well before deleteAt', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
@@ -472,6 +1281,59 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).archivedAt).not.toBeNull();
         } finally {
             await worker.stop();
+        }
+    });
+
+    it('honors an ordinary funded computer’s chosen Stop at time while it is busy', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `stop-time:${account.id}`, accountId: account.id, kind: 'purchased', credits: 10_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        let clockMs = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => clockMs);
+        const stop = vi.fn(async () => undefined);
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            now: () => new Date(clockMs),
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: stop,
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const readHold = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            const initial = await readHold();
+            const chosen = clockMs + 30_000;
+            expect(chosen).toBeLessThan(initial.expiresAt.getTime());
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date(clockMs) } });
+            await db.machine.update({ where: { id: managed.enrolledMachineId! }, data: {
+                active: true, lastActiveAt: new Date(clockMs), managedActivityKind: 'busy',
+            } });
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(),
+                input: { homeId, managedId: managed.id, expectedIntentRevision: managed.intentRevision,
+                    retention: { kind: 'deadline', at: chosen, effect: 'stop' }, wakeOnAcceptedMessage: false },
+            } });
+            clockMs = chosen - 1;
+            worker.wake();
+            await worker.settled();
+            expect(stop).not.toHaveBeenCalled();
+            expect(await readHold()).toMatchObject({ status: 'running', expiresAt: initial.expiresAt });
+            clockMs = chosen + 1;
+            worker.wake();
+            await worker.settled();
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(await readHold()).toMatchObject({ status: 'hibernated', expiresAt: initial.expiresAt });
+        } finally {
+            await worker.stop();
+            clock.mockRestore();
         }
     });
 
@@ -885,7 +1747,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
     });
 
-    it('W21C-2 + W21C-5: +7d retains stopped with zero errors/5s retry storm, and Team expired >30d ago still gets 30d retention', async () => {
+    it('retains computers after a plan lapses and warns the custodian and Team managers before deletion', async () => {
         let clockMs = Date.now();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
@@ -947,12 +1809,125 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 deleteAt: lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS,
             });
 
+            const deletionAt = lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
+            const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
+            const notices = (accountId = account.id) => db.artifact.findMany({ where: { accountId, kind: noticeKind } });
+            const readNoticeSource = (notice: Awaited<ReturnType<typeof notices>>[number]) => AccountNoticeArtifactHeaderV1Schema.parse(
+                decodePlainArtifactStoredContent(openArtifactStoredContentBytes({
+                    accountId: notice.accountId, artifactId: notice.id, field: 'header',
+                    mode: 'plain', content: notice.header, dataEncryptionKey: notice.dataEncryptionKey,
+                })!),
+            ).source;
+            async function sweep() {
+                worker.wake();
+                await worker.settled();
+            }
+
             // W21C-2: Advance past +7d (to +10d) -> still retained cleanly with ZERO errors (no 5s retry storm!).
             clockMs = lapseObservedAt + 10 * 24 * 60 * 60 * 1000;
             worker.wake();
             await worker.settled();
             expect(destroySpy).not.toHaveBeenCalled();
             expect(onError).not.toHaveBeenCalled();
+            expect(await notices()).toHaveLength(0);
+
+            const warningAt = deletionAt - 2 * 24 * 60 * 60 * 1000;
+            clockMs = warningAt;
+            await sweep();
+            await vi.waitFor(async () => expect(await notices()).toHaveLength(1));
+            const [artifact] = await notices();
+            const source = { kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                target: { kind: 'managed_machine', id: managed.id }, deleteAt: deletionAt };
+            expect(readNoticeSource(artifact!)).toEqual(source);
+            const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: pastGraceTeam.id, accountId: manager.id, role: 'owner', status: 'active' },
+                { teamId: pastGraceTeam.id, accountId: member.id, role: 'member', status: 'active' },
+            ] });
+            const custodianToken = `ExponentPushToken[${randomUUID()}]`;
+            await db.accountPushToken.createMany({
+                data: [
+                    { accountId: account.id, token: custodianToken },
+                    { accountId: manager.id, token: `ExponentPushToken[${randomUUID()}]` },
+                    { accountId: member.id, token: `ExponentPushToken[${randomUUID()}]` },
+                ],
+            });
+            const stopped = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            async function addStoppedComputer() {
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
+                const clone = await db.managedMachine.create({ data: {
+                    homeId, custodianAccountId: account.id, presetId, presetRevision: 1,
+                    admittedActionRequestId: randomUUID(), admittedInput: stopped.admittedInput as Prisma.InputJsonValue,
+                    launch: stopped.launch as Prisma.InputJsonValue, retention: stopped.retention as Prisma.InputJsonValue,
+                    observation: stopped.observation as Prisma.InputJsonValue, allocation: 'bound', creationState: 'active',
+                    enrolledMachineId: machine.id, desired: 'stop', desiredWhen: 'now', wakeOnAcceptedMessage: true,
+                } });
+                await db.hostedSandboxLease.create({ data: {
+                    accountId: account.id, managedMachineId: clone.id, teamId: pastGraceTeam.id,
+                    provider: lease.provider, resourceTier: lease.resourceTier, status: lease.status,
+                    hibernatedAt: lease.hibernatedAt, expiresAt: lease.expiresAt, fenceToken: randomUUID(),
+                    reservedCredits: 0, includedReservedCredits: 0,
+                } });
+                return clone.id;
+            }
+            const teamComputerId = await addStoppedComputer();
+            const teamSource = { ...source, target: { kind: 'managed_machine', id: teamComputerId } };
+            await sweep();
+            await vi.waitFor(async () => {
+                const [custodianNotices, managerNotices, memberNotices] = await Promise.all([
+                    notices(), notices(manager.id), notices(member.id),
+                ]);
+                expect({
+                    custodian: custodianNotices.map(readNoticeSource),
+                    manager: managerNotices.map(readNoticeSource),
+                    member: memberNotices.map(readNoticeSource),
+                    pushes: sentPushes().filter(message => message.body).map(({ to, data }) => ({ to, data })),
+                }).toEqual({
+                    custodian: expect.arrayContaining([source, teamSource]),
+                    manager: [{ ...teamSource, teamId: pastGraceTeam.id }],
+                    member: [],
+                    pushes: [{ to: custodianToken, data: { accountId: account.id, managedId: teamComputerId, homeServerIdentityId: homeId } }],
+                });
+            });
+
+            async function countSettledSweep() {
+                const statements: string[] = [];
+                sweepStatements = statements;
+                let queries = 0;
+                let batchRead = false;
+                const stopObserving = observeSqliteRequests({
+                    before: () => { queries += 1; },
+                    after: ({ model, action }) => {
+                        if (model === 'SimpleCache' && action === 'findMany') batchRead = true;
+                    },
+                });
+                try {
+                    await sweep();
+                    await vi.waitFor(() => expect(batchRead).toBe(true));
+                    return { queries, statements: statements.length };
+                } finally {
+                    sweepStatements = undefined;
+                    stopObserving();
+                }
+            }
+
+            const two = await countSettledSweep();
+            expect(sentPushes().filter(message => message.body)).toHaveLength(1);
+            await db.accountPushToken.deleteMany({ where: { accountId: account.id } });
+            for (let i = 0; i < 18; i++) await addStoppedComputer();
+            await sweep();
+            await vi.waitFor(async () => expect(await notices(manager.id)).toHaveLength(19), { timeout: 10_000 });
+            const twenty = await countSettledSweep();
+            expect(two.statements).toBeGreaterThan(0);
+            expect(twenty, `SQLite sweep Q(2)=${JSON.stringify(two)}, Q(20)=${JSON.stringify(twenty)}`).toEqual(two);
+            console.info(`Stopped-files notice sweep: Q(2)=${JSON.stringify(two)}, Q(20)=${JSON.stringify(twenty)}`);
+            expect(await notices()).toHaveLength(20);
+            expect(await notices(manager.id)).toHaveLength(19);
+            expect(await notices(member.id)).toHaveLength(0);
+            expect(sentPushes().filter(message => message.body)).toHaveLength(1);
+            expect(destroySpy).not.toHaveBeenCalled();
         } finally {
             await worker.stop();
         }
@@ -1271,12 +2246,13 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
 
         /** A running computer of the Home, two minutes quiet, whose daemon reports this Happier. */
         async function createQuietComputer(options: Readonly<{ version?: string; folder?: string; env?: Record<string, string>;
+            idleAfterMs?: number;
             answer?: (url: string, init: RequestInit | undefined, next: () => Promise<Response>) => Promise<Response> }> = {}) {
             for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000 }));
             const presetId = randomUUID();
-            await createHomePreset({ accountId: account.id, presetId });
+            await createHomePreset({ accountId: account.id, presetId, idleAfterMs: options.idleAfterMs });
             const { run } = await admitRunForPreset(account.id, presetId);
             const web = createE2bWeb(homeId);
             const onError = vi.fn();
@@ -1317,14 +2293,67 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
         const isPackage = (url: string) => new URL(url).pathname.startsWith('/v1/runtime/guest-cli/payloads/');
 
-        it('gets the Home\'s Happier before it is stopped, on the included hours it already held', async () => {
-            const computer = await createQuietComputer();
+        it.each(['idle', 'busy'] as const)('at the E2B run limit, the Home restarts only a busy computer (%s)', async activity => {
+            let nativeEndAt: number | undefined;
+            const computer = await createQuietComputer({ idleAfterMs: 3_600_000, folder: homeFolder, answer: async (url, init, next) => {
+                const response = await next();
+                if (nativeEndAt === undefined || !new URL(url).pathname.match(/^\/sandboxes\/sandbox-1$/u)
+                    || init?.method && init.method !== 'GET' || !response.ok) return response;
+                return Response.json(Object.assign({}, await response.json(), { endAt: new Date(nativeEndAt).toISOString() }));
+            } });
             try {
+                // Row 12: E2B's one-hour limit is measured from creation, while the
+                // one-hour idle policy starts only after the Workflow has answered.
+                const createdAt = computer.managed.createdAt.getTime();
+                nativeEndAt = createdAt + 3_600_000;
+                const quietSince = new Date(createdAt + 1_431_632);
+                vi.setSystemTime(new Date(nativeEndAt - 300_000 + 651));
+                computer.web.calls.length = 0;
+                await computer.report(homeFolder, {
+                    managedActivityKind: activity, managedActivityIdleSince: activity === 'idle' ? quietSince : null,
+                });
+                await computer.worker.settled();
+                expect(computer.said()).toBe('');
+                expect(computer.web.calls).toContain('POST /sandboxes/sandbox-1/timeout');
+                const power = () => computer.web.calls.filter(call => /\/(?:pause|connect)$/u.test(call));
+                if (activity === 'busy') {
+                    expect(power()).toEqual(['POST /sandboxes/sandbox-1/pause', 'POST /v2/sandboxes/sandbox-1/connect']);
+                    return;
+                }
+                expect(power()).toEqual([]);
+
+                // The provider may pause earlier than the person's idle deadline.
+                computer.sandbox.state = 'paused';
+                vi.setSystemTime(new Date(nativeEndAt + 1));
+                emitHostedPresetWake({ kind: 'lifecycle' });
+                await computer.worker.settled();
+                expect(computer.sandbox.state).toBe('paused');
+                expect(power()).toEqual([]);
+            } finally {
+                await computer.worker.stop();
+                vi.useRealTimers();
+            }
+        }, 60_000);
+
+        it('gets the Home\'s Happier before it is stopped, on the included hours it already held', async () => {
+            const reachUrl = 'https://reach.example.test';
+            const payloadOrigins: string[] = [];
+            const computer = await createQuietComputer({ answer: async (url, _init, next) => {
+                if (isPackage(url)) payloadOrigins.push(new URL(url).origin);
+                return await next();
+            } });
+            try {
+                const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+                delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+                expect(await setHomeSettings({ actorAccountId: owner.id, write: {
+                    expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: reachUrl },
+                } })).toMatchObject({ status: 'applied' });
                 const { expiresAt } = await computer.lease();
                 await computer.becomeQuiet();
                 await vi.waitFor(() => expect(computer.sandbox.state, computer.said()).toBe('paused'), { timeout: 20_000 });
                 await computer.worker.settled();
                 expect(computer.said()).toBe('');
+                expect(payloadOrigins).toEqual([reachUrl]);
                 expect(computer.restarts()).toHaveLength(1);
                 expect(computer.restarts()[0]).not.toContain('service');
                 expect(await computer.lease()).toMatchObject({ status: 'hibernated', expiresAt });

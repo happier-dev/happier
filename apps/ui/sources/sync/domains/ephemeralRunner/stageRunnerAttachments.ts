@@ -1,4 +1,5 @@
 import type { RunnerReviewedFileV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
+import { ComposerContentDisplayNameV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { AttachmentsUploadFileSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
@@ -85,22 +86,25 @@ export async function stageRunnerAttachments(
             signal?.throwIfAborted();
             const admitted = admitRunnerAttachmentSource(draft.source);
             if (!admitted.ok) throw new RunnerAttachmentStagingError(admitted.code, admitted.reason);
+            const { name: sourceName, mimeType } = describeSource(admitted.source);
+            const displayName = ComposerContentDisplayNameV1Schema.safeParse(sourceName);
+            if (!displayName.success) throw new RunnerAttachmentStagingError('runner_attachment_unavailable');
+            const name = displayName.data;
             const reader = await openLocalUploadSourceReader(admitted.source);
             try {
                 const sizeBytes = reader.sizeBytes;
                 if (sizeBytes === null) throw new RunnerAttachmentStagingError('runner_attachment_unavailable');
                 if (sizeBytes > limits.maxFileBytes) throw new RunnerAttachmentStagingError('runner_attachment_too_large');
-                const described = describeSource(admitted.source);
                 const sink = await createRunnerArtifactAcquisitionSink({
-                    artifactName: described.name,
+                    artifactName: name,
                     sizeBytes,
                 });
                 const cleanup = { remove: sink.cleanup, persisted: false };
                 cleanups.push(cleanup);
                 const custodyFile = {
                     id: draft.id,
-                    name: described.name,
-                    mimeType: described.mimeType,
+                    name,
+                    mimeType,
                     sizeBytes,
                     custody: sink.custody,
                 } satisfies StagedRunnerAttachmentCustodyFile;
@@ -120,14 +124,14 @@ export async function stageRunnerAttachments(
                 await sink.close();
                 const localSource = await sink.source();
                 const source: AttachmentsUploadFileSource = localSource.kind === 'web'
-                    ? { kind: 'web', file: new File([localSource.file], described.name, { type: described.mimeType ?? '' }) }
+                    ? { kind: 'web', file: new File([localSource.file], name, { type: mimeType ?? '' }) }
                     : localSource.kind === 'native'
-                        ? { kind: 'native', uri: localSource.uri, name: described.name, sizeBytes, mimeType: described.mimeType }
+                        ? { kind: 'native', uri: localSource.uri, name, sizeBytes, mimeType }
                         : (() => { throw new RunnerAttachmentStagingError('runner_attachment_unavailable'); })();
                 const reviewedFile = {
                     id: draft.id,
-                    name: described.name,
-                    mimeType: described.mimeType,
+                    name,
+                    mimeType,
                     sizeBytes,
                     sha256: hasher.digestManifestHash().slice('sha256:'.length),
                 } satisfies RunnerReviewedFileV1;

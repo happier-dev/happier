@@ -3,16 +3,19 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { formatProjectComputeAgentGuidanceV1 } from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
-import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigReadRequestV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
+import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import type { StoredCredentials } from '@/persistence';
+import { saveHttpHomeIdentityId, type StoredCredentials } from '@/persistence';
+import { addServerProfile } from '@/server/serverProfiles';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { createPlainProjectAccountRefRow } from '@/workspaces/projectAccountRows.testkit';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
 import { resolveSessionProjectComputeGuidance } from './resolveProjectComputeGuidance';
 import { createSessionProjectPromptStackPreparation } from './sessionProjectPromptStack';
@@ -32,6 +35,18 @@ function makePlainCredentials(token = 'test-plain-token'): StoredCredentials {
     encryption: null,
   } as unknown as StoredCredentials;
 }
+
+// Only the prompt contribution request crosses the daemon boundary in these cases.
+const daemonBridge: DaemonAgentRuntimeTurnContributionsBridge = {
+  resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+  resolveAgentComposition: async () => { throw new Error('Unexpected composition request'); },
+  resolveComposerReference: async () => { throw new Error('Unexpected reference request'); },
+  resolveComposerAttachment: async () => { throw new Error('Unexpected attachment request'); },
+  afterComposerAttachmentMessageAccepted: async () => { throw new Error('Unexpected attachment acceptance'); },
+  transformAgentContext: async () => { throw new Error('Unexpected context transform'); },
+  transformSessionInput: async () => { throw new Error('Unexpected input transform'); },
+  transformAgentRequest: async () => { throw new Error('Unexpected request transform'); },
+};
 
 afterEach(() => {
   withdrawActiveProjectAccountRowsSnapshot();
@@ -337,13 +352,7 @@ describe('project compute guidance coding prompt injection', () => {
         serverId: 'home-1',
         memoryRecallGuidanceEnabled: false,
         readNativeSessionId: () => null,
-        daemonBridge: {
-          resolvePrompt: async () => ({
-            promptAssetBlocks: [],
-            optionalPromptAssetsUnavailable: false,
-            toolPromptContributions: [],
-          }),
-        } as never,
+        daemonBridge,
       });
 
       const enabledPrompt = await makeResolver(true)();
@@ -354,6 +363,80 @@ describe('project compute guidance coding prompt injection', () => {
       expect(disabledPrompt).not.toContain('projects_script_run');
     } finally {
       await removeTempDir(dir);
+    }
+  });
+
+  it.each(['checkout root', 'subfolder'] as const)('uses the admitted Project for a Session in the %s', async location => {
+    const rootPath = await createTempDir('compute-guidance-checkout-');
+    try {
+      const subfolder = join(rootPath, 'package');
+      for (const [directory, name] of [[rootPath, 'root-check'], [subfolder, 'subfolder-check']]) {
+        await mkdir(join(directory, '.happier'), { recursive: true });
+        await writeFile(join(directory, '.happier', 'project.json'), JSON.stringify({
+          version: 1,
+          scripts: { [name]: { source: { kind: 'command', command: 'pnpm test' }, execution: 'portable' } },
+        }));
+      }
+      const suffix = location === 'subfolder' ? 'nested' : 'root';
+      const profileUrl = `https://compute-${suffix}.example.test`;
+      const profile = await addServerProfile({ name: `compute-${suffix}`, serverUrl: profileUrl, webappUrl: profileUrl });
+      const ref = {
+        serverId: `srv_compute_${suffix}`, id: 'checkout', machineId: 'laptop-1', rootPath,
+        projectKey: 'compute-project', createdAtMs: 1, label: null, lastOpenedAtMs: null,
+      };
+      await saveHttpHomeIdentityId({ serverId: profile.id, serverUrl: profileUrl, homeServerIdentityId: ref.serverId });
+      expect(profile.id).not.toBe(ref.serverId);
+      const address = { serverId: ref.serverId, refId: ref.id };
+      const rows = [createPlainProjectAccountRefRow(ref)];
+      const preferenceReads: unknown[] = [];
+
+      await withStubHttpServer(async (req, res) => {
+        let response: unknown;
+        if (req.url === '/v1/account/encryption') {
+          response = { mode: 'plain', updatedAt: 0 };
+        } else if (req.url === '/v1/account/encryption/currentness') {
+          response = createAccountEncryptionCurrentnessFixture();
+        } else if (req.url?.startsWith(PROJECT_ACCOUNT_ROWS_ROUTE_V1) || req.url === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (req.url === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
+            const requested = WorkspaceExecutionConfigReadRequestV1Schema.parse(body).address;
+            preferenceReads.push(requested);
+            response = requested.serverId === address.serverId && requested.refId === address.refId
+              ? { status: 'present', revision: 1, content: { t: 'plain', v: {
+                  enabled: true, destination: { kind: 'machine', machineId: 'project-worker' },
+                  unavailable: 'ask', allowAdHoc: true, scriptOverrides: {}, services: {},
+                } } }
+              : { status: 'absent' };
+          } else {
+            response = projectAccountRowsReadHttpResponse(rows, req.url, body).data;
+          }
+        } else {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(response));
+      }, async baseUrl => {
+        const directory = location === 'subfolder' ? subfolder : rootPath;
+        const prompt = await runWithServerHttpBaseUrl(baseUrl, () => createSessionPromptPlanResolver({
+          opts: { credentials: makePlainCredentials(`compute-${suffix}-token`) },
+          session: Object.assign(createApiSessionClientFixture(), {
+            sessionId: `project-session-${suffix}`,
+            getMetadataSnapshot: () => createTestMetadata({ path: directory, workspaceId: ref.id, projectId: ref.projectKey }),
+            getProjectKey: () => ref.projectKey,
+          }),
+          agentId: 'claude', machineId: ref.machineId, directory, serverId: profile.id,
+          memoryRecallGuidanceEnabled: false, readNativeSessionId: () => null,
+          daemonBridge,
+        })());
+        expect(prompt).toContain('"root-check"');
+        expect(prompt).not.toContain('"subfolder-check"');
+        expect(preferenceReads).toEqual([address]);
+        expect(prompt.match(/destination: project-worker/g)).toEqual(['destination: project-worker']);
+      });
+    } finally {
+      await removeTempDir(rootPath);
     }
   });
 

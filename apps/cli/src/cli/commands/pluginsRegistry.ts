@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 
+import { readFlagValue, readRepeatedFlagValues } from './shared/argvFlags';
+
 type RegistryCliService = Pick<ReturnType<typeof createNpmRegistryProfileService>, 'snapshot' | 'mutate'>;
 
 export type PluginsRegistryCommandDeps = Readonly<{
@@ -10,23 +12,6 @@ export type PluginsRegistryCommandDeps = Readonly<{
   promptSecret: (prompt: string) => Promise<string>;
   write: (value: unknown) => void | Promise<void>;
 }>;
-
-function readValue(args: readonly string[], flag: string): string | null {
-  const index = args.indexOf(flag);
-  const value = index >= 0 ? args[index + 1] : undefined;
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function readValues(args: readonly string[], flag: string): string[] {
-  const values: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    if (args[index] === flag && typeof args[index + 1] === 'string' && args[index + 1]!.trim()) {
-      values.push(args[index + 1]!.trim());
-      index += 1;
-    }
-  }
-  return values;
-}
 
 function positional(args: readonly string[], index: number): string | null {
   const value = args[index];
@@ -58,7 +43,7 @@ export async function handlePluginsRegistryCommand(
   if (action === 'add') {
     const origin = positional(args, 1);
     if (!origin) throw new Error('Registry add requires a registry address');
-    const profileId = readValue(args, '--id') ?? `registry_${randomUUID()}`;
+    const profileId = readFlagValue(args, '--id') ?? `registry_${randomUUID()}`;
     const result = requireSuccess(await deps.service.mutate({
       action: 'add',
       machineId: deps.machineId,
@@ -66,9 +51,9 @@ export async function handlePluginsRegistryCommand(
       mutationId,
       profileId,
       profile: {
-        displayName: readValue(args, '--name') ?? new URL(origin).hostname,
+        displayName: readFlagValue(args, '--name') ?? new URL(origin).hostname,
         origin,
-        scopes: readValues(args, '--scope'),
+        scopes: [...readRepeatedFlagValues(args, '--scope')],
         useAsDefault: args.includes('--default'),
         allowPrivateNetwork: false,
       },

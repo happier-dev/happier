@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 /** Not found and not shared read alike (the refusal never tells them apart); neither claims a history. */
@@ -11,6 +11,7 @@ export function ArtifactNotFound(props: Readonly<{
     ownPage: boolean;
     /** Says what was opened where that is known. */
     title?: string;
+    action?: SurfaceStateAction;
 }>): React.ReactElement {
     const router = useRouter();
     return <SurfaceStateCard
@@ -18,8 +19,8 @@ export function ArtifactNotFound(props: Readonly<{
         kind="empty"
         title={props.title ?? t('artifacts.notFound')}
         reason={t('artifacts.notFoundReason')}
-        action={props.ownPage
+        action={props.action ?? (props.ownPage
             ? { label: t('artifacts.backToArtifacts'), onPress: () => router.push('/artifacts' as never) }
-            : undefined}
+            : undefined)}
     />;
 }

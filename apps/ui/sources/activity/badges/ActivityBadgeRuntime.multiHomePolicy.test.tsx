@@ -33,7 +33,7 @@ const activeHome = vi.hoisted(() => ({ serverId: 'server-1' }));
  */
 const corpusReadiness = vi.hoisted(() => ({
     isDataReady: true,
-    coverageComplete: true,
+    everyHomeAnswered: true,
     homeServerIds: ['server-1', 'server-2'],
 }));
 
@@ -161,8 +161,16 @@ vi.mock('@/activity/source/activityPersonalSessionMembership', () => ({
     useActivityPersonalSessionMembership: () => ({
         // The canonical Activity Home set: every saved Home, regardless of which one is active.
         membershipByServerId: Object.fromEntries(corpusReadiness.homeServerIds.map((serverId) => [serverId, []])),
-        statesByServerId: {},
-        coverageComplete: corpusReadiness.coverageComplete,
+        // Every Home that answered still has older Sessions behind its first page.
+        statesByServerId: Object.fromEntries(corpusReadiness.homeServerIds.map((serverId, index) => {
+            const answered = corpusReadiness.everyHomeAnswered || index === 0;
+            return [serverId, {
+                requestedQueryKey: 'personal', appliedQueryKey: answered ? 'personal' : null,
+                appliedSourceKind: answered ? 'query' : null, phase: answered ? 'ready' : 'loading',
+                hasNext: answered, attentionHasNext: false,
+            }];
+        })),
+        coverageComplete: false,
     }),
 }));
 
@@ -192,7 +200,7 @@ describe('ActivityBadgeRuntime multi-Home policy identity', () => {
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
         activeHome.serverId = 'server-1';
         corpusReadiness.isDataReady = true;
-        corpusReadiness.coverageComplete = true;
+        corpusReadiness.everyHomeAnswered = true;
         corpusReadiness.homeServerIds = ['server-1', 'server-2'];
         await installBadgeHomeIdentities(['server-1', 'server-2']);
         await persistBadgeHomeAccountSettings('server-1', accountPolicyByServerId['server-1']);
@@ -237,7 +245,7 @@ describe('ActivityBadgeRuntime multi-Home policy identity', () => {
 
     it('leaves the OS badge alone while a second Home has not contributed its count yet', async () => {
         corpusReadiness.isDataReady = false;
-        corpusReadiness.coverageComplete = false;
+        corpusReadiness.everyHomeAnswered = false;
 
         const tree = await renderBadgeRuntime();
 
@@ -250,7 +258,7 @@ describe('ActivityBadgeRuntime multi-Home policy identity', () => {
 
     it('leaves the OS badge alone when the active Home is bootstrapped but another Home has not answered', async () => {
         corpusReadiness.isDataReady = true;
-        corpusReadiness.coverageComplete = false;
+        corpusReadiness.everyHomeAnswered = false;
 
         const tree = await renderBadgeRuntime();
 
@@ -263,7 +271,7 @@ describe('ActivityBadgeRuntime multi-Home policy identity', () => {
 
     it('still writes a warm count when the corpus is one Home', async () => {
         corpusReadiness.isDataReady = false;
-        corpusReadiness.coverageComplete = false;
+        corpusReadiness.everyHomeAnswered = false;
         corpusReadiness.homeServerIds = ['server-1'];
 
         const tree = await renderBadgeRuntime();

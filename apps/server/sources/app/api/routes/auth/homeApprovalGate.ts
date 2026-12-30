@@ -7,7 +7,7 @@ import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/h
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
+import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Fastify } from "../../types";
 import { isPairingPresentUserSignIn, requirePairingPresentUserSignIn, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
@@ -231,9 +231,6 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
             if (!isPairingPresentUserSignIn(request, approver?.signIn?.machineId, approver?.signIn?.machineDriveReach)) {
                 return 'present_user_required' as const;
             }
-            const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
-            if (!account) throw new InactiveAccountError();
-            assertAccountActive(account.status);
             const now = new Date();
             const transition = await tx.authPairingSession.updateMany({
                 where: {

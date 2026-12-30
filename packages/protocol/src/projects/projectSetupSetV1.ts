@@ -31,6 +31,11 @@ export type ProjectSetupSetInputV1 = z.infer<typeof ProjectSetupSetInputV1Schema
 export const ProjectSetupSetOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationActionViewV1Schema,
     revision: z.number().check(z.int(), z.nonnegative()), effectiveDefinition: ProjectEffectiveDefinitionV1Schema }),
+  z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationActionViewV1Schema,
+    revision: z.number().check(z.int(), z.nonnegative()), effectiveDefinition: z.null(),
+    compositionUnavailable: z.strictObject({
+      code: z.string().check(z.minLength(1)), failureCause: z.optional(ActionFailureCauseV1Schema),
+    }) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)),
     currentRevision: z.optional(ProjectAccountRowExpectedRevisionV1Schema), details: ActionExecuteFailureSchema.shape.details, failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
@@ -83,12 +88,13 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
   options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectSetupSetOutputV1> {
   options?.signal?.throwIfAborted();
   if (input.projectRef.serverId !== input.workspace.serverId) return { ok: false, errorCode: 'project_workspace_association_mismatch' };
-  const execute = async (actionId: ActionId, request: unknown) => {
-    const result = await deps.execute(actionId, request);
+  const unwrap = (result: ActionExecuteResult) => {
     if (!result.ok) throw Object.assign(new Error(result.errorCode), result, { code: result.errorCode });
     return result.result;
   };
-  let effectiveDefinition: z.infer<typeof ProjectEffectiveDefinitionV1Schema> | undefined;
+  const execute = async (actionId: ActionId, request: unknown) => unwrap(await deps.execute(actionId, request));
+  let composition: Omit<Extract<ProjectSetupSetOutputV1, { ok: true; effectiveDefinition: null }>, 'ok' | 'row' | 'revision'>
+    | { effectiveDefinition: z.infer<typeof ProjectEffectiveDefinitionV1Schema> } | undefined;
   try {
     const result = await deps.mutateOrganization({ ...input.projectRef, expectedRevision: input.expectedRevision,
       signal: options?.signal, mutate: async organization => {
@@ -115,11 +121,24 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
         } else if (input.intent.kind === 'detach') delete content.acceptedSharedSetup;
         else if (input.intent.setupOverrides === null) delete content.setupOverrides;
         else content.setupOverrides = input.intent.setupOverrides;
-        const inspection = ProjectDefinitionInspectOutputSchema.parse(await execute('projects.inspect', {
-          workspace: input.workspace, read: { kind: 'editor', target: 'repository' } }));
-        if (inspection.definition.document?.status === 'invalid') return fail('invalid_manifest');
-        effectiveDefinition = resolveProjectDefinitionV1({ repositoryManifest:
-          inspection.definition.document?.manifest ?? null, ...content });
+        const inspected = await deps.execute(PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1.inspect, {
+          workspace: input.workspace, read: { kind: 'editor', target: 'repository' } });
+        options?.signal?.throwIfAborted();
+        if (!inspected.ok && input.intent.kind !== 'accept' && inspected.errorCode !== 'cancelled') {
+          composition = { effectiveDefinition: null, compositionUnavailable: {
+            code: inspected.errorCode, ...(inspected.failureCause ? { failureCause: inspected.failureCause } : {}),
+          } };
+        } else {
+          const { definition } = ProjectDefinitionInspectOutputSchema.parse(unwrap(inspected));
+          if (definition.document?.status === 'invalid') {
+            if (input.intent.kind === 'accept') return fail('invalid_manifest');
+            composition = { effectiveDefinition: null, compositionUnavailable: { code: 'invalid_manifest' } };
+          } else {
+            composition = { effectiveDefinition: resolveProjectDefinitionV1({
+              repositoryManifest: definition.document?.manifest ?? null, ...content,
+            }) };
+          }
+        }
         // Equality belongs to the producer: unchanged refreshes create no detail or row write.
         // Saved content comes back in schema order, a publication in its own.
         if (createCanonicalJsonSigningInput(content) === createCanonicalJsonSigningInput(before)) return organization;
@@ -140,8 +159,8 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
       } });
     if (result.status === 'conflict') return { ok: false, errorCode: 'project_setup_conflict',
       currentRevision: result.revision < 0 ? 'absent' : result.revision };
-    if (!effectiveDefinition) return fail('project_setup_review_unavailable');
-    return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision, effectiveDefinition };
+    if (!composition) return fail('project_setup_review_unavailable');
+    return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision, ...composition };
   } catch (error) {
     options?.signal?.throwIfAborted();
     const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;

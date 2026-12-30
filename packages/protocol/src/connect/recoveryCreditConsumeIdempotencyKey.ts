@@ -14,6 +14,8 @@ export function buildRecoveryCreditConsumeIdempotencyKey(input: Readonly<{
     profileId: string;
     providerCreditId?: string | null;
     sourceSnapshotFetchedAtMs?: number | null;
+    /** Identifies a request that names neither a credit nor an observation. */
+    requestId?: string;
 }>): string {
     const providerCreditId = typeof input.providerCreditId === 'string' ? input.providerCreditId.trim() : '';
     const snapshotFetchedAtMs = typeof input.sourceSnapshotFetchedAtMs === 'number' && Number.isFinite(input.sourceSnapshotFetchedAtMs)
@@ -23,7 +25,9 @@ export function buildRecoveryCreditConsumeIdempotencyKey(input: Readonly<{
         ? snapshotFetchedAtMs === null
             ? `credit:${providerCreditId}`
             : `credit-observation:${JSON.stringify([providerCreditId, snapshotFetchedAtMs])}`
-        : `aggregate:${snapshotFetchedAtMs ?? 'unknown'}`;
+        : snapshotFetchedAtMs === null && input.requestId
+            ? `request:${input.requestId}`
+            : `aggregate:${snapshotFetchedAtMs ?? 'unknown'}`;
     const key = `connected-service-quota-recovery-credit:v1:${input.serviceId}:${input.profileId}:${selector}`;
     // This is the existing consume request's wire limit, not an inventory cap.
     return key.length <= 256

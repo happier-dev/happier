@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { getServerFeaturesSnapshot, probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import {
     adoptHomeProfile,
@@ -7,7 +11,9 @@ import {
     getActiveServerSnapshot,
     publishActiveServerRuntimeOrigin,
     releaseActiveServerRuntimeOrigin,
+    removeServerProfile,
     setActiveServerId,
+    type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resetServerReachabilitySupervisors, startServerReachabilitySupervisor, waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { acquireEligibleHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
@@ -27,8 +33,34 @@ afterEach(async () => {
     apiSocket.disconnect();
     await resetServerReachabilitySupervisors();
     resetRuntimeFetch();
+    resetServerFeaturesClientForTests();
     socketDialUrls.length = 0;
 });
+
+const sharedLoopbackUrl = 'http://127.0.0.1:3005';
+const remoteRuntimeOrigin = 'http://127.0.0.1:45103';
+const localIdentity = 'srv_publication_local';
+const remoteIdentity = 'srv_publication_ssh';
+
+async function seedHomesAtSharedLoopback() {
+    const local: ServerProfile = {
+        id: 'local-home', name: 'Local Home', serverUrl: sharedLoopbackUrl, canonicalServerUrl: sharedLoopbackUrl,
+        serverIdentityId: localIdentity, createdAt: 1, updatedAt: 1, lastUsedAt: 0,
+    };
+    const remote: ServerProfile = {
+        ...local, id: 'remote-home', name: 'SSH Home', serverIdentityId: remoteIdentity,
+        homeConnectionDescriptor: {
+            v: 1, canonicalServerUrl: sharedLoopbackUrl, homeServerIdentityId: remoteIdentity, revision: 1,
+            endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }],
+        },
+    };
+    await seedPersistedHomeProfilesForTests({ profiles: [local, remote], activeServerId: remote.id });
+    return { local, remote };
+}
+
+function replyForHome(serverIdentityId: string): Response {
+    return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+}
 
 describe('focused Home transport publication admission', () => {
     it.each([false, true])('does not inherit prior online readiness after unpublication (stale capture: %s)', async (staleCapture) => {
@@ -105,6 +137,132 @@ describe('focused Home transport publication admission', () => {
         expect(requests.some((url) => url.startsWith('https://ingress.example.test/'))).toBe(true);
         expect(requests.some((url) => url.startsWith(descriptor.canonicalServerUrl))).toBe(false);
         releaseActiveServerRuntimeOrigin({ target, leaseId: 'https-admitted' });
+    });
+
+    it.each([false, true])('only sends an SSH Home sign-in through its selected transport (local profile removed: %s)', async (removeLocal) => {
+        const { local, remote } = await seedHomesAtSharedLoopback();
+        if (removeLocal) await removeServerProfile(local.id);
+        const requests: { origin: string; authorization: string }[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const origin = new URL(String(input)).origin;
+            const authorization = new Headers(init?.headers).get('authorization');
+            if (authorization) requests.push({ origin, authorization });
+            return replyForHome(origin === remoteRuntimeOrigin ? remoteIdentity : localIdentity);
+        });
+        const direct = createServerFetchAtEndpoint({
+            endpointUrl: sharedLoopbackUrl, serverId: remote.id, credentials: { token: 'ssh-token' },
+        });
+        const outcome = await direct('/v1/account/profile', undefined, { retry: 'none' }).catch((error: unknown) => error);
+        expect(requests).toEqual([]);
+        expect(outcome).toMatchObject({ name: 'ServerScopedTransportUnavailableError' });
+
+        const target = captureActiveServerRuntimeTarget();
+        publishActiveServerRuntimeOrigin({ target, leaseId: 'shared-loopback-lease', carrier: 'iroh', runtimeOrigin: remoteRuntimeOrigin });
+        try {
+            const scoped = createServerFetchAtEndpoint({
+                endpointUrl: sharedLoopbackUrl, runtimeOrigin: remoteRuntimeOrigin, serverId: remote.id,
+                credentials: { token: 'ssh-token' },
+            });
+            await expect(scoped('/v1/account/profile', undefined, { retry: 'none' })).resolves.toMatchObject({ ok: true });
+            expect(requests).toEqual([{ origin: remoteRuntimeOrigin, authorization: 'Bearer ssh-token' }]);
+        } finally {
+            releaseActiveServerRuntimeOrigin({ target, leaseId: 'shared-loopback-lease' });
+        }
+    });
+
+    it.each(['focused', 'captured route', 'address only'] as const)('signs requests to the Home this app verified at its own loopback address (%s)', async (way) => {
+        const { local, remote } = await seedHomesAtSharedLoopback();
+        // The Home on this computer publishes Iroh for other devices, while an app opened here reaches it directly.
+        await removeServerProfile(local.id);
+        const authorizations: (string | null)[] = [];
+        setRuntimeFetch(async (_input, init) => {
+            authorizations.push(new Headers(init?.headers).get('authorization'));
+            return replyForHome(remoteIdentity);
+        });
+        const target = captureActiveServerRuntimeTarget();
+        publishActiveServerRuntimeOrigin({ target, leaseId: 'verified-loopback', carrier: 'https', runtimeOrigin: sharedLoopbackUrl });
+        // A captured route stays valid when this Home is no longer the focused one.
+        if (way === 'captured route') releaseActiveServerRuntimeOrigin({ target, leaseId: 'verified-loopback' });
+        try {
+            const request = way === 'focused' ? serverFetch : createServerFetchAtEndpoint({
+                endpointUrl: sharedLoopbackUrl, serverId: remote.id, credentials: { token: 'home-token' },
+                ...(way === 'captured route' ? { runtimeOrigin: sharedLoopbackUrl } : {}),
+            });
+            await expect(request('/v1/account/profile', way === 'focused' ? { headers: { Authorization: 'Bearer home-token' } } : undefined, {
+                retry: 'none', ...(way === 'focused' ? { includeAuth: false } : {}),
+            })).resolves.toMatchObject({ ok: true });
+            expect(authorizations.filter(Boolean)).toEqual(['Bearer home-token']);
+        } finally {
+            releaseActiveServerRuntimeOrigin({ target, leaseId: 'verified-loopback' });
+        }
+    });
+
+    it('does not fetch an unfocused SSH Home feature snapshot from the shared local address', async () => {
+        const { local, remote } = await seedHomesAtSharedLoopback();
+        await setActiveServerId(local.id);
+        const requests: string[] = [];
+        setRuntimeFetch(async (input) => {
+            requests.push(String(input));
+            return replyForHome(localIdentity);
+        });
+        await expect(getServerFeaturesSnapshot({ serverId: remote.id })).resolves.toMatchObject({ status: 'error' });
+        expect(requests).toEqual([]);
+    });
+
+    it.each([false, true])('keeps a direct loopback probe distinct from the focused SSH Home features (local profile removed: %s)', async (removeLocal) => {
+        const { local } = await seedHomesAtSharedLoopback();
+        if (removeLocal) await removeServerProfile(local.id);
+        const target = captureActiveServerRuntimeTarget();
+        publishActiveServerRuntimeOrigin({ target, leaseId: 'shared-loopback-features', carrier: 'iroh', runtimeOrigin: remoteRuntimeOrigin });
+        setRuntimeFetch(async (input) => replyForHome(
+            new URL(String(input)).origin === remoteRuntimeOrigin ? remoteIdentity : localIdentity,
+        ));
+        try {
+            await expect(getServerFeaturesSnapshot()).resolves.toMatchObject({ status: 'ready', serverIdentityId: remoteIdentity });
+            await expect(probeServerFeaturesAtUrl(sharedLoopbackUrl)).resolves.toMatchObject({
+                status: 'ready', serverIdentityId: localIdentity,
+            });
+        } finally {
+            releaseActiveServerRuntimeOrigin({ target, leaseId: 'shared-loopback-features' });
+        }
+    });
+
+    it('does not coalesce outstanding feature reads for different identities at a shared address', async () => {
+        const { local } = await seedHomesAtSharedLoopback();
+        const target = captureActiveServerRuntimeTarget();
+        publishActiveServerRuntimeOrigin({ target, leaseId: 'concurrent-loopback-features', carrier: 'iroh', runtimeOrigin: remoteRuntimeOrigin });
+        const remoteStarted = createDeferred<void>();
+        const remoteReply = createDeferred<Response>();
+        setRuntimeFetch(async (input) => {
+            if (new URL(String(input)).origin === remoteRuntimeOrigin) {
+                remoteStarted.resolve();
+                return await remoteReply.promise;
+            }
+            return replyForHome(localIdentity);
+        });
+        const first = getServerFeaturesSnapshot();
+        try {
+            await remoteStarted.promise;
+            await expect(getServerFeaturesSnapshot({ serverId: local.id, timeoutMs: 1000 }))
+                .resolves.toMatchObject({ status: 'ready', serverIdentityId: localIdentity });
+        } finally {
+            remoteReply.resolve(replyForHome(remoteIdentity));
+            await first;
+            releaseActiveServerRuntimeOrigin({ target, leaseId: 'concurrent-loopback-features' });
+        }
+        await expect(first).resolves.toMatchObject({ status: 'ready', serverIdentityId: remoteIdentity });
+    });
+
+    it('refuses a published SSH Home feature answer naming the local identity', async () => {
+        await seedHomesAtSharedLoopback();
+        const target = captureActiveServerRuntimeTarget();
+        publishActiveServerRuntimeOrigin({ target, leaseId: 'wrong-loopback-identity', carrier: 'iroh', runtimeOrigin: remoteRuntimeOrigin });
+        setRuntimeFetch(async () => replyForHome(localIdentity));
+        try {
+            await expect(getServerFeaturesSnapshot()).resolves.toMatchObject({ status: 'error', reason: 'identity_conflict' });
+        } finally {
+            releaseActiveServerRuntimeOrigin({ target, leaseId: 'wrong-loopback-identity' });
+        }
     });
 
     it('keeps explicit first-contact HTTPS requests independent from a focused Home awaiting publication', async () => {

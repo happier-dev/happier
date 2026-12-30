@@ -9,18 +9,21 @@ import { projectDeploymentNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1
 import { isDeploymentDomainAddActionIdV1, isDeploymentDomainRemoveActionIdV1, isDeploymentMembershipActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, type EnvironmentSecretLaunchAdmissionInputV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 
 export type DomainHttpPurpose = Readonly<{ kind: 'transition'; input: DeploymentDomainTransitionInputV1 }>
     | Readonly<{ kind: 'secret-facts'; input: EnvironmentSecretLaunchAdmissionInputV1;
         materialization: Extract<EnvironmentSecretLaunchAdmissionInputV1['materialization'], { kind: 'domain' }> }>
     | Readonly<{ kind: 'domain-content-read'; artifactId: string }>
+    | Readonly<{ kind: 'health-watcher-read' }>
     | Readonly<{ kind: 'prepared-content'; input: DeploymentDomainPreparedContentInputV1 }>
     | Readonly<{ kind: 'admission'; input: DeploymentDomainAddAdmissionInputV1 | DeploymentDomainRemoveAdmissionInputV1 }>;
 
 /** The installed controller may submit only the existing Domain owner's typed operations. */
 export function readExternalActionDeploymentDomainPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
-    effectActionId: string, proof: Readonly<{ method: string; path: string; body: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
+    effectActionId: string, proof: Readonly<{ method: string; path: string; body: unknown; machineHostFacts?: true; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
     readArtifactId: () => string | null,
 ): DomainHttpPurpose | null {
     // A reviewed Domain child is admitted only on an exact entry of its root's signed plan.
@@ -38,13 +41,26 @@ export function readExternalActionDeploymentDomainPurpose(binding: ExternalActio
         const artifactId = readArtifactId();
         if (artifactId !== null) return { kind: 'domain-content-read', artifactId };
     }
-    if ((!isDeploymentDomainChildActionIdV1(binding.actionId) || effectActionId !== binding.actionId) && !reviewedCreate && !teardownRemoval && !membershipAdd
-        || proof.method.toUpperCase() !== 'POST'
-        || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, proof.body)) return null;
+    if ((!isDeploymentDomainChildActionIdV1(binding.actionId) || effectActionId !== binding.actionId) && !reviewedCreate && !teardownRemoval && !membershipAdd) return null;
     const projection = reviewedCreate ? proof.reviewedChild?.deploymentNativeAdmission : binding.deploymentNativeAdmission;
     const admitted = isDeploymentDomainNativeAdmissionV1(projection) ? projection : null;
     if (admitted && admitted.actionId !== effectActionId || !admitted && !reviewedCreate && !teardownRemoval && !membershipAdd) return null;
     if (admitted?.certificateRenewal !== undefined) return null;
+    const method = proof.method.toUpperCase();
+    const healthEnrollment = admitted && isDeploymentDomainAddActionIdV1(effectActionId);
+    if (healthEnrollment && proof.machineHostFacts === true && method === 'GET' && proof.body === undefined) {
+        const match = /^\/v1\/machines\/([^/?#]+)$/.exec(proof.path);
+        if (!match) return null;
+        try {
+            const id = decodeURIComponent(match[1]);
+            if (encodeURIComponent(id) !== match[1]
+                || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, { id })) return null;
+        } catch { return null; }
+        return { kind: 'health-watcher-read' };
+    }
+    if (method !== 'POST' || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, proof.body)) return null;
+    if (healthEnrollment && proof.path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']
+        && sameStrictJsonValue(proof.body, { pluginIds: [HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1] })) return { kind: 'health-watcher-read' };
     const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
     if (isDeploymentDomainAddActionIdV1(effectActionId) && (admitted || membershipAdd) && secret.success
         && secret.data.materialization.kind === 'domain' && secret.data.materialization.use === undefined

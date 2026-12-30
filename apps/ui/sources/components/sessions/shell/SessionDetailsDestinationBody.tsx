@@ -5,6 +5,7 @@ import { useDestinationParams, useDestinationRouter, useDestinationFocus, useDes
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useActivePaneScope } from '@/components/appShell/panes/hooks/useActivePaneScope';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
@@ -77,17 +78,19 @@ export function SessionDetailsDestinationBody() {
         'SessionDetailsRoute.ensureSessionVisible',
         routeScope.hydrationOptions,
     );
+    const serverId = routeHydrationState.serverId ?? routeScope.serverId;
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
     const mobileExperience = useMobileWorkspaceExperienceState();
     // A phone presents Details as its Session cockpit's File scene, routed or hosted alike, so the File page
     // sits beside the cockpit's one Chat composer (phone Ask raises it over the page).
     const cockpitEnabled = mobileExperience.cockpitEnabled;
-    const { sidebarTabAvailable: terminalTabAvailable } = useSessionTerminalAvailability(routeScope.serverId);
+    const { sidebarTabAvailable: terminalTabAvailable } = useSessionTerminalAvailability(serverId);
     // A phone cockpit's Tabs surface lives on the Session route; only a link that names a page stays here.
     const redirectingToCockpit = useSessionCockpitLegacyLeafRedirect({
         leaf: 'details', sessionId, params, cockpitEnabled, terminalTabAvailable,
     });
-    const scopeId = createSessionPaneScopeId(sessionId, routeScope.serverId, instanceKey);
+    const scopeId = createSessionPaneScopeId(sessionId, serverId, instanceKey);
+    useActivePaneScope(scopeId, Boolean(sessionId && cockpitEnabled && sessionHydrated && !redirectingToCockpit));
     const pane = useAppPaneScope(scopeId, selectSessionDetailsPaneSlice);
     const detailsState = React.useMemo(
         () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
@@ -100,7 +103,7 @@ export function SessionDetailsDestinationBody() {
     }), [detailsState?.activeTabKey, detailsState?.groups, detailsState?.tabs]);
     const parsedRouteDetailsState = React.useMemo(() => parseSessionPaneUrlState(params), [params]);
     const routeDetailsState = parsedRouteDetailsState?.details ? { details: parsedRouteDetailsState.details } : null;
-    const sessionAddress = normalizeSessionAddress(routeScope.serverId, sessionId);
+    const sessionAddress = normalizeSessionAddress(serverId, sessionId);
     const destinationTab = React.useMemo(() => parsedRouteDetailsState?.details
         ? createSessionPaneDetailsTab(parsedRouteDetailsState.details, sessionAddress) : null,
     [parsedRouteDetailsState?.details, sessionAddress?.serverId, sessionAddress?.sessionId]);
@@ -111,12 +114,18 @@ export function SessionDetailsDestinationBody() {
         sourceSurface: typeof params.sourceSurface === 'string' ? params.sourceSurface : undefined,
     }), [params]);
     const selectedDetailsParams = React.useMemo<SessionDetailsRouteParamsShape>(() => {
-        const next = buildActiveDetailsRouteParams(detailsSelection.tabs, detailsSelection.activeKey, detailsState?.tabState);
+        // The phone presents the focused group, even when a restored sibling holds a matching file.
+        const next = cockpitEnabled && !detailsIsOpen ? {} : buildActiveDetailsRouteParams(
+            cockpitEnabled ? detailsState?.tabs ?? [] : detailsSelection.tabs,
+            cockpitEnabled ? detailsState?.activeTabKey ?? null : detailsSelection.activeKey,
+            detailsState?.tabState,
+        );
         return {
             ...next,
             sourceSurface: typeof params.sourceSurface === 'string' ? params.sourceSurface : undefined,
         };
-    }, [detailsSelection.activeKey, detailsSelection.tabs, detailsState?.tabState, params.sourceSurface]);
+    }, [cockpitEnabled, detailsIsOpen, detailsSelection.activeKey, detailsSelection.tabs,
+        detailsState?.activeTabKey, detailsState?.tabs, detailsState?.tabState, params.sourceSurface]);
     const routeDetailsSignature = React.useMemo(
         () => createDetailsRouteParamsSignature(routeDetailsParams),
         [routeDetailsParams],
@@ -127,10 +136,10 @@ export function SessionDetailsDestinationBody() {
     );
     const fallbackDetailsHref = React.useMemo(() => resolveSessionDetailsFallbackHref({
         sessionId,
-        serverId: routeScope.serverId,
+        serverId,
         sourceSurface: params.sourceSurface,
-        fallbackHref: resolveSessionRoutePathForSurface(sessionId, 'chat', { serverId: routeScope.serverId }),
-    }), [params.sourceSurface, routeScope, sessionId]);
+        fallbackHref: resolveSessionRoutePathForSurface(sessionId, 'chat', { serverId }),
+    }), [params.sourceSurface, serverId, sessionId]);
     const retireDetailsPresentation = React.useCallback((surface: SessionMobileSurface) => {
         pane.closeDetails();
         // Retire the pane before the returning Chat mounts its web URL writer.
@@ -141,25 +150,25 @@ export function SessionDetailsDestinationBody() {
         // its previous history entry need not be this Session.
         const returnSurface = normalizeSessionDetailsSourceSurface(params.sourceSurface) ?? 'chat';
         retireDetailsPresentation(returnSurface);
-        persistSessionSurface(sessionId, returnSurface, routeScope.serverId);
+        persistSessionSurface(sessionId, returnSurface, serverId);
         // The canonical Session route owner emits only registered Session hrefs.
         router.replace(fallbackDetailsHref as Href);
-    }, [fallbackDetailsHref, retireDetailsPresentation, params.sourceSurface, persistSessionSurface, routeScope.serverId, router, sessionId]);
+    }, [fallbackDetailsHref, retireDetailsPresentation, params.sourceSurface, persistSessionSurface, serverId, router, sessionId]);
     const openDestinationTab = React.useCallback((tab: DetailsTab) => {
         const selection = buildActiveDetailsRouteParams([tab], tab.key, undefined, scopeId);
         const query = new URLSearchParams();
-        if (routeScope.serverId) query.set('serverId', routeScope.serverId);
+        if (serverId) query.set('serverId', serverId);
         for (const [key, value] of Object.entries(selection)) {
             if (typeof value === 'string') query.set(key, value);
         }
         if (selection.details) router.push(`/session/${encodeURIComponent(sessionId)}/details?${query}`);
-    }, [routeScope.serverId, router, scopeId, sessionId]);
+    }, [serverId, router, scopeId, sessionId]);
 
     const writeSelectedDetailsParams = React.useCallback(() => {
         router.setParams(selectedDetailsParams);
     }, [router, selectedDetailsParams]);
     useFullscreenDetailsRouteParamSync({
-        resetKey: sessionId,
+        resetKey: scopeId,
         // A hosted desktop destination reads its own selection; a cockpit presents the pane's. Workspace
         // navigation owns a hosted destination's URL, so there the route is only applied.
         enabled: Boolean(sessionId) && (instanceKey === null || cockpitEnabled),
@@ -179,7 +188,7 @@ export function SessionDetailsDestinationBody() {
     });
 
     const { onRequestClose } = useFullscreenDetailsRouteController({
-        resetKey: sessionId,
+        resetKey: scopeId,
         enabled: Boolean(sessionId) && !cockpitEnabled && !instanceKey,
         isFocused,
         hydrated: sessionHydrated,
@@ -195,7 +204,7 @@ export function SessionDetailsDestinationBody() {
     usePersistSessionMobileSurface({
         sessionId,
         surface: cockpitEnabled ? 'tabs' : null,
-        serverId: routeScope.serverId,
+        serverId,
     });
 
     if (redirectingToCockpit) return null;
@@ -217,7 +226,7 @@ export function SessionDetailsDestinationBody() {
                         surface="tabs"
                         safeAreaPadding={false}
                         terminalTabAvailable={terminalTabAvailable}
-                        routeServerId={routeScope.serverId}
+                        routeServerId={serverId}
                         routeHydrationState={routeHydrationState}
                     />
                 ) : (
@@ -225,7 +234,7 @@ export function SessionDetailsDestinationBody() {
                             sessionId={sessionId}
                             scopeId={scopeId}
                             presentation="screen"
-                            routeServerId={routeHydrationState.serverId ?? routeScope.serverId}
+                            routeServerId={serverId}
                             onRequestClose={instanceKey ? returnToSession : onRequestClose}
                             {...(instanceKey ? { destinationTab, destinationActive: visible,
                                 onOpenDestinationTab: openDestinationTab } : {})}
@@ -234,7 +243,7 @@ export function SessionDetailsDestinationBody() {
             ) : (
                 <DestinationBodyLoading
                     holdLaunchCurtain={routeHydrationState.kind === 'loading'}
-                    routeServerId={routeHydrationState.serverId ?? routeScope.serverId}
+                    routeServerId={serverId}
                 />
             )}
         </SessionFullscreenPaneSafeAreaView>

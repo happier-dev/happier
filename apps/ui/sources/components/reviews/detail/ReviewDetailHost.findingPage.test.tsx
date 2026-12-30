@@ -7,8 +7,9 @@ import {
   deriveReviewCommentStructuralMutationV1,
   projectReviewCommentStructuralMutationV1,
 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { collectNodeText, standardCleanup } from '@/dev/testkit';
+import { collectNodeText, createDeferred, standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -19,7 +20,7 @@ import {
   buildReviewCommentFixture,
   storePlainReviewCommentFixture,
 } from '@/dev/testkit/fixtures/reviewComments';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 let width = 390;
 
@@ -73,8 +74,8 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
     focusThreadId={page === 'finding' ? root.id : undefined} />);
   try {
     if (page === 'overview') {
-      await vi.waitFor(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
-      await screen.pressByTestIdAsync('happier-list-selection-mode');
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:select-mode')).not.toBeNull());
+      await screen.pressByTestIdAsync('review-findings:select-mode');
       await screen.pressByTestIdAsync(`review-findings:select:${root.id}`);
     }
     const decision = page === 'finding' ? 'review-detail:decision:reject' : 'review-detail:bulk:reject';
@@ -121,9 +122,9 @@ it('offers to open a finding again on its page when a round found what the perso
   } finally { await screen.unmount(); }
 });
 
-it.each(['undecided', 'accept'] as const)('opens a finding with both saved suggestions and the person’s %s decision', async decision => {
+it.each(['undecided', 'accept', 'list', 'round', 'self', 'other-review'] as const)('opens a finding with both saved suggestions and the person’s %s decision', async decision => {
   const reviewId = `pushed-finding-review-${decision}`;
-  const first = buildReviewCommentFixture({
+  const first = { ...buildReviewCommentFixture({
     id: 'first-root',
     threadId: 'first-root',
     reviewId,
@@ -138,10 +139,13 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
       severity: 'blocker',
       category: 'correctness',
     },
-  });
+    dispositions: { 'agent:codex:check': 'suggest_ignore' },
+  }), dispositionNotes: { 'agent:codex:check': { reason: 'Already covered.', at: 1, by: { kind: 'agent' as const, agentId: 'codex', sessionId: 'check' } } } };
   const firstKey = 'workflow:workflow:executionRun:verify-1';
   const secondKey = 'workflow:workflow:executionRun:verify-2';
   const sessionKey = 'agent:open-code:verifier-session';
+  const latestKey = 'workflow:round-two:executionRun:verify-3';
+  const duplicateId = decision === 'self' ? 'opened-root' : first.id;
   const opened = { ...buildReviewCommentFixture({
     id: 'opened-root',
     threadId: 'opened-root',
@@ -149,7 +153,8 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
     accountId: 'alice',
     state: 'open',
     ...(decision === 'accept' ? { reviewTriageStatus: 'accept' } : {}),
-    dispositions: { [secondKey]: 'suggest_ignore', [firstKey]: 'suggest_fix', [sessionKey]: 'suggest_fix' },
+    dispositions: { [secondKey]: 'suggest_ignore', [firstKey]: 'suggest_fix', [sessionKey]: 'suggest_fix',
+      ...(decision === 'list' ? { [latestKey]: 'suggest_fix' } : {}) },
     roundOrdinal: 1,
     findingIdentity: 'b'.repeat(64),
     finding: {
@@ -159,23 +164,38 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
       severity: 'high',
       category: 'correctness',
     },
-  }), dispositionNotes: {
+  }), appearances: [1, 2].map(roundOrdinal => ({ roundOrdinal, runId: `run-${roundOrdinal}`, reviewerId: 'reviewer' })),
+    dispositionNotes: {
+    ...(decision === 'list' ? { [latestKey]: { by: { kind: 'workflow' as const, runId: 'round-two', executionRunId: 'verify-3' },
+      at: 5, reason: 'Still reproducible in round two.' } } : {}),
     [secondKey]: { by: { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'verify-2' }, at: 3, reason: 'Unreachable after the guard.' },
     [firstKey]: { by: { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'verify-1' }, at: 2, reason: 'Reproduced after opening Settings.' },
     [sessionKey]: { by: { kind: 'agent' as const, agentId: 'open-code', sessionId: 'verifier-session' }, at: 4, reason: 'Also reproduced in the Session.' },
-  } };
+  }, extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: {
+    [secondKey]: { at: 3, value: { kind: 'duplicate', commentId: duplicateId } },
+  } } };
   fixture = await createSessionFilesViewFixture({
     serverUrl: 'https://pushed-finding-review.test',
     request: async (url) => {
-      if (new URL(String(url)).pathname === '/v1/reviews/comments')
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/v1/reviews/get') return Response.json({
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison',
+          sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1,
+          finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 2, needsDecision: 2 } },
+        human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+          reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
+          requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } },
+        contentArtifact: projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture(artifact, 'alice')),
+      });
+      if (pathname === '/v1/reviews/comments')
         return Response.json({
-          items: [first, opened].map(storePlainReviewCommentFixture),
+          items: (decision === 'other-review' ? [opened] : [first, opened]).map(storePlainReviewCommentFixture),
           cursor: null,
         });
       return Response.json({}, { status: 404 });
     },
   });
-  const artifact: DecryptedArtifact = {
+  const artifact: Extract<DecryptedArtifact, { isDecrypted: true }> = {
     id: reviewId,
     sourceServerId: fixture.scope.serverId,
     title: 'Pushed finding',
@@ -196,6 +216,7 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
           ],
           runs: [],
         },
+        { ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: ['reviewer'], runs: [] },
       ],
     }),
     ownerAccountId: 'alice',
@@ -217,15 +238,43 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
       artifact={artifact}
       bodyState="ready"
       onRetry={() => {}}
-      focusThreadId="opened-root"
+      focusThreadId={decision === 'list' ? undefined : 'opened-root'}
+      roundOrdinal={decision === 'round' ? 2 : 1}
     />,
   );
   try {
+    if (decision === 'list') {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.checkerVerdict.fix')));
+      expect(screen.getTextContent()).not.toContain('Checkers differ');
+      await screen.pressByTestIdAsync('review-findings:filter:checker-ignore');
+      expect(screen.getTextContent()).toContain(first.finding!.title);
+      expect(screen.getTextContent()).not.toContain(opened.finding!.title);
+      await screen.pressByTestIdAsync('review-findings:select-mode');
+      await screen.pressByTestIdAsync(`review-findings:select:${first.id}`);
+      expect(screen.findHostByTestId('review-detail:bulk:reject')).not.toBeNull();
+      return;
+    }
     await vi.waitFor(() =>
       expect(
         screen.findHostByTestId('review-detail:finding-page'),
       ).not.toBeNull(),
     );
+    const duplicateLink = `review-finding:duplicate:${duplicateId}`;
+    if (decision === 'self' || decision === 'other-review') {
+      expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.checkerDuplicate'));
+      expect(screen.findHostByTestId(duplicateLink)).toBeNull();
+      return;
+    }
+    expect(screen.findHostByTestId(duplicateLink)).not.toBeNull();
+    if (decision === 'round') {
+      const { router } = await import('expo-router');
+      vi.mocked(router.push).mockClear();
+      await screen.pressByTestIdAsync(duplicateLink);
+      expect(router.push).toHaveBeenCalledExactlyOnceWith(
+        `/reviews/${reviewId}?thread=${first.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}&roundOrdinal=2`,
+      );
+      return;
+    }
     const header = screen.findByType(PageHeader);
     // The finding is the page's title; the Review's own title is not repeated over it.
     expect(header.props.title).toBe('Effect re-subscribes every `render`');
@@ -561,30 +610,110 @@ it('gives the phone finding page its own bottom: the decision bar folds the tab 
 });
 
 it('opens a finding on its own phone page at the Home its Review belongs to', async () => {
+  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { router } = await import('expo-router');
   const reviewId = 'phone-home-review';
   const root = buildReviewCommentFixture({ id: 'phone-home-root', threadId: 'phone-home-root', reviewId,
     accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: 'f'.repeat(64),
     finding: { id: 'phone-home-finding', title: 'Totals drop repeated values', summary: 'Sums a set', severity: 'high', category: 'correctness' } });
+  const later = { ...root, id: 'later-root', threadId: 'later-root', roundOrdinal: 2, findingIdentity: 'a'.repeat(64) };
   fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
-    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/comments') return Response.json({ items: [root, later].map(storePlainReviewCommentFixture), cursor: null });
+    if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null,
+      subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 4,
+      createdAt: 1, updatedAt: 4, counts: { total: 2, needsDecision: 2 } },
+      human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you',
+        needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: true } } });
+    if (path === `/v1/reviews/comments/${root.id}`) return Response.json({ comment: storePlainReviewCommentFixture(root) });
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Phone Home', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Phone Home' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
+      { ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
+    expect(screen.findByType(ReviewDetailView).props.selectedRound).toBe(2);
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectRound(1));
     await vi.waitFor(() => expect(screen.findHostByTestId(`review-finding:${root.id}`)).not.toBeNull());
     vi.mocked(router.push).mockClear();
-    await act(async () => { screen.findByType(ReviewFindingRow).props.onToggleExpanded(root.id); });
+    await act(async () => { screen.findAllByType(ReviewFindingRow).find(row => row.props.rowId === root.id)!.props.onToggleExpanded(root.id); });
     expect(router.push).toHaveBeenCalledExactlyOnceWith(
-      `/reviews/${reviewId}?thread=${root.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}`);
+      `/reviews/${reviewId}?thread=${root.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}&roundOrdinal=1`);
   } finally { await screen.unmount(); }
+  const link = String(vi.mocked(router.push).mock.calls[0]?.[0]);
+  const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
+  const params = new URL(link, 'https://link.test').searchParams;
+  router.setParams({ id: reviewId, ...Object.fromEntries(params) });
+  const opened = await fixture.render(<ReviewDetailRoute />);
+  try {
+    await vi.waitFor(() => expect(opened.findHostByTestId('review-detail:finding-page'), opened.getTextContent()).not.toBeNull());
+    expect(opened.getTextContent()).toContain(root.finding!.title);
+  } finally {
+    await opened.unmount();
+    router.setParams({ id: undefined, thread: undefined, serverId: undefined, roundOrdinal: undefined });
+  }
 });
+
+it('loads three cursor pages for 450 findings while applying a pushed revision', async () => {
+  const reviewId = 'progressive-findings';
+  const rows = Array.from({ length: 450 }, (_, index) => buildReviewCommentFixture({
+    id: `row-${index}`, accountId: 'alice', reviewId, roundOrdinal: 1, findingIdentity: index.toString(16).padStart(64, '0'),
+    finding: { id: `finding-${index}`, title: `Finding ${index}`, summary: 'A review finding',
+      severity: index === 449 ? 'high' : 'low', category: 'correctness' },
+  }));
+  const pages: (string | null)[] = [];
+  const third = createDeferred<void>();
+  let targeted = 0;
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname === '/v1/reviews/comments/row-0') {
+      targeted += 1;
+      return Response.json({ comment: storePlainReviewCommentFixture({ ...rows[0]!, serverRevision: 2, reviewTriageStatus: 'accept' }) });
+    }
+    if (pathname !== '/v1/reviews/comments') return Response.json({}, { status: 404 });
+    const cursor = searchParams.get('cursor');
+    pages.push(cursor);
+    const offset = Number(cursor ?? 0);
+    if (offset === 400) await third.promise;
+    return Response.json({ items: rows.slice(offset, offset + 200).map(storePlainReviewCommentFixture),
+      cursor: offset < 400 ? String(offset + 200) : null });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Progressive findings', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Progressive findings' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+  const { List } = await import('@happier-dev/plugin-ui/components');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const findTabs = () => screen.findAllByType(SegmentedTabBar)
+    .find(node => node.props.testIDPrefix === 'review-findings:filters')?.props.tabs;
+  try {
+    await vi.waitFor(() => expect(pages).toEqual([null, '200', '400']));
+    expect(findTabs()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'all' })]));
+    expect(findTabs().find((tab: { id: string }) => tab.id === 'all').count).toBeUndefined();
+    await act(async () => publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
+      artifactKinds: ['review.v1'], feedPageConsumed: true, reviewCommentChanges: [{ reviewId, commentId: 'row-0', serverRevision: 2, state: 'open' }] }));
+    await vi.waitFor(() => expect(targeted).toBe(1));
+    third.resolve();
+    await vi.waitFor(() => expect(findTabs()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'all', count: '450' }), expect.objectContaining({ id: 'accept', count: '1' }),
+    ])));
+    const list = screen.findAllByType(List).find(node =>
+      node.props.sections?.reduce((total: number, section: { data: unknown[] }) => total + section.data.length, 0) === 450);
+    expect(list?.props.sections[0].data[0]).toMatchObject({ rowId: 'row-449', severity: 'high' });
+    const store = list?.props.selection.multiple.store;
+    await act(async () => store.selectAllVisible());
+    expect(store.getSnapshot().selectedKeys.size).toBe(450);
+    expect(pages).toEqual([null, '200', '400']);
+  } finally { third.resolve(); await screen.unmount(); }
+}, 30_000);
 
 it.each([
   ['opens it on a phone', 390, 'found'],

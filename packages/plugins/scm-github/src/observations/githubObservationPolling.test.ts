@@ -116,8 +116,7 @@ describe('GitHub observation polling', () => {
   it('builds the separate repository issue-comments request in GitHub documented updated ascending order', () => {
     const url = new URL(createGithubRepositoryIssueCommentsUrl({
       apiBaseUrl: 'https://api.github.com',
-      owner: 'acme',
-      repository: 'widgets',
+      repositoryId: '77',
       cursor: {
         v: 1,
         updatedAtIso: '2026-08-10T12:00:00.000Z',
@@ -126,7 +125,7 @@ describe('GitHub observation polling', () => {
       },
     }));
 
-    expect(url.pathname).toBe('/repos/acme/widgets/issues/comments');
+    expect(url.pathname).toBe('/repositories/77/issues/comments');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       direction: 'asc',
       per_page: '100',

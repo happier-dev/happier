@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { PluginHostedWebFrame } from '@/components/plugins/hostedWeb/PluginHostedWebFrame';
 
@@ -18,7 +19,8 @@ export function HostedFrameHost(
     props: React.ComponentProps<typeof PluginHostedWebFrame>,
 ): React.ReactElement {
     return (
-        <React.Suspense fallback={null}>
+        // The first page of a visit waits for this part of the App; its place says so and never stands empty.
+        <React.Suspense fallback={<BrowserFrameLoading testID={props.testID} />}>
             <LazyPluginHostedWebFrame {...props} />
         </React.Suspense>
     );

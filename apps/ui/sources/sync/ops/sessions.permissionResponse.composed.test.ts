@@ -95,6 +95,31 @@ describe('permission response admission through real Home and Account owners', (
         expect(storage.getState().sessions[session.id]).toBe(before);
     });
 
+    it('reconciles a stale approval from Session state and leaves the next request open', async () => {
+        const { network, storage, home, session, sessionRespondToPermission } = await arrangePermission();
+        const { listPendingPermissionRequestsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+        const first = { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 100, turnId: 'turn-a' };
+        const second = { tool: 'Bash', arguments: { command: 'git status' }, createdAt: 300, turnId: 'turn-a' };
+        const stale = createSessionFixture({ ...session, agentStateVersion: 1, agentState: {
+            requests: { first, second },
+        } });
+        const current = createSessionFixture({ ...stale, agentStateVersion: 2, agentState: {
+            requests: { second }, completedRequests: { first: { ...first, completedAt: 200, status: 'approved' } },
+        } });
+        storage.getState().applySessions([stale]);
+        network.setHttpResponder(async (input) => new URL(String(input)).pathname === `/v2/sessions/${session.id}`
+            ? Response.json(createPlainSessionByIdResponseFixture(current)) : null);
+        network.setRpcResponder(async () => ({ ok: false, errorCode: 'permission_request_not_found', requestId: 'first' }));
+        const readPendingIds = () => listPendingPermissionRequestsFromSession(storage.getState().sessions[session.id]).map(request => request.id);
+        expect(readPendingIds()).toEqual(['first', 'second']);
+
+        await expect(sessionRespondToPermission(session.id, {
+            id: 'first', approved: true, turnId: 'turn-a',
+        }, { serverId: home.id })).rejects.toMatchObject({ rpcErrorCode: 'permission_request_not_found' });
+
+        expect(readPendingIds()).toEqual(['second']);
+    });
+
     it('preserves a newer same-ID turn after a delayed accepted deny', async () => {
         const { network, storage, home, session, sessionRespondToPermission } = await arrangePermission();
         const entered = createDeferred<void>();

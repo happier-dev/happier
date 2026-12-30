@@ -70,15 +70,3 @@ export type SystemdUnitStatus = Readonly<{
   fragmentPath: string | null;
   mainPid: number | null;
 }>;
-
-export type ScheduledTaskStatus = Readonly<{
-  taskName: string | null;
-  scheduledTaskState: string | null;
-  status: string | null;
-  enabled: boolean | null;
-  running: boolean | null;
-  lastRunTime: string | null;
-  nextRunTime: string | null;
-  lastResult: number | null;
-  taskToRun: string | null;
-}>;

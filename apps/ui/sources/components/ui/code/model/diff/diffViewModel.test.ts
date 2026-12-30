@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildDiffFileEntries, normalizeDiffFileInputs } from './diffViewModel';
+import { buildCommitDiffFileEntries, buildDiffFileEntries, normalizeDiffFileInputs } from './diffViewModel';
 
 describe('diffViewModel', () => {
+    it('preserves raw commit diff text and Git combined patches without file headers', () => {
+        const raw = 'commit abcdef\nhost-specific text preview\n';
+        const combined = 'commit abcdef\nCommitDate: Tue Dec 29 00:00:00 2026 +0000\n\ndiff --cc logo.png\n';
+        for (const unifiedDiff of [raw, combined]) {
+            expect(buildCommitDiffFileEntries(unifiedDiff)).toEqual([expect.objectContaining({ unifiedDiff })]);
+        }
+    });
+
     it('normalizes mixed input shapes into canonical diff inputs', () => {
         const normalized = normalizeDiffFileInputs({
             files: [
@@ -38,6 +46,19 @@ describe('diffViewModel', () => {
             added: 1,
             removed: 0,
         });
+    });
+
+    it.each([
+        { unifiedDiff: 'diff --git a/docs/release notes.md b/docs/release notes.md\n--- a/docs/release notes.md\n+++ b/docs/release notes.md\t\n@@ -1 +1 @@\n-old\n+new\n',
+            filePath: 'docs/release notes.md', kind: undefined, added: 1, removed: 1 },
+        { unifiedDiff: 'diff --git a/docs/old notes.md b/docs/new notes.md\nsimilarity index 100%\nrename from docs/old notes.md\nrename to docs/new notes.md\n',
+            filePath: 'docs/new notes.md', kind: 'renamed', added: 0, removed: 0 },
+        { unifiedDiff: '--- a/docs/removed notes.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n',
+            filePath: 'docs/removed notes.md', kind: 'deleted', added: 0, removed: 1 },
+        { unifiedDiff: 'diff --git "a/docs/notes\\told.md" "b/docs/notes\\told.md"\nold mode 100644\nnew mode 100755\n',
+            filePath: 'docs/notes\told.md', kind: undefined, added: 0, removed: 0 },
+    ])('uses the complete path $filePath', ({ unifiedDiff, ...entry }) => {
+        expect(buildDiffFileEntries([{ unifiedDiff }])[0]).toMatchObject(entry);
     });
 
     it('approximates net line growth and shrinkage for large text pairs', () => {

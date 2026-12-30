@@ -9,6 +9,8 @@ import * as records from '@/sync/domains/state/browserRecordStorage';
 import { createSessionDraftPersistenceStorage, discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { createSessionDraftRepository, flushSessionDraftLocally, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createRepositoryComposerDocumentOwner } from './repositoryComposerDocumentOwner';
+import { submitComposerSnapshot } from './composerSubmissionCoordinator';
+import { createDeferred } from '@/dev/testkit';
 
 const scope = { serverId: 'composer-conflict-home', accountId: 'composer-conflict-account' };
 const ref = { kind: 'session', sessionId: 'conflicted-send' } as const;
@@ -20,6 +22,77 @@ afterEach(async () => {
 });
 
 describe('accepted composer handoff with a browser draft conflict', () => {
+    it('can recover the same text and input identity when a page closes before Home accepts Send', async () => {
+        const transaction = createDeferred<void>();
+        const stored = new Map<string, string>();
+        const makeStorage = () => createSessionDraftPersistenceStorage({
+            legacy: { getAllKeys: () => [], getString: () => undefined, delete: () => {} },
+            records: {
+                list: async () => new Map(stored),
+                read: async (key) => stored.get(key),
+                updateMany: async (keys, update) => {
+                    await transaction.promise;
+                    const { values, result } = update(new Map(keys.map(key => [key, stored.get(key)])));
+                    for (const [key, value] of values) {
+                        if (value === undefined) stored.delete(key);
+                        else stored.set(key, value);
+                    }
+                    return result;
+                },
+            },
+        });
+        const cipher = {
+            seal: async (address: Parameters<typeof createSessionDraftPrivatePayloadV2>[0],
+                document: Parameters<typeof createSessionDraftPrivatePayloadV2>[1]) => ({
+                t: 'plain' as const, v: createSessionDraftPrivatePayloadV2(address, document),
+            }),
+            open: async () => null,
+        };
+        const repository = createSessionDraftRepository({ storage: makeStorage(), cipher, syncEnabled: false });
+        await repository.prepareLocalSessionDraftScope(scope);
+        const text = 'message after access was restored';
+        const localId = 'original-send';
+        repository.writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text } });
+        const currentness = repository.captureSessionDraftCurrentness({
+            scope, address: ref, fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments'],
+        });
+        let saved: Promise<void> | undefined;
+        const admit = vi.fn(async () => {
+            // Send has left before this device's storage answers.
+            transaction.resolve();
+            await saved;
+            const reopened = createSessionDraftRepository({ storage: makeStorage(), cipher, syncEnabled: false });
+            await reopened.prepareLocalSessionDraftScope(scope);
+            const abandoned = reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: ref });
+            expect(abandoned).toEqual([{ currentness, localId }]);
+            expect(reopened.restoreSubmittedComposerDraft({ scope, address: ref, currentness: abandoned[0]!.currentness })).toBe(true);
+            expect(reopened.getSessionComposerDraftSnapshot(scope, ref)?.composer.text.value).toBe(text);
+            return { status: 'rejected', reason: { type: 'rejected', errorCode: 'session_input_machine_binding_unavailable',
+                callerSurface: 'session_composer', destination: 'sessionAgent' } } as const;
+        });
+        const submission = submitComposerSnapshot({
+            snapshot: {
+                ref, revision: 1, text, references: [], attachments: [], layout: 'wrap',
+                capabilities: { text: true, references: true, attachments: true, submit: true },
+                state: { focused: true, editable: true, submittable: true, submitting: false, running: false },
+            },
+            route: { kind: 'session', ref, admit },
+            submitted: {
+                hold: () => {
+                    repository.holdSubmittedComposerDraft({ scope, address: ref, currentness, localId });
+                    saved = repository.flushSessionDraftLocally({ scope, address: ref });
+                },
+                restore: () => { repository.restoreSubmittedComposerDraft({ scope, address: ref, currentness }); },
+            },
+            clearAcceptedSnapshot: () => false,
+        });
+        await expect(submission).resolves.toMatchObject({
+            status: 'rejected', reason: { errorCode: 'session_input_machine_binding_unavailable' },
+        });
+        expect(admit).toHaveBeenCalledOnce();
+        expect(repository.getSessionComposerDraftSnapshot(scope, ref)?.composer.text.value).toBe(text);
+    });
+
     it('settles accepted text without leaking the failed draft flush or discarding the other tab', async () => {
         await prepareSessionDraftPersistenceStorage();
         const owner = createRepositoryComposerDocumentOwner({ scope, ref });

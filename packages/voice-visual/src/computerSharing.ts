@@ -43,11 +43,22 @@ export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 
     return document.crop ? 'crop' : null;
 }
 
+/** A person's drawing holds an automatic view. Crop and covers hold even an explicit look. */
+export function shouldReuseComputerPicture(document: ImageMarksDocumentV1, automatic: boolean): boolean {
+    return !!readComputerPictureConcealment(document) || (automatic && document.marks.length > 0);
+}
+
+/** A picture nobody has marked yet. */
+export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): PictureMarks & { picture: Picture } {
+    return { picture, person: { v: 1, image: picture.image, marks: [] }, voice: { v: 1, image: picture.image, marks: [] } };
+}
+
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
-export function createVoicePictureMarks(selectionSignal: AbortSignal) {
-    let current: PictureMarks | null = null;
+export function createVoicePictureMarks<Picture extends HeldPicture = HeldPicture>(selectionSignal: AbortSignal) {
+    type Current = PictureMarks & { picture: Picture };
+    let current: Current | null = null;
     const listeners = new Set<() => void>();
-    const publish = (next: PictureMarks | null) => {
+    const publish = (next: Current | null) => {
         if (next === current) return;
         current = next;
         for (const listener of listeners) listener();
@@ -55,20 +66,20 @@ export function createVoicePictureMarks(selectionSignal: AbortSignal) {
     selectionSignal.addEventListener('abort', () => publish(null), { once: true });
 
     return {
-        present(picture: HeldPicture | null) {
-            if (selectionSignal.aborted || (picture && current?.picture.id === picture.id)) return;
-            publish(picture && {
-                picture,
-                person: { v: 1, image: picture.image, marks: [] },
-                voice: { v: 1, image: picture.image, marks: [] },
-            });
+        present(picture: Picture | null) {
+            if (selectionSignal.aborted) return;
+            if (picture && current?.picture.id === picture.id) {
+                if (picture.chosen && !current.picture.chosen) publish({ ...current, picture });
+                return;
+            }
+            publish(picture && unmarkedPicture(picture));
         },
         read: () => current,
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        update(picture: HeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean {
+        update(picture: Picture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean {
             if (current?.picture.id !== picture.id) return false;
             if (current[author].marks !== marks) publish({ ...current, [author]: { ...current[author], marks } });
             return true;
@@ -77,7 +88,10 @@ export function createVoicePictureMarks(selectionSignal: AbortSignal) {
 }
 
 export function executeComputerAnnotation(
-    marks: ReturnType<typeof createVoicePictureMarks> | undefined, request: MediaAnnotationActionRequestV1,
+    marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> & Readonly<{
+        /** What Voice drew on the picture before this one, while the person still sees it. */
+        readEarlier?(): PictureMarks | null;
+    }> | undefined, request: MediaAnnotationActionRequestV1,
 ): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
     const current = marks?.read();
     if (!current || request.input.target.kind !== 'capture' || request.input.target.captureRef !== current.picture.id) {
@@ -92,12 +106,34 @@ export function executeComputerAnnotation(
             image, hasBlur: hasBlur(current.person) };
     }
     // Voice counts in thousandths of the picture, here as in its clicks.
-    const next = applyImageMarksOperations(current.voice, request.input.reset ? [{ kind: 'reset' }]
-        : request.input.operations!.map(operation => 'mark' in operation
-            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, current.picture.image) } : operation));
-    if (next.crop) return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
-    marks?.update(current.picture, 'voice', next.marks);
-    return { status: request.input.reset ? 'reverted' : 'replaced' };
+    const { image } = current.picture;
+    const unavailable = { status: 'unavailable', reason: 'annotation.targetUnavailable' } as const;
+    if (request.input.reset) {
+        return marks?.update(current.picture, 'voice', []) ? { status: 'reverted' } : unavailable;
+    }
+    const earlier = marks?.readEarlier?.();
+    const operations = request.input.operations!;
+    // An edit to existing marks continues the earlier drawing. A new drawing starts on the clean picture.
+    const continues = earlier && operations.some(operation =>
+        operation.kind === 'mark.update' || operation.kind === 'mark.remove' || operation.kind === 'mark.reorder');
+    const picture = continues && operations.every(operation => operation.kind === 'mark.reorder') ? earlier.picture : current.picture;
+    const drawn = continues ? {
+        ...earlier.voice, image: picture.image,
+        marks: picture === earlier.picture ? earlier.voice.marks
+            : earlier.voice.marks.map(mark => resizeImageMark(mark, earlier.picture.image, image)),
+    } : current.voice;
+    let next = drawn;
+    for (const operation of operations) {
+        const id = operation.kind === 'mark.update' ? operation.mark.id
+            : operation.kind === 'mark.remove' || operation.kind === 'mark.reorder' ? operation.id : undefined;
+        if (id !== undefined && !next.marks.some(mark => mark.id === id)) return unavailable;
+        next = applyImageMarksOperations(next, ['mark' in operation
+            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, picture.image) } : operation]);
+    }
+    if (next.crop) return unavailable;
+    if (next !== drawn && JSON.stringify(next.marks) !== JSON.stringify(drawn.marks)
+        && !marks?.update(picture, 'voice', next.marks)) return unavailable;
+    return { status: 'replaced' };
 }
 
 export function recordComputerPicturePoint(
@@ -117,7 +153,9 @@ export function computerCaptureReceipt(captureId: string, geometry: ComputerCapt
 }
 
 /** Install ephemeral pixels in the mounted viewer and return only the picture address and geometry. */
-export function presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult {
+export function presentComputerCapture(
+    selection: VoiceVisualComputerBinding, answer: ActionExecuteResult, chosen = true,
+): ActionExecuteResult {
     if (!answer.ok) return answer;
     if (selection.signal.aborted) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
     if (ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success) return answer;
@@ -130,6 +168,6 @@ export function presentComputerCapture(selection: VoiceVisualComputerBinding, an
     }
     const { frame, captureId, geometry } = capture.data;
     selection.marks.present({ id: captureId, geometry, image: { width: geometry.captureWidth, height: geometry.captureHeight, scale: 1 },
-        uri: `data:${frame.mimeType};base64,${frame.base64}` });
+        uri: `data:${frame.mimeType};base64,${frame.base64}`, ...(chosen ? { chosen: true } : {}) });
     return { ...answer, result: computerCaptureReceipt(captureId, geometry) };
 }

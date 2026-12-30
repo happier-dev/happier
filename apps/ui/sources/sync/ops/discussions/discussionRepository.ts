@@ -1,3 +1,5 @@
+import { matchesDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type {
     SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type {
@@ -15,15 +17,15 @@ import type {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     clearObservedDiscussionDraft, flushSessionDraft, getSessionDraftSnapshot, saveSessionDraftsForSend,
-    setDiscussionDraftReconnect, type SessionDraftCurrentness,
+    releaseDiscussionDraftSubmission, setDiscussionDraftReconnect, type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import type { createDiscussionClient, DiscussionClientFailure, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
+import { readInviterCrewSessionId, type createDiscussionClient, type DiscussionClientFailure, type DiscussionClientOutcome, type DiscussionMutationKeyContext, type DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import { DISCUSSION_HOME_REQUEST_INTERRUPTED } from '@/sync/api/discussions/discussionHttp';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionCreateInputV1 } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
 import { DISCUSSION_NOT_TRACKED_CODE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -35,6 +37,8 @@ import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepar
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, type DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { discussionAskedReplies, isOwnDiscussionPost, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings' | 'mutateReaction'> & {
@@ -45,12 +49,15 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; expectedItemEncryptionMode?: DiscussionCreateInputV1['expectedItemEncryptionMode']; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
+    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext, recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome>;
     rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     readState(discussionId: string, lastReadSeq: number, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionReadStateResultV1>>;
 }>;
+
+type DiscussionRepositoryAccessResult<K extends keyof DiscussionRepositoryClient> =
+    Promise<Awaited<ReturnType<DiscussionRepositoryClient[K]>> | DiscussionClientFailure>;
 
 export type DiscussionRepositoryStatus = 'idle' | 'loading' | 'ready' | 'offline' | 'locked' | 'error' | 'revoked';
 export type DiscussionMutationStatus = 'sending' | 'checking' | 'outcome_unknown' | 'approval_pending' | 'failed' | 'observed_success';
@@ -68,7 +75,13 @@ export type DiscussionDraftSubmission = Readonly<{
     keepComposerOnReconnect?: true;
 }>;
 
-type CreateIntent = Readonly<{
+type AttachmentIntent = Readonly<{
+    /** Sources and tray settlement live with the in-memory attempt, never in the persisted snapshot. */
+    attachmentSources?: readonly PreparedAttachmentSource[];
+    settleAttachments?: (status: DiscussionMutationStatus, errorCode?: string) => void;
+}>;
+
+type CreateIntent = AttachmentIntent & Readonly<{
     kind: 'create';
     creationLocalId: string;
     messageLocalId: string;
@@ -81,20 +94,20 @@ type CreateIntent = Readonly<{
     participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][];
     replyTarget?: DiscussionReplyTargetV1;
     draftSubmission: DiscussionDraftSubmission;
-    /** Process-local capture only; mutation snapshots persist immutable content descriptors. */
-    attachmentSources?: readonly PreparedAttachmentSource[];
 }>;
 
-type PostIntent = Readonly<{
+type PostIntent = AttachmentIntent & Readonly<{
     kind: 'post';
+    onDefaultResponderUnavailable?(localId: string, waitingSlotId?: string): void;
     discussionId: string;
     localId: string;
+    /** Null marks a definite refusal that needs a fresh review. */
+    reviewedAudience?: string | null;
     content: DiscussionMessageContentV1;
     mentionedAccountIds?: readonly string[];
     mentionedSessionIds?: readonly string[];
     replyTarget?: DiscussionReplyTargetV1;
     draftSubmission: DiscussionDraftSubmission;
-    attachmentSources?: readonly PreparedAttachmentSource[];
 }>;
 
 type MutationIntent = CreateIntent | PostIntent;
@@ -108,7 +121,7 @@ function isInterruptedDiscussionRequest(cause: ActionFailureCauseV1 | undefined)
 }
 
 function isDiscussionHomeOffline(code: string | undefined): boolean {
-    return code === 'endpoint_offline' || code === 'server_unreachable';
+    return code === 'endpoint_offline' || code === 'server_unreachable' || code === 'transport_unavailable';
 }
 
 function waitsForDiscussionReconnect(mutation: DiscussionRepositoryMutation | undefined): boolean {
@@ -158,21 +171,25 @@ export const MY_WORK_DISCUSSION_LIST_SCOPE = Object.freeze({ scope: 'myWork' } a
 type DocListAnchor = Readonly<{ anchorDocArtifactId: string }>;
 /** The Discussions that hold what guests wrote through one Artifact's public links; only the links' owner has any. */
 type PublicReviewListAnchor = Readonly<{ publicReviewArtifactId: string }>;
-export type DiscussionListScope = string | DocListAnchor | PublicReviewListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
+type TaskListAnchor = Readonly<{ anchorTask: TriageEntryRefV1 }>;
+export type DiscussionListScope = string | TaskListAnchor | DocListAnchor | PublicReviewListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
 type ListAnchor = DiscussionListScope;
+const isTaskListAnchor = (anchor?: ListAnchor): anchor is TaskListAnchor => typeof anchor === 'object' && 'anchorTask' in anchor;
 const isDocListAnchor = (anchor?: ListAnchor): anchor is DocListAnchor => typeof anchor === 'object' && 'anchorDocArtifactId' in anchor;
 const isPublicReviewListAnchor = (anchor?: ListAnchor): anchor is PublicReviewListAnchor => typeof anchor === 'object' && 'publicReviewArtifactId' in anchor;
 const isMyWorkListScope = (anchor?: ListAnchor): anchor is typeof MY_WORK_DISCUSSION_LIST_SCOPE => typeof anchor === 'object' && 'scope' in anchor;
 const listAnchorKey = (anchor: ListAnchor) => JSON.stringify(typeof anchor === 'string' ? ['session', anchor]
+    : isTaskListAnchor(anchor) ? ['task', anchor.anchorTask.source.pluginId, anchor.anchorTask.source.localId, anchor.anchorTask.kindId, anchor.anchorTask.entryId, anchor.anchorTask.collisionScope ?? null]
     : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId]
         : isPublicReviewListAnchor(anchor) ? ['publicReview', anchor.publicReviewArtifactId] : isMyWorkListScope(anchor) ? ['myWork'] : ['itemComments']);
-function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'publicReviewArtifactId' | 'anchorKinds' | 'scope'> {
+function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorTask' | 'anchorSessionId' | 'anchorDocArtifactId' | 'publicReviewArtifactId' | 'anchorKinds' | 'scope'> {
     if (anchor === undefined) return {};
     if (typeof anchor === 'string') return { anchorSessionId: anchor };
-    if (isDocListAnchor(anchor) || isPublicReviewListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
+    if (isTaskListAnchor(anchor) || isDocListAnchor(anchor) || isPublicReviewListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
     return { anchorKinds: [...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1] };
 }
-function matchesListAnchor(row: DiscussionOpenedSummaryV1, anchor?: ListAnchor): boolean {
+function matchesListAnchor(row: DiscussionOpenedSummaryV1, accountId: string, anchor?: ListAnchor): boolean {
+    if (isTaskListAnchor(anchor)) return matchesDiscussionTaskAnchorV1(row.anchor, anchor.anchorTask, accountId);
     if (typeof anchor === 'string') return row.anchor?.kind === 'session' && row.anchor.sessionId === anchor;
     if (isDocListAnchor(anchor)) return row.anchor?.kind === 'doc' && row.anchor.doc.ref.artifactId === anchor.anchorDocArtifactId && row.archivedAt === null;
     if (isPublicReviewListAnchor(anchor)) return row.publicReviewLinkV1?.artifactId === anchor.publicReviewArtifactId;
@@ -226,6 +243,8 @@ export type DiscussionRepositoryThreadSnapshot = Readonly<{
     errorCode: string | null;
     /** The Team whose sign-in alone withholds this thread (`team_authentication_required`). */
     signInTeamId?: string;
+    /** Set with a refusal: this device had shown the Discussion, so its loss may be named. */
+    hadContent?: true;
     incomplete: boolean;
 }>;
 
@@ -250,7 +269,7 @@ export type DiscussionRepositorySnapshot = DiscussionRepositoryCollectionSnapsho
 }>;
 
 export type DiscussionRepositoryAttentionSnapshot = Readonly<{
-    discussions: DiscussionAttentionResultV1['discussions'];
+    discussions: readonly DiscussionRepositoryAttentionEntry[];
     nextCursor: string | null;
     status: DiscussionRepositoryStatus;
     errorCode: string | null;
@@ -320,7 +339,10 @@ function reconcileAttentionFacts<T>(previous: T | undefined, incoming: T): T {
     return unchanged ? previous : (Array.isArray(incoming) ? values.map(([, value]) => value) : Object.fromEntries(values)) as T;
 }
 
-type AttentionEntry = DiscussionAttentionResultV1['discussions'][number];
+export type DiscussionRepositoryAttentionEntry = DiscussionAttentionResultV1['discussions'][number] & Readonly<{
+    answeredAskedRequestIds?: readonly string[];
+}>;
+type AttentionEntry = DiscussionRepositoryAttentionEntry;
 
 function reconcileAttentionEntry(previous: AttentionEntry | undefined, incoming: AttentionEntry): AttentionEntry {
     if (!previous || previous === incoming) return incoming;
@@ -344,12 +366,14 @@ function hasUnreadableSummaryContent(rows: readonly DiscussionOpenedSummaryV1[])
 export function mergeDiscussionMessages(
     previous: readonly DiscussionOpenedMessageV1[],
     incoming: readonly DiscussionOpenedMessageV1[],
+    reconcileRead?: (current: DiscussionOpenedMessageV1 | undefined, row: DiscussionOpenedMessageV1) => DiscussionOpenedMessageV1,
 ): readonly DiscussionOpenedMessageV1[] {
     if (incoming.length === 0) return previous;
     const byId = new Map(previous.map((row) => [row.id, row]));
     let changed = false;
-    for (const row of incoming) {
-        const current = byId.get(row.id);
+    for (const incomingRow of incoming) {
+        const current = byId.get(incomingRow.id);
+        const row = reconcileRead ? reconcileRead(current, incomingRow) : incomingRow;
         const decision = current?.docEditProposalDispositionV1;
         // Decisions close once. A response captured before that commit cannot
         // reopen the proposal or restore content hidden by the settled projection.
@@ -363,9 +387,21 @@ export function mergeDiscussionMessages(
                 !retainedRemovals.some(retained => retained.blobId === removal.blobId));
             reconciled = { ...reconciled, removedAttachments: newRemovals?.length ? [...retainedRemovals, ...newRemovals] : retainedRemovals };
         }
+        if (current) {
+            const reactions = reconciled.content !== null
+                ? !reconcileRead && reconciled.reactions === undefined
+                    ? current.reactions
+                    : retainDeep(current.reactions, reconciled.reactions)
+                : reconciled.reactions;
+            if (reactions !== reconciled.reactions) reconciled = { ...reconciled, reactions };
+        }
         // Overlapping history pages can repeat immutable messages, and their
         // mutable admission/disposition projection can change without a new seq.
-        const retained = current && (current === reconciled || JSON.stringify(current) === JSON.stringify(reconciled)) ? current : reconciled;
+        // Use the canonical reference to carry the read order across partial row updates.
+        const retained = current
+            ? current === reconciled || JSON.stringify(current) === JSON.stringify(reconciled)
+                ? current : { ...reconciled, messageRef: current.messageRef }
+            : reconciled;
         if (retained !== current) { byId.set(row.id, retained); changed = true; }
     }
     return changed ? [...byId.values()].sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id)) : previous;
@@ -460,10 +496,36 @@ export function createDiscussionRepository(options: Readonly<{
 }>) {
     const findOwnMessage = (messages: readonly DiscussionOpenedMessageV1[], localId: string) => messages.find(row =>
         row.localId === localId && row.authorAccountId === options.scope.accountId);
-    const canRetryDelivery = (message: DiscussionOpenedMessageV1 | undefined): message is DiscussionOpenedMessageV1
+    const canReplayDelivery = (message: DiscussionOpenedMessageV1 | undefined): message is DiscussionOpenedMessageV1
         & Readonly<{ localId: string; content: DiscussionMessageContentV1 }> => Boolean(message?.localId && message.content
             && message.producerV1 === null && message.authorAccountId === options.scope.accountId);
     const listeners = new Set<() => void>();
+    let reactionOrder = 0;
+    const messageObservations = new WeakMap<DiscussionOpenedMessageV1['messageRef'], { order: number; writeStart?: number }>();
+    const captureReactionRead = (discussionId: string, signal?: AbortSignal) => {
+        const order = ++reactionOrder;
+        const conflicts: DiscussionOpenedMessageV1[] = [];
+        return {
+            merge: (current: readonly DiscussionOpenedMessageV1[], incoming: readonly DiscussionOpenedMessageV1[]) =>
+                mergeDiscussionMessages(current, incoming, (retained, row) => {
+                    // An unopened row cannot establish that the reaction set is empty.
+                    if (row.content === null) return row;
+                    const ref = retained?.messageRef ?? row.messageRef;
+                    const observation = messageObservations.get(ref);
+                    if (retained && observation && observation.order > order) {
+                        if (observation.writeStart === undefined) return retained;
+                        if (observation.writeStart < order
+                            && retainDeep(retained.reactions, row.reactions) !== retained.reactions) conflicts.push(retained);
+                        return { ...row, reactions: retained.reactions };
+                    }
+                    messageObservations.set(ref, { order });
+                    return row;
+                }),
+            // When the read and a save could have snapshotted in either order,
+            // reuse the exact batch to settle the affected rows after both answers.
+            reconcile: () => conflicts.length > 0 ? readRetainedMessageBatch(discussionId, conflicts, signal) : undefined,
+        };
+    };
     const listPages: Record<'active' | 'archived', ListPage[]> = { active: [], archived: [] };
     const anchorPages = new Map<string, { anchor: ListAnchor; pages: Record<'active' | 'archived', ListPage[]> }>();
     const retainedAnchors = () => [...anchorPages.values()].map(entry => entry.anchor);
@@ -493,6 +555,8 @@ export function createDiscussionRepository(options: Readonly<{
     let attentionPages: DiscussionAttentionResultV1[] = [];
     let accessLossEpoch = 0;
     const resourceEpochs = new Map<string, number>();
+    // When sighting stops at a request, a reply can resume the same read without treating its own post as a sighting.
+    const visibleReadBeyondAsk = new Map<string, number>();
     const captureOperation = (discussionId?: string) => ({ home: accessLossEpoch, discussionId,
         resource: discussionId === undefined ? 0 : resourceEpochs.get(discussionId) ?? 0 });
     const isCurrentOperation = (operation: ReturnType<typeof captureOperation>) => operation.home === accessLossEpoch
@@ -509,7 +573,7 @@ export function createDiscussionRepository(options: Readonly<{
 
     const observedDocs = new Map<string, { members: Set<string>; listeners: Set<() => void> }>();
     const pendingDocNotifications = new Set<() => void>();
-    const getDocListSnapshot = (artifactId: string) => getListSnapshot({ anchorDocArtifactId: artifactId }).lists.active;
+    const getDocListSnapshot = (artifactId: string): DiscussionRepositoryListSnapshot => getListSnapshot({ anchorDocArtifactId: artifactId }).lists.active;
     const notifyDocList = (artifactId: string, previous: DiscussionRepositoryListSnapshot) => {
         const observed = observedDocs.get(artifactId);
         if (!observed) return;
@@ -578,6 +642,7 @@ export function createDiscussionRepository(options: Readonly<{
     };
     const purgeAccessLost = (errorCode: string) => {
         accessLossEpoch += 1;
+        visibleReadBeyondAsk.clear();
         listInFlight.clear();
         summaryInFlight.clear();
         attentionPages = [];
@@ -620,6 +685,18 @@ export function createDiscussionRepository(options: Readonly<{
             && previous.errorCode === value.errorCode && previous.incomplete === value.incomplete) return;
         updateCollection({ ...current, lists: { ...current.lists, [state]: value } }, anchorSessionId);
     };
+    const withAnsweredAskedRequests = (entry: AttentionEntry, messages: readonly DiscussionOpenedMessageV1[]): AttentionEntry => {
+        if (messages.length === 0 && !entry.answeredAskedRequestIds) return entry;
+        const accountId = options.scope.accountId;
+        const requests = entry.occurrences.filter(({ message }) =>
+            message.seq > (entry.discussion.lastReadSeq ?? 0) && readOpenedAskedRequest(message, accountId));
+        const answered = requests.length ? discussionAskedReplies(messages, accountId) : null;
+        const ids = answered ? [...new Set(requests.filter(({ message }) => answered(message)).map(({ message }) => message.id))] : [];
+        const previous = entry.answeredAskedRequestIds;
+        if (ids.length === (previous?.length ?? 0) && ids.every((id, index) => id === previous?.[index])) return entry;
+        if (ids.length) return { ...entry, answeredAskedRequestIds: ids };
+        return { discussion: entry.discussion, occurrences: entry.occurrences };
+    };
     const updateThread = (discussionId: string, value: DiscussionRepositoryThreadSnapshot) => {
         const previous = snapshot.threads[discussionId];
         const firstMessage = value.summary?.firstMessage;
@@ -627,7 +704,16 @@ export function createDiscussionRepository(options: Readonly<{
         const summary = canonicalRoot && canonicalRoot !== firstMessage ? { ...value.summary!, firstMessage: canonicalRoot } : value.summary;
         const next = summary === value.summary ? value : { ...value, summary };
         if (!previous || !hasSameThreadFacts(previous, next)) {
-            publish({ ...snapshot, threads: { ...snapshot.threads, [discussionId]: next } }, { thread: discussionId });
+            let attention = snapshot.attention;
+            if (previous?.messages !== next.messages && attention.discussions.length > 0) {
+                const index = attention.discussions.findIndex(entry => entry.discussion.id === discussionId);
+                if (index >= 0) {
+                    const entry = attention.discussions[index]!;
+                    const updated = withAnsweredAskedRequests(entry, next.messages);
+                    if (updated !== entry) attention = { ...attention, discussions: attention.discussions.map((row, i) => i === index ? updated : row) };
+                }
+            }
+            publish({ ...snapshot, attention, threads: { ...snapshot.threads, [discussionId]: next } }, { thread: discussionId });
         }
         if (summary !== value.summary && canonicalRoot) {
             // Scoped discovery and ordinary lists retain the same summary facts;
@@ -644,10 +730,15 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
     const updateMutation = (localId: string, value: DiscussionRepositoryMutation | null) => {
+        const previous = snapshot.mutations[localId];
+        const settle = intents.get(localId)?.settleAttachments;
         const mutations = { ...snapshot.mutations };
         if (value) mutations[localId] = value;
         else delete mutations[localId];
         publish({ ...snapshot, mutations });
+        if (value && (value.status !== previous?.status || value.errorCode !== previous?.errorCode)) {
+            settle?.(value.status, value.errorCode);
+        }
     };
     const markMutationObservedSuccess = (localId: string) => {
         const current = snapshot.mutations[localId];
@@ -658,7 +749,8 @@ export function createDiscussionRepository(options: Readonly<{
         if (submission) void (async () => {
             if (!clearObservedDiscussionDraft({ ...submission, localId })) return;
             const { scope, address } = submission;
-            await saveSessionDraftsForSend({ scope });
+            // Even if the first local write fails, hand the pending clear to the draft outbox.
+            await saveSessionDraftsForSend({ scope }).catch(() => undefined);
             await flushSessionDraft({ scope, address });
         })().catch(() => undefined);
         updateMutation(localId, { ...retained, status: 'observed_success' });
@@ -688,9 +780,16 @@ export function createDiscussionRepository(options: Readonly<{
     };
     const purgeDiscussion = (discussionId: string, errorCode: string, input: Readonly<{ docAdmissionKnown?: boolean; signInTeamId?: string }> = {}) => {
         resourceEpochs.set(discussionId, (resourceEpochs.get(discussionId) ?? 0) + 1);
+        visibleReadBeyondAsk.delete(discussionId);
+        const retained = snapshot.threads[discussionId];
+        // Losing the whole Home already withdrew every row, so what this device held is no longer known.
+        let hadContent = Boolean(retained?.hadContent || retained?.summary || retained?.messages.length)
+            || snapshot.lists.active.status === 'revoked'
+            || snapshot.attention.discussions.some(entry => entry.discussion.id === discussionId);
         for (const anchor of [undefined, ...retainedAnchors()]) {
             const pages = pagesFor(anchor);
             for (const state of ['active', 'archived'] as const) {
+                hadContent ||= pages[state].some(page => page.rows.some(row => row.id === discussionId));
                 const lostDocAdmission = isDocListAnchor(anchor) && !input.docAdmissionKnown
                     && pages[state].some(page => page.rows.some(row => row.id === discussionId));
                 pages[state] = pages[state].map(page => ({ ...page,
@@ -715,7 +814,8 @@ export function createDiscussionRepository(options: Readonly<{
         publish({ ...snapshot, mutations, attention: { ...snapshot.attention,
             discussions: snapshot.attention.discussions.filter(entry => entry.discussion.id !== discussionId) }, threads: { ...snapshot.threads,
             [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode,
-                ...(input.signInTeamId === undefined ? {} : { signInTeamId: input.signInTeamId }) } } },
+                ...(input.signInTeamId === undefined ? {} : { signInTeamId: input.signInTeamId }),
+                ...(hadContent ? { hadContent } : {}) } } },
             { thread: discussionId });
         notifySummaryObservers(discussionId);
     };
@@ -760,10 +860,10 @@ export function createDiscussionRepository(options: Readonly<{
             // Only scoped discovery can add a Doc root. An exact resource read
             // can update an admitted row, retaining that root until its own read.
             // A closed link no longer names its Artifact; what its guests wrote stays with the Document.
-            const admitted = matchesListAnchor(row, anchorSessionId) && (!docScoped || existing !== undefined)
+            const admitted = matchesListAnchor(row, options.scope.accountId, anchorSessionId) && (!docScoped || existing !== undefined)
                 || isPublicReviewListAnchor(anchorSessionId) && existing !== undefined && row.publicReviewLinkV1 === null;
             if (!admitted && !existing) continue;
-            const state = row.archivedAt === null ? 'active' : 'archived';
+            const state = isTaskListAnchor(anchorSessionId) || row.archivedAt === null ? 'active' : 'archived';
             const other = state === 'active' ? 'archived' : 'active';
             pages[other] = pages[other].map(page => {
                 if (!page.rows.some(item => item.id === row.id)) return page;
@@ -780,8 +880,11 @@ export function createDiscussionRepository(options: Readonly<{
             const previous = index < 0 ? undefined : items[index];
             if (index >= 0) items.splice(index, 1);
             if (admitted && withinLoadedWindow) {
-                const projected = docScoped && row.firstMessage === undefined && existing?.firstMessage !== undefined
+                const withRoot = docScoped && row.firstMessage === undefined && existing?.firstMessage !== undefined
                     ? { ...row, firstMessage: existing.firstMessage } : row;
+                // Only the Doc list names its current suggestion; an exact read of the Discussion leaves it as listed.
+                const projected = docScoped && row.currentDocProposal === undefined && existing?.currentDocProposal !== undefined
+                    ? { ...withRoot, currentDocProposal: existing.currentDocProposal } : withRoot;
                 const reordered = !previous || previous.latestMessage.createdAt !== row.latestMessage.createdAt;
                 const position = reordered ? items.findIndex(item => row.latestMessage.createdAt > item.latestMessage.createdAt
                     || row.latestMessage.createdAt === item.latestMessage.createdAt && row.id > item.id) : index;
@@ -851,7 +954,8 @@ export function createDiscussionRepository(options: Readonly<{
         previous: ReadonlyMap<string, DiscussionOpenedSummaryV1>, anchorSessionId?: ListAnchor) => {
         const operationEpoch = accessLossEpoch;
         const epochs = new Map(resourceEpochs);
-        const input = { state, ...(cursor ? { cursor } : {}), ...listAnchorInput(anchorSessionId) };
+        // The exact Task lookup includes archived threads, as the item composer does.
+        const input = { ...(isTaskListAnchor(anchorSessionId) ? {} : { state }), ...(cursor ? { cursor } : {}), ...listAnchorInput(anchorSessionId) };
         const docScoped = isDocListAnchor(anchorSessionId);
         // The accepted page belongs to all joined readers, even when search demand ends.
         const outcome = await (docScoped ? readList(input, undefined) : client.list(input, undefined));
@@ -988,29 +1092,31 @@ export function createDiscussionRepository(options: Readonly<{
         } else if (current.nextCursor) await loadMoreList(state, signal, anchorSessionId, { complete: true });
     };
 
+    const isGuestReviewMessage = (row: DiscussionOpenedMessageV1) => row.producerV1?.kind === 'public_share_guest';
+
     const refreshMessages = async (discussionId: string, signal?: AbortSignal, refreshedRootId?: string,
-        changes?: DiscussionMessageChanges): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
+        changes?: DiscussionMessageChanges, snapshotRecovery = false): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
         const operationEpoch = captureOperation(discussionId);
         const retained = snapshot.threads[discussionId] ?? emptyThread();
         if (retained.oldestHistorySeq === undefined && retained.newestHistorySeq === undefined) {
             updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
         }
         const messages = retained.messages;
+        const reactionRead = captureReactionRead(discussionId, signal);
         let messageSeq = retained.messageSeq;
         let observedHasMoreOlder: boolean | null = null;
         let oldestHistorySeq = retained.oldestHistorySeq;
         let newestHistorySeq = retained.newestHistorySeq;
         const received: DiscussionOpenedMessageV1[] = [];
         let rereadOlderPage = false;
-        // Locked content and open proposal dispositions can change without a new
-        // message sequence. Revisit their earliest retained row, even when it is
-        // older than the server's default tail page.
-        const firstMutableIndex = messages.findIndex((row) => row.content === null || row.docEditProposalDispositionV1?.state === 'open');
-        // A scoped root or exact focused row is not a history page. First load
-        // the ordinary tail, regardless of which isolated rows were opened.
-        let afterSeq = oldestHistorySeq === undefined ? undefined : firstMutableIndex >= 0
-            ? messages[firstMutableIndex]!.seq - 1
-            : newestHistorySeq;
+        // A scoped root or exact focused row does not establish a history cursor.
+        let afterSeq = oldestHistorySeq === undefined ? undefined : newestHistorySeq;
+        // Snapshot recovery already refreshes retained rows in the exact batch.
+        // Incremental refreshes still revisit content that can change in place.
+        if (oldestHistorySeq !== undefined && !snapshotRecovery) {
+            const firstMutable = messages.find((row) => row.content === null || row.docEditProposalDispositionV1?.state === 'open');
+            if (firstMutable) afterSeq = firstMutable.seq - 1;
+        }
         for (;;) {
             const announcedSeq = snapshot.threads[discussionId]?.summary?.messageSeq ?? 0;
             const outcome = await client.read(discussionId, afterSeq === undefined ? {} : { afterSeq }, signal);
@@ -1035,7 +1141,7 @@ export function createDiscussionRepository(options: Readonly<{
                 // Reporting this read's failure must not republish the thread as it
                 // looked before the await: another surface may have loaded newer
                 // messages, and the pages this read did receive are still valid.
-                const failed = mergeDiscussionMessages(
+                const failed = reactionRead.merge(
                     (snapshot.threads[discussionId] ?? retained).messages,
                     received,
                 );
@@ -1067,7 +1173,7 @@ export function createDiscussionRepository(options: Readonly<{
         // flight, so the response reconciles against the current thread instead of
         // the snapshot it captured before awaiting.
         const current = snapshot.threads[discussionId] ?? retained;
-        const merged = mergeDiscussionMessages(current.messages, received);
+        const merged = reactionRead.merge(current.messages, received);
         const incomplete = merged.some((row) => row.content === null);
         updateThread(discussionId, {
             ...current,
@@ -1082,31 +1188,21 @@ export function createDiscussionRepository(options: Readonly<{
             errorCode: null,
             incomplete,
         });
+        const correction = reactionRead.reconcile();
+        if (correction) {
+            await correction;
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
+        }
         // A proven single append on caught-up history cannot change earlier
         // originals. Ambiguous changes can carry delivery or attachment changes.
         if (changes?.appendedSeq === undefined || (retained.newestHistorySeq ?? 0) < changes.appendedSeq - 1) {
             const receivedIds = new Set(received.map(row => row.id));
-            // A public link's guest can change or take back what they wrote.
-            const byGuest = (row: DiscussionOpenedMessageV1) => row.producerV1?.kind === 'public_share_guest';
-            const originals = messages.filter(row => (row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq) || byGuest(row))
+            const requiresExactFallback = (row: DiscussionOpenedMessageV1) =>
+                !!row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq) === true;
+            const originals = messages.filter(row => (snapshotRecovery || requiresExactFallback(row) || isGuestReviewMessage(row))
                 && !receivedIds.has(row.id) && row.id !== refreshedRootId);
-            const reopened = await readRetainedMessageBatch(discussionId, originals, signal);
+            await readRetainedMessageBatch(discussionId, originals, signal, requiresExactFallback);
             if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
-            if (reopened) {
-                // The batch can omit a row whose key or quoted source is unavailable.
-                // The exact read still owns its typed refusal or locked projection.
-                const reopenedIds = new Set(reopened.map(row => row.id));
-                const thread = snapshot.threads[discussionId];
-                // With the key at hand, a guest's comment the Home no longer returns was deleted.
-                const removedIds = new Set(thread?.summary?.keyReadiness
-                    ? originals.filter(row => byGuest(row) && !reopenedIds.has(row.id)).map(row => row.id) : []);
-                if (thread && removedIds.size > 0) updateThread(discussionId, { ...thread, messages: thread.messages.filter(row => !removedIds.has(row.id)) });
-                for (const row of originals) {
-                    if (reopenedIds.has(row.id) || byGuest(row)) continue;
-                    await readExactMessage(discussionId, row.id, signal);
-                    if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
-                }
-            }
         }
         for (const intent of intents.values()) {
             if (intent.kind === 'post'
@@ -1119,7 +1215,7 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const settleSummaryRead = (discussionId: string, outcome: DiscussionClientOutcome<DiscussionOpenedSummaryV1>,
-        retained: DiscussionRepositoryThreadSnapshot, changeRevision?: number) => {
+        retained: DiscussionRepositoryThreadSnapshot, changeRevision?: number, snapshotRecovery = false) => {
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
             if (isExplicitAccessLoss(code)) {
@@ -1132,12 +1228,13 @@ export function createDiscussionRepository(options: Readonly<{
             return { ok: false as const, failure: { status, errorCode: code } };
         }
         applySummary(outcome.value, { changeRevision });
-        if (changeRevision !== undefined || retained.errorCode) notifySummaryObservers(discussionId);
+        if (changeRevision !== undefined || retained.errorCode || snapshotRecovery) notifySummaryObservers(discussionId);
         return { ok: true as const };
     };
 
     const trackSummaryRead = (discussionId: string, pending: Promise<boolean>) => {
-        const tracked = pending.finally(() => {
+        // Its caller receives a refused read; the next read only waits for this one to end.
+        const tracked = pending.catch(() => false).finally(() => {
             if (summaryInFlight.get(discussionId) === tracked) summaryInFlight.delete(discussionId);
         });
         summaryInFlight.set(discussionId, tracked);
@@ -1147,6 +1244,7 @@ export function createDiscussionRepository(options: Readonly<{
         discussionId: string,
         signal?: AbortSignal,
         changeRevision?: number,
+        snapshotRecovery = false,
     ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; failure?: Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> }>> => {
         const operationEpoch = captureOperation(discussionId);
         const preceding = summaryInFlight.get(discussionId);
@@ -1157,16 +1255,16 @@ export function createDiscussionRepository(options: Readonly<{
             if (!isCurrentOperation(operationEpoch) || signal?.aborted) return { ok: false as const };
             const retained = snapshot.threads[discussionId] ?? emptyThread();
             const outcome = await client.get(discussionId, signal);
-            if (!isCurrentOperation(operationEpoch)) return { ok: false as const };
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return { ok: false as const };
             return settleSummaryRead(discussionId, outcome.kind === 'succeeded'
-                ? { kind: 'succeeded', value: outcome.value.discussion } : outcome, retained, changeRevision);
+                ? { kind: 'succeeded', value: outcome.value.discussion } : outcome, retained, changeRevision, snapshotRecovery);
         })();
         trackSummaryRead(discussionId, pending.then(result => result.ok));
         return pending;
     };
 
-    const refreshSummary = (discussionId: string, signal?: AbortSignal, changeRevision?: number): Promise<boolean> =>
-        refreshSummaryInternal(discussionId, signal, changeRevision).then(result => result.ok);
+    const refreshSummary = (discussionId: string, signal?: AbortSignal, changeRevision?: number, snapshotRecovery = false): Promise<boolean> =>
+        refreshSummaryInternal(discussionId, signal, changeRevision, snapshotRecovery).then(result => result.ok);
 
     const readSummaryBatch = async (discussionIds: readonly string[], signal?: AbortSignal): Promise<ReadonlySet<string>> => {
         if (discussionIds.length === 0 || signal?.aborted) return new Set();
@@ -1216,14 +1314,16 @@ export function createDiscussionRepository(options: Readonly<{
         signal?: AbortSignal,
         demand?: Readonly<{ includeFirstMessage?: boolean; initialSummary?: DiscussionOpenedSummaryV1 }>,
     ): Promise<void> => {
+        // A reopen or retry may have missed changes outside the incremental page.
+        const refreshHistory = () => refreshMessages(discussionId, signal, undefined, undefined, true);
         if (demand?.initialSummary && demand.initialSummary.id === discussionId) {
             applySummary(demand.initialSummary, {});
-            const messagesFailure = await refreshMessages(discussionId, signal);
+            const messagesFailure = await refreshHistory();
             if (messagesFailure) return;
         } else {
             const [summaryResult, messagesFailure] = await Promise.all([
                 refreshSummaryInternal(discussionId, signal),
-                refreshMessages(discussionId, signal),
+                refreshHistory(),
             ]);
             const failure = messagesFailure ?? (!summaryResult.ok ? summaryResult.failure : undefined);
             if (failure) {
@@ -1242,10 +1342,10 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    const settleMessageRead = (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
+    const settleMessageRead = async (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
         messages: readonly DiscussionOpenedMessageV1[];
         messageSeq?: number;
-    }>>): readonly DiscussionOpenedMessageV1[] | null => {
+    }>>, reactionRead: ReturnType<typeof captureReactionRead>): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
@@ -1253,21 +1353,25 @@ export function createDiscussionRepository(options: Readonly<{
             else updateThread(discussionId, { ...current, status: statusForFailure(code), errorCode: code });
             return null;
         }
-        const messages = mergeDiscussionMessages(current.messages, outcome.value.messages);
+        const messages = reactionRead.merge(current.messages, outcome.value.messages);
         const incomplete = messages.some(row => row.content === null);
-        const root = outcome.value.messages.find(message => message.seq === 1);
+        const root = outcome.value.messages.some(message => message.seq === 1) ? messages.find(message => message.seq === 1) : undefined;
         const summary = root && current.summary ? { ...current.summary, firstMessage: root } : current.summary;
         updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq ?? current.messageSeq),
             status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
+        const correction = reactionRead.reconcile();
+        if (correction) await correction;
         return outcome.value.messages;
     };
 
     /** Isolated message demand shares the history owner without moving its paging cursors. */
     const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const operationEpoch = captureOperation(discussionId);
+        const reactionRead = captureReactionRead(discussionId, signal);
         const outcome = await client.read(discussionId, query, signal);
-        if (!isCurrentOperation(operationEpoch)) return null;
-        return settleMessageRead(discussionId, outcome);
+        // A read that its caller gave up says nothing about the retained thread.
+        if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return null;
+        return settleMessageRead(discussionId, outcome, reactionRead);
     };
 
     const readExactMessage = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionOpenedMessageV1 | null> => {
@@ -1277,14 +1381,38 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const readRetainedMessageBatch = async (discussionId: string, rows: readonly DiscussionOpenedMessageV1[],
-        signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
-        if (rows.length === 0 || signal?.aborted) return null;
+        signal?: AbortSignal, requiresExactFallback?: (row: DiscussionOpenedMessageV1) => boolean): Promise<void> => {
+        if (rows.length === 0 || signal?.aborted) return;
         const operation = captureOperation(discussionId);
+        const reactionRead = captureReactionRead(discussionId, signal);
         const outcome = await client.exactMessages(rows.map(row => ({ discussionId, messageId: row.id })), signal, { includeReactions: true });
-        if (!isCurrentOperation(operation)) return null;
-        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome);
+        if (!isCurrentOperation(operation)) return;
+        if (outcome.kind !== 'succeeded') {
+            await settleMessageRead(discussionId, outcome, reactionRead);
+            return;
+        }
         const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
-        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }) : [];
+        if (group) await settleMessageRead(discussionId, { kind: 'succeeded', value: group }, reactionRead);
+        if (!isCurrentOperation(operation) || signal?.aborted) return;
+        const reopenedIds = new Set(group?.messages.map(row => row.id));
+        const ownedReview = snapshot.threads[discussionId]?.summary?.publicReviewLinkV1 !== undefined;
+        const removedIds = new Set<string>();
+        for (const row of rows) {
+            if (reopenedIds.has(row.id)) continue;
+            const review = ownedReview || isGuestReviewMessage(row);
+            if (!review && !requiresExactFallback?.(row)) continue;
+            // A batch can omit unreadable content. An admitted exact read returning no row proves removal.
+            const exact = await readMessagePage(discussionId, { messageId: row.id }, signal);
+            if (!isCurrentOperation(operation) || signal?.aborted) return;
+            if (review && exact?.length === 0) removedIds.add(row.id);
+        }
+        const thread = snapshot.threads[discussionId];
+        if (thread && removedIds.size > 0) {
+            const messages = thread.messages.filter(row => !removedIds.has(row.id));
+            const incomplete = messages.some(row => row.content === null);
+            updateThread(discussionId, { ...thread, messages, incomplete,
+                status: thread.status === 'locked' && thread.errorCode === null && !incomplete ? 'ready' : thread.status });
+        }
     };
 
     const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
@@ -1293,6 +1421,7 @@ export function createDiscussionRepository(options: Readonly<{
         const beforeSeq = retained.oldestHistorySeq;
         if (beforeSeq === undefined || !retained.hasMoreOlder) return;
         updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
+        const reactionRead = captureReactionRead(discussionId, signal);
         const outcome = await client.read(discussionId, { beforeSeq }, signal);
         if (!isCurrentOperation(operationEpoch)) return;
         if (outcome.kind !== 'succeeded') {
@@ -1306,7 +1435,7 @@ export function createDiscussionRepository(options: Readonly<{
             return;
         }
         const current = snapshot.threads[discussionId] ?? retained;
-        const merged = mergeDiscussionMessages(current.messages, outcome.value.messages);
+        const merged = reactionRead.merge(current.messages, outcome.value.messages);
         const incomplete = merged.some((row) => row.content === null);
         updateThread(discussionId, {
             ...current,
@@ -1318,6 +1447,8 @@ export function createDiscussionRepository(options: Readonly<{
             errorCode: null,
             incomplete,
         });
+        const correction = reactionRead.reconcile();
+        if (correction) await correction;
     };
 
     const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery' | 'missingAccountIds'>) => {
@@ -1359,7 +1490,7 @@ export function createDiscussionRepository(options: Readonly<{
         markMutationObservedSuccess(intent.creationLocalId);
     };
 
-    const completePost = (intent: PostIntent, value: DiscussionPostResultV1) => batchPublications(() => {
+    const completePost = (intent: Pick<PostIntent, 'discussionId' | 'localId'>, value: DiscussionPostResultV1) => batchPublications(() => {
         const retained = snapshot.threads[intent.discussionId] ?? emptyThread();
         const summary = retained.summary;
         const { id, localId, seq, authorAccountId, accountActor, requesterAccountActor, producerV1, content, createdAt } = value.message;
@@ -1381,6 +1512,9 @@ export function createDiscussionRepository(options: Readonly<{
             incomplete: retained.incomplete || value.message.content === null,
         });
         markMutationObservedSuccess(intent.localId);
+        if (isOwnDiscussionPost(value.message, options.scope.accountId)) {
+            fireAndForget(repository.setReadState(intent.discussionId, seq, undefined, 'answer'), { tag: 'discussion.answer.readState' });
+        }
     });
 
     const findCreatedDiscussionInList = async (
@@ -1491,7 +1625,7 @@ export function createDiscussionRepository(options: Readonly<{
         const retained = snapshot.mutations[localId];
         if (retained !== previous || observation === 'observed') return;
         if (reconnected && !signal?.aborted && observation === 'unsettled' && waitsForDiscussionReconnect(retained)) {
-            await retry(localId, signal);
+            await retry(localId, signal, { reconnected: true });
         } else if (retained?.status === 'checking') {
             recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause: retained.failureCause });
         }
@@ -1503,16 +1637,27 @@ export function createDiscussionRepository(options: Readonly<{
         // it replay a participant that was not resolved to a person or a Session yet.
         const participants = intent.kind === 'create' && intent.participants
             ? DiscussionInitialParticipantsV1Schema.safeParse(intent.participants) : null;
+        const reviewedAudience = intent.kind === 'post' ? intent.reviewedAudience : undefined;
         if (setDiscussionDraftReconnect({ scope: intent.draftSubmission.scope, address: intent.draftSubmission.address,
-            localId: mutationLocalId(intent), retryOnReconnect: retryOnReconnect && !intent.attachmentSources?.length && participants?.success !== false,
+            localId: mutationLocalId(intent),
+            retryOnReconnect: reviewedAudience === undefined && retryOnReconnect && !intent.attachmentSources?.length && participants?.success !== false,
+            reviewedAudience,
             keepComposerOnReconnect: intent.draftSubmission.keepComposerOnReconnect,
             ...(participants?.success ? { participants: participants.data } : {}) })) {
             void saveSessionDraftsForSend({ scope: intent.draftSubmission.scope }).catch(() => undefined);
         }
     };
 
-    const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined, signal?: AbortSignal) => {
-        if ((isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted) {
+    const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined,
+        signal?: AbortSignal, retryOnReconnect = true) => {
+        const waitForReconnect = retryOnReconnect && (isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted;
+        if (intent.kind === 'post') {
+            const { scope, address, keepComposerOnReconnect } = intent.draftSubmission;
+            if (keepComposerOnReconnect || !waitForReconnect) {
+                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+            }
+        }
+        if (waitForReconnect) {
             retainReconnectAttempt(intent, true);
             recordMutation(intent, 'outcome_unknown', { errorCode, failureCause });
         } else {
@@ -1521,14 +1666,15 @@ export function createDiscussionRepository(options: Readonly<{
         }
         // A lost response can leave the Home readable and the message committed.
         // Look for it now; only the reconnect path can resend it.
-        void reconcileRecordedIntent(intent, signal);
+        return reconcileRecordedIntent(intent, signal);
     };
 
     const executeCreate = async (initialIntent: CreateIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> => {
         let intent = initialIntent;
         const operationEpoch = accessLossEpoch;
         recordMutation(intent, 'sending');
-        const outcome = await client.create({ ...intent, onResolvedParticipants: participants => {
+        const { settleAttachments: _settleAttachments, ...input } = intent;
+        const outcome = await client.create({ ...input, onResolvedParticipants: participants => {
             // The front door owns resolution. Retain its concrete choice in the
             // existing mutation intent before approval or an uncertain write.
             if (operationEpoch !== accessLossEpoch) return;
@@ -1546,7 +1692,7 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown' || isDiscussionHomeOffline(outcome.errorCode)) {
-            recordUnknownOutcome(intent, outcome.errorCode, outcome.failureCause, signal);
+            void recordUnknownOutcome(intent, outcome.errorCode, outcome.failureCause, signal);
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
@@ -1570,12 +1716,34 @@ export function createDiscussionRepository(options: Readonly<{
             updateThread(discussionId, { ...thread, summary: { ...summary, dataEncryptionKey: null, keyReadiness: false } });
         }
     };
-    const executePost = async (intent: PostIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
+    const executePost = async (intent: PostIntent, signal?: AbortSignal,
+        waitForObservation = false, recoverCrew = true): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
+        if (intent.reviewedAudience === null) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
         const operationEpoch = captureOperation(intent.discussionId);
         recordMutation(intent, 'sending');
+        const { scope, address } = intent.draftSubmission;
+        const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
+        if (attempt?.kind === 'post' && attempt.localId === intent.localId) {
+            setDiscussionDraftReconnect({ scope, address, localId: intent.localId, holdComposer: true,
+                retryOnReconnect: intent.reviewedAudience === undefined && attempt.retryOnReconnect === true,
+                reviewedAudience: intent.reviewedAudience });
+            // The held submission, including its identity, is durable before Home can accept it.
+            const persistenceFailure = await saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
+                projectActionFailureCauseV1(error, 'discussion.draft_persist'));
+            if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            if (snapshot.mutations[intent.localId]?.status !== 'sending') return { kind: 'checking' };
+            if (persistenceFailure) {
+                const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
+                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+                recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
+                return failure;
+            }
+        }
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
-        const pending = client.post({ ...intent, publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 }, signal, context);
+        const { settleAttachments: _settleAttachments, reviewedAudience, onDefaultResponderUnavailable, ...input } = intent;
+        const pending = client.post({ ...input, ...(reviewedAudience === undefined ? {} : { reviewedAudience }), publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 },
+            signal, context, recoverCrew ? 'addressed' : undefined);
         const posts = pendingPosts.get(intent.discussionId) ?? new Set();
         posts.add(pending);
         pendingPosts.set(intent.discussionId, posts);
@@ -1588,6 +1756,9 @@ export function createDiscussionRepository(options: Readonly<{
         if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if (outcome.kind === 'succeeded') {
             completePost(intent, outcome.value);
+            if (outcome.value.defaultResponderUnavailable && outcome.value.message.localId === intent.localId) {
+                onDefaultResponderUnavailable?.(intent.localId, outcome.value.waitingDefaultResponderSlotId);
+            }
             return outcome;
         }
         if (outcome.kind === 'approval_request_created') {
@@ -1595,23 +1766,33 @@ export function createDiscussionRepository(options: Readonly<{
             recordMutation(intent, 'approval_pending', { artifactId: outcome.artifactId });
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
-        if (outcome.errorCode === 'outcome_unknown' || (outcome.stage !== 'participant_invitation' && isDiscussionHomeOffline(outcome.errorCode))) {
-            recordUnknownOutcome(intent, outcome.errorCode, outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal);
+        if (outcome.stage !== 'participant_restart' && (outcome.errorCode === 'outcome_unknown'
+            || (outcome.stage !== 'participant_invitation' && isDiscussionHomeOffline(outcome.errorCode)))) {
+            const observation = recordUnknownOutcome(intent, outcome.errorCode,
+                outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal, !waitForObservation);
+            if (waitForObservation) await observation;
             return { kind: 'checking' };
         }
+        if (outcome.errorCode === 'discussion_audience_changed') intent = { ...intent, reviewedAudience: null };
         retainReconnectAttempt(intent, false);
-        // An invitation refusal denies the proposed participant, not the loaded
-        // thread. Retain the submitted draft and its definite failed attempt.
-        if (outcome.stage !== 'participant_invitation' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
+        // A refused participant or a recoverable audience mismatch leaves the loaded thread readable.
+        const refusedDestination = outcome.stage !== undefined
+            || (outcome.errorCode === 'discussion_access_forbidden' && outcome.missingAccountIds !== undefined);
+        if (!refusedDestination && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
         else {
-            if (outcome.stage !== 'participant_invitation') invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
+            if (!refusedDestination) invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
+            if (attempt?.retryOnReconnect !== true) {
+                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+            }
             recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode),
                 ...(outcome.missingAccountIds ? { missingAccountIds: outcome.missingAccountIds } : {}) });
         }
         return outcome;
     };
 
-    const retry = async (localId: string, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1 | DiscussionPostResultV1>> => {
+    const retry = async (localId: string, signal?: AbortSignal,
+        options?: Readonly<{ waitForObservation?: boolean; reviewedAudience?: string; reconnected?: true }>):
+        Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1 | DiscussionPostResultV1>> => {
         const intent = intents.get(localId);
         if (!intent) return { kind: 'failed', errorCode: 'discussion_retry_not_found' };
         const mutation = snapshot.mutations[localId];
@@ -1619,25 +1800,49 @@ export function createDiscussionRepository(options: Readonly<{
         if (mutation?.status === 'approval_pending' && mutation.artifactId) {
             return { kind: 'approval_request_created', artifactId: mutation.artifactId };
         }
-        return intent.kind === 'create' ? executeCreate(intent, signal) : executePost(intent, signal);
+        if (intent.kind === 'create') return executeCreate(intent, signal);
+        if (intent.reviewedAudience === null && options?.reviewedAudience !== undefined) {
+            await refreshSummary(intent.discussionId, signal);
+            if (intents.get(localId) !== intent || snapshot.mutations[localId]?.status !== 'failed') return { kind: 'checking' };
+            return executePost({ ...intent, reviewedAudience: options.reviewedAudience }, signal, options.waitForObservation);
+        }
+        return executePost(intent, signal, options?.waitForObservation, !options?.reconnected);
     };
 
-    /** The person's yes to inviting exactly the people the Home reported missing; then the same message goes out. */
-    const inviteMissingAndRetry = async (localId: string) => {
-        const intent = intents.get(localId);
-        const missing = snapshot.mutations[localId]?.missingAccountIds;
-        if (intent?.kind !== 'post' || !missing) return { kind: 'failed' as const, errorCode: 'discussion_retry_not_found' };
+    const grantMissingDiscussionReaders = async (discussionId: string, missing: readonly string[], accessLevel: 'view' | 'edit',
+        signal?: AbortSignal): Promise<Exclude<Awaited<DiscussionRepositoryAccessResult<'listGrants' | 'setGrant'>>, { kind: 'succeeded' }> | null> => {
+        // Somebody added since the refusal keeps the access they were given; a grant sets exactly its level.
+        const listed = await applyAccessOutcome(discussionId, () => client.listGrants(discussionId, signal), signal);
+        if (listed.kind !== 'succeeded') return listed;
+        const held = new Set(listed.value.grants.flatMap(({ principal }) => principal.kind === 'account' ? [principal.accountId] : []));
         for (const accountId of missing) {
-            const outcome = await applyAccessOutcome(intent.discussionId, () => client.setGrant({ discussionId: intent.discussionId,
-                principal: { kind: 'account', accountId }, accessLevel: 'edit' }));
-            if (outcome.kind !== 'succeeded') return { kind: 'not_invited' as const, outcome };
+            if (held.has(accountId)) continue;
+            signal?.throwIfAborted();
+            const outcome = await applyAccessOutcome(discussionId, () => client.setGrant({ discussionId,
+                principal: { kind: 'account', accountId }, accessLevel }, signal), signal);
+            if (outcome.kind !== 'succeeded') return outcome;
         }
-        return executePost(intent);
+        return null;
+    };
+
+    /** An explicit share with the people the Home named, followed by the same message. */
+    const inviteMissingAndRetry = async (localId: string): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>
+        | { kind: 'not_invited'; outcome: NonNullable<Awaited<ReturnType<typeof grantMissingDiscussionReaders>>> }> => {
+        const intent = intents.get(localId);
+        const mutation = snapshot.mutations[localId];
+        if (intent?.kind !== 'post' || !mutation?.missingAccountIds) return { kind: 'failed' as const, errorCode: 'discussion_retry_not_found' };
+        const outcome = await grantMissingDiscussionReaders(intent.discussionId, mutation.missingAccountIds,
+            mutation.errorCode === 'discussion_access_forbidden' ? 'view' : 'edit');
+        return outcome ? { kind: 'not_invited' as const, outcome } : executePost(intent);
     };
 
     const adoptPendingIntent = (intent: MutationIntent, retryOnReconnect?: true): void => {
         const localId = mutationLocalId(intent);
         if (intents.has(localId)) return;
+        if (intent.kind === 'post' && intent.reviewedAudience === null) {
+            recordMutation(intent, 'failed', { errorCode: 'discussion_audience_changed', recovery: 'retry' });
+            return;
+        }
         if (retryOnReconnect) {
             recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause: DISCUSSION_HOME_REQUEST_INTERRUPTED });
         } else {
@@ -1646,7 +1851,8 @@ export function createDiscussionRepository(options: Readonly<{
         void reconcileRecordedIntent(intent, undefined, retryOnReconnect);
     };
 
-    const applyLifecycleOutcome = (discussionId: string, outcome: DiscussionClientOutcome<DiscussionDetailsResultV1>, operationEpoch: ReturnType<typeof captureOperation>) => {
+    const applyLifecycleOutcome = (discussionId: string, outcome: DiscussionClientOutcome<DiscussionDetailsResultV1>,
+        operationEpoch: ReturnType<typeof captureOperation>): DiscussionClientOutcome<DiscussionDetailsResultV1> => {
         if (!isCurrentOperation(operationEpoch)) return { kind: 'failed' as const, errorCode: 'discussion_read_denied' };
         if (outcome.kind === 'succeeded') applySummary(outcome.value.discussion);
         else if (outcome.kind === 'failed' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(discussionId, outcome.errorCode);
@@ -1660,9 +1866,12 @@ export function createDiscussionRepository(options: Readonly<{
         const outcome = await operation();
         if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if ((outcome.kind === 'succeeded' || outcome.kind === 'checking') && outcome.value !== undefined) {
-            if (outcome.value !== null && typeof outcome.value === 'object' && 'access' in outcome.value
-                && outcome.value.access === null) purgeDiscussion(discussionId, 'discussion_read_denied');
-            else if (refresh) {
+            const value = outcome.value;
+            const unchangedInvitation = refresh === 'invitation' && outcome.kind === 'succeeded'
+                && value !== null && typeof value === 'object' && 'changed' in value && value.changed === false;
+            if (value !== null && typeof value === 'object' && 'access' in value
+                && value.access === null) purgeDiscussion(discussionId, 'discussion_read_denied');
+            else if (refresh && !unchangedInvitation) {
                 await refreshDiscussion(discussionId, signal);
                 if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             }
@@ -1697,12 +1906,17 @@ export function createDiscussionRepository(options: Readonly<{
         }));
     };
 
+    const refreshChangedRetainedMessages = (discussionId: string, changes: DiscussionMessageChanges, refreshedRootId?: string) =>
+        readRetainedMessageBatch(discussionId, (snapshot.threads[discussionId]?.messages ?? [])
+            .filter(row => changes.seqs.has(row.seq) && row.id !== refreshedRootId));
+
     const refreshLoaded = async (discussionIds: readonly string[], revisions: ReadonlyMap<string, number>, refresh?: Readonly<{
         readStateOnlyIds?: ReadonlySet<string>;
         docArtifactIds?: ReadonlySet<string>;
         attentionAlreadyRefreshed?: boolean;
         myWorkAlreadyRefreshed?: boolean;
         reconnected?: boolean;
+        snapshotRecovery?: boolean;
         messageChanges?: ReadonlyMap<string, DiscussionMessageChanges>;
     }>): Promise<void> => {
         const { readStateOnlyIds, docArtifactIds, messageChanges } = refresh ?? {};
@@ -1743,8 +1957,7 @@ export function createDiscussionRepository(options: Readonly<{
                 notifySummaryObservers(discussionId, [...changed.seqs]);
             }
             if (changed?.exactOnly && !docSourceChanged) {
-                if (thread && mountedThreads.has(discussionId)) work.push(
-                    readRetainedMessageBatch(discussionId, thread.messages.filter(row => changed.seqs.has(row.seq))));
+                if (thread) work.push(refreshChangedRetainedMessages(discussionId, changed));
                 continue;
             }
             if (!refreshDetail) continue;
@@ -1776,7 +1989,7 @@ export function createDiscussionRepository(options: Readonly<{
                 const retained = anchors.map(anchor => ({ anchor, collection: getListSnapshot(anchor) }));
                 const retainedSummary = snapshot.threads[discussionId]?.summary;
                 const root = retainedSummary?.anchor?.kind === 'doc' ? retainedSummary.firstMessage : undefined;
-                if (!await refreshSummary(discussionId, undefined, revisions.get(discussionId))) return;
+                if (!await refreshSummary(discussionId, undefined, revisions.get(discussionId), refresh?.snapshotRecovery)) return;
                 const row = snapshot.threads[discussionId]?.summary;
                 if (!row) return;
                 if (readStateOnlyIds?.has(discussionId) && !docArtifactIds?.size) {
@@ -1798,11 +2011,14 @@ export function createDiscussionRepository(options: Readonly<{
                 if (epoch !== accessLossEpoch || snapshot.threads[discussionId]?.summary === null) return;
                 const reads: Promise<unknown>[] = [];
                 if (mountedThreads.has(discussionId)) reads.push(refreshMessages(discussionId, undefined, root?.id,
-                    docSourceChanged && changed ? { seqs: changed.seqs, exactOnly: false } : changed));
+                    docSourceChanged && changed ? { seqs: changed.seqs, exactOnly: false } : changed, refresh?.snapshotRecovery));
+                else if (changed?.seqs.size) reads.push(refreshChangedRetainedMessages(discussionId, changed, root?.id));
+                else if (refresh?.snapshotRecovery && thread?.messages.length) reads.push(
+                    readRetainedMessageBatch(discussionId, thread.messages.filter(message => message.id !== root?.id)));
                 for (const { anchor, collection } of retained) {
                     const known = [...collection.lists.active.items, ...collection.lists.archived.items].find(item => item.id === discussionId);
-                    if (!matchesListAnchor(row, anchor)) continue;
-                    const state = row.archivedAt === null ? 'active' : 'archived';
+                    if (!matchesListAnchor(row, options.scope.accountId, anchor)) continue;
+                    const state = isTaskListAnchor(anchor) || row.archivedAt === null ? 'active' : 'archived';
                     const list = collection.lists[state];
                     // A summary can prove archived existence without opening a
                     // disclosure the reader has not requested. Its list remains lazy.
@@ -1826,7 +2042,12 @@ export function createDiscussionRepository(options: Readonly<{
     const publishAttention = (incoming: DiscussionRepositoryAttentionSnapshot): void => {
         const previous = snapshot.attention;
         const byId = new Map(previous.discussions.map(entry => [entry.discussion.id, entry]));
-        const reconciled = incoming.discussions.map(entry => reconcileAttentionEntry(byId.get(entry.discussion.id), entry));
+        const reconciled = incoming.discussions.map(entry => {
+            const previousEntry = byId.get(entry.discussion.id);
+            const next = reconcileAttentionEntry(previousEntry, entry);
+            const thread = snapshot.threads[entry.discussion.id];
+            return next !== previousEntry && thread ? withAnsweredAskedRequests(next, thread.messages) : next;
+        });
         const discussions = reconciled.length === previous.discussions.length
             && reconciled.every((entry, index) => entry === previous.discussions[index]) ? previous.discussions : reconciled;
         if (discussions === previous.discussions && incoming.nextCursor === previous.nextCursor
@@ -1988,7 +2209,7 @@ export function createDiscussionRepository(options: Readonly<{
         await refreshMountedListsAndAttention();
         if (epoch !== accessLossEpoch) return;
         await refreshLoaded([...new Set([...mountedThreads.keys(), ...mountedSummaries.keys()])], new Map(),
-            { attentionAlreadyRefreshed: true, myWorkAlreadyRefreshed: true, reconnected });
+            { attentionAlreadyRefreshed: true, myWorkAlreadyRefreshed: true, reconnected, snapshotRecovery: true });
     };
 
     const hasWaitingReconnect = () => Object.values(snapshot.mutations).some(waitsForDiscussionReconnect);
@@ -2023,9 +2244,93 @@ export function createDiscussionRepository(options: Readonly<{
             } });
     };
 
+    const readStateRefusal = (discussionId: string, errorCode: string): DiscussionReadStateWriteOutcome => {
+        if (isExplicitAccessLoss(errorCode)) purgeDiscussion(discussionId, errorCode);
+        return errorCode === 'approval_request_created' || isPermanentReadStateRefusal(errorCode)
+            ? { kind: 'stopped', errorCode }
+            : { kind: 'retryable', errorCode };
+    };
+
+    const resolveAskedRead = async (discussionId: string, seq: number, intent: 'visible' | 'answer',
+        operation: ReturnType<typeof captureOperation>, signal?: AbortSignal): Promise<number | DiscussionReadStateWriteOutcome> => {
+        const thread = snapshot.threads[discussionId];
+        const entry = snapshot.attention.discussions.find(row => row.discussion.id === discussionId);
+        const threadSummary = thread?.summary;
+        const attentionSummary = entry?.discussion;
+        const summary = !attentionSummary || (threadSummary && (
+            (threadSummary.lastReadSeq ?? 0) > (attentionSummary.lastReadSeq ?? 0)
+            || (threadSummary.lastReadSeq === attentionSummary.lastReadSeq && threadSummary.messageSeq >= attentionSummary.messageSeq)))
+            ? threadSummary : attentionSummary;
+        const current = summary?.lastReadSeq ?? 0;
+        const settled = { kind: 'succeeded' as const, lastReadSeq: current };
+        const seen = visibleReadBeyondAsk.get(discussionId) ?? 0;
+        const requested = intent === 'answer' ? Math.max(seq, seen) : seq;
+        const reachesKnownHead = summary != null && requested <= summary.messageSeq;
+        if (requested <= current || (reachesKnownHead && summary?.lastReadSeq != null && summary.unreadMentionCount === 0)) {
+            return intent === 'answer' ? settled : seq;
+        }
+        const accountId = options.scope.accountId;
+        const answer = intent === 'answer' ? thread?.messages.find(message => message.seq === seq) : undefined;
+        if (intent === 'answer' && !answer) return settled;
+        const messages = new Map(entry?.occurrences.map(({ message }) => [message.id, message]));
+        for (const message of thread?.messages ?? []) {
+            if (message.content !== null || !messages.has(message.id)) messages.set(message.id, message);
+        }
+        const throughSeq = Math.max(requested, thread?.newestHistorySeq ?? 0);
+        const coversInterval = thread?.oldestHistorySeq !== undefined && thread.oldestHistorySeq <= current + 1
+            && (thread.newestHistorySeq ?? 0) >= requested;
+        if (summary && !coversInterval) {
+            // The thread page and the Inbox window can both start after an unread request.
+            const knownMentions = [...messages.values()].filter(message => message.seq > current
+                && message.seq <= summary.messageSeq && !isOwnDiscussionPost(message, accountId)
+                && message.mentionedAccountIds.includes(accountId)).length;
+            if (!reachesKnownHead || summary.unreadMentionCount > knownMentions) {
+                for (let afterSeq = current; afterSeq < throughSeq;) {
+                    const page = await client.read(discussionId, { afterSeq, throughSeq }, signal);
+                    if (!isCurrentOperation(operation)) return { kind: 'stopped', errorCode: 'discussion_read_denied' };
+                    if (page.kind !== 'succeeded') return readStateRefusal(discussionId,
+                        page.kind === 'failed' ? page.errorCode : page.kind);
+                    for (const message of page.value.messages) {
+                        if (message.content !== null || !messages.has(message.id)) messages.set(message.id, message);
+                    }
+                    const next = page.value.messages.at(-1)?.seq ?? afterSeq;
+                    if (next <= afterSeq || next >= page.value.messageSeq) break;
+                    afterSeq = next;
+                }
+            }
+        }
+        const unread = [...messages.values()].filter(message => message.seq > current && !isOwnDiscussionPost(message, accountId));
+        const requests = unread.filter(message => readOpenedAskedRequest(message, accountId));
+        const answered = discussionAskedReplies([...messages.values()], accountId);
+        if (answer && !requests.some(request => request.seq < answer.seq && answered(request))) return settled;
+        let target = answer ? (visibleReadBeyondAsk.get(discussionId) ?? 0) : seq;
+        let firstUnanswered = Infinity;
+        for (const request of requests) {
+            // The final answer can clear the way through an earlier, out-of-order answer too.
+            if (answered(request)) {
+                if (answer) target = Math.max(target, request.seq);
+            } else {
+                firstUnanswered = Math.min(firstUnanswered, request.seq);
+            }
+        }
+        target = Math.min(target, firstUnanswered - 1);
+        for (const message of unread) {
+            if (message.content === null && message.mentionedAccountIds.includes(accountId)) {
+                target = Math.min(target, message.seq - 1);
+            }
+        }
+        if (intent === 'visible' && target < seq) {
+            visibleReadBeyondAsk.set(discussionId, Math.max(visibleReadBeyondAsk.get(discussionId) ?? 0, seq));
+        }
+        return target <= current ? settled : target;
+    };
+
     const repository = {
         scope: options.scope,
-        getSnapshot: () => snapshot,
+        getSnapshot: (): DiscussionRepositorySnapshot => snapshot,
+        observeAnchoredDiscussion(summary: DiscussionOpenedSummaryV1) {
+            applySummary(summary);
+        },
         getListSnapshot,
         getDocListSnapshot,
         subscribeDoc(artifactId: string, listener: () => void): () => void {
@@ -2155,16 +2460,55 @@ export function createDiscussionRepository(options: Readonly<{
             refreshMessages(discussionId, signal, refreshedRootId,
                 changedMessageSeqs ? { seqs: changedMessageSeqs, exactOnly: false } : undefined).then(() => undefined),
         loadOlderMessages,
-        create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal) { return executeCreate({ kind: 'create', ...input }, signal); },
-        post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal) { return executePost({ kind: 'post', ...input }, signal); },
-        canRetryDelivery,
+        create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> {
+            return executeCreate({ kind: 'create', ...input }, signal);
+        },
+        post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal, options?: Readonly<{ waitForObservation: boolean }>):
+            Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {
+            return executePost({ kind: 'post', ...input }, signal, options?.waitForObservation);
+        },
+        /** A short answer that never stood in the composer: no draft to keep; the same `localId` asks for the same post again. */
+        async reply(input: Pick<PostIntent, 'discussionId' | 'localId' | 'content' | 'replyTarget'>, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {
+            const operation = captureOperation(input.discussionId);
+            const outcome = await client.post({ ...input, publicReviewLink: snapshot.threads[input.discussionId]?.summary?.publicReviewLinkV1 },
+                signal, readMutationKeyContext(input.discussionId));
+            if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            if (outcome.kind === 'succeeded') completePost(input, outcome.value);
+            else if (outcome.kind === 'failed') {
+                if (outcome.errorCode === 'outcome_unknown' || isDiscussionHomeOffline(outcome.errorCode)) return { kind: 'checking' };
+                if (isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(input.discussionId, outcome.errorCode);
+            }
+            return outcome;
+        },
+        readOwnPost(discussionId: string, localId: string): DiscussionOpenedMessageV1 | undefined {
+            return findOwnMessage(snapshot.threads[discussionId]?.messages ?? [], localId);
+        },
+        /** Release an old question's local retry when Start replaces its reviewed inputs. */
+        supersedePost(discussionId: string, localId: string) {
+            const mutation = snapshot.mutations[localId];
+            if (mutation?.kind !== 'post' || mutation.discussionId !== discussionId
+                || (mutation.status !== 'checking' && mutation.status !== 'outcome_unknown' && mutation.status !== 'observed_success')) return;
+            if (mutation.draftSubmission && mutation.status !== 'observed_success') {
+                const { scope, address } = mutation.draftSubmission;
+                releaseDiscussionDraftSubmission({ scope, address, localId });
+            }
+            updateMutation(localId, null);
+            intents.delete(localId);
+        },
+        canRetryDelivery(message: DiscussionOpenedMessageV1, roster?: DiscussionParticipantsListResponseV1 | null): boolean {
+            return canReplayDelivery(message) && (message.participantDeliveryV1?.some(delivery => delivery.disposition === 'pending'
+                || (delivery.disposition === 'held' && roster?.participants.some(row =>
+                    readInviterCrewSessionId(row) === delivery.participantSessionId))) ?? false);
+        },
         /** Replay the author's committed Post Action; never allocate a second ask or disturb the draft. */
         async retryDelivery(discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionPostOutcome> {
             const message = snapshot.threads[discussionId]?.messages.find(message => message.id === messageId);
-            if (!canRetryDelivery(message)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            if (!canReplayDelivery(message)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             const operation = captureOperation(discussionId);
+            const unsettledSessionIds = message.participantDeliveryV1?.flatMap(delivery =>
+                delivery.disposition === 'failed' ? [] : [delivery.participantSessionId]);
             const outcome = await client.post({ discussionId, localId: message.localId, content: message.content,
-                mentionedAccountIds: message.mentionedAccountIds, replyTarget: message.replyTarget }, signal);
+                mentionedAccountIds: message.mentionedAccountIds, replyTarget: message.replyTarget }, signal, undefined, unsettledSessionIds);
             if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             if (outcome.kind === 'succeeded') {
                 const retained = snapshot.threads[discussionId] ?? emptyThread();
@@ -2181,7 +2525,9 @@ export function createDiscussionRepository(options: Readonly<{
             change: Parameters<DiscussionRepositoryClient['mutateReaction']>[2], signal?: AbortSignal):
             ReturnType<DiscussionRepositoryClient['mutateReaction']> {
             const operation = captureOperation(discussionId);
-            const context = snapshot.threads[discussionId]?.summary ?? undefined;
+            const threadAtWriteStart = snapshot.threads[discussionId];
+            const context = threadAtWriteStart?.summary ?? undefined;
+            const writeStart = ++reactionOrder;
             const outcome = await client.mutateReaction(context ?? discussionId, messageId, change, signal);
             if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
             if (outcome.kind === 'failed') invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
@@ -2189,12 +2535,25 @@ export function createDiscussionRepository(options: Readonly<{
             const retained = snapshot.threads[discussionId];
             const current = retained?.messages.find(row => row.id === messageId);
             if (retained && current) {
-                updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions: outcome.value }]) });
+                if ((messageObservations.get(current.messageRef)?.order ?? 0) > writeStart) {
+                    // A read settled during the write, possibly confirming an empty set.
+                    // Read again only when those facts and the save disagree.
+                    const observed = current.reactions ?? [];
+                    if (retainDeep(observed, outcome.value) !== observed) await readExactMessage(discussionId, messageId, signal);
+                } else {
+                    const reactions = retainDeep(current.reactions, outcome.value);
+                    messageObservations.set(current.messageRef, { order: ++reactionOrder, writeStart });
+                    updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions }]) });
+                }
             }
-            return outcome;
+            if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            const settled = snapshot.threads[discussionId]?.messages.find(row => row.id === messageId);
+            return settled ? { ...outcome, value: settled.reactions ?? [] } : outcome;
         },
         retry,
         inviteMissingAndRetry,
+        shareMissingReaders: (discussionId: string, missing: readonly string[], signal?: AbortSignal): ReturnType<typeof grantMissingDiscussionReaders> =>
+            grantMissingDiscussionReaders(discussionId, missing, 'view', signal),
         adoptPendingIntent,
         acknowledgeObservedSuccess(localId: string) {
             if (snapshot.mutations[localId]?.status !== 'observed_success') return false;
@@ -2213,41 +2572,69 @@ export function createDiscussionRepository(options: Readonly<{
             intents.delete(localId);
             return true;
         },
-        async rename(discussionId: string, title: string, signal?: AbortSignal) {
+        async rename(discussionId: string, title: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>> {
             const operationEpoch = captureOperation(discussionId);
             const context = readMutationKeyContext(discussionId);
             const outcome = await client.rename(discussionId, title, signal, context);
             if (outcome.kind === 'failed' && isCurrentOperation(operationEpoch)) invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
             return applyLifecycleOutcome(discussionId, outcome, operationEpoch);
         },
-        async archive(discussionId: string, signal?: AbortSignal) {
+        async archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>> {
             const operationEpoch = captureOperation(discussionId);
-            return applyLifecycleOutcome(discussionId, await client.archive(discussionId, signal), operationEpoch);
+            const response = await client.archive(discussionId, signal);
+            return batchPublications(() => {
+                const outcome = applyLifecycleOutcome(discussionId, response, operationEpoch);
+                if (outcome.kind === 'succeeded') {
+                    visibleReadBeyondAsk.delete(discussionId);
+                    if (snapshot.attention.discussions.some(entry => entry.discussion.id === discussionId)) replaceAttentionDiscussion(discussionId, null);
+                }
+                return outcome;
+            });
         },
-        async restore(discussionId: string, signal?: AbortSignal) {
+        async restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>> {
             const operationEpoch = captureOperation(discussionId);
             return applyLifecycleOutcome(discussionId, await client.restore(discussionId, signal), operationEpoch);
         },
-        participants: (discussionId: string, signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.participants(discussionId, signal), signal, false),
-        getSettings: (discussionId: string, signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.getSettings(discussionId, signal), signal, false),
-        setSettings: (discussionId: string, settings: Parameters<DiscussionRepositoryClient['setSettings']>[1], signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.setSettings(discussionId, settings, signal), signal, false),
-        setParticipantPolicy: (input: Parameters<DiscussionRepositoryClient['setParticipantPolicy']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.setParticipantPolicy(input, signal), signal),
-        listGrants: (discussionId: string, signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.listGrants(discussionId, signal), signal, false),
-        invite: (input: Parameters<DiscussionRepositoryClient['invite']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.invite(input, signal), signal, 'invitation'),
-        inviteExecutableParticipant: (input: Parameters<DiscussionRepositoryClient['inviteExecutableParticipant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.inviteExecutableParticipant(input, signal), signal, 'invitation'),
-        removeParticipant: (input: Parameters<DiscussionRepositoryClient['removeParticipant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.removeParticipant(input, signal), signal),
-        leave: (discussionId: string, signal?: AbortSignal) => applyAccessOutcome(discussionId, () => client.leave(discussionId, signal), signal),
-        transferOwner: (input: Parameters<DiscussionRepositoryClient['transferOwner']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.transferOwner(input, signal), signal),
-        setGrant: (input: Parameters<DiscussionRepositoryClient['setGrant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.setGrant(input, signal), signal),
-        removeGrant: (input: Parameters<DiscussionRepositoryClient['removeGrant']>[0], signal?: AbortSignal) => applyAccessOutcome(input.discussionId, () => client.removeGrant(input, signal), signal),
-        async setReadState(discussionId: string, lastReadSeq: number, signal?: AbortSignal): Promise<DiscussionReadStateWriteOutcome> {
+        participants: (discussionId: string, signal?: AbortSignal, includeAudience?: true, reviewedAudience?: string): DiscussionRepositoryAccessResult<'participants'> =>
+            applyAccessOutcome(discussionId, () => client.participants(discussionId, signal, includeAudience, reviewedAudience), signal, false),
+        getSettings: (discussionId: string, signal?: AbortSignal): DiscussionRepositoryAccessResult<'getSettings'> =>
+            applyAccessOutcome(discussionId, () => client.getSettings(discussionId, signal), signal, false),
+        setSettings: (discussionId: string, settings: Parameters<DiscussionRepositoryClient['setSettings']>[1], signal?: AbortSignal): DiscussionRepositoryAccessResult<'setSettings'> =>
+            applyAccessOutcome(discussionId, () => client.setSettings(discussionId, settings, signal), signal, false),
+        setParticipantPolicy: (input: Parameters<DiscussionRepositoryClient['setParticipantPolicy']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'setParticipantPolicy'> =>
+            applyAccessOutcome(input.discussionId, () => client.setParticipantPolicy(input, signal), signal),
+        listGrants: (discussionId: string, signal?: AbortSignal): DiscussionRepositoryAccessResult<'listGrants'> =>
+            applyAccessOutcome(discussionId, () => client.listGrants(discussionId, signal), signal, false),
+        invite: (input: Parameters<DiscussionRepositoryClient['invite']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'invite'> =>
+            applyAccessOutcome(input.discussionId, () => client.invite(input, signal), signal, 'invitation'),
+        inviteExecutableParticipant: (input: Parameters<DiscussionRepositoryClient['inviteExecutableParticipant']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'inviteExecutableParticipant'> =>
+            applyAccessOutcome(input.discussionId, () => client.inviteExecutableParticipant(input, signal), signal, 'invitation'),
+        removeParticipant: (input: Parameters<DiscussionRepositoryClient['removeParticipant']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'removeParticipant'> =>
+            applyAccessOutcome(input.discussionId, () => client.removeParticipant(input, signal), signal),
+        leave: (discussionId: string, signal?: AbortSignal): DiscussionRepositoryAccessResult<'leave'> =>
+            applyAccessOutcome(discussionId, () => client.leave(discussionId, signal), signal),
+        transferOwner: (input: Parameters<DiscussionRepositoryClient['transferOwner']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'transferOwner'> =>
+            applyAccessOutcome(input.discussionId, () => client.transferOwner(input, signal), signal),
+        setGrant: (input: Parameters<DiscussionRepositoryClient['setGrant']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'setGrant'> =>
+            applyAccessOutcome(input.discussionId, () => client.setGrant(input, signal), signal),
+        removeGrant: (input: Parameters<DiscussionRepositoryClient['removeGrant']>[0], signal?: AbortSignal): DiscussionRepositoryAccessResult<'removeGrant'> =>
+            applyAccessOutcome(input.discussionId, () => client.removeGrant(input, signal), signal),
+        async setReadState(discussionId: string, lastReadSeq: number, signal?: AbortSignal,
+            intent: 'visible' | 'explicit' | 'answer' = 'visible'): Promise<DiscussionReadStateWriteOutcome> {
             const operationEpoch = captureOperation(discussionId);
+            if (intent !== 'explicit') {
+                const resolution = await resolveAskedRead(discussionId, lastReadSeq, intent, operationEpoch, signal);
+                if (typeof resolution !== 'number') return resolution;
+                if (!isCurrentOperation(operationEpoch)) return { kind: 'stopped', errorCode: 'discussion_read_denied' };
+                lastReadSeq = resolution;
+            }
             const outcome = await client.readState(discussionId, lastReadSeq, signal);
             if (!isCurrentOperation(operationEpoch)) {
                 return { kind: 'stopped', errorCode: 'discussion_read_denied' };
             }
             if (outcome.kind === 'succeeded') {
                 const confirmedCursor = outcome.value.cursor.lastReadSeq;
+                if ((visibleReadBeyondAsk.get(discussionId) ?? 0) <= confirmedCursor) visibleReadBeyondAsk.delete(discussionId);
                 const attention = snapshot.attention;
                 const retained = attentionMountReferences > 0 && outcome.value.cursor.didChange === false
                     && attention.status === 'ready' && !attention.incomplete && !attentionFrontierInFlight
@@ -2258,18 +2645,13 @@ export function createDiscussionRepository(options: Readonly<{
                 if (attentionMountReferences > 0 && !alreadyCurrent) await refreshAttentionDiscussion(discussionId, signal);
                 return { kind: 'succeeded', lastReadSeq: confirmedCursor };
             }
-            if (outcome.kind === 'approval_request_created') {
-                return { kind: 'stopped', errorCode: 'approval_request_created' };
-            }
-            if (isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(discussionId, outcome.errorCode);
-            return isPermanentReadStateRefusal(outcome.errorCode)
-                ? { kind: 'stopped', errorCode: outcome.errorCode }
-                : { kind: 'retryable', errorCode: outcome.errorCode };
+            return readStateRefusal(discussionId, outcome.kind === 'failed' ? outcome.errorCode : outcome.kind);
         },
-        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; publicReviewArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
+        mount(input?: Readonly<{ anchorTask?: TriageEntryRefV1; anchorSessionId?: string; anchorDocArtifactId?: string; publicReviewArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
             const reopenedWithWaitingIntent = mountReferences === 0 && mountedWatch !== null;
             mountReferences += 1;
-            const anchor: ListAnchor | undefined = input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
+            const anchor: ListAnchor | undefined = input?.anchorTask ? { anchorTask: input.anchorTask }
+                : input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
                 : input?.publicReviewArtifactId !== undefined ? { publicReviewArtifactId: input.publicReviewArtifactId }
                 : input?.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE
                     : input?.scope === 'myWork' ? MY_WORK_DISCUSSION_LIST_SCOPE : input?.anchorSessionId;
@@ -2328,6 +2710,7 @@ export function createDiscussionRepository(options: Readonly<{
             listPages.archived = [];
             anchorPages.clear();
             resourceEpochs.clear();
+            visibleReadBeyondAsk.clear();
             intents.clear();
             publish({ address: options.address, lists: { active: EMPTY_LIST, archived: EMPTY_LIST }, archivedExistence: 'unknown',
                 attention: EMPTY_ATTENTION, anchors: {}, threads: {}, mutations: {} }, { resetDocs: true });

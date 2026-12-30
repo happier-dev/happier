@@ -32,6 +32,8 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -45,6 +47,8 @@ it.each([
     { authenticationKind: 'terminal', scenario: 'session start' },
     { authenticationKind: 'account', scenario: 'retained startup' },
     { authenticationKind: 'terminal', scenario: 'retained startup' },
+    { authenticationKind: 'account', scenario: 'deploy while the daemon stops' },
+    { authenticationKind: 'account', scenario: 'deploy after a real refusal' },
 ] as const)('admits $authenticationKind custody through real daemon ingress for $scenario', async ({ authenticationKind, scenario }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-r35-requester-birth-'));
     const homeId = 'srv_requester_birth';
@@ -189,9 +193,48 @@ it.each([
             }
             return;
         }
+        if (scenario === 'deploy while the daemon stops' || scenario === 'deploy after a real refusal') {
+            const deployRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root,
+                binding: { ...root.binding, actionId: 'deployments.rollback' } });
+            const prepared = await ingress.prepareRequesterAccountContext({ purpose: { kind: 'external_action' },
+                authorization: sealExternalActionRequesterAccountContextV1({ authorization: deployRoot, purpose: { kind: 'external_action' },
+                    ...await readOwnInstallationRecipient(installation), credentials: { token: requesterToken },
+                    randomBytes: length => new Uint8Array(randomBytes(length)) }) });
+            const requester = readRequesterAccountActionContext(prepared?.authorization);
+            if (!prepared || !requester?.retainForOperation) throw new Error('Missing admitted deploy requester');
+            // As in production, the operation's own signal is its cancel control and says nothing about the daemon.
+            const operation = new AbortController();
+            const retained = await requester.retainForOperation(operation.signal);
+            await prepared.dispose();
+            const homeReads: string[] = [];
+            vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+                homeReads.push(new URL(String(url)).pathname);
+                return { status: 404, data: { ok: false, errorCode: 'environment_not_found' } };
+            });
+            const deployments = createDaemonDeploymentActionDeps({ credentials: { token: custodianToken, encryption: null },
+                machineId: 'machine', serverId: homeId, serverHttpBaseUrl: endpoint,
+                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                runtime: { async acquire() { throw new Error('This read needs no deployment runtime'); } } });
+            const readEnvironment = () => deployments.deploymentAction('deployments.environments.get',
+                { serverId: homeId, environmentId: 'environment' },
+                { surface: 'ui', signal: operation.signal, externalActionExecutionAuthorization: retained.authorization });
+            try {
+                await readEnvironment();
+                // The admitted deploy reaches the Home before anything changes.
+                expect(homeReads).toEqual(['/v1/deployments/environments/environment']);
+                if (scenario === 'deploy while the daemon stops') await fixture.runtime.stopControlServer();
+                else await currentnessChannel.push('bob', null);
+                const answer = await readEnvironment();
+                expect(answer).toMatchObject({ ok: false,
+                    errorCode: scenario === 'deploy while the daemon stops' ? 'outcome_unknown' : 'action_forbidden' });
+                expect(operation.signal.aborted).toBe(false);
+                expect(homeReads).toHaveLength(1);
+            } finally { await retained.dispose(); }
+            return;
+        }
         const { prepareRequesterAccountContext } = ingress;
         const startedAs: unknown[] = [];
-        const invoke = (surface?: 'ui') => executeExternalAction({ actionId: 'session.spawn_new', envelope,
+        const invoke = (surface?: 'ui') => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.spawn_new', envelope,
             ...(surface ? { surface } : {}),
             principal,
             currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint,

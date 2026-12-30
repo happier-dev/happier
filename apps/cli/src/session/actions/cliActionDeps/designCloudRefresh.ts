@@ -19,6 +19,7 @@ import { decodeBase64, decryptWithDataKeyResult, encodeBase64, encryptWithDataKe
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
+import { renewAccountServiceCredential } from '@/auth/accountService/renewAccountServiceCredential';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { resolveAdmittedServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -137,7 +138,20 @@ export async function refreshCliDesignCloudPublication(params: Readonly<{
     });
     if (!matched) throw failure('directory_identity_not_linked');
     if (matched !== destination.accountId) throw failure('cloud_link_destination_changed');
-    const transport = { endpoint: selected.endpoint, token: credential.token, signal, fetchImpl: createAccountServiceTransportFetch() };
+    const renewal = await renewAccountServiceCredential({
+      requestOrigin: selected.endpoint, credential, signal,
+      fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
+    });
+    if (renewal.kind === 'cancelled') throw failure('approval_canceled');
+    if (renewal.kind === 'unavailable') throw failure('cloud_link_destination_unavailable');
+    if (renewal.kind === 'rejected') {
+      await session.settleCredentialRefresh({ service: selected, previous: credential, credential: null });
+      throw failure('cloud_link_sign_in_required');
+    }
+    if (renewal.credential !== credential && !await session.settleCredentialRefresh({
+      service: selected, previous: credential, credential: renewal.credential,
+    })) throw failure('cloud_link_sign_in_required');
+    const transport = { endpoint: selected.endpoint, token: renewal.credential.token, signal, fetchImpl: createAccountServiceTransportFetch() };
     const account = await requestJson({ ...transport, path: ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, schema: AccountDirectoryMeResponseV1Schema });
     if (account?.accountId !== matched) throw failure('cloud_link_destination_changed');
     if (account.encryptionMode !== 'e2ee' || !accountContentPrivateKey) throw failure('artifact_encryption_material_unavailable');

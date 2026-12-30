@@ -1,8 +1,10 @@
 import * as React from 'react';
 import type { DaemonTerminalEnsureRequest, DaemonTerminalListEntryV1 } from '@happier-dev/protocol/daemon/terminal';
+import { isAbsoluteWorkspaceRootPathV1, normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SessionTerminalTabV1, SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { useSessionShellAvailability } from '@/hooks/machine/useMachineShellAvailability';
 import { machineTerminalList } from '@/sync/ops/machineTerminal';
 
 import { readTerminalKeySessionId, resolveSessionTerminalIdentity } from './sessionTerminalMode';
@@ -39,18 +41,28 @@ export async function readListedMachineTerminals(
 /** The listed process of one tab. A script belongs to its Project, so its entry names no Session: the tab's own key decides. */
 export function findTabTerminal(terminals: readonly DaemonTerminalListEntryV1[],
     request: Pick<DaemonTerminalEnsureRequest, 'terminalKey' | 'cwd' | 'sessionId' | 'launch'>): DaemonTerminalListEntryV1 | undefined {
-    return terminals.find(terminal => terminal.terminalKey === request.terminalKey && (request.launch?.kind === 'package_script'
-        ? terminal.sessionId === undefined
-        : (request.cwd === undefined || terminal.cwd === request.cwd)
-            && (request.sessionId === undefined || terminal.sessionId === request.sessionId)));
+    const cwd = request.cwd;
+    const comparableCwd = cwd && isAbsoluteWorkspaceRootPathV1(cwd) ? normalizeWorkspaceRootPathV1(cwd) : null;
+    const script = request.launch?.kind === 'package_script';
+    const matches = terminals.filter(terminal => terminal.terminalKey === request.terminalKey
+        && terminal.sessionId === (script ? undefined : request.sessionId)
+        && (script || cwd === undefined || terminal.cwd === cwd
+            || (comparableCwd !== null && isAbsoluteWorkspaceRootPathV1(terminal.cwd)
+                && normalizeWorkspaceRootPathV1(terminal.cwd) === comparableCwd)));
+    return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** Reads the list once each time `active` begins (Jump opens, the + menu opens); inactive, it asks nothing. */
-export function useListedMachineTerminals(input: Readonly<{ active: boolean; machineId: string | null; serverId: string | null }>): ListedMachineTerminals {
-    const { active, machineId, serverId } = input;
+export function useListedMachineTerminals(input: Readonly<{
+    active: boolean; sessionPresented?: boolean; sessionId: string; machineId: string | null; serverId: string | null;
+}>) {
+    const { active, machineId, serverId, sessionId } = input;
+    const { canOpenNewShell, useSessionCensus, availability } = useSessionShellAvailability({
+        active: active || input.sessionPresented === true, machineId, serverId, sessionId,
+    });
     const [listed, setListed] = React.useState<ListedMachineTerminals>({ status: 'idle' });
     React.useEffect(() => {
-        if (!active || !machineId) {
+        if (!active || !machineId || useSessionCensus) {
             setListed((current) => current.status === 'idle' ? current : { status: 'idle' });
             return;
         }
@@ -60,8 +72,12 @@ export function useListedMachineTerminals(input: Readonly<{ active: boolean; mac
             if (!controller.signal.aborted) setListed(next);
         });
         return () => controller.abort();
-    }, [active, machineId, serverId]);
-    return listed;
+    }, [active, machineId, serverId, useSessionCensus]);
+    const sessionListed = React.useMemo<ListedMachineTerminals>(() => availability.sessionTerminals
+        ? { status: 'ready', terminals: availability.sessionTerminals }
+        : { status: availability.state.kind === 'loading' ? 'loading' : 'error' },
+    [availability.sessionTerminals, availability.state.kind]);
+    return { listed: useSessionCensus ? sessionListed : listed, canOpenNewShell };
 }
 
 /** What this session's tabs already show, so a listed terminal that is a tab is not offered twice: a shell by its key, a view by its process. */

@@ -621,7 +621,28 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
             },
             payload: { v: 1, continuation },
         });
-        expect(replay.json()).toEqual({ outcome: "not_found" });
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toEqual({ outcome: "already_member", teamId: team.id });
+
+        const anonymous = await app.inject({
+            method: "POST",
+            url: "/v1/team-invitations/accept",
+            payload: { v: 1, continuation },
+        });
+        expect(anonymous.statusCode).toBe(401);
+
+        const outsider = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        });
+        const foreignReplay = await app.inject({
+            method: "POST",
+            url: "/v1/team-invitations/accept",
+            headers: { authorization: `Bearer ${outsiderToken}` },
+            payload: { v: 1, continuation },
+        });
+        expect(foreignReplay.statusCode, foreignReplay.body).toBe(200);
+        expect(foreignReplay.json()).toEqual({ outcome: "not_found" });
         await app.close();
     });
 

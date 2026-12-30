@@ -20,9 +20,13 @@
  * the Session's own Happier MCP server and logs its outcome in the fake Claude's format.
  */
 
+import { exec, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { promisify } from 'node:util';
 import { Readable, Writable } from 'node:stream';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -35,24 +39,19 @@ async function loadAcpSdk() {
     : '';
 
   // Default to the CLI workspace dependency (monorepo installs can be non-hoisted).
-  const repoRoot = resolve(__dirname, '../../../..');
-  const requireFromHere = createRequire(import.meta.url);
-  const defaultEntry = requireFromHere.resolve('@agentclientprotocol/sdk/unstable', {
-    paths: [resolve(repoRoot, 'apps', 'cli')],
-  });
-
-  const candidates = [fromEnv, defaultEntry].filter(Boolean);
-  for (const candidate of candidates) {
+  if (fromEnv) {
     try {
-      return await import(pathToFileURL(candidate).href);
+      return await import(pathToFileURL(fromEnv).href);
     } catch {
-      // try next candidate
+      // Fall back to the CLI workspace when the configured entry cannot load.
     }
   }
-
-  throw new Error(
-    `Unable to load ACP SDK. Set HAPPIER_E2E_ACP_SDK_ENTRY or ensure ${defaultEntry} exists.`,
-  );
+  const repoRoot = resolve(__dirname, '../../../..');
+  const requireFromHere = createRequire(import.meta.url);
+  const entry = requireFromHere.resolve('@agentclientprotocol/sdk/unstable', {
+    paths: [resolve(repoRoot, 'apps', 'cli')],
+  });
+  return await import(pathToFileURL(entry).href);
 }
 
 const acp = await loadAcpSdk();
@@ -80,12 +79,16 @@ const sessionCommands = process.argv[2] === '--session-commands'
   ? { logPath: process.argv[3], usage: { input_tokens: Number(process.argv[4]), output_tokens: Number(process.argv[5]),
     total_tokens: Number(process.argv[4]) + Number(process.argv[5]) } } : null;
 
-async function runSessionCommand(text, mcpServers) {
+async function runSessionCommand(text, mcpServers, report) {
   let command;
   try { command = JSON.parse(text.trimEnd().split('\n').at(-1)); } catch { return; }
   if (typeof command?.id !== 'string' || typeof command.name !== 'string') return;
   const outcome = { type: 'session_mcp_tool_outcome', commandId: command.id, ts: Date.now() };
   const log = facts => appendFileSync(sessionCommands.logPath, `${JSON.stringify({ ...outcome, ...facts })}\n`);
+  // Agents report their MCP calls; the conversation has no row for a call that isn't reported.
+  const toolCallId = `stub-${command.id}`;
+  await report({ sessionUpdate: 'tool_call', toolCallId, title: `mcp__happier__${command.name}`, kind: 'other',
+    status: 'in_progress', rawInput: command.arguments ?? {} });
   let client;
   let phase = 'relay_config';
   try {
@@ -99,8 +102,13 @@ async function runSessionCommand(text, mcpServers) {
     await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
       env: Object.fromEntries((relay.env ?? []).map(({ name, value }) => [name, value])), stderr: 'ignore' }));
     phase = 'tool_call';
-    log({ result: await client.callTool({ name: command.name, arguments: command.arguments }) });
+    const result = await client.callTool({ name: command.name, arguments: command.arguments,
+      _meta: { 'happier/tool-call-id': toolCallId } });
+    log({ result });
+    await report({ sessionUpdate: 'tool_call_update', toolCallId, status: result.isError ? 'failed' : 'completed',
+      content: result.content.map(content => ({ type: 'content', content })), rawOutput: result });
   } catch (error) {
+    await report({ sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' });
     log({ failure: { phase, ...(typeof error?.code === 'number' ? { code: error.code } : {}) } });
   } finally { await client?.close(); }
 }
@@ -135,6 +143,28 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
+const runShell = promisify(exec);
+const shellCommand = "rm -rf build && printf 'ran\\n' >> shell-runs.txt && cat shell-runs.txt";
+const sleepCommand = ['sleep', '120'];
+const plan = '# Fixture plan\n\n1. Write plan-result.txt in this folder.\n2. Report that the plan is complete.';
+const permissionOptions = [
+  { optionId: 'allow', kind: 'allow_once', name: 'Allow once' },
+  { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
+];
+
+function createSessionState(params) {
+  return {
+    cwd: params.cwd,
+    mcpServers: params.mcpServers ?? [],
+    inFlight: false,
+    primary: null,
+    steer: null,
+    steerDeferred: null,
+    canceled: false,
+    sleep: null,
+  };
+}
+
 class AcpStubAgent {
   constructor(connection) {
     this.connection = connection;
@@ -156,28 +186,14 @@ class AcpStubAgent {
 
   async newSession(params) {
     const sessionId = randomUUID();
-    this.sessions.set(sessionId, {
-      mcpServers: params?.mcpServers ?? [],
-      inFlight: false,
-      primary: null,
-      steer: null,
-      steerDeferred: null,
-      canceled: false,
-    });
+    this.sessions.set(sessionId, createSessionState(params));
     return { sessionId };
   }
 
   async loadSession(params) {
     const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
     if (!this.sessions.has(sessionId)) {
-      this.sessions.set(sessionId, {
-        mcpServers: params?.mcpServers ?? [],
-        inFlight: false,
-        primary: null,
-        steer: null,
-        steerDeferred: null,
-        canceled: false,
-      });
+      this.sessions.set(sessionId, createSessionState(params));
     }
     return {};
   }
@@ -187,12 +203,68 @@ class AcpStubAgent {
     const state = this.sessions.get(sessionId);
     if (!state) return;
     state.canceled = true;
+    state.sleep?.kill();
     if (state.steerDeferred) {
       try {
         state.steerDeferred.reject(new Error('canceled'));
       } catch {
         // ignore
       }
+    }
+  }
+
+  async runApprovedTool(sessionId, tool, perform, marker) {
+    const toolCallId = randomUUID();
+    await this.connection.sessionUpdate({ sessionId, update: {
+      sessionUpdate: 'tool_call', toolCallId, status: 'pending', ...tool,
+    } });
+    const { outcome } = await this.connection.requestPermission({
+      sessionId, toolCall: { toolCallId, ...tool }, options: permissionOptions,
+    });
+    if (outcome.outcome !== 'selected' || outcome.optionId !== 'allow') {
+      await this.connection.sessionUpdate({ sessionId, update: {
+        sessionUpdate: 'tool_call_update', toolCallId, status: 'failed',
+      } });
+      await this.reply(sessionId, marker + '_DENIED');
+      return { stopReason: 'end_turn' };
+    }
+    const output = await perform();
+    await this.connection.sessionUpdate({ sessionId, update: {
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+      ...(output ? { rawOutput: { stdout: output } } : {}),
+    } });
+    const result = output ? marker + '_DONE ' + output.trimEnd() : marker + '_DONE';
+    await this.reply(sessionId, result);
+    return { stopReason: 'end_turn' };
+  }
+
+  async reply(sessionId, text) {
+    await this.connection.sessionUpdate({ sessionId, update: {
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+    } });
+  }
+
+  async runSleep(sessionId, state) {
+    const toolCallId = randomUUID();
+    const [file, seconds] = sleepCommand;
+    const command = sleepCommand.join(' ');
+    const child = spawn(file, [seconds], { cwd: state.cwd, stdio: 'ignore' });
+    state.sleep = child;
+    const closed = once(child, 'close');
+    try {
+      await this.connection.sessionUpdate({ sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId, kind: 'execute', title: command,
+        status: 'in_progress', rawInput: { command },
+      } });
+      const [code] = await closed;
+      if (state.canceled) return { stopReason: 'cancelled' };
+      await this.connection.sessionUpdate({ sessionId, update: {
+        sessionUpdate: 'tool_call_update', toolCallId, status: code === 0 ? 'completed' : 'failed',
+      } });
+      return { stopReason: 'end_turn' };
+    } finally {
+      state.sleep = null;
+      state.canceled = false;
     }
   }
 
@@ -209,11 +281,66 @@ class AcpStubAgent {
 
     const rawText = extractPromptText(params.prompt);
     if (sessionCommands) {
-      await runSessionCommand(rawText, state.mcpServers);
-      await this.connection.sessionUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'ACP_STUB_COMMAND_DONE' } } });
+      await runSessionCommand(rawText, state.mcpServers, update => this.connection.sessionUpdate({ sessionId, update }));
+      const label = process.env.HAPPIER_E2E_ACP_STUB_COMMAND_LABEL;
+      const preset = process.env.HAPPIER_E2E_ACP_STUB_COMMAND_PRESET;
+      const fingerprint = process.env.HAPPIER_E2E_ACP_STUB_SECRET_FINGERPRINT;
+      const secret = process.env.HAPPIER_E2E_ACP_STUB_SECRET;
+      const checkedSecret = fingerprint
+        ? (secret && createHash('sha256').update(secret).digest('hex') === fingerprint ? 'secret-verified' : 'secret-missing')
+        : undefined;
+      let text = 'ACP_STUB_COMMAND_DONE';
+      if (label) {
+        const tag = parseTaggedValue(rawText, 'ACP_STUB_REPLY_TAG=');
+        const summary = [text, label, preset, checkedSecret, tag].filter(Boolean).join(' ');
+        text = JSON.stringify({ summary, deliverables: [] });
+      }
+      await this.reply(sessionId, text);
       return { stopReason: 'end_turn', usage: sessionCommands.usage };
     }
+
+    if (parseTaggedValue(rawText, 'ACP_STUB_SHELL=') === 'run') {
+      return this.runApprovedTool(sessionId, {
+        kind: 'execute', title: shellCommand, rawInput: { command: shellCommand },
+      }, async () => (await runShell(shellCommand, { cwd: state.cwd })).stdout, 'ACP_STUB_SHELL');
+    }
+
+    const edit = parseTaggedValue(rawText, 'ACP_STUB_EDIT=');
+    if (edit === 'small' || edit === 'large') {
+      const path = resolve(state.cwd, edit === 'large' ? 'large.txt' : 'note.txt');
+      const oldText = await readFile(path, 'utf8');
+      const newText = oldText.replace(/^before\n/, 'after\n');
+      return this.runApprovedTool(sessionId, {
+        kind: 'edit', title: 'Edit file', content: [{ type: 'diff', path, oldText, newText }],
+      }, () => writeFile(path, newText), 'ACP_STUB_EDIT');
+    }
+
+    if (parseTaggedValue(rawText, 'ACP_STUB_QUESTION=') === 'ask') {
+      const result = await this.connection.createElicitation({
+        mode: 'form', sessionId, message: 'Which option should I use?',
+        requestedSchema: {
+          type: 'object',
+          properties: { value: { type: 'string', oneOf: [
+            { const: 'first', title: 'First' }, { const: 'second', title: 'Second' },
+          ] } },
+          required: ['value'],
+        },
+      });
+      if (result.action === 'cancel') return { stopReason: 'cancelled' };
+      await this.reply(sessionId, result.action === 'accept'
+        ? 'ACP_STUB_QUESTION_DONE ' + result.content.value : 'ACP_STUB_QUESTION_DECLINED');
+      return { stopReason: 'end_turn' };
+    }
+
+    if (parseTaggedValue(rawText, 'ACP_STUB_PLAN=') === 'review') {
+      return this.runApprovedTool(sessionId, {
+        kind: 'switch_mode', title: 'Review plan', rawInput: { plan },
+        content: [{ type: 'content', content: { type: 'text', text: plan } }],
+      }, () => writeFile(resolve(state.cwd, 'plan-result.txt'), 'plan accepted\n'), 'ACP_STUB_PLAN');
+    }
+
+    if (parseTaggedValue(rawText, 'ACP_STUB_SLEEP=') === 'run') return this.runSleep(sessionId, state);
+
     const primaryTag = 'ACP_STUB_PRIMARY=';
     const steerTag = 'ACP_STUB_STEER=';
     const usageUpdateTag = 'ACP_STUB_USAGE_UPDATE=';
@@ -340,6 +467,8 @@ const app = acp.agent({ name: 'happier-e2e-acp-stub' })
   .onConnect(({ client }) => {
     stubAgent = new AcpStubAgent({
       sessionUpdate: (params) => client.notify('session/update', params),
+      requestPermission: (params) => client.request('session/request_permission', params),
+      createElicitation: (params) => client.request('elicitation/create', params),
     });
   })
   .onRequest('initialize', ({ params }) => currentAgent().initialize(params))

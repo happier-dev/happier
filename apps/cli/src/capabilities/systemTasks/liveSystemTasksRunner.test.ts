@@ -4,6 +4,7 @@ import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  installVersionedPayload,
   readSqliteMigrationCatalog,
   resolveInstalledPersonalHomeSqliteMigrationPaths,
   resolvePersonalHomeRuntimeArtifactPaths,
@@ -12,6 +13,7 @@ import {
   type PersonalHomeRelocationDestinationOwner,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { PersonalHomeSystemTaskOperations } from '@happier-dev/cli-common/systemTasks';
+import { resolveCliUpdateCachePath, writeUpdateCache } from '@happier-dev/cli-common/update';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -164,6 +166,65 @@ describe('getLiveSystemTasksRunnerAdapter', () => {
     expect(destinationStatus).toHaveBeenCalledWith('operation-stable');
     expect(destinationStatus).toHaveBeenCalledWith('operation-preview');
     vi.doUnmock('./relayRuntime/liveRelayRuntime');
+  });
+
+  it.skipIf(process.platform === 'win32').each(['managed', 'unmanaged'] as const)('returns a serializable %s CLI update fact from daemon service status', async (source) => {
+    const home = await mkdtemp(path.join(tmpdir(), 'live-daemon-service-status-'));
+    const bin = path.join(home, 'npm-bin');
+    const command = path.join(bin, 'happier');
+    try {
+      await mkdir(bin);
+      for (const command of ['systemctl', 'launchctl', 'schtasks', 'docker', 'ssh']) {
+        await writeFile(path.join(bin, command), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      }
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('HAPPIER_HOME_DIR', home);
+      vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', home);
+      vi.stubEnv('HAPPIER_DAEMON_SERVICE_USER_HOME_DIR', home);
+      vi.stubEnv('HAPPIER_STACK_REPO_DIR', home);
+      vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', 'stable');
+      vi.stubEnv('HAPPIER_CLI_UPDATE_CHECK', '0');
+      vi.stubEnv('PATH', bin);
+      if (source === 'managed') {
+        const payload = path.join(home, 'payload');
+        await mkdir(path.join(payload, 'package-dist'), { recursive: true });
+        await writeFile(path.join(payload, 'happier'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        await writeFile(path.join(payload, 'package-dist', 'index.mjs'), 'export {};');
+        await installVersionedPayload({
+          componentId: 'happier-cli', versionId: '0.3.1', payloadRoot: payload, processEnv: process.env,
+        });
+      } else {
+        await writeFile(command, '#!/bin/sh\n[ "$1" = --version ] || exit 1\nprintf "0.3.1\\n"\n', { mode: 0o755 });
+      }
+      writeUpdateCache(resolveCliUpdateCachePath({ happierHomeDir: home, channelLabel: 'stable' }), {
+        checkedAt: Date.now(), latest: '0.3.2', current: '0.3.0', updateAvailable: true,
+        runtimeVersion: null, invokerVersion: null, notifiedAt: null,
+      });
+      vi.resetModules();
+      const { getLiveSystemTasksRunnerAdapter: getAdapter } = await import('./liveSystemTasksRunner');
+      const adapter = getAdapter();
+      const started = await adapter.start({
+        spec: {
+          protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+          kind: 'daemon.service.status.v1',
+          params: { target: { kind: 'local' } },
+        },
+      });
+      const result = await adapter.wait(started as { taskId: string });
+      expect(JSON.parse(JSON.stringify(result))).toMatchObject({
+        ok: true,
+        data: { cliUpdate: {
+          currentVersion: '0.3.1',
+          latestVersion: '0.3.2',
+          updateAvailable: true,
+          managed: source === 'managed',
+          ...(source === 'unmanaged' ? { origin: command } : {}),
+        } },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('supports system.ping.v1', async () => {

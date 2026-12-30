@@ -5,7 +5,11 @@ import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withDelay,
 import { useUnistyles } from 'react-native-unistyles';
 
 import { INSTRUMENT_DURATIONS, staggerDelayForIndex, useMotionPreferences } from '@/components/instrument';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { StatusDot } from '@/components/ui/status/StatusDot';
+import { WORK_STATUS_WORKING_SPINNER_VARIANT } from '@/components/work/status/workStatusTreatment';
+import { formatTranscriptNavigationDuration } from '@/components/sessions/transcript/navigation/transcriptNavigationTimeFormat';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateSummaryTextStyleContext } from '@/components/ui/surfaces/surfaceStateSize';
@@ -17,6 +21,7 @@ import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/
 import { useSetting } from '@/sync/domains/state/storage';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { t } from '@/text';
+import { RetryStatusText } from '../../presentation/RetryStatusText';
 
 import type { AgentInputStatusBadge as AgentInputStatusBadgeDescriptor, AgentInputStatusRegion } from '../agentInputContracts';
 import { AgentInputStatusBadge } from '../status/AgentInputStatusBadge';
@@ -35,7 +40,7 @@ import { instrumentStripStyles } from './instrumentStripStyles';
 import { useInstrumentStripModel } from './useInstrumentStripModel';
 import { InstrumentFrame } from './InstrumentFrame';
 import { shouldCompactStatusRowActions, StatusRowCompactActionsContext } from './statusRowTrailingActions';
-import { HappierPressable, resolveHappierRowTextGrowth, useHappierHostFontScale } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COMPOSER_STATUS_BADGE_METRICS, HappierPressable, resolveHappierRowTextGrowth, useHappierHostFontScale } from '@happier-dev/plugin-ui/presentation';
 
 /** Below this available width, instruments drop their labels/icons to icon-only. */
 const COMPACT_WIDTH = 360;
@@ -43,6 +48,19 @@ const COMPACT_WIDTH = 360;
 const COLLAPSE_WIDTH = 300;
 /** About four letters and an ellipsis: with less, the status says nothing and takes the strip's first row instead. */
 const READABLE_STATUS_WIDTH = 48;
+/** About a dozen letters: a goal or workflow beside the status that has less room for its words loses its meaning. */
+const READABLE_BADGE_WORDS_WIDTH = 72;
+/** Less than any label's letters take on average, so a badge that shows its whole label never counts as cut. Its caret is slack too. */
+const NARROWEST_LETTER_WIDTH = 5;
+
+/** The width under which a badge beside the status no longer says its words; a quiet note or a question may shorten. */
+function readableBadgeWidth(badge: AgentInputStatusBadgeDescriptor): number {
+    if (badge.emphasis === 'quiet' || badge.dismiss) return 0;
+    const { paddingLeft, paddingRight, gap, iconSize } = HAPPIER_COMPOSER_STATUS_BADGE_METRICS;
+    return paddingLeft + paddingRight + (badge.icon ? iconSize + gap : 0)
+        + Math.min(READABLE_BADGE_WORDS_WIDTH, badge.label.length * NARROWEST_LETTER_WIDTH);
+}
+
 /** Two lines of the status text. A sentence that wraps further beside others takes the strip's first row. */
 const STATUS_BESIDE_OTHERS_MAX_HEIGHT = 40;
 
@@ -79,9 +97,22 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     detail?: string;
     /** A coming stop (plan 50 G3-5): the text is followed by a countdown that ticks in its own leaf. */
     countdownTo?: number;
+    nextRetryAtMs?: number;
+    retryStatusSuffix?: string;
+    /**
+     * The Agent works: the turning ring takes the dot's place. `word` opens `text`; the turn's time, when its start is
+     * known, follows it in its own ticking leaf ("Working · 1m 12s · 2 queued").
+     */
+    working?: Readonly<{ word: string; sinceMs: number | null }>;
     /** The line's moment (the guard's warning, stopped, waking); a change cross-fades the line (plan 50 GM). */
     transitionKey?: string;
 }>;
+
+/** The turn's length after the working word; nothing in its first second. */
+function WorkingTime(props: Readonly<{ sinceMs: number }>) {
+    const duration = formatTranscriptNavigationDuration(useElapsedTime(props.sinceMs) * 1_000);
+    return duration === null ? null : <>{` · ${duration}`}</>;
+}
 
 /** A line with a detail keeps its short text in place and offers the detail through the shared tooltip. */
 function wrapConnectionDetail(line: React.ReactElement, status: SessionInstrumentStripConnectionStatus): React.ReactElement {
@@ -225,8 +256,10 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                 : undefined,
         });
         return getContextWarning({
+            contextPercentUsed: model.context?.usedPct ?? 0,
             contextSize: model.context?.usedTokens ?? 0,
             contextWindowTokens: windowTokens,
+            baselineTokens: model.context?.baselineTokens,
             contextSnapshotStale: model.context?.stale ?? false,
             alwaysShow: alwaysShowContextSize,
             theme,
@@ -259,8 +292,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const badges = allBadges.filter((badge) => !standsWithStatus(badge));
     const workBadges = allBadges.filter(standsWithStatus);
 
-    // Badges that stay whole can leave the sentence no room at all. Measured once per content and width, so the row
-    // the sentence then gets for itself does not send it back.
+    // Badges that stay whole can leave the sentence, or the goal beside it, no room at all. Measured once per content
+    // and width, so the row the sentence then gets for itself does not send it back.
     const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.action?.label,
         allBadges.map((badge) => badge.label)]);
     const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
@@ -431,12 +464,16 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,
                         wrapsAction ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
-                    <StatusDot
-                        color={props.connectionStatus.dotColor}
-                        isPulsing={props.connectionStatus.isPulsing}
-                        size={6}
-                        style={instrumentStripStyles.connectionDot}
-                    />
+                    {props.connectionStatus.working ? (
+                        <ActivitySpinner size={12} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} color={props.connectionStatus.color} />
+                    ) : (
+                        <StatusDot
+                            color={props.connectionStatus.dotColor}
+                            isPulsing={props.connectionStatus.isPulsing}
+                            size={6}
+                            style={instrumentStripStyles.connectionDot}
+                        />
+                    )}
                     {wrapConnectionDetail(
                         <Text
                             testID="agent-input-connection-status-text"
@@ -445,13 +482,23 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                                 connectionTextStyle,
                                 props.connectionStatus.action?.truncates ? instrumentStripStyles.connectionTextKept : null,
                                 wrapsAction ? instrumentStripStyles.connectionTextWrapping : null,
+                                props.connectionStatus.wrapText ? instrumentStripStyles.connectionTextLines : null,
                             ]}
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.
                             // Stacked at accessibility sizes or when the action needs its full explanation, let it wrap.
                             numberOfLines={lineStacks || props.connectionStatus.wrapText ? undefined : 1}
                         >
-                            {props.connectionStatus.text}
+                            {props.connectionStatus.working && props.connectionStatus.working.sinceMs !== null ? (
+                                <>
+                                    {props.connectionStatus.working.word}
+                                    <WorkingTime sinceMs={props.connectionStatus.working.sinceMs} />
+                                    {props.connectionStatus.text.slice(props.connectionStatus.working.word.length)}
+                                </>
+                            ) : props.connectionStatus.nextRetryAtMs === undefined ? props.connectionStatus.text : (
+                                <RetryStatusText nextRetryAtMs={props.connectionStatus.nextRetryAtMs}
+                                    fallback={props.connectionStatus.text} suffix={props.connectionStatus.retryStatusSuffix} />
+                            )}
                             {props.connectionStatus.countdownTo !== undefined ? (
                                 <>
                                     {' '}
@@ -490,7 +537,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
                         before the sentence, so a long side question never squeezes the Session's own status. */}
                     {workBadges.map((badge) => (
-                        <View key={`work-${badge.key}`}
+                        // A layout is reported once per size: mounted anew when the strip learns its width, so it is judged with it.
+                        <View key={`work-${badge.key}-${availableWidth === null ? 'first' : 'sized'}`}
+                            onLayout={(event) => { if (event.nativeEvent.layout.width < readableBadgeWidth(badge)) setCrowdedRowContent(rowContent); }}
                             style={[instrumentStripStyles.connectionWorkItem, badge.dismiss ? instrumentStripStyles.connectionWorkItemDismissible : null]}>
                             {renderBadge(badge)}
                         </View>
@@ -500,7 +549,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                 <View style={instrumentStripStyles.connectionGroup}>{workBadges.map(renderBadge)}</View>
             ) : null}
 
-            <View style={[instrumentStripStyles.spacer, props.connectionStatus ? instrumentStripStyles.spacerBesideLine : null]} />
+            <View style={[instrumentStripStyles.spacer, props.connectionStatus || workBadges.length > 0 ? instrumentStripStyles.spacerBesideLine : null]} />
 
             <View style={instrumentStripStyles.cluster}>
                 <SurfaceStateSummaryTextStyleContext.Provider value={failureSummaryTextStyle}>

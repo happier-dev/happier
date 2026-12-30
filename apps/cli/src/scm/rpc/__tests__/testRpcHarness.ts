@@ -12,30 +12,15 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcRequest } from '@/api/rpc/types';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { createScmBackendRegistry } from '@/scm/registry';
-import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
-import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
-import { createGitScmBackendRuntimeRegistration } from '../../../../../../packages/plugins/scm-git/src/backend';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 
-/** Real registered Git runtime for RPC tests outside a running daemon's plugin activation. */
 type ScmExportPublisher = NonNullable<Parameters<typeof registerScmHandlers>[2]>['prepareFileBytesExport'];
+
+export { createTestGitScmBackendRegistry };
 
 export function createTestGitRpcManager(params: { workingDirectory: string; machineId?: string; prepareFileBytesExport?: ScmExportPublisher; ownerAccountId?: string }) {
     return createTestRpcManager({ ...params, registry: createTestGitScmBackendRegistry() });
-}
-
-export function createTestGitScmBackendRegistry() {
-    const registration = createGitScmBackendRuntimeRegistration();
-    const runtime = registration.runtime!;
-    const backend = createRegisteredScmBackendAdapter({
-        definition: { id: registration.id, kind: 'git' },
-        qualifiedId: `happier.scm.backend.git:${registration.id}`,
-        executableDefinition: { repoModes: runtime.repoModes, capabilities: runtime.capabilities, commands: runtime.commands },
-        registration,
-        hostingProviderRuntimeServices: { resolveScmHostingProviderRegistry: async () => createScmHostingProviderRegistry({ providers: [] }) },
-    });
-    return createScmBackendRegistry([backend]);
 }
 
 export function createTestRpcManager(params?: { scopePrefix?: string; machineId?: string; workingDirectory?: string; registry?: ScmBackendRegistry;

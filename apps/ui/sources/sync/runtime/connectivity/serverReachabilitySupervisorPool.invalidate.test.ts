@@ -32,6 +32,27 @@ describe('serverReachabilitySupervisorPool (invalidate)', () => {
         vi.restoreAllMocks();
     });
 
+    it('revalidates an observed signed-out Home without starting probes for an absent Home', async () => {
+        const params = { serverUrl: 'https://example.test', token: null };
+        const fetchHome = vi.fn(async () => new Response(null, { status: 200 }));
+        setRuntimeFetch(fetchHome);
+
+        await invalidateServerReachabilitySupervisor({ ...params, supersede: true });
+        expect(fetchHome).not.toHaveBeenCalled();
+        expect(peekServerReachabilityState(params.serverUrl, params.token)).toBeNull();
+
+        const unsubscribe = subscribeServerReachabilityState(params.serverUrl, () => {}, params.token);
+        try {
+            await startServerReachabilitySupervisor(params);
+            fetchHome.mockClear();
+            await invalidateServerReachabilitySupervisor({ ...params, supersede: true });
+            expect(fetchHome).toHaveBeenCalledTimes(1);
+            expect(peekServerReachabilityState(params.serverUrl, params.token)?.phase).toBe('online');
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it.each([
         { status: 200, phase: 'online' },
         { status: 401, phase: 'auth_failed' },
@@ -73,6 +94,44 @@ describe('serverReachabilitySupervisorPool (invalidate)', () => {
         }
         detachStore();
         unsubscribe();
+    });
+
+    it('keeps a terminal gateway refusal offline after the authenticated Home can answer again', async () => {
+        const serverUrl = 'https://example.test';
+        const token = 'accepted-token';
+        let reachable = true;
+        const fetchHome = vi.fn(async () => reachable
+            ? Response.json({ ok: true })
+            : new Response('No required SSL certificate was sent', { status: 400 }));
+        setRuntimeFetch(fetchHome);
+        const detachStore = bindEndpointConnectivityStateToRealtimeStore({
+            subscribe: (listener) => subscribeServerReachabilityState(serverUrl, listener, token),
+        });
+
+        try {
+            await startServerReachabilitySupervisor({ serverUrl, token });
+            reachable = false;
+            reportServerUnreachable(serverUrl, new Error('transport close'), token);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(peekServerReachabilityState(serverUrl, token)).toMatchObject({
+                phase: 'offline', nextRetryAt: null, failure: { retryable: false, status: 400 },
+            });
+            expect(storage.getState().endpointStatus).toBe('offline');
+
+            reachable = true;
+            fetchHome.mockClear();
+            reportServerUnreachable(serverUrl, new Error('transport still down'), token);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(fetchHome).not.toHaveBeenCalled();
+            expect(storage.getState().endpointStatus).toBe('offline');
+            expect(peekServerReachabilityState(serverUrl, token)?.nextRetryAt).toBeNull();
+
+            await invalidateServerReachabilitySupervisor({ serverUrl, token, supersede: true });
+            expect(fetchHome).toHaveBeenCalledTimes(1);
+            expect(storage.getState().endpointStatus).toBe('online');
+        } finally {
+            detachStore();
+        }
     });
 
     it('keeps a shared supervisor active until its last subscriber is removed', async () => {

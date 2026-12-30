@@ -16,6 +16,7 @@ export type LocalSttProviderSettingsProps = {
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   /** Dictation supplies its own recognition-language control and runtime override. */
   hideLanguage?: boolean;
+  onInstalledChange?: (packId: string, installed: boolean | null) => void;
 };
 export type LocalSttProviderSpec = {
   id: LocalSttProviderId;

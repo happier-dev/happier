@@ -12,9 +12,8 @@ import type { SessionOrganizationBatchRequestV1, SessionOrganizationBatchRespons
 
 import type { Prisma } from "@prisma/client";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
-import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { applyViewerMarkReadBatchInTx } from "@/app/session/personal/readState";
-import { afterTx, inTx } from "@/storage/inTx";
+import { inTx } from "@/storage/inTx";
 import { isPresentUserAuthTokenKind } from "@/app/api/utils/requirePresentUser";
 import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import {
@@ -47,7 +46,7 @@ import {
 } from "./organizationSnapshot";
 import type { SessionFolderAssignmentRecord } from "./organizationQueries";
 import {
-    reorderSessionOrganizationInTx,
+    insertMissingSessionOrganizationOrderInTx,
     reorderSessionPinsInTx,
 } from "./organizationOrdering";
 import { validateSessionOrganizationSessionOrderItems } from "./organizationOrderValidation";
@@ -281,7 +280,7 @@ export async function importLegacySessionOrganization(params: Readonly<{
                     }
                     importedOrderEntries += result.orderEntries.length;
                 } else {
-                    const result = await reorderSessionOrganizationInTx(tx, {
+                    const result = await insertMissingSessionOrganizationOrderInTx(tx, {
                         accountId: params.accountId,
                         request: orderRequest,
                         authentication: params.authentication,
@@ -439,18 +438,6 @@ export async function setSessionPin(params: Readonly<{
     return result!;
 }
 
-async function markSessionAttentionStandingChangedInTx(tx: SessionOrganizationTx, params: Readonly<{
-    accountId: string;
-    scope: "attentionStandings";
-    sessionIds: readonly string[];
-}>): Promise<void> {
-    await markSessionOrganizationChanged(tx, params);
-    afterTx(tx, () => scheduleAccountActivityBadgeRefresh({
-        badgeAttentionChanged: true,
-        accountIds: [params.accountId],
-    }));
-}
-
 type SetSessionAttentionStandingResult = Readonly<{ standing: ReturnType<typeof mapSessionAttentionStanding> | null }>
     | { error: "session-not-found" | typeof SESSION_ATTENTION_CHANGED };
 
@@ -462,11 +449,6 @@ type SetSessionAttentionStandingResult = Readonly<{ standing: ReturnType<typeof 
  * prior standing override inside the row; removing the reminder restores it (or removes a
  * reminder-only row), so snoozing never changes the user's durable attention preference.
  *
- * Only a genuine change marks the organization scope and schedules the Account badge refresh.
- * Re-asserting the standing already stored, or clearing one that was never declared, returns the
- * current record without a write, so a repeated menu tap costs no checkpoint bump and no badge
- * push. The Sessions that did change share one publication and one badge refresh. The refresh
- * itself is `afterTx`-scheduled, so a rolled-back enclosing transaction never emits one.
  */
 type StoredSessionAttentionStandingRow = Readonly<{
     sessionId: string;
@@ -526,7 +508,7 @@ export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx
                 await inChunks(toDelete, (chunk) => tx.sessionAttentionStanding.deleteMany({
                     where: { accountId: params.accountId, sessionId: { in: chunk } },
                 }));
-                await markSessionAttentionStandingChangedInTx(tx, {
+                await markSessionOrganizationChanged(tx, {
                     accountId: params.accountId, scope: "attentionStandings", sessionIds: toDelete,
                 });
             }
@@ -570,7 +552,7 @@ export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx
         const deletedSet = new Set(toDelete);
         const changed = [...toDelete, ...restoredIds];
         if (changed.length > 0) {
-            await markSessionAttentionStandingChangedInTx(tx, {
+            await markSessionOrganizationChanged(tx, {
                 accountId: params.accountId, scope: "attentionStandings", sessionIds: changed,
             });
         }
@@ -674,7 +656,7 @@ export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx
             ? await readSessionAttentionStandingsInTx(tx, params.accountId, changed)
             : new Map<string, StoredSessionAttentionStandingRow>();
         if (changed.length > 0) {
-            await markSessionAttentionStandingChangedInTx(tx, {
+            await markSessionOrganizationChanged(tx, {
                 accountId: params.accountId, scope: "attentionStandings", sessionIds: changed,
             });
         }
@@ -717,7 +699,7 @@ export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx
         ? await readSessionAttentionStandingsInTx(tx, params.accountId, changed)
         : new Map<string, StoredSessionAttentionStandingRow>();
     if (changed.length > 0) {
-        await markSessionAttentionStandingChangedInTx(tx, {
+        await markSessionOrganizationChanged(tx, {
             accountId: params.accountId, scope: "attentionStandings", sessionIds: changed,
         });
     }

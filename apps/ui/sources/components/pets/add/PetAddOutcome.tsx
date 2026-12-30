@@ -69,7 +69,7 @@ export function PetAddOutcomeLine(props: PetAddOutcomeProps) {
     case 'libraryFull':
       return (
         <OutcomeLine glyph="warning" tone="warning" testID={id('libraryFull')}
-          text={t('settingsPets.store.libraryFull', { name: props.name, limit: state.limit })}
+          text={t('petShare.offerLibraryFull')}
           action={{ label: t('settingsPets.store.openSettingsPets'), onPress: props.onOpenSettingsPets }} />
       );
     case 'unreachable':

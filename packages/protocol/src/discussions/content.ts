@@ -14,10 +14,13 @@ import { DiscussionParticipantRefV1Schema } from './references.js';
 import { SessionInputReturnedAnswerV1Schema, SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionV1.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
-import { MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
+import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
+import { buildMentionRefV1, MENTION_BOUNDS, parseMentionRefV1, MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
 import { PortableComposerAttachmentV1Schema, readComposerExpressionV1 } from '../runtime/input/composerAttachmentV1.js';
 import { readRegistryAssetMessageReferenceV1 } from '../registries/registryAssetPackV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -60,7 +63,11 @@ const DiscussionExpressionAttachmentV1Schema = lazyZodSchema<DiscussionExpressio
 
 export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('text'), text: nfcString() }),
-  z.strictObject({ t: z.literal('mention'), participant: DiscussionParticipantRefV1Schema }),
+  z.strictObject({
+    t: z.literal('mention'), participant: DiscussionParticipantRefV1Schema,
+    /** Display at the time of the post. Addressing uses only the participant reference. */
+    label: z.optional(nfcString().check(z.refine((value) => value.trim().length > 0, 'A mention label must not be blank'))),
+  }),
   z.strictObject({ t: z.literal('reference'), reference: DiscussionInlineReferenceV1Schema }),
   z.strictObject({ t: z.literal('triage_entry'), entry: asProtocolZod(TriageEntryRefV1Schema).check(
     z.refine(entry => !isInternalTaskReferenceV1(entry) || entry.collisionScope !== 'personal',
@@ -72,6 +79,75 @@ export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminated
   ),
 ]));
 export type DiscussionMessagePartV1 = z.infer<typeof DiscussionMessagePartV1Schema>;
+
+const returnedEditionKind = 'happier.artifactEdition';
+const returnedEditionScheme = 'artifact-edition';
+
+export const DiscussionTaskReturnEditionsPreviewV1Schema = lazyZodSchema(() => z.strictObject({
+  taskReturnEditions: z.array(z.strictObject({
+    artifactId: z.string().check(z.minLength(1)),
+    bodyVersion: z.number().check(z.int(), z.minimum(1)),
+    copyId: ArtifactCreateIdV1Schema,
+    kind: z.optional(z.string()),
+    mime: z.optional(z.string()),
+  })),
+}));
+
+export function buildReturnedTaskEditionPart(copyId: string, capturedTitle?: string): DiscussionMessagePartV1 {
+  const title = capturedTitle?.normalize('NFC').trim() ?? '';
+  const label = title.length > MENTION_BOUNDS.maxLabelChars
+    ? `${title.slice(0, MENTION_BOUNDS.maxLabelChars - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : title;
+  const ref = buildMentionRefV1(returnedEditionScheme, `${copyId}/1`);
+  return { t: 'reference', reference: { kind: returnedEditionKind, ref, token: label || ref, ...(label ? { label } : {}) } };
+}
+
+export function readReturnedTaskEditionPart(part: DiscussionMessagePartV1):
+  { artifactId: string; bodyVersion: 1; title: string } | null {
+  if (part.t !== 'reference' || part.reference.kind !== returnedEditionKind) return null;
+  const reference = parseMentionRefV1(part.reference.ref);
+  if (reference?.scheme !== returnedEditionScheme) return null;
+  const [artifactId, version, ...extra] = reference.opaque.split('/');
+  const id = ArtifactCreateIdV1Schema.safeParse(artifactId);
+  return id.success && extra.length === 0 && version === '1'
+    ? { artifactId: id.data, bodyVersion: 1, title: part.reference.label ?? '' } : null;
+}
+
+export function readDiscussionReturnedEditions(content: DiscussionMessageContentV1 | null | undefined) {
+  return content && 'parts' in content ? content.parts.flatMap(part => readReturnedTaskEditionPart(part) ?? []) : [];
+}
+
+/** This local-ID namespace only identifies a return for review and display. */
+const TASK_RETURN_LOCAL_ID_PREFIX = 'task-return-';
+
+/** The saved return uses its transition's expected version and names both the draft and its Ask. */
+export function deriveDiscussionTaskReturnLocalIdV1(input: Readonly<{
+  ownerAccountId: string; taskId: string; expectedVersion: number;
+}>): string {
+  return TASK_RETURN_LOCAL_ID_PREFIX + computeActionInputApprovalDigestV1(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, input);
+}
+
+export function isDiscussionTaskReturnLocalId(localId: unknown): boolean {
+  return typeof localId === 'string' && localId.startsWith(TASK_RETURN_LOCAL_ID_PREFIX);
+}
+
+/** A Task title is captured in ordinary text so existing Apps can still render the message. */
+export function readDiscussionReturnedTask(message: {
+  producerV1?: { kind: string } | null;
+  content?: DiscussionMessageContentV1 | null;
+}): { entry: Extract<DiscussionMessagePartV1, { t: 'triage_entry' }>['entry']; title: string } | null {
+  if (message.producerV1?.kind !== 'agent') return null;
+  if (!message.content || 'kind' in message.content) return null;
+  const [mention, title, words] = message.content.parts;
+  if (mention?.t !== 'triage_entry' || !isInternalTaskReferenceV1(mention.entry)
+    || mention.entry.collisionScope === 'personal' || title?.t !== 'text'
+    || words?.t !== 'text' || !words.text.startsWith('\n\n')) return null;
+  return { entry: mention.entry, title: title.text };
+}
+
+/** What the Task brought back, without the mention and the title that stand before it. */
+export function readDiscussionReturnedTaskWords<TContent extends { readonly parts: readonly DiscussionMessagePartV1[] }>(content: TContent): TContent {
+  return { ...content, parts: content.parts.slice(2).filter(part => !readReturnedTaskEditionPart(part)) };
+}
 
 export function readDiscussionMessageExpressionV1(part: DiscussionMessagePartV1) {
   if (part.t === 'expression') return readComposerExpressionV1(part.attachment);
@@ -162,6 +238,20 @@ export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strict
 })));
 export type DiscussionTextMessageContentV1 = z.infer<typeof DiscussionTextMessageContentV1Schema>;
 
+// The drawing and exact picture address are opened with the author's note. The canvas Artifact still owns routing.
+const canvasPictureCoordinate = () => z.number().check(z.minimum(0), z.maximum(1));
+export const DiscussionCanvasBuildPictureFieldsV1Schema = lazyZodSchema(() => z.strictObject({
+  number: z.number().check(z.int(), z.minimum(1)),
+  viewId: z.string().check(z.minLength(1)),
+  picture: z.enum(['reference', 'built']),
+  strokes: z.array(z.array(z.strictObject({ x: canvasPictureCoordinate(), y: canvasPictureCoordinate() })).check(z.minLength(1)))
+    .check(z.minLength(1)),
+}));
+
+export const DiscussionCanvasNoteContentV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionTextMessageContentV1Schema, {
+  canvasBuildPicture: z.optional(z.safeExtend(DiscussionCanvasBuildPictureFieldsV1Schema, { v: z.literal(1) })),
+}));
+
 /** Passage details remain inside the existing plain/encrypted message envelope. */
 export const DiscussionDocPassageCommentContentV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('doc_passage_comment'),
@@ -177,7 +267,7 @@ export const DiscussionCanvasNodeCommentContentV1Schema = lazyZodSchema(() => z.
 }));
 
 export const DiscussionMessageContentV1Schema = lazyZodSchema(() => z.union([
-  DiscussionTextMessageContentV1Schema,
+  DiscussionCanvasNoteContentV1Schema,
   z.strictObject({ kind: z.literal('workflow_result'), value: StrictJsonValueSchema, summary: nfcString(),
     source: z.strictObject({ runId: WorkflowRunIdV1Schema, invocationRecordId: WorkflowInvocationRecordIdSchema,
       invocationAttempt: WorkflowDecimalV1Schema }) }),
@@ -222,13 +312,12 @@ export function readDiscussionAttachmentReferencesV1(content: DiscussionMessageC
   return readDiscussionAttachmentPayloadsV1(content).flatMap(attachment => readAttachmentPayloadFilesV1(attachment));
 }
 
-/** Strict content projection shared by composers, codecs and server routing admission. */
+/** Content projection shared by composers, codecs and server routing admission. */
 export function readDiscussionMentionedParticipantIdsV1(content: DiscussionMessageContentV1): {
   mentionedAccountIds: string[]; mentionedSessionIds: string[];
 } {
-  const parsed = DiscussionMessageContentV1Schema.parse(content);
   const accounts = new Set<string>(), sessions = new Set<string>();
-  for (const part of readDiscussionMessagePartsV1(parsed)) {
+  for (const part of readDiscussionMessagePartsV1(content)) {
     if (part.t !== 'mention') continue;
     if (part.participant.kind === 'account') accounts.add(part.participant.accountId);
     else sessions.add(part.participant.sessionId);

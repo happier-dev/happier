@@ -252,8 +252,9 @@ describe('ConnectedAccountPurposeTargetChooser signed-out rows', () => {
       subtitle: expect.stringContaining(t('connectedServices.purposeTargets.accountReconnect')) });
     const shownBefore = modalSpies.show.mock.calls.length;
     await act(async () => { openMenuNode(screen).props.onSelect(signedOut.id); });
-    const sheet = modalSpies.show.mock.calls.slice(shownBefore).map(([config]) => (config as { chrome?: { testID?: string } }).chrome?.testID);
-    expect(sheet).toContain('connect-sheet');
+    // The picker loads the sheet on demand.
+    await vi.waitFor(() => expect(modalSpies.show.mock.calls.slice(shownBefore)
+      .map(([config]) => (config as { chrome?: { testID?: string } }).chrome?.testID)).toContain('connect-sheet'));
     const replacement = { service: { pluginId: 'acme.managed.provider', localId: 'gateway' }, accountId: 'new-oauth-account' };
     const settle = modalBoundary.config?.props.onResult as (result: { kind: 'connected'; account: typeof replacement }) => void;
     await act(async () => { settle({ kind: 'connected', account: replacement }); });

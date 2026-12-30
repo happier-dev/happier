@@ -61,9 +61,7 @@ describe('buildUsagePopoverSession', () => {
         expect(session.accountKey).toBe('happier.agent.claude%2Fclaude-subscription/lab');
         expect(session.scopeLine).toContain('sidebarFooter.usageSessionThroughPool(');
         expect(session.scopeLine).toContain('pool=Work pool');
-        // Without a name or an email the account reads as its service's account, never its raw id.
-        expect(session.nextMove).toMatch(/^sidebarFooter\.usageNextInOrder\(account=connectedServicesCollection\.accountLabel\(/);
-        expect(session.nextMove).not.toContain('account=lab');
+        expect(session.nextMove).toBe('connectedServicesPool.leadInOrder connectedServicesPool.fallbackDescription');
     });
 
     it('numbers an unnamed account as the Account\'s own list does', async () => {
@@ -73,7 +71,7 @@ describe('buildUsagePopoverSession', () => {
         }) as never;
         const session = await build(
             { [SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'lab' } },
-            { groups: [group({ strategy: 'priority', autoSwitch: true })], accountIdentities: [identity('z'), identity('lab')] },
+            { groups: [group({ strategy: 'priority', autoSwitch: false })], accountIdentities: [identity('z'), identity('lab')] },
         );
         expect(session.nextMove).toContain('accountLabelNumbered(service=Claude,number=2)');
     });
@@ -81,13 +79,25 @@ describe('buildUsagePopoverSession', () => {
     it('names the pool\'s rule, never a member: most left, or it stays until you switch', async () => {
         const binding = { [SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'lab' } };
         expect((await build(binding, { groups: [group({ strategy: 'least_limited', autoSwitch: true })] })).nextMove)
-            .toMatch(/^sidebarFooter\.usageNextMostLeft\(account=connectedServicesCollection\.accountLabel\(/);
+            .toBe('connectedServicesPool.leadLeastLimited connectedServicesPool.fallbackDescription');
         expect((await build(binding, { groups: [group({ strategy: 'least_limited', autoSwitch: false })] })).nextMove)
-            .toMatch(/^sidebarFooter\.usageNextStays\(pool=Work pool,account=connectedServicesCollection\.accountLabel\(/);
+            .toContain('connectedServicesPool.fallbackOff(name=connectedServicesCollection.accountLabel(');
         expect((await build(binding, { groups: [group({
             strategy: 'priority', autoSwitch: true,
             switchOn: { usageLimit: false, authExpired: true, accountChanged: true, refreshFailure: true },
-        })] })).nextMove).toMatch(/^sidebarFooter\.usageNextStays\(pool=Work pool,account=connectedServicesCollection\.accountLabel\(/);
+        })] })).nextMove).toContain('connectedServicesPool.fallbackOff(name=connectedServicesCollection.accountLabel(');
+    });
+
+    it.each([
+        ['switch_or_wait', 'connectedServicesPool.leadExpiryFirst'],
+        ['off', 'connectedServices.detail.groupDetail.recoveryModeOffSubtitle'],
+        ['wait_until_reset', 'connectedServices.detail.groupDetail.recoveryModeWaitUntilResetSubtitle'],
+    ])('describes the expiry-first pool with %s recovery', async (recoveryMode, expected) => {
+        const session = await build(
+            { [SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'lab' } },
+            { groups: [group({ strategy: 'expiry_first', autoSwitch: true, recoveryMode })] },
+        );
+        expect(session.nextMove).toContain(expected);
     });
 
     it('does not take the pool\'s current account for the session\'s when the binding does not name one', async () => {

@@ -10,6 +10,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
+import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
@@ -27,6 +28,7 @@ export function useSessionReplayForkLauncher(params: Readonly<{
     machineId: string | null;
     /** Whether this surface can launch it now; otherwise the capability read is skipped. */
     enabled: boolean;
+    currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
     executionRunsEnabled: boolean;
     readDraftText: () => string;
     draftAccountLifetime?: ServerAccountScopeLifetime | null;
@@ -39,7 +41,7 @@ export function useSessionReplayForkLauncher(params: Readonly<{
         agentId,
         machineId: params.machineId,
         serverId: params.serverId,
-        enabled: params.enabled,
+        enabled: params.enabled && params.currentAgentCapabilities === undefined,
     });
     // Scoped to THIS Session's server, like every other fork launcher.
     const agentSwitchingEnabled = useFeatureEnabled('sessions.agentSwitching', {
@@ -58,7 +60,7 @@ export function useSessionReplayForkLauncher(params: Readonly<{
             forkPoint: { type: 'latest' },
             settings,
             replayEnabled: settings.sessionReplayEnabled,
-            currentAgentCapabilities,
+            currentAgentCapabilities: params.currentAgentCapabilities === undefined ? currentAgentCapabilities : params.currentAgentCapabilities,
             executionRunsEnabled: params.executionRunsEnabled,
             agentSwitchingEnabled,
             ...(params.draftAccountLifetime?.isCurrent() ? {

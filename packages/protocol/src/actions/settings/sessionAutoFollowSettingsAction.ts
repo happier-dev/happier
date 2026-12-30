@@ -27,7 +27,7 @@ export async function executeSessionAutoFollowSetting(input: Readonly<{
         return preferences[field];
     };
     if (input.actionId === 'settings.get') return { anchor: input.anchor, value: value(current.data) };
-    const mutation = SessionFollowActionInputSchemasV1['follow.preferences.set'].safeParse({ ...current.data, [input.field]: input.value });
+    const mutation = SessionFollowActionInputSchemasV1['follow.preferences.set'].safeParse({ [input.field]: input.value });
     if (!mutation.success || input.value === undefined) return refuse('invalid_setting_value');
     const result = await input.execute({ actionId: 'follow.preferences.set',
         input: mutation.data,

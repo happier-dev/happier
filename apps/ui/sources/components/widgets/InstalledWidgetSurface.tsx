@@ -28,7 +28,7 @@ import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/c
 import { areSessionAddressesEqual, normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import type { ConfiguredWidgetTargetResolution, WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBinding';
+import { isUnavailableWidgetInputValue, type ConfiguredWidgetTargetResolution, type WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBinding';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import type { ProjectSurfaceTargetV1, ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { createPluginUiProjectPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
@@ -476,7 +476,8 @@ export function ConfiguredWidgetRefusal(props: Readonly<{
     const repair = resolution.repair;
     // A missing plugin with no input of its own is the widget's whole plugin: say it as a neutral fact.
     if (repair?.kind === 'type_unavailable' && !repair.field) {
-        return <UnavailableWidgetFact testID={props.testID} kind="plugin" title={t('projects.widgets.pluginUnavailable')}
+        return <UnavailableWidgetFact testID={props.testID} kind="plugin"
+            title={t(resolution.reasonCode === 'plugin_not_installed' ? 'projects.widgets.pluginNotSetUp' : 'projects.widgets.pluginUnavailable')}
             reason={t('projects.widgets.pluginUnavailableReason')} diagnosticCode={resolution.reasonCode}
             {...(props.onManagePlugin ? { action: { label: t('sessionBoard.item.actions.managePlugin'),
                 onPress: props.onManagePlugin, testID: `${props.testID}-manage-plugin` } } : {})} />;
@@ -491,19 +492,23 @@ export function ConfiguredWidgetRefusal(props: Readonly<{
     const label = field?.label ?? t('widgetAdd.inputsUnavailable');
     const session = field?.selectedLabel ?? field?.label ?? t('widgetAdd.thisSession');
     const missing = resolution.status === 'selection_required';
+    const valueUnavailable = isUnavailableWidgetInputValue(resolution.reasonCode);
+    const schemaInvalid = resolution.reasonCode === 'widget_input_schema_invalid';
     const title = repair.kind === 'connect' ? t('widgetAdd.connectionNeeded', { field: field?.label ?? t('settings.connectedServices') })
         : repair.kind === 'session_denied' ? t('widgetAdd.sessionDenied', { session })
         : repair.kind === 'session_unavailable' ? t('widgetAdd.sessionUnavailable', { session })
         // An input whose type is gone names that input; with no input it is the widget's own plugin that is missing.
         : repair.kind === 'type_unavailable' ? (field ? t('widgetAdd.typeUnavailable', { field: field.label }) : t('sessionBoard.item.pluginUnavailable.title'))
         : missing && field ? t('widgetAdd.stillNeeded', { field: label })
-        : field?.selectedLabel ? t('widgetAdd.valueNotFound', { value: field.selectedLabel })
+        : schemaInvalid && field ? field.label
+        : valueUnavailable && field?.selectedLabel ? t('widgetAdd.valueNotFound', { value: field.selectedLabel })
         : field ? t('widgetAdd.inputUnavailable', { field: label })
         : resolution.status === 'invalid' ? t('widgetAdd.inputsInvalid') : t('widgetAdd.inputsUnavailable');
     // Why a pinned value stopped resolving; a missing input or a type needs no cause line.
-    const reason = repair.kind === 'input' && !missing && field ? t('widgetAdd.invalidReason')
+    const reason = repair.kind === 'input' && field && valueUnavailable ? t('widgetAdd.invalidReason')
+        : repair.kind === 'input' && field && resolution.status === 'invalid' ? t('widgetAdd.inputsInvalid')
         : repair.kind === 'type_unavailable' && !field ? t('sessionBoard.item.pluginUnavailable.reason') : undefined;
-    const repairLabel = !field ? t('widgetAdd.editInputs')
+    const repairLabel = !field || schemaInvalid ? t('widgetAdd.editInputs')
         : missing ? t('widgetAdd.chooseField', { field: field.label })
         : t('widgetAdd.chooseAnother', { field: field.label });
     const action = repair.kind === 'connect' && repair.connection ? {

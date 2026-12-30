@@ -11,6 +11,7 @@ export {
   type SessionMetadataSharedEditorTupleMutationSnapshotV1,
   type SessionMetadataTupleMutationCryptoV1,
   type SessionMetadataTupleMutationCommitResultV1,
+  type SessionMetadataRetainedPlainWriteV1,
   type SessionMetadataTupleMutationSnapshotV1,
   type SessionMetadataTupleMutationV1,
   type SessionSentSecretsUpdateV1,

@@ -47,6 +47,17 @@ describe('file viewer Find', () => {
         expect(model.status).toMatchObject({ total: 0, coverage: 'complete' });
     });
 
+    it('reveals the original line for each visible occurrence in a wrapped Markdown list', () => {
+        const path = 'notes.md';
+        const text = '- 😀 Opening\r\n  amber\r\n- amber detail';
+        const model = createFileViewerFindModel(() => ({ path, mode: 'markdown', text }));
+        model.applySeed({ query: 'amber', options, target: { kind: 'file', path, anchor: { kind: 'fileLine', startLine: 2 } } });
+        expect(model.getSnapshot().markdownLineTarget).toBe(2);
+        expect(model.getSnapshot().markdownRanges.map(({ start, end }) => text.slice(start, end))).toEqual(['amber', 'amber']);
+        model.step(1);
+        expect(model.getSnapshot().markdownLineTarget).toBe(3);
+    });
+
     it('does not consume seeds for the wrong file or a non-text/loading destination', () => {
         let content: FileViewerFindContent = { path: 'a.ts', mode: 'file', text: null };
         const model = createFileViewerFindModel(() => content);

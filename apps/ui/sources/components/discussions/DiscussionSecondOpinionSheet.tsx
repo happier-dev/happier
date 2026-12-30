@@ -11,13 +11,16 @@ import {
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { ContextualStartLabel } from '@/components/sessions/authoring/ContextualStartLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { DetailsTabHeader } from '@/components/appShell/panes/details/header/DetailsTabHeader';
@@ -41,6 +44,8 @@ import { executableParticipantOptionId } from './useExecutableParticipantSection
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
@@ -76,6 +81,7 @@ type SheetProps = Readonly<{
   intent: DiscussionSecondOpinionIntent;
   /** The committed answer as the person read it; the quote leads the sheet before any preview. */
   sourceText: string;
+  selectionFormat?: 'code' | 'rendered' | 'markdown';
   onClose: () => void;
   /** Opens the Fresh opinions Run through the host's navigation owner. */
   onNavigate: (href: string) => void;
@@ -155,6 +161,9 @@ function BoundForm(
       scope: binding.scope,
       availability,
       source: props.source,
+      selectedQuote: props.selectionFormat
+        ? { text: props.sourceText, format: props.selectionFormat === 'code' ? 'code' : 'rendered' }
+        : undefined,
       draft: {
         title: discuss
           ? t(
@@ -232,15 +241,6 @@ function BoundForm(
       ? chosen.filter(person => person.accountId !== participant.accountId) : [...chosen, participant];
     if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
   }, [controller, rememberPerson, takeOverSuggestion]);
-  // Whoever else reads the chosen Session joins the Discussion with it. Sharing the source stays the Ask's own step.
-  const addPeople = React.useCallback((principals: readonly SharePrincipalPresentation[]) => {
-    const current = controller.getSnapshot();
-    if (current.working || current.submitted) return;
-    principals.forEach(rememberPerson);
-    const participants = [...(current.draft.participants ?? []),
-      ...principals.flatMap(principal => principal.ref.kind === 'account' ? [principal.ref] : [])];
-    if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
-  }, [controller, rememberPerson]);
   const people = React.useMemo(() => ({ includeModels: true, fixed: snapshot.discussion !== null,
     title: t('session.collaboration.discussion.participants.peopleGroup'), onChoose: togglePerson,
     chosen: (snapshot.draft.participants ?? []).map(ref => chosenPeople[sharePrincipalKey(ref)]
@@ -323,7 +323,8 @@ function BoundForm(
   const phoneSheet = React.useContext(PhoneDetailsStartContext) !== null;
   const router = useRouter();
   // The quote reads as the answer did on screen (lab `quote`): words, not the Markdown source the reviewer receives.
-  const quoteText = React.useMemo(() => stripMarkdown(props.sourceText), [props.sourceText]);
+  const quoteText = React.useMemo(() => props.selectionFormat ? props.sourceText : stripMarkdown(props.sourceText),
+    [props.selectionFormat, props.sourceText]);
   if (availabilityState === 'loading') {
     return <SheetFrame intent={props.intent} subtitle={subtitle} onClose={props.onClose} presentation={props.presentation}>
       <SurfaceStateCard testID="second-opinion-loading" kind="loading" title={t('common.loading')} />
@@ -387,7 +388,11 @@ function BoundForm(
           onOpenApproval={() => router.pushRetainingCurrent(buildApprovalHref(approval.artifactId, binding.scope.serverId))}
         />
       ) : null}
-      <ReplyQuote
+      {props.selectionFormat === 'code' ? (
+        <CodeBlockView code={quoteText} showHeaderRow={false} scrollTestID="second-opinion.quote" />
+      ) : props.selectionFormat === 'markdown' ? (
+        <MarkdownView testID="second-opinion.quote" markdown={quoteText} />
+      ) : <ReplyQuote
         testID="second-opinion.quote"
         kind="message"
         form="passage"
@@ -398,7 +403,7 @@ function BoundForm(
             t('session.collaboration.discussion.secondOpinion.answer'),
           text: quoteText,
         }}
-      />
+      />}
       {done ? null : approval ? (
         <LockedChoices
           reviewers={selectedReviewers}
@@ -418,8 +423,7 @@ function BoundForm(
           serverId={binding.scope.serverId}
           viewerAccountId={binding.scope.accountId}
           sourceTitle={sourceTitle}
-          onAddPeople={people.fixed ? null : addPeople}
-          busy={snapshot.working}
+          canAsk={sourceGrants?.ok === true}
         />
       ) : null}
     </SheetFrame>
@@ -440,6 +444,7 @@ function SheetFrame(
   }>,
 ) {
   const pane = props.presentation === 'pane';
+  const Footer = pane && !props.phoneSheet ? PaneFooter : View;
   return (
     <View style={pane ? styles.paneForm : styles.form} testID="second-opinion.sheet">
       {pane ? (
@@ -469,13 +474,17 @@ function SheetFrame(
       >
         {props.children}
       </ScrollView>
-      {props.footer || props.notice ? <View style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
+      {props.footer || props.notice ? <Footer style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
         {/* On the buttons' own edge, not a list row's inset. */}
         <HappierBodyEdgeContext.Provider value>{props.notice}</HappierBodyEdgeContext.Provider>
         {props.footer ? <View style={styles.footerRow}>{props.footer}</View> : null}
-      </View> : null}
+      </Footer> : null}
     </View>
   );
+}
+
+function PaneFooter(props: React.ComponentProps<typeof View>) {
+  return <PagePinnedBar appearance="embedded" style={props.style}>{props.children}</PagePinnedBar>;
 }
 
 /** The chosen reviewers and the question as they were asked; nothing here changes while approval waits. */
@@ -516,7 +525,7 @@ function LockedChoiceRow(props: Readonly<{ title: string }>) {
 }
 
 type ReviewerPreview = DiscussionSecondOpinionPreviewV1['reviewers'][number];
-type ReadRowModel = Readonly<{ icon: IconName; title: string; body: string; warning?: boolean; action?: React.ReactNode }>;
+type ReadRowModel = Readonly<{ icon: IconName; title: string; body: string; warning?: boolean }>;
 
 /** "What they can read": one line per party, saying what each will be able to open. */
 function ReadsSheet(
@@ -527,11 +536,17 @@ function ReadsSheet(
     serverId: string;
     viewerAccountId: string;
     sourceTitle: string | null;
-    onAddPeople: ((people: readonly SharePrincipalPresentation[]) => void) | null;
-    busy: boolean;
+    canAsk: boolean;
   }>,
 ) {
-  const { missingDiscussionSourceAccountIds: missing, canGrantSource } = props.preview;
+  const { missingDiscussionSourceAccountIds: missing, canGrantSource, reviewers, additionalDiscussionAccountIds } = props.preview;
+  const readers = React.useMemo(() => [...new Set(reviewers.flatMap(reviewer => reviewer.audienceAccountIds))]
+    .filter(accountId => accountId !== props.viewerAccountId), [reviewers, props.viewerAccountId]);
+  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
+    roster: null, accountIds: readers, enabled: readers.length > 0 });
+  const person = (accountId: string) => props.people.find(principal => principal.ref.kind === 'account' && principal.ref.accountId === accountId)
+    ?? presentSharePrincipal({ ref: { kind: 'account', accountId },
+      profile: accounts.get(accountId)?.profile, viewerAccountId: props.viewerAccountId });
   const others = props.preview.discussionAudienceAccountIds.filter(
     (id) => id !== props.viewerAccountId,
   ).length;
@@ -545,22 +560,14 @@ function ReadsSheet(
             : t('session.collaboration.discussion.secondOpinion.discussionPeople', { count: others }),
       }
     : canGrantSource && missing.length > 0
-      ? sourceGrantRow(joinList(props.people.flatMap(person => person.ref.kind === 'account' && missing.includes(person.ref.accountId) ? [person.displayName] : [])),
-          props.sourceTitle)
+      ? sourceGrantRow(joinList(missing.map(accountId => person(accountId).displayName)), props.sourceTitle)
     : {
         icon: 'warning',
         warning: true,
         title: t('session.collaboration.discussion.secondOpinion.discussionTitleRow'),
         body: disclosureReason(props.preview.discussionDisclosure.reason),
       };
-  const { reviewers, discussionAudienceAccountIds } = props.preview;
-  const readers = React.useMemo(() => [...new Set(reviewers.flatMap(reviewer => reviewer.audienceAccountIds))]
-    .filter(accountId => accountId !== props.viewerAccountId), [reviewers, props.viewerAccountId]);
-  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
-    roster: null, accountIds: readers, enabled: readers.length > 0 });
-  const person = (accountId: string) => presentSharePrincipal({ ref: { kind: 'account', accountId },
-    profile: accounts.get(accountId)?.profile, viewerAccountId: props.viewerAccountId });
-  const { onAddPeople } = props;
+  const addedPeople = props.canAsk ? (additionalDiscussionAccountIds ?? []).map(accountId => person(accountId).accessibilityLabel) : [];
   return (
     <View>
       <View style={styles.hang}>
@@ -570,23 +577,21 @@ function ReadsSheet(
         />
       </View>
       <View style={styles.reads}>
-        {reviewers.map((reviewer, index) => {
-          // Its Session shows the Discussion to everybody who reads it, so they are in it before it is asked.
-          const absent = reviewer.audienceAccountIds.filter(accountId => !discussionAudienceAccountIds.includes(accountId)).map(person);
-          return <ReviewerReadRow
+        {reviewers.map((reviewer, index) => <ReviewerReadRow
             key={executableParticipantOptionId(reviewer.selection) + (reviewer.participantSlotId ?? '')}
             reviewer={reviewer}
             runner={reviewer.runtimeAccountId === null || reviewer.runtimeAccountId === props.viewerAccountId ? null : person(reviewer.runtimeAccountId).displayName}
-            absentPeople={absent.map(principal => principal.displayName)}
             unreadablePeople={reviewer.missingSourceAccountIds.map(accountId => person(accountId).displayName)}
-            onAddPeople={onAddPeople ? () => onAddPeople(absent) : null}
-            busy={props.busy}
             divider={index > 0}
             serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
-          />;
-        })}
+          />)}
         <ReadRow row={discussionRow} divider={reviewers.length > 0} />
+        {addedPeople.length > 0 ? <ReadRow divider row={{
+          icon: 'users',
+          title: joinList(addedPeople),
+          body: t('session.collaboration.discussion.secondOpinion.addPeople'),
+        }} /> : null}
       </View>
     </View>
   );
@@ -608,10 +613,7 @@ function ReviewerReadRow(
     reviewer: ReviewerPreview;
     /** The other person whose computer runs it. */
     runner: string | null;
-    absentPeople: readonly string[];
     unreadablePeople: readonly string[];
-    onAddPeople: (() => void) | null;
-    busy: boolean;
     divider: boolean;
     serverId: string;
     viewerAccountId: string;
@@ -621,28 +623,24 @@ function ReviewerReadRow(
   const name =
     useExecutableParticipantLabel(reviewer.selection, props.serverId) ??
     t('session.collaboration.discussion.heldParticipant');
-  const needsPeople = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed' && props.absentPeople.length > 0;
-  const needsSource = props.unreadablePeople.length > 0;
+  const ungrantable = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed'
+    && props.unreadablePeople.length > 0 && !reviewer.canGrantSource;
   const runnerReads = reviewer.runtimeAccountId === null || !reviewer.missingSourceAccountIds.includes(reviewer.runtimeAccountId);
   const row: ReadRowModel =
-    needsPeople && needsSource && !reviewer.canGrantSource
+    ungrantable
       ? {
           icon: 'warning',
           warning: true,
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
           body: t('session.collaboration.discussion.secondOpinion.grantUnavailable', { name: joinList(props.unreadablePeople) }),
         }
-      : needsPeople || (!runnerReads && isRepairableSourceGap(reviewer))
+      : !runnerReads && isRepairableSourceGap(reviewer)
       ? {
           icon: 'users',
           title: props.runner === null
             ? t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name })
             : t('session.collaboration.discussion.secondOpinion.runsTitle', { person: props.runner, name }),
-          body: needsSource
-            ? t('session.collaboration.discussion.secondOpinion.disclosure.sharePeople', { people: joinList(needsPeople ? props.absentPeople : props.unreadablePeople) })
-            : t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people: joinList(props.absentPeople) }),
-          action: needsPeople && props.onAddPeople ? <RoundButton testID="second-opinion.add-people" size="small" display="inverted"
-            title={t('session.collaboration.discussion.secondOpinion.addPeople')} disabled={props.busy} onPress={props.onAddPeople} /> : undefined,
+          body: t('session.collaboration.discussion.secondOpinion.disclosure.sharePeople', { people: joinList(props.unreadablePeople) }),
         }
       : !reviewer.disclosure.ok && !isRepairableSourceGap(reviewer)
       ? {
@@ -679,7 +677,6 @@ function ReadRow(props: Readonly<{ row: ReadRowModel; divider: boolean }>) {
       <View style={styles.readText}>
         <Text style={styles.readTitle}>{props.row.title}</Text>
         <Text style={styles.meta}>{props.row.body}</Text>
-        {props.row.action ? <View style={styles.readAction}>{props.row.action}</View> : null}
       </View>
     </View>
   );
@@ -742,6 +739,7 @@ export function SecondOpinionNotice(props: Readonly<{
       title={t('session.collaboration.discussion.secondOpinion.previewChanged')} /></View>;
   }
   const { errorCode } = failure;
+  const accessRefusal = SessionAccessErrorCodeV1Schema.safeParse(errorCode);
   const start = readSessionSpawnNewFailure(failure);
   const agentId = start && 'agentId' in start && typeof start.agentId === 'string' ? start.agentId : null;
   const machineName = getMachineSentenceName(machine);
@@ -751,6 +749,7 @@ export function SecondOpinionNotice(props: Readonly<{
         agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title, machineName })
     // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
     : resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
+        : accessRefusal.success ? presentSessionAccessReason(accessRefusal.data).message
         : pending && (pending.stage === 'ask' || pending.stage === 'workflow' || errorCode === 'outcome_unknown')
           ? t('session.collaboration.discussion.secondOpinion.pending') : t('session.collaboration.discussion.secondOpinion.failed'),
       { machine: { displayName: machineName } });
@@ -823,7 +822,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   readText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
-  readAction: { flexDirection: 'row', marginTop: theme.space.s8 },
   // Read like the reviewer rows above (lab T3-A): the title in the rows' weight, the consequence beneath.
   readTitle: {
     ...Typography.variant('body'),

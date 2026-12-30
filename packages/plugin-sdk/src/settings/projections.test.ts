@@ -64,6 +64,7 @@ const SETTINGS_EXPORTS = [
     'SettingsScopeRef',
     'SettingsSnapshot',
     'SettingsService',
+    'resolveClaudeUnifiedTerminalResponseLocations',
 ] as const;
 
 function createSdkProgram(): ts.Program {

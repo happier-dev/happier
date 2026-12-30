@@ -15,7 +15,7 @@ import { presentScmDiffSummaryModelContext, scopeScmDiffSummaryComparison } from
 import { advanceDiffSummaryAnalysis, hasActiveDiffSummaryAnalysis, planDiffSummaryAnalysis,
   readDiffSummaryPartProgress } from './advanceDiffSummaryAnalysis';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
-import { buildPendingScmDiffSummaryOutput, buildScmDiffSummaryTurnProducer, publishSavedScmDiffSummaryTurn, readOrCreateSavedScmResult, readScmDiffSummaryFailureReasonCode, readInitialScmDiffSummaryInputId, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
+import { buildPendingScmDiffSummaryOutput, buildScmDiffSummaryTurnProducer, publishSavedScmDiffSummaryTurn, readOrCreateSavedScmResult, readScmDiffSummaryAvailableRefs, readScmDiffSummaryFailureReasonCode, readInitialScmDiffSummaryInputId, readScmDiffSummaryProducerModelId } from './publishSavedScmDiffSummaryTurn';
 import { buildReviewNarrationInputContext, readReviewNarration, readReviewFindingCitationContext } from '@/agent/executionRuns/profiles/review/reviewNarrationContext';
 import { findingCitationInstructions, publishReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
 import { resolveScmDiffSummarySettings } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
@@ -67,9 +67,7 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
   const sourceKey = readNonEmptyString(intentInput.sourceKey) ?? 'unknown';
   const checkpointReceiptId = readNonEmptyString(intentInput.checkpointReceiptId);
   const metadata = ScmDiffSummaryMetadataSchema.safeParse(intentInput.metadata);
-  const supplied = comparison.success ? comparison.data.inventory.files.flatMap((file) =>
-    file.occurrences.filter((change) => change.evidence?.state === 'available'
-      || (!change.evidence && file.evidence.state === 'available')).map((change) => change.id)) : [];
+  const supplied = comparison.success ? readScmDiffSummaryAvailableRefs(comparison.data) : [];
   if (!parsed || !metadata.success) {
     const analysedRefSet = previous?.success && previous.data.analysis?.analysedChangeRefs
       ? new Set(previous.data.analysis.analysedChangeRefs) : null;
@@ -155,7 +153,9 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     }).outputLanguage;
     const input = { ...parsedInput, ...(outputLanguage ? { outputLanguage } : {}) };
     const context = capturedScmComparison ?? await loadScmDiffSummaryContext({
-      ...(captureScmCommitTarget ? { captureCommitTarget: captureScmCommitTarget } : {}),
+      ...(captureScmCommitTarget ? {
+        captureCommitTarget: comparisonRepositoryRoot => captureScmCommitTarget({ cwd, comparisonRepositoryRoot }),
+      } : {}),
       input,
       workingDirectory: cwd,
       ...(sessionId ? { sessionId } : {}),
@@ -296,17 +296,20 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     const promptPrefix = composedPrompt.slice(0, composedPrompt.length - taskPromptCodeUnits);
     const { scmAnalysisPrompt: _preparedPrompt, scmAnalysis: _oldAnalysis,
       scmMaxInputUnicodeCharacters: _oldCapacity, ...retainedInput } = input;
-    const planned = planDiffSummaryAnalysis({ comparison: ScmComparisonSchema.parse(input.comparison),
-      metadata: ScmDiffSummaryMetadataSchema.parse(input.metadata), outputs: readRequestedOutputs(input),
-      prompt: composedPrompt, promptPrefix, maxInputUnicodeCharacters,
-      contextWindowTokens: typeof input.scmContextWindowTokens === 'number' ? input.scmContextWindowTokens : undefined,
+    const preparedContext = {
+      promptPrefix,
       ...(typeof prompt.instructions === 'string' ? { instructions: prompt.instructions } : {}),
       ...(typeof prompt.outputLanguage === 'string' ? { outputLanguage: prompt.outputLanguage } : {}),
       ...(typeof prompt.evidenceContext === 'string' ? { evidenceContext: prompt.evidenceContext } : {}),
       ...(typeof prompt.taskInstructions === 'string' ? { taskInstructions: prompt.taskInstructions } : {}),
+    };
+    const planned = planDiffSummaryAnalysis({ comparison: ScmComparisonSchema.parse(input.comparison),
+      metadata: ScmDiffSummaryMetadataSchema.parse(input.metadata), outputs: readRequestedOutputs(input),
+      prompt: composedPrompt, ...preparedContext, maxInputUnicodeCharacters,
+      contextWindowTokens: typeof input.scmContextWindowTokens === 'number' ? input.scmContextWindowTokens : undefined,
     });
     return { instructions: planned?.instructions ?? request.instructions,
-      intentInput: { ...retainedInput, ...(planned ? { scmAnalysis: planned.state } : {}),
+      intentInput: { ...retainedInput, ...(planned ? { scmAnalysis: planned.state } : { scmAnalysisPrompt: preparedContext }),
         ...(maxInputUnicodeCharacters !== undefined ? { scmMaxInputUnicodeCharacters: maxInputUnicodeCharacters } : {}) } };
   },
   buildPrompt: (params) => params.instructions,

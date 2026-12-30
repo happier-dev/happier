@@ -424,6 +424,7 @@ type CandidateHandoffPackedGeneration = Readonly<{
 
 type CandidateHandoffCustody = Readonly<{
   authority: RunnerDaemonServiceAuthority;
+  agentImmutableGenerationId: string;
   providerImmutableGenerationId: string;
   markerPath: string;
 }>;
@@ -887,24 +888,12 @@ function captureStockListenerSnapshot(): StockListenerSnapshot {
       { cause: observed.error ?? observed.stderr },
     );
   }
-  const normalized = observed.stdout
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => (
-      line.length > 0
-      && (
-        process.platform !== 'win32'
-        || (
-          /\sLISTENING\s/iu.test(` ${line} `)
-          && new RegExp(
-            String.raw`(?:^|\s)(?:\[[^\]]+\]|[^:\s]+):${STOCK_CLIPROXYAPI_PORT}(?:\s|$)`,
-            'u',
-          ).test(line)
-        )
-      )
-    ))
-    .sort()
-    .join('\n');
+  const listenerLines = process.platform === 'win32'
+    ? parseWindowsNetstatTcpRows(observed.stdout)
+      .filter(({ local, state }) => state === 'LISTENING' && local.endsWith(`:${STOCK_CLIPROXYAPI_PORT}`))
+      .map(({ line }) => line)
+    : observed.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  const normalized = listenerLines.sort().join('\n');
   return {
     port: STOCK_CLIPROXYAPI_PORT,
     identity: fingerprintSecret(normalized || 'absent'),
@@ -916,6 +905,17 @@ type ObservedTcpConnection = Readonly<{
   endpoint: string;
   state: string;
 }>;
+
+function parseWindowsNetstatTcpRows(stdout: string) {
+  return stdout.split(/\r?\n/u).flatMap((rawLine) => {
+    const line = rawLine.trim();
+    const [protocol, local, remote, state, pidText] = line.split(/\s+/u);
+    if (protocol?.toUpperCase() !== 'TCP' || !local || !remote || !state || !pidText) return [];
+    const pid = Number(pidText);
+    if (!Number.isInteger(pid) || pid <= 0) return [];
+    return [{ line, local, remote, state: state.toUpperCase(), pid }];
+  });
+}
 
 async function runPassiveNetworkCommand(
   command: string,
@@ -1000,7 +1000,7 @@ function parseLsofTcpConnections(
   return connections;
 }
 
-function parseNetstatTcpConnections(
+function parseDarwinNetstatTcpConnections(
   stdout: string,
   port: number,
 ): readonly ObservedTcpConnection[] {
@@ -1065,7 +1065,10 @@ async function captureStockTcpConnections(
       observed.status === 0,
       'packed_managed_provider_stock_network_observer_failed',
     );
-    return parseNetstatTcpConnections(observed.stdout, port);
+    const suffix = `:${port}`;
+    return parseWindowsNetstatTcpRows(observed.stdout)
+      .filter(({ local, remote, state }) => state !== 'LISTENING' && (local.endsWith(suffix) || remote.endsWith(suffix)))
+      .map(({ local, remote, pid, state }) => ({ pid, endpoint: `${local}->${remote}`, state }));
   }
 
   const lsof = [
@@ -1095,7 +1098,7 @@ async function captureStockTcpConnections(
       'packed_managed_provider_stock_network_observer_failed',
     );
     connections.push(
-      ...parseNetstatTcpConnections(netstat.stdout, port),
+      ...parseDarwinNetstatTcpConnections(netstat.stdout, port),
     );
   }
   return connections;
@@ -3290,7 +3293,7 @@ async function preparePackedChannelProviderAuthoring(input: Readonly<{
       env,
       args: [
         'plugins',
-        'author',
+        'dev',
         'install',
         pluginRoot,
         '--sdk-registry',
@@ -3302,7 +3305,7 @@ async function preparePackedChannelProviderAuthoring(input: Readonly<{
       cliEntrypoint,
       cwd: fixtureRoot,
       env,
-      args: ['plugins', 'author', 'typecheck', pluginRoot, '--json'],
+      args: ['plugins', 'dev', 'typecheck', pluginRoot, '--json'],
     }, 'plugins_dev_typecheck');
     const archivePath = join(
       fixtureRoot,
@@ -3454,7 +3457,7 @@ async function prepareCandidateHandoffAuthoring(
         env,
         args: [
           'plugins',
-          'author',
+          'dev',
           'install',
           pluginRoot,
           '--sdk-registry',
@@ -3583,7 +3586,7 @@ async function packAndInstallCandidateHandoffGeneration(input: Readonly<{
   for (const operation of ['typecheck', 'build'] as const) {
     await runCandidateHandoffCliJson({
       authoring: input.authoring,
-      args: ['plugins', 'author', operation, pluginRoot, '--json'],
+      args: ['plugins', 'dev', operation, pluginRoot, '--json'],
       expectedKind: `plugins_dev_${operation}`,
     });
   }
@@ -4453,7 +4456,7 @@ export async function runPackedCurrentSourceExternalSessions(): Promise<
       env: daemonEnv,
       args: [
         'plugins',
-        'author',
+        'dev',
         'install',
         agentRoot,
         '--sdk-registry',
@@ -4931,6 +4934,11 @@ async function waitForCandidateHandoffCustody(input: Readonly<{
     happyHomeDir: input.runtime.happyHomeDir,
     sessionId: input.sessionId,
   });
+  const { sourceCustody } = authority.retainedAgent;
+  assert(
+    sourceCustody.kind === 'managed',
+    'packed_managed_provider_candidate_agent_custody_not_managed',
+  );
   let providerImmutableGenerationId: string | null = null;
   let markerPath: string | null = null;
   await waitFor(async () => {
@@ -4978,6 +4986,7 @@ async function waitForCandidateHandoffCustody(input: Readonly<{
   );
   return {
     authority,
+    agentImmutableGenerationId: sourceCustody.immutableGenerationId,
     providerImmutableGenerationId,
     markerPath,
   };
@@ -5601,7 +5610,7 @@ async function spawnCandidateHandoffSession(input: Readonly<{
         === CANDIDATE_HANDOFF_AGENT_PLUGIN_ID
         && custody.authority.retainedAgent.localAgentId
           === CANDIDATE_HANDOFF_AGENT_ID
-        && custody.authority.retainedAgent.immutableGenerationId
+        && custody.agentImmutableGenerationId
           === input.expectedAgentGeneration
         && custody.providerImmutableGenerationId
           === input.expectedProviderGeneration,
@@ -5753,7 +5762,7 @@ async function waitForCandidateHandoffCustodyGeneration(input: Readonly<{
       sessionId: input.sessionId,
     });
     if (
-      custody.authority.retainedAgent.immutableGenerationId
+      custody.agentImmutableGenerationId
         !== input.agentImmutableGenerationId
       || custody.providerImmutableGenerationId
         !== input.providerImmutableGenerationId
@@ -6032,8 +6041,7 @@ async function probePackedCandidateAgentProviderHandoff(
     ).find((process) =>
       process.pid === retained?.active.providerProcess.pid);
     assert(
-      retainedAfterUpdate.authority.retainedAgent
-        .immutableGenerationId === agentG.immutableGenerationId
+      retainedAfterUpdate.agentImmutableGenerationId === agentG.immutableGenerationId
         && retainedAfterUpdate.providerImmutableGenerationId
           === providerP.immutableGenerationId
         && retainedProcessAfterUpdate
@@ -6112,10 +6120,8 @@ async function probePackedCandidateAgentProviderHandoff(
         busyRestart.status === 'busy'
           && busyRestart.reasonCode === 'turn_in_progress'
           && runnerIdentityUnchangedAfterBusyResult
-          && busyCustodyAfter.authority.retainedAgent
-            .immutableGenerationId
-            === busyCustodyBefore.authority.retainedAgent
-              .immutableGenerationId
+          && busyCustodyAfter.agentImmutableGenerationId
+            === busyCustodyBefore.agentImmutableGenerationId
           && busyCustodyAfter.providerImmutableGenerationId
             === busyCustodyBefore.providerImmutableGenerationId
           && busyProviderProcessAfter
@@ -6159,8 +6165,7 @@ async function probePackedCandidateAgentProviderHandoff(
       postBusyStatus.versionState === 'stale'
       && postBusyStatus.plannedRestart.eligible
       && runnerIdentityUnchangedAfterHeldTurn
-      && postBusyCustody.authority.retainedAgent
-        .immutableGenerationId === agentG.immutableGenerationId
+      && postBusyCustody.agentImmutableGenerationId === agentG.immutableGenerationId
       && postBusyCustody.providerImmutableGenerationId
         === providerP.immutableGenerationId
       && postBusyStarts.length === busyProviderStartsBefore.length
@@ -6367,10 +6372,8 @@ async function probePackedCandidateAgentProviderHandoff(
     assert(
       removedRestart.status === 'ineligible'
         && removedRestart.reasonCode === 'unsupported_backend'
-        && removedCustodyAfter.authority.retainedAgent
-          .immutableGenerationId
-          === removedCustodyBefore.authority.retainedAgent
-            .immutableGenerationId
+        && removedCustodyAfter.agentImmutableGenerationId
+          === removedCustodyBefore.agentImmutableGenerationId
         && removedCustodyAfter.providerImmutableGenerationId
           === removedCustodyBefore.providerImmutableGenerationId
         && removedProviderProcessAfter
@@ -6395,10 +6398,8 @@ async function probePackedCandidateAgentProviderHandoff(
         restartStatus: busyRestart.status,
         restartReasonCode: busyRestart.reasonCode ?? 'turn_in_progress',
         agentRuntimeUnchanged:
-          busyCustodyAfter.authority.retainedAgent
-            .immutableGenerationId
-          === busyCustodyBefore.authority.retainedAgent
-            .immutableGenerationId,
+          busyCustodyAfter.agentImmutableGenerationId
+          === busyCustodyBefore.agentImmutableGenerationId,
         runnerIdentityUnchangedAfterBusyResult,
         runnerIdentityUnchangedAfterHeldTurn,
         providerProcessUnchanged: Boolean(
@@ -6417,8 +6418,7 @@ async function probePackedCandidateAgentProviderHandoff(
         plannedRestartEligibleBefore: true,
         restartStatus: idleRestart.status,
         movedToCurrentAgentRuntime:
-          restartedCustody.authority.retainedAgent
-            .immutableGenerationId === agentH.immutableGenerationId,
+          restartedCustody.agentImmutableGenerationId === agentH.immutableGenerationId,
         providerProcessReplaced: !sameCandidateProcess(
           busyProviderProcessBefore,
           restartedProviderProcess,
@@ -6432,10 +6432,8 @@ async function probePackedCandidateAgentProviderHandoff(
         restartStatus: removedRestart.status,
         restartReasonCode: removedRestart.reasonCode ?? 'unsupported_backend',
         agentRuntimeUnchanged:
-          removedCustodyAfter.authority.retainedAgent
-            .immutableGenerationId
-          === removedCustodyBefore.authority.retainedAgent
-            .immutableGenerationId,
+          removedCustodyAfter.agentImmutableGenerationId
+          === removedCustodyBefore.agentImmutableGenerationId,
         providerProcessUnchanged: Boolean(
           removedProviderProcessAfter
           && sameCandidateProcess(
@@ -6781,14 +6779,11 @@ async function probePackedCandidateAgentProviderHandoff(
       agent: {
         generations: {
           retainedSessionBeforeUpdate:
-            retainedBeforeSafeRestart.custody.authority.retainedAgent
-              .immutableGenerationId,
+            retainedBeforeSafeRestart.custody.agentImmutableGenerationId,
           retainedSessionAfterUpdate:
-            retainedAfterUpdate.authority.retainedAgent
-              .immutableGenerationId,
+            retainedAfterUpdate.agentImmutableGenerationId,
           newSessionAfterUpdate:
-            fresh.custody.authority.retainedAgent
-              .immutableGenerationId,
+            fresh.custody.agentImmutableGenerationId,
         },
         retainedLaterTurn: 'completed',
         newSessionFirstTurn: 'completed',

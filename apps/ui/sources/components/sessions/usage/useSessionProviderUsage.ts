@@ -12,6 +12,9 @@ import { readSessionUsageLimitRecoveryFromMetadata } from '@/components/sessions
 import { useConnectedServiceQuotaSnapshots } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSnapshots';
 import { useProviderAccountUsageSnapshots } from '@/hooks/server/connectedServices/useProviderAccountUsageSnapshots';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { useProviderUsageReadAccount } from '@/hooks/server/connectedServices/useProviderUsageReadAccount';
+import { useSessionViewerSourceAccountAuthority } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
   computeProviderAccountUsageGaugeViewModel,
@@ -72,6 +75,7 @@ export type SessionProviderUsageInput = Readonly<{
   session: Session;
   /** The Session's Home. */
   serverId: string;
+  accountLifetime?: ServerAccountScopeLifetime | null;
   /** The Session's Agent, as its composer state resolves it. */
   agentId: string | null;
   /** The Session's active model: its model selection, else its composer model mode. */
@@ -103,11 +107,15 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
     serverId,
   });
   const connectedAccounts = catalogIdentity.entry.connectedAccounts;
-  const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
-  const connectedAccountGroups = useProfile(
-    profile => profile.connectedAccountGroupsV4,
-    ['connectedAccountGroupsV4'],
+  const account = useProviderUsageReadAccount(input.accountLifetime);
+  const usesFocusedAccount = account === undefined;
+  const focusedQuotasEnabled = useFeatureEnabled(usesFocusedAccount ? 'connectedServices.quotas' : null);
+  const quotasEnabled = account?.quotasEnabled ?? (usesFocusedAccount && focusedQuotasEnabled);
+  const focusedGroups = useProfile(
+    profile => usesFocusedAccount ? profile.connectedAccountGroupsV4 : undefined,
+    usesFocusedAccount ? ['connectedAccountGroupsV4'] : [],
   );
+  const connectedAccountGroups = account?.profile.connectedAccountGroupsV4 ?? focusedGroups;
   const { present } = useConnectedAccountIdentityPrivacy();
   const gaugeMode = useSetting('sessionProviderUsageGaugeMode');
   const { windowMode, windowModes } = useSetting('currentSessionProviderUsageGaugeWindows');
@@ -132,7 +140,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
       : EMPTY_QUOTA_PROFILES),
     [acquireUsage, quotaProfileRef],
   );
-  const quotaSnapshots = useConnectedServiceQuotaSnapshots(quotaProfiles, { fetchPolicy: input.fetchPolicy });
+  const quotaSnapshots = useConnectedServiceQuotaSnapshots(quotaProfiles, { fetchPolicy: input.fetchPolicy, account });
   /**
    * The released scalar identity the session quota corridor consumes (V2/V3
    * quota transports, the recovery-credit consume wire, V2 group facts). The
@@ -153,14 +161,19 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
   const polledQuotaSnapshot = quotaProfileKey
     ? (quotaSnapshots.snapshotsByKey[quotaProfileKey] ?? null)
     : null;
+  const accountLifetime = input.accountLifetime;
+  const currentAccountLifetime = React.useRef(accountLifetime);
+  currentAccountLifetime.current = accountLifetime;
   // A consumed recovery credit returns a fresher snapshot than the poll until the poll catches up.
   const [quotaSnapshotOverride, setQuotaSnapshotOverride] =
     React.useState<Readonly<{
       profileKey: string;
+      accountLifetime: ServerAccountScopeLifetime | null | undefined;
       snapshot: ConnectedServiceQuotaSnapshotV1;
     }> | null>(null);
   const quotaSnapshot =
     quotaSnapshotOverride &&
+    quotaSnapshotOverride.accountLifetime === accountLifetime &&
     quotaSnapshotOverride.profileKey === quotaProfileKey &&
     (!polledQuotaSnapshot ||
       quotaSnapshotOverride.snapshot.fetchedAt >= polledQuotaSnapshot.fetchedAt)
@@ -168,7 +181,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
       : polledQuotaSnapshot;
   React.useEffect(() => {
     if (!quotaSnapshotOverride) return;
-    if (quotaSnapshotOverride.profileKey !== quotaProfileKey) {
+    if (quotaSnapshotOverride.accountLifetime !== accountLifetime || quotaSnapshotOverride.profileKey !== quotaProfileKey) {
       setQuotaSnapshotOverride(null);
       return;
     }
@@ -178,19 +191,20 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
     ) {
       setQuotaSnapshotOverride(null);
     }
-  }, [polledQuotaSnapshot, quotaProfileKey, quotaSnapshotOverride]);
+  }, [accountLifetime, polledQuotaSnapshot, quotaProfileKey, quotaSnapshotOverride]);
   /** Applies a consumed recovery credit's receipt: its snapshot, or none (drop a retained one for that profile). */
   const applyRecoveryCreditSnapshot = React.useCallback(
     (profileKey: string, snapshot: ConnectedServiceQuotaSnapshotV1 | null) => {
+      if (currentAccountLifetime.current !== accountLifetime || (accountLifetime !== undefined && !accountLifetime?.isCurrent())) return;
       if (snapshot) {
-        setQuotaSnapshotOverride({ profileKey, snapshot });
+        setQuotaSnapshotOverride({ accountLifetime, profileKey, snapshot });
         return;
       }
       setQuotaSnapshotOverride((current) =>
         current?.profileKey === profileKey ? null : current,
       );
     },
-    [],
+    [accountLifetime],
   );
   const quotaLimitSelection = React.useMemo(() => {
     if (!quotaProfileRef?.groupId) return undefined;
@@ -218,7 +232,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
   );
   const accountUsageSnapshots = useProviderAccountUsageSnapshots(
     accountUsageRecordIds,
-    { includeSources: true, fetchPolicy: input.fetchPolicy },
+    { includeSources: true, fetchPolicy: input.fetchPolicy, account },
   );
   const displaySource = React.useMemo(
     () =>
@@ -418,9 +432,11 @@ export function useSessionProviderUsageGauge(
     readSessionModelSelectionForComposer(ownerMetadata, session.composerOptionsInput)?.ref.modelId ??
     composerOptionsInput?.modelSelectionIntentV1?.selection?.modelId ??
     composerSubject.modelMode;
+  const accountLifetime = useSessionViewerSourceAccountAuthority();
   const { gauge, quotaReadFailed, quotaRefreshFailedAsOf, retryQuotaRead } = useSessionProviderUsage({
     session,
     serverId,
+    accountLifetime,
     agentId: composerSubject.agentId,
     activeModelId,
     gaugeOnly: true,

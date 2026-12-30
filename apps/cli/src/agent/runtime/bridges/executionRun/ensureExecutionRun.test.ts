@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, ProviderBoundModelRefSchema, readBackendTargetRefV2, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import { RUN_CARRIED_PROVIDER_EFFORT_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -80,7 +81,8 @@ describe('Voice execution-run resume launch custody', () => {
         { connectedServices: null, teamChat: false, teamCommit: true },
         { connectedServices: null, teamChat: true, teamCommit: true },
         { connectedServices: null, teamChat: true, teamCommit: false, rejectChatModel: true },
-    ] satisfies { connectedServices: ConnectedServiceBindingsV2 | null; teamChat: boolean; teamCommit: boolean; rejectChatModel?: boolean }[])('rehydrates credential selection and preserves a typed model refusal %j', async ({ connectedServices, teamChat, teamCommit, rejectChatModel }) => {
+        { connectedServices: null, teamChat: false, teamCommit: false, failFirstCheckpoint: true },
+    ] satisfies { connectedServices: ConnectedServiceBindingsV2 | null; teamChat: boolean; teamCommit: boolean; rejectChatModel?: boolean; failFirstCheckpoint?: boolean }[])('restores retained Voice or preserves its typed failure %j', async ({ connectedServices, teamChat, teamCommit, rejectChatModel, failFirstCheckpoint }) => {
         const backendTarget = { kind: 'builtInAgent' as const, agentId: 'codex' };
         const chatModelSelection = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'original-chat-provider', modelId: 'chat-model' });
         const commitModelSelection = ProviderBoundModelRefSchema.parse({ ...chatModelSelection, providerConnectionId: 'original-commit-provider', modelId: 'commit-model' });
@@ -96,7 +98,7 @@ describe('Voice execution-run resume launch custody', () => {
         const run: ExecutionRunState = {
             runId: 'voice-resume', callId: 'call', sidechainId: 'sidechain', sessionId: 'parent', depth: 0,
             intent: 'voice_agent', backendTarget, backendId: 'codex', instructions: '', permissionMode: 'read_only',
-            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'cancelled', startedAtMs: 1,
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
             launch: {
                 connectedServicesSelection: connectedServices, modelId: 'chat-model',
                 modelSelection: teamChat ? undefined : chatModelSelection,
@@ -126,9 +128,11 @@ describe('Voice execution-run resume launch custody', () => {
                 if (current?.status === 'running') runs.set(voiceAgentId, { ...current, resumeHandle });
             },
         });
+        const controllers = new Map<string, ExecutionRunController>();
+        let failCheckpoint: boolean | undefined = failFirstCheckpoint;
         try {
-            const result = await ensureExecutionRun({
-                runId: run.runId, params: { resume: true }, runs, controllers: new Map<string, ExecutionRunController>(),
+            const resume = () => ensureExecutionRun({
+                runId: run.runId, params: { resume: true }, runs, controllers,
                 budgetRegistry: null, voiceAgentManager,
                 createRuntime(options) {
                     seen.push(options);
@@ -161,13 +165,30 @@ describe('Voice execution-run resume launch custody', () => {
                     });
                 },
                 sendAcp: async () => {}, parentProvider: 'codex', streamedTranscriptSession: null, getNowMs: () => 2,
-                writeActivityMarker: async () => {
+                writeActivityMarker: async (_runId, _now, options) => {
                     // Resume pauses at persistence; real delayed native evidence
                     // replaces its immutable checkpoint under the same controller.
                     for (const publish of providerIdentityPublications) publish();
                     await Promise.resolve();
+                    if (failCheckpoint && options?.force) {
+                        failCheckpoint = false;
+                        throw createExecutionRunCodedError('execution_run_state_unavailable', 'Could not write checkpoint');
+                    }
                 },
             });
+            const result = await resume();
+            if (failFirstCheckpoint) {
+                expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_state_unavailable' });
+                expect(voiceAgentManager.getResumeHandle(run.runId)).toBeNull();
+                expect(runs.get(run.runId)).toMatchObject({
+                    status: 'cancelled', finishedAtMs: run.finishedAtMs, resumeHandle: run.resumeHandle,
+                });
+                expect(controllers.has(run.runId)).toBe(false);
+                await expect(resume()).resolves.toEqual({ ok: true });
+                expect(runs.get(run.runId)?.status).toBe('running');
+                expect(seen).toHaveLength(4);
+                return;
+            }
             if (rejectChatModel) {
                 expect(result).toMatchObject({ ok: false, errorCode: 'model_not_granted' });
                 expect(runs.get(run.runId)).toMatchObject({ status: 'cancelled' });
@@ -179,7 +200,11 @@ describe('Voice execution-run resume launch custody', () => {
             expect(seen.map((options) => options.teamCredentialModel)).toEqual([chatTeamCredentialModel, commitTeamCredentialModel]);
             expect(seen.map((options) => options.modelId)).toEqual(['chat-model', 'commit-model']);
             for (const options of seen) {
-                expect(options.sessionConfigOptionOverrides).toEqual(run.launch?.sessionConfigOptionOverrides);
+                expect(options.sessionConfigOptionOverrides).toEqual({
+                    v: 1,
+                    updatedAt: 1,
+                    overrides: { reasoning_effort: { updatedAt: RUN_CARRIED_PROVIDER_EFFORT_AT, value: 'high' } },
+                });
                 expect(options).toMatchObject({ secretReferenceOverlay: run.launch?.secretReferenceOverlay, start: { cwd: '/original-workspace', acpSessionModeId: 'plan', intent: 'voice_agent' } });
             }
         } finally { await voiceAgentManager.dispose(); }

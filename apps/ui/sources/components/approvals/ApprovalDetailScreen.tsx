@@ -6,10 +6,14 @@ import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import { useApprovalWorkspaceFileTarget, type ApprovalWorkspaceFileContext } from './useApprovalWorkspaceFileTarget';
 import { useApprovalReview, type ApprovalReviewInput } from './useApprovalReview';
 
 const styles = StyleSheet.create((theme) => ({
@@ -35,6 +39,18 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.space.s12,
   },
 }));
+
+function ApprovalFileLink({ file }: Readonly<{ file: ApprovalWorkspaceFileContext }>) {
+  const target = useApprovalWorkspaceFileTarget(file);
+  const { canOpen, open } = useWorkspaceFileOpener();
+  if (!target || !canOpen) return null;
+  return (
+    <ItemGroup surface="none">
+      <Item testID="approvals.open-file" title={t('files.viewer.openFile')} accessibilityRole="link" webRole="link"
+        onPress={() => { void open(target, { rootPath: file.source.rootPath, view: 'view' }); }} />
+    </ItemGroup>
+  );
+}
 
 /** The Inbox's approval page: the shared review (`useApprovalReview`) in page chrome. */
 export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
@@ -72,7 +88,7 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
     return (
       <View style={styles.container}>
         <View style={styles.loading}>
-          <SurfaceStateCard testID="approvals.loadError" kind="error" size="line" title={review.message}
+          <SurfaceStateCard testID="approvals.loadError" kind={review.ownerOnly ? 'empty' : 'error'} size="line" title={review.message}
             diagnosticCode={review.diagnosticCode} />
           <View style={styles.recoveryActions}>
             {review.retry ? (
@@ -114,17 +130,18 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
 
       {review.statusFollowsFacts ? null : review.requestGroup}
       {review.sections}
+      {review.workspaceFile ? <ApprovalFileLink file={review.workspaceFile} /> : null}
       {/* A confidential entry is the decision itself: its credential form leads, like any decision. */}
       {review.confidential}
       {review.requesterContext}
       {review.sessionConsent}
-      {review.decision}
+      {review.decision && !review.pinDecision ? <ItemGroup surface="none">{review.decision}</ItemGroup> : null}
       {review.statusFollowsFacts ? review.requestGroup : null}
       {review.workspaceSyncReview}
       {review.requesterConfirmationSection}
     </ItemList>
-    {review.compactViewport && review.decisionBar && !review.capabilityDecisions ? (
-      <PagePinnedBar testID="approvals.pinned-decision">{review.decisionBar}</PagePinnedBar>
+    {review.decision && review.pinDecision ? (
+      <PagePinnedBar testID="approvals.pinned-decision">{review.decision}</PagePinnedBar>
     ) : null}
     </View>
   );

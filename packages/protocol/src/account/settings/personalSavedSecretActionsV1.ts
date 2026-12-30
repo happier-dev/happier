@@ -13,7 +13,7 @@ import { SavedSecretResourceSourceV1Schema, SavedSecretExternalSourceV1Schema, t
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SAVED_SECRET_NAME_MAX_LENGTH, SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
-import { PluginSecretSourceContributionV1Schema, PluginSecretSourceFieldV1Schema, PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyRequestV1Schema, PluginSecretSourceVerifyResultV1Schema, type PluginSecretSourceFieldV1, type PluginSecretSourceContributionV1, type PluginSecretSourceVerifyRequestV1, type PluginSecretSourceVerifyResultV1 } from '../../plugins/contributions/secretSources.js';
+import { PluginSecretSourceContributionV1Schema, PluginSecretSourceFieldV1Schema, PluginSecretSourceListRequestV1Schema, PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyRequestV1Schema, PluginSecretSourceVerifyResultV1Schema, type PluginSecretSourceFieldV1, type PluginSecretSourceContributionV1, type PluginSecretSourceVerifyRequestV1, type PluginSecretSourceVerifyResultV1 } from '../../plugins/contributions/secretSources.js';
 export type PersonalSavedSecretActionIdV1 = typeof PERSONAL_SAVED_SECRET_ACTION_IDS_V1[number];
 const identity = () => z.string().check(z.minLength(1));
 const name = () => z.string().check(z.trim(), z.minLength(1), z.maxLength(SAVED_SECRET_NAME_MAX_LENGTH));
@@ -62,7 +62,10 @@ export function refuseSavedSecretStorageV1(reason: SavedSecretStorageRefusalV1):
 }
 const vaultFields = () => ({ contribution: asProtocolZod(PluginContributionIdentityV1Schema), account: identity(), machineId: z.optional(identity()) });
 export const SavedSecretVaultTargetV1Schema = lazyZodSchema(() => z.strictObject({ ...vaultFields(), vaultId: identity() }));
-export const SavedSecretVaultQueryV1Schema = lazyZodSchema(() => z.strictObject({ ...vaultFields(), vaultId: z.optional(identity()), itemId: z.optional(identity()) }));
+export const SavedSecretVaultQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  contribution: asProtocolZod(PluginContributionIdentityV1Schema), machineId: z.optional(identity()),
+  ...PluginSecretSourceListRequestV1Schema.shape,
+}));
 export type SavedSecretVaultTargetV1 = z.infer<typeof SavedSecretVaultTargetV1Schema>;
 export type SavedSecretVaultQueryV1 = z.infer<typeof SavedSecretVaultQueryV1Schema>;
 const namedSource = () => ({ contribution: asProtocolZod(PluginContributionIdentityV1Schema),
@@ -123,7 +126,7 @@ export const PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
     expectedUpdatedAt: revision() }).check(z.refine(input => input.value === undefined || input.source === undefined, 'Expected one secret value or source'))),
   'secrets.delete': lazyZodSchema(() => z.strictObject({ secretId: identity(), expectedUpdatedAt: revision(),
     confirmedUnreadableReferences: z.optional(z.boolean()) })),
-  'secrets.link': lazyZodSchema(() => z.strictObject({ source: SavedSecretVaultQueryV1Schema, itemIds: z.optional(z.array(identity())) })),
+  'secrets.link': lazyZodSchema(() => z.strictObject({ source: z.omit(SavedSecretVaultQueryV1Schema, { vaultsOnly: true }), itemIds: z.optional(z.array(identity())) })),
   'secrets.export': lazyZodSchema(() => z.strictObject({ target: SavedSecretVaultTargetV1Schema,
     secrets: z.array(z.strictObject({ secretId: identity(), expectedUpdatedAt: revision() })).check(z.minLength(1)) })),
 };

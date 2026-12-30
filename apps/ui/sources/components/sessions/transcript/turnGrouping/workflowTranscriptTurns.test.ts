@@ -223,14 +223,42 @@ describe('origin-session workflow run folds', () => {
                 .toEqual(['msg:ask', 'msg:ask-reply', 'workflow-run:run-r', 'msg:later', 'msg:later-reply']);
         });
 
+        it('places a detached Run immediately after its prompt when the prompt loads and when its reply arrives', () => {
+            const reviewRuns = [{ runId: 'run-r', sourceSessionSeq: 1 }];
+            const newerPage = build(conversation.slice(1), turnsOf, [], reviewRuns);
+            expect(foldWorkflowOriginRuns(newerPage.turnItems, newerPage.membership)).toEqual(newerPage.turnItems);
+            expect(foldWorkflowOriginRuns(newerPage.linear, newerPage.membership)).toEqual(newerPage.linear);
+
+            const promptOnly = build(conversation.slice(0, 1), null, [], reviewRuns);
+            const runFold = { id: 'workflow-run:run-r', workflowRun: { runId: 'run-r', turnCount: 0 } };
+            expect(foldWorkflowOriginRuns(promptOnly.turnItems, promptOnly.membership)).toMatchObject([
+                { turn: { userMessageId: 'ask', content: [] } }, runFold,
+            ]);
+            expect(foldWorkflowOriginRuns(promptOnly.linear, promptOnly.membership)).toMatchObject([
+                { messageId: 'ask' }, runFold,
+            ]);
+
+            const withReply = build(conversation.slice(0, 2), turnsOf, [], reviewRuns);
+            expect(foldWorkflowOriginRuns(withReply.turnItems, withReply.membership)).toMatchObject([
+                { turn: { userMessageId: 'ask', content: [] } },
+                runFold,
+                { turn: { userMessageId: null, content: [{ messageId: 'ask-reply' }] } },
+            ]);
+            expect(foldWorkflowOriginRuns(withReply.linear, withReply.membership)).toMatchObject([
+                { messageId: 'ask' }, runFold, { messageId: 'ask-reply' },
+            ]);
+        });
+
         it('keeps one fold when this Session is also one of its reviewers', () => {
             const step = { runId: 'run-r', invocationRecordId: 'review-step' };
-            const { membership, turnItems } = build([user('ask', 1), agent('ask-reply', 2),
+            const { membership, turnItems, linear } = build([user('ask', 1), agent('ask-reply', 2),
                 stepInput('input-r', 3, step.runId, step.invocationRecordId), agent('review-reply', 4)],
-            [sessionTurn('u1', 1, 2), sessionTurn('r', 4, 4, step)], [], [{ runId: 'run-r', sourceSessionSeq: 2 }]);
+            [sessionTurn('u1', 1, 2), sessionTurn('r', 4, 4, step)], [], [{ runId: 'run-r', sourceSessionSeq: 1 }]);
             const folded = foldWorkflowOriginRuns(turnItems, membership);
             expect(folded.map((item) => item.id)).toEqual([turnItems[0]!.id, 'workflow-run:run-r']);
             expect(folded[1]).toMatchObject({ workflowRun: { runId: 'run-r', turnCount: 1 } });
+            expect(foldWorkflowOriginRuns(linear, membership).map(({ id }) => id))
+                .toEqual(['msg:ask', 'msg:ask-reply', 'workflow-run:run-r']);
         });
 
         it('places nothing before its round position is loaded', () => {

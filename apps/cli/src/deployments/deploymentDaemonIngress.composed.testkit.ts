@@ -22,6 +22,7 @@ import { createHostActionOperationRuntime, registerActionOperationRpcHandlers } 
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { registerExternalActionRpcHandler, type ExternalActionRpcRegistrationOptions, type ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import type { DaemonExternalActionExecutorFactory } from '@/daemon/externalActions/execution';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
@@ -48,6 +49,7 @@ import { readOpenedMachineMetadataSnapshot, publishMachineMetadataOnce } from '@
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
 import { registerDaemonMachineAdminAccessRpcHandlers } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { createMachineAdminAccessHost } from '@/machines/adminAccess/machineAdminAccessHost';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
@@ -69,6 +71,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createCredentialedWorkflowAcceptedAuthorizationCurrentness } from '@/daemon/workflows/daemonRuntime';
 import { registerDaemonDeploymentChildRpcHandler } from './daemonDeploymentChildRpc';
 import type { DeploymentSourceRequesterIdentityResolver } from './readDeploymentSourceIntentForHost';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 export function readS0ControllerCredentials(home: DeploymentSocketHomeFixture) {
     const credentials = decodeStoredCredentials(encodeStoredCredentials({ token: home.token, encryption: home.encryption }));
@@ -85,6 +88,7 @@ export function readS0Installation(home: DeploymentSocketHomeFixture) {
 
 /** The incumbent receiving daemon ingress, shared by composed deployment journeys. */
 export type S0DeploymentDaemonIngress = Readonly<{
+    machineSocket: ReturnType<typeof io>;
     actionOperations: ReturnType<typeof createHostActionOperationRuntime>;
     executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
     externalActionIngressOwner: ExternalActionIngressOwner;
@@ -130,6 +134,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     /** A guest with an unavailable optional roles receiver exercises enrollment recovery. */
     installRolesReceiver?: boolean;
     publishInstallationPublicKey?: boolean;
+    /** A Restricted computer has its own sign-in and no Account key. */
+    restrictedSignIn?: boolean;
     /** Support published only by compositions that install the corresponding handlers. */
     operationProtocolCapabilities?: import('@happier-dev/protocol/machines/operationProtocolCapabilitiesV1').MachineOperationProtocolCapabilitiesV1;
     configureRpc?(rpc: RpcHandlerManager, context: Readonly<{
@@ -138,11 +144,14 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         readMetadata: () => MachineMetadataFieldReadV1;
         captureMetadataPort: () => MachineMetadataFieldPortV1;
     }>): readonly string[] | Promise<readonly string[]>;
+    /** The start this computer keeps for a person's Session, as its daemon opens it for them. */
+    openRetainedSession?: ExternalActionRpcRegistrationOptions['openRetainedSession'];
     /** Whether this Machine keeps people apart, as its daemon reads it for each request. */
     readAgentIsolation?: () => ReturnType<typeof readAgentIsolationSnapshot>;
     hostResourceFollow?: boolean;
     /** Observe the actual socket frame without replacing admission or dispatch. */
     observeReceivedRequest?(request: SocketRpcRequestPayload): Promise<void>;
+    observeCompletedRequest?(request: SocketRpcRequestPayload): void;
     /** Exercise the installed daemon's owner-scoped Activity publisher. */
     observeOperationPublication?(content: ActionOperationRevisionEphemeralV1['content']): void;
 }>): Promise<S0DeploymentDaemonIngress> {
@@ -151,13 +160,13 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         throw new Error('The E2EE daemon requires its owning fixture encryption material');
     }
     const daemonToken = home.daemonToken ?? home.token;
-    const credentials = readS0ControllerCredentials({ ...home, token: daemonToken });
+    const credentials = readS0ControllerCredentials({ ...home, token: daemonToken, ...(input.restrictedSignIn ? { encryption: null } : {}) });
     const workflowAcceptedAuthorizationCurrentness = createCredentialedWorkflowAcceptedAuthorizationCurrentness({
         credentials, accountId: home.accountId, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl });
     const daemonLifetime = new AbortController();
     const managedProviderOperationAuthority = createEnrollmentJourneyProviderAuthority(home.baseDir);
     const actionOperationPublisher = input.observeOperationPublication ? createActionOperationSnapshotPublisher({
-        resolveAccountId: async () => home.accountId, serverBaseUrl: home.baseUrl,
+        readAccountId: () => home.accountId, serverBaseUrl: home.baseUrl,
         readCredentials: async () => credentials,
         publishContent: content => {
             input.observeOperationPublication?.(content);
@@ -207,6 +216,9 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         serverUrl: home.baseUrl, resolveCurrentMachineId: () => home.machineId,
         resolveCurrentServerIdentityId: () => home.serverId,
     });
+    const requesterOperationContext = createRequesterAccountOperationContext({
+        machineId: home.machineId, custodianAccountId: home.accountId, installationIdentity: readS0Installation(home),
+    });
     const createExecutor = (scopedCredentials: typeof credentials, requester?: RequesterAccountActionContext) => {
         const deployment = input.createDeploymentActionDeps?.(requester, actionOperations);
         const executor = createCliActionExecutorFromCredentials({
@@ -251,6 +263,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 resolveCurrentMachineExecutionOriginContext, isSessionCallerCurrent: input.isSessionCallerCurrent,
             }) } : {}),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                receivingCustody: testAccountActionCustody,
                 machineId: home.machineId, serverId: home.serverId, serverBaseUrl: home.baseUrl,
                 resolveCurrentMachineExecutionOriginContext, requesterAccountContext: requester,
                 prepareRequesterAccountContext, daemonWorkSignal: daemonLifetime.signal,
@@ -264,7 +277,13 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             }),
             machineActionDirectTargetTransport: { machineId: home.machineId,
                 ...(input.machineServiceAction ? { machineServiceAction: input.machineServiceAction } : {}),
-                invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
+                invoke: (method, request, options) => rpc.invokeLocal(method, request, {
+                    ...options,
+                    ...(requester ? { rpcContext: {
+                        ...requesterOperationContext({ getMachineEncryptionMode: () => home.encryptionMode }, requester, options?.signal),
+                        callerInputAuthorization: requester.authorization,
+                    } } : {}),
+                }) },
         });
         const installed = input.createExternalActionExecutor?.({
             credentials: scopedCredentials, controllerCredentials: credentials, requester,
@@ -273,9 +292,9 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         return installed ? { ...executor, ...installed } : executor;
     };
     const resolveEncryption: NonNullable<ExternalActionRpcRegistrationOptions['resolveEncryption']> = async () => {
-        if (home.encryptionMode !== 'e2ee' || !home.encryption) return null;
-        if (home.encryption.type !== 'dataKey') throw new Error('Expected the current Account key material');
-        return { serverIdentityId: home.serverId, material: home.encryption };
+        // The daemon's own projection: an older (legacy) sign-in seals with its Account data key.
+        const own = home.encryptionMode === 'e2ee' && !input.restrictedSignIn ? projectInstalledAccountEncryption(credentials) : null;
+        return own && { serverIdentityId: home.serverId, ...own };
     };
     const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: home.baseUrl });
     const executor = createExecutor(credentials);
@@ -305,6 +324,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         });
     }
     registerExternalActionRpcHandler(rpc, {
+        receivingCustody: testAccountActionCustody,
+        ...(input.openRetainedSession ? { openRetainedSession: input.openRetainedSession } : {}),
         ...(input.hostResourceFollow ? { invokeResource: (method, request, context) =>
             rpc.invokeLocal(method, request, { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }) } : {}),
         machineId: home.machineId, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
@@ -499,7 +520,10 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         void (async () => {
             await input.observeReceivedRequest?.(request);
             return installationBoundary.run(readS0Installation(home), () => rpc.handleRequest(request, undefined, 'authenticated_home_socket'));
-        })().then(acknowledge);
+        })().then(response => {
+            input.observeCompletedRequest?.(request);
+            acknowledge(response);
+        });
     });
     let closed = false;
     let presenceInterval: ReturnType<typeof setInterval> | undefined;
@@ -551,8 +575,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         presenceInterval = setInterval(publishPresence, 20_000);
         await expect.poll(async () => runWithServerHttpBaseUrl(home.baseUrl,
             async () => (await readPublishedMachineRow(home.machineId, credentials))?.active), { timeout: 300_000 }).toBe(true);
-        return { actionOperations, executor, publishDaemonState: daemonStatePublication,
-            externalActionIngressOwner: { currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
+        return { machineSocket, actionOperations, executor, publishDaemonState: daemonStatePublication,
+            externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
                 prepareRequesterAccountContext, resolveEncryption, executor,
                 resolveTarget,
                 externalActionMachineRequestPrivateKey: home.keys.secretKey },

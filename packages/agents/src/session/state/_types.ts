@@ -71,6 +71,8 @@ export type SessionStateStoredValue<F extends SessionStateFieldId> = Readonly<{
   fingerprint?: string;
 }>;
 
+import type { SessionBotSettingsWriteV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+
 export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
   F extends 'identity.runtimeDescriptor' | 'intent.role'
     ? SessionStateFieldValue<F> | null
@@ -114,6 +116,8 @@ export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
         permissionMode: SessionStateFieldValue<F>['permissionMode'];
         updatedAt: number | null;
       }>
+    : F extends 'display.bot'
+      ? SessionStateFieldValue<F> | SessionBotSettingsWriteV1
     : F extends 'display.statusProgress'
       ? SessionStateFieldValue<F> | 'clear'
     : F extends 'display.title'

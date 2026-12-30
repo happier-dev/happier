@@ -42,7 +42,8 @@ describe('Source availability at Environment creation', () => {
     { available: false, populated: true, definition: null },
     { available: false, populated: false, definition: 'compose' },
   ])('offers creation only for a readable Source ($available, populated=$populated, definition=$definition)', async ({ available, populated, definition }) => {
-    const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://source-availability.test', accountId: 'alice', currentAccount: true });
+    await homes.addHome({ name: 'Focused Home', serverUrl: 'https://source-availability-focused.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ name: 'Deployment Home', serverUrl: 'https://source-availability.test', accountId: 'alice' });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const controller = createDeploymentReadControllerV1({ scope: { ...account.accountLifetime.scope, projectSourceId: 'source-app' },
@@ -50,7 +51,7 @@ describe('Source availability at Environment creation', () => {
     try {
       const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', available ? { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
-        source: { id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' } }) }
+        source: { id: 'source-app', revision: 1, name: 'Deployment Home Source', owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' } }) }
         : { status: 404, body: { ok: false, error: 'source_unavailable' } });
       const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
       const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
@@ -89,7 +90,7 @@ describe('Source availability at Environment creation', () => {
           // The Project page's one New environment (PAGE-ACCEPT-176 R11-D6).
           ? 'project-deployments.project.add' : 'project-deployments.empty.deployApp'), node => node !== null);
         expect(screen.findByTestId('project-deployments.sourceUnavailable')).toBeNull();
-        if (!populated) expect(setPageTitle).toHaveBeenLastCalledWith('App');
+        if (!populated) expect(setPageTitle).toHaveBeenLastCalledWith('Deployment Home Source');
         // This Source has no repository: both agent ways open a pull request, so neither is offered (R16-D4), and the
         // Project page's agent row leads to the Source where its repository is added.
         expect(screen.findByTestId('project-deployments.prepare.open')).toBeNull();
@@ -97,7 +98,7 @@ describe('Source availability at Environment creation', () => {
         if (populated) {
           await screen.pressByTestIdAsync('project-deployments.project.addRepository');
           const { projectSourceRoute } = await import('@/components/projects/sources/projectSourceNavigation');
-          expect(routerMock.spies.push).toHaveBeenCalledWith(projectSourceRoute('source-app'));
+          expect(routerMock.spies.push).toHaveBeenCalledWith(projectSourceRoute('source-app', serverId));
           // New environment is the one Deploy an app sheet with this Project chosen, never a page draft (ORCH-TOP R3 row 2).
           const { Modal } = await import('@/modal');
           vi.mocked(Modal.show).mockClear();

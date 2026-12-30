@@ -1,12 +1,11 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createCanonicalJsonSigningInput, PluginError, type PluginDatabaseEngineDefinitionV1, type PluginDatabaseEngineRuntimeV1 } from '@happier-dev/plugin-sdk';
 import {
-    DatabaseMaximumBytesBilledV1Schema, DatabaseStatementCostV1ProtocolSchema,
+    databaseStatementDiagnostic, fitDatabaseOperationResult, DatabaseMaximumBytesBilledV1Schema, DatabaseStatementCostV1ProtocolSchema,
     type DatabaseCellV1, type DatabaseColumnV1, type DatabaseContinuationV1, type DatabaseFailureV1,
     type DatabaseOperationResultV1, type DatabaseReadStatementInputV1, type DatabaseStatementCostV1, type DatabaseStatementV1, type DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { fitDatabaseOperationResult } from '@happier-dev/databases/result-envelope';
 import { bigQueryBytesForUsdLimit, bigQueryBytesToUsd, readBigQueryOnDemandUsdPerTiB } from '@happier-dev/plugin-sdk/usage';
 
 type Endpoint = Readonly<{ project: string; location: string; token: string }>;
@@ -16,7 +15,9 @@ type ProviderPage = Readonly<{
 }>;
 
 class BigQueryRefusal extends Error {
-    constructor(readonly code: string) { super('BigQuery refused the request.'); }
+    constructor(readonly code: string, readonly httpStatus?: number, readonly missingJob?: string, readonly diagnostic?: string) {
+        super('BigQuery refused the request.');
+    }
 }
 
 const decimal = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
@@ -62,9 +63,17 @@ async function call(endpoint: Endpoint, path: string, options: {
     try {
         payload = object(await response.json());
     } catch {
-        throw new BigQueryRefusal(response.ok ? 'invalid_response' : 'http_' + response.status);
+        throw new BigQueryRefusal(response.ok ? 'invalid_response' : 'http_' + response.status, response.status);
     }
-    if (!response.ok) throw new BigQueryRefusal(vendorReason(sequence(object(payload.error).errors)[0]));
+    if (!response.ok) {
+        const error = object(sequence(object(payload.error).errors)[0]);
+        const reason = vendorReason(error);
+        const message = text(error.message);
+        const jobPrefix = 'Not found: Job ';
+        const missingJob = response.status === 404 && reason === 'notFound' && message.startsWith(jobPrefix)
+            ? message.slice(jobPrefix.length) : undefined;
+        throw new BigQueryRefusal(reason, response.status, missingJob, message);
+    }
     return payload;
 }
 
@@ -112,7 +121,7 @@ function quoteOnDemandFromRate(rate: number | undefined, onDemand: boolean, esti
 
 function readJobRefusal(payload: Record<string, unknown>) {
     const errorResult = object(payload.status).errorResult;
-    return errorResult ? new BigQueryRefusal(vendorReason(errorResult)) : undefined;
+    return errorResult ? new BigQueryRefusal(vendorReason(errorResult), undefined, undefined, text(object(errorResult).message)) : undefined;
 }
 
 function requireSuccessfulJob(payload: Record<string, unknown>) {
@@ -175,6 +184,8 @@ function jobParams(endpoint: Endpoint) {
 async function queryPage(endpoint: Endpoint, job: string, page: { pageToken?: string; offset: string }, rows?: number,
     signal?: AbortSignal): Promise<Record<string, unknown>> {
     const query = jobParams(endpoint);
+    // Keep the full TIMESTAMP precision in calendar form for result consumers.
+    query.set('formatOptions.timestampOutputFormat', 'ISO8601_STRING');
     if (rows !== undefined) query.set('maxResults', String(rows));
     if (page.pageToken) query.set('pageToken', page.pageToken);
     else if (page.offset !== '0') query.set('startIndex', page.offset);
@@ -241,11 +252,22 @@ function parsePage(endpoint: Endpoint, input: DatabaseReadStatementInputV1, curs
 }
 
 async function readJobBilling(address: Endpoint, job: string, observedAt: number, signal?: AbortSignal): Promise<Readonly<{
-    cost?: DatabaseStatementCostV1; refusal?: BigQueryRefusal;
+    cost?: DatabaseStatementCostV1; refusal?: BigQueryRefusal; missingJob?: true;
 }>> {
-    const metadata = await call(address, '/jobs/' + encodeURIComponent(job), { query: jobParams(address), signal })
-        .catch(() => undefined);
-    if (!metadata) return {};
+    let metadata: Record<string, unknown>;
+    try {
+        metadata = await call(address, '/jobs/' + encodeURIComponent(job), { query: jobParams(address), signal });
+    } catch (error) {
+        // notFound is shared with missing projects and datasets. Require the exact job.
+        if (error instanceof BigQueryRefusal && error.missingJob) {
+            const qualified = error.missingJob;
+            if (qualified.endsWith('.' + job)
+                && qualified.slice(0, -(job.length + 1)).toLowerCase() === address.project + ':' + address.location.toLowerCase()) {
+                return { missingJob: true };
+            }
+        }
+        return {};
+    }
     const refusal = readJobRefusal(metadata);
     const status = object(metadata.status).state;
     if (status === 'PENDING' || status === 'RUNNING') return { refusal };
@@ -303,7 +325,7 @@ function describePage(endpoint: Endpoint, input: DatabaseReadStatementInputV1,
     const fields = object(payload.schema).fields;
     if (!Array.isArray(fields)) {
         const diagnostic = sequence(payload.errors)[0];
-        throw new BigQueryRefusal(diagnostic ? vendorReason(diagnostic) : 'invalid_response');
+        throw new BigQueryRefusal(diagnostic ? vendorReason(diagnostic) : 'invalid_response', undefined, undefined, text(object(diagnostic).message));
     }
     const columns = (fields as unknown[]).map(columnOf);
     if (!columns.length) throw new BigQueryRefusal('invalid_response');
@@ -338,10 +360,11 @@ async function requestCancellation(address: Endpoint, jobId: string): Promise<Da
     return { ok: false, status: 'cancelled', code: 'database_cancelled', reason };
 }
 
-function failed(error: unknown, signal?: AbortSignal): DatabaseFailureV1 {
+function failed(error: unknown, signal?: AbortSignal, address?: Endpoint): DatabaseFailureV1 {
     if (signal?.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
     if (error instanceof BigQueryRefusal) return { ok: false, status: 'failed', code: 'database_engine_error',
-        cause: { source: 'engine', code: error.code, message: error.message } };
+        cause: { source: 'engine', code: error.code, message: (error.code === 'invalidQuery' && error.diagnostic && address &&
+            databaseStatementDiagnostic(error.diagnostic, [address.token])) || error.message } };
     return { ok: false, status: 'unavailable', code: 'database_target_unavailable', reason: 'BigQuery did not return a readable response.' };
 }
 
@@ -356,7 +379,15 @@ export const bigQueryEngine = {
                 return address;
             } catch (error) {
                 const result = failed(error, signal);
-                throw new PluginError({ code: result.code, message: 'BigQuery did not accept the connection.' });
+                const cause = 'cause' in result ? result.cause : undefined;
+                throw new PluginError({
+                    code: result.code,
+                    message: 'BigQuery did not accept the connection.',
+                    ...(cause ? { failureCause: {
+                        phase: 'database.connection.open', errorClass: 'Error', errorCode: result.code,
+                        httpStatus: null, nativeErrorCode: cause.code,
+                    } } : {}),
+                });
             }
         },
         async execute(address, input, signal) {
@@ -371,10 +402,12 @@ export const bigQueryEngine = {
             try {
                 if (request?.kind === 'billing') {
                     const receipt = openJobCursor(address, input, request.cursor, 'billing:');
-                    if (!receipt || typeof receipt.job !== 'string' || typeof receipt.observedAt !== 'number') {
-                        return { ok: false, status: 'failed', code: 'invalid_action_input', reason: 'This billing receipt does not belong to the current query.' };
-                    }
-                    const { cost, refusal } = await readJobBilling(address, receipt.job, receipt.observedAt, signal);
+                    const noBill = { ok: true as const, operation: 'statement.run' as const, results: [], cost: {} };
+                    // A replaced token can make an old receipt unreadable. There is no verified bill to report.
+                    if (!receipt || typeof receipt.job !== 'string' || typeof receipt.observedAt !== 'number') return noBill;
+                    const { cost, refusal, missingJob } = await readJobBilling(address, receipt.job, receipt.observedAt, signal);
+                    // An early lookup can overtake the original submission. Let the existing claim recovery look again.
+                    if (missingJob && Date.now() - receipt.observedAt >= 60_000) return noBill;
                     if (!cost && refusal) throw refusal;
                     if (!cost) return { ok: false, status: 'unavailable', code: 'database_target_unavailable',
                         reason: 'The BigQuery billing receipt is unavailable.' };
@@ -417,14 +450,30 @@ export const bigQueryEngine = {
                     return { ok: false, status: 'failed', code: 'invalid_action_input', reason: 'Enter a positive BigQuery billed-byte ceiling.' };
                 }
                 const job = randomUUID();
+                const observedAt = Date.now();
+                acceptedBill = { billingPending: { id: 'bigquery:' + job, observedAt,
+                    cursor: encodeJobCursor(address, input, { job, observedAt }, 'billing:') } };
                 submittedJob = job;
                 const admission = await call(address, '/jobs', { signal, body: {
                     jobReference: { projectId: address.project, jobId: job, location: address.location },
                     configuration: { query: { ...query, ...(maximumBytesBilled === undefined ? {} : { maximumBytesBilled }) } },
-                } });
-                const observedAt = Date.now();
-                acceptedBill = { billingPending: { id: 'bigquery:' + job, observedAt,
-                    cursor: encodeJobCursor(address, input, { job, observedAt }, 'billing:') } };
+                } }).catch(async (error: unknown) => {
+                    const status = error instanceof BigQueryRefusal ? error.httpStatus : undefined;
+                    const { code, syscall } = object(object(error).cause ?? error);
+                    // A reset or lost reply can occur after the provider received the request.
+                    const unsent = (syscall === 'getaddrinfo' && (code === 'ENOTFOUND' || code === 'EAI_AGAIN'))
+                        || (syscall === 'connect' && (code === 'ECONNREFUSED' || code === 'ENETUNREACH' || code === 'EHOSTUNREACH'));
+                    if (status === 408 || status === 409) {
+                        if (!signal?.aborted) {
+                            await requestCancellation(address, job);
+                            submittedJob = undefined;
+                        }
+                    } else if (unsent || (status !== undefined && status >= 400 && status < 500)) {
+                        acceptedBill = undefined;
+                        submittedJob = undefined;
+                    }
+                    throw error;
+                });
                 requireSuccessfulJob(admission);
                 signal?.throwIfAborted();
                 const page = await queryPage(address, job, { offset: '0' }, input.demand?.rows, signal);
@@ -437,7 +486,7 @@ export const bigQueryEngine = {
                     ? { ...result, cost: acceptedBill } : result;
             } catch (error) {
                 const result = signal?.aborted && submittedJob
-                    ? await requestCancellation(address, submittedJob) : failed(error, signal);
+                    ? await requestCancellation(address, submittedJob) : failed(error, signal, address);
                 return acceptedBill && (acceptedBill.billingPending || acceptedBill.billingObservation)
                     ? { ...result, cost: acceptedBill } : result;
             }

@@ -72,8 +72,6 @@ import {
     writeQualifiedProviderAccountUsageRecordFromLegacyBoundary,
 } from "./usageRepository";
 import {
-    deleteLegacyConnectedServiceVendorToken,
-    mutateLegacyConnectedServiceVendorToken,
 } from "../credentials/mutation";
 
 const credentialRevision = "csr_abcdefghijklmnopqrstuvwxyz";
@@ -2882,55 +2880,5 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         await expect(db.connectedServiceUsageSource.count({
             where: { accountId: account.id },
         })).resolves.toBe(0);
-    });
-
-    it("contracts the raw vendor-token seam before it can overwrite or delete a V4 credential", async () => {
-        const account = await db.account.create({
-            data: { publicKey: null, encryptionMode: "plain" },
-            select: { id: true },
-        });
-        const identity = resolveLegacyServiceAccountTokenIdentityFields({
-            serviceId: "openai",
-            profileId: "default",
-            credentialKind: "token",
-        });
-        const ref = {
-            service: {
-                pluginId: identity.servicePluginId,
-                localId: identity.serviceLocalId,
-            },
-            accountId: identity.connectedAccountId,
-        };
-        const created = await mutateQualifiedConnectedServiceCredential({
-            accountId: account.id,
-            ref,
-            expectedCredentialRevision: null,
-            authenticationModeId: identity.authenticationModeId,
-            content: { t: "plain", v: { token: "canonical-secret" } },
-            metadata: { scopes: [] },
-        });
-        expect(created.status).toBe("written");
-        const before = await db.serviceAccountToken.findFirstOrThrow({
-            where: { accountId: account.id },
-            select: { id: true, token: true, metadata: true },
-        });
-
-        await expect(mutateLegacyConnectedServiceVendorToken({
-            accountId: account.id,
-            vendor: "openai",
-        })).resolves.toEqual({ status: "revision_required" });
-        await expect(deleteLegacyConnectedServiceVendorToken({
-            accountId: account.id,
-            vendor: "openai",
-        })).resolves.toEqual({ status: "revision_required" });
-        const after = await db.serviceAccountToken.findFirstOrThrow({
-            where: { accountId: account.id },
-            select: { id: true, token: true, metadata: true },
-        });
-        expect(after.id).toBe(before.id);
-        expect(Buffer.from(after.token).equals(Buffer.from(before.token))).toBe(
-            true,
-        );
-        expect(after.metadata).toEqual(before.metadata);
     });
 });

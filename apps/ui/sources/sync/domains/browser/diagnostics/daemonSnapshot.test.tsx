@@ -32,7 +32,7 @@ it('fetches selected-request values only while demanded, cancels on close and ne
         return new Promise(resolve => { settles.push(resolve); });
     });
     let selectedRequestId: string | null = null;
-    const hook = await renderHook(() => useBrowserDiagnosticsRequestDetail({ view, selectedRequestId, detailClient: client }));
+    const hook = await renderHook(() => useBrowserDiagnosticsRequestDetail({ view, selectedRequestId, requestFinished: false, detailClient: client }));
     expect(client).not.toHaveBeenCalled();
     selectedRequestId = 'request-a';
     await hook.rerender();

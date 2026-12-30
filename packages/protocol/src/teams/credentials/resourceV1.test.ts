@@ -678,6 +678,8 @@ describe('team credential resource errors', () => {
       access_only_expiry_unavailable: 400,
       disclosure_not_allowed: 400,
       broker_unavailable: 400,
+      broker_operation_unavailable: 503,
+      broker_signer_unavailable: 403,
       update_required: 400,
       resource_corrupt: 400,
       resource_not_found: 404,

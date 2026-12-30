@@ -102,13 +102,13 @@ export function useDiscussionCollectionSnapshot(
     return React.useSyncExternalStore(repository.subscribe, read, read);
 }
 
-export function useDiscussionActiveListSnapshot(repository: DiscussionRepository, anchorSessionId?: string): DiscussionRepositoryListSnapshot;
-export function useDiscussionActiveListSnapshot(repository: DiscussionRepository | null, anchorSessionId?: string): DiscussionRepositoryListSnapshot | null;
+export function useDiscussionActiveListSnapshot(repository: DiscussionRepository, scope?: DiscussionListScope): DiscussionRepositoryListSnapshot;
+export function useDiscussionActiveListSnapshot(repository: DiscussionRepository | null, scope?: DiscussionListScope): DiscussionRepositoryListSnapshot | null;
 export function useDiscussionActiveListSnapshot(
     repository: DiscussionRepository | null,
-    anchorSessionId?: string,
+    scope?: DiscussionListScope,
 ): DiscussionRepositoryListSnapshot | null {
-    const read = React.useCallback(() => repository?.getListSnapshot(anchorSessionId).lists.active ?? null, [repository, anchorSessionId]);
+    const read = React.useCallback(() => repository?.getListSnapshot(scope).lists.active ?? null, [repository, scope]);
     return React.useSyncExternalStore(repository?.subscribe ?? subscribeWithoutRepository, read, read);
 }
 

@@ -333,6 +333,7 @@ export function createForkedVoiceInferenceRuntimeClient(
        * must settle without waiting for the native call to return.
        */
       terminateChannelOnAbort?: boolean;
+      waitForTerminationOnRetirement?: boolean;
       /** Override only this operation's deadline without changing ordinary inference requests. */
       timeoutMs?: number;
     }>,
@@ -358,6 +359,17 @@ export function createForkedVoiceInferenceRuntimeClient(
         }
       };
 
+      function rejectRetiredRequest(error: Error): void {
+        finish(() => {
+          if (options?.waitForTerminationOnRetirement) {
+            // Batch transfers release their input files once the exact child has exited.
+            void channel.waitForTermination().then(() => reject(error), () => reject(error));
+          } else {
+            reject(error);
+          }
+        });
+      }
+
       const onDeadline = () => {
         if (settled) return;
         // A wedged-but-alive child blew the per-request deadline. Retire it before rejecting THIS
@@ -365,7 +377,7 @@ export function createForkedVoiceInferenceRuntimeClient(
         // (failAllPending + respawn); never build a parallel restart path.
         const shouldTerminateChannel = retireUnhealthyChannelBeforeTermination(channel);
         pendingById.delete(id);
-        finish(() => reject(createVoiceInferenceError('runtime_timeout', 'voice_inference_worker_request_timeout')));
+        rejectRetiredRequest(createVoiceInferenceError('runtime_timeout', 'voice_inference_worker_request_timeout'));
         if (shouldTerminateChannel) {
           try {
             channel.forceTerminate();
@@ -396,9 +408,8 @@ export function createForkedVoiceInferenceRuntimeClient(
       };
 
       const onAbort = () => {
-        // Tell cooperative runtimes to cancel first. Synchronous native TTS cannot consume this
-        // frame while generate() owns the event loop, so its caller also terminates the exact
-        // channel below and lets the existing supervisor replace it.
+        // Let cooperative operations cancel in the child. Operations that require immediate
+        // termination retire the exact channel below.
         try {
           channel.send(encodeVoiceInferenceWorkerFrame({ kind: 'abort', id: nextRequestId(), targetId: id }, maxFrameBytes));
         } catch {
@@ -407,13 +418,12 @@ export function createForkedVoiceInferenceRuntimeClient(
         if (options?.terminateChannelOnAbort) {
           const shouldTerminateChannel = retireUnhealthyChannelBeforeTermination(channel);
           pendingById.delete(id);
-          finish(() => reject(createVoiceInferenceError('cancelled')));
+          rejectRetiredRequest(createVoiceInferenceError('cancelled'));
           if (shouldTerminateChannel) {
             try {
               channel.forceTerminate();
             } catch {
-              // The caller is already settled as cancelled; an already-dead channel will still
-              // converge through onTermination and the existing supervisor.
+              // An already-dead channel converges through the existing supervisor.
             }
           }
         }
@@ -538,7 +548,7 @@ export function createForkedVoiceInferenceRuntimeClient(
   async function synthesizeTts(
     input: VoiceInferenceRuntimeSynthesizeInput,
   ): Promise<VoiceInferenceRuntimeSynthesizeResult> {
-    return await request(
+    const result = await request(
       (id) => ({
         kind: 'synthesize',
         id,
@@ -565,13 +575,15 @@ export function createForkedVoiceInferenceRuntimeClient(
       },
       {
         signal: input.signal,
-        terminateChannelOnAbort: true,
         // Synchronous native generation has no cooperative progress boundary.
         // Reuse the measured native-operation budget rather than interpreting
         // the ordinary control-request deadline as evidence of a wedged child.
         timeoutMs: warmPrimeRequestTimeoutMs,
       },
     );
+    // A native segment already generating can finish with the models loaded.
+    throwIfAborted(input.signal);
+    return result;
   }
 
   async function transcribeAudio(
@@ -600,11 +612,10 @@ export function createForkedVoiceInferenceRuntimeClient(
       },
       {
         signal: input.signal,
-        // Batch STT decodes synchronously in the child exactly like direct TTS: the native
-        // call owns the event loop, so the cooperative abort frame cannot be consumed until
-        // it returns. Retire this exact channel so cancellation settles now and the aborted
-        // worker cannot serve the successor (its stale result is discarded on retirement).
+        // Native recognition can hold the event loop. Retire the child and settle once it
+        // has closed the input before letting the transfer owner remove the file.
         terminateChannelOnAbort: true,
+        waitForTerminationOnRetirement: input.reserveDecodedAudioPath !== undefined,
         timeoutMs: warmPrimeRequestTimeoutMs,
       },
     );

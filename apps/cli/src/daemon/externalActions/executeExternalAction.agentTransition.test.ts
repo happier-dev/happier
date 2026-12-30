@@ -37,6 +37,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { executeExternalAction } from './executeExternalAction';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -277,7 +278,7 @@ async function runAdmittedSwitch(variant: Variant) {
       return rejectProof(`Unexpected requester POST ${path}`);
     });
     try {
-      const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
         principal: apiToken ? apiPrincipal : { accountId, authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 7 } },
         currentMachineId: machineId, currentServerId: 'profile', currentServerHttpBaseUrl: homeUrl,
         currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,

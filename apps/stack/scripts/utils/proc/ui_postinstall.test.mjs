@@ -226,16 +226,17 @@ test('UI output freshness reruns only tasks whose declared inputs changed', asyn
   // The package-manager subprocess is the genuine boundary. Resolve the tasks
   // with the production owner rather than a fixture imitation of its selector.
   const { resolveUiPostinstallTasks } = await import(new URL('../../../../ui/tools/resolveUiPostinstallTasks.mjs', import.meta.url));
-  const prepare = () => ensureUiPostinstallOutputs(uiDir, fixture.root, { quiet: true,
+  const env = { HAPPIER_UI_VENDOR_WEB_ASSETS: '1' };
+  const prepare = () => ensureUiPostinstallOutputs(uiDir, fixture.root, { quiet: true, env,
     runPostinstall: async env => { observed.push(resolveUiPostinstallTasks({ env })); },
     restoreDependencies: async () => assert.fail('source changes must not reinstall dependencies') });
   await prepare();
   assert.equal(observed.length, 1, 'existing outputs need their initial input admission');
-  assert.deepEqual(await inspectUiPostinstallOutputs(uiDir, fixture.root), []);
+  assert.deepEqual(await inspectUiPostinstallOutputs(uiDir, fixture.root, { env }), []);
   await prepare();
   assert.equal(observed.length, 1, 'unchanged task inputs reuse prepared outputs');
   await writeFile(codeMirrorInput, 'export const revision = 2;\n');
-  assert.notDeepEqual(await inspectUiPostinstallOutputs(uiDir, fixture.root), [], 'the output check observes changed declared inputs');
+  assert.notDeepEqual(await inspectUiPostinstallOutputs(uiDir, fixture.root, { env }), [], 'the output check observes changed declared inputs');
   await prepare();
   assert.deepEqual(observed.at(-1), ['vendor-codemirror-webview-bundle']);
   assert.equal(observed.length, 2);

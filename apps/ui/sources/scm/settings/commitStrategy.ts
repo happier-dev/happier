@@ -1,4 +1,4 @@
-import type { ScmCommitCreateRequest } from '@happier-dev/protocol/scm';
+import type { ScmCommitCreateRequest, ScmCommitPatch } from '@happier-dev/protocol/scm';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
 export const SCM_COMMIT_STRATEGIES = ['atomic', 'git_staging'] as const;
@@ -21,32 +21,41 @@ export function allowsLiveStaging(input: {
 
 export function resolveCommitScopeForStrategy(
     strategy: ScmCommitStrategy,
-    options?: { selectedPaths?: string[] | null; requireSelection?: boolean }
+    options?: { selectedPaths?: string[] | null; requireSelection?: boolean; hasPatches?: boolean }
 ): ScmCommitCreateRequest['scope'] | undefined {
     if (isAtomicCommitStrategy(strategy)) {
-        const selectedPaths = normalizeCommitSelectionPaths(options?.selectedPaths);
-        if (selectedPaths.length > 0) {
+        if (options?.selectedPaths?.length) {
             return {
                 kind: 'paths',
-                include: selectedPaths,
+                include: normalizeCommitSelectionPaths(options.selectedPaths),
             };
         }
-        return options?.requireSelection ? undefined : { kind: 'all-pending' };
+        return options?.requireSelection || options?.hasPatches ? undefined : { kind: 'all-pending' };
     }
     return undefined;
 }
 
-function normalizeCommitSelectionPaths(paths: string[] | null | undefined): string[] {
-    if (!paths || paths.length === 0) {
-        return [];
+/**
+ * A whole rename includes its source deletion and destination. Partial patches already describe their exact scope.
+ */
+export function addCommitSelectionRenameSources(
+    paths: readonly string[],
+    patches: readonly Pick<ScmCommitPatch, 'path'>[],
+    snapshot: ScmWorkingSnapshot | null,
+): string[] {
+    if (!paths.length || !snapshot) return [...paths];
+    const wholePaths = new Set(paths);
+    for (const patch of patches) wholePaths.delete(patch.path);
+    const selected = [...paths];
+    for (const entry of snapshot.entries) {
+        if (entry.kind === 'renamed' && entry.previousPath && wholePaths.has(entry.path)) {
+            selected.push(entry.previousPath);
+        }
     }
+    return selected;
+}
 
-    const unique = new Set<string>();
-    for (const path of paths) {
-        const normalized = typeof path === 'string' ? path.trim() : '';
-        if (!normalized) continue;
-        unique.add(normalized);
-    }
-
+export function normalizeCommitSelectionPaths(paths: readonly string[]): string[] {
+    const unique = new Set(paths.filter((path) => typeof path === 'string' && path.length > 0));
     return Array.from(unique).sort((a, b) => a.localeCompare(b));
 }

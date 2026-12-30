@@ -32,7 +32,7 @@ const credentialBindings = {
 type FixtureOptions = { installed?: boolean; dnsInstalled?: boolean; foreignDns?: boolean; localTunnel?: boolean;
   putLost?: boolean; dnsLost?: boolean; dnsVerificationLost?: boolean; dnsAcknowledgement?: 'missing-id' | 'wrong-target';
   putUnsuccessful?: boolean; denied?: boolean; abort?: AbortController;
-  pagedForeignDns?: boolean; retainedDnsReadLost?: boolean; foreignPath?: boolean; readLost?: boolean; malformedJson?: boolean;
+  pagedForeignDns?: boolean; retainedDnsReadLost?: boolean; foreignPath?: boolean; adoptedPath?: string; readLost?: boolean; malformedJson?: boolean;
   createLost?: boolean; tokenLost?: boolean; tokenResult?: unknown; canonicalRemote?: boolean;
   tunnelName?: string; wrongAccount?: boolean; tunnelPages?: readonly (readonly Record<string, unknown>[])[];
   wrongService?: boolean; omitPagination?: boolean; dnsPages?: readonly (readonly Record<string, unknown>[])[] };
@@ -40,7 +40,9 @@ type FixtureOptions = { installed?: boolean; dnsInstalled?: boolean; foreignDns?
 function fixture(options: FixtureOptions = {}) {
   let config = { ingress: options.installed ? [foreign,
     ...(options.foreignPath ? [{ hostname, path: '/retained/.*', service: 'http://retained:8080' }] : []),
-    { hostname, service: options.wrongService ? 'http://foreign:9000' : service }, fallback] : [foreign, fallback], originRequest: { connectTimeout: 10 } };
+    { hostname, service: options.wrongService ? 'http://foreign:9000' : service }, fallback] : [foreign,
+      ...(options.adoptedPath === undefined ? [] : [{ hostname, path: options.adoptedPath, service: 'http://retained:8080' }]),
+      fallback], originRequest: { connectTimeout: 10 } };
   const records = new Map<string, Record<string, unknown>>([[unrelatedDns.id, { ...unrelatedDns }]]);
   if (options.dnsInstalled || options.foreignDns) records.set('record-owned', { id: 'record-owned', name: hostname,
     type: 'CNAME', content: options.foreignDns ? 'foreign.example.test' : `${tunnelId}.cfargotunnel.com`, proxied: true, ttl: 1 });
@@ -405,6 +407,16 @@ describe('Cloudflare controller create/adopt through the activated Account Actio
       // Account invocation boundary used by the selected-zone owner fixture.
       invoke: (value: JsonValue = input) => registered(value, context) };
   }
+
+  it('refuses an adopted tunnel route shadowed by a foreign whole-host path before any write', async () => {
+    const state = await controller({ adoptedPath: '.*' });
+    try {
+      await expect(state.invoke({ ...state.input, desired: [{ hostname, path: '/app/.*', service }] }))
+        .resolves.toMatchObject({ kind: 'refused', code: 'route_conflict' });
+      expect(state.mutations()).toEqual([]);
+      expect(state.write).not.toHaveBeenCalled();
+    } finally { await state.kit.dispose(); }
+  });
 
   it.each(['create', 'adopt'] as const)('prepares %s through owned routes and private custody without reporting native readiness', async kind => {
     const state = await controller({ canonicalRemote: true });

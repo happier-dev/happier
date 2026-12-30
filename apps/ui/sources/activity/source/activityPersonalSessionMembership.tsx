@@ -4,8 +4,6 @@ import * as React from 'react';
 import {
     getServerProfilesGeneration,
     getActiveServerSnapshot,
-    listServerProfiles,
-    resolveServerProfileScopeId,
     subscribeServerProfiles,
     subscribeActiveServer,
 } from '@/sync/domains/server/serverProfiles';
@@ -28,6 +26,8 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import { createSessionFollowPersonalReceiverRuntime } from '@/sync/engine/sessions/sessionFollowPersonalReceiver';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ActivityReceiverRuleEvaluationByServerId } from './activityAttentionSourceTypes';
+import { readActivityPersonalQueryHomeServerIds } from './activityPersonalQueryHomeServerIds';
+import { hasActiveActivityAuthoredFollowRule, hasActiveActivityFollowChoice } from './readActivitySessionRulePolicies';
 
 export type ActivityPersonalSessionMembership = Readonly<{
     membershipByServerId: Readonly<Record<string, readonly string[]>>;
@@ -38,7 +38,7 @@ export type ActivityPersonalSessionMembership = Readonly<{
         retry: () => Promise<unknown>;
     }>;
     followRulesByServerId?: Readonly<Record<string, SessionFollowRulesSnapshot>>;
-    /** Candidates for private Account rules, independent of personal relevance or enrollment. */
+    /** Candidates for private Account Follow choices, independent of personal relevance or enrollment. */
     ruleSessionMembershipByServerId?: Readonly<Record<string, readonly string[]>>;
     receiverRuleEvaluationByServerId?: ActivityReceiverRuleEvaluationByServerId;
     accountDeliveryMutesByServerId?: Readonly<Record<string, Readonly<{
@@ -250,13 +250,6 @@ export function buildActivityPersonalQueryHomes(serverIds: readonly string[]): A
     return homes;
 }
 
-export function buildActivityPersonalQueryHomeServerIds(
-    profileServerIds: readonly string[],
-    activeServerId: string | null | undefined,
-): string[] {
-    return Array.from(new Set([activeServerId ?? '', ...profileServerIds].map((id) => id.trim()).filter(Boolean)));
-}
-
 /**
  * Activity reads the shared strict-query membership projection (`useSessionListQueryHomeStates`):
  * the applied page while one answers, otherwise the store's last-known membership for this exact
@@ -323,10 +316,7 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
         getActiveServerSnapshot,
     );
     const serverIds = React.useMemo(
-        () => buildActivityPersonalQueryHomeServerIds(
-            listServerProfiles().map(resolveServerProfileScopeId),
-            activeServer.serverId,
-        ),
+        () => readActivityPersonalQueryHomeServerIds(activeServer.serverId),
         [activeServer.serverId, profilesGeneration],
     );
     const homes = React.useMemo(() => buildActivityPersonalQueryHomes(serverIds), [serverIds]);
@@ -340,15 +330,14 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
     const activeRules = activeServer.serverId ? personalInputs.rules[activeServer.serverId] : undefined;
     const acquired = activeRules?.status === 'ready' ? activeRules : null;
     const receiverDemanded = presentingConsumers > 0 || props.receiverBackgroundReady === true;
-    const receiverEnabled = props.enabled && receiverDemanded
-        && acquired?.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled) === true;
+    const candidatesEnabled = props.enabled && receiverDemanded && hasActiveActivityFollowChoice(acquired);
     const receiverServerIds = React.useMemo(() => activeServer.serverId ? [activeServer.serverId] : [], [activeServer.serverId]);
-    const receiverFeatures = useServerFeaturesMainSelectionSnapshot(receiverServerIds, { enabled: receiverEnabled });
+    const receiverFeatures = useServerFeaturesMainSelectionSnapshot(receiverServerIds, { enabled: candidatesEnabled });
     const receiverFeature = activeServer.serverId ? receiverFeatures.snapshotsByServerId[activeServer.serverId] : undefined;
     const candidateSupport = receiverFeature?.status === 'ready'
         ? supportsSessionListAccountFollowCandidatesV1(receiverFeature.features)
         : null;
-    const receiverHomes = React.useMemo(() => !receiverEnabled || !activeServer.serverId || candidateSupport === null ? [] : [{
+    const receiverHomes = React.useMemo(() => !candidatesEnabled || !activeServer.serverId || candidateSupport === null ? [] : [{
         serverId: activeServer.serverId,
         query: {
             ...ACTIVITY_PERSONAL_SESSION_QUERY, scope: 'all_accessible' as const, includeAttention: false,
@@ -358,10 +347,14 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
         // A complete candidate answer protects offscreen originals and keeps
         // a replaced prefix from being mistaken for newly admitted sources.
         readMode: 'complete' as const,
-    }], [activeServer.serverId, candidateSupport, receiverEnabled]);
-    const receiverCorpus = useSessionListQueryHomeStates({ enabled: receiverEnabled, homes: receiverHomes });
+        // A Follow choice can only match a row whose encrypted content is open,
+        // and nothing on screen opens these rows. Without candidates the answer is
+        // every readable Session, which must not all be opened.
+        ...(candidateSupport ? { hydration: 'required' as const } : {}),
+    }], [activeServer.serverId, candidateSupport, candidatesEnabled]);
+    const receiverCorpus = useSessionListQueryHomeStates({ enabled: candidatesEnabled, homes: receiverHomes });
     const receiverRuleEvaluationByServerId = usePersonalReceiverEvaluation({
-        enabled: receiverEnabled, generation: activeServer.generation, acquired,
+        enabled: candidatesEnabled && hasActiveActivityAuthoredFollowRule(acquired), generation: activeServer.generation, acquired,
         acceptProgress: personalInputs.acceptProgress, isRefreshing: personalInputs.isRefreshing,
         mutes: activeServer.serverId ? personalInputs.mutes[activeServer.serverId] : null,
         personalMembership: activeServer.serverId ? querySource.membershipByServerId[activeServer.serverId] : null,

@@ -13,16 +13,26 @@ export async function decodeNotificationSound(bytes: ArrayBuffer) {
     }
 }
 
-export async function playNotificationAudio(source: number | ArrayBuffer, volume: number): Promise<void> {
+export async function playNotificationAudio(source: number | string | ArrayBuffer, volume: number, signal: AbortSignal): Promise<void> {
     const { createAudioPlayer } = await import('expo-audio');
-    if (hasActiveNativeVoiceAudioMode()) return;
-    const file = typeof source === 'number' ? null : new File(Paths.cache, `notification-sound-${randomUUID()}.wav`);
+    if (signal.aborted || hasActiveNativeVoiceAudioMode()) return;
+    let file: File | undefined;
     try {
-        if (file && source instanceof ArrayBuffer) file.writeSync(new Uint8Array(source));
-        const player = createAudioPlayer(file?.uri ?? source as number, { keepAudioSessionActive: true });
+        let asset: number | string;
+        if (source instanceof ArrayBuffer) {
+            file = new File(Paths.cache, `notification-sound-${randomUUID()}.wav`);
+            file.writeSync(new Uint8Array(source));
+            asset = file.uri;
+        } else {
+            asset = source;
+        }
+        const player = createAudioPlayer(asset, { keepAudioSessionActive: true });
+        let stop: (() => void) | undefined;
         try {
             player.volume = volume;
             await new Promise<void>((resolve, reject) => {
+                stop = () => resolve();
+                signal.addEventListener('abort', stop, { once: true });
                 player.addListener('playbackStatusUpdate', status => {
                     if (status.didJustFinish || hasActiveNativeVoiceAudioMode()) resolve();
                     else if (status.playbackState === 'error') reject(new Error('notification_sound_playback_failed'));
@@ -30,6 +40,7 @@ export async function playNotificationAudio(source: number | ArrayBuffer, volume
                 player.play();
             });
         } finally {
+            if (stop) signal.removeEventListener('abort', stop);
             player.remove();
         }
     } finally {

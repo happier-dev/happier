@@ -5,6 +5,7 @@ import type {
     TeamCredentialViewerCapabilitiesV1,
 } from '@happier-dev/protocol/teams';
 
+import type { LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
     useTeamCredentialResource,
@@ -12,6 +13,7 @@ import {
 } from '@/hooks/teams/useTeamCredentialResources';
 import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { useLockedTeamLabel } from '../useLockedTeamLabel';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { presentCredentialReadFailure } from './teamCredentialPresentation';
 import { useOpenedTeamCredentialDisplayNames } from './teamCredentialPrivateLabels';
@@ -34,6 +36,10 @@ export type TeamCredentialResourceView = Readonly<{
     catalogChecking: boolean;
     /** Locally opened resource label; unavailable E2EE material remains unlabeled. */
     displayName: string | null;
+    /** The label is still being opened; once it settled, a `null` name stays closed to this Account. */
+    nameOpening: boolean;
+    /** Why this Account can't open the label. */
+    lockedName: LockedArtifactPresentation | null;
     viewer: TeamCredentialViewerCapabilitiesV1 | null;
     resolved: boolean;
     /** Whether an ordinary resource write may be offered on this screen. */
@@ -85,6 +91,10 @@ export function useTeamCredentialResourceView(params: Readonly<{
         enabled: featureEnabled,
     });
     const displayName = labelCarrier === null ? null : openedDisplayNames[labelCarrier.id] ?? null;
+    const nameOpening = labelCarrier !== null && !Object.hasOwn(openedDisplayNames, labelCarrier.id);
+    const label = labelCarrier?.displayName ?? null;
+    const lockedLabel = useLockedTeamLabel(context.scope, [label]);
+    const lockedName = React.useMemo(() => lockedLabel(label), [label, lockedLabel]);
     const managesResources = exact.resource !== null && (
         exact.resource.capabilities.manageAudience
         || exact.resource.capabilities.managePolicy
@@ -113,6 +123,8 @@ export function useTeamCredentialResourceView(params: Readonly<{
         catalogChecking: !catalog.isCurrent && catalog.error === null && catalogResource !== null
             && isTeamCredentialSourceUnobserved(catalogResource),
         displayName,
+        nameOpening,
+        lockedName,
         viewer,
         resolved: exact.resource !== null || (exact.resolved && (!includeRecipient || catalog.resolved)),
         canManage: context.mutationsAvailable
@@ -121,5 +133,5 @@ export function useTeamCredentialResourceView(params: Readonly<{
         writesSuspended: context.approvalPending || !exact.isCurrent,
         refusal,
         reload,
-    }), [catalog.error, catalog.isCurrent, catalog.resolved, catalogResource, context.approvalPending, context.archived, context.mutationsAvailable, displayName, exact.isCurrent, exact.resolved, exact.resource, featureEnabled, includeRecipient, managesResources, refusal, reload, viewer]);
+    }), [catalog.error, catalog.isCurrent, catalog.resolved, catalogResource, context.approvalPending, context.archived, context.mutationsAvailable, displayName, exact.isCurrent, exact.resolved, exact.resource, featureEnabled, includeRecipient, lockedName, managesResources, nameOpening, refusal, reload, viewer]);
 }

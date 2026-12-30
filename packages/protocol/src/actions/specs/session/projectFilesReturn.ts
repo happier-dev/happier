@@ -19,18 +19,19 @@ export const SessionWorkspaceReturnCaptureResultV1Schema = lazyZodSchema(() => z
 }));
 export type SessionWorkspaceReturnCaptureResultV1 = z.infer<typeof SessionWorkspaceReturnCaptureResultV1Schema>;
 export const SessionWorkspaceReturnApplyInputV1Schema = lazyZodSchema(() => z.strictObject({
-  sessionId: id, machineId: id, returnId: id, paths: z.array(id).check(z.minLength(1)),
-  replaceConflictPaths: z.optional(z.array(id)),
+  sessionId: id, machineId: id, returnId: id, paths: z.array(WorkspaceManifestRelativePathSchema).check(z.minLength(1)),
+  replaceConflictPaths: z.optional(z.array(WorkspaceManifestRelativePathSchema)),
 }));
 export const SessionWorkspaceReturnPreviewV1Schema = lazyZodSchema(() => z.strictObject({
   applyUnavailableReason: z.optional(z.literal('baseline_unavailable')),
   returnId: id, sessionId: id, repositoryRootPath: id,
-  paths: z.array(z.strictObject({ path: id, files: z.array(ScmComparisonFileSchema),
-    conflicts: z.array(z.strictObject({ path: id, code: z.literal('both_changed') })),
+  paths: z.array(z.strictObject({ path: WorkspaceManifestRelativePathSchema, files: z.array(ScmComparisonFileSchema),
+    conflicts: z.array(z.strictObject({ path: WorkspaceManifestRelativePathSchema, code: z.literal('both_changed') })),
   })),
 }));
 export const SessionWorkspaceReturnApplyResultV1Schema = lazyZodSchema(() => z.strictObject({
-  appliedPaths: z.array(id), conflicts: z.array(z.strictObject({ path: id, code: z.literal('both_changed') })),
+  appliedPaths: z.array(WorkspaceManifestRelativePathSchema),
+  conflicts: z.array(z.strictObject({ path: WorkspaceManifestRelativePathSchema, code: z.literal('both_changed') })),
 }));
 export type SessionWorkspaceReturnInputV1 = z.infer<typeof SessionWorkspaceReturnPrepareInputV1Schema>
   | z.infer<typeof SessionWorkspaceReturnApplyInputV1Schema>;

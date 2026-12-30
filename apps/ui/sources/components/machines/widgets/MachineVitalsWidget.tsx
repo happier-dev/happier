@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { MachineEnrollmentRecoveryLine } from '@/components/machines/summary/MachineListRowSummary';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
@@ -130,6 +131,7 @@ function VitalsBody(
         testID={props.testID}
       />
     );
+  if (availability?.kind === 'needs_recovery') return <MachineEnrollmentRecoveryLine testID={`${props.testID}.recovery`} />;
   if (availability?.kind === 'monitoring_off' && facts.online !== false)
     return <MachineWidgetState kind="empty" title={t('machineVitals.monitoring.offTitle', { machine: facts.name })}
       testID={props.testID} />;

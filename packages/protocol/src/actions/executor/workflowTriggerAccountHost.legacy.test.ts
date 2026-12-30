@@ -17,7 +17,9 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../../account/settings/se
 import { WorkflowTriggerListResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { WorkflowTriggerListRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
-  AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../automations/automationTemplateV02.testFixtures.js';
+  AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+  AUTOMATION_TEMPLATE_V02_MCP_PLAIN, AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED, AUTOMATION_TEMPLATE_V02_MCP_SELECTION,
+} from '../../automations/automationTemplateV02.testFixtures.js';
 
 const plain: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
 const encrypted: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
@@ -602,6 +604,16 @@ describe('0.2 Automation Account trigger host', () => {
       .rejects.toMatchObject({ code: 'currentness_conflict' });
     expect(f.writes()).toBe(1);
   });
+  it.each([[AUTOMATION_TEMPLATE_V02_MCP_PLAIN, plain], [AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED, encrypted]] as const)
+    ('preserves the released MCP choice when converting an Automation to a Workflow (case %#)', async (bytes, encryption) => {
+      const f = fixture(bytes, encryption);
+      const host = createAccountWorkflowTriggerActions(f.params);
+      await host.update({ automationId: 'legacy-one', expectedRevision: 3, patch: { enabled: false } });
+      const { sets } = await host.list({ scope: 'account_inline' });
+      expect(sets[0]?.target).toMatchObject({ kind: 'inline', definition: { defaults: {
+        capabilitySelection: { mcp: AUTOMATION_TEMPLATE_V02_MCP_SELECTION },
+      } } });
+    });
   it('converts bound rows without replacing their Automation or trigger identities', async () => {
     const f = fixture(AUTOMATION_TEMPLATE_V02_ENCRYPTED, encrypted);
     const result = await createAccountWorkflowTriggerActions({ ...f.params })

@@ -292,7 +292,7 @@ describe('callBuiltInHappierTool', () => {
     expect(result).toEqual({
       ok: false,
       errorCode: 'session_lookup_timeout',
-      error: 'Session lookup timed out; try again',
+      error: expect.stringContaining('full Session ID'),
     });
   });
 

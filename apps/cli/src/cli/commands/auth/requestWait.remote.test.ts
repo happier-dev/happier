@@ -1,7 +1,8 @@
+import { PassThrough, Readable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
-import { Readable } from 'node:stream';
 import { join } from 'node:path';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +31,26 @@ const deploymentAppBinding = { serviceName: 'private-collector-service', port: 4
 describe('buffered normal auth request/wait', () => {
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
   afterEach(() => { env.restore(); reloadConfiguration(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it.each([false, true])('cancels a pending buffered request stdin read (managed: %s)', async managed => {
+    const input = new PassThrough();
+    const caller = new AbortController();
+    input.write('{');
+    const outcome = handleAuthRequest([
+      '--json', '--remote-enrollment', '--home-target-stdin', ...(managed ? ['--managed-enrollment-stdin'] : []),
+    ], caller.signal, input).then(
+      () => 'completed',
+      (error: unknown) => error,
+    );
+    try {
+      await vi.waitFor(() => expect(input.readableLength).toBe(0));
+      caller.abort();
+      await expect(Promise.race([outcome, setImmediate('still reading stdin')])).resolves.toMatchObject({ name: 'AbortError' });
+    } finally {
+      input.destroy();
+      await outcome;
+    }
+  });
 
   it.each([
     ...(['current', 'retired', 'limit', 'invalid-response', 'expired', 'invalid-status', 'denied', 'transport'] as const)

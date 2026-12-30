@@ -9,9 +9,11 @@ function areChatListSessionRelevantPropsEqual(left: Session, right: Session): bo
 function areChatListNonSessionPropsEqual(left: ChatListProps, right: ChatListProps): boolean {
     return left.approvalRequests === right.approvalRequests
         && left.jumpToSeq === right.jumpToSeq
+        && left.jumpToSeqAtOrBefore === right.jumpToSeqAtOrBefore
         && left.jumpToMessageId === right.jumpToMessageId
         && left.followBottomIntentKey === right.followBottomIntentKey
         && left.onJumpLanded === right.onJumpLanded
+        && left.onFirstPaintRevealed === right.onFirstPaintRevealed
         && left.onViewportChange === right.onViewportChange
         && left.onEditPendingMessage === right.onEditPendingMessage
         && left.isWarmKeepAliveInstance === right.isWarmKeepAliveInstance

@@ -127,7 +127,9 @@ it.each(['signed-reader', 'startup', 'foreign-startup'] as const)('recovers exac
       loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown() {},
       directPeerServerLifecycle: null, directTransferRegistryHost: {} as never, daemonServerWorkScheduler: {} as never,
       setDaemonServerWorkOnline() {}, onMachineConnectionOnline: async () => {}, reconcileConnectedServicesProjection: async () => {},
-      isShuttingDown: () => false, isWorkflowFeatureEnabled: () => true,
+      isShuttingDown: () => false,
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+        features: { features: { workflows: { enabled: false } }, capabilities: {} } }),
       createWorkflowRecoveryForMachine: input => runtime.createRecoveryForMachine(input),
     });
     const machine = await bootstrap.createConnectedApiMachine({ id: 'machine', encryptionMode: 'plain', dataEncryptionKey: 'plain',

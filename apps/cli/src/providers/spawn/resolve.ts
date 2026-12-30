@@ -66,7 +66,7 @@ import type {
 import { projectProviderRuntimeBindingBasis } from './runtimeBindingBasis';
 import { isRemoteProviderGatewayPlacement } from '../managed/gatewayPlacement';
 import { readProviderModelNameCatalog } from '../registry/contributions';
-import { canAgentApplyProviderReasoningEffort, readProviderReasoningEffortOption, projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { canAgentApplyProviderReasoningEffort, isCarriedReasoningEffortUnavailable, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption, projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 
 export function selectProviderSpawnRoleModels(input: Readonly<{
@@ -1105,23 +1105,24 @@ export function resolveProviderSpawnSelection(
     adapterVersion: adapter.adapter.adapterVersion,
   });
   const compatibilityResult = compatibility.result;
-  const requestedEffort = input.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
+  if (compatibilityResult.status === 'incompatible') {
+    return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(compatibilityResult), errorContext) };
+  }
+  const effortOverride = input.sessionConfigOptionOverrides?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID];
+  const requestedEffort = effortOverride?.value;
   const effortOption = readProviderReasoningEffortOption(model);
   const sendsUnlistedEffort = adapter.support.sendsUnlistedReasoningEffort === 'any_model'
     || adapter.support.sendsUnlistedReasoningEffort === 'reasoning_models' && model.capabilities?.reasoningControls === 'supported';
   // Missing model facts are unknown, not a declaration that effort is unsupported. An Agent that can send
   // such an effort gets it; for the others a new start is refused, and a Session that carries one opens without it.
-  if (requestedEffort != null && (
-    !canAgentApplyProviderReasoningEffort(adapter.support, requestedEffort, model,
-      compatibilityResult.status === 'incompatible' ? undefined : compatibilityResult.selectedProtocol)
+  if (effortOverride && requestedEffort != null && (
+    !canAgentApplyProviderReasoningEffort(adapter.support, requestedEffort, model, compatibilityResult.selectedProtocol)
     || model.capabilities?.reasoningControls === 'unsupported'
     || (effortOption === null ? !input.reopensSession && !sendsUnlistedEffort
       : !effortOption.options?.some(option => option.value === requestedEffort))
-  )) {
+  ) && !isCarriedReasoningEffortUnavailable(effortOverride, input.selection.updatedAt,
+    projectProviderModelReasoningForAgent(model, adapter.support, compatibilityResult.selectedProtocol).modelOptions)) {
     return { ok: false, error: createProviderErrorV1('provider_model_config_option_unsupported', errorContext) };
-  }
-  if (compatibilityResult.status === 'incompatible') {
-    return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(compatibilityResult), errorContext) };
   }
   const personalRequestRouting = input.teamCredentialResource ? undefined : readConfiguredProviderRequestRoutingV1(requestRouting);
   let requestRoutingFormat: AgentProviderBindingResolvedFacts['requestRoutingFormat'];
@@ -1421,7 +1422,7 @@ function completeProviderSpawnAuthorization(
         v: 1,
         agentTargetKey: input.agentTargetKey,
         connectionId,
-        ...(facts.contributionKey
+        ...(facts.contributionKey && runtimeCredentialTransport === null && Object.keys(endpoint.publicHeaders).length === 0
           ? {
               reservedBindingCandidate: {
                 contributionKey: facts.contributionKey,

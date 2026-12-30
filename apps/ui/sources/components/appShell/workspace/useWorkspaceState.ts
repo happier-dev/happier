@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { forgetClosedTabScroll } from '@/components/ui/lists/pageScrollMemory';
 import { readKnownApprovalInstanceSubject } from '../destinations/compactAppDestinationCatalog';
 import { useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import type { WorkspaceAction, WorkspaceTab, WorkspaceState } from './workspaceState';
@@ -38,6 +39,7 @@ export function useWorkspaceState(input: Readonly<{
     dispatch: (action: WorkspaceAction) => void;
     getState: () => WorkspaceState;
     restoreAction: (action: WorkspaceAction) => void;
+    persistDraftPreview: (tabId: string) => void;
     isRestored: boolean;
     isReady: boolean;
     windowId: string | null;
@@ -112,17 +114,22 @@ export function useWorkspaceState(input: Readonly<{
         if (!next || !scopeKey) return;
         persist(next);
     }, [isReady, update, scopeKey, persist]);
+    const persistDraftPreview = React.useCallback((tabId: string) => {
+        const current = stateRef.current;
+        if (current.tabs[tabId]?.preview) persist(current);
+    }, [persist]);
     const restoreAction = React.useCallback((action: WorkspaceAction) => {
         update(reduceWorkspaceState(stateRef.current, action));
     }, [update]);
     const applySharedRecord = React.useCallback((record: SharedWorkspaceTabs) => {
         if (!isReady || currentScopeRef.current !== scopeKey) return;
         const retainedState = stateRef.current;
-        update(reconcileWorkspaceSyncedTabs(retainedState, record), retainedState);
+        const next = update(reconcileWorkspaceSyncedTabs(retainedState, record), retainedState);
+        if (next) forgetClosedTabScroll(retainedState, next);
     }, [isReady, update, scopeKey]);
 
     const getState = React.useCallback(() => isRestored ? stateRef.current : fallbackState, [fallbackState, isRestored]);
-    return { state: isRestored ? state : fallbackState, dispatch, restoreAction, getState, isRestored, isReady, windowId, applySharedRecord };
+    return { state: isRestored ? state : fallbackState, dispatch, restoreAction, persistDraftPreview, getState, isRestored, isReady, windowId, applySharedRecord };
 }
 
 /** Read display geometry without admitting it to workspace actions or tab sync. */

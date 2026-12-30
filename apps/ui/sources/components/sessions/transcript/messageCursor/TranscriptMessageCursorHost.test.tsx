@@ -12,6 +12,8 @@ import {
 } from '@/keyboard/KeyboardShortcutProvider';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
 import { TranscriptMessageCursorHost } from './TranscriptMessageCursorHost';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { SessionTranscriptSourceProvider } from '../source/SessionTranscriptSourceContext';
@@ -280,6 +282,46 @@ describe('TranscriptMessageCursorHost', () => {
     await act(async () => { window.dispatchEvent(enter); });
     expect(enter.preventDefault).toHaveBeenCalled();
     expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    await screen.unmount();
+  });
+
+  it('lets the foreground route take Escape while the transcript stays parked', async () => {
+    const leaveForeground = vi.fn(() => true);
+    function ForegroundEscape() {
+      useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.focusSessionSurface, onEscape: leaveForeground });
+      return null;
+    }
+    const jumpToTarget = vi.fn(async () => ({ status: 'scrolled' }) as never);
+    function PressEscapeWhenVisible(props: { visible: boolean }) {
+      React.useLayoutEffect(() => {
+        if (props.visible) window.dispatchEvent(key({ key: 'Escape', code: 'Escape' }));
+      }, [props.visible]);
+      return null;
+    }
+    function surface(presented: boolean) {
+      return (
+        <KeyboardShortcutProvider handlers={{}}>
+          <ForegroundEscape />
+          <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <InSource>
+              <TranscriptMessageCursorHost address={address} items={items} jumpToTarget={jumpToTarget} />
+            </InSource>
+          </PluginSurfaceFocusEligibilityProvider>
+          <PressEscapeWhenVisible visible={!presented} />
+        </KeyboardShortcutProvider>
+      );
+    }
+    const screen = await renderScreen(surface(true));
+    await act(async () => { window.dispatchEvent(key({ key: 'ArrowUp', code: 'ArrowUp', metaKey: true }, textarea)); });
+    expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    // The incoming page can receive a key before the outgoing cursor's passive registration is removed.
+    await screen.update(surface(false));
+    expect(leaveForeground).toHaveBeenCalledTimes(1);
+    expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    await screen.update(surface(true));
+    await act(async () => { window.dispatchEvent(key({ key: 'Escape', code: 'Escape' })); });
+    expect(readTranscriptMessageCursor()).toBeNull();
+    expect(leaveForeground).toHaveBeenCalledTimes(1);
     await screen.unmount();
   });
 

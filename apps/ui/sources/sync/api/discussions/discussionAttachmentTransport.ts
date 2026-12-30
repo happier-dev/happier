@@ -1,3 +1,4 @@
+import { bindDiscussionPostSlotNoticePathV1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResponseV1Schema,
     type DiscussionAttachmentReadInputV1 } from '@happier-dev/protocol/discussions/attachments';
@@ -29,13 +30,15 @@ export async function readDiscussionAttachmentTransportResponse(response: Respon
 
 /** All private resource uploads consume the same platform body/custody owner. */
 export async function requestDiscussionAttachmentUpload(options: DiscussionAttachmentTransport,
-    metadata: DiscussionAttachmentUploadRequestV1, segments: readonly BinaryUploadSegmentV1[], signal?: AbortSignal): Promise<unknown> {
+    metadata: DiscussionAttachmentUploadRequestV1, segments: readonly BinaryUploadSegmentV1[], signal?: AbortSignal, accept?: string): Promise<unknown> {
     const upload = await createBinaryUploadBody(iterateDiscussionUploadFrameV1(metadata, segments), { signal, assertCurrent: options.assertCurrent });
     try {
         signal?.throwIfAborted();
         options.assertCurrent?.();
-        const response = await requestDiscussionHttp(options, DISCUSSION_UPLOAD_PATH_V1, { method: 'POST',
-            headers: { 'Content-Type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1 }, body: upload.body, signal });
+        const path = accept === DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1
+            ? bindDiscussionPostSlotNoticePathV1(DISCUSSION_UPLOAD_PATH_V1) : DISCUSSION_UPLOAD_PATH_V1;
+        const response = await requestDiscussionHttp(options, path, { method: 'POST',
+            headers: { 'Content-Type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1, ...(accept ? { Accept: accept } : {}) }, body: upload.body, signal });
         const result = await readDiscussionAttachmentTransportResponse(response);
         options.assertCurrent?.();
         return result;

@@ -22,7 +22,7 @@ const seedWithReason = (source: CoordinationMessageRefV1) => ({
   reason: 'Backoff ran out too early.',
 });
 
-async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn(), createNodeMock?: (element: React.ReactElement) => unknown) {
+async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn(), createNodeMock?: NonNullable<Parameters<typeof renderScreen>[1]>['createNodeMock']) {
   const source: CoordinationMessageRefV1 = { kind: 'discussion',
     discussion: { serverId: fixture.serverId, discussionId: 'discussion-1' }, messageId: 'committed-source' };
   const seed = seedWithReason(source);
@@ -57,21 +57,22 @@ describe('Save as decision from a Discussion message', () => {
     const first = await mount(f);
     await save(first.screen);
     await first.screen.unmount();
-    const { screen } = await mount(f);
+    const { screen, onSaved } = await mount(f);
     try {
       await act(async () => { screen.changeTextByTestId('save-memory-decision.text', 'Retry cap stays at 6'); });
       await save(screen);
       expect(screen.findByTestId('save-memory-decision.duplicate')).toBeTruthy();
       const row = f.home.boundary.list()[0];
       if (!row) throw new Error('Missing saved memory');
-      const bodyVersion = row.bodyVersion;
+      const { ownerAccountId, bodyVersion } = row;
+      if (!ownerAccountId) throw new Error('Missing saved memory owner');
       if (bodyVersion === undefined) throw new Error('Missing saved memory body revision');
       const body = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
       f.home.boundary.beforeNextUpdate(async () => {
         expect(await memoryDocumentActions.update({ ref: { kind: 'doc', serverId: f.serverId, artifactId: row.id },
-          serverId: f.serverId, accountId: row.ownerAccountId, isCurrent: () => true,
+          serverId: f.serverId, accountId: ownerAccountId, isCurrent: () => true,
           expectedRevision: { headerVersion: row.headerVersion, bodyVersion } },
-        { factId: body.index[0]!.id, text: 'Concurrent decision' })).toMatchObject({ ok: true });
+        { factId: body.index[0]!.id, text: 'Retry cap stays at 7' })).toMatchObject({ ok: true });
       });
       await save(screen);
       expect(screen.findByTestId('save-memory-decision.conflict'), screen.getTextContent()).toBeTruthy();
@@ -82,6 +83,18 @@ describe('Save as decision from a Discussion message', () => {
         artifactId: row.id, compareFromBodyVersion: row.bodyVersion, canRestore: false,
       }) }));
       expect(screen.findByTestId('save-memory-decision.text')?.props.value).toBe('Retry cap stays at 6');
+      expect(screen.findByTestId('save-memory-decision.reason')?.props.value).toBe('Backoff ran out too early.');
+
+      const current = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
+      const replacement = current.index[0]!;
+      await save(screen);
+      expect(screen.findByTestId(`save-memory-decision.duplicate.candidate.${replacement.id}`)).toBeTruthy();
+      expect(onSaved).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('save-memory-decision.duplicate.choice:replace');
+      await save(screen);
+      expect(onSaved).toHaveBeenCalledOnce();
+      const saved = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
+      expect(saved.index[0]).toMatchObject({ text: 'Retry cap stays at 6', supersedes: replacement.id });
     } finally { await screen.unmount(); await f.home.dispose(); }
   });
 
@@ -205,7 +218,7 @@ describe('Save as decision from a Discussion message', () => {
     try {
       await save(first.screen);
       const saved = f.home.boundary.list()[0];
-      if (!saved || saved.bodyVersion === undefined) throw new Error('Missing saved decision');
+      if (!saved?.ownerAccountId || saved.bodyVersion === undefined) throw new Error('Missing saved decision owner or body revision');
       savedArtifactId = saved.id;
       const before = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(saved.id)!));
       const existing = before.index[0]!;

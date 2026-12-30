@@ -7,13 +7,18 @@ import { pathToFileURL } from 'node:url';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { JsonValue, PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginServiceLaunchEnvironmentInputV1, type WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { createHostTargetCatalogueClient } from './ui/surface/hostClient.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
-    DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+    DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { plugin } from './manifest.js';
 import { computerOwnerEngines } from './computerFiles.testkit.js';
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
+import { databaseConnections } from './connectionRecords.js';
 
 // The daemon KV is the persistent boundary; discovery and Action handlers stay real.
 const { storage } = createMemoryDaemonStorageFixture();
@@ -35,7 +40,12 @@ it('reports the missing host fact and recovery when discovery has no admitted Ma
 });
 
 it('carries the existing dotenv scan evidence across the empty target-list Action', async () => {
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage,
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved connections use a Collection'); },
+        collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, collection),
+    };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: { ...storage, account },
         worktreeEnvironment: {
             async listDotenv() { return { candidates: [], filesRead: ['.env.local'],
                 discovery: { kind: 'checked', missingFiles: ['.env'] } }; },
@@ -51,6 +61,63 @@ it('carries the existing dotenv scan evidence across the empty target-list Actio
         expect(await kit.invokeAction(list, { scope, include: 'dotenvDiscovery' }, identity)).toEqual({ ...plain as object,
             dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } });
     } finally { await kit.dispose(); }
+});
+
+it('reopens a saved connection only in its original checkout, including beyond the first project page', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'db-worktree-reopen-'));
+    const file = join(directory, 'saved.db');
+    const seeded = openSqliteDatabaseSync(file);
+    seeded.exec('CREATE TABLE saved(id INTEGER PRIMARY KEY)');
+    seeded.close();
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    // The collection transport can return a continuation after a single indexed row.
+    let canQueryGuestRows = true;
+    const paged = { ...collection, async query(query: Parameters<typeof collection.query>[0], options: Parameters<typeof collection.query>[1]) {
+        if (!canQueryGuestRows) throw new PluginError({ code: 'requester_account_material_unavailable' });
+        return collection.query({ ...query, limit: 1 }, options);
+    } };
+    const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved connections use a Collection'); },
+        collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, paged),
+    };
+    const unexpectedSecretOperation = async (): Promise<never> => { throw new Error('Expected to read a Saved Secret'); };
+    const services = { databaseEngines: computerOwnerEngines, storage: { ...storage, account },
+        secrets: { async readSavedSecret() { return `sqlite:${file}`; }, saveShared: unexpectedSecretOperation,
+            status: unexpectedSecretOperation, get: unexpectedSecretOperation, set: unexpectedSecretOperation, delete: unexpectedSecretOperation } };
+    const dotenvUnavailable = [{ code: 'project_environment_binding_unavailable' as const,
+        details: { file: '.env', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' } }];
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        ...services,
+        worktreeEnvironment: { async readDotenv() { return undefined; },
+            async listDotenv() { return { filesRead: ['.env'], candidates: [], unavailable: dotenvUnavailable }; } },
+    } });
+    try {
+        const connect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
+        const list = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        const sibling = { ...scope, workspace: { ...workspace, workspaceId: 'sibling', rootPath: '/sibling' } };
+        const other = await kit.invokeAction(connect, { scope: sibling, savedSecretRef: 'earlier', label: 'Sibling' }, identity);
+        const saved = await kit.invokeAction(connect, { scope, savedSecretRef: 'later', label: 'Saved' }, identity);
+        const called: string[] = [];
+        const client = createHostTargetCatalogueClient({ executeAction: (async (id: string, input: JsonValue) => {
+            called.push(id);
+            if (id === list) return kit.invokeAction(id, input, identity);
+            throw new Error('The saved list was already read on the serving computer');
+        }) as PluginUiHostApi['executeAction'] });
+        const dotenvEvidence = { dotenvFilesRead: ['.env'], dotenvUnavailable };
+        expect(await client.targets({ scope })).toEqual({ targets: [saved], completeness: { complete: true }, ...dotenvEvidence });
+        expect(called).toEqual([list]);
+        expect(await kit.invokeAction(list, { scope: sibling }, identity)).toEqual({
+            targets: [other], completeness: { complete: true }, ...dotenvEvidence,
+        });
+        // The guest can save a named row but the shared daemon cannot query the guest's encrypted collection.
+        canQueryGuestRows = false;
+        expect(await kit.invokeAction(list, { scope }, identity)).toEqual({
+            targets: [], completeness: { complete: false, reason: 'transport_unproven' }, ...dotenvEvidence,
+        });
+    } finally {
+        await kit.dispose();
+        await rm(directory, { recursive: true, force: true });
+    }
 });
 
 it('lists the databases of the calling Session’s own Project from its Session alone', async () => {
@@ -166,7 +233,7 @@ it('lists a running database and a valid cold database beside a refused dotenv b
             { ...scope, source: { kind: 'service', serviceId: 'postgres', variable: 'DATABASE_URL' } },
             { ...scope, source: { kind: 'env_file', path: '.env', variable: 'COLD_DATABASE_URL' } },
         ]);
-        expect(result).toMatchObject({ completeness: { complete: false }, dotenvUnavailable: unavailable });
+        expect(result).toMatchObject({ completeness: { complete: true }, dotenvUnavailable: unavailable });
     } finally {
         if (prepared.kind === 'unchanged') await prepared.release?.();
     }
@@ -179,7 +246,12 @@ it('discovers the selected launched service from prepared originals, isolates cu
         async get() { accessReads++; return null; },
         async list() { manualScans++; return { items: [] }; },
     } };
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: measuredStorage } });
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved connections use a Collection'); },
+        collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, collection),
+    };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: { ...measuredStorage, account } } });
     const observer = kit.registration('serviceLaunchEnvironments', 'database-discovery');
     let release: (() => Promise<void>) | undefined;
     try {

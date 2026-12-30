@@ -8,6 +8,7 @@ import {
     resolveMachineReasonAction,
     selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
+import { useMachinesSettingsGroups } from '@/components/settings/machines/machinesSettingsViewModel';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
 import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -32,7 +33,8 @@ export type MachineNeedingAttention = Readonly<{
  * only those machines' references so an unrelated foreign-machine update parses and renders nothing.
  */
 export function useMachinesNeedingAttention(): readonly MachineNeedingAttention[] {
-    const fleet = useMachineResourceFleetAttention();
+    const { visibleMachineGroups } = useMachinesSettingsGroups(false);
+    const fleet = useMachineResourceFleetAttention(visibleMachineGroups);
     const keys = fleet.needsYou;
     const machines = useServerScopedMachineRecords(keys);
     const retainedRowsRef = React.useRef<readonly MachineNeedingAttention[] | undefined>(undefined);

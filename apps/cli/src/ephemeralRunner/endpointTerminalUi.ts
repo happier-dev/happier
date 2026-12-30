@@ -6,6 +6,7 @@ import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace
 
 import type { PluginRegistryProfileRequirement } from '@/plugins/daemon/changeContract';
 
+import { terminalText } from '@/cli/output/terminalText';
 import { promptInput, promptSecretInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
@@ -53,6 +54,7 @@ const ENDPOINT_COPY_EN = Object.freeze({
   'close.runningTitle': 'The Agent is still running',
   'close.consequence': "Stopping ends the Session on this computer and revokes this Runner's access. Keeping Happier Runner open leaves the Agent working and Stop Session available.",
   'failure.beforeSession': 'The request could not be prepared. Check the activation and try again.',
+  'failure.connectedAccountReconnect': 'Ask the person who sent this request to reconnect the selected Connected Account in Happier.',
   'failure.beforeSessionTerminal': 'The request could not be prepared, so nothing was started on this computer. Ask for a new package in Happier.',
   'failure.afterSession': 'The local Agent has stopped. Open the ordinary Session in Happier for details.',
   'failure.closeUnconfirmed': 'Runner stopped on this computer. Cancellation with Home could not be confirmed. Open Happier to check the request.',
@@ -101,6 +103,7 @@ const ENDPOINT_COPY_EN = Object.freeze({
   'review.requesterId': 'Requester ID',
   'review.team': 'Team',
   'review.teamId': 'Team ID',
+  'review.sharedBy': 'Shared by',
   'review.folder': 'Working folder',
   'review.agent': 'Agent',
   'review.agentId': 'Agent ID',
@@ -112,7 +115,6 @@ const ENDPOINT_COPY_EN = Object.freeze({
   'review.mcp': 'MCP servers',
   'review.mcpMaterial': 'Resolved MCP configuration',
   'review.connectedServices': 'Connected Services',
-  'review.connectedServiceBindings': 'Connected Service account bindings',
   'review.acpMode': 'ACP Session mode',
   'review.sessionConfiguration': 'Session configuration',
   'review.transcriptStorage': 'Transcript storage',
@@ -193,6 +195,7 @@ const ENDPOINT_COPY_FR = Object.freeze({
   'close.runningTitle': 'L’Agent est toujours en cours d’exécution',
   'close.consequence': 'Arrêter met fin à la session sur cet ordinateur et révoque l’accès de ce Runner. Garder Happier Runner ouvert laisse l’Agent travailler et maintient l’action Arrêter la session disponible.',
   'failure.beforeSession': 'La demande n’a pas pu être préparée. Vérifie l’activation et réessaie.',
+  'failure.connectedAccountReconnect': 'Demande à la personne qui a envoyé cette demande de reconnecter le compte connecté sélectionné dans Happier.',
   'failure.beforeSessionTerminal': 'La demande n’a pas pu être préparée, donc rien n’a démarré sur cet ordinateur. Demande un nouveau paquet dans Happier.',
   'failure.afterSession': 'L’Agent local s’est arrêté. Ouvre la session ordinaire dans Happier pour plus de détails.',
   'failure.closeUnconfirmed': 'Le Runner s’est arrêté sur cet ordinateur. L’annulation auprès du Home n’a pas pu être confirmée. Ouvre Happier pour vérifier la demande.',
@@ -241,6 +244,7 @@ const ENDPOINT_COPY_FR = Object.freeze({
   'review.requesterId': 'ID du demandeur',
   'review.team': 'Équipe',
   'review.teamId': 'ID de l’équipe',
+  'review.sharedBy': 'Partagé par',
   'review.folder': 'Dossier de travail',
   'review.agent': 'Agent',
   'review.agentId': 'ID de l’Agent',
@@ -252,7 +256,6 @@ const ENDPOINT_COPY_FR = Object.freeze({
   'review.mcp': 'Serveurs MCP',
   'review.mcpMaterial': 'Configuration MCP résolue',
   'review.connectedServices': 'Services connectés',
-  'review.connectedServiceBindings': 'Liaisons de comptes des services connectés',
   'review.acpMode': 'Mode de session ACP',
   'review.sessionConfiguration': 'Configuration de la session',
   'review.transcriptStorage': 'Stockage de la transcription',
@@ -490,6 +493,7 @@ const FAILURE_COPY_KEYS = {
 } as const satisfies Record<EphemeralRunnerEndpointFailure['kind'], EndpointCopyKey>;
 
 function endpointFailureMessage(failure: EphemeralRunnerEndpointFailure, t: ReturnType<typeof createEndpointTranslator>): string {
+  if (failure.providerRefusal === 'connected_service_credential_reconnect_required') return t('failure.connectedAccountReconnect');
   const consequence = t(FAILURE_COPY_KEYS[failure.kind]);
   if (!failure.reason) return consequence;
   return `${failure.reason}${/[.!?]$/u.test(failure.reason) ? '' : '.'} ${consequence}`;
@@ -717,10 +721,10 @@ function humanizeIdentityLocalId(value: string): string {
 }
 
 const REVIEW_DECISION_FACT_IDS = new Set([
-  'application', 'publisher', 'home', 'requested_by', 'team', 'folder',
+  'application', 'publisher', 'home', 'requested_by', 'team', 'shared_by', 'folder',
   'agent', 'model', 'permissions', 'ai_source', 'prompt',
   'initial_access', 'action_policy', 'profile', 'environment', 'mcp', 'mcp_material',
-  'connected_services', 'connected_service_bindings',
+  'connected_services',
   'plugin_package', 'plugin_publisher', 'plugin_curation', 'plugin_signature', 'plugin_provenance',
   'plugin_executable_code', 'plugin_required_access', 'plugin_optional_access',
   'plugin_request_interceptors', 'plugin_raw_credential_access',
@@ -861,7 +865,8 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
   const reviewedModel = manifest.reviewedProviderModel;
   const artifact = manifest.binding.artifact;
   const agentTargetKey = reviewedModel.selection.agentTargetKey;
-  const sourceIdentity = reviewedModel.application.implementationIdentity;
+  const sourceIdentity = selection.application.implementationIdentity;
+  const credentialScope = manifest.displayFacts.credentialScope;
 
   return Object.freeze({
     documentLanguage: locale,
@@ -873,8 +878,12 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
         fact('home_id', t('review.homeId'), manifest.displayFacts.homeId),
         fact('requested_by', t('review.requestedBy'), manifest.displayFacts.requesterName),
         fact('requester_id', t('review.requesterId'), manifest.displayFacts.requesterId),
-        fact('team', t('review.team'), manifest.displayFacts.teamName),
-        fact('team_id', t('review.teamId'), manifest.displayFacts.teamId),
+        ...(credentialScope.kind === 'team' ? [
+          fact('team', t('review.team'), credentialScope.teamName),
+          fact('team_id', t('review.teamId'), credentialScope.teamId),
+        ] : [
+          fact('shared_by', t('review.sharedBy'), credentialScope.displayName),
+        ]),
         fact('folder', t('review.folder'), directory),
       ], t),
       section('runtime', t('review.section.runtime'), [
@@ -888,7 +897,6 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
         fact('mcp', t('review.mcp'), displayValue(authoring.capabilitySelection?.mcp, t)),
         fact('mcp_material', t('review.mcpMaterial'), displayMcpMaterial(prepared.mcpMaterial, t)),
         fact('connected_services', t('review.connectedServices'), displayValue(authoring.connectedServices, t)),
-        fact('connected_service_bindings', t('review.connectedServiceBindings'), displayValue(manifest.connectedServiceReviewBindings, t)),
         fact('acp_mode', t('review.acpMode'), displayValue(authoring.acpSessionModeId, t)),
         fact('session_configuration', t('review.sessionConfiguration'), displayValue(authoring.sessionConfigOptionOverrides, t)),
         fact('transcript_storage', t('review.transcriptStorage'), displayValue(authoring.transcriptStorage, t)),
@@ -968,6 +976,7 @@ const RUNTIME_SUMMARY_FACT_IDS: readonly string[] = Object.freeze([
   'home',
   'requested_by',
   'team',
+  'shared_by',
   'agent',
   'folder',
 ]);
@@ -1032,7 +1041,8 @@ export function createEphemeralRunnerTerminalUi(input: Readonly<{
 }>): EphemeralRunnerEndpointUi<RunnerLaunchManifestV1> {
   const locale = resolveEphemeralRunnerEndpointLocale({ locale: input.locale });
   const t = createEndpointTranslator(locale);
-  const write = input.write ?? ((value: string) => process.stdout.write(value));
+  const writeOutput = input.write ?? ((value: string) => process.stdout.write(value));
+  const write = (value: string) => writeOutput(terminalText(value, { preserveLineBreaks: true }));
   const readInput = input.readInput ?? promptInput;
   const readSecret = input.readSecret ?? promptSecretInput;
   const interactive = input.interactive ?? isInteractiveTerminal();
@@ -1062,7 +1072,7 @@ export function createEphemeralRunnerTerminalUi(input: Readonly<{
     defaultId: TId;
     options: ReadonlyArray<Readonly<{ id: TId; keys: readonly string[]; short: string }>>;
     signal: AbortSignal;
-  }>): Promise<TId> => await promptMultipleChoice(params.message, params.options, {
+  }>): Promise<TId> => await promptMultipleChoice(terminalText(params.message, { preserveLineBreaks: true }), params.options, {
     defaultId: params.defaultId,
     promptInputFn: (message, options) => readInput(message, { ...options, signal: params.signal }),
   });

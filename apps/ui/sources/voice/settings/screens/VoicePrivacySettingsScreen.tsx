@@ -1,8 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { hasAcceptedHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -51,6 +54,28 @@ export function VoicePrivacySettingsScreen() {
       >
         <SettingsPageHeader description={t('settingsVoice.pages.privacy.description')} />
         <VoiceProviderProcessingDisclosureSection voice={voice} />
+        {hasAcceptedHostedVoiceProcessing(voice) && (
+          <ItemGroup>
+            <Item
+              testID="settings.voice.privacy.hostedProcessingAccepted"
+              title={t('settingsVoice.pages.privacy.hostedProcessingTitle')}
+              subtitle={t('settingsVoice.pages.privacy.hostedProcessingAccepted')}
+              subtitleLines={0}
+              showChevron={false}
+              rightElementOutsidePressable
+              rightElement={<RoundButton
+                testID="settings.voice.privacy.withdrawHostedProcessing"
+                title={t('settingsVoice.pages.privacy.withdrawHostedProcessing')}
+                display="secondary"
+                size="small"
+                onPress={() => {
+                  const { hostedProcessingAcceptedV1: _accepted, ...privacy } = voice.privacy;
+                  return setVoice({ ...voice, privacy });
+                }}
+              />}
+            />
+          </ItemGroup>
+        )}
         <View testID="settings.voice.section.privacy" ref={privacySectionRef} onLayout={onPrivacySectionLayout}>
           <VoicePrivacySection voice={voice} setVoice={setVoice} />
         </View>

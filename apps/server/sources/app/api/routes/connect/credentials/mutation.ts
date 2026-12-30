@@ -9,11 +9,9 @@ import {
     resolveLegacyServiceAccountTokenIdentityFields,
 } from "../qualifiedConnectedAccounts/identity";
 import {
-    deleteQualifiedConnectedServiceLegacyVendorToken,
     migrateQualifiedConnectedServiceCredentialInTx,
     mutateQualifiedConnectedServiceCredentialHealth,
     mutateQualifiedConnectedServiceCredentialInTx,
-    mutateQualifiedConnectedServiceLegacyVendorToken,
     readQualifiedConnectedServiceCredentialMutationBasisInTx,
     readQualifiedConnectedServiceCredential,
     type QualifiedCredentialMutationParams,
@@ -33,7 +31,8 @@ export type ConnectedServiceCredentialMutationResult =
     | Readonly<{ status: "revision_required" }>
     | Readonly<{ status: "storage_mode_mismatch" }>
     /** The credential is held by Saved Secret resources; a released writer must not replace it with raw bytes. */
-    | Readonly<{ status: "unsupported_format" }>;
+    | Readonly<{ status: "unsupported_format" }>
+    | Readonly<{ status: "broker_operation_unavailable" }>;
 
 export type ConnectedServiceCredentialHealthMutationResult =
     | Readonly<{ status: "written"; credentialRevision: string }>
@@ -51,7 +50,6 @@ export type ConnectedServiceCredentialMutationParams = Readonly<{
     metadata: CredentialMetadata;
     expiresAt: Date | null;
     storageMode: "plain" | "sealed";
-    incomingIdentity: Readonly<{ providerEmail?: string | null; providerAccountId?: string | null }>;
     allowProviderIdentityChange: boolean;
     expectedCredentialRevision?: string | null;
     refreshLeaseOwnerId?: string;
@@ -232,7 +230,7 @@ async function mutateConnectedServiceCredentialForModeInTx(
         };
     }
     if (result.status === "account_scoped_write_policy_changed" || result.status === "revision_required") return result;
-    if (result.status === "provider_identity_mismatch") return result;
+    if (result.status === "provider_identity_mismatch" || result.status === "broker_operation_unavailable") return result;
     if (result.status === "saved_secret_held") return { status: "unsupported_format" };
     if (result.status === "saved_secret_reference_invalid") return { status: "unsupported_format" };
     if (result.status === "storage_mode_mismatch"
@@ -308,24 +306,4 @@ export async function mutateConnectedServiceCredentialHealth(params: Readonly<{
         };
     }
     return result;
-}
-
-export async function mutateLegacyConnectedServiceVendorToken(params: Readonly<{
-    accountId: string;
-    vendor: string;
-}>): Promise<Readonly<{ status: "revision_required" }>> {
-    return await mutateQualifiedConnectedServiceLegacyVendorToken({
-        accountId: params.accountId,
-        vendor: params.vendor,
-    });
-}
-
-export async function deleteLegacyConnectedServiceVendorToken(params: Readonly<{
-    accountId: string;
-    vendor: string;
-}>): Promise<Readonly<{ status: "revision_required" }>> {
-    return await deleteQualifiedConnectedServiceLegacyVendorToken({
-        accountId: params.accountId,
-        vendor: params.vendor,
-    });
 }

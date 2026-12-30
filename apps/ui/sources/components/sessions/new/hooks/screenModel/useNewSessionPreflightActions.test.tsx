@@ -85,9 +85,10 @@ describe('New Session preflight Action admission', () => {
                     extendedContextModelId: 'extended', modelOptions: [{ id: 'verbose', name: 'Verbose', type: 'boolean', currentValue: false }] }],
                     supportsFreeform: false, runtimeDescriptorV1Accepted: true, observedAt, cacheable: false } };
             }
+            const refreshed = request.payload.params.bypassCache === true;
             return { ok: true, result: { source: 'dynamic', ...(request.payload.method === 'probeModes'
-                ? { availableModes: [{ id: 'review', name: 'Review', description: 'Review this repository' }] }
-                : { configOptions: [{ id: 'verbose', name: 'Verbose', type: 'boolean', currentValue: false }] }) } };
+                ? { availableModes: [{ id: refreshed ? 'edit' : 'review', name: 'Review', description: 'Review this repository' }] }
+                : { configOptions: [{ id: 'verbose', name: 'Verbose', type: 'boolean', currentValue: refreshed }] }) } };
         });
         const request = { backendTarget: { kind: 'backend' as const, backendId: 'acme-review' },
             runtimeCarrierAgentId: 'acme-review', selectedMachineId: 'machine', capabilityServerId: serverId, cwd: ' /repo ',
@@ -109,6 +110,12 @@ describe('New Session preflight Action admission', () => {
         expect(hook.getCurrent().config.configOptions?.[0]).toMatchObject({ id: 'verbose', currentValue: 'false' });
         await act(async () => hook.getCurrent().models.probe.onRefresh?.());
         await waitForHomeGovernance(() => expect(hook.getCurrent().models.preflightModels?.availableModels[0]?.id).toBe('model-1'));
+        await act(async () => hook.getCurrent().modes.probe.onRefresh?.());
+        await act(async () => hook.getCurrent().config.probe.onRefresh?.());
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().modes.preflightModes?.availableModes[0]?.id).toBe('edit');
+            expect(hook.getCurrent().config.configOptions?.[0]?.currentValue).toBe('true');
+        });
         // An older daemon which ignores the exact runtime must not replace or renew last-good rows.
         daemon.mockResolvedValue({ ok: true, result: { source: 'dynamic', availableModels: [{ id: 'account-default', name: 'Account default' }], supportsFreeform: false, observedAt: Date.now() } });
         await act(async () => hook.getCurrent().models.probe.onRefresh?.());

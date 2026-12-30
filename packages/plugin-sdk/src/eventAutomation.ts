@@ -159,7 +159,7 @@ async function readCurrentSourceDefinitionsInternal(
     knownCatalog: CurrentSourceCatalog | undefined,
     onObservedRevision: ((revision: string, definitions: readonly SourceDefinition[]) => Promise<void>) | undefined,
     catalogRefresh: PluginActionInputById['automation.event.sources.list']['catalogRefresh'] | undefined,
-    rethrowNonRetryable: boolean,
+    preservePluginErrors?: 'all' | 'nonRetryable',
 ): Promise<CurrentSourceCatalog | UnreadSourceCatalog> {
     const definitions: SourceDefinition[] = [];
     const seenCursors = new Set<string>();
@@ -181,7 +181,8 @@ async function readCurrentSourceDefinitionsInternal(
                 { signal: context.signal },
             );
         } catch (error) {
-            if (context.signal.aborted || (rethrowNonRetryable && isPluginError(error) && error.data.retryable === false)) throw error;
+            if (context.signal.aborted || (isPluginError(error)
+                && (preservePluginErrors === 'all' || preservePluginErrors === 'nonRetryable' && error.data.retryable === false))) throw error;
             return { failure: readPluginEventFailureV1(error) };
         }
         context.signal.throwIfAborted();
@@ -223,8 +224,10 @@ export async function readCurrentSourceDefinitions(
     knownCatalog?: CurrentSourceCatalog,
     onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
     catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+    options?: Readonly<{ preservePluginErrors?: boolean }>,
 ): Promise<CurrentSourceCatalog | null> {
-    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, false);
+    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh,
+        options?.preservePluginErrors ? 'all' : undefined);
     return 'definitions' in read ? read : null;
 }
 
@@ -239,7 +242,7 @@ export async function readCurrentSourceDefinitionsForObserver(
     onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
     catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
 ): Promise<CurrentSourceCatalog | null> {
-    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, true);
+    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, 'nonRetryable');
     return 'definitions' in read ? read : null;
 }
 
@@ -260,8 +263,8 @@ export async function reportPluginEventSourceStatus(
 export async function reportPluginEventSourceCatalogStatus(
     context: PluginInvocationContext,
     input: Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'catalogReconciliation' }>,
-): Promise<void> {
-    await reportPluginEventSourceStatus(context, input);
+): Promise<boolean> {
+    return reportPluginEventSourceStatus(context, input);
 }
 
 async function reportCurrentSourceCatalog(
@@ -288,14 +291,23 @@ export function projectPluginEventAdmissionSourceStatusV1<TriggerId extends stri
     >['definitions'][number] & Readonly<{ triggerId: TriggerId; sourceSelectorId: SourceSelectorId }>;
     result: PluginActionResultById['automation.event.admit']['results'][number] | undefined;
     observationReceivedAt: number;
-    observedDelta: 0 | 1;
+    /** If omitted, count an observation only when this admission settles. */
+    observedDelta?: 0 | 1;
+    repeatedDelivery?: boolean;
     failure?: PluginEventDispositionV1['failure'];
 }>): Extract<
     PluginActionInputById['automation.event.source.status.report'],
     Readonly<{ kind: 'source' }>
 > & Readonly<{ triggerId: TriggerId; sourceSelectorId: SourceSelectorId }> {
-    const checkpointSafe = input.result?.checkpointSafe === true;
-    const status = checkpointSafe
+    const durablePush = input.definition.observationTransport.kind === 'durablePush';
+    // An event missed while the Workflow has no computer is settled for durable delivery.
+    const missed = durablePush && input.result?.kind === 'blocked' && input.result.reason === 'noEnabledAssignment';
+    const settled = missed || input.result?.checkpointSafe === true;
+    // Home returns occurrenceRejected when a durable delivery repeats a recorded miss.
+    const repeatedRejection = durablePush && (input.repeatedDelivery === true || input.observedDelta === 0)
+        && input.result?.kind === 'skipped' && input.result.reason === 'occurrenceRejected';
+    const observedDelta = input.observedDelta ?? (settled && !repeatedRejection ? 1 : 0);
+    const status = settled
         ? { state: 'observing' as const, code: 'none' as const }
         : input.result?.kind === 'refreshDefinition'
             ? { state: 'attention' as const, code: 'definitionStale' as const }
@@ -312,11 +324,11 @@ export function projectPluginEventAdmissionSourceStatusV1<TriggerId extends stri
         state: status.state,
         code: status.code,
         lastObservedAt: input.observationReceivedAt,
-        lastDispositionAt: checkpointSafe ? input.observationReceivedAt : null,
+        lastDispositionAt: settled ? input.observationReceivedAt : null,
         nextRetryAt: null,
-        observedDelta: input.observedDelta,
+        observedDelta,
         admittedDelta: input.result?.kind === 'admitted' ? 1 : 0,
-        skippedDelta: input.result?.kind === 'skipped' ? 1 : 0,
+        skippedDelta: missed || (input.result?.kind === 'skipped' && !repeatedRejection) ? 1 : 0,
     };
 }
 
@@ -351,19 +363,18 @@ async function reportAdmissionStatuses(input: Readonly<{
     observationReceivedAt: number;
     observedDelta: 0 | 1;
     failure?: PluginEventDispositionV1['failure'];
-}>): Promise<void> {
-    await reportStatusesConcurrently(input.definitions, input.context.signal, async (definition, index) => {
-        await reportPluginEventSourceStatus(
-            input.context,
-            projectPluginEventAdmissionSourceStatusV1({
-                definition,
-                result: input.results[index],
-                observationReceivedAt: input.observationReceivedAt,
-                observedDelta: input.observedDelta,
-                ...(input.failure === undefined ? {} : { failure: input.failure }),
-            }),
-        );
+}>): Promise<readonly SourceStatusInput[]> {
+    const reports = input.definitions.map((definition, index) => projectPluginEventAdmissionSourceStatusV1({
+        definition,
+        result: input.results[index],
+        observationReceivedAt: input.observationReceivedAt,
+        observedDelta: input.observedDelta,
+        ...(input.failure === undefined ? {} : { failure: input.failure }),
+    }));
+    await reportStatusesConcurrently(reports, input.context.signal, async (report) => {
+        await reportPluginEventSourceStatus(input.context, report);
     });
+    return reports;
 }
 
 function sourceStatusForConnection(input: Readonly<{
@@ -464,7 +475,7 @@ export async function admitDurablePushPluginEventObservationForSourcesV1(
     if (typeof observation !== 'function') {
         return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, scope);
     }
-    const catalog = await readCurrentSourceDefinitionsInternal(context, scope, undefined, undefined, undefined, false);
+    const catalog = await readCurrentSourceDefinitionsInternal(context, scope, undefined, undefined, undefined);
     if (!('definitions' in catalog)) return { kind: 'unsettled', ...catalog };
     const definitions = catalog.definitions.filter(({ observationTransport: transport }) => (
         transport.kind === 'durablePush' && transport.webhookEndpointId === webhookEndpointId
@@ -504,7 +515,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
         const catalog = await readCurrentSourceDefinitionsInternal(context, {
             kind: scope.kind,
             source,
-        }, undefined, undefined, undefined, false);
+        }, undefined, undefined, undefined);
         if (!('definitions' in catalog)) return { kind: 'unsettled', ...catalog };
         // A one-shot pull only observes its exact source(s). A retained watcher
         // publishes its own catalog reconciliation across the whole scope.
@@ -580,7 +591,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
         });
         return { kind: 'unsettled', failure };
     }
-    await reportAdmissionStatuses({
+    const reports = await reportAdmissionStatuses({
         context,
         definitions: matchingDefinitions,
         results: admitted.results,
@@ -601,12 +612,20 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
             result,
         }];
     });
+    const retryCode = admitted.results.some(result => result.kind === 'blocked' && result.reason === 'temporarilyUnavailable')
+        ? 'temporarilyUnavailable'
+        : scope.kind === 'checkpointedPull' && admitted.results.some(result => result.kind === 'blocked' && result.reason === 'capacity')
+            ? 'capacityBlocked' : undefined;
     return {
-        kind: admitted.results.length === matchingDefinitions.length && admitted.results.every(result => result.checkpointSafe || (
-            options.checkpointOnOccurrenceConflict && result.kind === 'blocked' && result.reason === 'occurrenceConflict'
-        ))
+        kind: admitted.results.length === matchingDefinitions.length && reports.every((report, index) => {
+            const result = admitted.results[index];
+            return report.lastDispositionAt !== null || (
+                options.checkpointOnOccurrenceConflict && result?.kind === 'blocked' && result.reason === 'occurrenceConflict'
+            );
+        })
             ? 'checkpointSafe' : 'unsettled',
         admissions,
+        ...(retryCode === undefined ? {} : { failure: { code: retryCode, retryable: true } }),
     };
 }
 

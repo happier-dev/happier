@@ -7,6 +7,9 @@ import { processRef } from '../view/processRef';
 import { createProcessActionExecutor, type ProcessActionExecutorInput } from './processActionExecutor';
 import { createProcessActionOwnerAdapters } from './processActionOwnerAdapters';
 import { createLocalServicesDaemonRuntime } from '../../local/services/runtime';
+import { createLocalServiceInventoryRegistry } from '../../local/services/inventory/registry';
+import type { NormalizedLocalServiceInventoryEntry } from '../../local/services/inventory/scanner';
+import { createTerminateDetectedService } from '../../local/services/actions/terminate';
 import type { HappierProcessRoot, ProcessOwnerRef } from '../ownership/types';
 import type { ProcessCensusDependencies, ProcessCensusRow } from '@/processes/census/processCensus';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -44,7 +47,7 @@ const custodian = { accountId: 'custodian', isCustodian: true };
 const machineTarget = { serverId: 'server', machineId: 'machine', installationId: 'install' };
 
 function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | 'prepareKill' | 'terminateDetected' | 'closeTerminal' | 'onRootEnded'>> = {},
-    native?: Readonly<{ beforeVerification(): Promise<void>; onCensusRead?(): void }>) {
+    native?: Readonly<{ beforeVerification?(): Promise<void>; onCensusRead?(): void; afterSignal?(pid: number): void }>) {
     let now = 100_000;
     let available = true;
     let visible = false;
@@ -87,8 +90,16 @@ function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | '
         resolveProcessOwnerRequester(value, currentRoots, { target: machineTarget, custodianAccountId: custodian.accountId });
     const executor = createProcessActionExecutor({ ownership, leftBehind: tracker, platform: 'darwin', selfPid: process.pid,
         allProcessesVisible: () => visible, requesterForOwner,
-        systemBoundary: { platform: 'darwin', censusDependencies, kill(pid) { signals.push(pid); if (!native) rows.delete(pid); },
-            async wait() { if (native) { await native.beforeVerification(); for (const pid of signals) rows.delete(pid); } } }, ...ports,
+        systemBoundary: { platform: 'darwin', censusDependencies, kill(pid) {
+            signals.push(pid);
+            native?.afterSignal?.(pid);
+            if (!native?.beforeVerification) rows.delete(pid);
+        }, async wait() {
+            if (native?.beforeVerification) {
+                await native.beforeVerification();
+                for (const pid of signals) rows.delete(pid);
+            }
+        } }, ...ports,
     });
     const target = (pid: number) => ({ ref: processRef(pid, rows.get(pid)!.start), expect: { level: 'proven' as const, owner } });
     return { executor, rows, roots, ownership, tracker, signals, target, row, owner, partial, censusRows, censusArgs,
@@ -277,11 +288,26 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(f.signals).toEqual([40]);
     });
 
+    it('ends a left-behind process for the policy that stops without a daemon', async () => {
+        const f = fixture();
+        f.roots[1] = { ...f.roots[1]!, live: false };
+        f.rows.delete(30);
+        const leftBehind = { ref: f.target(20).ref, expect: { level: 'left_behind', owner: f.owner } } as const;
+        expect(await f.executor.stopProcess({ ...leftBehind, policy: 'stop', caller: 'policy' }))
+            .toMatchObject({ outcomes: [{ outcome: 'ended' }] });
+        expect(f.signals).toEqual([20]);
+        f.setAvailable(false);
+        expect(await f.executor.stopProcess({ ...leftBehind, policy: 'stop', caller: 'policy' }))
+            .toMatchObject({ outcomes: [{ reasonCode: 'ownership_unavailable' }] });
+    });
+
     it('cleans only echoed confirmed refs and skips a member restarted after the first signal', async () => {
-        const f = fixture({}, { beforeVerification: async () => {
+        const f = fixture({}, { afterSignal: pid => {
+            if (pid !== 20) return;
             f.rows.set(21, { ...f.rows.get(21)!, start: { startTimeMs: 999, native: 'darwin-proc:21:0:999' } });
         } });
         f.rows.set(22, f.row(22, 20, `v1.${scope}.session.guest-session`));
+        f.rows.set(23, f.row(23, 20, `v1.${scope}.session.guest-session`));
         f.roots[1] = { ...f.roots[1]!, live: false };
         f.rows.delete(30);
         const first = await f.ownership.readOwners({ freshness: 'fresh' });
@@ -291,11 +317,11 @@ describe('process Actions through the canonical ownership and tree owners', () =
         const second = await f.ownership.readOwners({ freshness: 'fresh' });
         if (second.status !== 'ok') throw new Error('fixture unavailable');
         f.tracker.observe({ status: 'ok', capturedAtMs: second.snapshot.capturedAtMs, rows: second.rows });
-        const [selected, restarted] = [20, 21].map(pid => f.tracker.confirmed().find(item => item.pid === pid)!);
-        const result = await f.executor.cleanUp({ machineId: 'machine', refs: [selected!.ref, restarted!.ref] }, custodian);
-        expect(result).toEqual({ ended: [{ ref: selected!.ref, freedBytes: 2000 }],
+        const [selected, restarted, sibling] = [20, 21, 23].map(pid => f.tracker.confirmed().find(item => item.pid === pid)!);
+        const result = await f.executor.cleanUp({ machineId: 'machine', refs: [selected!.ref, restarted!.ref, sibling!.ref] }, custodian);
+        expect(result).toEqual({ ended: [{ ref: selected!.ref, freedBytes: 2000 }, { ref: sibling!.ref, freedBytes: 2300 }],
             skipped: [{ ref: restarted!.ref, reason: 'identity_changed' }] });
-        expect(f.signals).toEqual([20]);
+        expect(f.signals).toEqual([20, 23]);
         expect(f.rows.has(21)).toBe(true);
         expect(f.rows.has(22)).toBe(true);
     });
@@ -304,7 +330,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
         { kind: 'kill', targetCount: 1, fullCensuses: 5 },
         { kind: 'kill', targetCount: 10, fullCensuses: 50 },
         { kind: 'cleanup', targetCount: 1, fullCensuses: 5 },
-        { kind: 'cleanup', targetCount: 10, fullCensuses: 41 },
+        { kind: 'cleanup', targetCount: 10, fullCensuses: 5 },
     ] as const)('uses $fullCensuses full censuses and no port scans for $kind of $targetCount non-listeners',
         async ({ kind, targetCount, fullCensuses }) => {
             let portScans = 0;
@@ -353,6 +379,39 @@ describe('process Actions through the canonical ownership and tree owners', () =
                 await services.stop();
             }
         });
+
+    it('kills the exact process after its listener closes, while preferring a still-listening port', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        const probed: number[] = [];
+        const terminateDetectedService = createTerminateDetectedService({
+            async probeListener({ port }) {
+                probed.push(port);
+                return port === 5173 ? { status: 'free' } : { status: 'held', identity: { pid: 99 } };
+            },
+            async terminateTree() { throw new Error('Neither fixture port may signal a process'); },
+        });
+        const f = fixture(createProcessActionOwnerAdapters({ readInventory: registry.getSnapshot,
+            refreshInventory: async () => registry.getSnapshot(), terminateDetectedService }));
+        const stale: NormalizedLocalServiceInventoryEntry = { id: 'closed', machineId: 'machine', port: 5173,
+            address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' }, protocol: 'tcp',
+            detectedAt: 0, lastSeenAt: 0, state: 'stale', source: 'detected', labels: [], diagnostics: [],
+            confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high',
+            provenance: { process: { pid: 20, processStartTimeMs: f.rows.get(20)!.start.startTimeMs,
+                lineagePids: [20], command: '', redacted: true } } };
+        const active = { ...stale, id: 'active', port: 5174, state: 'listening' as const };
+        const setEntries = (entries: NormalizedLocalServiceInventoryEntry[]) => registry.replaceSnapshot({ v: 1,
+            machineId: 'machine', generatedAt: 0, refreshState: 'idle', entries, diagnostics: [] });
+        const request = { machineId: 'machine', targets: [f.target(20)], tree: false };
+        setEntries([active]);
+        expect(await f.executor.executeKill(request, guest)).toMatchObject({ outcomes: [{ reasonCode: 'identity_changed' }] });
+        setEntries([stale, active]);
+        expect.soft(await f.executor.executeKill(request, guest)).toMatchObject({ outcomes: [{ reasonCode: 'identity_changed' }] });
+        expect.soft(f.signals).toEqual([]);
+        setEntries([stale]);
+        expect.soft(await f.executor.executeKill(request, guest)).toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended' }] });
+        expect.soft(f.signals).toEqual([20]);
+        expect(probed).toEqual([5174, 5174]);
+    });
 
     it('reports unreadable facts and local cancellation as refusal rather than success or signals', async () => {
         const f = fixture();

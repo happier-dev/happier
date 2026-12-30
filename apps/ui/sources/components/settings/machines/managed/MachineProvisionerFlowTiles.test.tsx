@@ -188,6 +188,18 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     expect(guide).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['install', 'connect'] as const)('shows a failed %s repair only on its tile', async (repair) => {
+    const failure = { ok: false as const, code: 'repair_failed', reason: 'repair_failed' };
+    const { screen } = await renderTiles([card('vercel'), card('native', {
+      repairFailure: failure,
+      action: { kind: 'repair', repair, label: 'Set up', onPress: vi.fn() },
+    })], repair === 'connect' ? 'native' : null);
+
+    expect(screen.tree.findAll(node => node.props.testID === `${TID}.cloud.native.repairFailure`
+      && node.props.diagnosticCode === failure.reason).length).toBeGreaterThan(0);
+    expect(screen.findByTestId(`${TID}.cloud.vercel.repairFailure`)).toBeNull();
+  });
+
   it('says why a kind is unavailable and offers its Retry, and does not let it be chosen', async () => {
     const retry = vi.fn();
     const lima = card('lima', {

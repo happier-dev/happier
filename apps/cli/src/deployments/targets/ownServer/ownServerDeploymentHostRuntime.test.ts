@@ -11,8 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { GITHUB_PLUGIN } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import type { DeploymentEnvironmentDetailV1, EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readPreviewDomainForHost } from '../../previewDomainForHost';
+import type { OpenedDomainArtifact } from '../../readDomainForHost';
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import type { ServerProfile } from '@/server/serverProfiles';
 import { EnvironmentVariableBindingV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -38,6 +38,8 @@ import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, watch, writeFile } from 'node:fs/promises';
+import * as filesystem from 'node:fs/promises';
+import { logger } from '@/ui/logger';
 import { delimiter, dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -309,7 +311,11 @@ describe('own-server installed host acquisition', () => {
         ]);
     });
 
-    it('prepares canonical backup sources from a stored definition before any target exists', async () => {
+    it.each([
+        { reviewFails: false, cleanupFails: false },
+        { reviewFails: false, cleanupFails: true },
+        { reviewFails: true, cleanupFails: true },
+    ])('settles stored-definition backup review before cleanup ($reviewFails, $cleanupFails)', async ({ reviewFails, cleanupFails }) => {
         const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
             controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         const keys = nacl.sign.keyPair();
@@ -318,7 +324,18 @@ describe('own-server installed host acquisition', () => {
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const root = await mkdtemp(join(tmpdir(), 'happier-backup-definition-'));
-        const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
+        const docker = await createOwnServerDockerBoundary(join(root, 'bin'), { sourceNormalizationFailure: reviewFails });
+        const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const removeDirectory = filesystem.rm;
+        if (cleanupFails) {
+            const reviewRootPrefix = join(configuration.happyHomeDir, 'tmp', 'deployment-definition', 'backup-');
+            vi.spyOn(filesystem, 'rm').mockImplementation(async (path, options) => {
+                await removeDirectory(path, options);
+                if (typeof path === 'string' && path.startsWith(reviewRootPrefix)) {
+                    throw Object.assign(new Error('Fixture cleanup failure'), { code: 'EACCES' });
+                }
+            });
+        }
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
         const document = 'services:\n  web:\n    image: app\n    volumes:\n      - content:/srv/content\n      - content:/srv/mirror:ro\n  reader:\n    image: app\n    volumes:\n      - content:/srv/content:ro\nvolumes:\n  content:\n    name: physical-content\n';
         const definition = { kind: 'stored' as const, contentRevision: 1, document,
@@ -335,12 +352,22 @@ describe('own-server installed host acquisition', () => {
             const prepare = Reflect.get(runtime, 'prepareBackupSourceChoices');
             expect(prepare).toBeTypeOf('function');
             if (typeof prepare !== 'function') throw new Error('Expected prepareBackupSourceChoices');
-            const choices = await Reflect.apply(prepare, runtime, [{ environment: selected, context: request.context }]);
-            expect(choices).toEqual([
-                { kind: 'volume', sourceId: expect.any(String), service: 'web', volume: 'content', consistency: 'stopDuringCopy' },
-                { kind: 'volume', sourceId: expect.any(String), service: 'reader', volume: 'content', consistency: 'stopDuringCopy' },
-            ]);
-            expect(new Set(choices.map((choice: { sourceId: string }) => choice.sourceId)).size).toBe(2);
+            const review = Reflect.apply(prepare, runtime, [{ environment: selected, context: request.context }]);
+            if (reviewFails) {
+                await expect(review).rejects.toMatchObject({ code: 'native_failed',
+                    data: { failureCause: { phase: 'deployment.native.compose.config.native_compose_command_failed' } } });
+            } else {
+                const choices = await review;
+                expect(choices).toEqual([
+                    { kind: 'volume', sourceId: expect.any(String), service: 'web', volume: 'content', consistency: 'stopDuringCopy' },
+                    { kind: 'volume', sourceId: expect.any(String), service: 'reader', volume: 'content', consistency: 'stopDuringCopy' },
+                ]);
+                expect(new Set(choices.map((choice: { sourceId: string }) => choice.sourceId)).size).toBe(2);
+            }
+            if (cleanupFails) {
+                expect(warn).toHaveBeenCalledWith('[Deployment] Cleanup failed', { step: 'backup_review_directory',
+                    failureCause: expect.objectContaining({ errorCode: 'EACCES' }) });
+            }
             const calls = await docker.readInvocations();
             expect(calls.some(call => call.args.includes('config'))).toBe(true);
             expect(calls.some(call => call.args.some(arg => ['pull', 'build', 'create', 'up', 'start'].includes(arg)))).toBe(false);
@@ -854,12 +881,12 @@ describe('own-server installed host acquisition', () => {
                 ...(kind === 'previewDomain' ? { readReferenceEnvironment: async (reference: { environmentId: string }) => {
                     if (reference.environmentId !== 'template') throw Object.assign(new Error('reference_unavailable'), { code: 'reference_unavailable' });
                     return template;
-                }, readPreviewDomain: (input: Parameters<typeof readPreviewDomainForHost>[0]) => readPreviewDomainForHost(input, {
+                }, readPreviewDomain: input => readPreviewDomainForHost(input, {
                     readMetadata: async operand => (await axios.request<unknown>({ method: 'GET',
                         url: `https://home.test/v1/deployments/environments/${operand.environmentId}/domains/${operand.domainId}` })).data,
-                    open: async artifactId => (await axios.request<{ artifact: DeploymentArtifactDocumentV1 }>({ method: 'GET',
+                    open: async artifactId => (await axios.request<{ artifact: OpenedDomainArtifact & { access: 'owner' } }>({ method: 'GET',
                         url: `https://home.test/v1/artifacts/${artifactId}` })).data.artifact,
-                }) } : {}),
+                }, input.context) } : {}),
             });
             try {
                 expect(materializations).toEqual([kind === 'review' ? { kind: 'review', contentArtifactId: 'candidate-artifact' }

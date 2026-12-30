@@ -450,10 +450,6 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             if (hasResponse || hasResponseAccount || hasEncryptedToken) {
                 return { status: "inconsistent" } as const;
             }
-            if (pairing.expiresAt.getTime() < now.getTime()) {
-                return { status: "expired" } as const;
-            }
-
             // Policy/material checks above may await long enough for the
             // approval window to close. Re-read the clock at the irreversible
             // credential-mint boundary rather than relying on transaction

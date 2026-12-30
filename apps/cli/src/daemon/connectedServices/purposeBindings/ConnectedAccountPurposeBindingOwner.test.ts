@@ -11,6 +11,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
 import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 
 import { ConnectedAccountRequestAuthError, createConnectedAccountRequestAuthService } from '../requestAuth/ConnectedAccountRequestAuthService';
@@ -772,6 +773,27 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     } finally { subscription.dispose(); }
   });
 
+  it('preserves the daemon listing outcome when discovering sources for an account purpose', async () => {
+    const { owner, store } = createOwner({ resolveTarget: accountTargetResolver([]) });
+    await store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'removed' } } }] }));
+    const signal = new AbortController().signal;
+    const connectedAccounts = {
+      listAccounts: (_input: unknown, options?: { signal?: AbortSignal }) =>
+        owner.listAccounts({ ...authorized, signal: options?.signal ?? signal }),
+      getBinding: (_purpose: string, options?: { signal?: AbortSignal }) =>
+        owner.getBinding({ ...authorized, signal: options?.signal ?? signal }),
+    };
+    const readSource = (caller = signal) => readTriageSourceAccountListingV1({
+      connectedAccounts, purpose: purpose.purpose, signal: caller,
+    });
+
+    expect.soft(await readSource()).toMatchObject({ kind: 'failed', reason: 'failed',
+      error: { code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } } });
+    await store.update(() => ({ v: 1, bindings: [] }));
+    expect.soft(await readSource()).toEqual({ kind: 'unbound' });
+    expect.soft(await readSource(AbortSignal.abort())).toMatchObject({ kind: 'failed', reason: 'cancelled' });
+  });
+
   it('preserves failed explicit intent through ordinary reads and repeated native materialization until explicitly cleared', async () => {
     let available = true;
     const materializeNative = vi.fn(async () => ({ kind: 'environment' as const, env: { TOKEN: 'native-secret' } }));
@@ -781,7 +803,9 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     available = false;
     const nativeInput = { ...authorized, nativeService: service, request: { kind: 'environment' as const, keys: ['TOKEN'] }, signal };
     await expect(owner.materialize(nativeInput)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
-    await expect(owner.listAccounts({ ...authorized, signal })).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    await expect(owner.listAccounts({ ...authorized, signal })).rejects.toMatchObject({
+      code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' },
+    });
     await expect(owner.getBinding({ ...authorized, signal })).resolves.toBeNull();
     await expect(owner.materialize({ ...authorized, request: nativeInput.request, signal })).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
     await expect(owner.materialize(nativeInput)).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });

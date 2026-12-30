@@ -187,13 +187,29 @@ describe('GitLab provider-native member deltas', () => {
       .toMatchObject({ variables: { operationMode: 'APPEND', assigneeUsernames: ['bob'] } });
   });
 
+  it('refuses a comma inside one GitLab issue label before issuing the write', async () => {
+    const labels = ['bug', 'backend', 'release', 'urgent'];
+    const stub = transport({
+      [`GET ${ISSUE_URL}`]: [{ status: 200, body: issueBody() }, { status: 200, body: issueBody({ labels }) }],
+      [`PUT ${ISSUE_URL}`]: [{ status: 200, body: issueBody({ labels }) }],
+    });
+
+    const result = await changeGitlabIssueLabels({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: ISSUE_REF, routingToken: ROUTING_TOKEN,
+      observedRevision: ISSUE_REVISION, operation: 'add', labelNames: ['release,urgent'],
+    }, stub.context);
+
+    expect.soft(stub.requests.filter(request => request.method === 'PUT')).toHaveLength(0);
+    expect(result.kind).toBe('unavailable');
+  });
+
   it('adds issue labels with add_labels only and proves unrelated labels survived', async () => {
     const stub = transport({
       [`GET ${ISSUE_URL}`]: [
         { status: 200, body: issueBody() },
-        { status: 200, body: issueBody({ labels: ['bug', 'backend', 'release'] }) },
+        { status: 200, body: issueBody({ labels: ['bug', 'backend', 'release', 'urgent'] }) },
       ],
-      [`PUT ${ISSUE_URL}`]: [{ status: 200, body: issueBody({ labels: ['bug', 'backend', 'release'] }) }],
+      [`PUT ${ISSUE_URL}`]: [{ status: 200, body: issueBody({ labels: ['bug', 'backend', 'release', 'urgent'] }) }],
     });
 
     const result = await changeGitlabIssueLabels({
@@ -203,12 +219,12 @@ describe('GitLab provider-native member deltas', () => {
       routingToken: ROUTING_TOKEN,
       observedRevision: ISSUE_REVISION,
       operation: 'add',
-      labelNames: ['release'],
+      labelNames: ['release', 'urgent'],
     }, stub.context);
 
     expect(requestBody(stub.requests.find((request) => request.method === 'PUT')))
-      .toEqual({ add_labels: 'release' });
-    expect(result).toMatchObject({ kind: 'labelsChanged', item: { labelNames: ['bug', 'backend', 'release'] } });
+      .toEqual({ add_labels: 'release,urgent' });
+    expect(result).toMatchObject({ kind: 'labelsChanged', item: { labelNames: ['bug', 'backend', 'release', 'urgent'] } });
   });
 
   it('removes issue labels with remove_labels only', async () => {

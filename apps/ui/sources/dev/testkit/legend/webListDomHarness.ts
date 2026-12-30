@@ -4,7 +4,7 @@ import { afterEach, beforeEach, vi } from 'vitest';
 
 /** Physical layout/ResizeObserver boundary for the real Legend DOM recycler; its engine stays real. */
 export function createWebListDomHarness(options: Readonly<{
-    rowSelector: string; rowHeight: number; width?: number; height?: number;
+    rowSelector: string; rowHeight: number | ((row: HTMLElement) => number); width?: number; height?: number;
     /** A popover's content-sized column has no free space for a zero-basis flex child. */
     contentSizedHost?: boolean;
 }>) {
@@ -72,7 +72,8 @@ export function createWebListDomHarness(options: Readonly<{
                 padding += (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
                 if (node === htmlElement) break;
             }
-            return rect(width, options.rowHeight + padding);
+            const height = typeof options.rowHeight === 'number' ? options.rowHeight : options.rowHeight(row);
+            return rect(width, height + padding);
         }
         return rect(width, Number.parseFloat(htmlElement.style.height || '0') || 0);
     }

@@ -1,9 +1,13 @@
 import { rm } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { MACHINES_UNREACHABLE_CODES } from '@/daemon/peer/iroh/machineCarrier';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { SESSION_HANDOFF_GUEST_UNSUPPORTED, SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCode } from '../../../session/handoff/agentBundle/import';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
@@ -89,9 +93,10 @@ function resolveTypedImportFailureMessage(
 
 function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-    && (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
+    && (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || error.code === SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED
+      || error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
       || error.code === 'filesystem_identity_custody_unavailable'
-      || MACHINES_UNREACHABLE_CODES.has(error.code)
+      || MACHINES_UNREACHABLE_CODES.has(error.code) || error.code === MACHINE_ENDPOINT_PROOF_REQUIRED
       || error.code === SESSION_HANDOFF_GUEST_UNSUPPORTED || error.code === MACHINE_MANAGE_REQUIRED || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
     return error.code;
   }
@@ -254,7 +259,7 @@ export async function runSessionHandoffPrepareTargetJob(
       const targetPath = managedAllocation
         ? managedAllocation.directory
         : request.sourceMachineId === request.targetMachineId
-          ? expandHomeDirPath(request.targetPath.trim())
+          ? expandHomeDirPath(readWorkspacePathSpellingV1(request.targetPath) ?? '')
           : request.targetPath;
       managedAllocationPrepared = managedIdentity !== null;
       if (managedIdentity && managedAllocation) {
@@ -280,10 +285,35 @@ export async function runSessionHandoffPrepareTargetJob(
           sessionRelativeCwd: workspace.sessionRelativeCwd,
           targetPath,
         });
+      } else if (!managedIdentity && !workspace && request.stateTransfer !== 'existing'
+        && params.memberImport?.workspaceRoot === undefined && isAbsolute(targetPath)) {
+        // The admitted move chose this destination. Native import may use it
+        // as its cwd before the approved resume reaches the spawn owner.
+        await assertPrepareJobNotCancelled();
+        const destination = await ensureSessionDirectory({ directory: targetPath, approvedNewDirectoryCreation: true });
+        if (!destination.ok) {
+          const { response } = destination;
+          throw Object.assign(new Error(response.type === 'error' ? response.errorMessage : 'The move destination is unavailable'), {
+            code: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
+          });
+        }
       }
+      const importAsMember = async (memberImport: MemberSessionHandoffImport) => {
+        const lifetime = new AbortController();
+        const cancellation = prepareJobStore.waitForCancellation({ jobId, signal: lifetime.signal }).then(
+          () => lifetime.abort(),
+          (error: unknown) => lifetime.abort(error),
+        );
+        try {
+          return await memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode, sessionId: request.sessionId,
+            ...(workspace ? { workspace } : {}), signal: lifetime.signal });
+        } finally {
+          lifetime.abort();
+          await cancellation;
+        }
+      };
       const imported = existingState ?? (params.memberImport
-          ? await params.memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode, sessionId: request.sessionId,
-            ...(workspace ? { workspace } : {}), signal: new AbortController().signal })
+          ? await importAsMember(params.memberImport)
           : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode, request.sessionId));
       const directSource = ExternalSessionsSourceSchema.parse(imported.directSource);
       const readyForCutoverStatusBase: SessionHandoffStatus = {
@@ -325,9 +355,12 @@ export async function runSessionHandoffPrepareTargetJob(
       const failedAtMs = Date.now();
       const currentJob = await prepareJobStore.read(jobId);
       const typedImportFailure = resolveTypedImportFailure(error);
-      const cause = projectActionFailureCauseV1(error, 'session_handoff.target_import', { allowUnknownErrorCode: true });
-      const serviceCause = cause.phase.startsWith('managed_service.') ? cause : undefined;
       const lastErrorCode = typedImportFailure?.code ?? resolvePrepareTargetFailureCode(error);
+      const transportFailure = lastErrorCode === 'transport_unavailable' || lastErrorCode === 'handoff_admission_mismatch'
+        || lastErrorCode === MACHINE_ENDPOINT_PROOF_REQUIRED;
+      const cause = projectActionFailureCauseV1(error, transportFailure ? 'session_handoff.prepare_transport' : 'session_handoff.target_import',
+        { allowUnknownErrorCode: true });
+      const serviceCause = cause.phase.startsWith('managed_service.') ? cause : undefined;
       const missingAgent = lastErrorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
       const lastErrorMessage = typedImportFailure
         ? resolveTypedImportFailureMessage(typedImportFailure)
@@ -357,9 +390,12 @@ export async function runSessionHandoffPrepareTargetJob(
         ...(lastErrorCode ? { lastErrorCode } : {}),
         lastErrorMessage,
         ...(error instanceof SessionHandoffTypedImportError ? { diagnostics: error.diagnostics } : {}),
-        ...(typedImportFailure || missingAgent || serviceCause ? { failureCause: cause } : {}),
+        ...(typedImportFailure || missingAgent || serviceCause || transportFailure ? { failureCause: cause } : {}),
         status: failedStatus,
       }));
+      if (transportFailure) {
+        logger.warnLocalFile('[session-handoff] Target prepare transport failed', { handoffId, stage: cause.phase, code: cause.errorCode });
+      }
       if (typedImportFailure) {
         logger.debug('[session-handoff] Target import failed', {
           phase: 'session_handoff.target_import', code: typedImportFailure.code,

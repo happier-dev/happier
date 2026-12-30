@@ -33,6 +33,7 @@ export {
 export {
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
+  resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
 } from './ssh/remoteFirstPartyInstallPath.js';
 export {
@@ -41,6 +42,7 @@ export {
 export {
   createOpenSshHappierJsonExecutor,
 } from './executors/openSshHappierJsonExecutor.js';
+export { normalizeRemoteBootstrapCliJsonResult } from './executors/remoteEnrollMachineFlowExecutor.js';
 export {
   installRemoteCli,
   type RemoteCliInstallation,
@@ -57,13 +59,13 @@ export { deliverManagedNativeArchive, type ManagedNativeFileDeliveryIO } from '.
 export { buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, probeManagedNativeGuestPlatform,
   resolveManagedNativeGuestStartup } from '../machines/managed/nativeBootstrap.js';
 export * from '../machineSetup/effectInternalProtocol.js';
-export { buildKeepUserServicesRunningCommand } from '../machineSetup/userLinger.js';
+export { buildEnsureCurrentUserLingerCommand, buildKeepUserServicesRunningCommand, readCurrentUserLingerOutcome } from '../machineSetup/userLinger.js';
 export { MANAGED_SUDOERS_PATH, resolveManagedSudoersPath, buildManagedSudoersSteps, recognizeManagedSudoersDropIn } from '../machineSetup/managedSudoers.js';
 export { assertAgentIsolationLaunchPrincipal, buildAgentIsolationBootstrapSteps, buildAgentIsolationToolsRootStep } from '../machineSetup/agentIsolationBootstrap.js';
 export { buildUserManagerGroupRefreshStep } from '../machineSetup/userManagerGroups.js';
 
 export { resolveManagedGuestCliSource, installManagedGuestCliViaRemoteDownload, prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity,
-  readManagedGuestCliIdentity, selectManagedGuestCliPayload, MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES,
+  readManagedGuestCliIdentity, readManagedGuestCliInstallIdentity, selectManagedGuestCliPayload, MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES,
   prepareManagedGuestCliPayloadInstallAndRunCommand,
   type ManagedGuestCliSourceRequest, type ManagedGuestCliBuildInput, type ManagedGuestCliBuildTarget,
   type ManagedGuestCliLocalBuildPayload, type ManagedGuestCliLocalBuildMetadata } from './ssh/managedGuestCliSupplier.js';

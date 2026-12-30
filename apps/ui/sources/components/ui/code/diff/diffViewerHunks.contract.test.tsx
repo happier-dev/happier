@@ -28,7 +28,7 @@ vi.mock('@pierre/diffs/react', async (importOriginal) => {
             pierrePaint.latest = props;
             return React.createElement('pierre-file-diff', props,
                 props.lineAnnotations?.map((annotation, index) => <React.Fragment key={index}>
-                    {props.renderAnnotation?.(annotation)}
+                    {props.renderAnnotation?.(annotation, props.fileDiff)}
                 </React.Fragment>));
         },
     };

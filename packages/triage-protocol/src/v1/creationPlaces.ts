@@ -1,7 +1,7 @@
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageConfiguredSourceInstanceV1Schema, TriageConfiguredSourceConnectedAccountInstanceV1Schema, TriageConfiguredSourceCredentialInstanceV1Schema } from './instances.js';
 import { TriageIdentifierV1ProtocolSchema, TriageTextV1ProtocolSchema, TriageSourceScopeUnitIdV1Schema } from './identity.js';
-import { TriageTaskFieldsV1Schema } from './tasks.js';
+import { TriageTaskFieldChoicesV1Schema, TriageTaskFieldsV1Schema } from './tasks.js';
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
 import { TriageScanContinuationV1Schema } from './observations.js';
 
@@ -9,6 +9,8 @@ function input<I, O>(instance: ProtocolComposableSchema<I, O>) {
     return defineProtocolObject({ v: defineProtocolLiteral(1), instance,
         /** Source-native parent scope: a Linear team or Jira project. Omit for the root directory. */
         scopeId: TriageSourceScopeUnitIdV1Schema.optional(),
+        /** Fetch the selected place’s assignees when their picker opens. */
+        includeAssignees: defineProtocolLiteral(true).optional(),
         query: TriageTextV1ProtocolSchema.optional(), cursor: TriageScanContinuationV1Schema.optional(),
     }, { policy: 'closed' });
 }
@@ -23,6 +25,9 @@ export const TriageTaskCreationPlaceV1Schema = defineProtocolObject({
     placeId: TriageSourceScopeUnitIdV1Schema.optional(),
     /** Optional children refine this place; a refused parent may require a child selection. */
     childScopeId: TriageSourceScopeUnitIdV1Schema.optional(),
+    /** Scope for an on-demand assignee read of this place. */
+    assigneeDirectoryScopeId: TriageSourceScopeUnitIdV1Schema.optional(),
+    taskFieldChoices: TriageTaskFieldChoicesV1Schema.optional(),
     refusal: defineProtocolObject({ reason: defineProtocolString({ minLength: 1 }),
         message: defineProtocolString().optional() }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });

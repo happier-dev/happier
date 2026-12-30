@@ -240,40 +240,6 @@ describe('sessionSurfaceVisibility', () => {
         expect(isSessionSurfaceVisible('session-1', 'server-unrelated')).toBe(false);
     });
 
-    it('clears stale visibility state when the app route leaves session screens', async () => {
-        const { clearSessionSurfaceVisibilityForNonSessionRoute } = await import('./sessionSurfaceVisibility');
-
-        markSessionSurfaceVisible('session-1', 'server-actual');
-        setFocusedSessionId('session-1');
-        setRouteAnchorSessionId('session-1');
-
-        expect(clearSessionSurfaceVisibilityForNonSessionRoute('/session/session-1')).toBe(false);
-        expect(getSessionSurfaceVisibilitySnapshot()).toEqual({
-            focusedSessionId: 'session-1',
-            routeAnchorSessionId: 'session-1',
-            visibleSessionIds: ['session-1'],
-        });
-
-        expect(clearSessionSurfaceVisibilityForNonSessionRoute('/settings')).toBe(true);
-        expect(getSessionSurfaceVisibilitySnapshot()).toEqual({
-            focusedSessionId: null,
-            routeAnchorSessionId: null,
-            visibleSessionIds: [],
-        });
-        expect(isSessionSurfaceVisible('session-1', 'server-actual')).toBe(false);
-    });
-
-    it('preserves mounted session visibility on the chrome-less embed route', async () => {
-        const { clearSessionSurfaceVisibilityForNonSessionRoute } = await import('./sessionSurfaceVisibility');
-        markSessionSurfaceVisible('session-1', 'server-actual');
-        setFocusedSessionId('session-1');
-        setRouteAnchorSessionId('session-1');
-
-        expect(clearSessionSurfaceVisibilityForNonSessionRoute('/embed/session/session-1')).toBe(false);
-        expect(getSessionSurfaceVisibilitySnapshot().visibleSessionIds).toEqual(['session-1']);
-        expect(clearSessionSurfaceVisibilityForNonSessionRoute('/embed/new')).toBe(true);
-    });
-
     it('keeps visibility state available across module re-evaluation', async () => {
         markSessionSurfaceVisible('session-1', 'server-actual');
 

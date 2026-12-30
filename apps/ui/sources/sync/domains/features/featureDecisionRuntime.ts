@@ -10,7 +10,6 @@ import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEli
 import {
     getCachedServerFeaturesSnapshot,
     getServerFeaturesSnapshot,
-    getServerFeaturesSnapshotRetryDelayMs,
     readKnownServerFeaturesSnapshot,
     subscribeServerFeaturesSnapshot,
     type ServerFeaturesSnapshot,
@@ -160,7 +159,7 @@ export function useServerFeaturesSnapshotForServerId(
             if (invalidated && !cached) {
                 fireAndForget(load(serverId), { tag: 'useServerFeaturesSnapshotForServerId.credentialsInvalidated' });
             }
-        });
+        }, serverId ? [serverId] : []);
 
         const load = async (serverId: string) => {
             const token = requestToken + 1;
@@ -295,7 +294,7 @@ export function useServerFeaturesMainSelectionSnapshot(
             if (invalidated && !ready) {
                 fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.credentialsInvalidated' });
             }
-        });
+        }, serverIds);
 
         const cleanup = () => {
             cancelled = true;
@@ -329,24 +328,24 @@ export function useServerFeaturesMainSelectionSnapshot(
             else missing.push(serverId);
         }
 
-        if (missing.length === 0) {
-            publishState({ status: 'ready', serverIds, snapshotsByServerId });
-            if (serverIds.some((serverId) => getServerFeaturesSnapshotRetryDelayMs({
-                serverId,
-                snapshot: snapshotsByServerId[serverId]!,
-            }) !== null)) {
-                fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.retryTransientError' });
-            }
-            return cleanup;
+        publishState({ status: missing.length === 0 ? 'ready' : 'loading', serverIds, snapshotsByServerId });
+        // Last-known answers remain visible while the feature client refreshes expired entries.
+        if (serverIds.some((serverId) => !readKnownServerFeaturesSnapshot({ serverId }))) {
+            fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.initialLoad' });
         }
-
-        publishState({ status: 'loading', serverIds, snapshotsByServerId });
-        fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.initialLoad' });
 
         return cleanup;
     }, [enabled, serverIds]);
 
     return state;
+}
+
+function resolveAdvertisedFeature(
+    features: Parameters<typeof readServerEnabledBit>[0],
+    featureId: FeatureId,
+): Readonly<{ serverSupported: boolean; serverEnabled: boolean }> {
+    const bit = readServerEnabledBit(features, featureId);
+    return { serverSupported: featureId !== 'workflows' || bit !== null, serverEnabled: bit === true };
 }
 
 export function resolveRuntimeFeatureDecisionFromSnapshot(params: {
@@ -410,15 +409,13 @@ export function resolveRuntimeFeatureDecisionFromSnapshot(params: {
             });
         }
 
-        const serverEnabled = readServerEnabledBit(params.snapshot.features, featureId) === true;
         return evaluateFeatureDecision({
             featureId,
             scope,
             supportsClient: true,
             buildPolicy,
             localPolicyEnabled,
-            serverSupported: true,
-            serverEnabled,
+            ...resolveAdvertisedFeature(params.snapshot.features, featureId),
         });
     };
 
@@ -570,15 +567,13 @@ export function resolveMainSelectionFeatureDecision(params: {
                 return global;
             }
 
-            const serverEnabled = readServerEnabledBit(serverFeatures.features, featureId) === true;
             return evaluateFeatureDecision({
                 featureId,
                 scope,
                 supportsClient: true,
                 buildPolicy,
                 localPolicyEnabled,
-                serverSupported: true,
-                serverEnabled,
+                ...resolveAdvertisedFeature(serverFeatures.features, featureId),
             });
         };
 
@@ -637,6 +632,9 @@ export function resolveMainSelectionFeatureDecision(params: {
             enabledServers.push(serverId);
         } else if (decision.state === 'disabled') {
             disabledServers.push(serverId);
+        } else if (decision.state === 'unsupported') {
+            unsupportedServers.push(serverId);
+            unsupportedReasons.push(decision.blockerCode ?? 'misconfigured');
         } else {
             erroredServers.push(serverId);
             errorReasons.push('unknown');

@@ -8,7 +8,7 @@ import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon
 import { MachineProcessesAnswerV1Schema, MachineProcessesScopedWatchResultV1Schema, MachineProcessesWatchResultV1Schema,
   type MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { readMachineRpcFailureReply, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -35,7 +35,11 @@ import { waitFor } from '../../src/testkit/timing';
 let fixture: ProjectDaemonFixture | undefined;
 let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
 afterEach(async () => {
-  try { await fixture?.stop(); } finally { await postgres?.stop(); }
+  // The second case starts no database, so it must not find the first one's here.
+  const [home, database] = [fixture, postgres];
+  fixture = undefined;
+  postgres = undefined;
+  try { await home?.stop(); } finally { await database?.stop(); }
 }, 0);
 
 async function holdResourcesTurn(
@@ -186,7 +190,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   );
   expect(refusalCode).toEqual(expect.any(String));
   const grantRosterPath = `/v1/machines/${machine.target.machineId}/access`;
-  function expectScopedRequesterLabelRead() {
+  const expectScopedRequesterLabelRead = () => {
     const reads = requestProxy.entries().filter(({ method, path, statusCode }) =>
       method === 'GET' && new URL(path, actionServerApiUrl).pathname === grantRosterPath && statusCode === 200);
     expect(reads.filter(read => read.path === grantRosterPath), 'Showing the member’s label must not fetch the full Machine grant roster').toHaveLength(0);
@@ -199,7 +203,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
       expect(access.currentRequesterDisplayIdentities).toEqual([{ accountId: memberId, displayName: 'privacy_member' }]);
     }
     requestProxy.clear();
-  }
+  };
   expectScopedRequesterLabelRead();
   // Session Resources on these post-quantum Accounts (SR7 encrypted leg): the custodian's own Session, read through the
   // scoped watch and the finite summary. A granted non-custodian and an outsider get no processes or totals from it.
@@ -342,11 +346,16 @@ it.skipIf(process.platform === 'win32')('scoped detail returns only the selected
     sessionId: selected.sessionId, title }, { signal })).toMatchObject({ ok: true });
   expect(await owner.executeAsPerson('session.title.set', { serverId: machine.target.serverId,
     sessionId: otherSessionId, title }, { signal })).toMatchObject({ ok: true });
+  const parseScopedWatchResult = (value: unknown) => {
+    const refusal = readMachineRpcFailureReply(value);
+    if (refusal) throw refusal;
+    return MachineProcessesScopedWatchResultV1Schema.parse(value);
+  };
   const watch = (account: typeof owner, sessionId: string, ref?: string, cursor?: string) => callExactMachineRpc({
     credentials: account.credentials, serverUrl: actionServerApiUrl, machineId: machine.target.machineId,
     method: scopedMethod, signal, request: { ...machine.target, kind: 'detail', sessionId,
       ...(ref ? { process: { ref } } : {}), ...(cursor ? { cursor } : {}) },
-  }).then(value => MachineProcessesScopedWatchResultV1Schema.parse(value));
+  }).then(parseScopedWatchResult);
   // The Person Action client uses the one active Account connection in this
   // worker. The provider turns stay held while each signed client closes.
   const custodianPid = await holdResourcesTurn(owner, otherSessionId, provider.logPath, 'SCOPED_CUSTODIAN', signal);
@@ -401,8 +410,11 @@ it.skipIf(process.platform === 'win32')('scoped detail returns only the selected
       readyToSend.resolve();
       return { ...machine.target, kind: 'detail', sessionId: otherSessionId, cursor: inaccessible.cursor };
     },
-  }).then(value => ({ result: MachineProcessesScopedWatchResultV1Schema.parse(value) }),
-    error => ({ refusal: readRpcErrorCode(error) }));
+  }).then(parseScopedWatchResult).then(result => ({ result }), error => {
+    const refusal = readRpcErrorCode(error);
+    if (!refusal) throw error;
+    return { refusal };
+  });
   // The attachment test verifies the receiving wait is registered before teardown.
   // With the actual connection here, closing the daemon settles the open invocation.
   await Promise.race([readyToSend.promise, waiting.then(() => { throw new Error('Scoped watch exited before dispatch'); })]);

@@ -42,10 +42,11 @@ async function observeAdmission<T>(run: () => Promise<T>, beforeLock?: () => Pro
     const originalTransaction = db.$transaction;
     let held = false;
     // PostgreSQL reads the Session with everything that decides access to it in this one statement.
+    // Only that statement reads the granted level; the one that finds whom to notify doesn't.
     const stopObserving = observePrismaRequests(db, { before({ action, args }) {
         if (action !== 'queryRaw' || typeof args !== 'object' || args === null || !('query' in args)) return;
         const query = String(args.query);
-        if (query.includes('FROM "SessionShare" g') && query.includes('AS "accountStatus"')) accessReads.push(held);
+        if (query.includes('AS "accountStatus"') && query.includes(`'accessLevel'`)) accessReads.push(held);
     } });
     db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args: unknown[]) {
         const operation = args[0];

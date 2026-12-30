@@ -1,3 +1,7 @@
+import { readHappierTextHead } from './longText.js';
+
+const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
 /**
  * Where a one-line middle ellipsis keeps the end: a path's last segment, a name's disambiguating suffix
  * ("devbox · 3ad2"), otherwise the last two fifths. The web draws only a tail ellipsis, so a middle one is
@@ -36,8 +40,10 @@ function splitAtMiddle(value: string): Readonly<{ head: string; tail: string; he
   const suffix = value.lastIndexOf(' · ');
   if (suffix > 0 && suffix < value.length - 3) return { head: value.slice(0, suffix), tail: `\u00a0${value.slice(suffix + 1)}`, headStyle: HEAD, tailStyle: TAIL };
   if (value.length < 8) return null;
-  const cut = Math.ceil(value.length * 0.6);
-  return { head: value.slice(0, cut), tail: value.slice(cut), headStyle: HEAD, tailStyle: TAIL };
+  const split = Math.ceil(value.length * 0.6);
+  const boundary = /[^\x00-\x7f]|\r\n/u.test(value) ? graphemes?.segment(value).containing(split)?.index : split;
+  const head = boundary === undefined ? readHappierTextHead(value, split) : value.slice(0, boundary);
+  return head ? { head, tail: value.slice(head.length), headStyle: HEAD, tailStyle: TAIL } : null;
 }
 
 const HEAD = Object.freeze({ flexShrink: 1, minWidth: 0 } as const);

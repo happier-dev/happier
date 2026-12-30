@@ -1,4 +1,6 @@
 // App release QA runs this test with vitest.cloud-bot-copy.config.ts on a worker that can prepare and start the real daemon.
+import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -7,7 +9,10 @@ import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/acc
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineContentRootUpgradeSlotV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
-import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateReleaseV1AuthoringSchema, projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
+import { PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleShapeV1';
+import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
 import { BotTemplateInstantiateResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
@@ -24,10 +29,11 @@ import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx } from '../../../../../server/sources/app/encryption/accountContentKeyAdmission';
+import { auth } from '../../../../../server/sources/app/auth/auth';
 import { inTx } from '../../../../../server/sources/storage/inTx';
 import { db } from '../../../../../server/sources/storage/db';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { captureLazyActionAccountContext } from './actionAccountContext';
@@ -35,7 +41,7 @@ import { createDefaultActionExecutor } from './defaultActionExecutor';
 
 // The sole substituted provider is the external Agent. Home, daemon startup,
 // signed root ACK, template copy, Pending activation and transcript owners run.
-it('copies a Bot to the exact own Full Cloud installation after recovery-key replacement and its daemon ACK and auto-resumes one onboarding Pending', async () => {
+it('copies Spec drafter into a new managed folder and reopens its private content and starter Automation', async () => {
     const seed = 41;
     const recoverySecret = new Uint8Array(32).fill(seed);
     const rotatedSecret = new Uint8Array(32).fill(seed + 12);
@@ -117,7 +123,9 @@ it('copies a Bot to the exact own Full Cloud installation after recovery-key rep
     console.info('OWN_FULL_CLOUD_COPY exact own Full Cloud target observed', guest.machineId);
 
     if (!rotatedRoot) throw new Error('Rotated Account fixture did not initialize');
-    const credentials = { token: guest.home.token, rotatedContent: {
+    // The usual fixture readiness bearer has no Sign-in and cannot read recovery history.
+    const token = await auth.createToken(guest.home.accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+    const credentials = { token, rotatedContent: {
         contentRoot: encodeBase64(rotatedRoot), recoveryLocator: encodeBase64(recoveryLocator) } };
     const homes = await serveActionHomes({ homes: [{ key: 'cloud', serverUrl: guest.home.baseUrl,
         accountId: guest.home.accountId, serverIdentityId: guest.home.homeId, accountMode: 'e2ee', credentials,
@@ -133,21 +141,35 @@ it('copies a Bot to the exact own Full Cloud installation after recovery-key rep
     const account = await captureLazyActionAccountContext(serverId);
     onTestFinished(account.dispose);
     const artifactId = randomUUID();
-    const released = { v: 1, state: 'released', release: { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-        content: { v: 1, identity: { name: 'Cloud helper', description: 'First Cloud conversation' },
-            instructions: { markdown: 'Help carefully.' }, memoryRules: [], skills: [],
-            needs: { software: [], connectedAccounts: [], mcpServers: [] }, firstTask: conversation.firstInput } } } satisfies BotTemplateArtifactV1;
+    const release = BotTemplateReleaseV1AuthoringSchema.parse(JSON.parse(readFileSync(new URL(
+        '../../../../../../packages/plugins/bot-templates/resources/bots/spec-drafter.json', import.meta.url,
+    ), 'utf8')));
+    const released = { v: 1, state: 'released', release: { ...release,
+        content: { ...release.content, firstTask: conversation.firstInput,
+            startsAs: { ...release.content.startsAs, settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } },
+        },
+    } } satisfies BotTemplateArtifactV1;
     const source = await account.homeHubArtifactTransport.create({ artifactId,
         header: projectBotTemplateArtifactHeaderV1(released), body: JSON.stringify(released) });
     console.info('OWN_FULL_CLOUD_COPY released source created');
     const executor = createDefaultActionExecutor();
-    const result = await executor.execute('template.instantiate', {
+    const ordinaryMemory = await executor.execute('memory.remember', { scope: 'account', text: 'Keep a separate Account preference.' },
+        { surface: 'ui', authority: 'present_user', serverId });
+    expect(ordinaryMemory, JSON.stringify(ordinaryMemory)).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
+    const creationKey = randomUUID();
+    const copy = () => executor.execute('template.instantiate', {
         source: { kind: 'artifact', serverId, artifactId }, expectedVersion: '1.0.0', expectedRevision: source.revision,
-        creation: { creationKey: randomUUID(), executionTarget: { serverId, machineId: guest.machineId },
+        creation: { creationKey, executionTarget: { serverId, machineId: guest.machineId },
             directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: {
                 pluginId: conversation.manifest.id, localId: 'agent' } } },
         setup: { software: [], accounts: [], mcpServers: [] },
     }, { surface: 'ui', authority: 'present_user', serverId });
+    const readTriggers = (sessionId: string) => db.automationTrigger.findMany({
+        where: { automation: { accountId: guest.home.accountId, scopeSessionId: sessionId, deletedAt: null },
+            deletedAt: null },
+        select: { id: true, enabled: true, scheduleKind: true, scheduleExpr: true, nextRunAt: true },
+    });
+    const result = await copy();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     if (!result.ok) throw new Error('Template copy was refused');
     const birth = BotTemplateInstantiateResultV1Schema.parse(result.result);
@@ -161,6 +183,8 @@ it('copies a Bot to the exact own Full Cloud installation after recovery-key rep
         && request.path === `/v2/sessions/${birth.sessionId}/pending/template-onboarding`))
         .toMatchObject([{ body: { request: { targetMachineId: guest.machineId } } }]);
     console.info('OWN_FULL_CLOUD_COPY one onboarding Pending accepted', birth.sessionId);
+    const triggers = await readTriggers(birth.sessionId);
+    expect(triggers).toMatchObject([{ enabled: false, scheduleKind: 'cron', scheduleExpr: '0 9 * * 0', nextRunAt: null }]);
     const turn = await vi.waitFor(async () => {
         const turns = await db.sessionTurn.findMany({ where: { sessionId: birth.sessionId },
             select: { status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } });
@@ -208,10 +232,31 @@ it('copies a Bot to the exact own Full Cloud installation after recovery-key rep
         expect(reopened.session.id).toBe(birth.sessionId);
         const ownerMetadata = readSessionOwnerMetadataView(reopened.session);
         expect(ownerMetadata).not.toBeNull();
+        expect(isAbsolute(ownerMetadata?.path ?? '')).toBe(true);
         expect(resolveSessionMachineId(ownerMetadata)).toBe(guest.machineId);
         expect(ownerMetadata?.bot).toEqual({ kind: 'bot' });
         expect(ownerMetadata?.createdAsBot).toBe(true);
         expect(reopened.session.sessionTurns?.turns.map(turn => turn.status)).toEqual(['completed']);
+        const owner = reopened.session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
+        expect(owner?.work?.settings).toMatchObject({ coordinationHelperQuietReport: { afterMinutes: 3 } });
+        const memoryRef = owner?.work?.promptStack?.find(entry => entry.id === 'session.memory')?.ref;
+        const skillId = owner?.work?.templateInstance?.skillIds['spec-drafter'];
+        if (!memoryRef || !skillId) throw new Error('The copied Bot did not retain its Memory and Skill references');
+        expect(readSessionCapabilitySelectionFromMetadataV1(owner?.runtime).skills.forceIncludeSkillIds).toEqual([skillId]);
+        const [memory, skill] = await Promise.all([
+            reopenedAccount.readArtifactContent(memoryRef.artifactId), reopenedAccount.readArtifactContent(skillId),
+        ]);
+        expect(memory).toMatchObject({ storageMode: 'e2ee' });
+        expect(skill).toMatchObject({ storageMode: 'e2ee' });
+        if (typeof memory?.body !== 'string' || typeof skill?.body !== 'string') throw new Error('Copied content was unavailable');
+        const remembered = MemoryDocBodyV1Schema.parse(JSON.parse(memory.body));
+        expect([...remembered.index, ...remembered.topics.flatMap(topic => topic.facts)].map(fact => fact.text))
+            .toEqual(release.content.memoryRules.map(rule => rule.text));
+        expect(PromptBundleBodyV1Schema.parse(JSON.parse(skill.body)).entries).toEqual(release.content.startsAs.skills[0]?.entries);
+        const repeated = await copy();
+        expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true,
+            result: { type: 'success', disposition: 'rejoined', sessionId: birth.sessionId } });
+        expect(await readTriggers(birth.sessionId)).toEqual(triggers);
     } finally { reopenedAccount.dispose(); }
     expect(await db.session.count({ where: { accountId: guest.home.accountId } })).toBe(1);
     console.info('OWN_FULL_CLOUD_COPY completed', JSON.stringify({ sessionId: birth.sessionId,

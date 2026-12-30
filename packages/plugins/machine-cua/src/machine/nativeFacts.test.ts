@@ -229,11 +229,11 @@ describe('Cua native read facts', () => {
     it('keeps malformed or failed native reads unknown and honors cancellation without exposing native errors', async () => {
         const malformed = harness({ ...doctor, host: { ...doctor.host, os: 'cloud' } }, {});
         expect(await malformed.facts.check()).toEqual({ available: false, code: 'native_facts_unknown' });
-        expect(await malformed.facts.options()).toEqual({ dimensions: { size: [], image: [], location: [], network: [], duration: [] } });
+        expect(await malformed.facts.options()).toEqual({ code: 'provider_unavailable', dimensions: { size: [], image: [], location: [], network: [], duration: [] } });
         const failed = harness();
         failed.run.mockRejectedValue(new Error('http://private?token=private'));
         expect(await failed.facts.check()).toEqual({ available: false, code: 'native_facts_unknown' });
-        expect(await failed.facts.options()).toEqual({ dimensions: { size: [], image: [], location: [], network: [], duration: [] } });
+        expect(await failed.facts.options()).toEqual({ code: 'provider_unavailable', dimensions: { size: [], image: [], location: [], network: [], duration: [] } });
         const canceled = harness();
         await expect(canceled.facts.options(AbortSignal.abort())).rejects.toThrow();
         expect(canceled.argv).toHaveLength(0);

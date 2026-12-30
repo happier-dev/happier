@@ -86,11 +86,12 @@ describe('runCliAccountServiceHomeEntry', () => {
 
   it('returns key_required without attempting authentication when the selected key method has no key', async () => {
     const ports = createPorts();
+    const service = { endpoint: 'https://accounts.example', expectedServerIdentityId: 'account-service-1' };
 
     await expect(runCliAccountServiceHomeEntry({
-      service: { endpoint: 'https://accounts.example' },
+      service,
       method: { kind: 'key' },
-    }, ports)).resolves.toEqual({ kind: 'key_required' });
+    }, ports)).resolves.toEqual({ kind: 'key_required', service });
 
     expect(ports.authenticateExactMethod).not.toHaveBeenCalled();
     expect(ports.runDirectoryJourney).not.toHaveBeenCalled();
@@ -290,7 +291,20 @@ describe('runCliAccountServiceHomeEntry', () => {
     expect(continuationPorts.authenticateExactMethod).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['home_unavailable', 'cancelled', 'timed_out', 'identity_mismatch', 'failed'] as const)(
+  it('ends the entry when the person declines the post-focus continuation', async () => {
+    const ports = createPorts({
+      continueMachineAndService: vi.fn(async () => ({ kind: 'cancelled' as const })),
+    });
+
+    await expect(runCliAccountServiceHomeEntry({
+      service: { endpoint: 'https://accounts.example' },
+      method: { kind: 'key' },
+      key: new Uint8Array(32),
+    }, ports)).resolves.toEqual({ kind: 'cancelled' });
+    expect(ports.openSelectedHome).toHaveBeenCalledOnce();
+  });
+
+  it.each(['home_unavailable', 'timed_out', 'identity_mismatch', 'failed'] as const)(
     'maps post-focus %s continuation to a committed enter failure',
     async (kind) => {
       const ports = createPorts({

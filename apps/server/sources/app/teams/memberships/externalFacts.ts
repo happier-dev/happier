@@ -6,7 +6,7 @@ import { endTeamPlanForMemberInTx, endTeamPlanForMembersInTx } from "@/app/plans
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isSeatedTeamRole } from "./effectiveMembership";
-import { hasActiveTeamPlan } from "./teamGrowth";
+import { assertTeamCanReactivateMemberInTx, hasActiveTeamPlan } from "./teamGrowth";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireTeamMutationAccountAdmissionInTx, hasAdmittedTeamSessionAccessScopeInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
@@ -152,7 +152,7 @@ export async function applyExternalTeamMembershipInTx(
     }
     const team = await tx.team.findUnique({
         where: { id: input.teamId },
-        select: { defaultSessionHistoryAccess: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true },
+        select: { defaultSessionHistoryAccess: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true, planSubscriptionId: true },
     });
     if (!team) return { status: "source_not_found" };
 
@@ -306,20 +306,26 @@ export async function applyExternalTeamMembershipInTx(
             // all not the retained history horizon.
             return { status: "unchanged", teamMembershipId: existing.id, accountId: input.accountId };
         }
-        if (desiredStatus === TeamMembershipStatus.active && isSeatedTeamRole(existing.role)
-            && hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx))) {
-            const queued = await queueTeamSeatRequestInTx(tx, {
-                teamId: input.teamId, accountId: input.accountId, requestedRole: existing.role,
-                historyAccess: sessionHistoryAccessOf(existing.sessionAccessStartsAt),
-                autoApproveSeats: team.autoApproveSeats,
-                context: input.source.kind === "directory_source"
-                    ? { provisionedIdentityId: identity!.id }
-                    : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
-                publishChange: input.publishChange,
+        if (desiredStatus === TeamMembershipStatus.active) {
+            const now = await readTransactionDatabaseTime(tx);
+            if (isSeatedTeamRole(existing.role) && hasActiveTeamPlan(team, now)) {
+                const queued = await queueTeamSeatRequestInTx(tx, {
+                    teamId: input.teamId, accountId: input.accountId, requestedRole: existing.role,
+                    historyAccess: sessionHistoryAccessOf(existing.sessionAccessStartsAt),
+                    team,
+                    context: input.source.kind === "directory_source"
+                        ? { provisionedIdentityId: identity!.id }
+                        : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
+                    publishChange: input.publishChange,
+                });
+                return queued.ok
+                    ? { status: "seat_pending", requestId: queued.requestId, accountId: input.accountId }
+                    : { status: "admission_refused", refusal: queued };
+            }
+            const refusal = await assertTeamCanReactivateMemberInTx(tx, {
+                teamId: input.teamId, now, role: existing.role, teamPlan: team,
             });
-            return queued.ok
-                ? { status: "seat_pending", requestId: queued.requestId, accountId: input.accountId }
-                : { status: "admission_refused", refusal: queued };
+            if (refusal) return { status: "admission_refused", refusal };
         }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,
@@ -699,7 +705,8 @@ export async function applyExternalGroupContributionsBatchInTx(
     for (const [directorySourceId, bucket] of dirChecksBySource) {
         const extGroupIds = [...bucket.externalGroupIds];
         const accIds = [...bucket.accountIds];
-        for (const extGroupChunk of portableQueryChunks({ values: extGroupIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        // Leave half the portable bind budget for the Account filter.
+        for (const extGroupChunk of portableQueryChunks({ values: extGroupIds, bindingsPerValue: 2, fixedBindings: 16 })) {
             for (const accChunk of portableQueryChunks({ values: accIds, bindingsPerValue: 1, fixedBindings: extGroupChunk.length + 16 })) {
                 const rows = await tx.teamDirectoryGroupMember.findMany({
                     where: {

@@ -17,8 +17,9 @@ import {
 /**
  * iOS grants exactly one system notification prompt per install. Once it is spent — or declined —
  * the only recovery is a trip through system settings. Spending it from a background sync task
- * gives the user no context for the decision, so the ask is framed in-app first and the OS prompt
- * is only reached after the user opts in here.
+ * gives the user no context for the decision, so Happier explains first when it starts the ask by
+ * itself (`automatic`). A person's own switch or button (`user_action`) already is that yes and goes
+ * straight to the OS prompt.
  */
 export type PushPermissionPrimingTrigger = 'automatic' | 'user_action';
 
@@ -70,8 +71,7 @@ export type RunPushPermissionPrimingOptions = Readonly<{
 }>;
 
 /**
- * Resolve the account/OS state, then ask for permission with in-app framing when that is the
- * useful next step. Never throws: every boundary it touches returns a typed outcome.
+ * Resolve the account/OS state, then ask for permission when that is the useful next step. Never throws: every boundary it touches returns a typed outcome.
  */
 export async function runPushNotificationPermissionPriming(
     opts: RunPushPermissionPrimingOptions,
@@ -114,25 +114,27 @@ export async function runPushNotificationPermissionPriming(
         return { decision, granted: false };
     }
 
-    const accepted = await Modal.confirm(
-        t('settingsNotifications.pushPriming.title'),
-        t('settingsNotifications.pushPriming.body'),
-        {
-            cancelText: t('settingsNotifications.pushPriming.decline'),
-            confirmText: t('settingsNotifications.pushPriming.accept'),
-        },
-    );
-
-    if (!accepted) {
-        recordDeclinedPushPermissionPriming();
-        return { decision, granted: false };
+    if (opts.trigger === 'automatic') {
+        const accepted = await Modal.confirm(
+            t('settingsNotifications.pushPriming.title'),
+            t('settingsNotifications.pushPriming.body'),
+            {
+                cancelText: t('settingsNotifications.pushPriming.decline'),
+                confirmText: t('settingsNotifications.pushPriming.accept'),
+            },
+        );
+        if (!accepted) {
+            recordDeclinedPushPermissionPriming();
+            return { decision, granted: false };
+        }
     }
 
-    // The user opted in here, so a previous decline no longer suppresses the automatic path.
+    // The person opted in, so a previous decline no longer suppresses the automatic path.
     clearDeclinedPushPermissionPriming();
 
     const requested = await requestPushPermission();
-    const granted = requested.ok && requested.permission.granted;
+    if (!requested.ok) return { decision: 'skip_runtime_unavailable', granted: false };
+    const { granted } = requested.permission;
     if (granted) {
         await opts.onGranted?.();
     }

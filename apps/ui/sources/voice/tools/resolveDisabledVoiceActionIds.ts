@@ -1,8 +1,9 @@
-import { findVoiceExecutionActionSpec, listVoiceActionBlockSpecs, listVoiceToolActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { findVoiceExecutionActionSpec, listVoiceActionBlockSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getVoiceActionToolName } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import type { Settings } from '@/sync/domains/settings/settings';
-import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
+import { isCurrentUiContextPrivacyAction, isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 
@@ -33,13 +34,13 @@ export function readVoiceActionAvailability(
 
   const privacy = readVoicePrivacySettings(settings);
   return actionId => !(privacy.currentUiContextMode === 'off'
-    && (isCurrentUiContextActionId(actionId) || findVoiceExecutionActionSpec(actionId)?.bindings?.voiceActionById === 'current_ui'))
+    && isCurrentUiContextPrivacyAction(actionId, findVoiceExecutionActionSpec(actionId)))
     && (privacy.shareDeviceInventory || !isInventoryPrivacyAction(actionId));
 }
 
 export function resolveEnabledVoiceToolActionSpecsFromState(state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>): readonly ActionSpec[] {
   const isAvailable = readVoiceActionAvailability(state);
-  return listVoiceToolActionSpecs().filter(spec => isAvailable(spec.id));
+  return listVoiceActionBlockSpecs().filter(spec => getVoiceActionToolName(spec) && isAvailable(spec.id));
 }
 
 export function resolveDisabledVoiceActionIdsFromState(state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>): readonly ActionId[] {

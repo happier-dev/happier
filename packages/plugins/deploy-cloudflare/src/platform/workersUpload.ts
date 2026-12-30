@@ -6,7 +6,7 @@ import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetR
   type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
-import { request, requestWorkerAssets } from './deploymentHttp.js';
+import { request, requestWorkerAssets, uploadStagingReply } from './deploymentHttp.js';
 import { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION } from './cloudflareToolchain.js';
 import { prepareWorkerBuild } from './workersBuild.js';
 import { observeUploadedWorker, uploadedWorkerReference, workersAddressAccessId } from './workers.js';
@@ -67,15 +67,13 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
   }
   if (prepared.assets) {
     const manifest = Object.fromEntries(prepared.assets.files.map(asset => [asset.url, { hash: asset.hash, size: asset.size }]));
-    const session = await request(io, accountId, `/workers/scripts/${encodeURIComponent(scriptName)}/assets-upload-session`, 'send', ['write', 'POST'], { manifest });
-    if ('code' in session) throw withActionFailureDiagnostic(new PluginError({ code: session.code, retryable: session.retryable, details: { phase: session.phase },
-      failureCause: projectActionFailureCauseV1(session, `deployment.cloudflare.${session.phase}`) }),
-      { phase: `deployment.cloudflare.${session.phase}`, causeKind: 'native_failure', error: session });
+    const session = await uploadStagingReply(request(io, accountId,
+      `/workers/scripts/${encodeURIComponent(scriptName)}/assets-upload-session`, 'send', ['write', 'POST'], { manifest }));
     const value = session.value;
     const available = new Map(prepared.assets.files.map(asset => [asset.hash, asset]));
     if (!isObject(value) || typeof value.jwt !== 'string' || !value.jwt || !Array.isArray(value.buckets)
       || value.buckets.some(bucket => !Array.isArray(bucket) || bucket.some(hash => typeof hash !== 'string' || !available.has(hash)))) {
-      throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'send' } });
+      throw new PluginError({ code: 'provider_response_invalid', effectAttempted: false, details: { phase: 'send' } });
     }
     const uploadJwt = value.jwt;
     const seen = new Set<string>();
@@ -100,13 +98,10 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
       const form = new FormData();
       for (const [hash, blob] of entries) form.set(hash, blob, hash);
       const encoded = await encode(form);
-      const uploaded = await requestWorkerAssets(io, accountId, uploadJwt, encoded.body, encoded.contentType);
-      if ('code' in uploaded) throw withActionFailureDiagnostic(new PluginError({ code: uploaded.code, retryable: uploaded.retryable, details: { phase: uploaded.phase },
-        failureCause: projectActionFailureCauseV1(uploaded, `deployment.cloudflare.${uploaded.phase}`) }),
-        { phase: `deployment.cloudflare.${uploaded.phase}`, causeKind: 'native_failure', error: uploaded });
+      const uploaded = await uploadStagingReply(requestWorkerAssets(io, accountId, uploadJwt, encoded.body, encoded.contentType));
       if (isObject(uploaded.value) && typeof uploaded.value.jwt === 'string' && uploaded.value.jwt) completionJwt = uploaded.value.jwt;
     }, { signal: context.signal });
-    if (!completionJwt) throw new PluginError({ code: 'outcome_unknown', details: { phase: 'send' } });
+    if (!completionJwt) throw new PluginError({ code: 'provider_response_invalid', effectAttempted: false, details: { phase: 'send' } });
     // Wrangler's asset helper also carries build compatibility settings. The
     // upload API owns those at the top level; Preview carries rule files as modules.
     const config = { ...prepared.assets.config };

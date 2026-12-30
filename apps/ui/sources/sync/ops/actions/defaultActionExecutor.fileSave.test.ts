@@ -11,6 +11,7 @@ import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/d
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { createSessionToolOutputBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 
 const native = vi.hoisted(() => ({
   fileSystem: null as ReturnType<typeof createExpoFileSystemFileMock> | null,
@@ -54,7 +55,7 @@ describe('file exports through answering-client Action composition', () => {
       return { canceled: false };
     });
     expect(await exportMachineServiceLogIndex({ index, fileName: 'worker.log',
-      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toBe('saved');
+      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toMatchObject({ status: 'saved' });
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
     const request = UiActionDispatchRequestV1Schema.parse({ v: 1, actionId: 'files.save',
       input: { fileName: 'agent.log', source: { kind: 'text', text } },
@@ -73,7 +74,7 @@ describe('file exports through answering-client Action composition', () => {
     homes.answer(serverId, `GET /v2/sessions/${sessionId}`, {
       body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, encryptionMode: 'plain', currentStorageState: 'hosted' })),
     });
-    const messagesPath = buildSessionMessagesPath({ sessionId, scope: 'all', messageSeq: 2 });
+    const messagesPath = buildSessionMessagesPath({ sessionId, scope: 'all', messageSeq: 2, includeToolOutput: true });
     const message = (seq: number, text: string) => ({
       id: `message-${seq}`, seq, localId: null, sidechainId: null, createdAt: seq, updatedAt: seq,
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
@@ -96,6 +97,95 @@ describe('file exports through answering-client Action composition', () => {
     expect(saved).toMatchObject([{ seq: 2, text: 'keep this' }]);
   });
 
+  it('saves detached stdout and stderr from two history requests and marks unavailable output', async () => {
+    const accountId = 'export-owner';
+    const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-tools.test',
+      accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const sessionId = 'tool-session';
+    const detailPath = `/v2/sessions/${sessionId}`;
+    homes.answer(serverId, `GET ${detailPath}`, {
+      body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, encryptionMode: 'plain', currentStorageState: 'hosted' })),
+    });
+    const row = (seq: number, data: object, sidechainId: string | null, meta?: object) => ({
+      id: `row-${seq}`, seq, localId: `local-${seq}`, sidechainId, createdAt: seq, updatedAt: seq,
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data }, meta } },
+    });
+    const tool = (seq: number, callId: string, sidechainId: string | null = null) => {
+      const part = { t: 'plain', v: { v: 1, fields: { stdout: `${callId} stdout`, stderr: `${callId} stderr` }, textBlocks: [] } } as const;
+      const call = row(seq, { type: 'tool-call', id: callId, callId, name: 'terminal', input: { command: callId } }, sidechainId);
+      const shell = row(seq + 1, { type: 'tool-result', callId, output: { exitCode: 0 } }, sidechainId, {
+        happierToolOutputV1: createSessionToolOutputBindingV1(sessionId, `local-${seq + 1}`, part),
+      });
+      return { call, shell, part };
+    };
+    const first = tool(1, 'first');
+    const second = tool(3, 'second');
+    const last = tool(5, 'last');
+    const expired = tool(7, 'expired');
+    const unreadable = tool(9, 'unreadable');
+    const missing = tool(11, 'missing');
+    const hidden = tool(13, 'hidden', 'subagent');
+    const withPart = ({ shell, part }: ReturnType<typeof tool>) => ({
+      ...shell, toolOutputAvailability: { status: 'available' }, toolOutputPart: part,
+    });
+    const outputRow = { toolOutputAvailability: { status: 'available' } };
+    const pagePath = `/v1/sessions/${sessionId}/messages?scope=all&includeToolOutput=true`;
+    const olderPath = `${pagePath}&beforeSeq=4`;
+    homes.answer(serverId, `GET ${pagePath}`, { body: { hasMore: true, nextBeforeSeq: 4, messages: [
+      withPart(hidden), hidden.call,
+      missing.shell, missing.call,
+      { ...unreadable.shell, ...outputRow, toolOutputPart: first.part }, unreadable.call,
+      { ...expired.shell, toolOutputAvailability: { status: 'expired', days: 7 } }, expired.call,
+      withPart(last), last.call, withPart(second),
+    ] } });
+    homes.answer(serverId, `GET ${olderPath}`, { body: { hasMore: false, messages: [
+      second.call, withPart(first), first.call,
+    ] } });
+    setRuntimeFetch(createSessionReadBatchFetchBoundary(homes.request));
+    let saved: unknown;
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      saved = JSON.parse(new TextDecoder().decode(Uint8Array.from(native.fileSystem!.files.get(fileUri)!)));
+      return { canceled: false };
+    });
+    const result = await createDefaultActionExecutor().execute('session.export', { sessionId, format: 'json', includeSubagents: false },
+      { surface: 'ui', serverId, expectedAccountId: accountId });
+    expect(result).toMatchObject({ ok: true, result: { saved: true } });
+    expect(saved).toMatchObject([
+      ...['first', 'second', 'last'].map(id => ({
+        tool: { result: { exitCode: 0, stdout: `${id} stdout`, stderr: `${id} stderr` } },
+      })),
+      { tool: { result: { exitCode: 0 }, outputAvailability: { status: 'expired', days: 7 } } },
+      { tool: { result: { exitCode: 0 }, outputAvailability: { status: 'unreadable' } } },
+      { tool: { result: { exitCode: 0 }, outputAvailability: { status: 'unreadable' } } },
+    ]);
+    expect(homes.requests.filter(request => request.path.includes(`/v1/sessions/${sessionId}/messages`))
+      .map(request => request.path)).toEqual([pagePath, olderPath]);
+    expect(homes.requestsFor(detailPath)).toHaveLength(1);
+  });
+
+  it('marks detached output omitted in a local selection without reading the Home', async () => {
+    const accountId = 'local-export-owner';
+    const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://local-export-tools.test',
+      accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const sessionId = 'local-tool-session';
+    const executor = createDefaultActionExecutor({ loadedTranscriptSelection: { sessionId, messages: [{
+      kind: 'tool-call', id: 'tool', localId: null, createdAt: 1, children: [],
+      tool: { id: 'call', name: 'terminal', input: { command: 'sample' }, state: 'completed',
+        createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: { exitCode: 0 },
+        toolOutputMessageId: 'result', toolOutputAvailability: { status: 'available' } },
+    }] } });
+    let saved: unknown;
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      saved = JSON.parse(new TextDecoder().decode(Uint8Array.from(native.fileSystem!.files.get(fileUri)!)));
+      return { canceled: false };
+    });
+    const result = await executor.execute('session.export', { sessionId, seqs: [1], format: 'json' },
+      { surface: 'ui', serverId, expectedAccountId: accountId });
+    expect(result).toMatchObject({ ok: true, result: { saved: true } });
+    expect(saved).toMatchObject([{ tool: { result: { exitCode: 0 }, outputAvailability: { status: 'omitted' } } }]);
+    expect(homes.requests.filter(request => request.path.includes(`/sessions/${sessionId}`))).toEqual([]);
+  });
+
   it('saves exactly the sessions the export sheet names, an archived one included', async () => {
     const accountId = 'batch-owner';
     const serverId = await homes.addHome({ name: 'Batch', serverUrl: 'https://export-batch.test',
@@ -107,7 +197,7 @@ describe('file exports through answering-client Action composition', () => {
         body: createPlainSessionByIdResponseFixture(createSessionFixture({ id, encryptionMode: 'plain', currentStorageState: 'hosted',
           archivedAt: id === 'leaving-archived' ? 1 : null })),
       });
-      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: id, scope: 'all' })}`, {
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: id, scope: 'all', includeToolOutput: true })}`, {
         body: { messages: [{ id: `message-${id}`, seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
           content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `said in ${id}` } } } }], nextBeforeSeq: null, hasMore: false },
       });
@@ -147,7 +237,7 @@ describe('file exports through answering-client Action composition', () => {
     homes.answer(serverId, 'GET /v2/sessions/archived', listPage(archived));
     for (const session of [open, archived]) {
       homes.answer(serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
-      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: session.id, scope: 'all' })}`, {
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: session.id, scope: 'all', includeToolOutput: true })}`, {
         body: { messages: [{ id: `message-${session.id}`, seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
           content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `said in ${session.id}` } } } }], nextBeforeSeq: null, hasMore: false },
       });
@@ -177,7 +267,7 @@ describe('file exports through answering-client Action composition', () => {
     const index = buildLogIndexV1({ sourceKey: 'log', positionBasis: 'page',
       log: { logId: 'source', text: '***', startLine: 1, startByte: 0, complete: true, continuation: null } });
     expect(await exportMachineServiceLogIndex({ index, fileName: 'worker.log',
-      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toBe('failed');
+      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toMatchObject({ status: 'failed' });
     expect(native.handoff).not.toHaveBeenCalled();
     expect(native.fileSystem!.files.size).toBe(0);
   });

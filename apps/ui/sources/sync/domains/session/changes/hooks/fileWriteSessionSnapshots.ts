@@ -54,8 +54,16 @@ export function useFileWriteSessionRunningSnapshots(input: FileWriteSessionInput
     return useAdmittedFileWriteSnapshots(input, readAdmittedRunningCalls, buildRunningSnapshot);
 }
 
-function readAdmittedTranscript(state: StorageState, sessionId: string): SessionMessages | null {
-    return state.sessionMessages[sessionId] ?? null;
+function readAdmittedTranscript(state: StorageState, sessionId: string, previous: SessionMessages | null | undefined): SessionMessages | null {
+    const transcript = state.sessionMessages[sessionId] ?? null;
+    // Settlements use tool rows. A streamed text update preserves their structure.
+    if (previous && transcript && previous.isLoaded === transcript.isLoaded
+        && previous.messageIdsOldestFirst === transcript.messageIdsOldestFirst
+        && (previous.transcriptStructureVersion ?? previous.messagesVersion)
+            === (transcript.transcriptStructureVersion ?? transcript.messagesVersion)) {
+        return previous;
+    }
+    return transcript;
 }
 
 function buildTranscriptSnapshot(admission: FileWriteSessionAdmission, transcript: SessionMessages | null): FileWriteSessionSnapshot {

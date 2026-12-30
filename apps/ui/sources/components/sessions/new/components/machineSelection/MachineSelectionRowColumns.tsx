@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 
 import {
+  CompactMachineSizeColumnsContext,
   MACHINE_SUMMARY_SIZE_CELL_WIDTH,
   MachineSizeColumns,
   MachineSizeFact,
@@ -36,7 +37,8 @@ const DISK_ONLY: readonly MachineSummaryMetric[] = Object.freeze(['disk']);
 export function MachinePickerColumnCaptions(): React.ReactElement | null {
   // On a phone the header keeps its count and action beside the title, with no column names after them.
   const phone = useDeviceType() === 'phone';
-  if (phone) return null;
+  const compact = React.useContext(CompactMachineSizeColumnsContext);
+  if (phone || compact) return null;
   return (
     <MachineSummaryColumnCaptions
       metrics={MACHINE_PICKER_METRICS}
@@ -48,7 +50,7 @@ export function MachinePickerColumnCaptions(): React.ReactElement | null {
 /**
  * A machine row's columns. Online, it reads the live summary (demanded only while this row is near the open list's
  * viewport); not online, it shows the size the machine last published ("8 vCPU", its memory, "—" for the disk a
- * machine never publishes). A phone collapses them to one fact: what is free on the disk, or "8 vCPU · 32 GB".
+ * machine never publishes). A phone or a menu too narrow for them collapses them to one fact: what is free on the disk, or "8 vCPU · 32 GB".
  */
 export const MachineSelectionRowColumns = React.memo(
   function MachineSelectionRowColumns(
@@ -59,7 +61,9 @@ export const MachineSelectionRowColumns = React.memo(
       phone: boolean;
     }>,
   ) {
-    const { machineId, serverId, online, phone } = props;
+    const compact = React.useContext(CompactMachineSizeColumnsContext);
+    const { machineId, serverId, online } = props;
+    const phone = props.phone || compact;
     return online ? <OnlineMachineSelectionColumns {...{ machineId, serverId, phone }} />
       : <OfflineMachineSelectionColumns {...{ machineId, serverId, phone }} />;
   },

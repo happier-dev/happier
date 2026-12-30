@@ -180,6 +180,14 @@ object TermuxBridge {
     return result.toMap()
   }
 
+  fun writeDisplayBytes(surfaceId: String, bytes: ByteArray): Boolean {
+    requireTermuxMainThread()
+    val surface = surfaces[surfaceId] ?: return false
+    val accepted = surface.writeDisplayBytes(bytes)
+    if (accepted) invalidators[surfaceId]?.invoke()
+    return accepted
+  }
+
   fun sendInputBytes(surfaceId: String, base64Bytes: String): Map<String, Any?> {
     requireTermuxMainThread()
     unavailableDiagnostic()?.let { return rejectUnavailable(it).toMap() }

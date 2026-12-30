@@ -10,6 +10,9 @@ import type {
     ProviderAccountUsageAdoptionV1,
 } from '@/daemon/connectedServices/accountUsage/adoption';
 
+import { resolveProviderAccountUsageAuthoritativeSource } from '@/daemon/connectedServices/accountUsage/runtimeSource';
+import { projectProviderObservedAccountMetadata } from '@/daemon/connectedServices/sessionAuthSwitch/providerObservedAccountMetadata';
+
 import { canonicalizeAgentAccountUsageSnapshot, createNativeAgentAccountUsageService } from './nativeAgentAccountUsage';
 
 const {
@@ -194,35 +197,40 @@ describe('native Agent account-usage host owner', () => {
         expect(source).not.toHaveProperty('credentialFingerprint');
     });
 
-    it('prefers the current hot-applied session binding over a stale launch selection hint', async () => {
+    it.each([true, false])('uses the group member recorded in the session (provider observation: %s)', async (observed) => {
+        const serviceId = 'happier.agent.claude/claude-subscription';
+        const metadata = {
+            path: '/workspace',
+            host: 'test-host',
+            homeDir: '/home/test',
+            happyHomeDir: '/home/test/.happier',
+            happyLibDir: '/home/test/.happier/lib',
+            happyToolsDir: '/home/test/.happier/tools',
+            connectedServices: {
+                v: 2,
+                bindingsByServiceId: {
+                    [serviceId]: {
+                        source: 'connected',
+                        selection: 'group',
+                        groupId: 'team',
+                        profileId: observed ? 'profile-at-launch' : 'profile-current',
+                    },
+                },
+            } satisfies ConnectedServiceBindingsV2,
+        };
         const service = createNativeAgentAccountUsageService({
             sessionId: 'session-1',
             session: {
-                getMetadataSnapshot: () => ({
-                    path: '/workspace',
-                    host: 'test-host',
-                    homeDir: '/home/test',
-                    happyHomeDir: '/home/test/.happier',
-                    happyLibDir: '/home/test/.happier/lib',
-                    happyToolsDir: '/home/test/.happier/tools',
-                    connectedServices: {
-                        v: 2,
-                        bindingsByServiceId: {
-                            'happier.agent.claude/claude-subscription': {
-                                source: 'connected',
-                                selection: 'group',
-                                groupId: 'team',
-                                profileId: 'profile-current',
-                            },
-                        },
-                    } satisfies ConnectedServiceBindingsV2,
-                }),
+                getMetadataSnapshot: () => observed ? {
+                    ...metadata,
+                    ...projectProviderObservedAccountMetadata(metadata, { serviceId, groupId: 'team', profileId: 'profile-current' }),
+                } : metadata,
             },
             signal: new AbortController().signal,
         });
 
-        const source = await service.resolveSourceContext({
-            serviceId: 'happier.agent.claude/claude-subscription',
+        const address = {
+            serviceId,
             env: {
                 HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
                     kind: 'group',
@@ -234,14 +242,17 @@ describe('native Agent account-usage host owner', () => {
                     policy: null,
                 }]),
             },
-        });
+        } as const;
 
-        expect(source).toEqual({
-            serviceId: 'happier.agent.claude/claude-subscription',
-            profileId: 'profile-current',
-            bindingKind: 'group_member',
-            groupId: 'team',
-        });
+        expect(await service.resolveSourceContext(address)).toMatchObject({ profileId: 'profile-current' });
+        notifySnapshot.mockResolvedValue({ ok: true, result: { status: 'recorded' } });
+        await expect(service.recordSnapshot({ sessionId: 'session-1', snapshot: createSnapshot(), source: address }))
+            .resolves.toEqual({ status: 'recorded' });
+        expect(notifySnapshot).toHaveBeenCalledOnce();
+        expect(resolveProviderAccountUsageAuthoritativeSource({
+            source: notifySnapshot.mock.calls[0]?.[0].source,
+            activeBindings: [{ serviceId, profileId: 'profile-current', groupId: 'team', groupGeneration: 7, credentialRevision: null }],
+        })).toEqual({ serviceId, profileId: 'profile-current', bindingKind: 'group_member', groupId: 'team', groupGeneration: 7 });
     });
 
     it('re-resolves source currentness from its semantic address for every record', async () => {

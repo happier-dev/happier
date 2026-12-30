@@ -1,4 +1,5 @@
-import { prepareIdentityLink, preflightIdentityLink } from "../accountIdentityLifecycle";
+import { prepareIdentityLink, preflightIdentityLink, withPreparedIdentityConnection } from "../accountIdentityLifecycle";
+import { resolveProviderSignInTokenStorage } from "../providerSignInTokenStorage";
 import { Context } from "@/context";
 import { encryptString } from "@/modules/encrypt";
 import { canBootstrapAccountAvatar, prepareAccountAvatarBootstrap } from "@/app/account/profile/accountAvatar";
@@ -62,27 +63,31 @@ export async function prepareGithubConnect(
         avatarBootstrap = null;
     }
 
-    const identityConnection = await prepareIdentityLink({
-        accountId: userId,
-        provider: "github",
-        providerUserId: githubUserId,
-        providerLogin: githubLoginUsername,
-        profile: {
-            id: githubProfile.id, login: githubProfile.login,
-            ...(githubProfile.name !== undefined ? { name: githubProfile.name } : {}),
-            ...(githubProfile.avatar_url !== undefined ? { avatar_url: githubProfile.avatar_url } : {}),
-            ...(typeof githubProfile.html_url === 'string' ? { html_url: githubProfile.html_url } : {}),
-            ...(typeof githubProfile.bio === 'string' ? { bio: githubProfile.bio } : {}),
-        },
-        token: shouldStoreGithubAccessToken({ env })
-            ? encryptString(['user', userId, 'github', 'token'], accessToken) : null,
-        presentation: { username: opts?.preferredUsername ?? githubLoginUsername, name: githubProfile.name },
-        ...(avatarBootstrap ? { avatarBootstrap } : {}),
-        usernamePolicyEnv: opts?.usernamePolicyEnv,
-        sameSubject: 'unchanged',
-        transferFromAccountId: opts?.transferFromAccountId,
-    });
-    return identityConnection;
+    try {
+        return await prepareIdentityLink({
+            accountId: userId,
+            provider: "github",
+            providerUserId: githubUserId,
+            providerLogin: githubLoginUsername,
+            profile: {
+                id: githubProfile.id, login: githubProfile.login,
+                ...(githubProfile.name !== undefined ? { name: githubProfile.name } : {}),
+                ...(githubProfile.avatar_url !== undefined ? { avatar_url: githubProfile.avatar_url } : {}),
+                ...(typeof githubProfile.html_url === 'string' ? { html_url: githubProfile.html_url } : {}),
+                ...(typeof githubProfile.bio === 'string' ? { bio: githubProfile.bio } : {}),
+            },
+            token: resolveProviderSignInTokenStorage() === "home" && shouldStoreGithubAccessToken({ env })
+                ? encryptString(['user', userId, 'github', 'token'], accessToken) : null,
+            presentation: { username: opts?.preferredUsername ?? githubLoginUsername, name: githubProfile.name },
+            ...(avatarBootstrap ? { avatarBootstrap } : {}),
+            usernamePolicyEnv: opts?.usernamePolicyEnv,
+            sameSubject: 'unchanged',
+            transferFromAccountId: opts?.transferFromAccountId,
+        });
+    } catch (error) {
+        await avatarBootstrap?.discardUncommitted();
+        throw error;
+    }
 }
 
 export async function githubConnect(
@@ -92,5 +97,5 @@ export async function githubConnect(
     opts?: { preferredUsername?: string | null; transferFromAccountId?: string; usernamePolicyEnv?: NodeJS.ProcessEnv },
 ): Promise<void> {
     const prepared = await prepareGithubConnect(ctx, githubProfile, accessToken, opts);
-    await inTx(prepared.connectInTx, { isolationLevel: "Serializable" /* Identity transfer and fill-if-empty Account presentation depend on the observed link and Account. */ });
+    await withPreparedIdentityConnection(prepared, () => inTx(prepared.connectInTx, { isolationLevel: "Serializable" /* Identity transfer and fill-if-empty Account presentation depend on the observed link and Account. */ }));
 }

@@ -24,6 +24,7 @@ const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testk
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { DiscussionParticipantsListResponseV1Schema } = await import('@happier-dev/protocol/discussions/participants');
 const { DiscussionInviteButton } = await import('@/components/discussions/DiscussionInviteSheet');
+const { useDraftDiscussionAgents } = await import('@/components/discussions/draftDiscussionAgents');
 const { DiscussionAgentsPanel } = await import('@/components/discussions/DiscussionParticipantsPopover');
 const { ListOptionPressable } = await import('@/components/ui/lists/listOptionSetPosition');
 const { createSessionListQuerySourceHarness } = await import('@/dev/testkit/harness/sessionListQuerySourceHarness');
@@ -203,17 +204,37 @@ describe('inline executable participant selection', () => {
     await screen.pressByTestIdAsync('contextual-start-add-agent');
     const { SessionServerStartDraftComposerBody } = await import('@/components/sessions/new/SessionServerStartDraftComposerBody');
     await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftComposerBody)).toHaveLength(1));
-    expect(screen.findByTestId('participant-recipe-save-as-preset')).not.toBeNull();
+    expect(screen.findByTestId('participant-recipe.keep')).not.toBeNull();
     expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
     expect(vi.mocked(Modal.show).mock.calls).toHaveLength(before);
     expect(resolved).not.toHaveBeenCalled();
     expect(boundary.http.requests.some(request => request.path.includes('/spawn') || request.path.includes('/participants/invite'))).toBe(false);
-    await screen.pressByTestIdAsync('participant-recipe-cancel');
+    await screen.pressByTestIdAsync('participant-recipe.cancel');
     expect(screen.findAllByType(SessionServerStartDraftComposerBody)).toHaveLength(0);
     expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
     expect(resolved).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('executable-participant-picker-back');
     await expect(result).resolves.toBeNull();
+    await screen.unmount();
+  });
+
+  it('takes an agent saved as a preset as that preset, on the place it was set up for', async () => {
+    const accountLifetime = await captureHome();
+    const serverId = accountLifetime.scope.serverId;
+    storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'run-host', active: false, activeAt: 0 })] } });
+    const screen = await renderScreen(<InlinePickerHost />);
+    let result!: ReturnType<typeof openParticipantPicker>;
+    await act(async () => { result = openParticipantPicker({ accountLifetime, multiple: false, signal: new AbortController().signal }); });
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    await screen.pressByTestIdAsync('contextual-start-add-agent');
+    const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
+    await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
+    const place = { executionTarget: { serverId, machineId: 'run-host' }, directory: { kind: 'path' as const, path: '/work' } };
+    const draft = SessionServerStartSpawnDraftV1Schema.parse({ ...place, profileId: 'saved-preset',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const preset = { presetId: 'saved-preset', presetName: 'Release checks' };
+    await act(async () => screen.findByType(SessionServerStartDraftRecipeEditor).props.onResolve(draft, preset));
+    await expect(result).resolves.toEqual({ kind: 'agent', choice: { kind: 'preset', ...preset }, placement: place });
     await screen.unmount();
   });
 
@@ -398,15 +419,16 @@ describe('inline executable participant selection', () => {
     const noEffect = async () => undefined;
     // Controlled management inputs are inert here: this test exercises highlight reads, never invitation.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
-      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: noEffect,
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable: noEffect,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
     const screen = await renderScreen(<DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
       discussionId="discussion" discussionTitle="Release review" roster={roster} management={management}
        />);
     await screen.pressByTestIdAsync('session-discussion-invite');
-    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-session-discussion-bot')).not.toBeNull());
-    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-session-unopened-bot')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:discussion-bot')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:unopened-bot')).not.toBeNull());
     // The share sheet's one list draws its agents as the shared picker's tiles, under its one search.
     const { SelectionListTile } = await import('@/components/ui/selectionList/SelectionListTile');
     await vi.waitFor(() => expect(screen.findAllByType(SelectionListTile).length).toBeGreaterThan(0));
@@ -414,10 +436,13 @@ describe('inline executable participant selection', () => {
       expect(screen.getTextContent()).toContain('Display discussion-bot');
       expect(screen.getTextContent()).toContain('Display unopened-bot');
     });
+    // The same saved choices and Add an agent as every other start.
+    expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull();
+    expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull();
     // Measure the additional authoritative read caused by highlighting one row.
     const reads = () => boundary.http.requests.filter(request => /^\/v2\/sessions\/(discussion-bot|unopened-bot)$/.test(request.path.split('?')[0]!));
     const displayReads = reads().length;
-    const row = screen.findAllByTestId('discussion-invite-session-discussion-bot').find(node => typeof node.props.onHoverIn === 'function');
+    const row = screen.findAllByTestId('second-opinion.reviewer:discussion-bot').find(node => typeof node.props.onHoverIn === 'function');
     if (!row) throw new Error('Expected the Discussion option hover boundary');
     await act(async () => row.props.onHoverIn());
     await vi.waitFor(() => expect(reads().slice(displayReads).map(request => request.path.split('?')[0]))
@@ -579,12 +604,16 @@ describe('inline executable participant selection', () => {
   it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
     const accountLifetime = await captureHome();
     boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
+    storage.setState({ machineListByServerId: { [accountLifetime.scope.serverId]: [createMachineFixture({ id: 'draft-host', active: true, activeAt: Date.now() })] } });
     let invited: readonly DiscussionInitialParticipantV1[] = [];
+    let newAgents: readonly unknown[] = [];
     function Host() {
       const [participants, setParticipants] = React.useState(invited);
       invited = participants;
+      const agents = useDraftDiscussionAgents(accountLifetime.scope, 'tiles');
+      newAgents = agents.agents.map(agent => agent.selection);
       return <DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
-        draft={{ participants, onChange: setParticipants, accounts: new Map() }} />;
+        draft={{ participants, onChange: setParticipants, accounts: new Map(), agents }} />;
     }
     const screen = await renderScreen(<Host />);
     await screen.pressByTestIdAsync('session-discussion-invite');
@@ -595,6 +624,13 @@ describe('inline executable participant selection', () => {
     await act(async () => peer()!.props.onPress());
     expect(invited).toEqual([{ kind: 'session', sessionId: 'draft-peer' }]);
     await vi.waitFor(() => expect(peer()!.props.accessibilityState?.checked).toBe(true));
+    // A saved Preset is chosen here too: remembered for after the create, and taken back by choosing it again.
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    expect(newAgents).toEqual([expect.objectContaining({ kind: 'agent', choice: expect.objectContaining({ kind: 'preset', presetId: 'builtin:work' }) })]);
+    expect(invited).toEqual([{ kind: 'session', sessionId: 'draft-peer' }]);
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    expect(newAgents).toEqual([]);
     await screen.unmount();
   });
 
@@ -608,7 +644,8 @@ describe('inline executable participant selection', () => {
     const inviteExecutable = vi.fn<DiscussionParticipantManagement['inviteExecutable']>(noEffect);
     // Only the invitation boundary is observed; the roster's other management inputs are inert here.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
-      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
     storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });
@@ -648,7 +685,8 @@ describe('inline executable participant selection', () => {
         sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 }] });
     const noEffect = async () => undefined;
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
-      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
     storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });

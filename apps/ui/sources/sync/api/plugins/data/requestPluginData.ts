@@ -1,4 +1,9 @@
+import { RequestPluginCollectionQueryV1Schema } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { SOCKET_RPC_EVENTS, SOCKET_RPC_REQUEST_ID_MAX_LENGTH } from '@happier-dev/protocol/rpc/socket';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
@@ -14,17 +19,66 @@ import type { RequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/req
 import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { hasResourceAccessLevelV1, ResourceCallerAccessV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { isMachineServicesHttpRequest } from './requestPluginDataActionIds';
+
 /** What one request sent, and what that computer changed of it. */
 export type RequestPluginDataExchange = { sent: readonly RequestPluginDataV1[]; changes: readonly RequestPluginChangesV1[] };
 type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>;
 type Person = Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
+type AnswerCollectionQuery = (operation: unknown, signal?: AbortSignal) => Promise<unknown>;
+
+const continuationEncoder = new TextEncoder();
+// Reserve the entire root-namespace EVENT wrapper and the Action cipher's
+// authenticated outer value on top of the machine reply budget.
+const collectionReplyBudget = MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES - continuationEncoder.encode(
+    `42${JSON.stringify([SOCKET_RPC_EVENTS.CONTINUATION, {
+        requestId: '\u0000'.repeat(SOCKET_RPC_REQUEST_ID_MAX_LENGTH), callId: '0'.repeat(32),
+        params: { ok: true, result: '' }, reply: true,
+    }])}${JSON.stringify({ direction: 'continuation', payload: null })}`,
+).byteLength;
+const collectionUnavailable = () => Object.assign(new Error('Collection query is unavailable'),
+    { code: 'requester_account_material_unavailable' });
+
+async function readCollectionPage<T>(initialLimit: number, read: (limit: number) => Promise<T>): Promise<T> {
+    let limit = initialLimit;
+    for (;;) {
+        const page = await read(limit);
+        if (continuationEncoder.encode(JSON.stringify(page)).byteLength <= collectionReplyBudget) return page;
+        if (limit === 1) throw collectionUnavailable();
+        limit = Math.floor(limit / 2);
+    }
+}
 type Names = Exclude<RequestPluginDataNamesV1, { result: unknown }>;
 type SentRow = NonNullable<RequestPluginDataV1['rows']>[number];
+type SavedSecretValues = ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>;
+
+/** Read the explicit Saved Secret selections from the built-in HTTP Action's header slots. */
+export function readHttpRequestHeaderRevisions(work: RequestPluginWorkV1 | null): ReadonlyMap<string, number | null> | null {
+    if (work?.kind !== 'actions' || !isMachineServicesHttpRequest(work.contribution)) return null;
+    const { headers } = readRecord(work.input);
+    if (!Array.isArray(headers) || !headers.length) return null;
+    const revisions = new Map<string, number | null>();
+    for (const header of headers) {
+        const { name, secret } = readRecord(header);
+        const selection = SharedSavedSecretReferenceSelectionV1Schema.safeParse(secret);
+        if (typeof name !== 'string' || name.length === 0 || !selection.success) return null;
+        const { ref, resourceRevision } = selection.data;
+        const previous = revisions.get(ref);
+        revisions.set(ref, previous === undefined || previous === resourceRevision ? resourceRevision : null);
+    }
+    return revisions;
+}
+
+function projectSentSecret(ref: string, values: SavedSecretValues): NonNullable<RequestPluginDataV1['secrets']>[number] {
+    const secret = values.get(ref);
+    return secret?.sendable ? { ref, value: secret.value } : { ref, refused: secret ? 'belongs_to_somebody_else' : 'unavailable' };
+}
 
 /** The plugins' own App-side Actions that name what this work reads in the person's Account (`requestDataFor`). */
 function listNamingActions(scope: ServerAccountScope, work: RequestPluginWorkV1, rows?: ProjectRequestRowsV1, machineId?: string): NamingAction[] {
@@ -82,27 +136,30 @@ async function readAskedAction({ accountLifetime: { scope } }: Person, work: Req
     return plugin.kind === 'available' ? plugin.manifest.contributes.actions.find(({ id }) => id === work.contribution.localId) : undefined;
 }
 
-/**
- * The Agent level that the person saved with their own database connection. That computer can't open it and asks; the App
- * reads it here. A level that can't be read is a failure, never "No approval", so the question stays the person's.
- */
-async function admitOwnDatabase(person: Person, { contribution, input }: Extract<RequestPluginWorkV1, { contribution: unknown }>, context: ActionExecutorContext) {
+/** Read the connection's saved Agent policy with the requester's Account before the Machine asks for its data. */
+async function admitDatabaseConnection(person: Person, { contribution, input }: Extract<RequestPluginWorkV1, { contribution: unknown }>, context: ActionExecutorContext) {
     const actionId = formatQualifiedPluginActionId(contribution);
     const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target).data;
-    if (!isDatabaseActionIdV1(actionId) || target?.kind !== 'connection' || target.ownerAccountId !== person.accountLifetime.scope.accountId) return undefined;
+    if (!isDatabaseActionIdV1(actionId) || target?.kind !== 'connection') return undefined;
+    const shared = target.ownerAccountId !== person.accountLifetime.scope.accountId;
     const [{ withMachineLocalDatabaseAgentLevelV1 }, { summarizeDatabaseAccessV1 }, { DATABASE_CONNECTION_COLLECTION_ID_V1 }] = await Promise.all([
         import('@happier-dev/protocol/deployments/deploymentApprovalScopeV1'), import('@happier-dev/databases/access'), import('@happier-dev/database-protocol/v1')]);
     const unread = async () => ({ ok: false as const, errorCode: 'database_target_unavailable', error: 'database_target_unavailable' });
-    return await withMachineLocalDatabaseAgentLevelV1(unread, async () => {
+    const admission = await withMachineLocalDatabaseAgentLevelV1(unread, async () => {
         try {
             const { rows } = await openAccountData(person, contribution.pluginId, context.signal);
-            const row = await (await rows(DATABASE_CONNECTION_COLLECTION_ID_V1, context.signal)).get(target.connectionId);
-            const agentAccess = DatabaseAgentLevelV1Schema.parse(row?.value.agentAccess);
-            return { agentAccess, access: summarizeDatabaseAccessV1({ person: { mayWrite: true, editingOff: false }, agentAccess, requester: 'agent' }) };
+            const collection = await rows(DATABASE_CONNECTION_COLLECTION_ID_V1, context.signal);
+            const row = await collection.get(target.connectionId, shared ? target.ownerAccountId : undefined);
+            if (!row || row.value.ownerAccountId !== target.ownerAccountId) return await unread();
+            const agentAccess = DatabaseAgentLevelV1Schema.parse(row.value.agentAccess);
+            const mayWrite = !('access' in row) || hasResourceAccessLevelV1(ResourceCallerAccessV1Schema.safeParse(row.access).data ?? null, 'edit');
+            return { agentAccess, access: summarizeDatabaseAccessV1({ person: { mayWrite, editingOff: false }, agentAccess, requester: 'agent' }) };
         } catch {
             return await unread();
         }
     })({ actionId, input, context, phase: 'prepare' });
+    // The executing Machine applies the approval preferences for a permitted shared connection.
+    return shared && !('ok' in admission) ? undefined : admission;
 }
 
 /** What the App reads or answers for this caller follows the Action's own rules and the person's Off and Ask, as on the computer. */
@@ -119,8 +176,10 @@ export async function readChoiceForCaller(person: Person, work: RequestPluginWor
     if (surface.data === 'ui' || caller.presentUserConfirmation) return 'allowed';
     const { readPersonsChoiceForCaller } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
     const context = { ...caller, surface: surface.data };
-    return await readPersonsChoiceForCaller(contribution, action, input, context,
-        action.approvalScope === 'environment' ? await admitOwnDatabase(person, work, context) : undefined);
+    const choice = await readPersonsChoiceForCaller(contribution, action, input, context,
+        action.approvalScope === 'environment' ? await admitDatabaseConnection(person, work, context) : undefined);
+    // Without a readable connection policy, the person's question stays.
+    return typeof choice !== 'string' && choice.errorCode === 'database_target_unavailable' ? 'ask' : choice;
 }
 
 /** The App's part answered for the computer: the person gets it only if it is what that Action promises. */
@@ -136,10 +195,19 @@ async function finishHere(person: Person, work: RequestPluginWorkV1, result: Jso
 
 /** For a computer without the person's encryption key: what its plugin work needs of their saved data, for this one request. */
 export async function readRequestPluginData(person: Person, work: RequestPluginWorkV1 | null,
-    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
+    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
         /** `sendable`: `maySendSavedSecretToComputerV1`. */
-        readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
+        confirmedHttpRequestHeaders?: ReadonlyMap<string, number | null>;
+        admitCollectionQuery?(answer: AnswerCollectionQuery): void;
+        nativeAccountData?: boolean;
+        readSavedSecrets(refs: readonly string[], revisions?: ReadonlyMap<string, number>): Promise<SavedSecretValues>;
     }>): Promise<RequestPluginDataV1[] | ActionExecuteResult> {
+    if (work?.kind === 'actions' && request.confirmedHttpRequestHeaders) {
+        const selected = request.confirmedHttpRequestHeaders;
+        const revisions = new Map([...selected].flatMap(([ref, revision]) => revision === null ? [] : [[ref, revision] as const]));
+        const values = await request.readSavedSecrets([...revisions.keys()], revisions);
+        return [{ pluginId: work.contribution.pluginId, kv: [], secrets: [...selected.keys()].map(ref => projectSentSecret(ref, values)) }];
+    }
     const naming = work ? listNamingActions(person.accountLifetime.scope, work, request.projectRows, request.computer.machineId) : [];
     if (!work || !naming.length) return [];
     // Their yes to an Ask is the choice. The computer still decides by its own rules whether the Action may run.
@@ -147,6 +215,7 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     if (choice === 'off') return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
     // That computer asks or refuses, without their data.
     if (choice === 'ask') return [];
+    if (typeof choice !== 'string') return choice;
     const [{ executeCapturedScopeContributedAction }, { createDefaultActionExecutor }] = await Promise.all([
         import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/sync/ops/actions/defaultActionExecutor')]);
     const context = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
@@ -158,7 +227,12 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     for (const { action, input } of naming) {
         const named = await executeCapturedScopeContributedAction({ action, input: { ...input, ...asked }, context, ...(request.signal ? { signal: request.signal } : {}) },
             { execute: Object.assign(host.execute, { prepare: host.prepare }), context }, person.accountLifetime);
-        if (!named.ok) return named;
+        if (!named.ok) {
+            // A declaration can be visible without an App executable. Plain requests
+            // already have their own storage at the computer and can proceed there.
+            if (request.nativeAccountData && named.errorCode === 'plugin_surface_client_action_unavailable') continue;
+            return named;
+        }
         const names = RequestPluginDataNamesV1Schema.parse(named.result);
         if ('result' in names) {
             const finished = await finishHere(person, work, names.result);
@@ -168,6 +242,33 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
         namesByPlugin.set(action.pluginId, [...namesByPlugin.get(action.pluginId) ?? [], names]);
     }
     try {
+        const queryCollections = new Map([...namesByPlugin].flatMap(([pluginId, names]) => {
+            const collections = [...new Set(names.flatMap(name => name.queries ?? []))];
+            return collections.length ? [[pluginId, collections] as const] : [];
+        }));
+        if (queryCollections.size) {
+            request.admitCollectionQuery?.(async (raw, signal) => {
+                const admitted = RequestPluginCollectionQueryV1Schema.safeParse(raw);
+                if (!admitted.success) throw collectionUnavailable();
+                const operation = admitted.data;
+                if (!queryCollections.get(operation.pluginId)?.includes(operation.collectionId)) {
+                    throw collectionUnavailable();
+                }
+                const account = await openAccountData(person, operation.pluginId, signal);
+                const collection = await account.collectionById(operation.collectionId, signal);
+                if (operation.kind === 'query') {
+                    const { query } = operation;
+                    return await readCollectionPage(query.limit, limit => collection.query({ ...query, limit }, { signal }));
+                }
+                const { query: { query, ...selection } } = operation;
+                return await readCollectionPage(query?.limit ?? selection.limit ?? PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1,
+                    limit => collection.sharing.sharedWithMe(
+                        query ? { ...selection, query: { ...query, limit } } : { ...selection, limit },
+                        { signal },
+                    ));
+            });
+        }
+        if (request.nativeAccountData) return [...queryCollections].map(([pluginId, queries]) => ({ pluginId, kv: [], queries }));
         return await Promise.all([...namesByPlugin].map(async ([pluginId, names]) => {
             const { kv, rows } = await openAccountData(person, pluginId, request.signal);
             const keys = new Set(names.flatMap(named => named.kv ?? []));
@@ -182,10 +283,8 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
                 })),
                 refs.length ? request.readSavedSecrets(refs) : null,
             ]);
-            return { pluginId, kv: entries, ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => {
-                const secret = secrets.get(ref);
-                return secret?.sendable ? { ref, value: secret.value } : { ref, refused: secret ? 'belongs_to_somebody_else' as const : 'unavailable' as const };
-            }) } : {}) };
+            const queries = queryCollections.get(pluginId);
+            return { pluginId, kv: entries, ...(queries ? { queries } : {}), ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => projectSentSecret(ref, secrets)) } : {}) };
         }));
     } catch (error) {
         if (request.signal?.aborted || !person.accountLifetime.isCurrent()) throw error;

@@ -60,6 +60,18 @@ describe('deriveSshTunnelKey', () => {
     expect(baseline).not.toContain('lease-secret');
   });
 
+  it('distinguishes the SSH-configured port from explicitly requesting port 22', async () => {
+    const { deriveSshTunnelKey } = await import('./deriveKey');
+    const withoutPort = {
+      ...baseRequest,
+      ssh: { ...baseRequest.ssh, port: undefined },
+    };
+    expect(deriveSshTunnelKey(withoutPort)).not.toBe(deriveSshTunnelKey({
+      ...baseRequest,
+      ssh: { ...baseRequest.ssh, port: 22 },
+    }));
+  });
+
   it('changes when the reusable tunnel identity changes', async () => {
     const mod = await loadModule();
     expect(mod?.deriveSshTunnelKey).toEqual(expect.any(Function));
@@ -67,6 +79,11 @@ describe('deriveSshTunnelKey', () => {
     const baseline = mod!.deriveSshTunnelKey(baseRequest);
 
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, remoteHostId: 'remote-host-2' })).not.toBe(baseline);
+    const unscoped = { ...baseRequest, remoteHostId: undefined };
+    expect(mod!.deriveSshTunnelKey({
+      ...unscoped,
+      ssh: { ...unscoped.ssh, identityFile: '/another/key' },
+    })).not.toBe(mod!.deriveSshTunnelKey(unscoped));
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, remoteHost: '10.0.0.5' })).not.toBe(baseline);
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, remotePort: 9999 })).not.toBe(baseline);
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, purpose: 'diagnostic' })).not.toBe(baseline);

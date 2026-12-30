@@ -1,10 +1,13 @@
 import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 
@@ -30,6 +33,14 @@ export function formatWorkflowIssueText(
 ): string {
     const segments = issue.path.split('/').filter((segment) => segment.length > 0);
     const last = segments.at(-1);
+    if (issue.code === 'target_unavailable' && draft !== undefined && segments.includes('input')) {
+        const blockId = resolveWorkflowIssueBlockId(draft, issue);
+        if (blockId !== null && findWorkflowBlock(draft, blockId)?.kind === 'action') {
+            return t('workflows.problem.preExecution.actionUnavailable');
+        }
+    }
+    // The whole list is refused only while it is empty: a workflow has at least one step.
+    if (issue.code === 'invalid_input' && segments.length === 1 && last === 'blocks') return t('workflows.editor.stepsRequired');
     if (issue.code === 'invalid_input' || issue.code === 'missing_required_input') {
         if (last === 'text' && segments.at(-2) === 'document') {
             const blockId = draft === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);
@@ -44,12 +55,14 @@ export function formatWorkflowIssueText(
         const field = workflowInput ?? (inputKey !== undefined && !/^\d+$/u.test(inputKey) ? inputKey
             : [...segments].reverse().find((segment) => !/^\d+$/u.test(segment) && !STRUCTURAL_SEGMENTS.has(segment)));
         if (field !== undefined) {
-            const label = formatWorkflowFieldLabel(field);
+            const label = formatWorkflowFieldLabel(field, inputKey === undefined ? undefined : readActionFieldTitle(draft, issue, field));
             return issue.code === 'missing_required_input'
                 ? t('workflows.issue.fieldMissing', { field: label })
                 : t('workflows.issue.fieldInvalid', { field: label });
         }
     }
+    const gone = draft !== undefined && issue.code === 'missing_reference' ? readGoneResultField(draft, issue.path) : null;
+    if (gone !== null) return t('workflows.issue.fieldGone', gone);
     if (draft !== undefined && (issue.code === 'invalid_reference_scope' || issue.code === 'missing_reference')) {
         const inputSlot = /\/input\/(0|[1-9]\d*)\/producer\/(?:blockId|scope)$/u.exec(issue.path)?.[1];
         const consumerId = inputSlot === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);
@@ -74,9 +87,35 @@ export function formatWorkflowIssueText(
     return t(`workflows.issue.${issue.code}`);
 }
 
+/** An Action's field as its own row names it, in the person's language. */
+function readActionFieldTitle(draft: WorkflowEditorDraft | undefined, issue: Parameters<typeof resolveWorkflowIssueBlockId>[1], field: string): string | undefined {
+    const blockId = draft === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);
+    const block = draft === undefined || blockId === null ? null : findWorkflowBlock(draft, blockId);
+    const title = block?.kind !== 'action' ? undefined
+        : findActionSpec(block.actionId)?.inputHints?.fields.find(({ path }) => path === field)?.title;
+    return title === undefined ? undefined : localizeBuiltinInputFieldTitle(title);
+}
+
+/** The field a value reads from a step that still exists but no longer returns it: the issue's path ends at that field. */
+function readGoneResultField(draft: WorkflowEditorDraft, path: string): Readonly<{ field: string; step: string }> | null {
+    const [, at, index] = /^(.*)\/path\/(\d+)$/u.exec(path) ?? [];
+    if (at === undefined || index === undefined) return null;
+    let value: unknown = draft;
+    for (const segment of at.split('/').slice(1)) {
+        value = Object(value)[segment.replace(/~1/gu, '/').replace(/~0/gu, '~')];
+    }
+    const reference = WorkflowValueReferenceSchema.safeParse(value);
+    if (!reference.success || reference.data.kind !== 'result') return null;
+    const source = findWorkflowBlock(draft, reference.data.producer.blockId);
+    const field = reference.data.path[Number(index)];
+    return source === null || field === undefined ? null
+        : { field: formatWorkflowFieldLabel(String(field)), step: workflowBlockCardName(source) };
+}
+
 /** Path segments that place a field rather than name it. */
 const STRUCTURAL_SEGMENTS: ReadonlySet<string> = new Set([
     'blocks', 'branches', 'body', 'then', 'otherwise', 'input', 'inputs', 'repetition', 'evaluator', 'execution',
+    'when', 'onlyWhen', 'stopWhen',
 ]);
 
 /**

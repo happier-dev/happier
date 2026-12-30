@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, pressTestInstance, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, pressTestInstance, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSkillsSurfaceHarness, createSkillsSurfaceItem as skill, createSkillsSurfaceLibrary as library } from '@/dev/testkit/harness/skillsSurfaceHarness';
+import { createSeededSkillsHome, createSkillsSurfaceHarness, createSkillsSurfaceItem as skill, createSkillsSurfaceLibrary as library } from '@/dev/testkit/harness/skillsSurfaceHarness';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 // Only the remote Machine transport is replaced; projection parsing, publication and reach stay real.
@@ -21,7 +21,7 @@ vi.mock('@/components/atmosphere/glyph/glyphAtlas.native', async () => ({
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 installDisconnectedServerSocketBoundary();
 const { SkillsHomepage } = await import('./SkillsHomepage');
-const { SkillsList } = await import('./SkillsRail');
+const { SkillsList, SkillsRail } = await import('./SkillsRail');
 const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
 const { applyPromptLibraryCatalogSnapshot, resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 const { loadDaemonMergedProjectionCacheEntry, clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
@@ -39,7 +39,7 @@ it.each(['wide', 'phone'] as const)('retains shared reach and every attention fi
         saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId, { kind: 'skill', machineId: 'nl2', observedAt: 5,
             result: SkillFoundListResultV1Schema.parse({ scannedAt: 5, roots: [], items: [{ name: 'masked', description: 'Machine copy',
                 path: '/skills/masked', digest: 'masked', agents: ['codex'], scope: 'user',
-                inLibrary: null, masksLibrary: true, happierInstalled: false, pluginOwned: null }] }) });
+                inLibrary: null, masksLibrary: true, happierInstalled: false, managedSkillId: null, pluginOwned: null }] }) });
         const retry = vi.fn();
         const state = library([
             skill('update', { upstream: { state: 'update_available' } }),
@@ -141,6 +141,26 @@ it('keeps the reach legend through refresh, names the offline Machine, and route
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it('retains the reach and saved skills with Retry when the library refresh fails', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-home-refresh-failure.test');
+    try {
+        const items = [skill('update', { upstream: { state: 'update_available' } })];
+        const retry = vi.fn();
+        const screen = await renderScreen(<SkillsHomepage library={library(items)} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull());
+
+        await screen.update(<SkillsHomepage library={library(items, { status: 'unavailable', errorCode: 'skill_content_unavailable', retry })} />);
+        expect(screen.findByTestId('skills.home.legend')).not.toBeNull();
+        expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull();
+        expect(screen.findByTestId('skills.home.error')).not.toBeNull();
+        await act(async () => screen.pressByTestId('skills.home.error-action'));
+        expect(retry).toHaveBeenCalledOnce();
+
+        await screen.update(<SkillsHomepage library={library(items)} />);
+        expect(screen.findByTestId('skills.home.error')).toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it('emphasises only the sentence counts, never digits inside a Machine name', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-home-emphasis.test');
     try {
@@ -197,12 +217,91 @@ it('offers first-run choice only while Account rules remain undecided and separa
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it('clears Compare when a rescan finds the adopted bytes in the library', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-home-adopted.test');
+    try {
+        await prepareWarmCacheEncryptionKey();
+        const scan = (scannedAt: number, inLibrary: string | null) => {
+            const result = SkillFoundListResultV1Schema.parse({ scannedAt, roots: [],
+                items: ['adopted', 'different'].map(name => ({ name, description: null, path: `/skills/${name}`,
+                    digest: name, agents: ['codex'], scope: 'user', masksLibrary: true,
+                    inLibrary: name === 'adopted' ? inLibrary : null, happierInstalled: false,
+                    managedSkillId: null, pluginOwned: null })) });
+            saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId,
+                { kind: 'skill', machineId: 'nl2', observedAt: scannedAt, result });
+        };
+        scan(5, null);
+        const screen = await renderScreen(<SkillsHomepage library={library([skill('adopted'), skill('different')])} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.home.needs.adopted')).not.toBeNull());
+
+        await act(async () => scan(6, 'adopted'));
+
+        expect(screen.findByTestId('skills.home.needs.adopted')).toBeNull();
+        expect(screen.findByTestId('skills.home.needs.different')).not.toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
+it.each(['refused', 'scan failed'] as const)('settles Found Add when %s', async scenario => {
+    const home = await createSkillsSurfaceHarness(`https://skills-home-add-${scenario.replace(' ', '-')}.test`);
+    const { createFoundSkillTransferFixture } = await import('@/dev/testkit/harness/promptMachineTransferBoundary');
+    const { createSkillInstallActionHarness } = await import('@/dev/testkit/harness/skillInstallActionHarness');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { Modal } = await import('@/modal');
+    const fixture = createFoundSkillTransferFixture({ name: 'review', path: '/skills/review', scope: 'user', agents: ['codex'], files: [{
+        path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from('---\nname: review\n---\nReview changes.').toString('base64'),
+    }] });
+    const owner = createSkillInstallActionHarness({ readFoundSkillBundle: async () => fixture.bundle });
+    const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const create = actionFrontDoor.createFrontDoorActionExecute;
+    const refusal = 'The Machine refused the skill read';
+    let refuse = scenario === 'refused';
+    const scan = vi.fn(async () => { throw new Error('Machine disconnected'); });
+    const spy = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+        const execute = create(...args);
+        return Object.assign((...invocation: Parameters<typeof execute>) => {
+            const [action, input] = invocation;
+            if (action === 'skills.found.list') return scan();
+            if (action !== 'skills.found.adopt' && action !== 'skills.rules.set') return execute(...invocation);
+            if (refuse) {
+                refuse = false;
+                return Promise.resolve({ ok: false as const, errorCode: 'forbidden', error: refusal });
+            }
+            return owner.execute(action, input);
+        }, { prepare: execute.prepare, confirmed: execute.confirmed });
+    });
+    try {
+        await prepareWarmCacheEncryptionKey();
+        saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId, {
+            kind: 'skill', machineId: 'nl2', observedAt: fixture.list.scannedAt, result: fixture.list,
+        });
+        const screen = await renderScreen(<SkillsHomepage library={library([skill('on')])} />);
+        const testId = 'skills.home.found.add.review';
+        const addButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === testId)!;
+        await vi.waitFor(() => expect(addButton()?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(testId);
+        if (scenario === 'refused') {
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), `forbidden: ${refusal}`));
+            expect(addButton().props.disabled).toBe(false);
+            expect(owner.artifacts.size).toBe(0);
+            expect(scan).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(testId);
+            await vi.waitFor(() => expect(owner.artifacts.size).toBe(1));
+            return;
+        }
+        await vi.waitFor(() => expect(scan).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(addButton().props.loading).toBe(false));
+        expect(screen.getTextContent()).toContain('In your library');
+        expect(addButton().props.disabled).toBe(true);
+        expect(owner.artifacts.size).toBe(1);
+    } finally { spy.mockRestore(); await standardCleanup(); await home.dispose(); }
+});
+
 it('shows a few addable skills found on the machines from the last known scan, without reading a machine, and anticipates them when the library is empty', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-home-found.test');
     try {
         const found = SkillFoundListResultV1Schema.parse({ scannedAt: 5, roots: [], items: ['grill-me', 'ui-polish', 'held', 'plugin', 'masked', 'extra']
             .map(name => ({ name, description: `${name} purpose`, path: `/skills/${name}`, digest: name, agents: ['codex'], scope: 'user',
-                inLibrary: name === 'held' ? 'library-held' : null, masksLibrary: name === 'masked', happierInstalled: false,
+                inLibrary: name === 'held' ? 'library-held' : null, masksLibrary: name === 'masked', happierInstalled: false, managedSkillId: null,
                 pluginOwned: name === 'plugin' ? { pluginName: 'review-kit' } : null })) });
         await prepareWarmCacheEncryptionKey();
         saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId, { kind: 'skill', machineId: 'nl2', observedAt: 5, result: found });
@@ -244,5 +343,28 @@ it('shows a few addable skills found on the machines from the last known scan, w
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ params: expect.objectContaining({ modeKey: 'write' }) }) }));
         expect(screen.getTextContent()).toContain('5 skills are already on your machines');
         expect(screen.findByTestId('skills.home.found.grill-me')).not.toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
+it('opens the full Skill library from All skills on a Machine', async () => {
+    const { MachineCapabilitiesSection } = await import('@/components/machines/page/MachineCapabilitiesSection');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const home = await createSeededSkillsHome('https://machine-all-skills.test', {
+        skills: ['alpha', 'beta', 'delta', 'epsilon', 'omega-off'].map(id => ({ id })),
+    });
+    try {
+        await publishMachineInventoryForTest(home.storage.getState().settingsScope!, [
+            createMachineFixture({ id: 'nl2', active: true, activeAt: Date.now() }),
+        ]);
+        const screen = await renderScreen(<MachineCapabilitiesSection machineId="nl2" machineName="Studio" />);
+        await vi.waitFor(() => expect(screen.findByTestId('machine-page-capabilities.skills.all')).not.toBeNull());
+        expect(screen.findByTestId('machine-page-capabilities.skills.row.omega-off')).toBeNull();
+        await screen.pressByTestIdAsync('machine-page-capabilities.skills.all');
+        expect(navigation.push).toHaveBeenLastCalledWith('/settings/skills');
+        await screen.update(<SkillsRail variant="page" />);
+        await vi.waitFor(() => {
+            const off = screen.findByTestId('skills.rail.group.off');
+            expect(off?.findAllByProps({ testID: 'skills.rail.row.omega-off' }).length ?? 0).toBeGreaterThan(0);
+        });
     } finally { await standardCleanup(); await home.dispose(); }
 });

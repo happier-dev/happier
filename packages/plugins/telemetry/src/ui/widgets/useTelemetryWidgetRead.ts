@@ -8,11 +8,12 @@
  */
 
 import * as React from 'react';
+import { translatedTelemetryComparisonReasons } from '../comparisonReasons.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import {
   usePluginHostApi,
-  usePluginResource,
+  useLivePluginResource,
   usePluginSurfaceActivity,
   usePluginTranslation,
   type PluginActionReference,
@@ -35,7 +36,7 @@ import type { regressionCompareResultSchema } from '../../regressionSchemas.js';
 
 import {
   TELEMETRY_PLUGIN_ID,
-  describeTelemetryEnvironment,
+  projectTelemetryEnvironment,
   type TelemetryWidgetEnvironmentV1,
 } from './telemetryWidgetModel.js';
 
@@ -146,6 +147,10 @@ function settleResult<T>(value: unknown): T {
   return value as T;
 }
 
+function telemetryFailureMessage(reason: string, translate: ReturnType<typeof usePluginTranslation>): string {
+  return translatedTelemetryComparisonReasons([reason], translate)[0]!;
+}
+
 function readFailure(error: unknown): TelemetryWidgetFailureV1 {
   return error instanceof TelemetryWidgetReadError
     ? error.failure
@@ -162,6 +167,7 @@ export function useTelemetryWidgetRead<T>(
     /** Everything else that changes what is read (the metric); a new value reads again. */
     readKey: string;
     read: (reader: TelemetryWidgetReader) => Promise<T>;
+    requiresMetrics?: boolean;
     enabled?: boolean;
   }>,
 ): Readonly<{
@@ -184,14 +190,19 @@ export function useTelemetryWidgetRead<T>(
   const serverId = input.environment?.serverId ?? null;
   const environmentId = input.environment?.environmentId ?? null;
   const surface = input.surface ?? null;
-  const { resource: captionResource, refresh: refreshCaption } = usePluginResource({
+  const { resource: captionResource, refresh: refreshCaption } = useLivePluginResource({
     hostRead: 'deployments.environments.list',
     input: { serverId: serverId ?? '', environmentIds: environmentId === null ? [] : [environmentId] },
   }, { enabled: active && serverId !== null && environmentId !== null });
   const captionBytes = captionResource.value?.bytes;
-  const caption = React.useMemo(() => captionBytes && environmentId !== null
-    ? describeTelemetryEnvironment(captionBytes, environmentId)
+  const environment = React.useMemo(() => captionBytes && environmentId !== null
+    ? projectTelemetryEnvironment(captionBytes, environmentId)
     : null, [captionBytes, environmentId]);
+  // When Metrics are off, the setting also clears the collector. Settle the existing Environment
+  // read first so that an absent collector doesn't mask an explicitly disabled setting.
+  const metricsDisabled = input.requiresMetrics === true && environment?.metricsEnabled === false;
+  const waitingForEnvironment = input.requiresMetrics === true && captionBytes === undefined && captionResource.error === undefined;
+  const canRead = enabled && !metricsDisabled && !waitingForEnvironment;
 
   // What is on screen belongs to one Environment and measure: a different one starts from loading,
   // while a re-read of the same one keeps the last answer until the new one lands.
@@ -199,7 +210,7 @@ export function useTelemetryWidgetRead<T>(
   const shownSubject = React.useRef(subject);
 
   React.useEffect(() => {
-    if (!active || !enabled || serverId === null || environmentId === null) return;
+    if (!active || !canRead || serverId === null || environmentId === null) return;
     if (shownSubject.current !== subject) {
       shownSubject.current = subject;
       setState({ kind: 'loading' });
@@ -217,7 +228,10 @@ export function useTelemetryWidgetRead<T>(
         if (error instanceof TelemetryWidgetReadError) throw error;
         const rejected = projectPluginActionRejectionV1(error, translateRef.current);
         if (rejected.status === 'error' || rejected.status === 'outcomeUnknown') {
-          throw new TelemetryWidgetReadError({ code: rejected.code, message: rejected.message });
+          const message = rejected.code === 'machine_unavailable'
+            ? telemetryFailureMessage('collector_unavailable', translateRef.current)
+            : rejected.message;
+          throw new TelemetryWidgetReadError({ code: rejected.code, message });
         }
         throw new TelemetryWidgetReadError({
           code: 'telemetry_read_cancelled',
@@ -234,11 +248,17 @@ export function useTelemetryWidgetRead<T>(
         );
         return page.items;
       },
-      metrics: (measure) =>
-        callAction<TelemetryMetricsReadResultV1>(
+      metrics: async (measure) => {
+        const read = await callAction<TelemetryMetricsReadResultV1>(
           METRICS_ACTION,
           { serverId, environmentId, ...window, measure } as unknown as JsonValue,
-        ),
+        );
+        const reason = read.result.cause?.reason;
+        if (reason === 'metrics_disabled') {
+          throw new TelemetryWidgetReadError({ code: reason, message: telemetryFailureMessage(reason, translateRef.current) });
+        }
+        return read;
+      },
       compare: async (serviceName, measure) => {
         try {
           const result = await callAction<ProtocolSchemaOutput<typeof regressionCompareResultSchema>>(
@@ -292,15 +312,15 @@ export function useTelemetryWidgetRead<T>(
     return () => controller.abort();
     // `read` is held in a ref: a new closure per render is not a new read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, enabled, hostApi, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
+  }, [active, canRead, hostApi, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
 
   const retry = React.useCallback(() => {
-    if (captionResource.error) void refreshCaption({ supersede: false });
-    if (enabled) setAttempt((value) => value + 1);
-  }, [captionResource.error, enabled, refreshCaption]);
-  return {
-    state: serverId === null ? { kind: 'unbound' } : state,
-    caption,
-    retry,
-  };
+    if (captionResource.error || metricsDisabled) void refreshCaption({ supersede: false });
+    if (canRead) setAttempt((value) => value + 1);
+  }, [captionResource.error, metricsDisabled, canRead, refreshCaption]);
+  const presentedState: TelemetryWidgetReadState<T> = serverId === null ? { kind: 'unbound' }
+    : metricsDisabled ? { kind: 'unavailable', failure: {
+      code: 'metrics_disabled', message: telemetryFailureMessage('metrics_disabled', translate),
+    } } : state;
+  return { state: presentedState, caption: environment?.caption ?? null, retry };
 }

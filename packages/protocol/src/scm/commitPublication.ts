@@ -6,6 +6,15 @@ import { ScmSelectedMutationPathSchema } from './selectedMutationPath.js';
 export const ScmCommitOidSchema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)));
 export const ScmCommitExpectedRefSchema = lazyZodSchema(() => z.nullable(ScmBranchSourceRefSchema.check(z.refine((value) => value.startsWith('refs/'), 'Expected ref must be a full symbolic Git ref'))));
 
+export const SCM_COMMIT_PATCH_MAX_COUNT = 256;
+export const SCM_COMMIT_PATCH_MAX_LENGTH = 200_000;
+
+export const ScmCommitPatchSchema = lazyZodSchema(() => z.strictObject({
+  path: ScmSelectedMutationPathSchema,
+  patch: z.string().check(z.minLength(1), z.maxLength(SCM_COMMIT_PATCH_MAX_LENGTH)),
+}));
+export type ScmCommitPatch = z.infer<typeof ScmCommitPatchSchema>;
+
 /** Null base is unborn; null ref is detached. A candidate alone is never publication evidence. */
 export const ScmCommitPublicationSchema = lazyZodSchema(() => z.strictObject({
   state: z.enum(['not_published', 'published', 'unknown']),

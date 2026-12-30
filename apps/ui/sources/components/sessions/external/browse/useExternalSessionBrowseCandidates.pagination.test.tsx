@@ -880,6 +880,66 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
         });
     });
 
+    it('reports incomplete coverage for a retained fast result omitted by a completed full search', async () => {
+        const preview = { remoteSessionId: 'preview', title: 'Target preview', updatedAtMs: 1 };
+        const confirmed = { remoteSessionId: 'confirmed', title: 'Target result', updatedAtMs: 2 };
+        candidatesListSpy
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor'), searchIncomplete: true })
+            .mockResolvedValueOnce(page([confirmed], null))
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor'), searchIncomplete: true })
+            .mockResolvedValueOnce(page([confirmed, preview], null));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        const hook = await renderHook(() => useExternalSessionBrowseCandidates({ ...params, searchTerm: 'target' }));
+
+        expect(hook.getCurrent().candidates.map(candidate => candidate.remoteSessionId)).toEqual(['confirmed', 'preview']);
+        expect(hook.getCurrent().searchAugmenting).toBe(false);
+        expect(hook.getCurrent().nextCursor).toBe(null);
+        expect(hook.getCurrent().searchIncomplete).toBe(true);
+
+        await act(async () => { await hook.getCurrent().reload(); });
+
+        expect(hook.getCurrent().candidates.map(candidate => candidate.remoteSessionId)).toEqual(['confirmed', 'preview']);
+        expect(hook.getCurrent().searchIncomplete).toBe(false);
+    });
+
+    it.each(['confirmation', 'removal'] as const)(
+        'keeps coverage incomplete across pagination until a retained fast result settles by %s',
+        async (settlement) => {
+            const preview = { remoteSessionId: 'preview', title: 'Target preview', updatedAtMs: 1 };
+            const firstFull = { remoteSessionId: 'first-full', title: 'Target first result', updatedAtMs: 2 };
+            const nextFull = { remoteSessionId: 'next-full', title: 'Target next result', updatedAtMs: 3 };
+            const confirmedPreview = { ...preview, title: 'Target confirmed preview', updatedAtMs: 4 };
+            candidatesListSpy
+                .mockResolvedValueOnce({ ...page([preview], 'fast-cursor'), searchIncomplete: true })
+                .mockResolvedValueOnce(page([firstFull], 'first-full-cursor'))
+                .mockResolvedValueOnce(page([nextFull], 'next-full-cursor'))
+                .mockResolvedValueOnce(page([confirmedPreview], null));
+            const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+            const hook = await renderHook(() => useExternalSessionBrowseCandidates({ ...params, searchTerm: 'target' }));
+            const candidateIds = () => hook.getCurrent().candidates.map(candidate => candidate.remoteSessionId);
+
+            expect(candidateIds()).toEqual(['first-full', 'preview']);
+            expect(hook.getCurrent().searchIncomplete).toBe(true);
+
+            await act(async () => { await hook.getCurrent().loadMore(); });
+            expect(candidateIds()).toEqual(['first-full', 'preview', 'next-full']);
+            expect(hook.getCurrent().nextCursor).toBe('next-full-cursor');
+            expect(hook.getCurrent().searchIncomplete).toBe(true);
+
+            if (settlement === 'confirmation') {
+                await act(async () => { await hook.getCurrent().loadMore(); });
+                expect(candidateIds()).toEqual(['first-full', 'preview', 'next-full']);
+                expect(hook.getCurrent().candidates[1]?.title).toBe(confirmedPreview.title);
+                expect(hook.getCurrent().nextCursor).toBe(null);
+            } else {
+                await act(async () => { hook.getCurrent().removeCandidate(preview.remoteSessionId); });
+                expect(candidateIds()).toEqual(['first-full', 'next-full']);
+                expect(hook.getCurrent().nextCursor).toBe('next-full-cursor');
+            }
+            expect(hook.getCurrent().searchIncomplete).toBe(false);
+        },
+    );
+
     it('rebuilds the listing when a full-search continuation expires', async () => {
         const preview = { remoteSessionId: 'preview', title: 'Preview', updatedAtMs: 1 };
         const recovered = { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 2 };

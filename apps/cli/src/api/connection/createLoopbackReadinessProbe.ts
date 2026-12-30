@@ -5,9 +5,10 @@ import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
-import { isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
+import { isAuthenticationStatus, isHomeHttpRefusal, isHomeRefusalBody } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -15,11 +16,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
-import { fetchHomeConnectionObservation, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
-
-function isHomeHttpRefusal(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
-}
+import { createHomeConnectionObservationFetch, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 /** A Home that is down for a moment or limits its requests can name when to come back. */
 function isHomeRetryLaterStatus(status: number | undefined): boolean {
@@ -95,11 +92,14 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   const probe = async (): Promise<ReadinessProbeResult> => {
     try {
       params.signal?.throwIfAborted();
+      const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true, { readMissingCertificateOnFirstConnection: true });
       const snapshot = await observeServerFeaturesSnapshot({
         serverUrl,
         projection: 'public',
         fetchImpl: fetchHomeConnectionObservation,
-        readHomeRefusal: true,
+        readHomeRefusal: 'with_missing_client_certificate',
+        // As long as an ordinary read waits: something can accept the connection and never answer.
+        timeoutMs: resolveConnectedServicesServerApiTimeoutMs(),
         signal: params.signal,
       });
       params.signal?.throwIfAborted();
@@ -146,7 +146,8 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         if (!observedIdentity) return savedHomeUnreachable();
         if (!expected.includes(observedIdentity)) {
           return isHeld ? savedHomeMismatch()
-            : { status: 'auth_failed', errorMessage: 'Home identity did not match the expected profile' };
+            : { status: 'auth_failed', reasonCode: HOME_IDENTITY_MISMATCH_FAILURE_CODE,
+              errorMessage: 'Home identity did not match the expected profile' };
         }
         answeringIdentityId = observedIdentity;
       }

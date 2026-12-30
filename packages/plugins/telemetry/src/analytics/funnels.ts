@@ -3,6 +3,7 @@ import { hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunn
 import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import type { AnalyticsFunnelDefinitionV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { AnalyticsStore } from './types.js';
+import type { VersionComparisonQuery } from './versionComparison.js';
 
 type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];
 type FunnelWrite = ProtocolSchemaInput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input>;
@@ -26,6 +27,18 @@ export function selectFunnel(funnels: readonly Funnel[], funnelId?: string): Fun
     return funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
 }
 
+export function readVersionAnalytics(store: Pick<AnalyticsStore, 'queryVersionComparison' | 'queryVersionBreakdown' | 'queryVersionWay'>,
+    input: VersionComparisonQuery, definition: AnalyticsFunnelDefinitionV1 | null) {
+    if (!input.detail) return store.queryVersionComparison(input);
+    if (input.detail.kind === 'breakdown') return store.queryVersionBreakdown({ ...input, ...input.detail });
+    const goal = input.goal.step?.event;
+    for (const { steps } of resolveDeploymentTelemetryFunnelsV1(definition)) {
+        const end = steps.findIndex(step => step.event === goal);
+        if (end !== -1) return store.queryVersionWay({ ...input, steps: steps.slice(0, end + 1) });
+    }
+    return Promise.resolve({ kind: 'way' as const, status: 'no-funnel' as const });
+}
+
 type MeasuredStep = Pick<Awaited<ReturnType<AnalyticsStore['queryFunnel']>>['steps'][number], 'actors' | 'conversionFromStart'>;
 
 export function funnelConversionRate(
@@ -39,6 +52,9 @@ export async function readAnalyticsFunnel(
     store: Pick<AnalyticsStore, 'queryFunnel'>,
     { comparisonBucketMs, ...input }: Parameters<AnalyticsStore['queryFunnel']>[0] & { comparisonBucketMs?: number },
 ) {
+    if (input.rollingWindowDays !== undefined) {
+        return store.queryFunnel({ ...input, bucketMs: input.bucketMs ?? comparisonBucketMs });
+    }
     if (comparisonBucketMs === undefined) return store.queryFunnel(input);
     const previousWindow = { ...input, since: input.since - (input.until - input.since), until: input.since };
     const [current, previous, trend, previousTrend] = await Promise.all([

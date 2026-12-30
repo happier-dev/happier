@@ -1,13 +1,16 @@
 import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui';
 import type { ReactElement, ReactNode } from 'react';
+import { View } from 'react-native';
 
 import { HappierSurface, type HappierFloatingRole } from '../presentation/layout/Surface.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import type { HappierMaterialRole } from '../presentation/layout/material.js';
+import { useOptionalHappierUiPalette } from '../environment/context.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { SURFACE_PADDING_BY_SIZE } from './surfacePadding.js';
 
-export type SurfaceTone = 'surface' | 'muted';
+/** `inset`: a borderless well sunk into the page, for the one answer the page waits for. */
+export type SurfaceTone = 'surface' | 'muted' | 'inset';
 export type SurfacePadding = 'none' | 'small' | 'medium' | 'large';
 
 export type SurfaceProps = Readonly<{
@@ -20,14 +23,19 @@ export type SurfaceProps = Readonly<{
   /** Read only by a `floating` material: `panel` takes the heavy coat of a dialog or large panel, `menu` (the default) a menu's hair. */
   floatingRole?: HappierFloatingRole;
   testID?: string;
+  /** Read out when it appears: `alert` at once, `status` when the person's own words are through. */
+  announce?: 'status' | 'alert';
+  /** Observe pointer or keyboard engagement with an announced notice. */
+  onNoticeInteraction?: Readonly<{ setFocused: (focused: boolean) => void; setHovered: (hovered: boolean) => void }>;
   onPress?: () => unknown;
   disabled?: boolean;
   /** Required for an actionable surface whose visible content is not its name. */
   accessibilityLabel?: string;
 }>;
 
-export type CardProps = SurfaceProps;
+export type CardProps = Omit<SurfaceProps, 'announce' | 'onNoticeInteraction'>;
 
+const ANNOUNCED_STYLE = { width: '100%', minWidth: 0 } as const;
 const boundedHeightStyle: HappierPortableStyle = { flexShrink: 1 };
 
 export function SurfaceChrome({
@@ -44,13 +52,15 @@ export function SurfaceChrome({
   boundedHeight = false,
 }: SurfaceProps & Readonly<{ boundedHeight?: boolean }>): ReactElement {
   const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme);
   const inset = SURFACE_PADDING_BY_SIZE[padding];
   const contentStyle: HappierPortableStyle = {
     width: '100%',
     minWidth: 0,
     borderRadius: theme.radii.panel,
-    backgroundColor: tone === 'muted' ? theme.colors.elevatedSurface : theme.colors.surface,
-    borderWidth: 1,
+    backgroundColor: tone === 'inset' ? palette?.segmentTrack ?? theme.colors.elevatedSurface
+      : tone === 'muted' ? theme.colors.elevatedSurface : theme.colors.surface,
+    borderWidth: tone === 'inset' ? 0 : 1,
     borderColor: theme.colors.border,
     paddingHorizontal: inset.horizontal,
     paddingVertical: inset.vertical,
@@ -77,8 +87,21 @@ export function SurfaceChrome({
 }
 
 /** A semantic content surface with no implicit interior spacing. */
-export function Surface(props: SurfaceProps): ReactElement {
-  return <SurfaceChrome {...props} />;
+export function Surface({ announce, onNoticeInteraction, ...props }: SurfaceProps): ReactElement {
+  const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme);
+  // An announced floating surface is a notice over the page: it casts the shadow the host's own notices cast.
+  const lift = announce !== undefined && props.materialRole === 'floating' && palette?.noticeLift
+    ? { borderRadius: theme.radii.panel, ...palette.noticeLift } : undefined;
+  const surface = <SurfaceChrome {...props} />;
+  const interaction = onNoticeInteraction === undefined ? undefined : {
+    onMouseEnter: () => onNoticeInteraction.setHovered(true),
+    onMouseLeave: () => onNoticeInteraction.setHovered(false),
+    onFocus: () => onNoticeInteraction.setFocused(true),
+    onBlur: () => onNoticeInteraction.setFocused(false),
+  };
+  return announce === undefined ? surface
+    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={lift ? [ANNOUNCED_STYLE, lift] : ANNOUNCED_STYLE} {...interaction}>{surface}</View>;
 }
 
 /** An in-flow card surface with the standard inset. */

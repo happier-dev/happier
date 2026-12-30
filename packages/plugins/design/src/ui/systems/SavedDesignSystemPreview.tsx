@@ -17,7 +17,7 @@ export function DesignSystemsSurface({ phone, children }: Readonly<{ phone: bool
 }
 
 export function SavedDesignSystemPreview({ document, ...props }: Readonly<
-    Pick<DesignSoulPreviewProps, 'title' | 'executeAction' | 'presentFailure' | 'signal' | 'phone' | 'initialMode' | 'initialTab' | 'mainPage' | 'notice' | 'onBack' | 'onShare' | 'onDuplicate'> & {
+    Pick<DesignSoulPreviewProps, 'title' | 'executeAction' | 'presentFailure' | 'signal' | 'phone' | 'initialMode' | 'initialTab' | 'mainPage' | 'notice' | 'onBack' | 'onShare' | 'onDuplicate' | 'onComment'> & {
         document: ComponentProps<typeof DesignSystemLibrary>['document'];
     }
 >) {

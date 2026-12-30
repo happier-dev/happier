@@ -6,12 +6,12 @@ import {
 } from './workflowRunService';
 
 describe('Workflow overlap policy', () => {
-    it.each(['allow_concurrent', 'queue_all'] as const)('keeps latest pending scoped subjectless Events and schedules with %s', (overlapPolicy) => {
+    it.each(['allow_concurrent', 'queue_all'] as const)('replaces the pending scoped occurrence, except schedule dates saved with queue_all (%s)', (overlapPolicy) => {
         for (const triggerKind of ['pluginEvent', 'schedule'] as const) {
             expect(resolveWorkflowOverlapAdmissionV1({
                 triggerKind, overlapPolicy, scopeSessionId: 'session-1',
                 activeRuns: [{ runId: 'run-1' }],
-            })).toMatchObject({ action: 'admit', queuedRunDisposition: 'replace' });
+            })).toMatchObject({ action: 'admit', queuedRunDisposition: triggerKind === 'schedule' && overlapPolicy === 'queue_all' ? 'keep' : 'replace' });
         }
     });
 
@@ -25,6 +25,21 @@ describe('Workflow overlap policy', () => {
         expect(decodeScheduleTriggerPolicyEnvelopeV1(encodeScheduleTriggerPolicyEnvelopeV1({
             overlapPolicy: 'allow_concurrent',
         }))).toEqual({ overlapPolicy: 'allow_concurrent' });
+    });
+
+    it('preserves a paused deadline on an older overlap edit and clears it only on an explicit Resume', () => {
+        const deadline = Date.UTC(2027, 0, 7, 10);
+        const paused = encodeScheduleTriggerPolicyEnvelopeV1({ pausedUntil: deadline });
+        expect(decodeScheduleTriggerPolicyEnvelopeV1(paused)).toEqual({
+            overlapPolicy: 'keep_latest', pausedUntil: deadline,
+        });
+
+        const edited = encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy: 'allow_concurrent' }, paused);
+        expect(decodeScheduleTriggerPolicyEnvelopeV1(edited)).toEqual({
+            overlapPolicy: 'allow_concurrent', pausedUntil: deadline,
+        });
+        expect(encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy: 'allow_concurrent', pausedUntil: null }, edited))
+            .toBe(encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy: 'allow_concurrent' }));
     });
 
     it('coalesces overlapping scheduled ticks, queues distinct event subjects independently, and preserves schedule on run_now', () => {

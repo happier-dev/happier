@@ -3,7 +3,7 @@ import { Icon, IconButton, Row, usePluginTranslation } from '@happier-dev/plugin
 
 /** The same explicit catalogue page intents in the rail and Overview directory. */
 export function CataloguePagination(props: Readonly<{
-    kind: 'tables' | 'schemas';
+    kind: 'tables' | 'schemas' | 'indexes';
     previousPage?: () => void;
     nextPage?: () => void;
 }>) {
@@ -13,13 +13,15 @@ export function CataloguePagination(props: Readonly<{
         <IconButton
             accessibilityLabel={props.kind === 'tables'
                 ? translate('plugins.database.catalogue.previousTables', 'Previous tables')
-                : translate('plugins.database.catalogue.previousSchemas', 'Previous schemas')}
+                : props.kind === 'indexes' ? translate('plugins.database.catalogue.previousIndexes', 'Previous indexes')
+                    : translate('plugins.database.catalogue.previousSchemas', 'Previous schemas')}
             icon={<Icon name="back" />} disabled={!props.previousPage} onPress={() => props.previousPage?.()}
         />
         <IconButton
             accessibilityLabel={props.kind === 'tables'
                 ? translate('plugins.database.catalogue.nextTables', 'Next tables')
-                : translate('plugins.database.catalogue.nextSchemas', 'Next schemas')}
+                : props.kind === 'indexes' ? translate('plugins.database.catalogue.nextIndexes', 'Next indexes')
+                    : translate('plugins.database.catalogue.nextSchemas', 'Next schemas')}
             icon={<Icon name="forward" />} disabled={!props.nextPage} onPress={() => props.nextPage?.()}
         />
     </Row>;

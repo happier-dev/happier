@@ -829,7 +829,7 @@ describe('Rank 7 Phase 1 — WorkspaceSyncTargetAuthority active ingress cleanup
       targetWorkspaceRefId: target.id,
       endpointRole: 'beta',
       policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     });
 
     await authority.acquireWorkspaceSyncMachineIngress({

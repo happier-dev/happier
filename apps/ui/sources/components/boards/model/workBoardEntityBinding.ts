@@ -5,6 +5,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import { t } from '@/text';
 import { workBoardWidgetSurface, type WorkBoardEntityContext } from './workBoardEntityDrop';
 import { useDispatchWorkBoardIntent } from './useWorkBoards';
+import { isGoneBoardItem } from './workBoardSaveQueue';
 import { WorkBoardActionInputSchemasV1 } from '@happier-dev/protocol/boards/actionsV1';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
 import { executeWidgetEntityMovement } from '@/sync/ops/actions/widgetEntityMovement';
@@ -13,27 +14,37 @@ import { executeWidgetEntityMovement } from '@/sync/ops/actions/widgetEntityMove
 export type WorkBoardEntityBinding = Readonly<{
     runtime: EntityDragDropRuntime;
     scope: EntityDragScopeV1;
+    widgetSurface?: WorkBoardEntityContext['widgetSurface'];
     isCurrent(): boolean;
     getContext(): WorkBoardEntityContext;
     admitWidgetMovement?: (effect: EntityDropEffectV1) => EntityDropAdmissionV1;
     execute(effect: EntityDropEffectV1): Promise<EntityDropOutcomeV1>;
 }>;
 
-export function useWorkBoardEntityBinding(context: Omit<WorkBoardEntityContext, 'scope'>, enabled = true): WorkBoardEntityBinding | null {
+export function useWorkBoardEntityBinding(
+    context: Omit<WorkBoardEntityContext, 'scope' | 'widgetSurface'>,
+    enabled = true,
+    ownerAccountId?: string | null,
+): WorkBoardEntityBinding | null {
     const runtime = useEntityDragDropRuntime();
     const lifetime = useActiveServerAccountScopeLifetime();
     const scope = lifetime?.scope ?? null;
     const dispatch = useDispatchWorkBoardIntent(context);
-    const widgetSurface = React.useMemo(() => scope && enabled ? workBoardWidgetSurface(scope, context.board.id) : null, [scope, enabled, context.board.id]);
-    const movement = useWidgetMovementAdmission(widgetSurface, context.board);
-    const latest = React.useRef({ scope, lifetime, context, enabled, movement }); latest.current = { scope, lifetime, context, enabled, movement };
+    const serverId = scope?.serverId;
+    const widgetAccountId = ownerAccountId === undefined ? scope?.accountId : ownerAccountId;
+    const widgetSurface = React.useMemo(() => serverId && widgetAccountId
+        ? workBoardWidgetSurface({ serverId, accountId: widgetAccountId }, context.board.id)
+        : null, [serverId, widgetAccountId, context.board.id]);
+    const movement = useWidgetMovementAdmission(enabled ? widgetSurface : null, context.board);
+    const latest = React.useRef({ scope, lifetime, context, enabled, movement, widgetSurface });
+    latest.current = { scope, lifetime, context, enabled, movement, widgetSurface };
     return React.useMemo(() => {
         if (!scope || !lifetime) return null;
         const isCurrent = () => latest.current.enabled && lifetime.isCurrent() && latest.current.lifetime === lifetime
             && latest.current.scope?.serverId === scope.serverId && latest.current.scope.accountId === scope.accountId
             && latest.current.context.board.id === context.board.id;
-        const getContext = (): WorkBoardEntityContext => ({ ...latest.current.context, scope });
-        return { runtime, scope, isCurrent, getContext, admitWidgetMovement: effect => latest.current.movement.admit(effect), async execute(effect) {
+        const getContext = (): WorkBoardEntityContext => ({ ...latest.current.context, scope, widgetSurface: latest.current.widgetSurface });
+        return { runtime, scope, widgetSurface, isCurrent, getContext, admitWidgetMovement: effect => latest.current.movement.admit(effect), async execute(effect) {
             if (!isCurrent()) return { status: 'refused', reason: { code: 'board_scope_retired', message: t('entityDragDrop.reasons.gone') } };
             if (effect.actionId === 'widgets.item.move') return executeWidgetEntityMovement(effect, scope);
             if (effect.actionId !== 'boards.apply') return { status: 'refused', reason: { code: 'invalid-board-action', message: t('entityDragDrop.reasons.generic') } };
@@ -48,10 +59,12 @@ export function useWorkBoardEntityBinding(context: Omit<WorkBoardEntityContext, 
                 if (result.status === 'unknown') return { status: 'unknown', reason: {
                     code: 'board_write_unknown', message: t('entityDragDrop.preview.unknownDetail'),
                 } };
-                return { status: 'refused', reason: { code: result.code, message: t('entityDragDrop.reasons.generic') } };
+                return { status: 'refused', reason: {
+                    code: result.code, message: t(isGoneBoardItem(result.code) ? 'entityDragDrop.reasons.gone' : 'entityDragDrop.reasons.generic'),
+                } };
             } catch {
-                return { status: 'unknown', reason: { code: 'board_write_unknown', message: t('entityDragDrop.preview.unknownDetail') } };
+                return { status: 'unknown', reason: { code: 'board_action_unavailable', message: t('entityDragDrop.preview.unknownDetail') } };
             }
         } } satisfies WorkBoardEntityBinding;
-    }, [runtime, scope?.serverId, scope?.accountId, lifetime, dispatch, context.board.id]);
+    }, [runtime, scope?.serverId, scope?.accountId, lifetime, dispatch, context.board.id, widgetSurface]);
 }

@@ -476,6 +476,10 @@ describe('Plugin Account availability v1', () => {
       ...link,
       artifactId: 'other-renderer',
     })).toBe(false);
+    expect(isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(portableSlot, {
+      ...link,
+      artifactDigest: `sha256:${'d'.repeat(64)}`,
+    })).toBe(false);
   });
 
   it('does not make a framework-free hosted release slot depend on transient host React facts', () => {

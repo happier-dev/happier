@@ -5,11 +5,49 @@ import { renderScreen } from '@/dev/testkit';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: () => '/session/A', params: () => ({ id: 'A' }),
+    segments: () => ['session', '[id]'],
 }).module);
 
-const { CurrentRouteLocationProvider, useCurrentRouteParamsSelector, useCurrentRoutePathname } = await import('./currentRouteLocation');
+const {
+    CurrentRouteLocationProvider,
+    readCurrentRouteLocation,
+    useCurrentRouteHref,
+    useCurrentRouteParamsSelector,
+    useCurrentRoutePathname,
+    useCurrentRouteSegments,
+} = await import('./currentRouteLocation');
+const { matchWorkspaceDestinationRoute } = await import('./workspaceRoutes');
 
 describe('current route location selector', () => {
+    it('matches qualified Agent Settings and a plain destination while the workspace leads Expo', async () => {
+        const selectAgentId = (params: Readonly<Record<string, string | string[] | undefined>>) => params.agentId;
+        let current: { href: string; segments: readonly string[]; agentId: string | string[] | undefined } | null = null;
+        function RouteReader() {
+            current = {
+                href: useCurrentRouteHref(),
+                segments: useCurrentRouteSegments(),
+                agentId: useCurrentRouteParamsSelector(selectAgentId),
+            };
+            return null;
+        }
+        function tree(href: string) {
+            const route = matchWorkspaceDestinationRoute(href);
+            if (!route) throw new Error(`Unknown workspace destination ${href}`);
+            return <CurrentRouteLocationProvider value={readCurrentRouteLocation(href, route.params)}>
+                <RouteReader />
+            </CurrentRouteLocationProvider>;
+        }
+
+        const screen = await renderScreen(tree('/settings/agents/provider%2Fcodex'));
+        expect.soft(current).toEqual({
+            href: '/settings/agents/provider%2Fcodex',
+            segments: ['settings', 'agents', '[agentId]'],
+            agentId: 'provider/codex',
+        });
+        await screen.update(tree('/machines'));
+        expect(current).toEqual({ href: '/machines', segments: ['machines'], agentId: undefined });
+    });
+
     it('renders a reader of one param only when that param changes in the published location', async () => {
         let renders = 0;
         let seen: unknown = null;

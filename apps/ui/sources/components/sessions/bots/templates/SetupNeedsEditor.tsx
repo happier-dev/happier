@@ -47,8 +47,9 @@ type AuthoringProps = Readonly<{
 export type ProposedAccountNeeds = Readonly<{ services: readonly PluginContributionIdentityV1[]; reason: string }>;
 
 /** Authors what a shared Bot or Crew works best with. The caller owns the draft and how it is saved. */
-export function SetupNeedsEditor({ needs, title, description, proposedAccounts, ...props }: AuthoringProps & Readonly<{
+export function SetupNeedsEditor({ needs, title, description, proposedAccounts, additionalProposals, ...props }: AuthoringProps & Readonly<{
     needs: SetupNeedsV1; title: string; description?: string; proposedAccounts?: ProposedAccountNeeds;
+    additionalProposals?: React.ReactNode;
 }>) {
     const adding = props.authoring.open;
     const rows = SETUP_NEED_KINDS.flatMap(({ kind }) => needs[kind].map(need => ({ kind, need })));
@@ -56,8 +57,10 @@ export function SetupNeedsEditor({ needs, title, description, proposedAccounts, 
         action={<SectionActionButton title={t('common.add')} icon="plus" testID="bot-template-need-add" expanded={adding}
             onPress={() => props.onAuthoring({ open: !adding })} />}>
         {rows.map(({ kind, need }) => <NeedEditor key={`${kind}:${need.key}`} kind={kind} need={need} onEdit={props.onEdit} onCommit={props.onCommit} />)}
-        {!adding && !rows.length ? <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.noNeeds')}</Text></SectionContentRow> : null}
+        {/* Proposals say themselves that there is nothing more to name. */}
+        {!adding && !rows.length && !additionalProposals ? <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.noNeeds')}</Text></SectionContentRow> : null}
         {proposedAccounts ? <ProposedAccounts {...proposedAccounts} listed={needs.connectedAccounts} onEdit={props.onEdit} onCommit={props.onCommit} /> : null}
+        {additionalProposals}
         {adding ? <AddNeed {...props} /> : null}
     </ItemGroup>;
 }

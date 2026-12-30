@@ -1,11 +1,24 @@
+import { z } from '../zodRuntimePolicy.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from '../todos/todoLabelColoursV1.js';
 
 /** Public KV namespaces whose content follows the persisted Account mode. */
 export const ACCOUNT_JSON_KV_PREFIXES = { todo: 'todo.', workspace: 'workspace:' } as const;
 export type AccountJsonKvNamespace = keyof typeof ACCOUNT_JSON_KV_PREFIXES;
 
-/** Maximum mutations in one atomic request to the public Account KV route. */
-export const ACCOUNT_KV_MUTATION_BATCH_MAX = 100;
+/** Used to recognize the pre-write validation reply from older Homes. */
+export const ACCOUNT_KV_LEGACY_MUTATION_BATCH_MAX = 100;
+
+/** Used by public HTTP, delegated native effects, and legacy reply classification. */
+export const AccountKvMutationRequestSchema = z.object({
+    mutations: z.array(z.object({
+        key: z.string(),
+        value: z.nullable(z.string()),
+        version: z.number(),
+    })).check(
+        z.minLength(1),
+        z.refine(mutations => new Set(mutations.map(mutation => mutation.key)).size === mutations.length),
+    ),
+});
 
 const externalSessionIdentityBackfillPrefix = 'external-session-identity-backfill:v2:';
 export const LEGACY_SESSION_STATE_KV_KEY = 'session-legacy-state:v1';

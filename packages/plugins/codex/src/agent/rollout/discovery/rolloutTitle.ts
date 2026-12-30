@@ -19,18 +19,6 @@ import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from '
 const CODEX_TITLE_SCAN_CHUNK_MAX_BYTES = 128 * 1024;
 const CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES = 512 * 1024;
 
-const CODEX_TITLE_BOILERPLATE_PATTERNS = [
-  '<environment_context>',
-  '<instructions>',
-  '<turn_aborted>',
-  '# agents.md instructions',
-] as const;
-
-/**
- * The single normalization rule for a Codex candidate title: collapse
- * whitespace and reject harness boilerplate rather than
- * presenting it as a session title.
- */
 export function readCodexExternalSessionTitleCandidate(
   value: unknown,
   /** `prompt`: the value is a user prompt, titled by its visible words (Happier's delivery frame left out). */
@@ -38,11 +26,6 @@ export function readCodexExternalSessionTitleCandidate(
 ): string | null {
   if (typeof value !== 'string') return null;
   const normalized = projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(value), options).replace(/\s+/g, ' ').trim();
-  if (!normalized) return null;
-  const lowerTitle = normalized.toLowerCase();
-  if (CODEX_TITLE_BOILERPLATE_PATTERNS.some((pattern) => lowerTitle.includes(pattern))) {
-    return null;
-  }
   return normalized || null;
 }
 
@@ -82,7 +65,8 @@ export async function readCodexRolloutHead(
       const handle = await open(filePath, 'r');
       try {
         const prefix = await readCodexCompressedRolloutPrefix(
-          handle, CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES, bounds, bounds.includeTitles === false ? 0x0a : undefined,
+          handle.createReadStream({ autoClose: false, signal: bounds.signal }),
+          CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES, bounds, bounds.includeTitles === false ? 0x0a : undefined,
         );
         const head = prefix.length < CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES
           ? prefix : prefix.subarray(0, prefix.lastIndexOf(0x0a) + 1);

@@ -1,6 +1,10 @@
+import { SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedOpaquePresetReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedMachineForegroundCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachinePresetContentV1, ManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 
 /**
  * The sole resize-sealing basis: an exact recipient projection already opened
@@ -22,6 +26,8 @@ type ManagedMachinePresetReadSnapshotBasisV1 = Readonly<{
     imageRevision?: number;
     projectFiles?: ManagedMachinePresetContentV1['projectFiles'];
     includedHours?: ManagedMachineIncludedHoursV1;
+    /** Undefined when the encrypted content could not open; null when it has no Setup. */
+    foregroundCreationSetup?: ManagedMachineForegroundCreationSetupV1 | null;
 }>;
 const managedMachinePresetReadSnapshotBasisV1: unique symbol = Symbol('managedMachinePresetReadSnapshotBasisV1');
 type ManagedMachineReadSnapshotWithBasisV1 = ManagedMachineReadSnapshotV1 & Readonly<{
@@ -47,6 +53,21 @@ export function readManagedMachineReadSnapshotBasis(machine: ManagedMachineReadS
         || preset.id !== original.preset.id || preset.revision !== original.preset.revision
         || preset.contentEncryptionMode !== original.preset.contentEncryptionMode) return null;
     return basis;
+}
+
+/** The Home can seal content to the Account's public key itself, so only the Account's own envelope proves who wrote a Preset. */
+export function readManagedMachinePresetAuthorshipRefusal(projection: ManagedMachinePresetRecipientProjectionV1): ActionExecuteFailure | null {
+    return projection.recipientEnvelope && isResourceDataKeyAuthoredByAccount(projection.recipientEnvelope.encryptedDataKey) ? null
+        : { ok: false, errorCode: SAVED_CONTENT_AUTHORSHIP_REQUIRED, error: SAVED_CONTENT_AUTHORSHIP_REQUIRED,
+            details: { savedContentKind: 'preset' }, effectAttempted: false };
+}
+
+/** The Home stores the picked Preset unchanged, so a row that holds anything else isn't the computer the person asked for. */
+export function readForegroundCreationRefusal(machine: ManagedMachineReadSnapshotV1,
+    picked: ManagedMachinePresetRecipientProjectionV1['content']): ActionExecuteFailure | null {
+    const returned = readManagedMachineReadSnapshotBasis(machine)?.originalRead.presetContent;
+    return returned && sameStrictJsonValue(returned.content, picked) ? readManagedMachinePresetAuthorshipRefusal(returned)
+        : { ok: false, errorCode: 'resource_mismatch', error: 'resource_mismatch' };
 }
 
 /** Whether this client opened the row at an Account custody boundary. */

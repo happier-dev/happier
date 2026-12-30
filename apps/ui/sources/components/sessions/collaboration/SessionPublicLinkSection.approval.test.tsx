@@ -25,9 +25,11 @@ import {
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { t } from '@/text';
 
 /**
  * An approval-routed public-link publication, end to end.
@@ -57,13 +59,43 @@ vi.mock('@/modal', async () => {
 const harness = createHomeGovernanceHarness();
 const httpBoundary = { ...harness, request: createSessionReadBatchFetchBoundary(harness.request) };
 installHomeGovernanceBoundaries(httpBoundary);
-// Load the real approval owner after installing only its transport/platform boundaries.
-const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
+// Load the real approval card after installing only its transport/platform boundaries.
+const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
 
 const ACCOUNT_ID = 'account-owner';
 const SESSION_ID = 'session-1';
 const PUBLIC_SHARE_PATH = `/v1/sessions/${SESSION_ID}/public-share`;
 const PUBLIC_SHARE_CREATE_PATH = '/v1/public-shares';
+const SHARED_MESSAGES_PATH = `/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`;
+
+async function readStoredApproval(serverId: string, artifactId: string) {
+    const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+    return ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
+}
+
+/** The request's own card in its Session, as the person who may answer it sees it. */
+async function renderApprovalCard(serverId: string, artifactId: string) {
+    return renderWithSessionTranscriptSource(<ApprovalPromptCard artifact={{ id: artifactId, header: null, sourceServerId: serverId }}
+        approval={await readStoredApproval(serverId, artifactId)} sessionId={SESSION_ID} canApprove />, createTestSessionTranscriptSource({
+        sessionId: SESSION_ID, serverId, interaction: { canSendMessages: true, canApprovePermissions: true },
+        actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+    }));
+}
+
+type ApprovalCard = Awaited<ReturnType<typeof renderApprovalCard>>;
+const approveDisabled = (card: ApprovalCard) => card.findHostByTestId('approval-prompt-approve')?.props.accessibilityState?.disabled === true;
+const networkSwitch = (card: ApprovalCard) => card.findByTestId('session-public-link-network-off');
+
+/** The windows the person met; the one that hands over the finished link asks nothing. */
+const openedQuestions = () => modal.show.mock.calls.map(([config]) => config as { chrome?: { testID?: string } })
+    .filter(config => config.chrome?.testID !== 'document-issued-link');
+
+function answerIssuedLink(serverId: string, networkOff: boolean) {
+    harness.answer(serverId, `POST ${PUBLIC_SHARE_CREATE_PATH}`, { body: { publicShare: {
+        id: 'generic-approved', expiresAt: null, useCount: 0, maxUses: null,
+        isConsentRequired: true, updatedAt: 3, keyDerivation: 'fragment_v1', networkOff,
+    }, viewerOrigin: 'https://public-viewer.example.test' } });
+}
 
 async function openNativeReview(screen: Awaited<ReturnType<typeof renderScreen>>) {
     type Review = Readonly<{
@@ -180,8 +212,9 @@ async function addPublishingHome(): Promise<string> {
 }
 
 /** Real published tool correspondence and Session record; only Home HTTP responses are replaced. */
-function answerPublicVisual(serverId: string, network: 'none' | 'open') {
-    const revision = network === 'none' ? 'ssr1.AAAACHN5c3JlY18xAAAAAQ' : 'ssr1.AAAACHN5c3JlY18xAAAAAg';
+function answerPublicVisual(serverId: string, network: 'none' | 'open', replaced = false) {
+    const revision = replaced ? 'ssr1.AAAACHN5c3JlY18yAAAAAg'
+        : network === 'none' ? 'ssr1.AAAACHN5c3JlY18xAAAAAQ' : 'ssr1.AAAACHN5c3JlY18xAAAAAg';
     const acknowledgedRevision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
     const item = { v: 1, destination: 'transcript', title: 'HTML', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
         source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {
@@ -274,10 +307,11 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(modal.alert).not.toHaveBeenCalled();
     });
 
-    it.each(['unchanged', 'new offline visual', 'network widened'] as const)('scans the Session once before the explicit Share review (%s)', async (change) => {
+    it.each(['unchanged', 'new offline visual', 'network widened', 'reused Board item ID'] as const)('scans the Session once before the explicit Share review (%s)', async (change) => {
         await import('@/sync/ops/actions/defaultActionExecutor');
         const serverId = await addPublishingHome();
-        if (change !== 'new offline visual') answerPublicVisual(serverId, 'none');
+        if (change === 'reused Board item ID') answerPublicVisual(serverId, 'open', true);
+        else if (change !== 'new offline visual') answerPublicVisual(serverId, 'none');
         const { SessionPublicLinkSection, useSessionCollaborationPublicLink } = await import('./SessionPublicLinkSection');
         function PublicLink() {
             const link = useSessionCollaborationPublicLink({ scope: { serverId, accountId: ACCOUNT_ID },
@@ -287,7 +321,15 @@ describe('SessionPublicLinkSection deferred approval', () => {
         const screen = await renderScreen(<PublicLink />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('Off'));
         await screen.pressByTestIdAsync('session-public-link-create');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(change === 'new offline visual' ? '0 of 0' : '0 of 1'));
+        const noAdmittedVisual = change === 'new offline visual' || change === 'reused Board item ID';
+        await waitForHomeGovernance(() => {
+            expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false });
+            if (noAdmittedVisual) {
+                expect(screen.getTextContent()).not.toContain('0 of 0');
+            } else {
+                expect(screen.getTextContent()).toContain('0 of 1');
+            }
+        });
         if (change === 'new offline visual') answerPublicVisual(serverId, 'none');
         if (change === 'network widened') answerPublicVisual(serverId, 'open');
         await screen.pressByTestIdAsync('session-public-link-options-create');
@@ -298,166 +340,125 @@ describe('SessionPublicLinkSection deferred approval', () => {
         await review.pressByTestIdAsync('actions.confirmation-review.decision-reject');
     });
 
-    it('generic Session approval uses one scan and the reviewed network choice', async () => {
+    it('approves a Session link in one press with the network consequence the card already shows', async () => {
         const serverId = await addPublishingHome();
-        answerPublicVisual(serverId, 'none');
-        harness.answer(serverId, `POST ${PUBLIC_SHARE_CREATE_PATH}`, { body: { publicShare: {
-            id: 'generic-approved', expiresAt: null, useCount: 0, maxUses: null,
-            isConsentRequired: true, updatedAt: 3, keyDerivation: 'fragment_v1', networkOff: false,
-        }, viewerOrigin: 'https://public-viewer.example.test' } });
-        const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
-            actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'stale-share-network' });
-        const { ApprovalRequestV2Schema} = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const approval = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
-        let decide: ReturnType<typeof useApprovalDecisionHandler> | undefined;
-        function GenericApproval() {
-            decide = useApprovalDecisionHandler({ id: artifactId, header: null }, approval, SESSION_ID, serverId);
-            return null;
-        }
-        await renderScreen(<GenericApproval />);
-        let decision: Promise<boolean> | undefined;
-        await act(async () => { decision = decide!('approve'); void decision.catch(() => {}); });
-        await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledTimes(1));
-        const confirmation = modal.show.mock.lastCall![0] as unknown as {
-            component: React.ComponentType<{ onClose: () => void }>; props: Record<string, unknown>;
-        };
-        const Confirmation = confirmation.component;
-        const screen = await renderScreen(<Confirmation {...confirmation.props} onClose={() => {}} />);
-        expect(screen.getTextContent(), JSON.stringify(harness.requests.map(request => request.path))).toContain('0 of 1');
         answerPublicVisual(serverId, 'open');
-        await screen.pressByTestIdAsync('public-link-network-confirm');
-        await expect(decision).resolves.toBe(true);
-        expect(harness.requestsFor(`/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`)).toHaveLength(1);
+        answerIssuedLink(serverId, false);
+        const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
+            actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'share-as-asked' });
+        const card = await renderApprovalCard(serverId, artifactId);
+        await waitForHomeGovernance(() => expect(card.getTextContent()).toContain('1 of 1 included visuals can contact other sites'));
+        await waitForHomeGovernance(() => expect(approveDisabled(card)).toBe(false));
+        expect(card.getTextContent()).toContain(t('session.collaboration.pane.linkNetworkConsequence'));
+        expect(networkSwitch(card)?.props).toMatchObject({ value: false, disabled: false });
+        await card.pressByTestIdAsync('approval-prompt-approve');
+        await waitForHomeGovernance(async () => expect(await readStoredApproval(serverId, artifactId)).toMatchObject({ status: 'executed' }));
+        expect(openedQuestions()).toEqual([]);
+        expect(harness.requestsFor(SHARED_MESSAGES_PATH)).toHaveLength(1);
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1);
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)[0]!.input).not.toHaveProperty('networkOff', true);
     });
 
-    it('generic approval confirms the actual network consequence and narrows off before its one original replay', async () => {
+    it('carries the network access turned off in the card with the same single press', async () => {
         const serverId = await addPublishingHome();
-        harness.answer(serverId, `POST ${PUBLIC_SHARE_CREATE_PATH}`, { body: { publicShare: {
-            id: 'generic-approved', expiresAt: null, useCount: 0, maxUses: null,
-            isConsentRequired: true, updatedAt: 3, keyDerivation: 'fragment_v1', networkOff: true,
-        }, viewerOrigin: 'https://public-viewer.example.test' } });
+        answerPublicVisual(serverId, 'open');
+        answerIssuedLink(serverId, true);
         const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
             actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'generic-share-network' });
-        const { ApprovalRequestV2Schema} = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const approval = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
-        let decide: ReturnType<typeof useApprovalDecisionHandler> | undefined;
-        function GenericApproval() {
-            decide = useApprovalDecisionHandler({ id: artifactId, header: null },
-                approval, SESSION_ID, serverId);
-            return null;
-        }
-        await renderScreen(<GenericApproval />);
-        let decision: Promise<boolean> | undefined;
-        let settled = false;
-        await act(async () => { decision = decide!('approve'); void decision.finally(() => { settled = true; }); });
-        await waitForHomeGovernance(() => expect(modal.show.mock.calls.length > 0 || settled).toBe(true));
-        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
-        expect(modal.show).toHaveBeenCalledTimes(1);
-        const confirmation = modal.show.mock.calls[0]![0] as unknown as {
-            component: React.ComponentType<{ onClose: () => void }>; props: Record<string, unknown>;
-        };
-        const Confirmation = confirmation.component;
-        const screen = await renderScreen(<Confirmation {...confirmation.props} onClose={() => {}} />);
-        await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-        await screen.pressByTestIdAsync('public-link-network-confirm');
+        const card = await renderApprovalCard(serverId, artifactId);
+        await waitForHomeGovernance(() => expect(approveDisabled(card)).toBe(false));
+        await act(async () => { networkSwitch(card)!.props.onValueChange(true); });
+        await card.pressByTestIdAsync('approval-prompt-approve');
         await waitForHomeGovernance(() => expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1));
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)[0]!.input).toMatchObject({ networkOff: true });
-        await expect(decision).resolves.toBe(true);
-        expect(harness.artifacts(serverId).list()).toHaveLength(1);
-        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1);
-        expect(modal.confirm).not.toHaveBeenCalled();
         // The admitted narrowing is proven by the one replayed create above. A settled approval keeps only the operands
         // its Action declares (this spec declares none), so the decision's saved choice is discarded.
-        expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({
+        await waitForHomeGovernance(async () => expect(await readStoredApproval(serverId, artifactId)).toMatchObject({
             status: 'executed', decision: { kind: 'approve', authority: 'present_user', narrowedInput: null },
-        });
+        }));
+        expect(harness.artifacts(serverId).list()).toHaveLength(1);
+        expect(openedQuestions()).toEqual([]);
     });
 
-    it('keeps an original approval open when its incomplete consequence cannot be confirmed and its owner closes', async () => {
+    it('keeps network access off when the requester asked for that', async () => {
         const serverId = await addPublishingHome();
-        harness.answer(serverId, `/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`, {
-            body: { messages: [] },
-        });
+        answerPublicVisual(serverId, 'open');
+        answerIssuedLink(serverId, true);
+        const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
+            actionInput: { sessionId: SESSION_ID, isConsentRequired: true, networkOff: true }, actionRequestId: 'share-asked-off' });
+        const card = await renderApprovalCard(serverId, artifactId);
+        await waitForHomeGovernance(() => expect(networkSwitch(card)?.props).toMatchObject({ value: true, disabled: true }));
+        await waitForHomeGovernance(() => expect(approveDisabled(card)).toBe(false));
+        await card.pressByTestIdAsync('approval-prompt-approve');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)[0]!.input).toMatchObject({ networkOff: true });
+        expect(openedQuestions()).toEqual([]);
+    });
+
+    it('withholds Approve while the visuals cannot be checked, until they are read again or network access is off', async () => {
+        const serverId = await addPublishingHome();
+        harness.answer(serverId, SHARED_MESSAGES_PATH, { body: { messages: [] } });
         const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
             actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'generic-share-incomplete' });
-        const { ApprovalRequestV2Schema} = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const approval = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
-        let decide: ReturnType<typeof useApprovalDecisionHandler> | undefined;
-        function GenericApproval() {
-            decide = useApprovalDecisionHandler({ id: artifactId, header: null }, approval, SESSION_ID, serverId);
-            return null;
-        }
-        const owner = await renderScreen(<GenericApproval />);
-        let decision: Promise<boolean> | undefined;
-        await act(async () => { decision = decide!('approve'); });
-        await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledTimes(1));
-        const confirmation = modal.show.mock.calls[0]![0] as unknown as {
-            component: React.ComponentType<{ onClose: () => void }>; props: Record<string, unknown>;
-        };
-        expect(confirmation.props).toMatchObject({ available: false, initiallyOff: false });
-        const Confirmation = confirmation.component;
-        const screen = await renderScreen(<Confirmation {...confirmation.props} onClose={() => {}} />);
-        expect(screen.findHostByTestId('public-link-network-confirm')?.props.accessibilityState).toMatchObject({ disabled: true });
-        await screen.pressByTestIdAsync('public-link-network-confirm');
+        const card = await renderApprovalCard(serverId, artifactId);
+        await waitForHomeGovernance(() => expect(card.getTextContent()).toContain(t('session.collaboration.pane.linkNetworkUnknown')));
+        expect(approveDisabled(card)).toBe(true);
+        await card.pressByTestIdAsync('approval-prompt-approve');
+        await act(async () => { networkSwitch(card)!.props.onValueChange(true); });
+        expect(approveDisabled(card)).toBe(false);
+        await act(async () => { networkSwitch(card)!.props.onValueChange(false); });
+        expect(approveDisabled(card)).toBe(true);
+        answerPublicVisual(serverId, 'none');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        await act(async () => { card.findAllByType(SurfaceStateCard).find(state => state.props.testID === 'approvals.public-link-network-unknown')!
+            .props.action.onPress(); });
+        await waitForHomeGovernance(() => expect(card.getTextContent()).toContain('0 of 1 included visuals can contact other sites'));
+        expect(approveDisabled(card)).toBe(false);
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
-        await act(async () => { owner.unmount(); });
-        await expect(decision).resolves.toBe(true);
-        expect(modal.hide).toHaveBeenCalledWith('network-confirmation');
-        expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
-        expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
+        expect(await readStoredApproval(serverId, artifactId)).toMatchObject({ status: 'open' });
     });
 
-    it('reports no answer from an approval decided in place when its confirmation is closed', async () => {
+    it('sends a place too small for the choice to the approval itself', async () => {
         const serverId = await addPublishingHome();
         const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
-            actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'generic-share-closed' });
-        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const { useInlineApprovalDecision } = await import('@/components/approvals/ApprovalInlineDecision');
-        const approval = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
-        const onDecided = vi.fn();
-        let inline: ReturnType<typeof useInlineApprovalDecision> | undefined;
+            actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'generic-share-inline' });
+        const { ApprovalInlineDecisionBar, useInlineApprovalDecision } = await import('@/components/approvals/ApprovalInlineDecision');
+        const approval = await readStoredApproval(serverId, artifactId);
+        const openPage = vi.fn();
         function InlineApproval() {
-            inline = useInlineApprovalDecision({ id: artifactId, header: null }, approval, SESSION_ID, serverId, onDecided);
-            return null;
+            const decision = useInlineApprovalDecision({ id: artifactId, header: null }, approval, SESSION_ID, serverId);
+            return <ApprovalInlineDecisionBar decision={decision} testIDPrefix="thread" layout="inline" onOpenPage={openPage} openPageLabel="Review" />;
         }
-        const owner = await renderScreen(<InlineApproval />);
-        let answered: Promise<void> | undefined;
-        await act(async () => { answered = inline!.answer('approve'); });
-        await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledTimes(1));
-        const confirmation = modal.show.mock.calls[0]![0] as { onRequestClose: () => void };
-        await act(async () => { confirmation.onRequestClose(); await answered; });
-        expect(onDecided).not.toHaveBeenCalled();
-        expect(inline).toMatchObject({ deciding: null, failure: null });
-        expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
-        await act(async () => { owner.unmount(); });
+        const thread = await renderScreen(<InlineApproval />);
+        expect(thread.findByTestId('thread-approve')).toBeNull();
+        await thread.pressByTestIdAsync('thread-review');
+        expect(openPage).toHaveBeenCalledTimes(1);
+        expect(harness.requestsFor(SHARED_MESSAGES_PATH)).toHaveLength(0);
     });
 
-    it('withdraws an in-flight captured transcript preparation when its approval owner closes', async () => {
+    it('reads no visuals for any other request', async () => {
         const serverId = await addPublishingHome();
-        const messagesPath = `/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`;
+        const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.remove',
+            actionInput: { sessionId: SESSION_ID }, actionRequestId: 'remove-link' });
+        const card = await renderApprovalCard(serverId, artifactId);
+        await waitForHomeGovernance(() => expect(approveDisabled(card)).toBe(false));
+        expect(networkSwitch(card)).toBeNull();
+        expect(harness.requestsFor(SHARED_MESSAGES_PATH)).toHaveLength(0);
+    });
+
+    it('drops the reading when its card leaves before it arrives', async () => {
+        const serverId = await addPublishingHome();
         let release!: () => void;
         const gate = new Promise<void>(resolve => { release = resolve; });
-        harness.answer(serverId, messagesPath, { body: { messages: [], hasMore: false, nextBeforeSeq: null }, respondAfter: gate });
+        harness.answer(serverId, SHARED_MESSAGES_PATH, { body: { messages: [], hasMore: false, nextBeforeSeq: null }, respondAfter: gate });
         const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
             actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'generic-share-retired-read' });
-        const { ApprovalRequestV2Schema} = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const approval = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
-        let decide: ReturnType<typeof useApprovalDecisionHandler> | undefined;
-        function GenericApproval() {
-            decide = useApprovalDecisionHandler({ id: artifactId, header: null }, approval, SESSION_ID, serverId);
-            return null;
-        }
-        const owner = await renderScreen(<GenericApproval />);
-        let decision: Promise<boolean> | undefined;
-        await act(async () => { decision = decide!('approve'); });
-        await waitForHomeGovernance(() => expect(harness.requestsFor(messagesPath)).toHaveLength(1));
-        await act(async () => { owner.unmount(); release(); });
-        await expect(decision).resolves.toBe(true);
-        expect(modal.show).not.toHaveBeenCalled();
+        const card = await renderApprovalCard(serverId, artifactId);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(SHARED_MESSAGES_PATH)).toHaveLength(1));
+        expect(approveDisabled(card)).toBe(true);
+        await act(async () => { card.unmount(); release(); });
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
-        expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
+        expect(await readStoredApproval(serverId, artifactId)).toMatchObject({ status: 'open' });
     });
 
     it('checks public visuals only on explicit link preparation and refuses unknown networking unless switched off', async () => {
@@ -536,24 +537,11 @@ describe('SessionPublicLinkSection deferred approval', () => {
             body: { publicShare: committed, viewerOrigin: 'https://public-viewer.example.test' },
         });
         harness.answer(serverId, `GET ${PUBLIC_SHARE_PATH}`, { body: { publicShare: committed } });
-        const { ApprovalRequestV2Schema} = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const original = ApprovalRequestV2Schema.parse(pending);
-        let decide: ReturnType<typeof useApprovalDecisionHandler> | undefined;
-        function Inbox() {
-            decide = useApprovalDecisionHandler({ id: rows[0]!.id, header: null }, original, SESSION_ID, serverId);
-            return null;
-        }
-        await renderScreen(<Inbox />);
-        let decision: Promise<boolean> | undefined;
-        await act(async () => { decision = decide!('approve'); });
-        await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledTimes(1));
-        const confirmation = modal.show.mock.calls[0]![0] as unknown as {
-            component: React.ComponentType<{ onClose: () => void }>; props: Record<string, unknown>;
-        };
-        const Confirmation = confirmation.component;
-        const confirmationScreen = await renderScreen(<Confirmation {...confirmation.props} onClose={() => {}} />);
-        await confirmationScreen.pressByTestIdAsync('public-link-network-confirm');
-        await expect(decision).resolves.toBe(true);
+        const card = await renderApprovalCard(serverId, rows[0]!.id);
+        await waitForHomeGovernance(() => expect(approveDisabled(card)).toBe(false));
+        await card.pressByTestIdAsync('approval-prompt-approve');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH).filter((request) => request.input !== null)).toHaveLength(1));
+        await waitForHomeGovernance(async () => expect(await readStoredApproval(serverId, rows[0]!.id)).toMatchObject({ status: 'executed' }));
         expect(JSON.parse(harness.artifacts(serverId).readPlainBody(rows[0]!.id)!)).toMatchObject({ status: 'executed' });
 
         const settledScreen = await renderScreen(<PublicLink />);
@@ -582,6 +570,11 @@ describe('SessionPublicLinkSection deferred approval', () => {
         }>).filter(config => config.chrome?.testID === 'document-issued-link');
         expect(delivered).toHaveLength(1);
         expect(delivered[0]?.props?.audience).toBe('anonymous');
+        const handedOver = delivered[0] as unknown as Readonly<{ component: React.ComponentType<CustomModalInjectedProps>; props: Record<string, unknown> }>;
+        const window = await renderScreen(<handedOver.component {...handedOver.props} onClose={() => {}} setChrome={() => {}} />);
+        // The window says what the link opens: this Session, not a document.
+        expect(window.getTextContent()).toContain('view this Session');
+        expect(window.getTextContent()).not.toContain('document');
         const issuedUrl = delivered[0]?.props?.shareUrl;
         if (typeof issuedUrl !== 'string') throw new Error('Expected private issued-link presentation');
         const approvedUrl = new URL(issuedUrl);

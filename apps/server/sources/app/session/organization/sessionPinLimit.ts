@@ -1,4 +1,4 @@
-import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol/sessions/organization/constants";
+import { effectivePinnedSessionsLimit } from "@happier-dev/protocol/sessions/organization/constants";
 
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
@@ -17,5 +17,5 @@ export function countAccountPinsInTx(tx: SessionOrganizationTx, accountId: strin
  */
 export async function readSessionPinLimitInTx(tx: SessionOrganizationTx, accountId: string): Promise<number> {
     const limits = await readAccountLimitsInTx(tx, accountId, await readHomeEffectiveEnv({ tx }));
-    return limits.pinnedSessions ?? SESSION_ORGANIZATION_MAX_PINNED_SESSIONS;
+    return effectivePinnedSessionsLimit(limits.pinnedSessions);
 }

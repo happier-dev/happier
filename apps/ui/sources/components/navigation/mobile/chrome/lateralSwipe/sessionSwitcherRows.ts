@@ -18,7 +18,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
+import { buildServerScopedSessionKey, moveSessionMruEntryToFront } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import type { SessionSwitcherEntry, SessionSwitcherSection } from '@/sync/domains/session/navigation/sessionSwitcherOrder';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
@@ -216,6 +216,35 @@ export function buildSessionSwitcherAddressIndex(
     return new LayeredSessionSwitcherAddressIndex(layers);
 }
 
+/** Resolve qualified recents by key. Only older unqualified entries need the full inventory. */
+export function normalizeSessionSwitcherMru(
+    mru: readonly string[],
+    addressByKey: ReadonlyMap<string, SessionAddress>,
+    isSessionVisible: SessionRecordingVisibility = readSessionRecordingVisibility(),
+): string[] {
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const raw of mru) {
+        const key = typeof raw === 'string' ? raw.trim() : '';
+        if (!key || seen.has(key)) continue;
+        const address = addressByKey.get(key);
+        if (!address) {
+            return moveSessionMruEntryToFront({
+                order: mru,
+                activeSessionKey: null,
+                maxEntries: mru.length,
+                knownSessionEntries: Array.from(addressByKey, ([sessionKey, address], index) => ({ index, sessionKey, ...address })),
+            }).filter(key => {
+                const address = addressByKey.get(key);
+                return !address || isSessionVisible(address);
+            });
+        }
+        seen.add(key);
+        if (isSessionVisible(address)) normalized.push(key);
+    }
+    return normalized;
+}
+
 function readSession(state: RowsState, address: SessionAddress): Readonly<{ record: Session | SessionListRenderableSession; hydrated?: Session }> | null {
     const row = state.sessionListRowsByServerId?.[address.serverId]?.[address.sessionId];
     if (row) return { record: row };
@@ -246,6 +275,40 @@ function readExcerpt(state: RowsState, address: SessionAddress): string | null {
     return null;
 }
 
+type SessionSwitcherLanding = Pick<SessionSwitcherRow, 'target' | 'title'>;
+type LandingInputs = Readonly<{
+    state: RowsState;
+    addressByKey: ReadonlyMap<string, SessionAddress>;
+    tabsById: ReadonlyMap<string, SessionSwitcherTabPresentation>;
+    isSessionVisible: SessionRecordingVisibility;
+}>;
+
+function readLanding(entry: SessionSwitcherEntry, params: LandingInputs) {
+    const tab = entry.tabId ? params.tabsById.get(entry.tabId) ?? null : null;
+    const address = entry.sessionKey ? params.addressByKey.get(entry.sessionKey) ?? tab?.session ?? null : tab?.session ?? null;
+    if (address) {
+        if (!params.isSessionVisible(address)) return null;
+        const source = readSession(params.state, address);
+        const target = { kind: 'session' as const, ...address, tabId: entry.tabId };
+        const title = source
+            ? sessionDisplayTitle(projectSessionDisplayNameSource(source.record, address.serverId, source.hydrated), address.serverId)
+            : tab?.title ?? readUnreadSessionName();
+        return { landing: { target, title }, address, source, tab };
+    }
+    if (!tab || !entry.tabId) return null;
+    return { landing: { target: { kind: 'tab' as const, tabId: entry.tabId }, title: tab.title }, address: null, source: null, tab };
+}
+
+export function readFirstSessionSwitcherLanding(
+    entries: readonly SessionSwitcherEntry[], params: LandingInputs,
+): SessionSwitcherLanding | null {
+    for (const entry of entries) {
+        const row = readLanding(entry, params);
+        if (row) return row.landing;
+    }
+    return null;
+}
+
 export function readSessionSwitcherRows(params: Readonly<{
     entries: readonly SessionSwitcherEntry[];
     state: RowsState;
@@ -256,13 +319,12 @@ export function readSessionSwitcherRows(params: Readonly<{
     isSessionVisible?: SessionRecordingVisibility;
 }>): SessionSwitcherRow[] {
     const rows: SessionSwitcherRow[] = [];
-    const isSessionVisible = params.isSessionVisible ?? readSessionRecordingVisibility();
+    const inputs = { ...params, isSessionVisible: params.isSessionVisible ?? readSessionRecordingVisibility() };
     for (const entry of params.entries) {
-        const tab = entry.tabId ? params.tabsById.get(entry.tabId) ?? null : null;
-        const address = entry.sessionKey ? params.addressByKey.get(entry.sessionKey) ?? tab?.session ?? null : tab?.session ?? null;
+        const row = readLanding(entry, inputs);
+        if (!row) continue;
+        const { address, source, tab, landing } = row;
         if (address) {
-            if (!isSessionVisible(address)) continue;
-            const source = readSession(params.state, address);
             const session = source?.record;
             const status = session ? getSessionStatus(session as never, params.nowMs) : null;
             const activityAt = session ? resolveSessionListRenderableMeaningfulActivityAt(session) : 0;
@@ -272,10 +334,7 @@ export function readSessionSwitcherRows(params: Readonly<{
             rows.push({
                 key: entry.key,
                 section: entry.section,
-                target: { kind: 'session', sessionId: address.sessionId, serverId: address.serverId, tabId: entry.tabId },
-                title: source
-                    ? sessionDisplayTitle(projectSessionDisplayNameSource(source.record, address.serverId, source.hydrated), address.serverId)
-                    : tab?.title ?? readUnreadSessionName(),
+                ...landing,
                 agentId: session ? readSessionRowPresentationAgentId(session) : null,
                 machineId: session ? resolveSessionMachineId(session.metadata as never) : null,
                 serverId: address.serverId,
@@ -288,12 +347,10 @@ export function readSessionSwitcherRows(params: Readonly<{
             });
             continue;
         }
-        if (!tab || !entry.tabId) continue;
         rows.push({
             key: entry.key,
             section: entry.section,
-            target: { kind: 'tab', tabId: entry.tabId },
-            title: tab.title,
+            ...landing,
             agentId: null,
             machineId: null,
             serverId: null,

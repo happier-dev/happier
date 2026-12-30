@@ -1,3 +1,4 @@
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -5,7 +6,7 @@ import {
   randomUUID,
 } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { createConnectedAccountCredentialSettlement, readQualifiedConnectedAccountCredentialMaterial, type AcquiredConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts';
+import { createConnectedAccountCredentialSettlement, listConnectedAccountProfilesMatchingProviderIdentity, readQualifiedConnectedAccountCredentialMaterial, type AcquiredConnectedAccountCompletionObservation } from '@happier-dev/cli-common/connectedAccounts';
 import { promoteConnectedAccountCredentialSecrets } from '@/settings/secrets/promoteConnectedAccountCredentialSecrets';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -19,8 +20,9 @@ import { connectedAccountSourceCustodyV1Equal } from '@happier-dev/protocol/conn
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { ConnectedServiceCredentialRecordV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
+import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
   QualifiedConnectedAccountCompatibilityError,
   QualifiedConnectedAccountCredentialConflictError,
@@ -293,6 +295,8 @@ export function createQualifiedConnectedAccountDaemonPersistence(
   const listProfiles =
     params.listProfiles ?? listQualifiedConnectedAccountsV4;
   const serverBaseUrl = resolveServerHttpBaseUrl();
+  const requesterHome = params.operationContext?.serverHttpBaseUrl;
+  const resolveExchangeHome = requesterHome ? () => requesterHome : captureServerHttpBaseUrl();
   const randomBytes = params.randomBytes ?? defaultRandomBytes;
   const createConfigurationRevision =
     params.createConfigurationRevision
@@ -443,7 +447,30 @@ export function createQualifiedConnectedAccountDaemonPersistence(
         return result.accounts;
       },
     }),
-    configuration: Object.freeze({
+    configuration: Object.freeze<ConnectedAccountDaemonPersistence['configuration']>({
+      async exchangeConfidentialOAuth(request, options) {
+        const home = resolveExchangeHome();
+        if (isHappierCloudHomeOrigin(home)) {
+          const code = 'broker_operation_unavailable';
+          throw Object.assign(new Error(code), { code });
+        }
+        const response = await axios.post(`${home}/v1/connect/qualified/oauth/token`, {
+          service: request.target.kind === 'account' ? request.target.account.service : request.target.service,
+          modeId: request.target.modeId,
+          clientId: request.clientId, grant: request.grant,
+        }, { headers: { authorization: `Bearer ${params.credentials.token}` }, signal: options?.signal,
+          maxRedirects: 0, validateStatus: () => true });
+        const data: unknown = response.data;
+        if (response.status !== 200 || !data || typeof data !== 'object'
+          || !('accessToken' in data) || typeof data.accessToken !== 'string'
+          || !('refreshToken' in data) || typeof data.refreshToken !== 'string'
+          || !('expiresAtMs' in data) || typeof data.expiresAtMs !== 'number') {
+          const code = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+            ? data.error : 'connected_account_configuration_unavailable';
+          throw Object.assign(new Error(code), { code });
+        }
+        return { accessToken: data.accessToken, refreshToken: data.refreshToken, expiresAtMs: data.expiresAtMs };
+      },
       async readPublicOAuthClient(...[input, options]: Parameters<NonNullable<
         ConnectedAccountDaemonPersistence['configuration']['readPublicOAuthClient']
       >>) {
@@ -600,6 +627,11 @@ export function createQualifiedConnectedAccountDaemonPersistence(
       secrets: params.secrets,
     }),
     attempts: Object.freeze({
+      async createSavedSecretResourceId() {
+        const accountMode = await resolveAccountMode({ usage: 'fresh-authority' });
+        const { allocateSavedSecretResourceIdForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        return allocateSavedSecretResourceIdForOperation(params.credentials, accountMode);
+      },
       readHomeWebappUrl: () => readHomeWebappUrl(params.resolveServerFeaturesSnapshot?.()),
       assertAuthenticationActionAllowed(
         input: Parameters<
@@ -631,14 +663,12 @@ export function createQualifiedConnectedAccountDaemonPersistence(
           });
       },
       accounts: Object.freeze({
+        listProfiles: (service: ExactAccount["service"]) => persistence.profiles.list(service),
         async findByProviderIdentity({ service, providerIdentity, stagedCredentials }: Parameters<NonNullable<
           ConnectedAccountDaemonPersistence['attempts']['accounts']['findByProviderIdentity']
         >>[0]) {
           const profiles = await persistence.profiles.list(service);
-          const candidates = profiles.filter(profile => sameService(profile.ref.service, service)
-            && profile.providerIdentity?.accountId === providerIdentity.accountId
-            && (profile.providerIdentity?.organizationId ?? null) === (providerIdentity.organizationId ?? null))
-            .sort((left, right) => left.ref.accountId.localeCompare(right.ref.accountId));
+          const candidates = listConnectedAccountProfilesMatchingProviderIdentity(profiles, service, providerIdentity);
           const entries = Object.entries(stagedCredentials);
           if (entries.length === 0 || candidates.length === 0) return null;
           const accountMode = await resolveAccountMode({ usage: 'fresh-authority' });

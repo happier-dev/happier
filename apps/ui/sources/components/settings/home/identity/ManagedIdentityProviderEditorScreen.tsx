@@ -76,7 +76,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     onSaved: (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => Promise<ManagedIdentityProviderSaveResult> | ManagedIdentityProviderSaveResult;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
     additionalDirty?: boolean;
-    additionalFields?: React.ReactNode;
+    additionalFields?: (editable: boolean) => React.ReactNode;
     testIdPrefix?: string;
     saveTestId?: string;
 }>) {
@@ -193,6 +193,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         setBaseline(next);
         setAppliedDraft(next);
         setDraftOrigin({ resourceId: props.provider.id, revision: props.provider.revision });
+        setTested(false);
         setRevisionConflict(false);
     }, [createdProvider, draftOrigin, props.provider, providerDirty]);
     const dirtyRef = React.useRef(dirty);
@@ -322,9 +323,11 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
 
     const finishSavedProvider = React.useCallback(async (current: ManagedIdentityProviderV1): Promise<boolean> => {
         if (!mountedRef.current) return false;
+        const committedDraft = managedOidcDraftFromProvider(current);
         setCreatedProvider(current);
-        setAppliedDraft(draft);
-        setBaseline(draft);
+        setDraft(committedDraft);
+        setAppliedDraft(committedDraft);
+        setBaseline(committedDraft);
         setDraftOrigin({ resourceId: current.id, revision: current.revision });
         let result: ManagedIdentityProviderSaveResult;
         try {
@@ -343,60 +346,52 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             reportFailure(result.code);
             return false;
         }
-        const next = managedOidcDraftFromProvider(current);
-        setDraft(next);
-        setBaseline(next);
-        setDraftOrigin({ resourceId: current.id, revision: current.revision });
         setRevisionConflict(false);
         setCommitPending(false);
         setCreatedProvider(null);
         return true;
-    }, [draft, leave, mountedRef, props.onSaved, reportError, reportFailure, reportSaveApprovalFailure]);
+    }, [leave, mountedRef, props.onSaved, reportError, reportFailure, reportSaveApprovalFailure]);
+
+    const replacementSecret = draft.clientSecret === appliedDraft?.clientSecret ? '' : draft.clientSecret;
+    const replaceProviderSecret = React.useCallback(async (id: string, expectedRevision: number): Promise<boolean> => {
+        const secret = await client.execute('identity.providers.secret.replace', {
+            owner, id, expectedRevision, clientSecret: replacementSecret,
+        }, {
+            onApprovalSucceeded: async (savedProvider) => {
+                await finishSavedProvider(savedProvider);
+            },
+            onApprovalFailed: reportSaveApprovalFailure,
+        });
+        if (secret.kind === 'failed') {
+            setCommitPending(false);
+            if (secret.failure.code === 'identity_provider_revision_conflict') {
+                setRevisionConflict(true);
+                props.onRefreshRequested?.();
+            }
+            reportFailure(secret.failure.code);
+            return false;
+        }
+        if (secret.kind === 'approval_pending') {
+            setCommitPending(true);
+            reportApprovalPending(secret.approval);
+            return false;
+        }
+        return await finishSavedProvider(secret.value);
+    }, [client, finishSavedProvider, owner, props.onRefreshRequested, replacementSecret, reportApprovalPending, reportFailure, reportSaveApprovalFailure]);
 
     const continueAfterProviderUpdate = React.useCallback(async (updated: ManagedIdentityProviderV1): Promise<boolean> => {
         if (!mountedRef.current) return false;
-        let current = updated;
-        setCreatedProvider(current);
-        setDraftOrigin({ resourceId: current.id, revision: current.revision });
-        if (draft.clientSecret && draft.clientSecret !== appliedDraft?.clientSecret) {
-            // The configuration update has committed even when the separate
-            // secret replacement cannot. Keep the committed server projection
-            // as the retry baseline so a later Save cannot overwrite rules
-            // another owner returned with that update; retain only the entered
-            // secret locally for the explicit repair step.
-            const committedDraft = managedOidcDraftFromProvider(updated);
-            setDraft({ ...committedDraft, clientSecret: draft.clientSecret });
-            setBaseline(committedDraft);
-            setAppliedDraft(committedDraft);
-            const secretInput = {
-                owner,
-                id: current.id,
-                expectedRevision: current.revision,
-                clientSecret: draft.clientSecret,
-            } as const;
-            const secret = await client.execute('identity.providers.secret.replace', secretInput, {
-                onApprovalSucceeded: async (savedProvider) => {
-                    await finishSavedProvider(savedProvider);
-                },
-                onApprovalFailed: reportSaveApprovalFailure,
-            });
-            if (secret.kind === 'failed') {
-                if (secret.failure.code === 'identity_provider_revision_conflict') {
-                    setRevisionConflict(true);
-                    props.onRefreshRequested?.();
-                }
-                reportFailure(secret.failure.code);
-                return false;
-            }
-            if (secret.kind === 'approval_pending') {
-                setCommitPending(true);
-                reportApprovalPending(secret.approval);
-                return false;
-            }
-            current = secret.value;
-        }
-        return await finishSavedProvider(current);
-    }, [appliedDraft?.clientSecret, client, draft.clientSecret, finishSavedProvider, mountedRef, owner, props.onRefreshRequested, reportApprovalPending, reportFailure, reportSaveApprovalFailure]);
+        if (!replacementSecret) return await finishSavedProvider(updated);
+
+        // A retry starts from the committed configuration and keeps the unsaved secret.
+        const committedDraft = managedOidcDraftFromProvider(updated);
+        setCreatedProvider(updated);
+        setDraftOrigin({ resourceId: updated.id, revision: updated.revision });
+        setDraft({ ...committedDraft, clientSecret: replacementSecret });
+        setBaseline(committedDraft);
+        setAppliedDraft(committedDraft);
+        return await replaceProviderSecret(updated.id, updated.revision);
+    }, [finishSavedProvider, mountedRef, replaceProviderSecret, replacementSecret]);
 
     const save = React.useCallback(async () => {
         if (operationInFlightRef.current !== null || commitPending) return false;
@@ -442,11 +437,13 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     return false;
                 }
                 return await finishSavedProvider(created.value);
-            } else if (!createdProvider || JSON.stringify(draft) !== JSON.stringify(appliedDraft)) {
+            }
+            const expectedRevision = draftOrigin?.resourceId === provider.id ? draftOrigin.revision : provider.revision;
+            if (JSON.stringify({ ...draft, clientSecret: '' }) !== JSON.stringify(appliedDraft && { ...appliedDraft, clientSecret: '' })) {
                 const updateInput = {
                     owner,
                     id: provider.id,
-                    expectedRevision: draftOrigin?.resourceId === provider.id ? draftOrigin.revision : provider.revision,
+                    expectedRevision,
                     displayName: draft.displayName.trim(),
                     config: managedOidcConfigFromDraft(draft, provider),
                 } as const;
@@ -471,6 +468,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                 }
                 return await continueAfterProviderUpdate(updated.value);
             }
+            if (replacementSecret) return await replaceProviderSecret(provider.id, expectedRevision);
             return await finishSavedProvider(provider);
         } catch {
             if (provider) {
@@ -483,7 +481,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             if (operationInFlightRef.current === operationIdentity) operationInFlightRef.current = null;
             setSaving(false);
         }
-    }, [appliedDraft, client, commitPending, continueAfterProviderUpdate, createdProvider, draft, draftOrigin, finishSavedProvider, owner, props.onRefreshRequested, provider, reportApprovalPending, reportError, reportFailure, reportSaveApprovalFailure]);
+    }, [appliedDraft, client, commitPending, continueAfterProviderUpdate, draft, draftOrigin, finishSavedProvider, owner, props.onRefreshRequested, provider, replaceProviderSecret, replacementSecret, reportApprovalPending, reportError, reportFailure, reportSaveApprovalFailure]);
 
     useUnsavedChangesBeforeRemoveGuard({
         ignoreRef,
@@ -526,6 +524,8 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         />
     ) : null;
     const refreshRetryable = props.refreshFailure?.retryable;
+    // A finished save replaces the draft, so nothing can be typed that it would drop.
+    const fieldsEditable = props.mutationsAvailable && !saving && !commitPending;
     return (
         <>
             {props.refreshFailure ? <AttentionBanner
@@ -537,7 +537,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                 announce="alert"
                 action={props.onRefreshRequested && refreshRetryable ? { label: t('common.retry'), onPress: props.onRefreshRequested, testID: `${props.testIdPrefix ?? 'identity-provider'}-refresh-retry`, loading: props.refreshing, disabled: props.refreshing } : null}
             /> : null}
-            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} advanced={advanced} editable={props.mutationsAvailable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
+            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} advanced={advanced} editable={fieldsEditable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
             {callbackUrl ? (
                 <ItemGroup description={t('identityAdministration.callbackUrlHint')}>
                     <SettingRow
@@ -550,7 +550,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     />
                 </ItemGroup>
             ) : null}
-            {props.additionalFields}
+            {props.additionalFields?.(fieldsEditable)}
             {revisionConflict && provider ? <ItemGroup description={t('identityAdministration.settingsChangedElsewhere')}>{draftOrigin?.resourceId !== provider.id || provider.revision > draftOrigin.revision ? <Item testID="identity-provider-reload-conflict" title={t('common.refresh')} onPress={reloadConflictedProvider} showChevron={false} /> : props.onRefreshRequested ? <Item testID="identity-provider-refresh-conflict" title={t('common.refresh')} onPress={props.onRefreshRequested} showChevron={false} /> : null}</ItemGroup> : null}
             <ItemGroup description={validationMessage ?? undefined}>
                 {validationRecovery}
@@ -568,15 +568,32 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
     providerId?: string;
 }>) {
     const router = useRouter();
-    const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval, props.providerId);
     const onSaved = React.useCallback((saved: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => {
         callbacks.leave(() => router.replace(homeAdministrationIdentityProviderPath(props.context.scope.serverId, saved.id)));
         return { kind: 'completed' } as const;
     }, [props.context.scope.serverId, router]);
-    const provider = props.providerId && providers.state.kind === 'ready'
+    return props.providerId
+        ? <HomeManagedOidcProviderEdit context={props.context} providerId={props.providerId} onSaved={onSaved} />
+        : <ManagedOidcProviderEditorContent
+            scope={props.context.scope}
+            owner={{ kind: 'home' }}
+            provider={null}
+            mutationsAvailable={props.context.mutationsAvailable}
+            onApprovalPending={props.context.requestApproval}
+            onSaved={onSaved}
+        />;
+});
+
+function HomeManagedOidcProviderEdit(props: Readonly<{
+    context: HomeAdministrationContext;
+    providerId: string;
+    onSaved: React.ComponentProps<typeof ManagedOidcProviderEditorContent>['onSaved'];
+}>) {
+    const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval, props.providerId);
+    const provider = providers.state.kind === 'ready'
         ? providers.state.items.find((item) => item.id === props.providerId && item.kind === 'oidc') ?? null
         : null;
-    if (props.providerId && providers.state.kind === 'unavailable') {
+    if (providers.state.kind === 'unavailable') {
         // The People page's failed-read row: a read that failed says what could not be read.
         return (
             <ItemGroup>
@@ -594,22 +611,22 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
             </ItemGroup>
         );
     }
-    if (props.providerId && providers.state.kind === 'ready' && !provider) {
+    if (providers.state.kind === 'ready' && !provider) {
         return <ItemGroup><Item testID="identity-provider-missing" title={t('identityAdministration.errorMissing')} mode="info" showChevron={false} /></ItemGroup>;
     }
     return <ManagedOidcProviderEditorContent
         scope={props.context.scope}
         owner={{ kind: 'home' }}
         provider={provider}
-        loading={Boolean(props.providerId) && providers.state.kind === 'loading'}
+        loading={providers.state.kind === 'loading'}
         refreshing={providers.state.kind === 'ready' && providers.state.refreshing}
         refreshFailure={providers.state.kind === 'ready' ? providers.state.failure : null}
         mutationsAvailable={props.context.mutationsAvailable}
         onApprovalPending={props.context.requestApproval}
         onRefreshRequested={providers.refresh}
-        onSaved={onSaved}
+        onSaved={props.onSaved}
     />;
-});
+}
 
 export const ManagedIdentityProviderEditorScreen = React.memo(function ManagedIdentityProviderEditorScreen(props: Readonly<{
     serverId: string;

@@ -114,6 +114,8 @@ export type VoiceSessionSnapshot = Readonly<{
   inputToComposer?: boolean;
   canHoldToTalk?: boolean;
   micMuted?: boolean;
+  /** The lifecycle can accept a mute choice while replacing this connection. */
+  canMuteWhileConnecting?: boolean;
   /** A held turn has the microphone open now, whatever `micMuted` says about the call. */
   inputHeld?: boolean;
   errorCode?: string;
@@ -148,7 +150,7 @@ export type VoiceAdapterController = Readonly<{
   id: VoiceAdapterId;
   engineKind: VoiceAdapterEngineKind;
   /** Exact provider contribution persisted on synthetic realtime turns. */
-  transcriptSource?: Readonly<{ pluginId: string; contributionId: string }>;
+  transcriptSource?: import('@/voice/transcript/voiceConversationTranscript').RealtimeConversationTurnSource;
   /**
    * Normalized execution-owned navigation semantics. Agent-session attachments
    * open their exact bound conversation; route-target providers may re-resolve
@@ -163,7 +165,7 @@ export type VoiceAdapterController = Readonly<{
     requestedTargetSessionAddress: SessionAddress | null;
     initialContext?: string;
     textOnly?: boolean;
-    /** Opens the conversation with the microphone closed: the person is holding to talk, or typing. */
+    /** Opens capture muted for push-to-talk, typing, or a call replacement. Read at capture preparation. */
     startMuted?: boolean;
   }>): Promise<void>;
   stop(input: Readonly<{ sessionId: string; reason?: 'continued_elsewhere'; signal?: AbortSignal }>): Promise<void>;
@@ -175,7 +177,7 @@ export type VoiceAdapterController = Readonly<{
   }>): Promise<void>;
   interrupt(input: Readonly<{ sessionId: string; replyOnly?: boolean }>): Promise<void>;
   commitInput?(input: Readonly<{ sessionId: string }>): Promise<void>;
-  beginHoldToTalk?(input: Readonly<{ sessionId: string }>): import('@/voice/runtime/controller/VoiceConversationController').VoiceHeldInput | null;
+  beginHoldToTalk?(input: Readonly<{ sessionId: string }>): import('@/voice/runtime/controller/VoiceConversationController').VoiceCaptureHold | null;
   cancelHoldToTalk?(input: Readonly<{ sessionId: string }>): Promise<void>;
   bargeIn?(input: Readonly<{ sessionId: string }>): Promise<void>;
   /**
@@ -189,8 +191,11 @@ export type VoiceAdapterController = Readonly<{
   setMuted(input: Readonly<{ sessionId: string; muted: boolean }>): Promise<void>;
   sendContextUpdate(input: Readonly<{ sessionId: string; update: string }>): void;
   sendContextText?(input: Readonly<{ sessionId: string; text: string }>): void;
-  /** Omission means this adapter cannot carry even a helper description on a turn. */
-  readSpokenPictureDestination?(controlSessionId: string): string | undefined;
+  /**
+   * Omission means this adapter cannot carry even a helper description on a turn.
+   * Settles once this call's Agent has started, because only then is the answer known. Rejects when it does not start.
+   */
+  readSpokenPictureDestination?(controlSessionId: string): Promise<string | undefined>;
   resolveVisualTurn?(controlSessionId: string): Readonly<{
     nativeDestination: string | null;
     helper?: MountedVoiceVisualTurn['helper'];

@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
@@ -24,6 +25,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useHomeAdministrationSettingsAdmission } from '@/hooks/home/useHomeAdministrationSettingsAdmission';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isServerProfilePersonalHomeBootstrapCompleted, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
@@ -82,8 +84,9 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
     const profile = row.profile;
     const homes = React.useMemo(() => [profile], [profile]);
     const serverIds = React.useMemo(() => [row.id], [row.id]);
-    const administration = useHomeAdministrationSettingsAdmission({ serverIds });
+    const administration = useHomeAdministrationSettingsAdmission({ serverIds, nameEditorServerId: row.id });
     const administrable = administration.admittedServerIds.includes(row.id);
+    const { canEditHomeName } = administration;
     const personalHomeHere = isDesktopHost() && isServerProfilePersonalHomeBootstrapCompleted(profile);
 
     const { primary, menu } = resolveHomeRowActions({
@@ -95,12 +98,16 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         summaryKind: row.summary.kind,
     });
     const attention = row.current ? resolveCurrentHomeAttention(row.summary) : null;
-    const certificateProblem = useScopedHomeCertificateProblem(profile);
+    const certificateProblem = useScopedHomeCertificateProblem(profile, 'saved');
     const repairCertificate = certificateProblem?.action;
 
     const navigate = React.useCallback((href: Href, tag: string, replace = false) => {
-        const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
-        if (result !== true) fireAndForget(result, { tag });
+        if (replace) {
+            const result = runGuardedNavigation(() => router.replace(href));
+            if (result !== true) fireAndForget(result, { tag });
+        } else {
+            router.push(href);
+        }
     }, [router]);
     const openSignIn = useHomeSignIn();
     const signIn = React.useCallback(() => openSignIn(profile.id), [openSignIn, profile.id]);
@@ -120,7 +127,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         if (saved.length === 0 || saved.some(({ id: savedId }) => savedId === profile.id)) return;
         navigate(HOMES_COLLECTION_ROOT as Href, 'HomeSettingsPage.removed', true);
     }, [controller, navigate, profile]);
-    const menuActions = React.useMemo((): PageHeaderMenuAction[] => menu.map((id) => ({
+    const menuActions = React.useMemo((): PageHeaderMenuAction[] => menu.filter((id) => id !== 'rename' || canEditHomeName).map((id) => ({
         id,
         testID: `settings.homes.home.menu.${id}`,
         title: id === 'rename' && resolveHomeDisplayName(profile) === null ? t('server.homes.nameThisHome') : MENU_TITLES[id](),
@@ -128,7 +135,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         disabled: homePolicy.disabled && id !== 'rename' && id !== 'remove',
         subtitle: id !== 'rename' && id !== 'remove' ? homePolicy.accessibilityHint : undefined,
         onSelect: () => runMenu(id),
-    })), [homePolicy.disabled, homePolicy.accessibilityHint, menu, profile, runMenu]);
+    })), [canEditHomeName, homePolicy.disabled, homePolicy.accessibilityHint, menu, profile, runMenu]);
 
     const meta = [
         { key: 'status', text: t(row.summary.statusLabelKey), testID: 'settings.homes.home.status' },
@@ -162,15 +169,18 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
             />
 
             <OrganizationPolicyFieldNotice field="home" />
+            {isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(profile)) ? (
+                <AttentionBanner testID="settings.homes.home.private-http" title={t('errors.privateHomeHttpNotice')} />
+            ) : null}
             {certificateProblem ? (
                 <AttentionBanner
                     testID="settings.homes.home.attention"
                     title={certificateProblem.title}
                     description={certificateProblem.body}
-                    action={repairCertificate
+                    action={certificateProblem.checking ? undefined : repairCertificate
                         ? { label: repairCertificate.label, onPress: () => fireAndForget(repairCertificate.onPress(), { tag: 'HomeSettingsPage.certificate' }) }
                         : { label: t('common.retry'), onPress: retry }}
-                    secondaryAction={repairCertificate && certificateProblem.retryAlongsideRepair ? { label: t('common.retry'), onPress: retry } : undefined}
+                    secondaryAction={!certificateProblem.checking && repairCertificate && certificateProblem.retryAlongsideRepair ? { label: t('common.retry'), onPress: retry } : undefined}
                 />
             ) : attention ? (
                 <AttentionBanner

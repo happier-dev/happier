@@ -6,6 +6,9 @@ import { useUnistyles } from 'react-native-unistyles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
+import { useHomeAccountDisplayName } from '@/components/account/useHomeAccountProfiles';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import type { PermissionComposerPlacement } from '@/components/sessions/composer/sessionPermissionComposer';
 import { getSessionPermissionChoiceKind, isRefusingPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PermissionDecisionButton } from './PermissionDecisionButton';
@@ -20,6 +23,7 @@ type Props = Readonly<{
   busyChoiceId: string | null;
   feedbackPlacement?: PermissionComposerPlacement['kind'];
   permissionOwnerLabel?: string;
+  sessionAddress?: Readonly<{ sessionId: string; serverId: string }>;
   /** `feedback` is present only for a choice that accepts it and only when the person wrote some. */
   onChoose: (choiceId: string, feedback?: string) => void;
   primaryRef?: React.Ref<View>;
@@ -27,11 +31,11 @@ type Props = Readonly<{
   requestLabel?: string | null;
 }>;
 
-/** The second line of a list row: the producer's own rule preview, else what the offered scope means. */
+/** The second line of a list row: what a remembered answer covers, else the producer's own rule, else what the scope means. */
 function describeOfferedChoice(choice: OfferedPermissionChoice, ownerRequiredReason: string): string | null {
   if (!isOfferedPermissionChoiceAvailable(choice))
     return ownerRequiredReason;
-  if (choice.rulePreview) return choice.rulePreview;
+  if (choice.coverage ?? choice.rulePreview) return choice.coverage ?? choice.rulePreview!;
   if (isRefusingPermissionChoice(choice)) return null;
   if (choice.scope === 'session')
     return t('capabilities.session.toolAsk.untilSessionEnds');
@@ -57,11 +61,19 @@ function renderStandingMenu(input: OfferedChoiceStandingMenuInput, requestLabel:
     popoverAccessibilityLabel={heading} popoverSheetSubtitle={requestLabel ?? undefined} popoverAnchorRef={input.anchorRef} />;
 }
 
+function selectSessionOwnerAccountId(session: Session | null): string | null {
+  return session?.ownerAccountId ?? session?.owner ?? null;
+}
+
 /** Domain adapter: selection, availability and localized scope meaning stay with permissions. */
 export const PermissionFooterOfferedChoices = React.memo(function PermissionFooterOfferedChoices(props: Props) {
   const { theme } = useUnistyles();
   const presentationTheme = usePluginUiTheme(theme);
-  const ownerRequiredReason = t('capabilities.session.toolAsk.ownerRequired', { owner: props.permissionOwnerLabel });
+  const ownerSession = !props.permissionOwnerLabel && props.choices.some(choice =>
+    choice.availability?.allowed === false && choice.availability.reason === 'owner_required') ? props.sessionAddress : undefined;
+  const ownerAccountId = useSessionSelector(ownerSession?.sessionId ?? '', ownerSession?.serverId, selectSessionOwnerAccountId);
+  const ownerName = useHomeAccountDisplayName(ownerSession?.serverId, ownerAccountId);
+  const ownerRequiredReason = t('capabilities.session.toolAsk.ownerRequired', { owner: props.permissionOwnerLabel ?? ownerName ?? undefined });
   // One decision row: Stop alone on the start edge, the provider's lasting
   // grants behind one "Always…", read from the permission owner's own decision kinds.
   const standing = React.useMemo(() => ({

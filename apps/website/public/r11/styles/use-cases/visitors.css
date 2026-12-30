@@ -1,0 +1,27 @@
+/* Figures of /use-cases/let-visitors-decide (src/r11/useCaseDemos/visitors.js), on the .aui kit. */
+.vs :is(ul, figure), :is(.vs__d, .vs__r) p { margin: 0; padding: 0; list-style: none; }
+.vs .aui-body { gap: 10px; padding-block: 14px; }
+.vs__two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0; }
+.vs__p > div { display: grid; justify-items: start; gap: 5px; padding: 12px; border-radius: 12px; background: #f4fbf8; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); color: #14313a; }
+.vs__p > div i { width: 100%; height: 46px; border-radius: 8px; background: radial-gradient(circle at 20% 30%, #c4ffd9 2px, transparent 3px), radial-gradient(circle at 46% 20%, #c4ffd9 2.5px, transparent 3.5px), radial-gradient(circle at 70% 38%, #c4ffd9 2px, transparent 3px), radial-gradient(circle at 88% 22%, #c4ffd9 1.5px, transparent 2.5px), linear-gradient(#0f2c4d 60%, #1f7d86 60%); }
+.vs__p > div b { font-size: 15.5px; font-weight: 600; line-height: 1.15; letter-spacing: -.01em; }
+.vs__p > div span { font-size: 12.5px; color: #4a666d; }
+.vs__p > div em { margin-top: 3px; padding: 6px 12px; border-radius: 8px; background: #146372; color: #fff; font-size: 12.5px; font-style: normal; font-weight: 500; }
+.vs__p.is-b > div { box-shadow: inset 0 0 0 2px #e09a2f; }
+.vs__p figcaption { display: grid; justify-items: start; text-align: left; gap: 1px; margin-top: 7px; font-size: 13.5px; }
+.vs__p figcaption b { font-weight: 500; }
+.vs__p figcaption small { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--fg-2); }
+.vs__d { position: relative; display: flex; justify-content: space-between; padding: 26px 4px 14px; }
+.vs__d i { position: absolute; left: 8px; right: 8px; top: 12px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, #e09a2f 82%, color-mix(in srgb, var(--fg) 16%, transparent) 82%); }
+.vs__d p { display: grid; gap: 1px; }
+.vs__d p:last-child { text-align: right; }
+.vs__d b { font-size: 16px; font-weight: 600; }
+.vs__d small, .vs__k { font-size: 13px; color: var(--fg-2); }
+.vs__r { display: grid; gap: 12px; margin: 8px 0 12px !important; }
+.vs__r p { display: flex; justify-content: space-between; font-size: 14px; }
+.vs__r p b { font-weight: 500; }
+.vs__r p span { font-variant-numeric: tabular-nums; }
+.vs__r div { position: relative; height: 18px; margin-top: 6px; border-radius: 5px; background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.vs__r i { position: absolute; inset: 0 calc(100% - var(--b)) 0 var(--a); border-radius: 5px; background: color-mix(in srgb, var(--hue, #7d8898) 38%, transparent); }
+.vs__r u { position: absolute; left: var(--n); top: -2px; width: 5px; height: 22px; margin-left: -2px; border-radius: 3px; background: var(--hue, #7d8898); }
+.vs__r .is-b { --hue: #e09a2f; }

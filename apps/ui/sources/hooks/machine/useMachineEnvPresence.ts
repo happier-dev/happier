@@ -153,7 +153,8 @@ export function useMachineEnvPresence(
                 signal,
             });
 
-            if (!preview.supported) {
+            if (preview.supported === null) throw new Error(preview.errorCode ?? 'Environment preview unavailable');
+            if (preview.supported === false) {
                 return {
                     updatedAt: Date.now(),
                     isPreviewEnvSupported: false,

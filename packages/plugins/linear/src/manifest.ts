@@ -6,14 +6,44 @@ import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from 
 import { TriageSourceEntryLocalRefV1Schema, TriageSourcesContributionProtocolV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { linearConnectedAccountRuntime, linearPortableAccountRuntime } from './account.js';
-import { LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_SORT_COLUMNS, LINEAR_SERVICE_ID, LINEAR_PURPOSE, LINEAR_ORIGIN, LINEAR_ACTIONS, LINEAR_DETAIL_SECTIONS, LINEAR_DETAIL_TITLES, LINEAR_PERSONAL_KEY, LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS } from './contracts.js';
+import { LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_SORT_COLUMNS, LINEAR_SERVICE_ID, LINEAR_PURPOSE, LINEAR_ORIGIN, LINEAR_ACTIONS, LINEAR_DETAIL_SECTIONS, LINEAR_DETAIL_TITLES, LINEAR_PERSONAL_KEY, LINEAR_TRIAGE_TASK_FIELDS } from './contracts.js';
 import { LINEAR_AUTOMATION_EVENT_CATALOG, LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
-  LINEAR_AUTOMATION_WEBHOOK_ID, LinearAutomationSetupInputSchema, LinearAutomationSourceConfigSchema,
+  LINEAR_AUTOMATION_WEBHOOK_ID, LINEAR_ISSUE_ASSIGNED_TITLE, LinearAutomationAssignmentSetupInputSchema,
+  LinearAutomationAssignmentSourceConfigSchema, LinearAutomationSetupInputSchema, LinearAutomationSourceConfigSchema,
   LinearWebhookIssueReadInputSchema, LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA } from './automationEvents.js';
 import { setupLinearAutomationSource, readLinearWebhookIssue } from './automationActions.js';
 import { receiveLinearAutomationWebhook } from './webhook.js';
 
 const sources = TriageSourcesContributionProtocolV1;
+
+const linearAutomationSetupByEvent = {
+  issueAssigned: {
+    id: LINEAR_ACTIONS.automationAssignmentSetup,
+    inputSchema: LinearAutomationAssignmentSetupInputSchema.jsonSchema,
+    sourceConfigSchema: LinearAutomationAssignmentSourceConfigSchema.jsonSchema,
+  },
+  commentMentioned: {
+    id: LINEAR_ACTIONS.automationSetup,
+    inputSchema: LinearAutomationSetupInputSchema.jsonSchema,
+    sourceConfigSchema: LinearAutomationSourceConfigSchema.jsonSchema,
+  },
+};
+
+function buildLinearAutomationSetupAction(
+  { inputSchema, sourceConfigSchema }: (typeof linearAutomationSetupByEvent)[keyof typeof linearAutomationSetupByEvent],
+  title: { key: string; fallback: string },
+) {
+  return {
+    title, description: 'Trigger on an issue assignment or a comment mention in one team.',
+    surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+    inputSchema,
+    resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(
+      LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION, sourceConfigSchema),
+    hostAccess: [LINEAR_PURPOSE, 'linear-graphql'],
+    connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: LINEAR_PURPOSE }],
+    run: setupLinearAutomationSource,
+  } as const;
+}
 
 export const LINEAR_PLUGIN = definePlugin({
   id: LINEAR_PLUGIN_ID, version: '0.0.0', displayName: 'Linear',
@@ -54,16 +84,10 @@ export const LINEAR_PLUGIN = definePlugin({
   },
   actions: {
         ...LINEAR_ACCOUNT_ACTIONS,
-        [LINEAR_ACTIONS.automationSetup]: {
-          title: { key: 'plugins.linear.text.watchALinearTeam', fallback: 'Watch a Linear team' }, description: 'Trigger on an issue assignment or a comment mention in one team.',
-          surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
-          inputSchema: LinearAutomationSetupInputSchema.jsonSchema,
-          resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(
-            LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION, LinearAutomationSourceConfigSchema.jsonSchema),
-          hostAccess: [LINEAR_PURPOSE, 'linear-graphql'],
-          connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: LINEAR_PURPOSE }],
-          run: setupLinearAutomationSource,
-        },
+        [linearAutomationSetupByEvent.commentMentioned.id]: buildLinearAutomationSetupAction(
+          linearAutomationSetupByEvent.commentMentioned, { key: 'plugins.linear.text.watchALinearTeam', fallback: 'Watch a Linear team' }),
+        [linearAutomationSetupByEvent.issueAssigned.id]: buildLinearAutomationSetupAction(
+          linearAutomationSetupByEvent.issueAssigned, LINEAR_ISSUE_ASSIGNED_TITLE),
         [LINEAR_ACTIONS.automationIssueRead]: {
           title: 'Read an issue for a Linear webhook', surfaces: ['plugin'], readOnly: true, returnsContent: 'none', dangerLevel: 'safe',
           inputSchema: LinearWebhookIssueReadInputSchema.jsonSchema,
@@ -88,10 +112,14 @@ export const LINEAR_PLUGIN = definePlugin({
     kind: 'event', title: event.title, description: event.description, payloadSchema: event.payloadSchema,
     automation: { v: 1, eligible: true, source: {
       sourceContractVersion: LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
+      ...(event.kind === 'issueAssigned' ? { assignment: {
+        connectedAccountInputPath: 'credentialRef',
+        assignee: { kind: 'setupInput', path: 'assigneeId', viewer: 'providerAccountId' },
+      } } : {}),
       supportedObservationTransports: ['durablePush'],
       webhookContributionRef: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_AUTOMATION_WEBHOOK_ID },
-      sourceConfigSchema: LinearAutomationSourceConfigSchema.jsonSchema,
-      setupActionRef: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_ACTIONS.automationSetup },
+      sourceConfigSchema: linearAutomationSetupByEvent[event.kind].sourceConfigSchema,
+      setupActionRef: { pluginId: LINEAR_PLUGIN_ID, localId: linearAutomationSetupByEvent[event.kind].id },
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: LINEAR_PURPOSE }],
     } },
   } }])),
@@ -123,7 +151,7 @@ export const LINEAR_PLUGIN = definePlugin({
       descriptor: { v: 1, purpose: LINEAR_PURPOSE, sortFields: Array.from(LINEAR_SORT_COLUMNS.keys()), displayName: 'Linear', settingsPageId: 'triage-sources',
         scopeUnit: { singularLabel: 'Team', pluralLabel: 'Teams', pluralLabelKey: 'plugins.linear.kind.teams' },
         kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', displayNameKey: 'plugins.linear.kind.issue', pluralDisplayName: 'Issues', pluralDisplayNameKey: 'plugins.linear.settings.issues', task: true,
-          taskCapabilities: { completedScan: true, createFields: LINEAR_CREATE_FIELDS, editFields: LINEAR_EDIT_FIELDS },
+          taskCapabilities: { completedScan: true, ...LINEAR_TRIAGE_TASK_FIELDS },
           detailTabs: [
             // Activity is the shared timeline, which owns the panel's one scroller.
             { kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity', scrollOwner: 'list' },

@@ -315,6 +315,15 @@ describe('machine preset content envelopes', () => {
         expect(harness.requestsFor('/v1/machines/presets/update')).toEqual([]);
         if (listed.kind !== 'succeeded' || !listed.value[0] || !isOpenedManagedMachinePresetV1(listed.value[0]))
             throw new Error('Legacy Plain content must remain readable before save');
+        const preset = listed.value[0];
+        await expect(client.prepareLaunchNameOverride(preset, 'Launch name')).resolves.toEqual({
+            kind: 'failed', code: 'content_unavailable',
+        });
+        await expect(client.prepareAcquireOverride(preset, {
+            launchName: 'Launch name', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+        })).resolves.toEqual({ kind: 'failed', code: 'content_unavailable' });
+        await expect(client.readAcquireContents(preset, { content: incumbent.content })).resolves.toEqual([null, null]);
+
         await client.execute('machines.presets.update', { homeId, id: 'legacy-preset', expectedRevision: 4,
             patch: { privateContent: { v: 1, name: 'Edited legacy name', launch } } }, { preset: listed.value[0] });
         expect(harness.requestsFor('/v1/machines/presets/update')[0]?.input).toMatchObject({
@@ -591,6 +600,45 @@ describe('machine preset content envelopes', () => {
         expect(result).toMatchObject({ kind: 'failed', code: 'recipient_key_unavailable',
             failure: { details: { reason: 'encryption_inconsistent' } } });
         expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(0);
+    });
+
+    it('returns the encryption repair reason without writing an edit when a readable preset cannot be resealed', async () => {
+        const homeId = 'srv_preset_update_seal_refusal';
+        const presetId = 'preset-update-seal-refusal';
+        const credentials = {
+            token: createAccountTokenForTests('owner', { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(23), 'base64url'),
+        };
+        const memberCredentials = {
+            token: createAccountTokenForTests('member', { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(29), 'base64url'),
+        };
+        const scope = { kind: 'team' as const, teamId: 'team' };
+        const serverId = await harness.addHome({ name: 'Preset edit', serverUrl: 'https://preset-edit.example',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        const owner = await recipientFor(homeId, 'owner', credentials);
+        const stored = await sealStoredTeamPreset(homeId, credentials, presetId, 'Original preset', [owner]);
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', credentials) });
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: {
+            id: presetId, homeId, revision: 1, owner: scope, contentEncryptionMode: 'e2ee', ...stored,
+        } } });
+        harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [owner,
+                await recipientFor('srv_other_home', 'member', memberCredentials)],
+        } });
+        const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
+        const opened = await client.read('machines.presets.get', { homeId, id: presetId });
+        expect(opened).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: { name: 'Original preset' } } });
+        if (opened.kind !== 'succeeded' || opened.value.kind !== 'found') throw new Error('Expected the incumbent to open');
+
+        const result = await client.execute('machines.presets.update', {
+            homeId, id: presetId, expectedRevision: 1,
+            patch: { privateContent: { v: 1, name: 'Edited preset', setup: { scripts: [{ body: 'echo ready' }] } } },
+        }, { preset: opened.value.preset });
+
+        expect(result).toMatchObject({ kind: 'failed', code: 'recipient_key_unavailable',
+            failure: { details: { reason: 'encryption_inconsistent' } } });
+        expect(harness.requestsFor('/v1/machines/presets/update')).toHaveLength(0);
     });
 
     it('seals E2EE create content for the server-selected census and keeps plaintext out of the Action input', async () => {

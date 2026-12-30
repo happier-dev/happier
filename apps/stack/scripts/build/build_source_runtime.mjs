@@ -1827,7 +1827,7 @@ export async function retainPlacedStackControl({ stackBaseDir, stackControl, pen
  * that its processes have loaded it. Preparation never writes these pointers.
  * A null UI selection clears the previous export on activation. Omit it to keep that selection.
  */
-export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, signal = pending?.signal, stackControl, env = process.env, logger = console }) {
+export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, signal = pending?.signal, env = process.env, logger = console }) {
   signal?.throwIfAborted();
   if (components.daemon) {
     const started = performance.now();
@@ -1871,7 +1871,7 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
-  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal, stackControl }) };
+  return { activate: stackControl => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal, stackControl }) };
 }
 
 export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal = pending?.signal, stackControl }) {
@@ -2363,9 +2363,12 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     // external runtime outputs, never inside the checkout Metro watches or a
     // completed read-only bundle. Runtimes only load their private addon copy.
     const cargoTargetDir = sourceRuntimeCargoTarget(dirname(outputDir), irohInputDigest);
-    const addonPath = await buildNodeAddon({ packageDir: join(repoDir, packagePath),
-      artifactDir: join(irohPackageRoot, 'native'), cargoTargetDir, env,
+    // Built into this build's own capture: the guest package comes from the same one and finds the programs there.
+    const built = await buildNodeAddon({ packageDir: join(repoDir, packagePath),
+      cargoTargetDir, env: { ...env, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: sourceRepoDir },
       runCommand: (command, args, options) => runCapture(command, args, { ...options, signal }) });
+    const addonPath = join(irohPackageRoot, 'native', basename(built));
+    await cp(dirname(built), dirname(addonPath), { recursive: true, filter: path => !basename(path).startsWith('.built.') });
     const packageJson = join(irohPackageRoot, 'package.json');
     await writeFile(packageJson, await readSourceInput(join(repoDir, packagePath, 'package.json')));
     retainedCodeFiles.push(addonPath, packageJson);

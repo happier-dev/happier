@@ -64,6 +64,7 @@ function FollowersSheet(props: Readonly<{
     followersError?: string | null;
     refreshFollowers?: () => void;
     peopleCount?: number;
+    phone?: boolean;
 }>) {
     const anchorRef = React.useRef(null);
     const focusReturnRef = React.useRef(null);
@@ -79,7 +80,7 @@ function FollowersSheet(props: Readonly<{
         youLoading: false,
     };
     return <SessionPeopleFollowSheet target={target} machineId={null} direction="followers" people={people}
-        host={{ kind: 'panel', anchorRef, focusReturnRef, onClose: () => {} }} />;
+        host={props.phone ? { kind: 'page', onClose: () => {} } : { kind: 'panel', anchorRef, focusReturnRef, onClose: () => {} }} />;
 }
 
 async function press(screen: Screen, testID: string) {
@@ -149,6 +150,20 @@ describe('People Follow summary rows and their sheet', () => {
         await press(screen, 'session-follow-source-this-done');
         await vi.waitFor(() => expect(screen.findByTestId('session-people-follower-session-lead')).not.toBeNull());
         expect(router.push).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('opens the manager explanation on a phone and keeps the ordinary Follow source route', async () => {
+        const relation = { sourceSessionId: 'this', destinationSessionId: 'lead', policy: { preset: 'quiet' },
+            deliveryState: 'eligible', hasPendingUpdates: false } as const;
+        const screen = await renderSettingsView(<FollowersSheet phone sources={[{ ...relation, relation: 'manager' }]} />);
+        await press(screen, 'session-people-follower-session-lead');
+        expect(screen.getTextContent()).toContain('session.follow.sources.managerOnly');
+        expect(router.push).not.toHaveBeenCalled();
+        await press(screen, 'session-people-follow-sheet-back');
+        await screen.update(<FollowersSheet phone sources={[{ ...relation, relation: 'follower' }]} />);
+        await press(screen, 'session-people-follower-session-lead');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/follow-source'));
         await screen.unmount();
     });
 

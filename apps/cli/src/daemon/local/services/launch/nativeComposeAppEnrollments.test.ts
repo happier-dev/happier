@@ -38,13 +38,12 @@ async function renderApp(definition: Record<string, unknown>) {
 
 const collector = () => ({ image: 'happierdev/dev-box:preview', environment: {
     [DEPLOYED_TELEMETRY_PORT_ENV]: '4318', HOME: '/home/happier', HAPPIER_HOME_DIR: '/home/happier/.happier',
-    HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable', HAPPIER_RELEASE_RING: 'stable',
 }, volumes: [{ type: 'volume', source: 'home', target: '/home/happier' }] });
 
 describe('native Compose App enrollment declaration', () => {
     it('projects the collector enrollment coordinates from resolved native config', async () => {
         expect(await renderApp(collector())).toMatchObject({ appEnrollments: [{ serviceName: 'collector', port: 4318,
-            homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier', releaseChannel: 'stable' }] });
+            homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }] });
     });
 
     it('leaves ordinary services without enrollment metadata', async () => {

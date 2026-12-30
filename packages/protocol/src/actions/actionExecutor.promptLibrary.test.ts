@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { deriveAccountPrivateArtifactCreateIdentityV1 } from '../artifacts/idScope.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { readHostActionDiscoveryDefinition } from './actionCatalog.js';
 import { projectConfirmedActionHttpRefusal } from './executor/actionFailureEnvelope.js';
 import { RpcError } from '../rpc/errors.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from './actionExecutionResult.js';
@@ -57,7 +58,6 @@ function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
     sessionTargetTrackedSet: unavailable,
     sessionList: unavailable,
     sessionActivityGet: unavailable,
-    sessionRecentMessagesGet: unavailable,
     daemonMemorySearch: unavailable,
     daemonMemoryGetWindow: unavailable,
     daemonMemoryEnsureUpToDate: unavailable,
@@ -422,9 +422,10 @@ describe('createActionExecutor (prompt library actions)', () => {
       skillFileFromBytesV1('empty.txt', new Uint8Array(), 0o644)];
     const skills = createSkillActionExecuteV1({ store, randomId: () => 'rule', nowMs: () => 4,
       skillRules: { serverId: 'home', assertCurrent: () => {}, ruleWriteContext: () => ({ nowMs: 4, newId: () => 'rule' }),
-        listSkills: signal => readSkillLibraryCatalog({ list: async () => ({ coverage: 'complete', items: [...artifacts.values()].map(artifact => ({
-          artifactId: artifact.id, header: artifact.header, body: artifact.body,
-        })) }) }, signal),
+        listSkills: signal => readSkillLibraryCatalog({
+          list: async () => ({ coverage: 'complete', items: [...artifacts.values()].map(artifact => ({ artifactId: artifact.id, header: artifact.header })) }),
+          read: async id => { const artifact = artifacts.get(id); return artifact ? { ...artifact, artifactId: id } : null; },
+        }, signal),
         readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: { key: 'skill-rules', value: { v: 1, rules } }, revision }], diagnostics: [], tombstones: [] } }),
         writeRecord: async input => { if (input.record.key === 'skill-rules') rules = input.record.value.rules; return { status: 'updated', revision: ++revision, cursor: revision }; },
       }, includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }),
@@ -1626,9 +1627,10 @@ describe('createActionExecutor (prompt library actions)', () => {
         list: async () => ({ coverage: 'complete', items: readBackUnavailable ? [] : [...artifacts.values()].map(artifact => ({ id: artifact.id, header: artifact.header, updatedAtMs: 1 })) }) },
       randomId: () => 'rule', nowMs: () => 4,
       skillRules: { serverId: 'home', assertCurrent: () => {}, ruleWriteContext: () => ({ nowMs: 4, newId: () => 'rule' }),
-        listSkills: signal => readSkillLibraryCatalog({ list: async () => ({ coverage: 'complete', items: [...artifacts.values()].map(artifact => ({
-          artifactId: artifact.id, header: artifact.header, body: artifact.body,
-        })) }) }, signal),
+        listSkills: signal => readSkillLibraryCatalog({
+          list: async () => ({ coverage: 'complete', items: [...artifacts.values()].map(artifact => ({ artifactId: artifact.id, header: artifact.header })) }),
+          read: async id => { const artifact = artifacts.get(id); return artifact ? { ...artifact, artifactId: id } : null; },
+        }, signal),
         readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: { key: 'skill-rules', value: { v: 1, rules } }, revision }], diagnostics: [], tombstones: [] } }),
         writeRecord: async input => { if (input.record.key === 'skill-rules') rules = input.record.value.rules; return { status: 'updated', revision: ++revision, cursor: revision }; },
       },
@@ -1640,7 +1642,7 @@ describe('createActionExecutor (prompt library actions)', () => {
     const executor = createExecutor({ promptRegistryInstall: async ({ signal, ...request }, context) => {
       expect(request).not.toHaveProperty('installTarget');
       return installPromptRegistryItemInLibrary({ request, signal, fetchItem: async () => fetched.item,
-        installLibrary: pointer => skills('skills.install', { source: { kind: 'registry', ...pointer } }, { surface: context.surface ?? null }) });
+        installLibrary: input => skills('skills.install', input, { surface: context.surface ?? null }) });
     } });
     const input = { machineId: 'machine-1', sourceId: 'repo', itemId: 'frontend-design',
       installTarget: { assetTypeId: 'agents.skill', scope: 'project', directory: '/tmp/project', targetName: 'frontend-design', installMode: 'copy' },
@@ -1651,6 +1653,12 @@ describe('createActionExecutor (prompt library actions)', () => {
     }) };
     const result = await executor.execute('prompt_registry.install', input, context);
     expect(result).toMatchObject({ ok: true, result: { ok: true, artifactId: 'artifact-1', exported: false, skillIds: ['artifact-1'] } });
+    const discovery = readHostActionDiscoveryDefinition(getActionSpec('prompt_registry.install'), { surface, includeOutputSchema: false });
+    expect(discovery.inputSchema.properties).toEqual({
+      machineId: expect.objectContaining({ type: 'string' }),
+      sourceId: expect.objectContaining({ type: 'string' }),
+      itemId: expect.objectContaining({ type: 'string' }),
+    });
     expect(artifacts.get('artifact-1')?.header).toMatchObject({ skillLock: { provenance: { kind: 'registry', registry: { ref: { commit: 'abc' } } } } });
     if (surface === 'agent') expect(rules).toEqual([]);
     else expect(rules).toMatchObject([{ skillId: 'artifact-1', enabled: true }]);

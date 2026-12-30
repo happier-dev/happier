@@ -416,6 +416,8 @@ describe('useNewSessionPreflightModelsState (refresh)', () => {
                     result: {
                         agentId: 'codex',
                         source: 'static',
+                        refreshError: true,
+                        cacheable: false,
                         availableModels: [{ id: 'runtime-only-model', name: 'Runtime Only' }],
                         supportsFreeform: false,
                     },
@@ -425,6 +427,8 @@ describe('useNewSessionPreflightModelsState (refresh)', () => {
                     result: {
                         agentId: 'codex',
                         source: 'static',
+                        refreshError: true,
+                        cacheable: false,
                         availableModels: [{ id: 'fallback-model', name: 'Fallback Model' }],
                         supportsFreeform: false,
                     },
@@ -479,6 +483,8 @@ describe('useNewSessionPreflightModelsState (refresh)', () => {
                     result: {
                         agentId: 'codex',
                         source: 'static',
+                        refreshError: true,
+                        cacheable: false,
                         availableModels: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
                         supportsFreeform: false,
                     },
@@ -545,7 +551,14 @@ describe('useNewSessionPreflightModelsState (refresh)', () => {
         resetDynamicModelProbeCacheForTests();
         capabilityRpc.mockImplementation(async () => ({
             ok: true as const,
-            result: { agentId: 'codex', source: 'static', availableModels: [{ id: 'gpt-5.4', name: 'GPT-5.4' }], supportsFreeform: false },
+            result: {
+                agentId: 'codex',
+                source: 'static',
+                refreshError: true,
+                cacheable: false,
+                availableModels: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+                supportsFreeform: false,
+            },
         }));
         const params = {
             backendTarget: { kind: 'backend', backendId: 'codex' },

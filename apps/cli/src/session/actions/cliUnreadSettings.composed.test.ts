@@ -8,7 +8,8 @@ import { SessionEffectiveAccessV1Schema, projectSessionAccessCapabilitiesV1, typ
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { addServerProfile } from '@/server/serverProfiles';
 import { resolveAccountSettingsCachePath, writeAccountSettingsCacheAtomic } from '@/settings/accountSettings/accountSettingsCache';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -17,7 +18,7 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const sessionId = 'c123456789012345678901234';
-const token = `${encode({ alg: 'none' })}.${encode({ sub: 'owner', session: 'fixture', tokenEpoch: 1,
+const tokenFor = (homeId: string) => `${encode({ alg: 'none' })}.${encode({ sub: 'owner', session: homeId, tokenEpoch: 1,
   provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`;
 type Rows = Readonly<Record<string, Readonly<{ enabled?: boolean; approvalRequiredSurfaces?: readonly string[] }>>>;
 const settingsOf = (actions: Rows) => ({ actionsSettingsV1: { v: 1, actions } });
@@ -26,6 +27,9 @@ let homeDir = '';
 beforeEach(async () => {
   homeDir = await mkdtemp(join(tmpdir(), 'happier-unread-settings-'));
   vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+  for (const key of ['HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']) {
+    vi.stubEnv(key, undefined);
+  }
   reloadConfiguration();
 });
 afterEach(async () => {
@@ -37,7 +41,8 @@ afterEach(async () => {
 });
 
 /** The Home as an HTTP boundary: it answers everything except, on demand, the settings, and keeps every write it receives. */
-async function createHome(options: Readonly<{ rows?: Rows | null; stored?: Rows }> = {}) {
+async function createHome(options: Readonly<{ rows?: Rows | null; stored?: Rows; homeId?: string }> = {}) {
+  const homeId = options.homeId ?? 'home';
   let rows = options.rows ?? null;
   const writes: string[] = [];
   const keys = tweetnacl.box.keyPair();
@@ -50,7 +55,7 @@ async function createHome(options: Readonly<{ rows?: Rows | null; stored?: Rows 
     if (path === '/v1/account/encryption') return send({ mode, updatedAt: 1 });
     if (path === '/v1/account/encryption/currentness') return send(createAccountEncryptionCurrentnessFixture(mode === 'plain' ? { mode }
       : { mode, version: 1, updatedAt: 1, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(keys.publicKey) }));
-    if (path.startsWith('/v1/features')) return send({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'home' } } });
+    if (path.startsWith('/v1/features')) return send({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
     if (path === '/v2/account/settings') return rows ? send({ content: { t: 'plain', v: settingsOf(rows) }, version: 1 }) : send({ error: 'unavailable' }, 503);
     if (path === `/v2/sessions/${sessionId}`) return send({ session: {
       id: sessionId, seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1, encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 1,
@@ -64,16 +69,16 @@ async function createHome(options: Readonly<{ rows?: Rows | null; stored?: Rows 
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected a loopback listener');
   const origin = `http://127.0.0.1:${address.port}`;
-  const credentials = { token, credentialProvenance: 'stored_session' as const,
+  const credentials = { token: tokenFor(homeId), credentialProvenance: 'stored_session' as const,
     encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: keys.secretKey, publicKey: keys.publicKey } };
   if (options.stored) {
     const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: settingsOf(options.stored), envelopeKind: 'encrypted',
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
-    await runWithServerHttpBaseUrl(origin, () => writeAccountSettingsCacheAtomic(resolveAccountSettingsCachePath(credentials),
+    await runWithServerHttpBaseUrl({ serverId: homeId, serverApiUrl: origin }, () => writeAccountSettingsCacheAtomic(resolveAccountSettingsCachePath(credentials),
       { version: 2, cachedAt: 1, settingsContent, settingsVersion: 1 }));
   }
-  const executor = createCliActionExecutorFromCredentials({ serverId: 'home', serverIdentityId: 'home', serverApiUrl: origin, credentials });
-  return { writes, executor, answerSettings: (next: Rows) => { rows = next; } };
+  const executor = createCliActionExecutorFromCredentials({ serverId: homeId, serverIdentityId: homeId, serverApiUrl: origin, credentials });
+  return { origin, writes, executor, answerSettings: (next: Rows) => { rows = next; } };
 }
 
 const callers = {
@@ -100,6 +105,23 @@ describe('CLI Actions while the Account settings could not be read', () => {
     vi.setSystemTime(Date.now() + 60_000);
     await home.executor.execute('session.archive', { sessionId }, context);
     expect(home.writes).toEqual([archived]);
+  });
+
+  it('uses the selected Home policy with the same Account id as the focused Home', async () => {
+    const focused = await createHome({ homeId: 'home-p', rows: { 'session.archive': { enabled: false } } });
+    const selected = await createHome({ homeId: 'home-q', rows: {} });
+    await addServerProfile({ name: 'home-p', serverUrl: focused.origin, webappUrl: focused.origin, use: true });
+    await addServerProfile({ name: 'home-q', serverUrl: selected.origin, webappUrl: selected.origin, use: false });
+    reloadConfiguration();
+    expect(configuration.activeServerId).toBe('home-p');
+
+    const archive = (home: typeof focused) => home.executor.execute('session.archive', { sessionId }, callers['a person at the CLI']);
+    expect(await archive(focused)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    await archive(selected);
+    expect(selected.writes).toEqual([archived]);
+    expect(await archive(focused)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(focused.writes).toEqual([]);
+    expect(configuration.activeServerId).toBe('home-p');
   });
 
   it('lets a person answer an Ask', async () => {

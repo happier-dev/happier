@@ -455,6 +455,37 @@ describe('registered GitHub REST → Triage source contract', () => {
     expect(transport.requests).toHaveLength(0);
   });
 
+  it.each([undefined, { field: 'updated', direction: 'asc' } as const])('keeps Search retry evidence alongside readable alerts with sort=%j', async (sort) => {
+    const instance = configuredInstance({ scope: 'repository' });
+    const enabled = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1,
+      selection: { kind: 'selected', unitIds: [REPOSITORY_KEY] }, alerts: { dependabot: true, codeScanning: false } }) } };
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/search/issues') return { status: 429, headers: {
+        'retry-after': '60', 'x-ratelimit-remaining': '0', 'x-ratelimit-resource': 'search',
+      }, body: { message: 'API rate limit exceeded' } };
+      if (path.endsWith('/dependabot/alerts')) return { status: 200, body: [{ number: 2, state: 'open',
+        created_at: new Date(1000).toISOString(), updated_at: new Date(1000).toISOString(),
+        security_advisory: { summary: 'Finding', severity: 'high' } }] };
+      return undefined;
+    } });
+    const input = { v: 1, instance: enabled, ...(sort === undefined ? {} : { sort }) };
+    const now = () => 1_800_000_000_000;
+    let current = TriageScanResultV1Schema.parse(await scanGithubTriageSource({ ...input,
+      page: { kind: 'initial', limit: 64 } }, transport.context, { now }));
+    const observations = [];
+    while (current.kind === 'page') {
+      observations.push(...current.observations);
+      current = TriageScanResultV1Schema.parse(await scanGithubTriageSource({ ...input,
+        page: { kind: 'continuation', continuation: current.continuation } }, transport.context, { now }));
+    }
+    expect(current).toMatchObject({ kind: 'complete',
+      evidence: { kind: 'partial', failure: { class: 'rateLimit', code: 'github_rate_limited',
+        retryNotBeforeMs: now() + 60_000 } } });
+    if (current.kind !== 'complete') throw new Error('Expected the scan to finish');
+    expect([...observations, ...current.observations]).toMatchObject([{ kind: 'present', localRef: { entryId: '2' } }]);
+  });
+
   it('orders equal timestamp heads by stable entry id across alert families', async () => {
     const instance = configuredInstance({ scope: 'repository' });
     const enabled = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1,
@@ -800,6 +831,36 @@ describe('registered GitHub REST → Triage source contract', () => {
       expect(result.kind === 'page' ? result.units.map(unit => unit.id) : result).toEqual(expected);
     } finally { await plugin.dispose(); }
   });
+  it.each([
+    { query: 'octo-org/App', exactStatus: 200, expected: 'partial' },
+    { query: 'octo-org/App', exactStatus: 404, expected: 'failed' },
+    { query: 'org:octo-org app', exactStatus: null, expected: 'failed' },
+  ])('handles throttled repository search for $query with exact status $exactStatus', async ({ query, exactStatus, expected }) => {
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/search/repositories') return { status: 403,
+        headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-resource': 'search' }, body: { message: 'API rate limit exceeded' } };
+      if (pathname.toLowerCase() !== '/repos/octo-org/app' || exactStatus === null) return undefined;
+      return { status: exactStatus, body: exactStatus === 200 ? { id: 33, full_name: 'octo-org/App' } : { message: 'Not Found' } };
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    const configured = configuredInstance({ scope: 'account' });
+    try {
+      const result = TriageListScopeUnitsResultV1Schema.parse(await plugin.invokeAction('triage/list-github-scope-units', {
+        v: 1, query, draft: { v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+          configuration: configured.configuration },
+      }, { surface: 'agent', sessionId: 'directory-session' }));
+      const failure = { class: 'rateLimit', code: 'github_rate_limited' };
+      expect(result).toMatchObject(expected === 'partial'
+        ? { kind: 'page', status: 'partial', failure, units: [{ id: 'octo-org/app', collisionScope: 'github:33' }] }
+        : { kind: 'failed', failure });
+      expect(transport.requests.map(({ url }) => new URL(url).pathname.toLowerCase())).toEqual([
+        '/search/repositories', ...(exactStatus === null ? [] : ['/repos/octo-org/app']),
+      ]);
+    } finally { await plugin.dispose(); }
+  });
   it('projects configured repository selection for filters through a registered safe Action without provider reads', async () => {
     const transport = createStubGithubTransport({ respond: () => { throw new Error('Configured projection must not read GitHub'); } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
@@ -911,8 +972,8 @@ describe('registered GitHub REST → Triage source contract', () => {
       expect(row.snapshot.facts.find(fact => fact.id === 'github/review-decision')?.value).toEqual(
         headStatus === 403 ? undefined : { kind: 'status', value: 'Approved', tone: 'success' },
       );
-      expect(result.evidence).toEqual(failureCode === null
-        ? { kind: 'walkFinished' } : { kind: 'partial', reason: failureCode });
+      expect(result.evidence).toMatchObject(failureCode === null
+        ? { kind: 'walkFinished' } : { kind: 'partial', reason: failureCode, failure: { code: failureCode } });
       expect(transport.requests.filter((request) => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
       expect(transport.materializeCount()).toBe(1);
     } finally {
@@ -920,7 +981,7 @@ describe('registered GitHub REST → Triage source contract', () => {
     }
   });
 
-  it('keeps every searched lane when the page batch of optional Checks parks the account', async () => {
+  it.each([false, true])('keeps every readable lane and its retry evidence with a Search failure=%s', async (searchFails) => {
     const startedAtMs = 1_800_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAtMs);
     let batchReads = 0;
@@ -929,6 +990,7 @@ describe('registered GitHub REST → Triage source contract', () => {
       if (url.pathname === '/search/issues') {
         const query = url.searchParams.get('q') ?? '';
         const review = query.includes('review-requested:');
+        if (searchFails && query.includes('assignee:')) return { status: 503, body: { message: 'Service unavailable' } };
         const first = url.searchParams.get('page') === '1';
         const next = new URL(url); next.searchParams.set('page', '2');
         return { status: 200, ...(review && first ? { headers: { link: `<${next}>; rel="next"` } } : {}),
@@ -950,7 +1012,9 @@ describe('registered GitHub REST → Triage source contract', () => {
       const first = await invoke({ kind: 'initial', limit: 200 });
       // The page's one Checks batch follows its last search, so the park refuses no
       // search: the walk finishes and every lane's rows survive as partial evidence.
-      expect(first).toMatchObject({ kind: 'complete', evidence: { kind: 'partial', reason: 'github_rate_limited' },
+      expect(first).toMatchObject({ kind: 'complete', evidence: { kind: 'partial',
+        failure: searchFails ? { class: 'transient' }
+          : { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs: startedAtMs + 60_000 } },
         observations: [{ kind: 'present', localRef: { entryId: '1284' }, viewer: { involvement: ['reviewRequested'] } },
           { kind: 'present', localRef: { entryId: '1284' }, viewer: { involvement: ['mentioned'] } }] });
       if (first.kind === 'failed') throw new Error('Optional Checks must retain the searched rows');
@@ -1290,6 +1354,32 @@ describe('GitHub Triage source operations', () => {
     expect(materializer.execute).not.toHaveBeenCalled();
   });
 
+  it('retains the retry deadline when GitHub throttles workspace preparation', async () => {
+    const startedAtMs = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAtMs);
+    let status: 'throttled' | 'readable' | 'moved' = 'throttled';
+    const stub = createStubGithubTransport({ respond: request => {
+      if (!new URL(request.url).pathname.endsWith('/pulls/1284')) return undefined;
+      if (status === 'throttled') return { status: 429, headers: { 'retry-after': '60' }, body: { message: 'Too many requests' } };
+      return { status: 200, body: status === 'moved' ? { ...GITHUB_FORK_PULL_REQUEST_RESPONSE, number: 999 }
+        : GITHUB_FORK_PULL_REQUEST_RESPONSE };
+    } });
+    const materializer = withReviewWorkspaceMaterializer(stub.context);
+    const prepare = async () => TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareGithubTriageReviewWorkspace(
+      prepareWorkspaceInput({}), materializer.context, { now: Date.now },
+    ));
+    try {
+      expect(await prepare()).toMatchObject({ kind: 'unavailable', reason: 'account',
+        failure: { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs: startedAtMs + 60_000 } });
+      expect(materializer.execute).not.toHaveBeenCalled();
+      clock.mockReturnValue(startedAtMs + 60_001);
+      status = 'readable';
+      expect(await prepare()).toMatchObject({ kind: 'prepared' });
+      status = 'moved';
+      expect(await prepare()).toEqual({ kind: 'refused', reason: 'pullRequestMoved' });
+    } finally { clock.mockRestore(); }
+  });
+
   it('reauthorizes a GitHub fork source tip before materializing only at the selected workspace root', async () => {
     const stub = createStubGithubTransport({
       respond: (request): StubHttpResponse | undefined => {
@@ -1376,7 +1466,7 @@ describe('GitHub Triage source operations', () => {
       localRef: { kindId, collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId },
       lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
     }, stub.context);
-    expect(result).toMatchObject({ kind: 'present', viewer: { involvement } });
+    expect(result).toMatchObject({ kind: 'present', viewer: { involvement, accountName: '@monalisa' } });
     expect(stub.requests.filter(request => new URL(request.url).pathname === '/user')).toHaveLength(1);
   });
 
@@ -2078,6 +2168,24 @@ describe('GitHub Triage source operations', () => {
 });
 
 describe('GitHub task creation places', () => {
+  it('reads the selected repository’s current assignees only when requested', async () => {
+    const stub = createStubGithubTransport({ respond: request => ({
+      status: 200, body: new URL(request.url).pathname.endsWith('/assignees')
+        ? [{ login: 'octocat' }] : GITHUB_REPOSITORY_RESPONSE,
+    }) });
+    const input = { v: 1 as const, instance: configuredInstance({ scope: 'repository' }), scopeId: REPOSITORY_KEY };
+    const place = await listGithubCreationPlaces(input, stub.context);
+    expect(place).toMatchObject({ kind: 'page', places: [{ assigneeDirectoryScopeId: REPOSITORY_KEY }] });
+    expect(stub.requests).toHaveLength(1);
+    const opened = await listGithubCreationPlaces({ ...input, includeAssignees: true }, stub.context);
+    expect(opened).toMatchObject({ kind: 'page', places: [{
+      id: REPOSITORY_KEY, taskFieldChoices: { assigneeIds: [{ id: 'octocat', label: 'octocat' }] },
+    }] });
+    expect(stub.requests.map(request => new URL(request.url).pathname)).toEqual([
+      '/repos/' + REPOSITORY_KEY, '/repos/' + REPOSITORY_KEY, '/repos/' + REPOSITORY_KEY + '/assignees',
+    ]);
+  });
+
   it('lists named repository places before loading repository creation details', async () => {
     const stub = createStubGithubTransport({ respond: () => ({ status: 200, body: [GITHUB_REPOSITORY_RESPONSE] }) });
     const result = await listGithubCreationPlaces({ v: 1, instance: configuredInstance({ scope: 'account' }) }, stub.context);

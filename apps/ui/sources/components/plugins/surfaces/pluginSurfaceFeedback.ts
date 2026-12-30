@@ -18,6 +18,12 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiMountedActionReferenceV1Schema, type PluginUiMountedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { canSkipHeldTaskDeletionQuestion, readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
 import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -106,6 +112,7 @@ function staleSurface(): PluginUiJsonValueV1 {
 export type CreatePluginSurfaceFeedbackHandlersInput = Readonly<{
     /** The surface whose retirement retires this plugin's pending feedback. */
     surfaceId: string;
+    accountScope?: ServerAccountScope;
     /**
      * The mount's admitted UI projection, used only to resolve the author's
      * declared Action-confirmation wording for the current locale.
@@ -202,6 +209,26 @@ function askComposedReviewPublication(input: unknown, rows: readonly Confirmatio
     };
 }
 
+/** A Team reads by its name: the one this App already shows, else the same authorized read as in an ordinary approval. */
+async function nameTeamOperands(rows: readonly ConfirmationOperandRow[], input: Readonly<{ isCurrent: () => boolean }>,
+    signal?: AbortSignal): Promise<readonly ConfirmationOperandRow[]> {
+    const subjects = rows.flatMap(row => [row, ...(row.entries ?? [])]).flatMap(({ reference }) =>
+        reference?.kind === 'team' ? [{ kind: 'team' as const, teamId: reference.id }] : []);
+    const scope = storage.getState().profileScope;
+    if (subjects.length === 0) return rows;
+    const [{ readSharePrincipalNames }, { sharePrincipalKey }, { getTeamSnapshot, readTeamsDirectoryRow }] = await Promise.all([
+        import('@/components/sharing/sharePrincipalNames'), import('@/components/sharing/sharePrincipalPresentation'),
+        import('@/sync/store/teams/teamsSnapshots')]);
+    const shownName = (teamId: string) => scope ? (getTeamSnapshot(scope, { serverId: scope.serverId, teamId })?.data
+        ?? readTeamsDirectoryRow(scope, teamId))?.name : undefined;
+    const unread = subjects.filter(({ teamId }) => !shownName(teamId));
+    const names = scope && unread.length > 0 ? await readSharePrincipalNames(unread, scope, signal, input.isCurrent) : undefined;
+    const name = <Member extends Pick<ConfirmationOperandRow, 'value' | 'reference'>>(member: Member): Member =>
+        member.reference?.kind !== 'team' ? member : { ...member, reference: undefined,
+            value: shownName(member.reference.id) ?? names?.get(sharePrincipalKey({ kind: 'team', teamId: member.reference.id })) ?? t('approvals.referenceNameUnavailable') };
+    return rows.map(row => ({ ...name(row), ...(row.entries ? { entries: row.entries.map(entry => entry.value === null ? entry : name({ ...entry, value: entry.value })) } : {}) }));
+}
+
 /** A question about moving a Task names it as its card does. Any other Action keeps its own reading. */
 async function readWorkItemOperandNames(projection: PluginUiProjectionModel | null | undefined,
     request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
@@ -220,9 +247,50 @@ async function readWorkItemOperandNames(projection: PluginUiProjectionModel | nu
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     isCurrent: () => boolean;
+    accountScope?: ServerAccountScope;
     /** The person asked for this from the form that showed the full content. */
     composedByPerson?: boolean;
+    heldWithUndo?: true;
 }>, request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
+    if (request.action.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && request.action.id === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1
+        && request.input && typeof request.input === 'object' && 'v' in request.input) {
+        const { v: _version, ...args } = request.input;
+        const task = InternalTaskDeleteInputSchema.safeParse(args).data;
+        if (task?.expected) {
+            const scope = input.accountScope;
+            let reading = { text: task.taskId, named: false };
+            let skipQuestion = false;
+            if (scope) {
+                const [{ captureLazyActionAccountContext }, { readActionApprovalSubject }, { readApprovalReferenceForConfirmation, readApprovalTaskSnapshot }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'), import('@/components/approvals/actionApprovalPresentation'),
+                    import('@/components/approvals/approvalReferenceReading'),
+                ]);
+                const account = await captureLazyActionAccountContext(scope.serverId, request.signal, undefined, scope).catch(() => null);
+                if (account) {
+                    try {
+                        const reference = readActionApprovalSubject({ actionId: INTERNAL_TASK_DELETE_ACTION_ID_V1, actionArgs: task, serverId: scope.serverId });
+                        if (input.heldWithUndo && reference?.kind === 'task') {
+                            const snapshot = await readApprovalTaskSnapshot(reference, account, request.signal);
+                            const title = snapshot?.title.trim();
+                            if (title) reading = { text: title, named: true };
+                            skipQuestion = await canSkipHeldTaskDeletionQuestion(task.expected, snapshot, async () => {
+                                const { executeInternalTaskHostAction } = await import('@/sync/ops/actions/internalTaskAction');
+                                const { taskId, ownerAccountId } = task;
+                                const access = await executeInternalTaskHostAction({ actionId: 'tasks.internal.grants',
+                                    input: { taskId, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) },
+                                    signal: request.signal }, account).catch(() => null);
+                                return access?.status === 'access' && access.access === 'owner' && access.grants.length === 0;
+                            });
+                        } else {
+                            reading = await readApprovalReferenceForConfirmation(reference, account, request.signal);
+                        }
+                    } finally { account.dispose(); }
+                }
+            }
+            if (!input.isCurrent() || request.signal?.aborted) return null;
+            return { ...readTaskDeletionQuestion(task.expected, reading, input.heldWithUndo), skipQuestion };
+        }
+    }
     const projection = input.pluginUiProjection;
     const owner = readCurrentAppShellPluginUiTranslationRuntime(projection);
     const scoped = owner && projection && !owner.matchesSource(projection, request.action.pluginId)
@@ -243,7 +311,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     // about only because of the person's Ask-first setting may not, so it
     // is presented by its own title and description.
     const declaredConfirmation = request.action.confirmation;
-    const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.variant
+    const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.numberedTitle || declaredConfirmation?.variant
         ? projectTargetActionApprovalInput(request.input,
             readActionSecretInputPaths(request.action, request.input, { includeInactive: true }))
         : null;
@@ -263,7 +331,12 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         scoped?.dispose();
         return null;
     }
-    const rows = reviewedInput ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText, formatOperand) : [];
+    const rows = await nameTeamOperands(reviewedInput
+        ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText, formatOperand) : [], input, request.signal);
+    if (!input.isCurrent() || request.signal?.aborted) {
+        scoped?.dispose();
+        return null;
+    }
     // Saved content this App hasn't opened yet (a design drawn a moment ago) is read first, so the question can name it.
     const state = storage.getState();
     const unread = rows.flatMap(row => [row, ...(row.entries ?? [])]).flatMap(({ reference }) => reference?.kind === 'artifact'
@@ -294,6 +367,7 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     requester: InteractionTransientRequesterV1;
     signal?: AbortSignal;
     isCurrent: () => boolean;
+    accountScope?: ServerAccountScope;
     /**
      * The caller's admitted UI projection. Absent means no translation
      * authority is reachable here and the author's declared fallback wording is
@@ -306,21 +380,25 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     fromAnotherPerson?: boolean;
 }>): (
     request: PluginActionCurrentIntentRequest<PluginProjectedActionV2>,
+    options?: Readonly<{ heldWithUndo: true }>,
 ) => Promise<PluginActionCurrentIntentResult> {
     const interactions = createAppShellTransientInteractions({
         requester: input.requester,
         signal: input.signal ?? new AbortController().signal,
         isCurrent: input.isCurrent,
     });
-    return async (request) => {
+    return async (request, options) => {
         if (!input.isCurrent()) {
             return Object.freeze({
                 status: 'unavailable' as const,
                 code: 'plugin_action_generation_retired',
             });
         }
-        const presentation = await preparePluginActionConfirmation(input, request);
+        const presentation = await preparePluginActionConfirmation(options ? { ...input, ...options } : input, request);
         if (!presentation) return { status: 'unavailable', code: 'plugin_action_generation_retired' };
+        if ('skipQuestion' in presentation && presentation.skipQuestion) {
+            return { status: 'approved', fingerprint: request.fingerprint };
+        }
         const { title, confirmLabel, destructive } = presentation;
         const message = input.fromAnotherPerson
             ? [t('actionConfirmations.buttonFromAnotherPerson'), presentation.message].join('\n\n') : presentation.message;
@@ -334,6 +412,7 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
                 title,
                 ...(confirmLabel === undefined ? {} : { confirmLabel }),
                 ...(destructive ? { destructive: true } : {}),
+                ...('question' in presentation && presentation.question ? { question: true } : {}),
             },
         });
         if (!input.isCurrent()) {
@@ -457,6 +536,7 @@ export function createPluginSurfaceFeedbackHandlers(
             requester: input.interactionRequester,
             signal: retirement.signal,
             isCurrent,
+            accountScope: input.accountScope,
             pluginUiProjection: input.pluginUiProjection,
             composedByPerson: true,
         })

@@ -44,6 +44,11 @@
       "types": "./dist/agent/index.d.ts",
       "default": "./dist/agent/index.js"
     },
+    "./agent/cli/command": {
+      "happier-source": "./src/agent/cli/command.ts",
+      "types": "./dist/agent/cli/command.d.ts",
+      "default": "./dist/agent/cli/command.js"
+    },
     "./agent/hooks/settings": {
       "happier-source": "./src/agent/hooks/settings.ts",
       "types": "./dist/agent/hooks/settings.d.ts",

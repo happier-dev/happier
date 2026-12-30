@@ -34,6 +34,10 @@ import { createScrollViewNearViewportTracker } from '@/components/widgets/nearVi
 import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover, useSessionCockpitPageFloatingReach } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { usePresentationNoticeDockExtent } from '@/components/sessions/presentation/presentationNotices';
+import { useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
+import { sameDestinationRef } from '@/components/appShell/workspace/workspaceState';
+import { usePaneRegion } from '@/components/appShell/panes/paneRegionContext';
+import { openPageScrollMemory } from './pageScrollMemory';
 
 import {
   ListPresentationProvider,
@@ -66,6 +70,7 @@ export type PageScrollerInput = Readonly<{
   /** The scroll owner the page draws. Stable for the scroller's life. */
   scrollRef: React.RefObject<PageScrollTarget | null>;
   onScroll?: (event: ScrollEvent) => void;
+  onScrollBeginDrag?: (event: ScrollEvent) => void;
   onLayout?: (event: LayoutChangeEvent) => void;
   onContentSizeChange?: (width: number, height: number) => void;
   onWheel?: (event: unknown) => void;
@@ -83,6 +88,7 @@ export type PageScroller = Readonly<{
   bottomRoomHeight: number;
   handlers: Readonly<{
     onScroll: (event: ScrollEvent) => void;
+    onScrollBeginDrag?: (event: ScrollEvent) => void;
     onLayout: (event: LayoutChangeEvent) => void;
     onContentSizeChange: (width: number, height: number) => void;
     onWheel?: (event: unknown) => void;
@@ -122,6 +128,97 @@ function useHeldBottomRoom(needed: number) {
   };
 }
 
+const InsidePageScroller = React.createContext(false);
+const selectPageAddress = (instance: DestinationInstanceContextValue | null) => instance?.stackOwned ? null : instance;
+const selectNoPageAddress = () => null;
+const samePageAddress = (a: DestinationInstanceContextValue | null, b: DestinationInstanceContextValue | null) =>
+  a === b || (a !== null && b !== null && a.tabId === b.tabId && sameDestinationRef(a.ref, b.ref));
+const scrollKeys = new Set(['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' ']);
+
+function listenForPageScrollInput(node: HTMLElement, cancel: () => void): () => void {
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.target === node) cancel();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!scrollKeys.has(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) return;
+    cancel();
+  };
+  node.addEventListener('wheel', cancel, { capture: true, passive: true });
+  node.addEventListener('touchmove', cancel, { capture: true, passive: true });
+  node.addEventListener('pointerdown', onPointerDown, true);
+  node.addEventListener('keydown', onKeyDown, true);
+  return () => {
+    node.removeEventListener('wheel', cancel, true);
+    node.removeEventListener('touchmove', cancel, true);
+    node.removeEventListener('pointerdown', onPointerDown, true);
+    node.removeEventListener('keydown', onKeyDown, true);
+  };
+}
+
+function usePageScrollPosition(enabled: boolean, scrollRef: PageScrollerInput['scrollRef']) {
+  const instance = useDestinationInstance(enabled ? selectPageAddress : selectNoPageAddress, samePageAddress);
+  const position = React.useRef({ offset: 0, viewport: 0, content: 0, mounted: false });
+  const seek = React.useRef<{ target: number; stopListening?: () => void } | null>(null);
+  const cancel = React.useCallback(() => {
+    seek.current?.stopListening?.();
+    seek.current = null;
+  }, []);
+  const advance = React.useCallback(() => {
+    const pending = seek.current;
+    if (!pending) return;
+    const scroller = scrollRef.current;
+    const current = position.current;
+    const node = Platform.OS === 'web' ? scroller?.getScrollableNode?.() : null;
+    const webNode = typeof HTMLElement !== 'undefined' && node instanceof HTMLElement ? node : null;
+    if (webNode && !pending.stopListening) pending.stopListening = listenForPageScrollInput(webNode, cancel);
+    if (!scroller?.scrollTo || current.viewport <= 0) return;
+    const max = webNode && webNode.clientHeight > 0
+      ? webNode.scrollHeight - webNode.clientHeight
+      : current.content - current.viewport;
+    const next = Math.min(pending.target, Math.max(0, max));
+    if (next !== current.offset) {
+      scroller.scrollTo({ y: next, animated: false });
+      current.offset = webNode?.scrollTop ?? next;
+    }
+    if (current.offset === pending.target) cancel();
+  }, [cancel, scrollRef]);
+
+  React.useLayoutEffect(() => {
+    if (!instance) return;
+    const current = position.current;
+    const memory = openPageScrollMemory(instance.tabId, instance.ref);
+    const target = memory.offset;
+    if (target !== undefined && (target > 0 || current.mounted)) {
+      seek.current = { target };
+      advance();
+    }
+    current.mounted = true;
+    return () => {
+      cancel();
+      memory.save(current.offset);
+    };
+  }, [advance, cancel, instance]);
+
+  return instance ? {
+    cancel,
+    onScroll: (offset: number) => {
+      const current = position.current;
+      // A native scrollbar can move without dispatching a DOM pointer event to the page.
+      if (Platform.OS === 'web' && offset !== current.offset) cancel();
+      current.offset = offset;
+    },
+    onLayout: (height: number) => {
+      position.current.viewport = height;
+      advance();
+    },
+    onContentSizeChange: (height: number) => {
+      position.current.content = height;
+      advance();
+    },
+  } : null;
+}
+
 /**
  * The one owner of what a scrolling page is, whatever draws its scroll (`ItemList`'s ScrollView or
  * `VirtualizedItemList`'s recycler): the page's ground and the screen backdrop behind it, the pane header's
@@ -134,6 +231,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
     style,
     scrollRef,
     onScroll,
+    onScrollBeginDrag,
     onLayout,
     onContentSizeChange,
     onWheel,
@@ -192,6 +290,13 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   // the scope for anything scrolling inside it, so a nested list never claims the header.
   const paneHeaderScroll = usePaneHeaderScrollSink();
   const reportsPaneHeader = paneHeaderScroll !== null && !horizontal;
+  const insidePageScroller = React.useContext(InsidePageScroller);
+  const paneRegion = usePaneRegion();
+  const pagePosition = usePageScrollPosition(
+    presentation === 'page' && !horizontal && !isInsideModalBoundary && !onNavigationPlane && !insidePageScroller
+      && (paneRegion === null || paneRegion === 'main'),
+    scrollRef,
+  );
   const reportedMountRef = React.useRef(false);
 
   const installWebModalWheelFix =
@@ -223,6 +328,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
         ? 16
         : input.scrollEventThrottle,
     onScroll: (event) => {
+      pagePosition?.onScroll(event.nativeEvent.contentOffset.y);
       tracker.onScroll(event);
       if (!horizontal) bottomRoom.onScroll(event.nativeEvent);
       if (edgeFaded) edgeFades.onScroll(event);
@@ -232,6 +338,10 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
         event,
       );
     },
+    onScrollBeginDrag: pagePosition && !isWeb ? (event) => {
+      pagePosition.cancel();
+      onScrollBeginDrag?.(event);
+    } : onScrollBeginDrag,
     onLayout: (event) => {
       tracker.onLayout(event);
       if (edgeFaded) edgeFades.onViewportLayout(event);
@@ -240,18 +350,22 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
         reportedMountRef.current = true;
         paneHeaderScroll.reportTopDistance(0);
       }
+      pagePosition?.onLayout(event.nativeEvent.layout.height);
       onLayout?.(event);
     },
     onContentSizeChange: (width, height) => {
       tracker.onContentSizeChange(width, height);
       if (edgeFaded) edgeFades.onContentSizeChange(width, height);
+      pagePosition?.onContentSizeChange(height);
       onContentSizeChange?.(width, height);
     },
     onWheel: installWebModalWheelFix ? wheelScrollHandlers.onWheel : onWheel,
   };
 
   const isolate = (content: React.ReactNode) => {
-    const isolated = <ScreenBackdropBoundary>{content}</ScreenBackdropBoundary>;
+    const isolated = <InsidePageScroller.Provider value={true}>
+      <ScreenBackdropBoundary>{content}</ScreenBackdropBoundary>
+    </InsidePageScroller.Provider>;
     return reportsPaneHeader ? (
       <PaneHeaderScrollIsolation>{isolated}</PaneHeaderScrollIsolation>
     ) : (

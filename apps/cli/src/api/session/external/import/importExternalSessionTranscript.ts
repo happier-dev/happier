@@ -85,7 +85,7 @@ function readCurrentImportCryptoContext(params: Readonly<{
   rawSession: RawSessionRecord;
   credentials: StoredCredentials;
 }>): SessionStoredContentCryptoContext | null {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
+  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, { credentials: params.credentials });
   if (mode !== 'e2ee') return { mode: 'plain', ctx: null };
   const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession);
   return ctx ? { mode, ctx } : null;
@@ -131,7 +131,7 @@ function buildStoredMessageContent(params: Readonly<{
   // Production imports stay inline until the exact output reader is available.
   if (params.toolOutputStorage !== 'detached') return { content: seal(params.raw) };
   const split = splitDurableSessionToolOutput(context, { ...params, content: redactSessionMessageContentSecrets(params.raw) });
-  if (!split) return { content: seal(params.raw) };
+  if (!split?.toolOutputPart) return { content: seal(params.raw) };
   const original = seal(params.raw);
   const normalized = normalizeSessionStoredMessageContentForStorage(original.t === 'plain'
     ? { t: 'plain', v: projectNativeJsonValueForTransport(original.v) } : original);

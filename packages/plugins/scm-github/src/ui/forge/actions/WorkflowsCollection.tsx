@@ -9,9 +9,9 @@ import {
 import {
   CheckStatusGlyph, Collection, Icon, LoadingState, Row, SurfaceState, Text,
   useHappierCollection, useSurfaceContext, type CollectionAnatomy,
-  ListSelectionActionBar, useListMultiSelectionController, usePluginHostApi,
+  ListSelectionActionBar, useListMultiSelectionController, usePluginHostApi, type HappierCollectionWindow,
 } from '@happier-dev/plugin-ui';
-import type { ForgeCiRunV1, ForgeCiWorkflowV1, ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
+import type { ForgeCiRunV1, ForgeCiWorkflowV1, ForgeCiWorkflowPageV1, ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 import { replaceGithubActionsLocationV1, type GithubActionsLocationV1 } from '../../actions/model.js';
 import type { GithubLocalRunOpenV1 } from './localRun.js';
@@ -31,7 +31,9 @@ export function WorkflowsCollection({
   branch,
   localRun,
   translate,
-  workflows,
+  headSha,
+  page,
+  loadMore,
   runs,
   status,
   location,
@@ -51,7 +53,9 @@ export function WorkflowsCollection({
   branch: string | null;
   localRun: GithubLocalRunOpenV1 | null;
   translate: Translate;
-  workflows: readonly ForgeCiWorkflowV1[] | null;
+  headSha: string | null;
+  page: ForgeCiWorkflowPageV1 | null;
+  loadMore: (() => unknown) | null;
   runs: readonly ForgeCiRunV1[];
   status: QueryStatus;
   location: GithubActionsLocationV1;
@@ -65,6 +69,7 @@ export function WorkflowsCollection({
   minListWidth: number;
   minDetailWidth: number;
 }>): React.ReactElement {
+  const workflows = page?.rows ?? null;
   const latest = React.useMemo(() => latestGithubRunByWorkflowV1(runs), [runs]);
   const selectedId = location.kind === 'workflow' ? location.workflowId : null;
   const listedSelection = workflows?.find(workflow => workflow.id === selectedId);
@@ -160,8 +165,28 @@ export function WorkflowsCollection({
     [translate],
   );
   const filter = React.useCallback((workflow: ForgeCiWorkflowV1) => matchesGithubWorkflowV1(workflow, query), [query]);
+  const busyLoadingPage = status.snapshot?.pending === true;
+  const window = React.useMemo<HappierCollectionWindow>(() => {
+    if (page === null) return { kind: 'complete' };
+    if (page.continuation !== null && loadMore !== null) {
+      return {
+        kind: 'partial',
+        continuations: [{
+          key: 'next',
+          label: translate('plugins.github.actions.workflows.more', 'Load more'),
+          busy: busyLoadingPage,
+          load: () => { void loadMore(); },
+        }],
+      };
+    }
+    if (page.incomplete !== null || page.continuation !== null || page.projectionTruncated || page.omittedRowCount > 0) {
+      return { kind: 'unavailable', reason: translate('plugins.github.actions.workflows.window', 'Some workflows couldn’t be loaded.') };
+    }
+    return { kind: 'complete' };
+  }, [page, loadMore, busyLoadingPage, translate]);
   const model = useHappierCollection({
     items: workflows ?? [],
+    window,
     keyOf: (workflow) => workflow.id,
     filter,
     // One list while every workflow is on: a lone "Workflows" heading would repeat the lens. Turned-off workflows
@@ -283,6 +308,9 @@ export function WorkflowsCollection({
             presentation="surface"
             onRetry={() => status.refresh()}
           />
+        ) : window.kind !== 'complete' ? (
+          <SurfaceState kind="empty" size="line"
+            title={translate('plugins.github.actions.workflows.noLoadedMatch', 'No workflows match in the loaded results')} />
         ) : (
           <SurfaceState
             kind="empty"
@@ -318,6 +346,7 @@ export function WorkflowsCollection({
             ci={ci}
             view={mountedView}
             branch={branch}
+            headSha={headSha}
             localRun={localRun}
             workflow={workflow}
             translate={translate}

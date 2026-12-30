@@ -285,14 +285,14 @@ describe('MCP sign-in through canonical Connected Services', () => {
   it('never revokes for a known stale catalog revision', async () => {
     const owner = harness({ revokeFails: false });
     expect(await owner.execute({ actionId: 'mcp.servers.delete', input: { serverId: 'server', expectedRevision: 8, removeBindings: true }, context }))
-      .toMatchObject({ ok: true, result: { status: 'conflict', revision: 9 } });
+      .toMatchObject({ ok: false, errorCode: 'mcp_catalog_conflict' });
     expect(owner.read().catalog.servers).toHaveLength(1);
     expect(owner.commands).toEqual([]);
   });
   it('preserves the final catalog CAS after sign-out settles', async () => {
     const owner = harness({ conflict: true, revokeFails: false });
     expect(await owner.execute({ actionId: 'mcp.servers.delete', input: { serverId: 'server', expectedRevision: 9, removeBindings: true }, context }))
-      .toMatchObject({ ok: true, result: { status: 'conflict' } });
+      .toMatchObject({ ok: false, errorCode: 'mcp_catalog_conflict' });
     expect(owner.read().catalog.servers).toHaveLength(1);
     expect(owner.commands).toContainEqual(expect.objectContaining({ command: expect.objectContaining({ operation: 'revokeAccount' }) }));
   });

@@ -6,11 +6,13 @@ import {
   projectVoiceProviderCredentialReadiness,
   projectVoiceProviderSettings,
   projectVoiceProviderDeclarationRegistryBase,
+  projectExternalConversationVoiceDescriptor,
   type VoiceUiRuntimeContribution,
   type VoiceProviderRegistryEntry,
 } from './providerRegistry';
 import { createDefaultVoiceProviderRegistry } from './defaultRegistry';
-import { projectVoiceProviderSelectionRows } from './providerSelection';
+import { projectVoiceProviderSelectionRows, selectVoiceProviderOption } from './providerSelection';
+import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { BUILT_IN_VOICE_UI_ENTRIES } from './builtInEntries';
 import {
   commitExternalVoiceProviderRegistration,
@@ -111,6 +113,31 @@ describe('voice provider registry', () => {
     expect(disabled.get(providerId)).toBeNull();
     expect(disabled.get('device')).toBe(registries[0]!.get('device'));
   });
+  it('keeps saved preferences when a declared external service is selected again', () => {
+    const declaration = VoiceProviderContributionSchema.parse({
+      id: 'conversation', title: 'Voice service', kind: 'conversation',
+      roles: ['realtime_conversation'], platforms: ['web'],
+      capabilities: { turn: { cancelResponse: false, bargeIn: false } },
+      client: { artifactId: 'voice', exportName: 'activate' },
+      settings: { schemaVersion: 1, fields: [{
+        id: 'persona', title: 'Persona', schema: { type: 'string', minLength: 1, maxLength: 32 },
+        default: 'calm', presentation: { control: 'text' },
+      }] },
+    });
+    if (declaration.kind !== 'conversation') throw new Error('expected conversation declaration');
+    const entry = projectExternalConversationVoiceDescriptor({
+      pluginId: 'fixture.conversation', declaration, recipientContract: null,
+    });
+    const registry = { get: (id: string) => id === entry.providerId ? entry : null, list: () => [entry] };
+    const initial = selectVoiceProviderOption(voiceSettingsParse({}), registry, entry.providerId, 'default')!;
+    expect(initial.providers[entry.providerId]?.config).toEqual({ persona: 'calm' });
+    const saved = voiceSettingsParse({ ...initial, providerId: null, providers: {
+      ...initial.providers, [entry.providerId]: { schemaVersion: 1, config: { persona: 'bright' } },
+    } });
+    expect(selectVoiceProviderOption(saved, registry, entry.providerId, 'default')
+      ?.providers[entry.providerId]?.config).toEqual({ persona: 'bright' });
+  });
+
   it('retains built-in service art at the same public mark owner', () => {
     const registry = createVoiceProviderRegistry({ builtIn: BUILT_IN_VOICE_UI_ENTRIES });
     expect(registry.get('local_conversation')?.mark).toEqual({ kind: 'icon', name: 'desktop' });

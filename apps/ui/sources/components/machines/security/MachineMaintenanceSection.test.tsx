@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import {
@@ -16,9 +16,12 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import {
   DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
   type MachineMaintenancePolicyV1,
+  type MachineMaintenanceSetInputV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { storage } from '@/sync/domains/state/storage';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (
@@ -63,6 +66,7 @@ const { MachineMaintenanceSection } = await import('./MachineMaintenanceSection'
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { Item } = await import('@/components/ui/lists/Item');
 const { LocalTimeField, WeekdaysField } = await import('@/components/ui/dateTime/LocalScheduleFields');
+const { LocalDateTimeEditor } = await import('@/components/ui/dateTime/LocalDateTimeEditor');
 const { ScheduleTimeZoneField } = await import('@/components/workflows/triggers/ScheduleTimeZoneField');
 
 const MACHINE_ID = 'shop-prod';
@@ -76,16 +80,19 @@ let storedPolicy: MachineMaintenancePolicyV1;
 let getCalls: Array<Record<string, unknown>>;
 let setCalls: Array<Record<string, unknown>>;
 let failGetOnce: boolean;
+let repairState: 'ready' | 'off' | 'authentication_failed' | null;
 let customGetHandler:
   | ((body: Record<string, unknown>) => Promise<Response> | Response | undefined)
   | undefined;
 let customSetHandler:
-  | ((body: {
-      machineId: string;
-      window: MachineMaintenancePolicyV1['window'];
-      grants: MachineMaintenancePolicyV1['grants'];
-    }) => Promise<Response> | Response | undefined)
+  | ((body: MachineMaintenanceSetInputV1) => Promise<Response> | Response | undefined)
   | undefined;
+
+function projectStoredPolicy(includeServiceRestart: unknown): MachineMaintenancePolicyV1 {
+  if (includeServiceRestart === true) return storedPolicy;
+  const { serviceRestart: _serviceRestart, ...grants } = storedPolicy.grants;
+  return { ...storedPolicy, grants };
+}
 
 beforeEach(async () => {
   resetScopedHomeActionExecutorsForTests();
@@ -97,6 +104,7 @@ beforeEach(async () => {
   getCalls = [];
   setCalls = [];
   failGetOnce = false;
+  repairState = null;
   customGetHandler = undefined;
   customSetHandler = undefined;
 
@@ -120,6 +128,11 @@ beforeEach(async () => {
       },
     ],
     route: async (req) => {
+      if (req.path === '/v1/machines/repair/get') {
+        return repairState
+          ? Response.json({ state: repairState })
+          : Response.json({ error: 'not_found' }, { status: 404 });
+      }
       if (req.path === '/v1/machines/maintenance/get') {
         const body = (req.body ?? {}) as Record<string, unknown>;
         getCalls.push(body);
@@ -132,27 +145,23 @@ beforeEach(async () => {
         return Response.json({
           ok: true,
           machineId: String(body.machineId ?? MACHINE_ID),
-          policy: storedPolicy,
+          policy: projectStoredPolicy(body.includeServiceRestart),
         });
       }
       if (req.path === '/v1/machines/maintenance/set') {
-        const body = (req.body ?? {}) as {
-          machineId: string;
-          window: MachineMaintenancePolicyV1['window'];
-          grants: MachineMaintenancePolicyV1['grants'];
-        };
+        const body = req.body as MachineMaintenanceSetInputV1;
         setCalls.push(body);
         const custom = await customSetHandler?.(body);
         if (custom) return custom;
         storedPolicy = {
           v: 1,
-          window: body.window,
-          grants: body.grants,
+          window: body.window === undefined ? storedPolicy.window : body.window,
+          grants: { ...storedPolicy.grants, ...body.grants },
         };
         return Response.json({
           ok: true,
           machineId: body.machineId,
-          policy: storedPolicy,
+          policy: projectStoredPolicy(body.includeServiceRestart),
         });
       }
       return undefined;
@@ -162,6 +171,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   standardCleanup();
   await served?.dispose();
   served = undefined;
@@ -172,7 +182,7 @@ afterEach(async () => {
 });
 
 describe('MachineMaintenanceSection', () => {
-  it('loads maintenance policy via machines.maintenance.get and saves grant changes via machines.maintenance.set', async () => {
+  it('saves only the edited grant and keeps a permission withdrawn after this screen opened', async () => {
     storedPolicy = {
       v: 1,
       window: {
@@ -216,6 +226,8 @@ describe('MachineMaintenanceSection', () => {
     const osRow = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
       testID: `${prefix}:grant-osUpdates`,
     });
+    // The other device has turned off Happier updates since this screen opened.
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, happierUpdates: 'off' } };
     await React.act(async () => {
       osRow?.props.onChange('automatic');
     });
@@ -223,15 +235,8 @@ describe('MachineMaintenanceSection', () => {
     await vi.waitFor(() => {
       expect(setCalls).toHaveLength(1);
     }, { timeout: 5000 });
-    expect(setCalls[0]).toEqual({
-      machineId: MACHINE_ID,
-      window: storedPolicy.window,
-      grants: {
-        reboot: 'ask',
-        osUpdates: 'automatic',
-        happierUpdates: 'automatic',
-      },
-    });
+    expect(storedPolicy.grants.happierUpdates).toBe('off');
+    expect(setCalls[0]).toEqual({ machineId: MACHINE_ID, grants: { osUpdates: 'automatic' } });
     await vi.waitFor(() => {
       const updatedOsRow = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
         testID: `${prefix}:grant-osUpdates`,
@@ -240,7 +245,85 @@ describe('MachineMaintenanceSection', () => {
     }, { timeout: 5000 });
   });
 
-  it('enables and disables the maintenance window via machines.maintenance.set', async () => {
+  it('refreshes a grant changed elsewhere while keeping the open window draft', async () => {
+    storedPolicy = { v: 1, grants: { ...DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants, reboot: 'automatic' },
+      window: { v: 1, schedule: { kind: 'daily', startTime: '02:00', endTime: '04:00', timeZone: 'UTC' } } };
+    const screen = await renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />,
+    );
+    const reboot = () => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:grant-reboot` });
+    const start = () => findTestInstanceByTypeWithProps(screen, LocalTimeField, { testID: `${prefix}:window-editor-start` });
+    await vi.waitFor(() => expect(reboot()?.props.value).toBe('automatic'), { timeout: 5000 });
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await React.act(async () => start()?.props.onChange('02:30'));
+    expect(start()?.props.value).toBe('02:30');
+
+    await React.act(async () => {
+      publishHomeAccountChange(serverId, ['another-machine'], { changeKinds: ['machine'], feedPageConsumed: true });
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['session'], feedPageConsumed: true });
+    });
+    expect(getCalls).toHaveLength(1);
+
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, reboot: 'ask' } };
+    await React.act(async () => {
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['machine'], feedPageConsumed: true });
+    });
+    await vi.waitFor(() => expect(reboot()?.props.value).toBe('ask'), { timeout: 5000 });
+    expect(start()?.props.value).toBe('02:30');
+    expect(getCalls).toHaveLength(2);
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it('only shows the saved service restart grant while the Home says SSH repair is ready', async () => {
+    repairState = 'off';
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, serviceRestart: 'automatic' } };
+    const screen = await renderScreen(
+      <MachineMaintenanceSection
+        serverId={serverId}
+        machineId={MACHINE_ID}
+        machineName="shop-prod"
+        canManage={true}
+      />,
+    );
+
+    const grantRow = (kind: string) => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+      testID: `${prefix}:grant-${kind}`,
+    });
+    const publishMachineChange = () => React.act(async () => {
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['machine'], feedPageConsumed: true });
+    });
+
+    await vi.waitFor(() => expect(grantRow('reboot')?.props.value).toBe('ask'));
+    expect(grantRow('serviceRestart')).toBeUndefined();
+    expect(getCalls[0]).toEqual({ machineId: MACHINE_ID });
+
+    repairState = 'ready';
+    await publishMachineChange();
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    expect(getCalls[1]).toEqual({ machineId: MACHINE_ID, includeServiceRestart: true });
+
+    await React.act(async () => grantRow('serviceRestart')?.props.onChange('off'));
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('off'));
+    expect(setCalls).toEqual([{ machineId: MACHINE_ID, includeServiceRestart: true, grants: { serviceRestart: 'off' } }]);
+
+    repairState = 'authentication_failed';
+    await publishMachineChange();
+    await vi.waitFor(() => expect(grantRow('serviceRestart')).toBeUndefined());
+    expect(grantRow('reboot')?.props.value).toBe('ask');
+    expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy();
+  });
+
+  it('enables a new maintenance window in the current device time zone after travel', async () => {
+    const DateTimeFormat = Intl.DateTimeFormat;
+    let deviceTimeZone = 'America/New_York';
+    const formatter = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+      return new DateTimeFormat(locales, { timeZone: deviceTimeZone, ...options });
+    });
+    onTestFinished(() => { formatter.mockRestore(); });
+
+    expect(readCachedDeviceTimeZone()).toBe('America/New_York');
+    deviceTimeZone = 'Europe/Amsterdam';
+
     const screen = await renderScreen(
       <MachineMaintenanceSection
         serverId={serverId}
@@ -275,11 +358,108 @@ describe('MachineMaintenanceSection', () => {
           kind: 'daily',
           startTime: expect.stringMatching(/^([01]\d|2[0-3]):([0-5]\d)$/),
           endTime: expect.stringMatching(/^([01]\d|2[0-3]):([0-5]\d)$/),
-          timeZone: expect.any(String),
+          timeZone: 'Europe/Amsterdam',
         },
       },
-      grants: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants,
     });
+  });
+
+  it('shows a dated window as Once and converts it to Daily without changing its hours or zone', async () => {
+    const times = { startTime: '21:00', endTime: '23:00', timeZone: 'Europe/Paris' };
+    storedPolicy = { ...DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
+      window: { v: 1, schedule: { kind: 'once', date: '2027-01-03', ...times } } };
+    const open = () => renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />,
+    );
+    const screen = await open();
+    const kind = (target: typeof screen) => findTestInstanceByTypeWithProps(target, SegmentedChoiceItem, {
+      testID: `${prefix}:window-kind`,
+    });
+    await vi.waitFor(() => expect(kind(screen)?.props.value).toBe('once'));
+    await React.act(async () => kind(screen)?.props.onChange('daily'));
+    await vi.waitFor(() => expect(storedPolicy.window).toEqual({ v: 1, schedule: { kind: 'daily', ...times } }));
+    await screen.unmount();
+    const reopened = await open();
+    await vi.waitFor(() => expect(kind(reopened)?.props.value).toBe('daily'));
+  });
+
+  it('makes a one-time window by its own time zone, keeps it after reopening and goes back to weekly', async () => {
+    // 23:30 on 29 December in Los Angeles, already the 30th in UTC and in the zone of most devices.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-30T07:30:00Z') });
+    const times = { startTime: '02:00', endTime: '04:00', timeZone: 'America/Los_Angeles' };
+    storedPolicy = { ...DEFAULT_MACHINE_MAINTENANCE_POLICY_V1, window: { v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sun'], ...times } } };
+    const open = () => renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />,
+    );
+    let screen = await open();
+    const kind = () => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:window-kind` });
+    const date = () => findTestInstanceByTypeWithProps(screen, LocalDateTimeEditor, { testIDPrefix: `${prefix}:window-editor-once` });
+    const time = (part: 'start' | 'end') => findTestInstanceByTypeWithProps(screen, LocalTimeField, { testID: `${prefix}:window-editor-${part}` });
+    const past = () => screen.findAllByTestId(`${prefix}:window-editor-once-past`).length > 0;
+    const summary = () => findTestInstanceByTypeWithProps(screen, Item, { testID: `${prefix}:window-schedule` })?.props.subtitle;
+    const weekly = storedPolicy.window;
+    const onceWindow = (day: string) => ({ v: 1, schedule: { kind: 'once', date: day, ...times } });
+    await vi.waitFor(() => expect(kind()?.props.value).toBe('weekly'), { timeout: 5000 });
+    expect(kind()?.props.options.map((option: { id: string }) => option.id)).toEqual(['off', 'daily', 'weekly', 'once']);
+
+    const savedSummary = summary();
+    const { t } = await import('@/text');
+
+    // The weekly editor is open: choosing Once replaces it with the date.
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await React.act(async () => kind()?.props.onChange('once'));
+    await vi.waitFor(() => expect(date()?.props.value.date).toBe('2026-12-30'), { timeout: 5000 });
+    expect(past()).toBe(false);
+    // It is a proposal: the weekly window stays saved and is what the page says is in force.
+    expect(kind()?.props.value).toBe('once');
+    expect(setCalls).toHaveLength(0);
+    expect(summary()).toBe(t('machineMaintenance.windowInEffect', { schedule: savedSummary }));
+
+    // Cancel goes back to the weekly window and its days.
+    await screen.pressByTestIdAsync(`${prefix}:window-editor-cancel`);
+    expect(kind()?.props.value).toBe('weekly');
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await vi.waitFor(() => expect(date()).toBeFalsy());
+    expect(findTestInstanceByTypeWithProps(screen, WeekdaysField, { testID: `${prefix}:window-editor-days` })?.props.days).toEqual(['sun']);
+    expect(setCalls).toHaveLength(0);
+    expect(storedPolicy.window).toEqual(weekly);
+    await React.act(async () => kind()?.props.onChange('once'));
+    await vi.waitFor(() => expect(date()?.props.value.date).toBe('2026-12-30'), { timeout: 5000 });
+
+    // The 29th at 02:00 is over in Los Angeles: one sentence, nothing saved.
+    await React.act(async () => date()?.props.onChange({ date: '2026-12-29', time: '02:00' }));
+    expect(past()).toBe(true);
+    await screen.pressByTestIdAsync(`${prefix}:window-editor-save`);
+    expect(setCalls).toHaveLength(0);
+    // The same day over midnight is still running, so it can be saved.
+    await React.act(async () => time('start')?.props.onChange('23:00'));
+    expect(past()).toBe(false);
+    await React.act(async () => time('start')?.props.onChange('02:00'));
+    await React.act(async () => date()?.props.onChange({ date: '2027-01-09', time: '02:00' }));
+
+    // A change made elsewhere arrives while the date is still a draft.
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, reboot: 'automatic' } };
+    await React.act(async () => {
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['machine'], feedPageConsumed: true });
+    });
+    await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:grant-reboot` })?.props.value)
+      .toBe('automatic'), { timeout: 5000 });
+    expect(date()?.props.value.date).toBe('2027-01-09');
+    await screen.pressByTestIdAsync(`${prefix}:window-editor-save`);
+    await vi.waitFor(() => expect(storedPolicy.window).toEqual(onceWindow('2027-01-09')), { timeout: 5000 });
+    expect(setCalls).toHaveLength(1);
+
+    await screen.unmount();
+    screen = await open();
+    await vi.waitFor(() => expect(kind()?.props.value).toBe('once'), { timeout: 5000 });
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    expect(date()?.props.value.date).toBe('2027-01-09');
+    await React.act(async () => kind()?.props.onChange('weekly'));
+    await vi.waitFor(() => expect(storedPolicy.window).toEqual({ v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sun'], ...times } }), { timeout: 5000 });
+    await vi.waitFor(() => expect(kind()?.props).toMatchObject({ value: 'weekly', disabled: false }), { timeout: 5000 });
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await vi.waitFor(() => expect(date()).toBeFalsy());
+    expect(findTestInstanceByTypeWithProps(screen, WeekdaysField, { testID: `${prefix}:window-editor-days` })?.props.days).toEqual(['sun']);
   });
 
   it('saves edited days, times and time zone as one change', async () => {
@@ -308,7 +488,7 @@ describe('MachineMaintenanceSection', () => {
     expect(field(LocalTimeField, `${prefix}:window-editor-end`).props.invalid).toBe(true);
     await React.act(async () => field(LocalTimeField, `${prefix}:window-editor-end`).props.onChange('01:15'));
     await press(`${prefix}:window-editor-save`);
-    await vi.waitFor(() => expect(setCalls).toEqual([{ machineId: MACHINE_ID, grants: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants,
+    await vi.waitFor(() => expect(setCalls).toEqual([{ machineId: MACHINE_ID,
       window: { v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sat', 'sun'], startTime: '23:30', endTime: '01:15', timeZone: 'Europe/Paris' } },
     }]), { timeout: 5000 });
     await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `${prefix}:window-schedule` })?.props.subtitle)

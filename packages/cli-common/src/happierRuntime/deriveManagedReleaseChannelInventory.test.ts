@@ -17,6 +17,7 @@ describe('deriveManagedReleaseChannelInventory', () => {
         );
 
         const inventory: HappierInstallationInventory = {
+            pathInstallations: [],
             activeInvocation: null,
             installations: [
                 {

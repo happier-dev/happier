@@ -263,6 +263,11 @@ describe('Session Follow socket transport V1', () => {
       acceptance: { kind: 'admitted_input', localInputId: 'input-1', userMessageSeq: null },
     });
     expect(parsed.success).toBe(true);
+    if (!parsed.success) throw parsed.error;
+    const manager = { ...parsed.data, relation: 'manager', attachedAt: 123 };
+    expect(SessionFollowAcknowledgeRequestV1Schema.parse(manager)).toEqual(manager);
+    expect(SessionFollowAcknowledgeRequestV1Schema.safeParse({ ...manager, attachedAt: undefined }).success).toBe(false);
+    expect(SessionFollowAcknowledgeRequestV1Schema.safeParse({ ...manager, relation: 'follower' }).success).toBe(false);
     expect(SessionFollowAcknowledgeRequestV1Schema.safeParse({ policy: { preset: 'everything' as const },
       v: 1,
       destinationSessionId: 'destination', sourceSessionId: 'source',

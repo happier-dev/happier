@@ -54,6 +54,7 @@ export async function playAudioBytesWithStopper(opts: {
   format: 'mp3' | 'wav';
   registerPlaybackStopper: VoicePlaybackStopperRegistrar;
   onPlaybackStarted?: () => void;
+  onPlaybackCancelled?: () => void;
   /**
    * The sound belongs to the conversation that holds the phone's audio: it plays
    * inside that session, which stays as it is, or not at all.
@@ -456,6 +457,7 @@ export async function playAudioBytesWithStopper(opts: {
           if (event.status === 'replaced') {
             qaOutputTap.markCancelled();
             settle();
+            opts.onPlaybackCancelled?.();
             return;
           }
           qaOutputTap.markFailed(event.reason ?? 'audio_playback_failed');

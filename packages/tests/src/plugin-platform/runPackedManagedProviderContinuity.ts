@@ -39,6 +39,7 @@ import {
   type PackedManagedProviderRecoveryRefusalObservation,
 } from './packedManagedProviderComposedRuntime';
 import { resolveCliTestLaunchSpec } from '../testkit/process/cliLaunchSpec';
+import { reserveAvailablePort } from '../testkit/network/reserveAvailablePort';
 
 const PACKED_MANAGED_PROVIDER_SAFE_CODE_PATTERN =
   /^(packed_(?:managed_provider|current_source_external_sessions|channel_provider)_[a-z0-9_]+)(?:$|:)/u;
@@ -161,7 +162,10 @@ async function prepareCurrentSourceManagedProvider(): Promise<Readonly<{
         command: cliLaunchSpec.command,
         args: cliLaunchSpec.args,
         cwd: workspaceDir,
-        env: cliLaunchSpec.env,
+        env: {
+          ...cliLaunchSpec.env,
+          HAPPIER_PACKED_MANAGED_SERVER_PORT: String(await reserveAvailablePort()),
+        },
       },
       wrapperExecutable,
       verifiedCandidateIntegrity: true,

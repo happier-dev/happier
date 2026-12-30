@@ -96,7 +96,11 @@ it('says the installation was verified when this browser holds no verification r
   );
 });
 
-it('keeps the failure message when GitHub returned an error', async () => {
+it.each([
+  ['github_app_forbidden', 'identityAdministration.errorForbidden'],
+  ['team_authentication_required', 'identityAdministration.errorAuthenticationRequired'],
+  ['access_denied', 'identityAdministration.error'],
+] as const)('says why the verification failed: %s', async (error, message) => {
   recordPendingGitHubAppVerification({
     registrationId: 'registration-1',
     returnTo: '/settings/apps/registration-1',
@@ -105,7 +109,7 @@ it('keeps the failure message when GitHub returned an error', async () => {
     ...verifiedReturn,
     verified: '',
     installationId: '',
-    error: 'github_app_forbidden',
+    error,
   });
   await vi.waitFor(() =>
     expect(router.replace).toHaveBeenCalledWith(
@@ -113,10 +117,7 @@ it('keeps the failure message when GitHub returned an error', async () => {
     ),
   );
   expect(Modal.alertAsync).toHaveBeenCalledTimes(1);
-  expect(Modal.alertAsync).toHaveBeenCalledWith(
-    t('common.error'),
-    t('identityAdministration.error'),
-  );
+  expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'), t(message));
 });
 
 it('keeps the failure message when the return names no verified installation', async () => {

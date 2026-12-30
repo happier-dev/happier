@@ -75,10 +75,7 @@ export function useVisibleBackupCoverage(
     [visible, current],
   );
   const retry = useEventCallback(() => {
-    for (const observation of current) {
-      if (observation.failureCode !== null && !observation.pending)
-        void observation.refresh();
-    }
+    for (const observation of coverage.retryable) void observation.refresh();
   });
   const readers =
     lifetime === null

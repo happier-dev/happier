@@ -8,19 +8,20 @@ import {
     type KeyChallengeV2Audience,
 } from '@happier-dev/protocol/auth/keyChallenge';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveCurrentVerifiedServerFeaturesSnapshotForTarget, type VerifiedHomeServerFeaturesObservation } from '@/sync/api/capabilities/serverFeaturesClient';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 import {
-    buildHomeConnectionDescriptorForProfile,
-    getSavedHomeConnectionAddress,
     getServerProfileById,
     isServerProfilePersonalHomeBootstrapCompleted,
+    resolveSavedHomeAuthenticationAddresses,
 } from '@/sync/domains/server/serverProfiles';
 
 export type ResolvedHomeAuthenticationTarget = Readonly<{
     endpointUrl: string;
     certificateTarget: HomeCertificateTarget;
+    certificateTargetFromObservation?: true;
     canonicalServerUrl: string;
     /**
      * The address fact this flow did not receive from the endpoint it is about to
@@ -35,31 +36,27 @@ export type ResolvedHomeAuthenticationTarget = Readonly<{
     serverIdentityId: string;
 }>;
 
-export function resolveHomeAuthenticationTarget(target: HomeTargetInput): ResolvedHomeAuthenticationTarget | null {
+export type HomeAuthenticationTargetObservation = Readonly<{
+    transport?: Parameters<typeof homeTransportFields>[0];
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
+}>;
+
+export function resolveHomeAuthenticationTarget(
+    target: HomeTargetInput,
+    observation?: HomeAuthenticationTargetObservation,
+): ResolvedHomeAuthenticationTarget | null {
     if (target.kind === 'saved_profile') {
         const profile = getServerProfileById(target.profileRef);
         const serverIdentityId = String(profile?.serverIdentityId ?? '').trim();
         const addressAnchorUrl = String(profile?.serverUrl ?? '').trim();
         const canonicalServerUrl = String(profile?.canonicalServerUrl ?? addressAnchorUrl).trim();
         if (!profile || !serverIdentityId || !addressAnchorUrl || !canonicalServerUrl) return null;
-        const endpointUrl = getSavedHomeConnectionAddress({ serverIdentityId, canonicalServerUrl });
-        const descriptor = buildHomeConnectionDescriptorForProfile(profile);
-        const addressSelection = readHomeAddressSelection(profile);
-        const advisoryOnly = profile.descriptorProvenance === 'advisory-only';
-        const selectedEnteredAddress = addressSelection?.enteredUrl === endpointUrl
-            && (!addressSelection.useCanonical || addressSelection.canonicalServerUrl === endpointUrl);
         return {
-            endpointUrl,
-            certificateTarget: resolveHomeCertificateTarget({
-                ...(advisoryOnly ? {
-                    // The address owner independently verified this entered URL.
-                    // The advisory descriptor supplies no certificate destination.
-                    applicationUrl: selectedEnteredAddress ? endpointUrl : null,
-                } : {
-                    applicationUrl: endpointUrl,
-                    descriptor,
-                }),
-            }),
+            ...resolveSavedHomeAuthenticationAddresses(profile, observation?.verifiedServerFeatures && (endpointUrl =>
+                resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                    verified: observation.verifiedServerFeatures, ...homeTransportFields(observation.transport),
+                    endpointUrl, serverId: profile.id, serverIdentityId,
+                })?.features.homeConnectionDescriptor)),
             canonicalServerUrl,
             addressAnchorUrl,
             serverId: profile.id,
@@ -92,19 +89,25 @@ type SavedHomeCertificateTarget = ResolvedHomeAuthenticationTarget & Readonly<{
     certificateTarget: Extract<HomeCertificateTarget, { status: 'ready' }>;
 }>;
 
+export function resolveSavedHomeForCertificate(
+    input: Pick<VerifyHomeCertificateTargetInput, 'serverId' | 'expectedServerUrl'>,
+): ResolvedHomeAuthenticationTarget | null {
+    const target = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: input.serverId });
+    if (target && input.expectedServerUrl
+        && ![target.canonicalServerUrl, target.endpointUrl, target.addressAnchorUrl].includes(input.expectedServerUrl)) return null;
+    return target;
+}
+
 export function resolveSavedHomeCertificateTarget(
     input: Pick<VerifyHomeCertificateTargetInput, 'serverId' | 'expectedServerUrl'>,
 ): SavedHomeCertificateTarget | null {
-    const target = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: input.serverId });
-    const application = target?.certificateTarget;
-    if (!target || application?.status !== 'ready'
-        || (input.expectedServerUrl && ![target.canonicalServerUrl, target.endpointUrl, target.addressAnchorUrl]
-            .includes(input.expectedServerUrl))) {
-        return null;
-    }
-    return { ...target, certificateTarget: application };
+    const target = resolveSavedHomeForCertificate(input);
+    const certificateTarget = target?.certificateTarget;
+    return target && certificateTarget?.status === 'ready' ? { ...target, certificateTarget } : null;
 }
-type UnavailableHomeCertificateTarget = Readonly<{ status: 'unavailable'; reason: 'setup' | 'connection' }>;
+type UnavailableHomeCertificateTarget =
+    | Readonly<{ status: 'unavailable'; reason: 'setup'; gatewayUrl?: string }>
+    | Readonly<{ status: 'unavailable'; reason: 'connection' }>;
 
 /** Verify the exact approved HTTPS endpoint before lending it Home credentials. */
 export async function resolveVerifiedHomeCertificateTarget(
@@ -118,9 +121,15 @@ export async function withVerifiedHomeCertificateTarget<Result>(
     input: VerifyHomeCertificateTargetInput,
     use: (target: VerifiedHomeCertificateTarget, certificateEndpoint: PreparedHomeCertificateEndpoint | null) => Promise<Result>,
 ): Promise<Result | UnavailableHomeCertificateTarget> {
-    const target = resolveSavedHomeCertificateTarget(input);
-    if (!target) return { status: 'unavailable', reason: 'setup' };
-    const { applicationUrl } = target.certificateTarget;
+    const target = resolveSavedHomeForCertificate(input);
+    const certificateTarget = target?.certificateTarget;
+    if (!target || certificateTarget?.status !== 'ready') {
+        return {
+            status: 'unavailable', reason: 'setup',
+            ...(certificateTarget?.status === 'confirmation_required' ? { gatewayUrl: certificateTarget.applicationUrl } : {}),
+        };
+    }
+    const { applicationUrl } = certificateTarget;
     const { prepareHomeClientCertificateEndpoint } = await import('@/sync/runtime/homeClientCertificates/runtime');
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(applicationUrl, null, input.signal);
     try {

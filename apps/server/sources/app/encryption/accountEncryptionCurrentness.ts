@@ -107,13 +107,19 @@ export async function publishAccountEncryptionCurrentnessAfterTx(tx: Tx, account
             eventRouter.emitUpdate({ userId: accountId, payload, recipientFilter: { type: 'user-scoped-only' } });
             eventRouter.emitUpdate({ userId: accountId, payload, recipientFilter: { type: 'user-machine-scoped-only' } });
             if (currentness?.pqEnrollmentAvailable === true) {
-                void import('@/app/session/encryption/sessionDataKeyEnvelopeService')
-                    .then(({ publishSessionRecipientReadinessWake }) => publishSessionRecipientReadinessWake(accountId))
-                    .catch(() => log({ module: 'session-recipient-envelopes', level: 'warn' }, 'Could not publish Session recipient readiness wake'));
                 void import('@/app/machines/machineAccessEffects')
                     .then(({ publishMachineRecipientReadinessWake }) => publishMachineRecipientReadinessWake(accountId))
                     .catch(() => log({ module: 'machine-recipient-envelopes', level: 'warn' }, 'Could not publish Machine recipient readiness wake'));
             }
         });
+    });
+}
+
+/** Publish Session work only when a recipient binding becomes usable or changes. */
+export function publishSessionRecipientReadinessAfterTx(tx: Tx, accountId: string): void {
+    afterTx(tx, () => {
+        void import('@/app/session/encryption/sessionDataKeyEnvelopeService')
+            .then(({ publishSessionRecipientReadinessWake }) => publishSessionRecipientReadinessWake(accountId))
+            .catch(() => log({ module: 'session-recipient-envelopes', level: 'warn' }, 'Could not publish Session recipient readiness wake'));
     });
 }

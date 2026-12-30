@@ -9,7 +9,7 @@ import type { PromptExternalLinkEntryV1 } from '@happier-dev/protocol/prompts/li
 import * as promptBundleDirectory from '@/prompts/assets/shared/promptBundleDirectory';
 import { readFoundSkillBundle } from './resolveFoundSkillDownloadSource';
 import { createMachineSkillActions } from '../machineInstall/machineSkillActions';
-import { isMachineSkillReceiptCurrent, type MachineSkillInstallAgent } from '../machineInstall/machineSkillInstall';
+import { createMachineSkillReceiptMatcher, type MachineSkillInstallAgent } from '../machineInstall/machineSkillInstall';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -195,7 +195,7 @@ describe('W18-C CLI Found Skills & Machine Skill Actions cost contracts', () => 
     expect(readPluginSkillsSpy).toHaveBeenCalledTimes(0);
   });
 
-  it('short-circuits isMachineSkillReceiptCurrent before touching declaredRoots/filesystem on digest mismatch', () => {
+  it('skips roots and filesystem for unrelated receipt names', () => {
     const home = mkdtempSync(join(tmpdir(), 'happier-w18c-receipt-'));
     tempDirs.push(home);
     let agentReads = 0;
@@ -218,24 +218,20 @@ describe('W18-C CLI Found Skills & Machine Skill Actions cost contracts', () => 
       lastExternalDigest: 'digest-a',
     };
 
+    const match = createMachineSkillReceiptMatcher({
+      homeDirectory: home,
+      happierHomeDirectory: join(home, '.happier'),
+      machineId: 'm-1',
+      serverIdentityId: 's-1',
+      agents: [agent],
+      receipts: [receipt],
+    });
     for (let i = 0; i < 50; i += 1) {
-      expect(
-        isMachineSkillReceiptCurrent(
-          {
-            homeDirectory: home,
-            happierHomeDirectory: join(home, '.happier'),
-            machineId: 'm-1',
-            serverIdentityId: 's-1',
-            agents: [agent],
-            receipts: [receipt],
-          },
-          receipt,
-          { path: join(home, '.agents', 'skills', `other-${i}`), digest: `different-digest-${i}` },
-        ),
-      ).toBe(false);
+      expect(match({
+        path: join(home, '.agents', 'skills', `other-${i}`), digest: 'digest-a',
+      })).toEqual({ current: false, managedSkillId: null });
     }
 
-    // Digest mismatch must return false before resolving roots or lstatSyncing disk.
     expect(agentReads).toBe(0);
   });
 });

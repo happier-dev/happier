@@ -12,11 +12,14 @@ import {
     type SessionOpenUrlActionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionEventActionV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readContextCompactionFailurePreview } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
+import { MarkdownSpansView } from '@/components/markdown/MarkdownSpansView';
+import { splitPlainTextWithAutoLinks } from '@/components/markdown/parseMarkdownSpans';
 import { Text } from '@/components/ui/text/Text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -31,6 +34,7 @@ import {
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
 import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
 import { useSessionSelector } from '@/sync/domains/state/storage';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -47,10 +51,12 @@ import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAcc
 import { describeSessionStopMarker } from './sessionStopMarker';
 import { describeCapabilityNotice, type CapabilityNoticePresentation } from './capabilityNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readSessionWorkEventV1 } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { SessionWorkEventRow } from './SessionWorkEventRow';
 import { useSessionStopRecord } from './useSessionStopRecord';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { isOwnerWaitEvent } from './visitorTranscriptRows';
+import { isExhaustedPoolRetryEvent, isOwnerWaitEvent } from './visitorTranscriptRows';
 import Animated, { FadeInUp } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -61,7 +67,7 @@ import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { describeWorkKind } from '@/components/sessions/work/workerKindGlyphs';
+import { describeFollowInputLine, describeFollowInputSource } from './followInputWords';
 import { describeWorkerUpdateState } from '@/components/work/status/resolveWorkStatusTone';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { followInputNeedsYou } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -128,11 +134,13 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     const { original } = props.followInput;
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
-    const name = 'sourceSessionId' in original
-        ? sessionDisplayTitle(source, props.serverId)
-        : describeWorkKind(original.source.kind);
-    return <TranscriptEventRow event={{ type: 'message', message: name ? t('message.provenanceFrom', { source: name }) : t('message.provenanceFromOtherSession') }}
-        noticeState={followInputNeedsYou(props.followInput)
+    const title = sessionDisplayTitle(source, props.serverId);
+    const needsYou = followInputNeedsYou(props.followInput);
+    // What needs the person stands beside the name, and several updates have no one state.
+    const message = needsYou || (props.count ?? 1) > 1 ? describeFollowInputSource(props.followInput, title)
+        : describeFollowInputLine(props.followInput, title, undefined);
+    return <TranscriptEventRow event={{ type: 'message', message }}
+        noticeState={needsYou
             ? describeWorkerUpdateState({ workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }) : undefined}
         noticeCount={props.count}
         messageId={props.messageId} sessionId={props.sessionId} serverId={props.serverId} createdAt={props.createdAt} />;
@@ -304,7 +312,7 @@ function TerminalComposerClearEventAction(props: Readonly<{
 function formatLimitReachedTime(timestamp: number): string {
     try {
         const date = new Date(timestamp * 1000);
-        return formatWithCachedDateTimeFormatter(date, undefined, { hour: '2-digit', minute: '2-digit' });
+        return formatWithCachedDateTimeFormatter(date, undefined, { hour: 'numeric', minute: '2-digit' });
     } catch {
         return t('message.unknownTime');
     }
@@ -313,7 +321,7 @@ function formatLimitReachedTime(timestamp: number): string {
 function formatQuotaResetTime(timestampMs: number): string {
     try {
         const date = new Date(timestampMs);
-        return formatWithCachedDateTimeFormatter(date, undefined, { hour: '2-digit', minute: '2-digit' });
+        return formatWithCachedDateTimeFormatter(date, undefined, { hour: 'numeric', minute: '2-digit' });
     } catch {
         return t('message.unknownTime');
     }
@@ -321,7 +329,7 @@ function formatQuotaResetTime(timestampMs: number): string {
 
 /** A reset can be days away, so the day is part of it. */
 function formatAccountAvailableAgain(timestampMs: number): string {
-    return formatWithCachedDateTimeFormatter(new Date(timestampMs), undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(new Date(timestampMs), undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function formatConnectedServiceSwitchAttemptFailureText(event: Extract<AgentEvent, { type: 'connected-service-account-switch-attempt' }>): string {
@@ -366,8 +374,7 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
 }
 
 function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
-    if (event.status === 'retry_scheduled' && event.groupId && event.reason === 'no_eligible_member'
-        && event.diagnostic?.diagnostics?.runtimeFailureKind === 'usage_limit') {
+    if (isExhaustedPoolRetryEvent(event)) {
         return formatExhaustedAccountPoolWait(event.nextRetryAtMs ?? null, Date.now());
     }
     if (event.status === 'cancelled') {
@@ -542,15 +549,28 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         : <TranscriptEventRowContent {...props} />;
 });
 
-function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & Readonly<{
+type ConnectedServiceAccountSwitchEventRowProps = TranscriptEventRowProps & Readonly<{
     event: Extract<AgentEvent, { type: 'connected-service-account-switch' }>;
-}>) {
+}>;
+
+function ConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwitchEventRowProps) {
+    const owned = useSessionSelector(props.sessionId ?? '', props.serverId,
+        session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+    return owned ? <OwnedConnectedServiceAccountSwitchEventRow {...props} /> : <TranscriptEventRowContent {...props} />;
+}
+
+function OwnedConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwitchEventRowProps) {
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const switchTargets = React.useMemo((): readonly QualifiedConnectedAccountPresentationTarget[] => {
-        const key = resolveQualifiedConnectedAccountServiceKey(props.event.serviceId);
+        const key = props.event.serviceId ? resolveQualifiedConnectedAccountServiceKey(props.event.serviceId) : null;
         const service = key ? parseQualifiedPluginContributionKey(key) : null;
-        return service ? [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
-            ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []) : [];
+        if (!service) return [];
+        const targets: QualifiedConnectedAccountPresentationTarget[] = [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
+            ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []);
+        if (props.event.fromGroupId) targets.push({
+            key: `group:${props.event.fromGroupId}`, target: { kind: 'group', service, groupId: props.event.fromGroupId },
+        });
+        return targets;
     }, [props.event]);
     const { accounts, groups, labelsByKey, presentIdentity } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: switchTargets });
     return <TranscriptEventRowContent {...props} connectedServiceSwitchMessage={buildConnectedServiceAccountSwitchMessage({
@@ -583,6 +603,8 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         idle={stopRecord.rule === 'idle_sessions'} deemphasized={deemphasized} />;
     if (stopRecord) return <SessionStopMarkerRow event={props.event} sessionId={props.sessionId} serverId={props.serverId}
         at={stopRecord.at} deemphasized={deemphasized} />;
+    const workEvent = readSessionWorkEventV1(props.event);
+    if (workEvent) return <SessionWorkEventRow event={workEvent} serverId={props.serverId} at={props.createdAt ?? 0} />;
 
     // The Agent-transition divider rides the generic `type:'message'` arm so old
     // readers still render its prose. This reader understands the sidecar, and a
@@ -627,7 +649,6 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         text = readTerminalComposerDraftBlockedMessage(props.event)
             ?? t('session.pendingMessages.steerBlockedTerminalDraftNotice');
     } else if (props.event.type === 'task-lifecycle') {
-        // The reducer publishes only user-stopped lifecycle markers as visible rows.
         testID = 'transcript-event-turn-stopped';
         iconName = 'stop-circle';
         text = t('machineGuard.session.stopped');
@@ -653,6 +674,12 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         text = props.event.message === SESSION_FOLLOW_WAKE_EVENT_MESSAGE
             ? t('session.follow.wakeEventExplanation')
             : openUrlAction ? stripTrailingActionUrl(props.event.message, openUrlAction.url) : props.event.message;
+        const fallback = props.event.savedModelFallbackV1;
+        if (typeof fallback === 'object' && fallback !== null
+            && 'requested' in fallback && typeof fallback.requested === 'string'
+            && 'active' in fallback && typeof fallback.active === 'string') {
+            text = t('message.savedModelFallback', { requested: fallback.requested, active: fallback.active });
+        }
         if (capabilityNotice) {
             testID = 'transcript-event-capability-notice';
             iconName = 'warning';
@@ -710,6 +737,10 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         } else if (props.event.phase === 'failed') {
             iconName = 'warning';
             text = t('message.contextCompactionFailed');
+            const reason = isEmbedWindowContext() ? undefined : readContextCompactionFailurePreview(props.event.sanitizedErrorPreview);
+            if (reason?.kind === 'http') detailText = t('tools.webFetch.httpStatus', { status: reason.status });
+            if (reason?.kind === 'empty') detailText = t('tools.fullView.noOutput');
+            if (reason?.kind === 'invalidFormat') detailText = t('errors.invalidFormat');
         } else if (props.event.phase === 'cancelled') {
             iconName = 'x-circle';
             text = t('message.contextCompactionCancelled');
@@ -806,6 +837,9 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         text = t('message.agentStateSharingDegraded');
     }
 
+    const messageSpans = props.event.type === 'message' && !openUrlAction && !capabilityNotice && props.navigationEnabled !== false
+        ? splitPlainTextWithAutoLinks(text) : null;
+
     // The guard's stop marker is a boundary in the conversation, so it is drawn by the transcript's one
     // separator (rule · glyph · words · rule), quiet, rather than as an ordinary event line.
     const content = (
@@ -816,7 +850,13 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                 </View>
                 <View style={styles.textColumn} testID={testID ? `${testID}-body` : undefined}>
                     <Text selectable style={[styles.text, deemphasized || quiet ? styles.deemphasizedText : null]}>
-                        {props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
+                        {messageSpans?.some((span) => span.url) ? (
+                            <MarkdownSpansView spans={messageSpans} findRanges={props.findSourceRanges}
+                                linkStyle={{ color: theme.colors.text.link }} onLinkPress={(url) => {
+                                    void requestOpenExternalUrl(url, { serverId: props.serverId ?? undefined });
+                                    return true;
+                                }} />
+                        ) : props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
                         {props.noticeCount && props.noticeCount > 1
                             ? <Text style={styles.noticeCount}>{` · ${t('sessionWork.workerUpdate.updateCount', { count: props.noticeCount })}`}</Text> : null}
                     </Text>

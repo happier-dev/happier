@@ -94,6 +94,7 @@ const AutomationTriggerProjectionBaseSchema = lazyZodSchema(() => z.strictObject
 export const AutomationScheduleTriggerProjectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationTriggerProjectionBaseSchema, {
   ...AutomationScheduleTriggerSchema.shape,
   nextRunAt: z.nullable(TIMESTAMP_SCHEMA),
+  pausedUntil: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
   remainingOccurrences: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
 })));
 
@@ -104,6 +105,8 @@ export type AutomationWebhookTerminationReasonV1 = z.infer<typeof AutomationWebh
 
 export const AutomationPluginEventTriggerProjectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationTriggerProjectionBaseSchema, {
   ...AutomationPluginEventTriggerSchema.shape,
+  /** The saved source requires its author to set it up on the Environment's new controller. */
+  sourceSetupRequired: z.optional(z.literal('deploymentControllerChanged')),
   sourceStatus: z.nullable(AutomationEventSourceStatusV1Schema),
   sourceCatalogStatus: z.nullable(AutomationEventSourceCatalogStatusSchema),
   webhookRenewalWarning: z.optional(z.literal(AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1)),

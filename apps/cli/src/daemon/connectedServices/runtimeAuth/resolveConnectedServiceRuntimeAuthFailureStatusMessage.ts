@@ -37,6 +37,7 @@ export function isRetryableConnectedServiceRuntimeAuthFailureReportDelivery(valu
 
 export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
   value: unknown,
+  reportedServiceId?: string | null,
 ): ConnectedServiceRuntimeAuthFailureStatusNote | null {
   const envelope = readRecord(value);
   if (!envelope || envelope.ok !== true) return null;
@@ -157,7 +158,7 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
     if (excluded.length > 0 && excluded.every(member => member?.reason === 'policy_wait_until_reset')) {
       return toStatusNote(
         'switch_attempted_pool_waits_for_reset',
-        'This pool does not switch accounts by itself. You can switch the account yourself.',
+        'This pool does not switch accounts by itself. You can switch the account yourself or wait until its limit resets.',
       );
     }
     return toStatusNote(
@@ -167,7 +168,7 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
   }
   if (switchResult?.status === 'generation_apply_failed') {
     const errorCode = readNonEmptyString(switchResult.errorCode) || 'unknown';
-    if (errorCode === 'restart_disallowed_by_execution_policy') {
+    if (errorCode === 'restart_disallowed_by_execution_policy' || errorCode === 'restart_failed') {
       // The daemon records the terminal resume notice in the Session transcript.
       return toStatusNote('switch_attempted_generation_apply_failed', null);
     }
@@ -189,6 +190,10 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
     );
   }
   if (switchResult?.status !== 'switched') return null;
+  if (reportedServiceId && Array.isArray(switchResult.publishedAccountSwitchServiceIds)
+      && switchResult.publishedAccountSwitchServiceIds.includes(reportedServiceId)) {
+    return toStatusNote('switch_attempted_switched', null);
+  }
   const switchedAccount = 'Connected-service account switched';
   const mode = readNonEmptyString(switchResult.mode);
   const message = mode === 'restart_resume'

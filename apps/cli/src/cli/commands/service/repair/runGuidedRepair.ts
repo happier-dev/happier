@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
+import { DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
-import type { RepairFinding } from '@/diagnostics/doctorRepair';
+import type { AutomaticStartupEntry, RepairFinding } from '@/diagnostics/doctorRepair';
 import { resolveSelfChannelArgs } from '@/cli/runtime/update/autoUpdateNotice';
 
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
@@ -53,7 +54,7 @@ function indentFindingBodyLines(lines: readonly string[]): string[] {
  *    `--no-warnings --no-deprecation` flags the wrapper would have used.
  *  - Inherits stdio so command output streams live to the user.
  */
-function runCliCommand(args: readonly string[]): boolean {
+function runCliCommand(args: readonly string[], serviceEnv?: NodeJS.ProcessEnv): boolean {
   let launchSpec: ReturnType<typeof buildHappyCliSubprocessLaunchSpec>;
   try {
     launchSpec = buildHappyCliSubprocessLaunchSpec([...args]);
@@ -63,8 +64,8 @@ function runCliCommand(args: readonly string[]): boolean {
     // the caller surfaces the same retry-manually warning as a failing exit.
     return false;
   }
-  const env = launchSpec.env
-    ? { ...process.env, ...launchSpec.env }
+  const env = launchSpec.env || serviceEnv
+    ? { ...process.env, ...launchSpec.env, ...serviceEnv }
     : process.env;
   const result = spawnSync(launchSpec.filePath, launchSpec.args, {
     stdio: 'inherit',
@@ -73,44 +74,29 @@ function runCliCommand(args: readonly string[]): boolean {
   return result.status === 0;
 }
 
-function buildChannelSwitchUninstallArgs(
-  startup: NonNullable<Extract<RepairFinding, { kind: 'channel_switch_recommended' }>['fromStack']['automaticStartup']>,
-): readonly string[] {
-  const args = ['service', 'uninstall'] as string[];
-  if (startup.mode === 'system') {
-    args.push('--mode', 'system');
+function runInstalledServiceAction(
+  entry: AutomaticStartupEntry,
+  action: 'start' | 'restart',
+  flags: readonly string[] = [],
+): boolean {
+  const args = ['service', action, '--mode', entry.mode];
+  if (entry.targetMode === 'pinned') {
+    return runCliCommand(['--server', entry.serverId, ...args, '--ring', entry.ringId, '--instance', entry.serverId, ...flags]);
   }
-  if (startup.releaseChannel) {
-    args.push('--ring', String(startup.releaseChannel));
-  }
-  if (startup.serverId) {
-    args.push('--instance', String(startup.serverId));
-  }
-  args.push('--yes');
-  return args;
+  // The service CLI treats an explicit ring or instance flag as pinned.
+  return runCliCommand([...args, ...flags], {
+    HAPPIER_DAEMON_SERVICE_TARGET_MODE: entry.targetMode,
+    [DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS[0]]: entry.ringId,
+  });
 }
 
-/**
- * Walks the findings in canonical order, printing each finding's explanation
- * and asking a single yes/no per actionable finding.
- *
- * Returns `true` if the caller should apply the underlying repair plan
- * (i.e. the user accepted at least one automatic-startup finding).
- *
- * First-cut scope:
- *  - foreign_home:       informational only (printed, no prompt)
- *  - automatic_startup_*: prompt per finding; any accepted → apply plan once
- *  - running_daemon_*:   print copy + one-line next-step guidance (no auto-apply yet)
- *  - local_relay_*:      print copy + one-line next-step guidance (no auto-apply yet)
- *
- * Per-finding dispatch for running-daemon and local-relay actions will arrive
- * in a follow-up; today's behavior mirrors the existing plan-apply path.
- */
+/** Walk independent findings, then return consent for the automatic-startup plan. */
 export async function runGuidedRepair(params: Readonly<{
   findings: readonly RepairFinding[];
+  removeInstalledService?: (entry: AutomaticStartupEntry) => Promise<boolean>;
   currentCli: Readonly<{ releaseChannel: string; version: string; invoker: string }>;
+  confirmAutomaticStartupPlan?: () => Promise<boolean>;
 }>): Promise<boolean> {
-  let acceptedAutomaticStartup = false;
   let recommendationsHeaderPrinted = false;
   let anyFindingRendered = false;
   // Print the "Recommendations" header once, just before we start walking
@@ -149,7 +135,7 @@ export async function runGuidedRepair(params: Readonly<{
       separateFromPreviousFinding();
       for (const line of formatFindingHeader(finding)) console.log(line);
       const choice = await promptChannelSwitch(finding);
-      const ok = await dispatchChannelSwitch(choice, finding, params.currentCli);
+      const ok = await dispatchChannelSwitch(choice, finding, params.currentCli, params.removeInstalledService);
       if (ok) {
         console.log(`${FINDING_BODY_INDENT}${glyph.success()} done. Re-run ${code(`${params.currentCli.invoker} doctor repair`)} to verify.`);
         return false;          // stop the walk — the rest would be stale
@@ -179,7 +165,7 @@ export async function runGuidedRepair(params: Readonly<{
       if (lines) for (const line of indentFindingBodyLines(lines)) console.log(line);
       const yes = await promptConfirmYesNo(`${FINDING_BODY_INDENT}${bold('Start the daemon now to register this machine?')}`, { default: 'yes' });
       if (yes) {
-        const daemonStartArgs = ['daemon', 'start', ...(finding.isRuntimeOnly ? [] : ['--server', finding.serverId])];
+        const daemonStartArgs = [...(finding.isRuntimeOnly ? [] : ['--server', finding.serverId]), 'daemon', 'start'];
         const ok = runCliCommand(daemonStartArgs);
         if (ok) {
           console.log(`${FINDING_BODY_INDENT}${glyph.success()} done.`);
@@ -200,6 +186,9 @@ export async function runGuidedRepair(params: Readonly<{
       continue;
     }
 
+    const describesPlan = finding.kind.startsWith('automatic_startup_');
+    if (describesPlan && !params.confirmAutomaticStartupPlan) continue;
+
     const copy = copyForFinding(finding, params.currentCli);
     if (!copy) continue;
 
@@ -207,16 +196,13 @@ export async function runGuidedRepair(params: Readonly<{
     separateFromPreviousFinding();
     for (const line of formatFindingHeader(finding)) console.log(line);
     for (const line of indentFindingBodyLines(copy.body)) console.log(line);
+    if (describesPlan) continue;
 
     // The Y/n prompt is indented to the same column as the body lines, so
     // the prompt visually belongs to the finding above it.
     const answer = await promptConfirmYesNo(`${FINDING_BODY_INDENT}${bold(copy.question)}`, { default: copy.default });
     if (!answer) continue;
 
-    if (finding.kind.startsWith('automatic_startup_')) {
-      acceptedAutomaticStartup = true;
-      continue;
-    }
     // Non-automatic-startup findings: dispatch by spawning the current CLI
     // with the right subcommand. The sub-CLI's output streams to stdout via
     // `stdio: 'inherit'`; our `✓/✗` result prints immediately after with no
@@ -237,7 +223,7 @@ export async function runGuidedRepair(params: Readonly<{
     }
   }
 
-  return acceptedAutomaticStartup;
+  return params.confirmAutomaticStartupPlan?.() ?? false;
 }
 
 function guidanceLinesFor(finding: RepairFinding, invoker: string): readonly string[] | null {
@@ -290,13 +276,14 @@ async function dispatchChannelSwitch(
   choice: ChannelSwitchChoice,
   finding: Extract<RepairFinding, { kind: 'channel_switch_recommended' }>,
   currentCli: Readonly<{ releaseChannel: string; version: string; invoker: string }>,
+  removeInstalledService: ((entry: AutomaticStartupEntry) => Promise<boolean>) | undefined,
 ): Promise<boolean> {
   const fromChannel = finding.fromStack.releaseChannel;
   switch (choice) {
     case 'keep':
       console.log('');
       console.log(muted(`Keeping the ${fromChannel} stack active. The ${finding.toChannel} CLI stays available via \`h${finding.toChannel}\` for occasional use.`));
-      return true;
+      return false;
     case 'switch': {
       // Stop the old daemon (if any), then start a daemon with the current CLI.
       if (finding.fromStack.runningDaemon) {
@@ -314,7 +301,10 @@ async function dispatchChannelSwitch(
           bold(`Install a local ${finding.toChannel} relay now?`),
           { default: 'yes' },
         );
-        if (yes) runCliCommand(['relay', 'host', 'install', '--channel', currentCli.releaseChannel, '--yes']);
+        if (yes && !runCliCommand(['relay', 'host', 'install', '--channel', finding.toChannel, '--yes'])) {
+          const retry = code([currentCli.invoker, 'relay', 'host', 'install', '--channel', finding.toChannel].join(' '));
+          console.log(FINDING_BODY_INDENT + severity.error('Could not install the local ' + finding.toChannel + ' relay.') + ' Retry with ' + retry + '.');
+        }
       }
       return true;
     }
@@ -325,7 +315,12 @@ async function dispatchChannelSwitch(
         runCliCommand(['daemon', 'stop', '--server-id', daemon.serverId, '--pid', String(daemon.pid)]);
       }
       if (finding.fromStack.automaticStartup) {
-        runCliCommand(buildChannelSwitchUninstallArgs(finding.fromStack.automaticStartup));
+        try {
+          if (!await removeInstalledService?.(finding.fromStack.automaticStartup)) return false;
+        } catch (error) {
+          console.log(`${FINDING_BODY_INDENT}${error instanceof Error ? error.message : String(error)}`);
+          return false;
+        }
       }
       const started = runCliCommand(['daemon', 'start']);
       return started;
@@ -364,7 +359,7 @@ function dispatchFindingAction(finding: RepairFinding): boolean {
         // confusing state they ran repair to fix. `service restart --takeover`
         // is safe to run when no manual conflict exists — it's a no-op in
         // that case.
-        return runCliCommand(['service', 'restart', '--takeover']);
+        return runInstalledServiceAction(finding.serviceManager, 'restart', ['--takeover']);
       }
       if (finding.recoveryStrategy === 'daemon-stop') {
         // Cross-channel replace: stop the old-channel daemon, then start a
@@ -403,7 +398,7 @@ function dispatchFindingAction(finding: RepairFinding): boolean {
       // exists, and it prevents `service start` from printing "A manually
       // started daemon is running" and exiting 0 on the rare case where a
       // manual daemon appeared between inventory snapshot and dispatch.
-      return runCliCommand(['service', 'start', '--takeover']);
+      return runInstalledServiceAction(finding.entry, 'start', ['--takeover']);
     case 'background_service_crash_looping': {
       // If a conflicting manual daemon was identified, stop it first — that
       // usually unblocks the crash loop (the service's next respawn, now
@@ -417,9 +412,8 @@ function dispatchFindingAction(finding: RepairFinding): boolean {
           '--pid', String(finding.conflictingDaemon.pid),
         ]);
         if (!stopped) return false;
-        return runCliCommand(['service', 'restart']);
       }
-      return runCliCommand(['service', 'restart']);
+      return runInstalledServiceAction(finding.entry, 'restart');
     }
     default:
       // Other findings (automatic-startup) are applied via the plan path after
@@ -445,12 +439,14 @@ function retryHintFor(finding: RepairFinding, invoker: string): string {
       return `see message above · retry: ${code(`${invoker} daemon stop`)} then ${code(`${invoker} daemon start`)}`;
     case 'running_daemon_duplicate_profile':
       return `see message above · retry: ${code(`${invoker} daemon stop --server-id <id> --pid <pid>`)}`;
-    case 'background_service_not_running':
-      return `see message above · retry: ${code(`${invoker} service start --takeover`)}`;
+    case 'background_service_not_running': {
+      const target = finding.entry.targetMode === 'pinned' ? ` --server ${finding.entry.serverId}` : '';
+      return `see message above · retry: ${code(`${invoker} doctor repair${target}`)}`;
+    }
     case 'background_service_crash_looping':
-      return `see message above · inspect logs under ${code('~/.happier/logs/')}`;
+      return `see message above · read the log: ${code(`${invoker} service logs`)}`;
     case 'local_relay_lane_missing':
-      return `see message above · retry: ${code(`${invoker} relay host install`)}`;
+      return `see message above · retry: ${code(`${invoker} relay host install --channel ${finding.targetReleaseChannel}`)}`;
     case 'local_relay_version_stale':
       return `see message above · retry: ${code([invoker, ...localRelayUpdateArgs(finding.entry)].join(' '))}`;
     case 'cli_self_update_available':

@@ -8,6 +8,7 @@ export type TranscriptNavigationFilter = 'all' | 'pinned' | 'approvals' | 'quest
 
 export type TranscriptNavigationSummary = Readonly<{
     counts: Readonly<Record<TranscriptNavigationFilter, number>>;
+    newestTurnId: string | null;
     /** Turns with an approval or question still waiting for the person. */
     waitingCount: number;
     approvalWaitingCount: number;
@@ -50,6 +51,7 @@ export function summarizeTranscriptNavigationEntries(
     entries: readonly TranscriptNavigationEntry[],
 ): TranscriptNavigationSummary {
     let all = 0;
+    let newestTurnId: string | null = null;
     let pinned = 0;
     let approvals = 0;
     let questions = 0;
@@ -58,7 +60,10 @@ export function summarizeTranscriptNavigationEntries(
     let approvalWaitingCount = 0;
     let questionWaitingCount = 0;
     for (const entry of entries) {
-        if (isTranscriptNavigationTurn(entry)) all += 1;
+        if (isTranscriptNavigationTurn(entry)) {
+            all += 1;
+            newestTurnId = entry.id;
+        }
         if (entry.pinned) pinned += 1;
         if (askedForApproval(entry)) approvals += 1;
         if (askedQuestion(entry)) questions += 1;
@@ -69,7 +74,7 @@ export function summarizeTranscriptNavigationEntries(
         if (pendingQuestion) questionWaitingCount += 1;
         if (pendingApproval || pendingQuestion) waitingCount += 1;
     }
-    return { counts: { all, pinned, approvals, questions, errors }, waitingCount, approvalWaitingCount, questionWaitingCount };
+    return { counts: { all, pinned, approvals, questions, errors }, newestTurnId, waitingCount, approvalWaitingCount, questionWaitingCount };
 }
 
 export function filterTranscriptNavigationEntries(
@@ -89,10 +94,11 @@ const FACT_FILTERS: readonly TranscriptNavigationFilter[] = ['approvals', 'quest
 export function resolveTranscriptNavigationFilterChips(
     summary: TranscriptNavigationSummary,
     active: TranscriptNavigationFilter,
+    hasEarlierTranscript = false,
 ): readonly TranscriptNavigationFilter[] {
     const chips: TranscriptNavigationFilter[] = ['all', 'pinned'];
     for (const filter of FACT_FILTERS) {
-        if (summary.counts[filter] > 0 || filter === active) chips.push(filter);
+        if (summary.counts[filter] > 0 || filter === active || (filter === 'questions' && hasEarlierTranscript)) chips.push(filter);
     }
     return chips;
 }

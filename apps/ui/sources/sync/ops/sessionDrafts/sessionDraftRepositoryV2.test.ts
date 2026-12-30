@@ -1031,7 +1031,7 @@ describe('session draft repository V2 addresses', () => {
         await repository.flushSessionDraft({ scope, address: discussionAddress });
         const currentness = repository.captureSessionDraftCurrentness({ scope, address: discussionAddress });
         repository.writeSessionDraftLocalSupplement({ scope, address: discussionAddress, patch: {
-            discussionMutationAttempt: { kind: 'post', localId: 'offline-post', currentness },
+            discussionMutationAttempt: { kind: 'post', discussionId: discussionAddress.discussionId, localId: 'offline-post', currentness },
         } });
         repository.setDiscussionDraftReconnect({ scope, address: discussionAddress, localId: 'offline-post', retryOnReconnect: true });
         if (newer) repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: newer } });
@@ -1040,7 +1040,7 @@ describe('session draft repository V2 addresses', () => {
         await repository.flushSessionDraft({ scope, address: discussionAddress });
 
         const kept = repository.getSessionDraftSnapshot(scope, discussionAddress);
-        expect(kept?.document.composer.text?.value).toBe(expected);
+        expect(requireComposerDraftDocument(kept?.document)?.composer.text?.value).toBe(expected);
         expect(kept?.localSupplement.discussionMutationAttempt).toBeUndefined();
     });
 
@@ -1060,7 +1060,7 @@ describe('session draft repository V2 addresses', () => {
         repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: 'waiting reply' } });
         const currentness = repository.captureSessionDraftCurrentness({ scope, address: discussionAddress });
         repository.writeSessionDraftLocalSupplement({ scope, address: discussionAddress, patch: {
-            discussionMutationAttempt: { kind: 'post', localId: 'offline-post', currentness },
+            discussionMutationAttempt: { kind: 'post', discussionId: discussionAddress.discussionId, localId: 'offline-post', currentness },
         } });
         repository.setDiscussionDraftReconnect({ scope, address: discussionAddress, localId: 'offline-post', retryOnReconnect: true });
         repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: 'new private draft', passage: {
@@ -1085,7 +1085,7 @@ describe('session draft repository V2 addresses', () => {
         // The next save takes the quote off the Home too, and it doesn't come back from there.
         await repository.flushSessionDraft({ scope, address: discussionAddress });
         await repository.materializeExact(scope, discussionAddress);
-        expect(repository.getSessionDraftSnapshot(scope, discussionAddress)?.document.composer.text?.value)
+        expect(requireComposerDraftDocument(repository.getSessionDraftSnapshot(scope, discussionAddress)?.document)?.composer.text?.value)
             .toBe('waiting reply\n\nnew private draft');
         expect(JSON.stringify(remote.readCurrent())).toContain('new private draft');
         expect(JSON.stringify(remote.readCurrent())).not.toContain(quote);

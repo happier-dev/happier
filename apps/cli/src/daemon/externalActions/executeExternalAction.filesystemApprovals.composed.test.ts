@@ -4,7 +4,8 @@ import { cp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync, watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
+import '@/testkit/http/stubUndiciFetch';
+import { loadUndici } from '@/utils/loadUndici';
 import { AccountApiTokensCreateActionOutputV1Schema, API_TOKEN_FULL_GRANT_V1,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
   decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol';
@@ -154,19 +155,15 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
   it('copies binary bytes through Home without sending requester identity on root control', async () => {
     const actionId = 'daemon.filesystem.copy';
     const h = await createHarness(actionId, 'allowed');
-    const rootCalls: Array<{ method: string | undefined; body: string }> = [];
-    stubUndiciFetch(async (url: string | URL | Request, options?: RequestInit) => {
-      if (new URL(String(url)).pathname === '/actions/root/execute') rootCalls.push({
-        method: options?.method, body: String(options?.body),
-      });
-      return await fetch(url, options);
-    });
     try {
+      const fetchBoundary = vi.mocked((await loadUndici()).fetch);
+      fetchBoundary.mockClear();
       const input = { rootPath: h.rootPath, from: 'original', to: 'terminal-copy.bin', overwrite: false, recursive: false };
       expect(await h.runRootControl(input, actionId))
         .toEqual({ ok: true, result: { success: true } });
+      const rootCalls = fetchBoundary.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/actions/root/execute');
       expect(rootCalls).toHaveLength(1);
-      const options = rootCalls[0];
+      const options = rootCalls[0]?.[1];
       expect(options?.method).toBe('POST');
       if (typeof options?.body !== 'string') throw new Error('Missing original CLI root request body');
       const wire: unknown = JSON.parse(options.body);
@@ -184,6 +181,27 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(await readFile(join(h.directory, 'outside'), 'utf8')).toBe('outside unchanged');
     } finally { await h.close(); }
   });
+  it('uses the typed copy requester for a file export on another Account’s computer', async () => {
+    const actionId = 'daemon.filesystem.copy';
+    const exportId = 'daemon.filesystem.download';
+    const h = await createHarness(exportId, 'default', false, 'srv_n2', undefined, false, false, {
+      authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'manage',
+      additionalActionIds: [actionId],
+    });
+    try {
+      const endpoint = { serverId: 'srv_n2', machineId: h.ref.machineId, rootPath: h.rootPath };
+      const result = await h.runPublicCli({
+        kind: 'target_copy', source: { ...endpoint, path: 'original' },
+        destination: { ...endpoint, path: 'copy.bin' }, overwrite: false, recursive: false,
+      }, actionId, { fromAnotherComputer: true, requestId: 'test-copy-request', yes: true });
+
+      expect(h.rpcOutcomes, JSON.stringify({ error: result.ok ? null : result.error, paths: h.networkPaths })).toContainEqual(
+        expect.objectContaining({ actionId: exportId, accountId: 'account', custodianAccountId: 'host',
+          opensRequesterCredentials: false }));
+      expect(h.hasApproval()).toBe(false);
+    } finally { await h.close(); }
+  });
+
   it.each(['delete', 'copy'] as const)('uses the guest’s saved choice to %s on a shared computer', async operation => {
     const actionId = operation === 'delete' ? 'daemon.filesystem.delete' : 'daemon.filesystem.copy';
     const h = await createHarness(actionId, operation === 'delete' ? 'default' : 'ask', false, 'srv_n2', undefined, false, false, {

@@ -1,4 +1,3 @@
-import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import React from 'react';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { View, type LayoutChangeEvent } from 'react-native';
@@ -89,7 +88,6 @@ import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnaps
 import { useMachineUpdateRun } from '@/updates/machineUpdateRuns';
 import { buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, readGuestCliFacts, remoteCliUpdateItemId } from '@/updates/remoteCliUpdateItems';
 import { useHomeGuestCliFacts } from '@/updates/useHomeGuestCliFacts';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
@@ -208,15 +206,13 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
   const machineListSettled = useIsMachineListSettled(presented ? serverId : null);
   const machineListStatus = useMachineListStatusForServer(presented ? serverId : '');
-  // The fleet can request the live Account inventory even when its widget surface names that Home explicitly.
-  // A fleet for another Home continues to use that Home's own scoped readers.
-  useAccountInventoryDemand(['machines'], presented, explicitServerId ? accountScope : undefined);
+  useAccountInventoryDemand(['machines'], presented, explicitServerId ? identity.binding : undefined);
   const managedServerIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
   const managed = useManagedMachineInventory(managedServerIds, undefined, undefined, true);
   const managedMachines = managed.machinesByServerId[serverId];
   const membership = React.useMemo(() => managed.firstAnswerPending ? null
     : selectMachineCollectionMembership(allMachines, managedMachines), [allMachines, managedMachines, managed.firstAnswerPending]);
-  const enrolled = React.useMemo(() => membership ? selectMachineFleet(membership.currentEnrolled) : EMPTY_FLEET, [membership]);
+  const enrolled = membership?.currentEnrolled ?? EMPTY_FLEET;
   const settled = machineListSettled && !managed.firstAnswerPending;
   const status = managed.firstAnswerPending && machineListStatus === 'idle' ? 'loading' : machineListStatus;
   const refresh = React.useCallback(() => {
@@ -261,12 +257,10 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const door = useMachinesDoor();
   const router = useRouter();
   const openMachine = React.useCallback((target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => {
-    const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.open' });
+    router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never);
   }, [door, router]);
   const openIndex = React.useCallback(() => {
-    const result = runGuardedNavigation(() => router.push(machinesIndexHref(door) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.index' });
+    router.push(machinesIndexHref(door) as never);
   }, [door, router]);
 
   return <MachineFleetWidgetView testID={props.testID} input={props.input} model={model}

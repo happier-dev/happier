@@ -4,6 +4,7 @@ import {
   AGENT_SESSION_RUNTIME_EVENT_KINDS_V1,
   type AgentSessionRuntimeEventV1,
 } from '../../runtime/agentSessionV1.js';
+import { HOST_EVENT_IDS_V1, HostEventTargetV1Schema } from '../events/hostReferencesV1.js';
 import { PluginEventContributionV1Schema, readAutomationEligibleEventContributionV1 } from './events.js';
 
 describe('plugin event contributions', () => {
@@ -112,6 +113,19 @@ describe('plugin event contributions', () => {
         scope: { kind: 'account' },
       },
     }).success).toBe(false);
+  });
+
+  it('lets a manifest name every Host Event target the host accepts, and no other scope', () => {
+    const scopes = [{ kind: 'current-session' }, { kind: 'account' }, { kind: 'machine' }];
+    const accepted = HOST_EVENT_IDS_V1.map((eventId) => scopes.map((scope) => {
+      const host = HostEventTargetV1Schema.safeParse({ eventId, scope }).success;
+      const manifest = PluginEventContributionV1Schema.safeParse({
+        id: 'watch', kind: 'subscription', target: { kind: 'host', eventId, scope },
+      }).success;
+      expect({ eventId, scope, manifest }).toEqual({ eventId, scope, manifest: host });
+      return manifest;
+    }));
+    expect(accepted.every((row) => row.filter(Boolean).length === 1)).toBe(true);
   });
 
   it('keeps Automation eligibility as an optional declarative extension of the canonical Event owner', () => {

@@ -711,7 +711,7 @@ func (s *workspaceConfinedServer) executeRequest(ctx context.Context, header ser
 		defer s.clearInflight(header.ID)
 		s.executeReadFile(ctx, header)
 
-	case "put", "mkdir", "rename", "rmdir", "copy-exclusive", "set-times":
+	case "put", "mkdir", "rename", "rename-guarded", "rmdir", "copy-exclusive", "set-times":
 		defer s.clearInflight(header.ID)
 		result := s.executeTargetWrite(header, body)
 		if ctx.Err() != nil {
@@ -775,14 +775,47 @@ func (s *workspaceConfinedServer) executeReadFile(ctx context.Context, header se
 		_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetError("conflict_changed", "workspace file changed before reading")}, nil)
 		return
 	}
-	if current.stat.Size < 0 || uint64(current.stat.Size) > limit {
+	requested := header.Range
+	if current.stat.Size < 0 || (requested == nil && uint64(current.stat.Size) > limit) ||
+		(requested != nil && requested.Length > limit) {
 		_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetStatus("too_large")}, nil)
 		return
 	}
-	digest, content, _, readErr := readWorkspaceConfinedUnixFile(final, true, limit)
-	if readErr != nil {
-		_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetDomainResult(readErr)}, nil)
-		return
+	res := workspaceTargetStatus("file")
+	var content []byte
+	if requested == nil {
+		digest, bytes, _, readErr := readWorkspaceConfinedUnixFile(final, true, limit)
+		if readErr != nil {
+			_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetDomainResult(readErr)}, nil)
+			return
+		}
+		res.Digest, content = digest, bytes
+	} else {
+		res = workspaceTargetStatus("range")
+		size := uint64(current.stat.Size)
+		if requested.Offset < size {
+			content = make([]byte, min(requested.Length, size-requested.Offset))
+			for read := 0; read < len(content); {
+				n, err := unix.Pread(final.fd, content[read:], int64(requested.Offset)+int64(read))
+				if errors.Is(err, unix.EINTR) {
+					continue
+				}
+				if err != nil {
+					_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetError("workspace_file_unsupported", "workspace file cannot be read")}, nil)
+					return
+				}
+				if n == 0 {
+					_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetError("conflict_changed", "workspace file changed while reading")}, nil)
+					return
+				}
+				read += n
+			}
+		}
+		after, err := inspectWorkspaceConfinedUnixFD(final.fd)
+		if err != nil || !sameWorkspaceConfinedUnixFileObservation(current, after) {
+			_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetError("conflict_changed", "workspace file changed while reading")}, nil)
+			return
+		}
 	}
 	if domainErr := path.revalidate(); domainErr != nil {
 		_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: workspaceTargetDomainResult(domainErr)}, nil)
@@ -792,9 +825,7 @@ func (s *workspaceConfinedServer) executeReadFile(ctx context.Context, header se
 		_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "cancelled"}, nil)
 		return
 	}
-	res := workspaceTargetStatus("file")
-	res.Digest = digest
-	res.Entry = workspaceTargetEntryOf(final)
+	res.Entry = workspaceTargetEntryOf(current)
 	_ = s.writeFrame(serveResponseFrame{V: 1, ID: header.ID, T: "result", Result: res}, content)
 }
 
@@ -821,7 +852,7 @@ func (s *workspaceConfinedServer) executeTargetWrite(header serveFrameHeader, bo
 		if req.expect != "absent" && req.expect != "any" && !workspaceTargetSha256Pattern.MatchString(req.expect) {
 			return workspaceTargetError("workspace_root_unsafe", "invalid expect")
 		}
-	case "rename", "copy-exclusive":
+	case "rename", "rename-guarded", "copy-exclusive":
 		if req.toRelativePath == "" {
 			return workspaceTargetError("workspace_root_unsafe", "missing toRelativePath")
 		}

@@ -1,6 +1,6 @@
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,6 +8,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { getGitSnapshot } from '../../../../../packages/plugins/scm-git/src/repository';
+import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 
 const boundary = vi.hoisted(() => ({ failurePath: '', failureCode: '', paths: [] as string[], active: new Map<string, number>() }));
 // Native resource exhaustion is an OS boundary; keep real traversal, Git and native delivery.
@@ -105,6 +109,103 @@ it('observes nested external content, empty directories and new subtrees with di
     await vi.waitFor(() => expect(changed).toHaveBeenCalled());
     dispose();
     if (baseline !== null) await vi.waitFor(async () => expect(await inotifyCount()).toBe(baseline));
+});
+
+it.each(['overwrite', 'atomic replacement', 'untracked creation'] as const)('reports an external %s through the native watcher', async operation => {
+    const directory = await fixture();
+    const tracked = join(directory, 'tracked.txt');
+    const replacement = join(directory, '..', 'replacement.txt');
+    await writeFile(tracked, 'before');
+    await writeFile(replacement, 'after');
+    await git('git', ['-C', directory, 'add', 'tracked.txt']);
+    const ready = vi.fn();
+    const changed = vi.fn();
+    const unavailable = vi.fn();
+    cleanup.push(startScmWorkspaceWatch({ directory, registry, onReady: ready, onChange: changed, onUnavailable: unavailable }));
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+    expect(changed).not.toHaveBeenCalled();
+    if (operation === 'overwrite') await writeFile(tracked, 'after');
+    if (operation === 'atomic replacement') await rename(replacement, tracked);
+    if (operation === 'untracked creation') await writeFile(join(directory, 'new.txt'), 'after');
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(unavailable).not.toHaveBeenCalled();
+});
+
+it('invalidates incoming commits on external fetch and follows the selected branch’s custom upstream', async () => {
+    const directory = await fixture();
+    const upstream = join(directory, '..', 'upstream');
+    const gitAt = (cwd: string, ...args: string[]) => git('git', args, { cwd });
+    const commit = (cwd: string, message: string) => gitAt(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+        'commit', '--allow-empty', '-m', message);
+    await mkdir(upstream);
+    await gitAt(upstream, 'init', '-b', 'main');
+    await commit(upstream, 'Initial');
+    await gitAt(upstream, 'branch', 'side');
+    await gitAt(directory, 'remote', 'add', 'origin', upstream);
+    // Use distinct destinations for the two branches; neither has the default origin/branch spelling.
+    await gitAt(directory, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/custom/main/tip');
+    await gitAt(directory, 'config', '--add', 'remote.origin.fetch', '+refs/heads/side:refs/remotes/custom/side/tip');
+    await gitAt(directory, 'fetch', 'origin');
+    await gitAt(directory, 'checkout', '-b', 'main', '--track', 'custom/main/tip');
+    await gitAt(directory, 'branch', '--track', 'side', 'custom/side/tip');
+    const mainRef = join(directory, '.git', 'refs', 'remotes', 'custom', 'main', 'tip');
+    const sideRef = join(directory, '.git', 'refs', 'remotes', 'custom', 'side', 'tip');
+    const watchedPaths = new Set<string>();
+    const delivered = new Set<string>();
+    let ignoreScans = 0;
+    const source: WorkspaceSource = {
+        ...localWorkspaceSource,
+        spawn: request => {
+            if (request.args.includes('ls-files') && request.args.includes('--ignored')) ignoreScans += 1;
+            return localWorkspaceSource.spawn(request);
+        },
+        watchFile: (path, listener, options) => {
+            watchedPaths.add(path);
+            const stop = localWorkspaceSource.watchFile(path, changedPath => {
+                delivered.add(path);
+                return listener(changedPath);
+            }, options);
+            return () => { watchedPaths.delete(path); stop(); };
+        },
+    };
+    const ready = vi.fn();
+    const changed = vi.fn();
+    const unavailable = vi.fn();
+    cleanup.push(startScmWorkspaceWatch({ source, directory, registry, onReady: ready, onChange: changed, onUnavailable: unavailable }));
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+    expect(ignoreScans).toBeGreaterThan(0);
+
+    const readBranch = async () => (await runWithRealGitScmRuntime(() => getGitSnapshot({
+        context: { cwd: directory, projectKey: directory, detection: { isRepo: true, rootPath: directory, mode: '.git' } },
+    }))).snapshot?.branch;
+    const fetch = async (refPath: string) => {
+        const before = ignoreScans;
+        changed.mockClear();
+        delivered.clear();
+        await gitAt(directory, 'fetch', '--no-write-fetch-head', 'origin');
+        await vi.waitFor(() => {
+            expect(delivered.has(refPath)).toBe(true);
+            expect(changed).toHaveBeenCalled();
+        });
+        expect(ignoreScans).toBe(before);
+    };
+
+    expect(await readBranch()).toMatchObject({ head: 'main', behind: 0 });
+    await commit(upstream, 'Main update');
+    await fetch(mainRef);
+    expect(await readBranch()).toMatchObject({ head: 'main', behind: 1 });
+
+    await gitAt(directory, 'symbolic-ref', 'HEAD', 'refs/heads/side');
+    await vi.waitFor(() => expect(watchedPaths.has(sideRef) && !watchedPaths.has(mainRef)).toBe(true));
+    await gitAt(upstream, 'checkout', 'side');
+    await commit(upstream, 'Side update');
+    await fetch(sideRef);
+    expect(await readBranch()).toMatchObject({ head: 'side', behind: 1 });
+
+    await gitAt(directory, 'checkout', '--detach');
+    await vi.waitFor(() => expect(watchedPaths.has(sideRef)).toBe(false));
+    expect(await readBranch()).toMatchObject({ detached: true, upstream: null, behind: 0 });
+    expect(unavailable).not.toHaveBeenCalled();
 });
 
 it.skipIf(process.platform !== 'linux')('re-filters ignore changes and keeps force-added tracked directories visible', async () => {

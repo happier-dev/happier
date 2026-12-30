@@ -117,6 +117,23 @@ describe('buildNewSessionScreenVariantModel', () => {
         }
     });
 
+    it('identifies who shared a personal credential in the Temporary computer start review', () => {
+        const base = buildNewSessionAuthoringDraftFromTempData({
+            directory: '/workspace',
+            executionTarget: { kind: 'temporary_computer', serverId: 'home-a', artifactTarget: 'linux-x64', workspace: { kind: 'choose_on_endpoint' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            permissionMode: 'default',
+        });
+        const source = { teamId: null, resourceId: 'shared-account', teamName: 'Grace Hopper', accountName: '' };
+        const draft: SessionAuthoringDraft = { ...base, teamCredentialBindings: [{
+            v: 1, slot: { kind: 'provider_model' }, resourceId: source.resourceId,
+            expectedResourceRevision: 7, deliveryMode: 'brokered', teamId: null,
+        }] };
+        expect(buildVariant(false, undefined, { creationReview: {
+            draft, serverId: 'home-a', teamCredentialPresentation: { serverId: 'home-a', sources: [source] },
+        } })).toHaveProperty('creationReviewSummary', t('session.sharing.sharedBy', { name: source.teamName }));
+    });
+
     it.each([false, true])('says what a continued Session carries over (wizard=%s)', (wizard) => {
         expect(buildVariant(wizard, undefined, { carriedOver: 'The conversation comes along.' }))
             .toHaveProperty('creationReviewSummary', 'The conversation comes along.');
@@ -148,6 +165,17 @@ describe('buildNewSessionScreenVariantModel', () => {
         const stale = buildVariant(false, { ...draft, progress: { kind: 'acquiring', managedId: 'paid', operation,
             operationObservation: 'unavailable' } }).managedRun;
         expect(stale?.kind === 'run' && stale.steps.some(step => step.state === 'running')).toBe(false);
+    });
+
+    it('tells a member how their Home can enable a refused Start', async () => {
+        const run = buildVariant(false, { selection, acquisition: null, select: vi.fn(),
+            progress: { kind: 'failed', code: 'home_sign_in_address_missing' } }).managedRun;
+        const screen = await renderRun(run);
+        try {
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressMissing'));
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressAdministrator'));
+            expect(screen.getTextContent()).not.toContain(t('managedMachines.creation.homeNotGuestReachable'));
+        } finally { await screen.unmount(); }
     });
 
     it('projects Set up after the machine joined from the durable stage', () => {

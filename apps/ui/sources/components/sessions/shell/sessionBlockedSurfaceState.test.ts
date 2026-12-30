@@ -145,6 +145,18 @@ describe('Session blocked surface presentation', () => {
         expect(presentation.secondaryAction?.intent).toBe('open_session_access');
     });
 
+    it('leads to linking the App again when this App lacks the current Account key', () => {
+        expect(projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'encrypted_access_needs_repair' },
+            { collaborationAvailable: true, needsRelink: true },
+        )).toMatchObject({ action: { intent: 'link_device_again' }, secondaryAction: null });
+        // A key that was never delivered isn't repaired by linking.
+        expect(projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'encrypted_access_pending' },
+            { collaborationAvailable: true, needsRelink: true },
+        ).action?.intent).toBe('open_session_access');
+    });
+
     it('does not offer an access action a viewer cannot reach', () => {
         const presentation = projectSessionBlockedSurfacePresentation(
             { kind: 'content_blocked', availability: 'encrypted_access_pending' },

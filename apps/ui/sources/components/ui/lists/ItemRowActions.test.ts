@@ -93,7 +93,7 @@ describe('ItemRowActions', () => {
             showWidth: false,
             editInputs: undefined, onRename: undefined, onSave: undefined, onAddTo: undefined,
         };
-        const screen = await renderScreen(React.createElement(WidgetGroupMenuButton, { input, visible: true, testID: 'group-menu' }));
+        const screen = await renderScreen(React.createElement(WidgetGroupMenuButton, { input, testID: 'group-menu' }));
         expect(screen.tree.root.findAllByType(ModalCardFrame)).toHaveLength(0);
         await screen.pressByTestIdAsync('group-menu.trigger');
         expect(screen.tree.root.findByType(ModalCardFrame).props.presentation).toBe('sheet');
@@ -106,7 +106,7 @@ describe('ItemRowActions', () => {
         await screen.pressByTestIdAsync('group-menu.trigger');
         expect(screen.tree.root.findAllByType(ModalCardFrame)).toHaveLength(1);
         viewport.width = 900;
-        await screen.update(React.createElement(WidgetGroupMenuButton, { input, visible: true, testID: 'group-menu' }));
+        await screen.update(React.createElement(WidgetGroupMenuButton, { input, testID: 'group-menu' }));
         expect(screen.tree.root.findAllByType(ModalCardFrame)).toHaveLength(0);
         expect(screen.tree.root.findAllByType(Popover)).toHaveLength(1);
         await screen.pressByTestIdAsync('ungroup');
@@ -128,7 +128,7 @@ describe('ItemRowActions', () => {
             editInputs: undefined, onRename: () => {}, onSave: undefined, onAddTo: undefined,
         };
         const named = (text: string) => text.split('Morning glance').length - 1;
-        const screen = await renderScreen(React.createElement(WidgetGroupMenuButton, { input, visible: true, testID: 'group-menu' }));
+        const screen = await renderScreen(React.createElement(WidgetGroupMenuButton, { input, testID: 'group-menu' }));
         await screen.pressByTestIdAsync('group-menu.trigger');
         // Count the visible sheet, not BaseModal's separate hidden accessibility label.
         const sheetText = screen.findByTestId('group-menu.sheet')!.findAll(node => typeof node.type === 'string')
@@ -137,7 +137,7 @@ describe('ItemRowActions', () => {
         expect(screen.tree.root.findAll(node => node.props.testID === 'removeGroup' && node.props.destructive === true).length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('group-menu.done');
         viewport.width = 900;
-        await screen.update(React.createElement(WidgetGroupMenuButton, { input, visible: true, testID: 'group-menu' }));
+        await screen.update(React.createElement(WidgetGroupMenuButton, { input, testID: 'group-menu' }));
         await screen.pressByTestIdAsync('group-menu.trigger');
         expect(screen.findByTestId('removeGroup')).not.toBeNull();
         expect(named(screen.getTextContent())).toBe(0);

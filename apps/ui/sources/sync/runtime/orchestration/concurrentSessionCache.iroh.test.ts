@@ -339,7 +339,7 @@ describe('concurrent session cache Iroh Home routing', () => {
         h.startConcurrentSessionCacheSync();
         await h.settle();
         await vi.waitFor(() => expect(h.fetchedUrls).toContain(
-            `${ORIGIN}/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active`,
+            `${ORIGIN}/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active&pairingStatus=1&includeRentalWakeOwner=1`,
         ));
         expect(h.starts).toEqual([{
             homeServerIdentityId: descriptor.homeServerIdentityId, endpointId: 'b'.repeat(64),

@@ -17,6 +17,7 @@ const UI_SESSION_STATE_CAPABILITIES: SessionStateCapabilitiesV1 = {
         acpConfigOption: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         context: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         memoryEnabled: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+        workCapacityLimit: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         voicePreference: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         templateDraftRef: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         templateInstance: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
@@ -113,6 +114,5 @@ export async function writeUiSessionStateField<F extends SessionStateFieldId>(pa
         expectedMetadataRevision: params.expectedMetadataRevision,
         expectedValue: params.expectedValue,
         expectedFieldBasis: params.expectedFieldBasis,
-        mirrorToProvider: false,
     });
 }

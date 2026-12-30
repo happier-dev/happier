@@ -95,6 +95,8 @@ export function useWidgetDefinitionFlows(input: Readonly<{
     /** The containing layout's admitted viewer is distinct from its stored owner. */
     admittedViewer?: ServerAccountScope;
     isCurrent?: () => boolean;
+    /** The value this copy's card gets: another person can write its content. */
+    othersCanWrite?: boolean;
     anchorRef: React.RefObject<View | null>;
     /**
      * A card that sits among siblings opens every flow on its own card, not at the ⋯: the card's own
@@ -180,7 +182,7 @@ export function useWidgetDefinitionFlows(input: Readonly<{
             isCurrent={input.isCurrent} scope={scope} instance={instance} artifactId={artifactId}
             anchorRef={anchorRef} editInputs={editInputs} providedContext={input.providedContext} onClose={dismiss} testID={`${testID}.about`} />;
     } else if (flow === 'addTo' && scope && instance && copyTo === null) {
-        panel = <WidgetCopyChooser instance={instance} current={scope} anchorRef={anchorRef}
+        panel = <WidgetCopyChooser instance={instance} current={scope} admittedViewer={input.admittedViewer} anchorRef={anchorRef}
             onChoose={(key, callerContext) => setCopyTo({ key, callerContext })} onClose={dismiss} testID={`${testID}.addTo`} />;
     } else if (flow && scope) {
         const placeInstance = placing?.instance ?? instance;
@@ -191,7 +193,7 @@ export function useWidgetDefinitionFlows(input: Readonly<{
             <WidgetFlowShell anchorRef={anchorRef} title={title} onRequestClose={dismiss} testID={`${testID}.${flow}`}
                 {...(flow === 'addTo' ? { width: WIDGET_FLOW_WIDTH_PX.setup } : {})}>
                 {flow === 'addTo' && placeInstance && copyTo !== null ? (
-                    <WidgetCopyPanel size={input.size} instance={placeInstance} current={scope} destinationKey={copyTo} providedContext={input.providedContext ?? {}}
+                    <WidgetCopyPanel size={input.size} othersCanWrite={input.othersCanWrite} instance={placeInstance} current={scope} admittedViewer={input.admittedViewer} destinationKey={copyTo} providedContext={input.providedContext ?? {}}
                         callerContext={copySelection?.callerContext}
                         {...(placing ? { saved: placing.saved, attempt: placing.attempts.get(copyTo), onDone: placeNext, onClose: dismiss } : { onBack: () => { void commands.invoke('back'); }, onClose: dismiss })}
                         testID={`${testID}.addTo`} />

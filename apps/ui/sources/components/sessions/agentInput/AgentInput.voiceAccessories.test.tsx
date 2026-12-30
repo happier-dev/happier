@@ -478,7 +478,7 @@ describe('AgentInput voice accessory slots', () => {
             expect(area.height).toBeGreaterThanOrEqual(WCAG_MINIMUM_TARGET);
         }
         const drawnOrder = readSlotOrder(cluster, ...areas.keys());
-        expect(drawnOrder).toHaveLength(areas.size);
+        expect(drawnOrder).toEqual(['agent-input-expression', 'agent-input-prompt-library', 'agent-input-dictation']);
         for (let index = 1; index < drawnOrder.length; index++) {
             expect(hitAreaOverlap(areas.get(drawnOrder[index - 1]!)!, areas.get(drawnOrder[index]!)!, { axis: 'horizontal' })).toBe(0);
         }
@@ -1279,6 +1279,26 @@ describe('AgentInput mounts the Voice composer', () => {
         expect(screen.findByTestId(DICTATION_TEST_ID)).not.toBeNull();
 
         await screen.unmount();
+    });
+
+    it('keeps the composer mark available to End when Voice is unavailable', async () => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true });
+        const screen = await renderSessionComposer();
+        try {
+            expect(screen.findByTestId(PLANET_TEST_ID)?.props.accessibilityLabel).toBe(t('voiceAssistant.endVoice'));
+            await act(async () => {
+                primeServerFeaturesSnapshot({ serverId: composerServerId, snapshot: { status: 'ready',
+                    features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: false } } }),
+                } });
+            });
+            expect(screen.findByTestId(PLANET_TEST_ID)?.props.accessibilityLabel).toBe(t('voiceAssistant.endVoice'));
+            expect(screen.findByTestId(DICTATION_TEST_ID)).toBeNull();
+            await act(async () => {
+                setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+            });
+            expect(screen.findByTestId(PLANET_TEST_ID)).toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('unmounts the composer Voice leaf while a retained Session is hidden, then restores it when presented', async () => {

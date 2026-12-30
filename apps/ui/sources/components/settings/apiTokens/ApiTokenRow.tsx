@@ -8,16 +8,17 @@ import { collectionListStyles } from '@/components/ui/lists/collection/Collectio
 import { CollectionStatusGlyph } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { t } from '@/text';
+import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 
 import { describeApiTokenProfileState, useApiTokenProfileState } from './profile/approvalProfileConnectionPresentation';
 import { ApiTokenStatusGlyph } from './ApiTokenStatusGlyph';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import {
     apiTokenDisplayName,
-    buildApiTokenAccessSummaryParts,
     buildApiTokenRowPresentation,
-    formatApiTokenAccessSummary,
+    formatApiTokenRowSummary,
     formatApiTokenApprovalProfile,
     resolveApiTokenStatusLabel,
     type ApiTokenAccessSummaryNames,
@@ -45,15 +46,21 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
     const { state: profileState } = useApiTokenProfileState(props.token);
     const profileLabel = describeApiTokenProfileState(profileState);
     const savedProfileName = props.profileName ?? null;
+    const usedAtMs = props.token.lastUsedAt ? Date.parse(props.token.lastUsedAt) : null;
+    const usedNowMs = useSessionListRuntimeDeadlineNowMs(
+        React.useCallback((nowMs: number) => usedAtMs === null ? null : readRelativeTimeShortRefreshAtMs(usedAtMs, nowMs), [usedAtMs]),
+        usedAtMs !== null,
+    );
     // A key the Home refuses says so first: its usual access line would read as if it worked.
     const summary = profileLabel !== null
-        ? [profileState.status === 'unavailable' ? t('approvalProfileConnections.nothing')
+        ? [profileState.status === 'unavailable' ? t('approvalProfileConnections.doesNothing')
             : formatApiTokenApprovalProfile(props.token.grant, savedProfileName), profileLabel].filter(Boolean).join(' · ')
-        : formatApiTokenAccessSummary(buildApiTokenAccessSummaryParts({
+        : formatApiTokenRowSummary({
             token: props.token,
             nowMs: props.nowMs,
+            usedNowMs,
             names: { ...props.names, approvalProfileName: savedProfileName },
-        }));
+        });
     const expiryLabel = resolveApiTokenStatusLabel(presentation);
     const stopped = profileState.status === 'out_of_date' || profileState.status === 'unavailable';
     const statusLabel = expiryLabel ?? (stopped ? profileLabel : null);

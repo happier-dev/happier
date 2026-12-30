@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
-import { withVideoFrameSource, type MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess';
+import { withVideoFrameSource } from '@/components/workspaces/files/file/videoFrameAccess';
 import { readCaptureSource, type NativeCaptureResult } from '@/desktop/capture/nativeCapture';
 import { t } from '@/text';
 import type { RecordingMediaAccess } from './useRecordingEditor';
@@ -24,8 +24,8 @@ export function useRecordingMedia(capture: NativeCaptureResult, signal: AbortSig
         return () => { active = false; if (created) URL.revokeObjectURL(created); };
     }, [attempt, capture.captureRef, capture.mimeType, signal]);
     const media = React.useMemo<RecordingMediaAccess | null>(() => uri ? {
-        renderPlayer: (onControls: (controls: MediaPlayerVideoControls | null) => void) => (
-            <HeldVideoPlayer uri={uri} title={t('screenCapture.recording.title')} isActive chrome="none" onError={onPlayerError} onVideoControls={onControls} />
+        renderPlayer: (onControls, initialTimeSeconds) => (
+            <HeldVideoPlayer uri={uri} title={t('screenCapture.recording.title')} isActive chrome="none" initialTimeSeconds={initialTimeSeconds} onError={onPlayerError} onVideoControls={onControls} />
         ),
         withFrames: (operation, signal) => withVideoFrameSource(uri, operation, signal),
     } : null, [uri, onPlayerError]);

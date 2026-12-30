@@ -176,7 +176,7 @@ export async function installPortableAccountPluginReleasesForTest(input: Readonl
         const graph = createPortableAccountExecutableArtifact(accountAction.execution.account);
         const uiSlots = derivePluginAccountExecutionArtifactSlots(manifest.contributes)
             .filter(slot => slot.registrationRight.target.artifactId === graph.artifactId)
-            .map(slot => ({ contributionId: slot.contributionId, artifactId: graph.artifactId, tier: graph.tier,
+            .map(slot => ({ contributionId: slot.releaseContributionId, artifactId: graph.artifactId, tier: graph.tier,
                 platform: resolvePluginUiClientExecutablePlatform(), artifactDigest: graph.digest,
                 hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }));
         const contracts = (manifest.contributes.accountCollections ?? []).map(contribution => normalizePluginAccountCollectionContractV1({
@@ -347,7 +347,8 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
         cache, identity: entry.cacheIdentity, moduleReference: entry.moduleReference,
         backend: { backendId: 'commonJs', available: true,
             async loadInstalledBundle() { return async (api: PluginAccountApi) => {
-                const activate = entry.contributes.connectedAccountDescriptors?.length
+                const descriptors = entry.contributes.connectedAccountDescriptors;
+                const activate = Array.isArray(descriptors) && descriptors.length > 0
                     ? input.activateAuthentication ?? input.activate
                     : input.activate;
                 try { return await activate(api); } catch (error) { activationFailure = error; throw error; }

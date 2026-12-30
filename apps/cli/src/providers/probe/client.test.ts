@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener, type ServerResponse } from 'node:http';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -10,6 +11,8 @@ import {
   createProviderProbeHttpClient,
   type ProviderProbeTransport,
 } from './client';
+
+import { createProviderRedactionLease } from '../spawn/redaction';
 
 const authorizedDestination = { authorizeDestination: async () => {} } as const;
 
@@ -51,7 +54,111 @@ type MutableProbeModelFixture = {
   }>;
 };
 
+async function withLoopbackCatalog(
+  serve: RequestListener,
+  exercise: (endpointUrl: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer(serve);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new TypeError('Expected a TCP test listener');
+    await exercise(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
+}
+
 describe('provider probe HTTP client', () => {
+  it.each(['before headers', 'during the body'])('reports a catalog that stops answering %s and permits retry', async (stall) => {
+    const accepted = Promise.withResolvers<void>();
+    let attempt = 0;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await withLoopbackCatalog((_request, reply) => {
+        reply.setHeader('content-type', 'application/json');
+        if (++attempt === 1) {
+          if (stall === 'during the body') reply.write('{"data":[');
+          accepted.resolve();
+          return;
+        }
+        reply.end('{"data":[{"id":"model-a"}]}');
+      }, async endpointUrl => {
+        const client = createProviderProbeHttpClient();
+        const request = { ...authorizedDestination, endpointUrl, path: '/models', parser: 'openai-models' as const, publicHeaders: {} };
+        const first = client.getCatalog(request).catch((error: unknown) => error);
+        await accepted.promise;
+        // Allow the real socket to deliver the partial response before advancing its clock.
+        await setImmediate();
+        await vi.advanceTimersByTimeAsync(30_001);
+        await expect(Promise.race([first, delay(250, 'still waiting')]))
+          .resolves.toMatchObject({ code: 'provider_endpoint_unreachable' });
+        await expect(client.getCatalog(request)).resolves.toMatchObject({
+          catalog: { models: [expect.objectContaining({ id: 'model-a' })] },
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads a progressing loopback catalog past the former total deadline', async () => {
+    const accepted = Promise.withResolvers<ServerResponse>();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await withLoopbackCatalog((_request, reply) => accepted.resolve(reply), async endpointUrl => {
+        const client = createProviderProbeHttpClient();
+        const read = client.getCatalog({
+          ...authorizedDestination, endpointUrl, path: '/models', parser: 'openai-models', publicHeaders: {},
+        });
+        const outcome = read.catch((error: unknown) => error);
+        const reply = await accepted.promise;
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.setHeader('content-type', 'application/json');
+        reply.write('{"data":[');
+        await setImmediate();
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.write('{"id":"model-a"}');
+        await setImmediate();
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.end(']}');
+        await expect(outcome).resolves.toMatchObject({
+          catalog: { models: [expect.objectContaining({ id: 'model-a' })] },
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends Latin-1 header values through the catalog probe', async () => {
+    const transport = vi.fn<ProviderProbeTransport>().mockResolvedValue(response());
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport,
+    });
+    const input = {
+      endpointUrl: 'https://models.example/v1',
+      path: '/models',
+      parser: 'openai-models' as const,
+      ...authorizedDestination,
+    };
+    await expect(client.getCatalog({ ...input, publicHeaders: { 'x-client': '東京' } }))
+      .rejects.toMatchObject({ code: 'provider_connection_invalid' });
+    expect(transport).not.toHaveBeenCalled();
+    await expect(client.getCatalog({ ...input, publicHeaders: { 'x-client': 'Café' } }))
+      .resolves.toMatchObject({ catalog: { models: [{ id: 'model-a' }] } });
+    expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      headers: expect.objectContaining({ 'x-client': 'Café' }),
+    }));
+  });
+
   it('reads every declared catalog page through the same endpoint', async () => {
     const calls: string[] = [];
     const custody: string[] = [];
@@ -724,7 +831,7 @@ describe('provider probe HTTP client', () => {
     ]);
   });
 
-  it('cancels a managed authenticated response that returns headers and never finishes its body', async () => {
+  it.each(['caller cancellation', 'idle timeout'])('closes a stalled managed catalog on %s', async (ending) => {
     vi.useFakeTimers();
     try {
       let bodyCancelled = false;
@@ -759,11 +866,15 @@ describe('provider probe HTTP client', () => {
         ...authorizedDestination,
       }).catch((error: unknown) => error);
 
-      await vi.advanceTimersByTimeAsync(11_000);
-      cancellation.abort();
-
-      const error = await settled;
-      expect(error).toBeInstanceOf(ProviderProbeCancelledError);
+      if (ending === 'caller cancellation') {
+        await vi.advanceTimersByTimeAsync(11_000);
+        cancellation.abort();
+        await expect(settled).resolves.toBeInstanceOf(ProviderProbeCancelledError);
+      } else {
+        await vi.advanceTimersByTimeAsync(30_001);
+        await expect(Promise.race([settled, delay(250, 'still waiting')]))
+          .resolves.toMatchObject({ code: 'provider_endpoint_unreachable' });
+      }
       expect(bodyCancelled).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -947,58 +1058,41 @@ describe('provider probe HTTP client', () => {
     })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
   });
 
-  it('rejects catalog fields that echo any plugin or user supplied public-header value', async () => {
-    const publicHeaderValue = 'tenant-routing-value-that-must-not-be-rendered';
+  it.each([false, true])('accepts public routing model IDs and refuses a reflected credential (reflected: %s)', async (reflected) => {
+    const publicHeaders = {
+      'cf-aig-gateway-id': 'ai',
+      'cf-aig-skip-cache': 'true',
+      'cf-aig-allowed-models': 'openai/gpt-4.1',
+    };
+    const models = Object.values(publicHeaders).map(id => ({ id }));
+    const key = 'catalog-fixture-credential';
+    const value = `Bearer ${key}`;
+    const body = JSON.stringify({ data: reflected ? [...models, { id: key }] : models })
+      .replace(key, () => '\\u0063atalog-fixture-credential');
     const client = createProviderProbeHttpClient({
       resolveAddresses: async () => ['93.184.216.34'],
-      transport: async () => response({
-        body: Buffer.from(JSON.stringify({
-          data: [{ id: `echoed-${publicHeaderValue}` }],
-        })),
-      }),
+      transport: async ({ headers }) => {
+        expect(headers).toMatchObject({ ...publicHeaders, authorization: value });
+        return response({ body: Buffer.from(body) });
+      },
     });
-
-    await expect(client.getCatalog({
+    const result = client.getCatalog({
       endpointUrl: 'https://models.example',
       path: '/models',
       parser: 'openai-models',
-      publicHeaders: { 'x-tenant-routing': publicHeaderValue },
+      publicHeaders,
+      resolveCredential: async () => ({
+        credential: { kind: 'httpHeader', name: 'authorization', value },
+        ...createProviderRedactionLease({ values: [key, value] }),
+      }),
       ...authorizedDestination,
-    })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
-  });
-
-  it('applies public-header reflection checks to nested probe option fields', async () => {
-    const publicHeaderValue = 'tenant-routing-value-that-must-not-be-rendered';
-    const client = createProviderProbeHttpClient({
-      resolveAddresses: async () => ['93.184.216.34'],
-      transport: async () => response({ body: Buffer.from('{}') }),
     });
 
-    await expect(client.getCatalog({
-      endpointUrl: 'https://models.example',
-      path: '/models',
-      parser: 'fixture-public-header-reflection',
-      contributedCatalogParsers: {
-        'fixture-public-header-reflection': () => ({
-          models: [{
-            id: 'safe-model',
-            modelOptions: [{
-              id: 'mode',
-              name: 'Mode',
-              type: 'string',
-              currentValue: 'safe',
-              options: [{
-                value: 'safe',
-                name: 'Safe',
-                description: publicHeaderValue,
-              }],
-            }],
-          }],
-        }),
-      },
-      publicHeaders: { 'x-tenant-routing': publicHeaderValue },
-      ...authorizedDestination,
-    })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+    if (reflected) {
+      await expect(result).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+    } else {
+      await expect(result).resolves.toMatchObject({ catalog: { models } });
+    }
   });
 });
 

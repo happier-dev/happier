@@ -205,6 +205,26 @@ describe("identity-connection test diagnostics", () => {
         expect(serialized).not.toContain("Ada");
     });
 
+    it("does not promise access through an archived Group", async () => {
+        const archived = await db.teamGroup.create({
+            data: { teamId, name: storedPlainPrivateLabel("Former"), archivedAt: new Date() },
+        });
+        await db.teamExternalGroupBinding.create({
+            data: {
+                teamId,
+                teamGroupId: archived.id,
+                teamIdentityConnectionId: connectionId,
+                externalGroupId: "former",
+                bindingMode: "native_target",
+            },
+        });
+        const diagnostics = await describeTest({
+            profile: { sub: "subject-5", groups: ["Engineering", "former"] },
+            securityBinding: teamBinding({ teamId, connectionId }),
+        });
+        expect(diagnostics?.mappedGroups.map((group) => group.id)).toEqual([engineeringGroupId]);
+    });
+
     it("reports a denied eligibility without mapping anything the observation cannot decide", async () => {
         const incomplete = await describeTest({
             instance: oidcInstance({ groupsAll: ["engineering"] }),

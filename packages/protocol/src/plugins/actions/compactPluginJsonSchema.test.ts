@@ -94,8 +94,9 @@ describe('compactPluginJsonSchemaV2 and $ref-aware inputSchemaTraversal', () => 
       properties: {
         existingField: { $ref: '#/definitions/existing' },
         first: sharedDetail,
-        second: structuredClone(sharedDetail),
+        'second one': structuredClone(sharedDetail),
         aliasToFirst: { $ref: '#/properties/first' },
+        codeOfSecond: { $ref: '#/properties/second%20one/properties/code' },
       },
       additionalProperties: false,
     };
@@ -107,8 +108,9 @@ describe('compactPluginJsonSchemaV2 and $ref-aware inputSchemaTraversal', () => 
     expect(validate({
       existingField: 'ok',
       first: { code: 'timeout', message: 'slow' },
-      second: { code: 'network', message: 'down' },
+      'second one': { code: 'network', message: 'down' },
       aliasToFirst: { code: 'cancelled', message: 'stop' },
+      codeOfSecond: 'network',
     })).toBe(true);
     expect(validate({ existingField: 'x' })).toBe(false);
   });

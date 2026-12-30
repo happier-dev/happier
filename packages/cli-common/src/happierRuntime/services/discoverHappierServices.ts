@@ -7,8 +7,10 @@ import { basename, join, win32 as win32Path } from 'node:path';
 import { listPublicReleaseRingLabels, normalizePublicReleaseRingId, resolvePublicReleaseRingLabelForId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveDaemonServiceNamespace } from '../../service/daemonServiceNamespace.js';
+import { resolveLaunchdServiceDomain } from '../../service/launchd.js';
+import { isBenignServiceAbsenceFailure } from '../../service/manager.js';
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
-import { runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
+import { readWindowsScheduledTaskStatuses, runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
 import { readDefaultManagedReleaseChannelSync } from '../../firstPartyRuntime/defaultReleaseChannelState.js';
 import { buildListWindowsScheduledTaskFolderPowerShellCommand, parseWindowsScheduledTaskFolderPowerShellJson, splitQualifiedWindowsScheduledTaskName, parseWindowsScheduledTaskDefinitionFromXml, parseWindowsScheduledTaskDefinitionFromTaskToRun, isWindowsScheduledTaskLauncherActionExpected, type WindowsScheduledTaskDefinition } from '../../service/windows.js';
 import { resolveInstalledWindowsServiceLauncherPaths, resolvePackagedWindowsServiceLauncherInstallSpec, validateWindowsServiceLauncherPe, type WindowsServiceLauncherInstallSpec } from '../../service/windowsLauncher.js';
@@ -19,7 +21,6 @@ import {
     parseWindowsScheduledTaskWrapperPs1,
     readLaunchdLoadedStatus,
     readLaunchdServiceEnabled,
-    readScheduledTaskStatus,
     readSystemdUnitStatus,
     resolveDaemonServiceTargetMode,
     type ParsedLaunchdPlist,
@@ -288,53 +289,43 @@ function resolveBackend(params: Readonly<{
 }
 
 function resolveInstalledAndRunning(params: Readonly<{
-    platform: HappierServicePlatform;
-    backend: HappierServiceBackend;
+    platform: Exclude<HappierServicePlatform, 'win32'>;
     label: string;
     scope: 'user' | 'system';
-    definitionPath: string;
     runner: DiscoverCommandRunner;
     uid: number | null;
     launchdDisabledByDomain: Map<string, string | null>;
 }>): Readonly<{ installed: boolean; running: boolean | null; enabled: boolean | null }> {
-    const rawRun = params.runner.run;
-    const run = rawRun ? (input: Readonly<{ cmd: string; args: readonly string[] }>) => {
+    const runCommand = (input: Readonly<{ cmd: string; args: readonly string[] }>) => {
         try {
-            const result = rawRun(input);
-            const output = typeof result === 'string' || result === null ? result
-                : result.status === 0 && !result.error ? result.stdout : null;
-            return output?.trim() ? output : null;
+            return params.runner.run?.(input) ?? null;
         } catch {
             return null;
         }
-    } : undefined;
-    if (!run) {
-        return { installed: true, running: null, enabled: null };
-    }
+    };
+    const successfulOutput = (result: ReturnType<typeof runCommand>) => {
+        const output = typeof result === 'string' || result === null ? result
+            : result.status === 0 && !result.error ? result.stdout : null;
+        return output?.trim() ? output : null;
+    };
+    const run = (input: Parameters<typeof runCommand>[0]) => successfulOutput(runCommand(input));
 
     if (params.platform === 'darwin') {
-        const output = run({ cmd: 'launchctl', args: ['list', params.label] });
-        const status = readLaunchdLoadedStatus({ output: output ?? '' });
-        const domain = params.scope === 'system' ? 'system' : params.uid !== null ? `gui/${params.uid}` : null;
-        let enabled: boolean | null = null;
-        if (domain) {
-            let disabledOutput = params.launchdDisabledByDomain.get(domain);
-            if (disabledOutput === undefined) {
-                disabledOutput = run({ cmd: 'launchctl', args: ['print-disabled', domain] });
-                params.launchdDisabledByDomain.set(domain, disabledOutput);
-            }
-            enabled = readLaunchdServiceEnabled({ output: disabledOutput, label: params.label });
-        }
-        return { installed: true, running: status.state === 'unknown' ? null : status.pid !== null || status.state === 'loaded', enabled };
-    }
+        const domain = resolveLaunchdServiceDomain(params.scope, params.uid);
+        if (!domain) return { installed: true, running: null, enabled: null };
 
-    if (params.platform === 'win32') {
-        const output = run({
-            cmd: 'schtasks',
-            args: ['/Query', '/TN', `\\${params.label.startsWith('Happier\\') ? params.label : `Happier\\${params.label}`}`, '/V', '/FO', 'LIST'],
-        });
-        const status = readScheduledTaskStatus({ output: output ?? '' });
-        return { installed: true, running: status.running, enabled: status.enabled };
+        const query = { cmd: 'launchctl', args: ['print', `${domain}/${params.label}`] };
+        const observation = runCommand(query);
+        const status = readLaunchdLoadedStatus({ output: successfulOutput(observation) ?? '' });
+        const absent = observation !== null && typeof observation !== 'string' && !observation.error
+            && isBenignServiceAbsenceFailure({ ...query, status: observation.status, stdout: observation.stdout, stderr: observation.stderr });
+        let disabledOutput = params.launchdDisabledByDomain.get(domain);
+        if (disabledOutput === undefined) {
+            disabledOutput = run({ cmd: 'launchctl', args: ['print-disabled', domain] });
+            params.launchdDisabledByDomain.set(domain, disabledOutput);
+        }
+        const enabled = readLaunchdServiceEnabled({ output: disabledOutput, label: params.label });
+        return { installed: true, running: absent ? false : status.state === 'unknown' ? null : status.state === 'loaded', enabled };
     }
 
     const args = [
@@ -510,6 +501,8 @@ export async function discoverHappierServices(params: Readonly<{
     commands?: DiscoverCommandRunner;
     deep?: boolean;
     windowsLauncher?: WindowsServiceLauncherInstallSpec;
+    /** Installed definitions can be discovered without reading task activity. */
+    includeWindowsTaskStatus?: false;
     /** The user whose launchd `gui/<uid>` domain holds user agents; defaults to this process's. */
     uid?: number | null;
     /** A caller's containing operation budget; standalone discovery adds no POSIX deadline. */
@@ -576,16 +569,16 @@ export async function discoverHappierServices(params: Readonly<{
         }
 
         const backend = resolveBackend({ platform, definitionFile });
-        const status = resolveInstalledAndRunning({
-            platform,
-            backend,
-            label: definition.label,
-            scope: definitionFile.scope,
-            definitionPath: definitionFile.path,
-            runner,
-            uid,
-            launchdDisabledByDomain,
-        });
+        const status = platform === 'win32'
+            ? { installed: true, running: null, enabled: null }
+            : resolveInstalledAndRunning({
+                platform,
+                label: definition.label,
+                scope: definitionFile.scope,
+                runner,
+                uid,
+                launchdDisabledByDomain,
+            });
 
         const registeredDefinition = scheduledDefinitions.get(pathKey);
         const service: HappierService = {
@@ -617,5 +610,17 @@ export async function discoverHappierServices(params: Readonly<{
     }
 
     services.sort((left, right) => left.label.localeCompare(right.label) || left.definitionPath.localeCompare(right.definitionPath));
-    return { services };
+    if (platform !== 'win32' || params.includeWindowsTaskStatus === false) return { services };
+
+    const taskNames = services.map(({ label }) => label.startsWith('Happier\\') ? label : `Happier\\${label}`);
+    const statuses = readWindowsScheduledTaskStatuses(taskNames, {
+        run: (args) => runScheduledTaskCommand(runner, args, 'powershell.exe'),
+    });
+    return {
+        services: services.map((service, index) => {
+            const result = statuses.get(taskNames[index]);
+            const status = result && 'status' in result ? result.status : null;
+            return status?.exists ? { ...service, running: status.active, enabled: status.enabled } : service;
+        }),
+    };
 }

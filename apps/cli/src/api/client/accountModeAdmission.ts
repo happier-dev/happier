@@ -8,12 +8,16 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, readSignedInHomeIdentityId, readStoredSignInForToken, writeAccountE2eeCustodyForServerId,
   sameStartedSignIn, type AccountE2eeCustodyHolder, type StoredCredentials, type StoredSignIn } from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
-/** The shared refusal, naming the one command that resolves it on this computer. */
+/** The shared refusal with recovery guidance for the credential’s scope. */
 export class CliAccountModeDowngradeUnverifiedError extends AccountModeDowngradeUnverifiedError {
-  constructor() {
-    super('The Home reports this Account as unencrypted, but this computer still holds its active encryption keys. '
-      + 'Run `happier auth keep-encryption-keys` to keep them for older encrypted history and continue.');
+  constructor(scope?: 'account_service') {
+    super(scope === 'account_service'
+      ? 'The sign-in service reports this Account as unencrypted, but this computer still holds its active encryption keys. '
+        + 'Ask whoever runs this sign-in service to verify the encryption change.'
+      : 'The Home reports this Account as unencrypted, but this computer still holds its active encryption keys. '
+        + `Run \`${readCliToolName()} auth keep-encryption-keys\` to keep them for older encrypted history and continue.`);
     this.cause = createActionExecuteFailureError({ ok: false, errorCode: this.code, error: this.message,
       details: { canTryAgain: this.canTryAgain, retryable: this.retryable },
       failureCause: { ...projectActionFailureCauseV1(this, 'account.content.currentness'), errorCode: this.code } });
@@ -30,7 +34,8 @@ export function projectAccountModeRefusalLaunchError(refusal: CliAccountModeDown
  * The credential that made the request. An in-hand credential supplies its own
  * custody; a caller holding only a bearer reads the stored credential for it.
  */
-export type AccountModeRequestCredential = AccountE2eeCustodyHolder | Readonly<{ token: string }>;
+export type AccountModeRequestCredential = (AccountE2eeCustodyHolder | Readonly<{ token: string }>)
+  & Readonly<{ scope?: 'account_service' }>;
 
 /** The bearer that read the mode, and the person's sealed choice the Home returned beside it. */
 type ReportedAccountModeSource = Readonly<{ token: string; serverBaseUrl: string; encryptionOffStatement?: string }>;
@@ -68,7 +73,7 @@ export async function admitCliReportedAccountMode<Mode extends 'plain' | 'e2ee'>
   try {
     return admitReportedAccountMode({ reported, custody: followed ? 'historical' : custody });
   } catch {
-    throw new CliAccountModeDowngradeUnverifiedError();
+    throw new CliAccountModeDowngradeUnverifiedError(credential.scope);
   }
 }
 

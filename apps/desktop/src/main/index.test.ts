@@ -36,6 +36,7 @@ test('the composed IPC entry admits only the owning main frame at the selected r
         static fromWebContents(sender: unknown) { return windows.find((window) => window.webContents === sender); }
     }
     let invoke: ((event: IpcMainInvokeEvent, request: BridgeInvokeRequest) => Promise<unknown>) | undefined;
+    let rendererInvoke: ((command: string, args?: unknown) => Promise<unknown>) | undefined;
     let menu: MenuItemConstructorOptions[] = [];
     // Electron's native application/window/IPC API is the only stub; registry and admission stay real.
     const moduleId = require.resolve('electron');
@@ -48,6 +49,26 @@ test('the composed IPC entry admits only the owning main frame at the selected r
             setApplicationMenu: (template: MenuItemConstructorOptions[]) => { menu = template; },
         },
         protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
+        contextBridge: {
+            exposeInMainWorld(name: string, api: { invoke?: typeof rendererInvoke }) {
+                if (name === '__TAURI_INTERNALS__') rendererInvoke = api.invoke;
+            },
+        },
+        ipcRenderer: {
+            on() {},
+            async invoke(channel: string, request: BridgeInvokeRequest) {
+                assert.equal(channel, BRIDGE_CHANNELS.invoke);
+                const sender = windows[0]?.webContents;
+                assert.ok(sender && invoke);
+                try {
+                    const value = await invoke({ sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent, request);
+                    return structuredClone(value);
+                } catch (error) {
+                    // Electron 45.6.1 IPC stringifies handler errors and adds the channel.
+                    throw new Error(`Error invoking remote method '${channel}': ${String(error)}`);
+                }
+            },
+        },
         ipcMain: { handle: (channel: string, handler: typeof invoke) => {
             assert.equal(channel, BRIDGE_CHANNELS.invoke); invoke = handler;
         } },
@@ -55,12 +76,14 @@ test('the composed IPC entry admits only the owning main frame at the selected r
     require.cache[moduleId] = boundary;
     t.after(() => { if (previous) require.cache[moduleId] = previous; else delete require.cache[moduleId]; });
     require('./index');
+    require('../preload/index');
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.ok(invoke);
+    assert.ok(invoke && rendererInvoke);
     const owner = windows[0];
     assert.ok(owner);
     const invokeAs = (sender: unknown, senderFrame: unknown) => invoke!({ sender, senderFrame } as IpcMainInvokeEvent, { command: 'plugin:app|version', args: {} });
-    assert.equal(await invokeAs(owner.webContents, owner.webContents.mainFrame), 'owner-version');
+    assert.equal(await rendererInvoke('plugin:app|version'), 'owner-version');
+    await assert.rejects(rendererInvoke('iroh_ensure_home_tunnel'), { message: 'iroh_ensure_home_tunnel requires a request' });
     const admittedUrl = owner.webContents.mainFrame.url;
     const inactiveOrigin = admittedUrl.startsWith('http:') ? 'happier://localhost/' : 'http://localhost:8081/';
     for (const url of ['https://attacker.example/', 'happier://attacker.example/', 'file:///tmp/page.html', 'http://localhost:8082/', inactiveOrigin]) {
@@ -75,7 +98,7 @@ test('the composed IPC entry admits only the owning main frame at the selected r
     await assert.rejects(invokeAs(other.webContents, other.webContents.mainFrame), /untrusted renderer/i);
     assert.equal(versionReads, 1, 'denied calls never dispatch privileged commands');
     owner.webContents.mainFrame.url = `${admittedUrl.replace(/\/$/, '')}/session/owner`;
-    assert.equal(await invokeAs(owner.webContents, owner.webContents.mainFrame), 'owner-version');
+    assert.equal(await rendererInvoke('plugin:app|version'), 'owner-version');
     assert.equal(invokeLogs.length, 0, 'ordinary IPC dispatch does not perform evaluation logging');
     const view = menu.find(item => item.label === 'View');
     const item = Array.isArray(view?.submenu) ? view.submenu.find(entry => entry.id === 'reload-without-custom-css') : undefined;

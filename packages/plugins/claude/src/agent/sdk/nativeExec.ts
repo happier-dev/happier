@@ -84,12 +84,20 @@ export function createClaudeNativeSdkQueryContext(
         ...(nativeLaunch ? { nativeLaunch } : {}),
       } : undefined);
       let status: 'running' | 'exited' | 'disposed' = 'running';
-      const exit = handle.wait().then((result) => {
+      const result = handle.wait();
+      const exit = result.then((result) => {
         status = 'exited';
         return toClaudeSdkExecResult(result, resolvedExecutable.providerExitOwnership);
       });
+      const closed = Promise.all([handle.client.closed, result]).then(([stream, process]) => {
+        if (!handle.client.closed || process.stdoutTruncated) {
+          throw new Error('Claude SDK exec client did not deliver the full stream.');
+        }
+        return stream;
+      });
+      void closed.catch(() => undefined);
       const client: ClaudeSdkJsonStreamClient = {
-        closed: exit.then(() => undefined),
+        closed,
         ...(handle.client.heldAgentTurn ? { heldAgentTurn: handle.client.heldAgentTurn } : {}),
         subscribe(listener) {
           const subscription = handle.client.subscribe(listener);

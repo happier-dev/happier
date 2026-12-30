@@ -15,6 +15,7 @@ import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import type { ConsoleExecution } from './console.js';
 import { savedQueryBadge } from './savedQueries.js';
+import { WORKBENCH_DISPLAY_PAGE_ROWS } from './surface/pageSize.js';
 
 const paneState = createWorkbenchPaneState();
 
@@ -351,7 +352,7 @@ export function useDatabaseConsole(targetKey: string) {
         run: controller.run, next: controller.next, canContinue: controller.canContinue(execution.result), explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 
-/** The rail marks the open query and refreshes its list after a successful Console mutation. */
+/** The rail marks the open query and a Console write that failed behind it, and refreshes its list after a successful Console mutation. */
 export function useDatabaseSavedQueryRecord(targetKey: string) {
     const controller = useWorkbenchInstance().consoleSavedState(targetKey);
     const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
@@ -360,7 +361,10 @@ export function useDatabaseSavedQueryRecord(targetKey: string) {
     const subscribeList = useCallback((listener: () => void) => controller.savedListRevision.subscribe('list', listener), [controller]);
     const getListRevision = useCallback(() => controller.savedListRevision.get('list'), [controller]);
     const listRevision = useSyncExternalStore(subscribeList, getListRevision, getListRevision);
-    return { query, listRevision };
+    const subscribeFailure = useCallback((listener: () => void) => controller.writeFailure.subscribe('write', listener), [controller]);
+    const getFailure = useCallback(() => controller.writeFailure.get('write'), [controller]);
+    const writeFailure = useSyncExternalStore(subscribeFailure, getFailure, getFailure);
+    return { query, listRevision, writeFailure };
 }
 
 /** The saved query the Console holds, and its badge: it changes only when the trust word would. */
@@ -403,22 +407,27 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
     const subscribeSlots = useCallback((listener: () => void) => {
         const unsubscribeText = controller.text.subscribe(listener);
         const unsubscribeSelection = controller.selection.subscribe('selection', listener);
-        return () => { unsubscribeText(); unsubscribeSelection(); };
+        const unsubscribeSaved = controller.saved.subscribe('saved', listener);
+        return () => { unsubscribeText(); unsubscribeSelection(); unsubscribeSaved(); };
     }, [controller]);
     const getSlots = useMemo(() => {
         let lastText: string | undefined;
         let lastSelection: ReturnType<typeof controller.selection.get> | undefined;
+        let lastSaved: ReturnType<typeof controller.saved.get> | undefined;
         let groups: ReturnType<typeof controller.selectedStatements> = [];
         return () => {
             const text = controller.text.get().sql;
             const selection = controller.selection.get('selection');
-            if (text === lastText && selection === lastSelection) return groups;
+            const saved = controller.saved.get('saved');
+            if (text === lastText && selection === lastSelection && saved === lastSaved) return groups;
             lastText = text;
             lastSelection = selection;
+            lastSaved = saved;
             const next = controller.selectedStatements(mode);
-            if (next.length !== groups.length || next.some(({ statementIndex, slots }, at) => {
+            if (next.length !== groups.length || next.some(({ statementIndex, slots, savedQuery }, at) => {
                 const previous = groups[at]!;
-                return statementIndex !== previous.statementIndex || slots.length !== previous.slots.length
+                return statementIndex !== previous.statementIndex || savedQuery !== previous.savedQuery
+                    || slots.length !== previous.slots.length
                     || slots.some((slot, index) => slot.index !== previous.slots[index]!.index
                         || slot.placeholder !== previous.slots[index]!.placeholder);
             })) groups = next;
@@ -428,8 +437,8 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
     const parameterSlots = useSyncExternalStore(subscribeSlots, getSlots, getSlots);
     const subscribeParameters = useCallback((listener: () => void) => controller.parameterInputs.subscribe('parameters', listener), [controller]);
     const getParameters = useCallback(() => controller.parameterInputs.get('parameters'), [controller]);
-    const parameterInputs = useSyncExternalStore(subscribeParameters, getParameters, getParameters);
-    return { parameterInputs, parameterSlots, setStatementInputs: controller.setStatementInputs };
+    useSyncExternalStore(subscribeParameters, getParameters, getParameters);
+    return { parameterSlots, readStatementInputs: controller.readStatementInputs, setStatementInputs: controller.setStatementInputs };
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {
     const instance = useWorkbenchInstance();
@@ -531,19 +540,26 @@ export function useReadOnOpen(targetKey: string, request: Exclude<DatabaseStatsR
     return earlier;
 }
 
-export function useDatabaseTableStats(targetKey: string, schema: string, rows: number) {
-    const identity = useMemo(() => ({ targetKey, schema, rows }), [targetKey, schema, rows]);
-    const cursor = usePageCursor(identity, 0);
-    const tableStats = useDatabaseInsights(targetKey, {
-        kind: 'stats.read', group: 'tables', selection: { schema, page: { rows, offset: cursor.after ?? 0 } },
-    });
-    const observation = tableStats.observation;
-    const continuation = observation?.status === 'available' && !observation.completeness.complete
-        ? observation.completeness.continuation : undefined;
-    const offset = continuation?.kind === 'stats' ? continuation.offset : undefined;
-    return useMemo(() => ({ ...tableStats, previousPage: cursor.previousPage,
-        nextPage: offset === undefined ? undefined : () => cursor.next(offset) }),
-    [tableStats, cursor.previousPage, cursor.next, offset]);
+export function statsContinuationOffset(completeness: DatabaseCompletenessV1 | undefined) {
+    const continuation = completeness?.complete === false ? completeness.continuation : undefined;
+    return continuation?.kind === 'stats' ? continuation.offset : undefined;
+}
+
+export function useSchemaStatsPage(targetKey: string, schema: string, group: 'tables' | 'indexes') {
+    const identity = useMemo(() => ({ targetKey, schema, group }), [targetKey, schema, group]);
+    const { after, next, previousPage } = usePageCursor(identity, 0);
+    const request = useMemo<Extract<DatabaseStatsReadV1, { group: 'tables' | 'indexes' }>>(() => ({
+        kind: 'stats.read', group, selection: { schema, page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: after ?? 0 } },
+    }), [after, group, schema]);
+    return { request, next, previousPage };
+}
+
+export function useDatabaseSchemaStats(targetKey: string, schema: string, group: 'tables' | 'indexes') {
+    const { request, next, previousPage } = useSchemaStatsPage(targetKey, schema, group);
+    const stats = useDatabaseInsights(targetKey, request);
+    const offset = statsContinuationOffset(stats.observation?.status === 'available' ? stats.observation.completeness : undefined);
+    return useMemo(() => ({ ...stats, previousPage, nextPage: offset === undefined ? undefined : () => next(offset) }),
+        [stats, previousPage, next, offset]);
 }
 
 /**

@@ -1,4 +1,6 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { PlannedKvAction } from '@/sync/runtime/orchestration/changesPlanner';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { PluginCollectionUiQueryErrorV1Schema, PluginCollectionUiQueryRequestV1Schema, PluginCollectionUiQueryResultV1Schema, validatePluginCollectionUiQueryParametersV1, type NormalizedPluginCollectionUiQueryDescriptorV1, type PluginCollectionUiQueryErrorV1, type PluginCollectionUiQueryRequestV1, type PluginCollectionUiQueryResultV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { PluginCollectionUiQueryTransportResultV1Schema, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -116,7 +118,7 @@ type CapturedActivePluginCollectionUiQuery = Readonly<{
     input: ActivePluginCollectionUiQueryInput;
     request: PluginCollectionUiQueryRequestV1;
     lifetime: ActiveServerAccountScopeLifetime;
-    serverSnapshot: ReturnType<typeof getActiveServerSnapshot>;
+    serverSnapshot: ReturnType<typeof getActiveServerSnapshot> | null;
     signal?: AbortSignal;
 }>;
 
@@ -131,7 +133,8 @@ function assertLifetimeCurrent(lifetime: ActiveServerAccountScopeLifetime): void
     }
 }
 
-function assertServerGenerationCurrent(snapshot: ReturnType<typeof getActiveServerSnapshot>): void {
+function assertServerGenerationCurrent(snapshot: CapturedActivePluginCollectionUiQuery['serverSnapshot']): void {
+    if (!snapshot) return;
     const current = getActiveServerSnapshot();
     if (current.serverId !== snapshot.serverId || current.generation !== snapshot.generation) {
         throw new Error('Active server generation changed while querying plugin collection data.');
@@ -178,8 +181,8 @@ function captureActivePluginCollectionUiQuery(
         throw new Error('No active Account scope is available for plugin collection data.');
     }
     assertLifetimeCurrent(lifetime);
-    const serverSnapshot = getActiveServerSnapshot();
-    if (serverSnapshot.serverId !== lifetime.scope.serverId) {
+    const serverSnapshot = binding ? null : getActiveServerSnapshot();
+    if (serverSnapshot && serverSnapshot.serverId !== lifetime.scope.serverId) {
         throw new Error('Active server does not match the active Account scope.');
     }
     return {
@@ -244,6 +247,7 @@ async function executePrivatePluginCollectionUiQuery(
         const resourceKeys = await openCollectionResourceKeys(
             transport.rows.map(row => row.logicalRow?.encryptedDataKey),
             prepared.operation,
+            { collection: contract, owned: true },
         );
         const currentnessAfterKeys = getPreparedCollectionOperationCurrentness(prepared.operation);
         if (currentnessAfterKeys) return { status: 'unavailable', reason: currentnessAfterKeys };
@@ -330,18 +334,6 @@ async function executeCapturedActivePluginCollectionUiQuery(
             return outcome;
         } finally { commitReadBasis?.(); }
     }
-    const compatibility = resolveAccountStoredContentCompatibilityHeaders(
-        { 'Content-Type': 'application/json' },
-        {
-            serverUrl: captured.serverSnapshot.serverUrl,
-            declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-        },
-    );
-    if (compatibility.status === 'unavailable') {
-        commitReadBasis?.();
-        return { status: 'unavailable', reason: compatibility.reason };
-    }
-
     const controller = new AbortController();
     const abort = () => controller.abort();
     const retirement = captured.lifetime.onRetire(abort);
@@ -356,6 +348,11 @@ async function executeCapturedActivePluginCollectionUiQuery(
         });
         assertLifetimeCurrent(captured.lifetime);
         assertServerGenerationCurrent(captured.serverSnapshot);
+        const compatibility = resolveAccountStoredContentCompatibilityHeaders({ 'Content-Type': 'application/json' }, {
+            serverUrl: authority.context.targetServerUrl,
+            declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        });
+        if (compatibility.status === 'unavailable') return compatibility;
 
         const response = await readPluginCollectionHttpResponse({
             authority,
@@ -388,7 +385,7 @@ async function executeCapturedActivePluginCollectionUiQuery(
         return validated;
     } finally {
         commitReadBasis?.();
-        await authority?.release?.();
+        await releaseCompletedServerRequest(authority);
         for (const signal of signals) signal?.removeEventListener('abort', abort);
         retirement.dispose();
     }
@@ -427,8 +424,10 @@ export function watchActivePluginCollectionUiQuery(
  * coalesces to at most one wakeup per watched collection and unparseable or
  * non-Data changes are deliberately ignored.
  */
-export function publishActivePluginCollectionUiQueryChanges(changes: readonly unknown[], kv?: PlannedKvAction): void {
-    publishActivePluginCollectionChanges(changes, kv);
+export function publishActivePluginCollectionUiQueryChanges(
+    changes: readonly unknown[], kv?: PlannedKvAction, scope?: ServerAccountScope | null,
+): void {
+    publishActivePluginCollectionChanges(changes, kv, scope);
 }
 
 /**
@@ -441,8 +440,8 @@ export function resetActivePluginCollectionUiQueryWatches(): void {
 }
 
 /** Bind the repair to queries already observed after its base cursor was acquired. */
-export function captureActivePluginCollectionUiQueryReset(): () => void {
-    return captureActivePluginCollectionChangeReset();
+export function captureActivePluginCollectionUiQueryReset(scope?: ServerAccountScope | null): () => void {
+    return captureActivePluginCollectionChangeReset(scope);
 }
 
 function freezePagerRows(

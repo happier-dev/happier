@@ -4,6 +4,7 @@ import axios from 'axios';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readHomeRequestArtifactReference } from '../homeRequestBody.testkit';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { delimiter, join } from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, DeploymentTemplateInstantiateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema,
@@ -39,6 +40,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext, rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -61,10 +63,21 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create replay', 'approved Create with occupied Caddy port'] as const)('publishes a template Domain only through its admitted child: %s', async admission => {
+it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create replay', 'approved Create with occupied Caddy port',
+    'approved Create with separate builder', 'template start with separate builder'] as const)('publishes a template Domain only through its admitted child: %s', async admission => {
     await withConfiguredDaemonTestHome({ prefix: 'template-domain-child-' }, async () => {
         const origin = 'https://template-domain.test', serverId = 'srv_template_domain', machineId = 'target';
         const identity = await readOrCreateInstallationIdentity();
+        const separateBuilder = admission === 'approved Create with separate builder' || admission === 'template start with separate builder';
+        const builderId = separateBuilder ? 'builder' : machineId;
+        const builderIdentity = separateBuilder
+            ? await readOrCreateInstallationIdentity(join(configuration.happyHomeDir, 'builder-identity.json')) : identity;
+        const builderProcess = new AsyncLocalStorage<boolean>();
+        if (separateBuilder) {
+            const readInstalledIdentity = installationStore.readInstallationIdentityIfExistsSync;
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(path =>
+                path === undefined && builderProcess.getStore() ? builderIdentity : readInstalledIdentity(path));
+        }
         const credentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1 })).toString('base64url')}.s`, encryption: null };
         await updateSettings(settings => ({ ...settings, activeServerId: serverId, servers: { [serverId]: {
             id: serverId, name: 'Home', serverUrl: origin, webappUrl: origin, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
@@ -91,14 +104,14 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
         const { origin: _origin, removable: _removable, ...sourceRow } = source;
         const environment = createDeploymentEnvironmentDetailV1();
         Object.assign(environment.environment, { serverId, owner: { kind: 'account', accountId: 'owner' }, projectSourceId: 'project',
-            controllerMachineId: machineId, buildMachineId: machineId });
+            controllerMachineId: machineId, buildMachineId: builderId });
         const link = environment.targetLinks[0]!.targetLink;
         link.machines = [machineId]; link.members = [{ machineId, installationId: identity.installationId, state: 'active' }];
         delete link.activeDeploymentId;
         const artifacts = new Map<string, Record<string, unknown>>();
         const domainWrites: string[] = [];
         const trace: string[] = [];
-        const approvedCreate = admission === 'approved Create replay' || admission === 'approved Create with occupied Caddy port';
+        const approvedCreate = admission.startsWith('approved Create');
         const occupiedCaddy = admission === 'occupied Caddy port' || admission === 'approved Create with occupied Caddy port';
         const deployArrived = Promise.withResolvers<void>();
         const releaseDeploy = Promise.withResolvers<void>();
@@ -106,6 +119,8 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
         let rootInput: ReturnType<typeof DeploymentTemplateInstantiateInputV1Schema.parse> | ReturnType<typeof DeploymentEnvironmentCreateIntentInputV1Schema.parse> | undefined;
         let rootAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
         let domain: ReturnType<typeof DeploymentDomainHeaderV1Schema.parse> | undefined;
+        let builderJob: Extract<ReturnType<typeof DeploymentChildRpcV1Schema.parse>, { kind: 'prepare' }> | undefined;
+        let runOnBuilder: ((job: ReturnType<typeof DeploymentChildRpcV1Schema.parse>) => Promise<unknown>) | undefined;
         const content = (id: string) => {
             const row = artifacts.get(id);
             if (!row) throw new Error('Missing acknowledged Artifact');
@@ -119,6 +134,9 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             installationPublicKey: Buffer.from(identity.publicKey, 'base64url').toString('base64'),
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+        const builder = separateBuilder ? { ...machine, id: builderId, installationId: builderIdentity.installationId,
+            ...installationKeysAnswerFixture(builderIdentity, builderIdentity.installationId),
+            installationPublicKey: Buffer.from(builderIdentity.publicKey, 'base64url').toString('base64') } : machine;
         vi.stubGlobal('fetch', async url => Response.json(String(url).includes('/features')
             ? FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }) : catalog));
         const read = async (url: string, headers?: unknown) => {
@@ -128,8 +146,9 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-            if (path === '/v1/machines') return { status: 200, data: [machine] };
+            if (path === '/v1/machines') return { status: 200, data: separateBuilder ? [machine, builder] : [machine] };
             if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine } };
+            if (path === `/v1/machines/${builderId}`) return { status: 200, data: { machine: builder } };
             if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed',
                 rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
                     content: key === 'registry-sources' ? { t: 'plain', v: { key, value: { v: 2, sources: [sourceRow], disabledSourceIds: [] } } } : null })) } };
@@ -221,6 +240,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 return { status: 200, data: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision } };
             }
             if (path.endsWith('/deploy')) {
+                if (separateBuilder) expect(request.data).toMatchObject({ requestKey: 'create-app' });
                 trace.push('deployed');
                 if (approvedCreate) {
                     deployArrived.resolve();
@@ -259,11 +279,18 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 event: SOCKET_RPC_EVENTS.CALL, method: call.method, requestId: call.requestId, params: call.params,
                 signature: execution.machineSignature, publicKey: identity.publicKey })
                 && doesDeploymentChildInputMatchRootV1({ rootInput, rootActionId: rootAuthorization.binding.actionId,
+                    rootRequestId: rootAuthorization.binding.requestId,
                     rootBinding: rootAuthorization.binding, rootPreparationAdmission: rootAuthorization.binding.deploymentPreparationAdmission,
                     rootReviewedChildPlan: rootAuthorization.binding.deploymentReviewedChildPlan,
                     reviewedChild: execution.reviewedChild, child: job });
+            if (job.kind === 'prepare') {
+                builderJob = job;
+                trace.push(admitted ? 'builder-admitted' : 'builder-refused');
+            }
             if (!admitted) { acknowledge({ ok: false, error: 'action_forbidden' }); return; }
-            if (job.kind === 'domainDiscover') {
+            if (job.machineId === builderId && runOnBuilder) {
+                acknowledge({ ok: true, result: await runOnBuilder(job) });
+            } else if (job.kind === 'domainDiscover') {
                 expect(domainWrites).toContain(job.input.contentArtifactId);
                 if (occupiedCaddy) {
                     acknowledge({ ok: true, result: { ok: false, errorCode: 'native_effect_failed', error: 'native_effect_failed',
@@ -288,7 +315,10 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 const observation = { capture: job.capture, state: 'active' as const };
                 acknowledge({ ok: true, result: { ...observation, proof: signMachineInstallationProof({ privateKey: identity.privateKey,
                     payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: job.expectedDomainRevision, observation }) }) } });
-            } else throw new Error('Unexpected native child');
+            } else {
+                trace.push(`unexpected-native-child:${job.kind}`);
+                acknowledge({ ok: false, error: 'unsupported_action' });
+            }
         }));
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         let requester: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> = null;
@@ -296,14 +326,16 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             const templateInput = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId, machineId, projectSourceId: 'project',
                 templateRef: { sourceId: 'apps', itemId: 'app', version: selected.summary.version!, ref: selected.payload.ref },
                 environment: { kind: 'create', name: 'App', requestKey: 'create-app', protection: 'nonProduction', purpose: 'standard',
-                    deployerMode: 'managers', controllerMachineId: machineId }, target: { kind: 'new', installationId: identity.installationId },
+                    deployerMode: 'managers', controllerMachineId: machineId, ...(separateBuilder ? { buildMachineId: builderId } : {}) },
+                target: { kind: 'new', installationId: identity.installationId },
                 destination: { kind: 'stored' }, bindings: [], domainBindings: [{ templateDomainId: 'web', hostname: 'app.example.test' }],
-                deploy: { requestKey: 'deploy-app' } });
+                ...(separateBuilder ? {} : { deploy: { requestKey: 'deploy-app' } }) });
             const actionId = approvedCreate ? 'deployments.environments.create' : 'deployments.templates.instantiate';
             const input = actionId === 'deployments.templates.instantiate' ? templateInput
                 : DeploymentEnvironmentCreateIntentInputV1Schema.parse({ mode: 'apply', serverId, projectSourceId: 'project',
                     requestKey: 'create-app', name: 'App', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-                    controllerMachineId: machineId, definition: { from: 'catalogApp', templateRef: templateInput.templateRef },
+                    controllerMachineId: machineId, ...(separateBuilder ? { buildMachineId: builderId } : {}),
+                    definition: { from: 'catalogApp', templateRef: templateInput.templateRef },
                     firstTargetLink: { machines: [{ machineId, installationId: identity.installationId }] },
                     domainBindings: templateInput.domainBindings });
             const target = { kind: 'machine' as const, machineId };
@@ -342,7 +374,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             if (!requester) throw new Error('Expected original requester custody');
             const executor = requester.executor;
             const operations = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => 'owner' });
-            const executing = executor.execute(actionId, input, { surface: 'ui', authority: 'present_user',
+            const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user',
                 runtimeAccountId: 'owner', serverId, serverIdentityId: serverId, actionCaller: { kind: 'host' }, interactivePresentation: 'unavailable',
                 actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined),
                     actionId, surface: 'ui', approvalRequired: false }),
@@ -353,7 +385,21 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                     accountId: 'owner', serverId, requestId: envelope.requestId, target },
                 originalActionEnvelope: envelope, externalActionExecutionAuthorization: requester.authorization,
                 ...(approvedCreate ? { runActionOperation: operations.runActionOperation }
-                    : { operationAcceptance: { operationId: 'template-operation', accept() {} } }) });
+                    : { operationAcceptance: { operationId: 'template-operation', accept() {} } }) };
+            if (separateBuilder) {
+                const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId, machineId: builderId, serverHttpBaseUrl: origin,
+                    resolveRequesterIdentity, acquirePluginRuntimeRegistryLease: async () => mounted.lease });
+                const deps = createDaemonDeploymentActionDeps({ credentials, serverId, machineId: builderId, serverHttpBaseUrl: origin,
+                    resolveRequesterIdentity, acquirePluginRuntimeRegistryLease: async () => mounted.lease, runtime });
+                const authorization = requester.authorization;
+                const account = readRequesterAccountActionContext(authorization);
+                if (!account) throw new Error('Expected requester custody for the builder');
+                runOnBuilder = job => builderProcess.run(true, () => deps.deploymentChild(job, { ...context,
+                    externalActionExecutionAuthorization: rebindRequesterAccountActionContext(authorization, authorization,
+                        { ...account, deploymentChild: job }),
+                }, job));
+            }
+            const executing = executor.execute(actionId, input, context);
             let observedCreate: Awaited<ReturnType<typeof operations.runner.waitForTerminal>> = null;
             if (approvedCreate) {
                 const scope = { accountId: 'owner', machineId };
@@ -364,6 +410,11 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                 observedCreate = await observation;
             }
             const result = await executing;
+            if (separateBuilder) {
+                expect(builderJob, JSON.stringify({ result, trace })).toMatchObject({ machineId: builderId,
+                    installationId: builderIdentity.installationId, input: { requestKey: 'create-app' } });
+                expect(trace, JSON.stringify(result)).toContain('builder-admitted');
+            }
             if (approvedCreate) {
                 const terminal = observedCreate && readActionOperationTerminalResultV1(observedCreate);
                 if (occupiedCaddy) {
@@ -372,7 +423,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                         failure: { step: 'native_execution', failure: { containerError: 'port_in_use' } },
                     } });
                 } else {
-                    expect(terminal).toMatchObject({ ok: true, result: { ok: true, environmentId: environment.environment.id,
+                    expect(terminal, JSON.stringify({ terminal, trace, httpPaths })).toMatchObject({ ok: true, result: { ok: true, environmentId: environment.environment.id,
                         projectSourceId: 'project' } });
                 }
             }

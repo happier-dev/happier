@@ -1,10 +1,11 @@
-import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
+import { readActiveExternalLinkedInputAuthority, readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import {
     createTxAccountLeavingNoticeReader,
     projectAccountLeavingSessionDeadlinesInTx,
     type AccountLeavingNoticeReader,
 } from '@/app/retention/sessionRetentionNoticeProjection';
-import type { SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionEmbedFilteredListResponseV1, SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { isDeepStrictEqual } from 'node:util';
 import { orderAsDeclared } from '@/app/api/utils/enableSchemaValidation';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
@@ -20,12 +21,13 @@ import type { Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
 import { fetchSessionOrganizationPinnedSessionIds, fetchSessionTagAssignmentsForAdmittedSessionsInTx } from "@/app/session/organization/organizationQueries";
-import { createApplicableAudienceWhere, resolveEffectiveSessionAccessWhere, resolveLegacySessionPageAccessQueryInTx } from "@/app/session/access/sessionAccessWhere";
+import { createApplicableAudienceWhere, resolveApiTokenSessionTargetsWhereInTx, resolveEffectiveSessionAccessWhere, resolveLegacySessionPageAccessQueryInTx } from "@/app/session/access/sessionAccessWhere";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { isSessionCollaborationEnabled } from "@/app/session/access/sessionAccess";
 import { createSessionTranscriptShareableWhere, hasSessionTranscriptPublicationLiveFacts } from "@/app/session/sessionTranscriptPublicationPolicy";
 import {
     createSessionPersonalAttentionQueryInTx,
+    createSessionListScope,
     createSessionListScopeWhere,
 } from "@/app/session/personal/queries";
 import type { SessionPersonalDiscussionFacts } from "@/app/session/personal/discussionFacts";
@@ -63,9 +65,9 @@ import {
 } from "./query";
 import type { createV2SessionListServerTiming } from "./timing";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
+import { readSessionManagedSubtreeInTx, readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
 import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessionManagerProjection";
-import { readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
+import { createAccountDefaultFollowWheres, readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mapV2SessionCompactListRow, readSessionResponsibilitySupporterDecision } from './rows';
@@ -125,29 +127,40 @@ type FilteredSessionListSource = Readonly<{
     query: SessionListQueryV1;
 }>;
 
-type SessionListSource = LegacySessionListSource | FilteredSessionListSource;
+type EmbedFilteredSessionListSource = Readonly<{
+    kind: "embed";
+    query: SessionListQueryV1;
+    embedTokenId: string;
+}>;
+type AccountSessionListSource = LegacySessionListSource | FilteredSessionListSource;
+type SessionListSource = AccountSessionListSource | EmbedFilteredSessionListSource;
 
-/** One service owns legacy and strict-query cursor, row, pin and attention mechanics. */
-export async function listSessionsForAccount(params: Readonly<{
+type AccountSessionListPage = V2SessionListResponse | SessionListQueryResponseV1 | SessionRuntimeManagedSubtreeListResponseV1;
+type SessionListParams<Source extends SessionListSource> = Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
-    source: SessionListSource;
+    source: Source;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
     retentionEnv?: NodeJS.ProcessEnv;
-}>): Promise<V2SessionListResponse | SessionListQueryResponseV1 | SessionRuntimeManagedSubtreeListResponseV1 | null> {
+}>;
+/** One service owns legacy and strict-query cursor, row, pin and attention mechanics. */
+export function listSessionsForAccount(params: SessionListParams<AccountSessionListSource>): Promise<AccountSessionListPage | null>;
+export function listSessionsForAccount(params: SessionListParams<SessionListSource>): Promise<AccountSessionListPage | SessionEmbedFilteredListResponseV1 | null>;
+export async function listSessionsForAccount(params: SessionListParams<SessionListSource>): Promise<AccountSessionListPage | SessionEmbedFilteredListResponseV1 | null> {
     const source = params.source;
     if (params.authentication.sessionRuntimePrincipal) {
         if (source.kind !== 'query') throw new SessionListCredentialScopeDeniedError();
         return await listSessionRuntimeManagedSubtree({ ...params, source });
     }
-    if (source.kind === "query") return await listFilteredSessionsForAccount({ ...params, source });
+    if (source.kind !== "legacy") return await listFilteredSessionsForAccount({ ...params, source });
     return await listLegacySessionsForAccount({ ...params, source });
 }
 
 type SharedListingSnapshot = Readonly<{
     tx: Tx;
     now: number;
+    linkedActiveIds?: ReadonlySet<string>;
     ruleRows: AccountFollowRuleProjectionRows;
     ruleReceiverCounts: ReturnType<typeof projectAccountFollowRuleReceiverCounts>;
     readLeavingNotice: AccountLeavingNoticeReader;
@@ -173,6 +186,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
             }),
             qualifiedTeamIds: new Set<string>(),
         };
+        const withinWhere = await resolveApiTokenSessionTargetsWhereInTx(tx, { accountId: params.userId, authentication: params.authentication });
         const ruleRows = snapshot ? snapshot.ruleRows : await readAccountFollowRuleProjectionRowsInTx(tx, {
             accountId: params.userId, authentication: params.authentication,
         });
@@ -180,16 +194,19 @@ async function listLegacySessionsForAccount(params: Readonly<{
         const readSource: SessionListReadSource = {
             kind: "effective",
             reader: tx,
-            baseWhere: accessResolution.where,
-            baseWhereBranches: accessResolution.queryBranches,
+            baseWhere: conjoinSessionListWhereInputs(accessResolution.where, withinWhere),
+            baseWhereBranches: accessResolution.queryBranches.map(branch => conjoinSessionListWhereInputs(branch, withinWhere)),
             accessMode: "legacy_owner_or_direct",
             qualifiedTeamIds: accessResolution.qualifiedTeamIds,
             discussionReader: tx,
             ruleRows,
         };
+        const linkedActiveIds = source.activeOnly || (source.includeActive && !source.cursor && !source.attentionCursor)
+            ? snapshot?.linkedActiveIds ?? await readActiveExternalLinkedInputAuthority(params.userId, tx)
+            : undefined;
         const where = conjoinSessionListWhereInputs(
             source.activeOnly
-                ? createLegacyActiveSessionListWhere(now)
+                ? createLegacyActiveSessionListWhere(now, linkedActiveIds)
                 : createSessionListStorageWhere(source.storage),
             params.rowRepresentabilityWhere,
             source.pendingActivation === "waiting"
@@ -211,6 +228,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
             ...params,
             storage: source.storage,
             activeOnly: source.activeOnly,
+            linkedActiveIds,
             cursor: source.cursor,
             attentionCursor: source.attentionCursor,
             limit: source.limit,
@@ -239,6 +257,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
                 accessMode: "legacy_owner_or_direct",
                 nowMs: now,
                 ruleReceiverCounts,
+                withinWhere,
             }),
         };
     };
@@ -252,7 +271,9 @@ async function listLegacySessionsForAccount(params: Readonly<{
  */
 function projectOrdinarySessionListPage(ordinary: V2SessionListResponse,
     queryRows: SessionListQueryResponseV1["sessions"]): SessionListOrdinaryPageV1 {
-    const queryRowsById = new Map(queryRows.map(row => [row.id, row]));
+    // The ordinary page doesn't say which Teams a Session is shared with. That alone is no difference: the query row says it.
+    const queryRowsById = new Map(queryRows.map(row => [row.id, row.effectiveAccess
+        ? { ...row, effectiveAccess: { ...row.effectiveAccess, audienceContext: undefined } } : row]));
     const emitted = orderAsDeclared(V2SessionListResponseSchema, {
         ...ordinary,
         sessions: ordinary.sessions.filter(row => !isDeepStrictEqual(row, queryRowsById.get(row.id))),
@@ -280,20 +301,16 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
         || query.includeAttention === true || query.attentionCursor !== undefined
         || query.ordinaryPage !== undefined
         || !query.includeInactive) throw new SessionListCredentialScopeDeniedError();
-    const readIds = async (tx: Tx) => {
-        const ids = await readSessionManagedSubtreeSessionIdsInTx(tx, {
+    const viewAccess = (sessionId: string) => projectSessionRuntimeManagedSubtreeAccess({ accountId: params.userId, sessionId });
+    const { page, ownerAccountModes, supporterEnabled, admitted } = await captureSessionListingSnapshot(async tx => {
+        const admitted = await readSessionManagedSubtreeInTx(tx, {
             accountId: params.userId, rootSessionId: principal.sessionId, authentication: params.authentication,
             allowSessionRuntimeManagedSubtreeRead: true,
         });
-        if (!ids.includes(principal.sessionId)) throw new SessionListCredentialScopeDeniedError();
-        return ids;
-    };
-    const viewAccess = (sessionId: string) => projectSessionRuntimeManagedSubtreeAccess({ accountId: params.userId, sessionId });
-    const { page, ownerAccountModes, supporterEnabled } = await captureSessionListingSnapshot(async tx => {
-        const ids = await readIds(tx);
+        if (!admitted.has(principal.sessionId)) throw new SessionListCredentialScopeDeniedError();
         const source: SessionListReadSource = { kind: 'effective', reader: tx,
             accessMode: 'effective_access_v1', baseWhere: conjoinSessionListWhereInputs(
-                { id: { in: ids } }, createSessionListStorageWhere(query.storage), params.rowRepresentabilityWhere),
+                { id: { in: [...admitted.keys()] } }, createSessionListStorageWhere(query.storage), params.rowRepresentabilityWhere),
         };
         const cursor = query.cursor ? await resolveV2SessionListCursorForVisibleRows({ userId: params.userId,
             cursor: query.cursor, cursorRowWhere: {}, source }) : undefined;
@@ -303,7 +320,7 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
         const page = createV2SessionListRowPage({ rows, limit: query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT });
         const ownerAccountModes = await readSessionListOwnerAccountModes(page.rows, tx);
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx, env: params.retentionEnv });
-        return { page, ownerAccountModes, supporterEnabled };
+        return { page, ownerAccountModes, supporterEnabled, admitted };
     });
     return params.timing.measure("page", () => {
         const sessions = [];
@@ -312,7 +329,8 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
             try {
                 const { share: _share, ...session } = mapV2SessionCompactListRow({ row, userId: params.userId, ownerAccountModes, supporterEnabled,
                     omitViewer: true, effectiveAccess: viewAccess(row.id) });
-                sessions.push(session);
+                const managerId = admitted.get(row.id);
+                sessions.push(managerId ? { ...session, manager: { sessionId: managerId } } : session);
             } catch (error) {
                 if (!isSessionMetadataPrivacyUpgradeRequiredError(error)) throw error;
                 metadataUpgradeRequiredCount += 1;
@@ -329,6 +347,7 @@ async function listSessionRowsForAccount(params: Readonly<{
     authentication: SessionAccessAuthentication;
     storage: "active" | "archived";
     activeOnly?: boolean;
+    linkedActiveIds?: ReadonlySet<string>;
     cursor?: string;
     attentionCursor?: string;
     limit?: number;
@@ -371,10 +390,10 @@ async function listSessionRowsForAccount(params: Readonly<{
         const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
             { accountId: userId, authentication: params.authentication, rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
-        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
+        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
         return timing.measure("page", () => ({ ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
-            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates, ruleRows: params.readSource?.ruleRows,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,
@@ -420,11 +439,11 @@ async function listSessionRowsForAccount(params: Readonly<{
             { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
         const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
-        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
+        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
         return {
             ...mapV2SessionListRows({
                 externalLinkedRuntimeBound,
-                rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+                rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates, ruleRows: params.readSource?.ruleRows,
                 qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
                 accessMode: params.readSource?.accessMode,
                 now: params.now,
@@ -491,6 +510,7 @@ async function listSessionRowsForAccount(params: Readonly<{
             includeAttentionRows: includeAttention,
             includeActiveRows: includeActive,
             activeRowsLimit: V2_ACTIVE_SESSION_LIST_ROW_LIMIT,
+            linkedActiveIds: params.linkedActiveIds,
             source: params.readSource,
             attentionWhere: params.attentionWhere,
             rowAdmission: params.rowAdmission,
@@ -513,11 +533,11 @@ async function listSessionRowsForAccount(params: Readonly<{
         { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
     const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
-    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
+    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
     return timing.measure("page", () => ({
         ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
-            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates, ruleRows: params.readSource?.ruleRows,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,
@@ -545,12 +565,13 @@ export async function countScopedTeamSessionsInTx(tx: Tx, params: Readonly<{
 async function listFilteredSessionsForAccount(params: Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
-    source: FilteredSessionListSource;
+    source: FilteredSessionListSource | EmbedFilteredSessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
     retentionEnv?: NodeJS.ProcessEnv;
-}>): Promise<SessionListQueryResponseV1 | null> {
+}>): Promise<SessionListQueryResponseV1 | SessionEmbedFilteredListResponseV1 | null> {
     const { query } = params.source;
+    const embedTokenId = params.source.kind === "embed" ? params.source.embedTokenId : undefined;
     // Decided before the listing transaction opens, on the Home-effective configuration.
     const membershipFilter = query.membership?.mode === 'filter_or_manual' ? query.membership.filter : undefined;
     const followingAvailable = (query.scope === 'following' || membershipFilter?.scope === 'following')
@@ -572,7 +593,16 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             mode: "effective_access_v1",
             authentication: params.authentication,
         });
-        const accessWhere = accessResolution.where;
+        const withinWhere = await resolveApiTokenSessionTargetsWhereInTx(tx, { accountId: params.userId, authentication: params.authentication });
+        // Apply the exact-Session key reader's eligible corpus before filters and keyset paging.
+        const embedKeyWhere: Prisma.SessionWhereInput | undefined = embedTokenId === undefined ? undefined : {
+            accountId: params.userId,
+            encryptionMode: 'e2ee',
+            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+            dataKeyEnvelopes: { some: { recipientAccountId: params.userId } },
+            embedDataKeyEnvelopes: { some: { embedTokenId, encryptedDataKey: { not: null } } },
+        };
+        const accessWhere = conjoinSessionListWhereInputs(accessResolution.where, withinWhere, embedKeyWhere);
         const audienceWhere = await createApplicableAudienceWhere({
             tx,
             accountId: params.userId,
@@ -581,9 +611,21 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
         });
         const now = Date.now();
+        const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, {
+            accountId: params.userId, authentication: params.authentication,
+            collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+        });
+        const defaultFollowWheres = createAccountDefaultFollowWheres({ accountId: params.userId,
+            preferences: readAccountDefaultFollowPreferences(ruleRows),
+            recipientRelationships: accessResolution.recipientRelationships,
+            // My work already holds assigned and directly shared Sessions.
+            triggers: ['team', 'group'] });
         let scopeWhere;
+        let scopeWhereBranches;
         try {
-            scopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: query.scope });
+            const scope = await createSessionListScope({ tx, accountId: params.userId, authentication: params.authentication, scope: query.scope, defaultFollowWheres });
+            scopeWhereBranches = createSessionListScopeQueryBranches(scope.personalWhere, scope.sharedWheres);
+            scopeWhere = scope.where;
         } catch {
             throw new SessionListUnavailableQueryError("scope");
         }
@@ -601,6 +643,9 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const attentionWhere = needsAttentionWhere
             ? attentionQuery.candidateWhere
             : { id: { in: [] } };
+        const linkedActiveIds = !query.includeInactive
+            ? await readActiveExternalLinkedInputAuthority(params.userId, tx)
+            : undefined;
         const admitAttentionRows: SessionListRowAdmission = attentionQuery.admitRows;
         const attentionRowAdmission: SessionListRowAdmission | undefined = query.attention === "needs_my_attention"
             ? admitAttentionRows
@@ -610,7 +655,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                     // a row that projects `active: false` must earn its place
                     // through attention like any other inactive row.
                     const isPublishedActive = (row: typeof rows[number]) => (
-                        row.active && hasSessionTranscriptPublicationLiveFacts(row)
+                        row.active && (hasSessionTranscriptPublicationLiveFacts(row) || linkedActiveIds?.has(row.id))
                     );
                     const inactiveRows = rows.filter((row) => !isPublishedActive(row));
                     if (inactiveRows.length === 0) return rows;
@@ -620,20 +665,19 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                     return rows.filter((row) => isPublishedActive(row) || admittedInactiveIds.has(row.id));
                 }
                 : undefined;
-        const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, {
-            accountId: params.userId, authentication: params.authentication,
-            collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
-        });
         if (query.accountFollowCandidates) {
-            const candidates = await resolveAccountFollowCandidateWhereInTx(tx, params.userId, ruleRows);
-            if (candidates) scopeWhere = conjoinSessionListWhereInputs(scopeWhere, candidates);
+            const candidates = await resolveAccountFollowCandidateWhereInTx(tx, params.userId, ruleRows, accessResolution.recipientRelationships);
+            if (candidates) {
+                scopeWhere = conjoinSessionListWhereInputs(scopeWhere, candidates);
+                scopeWhereBranches = [scopeWhere];
+            }
         }
         const ruleReceiverCounts = projectAccountFollowRuleReceiverCounts(ruleRows);
         const admitCoordinators: SessionListRowAdmission = async rows => {
             const projected = await projectSessionManagerForRowsInTx(tx, {
                 accountId: params.userId, authentication: params.authentication, sessions: rows,
                 accessMode: 'effective_access_v1', collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
-                nowMs: now, ruleReceiverCounts,
+                nowMs: now, ruleReceiverCounts, withinWhere,
             });
             const selected = new Set<string>();
             for (const row of projected) {
@@ -658,7 +702,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             } else {
                 let smartScopeWhere: Prisma.SessionWhereInput | undefined;
                 try {
-                    smartScopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: membershipFilter.scope });
+                    smartScopeWhere = await createSessionListScopeWhere({ tx, accountId: params.userId, authentication: params.authentication, scope: membershipFilter.scope, defaultFollowWheres });
                 } catch {
                     membershipUnavailableReason = 'scope';
                 }
@@ -673,6 +717,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                             accountId: params.userId, rootSessionId: membershipFilter.underSessionId,
                             authentication: params.authentication,
                             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+                            withinWhere,
                         }) } } : {};
                     smartWhere = conjoinSessionListWhereInputs(createFilteredSessionListWhere({
                         accountId: params.userId,
@@ -721,6 +766,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             audienceWhere,
             attentionWhere,
             folderWhere,
+            linkedActiveIds,
         });
         const subtreeWhere: Prisma.SessionWhereInput = query.underSessionId
             ? { id: { in: await readSessionManagedSubtreeSessionIdsInTx(tx, {
@@ -728,16 +774,17 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 rootSessionId: query.underSessionId,
                 authentication: params.authentication,
                 collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+                withinWhere,
             }) } }
             : {};
         const readSource: SessionListReadSource = {
             kind: "effective",
             reader: tx,
             baseWhere: conjoinSessionListWhereInputs(baseWhere, membershipWhere, subtreeWhere, params.rowRepresentabilityWhere),
-            baseWhereBranches: createSessionListScopeQueryBranches(scopeWhere)
+            baseWhereBranches: scopeWhereBranches
                 .flatMap(scopeBranch => (folderBranches.length ? folderBranches : [undefined]).map(folderWhere => conjoinSessionListWhereInputs(
                     createFilteredSessionListWhere({ accountId: params.userId, query, accessWhere,
-                        scopeWhere: scopeBranch, audienceWhere, attentionWhere, folderWhere }),
+                        scopeWhere: scopeBranch, audienceWhere, attentionWhere, folderWhere, linkedActiveIds }),
                     membershipWhere, subtreeWhere, params.rowRepresentabilityWhere,
                 ))),
             accessMode: "effective_access_v1",
@@ -753,7 +800,10 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             cursor: query.cursor,
             attentionCursor: query.attentionCursor,
             limit: query.limit,
-            includeAttention: query.includeAttention,
+            linkedActiveIds,
+            includeAttention: embedTokenId === undefined ? query.includeAttention : false,
+            // A pinned row would come again at its own place, and an Embed gets no more than the limit.
+            includePinned: embedTokenId === undefined,
             where: {},
             readSource,
             attentionWhere,
@@ -766,6 +816,11 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             timing: params.timing,
         });
         if (!page) return null;
+        if (embedTokenId !== undefined) return {
+            sessionIds: page.sessions.map(row => row.id),
+            nextCursor: page.nextCursor ?? null,
+            hasNext: page.hasNext ?? false,
+        };
         const tagAssignments = membership
             ? await fetchSessionTagAssignmentsForAdmittedSessionsInTx(tx, params.userId, page.sessions.map(row => row.id))
             : undefined;
@@ -783,6 +838,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
                 nowMs: now,
                 ruleReceiverCounts,
+                withinWhere,
             });
         const response = SessionListQueryResponseV1Schema.parse({
             sessions: tagAssignments ? sessions.map(session => ({ ...session,
@@ -804,7 +860,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const ordinary = await listLegacySessionsForAccount({ ...params, source: {
             kind: "legacy", storage: "active", limit: ordinaryPage.limit, includeAttention: ordinaryPage.includeAttention,
             includeActive: ordinaryPage.includeActive,
-        } }, { tx, now, ruleRows, ruleReceiverCounts, readLeavingNotice });
+        } }, { tx, now, ruleRows, ruleReceiverCounts, readLeavingNotice, linkedActiveIds });
         return ordinary && { ...response, ordinary: projectOrdinarySessionListPage(ordinary, response.sessions) };
     }));
 }

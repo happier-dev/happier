@@ -3,6 +3,7 @@ import { decideMarketplaceListingReviewV1 } from '@happier-dev/protocol/marketpl
 import { registryMarketplaceSourceV1, type RegistryItemSummaryV1, type RegistryListPageV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import type { PluginGitCatalogSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
+import type { PluginListingRouteParams } from './model/pluginsSurfaceRoutes';
 
 export type PluginMarketplaceCatalogSourceKind = MarketplaceIndexSourceSnapshotV1['source']['kind'];
 export type PluginMarketplaceSourceFreshness = 'fresh' | 'stale' | 'stale-offline' | 'unavailable' | 'auth-unavailable' | 'corrupt';
@@ -33,8 +34,7 @@ export type PluginMarketplaceNonInstallableListing = Readonly<{
     reason: 'sourceStale' | 'artifactUnavailable' | 'notApproved' | 'unsupportedSourceKind';
 }>;
 export type PluginMarketplaceDiscoverPage = Readonly<{
-    /** Retained view-model paging demand; actual cursors remain source-owned Registry pages. */
-    nextCursor: string | null; entries: readonly PluginMarketplaceCatalogEntry[];
+    entries: readonly PluginMarketplaceCatalogEntry[];
     sources: readonly PluginMarketplaceDiscoverSourceStatus[];
     diagnostics: readonly PluginMarketplaceDiscoverDiagnostic[];
     nonInstallable: readonly PluginMarketplaceNonInstallableListing[];
@@ -48,6 +48,27 @@ type RegistryMarketplaceProjectionBaseline = Readonly<{
     page: PluginMarketplaceDiscoverPage;
 }>;
 const itemKey = (item: Pick<RegistryItemSummaryV1, 'kind' | 'sourceId' | 'itemId'>) => JSON.stringify([item.kind, item.sourceId, item.itemId]);
+type MarketplaceListingCoordinate = Readonly<{
+    sourceId?: string; pluginId: string; itemId?: string; version?: string;
+}>;
+
+export function pluginMarketplaceListingKey(listing: Pick<PluginListingRouteParams, 'sourceId' | 'itemId' | 'pluginId'>): string {
+    return itemKey({ kind: 'plugin', sourceId: listing.sourceId, itemId: listing.itemId ?? listing.pluginId });
+}
+
+export function pluginMarketplaceListingPointer(
+    entry: Pick<PluginMarketplaceCatalogEntry, 'id' | 'sourceId' | 'itemId'> & Readonly<{ version?: string | null }>,
+): PluginListingRouteParams {
+    return { sourceId: entry.sourceId, pluginId: entry.id,
+        ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) };
+}
+
+export function matchesPluginMarketplaceListing(entry: PluginMarketplaceCatalogEntry, listing: MarketplaceListingCoordinate): boolean {
+    return entry.sourceId === listing.sourceId && entry.id === listing.pluginId
+        && (listing.itemId === undefined || entry.itemId === listing.itemId)
+        && (listing.version === undefined || entry.version === listing.version);
+}
+
 const sourceProjectionEntries = (source: RegistryMarketplaceProjectionInput['sources'][number])
     : [string, MarketplaceIndexSourceSnapshotV1['source']][] => {
     if ('packageContent' in source) return [];
@@ -122,6 +143,5 @@ export function projectRegistryMarketplacePage(input: RegistryMarketplaceProject
     });
     const stableEntries = previous && entries.length === previous.page.entries.length
         && entries.every((entry, index) => entry === previous.page.entries[index]) ? previous.page.entries : entries;
-    return { entries: stableEntries, sources, diagnostics: sources.flatMap(source => source.diagnostics), nonInstallable,
-        nextCursor: input.pages.some(page => page.nextCursor !== null) ? 'more' : null };
+    return { entries: stableEntries, sources, diagnostics: sources.flatMap(source => source.diagnostics), nonInstallable };
 }

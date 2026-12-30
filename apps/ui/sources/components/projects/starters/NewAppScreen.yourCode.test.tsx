@@ -120,7 +120,8 @@ it("Deploy an app: your code continues to Where it runs inside the dialog, with 
     // Back from Where goes back to the source step.
     await screen.pressByTestIdAsync('newApp.back');
     expect(screen.findByTestId('newApp.code:source-invoices')).toBeTruthy();
-    expect(screen.findByTestId('project-deployments.draft')).toBeNull();
+    // Where is out of sight; its entered values stay for the same source (NewAppScreen.deployAsk).
+    expect(screen.findByTestId('newApp.deploy')).toBeNull();
     await screen.unmount();
   } finally {
     await standardCleanup();
@@ -133,7 +134,8 @@ it('the Deploy route keeps its Machine through Your code and the catalog (lab dM
     'https://deploy-here-machine.test',
     { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
     'updated',
-    { handleRequest: async (path) => path.startsWith('/v1/projects/sources') ? Response.json({ ok: true,
+    { serverFeatures: { features: { deployments: { enabled: true } }, capabilities: {} },
+      handleRequest: async (path) => path.startsWith('/v1/projects/sources') ? Response.json({ ok: true,
       sources: [{ id: 'source-invoices', revision: 2, name: 'invoices', repository, defaultRef: 'main', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }],
       coverage: { complete: true, nextCursor: null } }) : null },
   );

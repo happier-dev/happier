@@ -62,6 +62,8 @@ export class AcpProviderTurns {
 
   hasUnattributedWork(): boolean { return this.source?.hasUnattributedWork?.() === true; }
 
+  capturePromptRefusalRecovery() { return this.source?.capturePromptRefusalRecovery?.(); }
+
   readExecutedModelId(): string | null { return this.source?.readExecutedModelId?.() ?? null; }
 
   createRetainedChildReplayReader(child: Parameters<NonNullable<AgentAcpProviderTurnSource['readRetainedChildUpdates']>>[0]) {

@@ -131,6 +131,14 @@ describe('shared Northstar demo story', () => {
                 invocation.parentRecordId !== null && invocation.lifecycle === 'completed').length);
         }
         expect(story.workflow.runSteps.at(-1)?.run.state).toBe('succeeded');
+        // A viewer sends the revisions it holds and gets only the rows whose revision moved on.
+        const revisionByLifecycle = new Map<string, string>();
+        for (const { invocations } of story.workflow.runSteps) for (const row of invocations.invocations) {
+            if (row.parentRecordId === null) continue;
+            const held = revisionByLifecycle.get(`${row.id}:${row.contentRevision}`);
+            expect(held ?? row.lifecycle, `${row.id} at revision ${row.contentRevision}`).toBe(row.lifecycle);
+            revisionByLifecycle.set(`${row.id}:${row.contentRevision}`, row.lifecycle);
+        }
         RegistrySourceDescriptorV1Schema.parse(story.plugins.source);
         for (const item of story.plugins.items) RegistryItemV1Schema.parse(item);
         PluginMarketplaceCapabilityDataV1Schema.parse(story.plugins.capability);

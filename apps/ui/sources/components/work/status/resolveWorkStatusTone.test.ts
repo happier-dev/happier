@@ -8,6 +8,7 @@ vi.mock('@/text', async () => {
 });
 
 import { describeWorkflowInvocationLifecycle, describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import * as workStatus from './resolveWorkStatusTone';
 import { describeWorkerUpdateState, resolveWorkStatusTone } from './resolveWorkStatusTone';
 import { t } from '@/text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -26,6 +27,31 @@ describe('resolveWorkStatusTone', () => {
             .toBe('failure');
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'succeeded', word: 'Completed' } }).glyph)
             .toBe('check');
+    });
+
+    it('retains the Workflow owner’s failed outcome when the Run itself succeeded', () => {
+        const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: {
+            state: 'succeeded', outcome: 'completed_with_failures', word: 'Completed with failures',
+        } });
+        expect(status).toMatchObject({ state: 'succeeded', failedOutcome: true });
+        expect(workStatus.isWorkStatusFailure(status)).toBe(true);
+    });
+
+    it('keeps a test Workflow that could not set up out of failed attempts even when it needs a decision', () => {
+        const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: {
+            state: 'failed', outcome: 'not_set_up', word: 'Not set up',
+            inAttentionWindow: true, invocationAttentionRequired: true,
+        } });
+        expect(status).toMatchObject({ state: 'failed', failedOutcome: false });
+        expect(workStatus.isWorkStatusFailure(status)).toBe(false);
+    });
+
+    it('recognizes a background Run timeout from its owner state', () => {
+        const status = resolveWorkStatusTone({ kind: 'agent_activity', facts: {
+            status: 'timedOut', isActive: false, word: 'Timed out',
+        } });
+        expect(status.state).toBe('timedOut');
+        expect(workStatus.isWorkStatusFailure(status)).toBe(true);
     });
 
     it('names an opaque enrolled Machine during its submitted start without private launch data', () => {
@@ -155,14 +181,15 @@ describe('resolveWorkStatusTone', () => {
         } } }).bucket).toBe('idle');
     });
     it('uses operation settlement facts and never presents lost active observation as completed', () => {
-        const status = (state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'cancelled', observation: 'available' | 'unavailable' = 'available') =>
+        const status = (state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'cancelled', observation: 'available' | 'reconnecting' | 'unavailable' = 'available') =>
             resolveWorkStatusTone({ kind: 'action_operation', facts: { state, observation, word: state } });
         expect(status('accepted')).toMatchObject({ bucket: 'working', tone: 'neutral', word: 'accepted' });
         expect(resolveWorkStatusTone({ kind: 'action_operation', facts: {
             state: 'accepted', observation: 'available', word: 'Needs you',
             setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed', reviewedEffect: {} },
         } })).toMatchObject({ bucket: 'needs_you', tone: 'attention', word: 'Needs you' });
-        expect(status('running', 'unavailable')).toMatchObject({ bucket: 'working', tone: 'attention', word: 'running' });
+        expect(status('running', 'unavailable')).toMatchObject({ bucket: 'offline', tone: 'attention', word: 'running' });
+        expect(status('running', 'reconnecting')).toMatchObject({ bucket: 'offline', tone: 'attention', word: 'running' });
         expect(status('succeeded', 'unavailable')).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'succeeded' });
         expect(status('failed')).toMatchObject({ bucket: 'finished', tone: 'danger', word: 'failed' });
         expect(status('cancelled')).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'cancelled' });
@@ -238,6 +265,11 @@ describe('resolveWorkStatusTone', () => {
         } })).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'Stopped' });
     });
 
+    it('keeps a Run and a step that only a date holds quiet: nobody is asked and nothing works', () => {
+        const facts = { inAttentionWindow: false, word: 'Waiting' } as const;
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, state: 'waiting_for_review' } })).toMatchObject({ bucket: 'idle', tone: 'neutral' });
+        expect(resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...facts, lifecycle: 'waiting_for_review' } })).toMatchObject({ bucket: 'idle', tone: 'neutral' });
+    });
     it.each(['waiting_for_review', 'interrupted'] as const)('keeps first-person attention for %s', (state) => {
         const facts = { state, word: state === 'waiting_for_review' ? t('workStatus.buckets.needs_you') : t('workflows.runState.interrupted') };
         const implicitOwner = resolveWorkStatusTone({ kind: 'workflow_run', facts });

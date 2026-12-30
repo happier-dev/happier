@@ -1,5 +1,8 @@
+import { normalizeActionExecuteInput } from '@/agent/tools/happierTools/actionToolContext';
+import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { McpServer } from "@/mcp/sdk/server";
-import { getActionSpec, PublicActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionContextualDefaults, getActionSpec, PublicActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
 import { FilesystemLocalCopyInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -57,12 +60,13 @@ export function assembleExternalMcpServer(params: Readonly<{
     execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
   }>;
   getDefaultSessionAddress: () => Readonly<{ serverId: string; sessionId: string }> | null;
-  /** The bound Session's admitted Agent identity; absent where this ingress cannot sign one. */
+  reviewCommentSessionId?: string;
+  /** The admitted Agent identity for the call's Session, where this ingress can sign one. */
   resolveReviewCommentActor?: ReviewCommentAgentActorResolver;
   onClose?: () => Promise<void>;
 }>): Readonly<{ mcp: McpServer; toolNames: string[] }> {
   const toolSurface = 'mcp' as const;
-  const actionsSettings = params.actionsSettingsProvider.getActionsSettings();
+  const { getActionsSettings } = params.actionsSettingsProvider;
   const isServerFeatureAvailable = createMcpActionEnablementCoreWithServerFeatureAvailability({
     actionSettingsProvider: params.actionsSettingsProvider,
     surface: toolSurface,
@@ -80,10 +84,11 @@ export function assembleExternalMcpServer(params: Readonly<{
   };
   const isActionEnabled = Object.assign((id: ActionId) => readDecision(id).enabled, { readDecision });
 
+  const supportsWatch = !params.usesApiToken;
   const mcp = new McpServer({
     name: 'Happier MCP',
     version: '1.0.0',
-  }, { capabilities: { resources: { subscribe: true } } });
+  }, supportsWatch ? { capabilities: { resources: { subscribe: true } } } : undefined);
   cacheMcpToolList(mcp);
 
   const actionToolBridge = createActionToolExecutorBridge({
@@ -91,7 +96,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     executor: params.executor,
     isActionEnabled,
     surface: toolSurface,
-    actionsSettings,
+    getActionsSettings,
     pluginToolCatalog: params.pluginToolCatalog,
     defaultSessionMachineId: params.machineId,
     defaultSessionWorkspace: params.defaultSessionWorkspace,
@@ -104,23 +109,40 @@ export function assembleExternalMcpServer(params: Readonly<{
   registerHappierMcpResources(mcp, {
     surface: toolSurface,
     isActionEnabled,
-    watch: {
+    ...(supportsWatch ? { watch: {
       server: mcp,
       execute: actionToolBridge.executeActionByToolName,
       defaultSessionId: params.getDefaultSessionAddress()?.sessionId ?? 'cli-global',
       isEnabled: () => isActionEnabled('wait'),
-    },
+    } } : {}),
   });
 
   const { toolNames } = registerHappierMcpBuiltInTools(mcp, {
     sessionId: 'cli-global',
     sessionWorkspace: params.defaultSessionWorkspace,
     surface: toolSurface,
-    actionsSettings,
+    getActionsSettings,
     pluginToolCatalog: params.pluginToolCatalog,
-    resolveSessionId: (toolArgs) => (
-      readSessionIdFromToolArgs(toolArgs) ?? params.getDefaultSessionAddress()?.sessionId ?? 'cli-global'
-    ),
+    resolveSessionId: (toolArgs, actionId) => {
+      const explicitSessionId = readSessionIdFromToolArgs(toolArgs);
+      const reviewComment = ReviewCommentActionIdV1Schema.safeParse(actionId);
+      if (!params.usesApiToken && reviewComment.success) {
+        const sessionId = params.reviewCommentSessionId;
+        const input = toolArgs && typeof toolArgs === 'object' && 'input' in toolArgs ? normalizeActionExecuteInput(toolArgs.input) : undefined;
+        // An Agent may send back the default's own name, which means the startup Session.
+        const defaultName = getActionContextualDefaults(reviewComment.data, input)?.sessionId;
+        if (sessionId && [explicitSessionId, readSessionIdFromToolArgs(input)].some(id => id !== null && id !== sessionId && id !== defaultName)) {
+          throw createActionExecuteFailureError({
+            ok: false, errorCode: 'review_comment_permission_denied',
+            error: 'The requested Session must match the Session used to start the MCP server.',
+          });
+        }
+        return sessionId;
+      }
+      const sessionId = explicitSessionId ?? params.getDefaultSessionAddress()?.sessionId;
+      // A prompt for a named Review can use the signed-in Account when the server was started without a Session.
+      return sessionId ?? (actionId === 'review.apply' && !params.usesApiToken ? params.reviewCommentSessionId : 'cli-global');
+    },
     deps: {
       changeTitle: createChangeTitleToolHandler({
         executor: params.executor,
@@ -153,7 +175,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     };
   }
 
-  return { mcp, toolNames: listHappierMcpToolNames(toolNames) };
+  return { mcp, toolNames: supportsWatch ? listHappierMcpToolNames(toolNames) : toolNames };
 }
 
 /**

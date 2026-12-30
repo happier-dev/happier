@@ -11,6 +11,7 @@ describe('Codex native structured output', () => {
         await expect(runtime.send({ inputIds: ['schema-input'], input: { text: 'inspect', outputSchema },
           delivery: { kind: 'newTurn', turnId: 'schema-turn' } })).resolves.toMatchObject({ status: 'admitted' });
         expect(fixture.requests.findLast(request => request.method === 'turn/start')?.params.outputSchema).toEqual(outputSchema);
+        fixture.emitNotification('turn/started', { threadId: 'fresh-thread', turn: { id: 'provider-turn-1' } });
         await runtime.cancel({ turnId: 'schema-turn' });
         await runtime.send({ inputIds: ['plain-input'], input: { text: 'explain' }, delivery: { kind: 'newTurn', turnId: 'plain-turn' } });
         expect(fixture.requests.findLast(request => request.method === 'turn/start')?.params).not.toHaveProperty('outputSchema');

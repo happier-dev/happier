@@ -146,7 +146,23 @@ export class PostgresWireTracker {
             }
             case 'E': {
                 if (!operation) break;
-                this.complete(operation, 'error', undefined, this.error(body));
+                const error = this.error(body);
+                if (operation.kind === 'query' && error.position !== undefined && operation.statementRanges
+                    && operation.statementIndex + 1 < operation.statementRanges.length) {
+                    // PostgreSQL counts Unicode characters from one; statement ranges use UTF-16 offsets.
+                    let remaining = error.position - 1;
+                    let offset = 0;
+                    for (const character of operation.rawSql) {
+                        if (remaining === 0) break;
+                        remaining--;
+                        offset += character.length;
+                    }
+                    if (remaining === 0) {
+                        const index = operation.statementRanges.findIndex(range => range.start <= offset && offset < range.end);
+                        if (index >= operation.statementIndex) operation.statementIndex = index;
+                    }
+                }
+                this.complete(operation, 'error', undefined, error);
                 if (operation.kind === 'query') {
                     // Keep the batch queued for ReadyForQuery, even though ErrorResponse ends execution.
                     operation.failed = true;
@@ -191,18 +207,33 @@ export class PostgresWireTracker {
         }
         const id = `${this.options.connectionId}:q${++this.executionSequence}`;
         this.transaction?.executionIds.push(id);
-        const rollbackEndsTransaction = commandTag === 'ROLLBACK' ? this.rollbackEndsTransaction(operation, portal.statement.rawSql) : undefined;
+        const hasTrailingStatements = operation.kind === 'query' && operation.statementRanges !== undefined
+            && operation.statementIndex + 1 < operation.statementRanges.length;
+        const closeShape = commandTag === 'ROLLBACK' || (commandTag === 'COMMIT' && hasTrailingStatements)
+            ? this.transactionCloseShape(operation, portal.statement.rawSql) : undefined;
+        const rollbackEndsTransaction = commandTag === 'ROLLBACK' && closeShape !== undefined
+            ? !/^rollback(?: work| transaction)? to(?: |$)/.test(closeShape) : undefined;
         if (this.transaction && (commandTag === 'COMMIT' || (commandTag === 'ROLLBACK' && rollbackEndsTransaction !== false))) this.transaction.outcome = commandTag === 'COMMIT' ? 'commit' : 'rollback';
+        // A failed explicit commit has no CommandComplete. Settle it only if ReadyForQuery confirms idle.
+        if (this.transaction && outcome === 'error' && (operation.kind === 'query' || operation.kind === 'execute')
+            && /^(?:commit|end)(?: (?:work|transaction))?(?: and (?:no )?chain)?$/.test(
+                this.transactionCloseShape(operation, portal.statement.rawSql) ?? '',
+            )) this.transaction.outcome = 'rollback';
         const count = commandTag?.match(/ (\d+)$/)?.[1];
         this.emit({ kind: 'execution', id, connectionId: this.options.connectionId, ...(this.transaction ? { transactionId: this.transaction.id } : {}), protocol: operation.kind === 'query' ? 'simple' : 'extended', rawSql: portal.statement.rawSql, ...(operation.kind === 'query' && !operation.statementRanges ? { sqlUnavailable: true as const } : {}), parameters: portal.parameters, statementIndex: operation.statementIndex, role: commandTag && /^(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)( |$)/.test(commandTag) ? 'control' : 'query', startedAt: operation.startedAt, durationMs: performance.now() - operation.monotonicStart, outcome, ...(commandTag ? { commandTag } : {}), rowCount: count === undefined ? operation.rows : Number(count), ...(error ? { error } : {}) });
-        if (this.transaction?.outcome === 'commit' || (this.transaction?.outcome === 'rollback' && rollbackEndsTransaction === true)) this.finishTransaction(this.transaction.outcome);
+        if (this.transaction?.outcome === 'commit' || (this.transaction?.outcome === 'rollback' && rollbackEndsTransaction === true)) {
+            this.finishTransaction(this.transaction.outcome);
+            // ReadyForQuery arrives after the batch, so trailing statements need the successor now.
+            if (outcome === 'success' && hasTrailingStatements && closeShape?.endsWith(' and chain')) {
+                this.beginTransaction(Date.now(), performance.now());
+            }
+        }
     }
-    private rollbackEndsTransaction(operation: Operation, rawSql: string): boolean | undefined {
+    private transactionCloseShape(operation: Operation, rawSql: string): string | undefined {
         try {
             if (operation.kind === 'query' && !operation.statementRanges) return undefined;
             // The shared dialect alone lexes SQL, including comments and quoted values.
-            const shape = normalizePostgresqlStatement(rawSql).shape;
-            return !/^rollback(?: work| transaction)? to(?: |$)/.test(shape);
+            return normalizePostgresqlStatement(rawSql).shape;
         } catch { return undefined; } // Unsupported SQL stays timing-only at the normalizer; ReadyForQuery still settles ordinary transactions.
     }
     private error(body: Buffer): WireError {

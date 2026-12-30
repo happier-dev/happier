@@ -19,6 +19,7 @@ import {
     MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES,
 } from '../bounds.js';
 import {
+    ConversationJsonObjectV1ProtocolSchema,
     ConversationProviderConfigV1ProtocolSchema,
 } from '../json.js';
 import {
@@ -122,6 +123,11 @@ export const ConversationProviderSetupResultV1ProtocolSchema = defineProtocolObj
     providerConnectionKey: ConversationProviderConnectionKeyV1ProtocolSchema,
     providerConfigVersion: defineProtocolLiteral(1),
     providerConfig: ConversationProviderConfigV1ProtocolSchema,
+    // A provider can supply a replayable setup input after normalization. By
+    // supplying it, the provider declares that versioned providerConfig
+    // equality, with the same credential, represents the same setup intent
+    // even for connections saved before the normalization.
+    canonicalSetupInput: ConversationJsonObjectV1ProtocolSchema.optional(),
     integrationPrincipal: ConversationIntegrationPrincipalV1ProtocolSchema,
     supportedTransports: ConversationSupportedTransportsV1ProtocolSchema,
     recommendedTransport: conversationTransportKindV1,

@@ -5,7 +5,8 @@ import { useDestinationInstanceTitles } from '../destinations/compactAppDestinat
 import { setDesktopWindowTitle } from '@/utils/platform/desktopWindowBridge';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
-import { useOptionalWorkspaceNavigation } from './WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility } from './WorkspaceNavigationContext';
+import { selectWorkspaceVisibleGroup } from './workspaceState';
 
 const DEFAULT_WINDOW_TITLE = 'Happier';
 
@@ -17,8 +18,10 @@ function publishWindowTitle(title: string): void {
 /** Browser and desktop window titles follow the same focused destination. */
 export function useWorkspaceFocusedDestinationTitle(): string | null {
     const workspace = useOptionalWorkspaceNavigation();
-    const group = workspace?.active ? workspace.state.groups[workspace.state.focusedGroupId] : undefined;
-    const tab = group ? workspace?.state.tabs[group.activeTabId] : undefined;
+    const presentation = useWorkspacePresentationVisibility(workspace?.desktopPresentation);
+    const state = workspace?.active ? workspace.state : undefined;
+    const group = state?.groups[state.focusedGroupId];
+    const tab = state && group ? state.tabs[selectWorkspaceVisibleGroup(state, group, presentation).activeTabId] : undefined;
     const saved = tab ? workspace?.state.fallbackTitlesByTabId[tab.id] : undefined;
     const entries = React.useMemo(() => tab ? [{ key: tab.id, ref: tab.target, fallbackTitle: saved }] : [], [tab, saved]);
     const titles = useDestinationInstanceTitles(workspace?.catalog ?? [], entries);

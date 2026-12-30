@@ -1,10 +1,8 @@
 import * as React from 'react';
+import { readTriageDetailsTabAddressV1 } from '@happier-dev/triage-protocol/v1';
 import { useDetailsTabPresentationField } from '../workspace/detailsTabLifetime';
 import { DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD } from '../workspace/detailsWorkspaceTypes';
-import { I18nManager, Platform, ScrollView, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, useHappierMaterialColorResolver, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
-import { resolveHappierFocusRingVisible, resolveHappierTabKeySelection } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
 import {
     isPluginUiDestinationBindingAdmittedAtRuntimeV1,
     PluginUiEphemeralInputSettlementV1Schema,
@@ -21,14 +19,13 @@ import {
 import { composeMountedHostApiHandlerFactories } from '@/components/plugins/surfaces/composeMountedHostApiHandlers';
 import type { BoundPluginSurfaceMountedHostApiHandlersFactory } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 
-import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
+import { createPluginSurfaceHostedFileHead, type PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
 import { readPluginSurfaceFileViewerHostPurpose } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import {
     isSamePluginSurfaceLaunchAuthority,
@@ -71,17 +68,16 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 
 import { DetailsSurfaceFallback } from './DetailsSurfaceFallback';
+import type { PluginDetailsViewerChoiceModel } from './pluginDetailsViewerChoice';
 import type {
     DetailsSurfaceHostCallbacksV1,
     DetailsSurfaceRenderInputV1,
     DetailsSurfaceRendererV1,
 } from './types';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 
 import {
     normalizePluginDetailsDestinationResource,
@@ -90,6 +86,8 @@ import {
     createPluginDetailsDestinationTab,
     type PluginDetailsDestinationResourceV1,
 } from '../workspace/pluginDetailsDestinationResource';
+
+export type { PluginDetailsViewerChoiceModel } from './pluginDetailsViewerChoice';
 export {
     PLUGIN_DETAILS_DESTINATION_RESOURCE_KIND,
     PluginDetailsDestinationResourceV1Schema,
@@ -101,7 +99,7 @@ export {
     type PluginDetailsDestinationResourceV1,
 } from '../workspace/pluginDetailsDestinationResource';
 
-export type PluginDetailsDestinationTargetKind = Extract<PluginUiTargetKindV1, 'session' | 'project'>;
+export type PluginDetailsDestinationTargetKind = Extract<PluginUiTargetKindV1, 'app' | 'session' | 'project'>;
 
 /**
  * The mount facts supplied by the current details scope adapter. The renderer
@@ -133,6 +131,16 @@ export function createPluginDetailsDestinationLaunchScopeFacts(input: Readonly<{
     });
 }
 
+type DetailsFilePageBody = NonNullable<BoundPluginSurfaceBinding['openableContent']>;
+
+/** The parts a host page places around, or beside, the viewer it opened. */
+export type PluginDetailsFilePageRender = Readonly<{
+    viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
+    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
+    head?: PluginSurfaceHostedFileHead;
+    frame: (header: React.ReactNode, body: React.ReactNode) => React.ReactNode;
+}>;
+
 export type PluginDetailsDestinationRenderContext = Readonly<{
     resource: PluginDetailsDestinationResourceV1;
     tabKey: string;
@@ -161,10 +169,9 @@ export type PluginDetailsDestinationLaunch = Readonly<{
     /** Host-owned chooser model/factory; never a plugin-rendered chrome node. */
     viewerChoice?: (context: PluginDetailsDestinationRenderContext) => PluginDetailsViewerChoiceModel | null;
     /**
-     * Host-owned page header for the content the viewer shows (the File page's mode-less header: name,
-     * breadcrumb, facts, Edit, `⋯`); drawn above the chooser. Never a plugin-rendered node.
+     * Host-owned page chrome around the viewer and its chooser.
      */
-    header?: (context: PluginDetailsDestinationRenderContext) => React.ReactNode;
+    renderFrame?: (context: PluginDetailsDestinationRenderContext, render: PluginDetailsFilePageRender) => React.ReactNode;
     /**
      * Host-private recovery for a previously delivered opaque launch. It may
      * replace this tab with an incumbent built-in tab, but never receives a
@@ -190,27 +197,6 @@ export type PluginDetailsPaneLaunch = Readonly<{
 }>;
 
 type PluginDetailsLaunchHandoff = PluginDetailsDestinationLaunch | PluginDetailsPaneLaunch;
-
-export type PluginDetailsViewerChoice = Readonly<{
-    /** `builtin` or the canonical `openableContentViewer:*` projection id. */
-    id: string;
-    label: string;
-    /** Bounded plugin attribution or availability state shown below the label. */
-    detail?: string;
-    selected: boolean;
-    /** Retained unavailable preferences stay visible but cannot be selected. */
-    disabled?: boolean;
-}>;
-
-/**
- * A candidate model owned by the file-opening owner. This Details
- * module owns only the fixed chrome and pending interaction state; it neither
- * ranks viewers nor persists a preference or a file identity.
- */
-export type PluginDetailsViewerChoiceModel = Readonly<{
-    candidates: readonly PluginDetailsViewerChoice[];
-    selectCandidate: (candidateId: string) => Promise<void>;
-}>;
 
 export type PluginDetailsDestinationFallback = Readonly<{
     kind: 'unresolved' | 'unavailable';
@@ -265,19 +251,20 @@ export type PluginDetailsPaneLaunchReceipt = Readonly<{
 
 /**
  * The caller supplies a current, normalized details placement. The staging
- * owner derives destination, tab identity, and launch authority from that one
- * record instead of accepting caller-assembled copies.
+ * owner derives destination and launch authority from that one record. File
+ * viewers can retain the Details tab identity of the file they replace.
  */
 export type PluginDetailsDestinationLaunchStageInput = Readonly<{
     placement: PluginUiSurfacePlacementProjection;
     targetKind: PluginDetailsDestinationTargetKind;
+    tabKey?: string;
     /** Current direct-scope facts for this Details owner. */
     scopedLaunchFacts?: PluginSurfaceScopedLaunchFacts | null;
     instanceKey?: PluginUiInstanceKeyV1;
     input: PluginUiLaunchInputV1 | undefined;
     binding?: BoundPluginSurfaceBinding;
     viewerChoice?: (context: PluginDetailsDestinationRenderContext) => PluginDetailsViewerChoiceModel | null;
-    header?: (context: PluginDetailsDestinationRenderContext) => React.ReactNode;
+    renderFrame?: PluginDetailsDestinationLaunch['renderFrame'];
     unavailableFallback?: (fallback: PluginDetailsDestinationFallback) => void;
 }>;
 
@@ -350,7 +337,7 @@ export function stagePluginDetailsDestinationLaunch(input: Readonly<{
         destination: placement.binding.destination,
         ...(input.instanceKey === undefined ? {} : { instanceKey: input.instanceKey }),
     });
-    const tabKey = buildPluginDetailsDestinationTabKey(resource);
+    const tabKey = input.tabKey ?? buildPluginDetailsDestinationTabKey(resource);
     const staged = input.store.stage(Object.freeze({
         handoffKind: 'detailsTab',
         authority,
@@ -361,7 +348,7 @@ export function stagePluginDetailsDestinationLaunch(input: Readonly<{
         input: parsedInput.data,
         ...(input.binding === undefined ? {} : { binding: input.binding }),
         ...(input.viewerChoice === undefined ? {} : { viewerChoice: input.viewerChoice }),
-        ...(input.header === undefined ? {} : { header: input.header }),
+        ...(input.renderFrame === undefined ? {} : { renderFrame: input.renderFrame }),
         ...(input.unavailableFallback === undefined ? {} : { unavailableFallback: input.unavailableFallback }),
     }));
     return staged ? Object.freeze({ resource, tabKey }) : null;
@@ -487,21 +474,33 @@ export function resolvePluginDetailsPaneLaunch(input: Readonly<{
 }
 
 type PluginDetailsDestinationLaunchScopeValue = Readonly<{
+    scopeId: string | undefined;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     store: PluginDetailsDestinationLaunchStore;
 }>;
 
 const PluginDetailsDestinationLaunchScopeContext = React.createContext<PluginDetailsDestinationLaunchScopeValue | null>(null);
 
+type PluginDetailsDestinationLaunchScopeProps = Readonly<{
+    children: React.ReactNode;
+    scopeId?: string;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
+}>;
+
 /**
  * The AppPane-scope lifecycle owner for private details handoffs. Its cleanup
  * releases opaque bindings on scope disposal; Account retirement clears them
  * synchronously before a successor projection can mount.
  */
-export function PluginDetailsDestinationLaunchScope(props: Readonly<{
-    children: React.ReactNode;
-    accountLifetime?: ActiveServerAccountScopeLifetime | null;
-}>): React.ReactElement {
+export function PluginDetailsDestinationLaunchScope(props: PluginDetailsDestinationLaunchScopeProps): React.ReactElement {
+    const enclosing = React.useContext(PluginDetailsDestinationLaunchScopeContext);
+    // Chat and Details can be sibling scenes of one pane scope on a phone.
+    return props.scopeId !== undefined && enclosing?.scopeId === props.scopeId
+        ? <>{props.children}</>
+        : <PluginDetailsDestinationLaunchScopeOwner {...props} />;
+}
+
+function PluginDetailsDestinationLaunchScopeOwner(props: PluginDetailsDestinationLaunchScopeProps): React.ReactElement {
     const [store] = React.useState(createPluginDetailsDestinationLaunchStore);
     const accountLifetime = props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime()
@@ -517,7 +516,8 @@ export function PluginDetailsDestinationLaunchScope(props: Readonly<{
     }, [accountLifetime, store]);
     React.useEffect(() => () => { store.retire(); }, [store]);
 
-    const value = React.useMemo(() => Object.freeze({ accountLifetime, store }), [accountLifetime, store]);
+    const { scopeId } = props;
+    const value = React.useMemo(() => Object.freeze({ scopeId, accountLifetime, store }), [scopeId, accountLifetime, store]);
     return (
         <PluginDetailsDestinationLaunchScopeContext.Provider value={value}>
             {props.children}
@@ -641,7 +641,11 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
                 return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
             });
             const origin = resolution.openerRegion;
-            const opened = input.openTab?.(tab, origin === 'main' || origin === 'side' ? { origin } : undefined);
+            // A seeded child launched from Details must leave the invoking tab available when the child closes.
+            const options = origin === 'details' && resolution.request.input !== undefined
+                ? { intent: 'pinned' as const, present: false }
+                : origin === 'main' || origin === 'side' ? { origin } : undefined;
+            const opened = input.openTab?.(tab, options);
             if (opened) return opened.catch(() => {
                 input.store.retire();
                 return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
@@ -830,8 +834,7 @@ export function bindPluginDetailsDestinationOpenSurface(input: Readonly<{
     binding?: BoundPluginSurfaceBinding;
     openSurface?: PluginSurfaceOpenHandler;
     /**
-     * A tab opened with a one-shot launch is that launch's mount: settling it hands the tab back to this Details
-     * owner, which closes it exactly as its own close control does (the pane returns to what it showed before).
+     * Settling hands the current tab back to this Details owner, which closes it exactly as its own close control does.
      */
     closeOwnTab?: () => void;
 }>): BoundPluginSurfaceBinding | undefined {
@@ -959,7 +962,7 @@ function isScopeCompatibleWithTarget(
     details: DetailsSurfaceRenderInputV1,
     targetKind: PluginDetailsDestinationTargetKind,
 ): boolean {
-    return details.region === 'details' && details.scope.kind === targetKind;
+    return details.region === 'details' && details.scope.kind === (targetKind === 'app' ? 'global' : targetKind);
 }
 
 function isSameDestination(
@@ -1060,190 +1063,13 @@ export function resolvePluginDetailsDestinationPlacement(input: Readonly<{
     return { kind: 'available', resource: input.resource, placement };
 }
 
-const viewerChoiceStylesheet = StyleSheet.create((theme) => ({
-    root: {
-        borderBottomColor: theme.colors.border.default,
-        borderBottomWidth: 1,
-        backgroundColor: theme.colors.surface.base,
-        paddingHorizontal: theme.space.s10,
-    },
-    // One band height: a choice without an attribution line stands as tall as its neighbours. The band's
-    // vertical padding sits inside the scroller, which clips, so a choice's hit area can reach into it.
-    choices: {
-        alignItems: 'stretch',
-        gap: theme.space.s8,
-        paddingRight: theme.space.s10,
-        paddingVertical: theme.space.s6,
-    },
-    choice: {
-        maxWidth: 220,
-        borderColor: theme.colors.border.default,
-        borderRadius: 8,
-        borderWidth: 1,
-        justifyContent: 'center',
-        paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s4,
-    },
-    choicePressed: {
-        opacity: motionTokens.press.opacitySubtle,
-    },
-    choiceSelected: {
-        backgroundColor: theme.colors.surface.base,
-        borderColor: theme.colors.border.strong,
-    },
-    choiceDisabled: {
-        opacity: 0.5,
-    },
-    choiceContent: {
-        minWidth: 0,
-    },
-    label: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('meta'),
-    },
-    labelSelected: {
-        color: theme.colors.text.primary,
-        ...Typography.default('semiBold'),
-    },
-    detail: {
-        color: theme.colors.text.secondary,
-        marginTop: 1,
-        ...Typography.variant('micro', 'semiBold'),
-    },
-}));
-
-/**
- * Fixed Details chrome for a host-supplied candidate model. It deliberately
- * accepts labels and commands rather than a plugin node: layout, focus,
- * accessibility state, and pending-action serialization remain host-owned.
- */
-export function PluginDetailsViewerChoiceChrome(props: Readonly<{
-    model: PluginDetailsViewerChoiceModel;
-}>): React.ReactElement | null {
-    const styles = viewerChoiceStylesheet;
-    const { theme } = useUnistyles();
-    const materialColor = useHappierMaterialColorResolver();
-    const [pending, setPending] = React.useState(false);
-    const tabRefs = React.useRef(new Map<string, HappierFocusable>());
-
-    const selectCandidate = React.useCallback((candidate: PluginDetailsViewerChoice) => {
-        if (pending || candidate.disabled === true || candidate.selected) return;
-        setPending(true);
-        let operation: Promise<void>;
-        try {
-            operation = props.model.selectCandidate(candidate.id);
-        } catch {
-            setPending(false);
-            return;
-        }
-        void operation.catch(() => undefined).finally(() => {
-            setPending(false);
-        });
-    }, [pending, props.model]);
-
-    // Returns whether the key was a tab-selection key: the shared pressable then consumes the event.
-    const handleTabKeyDown = React.useCallback((candidateIndex: number, key: string): boolean => {
-        const nextIndex = resolveHappierTabKeySelection({
-            tabs: props.model.candidates.map((candidate) => ({
-                disabled: pending || candidate.disabled === true,
-            })),
-            currentIndex: candidateIndex,
-            key,
-            rtl: I18nManager.isRTL,
-        });
-        if (nextIndex === null || nextIndex < 0) return false;
-        const nextCandidate = props.model.candidates[nextIndex];
-        if (!nextCandidate) return false;
-        selectCandidate(nextCandidate);
-        if (nextIndex !== candidateIndex) tabRefs.current.get(nextCandidate.id)?.focus?.();
-        return true;
-    }, [pending, props.model.candidates, selectCandidate]);
-
-    if (props.model.candidates.length === 0) return null;
-
-    return (
-        <View
-            style={[styles.root, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}
-            accessibilityRole="tablist"
-            accessibilityLabel={t('common.fileViewer')}
-        >
-            <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.choices}
-            >
-                {props.model.candidates.map((candidate, candidateIndex) => {
-                    const disabled = pending || candidate.disabled === true;
-                    const accessibilityLabel = candidate.detail
-                        ? `${candidate.label} · ${candidate.detail}`
-                        : candidate.label;
-                    return (
-                        <HappierPressable
-                            key={candidate.id}
-                            controlRef={(node) => {
-                                if (node) tabRefs.current.set(candidate.id, node);
-                                else tabRefs.current.delete(candidate.id);
-                            }}
-                            testID={`plugin-details-viewer-choice:${candidate.id}`}
-                            accessibilityRole="tab"
-                            accessibilityLabel={accessibilityLabel}
-                            selected={candidate.selected}
-                            disabled={disabled}
-                            tabIndex={Platform.OS === 'web' ? (candidate.selected && !disabled ? 0 : -1) : undefined}
-                            onKeyDown={Platform.OS === 'web' ? (key) => handleTabKeyDown(candidateIndex, key) : undefined}
-                            onPress={() => selectCandidate(candidate)}
-                            // The choices sit one gap apart in a clipping scroller: the hit area takes half the gap
-                            // sideways and the band's padding above and below.
-                            hitReach={{ left: theme.space.s8 / 2, right: theme.space.s8 / 2, top: theme.space.s6, bottom: theme.space.s6 }}
-                            style={(interactionState) => [
-                                styles.choice,
-                                candidate.selected ? styles.choiceSelected : null,
-                                candidate.selected ? { backgroundColor: materialColor(theme.colors.surface.base) } : null,
-                                disabled ? styles.choiceDisabled : null,
-                                !disabled && interactionState.pressed ? styles.choicePressed : null,
-                                // Inset: a choice fills its horizontal scroller's height, which clips outside it.
-                                focusRingStyle({ focused: resolveHappierFocusRingVisible(interactionState.focused), color: theme.colors.border.focus, placement: 'inset' }),
-                            ]}
-                        >
-                            <View style={styles.choiceContent}>
-                                <Text
-                                    numberOfLines={1}
-                                    ellipsizeMode="tail"
-                                    style={[
-                                        styles.label,
-                                        candidate.selected ? styles.labelSelected : null,
-                                    ]}
-                                >
-                                    {candidate.label}
-                                </Text>
-                                {candidate.detail ? (
-                                    <Text
-                                        testID={`plugin-details-viewer-choice-detail:${candidate.id}`}
-                                        numberOfLines={1}
-                                        ellipsizeMode="tail"
-                                        style={styles.detail}
-                                    >
-                                        {candidate.detail}
-                                    </Text>
-                                ) : null}
-                            </View>
-                        </HappierPressable>
-                    );
-                })}
-            </ScrollView>
-        </View>
-    );
-}
-
 function PluginDetailsDestinationSurfaceFrame(props: Readonly<{
     header?: React.ReactNode;
-    viewerChoice: PluginDetailsViewerChoiceModel | null;
     children: React.ReactNode;
 }>): React.ReactElement {
     return (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             {props.header ?? null}
-            {props.viewerChoice ? <PluginDetailsViewerChoiceChrome model={props.viewerChoice} /> : null}
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
                 {props.children}
             </View>
@@ -1356,16 +1182,21 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         tabKey,
     });
     const launch = staged ?? (deliveredIsCurrent ? currentDelivered : null);
-    // A tab opened with a one-shot launch may settle back to this owner; one stable binding per launch, so the
-    // mount's handlers (and its single settlement) survive re-renders.
+    // A staged launch or a directly addressed Task can hand its tab back to the Details owner.
     const closeTab = props.details.callbacks.closeTab;
     const launchBinding = launch?.binding;
     const launched = launch?.input !== undefined || launchBinding?.openableWorkspaceFile !== undefined;
+    const restoredTask = React.useMemo(() =>
+        readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey)?.kind === 'task', [resource]);
     const surfaceBinding = React.useMemo(() => bindPluginDetailsDestinationOpenSurface({
         binding: launchBinding,
         openSurface,
-        ...(launched && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
-    }), [closeTab, launchBinding, launched, openSurface, tabKey]);
+        ...((launched || restoredTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
+    }), [closeTab, launchBinding, launched, openSurface, restoredTask, tabKey]);
+    const fileHead = React.useMemo(() => launch?.renderFrame && launch.binding?.openableContent
+        ? createPluginSurfaceHostedFileHead() : undefined, [launch]);
+    const fileHeadBinding = React.useMemo(() => fileHead && surfaceBinding
+        ? { ...surfaceBinding, fileHead } : surfaceBinding, [fileHead, surfaceBinding]);
     const deviceType = useDeviceType();
     // Resolve current authority and the exact private handoff before granting
     // the File host's phone placement. A durable tab/input is not that custody.
@@ -1456,23 +1287,12 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         placement: resolution.placement,
         details: props.details,
     };
-    let viewerChoice: PluginDetailsViewerChoiceModel | null = null;
-    try {
-        viewerChoice = launch?.viewerChoice?.(context) ?? null;
-    } catch {
-        viewerChoice = null;
-    }
-    let header: React.ReactNode = null;
-    try {
-        header = launch?.header?.(context) ?? null;
-    } catch {
-        header = null;
-    }
+
     // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
     // toolbars, sheets and editors stand on the page edge its header already keeps. As there, the plugin owns its
     // scrolling, so the body stops above a phone's floating tab bar.
-    const placementHost = (
-        <PluginSurfaceFocusEligibilityProvider active>
+    const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key, withFileHead) => {
+        const body = <PluginSurfaceFocusEligibilityProvider active>
             <FloatingChromeClearedFrame style={pluginPageContentFrameStyle}>
             <PluginPageColumnEdges>
             <PluginSurfacePlacementHost
@@ -1481,18 +1301,41 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
                 pluginUiProjection={props.projection}
                 projectionInteractionEnabled={props.mount.projectionPhase === 'current'
                     && props.mount.projectionInteractionEnabled === true}
-                binding={surfaceBinding}
-                launchInput={launch?.input}
-                mountInstanceKey={resource.instanceKey}
+                key={key}
+                binding={edition ? { openableContent: edition.binding } : withFileHead ? fileHeadBinding : surfaceBinding}
+                launchInput={edition?.launchInput ?? launch?.input}
+                mountInstanceKey={edition ? undefined : resource.instanceKey}
                 subPath={undefined}
             />
             </PluginPageColumnEdges>
             </FloatingChromeClearedFrame>
-        </PluginSurfaceFocusEligibilityProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+        // Only the primary file viewer can publish into its header. A comparison mounts two independent editions.
+        return launch?.renderFrame && !withFileHead
+            ? <PluginMachineExecutionChipFitContext.Provider value={undefined}>{body}</PluginMachineExecutionChipFitContext.Provider>
+            : body;
+    };
+    const frame: PluginDetailsFilePageRender['frame'] = (header, body) => (
+        <PluginDetailsDestinationSurfaceFrame header={header}>
+            {body}
+        </PluginDetailsDestinationSurfaceFrame>
     );
-    return viewerChoice || header
-        ? <PluginDetailsDestinationSurfaceFrame header={header} viewerChoice={viewerChoice}>{placementHost}</PluginDetailsDestinationSurfaceFrame>
-        : placementHost;
+    if (launch?.renderFrame) {
+        let viewerChoiceMenu: PluginDetailsViewerChoiceModel | undefined;
+        try {
+            viewerChoiceMenu = launch.viewerChoice?.(context) ?? undefined;
+        } catch {
+            // The file header remains available if its optional viewer choices fail.
+        }
+        let page: React.ReactNode = null;
+        try {
+            page = launch.renderFrame(context, { viewer, frame, viewerChoiceMenu, head: fileHead });
+        } catch {
+            // The viewer remains available if its optional host chrome fails.
+        }
+        return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{page ?? frame(null, viewer())}</View>;
+    }
+    return <>{viewer()}</>;
 }
 
 export function createPluginDetailsDestinationSurfaceRenderer(input: Readonly<{
@@ -1505,7 +1348,7 @@ export function createPluginDetailsDestinationSurfaceRenderer(input: Readonly<{
         if (input.renderFallback) return input.renderFallback(fallback);
         return (
             <DetailsSurfaceFallback
-                status={fallback.kind === 'unresolved' ? 'pending' : 'missing'}
+                status={fallback.kind === 'unresolved' ? 'pending' : fallback.kind}
                 reason={fallback.reason}
             />
         );

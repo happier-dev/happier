@@ -41,6 +41,7 @@ import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '../../prompts/ro
 import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
 import { projectSessionSpawnStartV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
 import { buildManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { projectManagedAgentStartActionInputV1 } from '../../machines/managed/agentStartV1.js';
 
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 const baseId = '7e23f798-230a-42f3-931f-e38b20736333';
@@ -306,7 +307,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       await continuation?.beforeLaunch({ sessionId: instanceSessionId, disposition, metadataRevision: revision });
       expect(metadata).toMatchObject({ bot: { kind: 'bot' }, createdAsBot: true,
         work: { templateInstance: { v: 1, acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: instanceBaseId } } } });
-      expect(continuation?.hostOnboarding).toEqual({ botName: input.title, templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
+      if (continuation?.hostOnboarding) expect(continuation.hostOnboarding).toEqual({ botName: input.title, templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
       expect(input.permissionMode).toBe(actionInput.creation.permissionMode);
       if (observeCommit) expect(input.observeSessionCommit).toBeUndefined();
       if (!awaiting) { launches++; events.push('launch'); }
@@ -353,6 +354,47 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
 }
 
 describe('template instantiation through ordinary creation', () => {
+  it('aaw-ao-births once and leaves first delivery to the person', async () => {
+    const f = fixture();
+    expect(await f.run(true, false, { ...f.input, personWillSendFirstInput: true })).toMatchObject({
+      ok: true, result: { type: 'success', sessionId },
+    });
+    expect(f.birthInput()).not.toHaveProperty('initialInput');
+    expect(f.onboarding()).toBeUndefined();
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('aaw-ao-keeps the greeting and starter task for a copy with no authored input', async () => {
+    const f = fixture();
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.birthInput()).not.toHaveProperty('initialInput');
+    expect(f.onboarding()).toMatchObject({ templateName: 'Helper', firstTask: 'Review my change' });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('aaw-ao-leaves a required Account need open only after an explicit choice', async () => {
+    const need = { key: 'github', requirement: 'required', name: 'GitHub', purpose: 'Read pull requests', skipConsequence: '', serviceId: 'github' };
+    const needs = { ...release.content.needs, connectedAccounts: [need] };
+    const f = fixture(false, false, false, false, false, false, false, {}, undefined, false, {}, { content: { needs }, memoryUpkeepEnabled: false });
+    expect(await f.run()).toMatchObject({ ok: false, errorCode: 'missing_values' });
+    expect(f.events).toEqual([]);
+    expect(await f.run(true, false, { ...f.input, leaveRequiredNeedsOpen: true })).toMatchObject({ ok: true });
+    expect(f.birthInput()).not.toHaveProperty('connectedServices');
+    expect(JSON.parse(String(f.boundary.rows.get(baseId)?.body))).toMatchObject({ release: { content: { needs } } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('aaw-ao-replaces only the copied Role’s inline instructions', async () => {
+    const f = fixture();
+    expect(await f.run(true, false, { ...f.input, instructions: 'Only handle tagged issues.' })).toMatchObject({ ok: true });
+    expect(JSON.parse(String(f.boundary.rows.get(f.roleArtifactId)?.body))).toMatchObject({
+      instructions: [{ kind: 'inline', text: 'Only handle tagged issues.' }],
+    });
+    expect(JSON.parse(String(f.boundary.rows.get(baseId)?.body))).toMatchObject({
+      release: { content: { startsAs: { role: release.content.startsAs.role } } },
+    });
+  });
+
   it('starts the recipient Bot from its own Role and Preset without a persona document (Presets and Crews U6, F8)', async () => {
     const f = fixture();
     const created = await f.run();
@@ -371,7 +413,22 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.events).toEqual(['role-created', 'preset-created', 'birth', 'instance-written', 'launch']);
   });
 
-  it('reports the saved setup on birth refusal and reuses it on a new launch attempt', async () => {
+  it('starts a Bot copy on the computer enrolled for the original Create', async () => {
+    const f = fixture();
+    const { creationKey } = f.input.creation;
+    const enrolled = { executionTarget: { serverId: 'home', machineId: 'enrolled-guest' },
+      managedCreation: { homeId: 'home', managedId: 'new-computer' } };
+    const creation = projectManagedAgentStartActionInputV1({
+      creationKey, directory: { kind: 'managed' }, permissionMode: 'default',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    }, enrolled);
+
+    expect(await f.run(true, true, { ...f.input, creation })).toMatchObject({ ok: true });
+    expect(f.birthInput()).toMatchObject(enrolled);
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('aaw-ao-reuses the saved Role and Preset on a new launch attempt', async () => {
     const f = fixture();
     f.refuseNextBirth();
     const refused = await f.run();
@@ -928,7 +985,10 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
   it.each(['a Skill was not saved', 'the start was refused'] as const)('makes nothing twice when a copy is tried again after %s', async stop => {
-    const memoryRules = [{ key: 'style', text: 'Prefer small changes.' }, { key: 'tone', text: 'Answer in short sentences.' }];
+    const memoryRules = [
+      { key: 'review', text: 'Review database migrations before merging.' },
+      { key: 'backup', text: 'Back up production before applying database migrations.' },
+    ];
     const f = fixture(true, false, false, stop === 'a Skill was not saved', false, false, false, {}, undefined, false, {},
       { content: { memoryRules } });
     if (stop === 'the start was refused') f.refuseNextBirth();

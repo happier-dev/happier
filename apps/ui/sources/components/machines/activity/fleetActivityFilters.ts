@@ -1,4 +1,5 @@
 import type { FleetActivityFilter } from './useFleetActivityPage';
+import { startOfLocalDayMs } from '@/utils/time/localDay';
 
 export type FleetActivityWhen = 'any' | 'today' | '7d' | '30d';
 export const FLEET_ACTIVITY_WHEN: readonly FleetActivityWhen[] = [
@@ -20,11 +21,8 @@ export function fleetActivityWhenRange(
   switch (when) {
     case 'any':
       return {};
-    case 'today': {
-      const start = new Date(nowMs);
-      start.setHours(0, 0, 0, 0);
-      return { requestedAtFromMs: start.getTime() };
-    }
+    case 'today':
+      return { requestedAtFromMs: startOfLocalDayMs(nowMs) };
     case '7d':
       return { requestedAtFromMs: nowMs - 7 * DAY_MS };
     case '30d':

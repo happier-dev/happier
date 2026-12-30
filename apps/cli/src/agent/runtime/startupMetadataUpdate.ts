@@ -91,17 +91,18 @@ export async function prepareSessionStackSkillMigration(metadata: unknown,
   const disabledIdSet = new Set(disabledIds);
   inherited = inherited.filter(entry => disabledIdSet.has(entry.id));
   if (!await isCurrent()) return { status: 'unavailable' };
-  if (![...inherited, ...(entries.success ? entries.data : [])].some(entry => entry.ref.kind === 'bundle'
+  const ownEntries = entries.success ? entries.data.filter(entry => entry.skillMigrationV1 !== true) : [];
+  if (![...inherited, ...ownEntries].some(entry => entry.ref.kind === 'bundle'
     && isPromptStackSystemAppendPlacementV1(entry.placement))) return { status: 'ready' };
   const { withCliPromptLibraryArtifactReader } = await import('@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks');
   const classified = await withCliPromptLibraryArtifactReader(async reader => {
     // Required exclusions must not depend on unrelated positive Session attachments.
     const [exclusions, own] = await Promise.all([
       readStackSkillIdsV1(inherited, { readArtifactHeaders: reader.readSettledArtifactHeaders }),
-      entries.success ? readStackSkillIdsV1(entries.data, { readArtifactHeaders: reader.readSettledArtifactHeaders }) : Promise.resolve(null),
+      readStackSkillIdsV1(ownEntries, { readArtifactHeaders: reader.readSettledArtifactHeaders }),
     ]);
     if (exclusions.status !== 'ready') return { status: 'unavailable' } as const;
-    const skillIds = new Set([...exclusions.skillIds, ...(own?.status === 'ready' ? own.skillIds : [])]);
+    const skillIds = new Set([...exclusions.skillIds, ...(own.status === 'ready' ? own.skillIds : [])]);
     return { status: 'ready', skillIds } as const;
   }, options);
   if (!await isCurrent() || classified.status !== 'ready') return { status: 'unavailable' };

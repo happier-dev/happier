@@ -7,7 +7,6 @@ import { sqlTextSetSubquery } from '@/storage/storageSql';
 import { workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { workflowRunSqlEnumList, workflowRunSqlEnumValue, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { automationRunWithoutExecutionWhere } from './automationPersistenceSelect';
-import type { AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import { AUTOMATION_RUN_RELEASED_STATES } from './automationTypes';
 
 /** A vendor fetch may use only the exact, still-leased occurrence (due or Post now) admitted for its requester. */
@@ -132,7 +131,6 @@ export type AutomationRunClaimEligibilityParams = Readonly<{
     automationId?: string;
     machineId: string;
     scope?: 'session_scoped' | 'workflow' | 'execution';
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     /** Absent for a wake inventory: retain future due times and lease expiries. */
     now?: Date;
     admittedMachineInstallationId?: string | null;
@@ -140,19 +138,18 @@ export type AutomationRunClaimEligibilityParams = Readonly<{
 }>;
 
 export function buildAutomationRunClaimEligibilityBaseWhere(
-    params: AutomationRunClaimEligibilityParams,
+    params: Omit<AutomationRunClaimEligibilityParams, 'accountId'> & Readonly<{ accountId?: string }>,
     exclusions?: Readonly<{
         activeTriggerIds?: readonly string[];
         cappedRuleIds?: readonly string[];
         waitingRunIds?: readonly string[];
     }>,
-): Prisma.AutomationRunWhereInput | null {
-    if (params.scope === 'workflow' && !params.recipeFeaturePolicy.workflowsEnabled) return null;
+): Prisma.AutomationRunWhereInput {
     const activeTriggerIds = exclusions?.activeTriggerIds ?? [];
     const cappedRuleIds = exclusions?.cappedRuleIds ?? [];
     const waitingRunIds = exclusions?.waitingRunIds ?? [];
     return {
-        accountId: params.accountId,
+        ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
         ...(params.admittedMachineInstallationId !== undefined ? { assignments: { some: {
             machineId: params.machineId,
             OR: [...(params.admittedMachineInstallationId
@@ -165,7 +162,6 @@ export function buildAutomationRunClaimEligibilityBaseWhere(
             { workflowCustodyState: null, originKind: 'automation', ...automationRunWithoutExecutionWhere,
                 OR: [{ causeKind: 'manual' }, { causeKind: 'trigger', causeTriggerKind: 'schedule' }] },
         ] }] } : {}),
-        ...(!params.recipeFeaturePolicy.workflowsEnabled ? { workflowCustodyState: null } : {}),
         ...(params.now ? { dueAt: { lte: params.now } } : {}),
         OR: [
             { state: 'queued', assignments: runAssignmentClaimWhere(params.machineId),
@@ -203,8 +199,7 @@ export function buildAutomationRunClaimEligibilitySqlPredicate(
         cappedRuleIds?: readonly string[];
         waitingRunIds?: readonly string[];
     }>,
-): Prisma.Sql | null {
-    if (params.scope === 'workflow' && !params.recipeFeaturePolicy.workflowsEnabled) return null;
+): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     const activeTriggerIds = exclusions?.activeTriggerIds ?? [];
@@ -251,9 +246,6 @@ export function buildAutomationRunClaimEligibilitySqlPredicate(
                 AND (r.${id('causeKind')} = 'manual' OR (r.${id('causeKind')} = 'trigger' AND r.${id('causeTriggerKind')} = 'schedule'))
             )
         )`);
-    }
-    if (!params.recipeFeaturePolicy.workflowsEnabled) {
-        predicates.push(prismaRuntime.sql`r.${id('workflowCustodyState')} IS NULL`);
     }
     if (params.now) {
         predicates.push(prismaRuntime.sql`r.${id('dueAt')} <= ${params.now}`);
@@ -310,17 +302,15 @@ export async function setRunWaitForPresetComputerInTx(
 export async function readAutomationRunClaimEligibilityInTx(
     tx: Pick<Tx, '$queryRaw'>,
     params: AutomationRunClaimEligibilityParams,
-): Promise<AutomationRunClaimEligibilityRead | null> {
-    if (params.scope === 'workflow' && !params.recipeFeaturePolicy.workflowsEnabled) return null;
+): Promise<AutomationRunClaimEligibilityRead> {
     const exclusions = await readAutomationRunClaimExclusionsInTx(tx, params);
     const where = buildAutomationRunClaimEligibilityBaseWhere(params, exclusions);
-    if (where === null) return null;
     return { where, exclusions };
 }
 
 export async function readAutomationRunClaimEligibilityWhereInTx(
     tx: Pick<Tx, '$queryRaw'>,
     params: AutomationRunClaimEligibilityParams,
-): Promise<Prisma.AutomationRunWhereInput | null> {
-    return (await readAutomationRunClaimEligibilityInTx(tx, params))?.where ?? null;
+): Promise<Prisma.AutomationRunWhereInput> {
+    return (await readAutomationRunClaimEligibilityInTx(tx, params)).where;
 }

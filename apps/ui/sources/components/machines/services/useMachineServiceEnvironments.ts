@@ -17,7 +17,7 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
-export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string;
+export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string; manage: boolean;
   catalog?: DeploymentEnvironmentCatalogIdentity; railpack?: true }>;
 const NO_ENVIRONMENTS: DeploymentEnvironmentReadCollectionV1['items'] = Object.freeze([]);
 
@@ -127,15 +127,17 @@ export function useMachineDeploymentRoleCensus(input: Readonly<{ serverId: strin
 /** Combine a Machine's deployment-reference census with already-loaded admitted Environment headers, retaining `environments` identity across status-only transitions. */
 export function useProjectedMachineDeploymentRoles(
   census: ReturnType<typeof useMachineDeploymentRoleCensus>,
-  loaded: Pick<ReturnType<typeof useMachineServiceEnvironments>, 'headers' | 'settled' | 'status'>,
+  loaded: Pick<ReturnType<typeof useMachineServiceEnvironments>, 'headers' | 'settled' | 'status' | 'result'>,
 ) {
-  const { currentRead, value, environmentIds, refresh } = census;
+  const { currentRead, value, environmentIds } = census;
   const environments = React.useMemo(() => (value?.references ?? []).flatMap(reference => {
     const header = loaded.headers.get(reference.id);
     return header ? [{ ...header, environmentId: reference.id, roles: reference.deploymentRoles ?? [] }] : [];
   }), [value, loaded.headers]);
   const status = currentRead === null || environmentIds.length > 0 && !loaded.settled ? 'loading' as const
     : currentRead.unavailable || !value || loaded.status === 'unavailable' ? 'unavailable' as const : 'ready' as const;
+  const refresh = !currentRead?.unavailable && loaded.status === 'unavailable' && loaded.result.status === 'unavailable'
+    ? loaded.result.retry : census.refresh;
   return React.useMemo(() => ({ environments, status, refresh }), [environments, status, refresh]);
 }
 
@@ -165,7 +167,7 @@ export function useMachineServiceEnvironments(input: Readonly<{
   // An answered read settles loading; omission alone carries no permission decision.
   const settled = read.snapshot.status === 'ready' || read.snapshot.status === 'unavailable';
   const headers = React.useMemo(() => new Map(items.map(item => [item.environment.id, {
-    title: item.title, projectSourceId: item.environment.projectSourceId,
+    title: item.title, projectSourceId: item.environment.projectSourceId, manage: item.environment.capabilities.manage,
     ...(item.railpack ? { railpack: item.railpack } : {}),
     ...(lifetime && item.catalogTemplate ? { catalog: { pin: item.catalogTemplate, scope: lifetime.scope } } : {}),
   }])), [items, lifetime]);

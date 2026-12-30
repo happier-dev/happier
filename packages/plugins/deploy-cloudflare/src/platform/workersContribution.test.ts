@@ -45,6 +45,12 @@ it('activates prepare/link and exact-SHA lifecycle roles using the captured cano
     expect(await kit.invokeAction('workers-inspect', { ...preparation, repository: input.repository }))
       .toMatchObject({ preparedNative: { triggerUuid } });
     requests.length = 0;
+    const upload = await invoke('workers-inspect', { ...preparation, repository: input.repository, sourceMethod: 'upload' });
+    expect(upload).toMatchObject({ preparedNative: { reviewNotice: 'Uploads build on the selected Machine.' } });
+    expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+      ['GET', '/client/v4/accounts/' + accountId + '/workers/workers/' + workerTag],
+    ]);
+    requests.length = 0;
     const prepared = await invoke('workers-inspect', input);
     expect(prepared).toMatchObject({ credentialPrincipal: preparation.credentialPrincipal,
       providerIdentity: preparation.providerIdentity, repositoryAccess: { status: 'ready' },
@@ -110,20 +116,24 @@ it('activates native Preview preparation and lifecycle on the existing Worker ta
       providerEnvironment: preparation.providerEnvironment, repositoryAccess: { status: 'ready' },
       preparedNative: { projectName: scriptName, previewId, gitBranch, workerTag, scriptName } });
     if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) throw new Error('Expected prepared Preview');
-    expect(await kit.invokeAction('workers-link', { ...preparation, ...prepared })).toEqual(prepared);
+    const linked = await invoke('workers-link', { ...preparation, ...prepared });
+    expect(linked).toEqual(prepared);
+    if (!linked || typeof linked !== 'object' || Array.isArray(linked)) throw new Error('Expected linked Preview');
     expect(requests.map(request => request.url)).toEqual([
       `${root}/workers/workers/${workerTag}`, `${root}/workers/workers/${scriptName}/previews/review%2Fname`,
       `${root}/builds/workers/${workerTag}/previews/${previewId}`, `${root}/builds/workers/${workerTag}`,
     ]);
-    const common = { ...preparation, ...prepared, targetLinkId: 'link', expectedTargetLinkRevision: 1,
+    const common = { ...preparation, ...linked, targetLinkId: 'link', expectedTargetLinkRevision: 1,
       deploymentId: 'receipt', expectedDeploymentRevision: 1, actionOperationId: 'operation' };
     const deploy = { ...common, sourceMethod: 'gitIntegration', sourceIntent: { kind: 'repository', projectSourceId: 'source',
       sourceRevision: 1, sha: 'f'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [] } } };
-    expect(DeploymentTargetRoleResultV1ProtocolSchema.parse(await invoke('workers-deploy', deploy)))
-      .toMatchObject({ state: 'queued', providerDeploymentId: 'preview-build' });
-    expect(await invoke('workers-observe', { ...common, providerDeploymentId: 'preview-build' })).toMatchObject({ state: 'running' });
-    expect(await invoke('workers-cancel', { ...common, providerDeploymentId: 'preview-build' })).toMatchObject({ state: 'cancelled' });
-    expect(await invoke('workers-deploy', { ...deploy, providerDeploymentId: 'preview-build' })).toMatchObject({ state: 'running' });
+    const accepted = DeploymentTargetRoleResultV1ProtocolSchema.parse(await invoke('workers-deploy', deploy));
+    expect(accepted).toMatchObject({ state: 'queued', providerDeploymentId: 'preview-build' });
+    if (!accepted.providerDeploymentId) throw new Error('Expected a provider deployment');
+    const retained = { providerDeploymentId: accepted.providerDeploymentId };
+    expect(await invoke('workers-observe', { ...common, ...retained })).toMatchObject({ state: 'running' });
+    expect(await invoke('workers-cancel', { ...common, ...retained })).toMatchObject({ state: 'cancelled' });
+    expect(await invoke('workers-deploy', { ...deploy, ...retained })).toMatchObject({ state: 'running' });
     expect(requests.slice(4).map(request => [request.method, request.url])).toEqual([
       ['POST', `${root}/builds/workers/${workerTag}/previews/${previewId}/builds`],
       ['GET', `${root}/builds/builds/preview-build`], ['PUT', `${root}/builds/builds/preview-build/cancel`],

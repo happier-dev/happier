@@ -905,7 +905,7 @@ describe('Work primitives for plugin authors', () => {
   });
 
   describe('a facts tail that stays on the line', () => {
-    function readFacts(facts: readonly ReactNode[], factsTail?: ReactNode) {
+    function readFacts(facts: readonly ReactNode[], factsTail?: ReactNode, wrapFacts = false) {
       const mounted = mountThroughReactNativeWeb(
         inSurface(
           <HappierWorkSummary
@@ -914,6 +914,7 @@ describe('Work primitives for plugin authors', () => {
             phase="attention"
             facts={facts}
             factsTail={factsTail}
+            wrapFacts={wrapFacts}
             accessibilityLabel="Release"
           />,
         ),
@@ -929,6 +930,10 @@ describe('Work primitives for plugin authors', () => {
       expect(readFacts(['Deploy', 'Production'])).toBe('Deploy ·\u00A0Production');
       expect(readFacts(['Deploy'], '2h')).toBe('Deploy ·\u00A02h');
       expect(readFacts([], '2h')).toBe('2h');
+    });
+
+    it('stands on its own line, without a separator, beneath facts that wrap', () => {
+      expect(readFacts(['Studio may run now, also without a window'], '2h', true)).toBe('Studio may run now, also without a window2h');
     });
 
     it('adds no separator when every fact is absent, by the facts line\'s own rule', () => {

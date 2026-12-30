@@ -18,6 +18,7 @@ import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runti
 import { SESSION_TRACKING_KEY_ENV } from '@/daemon/sessions/sessionTrackingKey';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveSessionReportRetryPolicy } from '@/daemon/spawn/sessionWebhookTimeoutPolicy';
+import { SESSION_STARTUP_RECONCILIATION_FAILED } from '@/daemon/sessions/sessionStartedReportSchema';
 import type {
     HostPrivatePersistedTakeoverAdmission,
     PersistedTakeoverAdmissionPhase,
@@ -97,6 +98,11 @@ type PersistedTakeoverPhaseReportOptions = Readonly<{
     }>;
 }>;
 
+function withReportingCliVersion(metadata: Metadata): Metadata {
+    // The conversation can retain its birth version, including in terminal metadata updates.
+    return { ...metadata, version: configuration.currentCliVersion };
+}
+
 async function reportPersistedTakeoverPhase(
     opts: PersistedTakeoverPhaseReportOptions,
     phase: PersistedTakeoverAdmissionPhase,
@@ -111,7 +117,7 @@ async function reportPersistedTakeoverPhase(
     for (let attempt = 0; attempt < attemptLimit; attempt += 1) {
         let result: Awaited<ReturnType<typeof notifyDaemonSessionStarted>>;
         try {
-            result = await notifyFn(opts.sessionId, opts.metadata, {
+            result = await notifyFn(opts.sessionId, withReportingCliVersion(opts.metadata), {
                 timeoutMs,
                 persistedTakeoverAdmission: {
                     ...opts.correlation,
@@ -283,6 +289,7 @@ async function runDaemonSessionReport(
     const nowFn = deps.nowFn ?? (() => Date.now());
     const startedAt = nowFn();
     let attempt = 0;
+    let reconciliationRetryDelayMs: number | undefined;
     while (true) {
         attempt += 1;
         const revision = state.revision;
@@ -301,7 +308,7 @@ async function runDaemonSessionReport(
             logger.debug(`[START] Reporting session ${sessionId} to daemon (attempt ${attempt})`);
             const trackingKey = sessionProcessEnvironment()[SESSION_TRACKING_KEY_ENV];
             // A reopened Session may still describe a previous location of this runner's Home.
-            const result = await notifyFn(sessionId, { ...metadata, happyHomeDir: configuration.happyHomeDir }, {
+            const result = await notifyFn(sessionId, withReportingCliVersion({ ...metadata, happyHomeDir: configuration.happyHomeDir }), {
                 timeoutMs: boundedAttemptTimeoutMs,
                 ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
                 ...(trackingKey ? { trackingKey } : {}),
@@ -321,16 +328,24 @@ async function runDaemonSessionReport(
             failure = error;
         }
         const message = failure instanceof Error ? failure.message : String(failure ?? '');
-        const timedOut = nowFn() - startedAt >= retryTimeoutMs;
+        const remainingMs = retryTimeoutMs - (nowFn() - startedAt);
         if (diagnostic?.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
-            || !isTransientDaemonReportError(message) || timedOut) {
+            || !isTransientDaemonReportError(message) || remainingMs <= 0) {
             logger.debug('[START] Failed to report to daemon (may not be running):', failure);
             if (state.requireDaemonAck) {
                 throw new DaemonSessionReadinessError(message, diagnostic);
             }
             return;
         }
-        await sleepFn(retryIntervalMs);
+        if (diagnostic?.errorCode === SESSION_STARTUP_RECONCILIATION_FAILED) {
+            const maxDelayMs = Math.max(retryIntervalMs, policy.reconciliationRetryMaxDelayMs);
+            const delayMs = reconciliationRetryDelayMs ?? retryIntervalMs;
+            await sleepFn(Math.min(delayMs, remainingMs));
+            reconciliationRetryDelayMs = Math.min(delayMs * 2, maxDelayMs);
+        } else {
+            reconciliationRetryDelayMs = undefined;
+            await sleepFn(retryIntervalMs);
+        }
     }
 }
 

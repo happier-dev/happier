@@ -19,6 +19,8 @@ const TEAM = { id: 'team-1', name: 'Team', description: null, logo: null,
 const CODEX = 'agent:happier.agent.codex/codex';
 const BROKER = { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' };
 const APPLICATION = { agentTargetKey: CODEX, implementationIdentity: BROKER, endpointTemplateId: 'responses', protocol: 'openai-responses' };
+const DIRECT_RESPONSES = { kind: 'custom_direct', agentTargetKey: CODEX, protocol: 'openai-responses' };
+const DIRECT_CHAT = { kind: 'custom_direct', agentTargetKey: CODEX, protocol: 'openai-chat' };
 
 const projection = {
   agentsById: {
@@ -43,10 +45,18 @@ const resource = (id: string, service: { pluginId: string; localId: string }, av
   descriptor: { id: `${id}-model`, name: `${id} model` }, application: APPLICATION, sourceRevision: 'source-1', availability }],
 });
 
+function discoveryPage(input: unknown, resources: readonly ReturnType<typeof resource>[], nextCursor: string | null = null) {
+  const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+  return { nextCursor, failures: [], resources: application && 'implementationIdentity' in application ? resources : [],
+    ...(applications ? { applicationPages: applications.map(query => ({
+      nextCursor, resources: 'implementationIdentity' in query ? resources : [],
+    })) } : {}) };
+}
+
 describe('teams.credential_models.available', () => {
-  it('derives the broker applications an Agent accepts on the Machine from its projection', () => {
+  it('derives the plugin-backed and custom Direct applications an Agent accepts on the Machine', () => {
     const demand = resolveMachineAgentTeamCredentialDemandV1(projection, CODEX);
-    expect(demand).toMatchObject({ requirements: { acceptsProtocols: ['openai-responses'] }, applications: [APPLICATION],
+    expect(demand).toMatchObject({ requirements: { acceptsProtocols: ['openai-responses'] }, applications: [APPLICATION, DIRECT_RESPONSES],
       connectedServiceKeys: ['happier.agent.codex/openai-codex'] });
     expect(resolveMachineAgentTeamCredentialDemandV1(projection, 'agent:happier.agent.claude/claude'))
       .toEqual({ requirements: null, applications: [], connectedServiceKeys: null });
@@ -69,8 +79,8 @@ describe('teams.credential_models.available', () => {
       agentsModelsList: async () => ({ items: [{ id: 'native', name: 'Native' }], source: 'dynamic' }),
       resolveSessionSpawnAgentInventorySelection: async () => ({ backendTargetKey: CODEX }),
       machinePluginProjectionRead: async () => projection,
-      homeDomainAction: async ({ actionId }) => actionId === 'teams.list'
-        ? { items: [TEAM], nextCursor: null } : { resources: [muse], nextCursor: null, failures: [] },
+      homeDomainAction: async ({ actionId, input }) => actionId === 'teams.list'
+        ? { items: [TEAM], nextCursor: null } : discoveryPage(input, [muse]),
       providerActionExecute: async () => ({ ok: true, result: { status: 'success', agentTargetKey: CODEX, groups: [],
         teamCredentialResources: [muse] } }),
     });
@@ -114,8 +124,8 @@ describe('teams.credential_models.available', () => {
       agentsModelsList: async () => ({ items: [{ id: 'native-shared-id', label: 'Shared Model' }, { id: 'other-id', label: 'Other Model' }], source: 'dynamic' }),
       resolveSessionSpawnAgentInventorySelection: async () => ({ backendTargetKey: CODEX }),
       machinePluginProjectionRead: async () => projection,
-      homeDomainAction: async ({ actionId }) => actionId === 'teams.list'
-        ? { items: [TEAM], nextCursor: null } : { resources, nextCursor: null, failures: [] },
+      homeDomainAction: async ({ actionId, input }) => actionId === 'teams.list'
+        ? { items: [TEAM], nextCursor: null } : discoveryPage(input, resources),
       providerActionExecute: async () => ({ ok: true, result: { status: 'success', agentTargetKey: CODEX, groups: [],
         teamCredentialResources: resources } }),
     });
@@ -188,13 +198,13 @@ describe('teams.credential_models.available', () => {
     const homeDomainAction = vi.fn(async ({ actionId, input }: { actionId: string; input: unknown }) => {
       homeCalls.push([actionId, input]);
       if (actionId === 'teams.list') return { items: [TEAM], nextCursor: null };
-      return { resources: [
+      return discoveryPage(input, [
         resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' }),
         resource('muse', { pluginId: 'happier.agent.muse', localId: 'muse-account' }),
         { ...resource('other-endpoint', { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }),
           providerModels: resource('other-endpoint', { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }).providerModels
             .map(model => ({ ...model, application: { ...APPLICATION, endpointTemplateId: 'not-supported' } })) },
-      ], nextCursor: null, failures: [] };
+      ]);
     });
     const providerActionExecute = vi.fn(async (request: any) => ({ ok: true as const, result: { status: 'success', agentTargetKey: CODEX, groups: [],
       teamCredentialResources: request.input.teamCredentialResources } }));
@@ -227,7 +237,7 @@ describe('teams.credential_models.available', () => {
     expect(options.map((option: any) => [option.label, option.disabled === true])).toEqual([['codex model', false], ['muse model', false]]);
     expect(JSON.parse(options[0].value)).toMatchObject({ kind: 'team_credential_provider_model', resourceId: 'codex', modelId: 'codex-model' });
     expect(homeCalls.filter(([id]: any) => id === 'teams.credentials.entitled.list'))
-      .toEqual([['teams.credentials.entitled.list', { teamIds: ['team-1'], application: APPLICATION, executionMachineId: 'm1' }]]);
+      .toEqual([['teams.credentials.entitled.list', { teamIds: ['team-1'], includeAccountShares: true, applications: [APPLICATION, DIRECT_RESPONSES], executionMachineId: 'm1' }]]);
     expect(providerActionExecute.mock.calls[0]?.[0]).toMatchObject({ actionId: 'providers.models.projection',
       input: { machineId: 'm1', agentTargetKey: CODEX } });
   });
@@ -240,13 +250,13 @@ describe('teams.credential_models.available', () => {
     const shared = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
     const executor = createActionExecutor({
       machinePluginProjectionRead: async () => projection,
-      homeDomainAction: async ({ actionId }) => {
+      homeDomainAction: async ({ actionId, input }) => {
         if (actionId === 'teams.list') {
           return owner === 'Team directory' ? { ok: false, errorCode, error: errorCode } : { items: [TEAM], nextCursor: null };
         }
         return owner === 'Team credential discovery'
-          ? { resources: [], nextCursor: null, failures: [{ teamId: TEAM.id, error: errorCode }] }
-          : { resources: [shared], nextCursor: null, failures: [] };
+          ? { ...discoveryPage(input, []), failures: [{ teamId: TEAM.id, error: errorCode }] }
+          : discoveryPage(input, owner === 'Team directory' ? [] : [shared]);
       },
       providerActionExecute: async () => ({ ok: true, result: {
         status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
@@ -280,12 +290,13 @@ describe('teams.credential_models.available', () => {
         if (actionId === 'teams.list') return { items: [TEAM], nextCursor: null };
         const { application, applications, cursor, ...selection } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
         expect(selection).toMatchObject({ teamIds: [TEAM.id], executionMachineId: 'm1' });
-        discovery.push({ application, applications, cursor });
+        discovery.push({ application, applications, cursor, includeAccountShares: selection.includeAccountShares });
         if (applications && !supportsBatch) {
           return { ok: false, errorCode: 'invalid_resource_input', error: 'invalid_resource_input' };
         }
         const nextCursor = cursor ? null : 'next-candidate-page';
-        const pageFor = (selected: typeof APPLICATION) => {
+        const pageFor = (selected: NonNullable<typeof application>) => {
+          if (!('implementationIdentity' in selected)) return { nextCursor, resources: [] };
           const entry = resource(selected.endpointTemplateId, service);
           return { nextCursor, resources: cursor ? [] : [{ ...entry, providerModels: entry.providerModels
             .map(model => ({ ...model, application: selected })) }] };
@@ -305,14 +316,19 @@ describe('teams.credential_models.available', () => {
       teamCatalogFailureCause: { errorCode: 'not_found_or_not_visible' },
     } });
     expect(discovery).toMatchObject(supportsBatch ? [
-      { applications: [APPLICATION, chat], cursor: undefined },
-      { applications: [APPLICATION, chat], cursor: 'next-candidate-page' },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined, includeAccountShares: true },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: 'next-candidate-page', includeAccountShares: true },
     ] : [
-      { applications: [APPLICATION, chat], cursor: undefined },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined, includeAccountShares: true },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined, includeAccountShares: undefined },
       { application: APPLICATION, cursor: undefined },
       { application: APPLICATION, cursor: 'next-candidate-page' },
       { application: chat, cursor: undefined },
       { application: chat, cursor: 'next-candidate-page' },
+      { application: DIRECT_RESPONSES, cursor: undefined },
+      { application: DIRECT_RESPONSES, cursor: 'next-candidate-page' },
+      { application: DIRECT_CHAT, cursor: undefined },
+      { application: DIRECT_CHAT, cursor: 'next-candidate-page' },
     ]);
   });
 
@@ -331,7 +347,7 @@ describe('teams.credential_models.available', () => {
       homeDomainAction: async ({ actionId, input }) => {
         if (input && typeof input === 'object' && 'cursor' in input) return { ok: false, errorCode, error: errorCode };
         if (actionId === 'teams.list') return { items: [TEAM], nextCursor: stage === 'directory' ? 'directory-next' : null };
-        return { resources: [shared], nextCursor: stage === 'discovery' ? 'discovery-next' : null, failures: [] };
+        return discoveryPage(input, [shared], stage === 'discovery' ? 'discovery-next' : null);
       },
       providerActionExecute,
     });
@@ -354,9 +370,10 @@ describe('teams.credential_models.available', () => {
     const shared = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
     const executor = createActionExecutor({
       machinePluginProjectionRead: async () => projection,
-      homeDomainAction: async ({ actionId }) => {
+      homeDomainAction: async ({ actionId, input }) => {
         if (actionId === 'teams.list') return stage === 'directory' ? response : { items: [TEAM], nextCursor: null };
-        return stage === 'discovery' ? response : { resources: [shared], nextCursor: null, failures: [] };
+        if (stage === 'discovery') return expected === 'empty' ? discoveryPage(input, []) : response;
+        return discoveryPage(input, stage === 'directory' ? [] : [shared]);
       },
       providerActionExecute: async () => ({ ok: true, result: response }),
     });

@@ -576,8 +576,9 @@ async function resolveMachineRoute(input: Readonly<{
  * grant is minted by the canonical mint owner over the Home carrier, and the
  * relay-only `happier/machine/1` stream is dialed and admitted beneath it.
  *
- * A rejected admission surfaces here as the production owner's typed failure —
- * the journey's evidence that nothing falls back after selection.
+ * If the browser stream is refused before a request is sent and cleanup
+ * succeeds, the route can return a server_rpc lease. Acquiring it sends no
+ * application request. A cleanup failure still surfaces as an error.
  */
 async function acquireMachineCarrier(input: Readonly<{
     leaseKey: string;

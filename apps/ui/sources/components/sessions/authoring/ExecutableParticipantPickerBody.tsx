@@ -20,6 +20,8 @@ export type ExecutableParticipantPickerInput = Readonly<{
   multiple: boolean;
   /** The invoking Run's machine, rather than its plugin projection relay. */
   machineId?: string | null;
+  /** The invoking Run’s folder on that machine. */
+  directory?: string;
   selected?: ExecutableParticipantChoice;
   /** The step works in a folder of its own: existing Sessions and Bots aren't offered, and a new agent may change files. */
   needsNewAgent?: boolean;
@@ -37,11 +39,12 @@ function sameParticipant(left: AuthoredExecutableParticipantSelectionV1, right: 
   return id === null ? left === right : id === executableParticipantOptionId(right);
 }
 
-/** Demand-mounted by Browse. Choosing authors a value; only the host's later Start admits work. */
+/** Mounted by Browse, or `inPlace` as the field itself while nothing is chosen. Choosing authors a value; only the host's later Start admits work. */
 export function ExecutableParticipantPickerBody(props: ExecutableParticipantPickerInput & Readonly<{
   onResolve: (choice: ExecutableParticipantChoice | null) => void;
   /** The host's inline level takes focus on its Back when the picker opens. */
   backRef?: React.ComponentProps<typeof TextLinkButton>['controlRef'];
+  inPlace?: boolean;
 }>) {
   const { multiple, onResolve, accountLifetime } = props;
   const [chosen, setChosen] = React.useState<readonly AuthoredExecutableParticipantSelectionV1[]>(() =>
@@ -53,16 +56,17 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
       ? current.filter(entry => !sameParticipant(entry, selection)) : [...current, selection]);
   }, [multiple, onResolve]);
   const onReplace = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
+    if (!multiple) { onResolve(next); return; }
     setChosen(current => current.map(entry => sameParticipant(entry, previous) ? next : entry));
-  }, []);
+  }, [multiple, onResolve]);
   const source = useContextualStartParticipantSource({ accountLifetime, enabled: true,
-    preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
+    preferredMachineId: props.machineId, preferredDirectory: props.directory, sessionsContext: t('workflows.start.participantSession'),
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
     showWhere: false, onProject: noChange, newAgentChangesFiles: props.needsNewAgent });
   const model = useContextualStartComposer({ ...source, question: undefined },
     props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">
-    <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />
+    {props.inPlace ? null : <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />}
     <ContextualStartComposerBody model={model} />
     {multiple ? <RoundButton testID="executable-participant-picker-done" size="small"
       title={t('workflows.start.participantDone')} disabled={chosen.length === 0}
